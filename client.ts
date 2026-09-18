@@ -1,0 +1,247 @@
+/**
+ * Framework-agnostic core: build curl requests, execute them, parse results.
+ *
+ * The `exec` function is injected so this module works both inside a pi
+ * extension (pi.exec) and in a plain Node CLI (child_process.spawn).
+ */
+import { getProvider, providers, type CurlSpec, type ParsedSearch, type Provider, type SearchHit } from "./providers.js";
+import { resolveRuntime, type Runtime, type WebSearchConfig } from "./config.js";
+
+export interface ExecResult {
+	stdout: string;
+	stderr: string;
+	code: number;
+	killed?: boolean;
+}
+
+export type ExecFn = (command: string, args: string[], options?: { timeout?: number; signal?: AbortSignal }) => Promise<ExecResult>;
+
+export interface CurlOutcome {
+	status: number;
+	body: string;
+	stderr: string;
+	code: number;
+	killed: boolean;
+}
+
+export interface Attempt {
+	provider: string;
+	label: string;
+	ok: boolean;
+	ms: number;
+	hits?: number;
+	error?: string;
+	note?: string;
+}
+
+export interface SearchOutcome extends ParsedSearch {
+	provider: string;
+	label: string;
+	ms: number;
+}
+
+export interface FetchOutcome {
+	provider: string;
+	label: string;
+	url: string;
+	title: string;
+	content: string;
+	ms: number;
+}
+
+const HTTP_MARKER = "\n--HTTP_STATUS--";
+
+export function parseJson(body: string): unknown {
+	try {
+		return JSON.parse(body);
+	} catch {
+		return undefined;
+	}
+}
+
+export function scrub(text: string, secrets: string[]): string {
+	let out = text;
+	for (const secret of secrets) {
+		if (secret && secret.length >= 6) out = out.split(secret).join("***");
+	}
+	return out;
+}
+
+export function collapse(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
+}
+
+export function truncate(text: string, max: number): string {
+	if (text.length <= max) return text;
+	return `${text.slice(0, max)}… [truncated, ${text.length - max} chars omitted]`;
+}
+
+export function httpHint(status: number): string {
+	switch (status) {
+		case 0:
+			return "no HTTP response (network / DNS / TLS / timeout)";
+		case 400:
+			return "bad request";
+		case 401:
+			return "invalid or missing API key";
+		case 402:
+			return "quota exhausted / payment required (AnySearch anonymous 402 may carry auto-generated credentials)";
+		case 403:
+			return "forbidden — key disabled/quota or IP blocked";
+		case 404:
+			return "endpoint not found";
+		case 415:
+			return "Content-Type must be application/json";
+		case 422:
+			return "request validation failed";
+		case 429:
+			return "rate limit exceeded";
+		default:
+			return status >= 500 ? "provider server error" : "";
+	}
+}
+
+function extractError(outcome: CurlOutcome, raw: unknown): string | undefined {
+	if (raw && typeof raw === "object") {
+		const record = raw as Record<string, unknown>;
+		const detail = record.detail;
+		const detailRecord = detail && typeof detail === "object" ? (detail as Record<string, unknown>) : undefined;
+		for (const candidate of [record.error, record.message, detail, detailRecord?.error, detailRecord?.message, record.description]) {
+			if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+		}
+	}
+	const body = outcome.body.trim();
+	if (body && body.length < 500 && !body.startsWith("{") && !body.startsWith("<")) return body;
+	return undefined;
+}
+
+export async function runCurl(exec: ExecFn, spec: CurlSpec, timeoutMs: number, signal?: AbortSignal): Promise<CurlOutcome> {
+	const args = [
+		"-sS",
+		"--compressed",
+		"--max-time",
+		String(Math.max(1, Math.ceil(timeoutMs / 1000))),
+		"-w",
+		`${HTTP_MARKER}%{http_code}`,
+		...spec.args,
+	];
+	const result = await exec("curl", args, { signal, timeout: timeoutMs + 5_000 });
+	const index = result.stdout.lastIndexOf(HTTP_MARKER);
+	const body = index >= 0 ? result.stdout.slice(0, index) : result.stdout;
+	const status = index >= 0 ? Number.parseInt(result.stdout.slice(index + HTTP_MARKER.length).trim(), 10) || 0 : 0;
+	return { status, body, stderr: result.stderr, code: result.code, killed: !!result.killed };
+}
+
+/** Search with one explicit provider. Throws a scrubbed, human-readable error. */
+export async function searchOnce(
+	exec: ExecFn,
+	provider: Provider,
+	runtime: Runtime,
+	query: string,
+	limit: number,
+	includeContent: boolean,
+	timeoutMs: number,
+	signal?: AbortSignal,
+): Promise<SearchOutcome> {
+	if (!provider.search || !provider.parseSearch) throw new Error(`${provider.label} does not support search`);
+	const spec = provider.search(runtime, query, limit, includeContent);
+	if (!spec) throw new Error(`${provider.label} is not configured (${provider.requirement(runtime) ?? "missing credentials"})`);
+
+	const started = Date.now();
+	const outcome = await runCurl(exec, spec, timeoutMs, signal);
+	const ms = Date.now() - started;
+	const raw = parseJson(outcome.body);
+
+	if (outcome.status < 200 || outcome.status >= 300) {
+		const message = extractError(outcome, raw) || outcome.stderr.trim() || outcome.body.trim().slice(0, 300);
+		const hint = httpHint(outcome.status);
+		throw new Error(scrub(`HTTP ${outcome.status}${hint ? ` (${hint})` : ""}${message ? `: ${message}` : ""}`, spec.redact));
+	}
+	if (raw === undefined && outcome.code !== 0) {
+		throw new Error(scrub(`curl exited ${outcome.code}${outcome.stderr.trim() ? `: ${outcome.stderr.trim()}` : ""}`, spec.redact));
+	}
+	try {
+		const parsed = provider.parseSearch(raw, outcome.body);
+		return {
+			...parsed,
+			hits: parsed.hits.slice(0, limit),
+			note: parsed.note ? scrub(parsed.note, spec.redact) : undefined,
+			provider: provider.id,
+			label: provider.label,
+			ms,
+		};
+	} catch (error) {
+		throw new Error(scrub(error instanceof Error ? error.message : String(error), spec.redact));
+	}
+}
+
+/** Extract content from one URL with one explicit provider. */
+export async function fetchOnce(
+	exec: ExecFn,
+	provider: Provider,
+	runtime: Runtime,
+	url: string,
+	timeoutMs: number,
+	signal?: AbortSignal,
+): Promise<FetchOutcome> {
+	if (!provider.fetch || !provider.parseFetch) throw new Error(`${provider.label} does not support content extraction`);
+	const spec = provider.fetch(runtime, url);
+	if (!spec) throw new Error(`${provider.label} is not configured (${provider.requirement(runtime) ?? "missing credentials"})`);
+
+	const started = Date.now();
+	const outcome = await runCurl(exec, spec, timeoutMs, signal);
+	const ms = Date.now() - started;
+	const raw = parseJson(outcome.body);
+
+	if (outcome.status < 200 || outcome.status >= 300) {
+		const message = extractError(outcome, raw) || outcome.stderr.trim() || outcome.body.trim().slice(0, 300);
+		const hint = httpHint(outcome.status);
+		throw new Error(scrub(`HTTP ${outcome.status}${hint ? ` (${hint})` : ""}${message ? `: ${message}` : ""}`, spec.redact));
+	}
+	try {
+		const parsed = provider.parseFetch(raw, outcome.body);
+		return { ...parsed, provider: provider.id, label: provider.label, ms };
+	} catch (error) {
+		throw new Error(scrub(error instanceof Error ? error.message : String(error), spec.redact));
+	}
+}
+
+export interface Candidate {
+	provider: Provider;
+	runtime: Runtime;
+}
+
+function candidates(config: WebSearchConfig, capability: "search" | "fetch"): Candidate[] {
+	return providers
+		.map((provider) => ({ provider, runtime: resolveRuntime(provider.id, config) }))
+		.filter(({ provider, runtime }) => runtime.enabled && provider.capabilities[capability] && provider.configured(runtime))
+		.sort((a, b) => a.runtime.priority - b.runtime.priority || providers.indexOf(a.provider) - providers.indexOf(b.provider));
+}
+
+export function searchCandidates(config: WebSearchConfig): Candidate[] {
+	return candidates(config, "search");
+}
+
+export function fetchCandidates(config: WebSearchConfig): Candidate[] {
+	return candidates(config, "fetch");
+}
+
+export function providerSummary(provider: Provider, runtime: Runtime): string {
+	const state = provider.configured(runtime) ? "ready" : `needs ${provider.requirement(runtime) ?? "credentials"}`;
+	const caps = [provider.capabilities.search ? "search" : "", provider.capabilities.fetch ? "fetch" : ""].filter(Boolean).join("+");
+	const source = runtime.apiKey ? runtime.keySource : provider.requiresKey ? "no key" : "anonymous";
+	return `${provider.id.padEnd(11)} ${provider.label.padEnd(15)} [${state}] key=${source} caps=${caps}`;
+}
+
+export function formatHits(hits: SearchHit[], maxContentChars: number): string {
+	const blocks = hits.map((hit, index) => {
+		const lines = [`${index + 1}. ${hit.title || hit.url}`, `   ${hit.url}`];
+		if (hit.publishedAt) lines.push(`   published: ${hit.publishedAt}`);
+		if (hit.snippet) lines.push(`   ${truncate(collapse(hit.snippet), 600)}`);
+		if (hit.content) lines.push(`   content:\n${truncate(collapse(hit.content), maxContentChars)}`);
+		return lines.join("\n");
+	});
+	return blocks.join("\n\n");
+}
+
+export { getProvider, providers };

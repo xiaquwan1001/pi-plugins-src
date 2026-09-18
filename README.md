@@ -1,0 +1,210 @@
+# pi-web-search
+
+A thin, multi-provider web-search / content-extraction plugin for the [pi](https://github.com/earendil-works/pi-mono) coding agent.
+
+It does **one thing**: take a keyword (or a URL), call a search backend with `curl`, and return article titles / links / content. Every backend is a thin adapter over its official `curl` API — no SDK, no magic.
+
+Supported backends:
+
+| id | label | search | fetch/extract | key required |
+|----|-------|:------:|:-------------:|:------------:|
+| `firecrawl` | Firecrawl | ✅ | ✅ | ✅ |
+| `brave` | Brave Search | ✅ | — | ✅ |
+| `exa` | Exa | ✅ | ✅ | ✅ |
+| `tavily` | Tavily | ✅ | ✅ | ✅ |
+| `brightdata` | Bright Data SERP | ✅ | — | ✅ (+ SERP zone) |
+| `anysearch` | AnySearch | ✅ | ✅ | optional (anonymous quota) |
+
+---
+
+## Tools exposed to the LLM
+
+### `web_search`
+Keyword search across the configured backends.
+- `query` (string, required)
+- `provider` (`auto` | `firecrawl` | `brave` | `exa` | `tavily` | `brightdata` | `anysearch`, default `auto`)
+- `limit` (number, default 5)
+- `includeContent` (boolean, default true — also return extracted main-content text)
+
+`auto` tries each configured provider in priority order until one returns results, and reports the attempts that failed. If every backend fails, the error lists each provider's reason (HTTP code + vendor message + a human hint).
+
+### `web_fetch`
+Fetch a single URL and return cleaned article content.
+- `url` (string, required)
+- `provider` (default `auto`; skips providers without extraction support)
+
+### `web_providers`
+- `action: "list"` — show each backend's configuration state, key source, capabilities and config path.
+- `action: "test"` (+ optional `provider`) — run a live 1-result search per backend and report latency or the exact error.
+
+---
+
+## Command
+
+```
+/websearch status                  # show provider configuration
+/websearch test [provider]          # live connectivity test
+/websearch key <provider> <key>     # save an API key
+/websearch zone <provider> <zone>   # save a Bright Data SERP zone
+/websearch default <provider|auto>  # set the default backend
+/websearch help
+```
+
+---
+
+## Configuration
+
+**Recommended: a `.env` file.** Put credentials in `~/.pi/agent/web-search.env`
+(created with mode `0600`). This is what `/websearch key …` and
+`websearch key …` write to.
+
+```dotenv
+# ~/.pi/agent/web-search.env
+FIRECRAWL_API_KEY=fc-...
+BRAVE_API_KEY=...
+EXA_API_KEY=...
+TAVILY_API_KEY=tvly-...
+BRIGHTDATA_API_KEY=...
+BRIGHTDATA_ZONE=serp_api1        # Bright Data SERP zone name
+ANYSEARCH_API_KEY=...            # optional, anonymous quota works without it
+WEBSEARCH_DEFAULT_PROVIDER=auto  # optional
+WEBSEARCH_TIMEOUT_MS=60000       # optional
+WEBSEARCH_MAX_CONTENT_CHARS=20000 # optional
+```
+
+| provider | env var(s) |
+|----------|-----------|
+| firecrawl | `FIRECRAWL_API_KEY` |
+| brave | `BRAVE_API_KEY` / `BRAVE_SEARCH_API_KEY` |
+| exa | `EXA_API_KEY` |
+| tavily | `TAVILY_API_KEY` |
+| brightdata | `BRIGHTDATA_API_KEY` + `BRIGHTDATA_ZONE` |
+| anysearch | `ANYSEARCH_API_KEY` (optional) |
+
+Credentials are resolved in this order (highest priority last):
+
+1. flat `*_API_KEY` keys inside the JSON config (legacy)
+2. `~/.pi/agent/.env`
+3. `~/.pi/agent/web-search.env` ← recommended
+4. `<cwd>/.pi/web-search.env`
+5. `<cwd>/.env`
+6. `process.env`
+
+An optional JSON config still exists for advanced settings (priority, baseUrl,
+enabled). Config file shape:
+
+```json
+{
+  "defaultProvider": "auto",
+  "timeoutMs": 60000,
+  "maxContentChars": 20000,
+  "providers": {
+    "firecrawl":  { "priority": 10 },
+    "brightdata": { "zone": "serp_api1" }
+  }
+}
+```
+
+Lower `priority` is tried first in `auto` mode. **Prefer `.env` for secrets** —
+the JSON file is plain text and easy to leave world-readable.
+
+---
+
+## Standalone CLI (node package)
+
+The same adapters are available without pi:
+
+```bash
+npm install                 # installs jiti (only runtime dep)
+node bin/websearch.mjs providers
+node bin/websearch.mjs test anysearch
+node bin/websearch.mjs search "Go 1.26 release notes" --limit 3
+node bin/websearch.mjs search "AI news" --provider tavily --no-content
+node bin/websearch.mjs fetch https://example.com/article --provider exa
+node bin/websearch.mjs default auto
+```
+
+---
+
+## Provider API research (verified 2026-09)
+
+Each adapter issues exactly the vendor-documented request. All calls go through `pi.exec("curl", args)` with `shell:false`, so query text / URLs are passed as argv and can never be interpreted by a shell. The API key is redacted from every error message.
+
+### Firecrawl
+- **Search** `POST https://api.firecrawl.dev/v2/search`
+  - headers: `Authorization: Bearer <token>`, `Content-Type: application/json`
+  - body: `{ "query", "limit", "sources": ["web"], "scrapeOptions": { "formats": ["markdown"], "onlyMainContent": true } }`
+  - response: `{ success, data: { web: [{ title, url, description, markdown }] }, warning, id, creditsUsed }`
+- **Scrape** `POST https://api.firecrawl.dev/v2/scrape` → `data.markdown` + `data.metadata.title`
+- docs: https://docs.firecrawl.dev/features/search
+
+### Brave Search
+- **Search** `GET https://api.search.brave.com/res/v1/web/search?q=…&count=…&extra_snippets=true&safesearch=moderate`
+  - headers: `Accept: application/json`, `X-Subscription-Token: <key>`
+  - response: `{ web: { results: [{ title, url, description, extra_snippets, age }] } }`
+- docs: https://api-dashboard.search.brave.com/app/documentation/web-search/get-started
+
+### Exa
+- **Search** `POST https://api.exa.ai/search`
+  - headers: `x-api-key: <key>`, `Content-Type: application/json`
+  - body: `{ "query", "type": "auto", "numResults", "contents": { "text": { "maxCharacters": 5000 }, "highlights": true } }`
+  - response: `{ results: [{ title, url, text, highlights, score, publishedDate }] }`
+- **Contents** `POST https://api.exa.ai/contents` with `{ "urls": [url], "text": true }`
+- docs: https://docs.exa.ai/reference/search
+
+### Tavily
+- **Search** `POST https://api.tavily.com/search`
+  - headers: `Authorization: Bearer <key>`, `Content-Type: application/json`
+  - body: `{ "query", "topic": "general", "search_depth": "basic", "max_results", "include_raw_content" }`
+  - response: `{ results: [{ title, url, content, raw_content, score }] }`
+- **Extract** `POST https://api.tavily.com/extract` with `{ "urls": [url] }` → `results[].raw_content`
+- docs: https://docs.tavily.com/documentation/api-reference/endpoint/search
+
+### Bright Data SERP
+- `POST https://api.brightdata.com/request`
+  - headers: `Authorization: Bearer <key>`, `Content-Type: application/json`
+  - body: `{ "zone": "<SERP zone>", "url": "https://www.google.com/search?q=…&hl=en&gl=us", "format": "json", "data_format": "parsed_light" }`
+  - response envelope: `{ status_code, headers, body: "<json string>" }`; parsing `body` yields `{ general, input, navigation, organic, videos }`, where `organic[]` items are `{ link, title, description, global_rank, extensions }`
+  - note: the zone name is **not** the API key. Discover your zones with `GET https://api.brightdata.com/zone/get_active_zones` (Bearer auth). Google rejects the legacy `num` query parameter from this zone, so results are trimmed client-side. Short/generic queries can intermittently return upstream `429/502`; Bright Data is also the slowest backend (~5–30 s per query), so keep it last in `auto` priority.
+- docs: https://docs.brightdata.com/scraping-automation/serp-api/introduction
+
+### AnySearch
+- **Search** `POST https://api.anysearch.com/v1/search`
+  - headers: `Authorization: Bearer <key>` (optional — anonymous traffic works, rate-limited per IP)
+  - body: `{ "query", "max_results", "format": "markdown" }`
+  - response: `{ code, message, request_id, data: { results: [{ title, url, snippet, content }], metadata } }`
+  - error envelope: `code: -1` with HTTP 400/401/402/403/429. A 402 for anonymous callers may return auto-generated credentials.
+- **Extract** `POST https://api.anysearch.com/v1/extract` with `{ "url" }` → `data.{url,title,content}`
+- docs: https://anysearch.com/docs/api-endpoints/v1-search
+
+---
+
+## Error diagnostics
+
+`web_providers` and the failure reports translate HTTP status into actionable hints:
+
+| status | hint |
+|--------|------|
+| 0 | no HTTP response — network / DNS / TLS / timeout |
+| 401 | invalid or missing API key |
+| 402 | quota exhausted (AnySearch anonymous may return generated credentials) |
+| 403 | key disabled/quota or IP blocked |
+| 415 | `Content-Type` must be `application/json` |
+| 422 | request validation failed |
+| 429 | rate limit exceeded |
+| 5xx | provider server error |
+
+---
+
+## File layout
+
+```
+web-search/
+├── index.ts        # pi extension: registers web_search / web_fetch / web_providers + /websearch
+├── client.ts       # framework-agnostic core (curl execution, fallback, parsing, formatting)
+├── providers.ts    # the 6 provider adapters (request builder + response parser)
+├── config.ts       # .env + JSON config resolution, credential storage
+├── bin/websearch.mjs
+├── package.json
+└── README.md
+```
