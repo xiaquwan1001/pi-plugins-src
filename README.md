@@ -14,6 +14,7 @@ Supported backends:
 | `tavily` | Tavily | ✅ | ✅ | ✅ |
 | `brightdata` | Bright Data SERP | ✅ | — | ✅ (+ SERP zone) |
 | `anysearch` | AnySearch | ✅ | ✅ | optional (anonymous quota) |
+| `browser` | Firefox (headless) | ✅ | ✅ | no — local fallback |
 
 ---
 
@@ -22,7 +23,7 @@ Supported backends:
 ### `web_search`
 Keyword search across the configured backends.
 - `query` (string, required)
-- `provider` (`auto` | `firecrawl` | `brave` | `exa` | `tavily` | `brightdata` | `anysearch`, default `auto`)
+- `provider` (`auto` | `firecrawl` | `brave` | `exa` | `tavily` | `brightdata` | `anysearch` | `browser`, default `auto`)
 - `limit` (number, default 5)
 - `includeContent` (boolean, default true — also return extracted main-content text)
 
@@ -80,6 +81,7 @@ WEBSEARCH_MAX_CONTENT_CHARS=20000 # optional
 | tavily | `TAVILY_API_KEY` |
 | brightdata | `BRIGHTDATA_API_KEY` + `BRIGHTDATA_ZONE` |
 | anysearch | `ANYSEARCH_API_KEY` (optional) |
+| browser | — (uses the local `firefox` binary) |
 
 Credentials are resolved in this order (highest priority last):
 
@@ -110,6 +112,27 @@ the JSON file is plain text and easy to leave world-readable.
 
 ---
 
+## Firefox fallback (`browser`)
+
+When every HTTP API fails — WAF / Cloudflare interstitials, JS-only pages,
+exhausted quotas — `auto` mode ends with a **headless Firefox** renderer. It
+drives the system Firefox over WebDriver BiDi via `bin/browserfetch.mjs`
+(no geckodriver, no npm deps, node >= 22) and is always sorted **last**, so it
+costs nothing until a normal provider actually fails.
+
+- launched per call with its own temporary profile (`~/pi-firefox/browserfetch-*`),
+  so it coexists with the desktop Firefox and the firefox-devtools MCP;
+- `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` are injected into the profile;
+- search uses `https://cn.bing.com/search` (override with `BROWSERFETCH_SEARCH_URL`),
+  fetch waits out bot-challenge pages and extracts `article` / `main` / `body` text;
+- ~3–6 s per call.
+
+Disable it entirely with `{"providers": {"browser": {"enabled": false}}}` in the
+JSON config. `PI_FIREFOX_BIN` overrides the Firefox binary
+(default `/usr/bin/firefox`; `PI_FIREFOX_HEADED=1` shows a window).
+
+---
+
 ## Standalone CLI (node package)
 
 The same adapters are available without pi:
@@ -121,6 +144,7 @@ node bin/websearch.mjs test anysearch
 node bin/websearch.mjs search "Go 1.26 release notes" --limit 3
 node bin/websearch.mjs search "AI news" --provider tavily --no-content
 node bin/websearch.mjs fetch https://example.com/article --provider exa
+node bin/websearch.mjs fetch https://blocked.example.com --provider browser
 node bin/websearch.mjs default auto
 ```
 
@@ -176,6 +200,13 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
   - error envelope: `code: -1` with HTTP 400/401/402/403/429. A 402 for anonymous callers may return auto-generated credentials.
 - **Extract** `POST https://api.anysearch.com/v1/extract` with `{ "url" }` → `data.{url,title,content}`
 - docs: https://anysearch.com/docs/api-endpoints/v1-search
+
+### Firefox (`browser`)
+- Local fallback, no HTTP API: `bin/browserfetch.mjs` launches headless Firefox
+  and talks WebDriver BiDi (`session.new` → `browsingContext.navigate` →
+  `script.evaluate`). Always last in `auto` mode.
+- Search engine: `https://cn.bing.com/search?q=` (`BROWSERFETCH_SEARCH_URL`).
+- docs: https://www.w3.org/TR/webdriver-bidi/
 
 ---
 

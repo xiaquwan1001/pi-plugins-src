@@ -37,7 +37,7 @@ import {
 	setDefaultProvider,
 } from "./config.js";
 
-const PROVIDER_IDS = ["auto", "firecrawl", "brave", "exa", "tavily", "brightdata", "anysearch"] as const;
+const PROVIDER_IDS = ["auto", "firecrawl", "brave", "exa", "tavily", "brightdata", "anysearch", "browser"] as const;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONTENT_CHARS = 20_000;
 const MAX_OUTPUT_CHARS = 40_000;
@@ -77,7 +77,7 @@ export default function (pi: ExtensionAPI) {
 		name: "web_search",
 		label: "Web Search",
 		description:
-			"Search the web for articles by keyword across multiple backends (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch). Returns titles, URLs, snippets and optionally extracted article content. Credentials come from env vars or ~/.pi/agent/web-search.json.",
+			"Search the web for articles by keyword across multiple backends (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch, Firefox). Returns titles, URLs, snippets and optionally extracted article content. Credentials come from env vars or ~/.pi/agent/web-search.json.",
 		promptSnippet: "Keyword web search across configured providers (Firecrawl/Brave/Exa/Tavily/Bright Data/AnySearch)",
 		promptGuidelines: [
 			"Use web_search when the user asks to search the internet or find articles/links on a topic.",
@@ -115,7 +115,8 @@ export default function (pi: ExtensionAPI) {
 				try {
 					const parsed = await searchOnce(exec, candidate.provider, candidate.runtime, params.query, limit, includeContent, timeoutMs, signal);
 					attempts.push({ provider: parsed.provider, label: parsed.label, ok: true, ms: parsed.ms, hits: parsed.hits.length, note: parsed.note });
-					if (parsed.hits.length === 0 && candidates.length > 1) continue;
+					const isLast = candidate === candidates[candidates.length - 1];
+					if (parsed.hits.length === 0 && !isLast) continue;
 					const header = `Provider: ${parsed.label} | query: ${JSON.stringify(params.query)} | ${parsed.hits.length} result(s) | ${parsed.ms}ms`;
 					const note = parsed.note ? `\nNote: ${parsed.note}` : "";
 					const body = parsed.hits.length ? formatHits(parsed.hits, maxContentChars) : "No results.";
@@ -139,8 +140,8 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "web_fetch",
 		label: "Web Fetch",
-		description: "Fetch a single URL and return its cleaned article content (markdown/text) using Firecrawl, Exa, Tavily or AnySearch.",
-		promptSnippet: "Fetch and clean the main content of a URL (Firecrawl/Exa/Tavily/AnySearch)",
+		description: "Fetch a single URL and return its cleaned article content (markdown/text) using Firecrawl, Exa, Tavily, AnySearch or a headless Firefox renderer.",
+		promptSnippet: "Fetch and clean the main content of a URL (Firecrawl/Exa/Tavily/AnySearch, Firefox fallback)",
 		parameters: WebFetchParams,
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const config = loadConfig(ctx.cwd);
@@ -167,7 +168,8 @@ export default function (pi: ExtensionAPI) {
 				onUpdate?.({ content: [{ type: "text", text: `Fetching with ${candidate.provider.label}…` }], details: {} });
 				try {
 					const parsed = await fetchOnce(exec, candidate.provider, candidate.runtime, url, timeoutMs, signal);
-					if (!parsed.content.trim() && candidates.length > 1) continue;
+					const isLast = candidate === candidates[candidates.length - 1];
+					if (!parsed.content.trim() && !isLast) continue;
 					attempts.push({ provider: parsed.provider, label: parsed.label, ok: true, ms: parsed.ms });
 					const meta = `Provider: ${parsed.label} | ${parsed.url || url}${parsed.title ? `\nTitle: ${parsed.title}` : ""}`;
 					return {

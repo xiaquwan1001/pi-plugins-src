@@ -15,12 +15,16 @@
  *   anysearch  POST https://api.anysearch.com/v1/search
  */
 import type { Runtime } from "./config.js";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export interface CurlSpec {
 	/** curl arguments, WITHOUT the leading "curl" and WITHOUT shared -sS/-w flags. */
 	args: string[];
 	/** Secret values to redact from logs / error messages. */
 	redact: string[];
+	/** Executable to run; defaults to "curl". Set for local helper scripts (e.g. the Firefox renderer). */
+	command?: string;
 }
 
 export interface SearchHit {
@@ -51,6 +55,8 @@ export interface Provider {
 	capabilities: { search: boolean; fetch: boolean };
 	/** Whether the provider refuses to work without an API key. */
 	requiresKey: boolean;
+	/** Sort after every non-fallback provider regardless of priority. */
+	fallback?: boolean;
 	configured(runtime: Runtime): boolean;
 	/** Short human description of what is missing to be usable. */
 	requirement(runtime: Runtime): string | undefined;
@@ -432,7 +438,56 @@ const anysearch: Provider = {
 	},
 };
 
-export const providers: Provider[] = [firecrawl, brave, exa, tavily, brightdata, anysearch];
+/* ------------------------------------------------------------------- browser */
+
+const HELPER_PATH = fileURLToPath(new URL("./bin/browserfetch.mjs", import.meta.url));
+const FIREFOX_BIN = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
+
+/**
+ * Last-resort renderer: drives headless Firefox over WebDriver BiDi (no
+ * geckodriver, no API key). Used when every HTTP API fails — WAF/JS-blocked
+ * pages, challenge interstitials, or exhausted quotas. Always sorted last.
+ */
+const browser: Provider = {
+	id: "browser",
+	label: "Firefox (headless)",
+	docs: "https://www.w3.org/TR/webdriver-bidi/",
+	capabilities: { search: true, fetch: true },
+	requiresKey: false,
+	fallback: true,
+	configured: () => existsSync(HELPER_PATH) && existsSync(FIREFOX_BIN),
+	requirement: () => {
+		if (!existsSync(HELPER_PATH)) return `helper script ${HELPER_PATH}`;
+		if (!existsSync(FIREFOX_BIN)) return `firefox binary ${FIREFOX_BIN} (set PI_FIREFOX_BIN)`;
+		return undefined;
+	},
+	search(rt, query, limit) {
+		void rt;
+		return { command: process.execPath, args: [HELPER_PATH, "search", query, "--limit", String(limit)], redact: [] };
+	},
+	parseSearch(raw) {
+		const r = asRecord(raw);
+		const hits = asArray(r?.hits).map((item) => {
+			const rec = asRecord(item) ?? {};
+			return {
+				title: str(rec.title) || str(rec.url),
+				url: str(rec.url),
+				snippet: str(rec.snippet) || undefined,
+			} satisfies SearchHit;
+		});
+		return { hits: hits.filter((h) => h.url.startsWith("http")) };
+	},
+	fetch(rt, url) {
+		void rt;
+		return { command: process.execPath, args: [HELPER_PATH, "fetch", url], redact: [] };
+	},
+	parseFetch(raw) {
+		const r = asRecord(raw) ?? {};
+		return { url: str(r.url), title: str(r.title), content: str(r.content) };
+	},
+};
+
+export const providers: Provider[] = [firecrawl, brave, exa, tavily, brightdata, anysearch, browser];
 
 export function getProvider(id: string): Provider | undefined {
 	return providers.find((p) => p.id === id.toLowerCase());

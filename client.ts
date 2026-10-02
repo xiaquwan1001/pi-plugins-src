@@ -116,6 +116,11 @@ function extractError(outcome: CurlOutcome, raw: unknown): string | undefined {
 }
 
 export async function runCurl(exec: ExecFn, spec: CurlSpec, timeoutMs: number, signal?: AbortSignal): Promise<CurlOutcome> {
+	if (spec.command && spec.command !== "curl") {
+		// Local helper script: no curl flags, no HTTP status marker. Exit code 0 => 200.
+		const result = await exec(spec.command, spec.args, { signal, timeout: timeoutMs + 15_000 });
+		return { status: result.code === 0 ? 200 : 500, body: result.stdout, stderr: result.stderr, code: result.code, killed: !!result.killed };
+	}
 	const args = [
 		"-sS",
 		"--compressed",
@@ -215,7 +220,12 @@ function candidates(config: WebSearchConfig, capability: "search" | "fetch"): Ca
 	return providers
 		.map((provider) => ({ provider, runtime: resolveRuntime(provider.id, config) }))
 		.filter(({ provider, runtime }) => runtime.enabled && provider.capabilities[capability] && provider.configured(runtime))
-		.sort((a, b) => a.runtime.priority - b.runtime.priority || providers.indexOf(a.provider) - providers.indexOf(b.provider));
+		.sort(
+			(a, b) =>
+				Number(!!a.provider.fallback) - Number(!!b.provider.fallback) ||
+				a.runtime.priority - b.runtime.priority ||
+				providers.indexOf(a.provider) - providers.indexOf(b.provider),
+		);
 }
 
 export function searchCandidates(config: WebSearchConfig): Candidate[] {
