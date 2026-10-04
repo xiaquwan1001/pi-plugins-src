@@ -29,10 +29,14 @@ Keyword search across the configured backends.
 
 `auto` tries each configured provider in priority order until one returns results, and reports the attempts that failed. If every backend fails, the error lists each provider's reason (HTTP code + vendor message + a human hint).
 
+On a **blocked/challenge** failure (403/captcha/WAF signals that are not network or quota errors), the remaining backends are auto-reordered: proxy backends that can bypass WAFs (`brightdata`, `firecrawl`) go first, then the Firefox renderer, then plain APIs.
+
 ### `web_fetch`
 Fetch a single URL and return cleaned article content.
 - `url` (string, required)
 - `provider` (default `auto`; skips providers without extraction support)
+
+Failures are classified as network / quota / challenge / other. A domain whose extraction fails for **non-network, non-quota** reasons is **auto-marked for the session**: later `web_fetch` calls for that domain try the Firefox renderer first (free, no credits), then the bypass-capable backends, then the rest, and the result notes the mark.
 
 ### `web_providers`
 - `action: "list"` — show each backend's configuration state, key source, capabilities and config path.
@@ -117,11 +121,15 @@ the JSON file is plain text and easy to leave world-readable.
 When every HTTP API fails — WAF / Cloudflare interstitials, JS-only pages,
 exhausted quotas — `auto` mode ends with a **headless Firefox** renderer. It
 drives the system Firefox over WebDriver BiDi via `bin/browserfetch.mjs`
-(no geckodriver, no npm deps, node >= 22) and is always sorted **last**, so it
-costs nothing until a normal provider actually fails.
+(no geckodriver, no npm deps, node >= 22) and is always sorted **last** (or
+first for auto-marked domains, see `web_fetch`), so it costs nothing until a
+normal provider actually fails. NOTE: headless Firefox may still be detected
+by Cloudflare-class challenges — proxy backends (`firecrawl`/`brightdata`)
+can bypass some WAFs and are tried before it on challenge failures; headed
+rendering is available via `PI_FIREFOX_HEADED=1` for stubborn sites.
 
 - launched per call with its own temporary profile (`~/pi-firefox/browserfetch-*`),
-  so it coexists with the desktop Firefox and the firefox-devtools MCP;
+  which it removes on exit, so it coexists with the desktop Firefox;
 - `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` are injected into the profile;
 - search uses `https://cn.bing.com/search` (override with `BROWSERFETCH_SEARCH_URL`),
   fetch waits out bot-challenge pages and extracts `article` / `main` / `body` text;

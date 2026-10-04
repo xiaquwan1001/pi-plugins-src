@@ -17,10 +17,14 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { providers, type SearchHit } from "./providers.js";
 import {
-	formatHits,
+	challengeOrder,
+	classifyFailure,
 	fetchCandidates,
 	fetchOnce,
+	formatHits,
 	getProvider,
+	isMarkWorthy,
+	markedDomainOrder,
 	providerSummary,
 	searchCandidates,
 	searchOnce,
@@ -46,7 +50,8 @@ const WebSearchParams = Type.Object({
 	query: Type.String({ description: "Search keywords / question. Chinese or English." }),
 	provider: Type.Optional(
 		StringEnum(PROVIDER_IDS, {
-			description: "'auto' (default) tries every configured provider in priority order until one succeeds.",
+			description:
+				"'auto' (default) tries every configured provider in priority order until one succeeds. Use 'browser' to force the local headless Firefox renderer (no API credits; may not pass Cloudflare; set PI_FIREFOX_HEADED=1 env for headed rendering).",
 		}),
 	),
 	limit: Type.Optional(Type.Number({ description: "Max results (default 5, provider caps apply)." })),
@@ -58,7 +63,7 @@ const WebSearchParams = Type.Object({
 const WebFetchParams = Type.Object({
 	url: Type.String({ description: "Absolute http(s) URL of the article to extract." }),
 	provider: Type.Optional(
-		StringEnum(PROVIDER_IDS, { description: "'auto' (default) tries configured providers that support extraction." }),
+		StringEnum(PROVIDER_IDS, { description: "'auto' (default) tries configured providers that support extraction. 'browser' forces the local headless Firefox renderer (may not pass Cloudflare)." }),
 	),
 });
 
@@ -72,17 +77,22 @@ const WebProvidersParams = Type.Object({
 export default function (pi: ExtensionAPI) {
 	const exec: ExecFn = (command, args, options) => pi.exec(command, args, options);
 
+	// Session-level memory (plan C): domains whose extraction failed for
+	// non-network/non-quota reasons. Later fetches try the browser renderer first.
+	const markedDomains = new Set<string>();
+
 	/* ------------------------------------------------------------- web_search */
 	pi.registerTool({
 		name: "web_search",
 		label: "Web Search",
 		description:
-			"Search the web for articles by keyword across multiple backends (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch, Firefox). Returns titles, URLs, snippets and optionally extracted article content. Credentials come from env vars or ~/.pi/agent/web-search.json.",
+			"Search the web for articles by keyword across multiple backends (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch, Firefox). Returns titles, URLs, snippets and optionally extracted article content. On blocked/challenge failures the remaining backends are auto-reordered to try proxy backends (Bright Data/Firecrawl, which can bypass WAFs) and the headless Firefox renderer before plain APIs. Credentials come from env vars or ~/.pi/agent/web-search.json.",
 		promptSnippet: "Keyword web search across configured providers (Firecrawl/Brave/Exa/Tavily/Bright Data/AnySearch)",
 		promptGuidelines: [
 			"Use web_search when the user asks to search the internet or find articles/links on a topic.",
 			"Use web_providers with action='list' or action='test' when web_search fails, to diagnose which backend is misconfigured or unreachable.",
 			"Use web_fetch to read the full content of a specific URL returned by web_search.",
+			"WAF/anti-bot sites: web_fetch auto-marks domains whose extraction failed for non-network/non-quota reasons and retries with the Firefox renderer first next time; pass provider='browser' to force it immediately.",
 		],
 		parameters: WebSearchParams,
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -109,14 +119,19 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const attempts: Attempt[] = [];
-			for (const candidate of candidates) {
+			let idx = 0;
+			while (idx < candidates.length) {
+				const candidate = candidates[idx];
 				if (signal?.aborted) throw new Error("Cancelled");
 				onUpdate?.({ content: [{ type: "text", text: `Searching with ${candidate.provider.label}…` }], details: {} });
 				try {
 					const parsed = await searchOnce(exec, candidate.provider, candidate.runtime, params.query, limit, includeContent, timeoutMs, signal);
 					attempts.push({ provider: parsed.provider, label: parsed.label, ok: true, ms: parsed.ms, hits: parsed.hits.length, note: parsed.note });
-					const isLast = candidate === candidates[candidates.length - 1];
-					if (parsed.hits.length === 0 && !isLast) continue;
+					const isLast = idx === candidates.length - 1;
+					if (parsed.hits.length === 0 && !isLast) {
+						idx++;
+						continue;
+					}
 					const header = `Provider: ${parsed.label} | query: ${JSON.stringify(params.query)} | ${parsed.hits.length} result(s) | ${parsed.ms}ms`;
 					const note = parsed.note ? `\nNote: ${parsed.note}` : "";
 					const body = parsed.hits.length ? formatHits(parsed.hits, maxContentChars) : "No results.";
@@ -127,7 +142,15 @@ export default function (pi: ExtensionAPI) {
 						details: { provider: parsed.provider, query: params.query, results: parsed.hits, attempts },
 					};
 				} catch (error) {
-					attempts.push({ provider: candidate.provider.id, label: candidate.provider.label, ok: false, ms: 0, error: error instanceof Error ? error.message : String(error) });
+					const message = error instanceof Error ? error.message : String(error);
+					attempts.push({ provider: candidate.provider.id, label: candidate.provider.label, ok: false, ms: 0, error: message });
+					idx++;
+					// Plan B: a challenge/blocked failure means the remaining plain APIs will
+					// mostly burn time too — reorder so bypass-capable backends (proxy
+					// networks) and the renderer are tried next, before plain APIs.
+					if (requested === "auto" && classifyFailure(message) === "challenge") {
+						candidates = [...candidates.slice(0, idx), ...challengeOrder(candidates.slice(idx))];
+					}
 				}
 			}
 
@@ -140,7 +163,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "web_fetch",
 		label: "Web Fetch",
-		description: "Fetch a single URL and return its cleaned article content (markdown/text) using Firecrawl, Exa, Tavily, AnySearch or a headless Firefox renderer.",
+		description: "Fetch a single URL and return its cleaned article content (markdown/text) using Firecrawl, Exa, Tavily, AnySearch or a headless Firefox renderer. If extraction for a domain fails for non-network/non-quota reasons, it is auto-marked for this session and later fetches try the Firefox renderer first. Headless Firefox may still fail Cloudflare-class challenges — proxy backends (Firecrawl/Bright Data) can bypass some WAFs.",
 		promptSnippet: "Fetch and clean the main content of a URL (Firecrawl/Exa/Tavily/AnySearch, Firefox fallback)",
 		parameters: WebFetchParams,
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -162,24 +185,56 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (candidates.length === 0) throw new Error("No provider with extraction support is configured. Run /websearch help.");
 
+			let domain = "";
+			try {
+				domain = new URL(url).hostname.toLowerCase();
+			} catch {
+				/* unreachable: url already validated above */
+			}
+			const reordered = requested === "auto" && domain !== "" && markedDomains.has(domain);
+			if (reordered) candidates = markedDomainOrder(candidates);
+
 			const attempts: Attempt[] = [];
-			for (const candidate of candidates) {
+			const markIfWorthy = (): void => {
+				const failed = attempts.filter((a) => !a.ok);
+				if (domain && failed.some((a) => isMarkWorthy(classifyFailure(a.error ?? "")))) markedDomains.add(domain);
+			};
+
+			let idx = 0;
+			while (idx < candidates.length) {
+				const candidate = candidates[idx];
 				if (signal?.aborted) throw new Error("Cancelled");
 				onUpdate?.({ content: [{ type: "text", text: `Fetching with ${candidate.provider.label}…` }], details: {} });
 				try {
 					const parsed = await fetchOnce(exec, candidate.provider, candidate.runtime, url, timeoutMs, signal);
-					const isLast = candidate === candidates[candidates.length - 1];
-					if (!parsed.content.trim() && !isLast) continue;
+					const isLast = idx === candidates.length - 1;
+					if (!parsed.content.trim() && !isLast) {
+						idx++;
+						continue;
+					}
 					attempts.push({ provider: parsed.provider, label: parsed.label, ok: true, ms: parsed.ms });
-					const meta = `Provider: ${parsed.label} | ${parsed.url || url}${parsed.title ? `\nTitle: ${parsed.title}` : ""}`;
+					// Learning case: the renderer rescued a domain the APIs could not — mark it.
+					if (parsed.provider === "browser") markIfWorthy();
+					const note = reordered ? `\nNote: ${domain} is marked this session (earlier extraction failed for non-network/non-quota reasons); the local Firefox renderer was tried first.` : "";
+					const meta = `Provider: ${parsed.label} | ${parsed.url || url}${parsed.title ? `\nTitle: ${parsed.title}` : ""}${note}`;
 					return {
 						content: [{ type: "text", text: truncate(`${meta}\n\n${parsed.content}`, maxContentChars) }],
 						details: { provider: parsed.provider, url, title: parsed.title, attempts },
 					};
 				} catch (error) {
-					attempts.push({ provider: candidate.provider.id, label: candidate.provider.label, ok: false, ms: 0, error: error instanceof Error ? error.message : String(error) });
+					const message = error instanceof Error ? error.message : String(error);
+					attempts.push({ provider: candidate.provider.id, label: candidate.provider.label, ok: false, ms: 0, error: message });
+					idx++;
+					// Plan B: same challenge fast-jump as web_search.
+					if (requested === "auto" && classifyFailure(message) === "challenge") {
+						candidates = [...candidates.slice(0, idx), ...challengeOrder(candidates.slice(idx))];
+					}
 				}
 			}
+			// Plan C: everything failed — remember the domain when the failures were
+			// not plain network/quota problems (those resolve on their own; WAF
+			// hostility does not).
+			markIfWorthy();
 			const report = attempts.map((a) => `- ${a.label}: ${a.ok ? `${a.ms}ms` : a.error}`).join("\n");
 			throw new Error(`All providers failed to fetch ${url}:\n${report}`);
 		},

@@ -4,7 +4,7 @@
  *
  * Spawned as a LAST-RESORT fallback by the `browser` provider. Speaks WebDriver
  * BiDi directly over a native WebSocket (node >= 22, no geckodriver, no deps),
- * so it also works while the desktop Firefox / firefox-devtools MCP is running.
+ * so it also works while the desktop Firefox is running.
  *
  *   browserfetch.mjs fetch  <url>   [--timeout 30000]
  *   browserfetch.mjs search <query> [--timeout 30000] [--limit 8]

@@ -216,6 +216,47 @@ export interface Candidate {
 	runtime: Runtime;
 }
 
+export type FailureKind = "network" | "quota" | "challenge" | "other";
+
+/**
+ * Classify a scrubbed failure message thrown by searchOnce/fetchOnce.
+ * Status codes are checked BEFORE keywords: the httpHint for 403 itself
+ * contains "quota"/"blocked", so keyword-first matching would mis-sort it.
+ */
+export function classifyFailure(message: string): FailureKind {
+	const m = message.toLowerCase();
+	if (m.startsWith("http 0") || /no http response|\bnetwork\b|\bdns\b|\btls\b|timed? ?out|econn|enotfound|etimedout|connection refused|certificate/i.test(message)) {
+		return "network";
+	}
+	if (m.startsWith("http 401") || m.startsWith("http 402") || m.startsWith("http 429")) return "quota";
+	if (/quota|payment|credit|balance|subscription|rate.?limit|usage limit|api key|token/i.test(m)) return "quota";
+	if (/\b403\b|forbidden|cloudflare|captcha|challenge|just a moment|verify you|are you (a|an) |robot|incapsula|sucuri|\bwaf\b|bot protection|access denied|\bblocked\b/i.test(m)) {
+		return "challenge";
+	}
+	return "other";
+}
+
+/** Failures worth remembering a domain for: anything except network/quota. */
+export function isMarkWorthy(kind: FailureKind): boolean {
+	return kind === "challenge" || kind === "other";
+}
+
+/** Stable reorder on challenge: bypass-capable API backends first, then the browser renderer, then the rest. */
+export function challengeOrder(list: Candidate[]): Candidate[] {
+	const bypass = list.filter((c) => !!c.provider.bypass && c.provider.id !== "browser");
+	const renderer = list.filter((c) => c.provider.id === "browser");
+	const rest = list.filter((c) => !c.provider.bypass && c.provider.id !== "browser");
+	return [...bypass, ...renderer, ...rest];
+}
+
+/** Stable reorder for previously-marked domains: browser first (free, no credits), then bypass backends, then the rest. */
+export function markedDomainOrder(list: Candidate[]): Candidate[] {
+	const renderer = list.filter((c) => c.provider.id === "browser");
+	const bypass = list.filter((c) => !!c.provider.bypass && c.provider.id !== "browser");
+	const rest = list.filter((c) => !c.provider.bypass && c.provider.id !== "browser");
+	return [...renderer, ...bypass, ...rest];
+}
+
 function candidates(config: WebSearchConfig, capability: "search" | "fetch"): Candidate[] {
 	return providers
 		.map((provider) => ({ provider, runtime: resolveRuntime(provider.id, config) }))

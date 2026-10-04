@@ -57,6 +57,8 @@ export interface Provider {
 	requiresKey: boolean;
 	/** Sort after every non-fallback provider regardless of priority. */
 	fallback?: boolean;
+	/** Runs through the vendor's proxy network — can bypass WAF/bot challenges (Bright Data, Firecrawl). */
+	bypass?: boolean;
 	configured(runtime: Runtime): boolean;
 	/** Short human description of what is missing to be usable. */
 	requirement(runtime: Runtime): string | undefined;
@@ -146,6 +148,7 @@ const firecrawl: Provider = {
 	docs: "https://docs.firecrawl.dev/features/search",
 	capabilities: { search: true, fetch: true },
 	requiresKey: true,
+	bypass: true,
 	configured: (rt) => !!rt.apiKey,
 	requirement: (rt) => (rt.apiKey ? undefined : "FIRECRAWL_API_KEY (or providers.firecrawl.apiKey)"),
 	search(rt, query, limit, includeContent) {
@@ -347,6 +350,7 @@ const brightdata: Provider = {
 	docs: "https://docs.brightdata.com/scraping-automation/serp-api/introduction",
 	capabilities: { search: true, fetch: false },
 	requiresKey: true,
+	bypass: true,
 	configured: (rt) => !!rt.apiKey && !!rt.zone,
 	requirement: (rt) => {
 		if (!rt.apiKey) return "BRIGHTDATA_API_KEY (or providers.brightdata.apiKey)";
@@ -447,6 +451,8 @@ const FIREFOX_BIN = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
  * Last-resort renderer: drives headless Firefox over WebDriver BiDi (no
  * geckodriver, no API key). Used when every HTTP API fails — WAF/JS-blocked
  * pages, challenge interstitials, or exhausted quotas. Always sorted last.
+ * Headless: may still be detected by Cloudflare-class challenges; set
+ * PI_FIREFOX_HEADED=1 for real (headed) rendering on stubborn sites.
  */
 const browser: Provider = {
 	id: "browser",
