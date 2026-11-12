@@ -15,7 +15,10 @@
  * On failure prints { "error": "..." } and exits non-zero.
  *
  * Env: PI_FIREFOX_BIN (default /usr/bin/firefox), PI_FIREFOX_HEADED=1,
+ *      PI_FIREFOX_PROFILE (persistent profile dir, keeps logins),
  *      HTTPS_PROXY/HTTP_PROXY/NO_PROXY (injected into the profile).
+ * Flags: --headed / --headless override the env/marker switch.
+ *        Marker file <BASE_DIR>/headed forces headed rendering when set.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -24,11 +27,32 @@ import os from "node:os";
 import path from "node:path";
 
 const BIN = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
-const HEADED = process.env.PI_FIREFOX_HEADED === "1";
 const BASE_DIR = path.join(os.homedir(), "pi-firefox");
 
 const argv = process.argv.slice(2);
 const mode = argv[0];
+
+/*
+ * 显示模式优先级：--headed/--headless 参数 > PI_FIREFOX_HEADED(1/0) > 标记文件
+ * <BASE_DIR>/headed 是否存在。标记文件让运行中的 pi 会话不必重启即可切到真实渲染：
+ *   touch ~/pi-firefox/headed   # 之后每次抓取都用有头 Firefox
+ *   rm -f ~/pi-firefox/headed   # 回到无头
+ */
+const HEADED = argv.includes("--headed")
+	? true
+	: argv.includes("--headless")
+		? false
+		: process.env.PI_FIREFOX_HEADED === "1"
+			? true
+			: process.env.PI_FIREFOX_HEADED === "0"
+				? false
+				: fs.existsSync(path.join(BASE_DIR, "headed"));
+
+/*
+ * PI_FIREFOX_PROFILE=/path/to/dir 使用持久 profile（保留登录态/cookie），
+ * 进程退出时不删除该目录；未设置则用一次性临时 profile。
+ */
+const CUSTOM_PROFILE = process.env.PI_FIREFOX_PROFILE ? path.resolve(process.env.PI_FIREFOX_PROFILE) : null;
 function flag(name, fallback) {
 	const i = argv.indexOf(`--${name}`);
 	return i >= 0 && argv[i + 1] ? argv[i + 1] : fallback;
@@ -102,7 +126,7 @@ function seedPrefs(profile) {
 
 /* ------------------------------------------------------------------ BiDi */
 
-const profile = path.join(BASE_DIR, `browserfetch-${process.pid}-${Date.now()}`);
+const profile = CUSTOM_PROFILE ?? path.join(BASE_DIR, `browserfetch-${process.pid}-${Date.now()}`);
 let ff = null;
 let cleaned = false;
 function cleanup() {
@@ -111,9 +135,11 @@ function cleanup() {
 	try {
 		if (ff && ff.exitCode === null) ff.kill("SIGKILL");
 	} catch { /* ignore */ }
-	try {
-		fs.rmSync(profile, { recursive: true, force: true });
-	} catch { /* ignore */ }
+	if (!CUSTOM_PROFILE) {
+		try {
+			fs.rmSync(profile, { recursive: true, force: true });
+		} catch { /* ignore */ }
+	}
 }
 process.on("exit", cleanup);
 process.on("SIGTERM", () => { cleanup(); process.exit(143); });

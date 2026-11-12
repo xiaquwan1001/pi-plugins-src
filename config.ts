@@ -9,7 +9,15 @@
  *   5. <cwd>/.env
  *   6. process.env
  *
- * Recommended: keep keys in `~/.pi/agent/web-search.env` (created with 0600):
+ * Credentials may also live in the system keyring (libsecret via `secret-tool`),
+ * which takes precedence over env files (but not over an explicit JSON apiKey):
+ *
+ *   secret-tool store --label "pi web-search brightdata apiKey" \
+ *     service pi-web-search provider brightdata field apiKey
+ *
+ * Set WEBSEARCH_KEYRING=0 to disable keyring lookups/writes entirely.
+ *
+ * Fallback: keep keys in `~/.pi/agent/web-search.env` (created with 0600):
  *
  *   FIRECRAWL_API_KEY=fc-...
  *   BRAVE_API_KEY=...
@@ -30,6 +38,7 @@
  *   "providers": { "firecrawl": { "apiKey": "...", "priority": 10 } }
  * }
  */
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -62,6 +71,63 @@ export const ENV_KEYS: Record<string, { key?: string[]; zone?: string[] }> = {
 	brightdata: { key: ["BRIGHTDATA_API_KEY", "BRIGHT_DATA_API_KEY"], zone: ["BRIGHTDATA_ZONE", "BRIGHT_DATA_ZONE"] },
 	anysearch: { key: ["ANYSEARCH_API_KEY"] },
 };
+
+/* ----------------------------------------------------------------- keyring */
+
+/** libsecret attribute set used for every pi web-search credential. */
+export const KEYRING_SERVICE = "pi web-search";
+
+const keyringCache = new Map<string, string | undefined>();
+
+/** WEBSEARCH_KEYRING=0/false/off disables all keyring access. */
+export function keyringEnabled(): boolean {
+	const flag = (process.env.WEBSEARCH_KEYRING ?? "").trim().toLowerCase();
+	return !(flag === "0" || flag === "false" || flag === "off" || flag === "no");
+}
+
+function keyringAttrs(providerId: string, kind: "key" | "zone"): string[] {
+	return ["service", KEYRING_SERVICE, "provider", providerId, "field", kind === "key" ? "apiKey" : "zone"];
+}
+
+/** Read a credential from the system keyring (secret-tool lookup). Memoised per process. */
+export function keyringLookup(providerId: string, kind: "key" | "zone"): string | undefined {
+	const cacheKey = `${providerId}:${kind}`;
+	if (keyringCache.has(cacheKey)) return keyringCache.get(cacheKey);
+	let value: string | undefined;
+	if (keyringEnabled()) {
+		try {
+			const out = execFileSync("secret-tool", ["lookup", ...keyringAttrs(providerId, kind)], {
+				encoding: "utf8",
+				timeout: 5000,
+				stdio: ["ignore", "pipe", "ignore"],
+			}).trim();
+			if (out) value = out;
+		} catch {
+			value = undefined; // secret-tool missing / no entry / no session bus
+		}
+	}
+	keyringCache.set(cacheKey, value);
+	return value;
+}
+
+/** Store a credential in the system keyring. Returns false when unavailable. */
+export function keyringStore(providerId: string, kind: "key" | "zone", value: string): boolean {
+	if (!keyringEnabled()) return false;
+	const label = `pi ${KEYRING_SERVICE} ${providerId} ${kind === "key" ? "apiKey" : "zone"}`;
+	try {
+		const res = spawnSync("secret-tool", ["store", "--label", label, ...keyringAttrs(providerId, kind)], {
+			input: `${value}\n`,
+			encoding: "utf8",
+			timeout: 5000,
+			stdio: ["pipe", "ignore", "ignore"],
+		});
+		if (res.status !== 0) return false;
+	} catch {
+		return false;
+	}
+	keyringCache.set(`${providerId}:${kind}`, value);
+	return true;
+}
 
 function readJsonFile(path: string): WebSearchConfig | undefined {
 	try {
@@ -169,9 +235,17 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 	const pc = config.providers?.[providerId] ?? {};
 	const spec = ENV_KEYS[providerId] ?? {};
 
-	// Nested JSON apiKey wins, then env vars from .env / process.env / flat JSON.
+	// Nested JSON apiKey wins, then the system keyring, then env vars from
+	// .env / process.env / flat JSON (kept as fallback for older setups).
 	let apiKey = pc.apiKey && pc.apiKey.trim() ? pc.apiKey.trim() : undefined;
 	let keySource = apiKey ? "config" : "none";
+	if (!apiKey) {
+		const fromKeyring = keyringLookup(providerId, "key");
+		if (fromKeyring) {
+			apiKey = fromKeyring;
+			keySource = "keyring:secret-tool";
+		}
+	}
 	if (!apiKey) {
 		const found = lookupEnv(config, spec.key);
 		if (found) {
@@ -181,6 +255,7 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 	}
 
 	let zone = pc.zone && pc.zone.trim() ? pc.zone.trim() : undefined;
+	if (!zone) zone = keyringLookup(providerId, "zone");
 	if (!zone) {
 		const found = lookupEnv(config, spec.zone);
 		if (found) zone = found.value;
@@ -232,10 +307,17 @@ export function setEnvValue(name: string, value: string): string {
 	return path;
 }
 
-/** Save an api key / zone for a provider into the global .env file. */
+/**
+ * Save an api key / zone for a provider. Goes to the system keyring when
+ * available (libsecret), otherwise falls back to the global .env file.
+ */
 export function saveCredential(providerId: string, kind: "key" | "zone", value: string): { path: string; varName: string } {
 	const varName = providerEnvName(providerId, kind);
 	if (!varName) throw new Error(`Provider "${providerId}" has no ${kind} env var.`);
+	if (keyringStore(providerId, kind, value)) {
+		process.env[varName] = value;
+		return { path: `keyring (service "${KEYRING_SERVICE}", provider ${providerId})`, varName };
+	}
 	return { path: setEnvValue(varName, value), varName };
 }
 

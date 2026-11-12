@@ -59,9 +59,22 @@ Failures are classified as network / quota / challenge / other. A domain whose e
 
 ## Configuration
 
-**Recommended: a `.env` file.** Put credentials in `~/.pi/agent/web-search.env`
-(created with mode `0600`). This is what `/websearch key …` and
-`websearch key …` write to.
+**Recommended: the system keyring.** Credentials stored in libsecret (GNOME
+keyring) are read through `secret-tool` and take precedence over every env
+file. `/websearch key …` and `websearch key …` write here when keyring access
+works (they fall back to the `.env` file otherwise).
+
+```bash
+printf '%s\n' '<api-key>' | secret-tool store --label 'pi web-search brightdata apiKey' \
+  service 'pi web-search' provider brightdata field apiKey
+secret-tool lookup service 'pi web-search' provider brightdata field apiKey
+```
+
+Attributes are always `service=pi web-search`, `provider=<id>`,
+`field=apiKey|zone`. Set `WEBSEARCH_KEYRING=0` to disable keyring access.
+
+**Fallback: a `.env` file.** Put credentials in `~/.pi/agent/web-search.env`
+(created with mode `0600`).
 
 ```dotenv
 # ~/.pi/agent/web-search.env
@@ -89,12 +102,16 @@ WEBSEARCH_MAX_CONTENT_CHARS=20000 # optional
 
 Credentials are resolved in this order (highest priority last):
 
-1. flat `*_API_KEY` keys inside the JSON config (legacy)
-2. `~/.pi/agent/.env`
-3. `~/.pi/agent/web-search.env` ← recommended
-4. `<cwd>/.pi/web-search.env`
-5. `<cwd>/.env`
-6. `process.env`
+1. nested `providers.<id>.apiKey` in the JSON config
+2. flat `*_API_KEY` keys inside the JSON config (legacy)
+3. `~/.pi/agent/.env`
+4. `~/.pi/agent/web-search.env`
+5. `<cwd>/.pi/web-search.env`
+6. `<cwd>/.env`
+7. `process.env`
+
+Any of 2–7 is skipped when the same credential is present in the system
+keyring (`service=pi web-search`, `provider=<id>`, `field=apiKey|zone`).
 
 An optional JSON config still exists for advanced settings (priority, baseUrl,
 enabled). Config file shape:

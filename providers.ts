@@ -16,6 +16,8 @@
  */
 import type { Runtime } from "./config.js";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface CurlSpec {
@@ -446,17 +448,28 @@ const anysearch: Provider = {
 
 const HELPER_PATH = fileURLToPath(new URL("./bin/browserfetch.mjs", import.meta.url));
 const FIREFOX_BIN = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
+/** 标记文件：存在即用有头（真实渲染）Firefox，运行中也能切。 */
+const FIREFOX_HEADED_MARKER = join(homedir(), "pi-firefox", "headed");
+
+function firefoxHeaded(): boolean {
+	const env = process.env.PI_FIREFOX_HEADED;
+	if (env === "1") return true;
+	if (env === "0") return false;
+	return existsSync(FIREFOX_HEADED_MARKER);
+}
 
 /**
- * Last-resort renderer: drives headless Firefox over WebDriver BiDi (no
- * geckodriver, no API key). Used when every HTTP API fails — WAF/JS-blocked
- * pages, challenge interstitials, or exhausted quotas. Always sorted last.
- * Headless: may still be detected by Cloudflare-class challenges; set
- * PI_FIREFOX_HEADED=1 for real (headed) rendering on stubborn sites.
+ * Last-resort renderer: drives Firefox over WebDriver BiDi (no geckodriver, no
+ * API key, no Chromium anywhere in the stack). Used when every HTTP API fails —
+ * WAF/JS-blocked pages, challenge interstitials, or exhausted quotas. Sorted last.
+ * 无头默认；`touch ~/pi-firefox/headed`（或 PI_FIREFOX_HEADED=1）切有头真实渲染，
+ * 删掉标记即回无头。PI_FIREFOX_PROFILE=<dir> 复用登录态。
  */
 const browser: Provider = {
 	id: "browser",
-	label: "Firefox (headless)",
+	get label() {
+		return firefoxHeaded() ? "Firefox (headed)" : "Firefox (headless)";
+	},
 	docs: "https://www.w3.org/TR/webdriver-bidi/",
 	capabilities: { search: true, fetch: true },
 	requiresKey: false,

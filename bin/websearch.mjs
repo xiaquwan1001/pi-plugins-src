@@ -217,7 +217,7 @@ Usage:
   websearch test [provider]
   websearch search "query" [--provider <id>] [--limit <n>] [--no-content]
   websearch fetch <url> [--provider <id>]
-  websearch key <provider> <key>     (writes to ${GLOBAL_ENV_PATH})
+  websearch key <provider> <key>     (system keyring; falls back to ${GLOBAL_ENV_PATH})
   websearch default <provider|auto>
 
 Providers: ${providers.map((p) => p.id).join(", ")}
