@@ -110,6 +110,6 @@ msg="$*"
 for s in $(targets); do
   if ! send_msg "$s" "$msg" "$dry"; then
     [ "$all" = "1" ] && { printf '[%s] SKIP %s（%s）\n' "$(date '+%F %T')" "$s" "$(pane_state "$s")" >>"$BOOT_ALERTS"; continue; }
-    die "$s $(pane_state "$s")（续接交给 watchdog：10 分钟内自动重生，或 pi-run --now）"
+    die "$s $(pane_state "$s")（续接交给 watchdog：10 分钟内自动重生；要立刻起用 pi-ctl run）"
   fi
 done

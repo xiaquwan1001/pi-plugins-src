@@ -3,7 +3,7 @@
 2026-11-11 精简重构；旧版（每项目一个 tmux 会话 + `boot-agents.conf`）归档在 `.bak/2026-11-11-simplify/`。
 **2026-11-19 起改为全天可用**：不再有「只在 04:00–12:00 开机那一轮」与「用户优先观察」——
 **但 14:30 恢复了「用户已在桌面就不自动拉起」**（登录时 user manager 先起、桌面 session 晚十几秒注册，
-误拉 `boot-home` 的根因）；现在自动拉起只发生在「开机了但没人登录桌面」时，其余一律手动 `pi-run`。
+误拉 `boot-home` 的根因）；现在自动拉起只发生在「开机了但没人登录桌面」时，其余一律手动 `pi-ctl`（旧名 pi-run）。
 会话按目录分：`$HOME` = 总管 `boot-home`（跨项目、派 fabric 子代理）；**项目目录 = 项目专项 `boot-<slug>`**
 （cwd=项目根，自然吃该仓 `AGENTS.md`/`.pi`）。夜间 23:00 通知所有会话收尾，按断电时刻截断。
 
@@ -11,7 +11,7 @@
 
 ```
 run.sh         拉起/接管一个会话：门禁 → 网络探测 → 网关保活 → tmux 起 agent
-               --auto（systemd/开机）· --now（= pi-run，随时）· -C <目录>（项目专项）· --request "…"
+               --auto（systemd/开机）· --now（= pi-ctl 无子命令，随时）· -C <目录>（项目专项）· --request "…"
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，脚本按星期+时刻选阶段，每阶段每天一次）：
                23:00 落盘机器态 + 通知所有在跑会话收尾；随后按本周断电时刻催办/硬截断
 watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警），夜间窗口不续接
@@ -35,27 +35,28 @@ reports/        专项报告（prompt-slim、automation-audit、sudo 方案等�
 scripts/        pi-root（免密特权入口源）与 install-sudo.sh、审计工具
 ```
 
-### 2026-11-19 收敛（进行中，评估见 `reports/simplify-20261119.md`）
+### 2026-11-19 收敛（已落地，评估见 `reports/simplify-20261119.md`）
 
-- **CLI**：`pi-run` / `pi-ops` / `pi-add` → `pi-ctl`（唯一实体），旧名是 5 行 shim，命令照旧能用。
-- **tmux 引导**：run.sh 新建、watchdog 续接 → 唯一 `lib.boot_tmux_up`（原来 3 份拷贝，各修过同一个 `pipe-pane` 坑）。
-- **续接策略**：`lib.boot_revive_blocked`（今日 done / loop off）+ `lib.boot_resume_prompt` 同时给 watchdog 和
-  `pi-guard` 用；guard 以前只看信号，会在你 `--done` 之后照样重启。
-- **删掉**：`nudge.sh --revive`（无调用者）、watchdog 的定时/停滞兜底 nudge（续轮归 grow_loop，只留 ALERT）、
-  `revive-failed-capped`（并入 `capped.<日期>.<会话>`）。
-- **未做**：12 种状态文件收敛成 `state/<会话>.json`（要迁移在跑会话，双读一周再删旧文件）。
+- ✅ **B1 CLI**：`pi-run` / `pi-ops` / `pi-add` → `pi-ctl`（唯一实体），旧名是 5 行 shim，命令照旧能用。
+- ✅ **B2 脚本收敛**：
+  - tmux 引导：run.sh 新建、watchdog 续接 → 唯一 `lib.boot_tmux_up`（原来 3 份拷贝，各修过同一个 `pipe-pane` 坑）。
+  - 续接策略：`lib.boot_revive_blocked`（今日 done / loop off）+ `lib.boot_resume_prompt` 同时给 watchdog 和
+    `pi-guard` 用；guard 以前只看信号，会在你 `--done` 之后照样重启。
+  - 删掉：`nudge.sh --revive`（无调用者）、watchdog 的定时/停滞兜底 nudge（NUDGE_EVERY_MIN/NUDGE_FALLBACK_MIN 已删，
+    续轮归 grow_loop，停滞只留 ALERT）、`revive-failed-capped`/`dead-capped`（并入 `capped.<日期>.<会话>`）。
+- ⬜ **未做（仅剩此项）**：12 种状态文件收敛成 `state/<会话>.json`（要迁移在跑会话，双读一周再删旧文件）。
 
 ### 怎么改「今天/明天要 agent 做什么」（30 秒版）
 
 ```bash
-pi-add "y700：先把文档入口收敛成一条"   # 追加一条（= ~/.local/bin/pi-add → must-do.sh）
-pi-add edit                              # 编辑器里改全文
-pi-add                                   # 看「本轮会注入什么」
-pi-add date 2026-11-15 edit              # 指定某天
+pi-ctl add "y700：先把文档入口收敛成一条"   # 追加一条（旧名 pi-add 仍可用 → must-do.sh）
+pi-ctl add edit                             # 编辑器里改全文
+pi-ctl add                                  # 看「本轮会注入什么」
+pi-ctl add date 2026-11-15 edit             # 指定某天
 ```
 
-- `pi-add` 是**真实可执行**（不是 alias）：tmux pane / 子代理里的非交互 shell 不加载 alias。
-- 目标日期：12:00 前 = 今天，12:00 后 = 明天（自动）；要覆盖就 `pi-add date <YYYY-MM-DD> ...`。
+- `pi-ctl add`（旧名 `pi-add`）是**真实可执行**（不是 alias）：tmux pane / 子代理里的非交互 shell 不加载 alias。
+- 目标日期：12:00 前 = 今天，12:00 后 = 明天（自动）；要覆盖就 `pi-ctl add date <YYYY-MM-DD> ...`。
 - 注入规则（`run.sh`）：**只注入总管会话**，今天 → 前 1/2/3 天取第一个存在的 `must-do/<日期>.md`，
   原样拼在 `prompt.md` 之后，并打一行 `must-do：注入 …` 到 runner.log；夜间之后（23:00–04:00）一律指明天。
   项目专项会话不注入（避免多个会话抢同一份全局任务）。
@@ -71,7 +72,7 @@ pi-add date 2026-11-15 edit              # 指定某天
 
 - 解析规则在 `lib.sh` 的 `boot_session_resolve`（`$HOME` = 总管；其它目录 slug 化，超长加哈希）。
   会话↔目记录在 `~/.local/state/pi-boot-agents/session.<会话>.dir`。
-- 在项目目录里直接 `pi-run` = 起/接管该项目专项会话；不在项目里用 `pi-run -C <目录>`。
+- 在项目目录里直接 `pi-ctl`（旧名 `pi-run`）= 起/接管该项目专项会话；不在项目里用 `pi-ctl -C <目录>`。
 - 两种会话都写了今天的 `state/<tag>.<日期>` 标记 ⇒ watchdog 与夜间收尾都覆盖到。
 - **不要让两个 agent 改同一批文件**：同一目录只会有一个托管会话（已在跑就 attach/发消息）。
 
@@ -93,7 +94,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 
 - 依赖包：`pi install npm:@llblab/pi-grow-loop`（`run.sh` 拉起前检查，缺了写 ALERT 不阻断）。
 - 口径与硬停条件：技能 `pi-autonomous-loop`、全局 `AGENTS.md` 规则 15。
-- watchdog 只剩兜底：`RESUME_PROMPT`（pane 死后续接）、90 分钟停滞时一条提示 + ALERT。
+- watchdog 只剩兜底：`RESUME_PROMPT`（pane 死后续接）；90 分钟停滞只告警（ALERT），不再发提示（2026-11-19 删）。
 - 想停：`nudge.sh --done`（按会话或 `--all`）或在会话里说一句话。
 
 ### 会话内续轮开关 `/loop`（2026-11-19，配合 grow-loop）
@@ -105,11 +106,11 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 | 时机 | 动作 |
 |---|---|
 | 新会话启动（`run.sh`，且 tmux 里还没有该会话） | 写 `true` —— 新会话允许续轮 |
-| `pi-run go` / `pi-run "消息"`（用户显式指令） | 写 `true` —— 显式授权才续轮 |
+| `pi-ctl go` / `pi-ctl "消息"`（旧 `pi-run go` 等价，用户显式指令） | 写 `true` —— 显式授权才续轮 |
 | 夜间收尾 23:00 / 复核 / 硬截断（`wrapup.sh`） | 写 `false` —— 不再排 grow_loop |
 | `watchdog.sh` 发现会话死了 | 开关为 `false` 时**不复活**（避免反复复活已明确收工的循环），记一条 NOTE |
 
-手动：`pi-ctl loop status|on|off [目录]`（旧 `pi-ops loop` 仍可用）。注意：同一会话里 `/loop` 与后装的第三方 loop 包
+手动：`pi-ctl loop status|on|off [目录]`。注意：同一会话里 `/loop` 与后装的第三方 loop 包
 （如 `@realvendex/pi-loop`、`pi-loop-mode`）都靠 `sendUserMessage` 推消息，会互踢停止 —— 只用一套。
 
 ### sudo 通道（2026-11-19 已装）
@@ -119,7 +120,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
   install-file、chmod-dev、file-copy/remove、run-script、sync-scripts…）。
 - `run-script` 只认 `/usr/local/lib/pi-root/scripts` 下的 root 副本，清单 `.../manifest` 需 sudo 改。
 - 快捷：`pi-sudo <子命令>`（`pi-sudo probe` 自检）；审计 `journalctl -t pi-root`。
-- 改完 `scripts/pi-root` 后：`sudo bash scripts/install-sudo.sh` 或 `pi-ops sync`。
+- 改完 `scripts/pi-root` 后：`sudo bash scripts/install-sudo.sh` 或 `pi-ctl sync`。
 - 「明确不做」：任意 shell、写 sudoers、改分区/引导参数、读写凭据 —— 这些走人工。
 
 ### 待办：用户干预走微信（未实现）
@@ -134,8 +135,8 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
    **用户已在桌面就不自动拉起**（启动时已有 wayland/x11 会话 → 直接跳过；否则观察 `USER_GRACE_SEC=180s`，
    期间用户登录桌面也跳过。判据在 `lib.sh` 的 `boot_user_desktop_session`：本用户 + Class=user + active/online + wayland/x11/mir）。
    这段「用户优先」2026-11-19 12:00 的「全天化」曾删掉，导致每次登录都拉起 `boot-home`（登录时 user manager 先起、
-   wayland session 晚十几秒注册），2026-11-19 14:30 恢复。`--now`（= `pi-run`）与 `--force` 不受此限。
-   单元 `WantedBy=default.target` + `Linger=yes` ⇒ user manager 一起来就跑一次；登录后 `pi-run` 随时可用。
+   wayland session 晚十几秒注册），2026-11-19 14:30 恢复。`--now`（= `pi-ctl`，旧 pi-run）与 `--force` 不受此限。
+   单元 `WantedBy=default.target` + `Linger=yes` ⇒ user manager 一起来就跑一次；登录后 `pi-ctl` 随时可用。
    只打印：`run.sh --dry-run`。
 2. **网络探测**：7890（mihomo/Bettbox）端口在听且过一次真数据探针（`generate_204`）才设代理；
    没有代理则看默认路由是否走 `enx*`（手机 USB 共享，`hw-usb-tether.timer` 保活 ⇒ 直连外网可用）；
@@ -148,19 +149,20 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
    `agents.spawn`（`recursive:true` + `tools` 含 `fabric_exec`）并行派；项目专项只做本仓。
    都不符合就汇报后停，不凑数。
 6. **watchdog**：看管今天拉起过的所有会话（`state/<tag>.<日期>`，`--done` 标记后跳过）。
-   死 → 告警 + 有界续接（成功/失败各上限 3 次/天；同目录有用户手开的 pi 就让路）；
-   活 → 只在日志 90 分钟不增长时告警 + 一条停滞兜底提示；夜间窗口不续接。
+   死 → 告警 + 有界续接（成功/失败任一达上限 3 次/天即记 `capped.<日期>.<会话>` 不再拉；
+   同目录有用户手开的 pi 就让路）；
+   活 → 只在日志 90 分钟不增长时告警（无兜底提示，2026-11-19 删）；夜间窗口不续接。
 
 ## 常用操作
 
 ```bash
-pi-run                                   # 起/接管；当前目录是项目 ⇒ 项目专项会话
-pi-run -C ~/y700-elden                   # 指定项目
-pi-run "帮我看下 A 项目"                    # 已在跑=发消息；没在跑=用它当【本次请求】起一个
-pi-run go                                # 标准口令「继续」：授权按 prompt.md「一轮怎么做」自判续轮或停
-pi-run -l                                # 今天拉起过的会话（名/状态/目录）
-pi-ops status                            # 同上 + 最近告警 + timer 概览
-pi-ops logs boot-y700-elden              # tail 某个会话日志
+pi-ctl                                   # 起/接管；当前目录是项目 ⇒ 项目专项会话（旧名 pi-run 等价）
+pi-ctl -C ~/y700-elden                   # 指定项目
+pi-ctl "帮我看下 A 项目"                    # 已在跑=发消息；没在跑=用它当【本次请求】起一个
+pi-ctl go                                # 标准口令「继续」：授权按 prompt.md「一轮怎么做」自判续轮或停
+pi-ctl -l                                # 今天拉起过的会话（名/状态/目录）
+pi-ctl status                            # 同上 + 最近告警 + timer 概览
+pi-ctl logs boot-y700-elden              # tail 某个会话日志
 pi-sudo probe                            # 免密特权入口自检（审计 journalctl -t pi-root）
 tmux attach -t boot-home                 # 直接接管会话
 ~/.pi/boot-agents/nudge.sh --done        # 今天收工（当前目录对应会话）

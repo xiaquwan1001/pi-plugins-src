@@ -70,7 +70,7 @@ boot_session_resolve() {
   BOOT_SESSION="boot-$slug"
 }
 
-# 记住 会话↔目录（nudge / pi-run --attach / watchdog 要反查）
+# 记住 会话↔目录（pi-ctl --attach / watchdog 续接 / nudge --all 要反查）
 # 按会话名写的版本：watchdog 续接时手上只有会话名，没有 BOOT_* 全局
 boot_session_record_named() { # <会话> <目录>
   local s="$1" dir="$2" tag
