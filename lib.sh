@@ -24,8 +24,17 @@ boot_log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$BOOT_RUN_LOG"
 boot_alert() { printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$BOOT_ALERTS"; }
 
 # 桌面通知：借用 seat0 会话的环境变量，有图形会话才发
+# 2026-11-19：优先转调 hw-notify（带「点击弹窗跳转/执行动作」能力，稳定性链路的事实标准）；
+#   非硬件类告警只带 open: 动作指向 alerts.log/现场文件。不可用（脚本缺失/无图形会话）降级裸 notify-send。
 boot_notify() { # boot_notify <级别> <正文>
   printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$BOOT_ALERTS"
+  local hw="$HOME/hw-stability/scripts/heal/hw-notify.sh"
+  if [ -x "$hw" ]; then
+    local sev=normal
+    case "$1" in normal|low) sev=normal ;; *) sev=critical ;; esac
+    setsid -f bash "$hw" --title "pi-boot-agents" --body "$2" --urgency "$sev" \
+      --tag pi-boot-agents --action "open:$BOOT_ALERTS" >/dev/null 2>&1 && return 0
+  fi
   command -v notify-send >/dev/null 2>&1 || return 0
   local sid lead envs=()
   sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk '$4=="seat0"{print $1; exit}')"
