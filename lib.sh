@@ -213,6 +213,50 @@ boot_wait_for_user_desktop() {
   done
 }
 
+# 同一目录已有「人手开的」pi（environ 无 PI_BOOT_SESSION_ID/PI_GUARD_DIR）就不抢
+boot_pi_in_dir() { # boot_pi_in_dir <目录> [session-id]；返回 0 = 有（只算托管/指定会话的 pi）
+  local dir="$1" sid="${2:-}" pid c
+  for pid in $(pgrep -x pi 2>/dev/null); do
+    c="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || continue
+    [ "$c" = "$dir" ] || continue
+    if [ -n "$sid" ]; then
+      tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "PI_BOOT_SESSION_ID=$sid" || continue
+      return 0
+    fi
+    tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null \
+      | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' || return 0
+  done
+  return 1
+}
+
+# ---- 循环开关（与扩展 ~/.pi/agent/extensions/pi-loop-switch.ts 共用同一个状态文件）----
+# 路径规则必须与那支扩展的 statePath() 一致：cwd 里 [^\w.@-] 连续段压成 _，去首尾 _，取后 120 字符。
+# 文件不存在 = 默认开启；`/loop off` 与脚本写 false 等价。
+boot_loop_state_path() {
+  local key
+  key="$(printf '%s' "$1" | sed 's/[^A-Za-z0-9_.@-][^A-Za-z0-9_.@-]*/_/g; s/^_*//; s/_*$//')"
+  [ -n "$key" ] || key=root
+  [ "${#key}" -le 120 ] || key="${key: -120}"
+  printf '%s/%s.json' "$HOME/.pi/agent/state/loop-switch" "$key"
+}
+
+boot_loop_set() { # boot_loop_set <目录> <true|false> <来源> [说明]
+  local dir="$1" val="$2" by="${3:-script}" note="${4:-}" f
+  f="$(boot_loop_state_path "$dir")"
+  mkdir -p "$(dirname "$f")" 2>/dev/null
+  # note 去引号/换行，保证 JSON 合法
+  note="$(printf '%s' "$note" | tr -d '"' | tr '\n' ' ')"
+  printf '{\n  "enabled": %s,\n  "updatedAt": "%s",\n  "by": "%s",\n  "note": "%s"\n}\n' \
+    "$val" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$by" "$note" >"$f"
+}
+
+boot_loop_enabled() { # 返回 0 = 开启（或文件不存在）；1 = 已关
+  local f; f="$(boot_loop_state_path "$1")"
+  [ -f "$f" ] || return 0
+  grep -q '"enabled"[[:space:]]*:[[:space:]]*false' "$f" && return 1
+  return 0
+}
+
 # ---- 模型网关 ----
 # 保活交给已有的 litellm-watchdog（探活/ reset-failed / 冷却告警都在里面），
 # runner 只做两件事：踢一脚 + 等健康。

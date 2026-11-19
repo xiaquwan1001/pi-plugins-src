@@ -56,6 +56,10 @@ return handles.map(h => ({ id: h.id, name: h.name }));
 
 硬停：用户 kill/`nudge.sh --done`/用户说话；同类验证连续 3 轮无实质变化；设备物理动作、多变量盲试；环境门不过（无代理且无 USB 出口 / 网关未就绪）；单轮花费明显不划算。
 
+**外部开关**：`/loop off`（或脚本写 `~/.pi/agent/state/loop-switch/<cwd>.json`）会拦掉 `grow_loop`——
+夜间收尾（23:00 起）会把所有在跑会话置 off，`pi-run go`/用户显式消息会置 on。看到自己处于 off
+或收到收尾消息时，**不要再排续轮**，按 stop proof 收尾；不要再手动 `grow_loop` 去绕过它。
+
 ### 3.1 编排口径（照着做，别创新）
 
 - **「已提交/已推送」不可信**：`git rev-parse HEAD` 对 `git ls-remote <remote> refs/heads/<branch>`（硬规则 7）；测试门自己重跑关键项。

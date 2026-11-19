@@ -78,6 +78,13 @@ check_session() { # check_session <会话>
 
   # ---- 1. 死了/没了 ----
   if [ "$state" != "alive" ]; then
+    # 循环被关（/loop off 或夜间收尾写入）⇒ 不复活：否则会反复复活一个已明确收工的会话
+    if ! boot_loop_enabled "$dir"; then
+      local lm="$BOOT_STATE_DIR/loopoff-skip.$today.$s"
+      [ -f "$lm" ] || { : >"$lm"; boot_alert NOTE "$s 已停且 loop 开关为关，不自动续接（要跑：pi-run -C $dir）"; }
+      boot_log "跳过续接 $s：/loop 已关（$(boot_loop_state_path "$dir")）"
+      return 0
+    fi
     if [ "$(cat "$RF" 2>/dev/null || echo 0)" -ge "$REVIVE_MAX" ]; then
       [ -f "$BOOT_STATE_DIR/dead-capped.$s" ] && return 0
       : > "$BOOT_STATE_DIR/dead-capped.$s"

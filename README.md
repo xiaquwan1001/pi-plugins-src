@@ -82,6 +82,22 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 - watchdog 只剩兜底：`RESUME_PROMPT`（pane 死后续接）、90 分钟停滞时一条提示 + ALERT。
 - 想停：`nudge.sh --done`（按会话或 `--all`）或在会话里说一句话。
 
+### 会话内续轮开关 `/loop`（2026-11-19，配合 grow-loop）
+
+`@llblab/pi-grow-loop` 自身没有 slash 命令；`~/.pi/agent/extensions/pi-loop-switch.ts` 补了 `/loop`
+（`status`/`on`/`off`/`toggle`/`kick`），真实状态在 `~/.pi/agent/state/loop-switch/<cwd>.json`，
+任何脚本写 `{"enabled": false}` 即刻生效（文件不存在 = 开启）。自动化三处接线：
+
+| 时机 | 动作 |
+|---|---|
+| 新会话启动（`run.sh`，且 tmux 里还没有该会话） | 写 `true` —— 新会话允许续轮 |
+| `pi-run go` / `pi-run "消息"`（用户显式指令） | 写 `true` —— 显式授权才续轮 |
+| 夜间收尾 23:00 / 复核 / 硬截断（`wrapup.sh`） | 写 `false` —— 不再排 grow_loop |
+| `watchdog.sh` 发现会话死了 | 开关为 `false` 时**不复活**（避免反复复活已明确收工的循环），记一条 NOTE |
+
+手动：`pi-ops loop status|on|off [目录]`。注意：同一会话里 `/loop` 与后装的第三方 loop 包
+（如 `@realvendex/pi-loop`、`pi-loop-mode`）都靠 `sendUserMessage` 推消息，会互踢停止 —— 只用一套。
+
 ### sudo 通道（2026-11-19 已装）
 
 - 入口 `/usr/local/sbin/pi-root`（root:root 0755，root 副本不是软链），sudoers 只授这一个文件；

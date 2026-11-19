@@ -9,12 +9,16 @@
 #
 # 参数：
 #   --auto        开机/登录后调用（systemd）；只挡夜间窗口与今天已 --done 收工的会话
-#   --now         随时手动唤起（= pi-run）：跳过门禁与用户优先观察
+#   --now         随时手动唤起（= pi-run）：跳过门禁；在终端里默认前台跑
 #   --force       忽略门禁
 #   --dry-run,-n  只打印会做什么
+#   --fg          强制前台（当前终端里跑 pi，不建 tmux；启动后接管该终端）
+#   --tmux        强制后台 tmux（即使当前在终端里）
 #   -C <目录>     指定工作目录（默认 $PI_RUN_DIR 或 $HOME）；pi-run -C <项目> 走这条
 #   --request <文字>  追加【本次请求】块
 # 门禁（--auto）：夜间窗口(23:00-04:00) 不新起；今天已 --done 的会话不复活；--force 覆盖。
+# 前景/后台：手动（--now）且 stdin/stdout 都是终端 ⇒ 前台跑（你看得见、可 Ctrl-C）；
+#   systemd / 无 tty / 重定向 ⇒ tmux 后台（无人值守自动任务的形态）。
 set -uo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +35,7 @@ NIGHTLY_MUST_DO=1         # 夜间之后 must-do 一律视为「明天」的（�
 DRY_RUN=0
 FORCE=0
 NOW=0
+RUN_MODE=auto           # auto = 终端里前台、无 tty 后台；fg/tmux 可强制
 REQUEST=""
 TARGET_DIR="${PI_RUN_DIR:-$HOME}"
 usage() { sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -39,11 +44,13 @@ while [ "$#" -gt 0 ]; do
     --dry-run|-n) DRY_RUN=1 ;;
     --force|-f)   FORCE=1 ;;
     --now|--daily) NOW=1 ;;
+    --fg|--foreground) RUN_MODE=fg ;;
+    --tmux|--background) RUN_MODE=tmux ;;
     --auto)       NOW=0 ;;
     -C|--dir)     TARGET_DIR="${2:-}"; shift || { echo "-C 需要目录" >&2; exit 2; } ;;
     --request)    REQUEST="${2:-}"; shift || { echo "--request 需要文字" >&2; exit 2; } ;;
     -h|--help)    usage; exit 0 ;;
-    *) echo "未知参数：$1（--auto / --now / --force / --dry-run / -C <目录> / --request <文字>）" >&2; exit 2 ;;
+    *) echo "未知参数：$1（--auto / --now / --force / --fg / --tmux / --dry-run / -C <目录> / --request <文字>）" >&2; exit 2 ;;
   esac
   shift
 done
@@ -116,10 +123,18 @@ command -v tmux >/dev/null 2>&1 || { boot_log "致命：找不到 tmux"; exit 1;
 PI_BIN="${PI_BIN:-$HOME/.pi/agent/bin/pi}"
 [ -x "$PI_BIN" ] || { boot_log "致命：pi 不可执行：$PI_BIN"; exit 1; }
 
+# ---- 前景 or 后台（tmux）----
+# 规则：手动（--now）+ 终端（stdin/stdout 都是 tty）⇒ 前台；其它（systemd/无 tty）⇒ tmux。
+if [ "$RUN_MODE" = "auto" ]; then
+  if [ "$NOW" = "1" ] && [ -t 0 ] && [ -t 1 ]; then RUN_MODE=fg; else RUN_MODE=tmux; fi
+fi
 if tmux has-session -t "$BOOT_SESSION" 2>/dev/null; then
   boot_log "跳过：会话 $BOOT_SESSION 已存在（接管：tmux attach -t $BOOT_SESSION；发消息：pi-run -C $BOOT_DIR \"…\"）"
   exit 0
 fi
+
+# 新会话启动 = 允许续轮（与 `/loop on` 等价）；已在跑的会话不覆盖（用户可能自己 /loop off 了）
+[ "$DRY_RUN" = "1" ] || boot_loop_set "$BOOT_DIR" true "run.sh" "会话启动"
 
 # 日志轮转：>64MB 压缩归档（保留最近 7 份）
 rotate_log() {
@@ -166,6 +181,25 @@ REQ_NOTE=""
 
 PROMPT="$(cat "$HERE/prompt.md")"$'\n\n'"$NET_NOTE""$MODE_NOTE""$MUST_NOTE""$REQ_NOTE"
 cmd=("$HERE/agent-wrapper.sh" --approve --name "$BOOT_SESSION" "$PROMPT")
+# 前景：只用终端接管当前 shell；不建 tmux、不写托管标记（watchdog 不续接，wrapup 只提醒）
+if [ "$RUN_MODE" = "fg" ]; then
+  SID="${BOOT_SESSION}-$(date +%Y%m%d)"
+  if tmux has-session -t "$BOOT_SESSION" 2>/dev/null; then
+    boot_log "已在 tmux 里有会话 $BOOT_SESSION（接管：tmux attach -t $BOOT_SESSION；要改成终端前台：nudge.sh --done 后 pi-run --fg）"
+    exit 0
+  fi
+  if boot_pi_in_dir "$BOOT_DIR" "$SID"; then
+    boot_log "已在 $BOOT_DIR 跑着同一会话（$SID）：不再开第二份；要发消息就在那个终端里说，或用 --tmux"
+    exit 0
+  fi
+  boot_log "前景模式：在 $BOOT_DIR 直接跑 pi（不建 tmux；会话 $SID，退出即结束）"
+  if [ "$DRY_RUN" = "1" ]; then
+    boot_log "[dry-run] exec agent-wrapper.sh --approve --name $BOOT_SESSION <prompt $(printf '%s' "$PROMPT" | wc -c) 字节>"
+    exit 0
+  fi
+  exec "${cmd[@]}"
+fi
+
 if [ "$DRY_RUN" = "1" ]; then
   boot_log "[dry-run] tmux new-session -d -s $BOOT_SESSION -c $BOOT_DIR -- agent-wrapper.sh <prompt $(printf '%s' "$PROMPT" | wc -c) 字节>"
   exit 0
