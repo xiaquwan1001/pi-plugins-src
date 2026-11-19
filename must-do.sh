@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# must-do.sh —— 维护「下一次早间自动轮」的必做清单（run.sh 会把对应日期的文件原样注入首条指令）。
+# must-do.sh —— 维护「今日必做」清单（run.sh 只把它注入总管会话 boot-home 的首条指令；项目会话不吃）。
 # 用法文字在下面的 usage() 里（-h/--help 直接打印它），改帮助请改 usage()，别只改这里。
 set -uo pipefail
 
@@ -25,9 +25,9 @@ usage() {
 目标日期判定：现在 < 12:00 → 今天；现在 ≥ 12:00 → 明天。
 要覆盖就用 date 子命令显式指定。
 
-注入规则（run.sh）：只取「今天 → 前 1/2/3 天」里第一个存在的
-  must-do/<YYYY-MM-DD>.md，原样拼到 prompt.md + 网络说明之后，不做解析；
-  都没有就按 prompt.md 自行挑选。
+注入规则（run.sh，仅总管会话）：取「今天 → 前 1/2/3 天」里第一个存在的
+  must-do/<YYYY-MM-DD>.md，原样拼到 prompt.md + 环境说明之后，不做解析；
+  夜间之后（23:00–04:00）一律指明天。都没有就按 prompt.md 自行挑选。
 EOF
 }
 
