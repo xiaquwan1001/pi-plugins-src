@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# agent-wrapper.sh —— boot-home 里 pi 的统一入口（环境兜底 + 会话钉死 + 崩溃续接）。
+#
+# 三件事：
+#   1. PATH/TMPDIR/node 兜底（systemd 用户 manager 没有 node，pi 启动器会 127 退出）；
+#   2. 会话钉死：只用确定性的 session id，绝不 `--continue`「取当前目录最近会话」。
+#      2026-11-09 事故：boot agent 和你手开的交互 pi 共用 cwd 时，旧实现把用户会话续上、
+#      两个进程写同一份 jsonl，历史被写乱。现在 boot agent 只认 boot-home-<YYYYMMDD>。
+#   3. pi-guard 包裹：本机有内存位翻转导致 pi 静默 SIGSEGV 的历史（11-07 定案），
+#      guard 在信号退出时自动续接（有界），续接必带一条消息，否则 TUI 停在输入框空转。
+#
+# 参数原样透传给 pi（run.sh 传 --approve --name boot-home "<首条指令>"）。
+set -uo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+. "$HERE/lib.sh"
+
+boot_apply_runtime
+boot_apply_proxy || true   # 有代理就用；没有就只留 no_proxy
+
+BOOT_SID="${PI_BOOT_SESSION_ID:-boot-home-$(date +%Y%m%d)}"
+export PI_BOOT_SESSION_ID="$BOOT_SID"
+export PI_GUARD_RESUME_SESSION="$BOOT_SID"
+
+PI_BIN="${PI_BIN:-$HOME/.pi/agent/bin/pi}"
+GUARD="${GUARD_BIN:-$HOME/.local/bin/pi-guard}"
+
+# 崩溃续接参数（原 boot-agents.conf 的 GUARD_*，现在固定写死）
+export PI_GUARD_PI_BIN="$PI_BIN"
+export PI_GUARD_DIR="$HOME/.local/share/pi-crash-guard/boot-agents"
+export PI_GUARD_MAX_RESTARTS="${PI_GUARD_MAX_RESTARTS:-3}"
+export PI_GUARD_WINDOW_MIN="${PI_GUARD_WINDOW_MIN:-30}"
+export PI_GUARD_DELAY="${PI_GUARD_DELAY:-10}"
+export PI_GUARD_RESUME_PROMPT="${PI_GUARD_RESUME_PROMPT:-你刚被崩溃自动续接，上下文已恢复。先看当前状态（子代理列表/日志），继续未完成的任务，然后按惯例收尾汇报。}"
+
+if [ ! -x "$GUARD" ]; then
+  echo "[agent-wrapper] 未找到 pi-guard（$GUARD），直接跑 pi" >&2
+  # pi-guard 目前实体在 ~/hw-stability/scripts/guard/（已被移出早间巡检范围）：断了不能静默降级
+  boot_alert ALERT "pi-guard 缺失（$GUARD）：boot-home 无崩溃续接，已直接跑 pi"
+  exec "$PI_BIN" --session-id "$BOOT_SID" "$@"
+fi
+
+echo "[agent-wrapper] $(date '+%F %T') guard=$(basename "$GUARD") session=$BOOT_SID node=$(command -v node || echo 未找到) proxy=${https_proxy:-无}" >&2
+exec "$GUARD" --session-id "$BOOT_SID" "$@"

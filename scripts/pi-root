@@ -1,0 +1,241 @@
+#!/bin/bash
+# pi-root —— 全机统一的「免密特权入口」（root 所有副本，由 install-sudo.sh 安装到 /usr/local/sbin）。
+#
+# 设计（2026-11-19 用户批准「相对宽松」的范围）：
+#   - sudoers 里只授权**本文件**（/usr/local/sbin/pi-root，root:root 0755），用户仓库里的脚本永远不进白名单。
+#   - 本文件启动先自检：必须 root、必须 root 所有且非组/他写、$ROOTLIB 必须 root 所有且非组/他写。
+#   - 每个子命令自己校验参数（包名/单元名/地址/路径），拒绝含分号、换行、通配符的注入串。
+#   - 所有动作写 syslog（tag=pi-root），审计：`journalctl -t pi-root`。
+#   - `run-script` / `sync-scripts` 只认 $ROOTLIB/scripts 下的 root 副本；清单 $ROOTLIB/manifest
+#     root 所有 ⇒ 想加新脚本必须先 `sudo` 改清单（保留最后一道闸）。
+#
+# 用法：sudo -n /usr/local/sbin/pi-root <子命令> [...]（快捷封装见 ~/.local/bin/pi-sudo）
+#   probe                                  自检（打印版本/自检结果/清单条目数）
+#   apt-install|apt-remove [--dry-run] <包…>   apt-get install -y --no-install-recommends / remove -y
+#   apt-update | apt-upgrade                apt-get update / -y full-upgrade
+#   apt-cache-clean                         rm -f /var/cache/apt/{pkgcache,srcpkgcache}.bin
+#   systemctl <动作> <单元…>                动作 = start|stop|restart|reload|enable|disable|mask|unmask|
+#                                          reset-failed|daemon-reload|is-active|status
+#   sysctl-system                            sysctl --system
+#   sysctl-set <键>=<值>                     sysctl -w（键=小写字母数字下划线点；值不含 ; 与换行）
+#   sysctl-read <键>                         sysctl -n
+#   dropcaches                               sync; echo 3 > /proc/sys/vm/drop_caches
+#   zram <on|off>                            systemd-zram-setup@zram0.service 起停（off 先 swapoff）
+#   ip-addr <add|del> <CIDR> dev <网卡>      如 192.168.7.9/24 dev enx021e5eede102
+#   ip-route <add|del> <CIDR> dev <网卡>     同上，route 表
+#   install-file [--mode 0755] <源> <目标>    源限 $HOME|/tmp 的普通文件；目标限 /usr/local|/usr/lib|/usr/share|/etc|/opt
+#   chmod-dev <模式> <设备…>                 只允许 /dev/* ，模式 3–4 位八进制
+#   udev-reload                              udevadm control --reload-rules && udevadm trigger
+#   grub-update                              update-grub
+#   grub-env <list|unset> [变量]             变量白名单：next_entry
+#   file-copy <源> <目标>                     源限 /var/log|/var/crash|/sys/fs/pstore|/proc；目标限 $HOME，复制后 chown 回 $SUDO_USER
+#   file-remove <路径>                       只允许 /tmp、/var/crash、$HOME/.cache 下
+#   run-script <名字> [参数…]                $ROOTLIB/scripts/<名字>（root 副本，参数原样透传）
+#   sync-scripts                             按 $ROOTLIB/manifest 把仓库脚本刷成 root 副本（清单本身需 sudo 改）
+#   mount|umount|losetup …                   透传（与原 90-f2fs-test 白名单等价）
+#
+# 明确不做：任意 shell（`sh -c`）、写 sudoers、改分区/引导参数、连接任意远端、读写凭据。
+set -uo pipefail
+
+VERSION="2026-11-19.1"
+ROOTLIB="/usr/local/lib/pi-root"
+SELF="/usr/local/sbin/pi-root"
+ME="${SUDO_USER:-$(id -un)}"
+ME_HOME="$(getent passwd "$ME" | cut -d: -f6)"
+
+log()  { logger -t pi-root -- "[${SUDO_USER:-?}] $*" 2>/dev/null || true; }
+die()  { echo "pi-root: $*" >&2; log "DENY: $*"; exit 2; }
+ok()   { echo "pi-root: $*"; log "OK: $*"; }
+
+[[ $(id -u) -eq 0 ]] || die "必须以 root 运行（sudo -n $SELF …）"
+
+self_check() {
+  local st
+  st="$(stat -Lc '%U %G %a' "$SELF" 2>/dev/null)" || die "找不到 $SELF"
+  [[ "${st%% *}" == root ]] || die "$SELF owner 不是 root（$st）"
+  [[ "${st##* }" =~ ^[0-7]*[2367]$ ]] && die "$SELF 对组/他可写（$st）"
+  if [[ -d $ROOTLIB ]]; then
+    st="$(stat -Lc '%U %a' "$ROOTLIB")"
+    [[ "${st%% *}" == root ]] || die "$ROOTLIB owner 不是 root（$st）"
+    [[ "${st##* }" =~ ^[0-7]*[2367]$ ]] && die "$ROOTLIB 对组/他可写（$st）"
+  fi
+  return 0
+}
+
+need_name() { # 包名
+  local p
+  for p in "$@"; do
+    [[ $p =~ ^[a-z0-9][a-z0-9.+-]{0,60}$ ]] || die "非法包名：$p"
+  done
+}
+need_unit() { local u; for u in "$@"; do [[ $u =~ ^[A-Za-z0-9@._:\-]{1,80}$ ]] || die "非法单元名：$u"; done; }
+need_cidr() {
+  [[ $1 =~ ^[0-9a-fA-F:.]{3,45}/[0-9]{1,3}$ ]] || die "非法 CIDR：$1"
+  [[ $1 != *[[:space:]\;\|\&\$\`]* ]] || die "CIDR 含可疑字符"
+  # 2026-11-19 实测教训：只验格式会放行 `10.0.0.1/8 dev eno1`（往校园网口加地址、劫持默认路由）。
+  # 收窄到本机实际用的调试网段：192.168.0.0/16（USB 调试网 = 192.168.7.x）。
+  [[ $1 =~ ^192\.168\.[0-9]{1,3}\.[0-9]{1,3}/[0-9]{1,2}$ ]] || die "CIDR 不在允许网段（只许 192.168.0.0/16）：$1"
+}
+need_if() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]{0,20}$ ]] || die "非法网卡名：$1"; }
+need_dev() { # 网卡：禁止校园网口 eno1（只许 USB 调试网 enx*/虚拟口）
+  need_if "$1"
+  [[ $1 == eno1 ]] && die "禁止对校园网口 eno1 做地址/路由操作"
+}
+need_path_under() { # need_path_under <路径> <允许前缀…>
+  local p="$1" pre; shift
+  [[ $p == /* ]] || die "必须是绝对路径：$p"
+  [[ $p != *..* && $p != *[[:space:]]* ]] || die "路径含可疑片段：$p"
+  for pre in "$@"; do [[ $p == "$pre"/* || $p == "$pre" ]] && return 0; done
+  die "路径不在允许范围（$p）"
+}
+
+cmd="${1:-}"; shift || true
+self_check "$cmd"
+
+case "$cmd" in
+  probe)
+    ok "version=$VERSION user=$ME（自检通过）"
+    echo "  ROOTLIB=$ROOTLIB（$(stat -Lc '%U:%G %a' "$ROOTLIB" 2>/dev/null || echo 未安装)）"
+    if [[ -f $ROOTLIB/manifest ]]; then
+      echo "  清单条目：$(grep -cvE '^\s*(#|$)' "$ROOTLIB/manifest") 条"
+      sed 's/^/    /' "$ROOTLIB/manifest"
+    else
+      echo "  清单：未安装"
+    fi
+    ;;
+
+  apt-install)
+    dry=0; [[ ${1:-} == --dry-run ]] && { dry=1; shift; }
+    (($#)) || die "用法：apt-install [--dry-run] <包…>"
+    need_name "$@"
+    export DEBIAN_FRONTEND=noninteractive
+    if ((dry)); then ok "模拟安装：$*"; exec apt-get -s install -y --no-install-recommends "$@"; fi
+    ok "安装：$*"; exec apt-get install -y --no-install-recommends "$@" ;;
+  apt-remove)
+    (($#)) || die "用法：apt-remove <包…>"
+    need_name "$@"; export DEBIAN_FRONTEND=noninteractive
+    ok "卸载：$*"; exec apt-get remove -y "$@" ;;
+  apt-update)
+    export DEBIAN_FRONTEND=noninteractive; ok "apt update"; exec apt-get update ;;
+  apt-upgrade)
+    export DEBIAN_FRONTEND=noninteractive; ok "apt full-upgrade"; exec apt-get -y full-upgrade ;;
+  apt-cache-clean)
+    ok "清 apt 缓存索引"; rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin ;;
+
+  systemctl)
+    act="${1:-}"; shift || true
+    case "$act" in
+      start|stop|restart|reload|try-restart|enable|disable|mask|unmask|reset-failed|daemon-reload) ;;
+      is-active|status) ;;
+      *) die "systemctl 动作不允许：$act" ;;
+    esac
+    need_unit "$@"
+    ok "systemctl $act $*"; exec systemctl "$act" --no-pager "$@" ;;
+
+  sysctl-system) ok "sysctl --system"; exec sysctl --system ;;
+  sysctl-set)
+    [[ ${1:-} =~ ^[a-z0-9_.]{1,80}=[-A-Za-z0-9\ ./]{0,120}$ ]] || die "非法 sysctl 赋值：${1:-<空>}"
+    ok "sysctl -w $1"; exec sysctl -w "$1" ;;
+  sysctl-read)
+    [[ ${1:-} =~ ^[a-z0-9_.]{1,80}$ ]] || die "非法 sysctl 键"
+    exec sysctl -n "$1" ;;
+  dropcaches) ok "drop_caches"; sync; echo 3 > /proc/sys/vm/drop_caches; echo "done" ;;
+
+  zram)
+    case "${1:-}" in
+      on)  ok "zram0 on";  exec systemctl start systemd-zram-setup@zram0.service ;;
+      off) ok "zram0 off"; swapoff /dev/zram0 2>/dev/null || true
+           exec systemctl stop systemd-zram-setup@zram0.service ;;
+      *) die "用法：zram <on|off>" ;;
+    esac ;;
+
+  ip-addr)
+    act="${1:-}"; cidr="${2:-}"; [[ ${3:-} == dev ]] || die "用法：ip-addr <add|del> <CIDR> dev <网卡>"
+    case "$act" in add|del) ;; *) die "ip-addr 动作不允许：$act" ;; esac
+    need_cidr "$cidr"; need_dev "${4:-}"
+    ok "ip addr $act $cidr dev $4"; exec ip addr "$act" "$cidr" dev "$4" ;;
+  ip-route)
+    act="${1:-}"; cidr="${2:-}"; [[ ${3:-} == dev ]] || die "用法：ip-route <add|del> <CIDR> dev <网卡>"
+    case "$act" in add|del) ;; *) die "ip-route 动作不允许：$act" ;; esac
+    need_cidr "$cidr"; need_dev "${4:-}"
+    ok "ip route $act $cidr dev $4"; exec ip route "$act" "$cidr" dev "$4" ;;
+
+  install-file)
+    mode=0755
+    if [[ ${1:-} == --mode ]]; then mode="${2:-}"; shift 2; fi
+    [[ $mode =~ ^0?[0-7]{3}$ ]] || die "非法 mode：$mode"
+    src="${1:-}"; dst="${2:-}"
+    [[ -f $src ]] || die "源文件不存在：$src"
+    need_path_under "$src" "$ME_HOME" /tmp
+    need_path_under "$dst" /usr/local /usr/lib /usr/share /etc /opt
+    mkdir -p -- "$(dirname -- "$dst")" || die "建目录失败"
+    install -o root -g root -m "$mode" -- "$src" "$dst" || die "install 失败"
+    ok "install-file $src → $dst（$mode）" ;;
+
+  chmod-dev)
+    m="${1:-}"; shift || true
+    [[ $m =~ ^0?[0-7]{3,4}$ ]] || die "非法模式：$m"
+    (($#)) || die "用法：chmod-dev <模式> <设备…>"
+    for d in "$@"; do need_path_under "$d" /dev; done
+    ok "chmod $m $*"; exec chmod "$m" -- "$@" ;;
+
+  udev-reload)
+    ok "udev reload"; udevadm control --reload-rules && udevadm trigger ;;
+  grub-update)
+    ok "update-grub"; exec update-grub ;;
+  grub-env)
+    case "${1:-}" in
+      list) ok "grub-editenv list"; exec grub-editenv /boot/grub/grubenv list ;;
+      unset)
+        case "${2:-}" in next_entry) ;; *) die "grub-env unset 只允许 next_entry" ;; esac
+        ok "grub-editenv unset next_entry"; exec grub-editenv /boot/grub/grubenv unset next_entry ;;
+      *) die "用法：grub-env <list|unset next_entry>" ;;
+    esac ;;
+
+  file-copy)
+    src="${1:-}"; dst="${2:-}"
+    need_path_under "$src" /var/log /var/crash /sys/fs/pstore /proc
+    need_path_under "$dst" "$ME_HOME"
+    [[ -e $src ]] || die "源不存在：$src"
+    mkdir -p -- "$(dirname -- "$dst")" || die "建目录失败"
+    cp -a -- "$src" "$dst" || die "cp 失败"
+    chown -R "$ME:$ME" -- "$dst" 2>/dev/null || true
+    ok "file-copy $src → $dst（owner 回 $ME）" ;;
+  file-remove)
+    for p in "$@"; do need_path_under "$p" /tmp /var/crash "$ME_HOME/.cache"; done
+    (($#)) || die "用法：file-remove <路径…>"
+    ok "rm -rf $*"; exec rm -rf -- "$@" ;;
+
+  run-script)
+    name="${1:-}"; shift || true
+    [[ $name =~ ^[a-z0-9][a-z0-9._-]{0,60}$ ]] || die "非法脚本名：$name"
+    f="$ROOTLIB/scripts/$name"
+    [[ -f $f ]] || die "脚本不存在：$f（先 sudo -n $SELF sync-scripts）"
+    st="$(stat -Lc '%U %a' "$f")"
+    [[ ${st%% *} == root ]] || die "$f owner 不是 root（$st）"
+    [[ ${st##* } =~ ^[0-7]*[2367]$ ]] && die "$f 对组/他可写（$st）"
+    ok "run-script $name $*"; exec "$f" "$@" ;;
+
+  sync-scripts)
+    [[ -f $ROOTLIB/manifest ]] || die "缺少清单 $ROOTLIB/manifest（root 所有；加脚本需 sudo 编辑）"
+    st="$(stat -Lc '%U %a' "$ROOTLIB/manifest")"
+    [[ ${st%% *} == root ]] || die "清单 owner 不是 root"
+    n=0
+    while IFS=$'\t' read -r name src; do
+      [[ -z ${name:-} || $name == \#* ]] && continue
+      [[ $name =~ ^[a-z0-9][a-z0-9._-]{0,60}$ ]] || die "清单里非法脚本名：$name"
+      src="${src//\$HOME/$ME_HOME}"
+      [[ -f $src ]] || { echo "pi-root: 跳过（源不存在）$src" >&2; continue; }
+      install -o root -g root -m 0755 -- "$src" "$ROOTLIB/scripts/$name" || die "复制失败：$name"
+      echo "  synced $name ← $src"; n=$((n+1))
+    done < "$ROOTLIB/manifest"
+    ok "sync-scripts：$n 个 root 副本已更新" ;;
+
+  mount|umount|losetup)
+    ok "$cmd $*"; exec "$cmd" "$@" ;;
+
+  ""|-h|--help|help)
+    sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *)
+    die "未知子命令：$cmd（sudo -n $SELF help）" ;;
+esac

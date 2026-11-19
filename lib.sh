@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# lib.sh —— boot-agents 的公共小工具（被 run.sh / watchdog.sh / nudge.sh / agent-wrapper.sh source）。
+#
+# 设计（2026-11-11 精简重构）：
+#   - 不再有 boot-agents.conf / 配置优先级 / 老 BOOT_AGENTS_* 兼容变量。
+#   - 这里只放「环境事实」和「探测函数」；所有常量就近写在使用处的脚本顶部。
+#   - systemd 用户单元不 source .bashrc，所以 PATH/TMPDIR/代理只能在这里自己还原。
+
+BOOT_HOME="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+BOOT_LOG_DIR="$BOOT_HOME/logs"
+BOOT_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pi-boot-agents"
+BOOT_SESSION="boot-home"          # 全局管理 agent 的 tmux 会话名（唯一一个）
+BOOT_RUN_LOG="$BOOT_LOG_DIR/runner.log"
+BOOT_ALERTS="$BOOT_LOG_DIR/alerts.log"
+
+# 代理端口探测顺序（7890=mihomo/Bettbox；7897 是已停用的 clash-verge，保留兼容）
+BOOT_PROXY_PORTS="7890 7897"
+# 校园网/CERNET/本机一律绕过代理（出口由内核路由钉在 eno1）
+BOOT_NO_PROXY="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,ustc.edu.cn,edu.cn,114.214.0.0/16,202.38.64.0/18,nexavlinks.com"
+
+mkdir -p "$BOOT_LOG_DIR" "$BOOT_STATE_DIR" 2>/dev/null
+
+boot_log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$BOOT_RUN_LOG"; }
+boot_alert() { printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$BOOT_ALERTS"; }
+
+# 桌面通知：借用 seat0 会话的环境变量，有图形会话才发
+boot_notify() { # boot_notify <级别> <正文>
+  printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$BOOT_ALERTS"
+  command -v notify-send >/dev/null 2>&1 || return 0
+  local sid lead envs=()
+  sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk '$4=="seat0"{print $1; exit}')"
+  [ -n "${sid:-}" ] || return 0
+  lead="$(loginctl show-session "$sid" -p Leader --value 2>/dev/null)"
+  [ -r "/proc/${lead:-0}/environ" ] || return 0
+  mapfile -t envs < <(tr '\0' '\n' <"/proc/$lead/environ" \
+    | grep -E '^(DBUS_SESSION_BUS_ADDRESS|DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR)=' || true)
+  [ "${#envs[@]}" -gt 0 ] || return 0
+  setsid -f env "${envs[@]}" notify-send -u "$1" "pi-boot-agents" "$2" >/dev/null 2>&1 || true
+}
+
+# ---- PATH / TMPDIR / node ----
+# systemd user manager 的 PATH 里没有 fnm 托管的 node，pi 启动器是 #!/usr/bin/env node，
+# 缺 node 就是 127 退出；runner/watchdog/wrapper 三者都要过这一关。
+boot_apply_runtime() {
+  # 带上 ~/.pi/agent/bin：sessfind / pi-sessions-for / pi-fabric-archive 都在这里，
+  # systemd 用户的 PATH 不含它（2026-11-18：prompt 里的会话判据与归档命令因此跑不起来）。
+  export PATH="$HOME/.pi/agent/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+  # 早间 agent 不碰 GNOME keyring（2026-11-17 事故：开机后未登录图形会话时 login
+  # keyring 锁定、Secret Service 调用会无限阻塞）。web-search 凭据全在
+  # ~/.pi/agent/web-search.env（0600），brightdata key 已从 keyring 迁出。
+  export WEBSEARCH_KEYRING=0
+  # gh / glab 的 token 也改走 0600 文件（GH_TOKEN / GITLAB_TOKEN），
+  # 免得 CLI 每次去 keyring 取（未登录图形会话时那条路会阻塞）。
+  # shellcheck disable=SC1091
+  [ -r "$HOME/.config/pi-auto/tokens.env" ] && { set -a; . "$HOME/.config/pi-auto/tokens.env"; set +a; }
+  export TMPDIR="${TMPDIR:-$HOME/.cache/pi-tmp}"
+  mkdir -p "$TMPDIR" 2>/dev/null
+  command -v node >/dev/null 2>&1 && return 0
+  if [ -x "$HOME/.local/share/pi-node/current/bin/node" ]; then
+    export PATH="$HOME/.local/share/pi-node/current/bin:$PATH"
+    return 0
+  fi
+  local fnm="$HOME/.local/share/fnm" nv
+  nv="$(ls -1v "$fnm/node-versions" 2>/dev/null | tail -n 1)"
+  if [ -n "$nv" ] && [ -x "$fnm/node-versions/$nv/installation/bin/node" ]; then
+    export PATH="$fnm/node-versions/$nv/installation/bin:$PATH"
+    return 0
+  fi
+  return 1
+}
+
+# ---- 代理 ----
+# 2026-11-19：实现转调 ~/bin/lib-proxy.sh（代理探测唯一实现；BOOT_PROXY_PORTS 保留为兼容变量，
+#   若外部覆盖了它则仍走旧逻辑）。
+if [ -r "$HOME/bin/lib-proxy.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOME/bin/lib-proxy.sh"
+  [ "${BOOT_PROXY_PORTS:-7890 7897}" = "7890 7897" ] && PROXY_PORTS="$BOOT_PROXY_PORTS"
+  boot_detect_proxy_port() { proxy_detect_port; }
+else
+boot_detect_proxy_port() {
+  local p
+  for p in $BOOT_PROXY_PORTS; do
+    if ss -ltnH 2>/dev/null | grep -qE "(127\.0\.0\.1|\[::1\]|0\.0\.0\.0|\[::\]):${p}([[:space:]]|$)"; then
+      printf '%s' "$p"; return 0
+    fi
+  done
+  return 1
+}
+fi
+
+boot_clear_proxy() {
+  unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+  export no_proxy="$BOOT_NO_PROXY" NO_PROXY="$BOOT_NO_PROXY"
+}
+
+# 返回 0 = 代理可用，1 = 无代理（已清空变量）
+# 注意：只看「端口在听」不够——无 GUI 时段可能是 mihomo-boot 占着 7890 而出口（手机
+# USB 共享）还没就绪，或者是半死的 Bettbox。必须过一次真数据探针再宣布可用。
+boot_apply_proxy() {
+  local port url
+  export no_proxy="$BOOT_NO_PROXY" NO_PROXY="$BOOT_NO_PROXY"
+  if port="$(boot_detect_proxy_port)"; then
+    url="http://127.0.0.1:${port}"
+    if proxy_probe "$port"; then
+      export http_proxy="$url" https_proxy="$url" all_proxy="$url"
+      export HTTP_PROXY="$url" HTTPS_PROXY="$url" ALL_PROXY="$url"
+      return 0
+    fi
+    # 端口在但探针不通：不把代理变量给 agent，交给 direct/eno1 分支判定
+    boot_log "网络：${url} 在监听但探针不通（mihomo-boot 出口未就绪 / Bettbox 半死），视为无代理"
+  fi
+  boot_clear_proxy
+  return 1
+}
+
+# ---- 用户优先：本用户是否已登录桌面会话 ----
+# 判据：loginctl 里「本用户 + Class=user + State=active|online + Type=wayland|x11|mir」。
+# 不看 gdm greeter（那是 gdm 用户），也不把文本控制台算作「用户来了」。
+boot_user_desktop_session() {
+  local sid class type state uid_me
+  uid_me="$(id -u)"
+  local -a sids=()
+  mapfile -t sids < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$uid_me" '$2==u{print $1}')
+  for sid in "${sids[@]}"; do
+    [ -n "$sid" ] || continue
+    class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null)"
+    [ "$class" = "user" ] || continue
+    state="$(loginctl show-session "$sid" -p State --value 2>/dev/null)"
+    case "$state" in active|online) ;; *) continue ;; esac
+    type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null)"
+    case "$type" in
+      wayland|x11|mir) printf '%s %s %s' "$sid" "$type" "$state"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# 观察 <秒>：期间用户登录了桌面就返回 0（本论别拉起）
+boot_wait_for_user_desktop() {
+  local deadline="$1" poll="${2:-15}" info
+  deadline=$((SECONDS + deadline))
+  while :; do
+    if info="$(boot_user_desktop_session)"; then
+      boot_log "检测到用户桌面会话（session $info）：用户自己来用机器了"
+      return 0
+    fi
+    [ "$SECONDS" -ge "$deadline" ] && return 1
+    sleep "$poll"
+  done
+}
+
+# ---- 模型网关 ----
+# 保活交给已有的 litellm-watchdog（探活/ reset-failed / 冷却告警都在里面），
+# runner 只做两件事：踢一脚 + 等健康。
+boot_gateway_kick() {
+  [ -x "$HOME/litellm/watchdog.sh" ] && "$HOME/litellm/watchdog.sh" >/dev/null 2>&1
+  return 0
+}
+
+boot_gateway_healthy() {
+  curl -s --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' \
+    http://127.0.0.1:4000/health/liveliness | grep -q '^200$'
+}
+
+boot_wait_until() { # boot_wait_until <秒> <说明> <命令...>
+  local budget="$1" what="$2"; shift 2
+  local deadline=$((SECONDS + budget))
+  while :; do
+    "$@" >/dev/null 2>&1 && return 0
+    (( SECONDS >= deadline )) && { boot_log "等待超时：$what（${budget}s）"; return 1; }
+    sleep 3
+  done
+}
