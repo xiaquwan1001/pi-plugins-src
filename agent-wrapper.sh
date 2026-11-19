@@ -35,7 +35,13 @@ export PI_GUARD_DIR="$HOME/.local/share/pi-crash-guard/boot-agents"
 export PI_GUARD_MAX_RESTARTS="${PI_GUARD_MAX_RESTARTS:-3}"
 export PI_GUARD_WINDOW_MIN="${PI_GUARD_WINDOW_MIN:-30}"
 export PI_GUARD_DELAY="${PI_GUARD_DELAY:-10}"
-export PI_GUARD_RESUME_PROMPT="${PI_GUARD_RESUME_PROMPT:-你刚被崩溃自动续接，上下文已恢复。先看当前状态（子代理列表/日志），继续未完成的任务，然后按惯例收尾汇报。}"
+# 提示语与 watchdog 共用 lib 里那一份（文档没有「按 §三」这种陈旧章节了）
+export PI_GUARD_RESUME_PROMPT="${PI_GUARD_RESUME_PROMPT:-$(boot_resume_prompt)}"
+# 续接否决判据（2026-11-19 统一策略）：guard 读这两个路径——今日 done / loop off 就不重启，
+# 否则会与 watchdog 互相打架（watchdog 认 done，guard 不认，同一会话还是会被拉起来）。
+export PI_BOOT_STATE_DIR="$BOOT_STATE_DIR"
+export PI_BOOT_TAG="$BOOT_TAG"
+export PI_BOOT_LOOP_FILE="$(boot_loop_state_path "$PWD")"
 
 if [ ! -x "$GUARD" ]; then
   echo "[agent-wrapper] 未找到 pi-guard（$GUARD），直接跑 pi" >&2

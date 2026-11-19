@@ -233,16 +233,11 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-if ! tmux new-session -d -s "$BOOT_SESSION" -c "$BOOT_DIR" -- "${cmd[@]}"; then
+if ! boot_tmux_up "$BOOT_SESSION" "$BOOT_DIR" "$PROMPT"; then
   boot_log "失败：无法创建 tmux 会话 $BOOT_SESSION"
   boot_alert ALERT "无法创建 tmux 会话 $BOOT_SESSION（$BOOT_DIR）"
   exit 1
 fi
-tmux set-option -t "$BOOT_SESSION" history-limit 50000
-tmux set-option -w -t "$BOOT_SESSION:" remain-on-exit on
-tmux set-option -t "$BOOT_SESSION" destroy-unattached off
-tmux pipe-pane -t "$BOOT_SESSION:" "exec '$HERE/ansi-strip' >> '$BOOT_LOG_DIR/$BOOT_SESSION.log'"
-: > "$BOOT_STATE_DIR/size.$BOOT_SESSION"
 printf '%s\n' "$BOOT_SESSION" >"$MARKER"
 rm -f "$DONE_MARK"
 boot_log "已启动 $BOOT_SESSION（cwd=$BOOT_DIR，日志 logs/$BOOT_SESSION.log，接管：tmux attach -t $BOOT_SESSION）"

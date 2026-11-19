@@ -70,11 +70,22 @@ boot_session_resolve() {
   BOOT_SESSION="boot-$slug"
 }
 
-# 记住 会话↔目录（nudge / pi-run --attach 要反查）
-boot_session_record() {
+# 记住 会话↔目录（nudge / pi-run --attach / watchdog 要反查）
+# 按会话名写的版本：watchdog 续接时手上只有会话名，没有 BOOT_* 全局
+boot_session_record_named() { # <会话> <目录>
+  local s="$1" dir="$2" tag
+  if [ "$dir" = "$HOME" ]; then tag=home; else tag="proj-${s#boot-}"; fi
   mkdir -p "$BOOT_STATE_DIR" 2>/dev/null
-  printf '%s\n' "$BOOT_DIR" >"$BOOT_STATE_DIR/session.$BOOT_SESSION.dir"
-  printf '%s\n' "$BOOT_TAG" >"$BOOT_STATE_DIR/session.$BOOT_SESSION.tag"
+  printf '%s\n' "$dir" >"$BOOT_STATE_DIR/session.$s.dir"
+  printf '%s\n' "$tag" >"$BOOT_STATE_DIR/session.$s.tag"
+}
+
+boot_session_record() { boot_session_record_named "$BOOT_SESSION" "$BOOT_DIR"; }
+
+# 会话的 tag（home / proj-<slug>）：优读记录，没有就按名字推
+boot_session_tag_of() { # <会话>
+  local t; t="$(head -1 "$BOOT_STATE_DIR/session.$1.tag" 2>/dev/null)"
+  if [ -n "$t" ]; then printf '%s' "$t"; else [ "$1" = "boot-home" ] && printf home || printf 'proj-%s' "${1#boot-}"; fi
 }
 
 # 会话名 → 目录（无记录返回 1，调用方自行回退）
@@ -99,6 +110,45 @@ boot_sessions_today() {
     [ -f "$BOOT_STATE_DIR/done.$today.$tag" ] && continue
     printf '%s\n' "$name"
   done | sort -u
+}
+
+# ---- 会话生命周期（唯一实现：run.sh 新建、watchdog 续接）--------------------
+# 会话在 ⇒ respawn-pane -k；会话整个没了 ⇒ new-session（respawn 对不存在会话必然非 0）。
+# 顺带做三件每次都必须做的事：tmux 选项、pipe-pane（respawn 后旧 pipe 会变僵尸）、会话↔目录记录。
+boot_tmux_up() { # <会话> <目录> <首条消息>
+  local s="$1" dir="$2" msg="$3" rc=0
+  if tmux has-session -t "$s" 2>/dev/null; then
+    tmux respawn-pane -k -t "$s:" -c "$dir" -- "$BOOT_HOME/agent-wrapper.sh" --approve --name "$s" "$msg" || rc=$?
+  else
+    tmux new-session -d -s "$s" -c "$dir" -- "$BOOT_HOME/agent-wrapper.sh" --approve --name "$s" "$msg" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      tmux set-option -t "$s" history-limit 50000
+      tmux set-option -w -t "$s:" remain-on-exit on
+      tmux set-option -t "$s" destroy-unattached off
+    fi
+  fi
+  [ "$rc" -eq 0 ] || return "$rc"
+  tmux pipe-pane -t "$s:" "exec '$BOOT_HOME/ansi-strip' >> '$BOOT_LOG_DIR/$s.log'"
+  boot_session_record_named "$s" "$dir"
+  : > "$BOOT_STATE_DIR/size.$s"
+  return 0
+}
+
+# 续接提示语：唯一一份（watchdog 与 pi-guard 共用，别再各写一句）
+boot_resume_prompt() {
+  printf '%s' '你刚被自动化续接，上下文已恢复。先看当前状态（residual.sh / 日志 / agents.list({scope:"lineage"})），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾按 prompt.md「一轮怎么做」第 4 步：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮，只剩人工/审批/环境门就写 stop proof 停机。'
+}
+
+# 自动续接的否决判据（watchdog 与 pi-guard 共用）：返回 0 = 不要续接（原因打到 stdout）
+boot_revive_blocked() { # <会话> <目录>
+  local s="$1" dir="$2" tag done_m
+  if [ -n "$dir" ] && ! boot_loop_enabled "$dir"; then
+    printf 'loop 开关为关（%s）' "$(boot_loop_state_path "$dir")"; return 0
+  fi
+  tag="$(boot_session_tag_of "$s")"
+  done_m="$BOOT_STATE_DIR/done.$(date +%F).$tag"
+  if [ -f "$done_m" ]; then printf '今天已标记收工（%s）' "${done_m##*/}"; return 0; fi
+  return 1
 }
 
 # ---- PATH / TMPDIR / node ----

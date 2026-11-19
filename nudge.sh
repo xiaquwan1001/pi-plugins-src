@@ -8,10 +8,11 @@
 #
 # 用法：
 #   nudge.sh [-C <目录>] <消息…>       会话必须在、pane 必须活着
-#   nudge.sh [-C <目录>] --revive <消息…>   pane 死/会话没了：respawn 或重建后带消息续接
-#   nudge.sh [--all] --done           标记今天收工（kill 会话，watchdog 不再复活）
+#   nudge.sh [--all] --done           标记今天收工（kill 会话，watchdog / pi-guard 都不再续接）
 #   nudge.sh [--all] --list [--json]  看会话状态
 #   nudge.sh -n <消息…>               干跑，只打印
+#
+# 续接（pane 死/会话没了）不在这里：统一走 watchdog.sh → lib.boot_tmux_up（2026-11-19 删了旧的 --revive）。
 set -uo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,35 +46,11 @@ send_msg() { # send_msg <会话> <消息> <dry>
     "$(printf '%s' "$msg" | head -c 200)" | tee -a "$BOOT_ALERTS"
 }
 
-revive_msg() { # revive_msg <会话> <目录> <消息>
-  local s="$1" dir="$2" msg="$3"
-  # 续接/重建也要记住 会话↔目录，否则 nudge / pi-run -l 之后反查不到
-  printf '%s\n' "$dir" >"$BOOT_STATE_DIR/session.$s.dir"
-  if [ "$s" = "boot-home" ]; then printf 'home\n' >"$BOOT_STATE_DIR/session.$s.tag"
-  else printf 'proj-%s\n' "${s#boot-}" >"$BOOT_STATE_DIR/session.$s.tag"; fi
-  # 会话整个没了时 respawn-pane 必然失败，必须 new-session（同 watchdog.sh 的修法）
-  if tmux has-session -t "$s" 2>/dev/null; then
-    tmux respawn-pane -k -t "$s:" -c "$dir" -- "$HERE/agent-wrapper.sh" --approve --name "$s" "$msg" \
-      || die "respawn 失败：$s"
-  else
-    tmux new-session -d -s "$s" -c "$dir" -- "$HERE/agent-wrapper.sh" --approve --name "$s" "$msg" \
-      || die "new-session 失败：$s"
-    tmux set-option -t "$s" history-limit 50000
-    tmux set-option -w -t "$s:" remain-on-exit on
-    tmux set-option -t "$s" destroy-unattached off
-  fi
-  # respawn -k 之后旧 pipe-pane 会变僵尸（ansi-strip 挂着死 socket），必须重设
-  tmux pipe-pane -t "$s:" "exec '$HERE/ansi-strip' >> '$BOOT_LOG_DIR/$s.log'"
-  printf '[%s] NUDGE-REVIVE %s ← %s\n' "$(date '+%F %T')" "$s" \
-    "$(printf '%s' "$msg" | head -c 200)" | tee -a "$BOOT_ALERTS"
-}
-
 dry=0; mode=send; all=0; dir_arg="${PI_RUN_DIR:-$HOME}"; json=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --done)       mode=done; shift ;;
     --all|-a)     all=1; shift ;;
-    --revive|-r)  mode=revive; shift ;;
     --list|-l)    mode=list; shift ;;
     --json)       json=1; shift ;;
     -C|--dir)     dir_arg="${2:-}"; shift 2 || die "-C 需要目录" ;;
@@ -128,14 +105,11 @@ case "$mode" in
     exit 0 ;;
 esac
 
-[ "$#" -ge 1 ] || die "用法：nudge.sh [-C 目录|--all] [--revive|--done|--list] <消息…>"
+[ "$#" -ge 1 ] || die "用法：nudge.sh [-C 目录|--all] [--done|--list] <消息…>"
 msg="$*"
 for s in $(targets); do
-  if [ "$s" = "$BOOT_SESSION" ] && [ "$all" = "0" ]; then d="$(boot_session_dir_of "$s" || echo "$BOOT_DIR")"; else d="$(boot_session_dir_of "$s" || echo "$HOME")"; fi
-  if [ "$mode" = "revive" ]; then
-    revive_msg "$s" "$d" "$msg"
-  elif ! send_msg "$s" "$msg" "$dry"; then
+  if ! send_msg "$s" "$msg" "$dry"; then
     [ "$all" = "1" ] && { printf '[%s] SKIP %s（%s）\n' "$(date '+%F %T')" "$s" "$(pane_state "$s")" >>"$BOOT_ALERTS"; continue; }
-    die "$s $(pane_state "$s")（想续接用 --revive）"
+    die "$s $(pane_state "$s")（续接交给 watchdog：10 分钟内自动重生，或 pi-run --now）"
   fi
 done

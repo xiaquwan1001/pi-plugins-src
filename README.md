@@ -14,17 +14,17 @@ run.sh         拉起/接管一个会话：门禁 → 网络探测 → 网关保
                --auto（systemd/开机）· --now（= pi-run，随时）· -C <目录>（项目专项）· --request "…"
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，脚本按星期+时刻选阶段，每阶段每天一次）：
                23:00 落盘机器态 + 通知所有在跑会话收尾；随后按本周断电时刻催办/硬截断
-watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；停滞才兜底提示），夜间窗口不续接
-nudge.sh       给一个/全部会话发消息（手工发言、watchdog 兜底、夜间收尾都走它）
+watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警），夜间窗口不续接
+nudge.sh       给一个/全部会话发消息 + `--done` + `--list`（夜间收尾/手工发言/pi-ctl 都走它；续接已不在这里）
 must-do.sh     维护「今日必做」清单（只注入总管会话的首条指令）
-pi-add          must-do.sh 的稳定命令名
-pi-run          唤起/联系会话的稳定命令名：无参=起或接管，带参=发消息，go=标准口令「继续」
-                -C <目录> 指定项目会话；-l 列出今天拉起过的会话；在项目目录里直接跑=项目专项
-pi-ops          自动化统一入口：status/go/run/add/sudo/wrapup/sync/logs + 统一 help
+pi-ctl         **唯一 CLI**（2026-11-19 合并了旧 pi-run / pi-ops / pi-add）：
+               run/go/attach/list/status/add/sudo/wrapup/loop/sync/logs；无子命令 = run
+               旧名保留为 5 行 shim：`pi-run`（→ run）、`pi-ops`（→ 本文件）、`pi-add`（→ add）
 must-do/       按日期放的必做清单：YYYY-MM-DD.md，原样注入
-residual.sh     找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
+residual.sh    找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
 agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）+ pi-guard 包裹
-lib.sh          公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析（目录↔会话名）
+lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析 + **会话生命周期唯一实现**：
+               boot_tmux_up（新建/续接唯一的 tmux 引导）、boot_resume_prompt、boot_revive_blocked
 prompt.md       首条指令（~40 行，两形态共用，2026-11-19 精简）：只声明「本次是无人值守自动化会话」+
                先摸现状 3 条命令 + 派活/收尾的最小流程；硬规则、机制、派发、自续一律给指针
                （~/.pi/agent/AGENTS.md、本 README、技能 pi-autonomous-loop / fabric-dispatch-checklist、
@@ -34,6 +34,16 @@ logs/           runner.log、alerts.log、<会话>.log、home-summary-<日期>.m
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
 scripts/        pi-root（免密特权入口源）与 install-sudo.sh、审计工具
 ```
+
+### 2026-11-19 收敛（进行中，评估见 `reports/simplify-20261119.md`）
+
+- **CLI**：`pi-run` / `pi-ops` / `pi-add` → `pi-ctl`（唯一实体），旧名是 5 行 shim，命令照旧能用。
+- **tmux 引导**：run.sh 新建、watchdog 续接 → 唯一 `lib.boot_tmux_up`（原来 3 份拷贝，各修过同一个 `pipe-pane` 坑）。
+- **续接策略**：`lib.boot_revive_blocked`（今日 done / loop off）+ `lib.boot_resume_prompt` 同时给 watchdog 和
+  `pi-guard` 用；guard 以前只看信号，会在你 `--done` 之后照样重启。
+- **删掉**：`nudge.sh --revive`（无调用者）、watchdog 的定时/停滞兜底 nudge（续轮归 grow_loop，只留 ALERT）、
+  `revive-failed-capped`（并入 `capped.<日期>.<会话>`）。
+- **未做**：12 种状态文件收敛成 `state/<会话>.json`（要迁移在跑会话，双读一周再删旧文件）。
 
 ### 怎么改「今天/明天要 agent 做什么」（30 秒版）
 
@@ -99,7 +109,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 | 夜间收尾 23:00 / 复核 / 硬截断（`wrapup.sh`） | 写 `false` —— 不再排 grow_loop |
 | `watchdog.sh` 发现会话死了 | 开关为 `false` 时**不复活**（避免反复复活已明确收工的循环），记一条 NOTE |
 
-手动：`pi-ops loop status|on|off [目录]`。注意：同一会话里 `/loop` 与后装的第三方 loop 包
+手动：`pi-ctl loop status|on|off [目录]`（旧 `pi-ops loop` 仍可用）。注意：同一会话里 `/loop` 与后装的第三方 loop 包
 （如 `@realvendex/pi-loop`、`pi-loop-mode`）都靠 `sendUserMessage` 推消息，会互踢停止 —— 只用一套。
 
 ### sudo 通道（2026-11-19 已装）
@@ -147,7 +157,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 pi-run                                   # 起/接管；当前目录是项目 ⇒ 项目专项会话
 pi-run -C ~/y700-elden                   # 指定项目
 pi-run "帮我看下 A 项目"                    # 已在跑=发消息；没在跑=用它当【本次请求】起一个
-pi-run go                                # 标准口令「继续」：授权按 §三/§四 自判续轮或停
+pi-run go                                # 标准口令「继续」：授权按 prompt.md「一轮怎么做」自判续轮或停
 pi-run -l                                # 今天拉起过的会话（名/状态/目录）
 pi-ops status                            # 同上 + 最近告警 + timer 概览
 pi-ops logs boot-y700-elden              # tail 某个会话日志
@@ -198,7 +208,8 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 - **空转 = 失败**：续接/兜底消息都必须带内容，`pi -c` 只恢复上下文、TUI 停在输入框等你。
 - **用户杀掉会话未必是崩溃**：`nudge.sh --done` 就是在说「这轮做完了，别复活了」。
 - **tmux 会话整个没了 ≠ pane 死了**：`respawn-pane` 对不存在的会话必然非 0（2026-11-14 整夜 8 次
-  「续接失败」就是这么来的）。`watchdog.sh` / `nudge.sh --revive` 都先 `has-session`，没有就 `new-session`。
+  「续接失败」就是这么来的）。唯一实现在 `lib.boot_tmux_up`（run.sh 新建 / watchdog 续接都走它，
+  先 `has-session` 再决定 respawn 还是 new-session；旧的 `nudge.sh --revive` 已删）。
 - **pi-guard 是跨仓依赖**：`~/.local/bin/pi-guard` → `~/hw-stability/scripts/guard/pi-guard.sh`。
   该链断了 wrapper 会退回直接跑 pi（无崩溃续接）**并写一条 ALERT**。
 - **会话名只许 `[A-Za-z0-9_-]`**：slug 化在 `boot_session_resolve`；`.`/`:`/空格会让 `tmux -t` 目标解析出错。

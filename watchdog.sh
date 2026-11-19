@@ -4,8 +4,8 @@
 # 每个会话做两件事（不逐个巡检 fabric 子代理，那是会话内 agent 的活）：
 #   1. pane 死了 / 会话没了 → 告警 + 有界续接（同一 session id，cwd 回到该会话的目录）；
 #   2. 兜底：日志长时间不增长（STALE_ALERT_MIN）才推一条提示 + 告警一次。
-# 2026-11-17：定时自检消息默认关闭（NUDGE_EVERY_MIN=0），续轮交给会话内 grow_loop。
-# 想回旧行为：NUDGE_EVERY_MIN=45。
+# 2026-11-19：只剩两件事——死了续接、停滞告警。定时自检/停滞兜底提示已删（续轮归 grow_loop），
+# 续接判据（done / loop off / 预算）与 pi-guard 共用 lib.boot_revive_blocked。
 set -uo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,13 +13,11 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib.sh"
 
 # ---- 常量 ----
-REVIVE_MAX=3             # 每个会话每天最多自动续接次数
-NUDGE_EVERY_MIN=0        # 定期自检消息间隔（0 = 关闭；续轮由 agent 的 grow_loop 负责）
-NUDGE_FALLBACK_MIN=120   # 兜底提示的最小重发间隔（仅停滞时用）
-STALE_ALERT_MIN=90       # 日志这么久不增长就告警一次（不杀，避免误伤长构建）
-RESUME_PROMPT="你刚被看门狗续接，上下文已恢复。先看子代理状态（agents.list({scope:\"lineage\"}) + 日志），
-把卡住/已死的重派或自己接手；本轮告一段落按 §三 决定要不要 grow_loop 排下一轮
-（还有 local-actionable 的活就排，只剩人工/审批/环境门就写 stop proof 停下）。"
+REVIVE_MAX=3             # 每个会话每天最多自动续接次数（成功/失败各算）
+STALE_ALERT_MIN=90       # 日志这么久不增长就告警一次（不杀，避免误伤长构建）；续轮归会话内 grow_loop
+
+# 续接提示语唯一一份在 lib（与 pi-guard 共用）
+RESUME_PROMPT="$(boot_resume_prompt)"
 
 today="$(date +%F)"
 
@@ -41,54 +39,38 @@ user_pi_in() { # user_pi_in <目录>
   return 1
 }
 
-# 续接：会话在就 respawn-pane；会话整个没了必须 new-session（respawn 对不存在会话必然非 0）
+# 续接：唯一实现走 lib.boot_tmux_up（会话在就 respawn、没了就重建、重设 pipe-pane、记会话↔目录）
 revive() { # revive <会话> <目录> <消息> <revive计数文件> <失败计数文件>
-  local s="$1" dir="$2" msg="$3" rf="$4" ff="$5" rc=1
-  if tmux has-session -t "$s" 2>/dev/null; then
-    tmux respawn-pane -k -t "$s:" -c "$dir" -- "$HERE/agent-wrapper.sh" --approve --name "$s" "$msg"
-    rc=$?
-  else
-    tmux new-session -d -s "$s" -c "$dir" -- "$HERE/agent-wrapper.sh" --approve --name "$s" "$msg"
-    rc=$?
-    if [ "$rc" -eq 0 ]; then
-      tmux set-option -t "$s" history-limit 50000
-      tmux set-option -w -t "$s:" remain-on-exit on
-      tmux set-option -t "$s" destroy-unattached off
-    fi
-  fi
-  [ "$rc" -eq 0 ] || return "$rc"
-  # 记住 会话↔目录（重建后 nudge/pi-run -l 还能反查）
-  printf '%s\n' "$dir" >"$BOOT_STATE_DIR/session.$s.dir"
-  if [ "$s" = "boot-home" ]; then printf 'home\n' >"$BOOT_STATE_DIR/session.$s.tag"
-  else printf 'proj-%s\n' "${s#boot-}" >"$BOOT_STATE_DIR/session.$s.tag"; fi
-  # respawn -k 后旧 pipe-pane 变僵尸，必须重设
-  tmux pipe-pane -t "$s:" "exec '$HERE/ansi-strip' >> '$BOOT_LOG_DIR/$s.log'"
+  local s="$1" dir="$2" msg="$3" rf="$4" ff="$5"
+  boot_tmux_up "$s" "$dir" "$msg" || return $?
   echo "$(( $(cat "$rf" 2>/dev/null || echo 0) + 1 ))" > "$rf"
-  rm -f "$ff" "$BOOT_STATE_DIR/revive-failed-capped.$s"
+  rm -f "$ff" "$BOOT_STATE_DIR/capped.$today.$s"
   boot_log "已续接 $s（第 $(cat "$rf")/$REVIVE_MAX 次）"
 }
 
 check_session() { # check_session <会话>
-  local s="$1" dir state now size entry prev_size prev_ts stale_min last_nudge msg="" f
+  local s="$1" dir state now size entry prev_size prev_ts stale_min why lm f
   local RF="$BOOT_STATE_DIR/revive.$today.$s" FF="$BOOT_STATE_DIR/revive-fail.$today.$s"
-  local SZ="$BOOT_STATE_DIR/size.$s" ND="$BOOT_STATE_DIR/nudge.$s" ST="$BOOT_STATE_DIR/stale.$s"
+  local SZ="$BOOT_STATE_DIR/size.$s" ST="$BOOT_STATE_DIR/stale.$s"
   dir="$(boot_session_dir_of "$s" || echo "$HOME")"
   BOOT_SESSION="$s"   # 让 boot_log 带会话名
   state="$(pane_state "$s")"; now="$(date +%s)"
 
   # ---- 1. 死了/没了 ----
   if [ "$state" != "alive" ]; then
-    # 循环被关（/loop off 或夜间收尾写入）⇒ 不复活：否则会反复复活一个已明确收工的会话
-    if ! boot_loop_enabled "$dir"; then
-      local lm="$BOOT_STATE_DIR/loopoff-skip.$today.$s"
-      [ -f "$lm" ] || { : >"$lm"; boot_alert NOTE "$s 已停且 loop 开关为关，不自动续接（要跑：pi-run -C $dir）"; }
-      boot_log "跳过续接 $s：/loop 已关（$(boot_loop_state_path "$dir")）"
+    # 统一否决判据（与 pi-guard 同一份）：/loop off、今天已 --done ⇒ 不复活
+    if why="$(boot_revive_blocked "$s" "$dir")"; then
+      lm="$BOOT_STATE_DIR/skipped.$today.$s"
+      [ -f "$lm" ] || { : >"$lm"; boot_alert NOTE "$s 已停且不续接：$why（要跑：pi-run -C $dir）"; }
+      boot_log "跳过续接 $s：$why"
       return 0
     fi
-    if [ "$(cat "$RF" 2>/dev/null || echo 0)" -ge "$REVIVE_MAX" ]; then
-      [ -f "$BOOT_STATE_DIR/dead-capped.$s" ] && return 0
-      : > "$BOOT_STATE_DIR/dead-capped.$s"
-      boot_alert ALERT "$s 今天已续接 $REVIVE_MAX 次，不再自动拉起（手工：tmux attach -t $s / pi-run -C $dir）"
+    # 今日预算：成功/失败合计（原来两个上限 + 两个标记文件）
+    if [ "$(cat "$RF" 2>/dev/null || echo 0)" -ge "$REVIVE_MAX" ] \
+       || [ "$(cat "$FF" 2>/dev/null || echo 0)" -ge "$REVIVE_MAX" ]; then
+      [ -f "$BOOT_STATE_DIR/capped.$today.$s" ] && return 0
+      : > "$BOOT_STATE_DIR/capped.$today.$s"
+      boot_alert ALERT "$s 今日续接已到上限（成功 $(cat "$RF" 2>/dev/null || echo 0) / 失败 $(cat "$FF" 2>/dev/null || echo 0)，上限 $REVIVE_MAX），不再自动拉起（手工：pi-run -C $dir）"
       return 0
     fi
     if user_pi_in "$dir"; then
@@ -98,15 +80,9 @@ check_session() { # check_session <会话>
       boot_log "跳过续接 $s：用户已在 $dir 跑 pi（用户优先）"
       return 0
     fi
-    if [ "$(cat "$FF" 2>/dev/null || echo 0)" -ge "$REVIVE_MAX" ]; then
-      [ -f "$BOOT_STATE_DIR/revive-failed-capped.$s" ] && return 0
-      : > "$BOOT_STATE_DIR/revive-failed-capped.$s"
-      boot_alert ALERT "$s 连续 $REVIVE_MAX 次续接失败，今日不再自动尝试（手工：$HERE/run.sh --now -C $dir）"
-      return 0
-    fi
     boot_alert ALERT "$s $([ "$state" = missing ] && echo 'tmux 会话不存在' || echo 'pane 已死')，尝试续接"
     if revive "$s" "$dir" "$RESUME_PROMPT" "$RF" "$FF"; then
-      rm -f "$BOOT_STATE_DIR/dead-capped.$s"
+      rm -f "$BOOT_STATE_DIR/capped.$today.$s"
       : > "$SZ"
     else
       echo "$(( $(cat "$FF" 2>/dev/null || echo 0) + 1 ))" > "$FF"
@@ -115,8 +91,9 @@ check_session() { # check_session <会话>
     return 0
   fi
 
-  # ---- 2. 活着：记录输出增长 / 停滞 ----
-  rm -f "$BOOT_STATE_DIR/dead-capped.$s"
+  # ---- 2. 活着：记录输出增长 / 停滞告警 ----
+  # 续轮由会话内 grow_loop 负责，这里只告警、不再发提示（旧 NUDGE_* 分支已删，2026-11-19）
+  rm -f "$BOOT_STATE_DIR/capped.$today.$s"
   size=0
   [ -f "$BOOT_LOG_DIR/$s.log" ] && size="$(stat -c %s "$BOOT_LOG_DIR/$s.log" 2>/dev/null || echo 0)"
   entry="$(cat "$SZ" 2>/dev/null || true)"
@@ -130,23 +107,6 @@ check_session() { # check_session <会话>
   if [ "$stale_min" -ge "$STALE_ALERT_MIN" ] && [ ! -f "$ST" ]; then
     date +%s > "$ST"
     boot_alert ALERT "$s 输出已 ${stale_min} 分钟没有增长（$size B），可能卡住"
-  fi
-
-  # ---- 3. 消息推送：默认只在「停滞」时兜底一次 ----
-  last_nudge="$(cat "$ND" 2>/dev/null || echo 0)"
-  if [ "${NUDGE_EVERY_MIN:-0}" -gt 0 ] && [ $(( now - last_nudge )) -ge $(( NUDGE_EVERY_MIN * 60 )) ]; then
-    msg="【看门狗 · 定时自检】每 ${NUDGE_EVERY_MIN} 分钟一次：用 agents.list({scope:\"lineage\"}) 加日志核对子代理进度，处理卡住/失败的重派或接手；没有子代理在跑且任务已完成，就一两句汇报后停下等人。"
-  elif [ "$stale_min" -ge "$STALE_ALERT_MIN" ] \
-       && [ $(( now - last_nudge )) -ge $(( NUDGE_FALLBACK_MIN * 60 )) ]; then
-    msg="【看门狗 · 停滞兜底】已 ${stale_min} 分钟没有输出。核对子代理状态（agents.list({scope:\"lineage\"}) + 日志）后二选一：① 还有能做的活 → 本轮收尾时 grow_loop({after_seconds}) 排下一轮；② 只剩人工/审批/环境门 → 写 stop proof 后停下等人。别空转。"
-  else
-    return 0
-  fi
-  if "$HERE/nudge.sh" -C "$dir" "$msg" >/dev/null 2>&1; then
-    date +%s > "$ND"
-    boot_log "已给 $s 发提示消息（stale=${stale_min}min）"
-  else
-    boot_log "$s 提示消息发送失败（下轮会走续接分支）"
   fi
   return 0
 }
