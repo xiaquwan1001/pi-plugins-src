@@ -16,6 +16,7 @@ must-do.sh      维护「今日必做」清单（run.sh 会把它注入首条指
 pi-add          must-do.sh 的稳定命令名（~/.local/bin 里的真实脚本；非交互 shell 没有 alias）
 pi-run          日常唤起/联系总管的稳定命令名（~/.local/bin；无参=起或接管，带参=发消息/带请求起；
                 go=标准口令「继续」，授权续轮）
+pi-ops          自动化统一入口（~/.local/bin）：status/go/run/add/sudo/wrapup/sync/logs 转发 + 统一 help
 must-do/        按日期放的必做清单：YYYY-MM-DD.md，原样注入，不解析
 residual.sh     找「昨晚被打断、没写待办」的会话（home 级 + 项目级），防漏活
 agent-wrapper.sh  boot-home 里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死 + pi-guard 包裹
