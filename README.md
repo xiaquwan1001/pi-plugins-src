@@ -1,7 +1,9 @@
 # boot-agents：pi agent 自动化（全天可用 + 项目专项 + 夜间收尾）
 
 2026-11-11 精简重构；旧版（每项目一个 tmux 会话 + `boot-agents.conf`）归档在 `.bak/2026-11-11-simplify/`。
-**2026-11-19 起改为全天可用**：不再有「只在 04:00–12:00 开机那一轮」与「用户优先观察」。
+**2026-11-19 起改为全天可用**：不再有「只在 04:00–12:00 开机那一轮」与「用户优先观察」——
+**但 14:30 恢复了「用户已在桌面就不自动拉起」**（登录时 user manager 先起、桌面 session 晚十几秒注册，
+误拉 `boot-home` 的根因）；现在自动拉起只发生在「开机了但没人登录桌面」时，其余一律手动 `pi-run`。
 会话按目录分：`$HOME` = 总管 `boot-home`（跨项目、派 fabric 子代理）；**项目目录 = 项目专项 `boot-<slug>`**
 （cwd=项目根，自然吃该仓 `AGENTS.md`/`.pi`）。夜间 23:00 通知所有会话收尾，按断电时刻截断。
 
@@ -118,9 +120,12 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 
 ## 一轮完整流程
 
-1. **门禁**（`run.sh`）：全天可用。只挡两件事——夜间窗口 `23:00–04:00` 不新起会话；
-   `--auto` 在「已开机 >30min 且今天该会话已拉起过」时跳过（`--force` 覆盖）。
-   单元 `WantedBy=default.target` + `Linger=yes` ⇒ 开机就起，不等登录；登录后 `pi-run` 随时可用。
+1. **门禁**（`run.sh --auto`）：挡三件事——夜间窗口 `23:00–04:00` 不新起会话；今天已 `--done` 的会话不复活；
+   **用户已在桌面就不自动拉起**（启动时已有 wayland/x11 会话 → 直接跳过；否则观察 `USER_GRACE_SEC=180s`，
+   期间用户登录桌面也跳过。判据在 `lib.sh` 的 `boot_user_desktop_session`：本用户 + Class=user + active/online + wayland/x11/mir）。
+   这段「用户优先」2026-11-19 12:00 的「全天化」曾删掉，导致每次登录都拉起 `boot-home`（登录时 user manager 先起、
+   wayland session 晚十几秒注册），2026-11-19 14:30 恢复。`--now`（= `pi-run`）与 `--force` 不受此限。
+   单元 `WantedBy=default.target` + `Linger=yes` ⇒ user manager 一起来就跑一次；登录后 `pi-run` 随时可用。
    只打印：`run.sh --dry-run`。
 2. **网络探测**：7890（mihomo/Bettbox）端口在听且过一次真数据探针（`generate_204`）才设代理；
    没有代理则看默认路由是否走 `enx*`（手机 USB 共享，`hw-usb-tether.timer` 保活 ⇒ 直连外网可用）；

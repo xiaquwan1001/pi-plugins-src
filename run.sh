@@ -16,7 +16,7 @@
 #   --tmux        强制后台 tmux（即使当前在终端里）
 #   -C <目录>     指定工作目录（默认 $PI_RUN_DIR 或 $HOME）；pi-run -C <项目> 走这条
 #   --request <文字>  追加【本次请求】块
-# 门禁（--auto）：夜间窗口(23:00-04:00) 不新起；今天已 --done 的会话不复活；--force 覆盖。
+# 门禁（--auto）：夜间窗口(23:00-04:00) 不新起；今天已 --done 的会话不复活；用户已在桌面则不自动拉起。
 # 前景/后台：手动（--now）且 stdin/stdout 都是终端 ⇒ 前台跑（你看得见、可 Ctrl-C）；
 #   systemd / 无 tty / 重定向 ⇒ tmux 后台（无人值守自动任务的形态）。
 set -uo pipefail
@@ -31,6 +31,8 @@ NIGHT_TO="04:00"
 GATEWAY_WAIT=240          # 等 litellm :4000 健康的秒数
 POST_LAUNCH_CHECK=15      # 拉起后多久看一次 pane 是否已死
 NIGHTLY_MUST_DO=1         # 夜间之后 must-do 一律视为「明天」的（见 README）
+USER_GRACE_SEC=180        # 门禁通过后观察窗口：期间用户登录桌面就不拉起（登录时 manager 先于 session）
+USER_POLL_SEC=15
 
 DRY_RUN=0
 FORCE=0
@@ -95,6 +97,32 @@ boot_apply_runtime || boot_log "警告：找不到 node，pi 可能起不来"
 boot_log "=== boot-agents 启动（dir=$BOOT_DIR session=$BOOT_SESSION dry_run=$DRY_RUN network=$(boot_detect_proxy_port >/dev/null && echo proxy || echo direct)） ==="
 
 gate || exit 0
+
+# ---- 用户优先（--auto 专用）：有人用机器就不自动拉起 ----
+# 2026-11-19 12:00 的「全天化」把这段删掉了，结果每次登录（user@1000  manager 先起、wayland session
+# 晚几秒才注册）都会当场拉起 boot-home。恢复观察窗口：--now / pi-run / --force 一律不受影响。
+if [ "$NOW" != "1" ] && [ "$FORCE" != "1" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    if info="$(boot_user_desktop_session)"; then
+      boot_log "[dry-run] 用户已在桌面（session $info）→ 真实运行时不拉起"
+    else
+      boot_log "[dry-run] 暂无桌面会话 → 真实运行时会观察 ${USER_GRACE_SEC}s 后再拉起"
+    fi
+  else
+    if info="$(boot_user_desktop_session)"; then
+      boot_log "跳过：启动时已有用户桌面会话（session $info）——用户优先，不自动拉起（手动：pi-run --now）"
+      boot_alert NOTE "用户已登录桌面，本轮跳过自动拉起（$BOOT_SESSION）"
+      exit 0
+    fi
+    boot_log "用户优先：观察 ${USER_GRACE_SEC}s（每 ${USER_POLL_SEC}s 探一次桌面会话）"
+    if boot_wait_for_user_desktop "$USER_GRACE_SEC" "$USER_POLL_SEC"; then
+      boot_log "=== 本轮不拉起：用户已登录桌面 ==="
+      boot_alert NOTE "用户已登录桌面，本轮跳过自动拉起（$BOOT_SESSION）"
+      exit 0
+    fi
+    boot_log "观察结束：没有桌面会话，按计划拉起"
+  fi
+fi
 [ "$DRY_RUN" = "1" ] || boot_session_record
 
 # ---- 环境（网络）：有代理用代理；没代理但有手机 USB 出口则直连可用；否则只校园网 ----
