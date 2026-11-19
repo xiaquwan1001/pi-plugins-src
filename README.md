@@ -23,8 +23,10 @@ must-do/       按日期放的必做清单：YYYY-MM-DD.md，原样注入
 residual.sh     找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
 agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）+ pi-guard 包裹
 lib.sh          公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析（目录↔会话名）
-prompt.md       首条指令（~70 行，两形态共用）：先摸现状 → 派活/立项 → grow_loop 自续 → 只剩人工项收尾
-               项目细则一律指向该仓 AGENTS.md/.pi，不在这里复写；设备归属表在 ~/.pi/agent/memory
+prompt.md       首条指令（~40 行，两形态共用，2026-11-19 精简）：只声明「本次是无人值守自动化会话」+
+               先摸现状 3 条命令 + 派活/收尾的最小流程；硬规则、机制、派发、自续一律给指针
+               （~/.pi/agent/AGENTS.md、本 README、技能 pi-autonomous-loop / fabric-dispatch-checklist、
+               mem/rg 记忆），不在提示词里复写正文
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
 logs/           runner.log、alerts.log、<会话>.log、home-summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
@@ -64,7 +66,7 @@ pi-add date 2026-11-15 edit              # 指定某天
 ### 为什么要 `residual.sh`（2026-11-14 加的）
 
 仓库里的 `.pi/memory|plans` 只记「已想清楚要做」的待办；**真正被断电/断网掐断的活往往什么都没写**，
-只在会话 jsonl 的最后几轮里（还包括 `$HOME` 级的临时任务）。`prompt.md` §一 把它列为**第一步**：
+只在会话 jsonl 的最后几轮里（还包括 `$HOME` 级的临时任务）。`prompt.md`「一轮怎么做」第 1 步就是它：
 
 ```bash
 ~/.pi/boot-agents/residual.sh --brief    # 判据：末条 assistant 不是正常结束/无收尾文字/文件含 NUL
