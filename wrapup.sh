@@ -157,7 +157,9 @@ notify_projects() {
     n=$((n + 1)); cwds="$cwds $(readlink "/proc/$p/cwd" 2>/dev/null | sed "s|$HOME|~|")"
   done
   [ "$n" -gt 0 ] && boot_alert NOTE "夜间收尾：另有 $n 个手开的交互 pi 会话（$cwds ）不归脚本管，记得自己提交/落盘"
-  boot_notify normal "夜间收尾 23:00：已落盘 logs/nightly-$today.md；断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')$( [ "$n" -gt 0 ] && echo "；另有 $n 个交互 pi 会话需你自己落盘")
+  local msg="夜间收尾 23:00：已落盘 logs/nightly-$today.md；断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')"
+  [ "$n" -gt 0 ] && msg="$msg；另有 $n 个交互 pi 会话需你自己落盘"
+  boot_notify normal "$msg"
   if [ "$any" = "1" ]; then
     if "$HERE/nudge.sh" --all "$NOTIFY_MSG" >/dev/null 2>&1; then
       date +%s >"$(marker notify)"
