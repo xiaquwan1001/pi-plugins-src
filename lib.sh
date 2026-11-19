@@ -9,7 +9,9 @@
 BOOT_HOME="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BOOT_LOG_DIR="$BOOT_HOME/logs"
 BOOT_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pi-boot-agents"
-BOOT_SESSION="boot-home"          # 全局管理 agent 的 tmux 会话名（唯一一个）
+BOOT_SESSION="boot-home"          # 默认会话名；项目专项会话由 boot_session_resolve 改写（boot-<slug>）
+BOOT_TAG="home"                   # 会话的状态标记前缀（home / proj-<slug>）
+BOOT_DIR="$HOME"                  # 该会话的工作目录（= 项目根）
 BOOT_RUN_LOG="$BOOT_LOG_DIR/runner.log"
 BOOT_ALERTS="$BOOT_LOG_DIR/alerts.log"
 
@@ -20,7 +22,7 @@ BOOT_NO_PROXY="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,u
 
 mkdir -p "$BOOT_LOG_DIR" "$BOOT_STATE_DIR" 2>/dev/null
 
-boot_log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$BOOT_RUN_LOG"; }
+boot_log() { printf '[%s] [%s] %s\n' "$(date '+%F %T')" "${BOOT_SESSION:-boot-home}" "$*" | tee -a "$BOOT_RUN_LOG"; }
 boot_alert() { printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$BOOT_ALERTS"; }
 
 # 桌面通知：借用 seat0 会话的环境变量，有图形会话才发
@@ -45,6 +47,58 @@ boot_notify() { # boot_notify <级别> <正文>
     | grep -E '^(DBUS_SESSION_BUS_ADDRESS|DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR)=' || true)
   [ "${#envs[@]}" -gt 0 ] || return 0
   setsid -f env "${envs[@]}" notify-send -u "$1" "pi-boot-agents" "$2" >/dev/null 2>&1 || true
+}
+
+# ---- 会话解析：一个工作目录 ↔ 一个 tmux 会话 ----
+# 2026-11-19：不再只有 boot-home。$HOME = 总管会话（boot-home，跨项目）；
+# 项目目录 = 项目专项会话（boot-<slug>，cwd=该项目根，自然读该项目的 AGENTS.md/.pi）。
+# 输入：boot_session_resolve [目录]（缺省 PI_RUN_DIR 或 $HOME）；输出：BOOT_SESSION/BOOT_TAG/BOOT_DIR。
+boot_session_resolve() {
+  local raw real slug
+  raw="${1:-${PI_RUN_DIR:-$HOME}}"
+  real="$(realpath -m -- "$raw" 2>/dev/null || printf '%s' "$raw")"
+  [ -d "$real" ] || real="$(realpath -m -- "$HOME")"
+  if [ "$real" = "$HOME" ] || [ "$real" = "/" ]; then
+    BOOT_SESSION="boot-home"; BOOT_TAG="home"; BOOT_DIR="$HOME"
+    return 0
+  fi
+  # tmux 会话名只留 [A-Za-z0-9_-]（`.`/`:`/空格会破坏 -t 目标解析）；超长截断 + 哈希防撞名
+  slug="$(printf '%s' "${real#$HOME/}" | sed 's/[^A-Za-z0-9_-]/-/g; s/--*/-/g; s/^-//; s/-$//')"
+  [ "${#slug}" -le 36 ] || slug="$(printf '%s' "$slug" | cut -c1-30)-$(printf '%s' "$real" | md5sum | cut -c1-5)"
+  BOOT_DIR="$real"
+  BOOT_TAG="proj-$slug"
+  BOOT_SESSION="boot-$slug"
+}
+
+# 记住 会话↔目录（nudge / pi-run --attach 要反查）
+boot_session_record() {
+  mkdir -p "$BOOT_STATE_DIR" 2>/dev/null
+  printf '%s\n' "$BOOT_DIR" >"$BOOT_STATE_DIR/session.$BOOT_SESSION.dir"
+  printf '%s\n' "$BOOT_TAG" >"$BOOT_STATE_DIR/session.$BOOT_SESSION.tag"
+}
+
+# 会话名 → 目录（无记录返回 1，调用方自行回退）
+boot_session_dir_of() {
+  local f="$BOOT_STATE_DIR/session.$1.dir"
+  [ -s "$f" ] || return 1
+  head -1 "$f"
+}
+
+# 今天被拉起过、且未被 --done 标记的会话名清单（watchdog / wrapup / nudge --all 用）
+# 标记文件 = $BOOT_STATE_DIR/<tag>.<日期>，内容 = 会话名；done 标记 = done.<日期>.<tag>
+boot_sessions_today() {
+  local today f base tag name
+  today="$(date +%F)"
+  for f in "$BOOT_STATE_DIR"/*."$today"; do
+    [ -f "$f" ] || continue
+    base="${f##*/}"; tag="${base%."$today"}"
+    # 只认 <tag>.<日期>：done./nightly./session./size./revive./stale./nudge. 一律排除
+    case "$tag" in home|proj-*) ;; *) continue ;; esac
+    name="$(head -1 "$f" 2>/dev/null)"
+    case "$name" in boot-*) ;; *) [ "$tag" = home ] && name="boot-home" || continue ;; esac
+    [ -f "$BOOT_STATE_DIR/done.$today.$tag" ] && continue
+    printf '%s\n' "$name"
+  done | sort -u
 }
 
 # ---- PATH / TMPDIR / node ----

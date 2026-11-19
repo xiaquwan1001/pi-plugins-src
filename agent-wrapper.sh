@@ -19,7 +19,10 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 boot_apply_runtime
 boot_apply_proxy || true   # 有代理就用；没有就只留 no_proxy
 
-BOOT_SID="${PI_BOOT_SESSION_ID:-boot-home-$(date +%Y%m%d)}"
+# 会话 id 按目录派生（$HOME=boot-home，项目=boot-<slug>）：不同 cwd 本来就不会互相撞，
+# 但同一目录的多个会话（总管/项目同名）靠它也分开；仍然钉死，绝不用 --continue。
+boot_session_resolve "$PWD"
+BOOT_SID="${PI_BOOT_SESSION_ID:-${BOOT_SESSION}-$(date +%Y%m%d)}"
 export PI_BOOT_SESSION_ID="$BOOT_SID"
 export PI_GUARD_RESUME_SESSION="$BOOT_SID"
 
@@ -37,7 +40,7 @@ export PI_GUARD_RESUME_PROMPT="${PI_GUARD_RESUME_PROMPT:-你刚被崩溃自动�
 if [ ! -x "$GUARD" ]; then
   echo "[agent-wrapper] 未找到 pi-guard（$GUARD），直接跑 pi" >&2
   # pi-guard 目前实体在 ~/hw-stability/scripts/guard/（已被移出早间巡检范围）：断了不能静默降级
-  boot_alert ALERT "pi-guard 缺失（$GUARD）：boot-home 无崩溃续接，已直接跑 pi"
+  boot_alert ALERT "pi-guard 缺失（$GUARD）：$BOOT_SESSION 无崩溃续接，已直接跑 pi"
   exec "$PI_BIN" --session-id "$BOOT_SID" "$@"
 fi
 
