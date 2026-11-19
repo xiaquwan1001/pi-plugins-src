@@ -150,7 +150,14 @@ notify_projects() {
     [ "$st" = alive ] || { boot_log "夜间收尾：$s 未运行（$st），跳过通知"; continue; }
     any=1
   done
-  boot_notify normal "夜间收尾 23:00：已落盘 logs/nightly-$today.md；断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')"
+  # 你手开的交互 pi 不归脚本管，但至少要提醒到人
+  local inter n=0 p cwds=""
+  for p in $(pgrep -x pi 2>/dev/null); do
+    tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' && continue
+    n=$((n + 1)); cwds="$cwds $(readlink "/proc/$p/cwd" 2>/dev/null | sed "s|$HOME|~|")"
+  done
+  [ "$n" -gt 0 ] && boot_alert NOTE "夜间收尾：另有 $n 个手开的交互 pi 会话（$cwds ）不归脚本管，记得自己提交/落盘"
+  boot_notify normal "夜间收尾 23:00：已落盘 logs/nightly-$today.md；断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')$( [ "$n" -gt 0 ] && echo "；另有 $n 个交互 pi 会话需你自己落盘")
   if [ "$any" = "1" ]; then
     if "$HERE/nudge.sh" --all "$NOTIFY_MSG" >/dev/null 2>&1; then
       date +%s >"$(marker notify)"

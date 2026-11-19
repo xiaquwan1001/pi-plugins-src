@@ -85,6 +85,9 @@ check_session() { # check_session <会话>
       return 0
     fi
     if user_pi_in "$dir"; then
+      # 同一目录已有你手开的 pi：不抢（两个 agent 改同一批文件）——但要留一条可追溯提示
+      local skipmark="$BOOT_STATE_DIR/userpi-skip.$today.$s"
+      [ -f "$skipmark" ] || { : >"$skipmark"; boot_alert NOTE "$s 已停但 $dir 有你手开的 pi，让路不续接（要自动化接管：关掉那个 pi 后 $HERE/run.sh --now -C $dir）"; }
       boot_log "跳过续接 $s：用户已在 $dir 跑 pi（用户优先）"
       return 0
     fi
