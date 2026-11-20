@@ -74,6 +74,12 @@ pi-ctl add date 2026-11-15 edit             # 指定某天
   会话↔目记录在 `~/.local/state/pi-boot-agents/session.<会话>.dir`。
 - 在项目目录里直接 `pi-ctl`（旧名 `pi-run`）= 起/接管该项目专项会话；不在项目里用 `pi-ctl -C <目录>`。
 - 两种会话都写了今天的 `state/<tag>.<日期>` 标记 ⇒ watchdog 与夜间收尾都覆盖到。
+- **pi session id 每次新起一份就换**（2026-11-20）：`run.sh` 调 `lib.boot_sid_new` 生成
+  `<会话>-<YYYYMMDD>-<HHMMSS>`，落盘 `~/.local/state/pi-boot-agents/sid.<会话>`（旧 id 留在 `sid-prev.<会话>`）。
+  这样主会话不会像以前那样「同一天都续当天最早那份」导致上下文越滚越大、期间用户在别处的改动它不知道。
+  新会话的首条指令带一段【上下文】：声明自己是新起的一份、旧结论不自动成立、先用 `residual.sh`/`git status`
+  现查，需要旧结论时用 `sessfind` 翻原文。**崩溃续接**（watchdog / pi-guard）不换 id，
+  `agent-wrapper.sh` 读同一个 `sid.<会话>` 续当前这份（tmux 名与状态标记不变）。
 - **不要让两个 agent 改同一批文件**：同一目录只会有一个托管会话（已在跑就 attach/发消息）。
 
 ### 为什么要 `residual.sh`（2026-11-14 加的）

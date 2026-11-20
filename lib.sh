@@ -82,6 +82,38 @@ boot_session_record_named() { # <会话> <目录>
 
 boot_session_record() { boot_session_record_named "$BOOT_SESSION" "$BOOT_DIR"; }
 
+# ---- pi session id：每次"新起一份"就换一个新的 -------------------------------------
+# 2026-11-20：以前 id 固定成 <会话>-<YYYYMMDD>，同一天无论重起几次都续上当天最早那份，
+# 结果是上下文越滚越大、且期间用户/别处改动它不知道（旧结论过时）。现在：
+#   - run.sh 真正新起一份会话 ⇒ boot_sid_new 生成 <会话>-<YYYYMMDD>-<HHMMSS>，落盘 sid.<会话>；
+#   - 崩溃续接（watchdog / pi-guard）不换 id，boot_sid_current 读同一个文件续当前这份。
+# tmux 会话名（boot-home / boot-<slug>）不变，状态标记/看管逻辑全部照旧。
+boot_sid_path() { printf '%s/sid.%s' "$BOOT_STATE_DIR" "$1"; }
+
+boot_sid_new() { # <会话>；输出新 id 并落盘，旧 id 记到 sid-prev.<会话>
+  local s="$1" p prev sid
+  p="$(boot_sid_path "$s")"
+  prev="$(head -1 "$p" 2>/dev/null || true)"
+  sid="${s}-$(date +%Y%m%d-%H%M%S)"
+  # 同一秒内重起两次不能撞 id（撞了 pi 会续上刚停的那份）
+  [ "$sid" = "$prev" ] && sid="${sid}-$$"
+  mkdir -p "$BOOT_STATE_DIR" 2>/dev/null
+  [ -n "$prev" ] && printf '%s\n' "$prev" >"$BOOT_STATE_DIR/sid-prev.$s"
+  printf '%s\n' "$sid" >"$p"
+  printf '%s' "$sid"
+}
+
+boot_sid_current() { # <会话>；当前这份会话的 id（无记录时回退旧规则，兼容老会话）
+  local s="$1" sid
+  sid="$(head -1 "$(boot_sid_path "$s")" 2>/dev/null || true)"
+  [ -n "$sid" ] || sid="${s}-$(date +%Y%m%d)"
+  printf '%s' "$sid"
+}
+
+boot_sid_prev() { # <会话>；上一份会话的 id（可能为空）
+  head -1 "$BOOT_STATE_DIR/sid-prev.$1" 2>/dev/null || true
+}
+
 # 会话的 tag（home / proj-<slug>）：优读记录，没有就按名字推
 boot_session_tag_of() { # <会话>
   local t; t="$(head -1 "$BOOT_STATE_DIR/session.$1.tag" 2>/dev/null)"
@@ -135,8 +167,9 @@ boot_tmux_up() { # <会话> <目录> <首条消息>
 }
 
 # 续接提示语：唯一一份（watchdog 与 pi-guard 共用，别再各写一句）
+# 注意：续接续的是**当前这一份**会话（同 sid），不是"今天最早那份"；新起由 run.sh 换 sid。
 boot_resume_prompt() {
-  printf '%s' '你刚被自动化续接，上下文已恢复。先看当前状态（residual.sh / 日志 / agents.list({scope:"lineage"})），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾按 prompt.md「一轮怎么做」第 4 步：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮，只剩人工/审批/环境门就写 stop proof 停机。'
+  printf '%s' '你刚被自动化续接（若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。上下文已恢复。先看当前状态（residual.sh / 日志 / agents.list({scope:"lineage"})），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾按 prompt.md「一轮怎么做」第 4 步：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮，只剩人工/审批/环境门就写 stop proof 停机。'
 }
 
 # 自动续接的否决判据（watchdog 与 pi-guard 共用）：返回 0 = 不要续接（原因打到 stdout）
@@ -275,6 +308,19 @@ boot_pi_in_dir() { # boot_pi_in_dir <目录> [session-id]；返回 0 = 有（只
     fi
     tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null \
       | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' || return 0
+  done
+  return 1
+}
+
+# 同一目录已有一个「托管」pi（environment 带 PI_BOOT_SESSION_ID / PI_GUARD_DIR）就返回 0；
+# 用户手开的交互 pi 不算（新起会话时判断“是否已有托管会话”，与上面“让路给用户”是两个方向）
+boot_managed_pi_in_dir() { # <目录>
+  local dir="$1" pid c
+  for pid in $(pgrep -x pi 2>/dev/null); do
+    c="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || continue
+    [ "$c" = "$dir" ] || continue
+    tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null \
+      | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' && return 0
   done
   return 1
 }

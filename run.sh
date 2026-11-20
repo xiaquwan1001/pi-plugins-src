@@ -157,7 +157,17 @@ if [ "$RUN_MODE" = "auto" ]; then
   if [ "$NOW" = "1" ] && [ -t 0 ] && [ -t 1 ]; then RUN_MODE=fg; else RUN_MODE=tmux; fi
 fi
 if tmux has-session -t "$BOOT_SESSION" 2>/dev/null; then
-  boot_log "跳过：会话 $BOOT_SESSION 已存在（接管：tmux attach -t $BOOT_SESSION；发消息：pi-run -C $BOOT_DIR \"…\"）"
+  # 2026-11-20：活着 = 接管；**死了 = 按新起处理**（不再无声退出，也不再续当天旧上下文）
+  if [ "$(tmux list-panes -t "$BOOT_SESSION:" -F '#{pane_dead}' 2>/dev/null | head -1)" != "1" ]; then
+    boot_log "跳过：会话 $BOOT_SESSION 正在运行（接管：tmux attach -t $BOOT_SESSION；发消息：pi-run -C $BOOT_DIR \"…\"）"
+    exit 0
+  fi
+  boot_log "会话 $BOOT_SESSION 存在但 pane 已死：按新起一份处理（换新 session id，不续旧上下文）"
+fi
+
+# 前景模式：同一目录已有托管 pi（不论哪份 sid）就不再开第二份——两个 agent 改同一批文件最坏
+if [ "$RUN_MODE" = "fg" ] && boot_managed_pi_in_dir "$BOOT_DIR"; then
+  boot_log "已在 $BOOT_DIR 跑着一个托管 pi：不再开第二份（要发消息就在那个终端里说，或用 --tmux）"
   exit 0
 fi
 
@@ -204,22 +214,31 @@ MODE_NOTE=""
 if [ "$NOW" = "1" ]; then
   MODE_NOTE=$'\n\n【运行模式】手动唤起：用户就在机器旁，随时可能接管。先看 logs/home-summary-'"$today"$'.md 与本会话 agents.list，别重复已完成的活。'
 fi
+
+# ---- 上下文：每次新起一份会话都换 pi session id，不继承当天早先那份 --------------
+# 旧行为（当天固定 id）：主会话上下文越滚越大；用户期间在别处改过代码/文档时，
+# 它还会拿过时结论往下做。现在新起就换 id，旧会话仍在会话库里可按需查。
+PREV_SID="$(boot_sid_current "$BOOT_SESSION")"
+if [ "$DRY_RUN" = "1" ]; then
+  NEW_SID="${BOOT_SESSION}-$(date +%Y%m%d-%H%M%S)"
+else
+  NEW_SID="$(boot_sid_new "$BOOT_SESSION")"
+fi
+CONT_NOTE="
+
+【上下文】本次是**新起的一份会话**（session id ${NEW_SID}），不是当天早先那份的续接；上一份：${PREV_SID:-无}。所以：旧结论不自动成立（用户可能已改动代码/配置/任务）。先按「一轮怎么做」第 1 步现查 reality（residual.sh --brief / pi-add / logs/home-summary-${today}.md / git status / git log --since=36.hours）。确实需要旧结论时用 sessfind <关键词> 或 pi-sessions-for 翻原文，别凭记忆复述。"
+
 REQ_NOTE=""
 [ -n "$REQUEST" ] && REQ_NOTE=$'\n\n【本次请求】用户手动指定（优先于自行挑选，逐条给结论）：\n\n'"$REQUEST"
 
-PROMPT="$(cat "$HERE/prompt.md")"$'\n\n'"$NET_NOTE""$MODE_NOTE""$MUST_NOTE""$REQ_NOTE"
+PROMPT="$(cat "$HERE/prompt.md")"$'\n\n'"$NET_NOTE""$MODE_NOTE""$CONT_NOTE""$MUST_NOTE""$REQ_NOTE"
 cmd=("$HERE/agent-wrapper.sh" --approve --name "$BOOT_SESSION" "$PROMPT")
 # 前景：只用终端接管当前 shell；不建 tmux、不写托管标记（watchdog 不续接，wrapup 只提醒）
 if [ "$RUN_MODE" = "fg" ]; then
-  SID="${BOOT_SESSION}-$(date +%Y%m%d)"
-  if tmux has-session -t "$BOOT_SESSION" 2>/dev/null; then
-    boot_log "已在 tmux 里有会话 $BOOT_SESSION（接管：tmux attach -t $BOOT_SESSION；要改成终端前台：nudge.sh --done 后 pi-run --fg）"
-    exit 0
-  fi
-  if boot_pi_in_dir "$BOOT_DIR" "$SID"; then
-    boot_log "已在 $BOOT_DIR 跑着同一会话（$SID）：不再开第二份；要发消息就在那个终端里说，或用 --tmux"
-    exit 0
-  fi
+  SID="$NEW_SID"
+  export PI_BOOT_SESSION_ID="$SID"
+  # 走到这里一定没有活着的 tmux 会话（上面的门禁已退出）；遗留的死 pane 会话先清掉
+  tmux kill-session -t "$BOOT_SESSION" 2>/dev/null || true
   boot_log "前景模式：在 $BOOT_DIR 直接跑 pi（不建 tmux；会话 $SID，退出即结束）"
   if [ "$DRY_RUN" = "1" ]; then
     boot_log "[dry-run] exec agent-wrapper.sh --approve --name $BOOT_SESSION <prompt $(printf '%s' "$PROMPT" | wc -c) 字节>"
@@ -236,6 +255,8 @@ fi
 if ! boot_tmux_up "$BOOT_SESSION" "$BOOT_DIR" "$PROMPT"; then
   boot_log "失败：无法创建 tmux 会话 $BOOT_SESSION"
   boot_alert ALERT "无法创建 tmux 会话 $BOOT_SESSION（$BOOT_DIR）"
+  # 回滚 sid：别让 watchdog 把一个没起来的 id 当“当前这份”去复活
+  [ -n "$PREV_SID" ] && printf '%s\n' "$PREV_SID" >"$(boot_sid_path "$BOOT_SESSION")"
   exit 1
 fi
 printf '%s\n' "$BOOT_SESSION" >"$MARKER"
