@@ -1,36 +1,42 @@
 # boot-agents：pi agent 自动化（全天可用 + 项目专项 + 夜间收尾）
 
 2026-11-11 精简重构；旧版（每项目一个 tmux 会话 + `boot-agents.conf`）归档在 `.bak/2026-11-11-simplify/`。
-**2026-11-19 起改为全天可用**：不再有「只在 04:00–12:00 开机那一轮」与「用户优先观察」——
-**但 14:30 恢复了「用户已在桌面就不自动拉起」**（登录时 user manager 先起、桌面 session 晚十几秒注册，
-误拉 `boot-home` 的根因）；现在自动拉起只发生在「开机了但没人登录桌面」时，其余一律手动 `pi-ctl`（旧名 pi-run）。
-会话按目录分：`$HOME` = 总管 `boot-home`（跨项目、派 fabric 子代理）；**项目目录 = 项目专项 `boot-<slug>`**
-（cwd=项目根，自然吃该仓 `AGENTS.md`/`.pi`）。夜间 23:00 通知所有会话收尾，按断电时刻截断。
+**2026-11-21 改为「清单驱动的多项目会话」**：开机不再拉起一个统一总管，而是读 `projects.conf`（一行一个项目：
+`enabled|目录|额外需求`），把 `enabled=true` 的项目**逐个**拉起成项目专项会话 `boot-<slug>`
+（cwd=项目根，自然吃该仓 `AGENTS.md`/`.pi`）。跨项目的 `boot-home` 只保留**手动** `pi-ctl` 入口。
+自动拉起只发生在「开机了但没人登录桌面」时（登录时 user manager 先起、桌面 session 晚十几秒注册，
+2026-11-19 的教训）；其余一律手动 `pi-ctl`（旧名 pi-run）。夜间 23:00 通知所有会话收尾，按断电时刻截断。
+**首条指令只有一份**：`prompt.md`（声明无人值守 + 一轮流程 + CPU 预算）；环境结论落 `logs/env.last`，
+每个会话的具体需求写在 `projects.conf` 第三段，不再拼【环境】【上下文】【今日必做】等块。
 
 ## 结构
 
 ```
-run.sh         拉起/接管一个会话：门禁 → 网络探测 → 网关保活 → tmux 起 agent
-               --auto（systemd/开机）· --now（= pi-ctl 无子命令，随时）· -C <目录>（项目专项）· --request "…"
+projects.conf  **唯一清单**：enabled|目录|额外需求（一行一个会话，true/false 决定下次开机拉不拉）
+run.sh         拉起会话：门禁 → 网络探测 → 网关保活 → 逐个 tmux 起 agent
+               --all（systemd/开机，读 projects.conf 批量）· 单会话 -C <目录>（pi-ctl 手动）· --now/--force/--request
+load.sh        全局 CPU/内存负载探针（共享判据）：状态 OK/BUSY/SATURATED + 建议 -j + 热点进程；
+               `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，脚本按星期+时刻选阶段，每阶段每天一次）：
                23:00 落盘机器态 + 通知所有在跑会话收尾；随后按本周断电时刻催办/硬截断
 watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警），夜间窗口不续接
 nudge.sh       给一个/全部会话发消息 + `--done` + `--list`（夜间收尾/手工发言/pi-ctl 都走它；续接已不在这里）
-must-do.sh     维护「今日必做」清单（只注入总管会话的首条指令）
+must-do.sh     旧的「今日必做」清单（2026-11-21 起**不再自动注入**；改用 projects.conf 第三段，保留兼容）
 pi-ctl         **唯一 CLI**（2026-11-19 合并了旧 pi-run / pi-ops / pi-add）：
-               run/go/attach/list/status/add/sudo/wrapup/loop/sync/logs；无子命令 = run
+               run/go/attach/list/status/plan/all/add/sudo/wrapup/loop/sync/logs；无子命令 = run
                旧名保留为 5 行 shim：`pi-run`（→ run）、`pi-ops`（→ 本文件）、`pi-add`（→ add）
-must-do/       按日期放的必做清单：YYYY-MM-DD.md，原样注入
+must-do/       旧的按日期必做清单（YYYY-MM-DD.md；2026-11-21 起不再自动注入）
 residual.sh    找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
 agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）+ pi-guard 包裹
-lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析 + **会话生命周期唯一实现**：
+lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析 + projects.conf 解析
+               （boot_projects_list/enabled）+ **会话生命周期唯一实现**：
                boot_tmux_up（新建/续接唯一的 tmux 引导）、boot_resume_prompt、boot_revive_blocked
-prompt.md       首条指令（~40 行，两形态共用，2026-11-19 精简）：只声明「本次是无人值守自动化会话」+
-               先摸现状 3 条命令 + 派活/收尾的最小流程；硬规则、机制、派发、自续一律给指针
-               （~/.pi/agent/AGENTS.md、本 README、技能 pi-autonomous-loop / fabric-dispatch-checklist、
-               mem/rg 记忆），不在提示词里复写正文
+prompt.md       **唯一一份首条指令**（~35 行）：只声明「本次是无人值守自动化会话」+ 一轮流程
+               （摸现状 / 做完整一件事 / CPU 预算 / 收尾与 grow_loop / 夜间收尾）+ 指针表；
+               硬规则、机制、派发、自续一律给指针，不在提示词里复写正文。
+               注入时只追加【项目】一行 + projects.conf 里的【需求】（有才加）。
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
-logs/           runner.log、alerts.log、<会话>.log、home-summary-<日期>.md、nightly-<日期>.md、archive/
+logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
 scripts/        pi-root（免密特权入口源）与 install-sudo.sh、审计工具
 ```
@@ -46,41 +52,65 @@ scripts/        pi-root（免密特权入口源）与 install-sudo.sh、审计�
     续轮归 grow_loop，停滞只留 ALERT）、`revive-failed-capped`/`dead-capped`（并入 `capped.<日期>.<会话>`）。
 - ⬜ **未做（仅剩此项）**：12 种状态文件收敛成 `state/<会话>.json`（要迁移在跑会话，双读一周再删旧文件）。
 
-### 怎么改「今天/明天要 agent 做什么」（30 秒版）
+### 清单：明天拉哪些会话、每个会话做什么（30 秒版）
 
-```bash
-pi-ctl add "y700：先把文档入口收敛成一条"   # 追加一条（旧名 pi-add 仍可用 → must-do.sh）
-pi-ctl add edit                             # 编辑器里改全文
-pi-ctl add                                  # 看「本轮会注入什么」
-pi-ctl add date 2026-11-15 edit             # 指定某天
+唯一入口是 `~/.pi/boot-agents/projects.conf`，开机（systemd `run.sh --all`）读一次：
+
+```
+# enabled|目录|额外需求（可选，一行写完）
+true|~/y700-elden|内核 A/B 测量收尾，先跑 make -j$(pi-load --jobs)
+false|~/limbus-auto|
+true|~/lobcorp-remake-rs|把战斗数值表迁到新格式，跑完 cargo test
 ```
 
-- `pi-ctl add`（旧名 `pi-add`）是**真实可执行**（不是 alias）：tmux pane / 子代理里的非交互 shell 不加载 alias。
-- 目标日期：12:00 前 = 今天，12:00 后 = 明天（自动）；要覆盖就 `pi-ctl add date <YYYY-MM-DD> ...`。
-- 注入规则（`run.sh`）：**只注入总管会话**，今天 → 前 1/2/3 天取第一个存在的 `must-do/<日期>.md`，
-  原样拼在 `prompt.md` 之后，并打一行 `must-do：注入 …` 到 runner.log；夜间之后（23:00–04:00）一律指明天。
-  项目专项会话不注入（避免多个会话抢同一份全局任务）。
-- 写任务时**不需要**先把项目查清：只写「目标 + 判据 + 入口指针」，查证是 agent 的活
-  （2026-11-13 深夜的教训：为了核实每个项目细节，把写 prompt 本身拖没了）。
+```bash
+pi-ctl plan            # 编辑器打开清单（= $EDITOR，默认 zed --wait）
+pi-ctl plan list       # 看当前开关/目录/需求（on/off 一目了然）
+pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动启动整批）
+```
 
-### 会话模型：总管 vs 项目专项（2026-11-19）
+- `enabled` 认 `true/false`（也认 1/0、on/off、yes/no）；**缺省 false**——宁可少拉，不可误拉。
+- 第三段是「用户的额外需求」，原样作为首条指令的【需求】块注入；不写就只给统一 prompt。
+- 需求只写「目标 + 判据 + 入口指针」，不必先把项目查清（查证是 agent 的活）。
+- 改清单只影响**下一次开机**；想马上生效用 `pi-ctl all`（或对单个项目 `pi-ctl -C <目录>`）。
+- 同一目录重复出现只认第一条；`~` 会展开；`#` 开头与空行忽略。
+- 旧 `must-do/YYYY-MM-DD.md` 与 `pi-ctl add` 保留可用，但 `run.sh` **不再注入**（全局清单会让多个项目抢同一件事）。
 
-| 目录 | 会话名 | 做什么 |
-|---|---|---|
-| `$HOME` | `boot-home` | 总管：`residual.sh` → 挑 3–4 个项目 → fabric `agents.spawn` 并行派 → 汇总 |
-| 任意项目目录 | `boot-<slug>` | 项目专项：只做本仓的活，口径读该仓 `AGENTS.md` + `.pi/memory|plans` |
+### 会话模型：项目专项（2026-11-21）
 
-- 解析规则在 `lib.sh` 的 `boot_session_resolve`（`$HOME` = 总管；其它目录 slug 化，超长加哈希）。
-  会话↔目记录在 `~/.local/state/pi-boot-agents/session.<会话>.dir`。
-- 在项目目录里直接 `pi-ctl`（旧名 `pi-run`）= 起/接管该项目专项会话；不在项目里用 `pi-ctl -C <目录>`。
-- 两种会话都写了今天的 `state/<tag>.<日期>` 标记 ⇒ watchdog 与夜间收尾都覆盖到。
+| 目录 | 会话名 | 谁拉起 | 做什么 |
+|---|---|---|---|
+| 清单里 enabled=true 的项目根 | `boot-<slug>` | `run.sh --all`（开机/登录） | 只做本仓的活，口径读该仓 `AGENTS.md` + `.pi/memory|plans` + 【需求】 |
+| 任意项目目录 | `boot-<slug>` | `pi-ctl`（手动） | 同上，随时接管/发消息 |
+| `$HOME` | `boot-home` | **只手动** `pi-ctl`（2026-11-19 起的自动总管已取消） | 跨项目临时任务；需要并行时自己 `fabric_exec` 派子代理 |
+
+- 解析规则在 `lib.sh` 的 `boot_session_resolve`（`$HOME` = boot-home；其它目录 slug 化，超长加哈希）。
+  会话↔目录记录在 `~/.local/state/pi-boot-agents/session.<会话>.dir`。
+- 在项目目录里直接 `pi-ctl` = 起/接管该项目专项会话；不在项目里用 `pi-ctl -C <目录>`。
+- 每个被拉起的会话都写今天的 `state/<tag>.<日期>` 标记 ⇒ watchdog 与夜间收尾都覆盖到。
 - **pi session id 每次新起一份就换**（2026-11-20）：`run.sh` 调 `lib.boot_sid_new` 生成
-  `<会话>-<YYYYMMDD>-<HHMMSS>`，落盘 `~/.local/state/pi-boot-agents/sid.<会话>`（旧 id 留在 `sid-prev.<会话>`）。
-  这样主会话不会像以前那样「同一天都续当天最早那份」导致上下文越滚越大、期间用户在别处的改动它不知道。
-  新会话的首条指令带一段【上下文】：声明自己是新起的一份、旧结论不自动成立、先用 `residual.sh`/`git status`
-  现查，需要旧结论时用 `sessfind` 翻原文。**崩溃续接**（watchdog / pi-guard）不换 id，
-  `agent-wrapper.sh` 读同一个 `sid.<会话>` 续当前这份（tmux 名与状态标记不变）。
+  `<会话>-<YYYYMMDD>-<HHMMSS>`，落盘 `~/.local/state/pi-boot-agents/sid.<会话>`（旧 id 留在 `sid-prev.<会话>`），
+  所以不会「同一天都续当天最早那份」导致上下文越滚越大。**崩溃续接**（watchdog / pi-guard）不换 id。
+  首条指令不再带【上下文】块；需要旧结论用 `sessfind <关键词>` 翻原文。
 - **不要让两个 agent 改同一批文件**：同一目录只会有一个托管会话（已在跑就 attach/发消息）。
+
+### CPU 预算：`load.sh`（2026-11-21）
+
+多个项目会话同时跑构建会互相踩（硬规则 17：28 线程保留 2 个 P 核给交互）。所有会话共用同一个判据：
+
+```bash
+~/.pi/boot-agents/load.sh            # 报告：核数/load/CPU%/内存/托管会话/热点进程/建议 -j
+~/.pi/boot-agents/load.sh --brief    # 一行结论（agent 用；同时写 logs/load.last）
+~/.pi/boot-agents/load.sh --jobs     # 只打印建议并行度：make -j$(pi-load --jobs)
+~/.pi/boot-agents/load.sh --json     # 给脚本/fabric 解析
+~/.pi/boot-agents/load.sh --wait --timeout 900   # 负载 ≤ 26 才返回 0；超时返回 1
+```
+
+- 状态：`OK`（<50% 核负载，可直接开跑）/ `BUSY`（50–85%，只用建议 -j 且先 `--wait`）/ `SATURATED`（>85%，别开构建）。
+- 建议 -j = `核数 - 2(交互保留) - ceil(load1 的其余占用)`，上限 26；`--jobs` 直接可用。
+- `--brief` 会写 `logs/load.last`；人类报告含本秒实测前 5 个 CPU 进程（谁在吃核一目了然）。
+- `prompt.md` 已要求：重型构建/批量测试前先 `--brief`，BUSY/SATURATED 先 `--wait`。
+- 外部调用一律套 `timeout -k`（硬规则 14）。
 
 ### 为什么要 `residual.sh`（2026-11-14 加的）
 
@@ -91,7 +121,7 @@ pi-ctl add date 2026-11-15 edit             # 指定某天
 ~/.pi/boot-agents/residual.sh --brief    # 判据：末条 assistant 不是正常结束/无收尾文字/文件含 NUL
 ```
 
-收尾只报告未完成项（2026-11-15 用户定），不自动写明天的 `must-do/`；`must-do/<日期>.md` 只由用户手写。
+收尾只报告未完成项（2026-11-15 用户定），不自动写明天的任务清单；明天拉什么会话由 `projects.conf` 决定。
 
 ### 自续轮：grow_loop 取代看门狗定时自检（2026-11-17）
 
@@ -137,23 +167,23 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 
 ## 一轮完整流程
 
-1. **门禁**（`run.sh --auto`）：挡三件事——夜间窗口 `23:00–04:00` 不新起会话；今天已 `--done` 的会话不复活；
-   **用户已在桌面就不自动拉起**（启动时已有 wayland/x11 会话 → 直接跳过；否则观察 `USER_GRACE_SEC=600s`（10 分钟），
-   期间用户登录桌面也跳过。判据在 `lib.sh` 的 `boot_user_desktop_session`：本用户 + Class=user + active/online + wayland/x11/mir）。
-   这段「用户优先」2026-11-19 12:00 的「全天化」曾删掉，导致每次登录都拉起 `boot-home`（登录时 user manager 先起、
-   wayland session 晚十几秒注册），2026-11-19 14:30 恢复。`--now`（= `pi-ctl`，旧 pi-run）与 `--force` 不受此限。
-   单元 `WantedBy=default.target` + `Linger=yes` ⇒ user manager 一起来就跑一次；登录后 `pi-ctl` 随时可用。
-   只打印：`run.sh --dry-run`。
-2. **网络探测**：7890（mihomo/Bettbox）端口在听且过一次真数据探针（`generate_204`）才设代理；
-   没有代理则看默认路由是否走 `enx*`（手机 USB 共享，`hw-usb-tether.timer` 保活 ⇒ 直连外网可用）；
-   都没有按「只有校园网」处理。结论作为「【环境】」写进首条指令。
-3. **网关保活**：踢一脚 `~/litellm/watchdog.sh`，再等 `127.0.0.1:4000/health/liveliness`（≤240s）。
-   等不到 → 告警 + 回滚今日标记。
-4. **拉起**：`tmux new-session -d -s <会话> -c <目录>` 跑 `agent-wrapper.sh --approve`，
-   首条指令 = `prompt.md` + 环境/模式/must-do/请求块。日志 `logs/<会话>.log`。
-5. **agent 自己决定跑什么**（`prompt.md`）：先 `residual.sh`；总管按「有动静 + 有明确待办」挑项目，
-   `agents.spawn`（`recursive:true` + `tools` 含 `fabric_exec`）并行派；项目专项只做本仓。
-   都不符合就汇报后停，不凑数。
+1. **门禁**（`run.sh --all`，整批一次）：夜间窗口 `23:00–04:00` 不新起；**用户已在桌面就不自动拉起**
+   （启动时已有 wayland/x11 会话 → 直接跳过；否则观察 `USER_GRACE_SEC=100s`，期间用户登录也跳过。判据
+   `lib.sh:boot_user_desktop_session`：本用户 + Class=user + active/online + wayland/x11/mir）。
+   `--now`（`pi-ctl`）与 `--force` 不受此限。单元 `WantedBy=default.target` + `Linger=yes` ⇒ user manager 一起来跑一次。
+   每个会话另外各自查：今天已 `--done` → 跳过；已在跑 → 只接管；同目录已有托管 pi → 不开第二份。
+   只打印：`run.sh --all --dry-run` / `pi-ctl plan list`。
+2. **网络探测**（整批一次）：7890（mihomo/Bettbox）端口在听且过一次真数据探针才设代理；
+   没有代理则看默认路由是否走 `enx*`（手机 USB 共享 ⇒ 直连外网可用）；都没有按「只有校园网」处理。
+   结论写成一行到 `logs/env.last`（**不再进首条指令**）。
+3. **网关保活**（整批一次）：踢一脚 `~/litellm/watchdog.sh`，再等 `127.0.0.1:4000/health/liveliness`（≤240s）。
+   等不到 → 告警，整批不拉起。
+4. **逐个拉起**：对 `projects.conf` 里每个 enabled 项目：`tmux new-session -d -s boot-<slug> -c <项目根>`
+   跑 `agent-wrapper.sh --approve`；**首条指令 = `prompt.md`（唯一一份）+【项目】一行 + 清单里的【需求】**。
+   日志 `logs/boot-<slug>.log`。全部起完统一等 15s 检查 pane 是否已退出。
+5. **agent 自己决定跑什么**（`prompt.md`）：先 `residual.sh` + `git status` + 本仓 memory/plans；
+   做完整的一件事（自测/提交/推送）；构建前按 `load.sh` 的建议并行度；收尾写 `logs/summary-<日期>.md`，
+   有活就 `grow_loop`，只剩人工/审批/环境门就写 stop proof 停。
    **重试门（2026-11-20）**：派发前后用 `scripts/dispatch-gate.sh begin/end <项目>:<任务>` 记账。
    429（`all_deployments_in_cooldown`）记 `end … 429` 后冷却 180s 再试；同 key 45 min 内已有 RUNNING
    只能 `agents.resume`/steer；6h 内满 4 波直接停并写阻塞原因。目标：一条任务不再因为重试在会话库里
@@ -172,7 +202,11 @@ pi-ctl "帮我看下 A 项目"                    # 已在跑=发消息；没在
 pi-ctl go                                # 标准口令「继续」：授权按 prompt.md「一轮怎么做」自判续轮或停
 pi-ctl -l                                # 今天拉起过的会话（名/状态/目录）
 pi-ctl status                            # 同上 + 最近告警 + timer 概览
+pi-ctl plan list                         # 明天/本次开机拉哪些项目（enabled 清单）
+pi-ctl plan                              # 编辑 projects.conf
+pi-ctl all                               # 立刻按清单拉起所有 enabled 项目
 pi-ctl logs boot-y700-elden              # tail 某个会话日志
+~/.pi/boot-agents/load.sh --brief        # 全局 CPU 负载 + 建议 -j（pi-load 同）
 pi-sudo probe                            # 免密特权入口自检（审计 journalctl -t pi-root）
 tmux attach -t boot-home                 # 直接接管会话
 ~/.pi/boot-agents/nudge.sh --done        # 今天收工（当前目录对应会话）
@@ -196,14 +230,14 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 
 | 阶段 | 做什么 |
 |---|---|
-| notify | ① 机器态落盘 `logs/nightly-<日期>.md`（uptime/磁盘/网关/活动 pi/tmux/各仓 HEAD+dirty+ahead-behind/未收尾会话/今日必做）② `nudge.sh --all` 给**所有在跑的托管会话**发收尾指令（项目会话：提交+推送、写本仓 memory/plans、停；总管：再 steer 它的子代理）③ 桌面通知 + alerts.log |
+| notify | ① 机器态落盘 `logs/nightly-<日期>.md`（uptime/全局负载/磁盘/网关/活动 pi/tmux/各仓 HEAD+dirty+ahead-behind/未收尾会话/projects.conf 清单）② `nudge.sh --all` 给**所有在跑的托管会话**发收尾指令（提交+推送、写本仓 memory/plans、停；派了子代理的先 steer 它们）③ 桌面通知 + alerts.log |
 | finalize | 还有会话活着就 `nudge.sh --all` 再喊一次「最后一轮，写完 summary 就停」并记 NOTE |
 | hard-stop | 先发硬截断消息并给 `HARD_STOP_GRACE_SEC`（90s），再 `nudge.sh --all --done`（kill + done 标记）；各会话日志尾部落进 nightly；仍在增长会额外记 ALERT |
 
 要点：
 
 - 只动**托管会话**（`state/<tag>.<日期>` 标记过的）；**不碰你自己手开的交互 pi 会话**，只发桌面提醒。
-- 项目专项会话能自己收尾；总管还负责 steer 它派出的 fabric 子代理（脚本够不到那层）。
+- 每个项目会话自己收尾；它派出的 fabric 子代理只能在会话内 steer（脚本够不到那层）。
 - 白天手动跑 `wrapup.sh` 是 `preview` 阶段：只落盘，不催不杀。
 - 时刻表只改 `wrapup.sh` 顶部常量（timer 的 `23:00/5` 覆盖到 23:55 即可）。
 - 彻底停用：`systemctl --user disable --now pi-nightly-wrapup.timer`。

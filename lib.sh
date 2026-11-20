@@ -375,3 +375,37 @@ boot_wait_until() { # boot_wait_until <秒> <说明> <命令...>
     sleep 3
   done
 }
+
+# ---- 项目清单 projects.conf：开机自动拉起哪些项目会话 -------------------------
+# 格式（一行一个会话；`#` 开头与空行忽略）：
+#     enabled|目录|额外需求（可选，第三段可以含 | 与空格）
+# enabled 认 true/false/1/0/on/off/yes/no，缺省 false（宁可少拉，不可误拉）。
+# 目录支持 ~ 前缀；同一目录出现多次只认第一条。
+BOOT_PROJECTS_FILE="${BOOT_PROJECTS_FILE:-$BOOT_HOME/projects.conf}"
+
+boot_projects_list() { # [清单文件]；输出 enabled<TAB>目录<TAB>需求
+  local f="${1:-$BOOT_PROJECTS_FILE}" line en dir req
+  [ -r "$f" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    IFS='|' read -r en dir req <<<"$line"
+    en="$(printf '%s' "${en:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    dir="$(printf '%s' "${dir:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    req="$(printf '%s' "${req:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$dir" ] || continue
+    case "$dir" in "~"/*) dir="$HOME/${dir#\~/}" ;; "~") dir="$HOME" ;; esac
+    case "$en" in true|1|on|yes|y) en=1 ;; *) en=0 ;; esac
+    printf '%s\t%s\t%s\n' "$en" "$dir" "$req"
+  done <"$f"
+}
+
+boot_projects_enabled() { # 同上，只输出 enabled=1 的
+  boot_projects_list "${1:-}" | awk -F'\t' '$1=="1"' | awk -F'\t' '!seen[$2]++'
+}
+
+# 开机环境探测的结论只落一行文件（不再往首条指令里塞整段【环境】）：
+# 会话需要时 cat 一下就够，判据不靠提示词复述。
+boot_env_write() { # <一句话结论>
+  mkdir -p "$BOOT_LOG_DIR" 2>/dev/null
+  printf '%s %s\n' "$(date '+%F %T')" "$1" >"$BOOT_LOG_DIR/env.last"
+}

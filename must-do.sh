@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# must-do.sh —— 维护「今日必做」清单（run.sh 只把它注入总管会话 boot-home 的首条指令；项目会话不吃）。
+# must-do.sh —— 旧的「今日必做」清单维护（2026-11-21 起 run.sh **不再自动注入**）。
+# 现在「明天拉哪些会话 + 每个会话做什么」写在 ~/.pi/boot-agents/projects.conf（pi-ctl plan 编辑）。
+# 本文件保留兼容：清单照旧可增删，但不会再进任何会话的首条指令。
 # 用法文字在下面的 usage() 里（-h/--help 直接打印它），改帮助请改 usage()，别只改这里。
 set -uo pipefail
 
@@ -25,9 +27,8 @@ usage() {
 目标日期判定：现在 < 12:00 → 今天；现在 ≥ 12:00 → 明天。
 要覆盖就用 date 子命令显式指定。
 
-注入规则（run.sh，仅总管会话）：取「今天 → 前 1/2/3 天」里第一个存在的
-  must-do/<YYYY-MM-DD>.md，原样拼到 prompt.md + 环境说明之后，不做解析；
-  夜间之后（23:00–04:00）一律指明天。都没有就按 prompt.md 自行挑选。
+注入规则（2026-11-21 起）：**不再自动注入任何会话**。
+  要指定某项目会话做什么，写 projects.conf 的第三段（pi-ctl plan 编辑；pi-ctl plan list 查看）。
 EOF
 }
 

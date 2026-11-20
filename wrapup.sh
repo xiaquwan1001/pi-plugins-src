@@ -7,7 +7,8 @@
 # timer 每 5 分钟触发一次（23:00–23:55），脚本按星期 + 当前时刻选阶段，并且**每阶段每天只做一次**
 # （state/nightly.<日期>.<阶段> 去重），所以重复触发、手动重跑都安全。
 #
-# 谁被通知：今天被拉起过的所有 tmux 会话（总管 boot-home + 项目专项 boot-<slug>）。
+# 谁被通知：今天被拉起过的所有 tmux 会话（projects.conf 拉起的项目专项 boot-<slug>，
+# 以及手动 pi-ctl 起的 boot-home）。
 #   **不动**你自己手开的交互 pi 会话（终端里那个）——只发桌面通知提醒你落盘。
 #
 # 用法：
@@ -73,6 +74,7 @@ inventory() {
     echo
     echo "- uptime: $(uptime -p 2>/dev/null || echo '?') / load: $(cut -d' ' -f1-3 /proc/loadavg)"
     echo "- 磁盘: $(df -h / | awk 'NR==2{print $3" used / "$2" ("$5" full)"}')"
+    echo "- 全局负载: $(timeout -k 3 20 "$HERE/load.sh" --brief 2>/dev/null | head -1)"
     echo "- 模型网关 :4000: $(curl -s --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/health/liveliness 2>/dev/null || echo 无响应)"
     echo "- tmux 会话: $(tmux ls 2>/dev/null | tr '\n' ';' || echo 无（tmux server 未运行）)"
     local s
@@ -118,11 +120,11 @@ inventory() {
       echo "- （residual.sh 缺失）"
     fi
     echo
-    echo "### 今日必做（must-do/$today.md）"
-    if [ -s "$HERE/must-do/$today.md" ]; then
-      sed 's/^/  /' "$HERE/must-do/$today.md" | awk 'NR<=20'
+    echo "### 自动拉起清单（projects.conf 里 enabled=true）"
+    if boot_projects_enabled | grep -q .; then
+      boot_projects_enabled | awk -F'\t' '{printf "  - %s%s\n", $2, ($3==""?"":"  【需求】"$3)}'
     else
-      echo "  （无）"
+      echo "  （无 enabled 项目；boot-home 只手动 pi-ctl）"
     fi
   } >"$tmp" 2>&1
   if [ "$DRY_RUN" = "1" ]; then
@@ -133,7 +135,7 @@ inventory() {
 }
 
 # ---- 阶段一：通知所有在跑的 agent 收尾 ----
-NOTIFY_MSG="【23:00 夜间收尾（自动）】进入落盘窗口（本周断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')，硬截断 $HARD_STOP_AT）。按顺序做且不开新摊子：① 给每个还在跑的子代理发收尾指令（agents.steer 或重派 brief）：立刻提交+推送，把未完成项与下一条命令写进该仓 .pi/memory|plans（或项目自己的 STATUS）；② 独立复核它们的「已提交/已推送」（git rev-parse HEAD 对 git ls-remote，硬规则 7），别听自报；③ 把本轮汇总（做了什么/卡在哪/下一步要人做什么）追加到 ~/.pi/boot-agents/logs/home-summary-$today.md，写 stop proof；④ 不排 grow_loop，做完回一句「夜间收尾完成」后停。"
+NOTIFY_MSG="【23:00 夜间收尾（自动）】进入落盘窗口（本周断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')，硬截断 $HARD_STOP_AT）。按顺序做且不开新摊子：① 手上这片的活立刻提交+推送；若派了子代理，先 agents.steer 让它们同样提交+推送；② 独立复核「已提交/已推送」（git rev-parse HEAD 对 git ls-remote，硬规则 7），别听自报；③ 把本轮汇总（做了什么/卡在哪/下一步要人做什么）追加一节到 ~/.pi/boot-agents/logs/summary-$today.md，未完成项写进本仓 .pi/memory|plans，写 stop proof；④ 不排 grow_loop，做完回一句「夜间收尾完成」后停。"
 FINALIZE_MSG="【$FINALIZE_AT 夜间收尾复核】还在跑：进入最后一轮——不再派新活、不再排 grow_loop；把手上这片的提交+推送、项目 memory/plans 的未完成项、summary 补完，然后停下（$HARD_STOP_AT 会强制收工）。"
 HARD_MSG="【$HARD_STOP_AT 硬截断】夜间窗口结束，$( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30') 断电：立刻把当前状态落到 summary/memory 后停。"
 

@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# load.sh —— 全局 CPU/内存负载探针：所有自动化会话共享同一个「该用多少线程」判据。
+#
+# 为什么有它：多个项目会话同时跑构建时，谁都不知道别人占了多少核，于是各自 `-j28` 互相踩。
+# 判据（硬规则 17）：28 线程机器保留 2 个 P 核给交互 ⇒ 首页建议值上限 NPROC-2。
+#
+# 用法：
+#   load.sh                 人类可读报告（默认）
+#   load.sh --brief         一行结论（给 agent / 脚本用；也写 logs/load.last）
+#   load.sh --jobs          只打印建议并行度（整数）：make -j$(load.sh --jobs)
+#   load.sh --json          JSON（给 fabric/脚本解析）
+#   load.sh --wait [--max-load N] [--timeout S] [--poll S]
+#                           等到 1 分钟负载 ≤ N 再返回 0；超时返回 1
+#   load.sh -h|--help
+#
+# 退出码：0 = 正常（--wait: 等到）；1 = --wait 超时；2 = 参数错误。
+# 外部调用一律套 timeout -k（硬规则 14）：`timeout -k 5 60 load.sh --wait --timeout 45`。
+set -uo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+LAST="$HERE/logs/load.last"
+RESERVE_CORES=2          # 留给交互的 P 核（硬规则 17）
+MEM_WARN_PCT=8           # 可用内存低于这个百分比就提示先别开大内存任务
+SAMPLE_SEC=1
+
+NPROC="$(nproc 2>/dev/null || echo 4)"
+HZ="$(getconf CLK_TCK 2>/dev/null || echo 100)"
+MAX_LOAD_DEFAULT=$(( NPROC > RESERVE_CORES ? NPROC - RESERVE_CORES : 1 ))
+
+usage() { sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+MODE=report
+WAIT_MAX_LOAD="$MAX_LOAD_DEFAULT"
+WAIT_TIMEOUT=900
+WAIT_POLL=15
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --brief) MODE=brief ;;
+    --jobs) MODE=jobs ;;
+    --json) MODE=json ;;
+    --wait) MODE=wait ;;
+    --max-load) WAIT_MAX_LOAD="${2:-}"; shift || true ;;
+    --timeout) WAIT_TIMEOUT="${2:-}"; shift || true ;;
+    --poll) WAIT_POLL="${2:-}"; shift || true ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "未知参数：$1（--brief / --jobs / --json / --wait / --help）" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# ---- 采样 ----
+read -r load1 load5 load15 _ < /proc/loadavg
+
+cpu_line() { awk '/^cpu /{printf "%s %s\n", $5+$6, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat; }
+
+proc_snap() { # <pid> → "utime stime"（/proc/pid/stat 的 14/15 字段）
+  local st
+  st="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+  # comm 里可能有空格/括号，取最后一个 ')' 之后的字段：$1=state(=f3) … $12=utime(f14)
+  # shellcheck disable=SC2086
+  set -- ${st##*') '}
+  printf '%s %s\n' "${12:-0}" "${13:-0}"
+}
+
+mem_avail_pct() {
+  awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} END{if(t>0) printf "%d", a*100/t; else print 0}' /proc/meminfo
+}
+
+# 托管会话（自动拉起的 tmux 会话）
+boot_sessions() { tmux ls -F '#{session_name}' 2>/dev/null | grep '^boot-' || true; }
+
+sample() {
+  local -A U0=() S0=()
+  local -a cand=()
+  local p u s d idle0 total0 idle1 total1 dtotal dbusy n
+
+  mapfile -t cand < <(ps -eo pid=,pcpu= --sort=-pcpu 2>/dev/null | awk 'NF>=2 && $1+0>0 {print $1}' | head -20)
+  read -r idle0 total0 < <(cpu_line)
+  for p in "${cand[@]}"; do
+    read -r u s < <(proc_snap "$p") || continue
+    U0[$p]="$u"; S0[$p]="$s"
+  done
+  sleep "$SAMPLE_SEC"
+  read -r idle1 total1 < <(cpu_line)
+  dtotal=$(( total1 - total0 )); dbusy=$(( dtotal - (idle1 - idle0) ))
+  CPU_PCT=$(( dtotal > 0 ? dbusy * 100 / dtotal : 0 ))
+  MEM_PCT="$(mem_avail_pct)"
+
+  TOP_PID=""; TOP_PCT=""; TOP_CMD=""
+  local i=0
+  while read -r pct p cmd; do
+    [ -n "${p:-}" ] || continue
+    TOP_PID+="${p} "; TOP_PCT+="${pct} "; TOP_CMD+="${cmd} "
+    i=$((i + 1)); [ "$i" -ge 5 ] && break
+  done < <(
+    for p in "${cand[@]}"; do
+      read -r u s < <(proc_snap "$p") || continue
+      d=$(( (u - ${U0[$p]:-0}) + (s - ${S0[$p]:-0}) ))
+      [ "$d" -lt 0 ] && d=0
+      printf '%s %s %s\n' "$(( d * 100 / (HZ * SAMPLE_SEC) ))" "$p" "$(ps -o comm= -p "$p" 2>/dev/null | tr -d ' ')"
+    done | sort -rn | head -5
+  )
+
+  # 建议并行度：总核数 - 交互保留 - 其他人已占的核（用 1 分钟负载近似）
+  local other j
+  other="$(awk -v l="$load1" 'BEGIN{printf "%d", (l==int(l) ? l : int(l)+1)}')"
+  j=$(( NPROC - RESERVE_CORES - other ))
+  [ "$j" -lt 1 ] && j=1
+  [ "$j" -gt "$MAX_LOAD_DEFAULT" ] && j="$MAX_LOAD_DEFAULT"
+  JOBS="$j"
+
+  # 状态
+  local l100 state
+  l100="$(awk -v l="$load1" -v n="$NPROC" 'BEGIN{printf "%d", l*100/n}')"
+  if [ "$l100" -lt 50 ]; then state=OK
+  elif [ "$l100" -lt 85 ]; then state=BUSY
+  else state=SATURATED
+  fi
+  STATE="$state"
+  LOAD_PCT="$l100"
+  SESSIONS="$(boot_sessions)"
+  NSESS="$(printf '%s' "$SESSIONS" | grep -c . || true)"
+}
+
+advice() {
+  case "$STATE" in
+    OK)         printf '空闲：可用 -j%s；重活可直接开跑。' "$JOBS" ;;
+    BUSY)       printf '偏忙：最多 -j%s；再开大任务前先 --wait，或只做单线程/轻量任务。' "$JOBS" ;;
+    SATURATED)  printf '已饱和（%s%% 核负载）：现在是 -j%s 的余量，建议先 load.sh --wait --timeout 900，别开构建。' "$LOAD_PCT" "$JOBS" ;;
+  esac
+  if [ "${MEM_PCT:-100}" -lt "$MEM_WARN_PCT" ]; then
+    printf ' 内存只剩 %s%%：先别开大内存任务（链接/模拟器/虚拟机）。' "$MEM_PCT"
+  fi
+}
+
+brief_line() {
+  local tops=""
+  local i
+  for i in 0 1 2 3 4; do
+    local p c
+    p="$(printf '%s' "$TOP_PID" | cut -d' ' -f$((i + 1)))"
+    c="$(printf '%s' "$TOP_CMD" | cut -d' ' -f$((i + 1)))"
+    [ -n "$p" ] || break
+    local pct
+    pct="$(printf '%s' "$TOP_PCT" | cut -d' ' -f$((i + 1)))"
+    tops+="${c:-?}(${pct}%) "
+  done
+  printf 'LOAD %s | %s核 load %s/%s/%s busy=%s%% mem可用=%s%% | 托管会话 %s | 建议 -j%s | 热点: %s| %s\n' \
+    "$STATE" "$NPROC" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" "$NSESS" "$JOBS" "${tops:-无 }" "$(advice)"
+}
+
+report() {
+  echo "== 全局负载（$(date '+%F %T')，$(hostname)） =="
+  echo "核心：$NPROC 线程（交互保留 $RESERVE_CORES）  负载：$load1 / $load5 / $load15（1/5/15 分钟）"
+  echo "CPU 使用：${CPU_PCT}%   内存可用：${MEM_PCT}%   状态：$STATE（${LOAD_PCT}% 核负载）"
+  echo "建议并行度：-j$JOBS"
+  echo "托管自动化会话：${NSESS:-0}"
+  [ -n "$SESSIONS" ] && printf '%s\n' "$SESSIONS" | sed 's/^/  - /'
+  echo "CPU 占用前 5（本秒实测）："
+  local i
+  for i in 0 1 2 3 4; do
+    local p c pct
+    p="$(printf '%s' "$TOP_PID" | cut -d' ' -f$((i + 1)))"
+    [ -n "$p" ] || break
+    c="$(printf '%s' "$TOP_CMD" | cut -d' ' -f$((i + 1)))"
+    pct="$(printf '%s' "$TOP_PCT" | cut -d' ' -f$((i + 1)))"
+    printf '  %-20s pid %-8s %s%%\n' "${c:-?}" "$p" "$pct"
+  done
+  echo "结论：$(advice)"
+}
+
+json_out() {
+  local tops="[" i sep=""
+  for i in 0 1 2 3 4; do
+    local p c pct
+    p="$(printf '%s' "$TOP_PID" | cut -d' ' -f$((i + 1)))"
+    [ -n "$p" ] || break
+    c="$(printf '%s' "$TOP_CMD" | cut -d' ' -f$((i + 1)))"
+    pct="$(printf '%s' "$TOP_PCT" | cut -d' ' -f$((i + 1)))"
+    tops+="${sep}{\"pid\":${p},\"comm\":\"${c:-?}\",\"cpuPct\":${pct:-0}}"
+    sep=","
+  done
+  tops+="]"
+  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"load1":%s,"load5":%s,"load15":%s,"cpuPct":%s,"memAvailPct":%s,"state":"%s","jobs":%s,"managedSessions":%s,"top":%s}\n' \
+    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" "$STATE" "$JOBS" "${NSESS:-0}" "$tops"
+}
+
+# ---- --wait：等负载回落（给构建前用）----
+if [ "$MODE" = wait ]; then
+  deadline=$(( SECONDS + WAIT_TIMEOUT ))
+  while :; do
+    read -r l1 _ < /proc/loadavg
+    if awk -v a="$l1" -v b="$WAIT_MAX_LOAD" 'BEGIN{exit !(a<=b)}'; then
+      printf 'LOAD OK | load1=%s ≤ %s | 可以开跑（建议并行度用 load.sh --jobs 现取）\n' "$l1" "$WAIT_MAX_LOAD"
+      exit 0
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      printf 'LOAD TIMEOUT | load1=%s > %s，等了 %ss；先做轻任务或申请人工\n' "$l1" "$WAIT_MAX_LOAD" "$WAIT_TIMEOUT"
+      exit 1
+    fi
+    printf '等待负载回落：load1=%s > %s，%ss 后重试（剩余 %ss）\n' "$l1" "$WAIT_MAX_LOAD" "$WAIT_POLL" "$((deadline - SECONDS))"
+    sleep "$WAIT_POLL"
+  done
+fi
+
+sample
+
+case "$MODE" in
+  jobs)  printf '%s\n' "$JOBS" ;;
+  json)  json_out ;;
+  brief) brief_line | tee "$LAST" ;;
+  *)     report | tee "$LAST" ;;
+esac
+exit 0
