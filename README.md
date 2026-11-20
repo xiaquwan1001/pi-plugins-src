@@ -148,6 +148,10 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 5. **agent 自己决定跑什么**（`prompt.md`）：先 `residual.sh`；总管按「有动静 + 有明确待办」挑项目，
    `agents.spawn`（`recursive:true` + `tools` 含 `fabric_exec`）并行派；项目专项只做本仓。
    都不符合就汇报后停，不凑数。
+   **重试门（2026-11-20）**：派发前后用 `scripts/dispatch-gate.sh begin/end <项目>:<任务>` 记账。
+   429（`all_deployments_in_cooldown`）记 `end … 429` 后冷却 180s 再试；同 key 45 min 内已有 RUNNING
+   只能 `agents.resume`/steer；6h 内满 4 波直接停并写阻塞原因。目标：一条任务不再因为重试在会话库里
+   堆出 7–8 个同名 `fabricagent-*`（当天早间实况，父/子代理与 3 波重试全是同名）。
 6. **watchdog**：看管今天拉起过的所有会话（`state/<tag>.<日期>`，`--done` 标记后跳过）。
    死 → 告警 + 有界续接（成功/失败任一达上限 3 次/天即记 `capped.<日期>.<会话>` 不再拉；
    同目录有用户手开的 pi 就让路）；

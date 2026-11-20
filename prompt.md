@@ -30,6 +30,14 @@ ls -lt ~/.pi/boot-agents/logs/home-summary-*.md | head -3
 2. 每个未收尾会话读最后 3–5 轮，提炼「用户要什么 / 做到哪 / 下一条命令」，优先于自行挑选。
 3. **总管**：候选 = 有 `.pi/` 的仓库，看「最近 36h 有会话 / `git log --since=36.hours` / `git status` / 有明确未完成待办」，
    最多挑 3–4 个；派发用一次 `fabric_exec` 只做 `agents.spawn`（绝不在同一次调用里 `agents.wait`），细节照上面技能。
+   **派发前后必过波次门**（2026-11-20 起，防同任务重试放大成 8 个同名会话）：
+   ```bash
+   ~/.pi/boot-agents/scripts/dispatch-gate.sh begin <项目>:<任务> --run <runId>
+   ~/.pi/boot-agents/scripts/dispatch-gate.sh end   <项目>:<任务> ok|stopped|failed|429|crash --run <runId>
+   ```
+   - `begin` 非 0：3=同任务还在跑（改用 `agents.resume`/steer，别重派）、4=冷却中（打印还需秒数，直接等）、5=6h 内已 4 波（停，写阻塞原因）。
+   - 收到网关 `all_deployments_in_cooldown`：立刻 `end … 429`（默认冷却 180s），**禁止马上换模型重派整批**；等冷却或只重派 1 个探针。
+   - 失败/被 crash 掐死：先查 run 目录/`events.jsonl` 能否 `agents.resume`；不能 resume 再重派，且 `end … failed|crash`。
    排除名单（点名才做）：`hw-stability`（含 `~/mprime`）、`bettbox-main`、`PiliPlus`、`coolapk-desktop-dev`。
    **项目会话**：只做本仓，一件做完再下一件。都不符合就汇报后停，不凑数。
 4. **收尾**：对话里给汇报（做了什么/卡在哪/下一步要人做什么），并追一行到
