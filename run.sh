@@ -31,7 +31,7 @@ NIGHT_TO="04:00"
 GATEWAY_WAIT=240          # 等 litellm :4000 健康的秒数
 POST_LAUNCH_CHECK=15      # 拉起后多久看一次 pane 是否已死
 NIGHTLY_MUST_DO=1         # 夜间之后 must-do 一律视为「明天」的（见 README）
-USER_GRACE_SEC=180        # 门禁通过后观察窗口：期间用户登录桌面就不拉起（登录时 manager 先于 session）
+USER_GRACE_SEC=600        # 门禁通过后观察窗口（10 分钟）：期间用户登录桌面就不拉起（登录时 manager 先于 session）
 USER_POLL_SEC=15
 
 DRY_RUN=0

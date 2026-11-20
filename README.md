@@ -132,7 +132,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 ## 一轮完整流程
 
 1. **门禁**（`run.sh --auto`）：挡三件事——夜间窗口 `23:00–04:00` 不新起会话；今天已 `--done` 的会话不复活；
-   **用户已在桌面就不自动拉起**（启动时已有 wayland/x11 会话 → 直接跳过；否则观察 `USER_GRACE_SEC=180s`，
+   **用户已在桌面就不自动拉起**（启动时已有 wayland/x11 会话 → 直接跳过；否则观察 `USER_GRACE_SEC=600s`（10 分钟），
    期间用户登录桌面也跳过。判据在 `lib.sh` 的 `boot_user_desktop_session`：本用户 + Class=user + active/online + wayland/x11/mir）。
    这段「用户优先」2026-11-19 12:00 的「全天化」曾删掉，导致每次登录都拉起 `boot-home`（登录时 user manager 先起、
    wayland session 晚十几秒注册），2026-11-19 14:30 恢复。`--now`（= `pi-ctl`，旧 pi-run）与 `--force` 不受此限。
