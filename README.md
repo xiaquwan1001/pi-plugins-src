@@ -38,8 +38,29 @@ prompt.md       **唯一一份首条指令**（~35 行）：只声明「本次�
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
 logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
-scripts/        pi-root（免密特权入口源）与 install-sudo.sh、审计工具
+scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-gate.sh（派发波次门）
 ```
+
+### 自动化全景：`automation`（2026-11-21，唯一清单入口）
+
+**不再手写「有哪些定时任务/守护脚本」的表**——手写必漂移。机器状态用生成式清单看：
+
+```bash
+~/.pi/agent/bin/automation          # 全景：timer/service → 实体脚本 → 域 → 状态/下次
+~/.pi/agent/bin/automation pcache   # 按单元/路径/域过滤
+~/.pi/agent/bin/automation --check  # 体检：死指针 / 真重复实体 / 孤儿脚本 / 遗留 .bak
+~/.pi/agent/bin/automation --json   # 脚本消费
+```
+
+- 域按目录切（定义在脚本顶部 `DOMAINS`，新增自动化目录只改那一处）：pi 编排 / pi 扩展工具 /
+  硬件稳定性 / 网关 litellm / 代理 / 杂项 / 其他。
+- **同一脚本多个 unit 且参数不同 = 模式分派，不算重复**（如 `pcache-guard` 的 `--max 80` 与
+  `--storm-only`；`--check` 只报同命令行被多个 service 抢）。
+- 改任何守护脚本/单元后跑一次 `--check`（当前基线：**0 问题**）。它只读，不改系统。
+- 归档而非删除：`~/.archive/automation-cleanup-20261121/`（历史 `.bak`/一次性审计工具/已并入口令的
+  litellm-logrotate 单元），boot-agents 与 hw-stability 本身有 git，可回滚。
+- 单元退出码约定：巡检类脚本用 `SuccessExitStatus=5 6`（检出损坏/风暴=正常结论），避免单元长期
+  `failed` 掩盖真故障——`pcache-guard{,-storm}.service` 已按此修。
 
 ### 2026-11-19 收敛（已落地，评估见 `reports/simplify-20261119.md`）
 
