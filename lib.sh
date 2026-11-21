@@ -66,6 +66,7 @@ boot_session_resolve() {
   slug="$(printf '%s' "${real#$HOME/}" | sed 's/[^A-Za-z0-9_-]/-/g; s/--*/-/g; s/^-//; s/-$//')"
   [ "${#slug}" -le 36 ] || slug="$(printf '%s' "$slug" | cut -c1-30)-$(printf '%s' "$real" | md5sum | cut -c1-5)"
   BOOT_DIR="$real"
+  # shellcheck disable=SC2034  # 供 source 本文件的脚本使用
   BOOT_TAG="proj-$slug"
   BOOT_SESSION="boot-$slug"
 }
@@ -75,9 +76,7 @@ boot_session_resolve() {
 boot_session_record_named() { # <会话> <目录>
   local s="$1" dir="$2" tag
   if [ "$dir" = "$HOME" ]; then tag=home; else tag="proj-${s#boot-}"; fi
-  mkdir -p "$BOOT_STATE_DIR" 2>/dev/null
-  printf '%s\n' "$dir" >"$BOOT_STATE_DIR/session.$s.dir"
-  printf '%s\n' "$tag" >"$BOOT_STATE_DIR/session.$s.tag"
+  boot_state_init "$s" "$dir" "$tag"
 }
 
 boot_session_record() { boot_session_record_named "$BOOT_SESSION" "$BOOT_DIR"; }
@@ -90,41 +89,135 @@ boot_session_record() { boot_session_record_named "$BOOT_SESSION" "$BOOT_DIR"; }
 # tmux 会话名（boot-home / boot-<slug>）不变，状态标记/看管逻辑全部照旧。
 boot_sid_path() { printf '%s/sid.%s' "$BOOT_STATE_DIR" "$1"; }
 
-boot_sid_new() { # <会话>；输出新 id 并落盘，旧 id 记到 sid-prev.<会话>
-  local s="$1" p prev sid
-  p="$(boot_sid_path "$s")"
-  prev="$(head -1 "$p" 2>/dev/null || true)"
+boot_sid_new() { # <会话>；输出新 id 并落盘（JSON sid/sidPrev），旧 id 记到 sidPrev
+  local s="$1" prev sid
+  prev="$(boot_sid_current "$s")"
   sid="${s}-$(date +%Y%m%d-%H%M%S)"
   # 同一秒内重起两次不能撞 id（撞了 pi 会续上刚停的那份）
   [ "$sid" = "$prev" ] && sid="${sid}-$$"
   mkdir -p "$BOOT_STATE_DIR" 2>/dev/null
-  [ -n "$prev" ] && printf '%s\n' "$prev" >"$BOOT_STATE_DIR/sid-prev.$s"
-  printf '%s\n' "$sid" >"$p"
+  [ -n "$prev" ] && boot_state_set "$s" sidPrev "$prev"
+  boot_state_set "$s" sid "$sid"
   printf '%s' "$sid"
 }
 
-boot_sid_current() { # <会话>；当前这份会话的 id（无记录时回退旧规则，兼容老会话）
+boot_sid_current() { # <会话>；当前这份会话的 id（无记录时回退旧文件/旧规则，兼容老会话）
   local s="$1" sid
-  sid="$(head -1 "$(boot_sid_path "$s")" 2>/dev/null || true)"
+  sid="$(boot_state_get "$s" sid)"
+  [ -n "$sid" ] || sid="$(head -1 "$(boot_sid_path "$s")" 2>/dev/null || true)"   # 迁移期回退
   [ -n "$sid" ] || sid="${s}-$(date +%Y%m%d)"
   printf '%s' "$sid"
 }
 
 boot_sid_prev() { # <会话>；上一份会话的 id（可能为空）
-  head -1 "$BOOT_STATE_DIR/sid-prev.$1" 2>/dev/null || true
+  local p; p="$(boot_state_get "$1" sidPrev)"
+  [ -n "$p" ] || p="$(head -1 "$BOOT_STATE_DIR/sid-prev.$1" 2>/dev/null || true)"   # 迁移期回退
+  printf '%s' "$p"
 }
 
 # 会话的 tag（home / proj-<slug>）：优读记录，没有就按名字推
 boot_session_tag_of() { # <会话>
-  local t; t="$(head -1 "$BOOT_STATE_DIR/session.$1.tag" 2>/dev/null)"
+  local t; t="$(boot_state_get "$1" tag)"
+  [ -n "$t" ] || t="$(head -1 "$BOOT_STATE_DIR/session.$1.tag" 2>/dev/null)"   # 迁移期回退
   if [ -n "$t" ]; then printf '%s' "$t"; else [ "$1" = "boot-home" ] && printf home || printf 'proj-%s' "${1#boot-}"; fi
 }
 
 # 会话名 → 目录（无记录返回 1，调用方自行回退）
 boot_session_dir_of() {
-  local f="$BOOT_STATE_DIR/session.$1.dir"
+  local d; d="$(boot_state_get "$1" dir)"
+  [ -n "$d" ] && { printf '%s' "$d"; return 0; }
+  local f="$BOOT_STATE_DIR/session.$1.dir"          # 迁移期回退
   [ -s "$f" ] || return 1
   head -1 "$f"
+}
+
+# ---- 会话状态：唯一真值 state/<会话>.json（2026-11-21 收敛 12 种标记文件）----
+# 字段：session dir tag sid sidPrev launched(日期) done(日期) day(日切口)
+#      reviveOk reviveFail capped skip userpiSkip size sizeTs staleTs
+# 旧文件（session.*.dir/.tag、sid.*、<tag>.<日期>、done.*、revive.*、capped.*…）只在迁移期回退读取，
+# 迁移脚本见 scripts/migrate-state.sh；新写入一律进 JSON。
+boot_state_file() { printf '%s/%s.json' "$BOOT_STATE_DIR" "$1"; }
+
+boot_state_get() { # <会话> <字段>
+  local f; f="$(boot_state_file "$1")"
+  [ -f "$f" ] || return 0
+  jq -r --arg f "$2" '.[$f] // empty' "$f" 2>/dev/null
+}
+
+boot_state_set() { # <会话> <字段> <值>
+  local s="$1" k="$2" v="$3" f
+  f="$(boot_state_file "$s")"
+  mkdir -p "$BOOT_STATE_DIR/.locks" 2>/dev/null
+  (
+    flock 9
+    [ -f "$f" ] || printf '{}\n' >"$f"
+    jq --arg k "$k" --arg v "$v" '.[$k]=$v' "$f" >"$f.tmp.$$" 2>/dev/null       && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"
+  ) 9>"$BOOT_STATE_DIR/.locks/$s.lock"
+}
+
+# 建档 + 日切：日期变了就把当天计数清零（watchdog 每轮、run/nudge 入口都调，幂等）
+boot_state_init() { # <会话> <目录> <tag>
+  local s="$1" dir="$2" tag="$3" f today
+  f="$(boot_state_file "$s")"; today="$(date +%F)"
+  mkdir -p "$BOOT_STATE_DIR/.locks" 2>/dev/null
+  (
+    flock 9
+    [ -f "$f" ] || printf '{}\n' >"$f"
+    jq --arg s "$s" --arg d "$dir" --arg t "$tag" --arg today "$today" '
+      .session=$s | .dir=$d | .tag=$t |
+      if ((.day // "") != $today) then
+        .day=$today | .reviveOk=0 | .reviveFail=0 | .capped="" | .skip="" | .userpiSkip=""
+      else . end
+    ' "$f" >"$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"
+  ) 9>"$BOOT_STATE_DIR/.locks/$s.lock"
+}
+
+# 夜间收尾阶段去重：state/_nightly.json {"date":"YYYY-MM-DD","notify":1,"finalize":1,"hardstop":1}
+boot_nightly_json() { printf '%s/_nightly.json' "$BOOT_STATE_DIR"; }
+boot_nightly_done() { # <notify|finalize|hardstop>；返回 0 = 今天该阶段已做
+  local f; f="$(boot_nightly_json)"
+  [ -f "$f" ] || return 1
+  [ "$(jq -r --arg d "$(date +%F)" --arg p "$1" 'select(.date==$d) | .[$p] // empty' "$f" 2>/dev/null)" = "1" ]
+}
+boot_nightly_mark() { # <阶段>
+  local f; f="$(boot_nightly_json)"
+  mkdir -p "$BOOT_STATE_DIR/.locks" 2>/dev/null
+  (
+    flock 9
+    [ -f "$f" ] || printf '{}\n' >"$f"
+    jq --arg d "$(date +%F)" --arg p "$1" '
+      if (.date // "") != $d then .date=$d | .notify=0 | .finalize=0 | .hardstop=0 else . end
+      | .[$p]=1' "$f" >"$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"
+  ) 9>"$BOOT_STATE_DIR/.locks/_nightly.lock"
+}
+
+# ---- 会话运行态：唯一实现（nudge/watchdog/wrapup 原来各一份）----
+# 输出：alive | dead（pane 已退出但会话还在，remain-on-exit） | missing（会话没了）
+boot_pane_state() { # <会话>
+  tmux has-session -t "$1" 2>/dev/null || { printf missing; return 0; }
+  if [ "$(tmux list-panes -t "$1:" -F '#{pane_dead}' 2>/dev/null | head -1)" = "1" ]; then
+    printf dead
+  else
+    printf alive
+  fi
+}
+
+# 会话日志多少分钟没有增长（无日志返回 99999）
+boot_log_idle_min() { # <会话>
+  local f="$BOOT_LOG_DIR/$1.log"
+  [ -f "$f" ] || { printf 99999; return 0; }
+  printf '%s' "$(( ( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || date +%s) ) / 60 ))"
+}
+
+# 夜间窗口判定：唯一实现（run.sh 门禁、watchdog 不续接、wrapup 收尾共用）
+# 起止时刻由调用方用环境变量覆盖：BOOT_NIGHT_FROM/BOOT_NIGHT_TO（缺省 23:00/04:00）。
+boot_in_night() {
+  local n start end from="${BOOT_NIGHT_FROM:-23:00}" to="${BOOT_NIGHT_TO:-04:00}"
+  n=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
+  start=$(( 10#${from%%:*} * 60 + 10#${from##*:} ))
+  end=$(( 10#${to%%:*} * 60 + 10#${to##*:} ))
+  if [ "$start" -gt "$end" ]; then [ "$n" -ge "$start" ] || [ "$n" -lt "$end" ]; return $?; fi
+  [ "$n" -ge "$start" ] && [ "$n" -lt "$end" ]
 }
 
 # 今天被拉起过、且未被 --done 标记的会话名清单（watchdog / wrapup / nudge --all 用）
@@ -132,13 +225,22 @@ boot_session_dir_of() {
 boot_sessions_today() {
   local today f base tag name
   today="$(date +%F)"
+  # 新真值：state/<会话>.json（launched=今天 且 done≠今天）
+  for f in "$BOOT_STATE_DIR"/*.json; do
+    [ -f "$f" ] || continue
+    case "${f##*/}" in _*) continue ;; esac
+    name="$(jq -r --arg t "$today" 'select((.launched // "")==$t and (.done // "")!=$t) | .session // empty' "$f" 2>/dev/null)"
+    [ -n "$name" ] && printf '%s\n' "$name"
+  done
+  # 迁移期回退：旧 <tag>.<日期> 标记（对应 JSON 还不存在时）
   for f in "$BOOT_STATE_DIR"/*."$today"; do
     [ -f "$f" ] || continue
     base="${f##*/}"; tag="${base%."$today"}"
-    # 只认 <tag>.<日期>：done./nightly./session./size./revive./stale./nudge. 一律排除
     case "$tag" in home|proj-*) ;; *) continue ;; esac
     name="$(head -1 "$f" 2>/dev/null)"
     case "$name" in boot-*) ;; *) [ "$tag" = home ] && name="boot-home" || continue ;; esac
+    # JSON 里已有 launched=今天的会重复列一次（sort -u 收掉）；只有 done=今天 才排除
+    [ "$(boot_state_get "$name" "done")" = "$today" ] && continue
     [ -f "$BOOT_STATE_DIR/done.$today.$tag" ] && continue
     printf '%s\n' "$name"
   done | sort -u
@@ -162,7 +264,8 @@ boot_tmux_up() { # <会话> <目录> <首条消息>
   [ "$rc" -eq 0 ] || return "$rc"
   tmux pipe-pane -t "$s:" "exec '$BOOT_HOME/ansi-strip' >> '$BOOT_LOG_DIR/$s.log'"
   boot_session_record_named "$s" "$dir"
-  : > "$BOOT_STATE_DIR/size.$s"
+  boot_state_set "$s" size 0
+  boot_state_set "$s" sizeTs 0
   return 0
 }
 
@@ -174,13 +277,15 @@ boot_resume_prompt() {
 
 # 自动续接的否决判据（watchdog 与 pi-guard 共用）：返回 0 = 不要续接（原因打到 stdout）
 boot_revive_blocked() { # <会话> <目录>
-  local s="$1" dir="$2" tag done_m
+  local s="$1" dir="$2" tag today
   if [ -n "$dir" ] && ! boot_loop_enabled "$dir"; then
     printf 'loop 开关为关（%s）' "$(boot_loop_state_path "$dir")"; return 0
   fi
-  tag="$(boot_session_tag_of "$s")"
-  done_m="$BOOT_STATE_DIR/done.$(date +%F).$tag"
-  if [ -f "$done_m" ]; then printf '今天已标记收工（%s）' "${done_m##*/}"; return 0; fi
+  today="$(date +%F)"; tag="$(boot_session_tag_of "$s")"
+  if [ "$(boot_state_get "$s" "done")" = "$today" ]; then
+    printf '今天已标记收工（state/%s.json done=%s）' "$s" "$today"; return 0
+  fi
+  if [ -f "$BOOT_STATE_DIR/done.$today.$tag" ]; then printf '今天已标记收工（done.%s.%s，迁移期旧文件）' "$today" "$tag"; return 0; fi
   return 1
 }
 
@@ -221,18 +326,12 @@ boot_apply_runtime() {
 if [ -r "$HOME/bin/lib-proxy.sh" ]; then
   # shellcheck source=/dev/null
   . "$HOME/bin/lib-proxy.sh"
+  # shellcheck disable=SC2034  # 供 lib-proxy.sh 的 proxy_detect_port 使用
   [ "${BOOT_PROXY_PORTS:-7890 7897}" = "7890 7897" ] && PROXY_PORTS="$BOOT_PROXY_PORTS"
   boot_detect_proxy_port() { proxy_detect_port; }
 else
-boot_detect_proxy_port() {
-  local p
-  for p in $BOOT_PROXY_PORTS; do
-    if ss -ltnH 2>/dev/null | grep -qE "(127\.0\.0\.1|\[::1\]|0\.0\.0\.0|\[::\]):${p}([[:space:]]|$)"; then
-      printf '%s' "$p"; return 0
-    fi
-  done
-  return 1
-}
+  # 单点实现缺失就是环境坏了：不再保留第二份拷贝（2026-11-21 删旧内联实现）
+  boot_detect_proxy_port() { boot_alert ALERT "缺 ~/bin/lib-proxy.sh：代理探测不可用"; return 1; }
 fi
 
 boot_clear_proxy() {
@@ -296,34 +395,24 @@ boot_wait_for_user_desktop() {
   done
 }
 
-# 同一目录已有「人手开的」pi（environ 无 PI_BOOT_SESSION_ID/PI_GUARD_DIR）就不抢
-boot_pi_in_dir() { # boot_pi_in_dir <目录> [session-id]；返回 0 = 有（只算托管/指定会话的 pi）
-  local dir="$1" sid="${2:-}" pid c
+# 同一目录里的 pi 分类：managed（environ 带 PI_BOOT_SESSION_ID/PI_GUARD_DIR）/ user（手开的）
+# 两个方向共用一次扫描（watchdog 让路给 user，run.sh 新起前查 managed）。
+boot_pi_dir_scan() { # <目录> <managed|user>；返回 0 = 存在该类 pi
+  local dir="$1" want="$2" pid c found
   for pid in $(pgrep -x pi 2>/dev/null); do
     c="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || continue
     [ "$c" = "$dir" ] || continue
-    if [ -n "$sid" ]; then
-      tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "PI_BOOT_SESSION_ID=$sid" || continue
-      return 0
-    fi
+    found=0
     tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null \
-      | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' || return 0
+      | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' && found=1
+    if [ "$want" = managed ]; then [ "$found" = 1 ] && return 0
+    else [ "$found" = 0 ] && return 0; fi
   done
   return 1
 }
 
-# 同一目录已有一个「托管」pi（environment 带 PI_BOOT_SESSION_ID / PI_GUARD_DIR）就返回 0；
-# 用户手开的交互 pi 不算（新起会话时判断“是否已有托管会话”，与上面“让路给用户”是两个方向）
-boot_managed_pi_in_dir() { # <目录>
-  local dir="$1" pid c
-  for pid in $(pgrep -x pi 2>/dev/null); do
-    c="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || continue
-    [ "$c" = "$dir" ] || continue
-    tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null \
-      | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' && return 0
-  done
-  return 1
-}
+boot_pi_in_dir() { boot_pi_dir_scan "$1" user; }          # 让路：同目录有用户手开的 pi
+boot_managed_pi_in_dir() { boot_pi_dir_scan "$1" managed; } # 新起前：同目录已有托管 pi
 
 # ---- 循环开关（与扩展 ~/.pi/agent/extensions/pi-loop-switch.ts 共用同一个状态文件）----
 # 路径规则必须与那支扩展的 statePath() 一致：cwd 里 [^\w.@-] 连续段压成 _，去首尾 _，取后 120 字符。

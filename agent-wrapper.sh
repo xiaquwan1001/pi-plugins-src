@@ -43,9 +43,11 @@ export PI_GUARD_DELAY="${PI_GUARD_DELAY:-10}"
 export PI_GUARD_RESUME_PROMPT="${PI_GUARD_RESUME_PROMPT:-$(boot_resume_prompt)}"
 # 续接否决判据（2026-11-19 统一策略）：guard 读这两个路径——今日 done / loop off 就不重启，
 # 否则会与 watchdog 互相打架（watchdog 认 done，guard 不认，同一会话还是会被拉起来）。
+boot_state_init "$BOOT_SESSION" "$PWD" "$BOOT_TAG"
 export PI_BOOT_STATE_DIR="$BOOT_STATE_DIR"
+PI_BOOT_STATE_FILE="$(boot_state_file "$BOOT_SESSION")"; export PI_BOOT_STATE_FILE
 export PI_BOOT_TAG="$BOOT_TAG"
-export PI_BOOT_LOOP_FILE="$(boot_loop_state_path "$PWD")"
+PI_BOOT_LOOP_FILE="$(boot_loop_state_path "$PWD")"; export PI_BOOT_LOOP_FILE
 
 if [ ! -x "$GUARD" ]; then
   echo "[agent-wrapper] 未找到 pi-guard（$GUARD），直接跑 pi" >&2

@@ -21,11 +21,9 @@ wrapup.sh      夜间收尾（timer 每 5 分钟触发，脚本按星期+时刻�
                23:00 落盘机器态 + 通知所有在跑会话收尾；随后按本周断电时刻催办/硬截断
 watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警），夜间窗口不续接
 nudge.sh       给一个/全部会话发消息 + `--done` + `--list`（夜间收尾/手工发言/pi-ctl 都走它；续接已不在这里）
-must-do.sh     旧的「今日必做」清单（2026-11-21 起**不再自动注入**；改用 projects.conf 第三段，保留兼容）
-pi-ctl         **唯一 CLI**（2026-11-19 合并了旧 pi-run / pi-ops / pi-add）：
-               run/go/attach/list/status/plan/all/add/sudo/wrapup/loop/sync/logs；无子命令 = run
-               旧名保留为 5 行 shim：`pi-run`（→ run）、`pi-ops`（→ 本文件）、`pi-add`（→ add）
-must-do/       旧的按日期必做清单（YYYY-MM-DD.md；2026-11-21 起不再自动注入）
+pi-ctl         **唯一 CLI**（2026-11-19 合并旧 pi-run / pi-ops；2026-11-21 删 add）：
+               run/go/attach/list/status/plan/all/sudo/wrapup/loop/sync/logs；无子命令 = run
+               旧名保留为 shim：`pi-run`（→ run）、`pi-ops`（→ 本文件）
 residual.sh    找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
 agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）+ pi-guard 包裹
 lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析 + projects.conf 解析
@@ -38,7 +36,8 @@ prompt.md       **唯一一份首条指令**（~35 行）：只声明「本次�
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
 logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
-scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-gate.sh（派发波次门）
+scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-gate.sh（派发波次门）/
+               migrate-state.sh（一次性：旧标记文件 → state/<会话>.json）
 ```
 
 ### 自动化全景：`automation`（2026-11-21，唯一清单入口）
@@ -71,7 +70,11 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
     `pi-guard` 用；guard 以前只看信号，会在你 `--done` 之后照样重启。
   - 删掉：`nudge.sh --revive`（无调用者）、watchdog 的定时/停滞兜底 nudge（NUDGE_EVERY_MIN/NUDGE_FALLBACK_MIN 已删，
     续轮归 grow_loop，停滞只留 ALERT）、`revive-failed-capped`/`dead-capped`（并入 `capped.<日期>.<会话>`）。
-- ⬜ **未做（仅剩此项）**：12 种状态文件收敛成 `state/<会话>.json`（要迁移在跑会话，双读一周再删旧文件）。
+- ✅ **B3 状态收敛（2026-11-21 完成）**：12 种标记文件 → 每会话一个 `state/<会话>.json`
+  （字段 `session dir tag sid sidPrev launched done day reviveOk reviveFail capped skip userpiSkip size sizeTs staleTs`），
+  夜间阶段 → `state/_nightly.json`；旧文件由 `scripts/migrate-state.sh` 合并后归档（`.migrated-<日期>/`）。
+  读取端统一 `lib.boot_state_get/set/init`（flock + 原子写）；pi-guard 改读 `PI_BOOT_STATE_FILE`
+  （旧 `done.<日期>.<tag>` 迁移期仍回退）。
 
 ### 清单：明天拉哪些会话、每个会话做什么（30 秒版）
 
@@ -95,7 +98,8 @@ pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动�
 - 需求只写「目标 + 判据 + 入口指针」，不必先把项目查清（查证是 agent 的活）。
 - 改清单只影响**下一次开机**；想马上生效用 `pi-ctl all`（或对单个项目 `pi-ctl -C <目录>`）。
 - 同一目录重复出现只认第一条；`~` 会展开；`#` 开头与空行忽略。
-- 旧 `must-do/YYYY-MM-DD.md` 与 `pi-ctl add` 保留可用，但 `run.sh` **不再注入**（全局清单会让多个项目抢同一件事）。
+- 旧 `must-do/` 与 `pi-ctl add` 已于 2026-11-21 **删除**（已不注入；唯一清单是 projects.conf，归档在
+  `~/.archive/automation-cleanup-20261121/`）。
 
 ### 会话模型：项目专项（2026-11-21）
 
@@ -106,11 +110,11 @@ pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动�
 | `$HOME` | `boot-home` | **只手动** `pi-ctl`（2026-11-19 起的自动总管已取消） | 跨项目临时任务；需要并行时自己 `fabric_exec` 派子代理 |
 
 - 解析规则在 `lib.sh` 的 `boot_session_resolve`（`$HOME` = boot-home；其它目录 slug 化，超长加哈希）。
-  会话↔目录记录在 `~/.local/state/pi-boot-agents/session.<会话>.dir`。
+  会话↔目录记录在 `~/.local/state/pi-boot-agents/<会话>.json`（`state/` 已并入该目录）。
 - 在项目目录里直接 `pi-ctl` = 起/接管该项目专项会话；不在项目里用 `pi-ctl -C <目录>`。
-- 每个被拉起的会话都写今天的 `state/<tag>.<日期>` 标记 ⇒ watchdog 与夜间收尾都覆盖到。
+- 每个被拉起的会话都在 JSON 里写 `launched=<今天>` ⇒ watchdog 与夜间收尾都覆盖到。
 - **pi session id 每次新起一份就换**（2026-11-20）：`run.sh` 调 `lib.boot_sid_new` 生成
-  `<会话>-<YYYYMMDD>-<HHMMSS>`，落盘 `~/.local/state/pi-boot-agents/sid.<会话>`（旧 id 留在 `sid-prev.<会话>`），
+  `<会话>-<YYYYMMDD>-<HHMMSS>`，落盘 JSON 的 `sid`（旧 id 留在 `sidPrev`），
   所以不会「同一天都续当天最早那份」导致上下文越滚越大。**崩溃续接**（watchdog / pi-guard）不换 id。
   首条指令不再带【上下文】块；需要旧结论用 `sessfind <关键词>` 翻原文。
 - **不要让两个 agent 改同一批文件**：同一目录只会有一个托管会话（已在跑就 attach/发消息）。

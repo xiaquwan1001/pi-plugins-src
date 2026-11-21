@@ -29,8 +29,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib.sh"
 
 # ---- 常量 ----
-NIGHT_FROM="23:00"        # 夜间收尾窗口：这段时间不新拉会话（只允许 wrapup 的通知）
-NIGHT_TO="04:00"
+# 夜间收尾窗口：这段时间不新拉会话（只允许 wrapup 的通知）。判据在 lib.boot_in_night。
+export BOOT_NIGHT_FROM="23:00" BOOT_NIGHT_TO="04:00"
 GATEWAY_WAIT=240          # 等 litellm :4000 健康的秒数
 POST_LAUNCH_CHECK=15      # 拉起后多久看一次 pane 是否已死（整批只等一次）
 USER_GRACE_SEC=100        # 门禁通过后观察窗口：期间用户登录桌面就不拉起
@@ -40,7 +40,7 @@ DRY_RUN=0
 FORCE=0
 NOW=0
 BATCH=0
-RUN_MODE=auto           # auto = 终端里前台、无 tty 后台；fg/tmux 可强制
+RUN_MODE="auto"           # auto = 终端里前台、无 tty 后台；fg/tmux 可强制
 REQUEST=""
 TARGET_DIR="${PI_RUN_DIR:-$HOME}"
 usage() { sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -51,8 +51,8 @@ while [ "$#" -gt 0 ]; do
     --dry-run|-n) DRY_RUN=1 ;;
     --force|-f)   FORCE=1 ;;
     --now|--daily) NOW=1 ;;
-    --fg|--foreground) RUN_MODE=fg ;;
-    --tmux|--background) RUN_MODE=tmux ;;
+    --fg|--foreground) RUN_MODE="fg" ;;
+    --tmux|--background) RUN_MODE="tmux" ;;
     -C|--dir)     TARGET_DIR="${2:-}"; shift || { echo "-C 需要目录" >&2; exit 2; } ;;
     --request)    REQUEST="${2:-}"; shift || { echo "--request 需要文字" >&2; exit 2; } ;;
     -h|--help)    usage; exit 0 ;;
@@ -62,19 +62,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 today="$(date +%F)"
-minutes() { printf '%s' "$(( 10#${1%%:*} * 60 + 10#${1##*:} ))"; }
-in_night() {
-  local n start end
-  n="$(minutes "$(date +%H:%M)")"; start="$(minutes "$NIGHT_FROM")"; end="$(minutes "$NIGHT_TO")"
-  if [ "$start" -gt "$end" ]; then [ "$n" -ge "$start" ] || [ "$n" -lt "$end" ]; return $?; fi
-  [ "$n" -ge "$start" ] && [ "$n" -lt "$end" ]
-}
 
 boot_apply_runtime || boot_log "警告：找不到 node，pi 可能起不来"
 
 # 手动（--now）+ 终端 ⇒ 前台；systemd / 无 tty ⇒ tmux 后台
 if [ "$RUN_MODE" = "auto" ]; then
-  if [ "$NOW" = "1" ] && [ -t 0 ] && [ -t 1 ]; then RUN_MODE=fg; else RUN_MODE=tmux; fi
+  if [ "$NOW" = "1" ] && [ -t 0 ] && [ -t 1 ]; then RUN_MODE="fg"; else RUN_MODE="tmux"; fi
 fi
 
 # =====================================================================
@@ -83,8 +76,8 @@ fi
 preflight() { # 返回 0 = 可以拉起；1 = 本轮不拉（已写日志）
   if [ "$NOW" = "1" ]; then boot_log "NOW：手动唤起，跳过门禁"; return 0; fi
   if [ "$FORCE" = "1" ]; then boot_log "FORCE：跳过门禁"; return 0; fi
-  if in_night; then
-    boot_log "跳过：现在 $(date +%H:%M) 在夜间窗口 $NIGHT_FROM-$NIGHT_TO（不新起会话；手动跑用 --now）"
+  if boot_in_night; then
+    boot_log "跳过：现在 $(date +%H:%M) 在夜间窗口 $BOOT_NIGHT_FROM-$BOOT_NIGHT_TO（不新起会话；手动跑用 --now）"
     return 1
   fi
   # 用户优先：登录时 user manager 先起、wayland session 晚十几秒注册，
@@ -116,6 +109,7 @@ preflight() { # 返回 0 = 可以拉起；1 = 本轮不拉（已写日志）
 probe_env() {
   local note
   if boot_apply_proxy; then
+    # shellcheck disable=SC2154  # https_proxy 由 boot_apply_proxy 导出
     note="代理可用（$https_proxy）；校园网/CERNET 直连绕过。外网失败先探一次，不通就标「阻塞：代理异常」换下一件。"
     boot_log "网络：代理可用 $https_proxy"
   elif ip -4 route show default 2>/dev/null | grep -q 'dev enx'; then
@@ -152,6 +146,15 @@ rotate_log() { # <会话>
   boot_log "日志轮转：已归档 $1.log（保留最近 7 份）"
 }
 
+# 拉起后 15s 内 pi 已退出就抓尾部告警（批量与单会话共用；2026-11-21 去重）
+report_dead_pane() { # <会话>
+  local s="$1"
+  tmux list-panes -t "$s:" -F '#{pane_dead}' 2>/dev/null | grep -q '^0$' && return 0
+  boot_log "警告：$s 的 pi 已退出，末尾输出："
+  tmux capture-pane -p -t "$s:" 2>/dev/null | tail -30 | sed 's/^/    /' | tee -a "$BOOT_RUN_LOG"
+  boot_alert ALERT "$s 启动后 ${POST_LAUNCH_CHECK}s 内已退出（见 runner.log）"
+}
+
 # 首条指令：唯一一份 prompt.md + 【项目】一行 + 可选【需求】。
 # 刻意不再拼接【环境】【上下文】【运行模式】【今日必做】等块——那些要么落文件现查，要么由
 # projects.conf 的第三段表达（用户明确要求：注入越少越好）。
@@ -164,7 +167,7 @@ build_prompt() { # <目录> <需求…>
 }
 
 launch_one() { # <目录> [需求]；返回 0=已拉起/已接管
-  local dir="$1" req="${2:-}" prompt marker done_m sid prev_sid
+  local dir="$1" req="${2:-}" prompt sid prev_sid
   if [ ! -d "$dir" ]; then
     boot_log "跳过：目录不存在 $dir（清单写错？改 projects.conf）"
     boot_alert ALERT "projects.conf 里的目录不存在：$dir（已跳过）"
@@ -172,10 +175,9 @@ launch_one() { # <目录> [需求]；返回 0=已拉起/已接管
   fi
   boot_session_resolve "$dir"
   dir="$BOOT_DIR"
-  marker="$BOOT_STATE_DIR/$BOOT_TAG.$today"
-  done_m="$BOOT_STATE_DIR/done.$today.$BOOT_TAG"
+  boot_state_init "$BOOT_SESSION" "$BOOT_DIR" "$BOOT_TAG"
 
-  if [ "$NOW" != "1" ] && [ "$FORCE" != "1" ] && [ -f "$done_m" ]; then
+  if [ "$NOW" != "1" ] && [ "$FORCE" != "1" ] && [ "$(boot_state_get "$BOOT_SESSION" "done")" = "$today" ]; then
     boot_log "跳过 $BOOT_SESSION：$today 已标记收工（--force 可重跑）"
     return 1
   fi
@@ -216,11 +218,11 @@ launch_one() { # <目录> [需求]；返回 0=已拉起/已接管
   if ! boot_tmux_up "$BOOT_SESSION" "$dir" "$prompt"; then
     boot_log "失败：无法创建 tmux 会话 $BOOT_SESSION（$dir）"
     boot_alert ALERT "无法创建 tmux 会话 $BOOT_SESSION（$dir）"
-    [ -n "$prev_sid" ] && printf '%s\n' "$prev_sid" >"$(boot_sid_path "$BOOT_SESSION")"
+    [ -n "$prev_sid" ] && boot_state_set "$BOOT_SESSION" sid "$prev_sid"
     return 1
   fi
-  printf '%s\n' "$BOOT_SESSION" >"$marker"
-  rm -f "$done_m"
+  boot_state_set "$BOOT_SESSION" launched "$today"
+  boot_state_set "$BOOT_SESSION" "done" ""
   boot_log "已启动 $BOOT_SESSION（cwd=$dir，需求 $([ -n "$req" ] && echo 有 || echo 无)；日志 logs/$BOOT_SESSION.log）"
   return 0
 }
@@ -241,8 +243,6 @@ if [ "$BATCH" = "1" ]; then
   probe_env
   gateway_ready || exit 0
   command -v tmux >/dev/null 2>&1 || { boot_log "致命：找不到 tmux"; exit 1; }
-  PI_BIN="${PI_BIN:-$HOME/.pi/agent/bin/pi}"
-  [ -x "$PI_BIN" ] || { boot_log "致命：pi 不可执行：$PI_BIN"; exit 1; }
 
   LAUNCHED=()
   for entry in "${ENTRIES[@]}"; do
@@ -258,12 +258,7 @@ if [ "$BATCH" = "1" ]; then
   done
   [ "$DRY_RUN" = "1" ] && exit 0
   sleep "$POST_LAUNCH_CHECK"
-  for s in "${LAUNCHED[@]}"; do
-    tmux list-panes -t "$s:" -F '#{pane_dead}' 2>/dev/null | grep -q '^0$' && continue
-    boot_log "警告：$s 的 pi 已退出，末尾输出："
-    tmux capture-pane -p -t "$s:" 2>/dev/null | tail -30 | sed 's/^/    /' | tee -a "$BOOT_RUN_LOG"
-    boot_alert ALERT "$s 启动后 ${POST_LAUNCH_CHECK}s 内已退出（见 runner.log）"
-  done
+  for s in "${LAUNCHED[@]}"; do report_dead_pane "$s"; done
   boot_log "=== 批量启动结束：${#LAUNCHED[@]} 个会话（pi-ctl list 查看） ==="
   exit 0
 fi
@@ -274,16 +269,10 @@ preflight || exit 0
 probe_env
 gateway_ready || exit 0
 command -v tmux >/dev/null 2>&1 || { boot_log "致命：找不到 tmux"; exit 1; }
-PI_BIN="${PI_BIN:-$HOME/.pi/agent/bin/pi}"
-[ -x "$PI_BIN" ] || { boot_log "致命：pi 不可执行：$PI_BIN"; exit 1; }
 launch_one "$TARGET_DIR" ""
 
 if [ "$RUN_MODE" = "tmux" ] && [ "$DRY_RUN" != "1" ]; then
   sleep "$POST_LAUNCH_CHECK"
-  if ! tmux list-panes -t "$BOOT_SESSION:" -F '#{pane_dead}' 2>/dev/null | grep -q '^0$'; then
-    boot_log "警告：$BOOT_SESSION 的 pi 已退出，末尾输出："
-    tmux capture-pane -p -t "$BOOT_SESSION:" 2>/dev/null | tail -30 | sed 's/^/    /' | tee -a "$BOOT_RUN_LOG"
-    boot_alert ALERT "$BOOT_SESSION 启动后 ${POST_LAUNCH_CHECK}s 内已退出（见 runner.log）"
-  fi
+  report_dead_pane "$BOOT_SESSION"
 fi
 exit 0

@@ -21,19 +21,9 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "nudge: $*" >&2; exit 1; }
 
-pane_state() { # pane_state <会话>
-  local s="$1"
-  tmux has-session -t "$s" 2>/dev/null || { echo "无会话"; return 0; }
-  if [ "$(tmux list-panes -t "$s:" -F '#{pane_dead}' 2>/dev/null | head -1)" = "1" ]; then
-    echo "pane 已死"
-  else
-    echo "活着"
-  fi
-}
-
 send_msg() { # send_msg <会话> <消息> <dry>
   local s="$1" msg="$2" dry="${3:-0}"
-  [ "$(pane_state "$s")" = "活着" ] || return 1
+  [ "$(boot_pane_state "$s")" = alive ] || return 1
   if [ "$dry" = "1" ]; then
     printf '[dry-run] tmux send-keys -t %s: -l %q ; Enter\n' "$s" "$msg"
     return 0
@@ -49,7 +39,7 @@ send_msg() { # send_msg <会话> <消息> <dry>
 dry=0; mode=send; all=0; dir_arg="${PI_RUN_DIR:-$HOME}"; json=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --done)       mode=done; shift ;;
+    --done)       mode="done"; shift ;;
     --all|-a)     all=1; shift ;;
     --list|-l)    mode=list; shift ;;
     --json)       json=1; shift ;;
@@ -82,7 +72,7 @@ case "$mode" in
       printf '['
       first=1
       for s in $(targets); do
-        d="$(boot_session_dir_of "$s" || echo '?')"; st="$(pane_state "$s")"
+        d="$(boot_session_dir_of "$s" || echo '?')"; st="$(boot_pane_state "$s")"
         [ "$first" = "1" ] || printf ','
         first=0
         printf '{"session":"%s","state":"%s","dir":"%s"}' "$s" "$st" "$d"
@@ -91,16 +81,20 @@ case "$mode" in
     else
       printf '%-24s %-8s %s\n' 会话 状态 目录
       for s in $(targets); do
-        printf '%-24s %-8s %s\n' "$s" "$(pane_state "$s")" "$(boot_session_dir_of "$s" || echo '?')"
+        printf '%-24s %-8s %s\n' "$s" "$(boot_pane_state "$s")" "$(boot_session_dir_of "$s" || echo '?')"
       done
     fi
     exit 0 ;;
   done)
     for s in $(targets); do
-      tag="$(cat "$BOOT_STATE_DIR/session.$s.tag" 2>/dev/null || echo "home")"
+      # 2026-11-21 修：--done 以前忽略 -n/--dry-run，干跑会真的 kill 会话
+      if [ "$dry" = "1" ]; then printf '[dry-run] DONE %s（不会 kill）\n' "$s"; continue; fi
+      tag="$(boot_session_tag_of "$s")"
+      boot_state_set "$s" "done" "$today"
+      # 迁移期双写：旧 done 标记仍给没读到 JSON 的老脚本/旧 pi-guard 兜底
       printf '%s\n' "$s" >"$BOOT_STATE_DIR/done.$today.$tag"
       tmux kill-session -t "$s" 2>/dev/null || true
-      printf '[%s] DONE %s（done.%s.%s）\n' "$(date '+%F %T')" "$s" "$today" "$tag" | tee -a "$BOOT_ALERTS"
+      printf '[%s] DONE %s（done %s，tag %s）\n' "$(date '+%F %T')" "$s" "$today" "$tag" | tee -a "$BOOT_ALERTS"
     done
     exit 0 ;;
 esac
@@ -109,7 +103,7 @@ esac
 msg="$*"
 for s in $(targets); do
   if ! send_msg "$s" "$msg" "$dry"; then
-    [ "$all" = "1" ] && { printf '[%s] SKIP %s（%s）\n' "$(date '+%F %T')" "$s" "$(pane_state "$s")" >>"$BOOT_ALERTS"; continue; }
-    die "$s $(pane_state "$s")（续接交给 watchdog：10 分钟内自动重生；要立刻起用 pi-ctl run）"
+    [ "$all" = "1" ] && { printf '[%s] SKIP %s（%s）\n' "$(date '+%F %T')" "$s" "$(boot_pane_state "$s")" >>"$BOOT_ALERTS"; continue; }
+    die "$s $(boot_pane_state "$s")（续接交给 watchdog：10 分钟内自动重生；要立刻起用 pi-ctl run）"
   fi
 done

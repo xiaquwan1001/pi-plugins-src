@@ -36,9 +36,9 @@ WAIT_POLL=15
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --brief) MODE=brief ;;
-    --jobs) MODE=jobs ;;
+    --jobs) MODE="jobs" ;;
     --json) MODE=json ;;
-    --wait) MODE=wait ;;
+    --wait) MODE="wait" ;;
     --max-load) WAIT_MAX_LOAD="${2:-}"; shift || true ;;
     --timeout) WAIT_TIMEOUT="${2:-}"; shift || true ;;
     --poll) WAIT_POLL="${2:-}"; shift || true ;;
@@ -72,7 +72,7 @@ boot_sessions() { tmux ls -F '#{session_name}' 2>/dev/null | grep '^boot-' || tr
 sample() {
   local -A U0=() S0=()
   local -a cand=()
-  local p u s d idle0 total0 idle1 total1 dtotal dbusy n
+  local p u s d idle0 total0 idle1 total1 dtotal dbusy
 
   mapfile -t cand < <(ps -eo pid=,pcpu= --sort=-pcpu 2>/dev/null | awk 'NF>=2 && $1+0>0 {print $1}' | head -20)
   read -r idle0 total0 < <(cpu_line)
