@@ -261,6 +261,27 @@ boot_gate_auto() { # [nowait]
   return 0
 }
 
+# 续接门禁：唯一判据。0=拒绝（标签在 stdout），1=允许。
+# 标签：night（夜间窗口）| done（今日已收工）| loop（/loop 关闭）| budget（今日次数用完）| userpi（用户手开 pi）
+boot_revive_deny() { # <会话> <目录>
+  local s="$1" dir="$2" why ok ff
+  boot_in_night && { printf night; return 0; }
+  if why="$(boot_revive_blocked "$s" "$dir")"; then
+    case "$why" in
+      loop*) printf loop ;;
+      *收工*) printf 'done' ;;
+      *) printf 'done' ;;
+    esac
+    return 0
+  fi
+  ok="$(boot_state_get "$s" reviveOk)"; ff="$(boot_state_get "$s" reviveFail)"
+  if [ "${ok:-0}" -ge "$BOOT_REVIVE_MAX" ] || [ "${ff:-0}" -ge "$BOOT_REVIVE_MAX" ]; then
+    printf budget; return 0
+  fi
+  boot_pi_in_dir "$dir" && { printf userpi; return 0; }
+  return 1
+}
+
 # 首条指令：唯一入口（prompt.md 正文 + 【项目】+ 可选【需求】/【本次请求】）
 boot_prompt_build() { # <目录> [需求] [请求]
   local dir="$1" req="${2:-}" extra="${3:-}" p

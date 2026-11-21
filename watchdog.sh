@@ -31,7 +31,7 @@ revive() { # <会话> <目录> <消息>；成功后清失败计数与 capped
 }
 
 check_session() { # check_session <会话>
-  local s="$1" dir state now size prev_size prev_ts stale_min why today ok ff
+  local s="$1" dir state now size prev_size prev_ts stale_min today deny ff
   today="$(date +%F)"
   dir="$(boot_session_dir_of "$s" || echo "$HOME")"
   # shellcheck disable=SC2034  # 让 boot_log 带会话名
@@ -39,32 +39,30 @@ check_session() { # check_session <会话>
   boot_state_init "$s" "$dir" "$(boot_session_tag_of "$s")"
   state="$(boot_pane_state "$s")"; now="$(date +%s)"
 
-  # ---- 1. 死了/没了 ----
+  # ---- 1. 死了/没了：续接门禁唯一实现在 lib.boot_revive_deny ----
   if [ "$state" != "alive" ]; then
-    # 统一否决判据（与 pi-guard 同一份）：/loop off、今天已 --done ⇒ 不复活
-    if why="$(boot_revive_blocked "$s" "$dir")"; then
-      if [ "$(boot_state_get "$s" skip)" != "$today" ]; then
-        boot_state_set "$s" skip "$today"
-        boot_alert NOTE "$s 已停且不续接：$why（要跑：pi-ctl -C $dir）"
-      fi
-      boot_log "跳过续接 $s：$why"
-      return 0
-    fi
-    # 今日预算：成功/失败合计（state JSON 里 reviveOk/reviveFail，日切自动归零）
-    ok="$(boot_state_get "$s" reviveOk)"; ff="$(boot_state_get "$s" reviveFail)"
-    if [ "${ok:-0}" -ge "$BOOT_REVIVE_MAX" ] || [ "${ff:-0}" -ge "$BOOT_REVIVE_MAX" ]; then
-      [ "$(boot_state_get "$s" capped)" = "$today" ] && return 0
-      boot_state_set "$s" capped "$today"
-      boot_alert ALERT "$s 今日续接已到上限（成功 ${ok:-0} / 失败 ${ff:-0}，上限 $BOOT_REVIVE_MAX），不再自动拉起（手工：pi-ctl -C $dir）"
-      return 0
-    fi
-    if boot_pi_in_dir "$dir"; then
-      # 同一目录已有你手开的 pi：不抢（两个 agent 改同一批文件）——但要留一条可追溯提示
-      if [ "$(boot_state_get "$s" userpiSkip)" != "$today" ]; then
-        boot_state_set "$s" userpiSkip "$today"
-        boot_alert NOTE "$s 已停但 $dir 有你手开的 pi，让路不续接（要自动化接管：关掉那个 pi 后 $HERE/run.sh --now -C $dir）"
-      fi
-      boot_log "跳过续接 $s：用户已在 $dir 跑 pi（用户优先）"
+    if deny="$(boot_revive_deny "$s" "$dir")"; then
+      case "$deny" in
+        night)
+          boot_log "夜间窗口：不续接已停止的 $s" ;;
+        done|loop)
+          if [ "$(boot_state_get "$s" skip)" != "$today" ]; then
+            boot_state_set "$s" skip "$today"
+            boot_alert NOTE "$s 已停且不续接：$(boot_revive_blocked "$s" "$dir")（要跑：pi-ctl -C $dir）"
+          fi
+          boot_log "跳过续接 $s：$deny" ;;
+        budget)
+          if [ "$(boot_state_get "$s" capped)" != "$today" ]; then
+            boot_state_set "$s" capped "$today"
+            boot_alert ALERT "$s 今日续接已到上限（成功 $(boot_state_get "$s" reviveOk) / 失败 $(boot_state_get "$s" reviveFail)，上限 $BOOT_REVIVE_MAX），不再自动拉起（手工：pi-ctl -C $dir）"
+          fi ;;
+        userpi)
+          if [ "$(boot_state_get "$s" userpiSkip)" != "$today" ]; then
+            boot_state_set "$s" userpiSkip "$today"
+            boot_alert NOTE "$s 已停但 $dir 有你手开的 pi，让路不续接（要自动化接管：关掉那个 pi 后 $HERE/run.sh --now -C $dir）"
+          fi
+          boot_log "跳过续接 $s：用户已在 $dir 跑 pi（用户优先）" ;;
+      esac
       return 0
     fi
     boot_alert ALERT "$s $([ "$state" = missing ] && echo 'tmux 会话不存在' || echo 'pane 已死')，尝试续接"
@@ -72,6 +70,7 @@ check_session() { # check_session <会话>
       boot_state_set "$s" size 0
       boot_state_set "$s" sizeTs 0
     else
+      ff="$(boot_state_get "$s" reviveFail)"
       boot_state_set "$s" reviveFail "$(( ${ff:-0} + 1 ))"
       boot_alert ALERT "$s 续接失败（第 $(( ${ff:-0} + 1 ))/$BOOT_REVIVE_MAX 次），tmux 返回非 0"
     fi
@@ -107,6 +106,7 @@ main() {
     boot_log "今天没有被拉起过的会话（无 *.$today 标记），巡检跳过"
     return 0
   fi
+  # 夜间窗口不续接（判据在 check_session → boot_revive_deny；这里只做集装箱跳过）
   if boot_in_night; then
     for s in $names; do
       [ "$(boot_pane_state "$s")" = alive ] || boot_log "夜间窗口：不续接已停止的 $s"

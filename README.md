@@ -87,7 +87,7 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
 | 场景 | 判据 | 拒绝时 |
 |---|---|---|
 | 开机/批量拉起（`run.sh --all`，systemd） | 不在夜间窗口 `BOOT_NIGHT_FROM–TO`（23:00–04:00）；无用户桌面会话；观察 `BOOT_USER_GRACE`(100s) 内也没登录 | 写 NOTE 告警，本轮不拉 |
-| 看门狗续接（10 min） | 同上夜间窗口；今日未 `--done`；`/loop` 未关；当日续接次数 < `BOOT_REVIVE_MAX`(3)；同目录无用户手开的 pi | 记 skip/capped，不复活 |
+| 看门狗续接（10 min） | `lib.boot_revive_deny`：夜间窗口 / 今日已 `--done` / `/loop` 关闭 / 当日次数 ≥ `BOOT_REVIVE_MAX`(3) / 同目录有用户手开的 pi | 记 skip/capped/userpiSkip，不复活 |
 | 崩溃续接（pi-guard，进程内） | 只认信号（SEGV/ABRT/BUS/ILL）+ `state/<会话>.json` 的 `done` + `/loop` 开关 | 直接退出，不重启 |
 | 夜间收尾 | 阶段 = 断电时刻派生：通知 `BOOT_NOTIFY_AT`(23:00) / 催办 = 断电−`BOOT_FINALIZE_LEAD`(15) / 硬截断 = 断电−`BOOT_HARD_STOP_LEAD`(5) | 每阶段每天一次（`state/_nightly.json`） |
 | 手动（`pi-ctl` / `--now` / `--force`） | 跳过全部门禁（用户显式操作） | — |
