@@ -29,12 +29,10 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib.sh"
 
 # ---- 常量 ----
-# 夜间收尾窗口：这段时间不新拉会话（只允许 wrapup 的通知）。判据在 lib.boot_in_night。
-export BOOT_NIGHT_FROM="23:00" BOOT_NIGHT_TO="04:00"
+# 夜间窗口/用户优先观察/续接上限等**条件阈值统一在 lib.sh「自动化条件」段**（BOOT_*），
+# 本脚本只放拉起流程自己的预算。
 GATEWAY_WAIT=240          # 等 litellm :4000 健康的秒数
 POST_LAUNCH_CHECK=15      # 拉起后多久看一次 pane 是否已死（整批只等一次）
-USER_GRACE_SEC=100        # 门禁通过后观察窗口：期间用户登录桌面就不拉起
-USER_POLL_SEC=10
 
 DRY_RUN=0
 FORCE=0
@@ -74,32 +72,21 @@ fi
 # 共享前置：整批只做一次
 # =====================================================================
 preflight() { # 返回 0 = 可以拉起；1 = 本轮不拉（已写日志）
+  local why
   if [ "$NOW" = "1" ]; then boot_log "NOW：手动唤起，跳过门禁"; return 0; fi
   if [ "$FORCE" = "1" ]; then boot_log "FORCE：跳过门禁"; return 0; fi
-  if boot_in_night; then
-    boot_log "跳过：现在 $(date +%H:%M) 在夜间窗口 $BOOT_NIGHT_FROM-$BOOT_NIGHT_TO（不新起会话；手动跑用 --now）"
-    return 1
-  fi
-  # 用户优先：登录时 user manager 先起、wayland session 晚十几秒注册，
-  # 所以「启动时没桌面」还要观察一小段，期间用户登录就整批不拉。
-  local info
+  # 门禁判据唯一实现在 lib.boot_gate_auto（夜间窗口 / 用户已在桌面 / 观察期登录）
   if [ "$DRY_RUN" = "1" ]; then
-    if info="$(boot_user_desktop_session)"; then
-      boot_log "[dry-run] 用户已在桌面（session $info）→ 真实运行时不拉起"
+    if why="$(boot_gate_auto nowait)"; then
+      boot_log "[dry-run] 门禁通过（真实运行时会再观察 ${BOOT_USER_GRACE}s 用户桌面）"
     else
-      boot_log "[dry-run] 暂无桌面会话 → 真实运行时会观察 ${USER_GRACE_SEC}s"
+      boot_log "[dry-run] 真实运行时会跳过：$why"
     fi
     return 0
   fi
-  if info="$(boot_user_desktop_session)"; then
-    boot_log "跳过：启动时已有用户桌面会话（session $info）——用户优先，不自动拉起（手动：pi-ctl）"
-    boot_alert NOTE "用户已登录桌面，本轮跳过自动拉起"
-    return 1
-  fi
-  boot_log "用户优先：观察 ${USER_GRACE_SEC}s（每 ${USER_POLL_SEC}s 探一次桌面会话）"
-  if boot_wait_for_user_desktop "$USER_GRACE_SEC" "$USER_POLL_SEC"; then
-    boot_log "=== 本轮不拉起：用户已登录桌面 ==="
-    boot_alert NOTE "用户已登录桌面，本轮跳过自动拉起"
+  if ! why="$(boot_gate_auto)"; then
+    boot_log "跳过：$why"
+    boot_alert NOTE "本轮跳过自动拉起：$why"
     return 1
   fi
   return 0
@@ -155,17 +142,6 @@ report_dead_pane() { # <会话>
   boot_alert ALERT "$s 启动后 ${POST_LAUNCH_CHECK}s 内已退出（见 runner.log）"
 }
 
-# 首条指令：唯一一份 prompt.md + 【项目】一行 + 可选【需求】。
-# 刻意不再拼接【环境】【上下文】【运行模式】【今日必做】等块——那些要么落文件现查，要么由
-# projects.conf 的第三段表达（用户明确要求：注入越少越好）。
-build_prompt() { # <目录> <需求…>
-  local dir="$1" req="$2" p
-  p="$(cat "$HERE/prompt.md")"
-  p+=$'\n\n【项目】'"$dir"
-  [ -n "$req" ] && p+=$'\n\n【需求】用户写在 projects.conf 里（优先于自行挑选，逐条给结论，做不到写阻塞原因）：'"$req"
-  printf '%s' "$p"
-}
-
 launch_one() { # <目录> [需求]；返回 0=已拉起/已接管
   local dir="$1" req="${2:-}" prompt sid prev_sid
   if [ ! -d "$dir" ]; then
@@ -193,7 +169,7 @@ launch_one() { # <目录> [需求]；返回 0=已拉起/已接管
     return 1
   fi
 
-  prompt="$(build_prompt "$dir" "$req")$([ -n "$REQUEST" ] && printf '\n\n【需求】另附（本次手动指定）：%s' "$REQUEST")"
+  prompt="$(boot_prompt_build "$dir" "$req" "$REQUEST")"
 
   [ "$DRY_RUN" = "1" ] || boot_session_record
   [ "$DRY_RUN" = "1" ] || boot_loop_set "$dir" true "run.sh" "会话启动"

@@ -12,9 +12,7 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$HERE/lib.sh"
 
-# ---- 常量 ----
-REVIVE_MAX=3             # 每个会话每天最多自动续接次数（成功/失败各算）
-STALE_ALERT_MIN=90       # 日志这么久不增长就告警一次（不杀，避免误伤长构建）；续轮归会话内 grow_loop
+# ---- 阈值：统一在 lib.sh「自动化条件」段（BOOT_REVIVE_MAX / BOOT_STALE_ALERT_MIN）----
 
 # 续接提示语唯一一份在 lib（与 pi-guard 共用）
 RESUME_PROMPT="$(boot_resume_prompt)"
@@ -29,7 +27,7 @@ revive() { # <会话> <目录> <消息>；成功后清失败计数与 capped
   boot_state_set "$s" reviveOk "$ok"
   boot_state_set "$s" reviveFail 0
   boot_state_set "$s" capped ""
-  boot_log "已续接 $s（第 $ok/$REVIVE_MAX 次）"
+  boot_log "已续接 $s（第 $ok/$BOOT_REVIVE_MAX 次）"
 }
 
 check_session() { # check_session <会话>
@@ -54,10 +52,10 @@ check_session() { # check_session <会话>
     fi
     # 今日预算：成功/失败合计（state JSON 里 reviveOk/reviveFail，日切自动归零）
     ok="$(boot_state_get "$s" reviveOk)"; ff="$(boot_state_get "$s" reviveFail)"
-    if [ "${ok:-0}" -ge "$REVIVE_MAX" ] || [ "${ff:-0}" -ge "$REVIVE_MAX" ]; then
+    if [ "${ok:-0}" -ge "$BOOT_REVIVE_MAX" ] || [ "${ff:-0}" -ge "$BOOT_REVIVE_MAX" ]; then
       [ "$(boot_state_get "$s" capped)" = "$today" ] && return 0
       boot_state_set "$s" capped "$today"
-      boot_alert ALERT "$s 今日续接已到上限（成功 ${ok:-0} / 失败 ${ff:-0}，上限 $REVIVE_MAX），不再自动拉起（手工：pi-ctl -C $dir）"
+      boot_alert ALERT "$s 今日续接已到上限（成功 ${ok:-0} / 失败 ${ff:-0}，上限 $BOOT_REVIVE_MAX），不再自动拉起（手工：pi-ctl -C $dir）"
       return 0
     fi
     if boot_pi_in_dir "$dir"; then
@@ -75,7 +73,7 @@ check_session() { # check_session <会话>
       boot_state_set "$s" sizeTs 0
     else
       boot_state_set "$s" reviveFail "$(( ${ff:-0} + 1 ))"
-      boot_alert ALERT "$s 续接失败（第 $(( ${ff:-0} + 1 ))/$REVIVE_MAX 次），tmux 返回非 0"
+      boot_alert ALERT "$s 续接失败（第 $(( ${ff:-0} + 1 ))/$BOOT_REVIVE_MAX 次），tmux 返回非 0"
     fi
     return 0
   fi
@@ -93,7 +91,7 @@ check_session() { # check_session <会话>
   fi
   prev_ts=$(boot_state_get "$s" sizeTs)
   stale_min=$(( (now - ${prev_ts:-$now}) / 60 ))
-  if [ "$stale_min" -ge "$STALE_ALERT_MIN" ] && [ -z "$(boot_state_get "$s" staleTs)" ]; then
+  if [ "$stale_min" -ge "$BOOT_STALE_ALERT_MIN" ] && [ -z "$(boot_state_get "$s" staleTs)" ]; then
     boot_state_set "$s" staleTs "$now"
     boot_alert ALERT "$s 输出已 ${stale_min} 分钟没有增长（$size B），可能卡住"
   fi

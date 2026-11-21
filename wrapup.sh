@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # wrapup.sh —— 夜间收尾：**落盘机器态** + **通知所有在跑的 pi agent 开始收尾**（timer 驱动）。
 #
-# 时刻表随断电时间走（用户 2026-11-19 确认）：
-#   周日至周四 23:30 断电 → 23:00 通知 / 23:15 催办 / 23:25 硬截断
-#   周五周六   24:00 断电 → 23:00 通知 / 23:40 催办 / 23:55 硬截断
+# 时刻表由 lib.sh「自动化条件」段派生（2026-11-21 统一，别在本文件写死时刻）：
+#   断电时刻 BOOT_BREAK_WEEKDAY(23:30)/BOOT_BREAK_WEEKEND(24:00)
+#   通知 BOOT_NOTIFY_AT(23:00) / 催办 = 断电−BOOT_FINALIZE_LEAD(15) / 硬截断 = 断电−BOOT_HARD_STOP_LEAD(5)
+#   周日至周四 → 23:00 / 23:15 / 23:25；周五周六 → 23:00 / 23:45 / 23:55
 # timer 每 5 分钟触发一次（23:00–23:55），脚本按星期 + 当前时刻选阶段，并且**每阶段每天只做一次**
 # （state/nightly.<日期>.<阶段> 去重），所以重复触发、手动重跑都安全。
 #
@@ -22,14 +23,8 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$HERE/lib.sh"
 
-# ---- 时刻表（改时间只改这里；timer 的 OnCalendar 覆盖 23:00–23:55 每 5 分钟）----
-NOTIFY_AT="23:00"
-FINALIZE_AT_WEEKDAY="23:15"   # 周日–周四（23:30 断电）
-HARD_STOP_AT_WEEKDAY="23:25"
-FINALIZE_AT_WEEKEND="23:40"   # 周五–周六（24:00 断电）
-HARD_STOP_AT_WEEKEND="23:55"
-HARD_STOP_GRACE_SEC=${HARD_STOP_GRACE_SEC:-90}   # 硬截断前给多久把最后一片提交/写 summary
-IDLE_STOP_MIN=10              # 截断时日志 10 分钟没增长视为可安全 kill（仍在增长会记 ALERT）
+# ---- 时刻表：唯一来源在 lib.sh「自动化条件」段（BOOT_BREAK_* / BOOT_*_LEAD）----
+# 通知 = BOOT_NOTIFY_AT；催办 = 断电前 BOOT_FINALIZE_LEAD；硬截断 = 断电前 BOOT_HARD_STOP_LEAD。
 REPO_SCAN_MAX=12
 
 MODE="auto"
@@ -52,10 +47,9 @@ boot_apply_runtime || true
 today="$(date +%F)"
 now_hm="$(date +%H:%M)"
 dow="$(date +%u)"                       # 1=周一 … 7=周日
-case "$dow" in
-  5|6) FINALIZE_AT="$FINALIZE_AT_WEEKEND"; HARD_STOP_AT="$HARD_STOP_AT_WEEKEND" ;;  # 周五、周六
-  *)   FINALIZE_AT="$FINALIZE_AT_WEEKDAY"; HARD_STOP_AT="$HARD_STOP_AT_WEEKDAY" ;;  # 周日–周四
-esac
+FINALIZE_AT="$(boot_finalize_clock)"
+HARD_STOP_AT="$(boot_hard_stop_clock)"
+BREAK_AT="$(boot_break_clock)"
 NIGHTLY="$BOOT_LOG_DIR/nightly-$today.md"
 
 # ---- 落盘：机器态快照（不依赖任何会话活着）----
@@ -65,7 +59,7 @@ inventory() {
   tmp="$(mktemp /tmp/pi-nightly.XXXXXX)"
   {
     echo
-    echo "## $(date '+%F %T') 机器态快照（阶段：$MODE，本周断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')）"
+    echo "## $(date '+%F %T') 机器态快照（阶段：$MODE，本周断电 $BREAK_AT）"
     echo
     echo "- uptime: $(uptime -p 2>/dev/null || echo '?') / load: $(cut -d' ' -f1-3 /proc/loadavg)"
     echo "- 磁盘: $(df -h / | awk 'NR==2{print $3" used / "$2" ("$5" full)"}')"
@@ -130,9 +124,9 @@ inventory() {
 }
 
 # ---- 阶段一：通知所有在跑的 agent 收尾 ----
-NOTIFY_MSG="【23:00 夜间收尾（自动）】进入落盘窗口（本周断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')，硬截断 $HARD_STOP_AT）。按顺序做且不开新摊子：① 手上这片的活立刻提交+推送；若派了子代理，先 agents.steer 让它们同样提交+推送；② 独立复核「已提交/已推送」（git rev-parse HEAD 对 git ls-remote，硬规则 7），别听自报；③ 把本轮汇总（做了什么/卡在哪/下一步要人做什么）追加一节到 ~/.pi/boot-agents/logs/summary-$today.md，未完成项写进本仓 .pi/memory|plans，写 stop proof；④ 不排 grow_loop，做完回一句「夜间收尾完成」后停。"
-FINALIZE_MSG="【$FINALIZE_AT 夜间收尾复核】还在跑：进入最后一轮——不再派新活、不再排 grow_loop；把手上这片的提交+推送、项目 memory/plans 的未完成项、summary 补完，然后停下（$HARD_STOP_AT 会强制收工）。"
-HARD_MSG="【$HARD_STOP_AT 硬截断】夜间窗口结束，$( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30') 断电：立刻把当前状态落到 summary/memory 后停。"
+NOTIFY_MSG="$(boot_night_msg notify)"
+FINALIZE_MSG="$(boot_night_msg finalize)"
+HARD_MSG="$(boot_night_msg hardstop)"
 
 notify_projects() {
   local s st any=0
@@ -157,7 +151,7 @@ notify_projects() {
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 23:00 收尾：不排 grow_loop"
   done
   local msg
-  msg="夜间收尾 23:00：已落盘 logs/nightly-$today.md；断电 $( [ "$dow" -ge 5 ] && echo '24:00' || echo '23:30')"
+  msg="夜间收尾 23:00：已落盘 logs/nightly-$today.md；断电 $BREAK_AT"
   [ "$n" -gt 0 ] && msg="$msg；另有 $n 个交互 pi 会话需你自己落盘"
   boot_notify normal "$msg"
   if [ "$any" = "1" ]; then
@@ -201,7 +195,7 @@ hard_stop() {
     [ "$(boot_pane_state "$s")" = alive ] && any=1
   done
   if [ "$any" = "0" ]; then boot_log "夜间截断：托管会话都已停，无需处理"; [ "$DRY_RUN" = "1" ] || boot_nightly_mark hardstop; return 0; fi
-  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 仍在跑 → 先发 HARD_MSG，${HARD_STOP_GRACE_SEC}s 后 nudge --all --done"; return 0; fi
+  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 仍在跑 → 先发 HARD_MSG，${BOOT_HARD_STOP_GRACE}s 后 nudge --all --done"; return 0; fi
   {
     echo
     echo "## $(date '+%F %T') 硬截断前的日志尾部（各 40 行）"
@@ -215,11 +209,11 @@ hard_stop() {
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 硬截断：不排 grow_loop"
   done
   "$HERE/nudge.sh" --all "$HARD_MSG" >/dev/null 2>&1 || true
-  sleep "$HARD_STOP_GRACE_SEC"
+  sleep "$BOOT_HARD_STOP_GRACE"
   for s in $(boot_sessions_today); do
     [ "$(boot_pane_state "$s")" = alive ] || continue
     idle="$(boot_log_idle_min "$s")"
-    [ "$idle" -lt "$IDLE_STOP_MIN" ] && boot_alert ALERT "夜间截断：$s 日志 ${idle} 分钟前还在增长（仍在干活）就被强制收工；明天先看 nightly-$today.md 尾部"
+    [ "$idle" -lt "$BOOT_IDLE_STOP_MIN" ] && boot_alert ALERT "夜间截断：$s 日志 ${idle} 分钟前还在增长（仍在干活）就被强制收工；明天先看 nightly-$today.md 尾部"
   done
   "$HERE/nudge.sh" --all --done >/dev/null 2>&1 || true
   boot_nightly_mark hardstop
@@ -229,16 +223,11 @@ hard_stop() {
 
 # ---- 阶段判定（--auto）：按星期 + 当前时刻；每阶段每天只执行一次 ----
 if [ "$MODE" = "auto" ]; then
-  hm() { printf '%s' "$(( 10#${1%%:*} * 60 + 10#${1##*:} ))"; }
-  n="$(hm "$now_hm")"
-  if [ "$n" -ge "$(hm "$HARD_STOP_AT")" ]; then MODE="hard-stop"
-  elif [ "$n" -ge "$(hm "$FINALIZE_AT")" ]; then MODE="finalize"
-  elif [ "$n" -ge "$(hm "$NOTIFY_AT")" ]; then MODE="notify"
-  else MODE="preview"
-  fi
+  MODE="$(boot_night_phase)"
+  [ "$MODE" = "hardstop" ] && MODE="hard-stop"   # 兼容下面 case 的分支名
 fi
 
-boot_log "=== 夜间收尾（$now_hm，dow=$dow，mode=$MODE，通知 $NOTIFY_AT/催 $FINALIZE_AT/停 $HARD_STOP_AT） ==="
+boot_log "=== 夜间收尾（$now_hm，dow=$dow，mode=$MODE，通知 $BOOT_NOTIFY_AT/催 $FINALIZE_AT/停 $HARD_STOP_AT） ==="
 case "$MODE" in
   inventory|preview) inventory ;;
   notify) inventory; notify_projects ;;

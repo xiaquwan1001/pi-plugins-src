@@ -191,6 +191,91 @@ boot_nightly_mark() { # <阶段>
   ) 9>"$BOOT_STATE_DIR/.locks/_nightly.lock"
 }
 
+# ---- 自动化条件：唯一口径（2026-11-21 统一）--------------------------------
+# 以前「什么时候自动拉起 / 复活 / 收尾」的时刻与阈值散在 run.sh、watchdog.sh、wrapup.sh、
+# pi-ctl 各写一份，改一处要改四处。现在只在本段定义；脚本读常量或调判据函数。
+BOOT_NIGHT_FROM="${BOOT_NIGHT_FROM:-23:00}"          # 夜间窗口：不新起、不复活
+BOOT_NIGHT_TO="${BOOT_NIGHT_TO:-04:00}"
+BOOT_USER_GRACE="${BOOT_USER_GRACE:-100}"            # 自动拉起前观察用户是否登录桌面（秒）
+BOOT_USER_POLL="${BOOT_USER_POLL:-10}"
+BOOT_NOTIFY_AT="${BOOT_NOTIFY_AT:-23:00}"            # 夜间收尾通知时刻
+BOOT_BREAK_WEEKDAY="${BOOT_BREAK_WEEKDAY:-23:30}"    # 周日–周四断电时刻
+BOOT_BREAK_WEEKEND="${BOOT_BREAK_WEEKEND:-24:00}"    # 周五–周六断电时刻
+BOOT_FINALIZE_LEAD="${BOOT_FINALIZE_LEAD:-15}"       # 催办 = 断电前 N 分钟
+BOOT_HARD_STOP_LEAD="${BOOT_HARD_STOP_LEAD:-5}"      # 硬截断 = 断电前 N 分钟
+BOOT_HARD_STOP_GRACE="${BOOT_HARD_STOP_GRACE:-90}"   # 硬截断消息发出后给多久落盘
+BOOT_REVIVE_MAX="${BOOT_REVIVE_MAX:-3}"              # 每会话每日自动续接上限（成功/失败各算）
+BOOT_STALE_ALERT_MIN="${BOOT_STALE_ALERT_MIN:-90}"   # 日志停滞多久告警（不杀）
+BOOT_IDLE_STOP_MIN="${BOOT_IDLE_STOP_MIN:-10}"       # 硬截断时判定「还在干活」的窗口
+
+boot_hm() { # "HH:MM" → 分钟（允许 24:00 = 1440）
+  printf '%s' "$(( 10#${1%%:*} * 60 + 10#${1##*:} ))"
+}
+boot_hm_to_clock() { # 分钟 → HH:MM（1440 显示为 24:00）
+  printf '%02d:%02d' "$(( ${1} / 60 ))" "$(( ${1} % 60 ))"
+}
+boot_break_min() { # 今天断电时刻（分钟数）：周五/周六 24:00，其余 23:30
+  case "$(date +%u)" in 5|6) boot_hm "$BOOT_BREAK_WEEKEND" ;; *) boot_hm "$BOOT_BREAK_WEEKDAY" ;; esac
+}
+boot_break_clock() { # 今天断电时刻（显示用）
+  case "$(date +%u)" in 5|6) printf '%s' "$BOOT_BREAK_WEEKEND" ;; *) printf '%s' "$BOOT_BREAK_WEEKDAY" ;; esac
+}
+boot_finalize_clock() { boot_hm_to_clock "$(( $(boot_break_min) - BOOT_FINALIZE_LEAD ))"; }
+boot_hard_stop_clock() { boot_hm_to_clock "$(( $(boot_break_min) - BOOT_HARD_STOP_LEAD ))"; }
+
+# 夜间阶段（wrapup --auto 用）：preview|notify|finalize|hardstop
+boot_night_phase() {
+  local n b
+  n="$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))"
+  b="$(boot_break_min)"
+  if [ "$n" -ge "$(( b - BOOT_HARD_STOP_LEAD ))" ]; then printf hardstop
+  elif [ "$n" -ge "$(( b - BOOT_FINALIZE_LEAD ))" ]; then printf finalize
+  elif [ "$n" -ge "$(boot_hm "$BOOT_NOTIFY_AT")" ]; then printf notify
+  else printf preview; fi
+}
+
+# 夜间三段消息：唯一文案（wrapup 直接取，nudge/pi-guard 不再各写一句）
+boot_night_msg() { # <notify|finalize|hardstop>
+  local today; today="$(date +%F)"
+  case "$1" in
+    notify) printf '%s' "【${BOOT_NOTIFY_AT} 夜间收尾（自动）】进入落盘窗口（本周断电 $(boot_break_clock)，硬截断 $(boot_hard_stop_clock)）。按顺序做且不开新摊子：① 手上这片的活立刻提交+推送；若派了子代理，先 agents.steer 让它们同样提交+推送；② 独立复核「已提交/已推送」（git rev-parse HEAD 对 git ls-remote，硬规则 7），别听自报；③ 把本轮汇总（做了什么/卡在哪/下一步要人做什么）追加一节到 ~/.pi/boot-agents/logs/summary-$today.md，未完成项写进本仓 .pi/memory|plans，写 stop proof；④ 不排 grow_loop，做完回一句「夜间收尾完成」后停。" ;;
+    finalize) printf '%s' "【$(boot_finalize_clock) 夜间收尾复核】还在跑：进入最后一轮——不再派新活、不再排 grow_loop；把手上这片的提交+推送、项目 memory/plans 的未完成项、summary 补完，然后停下（$(boot_hard_stop_clock) 会强制收工）。" ;;
+    hardstop) printf '%s' "【$(boot_hard_stop_clock) 硬截断】夜间窗口结束，$(boot_break_clock) 断电：立刻把当前状态落到 summary/memory 后停。" ;;
+  esac
+}
+
+# 自动拉起门禁：0=允许；1=拒绝且原因在 stdout（纯判据，不写日志/不告警）
+# nowait：只做瞬时判据（dry-run / 调用方自己处理观察）
+boot_gate_auto() { # [nowait]
+  local nowait="${1:-}" info
+  if boot_in_night; then
+    printf '夜间窗口 %s-%s（不新起会话；手动用 --now）' "$BOOT_NIGHT_FROM" "$BOOT_NIGHT_TO"; return 1
+  fi
+  if info="$(boot_user_desktop_session)"; then
+    printf '用户已在桌面（session %s）——用户优先' "$info"; return 1
+  fi
+  [ "$nowait" = "nowait" ] && return 0
+  if boot_wait_for_user_desktop "$BOOT_USER_GRACE" "$BOOT_USER_POLL"; then
+    printf '观察 %ss 内用户登录了桌面——用户优先' "$BOOT_USER_GRACE"; return 1
+  fi
+  return 0
+}
+
+# 首条指令：唯一入口（prompt.md 正文 + 【项目】+ 可选【需求】/【本次请求】）
+boot_prompt_build() { # <目录> [需求] [请求]
+  local dir="$1" req="${2:-}" extra="${3:-}" p
+  p="$(cat "$BOOT_HOME/prompt.md")"
+  p+=$'\n\n【项目】'"$dir"
+  [ -n "$req" ] && p+=$'\n\n【需求】用户写在 projects.conf 里（优先于自行挑选，逐条给结论，做不到写阻塞原因）：'"$req"
+  [ -n "$extra" ] && p+=$'\n\n【需求】另附（本次手动指定）：'"$extra"
+  printf '%s' "$p"
+}
+
+# 手动 `pi-ctl go` 的标准口令（唯一文案）
+boot_go_prompt() {
+  printf '%s' '【pi-run go】授权继续（标准口令，代替手敲「继续」）：按 prompt.md「一轮怎么做」先摸清现状（residual.sh，别重复已完成的活），然后自判：还有 local-actionable 的活就继续推并在收尾时 grow_loop 排下一轮；只剩人工/审批/环境门就写 stop proof 停下。不要等我逐条确认。'
+}
+
 # ---- 会话运行态：唯一实现（nudge/watchdog/wrapup 原来各一份）----
 # 输出：alive | dead（pane 已退出但会话还在，remain-on-exit） | missing（会话没了）
 boot_pane_state() { # <会话>

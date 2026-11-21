@@ -1,0 +1,153 @@
+#!/bin/sh
+# pi-ctl —— 自动化唯一 CLI（2026-11-19 合并 pi-run / pi-ops；2026-11-21 删 pi-add）。
+# 实体在本仓（~/.pi/boot-agents/pi-ctl），~/.local/bin/pi-ctl 是指向它的符号链接；
+# pi-run / pi-ops 是 5 行 shim，实体同样在本仓（2026-11-21 从 ~/.local/bin 收进来，进版本控制）。
+#
+# 子命令：
+#   pi-ctl                     起/接管当前目录的会话（= 旧 pi-run）
+#   pi-ctl "消息"               已在跑=发消息；没在跑=用它作为【本次请求】起一个
+#   pi-ctl go                  标准口令「继续」：授权它自判续轮或停
+#   pi-ctl -C <目录> [...]      指定目录（项目根 ⇒ 项目专项会话 boot-<slug>）
+#   pi-ctl --fg | --tmux       前台（当前终端跑 pi）或后台 tmux；缺省看有没有 tty
+#   pi-ctl --attach            只接管已在跑的 tmux 会话
+#   pi-ctl list | -l           今天被拉起过的会话（名/状态/目录）
+#   pi-ctl status              上面那份 + 最近告警 + 相关 timer
+#   pi-ctl plan [list|edit]   开机清单 projects.conf（enabled|目录|需求）；编辑后下次开机生效
+#   pi-ctl all                 立刻按 projects.conf 拉起所有 enabled 项目（跳过门禁）
+#   pi-ctl sudo <子命令…>       免密特权（/usr/local/sbin/pi-root 白名单）
+#   pi-ctl wrapup [阶段] [-n]   夜间收尾（默认按星期+时刻选阶段）
+#   pi-ctl loop [on|off|status] [目录]   会话内 grow-loop 续轮开关（= /loop）
+#   pi-ctl sync                改过仓库脚本后重刷 pi-root 的 root 副本
+#   pi-ctl logs [会话]          tail -f 会话日志（缺省 boot-home）
+#   pi-ctl --dry-run | -n      只打印会做什么
+set -u
+
+H="$HOME/.pi/boot-agents"
+
+# 标准口令的唯一文案在 lib.boot_go_prompt（2026-11-21 统一）
+GO_MSG="$(bash -c '. "$1/lib.sh"; boot_go_prompt' _ "$H" 2>/dev/null)"
+[ -n "$GO_MSG" ] || GO_MSG="【pi-run go】授权继续：按 prompt.md 摸现状后自判继续推或停，不要等我逐条确认。"
+
+help() {
+  sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+
+定时器（systemctl --user list-timers）：
+  pi-boot-agents.service            开机/登录按 projects.conf 拉起项目会话（用户已在桌面则跳过）
+  pi-boot-agents-watchdog.timer     10min 看管今天所有会话（死了续接、停滞告警）
+  pi-nightly-wrapup.timer           23:00 通知收尾，按本周断电时刻催办/截断
+EOF
+}
+
+# ---- 会话名解析：唯一实现在 lib.sh boot_session_resolve（2026-11-21 删掉本文件里那份拷贝）----
+resolve() { # <目录> → "会话名<TAB>目录"
+  bash -c '. "$1/lib.sh"; boot_session_resolve "$2"; printf "%s\t%s" "$BOOT_SESSION" "$BOOT_DIR"' _ "$H" "${1:-$HOME}"
+}
+
+session_attach() { # <会话名> <目录>
+  if [ -t 0 ] && [ -t 1 ]; then exec tmux attach -t "$1"; fi
+  printf '接管：tmux attach -t %s  （%s）\n' "$1" "$2"
+}
+
+# ---- run：唤起/联系一个会话（旧 pi-run 的全部行为）----
+run_cmd() {
+  DIR_ARG="${PI_RUN_DIR:-$PWD}"; ATTACH_ONLY=0; DRY=0; FORCE_MODE=""; rest=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help) help; exit 0 ;;
+      --attach|-a) ATTACH_ONLY=1; shift ;;
+      -l|--list) exec "$H/nudge.sh" --all --list ;;
+      --fg|--foreground|--tmux|--background) FORCE_MODE="$1"; shift ;;
+      -C|--dir) DIR_ARG="${2:?pi-ctl: -C 需要目录}"; shift 2 ;;
+      --dry-run|-n) DRY=1; shift ;;
+      go|继续|c) rest="$GO_MSG"; shift ;;
+      *) rest="$*"; break ;;
+    esac
+  done
+
+  IFS="$(printf '\t')" read -r S D <<EOF
+$(resolve "$DIR_ARG")
+EOF
+
+  [ "$ATTACH_ONLY" = "1" ] && { session_attach "$S" "$D"; exit 0; }
+
+  if [ "$DRY" = "1" ]; then
+    if [ -n "$rest" ]; then exec "$H/run.sh" --now --dry-run -C "$D" $FORCE_MODE --request "$rest"; fi
+    exec "$H/run.sh" --now --dry-run -C "$D" $FORCE_MODE
+  fi
+
+  # 用户显式说话/`go` = 授权续轮：先打开该目录的 /loop 开关（等价 `/loop on`）
+  if [ -n "$rest" ]; then
+    bash -c '. "$1/lib.sh"; boot_loop_set "$2" true "pi-ctl" "用户显式指令：允许续轮"' _ "$H" "$D"
+  fi
+
+  if tmux has-session -t "$S" 2>/dev/null; then
+    if [ -n "$rest" ]; then exec "$H/nudge.sh" -C "$D" "$rest"; fi
+    session_attach "$S" "$D"; exit 0
+  fi
+
+  if [ -n "$rest" ]; then
+    "$H/run.sh" --now -C "$D" $FORCE_MODE --request "$rest" || exit $?
+  else
+    "$H/run.sh" --now -C "$D" $FORCE_MODE || exit $?
+  fi
+  # 前台模式下 run.sh 已 exec 成 pi，不会走到这里；这里是后台模式（tmux）
+  tmux has-session -t "$S" 2>/dev/null && session_attach "$S" "$D"
+  exit 0
+}
+
+cmd_plan() { # [list|edit|show]
+  case "${1:-edit}" in
+    list|ls)
+      printf '%-6s %-42s %s\n' 开关 目录 需求
+      bash -c '. "$1/lib.sh"; boot_projects_list "$2"' _ "$H" 2>/dev/null |         awk -F'\t' '{printf "%-6s %-42s %s\n", ($1=="1"?"on":"off"), $2, ($3==""?"-":$3)}'
+      echo "清单文件：$H/projects.conf（pi-ctl plan 编辑）"
+      ;;
+    edit|show|open|"")
+      ed="${EDITOR:-${VISUAL:-zed}}"
+      case "$(basename -- "$ed")" in
+        zed|zeditor) "$ed" --wait "$H/projects.conf" ;;
+        *) "$ed" "$H/projects.conf" ;;
+      esac ;;
+    *) echo "用法：pi-ctl plan [list|edit]" >&2; exit 2 ;;
+  esac
+}
+
+cmd_loop() { # [on|off|status] [目录]
+  act="${1:-status}"; [ "$#" -gt 0 ] && shift
+  dir="${1:-$PWD}"
+  bash -c '
+    . "$1/lib.sh"; d="$2"; act="$3"
+    case "$act" in
+      on|true|1)   boot_loop_set "$d" true  "pi-ctl" "手动开启"; echo "loop: on  $d";;
+      off|false|0) boot_loop_set "$d" false "pi-ctl" "手动关闭"; echo "loop: off $d";;
+      status|"")   if boot_loop_enabled "$d"; then echo "loop: on  $d"; else echo "loop: off $d"; fi;;
+      *) echo "用法：pi-ctl loop [on|off|status] [目录]" >&2; exit 2;;
+    esac
+    echo "  状态文件：$(boot_loop_state_path "$d")"' _ "$H" "$dir" "$act"
+}
+
+case "${1:-}" in
+  ""|-h|--help|help) help ;;
+  status)
+    "$H/nudge.sh" --all --list
+    echo "最近告警："; tail -3 "$H/logs/alerts.log" 2>/dev/null | sed 's/^/  /'
+    echo "相关 timer："
+    systemctl --user list-timers pi-boot-agents-watchdog.timer pi-nightly-wrapup.timer --no-pager 2>/dev/null | head -4
+    ;;
+  run)     shift; run_cmd ${1+"$@"} ;;
+  go)      shift; run_cmd go ${1+"$@"} ;;
+  list|-l|--list) exec "$H/nudge.sh" --all --list ;;
+  attach|-a|--attach) shift; IFS="$(printf '\t')" read -r S D <<EOF
+$(resolve "${2:-${PI_RUN_DIR:-$PWD}}")
+EOF
+    session_attach "$S" "$D" ;;
+  plan)    shift; cmd_plan ${1+"$@"} ;;
+  all)     shift; exec "$H/run.sh" --now --all ${1+"$@"} ;;
+  sudo)    shift; exec "$HOME/.local/bin/pi-sudo" ${1+"$@"} ;;
+  wrapup)  shift; exec "$H/wrapup.sh" ${1+"$@"} ;;
+  loop)    shift; cmd_loop ${1+"$@"} ;;
+  sync)    exec "$HOME/.local/bin/pi-sudo" sync-scripts ;;
+  logs)    shift; exec tail -n 80 -f "$H/logs/${1:-boot-home}.log" ;;
+  *)       run_cmd "$@" ;;   # 兼容旧 pi-run 形式：pi-ctl -C x "msg" / pi-ctl --fg / pi-ctl go
+esac

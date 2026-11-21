@@ -13,22 +13,25 @@
 
 ```
 projects.conf  **唯一清单**：enabled|目录|额外需求（一行一个会话，true/false 决定下次开机拉不拉）
-run.sh         拉起会话：门禁 → 网络探测 → 网关保活 → 逐个 tmux 起 agent
+run.sh         拉起会话：门禁（lib.boot_gate_auto）→ 网络探测 → 网关保活 → 逐个 tmux 起 agent
                --all（systemd/开机，读 projects.conf 批量）· 单会话 -C <目录>（pi-ctl 手动）· --now/--force/--request
 load.sh        全局 CPU/内存负载探针（共享判据）：状态 OK/BUSY/SATURATED + 建议 -j + 热点进程；
                `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
-wrapup.sh      夜间收尾（timer 每 5 分钟触发，脚本按星期+时刻选阶段，每阶段每天一次）：
-               23:00 落盘机器态 + 通知所有在跑会话收尾；随后按本周断电时刻催办/硬截断
-watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警），夜间窗口不续接
+wrapup.sh      夜间收尾（timer 每 5 分钟触发，阶段由 lib.boot_night_phase 按断电时刻派生）：
+               23:00 落盘机器态 + 通知所有在跑会话收尾；随后催办/硬截断（断电前 15/5 分钟）
+watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警；阈值见 lib「自动化条件」）
 nudge.sh       给一个/全部会话发消息 + `--done` + `--list`（夜间收尾/手工发言/pi-ctl 都走它；续接已不在这里）
 pi-ctl         **唯一 CLI**（2026-11-19 合并旧 pi-run / pi-ops；2026-11-21 删 add）：
+               实体在本目录（`~/.local/bin/pi-ctl` 是指过来的符号链接，已进版本控制）；
                run/go/attach/list/status/plan/all/sudo/wrapup/loop/sync/logs；无子命令 = run
-               旧名保留为 shim：`pi-run`（→ run）、`pi-ops`（→ 本文件）
+               pi-run / pi-ops 是 5 行 shim（实体同样在本目录）
 residual.sh    找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
 agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）+ pi-guard 包裹
 lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析 + projects.conf 解析
                （boot_projects_list/enabled）+ **会话生命周期唯一实现**：
                boot_tmux_up（新建/续接唯一的 tmux 引导）、boot_resume_prompt、boot_revive_blocked
+               + **自动化条件与 prompt 唯一实现**：BOOT_* 阈值组、boot_gate_auto、
+               boot_night_phase / boot_night_msg、boot_prompt_build、boot_go_prompt
 prompt.md       **唯一一份首条指令**（~35 行）：只声明「本次是无人值守自动化会话」+ 一轮流程
                （摸现状 / 做完整一件事 / CPU 预算 / 收尾与 grow_loop / 夜间收尾）+ 指针表；
                硬规则、机制、派发、自续一律给指针，不在提示词里复写正文。
@@ -75,6 +78,33 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
   夜间阶段 → `state/_nightly.json`；旧文件由 `scripts/migrate-state.sh` 合并后归档（`.migrated-<日期>/`）。
   读取端统一 `lib.boot_state_get/set/init`（flock + 原子写）；pi-guard 改读 `PI_BOOT_STATE_FILE`
   （旧 `done.<日期>.<tag>` 迁移期仍回退）。
+
+### 启动条件与 prompt（唯一口径，2026-11-21 统一）
+
+**能不能自动动起来**只有一处判据：`lib.sh` 的「自动化条件」段（常量 `BOOT_*` + `boot_gate_auto` /
+`boot_night_phase`），脚本不再各写时刻与阈值：
+
+| 场景 | 判据 | 拒绝时 |
+|---|---|---|
+| 开机/批量拉起（`run.sh --all`，systemd） | 不在夜间窗口 `BOOT_NIGHT_FROM–TO`（23:00–04:00）；无用户桌面会话；观察 `BOOT_USER_GRACE`(100s) 内也没登录 | 写 NOTE 告警，本轮不拉 |
+| 看门狗续接（10 min） | 同上夜间窗口；今日未 `--done`；`/loop` 未关；当日续接次数 < `BOOT_REVIVE_MAX`(3)；同目录无用户手开的 pi | 记 skip/capped，不复活 |
+| 崩溃续接（pi-guard，进程内） | 只认信号（SEGV/ABRT/BUS/ILL）+ `state/<会话>.json` 的 `done` + `/loop` 开关 | 直接退出，不重启 |
+| 夜间收尾 | 阶段 = 断电时刻派生：通知 `BOOT_NOTIFY_AT`(23:00) / 催办 = 断电−`BOOT_FINALIZE_LEAD`(15) / 硬截断 = 断电−`BOOT_HARD_STOP_LEAD`(5) | 每阶段每天一次（`state/_nightly.json`） |
+| 手动（`pi-ctl` / `--now` / `--force`） | 跳过全部门禁（用户显式操作） | — |
+
+断电时刻只在 `BOOT_BREAK_WEEKDAY`（23:30）/ `BOOT_BREAK_WEEKEND`（24:00）两处写；催办/硬截断由
+lead 派生（周末统一后是 23:45 / 23:55）。改时刻只改 lib 这一段，`run.sh`/`watchdog.sh`/`wrapup.sh` 不用动。
+
+**发给 agent 的文字**同样只有一处来源：
+
+| 用途 | 生成器 | 内容 |
+|---|---|---|
+| 首条指令 | `lib.boot_prompt_build <目录> [需求] [请求]` | `prompt.md` 正文 + 【项目】+ 可选【需求】 |
+| 崩溃/看门狗续接 | `lib.boot_resume_prompt` | 「续接后续做」一段（watchdog 与 pi-guard 共用） |
+| 夜间三段 | `lib.boot_night_msg notify|finalize|hardstop` | 收尾/复核/硬截断（含当日断电时刻） |
+| 手动继续 | `lib.boot_go_prompt` | `pi-ctl go` 的标准口令 |
+
+改 prompt 正文改 `prompt.md`；改「什么时候说哪句」改 lib 对应生成器。不要再在脚本里内联文案。
 
 ### 清单：明天拉哪些会话、每个会话做什么（30 秒版）
 
@@ -251,7 +281,7 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 | 星期 | 断电 | 23:00 | 催办 | 硬截断 |
 |---|---|---|---|---|
 | 周日至周四 | 23:30 | notify | 23:15 | 23:25（留 90s 收尾） |
-| 周五、周六 | 24:00 | notify | 23:40 | 23:55 |
+| 周五、周六 | 24:00 | notify | 23:45 | 23:55 |
 
 | 阶段 | 做什么 |
 |---|---|
@@ -264,7 +294,7 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 - 只动**托管会话**（`state/<tag>.<日期>` 标记过的）；**不碰你自己手开的交互 pi 会话**，只发桌面提醒。
 - 每个项目会话自己收尾；它派出的 fabric 子代理只能在会话内 steer（脚本够不到那层）。
 - 白天手动跑 `wrapup.sh` 是 `preview` 阶段：只落盘，不催不杀。
-- 时刻表只改 `wrapup.sh` 顶部常量（timer 的 `23:00/5` 覆盖到 23:55 即可）。
+- 时刻表只改 `lib.sh`「自动化条件」段的 `BOOT_BREAK_*` / `BOOT_*_LEAD`（timer 的 `23:00/5` 覆盖到 23:55 即可）。
 - 彻底停用：`systemctl --user disable --now pi-nightly-wrapup.timer`。
 
 ## 已踩的坑（改脚本前先看）
