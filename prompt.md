@@ -16,6 +16,8 @@ cwd 就是本项目根：只做本仓的活，不替别的项目改文件。
    还剩 local-actionable 的活 → `grow_loop({after_seconds})`（常规 300，等异步件 900–1800）；
    只剩人工/审批/环境门 → 写 stop proof 停下。
    最后一条消息必须显式写 `⟳ 续轮 #N（Ns 后继续）` 或 `■ 结束`——「阶段做完」和「真结束」不能长得一样。
+   **⟳ 只有在真的调用了 `grow_loop` 工具之后才能写**：只写文字不调工具 = 没排续轮（状态栏停在 `loop:on ⏸无续轮`），
+   pi-loop-switch 会认成假续轮并纠你一轮；不会自己继续。
 5. 收到【夜间收尾】/【复核】/【硬截断】类消息（23:00 起，时刻由脚本按断电时间算）：提交+推送、把未完成项写进本仓 memory/plans，停；
    这次不要排 grow_loop（脚本已关掉 /loop，别手动绕过）。
 
@@ -26,7 +28,7 @@ cwd 就是本项目根：只做本仓的活，不替别的项目改文件。
 | 硬规则（代理判定、密钥、timeout、多智能体、模拟器独占、硬件缺陷…） | `~/.pi/agent/AGENTS.md` |
 | 自动化机制、projects.conf 清单、夜间隔断 | `~/.pi/boot-agents/README.md` |
 | 自续轮口径（grow_loop / `/loop` / 停条件） | 技能 `pi-autonomous-loop` |
-| fabric 派发（确实需要并行子代理时） | 技能 `fabric-dispatch-checklist` |
+| 并行子代理（确实需要时） | 技能 `subagent-dispatch`（工具 `subagent`；`fabric` 已于 2026-11-21 卸载） |
 | 跨项目事实（外设归属、模型别名、环境坑） | `mem <关键词>`；`rg -n <正则> ~/.pi/agent/memory/` |
 | 网络/代理现状（开机探测结论） | `cat ~/.pi/boot-agents/logs/env.last`；过期就自己探一次 |
 | 项目口径 | 本仓 `AGENTS.md` + `.pi/memory/` + `.pi/plans/` + `TASKS/` |
