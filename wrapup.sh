@@ -129,63 +129,55 @@ FINALIZE_MSG="$(boot_night_msg finalize)"
 HARD_MSG="$(boot_night_msg hardstop)"
 
 notify_projects() {
-  local s st any=0
+  local s t dirs=() n=0 p cwds=""
   boot_nightly_done notify && { boot_log "夜间收尾：今日 notify 已做过，跳过"; return 0; }
   if [ "$DRY_RUN" = "1" ]; then
-    echo "[dry-run] 桌面通知 + nudge.sh --all <23:00 收尾指令>"; return 0
+    echo "[dry-run] 桌面通知 + 只给正在工作的会话发一句收尾指令：$(boot_night_targets | tr '\n' ' ')"; return 0
   fi
-  for s in $(boot_sessions_today); do
-    st="$(boot_pane_state "$s")"
-    [ "$st" = alive ] || { boot_log "夜间收尾：$s 未运行（$st），跳过通知"; continue; }
-    any=1
-  done
-  # 你手开的交互 pi 不归脚本管，但至少要提醒到人
-  local n=0 p cwds=""
-  for p in $(pgrep -x pi 2>/dev/null); do
-    tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' && continue
-    n=$((n + 1)); cwds="$cwds $(readlink "/proc/$p/cwd" 2>/dev/null | sed "s|$HOME|~|")"
-  done
-  [ "$n" -gt 0 ] && boot_alert NOTE "夜间收尾：另有 $n 个手开的交互 pi 会话（$cwds ）不归脚本管，记得自己提交/落盘"
   # 先关掉各会话的 /loop 开关（写状态文件，比 tmux 打键稳）：收了就不该再排续轮
   for s in $(boot_sessions_today); do
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 23:00 收尾：不排 grow_loop"
   done
+  # 你手开的交互 pi 不归脚本管，但至少要提醒到人
+  for p in $(pgrep -x pi 2>/dev/null); do
+    tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' && continue
+    n=$((n + 1)); cwds="$cwds $(readlink "/proc/$p/cwd" 2>/dev/null | sed "s|$HOME|~|")"
+  done
+  # 只通知「真的在工作」的会话：活着 + 日志 BOOT_NIGHT_ACTIVE_MIN 内有增长（lib.boot_night_targets）
+  mapfile -t dirs < <(boot_night_targets)
+  for s in "${dirs[@]}"; do
+    [ -n "$s" ] || continue
+    "$HERE/nudge.sh" -C "$(boot_session_dir_of "$s" || echo "$HOME")" "$NOTIFY_MSG" >/dev/null 2>&1 \
+      || boot_log "夜间收尾：给 $s 发消息失败（跳过）"
+  done
   local msg
-  msg="夜间收尾 23:00：已落盘 logs/nightly-$today.md；断电 $BREAK_AT"
-  [ "$n" -gt 0 ] && msg="$msg；另有 $n 个交互 pi 会话需你自己落盘"
+  msg="夜间收尾 23:00：已落盘 logs/nightly-$today.md；通知了 ${#dirs[@]} 个在工作中的会话；断电 $BREAK_AT"
+  [ "$n" -gt 0 ] && msg="$msg；另有 $n 个手开的交互 pi 会话（$cwds ）需你自己落盘"
   boot_notify normal "$msg"
-  if [ "$any" = "1" ]; then
-    if "$HERE/nudge.sh" --all "$NOTIFY_MSG" >/dev/null 2>&1; then
-      boot_nightly_mark notify
-      boot_log "已通知所有在跑的会话收尾（23:00）"
-    else
-      boot_alert ALERT "夜间收尾：给会话发收尾指令失败"
-    fi
+  if [ "${#dirs[@]}" -eq 0 ]; then
+    boot_log "夜间收尾：没有在工作中的托管会话，只落盘+桌面通知（不新起会话）"
   else
-    boot_nightly_mark notify
-    boot_log "夜间收尾：没有在跑的托管会话，只落盘+桌面通知"
-    boot_alert NOTE "夜间收尾：无托管会话；如果你手开的 pi 会话还有未提交的活，记得自己落盘"
+    boot_log "夜间收尾：已通知 ${#dirs[@]} 个在工作中的会话落盘"
   fi
+  boot_nightly_mark notify
 }
 
 finalize() {
-  local s idle any=0
+  local s dirs=()
   boot_nightly_done finalize && { boot_log "夜间收尾：今日 finalize 已做过，跳过"; return 0; }
-  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 给仍在跑的会话发复核催办"; return 0; fi
-  for s in $(boot_sessions_today); do
-    [ "$(boot_pane_state "$s")" = alive ] && any=1
-  done
-  [ "$any" = "1" ] || { boot_log "夜间收尾复核：托管会话都已停"; boot_nightly_mark finalize; return 0; }
+  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 给仍在工作中的会话发复核催办：$(boot_night_targets | tr '\n' ' ')"; return 0; fi
+  mapfile -t dirs < <(boot_night_targets)
+  if [ "${#dirs[@]}" -eq 0 ]; then boot_log "夜间收尾复核：没有在工作中的托管会话"; boot_nightly_mark finalize; return 0; fi
   for s in $(boot_sessions_today); do
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 收尾复核：不排 grow_loop"
   done
-  if "$HERE/nudge.sh" --all "$FINALIZE_MSG" >/dev/null 2>&1; then
-    boot_nightly_mark finalize
-    boot_log "夜间收尾复核：已催最后一轮（$FINALIZE_AT）"
-    boot_alert NOTE "夜间收尾 $FINALIZE_AT：仍有托管会话在跑，已催最后一轮（硬截断 $HARD_STOP_AT）"
-  else
-    boot_alert ALERT "夜间收尾复核：催办失败"
-  fi
+  for s in "${dirs[@]}"; do
+    "$HERE/nudge.sh" -C "$(boot_session_dir_of "$s" || echo "$HOME")" "$FINALIZE_MSG" >/dev/null 2>&1 \
+      || boot_log "夜间收尾复核：给 $s 发消息失败（跳过）"
+  done
+  boot_nightly_mark finalize
+  boot_log "夜间收尾复核：已催最后一轮（$FINALIZE_AT，${#dirs[@]} 个在工作中的会话）"
+  boot_alert NOTE "夜间收尾 $FINALIZE_AT：仍有 ${#dirs[@]} 个会话在工作，已催最后一轮（硬截断 $HARD_STOP_AT）"
 }
 
 hard_stop() {

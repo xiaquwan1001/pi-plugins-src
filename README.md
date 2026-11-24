@@ -5,9 +5,10 @@
 `enabled|目录|额外需求`），把 `enabled=true` 的项目**逐个**拉起成项目专项会话 `boot-<slug>`
 （cwd=项目根，自然吃该仓 `AGENTS.md`/`.pi`）。跨项目的 `boot-home` 只保留**手动** `pi-ctl` 入口。
 自动拉起只发生在「开机了但没人登录桌面」时（登录时 user manager 先起、桌面 session 晚十几秒注册，
-2026-11-19 的教训）；其余一律手动 `pi-ctl`（旧名 pi-run）。夜间 23:00 通知所有会话收尾，按断电时刻截断。
-**首条指令只有一份**：`prompt.md`（声明无人值守 + 一轮流程 + CPU 预算）；环境结论落 `logs/env.last`，
-每个会话的具体需求写在 `projects.conf` 第三段，不再拼【环境】【上下文】【今日必做】等块。
+2026-11-19 的教训）；其余一律手动 `pi-ctl`（旧名 pi-run）。夜间 23:00 只往桌面弹一条通知 + 给**正在工作**的会话
+发一句收尾指令，按断电时刻截断；夜间**不新起、不续接任何会话**（不做「专门跑收尾的 agent」）。
+**首条指令只有一份且很短**：`prompt.md`（~10 行，只声明无人值守 + 指到 AGENTS.md/README/技能，正文不复写流程）；
+环境结论落 `logs/env.last`，每个会话的具体需求写在 `projects.conf` 第三段，不再拼【环境】【上下文】【今日必做】等块。
 
 ## 结构
 
@@ -18,7 +19,7 @@ run.sh         拉起会话：门禁（lib.boot_gate_auto）→ 网络探测 →
 load.sh        全局 CPU/内存负载探针（共享判据）：状态 OK/BUSY/SATURATED + 建议 -j + 热点进程；
                `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，阶段由 lib.boot_night_phase 按断电时刻派生）：
-               23:00 落盘机器态 + 通知所有在跑会话收尾；随后催办/硬截断（断电前 15/5 分钟）
+               23:00 落盘机器态 + 桌面通知 + 只给正在工作的会话发收尾指令；随后催办/硬截断（断电前 15/5 分钟）
 watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警；阈值见 lib「自动化条件」）
 nudge.sh       给一个/全部会话发消息 + `--done` + `--list`（夜间收尾/手工发言/pi-ctl 都走它；续接已不在这里）
 pi-ctl         **唯一 CLI**（2026-11-19 合并旧 pi-run / pi-ops；2026-11-21 删 add）：
@@ -31,11 +32,12 @@ lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ �
                （boot_projects_list/enabled）+ **会话生命周期唯一实现**：
                boot_tmux_up（新建/续接唯一的 tmux 引导）、boot_resume_prompt、boot_revive_blocked
                + **自动化条件与 prompt 唯一实现**：BOOT_* 阈值组、boot_gate_auto、
-               boot_night_phase / boot_night_msg、boot_prompt_build、boot_go_prompt
-prompt.md       **唯一一份首条指令**（~35 行）：只声明「本次是无人值守自动化会话」+ 一轮流程
-               （摸现状 / 做完整一件事 / CPU 预算 / 收尾与 grow_loop / 夜间收尾）+ 指针表；
-               硬规则、机制、派发、自续一律给指针，不在提示词里复写正文。
-               注入时只追加【项目】一行 + projects.conf 里的【需求】（有才加）。
+               boot_night_phase / boot_night_msg / boot_night_targets（只挑在工作的会话）、
+               boot_prompt_build、boot_go_prompt
+prompt.md       **唯一一份首条指令**（~10 行）：只声明「本次是无人值守自动化会话」+ 4 条要点
+               （做完整一件事 / CPU 预算 / 收尾与 grow_loop / 夜间收尾）；规则、机制、派发、自续
+               一律让会话自己读 AGENTS.md / README / 技能索引，不在提示词里复写。
+               注入时只追加 projects.conf 里的【需求】（有才加；cwd 即项目根，不再附【项目】行）。
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
 logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
@@ -99,7 +101,7 @@ lead 派生（周末统一后是 23:45 / 23:55）。改时刻只改 lib 这一�
 
 | 用途 | 生成器 | 内容 |
 |---|---|---|
-| 首条指令 | `lib.boot_prompt_build <目录> [需求] [请求]` | `prompt.md` 正文 + 【项目】+ 可选【需求】 |
+| 首条指令 | `lib.boot_prompt_build <目录> [需求] [请求]` | `prompt.md` 正文 + 可选【需求】 |
 | 崩溃/看门狗续接 | `lib.boot_resume_prompt` | 「续接后续做」一段（watchdog 与 pi-guard 共用） |
 | 夜间三段 | `lib.boot_night_msg notify|finalize|hardstop` | 收尾/复核/硬截断（含当日断电时刻） |
 | 手动继续 | `lib.boot_go_prompt` | `pi-ctl go` 的标准口令 |
@@ -234,7 +236,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 3. **网关保活**（整批一次）：踢一脚 `~/litellm/watchdog.sh`，再等 `127.0.0.1:4000/health/liveliness`（≤240s）。
    等不到 → 告警，整批不拉起。
 4. **逐个拉起**：对 `projects.conf` 里每个 enabled 项目：`tmux new-session -d -s boot-<slug> -c <项目根>`
-   跑 `agent-wrapper.sh --approve`；**首条指令 = `prompt.md`（唯一一份）+【项目】一行 + 清单里的【需求】**。
+   跑 `agent-wrapper.sh --approve`；**首条指令 = `prompt.md`（唯一一份，~10 行）+ 清单里的【需求】（有才加）**。
    日志 `logs/boot-<slug>.log`。全部起完统一等 15s 检查 pane 是否已退出。
 5. **agent 自己决定跑什么**（`prompt.md`）：先 `residual.sh` + `git status` + 本仓 memory/plans；
    做完整的一件事（自测/提交/推送）；构建前按 `load.sh` 的建议并行度；收尾写 `logs/summary-<日期>.md`，
@@ -254,7 +256,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 pi-ctl                                   # 起/接管；当前目录是项目 ⇒ 项目专项会话（旧名 pi-run 等价）
 pi-ctl -C ~/y700-elden                   # 指定项目
 pi-ctl "帮我看下 A 项目"                    # 已在跑=发消息；没在跑=用它当【本次请求】起一个
-pi-ctl go                                # 标准口令「继续」：授权按 prompt.md「一轮怎么做」自判续轮或停
+pi-ctl go                                # 标准口令「继续」：授权按 prompt.md 自判续轮或停
 pi-ctl -l                                # 今天拉起过的会话（名/状态/目录）
 pi-ctl status                            # 同上 + 最近告警 + timer 概览
 pi-ctl plan list                         # 明天/本次开机拉哪些项目（enabled 清单）
@@ -285,9 +287,9 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 
 | 阶段 | 做什么 |
 |---|---|
-| notify | ① 机器态落盘 `logs/nightly-<日期>.md`（uptime/全局负载/磁盘/网关/活动 pi/tmux/各仓 HEAD+dirty+ahead-behind/未收尾会话/projects.conf 清单）② `nudge.sh --all` 给**所有在跑的托管会话**发收尾指令（提交+推送、写本仓 memory/plans、停；派了子代理的先 steer 它们）③ 桌面通知 + alerts.log |
-| finalize | 还有会话活着就 `nudge.sh --all` 再喊一次「最后一轮，写完 summary 就停」并记 NOTE |
-| hard-stop | 先发硬截断消息并给 `HARD_STOP_GRACE_SEC`（90s），再 `nudge.sh --all --done`（kill + done 标记）；各会话日志尾部落进 nightly；仍在增长会额外记 ALERT |
+| notify | ① 机器态落盘 `logs/nightly-<日期>.md`（uptime/全局负载/磁盘/网关/活动 pi/tmux/各仓 HEAD+dirty+ahead-behind/未收尾会话/projects.conf 清单）② 桌面通知 + alerts.log（**夜里只弹这一条，不另拉 agent 做收尾**）③ 只给 `boot_night_targets` = 活着且日志 `BOOT_NIGHT_ACTIVE_MIN`(30) 分钟内有增长的会话逐条发收尾指令（提交+推送、写本仓 memory/plans、停）；空闲/已停的会话一律不吵、不新起 |
+| finalize | 仍在工作中的会话再喊一次「最后一轮，写完 summary 就停」并记 NOTE |
+| hard-stop | 先发硬截断消息并给 `BOOT_HARD_STOP_GRACE`（90s），再 `nudge.sh --all --done`（kill + done 标记，活着的全杀——断电安全）；各会话日志尾部落进 nightly；仍在增长会额外记 ALERT |
 
 要点：
 

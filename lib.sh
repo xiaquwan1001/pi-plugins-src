@@ -207,6 +207,7 @@ BOOT_HARD_STOP_GRACE="${BOOT_HARD_STOP_GRACE:-90}"   # 硬截断消息发出后�
 BOOT_REVIVE_MAX="${BOOT_REVIVE_MAX:-3}"              # 每会话每日自动续接上限（成功/失败各算）
 BOOT_STALE_ALERT_MIN="${BOOT_STALE_ALERT_MIN:-90}"   # 日志停滞多久告警（不杀）
 BOOT_IDLE_STOP_MIN="${BOOT_IDLE_STOP_MIN:-10}"       # 硬截断时判定「还在干活」的窗口
+BOOT_NIGHT_ACTIVE_MIN="${BOOT_NIGHT_ACTIVE_MIN:-30}" # 夜间只通知「真的在工作」的会话：日志 N 分钟内有增长
 
 boot_hm() { # "HH:MM" → 分钟（允许 24:00 = 1440）
   printf '%s' "$(( 10#${1%%:*} * 60 + 10#${1##*:} ))"
@@ -234,13 +235,29 @@ boot_night_phase() {
   else printf preview; fi
 }
 
+# 夜间收尾的目标：只挑「真的在工作」的会话（pane 活着 + 日志 BOOT_NIGHT_ACTIVE_MIN 内有增长）。
+# 夜间**绝不新起/续接会话**（watchdog 在夜间窗口也不续接；这里只对活着的 pane send-keys）
+# ⇒ 收尾 = 落盘 + 桌面弹窗 + 给在跑的会话一句话，不另拉一个 agent 专门做收尾。
+boot_night_targets() {
+  local s st idle
+  for s in $(boot_sessions_today); do
+    st="$(boot_pane_state "$s")"
+    if [ "$st" != "alive" ]; then boot_log "夜间收尾：跳过 $s（$st，不新起）"; continue; fi
+    idle="$(boot_log_idle_min "$s")"
+    if [ "$idle" -gt "$BOOT_NIGHT_ACTIVE_MIN" ]; then
+      boot_log "夜间收尾：跳过 $s（${idle} 分钟没输出，不算在工作）"; continue
+    fi
+    printf '%s\n' "$s"
+  done
+}
+
 # 夜间三段消息：唯一文案（wrapup 直接取，nudge/pi-guard 不再各写一句）
 boot_night_msg() { # <notify|finalize|hardstop>
   local today; today="$(date +%F)"
   case "$1" in
-    notify) printf '%s' "【${BOOT_NOTIFY_AT} 夜间收尾（自动）】进入落盘窗口（本周断电 $(boot_break_clock)，硬截断 $(boot_hard_stop_clock)）。按顺序做且不开新摊子：① 手上这片的活立刻提交+推送；若派了子代理，先 \`subagent({action:\"steer\",id,message})\` 让它们同样提交+推送（fabric 已于 2026-11-21 卸载）；② 独立复核「已提交/已推送」（本地 \`git rev-parse HEAD\` 对 **SSH 远端** \`git ls-remote git@…\`；硬规则 7/14——没登录图形会话时禁 HTTPS 远端命令，会卡 keyring），别听自报；③ 把本轮汇总（做了什么/卡在哪/下一步要人做什么）追加一节到 ~/.pi/boot-agents/logs/summary-$today.md，未完成项写进本仓 .pi/memory|plans，写 stop proof；④ 不排 grow_loop，做完回一句「夜间收尾完成」后停。" ;;
-    finalize) printf '%s' "【$(boot_finalize_clock) 夜间收尾复核】还在跑：进入最后一轮——不再派新活、不再排 grow_loop；把手上这片的提交+推送、项目 memory/plans 的未完成项、summary 补完，然后停下（$(boot_hard_stop_clock) 会强制收工）。" ;;
-    hardstop) printf '%s' "【$(boot_hard_stop_clock) 硬截断】夜间窗口结束，$(boot_break_clock) 断电：立刻把当前状态落到 summary/memory 后停。" ;;
+    notify) printf '%s' "【${BOOT_NOTIFY_AT} 夜间收尾】提交+推送手上这片的活（派了子代理就 steer 它们一起提交推送，硬规则 7/14），未完成项写进本仓 .pi/memory|plans 与 logs/summary-$today.md，写 stop proof；不排 grow_loop，做完即停。断电 $(boot_break_clock)，硬截断 $(boot_hard_stop_clock)。" ;;
+    finalize) printf '%s' "【$(boot_finalize_clock) 收尾复核】最后一轮：不派新活、不排 grow_loop；提交+推送+落盘后停（$(boot_hard_stop_clock) 强制收工）。" ;;
+    hardstop) printf '%s' "【$(boot_hard_stop_clock) 硬截断】立即把当前状态落到 summary/memory 后停（$(boot_break_clock) 断电）。" ;;
   esac
 }
 
@@ -282,19 +299,19 @@ boot_revive_deny() { # <会话> <目录>
   return 1
 }
 
-# 首条指令：唯一入口（prompt.md 正文 + 【项目】+ 可选【需求】/【本次请求】）
+# 首条指令：唯一入口（prompt.md 正文 + 可选【需求】/【本次请求】）。
+# 不再附【项目】行：cwd 已经是项目根，会话自己读本仓 AGENTS.md/.pi（2026-11-24 精简）。
 boot_prompt_build() { # <目录> [需求] [请求]
-  local dir="$1" req="${2:-}" extra="${3:-}" p
+  local req="${2:-}" extra="${3:-}" p
   p="$(cat "$BOOT_HOME/prompt.md")"
-  p+=$'\n\n【项目】'"$dir"
-  [ -n "$req" ] && p+=$'\n\n【需求】用户写在 projects.conf 里（优先于自行挑选，逐条给结论，做不到写阻塞原因）：'"$req"
-  [ -n "$extra" ] && p+=$'\n\n【需求】另附（本次手动指定）：'"$extra"
+  [ -n "$req" ] && p+=$'\n\n【需求】projects.conf 里的（优先，逐条给结论，做不到写阻塞原因）：'"$req"
+  [ -n "$extra" ] && p+=$'\n\n【需求】本次手动指定：'"$extra"
   printf '%s' "$p"
 }
 
 # 手动 `pi-ctl go` 的标准口令（唯一文案）
 boot_go_prompt() {
-  printf '%s' '【pi-run go】授权继续（标准口令，代替手敲「继续」）：按 prompt.md「一轮怎么做」先摸清现状（residual.sh，别重复已完成的活），然后自判：还有 local-actionable 的活就继续推并在收尾时 grow_loop 排下一轮；只剩人工/审批/环境门就写 stop proof 停下。不要等我逐条确认。'
+  printf '%s' '【pi-run go】授权继续（标准口令，代替手敲「继续」）：先摸清现状（residual.sh + git status + 本仓 memory/plans，别重复已完成的活），然后自判：还有 local-actionable 的活就继续推并在收尾时 grow_loop 排下一轮；只剩人工/审批/环境门就写 stop proof 停下。不要等我逐条确认。'
 }
 
 # ---- 会话运行态：唯一实现（nudge/watchdog/wrapup 原来各一份）----
@@ -378,7 +395,7 @@ boot_tmux_up() { # <会话> <目录> <首条消息>
 # 续接提示语：唯一一份（watchdog 与 pi-guard 共用，别再各写一句）
 # 注意：续接续的是**当前这一份**会话（同 sid），不是"今天最早那份"；新起由 run.sh 换 sid。
 boot_resume_prompt() {
-  printf '%s' '你刚被自动化续接（若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。上下文已恢复。先看当前状态（residual.sh / 日志 / `subagent({action:"list"})` 看后台子代理），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾按 prompt.md「一轮怎么做」第 4 步：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮，只剩人工/审批/环境门就写 stop proof 停机。'
+  printf '%s' '你刚被自动化续接（若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。上下文已恢复。先看当前状态（residual.sh / 日志 / `subagent({action:"list"})` 看后台子代理），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮（末条消息写 ⟳），只剩人工/审批/环境门就写 stop proof 停机（写 ■ 结束）。'
 }
 
 # 自动续接的否决判据（watchdog 与 pi-guard 共用）：返回 0 = 不要续接（原因打到 stdout）
