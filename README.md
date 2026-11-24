@@ -137,7 +137,7 @@ pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动�
 |---|---|---|---|
 | 清单里 enabled=true 的项目根 | `boot-<slug>` | `run.sh --all`（开机/登录） | 只做本仓的活，口径读该仓 `AGENTS.md` + `.pi/memory|plans` + 【需求】 |
 | 任意项目目录 | `boot-<slug>` | `pi-ctl`（手动） | 同上，随时接管/发消息 |
-| `$HOME` | `boot-home` | **只手动** `pi-ctl`（2026-11-19 起的自动总管已取消） | 跨项目临时任务；需要并行时自己 `fabric_exec` 派子代理 |
+| `$HOME` | `boot-home` | **只手动** `pi-ctl`（2026-11-19 起的自动总管已取消） | 跨项目临时任务；需要并行时用 `subagent`（pi-subagents）派子代理 |
 
 - 解析规则在 `lib.sh` 的 `boot_session_resolve`（`$HOME` = boot-home；其它目录 slug 化，超长加哈希）。
   会话↔目录记录在 `~/.local/state/pi-boot-agents/<会话>.json`（`state/` 已并入该目录）。
@@ -157,7 +157,7 @@ pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动�
 ~/.pi/boot-agents/load.sh            # 报告：核数/load/CPU%/内存/托管会话/热点进程/建议 -j
 ~/.pi/boot-agents/load.sh --brief    # 一行结论（agent 用；同时写 logs/load.last）
 ~/.pi/boot-agents/load.sh --jobs     # 只打印建议并行度：make -j$(pi-load --jobs)
-~/.pi/boot-agents/load.sh --json     # 给脚本/fabric 解析
+~/.pi/boot-agents/load.sh --json     # 给脚本/子代理解析
 ~/.pi/boot-agents/load.sh --wait --timeout 900   # 负载 ≤ 26 才返回 0；超时返回 1
 ```
 
@@ -241,8 +241,8 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
    有活就 `grow_loop`，只剩人工/审批/环境门就写 stop proof 停。
    **重试门（2026-11-20）**：派发前后用 `scripts/dispatch-gate.sh begin/end <项目>:<任务>` 记账。
    429（`all_deployments_in_cooldown`）记 `end … 429` 后冷却 180s 再试；同 key 45 min 内已有 RUNNING
-   只能 `agents.resume`/steer；6h 内满 4 波直接停并写阻塞原因。目标：一条任务不再因为重试在会话库里
-   堆出 7–8 个同名 `fabricagent-*`（当天早间实况，父/子代理与 3 波重试全是同名）。
+   只能 `subagent({action:"resume"})`/steer；6h 内满 4 波直接停并写阻塞原因（fabric 时代的教训：
+   一条任务因重试堆出 7–8 个同名会话；工具已换 pi-subagents，门保留）。
 6. **watchdog**：看管今天拉起过的所有会话（`state/<tag>.<日期>`，`--done` 标记后跳过）。
    死 → 告警 + 有界续接（成功/失败任一达上限 3 次/天即记 `capped.<日期>.<会话>` 不再拉；
    同目录有用户手开的 pi 就让路）；
@@ -292,7 +292,7 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 要点：
 
 - 只动**托管会话**（`state/<tag>.<日期>` 标记过的）；**不碰你自己手开的交互 pi 会话**，只发桌面提醒。
-- 每个项目会话自己收尾；它派出的 fabric 子代理只能在会话内 steer（脚本够不到那层）。
+- 每个项目会话自己收尾；它派出的子代理（pi-subagents）只能在会话内 steer/停（脚本够不到那层）。
 - 白天手动跑 `wrapup.sh` 是 `preview` 阶段：只落盘，不催不杀。
 - 时刻表只改 `lib.sh`「自动化条件」段的 `BOOT_BREAK_*` / `BOOT_*_LEAD`（timer 的 `23:00/5` 覆盖到 23:55 即可）。
 - 彻底停用：`systemctl --user disable --now pi-nightly-wrapup.timer`。

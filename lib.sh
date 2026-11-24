@@ -238,7 +238,7 @@ boot_night_phase() {
 boot_night_msg() { # <notify|finalize|hardstop>
   local today; today="$(date +%F)"
   case "$1" in
-    notify) printf '%s' "【${BOOT_NOTIFY_AT} 夜间收尾（自动）】进入落盘窗口（本周断电 $(boot_break_clock)，硬截断 $(boot_hard_stop_clock)）。按顺序做且不开新摊子：① 手上这片的活立刻提交+推送；若派了子代理，先 agents.steer 让它们同样提交+推送；② 独立复核「已提交/已推送」（git rev-parse HEAD 对 git ls-remote，硬规则 7），别听自报；③ 把本轮汇总（做了什么/卡在哪/下一步要人做什么）追加一节到 ~/.pi/boot-agents/logs/summary-$today.md，未完成项写进本仓 .pi/memory|plans，写 stop proof；④ 不排 grow_loop，做完回一句「夜间收尾完成」后停。" ;;
+    notify) printf '%s' "【${BOOT_NOTIFY_AT} 夜间收尾（自动）】进入落盘窗口（本周断电 $(boot_break_clock)，硬截断 $(boot_hard_stop_clock)）。按顺序做且不开新摊子：① 手上这片的活立刻提交+推送；若派了子代理，先 \`subagent({action:\"steer\",id,message})\` 让它们同样提交+推送（fabric 已于 2026-11-21 卸载）；② 独立复核「已提交/已推送」（本地 \`git rev-parse HEAD\` 对 **SSH 远端** \`git ls-remote git@…\`；硬规则 7/14——没登录图形会话时禁 HTTPS 远端命令，会卡 keyring），别听自报；③ 把本轮汇总（做了什么/卡在哪/下一步要人做什么）追加一节到 ~/.pi/boot-agents/logs/summary-$today.md，未完成项写进本仓 .pi/memory|plans，写 stop proof；④ 不排 grow_loop，做完回一句「夜间收尾完成」后停。" ;;
     finalize) printf '%s' "【$(boot_finalize_clock) 夜间收尾复核】还在跑：进入最后一轮——不再派新活、不再排 grow_loop；把手上这片的提交+推送、项目 memory/plans 的未完成项、summary 补完，然后停下（$(boot_hard_stop_clock) 会强制收工）。" ;;
     hardstop) printf '%s' "【$(boot_hard_stop_clock) 硬截断】夜间窗口结束，$(boot_break_clock) 断电：立刻把当前状态落到 summary/memory 后停。" ;;
   esac
@@ -378,7 +378,7 @@ boot_tmux_up() { # <会话> <目录> <首条消息>
 # 续接提示语：唯一一份（watchdog 与 pi-guard 共用，别再各写一句）
 # 注意：续接续的是**当前这一份**会话（同 sid），不是"今天最早那份"；新起由 run.sh 换 sid。
 boot_resume_prompt() {
-  printf '%s' '你刚被自动化续接（若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。上下文已恢复。先看当前状态（residual.sh / 日志 / agents.list({scope:"lineage"})），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾按 prompt.md「一轮怎么做」第 4 步：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮，只剩人工/审批/环境门就写 stop proof 停机。'
+  printf '%s' '你刚被自动化续接（若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。上下文已恢复。先看当前状态（residual.sh / 日志 / `subagent({action:"list"})` 看后台子代理），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾按 prompt.md「一轮怎么做」第 4 步：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮，只剩人工/审批/环境门就写 stop proof 停机。'
 }
 
 # 自动续接的否决判据（watchdog 与 pi-guard 共用）：返回 0 = 不要续接（原因打到 stdout）
