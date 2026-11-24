@@ -5,7 +5,7 @@
 机制 `~/.pi/boot-agents/README.md`；技能先看 `~/.pi/agent/SKILLS-INDEX.md`，命中才读那一个。
 
 - 一轮做完整的一件事：改完自测、提交、推送；口径不确定先查记忆/技能，别猜。
-- 重型构建/批量测试前 `~/.pi/boot-agents/load.sh --brief` 决定并行度（BUSY/SATURATED 先 `--wait --timeout 900`）。
+- 重型构建/批量测试前 `pi-load --brief`；开编先 `build-slot take <本仓>:<任务> --jobs N`（或 `build-slot run ... -- cmd`），结束 `build-slot drop`——预算 26 线程是所有项目共享的。
 - 收尾：往 `~/.pi/boot-agents/logs/summary-$(date +%F).md` 追加一节（项目 + 结论），并写一处 `收尾: <一句话>`。
   还剩自己能做的活 → 调 `grow_loop({after_seconds})`，最后一条消息写 `⟳ 续轮 #N（Ns 后继续）`；
   只剩人工/审批/环境门 → 写 stop proof 停，最后一条消息写 `■ 结束`。没调 `grow_loop` 不许写 ⟳。

@@ -3,6 +3,8 @@
 #
 # 为什么有它：多个项目会话同时跑构建时，谁都不知道别人占了多少核，于是各自 `-j28` 互相踩。
 # 判据（硬规则 17）：28 线程机器保留 2 个 P 核给交互 ⇒ 首页建议值上限 NPROC-2。
+# 预约扣减（硬规则 18）：若有 `build-slot`（同目录 build-slot / ~/.local/bin/build-slot），
+#   建议值再减去「别的项目已预约但还没把负载拉起来」的槽位，避免两个会话同时按满载起编。
 #
 # 用法：
 #   load.sh                 人类可读报告（默认）
@@ -26,6 +28,22 @@ SAMPLE_SEC=1
 NPROC="$(nproc 2>/dev/null || echo 4)"
 HZ="$(getconf CLK_TCK 2>/dev/null || echo 100)"
 MAX_LOAD_DEFAULT=$(( NPROC > RESERVE_CORES ? NPROC - RESERVE_CORES : 1 ))
+
+# build-slot 预约（可选依赖；没有脚本就退化为「无人预约」）
+slot_probe() {
+  local bin=""
+  for c in "$HERE/build-slot" "$(command -v build-slot 2>/dev/null)"; do
+    [ -n "$c" ] && [ -x "$c" ] && { bin="$c"; break; }
+  done
+  [ -n "$bin" ] || { echo "0 0"; return; }
+  local used free
+  used="$(timeout -k 2 5 "$bin" json 2>/dev/null | sed -n 's/.*"leased":\([0-9]*\).*/\1/p')"
+  free="$(timeout -k 2 5 "$bin" json 2>/dev/null | sed -n 's/.*"free":\([0-9]*\).*/\1/p')"
+  printf '%s %s\n' "${used:-0}" "${free:-$MAX_LOAD_DEFAULT}"
+}
+SLOT_USED=0
+SLOT_FREE="$MAX_LOAD_DEFAULT"
+read -r SLOT_USED SLOT_FREE <<< "$(slot_probe)"
 
 usage() { sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
@@ -104,7 +122,10 @@ sample() {
   # 建议并行度：总核数 - 交互保留 - 其他人已占的核（用 1 分钟负载近似）
   local other j
   other="$(awk -v l="$load1" 'BEGIN{printf "%d", (l==int(l) ? l : int(l)+1)}')"
-  j=$(( NPROC - RESERVE_CORES - other ))
+  # 占用核数取「1 分钟负载」与「build-slot 已预约」的较大者（不叠加：已开跑的预约本身
+  # 也会体现为负载，相加会把可用度算成三分之一）
+  local occupied; occupied=$(( other > SLOT_USED ? other : SLOT_USED ))
+  j=$(( NPROC - RESERVE_CORES - occupied ))
   [ "$j" -lt 1 ] && j=1
   [ "$j" -gt "$MAX_LOAD_DEFAULT" ] && j="$MAX_LOAD_DEFAULT"
   JOBS="$j"
@@ -128,6 +149,9 @@ advice() {
     BUSY)       printf '偏忙：最多 -j%s；再开大任务前先 --wait，或只做单线程/轻量任务。' "$JOBS" ;;
     SATURATED)  printf '已饱和（%s%% 核负载）：现在是 -j%s 的余量，建议先 load.sh --wait --timeout 900，别开构建。' "$LOAD_PCT" "$JOBS" ;;
   esac
+  if [ "${SLOT_USED:-0}" -gt 0 ]; then
+    printf ' 槽位：已预约 %s/%s 线程（build-slot list 看是谁），本次建议最多 -j%s。' "$SLOT_USED" "$MAX_LOAD_DEFAULT" "$JOBS"
+  fi
   if [ "${MEM_PCT:-100}" -lt "$MEM_WARN_PCT" ]; then
     printf ' 内存只剩 %s%%：先别开大内存任务（链接/模拟器/虚拟机）。' "$MEM_PCT"
   fi
@@ -153,7 +177,7 @@ report() {
   echo "== 全局负载（$(date '+%F %T')，$(hostname)） =="
   echo "核心：$NPROC 线程（交互保留 $RESERVE_CORES）  负载：$load1 / $load5 / $load15（1/5/15 分钟）"
   echo "CPU 使用：${CPU_PCT}%   内存可用：${MEM_PCT}%   状态：$STATE（${LOAD_PCT}% 核负载）"
-  echo "建议并行度：-j$JOBS"
+  echo "建议并行度：-j$JOBS（槽位已预约 ${SLOT_USED:-0}/${MAX_LOAD_DEFAULT}）"
   echo "托管自动化会话：${NSESS:-0}"
   [ -n "$SESSIONS" ] && printf '%s\n' "$SESSIONS" | sed 's/^/  - /'
   echo "CPU 占用前 5（本秒实测）："
@@ -181,8 +205,8 @@ json_out() {
     sep=","
   done
   tops+="]"
-  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"load1":%s,"load5":%s,"load15":%s,"cpuPct":%s,"memAvailPct":%s,"state":"%s","jobs":%s,"managedSessions":%s,"top":%s}\n' \
-    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" "$STATE" "$JOBS" "${NSESS:-0}" "$tops"
+  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"load1":%s,"load5":%s,"load15":%s,"cpuPct":%s,"memAvailPct":%s,"state":"%s","jobs":%s,"slotsUsed":%s,"slotsFree":%s,"managedSessions":%s,"top":%s}\n' \
+    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" "$STATE" "$JOBS" "${SLOT_USED:-0}" "${SLOT_FREE:-$MAX_LOAD_DEFAULT}" "${NSESS:-0}" "$tops"
 }
 
 # ---- --wait：等负载回落（给构建前用）----

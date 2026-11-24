@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+# build-slot —— 跨仓库构建槽位「公示 + 协调」（配合 pi-load 用）。
+#
+# 为什么有它：多个项目/多个 agent 会话可能同时开构建，各自 `make -j26` 就合计 52 线程踩满，
+# 交互被拖死。pi-load 只能看「此刻负载」（瞬时、无预约语义）；本脚本提供**预约**：
+# 谁在编、编几个核、什么时候到期，全部落文件，后来的人拿到的是「总预算 - 已预约」。
+#
+# 预算（硬规则 17）：BUDGET = nproc - 2（保留 2 个 P 核给交互，28 线程 ⇒ 26）。
+#
+# 用法：
+#   build-slot                     同 list（人类可读）
+#   build-slot list                在跑的槽位 + 剩余预算（公示）
+#   build-slot brief               一行结论（给 agent 用；写 logs/slots.last）
+#   build-slot json                机器读
+#   build-slot free                只打印剩余可用并行度（整数）：make -j$(build-slot free)
+#   build-slot take <owner> [--jobs N] [--ttl S] [--pid P] [--wait S] [--force] [--quiet]
+#                                  申请槽位；owner 写「项目:任务」（如 y700-elden:kbuild-wifi）
+#                                  --quiet 只打印拿到的整数（给 `-j$(...)`）
+#                                  --wait S  没余量时最多等 S 秒（10s 一探）
+#                                  --force   无视预算强占（仅在确认别的槽位是僵尸时用）
+#   build-slot renew <id> [--ttl S]  续租（长构建默认 2h，超过就 renew 或抬 --ttl）
+#   build-slot drop [<id>|--owner <owner>|--all] [--force]
+#   build-slot run <owner> [--jobs N] [--ttl S] -- <命令...>
+#                                  申请 + 注入并行度环境变量 + 命令结束自动释放
+#                                  （导出 MAKEFLAGS / CARGO_BUILD_JOBS / CMAKE_BUILD_PARALLEL_LEVEL
+#                                    / SLOT_JOBS / SLOT_ID；手动 -j 时用 $SLOT_JOBS）
+#   build-slot reap                清理过期/进程已死的槽位（其它子命令都会先 reap）
+#   build-slot -h|--help
+#
+# 退出码：0 正常；1 无余量/参数错误外的运行失败；2 参数错误；3 无余量（协调：先 list 看谁在占）。
+#
+# 约定：取到槽位后**无论成败都要 drop**（`run` 自动 drop；手动 take 请紧跟 trap 或在最后一条命令后 drop）。
+# 泄漏由 TTL（默认 7200s）+ pid 探活兜底，但仍会在 list 里显示为「疑似僵尸」，占着预算。
+
+set -uo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${BUILD_SLOT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/build-slots}"
+LOG_DIR="$HERE/logs"
+LAST="$LOG_DIR/slots.last"
+RESERVE_CORES=2
+GRACE_SEC=90            # pid 已死后再宽限这么久（acquire 的 shell 可能先退出）
+DEFAULT_TTL=7200
+NPROC="$(nproc 2>/dev/null || echo 4)"
+BUDGET="${BUILD_SLOT_BUDGET:-$(( NPROC > RESERVE_CORES ? NPROC - RESERVE_CORES : 1 ))}"
+
+mkdir -p "$STATE_DIR" "$LOG_DIR" 2>/dev/null
+chmod 700 "$STATE_DIR" 2>/dev/null
+
+now() { date +%s; }
+human_age() { local s=$1; if [ "$s" -lt 60 ]; then echo "${s}s"; elif [ "$s" -lt 3600 ]; then echo "$((s/60))m"; else echo "$((s/3600))h$(( (s%3600)/60 ))m"; fi; }
+
+# 一条槽位 = 一行 TSV：id owner jobs pid started ttl cwd session
+lease_file() { printf '%s/%s.lease' "$STATE_DIR" "$1"; }
+
+lease_field() { # <file> <index(1-based)>
+  cut -f"$2" "$1" 2>/dev/null
+}
+
+# 槽位是否失效：超 TTL，或 pid 已死超过 GRACE
+lease_dead() {
+  local f="$1" id owner jobs pid started ttl
+  IFS=$'\t' read -r id owner jobs pid started ttl _ < "$f" || return 1
+  local age=$(( $(now) - ${started:-0} ))
+  [ "$age" -gt "${ttl:-$DEFAULT_TTL}" ] && { echo "expired"; return 0; }
+  if [ -n "${pid:-}" ] && [ "$pid" != "0" ] && ! kill -0 "$pid" 2>/dev/null; then
+    [ "$age" -gt "$GRACE_SEC" ] && { echo "gone"; return 0; }
+  fi
+  return 1
+}
+
+reap() {
+  local quiet="${1:-}" f id reason
+  for f in "$STATE_DIR"/*.lease; do
+    [ -e "$f" ] || continue
+    reason="$(lease_dead "$f")" || continue
+    id="$(lease_field "$f" 1)"
+    rm -f "$f"
+    [ -n "$quiet" ] || printf 'REAP %s (%s)\n' "$id" "$reason" >&2
+  done
+}
+
+leased_jobs() {
+  local f sum=0 jobs
+  for f in "$STATE_DIR"/*.lease; do
+    [ -e "$f" ] || continue
+    jobs="$(lease_field "$f" 3)"
+    [ -n "$jobs" ] && sum=$(( sum + jobs ))
+  done
+  printf '%s' "$sum"
+}
+
+free_jobs() {
+  local u; u="$(leased_jobs)"
+  local f=$(( BUDGET - u )); [ "$f" -lt 0 ] && f=0
+  printf '%s' "$f"
+}
+
+list_table() { # <verbose?>
+  local f id owner jobs pid started ttl cwd session age u free
+  u="$(leased_jobs)"; free="$(free_jobs)"
+  printf '== 构建槽位（%s，预算 %s = %s 线程 - %s 交互保留；已预约 %s，剩余 %s）==\n' \
+    "$(date '+%F %T')" "$BUDGET" "$NPROC" "$RESERVE_CORES" "$u" "$free"
+  for f in "$STATE_DIR"/*.lease; do
+    [ -e "$f" ] || continue
+    IFS=$'\t' read -r id owner jobs pid started ttl cwd session < "$f"
+    age=$(( $(now) - ${started:-0} ))
+    local flag=""
+    [ "$age" -gt 1800 ] && flag=" ← 存续 >30m：还在编就 renew，已结束就 drop"
+    [ "$age" -gt $(( ${ttl:-$DEFAULT_TTL} * 9 / 10 )) ] && flag=" ← 快到期，主动 renew 或 drop"
+    if [ -n "${pid:-}" ] && [ "${pid:-0}" != "0" ] && ! kill -0 "$pid" 2>/dev/null; then
+      flag=" ← pid $pid 已不在（可能僵尸，确认后 drop --force）"
+    fi
+    printf '  %-28s -j%-3s 已占 %-6s owner=%s pid=%s cwd=%s%s\n' \
+      "$id" "$jobs" "$(human_age "$age")" "$owner" "${pid:-–}" "${cwd:-–}" "$flag"
+    [ -n "${1:-}" ] && printf '      %s\n' "${session:-}" | sed 's/^      $//'
+  done
+  if [ "$u" -eq 0 ]; then echo "  （无在跑槽位）"; fi
+  if [ "$free" -gt 0 ]; then
+    printf '结论：可用 -j%s；开构建前 `build-slot take <项目>:<任务> --jobs N`。\n' "$free"
+  else
+    printf '结论：预算已满，勿再开构建；等上面任一条 drop/TTL 过期，或只做单线程活。\n'
+  fi
+}
+
+brief_line() {
+  local f id owner jobs started age items="" u free
+  u="$(leased_jobs)"; free="$(free_jobs)"
+  for f in "$STATE_DIR"/*.lease; do
+    [ -e "$f" ] || continue
+    IFS=$'\t' read -r id owner jobs _ started _ _ _ < "$f"
+    age=$(( $(now) - ${started:-0} ))
+    items+="${owner}(j${jobs},$(human_age "$age")) "
+  done
+  printf 'SLOTS used=%s/%s free=%s | %s| %s\n' "$u" "$BUDGET" "$free" \
+    "${items:-无槽位 }" \
+    "$([ "$free" -gt 0 ] && echo "可开 -j$free" || echo '已满，勿开新构建')"
+}
+
+json_out() {
+  local f id owner jobs pid started ttl cwd session sep="" items
+  items="["
+  for f in "$STATE_DIR"/*.lease; do
+    [ -e "$f" ] || continue
+    IFS=$'\t' read -r id owner jobs pid started ttl cwd session < "$f"
+    items+="${sep}{\"id\":\"${id}\",\"owner\":\"${owner}\",\"jobs\":${jobs:-0},\"pid\":\"${pid}\",\"ageSec\":$(( $(now) - ${started:-0} )),\"ttl\":${ttl:-$DEFAULT_TTL},\"cwd\":\"${cwd}\"}"
+    sep=","
+  done
+  items+="]"
+  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"budget":%s,"leased":%s,"free":%s,"leases":%s}\n' \
+    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$BUDGET" "$(leased_jobs)" "$(free_jobs)" "$items"
+}
+
+do_take() {   # 设置全局 TAKE_ID / TAKE_JOBS / TAKE_GRANT；静默（错误走 stderr）
+  local owner="" want="$BUDGET" ttl="$DEFAULT_TTL" pid=0 wait_s=0 force=0 quiet=0
+  owner="${1:-}"; shift || true
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --jobs) want="${2:-}"; shift 2 || shift || true ;;
+      --ttl) ttl="${2:-}"; shift 2 || shift || true ;;
+      --pid) pid="${2:-0}"; shift 2 || shift || true ;;
+      --wait) wait_s="${2:-0}"; shift 2 || shift || true ;;
+      --force) force=1; shift ;;
+      --quiet) quiet=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "take: 未知参数 $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$owner" ] || { echo "take: 需要 <owner>（写成 项目:任务）" >&2; exit 2; }
+  case "$want" in ''|*[!0-9]*) echo "take: --jobs 必须是整数" >&2; exit 2 ;; esac
+  reap 1
+
+  local deadline=$(( $(now) + wait_s )) free grant
+  while :; do
+    free="$(free_jobs)"
+    if [ "$free" -ge 1 ] || [ "$force" -eq 1 ]; then break; fi
+    if [ "$(now)" -ge "$deadline" ]; then
+      echo "take: 无余量（预算 $BUDGET 已被占满），未取到槽位。先看谁在占：" >&2
+      list_table >&2
+      exit 3
+    fi
+    [ "$quiet" -eq 1 ] || printf 'take: 无余量，%ss 后重试（最多等到 %s）\n' 10 "$(date -d "@$deadline" '+%T')" >&2
+    sleep 10
+  done
+
+  if [ "$force" -eq 1 ]; then
+    grant="$want"
+    [ "$quiet" -eq 1 ] || printf 'take: --force 强占 -j%s（已超预算 %s：确认别的槽位是僵尸，否则交互会被拖慢）\n' "$grant" "$BUDGET" >&2
+  else
+    grant="$want"; [ "$grant" -gt "$free" ] && grant="$free"
+    if [ "$grant" -lt "$want" ] && [ "$quiet" -eq 0 ]; then
+      printf 'take: 只拿到 -j%s（申请 %s，余量 %s）——不够就等别人 drop，或串行分段编。\n' "$grant" "$want" "$free" >&2
+    fi
+  fi
+
+  local slug
+  slug="$(printf '%s' "$owner" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)"
+  TAKE_ID="$(printf '%s-%s-%s' "$(date +%H%M%S)" "$$" "$slug")"
+  TAKE_JOBS="$grant"; TAKE_OWNER="$owner"; TAKE_TTL="$ttl"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$TAKE_ID" "$owner" "$grant" "$pid" "$(now)" "$ttl" "$(pwd)" "${PI_SESSION_ID:-}" > "$(lease_file "$TAKE_ID")"
+  brief_line | tee "$LAST" >/dev/null
+  return 0
+}
+
+cmd_take() {
+  local quiet=0
+  for a in "$@"; do [ "$a" = "--quiet" ] && quiet=1; done
+  do_take "$@" || return $?
+  if [ "$quiet" -eq 1 ]; then printf '%s' "$TAKE_JOBS"; else
+    printf 'TAKE id=%s -j%s owner=%s（预算 %s，剩余 %s）\n' "$TAKE_ID" "$TAKE_JOBS" "$TAKE_OWNER" "$BUDGET" "$(free_jobs)"
+    printf '  结束务必：build-slot drop %s\n' "$TAKE_ID" >&2
+  fi
+  return 0
+}
+
+cmd_drop() {
+  local id="" owner="" force=0
+  case "${1:-}" in --owner) owner="${2:-}"; shift 2 || shift || true ;; --all) id=ALL; shift ;; esac
+  id="${id:-${1:-}}"; shift || true
+  [ "${1:-}" = "--force" ] && { force=1; shift; }
+  local f dropped=0
+  if [ "$id" = ALL ]; then
+    rm -f "$STATE_DIR"/*.lease; echo "DROP all"; return 0
+  fi
+  if [ -n "$owner" ]; then
+    for f in "$STATE_DIR"/*.lease; do
+      [ -e "$f" ] || continue
+      [ "$(lease_field "$f" 2)" = "$owner" ] || continue
+      local lid; lid="$(lease_field "$f" 1)"
+      rm -f "$f"; dropped=$((dropped+1)); echo "DROP $lid owner=$owner"
+    done
+    [ "$dropped" -eq 0 ] && { echo "drop: 没有 owner=$owner 的槽位" >&2; return 1; }
+    brief_line | tee "$LAST" >/dev/null; return 0
+  fi
+  f="$(lease_file "$id")"
+  if [ ! -e "$f" ]; then
+    # 允许用短 id/owner 前缀
+    local m; m="$(ls "$STATE_DIR" 2>/dev/null | grep -F "$id" | head -1)"
+    [ -n "$m" ] && f="$STATE_DIR/$m"
+  fi
+  [ -e "$f" ] || { echo "drop: 找不到槽位 '$id'（build-slot list 看现有 id）" >&2; return 1; }
+  rm -f "$f"; echo "DROP $(basename "$f" .lease)"
+  brief_line | tee "$LAST" >/dev/null
+}
+
+cmd_renew() {
+  local id="${1:-}" ttl="$DEFAULT_TTL" f
+  shift || true
+  [ "${1:-}" = "--ttl" ] && { ttl="${2:-$DEFAULT_TTL}"; shift 2 || shift || true; }
+  [ -n "$id" ] || { echo "renew: 需要 <id>" >&2; exit 2; }
+  f="$(lease_file "$id")"; [ -e "$f" ] || { echo "renew: 找不到 $id" >&2; exit 1; }
+  local o j p c s
+  IFS=$'\t' read -r _ o j p s _ c s2 < "$f"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$o" "$j" "$p" "$(now)" "$ttl" "$c" "$s2" > "$f"
+  echo "RENEW $id ttl=${ttl}s"
+}
+
+cmd_run() {
+  local owner="${1:-}"; shift || true
+  local jobs="" ttl="$DEFAULT_TTL"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --jobs) jobs="${2:-}"; shift 2 || shift || true ;;
+      --ttl) ttl="${2:-}"; shift 2 || shift || true ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  [ -n "$owner" ] || { echo "run: 需要 <owner>" >&2; exit 2; }
+  [ "$#" -gt 0 ] || { echo "run: 需要 -- <命令...>" >&2; exit 2; }
+  local n id
+  do_take "$owner" ${jobs:+--jobs "$jobs"} --ttl "$ttl" --pid 0 || return $?
+  n="$TAKE_JOBS"; id="$TAKE_ID"
+  trap 'build-slot drop "'"$id"'" >/dev/null 2>&1' EXIT INT TERM
+  export SLOT_JOBS="$n" SLOT_ID="$id"
+  export MAKEFLAGS="${MAKEFLAGS:-} -j$n" CARGO_BUILD_JOBS="$n" CMAKE_BUILD_PARALLEL_LEVEL="$n" NUM_JOBS="$n"
+  printf 'RUN %s -j%s → %s\n' "$owner" "$n" "$*" >&2
+  "$@"
+}
+
+usage() { sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+CMD="list"
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    list|brief|json|free|take|drop|renew|run|reap) CMD="$1"; shift ;;
+    *) CMD="list" ;;
+  esac
+fi
+
+case "$CMD" in
+  list)  reap 1; list_table | tee "$LAST" ;;
+  brief) reap 1; brief_line | tee "$LAST" ;;
+  json)  reap 1; json_out | tee "$LAST" ;;
+  free)  reap 1; printf '%s\n' "$(free_jobs)" ;;
+  reap)  reap; list_table > /dev/null; echo "REAP done: used=$(leased_jobs)/$BUDGET" ;;
+  take)  cmd_take "$@" ;;
+  drop)  cmd_drop "$@" ;;
+  renew) cmd_renew "$@" ;;
+  run)   cmd_run "$@" ;;
+esac
+exit $?

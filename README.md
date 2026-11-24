@@ -17,6 +17,7 @@ projects.conf  **唯一清单**：enabled|目录|额外需求（一行一个会�
 run.sh         拉起会话：门禁（lib.boot_gate_auto）→ 网络探测 → 网关保活 → 逐个 tmux 起 agent
                --all（systemd/开机，读 projects.conf 批量）· 单会话 -C <目录>（pi-ctl 手动）· --now/--force/--request
 load.sh        全局 CPU/内存负载探针（共享判据）：状态 OK/BUSY/SATURATED + 建议 -j + 热点进程；
+build-slot     构建槽位预约板：跨仓库公示谁在编几个核，预算 = nproc-2，take/drop/run/list；
                `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，阶段由 lib.boot_night_phase 按断电时刻派生）：
                23:00 落盘机器态 + 桌面通知 + 只给正在工作的会话发收尾指令；随后催办/硬截断（断电前 15/5 分钟）
@@ -39,7 +40,7 @@ prompt.md       **唯一一份首条指令**（~10 行）：只声明「本次�
                一律让会话自己读 AGENTS.md / README / 技能索引，不在提示词里复写。
                注入时只追加 projects.conf 里的【需求】（有才加；cwd 即项目根，不再附【项目】行）。
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
-logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、summary-<日期>.md、nightly-<日期>.md、archive/
+logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、slots.last、summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
 scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-gate.sh（派发波次门）/
                migrate-state.sh（一次性：旧标记文件 → state/<会话>.json）
@@ -168,6 +169,27 @@ pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动�
 - `--brief` 会写 `logs/load.last`；人类报告含本秒实测前 5 个 CPU 进程（谁在吃核一目了然）。
 - `prompt.md` 已要求：重型构建/批量测试前先 `--brief`，BUSY/SATURATED 先 `--wait`。
 - 外部调用一律套 `timeout -k`（硬规则 14）。
+
+### 构建槽位预约：`build-slot`（2026-11-24）
+
+`load.sh` 只看「此刻负载」，不知道别人**即将**开编。`build-slot` 补预约语义：谁在编、编几个核、何时到期，全落文件；
+后来的人拿到的是「共享预算 26 线程 − 已预约」。`load.sh --jobs` 已自动取「负载」与「已预约」的较大者扣减。
+
+```bash
+build-slot list                                   # 公示板：在跑槽位 + 剩余预算
+build-slot brief                                  # 一行（agent 用；写 logs/slots.last）
+build-slot free                                   # 只剩整数：make -j$(build-slot free)
+build-slot take y700-elden:kbuild-wifi --jobs 16   # 申请；余量不足只批余量，占满则退 3 并打印占用者
+build-slot drop <id>                              # 收工必须释放（不写就用 --owner 批量：drop --owner y700-elden:kbuild-wifi）
+build-slot run ncm:release -- cargo build --release   # 申请+注入并行度环境变量+退出即释放
+build-slot renew <id> --ttl 7200                  # 长构建续租（默认 TTL 2h）
+```
+
+- 预算 = `nproc - 2`（28 线程 ⇒ 26，硬规则 17）；`--force` 只在确认别的槽位是僵尸时用。
+- 状态目录 `${XDG_RUNTIME_DIR}/build-slots/`（重启自清），每条槽位带 TTL + pid 探活，所有子命令先 reap；
+  `list` 会标「快到期」/「pid 已不在，确认后 drop」——看到僵尸槽位别硬等，直接 `drop --force`。
+- `run` 注入：`MAKEFLAGS`、`CARGO_BUILD_JOBS`、`CMAKE_BUILD_PARALLEL_LEVEL`、`NUM_JOBS`、`SLOT_JOBS`/`SLOT_ID`（手写 `-j` 用 `$SLOT_JOBS`）。
+- 约定：**开编前 take、收工后 drop**；拿不到槽位说明真有人在编，先做单线程活或 `take --wait 600`。
 
 ### 为什么要 `residual.sh`（2026-11-14 加的）
 
