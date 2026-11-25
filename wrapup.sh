@@ -9,8 +9,9 @@
 # （state/nightly.<日期>.<阶段> 去重），所以重复触发、手动重跑都安全。
 #
 # 谁被通知：今天被拉起过的所有 tmux 会话（projects.conf 拉起的项目专项 boot-<slug>，
-# 以及手动 pi-ctl 起的 boot-home）。
-#   **不动**你自己手开的交互 pi 会话（终端里那个）——只发桌面通知提醒你落盘。
+# 以及手动 pi-ctl 起的 boot-home）→ nudge.sh 打 tmux；
+# 加 2026-11-25：**用户自己手开的交互 pi 会话也直接投一条**（插件信箱
+# ~/.pi/agent/extensions/pi-mailbox + bin/mailbox-send），不再只弹桌面通知让人自己落盘。
 #
 # 用法：
 #   wrapup.sh                  # = --auto
@@ -128,6 +129,16 @@ NOTIFY_MSG="$(boot_night_msg notify)"
 FINALIZE_MSG="$(boot_night_msg finalize)"
 HARD_MSG="$(boot_night_msg hardstop)"
 
+# ---- 交互会话投递（插件信箱）----
+# tmux 托管会话走 nudge.sh 的 send-keys；用户手开的交互 pi 没有 pane，只能靠
+# ~/.pi/agent/extensions/pi-mailbox（会话侧）+ 本函数调 bin/mailbox-send（投递侧）。
+# 失败一律当「没人可发」处理，绝不让夜间任务因此报错退出。
+mailbox_send() { # mailbox_send <消息>；每投递一条输出一行 "[mailbox] → pid …"
+  local bin="$HOME/.pi/agent/bin/mailbox-send"
+  [ -x "$bin" ] || return 0
+  MAILBOX_FROM="nightly-wrapup" timeout -k 5 20 "$bin" --all 2>/dev/null || true
+}
+
 notify_projects() {
   local s t dirs=() n=0 p cwds=""
   boot_nightly_done notify && { boot_log "夜间收尾：今日 notify 已做过，跳过"; return 0; }
@@ -138,11 +149,12 @@ notify_projects() {
   for s in $(boot_sessions_today); do
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 23:00 收尾：不排 grow_loop"
   done
-  # 你手开的交互 pi 不归脚本管，但至少要提醒到人
-  for p in $(pgrep -x pi 2>/dev/null); do
-    tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qE '^PI_(BOOT_SESSION_ID|GUARD_DIR)=' && continue
-    n=$((n + 1)); cwds="$cwds $(readlink "/proc/$p/cwd" 2>/dev/null | sed "s|$HOME|~|")"
-  done
+  # 用户手开的交互 pi 会话（终端里那个）不归 tmux 管道管，走插件信箱直接注入一条收尾消息
+  # （2026-11-25 起；之前只 ps 计数 + 桌面通知，人在别的窗口时等于没提醒）
+  local mb_out
+  mb_out="$(mailbox_send "$NOTIFY_MSG")"
+  n="$(printf '%s\n' "$mb_out" | grep -c '^\[mailbox\] →' || true)"
+  cwds="$(printf '%s\n' "$mb_out" | sed -n 's/^\[mailbox\] → pid [0-9]*  \(.*\)  [0-9]* 字符$/\1/p' | tr '\n' ' ')"
   # 只通知「真的在工作」的会话：活着 + 日志 BOOT_NIGHT_ACTIVE_MIN 内有增长（lib.boot_night_targets）
   mapfile -t dirs < <(boot_night_targets)
   for s in "${dirs[@]}"; do
@@ -152,7 +164,11 @@ notify_projects() {
   done
   local msg
   msg="夜间收尾 23:00：已落盘 logs/nightly-$today.md；通知了 ${#dirs[@]} 个在工作中的会话；断电 $BREAK_AT"
-  [ "$n" -gt 0 ] && msg="$msg；另有 $n 个手开的交互 pi 会话（$cwds ）需你自己落盘"
+  if [ "$n" -gt 0 ]; then
+    msg="$msg；另外直接给 $n 个手开的交互 pi 会话注入了收尾指令（$cwds）"
+  else
+    msg="$msg；没有在线的手开交互 pi 会话"
+  fi
   boot_notify normal "$msg"
   if [ "${#dirs[@]}" -eq 0 ]; then
     boot_log "夜间收尾：没有在工作中的托管会话，只落盘+桌面通知（不新起会话）"
@@ -163,21 +179,24 @@ notify_projects() {
 }
 
 finalize() {
-  local s dirs=()
+  local s dirs=() mb_out n=0
   boot_nightly_done finalize && { boot_log "夜间收尾：今日 finalize 已做过，跳过"; return 0; }
   if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 给仍在工作中的会话发复核催办：$(boot_night_targets | tr '\n' ' ')"; return 0; fi
   mapfile -t dirs < <(boot_night_targets)
-  if [ "${#dirs[@]}" -eq 0 ]; then boot_log "夜间收尾复核：没有在工作中的托管会话"; boot_nightly_mark finalize; return 0; fi
   for s in $(boot_sessions_today); do
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 收尾复核：不排 grow_loop"
   done
   for s in "${dirs[@]}"; do
+    [ -n "$s" ] || continue
     "$HERE/nudge.sh" -C "$(boot_session_dir_of "$s" || echo "$HOME")" "$FINALIZE_MSG" >/dev/null 2>&1 \
       || boot_log "夜间收尾复核：给 $s 发消息失败（跳过）"
   done
+  # 手开的交互 pi 会话也要催（信箱直投，不再只靠桌面通知）
+  mb_out="$(mailbox_send "$FINALIZE_MSG")"
+  n="$(printf '%s\n' "$mb_out" | grep -c '^\[mailbox\] →' || true)"
   boot_nightly_mark finalize
-  boot_log "夜间收尾复核：已催最后一轮（$FINALIZE_AT，${#dirs[@]} 个在工作中的会话）"
-  boot_alert NOTE "夜间收尾 $FINALIZE_AT：仍有 ${#dirs[@]} 个会话在工作，已催最后一轮（硬截断 $HARD_STOP_AT）"
+  boot_log "夜间收尾复核：已催最后一轮（$FINALIZE_AT，${#dirs[@]} 个托管会话 + $n 个手开交互会话）"
+  boot_alert NOTE "夜间收尾 $FINALIZE_AT：仍有 ${#dirs[@]} 个托管会话 + $n 个手开交互会话在工作，已催最后一轮（硬截断 $HARD_STOP_AT）"
 }
 
 hard_stop() {
@@ -201,6 +220,7 @@ hard_stop() {
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 硬截断：不排 grow_loop"
   done
   "$HERE/nudge.sh" --all "$HARD_MSG" >/dev/null 2>&1 || true
+  mailbox_send "$HARD_MSG" >/dev/null 2>&1 || true   # 手开交互会话也告知要断电了
   sleep "$BOOT_HARD_STOP_GRACE"
   for s in $(boot_sessions_today); do
     [ "$(boot_pane_state "$s")" = alive ] || continue

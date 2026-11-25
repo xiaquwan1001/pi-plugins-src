@@ -5,7 +5,7 @@
 `enabled|目录|额外需求`），把 `enabled=true` 的项目**逐个**拉起成项目专项会话 `boot-<slug>`
 （cwd=项目根，自然吃该仓 `AGENTS.md`/`.pi`）。跨项目的 `boot-home` 只保留**手动** `pi-ctl` 入口。
 自动拉起只发生在「开机了但没人登录桌面」时（登录时 user manager 先起、桌面 session 晚十几秒注册，
-2026-11-19 的教训）；其余一律手动 `pi-ctl`（旧名 pi-run）。夜间 23:00 只往桌面弹一条通知 + 给**正在工作**的会话
+2026-11-19 的教训）；其余一律手动 `pi-ctl`（旧名 pi-run）。夜间 23:00 只往桌面弹一条通知 + 给**正在工作**的会话（含你手开的交互会话，插件信箱直投）
 发一句收尾指令，按断电时刻截断；夜间**不新起、不续接任何会话**（不做「专门跑收尾的 agent」）。
 **首条指令只有一份且很短**：`prompt.md`（~10 行，只声明无人值守 + 指到 AGENTS.md/README/技能，正文不复写流程）；
 环境结论落 `logs/env.last`，每个会话的具体需求写在 `projects.conf` 第三段，不再拼【环境】【上下文】【今日必做】等块。
@@ -315,7 +315,13 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 
 要点：
 
-- 只动**托管会话**（`state/<tag>.<日期>` 标记过的）；**不碰你自己手开的交互 pi 会话**，只发桌面提醒。
+- **托管会话**（`state/<tag>.<日期>` 标记过的）走 `nudge.sh` 打 tmux；**你自己手开的交互 pi 会话**
+  2026-11-25 起也直接收一条收尾指令（插件信箱 `~/.pi/agent/extensions/pi-mailbox` 名册 +
+  `~/.pi/agent/bin/mailbox-send` 投递，发送方默认跳过自动化托管会话，避免和 `nudge.sh` 重复）。
+  注意：只有**本次启动后**加载了 pi-mailbox 扩展的会话在名册里，老会话要重开一次；旧版（这之前）
+  是只弹桌面通知、让人自己落盘。
+- 名册/投递自查：`~/.pi/agent/bin/mailbox-send --list`、`--all -n "…"`（干跑）；
+  投递记录 `~/.pi/agent/mailbox/logs/delivered.log`，会话内 `/mailbox` 看现场。
 - 每个项目会话自己收尾；它派出的子代理（pi-subagents）只能在会话内 steer/停（脚本够不到那层）。
 - 白天手动跑 `wrapup.sh` 是 `preview` 阶段：只落盘，不催不杀。
 - 时刻表只改 `lib.sh`「自动化条件」段的 `BOOT_BREAK_*` / `BOOT_*_LEAD`（timer 的 `23:00/5` 覆盖到 23:55 即可）。
