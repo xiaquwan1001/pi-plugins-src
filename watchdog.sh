@@ -45,6 +45,8 @@ check_session() { # check_session <会话>
       case "$deny" in
         night)
           boot_log "夜间窗口：不续接已停止的 $s" ;;
+        booted)
+          boot_log "不在上电窗口（开机 $(boot_uptime_min) 分钟 / 当前不在 $BOOT_MORNING_FROM-$BOOT_MORNING_TO）：不续接已停止的 $s（要跑：pi-ctl -C $dir）" ;;
         done|loop)
           if [ "$(boot_state_get "$s" skip)" != "$today" ]; then
             boot_state_set "$s" skip "$today"

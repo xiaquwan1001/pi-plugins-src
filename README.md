@@ -30,7 +30,7 @@ pi-ctl         **唯一 CLI**（2026-11-19 合并旧 pi-run / pi-ops；2026-11-2
                run/go/attach/list/status/plan/all/sudo/wrapup/loop/sync/logs；无子命令 = run
                pi-run / pi-ops 是 5 行 shim（实体同样在本目录）
 residual.sh    找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
-agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）+ pi-guard 包裹
+agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）（11-27 起不再包 pi-guard）
 lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析 + projects.conf 解析
                （boot_projects_list/enabled）+ **会话生命周期唯一实现**：
                boot_tmux_up（新建/续接唯一的 tmux 引导）、boot_resume_prompt、boot_revive_blocked
@@ -74,15 +74,14 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
 - ✅ **B1 CLI**：`pi-run` / `pi-ops` / `pi-add` → `pi-ctl`（唯一实体），旧名是 5 行 shim，命令照旧能用。
 - ✅ **B2 脚本收敛**：
   - tmux 引导：run.sh 新建、watchdog 续接 → 唯一 `lib.boot_tmux_up`（原来 3 份拷贝，各修过同一个 `pipe-pane` 坑）。
-  - 续接策略：`lib.boot_revive_blocked`（今日 done / loop off）+ `lib.boot_resume_prompt` 同时给 watchdog 和
-    `pi-guard` 用；guard 以前只看信号，会在你 `--done` 之后照样重启。
+  - 续接策略：`lib.boot_revive_blocked`（今日 done / loop off）+ `lib.boot_resume_prompt`（watchdog 用；
+    2026-11-27 起 pi-guard 已退役。
   - 删掉：`nudge.sh --revive`（无调用者）、watchdog 的定时/停滞兜底 nudge（NUDGE_EVERY_MIN/NUDGE_FALLBACK_MIN 已删，
     续轮归 grow_loop，停滞只留 ALERT）、`revive-failed-capped`/`dead-capped`（并入 `capped.<日期>.<会话>`）。
 - ✅ **B3 状态收敛（2026-11-21 完成）**：12 种标记文件 → 每会话一个 `state/<会话>.json`
   （字段 `session dir tag sid sidPrev launched done day reviveOk reviveFail capped skip userpiSkip size sizeTs staleTs`），
   夜间阶段 → `state/_nightly.json`；旧文件由 `scripts/migrate-state.sh` 合并后归档（`.migrated-<日期>/`）。
-  读取端统一 `lib.boot_state_get/set/init`（flock + 原子写）；pi-guard 改读 `PI_BOOT_STATE_FILE`
-  （旧 `done.<日期>.<tag>` 迁移期仍回退）。
+  读取端统一 `lib.boot_state_get/set/init`（flock + 原子写）；旧 `done.<日期>.<tag>` 迁移期仍回退。
 
 ### 启动条件与 prompt（唯一口径，2026-11-21 统一）
 
@@ -91,9 +90,9 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
 
 | 场景 | 判据 | 拒绝时 |
 |---|---|---|
-| 开机/批量拉起（`run.sh --all`，systemd） | 不在夜间窗口 `BOOT_NIGHT_FROM–TO`（23:00–04:00）；无用户桌面会话；观察 `BOOT_USER_GRACE`(100s) 内也没登录 | 写 NOTE 告警，本轮不拉 |
-| 看门狗续接（10 min） | `lib.boot_revive_deny`：夜间窗口 / 今日已 `--done` / `/loop` 关闭 / 当日次数 ≥ `BOOT_REVIVE_MAX`(3) / 同目录有用户手开的 pi | 记 skip/capped/userpiSkip，不复活 |
-| 崩溃续接（pi-guard，进程内） | 只认信号（SEGV/ABRT/BUS/ILL）+ `state/<会话>.json` 的 `done` + `/loop` 开关 | 直接退出，不重启 |
+| 开机/批量拉起（`run.sh --all`，systemd） | **在上电窗口**（`boot_just_booted`：开机 ≤ `BOOT_UPTIME_MAX_MIN`(120) 分钟，且当前在 `BOOT_MORNING_FROM–TO` 04:00–12:00）；不在夜间窗口；无用户桌面会话；观察 `BOOT_USER_GRACE`(100s) 内也没登录 | 写 NOTE 告警，本轮不拉 |
+| 看门狗续接（10 min） | `lib.boot_revive_deny`：夜间窗口 / **不在上电窗口（`booted`）** / 今日已 `--done` / `/loop` 关闭 / 当日次数 ≥ `BOOT_REVIVE_MAX`(3) / 同目录有用户手开的 pi | 记 skip/capped/userpiSkip，不复活 |
+| ~~崩溃续接（pi-guard，进程内）~~ | **2026-11-27 退役**：pane 里 pi 退出即止，是否重起只看上面的上电窗口 | — |
 | 夜间收尾 | 阶段 = 断电时刻派生：通知 `BOOT_NOTIFY_AT`(23:00) / 催办 = 断电−`BOOT_FINALIZE_LEAD`(15) / 硬截断 = 断电−`BOOT_HARD_STOP_LEAD`(5) | 每阶段每天一次（`state/_nightly.json`） |
 | 手动（`pi-ctl` / `--now` / `--force`） | 跳过全部门禁（用户显式操作） | — |
 
@@ -105,7 +104,7 @@ lead 派生（周末统一后是 23:45 / 23:55）。改时刻只改 lib 这一�
 | 用途 | 生成器 | 内容 |
 |---|---|---|
 | 首条指令 | `lib.boot_prompt_build <目录> [需求] [请求]` | `prompt.md` 正文 + 可选【需求】 |
-| 崩溃/看门狗续接 | `lib.boot_resume_prompt` | 「续接后续做」一段（watchdog 与 pi-guard 共用） |
+| 看门狗续接 | `lib.boot_resume_prompt` | 「续接后续做」一段 |
 | 夜间三段 | `lib.boot_night_msg notify|finalize|hardstop` | 收尾/复核/硬截断（含当日断电时刻） |
 | 手动继续 | `lib.boot_go_prompt` | `pi-ctl go` 的标准口令 |
 
@@ -150,7 +149,7 @@ pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动�
 - 每个被拉起的会话都在 JSON 里写 `launched=<今天>` ⇒ watchdog 与夜间收尾都覆盖到。
 - **pi session id 每次新起一份就换**（2026-11-20）：`run.sh` 调 `lib.boot_sid_new` 生成
   `<会话>-<YYYYMMDD>-<HHMMSS>`，落盘 JSON 的 `sid`（旧 id 留在 `sidPrev`），
-  所以不会「同一天都续当天最早那份」导致上下文越滚越大。**崩溃续接**（watchdog / pi-guard）不换 id。
+  所以不会「同一天都续当天最早那份」导致上下文越滚越大。**看门狗续接**不换 id。
   首条指令不再带【上下文】块；需要旧结论用 `sessfind <关键词>` 翻原文。
 - **不要让两个 agent 改同一批文件**：同一目录只会有一个托管会话（已在跑就 attach/发消息）。
 
@@ -376,7 +375,7 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 - **tmux 会话整个没了 ≠ pane 死了**：`respawn-pane` 对不存在的会话必然非 0（2026-11-14 整夜 8 次
   「续接失败」就是这么来的）。唯一实现在 `lib.boot_tmux_up`（run.sh 新建 / watchdog 续接都走它，
   先 `has-session` 再决定 respawn 还是 new-session；旧的 `nudge.sh --revive` 已删）。
-- **pi-guard 是跨仓依赖**：`~/.local/bin/pi-guard` → `~/hw-stability/scripts/guard/pi-guard.sh`。
-  该链断了 wrapper 会退回直接跑 pi（无崩溃续接）**并写一条 ALERT**。
+- **跨仓依赖已清零（2026-11-27）**：pi-guard（实体在 `~/hw-stability`）退役删除，agent-wrapper 直接 exec pi；
+  `boot_notify` 也改回自带 notify-send（不再转调 hw-notify）。本仓与 hw-stability 现在只有人的层面引用，无代码依赖。
 - **会话名只许 `[A-Za-z0-9_-]`**：slug 化在 `boot_session_resolve`；`.`/`:`/空格会让 `tmux -t` 目标解析出错。
 - **日志会无限长**：`run.sh` 拉起前若某会话日志 > 64MB 就压缩归档到 `logs/archive/`，保留最近 7 份。

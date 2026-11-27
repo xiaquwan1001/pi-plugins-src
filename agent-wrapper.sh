@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# agent-wrapper.sh —— boot-home 里 pi 的统一入口（环境兜底 + 会话钉死 + 崩溃续接）。
+# agent-wrapper.sh —— boot-home 里 pi 的统一入口（环境兜底 + 会话钉死）。
 #
-# 三件事：
+# 两件事：
 #   1. PATH/TMPDIR/node 兜底（systemd 用户 manager 没有 node，pi 启动器会 127 退出）；
 #   2. 会话钉死：只用确定性的 session id，绝不 `--continue`「取当前目录最近会话」。
 #      2026-11-09 事故：boot agent 和你手开的交互 pi 共用 cwd 时，旧实现把用户会话续上、
 #      两个进程写同一份 jsonl，历史被写乱。现在 boot agent 只认状态文件里记的
 #      <会话>-<YYYYMMDD>-<HHMMSS>（run.sh 每次新起一份时换新，见 lib.boot_sid_new）。
-#   3. pi-guard 包裹：本机有内存位翻转导致 pi 静默 SIGSEGV 的历史（11-07 定案），
-#      guard 在信号退出时自动续接（有界），续接必带一条消息，否则 TUI 停在输入框空转。
+#
+# 2026-11-27：删掉 pi-guard 包裹（它实体在 ~/hw-stability，是自动化的唯一跨仓反向依赖；
+#   该崩溃自动重启本是为硬件位翻转准备的，hw-stability 权重已降，不再在自动化链路里续）。
+#   pane 里 pi 退出就退出，由启动窗口决定是否重起（见 lib.boot_just_booted）。
 #
 # 参数原样透传给 pi（run.sh 传 --approve --name boot-home "<首条指令>"）。
 set -uo pipefail
@@ -28,33 +30,15 @@ boot_apply_proxy || true   # 有代理就用；没有就只留 no_proxy
 boot_session_resolve "$PWD"
 BOOT_SID="${PI_BOOT_SESSION_ID:-$(boot_sid_current "$BOOT_SESSION")}"
 export PI_BOOT_SESSION_ID="$BOOT_SID"
-export PI_GUARD_RESUME_SESSION="$BOOT_SID"
 
 PI_BIN="${PI_BIN:-$HOME/.pi/agent/bin/pi}"
-GUARD="${GUARD_BIN:-$HOME/.local/bin/pi-guard}"
 
-# 崩溃续接参数（原 boot-agents.conf 的 GUARD_*，现在固定写死）
-export PI_GUARD_PI_BIN="$PI_BIN"
-export PI_GUARD_DIR="$HOME/.local/share/pi-crash-guard/boot-agents"
-export PI_GUARD_MAX_RESTARTS="${PI_GUARD_MAX_RESTARTS:-3}"
-export PI_GUARD_WINDOW_MIN="${PI_GUARD_WINDOW_MIN:-30}"
-export PI_GUARD_DELAY="${PI_GUARD_DELAY:-10}"
-# 提示语与 watchdog 共用 lib 里那一份（文档没有「按 §三」这种陈旧章节了）
-export PI_GUARD_RESUME_PROMPT="${PI_GUARD_RESUME_PROMPT:-$(boot_resume_prompt)}"
-# 续接否决判据（2026-11-19 统一策略）：guard 读这两个路径——今日 done / loop off 就不重启，
-# 否则会与 watchdog 互相打架（watchdog 认 done，guard 不认，同一会话还是会被拉起来）。
+# 状态文件路径仍导出：会话内脚本（residual.sh / wrapup 等）靠它们定位当前会话状态
 boot_state_init "$BOOT_SESSION" "$PWD" "$BOOT_TAG"
 export PI_BOOT_STATE_DIR="$BOOT_STATE_DIR"
 PI_BOOT_STATE_FILE="$(boot_state_file "$BOOT_SESSION")"; export PI_BOOT_STATE_FILE
 export PI_BOOT_TAG="$BOOT_TAG"
 PI_BOOT_LOOP_FILE="$(boot_loop_state_path "$PWD")"; export PI_BOOT_LOOP_FILE
 
-if [ ! -x "$GUARD" ]; then
-  echo "[agent-wrapper] 未找到 pi-guard（$GUARD），直接跑 pi" >&2
-  # pi-guard 目前实体在 ~/hw-stability/scripts/guard/（已被移出早间巡检范围）：断了不能静默降级
-  boot_alert ALERT "pi-guard 缺失（$GUARD）：$BOOT_SESSION 无崩溃续接，已直接跑 pi"
-  exec "$PI_BIN" --session-id "$BOOT_SID" "$@"
-fi
-
-echo "[agent-wrapper] $(date '+%F %T') guard=$(basename "$GUARD") session=$BOOT_SID node=$(command -v node || echo 未找到) proxy=${https_proxy:-无}" >&2
-exec "$GUARD" --session-id "$BOOT_SID" "$@"
+echo "[agent-wrapper] $(date '+%F %T') session=$BOOT_SID node=$(command -v node || echo 未找到) proxy=${https_proxy:-无}" >&2
+exec "$PI_BIN" --session-id "$BOOT_SID" "$@"

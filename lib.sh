@@ -25,18 +25,11 @@ mkdir -p "$BOOT_LOG_DIR" "$BOOT_STATE_DIR" 2>/dev/null
 boot_log() { printf '[%s] [%s] %s\n' "$(date '+%F %T')" "${BOOT_SESSION:-boot-home}" "$*" | tee -a "$BOOT_RUN_LOG"; }
 boot_alert() { printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$BOOT_ALERTS"; }
 
-# 桌面通知：借用 seat0 会话的环境变量，有图形会话才发
-# 2026-11-19：优先转调 hw-notify（带「点击弹窗跳转/执行动作」能力，稳定性链路的事实标准）；
-#   非硬件类告警只带 open: 动作指向 alerts.log/现场文件。不可用（脚本缺失/无图形会话）降级裸 notify-send。
+# 桌面通知：借用 seat0 会话的环境变量，有图形会话才发。
+# 2026-11-27：与 hw-stability 干净拆分——不再转调 hw-notify（那边权重已降，且这是唯一的
+#   反向依赖）；本脚本自带 notify-send，正文末尾给出 alerts.log 路径，缺失就只写 alerts.log。
 boot_notify() { # boot_notify <级别> <正文>
   printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$BOOT_ALERTS"
-  local hw="$HOME/hw-stability/scripts/heal/hw-notify.sh"
-  if [ -x "$hw" ]; then
-    local sev=normal
-    case "$1" in normal|low) sev=normal ;; *) sev=critical ;; esac
-    setsid -f bash "$hw" --title "pi-boot-agents" --body "$2" --urgency "$sev" \
-      --tag pi-boot-agents --action "open:$BOOT_ALERTS" >/dev/null 2>&1 && return 0
-  fi
   command -v notify-send >/dev/null 2>&1 || return 0
   local sid lead envs=()
   sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk '$4=="seat0"{print $1; exit}')"
@@ -196,6 +189,11 @@ boot_nightly_mark() { # <阶段>
 # pi-ctl 各写一份，改一处要改四处。现在只在本段定义；脚本读常量或调判据函数。
 BOOT_NIGHT_FROM="${BOOT_NIGHT_FROM:-23:00}"          # 夜间窗口：不新起、不复活
 BOOT_NIGHT_TO="${BOOT_NIGHT_TO:-04:00}"
+# 上电窗口（2026-11-27）：自动化的本意只有「早上上电时跑」。硬件不稳重启后补拉已退役，
+# 所以除了夜间窗口，还要满足「开机不久 + 落在晨窗」——晚间的登录/重启不再拉、也不再续接。
+BOOT_MORNING_FROM="${BOOT_MORNING_FROM:-04:00}"
+BOOT_MORNING_TO="${BOOT_MORNING_TO:-12:00}"
+BOOT_UPTIME_MAX_MIN="${BOOT_UPTIME_MAX_MIN:-120}"    # 开机后多少分钟内算「刚上电」
 BOOT_USER_GRACE="${BOOT_USER_GRACE:-100}"            # 自动拉起前观察用户是否登录桌面（秒）
 BOOT_USER_POLL="${BOOT_USER_POLL:-10}"
 BOOT_NOTIFY_AT="${BOOT_NOTIFY_AT:-23:00}"            # 夜间收尾通知时刻
@@ -268,6 +266,10 @@ boot_gate_auto() { # [nowait]
   if boot_in_night; then
     printf '夜间窗口 %s-%s（不新起会话；手动用 --now）' "$BOOT_NIGHT_FROM" "$BOOT_NIGHT_TO"; return 1
   fi
+  if ! boot_just_booted; then
+    printf '不在上电窗口（开机 %s 分钟，须 ≤%s 且落在 %s-%s；手动用 --now）' \
+      "$(boot_uptime_min)" "$BOOT_UPTIME_MAX_MIN" "$BOOT_MORNING_FROM" "$BOOT_MORNING_TO"; return 1
+  fi
   if info="$(boot_user_desktop_session)"; then
     printf '用户已在桌面（session %s）——用户优先' "$info"; return 1
   fi
@@ -283,6 +285,8 @@ boot_gate_auto() { # [nowait]
 boot_revive_deny() { # <会话> <目录>
   local s="$1" dir="$2" why ok ff
   boot_in_night && { printf night; return 0; }
+  # 续接也只在上电窗口内做：pane 白天死了就是死了，不再当天原地复活（2026-11-27 口径）
+  boot_just_booted || { printf booted; return 0; }
   if why="$(boot_revive_blocked "$s" "$dir")"; then
     case "$why" in
       loop*) printf loop ;;
@@ -335,12 +339,28 @@ boot_log_idle_min() { # <会话>
 # 夜间窗口判定：唯一实现（run.sh 门禁、watchdog 不续接、wrapup 收尾共用）
 # 起止时刻由调用方用环境变量覆盖：BOOT_NIGHT_FROM/BOOT_NIGHT_TO（缺省 23:00/04:00）。
 boot_in_night() {
-  local n start end from="${BOOT_NIGHT_FROM:-23:00}" to="${BOOT_NIGHT_TO:-04:00}"
+  boot_in_window "${BOOT_NIGHT_FROM:-23:00}" "${BOOT_NIGHT_TO:-04:00}"
+}
+
+# 时刻窗判定（支持跨午夜）：boot_in_window <HH:MM 起> <HH:MM 止>
+boot_in_window() {
+  local n start end from="$1" to="$2"
   n=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
   start=$(( 10#${from%%:*} * 60 + 10#${from##*:} ))
   end=$(( 10#${to%%:*} * 60 + 10#${to##*:} ))
   if [ "$start" -gt "$end" ]; then [ "$n" -ge "$start" ] || [ "$n" -lt "$end" ]; return $?; fi
   [ "$n" -ge "$start" ] && [ "$n" -lt "$end" ]
+}
+
+boot_uptime_min() { awk '{printf "%d", $1/60}' /proc/uptime 2>/dev/null || printf 999999; }
+
+# 「刚上电」唯一判据：开机后 ≤ BOOT_UPTIME_MAX_MIN 分钟，且此刻落在晨窗内。
+# 自动拉起（run.sh）与续接（watchdog/pi-guard）共用；手动 --now/--force 不走这里。
+boot_just_booted() {
+  local up
+  up="$(boot_uptime_min)"
+  [ "${up:-999999}" -le "$BOOT_UPTIME_MAX_MIN" ] || return 1
+  boot_in_window "$BOOT_MORNING_FROM" "$BOOT_MORNING_TO"
 }
 
 # 今天被拉起过、且未被 --done 标记的会话名清单（watchdog / wrapup / nudge --all 用）
@@ -537,15 +557,15 @@ boot_pi_dir_scan() { # <目录> <managed|user>；返回 0 = 存在该类 pi
 boot_pi_in_dir() { boot_pi_dir_scan "$1" user; }          # 让路：同目录有用户手开的 pi
 boot_managed_pi_in_dir() { boot_pi_dir_scan "$1" managed; } # 新起前：同目录已有托管 pi
 
-# ---- 循环开关（与扩展 ~/.pi/agent/extensions/pi-loop-switch.ts 共用同一个状态文件）----
-# 路径规则必须与那支扩展的 statePath() 一致：cwd 里 [^\w.@-] 连续段压成 _，去首尾 _，取后 120 字符。
+# ---- 循环开关（与 pi-loop-core 扩展共用同一个状态文件）----
+# 路径规则必须与 pi-loop-core 的 statePath() 一致：cwd 里 [^\w.@-] 连续段压成 _，去首尾 _，取后 120 字符。
 # 文件不存在 = 默认开启；`/loop off` 与脚本写 false 等价。
 boot_loop_state_path() {
   local key
   key="$(printf '%s' "$1" | sed 's/[^A-Za-z0-9_.@-][^A-Za-z0-9_.@-]*/_/g; s/^_*//; s/_*$//')"
   [ -n "$key" ] || key=root
   [ "${#key}" -le 120 ] || key="${key: -120}"
-  printf '%s/%s.json' "$HOME/.pi/agent/state/loop-switch" "$key"
+  printf '%s/%s.json' "$HOME/.pi/agent/state/loop-core" "$key"
 }
 
 boot_loop_set() { # boot_loop_set <目录> <true|false> <来源> [说明]
