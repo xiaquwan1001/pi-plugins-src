@@ -10,7 +10,7 @@
 #   load.sh                 人类可读报告（默认）
 #   load.sh --brief         一行结论（给 agent / 脚本用；也写 logs/load.last）
 #   load.sh --jobs          只打印建议并行度（整数）：make -j$(load.sh --jobs)
-#   load.sh --json          JSON（给 fabric/脚本解析）
+#   load.sh --json          JSON（给 fabric/脚本解析；含 mem-slot 内存预算字段）
 #   load.sh --wait [--max-load N] [--timeout S] [--poll S]
 #                           等到 1 分钟负载 ≤ N 再返回 0；超时返回 1
 #   load.sh -h|--help
@@ -19,7 +19,7 @@
 # 外部调用一律套 timeout -k（硬规则 14）：`timeout -k 5 60 load.sh --wait --timeout 45`。
 set -uo pipefail
 
-HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"   # readlink -f：经 ~/.local/bin 符号链接调用也定位真实目录
 LAST="$HERE/logs/load.last"
 RESERVE_CORES=2          # 留给交互的 P 核（硬规则 17）
 MEM_WARN_PCT=8           # 可用内存低于这个百分比就提示先别开大内存任务
@@ -44,6 +44,26 @@ slot_probe() {
 SLOT_USED=0
 SLOT_FREE="$MAX_LOAD_DEFAULT"
 read -r SLOT_USED SLOT_FREE <<< "$(slot_probe)"
+
+# mem-slot 预约（可选依赖；没有脚本就退化为「只看物理可用」）
+# 内存预算与 CPU 分开：CPU 满只是慢，内存满会整机停等（2026-11-26 rust-lld×14 事故）。
+MEM_AVAIL_MB=0 MEM_BUDGET_MB=0 MEM_LEASED_MB=0 MEM_AVAIL_SLOT_MB=0 PSI_FULL10=0
+mem_probe() {
+  local bin=""
+  for c in "$HERE/mem-slot" "$(command -v mem-slot 2>/dev/null)"; do
+    [ -n "$c" ] && [ -x "$c" ] && { bin="$c"; break; }
+  done
+  [ -n "$bin" ] || return 0
+  local j
+  j="$(timeout -k 2 5 "$bin" json 2>/dev/null)" || return 0
+  [ -n "$j" ] || return 0
+  MEM_AVAIL_MB="$(printf '%s' "$j" | sed -n 's/.*"memAvailableMb":\([0-9]*\).*/\1/p')"
+  MEM_BUDGET_MB="$(printf '%s' "$j" | sed -n 's/.*"budget":\([0-9]*\).*/\1/p')"
+  MEM_LEASED_MB="$(printf '%s' "$j" | sed -n 's/.*"leased":\([0-9]*\).*/\1/p')"
+  MEM_AVAIL_SLOT_MB="$(printf '%s' "$j" | sed -n 's/.*"avail":\([0-9]*\).*/\1/p')"
+  PSI_FULL10="$(printf '%s' "$j" | sed -n 's/.*"psiFullAvg10":\([0-9.]*\).*/\1/p')"
+}
+mem_probe
 
 usage() { sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
@@ -155,6 +175,15 @@ advice() {
   if [ "${MEM_PCT:-100}" -lt "$MEM_WARN_PCT" ]; then
     printf ' 内存只剩 %s%%：先别开大内存任务（链接/模拟器/虚拟机）。' "$MEM_PCT"
   fi
+  if [ "${MEM_BUDGET_MB:-0}" -gt 0 ]; then
+    if [ "${MEM_AVAIL_SLOT_MB:-0}" -le 0 ]; then
+      printf ' 内存预算：无余量（已预约 %s/%s MB）—— 勿起链接/模拟器/大测试，先 mem-slot pressure 看是谁。' \
+        "$MEM_LEASED_MB" "$MEM_BUDGET_MB"
+    else
+      printf ' 内存：可申请 %s MB（已预约 %s/%s MB）；起大内存任务前 mem-slot take <项目>:<任务> --mb N。' \
+        "$MEM_AVAIL_SLOT_MB" "$MEM_LEASED_MB" "$MEM_BUDGET_MB"
+    fi
+  fi
 }
 
 brief_line() {
@@ -169,8 +198,10 @@ brief_line() {
     pct="$(printf '%s' "$TOP_PCT" | cut -d' ' -f$((i + 1)))"
     tops+="${c:-?}(${pct}%) "
   done
-  printf 'LOAD %s | %s核 load %s/%s/%s busy=%s%% mem可用=%s%% | 托管会话 %s | 建议 -j%s | 热点: %s| %s\n' \
-    "$STATE" "$NPROC" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" "$NSESS" "$JOBS" "${tops:-无 }" "$(advice)"
+  printf 'LOAD %s | %s核 load %s/%s/%s busy=%s%% mem可用=%s%% | 内存可申请=%sMB 预约=%s/%sMB PSI_full10=%s | 托管会话 %s | 建议 -j%s | 热点: %s| %s\n' \
+    "$STATE" "$NPROC" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" \
+    "${MEM_AVAIL_SLOT_MB:-0}" "${MEM_LEASED_MB:-0}" "${MEM_BUDGET_MB:-0}" "${PSI_FULL10:-0}" \
+    "$NSESS" "$JOBS" "${tops:-无 }" "$(advice)"
 }
 
 report() {
@@ -178,6 +209,9 @@ report() {
   echo "核心：$NPROC 线程（交互保留 $RESERVE_CORES）  负载：$load1 / $load5 / $load15（1/5/15 分钟）"
   echo "CPU 使用：${CPU_PCT}%   内存可用：${MEM_PCT}%   状态：$STATE（${LOAD_PCT}% 核负载）"
   echo "建议并行度：-j$JOBS（槽位已预约 ${SLOT_USED:-0}/${MAX_LOAD_DEFAULT}）"
+  if [ "${MEM_BUDGET_MB:-0}" -gt 0 ]; then
+    echo "内存预算：可申请 ${MEM_AVAIL_SLOT_MB}MB（已预约 ${MEM_LEASED_MB}/${MEM_BUDGET_MB}MB，物理可用 ${MEM_AVAIL_MB}MB，PSI full avg10=${PSI_FULL10:-0}）"
+  fi
   echo "托管自动化会话：${NSESS:-0}"
   [ -n "$SESSIONS" ] && printf '%s\n' "$SESSIONS" | sed 's/^/  - /'
   echo "CPU 占用前 5（本秒实测）："
@@ -205,8 +239,10 @@ json_out() {
     sep=","
   done
   tops+="]"
-  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"load1":%s,"load5":%s,"load15":%s,"cpuPct":%s,"memAvailPct":%s,"state":"%s","jobs":%s,"slotsUsed":%s,"slotsFree":%s,"managedSessions":%s,"top":%s}\n' \
-    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" "$STATE" "$JOBS" "${SLOT_USED:-0}" "${SLOT_FREE:-$MAX_LOAD_DEFAULT}" "${NSESS:-0}" "$tops"
+  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"load1":%s,"load5":%s,"load15":%s,"cpuPct":%s,"memAvailPct":%s,"state":"%s","jobs":%s,"slotsUsed":%s,"slotsFree":%s,"memAvailMb":%s,"memAvailSlotMb":%s,"memLeasedMb":%s,"memBudgetMb":%s,"psiFullAvg10":%s,"managedSessions":%s,"top":%s}\n' \
+    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$load1" "$load5" "$load15" "$CPU_PCT" "$MEM_PCT" "$STATE" "$JOBS" "${SLOT_USED:-0}" "${SLOT_FREE:-$MAX_LOAD_DEFAULT}" \
+    "${MEM_AVAIL_MB:-0}" "${MEM_AVAIL_SLOT_MB:-0}" "${MEM_LEASED_MB:-0}" "${MEM_BUDGET_MB:-0}" "${PSI_FULL10:-0}" \
+    "${NSESS:-0}" "$tops"
 }
 
 # ---- --wait：等负载回落（给构建前用）----

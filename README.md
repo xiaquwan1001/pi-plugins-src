@@ -19,6 +19,8 @@ run.sh         拉起会话：门禁（lib.boot_gate_auto）→ 网络探测 →
 load.sh        全局 CPU/内存负载探针（共享判据）：状态 OK/BUSY/SATURATED + 建议 -j + 热点进程；
 build-slot     构建槽位预约板：跨仓库公示谁在编几个核，预算 = nproc-2，take/drop/run/list；
                `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
+mem-slot       内存预算预约板：跨仓库公示谁要占几 GB，预算 = MemTotal-25%保留，take/drop/run/list；
+               `avail`/`pressure`/`watch`+`timeline`；`pi-load` 是它的 shim
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，阶段由 lib.boot_night_phase 按断电时刻派生）：
                23:00 落盘机器态 + 桌面通知 + 只给正在工作的会话发收尾指令；随后催办/硬截断（断电前 15/5 分钟）
 watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警；阈值见 lib「自动化条件」）
@@ -35,12 +37,12 @@ lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ �
                + **自动化条件与 prompt 唯一实现**：BOOT_* 阈值组、boot_gate_auto、
                boot_night_phase / boot_night_msg / boot_night_targets（只挑在工作的会话）、
                boot_prompt_build、boot_go_prompt
-prompt.md       **唯一一份首条指令**（~10 行）：只声明「本次是无人值守自动化会话」+ 4 条要点
-               （做完整一件事 / CPU 预算 / 收尾与 grow_loop / 夜间收尾）；规则、机制、派发、自续
-               一律让会话自己读 AGENTS.md / README / 技能索引，不在提示词里复写。
+prompt.md       **唯一一份首条指令**（~10 行）：只声明「本次是无人值守自动化会话」+ 5 条要点
+               （父代理默认并行派子代理 / 做完整工单 / CPU·内存预算 / 收尾与 grow_loop / 夜间收尾）；
+               规则、机制、派发细则、自续一律让会话自己读 AGENTS.md / README / 技能索引，不在提示词里复写。
                注入时只追加 projects.conf 里的【需求】（有才加；cwd 即项目根，不再附【项目】行）。
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
-logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、slots.last、summary-<日期>.md、nightly-<日期>.md、archive/
+logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、slots.last、mem-slots.last、mem-timeline.log、summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
 scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-gate.sh（派发波次门）/
                migrate-state.sh（一次性：旧标记文件 → state/<会话>.json）
@@ -191,6 +193,38 @@ build-slot renew <id> --ttl 7200                  # 长构建续租（默认 TTL
 - `run` 注入：`MAKEFLAGS`、`CARGO_BUILD_JOBS`、`CMAKE_BUILD_PARALLEL_LEVEL`、`NUM_JOBS`、`SLOT_JOBS`/`SLOT_ID`（手写 `-j` 用 `$SLOT_JOBS`）。
 - 约定：**开编前 take、收工后 drop**；拿不到槽位说明真有人在编，先做单线程活或 `take --wait 600`。
 
+### 内存预算预约：`mem-slot`（2026-11-26）
+
+起因：一次 `cargo test --tests` 同时起 14 个 `rust-lld`，单个 1.8–4.4GB，峰值 ~24GB，把 30G 内存 + 16G swap
+一起打满，PSI `full avg10` 到 12%，整机停等 1.5 小时。CPU 有 `build-slot` 管「几个核」，但没人管「几 GB」。
+`mem-slot` 补的是同一件事的内存版：**谁要占多少内存先登记，后来的人拿到「总预算 − 已预约」**。
+
+```bash
+mem-slot list                                       # 公示板：槽位 + 实时可用/swap/PSI + 结论
+mem-slot brief                                      # 一行（agent 用；写 logs/mem-slots.last）
+mem-slot avail                                      # 现在还能安全申请多少 MB（整数）
+mem-slot avail --mb 8G                              # 够就 "OK <余量>"，不够 "NO <余量>" + 退 3
+mem-slot take lobcorp:ui-tests --mb 12G --ttl 1800  # 申请；余量不足只批余量，占满退 3 并打印占用者
+mem-slot drop <id>                                  # 收工必须释放
+mem-slot run lobcorp:ui-tests --mb 12G -- cargo test --tests   # 申请+注入 MEM_SLOT_MB+退出即释放
+mem-slot run lobcorp:ui-tests --mb 6G --enforce -- cargo test --tests
+                                                    # 关进 cgroup：超额只杀它自己，不拖整机
+mem-slot pressure                                   # 诊断：PSI + 按进程名聚合 RSS 前 10 + VmSwap 前 8
+mem-slot watch --interval 10                        # 前台采样（10s 粒度，sar 只有 10min 会漏尖峰）
+mem-slot timeline --since 15:00 --spikes            # 回溯：只看压力上升段
+```
+
+- 预算 = `MemTotal − 保留量`，保留量默认按总内存 **25% 现算**（下限 4G），所以换机器不用改脚本；
+  要固定就用 `MEM_SLOT_RESERVE_MB=<保留MB>` 或 `MEM_SLOT_BUDGET=<总额MB>` 覆盖。具体数字永远现取（`mem-slot brief`）。
+  **swap 不计入额度**：zram 是「内存换内存」（压缩后仍占真内存），盘 swap 慢一个量级——都只是冲击垫。
+- 双闸：除了预算余量，`take` 还实时要求 `MemAvailable − 申请量 ≥ 2048MB`，所以别人没登记的常驻大户也会被计入。
+- 预算满时不代表「不能干活」：单线程编辑/读文档照旧，只是别起链接/模拟器/大测试。
+- 状态目录 `${XDG_RUNTIME_DIR}/mem-slots/`（重启自清），TTL 默认 2h + pid 探活；`list` 会把「实测 RSS 超申请值」
+  「存续 >30m」「pid 已不在」标出来——看到僵尸直接 `drop --force`。
+- `--enforce` 用 `systemd-run --user --scope -p MemoryMax=<N>M -p MemorySwapMax=0`：cgroup 内 OOM 杀掉命令本身，
+  实测申请 200M 却要 1.2G 的进程被 rc=137 干掉、整机内存纹丝不动。适合编译/链接这类内存不可预测的批处理。
+- `pi-load --brief/--json` 已并进「内存可申请 / 已预约 / PSI_full10」字段，起活前一条命令就能看全。
+
 ### 为什么要 `residual.sh`（2026-11-14 加的）
 
 仓库里的 `.pi/memory|plans` 只记「已想清楚要做」的待办；**真正被断电/断网掐断的活往往什么都没写**，
@@ -260,8 +294,9 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 4. **逐个拉起**：对 `projects.conf` 里每个 enabled 项目：`tmux new-session -d -s boot-<slug> -c <项目根>`
    跑 `agent-wrapper.sh --approve`；**首条指令 = `prompt.md`（唯一一份，~10 行）+ 清单里的【需求】（有才加）**。
    日志 `logs/boot-<slug>.log`。全部起完统一等 15s 检查 pane 是否已退出。
-5. **agent 自己决定跑什么**（`prompt.md`）：先 `residual.sh` + `git status` + 本仓 memory/plans；
-   做完整的一件事（自测/提交/推送）；构建前按 `load.sh` 的建议并行度；收尾写 `logs/summary-<日期>.md`，
+5. **agent 自己决定跑什么**（`prompt.md`）：先 `residual.sh` + `git status` + 本仓 memory/plans + `subagent({action:"list"})`；
+   把工单拆成互斥 lane **并行派子代理**（`custom.ustc-pool/*`，同仓多 writer 用 worktree，设备/物理操作留父代理），
+   父代理编排 + 独立复核测试；做完自测/提交/推送；构建前按 `load.sh` 的建议并行度；收尾写 `logs/summary-<日期>.md`，
    有活就 `grow_loop`，只剩人工/审批/环境门就写 stop proof 停。
    **重试门（2026-11-20）**：派发前后用 `scripts/dispatch-gate.sh begin/end <项目>:<任务>` 记账。
    429（`all_deployments_in_cooldown`）记 `end … 429` 后冷却 180s 再试；同 key 45 min 内已有 RUNNING
