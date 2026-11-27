@@ -239,17 +239,17 @@ mem-slot timeline --since 15:00 --spikes            # 回溯：只看压力上�
 ### 自续轮：grow_loop 取代看门狗定时自检（2026-11-17）
 
 agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable` 的活就 `grow_loop({after_seconds})` 排下一次唤醒
-（等子代理 900–1800s、等外部异步件 ≤3600s、常规 300s）→ 只剩人工/审批/环境门就写 stop proof 停下。
+（常规 **60s**；等外部异步件 900–1800s，上限 3600s；等子代理不必排轮，完成会原生唤醒）→ 只剩人工/审批/环境门就写 stop proof 停下。
 
-- 依赖包：`pi install npm:@llblab/pi-grow-loop`（`run.sh` 拉起前检查，缺了写 ALERT 不阻断）。
+- 依赖包：`pi-loop-core`（GitHub `xiaquwan1001/pi-loop-core`，npm 同名；2026-11-27 起取代 `@llblab/pi-grow-loop`）。
 - 口径与硬停条件：技能 `pi-autonomous-loop`、全局 `AGENTS.md` 规则 15。
 - watchdog 只剩兜底：`RESUME_PROMPT`（pane 死后续接）；90 分钟停滞只告警（ALERT），不再发提示（2026-11-19 删）。
 - 想停：`nudge.sh --done`（按会话或 `--all`）或在会话里说一句话。
 
 ### 会话内续轮开关 `/loop`（2026-11-19，配合 grow-loop）
 
-`@llblab/pi-grow-loop` 自身没有 slash 命令；`~/.pi/agent/extensions/pi-loop-switch.ts` 补了 `/loop`
-（`status`/`on`/`off`/`toggle`/`kick`），真实状态在 `~/.pi/agent/state/loop-switch/<cwd>.json`，
+`pi-loop-core` 自带 `/loop`
+（`status`/`on`/`off`/`toggle`/`kick`），真实状态在 `~/.pi/agent/state/loop-core/<cwd>.json`，
 任何脚本写 `{"enabled": false}` 即刻生效（文件不存在 = 开启）。自动化三处接线：
 
 | 时机 | 动作 |
