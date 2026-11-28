@@ -60,7 +60,24 @@ npm run check   # 直接 import TS，验证扩展默认导出
 
 `test/harness.mjs` 是一个够用的假宿主：注册表、`getContextUsage`（可随时改 tokens/window）、`sendMessage` 记录、`ui.notify/setStatus` 捕获。
 
+## 排障
+
+```bash
+# 真实宿主上的通路自证（PATHCHECK）：把阈值压到 1%，跑一次 print 模式
+PI_CONTEXT_METER_THRESHOLDS=1 PI_CONTEXT_METER_DEBUG=/tmp/cm.log \
+  pi -p --no-session "只回复两个字：收到" >/dev/null
+cat /tmp/cm.log
+# check known=true ... pct=1.3 fired=[]   ← 判定读到了真实数字
+# inject ok threshold=1 pct=1.3           ← 注入成功
+# check ... fired=[1]                     ← 第二次不再重复注入
+```
+
+`PI_CONTEXT_METER_THRESHOLDS`（如 `1,2`）覆盖默认阈值，`PI_CONTEXT_METER_DEBUG=<文件>` 记录每次判定与注入结果。
+
 ## 已知限制
+
+- **窗口大小来自 provider 声明**（`custom-providers.json` 的 `contextWindow`，本机池里 dsf/dsf2/glm 都是 1,000,000，qwen 262,144）。声明若比上游实际宽松，插件会跟着宽松——真实判据是上游返回 `ContextWindowExceededError` 时回查该字段。
+- 尾部估算（`trailingTokens`）是 pi 实现的，插件只转发；`tokens` 为 null 的窗口期只报未知。
 
 - `getContextUsage()` 的尾部估算是 pi 的事，插件只转发；`tokens` 为 null 的窗口期只报未知。
 - 阈值是**每会话**的，不做跨会话持久化（压缩后再爬升会重发，正是想要的）。

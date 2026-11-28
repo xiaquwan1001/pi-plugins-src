@@ -16,6 +16,8 @@
  * 这时如实报「未知」而不是编一个。
  */
 
+import { appendFileSync } from "node:fs";
+
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /** 阈值 = 规则 23 的判据线（40% 开始准备交接 / 60% 优先收口 / 80% 立即交接）。 */
@@ -30,6 +32,17 @@ export const MEANING: Record<number, string> = {
 };
 
 const STATUS_KEY = "pi-context-meter";
+
+/** 排障用：`PI_CONTEXT_METER_DEBUG=<文件路径>` 时把每次判定的原始读数追加进去。 */
+function debug(line: string): void {
+  const file = process.env.PI_CONTEXT_METER_DEBUG?.trim();
+  if (!file) return;
+  try {
+    appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+  } catch {
+    /* 排障日志失败不影响主流程 */
+  }
+}
 /** 空参数 schema（工具不接受入参；不引 typebox 依赖，pi 的 TSchema 就是普通 JSON-Schema 对象） */
 const EMPTY_PARAMS = { type: "object", properties: {}, additionalProperties: false };
 const STATE_KEY = "context-meter";
@@ -75,10 +88,10 @@ const round1 = (n: number): number => Math.round(n * 10) / 10;
 const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
 
 /** 阈值判读：返回「已过的最高阈值」，没到 40% 返回 null。 */
-export function crossed(percent: number | null): number | null {
+export function crossed(percent: number | null, thresholds: readonly number[] = THRESHOLDS): number | null {
   if (percent === null) return null;
   let hit: number | null = null;
-  for (const t of THRESHOLDS) if (percent >= t) hit = t;
+  for (const t of thresholds) if (percent >= t) hit = t;
   return hit;
 }
 
@@ -113,11 +126,11 @@ export function report(s: Snapshot): string {
 }
 
 /** 自动注入的短提示：只说事实 + 意味着什么，不催、不缩短工作范围。 */
-export function notice(s: Snapshot, threshold: number): string {
+export function notice(s: Snapshot, threshold: number, meaning: Record<number, string> = MEANING): string {
   return [
     `【上下文实测 ${s.percent}%（自动提示，阈值 ${threshold}%）】${fmt(s.tokens as number)} / ${fmt(s.contextWindow)} tokens，`,
     `剩 ${fmt(s.remainingTokens as number)} tokens（${s.remainingPercent}% 可用）。`,
-    MEANING[threshold],
+    meaning[threshold] ?? meaning[40] ?? MEANING[40],
     "（要准确数字随时调 `context_usage`；这条是事实通报，不是要求你停手。）",
   ].join("");
 }
@@ -129,8 +142,20 @@ export type ContextMeterOptions = {
   meaning?: Record<number, string>;
 };
 
+/** 环境变量覆盖阈值（按逗号分隔的百分比，升序；用于冒烟测试与临时调参）。 */
+function envThresholds(): number[] | null {
+  const raw = process.env.PI_CONTEXT_METER_THRESHOLDS?.trim();
+  if (!raw) return null;
+  const parsed = raw
+    .split(",")
+    .map((x) => Number(x.trim()))
+    .filter((x) => Number.isFinite(x) && x > 0 && x <= 100)
+    .sort((a, b) => a - b);
+  return parsed.length > 0 ? parsed : null;
+}
+
 export default function contextMeterExtension(pi: ExtensionAPI, options: ContextMeterOptions = {}): void {
-  const thresholds = options.thresholds ?? THRESHOLDS;
+  const thresholds = options.thresholds ?? envThresholds() ?? THRESHOLDS;
   const meaning = options.meaning ?? MEANING;
 
   /** 本会话已注入过的阈值（session_start 重置）。 */
@@ -156,6 +181,7 @@ export default function contextMeterExtension(pi: ExtensionAPI, options: Context
     const s = snapshot(ctx);
     paint(ctx);
 
+    debug(`check known=${s.known} tokens=${s.tokens} window=${s.contextWindow} pct=${s.percent} fired=[${[...fired]}] thresholds=[${thresholds}]`);
     if (!s.known) return { injected: null, snap: s };
     const percent = s.percent as number;
 
@@ -165,7 +191,7 @@ export default function contextMeterExtension(pi: ExtensionAPI, options: Context
     }
     lastPercent = percent;
 
-    const hit = crossed(percent);
+    const hit = crossed(percent, thresholds);
     const target = hit === null ? null : [...thresholds].filter((t) => t <= hit && !fired.has(t)).pop() ?? null;
     if (target === null) return { injected: null, snap: s };
 
@@ -212,15 +238,17 @@ export default function contextMeterExtension(pi: ExtensionAPI, options: Context
       pi.sendMessage(
         {
           customType: STATE_KEY,
-          content: notice(snap, injected),
+          content: notice(snap, injected, meaning),
           display: true,
           details: { threshold: injected, percent: snap.percent, tokens: snap.tokens, contextWindow: snap.contextWindow },
         },
         { deliverAs: "followUp" },
       );
-    } catch {
+      debug(`inject ok threshold=${injected} pct=${snap.percent}`);
+    } catch (err) {
+      debug(`inject FAILED threshold=${injected} err=${String(err)}`);
       // sendMessage 在不同宿主版本里可能拒绝空闲态投递：降级成 TUI 提示，绝不抛给 agent
-      ctx.ui.notify(notice(snap, injected), "info");
+      ctx.ui.notify(notice(snap, injected, meaning), "info");
     }
   });
 

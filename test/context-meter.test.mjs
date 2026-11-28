@@ -161,3 +161,25 @@ test("report(): 窗口为 0 时不做除法、不产生 NaN", async () => {
   assert.doesNotMatch(text, /NaN/);
   assert.match(text, /未知/);
 });
+
+// ---------------------------------------------------------------- 自定义阈值（回归）
+
+test("crossed 接受自定义阈值（env 覆盖时不能退回 40/60/80）", () => {
+  assert.equal(crossed(1.3, [1]), 1);
+  assert.equal(crossed(1.3), null); // 默认阈值下 1.3% 不跨线
+  assert.equal(crossed(45, [10, 20]), 20);
+});
+
+test("PI_CONTEXT_METER_THRESHOLDS 覆盖生效（真实宿主上就是这么验的）", async () => {
+  process.env.PI_CONTEXT_METER_THRESHOLDS = "1,2";
+  const host = createHost(contextMeter, { tokens: 15_000, contextWindow: 1_000_000 });
+  try {
+    await host.call("session_start", {});
+    await host.turn();
+    assert.equal(host.sent.length, 1);
+    assert.equal(host.sent[0].message.details.threshold, 1);
+  } finally {
+    delete process.env.PI_CONTEXT_METER_THRESHOLDS;
+    host.cleanup();
+  }
+});
