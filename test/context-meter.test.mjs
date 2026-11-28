@@ -183,3 +183,13 @@ test("PI_CONTEXT_METER_THRESHOLDS 覆盖生效（真实宿主上就是这么验�
     host.cleanup();
   }
 });
+
+test("窗口跟随 provider 配置：getContextUsage 报 0 时退回 ctx.model.contextWindow", async () => {
+  const host = createHost(contextMeter, { tokens: 30_000, contextWindow: 100_000 });
+  // 模拟宿主没给窗口（0）的情形
+  host.ctx.getContextUsage = () => ({ tokens: 30_000, contextWindow: 0, percent: null });
+  const res = await host.tool();
+  assert.match(res.content[0].text, /30,000 \/ 100,000/);
+  assert.equal(res.details.contextWindow, 100_000);
+  host.cleanup();
+});

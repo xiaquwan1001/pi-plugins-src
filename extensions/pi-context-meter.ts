@@ -67,7 +67,10 @@ function snapshot(ctx: ExtensionContext): Snapshot {
   }
   const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown";
   const tokens = usage?.tokens ?? null;
-  const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? 0;
+  // 窗口一律跟随 provider 配置（custom-providers.json → better-custom-provider）：
+  // 先用 ctx.getContextUsage() 报的窗口，缺失/为 0 时退回当前 model 的 contextWindow。
+  // 插件自己**不持有**任何窗口常量，改窗口只改 provider 那一处。
+  const contextWindow = usage?.contextWindow || ctx.model?.contextWindow || 0;
   const percent =
     usage?.percent ?? (tokens !== null && contextWindow > 0 ? (tokens / contextWindow) * 100 : null);
   const remainingTokens = tokens !== null && contextWindow > 0 ? Math.max(0, contextWindow - tokens) : null;

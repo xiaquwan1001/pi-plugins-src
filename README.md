@@ -76,7 +76,7 @@ cat /tmp/cm.log
 
 ## 已知限制
 
-- **窗口大小来自 provider 声明**（`custom-providers.json` 的 `contextWindow`，本机池里 dsf/dsf2/glm 都是 1,000,000，qwen 262,144）。声明若比上游实际宽松，插件会跟着宽松——真实判据是上游返回 `ContextWindowExceededError` 时回查该字段。
+- **窗口大小跟随 provider 插件配置**（`custom-providers.json` → `better-custom-provider` 解析出的 `model.contextWindow`；本机池 dsf/dsf2/glm 声明 1,000,000、qwen 262,144）。插件**不持有任何窗口常量**：先用 `getContextUsage().contextWindow`，缺失/为 0 时退回 `ctx.model.contextWindow`。所以校准窗口只改 provider 那一处（改完 `/reload`），插件自动跟随；声明比上游实际宽松时它会跟着宽松，真实判据是上游返回 `ContextWindowExceededError`。
 - 尾部估算（`trailingTokens`）是 pi 实现的，插件只转发；`tokens` 为 null 的窗口期只报未知。
 
 - `getContextUsage()` 的尾部估算是 pi 的事，插件只转发；`tokens` 为 null 的窗口期只报未知。
