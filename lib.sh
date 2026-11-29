@@ -313,9 +313,9 @@ boot_prompt_build() { # <目录> [需求] [请求]
   printf '%s' "$p"
 }
 
-# 手动 `pi-ctl go` 的标准口令（唯一文案）
+# 手动 `pi-ctl go` 的标准口令（唯一文案；纪律不在这里复述，只给「现在做什么」）
 boot_go_prompt() {
-  printf '%s' '【pi-run go】授权继续（标准口令，代替手敲「继续」）：先摸清现状（residual.sh + git status + 本仓 memory/plans，别重复已完成的活），然后自判：还有 local-actionable 的活就继续推并在收尾时 grow_loop 排下一轮；只剩人工/审批/环境门就写 stop proof 停下。不要等我逐条确认。'
+  printf '%s' '【pi-run go】授权继续：按 `~/.pi/agent/AGENTS.md` 规则 15/20/23 与 `rules/session-loop.md` 自判。先摸清现状（residual.sh + git status + 本仓 memory/plans，别重复已完成的活），然后：还有 local-actionable 的活就继续推并在收尾时 grow_loop 排下一轮；只剩人工/审批/环境门就写 stop proof 停下。不要等我逐条确认。'
 }
 
 # ---- 会话运行态：唯一实现（nudge/watchdog/wrapup 原来各一份）----
@@ -413,9 +413,11 @@ boot_tmux_up() { # <会话> <目录> <首条消息>
 }
 
 # 续接提示语：唯一一份（watchdog 与 pi-guard 共用，别再各写一句）
+# 2026-11-29：纪律部分改为引用（AGENTS.md 规则 15/20/21/23 + rules/session-loop.md），
+#   这里只留「续接这一刻要知道的事」（上下文状态、先摸现状、别重做）。
 # 注意：续接续的是**当前这一份**会话（同 sid），不是"今天最早那份"；新起由 run.sh 换 sid。
 boot_resume_prompt() {
-  printf '%s' '你刚被自动化续接（若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。上下文已恢复。先看当前状态（residual.sh / 日志 / `subagent({action:"list"})` 看后台子代理），把卡住或已死的重派或自己接手，别重复已完成的活；本轮收尾：还有 local-actionable 的活就 grow_loop({after_seconds}) 排下一轮（末条消息写 ⟳），只剩人工/审批/环境门就写 stop proof 停机（写 ■ 结束）。'
+  printf '%s' '你刚被自动化续接（上下文已恢复；若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。按 `~/.pi/agent/AGENTS.md` 规则 15/20/21 与 `rules/session-loop.md` 办：先看现状（residual.sh / 日志 / `subagent({action:"list"})` 看后台子代理），卡住或已死的重派或自己接手，别重复已完成的活；收尾按规则 23 报备，还有 local-actionable 的活就 grow_loop 排下一轮，只剩人工/审批/环境门就 stop proof 停机。'
 }
 
 # 自动续接的否决判据（watchdog 与 pi-guard 共用）：返回 0 = 不要续接（原因打到 stdout）

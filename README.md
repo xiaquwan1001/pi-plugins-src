@@ -37,10 +37,12 @@ lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ �
                + **自动化条件与 prompt 唯一实现**：BOOT_* 阈值组、boot_gate_auto、
                boot_night_phase / boot_night_msg / boot_night_targets（只挑在工作的会话）、
                boot_prompt_build、boot_go_prompt
-prompt.md       **唯一一份首条指令**（~10 行）：只声明「本次是无人值守自动化会话」+ 5 条要点
-               （父代理默认并行派子代理 / 做完整工单 / CPU·内存预算 / 收尾与 grow_loop / 夜间收尾）；
-               规则、机制、派发细则、自续一律让会话自己读 AGENTS.md / README / 技能索引，不在提示词里复写。
+prompt.md       **唯一一份首条指令**（~12 行）：只声明「本次是无人值守自动化会话」+ 单一出处链
+               + 3 条本机自动化特有约定（父代理并行 / 一轮做完工单 / summary 台账与夜间收尾）；
+               预算、派发细则、自续、收尾纪律一律按 AGENTS.md 规则与 `rules/*.md` 引用，不在提示词里复写。
                注入时只追加 projects.conf 里的【需求】（有才加；cwd 即项目根，不再附【项目】行）。
+               续接口令与夜间三段在 `lib.sh`（`boot_resume_prompt` / `boot_go_prompt` / `boot_night_msg`），
+               同样是「只写现在做什么 + 纪律指回 AGENTS.md」。
 ansi-strip      洗掉 TUI 转义序列，供 tmux pipe-pane 落盘
 logs/           runner.log、alerts.log、<会话>.log、env.last、load.last、slots.last、mem-slots.last、mem-timeline.log、summary-<日期>.md、nightly-<日期>.md、archive/
 reports/        专项报告（prompt-slim、automation-audit、sudo 方案等）
