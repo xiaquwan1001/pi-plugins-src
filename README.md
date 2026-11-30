@@ -301,7 +301,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
    有活就 `grow_loop`，只剩人工/审批/环境门就写 stop proof 停。
    **重试门（2026-11-20）**：派发前后用 `scripts/dispatch-gate.sh begin/end <项目>:<任务>` 记账。
    429（`all_deployments_in_cooldown`）记 `end … 429` 后冷却 180s 再试；同 key 45 min 内已有 RUNNING
-   只能 `subagent({action:"resume"})`/steer；6h 内满 4 波直接停并写阻塞原因（fabric 时代的教训：
+   只能 `subagent({action:"resume"})`/steer；6h 内满 4 波直接停并写阻塞原因（旧编排时代的教训：
    一条任务因重试堆出 7–8 个同名会话；工具已换 pi-subagents，门保留）。
 6. **watchdog**：看管今天拉起过的所有会话（`state/<tag>.<日期>`，`--done` 标记后跳过）。
    死 → 告警 + 有界续接（成功/失败任一达上限 3 次/天即记 `capped.<日期>.<会话>` 不再拉；

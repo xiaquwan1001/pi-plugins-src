@@ -10,7 +10,7 @@
 #   load.sh                 人类可读报告（默认）
 #   load.sh --brief         一行结论（给 agent / 脚本用；也写 logs/load.last）
 #   load.sh --jobs          只打印建议并行度（整数）：make -j$(load.sh --jobs)
-#   load.sh --json          JSON（给 fabric/脚本解析；含 mem-slot 内存预算字段）
+#   load.sh --json          JSON（给脚本解析；含 mem-slot 内存预算字段）
 #   load.sh --wait [--max-load N] [--timeout S] [--poll S]
 #                           等到 1 分钟负载 ≤ N 再返回 0；超时返回 1
 #   load.sh -h|--help
