@@ -438,7 +438,7 @@ boot_revive_blocked() { # <会话> <目录>
 # systemd user manager 的 PATH 里没有 fnm 托管的 node，pi 启动器是 #!/usr/bin/env node，
 # 缺 node 就是 127 退出；runner/watchdog/wrapper 三者都要过这一关。
 boot_apply_runtime() {
-  # 带上 ~/.pi/agent/bin：sessfind / pi-sessions-for / pi-fabric-archive 都在这里，
+  # 带上 ~/.pi/agent/bin：sessfind / pi-sessions-for / mem / proj-audit 都在这里，
   # systemd 用户的 PATH 不含它（2026-11-18：prompt 里的会话判据与归档命令因此跑不起来）。
   export PATH="$HOME/.pi/agent/bin:$HOME/.local/bin:$HOME/bin:$PATH"
   # 早间 agent 不碰 GNOME keyring（2026-11-17 事故：开机后未登录图形会话时 login
