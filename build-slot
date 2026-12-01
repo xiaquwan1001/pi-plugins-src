@@ -15,6 +15,8 @@
 #   build-slot free                只打印剩余可用并行度（整数）：make -j$(build-slot free)
 #   build-slot take <owner> [--jobs N] [--ttl S] [--pid P] [--wait S] [--force] [--quiet]
 #                                  申请槽位；owner 写「项目:任务」（如 y700-elden:kbuild-wifi）
+#                                  --pid P   登记真实构建进程 pid，它一死 90s 后自动回收
+#                                            （不传 = 未验证槽位，TTL 强制 ≤1800s）
 #                                  --quiet 只打印拿到的整数（给 `-j$(...)`）
 #                                  --wait S  没余量时最多等 S 秒（10s 一探）
 #                                  --force   无视预算强占（仅在确认别的槽位是僵尸时用）
@@ -30,7 +32,11 @@
 # 退出码：0 正常；1 无余量/参数错误外的运行失败；2 参数错误；3 无余量（协调：先 list 看谁在占）。
 #
 # 约定：取到槽位后**无论成败都要 drop**（`run` 自动 drop；手动 take 请紧跟 trap 或在最后一条命令后 drop）。
-# 泄漏由 TTL（默认 7200s）+ pid 探活兜底，但仍会在 list 里显示为「疑似僵尸」，占着预算。
+# 泄漏由 TTL + pid 探活兜底：带 --pid（或 run，自动用自身 pid）的槽位 pid 一死 90s 后自动回收；
+# 不带 --pid 的「未验证」槽位只能靠 TTL，所以它的默认 TTL 收紧到 1800s（2026-12-01）。
+# 为什么收紧：pid=0 的槽位会在别人完全空闲时把 26 线程预算占满 2 小时，agent 读到「剩余 0」
+# 就误判「没 CPU，不能派子代理」。宁可让未验证槽位早点过期，也别让它长期压倒实测负载。
+# 另外：预算余量 = 0 只说明「别再开满载构建」，不代表不能派子代理（子代理几乎不吃 CPU）。
 
 set -uo pipefail
 
@@ -40,7 +46,9 @@ LOG_DIR="$HERE/logs"
 LAST="$LOG_DIR/slots.last"
 RESERVE_CORES=2
 GRACE_SEC=90            # pid 已死后再宽限这么久（acquire 的 shell 可能先退出）
-DEFAULT_TTL=7200
+DEFAULT_TTL=7200        # 带 --pid 的槽位：2h 后再看 pid
+NOPID_TTL=1800          # 未验证槽位（pid=0）：30 min 就过期，避免僵尸预约长期占满预算
+BORROW_SLACK=8          # 预约已满但实测负载低于 BUDGET-BORROW_SLACK 时，按实测放行（不硬拒）
 NPROC="$(nproc 2>/dev/null || echo 4)"
 BUDGET="${BUILD_SLOT_BUDGET:-$(( NPROC > RESERVE_CORES ? NPROC - RESERVE_CORES : 1 ))}"
 
@@ -63,6 +71,9 @@ lease_dead() {
   IFS=$'\t' read -r id owner jobs pid started ttl _ < "$f" || return 1
   local age=$(( $(now) - ${started:-0} ))
   [ "$age" -gt "${ttl:-$DEFAULT_TTL}" ] && { echo "expired"; return 0; }
+  if [ -z "${pid:-}" ] || [ "$pid" = "0" ]; then
+    [ "$age" -gt "$NOPID_TTL" ] && { echo "unverified-stale"; return 0; }
+  fi
   if [ -n "${pid:-}" ] && [ "$pid" != "0" ] && ! kill -0 "$pid" 2>/dev/null; then
     [ "$age" -gt "$GRACE_SEC" ] && { echo "gone"; return 0; }
   fi
@@ -106,6 +117,9 @@ list_table() { # <verbose?>
     IFS=$'\t' read -r id owner jobs pid started ttl cwd session < "$f"
     age=$(( $(now) - ${started:-0} ))
     local flag=""
+    if [ -z "${pid:-}" ] || [ "$pid" = "0" ]; then
+      flag=" ← 未验证（没给 --pid）：${NOPID_TTL}s 后自动过期；还在编就 renew，已结束就 drop"
+    fi
     [ "$age" -gt 1800 ] && flag=" ← 存续 >30m：还在编就 renew，已结束就 drop"
     [ "$age" -gt $(( ${ttl:-$DEFAULT_TTL} * 9 / 10 )) ] && flag=" ← 快到期，主动 renew 或 drop"
     if [ -n "${pid:-}" ] && [ "${pid:-0}" != "0" ] && ! kill -0 "$pid" 2>/dev/null; then
@@ -132,9 +146,19 @@ brief_line() {
     age=$(( $(now) - ${started:-0} ))
     items+="${owner}(j${jobs},$(human_age "$age")) "
   done
-  printf 'SLOTS used=%s/%s free=%s | %s| %s\n' "$u" "$BUDGET" "$free" \
+  printf 'SLOTS used=%s/%s free=%s 未验证=%s | %s| %s\n' "$u" "$BUDGET" "$free" "$(unverified_jobs)" \
     "${items:-无槽位 }" \
     "$([ "$free" -gt 0 ] && echo "可开 -j$free" || echo '已满，勿开新构建')"
+}
+
+unverified_jobs() {
+  local f sum=0 pid jobs
+  for f in "$STATE_DIR"/*.lease; do
+    [ -e "$f" ] || continue
+    IFS=$'\t' read -r _ _ jobs pid _ _ _ _ < "$f" || continue
+    { [ -z "${pid:-}" ] || [ "$pid" = "0" ]; } && sum=$(( sum + ${jobs:-0} ))
+  done
+  printf '%s' "$sum"
 }
 
 json_out() {
@@ -147,8 +171,8 @@ json_out() {
     sep=","
   done
   items+="]"
-  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"budget":%s,"leased":%s,"free":%s,"leases":%s}\n' \
-    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$BUDGET" "$(leased_jobs)" "$(free_jobs)" "$items"
+  printf '{"ts":"%s","nproc":%s,"reserveCores":%s,"budget":%s,"leased":%s,"free":%s,"unverified":%s,"borrowSlack":%s,"leases":%s}\n' \
+    "$(date -Iseconds)" "$NPROC" "$RESERVE_CORES" "$BUDGET" "$(leased_jobs)" "$(free_jobs)" "$(unverified_jobs)" "$BORROW_SLACK" "$items"
 }
 
 do_take() {   # 设置全局 TAKE_ID / TAKE_JOBS / TAKE_GRANT；静默（错误走 stderr）
@@ -170,10 +194,28 @@ do_take() {   # 设置全局 TAKE_ID / TAKE_JOBS / TAKE_GRANT；静默（错误�
   case "$want" in ''|*[!0-9]*) echo "take: --jobs 必须是整数" >&2; exit 2 ;; esac
   reap 1
 
-  local deadline=$(( $(now) + wait_s )) free grant
+  # 未验证槽位默认短 TTL（只影响本次新建的槽位，不动别人的）
+  if [ -z "${pid:-}" ] || [ "$pid" = "0" ]; then
+    [ "$ttl" -gt "$NOPID_TTL" ] && ttl="$NOPID_TTL"
+  fi
+
+  local deadline=$(( $(now) + wait_s )) free grant borrowed=0
   while :; do
     free="$(free_jobs)"
     if [ "$free" -ge 1 ] || [ "$force" -eq 1 ]; then break; fi
+    # 预约满了但实测很闲（多半是别人的僵尸预约）：按实测放行，别把整台机器锁死
+    local _l1 _lc _cap
+    read -r _l1 _ < /proc/loadavg
+    _lc="$(awk -v l="$_l1" 'BEGIN{printf "%d", (l==int(l) ? l : int(l)+1)}')"
+    _cap=$(( BUDGET - _lc ))
+    if [ "$_cap" -ge "$BORROW_SLACK" ]; then
+      grant="$_cap"
+      [ "$quiet" -eq 1 ] || printf 'take: 预约已满但实测 load1=%s（剩余容量 ~%s）：按实测放行 -j%s；确认是僵尸就 drop --force <id>。\n' \
+        "$_l1" "$_cap" "$grant" >&2
+      [ "$grant" -gt "$want" ] && grant="$want"
+      borrowed=1
+      break
+    fi
     if [ "$(now)" -ge "$deadline" ]; then
       echo "take: 无余量（预算 $BUDGET 已被占满），未取到槽位。先看谁在占：" >&2
       list_table >&2
@@ -187,9 +229,11 @@ do_take() {   # 设置全局 TAKE_ID / TAKE_JOBS / TAKE_GRANT；静默（错误�
     grant="$want"
     [ "$quiet" -eq 1 ] || printf 'take: --force 强占 -j%s（已超预算 %s：确认别的槽位是僵尸，否则交互会被拖慢）\n' "$grant" "$BUDGET" >&2
   else
-    grant="$want"; [ "$grant" -gt "$free" ] && grant="$free"
-    if [ "$grant" -lt "$want" ] && [ "$quiet" -eq 0 ]; then
-      printf 'take: 只拿到 -j%s（申请 %s，余量 %s）——不够就等别人 drop，或串行分段编。\n' "$grant" "$want" "$free" >&2
+    if [ "$borrowed" -eq 0 ]; then
+      grant="$want"; [ "$grant" -gt "$free" ] && grant="$free"
+      if [ "$grant" -lt "$want" ] && [ "$quiet" -eq 0 ]; then
+        printf 'take: 只拿到 -j%s（申请 %s，余量 %s）——不够就等别人 drop，或串行分段编。\n' "$grant" "$want" "$free" >&2
+      fi
     fi
   fi
 
@@ -270,7 +314,8 @@ cmd_run() {
   [ -n "$owner" ] || { echo "run: 需要 <owner>" >&2; exit 2; }
   [ "$#" -gt 0 ] || { echo "run: 需要 -- <命令...>" >&2; exit 2; }
   local n id
-  do_take "$owner" ${jobs:+--jobs "$jobs"} --ttl "$ttl" --pid 0 || return $?
+  # pid 用 build-slot 自身：它在整条命令期间都活着，pid 探活因此有效（EXIT trap 也会 drop）
+  do_take "$owner" ${jobs:+--jobs "$jobs"} --ttl "$ttl" --pid $$ || return $?
   n="$TAKE_JOBS"; id="$TAKE_ID"
   trap 'build-slot drop "'"$id"'" >/dev/null 2>&1' EXIT INT TERM
   export SLOT_JOBS="$n" SLOT_ID="$id"

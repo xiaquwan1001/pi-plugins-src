@@ -22,6 +22,9 @@ set -uo pipefail
 HERE="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"   # readlink -f：经 ~/.local/bin 符号链接调用也定位真实目录
 LAST="$HERE/logs/load.last"
 RESERVE_CORES=2          # 留给交互的 P 核（硬规则 17）
+SLOT_SLACK=6             # 预约超出实测再多也只扣这么多（预约 =「即将开编」，不该把闲置机器算满载）
+JOBS_FLOOR_OK_DIV=2      # 空闲(OK)时建议并行度下限 = NPROC/2
+JOBS_FLOOR_BUSY_DIV=4    # 偏忙(BUSY)时下限 = NPROC/4
 MEM_WARN_PCT=8           # 可用内存低于这个百分比就提示先别开大内存任务
 SAMPLE_SEC=1
 
@@ -139,24 +142,40 @@ sample() {
     done | sort -rn | head -5
   )
 
-  # 建议并行度：总核数 - 交互保留 - 其他人已占的核（用 1 分钟负载近似）
+  # 建议并行度：总核数 - 交互保留 - 其他人已占的核
   local other j
   other="$(awk -v l="$load1" 'BEGIN{printf "%d", (l==int(l) ? l : int(l)+1)}')"
   # 占用核数取「1 分钟负载」与「build-slot 已预约」的较大者（不叠加：已开跑的预约本身
-  # 也会体现为负载，相加会把可用度算成三分之一）
-  local occupied; occupied=$(( other > SLOT_USED ? other : SLOT_USED ))
+  # 也会体现为负载，相加会把可用度算成三分之一）。
+  # 预约要钳一下：预约比实测多出 SLOT_SLACK 以上，多半是僵尸/忘 drop 的槽位，
+  # 这时只按 load1+SLOT_SLACK 扣，不把整台机器报成满（2026-12-01：26/26 预约 vs load1=1.8）。
+  local slot_eff=$SLOT_USED
+  if [ "$slot_eff" -gt $(( other + SLOT_SLACK )) ]; then
+    slot_eff=$(( other + SLOT_SLACK )); SLOT_DIVERGED=1
+  fi
+  local occupied; occupied=$(( other > slot_eff ? other : slot_eff ))
   j=$(( NPROC - RESERVE_CORES - occupied ))
-  [ "$j" -lt 1 ] && j=1
-  [ "$j" -gt "$MAX_LOAD_DEFAULT" ] && j="$MAX_LOAD_DEFAULT"
-  JOBS="$j"
 
-  # 状态
+  # 状态（先算状态，再按状态套建议度下限）
   local l100 state
   l100="$(awk -v l="$load1" -v n="$NPROC" 'BEGIN{printf "%d", l*100/n}')"
   if [ "$l100" -lt 50 ]; then state=OK
   elif [ "$l100" -lt 85 ]; then state=BUSY
   else state=SATURATED
   fi
+
+  # 下限：报「还能干多少」而不是「还剩几核」——OK 至少 NPROC/2，BUSY 至少 NPROC/4。
+  # 直接报 -j1 会让 agent 误判「没 CPU，不能派子代理」（子代理几乎不吃 CPU，2026-12-01）。
+  local jmin=1
+  case "$state" in
+    OK)   jmin=$(( NPROC / JOBS_FLOOR_OK_DIV )) ;;
+    BUSY) jmin=$(( NPROC / JOBS_FLOOR_BUSY_DIV )) ;;
+  esac
+  [ "$jmin" -lt 2 ] && jmin=2
+  [ "$j" -lt "$jmin" ] && j="$jmin"
+  [ "$j" -lt 1 ] && j=1
+  [ "$j" -gt "$MAX_LOAD_DEFAULT" ] && j="$MAX_LOAD_DEFAULT"
+  JOBS="$j"
   STATE="$state"
   LOAD_PCT="$l100"
   SESSIONS="$(boot_sessions)"
@@ -165,12 +184,17 @@ sample() {
 
 advice() {
   case "$STATE" in
-    OK)         printf '空闲：可用 -j%s；重活可直接开跑。' "$JOBS" ;;
-    BUSY)       printf '偏忙：最多 -j%s；再开大任务前先 --wait，或只做单线程/轻量任务。' "$JOBS" ;;
+    OK)         printf '空闲：可用 -j%s，重活可直接开跑，也可并行派子代理（子代理几乎不吃 CPU）。' "$JOBS" ;;
+    BUSY)       printf '偏忙：最多 -j%s；再开大任务前先 --wait，或只做单线程/轻量任务；派子代理不受限。' "$JOBS" ;;
     SATURATED)  printf '已饱和（%s%% 核负载）：现在是 -j%s 的余量，建议先 load.sh --wait --timeout 900，别开构建。' "$LOAD_PCT" "$JOBS" ;;
   esac
   if [ "${SLOT_USED:-0}" -gt 0 ]; then
-    printf ' 槽位：已预约 %s/%s 线程（build-slot list 看是谁），本次建议最多 -j%s。' "$SLOT_USED" "$MAX_LOAD_DEFAULT" "$JOBS"
+    if [ "${SLOT_DIVERGED:-0}" -eq 1 ]; then
+      printf ' 槽位：已预约 %s/%s，但与实测负载背离过多（多半是僵尸/忘 drop），本次按实测只扣 load1+%s；确认后 build-slot drop --force。' \
+        "$SLOT_USED" "$MAX_LOAD_DEFAULT" "$SLOT_SLACK"
+    else
+      printf ' 槽位：已预约 %s/%s 线程（build-slot list 看是谁），本次建议最多 -j%s。' "$SLOT_USED" "$MAX_LOAD_DEFAULT" "$JOBS"
+    fi
   fi
   if [ "${MEM_PCT:-100}" -lt "$MEM_WARN_PCT" ]; then
     printf ' 内存只剩 %s%%：先别开大内存任务（链接/模拟器/虚拟机）。' "$MEM_PCT"

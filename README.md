@@ -19,7 +19,7 @@ run.sh         拉起会话：门禁（lib.boot_gate_auto）→ 网络探测 →
 load.sh        全局 CPU/内存负载探针（共享判据）：状态 OK/BUSY/SATURATED + 建议 -j + 热点进程；
 build-slot     构建槽位预约板：跨仓库公示谁在编几个核，预算 = nproc-2，take/drop/run/list；
                `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
-mem-slot       内存预算预约板：跨仓库公示谁要占几 GB，预算 = MemTotal-25%保留，take/drop/run/list；
+mem-slot       内存预算预约板：跨仓库公示谁要占几 GB，预算 = MemTotal-20%保留，take/drop/run/list；
                `avail`/`pressure`/`watch`+`timeline`；`pi-load` 是它的 shim
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，阶段由 lib.boot_night_phase 按断电时刻派生）：
                23:00 落盘机器态 + 桌面通知 + 只给正在工作的会话发收尾指令；随后催办/硬截断（断电前 15/5 分钟）
@@ -168,7 +168,13 @@ pi-ctl all             # 立刻按清单拉起（跳过门禁；等同于手动�
 ```
 
 - 状态：`OK`（<50% 核负载，可直接开跑）/ `BUSY`（50–85%，只用建议 -j 且先 `--wait`）/ `SATURATED`（>85%，别开构建）。
-- 建议 -j = `核数 - 2(交互保留) - ceil(load1 的其余占用)`，上限 26；`--jobs` 直接可用。
+- 建议 -j = `核数 - 2(交互保留) - 占用`，上限 26；`--jobs` 直接可用。占用 = `max(ceil(load1), 已预约)`，
+  但**预约比实测多出 `SLOT_SLACK`(6) 以上只按 `load1+6` 扣**——2026-12-01 两条 `pid=0` 僵尸槽位占满 26/26
+  而实测 `load1=1.8`，旧逻辑报「建议 -j1」，agent 据此误判「没 CPU，不能派子代理」。
+- **建议 -j 有下限**：`OK` 至少 `NPROC/2`(14)、`BUSY` 至少 `NPROC/4`(7)、`SATURATED` 才降到 1。它回答的是
+  「这轮还能干多少」而不是「还剩几核」。
+- **预算/预约余量 = 0 不等于不能干活**：只代表别再开满载构建；单线程编辑、读文档、**派子代理**都不受限
+  （子代理几乎不吃 CPU，2026-12-01 起 `advice()` 也直说这句）。
 - `--brief` 会写 `logs/load.last`；人类报告含本秒实测前 5 个 CPU 进程（谁在吃核一目了然）。
 - `prompt.md` 已要求：重型构建/批量测试前先 `--brief`，BUSY/SATURATED 先 `--wait`。
 - 外部调用一律套 `timeout -k`（硬规则 14）。
@@ -189,8 +195,12 @@ build-slot renew <id> --ttl 7200                  # 长构建续租（默认 TTL
 ```
 
 - 预算 = `nproc - 2`（28 线程 ⇒ 26，硬规则 17）；`--force` 只在确认别的槽位是僵尸时用。
+- **未验证槽位（`take` 不传 `--pid`）的 TTL 强制 ≤ 1800s**（2026-12-01）：没有 pid 就只能等 TTL，默认 2h
+  会让一条忘 drop 的槽位在别人完全空闲时占满预算。`run` 自动用自身 pid，不带这个限制。
+- **预约满了但机器很闲时不硬拒**：`take` 会现读 `load1`，若 `BUDGET − load1 ≥ 8` 就按实测放行（打印提示），
+  而不是退 3 让人干等；真要清干净还是 `drop --force` 僵尸槽位。
 - 状态目录 `${XDG_RUNTIME_DIR}/build-slots/`（重启自清），每条槽位带 TTL + pid 探活，所有子命令先 reap；
-  `list` 会标「快到期」/「pid 已不在，确认后 drop」——看到僵尸槽位别硬等，直接 `drop --force`。
+  `list` 会标「快到期」/「pid 已不在」/「未验证」——看到僵尸槽位别硬等，直接 `drop --force`。
 - `run` 注入：`MAKEFLAGS`、`CARGO_BUILD_JOBS`、`CMAKE_BUILD_PARALLEL_LEVEL`、`NUM_JOBS`、`SLOT_JOBS`/`SLOT_ID`（手写 `-j` 用 `$SLOT_JOBS`）。
 - 约定：**开编前 take、收工后 drop**；拿不到槽位说明真有人在编，先做单线程活或 `take --wait 600`。
 
@@ -215,13 +225,16 @@ mem-slot watch --interval 10                        # 前台采样（10s 粒度�
 mem-slot timeline --since 15:00 --spikes            # 回溯：只看压力上升段
 ```
 
-- 预算 = `MemTotal − 保留量`，保留量默认按总内存 **25% 现算**（下限 4G），所以换机器不用改脚本；
+- 预算 = `MemTotal − 保留量`，保留量默认按总内存 **20% 现算**（下限 3G；2026-12-01 由 25%/4G 放宽），
+  所以换机器不用改脚本；
   要固定就用 `MEM_SLOT_RESERVE_MB=<保留MB>` 或 `MEM_SLOT_BUDGET=<总额MB>` 覆盖。具体数字永远现取（`mem-slot brief`）。
   **swap 不计入额度**：zram 是「内存换内存」（压缩后仍占真内存），盘 swap 慢一个量级——都只是冲击垫。
-- 双闸：除了预算余量，`take` 还实时要求 `MemAvailable − 申请量 ≥ 2048MB`，所以别人没登记的常驻大户也会被计入。
+- 双闸：除了预算余量，`take` 还实时要求 `MemAvailable − 申请量 ≥ 1536MB`（2026-12-01 由 2048 放宽），
+  所以别人没登记的常驻大户也会被计入。
 - 预算满时不代表「不能干活」：单线程编辑/读文档照旧，只是别起链接/模拟器/大测试。
-- 状态目录 `${XDG_RUNTIME_DIR}/mem-slots/`（重启自清），TTL 默认 2h + pid 探活；`list` 会把「实测 RSS 超申请值」
-  「存续 >30m」「pid 已不在」标出来——看到僵尸直接 `drop --force`。
+- 状态目录 `${XDG_RUNTIME_DIR}/mem-slots/`（重启自清），TTL 默认 2h + pid 探活；**未验证槽位（不传 `--pid`）
+  TTL 强制 ≤ 3600s**（2026-12-01）；`list` 会把「实测 RSS 超申请值」「存续 >30m」「pid 已不在」「未验证」标出来
+  ——看到僵尸直接 `drop --force`。
 - `--enforce` 用 `systemd-run --user --scope -p MemoryMax=<N>M -p MemorySwapMax=0`：cgroup 内 OOM 杀掉命令本身，
   实测申请 200M 却要 1.2G 的进程被 rc=137 干掉、整机内存纹丝不动。适合编译/链接这类内存不可预测的批处理。
 - `pi-load --brief/--json` 已并进「内存可申请 / 已预约 / PSI_full10」字段，起活前一条命令就能看全。
@@ -381,3 +394,7 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
   `boot_notify` 也改回自带 notify-send（不再转调 hw-notify）。本仓与 hw-stability 现在只有人的层面引用，无代码依赖。
 - **会话名只许 `[A-Za-z0-9_-]`**：slug 化在 `boot_session_resolve`；`.`/`:`/空格会让 `tmux -t` 目标解析出错。
 - **日志会无限长**：`run.sh` 拉起前若某会话日志 > 64MB 就压缩归档到 `logs/archive/`，保留最近 7 份。
+- **预约板自己会变成瓶颈（2026-12-01）**：两条 `pid=0` 的槽位（手动 take 没给 `--pid`）靠 2h TTL 兜底，
+  实测 `load1=1.8` 却报「剩余 0 / 建议 -j1」，项目 agent 据此判「没 CPU，不能派子代理」。
+  修法三层：未验证槽位 TTL≤30m、`take` 在实测很闲时按实测放行、`load.sh` 把预约钳到 `load1+6` 并给建议度下限。
+  **改预算类脚本后先 `build-slot list`/`pi-load --brief` 自检数字是否与实测自洽**，别只看阈值。

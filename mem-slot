@@ -6,7 +6,7 @@
 # CPU 有 build-slot 管「几个核」，但没人管「几 GB」，所以补这条：谁要占多少内存先登记，
 # 后来的人拿到的是「总预算 - 已预约」，拿不到就别起大内存活（而不是起了之后把机器拖死）。
 #
-# 预算：BUDGET = MemTotal - RESERVE_MB（保留量默认按总内存的 25% 现算，下限 4G；
+# 预算：BUDGET = MemTotal - RESERVE_MB（保留量默认按总内存的 20% 现算，下限 3G；2026-12-01 由 25%/4G 放宽；
 # 可用 MEM_SLOT_RESERVE_MB 覆盖、MEM_SLOT_BUDGET 直接指定总额）。
 #   swap 只当冲击吸收垫，**不计入预算**（zram 是内存换内存，盘 swap 慢，都不能当额度花）。
 #
@@ -18,6 +18,7 @@
 #   mem-slot free                  只打印剩余预算（整数 MB）
 #   mem-slot avail [--mb N]        「现在还能安全申请多少 MB」= min(剩余预算, 可用内存-余量)，给 agent 决策
 #   mem-slot take <owner> --mb N [--ttl S] [--pid P] [--wait S] [--force] [--quiet]
+#                                  --pid P 登记真实进程，pid 一死 90s 后回收；不传 = 未验证槽位，TTL ≤3600s
 #                                 申请内存；owner 写「项目:任务」；--mb 收整数或 8G/512M
 #                                 --quiet 只打印拿到的 MB（给 `--mb $(mem-slot take ... --quiet)`）
 #                                 --wait S 余量不足时最多等 S 秒（10s 一探）
@@ -48,9 +49,10 @@ STATE_DIR="${MEM_SLOT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/mem-slots}"
 LOG_DIR="$HERE/logs"
 LAST="$LOG_DIR/mem-slots.last"
 TIMELINE="$LOG_DIR/mem-timeline.log"
-RESERVE_PCT=25                             # 保留给「非 agent 常驻 + 交互」的比例（不写死绝对值，换机器自动适配）
-RESERVE_MIN_MB=4000                        # 比例算出来太小就兜底到这么多
-MIN_AVAIL_MB=2048                          # 申请时要求「可用内存 - grant」至少还剩这么多
+RESERVE_PCT=20                             # 保留给「非 agent 常驻 + 交互」的比例（2026-12-01 由 25% 放宽；不写死绝对值，换机器自动适配）
+RESERVE_MIN_MB=3072                        # 比例算出来太小就兜底到这么多
+MIN_AVAIL_MB=1536                          # 申请时要求「可用内存 - grant」至少还剩这么多（双闸；2026-12-01 由 2048 放宽）
+NOPID_TTL=3600                             # 未验证槽位（pid=0）的 TTL 上限：1h 后自动过期，别长期压着预算
 PSI_WARN=10                                # memory full avg10 超过这个值就提示整机在停等
 GRACE_SEC=90
 DEFAULT_TTL=7200
@@ -93,6 +95,9 @@ lease_dead() {
   [ "$age" -gt "${ttl:-$DEFAULT_TTL}" ] && { echo "expired"; return 0; }
   if [ -n "${pid:-}" ] && [ "$pid" != "0" ] && ! kill -0 "$pid" 2>/dev/null; then
     [ "$age" -gt "$GRACE_SEC" ] && { echo "gone"; return 0; }
+  fi
+  if [ -z "${pid:-}" ] || [ "$pid" = "0" ]; then
+    [ "$age" -gt "$NOPID_TTL" ] && { echo "unverified-stale"; return 0; }
   fi
   return 1
 }
@@ -164,6 +169,8 @@ list_table() { # <verbose?>
     [ "$age" -gt $(( ${ttl:-$DEFAULT_TTL} * 9 / 10 )) ] && flag+=" ← 快到期，主动 renew 或 drop"
     if [ -n "${pid:-}" ] && [ "${pid:-0}" != "0" ] && ! kill -0 "$pid" 2>/dev/null; then
       flag+=" ← pid $pid 已不在（可能僵尸，确认后 drop --force）"
+    elif [ -z "${pid:-}" ] || [ "${pid:-0}" = "0" ]; then
+      flag+=" ← 未验证（没给 --pid）：${NOPID_TTL}s 后自动过期"
     fi
     printf '  %-28s %-7s 已占 %-6s owner=%s pid=%s 实测=%sMB cwd=%s%s\n' \
       "$id" "$(human_mb "${mb:-0}")" "$(human_age "$age")" "$owner" "${pid:-–}" "$act" "${cwd:-–}" "$flag"
@@ -242,6 +249,10 @@ do_take() {   # 设置全局 TAKE_ID / TAKE_MB / TAKE_GRANT；静默（错误走
   done
   [ -n "$owner" ] || { echo "take: 需要 <owner>（写成 项目:任务）" >&2; exit 2; }
   [ -n "$want" ] && [ "$want" -gt 0 ] || { echo "take: 需要 --mb N（这次要占多少内存）" >&2; exit 2; }
+  # 未验证槽位（pid=0）只靠 TTL 兜底，别让它按默认 2h 压着预算
+  if [ -z "${pid:-}" ] || [ "$pid" = "0" ]; then
+    [ "$ttl" -gt "$NOPID_TTL" ] && ttl="$NOPID_TTL"
+  fi
   reap 1
 
   local deadline=$(( $(now) + wait_s )) free av grant
@@ -349,7 +360,8 @@ cmd_run() {
   [ -n "$mb" ] || { echo "run: 需要 --mb N" >&2; exit 2; }
   [ "$#" -gt 0 ] || { echo "run: 需要 -- <命令...>" >&2; exit 2; }
   local n id
-  do_take "$owner" --mb "$mb" --ttl "$ttl" --pid 0 || return $?
+  # pid 用 mem-slot 自身：它在整条命令期间活着，pid 探活因此有效（EXIT trap 也会 drop）
+  do_take "$owner" --mb "$mb" --ttl "$ttl" --pid $$ || return $?
   n="$TAKE_MB"; id="$TAKE_ID"
   trap 'mem-slot drop "'"$id"'" >/dev/null 2>&1' EXIT INT TERM
   export MEM_SLOT_MB="$n" MEM_SLOT_ID="$id"
