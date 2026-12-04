@@ -408,6 +408,12 @@ bash 侧 `lib.sh` 的 `boot_notify_clock` / `boot_finalize_clock` / `boot_hard_s
 `hard-stop` 只对「未被扩展覆盖」的会话发硬截断/`--done`；扩展覆盖的会话由硬截断消息自己停，
 **不再无差别 kill**（硬切前少一次写坏风险）。
 
+**消息通道（2026-12-04 P1 起）**：`pi-orch msg` / `nudge.sh <消息>` 不再 `tmux send-keys`，统一走
+`mailbox-send`（会话内 `sendUserMessage`，忙时排本轮之后）。打键只是往输入框敲字，会跟用户/扩展抢输入，
+也不保证进上下文；tmux 从此只剩 pty 职责：新建/respawn/attach/日志。
+`capture-pane` 仅剩 `run.sh` 启动后回显一次（人看的，不是判据）。投递出没出，看
+`~/.pi/agent/mailbox/logs/delivered.log` 或 `pi-orch msg -n "…"` 干跑。
+
 自查：
 
 ```bash

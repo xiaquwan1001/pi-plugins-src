@@ -137,8 +137,8 @@ FINALIZE_MSG="$(boot_night_msg finalize)"
 HARD_MSG="$(boot_night_msg hardstop)"
 
 # ---- 交互会话投递（插件信箱）----
-# tmux 托管会话走 nudge.sh 的 send-keys；用户手开的交互 pi 没有 pane，只能靠
-# ~/.pi/agent/extensions/pi-mailbox（会话侧）+ 本函数调 bin/mailbox-send（投递侧）。
+# 托管会话走 pi-orch msg（2026-12-04 P1 起也是 mailbox 会话内投递，不再 send-keys）；
+# 手开的交互 pi 没有 tmux 名册记录，直接按 pid 投（mailbox-send --pid）。
 # 失败一律当「没人可发」处理，绝不让夜间任务因此报错退出。
 mailbox_send() { # mailbox_send <消息>：逐个 pid 投递，跳过已由 pi-nightly 覆盖的会话
   local bin="$HOME/.pi/agent/bin/mailbox-send" msg="${1:-}" pid
@@ -178,7 +178,7 @@ nightly_covered_count() {
 # 只留「扩展没覆盖」的托管会话（扩展覆盖的已由它在会话内投递）
 night_targets_unextended() {
   local s d
-  for s in $(boot_night_targets); do
+  for s in $(boot_sessions_alive); do
     d="$(boot_session_dir_of "$s" || echo "$HOME")"
     if nightly_covers_cwd "$d"; then
       boot_log "夜间收尾：$s 由 pi-nightly 在场内投递，脚本跳过"
@@ -192,7 +192,7 @@ notify_projects() {
   local s t dirs=() n=0 p cwds=""
   boot_nightly_done notify && { boot_log "夜间收尾：今日 notify 已做过，跳过"; return 0; }
   if [ "$DRY_RUN" = "1" ]; then
-    echo "[dry-run] 桌面通知 + 只给正在工作的会话发一句收尾指令：$(boot_night_targets | tr '\n' ' ')"; return 0
+    echo "[dry-run] 桌面通知 + 只给活着的托管会话发一句收尾指令：$(boot_sessions_alive | tr '\n' ' ')"; return 0
   fi
   # 先关掉各会话的 /loop 开关（写状态文件，比 tmux 打键稳）：收了就不该再排续轮
   for s in $(boot_sessions_today); do
@@ -204,7 +204,7 @@ notify_projects() {
   mb_out="$(mailbox_send "$NOTIFY_MSG")"
   n="$(printf '%s\n' "$mb_out" | grep -c '^\[mailbox\] →' || true)"
   cwds="$(printf '%s\n' "$mb_out" | sed -n 's/^\[mailbox\] → pid [0-9]*  \(.*\)  [0-9]* 字符$/\1/p' | tr '\n' ' ')"
-  # 只通知「真的在工作」的会话：活着 + 日志 BOOT_NIGHT_ACTIVE_MIN 内有增长（lib.boot_night_targets）
+  # 只通知还活着的托管会话；忙闲不再由脚本猜（扩展的 followUp 会排队）
   mapfile -t dirs < <(night_targets_unextended)
   for s in "${dirs[@]}"; do
     [ -n "$s" ] || continue
@@ -230,7 +230,7 @@ notify_projects() {
 finalize() {
   local s dirs=() mb_out n=0
   boot_nightly_done finalize && { boot_log "夜间收尾：今日 finalize 已做过，跳过"; return 0; }
-  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 给仍在工作中的会话发复核催办：$(boot_night_targets | tr '\n' ' ')"; return 0; fi
+  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 给仍活着的托管会话发复核催办：$(boot_sessions_alive | tr '\n' ' ')"; return 0; fi
   mapfile -t dirs < <(night_targets_unextended)
   for s in $(boot_sessions_today); do
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 收尾复核：不排 grow_loop"
@@ -306,3 +306,4 @@ case "$MODE" in
 esac
 boot_log "=== 夜间收尾结束（mode=$MODE） ==="
 exit 0
+

@@ -212,7 +212,6 @@ BOOT_HARD_STOP_GRACE="${BOOT_HARD_STOP_GRACE:-90}"   # 硬截断消息发出后�
 BOOT_REVIVE_MAX="${BOOT_REVIVE_MAX:-3}"              # 每会话每日自动续接上限（成功/失败各算）
 BOOT_STALE_ALERT_MIN="${BOOT_STALE_ALERT_MIN:-90}"   # 日志停滞多久告警（不杀）
 BOOT_IDLE_STOP_MIN="${BOOT_IDLE_STOP_MIN:-10}"       # 硬截断时判定「还在干活」的窗口
-BOOT_NIGHT_ACTIVE_MIN="${BOOT_NIGHT_ACTIVE_MIN:-30}" # 夜间只通知「真的在工作」的会话：日志 N 分钟内有增长
 
 boot_hm() { # "HH:MM" → 分钟（允许 24:00 = 1440）
   printf '%s' "$(( 10#${1%%:*} * 60 + 10#${1##*:} ))"
@@ -248,19 +247,13 @@ boot_night_phase() {
   else printf preview; fi
 }
 
-# 夜间收尾的目标：只挑「真的在工作」的会话（pane 活着 + 日志 BOOT_NIGHT_ACTIVE_MIN 内有增长）。
-# 夜间**绝不新起/续接会话**（watchdog 在夜间窗口也不续接；这里只对活着的 pane send-keys）
-# ⇒ 收尾 = 落盘 + 桌面弹窗 + 给在跑的会话一句话，不另拉一个 agent 专门做收尾。
-boot_night_targets() {
-  local s st idle
+# 夜间收尾的目标：**所有还活着的托管会话**（2026-12-04 P1 起不再按「日志空闲分钟」猜忙闲）。
+# 判据与 pi-nightly 扩展一致：进程活着 = 该收尾；忙闲由扩展的 followUp 投递自己处理（忙就排本轮之后）。
+# 夜间**绝不新起/续接会话**（watchdog 在夜间窗口也不续接）。
+boot_sessions_alive() {
+  local s
   for s in $(boot_sessions_today); do
-    st="$(boot_pane_state "$s")"
-    if [ "$st" != "alive" ]; then boot_log "夜间收尾：跳过 $s（$st，不新起）"; continue; fi
-    idle="$(boot_log_idle_min "$s")"
-    if [ "$idle" -gt "$BOOT_NIGHT_ACTIVE_MIN" ]; then
-      boot_log "夜间收尾：跳过 $s（${idle} 分钟没输出，不算在工作）"; continue
-    fi
-    printf '%s\n' "$s"
+    [ "$(boot_pane_state "$s")" = alive ] && printf '%s\n' "$s"
   done
 }
 
