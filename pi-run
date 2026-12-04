@@ -1,8 +1,7 @@
 #!/bin/sh
-# pi-run —— 兼容入口：实体在本仓 pi-ctl（2026-11-19 合并，2026-11-21 收进版本控制）。等价 `pi-ctl run "$@"`。
-# 保留本名是因为 pi-run 已写进几十处文档/脚本/肌肉记忆。
+# pi-run —— 兼容入口：实体在 pi-auto（2026-12-05 统一命名）。等价 `pi-auto run "$@"`。
 case "${1:-}" in
-  -h|--help) exec pi-ctl help ;;
-  run|go|list|status|sudo|wrapup|loop|sync|logs|attach) exec pi-ctl "$@" ;;
-  *) exec pi-ctl run "$@" ;;
+  -h|--help) exec pi-auto help ;;
+  run|go|list|status|sync|logs|attach|msg|done|on|plan|daemon) exec pi-auto "$@" ;;
+  *) exec pi-auto run "$@" ;;
 esac
