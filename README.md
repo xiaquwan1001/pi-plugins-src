@@ -37,7 +37,7 @@ extensions/pi-auto.ts    会话内续轮 + abort/error 的 mailbox 轻推
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
-load.sh / build-slot / mem-slot / residual.sh / scripts/  保留的独立小工具，不参与本服务（预算文档见 BUDGETS.md）
+residual.sh / scripts/    本服务自用的小工具（预算类工具已独立到 ~/pi-plugins/pi-budget）
 logs/                    runner.log / alerts.log / <会话>.log
 ```
 
