@@ -6,7 +6,7 @@
 #   时刻表与文案 = nightly.json（bash 与 pi-nightly 扩展共读），默认通知 23:00 / 催办 23:10 / 硬截断 23:20
 #   （周末：催办 23:45 / 硬截断 23:55；断电由外部电源+BIOS 硬切，本地只管在此之前收手）
 # timer 每 5 分钟触发一次（23:00–23:55），脚本按星期 + 当前时刻选阶段，并且**每阶段每天只做一次**
-# （state/nightly.<日期>.<阶段> 去重），所以重复触发、手动重跑都安全。
+# （state/_nightly.json 去重），所以重复触发、手动重跑都安全。
 #
 # 谁被通知：今天被拉起过的所有 tmux 会话（projects.conf 拉起的项目专项 boot-<slug>，
 # 以及手动 pi-ctl 起的 boot-home）→ nudge.sh 打 tmux；
@@ -154,7 +154,7 @@ mailbox_send() { # mailbox_send <消息>：逐个 pid 投递，跳过已由 pi-n
 # 在场内投递，脚本不要再发给它（避免同一句话投两遍）。逐会话而不是全局，是为了兼容
 # 「同一晚既有装了扩展的新会话、也有没装的旧会话」的过渡期。
 # 心跳目录可用 PI_NIGHTLY_STATE_DIR 覆盖（与扩展同一变量）。
-nightly_hb_dir() { printf '%s' "${PI_NIGHTLY_STATE_DIR:-$HOME/.pi/agent/state/nightly}/heartbeat"; }
+nightly_hb_dir() { printf '%s' "${PI_AUTO_STATE_DIR:-${PI_NIGHTLY_STATE_DIR:-$HOME/.pi/agent/state/auto}}/heartbeat"; }
 nightly_fresh() { [ -f "$1" ] && [ -n "$(find "$1" -mmin -2 -print -quit 2>/dev/null)" ]; }
 nightly_covers_pid() { nightly_fresh "$(nightly_hb_dir)/$1.json"; }
 nightly_covers_cwd() {
