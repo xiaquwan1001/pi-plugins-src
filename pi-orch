@@ -123,14 +123,15 @@ EOF
 # tmux 从此只负责 pty（新建/respawn/attach/日志），不再承载语义。
 send_msg() { # send_msg <会话> <消息> <dry>
   local s="$1" msg="$2" dry="${3:-0}" d bin="$HOME/.pi/agent/bin/mailbox-send" out n
-  [ "$(boot_pane_state "$s")" = alive ] || return 1
   d="$(boot_session_dir_of "$s" || true)"
-  [ -n "$d" ] || { printf '[%s] SKIP %s（无目录记录）\n' "$(date '+%F %T')" "$s" >>"$BOOT_ALERTS"; return 1; }
-  [ -x "$bin" ] || { printf '[%s] SKIP %s（mailbox-send 不存在）\n' "$(date '+%F %T')" "$s" >>"$BOOT_ALERTS"; return 1; }
   if [ "$dry" = "1" ]; then
-    printf '[dry-run] mailbox-send -C %q --include-boot %q（投到该会话上下文，不再打键）\n' "$d" "$msg"
+    printf '[dry-run] %s（%s）→ mailbox-send -C %q --include-boot %q\n' "$s" "$(boot_pane_state "$s")" "${d:-?}" "$msg"
     return 0
   fi
+  [ "$(boot_pane_state "$s")" = alive ] || return 1
+  [ -n "$d" ] || { printf '[%s] SKIP %s（无目录记录）\n' "$(date '+%F %T')" "$s" >>"$BOOT_ALERTS"; return 1; }
+  [ -x "$bin" ] || { printf '[%s] SKIP %s（mailbox-send 不存在）\n' "$(date '+%F %T')" "$s" >>"$BOOT_ALERTS"; return 1; }
+
   out="$(MAILBOX_FROM="pi-orch" timeout -k 5 20 "$bin" -C "$d" --include-boot "$msg" 2>&1)"
   n="$(printf '%s\n' "$out" | grep -c '^\[mailbox\] →' || true)"
   if [ "$n" -eq 0 ]; then

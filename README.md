@@ -422,6 +422,7 @@ ls ~/.pi/agent/state/nightly/heartbeat/    # pi-nightly 心跳（正在跑的会
 cat ~/.pi/agent/state/nightly/wake/*.json  # 明早拉起清单
 ~/.pi/boot-agents/wrapup.sh --inventory    # 只落盘，不碰会话
 ~/.pi/boot-agents/wrapup.sh --dry-run      # 看夜间会做什么
+~/.pi/boot-agents/scripts/gate-nightly.sh  # 门禁：形态/双语时刻/覆盖判据/扩展单测（--full 加 RPC 冒烟）
 journalctl --user -u pi-nightly-wrapup -n 50 --no-pager
 ```
 
