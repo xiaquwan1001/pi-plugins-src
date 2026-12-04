@@ -108,7 +108,7 @@ mem_avail_pct() {
 }
 
 # 托管会话（自动拉起的 tmux 会话）
-boot_sessions() { tmux ls -F '#{session_name}' 2>/dev/null | grep '^boot-' || true; }
+boot_sessions() { tmux ls -F '#{session_name}' 2>/dev/null | grep -E '^(boot|pi-auto)-' || true; }
 
 sample() {
   local -A U0=() S0=()

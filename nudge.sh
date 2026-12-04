@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# nudge.sh —— 兼容 shim（2026-12-04 起实体并入 pi-orch，子命令 msg/list/done）。
-# wrapup.sh 仍按老名字调用；新代码请用 `pi-orch msg|list|done`。
-H="$HOME/.pi/boot-agents"
-exec "$H/pi-orch" nudge "$@"
+# nudge.sh —— 兼容 shim（2026-12-05 起实体并入 pi-auto）。
+# 旧参数 --done/--all/--list/-C/消息 由 pi-auto msg|done|list 解释。
+H="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+case "${1:-}" in
+  --done) shift; exec "$H/pi-auto" "done" "$@" ;;
+  --list|-l) exec "$H/pi-auto" list ;;
+  *) exec "$H/pi-auto" msg "$@" ;;
+esac

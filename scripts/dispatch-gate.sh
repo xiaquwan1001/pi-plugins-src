@@ -13,10 +13,10 @@
 #
 # 退出码：0 可派发 / 3 同 key 已有 RUNNING / 4 冷却中（打印还需等待秒数）/ 5 6h 内波次达上限
 # 环境：DG_MAX_WAVES=4 DG_STALE=2700 DG_COOLDOWN_429=180 DG_COOLDOWN_FAIL=300 DG_COOLDOWN_CRASH=600
-#       DG_STATE_DIR=~/.local/state/pi-boot-agents/dispatch
+#       DG_STATE_DIR=~/.local/state/pi-auto/dispatch
 set -uo pipefail
 
-STATE_DIR=${DG_STATE_DIR:-$HOME/.local/state/pi-boot-agents/dispatch}
+STATE_DIR=${DG_STATE_DIR:-$HOME/.local/state/pi-auto/dispatch}
 MAX_WAVES=${DG_MAX_WAVES:-4}
 STALE=${DG_STALE:-2700}                  # 无 end 的 begin 超过 45 min 视为陈旧（被 crash 掐死）
 COOL_429=${DG_COOLDOWN_429:-180}         # 网关 all_deployments_in_cooldown 的等待

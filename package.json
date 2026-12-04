@@ -1,8 +1,8 @@
 {
-  "name": "pi-boot-agents",
-  "version": "0.1.0",
+  "name": "pi-auto",
+  "version": "0.2.0",
   "private": true,
-  "description": "Unattended-morning orchestration for pi: boot/wrapup scripts, budget slots (build-slot/mem-slot), and the in-session night wrap-up extension.",
+  "description": "Unattended pi project sessions: systemd service launches agents for selected folders; in-session pi-auto extension keeps them moving and uses pi-mailbox for nudges.",
   "type": "module",
   "license": "MIT",
   "author": "Qianhui Xu",
@@ -11,8 +11,7 @@
   },
   "pi": {
     "extensions": [
-      "./extensions/pi-auto.ts",
-      "./extensions/nightly.ts"
+      "./extensions/pi-auto.ts"
     ]
   },
   "scripts": {
