@@ -65,6 +65,24 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1", co
 	};
 }
 
+test("子代理 / async runner 进程不参与（PI_SUBAGENT_PARENT_SESSION、PI_ASYNC_NATIVE_RUNNER）", async () => {
+	const saved = { ...process.env };
+	process.env.PI_SUBAGENT_PARENT_SESSION = "parent-1";
+	const host = createHost();
+	try {
+		// 已有实例已注册；这里直接验证判定函数，避免同一进程里重复注册
+		const mod = await import("../extensions/pi-auto.ts");
+		assert.equal(mod.inChildProcess(), true, "async runner 必须被判为子代理进程");
+		process.env.PI_ASYNC_NATIVE_RUNNER = "1";
+		assert.equal(mod.inChildProcess(), true);
+	} finally {
+		delete process.env.PI_SUBAGENT_PARENT_SESSION;
+		delete process.env.PI_ASYNC_NATIVE_RUNNER;
+		host.cleanup();
+		void saved;
+	}
+});
+
 test("默认开关：无人值守会话 on，手开会话 off（不许静默自己续轮）", async () => {
 	assert.equal(isBootSession({}), false);
 	assert.equal(isBootSession({ PI_BOOT_SESSION_ID: "x" }), true);

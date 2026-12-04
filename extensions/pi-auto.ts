@@ -60,6 +60,20 @@ export function slugFor(cwd: string): string {
 	return clean || "root";
 }
 
+/** 子代理进程（含 pi-subagents 的 async runner）：续轮/收尾都不关它的事，直接不参与。 */
+export function inChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
+	const depth = (v: string | undefined) => Number(v ?? "") >= 1;
+	return (
+		env.PI_SUBAGENT_CHILD === "1" ||
+		depth(env.PI_SUBAGENT_DEPTH) ||
+		depth(env.PI_FABRIC_DEPTH) ||
+		Boolean(env.PI_FABRIC_AGENT_NAME) ||
+		// 2026-12-05 实测：async runner 只设这两个（没有 CHILD/DEPTH），不加它就会在子代理里也开续轮
+		Boolean(env.PI_SUBAGENT_PARENT_SESSION) ||
+		env.PI_ASYNC_NATIVE_RUNNER === "1"
+	);
+}
+
 export function isBootSession(env: NodeJS.ProcessEnv = process.env): boolean {
 	return BOOT_ENV.some((k) => Boolean(env[k]?.trim()));
 }
@@ -109,6 +123,7 @@ function writeState(state: AutoState): void {
 }
 
 export default function (pi: ExtensionAPI) {
+	if (inChildProcess()) return;
 	let state: AutoState | undefined;
 	let inflight = false;
 	let nudgedContext = false;
