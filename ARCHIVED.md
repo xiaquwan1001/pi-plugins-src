@@ -18,7 +18,7 @@ GitHub 只保留 `xiaquwan1001/pi-auto` 一个自研 pi 插件仓。以下仓库
 | `xiaquwan1001/pi-web-search-local` | `plugins/pi-web-search-local/` |
 | `xiaquwan1001/pi-firefox-browser-prompt` | `plugins/pi-firefox-browser-prompt/` |
 | `xiaquwan1001/pi-sessions-index` | `plugins/pi-sessions-index/` |
-| `xiaquwan1001/pi-wechat-assistant-plus` | 已退役，无本地快照（旧仓内容仅作历史） |
+| `xiaquwan1001/pi-wechat-assistant-plus` | `plugins/pi-wechat-assistant-plus/`（已退役，仅历史） |
 
 ## 保留（不删）
 

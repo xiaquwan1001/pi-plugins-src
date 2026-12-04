@@ -16,7 +16,7 @@
 | `pi-web-search-local/` | `xiaquwan1001/pi-web-search-local` | 多后端搜索/抓取 |
 | `pi-firefox-browser-prompt/` | `xiaquwan1001/pi-firefox-browser-prompt` | 浏览器指引懒加载 |
 | `pi-sessions-index/` | `xiaquwan1001/pi-sessions-index` | 会话索引 / sessidx |
-| （无快照） | `xiaquwan1001/pi-wechat-assistant-plus` | 已退役，仅归档旧仓 |
+| `pi-wechat-assistant-plus/` | `xiaquwan1001/pi-wechat-assistant-plus` | 已退役的旧增强层（仅历史） |
 
 - 快照清单与提交号：`MANIFEST.tsv`。
 - 各目录保留自己的 `package.json`/README/测试；不在本仓根做 npm workspace 聚合，避免和 `pi-auto` 自身包冲突。
