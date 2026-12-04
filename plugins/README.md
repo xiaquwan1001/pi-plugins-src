@@ -34,4 +34,5 @@ git commit -m "chore(plugins): sync pi-mailbox @ <commit>" && git push
 ```
 
 - 快照只含**已提交**内容（`git archive HEAD`），未提交改动不会进本仓。
+- 原独立仓已 archive，`git push` 会失败；新改动在本地仓提交后，用上面的 sync 流程进 `pi-auto`。
 - `MANIFEST.tsv` 记录每个目录对应的原仓库与提交号；`--list` 看可用名字。
