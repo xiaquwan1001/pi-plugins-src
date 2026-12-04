@@ -7,7 +7,7 @@ export function createHost(extension, opts = {}) {
 	const { cwd, sessionId = "sess-1", mode = "tui", immediate = false } = opts;
 	const dir = mkdtempSync(join(tmpdir(), "pi-nightly-"));
 	process.env.PI_CODING_AGENT_DIR = dir;
-	process.env.PI_NIGHTLY_STATE_DIR = join(dir, "state", "nightly");
+	process.env.PI_AUTO_STATE_DIR = join(dir, "state", "auto");
 
 	const registrations = { tools: {}, commands: {}, events: {} };
 	const sent = [];
@@ -74,6 +74,7 @@ export function createHost(extension, opts = {}) {
 		cleanup: () => {
 			delete process.env.PI_CODING_AGENT_DIR;
 			delete process.env.PI_NIGHTLY_STATE_DIR;
+		delete process.env.PI_AUTO_STATE_DIR;
 			rmSync(dir, { recursive: true, force: true });
 		},
 	};

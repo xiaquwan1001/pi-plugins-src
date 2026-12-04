@@ -127,8 +127,19 @@ function agentDir(): string {
 	return process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
 }
 
+/** 唯一状态根（与 pi-auto 同一份）：`state/auto/`。 */
 export function nightlyRoot(): string {
-	return process.env.PI_NIGHTLY_STATE_DIR?.trim() || path.join(agentDir(), "state", "nightly");
+	return process.env.PI_AUTO_STATE_DIR?.trim() || process.env.PI_NIGHTLY_STATE_DIR?.trim() || path.join(agentDir(), "state", "auto");
+}
+
+/** 过渡期：服务脚本仍读 `state/nightly/`，心跳与 wake 双写（2026-12 内删）。 */
+export function legacyRoot(): string {
+	return path.join(agentDir(), "state", "nightly");
+}
+
+function writeBoth(rel: string, value: unknown): void {
+	writeJson(path.join(nightlyRoot(), rel), value);
+	writeJson(path.join(legacyRoot(), rel), value);
 }
 
 export function configPath(): string {
@@ -255,7 +266,7 @@ function touchWake(ctx: ExtensionContext, phase: Phase): WakeEntry {
 		note: sameDay ? (prev?.note ?? "") : "",
 		at: new Date().toISOString(),
 	};
-	writeJson(wakePath(slug), entry);
+	writeBoth(path.join("wake", `${safeId(slug)}.json`), entry);
 	return entry;
 }
 
@@ -273,7 +284,7 @@ function writeWake(ctx: ExtensionContext, patch: { status: WakeEntry["status"]; 
 		note: patch.note,
 		at: new Date().toISOString(),
 	};
-	writeJson(wakePath(slug), entry);
+	writeBoth(path.join("wake", `${safeId(slug)}.json`), entry);
 	return entry;
 }
 
@@ -297,7 +308,7 @@ export default function piNightly(pi: ExtensionAPI, options: NightlyOptions = {}
 
 	const heartbeat = (ctx: ExtensionContext): void => {
 		const file = path.join(nightlyRoot(), "heartbeat", `${process.pid}.json`);
-		writeJson(file, {
+		writeBoth(path.join("heartbeat", `${process.pid}.json`), {
 			pid: process.pid,
 			sessionId: ctx.sessionManager.getSessionId(),
 			sessionFile: ctx.sessionManager.getSessionFile?.() ?? null,

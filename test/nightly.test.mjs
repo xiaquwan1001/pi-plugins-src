@@ -106,7 +106,7 @@ test("session_start 落在 notify：注入一次、写 wake、不重复（不碰
 		// notify 阶段不再替 agent 关续轮开关（2026-12-05：只有 hardstop 才强制关闭）
 		assert.equal(existsSync(join(host.dir, "state", "loop-core")), false, "不应再写 loop-core 的内部状态");
 
-		const wakeFile = join(host.dir, "state", "nightly", "wake", "proj-alpha.json");
+		const wakeFile = join(host.dir, "state", "auto", "wake", "proj-alpha.json");
 		const wake = JSON.parse(readFileSync(wakeFile, "utf8"));
 		assert.equal(wake.status, "unknown", "notify 只证明「还活着」，不应替 agent 决定明天要做什么");
 		assert.equal(wake.cwd, "/tmp/proj-alpha");
@@ -159,7 +159,7 @@ test("白天预览阶段：不注入任何东西", async () => {
 	try {
 		await host.call("session_start");
 		assert.equal(host.sent.length, 0);
-		assert.equal(existsSync(join(host.dir, "state", "nightly", "wake", "proj-gamma.json")), false);
+		assert.equal(existsSync(join(host.dir, "state", "auto", "wake", "proj-gamma.json")), false);
 		assert.equal(host.status["pi-nightly"], "night 23:00");
 	} finally {
 		host.cleanup();
@@ -174,7 +174,7 @@ test("night_wake: need-followup / done 两种登记", async () => {
 		await host.call("session_start");
 		const need = await host.tool("night_wake", { tomorrow: "把战斗数值表迁完" });
 		assert.match(need.content[0].text, /明早拉起/);
-		const file = join(host.dir, "state", "nightly", "wake", "proj-delta.json");
+		const file = join(host.dir, "state", "auto", "wake", "proj-delta.json");
 		assert.equal(JSON.parse(readFileSync(file, "utf8")).status, "need-followup");
 		assert.equal(JSON.parse(readFileSync(file, "utf8")).note, "把战斗数值表迁完");
 
