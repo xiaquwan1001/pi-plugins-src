@@ -1,0 +1,13 @@
+[Unit]
+Description=limbus-auto 明早真机跑批接力（pi-auto plan 条目 2026-12-05 07:40）
+Documentation=file://%h/.pi/boot-agents/scripts/limbus-morning-brief.md
+After=network-online.target
+Wants=network-online.target litellm-proxy.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.pi/boot-agents/scripts/limbus-morning.sh
+TimeoutStartSec=1200
+Nice=5
+StandardOutput=journal
+StandardError=journal

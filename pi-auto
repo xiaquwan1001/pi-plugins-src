@@ -308,8 +308,10 @@ cmd_plan() {
         echo "今日补充已设置（明天自动清空）：$text"
         # 新的一天/新的补充 = 重新授权：清掉 enabled 项目当天的 retired
         local en dir req
+        # 2026-12-04：末尾条目 enabled=false 时 `[ ... ] && cmd` 会让整个函数返回 1（假失败），
+        # 调用方（scripts/limbus-morning.sh）会把它当「写今日补充失败」⇒ 改成 if 语义。
         while IFS=$'\t' read -r en dir req; do
-          [ "$en" = "1" ] && pi_retired_clear "$dir"
+          if [ "$en" = "1" ]; then pi_retired_clear "$dir"; fi
         done < <(pi_projects_list)
       else
         jq '.today={"date":"","prompt":"","hash":"","deliveredTo":[]}' "$PI_AUTO_PLAN_FILE" >"$tmp" \

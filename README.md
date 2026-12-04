@@ -37,7 +37,7 @@ extensions/pi-auto.ts    会话内续轮 + abort/error 的 mailbox 轻推
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
-residual.sh / scripts/    本服务自用的小工具（预算类工具已独立到 ~/pi-plugins/pi-budget）
+residual.sh / scripts/    本服务自用的小工具（预算类工具已迁出 pi 生态：~/host-budget，入口 host-load/build-slot/mem-slot）
 logs/                    runner.log / alerts.log / <会话>.log
 ```
 
@@ -71,6 +71,27 @@ pi-auto plan list            # 开关/目录/需求 + 今日补充
 pi-auto plan today "…"       # 设今天的补充（明天自动清空；同时清掉 enabled 项目的 retired）
 pi-auto plan today ""        # 提前清空
 ```
+
+## 定时/延迟条目（2026-12-05 起）
+
+daemon **没有**夜间时段门禁（见下节最后一条），`retired/` 也只按**天**失效 ⇒ 想让某仓「明早才开始」，
+不能在 plan.json 里直接 `enabled: true`（一过 00:00 就会被拉起 = 今晚）。已定的做法：
+
+1. plan.json 里照常写条目与 `prompt`（常驻需求），但 `enabled: false`；
+2. 装**一次性** systemd user timer（`OnCalendar=<日期> <时刻>` + `Persistent=true`，不要用 `*-*-*` 每天），
+   到点跑一个脚本：`enabled=true` → `pi-auto plan today "<当日简报>"` → `pi-auto on -C <目录>`。
+
+现成例子（limbus-auto 真机跑批，2026-12-05 07:40）：
+
+| 文件 | 作用 |
+|---|---|
+| `scripts/limbus-morning.sh` | 日期守卫（只服务 2026-12-05）→ `limbus-boot.sh --status` 只读体检 → 开 `enabled` → 写 `today.prompt` → `pi-auto on` |
+| `scripts/limbus-morning-brief.md` | 当日简报正文（前置/主任务/要收的样本/批尾三件套） |
+| `systemd/pi-limbus-morning.{service,timer}` | 模板；实际装到 `~/.config/systemd/user/`（已 enable，`list-timers` 可见 NEXT） |
+| 日志 | `~/.local/state/pi-auto/limbus-morning.log` |
+
+判据（明早核）：`systemctl --user list-timers pi-limbus-morning.timer` 的 LAST 非空 + 上述日志尾行
+`==== limbus-morning 结束` + `pi-auto list` 出现 `pi-auto-limbus-auto`。
 
 ## 服务行为（唯一循环）
 
