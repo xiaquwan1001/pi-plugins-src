@@ -375,7 +375,14 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 ## 夜间收尾（2026-12-04 改形态：会话内投递为主，脚本只落盘 + 兜底）
 
 **为什么不再是脚本扫进程**：收尾提醒是「伴随会话」的能力——会话自己知道自己在不在工作。
-所以它住在扩展 `pi-nightly`（`~/pi-plugins/pi-nightly`，settings 里 `../../pi-plugins/pi-nightly`）：
+所以它住在扩展里。**2026-12-05 起这个扩展就在本仓**（`extensions/nightly.ts`，settings 里
+`../../pi-plugins/boot-agents`）——原来独立成仓/打算发 npm 的 `pi-nightly` 已并进来：
+
+- 它只在无人值守的夜里有效，时刻表读本仓 `nightly.json`，心跳/唤醒写本仓 `state/nightly/`，
+  `wrapup.sh` 又拿它的心跳当「已覆盖」判据 ⇒ 三者是一套东西，分仓只会让契约漂移；
+- 因此它**不再单独发布**，随 boot-agents 一起演进（`npm test` 在仓根跑那 12 条扩展用例）。
+
+扩展本身：
 
 - 每个活着的 **TUI/RPC** 会话都自动加载 ⇒ 「谁在工作」不用猜，也不需要 `capture-pane`/日志空闲分钟；
 - **子代理**（foreground child）不加载 ambient 扩展；即便加载，扩展也按 `PI_SUBAGENT_*` 主动退出 ⇒ 收尾永远只找父会话；
@@ -404,7 +411,8 @@ bash 侧 `lib.sh` 的 `boot_notify_clock` / `boot_finalize_clock` / `boot_hard_s
   被覆盖的跳过，没覆盖的按老路兜底 —— 这样「同一晚既有装了扩展的新会话、也有没装的旧会话」时不会整批让路；
 - 显式 `--notify` / `--finalize` / `--hard-stop` 是人工操作，**永远照旧执行**（覆盖判据仍生效，避免与在场扩展双发）。
 
-`pi-nightly-wrapup.timer`（`OnCalendar=*-*-* 23:00/5`）保留，职责只剩「机器态落盘 + 兜底」；
+`pi-nightly-wrapup.timer`（`OnCalendar=*-*-* 23:00/5`）保留，职责只剩「机器态落盘 + 兜底」
+（timer/单元名沿用历史名字，代码已在本仓 `wrapup.sh`）；
 `state/_nightly.json` 现在也去重 `inventory`（同一晚只落一份快照）。
 `hard-stop` 只对「未被扩展覆盖」的会话发硬截断/`--done`；扩展覆盖的会话由硬截断消息自己停，
 **不再无差别 kill**（硬切前少一次写坏风险）。
@@ -419,7 +427,7 @@ bash 侧 `lib.sh` 的 `boot_notify_clock` / `boot_finalize_clock` / `boot_hard_s
 
 ```bash
 ~/.pi/agent/bin/mailbox-send --list        # 谁在线（mailbox 名册）
-ls ~/.pi/agent/state/nightly/heartbeat/    # pi-nightly 心跳（正在跑的会话）
+ls ~/.pi/agent/state/nightly/heartbeat/    # 扩展心跳（正在跑的会话；wrapup 用它判「已覆盖」）
 cat ~/.pi/agent/state/nightly/wake/*.json  # 明早拉起清单
 ~/.pi/boot-agents/wrapup.sh --inventory    # 只落盘，不碰会话
 ~/.pi/boot-agents/wrapup.sh --dry-run      # 看夜间会做什么
