@@ -21,3 +21,17 @@
 - 快照清单与提交号：`MANIFEST.tsv`。
 - 各目录保留自己的 `package.json`/README/测试；不在本仓根做 npm workspace 聚合，避免和 `pi-auto` 自身包冲突。
 - 上游 fork（`pi-archimedes`、`pi-subagents`）不在快照内，仍保留原 fork 仓以便跟上游/提 PR。
+
+## 更新快照
+
+本地插件仓改完、提交后：
+
+```bash
+cd ~/pi-plugins/pi-auto
+scripts/sync-plugin.sh pi-mailbox     # 或 --all
+git add plugins/pi-mailbox plugins/MANIFEST.tsv
+git commit -m "chore(plugins): sync pi-mailbox @ <commit>" && git push
+```
+
+- 快照只含**已提交**内容（`git archive HEAD`），未提交改动不会进本仓。
+- `MANIFEST.tsv` 记录每个目录对应的原仓库与提交号；`--list` 看可用名字。
