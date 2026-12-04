@@ -96,7 +96,7 @@ EOF
     exec "$HERE/run.sh" --now --dry-run -C "$D" $FORCE_MODE
   fi
 
-  # 用户显式说话/`go` = 授权续轮：先打开该目录的 /loop 开关（等价 `/loop on`）
+  # 用户显式说话/`go` = 授权续轮：先打开该目录的续轮开关（等价会话内 auto_switch on）
   if [ -n "$rest" ]; then
     boot_loop_set "$D" true "pi-orch" "用户显式指令：允许续轮"
   fi
@@ -240,12 +240,12 @@ cmd_plan() { # [list|edit|show]
 cmd_loop() { # [on|off|status] [目录]
   local act="${1:-status}" dir="${2:-$PWD}"
   case "$act" in
-    on|true|1)   boot_loop_set "$dir" true  "pi-orch" "手动开启"; echo "loop: on  $dir" ;;
-    off|false|0) boot_loop_set "$dir" false "pi-orch" "手动关闭"; echo "loop: off $dir" ;;
-    status|"")   if boot_loop_enabled "$dir"; then echo "loop: on  $dir"; else echo "loop: off  $dir"; fi ;;
+    on|true|1)   boot_loop_set "$dir" true  "pi-orch" "手动开启"; echo "auto: on  $dir" ;;
+    off|false|0) boot_loop_set "$dir" false "pi-orch" "手动关闭"; echo "auto: off $dir" ;;
+    status|"")   if boot_loop_enabled "$dir"; then echo "auto: on  $dir"; else echo "auto: off $dir"; fi ;;
     *) echo "用法：pi-orch loop [on|off|status] [目录]" >&2; exit 2 ;;
   esac
-  echo "  状态文件：$(boot_loop_state_path "$dir")"
+  echo "  状态文件：$(boot_auto_state_file "$dir")"
 }
 
 # =====================================================================

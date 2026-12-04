@@ -22,6 +22,8 @@ import path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { statePath } from "./pi-auto.ts";
+
 export type Phase = "preview" | "notify" | "finalize" | "hardstop";
 export type NightTimes = { notify: number; finalize: number; hardstop: number; breakAt: string; breakMin: number };
 
@@ -200,16 +202,18 @@ function markDone(sessionId: string, phase: Phase, date: string): void {
 	writeJson(file, { date, done });
 }
 
-/** loop-core 的开关文件：与 pi-loop-core 完全同一 key 算法（跨扩展契约，别改）。 */
-export function loopStatePath(cwd: string, root = agentDir()): string {
-	const key = (cwd.replace(/[^\w.@-]+/g, "_").replace(/^_+|_+$/g, "") || "root").slice(-120);
-	return path.join(root, "state", "loop-core", `${key}.json`);
-}
-
-function switchLoopOff(cwd: string, note: string): void {
-	const file = loopStatePath(cwd);
-	const prev = (readJson<Record<string, unknown>>(file) ?? {}) as Record<string, unknown>;
-	writeJson(file, { ...prev, enabled: false, updatedAt: new Date().toISOString(), by: "pi-nightly", note });
+/**
+ * hardstop 是唯一的外部强制关闭：直接把 pi-auto 的续轮开关置 false。
+ * 状态文件属于同一个包（`state/auto/session-<pid>.json`），pi-auto 在每次 settle 前会重读它，
+ * 所以这里不需要跨扩展共享内存，也不再写别的插件的内部格式（旧 loop-core 那套已删）。
+ */
+export function forceKeepAliveOff(note: string): boolean {
+	const file = statePath(process.pid);
+	const state = readJson<Record<string, unknown>>(file);
+	if (!state) return false;
+	writeJson(file, { ...state, keepAlive: false, updatedAt: new Date().toISOString(), phase: "hardstop" });
+	audit("force-off", { note, cwd: state.cwd ?? null });
+	return true;
 }
 
 // ---------------------------------------------------------------- 夜间状态：心跳与 wake
@@ -320,8 +324,8 @@ export default function piNightly(pi: ExtensionAPI, options: NightlyOptions = {}
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (alreadyDone(sessionId, phase, date)) return;
 
-			// 关 /loop：收了就不该再排续轮（loop-core 读文件，跨进程即生效）
-			switchLoopOff(ctx.cwd, `${date} ${phase}：夜间收尾，不排 grow_loop`);
+			// 硬截断：强制关续轮开关（唯一的外部关闭；notify/finalize 仍由 agent 自己决定）
+			if (phase === "hardstop") forceKeepAliveOff(`${date} ${phase}：硬截断，强制关闭续轮`);
 			// notify/hardstop 刷新 wake（早间 runner 只看这个文件，不猜日志）
 			if (phase === "notify" || phase === "hardstop") touchWake(ctx, phase);
 

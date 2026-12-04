@@ -8,7 +8,6 @@ import piNightly, {
 	DEFAULTS,
 	hmToMin,
 	isWeekend,
-	loopStatePath,
 	phaseFor,
 	render,
 	slugFor,
@@ -92,7 +91,7 @@ function atLocal(y, m, d, hh, mm) {
 	return new Date(y, m - 1, d, hh, mm).getTime();
 }
 
-test("session_start 落在 notify：注入一次、关 loop、写 wake、不重复", async () => {
+test("session_start 落在 notify：注入一次、写 wake、不重复（不碰续轮开关：那是 agent 的权利）", async () => {
 	const savedNow = process.env.PI_NIGHTLY_NOW_MS;
 	process.env.PI_NIGHTLY_NOW_MS = String(atLocal(2026, 12, 3, 23, 5)); // 周四 23:05
 	const host = createHost(piNightly, { immediate: true, cwd: "/tmp/proj-alpha" });
@@ -104,8 +103,8 @@ test("session_start 落在 notify：注入一次、关 loop、写 wake、不重�
 		assert.match(host.sent[0].text, /23:30/); // 平日断电时刻来自 nightly.json 默认
 		assert.deepEqual(host.sent[0].options, { deliverAs: "followUp" });
 
-		const loopFile = loopStatePath("/tmp/proj-alpha", host.dir);
-		assert.equal(JSON.parse(readFileSync(loopFile, "utf8")).enabled, false, "loop 开关必须关掉");
+		// notify 阶段不再替 agent 关续轮开关（2026-12-05：只有 hardstop 才强制关闭）
+		assert.equal(existsSync(join(host.dir, "state", "loop-core")), false, "不应再写 loop-core 的内部状态");
 
 		const wakeFile = join(host.dir, "state", "nightly", "wake", "proj-alpha.json");
 		const wake = JSON.parse(readFileSync(wakeFile, "utf8"));

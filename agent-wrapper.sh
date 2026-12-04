@@ -38,7 +38,7 @@ boot_state_init "$BOOT_SESSION" "$PWD" "$BOOT_TAG"
 export PI_BOOT_STATE_DIR="$BOOT_STATE_DIR"
 PI_BOOT_STATE_FILE="$(boot_state_file "$BOOT_SESSION")"; export PI_BOOT_STATE_FILE
 export PI_BOOT_TAG="$BOOT_TAG"
-PI_BOOT_LOOP_FILE="$(boot_loop_state_path "$PWD")"; export PI_BOOT_LOOP_FILE
+PI_AUTO_STATE_FILE="$(boot_auto_state_file "$PWD")"; export PI_AUTO_STATE_FILE
 
 echo "[agent-wrapper] $(date '+%F %T') session=$BOOT_SID node=$(command -v node || echo 未找到) proxy=${https_proxy:-无}" >&2
 exec "$PI_BIN" --session-id "$BOOT_SID" "$@"

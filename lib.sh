@@ -435,14 +435,14 @@ boot_tmux_up() { # <会话> <目录> <首条消息>
 #   这里只留「续接这一刻要知道的事」（上下文状态、先摸现状、别重做）。
 # 注意：续接续的是**当前这一份**会话（同 sid），不是"今天最早那份"；新起由 run.sh 换 sid。
 boot_resume_prompt() {
-  printf '%s' '你刚被自动化续接（上下文已恢复；若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。按 `~/.pi/agent/AGENTS.md` 规则 15/20/21 与 `rules/session-loop.md` 办：先看现状（residual.sh / 日志 / `subagent({action:"list"})` 看后台子代理），卡住或已死的重派或自己接手，别重复已完成的活；收尾按规则 23 报备，还有 local-actionable 的活就 grow_loop 排下一轮，只剩人工/审批/环境门就 stop proof 停机。'
+  printf '%s' '你刚被自动化续接（上下文已恢复；若上下文是空的，说明这一份是新起的，按 prompt.md 先摸现状）。按 `~/.pi/agent/AGENTS.md` 规则 15/20/21 与 `rules/session-loop.md` 办：先看现状（residual.sh / 日志 / `subagent({action:"list"})` 看后台子代理），卡住或已死的重派或自己接手，别重复已完成的活；收尾按规则 23 报备，还有 local-actionable 的活就 `auto_switch({action:"on"})` 续轮，只剩人工/审批/环境门就 `auto_switch({action:"off"})` + stop proof 停机。'
 }
 
 # 自动续接的否决判据（watchdog 与 pi-guard 共用）：返回 0 = 不要续接（原因打到 stdout）
 boot_revive_blocked() { # <会话> <目录>
   local s="$1" dir="$2" tag today
   if [ -n "$dir" ] && ! boot_loop_enabled "$dir"; then
-    printf 'loop 开关为关（%s）' "$(boot_loop_state_path "$dir")"; return 0
+    printf 'pi-auto 续轮开关为关（agent 已收工：%s）' "$(boot_auto_state_file "$dir")"; return 0
   fi
   today="$(date +%F)"; tag="$(boot_session_tag_of "$s")"
   if [ "$(boot_state_get "$s" "done")" = "$today" ]; then
@@ -577,32 +577,46 @@ boot_pi_dir_scan() { # <目录> <managed|user>；返回 0 = 存在该类 pi
 boot_pi_in_dir() { boot_pi_dir_scan "$1" user; }          # 让路：同目录有用户手开的 pi
 boot_managed_pi_in_dir() { boot_pi_dir_scan "$1" managed; } # 新起前：同目录已有托管 pi
 
-# ---- 循环开关（与 pi-loop-core 扩展共用同一个状态文件）----
-# 路径规则必须与 pi-loop-core 的 statePath() 一致：cwd 里 [^\w.@-] 连续段压成 _，去首尾 _，取后 120 字符。
-# 文件不存在 = 默认开启；`/loop off` 与脚本写 false 等价。
-boot_loop_state_path() {
-  local key
-  key="$(printf '%s' "$1" | sed 's/[^A-Za-z0-9_.@-][^A-Za-z0-9_.@-]*/_/g; s/^_*//; s/_*$//')"
-  [ -n "$key" ] || key=root
-  [ "${#key}" -le 120 ] || key="${key: -120}"
-  printf '%s/%s.json' "$HOME/.pi/agent/state/loop-core" "$key"
+# ---- 续轮开关（pi-auto 扩展的状态文件，2026-12-05 起取代 loop-core）----
+# 唯一真值：`<agentDir>/state/auto/session-<pid>.json` 里 `cwd` 匹配的那份（按 updatedAt 取最新）。
+# 服务侧只做两件事：**读**（判要不要续接/唤醒）与**强制关**（夜间 hardstop 刹车）；
+# 平时的开关归会话里的 agent 自己（`auto_switch`）——服务不替它开。
+boot_auto_state_dir() { printf '%s/.pi/agent/state/auto' "$HOME"; }
+
+boot_auto_state_file() { # <目录> → 该 cwd 最新的一份 state 文件（没有则输出空）
+  local dir="$1" f best="" bestts="" ts
+  for f in "$(boot_auto_state_dir)"/session-*.json; do
+    [ -e "$f" ] || continue
+    [ "$(jq -r '.cwd // empty' "$f" 2>/dev/null)" = "$dir" ] || continue
+    ts="$(jq -r '.updatedAt // ""' "$f" 2>/dev/null)"
+    if [ -z "$best" ] || [[ "$ts" > "$bestts" ]]; then best="$f"; bestts="$ts"; fi
+  done
+  printf '%s' "$best"
 }
 
-boot_loop_set() { # boot_loop_set <目录> <true|false> <来源> [说明]
-  local dir="$1" val="$2" by="${3:-script}" note="${4:-}" f
-  f="$(boot_loop_state_path "$dir")"
-  mkdir -p "$(dirname "$f")" 2>/dev/null
-  # note 去引号/换行，保证 JSON 合法
+boot_loop_enabled() { # 返回 0 = 续轮开着；1 = agent 已收工（state 文件缺失视为开，兼容没跑插件的会话）
+  local f; f="$(boot_auto_state_file "$1")"
+  [ -n "$f" ] || return 0
+  [ "$(jq -r '.keepAlive' "$f" 2>/dev/null)" = "true" ]
+}
+
+boot_loop_set() { # boot_loop_set <目录> <true|false> <来源> [说明]：服务侧强制写开关（只用于刹车）
+  local dir="$1" val="$2" by="${3:-script}" note="${4:-}" f tmp
+  f="$(boot_auto_state_file "$dir")"
+  if [ -z "$f" ]; then
+    boot_log "pi-auto：$dir 没有 state 文件（该会话没在跑），跳过续轮开关写入"
+    return 0
+  fi
   note="$(printf '%s' "$note" | tr -d '"' | tr '\n' ' ')"
-  printf '{\n  "enabled": %s,\n  "updatedAt": "%s",\n  "by": "%s",\n  "note": "%s"\n}\n' \
-    "$val" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$by" "$note" >"$f"
-}
-
-boot_loop_enabled() { # 返回 0 = 开启（或文件不存在）；1 = 已关
-  local f; f="$(boot_loop_state_path "$1")"
-  [ -f "$f" ] || return 0
-  grep -q '"enabled"[[:space:]]*:[[:space:]]*false' "$f" && return 1
-  return 0
+  tmp="$f.tmp.$$"
+  if jq --argjson v "$val" --arg by "$by" --arg note "$note" \
+      '.keepAlive=$v | .switchBy=$by | .switchNote=$note | .updatedAt=(now|todate)' "$f" >"$tmp"; then
+    mv "$tmp" "$f"
+  else
+    rm -f "$tmp"
+    boot_log "pi-auto：改写 $f 失败（jq），跳过"
+    return 1
+  fi
 }
 
 # ---- 模型网关 ----

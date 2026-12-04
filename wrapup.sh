@@ -194,9 +194,9 @@ notify_projects() {
   if [ "$DRY_RUN" = "1" ]; then
     echo "[dry-run] 桌面通知 + 只给活着的托管会话发一句收尾指令：$(boot_sessions_alive | tr '\n' ' ')"; return 0
   fi
-  # 先关掉各会话的 /loop 开关（写状态文件，比 tmux 打键稳）：收了就不该再排续轮
+  # 先关掉各会话的续轮开关（改 pi-auto 的 state 文件，比 tmux 打键稳）：收了就不该再排续轮
   for s in $(boot_sessions_today); do
-    boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 23:00 收尾：不排 grow_loop"
+    boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 23:00 收尾：服务刹车，关续轮"
   done
   # 用户手开的交互 pi 会话（终端里那个）不归 tmux 管道管，走插件信箱直接注入一条收尾消息
   # （2026-11-25 起；之前只 ps 计数 + 桌面通知，人在别的窗口时等于没提醒）
@@ -233,7 +233,7 @@ finalize() {
   if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 给仍活着的托管会话发复核催办：$(boot_sessions_alive | tr '\n' ' ')"; return 0; fi
   mapfile -t dirs < <(night_targets_unextended)
   for s in $(boot_sessions_today); do
-    boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 收尾复核：不排 grow_loop"
+    boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 收尾复核：服务刹车，关续轮"
   done
   for s in "${dirs[@]}"; do
     [ -n "$s" ] || continue
@@ -268,7 +268,7 @@ hard_stop() {
     done
   } >>"$NIGHTLY"
   for s in $(boot_sessions_today); do
-    boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 硬截断：不排 grow_loop"
+    boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 硬截断：服务刹车，关续轮"
   done
   for s in "${rest[@]}"; do
     [ -n "$s" ] || continue

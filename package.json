@@ -11,6 +11,7 @@
   },
   "pi": {
     "extensions": [
+      "./extensions/pi-auto.ts",
       "./extensions/nightly.ts"
     ]
   },

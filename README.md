@@ -59,13 +59,13 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
 | 判据 | 宿主 | 本仓实例 |
 |---|---|---|
 | 必须在**没有模型在场**时发生（时间到、进程崩、断电、开机） | systemd 单元 | `pi-orch batch`（开机）/ `pi-orch supervise`（10min）/ `pi-orch night`（23:00） |
-| 必须**跟随每一轮**（上下文数字、每轮结束、工具面、收到消息） | pi extension | context-meter / pi-loop-core / pi-agent-handoff / pi-mailbox / write-guard / sudo-ttl |
+| 必须**跟随每一轮**（上下文数字、每轮结束、工具面、收到消息） | pi extension | context-meter / **pi-auto**（本仓 `extensions/pi-auto.ts`：续轮开关 + 夜间阶段）/ pi-agent-handoff / pi-mailbox / write-guard / sudo-ttl |
 | 需要**模型判断**「做不做、何时做」 | CLI（agent 调） | `pi-orch` / `residual.sh` / `load.sh` / `build-slot` / `mem-slot` / `automation` |
 | 只是共享阈值/路径/阶段推导/状态结构 | 库文件（无生命周期） | `lib.sh` |
 
 跨层通信的样板（照这个抄，别互相 import）：
 
-- `pi-loop-core` 写 `~/.pi/agent/state/loop-core/<cwd>.json`；`wrapup.sh` 直接写 `{"enabled": false}` 刹车 ⇒ **extension 写、systemd 读**，两边不越权。
+- `pi-auto` 写 `~/.pi/agent/state/auto/session-<pid>.json`（含 `keepAlive`）；`wrapup.sh` 用 `jq` 把 `keepAlive` 改 `false` 刹车 ⇒ **extension 写，systemd 读/刹车**，两边不越权。
 - `mailbox-send`（CLI）写文件 → `pi-mailbox`（extension）读到并注入会话 ⇒ **CLI 写、extension 读**。
 - 门禁/阈值/阶段文案只在 `lib.sh`；任何脚本/单元都不得另写一份。
 
@@ -103,7 +103,7 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
   - 续接策略：`lib.boot_revive_blocked`（今日 done / loop off）+ `lib.boot_resume_prompt`（watchdog 用；
     2026-11-27 起 pi-guard 已退役。
   - 删掉：`nudge.sh --revive`（无调用者）、watchdog 的定时/停滞兜底 nudge（NUDGE_EVERY_MIN/NUDGE_FALLBACK_MIN 已删，
-    续轮归 grow_loop，停滞只留 ALERT）、`revive-failed-capped`/`dead-capped`（并入 `capped.<日期>.<会话>`）。
+    续轮归 pi-auto 的 auto_switch，停滞只留 ALERT）、`revive-failed-capped`/`dead-capped`（并入 `capped.<日期>.<会话>`）。
 - ✅ **B3 状态收敛（2026-11-21 完成）**：12 种标记文件 → 每会话一个 `state/<会话>.json`
   （字段 `session dir tag sid sidPrev launched done day reviveOk reviveFail capped skip userpiSkip size sizeTs staleTs`），
   夜间阶段 → `state/_nightly.json`；旧文件由 `scripts/migrate-state.sh` 合并后归档（`.migrated-<日期>/`）。
@@ -276,28 +276,29 @@ mem-slot timeline --since 15:00 --spikes            # 回溯：只看压力上�
 
 收尾只报告未完成项（2026-11-15 用户定），不自动写明天的任务清单；明天拉什么会话由 `projects.conf` 决定。
 
-### 自续轮：grow_loop 取代看门狗定时自检（2026-11-17）
+### 自续轮：`pi-auto` 的 `auto_switch`（2026-12-05，取代 pi-loop-core 的 grow_loop）
 
-agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable` 的活就 `grow_loop({after_seconds})` 排下一次唤醒
-（常规 **60s**；等外部异步件 900–1800s，上限 3600s；等子代理不必排轮，完成会原生唤醒）→ 只剩人工/审批/环境门就写 stop proof 停下。
+agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable` 的活就保持续轮开关开着
+（`auto_switch({action:"on"})`；无人值守会话默认已开）→ 只剩人工/审批/环境门就 `auto_switch({action:"off"})` 收工。
 
-- 依赖包：`pi-loop-core`（GitHub `xiaquwan1001/pi-loop-core`，npm 同名；2026-11-27 起取代 `@llblab/pi-grow-loop`）。
-- 口径与硬停条件：技能 `pi-autonomous-loop`、全局 `AGENTS.md` 规则 15。
-- watchdog 只剩兜底：`RESUME_PROMPT`（pane 死后续接）；90 分钟停滞只告警（ALERT），不再发提示（2026-11-19 删）。
+- **没有轮次上限、也不识别"收工"文本**：插件只在 `agent_before_settle` 追加一条续轮草稿并 `continue:true`，
+  开关关掉才停；夜间 hardstop 是唯一的外部强制关闭。
+- 等外部异步件（CI / 排队作业 / 几分钟）不再"排轮"，**直接在轮内 `sleep`**；等子代理不必 sleep，完成会原生唤醒。
+- 跨会话/首次拉起由**服务**负责：`run.sh` 拉起、`watchdog.sh` 续接前读 `state/auto/session-*.json` 的 `keepAlive`。
+- 旧的 `pi-loop-core`（`grow_loop` / `loop_switch` / `/loop` / `state/loop-core/`）已于 2026-12-05 退役删除。
 - 想停：`nudge.sh --done`（按会话或 `--all`）或在会话里说一句话。
 
-### 会话内续轮开关 `/loop`（2026-11-19，配合 grow-loop）
+### 会话内续轮开关 `auto_switch`（2026-12-05，配合 `pi-auto`）
 
-`pi-loop-core` 自带 `/loop`
-（`status`/`on`/`off`/`toggle`/`kick`），真实状态在 `~/.pi/agent/state/loop-core/<cwd>.json`，
-任何脚本写 `{"enabled": false}` 即刻生效（文件不存在 = 开启）。自动化三处接线：
+真值在 `~/.pi/agent/state/auto/session-<pid>.json` 的 `keepAlive`（按 `cwd` 找最新一份）。
+会话里 agent 用 `auto_switch`、人用 `/auto on|off|status`；自动化三处接线：
 
 | 时机 | 动作 |
 |---|---|
-| 新会话启动（`run.sh`，且 tmux 里还没有该会话） | 写 `true` —— 新会话允许续轮 |
-| `pi-ctl go` / `pi-ctl "消息"`（旧 `pi-run go` 等价，用户显式指令） | 写 `true` —— 显式授权才续轮 |
-| 夜间收尾 23:00 / 复核 / 硬截断（`wrapup.sh`） | 写 `false` —— 不再排 grow_loop |
-| `watchdog.sh` 发现会话死了 | 开关为 `false` 时**不复活**（避免反复复活已明确收工的循环），记一条 NOTE |
+| 新会话启动（`run.sh`） | 不写开关：无人值守会话（`PI_BOOT_SESSION_ID` 等）默认 `true`，手开会话默认 `false` |
+| `pi-ctl go` / `pi-ctl "消息"`（用户显式指令） | 写 `true` —— 显式授权才续轮 |
+| 夜间收尾 23:00 / 复核 / 硬截断（`wrapup.sh`） | 写 `false` —— 服务刹车，关续轮 |
+| `watchdog.sh` 发现会话死了 | `keepAlive=false` 时**不复活**（避免反复复活已明确收工的循环），记一条 NOTE |
 
 手动：`pi-ctl loop status|on|off [目录]`。注意：同一会话里 `/loop` 与后装的第三方 loop 包
 （如 `@realvendex/pi-loop`、`pi-loop-mode`）都靠 `sendUserMessage` 推消息，会互踢停止 —— 只用一套。
@@ -316,7 +317,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 
 需要人回答/授权时，目前只写进 stop proof 与 summary。后续计划走 **pi-wechat-gateway**（2026-12-04 已切流的唯一微信通道；
 旧 `wechat-assistant*` 插件与凭据副本已于 2026-12-05 退役删除）：`notify_user(priority="urgent", requiresReply)`
-把「问题 + 选项」发到微信，回复经网关路由回会话（同 `grow_loop` 的等待语义，超时按 no-op 停）。
+把「问题 + 选项」发到微信，回复经网关路由回会话（轮内 sleep 等，超时按 no-op 停）。
 **本期不实现**；实现前先解决凭据最小权限与消息去重（硬规则 2）。
 
 ## 一轮完整流程
@@ -338,7 +339,7 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 5. **agent 自己决定跑什么**（`prompt.md`）：先 `residual.sh` + `git status` + 本仓 memory/plans + `subagent({action:"list"})`；
    把工单拆成互斥 lane **并行派子代理**（`custom.ustc-pool/*`，同仓多 writer 用 worktree，设备/物理操作留父代理），
    父代理编排 + 独立复核测试；做完自测/提交/推送；构建前按 `load.sh` 的建议并行度；收尾写 `logs/summary-<日期>.md`，
-   有活就 `grow_loop`，只剩人工/审批/环境门就写 stop proof 停。
+   有活就保持 `auto_switch` 开着，只剩人工/审批/环境门就 `auto_switch off` + 写 stop proof 停。
    **重试门（2026-11-20）**：派发前后用 `scripts/dispatch-gate.sh begin/end <项目>:<任务>` 记账。
    429（`all_deployments_in_cooldown`）记 `end … 429` 后冷却 180s 再试；同 key 45 min 内已有 RUNNING
    只能 `subagent({action:"resume"})`/steer；6h 内满 4 波直接停并写阻塞原因（旧编排时代的教训：
@@ -390,9 +391,9 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 
 | 时刻（平日 / 周末） | 阶段 | 会话内发生什么 |
 |---|---|---|
-| 23:00 / 23:00 | notify | 注入收尾指令；写 `state/nightly/wake/<slug>.json`（`status=unknown`，只证明「今晚还活着」）；把本 cwd 的 loop 开关写成 `false` |
-| 23:10 / 23:45 | finalize | 再注入一条「最后一轮，落盘后停」；loop 再关一次（防中途被 `/loop on` 打开） |
-| 23:20 / 23:55 | hardstop | 注入「立即落盘后停」；loop 关；之后断电由外部电源执行（硬切，没有优雅关机窗口） |
+| 23:00 / 23:00 | notify | 注入收尾指令；写 `state/auto/wake/<slug>.json`（`status=unknown`，只证明「今晚还活着」）；续轮开关**不动**（收工由 agent 自己 off） |
+| 23:10 / 23:45 | finalize | 再注入一条「最后一轮，落盘后停」；仍不强行关开关 |
+| 23:20 / 23:55 | hardstop | 注入「立即落盘后停」；**强制**把 `keepAlive` 置 false；之后断电由外部电源执行（硬切，没有优雅关机窗口） |
 | 23:30 / 24:00 | （断电） | 本地不做任何事；`pi-nightly-wrapup.timer` 只负责机器态快照与兜底投递 |
 
 **时刻表与文案的唯一来源**是 `~/.pi/boot-agents/nightly.json`
