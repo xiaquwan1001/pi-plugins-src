@@ -314,8 +314,9 @@ agent 每轮收尾时自己判断「还剩什么」→ 还有 `local-actionable`
 
 ### 待办：用户干预走微信（未实现）
 
-需要人回答/授权时，目前只写进 stop proof 与 summary。后续计划复用 `~/.pi/agent/wechat-assistant/`
-的凭据：把「问题 + 选项」发到微信、把回复写回会话（同 `grow_loop` 的等待语义，超时按 no-op 停）。
+需要人回答/授权时，目前只写进 stop proof 与 summary。后续计划走 **pi-wechat-gateway**（2026-12-04 已切流的唯一微信通道；
+旧 `wechat-assistant*` 插件与凭据副本已于 2026-12-05 退役删除）：`notify_user(priority="urgent", requiresReply)`
+把「问题 + 选项」发到微信，回复经网关路由回会话（同 `grow_loop` 的等待语义，超时按 no-op 停）。
 **本期不实现**；实现前先解决凭据最小权限与消息去重（硬规则 2）。
 
 ## 一轮完整流程
