@@ -25,8 +25,8 @@ build-slot     构建槽位预约板：跨仓库公示谁在编几个核，预�
                `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
 mem-slot       内存预算预约板：跨仓库公示谁要占几 GB，预算 = MemTotal-20%保留，take/drop/run/list；
                `avail`/`pressure`/`watch`+`timeline`；`pi-load` 是它的 shim
-wrapup.sh      夜间收尾（timer 每 5 分钟触发，阶段由 lib.boot_night_phase 按断电时刻派生）：
-               23:00 落盘机器态 + 桌面通知 + 只给正在工作的会话发收尾指令；随后催办/硬截断（断电前 15/5 分钟）
+wrapup.sh      夜间收尾的**机器层**（timer 每 5 分钟触发）：落一份机器态快照 + 桌面通知；
+               收尾消息在会话内由扩展 pi-nightly 投递，本脚本只对「没装扩展的会话」兜底（逐 pid/逐 cwd 判心跳）
 watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警；阈值见 lib「自动化条件」）
 nudge.sh       3 行 shim → `pi-orch nudge`（2026-12-04；逻辑已并入 pi-orch，留名给 wrapup.sh 与脚本）
 pi-ctl         3 行 shim → `pi-orch`（2026-12-04 入口收敛；逻辑不再在本文件）
@@ -37,7 +37,7 @@ lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ �
                （boot_projects_list/enabled）+ **会话生命周期唯一实现**：
                boot_tmux_up（新建/续接唯一的 tmux 引导）、boot_resume_prompt、boot_revive_blocked
                + **自动化条件与 prompt 唯一实现**：BOOT_* 阈值组、boot_gate_auto、
-               boot_night_phase / boot_night_msg / boot_night_targets（只挑在工作的会话）、
+               boot_night_phase / boot_night_msg / boot_night_targets（仅**兜底**：扩展不在线时才用）、
                boot_prompt_build、boot_go_prompt
 prompt.md       **唯一一份首条指令**（~12 行）：只声明「本次是无人值守自动化会话」+ 单一出处链
                + 3 条本机自动化特有约定（父代理并行 / 一轮做完工单 / summary 台账与夜间收尾）；
@@ -119,11 +119,13 @@ scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-g
 | 开机/批量拉起（`run.sh --all`，systemd） | **在上电窗口**（`boot_just_booted`：开机 ≤ `BOOT_UPTIME_MAX_MIN`(120) 分钟，且当前在 `BOOT_MORNING_FROM–TO` 04:00–12:00）；不在夜间窗口；无用户桌面会话；观察 `BOOT_USER_GRACE`(100s) 内也没登录 | 写 NOTE 告警，本轮不拉 |
 | 看门狗续接（10 min） | `lib.boot_revive_deny`：夜间窗口 / **不在上电窗口（`booted`）** / 今日已 `--done` / `/loop` 关闭 / 当日次数 ≥ `BOOT_REVIVE_MAX`(3) / 同目录有用户手开的 pi | 记 skip/capped/userpiSkip，不复活 |
 | ~~崩溃续接（pi-guard，进程内）~~ | **2026-11-27 退役**：pane 里 pi 退出即止，是否重起只看上面的上电窗口 | — |
-| 夜间收尾 | 阶段 = 断电时刻派生：通知 `BOOT_NOTIFY_AT`(23:00) / 催办 = 断电−`BOOT_FINALIZE_LEAD`(15) / 硬截断 = 断电−`BOOT_HARD_STOP_LEAD`(5) | 每阶段每天一次（`state/_nightly.json`） |
+| 夜间收尾 | 阶段 = `nightly.json` 的绝对时刻（通知 23:00 / 催办 23:10 / 硬截断 23:20；周末 23:45 / 23:55），`boot_night_phase` 与 pi-nightly 扩展同一判据 | 每阶段每天一次（扩展 `state/nightly/sessions/*.json`；脚本兜底 `state/_nightly.json`） |
 | 手动（`pi-ctl` / `--now` / `--force`） | 跳过全部门禁（用户显式操作） | — |
 
-断电时刻只在 `BOOT_BREAK_WEEKDAY`（23:30）/ `BOOT_BREAK_WEEKEND`（24:00）两处写；催办/硬截断由
-lead 派生（周末统一后是 23:45 / 23:55）。改时刻只改 lib 这一段，`run.sh`/`watchdog.sh`/`wrapup.sh` 不用动。
+断电由**外部电源 + BIOS** 执行（本地不关机、不设 RTC 唤醒），所以硬截断必须早于断电：
+平日 23:30 断电 ⇒ 23:20 硬停；周末 24:00 断电 ⇒ 23:55 硬停。
+时刻表**只有一份**：`~/.pi/boot-agents/nightly.json`（bash 的 `boot_night_*` 与 pi-nightly 扩展共读），
+改时刻只改它，`run.sh`/`watchdog.sh`/`wrapup.sh`/扩展都不用动。
 
 **发给 agent 的文字**同样只有一处来源：
 
@@ -369,36 +371,56 @@ tmux attach -t boot-home                 # 直接接管会话
 tail -f ~/.pi/boot-agents/logs/boot-home.log
 ```
 
-## 夜间收尾（按断电时刻）
+## 夜间收尾（2026-12-04 改形态：会话内投递为主，脚本只落盘 + 兜底）
 
-单元：`pi-nightly-wrapup.timer`（`OnCalendar=*-*-* 23:00/5`，每 5 分钟触到 23:55）+ `.service`
-（`wrapup.sh --auto`）。脚本按**星期 + 当前时刻**选阶段，**每阶段每天只做一次**（`state/nightly.<日期>.<阶段>` 去重），
-重复触发/手动重跑都安全；关机错过不补跑（`Persistent=false`）。
+**为什么不再是脚本扫进程**：收尾提醒是「伴随会话」的能力——会话自己知道自己在不在工作。
+所以它住在扩展 `pi-nightly`（`~/pi-plugins/pi-nightly`，settings 里 `../../pi-plugins/pi-nightly`）：
 
-| 星期 | 断电 | 23:00 | 催办 | 硬截断 |
-|---|---|---|---|---|
-| 周日至周四 | 23:30 | notify | 23:15 | 23:25（留 90s 收尾） |
-| 周五、周六 | 24:00 | notify | 23:45 | 23:55 |
+- 每个活着的 **TUI/RPC** 会话都自动加载 ⇒ 「谁在工作」不用猜，也不需要 `capture-pane`/日志空闲分钟；
+- **子代理**（foreground child）不加载 ambient 扩展；即便加载，扩展也按 `PI_SUBAGENT_*` 主动退出 ⇒ 收尾永远只找父会话；
+- 投递用 `pi.sendUserMessage(..., {deliverAs:"followUp"})`，**真正进入上下文**、会起一轮（忙时排在本轮之后）。
 
-| 阶段 | 做什么 |
-|---|---|
-| notify | ① 机器态落盘 `logs/nightly-<日期>.md`（uptime/全局负载/磁盘/网关/活动 pi/tmux/各仓 HEAD+dirty+ahead-behind/未收尾会话/projects.conf 清单）② 桌面通知 + alerts.log（**夜里只弹这一条，不另拉 agent 做收尾**）③ 只给 `boot_night_targets` = 活着且日志 `BOOT_NIGHT_ACTIVE_MIN`(30) 分钟内有增长的会话逐条发收尾指令（提交+推送、写本仓 memory/plans、停）；空闲/已停的会话一律不吵、不新起 |
-| finalize | 仍在工作中的会话再喊一次「最后一轮，写完 summary 就停」并记 NOTE |
-| hard-stop | 先发硬截断消息并给 `BOOT_HARD_STOP_GRACE`（90s），再 `nudge.sh --all --done`（kill + done 标记，活着的全杀——断电安全）；各会话日志尾部落进 nightly；仍在增长会额外记 ALERT |
+| 时刻（平日 / 周末） | 阶段 | 会话内发生什么 |
+|---|---|---|
+| 23:00 / 23:00 | notify | 注入收尾指令；写 `state/nightly/wake/<slug>.json`（`status=unknown`，只证明「今晚还活着」）；把本 cwd 的 loop 开关写成 `false` |
+| 23:10 / 23:45 | finalize | 再注入一条「最后一轮，落盘后停」；loop 再关一次（防中途被 `/loop on` 打开） |
+| 23:20 / 23:55 | hardstop | 注入「立即落盘后停」；loop 关；之后断电由外部电源执行（硬切，没有优雅关机窗口） |
+| 23:30 / 24:00 | （断电） | 本地不做任何事；`pi-nightly-wrapup.timer` 只负责机器态快照与兜底投递 |
 
-要点：
+**时刻表与文案的唯一来源**是 `~/.pi/boot-agents/nightly.json`
+（`notify` / `finalize` / `hardstop` / `break.{weekday,weekend}` / `weekend.{finalize,hardstop}` / `messages.*`）。
+bash 侧 `lib.sh` 的 `boot_notify_clock` / `boot_finalize_clock` / `boot_hard_stop_clock` / `boot_night_phase`
+与扩展读同一份文件、同一套判据；临时覆盖用 `BOOT_NOTIFY_AT` / `BOOT_FINALIZE_AT` / `BOOT_HARD_STOP_AT` / `BOOT_BREAK_AT`。
 
-- **托管会话**（`state/<tag>.<日期>` 标记过的）走 `nudge.sh` 打 tmux；**你自己手开的交互 pi 会话**
-  2026-11-25 起也直接收一条收尾指令（插件信箱 `~/.pi/agent/extensions/pi-mailbox` 名册 +
-  `~/.pi/agent/bin/mailbox-send` 投递，发送方默认跳过自动化托管会话，避免和 `nudge.sh` 重复）。
-  注意：只有**本次启动后**加载了 pi-mailbox 扩展的会话在名册里，老会话要重开一次；旧版（这之前）
-  是只弹桌面通知、让人自己落盘。
-- 名册/投递自查：`~/.pi/agent/bin/mailbox-send --list`、`--all -n "…"`（干跑）；
-  投递记录 `~/.pi/agent/mailbox/logs/delivered.log`，会话内 `/mailbox` 看现场。
-- 每个项目会话自己收尾；它派出的子代理（pi-subagents）只能在会话内 steer/停（脚本够不到那层）。
-- 白天手动跑 `wrapup.sh` 是 `preview` 阶段：只落盘，不催不杀。
-- 时刻表只改 `lib.sh`「自动化条件」段的 `BOOT_BREAK_*` / `BOOT_*_LEAD`（timer 的 `23:00/5` 覆盖到 23:55 即可）。
-- 彻底停用：`systemctl --user disable --now pi-nightly-wrapup.timer`。
+**明天要不要拉起本仓**：会话在收尾时调工具 `night_wake({tomorrow:"…"})` 写
+`state/nightly/wake/<slug>.json`（`status=need-followup`），或 `night_wake({done:true})` 表示已收工。
+不调用 = `unknown`，早间只按 `projects.conf` 决定。这是「被点名」的机器可读形态，早间 runner 只读这个文件，不猜日志。
+
+**脚本与扩展谁说话**（避免同一句话投两遍）：
+
+- 扩展在会话里写 `state/nightly/heartbeat/<pid>.json`（30s 一次，退出即删），内容含 `pid` 与 `cwd`；
+- 脚本**逐会话**判覆盖：`nightly_covers_cwd` 用于托管会话（`nudge.sh` 路径）、`nightly_covers_pid` 用于手开交互会话（`mailbox-send --pid` 路径）；
+  被覆盖的跳过，没覆盖的按老路兜底 —— 这样「同一晚既有装了扩展的新会话、也有没装的旧会话」时不会整批让路；
+- 显式 `--notify` / `--finalize` / `--hard-stop` 是人工操作，**永远照旧执行**（覆盖判据仍生效，避免与在场扩展双发）。
+
+`pi-nightly-wrapup.timer`（`OnCalendar=*-*-* 23:00/5`）保留，职责只剩「机器态落盘 + 兜底」；
+`state/_nightly.json` 现在也去重 `inventory`（同一晚只落一份快照）。
+`hard-stop` 只对「未被扩展覆盖」的会话发硬截断/`--done`；扩展覆盖的会话由硬截断消息自己停，
+**不再无差别 kill**（硬切前少一次写坏风险）。
+
+自查：
+
+```bash
+~/.pi/agent/bin/mailbox-send --list        # 谁在线（mailbox 名册）
+ls ~/.pi/agent/state/nightly/heartbeat/    # pi-nightly 心跳（正在跑的会话）
+cat ~/.pi/agent/state/nightly/wake/*.json  # 明早拉起清单
+~/.pi/boot-agents/wrapup.sh --inventory    # 只落盘，不碰会话
+~/.pi/boot-agents/wrapup.sh --dry-run      # 看夜间会做什么
+journalctl --user -u pi-nightly-wrapup -n 50 --no-pager
+```
+
+彻底停用收尾：`systemctl --user disable --now pi-nightly-wrapup.timer`（扩展仍会在会话内注入；
+要连扩展一起停就把它从 settings 的 packages 里去掉，或设 `PI_NIGHTLY_OFF=1`）。
 
 ## 已踩的坑（改脚本前先看）
 

@@ -3,8 +3,8 @@
 #
 # 时刻表由 lib.sh「自动化条件」段派生（2026-11-21 统一，别在本文件写死时刻）：
 #   断电时刻 BOOT_BREAK_WEEKDAY(23:30)/BOOT_BREAK_WEEKEND(24:00)
-#   通知 BOOT_NOTIFY_AT(23:00) / 催办 = 断电−BOOT_FINALIZE_LEAD(15) / 硬截断 = 断电−BOOT_HARD_STOP_LEAD(5)
-#   周日至周四 → 23:00 / 23:15 / 23:25；周五周六 → 23:00 / 23:45 / 23:55
+#   时刻表与文案 = nightly.json（bash 与 pi-nightly 扩展共读），默认通知 23:00 / 催办 23:10 / 硬截断 23:20
+#   （周末：催办 23:45 / 硬截断 23:55；断电由外部电源+BIOS 硬切，本地只管在此之前收手）
 # timer 每 5 分钟触发一次（23:00–23:55），脚本按星期 + 当前时刻选阶段，并且**每阶段每天只做一次**
 # （state/nightly.<日期>.<阶段> 去重），所以重复触发、手动重跑都安全。
 #
@@ -24,11 +24,12 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$HERE/lib.sh"
 
-# ---- 时刻表：唯一来源在 lib.sh「自动化条件」段（BOOT_BREAK_* / BOOT_*_LEAD）----
-# 通知 = BOOT_NOTIFY_AT；催办 = 断电前 BOOT_FINALIZE_LEAD；硬截断 = 断电前 BOOT_HARD_STOP_LEAD。
+# ---- 时刻表：唯一来源是 nightly.json（lib.sh 的 boot_notify_clock/boot_finalize_clock/boot_hard_stop_clock）----
+# 通知/催办/硬截断 = boot_notify_clock / boot_finalize_clock / boot_hard_stop_clock（读 nightly.json）。
 REPO_SCAN_MAX=12
 
 MODE="auto"
+AUTO_MODE=0
 DRY_RUN=0
 for a in "$@"; do
   case "$a" in
@@ -36,7 +37,7 @@ for a in "$@"; do
     --finalize) MODE="finalize" ;;
     --hard-stop) MODE="hard-stop" ;;
     --inventory) MODE="inventory" ;;
-    --auto) MODE="auto" ;;
+    --auto) MODE="auto"; AUTO_MODE=1 ;;
     -n|--dry-run) DRY_RUN=1 ;;
     -h|--help) sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数：$a（--notify/--finalize/--hard-stop/--inventory/--auto/--dry-run）" >&2; exit 2 ;;
@@ -56,6 +57,11 @@ NIGHTLY="$BOOT_LOG_DIR/nightly-$today.md"
 # ---- 落盘：机器态快照（不依赖任何会话活着）----
 inventory() {
   local tmp
+  # 扩展接手后 timer 仍每 5 分钟触发；同一晚只落一份机器态快照（preview 不占名额）
+  if [ "$MODE" != "preview" ] && boot_nightly_done inventory; then
+    boot_log "夜间落盘：今日快照已写过（$NIGHTLY），跳过"
+    return 0
+  fi
   local tmp
   tmp="$(mktemp /tmp/pi-nightly.XXXXXX)"
   {
@@ -121,6 +127,7 @@ inventory() {
     echo "[dry-run] 会把这些写进 $NIGHTLY："; sed 's/^/    /' "$tmp"; rm -f "$tmp"; return 0
   fi
   cat "$tmp" >>"$NIGHTLY"; rm -f "$tmp"
+  [ "$MODE" = "preview" ] || boot_nightly_mark inventory
   boot_log "落盘：$NIGHTLY（$(wc -l <"$NIGHTLY") 行）"
 }
 
@@ -133,10 +140,52 @@ HARD_MSG="$(boot_night_msg hardstop)"
 # tmux 托管会话走 nudge.sh 的 send-keys；用户手开的交互 pi 没有 pane，只能靠
 # ~/.pi/agent/extensions/pi-mailbox（会话侧）+ 本函数调 bin/mailbox-send（投递侧）。
 # 失败一律当「没人可发」处理，绝不让夜间任务因此报错退出。
-mailbox_send() { # mailbox_send <消息>；每投递一条输出一行 "[mailbox] → pid …"
-  local bin="$HOME/.pi/agent/bin/mailbox-send"
-  [ -x "$bin" ] || return 0
-  MAILBOX_FROM="nightly-wrapup" timeout -k 5 20 "$bin" --all 2>/dev/null || true
+mailbox_send() { # mailbox_send <消息>：逐个 pid 投递，跳过已由 pi-nightly 覆盖的会话
+  local bin="$HOME/.pi/agent/bin/mailbox-send" msg="${1:-}" pid
+  [ -x "$bin" ] && [ -n "$msg" ] || return 0
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    nightly_covers_pid "$pid" && continue
+    MAILBOX_FROM="nightly-wrapup" timeout -k 5 10 "$bin" --pid "$pid" "$msg" 2>/dev/null || true
+  done < <("$bin" --list --json 2>/dev/null | jq -r '.[] | select(.boot == false) | .pid')
+}
+
+# pi-nightly 扩展**逐会话**覆盖判据：该 pid / 该 cwd 有 <120s 的心跳 ⇒ 这个会话的收尾由扩展
+# 在场内投递，脚本不要再发给它（避免同一句话投两遍）。逐会话而不是全局，是为了兼容
+# 「同一晚既有装了扩展的新会话、也有没装的旧会话」的过渡期。
+# 心跳目录可用 PI_NIGHTLY_STATE_DIR 覆盖（与扩展同一变量）。
+nightly_hb_dir() { printf '%s' "${PI_NIGHTLY_STATE_DIR:-$HOME/.pi/agent/state/nightly}/heartbeat"; }
+nightly_fresh() { [ -f "$1" ] && [ -n "$(find "$1" -mmin -2 -print -quit 2>/dev/null)" ]; }
+nightly_covers_pid() { nightly_fresh "$(nightly_hb_dir)/$1.json"; }
+nightly_covers_cwd() {
+  local cwd="$1" f
+  [ -n "$cwd" ] || return 1
+  for f in "$(nightly_hb_dir)"/*.json; do
+    [ -e "$f" ] || continue
+    nightly_fresh "$f" || continue
+    [ "$(jq -r '.cwd // empty' "$f" 2>/dev/null)" = "$cwd" ] && return 0
+  done
+  return 1
+}
+nightly_covered_count() {
+  local f n=0
+  for f in "$(nightly_hb_dir)"/*.json; do
+    [ -e "$f" ] || continue
+    nightly_fresh "$f" && n=$((n + 1))
+  done
+  printf '%s' "$n"
+}
+# 只留「扩展没覆盖」的托管会话（扩展覆盖的已由它在会话内投递）
+night_targets_unextended() {
+  local s d
+  for s in $(boot_night_targets); do
+    d="$(boot_session_dir_of "$s" || echo "$HOME")"
+    if nightly_covers_cwd "$d"; then
+      boot_log "夜间收尾：$s 由 pi-nightly 在场内投递，脚本跳过"
+      continue
+    fi
+    printf '%s\n' "$s"
+  done
 }
 
 notify_projects() {
@@ -156,7 +205,7 @@ notify_projects() {
   n="$(printf '%s\n' "$mb_out" | grep -c '^\[mailbox\] →' || true)"
   cwds="$(printf '%s\n' "$mb_out" | sed -n 's/^\[mailbox\] → pid [0-9]*  \(.*\)  [0-9]* 字符$/\1/p' | tr '\n' ' ')"
   # 只通知「真的在工作」的会话：活着 + 日志 BOOT_NIGHT_ACTIVE_MIN 内有增长（lib.boot_night_targets）
-  mapfile -t dirs < <(boot_night_targets)
+  mapfile -t dirs < <(night_targets_unextended)
   for s in "${dirs[@]}"; do
     [ -n "$s" ] || continue
     "$HERE/nudge.sh" -C "$(boot_session_dir_of "$s" || echo "$HOME")" "$NOTIFY_MSG" >/dev/null 2>&1 \
@@ -182,7 +231,7 @@ finalize() {
   local s dirs=() mb_out n=0
   boot_nightly_done finalize && { boot_log "夜间收尾：今日 finalize 已做过，跳过"; return 0; }
   if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 给仍在工作中的会话发复核催办：$(boot_night_targets | tr '\n' ' ')"; return 0; fi
-  mapfile -t dirs < <(boot_night_targets)
+  mapfile -t dirs < <(night_targets_unextended)
   for s in $(boot_sessions_today); do
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 收尾复核：不排 grow_loop"
   done
@@ -201,12 +250,14 @@ finalize() {
 
 hard_stop() {
   local s st idle any=0
+  local -a rest=()
   boot_nightly_done hardstop && { boot_log "夜间截断：今日已做过，跳过"; return 0; }
   for s in $(boot_sessions_today); do
     [ "$(boot_pane_state "$s")" = alive ] && any=1
   done
   if [ "$any" = "0" ]; then boot_log "夜间截断：托管会话都已停，无需处理"; [ "$DRY_RUN" = "1" ] || boot_nightly_mark hardstop; return 0; fi
-  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 仍在跑 → 先发 HARD_MSG，${BOOT_HARD_STOP_GRACE}s 后 nudge --all --done"; return 0; fi
+  mapfile -t rest < <(night_targets_unextended)
+  if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] 未被扩展覆盖的会话 $(printf '%s ' "${rest[@]}")→ 先发 HARD_MSG，${BOOT_HARD_STOP_GRACE}s 后 --done"; return 0; fi
   {
     echo
     echo "## $(date '+%F %T') 硬截断前的日志尾部（各 40 行）"
@@ -219,27 +270,34 @@ hard_stop() {
   for s in $(boot_sessions_today); do
     boot_loop_set "$(boot_session_dir_of "$s" || echo "$HOME")" false "nightly-wrapup" "$today 硬截断：不排 grow_loop"
   done
-  "$HERE/nudge.sh" --all "$HARD_MSG" >/dev/null 2>&1 || true
-  mailbox_send "$HARD_MSG" >/dev/null 2>&1 || true   # 手开交互会话也告知要断电了
+  for s in "${rest[@]}"; do
+    [ -n "$s" ] || continue
+    "$HERE/nudge.sh" -C "$(boot_session_dir_of "$s" || echo "$HOME")" "$HARD_MSG" >/dev/null 2>&1 || true
+  done
+  mailbox_send "$HARD_MSG" >/dev/null 2>&1 || true   # 手开交互会话也告知要断电了（已跳过扩展覆盖的）
   sleep "$BOOT_HARD_STOP_GRACE"
   for s in $(boot_sessions_today); do
     [ "$(boot_pane_state "$s")" = alive ] || continue
     idle="$(boot_log_idle_min "$s")"
     [ "$idle" -lt "$BOOT_IDLE_STOP_MIN" ] && boot_alert ALERT "夜间截断：$s 日志 ${idle} 分钟前还在增长（仍在干活）就被强制收工；明天先看 nightly-$today.md 尾部"
   done
-  "$HERE/nudge.sh" --all --done >/dev/null 2>&1 || true
+  for s in "${rest[@]}"; do
+    [ -n "$s" ] || continue
+    "$HERE/nudge.sh" -C "$(boot_session_dir_of "$s" || echo "$HOME")" --done >/dev/null 2>&1 || true
+  done
   boot_nightly_mark hardstop
-  boot_log "夜间截断：已 kill 所有托管会话并写 done 标记"
-  boot_notify normal "夜间收尾 $HARD_STOP_AT：托管会话已收工"
+  boot_log "夜间截断：已 stop ${#rest[@]} 个未被扩展覆盖的托管会话（扩展覆盖的由会话自己停）"
+  boot_notify normal "夜间收尾 $HARD_STOP_AT：未被扩展覆盖的托管会话已收工"
 }
 
 # ---- 阶段判定（--auto）：按星期 + 当前时刻；每阶段每天只执行一次 ----
 if [ "$MODE" = "auto" ]; then
+  AUTO_MODE=1
   MODE="$(boot_night_phase)"
   [ "$MODE" = "hardstop" ] && MODE="hard-stop"   # 兼容下面 case 的分支名
 fi
 
-boot_log "=== 夜间收尾（$now_hm，dow=$dow，mode=$MODE，通知 $BOOT_NOTIFY_AT/催 $FINALIZE_AT/停 $HARD_STOP_AT） ==="
+boot_log "=== 夜间收尾（$now_hm，dow=$dow，mode=$MODE，通知 $(boot_notify_clock)/催 $(boot_finalize_clock)/停 $(boot_hard_stop_clock)，扩展覆盖 $(nightly_covered_count) 个会话） ==="
 case "$MODE" in
   inventory|preview) inventory ;;
   notify) inventory; notify_projects ;;

@@ -165,7 +165,8 @@ boot_state_init() { # <会话> <目录> <tag>
   ) 9>"$BOOT_STATE_DIR/.locks/$s.lock"
 }
 
-# 夜间收尾阶段去重：state/_nightly.json {"date":"YYYY-MM-DD","notify":1,"finalize":1,"hardstop":1}
+# 夜间收尾阶段去重：state/_nightly.json {"date":"YYYY-MM-DD","inventory":1,"notify":1,"finalize":1,"hardstop":1}
+# inventory 也去重：扩展接手投递后，脚本在 23:00–23:55 的每次触发只该落一份快照。
 boot_nightly_json() { printf '%s/_nightly.json' "$BOOT_STATE_DIR"; }
 boot_nightly_done() { # <notify|finalize|hardstop>；返回 0 = 今天该阶段已做
   local f; f="$(boot_nightly_json)"
@@ -179,7 +180,7 @@ boot_nightly_mark() { # <阶段>
     flock 9
     [ -f "$f" ] || printf '{}\n' >"$f"
     jq --arg d "$(date +%F)" --arg p "$1" '
-      if (.date // "") != $d then .date=$d | .notify=0 | .finalize=0 | .hardstop=0 else . end
+      if (.date // "") != $d then .date=$d | .inventory=0 | .notify=0 | .finalize=0 | .hardstop=0 else . end
       | .[$p]=1' "$f" >"$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"
   ) 9>"$BOOT_STATE_DIR/.locks/_nightly.lock"
 }
@@ -196,11 +197,17 @@ BOOT_MORNING_TO="${BOOT_MORNING_TO:-12:00}"
 BOOT_UPTIME_MAX_MIN="${BOOT_UPTIME_MAX_MIN:-120}"    # 开机后多少分钟内算「刚上电」
 BOOT_USER_GRACE="${BOOT_USER_GRACE:-100}"            # 自动拉起前观察用户是否登录桌面（秒）
 BOOT_USER_POLL="${BOOT_USER_POLL:-10}"
-BOOT_NOTIFY_AT="${BOOT_NOTIFY_AT:-23:00}"            # 夜间收尾通知时刻
-BOOT_BREAK_WEEKDAY="${BOOT_BREAK_WEEKDAY:-23:30}"    # 周日–周四断电时刻
-BOOT_BREAK_WEEKEND="${BOOT_BREAK_WEEKEND:-24:00}"    # 周五–周六断电时刻
-BOOT_FINALIZE_LEAD="${BOOT_FINALIZE_LEAD:-15}"       # 催办 = 断电前 N 分钟
-BOOT_HARD_STOP_LEAD="${BOOT_HARD_STOP_LEAD:-5}"      # 硬截断 = 断电前 N 分钟
+# 夜间时刻表唯一来源：nightly.json（bash 与 pi-nightly 扩展共读）。
+# 2026-12-04：断电由外部电源+BIOS 硬切，本地只负责在此之前收手，所以时刻改成绝对时刻、
+# 不再是「断电前 N 分钟」派生（硬切没有优雅关机窗口，派生会把落盘挤到最后一秒）。
+# 环境变量 BOOT_NOTIFY_AT / BOOT_FINALIZE_AT / BOOT_HARD_STOP_AT / BOOT_BREAK_AT 仍可临时覆盖。
+BOOT_NIGHT_CONF="${BOOT_NIGHT_CONF:-$HOME/.pi/boot-agents/nightly.json}"
+boot_night_cfg() { # <jq 路径> [默认值]：配置缺失/损坏时用默认值，绝不中断调用方
+  local v
+  v="$(jq -r "$1 // empty" "$BOOT_NIGHT_CONF" 2>/dev/null)"
+  if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "${2:-}"; fi
+}
+boot_weekend() { case "$(date +%u)" in 5|6) return 0 ;; *) return 1 ;; esac; }
 BOOT_HARD_STOP_GRACE="${BOOT_HARD_STOP_GRACE:-90}"   # 硬截断消息发出后给多久落盘
 BOOT_REVIVE_MAX="${BOOT_REVIVE_MAX:-3}"              # 每会话每日自动续接上限（成功/失败各算）
 BOOT_STALE_ALERT_MIN="${BOOT_STALE_ALERT_MIN:-90}"   # 日志停滞多久告警（不杀）
@@ -213,23 +220,31 @@ boot_hm() { # "HH:MM" → 分钟（允许 24:00 = 1440）
 boot_hm_to_clock() { # 分钟 → HH:MM（1440 显示为 24:00）
   printf '%02d:%02d' "$(( ${1} / 60 ))" "$(( ${1} % 60 ))"
 }
-boot_break_min() { # 今天断电时刻（分钟数）：周五/周六 24:00，其余 23:30
-  case "$(date +%u)" in 5|6) boot_hm "$BOOT_BREAK_WEEKEND" ;; *) boot_hm "$BOOT_BREAK_WEEKDAY" ;; esac
+boot_notify_clock() { printf '%s' "${BOOT_NOTIFY_AT:-$(boot_night_cfg .notify 23:00)}"; }
+boot_finalize_clock() {
+  if [ -n "${BOOT_FINALIZE_AT:-}" ]; then printf '%s' "$BOOT_FINALIZE_AT"; return; fi
+  if boot_weekend; then boot_night_cfg .weekend.finalize "$(boot_night_cfg .finalize 23:10)"
+  else boot_night_cfg .finalize 23:10; fi
 }
-boot_break_clock() { # 今天断电时刻（显示用）
-  case "$(date +%u)" in 5|6) printf '%s' "$BOOT_BREAK_WEEKEND" ;; *) printf '%s' "$BOOT_BREAK_WEEKDAY" ;; esac
+boot_hard_stop_clock() {
+  if [ -n "${BOOT_HARD_STOP_AT:-}" ]; then printf '%s' "$BOOT_HARD_STOP_AT"; return; fi
+  if boot_weekend; then boot_night_cfg .weekend.hardstop "$(boot_night_cfg .hardstop 23:20)"
+  else boot_night_cfg .hardstop 23:20; fi
 }
-boot_finalize_clock() { boot_hm_to_clock "$(( $(boot_break_min) - BOOT_FINALIZE_LEAD ))"; }
-boot_hard_stop_clock() { boot_hm_to_clock "$(( $(boot_break_min) - BOOT_HARD_STOP_LEAD ))"; }
+boot_break_clock() { # 今天断电时刻（外部执行，这里只用于文案/阶段）
+  if [ -n "${BOOT_BREAK_AT:-}" ]; then printf '%s' "$BOOT_BREAK_AT"; return; fi
+  if boot_weekend; then boot_night_cfg .break.weekend 24:00
+  else boot_night_cfg .break.weekday 23:30; fi
+}
+boot_break_min() { boot_hm "$(boot_break_clock)"; }
 
-# 夜间阶段（wrapup --auto 用）：preview|notify|finalize|hardstop
+# 夜间阶段（wrapup --auto / pi-nightly 扩展共用同一判据）：preview|notify|finalize|hardstop
 boot_night_phase() {
-  local n b
+  local n
   n="$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))"
-  b="$(boot_break_min)"
-  if [ "$n" -ge "$(( b - BOOT_HARD_STOP_LEAD ))" ]; then printf hardstop
-  elif [ "$n" -ge "$(( b - BOOT_FINALIZE_LEAD ))" ]; then printf finalize
-  elif [ "$n" -ge "$(boot_hm "$BOOT_NOTIFY_AT")" ]; then printf notify
+  if [ "$n" -ge "$(boot_hm "$(boot_hard_stop_clock)")" ]; then printf hardstop
+  elif [ "$n" -ge "$(boot_hm "$(boot_finalize_clock)")" ]; then printf finalize
+  elif [ "$n" -ge "$(boot_hm "$(boot_notify_clock)")" ]; then printf notify
   else printf preview; fi
 }
 
@@ -249,14 +264,24 @@ boot_night_targets() {
   done
 }
 
-# 夜间三段消息：唯一文案（wrapup 直接取，nudge/pi-guard 不再各写一句）
+# 夜间三段消息：文案也在 nightly.json（.messages.<阶段>），这里只做占位符替换。
+# 配置缺失时的兜底只保证「有话说」，不追求与 JSON 逐字一致。
 boot_night_msg() { # <notify|finalize|hardstop>
-  local today; today="$(date +%F)"
-  case "$1" in
-    notify) printf '%s' "【${BOOT_NOTIFY_AT} 夜间收尾】提交+推送手上这片的活（派了子代理就 steer 它们一起提交推送，硬规则 7/14），未完成项写进本仓 .pi/memory|plans 与 logs/summary-$today.md，写 stop proof；不排 grow_loop，做完即停。断电 $(boot_break_clock)，硬截断 $(boot_hard_stop_clock)。" ;;
-    finalize) printf '%s' "【$(boot_finalize_clock) 收尾复核】最后一轮：不派新活、不排 grow_loop；提交+推送+落盘后停（$(boot_hard_stop_clock) 强制收工）。" ;;
-    hardstop) printf '%s' "【$(boot_hard_stop_clock) 硬截断】立即把当前状态落到 summary/memory 后停（$(boot_break_clock) 断电）。" ;;
-  esac
+  local tpl
+  tpl="$(boot_night_cfg ".messages.$1")"
+  if [ -z "$tpl" ]; then
+    case "$1" in
+      notify) tpl="【$(boot_notify_clock) 夜间收尾】提交+推送+落盘，未完成项写 memory/plans，写 stop proof；断电 $(boot_break_clock)。" ;;
+      finalize) tpl="【$(boot_finalize_clock) 收尾复核】最后一轮：提交+推送+落盘后停（$(boot_hard_stop_clock) 强制收工）。" ;;
+      hardstop) tpl="【$(boot_hard_stop_clock) 硬截断】立即把当前状态落到 summary/memory 后停（$(boot_break_clock) 断电）。" ;;
+    esac
+  fi
+  tpl="${tpl//\{notify\}/$(boot_notify_clock)}"
+  tpl="${tpl//\{finalize\}/$(boot_finalize_clock)}"
+  tpl="${tpl//\{hardstop\}/$(boot_hard_stop_clock)}"
+  tpl="${tpl//\{break\}/$(boot_break_clock)}"
+  tpl="${tpl//\{date\}/$(date +%F)}"
+  printf '%s' "$tpl"
 }
 
 # 自动拉起门禁：0=允许；1=拒绝且原因在 stdout（纯判据，不写日志/不告警）
