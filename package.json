@@ -1,20 +1,63 @@
 {
-  "name": "pi-auto",
+  "name": "pi-auto-unattended",
   "version": "0.3.0",
-  "private": true,
-  "description": "Unattended pi project sessions: systemd service launches agents for selected folders; in-session extension keeps them moving (auto_switch) and books timed runs (auto_schedule: one-off vs recurring prompts); nudges go through pi-mailbox.",
+  "description": "Unattended Pi sessions: a tool-side extension (auto_switch keep-alive, auto_schedule one-off/recurring timed runs) plus a pi-auto CLI and systemd daemon that keeps one agent alive per selected folder and nudges them through pi-mailbox.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "unattended",
+    "automation",
+    "scheduler",
+    "daemon",
+    "systemd",
+    "tmux"
+  ],
   "type": "module",
   "license": "MIT",
   "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-auto.git"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-auto#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-auto/issues"
+  },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "bin": {
+    "pi-auto": "./pi-auto",
+    "pi-auto-daemon": "./pi-auto-daemon"
   },
   "pi": {
     "extensions": [
       "./extensions/pi-auto.ts"
     ]
   },
+  "files": [
+    "extensions",
+    "pi-auto",
+    "pi-auto-daemon",
+    "agent-wrapper.sh",
+    "lib.sh",
+    "prompt.md",
+    "ansi-strip",
+    "systemd/pi-auto.service",
+    "test",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "test": "node --test 'test/*.test.mjs'"
+    "test": "node --test 'test/*.test.mjs'",
+    "test:shell": "bash test/lib.test.sh && bash test/schedule.test.sh",
+    "check": "node -e \"import('./extensions/pi-auto.ts').then(m=>console.log('pi-auto: import ok, default =', typeof m.default))\"",
+    "pack:dry": "npm pack --dry-run",
+    "validate": "npm run test && npm run test:shell && npm run check && npm run pack:dry"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
   }
 }

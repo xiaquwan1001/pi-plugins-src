@@ -219,17 +219,41 @@ systemctl --user status pi-auto.service
 旧入口 `pi-orch` / `pi-ctl` / `pi-run` / `pi-ops` / `nudge.sh` 都转发到 `pi-auto`，只保留肌肉记忆；
 新代码直接用 `pi-auto`。
 
-## 安装 / 测试
+## 安装
+
+npm 包：**`pi-auto-unattended`**（命令仍叫 `pi-auto` / `pi-auto-daemon`）。
+
+```bash
+# 1) 插件 + 命令（pi 会自动加载 package.json 里的 pi.extensions）
+npm i -g pi-auto-unattended          # 提供 pi-auto / pi-auto-daemon
+# 或在 pi 里：pi install npm:pi-auto-unattended
+
+# 2) 服务（用户级 systemd）：把模板的 @EXECSTART@ 换成本机实际路径
+pi-auto service install              # = 写 ~/.config/systemd/user/pi-auto.service + enable --now
+pi-auto service status | log | uninstall
+```
+
+- `pi-mailbox` 是可选依赖：装了才能收 abort/error 轻推与「今日补充」注入（`mailbox-send` 在 `~/.pi/agent/bin/`）。
+- npm 安装时日志落 `$XDG_STATE_HOME/pi-auto/logs`（不会写进 `node_modules`）；仓内直跑仍用仓内 `logs/`。
+- 从仓路径升级到 npm 包时，`plan.json` / `retired/` / `~/.local/state/pi-auto/` 都不变；
+  重跑 `pi-auto service install` 把 `ExecStart` 改到新路径即可。
+
+仓内安装（本机现状，仍可用）：
 
 ```bash
 ln -sfn ~/pi-plugins/pi-auto ~/.pi/boot-agents        # 兼容旧路径引用
-cp ~/pi-plugins/pi-auto/systemd/pi-auto.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now pi-auto.service
+pi-auto service install                               # 或手抄 systemd/pi-auto.service
+```
 
+## 测试（仓库门禁）
+
+```bash
 cd ~/pi-plugins/pi-auto
-node --test 'test/*.test.mjs'   # 扩展单测（开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析）
-bash ~/.pi/boot-agents/test/lib.test.sh      # plan/retired/slug/prompt/预约判据的 shell 门禁
-bash ~/.pi/boot-agents/test/schedule.test.sh # 预约端到端（dry-launch：once 消费即清理 / recurring 保留 prompt）
+npm run validate                # = node 单测 + lib.sh/schedule shell 门禁 + import check + pack --dry-run
+# 分开跑：
+node --test 'test/*.test.mjs'   # 开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析
+bash test/lib.test.sh           # plan/retired/slug/prompt/预约判据
+bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即清理 / recurring 保留 prompt）
 ```
 
 ## 退役清单（2026-12-05）

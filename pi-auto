@@ -37,6 +37,7 @@ pi-auto —— 无人值守项目会话的服务侧入口
   pi-auto schedule rm <id>|--all    取消预约
   pi-auto schedule on|off <id>      暂停/恢复一条预约
   pi-auto logs [会话]                tail 会话日志
+  pi-auto service [status|install|uninstall|log]   systemd 用户服务（模板 systemd/pi-auto.service）
   pi-auto daemon                     前台跑守护进程（调试；正常由 systemd 管）
 
 文件：
@@ -466,6 +467,35 @@ cmd_schedule() {
   esac
 }
 
+cmd_service() {
+  local sub="${1:-status}" unit="$HOME/.config/systemd/user/pi-auto.service"
+  command -v systemctl >/dev/null 2>&1 || die "找不到 systemctl（没有 systemd 用户会话？直接用 pi-auto daemon 前台跑）"
+  case "$sub" in
+    install)
+      [ -r "$HERE/systemd/pi-auto.service" ] || die "缺模板：$HERE/systemd/pi-auto.service"
+      mkdir -p "$(dirname -- "$unit")"
+      sed "s|@EXECSTART@|$HERE/pi-auto-daemon|" "$HERE/systemd/pi-auto.service" >"$unit" || die "写 $unit 失败"
+      systemctl --user daemon-reload
+      systemctl --user enable --now pi-auto.service || die "enable/start 失败（journalctl --user -u pi-auto.service -n 50）"
+      echo "已安装并启动：$unit（ExecStart=$HERE/pi-auto-daemon）"
+      echo "状态：pi-auto service status；日志：pi-auto service log"
+      return 0 ;;
+    uninstall|remove)
+      systemctl --user disable --now pi-auto.service 2>/dev/null || true
+      rm -f "$unit"
+      systemctl --user daemon-reload
+      echo "已卸载服务（tmux 里已在跑的 agent 不受影响）；plan/retired 状态保留"
+      return 0 ;;
+    status)
+      systemctl --user status pi-auto.service --no-pager 2>&1 | head -20
+      return 0 ;;
+    log|logs|journal)
+      exec journalctl --user -u pi-auto.service -n 100 --no-pager
+      ;;
+    *) echo "用法：pi-auto service [status|install|uninstall|log]" >&2; exit 2 ;;
+  esac
+}
+
 cmd_logs() {
   local s="${1:-pi-auto-home}"
   exec tail -n 80 -f "$PI_AUTO_LOG_DIR/$s.log"
@@ -487,6 +517,7 @@ case "${1:-}" in
   plan) shift; cmd_plan "$@" ;;
   schedule|sched|schedules) shift; cmd_schedule "$@" ;;
   logs) shift; cmd_logs "$@" ;;
+  service|systemd|svc) shift; cmd_service "$@" ;;
   daemon) shift; exec "$HERE/pi-auto-daemon" "$@" ;;
   *) die "未知子命令：$1（pi-auto help）" ;;
 esac

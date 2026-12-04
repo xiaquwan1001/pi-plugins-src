@@ -1,0 +1,24 @@
+# CHANGELOG
+
+## 0.4.0 (2026-12-05)
+
+- 新增 agent 入口 **`auto_schedule`**（工具）：`mode:"once"` 触发一次后 prompt 自动清理，
+  `mode:"recurring"` 每天到点触发且 prompt 不改就不变；`when` 自带宽松解析
+  （`明天 07:40` / `明早七点` / `2026-12-06 07:40` / `07:40` / `+90m` / `每天 07:40`）。
+- `plan.json` v2：新增 `schedules[]`（`at`/`atEpoch`/`time`/`firedAt`/`lastFiredDay`）、
+  `projects[].until|oneoff|schedRevive`；一次性/长期 prompt 生命周期硬区分。
+- 并发：CLI 与扩展共用 `<plan>.lockdir`（mkdir 原子 + pid 判活），写入临时文件 + rename。
+- CLI：`pi-auto schedule list|once|daily|rm|on|off`、`pi-auto service status|install|uninstall|log`；
+  `sync` 先处理到点预约；`PI_AUTO_DRY_LAUNCH=1` 干跑。
+- 打包：npm 包 `pi-auto-unattended`（bin `pi-auto` / `pi-auto-daemon`，systemd 模板 `systemd/pi-auto.service`）；
+  npm 安装时日志落 `$XDG_STATE_HOME/pi-auto/logs`，不再写进 node_modules。
+
+## 0.3.0 (2026-12-04)
+
+- 收敛为三件事：`pi-auto.service`（`pi-auto-daemon`）、会话内插件 `extensions/pi-auto.ts`、唯一 CLI `pi-auto`。
+- 夜间收尾/watchdog/wrapup/nightly 全部退役；`retired/<slug>.json` 当天有效。
+
+## 0.2.0
+
+- `plan.json` 项目清单 + 当日补充（`today.prompt` 跨天清空、`hash` 变更重投）。
+- 中断/上游错误改走 pi-mailbox 轻推（15s→30s→1m→2m→5m，有界退避）。

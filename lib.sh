@@ -8,8 +8,15 @@
 # 这里不 source 仓库里的其它脚本，也不调用 pi-auto CLI。
 
 PI_AUTO_HOME="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-PI_AUTO_LOG_DIR="${PI_AUTO_LOG_DIR:-$PI_AUTO_HOME/logs}"
 PI_AUTO_STATE_DIR="${PI_AUTO_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pi-auto}"
+# 包从 npm/pi 安装时 $PI_AUTO_HOME 在 node_modules 里（不可写、也不该往里写日志）⇒ 落 state 目录；
+# 仓内直跑（~/.pi/boot-agents 软链）仍用仓内 logs/。
+if [ -z "${PI_AUTO_LOG_DIR:-}" ]; then
+  case "$PI_AUTO_HOME" in
+    */node_modules/*) PI_AUTO_LOG_DIR="$PI_AUTO_STATE_DIR/logs" ;;
+    *) PI_AUTO_LOG_DIR="$PI_AUTO_HOME/logs" ;;
+  esac
+fi
 PI_AUTO_AGENT_STATE="${PI_AUTO_AGENT_STATE:-$HOME/.pi/agent/state/auto}"
 PI_AUTO_PLAN_FILE="${PI_AUTO_PLAN_FILE:-$PI_AUTO_AGENT_STATE/plan.json}"
 PI_AUTO_RETIRED_DIR="$PI_AUTO_AGENT_STATE/retired"
