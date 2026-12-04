@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import register, { continuationText, isBootSession, slugFor, statePath } from "../extensions/pi-auto.ts";
+import register, { continuationText, isBootSession, parseMarks, slugFor, statePath } from "../extensions/pi-auto.ts";
 
 function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1", contextPct = null } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-auto-"));
@@ -161,24 +161,40 @@ test("保持 on 的会话退出时保留状态文件：服务据此判「该 nud
 	}
 });
 
-test("上下文提醒：off 且超阈值时只提醒一次；on 时把提示并进续轮草稿", async () => {
-	const offHost = createHost({ boot: false, contextPct: 85 });
+test("上下文提醒：37%/60% 各提醒一次；on 时把最高那档并进续轮草稿", async () => {
+	const offHost = createHost({ boot: false, contextPct: 40 });
 	try {
 		await offHost.boot();
-		await offHost.settled();
-		await offHost.settled();
-		assert.equal(offHost.sent.length, 1, "只提醒一次");
-		assert.match(offHost.sent[0].text, /上下文提醒/);
+		await offHost.settled(); // 40% → 跨过 37%
+		await offHost.settled(); // 同一阈值不重复
+		assert.equal(offHost.sent.length, 1, "37% 只提醒一次");
+		assert.match(offHost.sent[0].text, /≥37%/);
 		assert.equal(offHost.sent[0].options.deliverAs, "followUp");
 	} finally {
 		offHost.cleanup();
 	}
 
-	const onHost = createHost({ boot: true, contextPct: 85 });
+	const twoHost = createHost({ boot: false, contextPct: 40 });
+	try {
+		await twoHost.boot();
+		await twoHost.settled();
+		// 上下文涨到 62%：再提醒一次 60%
+		twoHost.ctx.getContextUsage = () => ({ tokens: 62_000, contextWindow: 100_000 });
+		await twoHost.settled();
+		assert.equal(twoHost.sent.length, 2, "37% 与 60% 各一次");
+		assert.match(twoHost.sent[1].text, /≥60%/);
+		assert.match(twoHost.sent[1].text, /handoff/);
+		await twoHost.settled();
+		assert.equal(twoHost.sent.length, 2, "两个阈值都不再重复");
+	} finally {
+		twoHost.cleanup();
+	}
+
+	const onHost = createHost({ boot: true, contextPct: 65 });
 	try {
 		await onHost.boot();
 		const res = await onHost.settle();
-		assert.match(res.entries.at(-1).content, /上下文已用 85%/);
+		assert.match(res.entries.at(-1).content, /≥60%/);
 		assert.equal(onHost.sent.length, 0, "续轮草稿里已带提示，不再单独发 user 轮");
 	} finally {
 		onHost.cleanup();
@@ -202,5 +218,8 @@ test("纯函数：slugFor / continuationText 文案", () => {
 	assert.equal(slugFor("/tmp/proj-a"), "proj-a");
 	assert.match(continuationText(3, { contextPct: null }), /续轮 #3/);
 	assert.equal(continuationText(3, { contextPct: 10 }).includes("上下文已用"), false);
-	assert.equal(continuationText(3, { contextPct: 80 }).includes("上下文已用"), true);
+	assert.equal(continuationText(3, { contextPct: 38 }).includes("≥37%"), true);
+	assert.equal(continuationText(3, { contextPct: 80 }).includes("≥60%"), true);
+	assert.deepEqual(parseMarks(undefined), [37, 60]);
+	assert.deepEqual(parseMarks("20,40,20"), [20, 40]);
 });

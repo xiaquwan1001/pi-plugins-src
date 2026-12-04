@@ -12,7 +12,9 @@
 # 硬约束（跨宿主只走文件/CLI/bash）：本文件不 import 任何 TS 扩展；扩展只写自己的 state 文件。
 set -uo pipefail
 
-HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# 本文件可能被软链到 ~/.local/bin：先 realpath 再定位同目录的 lib.sh（否则 HERE 会指到 bin 目录）
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+HERE="$(cd -- "$(dirname -- "$SELF")" && pwd)"
 # shellcheck source=/dev/null
 . "$HERE/lib.sh"
 
@@ -39,7 +41,7 @@ help() {
                                           直接透传 run.sh（拉起/批量）
           pi-orch supervise                 = watchdog.sh（巡检/续接，10min timer）
           pi-orch night [阶段]              = wrapup.sh（夜间收尾，23:00 timer）
-          pi-orch plan [list|edit]          projects.conf 开机清单
+          pi-orch plan [list|edit|today "…"] 唯一计划文件 plan.json（项目 + 当日提示词，次日自动清空）
           pi-orch batch                     开机语义（走门禁）拉起清单
           pi-orch all                       立刻按清单拉起（跳过门禁）
           pi-orch loop [on|off|status] [目录] 续轮开关（= /loop）
@@ -48,10 +50,9 @@ help() {
           pi-orch sudo <子命令…>             免密特权（= pi-sudo）
   兼容    pi-orch nudge <nudge.sh 旧参数>   旧入口原样等价
 
-定时器（systemctl --user list-timers）：
-  pi-boot-agents.service            开机/登录按 projects.conf 拉起（桌面已登录则跳过）
-  pi-boot-agents-watchdog.timer     10min 巡检：死了续接、停滞告警
-  pi-nightly-wrapup.timer           23:00 通知收尾，按本周断电时刻催办/截断
+进程（2026-12-05 起只有一个）：
+  pi-auto.service                   唯一守护进程：开机拉起 + 10min 巡检续接 + 夜间收尾（pi-auto-daemon）
+                                    systemctl --user status pi-auto.service
 EOF
 }
 
@@ -220,20 +221,35 @@ cmd_nudge() { # 兼容 nudge.sh 的全部旧参数
 # =====================================================================
 # 清单 / 续轮开关 / 状态
 # =====================================================================
-cmd_plan() { # [list|edit|show]
+cmd_plan() { # [list|edit|today|migrate]
+  # 唯一计划文件 plan.json（2026-12-05）：projects[] + today{date,prompt}（次日自动清空）
+  boot_plan_migrate >/dev/null 2>&1 || true
   case "${1:-edit}" in
     list|ls)
       printf '%-6s %-42s %s\n' 开关 目录 需求
       boot_projects_list | awk -F'\t' '{printf "%-6s %-42s %s\n", ($1=="1"?"on":"off"), $2, ($3==""?"-":$3)}'
-      echo "清单文件：$BOOT_PROJECTS_FILE（pi-orch plan 编辑）"
+      local td tp
+      td="$(jq -r '.today.date // ""' "$BOOT_PLAN_FILE" 2>/dev/null)"
+      tp="$(jq -r '.today.prompt // ""' "$BOOT_PLAN_FILE" 2>/dev/null)"
+      echo "当日提示词：$([ -n "$tp" ] && echo "「$tp」（$td，仅当天生效）" || echo "（无）")"
+      echo "计划文件：$BOOT_PLAN_FILE（pi-orch plan 编辑｜pi-orch plan today \"…\" 设当日提示词）"
       ;;
     edit|show|open|"")
       local ed="${EDITOR:-${VISUAL:-zed}}"
       case "$(basename -- "$ed")" in
-        zed|zeditor) "$ed" --wait "$BOOT_PROJECTS_FILE" ;;
-        *) "$ed" "$BOOT_PROJECTS_FILE" ;;
+        zed|zeditor) "$ed" --wait "$BOOT_PLAN_FILE" ;;
+        *) "$ed" "$BOOT_PLAN_FILE" ;;
       esac ;;
-    *) echo "用法：pi-orch plan [list|edit]" >&2; exit 2 ;;
+    today) # pi-orch plan today "今天的额外要求" | pi-orch plan today ""（清空）
+      shift
+      local text="${*:-}" tmp
+      tmp="$BOOT_PLAN_FILE.tmp.$$"
+      jq --arg d "$(date +%F)" --arg p "$text" '.today = {"date": $d, "prompt": $p}' "$BOOT_PLAN_FILE" >"$tmp" && mv "$tmp" "$BOOT_PLAN_FILE" \
+        && echo "当日提示词已设置（$(date +%F) 有效，明天自动清空）：${text:-（已清空）}"
+      ;;
+    migrate)
+      boot_plan_migrate && echo "已确保 $BOOT_PLAN_FILE 存在" ;;
+    *) echo "用法：pi-orch plan [list|edit|today \"文本\"|migrate]" >&2; exit 2 ;;
   esac
 }
 

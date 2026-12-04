@@ -1,0 +1,16 @@
+[Unit]
+Description=pi 无人值守：唯一守护进程（开机拉起项目 + 10min 巡检续接 + 夜间收尾）
+After=network-online.target litellm-proxy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/pi-plugins/boot-agents/pi-auto-daemon
+Restart=on-failure
+RestartSec=30
+# 退出时子进程（pi-orch batch 里的 tmux 新建）不应被连带杀掉由 systemd 默认处理即可
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

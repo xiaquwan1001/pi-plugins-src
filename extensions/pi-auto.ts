@@ -42,8 +42,12 @@ export type AutoState = {
 const STATUS_KEY = "pi-auto";
 /** 服务（pi-orch / boot 脚本）注入的「这是无人值守会话」判据。 */
 const BOOT_ENV = ["PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"] as const;
-/** 上下文到这个比例就提醒一次「该交接了」（不替 agent 决定，只提醒）。 */
-const DEFAULT_HANDOFF_PCT = 75;
+/**
+ * 上下文提醒阈值（%）：每跨过一个就提醒**一次**，不重复、不替 agent 决定。
+ * 37% ≈ 开始把关键状态外置（memory/plans）；60% ≈ 该规划交接。两个都过就只剩交接一条路。
+ * 覆盖：`PI_AUTO_CONTEXT_MARKS=37,60`。
+ */
+export const DEFAULT_CONTEXT_MARKS: readonly number[] = [37, 60];
 
 export function agentDir(): string {
 	return process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
@@ -90,15 +94,33 @@ export function readState(pid: number): AutoState | null {
 	}
 }
 
-/** 续轮草稿：每轮都提醒「你随时可以关」，不判定收工。 */
-export function continuationText(round: number, ctx: { contextPct: number | null }, handoffPct = DEFAULT_HANDOFF_PCT): string {
+/** 续轮草稿：每轮都提醒「你随时可以关」，不判定收工；跨过上下文阈值时带一句该做什么。 */
+export function continuationText(round: number, ctx: { contextPct: number | null }, marks: readonly number[] = DEFAULT_CONTEXT_MARKS): string {
 	const parts = [
 		`【pi-auto 续轮 #${round}】开关仍开：继续推进手头这单（不问、不等确认）。`,
 		"要做完了、或只剩人工/审批/环境门，就调 `auto_switch({action:\"off\"})` 收工（别靠空转耗预算）；要交接就 `session_handoff`。",
 	];
-	const pct = ctx.contextPct;
-	if (pct !== null && pct >= handoffPct) parts.push(`上下文已用 ${pct.toFixed(0)}%：先把状态写进本仓 memory/plans，再交接或收工。`);
+	const hint = ctx.contextPct === null ? "" : crossHint(ctx.contextPct, marks);
+	if (hint) parts.push(hint);
 	return parts.join("");
+}
+
+/** 已跨过的最高的那个阈值 → 一句该做的事；没跨过就空串。 */
+export function crossHint(pct: number, marks: readonly number[] = DEFAULT_CONTEXT_MARKS): string {
+	const sorted = [...marks].sort((a, b) => a - b);
+	const hit = sorted.filter((m) => pct >= m).pop();
+	if (hit === undefined) return "";
+	if (hit >= 55) return `上下文已用 ${pct.toFixed(0)}%（≥${hit}%）：先把状态写进本仓 memory/plans，然后 \`session_handoff\` 换会话。`;
+	return `上下文已用 ${pct.toFixed(0)}%（≥${hit}%）：把关键状态外置到本仓 memory/plans，别只留在上下文里。`;
+}
+
+/** 解析 `PI_AUTO_CONTEXT_MARKS=37,60`；非法/空 → 默认值。 */
+export function parseMarks(raw: string | undefined): number[] {
+	const marks = String(raw ?? "")
+		.split(/[,\s]+/)
+		.map((x) => Number(x))
+		.filter((n) => Number.isFinite(n) && n > 0 && n <= 100);
+	return marks.length ? [...new Set(marks)].sort((a, b) => a - b) : [...DEFAULT_CONTEXT_MARKS];
 }
 
 function audit(fields: Record<string, unknown>): void {
@@ -126,9 +148,9 @@ export default function (pi: ExtensionAPI) {
 	if (inChildProcess()) return;
 	let state: AutoState | undefined;
 	let inflight = false;
-	let nudgedContext = false;
-	const handoffPctRaw = Number(process.env.PI_AUTO_HANDOFF_PCT);
-	const handoffPct = Number.isFinite(handoffPctRaw) && handoffPctRaw > 0 ? handoffPctRaw : DEFAULT_HANDOFF_PCT;
+	/** 已经提醒过的阈值（每个阈值每会话只提醒一次）。 */
+	const firedMarks = new Set<number>();
+	const marks = parseMarks(process.env.PI_AUTO_CONTEXT_MARKS);
 
 	const contextPct = (ctx: ExtensionContext): number | null => {
 		try {
@@ -276,7 +298,7 @@ export default function (pi: ExtensionAPI) {
 						type: "custom_message" as const,
 						customType: "pi-auto-continuation",
 						display: true,
-						content: continuationText(round, { contextPct: next.contextPct }, handoffPct),
+						content: continuationText(round, { contextPct: next.contextPct }, marks),
 					},
 				],
 				continue: true,
@@ -286,20 +308,21 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	// ---------------------------------------------------------------- 上报 + 上下文提醒（各一次）
+	// ---------------------------------------------------------------- 上报 + 上下文提醒（每个阈值各一次）
 	pi.on("agent_settled", async (_event, ctx) => {
 		const now = touch(ctx, { phase: "settled" });
-		if (now.keepAlive || nudgedContext || now.contextPct === null || now.contextPct < handoffPct) return;
-		nudgedContext = true;
+		if (now.keepAlive || now.contextPct === null) return;
+		// 开关关着（收工/手开会话）：跨过阈值就单独提醒一次；开关开着时提示已并进续轮草稿
+		const pct = now.contextPct;
+		const pending = marks.filter((m) => pct >= m && !firedMarks.has(m));
+		if (pending.length === 0) return;
+		const mark = pending[pending.length - 1];
+		for (const m of pending) firedMarks.add(m);
 		touch(ctx, { lastNudgeAt: new Date().toISOString() });
-		audit({ kind: "nudge", reason: "context", cwd: now.cwd, contextPct: now.contextPct });
+		audit({ kind: "nudge", reason: "context", cwd: now.cwd, contextPct: pct, mark });
 		try {
 			// agent_settled 里请求的新一轮会等所有 settled handler 跑完再开始
-			pi.sendUserMessage(
-				`【pi-auto 上下文提醒】已用 ${now.contextPct.toFixed(0)}%（阈值 ${handoffPct}%）：先把状态写进本仓 memory/plans，再用 ` +
-					'`auto_switch({action:"on"})` 继续，或 `session_handoff` 换会话。',
-				{ deliverAs: "followUp" },
-			);
+			pi.sendUserMessage(`【pi-auto 上下文提醒】${crossHint(pct, [mark])}`, { deliverAs: "followUp" });
 		} catch {
 			/* 发不出去就算了，审计里已有记录 */
 		}

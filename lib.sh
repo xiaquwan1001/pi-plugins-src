@@ -642,14 +642,76 @@ boot_wait_until() { # boot_wait_until <秒> <说明> <命令...>
   done
 }
 
+# ---- 唯一计划文件 plan.json（2026-12-05；projects.conf 仍可读，作回退）------------
+# {
+#   "today": { "date": "2026-12-05", "prompt": "今天额外要求（第二天自动清空）" },
+#   "projects": [ { "dir": "~/y700-elden", "enabled": true, "prompt": "常驻需求（可选）" } ]
+# }
+# 由 `pi-orch plan` 用 $EDITOR 编辑；pi-auto 守护进程每次 tick 清掉过期的 today.prompt。
+BOOT_PLAN_FILE="${BOOT_PLAN_FILE:-$HOME/.pi/agent/state/auto/plan.json}"
+
+boot_plan_has() { [ -r "$BOOT_PLAN_FILE" ] && command -v jq >/dev/null; }
+
+# 把 projects.conf 迁移成 plan.json（幂等；已存在就不动）
+boot_plan_migrate() {
+  [ -e "$BOOT_PLAN_FILE" ] && return 0
+  mkdir -p "$(dirname "$BOOT_PLAN_FILE")"
+  local items="" en dir req first=1
+  while IFS=$'\t' read -r en dir req; do
+    [ "$en" = "1" ] || continue
+    [ "$first" = "1" ] || items+=","
+    first=0
+    items+=$(printf '{"dir":%s,"enabled":true,"prompt":%s}' "$(printf '%s' "$dir" | jq -Rs .)" "$(printf '%s' "$req" | jq -Rs .)")
+  done < <(boot_projects_list_legacy)
+  printf '{\n  "today": { "date": "", "prompt": "" },\n  "projects": [%s]\n}\n' "$items" >"$BOOT_PLAN_FILE"
+  boot_log "已生成 $BOOT_PLAN_FILE（来源 projects.conf，$(( $(jq '.projects|length' "$BOOT_PLAN_FILE") )) 个项目）"
+}
+
+# 过期就清 today.prompt（第二天自动清除的唯一实现）
+boot_plan_clear_stale_today() {
+  boot_plan_has || return 0
+  local today d
+  today="$(date +%F)"
+  d="$(jq -r '.today.date // ""' "$BOOT_PLAN_FILE" 2>/dev/null)"
+  [ -n "$d" ] && [ "$d" = "$today" ] && return 0
+  [ -z "$d" ] && [ -z "$(jq -r '.today.prompt // ""' "$BOOT_PLAN_FILE")" ] && return 0
+  local tmp="$BOOT_PLAN_FILE.tmp.$$"
+  jq '.today = {"date": "", "prompt": ""}' "$BOOT_PLAN_FILE" >"$tmp" && mv "$tmp" "$BOOT_PLAN_FILE" \
+    && boot_log "plan.json：昨日（$d）的当日提示词已清空"
+}
+
 # ---- 项目清单 projects.conf：开机自动拉起哪些项目会话 -------------------------
 # 格式（一行一个会话；`#` 开头与空行忽略）：
 #     enabled|目录|额外需求（可选，第三段可以含 | 与空格）
 # enabled 认 true/false/1/0/on/off/yes/no，缺省 false（宁可少拉，不可误拉）。
 # 目录支持 ~ 前缀；同一目录出现多次只认第一条。
+# 对外统一入口：plan.json 优先（当日提示词在这里注入），没有 plan 才回退旧 projects.conf。
+boot_projects_list() { # [清单文件]；输出 enabled<TAB>目录<TAB>需求
+  local f="${1:-}"
+  if [ -n "$f" ]; then boot_projects_list_legacy "$f"; return $?; fi
+  if ! boot_plan_has; then boot_projects_list_legacy; return $?; fi
+  local today td tp today_req="" en dir req
+  today="$(date +%F)"
+  td="$(jq -r '.today.date // ""' "$BOOT_PLAN_FILE" 2>/dev/null)"
+  tp="$(jq -r '.today.prompt // ""' "$BOOT_PLAN_FILE" 2>/dev/null)"
+  [ "$td" = "$today" ] && today_req="$tp"
+  while IFS=$'\t' read -r en dir req; do
+    [ -n "$dir" ] || continue
+    case "$dir" in "~"/*) dir="$HOME/${dir#\~/}" ;; "~") dir="$HOME" ;; esac
+    printf '%s\t%s\t%s\n' "$en" "$dir" "$req"
+  done < <(jq -r --arg tr "$today_req" '
+    .projects[]?
+    | select((.dir // "") != "")
+    | [ (if (.enabled // false) then "1" else "0" end),
+        (.dir // ""),
+        ((.prompt // "")
+         + (if $tr != "" then (if (.prompt // "") != "" then " | " else "" end) + "【当日】" + $tr else "" end))
+      ] | @tsv' "$BOOT_PLAN_FILE" 2>/dev/null)
+}
+
 BOOT_PROJECTS_FILE="${BOOT_PROJECTS_FILE:-$BOOT_HOME/projects.conf}"
 
-boot_projects_list() { # [清单文件]；输出 enabled<TAB>目录<TAB>需求
+boot_projects_list_legacy() { # [清单文件]；输出 enabled<TAB>目录<TAB>需求（旧 projects.conf 格式）
   local f="${1:-$BOOT_PROJECTS_FILE}" line en dir req
   [ -r "$f" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do

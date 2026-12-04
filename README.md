@@ -373,6 +373,37 @@ tmux attach -t boot-home                 # 直接接管会话
 tail -f ~/.pi/boot-agents/logs/boot-home.log
 ```
 
+## 进程模型：**一个守护进程**（2026-12-05）
+
+```
+systemd --user: pi-auto.service   ← 唯一常驻进程（pi-auto-daemon）
+  ├─ 启动即      pi-orch batch       按 plan.json 拉起项目会话（门禁照旧）
+  ├─ 每 10 分钟  pi-orch supervise   pane 死了续接 / 停滞告警（原 watchdog.timer）
+  ├─ 夜间窗口     pi-orch night --auto  机器态落盘 + 兜底投递（原 nightly-wrapup.timer）
+  └─ 每次 tick   plan.json 里过期的「当日提示词」→ 清空
+```
+
+- 原三个单元（`pi-boot-agents.service` / `pi-boot-agents-watchdog.timer` / `pi-nightly-wrapup.timer`）
+  已 `disable`，单元文件保留作回滚；**排期只在守护进程里**，不再有第二个 timer。
+- 会话内的一切（续轮、夜间注入）由插件 `extensions/pi-auto.ts` + `extensions/nightly.ts` 负责；
+  服务只做「进程层」的事，给会话说话一律走 mailbox。
+
+### 唯一计划文件 `plan.json`（当日提示词次日自动清空）
+
+```bash
+pi-orch plan               # $EDITOR 打开 ~/.pi/agent/state/auto/plan.json
+pi-orch plan list          # 开关/目录/需求 + 当日提示词
+pi-orch plan today "…"     # 设今天的额外要求（只当天注入，明天 tick 自动清空）
+pi-orch plan today ""      # 提前清掉
+```
+
+```json
+{ "today": { "date": "2026-12-05", "prompt": "今天顺手把 docs-health 清完" },
+  "projects": [ { "dir": "~/y700-elden", "enabled": true, "prompt": "常驻需求（可选）" } ] }
+```
+
+`projects.conf` 仍可读（回退），但新装/迁移都用 `plan.json`：`pi-orch plan migrate` 幂等生成。
+
 ## 夜间收尾（2026-12-04 改形态：会话内投递为主，脚本只落盘 + 兜底）
 
 **为什么不再是脚本扫进程**：收尾提醒是「伴随会话」的能力——会话自己知道自己在不在工作。
@@ -394,7 +425,7 @@ tail -f ~/.pi/boot-agents/logs/boot-home.log
 | 23:00 / 23:00 | notify | 注入收尾指令；写 `state/auto/wake/<slug>.json`（`status=unknown`，只证明「今晚还活着」）；续轮开关**不动**（收工由 agent 自己 off） |
 | 23:10 / 23:45 | finalize | 再注入一条「最后一轮，落盘后停」；仍不强行关开关 |
 | 23:20 / 23:55 | hardstop | 注入「立即落盘后停」；**强制**把 `keepAlive` 置 false；之后断电由外部电源执行（硬切，没有优雅关机窗口） |
-| 23:30 / 24:00 | （断电） | 本地不做任何事；`pi-nightly-wrapup.timer` 只负责机器态快照与兜底投递 |
+| 23:30 / 24:00 | （断电） | 本地不做任何事；`pi-auto.service` 的夜间窗口只负责机器态快照与兜底投递 |
 
 **时刻表与文案的唯一来源**是 `~/.pi/boot-agents/nightly.json`
 （`notify` / `finalize` / `hardstop` / `break.{weekday,weekend}` / `weekend.{finalize,hardstop}` / `messages.*`）。
@@ -412,7 +443,7 @@ bash 侧 `lib.sh` 的 `boot_notify_clock` / `boot_finalize_clock` / `boot_hard_s
   被覆盖的跳过，没覆盖的按老路兜底 —— 这样「同一晚既有装了扩展的新会话、也有没装的旧会话」时不会整批让路；
 - 显式 `--notify` / `--finalize` / `--hard-stop` 是人工操作，**永远照旧执行**（覆盖判据仍生效，避免与在场扩展双发）。
 
-`pi-nightly-wrapup.timer`（`OnCalendar=*-*-* 23:00/5`）保留，职责只剩「机器态落盘 + 兜底」
+夜间阶段由 `pi-auto.service` 在窗口内每 5 分钟触发一次（脚本按 `nightly.json` 判阶段、每阶段每天一次），职责只剩「机器态落盘 + 兜底」
 （timer/单元名沿用历史名字，代码已在本仓 `wrapup.sh`）；
 `state/_nightly.json` 现在也去重 `inventory`（同一晚只落一份快照）。
 `hard-stop` 只对「未被扩展覆盖」的会话发硬截断/`--done`；扩展覆盖的会话由硬截断消息自己停，
@@ -436,7 +467,7 @@ cat ~/.pi/agent/state/nightly/wake/*.json  # 明早拉起清单
 journalctl --user -u pi-nightly-wrapup -n 50 --no-pager
 ```
 
-彻底停用收尾：`systemctl --user disable --now pi-nightly-wrapup.timer`（扩展仍会在会话内注入；
+彻底停用收尾：`systemctl --user stop pi-auto.service`（或在 `nightly.json` 把时刻推到 23:59 之外；扩展仍会在会话内注入；
 要连扩展一起停就把它从 settings 的 packages 里去掉，或设 `PI_NIGHTLY_OFF=1`）。
 
 ## 已踩的坑（改脚本前先看）
