@@ -160,16 +160,23 @@ resolve_arg() { # <目录参数> → PI_AUTO_*
 }
 
 cmd_run() {
-  local dir="$PWD" force=0 msg=""
+  local dir="$PWD" force=0 msg="" dry=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -C|--dir) dir="${2:?需要目录}"; shift 2 ;;
       --now|--force|-f) force=1; shift ;;
+      --fg|--foreground|--tmux|--background) shift ;;
+      --request) msg="${2:?--request 需要文字}"; shift 2 ;;
+      -n|--dry-run) dry=1; shift ;;
       -h|--help) help; exit 0 ;;
       *) msg="$*"; break ;;
     esac
   done
   resolve_arg "$dir"
+  if [ "$dry" = "1" ]; then
+    printf 'dir=%s session=%s live=%s msg=%s\n' "$PI_AUTO_DIR" "$PI_AUTO_SESSION" "$(pi_live_session "$PI_AUTO_DIR" || echo none)" "$msg"
+    return 0
+  fi
   if pi_live_session "$PI_AUTO_DIR" >/dev/null; then
     if [ -n "$msg" ]; then exec "$HERE/pi-auto" msg -C "$PI_AUTO_DIR" "$msg"; fi
     exec tmux attach -t "$(pi_live_session "$PI_AUTO_DIR")"
