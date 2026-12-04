@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-unattended",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Unattended Pi sessions: a tool-side extension (auto_switch keep-alive, auto_schedule one-off/recurring timed runs) plus a pi-auto CLI and systemd daemon that keeps one agent alive per selected folder and nudges them through pi-mailbox.",
   "keywords": [
     "pi-package",
