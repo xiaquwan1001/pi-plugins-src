@@ -175,12 +175,59 @@ pi_retired_clear() { rm -f "$(pi_retired_file "$1")"; }
 
 # ---- 计划文件 plan.json ----------------------------------------------------
 # {
+#   "version": 2,
 #   "today": { "date": "2026-12-05", "prompt": "今天的补充", "hash": "…", "deliveredTo": ["slug"] },
-#   "projects": [ { "dir": "~/repo", "enabled": true, "prompt": "常驻额外内容" } ]
+#   "projects": [ { "dir": "~/repo", "enabled": true, "prompt": "长期自动化需求",
+#                   "until": "", "oneoff": false, "schedRevive": false } ],
+#   "schedules": [ { "id": "sch-20261205-1a2b3c", "dir": "/abs/dir", "mode": "once|recurring",
+#                    "at": "2026-12-06T07:40:00+08:00", "atEpoch": 1767…, "time": null,
+#                    "prompt": "预约任务", "enabled": true, "createdAt": "ISO",
+#                    "firedAt": null, "lastFiredDay": null, "createdBy": "agent|cli" } ]
 # }
-# today.prompt 只在当天有效；跨天由 daemon 清空。hash 变化 ⇒ deliveredTo 重置，重新投递一次。
+#
+# 两种 prompt 的生命周期必须分开：
+#   长期（projects[].prompt，以及 mode=recurring 的 schedules[].prompt）—— 不改就不变；
+#   一次性（mode=once 的 schedules[].prompt、today.prompt）—— 投递/触发即消费，随后自动清理。
+#
+# today.prompt 只在当天有效；跨天由 pi_plan_tick 清空。hash 变化 ⇒ deliveredTo 重置，重新投递一次。
+# schedules：mode=once 到点触发一次即删除（消费即清理）；mode=recurring 每天 time 触发一次，
+#   prompt 长期保留。触发时把 dir 临时放进 projects（until=今天，一次性条目 oneoff=true，
+#   到期由 tick 删除），当天崩溃仍由服务续接。
+#
+# 并发：daemon/CLI 与 extensions/pi-auto.ts 都会写 plan.json ⇒ 统一用同目录 <plan>.lockdir
+# （mkdir 原子性 + pid 判活；TS 侧同构），写入一律临时文件 + rename。
 pi_plan_has() { [ -r "$PI_AUTO_PLAN_FILE" ] && command -v jq >/dev/null; }
 pi_plan_hash() { printf '%s' "$1" | sha1sum | cut -d' ' -f1; }
+
+pi_plan_lock() {
+  local d="$PI_AUTO_PLAN_FILE.lockdir" owner i=0
+  mkdir -p "$(dirname -- "$PI_AUTO_PLAN_FILE")" 2>/dev/null
+  while ! mkdir "$d" 2>/dev/null; do
+    owner="$(cat "$d/pid" 2>/dev/null)"
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$d"; continue; fi
+    i=$((i + 1))
+    # 100 × 50ms = 5s；超时按陈锁抢过来，避免一次崩溃把 plan.json 永久锁死
+    if [ "$i" -ge 100 ]; then rm -rf "$d"; continue; fi
+    sleep 0.05
+  done
+  printf '%s' "$$" >"$d/pid" 2>/dev/null || true
+}
+
+pi_plan_unlock() { rm -rf "$PI_AUTO_PLAN_FILE.lockdir" 2>/dev/null || true; }
+
+pi_plan_apply() { # <jq 参数…>；锁内改 plan.json，失败不落盘
+  local tmp rc
+  pi_plan_has || return 1
+  tmp="$PI_AUTO_PLAN_FILE.tmp.$$"
+  pi_plan_lock
+  if jq "$@" "$PI_AUTO_PLAN_FILE" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$PI_AUTO_PLAN_FILE"; rc=0
+  else
+    rm -f "$tmp"; rc=1
+  fi
+  pi_plan_unlock
+  return "$rc"
+}
 
 pi_plan_migrate() {
   [ -e "$PI_AUTO_PLAN_FILE" ] && return 0
@@ -193,31 +240,131 @@ pi_plan_migrate() {
     items+=$(printf '{"dir":%s,"enabled":true,"prompt":%s}' \
       "$(printf '%s' "$dir" | jq -Rs .)" "$(printf '%s' "$req" | jq -Rs .)")
   done < <(pi_projects_list_legacy)
-  printf '{\n  "today": {"date":"","prompt":"","hash":"","deliveredTo":[]},\n  "projects": [%s]\n}\n' "$items" >"$PI_AUTO_PLAN_FILE"
+  printf '{\n  "version": 2,\n  "today": {"date":"","prompt":"","hash":"","deliveredTo":[]},\n  "projects": [%s],\n  "schedules": []\n}\n' "$items" >"$PI_AUTO_PLAN_FILE"
   pi_log "plan.json 已生成（来源 projects.conf）"
 }
 
-# 跨天清空；并让 today.hash 与 today.prompt 一致（prompt 被手改就重置 deliveredTo）
+# 每次 tick：跨天清空 today、归一 schedules 数组、清掉过期的临时 projects 条目、
+# 并让 today.hash 与 today.prompt 一致（prompt 被手改就重置 deliveredTo）
 pi_plan_tick() {
   pi_plan_has || return 0
-  local today d p h cur tmp
+  local today d p h need
   today="$(date +%F)"
   d="$(jq -r '.today.date // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
   p="$(jq -r '.today.prompt // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
-  if [ -n "$d" ] && [ "$d" != "$today" ]; then
-    tmp="$PI_AUTO_PLAN_FILE.tmp.$$"
-    jq '.today={"date":"","prompt":"","hash":"","deliveredTo":[]}' "$PI_AUTO_PLAN_FILE" >"$tmp" && mv "$tmp" "$PI_AUTO_PLAN_FILE"
-    pi_log "plan.json：${d} 的当日提示词已清空"
-    return 0
-  fi
-  [ -n "$p" ] || return 0
   h="$(pi_plan_hash "$p")"
-  cur="$(jq -r '.today.hash // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
-  [ "$h" = "$cur" ] && return 0
-  tmp="$PI_AUTO_PLAN_FILE.tmp.$$"
-  jq --arg h "$h" --arg t "$today" '.today.date=$t | .today.hash=$h | .today.deliveredTo=[]' \
-    "$PI_AUTO_PLAN_FILE" >"$tmp" && mv "$tmp" "$PI_AUTO_PLAN_FILE"
+  need="$(jq -r --arg today "$today" --arg h "$h" '
+    [ ((.version // 0) < 2),
+      ((.schedules | type) != "array"),
+      ([.projects[]? | select(((.until // "") != "") and (.until < $today))] | length > 0),
+      (((.today.prompt // "") != "") and ((.today.date // "") != $today)),
+      (((.today.prompt // "") != "") and ((.today.hash // "") != $h))
+    ] | any' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
+  [ "$need" = "true" ] || return 0
+  if [ -n "$d" ] && [ "$d" != "$today" ]; then
+    pi_log "plan.json：${d} 的当日提示词已清空（一次性 prompt 消费完毕）"
+  fi
+  pi_plan_apply --arg today "$today" --arg h "$h" '
+    .version = 2
+    | .schedules //= []
+    | .projects = ((.projects // []) | map(
+        if ((.until // "") != "" and (.until < $today)) then
+          if (.oneoff // false) then empty
+          elif (.schedRevive // false) then .enabled = false | del(.until) | del(.schedRevive)
+          else .enabled = false | del(.until) end
+        else . end))
+    | if (((.today.date // "") != "") and ((.today.date // "") != $today))
+      then .today = {date:"", prompt:"", hash:"", deliveredTo:[]}
+      elif (((.today.prompt // "") != "") and ((.today.hash // "") != $h))
+      then .today.date = $today | .today.hash = $h | .today.deliveredTo = []
+      elif (((.today.prompt // "") != "") and ((.today.date // "") == ""))
+      then .today.date = $today
+      else . end'
 }
+
+# ---- 预约（schedules）------------------------------------------------------
+# once：到点触发一次；触发后条目被删除（prompt 消费即清理）。
+# recurring：每天 time（本地 HH:MM）触发一次；prompt 长期保留，不改就不变。
+pi_plan_sched_list() { # id<TAB>mode<TAB>启用<TAB>时点<TAB>目录<TAB>prompt
+  pi_plan_has || return 0
+  jq -r '(.schedules // [])[]
+    | [ .id, (.mode // "once"),
+        (if (.enabled != false) then "on" else "off" end),
+        (if (.mode // "once") == "recurring" then ("每天 " + (.time // "?")) else (.at // "") end),
+        (.dir // ""), ((.prompt // "") | gsub("[\n\t]"; " ")) ] | @tsv' \
+    "$PI_AUTO_PLAN_FILE" 2>/dev/null
+}
+
+pi_plan_sched_due() { # id<TAB>mode<TAB>dir<TAB>prompt（到点且未触发过的）
+  pi_plan_has || return 0
+  jq -r --argjson now "$(date +%s)" --arg hm "$(date +%H:%M)" --arg today "$(date +%F)" '
+    (.schedules // [])[]
+    | select(.enabled != false)
+    | select(
+        if (.mode // "once") == "recurring"
+        then ((.lastFiredDay // "") != $today) and ($hm >= (.time // "99:99"))
+        else ((.firedAt // "") == "") and ((.atEpoch // 0) <= $now) end)
+    | [ .id, (.mode // "once"), (.dir // ""), (.prompt // "") ] | @tsv' \
+    "$PI_AUTO_PLAN_FILE" 2>/dev/null
+}
+
+pi_plan_sched_mark_fired() { # <id>；once=消费即删除，recurring=只记当天已触发
+  local id="$1"
+  pi_plan_apply --arg id "$id" --arg now "$(date --iso-8601=seconds)" --arg today "$(date +%F)" '
+    .schedules = ((.schedules // []) | map(
+      if .id != $id then .
+      elif (.mode // "once") == "recurring" then .firedAt = $now | .lastFiredDay = $today
+      else empty end))'
+}
+
+pi_plan_sched_add() { # <once|recurring> <atISO> <atEpoch> <time|-> <dir> <prompt> [id]
+  local mode="$1" at="$2" epoch="$3" time="$4" dir="$5" prompt="$6" id="${7:-}"
+  pi_plan_has || return 1
+  [ -n "$id" ] || id="sch-$(date +%Y%m%d)-$(printf '%s' "$dir$prompt$$" | sha1sum | cut -c1-6)"
+  pi_plan_apply --arg id "$id" --arg mode "$mode" --arg at "$at" --argjson epoch "$epoch" \
+    --arg time "$time" --arg dir "$dir" --arg prompt "$prompt" \
+    --arg now "$(date --iso-8601=seconds)" '
+    .version = 2
+    | .schedules = ((.schedules // []) + [{
+        id:$id, dir:$dir, mode:$mode, prompt:$prompt, enabled:true,
+        at:$at, atEpoch:$epoch,
+        time:(if $time == "-" then null else $time end),
+        createdAt:$now, firedAt:null, lastFiredDay:null, createdBy:"cli" }])' || return 1
+  printf '%s' "$id"
+}
+
+pi_plan_sched_rm() { # <id>|--all
+  local id="$1"
+  if [ "$id" = "--all" ]; then
+    pi_plan_apply '.schedules = []'
+  else
+    pi_plan_apply --arg id "$id" '.schedules = ((.schedules // []) | map(select(.id != $id)))'
+  fi
+}
+
+pi_plan_sched_set_enabled() { # <id> <0|1>
+  local id="$1" on="$2"
+  pi_plan_apply --arg id "$id" --argjson on "$on" '
+    .schedules = ((.schedules // []) | map(if .id == $id then .enabled = ($on == 1) else . end))'
+}
+
+# 预约触发：保证该目录今天在 enabled 里——缺条目就加一条到期自删的临时条目；
+# 有长期条目但被关掉的，今天打开、跨天自动关回（schedRevive）。
+pi_plan_project_touch() { # <目录>
+  local dir="$1" today
+  today="$(date +%F)"
+  pi_plan_apply --arg dir "$dir" --arg today "$today" '
+    .projects = ((.projects // []) as $p
+      | if ([$p[] | select(.dir == $dir)] | length) > 0 then
+          $p | map(
+            if .dir != $dir then .
+            elif (.enabled // false) then .
+            else .enabled = true | .until = $today | .schedRevive = true | del(.oneoff) end)
+        else
+          $p + [{dir:$dir, enabled:true, prompt:"", until:$today, oneoff:true}]
+        end)'
+}
+
 
 pi_plan_today_prompt() {
   pi_plan_has || return 0
@@ -258,12 +405,12 @@ pi_projects_list_legacy() { # [文件] → enabled<TAB>目录<TAB>需求
   done <"$f"
 }
 
-pi_projects_list() { # 输出 enabled<TAB>目录<TAB>需求（plan.json 优先）
+pi_projects_list() { # 输出 enabled<TAB>目录<TAB>需求（plan.json 优先；过期 until 视为关）
   pi_plan_has || { pi_projects_list_legacy; return $?; }
-  jq -r '
+  jq -r --arg today "$(date +%F)" '
     .projects[]?
     | select((.dir // "") != "")
-    | [ (if (.enabled // false) then "1" else "0" end), (.dir // ""), (.prompt // "") ]
+    | [ (if ((.enabled // false) and (((.until // "") == "") or (.until >= $today))) then "1" else "0" end), (.dir // ""), (.prompt // "") ]
     | @tsv' "$PI_AUTO_PLAN_FILE" 2>/dev/null \
     | while IFS=$'\t' read -r en dir req; do
         case "$dir" in "~"/*) dir="$HOME/${dir#\~/}" ;; "~") dir="$HOME" ;; esac

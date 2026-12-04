@@ -45,6 +45,7 @@ logs/                    runner.log / alerts.log / <会话>.log
 
 ```json
 {
+  "version": 2,
   "today": {
     "date": "2026-12-05",
     "prompt": "今天顺手把 docs-health 清完",
@@ -52,7 +53,23 @@ logs/                    runner.log / alerts.log / <会话>.log
     "deliveredTo": ["pi-plugins"]
   },
   "projects": [
-    { "dir": "~/y700-elden", "enabled": true, "prompt": "常驻额外内容（可空）" }
+    { "dir": "~/y700-elden", "enabled": true, "prompt": "长期自动化需求（不改就不变）" }
+  ],
+  "schedules": [
+    {
+      "id": "sch-20261205-1a2b3c",
+      "dir": "/home/xu/repo",
+      "mode": "once",
+      "at": "2026-12-06T07:40:00+08:00",
+      "atEpoch": 1796427600,
+      "time": null,
+      "prompt": "这单只跑一次：抓 2026-12-06 的样本",
+      "enabled": true,
+      "createdAt": "2026-12-05T22:10:00+08:00",
+      "firedAt": null,
+      "lastFiredDay": null,
+      "createdBy": "agent"
+    }
   ]
 }
 ```
@@ -63,7 +80,58 @@ logs/                    runner.log / alerts.log / <会话>.log
   每个项目投递成功后记入 `deliveredTo`，不会反复刷屏。
 - 新项目/新会话：首条指令 = `prompt.md` + `【需求】project.prompt` + `【今日补充】today.prompt`。
 
-CLI：
+### 两种 prompt 的生命周期（硬区分）
+
+| 字段 | 类型 | 生命周期 |
+|---|---|---|
+| `projects[].prompt` | 长期 | 不改就不变；每次拉起都带上 |
+| `schedules[].prompt`（`mode: recurring`） | 长期 | 不改就不变；每天到点触发都用它 |
+| `schedules[].prompt`（`mode: once`） | 一次性 | **触发即消费**：拉起后条目从 plan.json 删除 |
+| `today.prompt` | 一次性 | 当天有效；跨天 tick 自动清空 |
+
+### schedules（到点自动化）
+
+- `mode: once`：`atEpoch` 到点触发一次，随后条目（连同 prompt）从 plan.json 删除 = 消费即清理。
+- `mode: recurring`：每天本地 `time`（`HH:MM`）触发一次；`lastFiredDay` 记当天已触发，prompt 长期保留。
+- 触发时会把目录**临时**放进 `projects`（`until=今天` + `oneoff:true`，跨天由 tick 删除）——
+  这样当天崩溃/断流仍由服务续接，而不会把「预约」变成「永久开启」。
+  已有长期条目但被 `enabled:false` 关着的，触发当天打开、跨天自动关回（`schedRevive`）。
+- 触发**会清掉该目录当天的 `retired`**（预约就是重新授权开工）。
+- 并发：daemon/CLI 与扩展都写 plan.json，统一用 `<plan>.lockdir`（mkdir 原子 + pid 判活）互斥，
+  写入一律临时文件 + rename。
+
+## 给 agent 的入口：`auto_schedule`
+
+`extensions/pi-auto.ts` 注册工具 `auto_schedule`（描述/`promptGuidelines` 里写了调用口径，agent 自己会用）：
+
+```js
+// 明天 07:40 干一次，干完这条 prompt 自动清理
+auto_schedule({ action: "add", mode: "once", when: "明天 07:40", prompt: "抓 12-06 的样本并归档" })
+
+// 每天 07:40 都干，prompt 长期保留（不改就不变）
+auto_schedule({ action: "add", mode: "recurring", when: "每天 07:40", prompt: "跑每日回归" })
+
+auto_schedule({ action: "list" })                       // 看现存预约
+auto_schedule({ action: "off", id: "sch-…" })          // 暂停
+auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" 清空）
+```
+
+- `when` 由插件自己解析（不依赖 `date`）：`明天 07:40` / `明早七点` / `2026-12-06 07:40` /
+  `07:40`（今天已过点 ⇒ 明天）/ `+90m` / `每天 07:40` / `daily 07:40`。
+- 只写 plan.json，**不影响当前会话**（`auto_switch` 管续轮，预约管排班；两者正交）。
+- 落地时不需要装 systemd timer：daemon 每 60s 扫一次 `schedules`。
+
+CLI（人用，等价入口）：
+
+```bash
+pi-auto schedule list                          # 现存预约（id/模式/时点/目录/任务）
+pi-auto schedule once "明天 07:40" "任务…"      # 一次性：触发后 prompt 自动清理
+pi-auto schedule daily "07:40" "任务…"         # 每天：prompt 长期保留
+pi-auto schedule rm <id>|--all                 # 取消
+pi-auto schedule on|off <id>                   # 暂停/恢复
+```
+
+## plan（项目清单 / 当日补充）
 
 ```bash
 pi-auto plan                 # $EDITOR 打开 plan.json
@@ -72,7 +140,10 @@ pi-auto plan today "…"       # 设今天的补充（明天自动清空；同�
 pi-auto plan today ""        # 提前清空
 ```
 
-## 定时/延迟条目（2026-12-05 起）
+## 定时/延迟条目
+
+> 2026-12-05 起优先用 `schedules`（`auto_schedule` / `pi-auto schedule`）——不用手写 JSON，也不用装 timer。
+> 下面是 schedules 出现之前的手工做法，仅作历史与回滚参考。
 
 daemon **没有**夜间时段门禁（见下节最后一条），`retired/` 也只按**天**失效 ⇒ 想让某仓「明早才开始」，
 不能在 plan.json 里直接 `enabled: true`（一过 00:00 就会被拉起 = 今晚）。已定的做法：
@@ -100,7 +171,9 @@ systemd --user pi-auto.service
   └─ pi-auto-daemon
        ├─ 启动：apply runtime/proxy + 踢一次模型网关
        └─ 每 60s：pi-auto sync
-            ├─ plan 跨天清理 / hash 同步
+            ├─ plan 跨天清理 / hash 同步 / 过期临时项目条目清理
+            ├─ 预约（schedules）到点的：打开目录 → 清 retired → 用一次性 prompt 拉起 →
+            │    once 删条目 / recurring 记 lastFiredDay
             ├─ 对每个 enabled 目录：
             │    live?          → 只补投今日补充（mailbox）
             │    有用户手开 pi?  → 跳过（用户优先）
@@ -117,7 +190,7 @@ systemd --user pi-auto.service
   扩展写 `retired/<slug>.json`，当天不再拉起，跨天自动恢复。
 - 不设夜间时段门禁、不观察桌面登录：服务只服从 `plan.json` 和「用户优先」这一条。
 
-## 会话内：`auto_switch`
+## 会话内：`auto_switch` 与 `auto_schedule`
 
 - 无人值守会话（`PI_AUTO_SESSION_ID` / 兼容 `PI_BOOT_SESSION_ID` / `PI_RUN_DIR`）默认 **on**；
   用户手开会话默认 **off**（不许静默自己续轮）。
@@ -138,6 +211,8 @@ pi-auto msg -C ~/repo "…"     # 通过 mailbox 投递（已在跑才有效）
 pi-auto done -C ~/repo        # 当天收工（写 retired + mailbox 通知 agent off）
 pi-auto on -C ~/repo          # 取消当天 retired；没在跑就拉起
 pi-auto logs pi-auto-<slug>   # tail 会话日志
+pi-auto schedule list                       # 预约（agent 用 auto_schedule 工具写同一份文件）
+PI_AUTO_DRY_LAUNCH=1 pi-auto sync           # 干跑：只记「将会拉起谁」，不起 tmux/不连网关
 systemctl --user status pi-auto.service
 ```
 
@@ -152,8 +227,9 @@ cp ~/pi-plugins/pi-auto/systemd/pi-auto.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now pi-auto.service
 
 cd ~/pi-plugins/pi-auto
-node --test 'test/*.test.mjs'   # 扩展单测（开关/续轮/retired/mailbox 轻推）
-bash ~/.pi/boot-agents/test/lib.test.sh   # plan/retired/slug/prompt 的 shell 门禁
+node --test 'test/*.test.mjs'   # 扩展单测（开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析）
+bash ~/.pi/boot-agents/test/lib.test.sh      # plan/retired/slug/prompt/预约判据的 shell 门禁
+bash ~/.pi/boot-agents/test/schedule.test.sh # 预约端到端（dry-launch：once 消费即清理 / recurring 保留 prompt）
 ```
 
 ## 退役清单（2026-12-05）

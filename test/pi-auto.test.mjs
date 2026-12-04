@@ -8,8 +8,12 @@ import test from "node:test";
 
 import register, {
 	continuationText,
+	describeSchedule,
 	inChildProcess,
 	isBootSession,
+	readPlan,
+	planFile,
+	parseWhen,
 	retire,
 	retiredFile,
 	retiredToday,
@@ -248,4 +252,145 @@ test("纯函数：slugFor / continuationText", () => {
 	assert.equal(slugFor("/tmp/proj-a"), "tmp-proj-a");
 	assert.equal(slugFor("/tmp/a.b@c"), "tmp-a-b-c");
 	assert.match(continuationText(3), /续轮 #3/);
+});
+
+// ---------------------------------------------------------------- 预约（auto_schedule）
+test("parseWhen：一次性认『明天 07:40』『07:40』『+90m』『2026-12-06 07:40』", () => {
+	const now = new Date(2026, 11, 5, 22, 15, 0); // 2026-12-05 22:15 本地
+
+	const tomorrow = parseWhen("明天 07:40", now);
+	assert.equal(tomorrow.mode, "once");
+	assert.equal(tomorrow.at.getFullYear(), 2026);
+	assert.equal(tomorrow.at.getMonth(), 11);
+	assert.equal(tomorrow.at.getDate(), 6);
+	assert.equal(tomorrow.at.getHours(), 7);
+	assert.equal(tomorrow.at.getMinutes(), 40);
+	assert.equal(tomorrow.time, undefined, "once 不落 time 字段");
+
+	// 只给时刻：今天已过 ⇒ 顺延到明天
+	const nextClock = parseWhen("07:40", now);
+	assert.equal(nextClock.at.getDate(), 6);
+	const sameDay = parseWhen("23:30", now);
+	assert.equal(sameDay.at.getDate(), 5);
+
+	const rel = parseWhen("+90m", now);
+	assert.equal(rel.at.getTime(), now.getTime() + 90 * 60_000 - now.getSeconds() * 1000);
+
+	const iso = parseWhen("2026-12-06 07:40", now);
+	assert.equal(iso.at.getDate(), 6);
+	assert.equal(iso.at.getHours(), 7);
+
+	const cjk = parseWhen("明早七点", now);
+	assert.equal(cjk.at.getDate(), 6);
+	assert.equal(cjk.at.getHours(), 7);
+});
+
+test("parseWhen：长期认『每天 07:40』『daily 07:40』并保留 time", () => {
+	const now = new Date(2026, 11, 5, 22, 15, 0);
+	const daily = parseWhen("每天 07:40", now);
+	assert.equal(daily.mode, "recurring");
+	assert.equal(daily.time, "07:40");
+	assert.equal(daily.at.getDate(), 6, "今天已过点 ⇒ 下一次明天");
+
+	const english = parseWhen("daily 06:30", now, "recurring");
+	assert.equal(english.mode, "recurring");
+	assert.equal(english.time, "06:30");
+
+	assert.throws(() => parseWhen("明天", now, "recurring"), /具体时刻/);
+	assert.throws(() => parseWhen("", now), /不能为空/);
+});
+
+test("auto_schedule：add 写 plan.json（once/长期两种 prompt 形状不同）、list、cancel", async () => {
+	const host = createHost({ boot: false, cwd: "/tmp/proj-sched" });
+	try {
+		await host.boot();
+
+		const once = await host.callTool("auto_schedule", {
+			action: "add",
+			mode: "once",
+			when: "明天 07:40",
+			prompt: "一次性跑批",
+			dir: host.dir,
+		});
+		assert.equal(once.isError, undefined);
+		const planWrite = JSON.parse(readFileSync(planFile(), "utf8"));
+		assert.equal(planWrite.version, 2);
+		assert.equal(planWrite.schedules.length, 1);
+		const s = planWrite.schedules[0];
+		assert.equal(s.mode, "once");
+		assert.equal(s.prompt, "一次性跑批");
+		assert.equal(s.dir, host.dir);
+		assert.equal(s.enabled, true);
+		assert.equal(s.time, null);
+		assert.deepEqual(Object.keys(planWrite.projects), [], "add 不得改 projects");
+		assert.ok(s.atEpoch > Math.floor(Date.now() / 1000), "未来时点");
+		assert.ok(!existsSync(`${planFile()}.lockdir`), "锁必须释放");
+
+		const recurring = await host.callTool("auto_schedule", {
+			action: "add",
+			mode: "recurring",
+			when: "每天 07:40",
+			prompt: "长期需求",
+			dir: host.dir,
+		});
+		assert.equal(recurring.isError, undefined);
+		const list = await host.callTool("auto_schedule", { action: "list" });
+		assert.match(list.content[0].text, /一次性跑批/);
+		assert.match(list.content[0].text, /每天 07:40/);
+		assert.match(list.content[0].text, /长期需求/);
+
+		// 两条预约互不影响；长期那条的 prompt 保持原样（不改就不变）
+		assert.equal(readPlan().schedules.length, 2);
+		const rec = readPlan().schedules.find((x) => x.mode === "recurring");
+		assert.equal(rec.prompt, "长期需求");
+		assert.equal(rec.time, "07:40");
+
+		// off 暂停 → on 恢复
+		const off = await host.callTool("auto_schedule", { action: "off", id: rec.id });
+		assert.equal(off.isError, undefined);
+		assert.equal(readPlan().schedules.find((x) => x.id === rec.id).enabled, false);
+
+		const cancel = await host.callTool("auto_schedule", { action: "cancel", id: s.id });
+		assert.match(cancel.content[0].text, /已取消 1 条/);
+		assert.equal(readPlan().schedules.length, 1, "只删指定那条");
+
+		const all = await host.callTool("auto_schedule", { action: "cancel", id: "all" });
+		assert.match(all.content[0].text, /已取消 1 条/);
+		assert.deepEqual(readPlan().schedules, []);
+
+		const bad = await host.callTool("auto_schedule", { action: "add", prompt: "x", when: "明天 07:40", dir: "/no/such/dir" });
+		assert.equal(bad.isError, true);
+		const noWhen = await host.callTool("auto_schedule", { action: "add", prompt: "x", mode: "once", dir: host.dir });
+		assert.equal(noWhen.isError, true);
+		assert.match(noWhen.content[0].text, /when 不能为空|具体时刻/);
+
+		// 状态行带上预约条数
+		await host.callTool("auto_schedule", { action: "add", mode: "once", when: "明天 07:40", prompt: "又一条", dir: host.dir });
+		const status = await host.callTool("auto_switch", { action: "status" });
+		assert.match(status.content[0].text, /预约=1 条/);
+
+		// 没这条 id 时 cancel 必须报错，不能假成功
+		const missing = await host.callTool("auto_schedule", { action: "cancel", id: "nope" });
+		assert.equal(missing.isError, true);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("describeSchedule / 备注：recurring 显示每天时刻，once 显示绝对时间", () => {
+	const rec = describeSchedule({
+		id: "sch-1",
+		dir: "/tmp/x",
+		mode: "recurring",
+		prompt: "长期",
+		at: "2026-12-06T07:40:00+08:00",
+		atEpoch: 1,
+		time: "07:40",
+		enabled: true,
+		createdAt: "2026-12-05T22:00:00+08:00",
+		firedAt: null,
+		lastFiredDay: null,
+	});
+	assert.match(rec, /recurring\/on/);
+	assert.match(rec, /每天 07:40/);
 });

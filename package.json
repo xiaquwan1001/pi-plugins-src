@@ -1,8 +1,8 @@
 {
   "name": "pi-auto",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Unattended pi project sessions: systemd service launches agents for selected folders; in-session pi-auto extension keeps them moving and uses pi-mailbox for nudges.",
+  "description": "Unattended pi project sessions: systemd service launches agents for selected folders; in-session extension keeps them moving (auto_switch) and books timed runs (auto_schedule: one-off vs recurring prompts); nudges go through pi-mailbox.",
   "type": "module",
   "license": "MIT",
   "author": "Qianhui Xu",

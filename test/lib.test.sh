@@ -62,4 +62,64 @@ printf '%s' "$p" | grep -q '【需求】常驻需求' || fail "prompt project bl
 printf '%s' "$p" | grep -q '【今日补充】今日需求' || fail "prompt today block"
 [ "$(printf '%s' "$p" | grep -c 'pi 无人值守')" -ge 1 ] || fail "prompt base"
 
+# ---- 预约（schedules）：一次性消费即清理 / 长期不变 / 临时项目条目到期自清 ----
+now="$(date +%s)"
+past="$((now - 60))"
+future="$((now + 3600))"
+pi_plan_sched_add once "$(date -d "@$past" --iso-8601=seconds)" "$past" - "$HOME/repo" "一次性任务" >/dev/null \
+  || fail "sched add once"
+pi_plan_sched_due | grep -q "一次性任务" || fail "once due after atEpoch"
+[ "$(pi_plan_sched_list | awk -F'\t' '{print $2" "$3" "$4}')" = "once on $(date -d "@$past" --iso-8601=seconds)" ] || fail "sched list once shape"
+id_once="$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)"
+pi_plan_sched_mark_fired "$id_once"
+[ -z "$(pi_plan_sched_list)" ] || fail "once 触发后应被删除（prompt 消费即清理）"
+[ "$(jq -r '.schedules|length' "$PI_AUTO_PLAN_FILE")" = 0 ] || fail "once 删除后 schedules 应为空"
+
+# 未到点不触发
+pi_plan_sched_add once "$(date -d "@$future" --iso-8601=seconds)" "$future" - "$HOME/repo" "未来任务" >/dev/null \
+  || fail "sched add future"
+[ -z "$(pi_plan_sched_due)" ] || fail "未到点不应 due"
+pi_plan_sched_rm --all >/dev/null || fail "sched rm --all"
+
+# recurring：到点触发一次；跨天后同一天不重复；prompt 长期保留
+hm_now="$(date +%H:%M)"
+pi_plan_sched_add recurring "$(date --iso-8601=seconds)" "$now" "$hm_now" "$HOME/repo" "长期需求" >/dev/null \
+  || fail "sched add recurring"
+id_rec="$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)"
+pi_plan_sched_due | grep -q "长期需求" || fail "recurring due when hm == time"
+pi_plan_sched_mark_fired "$id_rec"
+[ "$(jq -r '.schedules[0].lastFiredDay' "$PI_AUTO_PLAN_FILE")" = "$today" ] || fail "recurring lastFiredDay"
+[ "$(jq -r '.schedules[0].prompt' "$PI_AUTO_PLAN_FILE")" = "长期需求" ] || fail "recurring prompt 必须保留"
+[ -z "$(pi_plan_sched_due)" ] || fail "recurring 当天不重复触发"
+pi_plan_sched_set_enabled "$id_rec" 0 >/dev/null || fail "sched off"
+[ "$(pi_plan_sched_list | awk -F'\t' '{print $3}')" = off ] || fail "sched off 未生效"
+pi_plan_sched_rm --all >/dev/null || fail "sched cleanup"
+
+# 预约触发：缺条目 → 加今天到期自删的临时条目
+pi_plan_project_touch "$HOME/sched-new"
+jq -e --arg d "$today" --arg p "$HOME/sched-new" \
+  '.projects[]|select(.dir==$p)|.enabled and .oneoff and (.until==$d)' "$PI_AUTO_PLAN_FILE" >/dev/null \
+  || fail "project touch 应建临时条目"
+[ "$(pi_projects_list | awk -F'\t' -v d="$HOME/sched-new" '$2==d{print $1}')" = 1 ] || fail "临时条目今天应 enabled"
+# 跨天：临时条目删除；长期条目关回去
+jq '.projects += [{"dir":"'"$HOME"'/longterm","enabled":true,"prompt":"长期"},
+                      {"dir":"'"$HOME"'/longterm-disabled","enabled":false,"prompt":"off 长期"}]' \
+  "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+pi_plan_project_touch "$HOME/longterm-disabled"
+jq -e --arg p "$HOME/longterm-disabled" '.projects[]|select(.dir==$p)|.enabled and .schedRevive' "$PI_AUTO_PLAN_FILE" >/dev/null \
+  || fail "长期条目预约触发应临时打开并记 schedRevive"
+jq '.projects |= map(if .dir|test("(sched-new|longterm-disabled)$") then .until="2020-01-01" else . end)' \
+  "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+pi_plan_tick
+jq -e --arg p "$HOME/sched-new" '[.projects[]|select(.dir==$p)]|length==0' "$PI_AUTO_PLAN_FILE" >/dev/null \
+  || fail "到期临时条目应被删除"
+jq -e --arg p "$HOME/longterm-disabled" '.projects[]|select(.dir==$p)|(.enabled|not) and (.until==null) and (.schedRevive==null)' \
+  "$PI_AUTO_PLAN_FILE" >/dev/null || fail "长期条目到期应关回去"
+# 过期 until 在项目清单里也视为关
+jq '.projects += [{"dir":"'"$HOME"'/expired","enabled":true,"prompt":"","until":"2020-01-01","oneoff":false}]' \
+  "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+[ "$(pi_projects_list | awk -F'\t' -v d="$HOME/expired" '$2==d{print $1}')" = 0 ] || fail "过期 until 应视为关"
+# 锁用后不留痕迹
+[ ! -e "$PI_AUTO_PLAN_FILE.lockdir" ] || fail "plan.json 锁未释放"
+
 echo "lib.sh gate: OK"
