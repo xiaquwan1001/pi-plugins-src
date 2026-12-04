@@ -14,8 +14,12 @@
 
 ```
 projects.conf  **唯一清单**：enabled|目录|额外需求（一行一个会话，true/false 决定下次开机拉不拉）
-run.sh         拉起会话：门禁（lib.boot_gate_auto）→ 网络探测 → 网关保活 → 逐个 tmux 起 agent
-               --all（systemd/开机，读 projects.conf 批量）· 单会话 -C <目录>（pi-ctl 手动）· --now/--force/--request
+pi-orch        **唯一公开入口**（2026-12-04 合并 pi-ctl + nudge.sh 的全部逻辑）：
+               run/go/attach/msg/list/done/status/plan/loop/logs/sync/sudo +
+               batch（= run.sh --all，开机语义）/ all（--now，手动）/ supervise / night
+               实体在本目录（`~/.local/bin/pi-orch` 是指过来的符号链接）
+run.sh         内部实现：拉起会话（`pi-orch batch|run|all` 调用）。门禁（lib.boot_gate_auto）→ 网络探测 →
+               网关保活 → 逐个 tmux 起 agent；--all（批量）· -C <目录>（单会话）· --now/--force/--request
 load.sh        全局 CPU/内存负载探针（共享判据）：状态 OK/BUSY/SATURATED + 建议 -j + 热点进程；
 build-slot     构建槽位预约板：跨仓库公示谁在编几个核，预算 = nproc-2，take/drop/run/list；
                `--brief`/`--jobs`/`--json`/`--wait`；`pi-load` 是它的 shim
@@ -24,11 +28,9 @@ mem-slot       内存预算预约板：跨仓库公示谁要占几 GB，预算 =
 wrapup.sh      夜间收尾（timer 每 5 分钟触发，阶段由 lib.boot_night_phase 按断电时刻派生）：
                23:00 落盘机器态 + 桌面通知 + 只给正在工作的会话发收尾指令；随后催办/硬截断（断电前 15/5 分钟）
 watchdog.sh    每 10 分钟：看管今天拉起过的**所有**会话（死→有界续接；输出停滞→告警；阈值见 lib「自动化条件」）
-nudge.sh       给一个/全部会话发消息 + `--done` + `--list`（夜间收尾/手工发言/pi-ctl 都走它；续接已不在这里）
-pi-ctl         **唯一 CLI**（2026-11-19 合并旧 pi-run / pi-ops；2026-11-21 删 add）：
-               实体在本目录（`~/.local/bin/pi-ctl` 是指过来的符号链接，已进版本控制）；
-               run/go/attach/list/status/plan/all/sudo/wrapup/loop/sync/logs；无子命令 = run
-               pi-run / pi-ops 是 5 行 shim（实体同样在本目录）
+nudge.sh       3 行 shim → `pi-orch nudge`（2026-12-04；逻辑已并入 pi-orch，留名给 wrapup.sh 与脚本）
+pi-ctl         3 行 shim → `pi-orch`（2026-12-04 入口收敛；逻辑不再在本文件）
+               pi-run / pi-ops 仍是指向 pi-ctl 的 shim，链路 pi-run → pi-ctl → pi-orch 照旧能用
 residual.sh    找「被打断、没写待办」的会话（home 级 + 项目级），防漏活
 agent-wrapper.sh  会话里 pi 的入口：PATH/TMPDIR/node 兜底 + 会话钉死（--session-id）（11-27 起不再包 pi-guard）
 lib.sh         公共探测（PATH、代理、桌面会话、网关健康）+ 会话解析 + projects.conf 解析
@@ -49,6 +51,28 @@ reports/        专项报告（prompt-slim、automation-audit、sudo 方案等�
 scripts/        pi-root（免密特权入口源）/ install-sudo.sh / dispatch-gate.sh（派发波次门）/
                migrate-state.sh（一次性：旧标记文件 → state/<会话>.json）
 ```
+
+### 宿主分工：哪一层拥有什么（2026-12-04 定）
+
+三条判据决定一个能力住在哪，**同一能力只许一个宿主**；跨宿主只走三条通道：文件、CLI 调用、bash。
+
+| 判据 | 宿主 | 本仓实例 |
+|---|---|---|
+| 必须在**没有模型在场**时发生（时间到、进程崩、断电、开机） | systemd 单元 | `pi-orch batch`（开机）/ `pi-orch supervise`（10min）/ `pi-orch night`（23:00） |
+| 必须**跟随每一轮**（上下文数字、每轮结束、工具面、收到消息） | pi extension | context-meter / pi-loop-core / pi-agent-handoff / pi-mailbox / write-guard / sudo-ttl |
+| 需要**模型判断**「做不做、何时做」 | CLI（agent 调） | `pi-orch` / `residual.sh` / `load.sh` / `build-slot` / `mem-slot` / `automation` |
+| 只是共享阈值/路径/阶段推导/状态结构 | 库文件（无生命周期） | `lib.sh` |
+
+跨层通信的样板（照这个抄，别互相 import）：
+
+- `pi-loop-core` 写 `~/.pi/agent/state/loop-core/<cwd>.json`；`wrapup.sh` 直接写 `{"enabled": false}` 刹车 ⇒ **extension 写、systemd 读**，两边不越权。
+- `mailbox-send`（CLI）写文件 → `pi-mailbox`（extension）读到并注入会话 ⇒ **CLI 写、extension 读**。
+- 门禁/阈值/阶段文案只在 `lib.sh`；任何脚本/单元都不得另写一份。
+
+入口收敛（2026-12-04）：`pi-ctl` 与 `nudge.sh` 的逻辑并入 `pi-orch`，两者变 3 行 shim；
+三个 systemd 单元的 `ExecStart` 统一指向 `pi-orch`。`run.sh`/`watchdog.sh`/`wrapup.sh` 保留为
+**内部实现**（被 pi-orch 调用，不再由人/单元直接指向）。合并前后入口输出逐字比对见
+`reports/orch-baseline-<日期>.md` 与 `reports/orch-after-<日期>.md`。
 
 ### 自动化全景：`automation`（2026-11-21，唯一清单入口）
 

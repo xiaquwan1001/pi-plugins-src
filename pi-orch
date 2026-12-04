@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# pi-orch —— pi 自动化的**唯一公开入口**（2026-12-04 合并 pi-ctl + nudge.sh）。
+#
+# 分工：
+#   本文件      = 入口分发 + 会话/消息/清单的全部逻辑（唯一 help、唯一目标解析）
+#   lib.sh      = 判据库（阈值/门禁/阶段/状态读写），无生命周期，不被任何人 exec
+#   run.sh      = 内部实现：拉起会话（`pi-orch run|all` 调用）
+#   watchdog.sh = 内部实现：巡检/续接（`pi-orch supervise` 调用，systemd timer 驱动）
+#   wrapup.sh   = 内部实现：夜间收尾（`pi-orch night` 调用，systemd timer 驱动）
+#   三个内部脚本名保留：README/文档/单元历史上指向它们；pi-orch 是唯一新增入口。
+#
+# 硬约束（跨宿主只走文件/CLI/bash）：本文件不 import 任何 TS 扩展；扩展只写自己的 state 文件。
+set -uo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+. "$HERE/lib.sh"
+
+die() { echo "pi-orch: $*" >&2; exit 1; }
+
+# 标准口令的唯一文案在 lib.boot_go_prompt（2026-11-21 统一）
+GO_MSG="$(boot_go_prompt 2>/dev/null)"
+[ -n "$GO_MSG" ] || GO_MSG="【pi-orch go】授权继续：按 prompt.md 摸现状后自判继续推或停，不要等我逐条确认。"
+
+help() {
+  sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+
+子命令：
+  会话    pi-orch [run] [-C 目录] [消息…]     起/接管；已在跑=发消息
+          pi-orch go                          标准口令「继续」
+          pi-orch attach|-a [-C 目录]          只接管已在跑的 tmux 会话
+          pi-orch list|-l                     今天拉起过的会话（= list）
+          pi-orch status                      会话 + 最近告警 + timer
+          pi-orch done [--all]                标记收工（kill + 不再续接）
+  消息    pi-orch msg [-C 目录|--all] [--json] [-n] <消息…>
+          pi-orch list [--all] [--json]
+  编排    pi-orch run|launch [--all] [--now] [--force] [--fg|--tmux] [-C 目录]
+                                          直接透传 run.sh（拉起/批量）
+          pi-orch supervise                 = watchdog.sh（巡检/续接，10min timer）
+          pi-orch night [阶段]              = wrapup.sh（夜间收尾，23:00 timer）
+          pi-orch plan [list|edit]          projects.conf 开机清单
+          pi-orch batch                     开机语义（走门禁）拉起清单
+          pi-orch all                       立刻按清单拉起（跳过门禁）
+          pi-orch loop [on|off|status] [目录] 续轮开关（= /loop）
+          pi-orch logs [会话]               tail 会话日志
+          pi-orch sync                      重刷 pi-root root 副本
+          pi-orch sudo <子命令…>             免密特权（= pi-sudo）
+  兼容    pi-orch nudge <nudge.sh 旧参数>   旧入口原样等价
+
+定时器（systemctl --user list-timers）：
+  pi-boot-agents.service            开机/登录按 projects.conf 拉起（桌面已登录则跳过）
+  pi-boot-agents-watchdog.timer     10min 巡检：死了续接、停滞告警
+  pi-nightly-wrapup.timer           23:00 通知收尾，按本周断电时刻催办/截断
+EOF
+}
+
+# ---- 会话名解析：唯一实现在 lib.sh boot_session_resolve ----
+resolve() { # <目录> → "会话名<TAB>目录"
+  boot_session_resolve "${1:-$HOME}"
+  printf '%s\t%s' "$BOOT_SESSION" "$BOOT_DIR"
+}
+
+session_attach() { # <会话名> <目录>
+  if [ -t 0 ] && [ -t 1 ]; then exec tmux attach -t "$1"; fi
+  printf '接管：tmux attach -t %s  （%s）\n' "$1" "$2"
+}
+
+# =====================================================================
+# 会话：起/接管/发消息（原 pi-ctl run_cmd）
+# =====================================================================
+run_cmd() {
+  local DIR_ARG="${PI_RUN_DIR:-$PWD}" ATTACH_ONLY=0 DRY=0 FORCE_MODE="" rest=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help) help; exit 0 ;;
+      --attach|-a) ATTACH_ONLY=1; shift ;;
+      -l|--list) exec "$HERE/pi-orch" list --all ;;
+      --fg|--foreground|--tmux|--background) FORCE_MODE="$1"; shift ;;
+      -C|--dir) DIR_ARG="${2:?pi-orch: -C 需要目录}"; shift 2 ;;
+      --dry-run|-n) DRY=1; shift ;;
+      go|继续|c) rest="$GO_MSG"; shift ;;
+      *) rest="$*"; break ;;
+    esac
+  done
+
+  local S D
+  IFS="$(printf '\t')" read -r S D <<EOF
+$(resolve "$DIR_ARG")
+EOF
+
+  [ "$ATTACH_ONLY" = "1" ] && { session_attach "$S" "$D"; exit 0; }
+
+  if [ "$DRY" = "1" ]; then
+    if [ -n "$rest" ]; then exec "$HERE/run.sh" --now --dry-run -C "$D" $FORCE_MODE --request "$rest"; fi
+    exec "$HERE/run.sh" --now --dry-run -C "$D" $FORCE_MODE
+  fi
+
+  # 用户显式说话/`go` = 授权续轮：先打开该目录的 /loop 开关（等价 `/loop on`）
+  if [ -n "$rest" ]; then
+    boot_loop_set "$D" true "pi-orch" "用户显式指令：允许续轮"
+  fi
+
+  if tmux has-session -t "$S" 2>/dev/null; then
+    if [ -n "$rest" ]; then exec "$HERE/pi-orch" msg -C "$D" "$rest"; fi
+    session_attach "$S" "$D"; exit 0
+  fi
+
+  if [ -n "$rest" ]; then
+    "$HERE/run.sh" --now -C "$D" $FORCE_MODE --request "$rest" || exit $?
+  else
+    "$HERE/run.sh" --now -C "$D" $FORCE_MODE || exit $?
+  fi
+  tmux has-session -t "$S" 2>/dev/null && session_attach "$S" "$D"
+  exit 0
+}
+
+# =====================================================================
+# 消息：发给一个/全部会话（原 nudge.sh）
+# =====================================================================
+send_msg() { # send_msg <会话> <消息> <dry>
+  local s="$1" msg="$2" dry="${3:-0}"
+  [ "$(boot_pane_state "$s")" = alive ] || return 1
+  if [ "$dry" = "1" ]; then
+    printf '[dry-run] tmux send-keys -t %s: -l %q ; Enter\n' "$s" "$msg"
+    return 0
+  fi
+  # -l 按字面发送：中文/引号/反斜杠不会被 tmux 当键名解析
+  tmux send-keys -t "$s:" -l "$msg" || return 1
+  sleep 0.3
+  tmux send-keys -t "$s:" Enter || return 1
+  printf '[%s] NUDGE %s ← %s\n' "$(date '+%F %T')" "$s" \
+    "$(printf '%s' "$msg" | head -c 200)" | tee -a "$BOOT_ALERTS"
+}
+
+cmd_nudge() { # 兼容 nudge.sh 的全部旧参数
+  local dry=0 mode=send all=0 dir_arg="${PI_RUN_DIR:-$HOME}" json=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --done)       mode="done"; shift ;;
+      --all|-a)     all=1; shift ;;
+      --list|-l)    mode=list; shift ;;
+      --json)       json=1; shift ;;
+      -C|--dir)     dir_arg="${2:-}"; shift 2 || die "-C 需要目录" ;;
+      -n|--dry-run) dry=1; shift ;;
+      -h|--help)    help; exit 0 ;;
+      --)           shift; break ;;
+      -*)           die "未知选项：$1" ;;
+      *)            break ;;
+    esac
+  done
+
+  boot_session_resolve "$dir_arg"
+  local today; today="$(date +%F)"
+
+  targets() {
+    if [ "$all" = "1" ]; then
+      local names; names="$(boot_sessions_today)"
+      [ -n "$names" ] || die "今天没有拉起过任何会话"
+      printf '%s\n' "$names"
+    else
+      printf '%s\n' "$BOOT_SESSION"
+    fi
+  }
+
+  case "$mode" in
+    list)
+      if [ "$json" = "1" ]; then
+        printf '['
+        local first=1 s d st
+        for s in $(targets); do
+          d="$(boot_session_dir_of "$s" || echo '?')"; st="$(boot_pane_state "$s")"
+          [ "$first" = "1" ] || printf ','
+          first=0
+          printf '{"session":"%s","state":"%s","dir":"%s"}' "$s" "$st" "$d"
+        done
+        printf ']\n'
+      else
+        printf '%-24s %-8s %s\n' 会话 状态 目录
+        local s
+        for s in $(targets); do
+          printf '%-24s %-8s %s\n' "$s" "$(boot_pane_state "$s")" "$(boot_session_dir_of "$s" || echo '?')"
+        done
+      fi
+      exit 0 ;;
+    done)
+      local s tag
+      for s in $(targets); do
+        if [ "$dry" = "1" ]; then printf '[dry-run] DONE %s（不会 kill）\n' "$s"; continue; fi
+        tag="$(boot_session_tag_of "$s")"
+        boot_state_set "$s" "done" "$today"
+        # 迁移期双写：旧 done 标记仍给没读到 JSON 的老脚本兜底
+        printf '%s\n' "$s" >"$BOOT_STATE_DIR/done.$today.$tag"
+        tmux kill-session -t "$s" 2>/dev/null || true
+        printf '[%s] DONE %s（done %s，tag %s）\n' "$(date '+%F %T')" "$s" "$today" "$tag" | tee -a "$BOOT_ALERTS"
+      done
+      exit 0 ;;
+  esac
+
+  [ "$#" -ge 1 ] || die "用法：pi-orch msg [-C 目录|--all] [--done|--list] <消息…>"
+  local msg="$*" s
+  for s in $(targets); do
+    if ! send_msg "$s" "$msg" "$dry"; then
+      [ "$all" = "1" ] && { printf '[%s] SKIP %s（%s）\n' "$(date '+%F %T')" "$s" "$(boot_pane_state "$s")" >>"$BOOT_ALERTS"; continue; }
+      die "$s $(boot_pane_state "$s")（续接交给 pi-orch supervise：10 分钟内自动重生；要立刻起用 pi-orch run）"
+    fi
+  done
+}
+
+# =====================================================================
+# 清单 / 续轮开关 / 状态
+# =====================================================================
+cmd_plan() { # [list|edit|show]
+  case "${1:-edit}" in
+    list|ls)
+      printf '%-6s %-42s %s\n' 开关 目录 需求
+      boot_projects_list | awk -F'\t' '{printf "%-6s %-42s %s\n", ($1=="1"?"on":"off"), $2, ($3==""?"-":$3)}'
+      echo "清单文件：$BOOT_PROJECTS_FILE（pi-orch plan 编辑）"
+      ;;
+    edit|show|open|"")
+      local ed="${EDITOR:-${VISUAL:-zed}}"
+      case "$(basename -- "$ed")" in
+        zed|zeditor) "$ed" --wait "$BOOT_PROJECTS_FILE" ;;
+        *) "$ed" "$BOOT_PROJECTS_FILE" ;;
+      esac ;;
+    *) echo "用法：pi-orch plan [list|edit]" >&2; exit 2 ;;
+  esac
+}
+
+cmd_loop() { # [on|off|status] [目录]
+  local act="${1:-status}" dir="${2:-$PWD}"
+  case "$act" in
+    on|true|1)   boot_loop_set "$dir" true  "pi-orch" "手动开启"; echo "loop: on  $dir" ;;
+    off|false|0) boot_loop_set "$dir" false "pi-orch" "手动关闭"; echo "loop: off $dir" ;;
+    status|"")   if boot_loop_enabled "$dir"; then echo "loop: on  $dir"; else echo "loop: off  $dir"; fi ;;
+    *) echo "用法：pi-orch loop [on|off|status] [目录]" >&2; exit 2 ;;
+  esac
+  echo "  状态文件：$(boot_loop_state_path "$dir")"
+}
+
+# =====================================================================
+# 分发
+# =====================================================================
+case "${1:-}" in
+  ""|-h|--help|help) help ;;
+  status)
+    "$HERE/pi-orch" list --all
+    echo "最近告警："; tail -3 "$BOOT_ALERTS" 2>/dev/null | sed 's/^/  /'
+    echo "相关 timer："
+    systemctl --user list-timers pi-boot-agents-watchdog.timer pi-nightly-wrapup.timer --no-pager 2>/dev/null | head -4
+    ;;
+  run|launch) shift; run_cmd ${1+"$@"} ;;
+  go)         shift; run_cmd go ${1+"$@"} ;;
+  attach|-a|--attach) shift; run_cmd --attach ${1+"$@"} ;;
+  list|-l|--list)  shift; cmd_nudge --list --all "$@" ;;
+  msg|say|nudge)   shift; cmd_nudge "$@" ;;
+  done)            shift; set -- --done "$@"; cmd_nudge "$@" ;;
+  supervise)       shift; exec "$HERE/watchdog.sh" "$@" ;;
+  night|wrapup)    shift; exec "$HERE/wrapup.sh" "$@" ;;
+  batch)           shift; exec "$HERE/run.sh" --all "$@" ;;   # 开机/systemd 语义（走门禁）
+  all)             shift; exec "$HERE/run.sh" --now --all "$@" ;;   # 手动覆盖（跳过门禁）
+  plan)            shift; cmd_plan ${1+"$@"} ;;
+  loop)            shift; cmd_loop ${1+"$@"} ;;
+  sudo)            shift; exec "$HOME/.local/bin/pi-sudo" ${1+"$@"} ;;
+  sync)            exec "$HOME/.local/bin/pi-sudo" sync-scripts ;;
+  logs)            shift; exec tail -n 80 -f "$BOOT_LOG_DIR/${1:-boot-home}.log" ;;
+  *)               run_cmd "$@" ;;   # 兼容旧形式：pi-orch -C x "msg" / --fg / -n
+esac
