@@ -1,0 +1,53 @@
+{
+	"name": "pi-web-search-local",
+	"version": "0.1.1",
+	"description": "Thin multi-provider web search and content extraction for pi (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl.",
+	"type": "module",
+	"license": "MIT",
+	"bin": {
+		"websearch": "bin/websearch.mjs"
+	},
+	"files": [
+		"index.ts",
+		"config.ts",
+		"providers.ts",
+		"client.ts",
+		"bin",
+		"README.md"
+	],
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"dependencies": {
+		"jiti": "^2.4.2"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*",
+		"typebox": "*"
+	},
+	"peerDependenciesMeta": {
+		"@earendil-works/pi-ai": {
+			"optional": true
+		},
+		"@earendil-works/pi-coding-agent": {
+			"optional": true
+		},
+		"typebox": {
+			"optional": true
+		}
+	},
+	"engines": {
+		"node": ">=22"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+ssh://git@github.com/xiaquwan1001/pi-web-search-local.git"
+	},
+	"homepage": "https://github.com/xiaquwan1001/pi-web-search-local#readme",
+	"bugs": {
+		"url": "https://github.com/xiaquwan1001/pi-web-search-local/issues"
+	}
+}

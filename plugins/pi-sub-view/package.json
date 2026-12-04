@@ -1,0 +1,35 @@
+{
+  "name": "pi-sub-view",
+  "version": "0.4.0",
+  "description": "Read-only live renderer for pi-subagents child agent sessions (session.jsonl). Pure CLI, no dependencies.",
+  "type": "module",
+  "bin": {
+    "pi-sub-view": "view.mjs"
+  },
+  "files": [
+    "view.mjs",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "pi",
+    "pi-subagents",
+    "subagent",
+    "cli",
+    "observability"
+  ],
+  "author": "xuqianhui",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/xiaquwan1001/pi-sub-view.git"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-sub-view#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-sub-view/issues"
+  }
+}
