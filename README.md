@@ -1,4 +1,4 @@
-# pi-web-search
+# pi-web-search-local
 
 A thin, multi-provider web-search / content-extraction plugin for the [pi](https://github.com/earendil-works/pi-mono) coding agent.
 
