@@ -37,7 +37,6 @@ extensions/pi-auto.ts    会话内续轮 + abort/error 的 mailbox 轻推
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
-plugins/                 原独立插件仓的源码快照（GitHub 只保留 pi-auto 一个自研插件仓；见 plugins/README.md；更新用 scripts/sync-plugin.sh）
 load.sh / build-slot / mem-slot / residual.sh / scripts/  保留的独立小工具，不参与本服务（预算文档见 BUDGETS.md）
 logs/                    runner.log / alerts.log / <会话>.log
 ```
@@ -145,9 +144,11 @@ bash ~/.pi/boot-agents/test/lib.test.sh   # plan/retired/slug/prompt 的 shell �
 - 旧状态目录 `~/.local/state/pi-boot-agents`、`~/.pi/agent/state/nightly` 不再读取；
   新状态在 `~/.local/state/pi-auto` 与 `~/.pi/agent/state/auto`。
 
-## GitHub 仓库收敛（2026-12-05）
+## 与其他自研插件的关系（2026-12-05 修正）
 
-- GitHub 上自研 pi 插件仓只保留 **`xiaquwan1001/pi-auto`**（本仓，private）；原独立仓已 **archive**，
-  源码快照在 `plugins/<name>/`（原仓删除后仍可从本仓取回）。
-- 未归档的例外：`pi-agent-config`（个人配置，不是插件）、`pi-archimedes` / `pi-subagents`（上游 fork，跟 PR 用）。
-- 待删除清单与命令见本机 `~/.pi/agent/memory/topics-boot-agents.md` 或 `gh repo list xiaquwan1001`。
+- 本仓只覆盖**无人值守持续自动化**：服务/plan.json、会话内续轮（`auto_switch`）、abort/error 轻推、构建与内存槽位。
+- 其余自研插件各有独立功能与语义，**不并入本仓**，各自保留独立 GitHub 仓与独立 git 工作区：
+  `pi-agent-handoff`、`pi-wechat-gateway`、`pi-context-meter`、`pi-file-write-guard`、`pi-review-chain`、
+  `pi-sub-view`、`pi-session-lock`、`pi-mailbox`、`pi-web-search-local`、`pi-firefox-browser-prompt`、`pi-sessions-index`。
+- 本仓通过**文件契约**（mailbox inbox）用 `pi-mailbox`，是调用方而不是宿主，不持有其源码。
+- 上游 fork（`pi-archimedes`、`pi-subagents`）仍保留原 fork 仓以便跟上游/提 PR。

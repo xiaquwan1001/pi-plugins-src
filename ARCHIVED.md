@@ -1,44 +1,24 @@
-# 已归档仓库 / 待删除清单（2026-12-05）
+# 已归档仓库（2026-12-05 建立，2026-12-05 晚修正）
 
-GitHub 只保留 `xiaquwan1001/pi-auto` 一个自研 pi 插件仓。以下仓库已 **archive**（只读），
-源码快照已进本仓 `plugins/<name>/`，可以安全删除。
+## 结论
 
-## 已归档（可删）
+`pi-auto` 只收敛**无人值守持续自动化**这一件事。原独立自研插件**不并入**本仓，各自保留独立 GitHub 仓与
+`~/pi-plugins/<name>` 独立 git 工作区。
 
-| 仓库 | 快照 |
-|---|---|
-| `xiaquwan1001/pi-agent-handoff` | `plugins/pi-agent-handoff/` |
-| `xiaquwan1001/pi-wechat-gateway` | `plugins/pi-wechat-gateway/` |
-| `xiaquwan1001/pi-context-meter` | `plugins/pi-context-meter/` |
-| `xiaquwan1001/pi-file-write-guard` | `plugins/pi-file-write-guard/` |
-| `xiaquwan1001/pi-review-chain` | `plugins/pi-review-chain/` |
-| `xiaquwan1001/pi-sub-view` | `plugins/pi-sub-view/` |
-| `xiaquwan1001/pi-session-lock` | `plugins/pi-session-lock/` |
-| `xiaquwan1001/pi-mailbox` | `plugins/pi-mailbox/` |
-| `xiaquwan1001/pi-web-search-local` | `plugins/pi-web-search-local/` |
-| `xiaquwan1001/pi-firefox-browser-prompt` | `plugins/pi-firefox-browser-prompt/` |
-| `xiaquwan1001/pi-sessions-index` | `plugins/pi-sessions-index/` |
-| `xiaquwan1001/pi-wechat-assistant-plus` | `plugins/pi-wechat-assistant-plus/`（已退役，仅历史） |
+## 只剩一个归档仓
 
-## 保留（不删）
+| 仓库 | 状态 | 说明 |
+|---|---|---|
+| `xiaquwan1001/pi-wechat-assistant-plus` | archive（保留） | 已被 `pi-wechat-gateway` 取代；本地备份 `~/backups/pi-plugins-prune-20261204-204334/`，可删 |
 
-- `xiaquwan1001/pi-auto`：唯一自研插件仓。
+## 已撤销的归档（2026-12-05 晚）
+
+`pi-agent-handoff`、`pi-wechat-gateway`、`pi-context-meter`、`pi-file-write-guard`、`pi-review-chain`、
+`pi-sub-view`、`pi-session-lock`、`pi-mailbox`、`pi-web-search-local`、`pi-firefox-browser-prompt`、
+`pi-sessions-index` —— 全部 `unarchive`；源码仍以各仓自身为准，本仓不再保留 `plugins/` 快照。
+
+## 保留（不归档）
+
+- `xiaquwan1001/pi-auto`：本仓（无人值守自动化）。
 - `xiaquwan1001/pi-agent-config`：个人配置，不是插件。
-- `xiaquwan1001/pi-archimedes`、`xiaquwan1001/pi-subagents`：上游 fork，跟 PR 用。
-
-## 删除命令（用户执行）
-
-```bash
-for r in pi-agent-handoff pi-wechat-gateway pi-context-meter pi-file-write-guard \
-         pi-review-chain pi-sub-view pi-session-lock pi-mailbox \
-         pi-web-search-local pi-firefox-browser-prompt pi-sessions-index \
-         pi-wechat-assistant-plus; do
-  gh repo delete "xiaquwan1001/$r" --yes
-done
-```
-
-## 反悔（取消归档）
-
-```bash
-gh repo unarchive xiaquwan1001/<repo> --yes
-```
+- `xiaquwan1001/pi-archimedes`、`xiaquwan1001/pi-subagents`：上游 fork。
