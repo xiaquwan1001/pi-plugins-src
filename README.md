@@ -347,7 +347,7 @@ systemctl --user status pi-auto.service
 
 ## 安装
 
-npm 包：**`pi-auto-unattended`**（版本 0.4.0 = latest，2026-12-05 过审；命令仍叫 `pi-auto` / `pi-auto-daemon`）。
+npm 包：**`pi-auto-unattended`**（0.9.0 于 2026-12-05 发布，走 staged 审核；命令仍叫 `pi-auto` / `pi-auto-daemon`）。
 本机现状：pi 的 `settings.json` 用 `npm:pi-auto-unattended`（实际加载 `~/.pi/agent/npm/node_modules/pi-auto-unattended/`），
 服务 `ExecStart` 也指向该包；本仓是**源码 + 发布源**，改完要 `npm-pub publish` 才生效。
 
