@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 0.11.1 (2026-12-05)
+
+主题：**同源逻辑加对拍门 + 一个真 bug**（2026-12-05 插件质量审计 P2）。
+
+- 新增 `test/parity.test.mjs`：bash（`lib.sh`）与 TS（`extensions/pi-auto.ts`）的「同口径」实现逐字对拍 ——
+  `pi_slug_for ↔ slugFor`、`pi_job_fingerprint ↔ jobFingerprint`、`pi_plan_today_hash ↔ todayHash`。
+  此前只有注释在保证一致（两边各改一半不会有任何提示）。
+- 对拍立刻抓到一个真 bug：`pi_plan_today_hash` 用 `pi_plan_hash "$(printf '%s\n%s' prompt dir)"`，
+  命令替换会剥掉结尾换行 ⇒ 作用域为空（广播）时 bash 算 `sha1(prompt)`、TS 算 `sha1(prompt+"\n")`，
+  tick 每次重算都判脏、把 `deliveredTo` 重置 ⇒ **同一份广播今日补充被反复投递**。改为直接管道给 `sha1sum`。
+- 结构：2720 行单文件拆成 `src/state.ts`（文件契约 + 纯函数，1226 行）与 `extensions/pi-auto.ts`
+  （钩子/工具/状态机，1589 行）；入口 `export *` 保证测试与外部 import 路径不变。
+- `SCOPE.md` 不再写死行号锚点（改成函数名），并修正「v0.8.2 / 1769 行」的过期自称。
+
 ## 0.11.0 (2026-12-05)
 
 主题：**会话完成 ≠ 项目完成**——给「这一批干完了、项目还有不依赖人的活」一个正经出口。

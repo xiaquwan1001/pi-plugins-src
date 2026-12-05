@@ -472,7 +472,10 @@ pi_plan_today_scope() { # 今日补充的作用域目录；空 = 广播
 }
 
 pi_plan_today_hash() { # <prompt> [作用域目录]；hash 必须与投递口径一致（含 dir）
-  pi_plan_hash "$(printf '%s\n%s' "${1:-}" "${2:-}")"
+  # 直接管道给 sha1sum，不要用 $(...)：命令替换会剥掉结尾换行，作用域为空时
+  # 「prompt\n」会变成「prompt」⇒ 与 extensions/pi-auto.ts:todayHash 不一致，
+  # tick 每次重算都判脏、把 deliveredTo 重置、同一份广播补充被反复投递（2026-12-05 审计）。
+  printf '%s\n%s' "${1:-}" "${2:-}" | sha1sum | cut -d' ' -f1
 }
 
 pi_plan_today_for() { # <目录> → 只有作用域为空或等于该目录时才输出今日补充

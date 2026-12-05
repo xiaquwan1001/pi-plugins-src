@@ -1,15 +1,16 @@
 # pi-auto：功能清单 × 需求口径（5 项能力 / 明确不做）
 
 > 口径来源：2026-12-05 用户描述的目标能力集。本文只做「现状 ↔ 目标」对照，不代替 README 的用法说明。
-> 代码锚点均为本仓行号（v0.8.2，2026-12-05）。
+> 代码锚点给的是**函数名/文件名**（2026-12-05 起不写死行号：每轮重构都会让行号锚点失效，
+> 这份文档曾经写着「v0.8.2、1769 行」，实际已经是 0.11.0、2200+ 行）。
 
 ## 0. 组件与契约（三层，无环）
 
 | 层 | 实体 | 职责 | 代码 |
 |---|---|---|---|
 | 进程层 | `pi-auto-daemon`（systemd user `pi-auto.service`，`PI_AUTO_TICK=60`） | 启动踢一次网关/代理，之后每 60s 跑 `pi-auto sync` | `pi-auto-daemon`、`systemd/pi-auto.service` |
-| 进程层 | `pi-auto` CLI | 人用入口：`sync/list/status/run/msg/done/on/plan/schedule/logs/service` | `pi-auto:537-555` |
-| 会话层 | `extensions/pi-auto.ts` | 会话内工具 + 生命周期钩子；**只读写 `state/auto/` 文件**，不 import bash 代码 | 1769 行 |
+| 进程层 | `pi-auto` CLI | 人用入口：`sync/list/status/run/msg/done/on/plan/schedule/logs/service` | `pi-auto`（顶层 `main` 里的命令分发） |
+| 会话层 | `extensions/pi-auto.ts` | 会话内工具 + 生命周期钩子；**只读写 `state/auto/` 文件**，不 import bash 代码 | 钩子/工具层；文件契约与纯函数在 `src/state.ts`（2026-12-05 拆分） |
 
 文件契约（唯一的跨层通道，两个方向都靠文件）：
 
@@ -27,7 +28,7 @@ audit.log           一行一条 JSON 审计
 
 ### 1.1 服务（daemon，每 60s 一个 tick）
 
-`cmd_sync`（`pi-auto:172`）按顺序做：
+`cmd_sync`（`pi-auto` 里的 `cmd_sync`）按顺序做：
 
 1. `pi_plan_migrate`（`projects.conf` → `plan.json`）→ `pi_plan_tick`（跨天清 `today.prompt`、清过期 `until` 临时条目、hash 同步、过期临时项目条目清理）。
 2. `fire_schedules`：`schedules` 到点 → 打开目录（`until=今天` + `oneoff`，跨天自动关）→ 清 `retired` → 用该条的 prompt 拉起 → `once` 删条目 / `recurring` 记 `lastFiredDay`。
