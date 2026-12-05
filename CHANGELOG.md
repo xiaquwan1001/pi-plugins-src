@@ -16,7 +16,8 @@
   派发失败也退化（不能把目录留在「on 但没人在跑」）。
 - 与上下文交接线的关系：那条是**被迫交接**（35% 到线），这条是**批次完成交接**，两条通道共用
   `pendingHandoff` 派发点（`agent_settled`），brief 形态不同。
-- 回归：`node --test` 51 条（新增 renewBrief 内容 / 交棒不 retire 且 settle 派 handoff / 四种降级 三条）。
+- 交棒意图被 Esc（`aborted`）打断 ⇒ 撤回这次交棒（audit `renew-cancelled`），不拿被中断的意图去换会话。
+- 回归：`node --test` 52 条（新增 renewBrief 内容 / 交棒不 retire 且 settle 派 handoff / 四种降级 / aborted 撤回 四条）。
 
 ## 0.10.0 (2026-12-05)
 

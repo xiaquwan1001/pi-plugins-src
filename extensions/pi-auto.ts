@@ -2609,6 +2609,12 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
+		// 用户在 agent 宣布交棒之后按了 Esc（aborted）⇒ 撤回这次交棒：换会话是重动作，不能拿被中断的意图去执行。
+		if (pendingHandoff && event.aborted) {
+			audit({ kind: "renew-cancelled", reason: "aborted", kindPrev: pendingHandoff.kind, cwd: ctx.cwd });
+			pendingHandoff = undefined;
+			return;
+		}
 		if (pendingHandoff) {
 			const { text: brief, kind } = pendingHandoff;
 			pendingHandoff = undefined;

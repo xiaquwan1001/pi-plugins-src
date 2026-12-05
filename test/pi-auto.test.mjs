@@ -949,6 +949,21 @@ test("auto_switch handoff：目录不 retire、开关保持 on，settle 时派 /
 	}
 });
 
+test("交棒意图被 Esc 打断（aborted）⇒ 撤回，不换会话", async () => {
+	const host = createHost();
+	try {
+		writeFileSync(join(host.dir, "settings.json"), '{"packages":["npm:pi-agent-handoff"]}\n');
+		await host.boot();
+		await host.callTool("auto_switch", { action: "handoff", done: "这批做完了", todo: "docs/TODO.md §一" });
+		await host.settled(true);
+		assert.equal(host.sent.length, 0, "被中断的意图不许拿来换会话");
+		assert.match(host.audit(), /renew-cancelled/);
+		assert.equal(host.state().keepAlive, true, "开关状态不变，下一轮还能继续");
+	} finally {
+		host.cleanup();
+	}
+});
+
 test("auto_switch handoff 的降级：手开会话 / 次数用尽 / 缺 done 都不换会话", async () => {
 	const interactive = createHost({ boot: false });
 	try {
