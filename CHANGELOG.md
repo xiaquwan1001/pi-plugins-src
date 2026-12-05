@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.8.1 (2026-12-05)
+
+- 交接**冷却**：10 分钟内不重复发交接指令（`PI_AUTO_HANDOFF_COOLDOWN_MS` 可覆盖，0 = 关）。
+  防的是「阈值配得比新会话基线还低」时的乒乓（交接出来的新会话一 settle 又超线 ⇒ 无限换会话）；
+  冷却期内按普通续轮走，audit `handoff-cooldown`。`handoffCoolingDown` 纯函数 + 4 条断言。
+- 网络闸门（同日的 limbus-auto 交付，见那边仓）：`tools/net-guard.py` 批前 `--check` + 批中 `--watch`。
+
 ## 0.8.0 (2026-12-05)
 
 - 修语义偏差（用户 2026-12-05）：「off = 服务今天不会再拉起本目录」把 agent 的开关说成了**目录**级，

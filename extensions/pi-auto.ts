@@ -43,6 +43,8 @@ export type AutoState = {
 	handoffReminders?: number;
 	/** 观测到的最高上下文百分比（审计用，便于事后核「为什么这时交接」）。 */
 	contextPercentMax?: number | null;
+	/** 上次真正发交接指令的时刻（ISO）：防「交接出来的新会话基线就超线」时的乒乓。 */
+	lastHandoffAt?: string | null;
 };
 
 const STATUS_KEY = "pi-auto";
@@ -748,6 +750,18 @@ export function handoffMode(env: NodeJS.ProcessEnv = process.env): HandoffMode {
 
 /** 百分比掉回「阈值 − 5」以下才重新武装（压缩后不该一直催交接）。 */
 export const HANDOFF_REARM_DROP = 5;
+/**
+ * 交接冷却：10 分钟内不重复交接。防的是「阈值配得比新会话基线还低」时的乒乓
+ * （每次交接出来的新会话一 settle 就又超线 ⇒ 无限换会话）。
+ */
+export const HANDOFF_COOLDOWN_MS = 10 * 60_000;
+
+export function handoffCoolingDown(lastHandoffAt: string | null | undefined, now = Date.now(), cooldownMs = HANDOFF_COOLDOWN_MS): boolean {
+	if (!lastHandoffAt) return false;
+	const at = Date.parse(lastHandoffAt);
+	if (!Number.isFinite(at)) return false;
+	return now - at < cooldownMs;
+}
 
 /** 本轮要不要发交接提醒：0 = 不用，1 = 首次提醒，2 = 提醒过仍未交接（升级）。 */
 export function handoffStage(percent: number | null, threshold: number, reminded: number): 0 | 1 | 2 {
@@ -1606,7 +1620,12 @@ export default function (pi: ExtensionAPI) {
 					audit({ kind: "handoff-rearm", percent: pct, threshold: hAt, cwd: now.cwd });
 				}
 				const stage = handoffStage(pct, hAt, now.handoffReminders ?? 0);
-				if (stage > 0) {
+				const cooldownRaw = Number(process.env.PI_AUTO_HANDOFF_COOLDOWN_MS ?? "");
+				const cooldown = Number.isFinite(cooldownRaw) && cooldownRaw >= 0 ? cooldownRaw : HANDOFF_COOLDOWN_MS;
+				if (stage > 0 && handoffCoolingDown(now.lastHandoffAt, Date.now(), cooldown)) {
+					// 刚交接完（同一进程换会话）就别再交一次：本轮按普通续轮走
+					audit({ kind: "handoff-cooldown", percent: pct, threshold: hAt, lastHandoffAt: now.lastHandoffAt, cwd: now.cwd });
+				} else if (stage > 0) {
 					const round = now.rounds + 1;
 					const auto = hMode === "auto" && handoffExtensionInstalled();
 					const next = touch(ctx, {
@@ -1615,6 +1634,7 @@ export default function (pi: ExtensionAPI) {
 						handoffStage: stage,
 						handoffReminders: (now.handoffReminders ?? 0) + 1,
 						handoffPercent: pct,
+						lastHandoffAt: new Date().toISOString(),
 					});
 					nudgeAttempts = 0;
 					audit({ kind: "handoff-remind", percent: pct, threshold: hAt, stage, mode: hMode, auto, round, cwd: next.cwd });

@@ -162,7 +162,8 @@ auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" �
   读数未知（刚压缩完）就什么都不做。回落到「阈值 −5」以下自动重新武装（audit `handoff-rearm`）。
 - `PI_AUTO_HANDOFF=off` 关掉；`remind`（默认）由模型写 brief，`auto` 由插件写 brief（要求 settings 里已装
   `pi-agent-handoff`，否则自动退回 `remind`）。
-- audit 关键字：`handoff-notify` / `handoff-remind` / `handoff-rearm` / `handoff-auto-pending` / `handoff-auto`。
+- 冷却：10 分钟内不重复发交接（`PI_AUTO_HANDOFF_COOLDOWN_MS=0` 关掉）——防阈值低于新会话基线时的乒乓。
+- audit 关键字：`handoff-notify` / `handoff-remind` / `handoff-rearm` / `handoff-cooldown` / `handoff-auto-pending` / `handoff-auto`。
 - 边界：交接由 `pi-agent-handoff` 完成会话替换（TUI-only）；opencode 形态的 `--mode json` 会话不会被交接。
 
 ## 给 agent 的入口（三）：`auto_timer` / `auto_bg`（等东西，但不空转）

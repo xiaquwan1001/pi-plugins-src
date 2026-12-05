@@ -10,6 +10,7 @@ import register, {
 	bgIndexPath,
 	HANDOFF_DEFAULT_AT,
 	handoffContinuationText,
+	handoffCoolingDown,
 	handoffMode,
 	handoffStage,
 	handoffThreshold,
@@ -118,6 +119,7 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 			delete process.env.PI_AUTO_BG_POLL_MS;
 			delete process.env.PI_AUTO_HANDOFF;
 			delete process.env.PI_AUTO_HANDOFF_AT;
+			delete process.env.PI_AUTO_HANDOFF_COOLDOWN_MS;
 			delete process.env.PI_BOOT_SESSION_ID;
 			delete process.env.PI_RUN_DIR;
 			rmSync(dir, { recursive: true, force: true });
@@ -679,6 +681,10 @@ test("handoff 判据：阈值默认 35、可环境覆盖；stage 只到线才提
 	assert.match(handoffContinuationText(3, 36, 35, 1), /交接线/);
 	assert.match(handoffContinuationText(3, 36, 35, 1), /36\.0%/);
 	assert.match(handoffContinuationText(3, 36, 35, 2), /升级/);
+	assert.equal(handoffCoolingDown(null), false);
+	assert.equal(handoffCoolingDown(new Date().toISOString()), true, "刚交接完在冷却里");
+	assert.equal(handoffCoolingDown(new Date(Date.now() - 3_600_000).toISOString()), false, "一小时后不再冷却");
+	assert.equal(handoffCoolingDown("不是时间"), false);
 });
 
 test("mechanicalBrief：只写仓内可核实事实（指针/提交/工作树），不编状态", () => {
@@ -849,6 +855,31 @@ test("收工标记绑的是会话+工单（不是目录）：写 sessionId/scope
 		// legacy 标记（升级前写的、没有 promptHash）仍按已收工处理
 		writeFileSync(retiredFile(host.ctx.cwd), JSON.stringify({ date: new Date().toISOString().slice(0, 10), reason: "old" }));
 		assert.equal(retiredToday(host.ctx.cwd), true);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("交接冷却：刚交接完同一进程换会话不再乒乓（阈值低于新会话基线也不会无限换）", async () => {
+	const host = createHost({ boot: true });
+	try {
+		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "600000";
+		await host.boot();
+		host.setPercent(36);
+		const first = await host.settle("completed");
+		assert.match(first.entries.at(-1).content, /交接线/);
+		assert.ok(host.state().lastHandoffAt, "要记下交接时刻");
+
+		// 交接出来的新会话：基线仍超线 ⇒ 冷却期内只走普通续轮，不再要求交接
+		const second = await host.settle("completed");
+		assert.match(second.entries.at(-1).content, /续轮/);
+		assert.doesNotMatch(second.entries.at(-1).content, /交接线/);
+		assert.match(host.audit(), /handoff-cooldown/);
+
+		// 冷却可以设 0（自测/调试口径）⇒ 立刻又能交接
+		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "0";
+		const third = await host.settle("completed");
+		assert.match(third.entries.at(-1).content, /交接线/);
 	} finally {
 		host.cleanup();
 	}
