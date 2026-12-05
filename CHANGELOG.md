@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 0.10.0 (2026-12-05)
+
+主题：**一次工作只叫一次**（2026-12-05 两个仓各复现一遍「过期计时器重复叫醒」）。
+
+- 新：`auto_timer set` **默认替换同 cwd 的待响计时器**（audit `timer-superseded`），要并存传 `stack: true`。
+  旧行为是 append：一轮里每个 checkpoint 都再排一条，旧条目没人撤 ⇒ y700-elden 一轮积了 6 条、dueAt 挤在
+  15 分钟内，同一件收口活被叫 4 次。外部入口（TUI `/timer`、CLI `pi-auto timer set`）同样守这条。
+- 新：`auto_switch off` **顺手清场**——撤掉本会话所有待响计时器、扣下 `inbox/<pid>/` 里未投递的 pi-auto 消息
+  （audit `off-cleared`，工具返回里报数量）。旧 off 只关 keepAlive：已经 fired 的消息早已躺进信箱，
+  off 之后照旧把会话叫起来（y700-elden 19:11 实测：`cancel all` 只能撤 1 条，另外 5 条已在信箱里）。
+- 新：计时器消息带 `cwd` / `kind: "timer"` / `dedupeKey: timer:<cwd>`，保鲜期 `TIMER_STALE_MS`（默认 20 min）：
+  到点后 20 分钟还没被投递就当过期指令扣下，不再醒来重做。轻推/idle/交接消息只带 `cwd`/`kind`（不设 dedupeKey，
+  次数本身有界，重复由 pi-mailbox 投递时合成一条）。
+- 配套：pi-mailbox 0.2.0 同批到达的 pi-auto 消息合成一条只起一轮，并按 `dedupeKey` 去重。
+- 回归：`node --test` 48 条（新增 同 cwd 替换 / stack 并存 / 跨 cwd 不互撤 / 计时器消息字段与保鲜期 / off 清场 五条）。
+
 ## 0.9.4 (2026-12-05)
 
 - 修：**用户主动中断（Esc）不再被轻推回去**。旧逻辑 `agent_settled.aborted` 也 `scheduleNudge`，

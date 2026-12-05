@@ -220,6 +220,13 @@ auto_bg({ action: "cancel", id: "bg-…" })      // 杀整个进程组
 - `auto_timer`：只吃相对时长（`25m` / `90s` / `2h` / `150分钟`，上限 7 天），落
   `state/auto/timers/<pid>.json`；有计时器/后台命令时 settle 不排 idle 轻推（audit `timer-wait`），
   到点写一条 pi-mailbox 消息（audit `timer-fired`）。跨天/跨进程开工仍用 `auto_schedule`。
+- **同 cwd 只留一个待响计时器（0.10.0 起）**：`set` 默认替换本 cwd 之前的计时器（audit `timer-superseded`），
+  要并存写 `stack: true`。理由（2026-12-05 实测两例：y700-elden 6 条 / lobcorp 若干条）：
+  一轮里每到 checkpoint 就再排一个、旧条目没人撤 ⇒ dueAt 挤在十几分钟内，同一件收口活被叫 4 次。
+- **到点消息有保鲜期**：计时器消息 `expiresAt = 到点 + 20 min`（`TIMER_STALE_MS`）。会话忙完一整轮、
+  或已 off 时，超过保鲜期的旧指令由 pi-mailbox 扣下（`mailbox/logs/expired.log`），不再醒来重做一遍。
+- **`auto_switch off` 是完整收工信号**：撤掉本会话所有待响计时器 + 扣下信箱里未投递的 pi-auto 消息
+  （audit `off-cleared`）。只关 keepAlive 不够——已 fired 的消息躺在 `inbox/<pid>/` 里，off 之后照样叫醒。
 - `auto_bg`：`/bin/bash -c` 起**脱离会话**的进程（`detached`，pi 退出不影响它），stdout/stderr 进
   `state/auto/bg/<id>/out.log`，包一层子 shell 保证命令自己 `exit N`/`set -e` 也能拿到 rc；
   会话内每 5 s 轮询 rc 文件（`PI_AUTO_BG_POLL_MS` 可调），落盘即叫醒（audit `bg-done`）。

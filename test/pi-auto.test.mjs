@@ -835,6 +835,76 @@ test("计时器排着时 settle 不空转续轮（timer-wait），到点后走 m
 	}
 });
 
+test("auto_timer：同 cwd 默认只留一个（新点替换旧点），stack:true 才并存", async () => {
+	const host = createHost();
+	try {
+		await host.boot();
+		await host.callTool("auto_timer", { action: "set", after: "25m", note: "第一次 checkpoint" });
+		const second = await host.callTool("auto_timer", { action: "set", after: "40m", note: "第二次 checkpoint" });
+		assert.match(second.content[0].text, /已替换本 cwd 之前排的 1 个计时器/);
+		const list = readTimers();
+		assert.equal(list.length, 1, "同一个 cwd 只该挂一个待响计时器");
+		assert.match(list[0].note, /第二次 checkpoint/);
+		assert.equal(list[0].cwd, host.ctx.cwd);
+		assert.match(host.audit(), /timer-superseded/);
+
+		const stacked = await host.callTool("auto_timer", { action: "set", after: "50m", note: "故意并存", stack: true });
+		assert.doesNotMatch(stacked.content[0].text, /已替换/);
+		assert.equal(readTimers().length, 2);
+
+		// 别的 cwd 的计时器不归本会话撤
+		writeTimers([...readTimers(), { id: "tm-other", dueAt: Date.now() + 600_000, note: "别的仓", createdAt: new Date().toISOString(), cwd: "/tmp/proj-b" }]);
+		await host.callTool("auto_timer", { action: "set", after: "10m", note: "再排一次" });
+		assert.deepEqual(readTimers().map((t) => t.cwd).sort(), ["/tmp/proj-a", "/tmp/proj-b"]);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("计时器消息带 cwd/kind/dedupeKey，且有效期短（到点后 20 分钟就过期）", async () => {
+	const host = createHost();
+	try {
+		await host.boot();
+		await host.callTool("auto_timer", { action: "set", after: "1s", note: "到点看读数" });
+		await sleep(1400);
+		const [msg] = host.inbox();
+		assert.equal(msg.cwd, host.ctx.cwd);
+		assert.equal(msg.kind, "timer");
+		assert.equal(msg.dedupeKey, `timer:${host.ctx.cwd}`);
+		const ttl = Date.parse(msg.expiresAt) - Date.now();
+		assert.ok(ttl <= 20 * 60_000 && ttl > 15 * 60_000, `有效期应约 20 分钟，实际 ${Math.round(ttl / 60_000)} 分钟`);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投递的 pi-auto 消息", async () => {
+	const host = createHost();
+	try {
+		await host.boot();
+		await host.callTool("auto_timer", { action: "set", after: "1s", note: "到点看读数" });
+		await sleep(1400); // 已经 fired：消息躺在信箱里，计时器文件已清
+		assert.equal(readTimers().length, 0);
+		assert.equal(host.inbox().length, 1);
+		writeTimers([{ id: "tm-later", dueAt: Date.now() + 600_000, note: "还排着的", createdAt: new Date().toISOString(), cwd: host.ctx.cwd }]);
+
+		const off = await host.callTool("auto_switch", { action: "off", note: "收工" });
+		assert.match(off.content[0].text, /顺手清场：撤掉 1 个待响计时器、扣下 1 条未投递的 pi-auto 消息/);
+		assert.equal(readTimers().length, 0);
+		assert.equal(host.inbox().length, 0, "收工后不该再被自己的旧指令叫醒");
+		assert.match(host.audit(), /off-cleared/);
+
+		// 别人的消息（微信网关）不许被 off 顺手删掉
+		const inboxDir = join(process.env.PI_AUTO_MAILBOX_DIR, "inbox", String(process.pid));
+		writeFileSync(join(inboxDir, `${Date.now()}-wechat.json`), `${JSON.stringify({ text: "从微信发的", from: "wechat-gateway", cwd: host.ctx.cwd })}\n`);
+		await host.callTool("auto_switch", { action: "on" });
+		await host.callTool("auto_switch", { action: "off" });
+		assert.equal(host.inbox().length, 1, "非 pi-auto 来源的消息不动");
+	} finally {
+		host.cleanup();
+	}
+});
+
 test("重启/重启会话后：过期的计时器立刻叫一次，没到点的继续排着", async () => {
 	const host = createHost();
 	try {

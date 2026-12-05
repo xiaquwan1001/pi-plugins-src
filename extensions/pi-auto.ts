@@ -353,26 +353,89 @@ function writeState(state: AutoState): void {
 	}
 }
 
+export type MailboxEnqueueOpts = {
+	/** 这条消息属哪个工作目录（pi-mailbox 按它做合并，auto_switch off 按它清场）。 */
+	cwd?: string;
+	/** 消息类别：timer / nudge / idle / handoff。 */
+	kind?: string;
+	/** 同一 key 的未投递件被就地替换，不叠两份：一次工作只叫一次。 */
+	dedupeKey?: string;
+	/** 有效期；过时由 pi-mailbox 扣下并记 expired.log。默认 1 小时。 */
+	ttlMs?: number;
+};
+
 /** 通过 pi-mailbox 的文件协议递一条；真正注入由 mailbox 插件负责。 */
-function enqueueMailbox(text: string): void {
+function enqueueMailbox(text: string, opts: MailboxEnqueueOpts = {}): void {
 	try {
 		const mailboxRoot = process.env.PI_AUTO_MAILBOX_DIR?.trim() || path.join(os.homedir(), ".pi", "agent", "mailbox");
 		const inbox = path.join(mailboxRoot, "inbox", String(process.pid));
 		fs.mkdirSync(inbox, { recursive: true });
+		// 「同一条工作被叫两次」的机械成因之一：同一 dedupeKey 的旧件还在信箱里没人投，
+		// 又来一条新的。先按 key 把未投递件撤掉（.delivering / .expired 不动）再写新的。
+		let replaced = 0;
+		if (opts.dedupeKey) {
+			try {
+				for (const f of fs.readdirSync(inbox)) {
+					if (!f.endsWith(".json")) continue;
+					try {
+						const old = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf8")) as { dedupeKey?: string; from?: string };
+						if (old.from === "pi-auto" && old.dedupeKey === opts.dedupeKey) {
+							fs.rmSync(path.join(inbox, f), { force: true });
+							replaced += 1;
+						}
+					} catch {
+						/* 坏件不管 */
+					}
+				}
+			} catch {
+				/* 目录不存在等 */
+			}
+		}
 		const name = `${Date.now()}-pi-auto-${crypto.randomBytes(3).toString("hex")}.json`;
 		const tmp = path.join(inbox, `.${name}.tmp`);
+		const ttl = Number.isFinite(opts.ttlMs) ? Number(opts.ttlMs) : 3_600_000;
 		const payload = {
 			text,
 			from: "pi-auto",
+			kind: opts.kind ?? null,
+			cwd: opts.cwd ?? null,
+			dedupeKey: opts.dedupeKey ?? null,
 			ts: new Date().toISOString(),
 			// 会话被杀后残留件不应在 pid 复用时被当成新指令注入
-			expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+			expiresAt: new Date(Date.now() + Math.max(0, ttl)).toISOString(),
 		};
 		fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`);
 		fs.renameSync(tmp, path.join(inbox, name));
+		if (replaced) audit({ kind: "nudge-deduped", key: opts.dedupeKey, replaced });
 	} catch (error) {
 		audit({ kind: "nudge-enqueue-failed", error: String(error) });
 	}
+}
+
+/** 计时器消息的有效期：到点后这么久还没被投递（会话忙/已 off）就当成过期指令扣下。 */
+export const TIMER_STALE_MS = 20 * 60_000;
+
+/** `auto_switch off` 时清场：撤掉本会话所有待响计时器 + 扣掉尚未投递的 pi-auto 件。 */
+export function purgeAutoMailbox(inboxDir: string, cwd?: string): { files: number } {
+	let files = 0;
+	try {
+		for (const f of fs.readdirSync(inboxDir)) {
+			if (!f.endsWith(".json")) continue;
+			const full = path.join(inboxDir, f);
+			try {
+				const msg = JSON.parse(fs.readFileSync(full, "utf8")) as { from?: string; cwd?: string | null };
+				if (msg.from !== "pi-auto") continue;
+				if (cwd && msg.cwd && msg.cwd !== cwd) continue;
+				fs.rmSync(full, { force: true });
+				files += 1;
+			} catch {
+				/* 坏件交给 mailbox */
+			}
+		}
+	} catch {
+		/* 没有收件箱 */
+	}
+	return { files };
 }
 
 // ---------------------------------------------------------------- 预约（plan.json）
@@ -725,7 +788,25 @@ export type TimerEntry = {
 	createdAt: string;
 	/** 谁排的：agent 工具 / TUI `/timer` / CLI `pi-auto timer`。 */
 	source?: string;
+	/** 排这条时的会话 cwd：同一个 cwd 的待响计时器默认互斥（见 supersedePendingTimers）。 */
+	cwd?: string;
 };
+
+/**
+ * 同一个 cwd 只留一个待响计时器（默认语义）。
+ *
+ * 2026-12-05 事故（y700-elden / lobcorp 各一次）：一轮里每到 checkpoint 就再排一个 `auto_timer`，
+ * 旧条目没人撤 ⇒ 6 条 dueAt 挤在 15 分钟内，到点各塞一条 mailbox，同一个收口动作被叫 4 次。
+ * 那条活只要一次唤醒就够：新点覆盖旧点（`stack: true` 才允许并存）。
+ */
+export function supersedePendingTimers(
+	list: TimerEntry[],
+	entry: TimerEntry,
+): { list: TimerEntry[]; replaced: TimerEntry[] } {
+	const key = (t: TimerEntry) => t.cwd ?? "";
+	const replaced = list.filter((t) => key(t) === key(entry) && t.id !== entry.id);
+	return { list: [...list.filter((t) => !replaced.includes(t)), entry], replaced };
+}
 
 export function timersRoot(): string {
 	return path.join(autoRoot(), "timers");
@@ -1068,6 +1149,8 @@ export default function (pi: ExtensionAPI) {
 	let bgPoller: ReturnType<typeof setInterval> | undefined;
 	// idle 轻推句柄（settle 时排，到点走 mailbox；不做 loop）
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
+	/** 上一次 off 清场的结果，供工具/命令回报（不影响状态文件）。 */
+	let lastCleared: { timers: number; files: number } | null = null;
 	// 外部计时器请求轮询（`/timer`、`pi-auto timer` 只写请求文件）
 	let timerPoller: ReturnType<typeof setInterval> | undefined;
 	// 最近一次会话 ctx（idle 到点时用来判「是不是真的 idle」）
@@ -1150,11 +1233,21 @@ export default function (pi: ExtensionAPI) {
 		writeTimers(readTimers().filter((t) => t.id !== entry.id));
 		paintStatus();
 		const at = formatLocal(new Date(entry.dueAt));
+		const lateMin = Math.max(0, Math.round((Date.now() - entry.dueAt) / 60_000));
 		enqueueMailbox(
-			`【pi-auto 计时器】到点（${at}）：${entry.note}\n` +
-				"开关仍开就接着推进这单；等的东西还没好就再 `auto_timer` 排下一次，确实收工才 `auto_switch({action:\"off\"})`。",
+			`【pi-auto 计时器】到点（${at}）${lateMin >= 2 ? `，迟到 ${lateMin} 分钟` : ""}：${entry.note}\n` +
+				"先核实状态：这单若已完成，只回一句确认 + `auto_timer cancel all` + `auto_switch off`，别重做一遍。" +
+				"开关仍开且活没完就接着推进；等的东西还没好就再 `auto_timer` 排下一次（默认会替换掉本 cwd 的旧计时器）。",
+			{
+				cwd: entry.cwd,
+				kind: "timer",
+				// 同一 cwd 的计时器唤醒只该有一次：叠着的旧件由 enqueueMailbox 就地替换。
+				dedupeKey: `timer:${entry.cwd ?? ""}`,
+				// 到点后 20 分钟还没被投递（会话忙完一整轮 / 已 off）= 过期指令，扣下更好
+				ttlMs: TIMER_STALE_MS,
+			},
 		);
-		audit({ kind: "timer-fired", id: entry.id, dueAt: at, note: entry.note.slice(0, 120) });
+		audit({ kind: "timer-fired", id: entry.id, dueAt: at, note: entry.note.slice(0, 120), cwd: entry.cwd, lateMin });
 		// 等到的东西到了 = 新证据：当天的 idle 预算重新起算（不叠一次 idle 轻推）
 		clearIdle();
 		resetIdleBudget("timer-fired");
@@ -1276,7 +1369,8 @@ export default function (pi: ExtensionAPI) {
 			audit({ kind: "idle-exhausted", used, max, cwd: cur.cwd });
 			return;
 		}
-		enqueueMailbox(idleNudgeText(used + 1, max, Math.max(1, Math.round(waited / 60_000))));
+		// 次数本身有界（默认 3 次/天），不设 dedupeKey：留痕比省一条消息重要
+		enqueueMailbox(idleNudgeText(used + 1, max, Math.max(1, Math.round(waited / 60_000))), { cwd: cur.cwd, kind: "idle" });
 		const nextDelay = idleNudgeDelay(used + 1, base, max);
 		state = {
 			...cur,
@@ -1375,6 +1469,7 @@ export default function (pi: ExtensionAPI) {
 					dueAt?: number;
 					note?: string;
 					source?: string;
+					cwd?: string;
 				};
 				const action = String(req.action ?? "set");
 				if (action === "cancel") {
@@ -1396,8 +1491,19 @@ export default function (pi: ExtensionAPI) {
 						note: String(req.note ?? "").slice(0, 280) || "（外部计时器）",
 						createdAt: new Date().toISOString(),
 						source: req.source === "tui" ? "tui" : "cli",
+						cwd: req.cwd ? String(req.cwd) : state?.cwd,
 					};
-					list = [...list, entry];
+					// 外部入口（/timer、CLI）也守「同 cwd 单计时器」，否则用户连敲几次同样会叠一堆。
+					const sup = supersedePendingTimers(list, entry);
+					list = sup.list;
+					for (const t of sup.replaced) {
+						const h = timerHandles.get(t.id);
+						if (h) clearTimeout(h);
+						timerHandles.delete(t.id);
+					}
+					if (sup.replaced.length) {
+						audit({ kind: "timer-superseded", ids: sup.replaced.map((t) => t.id), by: entry.id, cwd: entry.cwd });
+					}
 					audit({
 						kind: "timer-set",
 						id: entry.id,
@@ -1461,6 +1567,29 @@ export default function (pi: ExtensionAPI) {
 		return state;
 	};
 
+	/**
+	 * 收工清场：撤掉本会话所有待响计时器，并扣掉信箱里还没投递的 pi-auto 件。
+	 *
+	 * 2026-12-05 事故：y700-elden 19:11 收工时盘上只有 1 条未响计时器可撤，另外 5 条早已 fired、
+	 * 消息躺在 inbox 里等下一轮投递 —— off 之后照样被自己的旧指令叫醒 4 次。off 必须是完整收工信号，
+	 * 不能只管 keepAlive。
+	 */
+	const clearPendingForOff = (cwd: string): { timers: number; files: number } => {
+		const before = readTimers();
+		const keep = before.filter((t) => t.cwd && t.cwd !== cwd);
+		for (const t of before) {
+			if (keep.includes(t)) continue;
+			const h = timerHandles.get(t.id);
+			if (h) clearTimeout(h);
+			timerHandles.delete(t.id);
+		}
+		if (keep.length !== before.length) writeTimers(keep);
+		const mailboxRoot = process.env.PI_AUTO_MAILBOX_DIR?.trim() || path.join(os.homedir(), ".pi", "agent", "mailbox");
+		const { files } = purgeAutoMailbox(path.join(mailboxRoot, "inbox", String(process.pid)), cwd);
+		paintStatus();
+		return { timers: before.length - keep.length, files };
+	};
+
 	const setKeepAlive = (ctx: ExtensionContext, enabled: boolean, by: "agent" | "command" | "retired", note?: string): AutoState => {
 		const next = touch(ctx, { keepAlive: enabled });
 		if (enabled) {
@@ -1468,8 +1597,11 @@ export default function (pi: ExtensionAPI) {
 			// 人/agent 重新 on = 重新授权：当天 idle 次数重新起算
 			clearIdle();
 			resetIdleBudget("switch-on");
-		} else if (next.boot) {
-			retire(next.cwd, note?.trim() || by, { sessionId: next.sessionId, pid: next.pid, boot: next.boot });
+		} else {
+			if (next.boot) retire(next.cwd, note?.trim() || by, { sessionId: next.sessionId, pid: next.pid, boot: next.boot });
+			const cleared = clearPendingForOff(next.cwd);
+			lastCleared = cleared;
+			if (cleared.timers || cleared.files) audit({ kind: "off-cleared", by, cwd: next.cwd, ...cleared });
 		}
 		audit({ kind: enabled ? "on" : "off", by, cwd: next.cwd, note: note ?? null, rounds: next.rounds });
 		return next;
@@ -1492,7 +1624,8 @@ export default function (pi: ExtensionAPI) {
 			"开关仍开：先看现状（git status / 日志 / 子代理），再继续推进；确实收工才 `auto_switch({action:\"off\"})`。";
 		nudgeTimer = setTimeout(() => {
 			nudgeTimer = undefined;
-			enqueueMailbox(text);
+			// 不设 dedupeKey：错误轻推是有意的递增尝试（第 N 次），重复由 pi-mailbox 投递时合成一条
+			enqueueMailbox(text, { cwd: now.cwd, kind: "nudge" });
 			audit({ kind: "nudge-enqueued", reason, attempt: nudgeAttempts });
 		}, delay);
 		(nudgeTimer as unknown as { unref?: () => void }).unref?.();
@@ -1504,7 +1637,7 @@ export default function (pi: ExtensionAPI) {
 		label: "无人值守会话开关",
 		description:
 			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被 pi-mailbox 轻推；" +
-			"off = 本会话收工（服务当天不再为这份需求拉起本目录，需求/今日补充/预约变了才重新拉起）；status = 看开关/本轮计数/待排计时器。",
+			"off = 本会话收工（服务当天不再为这份需求拉起本目录，需求/今日补充/预约变了才重新拉起；同时撤掉待响计时器、扣下未投递消息）；status = 看开关/本轮计数/待排计时器。",
 		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off",
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；不要用轮内 sleep 等，要等就用下面的计时器。",
@@ -1524,7 +1657,9 @@ export default function (pi: ExtensionAPI) {
 			const action = String((params as { action?: string })?.action ?? "status");
 			const note = String((params as { note?: string })?.note ?? "").trim();
 			if (action === "on" || action === "off") {
+				lastCleared = null;
 				const next = setKeepAlive(ctx, action === "on", "agent", note);
+				const cleared = lastCleared as { timers: number; files: number } | null;
 				return {
 					content: [
 						{
@@ -1533,10 +1668,13 @@ export default function (pi: ExtensionAPI) {
 								`pi-auto：keepAlive=${next.keepAlive}（本轮计数 ${next.rounds}）。` +
 								(next.keepAlive
 									? "本轮结束不会被立刻唤醒；idle 超时（默认 5m，当天有界）才轻推一次。等东西用 auto_timer/auto_bg，收工记得 off。"
-									: "本会话已收工：不再被轻推。服务今天不再为这份需求拉起本目录（改 projects[].prompt、写今日补充、预约到点或 `pi-auto on` 才会重新拉起）。"),
+									: "本会话已收工：不再被轻推。服务今天不再为这份需求拉起本目录（改 projects[].prompt、写今日补充、预约到点或 `pi-auto on` 才会重新拉起）。" +
+										(cleared && (cleared.timers || cleared.files)
+											? `\n  顺手清场：撤掉 ${cleared.timers} 个待响计时器、扣下 ${cleared.files} 条未投递的 pi-auto 消息（收工后不会再被旧指令叫醒）。`
+											: "")),
 						},
 					],
-					details: { state: next },
+					details: { state: next, cleared },
 				};
 			}
 			const now = touch(ctx);
@@ -1848,12 +1986,13 @@ export default function (pi: ExtensionAPI) {
 				after: { type: "string", description: "多久之后：25m / 90s / 2h / 150min（最长 7 天）" },
 				note: { type: "string", description: "到点时给自己看的一句话：该干什么/该看什么" },
 				id: { type: "string", description: "cancel 的目标 id（或 all）" },
+				stack: { type: "boolean", description: "允许与本 cwd 已有计时器并存（默认 false = 新点替换旧点）" },
 			},
 			required: ["action"],
 			additionalProperties: false,
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const p = (params ?? {}) as { action?: string; after?: string; note?: string; id?: string };
+			const p = (params ?? {}) as { action?: string; after?: string; note?: string; id?: string; stack?: boolean };
 			const action = String(p.action ?? "list");
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
 			const describe = (t: TimerEntry) =>
@@ -1911,9 +2050,20 @@ export default function (pi: ExtensionAPI) {
 				note: String(p.note ?? "接着推进手头这单").trim() || "接着推进手头这单",
 				createdAt: new Date().toISOString(),
 				source: "agent",
+				cwd: ctx.cwd,
 			};
-			writeTimers([...readTimers(), entry]);
+			const pending = readTimers();
+			const sup = p.stack ? { list: [...pending, entry], replaced: [] as TimerEntry[] } : supersedePendingTimers(pending, entry);
+			for (const t of sup.replaced) {
+				const h = timerHandles.get(t.id);
+				if (h) clearTimeout(h);
+				timerHandles.delete(t.id);
+			}
+			writeTimers(sup.list);
 			armTimer(entry);
+			if (sup.replaced.length) {
+				audit({ kind: "timer-superseded", by: entry.id, ids: sup.replaced.map((t) => t.id), cwd: ctx.cwd });
+			}
 			audit({ kind: "timer-set", id: entry.id, dueAt: formatLocal(due), note: entry.note.slice(0, 120), source: "agent", cwd: ctx.cwd });
 			return {
 				content: [
@@ -1921,11 +2071,14 @@ export default function (pi: ExtensionAPI) {
 						type: "text" as const,
 						text:
 							`计时器已排：${entry.id} → ${formatLocal(due)}（约 ${Math.round((due.getTime() - Date.now()) / 60_000)} 分钟）\n` +
+							(sup.replaced.length
+								? `  已替换本 cwd 之前排的 ${sup.replaced.length} 个计时器（${sup.replaced.map((t) => formatLocal(new Date(t.dueAt))).join("、")}）——同一单只留一次唤醒，要并存用 stack:true。\n`
+								: "") +
 							`  到点会以 pi-mailbox 消息叫醒：${entry.note}\n` +
-							"  现在可以直接结束这一轮（不要再 `bash sleep`）；开关仍开就 auto_switch 不管它。",
+							"  现在可以直接结束这一轮（不要再 `bash sleep`）；开关仍开就 auto_switch 不管它。到点后 20 分钟内没被投递就当过期扣下。",
 					},
 				],
-				details: { timer: entry },
+				details: { timer: entry, replaced: sup.replaced },
 			};
 		},
 	});
@@ -2064,8 +2217,16 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const action = String(args ?? "").trim() || "status";
 			if (action === "on" || action === "off") {
+				lastCleared = null;
 				const next = setKeepAlive(ctx, action === "on", "command");
-				ctx.ui?.notify?.(`pi-auto：keepAlive=${next.keepAlive}`, "info");
+				const cleared = lastCleared as { timers: number; files: number } | null;
+				ctx.ui?.notify?.(
+					`pi-auto：keepAlive=${next.keepAlive}` +
+						(!next.keepAlive && cleared && (cleared.timers || cleared.files)
+							? `（清场：撤 ${cleared.timers} 个计时器 / 扣 ${cleared.files} 条消息）`
+							: ""),
+					"info",
+				);
 				return;
 			}
 			const now = touch(ctx);
@@ -2212,7 +2373,7 @@ export default function (pi: ExtensionAPI) {
 						audit({ kind: "handoff-auto-pending", percent: pct, threshold: hAt, stage, briefBytes: Buffer.byteLength(pendingAutoBrief, "utf8") });
 						return;
 					}
-					enqueueMailbox(handoffNudgeText(pct, hAt, stage));
+					enqueueMailbox(handoffNudgeText(pct, hAt, stage), { cwd: cur.cwd, kind: "handoff" });
 					return;
 				}
 			}
