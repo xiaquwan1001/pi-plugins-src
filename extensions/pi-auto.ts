@@ -1454,7 +1454,8 @@ export default function (pi: ExtensionAPI) {
 						audit({ kind: "handoff-auto-pending", percent: pct, threshold: hAt, stage, briefBytes: Buffer.byteLength(pendingHandoff.text, "utf8") });
 						return;
 					}
-					enqueueMailbox(handoffNudgeText(pct, hAt, stage), { cwd: cur.cwd, kind: "handoff" });
+					// handoff 要等这一轮干完才交接：steer 会在下一窗口插进来，等于让 agent 半途扔下手上的活去写 brief。
+					enqueueMailbox(handoffNudgeText(pct, hAt, stage), { cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
 					return;
 				}
 			}

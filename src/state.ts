@@ -358,6 +358,11 @@ export type MailboxEnqueueOpts = {
 	dedupeKey?: string;
 	/** 有效期；过时由 pi-mailbox 扣下并记 expired.log。默认 1 小时。 */
 	ttlMs?: number;
+	/**
+	 * 投递时机（pi-mailbox `resolveDeliverAs`）：`"steer"`（默认，下一个窗口）/ `"followUp"`（等本轮收尾）。
+	 * 只有「必须等这轮干完才算数」的类别（handoff）才写 `followUp`。
+	 */
+	deliverAs?: "steer" | "followUp";
 };
 
 /**
@@ -418,6 +423,8 @@ export function enqueueMailbox(text: string, opts: MailboxEnqueueOpts = {}): voi
 			text,
 			from: "pi-auto",
 			kind: opts.kind ?? null,
+			// 不写时由 pi-mailbox 按默认（steer = 下一个窗口）投；刻意不落 null，保持老写方载荷形状
+			...(opts.deliverAs ? { deliverAs: opts.deliverAs } : {}),
 			cwd: opts.cwd ?? null,
 			dedupeKey: opts.dedupeKey ?? null,
 			ts: new Date().toISOString(),
