@@ -1,0 +1,8 @@
+[Unit]
+Description=pi-auto 日志轮转（logs/*.log >32MB 或跨天 → gzip 快照 + 原地截断，归档留 14 天）
+Documentation=file:%h/pi-plugins/pi-auto/scripts/trim-logs.sh
+
+[Service]
+Type=oneshot
+ExecStart=%h/pi-plugins/pi-auto/scripts/trim-logs.sh
+Nice=10

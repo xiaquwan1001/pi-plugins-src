@@ -49,9 +49,13 @@ extensions/pi-auto.ts    会话内 idle 轻推 + 交接提醒 + auto_timer/auto_
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
-residual.sh / scripts/    本服务自用的小工具（预算类工具已迁出 pi 生态：~/host-budget，入口 host-load/build-slot/mem-slot）
-logs/                    runner.log / alerts.log / <会话>.log
+residual.sh / scripts/    本服务自用的小工具（含 trim-logs.sh 日志轮转）（预算类工具已迁出 pi 生态：~/host-budget，入口 host-load/build-slot/mem-slot）
+logs/                    runner.log / alerts.log / <会话>.log；archive/ = 轮转归档
 ```
+
+`logs/*.log` 是追加型（tmux `pipe-pane >>`），**不轮转就会无限长**（2026-12-05 实测 245 MB）：
+`scripts/trim-logs.sh` 用「gzip 快照 → 原地截断」（不用 logrotate 的 rename，写者会留在旧 inode），判据 =
+>32 MB 或跨天；归档 `logs/archive/` 留 14 天。接线 = `systemd/pi-auto-trim-logs.{service,timer}`（每天 04:20）。
 
 ## plan.json
 
