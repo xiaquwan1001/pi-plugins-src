@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.9.3 (2026-12-05)
+
+- **首装默认开**：以前手开会话初始 `keepAlive=false`（底栏 `auto off`），装完插件还得手动 `/auto on`。
+  现在首次运行写 `state/auto/config.json`（`defaultOn=true`）⇒ 之后每个会话默认 `auto on`；
+  `PI_AUTO_DEFAULT_ON=0`（或把 `defaultOn` 改成 `false`）管回 off；托管会话（`PI_AUTO_SESSION_ID` 等）恒开。
+- **守护进程首提醒**：首装那次会话额外体检 `pi-auto.service`（`systemctl --user is-enabled/is-active`）。
+  没安装/没启用/没在跑 ⇒ 提醒一次（附 `pi-auto service install` 修复命令），`daemonRemindedAt` 落盘后**不再提醒**；
+  底栏常驻 `auto on svc!`，`/auto status` 也带一句。
+- 离线自测：`PI_AUTO_DAEMON_STATE=ok|missing` 造两种体检结果，`PI_AUTO_SKIP_DAEMON_CHECK=1` 完全跳过。
+- 回归：`node --test` 43 条（新增首装默认开、首提醒只发一次、`probeDaemon`/`firstRunNotice` 纯函数）。
+
 ## 0.9.2 (2026-12-05)
 
 - 修：`/reload` 不再拆掉本会话的计时器。旧判据是「只有 `reason=new` 保留」，`reload` 落到

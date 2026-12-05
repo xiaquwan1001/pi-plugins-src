@@ -38,6 +38,12 @@ import register, {
 	retiredToday,
 	jobFingerprint,
 	slugFor,
+	configPath,
+	readConfig,
+	envDefaultOn,
+	initialKeepAlive,
+	firstRunNotice,
+	probeDaemon,
 	statePath,
 	timersPath,
 	timersReqDir,
@@ -46,12 +52,40 @@ import register, {
 	writeTimers,
 } from "../extensions/pi-auto.ts";
 
-function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } = {}) {
+function createHost({
+	boot = true,
+	cwd = "/tmp/proj-a",
+	sessionId = "sess-1",
+	// 默认写成「首装已发生、defaultOn=false」：老用例靠显式 on 才续轮。
+	// firstRun=true = 完全没安装过（要验首装默认开）；defaultOn 可单独覆盖。
+	firstRun = false,
+	defaultOn = false,
+	daemonState = "ok",
+} = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-auto-"));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.PI_AUTO_STATE_DIR = join(dir, "state", "auto");
 	process.env.PI_AUTO_MAILBOX_DIR = join(dir, "mailbox");
 	process.env.PI_AUTO_NUDGE_DELAY_MS = "5";
+	// 离线自测：不碰真 systemctl（ok/missing 两种都要能造）
+	process.env.PI_AUTO_DAEMON_STATE = daemonState;
+	if (!firstRun) {
+		mkdirSync(process.env.PI_AUTO_STATE_DIR, { recursive: true });
+		writeFileSync(
+			join(process.env.PI_AUTO_STATE_DIR, "config.json"),
+			`${JSON.stringify(
+				{
+					version: 1,
+					installedAt: new Date(0).toISOString(),
+					defaultOn,
+					daemonRemindedAt: new Date(0).toISOString(),
+					daemonOk: true,
+				},
+				null,
+				2,
+			)}\n`,
+		);
+	}
 	if (boot) process.env.PI_AUTO_SESSION_ID = "pi-auto-proj-a-1";
 	else {
 		delete process.env.PI_AUTO_SESSION_ID;
@@ -63,6 +97,7 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 	const tools = {};
 	const commands = {};
 	const status = {};
+	const notifies = [];
 	const sent = [];
 	const usage = { percent: null };
 	const api = {
@@ -78,7 +113,7 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 		cwd,
 		mode: "tui",
 		sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd },
-		ui: { setStatus: (k, v) => (status[k] = v), notify: () => undefined },
+		ui: { setStatus: (k, v) => (status[k] = v), notify: (text, level) => notifies.push({ text, level }) },
 		isIdle: () => true,
 		getContextUsage: () =>
 			usage.percent === null
@@ -104,6 +139,7 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 		status,
 		sent,
 		setPercent,
+		notifies,
 		emit,
 		callTool: (name, args) => tools[name].execute("call-1", args, undefined, undefined, ctx),
 		boot: () => emit("session_start", {}),
@@ -134,6 +170,9 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 			delete process.env.PI_AUTO_HANDOFF;
 			delete process.env.PI_AUTO_HANDOFF_AT;
 			delete process.env.PI_AUTO_HANDOFF_COOLDOWN_MS;
+			delete process.env.PI_AUTO_DAEMON_STATE;
+			delete process.env.PI_AUTO_DEFAULT_ON;
+			delete process.env.PI_AUTO_SKIP_DAEMON_CHECK;
 			delete process.env.PI_BOOT_SESSION_ID;
 			delete process.env.PI_RUN_DIR;
 			rmSync(dir, { recursive: true, force: true });
@@ -156,7 +195,7 @@ test("子代理 / async runner 进程不参与", () => {
 	}
 });
 
-test("默认开关：无人值守会话 on，手开会话 off", async () => {
+test("默认开关：首装默认开；托管会话恒开；显式 defaultOn=false 的手开会话关", async () => {
 	assert.equal(isBootSession({}), false);
 	assert.equal(isBootSession({ PI_AUTO_SESSION_ID: "x" }), true);
 	assert.equal(isBootSession({ PI_BOOT_SESSION_ID: "x" }), true);
@@ -170,7 +209,7 @@ test("默认开关：无人值守会话 on，手开会话 off", async () => {
 		booted.cleanup();
 	}
 
-	const manual = createHost({ boot: false, cwd: "/tmp/manual" });
+	const manual = createHost({ boot: false, cwd: "/tmp/manual", defaultOn: false });
 	try {
 		await manual.boot();
 		assert.equal(manual.state().keepAlive, false);
@@ -178,6 +217,87 @@ test("默认开关：无人值守会话 on，手开会话 off", async () => {
 	} finally {
 		manual.cleanup();
 	}
+});
+
+test("首装：auto 默认开（不再是 off），并写出 defaultOn=true 的配置", async () => {
+	const host = createHost({ boot: false, cwd: "/tmp/first-run", firstRun: true, daemonState: "ok" });
+	try {
+		await host.boot();
+		assert.equal(host.state().keepAlive, true, "首次安装后手开会话也默认 on");
+		assert.match(host.status["pi-auto"], /^auto on$/, "底栏不得再显示 auto off");
+		const cfg = JSON.parse(readFileSync(configPath(), "utf8"));
+		assert.equal(cfg.defaultOn, true);
+		assert.ok(cfg.installedAt);
+		assert.equal(cfg.daemonOk, true);
+		// 守护进程齐全：不弹首次提醒
+		assert.equal(host.notifies.length, 0);
+		assert.equal(readConfig().daemonRemindedAt, null);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("首装：守护进程缺位只提醒一次（第二次会话起不再提），底栏常驻 svc!", async () => {
+	const host = createHost({ boot: false, cwd: "/tmp/first-run-svc", firstRun: true, daemonState: "missing" });
+	try {
+		await host.boot();
+		assert.equal(host.notifies.length, 1, "首次要提醒一次");
+		assert.match(host.notifies[0].text, /首次提醒/);
+		assert.match(host.notifies[0].text, /未安装/);
+		assert.match(host.notifies[0].text, /pi-auto service install/);
+		assert.equal(host.notifies[0].level, "warning");
+		assert.equal(host.status["pi-auto"], "auto on svc!");
+		assert.ok(readConfig().daemonRemindedAt, "提醒过要落盘");
+
+		// 同一状态目录再开一次会话：体检照做，但不再提醒
+		await host.boot();
+		assert.equal(host.notifies.length, 1, "提醒只发首次");
+		assert.equal((host.audit().match(/"kind":"first-run-notice"/g) ?? []).length, 1);
+		assert.match(host.audit(), /"kind":"daemon-probe"/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("纯函数：envDefaultOn / initialKeepAlive / probeDaemon / firstRunNotice", () => {
+	assert.equal(envDefaultOn({}), true);
+	for (const v of ["0", "off", "false", "no", "NO"]) assert.equal(envDefaultOn({ PI_AUTO_DEFAULT_ON: v }), false, v);
+	assert.equal(envDefaultOn({ PI_AUTO_DEFAULT_ON: "1" }), true);
+
+	const cfg = { version: 1, installedAt: "x", defaultOn: true, daemonRemindedAt: null, daemonOk: null };
+	assert.equal(initialKeepAlive(cfg, true), true, "托管会话恒开，不看 defaultOn");
+	assert.equal(initialKeepAlive(cfg, false), true);
+	assert.equal(initialKeepAlive({ ...cfg, defaultOn: false }, false), false);
+	assert.equal(initialKeepAlive(null, false), true, "没有配置 = 首次运行 = 开");
+	// env 是这个会话的显式覆盖，优先于配置
+	assert.equal(initialKeepAlive({ ...cfg, defaultOn: false }, false, { PI_AUTO_DEFAULT_ON: "1" }), true);
+	assert.equal(initialKeepAlive(cfg, false, { PI_AUTO_DEFAULT_ON: "0" }), false);
+	assert.equal(initialKeepAlive(cfg, true, { PI_AUTO_DEFAULT_ON: "0" }), true, "托管会话 env 也不能关");
+
+	const okRun = () => ({ ok: true, out: "enabled\nactive" });
+	const parsedOk = probeDaemon((args) => ({ ok: true, out: args[0] === "is-enabled" ? "enabled" : "active" }));
+	assert.deepEqual(parsedOk, { installed: true, enabled: true, active: true, ok: true });
+
+	const missing = probeDaemon((args) => ({
+		ok: false,
+		out:
+			args[0] === "is-enabled"
+				? "Failed to get unit file state for pi-auto.service: No such file or directory"
+				: "inactive",
+	}));
+	assert.deepEqual(missing, { installed: false, enabled: false, active: false, ok: false });
+
+	const disabled = probeDaemon((args) => ({ ok: args[0] === "is-active", out: args[0] === "is-enabled" ? "disabled" : "active" }));
+	assert.equal(disabled.ok, false);
+	assert.equal(disabled.installed, true);
+	assert.equal(disabled.enabled, false);
+	assert.equal(disabled.active, true);
+
+	assert.equal(firstRunNotice(cfg, { installed: true, enabled: true, active: true, ok: true }), "", "齐全就不提");
+	assert.match(firstRunNotice(cfg, missing), /未安装/);
+	assert.match(firstRunNotice(cfg, disabled), /未启用/);
+	assert.equal(firstRunNotice({ ...cfg, daemonRemindedAt: "2026-12-05T00:00:00Z" }, missing), "", "提醒过就不再提");
+	void okRun;
 });
 
 test("不做 loop：开关 on 的 settle 不 continue，只排一次 idle 轻推（默认 5m）", async () => {

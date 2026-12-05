@@ -26,7 +26,7 @@ extensions/pi-auto.ts ──> state/auto/*.json   （不 import bash/服务代�
 ```
 
 - 扩展与服务只通过文件契约通信：`session-<pid>.json`（开关/轮次）、`retired/<slug>.json`（本会话当天收工 + 工单指纹）、
-  `audit.log`（审计）。
+  `config.json`（首装默认值 `defaultOn` + 守护进程体检/首提醒标记）、`audit.log`（审计）。
 - 进上下文的话**只有一条通道**：`pi-mailbox`。本仓不实现 `send-keys`，也不自己调 `sendUserMessage`。
 - 代理探测仍是单向依赖 `~/bin/lib-proxy.sh`；没有反向调用。
 
@@ -34,6 +34,7 @@ extensions/pi-auto.ts ──> state/auto/*.json   （不 import bash/服务代�
 
 ```
 plan.json（默认 ~/.pi/agent/state/auto/plan.json）  用户选中的项目 + 今日补充
+config.json                                      首装默认值（defaultOn）+ 守护进程体检/首提醒标记
 projects.conf                                     旧清单，只在 plan.json 缺失时作迁移来源
 SCOPE.md                 功能清单 × 需求口径（现状/差距/明确不做）
 pi-auto                  唯一公开 CLI（pi-orch / pi-ctl / pi-run / pi-ops / nudge.sh 是兼容 shim）
@@ -318,8 +319,13 @@ systemd --user pi-auto.service
 
 ## 会话内：`auto_switch` / `auto_schedule` / `auto_timer` / `auto_bg` / 交接线
 
-- 无人值守会话（`PI_AUTO_SESSION_ID` / 兼容 `PI_BOOT_SESSION_ID` / `PI_RUN_DIR`）默认 **on**；
-  用户手开会话默认 **off**（不许静默自己唤醒自己）。
+- 无人值守会话（`PI_AUTO_SESSION_ID` / 兼容 `PI_BOOT_SESSION_ID` / `PI_RUN_DIR`）恒 **on**；
+  用户手开会话按 **首装默认值**：**首次安装即默认 on**（不再显示 `auto off`），
+  状态落在 `~/.pi/agent/state/auto/config.json` 的 `defaultOn`；`PI_AUTO_DEFAULT_ON=0`（或把该键改成 `false`）
+  管回 off。
+- 首装体检：`config.json` 不存在的那次会话会写配置并查 `pi-auto.service`（`systemctl --user is-enabled/is-active`）；
+  未安装/未启用/没在跑就**提醒一次**（`daemonRemindedAt` 落盘后不再提），底栏常驻 `auto on svc!`；
+  体检结果也写进 `daemonOk`，`/auto status` 会带一句修复命令。
 - `on`：允许被 **idle 超时轻推**（默认 5m、当天有界）；本轮结束**不**追加草稿、**不** `continue`。
 - `off`：唯一收工信号。写 `retired/<slug>.json` 后停；服务当天不再为同一份需求拉起该目录。
 - `aborted`（Escape/断流）或 `error`（上游重试耗尽）：延迟 15s/30s/1m/2m/5m
@@ -364,6 +370,8 @@ pi-auto service status | log | uninstall
 ```
 
 - `pi-mailbox` 是可选依赖：装了才能收 abort/error 轻推与「今日补充」注入（`mailbox-send` 在 `~/.pi/agent/bin/`）。
+- 装完第一次开会话：auto **默认就是 on**（`state/auto/config.json` 的 `defaultOn=true`）；
+  若守护进程还没装/没启/没跑，那一次会弹一条首装提醒并写盘，之后不再提醒（底栏 `auto on svc!` 常驻提醒）。
 - npm 安装时日志落 `$XDG_STATE_HOME/pi-auto/logs`（不会写进 `node_modules`）；仓内直跑仍用仓内 `logs/`。
 - 从仓路径升级到 npm 包时，`plan.json` / `retired/` / `~/.local/state/pi-auto/` 都不变；
   重跑 `pi-auto service install` 把 `ExecStart` 改到新路径即可。

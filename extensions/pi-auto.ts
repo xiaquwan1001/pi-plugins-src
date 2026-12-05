@@ -159,6 +159,127 @@ function localDate(d: Date): string {
 	return new Date(d.getTime() - off).toISOString().slice(0, 10);
 }
 
+// ---------------------------------------------------------------- 首装默认值 + 守护进程首提醒
+//
+// 首次安装（`state/auto/config.json` 不存在）时写一份配置：auto **默认开**（之后每个会话都按
+// `defaultOn` 起；`PI_AUTO_DEFAULT_ON=0|off|false|no` 可关）。同时体检配套守护进程
+// `pi-auto.service`：没安装 / 没启用 / 没在跑就在**第一次**会话里提醒一次（`daemonRemindedAt`
+// 落盘后不再提醒），底栏用 `svc!` 常驻标出「守护进程不在」。
+
+export type AutoConfig = {
+	version: 1;
+	/** 首次运行（= 安装）时刻。 */
+	installedAt: string;
+	/** 新会话的默认开关（首装为 true）。 */
+	defaultOn: boolean;
+	/** 守护进程缺位提醒发过的时刻；非空 = 已经提醒过，不再提醒。 */
+	daemonRemindedAt: string | null;
+	/** 最近一次体检结果（底栏 `svc!` 用），null = 还没查过。 */
+	daemonOk: boolean | null;
+};
+
+export function configPath(): string {
+	return path.join(autoRoot(), "config.json");
+}
+
+export function readConfig(): AutoConfig | null {
+	try {
+		const raw = JSON.parse(fs.readFileSync(configPath(), "utf8")) as Partial<AutoConfig> | null;
+		if (!raw || typeof raw !== "object") return null;
+		return {
+			version: 1,
+			installedAt: typeof raw.installedAt === "string" ? raw.installedAt : new Date().toISOString(),
+			// 老配置（没这个键）按「开」处理：首装默认开是本插件的口径
+			defaultOn: typeof raw.defaultOn === "boolean" ? raw.defaultOn : true,
+			daemonRemindedAt: typeof raw.daemonRemindedAt === "string" ? raw.daemonRemindedAt : null,
+			daemonOk: typeof raw.daemonOk === "boolean" ? raw.daemonOk : null,
+		};
+	} catch {
+		return null;
+	}
+}
+
+export function writeConfig(cfg: AutoConfig): void {
+	try {
+		fs.mkdirSync(autoRoot(), { recursive: true });
+		const file = configPath();
+		const tmp = `${file}.tmp`;
+		fs.writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`);
+		fs.renameSync(tmp, file);
+	} catch {
+		/* 配置写不进去 = 按缺省口径走，不阻断会话 */
+	}
+}
+
+/** 首装时的默认开关：默认开，`PI_AUTO_DEFAULT_ON=0|off|false|no` 可关。 */
+export function envDefaultOnOverride(env: NodeJS.ProcessEnv = process.env): boolean | null {
+	const raw = (env.PI_AUTO_DEFAULT_ON ?? "").trim().toLowerCase();
+	if (!raw) return null;
+	return !(raw === "0" || raw === "off" || raw === "false" || raw === "no");
+}
+
+export function envDefaultOn(env: NodeJS.ProcessEnv = process.env): boolean {
+	return envDefaultOnOverride(env) ?? true;
+}
+
+/** 本会话的初始开关：托管会话恒开；否则 env 覆盖 > 首装配置 > 缺省开。 */
+export function initialKeepAlive(cfg: AutoConfig | null, boot = isBootSession(), env: NodeJS.ProcessEnv = process.env): boolean {
+	if (boot) return true;
+	const override = envDefaultOnOverride(env);
+	if (override !== null) return override;
+	return cfg ? cfg.defaultOn : true;
+}
+
+export const DAEMON_UNIT = "pi-auto.service";
+
+export type DaemonState = { installed: boolean; enabled: boolean; active: boolean; ok: boolean };
+
+type UnitProbe = { ok: boolean; out: string };
+
+function systemctlUser(...args: string[]): UnitProbe {
+	try {
+		const out = execFileSync("systemctl", ["--user", ...args], {
+			encoding: "utf8",
+			timeout: 3_000,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		return { ok: true, out: out.trim() };
+	} catch (error) {
+		const e = error as { stdout?: string; stderr?: string };
+		return { ok: false, out: `${e.stdout ?? ""}${e.stderr ?? ""}`.trim() };
+	}
+}
+
+/** `systemctl --user` 三态判定（可注入 runner，便于离线自测）。 */
+export function probeDaemon(run: (args: string[]) => UnitProbe = (args) => systemctlUser(...args), unit = DAEMON_UNIT): DaemonState {
+	const enabled = run(["is-enabled", unit]);
+	const active = run(["is-active", unit]);
+	const blob = `${enabled.out}\n${active.out}`;
+	const installed = !/no such file|not-found|failed to get unit file state/i.test(blob);
+	const enabledOk = enabled.ok && /^(enabled|static|indirect|alias|generated)\b/m.test(enabled.out);
+	const activeOk = active.ok && /^active\b/m.test(active.out);
+	return { installed, enabled: enabledOk, active: activeOk, ok: installed && enabledOk && activeOk };
+}
+
+/**
+ * 首访提醒正文：只在「守护进程不完整 + 还没提醒过」时返回非空串。
+ * 空串 = 不提醒（已经提醒过，或守护进程齐全）。
+ */
+export function firstRunNotice(cfg: AutoConfig, daemon: DaemonState): string {
+	if (cfg.daemonRemindedAt) return "";
+	if (daemon.ok) return "";
+	const problems: string[] = [];
+	if (!daemon.installed) problems.push("未安装");
+	else if (!daemon.enabled) problems.push("未启用（开机不自启）");
+	if (!daemon.active) problems.push("没在运行");
+	return (
+		`【pi-auto 首次提醒】auto 已默认开启（本会话 keepAlive=on，idle 到点会经 pi-mailbox 轻推一次）。\n` +
+		`配套守护进程 ${DAEMON_UNIT} ${problems.join("、")}：按 plan.json 自动拉起/保活项目会话还不会工作。\n` +
+		"启用：`pi-auto service install`，再用 `pi-auto plan edit` 把项目目录加进 plan.json。\n" +
+		"（这条提醒只说一次；状态见底栏 `auto … svc!` 或 `pi-auto service status`。）"
+	);
+}
+
 /** 收工 = 本会话停；顺带记下「哪份工单、哪个会话」收的，服务据此决定还要不要为同样的需求再拉起。 */
 export function retire(cwd: string, reason: string, extra: { sessionId?: string; pid?: number; boot?: boolean } = {}): void {
 	try {
@@ -937,6 +1058,55 @@ export default function (pi: ExtensionAPI) {
 	let ctxRef: ExtensionContext | undefined;
 	// `PI_AUTO_HANDOFF=auto`：本轮 settle 时拼好的机械 brief，等 agent_settled 再派 /handoff-new
 	let pendingAutoBrief: string | undefined;
+	// 首装配置（惰性读）：第一次 setup 写盘并把 defaultOn 用于本会话初始开关
+	let firstRun: { justInstalled: boolean; cfg: AutoConfig } | undefined;
+
+	/**
+	 * 首次运行就把配置写盘（= 「安装」时刻），并返回本进程用的那份。
+	 * `PI_AUTO_DAEMON_STATE=ok|missing` 只给离线自测用（不碰 systemctl）。
+	 */
+	const ensureFirstRun = (): { justInstalled: boolean; cfg: AutoConfig } => {
+		if (firstRun) return firstRun;
+		let cfg = readConfig();
+		const justInstalled = !cfg;
+		if (!cfg) {
+			cfg = {
+				version: 1,
+				installedAt: new Date().toISOString(),
+				defaultOn: envDefaultOn(),
+				daemonRemindedAt: null,
+				daemonOk: null,
+			};
+			writeConfig(cfg);
+		}
+		firstRun = { justInstalled, cfg };
+		return firstRun;
+	};
+
+	/** 守护进程体检：每次会话启动都查（底栏要准），提醒只发首次。 */
+	const checkDaemonOnce = (ctx: ExtensionContext, now: AutoState): void => {
+		if (process.env.PI_AUTO_SKIP_DAEMON_CHECK === "1") return;
+		const fake = (process.env.PI_AUTO_DAEMON_STATE ?? "").trim().toLowerCase();
+		const daemon: DaemonState =
+			fake === "ok"
+				? { installed: true, enabled: true, active: true, ok: true }
+				: fake === "missing"
+					? { installed: false, enabled: false, active: false, ok: false }
+					: probeDaemon();
+		const cur = ensureFirstRun();
+		const notice = firstRunNotice(cur.cfg, daemon);
+		const next: AutoConfig = { ...cur.cfg, daemonOk: daemon.ok, daemonRemindedAt: notice ? new Date().toISOString() : cur.cfg.daemonRemindedAt };
+		if (next.daemonOk !== cur.cfg.daemonOk || next.daemonRemindedAt !== cur.cfg.daemonRemindedAt) writeConfig(next);
+		firstRun = { justInstalled: cur.justInstalled, cfg: next };
+		audit({ kind: "daemon-probe", cwd: now.cwd, ...daemon, reminded: Boolean(notice) });
+		if (!notice) return;
+		try {
+			ctx.ui?.notify?.(notice, "warning");
+		} catch {
+			/* print/json 模式没有通知面 */
+		}
+		audit({ kind: "first-run-notice", cwd: now.cwd, boot: now.boot, ...daemon });
+	};
 
 	/** 与 footer / context_usage 同一个数；拿不到就是 null（不猜）。 */
 	const contextPercent = (ctx: ExtensionContext): number | null => {
@@ -1135,6 +1305,8 @@ export default function (pi: ExtensionAPI) {
 		const c = ctx ?? ctxRef;
 		if (!c || !state) return;
 		const bits = [`auto ${state.keepAlive ? "on" : "off"}`];
+		// 守护进程不在（首次提醒过的那个体检结果）：常驻 `svc!`，免得「以为自动拉起在跑」
+		if (firstRun?.cfg.daemonOk === false) bits.push("svc!");
 		if (state.rounds) bits.push(`#${state.rounds}`);
 		const timers = readTimers();
 		if (timers.length) {
@@ -1258,8 +1430,8 @@ export default function (pi: ExtensionAPI) {
 			slug: slugFor(ctx.cwd),
 			sessionId,
 			boot: isBootSession(),
-			// 无人值守会话默认开；用户手开的会话默认关 —— 不许静默自己续轮
-			keepAlive: isBootSession(),
+			// 首装默认开（配置里的 defaultOn）；托管会话恒开；`PI_AUTO_DEFAULT_ON=0` 可关 —— 不许静默自己续轮
+			keepAlive: initialKeepAlive(ensureFirstRun().cfg),
 			rounds: 0,
 			outcome: "completed",
 			phase: "start",
@@ -1866,7 +2038,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("auto", {
-		description: "pi-auto 开关：/auto on|off|status（无人值守会话默认 on，手开会话默认 off）",
+		description: "pi-auto 开关：/auto on|off|status（首装默认 on；PI_AUTO_DEFAULT_ON=0 可改默认）",
 		handler: async (args, ctx) => {
 			const action = String(args ?? "").trim() || "status";
 			if (action === "on" || action === "off") {
@@ -1876,7 +2048,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			const now = touch(ctx);
 			const pending = readPlan().schedules.length;
-			ctx.ui?.notify?.(`pi-auto：keepAlive=${now.keepAlive}，轮次=${now.rounds}，预约=${pending} 条`, "info");
+			const svc = firstRun?.cfg.daemonOk === false ? "，守护进程缺位（pi-auto service install）" : "";
+			ctx.ui?.notify?.(`pi-auto：keepAlive=${now.keepAlive}，轮次=${now.rounds}，预约=${pending} 条${svc}`, "info");
 		},
 	});
 
@@ -2073,7 +2246,9 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		const now = touch(ctx, { phase: "start" });
-		audit({ kind: "session-start", cwd: now.cwd, boot: now.boot, keepAlive: now.keepAlive });
+		audit({ kind: "session-start", cwd: now.cwd, boot: now.boot, keepAlive: now.keepAlive, firstInstall: ensureFirstRun().justInstalled });
+		// 首装提醒 + 守护进程体检（底栏 svc! 用；提醒只发一次）
+		checkDaemonOnce(ctx, now);
 		// 恢复磁盘上的计时器（跨 /new、/resume 与崩溃重启）；过期的立即叫一次
 		const pruned = pruneDeadTimerFiles();
 		if (pruned) audit({ kind: "timer-prune", removed: pruned, cwd: now.cwd });
