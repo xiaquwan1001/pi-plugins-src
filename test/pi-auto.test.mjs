@@ -1,10 +1,12 @@
 // pi-auto 门禁：开关语义、续轮不丢别人的草稿、无轮次上限、abort/error 走 mailbox 轻推、
 // retired 当天不再拉起、正常退出才删状态。
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import register, {
 	bgIndexPath,
@@ -24,8 +26,10 @@ import register, {
 	checkTodayWrite,
 	continuationText,
 	describeSchedule,
+	enqueueMailbox,
 	inChildProcess,
 	isBootSession,
+	mailboxRoot,
 	MAX_TIMER_MS,
 	parseAfter,
 	readJobs,
@@ -66,10 +70,23 @@ function createHost({
 	// 打断/错误轻推的等待时长（默认 5ms：用例不等真时间）
 	nudgeDelayMs = "5",
 } = {}) {
+	// 单测可能在「子代理宿主」里跑（orchestration 会注入 PI_SUBAGENT_*）：本仓扩展在子进程里
+	// **故意不注册**，所以先把这些判据清掉，让用例测的是宿主会话形态；子进程判据本身有专测。
+	for (const key of [
+		"PI_SUBAGENT_CHILD",
+		"PI_SUBAGENT_PARENT_SESSION",
+		"PI_SUBAGENT_DEPTH",
+		"PI_FABRIC_DEPTH",
+		"PI_FABRIC_AGENT_NAME",
+		"PI_ASYNC_NATIVE_RUNNER",
+	]) {
+		delete process.env[key];
+	}
 	const dir = mkdtempSync(join(tmpdir(), "pi-auto-"));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.PI_AUTO_STATE_DIR = join(dir, "state", "auto");
-	process.env.PI_AUTO_MAILBOX_DIR = join(dir, "mailbox");
+	process.env.PI_MAILBOX_DIR = join(dir, "mailbox");
+	delete process.env.PI_AUTO_MAILBOX_DIR;
 	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
 	// 离线自测：不碰真 systemctl（ok/missing 两种都要能造）
 	process.env.PI_AUTO_DAEMON_STATE = daemonState;
@@ -154,7 +171,7 @@ function createHost({
 		state: () => JSON.parse(readFileSync(statePath(process.pid), "utf8")),
 		audit: () => (existsSync(join(dir, "state", "auto", "audit.log")) ? readFileSync(join(dir, "state", "auto", "audit.log"), "utf8") : ""),
 		inbox: () => {
-			const real = join(process.env.PI_AUTO_MAILBOX_DIR ?? "", "inbox", String(process.pid));
+			const real = join(mailboxRoot(), "inbox", String(process.pid));
 			return existsSync(real) ? readdirSync(real).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(real, f), "utf8"))) : [];
 		},
 		cleanup: () => {
@@ -164,7 +181,7 @@ function createHost({
 			void emit("session_shutdown", { reason: "quit" }).catch(() => undefined);
 			delete process.env.PI_CODING_AGENT_DIR;
 			delete process.env.PI_AUTO_STATE_DIR;
-			delete process.env.PI_AUTO_MAILBOX_DIR;
+			delete process.env.PI_MAILBOX_DIR;
 			delete process.env.PI_AUTO_SESSION_ID;
 			delete process.env.PI_AUTO_NUDGE_DELAY_MS;
 			delete process.env.PI_AUTO_NUDGE_MAX;
@@ -897,7 +914,7 @@ test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投�
 		assert.match(host.audit(), /off-cleared/);
 
 		// 别人的消息（微信网关）不许被 off 顺手删掉
-		const inboxDir = join(process.env.PI_AUTO_MAILBOX_DIR, "inbox", String(process.pid));
+		const inboxDir = join(mailboxRoot(), "inbox", String(process.pid));
 		writeFileSync(join(inboxDir, `${Date.now()}-wechat.json`), `${JSON.stringify({ text: "从微信发的", from: "wechat-gateway", cwd: host.ctx.cwd })}\n`);
 		await host.callTool("auto_switch", { action: "on" });
 		await host.callTool("auto_switch", { action: "off" });
@@ -1405,5 +1422,129 @@ test("收工后不再弹交接提醒（retired 当天 ⇒ 手开会话分支也�
 		assert.doesNotMatch(host.audit(), /handoff-notify/);
 	} finally {
 		host.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 信箱根（单一真源）
+// 写方历史上各设一名（PI_AUTO_MAILBOX_DIR / PI_WECHAT_MAILBOX），读方只认 PI_MAILBOX_DIR 与两个只读别名；
+// 只要有一侧漏认一个名字，就会「设了没人读、消息落进没人看的目录」。以下逐名对拍读方。
+const MAILBOX_ENV_NAMES = ["PI_MAILBOX_DIR", "PI_AUTO_MAILBOX_DIR", "PI_WECHAT_MAILBOX"];
+
+/** 清干三个信箱 env 名后打补丁，跑一段再原样还回去。 */
+function withMailboxEnv(vars, fn) {
+	const saved = new Map();
+	for (const key of [...MAILBOX_ENV_NAMES, "HOME", "PI_CODING_AGENT_DIR"]) saved.set(key, process.env[key]);
+	for (const key of MAILBOX_ENV_NAMES) delete process.env[key];
+	for (const [key, value] of Object.entries(vars)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	try {
+		return fn();
+	} finally {
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}
+
+/** 读方的根：直接调 `bin/mailbox-send` 的 `mailbox_root()`（Python 侧），不手抄期望值。 */
+const MAILBOX_SEND_BIN = join(dirname(dirname(fileURLToPath(import.meta.url))), "..", "pi-mailbox", "bin", "mailbox-send");
+const MAILBOX_SEND_PROBE = `
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("mailbox_send", sys.argv[1])
+spec = importlib.util.spec_from_loader("mailbox_send", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+print(mod.mailbox_root())
+`;
+
+function pythonMailboxRoot(vars) {
+	const full = { ...process.env };
+	for (const key of MAILBOX_ENV_NAMES) delete full[key];
+	Object.assign(full, vars);
+	return execFileSync("python3", ["-c", MAILBOX_SEND_PROBE, MAILBOX_SEND_BIN], { env: full, encoding: "utf8" }).trim();
+}
+
+test("mailboxRoot：三组 env 名逐个生效、PI_MAILBOX_DIR 胜、空串退默认、PI_CODING_AGENT_DIR 不改根", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-auto-mailbox-"));
+	try {
+		const primary = join(dir, "primary");
+		const legacy = join(dir, "legacy");
+		const wechat = join(dir, "wechat");
+		const dflt = join(homedir(), ".pi", "agent", "mailbox");
+		const cases = [
+			[{ PI_MAILBOX_DIR: primary }, primary, "PI_MAILBOX_DIR 生效"],
+			[{ PI_AUTO_MAILBOX_DIR: legacy }, legacy, "旧名 PI_AUTO_MAILBOX_DIR 仍可读（别名）"],
+			[{ PI_WECHAT_MAILBOX: wechat }, wechat, "旧名 PI_WECHAT_MAILBOX 仍可读（别名）"],
+			[
+				{ PI_MAILBOX_DIR: primary, PI_AUTO_MAILBOX_DIR: legacy, PI_WECHAT_MAILBOX: wechat },
+				primary,
+				"三个全设时 PI_MAILBOX_DIR 胜",
+			],
+			[
+				{ PI_MAILBOX_DIR: "", PI_AUTO_MAILBOX_DIR: "", PI_WECHAT_MAILBOX: "" },
+				dflt,
+				"空串按未设，退默认 ~/.pi/agent/mailbox（不迁移数据）",
+			],
+			[{ PI_MAILBOX_DIR: "", PI_WECHAT_MAILBOX: wechat }, wechat, "空串的 PI_MAILBOX_DIR 不遮住别名"],
+		];
+		for (const [vars, want, label] of cases) withMailboxEnv(vars, () => assert.equal(mailboxRoot(), want, label));
+
+		// PI_CODING_AGENT_DIR 只影响 plan/session/timers 根，不许把信箱一起挪走
+		withMailboxEnv({ PI_MAILBOX_DIR: primary, PI_CODING_AGENT_DIR: join(dir, "agent-dir") }, () =>
+			assert.equal(mailboxRoot(), primary, "信箱根不跟 PI_CODING_AGENT_DIR"),
+		);
+		withMailboxEnv({ PI_CODING_AGENT_DIR: join(dir, "agent-dir") }, () =>
+			assert.equal(mailboxRoot(), dflt, "默认根不跟 PI_CODING_AGENT_DIR"),
+		);
+
+		// 行为：两个都设时，投递必须落到 PI_MAILBOX_DIR（读方只认这个），别名目录不许再有件
+		withMailboxEnv({ PI_MAILBOX_DIR: primary, PI_AUTO_MAILBOX_DIR: legacy, PI_CODING_AGENT_DIR: dir }, () => {
+			enqueueMailbox("别名回归", { kind: "test" });
+		});
+		const inbox = join(primary, "inbox", String(process.pid));
+		const files = readdirSync(inbox).filter((f) => f.endsWith(".json"));
+		assert.equal(files.length, 1, "应投到 PI_MAILBOX_DIR");
+		assert.equal(JSON.parse(readFileSync(join(inbox, files[0]), "utf8")).text, "别名回归");
+		assert.equal(existsSync(join(legacy, "inbox", String(process.pid))), false, "旧名目录不许有件（否则读方收不到）");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// 跨语言逐字对拍：pi-auto（TS 写方）算出的根必须与 bin/mailbox-send（Python 读方）同一个字节串，
+// 包括 `~/mbox` 的 ~ 展开 —— 两边展开方式不同就又是一个「设了没人读」。
+test("mailboxRoot 与 bin/mailbox-send 的 mailbox_root() 逐字相同（三个 env 名 + 全设 + 空串 + ~ 展开）", (t) => {
+	if (!existsSync(MAILBOX_SEND_BIN)) return t.skip(`找不到读方脚本 ${MAILBOX_SEND_BIN}`);
+	const home = mkdtempSync(join(tmpdir(), "pi-auto-mailbox-home-"));
+	try {
+		const dir = join(home, "dir");
+		const cases = [
+			["只设 PI_WECHAT_MAILBOX", { PI_WECHAT_MAILBOX: join(dir, "wechat") }],
+			["只设 PI_AUTO_MAILBOX_DIR", { PI_AUTO_MAILBOX_DIR: join(dir, "legacy") }],
+			["只设 PI_MAILBOX_DIR", { PI_MAILBOX_DIR: join(dir, "primary") }],
+			[
+				"三个全设",
+				{
+					PI_MAILBOX_DIR: join(dir, "primary"),
+					PI_AUTO_MAILBOX_DIR: join(dir, "legacy"),
+					PI_WECHAT_MAILBOX: join(dir, "wechat"),
+				},
+			],
+			["三个都是空串（退默认）", { PI_MAILBOX_DIR: "", PI_AUTO_MAILBOX_DIR: "", PI_WECHAT_MAILBOX: "" }],
+			["PI_MAILBOX_DIR=~/mbox（~ 展开）", { PI_MAILBOX_DIR: "~/mbox" }],
+		];
+		for (const [label, vars] of cases) {
+			const ours = withMailboxEnv(vars, () => mailboxRoot());
+			const theirs = pythonMailboxRoot(vars);
+			assert.equal(ours, theirs, `${label}：写方 pi-auto 与读方 mailbox-send 的根必须逐字相同`);
+			assert.ok(!ours.includes("~"), `${label}：根里不许残留 ~（${ours}）`);
+		}
+		// `~` 真展开到 home，而不是当前工作目录下的字面量 `./~`
+		assert.equal(withMailboxEnv({ PI_MAILBOX_DIR: "~/mbox" }, () => mailboxRoot()), join(homedir(), "mbox"));
+	} finally {
+		rmSync(home, { recursive: true, force: true });
 	}
 });

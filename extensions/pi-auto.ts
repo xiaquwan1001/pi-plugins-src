@@ -13,7 +13,7 @@
  *   - 不实现上下文阈值读取（用宿主 `ctx.getContextUsage()`）、不实现投递通道（pi-mailbox）。
  *   - 子代理/async runner 进程直接不参与。
  *
- * 状态（`<agentDir>/state/auto/`，`PI_AUTO_STATE_DIR` 可覆盖）：
+ * 状态（`<agentDir>/state/auto/`，`PI_AUTO_AGENT_STATE` 可覆盖；`PI_AUTO_STATE_DIR` 只管 CLI 运行态/日志，与本层无关）：
  *   session-<pid>.json  { pid,cwd,slug,sessionId,boot,keepAlive,rounds,outcome,phase,updatedAt,... }
  *   retired/<slug>.json { date,reason,scope,sessionId,pid,boot,promptHash }
  *                       本会话已收工 + 哪个工单收的（指纹变了 ⇒ 服务可重新拉起）
@@ -26,7 +26,6 @@
 // 继续从本入口 import 那些纯函数，不会因为拆分出现第二套入口。
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -57,6 +56,7 @@ import {
 	localDate,
 	localIso,
 	MAX_TIMER_MS,
+	mailboxRoot,
 	mechanicalBrief,
 	newScheduleId,
 	NUDGE_DELAYS,
@@ -557,8 +557,8 @@ export default function (pi: ExtensionAPI) {
 			timerHandles.delete(t.id);
 		}
 		if (keep.length !== before.length) writeTimers(keep);
-		const mailboxRoot = process.env.PI_AUTO_MAILBOX_DIR?.trim() || path.join(os.homedir(), ".pi", "agent", "mailbox");
-		const { files } = purgeAutoMailbox(path.join(mailboxRoot, "inbox", String(process.pid)), cwd);
+		const mailbox = mailboxRoot();
+		const { files } = purgeAutoMailbox(path.join(mailbox, "inbox", String(process.pid)), cwd);
 		paintStatus();
 		return { timers: before.length - keep.length, files };
 	};
@@ -977,9 +977,13 @@ export default function (pi: ExtensionAPI) {
 					}
 					pendingToday.delete(key);
 				}
-				updatePlan((draft) => {
-					draft.today = { date: "", dir: "", prompt: "", hash: "", deliveredTo: [] };
-				});
+				try {
+					updatePlan((draft) => {
+						draft.today = { date: "", dir: "", prompt: "", hash: "", deliveredTo: [] };
+					});
+				} catch (error) {
+					return fail(`写 plan.json 失败：${String(error)}`);
+				}
 				audit({ kind: "today-clear", scope, cwd: ctx.cwd });
 				return { content: [{ type: "text" as const, text: "今日补充已清空（今天不会再投递）" }], details: { file } };
 			}

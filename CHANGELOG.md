@@ -1,5 +1,32 @@
 # CHANGELOG
 
+## 0.11.2 — 2026-12-05
+
+主题：**接口/契约整改（2026-12-05 插件接口审计 P1）**——三处静默错位改成单一真源 + 响亮失败。
+
+- 状态根单一真源（AUDIT §1.2）：`src/state.ts:autoRoot()` 改为 `PI_AUTO_AGENT_STATE || <agentDir>/state/auto`，
+  与 `lib.sh:PI_AUTO_AGENT_STATE` 同名同义。`PI_AUTO_STATE_DIR` 只留给 CLI 运行态/日志根
+  （`pi_state_file`/`sid.*`/`.locks`/`night`/`logs`），不再参与 plan/session/timers。
+  此前设了它会分裂成两个状态根：`auto_schedule` 写的预约 daemon 看不到、`pi-auto timer set` 投不到插件、
+  扩展写的 `session-<pid>.json` daemon 扫不到（keepAlive/retired/工单指纹判据全部失效）。
+- 信箱根跟随读方（AUDIT §1.1，D1）：`enqueueMailbox()` 与 `auto_switch off` 清场都走 `mailboxRoot()` ——
+  `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`（**只读别名**，两个都认，只认一个就会
+  「设了没人读、消息落进没人看的目录」）> 默认 `~/.pi/agent/mailbox` 不变；空串按未设，`~/x` 展开成 `<home>/x`
+  （与 `bin/mailbox-send` 的 `expanduser` 逐字相同）。
+  仍不 import `pi-mailbox`（单向依赖）。新配置一律写 `PI_MAILBOX_DIR`，否则读方收不到（表现为「发了没反应」）。
+- plan.json 前向兼容（AUDIT §1.3，D3）：`readPlan` 读 `version > 2` 的 plan 只读视图、`version` 原样保留；
+  `updatePlan` 对 `version > 2` **拒写**（错误文案含升级指引，原文件零改动）；写回改为 `{...raw, ...mutated}`，
+  本版本不认识的**顶层键原样保留**，`version` 不再被静默改写成 2。
+- 回归：`test/parity.test.mjs` 加两格 ——（A）同一 env（含 `PI_AUTO_STATE_DIR` 已设）下 bash 的
+  `$PI_AUTO_PLAN_FILE`/`$PI_AUTO_AGENT_STATE/timers/req/<pid>`/`session-<pid>.json` 与 TS 的
+  `planFile()`/`timersReqDir(pid)`/`statePath(pid)` 逐字一致；（B）`version:3` + 未知顶层键的 plan 被拒写、
+  原文件字节不变。`test/pi-auto.test.mjs` 加两格 `mailboxRoot()`：三组 env 名逐个生效 / `PI_MAILBOX_DIR` 胜 /
+  空串退默认 / `PI_CODING_AGENT_DIR` 不改根，以及与 `bin/mailbox-send` 的 `mailbox_root()` 六组逐字对拍
+  （含 `~/mbox` 展开）。
+  总用例 57 → 61。
+- 测试隔离：`createHost()` 先清掉宿主注入的 `PI_SUBAGENT_*`/`PI_ASYNC_NATIVE_RUNNER`
+  （扩展在子代理进程里按设计不注册），否则在编排宿主里跑 `npm test` 会整片误红；子进程判据本身仍有专测。
+
 ## 0.11.1 (2026-12-05)
 
 主题：**同源逻辑加对拍门 + 一个真 bug**（2026-12-05 插件质量审计 P2）。

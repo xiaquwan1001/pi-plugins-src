@@ -4,18 +4,20 @@
 //   pi_slug_for        ↔ slugFor        （同时是 retired/<slug>.json 的文件名）
 //   pi_job_fingerprint ↔ jobFingerprint （判断「这份工单今天已收工」）
 //   pi_plan_today_hash ↔ todayHash      （今日补充的重新投递判据）
-// 任何一边改动而另一边没跟上，都会让「收工标记/今日补充」静默错位，所以这里逐字对拍。
+//   PI_AUTO_AGENT_STATE ↔ autoRoot()     （plan/session/timers 三处路径必须同一根）
+// 任何一边改动而另一边没跟上，都会让「收工标记/今日补充/预约/计时器」静默错位，所以这里逐字对拍。
+// 另有 plan.json 前向兼容格（version>2 拒写、未知顶层键不丢）。
 //
 // 跑法：node --test test/parity.test.mjs（npm run test 已包含）
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { jobFingerprint, slugFor, todayHash } from "../extensions/pi-auto.ts";
+import { jobFingerprint, planFile, readPlan, slugFor, statePath, timersReqDir, todayHash, updatePlan } from "../extensions/pi-auto.ts";
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const LIB = join(REPO, "lib.sh");
@@ -43,6 +45,31 @@ function withHome(fn) {
 	} finally {
 		rmSync(home, { recursive: true, force: true });
 	}
+}
+
+/** 临时设置/删除本进程的环境变量（TS 侧的路径解析读 process.env）。 */
+function withEnv(patch, fn) {
+	const saved = new Map();
+	for (const [key, value] of Object.entries(patch)) {
+		saved.set(key, process.env[key]);
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	try {
+		return fn();
+	} finally {
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}
+
+/** 照调用方给的 env 跑一节 bash（不额外覆盖，undefined 的键视为删除）。 */
+function bashProbe(env, expr) {
+	const full = { ...process.env, ...env };
+	for (const [key, value] of Object.entries(env)) if (value === undefined) delete full[key];
+	return execFileSync("bash", ["-c", `source "${LIB}"\n${expr}`], { env: full, encoding: "utf8" }).trim();
 }
 
 // ---------------------------------------------------------------- slugFor
@@ -141,5 +168,107 @@ test("plan.json 跨天/过期判据：bash 的 pi_plan_tick 不该把 TS 写的 
 		const prompt = "今天只做这一件";
 		const tsHash = todayHash(prompt, dir);
 		assert.equal(tsHash, bashCall(home, 'pi_plan_today_hash "$1" "$2"', prompt, dir));
+	});
+});
+
+// ---------------------------------------------------------------- 状态根（三处路径）
+
+/**
+ * 2026-12-05 审计 §1.2：`PI_AUTO_STATE_DIR` 一度在 TS 侧被当成状态根，而 bash 侧它只是
+ * CLI 运行态/日志根 ⇒ 设了它之后 plan/timers/session 三处读写分裂（预约写进去 daemon 看不到、
+ * `pi-auto timer set` 投不到插件、daemon 扫不到任何 session-*.json）。
+ * 这里对同一份 env 逐字对拍三处路径：状态根只认 `PI_AUTO_AGENT_STATE`（默认 `<agentDir>/state/auto`）。
+ */
+test("状态根：同一 env 下 bash 与 TS 的 plan/session/timers 路径逐字一致（含 PI_AUTO_STATE_DIR 已设）", () => {
+	withHome((home) => {
+		const pid = 4321;
+		const agentDir = join(home, ".pi", "agent");
+		const scenarios = [
+			{
+				label: "只设 PI_AUTO_STATE_DIR（CLI 运行态）⇒ 状态根不受影响",
+				env: {
+					HOME: home,
+					PI_CODING_AGENT_DIR: agentDir,
+					PI_AUTO_STATE_DIR: join(home, ".local", "state", "pi-auto"),
+					PI_AUTO_AGENT_STATE: undefined,
+					PI_AUTO_PLAN_FILE: undefined,
+				},
+				wantRoot: join(agentDir, "state", "auto"),
+				wantPlan: join(agentDir, "state", "auto", "plan.json"),
+			},
+			{
+				label: "PI_AUTO_AGENT_STATE 覆盖（两侧同名同义）",
+				env: {
+					HOME: home,
+					PI_CODING_AGENT_DIR: agentDir,
+					PI_AUTO_STATE_DIR: join(home, ".local", "state", "pi-auto"),
+					PI_AUTO_AGENT_STATE: join(home, "agent-state"),
+					PI_AUTO_PLAN_FILE: undefined,
+				},
+				wantRoot: join(home, "agent-state"),
+				wantPlan: join(home, "agent-state", "plan.json"),
+			},
+			{
+				label: "PI_AUTO_PLAN_FILE 只改 plan 一处，session/timers 仍走状态根",
+				env: {
+					HOME: home,
+					PI_CODING_AGENT_DIR: agentDir,
+					PI_AUTO_STATE_DIR: join(home, ".local", "state", "pi-auto"),
+					PI_AUTO_AGENT_STATE: undefined,
+					PI_AUTO_PLAN_FILE: join(home, "explicit", "plan.json"),
+				},
+				wantRoot: join(agentDir, "state", "auto"),
+				wantPlan: join(home, "explicit", "plan.json"),
+			},
+		];
+		for (const { label, env, wantRoot, wantPlan } of scenarios) {
+			const bashPlan = bashProbe(env, 'printf "%s" "$PI_AUTO_PLAN_FILE"');
+			const bashTimers = bashProbe(env, `printf "%s" "$PI_AUTO_AGENT_STATE/timers/req/${pid}"`);
+			const bashSession = bashProbe(env, `printf "%s/%s" "$PI_AUTO_AGENT_STATE" "session-${pid}.json"`);
+			const [tsPlan, tsTimers, tsSession] = withEnv(env, () => [planFile(), timersReqDir(pid), statePath(pid)]);
+			assert.equal(tsPlan, bashPlan, `${label}：plan 路径漂移`);
+			assert.equal(tsTimers, bashTimers, `${label}：timers 路径漂移`);
+			assert.equal(tsSession, bashSession, `${label}：session 路径漂移`);
+			assert.equal(tsPlan, wantPlan, `${label}：plan 路径不合 D2`);
+			assert.equal(tsTimers, join(wantRoot, "timers", "req", String(pid)), `${label}：timers 根不合 autoRoot()`);
+			assert.equal(tsSession, join(wantRoot, `session-${pid}.json`), `${label}：session 根不合 autoRoot()`);
+		}
+	});
+});
+
+// ---------------------------------------------------------------- plan.json 前向兼容
+
+test("plan.json 前向兼容：version>2 拒写且原文件字节不变，未知顶层键不丢", () => {
+	withHome((home) => {
+		const file = join(home, ".pi", "agent", "state", "auto", "plan.json");
+		const future = {
+			version: 3,
+			extraTop: { keep: 1 },
+			futureFlag: true,
+			today: { date: "2026-12-05", prompt: "x", hash: "h", deliveredTo: [] },
+			projects: [],
+			schedules: [],
+		};
+		const original = `${JSON.stringify(future, null, 2)}\n`;
+		writeFileSync(file, original);
+		withEnv({ PI_AUTO_PLAN_FILE: file }, () => {
+			// 读可以（只读视图按盘上的版本号原样保留，不静默降级）
+			assert.equal(readPlan().version, 3);
+			assert.throws(() => updatePlan((plan) => (plan.today.prompt = "y")), /version=3/, "未来版本必须拒写");
+			assert.throws(() => updatePlan((plan) => (plan.today.prompt = "y")), /升级/, "错误文案要给升级指引");
+		});
+		assert.equal(readFileSync(file, "utf8"), original, "拒写后原文件必须一个字节都不变");
+
+		// 同版本（2）写回：未知顶层键保留，version 不被改写
+		const v2 = { version: 2, extraTop: { keep: 2 }, futureFlag: false, today: future.today, projects: [], schedules: [] };
+		writeFileSync(file, `${JSON.stringify(v2, null, 2)}\n`);
+		withEnv({ PI_AUTO_PLAN_FILE: file }, () => {
+			updatePlan((plan) => (plan.today.prompt = "y"));
+		});
+		const after = JSON.parse(readFileSync(file, "utf8"));
+		assert.equal(after.version, 2, "version 不得被静默改写");
+		assert.deepEqual(after.extraTop, { keep: 2 }, "未知顶层键必须保留");
+		assert.equal(after.futureFlag, false, "未知顶层键必须保留");
+		assert.equal(after.today.prompt, "y", "认识的部分照常写入");
 	});
 });

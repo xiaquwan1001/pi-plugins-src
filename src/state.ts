@@ -70,8 +70,13 @@ export function agentDir(): string {
 	return process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
 }
 
+/**
+ * 共享状态根（session/retired/plan/timers/bg/audit）。
+ * 必须与 lib.sh:PI_AUTO_AGENT_STATE 同名同义：`PI_AUTO_AGENT_STATE` || `<agentDir>/state/auto`。
+ * `PI_AUTO_STATE_DIR` 是 CLI 的运行态/日志根（`pi_state_file`/`sid.*`/`.locks`），不参与这里。
+ */
 export function autoRoot(): string {
-	return process.env.PI_AUTO_STATE_DIR?.trim() || path.join(agentDir(), "state", "auto");
+	return process.env.PI_AUTO_AGENT_STATE?.trim() || path.join(agentDir(), "state", "auto");
 }
 
 export function retiredRoot(): string {
@@ -355,11 +360,35 @@ export type MailboxEnqueueOpts = {
 	ttlMs?: number;
 };
 
+/**
+ * `~` / `~/x` 展开成 `<home>/x`（与 `bin/mailbox-send` 的 `os.path.expanduser` 同式；`~user` 不支持）。
+ * 不展开的话 `PI_MAILBOX_DIR=~/mbox` 在 TS 侧会变成字面量目录 `<cwd>/~/mbox`，与读方算的路径不是一个地方。
+ */
+function expandHomeTilde(p: string): string {
+	if (p === "~") return os.homedir();
+	if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
+	return p;
+}
+
+/**
+ * 信箱根（本仓是写方，不 import pi-mailbox，保持单向依赖）。
+ * 与 pi-mailbox:mailboxRoot 同式：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`
+ * > `<home>/.pi/agent/mailbox`；空串按未设。
+ * 两个旧名只作只读别名 —— 写方历史上各设一个，漏认一个就会“设了没人读、消息落进没人看的目录”。
+ */
+export function mailboxRoot(env: NodeJS.ProcessEnv = process.env): string {
+	const raw =
+		env.PI_MAILBOX_DIR?.trim() ||
+		env.PI_AUTO_MAILBOX_DIR?.trim() ||
+		env.PI_WECHAT_MAILBOX?.trim() ||
+		path.join(os.homedir(), ".pi", "agent", "mailbox");
+	return expandHomeTilde(raw);
+}
+
 /** 通过 pi-mailbox 的文件协议递一条；真正注入由 mailbox 插件负责。 */
 export function enqueueMailbox(text: string, opts: MailboxEnqueueOpts = {}): void {
 	try {
-		const mailboxRoot = process.env.PI_AUTO_MAILBOX_DIR?.trim() || path.join(os.homedir(), ".pi", "agent", "mailbox");
-		const inbox = path.join(mailboxRoot, "inbox", String(process.pid));
+		const inbox = path.join(mailboxRoot(), "inbox", String(process.pid));
 		fs.mkdirSync(inbox, { recursive: true });
 		// 「同一条工作被叫两次」的机械成因之一：同一 dedupeKey 的旧件还在信箱里没人投，
 		// 又来一条新的。先按 key 把未投递件撤掉（.delivering / .expired 不动）再写新的。
@@ -480,7 +509,7 @@ export type PlanFile = {
 	schedules: Schedule[];
 };
 
-/** 与服务侧保持一致：PI_AUTO_PLAN_FILE > PI_AUTO_AGENT_STATE/plan.json > state/auto/plan.json。 */
+/** 与服务侧保持一致：PI_AUTO_PLAN_FILE > autoRoot()/plan.json（autoRoot = PI_AUTO_AGENT_STATE || <agentDir>/state/auto）。 */
 export function planFile(env: NodeJS.ProcessEnv = process.env): string {
 	const explicit = env.PI_AUTO_PLAN_FILE?.trim();
 	if (explicit) return explicit;
@@ -489,22 +518,37 @@ export function planFile(env: NodeJS.ProcessEnv = process.env): string {
 	return path.join(autoRoot(), "plan.json");
 }
 
+/** plan.json 的当前契约版本。更高的版本只读（`updatePlan` 拒写）。 */
+export const PLAN_VERSION = 2;
+
 function emptyPlan(): PlanFile {
-	return { version: 2, today: { date: "", dir: "", prompt: "", hash: "", deliveredTo: [] }, projects: [], schedules: [] };
+	return { version: PLAN_VERSION, today: { date: "", dir: "", prompt: "", hash: "", deliveredTo: [] }, projects: [], schedules: [] };
+}
+
+/** 原样读盘上的 plan.json（含未知顶层键） + 规整后的视图；读不到时 raw 为空。 */
+function readPlanRaw(env: NodeJS.ProcessEnv): { raw: Record<string, unknown>; plan: PlanFile } {
+	try {
+		const raw = JSON.parse(fs.readFileSync(planFile(env), "utf8")) as unknown;
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { raw: {}, plan: emptyPlan() };
+		const obj = raw as Record<string, unknown>;
+		const today = (obj.today && typeof obj.today === "object" ? obj.today : {}) as Partial<PlanFile["today"]>;
+		return {
+			raw: obj,
+			plan: {
+				// 版本按盘上的值原样保留（不静默降级）；缺字段按当前版本理解
+				version: typeof obj.version === "number" ? obj.version : PLAN_VERSION,
+				today: { date: "", dir: "", prompt: "", hash: "", deliveredTo: [], ...today },
+				projects: Array.isArray(obj.projects) ? (obj.projects as PlanProject[]) : [],
+				schedules: Array.isArray(obj.schedules) ? (obj.schedules as Schedule[]) : [],
+			},
+		};
+	} catch {
+		return { raw: {}, plan: emptyPlan() };
+	}
 }
 
 export function readPlan(env: NodeJS.ProcessEnv = process.env): PlanFile {
-	try {
-		const raw = JSON.parse(fs.readFileSync(planFile(env), "utf8")) as Partial<PlanFile>;
-		return {
-			version: 2,
-			today: { date: "", dir: "", prompt: "", hash: "", deliveredTo: [], ...(raw.today ?? {}) },
-			projects: Array.isArray(raw.projects) ? raw.projects : [],
-			schedules: Array.isArray(raw.schedules) ? raw.schedules : [],
-		};
-	} catch {
-		return emptyPlan();
-	}
+	return readPlanRaw(env).plan;
 }
 
 function sleepSync(ms: number): void {
@@ -553,11 +597,19 @@ export function updatePlan(mutate: (plan: PlanFile) => void, env: NodeJS.Process
 	}
 	try {
 		fs.writeFileSync(path.join(lockDir, "pid"), String(process.pid));
-		const plan = readPlan(env);
+		const { raw, plan } = readPlanRaw(env);
+		if (plan.version > PLAN_VERSION) {
+			// 未来的 plan.json 可能有本版本不认识的语义：降级重写会静默丢字段，所以拒写。
+			throw new Error(
+				`plan.json version=${plan.version} 高于本插件支持的 version=${PLAN_VERSION}，拒绝写入（${file} 未改动）。` +
+					`请升级 pi-auto（npm i -g pi-auto-unattended@latest）后再改预约/今日补充。`,
+			);
+		}
 		mutate(plan);
-		plan.version = 2;
+		plan.version = PLAN_VERSION;
 		const tmp = `${file}.tmp-${process.pid}`;
-		fs.writeFileSync(tmp, `${JSON.stringify(plan, null, 2)}\n`);
+		// 保留未知顶层键：只覆盖本版本认识的四个键（`{...raw, ...plan}` 而非重建对象）
+		fs.writeFileSync(tmp, `${JSON.stringify({ ...raw, ...plan }, null, 2)}\n`);
 		fs.renameSync(tmp, file);
 		return plan;
 	} finally {

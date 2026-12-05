@@ -53,6 +53,18 @@ residual.sh / scripts/    本服务自用的小工具（含 trim-logs.sh 日志�
 logs/                    runner.log / alerts.log / <会话>.log；archive/ = 轮转归档
 ```
 
+### 两个状态根：别把 override 名字串用
+
+| 变量 | 默认 | 管什么 | 谁在用 |
+|---|---|---|---|
+| `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | **共享状态根**：`session-<pid>.json` / `retired/` / `plan.json` / `timers/` / `bg/` / `audit.log` | bash（`lib.sh`）与扩展（`src/state.ts:autoRoot()`）同名同义 |
+| `PI_AUTO_STATE_DIR` | `${XDG_STATE_HOME:-~/.local/state}/pi-auto` | **CLI 运行态/日志根**：`pi_state_file`（`sid.*`）、`.locks/`、`night/`、`logs/` | 只该 bash/daemon 侧用；**不影响** plan/session/timers（否则调扩展写 `$PI_AUTO_STATE_DIR`、daemon 扫 `$PI_AUTO_AGENT_STATE`，两边互相看不到） |
+| `PI_AUTO_PLAN_FILE` | `$PI_AUTO_AGENT_STATE/plan.json` | 只换 plan 文件位置 | bash 与扩展同口径 |
+
+信箱根（本仓是写方，读方是 `pi-mailbox`）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`
+（都只作只读别名）> `~/.pi/agent/mailbox`；空串按未设，`~/x` 会展开成 `<home>/x`。
+**新配置一律用 `PI_MAILBOX_DIR`** —— 旧名只保证不疼迁移。
+
 `logs/*.log` 是追加型（tmux `pipe-pane >>`），**不轮转就会无限长**（2026-12-05 实测 245 MB）：
 `scripts/trim-logs.sh` 用「gzip 快照 → 原地截断」（不用 logrotate 的 rename，写者会留在旧 inode），判据 =
 >32 MB 或跨天；归档 `logs/archive/` 留 14 天。接线 = `systemd/pi-auto-trim-logs.{service,timer}`（每天 04:20）。
@@ -91,6 +103,8 @@ logs/                    runner.log / alerts.log / <会话>.log；archive/ = 轮
 ```
 
 - `enabled: true` 的项目才会被拉起；同一目录只认第一条。
+- **前向兼容**：`version > 2` 的 plan.json 只读——`auto_schedule` / `auto_today` 会**拒写**并提示升级插件
+  （不会降级重写成 `version: 2` 丢字段）；写回时本版本不认识的**顶层键原样保留**，`version` 不被静默改写。
 - `today.prompt` 只当天有效：daemon 每次 tick 发现 `date` 不是今天 → 清空。
 - 今日补充的投递去重：`hash` 变化（人改了文案）→ `deliveredTo` 重置，下一次 tick 再投递一次；
   每个项目投递成功后记入 `deliveredTo`，不会反复刷屏。
@@ -176,7 +190,7 @@ auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" �
 - 有排着的 `auto_timer` / `auto_bg` ⇒ 不排 idle（等到点那次唤醒就行，audit `timer-wait`）。
 - 交接提醒优先于 idle 轻推（两个不叠着发）。
 - 次数用尽就闭嘴（audit `idle-exhausted`）；计时器到点 / 后台命令结束 / 人重新 `auto_switch on` ⇒ 当天预算归零。
-- 投递一律写 `~/.pi/agent/mailbox/inbox/<pid>/`（注入由 `pi-mailbox` 完成，本仓不实现）。
+- 投递一律写 `~/.pi/agent/mailbox/inbox/<pid>/`（`PI_MAILBOX_DIR` 可改根；注入由 `pi-mailbox` 完成，本仓不实现）。
 - audit 关键字：`idle-armed` / `idle-nudge` / `idle-exhausted` / `idle-off` / `idle-skip` / `idle-reset`。
 
 ## 交接线：上下文 30–40% 且本轮 idle ⇒ 交给下一轮
