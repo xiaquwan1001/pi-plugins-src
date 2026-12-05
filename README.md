@@ -135,10 +135,15 @@ pi-auto schedule on|off <id>                   # 暂停/恢复
 
 ```bash
 pi-auto plan                 # $EDITOR 打开 plan.json
-pi-auto plan list            # 开关/目录/需求 + 今日补充
-pi-auto plan today "…"       # 设今天的补充（明天自动清空；同时清掉 enabled 项目的 retired）
+pi-auto plan list            # 开关/目录/需求 + 今日补充与作用域
+pi-auto plan today -C <目录> "…"  # 设今天的补充，只投给该项目的会话（明天自动清空）
+pi-auto plan today --all "…"     # 广播给所有 enabled 项目（慎用）
 pi-auto plan today ""        # 提前清空
 ```
+
+> 2026-12-05 事故：`today.prompt` 原来是全局字段，单个项目的当日简报会被投进所有 enabled 会话
+> （limbus 的跑批简报跑到 y700-elden）。所以 `plan today` 现在必须显式给作用域：
+> `-C <目录>` 或 `--all`；不给就报用法并退出 2。手工编辑 plan.json 时同义字段是 `today.dir`。
 
 ## 定时/延迟条目
 
@@ -150,13 +155,13 @@ daemon **没有**夜间时段门禁（见下节最后一条），`retired/` 也�
 
 1. plan.json 里照常写条目与 `prompt`（常驻需求），但 `enabled: false`；
 2. 装**一次性** systemd user timer（`OnCalendar=<日期> <时刻>` + `Persistent=true`，不要用 `*-*-*` 每天），
-   到点跑一个脚本：`enabled=true` → `pi-auto plan today "<当日简报>"` → `pi-auto on -C <目录>`。
+   到点跑一个脚本：`enabled=true` → `pi-auto plan today -C <目录> "<当日简报>"` → `pi-auto on -C <目录>`。
 
 现成例子（limbus-auto 真机跑批，2026-12-05 07:40）：
 
 | 文件 | 作用 |
 |---|---|
-| `scripts/limbus-morning.sh` | 日期守卫（只服务 2026-12-05）→ `limbus-boot.sh --status` 只读体检 → 开 `enabled` → 写 `today.prompt` → `pi-auto on` |
+| `scripts/limbus-morning.sh` | 日期守卫（只服务 2026-12-05）→ `limbus-boot.sh --status` 只读体检 → 开 `enabled` → 写 `today.prompt`（`-C` 限定 limbus-auto）→ `pi-auto on` |
 | `scripts/limbus-morning-brief.md` | 当日简报正文（前置/主任务/要收的样本/批尾三件套） |
 | `systemd/pi-limbus-morning.{service,timer}` | 模板；实际装到 `~/.config/systemd/user/`（已 enable，`list-timers` 可见 NEXT） |
 | 日志 | `~/.local/state/pi-auto/limbus-morning.log` |

@@ -31,8 +31,8 @@ pi_plan_tick >/dev/null
 
 # plan: 设置今天的补充 → hash 落盘、未投递
 today="$(date +%F)"
-jq --arg d "$today" --arg p "今天补一件事" --arg h "$(pi_plan_hash "今天补一件事")" \
-  '.today={date:$d,prompt:$p,hash:$h,deliveredTo:[]}' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+jq --arg d "$today" --arg p "今天补一件事" --arg h "$(pi_plan_today_hash "今天补一件事")" \
+  '.today={date:$d,dir:"",prompt:$p,hash:$h,deliveredTo:[]}' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
 pi_plan_tick
 [ "$(pi_plan_today_prompt)" = "今天补一件事" ] || fail "today prompt"
 pi_plan_delivered "$HOME/repo" && fail "should not be delivered yet"
@@ -42,6 +42,29 @@ pi_plan_delivered "$HOME/repo" || fail "mark delivered"
 jq '.today.prompt="换了一件事"' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
 pi_plan_tick
 pi_plan_delivered "$HOME/repo" && fail "prompt change should reset deliveredTo"
+
+# ---- 今日补充作用域：单个项目的简报不许投给别的会话（2026-12-05 误投事故回归） ----
+today="$(date +%F)"
+set_today() { # <作用域目录|空字符串> <文本>
+  jq --arg d "$today" --arg dir "$1" --arg p "$2" --arg h "$(pi_plan_today_hash "$2" "$1")" \
+    '.today={date:$d,dir:$dir,prompt:$p,hash:$h,deliveredTo:[]}' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" \
+    && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+}
+set_today "$HOME/repo" "只给 repo 的简报"
+pi_plan_tick
+[ "$(pi_plan_today_scope)" = "$HOME/repo" ] || fail "today.dir 应落盘"
+[ "$(pi_plan_today_for "$HOME/repo")" = "只给 repo 的简报" ] || fail "作用域内应拿到今日补充"
+[ -z "$(pi_plan_today_for "$HOME/other")" ] || fail "作用域外的目录不许拿到今日补充"
+# 作用域改动 = 重新授权（hash 覆盖 dir）
+pi_plan_mark_delivered "$HOME/repo"
+set_today "$HOME/other" "改投 other"
+pi_plan_tick
+[ "$(jq -r '.today.deliveredTo|length' "$PI_AUTO_PLAN_FILE")" = 0 ] || fail "改作用域应重置 deliveredTo"
+[ -z "$(pi_plan_today_for "$HOME/repo")" ] || fail "改作用域后 repo 不应再收到"
+set_today "" "广播补充"
+pi_plan_tick
+[ "$(pi_plan_today_for "$HOME/repo")" = "广播补充" ] || fail "广播应投给 repo"
+[ "$(pi_plan_today_for "$HOME/other")" = "广播补充" ] || fail "广播应投给 other"
 
 # projects 解析（~/ 展开 + enabled 过滤；plan.json 优先，这里直接测 legacy 解析器）
 printf 'true|~/repo|常驻\ntrue|~/other|B\nfalse|~/off|C\n' >"$PI_AUTO_PROJECTS_FILE"

@@ -10,8 +10,11 @@ Environment=PI_AUTO_TICK=60
 ExecStart=@EXECSTART@
 Restart=on-failure
 RestartSec=30
-# 退出时 tmux 里已拉起的 pi 不应被连带杀掉
-KillMode=mixed
+# 退出/重启服务时，tmux 里已拉起的 pi 不应被连带杀掉。
+# 注意：tmux server 本身就是 daemon 的子进程（同一 cgroup），KillMode=mixed 会先 TERM 主进程、
+# 再 KILL 整个 cgroup ⇒ 2026-12-05 09:33 一次 `systemctl --user restart` 把正在跑批的
+# limbus 会话杀掉了（批进程在 systemd-run scope 里才幸存）。process = 只杀主进程。
+KillMode=process
 TimeoutStopSec=60
 
 [Install]

@@ -183,7 +183,8 @@ pi_retired_clear() { rm -f "$(pi_retired_file "$1")"; }
 # ---- 计划文件 plan.json ----------------------------------------------------
 # {
 #   "version": 2,
-#   "today": { "date": "2026-12-05", "prompt": "今天的补充", "hash": "…", "deliveredTo": ["slug"] },
+#   "today": { "date": "2026-12-05", "dir": "/abs/dir", "prompt": "今天的补充",
+#              "hash": "…", "deliveredTo": ["slug"] },
 #   "projects": [ { "dir": "~/repo", "enabled": true, "prompt": "长期自动化需求",
 #                   "until": "", "oneoff": false, "schedRevive": false } ],
 #   "schedules": [ { "id": "sch-20261205-1a2b3c", "dir": "/abs/dir", "mode": "once|recurring",
@@ -197,6 +198,9 @@ pi_retired_clear() { rm -f "$(pi_retired_file "$1")"; }
 #   一次性（mode=once 的 schedules[].prompt、today.prompt）—— 投递/触发即消费，随后自动清理。
 #
 # today.prompt 只在当天有效；跨天由 pi_plan_tick 清空。hash 变化 ⇒ deliveredTo 重置，重新投递一次。
+# today.dir 是「作用域」：空 = 广播给所有 enabled 项目；非空 = 只投给这一目录（2026-12-05 前的实现
+#   没有它，单个项目的简报会被当成全局补充投进所有会话 —— 别再用 today.prompt 做跨项目广播之外的事）。
+#   hash 覆盖 prompt+dir，改作用域同样触发重新投递。
 # schedules：mode=once 到点触发一次即删除（消费即清理）；mode=recurring 每天 time 触发一次，
 #   prompt 长期保留。触发时把 dir 临时放进 projects（until=今天，一次性条目 oneoff=true，
 #   到期由 tick 删除），当天崩溃仍由服务续接。
@@ -255,11 +259,12 @@ pi_plan_migrate() {
 # 并让 today.hash 与 today.prompt 一致（prompt 被手改就重置 deliveredTo）
 pi_plan_tick() {
   pi_plan_has || return 0
-  local today d p h need
+  local today d p s h need
   today="$(date +%F)"
   d="$(jq -r '.today.date // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
   p="$(jq -r '.today.prompt // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
-  h="$(pi_plan_hash "$p")"
+  s="$(jq -r '.today.dir // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
+  h="$(pi_plan_today_hash "$p" "$s")"
   need="$(jq -r --arg today "$today" --arg h "$h" '
     [ ((.version // 0) < 2),
       ((.schedules | type) != "array"),
@@ -281,7 +286,7 @@ pi_plan_tick() {
           else .enabled = false | del(.until) end
         else . end))
     | if (((.today.date // "") != "") and ((.today.date // "") != $today))
-      then .today = {date:"", prompt:"", hash:"", deliveredTo:[]}
+      then .today = {date:"", dir:"", prompt:"", hash:"", deliveredTo:[]}
       elif (((.today.prompt // "") != "") and ((.today.hash // "") != $h))
       then .today.date = $today | .today.hash = $h | .today.deliveredTo = []
       elif (((.today.prompt // "") != "") and ((.today.date // "") == ""))
@@ -379,6 +384,24 @@ pi_plan_today_prompt() {
   d="$(jq -r '.today.date // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
   [ "$d" = "$(date +%F)" ] || return 0
   jq -r '.today.prompt // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null
+}
+
+pi_plan_today_scope() { # 今日补充的作用域目录；空 = 广播
+  pi_plan_has || return 0
+  jq -r '.today.dir // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null
+}
+
+pi_plan_today_hash() { # <prompt> [作用域目录]；hash 必须与投递口径一致（含 dir）
+  pi_plan_hash "$(printf '%s\n%s' "${1:-}" "${2:-}")"
+}
+
+pi_plan_today_for() { # <目录> → 只有作用域为空或等于该目录时才输出今日补充
+  local dir="${1:-}" scope
+  scope="$(pi_plan_today_scope)"
+  if [ -n "$scope" ] && [ "$(pi_slug_for "$scope")" != "$(pi_slug_for "$dir")" ]; then
+    return 0
+  fi
+  pi_plan_today_prompt
 }
 
 pi_plan_delivered() { # <目录>；返回 0 = 今天的补充已投递

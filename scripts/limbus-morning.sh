@@ -53,8 +53,8 @@ else
   exit 1
 fi
 
-# 3) 写当日补充（等价 `pi-auto plan today "…"`：同一 jq 形状 + sha1 hash + 清 deliveredTo，并清 retired）
-if "$PI_AUTO" plan today "$(cat "$BRIEF")" >/dev/null 2>&1; then
+# 3) 写当日补充（只投给 $REPO；-C 必填，避免把单个项目的简报广播进其它仓的会话）
+if "$PI_AUTO" plan today -C "$REPO" "$(cat "$BRIEF")" >/dev/null 2>&1; then
   log "plan.json：今日补充已写入（$BRIEF，$(wc -l <"$BRIEF") 行）"
 else
   log "WARN pi-auto plan today 失败，继续用项目常驻需求拉起"
@@ -70,7 +70,7 @@ fi
 
 # 5) 留一份现场快照，便于早上核对"条目真的进了 plan"
 log "--- plan.json 摘要"
-jq -c '{today:{date:.today.date,len:(.today.prompt|length),hash:.today.hash,deliveredTo:.today.deliveredTo},
+jq -c '{today:{date:.today.date,dir:.today.dir,len:(.today.prompt|length),hash:.today.hash,deliveredTo:.today.deliveredTo},
         limbus:(.projects[]|select(.dir=="/home/xuqianhui/limbus-auto")|{enabled,promptLen:(.prompt|length)})}' \
   "$PLAN" 2>/dev/null | sed 's/^/    /'
 log "--- pi-auto list"

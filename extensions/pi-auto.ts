@@ -190,7 +190,8 @@ function enqueueMailbox(text: string): void {
 //
 // {
 //   "version": 2,
-//   "today":    { date, prompt, hash, deliveredTo },        // 一次性：当天补充
+//   "today":    { date, dir, prompt, hash, deliveredTo },   // 一次性：当天补充；dir 为空 = 广播
+//                                                     // 非空 = 只投给该目录（单项目简报必填），见 lib.sh 顶部注释
 //   "projects": [ { dir, enabled, prompt, until, oneoff, schedRevive } ],
 //                            ^^^^^^^^^^^^^ 长期 prompt：不改就不变
 //   "schedules":[ { id, dir, mode, at, atEpoch, time, prompt, enabled,
@@ -229,7 +230,7 @@ export type PlanProject = {
 
 export type PlanFile = {
 	version: number;
-	today: { date: string; prompt: string; hash: string; deliveredTo: string[] };
+	today: { date: string; dir?: string; prompt: string; hash: string; deliveredTo: string[] };
 	projects: PlanProject[];
 	schedules: Schedule[];
 };
@@ -244,7 +245,7 @@ export function planFile(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function emptyPlan(): PlanFile {
-	return { version: 2, today: { date: "", prompt: "", hash: "", deliveredTo: [] }, projects: [], schedules: [] };
+	return { version: 2, today: { date: "", dir: "", prompt: "", hash: "", deliveredTo: [] }, projects: [], schedules: [] };
 }
 
 export function readPlan(env: NodeJS.ProcessEnv = process.env): PlanFile {
@@ -252,7 +253,7 @@ export function readPlan(env: NodeJS.ProcessEnv = process.env): PlanFile {
 		const raw = JSON.parse(fs.readFileSync(planFile(env), "utf8")) as Partial<PlanFile>;
 		return {
 			version: 2,
-			today: { date: "", prompt: "", hash: "", deliveredTo: [], ...(raw.today ?? {}) },
+			today: { date: "", dir: "", prompt: "", hash: "", deliveredTo: [], ...(raw.today ?? {}) },
 			projects: Array.isArray(raw.projects) ? raw.projects : [],
 			schedules: Array.isArray(raw.schedules) ? raw.schedules : [],
 		};

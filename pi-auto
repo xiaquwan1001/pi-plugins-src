@@ -50,13 +50,20 @@ EOF
 # ---- 拉起 / 注入 -----------------------------------------------------------
 inject_today() { # <目录>
   local dir="$1" p
-  p="$(pi_plan_today_prompt)"
+  p="$(pi_plan_today_for "$dir")"
   [ -n "$p" ] || return 0
   pi_plan_delivered "$dir" && return 0
   if pi_mailbox_send "$dir" "【pi-auto 今日补充】$p"; then
     pi_plan_mark_delivered "$dir"
   fi
   return 0
+}
+
+print_today() { # 今日补充 + 作用域（人看的输出统一走这里）
+  local scope
+  scope="$(pi_plan_today_scope)"
+  printf '今日补充：%s\n' "$(pi_plan_today_prompt || true)"
+  printf '今日补充作用域：%s\n' "${scope:-（广播：所有 enabled 项目）}"
 }
 
 ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
@@ -114,7 +121,7 @@ ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
     return 1
   fi
 
-  today_prompt="$(pi_plan_today_prompt)"
+  today_prompt="$(pi_plan_today_for "$PI_AUTO_DIR")"
   prompt="$(pi_prompt_build "$req" "$today_prompt")"
   [ -n "$extra" ] && prompt+=$'\n\n【本次请求】'"$extra"
 
@@ -177,7 +184,7 @@ cmd_sync() {
   if [ "$dry" = "1" ]; then
     printf '%-4s %-44s %s\n' 开关 目录 需求
     pi_projects_list | awk -F'\t' '{printf "%-4s %-44s %s\n", ($1=="1"?"on":"off"), $2, ($3==""?"-":$3)}'
-    printf '今日补充：%s\n' "$(pi_plan_today_prompt || true)"
+    print_today
     printf '到点预约：\n'
     pi_plan_sched_due | awk -F'\t' '{printf "  %-24s %-9s %s\n", $1, $2, $3}'
     return 0
@@ -324,7 +331,7 @@ cmd_status() {
   echo
   echo "enabled 项目："
   pi_projects_list | awk -F'\t' '$1=="1"{printf "  %-44s %s\n", $2, ($3==""?"-":$3)}'
-  printf '今日补充：%s\n' "$(pi_plan_today_prompt || true)"
+  print_today
   echo
   echo "预约："
   if [ -z "$(pi_plan_sched_list)" ]; then echo "  （没有预约）"; else
@@ -342,7 +349,7 @@ cmd_plan() {
     list|ls)
       printf '%-6s %-44s %s\n' 开关 目录 需求
       pi_projects_list | awk -F'\t' '{printf "%-6s %-44s %s\n", ($1=="1"?"on":"off"), $2, ($3==""?"-":$3)}'
-      printf '今日补充：%s\n' "$(pi_plan_today_prompt || true)"
+      print_today
       printf '计划文件：%s\n' "$PI_AUTO_PLAN_FILE"
       ;;
     edit|show|open|"")
@@ -353,28 +360,53 @@ cmd_plan() {
       esac ;;
     today)
       shift
-      local text="${*:-}" tmp
+      local text="" scope="" scope_set=0 tmp dir
+      # 作用域必填：默认广播会把单个项目的简报投进所有会话（2026-12-05 事故）
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -C|--dir) [ -n "${2:-}" ] || die "$1 需要目录"; scope="$(realpath -m -- "$2")"; scope_set=1; shift 2 ;;
+          --all|-A) scope=""; scope_set=1; shift ;;
+          --) shift; break ;;
+          -*) die "未知参数：$1（plan today [-C 目录|--all] 文本）" ;;
+          *) break ;;
+        esac
+      done
+      text="${*:-}"
       tmp="$PI_AUTO_PLAN_FILE.tmp.$$"
+      if [ -n "$text" ] && [ "$scope_set" = 0 ]; then
+        cat >&2 <<'EOF'
+用法：pi-auto plan today -C <目录> "文本"   # 只投给该项目的会话
+      pi-auto plan today --all "文本"        # 广播给所有 enabled 项目（慎用）
+      pi-auto plan today ""                 # 清空
+EOF
+        return 2
+      fi
       if [ -n "$text" ]; then
-        jq --arg d "$(date +%F)" --arg p "$text" --arg h "$(pi_plan_hash "$text")" \
-          '.today={"date":$d,"prompt":$p,"hash":$h,"deliveredTo":[]}' "$PI_AUTO_PLAN_FILE" >"$tmp" \
+        jq --arg d "$(date +%F)" --arg dir "$scope" --arg p "$text" --arg h "$(pi_plan_today_hash "$text" "$scope")" \
+          '.today={date:$d,dir:$dir,prompt:$p,hash:$h,deliveredTo:[]}' "$PI_AUTO_PLAN_FILE" >"$tmp" \
           && mv "$tmp" "$PI_AUTO_PLAN_FILE"
-        echo "今日补充已设置（明天自动清空）：$text"
-        # 新的一天/新的补充 = 重新授权：清掉 enabled 项目当天的 retired
-        local en dir req
+        if [ -n "$scope" ]; then
+          echo "今日补充已设置（作用域：$scope；明天自动清空）：$text"
+          ! pi_projects_list | awk -F'\t' -v d="$scope" '$2==d{f=1} END{exit !f}' \
+            && pi_alert NOTE "今日补充的作用域 $scope 不在 plan.json 的 projects 里（不会投递）"
+        else
+          echo "今日补充已设置（广播：所有 enabled 项目；明天自动清空）：$text"
+        fi
+        # 新的一天/新的补充 = 重新授权：只清作用域内（或广播时全部）enabled 项目当天的 retired
+        local en req
         # 2026-12-04：末尾条目 enabled=false 时 `[ ... ] && cmd` 会让整个函数返回 1（假失败），
         # 调用方（scripts/limbus-morning.sh）会把它当「写今日补充失败」⇒ 改成 if 语义。
         while IFS=$'\t' read -r en dir req; do
-          if [ "$en" = "1" ]; then pi_retired_clear "$dir"; fi
+          if [ "$en" = "1" ] && { [ -z "$scope" ] || [ "$dir" = "$scope" ]; }; then pi_retired_clear "$dir"; fi
         done < <(pi_projects_list)
       else
-        jq '.today={"date":"","prompt":"","hash":"","deliveredTo":[]}' "$PI_AUTO_PLAN_FILE" >"$tmp" \
+        jq '.today={"date":"","dir":"","prompt":"","hash":"","deliveredTo":[]}' "$PI_AUTO_PLAN_FILE" >"$tmp" \
           && mv "$tmp" "$PI_AUTO_PLAN_FILE"
         echo "今日补充已清空"
       fi ;;
     migrate)
       echo "已确保 $PI_AUTO_PLAN_FILE 存在" ;;
-    *) echo "用法：pi-auto plan [list|edit|today \"文本\"|migrate]" >&2; exit 2 ;;
+    *) echo "用法：pi-auto plan [list|edit|today [-C 目录|--all] \"文本\"|migrate]" >&2; exit 2 ;;
   esac
 }
 

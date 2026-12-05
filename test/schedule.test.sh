@@ -91,6 +91,23 @@ grep -q 'dry-launch' "$PI_AUTO_LOG_DIR/runner.log" || fail "recurring 到点应�
 "$PA" sync >/dev/null 2>&1
 [ "$(grep -c '预约到点' "$PI_AUTO_LOG_DIR/runner.log")" = 1 ] || fail "recurring 当天不应重复触发"
 
+# 5b) 今日补充作用域：无作用域必须报用法（防单个项目简报广播）；-C / --all 落盘正确
+out="$("$PA" plan today "无作用域文本" 2>&1)"; rc=$?
+[ "$rc" = 2 ] || fail "plan today 无作用域应退出 2（实际 $rc）"
+printf '%s' "$out" | grep -q '用法' || fail "应打印用法"
+[ -z "$(jq -r '.today.prompt' "$PI_AUTO_PLAN_FILE")" ] || fail "无作用域不许写盘"
+"$PA" plan today -C "$HOME/repo" "只给 repo" >/dev/null || fail "plan today -C"
+[ "$(jq -r '.today.dir' "$PI_AUTO_PLAN_FILE")" = "$HOME/repo" ] || fail "today.dir 未落盘"
+# shellcheck source=/dev/null
+. "$ROOT/lib.sh"
+[ "$(pi_plan_today_for "$HOME/repo")" = "只给 repo" ] || fail "作用域内应收到"
+[ -z "$(pi_plan_today_for "$HOME/other")" ] || fail "作用域外不许收到"
+"$PA" plan today --all "全体" >/dev/null || fail "plan today --all"
+[ "$(jq -r '.today.dir' "$PI_AUTO_PLAN_FILE")" = "" ] || fail "--all 应清作用域"
+[ "$(pi_plan_today_for "$HOME/other")" = "全体" ] || fail "广播应投给所有项目"
+"$PA" plan today "" >/dev/null || fail "plan today 清空"
+[ -z "$(jq -r '.today.prompt' "$PI_AUTO_PLAN_FILE")" ] || fail "清空后 prompt 应为空"
+
 # 6) 临时条目跨天自清：把 until 设成过期 → tick 删除条目并保留长期条目
 jq '.projects += [{"dir":"'"$HOME"'/longterm","enabled":true,"prompt":"长期"},{"dir":"'"$HOME"'/revive","enabled":false,"prompt":"被预约临时打开"}]' \
   "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"

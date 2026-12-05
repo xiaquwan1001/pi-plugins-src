@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.4.1 (2026-12-05)
+
+- 修 bug：`plan.json` 的 `today.prompt` 原先是全局字段，**单个项目的一次性简报会被当成全员补充
+  投进所有 enabled 会话**（2026-12-05 07:40 limbus-auto 的跑批简报投到了 y700-elden / pi-plugins /
+  lobcorp-remake-rs）。新增 `today.dir` 作用域：空 = 广播，非空 = 只投给该目录；
+  `hash` 覆盖 prompt+dir，改作用域同样触发重投。
+- CLI 硬线：`pi-auto plan today` 必须显式给 `-C <目录>` 或 `--all`，缺了打印用法并退出 2
+  （不再默认广播）；`plan list` / `status` / `sync -n` 都会显示作用域。
+- `scripts/limbus-morning.sh` 改为 `plan today -C "$REPO"`；回归测试覆盖
+  「作用域外拿不到 / 改作用域重投 / 广播可用」。
+
 ## 0.4.0 (2026-12-05)
 
 - 新增 agent 入口 **`auto_schedule`**（工具）：`mode:"once"` 触发一次后 prompt 自动清理，
