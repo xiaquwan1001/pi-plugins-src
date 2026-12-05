@@ -1,12 +1,12 @@
 // Fake Pi host: enough of ExtensionAPI/ExtensionContext to exercise every path
-// in pi-context-meter (tool, command, turn_end injection, settle check, session reset).
+// in pi-context-readout (tool, command, turn_end injection, settle check, session reset).
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export function createHost(extension, opts = {}) {
   const { tokens = 1000, contextWindow = 10_000, cwd, idle = true } = opts;
-  const dir = mkdtempSync(join(tmpdir(), "pi-context-meter-"));
+  const dir = mkdtempSync(join(tmpdir(), "pi-context-readout-"));
   process.env.PI_CODING_AGENT_DIR = dir;
 
   const registrations = { tools: {}, commands: {}, events: {} };

@@ -1,6 +1,6 @@
 {
   "name": "pi-context-readout",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Real context-usage readings for the Pi coding agent: a context_usage tool, /context command, and auto-injected factual notices at 40/60/80% instead of prompt-side anxiety.",
   "keywords": [
     "pi-package",
@@ -15,14 +15,14 @@
   "author": "Qianhui Xu",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaquwan1001/pi-context-meter.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-context-readout.git"
   },
   "engines": {
     "node": ">=22.19.0"
   },
   "pi": {
     "extensions": [
-      "./extensions/pi-context-meter.ts"
+      "./extensions/pi-context-readout.ts"
     ]
   },
   "files": [
@@ -32,14 +32,14 @@
   ],
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
-    "check": "node -e \"import('./extensions/pi-context-meter.ts').then(m=>console.log('pi-context-meter: import ok, default =', typeof m.default))\"",
+    "check": "node -e \"import('./extensions/pi-context-readout.ts').then(m=>console.log('pi-context-readout: import ok, default =', typeof m.default))\"",
     "validate": "npm run test && npm run check"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-context-meter#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-context-readout#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-context-meter/issues"
+    "url": "https://github.com/xiaquwan1001/pi-context-readout/issues"
   }
 }

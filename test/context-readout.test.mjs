@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import contextMeter, { crossed, report, verdict } from "../extensions/pi-context-meter.ts";
+import contextReadout, { crossed, report, verdict } from "../extensions/pi-context-readout.ts";
 import { createHost } from "./harness.mjs";
 
 // ---------------------------------------------------------------- 判定单元
@@ -26,7 +26,7 @@ test("verdict: 四档文案，40% 明确写「不是硬限」", () => {
 // ---------------------------------------------------------------- 工具
 
 test("context_usage: 报真实数字（含剩余与阈值状态）", async () => {
-  const host = createHost(contextMeter, { tokens: 185_000, contextWindow: 448_000 });
+  const host = createHost(contextReadout, { tokens: 185_000, contextWindow: 448_000 });
   const res = await host.tool();
   const text = res.content[0].text;
   assert.match(text, /41\.3%/, `percent 应来自 getContextUsage: ${text}`);
@@ -39,7 +39,7 @@ test("context_usage: 报真实数字（含剩余与阈值状态）", async () =>
 });
 
 test("context_usage: tokens 未知时不编数字", async () => {
-  const host = createHost(contextMeter, { tokens: null, contextWindow: 200_000 });
+  const host = createHost(contextReadout, { tokens: null, contextWindow: 200_000 });
   const text = (await host.tool()).content[0].text;
   assert.match(text, /未知/);
   assert.doesNotMatch(text, /\d+% 已用/);
@@ -49,7 +49,7 @@ test("context_usage: tokens 未知时不编数字", async () => {
 // ---------------------------------------------------------------- 自动注入
 
 test("40% 自动注入一次，且不触发新回合（deliverAs followUp / 无 triggerTurn）", async () => {
-  const host = createHost(contextMeter, { tokens: 41_000, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 41_000, contextWindow: 100_000 });
   await host.call("session_start", {});
   await host.turn();
   assert.equal(host.sent.length, 1);
@@ -67,7 +67,7 @@ test("40% 自动注入一次，且不触发新回合（deliverAs followUp / 无 
 });
 
 test("同一阈值不重复注入", async () => {
-  const host = createHost(contextMeter, { tokens: 41_000, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 41_000, contextWindow: 100_000 });
   await host.call("session_start", {});
   host.setUsage(42_000);
   await host.turn();
@@ -82,7 +82,7 @@ test("同一阈值不重复注入", async () => {
 });
 
 test("一次跨两个阈值只注入最高那条", async () => {
-  const host = createHost(contextMeter, { tokens: 85_000, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 85_000, contextWindow: 100_000 });
   await host.call("session_start", {});
   await host.turn();
   assert.equal(host.sent.length, 1);
@@ -91,7 +91,7 @@ test("一次跨两个阈值只注入最高那条", async () => {
 });
 
 test("压缩/掉回后重新武装：20% 再爬回 41% 会再次注入 40", async () => {
-  const host = createHost(contextMeter, { tokens: 85_000, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 85_000, contextWindow: 100_000 });
   await host.call("session_start", {});
   await host.turn();
   host.setUsage(20_000);
@@ -104,16 +104,16 @@ test("压缩/掉回后重新武装：20% 再爬回 41% 会再次注入 40", asyn
 });
 
 test("未知读数时既不注入也不崩", async () => {
-  const host = createHost(contextMeter, { tokens: null, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: null, contextWindow: 100_000 });
   await host.call("session_start", {});
   await host.turn();
   assert.equal(host.sent.length, 0);
-  assert.equal(host.status["pi-context-meter"], undefined, "未知读数不写状态条（footer 自己会显示）");
+  assert.equal(host.status["pi-context-readout"], undefined, "未知读数不写状态条（footer 自己会显示）");
   host.cleanup();
 });
 
 test("session_start 重置：新会话从 0 开始计阈值", async () => {
-  const host = createHost(contextMeter, { tokens: 41_000, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 41_000, contextWindow: 100_000 });
   await host.call("session_start", {});
   await host.turn();
   await host.call("session_start", {});
@@ -125,7 +125,7 @@ test("session_start 重置：新会话从 0 开始计阈值", async () => {
 // ---------------------------------------------------------------- 命令 / 状态条
 
 test("/context 给出同一组数字 + 已注入阈值", async () => {
-  const host = createHost(contextMeter, { tokens: 41_000, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 41_000, contextWindow: 100_000 });
   await host.call("session_start", {});
   await host.turn();
   await host.command();
@@ -137,21 +137,21 @@ test("/context 给出同一组数字 + 已注入阈值", async () => {
 
 test("状态条不重复当前上下文长度：只在跨阈值后标 ctx ≥40% ⚠，其余清空", async () => {
   // 原生 footer 已有 `18.7%/1.0M`，状态条再写 `ctx 18.7%` 是重复（用户 2026-12-05）
-  const host = createHost(contextMeter, { tokens: 18_700, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 18_700, contextWindow: 100_000 });
   await host.call("session_start", {});
-  assert.equal(host.status["pi-context-meter"], undefined, "未到阈值 ⇒ 不占状态条");
+  assert.equal(host.status["pi-context-readout"], undefined, "未到阈值 ⇒ 不占状态条");
 
   host.setUsage(41_000);
   await host.turn();
-  assert.equal(host.status["pi-context-meter"], "ctx ≥40% ⚠");
+  assert.equal(host.status["pi-context-readout"], "ctx ≥40% ⚠");
 
   host.setUsage(70_000);
   await host.turn();
-  assert.equal(host.status["pi-context-meter"], "ctx ≥60% ⚠", "显示已触发过的最高阈值，不写当前百分比");
+  assert.equal(host.status["pi-context-readout"], "ctx ≥60% ⚠", "显示已触发过的最高阈值，不写当前百分比");
 
   host.setUsage(null);
   await host.call("turn_end", { outcome: "completed", message: { role: "assistant", content: [] }, entries: [] });
-  assert.equal(host.status["pi-context-meter"], undefined, "未知读数也清空");
+  assert.equal(host.status["pi-context-readout"], undefined, "未知读数也清空");
   host.cleanup();
 });
 
@@ -180,7 +180,7 @@ test("crossed 接受自定义阈值（env 覆盖时不能退回 40/60/80）", ()
 
 test("PI_CONTEXT_METER_THRESHOLDS 覆盖生效（真实宿主上就是这么验的）", async () => {
   process.env.PI_CONTEXT_METER_THRESHOLDS = "1,2";
-  const host = createHost(contextMeter, { tokens: 15_000, contextWindow: 1_000_000 });
+  const host = createHost(contextReadout, { tokens: 15_000, contextWindow: 1_000_000 });
   try {
     await host.call("session_start", {});
     await host.turn();
@@ -193,7 +193,7 @@ test("PI_CONTEXT_METER_THRESHOLDS 覆盖生效（真实宿主上就是这么验�
 });
 
 test("窗口跟随 provider 配置：getContextUsage 报 0 时退回 ctx.model.contextWindow", async () => {
-  const host = createHost(contextMeter, { tokens: 30_000, contextWindow: 100_000 });
+  const host = createHost(contextReadout, { tokens: 30_000, contextWindow: 100_000 });
   // 模拟宿主没给窗口（0）的情形
   host.ctx.getContextUsage = () => ({ tokens: 30_000, contextWindow: 0, percent: null });
   const res = await host.tool();

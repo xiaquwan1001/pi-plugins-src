@@ -1,5 +1,5 @@
 /**
- * pi-context-meter — 给 agent 真实上下文读数，替代「靠自己估」。
+ * pi-context-readout — 给 agent 真实上下文读数，替代「靠自己估」。
  *
  * 要解决的问题（2026-11-28 起因）：模型会凭感觉报告「我上下文快满了 / 只剩 1%」，
  * 实测只用了 10–27%（见 `mem deepseek 上下文`）。任何写进 prompt 的阈值都会被复述成
@@ -31,7 +31,7 @@ export const MEANING: Record<number, string> = {
   80: "接近压缩区间：建议立刻收口或交接，别再开新工作。数字随时可用 `context_usage` 复查。",
 };
 
-const STATUS_KEY = "pi-context-meter";
+const STATUS_KEY = "pi-context-readout";
 
 /** 排障用：`PI_CONTEXT_METER_DEBUG=<文件路径>` 时把每次判定的原始读数追加进去。 */
 function debug(line: string): void {
@@ -157,7 +157,7 @@ function envThresholds(): number[] | null {
   return parsed.length > 0 ? parsed : null;
 }
 
-export default function contextMeterExtension(pi: ExtensionAPI, options: ContextMeterOptions = {}): void {
+export default function contextReadoutExtension(pi: ExtensionAPI, options: ContextMeterOptions = {}): void {
   const thresholds = options.thresholds ?? envThresholds() ?? THRESHOLDS;
   const meaning = options.meaning ?? MEANING;
 
@@ -275,5 +275,5 @@ export default function contextMeterExtension(pi: ExtensionAPI, options: Context
   });
 
   // 供测试/调试：强制把已触发集合清空
-  (pi as unknown as { __contextMeter?: unknown }).__contextMeter = { reset, fired, thresholds, meaning };
+  (pi as unknown as { __contextReadout?: unknown }).__contextReadout = { reset, fired, thresholds, meaning };
 }

@@ -1,4 +1,4 @@
-# pi-context-meter
+# pi-context-readout
 
 给 Pi coding agent 的**真实上下文读数**：一个 `context_usage` 工具、一个 `/context` 命令，以及到 40% / 60% / 80% 时**自动往上下文注入一条事实提示**（不催、不打断回合）。
 
@@ -19,8 +19,8 @@
 ```bash
 # 本机按路径装（settings.json 的 packages）
 ../../pi-plugins/context-meter
-# 或从 npm 装（包名 pi-context-readout：`pi-context-meter` 与 `pi-context-usage` 都已被别人先占）
-npm:pi-context-readout
+# 或从 npm 装
+npm:pi-context-readout     # 注意：`pi-context-meter` / `pi-context-usage` 两个包名已被别人占用，故取名 readout
 ```
 
 装完 `/reload` 或开新会话生效。
