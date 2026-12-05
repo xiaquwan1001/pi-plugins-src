@@ -2,6 +2,10 @@
 
 A thin, multi-provider web-search / content-extraction plugin for the [pi](https://github.com/earendil-works/pi-mono) coding agent.
 
+![providers](docs/demo.png)
+
+*Real screenshot: `websearch providers` — every configured backend with its key source and capabilities.*
+
 It does **one thing**: take a keyword (or a URL), call a search backend with `curl`, and return article titles / links / content. Every backend is a thin adapter over its official `curl` API — no SDK, no magic.
 
 Supported backends:
