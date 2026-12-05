@@ -12,7 +12,8 @@
  *
  * 状态（`<agentDir>/state/auto/`，`PI_AUTO_STATE_DIR` 可覆盖）：
  *   session-<pid>.json  { pid,cwd,slug,sessionId,boot,keepAlive,rounds,outcome,phase,updatedAt,... }
- *   retired/<slug>.json { date,reason }   当天已收工（服务读它决定不再拉起）
+ *   retired/<slug>.json { date,reason,scope,sessionId,pid,boot,promptHash }
+ *                       本会话已收工 + 哪个工单收的（指纹变了 ⇒ 服务可重新拉起）
  *   audit.log           一行一条 JSON
  */
 import crypto from "node:crypto";
@@ -108,10 +109,38 @@ export function retiredFile(cwd: string): string {
 	return path.join(retiredRoot(), `${slugFor(cwd)}.json`);
 }
 
+/**
+ * 「这份工单」的指纹 = sha1(projects[].prompt + "\n" + 作用域命中的 today.prompt)。
+ * 与 lib.sh:pi_job_fingerprint 同口径。收工标记记的是**哪个工单收的工**，
+ * 不是「这个目录今天不许再动」——需求变了就该重新拉起（2026-12-05 用户口径）。
+ */
+export function jobFingerprint(cwd: string, now = new Date()): string {
+	const dir = resolveDir(cwd);
+	let prompt = "";
+	let today = "";
+	try {
+		const plan = readPlan();
+		const proj = plan.projects.find((p) => p.dir && resolveDir(p.dir) === dir);
+		prompt = proj?.prompt ?? "";
+		if (plan.today.date === localDate(now) && (!plan.today.dir || resolveDir(plan.today.dir) === dir)) {
+			today = plan.today.prompt ?? "";
+		}
+	} catch {
+		/* plan 读不到就按空指纹算（等价于 legacy 行为） */
+	}
+	return crypto.createHash("sha1").update(`${prompt}\n${today}`).digest("hex");
+}
+
+/**
+ * 今天是否已为**这份工单**收工。legacy（没有 promptHash 的旧文件）按「已收工」处理，
+ * 避免升级后把旧的收工标记当成新活。
+ */
 export function retiredToday(cwd: string, now = new Date()): boolean {
 	try {
-		const data = JSON.parse(fs.readFileSync(retiredFile(cwd), "utf8")) as { date?: string };
-		return data.date === localDate(now);
+		const data = JSON.parse(fs.readFileSync(retiredFile(cwd), "utf8")) as { date?: string; promptHash?: string };
+		if (data.date !== localDate(now)) return false;
+		if (!data.promptHash) return true;
+		return data.promptHash === jobFingerprint(cwd, now);
 	} catch {
 		return false;
 	}
@@ -122,11 +151,21 @@ function localDate(d: Date): string {
 	return new Date(d.getTime() - off).toISOString().slice(0, 10);
 }
 
-export function retire(cwd: string, reason: string): void {
+/** 收工 = 本会话停；顺带记下「哪份工单、哪个会话」收的，服务据此决定还要不要为同样的需求再拉起。 */
+export function retire(cwd: string, reason: string, extra: { sessionId?: string; pid?: number; boot?: boolean } = {}): void {
 	try {
 		fs.mkdirSync(retiredRoot(), { recursive: true });
 		const file = retiredFile(cwd);
-		fs.writeFileSync(file, `${JSON.stringify({ date: localDate(new Date()), reason }, null, 2)}\n`);
+		const payload = {
+			date: localDate(new Date()),
+			reason,
+			scope: "session",
+			sessionId: extra.sessionId ?? "",
+			pid: extra.pid ?? process.pid,
+			boot: extra.boot ?? false,
+			promptHash: jobFingerprint(cwd),
+		};
+		fs.writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`);
 	} catch {
 		/* 收工标记写不进去不影响会话退出 */
 	}
@@ -925,7 +964,9 @@ export default function (pi: ExtensionAPI) {
 	const setKeepAlive = (ctx: ExtensionContext, enabled: boolean, by: "agent" | "command" | "retired", note?: string): AutoState => {
 		const next = touch(ctx, { keepAlive: enabled });
 		if (enabled) unretire(next.cwd);
-		else if (next.boot) retire(next.cwd, note?.trim() || by);
+		else if (next.boot) {
+			retire(next.cwd, note?.trim() || by, { sessionId: next.sessionId, pid: next.pid, boot: next.boot });
+		}
 		audit({ kind: enabled ? "on" : "off", by, cwd: next.cwd, note: note ?? null, rounds: next.rounds });
 		return next;
 	};
@@ -953,11 +994,11 @@ export default function (pi: ExtensionAPI) {
 		label: "无人值守续轮开关",
 		description:
 			"pi-auto 的续轮开关：on = 本轮结束后自动接着推下一轮（无轮次上限，直到你自己 off）；" +
-			"off = 收工，不再自动续轮、服务当天也不会再拉起本目录；status = 看当前开关/轮次。",
+			"off = 本会话收工（不再自动续轮；服务当天不再为这份需求拉起本目录，需求/今日补充/预约变了才重新拉起）；status = 看当前开关/轮次。",
 		promptSnippet: "无人值守续轮开关（pi-auto）：要接着干就 on，收工就 off",
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；",
-			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：这是唯一的收工信号；",
+			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：这是唯一的收工信号（关的是**本会话**，服务当天不再为同一份需求拉起本目录）；",
 			"等 CI/子代理/分钟级 ⇒ `auto_timer({after:\"25m\"})`；等一条长命令 ⇒ `auto_bg({command:…})`（都是调完就结束本轮，不要 `bash sleep`）；",
 		],
 		parameters: {
@@ -980,7 +1021,7 @@ export default function (pi: ExtensionAPI) {
 							type: "text" as const,
 							text:
 								`pi-auto：keepAlive=${next.keepAlive}（轮次 ${next.rounds}）。` +
-								(next.keepAlive ? "本轮结束后自动续下一轮；收工时记得 off。" : "已收工：不再自动续轮，服务今天不会再拉起本目录。"),
+								(next.keepAlive ? "本轮结束后自动续下一轮；收工时记得 off。" : "本会话已收工：不再续轮。服务今天不再为这份需求拉起本目录（改 projects[].prompt、写今日补充、预约到点或 `pi-auto on` 才会重新拉起）。"),
 						},
 					],
 					details: { state: next },
@@ -1694,7 +1735,9 @@ export default function (pi: ExtensionAPI) {
 		if (!state) return;
 		audit({ kind: "session-end", cwd: state.cwd, rounds: state.rounds, keepAlive: state.keepAlive, reason: event.reason });
 		if (!state.keepAlive) {
-			if (state.boot) retire(state.cwd, `session_shutdown:${event.reason}`);
+			if (state.boot) {
+				retire(state.cwd, `session_shutdown:${event.reason}`, { sessionId: state.sessionId, pid: state.pid, boot: state.boot });
+			}
 			try {
 				fs.rmSync(statePath(state.pid), { force: true });
 			} catch {

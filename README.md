@@ -19,7 +19,7 @@ extensions/pi-auto.ts ──> state/auto/*.json   （不 import bash/服务代�
 服务/CLI ──写文件──> pi-mailbox inbox ──读/注入──> 会话
 ```
 
-- 扩展与服务只通过文件契约通信：`session-<pid>.json`（开关/轮次）、`retired/<slug>.json`（当天收工）、
+- 扩展与服务只通过文件契约通信：`session-<pid>.json`（开关/轮次）、`retired/<slug>.json`（本会话当天收工 + 工单指纹）、
   `audit.log`（审计）。
 - 进上下文的话**只有一条通道**：`pi-mailbox`。本仓不实现 `send-keys`，也不自己调 `sendUserMessage`。
 - 代理探测仍是单向依赖 `~/bin/lib-proxy.sh`；没有反向调用。
@@ -272,7 +272,7 @@ systemd --user pi-auto.service
 - 无人值守会话（`PI_AUTO_SESSION_ID` / 兼容 `PI_BOOT_SESSION_ID` / `PI_RUN_DIR`）默认 **on**；
   用户手开会话默认 **off**（不许静默自己续轮）。
 - `on`：本轮结束后在 `agent_before_settle` 追加一条续轮草稿并 `continue: true`，**无轮次上限**。
-- `off`：唯一收工信号。写 `retired/<slug>.json` 后停；服务当天不再拉起。
+- `off`：唯一收工信号。写 `retired/<slug>.json` 后停；服务当天不再为同一份需求拉起该目录。
 - `aborted`（Escape/断流）或 `error`（上游重试耗尽）：不做硬续轮，而是延迟 15s/30s/1m/2m/5m
   往自己的 mailbox inbox 写一条轻推；`completed` 轮会重置退避计数。
 - 子代理/async runner 进程（`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`）直接不参与。

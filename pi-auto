@@ -78,7 +78,7 @@ ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
   pi_state_init "$session" "$PI_AUTO_DIR" "$PI_AUTO_TAG"
 
   if [ "$force" != "1" ] && pi_retired_today "$PI_AUTO_DIR"; then
-    pi_log "跳过 $session：今天已收工（pi-auto on 可恢复）"
+    pi_log "跳过 $session：这份需求今天已收工（改 projects[].prompt / 写今日补充 / 预约到点 / pi-auto on 都会重新拉起）"
     return 0
   fi
 

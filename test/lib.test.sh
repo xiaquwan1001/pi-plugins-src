@@ -145,4 +145,38 @@ jq '.projects += [{"dir":"'"$HOME"'/expired","enabled":true,"prompt":"","until":
 # 锁用后不留痕迹
 [ ! -e "$PI_AUTO_PLAN_FILE.lockdir" ] || fail "plan.json 锁未释放"
 
+
+# 收工标记绑定「这份工单」：指纹变了（projects[].prompt 或作用域内 today.prompt 变）⇒ 视为未收工
+mkdir -p "$HOME/job"
+cat >"$PI_AUTO_PLAN_FILE" <<JSON
+{"version":2,"today":{"date":"$(date +%F)","dir":"","prompt":"今日补充A","hash":"x","deliveredTo":[]},
+ "projects":[{"dir":"$HOME/job","enabled":true,"prompt":"需求A"}],"schedules":[]}
+JSON
+fp="$(pi_job_fingerprint "$HOME/job")"
+[ "${#fp}" = 40 ] || fail "job 指纹应是 sha1"
+pi_retired_write() { # <promptHash|空>
+  mkdir -p "$PI_AUTO_RETIRED_DIR"
+  jq -n --arg d "$(date +%F)" --arg h "$1" --arg s "pi-auto-job-1"     '{date:$d,reason:"agent off",scope:"session",sessionId:$s,pid:123,boot:true,promptHash:$h}' \
+    >"$(pi_retired_file "$HOME/job")"
+}
+pi_retired_write "$fp"
+pi_retired_today "$HOME/job" || fail "指纹一致 ⇒ 应判已收工"
+# legacy（没有 promptHash）仍按已收工处理
+pi_retired_write ""
+pi_retired_today "$HOME/job" || fail "legacy 收工标记应仍算已收工"
+# 需求变了 ⇒ 视为未收工（同一目录当天要能重新拉起）
+pi_retired_write "$fp"
+jq '.projects[0].prompt="需求B"' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+if pi_retired_today "$HOME/job"; then fail "projects[].prompt 变了仍判已收工"; fi
+# 今日补充变了同样唤醒
+cat >"$PI_AUTO_PLAN_FILE" <<JSON
+{"version":2,"today":{"date":"$(date +%F)","dir":"$HOME/job","prompt":"今日补充A","hash":"x","deliveredTo":[]},
+ "projects":[{"dir":"$HOME/job","enabled":true,"prompt":"需求A"}],"schedules":[]}
+JSON
+pi_retired_write "$(pi_job_fingerprint "$HOME/job")"
+pi_retired_today "$HOME/job" || fail "补充未变 ⇒ 已收工"
+jq '.today.prompt="今日补充B"' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+if pi_retired_today "$HOME/job"; then fail "今日补充变了仍判已收工"; fi
+rm -f "$(pi_retired_file "$HOME/job")"
+
 echo "lib.sh gate: OK"

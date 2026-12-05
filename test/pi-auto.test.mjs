@@ -29,10 +29,12 @@ import register, {
 	retire,
 	retiredFile,
 	retiredToday,
+	jobFingerprint,
 	slugFor,
 	statePath,
 	timersPath,
 	todayHash,
+	updatePlan,
 	writeTimers,
 } from "../extensions/pi-auto.ts";
 
@@ -813,6 +815,40 @@ test("交接（reason=new）不丢计时器；真退出才清；死 pid 的孤�
 		await host.boot();
 		assert.equal(existsSync(join(host.dir, "state", "auto", "timers", `${deadPid}.json`)), false);
 		assert.match(host.audit(), /timer-prune/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("收工标记绑的是会话+工单（不是目录）：写 sessionId/scope/promptHash，需求变了当天还能重新拉起", async () => {
+	const host = createHost({ boot: true });
+	try {
+		await host.boot();
+		updatePlan((p) => {
+			p.projects = [{ dir: host.ctx.cwd, enabled: true, prompt: "需求A" }];
+		});
+		assert.match(jobFingerprint(host.ctx.cwd), /^[0-9a-f]{40}$/);
+		const off = await host.callTool("auto_switch", { action: "off", note: "做完了" });
+		assert.match(off.content[0].text, /本会话已收工/);
+		assert.match(off.content[0].text, /不再为这份需求拉起本目录/);
+
+		const raw = JSON.parse(readFileSync(retiredFile(host.ctx.cwd), "utf8"));
+		assert.equal(raw.scope, "session");
+		assert.equal(raw.sessionId, "sess-1");
+		assert.equal(raw.reason, "做完了");
+		assert.equal(raw.boot, true);
+		assert.match(raw.promptHash, /^[0-9a-f]{40}$/);
+		assert.equal(retiredToday(host.ctx.cwd), true);
+
+		// 同一目录换了工单 ⇒ 今天的收工标记不再算数（服务可以重新拉起）
+		updatePlan((p) => {
+			p.projects[0].prompt = "需求B";
+		});
+		assert.equal(retiredToday(host.ctx.cwd), false);
+
+		// legacy 标记（升级前写的、没有 promptHash）仍按已收工处理
+		writeFileSync(retiredFile(host.ctx.cwd), JSON.stringify({ date: new Date().toISOString().slice(0, 10), reason: "old" }));
+		assert.equal(retiredToday(host.ctx.cwd), true);
 	} finally {
 		host.cleanup();
 	}

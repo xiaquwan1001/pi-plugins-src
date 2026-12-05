@@ -163,12 +163,40 @@ pi_sid_current() {
 # 由扩展在 auto_switch off / 正常退出时写，由本库读；服务据此当天不再拉起。
 pi_retired_file() { printf '%s/%s.json' "$PI_AUTO_RETIRED_DIR" "$(pi_slug_for "$1")"; }
 
-pi_retired_today() { # <目录>；返回 0 = 今天已收工
-  local f d
-  f="$(pi_retired_file "$1")"
+# 「这份工单」的指纹 = sha1(projects[].prompt + "\n" + 作用域命中的 today.prompt)。
+# 与 extensions/pi-auto.ts:jobFingerprint 同口径。收工标记记的是**哪个工单收的工**：
+# 需求/今日补充一变，指纹就变 ⇒ 同一目录当天还能被重新拉起（2026-12-05 用户口径：
+# agent 关掉的是**本会话**，不是「这个目录今天不许再动」）。
+pi_plan_project_prompt() { # <目录>
+  local dir="${1:-}"
+  pi_plan_has || return 0
+  jq -r --arg home "$HOME" --arg d "$dir" '
+    [ .projects[]? | select((.dir // "") != "")
+      | (.dir as $x | (if ($x | startswith("~")) then ($home + ($x | sub("^~"; ""))) else $x end)) as $abs
+      | select($abs == $d) | (.prompt // "") ] | (first // "")' "$PI_AUTO_PLAN_FILE" 2>/dev/null | head -1
+}
+
+pi_job_fingerprint() { # <目录>
+  local dir prompt today
+  dir="$(realpath -m -- "${1:-$PWD}" 2>/dev/null || printf '%s' "${1:-$PWD}")"
+  prompt="$(pi_plan_project_prompt "$dir")"
+  today="$(pi_plan_today_for "$dir")"
+  pi_plan_hash "$prompt
+$today"
+}
+
+pi_retired_today() { # <目录>；返回 0 = 这份工单今天已收工
+  local f dir d ph
+  dir="$(realpath -m -- "${1:-$PWD}" 2>/dev/null || printf '%s' "${1:-$PWD}")"
+  f="$(pi_retired_file "$dir")"
   [ -f "$f" ] || return 1
   d="$(jq -r '.date // empty' "$f" 2>/dev/null)"
-  [ "$d" = "$(date +%F)" ]
+  [ "$d" = "$(date +%F)" ] || return 1
+  ph="$(jq -r '.promptHash // empty' "$f" 2>/dev/null)"
+  [ -n "$ph" ] || return 0   # legacy（升级前的收工标记）按已收工处理，避免被当成新活
+  [ "$ph" = "$(pi_job_fingerprint "$dir")" ] && return 0
+  pi_log "收工标记已过期（工单指纹变了）：$dir ⇒ 视为未收工，可重新拉起"
+  return 1
 }
 
 pi_retired_set() { # <目录> <原因>

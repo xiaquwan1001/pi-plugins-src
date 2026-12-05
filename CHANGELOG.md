@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 0.8.0 (2026-12-05)
+
+- 修语义偏差（用户 2026-12-05）：「off = 服务今天不会再拉起本目录」把 agent 的开关说成了**目录**级，
+  而它实际关的是**本会话**。现在：
+  - `retired/<slug>.json` 记 `scope:"session"` + `sessionId` + `pid` + `boot` + `promptHash`，
+    文案改为「本会话已收工：不再续轮。服务今天不再为这份需求拉起本目录（改 `projects[].prompt`、
+    写今日补充、预约到点或 `pi-auto on` 才会重新拉起）」。
+  - 新增工单指纹 `jobFingerprint` = `sha1(projects[].prompt + "\n" + 作用域内 today.prompt)`（TS 与
+    `lib.sh:pi_job_fingerprint` 同口径、两边各自有测试）：**指纹变了 ⇒ 当天的收工标记作废**
+    （`pi_retired_today` 返回「未收工」），服务可以重新拉起 —— 这样「agent 关掉自己」不会把目录整天锁死。
+  - legacy 标记（没有 `promptHash` 的旧文件）按已收工处理，升级不会把旧标记当成新活。
+- 回归：`node --test` 31 → 32 条、`test/lib.test.sh` 新增 4 条（指纹一致/legacy/需求变更/今日补充变更）。
 ## 0.7.0 (2026-12-05)
 
 - 新增**交接线**（用户口径：全天候 agent = 一个 agent 做完本轮把活交给下一轮）：`agent_before_settle`
