@@ -376,6 +376,10 @@ pi-auto service status | log | uninstall
 - `pi-mailbox` 是可选依赖：装了才能收 abort/error 轻推与「今日补充」注入（`mailbox-send` 在 `~/.pi/agent/bin/`）。
 - 装完第一次开会话：auto **默认就是 on**（`state/auto/config.json` 的 `defaultOn=true`）；
   若守护进程还没装/没启/没跑，那一次会弹一条首装提醒并写盘，之后不再提醒（底栏 `auto on svc!` 常驻提醒）。
+
+![first run](docs/first-run.png)
+
+*实机截图：首次安装且守护进程缺位 —— 只提醒一次的警告 + 底栏 `auto on svc!` + `/auto status` 带修复命令。*
 - npm 安装时日志落 `$XDG_STATE_HOME/pi-auto/logs`（不会写进 `node_modules`）；仓内直跑仍用仓内 `logs/`。
 - 从仓路径升级到 npm 包时，`plan.json` / `retired/` / `~/.local/state/pi-auto/` 都不变；
   重跑 `pi-auto service install` 把 `ExecStart` 改到新路径即可。
