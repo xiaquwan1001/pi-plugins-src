@@ -7,12 +7,17 @@ import { join } from "node:path";
 import test from "node:test";
 
 import register, {
+	bgIndexPath,
 	checkTodayWrite,
 	continuationText,
 	describeSchedule,
 	inChildProcess,
 	isBootSession,
+	MAX_TIMER_MS,
+	parseAfter,
+	readJobs,
 	readPlan,
+	readTimers,
 	planFile,
 	parseWhen,
 	retire,
@@ -20,7 +25,9 @@ import register, {
 	retiredToday,
 	slugFor,
 	statePath,
+	timersPath,
 	todayHash,
+	writeTimers,
 } from "../extensions/pi-auto.ts";
 
 function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } = {}) {
@@ -86,6 +93,7 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 			delete process.env.PI_AUTO_MAILBOX_DIR;
 			delete process.env.PI_AUTO_SESSION_ID;
 			delete process.env.PI_AUTO_NUDGE_DELAY_MS;
+			delete process.env.PI_AUTO_BG_POLL_MS;
 			delete process.env.PI_BOOT_SESSION_ID;
 			delete process.env.PI_RUN_DIR;
 			rmSync(dir, { recursive: true, force: true });
@@ -481,6 +489,148 @@ test("auto_today：默认作用域=本会话 cwd；跨项目/广播第一次拦�
 		assert.equal(read().today.prompt, "");
 		assert.match(host.audit(), /today-set/);
 		assert.match(host.audit(), /today-guard/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 计时器（auto_timer）
+test("parseAfter：认 25m / 90s / 2h / 150分钟 / 1天，拒绝裸数字", () => {
+	const now = new Date("2026-12-05T10:00:00+08:00");
+	assert.equal(parseAfter("25m", now).toISOString(), new Date("2026-12-05T10:25:00+08:00").toISOString());
+	assert.equal(parseAfter("+90s", now).toISOString(), new Date("2026-12-05T10:01:30+08:00").toISOString());
+	assert.equal(parseAfter("2h", now).toISOString(), new Date("2026-12-05T12:00:00+08:00").toISOString());
+	assert.equal(parseAfter("150分钟", now).toISOString(), new Date("2026-12-05T12:30:00+08:00").toISOString());
+	assert.equal(parseAfter("1天", now).toISOString(), new Date("2026-12-06T10:00:00+08:00").toISOString());
+	for (const bad of ["25", "", "明天 07:40", "abc"]) assert.throws(() => parseAfter(bad, now));
+});
+
+test("auto_timer：set 落盘、list 看得到、cancel 清掉，超过 7 天退回 auto_schedule", async () => {
+	const host = createHost();
+	try {
+		await host.boot();
+		const set = await host.callTool("auto_timer", { action: "set", after: "25m", note: "看批" });
+		assert.equal(set.isError, undefined);
+		assert.equal(readTimers().length, 1);
+		assert.match(set.content[0].text, /计时器已排/);
+		assert.match(host.audit(), /timer-set/);
+
+		const list = await host.callTool("auto_timer", { action: "list" });
+		assert.match(list.content[0].text, /本会话计时器（1 个）/);
+		assert.match(list.content[0].text, /看批/);
+
+		const far = await host.callTool("auto_timer", { action: "set", after: "8天" });
+		assert.equal(far.isError, true);
+		assert.match(far.content[0].text, /auto_schedule/);
+		assert.ok(MAX_TIMER_MS === 7 * 86_400_000);
+
+		const id = readTimers()[0].id;
+		const cancel = await host.callTool("auto_timer", { action: "cancel", id });
+		assert.equal(cancel.isError, undefined);
+		assert.equal(readTimers().length, 0);
+		assert.equal(existsSync(timersPath()), false);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("计时器排着时 settle 不空转续轮（timer-wait），到点后走 mailbox 叫醒", async () => {
+	const host = createHost();
+	try {
+		await host.boot();
+		await host.callTool("auto_timer", { action: "set", after: "1s", note: "到点看读数" });
+		const settled = await host.settle("completed");
+		assert.equal(settled, undefined, "有计时器等 ⇒ 不该 continue");
+		assert.match(host.audit(), /timer-wait/);
+		assert.equal(host.inbox().length, 0);
+
+		await sleep(1400);
+		const inbox = host.inbox();
+		assert.equal(inbox.length, 1);
+		assert.match(inbox[0].text, /pi-auto 计时器/);
+		assert.match(inbox[0].text, /到点看读数/);
+		assert.equal(readTimers().length, 0, "触发后从磁盘清掉");
+		assert.match(host.audit(), /timer-fired/);
+
+		// 没有计时器后恢复正常续轮
+		const next = await host.settle("completed");
+		assert.ok(next && next.continue === true);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("重启/重启会话后：过期的计时器立刻叫一次，没到点的继续排着", async () => {
+	const host = createHost();
+	try {
+		writeTimers([
+			{ id: "tm-past", dueAt: Date.now() - 60_000, note: "早就该醒了", createdAt: new Date().toISOString() },
+			{ id: "tm-future", dueAt: Date.now() + 3_600_000, note: "还早", createdAt: new Date().toISOString() },
+		]);
+		await host.boot();
+		const inbox = host.inbox();
+		assert.equal(inbox.length, 1);
+		assert.match(inbox[0].text, /早就该醒了/);
+		assert.deepEqual(readTimers().map((t) => t.id), ["tm-future"]);
+		await host.shutdown("quit");
+		assert.equal(readTimers().length, 0, "退出时清掉本进程的计时器");
+	} finally {
+		host.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 后台命令（auto_bg）
+test("auto_bg：run 脱离会话起进程，命令结束时 mailbox 带回 rc 与日志尾", async () => {
+	const host = createHost();
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "20";
+		host.ctx.cwd = host.dir; // 后台命令真的要 chdir，得用存在的目录
+		await host.boot();
+		const run = await host.callTool("auto_bg", { action: "run", command: "echo hello-bg; exit 3" });
+		assert.equal(run.isError, undefined);
+		assert.equal(readJobs().length, 1);
+		const job = readJobs()[0];
+		assert.ok(existsSync(job.log));
+		assert.match(host.audit(), /bg-start/);
+
+		for (let i = 0; i < 100 && host.inbox().length === 0; i++) await sleep(50);
+		const inbox = host.inbox();
+		assert.equal(inbox.length, 1, "命令结束应叫醒会话");
+		assert.match(inbox[0].text, /后台命令结束/);
+		assert.match(inbox[0].text, /rc=3/);
+		assert.match(inbox[0].text, /hello-bg/);
+		assert.equal(readJobs().length, 0, "完成后从索引里摘掉");
+		await sleep(100);
+		assert.equal(host.inbox().length, 1, "不许重复叫醒");
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
+	const host = createHost();
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "1000";
+		host.ctx.cwd = host.dir;
+		await host.boot();
+		await host.callTool("auto_bg", { action: "run", command: "sleep 30; echo never" });
+		const job = readJobs()[0];
+		const list = await host.callTool("auto_bg", { action: "list" });
+		assert.match(list.content[0].text, /running/);
+		assert.equal(existsSync(bgIndexPath()), true);
+		const cancel = await host.callTool("auto_bg", { action: "cancel", id: job.id });
+		assert.equal(cancel.isError, undefined);
+		assert.equal(readJobs().length, 0);
+		await sleep(100);
+		let gone = false;
+		try {
+			process.kill(job.pid, 0);
+		} catch {
+			gone = true;
+		}
+		assert.equal(gone, true, "cancel 应真的杀掉进程");
+		const tail = await host.callTool("auto_bg", { action: "tail", id: job.id });
+		assert.equal(tail.isError, true, "取消后索引里没有它");
 	} finally {
 		host.cleanup();
 	}

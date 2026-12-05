@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 0.6.0 (2026-12-05)
+
+- 新增工具 **`auto_timer`**：会话内自主预约「到点唤醒」。`auto_timer({after:"25m", note:"…"})` 调完
+  直接结束本轮，到点由 pi-mailbox 递一条消息把会话叫起来；等待期间不烧 token、不占工具位。
+  落 `state/auto/timers/<pid>.json`，支持 `list` / `cancel`；`agent_before_settle` 在有计时器时
+  **不再空转续轮**（audit `timer-wait`），到点 audit `timer-fired`。上限 7 天，跨天开工退回 `auto_schedule`。
+- 新增工具 **`auto_bg`**：跑一条长命令并在**命令真的结束**时唤醒（不是按时长赌）。进程 `detached`
+  脱离会话、输出进 `state/auto/bg/<id>/out.log`、子 shell 包一层保证 `exit N`/`set -e` 也拿得到 rc；
+  会话内 5 s 轮询 rc（`PI_AUTO_BG_POLL_MS` 可调），落盘即经 pi-mailbox 带 rc + 日志尾叫醒
+  （audit `bg-done`）；`list` / `tail` / `cancel`（杀进程组）。
+- 动机（实测数字）：2026-12-05 07:40 的 limbus 真机批会话 113 min 里 110 min 是 `bash sleep 1500`，
+  一次 abort 整轮作废（0 收口）。`auto_switch` 的 `promptGuidelines` 相应改写：长等待不再建议轮内 `sleep`。
+- 回归：`parseAfter` / set-list-cancel / 有计时器时 settle 不续轮 / 到点 mailbox / 重启后过期计时器立刻叫 /
+  `auto_bg` 完成带 rc=3 与日志尾且不重复叫醒 / cancel 真杀进程组；`node --test` 17 → 23 条全 pass。
+
 ## 0.5.0 (2026-12-05)
 
 - 新增工具 **`auto_today`**：agent 写今日补充（`today.prompt`）的唯一通道，作用域**默认 = 会话 cwd**

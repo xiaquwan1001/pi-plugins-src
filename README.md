@@ -147,6 +147,34 @@ auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" �
 - 只写 plan.json，**不影响当前会话**（`auto_switch` 管续轮，预约管排班；两者正交）。
 - 落地时不需要装 systemd timer：daemon 每 60s 扫一次 `schedules`。
 
+## 给 agent 的入口（三）：`auto_timer` / `auto_bg`（等东西，但不空转）
+
+2026-12-05 之前的口径是「等 CI/跑批就在轮内 `bash sleep 1500`」。limbus 那轮的真机批实证了代价：
+113 min 的会话里 110 min 是 `sleep`，一次 abort（用户登录后关掉 pane）整轮就白等，什么都没落地。
+现在给两个**调完就结束本轮**的入口，等的东西好了再由 pi-mailbox 把会话叫起来：
+
+```js
+// 按钟点：25 分钟后叫醒我，去看批进度
+auto_timer({ action: "set", after: "25m", note: "看 perf-stats 的 actions/ocr 计数" })
+auto_timer({ action: "list" })                 // 本会话排着的计时器
+auto_timer({ action: "cancel", id: "tm-…" })   // 取消（id:"all" 清空）
+
+// 按「命令真的结束」：跑一条长命令，结束时带 rc + 日志尾叫醒我
+auto_bg({ action: "run", command: "timeout -k 60 9600 bash tools/aacl-run.sh tools/run-aalc-mirror.py --minutes 150" })
+auto_bg({ action: "list" })                    // 本会话的后台命令（running / rc=N）
+auto_bg({ action: "tail", id: "bg-…" })        // 看日志尾
+auto_bg({ action: "cancel", id: "bg-…" })      // 杀整个进程组
+```
+
+- `auto_timer`：只吃相对时长（`25m` / `90s` / `2h` / `150分钟`，上限 7 天），落
+  `state/auto/timers/<pid>.json`；排着计时器时 `agent_before_settle` **不空转续轮**（audit `timer-wait`），
+  到点写一条 pi-mailbox 消息（audit `timer-fired`）。跨天/跨进程开工仍用 `auto_schedule`。
+- `auto_bg`：`/bin/bash -c` 起**脱离会话**的进程（`detached`，pi 退出不影响它），stdout/stderr 进
+  `state/auto/bg/<id>/out.log`，包一层子 shell 保证命令自己 `exit N`/`set -e` 也能拿到 rc；
+  会话内每 5 s 轮询 rc 文件（`PI_AUTO_BG_POLL_MS` 可调），落盘即叫醒（audit `bg-done`）。
+- 边界（诚实写清楚）：两个都依赖**会话进程活着**——会话被 kill/`q` 掉，唤醒就没了（命令照样跑完），
+  那种场景用 `auto_schedule` 预约到点回收；子代理进程不加载本插件，也就没有这两个工具。
+
 CLI（人用，等价入口）：
 
 ```bash
@@ -221,7 +249,7 @@ systemd --user pi-auto.service
   扩展写 `retired/<slug>.json`，当天不再拉起，跨天自动恢复。
 - 不设夜间时段门禁、不观察桌面登录：服务只服从 `plan.json` 和「用户优先」这一条。
 
-## 会话内：`auto_switch` 与 `auto_schedule`
+## 会话内：`auto_switch` / `auto_schedule` / `auto_timer` / `auto_bg`
 
 - 无人值守会话（`PI_AUTO_SESSION_ID` / 兼容 `PI_BOOT_SESSION_ID` / `PI_RUN_DIR`）默认 **on**；
   用户手开会话默认 **off**（不许静默自己续轮）。
@@ -284,7 +312,7 @@ pi-auto service install                               # 或手抄 systemd/pi-aut
 cd ~/pi-plugins/pi-auto
 npm run validate                # = node 单测 + lib.sh/schedule shell 门禁 + import check + pack --dry-run
 # 分开跑：
-node --test 'test/*.test.mjs'   # 开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析
+node --test 'test/*.test.mjs'   # 开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析/auto_timer/auto_bg
 bash test/lib.test.sh           # plan/retired/slug/prompt/预约判据
 bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即清理 / recurring 保留 prompt）
 ```

@@ -16,6 +16,7 @@
  *   audit.log           一行一条 JSON
  */
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -519,6 +520,134 @@ export function checkTodayWrite(plan: PlanFile, scope: string, cwd: string, text
 	return { needsConfirm: false };
 }
 
+// ---------------------------------------------------------------- 计时器（会话内自主预约）
+//
+// 2026-12-05 事故：limbus 那轮 113 min 里有 110 min 是 `bash sleep 1500`（轮内阻塞等待），
+// 一次 abort 就让整轮白等。改成「预约一个到点唤醒」：调完直接结束本轮，到点由 pi-mailbox
+// 递一条消息把会话叫起来 —— 等待期间不烧 token、不占工具位、可 list/cancel。
+//
+// 落盘 `state/auto/timers/<pid>.json`（与 session-<pid>.json 分开，避免 touch() 覆盖它）。
+// 进程死了就不再有唤醒（这是本工具与 auto_schedule 的分界：跨进程用 auto_schedule）。
+export type TimerEntry = {
+	id: string;
+	dueAt: number;
+	note: string;
+	createdAt: string;
+};
+
+export function timersRoot(): string {
+	return path.join(autoRoot(), "timers");
+}
+
+export function timersPath(pid: number = process.pid): string {
+	return path.join(timersRoot(), `${pid}.json`);
+}
+
+export function readTimers(pid: number = process.pid): TimerEntry[] {
+	try {
+		const raw = JSON.parse(fs.readFileSync(timersPath(pid), "utf8"));
+		if (!Array.isArray(raw)) return [];
+		return raw.filter((t) => t && typeof t.dueAt === "number" && typeof t.id === "string") as TimerEntry[];
+	} catch {
+		return [];
+	}
+}
+
+export function writeTimers(list: TimerEntry[], pid: number = process.pid): void {
+	try {
+		fs.mkdirSync(timersRoot(), { recursive: true });
+		const file = timersPath(pid);
+		if (!list.length) {
+			fs.rmSync(file, { force: true });
+			return;
+		}
+		const tmp = `${file}.tmp`;
+		fs.writeFileSync(tmp, `${JSON.stringify(list, null, 2)}\n`);
+		fs.renameSync(tmp, file);
+	} catch {
+		/* 写不进去就少一次唤醒，不阻断会话 */
+	}
+}
+
+/**
+ * 认「多久之后」：25m / 90s / 2h / 150min / 25分钟 / 1天。
+ * 只吃相对时长；绝对时点归 auto_schedule（不要在会话里挂一个跨进程的钟）。
+ */
+export function parseAfter(raw: string, now = new Date()): Date {
+	const s = String(raw ?? "")
+		.trim()
+		.replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+		.replace(/^\+/, "")
+		.toLowerCase();
+	const m = /^(\d+)\s*(秒钟|秒|分钟|分|小时|钟头|天|s|sec|secs|second|seconds|min|mins|minute|minutes|m|h|hr|hrs|hour|hours|d|day|days)$/.exec(s);
+	if (!m) throw new Error(`认不出时长：${raw}（例：25m / 90s / 2h / 150min）`);
+	const n = Number(m[1]);
+	const u = m[2];
+	const ms = /^(s|sec|second)/.test(u) || /秒/.test(u)
+		? 1_000
+		: /^(m|min|minute)/.test(u) || /分/.test(u)
+			? 60_000
+			: /^(h|hr|hour)/.test(u) || /小时|钟头/.test(u)
+				? 3_600_000
+				: 86_400_000;
+	return new Date(now.getTime() + n * ms);
+}
+
+/** 计时器一律走 auto_schedule 的上限：会话内 setTimeout 只可靠到几小时~几天。 */
+export const MAX_TIMER_MS = 7 * 86_400_000;
+
+// ---------------------------------------------------------------- 后台命令（完成即唤醒）
+//
+// `auto_bg` = 「跑一条长命令，跑完叫我」：脱离会话起进程（pi 退出也不受影响），
+// 命令结束时写 rc 文件，会话内 5 s 一轮的轻量轮询发现 rc 落盘 ⇒ 走 pi-mailbox 唤醒。
+// 与 auto_timer 的区别：那个按钟点叫，这个按「命令真的结束」叫（跑批/编译/长测试）。
+export type BgJob = {
+	id: string;
+	pid: number;
+	command: string;
+	cwd: string;
+	log: string;
+	rcFile: string;
+	startedAt: string;
+};
+
+export function bgRoot(): string {
+	return path.join(autoRoot(), "bg");
+}
+
+export function bgIndexPath(pid: number = process.pid): string {
+	return path.join(bgRoot(), `${pid}.json`);
+}
+
+export function readJobs(pid: number = process.pid): BgJob[] {
+	try {
+		const raw = JSON.parse(fs.readFileSync(bgIndexPath(pid), "utf8"));
+		return Array.isArray(raw) ? (raw as BgJob[]) : [];
+	} catch {
+		return [];
+	}
+}
+
+export function writeJobs(list: BgJob[], pid: number = process.pid): void {
+	try {
+		fs.mkdirSync(bgRoot(), { recursive: true });
+		const file = bgIndexPath(pid);
+		if (!list.length) {
+			fs.rmSync(file, { force: true });
+			return;
+		}
+		const tmp = `${file}.tmp`;
+		fs.writeFileSync(tmp, `${JSON.stringify(list, null, 2)}\n`);
+		fs.renameSync(tmp, file);
+	} catch {
+		/* ignore */
+	}
+}
+
+function shellQuote(value: string): string {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 export default function (pi: ExtensionAPI) {
 	if (inChildProcess()) return;
 	let state: AutoState | undefined;
@@ -529,6 +658,77 @@ export default function (pi: ExtensionAPI) {
 	// 今日补充的跨项目二次确认：key = scope\u0000text，值为过期时刻（会话内有效，不跨进程）
 	const pendingToday = new Map<string, number>();
 	const TODAY_CONFIRM_TTL_MS = 10 * 60_000;
+	// 计时器/后台命令的运行期句柄（磁盘状态是权威，这里只是“到点提醒”的定时器）
+	const timerHandles = new Map<string, ReturnType<typeof setTimeout>>();
+	let bgPoller: ReturnType<typeof setInterval> | undefined;
+
+	const fireTimer = (entry: TimerEntry): void => {
+		timerHandles.delete(entry.id);
+		writeTimers(readTimers().filter((t) => t.id !== entry.id));
+		const at = formatLocal(new Date(entry.dueAt));
+		enqueueMailbox(
+			`【pi-auto 计时器】到点（${at}）：${entry.note}\n` +
+				"开关仍开就接着推进这单；等的东西还没好就再 `auto_timer` 排下一次，确实收工才 `auto_switch({action:\"off\"})`。",
+		);
+		audit({ kind: "timer-fired", id: entry.id, dueAt: at, note: entry.note.slice(0, 120) });
+	};
+
+	const armTimer = (entry: TimerEntry): void => {
+		const prev = timerHandles.get(entry.id);
+		if (prev) clearTimeout(prev);
+		const delay = Math.max(0, entry.dueAt - Date.now());
+		const handle = setTimeout(() => fireTimer(entry), delay);
+		(handle as unknown as { unref?: () => void }).unref?.();
+		timerHandles.set(entry.id, handle);
+	};
+
+	/** 后台任务完成轮询：只在有活任务时挂一个 5 s 的 unref 定时器。 */
+	const refreshBgPoller = (): void => {
+		if (bgPoller) {
+			clearInterval(bgPoller);
+			bgPoller = undefined;
+		}
+		if (!readJobs().length) return;
+		const pollMs = Number(process.env.PI_AUTO_BG_POLL_MS ?? "");
+		const interval = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 5_000;
+		bgPoller = setInterval(() => {
+			const jobs = readJobs();
+			if (!jobs.length) {
+				refreshBgPoller();
+				return;
+			}
+			let changed = false;
+			const keep: BgJob[] = [];
+			for (const job of jobs) {
+				let rc: string | undefined;
+				try {
+					rc = fs.readFileSync(job.rcFile, "utf8").trim();
+				} catch {
+					rc = undefined;
+				}
+				if (rc === undefined) {
+					keep.push(job);
+					continue;
+				}
+				changed = true;
+				let tail = "";
+				try {
+					tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
+				} catch {
+					tail = "（日志读不到）";
+				}
+				enqueueMailbox(
+					`【pi-auto 后台命令结束】${job.command}\n` +
+						`  rc=${rc}  日志：${job.log}\n` +
+						(tail ? `  日志尾：\n${tail}\n` : "") +
+						"开关仍开就接着收这单（读数/收口/提交）；做完才 `auto_switch({action:\"off\"})`。",
+				);
+				audit({ kind: "bg-done", id: job.id, rc, log: job.log, command: job.command.slice(0, 120) });
+			}
+			if (changed) writeJobs(keep);
+		}, interval);
+		(bgPoller as unknown as { unref?: () => void }).unref?.();
+	};
 
 	const touch = (ctx: ExtensionContext, patch: Partial<AutoState> = {}): AutoState => {
 		const now = new Date().toISOString();
@@ -594,7 +794,7 @@ export default function (pi: ExtensionAPI) {
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；",
 			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：这是唯一的收工信号；",
-			"等 CI/子代理/几分钟不要排轮，直接在轮内 `sleep`。",
+			"等 CI/子代理/分钟级 ⇒ `auto_timer({after:\"25m\"})`；等一条长命令 ⇒ `auto_bg({command:…})`（都是调完就结束本轮，不要 `bash sleep`）；",
 		],
 		parameters: {
 			type: "object",
@@ -909,6 +1109,235 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	// ---------------------------------------------------------------- 计时器入口
+	pi.registerTool({
+		name: "auto_timer",
+		label: "会话内计时器",
+		description:
+			"给自己排一个到点唤醒（不阻塞、不烧 token）：调完就结束这一轮，到点 pi-mailbox 把会话叫起来。" +
+			"等几分钟到几小时都用它，代替 `bash sleep 600`（那个会把整轮堵死、被 abort 就白等）。" +
+			"只吃相对时长（25m/90s/2h/150min）；跨进程/明天到点开工用 auto_schedule。" +
+			"action=set（需 after）| list | cancel（id 或 all）。",
+		promptSnippet: "会话内计时器（pi-auto）：auto_timer({after:\"25m\", note:\"继续看批\"})，然后直接结束这一轮",
+		promptGuidelines: [
+			"等批次/CI/外部作业几分钟以上 ⇒ `auto_timer({after:\"25m\", note:\"要接着看什么\"})` 然后本轮结束，**不要** `bash sleep 1500`。",
+			"到点被叫起来后：先看读数再决定继续等还是收口；要再等就再排一次。",
+			"等的是「命令真的结束」⇒ 用 `auto_bg`（按完成叫醒），不要拿固定时长去赌。",
+		],
+		parameters: {
+			type: "object",
+			properties: {
+				action: { type: "string", enum: ["set", "list", "cancel"], description: "set | list | cancel" },
+				after: { type: "string", description: "多久之后：25m / 90s / 2h / 150min（最长 7 天）" },
+				note: { type: "string", description: "到点时给自己看的一句话：该干什么/该看什么" },
+				id: { type: "string", description: "cancel 的目标 id（或 all）" },
+			},
+			required: ["action"],
+			additionalProperties: false,
+		},
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const p = (params ?? {}) as { action?: string; after?: string; note?: string; id?: string };
+			const action = String(p.action ?? "list");
+			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+			const describe = (t: TimerEntry) =>
+				`  ${t.id}  ${formatLocal(new Date(t.dueAt))}${t.dueAt <= Date.now() ? "（已到点，下一轮会叫）" : ""}\n      ${t.note.replace(/\s+/g, " ").slice(0, 160)}`;
+
+			if (action === "list") {
+				const list = readTimers();
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: list.length
+								? `本会话计时器（${list.length} 个）：\n${list.map(describe).join("\n")}`
+								: "本会话没有计时器（auto_timer({action:\"set\", after:\"25m\"}) 排一个）",
+						},
+					],
+					details: { timers: list },
+				};
+			}
+
+			if (action === "cancel") {
+				const id = String(p.id ?? "").trim();
+				if (!id) return fail('cancel 需要 id（用 action="list" 查），或 id="all"');
+				const before = readTimers();
+				const after = id === "all" ? [] : before.filter((t) => t.id !== id);
+				for (const t of before) {
+					if (id === "all" || t.id === id) {
+						const h = timerHandles.get(t.id);
+						if (h) clearTimeout(h);
+						timerHandles.delete(t.id);
+					}
+				}
+				writeTimers(after);
+				audit({ kind: "timer-cancel", id, removed: before.length - after.length, cwd: ctx.cwd });
+				if (before.length === after.length) return fail(`没有这个计时器：${id}`);
+				return { content: [{ type: "text" as const, text: `已取消 ${before.length - after.length} 个计时器（${id}）` }], details: { id } };
+			}
+
+			if (action !== "set") return fail(`未知 action：${action}（set | list | cancel）`);
+			const raw = String(p.after ?? p.note ?? "").trim();
+			if (!String(p.after ?? "").trim()) return fail('set 需要 after：多久之后叫醒（例：25m / 90s / 2h）');
+			let due: Date;
+			try {
+				due = parseAfter(raw);
+			} catch (error) {
+				return fail(String((error as Error).message ?? error));
+			}
+			if (due.getTime() - Date.now() > MAX_TIMER_MS) {
+				return fail(`计时器最长 ${MAX_TIMER_MS / 86_400_000} 天；跨天开工请用 auto_schedule（mode:\"once\", when:\"明天 07:40\"）`);
+			}
+			const entry: TimerEntry = {
+				id: `tm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+				dueAt: due.getTime(),
+				note: String(p.note ?? "接着推进手头这单").trim() || "接着推进手头这单",
+				createdAt: new Date().toISOString(),
+			};
+			writeTimers([...readTimers(), entry]);
+			armTimer(entry);
+			audit({ kind: "timer-set", id: entry.id, dueAt: formatLocal(due), note: entry.note.slice(0, 120), cwd: ctx.cwd });
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text:
+							`计时器已排：${entry.id} → ${formatLocal(due)}（约 ${Math.round((due.getTime() - Date.now()) / 60_000)} 分钟）\n` +
+							`  到点会以 pi-mailbox 消息叫醒：${entry.note}\n` +
+							"  现在可以直接结束这一轮（不要再 `bash sleep`）；开关仍开就 auto_switch 不管它。",
+					},
+				],
+				details: { timer: entry },
+			};
+		},
+	});
+
+	// ---------------------------------------------------------------- 后台命令入口
+	pi.registerTool({
+		name: "auto_bg",
+		label: "后台命令（完成即唤醒）",
+		description:
+			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时用 pi-mailbox 叫醒本会话；不等进程数完就结束本轮。" +
+			"命令进程与 pi 脱离（pi 退出不影响它），输出写 $PI_CODING_AGENT_DIR/state/auto/bg/<id>/out.log。" +
+			"action=run（需 command）| list | tail（需 id）| cancel（id 或 all）。",
+		promptSnippet: "后台命令（pi-auto）：auto_bg({command:\"…\"}) 立即返回，命令结束时叫醒本会话",
+		promptGuidelines: [
+			"等一条长命令（真机批/全量测试/大编译，>5 min）⇒ `auto_bg({command:\"timeout -k 60 9600 bash tools/… \\| tee logs/…\"})`，然后本轮结束，**不要**守着 `sleep`。",
+			"命令里必须自带 `timeout -k`（硬规则 14）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
+			"会话被 kill / 进程退出 ⇒ 唤醒丢失（命令照样跑完）；那种场景用 `auto_schedule` 预约到点回收。",
+		],
+		parameters: {
+			type: "object",
+			properties: {
+				action: { type: "string", enum: ["run", "list", "tail", "cancel"], description: "run | list | tail | cancel" },
+				command: { type: "string", description: "要跑的命令（bash -c；自带 timeout）" },
+				id: { type: "string", description: "tail/cancel 的目标 id（cancel 接受 all）" },
+			},
+			required: ["action"],
+			additionalProperties: false,
+		},
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const p = (params ?? {}) as { action?: string; command?: string; id?: string };
+			const action = String(p.action ?? "list");
+			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+			const state = (job: BgJob): string => {
+				try {
+					return `rc=${fs.readFileSync(job.rcFile, "utf8").trim()}`;
+				} catch {
+					return "running";
+				}
+			};
+
+			if (action === "list") {
+				const jobs = readJobs();
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: jobs.length
+								? `本会话后台命令（${jobs.length}）：\n${jobs
+										.map((j) => `  ${j.id}  ${state(j)}  ${j.startedAt.slice(11, 16)}  ${j.command.slice(0, 100)}\n      日志：${j.log}`)
+										.join("\n")}`
+								: "本会话没有后台命令",
+						},
+					],
+					details: { jobs },
+				};
+			}
+
+			if (action === "tail" || action === "cancel") {
+				const id = String(p.id ?? "").trim();
+				if (!id) return fail(`${action} 需要 id（用 action="list" 查）`);
+				const jobs = readJobs();
+				const hit = jobs.filter((j) => (id === "all" ? true : j.id === id));
+				if (!hit.length) return fail(`没有这个后台命令：${id}`);
+				if (action === "tail") {
+					const job = hit[0];
+					let tail = "";
+					try {
+						tail = fs.readFileSync(job.log, "utf8").slice(-4000).trim();
+					} catch {
+						tail = "（日志还没生成）";
+					}
+					return {
+						content: [{ type: "text" as const, text: `${job.id}  ${state(job)}  ${job.command}\n日志：${job.log}\n---\n${tail}` }],
+						details: { job },
+					};
+				}
+				for (const job of hit) {
+					try {
+						process.kill(-job.pid, "SIGTERM");
+					} catch {
+						/* 已经死了 */
+					}
+				}
+				writeJobs(jobs.filter((j) => !hit.includes(j)));
+				audit({ kind: "bg-cancel", id, removed: hit.length, cwd: ctx.cwd });
+				return { content: [{ type: "text" as const, text: `已取消 ${hit.length} 条后台命令（${id}）` }], details: { id } };
+			}
+
+			if (action !== "run") return fail(`未知 action：${action}（run | list | tail | cancel）`);
+			const command = String(p.command ?? "").trim();
+			if (!command) return fail('run 需要 command');
+			if (!fs.existsSync(ctx.cwd) || !fs.statSync(ctx.cwd).isDirectory()) return fail(`cwd 不存在：${ctx.cwd}`);
+			const id = `bg-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
+			const dir = path.join(bgRoot(), id);
+			let job: BgJob;
+			try {
+				fs.mkdirSync(dir, { recursive: true });
+				const log = path.join(dir, "out.log");
+				const rcFile = path.join(dir, "rc");
+				const fd = fs.openSync(log, "a");
+				// 用子 shell 包住：命令自己 `exit N`/`set -e` 只退子 shell，不会跳过写 rc
+				const child = spawn("/bin/bash", ["-c", `( ${command}\n) ; printf '%s' "$?" > ${shellQuote(rcFile)}`], {
+					cwd: ctx.cwd,
+					detached: true,
+					stdio: ["ignore", fd, fd],
+					env: process.env,
+				});
+				child.unref();
+				fs.closeSync(fd);
+				job = { id, pid: child.pid ?? -1, command, cwd: ctx.cwd, log, rcFile, startedAt: new Date().toISOString() };
+			} catch (error) {
+				return fail(`起后台命令失败：${String(error)}`);
+			}
+			writeJobs([...readJobs(), job]);
+			refreshBgPoller();
+			audit({ kind: "bg-start", id, pid: job.pid, command: command.slice(0, 160), cwd: ctx.cwd });
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text:
+							`后台命令已起：${id}（pid=${job.pid}，cwd=${job.cwd}）\n` +
+							`  日志：${job.log}\n` +
+							"  结束时会用 pi-mailbox 叫醒本会话（rc + 日志尾）；现在可以结束这一轮。",
+					},
+				],
+				details: { job },
+			};
+		},
+	});
+
 	pi.registerCommand("auto", {
 		description: "pi-auto 开关：/auto on|off|status（无人值守会话默认 on，手开会话默认 off）",
 		handler: async (args, ctx) => {
@@ -946,6 +1375,20 @@ export default function (pi: ExtensionAPI) {
 			}
 			// error/aborted：不走 continue（aborted 会被宿主抑制），交给 agent_settled 用 mailbox 轻推
 			if (event.outcome !== "completed") return;
+			// 有排着的计时器/后台命令 ⇒ 不空转一轮：本轮收口，到点由 pi-mailbox 叫醒
+			const pendingTimers = readTimers();
+			const pendingJobs = readJobs();
+			if (pendingTimers.length || pendingJobs.length) {
+				const nextDue = pendingTimers.length ? Math.min(...pendingTimers.map((t) => t.dueAt)) : 0;
+				audit({
+					kind: "timer-wait",
+					cwd: now.cwd,
+					timers: pendingTimers.length,
+					jobs: pendingJobs.length,
+					next: nextDue ? formatLocal(new Date(nextDue)) : null,
+				});
+				return;
+			}
 
 			const round = now.rounds + 1;
 			const next = touch(ctx, { rounds: round, phase: "continue" });
@@ -987,6 +1430,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		const now = touch(ctx, { phase: "start" });
 		audit({ kind: "session-start", cwd: now.cwd, boot: now.boot, keepAlive: now.keepAlive });
+		// 恢复磁盘上的计时器（跨 /new、/resume 与崩溃重启）；过期的立即叫一次
+		for (const t of readTimers()) {
+			if (t.dueAt <= Date.now()) fireTimer(t);
+			else armTimer(t);
+		}
+		refreshBgPoller();
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {
@@ -994,6 +1443,14 @@ export default function (pi: ExtensionAPI) {
 			clearTimeout(nudgeTimer);
 			nudgeTimer = undefined;
 		}
+		for (const h of timerHandles.values()) clearTimeout(h);
+		timerHandles.clear();
+		if (bgPoller) {
+			clearInterval(bgPoller);
+			bgPoller = undefined;
+		}
+		// 本进程的计时器跟着会话走：进程没了就不会有唤醒，留着只会骗下一个人
+		writeTimers([]);
 		if (!state) return;
 		audit({ kind: "session-end", cwd: state.cwd, rounds: state.rounds, keepAlive: state.keepAlive, reason: event.reason });
 		if (!state.keepAlive) {

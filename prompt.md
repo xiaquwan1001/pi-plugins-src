@@ -10,5 +10,7 @@ cwd 就是本项目根，只做本仓的活；需要人做的事（特权命令�
 - 一轮把整个工单做完（含子代理验收）：改完自测、提交、推送；口径不确定先查记忆/技能，别猜。
 - 要「明早/每天到点」自己开工：直接调 `auto_schedule`（`mode:"once"` 触发后 prompt 自动清理；
   `mode:"recurring"` 的 prompt 长期保留），不要手写 plan.json、也不要自己装 systemd timer。
+- 要等（批次/CI/长命令）不要轮内 `sleep`：按小时点等 ⇒ `auto_timer({after:"25m", note:"…"})`；
+  等一条命令跑完 ⇒ `auto_bg({command:"…"})`。两个都是调完就结束本轮，到点由 pi-mailbox 叫醒你。
 - 还有自己能做的活就保持 `auto_switch` 开着；做完了/只剩人工/审批/环境门就 `auto_switch({action:"off"})` 收工。
   服务当天不会因为 off 再拉起本目录，跨天自动恢复；要手动恢复用 `pi-auto on`。
