@@ -16,7 +16,7 @@
  *   audit.log           一行一条 JSON
  */
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,6 +36,12 @@ export type AutoState = {
 	lastNudgeAt: string | null;
 	startedAt: string;
 	updatedAt: string;
+	/** 交接线状态：0 未到线 / 1 已提醒 / 2 提醒过仍未交接（升级口径）。 */
+	handoffStage?: number;
+	handoffPercent?: number | null;
+	handoffReminders?: number;
+	/** 观测到的最高上下文百分比（审计用，便于事后核「为什么这时交接」）。 */
+	contextPercentMax?: number | null;
 };
 
 const STATUS_KEY = "pi-auto";
@@ -553,6 +559,39 @@ export function readTimers(pid: number = process.pid): TimerEntry[] {
 	}
 }
 
+/** 清掉「持有者 pid 已经不在了」的计时器文件（崩溃/重启留下的孤儿，不参与唤醒）。 */
+export function pruneDeadTimerFiles(isAlive: (pid: number) => boolean = (pid) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		// EPERM = 进程在但不属于我们；只把 ESRCH 当死亡
+		return (error as NodeJS.ErrnoException)?.code === "EPERM";
+	}
+}): number {
+	let removed = 0;
+	let files: string[] = [];
+	try {
+		files = fs.readdirSync(timersRoot());
+	} catch {
+		return 0;
+	}
+	for (const file of files) {
+		const m = /^(\d+)\.json$/.exec(file);
+		if (!m) continue;
+		const pid = Number(m[1]);
+		if (pid === process.pid) continue;
+		if (isAlive(pid)) continue;
+		try {
+			fs.rmSync(path.join(timersRoot(), file), { force: true });
+			removed += 1;
+		} catch {
+			/* ignore */
+		}
+	}
+	return removed;
+}
+
 export function writeTimers(list: TimerEntry[], pid: number = process.pid): void {
 	try {
 		fs.mkdirSync(timersRoot(), { recursive: true });
@@ -644,6 +683,108 @@ export function writeJobs(list: BgJob[], pid: number = process.pid): void {
 	}
 }
 
+// ---------------------------------------------------------------- 交接线（上下文 30–40% 且本轮 idle）
+//
+// 2026-12-05 用户口径：「全天候 agent 自动化 = 一个 agent 做完本轮把活交给下一轮」。
+// 所以交接不能只靠模型自己记得（规则 23 写在文档里，实测会话照样一路干到 80%+）。判据放在
+// `agent_before_settle`（本轮真的 idle 了）：
+//   - 无人值守会话（keepAlive）：把「续轮草稿」换成「交接草稿」——本会话只写 brief 并
+//     `session_handoff`，交接后新会话接着干（上下文回到 ~0）；
+//   - 手开会话：只 `ui.notify` 提一句，不注入消息、不触发新一轮；
+//   - `PI_AUTO_HANDOFF=auto`：插件按仓内事实自己拼 mechanical brief 并派 `/handoff-new`
+//     （默认 `remind`，auto 需要 pi-agent-handoff 已装）。
+// 读数一律用 `ctx.getContextUsage()`（与 footer/context_usage 同一个数），unknown 就什么都不做。
+export const HANDOFF_DEFAULT_AT = 35;
+export type HandoffMode = "off" | "remind" | "auto";
+
+export function handoffThreshold(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = Number(env.PI_AUTO_HANDOFF_AT ?? "");
+	return Number.isFinite(raw) && raw > 0 && raw < 100 ? raw : HANDOFF_DEFAULT_AT;
+}
+
+export function handoffMode(env: NodeJS.ProcessEnv = process.env): HandoffMode {
+	const raw = String(env.PI_AUTO_HANDOFF ?? "").trim().toLowerCase();
+	return raw === "off" || raw === "auto" || raw === "remind" ? (raw as HandoffMode) : "remind";
+}
+
+/** 百分比掉回「阈值 − 5」以下才重新武装（压缩后不该一直催交接）。 */
+export const HANDOFF_REARM_DROP = 5;
+
+/** 本轮要不要发交接提醒：0 = 不用，1 = 首次提醒，2 = 提醒过仍未交接（升级）。 */
+export function handoffStage(percent: number | null, threshold: number, reminded: number): 0 | 1 | 2 {
+	if (percent === null || !Number.isFinite(percent)) return 0;
+	if (percent < threshold) return 0;
+	return reminded >= 1 ? 2 : 1;
+}
+
+export function handoffContinuationText(round: number, percent: number, threshold: number, stage: number): string {
+	const pct = `${percent.toFixed(1)}%`;
+	if (stage >= 2) {
+		return (
+			`【pi-auto 交接线·升级】上下文 ${pct}（阈值 ${threshold}%），上一轮已经提醒过交接但还没交接。` +
+			"本会话**不要再开新活**：把手上状态写成自包含 brief（背景与已定决策、绝对路径、待办、验收判据）" +
+			"并立刻 `session_handoff({brief, goal})`。交接失败（brief 写不出来）比上下文耗尽便宜得多；" +
+			"确实已经全部收口、只剩人工门，才 `auto_switch({action:\"off\", note:\"…\"})` 收工。"
+		);
+	}
+	return (
+		`【pi-auto 续轮 #${round} · 交接线】上下文 ${pct}（阈值 ${threshold}%）。` +
+		"先把这单交给新会话再继续：调 `session_handoff({brief, goal})`，brief 必须自包含" +
+		"（背景与已定决策、绝对路径、待办、验收判据），因为新会话看不到这段对话；交接后新会话接着推进。" +
+		"不要把剩下的活继续压在本会话里。"
+	);
+}
+
+/** 机械 brief（`PI_AUTO_HANDOFF=auto` 用）：只写仓内**可核实的事实**，不编状态。 */
+export function mechanicalBrief(
+	cwd: string,
+	sessionId: string,
+	percent: number,
+	threshold: number,
+	exec: (file: string, args: string[]) => string = (file, args) =>
+		execFileSync(file, args, { cwd, timeout: 5_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+): string {
+	const git = (args: string[]): string => {
+		try {
+			return exec("git", args).trim();
+		} catch {
+			return "";
+		}
+	};
+	const commits = git(["log", "--oneline", "-5"]) || "（不是 git 仓或没有提交）";
+	const dirty = git(["status", "--short"]);
+	const dirtyLine = dirty ? dirty.split("\n").slice(0, 20).join("\n") : "（工作树干净）";
+	const candidates = ["AGENTS.md", "TODO.md", "PLAN.md", "BACKLOG.md", "ROADMAP.md", ".pi/plans"];
+	const found = candidates.filter((f) => {
+		try {
+			fs.statSync(path.join(cwd, f));
+			return true;
+		} catch {
+			return false;
+		}
+	});
+	const pointers = found.length ? found.map((f) => path.join(cwd, f)).join("\n  - ") : "（仓内没找到 AGENTS/TODO/PLAN，向上游/记忆里找）";
+	return [
+		`# 自动交接（pi-auto：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%）`,
+		"",
+		`上一个会话已经 idle，上下文到线 ⇒ 由 pi-auto 自动交接。来源会话 ${sessionId}，cwd ${cwd}。`,
+		"",
+		"## 先读这些（单一出处，别凭这段 brief 猜）",
+		`  - ${pointers}`,
+		"",
+		"## 最近提交（git log --oneline -5）",
+		commits,
+		"",
+		"## 工作树（未提交改动，前 20 行）",
+		dirtyLine,
+		"",
+		"## 接下来怎么干",
+		"- 这是无人值守会话：不问问题、不等确认；按仓内 AGENTS/规则 18 分层推进，自己只做编排 + 复核。",
+		"- 先核现状（git status / 日志 / 子代理 / 待办文件），再决定这条线的下一步；口径不确定先查记忆/技能。",
+		"- 要等（批次/CI/长命令）用 `auto_timer` / `auto_bg`，不要轮内 `sleep`；做完或只剩人工门就 `auto_switch({action:\"off\", note:\"…\"})`。",
+	].join("\n");
+}
+
 function shellQuote(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -661,6 +802,29 @@ export default function (pi: ExtensionAPI) {
 	// 计时器/后台命令的运行期句柄（磁盘状态是权威，这里只是“到点提醒”的定时器）
 	const timerHandles = new Map<string, ReturnType<typeof setTimeout>>();
 	let bgPoller: ReturnType<typeof setInterval> | undefined;
+	// `PI_AUTO_HANDOFF=auto`：本轮 settle 时拼好的机械 brief，等 agent_settled 再派 /handoff-new
+	let pendingAutoBrief: string | undefined;
+
+	/** 与 footer / context_usage 同一个数；拿不到就是 null（不猜）。 */
+	const contextPercent = (ctx: ExtensionContext): number | null => {
+		try {
+			const usage = ctx.getContextUsage?.();
+			const pct = usage?.percent;
+			return typeof pct === "number" && Number.isFinite(pct) ? pct : null;
+		} catch {
+			return null;
+		}
+	};
+
+	/** auto 模式要求 pi-agent-handoff 已装：settings 里没有就当 remind，别派一个不存在的命令。 */
+	const handoffExtensionInstalled = (): boolean => {
+		try {
+			const raw = fs.readFileSync(path.join(agentDir(), "settings.json"), "utf8");
+			return /pi-agent-handoff/.test(raw);
+		} catch {
+			return false;
+		}
+	};
 
 	const fireTimer = (entry: TimerEntry): void => {
 		timerHandles.delete(entry.id);
@@ -1365,7 +1529,26 @@ export default function (pi: ExtensionAPI) {
 			}
 			lastOutcome = event.outcome;
 			const now = touch(ctx, { phase: "settle", outcome: event.outcome });
+			const pct = contextPercent(ctx);
+			const hMode = handoffMode();
+			const hAt = handoffThreshold();
+			if (pct !== null) {
+				touch(ctx, { handoffPercent: pct, contextPercentMax: Math.max(pct, now.contextPercentMax ?? 0) });
+			}
 			if (!now.keepAlive) {
+				// 手开会话：到线只提一句（不注入消息、不触发新一轮），同一条线只提醒一次
+				if (hMode !== "off" && pct !== null && pct >= hAt && (now.handoffStage ?? 0) === 0) {
+					touch(ctx, { handoffStage: 1, handoffReminders: 1 });
+					try {
+						ctx.ui?.notify?.(
+							`上下文 ${pct.toFixed(1)}% ≥ ${hAt}%：按规则 23 该准备/执行交接（session_handoff），或把这一轮收口到可交接状态`,
+							"info",
+						);
+					} catch {
+						/* print/json 模式没有 UI */
+					}
+					audit({ kind: "handoff-notify", percent: pct, threshold: hAt, cwd: now.cwd });
+				}
 				audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 				return;
 			}
@@ -1375,6 +1558,50 @@ export default function (pi: ExtensionAPI) {
 			}
 			// error/aborted：不走 continue（aborted 会被宿主抑制），交给 agent_settled 用 mailbox 轻推
 			if (event.outcome !== "completed") return;
+			// 交接线：上下文到线就把这一轮变成「交接轮」（计时器/后台命令先让位 —— 交接优先级最高）
+			if (hMode !== "off" && pct !== null) {
+				if (pct < hAt - HANDOFF_REARM_DROP && (now.handoffStage ?? 0) > 0) {
+					touch(ctx, { handoffStage: 0, handoffReminders: 0 });
+					audit({ kind: "handoff-rearm", percent: pct, threshold: hAt, cwd: now.cwd });
+				}
+				const stage = handoffStage(pct, hAt, now.handoffReminders ?? 0);
+				if (stage > 0) {
+					const round = now.rounds + 1;
+					const auto = hMode === "auto" && handoffExtensionInstalled();
+					const next = touch(ctx, {
+						rounds: round,
+						phase: "continue",
+						handoffStage: stage,
+						handoffReminders: (now.handoffReminders ?? 0) + 1,
+						handoffPercent: pct,
+					});
+					nudgeAttempts = 0;
+					audit({ kind: "handoff-remind", percent: pct, threshold: hAt, stage, mode: hMode, auto, round, cwd: next.cwd });
+					if (auto) {
+						// 直接自动化交接：brief 由插件按仓内事实拼，settle 后派 /handoff-new，不需要模型再跑一轮
+						pendingAutoBrief = mechanicalBrief(
+							ctx.cwd,
+							ctx.sessionManager?.getSessionId?.() ?? "unknown",
+							pct,
+							hAt,
+						);
+						audit({ kind: "handoff-auto-pending", percent: pct, threshold: hAt, stage, briefBytes: Buffer.byteLength(pendingAutoBrief, "utf8") });
+						return;
+					}
+					return {
+						entries: [
+							...(event.entries ?? []),
+							{
+								type: "custom_message" as const,
+								customType: "pi-auto-handoff",
+								display: true,
+								content: handoffContinuationText(round, pct, hAt, stage),
+							},
+						],
+						continue: true,
+					};
+				}
+			}
 			// 有排着的计时器/后台命令 ⇒ 不空转一轮：本轮收口，到点由 pi-mailbox 叫醒
 			const pendingTimers = readTimers();
 			const pendingJobs = readJobs();
@@ -1412,6 +1639,17 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
+		if (pendingAutoBrief) {
+			const brief = pendingAutoBrief;
+			pendingAutoBrief = undefined;
+			try {
+				pi.sendUserMessage(`/handoff-new ${brief}`, { expandPromptTemplates: true });
+				audit({ kind: "handoff-auto", cwd: ctx.cwd, percent: contextPercent(ctx), briefBytes: Buffer.byteLength(brief, "utf8") });
+			} catch (error) {
+				audit({ kind: "handoff-auto-failed", cwd: ctx.cwd, error: String(error) });
+			}
+			return;
+		}
 		const now = touch(ctx, { phase: "settled" });
 		if (!now.keepAlive) return;
 		if (retiredToday(now.cwd)) {
@@ -1431,6 +1669,8 @@ export default function (pi: ExtensionAPI) {
 		const now = touch(ctx, { phase: "start" });
 		audit({ kind: "session-start", cwd: now.cwd, boot: now.boot, keepAlive: now.keepAlive });
 		// 恢复磁盘上的计时器（跨 /new、/resume 与崩溃重启）；过期的立即叫一次
+		const pruned = pruneDeadTimerFiles();
+		if (pruned) audit({ kind: "timer-prune", removed: pruned, cwd: now.cwd });
 		for (const t of readTimers()) {
 			if (t.dueAt <= Date.now()) fireTimer(t);
 			else armTimer(t);
@@ -1449,8 +1689,8 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(bgPoller);
 			bgPoller = undefined;
 		}
-		// 本进程的计时器跟着会话走：进程没了就不会有唤醒，留着只会骗下一个人
-		writeTimers([]);
+		// 进程真退出才丢计时器；/new 或交接（reason=new）是同一进程换会话，计时器要留着
+		if (event.reason !== "new") writeTimers([]);
 		if (!state) return;
 		audit({ kind: "session-end", cwd: state.cwd, rounds: state.rounds, keepAlive: state.keepAlive, reason: event.reason });
 		if (!state.keepAlive) {

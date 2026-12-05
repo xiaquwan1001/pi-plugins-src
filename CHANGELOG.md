@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 0.7.0 (2026-12-05)
+
+- 新增**交接线**（用户口径：全天候 agent = 一个 agent 做完本轮把活交给下一轮）：`agent_before_settle`
+  时用 `ctx.getContextUsage()` 读真实百分比（与 footer/`context_usage` 同一个数），到线（默认 **35%**，
+  `PI_AUTO_HANDOFF_AT` 可改）且本轮 idle：
+  - **无人值守会话（keepAlive）**：把「续轮草稿」换成「交接草稿」——本会话只写 brief 并
+    `session_handoff`，交接后新会话接着干（上下文回到 ~0）。提醒过一次还没交接 ⇒ 升级口径（本会话只做交接）；
+    百分比回落到「阈值 −5」以下自动重新武装（压缩后不再骚扰），audit `handoff-remind` / `handoff-rearm`。
+  - **手开会话**：只 `ui.notify` 提一句（不注入消息、不触发新一轮），同一条线只提一次，audit `handoff-notify`。
+  - **`PI_AUTO_HANDOFF=auto`（opt-in）**：插件按仓内可核实事实自己拼 mechanical brief（AGENTS/TODO/PLAN 指针 +
+    `git log --oneline -5` + `git status --short` 前 20 行 + 推进口径），settle 后直接派 `/handoff-new`，
+    不需要模型再跑一轮；`handoff-auto` / `handoff-auto-pending`。检测到 settings 里没有 pi-agent-handoff ⇒
+    自动退回提醒口径（不派不存在的命令）。
+- 计时器跟着**进程**走：`/new`、交接（`session_shutdown.reason=new`）不再丢计时器，只有真退出才清；
+  启动时清掉持有者 pid 已死的孤儿计时器文件（audit `timer-prune`）。
+- 回归：`node --test` 23 → 31 条全 pass（判据纯函数、两档文案、到线换草稿/升级/重新武装、
+  手开会话只 notify、auto 模式派 `/handoff-new` 且 brief 含仓内事实、未装 handoff 退回 remind、
+  交接不丢计时器 + 孤儿清理）。
+- 实测（remind 口径，真会话）：`/tmp` e2e 会话在闸门触发后交出 brief → 新会话接 kickoff → 立刻 `auto_switch off`，
+  audit 依次 `session-start → continue → session-end(reason=new) → session-start`，无死循环。
+
 ## 0.6.0 (2026-12-05)
 
 - 新增工具 **`auto_timer`**：会话内自主预约「到点唤醒」。`auto_timer({after:"25m", note:"…"})` 调完

@@ -147,6 +147,24 @@ auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" �
 - 只写 plan.json，**不影响当前会话**（`auto_switch` 管续轮，预约管排班；两者正交）。
 - 落地时不需要装 systemd timer：daemon 每 60s 扫一次 `schedules`。
 
+## 交接线：上下文 30–40% 且本轮 idle ⇒ 交给下一轮
+
+「全天候 agent」的前提是**一个 agent 做完本轮把活交给下一轮**，而不是一路干到 80% 再崩。判据在
+`agent_before_settle`（本轮真的 idle）：
+
+| 场景 | 行为 |
+|---|---|
+| 无人值守会话（keepAlive） | 把「续轮草稿」换成「**交接草稿**」：写自包含 brief + `session_handoff`，新会话接着干（上下文回 ~0）；提醒过一次还没交接 ⇒ 升级口径（本会话只做交接） |
+| 手开会话 | 只 `ui.notify` 提一句（不注入消息、不触发新一轮），同一条线只提一次 |
+| `PI_AUTO_HANDOFF=auto` | 插件按仓内事实拼 mechanical brief，settle 后**直接派 `/handoff-new`**，不需要模型再跑一轮 |
+
+- 阈值：默认 **35%**（`PI_AUTO_HANDOFF_AT=35`），读数用 `ctx.getContextUsage()`（与 footer/`context_usage` 同源）；
+  读数未知（刚压缩完）就什么都不做。回落到「阈值 −5」以下自动重新武装（audit `handoff-rearm`）。
+- `PI_AUTO_HANDOFF=off` 关掉；`remind`（默认）由模型写 brief，`auto` 由插件写 brief（要求 settings 里已装
+  `pi-agent-handoff`，否则自动退回 `remind`）。
+- audit 关键字：`handoff-notify` / `handoff-remind` / `handoff-rearm` / `handoff-auto-pending` / `handoff-auto`。
+- 边界：交接由 `pi-agent-handoff` 完成会话替换（TUI-only）；opencode 形态的 `--mode json` 会话不会被交接。
+
 ## 给 agent 的入口（三）：`auto_timer` / `auto_bg`（等东西，但不空转）
 
 2026-12-05 之前的口径是「等 CI/跑批就在轮内 `bash sleep 1500`」。limbus 那轮的真机批实证了代价：
@@ -249,7 +267,7 @@ systemd --user pi-auto.service
   扩展写 `retired/<slug>.json`，当天不再拉起，跨天自动恢复。
 - 不设夜间时段门禁、不观察桌面登录：服务只服从 `plan.json` 和「用户优先」这一条。
 
-## 会话内：`auto_switch` / `auto_schedule` / `auto_timer` / `auto_bg`
+## 会话内：`auto_switch` / `auto_schedule` / `auto_timer` / `auto_bg` / 交接线
 
 - 无人值守会话（`PI_AUTO_SESSION_ID` / 兼容 `PI_BOOT_SESSION_ID` / `PI_RUN_DIR`）默认 **on**；
   用户手开会话默认 **off**（不许静默自己续轮）。
@@ -312,7 +330,7 @@ pi-auto service install                               # 或手抄 systemd/pi-aut
 cd ~/pi-plugins/pi-auto
 npm run validate                # = node 单测 + lib.sh/schedule shell 门禁 + import check + pack --dry-run
 # 分开跑：
-node --test 'test/*.test.mjs'   # 开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析/auto_timer/auto_bg
+node --test 'test/*.test.mjs'   # 开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析/auto_timer/auto_bg/交接线
 bash test/lib.test.sh           # plan/retired/slug/prompt/预约判据
 bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即清理 / recurring 保留 prompt）
 ```

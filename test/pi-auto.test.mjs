@@ -1,13 +1,19 @@
 // pi-auto 门禁：开关语义、续轮不丢别人的草稿、无轮次上限、abort/error 走 mailbox 轻推、
 // retired 当天不再拉起、正常退出才删状态。
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import register, {
 	bgIndexPath,
+	HANDOFF_DEFAULT_AT,
+	handoffContinuationText,
+	handoffMode,
+	handoffStage,
+	handoffThreshold,
+	mechanicalBrief,
 	checkTodayWrite,
 	continuationText,
 	describeSchedule,
@@ -47,11 +53,16 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 	const tools = {};
 	const commands = {};
 	const status = {};
+	const sent = [];
+	const usage = { percent: null };
 	const api = {
 		registerTool: (def) => (tools[def.name] = def),
 		registerCommand: (name, def) => (commands[name] = def),
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
-		sendUserMessage: () => Promise.resolve(),
+		sendUserMessage: (text, opts) => {
+			sent.push({ text, opts });
+			return Promise.resolve();
+		},
 	};
 	const ctx = {
 		cwd,
@@ -59,6 +70,13 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 		sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd },
 		ui: { setStatus: (k, v) => (status[k] = v), notify: () => undefined },
 		isIdle: () => true,
+		getContextUsage: () =>
+			usage.percent === null
+				? { tokens: null, contextWindow: 200_000, percent: null }
+				: { tokens: Math.round((200_000 * usage.percent) / 100), contextWindow: 200_000, percent: usage.percent },
+	};
+	const setPercent = (p) => {
+		usage.percent = p;
 	};
 	register(api);
 
@@ -74,6 +92,8 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 		tools,
 		commands,
 		status,
+		sent,
+		setPercent,
 		emit,
 		callTool: (name, args) => tools[name].execute("call-1", args, undefined, undefined, ctx),
 		boot: () => emit("session_start", {}),
@@ -94,6 +114,8 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 			delete process.env.PI_AUTO_SESSION_ID;
 			delete process.env.PI_AUTO_NUDGE_DELAY_MS;
 			delete process.env.PI_AUTO_BG_POLL_MS;
+			delete process.env.PI_AUTO_HANDOFF;
+			delete process.env.PI_AUTO_HANDOFF_AT;
 			delete process.env.PI_BOOT_SESSION_ID;
 			delete process.env.PI_RUN_DIR;
 			rmSync(dir, { recursive: true, force: true });
@@ -631,6 +653,166 @@ test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
 		assert.equal(gone, true, "cancel 应真的杀掉进程");
 		const tail = await host.callTool("auto_bg", { action: "tail", id: job.id });
 		assert.equal(tail.isError, true, "取消后索引里没有它");
+	} finally {
+		host.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 交接线（30–40% 且本轮 idle）
+test("handoff 判据：阈值默认 35、可环境覆盖；stage 只到线才提醒、提醒过就升级", () => {
+	assert.equal(HANDOFF_DEFAULT_AT, 35);
+	assert.equal(handoffThreshold({}), 35);
+	assert.equal(handoffThreshold({ PI_AUTO_HANDOFF_AT: "32" }), 32);
+	assert.equal(handoffThreshold({ PI_AUTO_HANDOFF_AT: "abc" }), 35);
+	assert.equal(handoffThreshold({ PI_AUTO_HANDOFF_AT: "0" }), 35);
+	assert.equal(handoffMode({}), "remind");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "auto" }), "auto");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "off" }), "off");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "乱写" }), "remind");
+
+	assert.equal(handoffStage(null, 35, 0), 0, "读数未知不催");
+	assert.equal(handoffStage(34.9, 35, 0), 0);
+	assert.equal(handoffStage(35, 35, 0), 1);
+	assert.equal(handoffStage(36, 35, 1), 2, "提醒过还没交接 ⇒ 升级");
+	assert.match(handoffContinuationText(3, 36, 35, 1), /交接线/);
+	assert.match(handoffContinuationText(3, 36, 35, 1), /36\.0%/);
+	assert.match(handoffContinuationText(3, 36, 35, 2), /升级/);
+});
+
+test("mechanicalBrief：只写仓内可核实事实（指针/提交/工作树），不编状态", () => {
+	const calls = [];
+	const brief = mechanicalBrief("/repo/x", "sess-9", 36.2, 35, (file, args) => {
+		calls.push([file, ...args].join(" "));
+		if (args[0] === "log") return "abc123 fix(a): x\ndef456 feat(b): y\n";
+		if (args[0] === "status") return " M tools/a.sh\n?? notes.md\n";
+		throw new Error("nope");
+	});
+	assert.match(brief, /上下文 36\.2% ≥ 35%/);
+	assert.match(brief, /abc123 fix\(a\): x/);
+	assert.match(brief, /M tools\/a\.sh/);
+	assert.match(brief, /sess-9/);
+	assert.match(brief, /自动交接/);
+	assert.ok(calls.some((c) => c.startsWith("git log --oneline -5")));
+	assert.ok(calls.some((c) => c.startsWith("git status --short")));
+});
+
+test("无人值守会话：上下文到线就把续轮换成交接指令（两次后升级）", async () => {
+	const host = createHost({ boot: true });
+	try {
+		await host.boot();
+		host.setPercent(20);
+		const normal = await host.settle("completed");
+		assert.ok(normal?.continue === true);
+		assert.match(normal.entries.at(-1).content, /续轮/);
+
+		host.setPercent(36);
+		const first = await host.settle("completed");
+		assert.ok(first?.continue === true, "第一次到线要 continue 给模型交接的机会");
+		assert.equal(first.entries.at(-1).customType, "pi-auto-handoff");
+		assert.match(first.entries.at(-1).content, /交接线/);
+		assert.match(host.audit(), /handoff-remind/);
+		assert.equal(host.state().handoffReminders, 1);
+
+		const second = await host.settle("completed");
+		assert.match(second.entries.at(-1).content, /升级/);
+		assert.equal(host.state().handoffReminders, 2);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("交接后缩回低水位：重新武装（不会一直催）", async () => {
+	const host = createHost({ boot: true });
+	try {
+		await host.boot();
+		host.setPercent(36);
+		await host.settle("completed");
+		host.setPercent(12);
+		await host.settle("completed");
+		assert.match(host.audit(), /handoff-rearm/);
+		assert.equal(host.state().handoffStage, 0);
+		assert.equal(host.state().handoffReminders, 0);
+		host.setPercent(40);
+		const again = await host.settle("completed");
+		assert.match(again.entries.at(-1).content, /交接线/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("手开会话（keepAlive=off）：只 ui.notify 提一句，不注入消息、不触发新一轮", async () => {
+	const host = createHost({ boot: false });
+	try {
+		await host.boot();
+		host.setPercent(45);
+		const out = await host.settle("completed");
+		assert.equal(out, undefined, "手开会话不许被插件续轮");
+		assert.equal(host.sent.length, 0, "不许注入消息");
+		assert.match(host.audit(), /handoff-notify/);
+		assert.equal(host.state().handoffReminders, 1);
+		// 同一条线只提醒一次
+		await host.settle("completed");
+		assert.equal((host.audit().match(/handoff-notify/g) ?? []).length, 1);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("PI_AUTO_HANDOFF=auto：插件自己拼 brief 并在 settle 后派 /handoff-new", async () => {
+	const host = createHost({ boot: true });
+	try {
+		writeFileSync(join(host.dir, "settings.json"), '{"packages":["npm:pi-agent-handoff"]}\n');
+		process.env.PI_AUTO_HANDOFF = "auto";
+		await host.boot();
+		host.setPercent(37);
+		const out = await host.settle("completed");
+		assert.equal(out, undefined, "auto 模式不跑额外一轮，直接 settle");
+		assert.match(host.audit(), /handoff-auto-pending/);
+		await host.settled(false);
+		assert.equal(host.sent.length, 1);
+		assert.match(host.sent[0].text, /^\/handoff-new /);
+		assert.match(host.sent[0].text, /自动交接/);
+		assert.equal(host.sent[0].opts.expandPromptTemplates, true);
+		assert.match(host.audit(), /handoff-auto/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("auto 模式但没装 pi-agent-handoff ⇒ 退回提醒（不派不存在的命令）", async () => {
+	const host = createHost({ boot: true });
+	try {
+		writeFileSync(join(host.dir, "settings.json"), '{"packages":[]}\n');
+		process.env.PI_AUTO_HANDOFF = "auto";
+		await host.boot();
+		host.setPercent(37);
+		const out = await host.settle("completed");
+		assert.ok(out?.continue === true, "退回 remind：continue 让模型自己交接");
+		assert.match(out.entries.at(-1).content, /交接线/);
+		await host.settled(false);
+		assert.equal(host.sent.length, 0);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("交接（reason=new）不丢计时器；真退出才清；死 pid 的孤儿计时器会被清掉", async () => {
+	const host = createHost({ boot: true });
+	try {
+		writeTimers([{ id: "tm-keep", dueAt: Date.now() + 3_600_000, note: "交接后还要用", createdAt: new Date().toISOString() }]);
+		await host.boot();
+		assert.equal(readTimers().length, 1, "启动时恢复");
+		await host.shutdown("new");
+		assert.equal(readTimers().length, 1, "换会话不是退出，计时器留着");
+		await host.shutdown("quit");
+		assert.equal(readTimers().length, 0, "真退出清掉");
+
+		// 死 pid 的孤儿文件：写到别的 pid，重新 boot 应被清掉
+		const deadPid = 999_999;
+		writeTimers([{ id: "tm-orphan", dueAt: Date.now() + 60_000, note: "孤儿", createdAt: new Date().toISOString() }], deadPid);
+		await host.boot();
+		assert.equal(existsSync(join(host.dir, "state", "auto", "timers", `${deadPid}.json`)), false);
+		assert.match(host.audit(), /timer-prune/);
 	} finally {
 		host.cleanup();
 	}
