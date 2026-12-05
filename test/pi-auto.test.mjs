@@ -617,6 +617,8 @@ test("auto_timer：set 落盘、list 看得到、cancel 清掉，超过 7 天退
 		assert.equal(readTimers().length, 1);
 		assert.match(set.content[0].text, /计时器已排/);
 		assert.match(host.audit(), /timer-set/);
+		assert.match(host.status["pi-auto"], /^auto on/, "底栏要显示开关态");
+		assert.match(host.status["pi-auto"], /tm1@\d{2}:\d{2}/, "底栏要显示排着的计时器数与最早到点");
 
 		const list = await host.callTool("auto_timer", { action: "list" });
 		assert.match(list.content[0].text, /本会话计时器（1 个）/);
@@ -632,6 +634,7 @@ test("auto_timer：set 落盘、list 看得到、cancel 清掉，超过 7 天退
 		assert.equal(cancel.isError, undefined);
 		assert.equal(readTimers().length, 0);
 		assert.equal(existsSync(timersPath()), false);
+		assert.doesNotMatch(host.status["pi-auto"], /tm\d/, "取消后底栏不再显示计时器");
 	} finally {
 		host.cleanup();
 	}
@@ -746,6 +749,7 @@ test("auto_bg：run 脱离会话起进程，命令结束时 mailbox 带回 rc �
 		const job = readJobs()[0];
 		assert.ok(existsSync(job.log));
 		assert.match(host.audit(), /bg-start/);
+		assert.match(host.status["pi-auto"], /bg1/, "底栏要显示后台命令数");
 
 		for (let i = 0; i < 100 && host.inbox().length === 0; i++) await sleep(50);
 		const inbox = host.inbox();
@@ -775,6 +779,7 @@ test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
 		const cancel = await host.callTool("auto_bg", { action: "cancel", id: job.id });
 		assert.equal(cancel.isError, undefined);
 		assert.equal(readJobs().length, 0);
+		assert.doesNotMatch(host.status["pi-auto"], /bg\d/, "取消后底栏不再显示后台命令");
 		await sleep(100);
 		let gone = false;
 		try {

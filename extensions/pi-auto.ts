@@ -962,6 +962,7 @@ export default function (pi: ExtensionAPI) {
 	const fireTimer = (entry: TimerEntry): void => {
 		timerHandles.delete(entry.id);
 		writeTimers(readTimers().filter((t) => t.id !== entry.id));
+		paintStatus();
 		const at = formatLocal(new Date(entry.dueAt));
 		enqueueMailbox(
 			`【pi-auto 计时器】到点（${at}）：${entry.note}\n` +
@@ -980,6 +981,7 @@ export default function (pi: ExtensionAPI) {
 		const handle = setTimeout(() => fireTimer(entry), delay);
 		(handle as unknown as { unref?: () => void }).unref?.();
 		timerHandles.set(entry.id, handle);
+		paintStatus();
 	};
 
 	/** 后台任务完成轮询：只在有活任务时挂一个 5 s 的 unref 定时器。 */
@@ -1027,6 +1029,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (changed) {
 				writeJobs(keep);
+				paintStatus();
 				clearIdle();
 				resetIdleBudget("bg-done");
 			}
@@ -1125,6 +1128,28 @@ export default function (pi: ExtensionAPI) {
 		audit({ kind: "idle-armed", attempt: used, delayMs: delay, cwd: cur.cwd });
 	};
 
+	// ---- 底栏状态段（auto 开关 + 本轮计数 + 排着的计时器/后台命令）--------
+	// 底栏空间小：`auto on #12 tm2@15:06 bg1` = 开关 on、本轮计数 12、2 个计时器最早 15:06 到点、1 个后台命令。
+	// 只读磁盘（定时器/后台入口都会调它刷新），拿不到 ctx 就什么也不做。
+	const paintStatus = (ctx?: ExtensionContext): void => {
+		const c = ctx ?? ctxRef;
+		if (!c || !state) return;
+		const bits = [`auto ${state.keepAlive ? "on" : "off"}`];
+		if (state.rounds) bits.push(`#${state.rounds}`);
+		const timers = readTimers();
+		if (timers.length) {
+			const next = Math.min(...timers.map((t) => t.dueAt));
+			bits.push(`tm${timers.length}@${formatLocal(new Date(next)).slice(11)}`);
+		}
+		const jobs = readJobs();
+		if (jobs.length) bits.push(`bg${jobs.length}`);
+		try {
+			c.ui?.setStatus?.(STATUS_KEY, bits.join(" "));
+		} catch {
+			/* print/json 模式没有状态行 */
+		}
+	};
+
 	// ---- 外部计时器请求（`/timer` / `pi-auto timer` 只丢请求文件，不抢写权威列表）----
 	const reconcileTimers = (): void => {
 		const disk = readTimers();
@@ -1139,6 +1164,7 @@ export default function (pi: ExtensionAPI) {
 			if (t.dueAt <= Date.now()) fireTimer(t);
 			else armTimer(t);
 		}
+		paintStatus();
 	};
 
 	const drainTimerRequests = (): void => {
@@ -1243,11 +1269,7 @@ export default function (pi: ExtensionAPI) {
 		};
 		state = { ...state, ...patch, cwd: ctx.cwd, slug: slugFor(ctx.cwd), sessionId, updatedAt: now };
 		writeState(state);
-		try {
-			ctx.ui?.setStatus?.(STATUS_KEY, `auto ${state.keepAlive ? "on" : "off"}${state.rounds ? ` #${state.rounds}` : ""}`);
-		} catch {
-			/* print/json 模式没有状态行 */
-		}
+		paintStatus(ctx);
 		return state;
 	};
 
@@ -1671,6 +1693,7 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 				writeTimers(after);
+				paintStatus(ctx);
 				audit({ kind: "timer-cancel", id, removed: before.length - after.length, cwd: ctx.cwd });
 				if (before.length === after.length) return fail(`没有这个计时器：${id}`);
 				return { content: [{ type: "text" as const, text: `已取消 ${before.length - after.length} 个计时器（${id}）` }], details: { id } };
@@ -1793,6 +1816,7 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 				writeJobs(jobs.filter((j) => !hit.includes(j)));
+				paintStatus(ctx);
 				audit({ kind: "bg-cancel", id, removed: hit.length, cwd: ctx.cwd });
 				return { content: [{ type: "text" as const, text: `已取消 ${hit.length} 条后台命令（${id}）` }], details: { id } };
 			}
@@ -1824,6 +1848,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			writeJobs([...readJobs(), job]);
 			refreshBgPoller();
+			paintStatus(ctx);
 			audit({ kind: "bg-start", id, pid: job.pid, command: command.slice(0, 160), cwd: ctx.cwd });
 			return {
 				content: [
@@ -2059,6 +2084,7 @@ export default function (pi: ExtensionAPI) {
 		// 跨 /new / 交接残留的 idle 句柄一律作废（下一轮 settle 重新排）
 		clearIdle();
 		refreshBgPoller();
+		paintStatus(ctx);
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {

@@ -241,6 +241,8 @@ pi-auto timer list [-C 目录]
 pi-auto timer cancel <id>|all [-C 目录]
 ```
 
+- 底栏状态段（`ctx.ui.setStatus`）：`auto on #12 tm2@15:06 bg1` = 开关 on、本会话本轮计数 12、
+  2 个计时器中最早 15:06 到点、1 条后台命令在跑；取消/到点/命令结束会立刻刷新（不需要手动看）。
 - 协议：`/timer` 与 CLI **不**直接改 `timers/<pid>.json`（那是会话插件独占的权威列表），只往
   `timers/req/<pid>/` 丢请求文件（tmp+rename），插件 ~3s 轮询合并（`PI_AUTO_TIMER_POLL_MS`）——无锁、不抢写。
 - CLI 靠 `session-<pid>.json` 找到该目录活着的会话 pid；找不到就报错（会话内计时器跟进程走，跨进程请用 `schedule`）。
