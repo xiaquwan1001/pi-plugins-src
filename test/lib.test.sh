@@ -179,4 +179,44 @@ jq '.today.prompt="今日补充B"' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" 
 if pi_retired_today "$HOME/job"; then fail "今日补充变了仍判已收工"; fi
 rm -f "$(pi_retired_file "$HOME/job")"
 
+# ---- 相对时长解析（人侧 CLI 与 agent 工具同口径）----------------------------
+[ "$(pi_parse_after 25m)" = 1500 ] || fail "25m"
+[ "$(pi_parse_after 90s)" = 90 ] || fail "90s"
+[ "$(pi_parse_after 2h)" = 7200 ] || fail "2h"
+[ "$(pi_parse_after 150分钟)" = 9000 ] || fail "150分钟"
+[ "$(pi_parse_after 1天)" = 86400 ] || fail "1天"
+if pi_parse_after bad >/dev/null 2>&1; then fail "bad 应被拒"; fi
+
+# ---- 会话内计时器：CLI 只丢请求文件，不抢写插件独占的权威列表 ----------------
+night_dir="$HOME/nightrepo"
+mkdir -p "$night_dir" "$PI_AUTO_AGENT_STATE"
+printf '{"pid":%s,"cwd":"%s","updatedAt":"2026-12-05T01:00:00Z"}\n' "$$" "$night_dir" >"$PI_AUTO_AGENT_STATE/session-$$.json"
+[ "$(pi_timer_session_pid "$night_dir")" = "$$" ] || fail "应认到本目录活着的会话 pid"
+if [ -n "$(pi_timer_session_pid "$HOME/elsewhere")" ]; then fail "别的目录不该认到会话"; fi
+pi_timer_req "$$" '{"action":"set","dueAt":1,"note":"t","source":"cli"}' || fail "写请求失败"
+f="$(ls "$PI_AUTO_AGENT_STATE/timers/req/$$/"*.json 2>/dev/null | head -1)"
+[ -n "$f" ] || fail "请求文件应落盘"
+[ "$(jq -r .note "$f")" = t ] || fail "请求内容不对"
+if [ -e "$PI_AUTO_AGENT_STATE/timers/$$.json" ]; then fail "CLI 不许直接写权威列表"; fi
+rm -f "$PI_AUTO_AGENT_STATE/session-$$.json"
+
+# ---- 夜间提醒：只提醒，不写 retired、不当门禁 -------------------------------
+mkdir -p "$night_dir"
+cat >"$PI_AUTO_PLAN_FILE" <<JSON
+{"version":2,"today":{"date":"","dir":"","prompt":"","hash":"","deliveredTo":[]},
+ "projects":[{"dir":"$night_dir","enabled":true,"prompt":"夜间"}],"schedules":[]}
+JSON
+PI_AUTO_NIGHT_REMIND=0 pi_night_remind
+[ -z "$(ls -A "$PI_AUTO_STATE_DIR/night" 2>/dev/null)" ] || fail "PI_AUTO_NIGHT_REMIND=0 应该完全不动"
+# 已收工 ⇒ 只记 marker（明天不再重复提醒），不动 retired/会话
+pi_retired_set "$night_dir" "test"
+PI_AUTO_NIGHT_REMIND=00:00 pi_night_remind
+[ -e "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)" ] || fail "已收工的目录应记 marker 防重复"
+[ -e "$(pi_retired_file "$night_dir")" ] || fail "夜间提醒不许清 retired"
+# 没有活着的托管会话 ⇒ 不记 marker（等它真在跑的那个 tick 再提醒）
+pi_retired_clear "$night_dir"
+rm -f "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)"
+PI_AUTO_NIGHT_REMIND=00:00 pi_night_remind
+if [ -e "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)" ]; then fail "没有托管会话时不该记 marker"; fi
+
 echo "lib.sh gate: OK"

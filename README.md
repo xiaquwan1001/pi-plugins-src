@@ -2,13 +2,19 @@
 
 2026-12-05 精简：**只保留三件事**，其余（夜间收尾、watchdog 续接、wrapup、pi-nightly、多入口 shim 逻辑）全部退役。
 
-1. **服务** `pi-auto.service` → `pi-auto-daemon`：开机/常驻读 `plan.json` 里用户选中的项目目录，
-   缺 agent 就拉起一个；每个 tick 清掉昨天的「今日补充」，并把今天的补充通过 `pi-mailbox` 注入。
-2. **插件** `extensions/pi-auto.ts`：只在会话内做轻推保活——`auto_switch` 开着就在
-   `agent_before_settle` 续轮；`aborted`/`error`（上游断流等）改走 mailbox 文件轻推，有界退避。
-3. **一条 CLI** `pi-auto`：人用入口（run/msg/done/on/plan/list/status/logs）。
+2026-12-05 二次口径（见 `SCOPE.md`）：**不做 loop**。`auto_switch on` 只表示「允许本会话被 idle 超时轻推」，
+settle 时不再 `continue: true`；轻推、交接提醒、计时器到点、夜间收盘提醒**全部只走 pi-mailbox**。
 
-不再有第二个守护进程、第二个 timer、夜间硬截断，也没有「脚本扫进程猜谁在忙」。
+1. **服务** `pi-auto.service` → `pi-auto-daemon`：开机/常驻读 `plan.json` 里用户选中的项目目录，
+   缺 agent 就拉起一个；每个 tick 清掉昨天的「今日补充」，把今天的补充通过 `pi-mailbox` 注入，
+   到点（默认 23:30）给还在跑的无人值守会话发一条**夜间收盘提醒**（只提醒，不落盘/不关会话）。
+2. **插件** `extensions/pi-auto.ts`：会话内做有界轻推——`settle` 后不续轮，idle 到点（默认 5m、×3 退避、
+   当天最多 3 次）经 mailbox 推一次；上下文到线经 mailbox 提醒交接；`aborted`/`error` 用 mailbox 轻推（有界退避）。
+3. **一条 CLI** `pi-auto`：人用入口（run/msg/done/on/plan/list/status/logs/**timer**）。
+
+不再有第二个守护进程、第二个 timer、夜间硬截断，也没有「脚本扫进程猜谁在忙」；**也没有无节制续轮**。
+
+> 功能清单 × 需求口径（5 项目标能力、明确不做的边界、未落地项的改动集）见 **`SCOPE.md`**。
 
 ## 依赖方向（无环）
 
@@ -29,11 +35,12 @@ extensions/pi-auto.ts ──> state/auto/*.json   （不 import bash/服务代�
 ```
 plan.json（默认 ~/.pi/agent/state/auto/plan.json）  用户选中的项目 + 今日补充
 projects.conf                                     旧清单，只在 plan.json 缺失时作迁移来源
+SCOPE.md                 功能清单 × 需求口径（现状/差距/明确不做）
 pi-auto                  唯一公开 CLI（pi-orch / pi-ctl / pi-run / pi-ops / nudge.sh 是兼容 shim）
 pi-auto-daemon           systemd 唯一常驻进程：启动先 sync，之后每 60s 一次
 lib.sh                   共享判据：slug/会话/状态/retired/plan/tmux/代理/网关
 agent-wrapper.sh         会话里的 pi 入口：PATH/node 兜底 + 钉死 --session-id
-extensions/pi-auto.ts    会话内续轮 + abort/error 的 mailbox 轻推
+extensions/pi-auto.ts    会话内 idle 轻推 + 交接提醒 + auto_timer/auto_bg + abort/error 轻推（不 loop）
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
@@ -144,8 +151,24 @@ auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" �
 
 - `when` 由插件自己解析（不依赖 `date`）：`明天 07:40` / `明早七点` / `2026-12-06 07:40` /
   `07:40`（今天已过点 ⇒ 明天）/ `+90m` / `每天 07:40` / `daily 07:40`。
-- 只写 plan.json，**不影响当前会话**（`auto_switch` 管续轮，预约管排班；两者正交）。
+- 只写 plan.json，**不影响当前会话**（`auto_switch` 管 idle 轻推，预约管排班；两者正交）。
 - 落地时不需要装 systemd timer：daemon 每 60s 扫一次 `schedules`。
+
+## idle 轻推（不做 loop）
+
+口径：**不要「消息刚结束就把 agent 唤醒」的无节制续轮**。`agent_before_settle` 不再 `continue: true`；
+客户端每次 settle 只排一个 **idle watchdog**，到点（真的 idle 了）才经 pi-mailbox 递一条：
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
+| `PI_AUTO_IDLE_NUDGE` | `5m` | 第一次 idle 等多久（`90s` / `25m` / `0`=`off` 关掉） |
+| `PI_AUTO_IDLE_NUDGE_MAX` | `3` | 每个会话**每天**最多推几次（间隔 ×3 退避：5m / 15m / 45m） |
+
+- 有排着的 `auto_timer` / `auto_bg` ⇒ 不排 idle（等到点那次唤醒就行，audit `timer-wait`）。
+- 交接提醒优先于 idle 轻推（两个不叠着发）。
+- 次数用尽就闭嘴（audit `idle-exhausted`）；计时器到点 / 后台命令结束 / 人重新 `auto_switch on` ⇒ 当天预算归零。
+- 投递一律写 `~/.pi/agent/mailbox/inbox/<pid>/`（注入由 `pi-mailbox` 完成，本仓不实现）。
+- audit 关键字：`idle-armed` / `idle-nudge` / `idle-exhausted` / `idle-off` / `idle-skip` / `idle-reset`。
 
 ## 交接线：上下文 30–40% 且本轮 idle ⇒ 交给下一轮
 
@@ -154,16 +177,16 @@ auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" �
 
 | 场景 | 行为 |
 |---|---|
-| 无人值守会话（keepAlive） | 把「续轮草稿」换成「**交接草稿**」：写自包含 brief + `session_handoff`，新会话接着干（上下文回 ~0）；提醒过一次还没交接 ⇒ 升级口径（本会话只做交接） |
+| 无人值守会话（keepAlive） | 经 mailbox 发一条**交接提醒**（stage 1）；提醒过一次还没交接 ⇒ stage 2 升级口径（本会话只做交接）。不 `continue`，接不接交接由 agent 决定 |
 | 手开会话 | 只 `ui.notify` 提一句（不注入消息、不触发新一轮），同一条线只提一次 |
-| `PI_AUTO_HANDOFF=auto` | 插件按仓内事实拼 mechanical brief，settle 后**直接派 `/handoff-new`**，不需要模型再跑一轮 |
+| `PI_AUTO_HANDOFF=auto`（opt-in） | 插件按仓内事实拼 mechanical brief，settle 后**直接派 `/handoff-new`**，不需要模型再跑一轮 |
 
 - 阈值：默认 **35%**（`PI_AUTO_HANDOFF_AT=35`），读数用 `ctx.getContextUsage()`（与 footer/`context_usage` 同源）；
   读数未知（刚压缩完）就什么都不做。回落到「阈值 −5」以下自动重新武装（audit `handoff-rearm`）。
 - `PI_AUTO_HANDOFF=off` 关掉；`remind`（默认）由模型写 brief，`auto` 由插件写 brief（要求 settings 里已装
   `pi-agent-handoff`，否则自动退回 `remind`）。
 - 冷却：10 分钟内不重复发交接（`PI_AUTO_HANDOFF_COOLDOWN_MS=0` 关掉）——防阈值低于新会话基线时的乒乓。
-- audit 关键字：`handoff-notify` / `handoff-remind` / `handoff-rearm` / `handoff-cooldown` / `handoff-auto-pending` / `handoff-auto`。
+- audit 关键字：`handoff-notify` / `handoff-nudge` / `handoff-rearm` / `handoff-cooldown` / `handoff-auto-pending` / `handoff-auto`。
 - 边界：交接由 `pi-agent-handoff` 完成会话替换（TUI-only）；opencode 形态的 `--mode json` 会话不会被交接。
 
 ## 给 agent 的入口（三）：`auto_timer` / `auto_bg`（等东西，但不空转）
@@ -186,7 +209,7 @@ auto_bg({ action: "cancel", id: "bg-…" })      // 杀整个进程组
 ```
 
 - `auto_timer`：只吃相对时长（`25m` / `90s` / `2h` / `150分钟`，上限 7 天），落
-  `state/auto/timers/<pid>.json`；排着计时器时 `agent_before_settle` **不空转续轮**（audit `timer-wait`），
+  `state/auto/timers/<pid>.json`；有计时器/后台命令时 settle 不排 idle 轻推（audit `timer-wait`），
   到点写一条 pi-mailbox 消息（audit `timer-fired`）。跨天/跨进程开工仍用 `auto_schedule`。
 - `auto_bg`：`/bin/bash -c` 起**脱离会话**的进程（`detached`，pi 退出不影响它），stdout/stderr 进
   `state/auto/bg/<id>/out.log`，包一层子 shell 保证命令自己 `exit N`/`set -e` 也能拿到 rc；
@@ -203,6 +226,25 @@ pi-auto schedule daily "07:40" "任务…"         # 每天：prompt 长期保�
 pi-auto schedule rm <id>|--all                 # 取消
 pi-auto schedule on|off <id>                   # 暂停/恢复
 ```
+
+### 计时器的人侧入口（除了 agent 的 `auto_timer`）
+
+```bash
+# TUI（会话内直接敲）
+/timer 25m 看批进度        # 排一个 25 分钟后的唤醒
+/timer list               # 本会话排着的计时器
+/timer cancel <id>|all
+
+# CLI（可从任何地方对该目录的活会话排）
+pi-auto timer set 25m "看批进度" [-C 目录]
+pi-auto timer list [-C 目录]
+pi-auto timer cancel <id>|all [-C 目录]
+```
+
+- 协议：`/timer` 与 CLI **不**直接改 `timers/<pid>.json`（那是会话插件独占的权威列表），只往
+  `timers/req/<pid>/` 丢请求文件（tmp+rename），插件 ~3s 轮询合并（`PI_AUTO_TIMER_POLL_MS`）——无锁、不抢写。
+- CLI 靠 `session-<pid>.json` 找到该目录活着的会话 pid；找不到就报错（会话内计时器跟进程走，跨进程请用 `schedule`）。
+- 会话被 kill 就没人收请求（到点的唤醒也没了）；这种场景用 `auto_schedule`。
 
 ## plan（项目清单 / 当日补充）
 
@@ -260,6 +302,7 @@ systemd --user pi-auto.service
             │    网关健康?       → 不健康就下一 tick 重试
             │    今天已拉起 6 次? → 跳过并告警（防 fork 风暴）
             │    否则            → tmux new-session pi-auto-<slug> + 新 session id
+            ├─ 夜间提醒（默认 23:30，PI_AUTO_NIGHT_REMIND；只提醒不落盘/不关会话，每目录每天一次）
             └─ 清理过期状态
 ```
 
@@ -267,14 +310,17 @@ systemd --user pi-auto.service
 - 拉起后进程自己退出（崩溃/断流/手动 quit）→ 下一 tick 会再拉起；成功跑到 agent `auto_switch off` →
   扩展写 `retired/<slug>.json`，当天不再拉起，跨天自动恢复。
 - 不设夜间时段门禁、不观察桌面登录：服务只服从 `plan.json` 和「用户优先」这一条。
+- **夜间提醒**（`PI_AUTO_NIGHT_REMIND=23:30`，空/`0`/off 关）：到点给 enabled 且今天未 retired、
+  且有活会话的目录发一条「该收盘」提醒（mailbox）；已收工/无会话的不发；marker 在
+  `$XDG_STATE_HOME/pi-auto/night/<slug>.<date>`，每天每目录一次。不动 `retired/`、不杀会话、不替 agent 落盘。
 
 ## 会话内：`auto_switch` / `auto_schedule` / `auto_timer` / `auto_bg` / 交接线
 
 - 无人值守会话（`PI_AUTO_SESSION_ID` / 兼容 `PI_BOOT_SESSION_ID` / `PI_RUN_DIR`）默认 **on**；
-  用户手开会话默认 **off**（不许静默自己续轮）。
-- `on`：本轮结束后在 `agent_before_settle` 追加一条续轮草稿并 `continue: true`，**无轮次上限**。
+  用户手开会话默认 **off**（不许静默自己唤醒自己）。
+- `on`：允许被 **idle 超时轻推**（默认 5m、当天有界）；本轮结束**不**追加草稿、**不** `continue`。
 - `off`：唯一收工信号。写 `retired/<slug>.json` 后停；服务当天不再为同一份需求拉起该目录。
-- `aborted`（Escape/断流）或 `error`（上游重试耗尽）：不做硬续轮，而是延迟 15s/30s/1m/2m/5m
+- `aborted`（Escape/断流）或 `error`（上游重试耗尽）：延迟 15s/30s/1m/2m/5m
   往自己的 mailbox inbox 写一条轻推；`completed` 轮会重置退避计数。
 - 子代理/async runner 进程（`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`）直接不参与。
 
@@ -290,6 +336,8 @@ pi-auto done -C ~/repo        # 当天收工（写 retired + mailbox 通知 agen
 pi-auto on -C ~/repo          # 取消当天 retired；没在跑就拉起
 pi-auto logs pi-auto-<slug>   # tail 会话日志
 pi-auto schedule list                       # 预约（agent 用 auto_schedule 工具写同一份文件）
+pi-auto timer set 25m "看批" -C ~/repo        # 过 25 分钟叫醒该目录的活会话（人侧计时器）
+pi-auto timer list -C ~/repo                 # 它排着的计时器
 PI_AUTO_DRY_LAUNCH=1 pi-auto sync           # 干跑：只记「将会拉起谁」，不起 tmux/不连网关
 systemctl --user status pi-auto.service
 ```
@@ -331,7 +379,7 @@ pi-auto service install                               # 或手抄 systemd/pi-aut
 cd ~/pi-plugins/pi-auto
 npm run validate                # = node 单测 + lib.sh/schedule shell 门禁 + import check + pack --dry-run
 # 分开跑：
-node --test 'test/*.test.mjs'   # 开关/续轮/retired/mailbox 轻推/auto_schedule 与 when 解析/auto_timer/auto_bg/交接线
+node --test 'test/*.test.mjs'   # 不 loop/idle 轻推与上限/retired/mailbox 轻推/auto_schedule 与 when 解析/auto_timer（含 /timer 与 CLI 请求）/auto_bg/交接线/夜间提醒
 bash test/lib.test.sh           # plan/retired/slug/prompt/预约判据
 bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即清理 / recurring 保留 prompt）
 ```
@@ -342,8 +390,14 @@ bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即�
   夜间收尾/10min 续接/wake 登记不再存在。
 - `pi-boot-agents.service` / `pi-boot-agents-watchdog.{service,timer}` / `pi-nightly-wrapup.{service,timer}` /
   `pi-limbus-morning.{service,timer}`：已 disable，2026-12-05 已从 `~/.config/systemd/user/` 移出并归档到
-  `~/pi-plugins/archive/systemd/`（`daemon-reload` 后 `list-unit-files 'pi-*'` 只剩 pi-auto/pi-hub/pi-web*/pi-wechat-gateway/pi-agents-cron）；
+  `~/pi-plugins/archive/systemd/`（`daemon-reload` 后 `list-unit-files 'pi-*'` 只剩 pi-auto/pi-hub/pi-web*/pi-wechat-gateway）；
   不要再 enable。
+- `pi-agents-cron.{service,timer}`（agents-cron 0.18.2 的定时驱动）：2026-12-05 评估结束、**不采用**，
+  已 `disable --now` 并从 `~/.config/systemd/user/` 移出到 `~/pi-plugins/archive/systemd/`；
+  任务与 run 记录、评估舱 `~/pi-orch-lab` 一并归档到 `~/archive/agents-cron-eval-20261205/`。
+  结论与理由见 `ARCHIVED.md`「评估后不采用」。
+- 自动化的定时语义只保留本仓 `schedules`（`once` / 每天固定时刻 `recurring`）；**不引入 interval（每 N 分钟）语义**，
+  这类需求由外部 cron 或手动触发解决，本仓不接管。
 - 旧状态目录 `~/.local/state/pi-boot-agents`、`~/.pi/agent/state/nightly` 不再读取；
   新状态在 `~/.local/state/pi-auto` 与 `~/.pi/agent/state/auto`。
 

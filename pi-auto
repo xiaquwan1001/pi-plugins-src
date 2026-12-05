@@ -36,12 +36,17 @@ pi-auto —— 无人值守项目会话的服务侧入口
   pi-auto schedule daily "07:40" "任务"       每天这个点触发；prompt 长期保留（不改就不变）
   pi-auto schedule rm <id>|--all    取消预约
   pi-auto schedule on|off <id>      暂停/恢复一条预约
+  pi-auto timer [list]              本会话排着的计时器（跟会话进程走）
+  pi-auto timer set 25m "备注" [-C 目录]    过 25 分钟用 pi-mailbox 叫醒该会话
+  pi-auto timer cancel <id>|all [-C 目录]    取消（请求文件由会话插件 ~3s 内合并）
   pi-auto logs [会话]                tail 会话日志
   pi-auto service [status|install|uninstall|log]   systemd 用户服务（模板 systemd/pi-auto.service）
   pi-auto daemon                     前台跑守护进程（调试；正常由 systemd 管）
 
 文件：
   ~/.pi/agent/state/auto/plan.json   项目清单 + 今天的补充 + 预约 schedules（人改这里）
+  ~/.pi/agent/state/auto/timers/     会话内计时器：<pid>.json 是插件权威列表，req/<pid>/ 是人侧请求
+  ~/.pi/agent/mailbox/               唯一进上下文通道（投递由 pi-mailbox 完成，本仓不实现注入）
   ~/.pi/agent/state/auto/retired/    当天已收工的项目（扩展写、服务读）
   ~/.local/state/pi-auto/            每次拉起的会话状态（sid/launches/目录）
 EOF
@@ -206,6 +211,7 @@ cmd_sync() {
     n=$((n + 1))
   done < <(pi_projects_list)
   [ "$n" -eq 0 ] && pi_log "plan.json 没有 enabled 项目"
+  pi_night_remind || true
   pi_cleanup
   return 0
 }
@@ -338,6 +344,7 @@ cmd_status() {
     pi_plan_sched_list | awk -F'\t' '{printf "  %-26s %-9s %-4s %-22s %s\n", $1, $2, $3, $4, $5}'
   fi
   echo
+  printf '夜间提醒：%s（PI_AUTO_NIGHT_REMIND；只提醒不落盘）\n' "${PI_AUTO_NIGHT_REMIND-23:30}"
   systemctl --user is-active pi-auto.service 2>/dev/null | sed 's/^/pi-auto.service: /'
   echo "最近告警："
   tail -5 "$PI_AUTO_ALERTS" 2>/dev/null | sed 's/^/  /'
@@ -499,6 +506,59 @@ cmd_schedule() {
   esac
 }
 
+# ---- 会话内计时器（人用入口；agent 侧是 auto_timer 工具，TUI 侧是 /timer）----
+cmd_timer() {
+  local sub="" dir="$PWD" after="" note="" id="" pid secs due line n=0
+  local args=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C|--dir) dir="${2:?需要目录}"; shift 2 ;;
+      -h|--help) help; exit 0 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  set -- "${args[@]+"${args[@]}"}"
+  sub="${1:-list}"
+  [ "$#" -gt 0 ] && shift
+  case "$sub" in
+    list|ls) ;;
+    cancel|rm|stop) id="${1:-all}"; [ "$#" -gt 0 ] && shift ;;
+    set|add|at) after="${1:-}"; [ "$#" -gt 0 ] && shift; note="$*" ;;
+    *) after="$sub"; note="$*"; sub=set ;;
+  esac
+  if ! pid="$(pi_timer_session_pid "$dir")"; then
+    echo "pi-auto: $dir 没有活着的托管会话 —— 会话内计时器跟进程走（插件必须活着收请求）；跨进程/跨天用 pi-auto schedule" >&2
+    return 1
+  fi
+  case "$sub" in
+    list)
+      printf '%-28s %-20s %-6s %s\n' ID 到点 来源 备注
+      while IFS=$'\t' read -r id due line note; do
+        [ -n "$id" ] || continue
+        n=$((n+1))
+        printf '%-28s %-20s %-6s %s\n' "$id" "$due" "$line" "$note"
+      done < <(pi_timer_list "$pid")
+      [ "$n" -eq 0 ] && echo "（本会话没有计时器）"
+      printf '会话 pid：%s（目录 %s）\n' "$pid" "$dir"
+      ;;
+    set)
+      [ -n "$after" ] || die '用法：pi-auto timer set 25m "备注" [-C 目录]'
+      secs="$(pi_parse_after "$after")" || die "认不出时长：$after（例：25m / 90s / 2h / 150min）"
+      [ "$secs" -le $((7 * 86400)) ] || die '上限 7 天：跨天开工请用 pi-auto schedule once "明天 07:40" "任务"'
+      due=$(($(date +%s) + secs))
+      pi_timer_req "$pid" "$(jq -n --argjson due "$due" --arg note "$note" '{action:"set", dueAt:$due, note:$note, source:"cli"}')" \
+        || die "写计时器请求失败（$PI_AUTO_AGENT_STATE/timers/req/$pid）"
+      printf '已排队：%s 后叫醒 %s（会话 pid=%s）%s\n' "$after" "$dir" "$pid" "${note:+：$note}"
+      echo "（请求文件由会话插件 ~3s 内合并；到点经 pi-mailbox 叫醒）"
+      ;;
+    cancel)
+      pi_timer_req "$pid" "$(jq -n --arg id "$id" '{action:"cancel", id:$id, source:"cli"}')" || die "写取消请求失败"
+      echo "已请求取消：$id（会话 pid=$pid；~3s 生效，之后用 pi-auto timer list 复核）"
+      ;;
+    *) die "未知子命令：$sub（list | set | cancel）" ;;
+  esac
+}
+
 cmd_service() {
   local sub="${1:-status}" unit="$HOME/.config/systemd/user/pi-auto.service"
   command -v systemctl >/dev/null 2>&1 || die "找不到 systemctl（没有 systemd 用户会话？直接用 pi-auto daemon 前台跑）"
@@ -548,6 +608,7 @@ case "${1:-}" in
   status) cmd_status ;;
   plan) shift; cmd_plan "$@" ;;
   schedule|sched|schedules) shift; cmd_schedule "$@" ;;
+  timer|timers) shift; cmd_timer "$@" ;;
   logs) shift; cmd_logs "$@" ;;
   service|systemd|svc) shift; cmd_service "$@" ;;
   daemon) shift; exec "$HERE/pi-auto-daemon" "$@" ;;

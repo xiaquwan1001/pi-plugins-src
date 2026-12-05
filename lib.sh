@@ -596,6 +596,80 @@ pi_pi_dir_scan() { # <目录> managed|user；0 = 存在该类 pi
 pi_user_pi_in_dir() { pi_pi_dir_scan "$1" user; }
 pi_managed_pi_in_dir() { pi_pi_dir_scan "$1" managed; }
 
+# ---- 夜间提醒（只提醒 agent 收盘；不写 retired、不杀会话、不当门禁）-------
+# 每个 enabled 目录每天最多一条；到点前不动作；已收工/没有托管会话/投递失败的都不记 marker（下 tick 重试）。
+# 默认 23:30；`PI_AUTO_NIGHT_REMIND=`（空）/0/off 关掉。
+pi_night_remind() {
+  local at="${PI_AUTO_NIGHT_REMIND-23:30}" hm day en dir req marker sent=0
+  case "$at" in ""|0|off|no|false) return 0 ;; esac
+  hm="$(date +%H:%M)"
+  [ "$hm" \< "$at" ] && return 0
+  day="$(date +%F)"
+  mkdir -p "$PI_AUTO_STATE_DIR/night" 2>/dev/null || return 0
+  while IFS=$'\t' read -r en dir req; do
+    [ "$en" = "1" ] || continue
+    [ -d "$dir" ] || continue
+    marker="$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$dir").$day"
+    [ -e "$marker" ] && continue
+    if pi_retired_today "$dir"; then : >"$marker"; continue; fi
+    pi_live_session "$dir" >/dev/null 2>&1 || continue
+    if pi_mailbox_send "$dir" "【pi-auto 夜间提醒】到 ${hm} 了（阈值 ${at}）：把手上这单收口——写清进度/待办（产物路径+关键数字），确认没有还在跑的前台命令，然后 auto_switch({action:\"off\", note:\"夜间收口\"})。本条只是提醒：不替你落盘，也不关会话。"; then
+      : >"$marker"
+      sent=$((sent+1))
+    fi
+  done < <(pi_projects_list)
+  [ "$sent" -gt 0 ] && pi_log "夜间提醒已投递 $sent 个目录"
+  return 0
+}
+
+# ---- 会话内计时器（人用入口）--------------------------------------------
+# 协议：**不写** timers/<pid>.json（那是会话插件独占的权威列表），只往 req/<pid>/ 丢请求文件，
+# 插件 ~3s 内合并（无锁、不抢写）。会话被杀就没人收请求（跨进程用 pi-auto schedule）。
+pi_timer_session_pid() { # <目录> → 本目录活着的托管会话 pid（取 updatedAt 最新）
+  local dir pid f best="" bestt="" t
+  dir="$(realpath -m -- "${1:-$PWD}" 2>/dev/null || printf '%s' "${1:-$PWD}")"
+  for f in "$PI_AUTO_AGENT_STATE"/session-*.json; do
+    [ -f "$f" ] || continue
+    pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
+    [ -n "$pid" ] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    [ "$(jq -r '.cwd // empty' "$f" 2>/dev/null)" = "$dir" ] || continue
+    t="$(jq -r '.updatedAt // ""' "$f" 2>/dev/null)"
+    if [ -z "$best" ] || [[ "$t" > "$bestt" ]]; then best="$pid"; bestt="$t"; fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
+pi_parse_after() { # 25m/90s/2h/150min/25分钟 → 秒（只吃相对时长；绝对时点归 schedule）
+  local s n u
+  s="$(printf '%s' "${1:-}" | sed 's/^+//' | tr '[:upper:]' '[:lower:]')"
+  n="$(printf '%s' "$s" | grep -oE '^[0-9]+' || true)"
+  [ -n "$n" ] || return 1
+  u="$(printf '%s' "$s" | sed -E 's/^[0-9]+[[:space:]]*//')"
+  case "$u" in
+    s|sec|secs|second|seconds|秒|秒钟) printf '%s' "$n" ;;
+    m|min|mins|minute|minutes|分|分钟) printf '%s' $((n*60)) ;;
+    h|hr|hrs|hour|hours|小时|钟头) printf '%s' $((n*3600)) ;;
+    d|day|days|天) printf '%s' $((n*86400)) ;;
+    *) return 1 ;;
+  esac
+}
+
+pi_timer_req() { # <pid> <json>；原子丢请求文件
+  local pid="$1" json="$2" d f
+  d="$PI_AUTO_AGENT_STATE/timers/req/$pid"
+  mkdir -p "$d" || return 1
+  f="$d/$(date +%s%N)-$$.json"
+  printf '%s\n' "$json" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+pi_timer_list() { # <pid> → id <TAB> 到点 <TAB> 来源 <TAB> 备注
+  local f="$PI_AUTO_AGENT_STATE/timers/$1.json"
+  [ -f "$f" ] || return 0
+  jq -r '.[] | [.id, ((.dueAt/1000|floor|localtime|strftime("%F %T")) // "?"), (.source // "?"), (.note // "")] | @tsv' "$f" 2>/dev/null
+}
+
 # ---- 清理 ------------------------------------------------------------------
 pi_cleanup() {
   local f pid

@@ -1,7 +1,7 @@
 // pi-auto 门禁：开关语义、续轮不丢别人的草稿、无轮次上限、abort/error 走 mailbox 轻推、
 // retired 当天不再拉起、正常退出才删状态。
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,8 +12,14 @@ import register, {
 	handoffContinuationText,
 	handoffCoolingDown,
 	handoffMode,
+	handoffNudgeText,
 	handoffStage,
 	handoffThreshold,
+	IDLE_NUDGE_DEFAULT_MS,
+	idleNudgeDelay,
+	idleNudgeMax,
+	idleNudgeMs,
+	idleNudgeText,
 	mechanicalBrief,
 	checkTodayWrite,
 	continuationText,
@@ -34,6 +40,7 @@ import register, {
 	slugFor,
 	statePath,
 	timersPath,
+	timersReqDir,
 	todayHash,
 	updatePlan,
 	writeTimers,
@@ -111,12 +118,19 @@ function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } =
 			return existsSync(real) ? readdirSync(real).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(real, f), "utf8"))) : [];
 		},
 		cleanup: () => {
+			// 先发 session_shutdown：把本 host 的 idle/计时器/轮询句柄同步清掉。
+			// 不清的话，前一个用例的 20ms 级 idle 句柄会在后面的用例里继续 writeState（同 pid）
+			// ⇒ 串测试地互相覆盖状态（关掉前只影响测试，但这是真实的存在长句柄问题）。
+			void emit("session_shutdown", { reason: "quit" }).catch(() => undefined);
 			delete process.env.PI_CODING_AGENT_DIR;
 			delete process.env.PI_AUTO_STATE_DIR;
 			delete process.env.PI_AUTO_MAILBOX_DIR;
 			delete process.env.PI_AUTO_SESSION_ID;
 			delete process.env.PI_AUTO_NUDGE_DELAY_MS;
 			delete process.env.PI_AUTO_BG_POLL_MS;
+			delete process.env.PI_AUTO_TIMER_POLL_MS;
+			delete process.env.PI_AUTO_IDLE_NUDGE;
+			delete process.env.PI_AUTO_IDLE_NUDGE_MAX;
 			delete process.env.PI_AUTO_HANDOFF;
 			delete process.env.PI_AUTO_HANDOFF_AT;
 			delete process.env.PI_AUTO_HANDOFF_COOLDOWN_MS;
@@ -166,32 +180,95 @@ test("默认开关：无人值守会话 on，手开会话 off", async () => {
 	}
 });
 
-test("续轮：开关 on 就 continue、无轮次上限、保留别人追加的 entries", async () => {
+test("不做 loop：开关 on 的 settle 不 continue，只排一次 idle 轻推（默认 5m）", async () => {
 	const host = createHost();
 	try {
 		await host.boot();
+		assert.equal(idleNudgeMs({}), IDLE_NUDGE_DEFAULT_MS);
+		assert.equal(idleNudgeMs({}), 5 * 60_000);
 		const other = { type: "custom_message", customType: "other-ext", content: "别的扩展的草稿", display: false };
 		const first = await host.settle("completed", [other]);
-		assert.equal(first.continue, true);
-		assert.equal(first.entries.length, 2);
-		assert.equal(first.entries[0], other);
-		assert.match(first.entries[1].content, /续轮 #1/);
+		assert.equal(first, undefined, "settle 不许再 continue（不做 loop）");
 		assert.equal(host.state().rounds, 1);
+		assert.ok(host.state().idleDueAt, "要排一次 idle 轻推");
+		assert.match(host.audit(), /"kind":"idle-armed"/);
+		assert.equal(host.inbox().length, 0, "没到点不许推");
 
-		for (let i = 0; i < 50; i += 1) await host.settle("completed");
-		assert.equal(host.state().rounds, 51);
-		assert.equal((await host.settle("completed")).continue, true);
-		assert.match(host.audit(), /"kind":"continue"/);
+		await host.settle("completed");
+		assert.equal(host.state().rounds, 2);
 	} finally {
 		host.cleanup();
 	}
+});
+
+test("idle 轻推：到点经 pi-mailbox 推一次，×3 退避、当天最多 3 次后闭嘴", async () => {
+	const host = createHost();
+	try {
+		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
+		process.env.PI_AUTO_IDLE_NUDGE_MAX = "3";
+		await host.boot();
+		await host.settle("completed");
+		for (let i = 0; i < 200 && host.inbox().length === 0; i += 1) await sleep(20);
+		assert.equal(host.inbox().length, 1, "idle 到点应推一次");
+		assert.match(host.inbox()[0].text, /idle 轻推 1\/3/);
+		assert.equal(host.state().idleNudges, 1);
+		assert.match(host.audit(), /idle-nudge/);
+		for (let i = 0; i < 400 && host.inbox().length < 3; i += 1) await sleep(30);
+		assert.equal(host.inbox().length, 3);
+		await sleep(300);
+		assert.equal(host.inbox().length, 3, "当天次数用尽后必须闭嘴（不做 loop）");
+		assert.match(host.audit(), /idle-exhausted/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("idle 轻推可关；有计时器等等待件时不叠推；重新 on 重置当天次数", async () => {
+	const host = createHost();
+	try {
+		process.env.PI_AUTO_IDLE_NUDGE = "0";
+		await host.boot();
+		await host.settle("completed");
+		assert.match(host.audit(), /idle-off/);
+		assert.equal(host.state().idleDueAt ?? null, null);
+
+		delete process.env.PI_AUTO_IDLE_NUDGE;
+		await host.callTool("auto_timer", { action: "set", after: "1h", note: "等批" });
+		await host.settle("completed");
+		assert.match(host.audit(), /timer-wait/);
+		assert.equal(host.state().idleDueAt ?? null, null, "有等待件就不排 idle");
+
+		// 新证据（计时器到点）与人工重新 on 都把当天次数归零
+		await host.callTool("auto_switch", { action: "on" });
+		assert.match(host.audit(), /idle-reset/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("idle 纯函数：时长解析、上限、退避阶梯", () => {
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "25m" }), 25 * 60_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "off" }), 0);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "乱写" }), IDLE_NUDGE_DEFAULT_MS);
+	assert.equal(idleNudgeMax({}), 3);
+	assert.equal(idleNudgeMax({ PI_AUTO_IDLE_NUDGE_MAX: "0" }), 0);
+	assert.equal(idleNudgeDelay(0, 1_000, 3), 1_000);
+	assert.equal(idleNudgeDelay(1, 1_000, 3), 3_000);
+	assert.equal(idleNudgeDelay(2, 1_000, 3), 9_000);
+	assert.equal(idleNudgeDelay(3, 1_000, 3), null, "用尽＝null（不再排）");
+	assert.equal(idleNudgeDelay(0, 0, 3), null);
+	assert.match(idleNudgeText(2, 3, 15), /idle 轻推 2\/3/);
+	assert.match(idleNudgeText(2, 3, 15), /15 分钟/);
+	assert.match(handoffNudgeText(36, 35, 1), /交接线/);
+	assert.match(handoffNudgeText(36, 35, 2), /升级/);
 });
 
 test("agent 自己 off = 收工：写 retired、不再续轮、退出删状态（服务当天不再拉起）", async () => {
 	const host = createHost({ cwd: "/tmp/proj-off" });
 	try {
 		await host.boot();
-		assert.equal((await host.settle("completed")).continue, true);
+		assert.equal(await host.settle("completed"), undefined, "不做 loop：settle 不续轮");
 		const off = await host.callTool("auto_switch", { action: "off", note: "做完了" });
 		assert.match(off.content[0].text, /keepAlive=false/);
 		assert.equal(host.state().keepAlive, false);
@@ -578,9 +655,10 @@ test("计时器排着时 settle 不空转续轮（timer-wait），到点后走 m
 		assert.equal(readTimers().length, 0, "触发后从磁盘清掉");
 		assert.match(host.audit(), /timer-fired/);
 
-		// 没有计时器后恢复正常续轮
+		// 等待件到了也不续轮（不做 loop）；到点后的下一轮 settle 重新排 idle 轻推
 		const next = await host.settle("completed");
-		assert.ok(next && next.continue === true);
+		assert.equal(next, undefined);
+		assert.match(host.audit(), /"kind":"idle-armed"/);
 	} finally {
 		host.cleanup();
 	}
@@ -600,6 +678,56 @@ test("重启/重启会话后：过期的计时器立刻叫一次，没到点的�
 		assert.deepEqual(readTimers().map((t) => t.id), ["tm-future"]);
 		await host.shutdown("quit");
 		assert.equal(readTimers().length, 0, "退出时清掉本进程的计时器");
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("/timer 命令（TUI 用户入口）：set / list / cancel，落同一份 timers/<pid>.json", async () => {
+	const host = createHost();
+	try {
+		await host.boot();
+		const notes = [];
+		host.ctx.ui.notify = (m) => notes.push(m);
+		await host.commands.timer.handler("25m 看批进度", host.ctx);
+		assert.equal(readTimers().length, 1);
+		assert.equal(readTimers()[0].source, "tui");
+		assert.match(readTimers()[0].note, /看批进度/);
+		assert.match(notes.at(-1), /计时器已排/);
+		assert.match(host.audit(), /"source":"tui"/);
+
+		await host.commands.timer.handler("list", host.ctx);
+		assert.match(notes.at(-1), /本会话计时器（1 个）/);
+
+		await host.commands.timer.handler("cancel all", host.ctx);
+		assert.equal(readTimers().length, 0);
+		assert.match(notes.at(-1), /已取消 1 条/);
+
+		await host.commands.timer.handler("明天早上", host.ctx);
+		assert.equal(readTimers().length, 0, "认不出的时长不落盘");
+		assert.match(notes.at(-1), /用法/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("pi-auto timer（CLI）：请求文件由会话接管（无锁、不抢写权威列表）", async () => {
+	const host = createHost();
+	try {
+		process.env.PI_AUTO_TIMER_POLL_MS = "20";
+		await host.boot();
+		const dir = timersReqDir();
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "1-req.json"), JSON.stringify({ action: "set", dueAt: Date.now() + 60_000, note: "CLI 排的", source: "cli" }));
+		for (let i = 0; i < 100 && readTimers().length === 0; i += 1) await sleep(20);
+		assert.equal(readTimers().length, 1, "请求要合并进权威列表");
+		assert.equal(readTimers()[0].source, "cli");
+		assert.match(host.audit(), /"source":"cli"/);
+		assert.equal(readdirSync(dir).filter((f) => f.endsWith(".json")).length, 0, "请求文件用后即删");
+
+		writeFileSync(join(dir, "2-req.json"), JSON.stringify({ action: "cancel", id: "all", source: "cli" }));
+		for (let i = 0; i < 100 && readTimers().length !== 0; i += 1) await sleep(20);
+		assert.equal(readTimers().length, 0, "cancel 请求也要生效");
 	} finally {
 		host.cleanup();
 	}
@@ -704,25 +832,27 @@ test("mechanicalBrief：只写仓内可核实事实（指针/提交/工作树）
 	assert.ok(calls.some((c) => c.startsWith("git status --short")));
 });
 
-test("无人值守会话：上下文到线就把续轮换成交接指令（两次后升级）", async () => {
+test("无人值守会话：上下文到线经 mailbox 提醒交接（不强制续轮，两次后升级）", async () => {
 	const host = createHost({ boot: true });
 	try {
+		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "0";
 		await host.boot();
 		host.setPercent(20);
-		const normal = await host.settle("completed");
-		assert.ok(normal?.continue === true);
-		assert.match(normal.entries.at(-1).content, /续轮/);
+		assert.equal(await host.settle("completed"), undefined);
+		assert.equal(host.inbox().length, 0, "没到线不提醒");
 
 		host.setPercent(36);
-		const first = await host.settle("completed");
-		assert.ok(first?.continue === true, "第一次到线要 continue 给模型交接的机会");
-		assert.equal(first.entries.at(-1).customType, "pi-auto-handoff");
-		assert.match(first.entries.at(-1).content, /交接线/);
-		assert.match(host.audit(), /handoff-remind/);
+		assert.equal(await host.settle("completed"), undefined, "提醒交接也不许强制续轮");
+		assert.equal(host.inbox().length, 1);
+		assert.match(host.inbox()[0].text, /交接线/);
+		assert.match(host.audit(), /handoff-nudge/);
 		assert.equal(host.state().handoffReminders, 1);
+		assert.equal(host.state().idleDueAt ?? null, null, "交接提醒优先，不叠 idle 轻推");
 
-		const second = await host.settle("completed");
-		assert.match(second.entries.at(-1).content, /升级/);
+		await host.settle("completed");
+		assert.equal(host.inbox().length, 2);
+		// 两条消息可能落在同一毫秒 ⇒ inbox 目录顺序不可靠，按正文集合断言
+		assert.match(host.inbox().map((m) => m.text).join("\n"), /升级/);
 		assert.equal(host.state().handoffReminders, 2);
 	} finally {
 		host.cleanup();
@@ -732,17 +862,20 @@ test("无人值守会话：上下文到线就把续轮换成交接指令（两�
 test("交接后缩回低水位：重新武装（不会一直催）", async () => {
 	const host = createHost({ boot: true });
 	try {
+		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "0";
 		await host.boot();
 		host.setPercent(36);
 		await host.settle("completed");
+		assert.equal(host.inbox().length, 1);
 		host.setPercent(12);
 		await host.settle("completed");
 		assert.match(host.audit(), /handoff-rearm/);
 		assert.equal(host.state().handoffStage, 0);
 		assert.equal(host.state().handoffReminders, 0);
 		host.setPercent(40);
-		const again = await host.settle("completed");
-		assert.match(again.entries.at(-1).content, /交接线/);
+		await host.settle("completed");
+		assert.equal(host.inbox().length, 2);
+		assert.match(host.inbox().map((m) => m.text).join("\n"), /交接线/);
 	} finally {
 		host.cleanup();
 	}
@@ -794,9 +927,9 @@ test("auto 模式但没装 pi-agent-handoff ⇒ 退回提醒（不派不存在�
 		process.env.PI_AUTO_HANDOFF = "auto";
 		await host.boot();
 		host.setPercent(37);
-		const out = await host.settle("completed");
-		assert.ok(out?.continue === true, "退回 remind：continue 让模型自己交接");
-		assert.match(out.entries.at(-1).content, /交接线/);
+		assert.equal(await host.settle("completed"), undefined);
+		assert.equal(host.inbox().length, 1, "退回 remind：提醒走 mailbox，不强制续轮");
+		assert.match(host.inbox()[0].text, /交接线/);
 		await host.settled(false);
 		assert.equal(host.sent.length, 0);
 	} finally {
@@ -860,26 +993,40 @@ test("收工标记绑的是会话+工单（不是目录）：写 sessionId/scope
 	}
 });
 
-test("交接冷却：刚交接完同一进程换会话不再乒乓（阈值低于新会话基线也不会无限换）", async () => {
+test("交接冷却：刚提醒完同一进程换会话不再乒乓（阈值低于新会话基线也不会无限换）", async () => {
 	const host = createHost({ boot: true });
 	try {
 		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "600000";
 		await host.boot();
 		host.setPercent(36);
-		const first = await host.settle("completed");
-		assert.match(first.entries.at(-1).content, /交接线/);
-		assert.ok(host.state().lastHandoffAt, "要记下交接时刻");
+		await host.settle("completed");
+		assert.equal(host.inbox().length, 1);
+		assert.ok(host.state().lastHandoffAt, "要记下提醒时刻");
 
-		// 交接出来的新会话：基线仍超线 ⇒ 冷却期内只走普通续轮，不再要求交接
-		const second = await host.settle("completed");
-		assert.match(second.entries.at(-1).content, /续轮/);
-		assert.doesNotMatch(second.entries.at(-1).content, /交接线/);
+		// 交接出来的新会话：基线仍超线 ⇒ 冷却期内不再提醒
+		await host.settle("completed");
+		assert.equal(host.inbox().length, 1, "冷却期内不再提醒");
 		assert.match(host.audit(), /handoff-cooldown/);
 
-		// 冷却可以设 0（自测/调试口径）⇒ 立刻又能交接
+		// 冷却可以设 0（自测/调试口径）⇒ 立刻又能提醒
 		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "0";
-		const third = await host.settle("completed");
-		assert.match(third.entries.at(-1).content, /交接线/);
+		await host.settle("completed");
+		assert.equal(host.inbox().length, 2);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("冷却默认值不会被空环境变量吃掉（Number(\"\")===0 的坑）", async () => {
+	const host = createHost({ boot: true });
+	try {
+		await host.boot();
+		host.setPercent(36);
+		await host.settle("completed");
+		assert.equal(host.inbox().length, 1);
+		await host.settle("completed");
+		assert.equal(host.inbox().length, 1, "未设 PI_AUTO_HANDOFF_COOLDOWN_MS ⇒ 默认 10 分钟冷却生效");
+		assert.match(host.audit(), /handoff-cooldown/);
 	} finally {
 		host.cleanup();
 	}

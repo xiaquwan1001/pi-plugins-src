@@ -1,5 +1,30 @@
 # CHANGELOG
 
+## 0.9.0 (2026-12-05)
+
+**口径变更：不做 loop。** 依据是用户当天给的 5 项能力清单（见 `SCOPE.md`）：idle 超时 nudge / 计时器三入口 /
+次日预约 / 上下文阈值提醒交接 / 夜间提醒收盘；明确不要「消息刚结束就唤醒」的续轮。
+
+- `agent_before_settle` 不再返回 `continue: true`（去掉无轮次上限的续轮）。`auto_switch on` 的语义收窄为
+  「允许本会话被 idle 轻推唤醒」；`off` 仍是唯一收工信号（retired + 工单指纹不变）。
+- 新增 **idle 轻推**：settle 后排一个 watchdog，到点经 pi-mailbox 推一条；`PI_AUTO_IDLE_NUDGE`（默认 5m）、
+  `PI_AUTO_IDLE_NUDGE_MAX`（默认 3/天，间隔 ×3 退避：5m/15m/45m，用尽即闭嘴 audit `idle-exhausted`）。
+  有 `auto_timer`/`auto_bg` 在等 ⇒ 不排（`timer-wait`）；交接提醒优先；计时器到点/后台命令结束/人重新 on 会把当天预算归零。
+- 交接提醒改走 mailbox（`handoff-nudge`），不再为了「让模型有机会交接」注入一轮；`PI_AUTO_HANDOFF=auto` 保持原样。
+- 新增 **TUI `/timer`**：`/timer 25m 备注` / `/timer list` / `/timer cancel <id|all>`。
+- 新增 **CLI `pi-auto timer`**：`set/list/cancel [-C 目录]`。人侧不写 `timers/<pid>.json`（插件独占），
+  只往 `timers/req/<pid>/` 丢请求文件，插件每 `PI_AUTO_TIMER_POLL_MS`（默认 3s）合并；无锁、不抢写。
+  CLI 通过 `session-<pid>.json` 找该目录活着的会话 pid。
+- 新增 **夜间收盘提醒**（daemon 侧 `pi_night_remind`）：`PI_AUTO_NIGHT_REMIND`（默认 `23:30`，空/`0`/off 关），
+  到点给「enabled + 今天未 retired + 有活会话」的目录发一条 mailbox 提醒；marker 每目录每天一次；
+  **不写 retired、不杀会话、不替 agent 落盘**（与 pi 原生会话存储不冲突）。
+- 修 bug：`PI_AUTO_HANDOFF_COOLDOWN_MS` 未设置时 `Number("") === 0` ⇒ 默认冷却实际为 0（文档写的是 10 分钟）。
+  现在未设置/非法值回落到 10 分钟，并有回归测试。
+- `parseAfter` 支持 `ms/毫秒`（测试与排障用）。
+- 测试：34 → 40 条（不 loop / idle 阶梯与用尽 / 有等待件不叠推 / 重置预算 / `/timer` 三动作 /
+  CLI 请求文件合并与取消 / 冷却默认值）；`test/lib.test.sh` 新增 `pi_parse_after`、`pi_timer_*`、`pi_night_remind`
+  （关、已收工记 marker、无会话不记）。`npm run validate` 全绿；e2e 侧只跑单测与 shell 门禁。
+
 ## 0.8.2 (2026-12-05)
 
 - 修噪音：会话自己 `off` 之后（当天已有 `retired`），手开会话分支不再弹「上下文 ≥ 阈值，该交接」的

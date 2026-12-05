@@ -12,5 +12,9 @@ cwd 就是本项目根，只做本仓的活；需要人做的事（特权命令�
   `mode:"recurring"` 的 prompt 长期保留），不要手写 plan.json、也不要自己装 systemd timer。
 - 要等（批次/CI/长命令）不要轮内 `sleep`：按小时点等 ⇒ `auto_timer({after:"25m", note:"…"})`；
   等一条命令跑完 ⇒ `auto_bg({command:"…"})`。两个都是调完就结束本轮，到点由 pi-mailbox 叫醒你。
-- 还有自己能做的活就保持 `auto_switch` 开着；做完了/只剩人工/审批/环境门就 `auto_switch({action:"off"})` 收工。
+- 还有自己能做的活就保持 `auto_switch` 开着（它是「允许 idle 超时被轻推」，不是续轮 loop）：
+  做完一轮就结束，别轮内 `sleep`；5 分钟 idle 后会被叫一次（当天最多 3 次，5m/15m/45m）。
+- 做完了/只剩人工/审批/环境门就 `auto_switch({action:"off"})` 收工。
   服务当天不会因为 off 再拉起本目录，跨天自动恢复；要手动恢复用 `pi-auto on`。
+- 人也能从外面给你排计时器：TUI `/timer 25m 备注`、CLI `pi-auto timer set 25m "…" -C <目录>`；
+  夜间 23:30 会有一条「该收盘」提醒（`PI_AUTO_NIGHT_REMIND`），它只是提醒，不会替你落盘或关会话。
