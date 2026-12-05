@@ -4,8 +4,6 @@ import test from "node:test";
 import contextMeter, { crossed, report, verdict } from "../extensions/pi-context-meter.ts";
 import { createHost } from "./harness.mjs";
 
-const pct = (n) => `ctx ${n}%`;
-
 // ---------------------------------------------------------------- 判定单元
 
 test("crossed: 阈值边界", () => {
@@ -110,7 +108,7 @@ test("未知读数时既不注入也不崩", async () => {
   await host.call("session_start", {});
   await host.turn();
   assert.equal(host.sent.length, 0);
-  assert.equal(host.status["pi-context-meter"], "ctx ?");
+  assert.equal(host.status["pi-context-meter"], undefined, "未知读数不写状态条（footer 自己会显示）");
   host.cleanup();
 });
 
@@ -137,13 +135,23 @@ test("/context 给出同一组数字 + 已注入阈值", async () => {
   host.cleanup();
 });
 
-test("状态条写百分比，未知写 ctx ?", async () => {
-  const host = createHost(contextMeter, { tokens: 50_000, contextWindow: 100_000 });
+test("状态条不重复当前上下文长度：只在跨阈值后标 ctx ≥40% ⚠，其余清空", async () => {
+  // 原生 footer 已有 `18.7%/1.0M`，状态条再写 `ctx 18.7%` 是重复（用户 2026-12-05）
+  const host = createHost(contextMeter, { tokens: 18_700, contextWindow: 100_000 });
   await host.call("session_start", {});
-  assert.equal(host.status["pi-context-meter"], pct(50));
+  assert.equal(host.status["pi-context-meter"], undefined, "未到阈值 ⇒ 不占状态条");
+
+  host.setUsage(41_000);
+  await host.turn();
+  assert.equal(host.status["pi-context-meter"], "ctx ≥40% ⚠");
+
+  host.setUsage(70_000);
+  await host.turn();
+  assert.equal(host.status["pi-context-meter"], "ctx ≥60% ⚠", "显示已触发过的最高阈值，不写当前百分比");
+
   host.setUsage(null);
   await host.call("turn_end", { outcome: "completed", message: { role: "assistant", content: [] }, entries: [] });
-  assert.equal(host.status["pi-context-meter"], "ctx ?");
+  assert.equal(host.status["pi-context-meter"], undefined, "未知读数也清空");
   host.cleanup();
 });
 

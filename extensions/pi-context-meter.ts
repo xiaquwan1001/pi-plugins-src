@@ -172,11 +172,16 @@ export default function contextMeterExtension(pi: ExtensionAPI, options: Context
 
   const paint = (ctx: ExtensionContext): void => {
     const s = snapshot(ctx);
-    if (!s.known) {
-      ctx.ui.setStatus?.(STATUS_KEY, "ctx ?");
-      return;
-    }
-    ctx.ui.setStatus?.(STATUS_KEY, `ctx ${s.percent}%`);
+    // 原生 footer 已经显示 `已用/窗口 41%/1.0M`，状态条**不再重复当前百分比**（用户 2026-12-05）。
+    // 只在「已跨过某条阈值且还没重新武装」时留一个可操作标记；其余情况/未知读数都清掉这一段。
+    const active =
+      s.known && s.percent !== null
+        ? [...fired]
+            .filter((t) => (s.percent as number) >= t)
+            .sort((a, b) => a - b)
+            .pop()
+        : undefined;
+    ctx.ui.setStatus?.(STATUS_KEY, active === undefined ? undefined : `ctx ≥${active}% ⚠`);
   };
 
   /** 过阈值就注入一条；掉回 REARM_DROP 以下则重新武装。返回注入的阈值（没注入返回 null）。 */
