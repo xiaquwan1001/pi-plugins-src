@@ -77,7 +77,10 @@ export const ENV_KEYS: Record<string, { key?: string[]; zone?: string[] }> = {
 /** libsecret attribute set used for every pi web-search credential. */
 export const KEYRING_SERVICE = "pi web-search";
 
-const keyringCache = new Map<string, string | undefined>();
+const keyringCache = new Map<string, string>();
+
+/** `secret-tool lookup` 的注入点（单测用假实现，不必装 libsecret）。 */
+export type KeyringLookupFn = (providerId: string, kind: "key" | "zone") => string | undefined;
 
 /** WEBSEARCH_KEYRING=0/false/off disables all keyring access. */
 export function keyringEnabled(): boolean {
@@ -89,24 +92,37 @@ function keyringAttrs(providerId: string, kind: "key" | "zone"): string[] {
 	return ["service", KEYRING_SERVICE, "provider", providerId, "field", kind === "key" ? "apiKey" : "zone"];
 }
 
-/** Read a credential from the system keyring (secret-tool lookup). Memoised per process. */
-export function keyringLookup(providerId: string, kind: "key" | "zone"): string | undefined {
-	const cacheKey = `${providerId}:${kind}`;
-	if (keyringCache.has(cacheKey)) return keyringCache.get(cacheKey);
-	let value: string | undefined;
-	if (keyringEnabled()) {
-		try {
-			const out = execFileSync("secret-tool", ["lookup", ...keyringAttrs(providerId, kind)], {
-				encoding: "utf8",
-				timeout: 5000,
-				stdio: ["ignore", "pipe", "ignore"],
-			}).trim();
-			if (out) value = out;
-		} catch {
-			value = undefined; // secret-tool missing / no entry / no session bus
-		}
+function secretToolLookup(providerId: string, kind: "key" | "zone"): string | undefined {
+	try {
+		const out = execFileSync("secret-tool", ["lookup", ...keyringAttrs(providerId, kind)], {
+			encoding: "utf8",
+			timeout: 5000,
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+		return out || undefined;
+	} catch {
+		return undefined; // secret-tool missing / no entry / locked keyring / no session bus
 	}
-	keyringCache.set(cacheKey, value);
+}
+
+/**
+ * Read a credential from the system keyring (`secret-tool lookup`).
+ *
+ * Only a **hit** is memoised: a miss can be transient (locked keyring, no session bus yet, secret-tool
+ * installed later), and caching `undefined` meant one failed lookup poisoned the whole process until
+ * `/reload`. Hits still skip the subprocess for the rest of the process lifetime.
+ */
+export function keyringLookup(
+	providerId: string,
+	kind: "key" | "zone",
+	lookup: KeyringLookupFn = secretToolLookup,
+): string | undefined {
+	const cacheKey = `${providerId}:${kind}`;
+	const cached = keyringCache.get(cacheKey);
+	if (cached !== undefined) return cached;
+	if (!keyringEnabled()) return undefined;
+	const value = lookup(providerId, kind);
+	if (value) keyringCache.set(cacheKey, value);
 	return value;
 }
 

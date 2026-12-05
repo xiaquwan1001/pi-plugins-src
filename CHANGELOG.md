@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 — 2026-12-05
+
+- **响亮失败（不再毒化进程）**：keyring 查不到凭据（keyring 被锁 / 无 session bus / 暂未装 `secret-tool`）不再被永久缓存。
+  谁会看到：同一进程里的下一次凭据解析会**重新查** keyring（`keyringCache` 只缓存命中值），
+  所以把 keyring 解锁/装上 `secret-tool` 之后无需 `/reload` 就能用上凭据；没配到 key 的供应商仍会像以前一样
+  在 `providerSummary` 里说清缺什么。
+- **代价（负缓存去掉后的）**：每次凭据解析未命中时都会**同步 fork 一次 `secret-tool`**（本机 ≈8ms/次；
+  7 个供应商 × key+zone 的列表合计 ≈110ms；keyring 被锁时每格最长等到 5s 超时）。
+  嫌慢的话：`WEBSEARCH_KEYRING=0`（或 `false`/`off`/`no`）可以**整体关掉 keyring**，
+  凭据改走 `~/.pi/agent/web-search.env` / 进程 env，与以前一样一次都不 fork。
+
 ## 0.2.0 — 2026-12-05
 
 - 补上本仓的第一批**行为测试**（16 条，`npm test`）：错误分类、候选排序、解析、格式化，
