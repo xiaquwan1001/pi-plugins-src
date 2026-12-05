@@ -82,7 +82,7 @@ audit.log           一行一条 JSON 审计
 | 边界 | 要求 | 现状 |
 |---|---|---|
 | **不做 loop** | 不要「消息一结束就唤醒」的无节制续轮；只要 单次计时 + idle 超时 nudge + 交接提醒 | ✅ v0.9.0 已改：settle 不再 `continue`；idle 轻推 5m 起、×3 退避、当天最多 3 次（用尽即闭嘴） |
-| 上下文阈值不内部实现 | 阈值/百分比属于原子工具（宿主 `ctx.getContextUsage()` / `context_usage`），pi-auto 只消费数字 | ✅ 合规（只调宿主 API，未自算 token、未读 pi-context-meter 内部） |
+| 上下文阈值不内部实现 | 阈值/百分比属于原子工具（宿主 `ctx.getContextUsage()` / `context_usage`），pi-auto 只消费数字 | ✅ 合规（只调宿主 API，未自算 token、未读 pi-context-readout 内部） |
 | nudge 投递通道不内部实现 | 投递由 `pi-mailbox` 完成，本仓只写 `inbox/<pid>/*.json` | ✅ 合规（`enqueueMailbox:213` 只落文件，不 `sendUserMessage`） |
 | 不强制上下文交接 | 只提醒/给草稿；`session_handoff` 由 agent/用户决定 | ✅ 合规（唯一例外是 opt-in `PI_AUTO_HANDOFF=auto`，默认 `remind`） |
 | 不强制夜间落盘 | 与 pi 原生会话存储冲突，只提醒 | ✅ 合规（本就没实现，退役了夜间硬截断） |
