@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布
+## 0.9.4 (2026-12-05)
 
 - 修：**用户主动中断（Esc）不再被轻推回去**。旧逻辑 `agent_settled.aborted` 也 `scheduleNudge`，
   于是「按 Esc 停 → 15s 后被 mailbox 轻推继续推进 → 再按 Esc → 30s 后又一条」形成推-停循环
