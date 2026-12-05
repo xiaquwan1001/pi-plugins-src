@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.9.2 (2026-12-05)
+
+- 修：`/reload` 不再拆掉本会话的计时器。旧判据是「只有 `reason=new` 保留」，`reload` 落到
+  `writeTimers([])` 分支 ⇒ 一次 reload 把排着的 `auto_timer` 全清空（实测 14:54 排的唤醒被 14:58 的 reload 吃掉）。
+  现在只有 `quit`（进程真退出）才清；`reload`/`new`/`resume`/`fork` 都保留，新实例在 `session_start` 从磁盘重新 arm。
+
 ## 0.9.1 (2026-12-05)
 
 - 底栏状态段带出「在等什么」：`auto on #12 tm2@15:06 bg1`（开关 + 本轮计数 + 排着的计时器数/最早到点 +

@@ -2106,8 +2106,9 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(bgPoller);
 			bgPoller = undefined;
 		}
-		// 进程真退出才丢计时器；/new 或交接（reason=new）是同一进程换会话，计时器要留着
-		if (event.reason !== "new") writeTimers([]);
+		// 进程真退出（quit）才丢计时器；`/reload`、`/new`、交接、resume/fork 都是同一进程换实例，
+		// 计时器要留着：新实例的 session_start 从磁盘重新 arm（reload 曾把计时器拆掉）。
+		if (event.reason === "quit") writeTimers([]);
 		if (!state) return;
 		audit({ kind: "session-end", cwd: state.cwd, rounds: state.rounds, keepAlive: state.keepAlive, reason: event.reason });
 		if (!state.keepAlive) {

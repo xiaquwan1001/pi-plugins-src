@@ -950,6 +950,8 @@ test("交接（reason=new）不丢计时器；真退出才清；死 pid 的孤�
 		assert.equal(readTimers().length, 1, "启动时恢复");
 		await host.shutdown("new");
 		assert.equal(readTimers().length, 1, "换会话不是退出，计时器留着");
+		await host.shutdown("reload");
+		assert.equal(readTimers().length, 1, "/reload 不是退出，计时器留着（曾在这里被拆掉）");
 		await host.shutdown("quit");
 		assert.equal(readTimers().length, 0, "真退出清掉");
 
