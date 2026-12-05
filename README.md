@@ -5,6 +5,10 @@
 2026-12-05 二次口径（见 `SCOPE.md`）：**不做 loop**。`auto_switch on` 只表示「允许本会话被 idle 超时轻推」，
 settle 时不再 `continue: true`；轻推、交接提醒、计时器到点、夜间收盘提醒**全部只走 pi-mailbox**。
 
+![cli](docs/demo.png)
+
+*实机截图：`pi-auto plan list` + `pi-auto status`（开关/项目/今日补充/预约/夜间提醒/守护进程）。*
+
 1. **服务** `pi-auto.service` → `pi-auto-daemon`：开机/常驻读 `plan.json` 里用户选中的项目目录，
    缺 agent 就拉起一个；每个 tick 清掉昨天的「今日补充」，把今天的补充通过 `pi-mailbox` 注入，
    到点（默认 23:30）给还在跑的无人值守会话发一条**夜间收盘提醒**（只提醒，不落盘/不关会话）。
