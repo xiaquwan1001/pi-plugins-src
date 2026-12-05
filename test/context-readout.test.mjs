@@ -66,6 +66,19 @@ test("40% 自动注入一次，且不触发新回合（deliverAs followUp / 无 
   host.cleanup();
 });
 
+test("只在 settle 边界跨过阈值时也要真注入：不得只标记已提示（2026-12-05 审计）", async () => {
+  const host = createHost(contextReadout, { tokens: 10_000, contextWindow: 100_000 });
+  await host.call("session_start", {});
+  host.setUsage(45_000);
+  await host.call("agent_before_settle", {}); // 首个看到阈值的钩子是 settle
+  assert.equal(host.sent.length, 1, "settle 也走同一条注入路径");
+  assert.equal(host.sent[0].message.details.threshold, 40);
+  host.setUsage(46_000);
+  await host.turn();
+  assert.equal(host.sent.length, 1, "同一阈值仍只提示一次");
+  host.cleanup();
+});
+
 test("同一阈值不重复注入", async () => {
   const host = createHost(contextReadout, { tokens: 41_000, contextWindow: 100_000 });
   await host.call("session_start", {});

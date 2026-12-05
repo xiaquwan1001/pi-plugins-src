@@ -67,7 +67,7 @@ function snapshot(ctx: ExtensionContext): Snapshot {
   }
   const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown";
   const tokens = usage?.tokens ?? null;
-  // 窗口一律跟随 provider 配置（custom-providers.json → better-custom-provider）：
+  // 窗口一律跟随 provider 配置（~/.pi/agent/models.json 的 contextWindow，2026-12-05 起为原生格式）：
   // 先用 ctx.getContextUsage() 报的窗口，缺失/为 0 时退回当前 model 的 contextWindow。
   // 插件自己**不持有**任何窗口常量，改窗口只改 provider 那一处。
   const contextWindow = usage?.contextWindow || ctx.model?.contextWindow || 0;
@@ -184,13 +184,16 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     ctx.ui.setStatus?.(STATUS_KEY, active === undefined ? undefined : `ctx ≥${active}% ⚠`);
   };
 
-  /** 过阈值就注入一条；掉回 REARM_DROP 以下则重新武装。返回注入的阈值（没注入返回 null）。 */
-  const check = (ctx: ExtensionContext): { injected: number | null; snap: Snapshot } => {
+  /**
+   * 观测 + 重新武装 + 算「该注入哪条阈值」，但**不改** `fired` 状态。
+   * 只有真正发出提示的调用方才能 `claim()`（2026-12-05 审计：settle 只观测不注入，
+   * 旧版让它在 `check()` 里标记 fired ⇒ 阈值被静默吃掉，该会话再也不提示）。
+   */
+  const observe = (ctx: ExtensionContext): { target: number | null; hit: number | null; snap: Snapshot } => {
     const s = snapshot(ctx);
     paint(ctx);
-
     debug(`check known=${s.known} tokens=${s.tokens} window=${s.contextWindow} pct=${s.percent} fired=[${[...fired]}] thresholds=[${thresholds}]`);
-    if (!s.known) return { injected: null, snap: s };
+    if (!s.known) return { target: null, hit: null, snap: s };
     const percent = s.percent as number;
 
     // 压缩/切模型导致百分比回落 ⇒ 重新武装（否则一次会话只会提示一次，压缩后就再也不提示）
@@ -201,11 +204,38 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
 
     const hit = crossed(percent, thresholds);
     const target = hit === null ? null : [...thresholds].filter((t) => t <= hit && !fired.has(t)).pop() ?? null;
-    if (target === null) return { injected: null, snap: s };
+    return { target, hit, snap: s };
+  };
 
+  /** 标记「这批阈值已提示过」。必须与真正发出提示成对调用。 */
+  const claim = (hit: number | null): void => {
+    if (hit === null) return;
     // 一次只注入最高那条（跨 40→80 时不必补发中间两条）
-    for (const t of thresholds) if (t <= hit!) fired.add(t);
-    return { injected: target, snap: s };
+    for (const t of thresholds) if (t <= hit) fired.add(t);
+  };
+
+  /** 过阈值就注入一条（先 claim 再发；发失败有降级提示，不把额度白烧掉）。返回注入的阈值。 */
+  const checkAndInject = (ctx: ExtensionContext): number | null => {
+    const { target, hit, snap } = observe(ctx);
+    if (target === null) return null;
+    claim(hit);
+    try {
+      pi.sendMessage(
+        {
+          customType: STATE_KEY,
+          content: notice(snap, target, meaning),
+          display: true,
+          details: { threshold: target, percent: snap.percent, tokens: snap.tokens, contextWindow: snap.contextWindow },
+        },
+        { deliverAs: "followUp" },
+      );
+      debug(`inject ok threshold=${target} pct=${snap.percent}`);
+    } catch (err) {
+      debug(`inject FAILED threshold=${target} err=${String(err)}`);
+      // sendMessage 在不同宿主版本里可能拒绝空闲态投递：降级成 TUI 提示，绝不抛给 agent
+      ctx.ui.notify(notice(snap, target, meaning), "info");
+    }
+    return target;
   };
 
   pi.registerTool({
@@ -240,28 +270,12 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
 
   // 每个 assistant 回合结束检查一次：过了阈值就注入（不触发新回合）
   pi.on("turn_end", async (_event, ctx) => {
-    const { injected, snap } = check(ctx);
-    if (injected === null) return;
-    try {
-      pi.sendMessage(
-        {
-          customType: STATE_KEY,
-          content: notice(snap, injected, meaning),
-          display: true,
-          details: { threshold: injected, percent: snap.percent, tokens: snap.tokens, contextWindow: snap.contextWindow },
-        },
-        { deliverAs: "followUp" },
-      );
-      debug(`inject ok threshold=${injected} pct=${snap.percent}`);
-    } catch (err) {
-      debug(`inject FAILED threshold=${injected} err=${String(err)}`);
-      // sendMessage 在不同宿主版本里可能拒绝空闲态投递：降级成 TUI 提示，绝不抛给 agent
-      ctx.ui.notify(notice(snap, injected, meaning), "info");
-    }
+    checkAndInject(ctx);
   });
 
+  // settle 边界再查一次：只走同一条注入路径（不能只 observe —— 那会把阈值标记成已提示却不发）
   pi.on("agent_before_settle", async (_event, ctx) => {
-    check(ctx);
+    checkAndInject(ctx);
     return {};
   });
 
@@ -275,5 +289,4 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
   });
 
   // 供测试/调试：强制把已触发集合清空
-  (pi as unknown as { __contextReadout?: unknown }).__contextReadout = { reset, fired, thresholds, meaning };
-}
+  (pi as unknown as { __contextReadout?: unknown }).__contextReadout = { reset, fired, thresholds, meaning };}
