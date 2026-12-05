@@ -219,4 +219,42 @@ rm -f "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)"
 PI_AUTO_NIGHT_REMIND=00:00 pi_night_remind
 if [ -e "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)" ]; then fail "没有托管会话时不该记 marker"; fi
 
+# ---- 交棒兜底：宣布了 handoff 但进程在派发前就没了 --------------------------
+renew_dir="$HOME/renew-repo"
+mkdir -p "$renew_dir/.pi/plans"
+touch "$renew_dir/AGENTS.md" "$renew_dir/TODO.md"
+dead_pid=999997          # 不可能存在的 pid（kill -0 必失败）
+day="$(date +%F)"
+now="$(date -Iseconds)"
+mk_state() { # <pid> <phase> <day> <boot> <file>
+  jq -n --arg pid "$1" --arg dir "$renew_dir" --arg ph "$2" --arg d "$3" --argjson boot "$4" \
+    --arg t "$now" '{pid:($pid|tonumber),cwd:$dir,slug:"renew-repo",sessionId:"s",boot:$boot,
+      keepAlive:($ph=="renew"),rounds:3,outcome:"completed",phase:$ph,startedAt:$t,updatedAt:$t,
+      renewDate:$d,renewCount:1,renewDone:["完成批次一：lane A/B 收口"],lastRenewAt:$t}' > "$5"
+}
+mk_state "$dead_pid" renew "$day" true "$PI_AUTO_AGENT_STATE/session-$dead_pid.json"
+brief="$(pi_renew_pending "$renew_dir" || true)"
+case "$brief" in *交棒兜底*) : ;; *) fail "待兜底的交棒状态应产出 brief（实际：$brief）" ;; esac
+case "$brief" in *"完成批次一：lane A/B 收口"*) : ;; *) fail "brief 必须带「已完成（不要重做）」清单" ;; esac
+case "$brief" in *AGENTS.md*) : ;; *) fail "brief 应给单一出处指针" ;; esac
+
+pi_renew_mark "$renew_dir"
+[ "$(jq -r '.renewFallbackAt // empty' "$PI_AUTO_AGENT_STATE/session-$dead_pid.json")" != "" ] || fail "兜底后要打 renewFallbackAt"
+pi_renew_pending "$renew_dir" >/dev/null && fail "同一份状态不该被兜底注入两次"
+
+# 活着 / 非 renew / 不是今天 / 非托管：都不兜底
+alive_pid=$$
+mk_state "$alive_pid" renew "$day" true "$PI_AUTO_AGENT_STATE/session-$alive_pid.json"
+pi_renew_pending "$renew_dir" >/dev/null && fail "活着的会话自己会交棒，不许兜底"
+rm -f "$PI_AUTO_AGENT_STATE/session-$alive_pid.json"
+mk_state 999998 settle "$day" true "$PI_AUTO_AGENT_STATE/session-999998.json"
+pi_renew_pending "$renew_dir" >/dev/null && fail "phase=settle 不是待交棒"
+rm -f "$PI_AUTO_AGENT_STATE/session-999998.json"
+mk_state 999999 renew "2020-01-01" true "$PI_AUTO_AGENT_STATE/session-999999.json"
+pi_renew_pending "$renew_dir" >/dev/null && fail "跨天的旧交棒状态不该兜底"
+rm -f "$PI_AUTO_AGENT_STATE/session-999999.json"
+mk_state 999996 renew "$day" false "$PI_AUTO_AGENT_STATE/session-999996.json"
+pi_renew_pending "$renew_dir" >/dev/null && fail "手开会话不归 daemon 兜底"
+rm -f "$PI_AUTO_AGENT_STATE/session-999996.json"
+
 echo "lib.sh gate: OK"

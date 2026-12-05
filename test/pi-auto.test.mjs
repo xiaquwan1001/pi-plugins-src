@@ -32,6 +32,7 @@ import register, {
 	readPlan,
 	readTimers,
 	renewBrief,
+	renewCap,
 	planFile,
 	parseWhen,
 	retire,
@@ -929,7 +930,7 @@ test("auto_switch handoff：目录不 retire、开关保持 on，settle 时派 /
 		await host.boot();
 		const res = await host.callTool("auto_switch", { action: "handoff", done: "这一批做完了", todo: "docs/TODO.md §一" });
 		assert.equal(res.isError, undefined);
-		assert.match(res.content[0].text, /本轮结束后交棒（今天第 1\/3 次）/);
+		assert.match(res.content[0].text, /本轮结束后交棒（今天第 1 次，不设上限）/);
 		const st = host.state();
 		assert.equal(st.keepAlive, true, "交棒不是收工：开关必须保持 on，新会话才接得上");
 		assert.equal(st.phase, "renew");
@@ -945,6 +946,30 @@ test("auto_switch handoff：目录不 retire、开关保持 on，settle 时派 /
 		// 交棒那一轮不该再排 idle 轻推
 		assert.doesNotMatch(host.audit(), /"kind":"idle-armed".*renew/);
 	} finally {
+		host.cleanup();
+	}
+});
+
+test("PI_AUTO_RENEW_MAX 默认 -1 = 不限制：一天交棒多次都允许（0 才关）", async () => {
+	const host = createHost();
+	try {
+		writeFileSync(join(host.dir, "settings.json"), '{"packages":["npm:pi-agent-handoff"]}\n');
+		process.env.PI_AUTO_RENEW_MIN_GAP_MS = "0";
+		await host.boot();
+		assert.equal(renewCap({}), -1, "默认不设上限");
+		assert.equal(renewCap({ PI_AUTO_RENEW_MAX: "0" }), 0);
+		assert.equal(renewCap({ PI_AUTO_RENEW_MAX: "2" }), 2);
+		assert.equal(renewCap({ PI_AUTO_RENEW_MAX: "-1" }), -1);
+		for (let i = 1; i <= 4; i += 1) {
+			const res = await host.callTool("auto_switch", { action: "handoff", done: `第 ${i} 批` });
+			assert.equal(res.isError, undefined);
+			assert.match(res.content[0].text, new RegExp(`今天第 ${i} 次，不设上限`));
+			await host.settled();
+		}
+		assert.equal(host.sent.length, 4, "不设上限 ⇒ 每次都能交棒");
+		assert.equal(host.state().renewCount, 4);
+	} finally {
+		delete process.env.PI_AUTO_RENEW_MIN_GAP_MS;
 		host.cleanup();
 	}
 });

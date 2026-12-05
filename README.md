@@ -215,7 +215,10 @@ auto_switch({ action: "handoff",
 - brief 含「已完成（**不要重做**）」+ 当天早先批次累计 +「项目剩余（先核实）」+ 指针 + git log/status，
   并明确要求新会话**第一件事核实剩余是否还在**，已无活就 `off` 且不再交棒。
 - 降级：手开会话（换窗口归人决定，提示用 `session_handoff`）、没装 pi-agent-handoff、`PI_AUTO_RENEW_MAX=0`、
-  当天已交棒 3 次、距上次 <60s ⇒ 一律退化成正常 `off`（audit `renew-degraded`），不会空转交接。
+  设了正数上限且当天用尽、距上次 <60s ⇒ 一律退化成正常 `off`（audit `renew-degraded`），不会空转交接。
+- 次数上限默认**不限制**（`PI_AUTO_RENEW_MAX=-1`；`0` 关掉自动交棒；`N>0` 每天 N 次）。
+- **进程先死也有兜底**：宣布交棒后、`/handoff-new` 发出前会话就没了（kill/崩溃/重启）时，daemon 下一个 tick
+  拉起同一目录，并把「上一批已完成（不要重做）」+ 指针 + 「先核实剩余」拼成首条 prompt（`lib.sh: pi_renew_pending`）。
 - 与上下文 35% 那条交接线的区别：那条是**被迫交接**（上下文要满），这条是**批次完成交接**（活干完了）。
 
 ## 给 agent 的入口（三）：`auto_timer` / `auto_bg`（等东西，但不空转）

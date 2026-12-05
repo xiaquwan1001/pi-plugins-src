@@ -12,8 +12,13 @@
     末尾写清「第一件事核实剩余；已无活就 off，不要再交棒」。
   - 交棒前**顺手清场**（撤本会话计时器、扣未投递的 pi-auto 件），新会话自己重排。
 - 降级（一律退化成正常 `off` + retire，并 audit `renew-degraded`）：手开会话（换窗口得人决定）、
-  `pi-agent-handoff` 未装、`PI_AUTO_RENEW_MAX=0`、当天次数用尽（默认 3）、距上次交棒 < 60s（`PI_AUTO_RENEW_MIN_GAP_MS`）。
+  `pi-agent-handoff` 未装、`PI_AUTO_RENEW_MAX=0`、设了正数上限且当天用尽、距上次交棒 < 60s（`PI_AUTO_RENEW_MIN_GAP_MS`）。
   派发失败也退化（不能把目录留在「on 但没人在跑」）。
+- 上限默认 **不限制**（`PI_AUTO_RENEW_MAX` 默认 `-1`；`0` = 关掉自动交棒；`N>0` = 每天 N 次）。
+- **daemon 兜底**（`lib.sh: pi_renew_pending` / `pi_renew_mark` + `pi-auto ensure_one`）：
+  会话宣布交棒后、`/handoff-new` 发出前进程就没了（kill/崩溃/重启）时，下一个 tick 拉起同一目录，
+  并把状态里的最小事实（上一批已完成清单 + 单一出处指针 + 「先核实剩余」口径）拼成 brief 作为首条 prompt；
+  只对 `phase=renew` + pid 已死 + 今天 + 托管会话触发，注入一次后打 `renewFallbackAt` 不再重复。
 - 与上下文交接线的关系：那条是**被迫交接**（35% 到线），这条是**批次完成交接**，两条通道共用
   `pendingHandoff` 派发点（`agent_settled`），brief 形态不同。
 - 交棒意图被 Esc（`aborted`）打断 ⇒ 撤回这次交棒（audit `renew-cancelled`），不拿被中断的意图去换会话。

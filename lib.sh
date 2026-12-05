@@ -138,6 +138,58 @@ pi_sessions_today() {
   done | sort -u
 }
 
+# ---- 交棒兜底 ---------------------------------------------------------------
+# 扩展把会话状态写 $PI_AUTO_AGENT_STATE/session-<pid>.json；phase=renew = 它已经声明
+# 「本批干完 → 交棒」，keepAlive 仍 on、不写 retired。正常路径是 settle 时派 /handoff-new；
+# 若进程在派发前就没了（kill/崩溃/机器重启），新会话拿不到那份 brief，那一批的「已完成」就会丢。
+# 兜底：pid 已死 + 今天 + 没兜底注入过 ⇒ 用状态里的最小事实拼一段 brief，作为新会话首条 prompt。
+pi_renew_match() { # <目录> <状态文件>；0 = 这个状态文件是「待兜底的交棒」
+  local dir="$1" f="$2" pid day
+  day="$(date +%F)"
+  jq -e --arg d "$dir" --arg day "$day" '
+    (.cwd==$d) and (.phase=="renew") and ((.renewDate//"")==$day) and ((.boot//false)==true)
+    and (((.renewFallbackAt // "")) < ((.lastRenewAt // "~")))
+  ' "$f" >/dev/null 2>&1 || return 1
+  pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null && return 1   # 会话还活着：它自己会交棒
+  return 0
+}
+
+pi_renew_pointers() { # <目录> → 存在的单一出处
+  local dir="$1" f out=""
+  for f in AGENTS.md TODO.md PLAN.md BACKLOG.md ROADMAP.md .pi/plans; do
+    [ -e "$dir/$f" ] && out+="$f "
+  done
+  printf '%s' "${out:-（仓内没找到 AGENTS/TODO/PLAN）}"
+}
+
+pi_renew_pending() { # <目录> → 输出兜底 brief；没有则返回 1
+  local dir="$1" f found=""
+  command -v jq >/dev/null || return 1
+  for f in "$PI_AUTO_AGENT_STATE"/session-*.json; do
+    [ -f "$f" ] || continue
+    if pi_renew_match "$dir" "$f"; then found="$f"; break; fi
+  done
+  [ -n "$found" ] || return 1
+  local pid dones
+  pid="$(jq -r '.pid // empty' "$found")"
+  dones="$(jq -r '(.renewDone // []) | if length==0 then "（状态里没记，按 git log 看）" else map("- " + .) | join("\n") end' "$found")"
+  printf '【pi-auto 交棒兜底】上一个会话（pid %s）宣布了「本批干完 → 交棒」，但在 /handoff-new 发出前进程就没了。这里补一次最小化交接（不是新任务书，口径仍按仓内 AGENTS.md）。\n\n目录：%s\n今天这一目录已完成的批次（**不要重做**）：\n%s\n\n先核实项目剩余是否还在（单一出处：%s）；有活就接着做，做完这批照常 `auto_switch({action:"handoff", done, todo})`；已无活就 `auto_switch({action:"off", note:"已无剩余"})`。\n' \
+    "$pid" "$dir" "$dones" "$(pi_renew_pointers "$dir")"
+}
+
+pi_renew_mark() { # <目录>；给匹配的状态文件打 renewFallbackAt（下个 tick 不再注入）
+  local dir="$1" f now
+  now="$(date -Iseconds)"
+  for f in "$PI_AUTO_AGENT_STATE"/session-*.json; do
+    [ -f "$f" ] || continue
+    pi_renew_match "$dir" "$f" || continue
+    jq --arg t "$now" '.renewFallbackAt=$t' "$f" >"$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"
+  done
+  return 0
+}
+
 # ---- session id：每次真正新起一份就换新（崩溃续接不换）--------------------
 pi_sid_path() { printf '%s/sid.%s' "$PI_AUTO_STATE_DIR" "$1"; }
 

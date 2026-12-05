@@ -108,7 +108,9 @@ ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
 
   # 干跑：只打日志不真起会话（测试/排障用；预约触发链路也走这里）
   if [ "${PI_AUTO_DRY_LAUNCH:-0}" = "1" ]; then
-    pi_log "[dry-launch] would launch $session（cwd=$PI_AUTO_DIR req=${req:-无} extra=$(printf '%s' "$extra" | head -c 80)）"
+    local dry_renew=""
+    dry_renew="$(pi_renew_pending "$PI_AUTO_DIR" || true)"
+    pi_log "[dry-launch] would launch $session（cwd=$PI_AUTO_DIR req=${req:-无} extra=$(printf '%s' "$extra" | head -c 80)）${dry_renew:+ 交棒兜底=yes}"
     return 0
   fi
 
@@ -128,6 +130,14 @@ ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
 
   today_prompt="$(pi_plan_today_for "$PI_AUTO_DIR")"
   prompt="$(pi_prompt_build "$req" "$today_prompt")"
+  # 交棒兜底：上一个会话宣布了 handoff 但没派发出去就没了 ⇒ 用状态里的最小事实补一份 brief 放最前
+  renew_brief="$(pi_renew_pending "$PI_AUTO_DIR" || true)"
+  if [ -n "$renew_brief" ]; then
+    prompt="$renew_brief"$'\n\n----\n\n'"$prompt"
+    pi_renew_mark "$PI_AUTO_DIR"
+    pi_log "交棒兜底：$PI_AUTO_DIR 上一会话宣布交棒后消失，已把「已完成（不要重做）」并入首条 prompt"
+    pi_alert INFO "交棒兜底注入：$PI_AUTO_DIR"
+  fi
   [ -n "$extra" ] && prompt+=$'\n\n【本次请求】'"$extra"
 
   sid="$(pi_sid_new "$session")"

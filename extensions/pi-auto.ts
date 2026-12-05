@@ -1092,13 +1092,13 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 // 反过来逼它「再找点活干」是把一个会话当无限流水线，上下文会烂。正确出口是**交棒**：
 // 本会话按完成语义结束，把「已完成（不要重做）」+「项目剩余（先核实）」写成 brief，换一个新会话接着做。
 
-/** 每天最多自动交棒几次（`PI_AUTO_RENEW_MAX`，默认 3，0 = 不支持自动交棒）。 */
-export const RENEW_MAX_DEFAULT = 3;
+/** 每天最多自动交棒几次：默认 **-1 = 不限制**；0 = 关掉自动交棒；N>0 = 上限（`PI_AUTO_RENEW_MAX`）。 */
+export const RENEW_MAX_DEFAULT = -1;
 export function renewCap(env: NodeJS.ProcessEnv = process.env): number {
 	const raw = String(env.PI_AUTO_RENEW_MAX ?? "").trim();
 	if (raw === "") return RENEW_MAX_DEFAULT;
 	const n = Number(raw);
-	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : RENEW_MAX_DEFAULT;
+	return Number.isFinite(n) && n >= -1 ? Math.floor(n) : RENEW_MAX_DEFAULT;
 }
 
 /** 交棒前的最小间隔（同进程连续交棒防乒乓；`PI_AUTO_RENEW_MIN_GAP_MS`）。 */
@@ -1818,8 +1818,8 @@ export default function (pi: ExtensionAPI) {
 					};
 				}
 				if (!handoffExtensionInstalled()) return degrade("pi-agent-handoff 未装（settings.json 里没有）");
-				if (cap <= 0) return degrade("PI_AUTO_RENEW_MAX=0（关掉了自动交棒）");
-				if (used >= cap) return degrade(`今天已经自动交棒 ${used} 次（上限 ${cap}），不再乒乓`);
+				if (cap === 0) return degrade("PI_AUTO_RENEW_MAX=0（关掉了自动交棒）");
+				if (cap > 0 && used >= cap) return degrade(`今天已经自动交棒 ${used} 次（上限 ${cap}），不再乒乓`);
 				const gap = renewMinGap();
 				const since = now.lastRenewAt ? Date.now() - Date.parse(now.lastRenewAt) : Number.POSITIVE_INFINITY;
 				if (Number.isFinite(since) && since < gap) return degrade(`距上次交棒 ${Math.round(since / 1000)}s < ${Math.round(gap / 1000)}s`);
@@ -1849,7 +1849,7 @@ export default function (pi: ExtensionAPI) {
 						{
 							type: "text" as const,
 							text:
-								`pi-auto：本轮结束后交棒（今天第 ${used + 1}/${cap} 次）——目录**不 retire**、开关保持 on，新会话接着做。\n` +
+								`pi-auto：本轮结束后交棒（今天第 ${used + 1}${cap > 0 ? `/${cap}` : ""} 次${cap > 0 ? "" : "，不设上限"}）——目录**不 retire**、开关保持 on，新会话接着做。\n` +
 								`  brief ${Buffer.byteLength(brief, "utf8")} 字节：已完成（不要重做）+ 项目剩余（先核实）+ 卡人项 + 最近提交/工作树。\n` +
 								(todo ? `  剩余待办：${todo.slice(0, 120)}\n` : "  ⚠ 没写 todo：新会话会自己按 AGENTS/TODO/PLAN 找，找不到就按收工处理。\n") +
 								(cleared.timers || cleared.files
