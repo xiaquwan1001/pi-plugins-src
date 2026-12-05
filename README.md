@@ -2,6 +2,10 @@
 
 给 Pi coding agent 的**真实上下文读数**：一个 `context_usage` 工具、一个 `/context` 命令，以及到 40% / 60% / 80% 时**自动往上下文注入一条事实提示**（不催、不打断回合）。
 
+![context](docs/demo.png)
+
+*实机截图：pi 会话里 `/context` 的输出（已用/窗口/百分比/剩余 + 阈值 + 判读口径）。*
+
 ## 为什么
 
 模型会凭感觉报告「我上下文快满了 / 只剩 1%」——本机实测出现过**自称超支、实际只用了 10%**（另有多例自称 1%、实际 17–27%）。写进 prompt 的阈值会被复述成焦虑性结论，进而让 agent 无谓缩减工作范围。所以这里的口径是：
@@ -15,8 +19,8 @@
 ```bash
 # 本机按路径装（settings.json 的 packages）
 ../../pi-plugins/context-meter
-# 或发布后
-npm:pi-context-meter
+# 或从 npm 装（包名 pi-context-readout：`pi-context-meter` 与 `pi-context-usage` 都已被别人先占）
+npm:pi-context-readout
 ```
 
 装完 `/reload` 或开新会话生效。

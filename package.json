@@ -1,5 +1,5 @@
 {
-  "name": "pi-context-meter",
+  "name": "pi-context-readout",
   "version": "0.1.1",
   "description": "Real context-usage readings for the Pi coding agent: a context_usage tool, /context command, and auto-injected factual notices at 40/60/80% instead of prompt-side anxiety.",
   "keywords": [
@@ -37,5 +37,9 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-context-meter#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-context-meter/issues"
   }
 }
