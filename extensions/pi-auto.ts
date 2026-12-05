@@ -52,6 +52,11 @@ export type AutoState = {
 	idleNudges?: number;
 	idleDate?: string;
 	idleDueAt?: string | null;
+	/** 「批次完成 → 交棒」：当天次数 / 日期 / 各批次完成摘要（跨会话累计，写进下一份 brief 的「不要重做」）/ 上次交接时刻。 */
+	renewCount?: number;
+	renewDate?: string;
+	renewDone?: string[];
+	lastRenewAt?: string | null;
 };
 
 const STATUS_KEY = "pi-auto";
@@ -1080,6 +1085,105 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 	);
 }
 
+// ---------------------------------------------------------------- 批次交接（会话完成 ≠ 项目完成）
+//
+// 2026-12-05 实测的两难：agent 把「本会话这一批」干完了（预算内能调度的批次做完了，或剩下的都要人），
+// 按完成语义它该收工 —— 但它一 `off`，pi-auto 就把目录 retire 掉、当天不再拉起，而项目其实还有不依赖人的待办；
+// 反过来逼它「再找点活干」是把一个会话当无限流水线，上下文会烂。正确出口是**交棒**：
+// 本会话按完成语义结束，把「已完成（不要重做）」+「项目剩余（先核实）」写成 brief，换一个新会话接着做。
+
+/** 每天最多自动交棒几次（`PI_AUTO_RENEW_MAX`，默认 3，0 = 不支持自动交棒）。 */
+export const RENEW_MAX_DEFAULT = 3;
+export function renewCap(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = String(env.PI_AUTO_RENEW_MAX ?? "").trim();
+	if (raw === "") return RENEW_MAX_DEFAULT;
+	const n = Number(raw);
+	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : RENEW_MAX_DEFAULT;
+}
+
+/** 交棒前的最小间隔（同进程连续交棒防乒乓；`PI_AUTO_RENEW_MIN_GAP_MS`）。 */
+export const RENEW_MIN_GAP_MS = 60_000;
+export function renewMinGap(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = String(env.PI_AUTO_RENEW_MIN_GAP_MS ?? "").trim();
+	const n = Number(raw);
+	return raw !== "" && Number.isFinite(n) && n >= 0 ? n : RENEW_MIN_GAP_MS;
+}
+
+export type RenewFacts = {
+	/** 本会话这批做完了什么（agent 写的 1-3 行）= 新会话的「不要重做」清单。 */
+	done: string;
+	/** 项目剩余的不依赖人的待办：指针（文件 + 章节）或一句具体任务。 */
+	todo?: string;
+	/** 卡人的项（等用户；新会话不要再试）。 */
+	human?: string;
+	/** 今天早先批次已完成（跨会话累计）。 */
+	history?: string[];
+};
+
+/** 交棒 brief：只写「可核实的事实 + agent 明确声明」，不替 agent 判断还剩多少活。 */
+export function renewBrief(
+	cwd: string,
+	sessionId: string,
+	facts: RenewFacts,
+	exec: (file: string, args: string[]) => string = (file, args) =>
+		execFileSync(file, args, { cwd, timeout: 5_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+): string {
+	const git = (args: string[]): string => {
+		try {
+			return exec("git", args).trim();
+		} catch {
+			return "";
+		}
+	};
+	const commits = git(["log", "--oneline", "-5"]) || "（不是 git 仓或没有提交）";
+	const dirty = git(["status", "--short"]);
+	const dirtyLine = dirty ? dirty.split("\n").slice(0, 20).join("\n") : "（工作树干净）";
+	const candidates = ["AGENTS.md", "TODO.md", "PLAN.md", "BACKLOG.md", "ROADMAP.md", ".pi/plans"];
+	const found = candidates.filter((f) => {
+		try {
+			fs.statSync(path.join(cwd, f));
+			return true;
+		} catch {
+			return false;
+		}
+	});
+	const pointers = found.length ? found.map((f) => path.join(cwd, f)).join("\n  - ") : "（仓内没找到 AGENTS/TODO/PLAN，向上游/记忆里找）";
+	const history = (facts.history ?? []).filter(Boolean);
+	return [
+		`# 会话批次交接（pi-auto：上一个会话已完成它这一批）`,
+		"",
+		`来源会话 ${sessionId}，cwd ${cwd}，交接时刻 ${new Date().toISOString()}。`,
+		"",
+		"**这不是项目完成**：上一个会话按「本会话完成」语义收工（预算内该调的批次做完了 / 剩下的都要人），",
+		"项目仍有不依赖人的待办，所以交棒给新会话，而不是停掉这个目录。",
+		"",
+		"## 上一个会话已完成（**不要重做**）",
+		facts.done.trim(),
+		...(history.length ? ["", "## 今天早先批次已完成（同一目录，累计；同样不要重做）", ...history.map((h) => `- ${h}`)] : []),
+		"",
+		"## 项目剩余（不依赖人）—— 先核实它还在，再动手",
+		facts.todo?.trim() || "（上一个会话没写指针：先按下面「单一出处」自己找不依赖人的待办；找不到就按收工处理）",
+		"",
+		"## 单一出处（先读这些，别凭这段 brief 猜）",
+		`  - ${pointers}`,
+		"",
+		"## 卡人的项（不要再试，等用户）",
+		facts.human?.trim() || "（无）",
+		"",
+		"## 最近提交（git log --oneline -5）",
+		commits,
+		"",
+		"## 工作树（未提交改动，前 20 行）",
+		dirtyLine,
+		"",
+		"## 口径",
+		"- 你是无人值守会话：不问问题、不等确认；按仓内 AGENTS.md 与规则推进，自己只做编排 + 复核。",
+		"- **第一件事**：核实上面「项目剩余」是否仍然成立（git log / 文件 / gate.sh）。已无活 ⇒ `auto_switch({action:\"off\", note:\"已无剩余\"})` 收工，**不要**再交棒。",
+		"- 做完这一批同理：`auto_switch({action:\"handoff\", done:\"…\", todo:\"…\"})` 交棒给下一个会话；只剩人工门就 `off`。",
+		"- 要等（批次/CI/长命令）用 `auto_timer` / `auto_bg`，不要轮内 `sleep`。",
+	].join("\n");
+}
+
 /** 机械 brief（`PI_AUTO_HANDOFF=auto` 用）：只写仓内**可核实的事实**，不编状态。 */
 export function mechanicalBrief(
 	cwd: string,
@@ -1155,8 +1259,8 @@ export default function (pi: ExtensionAPI) {
 	let timerPoller: ReturnType<typeof setInterval> | undefined;
 	// 最近一次会话 ctx（idle 到点时用来判「是不是真的 idle」）
 	let ctxRef: ExtensionContext | undefined;
-	// `PI_AUTO_HANDOFF=auto`：本轮 settle 时拼好的机械 brief，等 agent_settled 再派 /handoff-new
-	let pendingAutoBrief: string | undefined;
+	// 本轮 settle 后要派出去的交接 brief（auto = 上下文到线自动交接；renew = 批次完成交棒）
+	let pendingHandoff: { text: string; kind: "auto" | "renew" } | undefined;
 	// 首装配置（惰性读）：第一次 setup 写盘并把 defaultOn 用于本会话初始开关
 	let firstRun: { justInstalled: boolean; cfg: AutoConfig } | undefined;
 
@@ -1637,25 +1741,126 @@ export default function (pi: ExtensionAPI) {
 		label: "无人值守会话开关",
 		description:
 			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被 pi-mailbox 轻推；" +
-			"off = 本会话收工（服务当天不再为这份需求拉起本目录，需求/今日补充/预约变了才重新拉起；同时撤掉待响计时器、扣下未投递消息）；status = 看开关/本轮计数/待排计时器。",
-		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off",
+			"off = 本会话收工（服务当天不再为这份需求拉起本目录，需求/今日补充/预约变了才重新拉起；同时撤掉待响计时器、扣下未投递消息）；" +
+			"handoff = 本会话按完成语义收工、但**项目还有不依赖人的待办** ⇒ 写 brief 交棒给新会话（目录不 retire、开关保持 on）；" +
+			"status = 看开关/本轮计数/待排计时器。",
+		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off，本会话干完而项目还有活就 handoff",
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；不要用轮内 sleep 等，要等就用下面的计时器。",
 			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：这是唯一的收工信号（关的是**本会话**，服务当天不再为同一份需求拉起本目录）；",
+			"**本会话这一批干完了、但项目还有不依赖人的待办**（预算内该调的批次到了 / 剩下的全卡人）→ `auto_switch({\"action\":\"handoff\", done:\"本会话完成了什么\", todo:\"剩余待办的指针\"})`：交棒给新会话；别硬撑同一个会话找活，也别 off 掉整个项目。",
 			"等 CI/子代理/分钟级 ⇒ `auto_timer({after:\"25m\"})`；等一条长命令 ⇒ `auto_bg({command:…})`（都是调完就结束本轮，不要 `bash sleep`）；",
 		],
 		parameters: {
 			type: "object",
 			properties: {
-				action: { type: "string", enum: ["on", "off", "status"], description: "on | off | status" },
+				action: { type: "string", enum: ["on", "off", "handoff", "status"], description: "on | off | handoff | status" },
 				note: { type: "string", description: "写进审计/retired 的一句话（收工原因/下一步）" },
+				done: { type: "string", description: "handoff 必填：本会话这批做完了什么（1-3 行，新会话的「不要重做」清单）" },
+				todo: { type: "string", description: "handoff 建议填：项目剩余的非人工待办（文件+章节指针，或一句具体任务）" },
+				human: { type: "string", description: "handoff 可选：卡人的项（新会话不要再试）" },
 			},
 			required: ["action"],
 			additionalProperties: false,
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const action = String((params as { action?: string })?.action ?? "status");
-			const note = String((params as { note?: string })?.note ?? "").trim();
+			const p = (params ?? {}) as { action?: string; note?: string; done?: string; todo?: string; human?: string };
+			const action = String(p.action ?? "status");
+			const note = String(p.note ?? "").trim();
+			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+
+			// 批次交接：本会话按完成语义收工，但项目还有不依赖人的待办 ⇒ 换新会话接着做。
+			// 只对无人值守会话做：手开会话换掉的是用户眼前的窗口，得他自己决定（提示用 session_handoff）。
+			if (action === "handoff") {
+				const done = String(p.done ?? "").trim();
+				if (!done) {
+					return fail('handoff 需要 done：本会话这批做完了什么（1-3 行，会成为新会话的「不要重做」清单）。只收工用 action="off"。');
+				}
+				const todo = String(p.todo ?? "").trim();
+				const human = String(p.human ?? "").trim();
+				const now = touch(ctx);
+				const day = localDate(new Date());
+				const used = now.renewDate === day ? (now.renewCount ?? 0) : 0;
+				const history = now.renewDate === day ? (now.renewDone ?? []) : [];
+				const cap = renewCap();
+				// 退化成 off 的四种情况：手开会话 / 没装 handoff 扩展 / 关掉了 renew / 今天次数用尽
+				const degrade = (why: string) => {
+					lastCleared = null;
+					const next = setKeepAlive(ctx, false, "agent", `handoff→off：${why}`);
+					const cleared = lastCleared as { timers: number; files: number } | null;
+					audit({ kind: "renew-degraded", reason: why, cwd: now.cwd, used, cap });
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text:
+									`pi-auto：本会话已收工（keepAlive=false）——${why}，交棒没有发生。` +
+									(cleared && (cleared.timers || cleared.files)
+										? `\n  顺手清场：撤掉 ${cleared.timers} 个计时器、扣下 ${cleared.files} 条未投递消息。`
+										: "") +
+									`\n  已完成清单仍记在审计里（renew-degraded：${done.slice(0, 80)}）。`,
+							},
+						],
+						details: { degraded: why, state: next, cleared },
+					};
+				};
+				if (!now.boot) {
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text:
+									"pi-auto：这是手开会话，交棒会换掉你眼前的窗口，交给用户决定 ⇒ 没有自动交接。" +
+									'\n  该走 `session_handoff({brief, goal})`；只收工用 action="off"。',
+							},
+						],
+						details: { skipped: "interactive" },
+					};
+				}
+				if (!handoffExtensionInstalled()) return degrade("pi-agent-handoff 未装（settings.json 里没有）");
+				if (cap <= 0) return degrade("PI_AUTO_RENEW_MAX=0（关掉了自动交棒）");
+				if (used >= cap) return degrade(`今天已经自动交棒 ${used} 次（上限 ${cap}），不再乒乓`);
+				const gap = renewMinGap();
+				const since = now.lastRenewAt ? Date.now() - Date.parse(now.lastRenewAt) : Number.POSITIVE_INFINITY;
+				if (Number.isFinite(since) && since < gap) return degrade(`距上次交棒 ${Math.round(since / 1000)}s < ${Math.round(gap / 1000)}s`);
+
+				const brief = renewBrief(now.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", { done, todo, human, history });
+				// 交棒前清场：计时器/信箱里都是**本会话**的等待，新会话自己会重排
+				const cleared = clearPendingForOff(now.cwd);
+				const next = touch(ctx, {
+					phase: "renew",
+					renewCount: used + 1,
+					renewDate: day,
+					renewDone: [...history, done].slice(-8),
+					lastRenewAt: new Date().toISOString(),
+				});
+				pendingHandoff = { text: brief, kind: "renew" };
+				audit({
+					kind: "renew-requested",
+					cwd: now.cwd,
+					used: used + 1,
+					cap,
+					todo: todo.slice(0, 200),
+					human: human.slice(0, 200),
+					briefBytes: Buffer.byteLength(brief, "utf8"),
+				});
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text:
+								`pi-auto：本轮结束后交棒（今天第 ${used + 1}/${cap} 次）——目录**不 retire**、开关保持 on，新会话接着做。\n` +
+								`  brief ${Buffer.byteLength(brief, "utf8")} 字节：已完成（不要重做）+ 项目剩余（先核实）+ 卡人项 + 最近提交/工作树。\n` +
+								(todo ? `  剩余待办：${todo.slice(0, 120)}\n` : "  ⚠ 没写 todo：新会话会自己按 AGENTS/TODO/PLAN 找，找不到就按收工处理。\n") +
+								(cleared.timers || cleared.files
+									? `  顺手清场：撤掉 ${cleared.timers} 个计时器、扣下 ${cleared.files} 条未投递消息（新会话会重排）。\n`
+									: "") +
+								"  现在结束这一轮即可，不要再开新活；交棒由 settle 时的 `/handoff-new` 完成。",
+						},
+					],
+					details: { state: next, brief, cleared, renew: { used: used + 1, cap } },
+				};
+			}
 			if (action === "on" || action === "off") {
 				lastCleared = null;
 				const next = setKeepAlive(ctx, action === "on", "agent", note);
@@ -2324,6 +2529,11 @@ export default function (pi: ExtensionAPI) {
 				audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 				return;
 			}
+			if (pendingHandoff) {
+				// 交棒待发：这一轮结束就会被 /handoff-new 换掉会话，别排 idle 轻推
+				clearIdle();
+				return;
+			}
 			if (retiredToday(now.cwd)) {
 				setKeepAlive(ctx, false, "retired", "retired file");
 				return;
@@ -2364,13 +2574,11 @@ export default function (pi: ExtensionAPI) {
 					audit({ kind: "handoff-nudge", percent: pct, threshold: hAt, stage, mode: hMode, auto, round, cwd: cur.cwd });
 					if (auto) {
 						// 直接自动化交接：brief 由插件按仓内事实拼，settle 后派 /handoff-new，不需要模型再跑一轮
-						pendingAutoBrief = mechanicalBrief(
-							ctx.cwd,
-							ctx.sessionManager?.getSessionId?.() ?? "unknown",
-							pct,
-							hAt,
-						);
-						audit({ kind: "handoff-auto-pending", percent: pct, threshold: hAt, stage, briefBytes: Buffer.byteLength(pendingAutoBrief, "utf8") });
+						pendingHandoff = {
+							kind: "auto",
+							text: mechanicalBrief(ctx.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", pct, hAt),
+						};
+						audit({ kind: "handoff-auto-pending", percent: pct, threshold: hAt, stage, briefBytes: Buffer.byteLength(pendingHandoff.text, "utf8") });
 						return;
 					}
 					enqueueMailbox(handoffNudgeText(pct, hAt, stage), { cwd: cur.cwd, kind: "handoff" });
@@ -2401,14 +2609,21 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
-		if (pendingAutoBrief) {
-			const brief = pendingAutoBrief;
-			pendingAutoBrief = undefined;
+		if (pendingHandoff) {
+			const { text: brief, kind } = pendingHandoff;
+			pendingHandoff = undefined;
 			try {
 				pi.sendUserMessage(`/handoff-new ${brief}`, { expandPromptTemplates: true });
-				audit({ kind: "handoff-auto", cwd: ctx.cwd, percent: contextPercent(ctx), briefBytes: Buffer.byteLength(brief, "utf8") });
+				audit({
+					kind: kind === "renew" ? "renew-handoff" : "handoff-auto",
+					cwd: ctx.cwd,
+					percent: contextPercent(ctx),
+					briefBytes: Buffer.byteLength(brief, "utf8"),
+				});
 			} catch (error) {
-				audit({ kind: "handoff-auto-failed", cwd: ctx.cwd, error: String(error) });
+				audit({ kind: kind === "renew" ? "renew-handoff-failed" : "handoff-auto-failed", cwd: ctx.cwd, error: String(error) });
+				// 交棒发不出去就不能把目录留在「on 但没人在跑」：退化成正常收工（写 retired，服务今晚不再拉起）
+				if (kind === "renew") setKeepAlive(ctx, false, "agent", "交棒失败，退回收工");
 			}
 			return;
 		}

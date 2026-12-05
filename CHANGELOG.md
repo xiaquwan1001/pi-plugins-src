@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 0.11.0 (2026-12-05)
+
+主题：**会话完成 ≠ 项目完成**——给「这一批干完了、项目还有不依赖人的活」一个正经出口。
+
+- 新入口 `auto_switch({action:"handoff", done, todo?, human?})`：
+  - 语义 = **本会话按完成语义收工 + 交棒**：keepAlive 保持 on、**不写 retire**（目录当晚仍可拉起），
+    本轮 settle 时由插件派 `/handoff-new <brief>`（复用 0.9.x 的 auto 交接通道，不重造 swap 逻辑）。
+  - brief 由 `renewBrief()` 按事实拼：`已完成（不要重做）` + `今天早先批次（跨会话累计）` +
+    `项目剩余（先核实它还在）` + `卡人的项（不要再试）` + AGENTS/TODO/PLAN 指针 + git log/status，
+    末尾写清「第一件事核实剩余；已无活就 off，不要再交棒」。
+  - 交棒前**顺手清场**（撤本会话计时器、扣未投递的 pi-auto 件），新会话自己重排。
+- 降级（一律退化成正常 `off` + retire，并 audit `renew-degraded`）：手开会话（换窗口得人决定）、
+  `pi-agent-handoff` 未装、`PI_AUTO_RENEW_MAX=0`、当天次数用尽（默认 3）、距上次交棒 < 60s（`PI_AUTO_RENEW_MIN_GAP_MS`）。
+  派发失败也退化（不能把目录留在「on 但没人在跑」）。
+- 与上下文交接线的关系：那条是**被迫交接**（35% 到线），这条是**批次完成交接**，两条通道共用
+  `pendingHandoff` 派发点（`agent_settled`），brief 形态不同。
+- 回归：`node --test` 51 条（新增 renewBrief 内容 / 交棒不 retire 且 settle 派 handoff / 四种降级 三条）。
+
 ## 0.10.0 (2026-12-05)
 
 主题：**一次工作只叫一次**（2026-12-05 两个仓各复现一遍「过期计时器重复叫醒」）。

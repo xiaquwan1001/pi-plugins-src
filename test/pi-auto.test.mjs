@@ -31,6 +31,7 @@ import register, {
 	readJobs,
 	readPlan,
 	readTimers,
+	renewBrief,
 	planFile,
 	parseWhen,
 	retire,
@@ -900,6 +901,83 @@ test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投�
 		await host.callTool("auto_switch", { action: "on" });
 		await host.callTool("auto_switch", { action: "off" });
 		assert.equal(host.inbox().length, 1, "非 pi-auto 来源的消息不动");
+	} finally {
+		host.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 批次交接（会话完成 ≠ 项目完成）
+test("renewBrief：只写「已完成（不要重做）」+「项目剩余（先核实）」+ 指针，不替 agent 判断还剩多少活", () => {
+	const brief = renewBrief(
+		"/tmp/proj-a",
+		"sess-1",
+		{ done: "lane A/B 收口，gate --all 绿", todo: "docs/TODO.md §一 三条不依赖人", human: "发信政策待用户点头", history: ["§540-F PASS 行数"] },
+		() => "",
+	);
+	assert.match(brief, /这不是项目完成/);
+	assert.match(brief, /不要重做[\s\S]*lane A\/B 收口/);
+	assert.match(brief, /今天早先批次已完成[\s\S]*§540-F PASS 行数/);
+	assert.match(brief, /项目剩余（不依赖人）[\s\S]*docs\/TODO\.md §一/);
+	assert.match(brief, /卡人的项[\s\S]*发信政策待用户点头/);
+	assert.match(brief, /已无活 ⇒ `auto_switch/);
+});
+
+test("auto_switch handoff：目录不 retire、开关保持 on，settle 时派 /handoff-new", async () => {
+	const host = createHost();
+	try {
+		writeFileSync(join(host.dir, "settings.json"), '{"packages":["npm:pi-agent-handoff"]}\n');
+		await host.boot();
+		const res = await host.callTool("auto_switch", { action: "handoff", done: "这一批做完了", todo: "docs/TODO.md §一" });
+		assert.equal(res.isError, undefined);
+		assert.match(res.content[0].text, /本轮结束后交棒（今天第 1\/3 次）/);
+		const st = host.state();
+		assert.equal(st.keepAlive, true, "交棒不是收工：开关必须保持 on，新会话才接得上");
+		assert.equal(st.phase, "renew");
+		assert.equal(st.renewCount, 1);
+		assert.equal(retiredToday("/tmp/proj-a"), false, "不许 retire 掉这个目录");
+		assert.match(host.audit(), /renew-requested/);
+
+		await host.settled();
+		assert.equal(host.sent.length, 1);
+		assert.match(host.sent[0].text, /^\/handoff-new /);
+		assert.match(host.sent[0].text, /不要重做/);
+		assert.match(host.audit(), /renew-handoff/);
+		// 交棒那一轮不该再排 idle 轻推
+		assert.doesNotMatch(host.audit(), /"kind":"idle-armed".*renew/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("auto_switch handoff 的降级：手开会话 / 次数用尽 / 缺 done 都不换会话", async () => {
+	const interactive = createHost({ boot: false });
+	try {
+		await interactive.boot();
+		const res = await interactive.callTool("auto_switch", { action: "handoff", done: "干完一批" });
+		assert.match(res.content[0].text, /手开会话/);
+		assert.equal(interactive.sent.length, 0);
+	} finally {
+		interactive.cleanup();
+	}
+
+	const host = createHost();
+	try {
+		writeFileSync(join(host.dir, "settings.json"), '{"packages":["npm:pi-agent-handoff"]}\n');
+		process.env.PI_AUTO_RENEW_MAX = "0";
+		await host.boot();
+		const noDone = await host.callTool("auto_switch", { action: "handoff" });
+		assert.equal(noDone.isError, true);
+		assert.match(noDone.content[0].text, /需要 done/);
+		assert.equal(host.state().keepAlive, true, "参数错误不改开关");
+
+		const capped = await host.callTool("auto_switch", { action: "handoff", done: "干完一批" });
+		assert.match(capped.content[0].text, /PI_AUTO_RENEW_MAX=0/);
+		assert.equal(host.state().keepAlive, false, "交棒不可用 ⇒ 退化成正常收工");
+		assert.equal(retiredToday("/tmp/proj-a"), true, "退化后写 retire，服务不再拉起");
+		assert.match(host.audit(), /renew-degraded/);
+		await host.settled();
+		assert.equal(host.sent.length, 0, "降级后不许再派 /handoff-new");
+		delete process.env.PI_AUTO_RENEW_MAX;
 	} finally {
 		host.cleanup();
 	}

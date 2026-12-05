@@ -198,6 +198,26 @@ auto_schedule({ action: "cancel", id: "sch-…" })        // 取消（id:"all" �
 - audit 关键字：`handoff-notify` / `handoff-nudge` / `handoff-rearm` / `handoff-cooldown` / `handoff-auto-pending` / `handoff-auto`。
 - 边界：交接由 `pi-agent-handoff` 完成会话替换（TUI-only）；opencode 形态的 `--mode json` 会话不会被交接。
 
+## 会话完成 ≠ 项目完成：`auto_switch({action:"handoff"})`（0.11.0 起）
+
+一个会话把**自己这一批**干完了（预算内该调的批次做完了 / 剩下的全要人），按完成语义它该收工；
+但 `off` 会把目录 retire 掉、当晚不再拉起，而项目其实还有不依赖人的待办。反过来逼它「再找点活」
+就是把一个会话当无限流水线，上下文会烂。于是有第三个出口：
+
+```js
+auto_switch({ action: "handoff",
+  done: "lane A/B 收口，gate --all 绿；§540-G 复核 APPROVE",
+  todo: "docs/TODO.md §一 三条不依赖人（aarch64 base≥50 那两项卡上游，不要再试）",
+  human: "12-09 四项 ping 需用户解发信频率政策" })
+```
+
+- 效果：keepAlive 保持 on、**不 retire**，本轮 settle 时派 `/handoff-new <brief>`；新会话第一条消息就是那份 brief。
+- brief 含「已完成（**不要重做**）」+ 当天早先批次累计 +「项目剩余（先核实）」+ 指针 + git log/status，
+  并明确要求新会话**第一件事核实剩余是否还在**，已无活就 `off` 且不再交棒。
+- 降级：手开会话（换窗口归人决定，提示用 `session_handoff`）、没装 pi-agent-handoff、`PI_AUTO_RENEW_MAX=0`、
+  当天已交棒 3 次、距上次 <60s ⇒ 一律退化成正常 `off`（audit `renew-degraded`），不会空转交接。
+- 与上下文 35% 那条交接线的区别：那条是**被迫交接**（上下文要满），这条是**批次完成交接**（活干完了）。
+
 ## 给 agent 的入口（三）：`auto_timer` / `auto_bg`（等东西，但不空转）
 
 2026-12-05 之前的口径是「等 CI/跑批就在轮内 `bash sleep 1500`」。limbus 那轮的真机批实证了代价：
