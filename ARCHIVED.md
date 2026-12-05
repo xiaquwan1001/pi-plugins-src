@@ -13,7 +13,7 @@
 
 ## 已撤销的归档（2026-12-05 晚）
 
-`pi-agent-handoff`、`pi-wechat-gateway`、`pi-context-meter`、`pi-file-write-guard`、`pi-review-chain`、
+`pi-agent-handoff`、`pi-wechat-gateway`、`pi-context-readout`、`pi-file-write-guard`、`pi-review-chain`、
 `pi-sub-view`、`pi-session-lock`、`pi-mailbox`、`pi-web-search-local`、`pi-firefox-browser-prompt`、
 `pi-sessions-index` —— 全部 `unarchive`；源码仍以各仓自身为准，本仓不再保留 `plugins/` 快照。
 
