@@ -229,6 +229,14 @@ export function classifyFailure(message: string): FailureKind {
 		return "network";
 	}
 	if (m.startsWith("http 401") || m.startsWith("http 402") || m.startsWith("http 429")) return "quota";
+	// 403 两种意思：WAF/反爬拦了（值得换渲染器/代理后端重试）vs 密钥失效/被禁用（换后端没用）。
+	// httpHint(403) 的文案里自带 "quota"/"blocked"，所以必须先看内容再回退到关键词匹配，
+	// 否则 Cloudflare 的 "Just a moment..." 会被当成配额问题（2026-12-05 审计）。
+	if (m.startsWith("http 403")) {
+		return /cloudflare|captcha|challenge|just a moment|verify you|are you (a|an) |robot|incapsula|sucuri|\bwaf\b|bot protection|access denied/i.test(message)
+			? "challenge"
+			: "quota";
+	}
 	if (/quota|payment|credit|balance|subscription|rate.?limit|usage limit|api key|token/i.test(m)) return "quota";
 	if (/\b403\b|forbidden|cloudflare|captcha|challenge|just a moment|verify you|are you (a|an) |robot|incapsula|sucuri|\bwaf\b|bot protection|access denied|\bblocked\b/i.test(m)) {
 		return "challenge";
