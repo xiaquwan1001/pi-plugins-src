@@ -13,7 +13,7 @@ settle 时不再 `continue: true`；轻推、交接提醒、计时器到点、�
    缺 agent 就拉起一个；每个 tick 清掉昨天的「今日补充」，把今天的补充通过 `pi-mailbox` 注入，
    到点（默认 23:30）给还在跑的无人值守会话发一条**夜间收盘提醒**（只提醒，不落盘/不关会话）。
 2. **插件** `extensions/pi-auto.ts`：会话内做有界轻推——`settle` 后不续轮，idle 到点（默认 5m、×3 退避、
-   当天最多 3 次）经 mailbox 推一次；上下文到线经 mailbox 提醒交接；`aborted`/`error` 用 mailbox 轻推（有界退避）。
+   当天最多 3 次）经 mailbox 推一次；上下文到线经 mailbox 提醒交接；`error` 用 mailbox 轻推（默认最多 3 次，有界退避）。
 3. **一条 CLI** `pi-auto`：人用入口（run/msg/done/on/plan/list/status/logs/**timer**）。
 
 不再有第二个守护进程、第二个 timer、夜间硬截断，也没有「脚本扫进程猜谁在忙」；**也没有无节制续轮**。
@@ -45,7 +45,7 @@ pi-auto                  唯一公开 CLI（pi-orch / pi-ctl / pi-run / pi-ops /
 pi-auto-daemon           systemd 唯一常驻进程：启动先 sync，之后每 60s 一次
 lib.sh                   共享判据：slug/会话/状态/retired/plan/tmux/代理/网关
 agent-wrapper.sh         会话里的 pi 入口：PATH/node 兜底 + 钉死 --session-id
-extensions/pi-auto.ts    会话内 idle 轻推 + 交接提醒 + auto_timer/auto_bg + abort/error 轻推（不 loop）
+extensions/pi-auto.ts    会话内 idle 轻推 + 交接提醒 + auto_timer/auto_bg + error 轻推（不 loop）
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
@@ -336,8 +336,11 @@ systemd --user pi-auto.service
   体检结果也写进 `daemonOk`，`/auto status` 会带一句修复命令。
 - `on`：允许被 **idle 超时轻推**（默认 5m、当天有界）；本轮结束**不**追加草稿、**不** `continue`。
 - `off`：唯一收工信号。写 `retired/<slug>.json` 后停；服务当天不再为同一份需求拉起该目录。
-- `aborted`（Escape/断流）或 `error`（上游重试耗尽）：延迟 15s/30s/1m/2m/5m
-  往自己的 mailbox inbox 写一条轻推；`completed` 轮会重置退避计数。
+- `error`（上游重试耗尽）：延迟 15s/30s/1m/2m/5m 往自己的 mailbox inbox 写一条轻推，**默认最多 3 次**
+  （`PI_AUTO_NUDGE_MAX`，0=关；用尽 audit `nudge-exhausted`），`completed` 轮重置计数。
+- `aborted`（人按 Esc / 宿主主动 abort）：**不轻推**（audit `nudge-skip`），并作废已排着的错误轻推
+  （audit `nudge-cancelled`）。理由：`aborted` 只会由某方主动 abort 产生，最常见就是人按下 Esc ——
+  那是「停」的信号，旧行为会把用户的每次中断都变成 15s 后一条「继续推进」。`PI_AUTO_NUDGE_ON_ABORT=1` 恢复旧行为。
 - 子代理/async runner 进程（`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`）直接不参与。
 
 ## 常用命令
@@ -377,7 +380,7 @@ pi-auto service install              # = 写 ~/.config/systemd/user/pi-auto.serv
 pi-auto service status | log | uninstall
 ```
 
-- `pi-mailbox` 是可选依赖：装了才能收 abort/error 轻推与「今日补充」注入（`mailbox-send` 在 `~/.pi/agent/bin/`）。
+- `pi-mailbox` 是可选依赖：装了才能收 error 轻推与「今日补充」注入（`mailbox-send` 在 `~/.pi/agent/bin/`）。
 - 装完第一次开会话：auto **默认就是 on**（`state/auto/config.json` 的 `defaultOn=true`）；
   若守护进程还没装/没启/没跑，那一次会弹一条首装提醒并写盘，之后不再提醒（底栏 `auto on svc!` 常驻提醒）。
 
@@ -425,7 +428,7 @@ bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即�
 
 ## 与其他自研插件的关系（2026-12-05 修正）
 
-- 本仓只覆盖**无人值守持续自动化**：服务/plan.json、会话内续轮（`auto_switch`）、abort/error 轻推、构建与内存槽位。
+- 本仓只覆盖**无人值守持续自动化**：服务/plan.json、会话内续轮（`auto_switch`）、error 轻推、构建与内存槽位。
 - 其余自研插件各有独立功能与语义，**不并入本仓**，各自保留独立 GitHub 仓与独立 git 工作区：
   `pi-agent-handoff`、`pi-wechat-gateway`、`pi-context-readout`、`pi-file-write-guard`、`pi-review-chain`、
   `pi-sub-view`、`pi-session-lock`、`pi-mailbox`、`pi-web-search-local`、`pi-firefox-browser-prompt`、`pi-sessions-index`。

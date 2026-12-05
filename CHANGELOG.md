@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 未发布
+
+- 修：**用户主动中断（Esc）不再被轻推回去**。旧逻辑 `agent_settled.aborted` 也 `scheduleNudge`，
+  于是「按 Esc 停 → 15s 后被 mailbox 轻推继续推进 → 再按 Esc → 30s 后又一条」形成推-停循环
+  （实测连续两次 abort 换来两条「上一轮被中断（第 N 次）」）。现在 `aborted` 一律不推（audit `nudge-skip`），
+  并作废已排着的错误轻推（audit `nudge-cancelled`）、清零退避计数；`PI_AUTO_NUDGE_ON_ABORT=1` 可恢复旧行为。
+- 修：错误轻推**有上限**（`PI_AUTO_NUDGE_MAX`，默认 3，0=关；用尽 audit `nudge-exhausted`，`completed` 轮重置）。
+  旧逻辑退避到 5m 后固定 5m 无限推，「推一轮 → 又错 → 再推」可以永不收口。
+- 回归：`node --test` 45 条（新增 aborted 不推 / aborted 取消已排轻推 / 轻推上限三条）。
+
 ## 0.9.3 (2026-12-05)
 
 - **首装默认开**：以前手开会话初始 `keepAlive=false`（底栏 `auto off`），装完插件还得手动 `/auto on`。

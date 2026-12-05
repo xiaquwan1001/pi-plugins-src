@@ -61,12 +61,14 @@ function createHost({
 	firstRun = false,
 	defaultOn = false,
 	daemonState = "ok",
+	// 打断/错误轻推的等待时长（默认 5ms：用例不等真时间）
+	nudgeDelayMs = "5",
 } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-auto-"));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.PI_AUTO_STATE_DIR = join(dir, "state", "auto");
 	process.env.PI_AUTO_MAILBOX_DIR = join(dir, "mailbox");
-	process.env.PI_AUTO_NUDGE_DELAY_MS = "5";
+	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
 	// 离线自测：不碰真 systemctl（ok/missing 两种都要能造）
 	process.env.PI_AUTO_DAEMON_STATE = daemonState;
 	if (!firstRun) {
@@ -163,6 +165,8 @@ function createHost({
 			delete process.env.PI_AUTO_MAILBOX_DIR;
 			delete process.env.PI_AUTO_SESSION_ID;
 			delete process.env.PI_AUTO_NUDGE_DELAY_MS;
+			delete process.env.PI_AUTO_NUDGE_MAX;
+			delete process.env.PI_AUTO_NUDGE_ON_ABORT;
 			delete process.env.PI_AUTO_BG_POLL_MS;
 			delete process.env.PI_AUTO_TIMER_POLL_MS;
 			delete process.env.PI_AUTO_IDLE_NUDGE;
@@ -415,7 +419,7 @@ test("retired 文件会让会话在下一轮自动 off（服务外部收工不�
 	}
 });
 
-test("aborted 且 before_settle 被跳过时，agent_settled 仍会发 mailbox 轻推", async () => {
+test("aborted（人按 Esc / 宿主 abort）不轻推：这是「停」的信号", async () => {
 	const host = createHost({ cwd: "/tmp/proj-aborted" });
 	try {
 		await host.boot();
@@ -423,9 +427,53 @@ test("aborted 且 before_settle 被跳过时，agent_settled 仍会发 mailbox �
 		// 模拟宿主直接进 agent_settled（aborted run 跳过 before_settle）
 		await host.settled(true);
 		await sleep(60);
-		const after = host.inbox();
-		assert.ok(after.length > before, "aborted 也应轻推");
-		assert.match(after.at(-1).text, /被中断/);
+		assert.equal(host.inbox().length, before, "aborted 默认不轻推（否则按 Esc → 15s 后又被推回去）");
+		assert.match(host.audit(), /"kind":"nudge-skip","reason":"aborted"/);
+		// 计数器清零：人就在键盘前，不能算失败退避
+		await host.settle("aborted");
+		await host.settled(true);
+		await sleep(60);
+		assert.equal(host.inbox().length, before);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("aborted 会作废已经排着的错误轻推（人回来接手就不该再响）", async () => {
+	const host = createHost({ cwd: "/tmp/proj-abort-cancel", nudgeDelayMs: "400" });
+	try {
+		await host.boot();
+		const before = host.inbox().length;
+		await host.settle("error");
+		await host.settled(false); // 排一次 400ms 后的错误轻推
+		assert.match(host.audit(), /"kind":"nudge-scheduled"/);
+		await host.settled(true); // 人按 Esc
+		await sleep(600);
+		assert.equal(host.inbox().length, before, "排着的轻推必须被取消");
+		assert.match(host.audit(), /"kind":"nudge-cancelled","reason":"aborted"/);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("错误轻推有上限（PI_AUTO_NUDGE_MAX，默认 3），用尽即闭嘴", async () => {
+	const host = createHost({ cwd: "/tmp/proj-nudge-max", nudgeDelayMs: "0" });
+	try {
+		await host.boot();
+		const before = host.inbox().length;
+		for (let i = 0; i < 6; i += 1) {
+			await host.settle("error");
+			await host.settled(false);
+			await sleep(30);
+		}
+		assert.equal(host.inbox().length - before, 3, "第 4 次起不再推");
+		assert.match(host.audit(), /"kind":"nudge-exhausted"/);
+		// completed 轮会重置计数
+		await host.turnEnd("completed");
+		await host.settle("error");
+		await host.settled(false);
+		await sleep(30);
+		assert.equal(host.inbox().length - before, 4, "completed 之后重新起算");
 	} finally {
 		host.cleanup();
 	}

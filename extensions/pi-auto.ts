@@ -3,7 +3,8 @@
  *
  * 只做一件事：会话还有活时，在 `agent_before_settle` 排一个 **idle watchdog**，到点（默认 5m、当天有界）
  * 经 **pi-mailbox 文件信箱**轻推一次（注入由 pi-mailbox 插件完成，本插件不自己发消息）。**不做 loop**：
- * settle 不 `continue`（不再「消息刚结束就唤醒」）。gateway 抖动/abort 打断这一轮时同样走 mailbox 轻推。
+ * settle 不 `continue`（不再「消息刚结束就唤醒」）。上游/工具错误结束这一轮时走 mailbox 轻推（默认最多 3 次）；
+ * `aborted`（人按 Esc / 宿主主动 abort）**不推**（`PI_AUTO_NUDGE_ON_ABORT=1` 才恢复旧行为）。
  *
  * 边界：
  *   - 不 import 服务端 bash/CLI；只读写 `state/auto/` 下的文件。
@@ -56,8 +57,23 @@ export type AutoState = {
 const STATUS_KEY = "pi-auto";
 /** 托管会话的判据（新名 + 兼容旧名）。 */
 const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"] as const;
-/** 打断后的 mailbox 轻推间隔（ms）：15s → 30s → 1m → 2m → 5m，之后固定 5m。 */
+/** 上游/工具错误结束后的 mailbox 轻推间隔（ms）：15s → 30s → 1m → 2m → 5m，之后固定 5m。 */
 const NUDGE_DELAYS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
+/** 错误轻推的默认次数上限（用尽即闭嘴，直到下一轮 completed 才重新起算）。`PI_AUTO_NUDGE_MAX` 可改，0 = 关掉。 */
+const NUDGE_MAX_DEFAULT = 3;
+
+/** aborted 是否也轻推：默认**不推**（aborted 恒由某方主动 abort 触发，最常见就是人按 Esc）。 */
+export function nudgeOnAbort(env: NodeJS.ProcessEnv = process.env): boolean {
+	const raw = env.PI_AUTO_NUDGE_ON_ABORT?.trim().toLowerCase();
+	return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+}
+
+export function nudgeMax(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env.PI_AUTO_NUDGE_MAX?.trim();
+	if (raw === undefined || raw === "") return NUDGE_MAX_DEFAULT;
+	const n = Number(raw);
+	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : NUDGE_MAX_DEFAULT;
+}
 
 export function agentDir(): string {
 	return process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
@@ -1461,6 +1477,12 @@ export default function (pi: ExtensionAPI) {
 
 	const scheduleNudge = (now: AutoState, reason: string): void => {
 		if (nudgeTimer) return;
+		const max = nudgeMax();
+		// 有界：错误轻推用尽就闭嘴（否则「推一轮→又错→再推」会无限打转）
+		if (max <= 0 || nudgeAttempts >= max) {
+			audit({ kind: "nudge-exhausted", reason, attempt: nudgeAttempts, max, cwd: now.cwd });
+			return;
+		}
 		const override = Number(process.env.PI_AUTO_NUDGE_DELAY_MS ?? "");
 		const delay = Number.isFinite(override) && override >= 0 ? override : NUDGE_DELAYS[Math.min(nudgeAttempts, NUDGE_DELAYS.length - 1)];
 		nudgeAttempts += 1;
@@ -2236,6 +2258,22 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (lastOutcome === "completed" && !event.aborted) return;
+		if (event.aborted && !nudgeOnAbort()) {
+			// 人按 Esc / 宿主主动 abort：这是「停」的信号，不是「接着干」。
+			// 以前对 aborted 也轻推 ⇒ 用户按 Esc 恰好换来 15s 后一条「继续推进」，越按越推。
+			// 现在默认不推，并把错误轻推的计数清零（人就在键盘前，不能算失败退避）。
+			nudgeAttempts = 0;
+			// aborted 会跳过 agent_before_settle，这里补一下：别让早先排着的 idle watchdog 5 分钟后又把会话推起来。
+			clearIdle();
+			if (nudgeTimer) {
+				// 已经排着的错误轻推也作废：人已经回来接手了。
+				clearTimeout(nudgeTimer);
+				nudgeTimer = undefined;
+				audit({ kind: "nudge-cancelled", reason: "aborted", cwd: now.cwd });
+			}
+			audit({ kind: "nudge-skip", reason: "aborted", cwd: now.cwd });
+			return;
+		}
 		scheduleNudge(now, event.aborted ? "aborted" : "error");
 	});
 

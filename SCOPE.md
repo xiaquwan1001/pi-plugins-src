@@ -52,7 +52,7 @@ audit.log           一行一条 JSON 审计
 钩子（`pi.on`）与行为：
 
 - `agent_before_settle`：本轮 idle。keepAlive=off → 手开会话分支：只到线 `ui.notify` 一句（不注入、不触发新一轮），然后 return。keepAlive=on → `retired` 就自动关；`outcome != completed` 不推；交接线优先（mailbox 提醒）；**有 pending 计时器/后台命令 → 不排 idle（`timer-wait`）**；否则排一次 idle watchdog（默认 5m，当天最多 3 次）——**一律不 `continue`**。
-- `agent_settled`（`1703`）：`PI_AUTO_HANDOFF=auto` 时派 `/handoff-new <mechanical brief>`；否则 `outcome=aborted|error` → `scheduleNudge`（15s→30s→1m→2m→5m 退避，之后固定 5m；`NUDGE_DELAYS:53`、`scheduleNudge:986`）。
+- `agent_settled`（`1703`）：`PI_AUTO_HANDOFF=auto` 时派 `/handoff-new <mechanical brief>`；否则 `outcome=error` → `scheduleNudge`（15s→30s→1m→2m→5m 退避，之后固定 5m，默认最多 3 次；`NUDGE_DELAYS:53`、`scheduleNudge:986`）；`outcome=aborted` **不推**（人按 Esc / 宿主 abort = 停，audit `nudge-skip`），`PI_AUTO_NUDGE_ON_ABORT=1` 才恢复旧行为。
 - `turn_end`（`1725`）：completed 重置退避计数。
 - `session_start`（`1730`）：恢复磁盘计时器（跨 `/new`、`/resume`、崩溃重启），清孤儿文件。
 - `session_shutdown`（`1743`）：清 handles；`reason != new` 才丢计时器；keepAlive=off 且是托管会话 → 写 retired。
