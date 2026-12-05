@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import register, {
+	checkTodayWrite,
 	continuationText,
 	describeSchedule,
 	inChildProcess,
@@ -19,6 +20,7 @@ import register, {
 	retiredToday,
 	slugFor,
 	statePath,
+	todayHash,
 } from "../extensions/pi-auto.ts";
 
 function createHost({ boot = true, cwd = "/tmp/proj-a", sessionId = "sess-1" } = {}) {
@@ -393,4 +395,93 @@ test("describeSchedule / 备注：recurring 显示每天时刻，once 显示绝�
 	});
 	assert.match(rec, /recurring\/on/);
 	assert.match(rec, /每天 07:40/);
+});
+
+// ---------------------------------------------------------------- 今日补充（auto_today）
+test("todayHash 与 lib.sh 的 pi_plan_today_hash 同口径（sha1(prompt + \\n + dir)）", () => {
+	// printf '%s\n%s' "只给本项目" "/tmp/proj-a" | sha1sum
+	assert.equal(todayHash("只给本项目", "/tmp/proj-a"), "8fbeabd85fa97769ab7e17e501e66488b5ab221c");
+	assert.notEqual(todayHash("只给本项目", "/tmp/proj-a"), todayHash("只给本项目", "/tmp/proj-b"));
+});
+
+test("checkTodayWrite：本项目直接写；跨项目/广播/覆盖别人要二次确认", () => {
+	const today = "2026-12-05";
+	const base = { version: 2, today: { date: "", dir: "", prompt: "", hash: "", deliveredTo: [] }, projects: [], schedules: [] };
+	assert.equal(checkTodayWrite(base, "/tmp/proj-a", "/tmp/proj-a", "x", today).needsConfirm, false);
+	const cross = checkTodayWrite(base, "/tmp/proj-b", "/tmp/proj-a", "x", today);
+	assert.equal(cross.needsConfirm, true);
+	assert.match(cross.reason, /别的项目/);
+	const cast = checkTodayWrite(base, "", "/tmp/proj-a", "x", today);
+	assert.equal(cast.needsConfirm, true);
+	assert.match(cast.reason, /广播/);
+
+	const busy = {
+		version: 2,
+		today: { date: today, dir: "/tmp/proj-b", prompt: "别人的补充", hash: "h", deliveredTo: [] },
+		projects: [],
+		schedules: [],
+	};
+	const steal = checkTodayWrite(busy, "/tmp/proj-a", "/tmp/proj-a", "x", today);
+	assert.equal(steal.needsConfirm, true, "本项目也要拦：会覆盖别的项目今天的补充");
+	assert.match(steal.reason, /覆盖/);
+	// 同样内容重复写 = 幂等，不用再确认
+	assert.equal(checkTodayWrite(busy, "/tmp/proj-b", "/tmp/proj-a", "别人的补充", today).needsConfirm, false);
+	// 跨天的旧补充不算占用
+	assert.equal(checkTodayWrite({ ...busy, today: { ...busy.today, date: "2020-01-01" } }, "/tmp/proj-a", "/tmp/proj-a", "x", today).needsConfirm, false);
+});
+
+test("auto_today：默认作用域=本会话 cwd；跨项目/广播第一次拦截，第二次同参数才生效", async () => {
+	const host = createHost({ boot: false, cwd: "/tmp/proj-today" });
+	const read = () => JSON.parse(readFileSync(planFile(), "utf8"));
+	try {
+		await host.boot();
+
+		const own = await host.callTool("auto_today", { action: "set", text: "本项目的补充" });
+		assert.equal(own.isError, undefined);
+		let plan = read();
+		assert.equal(plan.today.dir, "/tmp/proj-today");
+		assert.equal(plan.today.prompt, "本项目的补充");
+		assert.equal(plan.today.hash, todayHash("本项目的补充", "/tmp/proj-today"));
+		assert.deepEqual(plan.today.deliveredTo, []);
+
+		// 本项目换文案：不用确认
+		assert.equal((await host.callTool("auto_today", { action: "set", text: "本项目第二版" })).isError, undefined);
+
+		// 跨项目：第一次只拦截，不许落盘
+		const cross1 = await host.callTool("auto_today", { action: "set", text: "替别的仓写", dir: "/tmp/proj-other" });
+		assert.equal(cross1.isError, true);
+		assert.match(cross1.content[0].text, /已拦截/);
+		assert.equal(read().today.prompt, "本项目第二版", "拦截时不许写盘");
+
+		// 第二次同参数：生效
+		const cross2 = await host.callTool("auto_today", { action: "set", text: "替别的仓写", dir: "/tmp/proj-other" });
+		assert.equal(cross2.isError, undefined);
+		assert.equal(read().today.dir, "/tmp/proj-other");
+
+		// 改一个字就不认那次确认（确认按 scope+全文绑定）
+		const other1 = await host.callTool("auto_today", { action: "set", text: "替别的仓写（改一个字）", dir: "/tmp/proj-other" });
+		assert.equal(other1.isError, true, "内容变了要重新确认");
+
+		// 广播同样两次
+		const all1 = await host.callTool("auto_today", { action: "set", text: "全体注意", all: true });
+		assert.equal(all1.isError, true);
+		assert.match(all1.content[0].text, /广播/);
+		assert.equal((await host.callTool("auto_today", { action: "set", text: "全体注意", all: true })).isError, undefined);
+		plan = read();
+		assert.equal(plan.today.dir, "");
+		assert.equal(plan.today.prompt, "全体注意");
+
+		const show = await host.callTool("auto_today", { action: "show" });
+		assert.match(show.content[0].text, /广播/);
+		assert.match(show.content[0].text, /全体注意/);
+
+		// clear 清空广播（本项目视角下会覆盖广播 ⇒ 要确认一次），第二次生效
+		assert.equal((await host.callTool("auto_today", { action: "clear" })).isError, true);
+		assert.equal((await host.callTool("auto_today", { action: "clear" })).isError, undefined);
+		assert.equal(read().today.prompt, "");
+		assert.match(host.audit(), /today-set/);
+		assert.match(host.audit(), /today-guard/);
+	} finally {
+		host.cleanup();
+	}
 });

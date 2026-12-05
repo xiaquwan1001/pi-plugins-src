@@ -100,7 +100,33 @@ logs/                    runner.log / alerts.log / <会话>.log
 - 并发：daemon/CLI 与扩展都写 plan.json，统一用 `<plan>.lockdir`（mkdir 原子 + pid 判活）互斥，
   写入一律临时文件 + rename。
 
-## 给 agent 的入口：`auto_schedule`
+## 给 agent 的入口（一）：`auto_today`（今日补充，默认只写本项目）
+
+`auto_today` 是 agent 写 `today.prompt` 的唯一通道，**作用域默认 = 调用时的会话 cwd**：
+
+```js
+auto_today({ action: "set", text: "今天把这批样本收掉" })         // 只给本项目（默认）
+auto_today({ action: "set", text: "…", dir: "/home/x/repo-b" })   // 跨项目：第一次只警告
+auto_today({ action: "set", text: "…", all: true })               // 广播：同样要两次
+auto_today({ action: "show" })                                    // 看当前补充 + 作用域 + 已投递
+auto_today({ action: "clear" })                                   // 清空（覆盖别人的也要两次）
+```
+
+写盘闸门（防 agent 搞乱，`checkTodayWrite` 纯函数 + 单测）：
+
+| 情形 | 第一次调用 | 第二次同参数（10 分钟内） |
+|---|---|---|
+| `dir` 省略 / = cwd | 直接生效 | — |
+| `dir` 是别的项目 | `isError` + 说明，**不落盘** | 生效 |
+| `all: true`（广播） | `isError` + 说明，不落盘 | 生效 |
+| 会覆盖别人当天的补充（即使写本项目） | `isError` + 说明，不落盘 | 生效 |
+
+- 确认按 `作用域 + 全文` 绑定：改一个字就要重新确认；状态在会话内存里，不跨进程。
+- hash 与 CLI 同口径：`sha1(prompt + "\n" + dir)`（`todayHash` / `pi_plan_today_hash` 互测）。
+- 写成功会按 CLI 语义清掉作用域内 enabled 项目的 `retired/`，并重置 `deliveredTo` 让 daemon 下一 tick 投递。
+- 需要「多个项目各自的任务」用 `auto_schedule`（每条带 `dir`），不要用广播的今日补充代替。
+
+## 给 agent 的入口（二）：`auto_schedule`
 
 `extensions/pi-auto.ts` 注册工具 `auto_schedule`（描述/`promptGuidelines` 里写了调用口径，agent 自己会用）：
 
