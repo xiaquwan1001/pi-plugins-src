@@ -10,6 +10,9 @@
   （不再默认广播）；`plan list` / `status` / `sync -n` 都会显示作用域。
 - `scripts/limbus-morning.sh` 改为 `plan today -C "$REPO"`；回归测试覆盖
   「作用域外拿不到 / 改作用域重投 / 广播可用」。
+- 服务单元 `KillMode=mixed → process`：tmux server 是 daemon 的子进程（同一 cgroup），mixed 在
+  `systemctl --user restart` 时会把整个 cgroup KILL，连正在跑批的会话一起杀掉（2026-12-05 09:33 实证）。
+  改成 process 只杀主进程；实测重启后 pane/pi pid 不变、批进程照跑。
 
 ## 0.4.0 (2026-12-05)
 
