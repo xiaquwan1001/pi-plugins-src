@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.8.2 (2026-12-05)
+
+- 修噪音：会话自己 `off` 之后（当天已有 `retired`），手开会话分支不再弹「上下文 ≥ 阈值，该交接」的
+  `handoff-notify`（e2e 实测在收工瞬间弹了一句）。回归 33 → 34 条。
+- 真会话 e2e（`PI_AUTO_HANDOFF_AT=1`，`env` 前缀传参）：audit 依次
+  `session-start → continue → handoff-remind(percent 1.5324, stage 2) → off → session-end(reason=new) → session-start`，
+  新会话接 kickoff 后立刻 off，无乒乓。
+
 ## 0.8.1 (2026-12-05)
 
 - 交接**冷却**：10 分钟内不重复发交接指令（`PI_AUTO_HANDOFF_COOLDOWN_MS` 可覆盖，0 = 关）。

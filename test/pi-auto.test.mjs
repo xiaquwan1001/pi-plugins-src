@@ -884,3 +884,16 @@ test("交接冷却：刚交接完同一进程换会话不再乒乓（阈值低�
 		host.cleanup();
 	}
 });
+
+test("收工后不再弹交接提醒（retired 当天 ⇒ 手开会话分支也不 notify）", async () => {
+	const host = createHost({ boot: false });
+	try {
+		await host.boot();
+		retire(host.ctx.cwd, "agent off", { sessionId: "sess-1", boot: true });
+		host.setPercent(60);
+		assert.equal(await host.settle("completed"), undefined);
+		assert.doesNotMatch(host.audit(), /handoff-notify/);
+	} finally {
+		host.cleanup();
+	}
+});

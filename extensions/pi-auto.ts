@@ -1592,7 +1592,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (!now.keepAlive) {
 				// 手开会话：到线只提一句（不注入消息、不触发新一轮），同一条线只提醒一次
-				if (hMode !== "off" && pct !== null && pct >= hAt && (now.handoffStage ?? 0) === 0) {
+				// 已经自己的收工的不再提醒（off 之后 keepAlive=false，别在收工后弹一句「该交接了」）
+				if (hMode !== "off" && !retiredToday(now.cwd) && pct !== null && pct >= hAt && (now.handoffStage ?? 0) === 0) {
 					touch(ctx, { handoffStage: 1, handoffReminders: 1 });
 					try {
 						ctx.ui?.notify?.(
