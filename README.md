@@ -236,11 +236,11 @@ daemon **没有**夜间时段门禁（见下节最后一条），`retired/` 也�
 |---|---|
 | `scripts/limbus-morning.sh` | 日期守卫（只服务 2026-12-05）→ `limbus-boot.sh --status` 只读体检 → 开 `enabled` → 写 `today.prompt`（`-C` 限定 limbus-auto）→ `pi-auto on` |
 | `scripts/limbus-morning-brief.md` | 当日简报正文（前置/主任务/要收的样本/批尾三件套） |
-| `systemd/pi-limbus-morning.{service,timer}` | 模板；实际装到 `~/.config/systemd/user/`（已 enable，`list-timers` 可见 NEXT） |
+| `systemd/pi-limbus-morning.{service,timer}` | 模板；实际装到 `~/.config/systemd/user/` 的副本已于 2026-12-05 跑完后归档到 `~/pi-plugins/archive/systemd/`（一次性 `OnCalendar=2026-12-05 07:40:00`，已 elapsed），仓里只留模板 |
 | 日志 | `~/.local/state/pi-auto/limbus-morning.log` |
 
-判据（明早核）：`systemctl --user list-timers pi-limbus-morning.timer` 的 LAST 非空 + 上述日志尾行
-`==== limbus-morning 结束` + `pi-auto list` 出现 `pi-auto-limbus-auto`。
+判据（2026-12-05 已核）：日志尾行 `==== limbus-morning 结束` + `pi-auto list` 出现 `pi-auto-limbus-auto`
+（当时 `systemctl --user list-timers pi-limbus-morning.timer` 也已跑完）。
 
 ## 服务行为（唯一循环）
 
@@ -340,8 +340,10 @@ bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即�
 
 - `watchdog.sh`、`wrapup.sh`、`nightly.json`、`extensions/nightly.ts`、`scripts/gate-nightly.sh`：
   夜间收尾/10min 续接/wake 登记不再存在。
-- `pi-boot-agents.service` / `pi-boot-agents-watchdog.timer` / `pi-nightly-wrapup.timer`：
-  已 disable，单元文件仅作回滚；不要再 enable。
+- `pi-boot-agents.service` / `pi-boot-agents-watchdog.{service,timer}` / `pi-nightly-wrapup.{service,timer}` /
+  `pi-limbus-morning.{service,timer}`：已 disable，2026-12-05 已从 `~/.config/systemd/user/` 移出并归档到
+  `~/pi-plugins/archive/systemd/`（`daemon-reload` 后 `list-unit-files 'pi-*'` 只剩 pi-auto/pi-hub/pi-web*/pi-wechat-gateway/pi-agents-cron）；
+  不要再 enable。
 - 旧状态目录 `~/.local/state/pi-boot-agents`、`~/.pi/agent/state/nightly` 不再读取；
   新状态在 `~/.local/state/pi-auto` 与 `~/.pi/agent/state/auto`。
 
