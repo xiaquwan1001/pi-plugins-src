@@ -195,10 +195,90 @@ export function planDelivery(items: InboxItem[]): DeliveryPlan {
 // `expiresAt`（可选，ISO）：发送方限定这条消息的有效期。进程被杀的会话会把消息留在 `inbox/<pid>/`，
 // pid 一旦被新会话复用，这条旧指令就会像「刚收到」一样注入 —— 所以过期的直接扣下 + 留痕（logs/expired.log）。
 
+/** `session_start` 里「换了会话实例」的 reason（`/new`、`/fork`；`resume`/`reload`/`startup` 不算）。 */
+const SESSION_REPLACEMENT_REASONS = new Set(["new", "fork"]);
+
+/**
+ * 读方语义 7（2026-12-06）：换会话时扣下上一会话残留的 **pi-auto 交接件**。
+ *
+ * 信箱按 `inbox/<pid>/` 分箱，而 `/new` 与 pi-auto 交接换会话是**同进程换实例**（pid 不变）：
+ * 上一会话排的那条 `kind:"handoff"`（「本会话别再开新活、去写 brief」）会留给新会话的
+ * `session_start`，投进去就诱发第二次交棒 —— 那件事已经发生了。所以这里先把它改名 `.stale`
+ * 并记 `logs/dropped.log`（`reason:"stale-after-session-replacement"`）。
+ *
+ * 只认 `from==="pi-auto" && kind==="handoff"`：其余 kind（`timer`/`bg`/`idle`/`nudge`/null）
+ * 是给**新会话**的合法唤醒（盘上计时器与进程同 pid 存活），一条都不许动。
+ * 必须在 `drainInbox()` **之前**调用，否则同一次 `session_start` 就把它投出去了。
+ * 也要扫 `*.json.delivering`：那是上一个进程认领到一半的件（`DELIVERING_STALE_MS` 后会被放回 `*.json`）——
+ * 只扫 `*.json` 会漏扣，旧 handoff 十分钟后再投给新会话。扣下时统一改名 `.stale`
+ * （`x.json.delivering` → `x.json.stale`），日志记原文件名。
+ * 没有收件箱 / 解析失败一律静默跳过（同 `collectInboxGarbage()` 的容错风格）：不因为信箱坏了影响会话。
+ *
+ * 返回扣下的条数（0 = 不是换会话 / 没有收件箱 / 没有这类件）。
+ */
+export function dropStaleHandoffs(inboxDir: string, reason: string | undefined): number {
+	if (!SESSION_REPLACEMENT_REASONS.has(String(reason ?? ""))) return 0;
+	let names: string[];
+	try {
+		names = fs.readdirSync(inboxDir).filter((f) => f.endsWith(".json") || f.endsWith(".json.delivering"));
+	} catch {
+		return 0;
+	}
+	let dropped = 0;
+	for (const name of names) {
+		const full = path.join(inboxDir, name);
+		let message: InboxMessage;
+		try {
+			message = JSON.parse(fs.readFileSync(full, "utf-8"));
+		} catch {
+			continue; // 解析失败的留给 drainInbox 记 .bad，这里不抢
+		}
+		if (message?.from !== "pi-auto" || message?.kind !== "handoff") continue;
+		try {
+			fs.renameSync(full, `${full.replace(/\.delivering$/, "")}.stale`);
+		} catch {
+			continue; // 别的进程刚认领/删掉
+		}
+		dropped += 1;
+		logLine("dropped", {
+			pid: process.pid,
+			file: name,
+			from: message.from,
+			kind: message.kind,
+			reason: "stale-after-session-replacement",
+			text: String(message.text ?? "").slice(0, 200),
+		});
+	}
+	return dropped;
+}
+
+/**
+ * 内容级守卫（读方语义 7 的补丁）：换会话之前写的 `kind:"handoff"` 件，无论**文件名**是什么形态都算过期。
+ *
+ * 为什么不能只靠 `dropStaleHandoffs()` 的文件名口径：被认领的件（`x.json.delivering`）在
+ * `DELIVERING_STALE_MS`（10 分钟）之后会被 `requeueClaimed()` 放回 `x.json` —— 那时它已经不在
+ * `session_start` 的扣件时机里，文件名/认领状态都恢复成「没投过」，若新会话还在，它照样被投出去
+ * （第二次交棒）。`ts` 不会变，所以判据按内容：`ts < replacedAt`。
+ *
+ * 判据只覆盖 `from === "pi-auto" && kind === "handoff"`：其余 kind 是给新会话的合法唤醒。
+ */
+export function isHandoffFromBeforeReplacement(message: InboxMessage, replacedAt: string | undefined): boolean {
+	if (!replacedAt) return false;
+	if (message?.from !== "pi-auto" || message?.kind !== "handoff") return false;
+	const at = Date.parse(replacedAt);
+	const ts = Date.parse(String(message.ts ?? ""));
+	return Number.isFinite(at) && Number.isFinite(ts) && ts < at;
+}
+
 /** 当前交互会话的运行时状态；ticker 与事件共用这一份。 */
 type MailboxState = {
 	ctx?: ExtensionContext;
 	startedAt: string;
+	/**
+	 * 本进程上一次「换会话实例」的时刻（`session_start` 且 `reason ∈ {new,fork}`，ISO）。
+	 * 只有内容级守卫用：`kind:"handoff"` 件的 `ts` 早于它 ⇒ 那是上一会话的交接件。
+	 */
+	replacedAt?: string;
 	presenceFile?: string;
 	inboxDir?: string;
 	timer?: NodeJS.Timeout;
@@ -211,7 +291,7 @@ const state: MailboxState = { startedAt: new Date().toISOString(), delivered: 0 
 const LOG_MAX_BYTES = 2 * 1024 * 1024;
 /** 已认领（`.delivering`）但这么久没投出去 = 认领它的进程死了，放回收件箱重投。 */
 const DELIVERING_STALE_MS = 10 * 60_000;
-/** 证据文件（.bad/.expired/.dropped）的保留期。 */
+/** 证据文件（.bad/.expired/.dropped/.stale）的保留期。 */
 const GARBAGE_AGE_MS = 7 * 86_400_000;
 /** 死 pid 收件箱目录的保留期：进程没了就没人再来投它，留一天给人看现场足够。 */
 const DEAD_INBOX_AGE_MS = 86_400_000;
@@ -326,7 +406,7 @@ function mtimeOf(target: string): number {
 /**
  * 收件箱卫生（2026-12-05 审计）：
  *   1. 认领后进程被杀 ⇒ `<name>.json.delivering` 永远不会被重新看到，超时放回 `.json` 重投（过期件会在投递前被扣下）；
- *   2. `.bad/.expired/.dropped` 证据文件与死 pid 的收件箱目录无界增长（实测 576 个死目录），超过保留期清理。
+ *   2. `.bad/.expired/.dropped/.stale` 证据文件与死 pid 的收件箱目录无界增长（实测 576 个死目录），超过保留期清理。
  */
 export function collectInboxGarbage(
 	inboxRoot: string = INBOX_DIR,
@@ -364,7 +444,7 @@ export function collectInboxGarbage(
 				}
 				continue;
 			}
-			if (!/\.(bad|expired|dropped)$/.test(entry)) continue;
+			if (!/\.(bad|expired|dropped|stale)$/.test(entry)) continue;
 			if (now - mtimeOf(full) < GARBAGE_AGE_MS) continue;
 			try {
 				fs.rmSync(full, { force: true });
@@ -511,6 +591,26 @@ function drainInbox(pi: ExtensionAPI): number {
 			logLine("expired", { pid: process.pid, from: message.from ?? "", expiresAt: message.expiresAt, text: String(message.text ?? "").slice(0, 200) });
 			continue;
 		}
+		// 换会话之前的交接件：按内容（ts vs replacedAt）扣，与文件名/认领状态无关 —— 见
+		// isHandoffFromBeforeReplacement()（`.delivering` 被 requeue 放回 `.json` 之后也照样扣）。
+		if (isHandoffFromBeforeReplacement(message, state.replacedAt)) {
+			try {
+				fs.renameSync(claimed, `${claimed.replace(/\.delivering$/, "")}.stale`);
+			} catch {
+				fs.rmSync(claimed, { force: true });
+			}
+			logLine("dropped", {
+				pid: process.pid,
+				file: name,
+				from: message.from,
+				kind: message.kind,
+				ts: message.ts,
+				replacedAt: state.replacedAt,
+				reason: "stale-after-session-replacement",
+				text: String(message.text ?? "").slice(0, 200),
+			});
+			continue;
+		}
 		if (!(typeof message.text === "string" && message.text.trim())) {
 			fs.rmSync(claimed, { force: true });
 			continue;
@@ -576,7 +676,7 @@ function drainInbox(pi: ExtensionAPI): number {
 }
 
 export default function (pi: ExtensionAPI) {
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		// 交互会话才参与：TUI 与 RPC（pi-web 就是 rpc 模式）。
 		// 2026-12-04 之前的 `mode !== "tui"` 会让 pi-web 会话永远不进名册，
 		// 微信网关的路由因此只能落 pending（「发了没反应」）。
@@ -600,9 +700,16 @@ export default function (pi: ExtensionAPI) {
 			}
 			state.ctx = ctx;
 			state.startedAt = new Date().toISOString();
+			// 换会话实例（`/new`、fork）的时刻：drainInbox() 的内容级守卫拿它判「这条交接件是不是
+			// 上一会话留下的」。`startup`/`reload`/`resume` 不是换会话，不设（也不清：同一进程里
+			// 之前那次换会话的时刻仍是有效的分界）。
+			if (SESSION_REPLACEMENT_REASONS.has(String(event?.reason ?? ""))) state.replacedAt = state.startedAt;
 			state.presenceFile = path.join(PRESENCE_DIR, `${process.pid}.json`);
 			state.inboxDir = path.join(INBOX_DIR, String(process.pid));
 			fs.mkdirSync(state.inboxDir, { recursive: true });
+			// 读方语义 7：换会话（/new、fork）时先扣下上一会话残留的 pi-auto 交接件 ——
+			// 必须在下面的 drainInbox() 之前，否则同一次 session_start 就把它投出去了。
+			dropStaleHandoffs(state.inboxDir, event?.reason);
 			writePresence(pi);
 
 			state.timer ??= setInterval(() => {

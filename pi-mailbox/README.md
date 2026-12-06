@@ -54,6 +54,14 @@
 一样注入。微信网关据此给入站消息写 12 小时有效期（`PI_WECHAT_INBOX_TTL_MS`，`0` = 不过期）。
 不带 `expiresAt` 的消息（如 `mailbox-send` 手工投递）照旧投递。
 
+## 换会话时扣下旧交接件（`/new`、`fork`）
+
+信箱按 `inbox/<pid>/` 分箱，而 `session_start` 的 `reason` 为 `new` / `fork` 时是**同进程换实例**（pid 不变），
+上一会话排的那条 `from: "pi-auto"` + `kind: "handoff"`（「本会话别再开新活、去写 brief」）会投给新会话，
+诱发第二次交棒。所以读方在这两种情况下把它改名 `.stale` 并记 `logs/dropped.log`
+（`reason: stale-after-session-replacement`）；其余 `kind`（`timer`/`bg`/`idle`/`nudge`/`null`）与所有非 `pi-auto`
+来源**一律不动**（盘上计时器与进程同 pid 存活，它们是给新会话的合法唤醒），`resume` 也不扣。见 `contract.md` §2.7。
+
 ## 投递时机：默认「下一个窗口」（`steer`）
 
 `followUp` 要等 agent「本轮所有工具调用跑完、正式收尾」才注入 —— 一条「后台命令结束」的通知会

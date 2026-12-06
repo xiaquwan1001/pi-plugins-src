@@ -88,6 +88,20 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 为什么要区分：全口径 `followUp` 会让「后台命令结束」这类通知排在一整轮长活后面，信箱积压、通知过期
 （实测等了一整轮）；`steer` 才是「下一个窗口就插」的口径。
 
+7. **换会话扣旧交接件（2026-12-06 新增）**：`session_start` 且 `reason` 为 `"new"` / `"fork"`（换会话实例；
+   `startup` / `reload` / `resume` 不算）时，本收件箱里 `from === "pi-auto"` 且 `kind === "handoff"` 的件改名
+   `<name>.json.stale` 并记 `logs/dropped.log`（`reason: "stale-after-session-replacement"`），**不投递**。
+   其余 `kind`（`timer` / `bg` / `idle` / `nudge` / `null`）与所有非 `pi-auto` 来源**一律不动** ——
+   它们是给新会话的合法唤醒。收件箱缺失/单件不可解析时静默跳过（不抛），`.stale` 与
+   `.bad`/`.expired`/`.dropped` 同保留期清理。
+   为什么：信箱按 `inbox/<pid>/` 分箱，而 `/new` 与 pi-auto 交接换会话是**同进程换实例**（pid 不变），
+   上一会话那条「本会话别再开新活、去写 brief」会投给新会话，诱发第二次交棒 —— 那件事已经发生了。
+   上面这条**不只靠文件名**：`drainInbox()` 另有一道内容级守卫 —— 本进程换过会话（`session_start` 且
+   `reason ∈ {new,fork}`，记下次时刻 `replacedAt`）时，投递前先比 `ts < replacedAt`，命中同样改名 `.stale`
+   并记同一条 `reason`，并在**同一次 drain 里**跳过。判据只看 `from` / `kind` / `ts` 与换会话时刻，
+   **与文件名、是否被认领过（`.json` / `.json.delivering`）无关** —— `.delivering` 在 10 分钟后被 requeue
+   放回 `.json` 时仍会被扣下（否则那道文件名口径只管到下一次投递）。
+
 ## 3. 时间戳口径
 
 - **写方一律写 ISO-8601 UTC，毫秒精度，带 `Z`**：
@@ -127,3 +141,4 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 |---|---|---|
 | 2026-12-05 | 1 | 首版：统一信箱根（`PI_MAILBOX_DIR` 推定，旧名降级为别名）+ 两类文件字段表 + 5 写方清单 |
 | 2026-12-05 | 1 | 加可选字段 `deliverAs`（兼容变更，版本不变）：投递时机从全口径 `followUp` 改为默认 `steer`，发送方可逐条回退 |
+| 2026-12-06 | 1 | 读方语义加第 7 条（兼容变更，版本不变）：换会话（`reason` 为 `new` / `fork`）时把本收件箱里 `from:"pi-auto"` + `kind:"handoff"` 的件改名 `.stale` 并记 `logs/dropped.log`（`stale-after-session-replacement`），其余 kind 不动；新增证据后缀 `.stale` |

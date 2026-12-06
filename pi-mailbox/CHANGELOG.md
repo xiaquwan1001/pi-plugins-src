@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **读方语义 7（换会话扣旧 handoff 件）**：`session_start` 且 `reason ∈ {"new","fork"}` 时，把本收件箱里
+  `from==="pi-auto" && kind==="handoff"` 的件改名 `.stale` 并记 `logs/dropped.log`
+  （`reason:"stale-after-session-replacement"`）；其余 kind（`timer`/`bg`/`idle`/`nudge`）不动。
+  同时扫 `*.json.delivering`（上一个进程认领到一半、十分钟后会被放回）——只扫 `*.json` 会漏扣，
+  旧 handoff 仍会投给新会话；扣下时统一改成 `.stale`（`x.json.delivering` → `x.json.stale`）。
+- **内容级守卫（补 P2-4 的 requeue 窗口）**：扣件原来只按文件名（`*.json` / `*.json.delivering`）判，
+  被认领的件十分钟后被 `requeueClaimed()` 放回 `*.json` 时，文件名/认领状态都恢复成「没投过」，新会话仍会
+  被投一次。现在 `drainInbox()` 也按内容判：换过会话（`session_start` 且 `reason ∈ {new,fork}`，记下
+  `replacedAt`）时，`from==="pi-auto" && kind==="handoff"` 且 `ts < replacedAt` 的一并扣下（改名 `.stale` +
+  `logs/dropped.log`，`reason:"stale-after-session-replacement"`），并在同一次 drain 里跳过。
+  判据与文件名、认领状态无关；`timer`/`bg`/`idle`/`nudge` 与非 pi-auto 来源一律不动。
+- **C14–C17 机检化**：`bin/contract-check.mjs` 新增命令名同源、brief 上限同源、pi-auto 会话状态回灌不变量、
+  交棒停滞支可触发 + sync 调用点，跨仓契约从 13 条 → 17 条（`SUMMARY pass=17 fail=0`）。
+
 ## 0.5.0 — 2026-12-06
 
 - 新增 `bin/contract-check.mjs`：**跨仓契约 gate**（13 条，源自 2026-12-05 的 C1–C13，删掉退役插件

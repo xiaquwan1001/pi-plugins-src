@@ -17,6 +17,9 @@
 //   C7 plan.json v>2 拒写 · C8 plan v2 写回保留未知顶层键 · C9 wechat 依赖精确版本
 //   C10 wechat vendor 探针 · C11 handoff auto 前置判据 · C12 handoff validate 接 --check
 //   C13 write-guard 缺 truncation 按截断
+// 2026-12-06 衔接整改批新增（handoff × pi-auto × mailbox 的这条链路本身进 gate）：
+//   C14 /handoff-new 命令名同源 · C15 brief 32 KiB 上限同源 + 命令通道拒绝
+//   C16 pi-auto 会话状态回灌不变量 · C17 交棒停滞支可触发 + sync 调用点
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -91,6 +94,42 @@ function withEnv(patch, fn) {
 			else process.env[k] = v;
 		}
 	}
+}
+
+/** 同 withEnv，但等 async fn 跑完才恢复（finally 不能只等同步返回）。 */
+async function withEnvAsync(patch, fn) {
+	const saved = new Map();
+	for (const [k, v] of Object.entries(patch)) {
+		saved.set(k, process.env[k]);
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+	try {
+		return await fn();
+	} finally {
+		for (const [k, v] of saved) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
+}
+
+/** 扩展在子代理进程里**故意不注册**（inChildProcess()）；契约 gate 自身可能就跑在子代理里，先清掉这些判据。 */
+const CHILD_ENV = [
+	"PI_SUBAGENT_CHILD",
+	"PI_SUBAGENT_DEPTH",
+	"PI_SUBAGENT_PARENT_SESSION",
+	"PI_SUBAGENT_RUN_ID",
+	"PI_SUBAGENT_INDEX",
+	"PI_ASYNC_NATIVE_RUNNER",
+	"PI_FABRIC_DEPTH",
+	"PI_FABRIC_AGENT_NAME",
+];
+const childEnvCleared = Object.fromEntries(CHILD_ENV.map((name) => [name, undefined]));
+
+/** 带 cache-busting 查询串重新 import 一份模块（模块级的目录常量按当时的 env 求值）。 */
+function freshImport(rel, tag) {
+	return import(`${pathToFileURL(path.join(ROOT, rel)).href}?contract-${tag}-${Date.now()}-${Math.random()}`);
 }
 
 /** 跑一节 bash（source pi-auto/lib.sh）拿路径口径；undefined 的环境变量真的不传。 */
@@ -432,6 +471,217 @@ async function checkWriteGuardTruncation() {
 	else bad(id, broken.slice(0, 2).join(" | "));
 }
 
+// ───────────────────────────── C14–C17：handoff × pi-auto × mailbox 衔接 ─────────────────────────────
+
+/** C14：pi-auto 派发字面量里的命令名必须等于 handoff 扩展 registerCommand 的名字（两侧都从源码抓）。 */
+function checkHandoffCommandName() {
+	const id = "C14 /handoff-new 命令名同源";
+	const dispatchSrc = read("pi-auto/src/session/handoff.ts") ?? "";
+	const handoffSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
+	const dispatched = /sendUserMessage\(\s*`\/([\w-]+)\s/.exec(dispatchSrc)?.[1];
+	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(handoffSrc)?.[1];
+	if (!dispatched) bad(id, "pi-auto/src/session/handoff.ts 未见 sendUserMessage(`/<name> …`) 派发字面量");
+	else if (!registered) bad(id, "pi-agent-handoff 未见 registerCommand(\"<name>\")");
+	else if (dispatched !== registered) bad(id, `pi-auto 派发=${dispatched} ≠ handoff 注册=${registered}`);
+	else ok(id, `pi-auto 派发=${dispatched} == handoff 注册=${registered}`);
+}
+
+/** C15：brief 上限同源（解析常量）+ 命令通道行为（>32 KiB 拒绝且不换会话）。 */
+async function checkBriefLimit() {
+	const id = "C15 brief 32 KiB 上限同源 + 命令通道拒绝";
+	const src = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
+	const expr = /const MAX_BRIEF_BYTES\s*=\s*([0-9\s*+()\-/]+);/.exec(src)?.[1]?.trim();
+	if (!expr) {
+		bad(id, "pi-agent-handoff 未见 const MAX_BRIEF_BYTES = <数字表达式>");
+		return;
+	}
+	let constant;
+	try {
+		if (!/^[0-9\s*+()\-/]+$/.test(expr)) throw new Error(`不安全表达式: ${expr}`);
+		constant = new Function(`return (${expr});`)();
+	} catch (error) {
+		bad(id, `MAX_BRIEF_BYTES 解析失败: ${short(error)}`);
+		return;
+	}
+	if (constant !== 32768) {
+		bad(id, `MAX_BRIEF_BYTES=${expr} → ${constant}（需 32768）`);
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-brief-"));
+	try {
+		const notes = [];
+		const calls = { newSession: 0 };
+		const commands = {};
+		const api = {
+			registerTool: () => undefined,
+			registerCommand: (name, def) => (commands[name] = def),
+			on: () => undefined,
+			sendUserMessage: () => undefined,
+		};
+		await withEnvAsync({ ...childEnvCleared, PI_CODING_AGENT_DIR: tmp, PI_AGENT_HANDOFF_CONFIG: undefined }, async () => {
+			const mod = await freshImport("pi-agent-handoff/extensions/pi-agent-handoff.ts", "brief");
+			mod.default(api);
+		});
+		const handler = commands["handoff-new"]?.handler;
+		if (typeof handler !== "function") {
+			bad(id, "pi-agent-handoff 未注册 handoff-new 命令");
+			return;
+		}
+		const ctx = {
+			mode: "tui",
+			cwd: tmp,
+			sessionManager: { getSessionId: () => "sid-brief", getSessionFile: () => path.join(tmp, "s.jsonl") },
+			ui: { notify: (message, kind) => notes.push({ message: String(message), kind }) },
+			waitForIdle: async () => true,
+			newSession: async () => {
+				calls.newSession += 1;
+				return { cancelled: false };
+			},
+		};
+		await handler("x".repeat(32 * 1024 + 1), ctx);
+		const rejected = notes.some((n) => n.kind === "error" && /too large/i.test(n.message));
+		if (rejected && calls.newSession === 0) ok(id, `MAX_BRIEF_BYTES=${expr} → 32768；32769 字节 brief 被拒（notify error）且 newSession=0`);
+		else bad(id, `MAX_BRIEF_BYTES=${expr} → 32768；32769 字节 rejected=${rejected} newSession=${calls.newSession}`);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/** C16：pi-auto 的 session_start 是「先回灌再 touch」——预写状态 → 重载实例 → 保留字段还在、轮次归零。 */
+async function checkAutoRehydrate() {
+	const id = "C16 pi-auto 会话状态回灌不变量";
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-rehydrate-"));
+	try {
+		const agentDir = path.join(tmp, "agent");
+		const stateDir = path.join(tmp, "state", "auto");
+		const proj = path.join(tmp, "proj");
+		for (const dir of [agentDir, stateDir, proj]) fs.mkdirSync(dir, { recursive: true });
+		const file = path.join(stateDir, `session-${process.pid}.json`);
+		const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+		fs.writeFileSync(
+			file,
+			JSON.stringify({
+				pid: process.pid,
+				cwd: proj,
+				slug: "proj",
+				sessionId: "old-session",
+				boot: true,
+				keepAlive: true,
+				rounds: 7,
+				outcome: "completed",
+				phase: "renew",
+				updatedAt: new Date().toISOString(),
+				renewCount: 3,
+				renewDate: today,
+				renewDone: ["batch-a"],
+				handoffStage: 1,
+				handoffPercent: 88,
+			}),
+		);
+		const env = {
+			...childEnvCleared,
+			PI_CODING_AGENT_DIR: agentDir,
+			PI_AUTO_AGENT_STATE: stateDir,
+			PI_AUTO_STATE_DIR: path.join(tmp, "xdg"),
+			PI_MAILBOX_DIR: path.join(tmp, "mailbox"),
+			PI_AUTO_SKIP_DAEMON_CHECK: "1",
+			PI_AUTO_SESSION_ID: "contract-rehydrate",
+		};
+		const handlers = {};
+		const api = {
+			registerTool: () => undefined,
+			registerCommand: () => undefined,
+			on: (event, handler) => ((handlers[event] ??= []).push(handler), undefined),
+			sendUserMessage: () => undefined,
+		};
+		const ctx = {
+			cwd: proj,
+			mode: "tui",
+			sessionManager: { getSessionId: () => "new-session", getSessionFile: () => path.join(tmp, "s.jsonl"), getCwd: () => proj },
+			ui: { notify: () => undefined, setStatus: () => undefined },
+			isIdle: () => true,
+			getContextUsage: () => ({ tokens: null, contextWindow: 200_000, percent: null }),
+		};
+		const result = await withEnvAsync(env, async () => {
+			const mod = await freshImport("pi-auto/extensions/pi-auto.ts", "rehydrate");
+			mod.default(api);
+			for (const handler of handlers.session_start ?? []) await handler({ reason: "startup" }, ctx);
+			for (const handler of handlers.session_shutdown ?? []) await handler({ reason: "shutdown" }, ctx);
+			return JSON.parse(fs.readFileSync(file, "utf8"));
+		});
+		const keep = ["keepAlive", "renewCount", "renewDone", "handoffStage", "handoffPercent"];
+		const drift = [];
+		if (result.keepAlive !== true) drift.push(`keepAlive=${result.keepAlive}`);
+		if (result.renewCount !== 3) drift.push(`renewCount=${result.renewCount}`);
+		if (JSON.stringify(result.renewDone) !== JSON.stringify(["batch-a"])) drift.push(`renewDone=${JSON.stringify(result.renewDone)}`);
+		if (result.handoffStage !== 1) drift.push(`handoffStage=${result.handoffStage}`);
+		if (result.handoffPercent !== 88) drift.push(`handoffPercent=${result.handoffPercent}`);
+		if (result.rounds !== 0) drift.push(`rounds=${result.rounds}`);
+		if (result.phase !== "start") drift.push(`phase=${result.phase}`);
+		if (drift.length === 0) ok(id, `预写 renewCount=3/renewDone/handoffStage=1/keepAlive=true → 重载后仍在；rounds=0 phase=start（保留 ${keep.join("/")}）`);
+		else bad(id, `回灌丢字段: ${drift.join(" | ")}`);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/** C17：lib.sh 的交棒 stall 支可触发（活 pid+旧 updatedAt 命中、死 pid 走老支），且 sync 路径真的调用它。 */
+function checkRenewStallBranch() {
+	const id = "C17 交棒停滞支可触发 + sync 调用点";
+	const cli = read("pi-auto/pi-auto") ?? "";
+	const callSite = /^.*pi_renew_stall_nudge\s+"?\$dir".*$/m.exec(cli)?.[0]?.trim();
+	if (!callSite) {
+		bad(id, "pi-auto/pi-auto 未见 pi_renew_stall_nudge 调用点（sync 路径）");
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-stall-"));
+	try {
+		const repo = path.join(tmp, "repo");
+		for (const dir of [repo, path.join(tmp, "home"), path.join(tmp, "state"), path.join(tmp, "logs"), path.join(tmp, "xdg")]) fs.mkdirSync(dir, { recursive: true });
+		const env = {
+			...process.env,
+			HOME: path.join(tmp, "home"),
+			PI_AUTO_AGENT_STATE: path.join(tmp, "state"),
+			PI_AUTO_STATE_DIR: path.join(tmp, "xdg"),
+			PI_AUTO_LOG_DIR: path.join(tmp, "logs"),
+			PI_AUTO_PLAN_FILE: path.join(tmp, "state", "plan.json"),
+			SEAM_REPO: repo,
+		};
+		const script = `
+set -uo pipefail
+. ./lib.sh
+dir="$SEAM_REPO"
+day="$(date +%F)"
+stale="$(date -Iseconds -d '-20 min')"
+sleep 300 & live=$!
+trap 'kill "$live" 2>/dev/null' EXIT
+bash -c 'exit 0' & dead=$!
+wait "$dead" 2>/dev/null || true
+live_file="$PI_AUTO_AGENT_STATE/session-$live.json"
+dead_file="$PI_AUTO_AGENT_STATE/session-$dead.json"
+printf '{"pid":%s,"cwd":"%s","phase":"renew","renewDate":"%s","boot":true,"updatedAt":"%s"}\n' "$live" "$dir" "$day" "$stale" >"$live_file"
+printf '{"pid":%s,"cwd":"%s","phase":"renew","renewDate":"%s","boot":true,"updatedAt":"%s"}\n' "$dead" "$dir" "$day" "$stale" >"$dead_file"
+pi_renew_match "$dir" "$live_file" stall || { echo "stall-live=miss"; exit 1; }
+pi_renew_match "$dir" "$dead_file" dead || { echo "dead-dead=miss"; exit 1; }
+pi_renew_match "$dir" "$live_file" dead && { echo "dead-branch-hit-live=yes"; exit 1; }
+pi_renew_match "$dir" "$dead_file" stall && { echo "stall-branch-hit-dead=yes"; exit 1; }
+echo "stall-live=hit dead-dead=hit cross=clean live=$live dead=$dead"
+`;
+		const out = execFileSync("bash", ["-c", script], {
+			cwd: path.join(ROOT, "pi-auto"),
+			env,
+			encoding: "utf8",
+			timeout: 30_000,
+		}).trim();
+		ok(id, `${out.split("\n").pop()}；sync 调用点 pi-auto：${callSite.replace(/\s+/g, " ").slice(0, 90)}`);
+	} catch (error) {
+		const detail = String(error?.stdout ?? "").trim() || short(error);
+		bad(id, `pi_renew_match 两支断言失败: ${detail.replace(/\s+/g, " ").slice(0, 140)}`);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -447,6 +697,10 @@ const checks = [
 	["C11", checkHandoffReadiness],
 	["C12", checkHandoffValidate],
 	["C13", checkWriteGuardTruncation],
+	["C14", checkHandoffCommandName],
+	["C15", checkBriefLimit],
+	["C16", checkAutoRehydrate],
+	["C17", checkRenewStallBranch],
 ];
 for (const [id, check] of checks) {
 	try {
