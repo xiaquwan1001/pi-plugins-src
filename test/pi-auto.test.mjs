@@ -57,6 +57,7 @@ import register, {
 	timersReqDir,
 	todayHash,
 	updatePlan,
+	writeJobs,
 	writeTimers,
 } from "../extensions/pi-auto.ts";
 
@@ -1213,6 +1214,56 @@ test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
 		const tail = await host.callTool("auto_bg", { action: "tail", id: job.id });
 		assert.equal(tail.isError, true, "取消后索引里没有它");
 	} finally {
+		host.cleanup();
+	}
+});
+
+test("auto_bg：pid ≤ 1 的脏条目不发信号（-1 会 kill(1)、0 会打自己的进程组）", async () => {
+	const host = createHost();
+	const realKill = process.kill;
+	const kills = [];
+	let job;
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "1000";
+		host.ctx.cwd = host.dir;
+		await host.boot();
+		const dirty = (id, pid) => ({
+			id,
+			pid,
+			command: "x",
+			cwd: host.dir,
+			log: join(host.dir, `${id}.log`),
+			rcFile: join(host.dir, `${id}.rc`),
+			startedAt: new Date(0).toISOString(),
+		});
+		writeJobs([dirty("bg-dirty-neg", -1), dirty("bg-dirty-zero", 0), dirty("bg-dirty-one", 1)]);
+		assert.equal(JSON.parse(readFileSync(bgIndexPath(), "utf8")).length, 3, "索引里确实写进了脏条目");
+		assert.equal(readJobs().length, 0, "readJobs 丢弃 pid ≤ 1 的脏条目");
+
+		process.kill = (pid, signal) => {
+			kills.push([pid, signal]);
+			return true;
+		};
+		const cancelDirty = await host.callTool("auto_bg", { action: "cancel", id: "all" });
+		assert.equal(cancelDirty.isError, true, "脏条目不可见，cancel 没有目标");
+		assert.deepEqual(kills, [], "pid ≤ 1 一律不发信号");
+
+		await host.callTool("auto_bg", { action: "run", command: "sleep 30; echo never" });
+		job = readJobs()[0];
+		assert.ok(job.pid > 1, "正常后台命令的 pid 是真的子进程");
+		kills.length = 0;
+		const cancel = await host.callTool("auto_bg", { action: "cancel", id: job.id });
+		assert.equal(cancel.isError, undefined);
+		assert.deepEqual(kills, [[-job.pid, "SIGTERM"]], "正常 pid 发 -pid（整个进程组）");
+	} finally {
+		process.kill = realKill;
+		if (job) {
+			try {
+				realKill(-job.pid, "SIGTERM");
+			} catch {
+				/* 已经死了 */
+			}
+		}
 		host.cleanup();
 	}
 });

@@ -35,8 +35,10 @@ export function bgIndexPath(pid: number = process.pid): string {
 
 export function readJobs(pid: number = process.pid): BgJob[] {
 	try {
-		const raw = JSON.parse(fs.readFileSync(bgIndexPath(pid), "utf8"));
-		return Array.isArray(raw) ? (raw as BgJob[]) : [];
+		const raw: unknown = JSON.parse(fs.readFileSync(bgIndexPath(pid), "utf8"));
+		if (!Array.isArray(raw)) return [];
+		// pid ≤ 1 是脏条目（起进程失败写成 -1、被写坏的 0）：-1 取反后是 kill(1)，0 会打自己的进程组。
+		return raw.filter((job): job is BgJob => typeof job?.pid === "number" && job.pid > 1);
 	} catch {
 		return [];
 	}

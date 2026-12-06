@@ -47,7 +47,6 @@
     "ansi-strip",
     "systemd/pi-auto.service",
     "scripts",
-    "test",
     "SCOPE.md",
     "README.md",
     "CHANGELOG.md",

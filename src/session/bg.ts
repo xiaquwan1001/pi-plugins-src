@@ -91,6 +91,8 @@ export function registerBg(rt: Runtime): void {
 					};
 				}
 				for (const job of hit) {
+					// pid ≤ 1 的脏条目不发信号：-pid 为 1 = 杀 init，为 0 = 杀自己的进程组。
+					if (!(job.pid > 1)) continue;
 					try {
 						process.kill(-job.pid, "SIGTERM");
 					} catch {
