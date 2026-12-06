@@ -61,4 +61,13 @@
 
 | 时间 | 阶段 | 决定 | 依据 |
 |---|---|---|---|
-| — | — | — | — |
+| 2026-12-06 21:4x | P0 | 9 仓审计整改提交推送完成（8 仓 push，context-meter 无改动） | 各仓 `ahead=0` |
+| 2026-12-06 21:5x | P1 | 根仓 `git init`，首提交只含 registry/build.py/README/.pi/archive（不入 gitlink） | `git ls-files -s \| awk '$1=="160000"'` 为空 |
+| 2026-12-06 22:0x | P2 | 9 包逐个 `git subtree add`（保留历史），文件清单 9/9 逐字一致 | 每包 tracked 数==快照、package.json blob 相等 |
+| 2026-12-06 22:1x | P3 | 根 workspaces + 单一 lock；workspace 链接 `pi-session-lock -> ./pi-session-follow` | 9 包 `npm run <cmd> -w` 全 OK |
+| 2026-12-06 22:2x | P4 | 根 CI（contract job + matrix 9 包 + pack dry-run），删 9 个子包 CI | `::group` 本地逐包跑过；YAML 可解析 |
+| 2026-12-06 22:3x | P5 | `release.sh`（--dry-run 默认，幂等 SKIP 已发布版本） | 9/9 SKIP、fail=0 |
+| 2026-12-06 22:4x | P6 | registry `repo` 列改 monorepo 路径；build.py 文案 + `pi-plugins doctor` 按仓去重 | `pi-plugins check` 无漂移、doctor 正常 |
+| 2026-12-06 22:5x | P7 | 推送 `xiaquwan1001/pi-plugins`（private，SSH）；9 旧仓加归档横幅并 `archived=true` | `git push` ok；9/9 archived=true |
+| 2026-12-06 23:0x | 自检 | monorepo gate 38/38 PASS；旧审计 gate 诚实 exit 77 | `gate.sh` rc=0 / legacy rc=77 |
+| 2026-12-06 23:1x | P8 | 派独立 reviewer 复核（完整性/历史/运行面/验收面 + 3 组负面控制） | 待回 |
