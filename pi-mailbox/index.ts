@@ -126,8 +126,11 @@ export function isExpired(message: InboxMessage, now: number = Date.now()): bool
 export type DeliveryPlan = {
 	/** 逐条投递（与你来信时的顺序、原文一致）。 */
 	singles: InboxItem[];
-	/** 同一批到达的 pi-auto 消息合成一条：只起一轮，不把会话叫 N 次。 */
-	merged: { text: string; files: string[] } | null;
+	/**
+	 * 同一批到达的 pi-auto 消息合成一条：只起一轮，不把会话叫 N 次。
+	 * `deliverAs` 是**整批**的投递时机（保守口径，见 `planDelivery()`）。
+	 */
+	merged: { text: string; files: string[]; deliverAs: DeliverAs } | null;
 	/** 同 dedupeKey 的重复件 / 空件：扣下并留痕。 */
 	dropped: { file: string; reason: string }[];
 };
@@ -139,7 +142,10 @@ export type DeliveryPlan = {
  * 于是同一件事被叫 4 次、每次都从头核一遍状态。消息本身没写错，错在一次投递拆成 N 轮。
  * 这里把「同一来源（pi-auto）同批到达」的合成一条；其他来源（微信网关等）一律原样单发。
  */
-export function planDelivery(items: InboxItem[]): DeliveryPlan {
+export function planDelivery(
+	items: InboxItem[],
+	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): DeliveryPlan {
 	const dropped: DeliveryPlan["dropped"] = [];
 	const live: InboxItem[] = [];
 	// dedupeKey：同 key 只留最新（ts 越大越新；ts 相同看文件名，pi-auto 用毫秒前缀命名）
@@ -181,6 +187,12 @@ export function planDelivery(items: InboxItem[]): DeliveryPlan {
 						`【pi-auto 汇总 ${auto.length} 条】同一批到达（多半是同一轮里排的几个到点唤起），按顺序处理：\n` +
 						auto.map((it, i) => `${i + 1}) ${String(it.message.text ?? "").trim()}`).join("\n"),
 					files: auto.map((it) => it.file),
+					// 整批时机取**保守**口径（2026-12-07）：只要有一条解析为 followUp，整批 followUp；全 steer 才 steer。
+					// 为什么保守：pi-auto 里写 followUp 的只有 handoff（pi-auto/src/session/handoff.ts:128）——
+					// 「等这一轮干完再交接」；同批晚到的 timer/bg/idle 是 steer（下一个窗口就插）。若按「最后一条」
+					// 定时机，一条晚到的 timer 就会把「等本轮收尾」抬成「插进当前轮」，让 agent 半途扔下手上的活
+					// 去写 brief。反过来把 steer 抬成 followUp 只是晚一个窗口，不误事，所以取并集而不是最新。
+					deliverAs: auto.some((it) => resolveDeliverAs(it.message, env) === "followUp") ? "followUp" : "steer",
 			  }
 			: null;
 	const mergedFiles = new Set(merged?.files ?? []);
@@ -556,7 +568,6 @@ function drainInbox(pi: ExtensionAPI): number {
 	// 两阶段：先整批「认领 + 解析」（认领 = 改名 .delivering，抛错不会被重复投递），
 	// 再用 planDelivery 决定这一批发几条 —— 同批到达的 pi-auto 消息合成一条只起一轮。
 	const claimedByFile = new Map<string, string>();
-	const messageByFile = new Map<string, InboxMessage>();
 	const items: InboxItem[] = [];
 	for (const name of files.sort()) {
 		const full = path.join(inboxDir, name);
@@ -616,7 +627,6 @@ function drainInbox(pi: ExtensionAPI): number {
 			continue;
 		}
 		items.push({ file: name, message });
-		messageByFile.set(name, message);
 	}
 	if (!items.length) return 0;
 
@@ -661,10 +671,9 @@ function drainInbox(pi: ExtensionAPI): number {
 		if (!send(text, it.message.from ?? "", [it.file], resolveDeliverAs(it.message))) break;
 	}
 	if (plan.merged) {
-		// 合并批的时机跟「最新那一条」走：同批里若有发送方显式写的 deliverAs（如 handoff 用 followUp），
-		// 以最后到达的那条为准，避免一次合并把「等收尾」抬成「插进当前轮」。
-		const newest = [...plan.merged.files].reverse().map((f) => messageByFile.get(f)).find(Boolean);
-		send(plan.merged.text, "pi-auto", plan.merged.files, resolveDeliverAs(newest ?? {}));
+		// 合并批的时机由 planDelivery() 按保守口径算好（批里有一条 followUp ⇒ 整批 followUp，全 steer 才 steer）：
+		// 不能让同批晚到的一条 timer(steer) 把 handoff 的「等本轮收尾」抬成「插进当前轮」。
+		send(plan.merged.text, "pi-auto", plan.merged.files, plan.merged.deliverAs);
 	}
 	// 已经认领但这一轮没投出去（send 失败 break / 合并失败）的，一律放回：
 	// 否则它们以 `.json.delivering` 留在磁盘上，扫描只看 `*.json` ⇒ 消息永久丢失。

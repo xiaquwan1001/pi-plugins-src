@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **合并批的 `deliverAs` 改成保守口径（2026-12-07）**：同批合并的 pi-auto 消息不再取「最新一条」的时机，
+  而是**批里只要有一条解析为 `followUp`，整批 `followUp`；全是 `steer` 才 `steer`**（单条消息不变）。
+  为什么：pi-auto 里写 `followUp` 的只有 `handoff`（`src/session/handoff.ts:128`，等这一轮干完再交接），
+  同批晚到的 `timer` / `bg` / `idle` 是 `steer`；按「最后一条」定时机，一条晚到的 timer 就会把
+  「等本轮收尾」抬成「插进当前轮」，让 agent 半途扔下手上的活去写 brief。
+  `planDelivery()` 的 `merged` 现在带出整批 `deliverAs`（纯函数可断言），`drainInbox()` 直接用它，
+  删掉了 `[...plan.merged.files].reverse()` 取最新那条的实现。契约兼容变更，`contractVersion` 不变（`contract.md` §2.6 + §6）。
+
 ## 0.6.0 — 2026-12-06
 
 - **读方语义 7（换会话扣旧 handoff 件）**：`session_start` 且 `reason ∈ {"new","fork"}` 时，把本收件箱里

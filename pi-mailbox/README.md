@@ -75,7 +75,8 @@
 | 必须等这一轮干完（pi-auto 的 `handoff`） | 消息里 `"deliverAs": "followUp"`（或 `mailbox-send --follow-up`） |
 | 整个进程回退旧口径 | `PI_MAILBOX_DELIVER=followUp` |
 
-同一批合并的 pi-auto 消息取**最新一条**的时机；写错的值当没写（不吞消息）。
+同一批合并的 pi-auto 消息取**保守**口径：批里只要有一条是 `followUp`，整批 `followUp`；全是 `steer` 才 `steer`
+（不按「最后一条」定，否则同批晚到的 timer 会把 handoff 的「等收尾」抬成「插当前轮」）；写错的值当没写（不吞消息）。
 
 ## 发送端
 

@@ -291,3 +291,114 @@ test("契约自检：名册干净 ⇒ 一次都不打扰", async () => {
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
 });
+
+// ---------------------------------------------------------------- 合并批的 deliverAs（2026-12-07 保守口径）
+// 旧口径「取最新一条」会把 handoff 的 followUp 抬成 steer：同批晚到的一条 timer 就改写了整批时机，
+// 于是「等这一轮干完再交接」变成「插进当前轮」，agent 半途扔下手上的活去写 brief。
+// 新口径：批里只要有一条 followUp，整批 followUp；全是 steer 才 steer（单条行为不变）。
+
+/** 同批若干条 pi-auto 自动件：文件名即投递顺序（`100-…` 先于 `200-…`）。 */
+function writeAutos(home, entries) {
+	const inboxDir = join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid));
+	fs.mkdirSync(inboxDir, { recursive: true });
+	for (const [name, payload] of entries) {
+		fs.writeFileSync(join(inboxDir, name), JSON.stringify({ from: "pi-auto", ts: new Date().toISOString(), ...payload }));
+	}
+	return inboxDir;
+}
+
+const HANDOFF_FOLLOWUP = { kind: "handoff", deliverAs: "followUp", text: "交接：本会话别再开新活，去写 brief" };
+const TIMER_STEER = { kind: "timer", text: "【pi-auto】到点看读数" };
+
+/** 合并批的时机只看消息本身（不受本机 PI_MAILBOX_DELIVER 干扰）。 */
+async function bootWithoutDeliverEnv() {
+	const saved = process.env.PI_MAILBOX_DELIVER;
+	delete process.env.PI_MAILBOX_DELIVER;
+	const booted = await boot({ mode: "tui", hasUI: true });
+	return { ...booted, restore: () => (saved === undefined ? delete process.env.PI_MAILBOX_DELIVER : (process.env.PI_MAILBOX_DELIVER = saved)) };
+}
+
+test("(a) 同批 handoff(followUp) 在前 + 晚到 timer(steer) ⇒ 整批 followUp（真实 session_start 投递）", async () => {
+	const { home, handlers, sent, sentOptions, restore } = await bootWithoutDeliverEnv();
+	try {
+		writeAutos(home, [
+			["100-pi-auto-handoff.json", HANDOFF_FOLLOWUP],
+			["200-pi-auto-timer.json", TIMER_STEER],
+		]);
+		await handlers.session_start?.({}, ctxOf);
+		assert.equal(sent.length, 1, "同批 pi-auto 合并成一条，只起一轮");
+		assert.match(sent[0], /【pi-auto 汇总 2 条】[\s\S]*交接[\s\S]*到点看读数/);
+		assert.equal(sentOptions[0]?.deliverAs, "followUp", "晚到的 timer(steer) 不得把 handoff 的「等收尾」抬成「插当前轮」");
+		handlers.session_shutdown();
+	} finally {
+		restore();
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("(c) 反向文件顺序（steer 先、followUp 后）⇒ 仍整批 followUp", async () => {
+	const { home, handlers, sent, sentOptions, restore } = await bootWithoutDeliverEnv();
+	try {
+		writeAutos(home, [
+			["100-pi-auto-timer.json", TIMER_STEER],
+			["200-pi-auto-handoff.json", HANDOFF_FOLLOWUP],
+		]);
+		await handlers.session_start?.({}, ctxOf);
+		assert.equal(sent.length, 1);
+		assert.equal(sentOptions[0]?.deliverAs, "followUp", "结论与文件顺序无关");
+		handlers.session_shutdown();
+	} finally {
+		restore();
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("(b) 同批全是 steer ⇒ 整批 steer（保守口径不把后台通知排到整轮后面）", async () => {
+	const { home, handlers, sentOptions, restore } = await bootWithoutDeliverEnv();
+	try {
+		writeAutos(home, [
+			["100-pi-auto-timer.json", TIMER_STEER],
+			["200-pi-auto-idle.json", { kind: "idle", text: "【pi-auto】空闲轻推" }],
+		]);
+		await handlers.session_start?.({}, ctxOf);
+		assert.equal(sentOptions[0]?.deliverAs, "steer");
+		handlers.session_shutdown();
+	} finally {
+		restore();
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("合并批 deliverAs 是 planDelivery() 的纯函数输出（环境变量回退也在批级生效）", () => {
+	const handoff = { file: "100-pi-auto-handoff.json", message: { from: "pi-auto", ts: "2026-12-07T00:00:00.000Z", ...HANDOFF_FOLLOWUP } };
+	const timer = { file: "200-pi-auto-timer.json", message: { from: "pi-auto", ts: "2026-12-07T00:00:01.000Z", ...TIMER_STEER } };
+	const idle = { file: "300-pi-auto-idle.json", message: { from: "pi-auto", ts: "2026-12-07T00:00:02.000Z", text: "空闲轻推" } };
+	assert.equal(planDelivery([handoff, timer], {}).merged?.deliverAs, "followUp");
+	assert.equal(planDelivery([timer, handoff], {}).merged?.deliverAs, "followUp", "文件顺序不能改变结论");
+	assert.equal(planDelivery([timer, idle], {}).merged?.deliverAs, "steer", "全 steer 才 steer");
+	assert.equal(planDelivery([timer, idle], { PI_MAILBOX_DELIVER: "followUp" }).merged?.deliverAs, "followUp", "PI_MAILBOX_DELIVER 对整批生效");
+	assert.equal(planDelivery([handoff], {}).merged, null, "单条不合并（时机按单条 resolveDeliverAs）");
+});
+
+test("(d) 单条消息的时机不受合并口径影响", async () => {
+	const { home, handlers, sentOptions, restore } = await bootWithoutDeliverEnv();
+	try {
+		writeAutos(home, [["100-pi-auto-handoff.json", HANDOFF_FOLLOWUP]]);
+		await handlers.session_start?.({}, ctxOf);
+		assert.equal(sentOptions[0]?.deliverAs, "followUp", "单条 followUp 仍 followUp");
+		handlers.session_shutdown();
+	} finally {
+		restore();
+	}
+	const second = await bootWithoutDeliverEnv();
+	try {
+		writeAutos(second.home, [["100-pi-auto-timer.json", TIMER_STEER]]);
+		await second.handlers.session_start?.({}, ctxOf);
+		assert.equal(second.sentOptions[0]?.deliverAs, "steer", "单条 steer 仍 steer");
+		second.handlers.session_shutdown();
+	} finally {
+		second.restore();
+		rmSync(home, { recursive: true, force: true });
+		rmSync(second.home, { recursive: true, force: true });
+	}
+});

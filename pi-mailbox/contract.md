@@ -83,7 +83,12 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
    （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前）就进上下文，不等 agent 正式收尾；
    会话空闲时两种模式都立即起一轮，没有区别。发送方需要「等这一轮干完」时才写 `"followUp"`
    （pi-auto 的 `handoff` 就是这种）。优先级：消息 `deliverAs` > 环境变量 `PI_MAILBOX_DELIVER`
-   > `steer`；写错的值当没写（不丢消息）。同一批合并的 pi-auto 消息取**最新一条**的时机。
+   > `steer`；写错的值当没写（不丢消息）。
+   **同一批合并的 pi-auto 消息取保守口径（2026-12-07）**：批里只要有一条解析为 `followUp`，整批按 `followUp`
+   投递；全都是 `steer` 才 `steer`（不按「最后一条」定）。单条消息不受影响（各自 `resolveDeliverAs`）。
+   为什么保守：pi-auto 里写 `followUp` 的只有 `handoff`（「等这一轮干完再交接」），同批晚到的
+   `timer` / `bg` / `idle` 是 `steer`（下一个窗口就插）；按「最新一条」定就会把「等本轮收尾」抬成
+   「插进当前轮」，让 agent 半途扔下手上的活去写 brief。反过来把 `steer` 抬成 `followUp` 只是晚一个窗口，不误事。
 
 为什么要区分：全口径 `followUp` 会让「后台命令结束」这类通知排在一整轮长活后面，信箱积压、通知过期
 （实测等了一整轮）；`steer` 才是「下一个窗口就插」的口径。
@@ -142,3 +147,4 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 2026-12-05 | 1 | 首版：统一信箱根（`PI_MAILBOX_DIR` 推定，旧名降级为别名）+ 两类文件字段表 + 5 写方清单 |
 | 2026-12-05 | 1 | 加可选字段 `deliverAs`（兼容变更，版本不变）：投递时机从全口径 `followUp` 改为默认 `steer`，发送方可逐条回退 |
 | 2026-12-06 | 1 | 读方语义加第 7 条（兼容变更，版本不变）：换会话（`reason` 为 `new` / `fork`）时把本收件箱里 `from:"pi-auto"` + `kind:"handoff"` 的件改名 `.stale` 并记 `logs/dropped.log`（`stale-after-session-replacement`），其余 kind 不动；新增证据后缀 `.stale` |
+| 2026-12-07 | 1 | 读方语义第 6 条改口径（兼容变更，版本不变）：同批合并的 pi-auto 消息从「取最新一条的 `deliverAs`」改为**保守**口径——批里有一条 `followUp` 即整批 `followUp`，全 `steer` 才 `steer`（单条不受影响）；`planDelivery()` 的 `merged` 带出整批时机，`drainInbox()` 直接用它 |
