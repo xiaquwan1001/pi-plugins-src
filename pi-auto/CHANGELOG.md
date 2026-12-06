@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 0.12.1 — 2026-12-07
+
+- **按天口径统一（消跨午夜偶发误判）**：`lib.sh` 新增 `pi_today()`（`PI_AUTO_TODAY` 优先、格式不对回落
+  `date +%F`），日切/预约/收工/夜间提醒/日志轮转 marker 全部改走它；`test/lib.test.sh` 注入固定日期。
+  **`PI_AUTO_TODAY` 仅供测试，生产勿导出**（TS 侧仍走 `localDate`，两边注入值不同会判不同日）。
+- **`pi_cleanup()` 一次 jq 取全量**（`input_filename`）+ 坏 JSON 逐件兜底，不再每件 spawn 一个 jq；
+  `test/lib.test.sh` 补 live / dead-fresh / dead-old / 缺 pid / 坏 JSON 五态用例。
+- **修 `pi_launch_lock_acquire` 的 stderr 永久静默**：`exec 9>"$f" 2>/dev/null`（不带命令 ⇒ 重定向落在当前
+  shell）把整个进程 stderr 接到 `/dev/null`，锁之后的 `fail()`/报错全部看不到、只剩 rc=1；改为
+  `{ exec 9>"$f"; } 2>/dev/null` 限定作用域。
+- 日志轮转的「活动日」仍取系统日期（比的是文件 mtime），只有 marker 走 `pi_today`。
+
+
 ## 0.12.0 — 2026-12-06
 
 - **换会话不再抹掉会话状态**：`/new`、交接换会话、`/reload` 只 reload 扩展实例（pid 与 cwd 不变），

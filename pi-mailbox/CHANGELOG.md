@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 — 2026-12-07
 
 - **合并批的 `deliverAs` 改成保守口径（2026-12-07）**：同批合并的 pi-auto 消息不再取「最新一条」的时机，
   而是**批里只要有一条解析为 `followUp`，整批 `followUp`；全是 `steer` 才 `steer`**（单条消息不变）。

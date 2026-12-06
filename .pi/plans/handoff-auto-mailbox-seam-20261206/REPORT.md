@@ -73,3 +73,20 @@ VERDICT（终验，非产出方）：**APPROVE-WITH-NITS** — 3 条全 CLOSED�
 - `pi-mailbox` `deliverAs` 合并口径（「同批取最新一条」会把 `followUp` 的交接提醒抬成插话）：**暂不动**，
   已预约 `pi-auto` 明天 07:40 一次性任务 `sch-20261206-3d5686`（dir=pi-plugins），口径改成「合并批里只要
   有一条 followUp ⇒ 整批 followUp」，含契约 §2/§6、`planDelivery` 实现、4 条用例与 gate 验收。
+
+---
+
+## 第三批（2026-12-07 07:40 预约）：`deliverAs` 合并口径 + 残留 #5/#2
+
+| 项 | 值 |
+|---|---|
+| 需求 | 合并批从「取最新一条」改成保守口径：批里有一条 `followUp` ⇒ 整批 `followUp`（steer 晚到不得把「等收尾」抬成「插当前轮」） |
+| 实现 | `pi-mailbox/index.ts`：`planDelivery()` 的 `merged` 带出整批 `deliverAs`，`drainInbox()` 直接用（删 `reverse().find()` + `messageByFile`）；单条行为不变 |
+| 契约 | `contract.md` §2.6 改写 + §6 一行（兼容变更，`contractVersion` 不变）；README/CHANGELOG 同步 |
+| 用例 | (a) followUp 在前+晚到 steer；(c) 反向顺序；(b) 全 steer；(d) 单条两态 + `planDelivery` 纯函数（顺序/env/单条） |
+| 顺带 | 855611a 把第二批残留 #5（按天口径/跨午夜）与 #2（`pi_cleanup` 单次 jq）落地；8c1c49e 修 `retiredToday` 用例的 UTC/本地日假红 |
+| review | 非产出方 APPROVE-WITH-NITS（P1=0）：自跑 contract 17/17、mailbox 45/45、gate mailbox 8/0、gate all 22/0；阴性控制真红。NITS 全处置（见 `lanes/deliveras-LANE.md`），含 `pi_launch_lock_acquire` 的 stderr 永久静默 bug |
+| 闸 | `gate.sh --lane all` rc=0 PASS=22；`contract-check` 17/17；`lib.test.sh` rc=0 ×3 |
+| 提交 | 855611a · 8c1c49e · 4dda95e · 15ae126 |
+| 发版 | `pi-mailbox@0.6.1` · `pi-auto-unattended@0.12.1`（bump 已提交；**publish 卡 keyring**：`npm-pub whoami` → 「secret-tool 取 token 失败或超时（keyring 锁了？）」rc=1，需用户登录图形会话后 `npm-pub publish`） |
+| 残留 | mailbox 发布物里的 `bin/__pycache__/*.pyc` 已从 `files` 排除（`!bin/__pycache__`）+ 删除本地目录，`npm pack --dry-run` 8 files 无 pyc |
