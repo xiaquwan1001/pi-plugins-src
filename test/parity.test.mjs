@@ -9,6 +9,9 @@
 // 另有 plan.json 前向兼容格（version>2 拒写、未知顶层键不丢）。
 //
 // 跑法：node --test test/parity.test.mjs（npm run test 已包含）
+//
+// 2026-12-06：对拍从 `src/contract/*` 直接 import（不再穿过 barrel 与扩展入口），
+// 另外多一条门断言 `extensions/pi-auto.ts` 仍 `export *` 同一份公开面。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,7 +20,30 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { jobFingerprint, planFile, readPlan, scheduleSlackMin, slugFor, statePath, timersReqDir, todayHash, updatePlan } from "../extensions/pi-auto.ts";
+import * as bgContract from "../src/contract/bg.ts";
+import * as configContract from "../src/contract/config.ts";
+import * as handoffContract from "../src/contract/handoff-text.ts";
+import * as mailboxContract from "../src/contract/mailbox.ts";
+import * as pathsContract from "../src/contract/paths.ts";
+import * as planContract from "../src/contract/plan.ts";
+import * as retiredContract from "../src/contract/retired.ts";
+import * as timersContract from "../src/contract/timers.ts";
+import { jobFingerprint } from "../src/contract/retired.ts";
+import { planFile, readPlan, scheduleSlackMin, todayHash, updatePlan } from "../src/contract/plan.ts";
+import { slugFor, statePath } from "../src/contract/paths.ts";
+import { timersReqDir } from "../src/contract/timers.ts";
+
+/** 契约层的 8 个文件（barrel 与扩展入口都必须与这个集合同面）。 */
+const CONTRACT = {
+	paths: pathsContract,
+	config: configContract,
+	plan: planContract,
+	retired: retiredContract,
+	timers: timersContract,
+	bg: bgContract,
+	mailbox: mailboxContract,
+	"handoff-text": handoffContract,
+};
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const LIB = join(REPO, "lib.sh");
@@ -271,6 +297,28 @@ test("plan.json 前向兼容：version>2 拒写且原文件字节不变，未知
 		assert.equal(after.futureFlag, false, "未知顶层键必须保留");
 		assert.equal(after.today.prompt, "y", "认识的部分照常写入");
 	});
+});
+
+// ---------------------------------------------------------------- 入口 re-export 门
+
+// 契约层可以继续切分，但 `extensions/pi-auto.ts` 必须仍是同一份公开面（`export * from "../src/state.ts"`）：
+// 只改 barrel 不改扩展（或反过来）会让「测试拿到的」与「宿主插件加载到的」不是同一套符号，
+// 而且 ESM 的 `export *` 遇到重名会**静默丢符号**，所以这里按契约层逐个点名，缺一个就红。
+test("extensions/pi-auto.ts 仍 re-export 契约层全部公开符号（barrel / 扩展入口同面）", async () => {
+	const barrel = await import("../src/state.ts");
+	const ext = await import("../extensions/pi-auto.ts");
+	const owned = Object.entries(CONTRACT).flatMap(([file, mod]) => Object.keys(mod).map((name) => ({ file, name, value: mod[name] })));
+	assert.deepEqual(
+		Object.keys(barrel).sort(),
+		owned.map((entry) => entry.name).sort(),
+		"src/state.ts 必须只做 export *：不得新增、漏掉或因重名被 ESM 静默丢弃的符号",
+	);
+	const missing = owned.filter((entry) => !(entry.name in ext)).map((entry) => `${entry.file}:${entry.name}`);
+	assert.deepEqual(missing, [], "扩展入口漏了契约层符号（有人只改了一处）");
+	for (const entry of owned) {
+		assert.equal(ext[entry.name], entry.value, `${entry.file}.${entry.name} 在扩展入口不是同一个导出`);
+	}
+	assert.equal(typeof ext.default, "function", "扩展入口的 default 必须仍是插件工厂");
 });
 
 // ---------------------------------------------------------------- 预约迟到窗口（schedules）
