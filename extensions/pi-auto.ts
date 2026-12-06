@@ -79,6 +79,7 @@ import {
 	resolveDir,
 	retire,
 	retiredToday,
+	scheduleSlackMin,
 	shellQuote,
 	slugFor,
 	statePath,
@@ -848,7 +849,7 @@ export default function (pi: ExtensionAPI) {
 				} catch (error) {
 					return fail(`写 plan.json 失败：${String(error)}`);
 				}
-				const late = when.at.getTime() <= now.getTime() ? "（时点已过，下一 tick 会立刻触发）" : "";
+				const late = when.at.getTime() <= now.getTime() ? `（时点已过，下一 tick 会触发；迟到超过 ${scheduleSlackMin()} 分钟就只记「错过」不跑）` : "";
 				audit({ kind: "schedule-add", id: entry.id, mode: entry.mode, dir, at: entry.at, cwd: ctx.cwd });
 				return {
 					content: [
@@ -893,7 +894,13 @@ export default function (pi: ExtensionAPI) {
 						plan.schedules = plan.schedules.map((s) => {
 							if (s.id !== id) return s;
 							found = true;
-							return { ...s, enabled: want };
+							if (!want) return { ...s, enabled: false };
+							// 重新打开：清掉「错过」，并把已过去的一次性条目重新起算（否则一开就又错过）
+							const armed =
+								(s.mode ?? "once") === "once" && (s.atEpoch ?? 0) * 1000 <= Date.now()
+									? { at: localIso(new Date()), atEpoch: Math.floor(Date.now() / 1000), firedAt: null, lastFiredDay: null }
+									: {};
+							return { ...s, ...armed, enabled: true, missedAt: null };
 						});
 					});
 				} catch (error) {

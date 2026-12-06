@@ -24,6 +24,10 @@ PI_AUTO_RUN_LOG="$PI_AUTO_LOG_DIR/runner.log"
 PI_AUTO_ALERTS="$PI_AUTO_LOG_DIR/alerts.log"
 PI_AUTO_PROJECTS_FILE="${PI_AUTO_PROJECTS_FILE:-$PI_AUTO_HOME/projects.conf}"
 PI_AUTO_MAX_LAUNCHES="${PI_AUTO_MAX_LAUNCHES:-6}"
+# 预约的「迟到窗口」（分钟）：到点后超过这么久才被守护进程看到，就不算这轮的任务，只记「错过」。
+# 为什么需要：recurring 原来的判据是「今天还没触发过 && 现在 >= 时点」，机器 22:00 才开机也会
+# 立刻跑 07:40 的晨间任务；once 错过的条目会在几天后突然炸出来（2026-12-05 实测「莫名其妙被唤起」）。
+PI_AUTO_SCHED_SLACK_MIN="${PI_AUTO_SCHED_SLACK_MIN:-90}"
 
 # 代理端口探测顺序（7890=mihomo/Bettbox；7897 是已停用的 clash-verge，保留兼容）
 PI_AUTO_PROXY_PORTS="7890 7897"
@@ -33,6 +37,17 @@ mkdir -p "$PI_AUTO_LOG_DIR" "$PI_AUTO_STATE_DIR" "$PI_AUTO_AGENT_STATE" "$PI_AUT
 
 pi_log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$PI_AUTO_RUN_LOG"; }
 pi_alert() { printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$PI_AUTO_ALERTS"; }
+
+# 外部必需依赖预检：plan.json / 预约 / 今日补充全靠 jq 解析。缺 jq 时 pi_plan_has 一律 false，
+# 所有 pi_plan_* 静默返回空 —— 守护进程看起来正常跑、实际什么都不做。所以必须响亮失败
+# （与缺 tmux 同口径：落 alerts.log + 非 0 退出）。
+pi_require_jq() {
+  command -v jq >/dev/null 2>&1 && return 0
+  local msg="找不到 jq（plan/预约/今日补充全靠它解析），pi-auto 停止：请先安装 jq（apt install jq / brew install jq）"
+  pi_alert ALERT "$msg"
+  printf 'pi-auto: %s\n' "$msg" >&2
+  return 1
+}
 
 # ---- slug / 会话名 ---------------------------------------------------------
 # 一个工作目录 ↔ 一个 tmux 会话。slug 必须与 extensions/pi-auto.ts:slugFor 同构，
@@ -381,23 +396,80 @@ pi_plan_sched_list() { # id<TAB>mode<TAB>启用<TAB>时点<TAB>目录<TAB>prompt
   pi_plan_has || return 0
   jq -r '(.schedules // [])[]
     | [ .id, (.mode // "once"),
-        (if (.enabled != false) then "on" else "off" end),
+        (if (.missedAt // "") != "" then "错过" elif (.enabled != false) then "on" else "off" end),
         (if (.mode // "once") == "recurring" then ("每天 " + (.time // "?")) else (.at // "") end),
         (.dir // ""), ((.prompt // "") | gsub("[\n\t]"; " ")) ] | @tsv' \
     "$PI_AUTO_PLAN_FILE" 2>/dev/null
 }
 
-pi_plan_sched_due() { # id<TAB>mode<TAB>dir<TAB>prompt（到点且未触发过的）
+# 到点判据（once / recurring 共用一份，due 与 overdue 只差最后那一截比较）：
+#   due     = 该触发了，而且迟到没超过 slack（真正该跑）
+#   overdue = 该触发过，但迟到超过 slack（算错过：不跑，标记 + 告警）
+# 迟到按本地「分钟数」算，不依赖 jq 的时区函数。
+_pi_sched_filter() { # <due|overdue>；输出 id<TAB>mode<TAB>dir<TAB>prompt
   pi_plan_has || return 0
-  jq -r --argjson now "$(date +%s)" --arg hm "$(date +%H:%M)" --arg today "$(date +%F)" '
-    (.schedules // [])[]
+  local want="$1"
+  jq -r --argjson now "$(date +%s)" --arg hm "$(date +%H:%M)" --arg today "$(date +%F)" \
+    --argjson slack "$PI_AUTO_SCHED_SLACK_MIN" --arg want "$want" '
+    def mins(h): (h | split(":") | ((.[0] | tonumber) * 60) + (.[1] | tonumber));
+    (mins($hm)) as $nowmin
+    | (.schedules // [])[]
     | select(.enabled != false)
-    | select(
-        if (.mode // "once") == "recurring"
-        then ((.lastFiredDay // "") != $today) and ($hm >= (.time // "99:99"))
-        else ((.firedAt // "") == "") and ((.atEpoch // 0) <= $now) end)
+    | (if (.mode // "once") == "recurring"
+       then (((.lastFiredDay // "") != $today) and ($nowmin >= mins(.time // "99:99")))
+       else (((.firedAt // "") == "") and ((.atEpoch // 0) <= $now)) end) as $due
+    | (if (.mode // "once") == "recurring"
+       then ($nowmin - mins(.time // "99:99"))
+       else (((($now - (.atEpoch // 0)) / 60) | floor)) end) as $late
+    | select($due and (if $want == "due" then ($late >= 0 and $late <= $slack) else ($late > $slack) end))
     | [ .id, (.mode // "once"), (.dir // ""), (.prompt // "") ] | @tsv' \
     "$PI_AUTO_PLAN_FILE" 2>/dev/null
+}
+
+pi_plan_sched_due() { _pi_sched_filter due; }
+
+pi_plan_sched_overdue() { _pi_sched_filter overdue; }
+
+# 晚到多少分钟（给投递文案用；算不出来就 0）
+pi_plan_sched_late() { # <id>
+  pi_plan_has || { echo 0; return 0; }
+  jq -r --argjson now "$(date +%s)" --arg hm "$(date +%H:%M)" --arg id "$1" '
+    def mins(h): (h | split(":") | ((.[0] | tonumber) * 60) + (.[1] | tonumber));
+    (mins($hm)) as $nowmin
+    | (.schedules // [])[] | select(.id == $id)
+    | (if (.mode // "once") == "recurring"
+       then ($nowmin - mins(.time // "00:00"))
+       else (((($now - (.atEpoch // 0)) / 60) | floor)) end)
+    | if . < 0 then 0 else . end' "$PI_AUTO_PLAN_FILE" 2>/dev/null | head -1
+}
+
+# 预约的时点说法（投递文案用）：recurring = 「每天 07:40」，once = 「2026-12-06 07:40」（去掉秒/时区）
+pi_plan_sched_when() { # <id>
+  pi_plan_has || return 0
+  jq -r --arg id "$1" '(.schedules // [])[] | select(.id == $id)
+    | if (.mode // "once") == "recurring" then ("每天 " + (.time // "?"))
+      else ((.at // "") | sub(":00[^0-9]*[+-][0-9:]+$"; "")) end' "$PI_AUTO_PLAN_FILE" 2>/dev/null | head -1
+}
+
+# 预约投递件的「时间语义」前缀（纯函数，可离线自测）：
+# 【pi-auto 预约】2026-12-06 07:41 触发：每天 07:40 的预约（晚到 1 分钟，recurring）。以下是这次预约要干的活：
+# 为什么：没有它，被拉起的会话只看到一句无头无尾的任务，不知道自己是被预约叫醒的（2026-12-05 反馈）。
+pi_plan_sched_prefix() { # <id> <mode>；输出带结尾换行的一行
+  local id="$1" mode="${2:-once}" late when timenote
+  late="$(pi_plan_sched_late "$id")"; late="${late:-0}"
+  when="$(pi_plan_sched_when "$id")"
+  if [ "$late" -le 1 ]; then timenote="准点"; else timenote="晚到 ${late} 分钟"; fi
+  printf '【pi-auto 预约】%s 触发：%s 的预约（%s，%s）。以下是这次预约要干的活：\n' \
+    "$(date '+%F %H:%M')" "$when" "$timenote" "$mode"
+}
+
+pi_plan_sched_mark_missed() { # <id>；once=停用并留条目（人能看到「错过」），recurring=只记当天已过
+  local id="$1"
+  pi_plan_apply --arg id "$id" --arg now "$(date --iso-8601=seconds)" --arg today "$(date +%F)" '
+    .schedules = ((.schedules // []) | map(
+      if .id != $id then .
+      elif (.mode // "once") == "recurring" then .lastFiredDay = $today | .missedAt = $now
+      else .enabled = false | .missedAt = $now end))'
 }
 
 pi_plan_sched_mark_fired() { # <id>；once=消费即删除，recurring=只记当天已触发
@@ -436,8 +508,16 @@ pi_plan_sched_rm() { # <id>|--all
 
 pi_plan_sched_set_enabled() { # <id> <0|1>
   local id="$1" on="$2"
-  pi_plan_apply --arg id "$id" --argjson on "$on" '
-    .schedules = ((.schedules // []) | map(if .id == $id then .enabled = ($on == 1) else . end))'
+  # on 时清掉「错过」；已过去的一次性条目重新起算（否则一开就又错过）
+  pi_plan_apply --arg id "$id" --argjson on "$on" --argjson now "$(date +%s)" --arg nowiso "$(date --iso-8601=seconds)" '
+    .schedules = ((.schedules // []) | map(
+      if .id != $id then .
+      elif $on != 1 then .enabled = false
+      else .enabled = true | del(.missedAt)
+        | (if (.mode // "once") == "once" and ((.atEpoch // 0) <= $now)
+           then .atEpoch = $now | .at = $nowiso | .firedAt = null | .lastFiredDay = null
+           else . end)
+      end))'
 }
 
 # 预约触发：保证该目录今天在 enabled 里——缺条目就加一条到期自删的临时条目；

@@ -155,20 +155,36 @@ ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
 
 # ---- sync ------------------------------------------------------------------
 # 预约到点：先把目录打开（缺条目就加今天到期自删的临时条目）+ 清 retired，再用一次性 prompt 拉起。
+# 投递文案必须带「时间语义」：这条消息是哪条预约、几点到点、准点还是晚到——
+# 否则被拉起的会话只看到一句无头无尾的任务，不知道自己是被预约叫醒的（2026-12-05 反馈）。
 fire_schedules() {
-  local id mode dir prompt req today fired=0
+  local id mode dir prompt req today fired=0 late when body
   today="$(date +%F)"
+  # 错过（迟到超过 PI_AUTO_SCHED_SLACK_MIN）：不跑，标记 + 告警。once 停用但留条目，人看得见。
+  while IFS=$'\t' read -r id mode dir prompt; do
+    [ -n "$id" ] || continue
+    late="$(pi_plan_sched_late "$id")"; late="${late:-0}"
+    when="$(pi_plan_sched_when "$id")"
+    pi_log "预约错过：$id（$when，$mode）已过 $late 分钟，超过迟到窗口 ${PI_AUTO_SCHED_SLACK_MIN} 分钟 ⇒ 不跑"
+    pi_alert NOTE "预约错过：$id（$when，$mode，$dir）过了 ${late} 分钟，超出迟到窗口未回补；需要就跑 pi-auto schedule rm $id 重新约"
+    pi_plan_sched_mark_missed "$id"
+  done < <(pi_plan_sched_overdue)
+
   while IFS=$'\t' read -r id mode dir prompt; do
     [ -n "$id" ] || continue
     if [ ! -d "$dir" ]; then
       pi_alert ALERT "预约 $id 的目录不存在：$dir（保留条目，修好后下次 tick 重试）"
       continue
     fi
-    pi_log "预约到点：$id mode=$mode dir=$dir prompt=$(printf '%s' "$prompt" | head -c 120)"
+    late="$(pi_plan_sched_late "$id")"; late="${late:-0}"
+    when="$(pi_plan_sched_when "$id")"
+    pi_log "预约到点：$id mode=$mode dir=$dir when=$when late=${late}m prompt=$(printf '%s' "$prompt" | head -c 120)"
     pi_plan_project_touch "$dir"
     pi_retired_clear "$dir"
     req="$(pi_projects_list | awk -F'\t' -v d="$dir" '$2==d{print $3; exit}')"
-    if ensure_one "$dir" "$req" 1 "$prompt"; then
+    # 带时间语义的投递件（前缀由 lib.sh 的 pi_plan_sched_prefix 生成，可离线自测）
+    body="$(pi_plan_sched_prefix "$id" "$mode")$prompt"
+    if ensure_one "$dir" "$req" 1 "$body"; then
       pi_plan_sched_mark_fired "$id"
       fired=$((fired + 1))
       if [ "$mode" = "recurring" ]; then
@@ -185,7 +201,7 @@ fire_schedules() {
 }
 
 cmd_sync() {
-  local force=0 dry=0 en dir req n=0
+  local force=0 dry=0 en dir req n=0 overdue
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --force|-f) force=1; shift ;;
@@ -202,6 +218,12 @@ cmd_sync() {
     print_today
     printf '到点预约：\n'
     pi_plan_sched_due | awk -F'\t' '{printf "  %-24s %-9s %s\n", $1, $2, $3}'
+    # 只在真有错过条目时才打这一段（避免把 dry-run 输出变成噪音）
+    overdue="$(pi_plan_sched_overdue)"
+    if [ -n "$overdue" ]; then
+      printf '错过了（迟到超过 %s 分钟，下一轮 sync 会标成「错过」不跑）：\n' "$PI_AUTO_SCHED_SLACK_MIN"
+      printf '%s\n' "$overdue" | awk -F'\t' '{printf "  %-24s %-9s %s\n", $1, $2, $3}'
+    fi
     return 0
   fi
 
@@ -486,7 +508,7 @@ cmd_schedule() {
         epoch="$(date -d "$(when_normalize "$when")" +%s 2>/dev/null)" || die "认不出时点：$when（例：明天 07:40 / 2026-12-06 07:40 / +90m）"
         [ -n "$epoch" ] || die "认不出时点：$when"
         at="$(date -d "@$epoch" --iso-8601=seconds)"
-        [ "$epoch" -ge "$(date +%s)" ] || echo "pi-auto: 注意这个时点已过去，下一 tick 会立刻触发" >&2
+        [ "$epoch" -ge "$(date +%s)" ] || echo "pi-auto: 注意这个时点已过去，下一 tick 会触发（迟到超过 ${PI_AUTO_SCHED_SLACK_MIN} 分钟就只记「错过」不跑）" >&2
       fi
       resolve_arg "$dir"
       id="$(pi_plan_sched_add "$mode" "$at" "$epoch" "$time" "$PI_AUTO_DIR" "$prompt")" || die "写 plan.json 失败"
@@ -604,6 +626,12 @@ cmd_logs() {
 }
 
 # ---- 分发 ------------------------------------------------------------------
+# 除 help / daemon / service / logs 外，所有子命令都依赖 jq；缺了就响亮失败，不要静默空转。
+case "${1:-}" in
+  ""|-h|--help|help|daemon|service|systemd|svc|logs) ;;
+  *) pi_require_jq || exit 1 ;;
+esac
+
 case "${1:-}" in
   ""|-h|--help|help) help ;;
   sync|batch) shift; cmd_sync ${1+"$@"} ;;

@@ -497,6 +497,8 @@ export type Schedule = {
 	createdAt: string;
 	firedAt: string | null;
 	lastFiredDay: string | null;
+	/** 迟到大久没被守护进程看到 ⇒ 不再回补，标成「错过」（once 同时 enabled=false，条目保留给人看）。 */
+	missedAt?: string | null;
 	createdBy?: string;
 };
 
@@ -768,11 +770,22 @@ export function resolveDir(input: string): string {
 	return path.resolve(expanded);
 }
 
+/**
+ * 预约的「迟到窗口」（分钟，与 lib.sh 的 PI_AUTO_SCHED_SLACK_MIN 同源）：到点后超过这么久才被守护
+ * 进程看到，就不算这轮的任务，只记「错过」。没有它，recurring 会在晚上开机时立刻跑早上的任务，
+ * once 错过的条目会在几天后突然炸出来（2026-12-05 实测「莫名其妙被唤起」）。
+ */
+export function scheduleSlackMin(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = Number(env.PI_AUTO_SCHED_SLACK_MIN ?? 90);
+	return Number.isFinite(raw) && raw >= 0 ? raw : 90;
+}
+
 function describeSchedule(s: Schedule): string {
 	const when = s.mode === "recurring" ? `每天 ${s.time ?? "?"}` : s.at;
-	const state = s.enabled ? "on" : "off";
+	const state = s.missedAt ? "错过" : s.enabled ? "on" : "off";
 	const prompt = s.prompt.replace(/\s+/g, " ").slice(0, 120);
-	return `  ${s.id}  [${s.mode}/${state}]  ${when}  ${s.dir}\n      任务：${prompt}`;
+	const missed = s.missedAt ? `\n      错过：${s.missedAt}（迟到超过 ${scheduleSlackMin()} 分钟，没回补；on 会重新起算）` : "";
+	return `  ${s.id}  [${s.mode}/${state}]  ${when}  ${s.dir}${missed}\n      任务：${prompt}`;
 }
 
 export { describeSchedule };

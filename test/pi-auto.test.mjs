@@ -34,6 +34,7 @@ import register, {
 	parseAfter,
 	readJobs,
 	readPlan,
+	scheduleSlackMin,
 	readTimers,
 	renewBrief,
 	renewCap,
@@ -693,6 +694,50 @@ test("describeSchedule / 备注：recurring 显示每天时刻，once 显示绝�
 	});
 	assert.match(rec, /recurring\/on/);
 	assert.match(rec, /每天 07:40/);
+});
+
+test("预约的迟到窗口：scheduleSlackMin 默认 90、可用 env 覆盖、非法值退回 90", () => {
+	assert.equal(scheduleSlackMin({}), 90);
+	assert.equal(scheduleSlackMin({ PI_AUTO_SCHED_SLACK_MIN: "15" }), 15);
+	assert.equal(scheduleSlackMin({ PI_AUTO_SCHED_SLACK_MIN: "0" }), 0);
+	assert.equal(scheduleSlackMin({ PI_AUTO_SCHED_SLACK_MIN: "abc" }), 90);
+	assert.equal(scheduleSlackMin({ PI_AUTO_SCHED_SLACK_MIN: "-5" }), 90);
+});
+
+test("describeSchedule：错过（missedAt）要比 off 更显眼，并说明迟到窗口", () => {
+	const missed = describeSchedule({
+		id: "sch-2",
+		dir: "/tmp/x",
+		mode: "once",
+		prompt: "旧任务",
+		at: "2026-12-05T07:40:00+08:00",
+		atEpoch: 1,
+		time: null,
+		enabled: false,
+		createdAt: "2026-12-05T00:00:00+08:00",
+		firedAt: null,
+		lastFiredDay: null,
+		missedAt: "2026-12-05T09:30:00+08:00",
+	});
+	assert.match(missed, /once\/错过/);
+	assert.match(missed, /迟到超过 90 分钟/);
+	assert.match(missed, /on 会重新起算/);
+	// 没有 missedAt 时仍是普通 off（阴性控制）
+	const off = describeSchedule({
+		id: "sch-3",
+		dir: "/tmp/x",
+		mode: "once",
+		prompt: "停用的",
+		at: "2026-12-06T07:40:00+08:00",
+		atEpoch: 1,
+		time: null,
+		enabled: false,
+		createdAt: "2026-12-05T00:00:00+08:00",
+		firedAt: null,
+		lastFiredDay: null,
+	});
+	assert.match(off, /once\/off/);
+	assert.ok(!off.includes("错过"));
 });
 
 // ---------------------------------------------------------------- 今日补充（auto_today）

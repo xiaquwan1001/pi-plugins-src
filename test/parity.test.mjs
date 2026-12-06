@@ -17,7 +17,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { jobFingerprint, planFile, readPlan, slugFor, statePath, timersReqDir, todayHash, updatePlan } from "../extensions/pi-auto.ts";
+import { jobFingerprint, planFile, readPlan, scheduleSlackMin, slugFor, statePath, timersReqDir, todayHash, updatePlan } from "../extensions/pi-auto.ts";
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const LIB = join(REPO, "lib.sh");
@@ -271,4 +271,17 @@ test("plan.json 前向兼容：version>2 拒写且原文件字节不变，未知
 		assert.equal(after.futureFlag, false, "未知顶层键必须保留");
 		assert.equal(after.today.prompt, "y", "认识的部分照常写入");
 	});
+});
+
+// ---------------------------------------------------------------- 预约迟到窗口（schedules）
+// 判据在 bash（pi_plan_sched_due / overdue），TS 只提供同一份默认值给 auto_schedule 的文案。
+// 两边的默认值一旦漂移，「预约定成错过」的门槛就会跟人看到的不一样，所以这里对拍默认值与 env 覆盖。
+test("预约迟到窗口：TS 默认值与 lib.sh 的 PI_AUTO_SCHED_SLACK_MIN 同源（含 env 覆盖）", () => {
+	const bashDefault = bashProbe({ PI_AUTO_SCHED_SLACK_MIN: undefined }, 'printf %s "$PI_AUTO_SCHED_SLACK_MIN"');
+	assert.equal(bashDefault, "90");
+	assert.equal(scheduleSlackMin({}), Number(bashDefault));
+	for (const value of ["0", "15", "240"]) {
+		const fromBash = bashProbe({ PI_AUTO_SCHED_SLACK_MIN: value }, 'printf %s "$PI_AUTO_SCHED_SLACK_MIN"');
+		assert.equal(scheduleSlackMin({ PI_AUTO_SCHED_SLACK_MIN: value }), Number(fromBash));
+	}
 });

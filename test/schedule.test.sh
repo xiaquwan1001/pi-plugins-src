@@ -77,6 +77,42 @@ before="$(grep -c '预约到点' "$PI_AUTO_LOG_DIR/runner.log")"
 "$PA" sync >/dev/null 2>&1
 [ "$(grep -c '预约到点' "$PI_AUTO_LOG_DIR/runner.log")" = "$before" ] || fail "once 不应重复触发"
 
+# 4b) 时间语义：晚到在窗口内的预约 ⇒ 投递件带「【pi-auto 预约】… 晚到 N 分钟」
+rm -f "$PI_AUTO_LOG_DIR/runner.log"
+now="$(date +%s)"
+late_epoch="$((now - 600))"
+jq --arg id "sch-test-late" --arg at "$(date -d "@$late_epoch" --iso-8601=seconds)" --argjson ep "$late_epoch" \
+   --arg dir "$HOME/repo" '
+  .schedules = ((.schedules // []) + [{id:$id, dir:$dir, mode:"once", prompt:"晚到的跑批",
+    enabled:true, at:$at, atEpoch:$ep, time:null, createdAt:$at, firedAt:null, lastFiredDay:null}])' \
+   "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+"$PA" sync >/dev/null 2>&1 || fail "sync late once"
+grep -q '【pi-auto 预约】' "$PI_AUTO_LOG_DIR/runner.log" || fail "投递件应带【pi-auto 预约】前缀"
+grep -q 'late=10m\|late=11m' "$PI_AUTO_LOG_DIR/runner.log" || fail "日志应记晚到分钟数"
+[ "$(sched_len)" = 0 ] || fail "窗口内的一次性预约触发后同样消费即清理"
+
+# 4c) 迟到超过窗口的预约：不跑，标成「错过」（once=停用但留条目）
+rm -f "$PI_AUTO_LOG_DIR/runner.log"
+stale_epoch="$((now - 200 * 60))"
+jq --arg id "sch-test-stale" --arg at "$(date -d "@$stale_epoch" --iso-8601=seconds)" --argjson ep "$stale_epoch" \
+   --arg dir "$HOME/repo" '
+  .schedules = [{id:$id, dir:$dir, mode:"once", prompt:"三天前就该跑的任务",
+    enabled:true, at:$at, atEpoch:$ep, time:null, createdAt:$at, firedAt:null, lastFiredDay:null}]' \
+   "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
+"$PA" sync >/dev/null 2>&1 || fail "sync stale once"
+grep -q '预约错过' "$PI_AUTO_LOG_DIR/runner.log" || fail "过期预约应记日志"
+! grep -q '预约到点' "$PI_AUTO_LOG_DIR/runner.log" || fail "过期预约不应按到点触发"
+! grep -q '【pi-auto 预约】' "$PI_AUTO_LOG_DIR/runner.log" || fail "过期预约不应投递任务件"
+jq -e '.schedules[0] | (.enabled|not) and (.missedAt != null) and (.prompt == "三天前就该跑的任务")' \
+  "$PI_AUTO_PLAN_FILE" >/dev/null || fail "过期预约应停用+留条目+记 missedAt"
+out="$("$PA" schedule list)"
+printf '%s' "$out" | grep -q '错过' || fail "schedule list 应显示错过"
+# 重新 on：清 missedAt 并重新起算（否则一开就又错过）
+"$PA" schedule on "sch-test-stale" >/dev/null || fail "schedule on stale"
+jq -e --argjson now "$(date +%s)" '.schedules[0] | .enabled and (.missedAt == null) and (.atEpoch >= $now - 2)' \
+  "$PI_AUTO_PLAN_FILE" >/dev/null || fail "重新 on 应清 missedAt 并重新起算"
+"$PA" schedule rm --all >/dev/null
+
 # 5) recurring 到点触发：prompt 保留、当天只触发一次
 rm -f "$PI_AUTO_LOG_DIR/runner.log"
 hm="$(date +%H:%M)"

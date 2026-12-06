@@ -118,6 +118,73 @@ pi_plan_sched_set_enabled "$id_rec" 0 >/dev/null || fail "sched off"
 [ "$(pi_plan_sched_list | awk -F'\t' '{print $3}')" = off ] || fail "sched off 未生效"
 pi_plan_sched_rm --all >/dev/null || fail "sched cleanup"
 
+# ---- 预约的「迟到窗口」：迟到超过 slack 的不跑，标成错过（时间语义）----
+# 2026-12-05 问题：recurring 只看「现在 >= 时点」，晚上开机也会立刻跑早上的任务；once 错过的会在
+# 几天后突然炸出来。现在有了迟到窗口（PI_AUTO_SCHED_SLACK_MIN，默认 90 分钟）。
+slack="$PI_AUTO_SCHED_SLACK_MIN"
+old="$((now - (slack + 5) * 60))"
+pi_plan_sched_add once "$(date -d "@$old" --iso-8601=seconds)" "$old" - "$HOME/repo" "几天前就该跑的任务" >/dev/null \
+  || fail "sched add overdue"
+id_overdue="$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)"
+[ -z "$(pi_plan_sched_due)" ] || fail "迟到超过窗口的一次性预约不应 due"
+pi_plan_sched_overdue | grep -q "几天前就该跑的任务" || fail "迟到超过窗口的应出现在 overdue"
+[ "$(pi_plan_sched_late "$id_overdue")" -ge "$slack" ] || fail "late 分钟数应 >= slack"
+[ "$(pi_plan_sched_when "$id_overdue")" != "" ] || fail "when 说法不能为空"
+pi_plan_sched_mark_missed "$id_overdue"
+[ "$(pi_plan_sched_list | awk -F'\t' '{print $3}' | head -1)" = "错过" ] || fail "错过要在 list 里可见"
+jq -e '.schedules[0] | (.enabled|not) and (.missedAt != null) and (.prompt == "几天前就该跑的任务")' \
+  "$PI_AUTO_PLAN_FILE" >/dev/null || fail "once 错过 = 停用 + 留条目（prompt 不能丢）"
+[ -z "$(pi_plan_sched_due)" ] || fail "标成错过之后不该再 due"
+# 重新打开：清 missedAt，并把已经过去的一次性条目重新起算（否则一开就又错过）
+pi_plan_sched_set_enabled "$id_overdue" 1 >/dev/null || fail "sched re-on"
+jq -e --argjson now "$(date +%s)" '.schedules[0] | (.missedAt == null) and .enabled and (.atEpoch >= $now - 2)' \
+  "$PI_AUTO_PLAN_FILE" >/dev/null || fail "重新打开应清 missedAt 并重新起算 atEpoch"
+pi_plan_sched_due | grep -q "几天前就该跑的任务" || fail "重新起算后应立刻 due"
+pi_plan_sched_rm --all >/dev/null || fail "sched cleanup (overdue)"
+
+# recurring 迟到超过窗口：同样只记错过（跨午夜就跳过：那是另一个日期）
+past_day="$(date -d "@$old" +%F)"
+hm_old="$(date -d "@$old" +%H:%M)"
+if [ "$past_day" = "$today" ]; then
+  pi_plan_sched_add recurring "$(date --iso-8601=seconds)" "$now" "$hm_old" "$HOME/repo" "晨间长期任务" >/dev/null \
+    || fail "sched add recurring overdue"
+  [ -z "$(pi_plan_sched_due)" ] || fail "recurring 迟到超过窗口不应 due"
+  pi_plan_sched_overdue | grep -q "晨间长期任务" || fail "recurring 迟到应进 overdue"
+  pi_plan_sched_mark_missed "$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)"
+  [ "$(jq -r '.schedules[0].lastFiredDay' "$PI_AUTO_PLAN_FILE")" = "$today" ] || fail "recurring 错过要记 lastFiredDay"
+  [ "$(jq -r '.schedules[0].prompt' "$PI_AUTO_PLAN_FILE")" = "晨间长期任务" ] || fail "recurring 错过要保留 prompt"
+  [ -z "$(pi_plan_sched_due)" ] || fail "错过当天不该再触发"
+  pi_plan_sched_rm --all >/dev/null || fail "sched cleanup (recurring overdue)"
+fi
+
+# 投递文案必须带时间语义（被拉起的会话要知道「这是哪条预约、几点、准点还是晚到」）
+# 前缀是纯函数，直接断：晚到分钟、每天/一次性说法、以及后面接原任务文本的说明。
+pi_plan_sched_add once "$(date -d "@$old" --iso-8601=seconds)" "$old" - "$HOME/repo" "旧任务正文" >/dev/null \
+  || fail "sched add for prefix"
+pid_prefix="$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)"
+pfx="$(pi_plan_sched_prefix "$pid_prefix" once)"
+printf '%s' "$pfx" | grep -q '^【pi-auto 预约】' || fail "前缀应以【pi-auto 预约】开头"
+printf '%s' "$pfx" | grep -qE '晚到 [0-9]+ 分钟' || fail "前缀应说明晚到多少分钟"
+printf '%s' "$pfx" | grep -q '以下是这次预约要干的活' || fail "前缀应交代这是预约带来的活"
+printf '%s' "$pfx" | grep -q "$(date +%F)" || fail "前缀应带触发日期"
+# 准点（atEpoch=now）：不应说成晚到
+pi_plan_sched_rm --all >/dev/null
+pi_plan_sched_add once "$(date --iso-8601=seconds)" "$now" - "$HOME/repo" "准点任务" >/dev/null \
+  || fail "sched add for prefix (on time)"
+pfx2="$(pi_plan_sched_prefix "$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)" once)"
+printf '%s' "$pfx2" | grep -q '准点' || fail "准点预约应说准点"
+printf '%s' "$pfx2" | grep -q '晚到' && fail "准点预约不许说晚到"
+# 每天（recurring）：说法用「每天 HH:MM」
+pi_plan_sched_rm --all >/dev/null
+pi_plan_sched_add recurring "$(date --iso-8601=seconds)" "$now" "$(date +%H:%M)" "$HOME/repo" "长期任务" >/dev/null \
+  || fail "sched add for prefix (recurring)"
+pfx3="$(pi_plan_sched_prefix "$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)" recurring)"
+printf '%s' "$pfx3" | grep -q "每天 $(date +%H:%M)" || fail "recurring 前缀应用「每天 HH:MM」"
+pi_plan_sched_rm --all >/dev/null || fail "sched cleanup (prefix)"
+
+# 投递件由 fire_schedules 拼：源码里必须真的用上前缀（防回退到光秃任务文本）
+grep -q 'pi_plan_sched_prefix' "$HERE/../pi-auto" || fail "fire_schedules 应使用 pi_plan_sched_prefix"
+
 # 预约触发：缺条目 → 加今天到期自删的临时条目
 pi_plan_project_touch "$HOME/sched-new"
 jq -e --arg d "$today" --arg p "$HOME/sched-new" \
@@ -256,5 +323,13 @@ rm -f "$PI_AUTO_AGENT_STATE/session-999999.json"
 mk_state 999996 renew "$day" false "$PI_AUTO_AGENT_STATE/session-999996.json"
 pi_renew_pending "$renew_dir" >/dev/null && fail "手开会话不归 daemon 兜底"
 rm -f "$PI_AUTO_AGENT_STATE/session-999996.json"
+
+# 外部依赖预检：jq 在 ⇒ 通过；jq 不在 ⇒ 非 0 + 落 alerts.log（不许像以前那样静默空转）
+pi_require_jq || fail "有 jq 时 pi_require_jq 必须通过"
+before=0; [ -f "$PI_AUTO_ALERTS" ] && before=$(wc -l <"$PI_AUTO_ALERTS")
+PATH=/nonexistent pi_require_jq >/dev/null 2>&1 && fail "缺 jq 时 pi_require_jq 必须失败"
+after=0; [ -f "$PI_AUTO_ALERTS" ] && after=$(wc -l <"$PI_AUTO_ALERTS")
+[ "$after" -gt "$before" ] || fail "缺 jq 要落 alerts.log（响亮失败，不是静默降级）"
+case "$(tail -1 "$PI_AUTO_ALERTS")" in *jq*) : ;; *) fail "alerts.log 要写明缺 jq（实际：$(tail -1 "$PI_AUTO_ALERTS"))" ;; esac
 
 echo "lib.sh gate: OK"

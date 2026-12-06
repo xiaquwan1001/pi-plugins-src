@@ -24,6 +24,8 @@ trap on_signal TERM INT
 nap() { sleep "$1" & wait $! 2>/dev/null || true; }
 
 pi_log "pi-auto-daemon 启动：pid=$$ tick=${TICK}s plan=$PI_AUTO_PLAN_FILE"
+# jq 是 plan/预约的唯一解析器；缺了 sync 会静默空转，所以启动就响亮失败（systemd 会记 Unit 失败）。
+pi_require_jq || exit 1
 
 # 只在启动时踢一次网关；之后每个 tick 只探活，不反复重启 litellm。
 pi_apply_runtime || pi_log "警告：找不到 node"

@@ -123,6 +123,15 @@ logs/                    runner.log / alerts.log / <会话>.log；archive/ = 轮
 
 - `mode: once`：`atEpoch` 到点触发一次，随后条目（连同 prompt）从 plan.json 删除 = 消费即清理。
 - `mode: recurring`：每天本地 `time`（`HH:MM`）触发一次；`lastFiredDay` 记当天已触发，prompt 长期保留。
+- **迟到窗口**（`PI_AUTO_SCHED_SLACK_MIN`，默认 90 分钟）：到点后超过这么久才被一次 tick 看到，
+  就**不算这轮的任务**，改标成「错过」——`missedAt` 落盘 + `alerts.log` 记一条，once 同时 `enabled:false`
+  但**条目保留**（`pi-auto schedule list` 里显示「错过」），recurring 只记当天已过。
+  为什么：原来的判据是「现在 >= 时点」，机器 22:00 才开机也会立刻跑 07:40 的晨间任务；
+  once 错过的条目会被几天后的一次开机突然炸出来（实测「莫名其妙被唤起」）。
+  重新 `on` 会清掉「错过」并把已过去的一次性条目重新起算（否则一开就又是错过）。
+- **投递件带时间语义**：触发时投进去的不是光秃秃的任务文本，而是
+  `【pi-auto 预约】2026-12-06 07:41 触发：每天 07:40 的预约（晚到 1 分钟，recurring）。以下是这次预约要干的活：`
+  ＋原任务正文。会话因此能分清「这是预约带来的活」「准点还是晚到」，而不是把一句无头无尾的话当成人的新指令。
 - 触发时会把目录**临时**放进 `projects`（`until=今天` + `oneoff:true`，跨天由 tick 删除）——
   这样当天崩溃/断流仍由服务续接，而不会把「预约」变成「永久开启」。
   已有长期条目但被 `enabled:false` 关着的，触发当天打开、跨天自动关回（`schedRevive`）。

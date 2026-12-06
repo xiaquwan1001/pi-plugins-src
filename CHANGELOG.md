@@ -1,5 +1,33 @@
 # CHANGELOG
 
+## Unreleased
+
+- 新增 `.github/workflows/ci.yml`（apt 装 jq/tmux + unit + shell 两套门禁）。
+
+## 0.11.4 — 2026-12-05
+
+主题：**预约的时间语义**（「有时候莫名其妙就唤起了」）。两处都是判据太宽，不是调度器坏。
+
+- **迟到窗口**（`PI_AUTO_SCHED_SLACK_MIN`，默认 90 分钟）：`pi_plan_sched_due` 不再只看「现在 >= 时点」，
+  迟到超过窗口的改由新的 `pi_plan_sched_overdue` 收走 → `pi_plan_sched_mark_missed` 落 `missedAt`
+  + `alerts.log` 记一条，不拉起会话。once 同时 `enabled:false`（条目与 prompt 保留，list 显示「错过」），
+  recurring 只记 `lastFiredDay`。此前：机器 22:00 开机也会立刻跑 07:40 的晨间任务；once 错过的条目
+  会在几天后的某次开机突然炸出来。
+- **重新 on 会重新起算**：`schedule on <id>` / `auto_schedule on` 清掉 `missedAt`；已过去的一次性条目
+  把 `at/atEpoch` 重置为当前（否则一开就又触发「错过」）。
+- **投递件带时间语义**：新增纯函数 `pi_plan_sched_prefix`（`lib.sh`），触发时投递的是
+  `【pi-auto 预约】<此刻> 触发：<每天 07:40 | 2026-12-06 07:40> 的预约（准点|晚到 N 分钟，mode）。以下是这次预约要干的活：`
+  ＋原任务正文。之前被拉起的会话只看到一句无头无尾的任务，不知道自己是被预约叫醒的。
+- `pi-auto sync -n` 多打一段「错过了」（仅非空时），`pi-auto schedule list` / `auto_schedule list`
+  用「错过」区分「人手动 off」。
+- 门禁：`test/lib.test.sh` 增迟到窗口/错过/重新起算/前缀四组；`test/schedule.test.sh` 增 4b/4c
+  （窗口内晚到要投递且消费、超窗口不投递并标错过）；`test/parity.test.mjs` 对拍 TS 与 lib.sh 的
+  默认窗口值（防两边漂移）。
+- **缺 `jq` 不再静默空转**：`lib.sh` 新增 `pi_require_jq`，`pi-auto` 的子命令分发与 `pi-auto-daemon`
+  启动时预检；缺 jq 则落 `alerts.log` + 非 0 退出（与缺 `tmux` 同口径）。此前 `pi_plan_has` 在无 jq 时
+  返回 false、所有 `pi_plan_*` 静默返回空，守护进程看起来正常跑、实际什么都不做。`test/lib.test.sh`
+  增一格（有 jq 通过 / 缺 jq 非 0 且落 alerts）。
+
 ## 0.11.3 — 2026-12-05
 
 - **投递时机跟 pi-mailbox 对齐**：`MailboxEnqueueOpts` 新增 `deliverAs`（`"steer"` | `"followUp"`），
@@ -174,6 +202,7 @@
     （`pi_retired_today` 返回「未收工」），服务可以重新拉起 —— 这样「agent 关掉自己」不会把目录整天锁死。
   - legacy 标记（没有 `promptHash` 的旧文件）按已收工处理，升级不会把旧标记当成新活。
 - 回归：`node --test` 31 → 32 条、`test/lib.test.sh` 新增 4 条（指纹一致/legacy/需求变更/今日补充变更）。
+
 ## 0.7.0 (2026-12-05)
 
 - 新增**交接线**（用户口径：全天候 agent = 一个 agent 做完本轮把活交给下一轮）：`agent_before_settle`
