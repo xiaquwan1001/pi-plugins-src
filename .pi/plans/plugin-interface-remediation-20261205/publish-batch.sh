@@ -1,3 +1,5 @@
+# MONOREPO-NOTE: 多仓时代的发版脚本，已失效（各包现在是 ~/pi-plugins 单仓的 workspace）。
+# 现行入口：bash .pi/plans/monorepo-20261206/release.sh [--dry-run|--publish] [--push-tags]
 #!/usr/bin/env bash
 # 批量发版驱动（串行，失败即停）。每个仓走 publish-one.sh：
 #   CHANGELOG 定稿 → version bump（含 lock）→ 仓内门禁 → commit → tag → push → npm-pub publish → registry 校验

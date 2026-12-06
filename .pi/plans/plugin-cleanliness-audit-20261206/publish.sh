@@ -1,3 +1,5 @@
+# MONOREPO-NOTE: 多仓时代的发版脚本，已失效（各包现在是 ~/pi-plugins 单仓的 workspace）。
+# 现行入口：bash .pi/plans/monorepo-20261206/release.sh [--dry-run|--publish] [--push-tags]
 #!/usr/bin/env bash
 # 发布 2026-12-06 这批已 bump 的包。
 # 用法：bash publish.sh [--otp CODE]

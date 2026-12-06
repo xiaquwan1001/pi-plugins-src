@@ -47,7 +47,6 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 - `.no-backlinks` — 哨兵：不在原 session slug 目录留软链
 - `.pi` — 本目录的 pi 项目元数据
 - `README.md` — 生成产物：总表 + 来源分类 + 加载顺序
-- `__pycache__` — （未写说明）
 - `archive` — 归档区（只读留档，不是插件；索引见 archive/README.md）
 - `build.py` — 本文件生成器（registry.tsv -> README.md / sessions.md）
 - `node_modules` — （未写说明）
@@ -64,7 +63,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | **pi-agent-handoff** | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句 | settings.json: ../../pi-plugins/pi-agent-handoff | 活跃 0.2.0 | `~/pi-plugins/pi-agent-handoff`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff | `~/pi-agent-handoff` |
 | **pi-context-readout** | context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文） | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-plugins/tree/main/context-meter | `-` |
 | **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.3 | 活跃 0.3.3 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard | `~/pi-file-write-guard` |
-| **pi-session-lock** | 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随）/ lib/fork.mjs（fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态 | settings.json: ../../pi-plugins/pi-session-lock ; npm:pi-session-lock@0.7.1 (仅依赖 pi-session-follow；fork+重放已并入 lib/fork.mjs) | 活跃 0.7.1 | `~/pi-plugins/pi-session-lock`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-lock | `~/.pi/agent/extensions/session-lock.ts` |
+| **pi-session-lock** | 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随）/ lib/fork.mjs（fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态 | settings.json: ../../pi-plugins/pi-session-lock ; npm:pi-session-lock@0.7.1 (仅依赖 pi-session-follow；fork+重放已并入 lib/fork.mjs) | 活跃 0.7.1 | `~/pi-plugins/pi-session-lock`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-lock | `-` |
 | **pi-session-follow** | 只读跟随另一个进程正在写的 pi 会话：增量 tail session.jsonl（(ino,size) 判重扫、只吃完整行、只还原当前分支）、pi-tui 文本浮层、输入经 pi-mailbox 转给持有者；不持锁、不写被跟随会话。库接口 pi-session-follow/read／mailbox／overlay／target，pi-session-lock 的 /session-lock-follow 复用读取面 | 依赖: pi-session-lock（本地 node_modules 软链；单独安装则启用 /follow） ; npm:pi-session-follow@0.1.1（0.1.1 修只读跟随浮层退出崩溃） | 活跃 0.1.1 | `~/pi-plugins/pi-session-follow`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-follow | `-` |
 
 ## 本机扩展（2）

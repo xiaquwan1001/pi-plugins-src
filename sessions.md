@@ -1,20 +1,20 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-06 20:48（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-06 21:09（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 592 | 2026-12-06 |
+| pi-agent-handoff | 595 | 2026-12-06 |
 | pi-wechat-gateway | 42 | 2026-12-06 |
 | pi-context-readout | 23 | 2026-12-06 |
 | pi-file-write-guard | 65 | 2026-12-06 |
-| pi-web-search-local | 55 | 2026-12-06 |
+| pi-web-search-local | 56 | 2026-12-06 |
 | pi-mailbox | 47 | 2026-12-06 |
 | pi-auto | 145 | 2026-12-06 |
-| pi-session-lock | 85 | 2026-12-06 |
+| pi-session-lock | 79 | 2026-12-06 |
 | pi-session-follow | 18 | 2026-12-06 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句
@@ -112,8 +112,8 @@
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
-| 2026-12-05 10:10 | 98 | 我们自己写的会话锁会干扰其他插件和软件组合。比如paseo和我们自建的pi-hub。我希望修改这个插件以提供削弱的语义。1.有锁的时候如果其 | `2026-12-05T10-10-48-534Z_01a245af-5656-76d9-b3a2-3d1c0aa97df0.jsonl` |
-| 2026-12-04 11:28 | 86 | 把 Error: 🔒 不能 resume：另一个活进程正在用这个会话（pid 3047195 is alive, pi-session-lo | `2026-12-04T11-28-20-605Z_01a240cf-f67c-709e-9387-411c9faf6139.jsonl` |
+| 2026-12-05 10:10 | 94 | 我们自己写的会话锁会干扰其他插件和软件组合。比如paseo和我们自建的pi-hub。我希望修改这个插件以提供削弱的语义。1.有锁的时候如果其 | `2026-12-05T10-10-48-534Z_01a245af-5656-76d9-b3a2-3d1c0aa97df0.jsonl` |
+| 2026-12-04 11:28 | 85 | 把 Error: 🔒 不能 resume：另一个活进程正在用这个会话（pid 3047195 is alive, pi-session-lo | `2026-12-04T11-28-20-605Z_01a240cf-f67c-709e-9387-411c9faf6139.jsonl` |
 |  | 71 | (无标题) | `24389b1e-f6a6-4977-9570-076ec03d4007_worker_transcript.jsonl` ⤬未收藏 |
 |  | 65 | (无标题) | `9fd3e99b-3251-4a2c-be9e-b843b51587c3_worker_transcript.jsonl` ⤬未收藏 |
 |  | 62 | (无标题) | `544b804c-7c12-443f-a374-d219a11c2220_worker_transcript.jsonl` ⤬未收藏 |
