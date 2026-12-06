@@ -1,0 +1,58 @@
+name: ci
+
+# monorepo 单一 CI：每个 workspace 跑自己的验证命令 + 跨仓契约 gate（现在能真跑，不再 SKIP）
+#   - 契约 gate 需要「兄弟目录同时在」⇒ 单仓 checkout 的旧布局只能在 CI 里 SKIP；这里 checkout 整仓即可真检。
+#   - pi-session-lock / pi-session-follow 的 e2e 需要真实 pi 二进制，CI 里按既有语义 exit 77（诚实 SKIP）。
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: 跨仓契约 gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install --no-audit --no-fund
+      - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
+        run: node pi-mailbox/bin/contract-check.mjs
+
+  packages:
+    name: ${{ matrix.pkg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: pi-agent-handoff,   cmd: validate, apt: "" }
+          - { pkg: context-meter,      cmd: test,     apt: "" }
+          - { pkg: pi-file-write-guard, cmd: check,   apt: "" }
+          - { pkg: pi-session-lock,    cmd: test,     apt: "" }
+          - { pkg: pi-session-follow,  cmd: test,     apt: "" }
+          - { pkg: pi-mailbox,         cmd: test,     apt: "" }
+          - { pkg: pi-auto,            cmd: validate, apt: "jq tmux" }
+          - { pkg: web-search,         cmd: test,     apt: "" }
+          - { pkg: pi-wechat-gateway,  cmd: validate, apt: "" }
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - if: matrix.apt != ''
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
+      - run: npm install --no-audit --no-fund
+      - name: test
+        run: npm run ${{ matrix.cmd }} -w ${{ matrix.pkg }}
+      - name: pack dry-run（发布面不漂）
+        run: npm pack --dry-run -w ${{ matrix.pkg }}
