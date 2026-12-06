@@ -1,0 +1,3 @@
+#!/bin/sh
+# pi-ops —— 兼容入口：实体在 pi-ctl（2026-11-19 合并）。等价 `pi-ctl "$@"`。
+exec pi-ctl "$@"

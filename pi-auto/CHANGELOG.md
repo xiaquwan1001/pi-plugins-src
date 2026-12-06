@@ -1,0 +1,314 @@
+# CHANGELOG
+
+## 0.11.5 — 2026-12-06
+
+主题：**精简 + 把已知问题收掉**（不是新功能）。三处 unit / 四个耦合点 / 一个竞态。
+
+- **拉起竞态**：`ensure_one` 只有 TOCTOU —— daemon tick 与人工 `pi-auto sync` 同时判「没有活会话」时
+  双拉起（撞名那次 rc!=0 报 ALERT；`respawn-pane -k` 甚至会杀掉刚起的新 pane）。现在按目录拿
+  `flock`（固定 fd 9，`state/pi-auto/.locks/launch-<slug>.lock`），拿到锁**再查一次**活会话；
+  `pi_tmux_up` 起 tmux 时用 `9>&-` 不把锁 fd 交给常驻的 tmux server（否则拉起方暴毙 ⇒ 锁被永久占住，
+  之后静默不再拉起）。`ensure_one` 拆成「闸门（快路径）」+ `ensure_one_launch`（锁内实际拉起）。
+- **自监控**：unit 加 `WatchdogSec=300` + `NotifyAccess=all`，daemon 启动 `systemd-notify --ready`、
+  每 tick 发 `WATCHDOG=1`（不在 systemd 下时静默跳过）。tick 循环卡死不再"看起来还活着"。
+- **启动风暴熔断**：`StartLimitIntervalSec=300` + `StartLimitBurst=5`。缺 jq 时 `pi_require_jq` 的非 0
+  退出原来会每 30s 无限重启，现在 5 次内进 `failed`。
+- **systemd 目录精简（4 → 1 个模板）**：删 `pi-auto-trim-logs.{service,timer}`（日志轮转并进 daemon：
+  `pi_trim_logs_daily` 每天一次，marker `state/pi-auto/.trim-<日期>`）与 `pi-limbus-morning.{service,timer}`
+  （2026-12-05 一次性件，早已跑完）。`pi-auto service install` 会顺手 `disable --now` 并删掉这四个旧 unit。
+  轮转实现从 `scripts/trim-logs.sh` 收进 `lib.sh:pi_trim_logs`（脚本变成 6 行手动入口），npm 包也多发了 `scripts/`。
+- **写死的耦合点改成可通过环境变量覆盖**：
+  `PI_AUTO_GATEWAY_UNIT`（默认 `litellm-proxy.service`；空/`off` = unit 不写 `After/Wants`），
+  `PI_AUTO_DAEMON_UNIT`（底栏体检/首访提醒的 unit 名），`PI_AUTO_MAILBOX_SEND`（`mailbox-send` 路径）。
+- **文档纠错**：README 说"本机实际加载 npm 包"已过时——本机 `settings.json` 指向本仓、service `ExecStart`
+  也指向本仓，改完即生效；残留的 `node_modules/pi-auto-unattended@0.9.4` 已从本机移除。
+  一次性定时任务改写「第一选择是内置 `schedule once`」，不再教人装 systemd timer。
+- **内部重构（行为零变更，2026-12-06 第二批）**：`src/state.ts` 按语义拆到 `src/contract/*`（8 模块 + 26 行 barrel，
+  导出面 85→85 逐字不变）；工具体外移 `src/session/{switch,schedule,today,timer,bg,idle,handoff}.ts`，
+  `extensions/pi-auto.ts` 1601→123 行（只剩 `createRuntime` + 5 register + 5 钩子装配）。parity 门新增
+  「注册名集合逐字+顺序」与「入口 re-export 不得丢符号」两条断言。
+- 门禁：`test/lib.test.sh` 增四组（同目录锁互斥/释放重拿/不串目录；轮转跨天截断+快照+当日不动+daily marker；
+  unit 模板 `@GATEWAY_UNIT@` 占位/看门狗/熔断/无写死网关；退役模板已删），`test/pi-auto.test.mjs` 增 `daemonUnit`。
+
+## 0.11.4 — 2026-12-06
+
+主题：**预约的时间语义**（「有时候莫名其妙就唤起了」）。两处都是判据太宽，不是调度器坏。
+
+- **迟到窗口**（`PI_AUTO_SCHED_SLACK_MIN`，默认 90 分钟）：`pi_plan_sched_due` 不再只看「现在 >= 时点」，
+  迟到超过窗口的改由新的 `pi_plan_sched_overdue` 收走 → `pi_plan_sched_mark_missed` 落 `missedAt`
+  + `alerts.log` 记一条，不拉起会话。once 同时 `enabled:false`（条目与 prompt 保留，list 显示「错过」），
+  recurring 只记 `lastFiredDay`。此前：机器 22:00 开机也会立刻跑 07:40 的晨间任务；once 错过的条目
+  会在几天后的某次开机突然炸出来。
+- **重新 on 会重新起算**：`schedule on <id>` / `auto_schedule on` 清掉 `missedAt`；已过去的一次性条目
+  把 `at/atEpoch` 重置为当前（否则一开就又触发「错过」）。
+- **投递件带时间语义**：新增纯函数 `pi_plan_sched_prefix`（`lib.sh`），触发时投递的是
+  `【pi-auto 预约】<此刻> 触发：<每天 07:40 | 2026-12-06 07:40> 的预约（准点|晚到 N 分钟，mode）。以下是这次预约要干的活：`
+  ＋原任务正文。之前被拉起的会话只看到一句无头无尾的任务，不知道自己是被预约叫醒的。
+- `pi-auto sync -n` 多打一段「错过了」（仅非空时），`pi-auto schedule list` / `auto_schedule list`
+  用「错过」区分「人手动 off」。
+- 门禁：`test/lib.test.sh` 增迟到窗口/错过/重新起算/前缀四组；`test/schedule.test.sh` 增 4b/4c
+  （窗口内晚到要投递且消费、超窗口不投递并标错过）；`test/parity.test.mjs` 对拍 TS 与 lib.sh 的
+  默认窗口值（防两边漂移）。
+- **缺 `jq` 不再静默空转**：`lib.sh` 新增 `pi_require_jq`，`pi-auto` 的子命令分发与 `pi-auto-daemon`
+  启动时预检；缺 jq 则落 `alerts.log` + 非 0 退出（与缺 `tmux` 同口径）。此前 `pi_plan_has` 在无 jq 时
+  返回 false、所有 `pi_plan_*` 静默返回空，守护进程看起来正常跑、实际什么都不做。`test/lib.test.sh`
+  增一格（有 jq 通过 / 缺 jq 非 0 且落 alerts）。
+- 新增 `.github/workflows/ci.yml`（apt 装 jq/tmux + unit + shell 两套门禁）。
+
+## 0.11.3 — 2026-12-05
+
+- **投递时机跟 pi-mailbox 对齐**：`MailboxEnqueueOpts` 新增 `deliverAs`（`"steer"` | `"followUp"`），
+  仅在显式传入时写进信箱载荷（不传就不落字段，保持老载荷形状；读方默认是 `steer` = 下一个窗口就插）。
+  `handoff` 类继续写 `followUp`：交接要等这一轮干完，不能半途插进来让人物扔下手上的活去写 brief。
+  其余类别（timer / bg-done / nudge / idle）不写字段，跟读方默认走。
+- 背景：pi-mailbox 0.4.0 把默认从 `followUp` 改成 `steer` —— 后台命令结束的通知不再排在一整轮长活后面。
+
+## 0.11.2 — 2026-12-05
+
+主题：**接口/契约整改（2026-12-05 插件接口审计 P1）**——三处静默错位改成单一真源 + 响亮失败。
+
+- 状态根单一真源（AUDIT §1.2）：`src/state.ts:autoRoot()` 改为 `PI_AUTO_AGENT_STATE || <agentDir>/state/auto`，
+  与 `lib.sh:PI_AUTO_AGENT_STATE` 同名同义。`PI_AUTO_STATE_DIR` 只留给 CLI 运行态/日志根
+  （`pi_state_file`/`sid.*`/`.locks`/`night`/`logs`），不再参与 plan/session/timers。
+  此前设了它会分裂成两个状态根：`auto_schedule` 写的预约 daemon 看不到、`pi-auto timer set` 投不到插件、
+  扩展写的 `session-<pid>.json` daemon 扫不到（keepAlive/retired/工单指纹判据全部失效）。
+- 信箱根跟随读方（AUDIT §1.1，D1）：`enqueueMailbox()` 与 `auto_switch off` 清场都走 `mailboxRoot()` ——
+  `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`（**只读别名**，两个都认，只认一个就会
+  「设了没人读、消息落进没人看的目录」）> 默认 `~/.pi/agent/mailbox` 不变；空串按未设，`~/x` 展开成 `<home>/x`
+  （与 `bin/mailbox-send` 的 `expanduser` 逐字相同）。
+  仍不 import `pi-mailbox`（单向依赖）。新配置一律写 `PI_MAILBOX_DIR`，否则读方收不到（表现为「发了没反应」）。
+- plan.json 前向兼容（AUDIT §1.3，D3）：`readPlan` 读 `version > 2` 的 plan 只读视图、`version` 原样保留；
+  `updatePlan` 对 `version > 2` **拒写**（错误文案含升级指引，原文件零改动）；写回改为 `{...raw, ...mutated}`，
+  本版本不认识的**顶层键原样保留**，`version` 不再被静默改写成 2。
+- 回归：`test/parity.test.mjs` 加两格 ——（A）同一 env（含 `PI_AUTO_STATE_DIR` 已设）下 bash 的
+  `$PI_AUTO_PLAN_FILE`/`$PI_AUTO_AGENT_STATE/timers/req/<pid>`/`session-<pid>.json` 与 TS 的
+  `planFile()`/`timersReqDir(pid)`/`statePath(pid)` 逐字一致；（B）`version:3` + 未知顶层键的 plan 被拒写、
+  原文件字节不变。`test/pi-auto.test.mjs` 加两格 `mailboxRoot()`：三组 env 名逐个生效 / `PI_MAILBOX_DIR` 胜 /
+  空串退默认 / `PI_CODING_AGENT_DIR` 不改根，以及与 `bin/mailbox-send` 的 `mailbox_root()` 六组逐字对拍
+  （含 `~/mbox` 展开）。
+  总用例 57 → 61。
+- 测试隔离：`createHost()` 先清掉宿主注入的 `PI_SUBAGENT_*`/`PI_ASYNC_NATIVE_RUNNER`
+  （扩展在子代理进程里按设计不注册），否则在编排宿主里跑 `npm test` 会整片误红；子进程判据本身仍有专测。
+
+## 0.11.1 (2026-12-05)
+
+主题：**同源逻辑加对拍门 + 一个真 bug**（2026-12-05 插件质量审计 P2）。
+
+- 新增 `test/parity.test.mjs`：bash（`lib.sh`）与 TS（`extensions/pi-auto.ts`）的「同口径」实现逐字对拍 ——
+  `pi_slug_for ↔ slugFor`、`pi_job_fingerprint ↔ jobFingerprint`、`pi_plan_today_hash ↔ todayHash`。
+  此前只有注释在保证一致（两边各改一半不会有任何提示）。
+- 对拍立刻抓到一个真 bug：`pi_plan_today_hash` 用 `pi_plan_hash "$(printf '%s\n%s' prompt dir)"`，
+  命令替换会剥掉结尾换行 ⇒ 作用域为空（广播）时 bash 算 `sha1(prompt)`、TS 算 `sha1(prompt+"\n")`，
+  tick 每次重算都判脏、把 `deliveredTo` 重置 ⇒ **同一份广播今日补充被反复投递**。改为直接管道给 `sha1sum`。
+- 结构：2720 行单文件拆成 `src/state.ts`（文件契约 + 纯函数，1226 行）与 `extensions/pi-auto.ts`
+  （钩子/工具/状态机，1589 行）；入口 `export *` 保证测试与外部 import 路径不变。
+- `SCOPE.md` 不再写死行号锚点（改成函数名），并修正「v0.8.2 / 1769 行」的过期自称。
+
+## 0.11.0 (2026-12-05)
+
+主题：**会话完成 ≠ 项目完成**——给「这一批干完了、项目还有不依赖人的活」一个正经出口。
+
+- 新入口 `auto_switch({action:"handoff", done, todo?, human?})`：
+  - 语义 = **本会话按完成语义收工 + 交棒**：keepAlive 保持 on、**不写 retire**（目录当晚仍可拉起），
+    本轮 settle 时由插件派 `/handoff-new <brief>`（复用 0.9.x 的 auto 交接通道，不重造 swap 逻辑）。
+  - brief 由 `renewBrief()` 按事实拼：`已完成（不要重做）` + `今天早先批次（跨会话累计）` +
+    `项目剩余（先核实它还在）` + `卡人的项（不要再试）` + AGENTS/TODO/PLAN 指针 + git log/status，
+    末尾写清「第一件事核实剩余；已无活就 off，不要再交棒」。
+  - 交棒前**顺手清场**（撤本会话计时器、扣未投递的 pi-auto 件），新会话自己重排。
+- 降级（一律退化成正常 `off` + retire，并 audit `renew-degraded`）：手开会话（换窗口得人决定）、
+  `pi-agent-handoff` 未装、`PI_AUTO_RENEW_MAX=0`、设了正数上限且当天用尽、距上次交棒 < 60s（`PI_AUTO_RENEW_MIN_GAP_MS`）。
+  派发失败也退化（不能把目录留在「on 但没人在跑」）。
+- 上限默认 **不限制**（`PI_AUTO_RENEW_MAX` 默认 `-1`；`0` = 关掉自动交棒；`N>0` = 每天 N 次）。
+- **daemon 兜底**（`lib.sh: pi_renew_pending` / `pi_renew_mark` + `pi-auto ensure_one`）：
+  会话宣布交棒后、`/handoff-new` 发出前进程就没了（kill/崩溃/重启）时，下一个 tick 拉起同一目录，
+  并把状态里的最小事实（上一批已完成清单 + 单一出处指针 + 「先核实剩余」口径）拼成 brief 作为首条 prompt；
+  只对 `phase=renew` + pid 已死 + 今天 + 托管会话触发，注入一次后打 `renewFallbackAt` 不再重复。
+- 与上下文交接线的关系：那条是**被迫交接**（35% 到线），这条是**批次完成交接**，两条通道共用
+  `pendingHandoff` 派发点（`agent_settled`），brief 形态不同。
+- 交棒意图被 Esc（`aborted`）打断 ⇒ 撤回这次交棒（audit `renew-cancelled`），不拿被中断的意图去换会话。
+- 回归：`node --test` 52 条（新增 renewBrief 内容 / 交棒不 retire 且 settle 派 handoff / 四种降级 / aborted 撤回 四条）。
+
+## 0.10.0 (2026-12-05)
+
+主题：**一次工作只叫一次**（2026-12-05 两个仓各复现一遍「过期计时器重复叫醒」）。
+
+- 新：`auto_timer set` **默认替换同 cwd 的待响计时器**（audit `timer-superseded`），要并存传 `stack: true`。
+  旧行为是 append：一轮里每个 checkpoint 都再排一条，旧条目没人撤 ⇒ y700-elden 一轮积了 6 条、dueAt 挤在
+  15 分钟内，同一件收口活被叫 4 次。外部入口（TUI `/timer`、CLI `pi-auto timer set`）同样守这条。
+- 新：`auto_switch off` **顺手清场**——撤掉本会话所有待响计时器、扣下 `inbox/<pid>/` 里未投递的 pi-auto 消息
+  （audit `off-cleared`，工具返回里报数量）。旧 off 只关 keepAlive：已经 fired 的消息早已躺进信箱，
+  off 之后照旧把会话叫起来（y700-elden 19:11 实测：`cancel all` 只能撤 1 条，另外 5 条已在信箱里）。
+- 新：计时器消息带 `cwd` / `kind: "timer"` / `dedupeKey: timer:<cwd>`，保鲜期 `TIMER_STALE_MS`（默认 20 min）：
+  到点后 20 分钟还没被投递就当过期指令扣下，不再醒来重做。轻推/idle/交接消息只带 `cwd`/`kind`（不设 dedupeKey，
+  次数本身有界，重复由 pi-mailbox 投递时合成一条）。
+- 配套：pi-mailbox 0.2.0 同批到达的 pi-auto 消息合成一条只起一轮，并按 `dedupeKey` 去重。
+- 回归：`node --test` 48 条（新增 同 cwd 替换 / stack 并存 / 跨 cwd 不互撤 / 计时器消息字段与保鲜期 / off 清场 五条）。
+
+## 0.9.4 (2026-12-05)
+
+- 修：**用户主动中断（Esc）不再被轻推回去**。旧逻辑 `agent_settled.aborted` 也 `scheduleNudge`，
+  于是「按 Esc 停 → 15s 后被 mailbox 轻推继续推进 → 再按 Esc → 30s 后又一条」形成推-停循环
+  （实测连续两次 abort 换来两条「上一轮被中断（第 N 次）」）。现在 `aborted` 一律不推（audit `nudge-skip`），
+  并作废已排着的错误轻推（audit `nudge-cancelled`）、清零退避计数；`PI_AUTO_NUDGE_ON_ABORT=1` 可恢复旧行为。
+- 修：错误轻推**有上限**（`PI_AUTO_NUDGE_MAX`，默认 3，0=关；用尽 audit `nudge-exhausted`，`completed` 轮重置）。
+  旧逻辑退避到 5m 后固定 5m 无限推，「推一轮 → 又错 → 再推」可以永不收口。
+- 回归：`node --test` 45 条（新增 aborted 不推 / aborted 取消已排轻推 / 轻推上限三条）。
+
+## 0.9.3 (2026-12-05)
+
+- **首装默认开**：以前手开会话初始 `keepAlive=false`（底栏 `auto off`），装完插件还得手动 `/auto on`。
+  现在首次运行写 `state/auto/config.json`（`defaultOn=true`）⇒ 之后每个会话默认 `auto on`；
+  `PI_AUTO_DEFAULT_ON=0`（或把 `defaultOn` 改成 `false`）管回 off；托管会话（`PI_AUTO_SESSION_ID` 等）恒开。
+- **守护进程首提醒**：首装那次会话额外体检 `pi-auto.service`（`systemctl --user is-enabled/is-active`）。
+  没安装/没启用/没在跑 ⇒ 提醒一次（附 `pi-auto service install` 修复命令），`daemonRemindedAt` 落盘后**不再提醒**；
+  底栏常驻 `auto on svc!`，`/auto status` 也带一句。
+- 离线自测：`PI_AUTO_DAEMON_STATE=ok|missing` 造两种体检结果，`PI_AUTO_SKIP_DAEMON_CHECK=1` 完全跳过。
+- 回归：`node --test` 43 条（新增首装默认开、首提醒只发一次、`probeDaemon`/`firstRunNotice` 纯函数）。
+
+## 0.9.2 (2026-12-05)
+
+- 修：`/reload` 不再拆掉本会话的计时器。旧判据是「只有 `reason=new` 保留」，`reload` 落到
+  `writeTimers([])` 分支 ⇒ 一次 reload 把排着的 `auto_timer` 全清空（实测 14:54 排的唤醒被 14:58 的 reload 吃掉）。
+  现在只有 `quit`（进程真退出）才清；`reload`/`new`/`resume`/`fork` 都保留，新实例在 `session_start` 从磁盘重新 arm。
+
+## 0.9.1 (2026-12-05)
+
+- 底栏状态段带出「在等什么」：`auto on #12 tm2@15:06 bg1`（开关 + 本轮计数 + 排着的计时器数/最早到点 +
+  后台命令数）。计时器/后台命令的增删、到点、完成都会刷新 `ctx.ui.setStatus`，不用另开 `/timer list` 看。
+- 回归：`node --test` 40 条（新增底栏断言：set 后有 `tm1@HH:MM`、cancel 后消失、`bg1` 同理）。
+
+## 0.9.0 (2026-12-05)
+
+**口径变更：不做 loop。** 依据是用户当天给的 5 项能力清单（见 `SCOPE.md`）：idle 超时 nudge / 计时器三入口 /
+次日预约 / 上下文阈值提醒交接 / 夜间提醒收盘；明确不要「消息刚结束就唤醒」的续轮。
+
+- `agent_before_settle` 不再返回 `continue: true`（去掉无轮次上限的续轮）。`auto_switch on` 的语义收窄为
+  「允许本会话被 idle 轻推唤醒」；`off` 仍是唯一收工信号（retired + 工单指纹不变）。
+- 新增 **idle 轻推**：settle 后排一个 watchdog，到点经 pi-mailbox 推一条；`PI_AUTO_IDLE_NUDGE`（默认 5m）、
+  `PI_AUTO_IDLE_NUDGE_MAX`（默认 3/天，间隔 ×3 退避：5m/15m/45m，用尽即闭嘴 audit `idle-exhausted`）。
+  有 `auto_timer`/`auto_bg` 在等 ⇒ 不排（`timer-wait`）；交接提醒优先；计时器到点/后台命令结束/人重新 on 会把当天预算归零。
+- 交接提醒改走 mailbox（`handoff-nudge`），不再为了「让模型有机会交接」注入一轮；`PI_AUTO_HANDOFF=auto` 保持原样。
+- 新增 **TUI `/timer`**：`/timer 25m 备注` / `/timer list` / `/timer cancel <id|all>`。
+- 新增 **CLI `pi-auto timer`**：`set/list/cancel [-C 目录]`。人侧不写 `timers/<pid>.json`（插件独占），
+  只往 `timers/req/<pid>/` 丢请求文件，插件每 `PI_AUTO_TIMER_POLL_MS`（默认 3s）合并；无锁、不抢写。
+  CLI 通过 `session-<pid>.json` 找该目录活着的会话 pid。
+- 新增 **夜间收盘提醒**（daemon 侧 `pi_night_remind`）：`PI_AUTO_NIGHT_REMIND`（默认 `23:30`，空/`0`/off 关），
+  到点给「enabled + 今天未 retired + 有活会话」的目录发一条 mailbox 提醒；marker 每目录每天一次；
+  **不写 retired、不杀会话、不替 agent 落盘**（与 pi 原生会话存储不冲突）。
+- 修 bug：`PI_AUTO_HANDOFF_COOLDOWN_MS` 未设置时 `Number("") === 0` ⇒ 默认冷却实际为 0（文档写的是 10 分钟）。
+  现在未设置/非法值回落到 10 分钟，并有回归测试。
+- `parseAfter` 支持 `ms/毫秒`（测试与排障用）。
+- 测试：34 → 40 条（不 loop / idle 阶梯与用尽 / 有等待件不叠推 / 重置预算 / `/timer` 三动作 /
+  CLI 请求文件合并与取消 / 冷却默认值）；`test/lib.test.sh` 新增 `pi_parse_after`、`pi_timer_*`、`pi_night_remind`
+  （关、已收工记 marker、无会话不记）。`npm run validate` 全绿；e2e 侧只跑单测与 shell 门禁。
+
+## 0.8.2 (2026-12-05)
+
+- 修噪音：会话自己 `off` 之后（当天已有 `retired`），手开会话分支不再弹「上下文 ≥ 阈值，该交接」的
+  `handoff-notify`（e2e 实测在收工瞬间弹了一句）。回归 33 → 34 条。
+- 真会话 e2e（`PI_AUTO_HANDOFF_AT=1`，`env` 前缀传参）：audit 依次
+  `session-start → continue → handoff-remind(percent 1.5324, stage 2) → off → session-end(reason=new) → session-start`，
+  新会话接 kickoff 后立刻 off，无乒乓。
+
+## 0.8.1 (2026-12-05)
+
+- 交接**冷却**：10 分钟内不重复发交接指令（`PI_AUTO_HANDOFF_COOLDOWN_MS` 可覆盖，0 = 关）。
+  防的是「阈值配得比新会话基线还低」时的乒乓（交接出来的新会话一 settle 又超线 ⇒ 无限换会话）；
+  冷却期内按普通续轮走，audit `handoff-cooldown`。`handoffCoolingDown` 纯函数 + 4 条断言。
+- 网络闸门（同日的 limbus-auto 交付，见那边仓）：`tools/net-guard.py` 批前 `--check` + 批中 `--watch`。
+
+## 0.8.0 (2026-12-05)
+
+- 修语义偏差（用户 2026-12-05）：「off = 服务今天不会再拉起本目录」把 agent 的开关说成了**目录**级，
+  而它实际关的是**本会话**。现在：
+  - `retired/<slug>.json` 记 `scope:"session"` + `sessionId` + `pid` + `boot` + `promptHash`，
+    文案改为「本会话已收工：不再续轮。服务今天不再为这份需求拉起本目录（改 `projects[].prompt`、
+    写今日补充、预约到点或 `pi-auto on` 才会重新拉起）」。
+  - 新增工单指纹 `jobFingerprint` = `sha1(projects[].prompt + "\n" + 作用域内 today.prompt)`（TS 与
+    `lib.sh:pi_job_fingerprint` 同口径、两边各自有测试）：**指纹变了 ⇒ 当天的收工标记作废**
+    （`pi_retired_today` 返回「未收工」），服务可以重新拉起 —— 这样「agent 关掉自己」不会把目录整天锁死。
+  - legacy 标记（没有 `promptHash` 的旧文件）按已收工处理，升级不会把旧标记当成新活。
+- 回归：`node --test` 31 → 32 条、`test/lib.test.sh` 新增 4 条（指纹一致/legacy/需求变更/今日补充变更）。
+
+## 0.7.0 (2026-12-05)
+
+- 新增**交接线**（用户口径：全天候 agent = 一个 agent 做完本轮把活交给下一轮）：`agent_before_settle`
+  时用 `ctx.getContextUsage()` 读真实百分比（与 footer/`context_usage` 同一个数），到线（默认 **35%**，
+  `PI_AUTO_HANDOFF_AT` 可改）且本轮 idle：
+  - **无人值守会话（keepAlive）**：把「续轮草稿」换成「交接草稿」——本会话只写 brief 并
+    `session_handoff`，交接后新会话接着干（上下文回到 ~0）。提醒过一次还没交接 ⇒ 升级口径（本会话只做交接）；
+    百分比回落到「阈值 −5」以下自动重新武装（压缩后不再骚扰），audit `handoff-remind` / `handoff-rearm`。
+  - **手开会话**：只 `ui.notify` 提一句（不注入消息、不触发新一轮），同一条线只提一次，audit `handoff-notify`。
+  - **`PI_AUTO_HANDOFF=auto`（opt-in）**：插件按仓内可核实事实自己拼 mechanical brief（AGENTS/TODO/PLAN 指针 +
+    `git log --oneline -5` + `git status --short` 前 20 行 + 推进口径），settle 后直接派 `/handoff-new`，
+    不需要模型再跑一轮；`handoff-auto` / `handoff-auto-pending`。检测到 settings 里没有 pi-agent-handoff ⇒
+    自动退回提醒口径（不派不存在的命令）。
+- 计时器跟着**进程**走：`/new`、交接（`session_shutdown.reason=new`）不再丢计时器，只有真退出才清；
+  启动时清掉持有者 pid 已死的孤儿计时器文件（audit `timer-prune`）。
+- 回归：`node --test` 23 → 31 条全 pass（判据纯函数、两档文案、到线换草稿/升级/重新武装、
+  手开会话只 notify、auto 模式派 `/handoff-new` 且 brief 含仓内事实、未装 handoff 退回 remind、
+  交接不丢计时器 + 孤儿清理）。
+- 实测（remind 口径，真会话）：`/tmp` e2e 会话在闸门触发后交出 brief → 新会话接 kickoff → 立刻 `auto_switch off`，
+  audit 依次 `session-start → continue → session-end(reason=new) → session-start`，无死循环。
+
+## 0.6.0 (2026-12-05)
+
+- 新增工具 **`auto_timer`**：会话内自主预约「到点唤醒」。`auto_timer({after:"25m", note:"…"})` 调完
+  直接结束本轮，到点由 pi-mailbox 递一条消息把会话叫起来；等待期间不烧 token、不占工具位。
+  落 `state/auto/timers/<pid>.json`，支持 `list` / `cancel`；`agent_before_settle` 在有计时器时
+  **不再空转续轮**（audit `timer-wait`），到点 audit `timer-fired`。上限 7 天，跨天开工退回 `auto_schedule`。
+- 新增工具 **`auto_bg`**：跑一条长命令并在**命令真的结束**时唤醒（不是按时长赌）。进程 `detached`
+  脱离会话、输出进 `state/auto/bg/<id>/out.log`、子 shell 包一层保证 `exit N`/`set -e` 也拿得到 rc；
+  会话内 5 s 轮询 rc（`PI_AUTO_BG_POLL_MS` 可调），落盘即经 pi-mailbox 带 rc + 日志尾叫醒
+  （audit `bg-done`）；`list` / `tail` / `cancel`（杀进程组）。
+- 动机（实测数字）：2026-12-05 07:40 的 limbus 真机批会话 113 min 里 110 min 是 `bash sleep 1500`，
+  一次 abort 整轮作废（0 收口）。`auto_switch` 的 `promptGuidelines` 相应改写：长等待不再建议轮内 `sleep`。
+- 回归：`parseAfter` / set-list-cancel / 有计时器时 settle 不续轮 / 到点 mailbox / 重启后过期计时器立刻叫 /
+  `auto_bg` 完成带 rc=3 与日志尾且不重复叫醒 / cancel 真杀进程组；`node --test` 17 → 23 条全 pass。
+
+## 0.5.0 (2026-12-05)
+
+- 新增工具 **`auto_today`**：agent 写今日补充（`today.prompt`）的唯一通道，作用域**默认 = 会话 cwd**
+  （每个会话天然隔离）。跨项目写 / 广播 / 覆盖别人当天的补充 **第一次只拦截并警告**（不落盘），
+  用同样参数第二次调用才生效（10 分钟内，按 `作用域+全文` 绑定）。
+- `checkTodayWrite` 纯函数 + `todayHash`（与 lib.sh `pi_plan_today_hash` 同口径，互测）；
+  写成功后按 CLI 语义清作用域内 enabled 的 `retired/`、重置 `deliveredTo`。
+- 回归：`项目内直写 / 跨项目两次 / 广播两次 / 改字重新确认 / 覆盖拦截 / clear 两次`；
+  阴性对照（把守卫短路成放行）⇒ 2 条测试红。
+
+## 0.4.1 (2026-12-05)
+
+- 修 bug：`plan.json` 的 `today.prompt` 原先是全局字段，**单个项目的一次性简报会被当成全员补充
+  投进所有 enabled 会话**（2026-12-05 07:40 limbus-auto 的跑批简报投到了 y700-elden / pi-plugins /
+  lobcorp-remake-rs）。新增 `today.dir` 作用域：空 = 广播，非空 = 只投给该目录；
+  `hash` 覆盖 prompt+dir，改作用域同样触发重投。
+- CLI 硬线：`pi-auto plan today` 必须显式给 `-C <目录>` 或 `--all`，缺了打印用法并退出 2
+  （不再默认广播）；`plan list` / `status` / `sync -n` 都会显示作用域。
+- `scripts/limbus-morning.sh` 改为 `plan today -C "$REPO"`；回归测试覆盖
+  「作用域外拿不到 / 改作用域重投 / 广播可用」。
+- 服务单元 `KillMode=mixed → process`：tmux server 是 daemon 的子进程（同一 cgroup），mixed 在
+  `systemctl --user restart` 时会把整个 cgroup KILL，连正在跑批的会话一起杀掉（2026-12-05 09:33 实证）。
+  改成 process 只杀主进程；实测重启后 pane/pi pid 不变、批进程照跑。
+
+## 0.4.0 (2026-12-05)
+
+- 新增 agent 入口 **`auto_schedule`**（工具）：`mode:"once"` 触发一次后 prompt 自动清理，
+  `mode:"recurring"` 每天到点触发且 prompt 不改就不变；`when` 自带宽松解析
+  （`明天 07:40` / `明早七点` / `2026-12-06 07:40` / `07:40` / `+90m` / `每天 07:40`）。
+- `plan.json` v2：新增 `schedules[]`（`at`/`atEpoch`/`time`/`firedAt`/`lastFiredDay`）、
+  `projects[].until|oneoff|schedRevive`；一次性/长期 prompt 生命周期硬区分。
+- 并发：CLI 与扩展共用 `<plan>.lockdir`（mkdir 原子 + pid 判活），写入临时文件 + rename。
+- CLI：`pi-auto schedule list|once|daily|rm|on|off`、`pi-auto service status|install|uninstall|log`；
+  `sync` 先处理到点预约；`PI_AUTO_DRY_LAUNCH=1` 干跑。
+- 打包：npm 包 `pi-auto-unattended`（bin `pi-auto` / `pi-auto-daemon`，systemd 模板 `systemd/pi-auto.service`）；
+  npm 安装时日志落 `$XDG_STATE_HOME/pi-auto/logs`，不再写进 node_modules。
+
+## 0.3.0 (2026-12-04)
+
+- 收敛为三件事：`pi-auto.service`（`pi-auto-daemon`）、会话内插件 `extensions/pi-auto.ts`、唯一 CLI `pi-auto`。
+- 夜间收尾/watchdog/wrapup/nightly 全部退役；`retired/<slug>.json` 当天有效。
+
+## 0.2.0
+
+- `plan.json` 项目清单 + 当日补充（`today.prompt` 跨天清空、`hash` 变更重投）。
+- 中断/上游错误改走 pi-mailbox 轻推（15s→30s→1m→2m→5m，有界退避）。

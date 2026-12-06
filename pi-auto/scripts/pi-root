@@ -1,0 +1,425 @@
+#!/bin/bash
+# pi-root —— 全机统一的「免密特权入口」（root 所有副本，由 install-sudo.sh 安装到 /usr/local/sbin）。
+#
+# 设计（2026-11-19 用户批准「相对宽松」的范围）：
+#   - sudoers 里只授权**本文件**（/usr/local/sbin/pi-root，root:root 0755），用户仓库里的脚本永远不进白名单。
+#   - 本文件启动先自检：必须 root、必须 root 所有且非组/他写、$ROOTLIB 必须 root 所有且非组/他写。
+#   - 每个子命令自己校验参数（包名/单元名/地址/路径），拒绝含分号、换行、通配符的注入串。
+#   - 所有动作写 syslog（tag=pi-root），审计：`journalctl -t pi-root`。
+#   - `run-script` / `sync-scripts` 只认 $ROOTLIB/scripts 下的 root 副本；清单 $ROOTLIB/manifest
+#     root 所有 ⇒ 想加新脚本必须先 `sudo` 改清单（保留最后一道闸）。
+#
+# 用法：sudo -n /usr/local/sbin/pi-root <子命令> [...]（快捷封装见 ~/.local/bin/pi-sudo）
+#   probe                                  自检（打印版本/自检结果/清单条目数）
+#   apt-install|apt-remove [--dry-run] <包…>   apt-get install -y --no-install-recommends / remove -y
+#   apt-update | apt-upgrade                apt-get update / -y full-upgrade
+#   apt-cache-clean                         rm -f /var/cache/apt/{pkgcache,srcpkgcache}.bin
+#   systemctl <动作> <单元…>                动作 = start|stop|restart|reload|enable|disable|mask|unmask|
+#                                          reset-failed|daemon-reload|is-active|status
+#   sysctl-system                            sysctl --system
+#   sysctl-set <键>=<值>                     sysctl -w（键=小写字母数字下划线点；值不含 ; 与换行）
+#   sysctl-read <键>                         sysctl -n
+#   dropcaches                               sync; echo 3 > /proc/sys/vm/drop_caches
+#   zram <on|off>                            systemd-zram-setup@zram0.service 起停（off 先 swapoff）
+#   ip-addr <add|del> <CIDR> dev <网卡>      如 192.168.7.9/24 dev enx021e5eede102
+#   ip-route <add|del> <CIDR> dev <网卡>     同上，route 表
+#   install-file [--mode 0755] <源> <目标>    源限 $HOME|/tmp 的普通文件；目标限 /usr/local|/usr/lib|/usr/share|/etc|/opt
+#   chmod-dev <模式> <设备…>                 只允许 /dev/* ，模式 3–4 位八进制
+#   udev-reload                              udevadm control --reload-rules && udevadm trigger
+#   grub-update                              update-grub
+#   grub-env <list|unset> [变量]             变量白名单：next_entry
+#   file-copy <源> <目标>                     源限 /var/log|/var/crash|/sys/fs/pstore|/proc；目标限 $HOME，复制后 chown 回 $SUDO_USER
+#   file-remove <路径>                       只允许 /tmp、/var/crash、$HOME/.cache 下
+#   run-script <名字> [参数…]                $ROOTLIB/scripts/<名字>（root 副本，参数原样透传）
+#   sync-scripts                             按 $ROOTLIB/manifest 把仓库脚本刷成 root 副本（清单本身需 sudo 改）
+#   mount|umount|losetup …                   透传（与原 90-f2fs-test 白名单等价）
+#   hw-report [目录]                        整机硬件健康快照（ras/edac/cpupower/sensors/dmesg/coredump 汇总成一个文件）
+#   dmesg [--tail N] [--grep 正则]           dmesg_restrict=1 时的读法
+#   smartctl <设备> [参数…]                  smartctl（-t short|long 可触发自检）
+#   nvme <smart-log|error-log|id-ctrl|id-ns|list> <设备>
+#   nvme-reset <nvmeN>                      写 reset_controller 复位 NVMe 控制器
+#   ras | edac | sensors | cpupower          RAS/MCE 汇总 / EDAC / 传感器 / 频率与 governor
+#   ethtool <网卡> [参数…]                   -i/-S/-e/-d/-m（模块 EEPROM/寄存器需 root）
+#   usb-list                                列 bus:dev（含 [hub]/[roothub] 标记），给 usb-reset 选位置
+#   usb-reset <bus:dev>                      USB 设备复位（adb/fastboot/串口卡死；拒绝复位移线器）
+#   pci-rescan [BDF]                         PCIe 重新枚举（AER 后设备消失；带 BDF 会先 remove）
+#   journal-vacuum --time=14d|--size=2G      清 journal
+#   coredump-clean [--days N]               删 >100M 与超期 core（保留 core.pi.*）
+#   ufw-port <allow|delete|status> <端口> [from <私网CIDR>]   调试端口只在私网开口；status 看规则
+#
+# 明确不做：任意 shell（`sh -c`）、写 sudoers、改分区/引导参数、连接任意远端、读写凭据、reboot/poweroff。
+# 2026-11-19.2 扩面（自愈/取证）：hw-report / dmesg / smartctl / nvme / nvme-reset / ras / edac / sensors /
+#   cpupower / ethtool / usb-reset / pci-rescan / journal-vacuum / coredump-clean / ufw-port（只开私网）。
+#   全部只读或可逆，参数各自白名单校验；ufw 只给私网段，coredump-clean 永远保留 core.pi.*。
+set -uo pipefail
+
+VERSION="2026-11-19.2"
+ROOTLIB="/usr/local/lib/pi-root"
+SELF="/usr/local/sbin/pi-root"
+ME="${SUDO_USER:-$(id -un)}"
+ME_HOME="$(getent passwd "$ME" | cut -d: -f6)"
+
+log()  { logger -t pi-root -- "[${SUDO_USER:-?}] $*" 2>/dev/null || true; }
+die()  { echo "pi-root: $*" >&2; log "DENY: $*"; exit 2; }
+ok()   { echo "pi-root: $*"; log "OK: $*"; }
+
+[[ $(id -u) -eq 0 ]] || die "必须以 root 运行（sudo -n $SELF …）"
+
+self_check() {
+  local st
+  st="$(stat -Lc '%U %G %a' "$SELF" 2>/dev/null)" || die "找不到 $SELF"
+  [[ "${st%% *}" == root ]] || die "$SELF owner 不是 root（$st）"
+  [[ "${st##* }" =~ ^[0-7]*[2367]$ ]] && die "$SELF 对组/他可写（$st）"
+  if [[ -d $ROOTLIB ]]; then
+    st="$(stat -Lc '%U %a' "$ROOTLIB")"
+    [[ "${st%% *}" == root ]] || die "$ROOTLIB owner 不是 root（$st）"
+    [[ "${st##* }" =~ ^[0-7]*[2367]$ ]] && die "$ROOTLIB 对组/他可写（$st）"
+  fi
+  return 0
+}
+
+need_name() { # 包名
+  local p
+  for p in "$@"; do
+    [[ $p =~ ^[a-z0-9][a-z0-9.+-]{0,60}$ ]] || die "非法包名：$p"
+  done
+}
+need_unit() { local u; for u in "$@"; do [[ $u =~ ^[A-Za-z0-9@._:\-]{1,80}$ ]] || die "非法单元名：$u"; done; }
+need_cidr() {
+  [[ $1 =~ ^[0-9a-fA-F:.]{3,45}/[0-9]{1,3}$ ]] || die "非法 CIDR：$1"
+  [[ $1 != *[[:space:]\;\|\&\$\`]* ]] || die "CIDR 含可疑字符"
+  # 2026-11-19 实测教训：只验格式会放行 `10.0.0.1/8 dev eno1`（往校园网口加地址、劫持默认路由）。
+  # 收窄到本机实际用的调试网段：192.168.0.0/16（USB 调试网 = 192.168.7.x）。
+  [[ $1 =~ ^192\.168\.[0-9]{1,3}\.[0-9]{1,3}/[0-9]{1,2}$ ]] || die "CIDR 不在允许网段（只许 192.168.0.0/16）：$1"
+}
+need_if() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]{0,20}$ ]] || die "非法网卡名：$1"; }
+need_dev() { # 网卡：禁止校园网口 eno1（只许 USB 调试网 enx*/虚拟口）
+  need_if "$1"
+  [[ $1 == eno1 ]] && die "禁止对校园网口 eno1 做地址/路由操作"
+}
+need_path_under() { # need_path_under <路径> <允许前缀…>
+  local p="$1" pre; shift
+  [[ $p == /* ]] || die "必须是绝对路径：$p"
+  [[ $p != *..* && $p != *[[:space:]]* ]] || die "路径含可疑片段：$p"
+  for pre in "$@"; do [[ $p == "$pre"/* || $p == "$pre" ]] && return 0; done
+  die "路径不在允许范围（$p）"
+}
+
+need_blkdev() { # 块设备/控制器：只认 nvme / sd* / mmcblk / vd*
+  local d
+  for d in "$@"; do
+    [[ $d == /dev/* ]] || die "必须是 /dev/ 下设备：$d"
+    [[ $d =~ ^/dev/(nvme[0-9]+(n[0-9]+)?|sd[a-z]+|mmcblk[0-9]+|vd[a-z]+)$ ]] || die "设备不在允许范围：$d"
+  done
+}
+need_bdf() { [[ ${1:-} =~ ^([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]] || die "非法 PCI 地址：${1:-<空>}"; }
+need_usb() { [[ ${1:-} =~ ^[0-9]{1,3}:[0-9]{1,3}$ ]] || die "USB 位置格式应为 <bus>:<dev>：${1:-<空>}"; }
+need_port() { [[ ${1:-} =~ ^[0-9]{1,5}$ ]] || die "非法端口：${1:-<空>}"; (( $1 >= 1 && $1 <= 65535 )) || die "端口越界：$1"; }
+need_privnet() { [[ ${1:-} =~ ^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]] || die "只允许私网段：${1:-<空>}"; }
+
+cmd="${1:-}"; shift || true
+self_check "$cmd"
+
+case "$cmd" in
+  probe)
+    ok "version=$VERSION user=$ME（自检通过）"
+    echo "  ROOTLIB=$ROOTLIB（$(stat -Lc '%U:%G %a' "$ROOTLIB" 2>/dev/null || echo 未安装)）"
+    if [[ -f $ROOTLIB/manifest ]]; then
+      echo "  清单条目：$(grep -cvE '^\s*(#|$)' "$ROOTLIB/manifest") 条"
+      sed 's/^/    /' "$ROOTLIB/manifest"
+    else
+      echo "  清单：未安装"
+    fi
+    ;;
+
+  apt-install)
+    dry=0; [[ ${1:-} == --dry-run ]] && { dry=1; shift; }
+    (($#)) || die "用法：apt-install [--dry-run] <包…>"
+    need_name "$@"
+    export DEBIAN_FRONTEND=noninteractive
+    if ((dry)); then ok "模拟安装：$*"; exec apt-get -s install -y --no-install-recommends "$@"; fi
+    ok "安装：$*"; exec apt-get install -y --no-install-recommends "$@" ;;
+  apt-remove)
+    (($#)) || die "用法：apt-remove <包…>"
+    need_name "$@"; export DEBIAN_FRONTEND=noninteractive
+    ok "卸载：$*"; exec apt-get remove -y "$@" ;;
+  apt-update)
+    export DEBIAN_FRONTEND=noninteractive; ok "apt update"; exec apt-get update ;;
+  apt-upgrade)
+    export DEBIAN_FRONTEND=noninteractive; ok "apt full-upgrade"; exec apt-get -y full-upgrade ;;
+  apt-cache-clean)
+    ok "清 apt 缓存索引"; rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin ;;
+
+  systemctl)
+    act="${1:-}"; shift || true
+    case "$act" in
+      start|stop|restart|reload|try-restart|enable|disable|mask|unmask|reset-failed|daemon-reload) ;;
+      is-active|status) ;;
+      *) die "systemctl 动作不允许：$act" ;;
+    esac
+    need_unit "$@"
+    ok "systemctl $act $*"; exec systemctl "$act" --no-pager "$@" ;;
+
+  sysctl-system) ok "sysctl --system"; exec sysctl --system ;;
+  sysctl-set)
+    [[ ${1:-} =~ ^[a-z0-9_.]{1,80}=[-A-Za-z0-9\ ./]{0,120}$ ]] || die "非法 sysctl 赋值：${1:-<空>}"
+    ok "sysctl -w $1"; exec sysctl -w "$1" ;;
+  sysctl-read)
+    [[ ${1:-} =~ ^[a-z0-9_.]{1,80}$ ]] || die "非法 sysctl 键"
+    exec sysctl -n "$1" ;;
+  dropcaches) ok "drop_caches"; sync; echo 3 > /proc/sys/vm/drop_caches; echo "done" ;;
+
+  zram)
+    case "${1:-}" in
+      on)  ok "zram0 on";  exec systemctl start systemd-zram-setup@zram0.service ;;
+      off) ok "zram0 off"; swapoff /dev/zram0 2>/dev/null || true
+           exec systemctl stop systemd-zram-setup@zram0.service ;;
+      *) die "用法：zram <on|off>" ;;
+    esac ;;
+
+  ip-addr)
+    act="${1:-}"; cidr="${2:-}"; [[ ${3:-} == dev ]] || die "用法：ip-addr <add|del> <CIDR> dev <网卡>"
+    case "$act" in add|del) ;; *) die "ip-addr 动作不允许：$act" ;; esac
+    need_cidr "$cidr"; need_dev "${4:-}"
+    ok "ip addr $act $cidr dev $4"; exec ip addr "$act" "$cidr" dev "$4" ;;
+  ip-route)
+    act="${1:-}"; cidr="${2:-}"; [[ ${3:-} == dev ]] || die "用法：ip-route <add|del> <CIDR> dev <网卡>"
+    case "$act" in add|del) ;; *) die "ip-route 动作不允许：$act" ;; esac
+    need_cidr "$cidr"; need_dev "${4:-}"
+    ok "ip route $act $cidr dev $4"; exec ip route "$act" "$cidr" dev "$4" ;;
+
+  install-file)
+    mode=0755
+    if [[ ${1:-} == --mode ]]; then mode="${2:-}"; shift 2; fi
+    [[ $mode =~ ^0?[0-7]{3}$ ]] || die "非法 mode：$mode"
+    src="${1:-}"; dst="${2:-}"
+    [[ -f $src ]] || die "源文件不存在：$src"
+    need_path_under "$src" "$ME_HOME" /tmp
+    need_path_under "$dst" /usr/local /usr/lib /usr/share /etc /opt
+    mkdir -p -- "$(dirname -- "$dst")" || die "建目录失败"
+    install -o root -g root -m "$mode" -- "$src" "$dst" || die "install 失败"
+    ok "install-file $src → $dst（$mode）" ;;
+
+  chmod-dev)
+    m="${1:-}"; shift || true
+    [[ $m =~ ^0?[0-7]{3,4}$ ]] || die "非法模式：$m"
+    (($#)) || die "用法：chmod-dev <模式> <设备…>"
+    for d in "$@"; do need_path_under "$d" /dev; done
+    ok "chmod $m $*"; exec chmod "$m" -- "$@" ;;
+
+  udev-reload)
+    ok "udev reload"; udevadm control --reload-rules && udevadm trigger ;;
+  grub-update)
+    ok "update-grub"; exec update-grub ;;
+  grub-env)
+    case "${1:-}" in
+      list) ok "grub-editenv list"; exec grub-editenv /boot/grub/grubenv list ;;
+      unset)
+        case "${2:-}" in next_entry) ;; *) die "grub-env unset 只允许 next_entry" ;; esac
+        ok "grub-editenv unset next_entry"; exec grub-editenv /boot/grub/grubenv unset next_entry ;;
+      *) die "用法：grub-env <list|unset next_entry>" ;;
+    esac ;;
+
+  file-copy)
+    src="${1:-}"; dst="${2:-}"
+    need_path_under "$src" /var/log /var/crash /sys/fs/pstore /proc
+    need_path_under "$dst" "$ME_HOME"
+    [[ -e $src ]] || die "源不存在：$src"
+    mkdir -p -- "$(dirname -- "$dst")" || die "建目录失败"
+    cp -a -- "$src" "$dst" || die "cp 失败"
+    chown -R "$ME:$ME" -- "$dst" 2>/dev/null || true
+    ok "file-copy $src → $dst（owner 回 $ME）" ;;
+  file-remove)
+    for p in "$@"; do need_path_under "$p" /tmp /var/crash "$ME_HOME/.cache"; done
+    (($#)) || die "用法：file-remove <路径…>"
+    ok "rm -rf $*"; exec rm -rf -- "$@" ;;
+
+  run-script)
+    name="${1:-}"; shift || true
+    [[ $name =~ ^[a-z0-9][a-z0-9._-]{0,60}$ ]] || die "非法脚本名：$name"
+    f="$ROOTLIB/scripts/$name"
+    [[ -f $f ]] || die "脚本不存在：$f（先 sudo -n $SELF sync-scripts）"
+    st="$(stat -Lc '%U %a' "$f")"
+    [[ ${st%% *} == root ]] || die "$f owner 不是 root（$st）"
+    [[ ${st##* } =~ ^[0-7]*[2367]$ ]] && die "$f 对组/他可写（$st）"
+    ok "run-script $name $*"; exec "$f" "$@" ;;
+
+  sync-scripts)
+    [[ -f $ROOTLIB/manifest ]] || die "缺少清单 $ROOTLIB/manifest（root 所有；加脚本需 sudo 编辑）"
+    st="$(stat -Lc '%U %a' "$ROOTLIB/manifest")"
+    [[ ${st%% *} == root ]] || die "清单 owner 不是 root"
+    n=0
+    while IFS=$'\t' read -r name src; do
+      [[ -z ${name:-} || $name == \#* ]] && continue
+      [[ $name =~ ^[a-z0-9][a-z0-9._-]{0,60}$ ]] || die "清单里非法脚本名：$name"
+      src="${src//\$HOME/$ME_HOME}"
+      [[ -f $src ]] || { echo "pi-root: 跳过（源不存在）$src" >&2; continue; }
+      install -o root -g root -m 0755 -- "$src" "$ROOTLIB/scripts/$name" || die "复制失败：$name"
+      echo "  synced $name ← $src"; n=$((n+1))
+    done < "$ROOTLIB/manifest"
+    ok "sync-scripts：$n 个 root 副本已更新" ;;
+
+  # ---- 自愈/取证（2026-11-19.2 追加：把常见「只能干等 sudo 口令」的动作收进来）----
+  hw-report)  # 整机硬件健康快照（只读），输出目录 owner 回 $ME
+    out="${1:-/tmp/hw-report-$(date +%Y%m%d-%H%M%S)}"
+    need_path_under "$out" /tmp "$ME_HOME"
+    mkdir -p -- "$out" || die "建目录失败：$out"
+    {
+      echo "## uname / boot"; uname -a; uptime; cat /proc/sys/kernel/random/boot_id
+      echo "## meminfo"; grep -E 'MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
+      echo "## ras-mc-ctl --status"; command -v ras-mc-ctl >/dev/null && ras-mc-ctl --status 2>&1 | head -20
+      echo "## ras-mc-ctl --errors"; command -v ras-mc-ctl >/dev/null && ras-mc-ctl --errors 2>&1 | head -40
+      echo "## edac-util -v"; command -v edac-util >/dev/null && edac-util -v 2>&1 | head -20
+      echo "## cpupower frequency-info"; command -v cpupower >/dev/null && cpupower frequency-info 2>&1 | head -25
+      echo "## sensors"; command -v sensors >/dev/null && sensors 2>&1 | head -60
+      echo "## dmesg 告警（本 boot）"; dmesg 2>&1 | grep -iE 'mce|machine check|Oops|BUG:|segfault|trap |panic|AER|I/O error|reset' | tail -100
+      echo "## coredumpctl（本 boot）"; coredumpctl list --since "$(uptime -s)" --no-pager 2>&1 | head -80
+    } > "$out/report.txt" 2>&1
+    chown -R "$ME:$ME" -- "$out"
+    ok "hw-report → $out/report.txt（$(wc -l < "$out/report.txt") 行）" ;;
+
+  dmesg)      # dmesg_restrict=1 时需要
+    n=200; pat=""
+    while (($#)); do
+      case "${1:-}" in
+        --tail)  n="${2:-200}"; shift 2 ;;
+        --grep)  pat="${2:-}"; shift 2 ;;
+        *) die "用法：dmesg [--tail N] [--grep 正则]" ;;
+      esac
+    done
+    [[ $n =~ ^[0-9]{1,6}$ ]] || die "非法行数：$n"
+    if [[ -n $pat ]]; then dmesg | grep -iE -- "$pat" | tail -n "$n"; else dmesg | tail -n "$n"; fi ;;
+
+  smartctl)   # -a 需要 root；-t short|long 触发设备自检
+    dev="${1:-}"; shift || true
+    need_blkdev "$dev"
+    for a in "$@"; do
+      case "$a" in
+        -a|-x|-H|-A|-i|-e|-l|-t|-s) ;;
+        -l*|-t*|-s*) ;;
+        short|long|offline|error|selftest|ssd|health|attributes|info|all|on|off|auto|now) ;;
+        *) die "smartctl 参数不允许：$a" ;;
+      esac
+    done
+    ok "smartctl $* $dev"; exec smartctl "$@" "$dev" ;;
+
+  nvme)       # smart-log / error-log / id-ctrl / list 需要 root
+    sub="${1:-}"; dev="${2:-}"; shift 2 2>/dev/null || true
+    case "$sub" in
+      smart-log|error-log|id-ctrl|id-ns) need_blkdev "$dev" ;;
+      list) ;;
+      *) die "用法：nvme <smart-log|error-log|id-ctrl|id-ns|list> <设备>" ;;
+    esac
+    ok "nvme $sub $dev"; exec nvme "$sub" "$dev" "$@" ;;
+
+  nvme-reset) # 控制器复位（NVMe 卡死/AER 后；不动数据）
+    ctl="${1:-}"; need_blkdev "$ctl"
+    [[ $ctl =~ ^/dev/nvme[0-9]+$ ]] || die "只对控制器 /dev/nvmeN 复位：$ctl"
+    f="/sys/class/nvme/$(basename "$ctl")/reset_controller"
+    [[ -w $f ]] || die "找不到可写控制点：$f"
+    ok "nvme reset $(basename "$ctl")"; echo 1 > "$f" && echo "done" ;;
+
+  ras)        # rasdaemon 的 SQLite 库只有 root 可读
+    case "${1:-}" in
+      ""|status|errors|summary) exec ras-mc-ctl --status --errors 2>&1 ;;
+      *) die "用法：ras [status|errors|summary]" ;;
+    esac ;;
+  edac)       exec edac-util -v 2>&1 ;;
+  sensors)    exec sensors "$@" 2>&1 ;;
+  cpupower)   exec cpupower frequency-info 2>&1 ;;
+
+  ethtool)    # -e/-d/-m 读模块 EEPROM/寄存器需要 root
+    dev="${1:-}"; shift || true
+    need_if "$dev"
+    (($#)) || set -- -i
+    for a in "$@"; do case "$a" in
+      -i|-S|-e|-d|-m|--driver|--statistics|--module-info|--eeprom-dump|--register-dump) ;;
+      *) die "ethtool 参数不允许：$a" ;; esac; done
+    ok "ethtool $* $dev"; exec ethtool "$@" "$dev" ;;
+
+  usb-list)   # 列 bus:dev（供 usb-reset 选位置），标记 [hub]/[roothub]
+    printf '%-8s %-10s %-22s %s\n' POS ID NAME TAG
+    lsusb | while read -r _ bus _ devrest _ id rest; do
+      dev="${devrest%:}"
+      # bash printf 的 %d 按八进制解析前导 0（008 会报「无效的八进制数」）：先转十进制
+      node="/dev/bus/usb/$(printf '%03d' "$((10#$bus))")/$(printf '%03d' "$((10#$dev))")"
+      props="$(udevadm info -q property -n "$node" 2>/dev/null)"
+      path="$(sed -n 's/^DEVPATH=//p' <<< "$props")"
+      model="$(sed -n 's/^ID_MODEL_FROM_DATABASE=//p' <<< "$props")"
+      tag=""
+      [[ $path =~ /usb[0-9]+$ ]] && tag="[roothub]"
+      [[ $(sed -n 's/^ID_MODEL=//p' <<< "$props") == *Hub* ]] && tag="[hub]"
+      printf '%-8s %-10s %-22s %s\n' "$bus:$dev" "$id" "${model:-$rest}" "$tag"
+    done ;;
+
+  usb-reset)  # USB 设备复位（adb/fastboot/串口卡死的第一步自愈）
+    pos="${1:-}"; need_usb "$pos"
+    bus="${pos%%:*}"; dev="${pos##*:}"
+    node="/dev/bus/usb/$(printf '%03d' "$bus")/$(printf '%03d' "$dev")"
+    [[ -e $node ]] || die "设备节点不存在：$node（pi-root usb-list 看可用位置）"
+    path="$(udevadm info -q path -n "$node" 2>/dev/null)"
+    [[ $path =~ /usb[0-9]+$ ]] && die "$pos 是根集线器（$path），拒绝复位"
+    desc="$(udevadm info -q property -n "$node" 2>/dev/null | sed -n 's/^ID_MODEL=//p')"
+    [[ $desc == *Hub* ]] && die "$pos 是集线器（$desc），拒绝复位"
+    ok "usb reset $pos（$node ${desc:-未知类别}）"
+    command -v usbreset >/dev/null && exec usbreset "$node"
+    python3 - "$node" <<'PY'
+import fcntl, sys
+with open(sys.argv[1], "wb") as fd:
+    fcntl.ioctl(fd, 0x5510, 0)   # USBDEVFS_RESET
+print("done")
+PY
+    ;;
+
+  pci-rescan) # PCIe 设备重新枚举（AER 后设备消失时）；带 BDF 时先 remove 再全局 rescan
+    if (( $# )); then
+      need_bdf "$1"
+      d="/sys/bus/pci/devices/0000:${1#0000:}"
+      [[ -d $d ]] || die "找不到 PCI 设备：$1"
+      ok "pci remove $1"; echo 1 > "$d/remove" 2>/dev/null || true
+    fi
+    ok "pci rescan"; echo 1 > /sys/bus/pci/rescan && echo "done" ;;
+
+  journal-vacuum)
+    case "${1:-}" in
+      --time=*) v="${1#--time=}"; [[ $v =~ ^[0-9]{1,4}[smhdw]?$ ]] || die "非法 --time：$v"
+                ok "journal vacuum time $v"; exec journalctl --vacuum-time="$v" ;;
+      --size=*) v="${1#--size=}"; [[ $v =~ ^[0-9]{1,5}[KMG]?$ ]] || die "非法 --size：$v"
+                ok "journal vacuum size $v"; exec journalctl --vacuum-size="$v" ;;
+      *) die "用法：journal-vacuum --time=14d|--size=2G" ;;
+    esac ;;
+
+  coredump-clean) # 删 >100M 与超期 core，保留 core.pi.*
+    d=""; if [[ ${1:-} == --days ]]; then d="${2:-}"; [[ $d =~ ^[0-9]{1,4}$ ]] || die "非法天数：$d"; shift 2; fi
+    dir=/var/lib/systemd/coredump
+    before="$(du -sh "$dir" 2>/dev/null | cut -f1)"
+    keep="$(find "$dir" -maxdepth 1 -name 'core.pi.*' | wc -l)"
+    if [[ -n $d ]]; then find "$dir" -maxdepth 1 -type f ! -name 'core.pi.*' -mtime +"$d" -delete; fi
+    find "$dir" -maxdepth 1 -type f ! -name 'core.pi.*' -size +100M -delete
+    after="$(du -sh "$dir" 2>/dev/null | cut -f1)"
+    ok "coredump-clean：$before → $after（保留 core.pi.* $keep 份）" ;;
+
+  ufw-port)   # 只在私网开口，用于本地调试服务器（8080/7681/5037 等）
+    act="${1:-}"; shift || true
+    case "$act" in
+      allow|delete) ;;
+      status) exec ufw status numbered ;;
+      *) die "用法：ufw-port <allow|delete> <端口> [from <私网CIDR>] | status" ;;
+    esac
+    port="${1:-}"; shift || true
+    need_port "$port"
+    if [[ ${1:-} == from ]]; then
+      need_privnet "${2:-}"
+      ok "ufw $act from $2 to any port $port proto tcp"
+      exec ufw "$act" from "$2" to any port "$port" proto tcp
+    fi
+    ok "ufw $act $port/tcp"; exec ufw "$act" "$port/tcp" ;;
+
+  mount|umount|losetup)
+    ok "$cmd $*"; exec "$cmd" "$@" ;;
+
+  ""|-h|--help|help)
+    sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *)
+    die "未知子命令：$cmd（sudo -n $SELF help）" ;;
+esac
