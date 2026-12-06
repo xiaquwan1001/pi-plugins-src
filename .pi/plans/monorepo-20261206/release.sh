@@ -12,7 +12,7 @@
 #   - 一切外部命令套 `timeout -k`；发布前必须工作区干净、在 main 上。
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT" || exit 1
 
 MODE="dry"; PUSH_TAGS=0; PKGS=()
