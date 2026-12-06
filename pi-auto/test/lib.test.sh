@@ -166,7 +166,9 @@ pfx="$(pi_plan_sched_prefix "$pid_prefix" once)"
 printf '%s' "$pfx" | grep -q '^【pi-auto 预约】' || fail "前缀应以【pi-auto 预约】开头"
 printf '%s' "$pfx" | grep -qE '晚到 [0-9]+ 分钟' || fail "前缀应说明晚到多少分钟"
 printf '%s' "$pfx" | grep -q '以下是这次预约要干的活' || fail "前缀应交代这是预约带来的活"
-printf '%s' "$pfx" | grep -q "$(date +%F)" || fail "前缀应带触发日期"
+# 触发日期/时分都只取一次再复用：两次独立 date 会在跨分钟/跨午夜边界偶发误判（曾 rc=1，重跑 rc=0）
+prefix_day="$(date +%F)"
+printf '%s' "$pfx" | grep -q "$prefix_day" || fail "前缀应带触发日期"
 # 准点（atEpoch=now）：不应说成晚到
 pi_plan_sched_rm --all >/dev/null
 pi_plan_sched_add once "$(date --iso-8601=seconds)" "$now" - "$HOME/repo" "准点任务" >/dev/null \
@@ -174,12 +176,13 @@ pi_plan_sched_add once "$(date --iso-8601=seconds)" "$now" - "$HOME/repo" "准�
 pfx2="$(pi_plan_sched_prefix "$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)" once)"
 printf '%s' "$pfx2" | grep -q '准点' || fail "准点预约应说准点"
 printf '%s' "$pfx2" | grep -q '晚到' && fail "准点预约不许说晚到"
-# 每天（recurring）：说法用「每天 HH:MM」
+# 每天（recurring）：说法用「每天 HH:MM」（时分只取一次，避免跨分钟边界竞态）
 pi_plan_sched_rm --all >/dev/null
-pi_plan_sched_add recurring "$(date --iso-8601=seconds)" "$now" "$(date +%H:%M)" "$HOME/repo" "长期任务" >/dev/null \
+prefix_hm="$(date +%H:%M)"
+pi_plan_sched_add recurring "$(date --iso-8601=seconds)" "$now" "$prefix_hm" "$HOME/repo" "长期任务" >/dev/null \
   || fail "sched add for prefix (recurring)"
 pfx3="$(pi_plan_sched_prefix "$(pi_plan_sched_list | awk -F'\t' '{print $1}' | head -1)" recurring)"
-printf '%s' "$pfx3" | grep -q "每天 $(date +%H:%M)" || fail "recurring 前缀应用「每天 HH:MM」"
+printf '%s' "$pfx3" | grep -q "每天 $prefix_hm" || fail "recurring 前缀应用「每天 HH:MM」"
 pi_plan_sched_rm --all >/dev/null || fail "sched cleanup (prefix)"
 
 # 投递件由 fire_schedules 拼：源码里必须真的用上前缀（防回退到光秃任务文本）
@@ -215,15 +218,17 @@ jq '.projects += [{"dir":"'"$HOME"'/expired","enabled":true,"prompt":"","until":
 
 # 收工标记绑定「这份工单」：指纹变了（projects[].prompt 或作用域内 today.prompt 变）⇒ 视为未收工
 mkdir -p "$HOME/job"
+# 这一段的 fixture 与断言都指「今天」：日期只取一次（前面已取的 $today），
+# 否则跨午夜时 fixture 与 pi_retired_today 各取一次 date +%F，同一条断言会判到两天
 cat >"$PI_AUTO_PLAN_FILE" <<JSON
-{"version":2,"today":{"date":"$(date +%F)","dir":"","prompt":"今日补充A","hash":"x","deliveredTo":[]},
+{"version":2,"today":{"date":"$today","dir":"","prompt":"今日补充A","hash":"x","deliveredTo":[]},
  "projects":[{"dir":"$HOME/job","enabled":true,"prompt":"需求A"}],"schedules":[]}
 JSON
 fp="$(pi_job_fingerprint "$HOME/job")"
 [ "${#fp}" = 40 ] || fail "job 指纹应是 sha1"
 pi_retired_write() { # <promptHash|空>
   mkdir -p "$PI_AUTO_RETIRED_DIR"
-  jq -n --arg d "$(date +%F)" --arg h "$1" --arg s "pi-auto-job-1"     '{date:$d,reason:"agent off",scope:"session",sessionId:$s,pid:123,boot:true,promptHash:$h}' \
+  jq -n --arg d "$today" --arg h "$1" --arg s "pi-auto-job-1"     '{date:$d,reason:"agent off",scope:"session",sessionId:$s,pid:123,boot:true,promptHash:$h}' \
     >"$(pi_retired_file "$HOME/job")"
 }
 pi_retired_write "$fp"
@@ -237,7 +242,7 @@ jq '.projects[0].prompt="需求B"' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" 
 if pi_retired_today "$HOME/job"; then fail "projects[].prompt 变了仍判已收工"; fi
 # 今日补充变了同样唤醒
 cat >"$PI_AUTO_PLAN_FILE" <<JSON
-{"version":2,"today":{"date":"$(date +%F)","dir":"$HOME/job","prompt":"今日补充A","hash":"x","deliveredTo":[]},
+{"version":2,"today":{"date":"$today","dir":"$HOME/job","prompt":"今日补充A","hash":"x","deliveredTo":[]},
  "projects":[{"dir":"$HOME/job","enabled":true,"prompt":"需求A"}],"schedules":[]}
 JSON
 pi_retired_write "$(pi_job_fingerprint "$HOME/job")"
@@ -276,15 +281,17 @@ JSON
 PI_AUTO_NIGHT_REMIND=0 pi_night_remind
 [ -z "$(ls -A "$PI_AUTO_STATE_DIR/night" 2>/dev/null)" ] || fail "PI_AUTO_NIGHT_REMIND=0 应该完全不动"
 # 已收工 ⇒ 只记 marker（明天不再重复提醒），不动 retired/会话
+# marker 的日期只取一次再复用：lib 与断言各取一次 date +%F，跨午夜时同一条会判到两天（夜间偶发 rc=1）
+night_marker="$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)"
 pi_retired_set "$night_dir" "test"
 PI_AUTO_NIGHT_REMIND=00:00 pi_night_remind
-[ -e "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)" ] || fail "已收工的目录应记 marker 防重复"
+[ -e "$night_marker" ] || fail "已收工的目录应记 marker 防重复"
 [ -e "$(pi_retired_file "$night_dir")" ] || fail "夜间提醒不许清 retired"
 # 没有活着的托管会话 ⇒ 不记 marker（等它真在跑的那个 tick 再提醒）
 pi_retired_clear "$night_dir"
-rm -f "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)"
+rm -f "$night_marker"
 PI_AUTO_NIGHT_REMIND=00:00 pi_night_remind
-if [ -e "$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)" ]; then fail "没有托管会话时不该记 marker"; fi
+if [ -e "$night_marker" ]; then fail "没有托管会话时不该记 marker"; fi
 
 # ---- 交棒兜底：宣布了 handoff 但进程在派发前就没了 --------------------------
 renew_dir="$HOME/renew-repo"
@@ -293,10 +300,10 @@ touch "$renew_dir/AGENTS.md" "$renew_dir/TODO.md"
 dead_pid=999997          # 不可能存在的 pid（kill -0 必失败）
 day="$(date +%F)"
 now="$(date -Iseconds)"
-mk_state() { # <pid> <phase> <day> <boot> <file>
+mk_state() { # <pid> <phase> <day> <boot> <file> [updatedAt]
   jq -n --arg pid "$1" --arg dir "$renew_dir" --arg ph "$2" --arg d "$3" --argjson boot "$4" \
-    --arg t "$now" '{pid:($pid|tonumber),cwd:$dir,slug:"renew-repo",sessionId:"s",boot:$boot,
-      keepAlive:($ph=="renew"),rounds:3,outcome:"completed",phase:$ph,startedAt:$t,updatedAt:$t,
+    --arg t "$now" --arg u "${6:-$now}" '{pid:($pid|tonumber),cwd:$dir,slug:"renew-repo",sessionId:"s",boot:$boot,
+      keepAlive:($ph=="renew"),rounds:3,outcome:"completed",phase:$ph,startedAt:$t,updatedAt:$u,
       renewDate:$d,renewCount:1,renewDone:["完成批次一：lane A/B 收口"],lastRenewAt:$t}' > "$5"
 }
 mk_state "$dead_pid" renew "$day" true "$PI_AUTO_AGENT_STATE/session-$dead_pid.json"
@@ -323,6 +330,79 @@ rm -f "$PI_AUTO_AGENT_STATE/session-999999.json"
 mk_state 999996 renew "$day" false "$PI_AUTO_AGENT_STATE/session-999996.json"
 pi_renew_pending "$renew_dir" >/dev/null && fail "手开会话不归 daemon 兜底"
 rm -f "$PI_AUTO_AGENT_STATE/session-999996.json"
+
+# ---- 交棒停滞（第二支）：pid 还活着，但宣布 phase=renew 后 updatedAt 再不推进 ------
+# 场景：handoff 被拒/被取消，插件已撤计时器、扣信箱、撤 idle ⇒ 没人再叫醒它（P1-2）。
+stale_at="$(date -Iseconds -d '1 hour ago')"
+nudge_log="$TMP/nudge.log"; : >"$nudge_log"
+cat >"$TMP/mailbox-send" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$NUDGE_OUT"
+printf '[mailbox] → 1 条\n'
+SH
+chmod +x "$TMP/mailbox-send"
+export NUDGE_OUT="$nudge_log"
+export PI_AUTO_MAILBOX_SEND="$TMP/mailbox-send"
+sleep 300 &
+sleeper=$!
+stall_file="$PI_AUTO_AGENT_STATE/session-$sleeper.json"
+mk_state "$sleeper" renew "$day" true "$stall_file" "$stale_at"
+pi_renew_pending "$renew_dir" >/dev/null && fail "活着的会话不许吃兜底 brief（那是 pid 已死才补的）"
+pi_renew_match "$renew_dir" "$stall_file" stall || fail "活着但停滞应命中 stall 支"
+pi_renew_stall_nudge "$renew_dir" || fail "第一次停滞应递 nudge"
+[ "$(wc -l <"$nudge_log")" = 1 ] || fail "停滞 nudge 第一次应投递（实际 $(wc -l <"$nudge_log") 条）"
+grep -q '交棒没发生' "$nudge_log" || fail "nudge 文案要说明「交棒没发生」"
+jq -e '.renewNudgeAt' "$stall_file" >/dev/null || fail "递过 nudge 要打 renewNudgeAt"
+pi_renew_stall_nudge "$renew_dir" && fail "第二次不该再递（renewNudgeAt 已记，只做一次）"
+[ "$(wc -l <"$nudge_log")" = 1 ] || fail "第二次不许重复投递"
+# updatedAt 是新的（真的在推进）⇒ 不是在停滞，不许打扰
+jq 'del(.renewNudgeAt)' "$stall_file" >"$stall_file.t" && mv "$stall_file.t" "$stall_file"
+mk_state "$sleeper" renew "$day" true "$stall_file" "$now"
+pi_renew_stall_nudge "$renew_dir" && fail "状态在推进的活会话不该收停滞 nudge"
+# PI_AUTO_RENEW_STALL_MIN=0 = 关（只认 pid 已死那支）
+mk_state "$sleeper" renew "$day" true "$stall_file" "$stale_at"
+PI_AUTO_RENEW_STALL_MIN=0 pi_renew_stall_nudge "$renew_dir" && fail "STALL_MIN=0 应关闭停滞支"
+[ "$(wc -l <"$nudge_log")" = 1 ] || fail "关闭时不该投递"
+# 杀掉 sleeper：pid 已死 ⇒ stall 不命中、老支照旧给 brief（旧分支不回退）
+kill "$sleeper" 2>/dev/null || true
+wait "$sleeper" 2>/dev/null || true
+pi_renew_match "$renew_dir" "$stall_file" stall && fail "pid 已死不该命中 stall 支"
+pi_renew_stall_nudge "$renew_dir" && fail "pid 已死不归停滞支管（走兜底 brief）"
+dead_file="$PI_AUTO_AGENT_STATE/session-999993.json"
+mk_state 999993 renew "$day" true "$dead_file" "$stale_at"
+[ -n "$(pi_renew_pending "$renew_dir" || true)" ] || fail "pid 已死的兜底 brief 不许因为新支失效"
+case "$(pi_renew_pending "$renew_dir" || true)" in *交棒兜底*) : ;; *) fail "老支文案仍在" ;; esac
+rm -f "$dead_file" "$stall_file"
+
+# ---- 停滞 nudge 投递失败：打 renewNudgeFailAt + 一个 stall 窗口内不重试（不每 tick 刷 ALERT）----
+cat >"$TMP/mailbox-send-fail" <<'SH'
+#!/usr/bin/env bash
+# 必然失败：没有 mailbox-send / 名册无在线会话都是这一种
+printf 'no such session\n' >&2
+exit 1
+SH
+chmod +x "$TMP/mailbox-send-fail"
+sleep 300 &
+failer=$!
+fail_file="$PI_AUTO_AGENT_STATE/session-$failer.json"
+mk_state "$failer" renew "$day" true "$fail_file" "$stale_at"
+alerts_before=0; [ -f "$PI_AUTO_ALERTS" ] && alerts_before=$(wc -l <"$PI_AUTO_ALERTS")
+if PI_AUTO_MAILBOX_SEND="$TMP/mailbox-send-fail" pi_renew_stall_nudge "$renew_dir"; then
+  fail "nudge 没递出去时必须非 0（否则 tick 里当成已处理）"
+fi
+[ -n "$(jq -r '.renewNudgeFailAt // empty' "$fail_file")" ] || fail "递失败要打 renewNudgeFailAt"
+[ -z "$(jq -r '.renewNudgeAt // empty' "$fail_file")" ] || fail "递失败不能算「已递过」"
+alerts_after_fail=0; [ -f "$PI_AUTO_ALERTS" ] && alerts_after_fail=$(wc -l <"$PI_AUTO_ALERTS")
+[ "$alerts_after_fail" -gt "$alerts_before" ] || fail "首次失败要留一条告警"
+# 紧接着下一次（无新事件）：退避窗口内不重试，不刷告警
+if PI_AUTO_MAILBOX_SEND="$TMP/mailbox-send-fail" pi_renew_stall_nudge "$renew_dir"; then
+  fail "退避窗口内不该重试（rc 仍应非 0）"
+fi
+[ "$(wc -l <"$PI_AUTO_ALERTS")" = "$alerts_after_fail" ] || fail "退避窗口内不许再刷 ALERT（每 tick 一条）"
+[ "$(jq -r '.renewNudgeFailAt // empty' "$fail_file")" != "" ] || fail "退避标记不许被重试抹掉"
+kill "$failer" 2>/dev/null || true
+wait "$failer" 2>/dev/null || true
+rm -f "$fail_file"
 
 # 外部依赖预检：jq 在 ⇒ 通过；jq 不在 ⇒ 非 0 + 落 alerts.log（不许像以前那样静默空转）
 pi_require_jq || fail "有 jq 时 pi_require_jq 必须通过"
@@ -356,9 +436,11 @@ LOG_DIR="$logdir" pi_trim_logs >/dev/null || fail "pi_trim_logs 返回非 0"
 ls "$logdir"/archive/session-a-*.log.gz >/dev/null 2>&1 || fail "要留下 gzip 快照"
 zcat "$logdir"/archive/session-a-*.log.gz | grep -q old || fail "快照要含原内容"
 # daily 门槛：已经轮转过的文件当天不再被再包一次（marker 落盘）
+# marker 的日期只取一次（调用前取，断言复用）：两次独立 date +%F 在跨午夜时会判到两天
+trim_day="$(date +%F)"
 printf 'again\n' >"$logdir/session-c.log"; touch -d '2 days ago' "$logdir/session-c.log"
 LOG_DIR="$logdir" pi_trim_logs_daily
-[ -e "$PI_AUTO_STATE_DIR/.trim-$(date +%F)" ] || fail "当日 marker 要落盘（防一天多次跑）"
+[ -e "$PI_AUTO_STATE_DIR/.trim-$trim_day" ] || fail "当日 marker 要落盘（防一天多次跑）"
 
 # unit 模板：网关依赖靠 install 时替换（不许写死 litellm-proxy.service）；要有看门狗与熔断
 tmpl="$HERE/../systemd/pi-auto.service"

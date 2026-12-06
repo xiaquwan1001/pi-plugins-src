@@ -1,5 +1,38 @@
 # CHANGELOG
 
+## Unreleased
+
+- **换会话不再抹掉会话状态**：`/new`、交接换会话、`/reload` 只 reload 扩展实例（pid 与 cwd 不变），
+  模块级状态随之重建 ⇒ 原来 `session_start` 直接 touch，把 `renewDone`/`renewCount`/15s 去抖与 10min 冷却/
+  idle 当天预算/交接线进度一律写成默认值（892 个 `session-<pid>.json` 无一含 `renewCount`）。
+  现在先 `readState(process.pid)` 回灌（同 pid + 同 cwd + 进程身份闸：状态里的 `procStart` 与本进程
+  相同才回灌，用于拦「死会话状态留 1 天 + pid 复用」；旧版没写 `procStart` 时回落 10 分钟的
+  `REHYDRATE_MAX_AGE_MS` 兜底闸——所以闲置 >10 分钟后真 `/new` 仍会回灌），保留跨会话累计的账，只重置
+  `rounds/outcome/phase/lastNudgeAt/idleDueAt/contextPercentMax/startedAt/sessionId`；audit 记 `resumed`。
+  **口径**：`keepAlive` 只在状态文件还在时被回灌——真 `off` 会在 `session_shutdown` 删状态文件，
+  所以换会话后 `keepAlive` 由 `initialKeepAlive()` 重算（默认 on）。
+- **daemon 的「已递过」标记不再被扩展写盘抹掉**：`renewFallbackAt`/`renewNudgeAt`/`renewNudgeFailAt`
+  的 owner 是 `lib.sh`，`touch()` 写盘前从 `readState(process.pid)` 合并回来，否则每次 touch 整份重写
+  都会清掉它们（「只递一次」只在 nudge 被彻底忽略时成立）。写盘口径收敛成 `Runtime.saveState()`：
+  `touch()` 与 `src/session/idle.ts` 的五个写盘点（arm/clear/reset/fire）全走它，不再有绕过合并的
+  `writeState()`。
+- **交棒「活着但停滞」兜底**：`pi_renew_match` 新增 stall 支（`phase=renew` + 当天 + pid 活着但 `updatedAt`
+  停住 ≥ `PI_AUTO_RENEW_STALL_MIN`，默认 10 分钟、`0` 关）⇒ `sync` 经 `pi_renew_stall_nudge` 用 pi-mailbox
+  递一条「交棒没发生，重试 handoff 或 off」（长命令/大构建可忽略），`renewNudgeAt` 只做一次；
+  nudge 投递失败记 `renewNudgeFailAt` 做退避（一个 stall 窗口内不重试，不再每 tick 刷 ALERT）；
+  pid 已死的兜底 brief 行为不变。
+- **长工具调用不再被误判为「交棒停滞」**：`tool_execution_start` 也刷新一次活动写盘（只改 `updatedAt`，
+  `keepAlive`/`rounds`/`phase`/`handoffStage` 一律不动），所以 `phase=renew` 之后跑一条 >10 分钟的大构建/
+  长命令时，daemon 的 stall 判据（默认 10 分钟）看到的是「最近还有活动」而不是「状态停住了」。判据本身
+  不变，仍是「最后一次活动写盘距今」；纯静默的长命令（中途无任何工具开始）仍会命中。
+  **节流（本批）**：这次刷新走新的 `Runtime.touchActivity()`，距上次活动刷新 < `PI_AUTO_ACTIVITY_TOUCH_MS`
+  （默认 30 s，env 可覆盖；`0` 关节流）就整次跳过——不 `readState` 合并、不整份写盘、不 `paintStatus`。
+  工具密集的会话（上千次调用）原来会以上千次整份重写放大；stall 判据是 10 分钟粒度，30 s 一跳足够新鲜。
+  节流状态放在 `createRuntime` 的闭包里，不进 `AutoState`（它不是会话状态，不该多一个需要合并的键）。
+- **daemon tick 的会话扫描从「逐件 spawn」降到「一次遍历」**：`pi_renew_pending` / `pi_renew_mark` /
+  `pi_renew_stall_nudge` 先用一个 `grep -l -z` 把「含本目录 + `phase":"renew"`」的候选收进变量，再只对
+  候选跑 jq。判据（`pi_renew_match`）一字未动，命中集与改前逐字相同（差分对拍 + `lib.test.sh` + C17）。
+
 ## 0.11.6 — 2026-12-06
 
 - **后台命令取消不再误杀进程**：`auto_bg` 的 cancel 只对 `pid > 1` 的条目发信号——启动拿不到 pid 时写的是

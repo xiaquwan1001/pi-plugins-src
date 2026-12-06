@@ -236,6 +236,8 @@ auto_switch({ action: "handoff",
 ```
 
 - 效果：keepAlive 保持 on、**不 retire**，本轮 settle 时派 `/handoff-new <brief>`；新会话第一条消息就是那份 brief。
+  （口径：换会话时跨会话的账从 `session-<pid>.json` 回灌，但 `keepAlive` 只在状态文件还在时回灌——
+  真 `off` 会在 `session_shutdown` 删掉它，那时 `keepAlive` 由 `initialKeepAlive()` 重算（默认 on）。）
 - brief 含「已完成（**不要重做**）」+ 当天早先批次累计 +「项目剩余（先核实）」+ 指针 + git log/status，
   并明确要求新会话**第一件事核实剩余是否还在**，已无活就 `off` 且不再交棒。
 - 降级：手开会话（换窗口归人决定，提示用 `session_handoff`）、没装 pi-agent-handoff、`PI_AUTO_RENEW_MAX=0`、
@@ -243,6 +245,11 @@ auto_switch({ action: "handoff",
 - 次数上限默认**不限制**（`PI_AUTO_RENEW_MAX=-1`；`0` 关掉自动交棒；`N>0` 每天 N 次）。
 - **进程先死也有兜底**：宣布交棒后、`/handoff-new` 发出前会话就没了（kill/崩溃/重启）时，daemon 下一个 tick
   拉起同一目录，并把「上一批已完成（不要重做）」+ 指针 + 「先核实剩余」拼成首条 prompt（`lib.sh: pi_renew_pending`）。
+- **活着但停滞也有兜底**：pid 还在、状态文件却没有推进（`updatedAt`＝最后一次活动写盘，含工具开始
+  `tool_execution_start`，停住 ≥ `PI_AUTO_RENEW_STALL_MIN`，默认 10 分钟、
+  `0` 关）⇒ 交棒其实没发生（被拒/被取消，而这一轮的计时器/信箱/idle 都撤了）。daemon 下一个 tick 经 pi-mailbox
+  递一条 nudge，要它重试 `auto_switch({action:"handoff"})` 或直接 `off`；同一份状态只递一次（`renewNudgeAt`，
+  `lib.sh: pi_renew_stall_nudge`）。pid 已死那支不变。
 - 与上下文 35% 那条交接线的区别：那条是**被迫交接**（上下文要满），这条是**批次完成交接**（活干完了）。
 
 ## 给 agent 的入口（三）：`auto_timer` / `auto_bg`（等东西，但不空转）

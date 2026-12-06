@@ -18,7 +18,6 @@ import {
 	readState,
 	readTimers,
 	retiredToday,
-	writeState,
 } from "../state.ts";
 import type { AutoState } from "../state.ts";
 import type { Runtime } from "./runtime.ts";
@@ -31,7 +30,7 @@ export function clearIdle(rt: Runtime): void {
 	}
 	if (rt.state?.idleDueAt) {
 		rt.state = { ...rt.state, idleDueAt: null };
-		writeState(rt.state);
+		rt.saveState(rt.state);
 	}
 }
 
@@ -40,7 +39,7 @@ export function resetIdleBudget(rt: Runtime, reason: string): void {
 	if (!rt.state) return;
 	const cur = rt.state;
 	rt.state = { ...cur, idleNudges: 0, idleDate: localDate(new Date()), idleDueAt: null };
-	writeState(rt.state);
+	rt.saveState(rt.state);
 	audit({ kind: "idle-reset", reason, cwd: cur.cwd });
 }
 
@@ -50,7 +49,7 @@ export function fireIdle(rt: Runtime): void {
 	if (!cur || !cur.keepAlive) return;
 	if (cur.idleDueAt) {
 		rt.state = { ...cur, idleDueAt: null };
-		writeState(rt.state);
+		rt.saveState(rt.state);
 	}
 	if (retiredToday(cur.cwd)) return;
 	let busy = false;
@@ -86,7 +85,7 @@ export function fireIdle(rt: Runtime): void {
 		idleDueAt: nextDelay === null ? null : new Date(Date.now() + nextDelay).toISOString(),
 		updatedAt: new Date().toISOString(),
 	};
-	writeState(rt.state);
+	rt.saveState(rt.state);
 	audit({ kind: "idle-nudge", attempt: used + 1, max, cwd: cur.cwd });
 	if (nextDelay === null) {
 		audit({ kind: "idle-exhausted", used: used + 1, max, cwd: cur.cwd });
@@ -109,7 +108,7 @@ export function armIdle(rt: Runtime, cur: AutoState): void {
 	}
 	if (rt.idleTimer) clearTimeout(rt.idleTimer);
 	rt.state = { ...cur, idleDate: day, idleDueAt: new Date(Date.now() + delay).toISOString() };
-	writeState(rt.state);
+	rt.saveState(rt.state);
 	rt.idleTimer = setTimeout(() => fireIdle(rt), delay);
 	(rt.idleTimer as unknown as { unref?: () => void }).unref?.();
 	audit({ kind: "idle-armed", attempt: used, delayMs: delay, cwd: cur.cwd });

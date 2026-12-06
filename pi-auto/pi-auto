@@ -259,6 +259,9 @@ cmd_sync() {
 
   while IFS=$'\t' read -r en dir req; do
     [ "$en" = "1" ] || continue
+    # 交棒停滞兜底（第二支）：会话还活着，但宣布 phase=renew 后状态再不推进 ⇒ 递一条 nudge。
+    # 必须在 ensure_one 之前：活会话在那里只会被 inject_today，没人会发现「交棒没发生」。
+    pi_renew_stall_nudge "$dir" || true
     ensure_one "$dir" "$req" "$force" || true
     n=$((n + 1))
   done < <(pi_projects_list)

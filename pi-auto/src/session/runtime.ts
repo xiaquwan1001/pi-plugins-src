@@ -27,9 +27,11 @@ import {
 	mailboxRoot,
 	parseAfter,
 	probeDaemon,
+	procStartTime,
 	purgeAutoMailbox,
 	readConfig,
 	readJobs,
+	readState,
 	readTimers,
 	retire,
 	slugFor,
@@ -70,6 +72,28 @@ export interface FirstRun {
 	cfg: AutoConfig;
 }
 
+/**
+ * 回灌的**兜底**新鲜度闸：只在状态文件没写 `procStart`（旧版扩展写下的）时生效。
+ * 有 `procStart` 时按进程身份判（见 rehydrate 的注释），时间闸不再参与——否则「会话闲置 >10 分钟
+ * 之后真 `/new`」这种正该保留账目的场景会被误杀。
+ */
+export const REHYDRATE_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * 「活动时间刷新」（`tool_execution_start`）的最小间隔，`PI_AUTO_ACTIVITY_TOUCH_MS` 可覆盖。
+ * stall 判据要的是分钟级精度（`PI_AUTO_RENEW_STALL_MIN` 以 10 分钟为单位），工具密集的会话却会以
+ * 上千次调用放大每一次 `touch`（读盘合并 + 整份写盘 + paintStatus）。30 s 一跳既让长工具调用期间
+ * `updatedAt` 一直新鲜，又把写盘次数从「每个工具调用」压到「每 30 s 至多一次」。
+ */
+const DEFAULT_ACTIVITY_TOUCH_MS = 30_000;
+
+function activityTouchMs(): number {
+	const raw = (process.env.PI_AUTO_ACTIVITY_TOUCH_MS ?? "").trim();
+	if (!raw) return DEFAULT_ACTIVITY_TOUCH_MS;
+	const ms = Number(raw);
+	return Number.isFinite(ms) && ms >= 0 ? ms : DEFAULT_ACTIVITY_TOUCH_MS;
+}
+
 /** 一次会话进程一份的闭包：可变状态 + 需要它的动作。 */
 export interface Runtime {
 	pi: ExtensionAPI;
@@ -104,7 +128,12 @@ export interface Runtime {
 	reconcileTimers(): void;
 	drainTimerRequests(): void;
 	refreshTimerPoller(): void;
+	rehydrate(ctx: ExtensionContext, disk: AutoState | null): AutoState | undefined;
 	touch(ctx: ExtensionContext, patch?: Partial<AutoState>): AutoState;
+	/** `tool_execution_start` 用：距上次活动刷新 < `PI_AUTO_ACTIVITY_TOUCH_MS` 时整次跳过（不读盘/不写盘/不 paint）。 */
+	touchActivity(ctx: ExtensionContext): void;
+	/** 唯一的写盘口径：先合并 daemon 标记再 `writeState`（touch / idle 的写盘点都走它）。 */
+	saveState(next?: AutoState): void;
 	clearPendingForOff(cwd: string): ClearedPending;
 	setKeepAlive(ctx: ExtensionContext, enabled: boolean, by: "agent" | "command" | "retired", note?: string): AutoState;
 	scheduleNudge(now: AutoState, reason: string): void;
@@ -125,6 +154,8 @@ export function createRuntime(pi: ExtensionAPI): Runtime {
 	let ctxRef: ExtensionContext | undefined;
 	let pendingHandoff: PendingHandoff | undefined;
 	let firstRun: FirstRun | undefined;
+	/** 上一次活动刷新（`touchActivity`）的时刻；**只在闭包里**，不进 AutoState（它只是写放大控制，不是会话状态）。 */
+	let lastActivityTouchAt = 0;
 
 	/**
 	 * 首次运行就把配置写盘（= 「安装」时刻），并返回本进程用的那份。
@@ -416,6 +447,69 @@ export function createRuntime(pi: ExtensionAPI): Runtime {
 		(timerPoller as unknown as { unref?: () => void }).unref?.();
 	};
 
+	/**
+	 * 换会话回灌：`/new`、交接换会话、`/reload` 都只 reload 扩展实例（docs/extensions.md:512），
+	 * pid 与 cwd 不变，而模块级 `state` 随实例重建 ⇒ 不回灌就把「今天交过几次棒 / 冷却到现在 /
+	 * idle 当天预算 / 交接线进度」一律写成默认值（renewCount/renewDone/idleDate 全丢）。
+	 *
+	 * 保留（跨会话累计的账）：keepAlive、renewCount/renewDate/renewDone/lastRenewAt、
+	 * idleNudges/idleDate、handoffStage/handoffPercent/handoffReminders/lastHandoffAt。
+	 * 重置（属于「这一次会话」的）：rounds/outcome/phase/lastNudgeAt/idleDueAt/
+	 * contextPercentMax/startedAt/sessionId —— 新会话从 0 轮开始，去抖与 idle 预算重新起算。
+	 *
+	 * 进程身份闸：状态文件带 `procStart`（写态进程的启动时刻）时才回灌，且必须与**本进程**的
+	 * `procStart` 相等。判据目标是拦住「`pi_cleanup` 把死会话状态留 1 天（lib.sh）+ pid 被新进程
+	 * 复用 + cwd 又碰巧相同」——pid 一样但 procStart 必然不同，那种外人的
+	 * renewCount/idleNudges/handoffStage/lastHandoffAt 不许灌进新会话（交接提醒被冷却压住）。
+	 * 时间闸会误杀「会话闲置 >10 分钟再真 `/new`」（那正是要保留账目的场景），所以不再用它卡。
+	 *
+	 * 旧版状态（没有 `procStart`）或本进程读不到 `/proc/self/stat`（非 Linux）：回落
+	 * `REHYDRATE_MAX_AGE_MS` 的兜底新鲜度闸（`updatedAt` 过旧/解析不出来就不回灌）。
+	 *
+	 * 口径：`keepAlive` 只在**状态文件还在**时被回灌。真 `off`（内存 keepAlive=false）会在
+	 * `session_shutdown` 删掉状态文件，所以换会话后 `keepAlive` 由 `initialKeepAlive()` 重算（默认 on）。
+	 */
+	const rehydrate = (ctx: ExtensionContext, disk: AutoState | null): AutoState | undefined => {
+		if (!disk || disk.pid !== process.pid || disk.cwd !== ctx.cwd) return undefined;
+		const ownProcStart = procStartTime();
+		if (disk.procStart && ownProcStart) {
+			if (disk.procStart !== ownProcStart) return undefined;
+		} else {
+			const stamp = Date.parse(String(disk.updatedAt ?? ""));
+			if (!Number.isFinite(stamp) || Date.now() - stamp > REHYDRATE_MAX_AGE_MS) return undefined;
+		}
+		state = {
+			...disk,
+			sessionId: ctx.sessionManager?.getSessionId?.() ?? disk.sessionId,
+			boot: isBootSession(),
+			rounds: 0,
+			outcome: "completed",
+			phase: "start",
+			lastNudgeAt: null,
+			idleDueAt: null,
+			contextPercentMax: null,
+			startedAt: new Date().toISOString(),
+		};
+		return state;
+	};
+
+	/**
+	 * 唯一的写盘口径。整份重写之前先把 daemon（lib.sh）写进磁盘的三个「已递过/失败退避」标记
+	 * 合并回来 —— 它们 owner 是 lib.sh，内存态里通常没有；不合并的话每一次 touch / idle 定时器
+	 * 到点的整份重写都会抹掉它们 ⇒「只递一次」退化成「下一次写盘再递一次」，失败退避也失效。
+	 * 同时补上本进程的 `procStart`（回灌的进程身份闸）。
+	 */
+	const saveState = (next?: AutoState): void => {
+		state = next ?? state;
+		if (!state) return;
+		const disk = readState(process.pid);
+		if (!state.renewFallbackAt && disk?.renewFallbackAt) state.renewFallbackAt = disk.renewFallbackAt;
+		if (!state.renewNudgeAt && disk?.renewNudgeAt) state.renewNudgeAt = disk.renewNudgeAt;
+		if (!state.renewNudgeFailAt && disk?.renewNudgeFailAt) state.renewNudgeFailAt = disk.renewNudgeFailAt;
+		state.procStart = procStartTime();
+		writeState(state);
+	};
+
 	const touch = (ctx: ExtensionContext, patch: Partial<AutoState> = {}): AutoState => {
 		ctxRef = ctx;
 		const now = new Date().toISOString();
@@ -436,9 +530,22 @@ export function createRuntime(pi: ExtensionAPI): Runtime {
 			updatedAt: now,
 		};
 		state = { ...state, ...patch, cwd: ctx.cwd, slug: slugFor(ctx.cwd), sessionId, updatedAt: now };
-		writeState(state);
+		saveState();
 		paintStatus(ctx);
 		return state;
+	};
+
+	/**
+	 * 活动时间刷新的节流版 `touch`：距上次 < `PI_AUTO_ACTIVITY_TOUCH_MS` 就**整次跳过** —— 不 `readState`
+	 * 合并、不整份写盘、不 `paintStatus`。为什么不同步每个工具调用：这个写盘唯一的用途是给 stall 判据
+	 * 留「最后一次活动时刻」，判据本身是 10 分钟粒度，逐次精确没有意义，而工具密集的会话（上千次调用）
+	 * 会让每次整份重写的开销持续放大。第一次调用一定会落盘（`lastActivityTouchAt` 从 0 起算）。
+	 */
+	const touchActivity = (ctx: ExtensionContext): void => {
+		const nowMs = Date.now();
+		if (nowMs - lastActivityTouchAt < activityTouchMs()) return;
+		lastActivityTouchAt = nowMs;
+		touch(ctx);
 	};
 
 	/**
@@ -573,7 +680,10 @@ export function createRuntime(pi: ExtensionAPI): Runtime {
 		reconcileTimers,
 		drainTimerRequests,
 		refreshTimerPoller,
+		rehydrate,
 		touch,
+		touchActivity,
+		saveState,
 		clearPendingForOff,
 		setKeepAlive,
 		scheduleNudge: (now: AutoState, reason: string) => idleNudge(rt, now, reason),

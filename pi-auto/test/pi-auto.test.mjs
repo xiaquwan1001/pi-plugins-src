@@ -40,10 +40,12 @@ import register, {
 	renewCap,
 	planFile,
 	parseWhen,
+	procStartTime,
 	retire,
 	retiredFile,
 	retiredToday,
 	jobFingerprint,
+	localDate,
 	slugFor,
 	configPath,
 	readConfig,
@@ -65,6 +67,8 @@ function createHost({
 	boot = true,
 	cwd = "/tmp/proj-a",
 	sessionId = "sess-1",
+	// 复用已有状态根（改会话回归：同一 pid、同一状态根，重新实例化扩展 = 第二次 boot）。
+	dir: reuseDir = null,
 	// 默认写成「首装已发生、defaultOn=false」：老用例靠显式 on 才续轮。
 	// firstRun=true = 完全没安装过（要验首装默认开）；defaultOn 可单独覆盖。
 	firstRun = false,
@@ -85,7 +89,8 @@ function createHost({
 	]) {
 		delete process.env[key];
 	}
-	const dir = mkdtempSync(join(tmpdir(), "pi-auto-"));
+	const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "pi-auto-"));
+	if (reuseDir) mkdirSync(dir, { recursive: true });
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.PI_AUTO_STATE_DIR = join(dir, "state", "auto");
 	process.env.PI_MAILBOX_DIR = join(dir, "mailbox");
@@ -177,7 +182,7 @@ function createHost({
 			const real = join(mailboxRoot(), "inbox", String(process.pid));
 			return existsSync(real) ? readdirSync(real).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(real, f), "utf8"))) : [];
 		},
-		cleanup: () => {
+		cleanup: ({ keepFiles = false } = {}) => {
 			// 先发 session_shutdown：把本 host 的 idle/计时器/轮询句柄同步清掉。
 			// 不清的话，前一个用例的 20ms 级 idle 句柄会在后面的用例里继续 writeState（同 pid）
 			// ⇒ 串测试地互相覆盖状态（关掉前只影响测试，但这是真实的存在长句柄问题）。
@@ -191,6 +196,7 @@ function createHost({
 			delete process.env.PI_AUTO_NUDGE_ON_ABORT;
 			delete process.env.PI_AUTO_BG_POLL_MS;
 			delete process.env.PI_AUTO_TIMER_POLL_MS;
+			delete process.env.PI_AUTO_ACTIVITY_TOUCH_MS;
 			delete process.env.PI_AUTO_IDLE_NUDGE;
 			delete process.env.PI_AUTO_IDLE_NUDGE_MAX;
 			delete process.env.PI_AUTO_HANDOFF;
@@ -201,7 +207,8 @@ function createHost({
 			delete process.env.PI_AUTO_SKIP_DAEMON_CHECK;
 			delete process.env.PI_BOOT_SESSION_ID;
 			delete process.env.PI_RUN_DIR;
-			rmSync(dir, { recursive: true, force: true });
+			// keepFiles：把状态根留给「第二次 boot」的 host（跨会话回归）；最后一个 host 负责删。
+			if (!keepFiles) rmSync(dir, { recursive: true, force: true });
 		},
 	};
 }
@@ -1436,6 +1443,342 @@ test("交接（reason=new）不丢计时器；真退出才清；死 pid 的孤�
 		assert.match(host.audit(), /timer-prune/);
 	} finally {
 		host.cleanup();
+	}
+});
+
+test("换会话回灌：同 pid + 同 cwd 重新实例化后保留 renewDone/renewCount/idle 当天预算/交接线", async () => {
+	const cwd = "/tmp/proj-rehydrate";
+	const first = createHost({ boot: true, cwd, sessionId: "sess-old" });
+	const shared = first.dir;
+	const today = localDate(new Date());
+	const stamp = new Date().toISOString();
+	// 上一次会话留下的跨会话账（保留）+ 只属于上一次会话的账（重置）
+	const carried = {
+		keepAlive: true,
+		renewCount: 3,
+		renewDate: today,
+		renewDone: ["完成批次一：lane A/B 收口", "完成批次二"],
+		lastRenewAt: stamp,
+		idleNudges: 2,
+		idleDate: today,
+		handoffStage: 2,
+		handoffPercent: 88,
+		handoffReminders: 1,
+		lastHandoffAt: stamp,
+		rounds: 7,
+		outcome: "error",
+		phase: "settle",
+		lastNudgeAt: stamp,
+		idleDueAt: stamp,
+		contextPercentMax: 91,
+		startedAt: new Date(0).toISOString(),
+		sessionId: "sess-old",
+	};
+	let second;
+	try {
+		await first.boot();
+		writeFileSync(statePath(process.pid), `${JSON.stringify({ ...first.state(), ...carried }, null, 2)}\n`);
+		// /new、交接换会话、/reload 都是「同一 pid、同一状态根，扩展实例重新创建」
+		first.cleanup({ keepFiles: true });
+
+		second = createHost({ boot: true, cwd, sessionId: "sess-new", dir: shared });
+		await second.boot();
+		const st = second.state();
+		assert.equal(st.keepAlive, true, "keepAlive 属于会话开关，回灌不能把它写回默认值");
+		assert.equal(st.renewCount, 3, "当天已交棒次数要跨会话累计");
+		assert.equal(st.renewDate, today);
+		assert.deepEqual(st.renewDone, carried.renewDone, "「已完成（不要重做）」清单要带到新会话");
+		assert.equal(st.lastRenewAt, stamp);
+		assert.equal(st.idleNudges, 2, "idle 当天预算要跨会话累计，否则换会话就能刷掉上限");
+		assert.equal(st.idleDate, today);
+		assert.equal(st.handoffStage, 2, "交接线进度要留住，否则新会话基线超线却当没提醒过");
+		assert.equal(st.handoffPercent, 88);
+		assert.equal(st.handoffReminders, 1);
+		assert.equal(st.lastHandoffAt, stamp, "交接冷却要看上次真正交棒的时刻");
+		// 只属于「这一次会话」的账必须从 0 起算
+		assert.equal(st.rounds, 0);
+		assert.equal(st.outcome, "completed");
+		assert.equal(st.phase, "start");
+		assert.equal(st.lastNudgeAt, null);
+		assert.equal(st.idleDueAt, null);
+		assert.equal(st.contextPercentMax, null);
+		assert.equal(st.sessionId, "sess-new", "sessionId 取新会话的");
+		assert.notEqual(st.startedAt, carried.startedAt, "startedAt 是新会话的起点");
+		assert.match(second.audit(), /"resumed":true/, "回灌要留审计痕迹");
+	} finally {
+		second?.cleanup();
+	}
+});
+
+test("换会话回灌只在同 cwd 生效：同 pid 但目录变了 ⇒ 状态从默认值重建", async () => {
+	const host = createHost({ boot: true, cwd: "/tmp/proj-a" });
+	try {
+		// 磁盘上是「另一个目录」的状态（同一 pid 文件被别的 cwd 用过）：不许把它的账算到本目录
+		writeFileSync(
+			statePath(process.pid),
+			`${JSON.stringify({ pid: process.pid, cwd: "/tmp/other-cwd", phase: "renew", renewCount: 3, keepAlive: true }, null, 2)}\n`,
+		);
+		await host.boot();
+		const st = host.state();
+		assert.equal(st.cwd, "/tmp/proj-a");
+		assert.equal(st.renewCount, undefined);
+		assert.equal(st.phase, "start");
+	} finally {
+		host.cleanup();
+	}
+});
+
+
+test("daemon 写的「已递过」标记不被扩展写盘抹掉：touch 写盘前从磁盘合并 renewNudgeAt/renewFallbackAt", async () => {
+	const host = createHost({ boot: true, cwd: "/tmp/proj-daemon-marks" });
+	try {
+		await host.boot();
+		// daemon（lib.sh）在会话跑着的时候把两个标记写进同一份状态文件：扩展内存态里没有它们
+		const stamp = new Date().toISOString();
+		const before = { ...host.state(), renewNudgeAt: stamp, renewFallbackAt: stamp };
+		writeFileSync(statePath(process.pid), `${JSON.stringify(before, null, 2)}\n`);
+		// 任何会写盘的动作（on 也走 touch）：整份重写不许把它们抹掉
+		await host.callTool("auto_switch", { action: "on" });
+		const after = host.state();
+		assert.equal(after.renewNudgeAt, stamp, "renewNudgeAt 丢了 ⇒ 停滞 nudge 会每 ≥10min 重递一次");
+		assert.equal(after.renewFallbackAt, stamp, "renewFallbackAt 丢了 ⇒ 兜底 brief 会重复注入");
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("换会话回灌的进程身份闸：pid 复用（procStart 不同）不回灌，本进程写的状态才回灌", async () => {
+	const cwd = "/tmp/proj-rehydrate-stale";
+	const today = localDate(new Date());
+	const first = createHost({ boot: true, cwd, sessionId: "sess-old" });
+	const shared = first.dir;
+	let second;
+	let third;
+	let fourth;
+	try {
+		await first.boot();
+		// 别人的会话状态：同 pid + 同 cwd（死会话状态留 1 天 + pid 被本进程复用），procStart 不同
+		writeFileSync(
+			statePath(process.pid),
+			`${JSON.stringify(
+				{
+					...first.state(),
+					procStart: "1-reused-by-another-process",
+					keepAlive: true,
+					renewCount: 3,
+					renewDate: today,
+					renewDone: ["别人的批次：不要重做"],
+					handoffStage: 2,
+					lastHandoffAt: new Date().toISOString(),
+					updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+				},
+				null,
+				2,
+			)}\n`,
+		);
+		first.cleanup({ keepFiles: true });
+
+		second = createHost({ boot: true, cwd, sessionId: "sess-new", dir: shared });
+		await second.boot();
+		const stale = second.state();
+		assert.equal(stale.renewCount, undefined, "pid 复用留下的交棒次数不许灌进新会话");
+		assert.equal(stale.renewDone, undefined, "外人状态的「不要重做」清单不许灌进新会话");
+		assert.equal(stale.handoffStage, undefined, "外人状态的交接线进度会压住新会话的提醒");
+		assert.equal(stale.lastHandoffAt, undefined);
+		assert.equal(stale.rounds, 0);
+		assert.equal(stale.phase, "start");
+		const lastStart = second.audit().trim().split("\n").filter((l) => l.includes('"kind":"session-start"')).pop();
+		assert.match(lastStart, /"resumed":false/, "不回灌要在 audit 里看得出来");
+		second.cleanup({ keepFiles: true });
+
+		// 对照组：本进程写的状态（正常 /new、交接、/reload）照样回灌
+		third = createHost({ boot: true, cwd, sessionId: "sess-third", dir: shared });
+		await third.boot();
+		writeFileSync(
+			statePath(process.pid),
+			`${JSON.stringify(
+				{ ...third.state(), keepAlive: true, renewCount: 3, renewDate: today, renewDone: ["今天批次"], updatedAt: new Date().toISOString() },
+				null,
+				2,
+			)}\n`,
+		);
+		third.cleanup({ keepFiles: true });
+		fourth = createHost({ boot: true, cwd, sessionId: "sess-fourth", dir: shared });
+		await fourth.boot();
+		assert.deepEqual(fourth.state().renewDone, ["今天批次"], "新鲜状态必须回灌");
+		assert.equal(fourth.state().renewCount, 3);
+	} finally {
+		// 状态根由最后一个 host 删（中间的用 keepFiles 留着给下一次 boot）
+		if (fourth) fourth.cleanup();
+		else if (third) third.cleanup();
+		else second?.cleanup();
+	}
+});
+
+
+test("idle 到点写盘不抹 daemon 标记：fireIdle 走同一个写盘口径（saveState）", async () => {
+	const host = createHost({ boot: true, cwd: "/tmp/proj-daemon-marks-idle" });
+	try {
+		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
+		await host.boot();
+		await host.settle("completed"); // 排上 idle 轻推（idleDueAt 非空）
+		const stamp = new Date().toISOString();
+		// daemon（lib.sh）在 idle 到点之前写了三个标记：扩展内存态里没有它们
+		writeFileSync(
+			statePath(process.pid),
+			`${JSON.stringify({ ...host.state(), renewNudgeAt: stamp, renewFallbackAt: stamp, renewNudgeFailAt: stamp }, null, 2)}\n`,
+		);
+		for (let i = 0; i < 200 && host.inbox().length === 0; i += 1) await sleep(20);
+		assert.equal(host.inbox().length, 1, "idle 到点应推一次（fireIdle 真的写了盘）");
+		const after = host.state();
+		assert.equal(after.renewNudgeAt, stamp, "fireIdle 整份重写抹掉 renewNudgeAt ⇒ 停滞 nudge 每 ≥10min 重递一次");
+		assert.equal(after.renewFallbackAt, stamp, "fireIdle 抹掉 renewFallbackAt ⇒ 兜底 brief 会被重复注入");
+		assert.equal(after.renewNudgeFailAt, stamp, "fireIdle 抹掉 renewNudgeFailAt ⇒ 失败退避失效");
+		assert.equal(after.idleNudges, 1, "确实是 idle 到点那条写盘路径");
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("工具开始也算活动刷新：tool_execution_start 只刷新 updatedAt，不动 keepAlive/rounds/phase", async () => {
+	const host = createHost({ boot: true, cwd: "/tmp/proj-tool-activity" });
+	try {
+		await host.boot();
+		await host.turnEnd("completed"); // 让 phase/outcome 落成非首装默认值，比对才有意义
+		const before = host.state();
+		// 跨一个毫秒边界就够了（ISO 是毫秒精度）；不等真时间的那 10 分钟
+		await sleep(10);
+		await host.emit("tool_execution_start", { toolCallId: "call-1", toolName: "bash", args: { command: "sleep 1800" } });
+		const after = host.state();
+		assert.ok(
+			Date.parse(after.updatedAt) > Date.parse(before.updatedAt),
+			`长工具调用期间 updatedAt 必须变新（stall 判据看的是最后一次活动写盘）：${before.updatedAt} → ${after.updatedAt}`,
+		);
+		assert.notEqual(after.updatedAt, before.updatedAt, "ISO 字符串要变");
+		assert.equal(after.keepAlive, before.keepAlive, "只刷新 updatedAt：keepAlive 不许被动");
+		assert.equal(after.rounds, before.rounds, "只刷新 updatedAt：rounds 不许被动");
+		assert.equal(after.phase, before.phase, "只刷新 updatedAt：phase 不许被动（否则 renew 声明会被抹掉）");
+		assert.equal(after.handoffStage, before.handoffStage, "只刷新 updatedAt：handoffStage 不许被动");
+
+		// 节流：30 s 内紧接着的第二次工具开始整次跳过（不读盘/不写盘/不 paint）⇒ 盘上的 updatedAt 不变
+		await sleep(10);
+		await host.emit("tool_execution_start", { toolCallId: "call-2", toolName: "bash", args: { command: "sleep 1801" } });
+		const throttled = host.state();
+		assert.equal(
+			throttled.updatedAt,
+			after.updatedAt,
+			`距上次活动刷新 < ${30_000}ms ⇒ 不许再写盘（工具密集的会话会放大整份写盘）：${after.updatedAt} → ${throttled.updatedAt}`,
+		);
+		assert.equal(throttled.keepAlive, before.keepAlive);
+		assert.equal(throttled.rounds, before.rounds);
+		assert.equal(throttled.phase, before.phase);
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("活动刷新节流的间隔可配：PI_AUTO_ACTIVITY_TOUCH_MS=0 ⇒ 每次 tool_execution_start 都刷新", async () => {
+	process.env.PI_AUTO_ACTIVITY_TOUCH_MS = "0";
+	const host = createHost({ boot: true, cwd: "/tmp/proj-tool-activity-nothrottle" });
+	try {
+		await host.boot();
+		await host.turnEnd("completed");
+		const first = host.state();
+		await sleep(10);
+		await host.emit("tool_execution_start", { toolCallId: "call-1", toolName: "bash", args: { command: "sleep 1" } });
+		const second = host.state();
+		assert.ok(Date.parse(second.updatedAt) > Date.parse(first.updatedAt), "第一次必须刷新");
+		await sleep(10);
+		await host.emit("tool_execution_start", { toolCallId: "call-2", toolName: "bash", args: { command: "sleep 2" } });
+		const third = host.state();
+		assert.ok(
+			Date.parse(third.updatedAt) > Date.parse(second.updatedAt),
+			`PI_AUTO_ACTIVITY_TOUCH_MS=0 关掉节流 ⇒ 第二次也要刷新：${second.updatedAt} → ${third.updatedAt}`,
+		);
+		// 沿用上一批口径：活动刷新不动会话字段
+		assert.equal(third.keepAlive, second.keepAlive, "keepAlive 不许被动");
+		assert.equal(third.rounds, second.rounds, "rounds 不许被动");
+		assert.equal(third.phase, second.phase, "phase 不许被动");
+	} finally {
+		host.cleanup();
+	}
+});
+
+test("写盘只剩一个口径：pi-auto/src/session/*.ts 里 writeState( 只出现在 runtime.ts 的 saveState 内", () => {
+	const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "session");
+	const hits = readdirSync(dir)
+		.filter((f) => f.endsWith(".ts"))
+		.map((f) => ({ f, n: readFileSync(join(dir, f), "utf8").split("writeState(").length - 1 }))
+		.filter((x) => x.n > 0);
+	assert.deepEqual(hits, [{ f: "runtime.ts", n: 1 }], "idle.ts 等写盘点必须走 rt.saveState()，不许直接 writeState(");
+});
+
+test("回灌用进程身份闸（procStart）替代时间闸：闲置 >10 分钟的真 /new 仍回灌，pid 复用才拦", async () => {
+	const cwd = "/tmp/proj-rehydrate-proc";
+	const today = localDate(new Date());
+	const own = procStartTime();
+	assert.ok(own, "Linux 上应能读到 /proc/self/stat 的进程启动时刻");
+	const twoHoursAgo = new Date(Date.now() - 2 * 3_600_000).toISOString();
+	const diskState = (over = {}) => ({
+		pid: process.pid,
+		cwd,
+		slug: "proj-rehydrate-proc",
+		sessionId: "sess-old",
+		boot: true,
+		keepAlive: true,
+		rounds: 7,
+		outcome: "completed",
+		phase: "renew",
+		startedAt: new Date(0).toISOString(),
+		updatedAt: twoHoursAgo,
+		renewCount: 3,
+		renewDate: today,
+		renewDone: ["闲置窗口里的账"],
+		...over,
+	});
+	const first = createHost({ boot: true, cwd, sessionId: "sess-1" });
+	const shared = first.dir;
+	let second;
+	let third;
+	let fourth;
+	try {
+		await first.boot();
+		// 本进程写的状态：procStart 相同，但 2 小时没动过（会话闲置后才真 /new）
+		writeFileSync(statePath(process.pid), `${JSON.stringify(diskState({ procStart: own }), null, 2)}\n`);
+		first.cleanup({ keepFiles: true });
+
+		second = createHost({ boot: true, cwd, sessionId: "sess-2", dir: shared });
+		await second.boot();
+		assert.deepEqual(second.state().renewDone, ["闲置窗口里的账"], "procStart 相同 ⇒ 即使 updatedAt 是 2 小时前也必须回灌");
+		assert.equal(second.state().renewCount, 3);
+		assert.equal(second.state().procStart, own, "写态要带上本进程的 procStart");
+		const resumedLater = second.audit().trim().split("\n").filter((l) => l.includes('"kind":"session-start"')).pop();
+		assert.match(resumedLater, /"resumed":true/);
+
+		// 别人留下的状态（死会话留 1 天 + pid 被本进程复用）：pid/cwd 一样但 procStart 不同
+		writeFileSync(statePath(process.pid), `${JSON.stringify(diskState({ procStart: `${own}-reused-by-new-process` }), null, 2)}\n`);
+		second.cleanup({ keepFiles: true });
+
+		third = createHost({ boot: true, cwd, sessionId: "sess-3", dir: shared });
+		await third.boot();
+		assert.equal(third.state().renewCount, undefined, "procStart 不同（pid 复用）⇒ 别人的账不许灌进来");
+		assert.equal(third.state().renewDone, undefined);
+		const notResumed = third.audit().trim().split("\n").filter((l) => l.includes('"kind":"session-start"')).pop();
+		assert.match(notResumed, /"resumed":false/);
+
+		// 旧版扩展写下的状态（没有 procStart）：回落新鲜度闸，2 小时前 ⇒ 不回灌
+		const legacy = diskState();
+		writeFileSync(statePath(process.pid), `${JSON.stringify(legacy, null, 2)}\n`);
+		third.cleanup({ keepFiles: true });
+
+		fourth = createHost({ boot: true, cwd, sessionId: "sess-4", dir: shared });
+		await fourth.boot();
+		assert.equal(fourth.state().renewCount, undefined, "没有 procStart 的旧状态按 updatedAt 判：2 小时前不回灌");
+		assert.equal(fourth.state().renewDone, undefined);
+	} finally {
+		if (fourth) fourth.cleanup();
+		else if (third) third.cleanup();
+		else second?.cleanup();
 	}
 });
 

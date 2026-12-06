@@ -33,6 +33,7 @@ import {
 	audit,
 	inChildProcess,
 	pruneDeadTimerFiles,
+	readState,
 	retire,
 	statePath,
 	writeTimers,
@@ -66,9 +67,29 @@ export default function (pi: ExtensionAPI) {
 		rt.touch(ctx, { outcome: event.outcome });
 	});
 
+	// 一次工具调用开始 = 一次活动刷新。长工具调用（>10 分钟的大构建/长命令）期间没有 turn_end /
+	// settle，updatedAt 一直不动，lib.sh 的 stall 判据（`phase=renew` 后 `updatedAt` 停住 ≥
+	// PI_AUTO_RENEW_STALL_MIN）会把「正在干活」误判成「交棒没发生」。只刷新 updatedAt（touch 的默认
+	// patch 是空对象），keepAlive / rounds / phase / handoffStage 一律不动。
+	// 走 `touchActivity`：stall 判据只要分钟级精度，所以不去为每个工具调用读盘+整份写盘+paint
+	// （工具密集的会话会把开销放大上千倍）；距上次刷新 < PI_AUTO_ACTIVITY_TOUCH_MS（默认 30 s）整次跳过。
+	pi.on("tool_execution_start", async (_event, ctx) => {
+		rt.touchActivity(ctx);
+	});
+
 	pi.on("session_start", async (_event, ctx) => {
+		// 换会话（/new、交接换会话、/reload）只 reload 扩展实例，pid 不变：先按 pid 回灌跨会话字段，
+		// 再 touch 写盘。否则 renewDone/renewCount/冷却/idle 当天预算/交接线进度会被写成默认值。
+		const resumed = rt.rehydrate(ctx, readState(process.pid));
 		const now = rt.touch(ctx, { phase: "start" });
-		audit({ kind: "session-start", cwd: now.cwd, boot: now.boot, keepAlive: now.keepAlive, firstInstall: rt.ensureFirstRun().justInstalled });
+		audit({
+			kind: "session-start",
+			cwd: now.cwd,
+			boot: now.boot,
+			keepAlive: now.keepAlive,
+			resumed: Boolean(resumed),
+			firstInstall: rt.ensureFirstRun().justInstalled,
+		});
 		// 首装提醒 + 守护进程体检（底栏 svc! 用；提醒只发一次）
 		rt.checkDaemonOnce(ctx, now);
 		// 恢复磁盘上的计时器（跨 /new、/resume 与崩溃重启）；过期的立即叫一次

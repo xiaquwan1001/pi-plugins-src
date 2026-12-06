@@ -329,7 +329,9 @@ test("extensions/pi-auto.ts 仍 re-export 契约层全部公开符号（barrel /
 const REGISTERED = {
 	tools: ["auto_switch", "auto_schedule", "auto_today", "auto_timer", "auto_bg"],
 	commands: ["auto", "timer"],
-	events: ["agent_before_settle", "agent_settled", "turn_end", "session_start", "session_shutdown"],
+	events: ["agent_before_settle", "agent_settled", "turn_end", "tool_execution_start", "session_start", "session_shutdown"],
+	// tool_execution_start 是 2026-12-06 有意新增的（不是拆分时笔误）：stall 判据改用「最后一次活动写盘」，
+	// 长工具调用期间也要刷新 updatedAt。下一次改注册面请同样在这里补一行理由。
 };
 
 test("扩展注册面：工具/命令/钩子的 name 集合与拆分前逐字相同", async () => {

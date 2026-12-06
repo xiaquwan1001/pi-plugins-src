@@ -25,6 +25,12 @@ export type AutoState = {
 	lastNudgeAt: string | null;
 	startedAt: string;
 	updatedAt: string;
+	/**
+	 * 写这份状态的进程启动时刻（`/proc/self/stat` 第 22 字段，owner=扩展）：
+	 * 回灌的进程身份闸——同 pid 同 cwd 也可能来自「死会话状态留 1 天 + pid 复用」，
+	 * 而 pid 一样时 procStart 必不同。非 Linux / 读不到时缺省（回灌回落新鲜度闸）。
+	 */
+	procStart?: string;
 	/** 交接线状态：0 未到线 / 1 已提醒 / 2 提醒过仍未交接（升级口径）。 */
 	handoffStage?: number;
 	handoffPercent?: number | null;
@@ -42,6 +48,15 @@ export type AutoState = {
 	renewDate?: string;
 	renewDone?: string[];
 	lastRenewAt?: string | null;
+	/**
+	 * 兜底「已经做过了」的两个标记（**owner = daemon `lib.sh`，扩展只读不写**）：
+	 * `renewFallbackAt` = 死 pid 支已补过兜底 brief；`renewNudgeAt` = 停滞支已递过 nudge。
+	 * 扩展侧 `touch()` 写盘前必须把它们从磁盘合并回来，否则整份重写会抹掉。
+	 */
+	renewFallbackAt?: string | null;
+	renewNudgeAt?: string | null;
+	/** 停滞 nudge 投递失败的时刻（owner 同上）：daemon 据此做退避，别每 tick 重试一次。 */
+	renewNudgeFailAt?: string | null;
 };
 
 export const STATUS_KEY = "pi-auto";
@@ -105,6 +120,21 @@ export function readState(pid: number): AutoState | null {
 		return JSON.parse(fs.readFileSync(statePath(pid), "utf8")) as AutoState;
 	} catch {
 		return null;
+	}
+}
+
+/**
+ * 本进程的启动时刻：`/proc/self/stat` 第 22 字段（starttime，开机以来的 clock tick 数）。
+ * `comm` 可能含空格/括号，所以取**最后一个** `)` 之后的字段：那里第 1 个是 state（第 3 字段），
+ * starttime 是第 22 字段 ⇒ index 19。非 Linux / 读失败一律 undefined（不许抛）。
+ */
+export function procStartTime(): string | undefined {
+	try {
+		const raw = fs.readFileSync("/proc/self/stat", "utf8");
+		const rest = raw.slice(raw.lastIndexOf(")") + 1).trim().split(/\s+/);
+		return rest[19] || undefined;
+	} catch {
+		return undefined;
 	}
 }
 

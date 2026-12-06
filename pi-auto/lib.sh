@@ -29,6 +29,14 @@ PI_AUTO_MAX_LAUNCHES="${PI_AUTO_MAX_LAUNCHES:-6}"
 # 立刻跑 07:40 的晨间任务；once 错过的条目会在几天后突然炸出来（2026-12-05 实测「莫名其妙被唤起」）。
 PI_AUTO_SCHED_SLACK_MIN="${PI_AUTO_SCHED_SLACK_MIN:-90}"
 
+# 「交棒没发生」的停滞判据（分钟）：pid 还活着，但扩展声明 phase=renew 之后「最后一次活动写盘」
+# （含工具开始 tool_execution_start）距今已超过这个数（默认 10 分钟）⇒ daemon 递一条 nudge 让它重试
+# handoff 或收工。0 = 关（只认 pid 已死那支）。判据是**活动时间**而不是纯写盘时间：扩展在每条工具
+# 调用开始时也 touch 一次，所以跑长命令/大构建期间不会再被当成停滞。
+# 残留误判：工具开始之后它自己静默跑了 >10 分钟（比如一条 `bash sleep 1800`，中途无活动）仍会命中 ⇒
+# 一条错 nudge（文案已让人自行忽略）。要彻底关掉停滞支：PI_AUTO_RENEW_STALL_MIN=0（只留死 pid 兜底）。
+PI_AUTO_RENEW_STALL_MIN="${PI_AUTO_RENEW_STALL_MIN:-10}"
+
 # 代理端口探测顺序（7890=mihomo/Bettbox；7897 是已停用的 clash-verge，保留兼容）
 PI_AUTO_PROXY_PORTS="7890 7897"
 PI_AUTO_NO_PROXY="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,ustc.edu.cn,edu.cn,114.214.0.0/16,202.38.64.0/18,nexavlinks.com"
@@ -158,17 +166,75 @@ pi_sessions_today() {
 # 「本批干完 → 交棒」，keepAlive 仍 on、不写 retired。正常路径是 settle 时派 /handoff-new；
 # 若进程在派发前就没了（kill/崩溃/机器重启），新会话拿不到那份 brief，那一批的「已完成」就会丢。
 # 兜底：pid 已死 + 今天 + 没兜底注入过 ⇒ 用状态里的最小事实拼一段 brief，作为新会话首条 prompt。
-pi_renew_match() { # <目录> <状态文件>；0 = 这个状态文件是「待兜底的交棒」
-  local dir="$1" f="$2" pid day
+pi_renew_match() { # <目录> <状态文件> [支]；0 = 命中。<支>：dead（默认，兜底 brief）| stall（停滞 nudge）
+  # 两支共用前置：同一目录、phase=renew（扩展已声明「本批干完 → 交棒」）、当天、托管会话。
+  #   dead  老支（默认）：pid 已死 ⇒ 补一份兜底 brief；注入过（renewFallbackAt 越过 lastRenewAt）不再重复。
+  #   stall 新支：pid 还活着但 updatedAt 停住 ≥ PI_AUTO_RENEW_STALL_MIN 分钟 ⇒ 交棒没发生（被拒/被取消），
+  #         递一条 nudge 让它重试/收工；打过 renewNudgeAt 就只做这一次；上一次投递失败过的
+  #         （renewNudgeFailAt）在一个 stall 窗口内不再重试（否则每 tick 一次 ALERT）。
+  local dir="$1" f="$2" branch="${3:-dead}" pid day stall upd upd_s now_s failat fail_s
   day="$(date +%F)"
   jq -e --arg d "$dir" --arg day "$day" '
     (.cwd==$d) and (.phase=="renew") and ((.renewDate//"")==$day) and ((.boot//false)==true)
-    and (((.renewFallbackAt // "")) < ((.lastRenewAt // "~")))
   ' "$f" >/dev/null 2>&1 || return 1
   pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
   [ -n "$pid" ] || return 1
-  kill -0 "$pid" 2>/dev/null && return 1   # 会话还活着：它自己会交棒
-  return 0
+  case "$branch" in
+    dead)
+      jq -e '(((.renewFallbackAt // "")) < ((.lastRenewAt // "~")))' "$f" >/dev/null 2>&1 || return 1
+      kill -0 "$pid" 2>/dev/null && return 1   # 会话还活着：它自己会交棒
+      return 0 ;;
+    stall)
+      kill -0 "$pid" 2>/dev/null || return 1   # 进程没了走 dead 支（兜底 brief）
+      stall="${PI_AUTO_RENEW_STALL_MIN:-10}"
+      case "$stall" in ''|*[!0-9]*) stall=10 ;; esac
+      [ "$stall" -gt 0 ] || return 1           # 0 = 关（只认 pid 已死那支）
+      [ -z "$(jq -r '.renewNudgeAt // empty' "$f" 2>/dev/null)" ] || return 1   # 只做一次
+      now_s="$(date +%s)"
+      # 投递失败的退避：失败时打了 renewNudgeFailAt，一个 stall 窗口内不重试（换来的是不再刷 ALERT）
+      failat="$(jq -r '.renewNudgeFailAt // empty' "$f" 2>/dev/null)"
+      if [ -n "$failat" ]; then
+        fail_s="$(date -d "$failat" +%s 2>/dev/null)" || fail_s=0
+        [ $((now_s - fail_s)) -ge $((stall * 60)) ] || return 1
+      fi
+      upd="$(jq -r '.updatedAt // empty' "$f" 2>/dev/null)"
+      [ -n "$upd" ] || return 1
+      upd_s="$(date -d "$upd" +%s 2>/dev/null)" || return 1
+      [ $((now_s - upd_s)) -ge $((stall * 60)) ] || return 1
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 目录级粗筛：一次遍历（一个 grep 进程）把「同时含 "cwd": "<dir>" 与 "phase": "renew"」的状态文件
+# 挑出来。判据仍然是 pi_renew_match（逐件 jq）——粗筛只省 spawn，不许改判据：命中集必须是
+# pi_renew_match 前置条件的**超集**（同一目录 + phase=renew），漏一件就等于把兜底弄丢。
+# 状态文件是 2 空格缩进的多行 JSON，所以用 grep -z（整份文件当一条记录，`.` 跨行）；
+# 两种键序都放进来（`phase` 与 `cwd` 的先后取决于对象构造顺序）。
+pi_ere_quote() { # <字面量> → ERE 安全（纯 bash，不 spawn）
+  local s="$1" out="" c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in
+      '\' | '.' | '[' | ']' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '{' | '}' | '|') out+="\\$c" ;;
+      *) out+="$c" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+pi_renew_candidates() { # <目录> → 每行一个候选状态文件；没有则返回 1
+  local dir="$1" q out rc
+  q="$(pi_ere_quote "$dir")"
+  # grep -l -z：一个进程、一次目录遍历（GNU grep 的 -l 在 -z 下可能用 NUL 分隔，统一转成换行）
+  out="$(grep -lzE -e "\"cwd\": *\"$q\".*\"phase\": *\"renew\"" \
+    -e "\"phase\": *\"renew\".*\"cwd\": *\"$q\"" \
+    -- "$PI_AUTO_AGENT_STATE"/session-*.json 2>/dev/null | tr '\0' '\n')"
+  rc="${PIPESTATUS[0]}"
+  # 2 = 出错（不认 -z 的平台/目录不可读）：退回逐件全量，判据不变，只是少了这一步省的 spawn
+  if [ "$rc" -ge 2 ]; then out="$(printf '%s\n' "$PI_AUTO_AGENT_STATE"/session-*.json)"; fi
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
 }
 
 pi_renew_pointers() { # <目录> → 存在的单一出处
@@ -180,12 +246,13 @@ pi_renew_pointers() { # <目录> → 存在的单一出处
 }
 
 pi_renew_pending() { # <目录> → 输出兜底 brief；没有则返回 1
-  local dir="$1" f found=""
+  local dir="$1" f found="" cands
   command -v jq >/dev/null || return 1
-  for f in "$PI_AUTO_AGENT_STATE"/session-*.json; do
+  cands="$(pi_renew_candidates "$dir")" || return 1
+  while IFS= read -r f; do
     [ -f "$f" ] || continue
     if pi_renew_match "$dir" "$f"; then found="$f"; break; fi
-  done
+  done <<<"$cands"
   [ -n "$found" ] || return 1
   local pid dones
   pid="$(jq -r '.pid // empty' "$found")"
@@ -195,13 +262,44 @@ pi_renew_pending() { # <目录> → 输出兜底 brief；没有则返回 1
 }
 
 pi_renew_mark() { # <目录>；给匹配的状态文件打 renewFallbackAt（下个 tick 不再注入）
-  local dir="$1" f now
+  local dir="$1" f now cands
   now="$(date -Iseconds)"
-  for f in "$PI_AUTO_AGENT_STATE"/session-*.json; do
+  cands="$(pi_renew_candidates "$dir")" || return 0
+  while IFS= read -r f; do
     [ -f "$f" ] || continue
     pi_renew_match "$dir" "$f" || continue
     jq --arg t "$now" '.renewFallbackAt=$t' "$f" >"$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"
-  done
+  done <<<"$cands"
+  return 0
+}
+
+# 第二支兜底：pid 还在（换会话失败/交接被拒/swap 卡住），扩展却已经把本轮当成「交完棒」撤了计时器、
+# 扣了信箱、撤了 idle ⇒ 没人再叫醒它。这里递一条 nudge（不是新拉会话）：要么重试 handoff，要么收工。
+# 只做一次（renewNudgeAt），之后交给人/下一个 tick 的判断，不刷屏。
+# 投递失败（无 mailbox-send / 名册无在线会话）同样打标记 renewNudgeFailAt，交给 pi_renew_match 的
+# stall 支退避：一个 stall 窗口内不重试 ⇒ 日志/告警只在首次失败与成功时各一条，不每 tick 刷屏。
+pi_renew_stall_nudge() { # <目录>；0 = 递了 nudge 并打了 renewNudgeAt
+  local dir="$1" f found="" pid stall cands
+  command -v jq >/dev/null || return 1
+  cands="$(pi_renew_candidates "$dir")" || return 1
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    if pi_renew_match "$dir" "$f" stall; then found="$f"; break; fi
+  done <<<"$cands"
+  [ -n "$found" ] || return 1
+  pid="$(jq -r '.pid // empty' "$found")"
+  stall="${PI_AUTO_RENEW_STALL_MIN:-10}"
+  case "$stall" in ''|*[!0-9]*) stall=10 ;; esac
+  if ! pi_mailbox_send "$dir" "【pi-auto 交棒没发生】本会话（pid $pid）宣布了「本批干完 → 交棒」，但状态已经 $stall 分钟没推进：/handoff-new 很可能被拒或被取消，而这一轮的计时器/信箱/idle 已经撤了 —— 没有人会再叫醒它。如果你正在跑一条 >10 分钟的长命令/大构建，忽略本条；要收工用 auto_switch({action:\"off\", note:\"交棒没发生，先收工\"})。否则请二选一：重试 auto_switch({action:\"handoff\", done, todo})（无人值守会话先确认 pi-subagents patch 已打，否则会卡在没有超时的 select），或者直接收工。别静默停在这里。"; then
+    jq --arg t "$(date -Iseconds)" '.renewNudgeFailAt=$t' "$found" >"$found.tmp.$$" 2>/dev/null \
+      && mv -f "$found.tmp.$$" "$found" || rm -f "$found.tmp.$$"
+    pi_log "交棒停滞：$dir（pid $pid 已 $stall 分钟没推进）nudge 没递出去 ⇒ ${stall} 分钟内不重试"
+    return 1
+  fi
+  jq --arg t "$(date -Iseconds)" '.renewNudgeAt=$t' "$found" >"$found.tmp.$$" 2>/dev/null \
+    && mv -f "$found.tmp.$$" "$found" || rm -f "$found.tmp.$$"
+  pi_log "交棒停滞：$dir（pid $pid 已 $stall 分钟没推进）⇒ 已递 nudge 让其重试/收工"
+  pi_alert NOTE "交棒停滞：$dir pid $pid 宣布交棒后状态停住 $stall 分钟，已递 nudge"
   return 0
 }
 
