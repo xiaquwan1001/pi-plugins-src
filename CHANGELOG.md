@@ -1,10 +1,6 @@
 # CHANGELOG
 
-## Unreleased
-
-- 新增 `.github/workflows/ci.yml`（apt 装 jq/tmux + unit + shell 两套门禁）。
-
-## 0.11.4 — 2026-12-05
+## 0.11.4 — 2026-12-06
 
 主题：**预约的时间语义**（「有时候莫名其妙就唤起了」）。两处都是判据太宽，不是调度器坏。
 
@@ -27,6 +23,7 @@
   启动时预检；缺 jq 则落 `alerts.log` + 非 0 退出（与缺 `tmux` 同口径）。此前 `pi_plan_has` 在无 jq 时
   返回 false、所有 `pi_plan_*` 静默返回空，守护进程看起来正常跑、实际什么都不做。`test/lib.test.sh`
   增一格（有 jq 通过 / 缺 jq 非 0 且落 alerts）。
+- 新增 `.github/workflows/ci.yml`（apt 装 jq/tmux + unit + shell 两套门禁）。
 
 ## 0.11.3 — 2026-12-05
 
