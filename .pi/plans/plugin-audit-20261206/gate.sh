@@ -20,6 +20,14 @@ while [ $# -gt 0 ]; do
 done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"; cd "$ROOT" || exit 1
+
+# 2026-12-06 起本仓已收敛为 monorepo（单 git 仓）：本 gate 的「每包一个 git 仓 / ahead==1」前提不再成立，
+# 它作为多仓时代的验收记录保留；当前布局的验收请看 .github/workflows/ci.yml + .pi/plans/monorepo-20261206/gate.sh
+if [ ! -d "$ROOT/pi-auto/.git" ] && [ -f "$ROOT/package.json" ]; then
+  printf 'SKIP legacy-gate  已收敛为 monorepo（单仓），本 gate 的逐仓边界检查不再适用\n'
+  printf 'SKIP legacy-gate  当前验收：node pi-mailbox/bin/contract-check.mjs + bash .pi/plans/monorepo-20261206/gate.sh\n'
+  exit 77
+fi
 FAIL=0; SKIP=0; PASS=0
 say() { printf '%-4s %-34s %s\n' "$1" "$2" "${3:-}"; }
 ok() { say PASS "$1" "${2:-}"; PASS=$((PASS+1)); }
