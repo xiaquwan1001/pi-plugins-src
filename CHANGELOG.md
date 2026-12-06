@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 — 2026-12-06
 
 - **`websearch` CLI 退出码分档**：0 成功 / 1 运行期失败（网络、凭据、全部后端失败）/ 2 用法错误
   （缺参数、未知子命令、未知 provider）。与 `mailbox-send` 的 0/1/2/3 同风格，写进 `--help`。
