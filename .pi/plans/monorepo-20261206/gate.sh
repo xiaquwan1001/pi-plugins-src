@@ -3,7 +3,8 @@
 # 用法：bash .pi/plans/monorepo-20261206/gate.sh [--fast]
 # 三态：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP（例如 Q 需要网络/gh 而拿不到）。
 #
-# A 完整性   —— 每包 tracked 文件与收敛前的快照逐字一致；package.json blob 未变；subtree 历史在图里
+# A 完整性   —— 每包 tracked 文件相对收敛前快照**无丢失**（新增文件只报 INFO，不算回归）；
+#              package.json blob 除 version 外未变；subtree 历史在图里
 # B 运行面   —— settings.json 的 9 条路径仍在且目录存在；每包 npm pack --dry-run 通过；每包测试命令存在
 # C 契约     —— node pi-mailbox/bin/contract-check.mjs 全 PASS（monorepo 里能真跑，不再 SKIP）
 # D 仓库面   —— 根仓干净、单 git 仓、子目录无嵌套 .git；CI workflow 存在且可解析
@@ -45,7 +46,17 @@ if [ -d "$SNAP" ]; then
     if diff -q <(printf '%s\n' "$got") <(printf '%s\n' "$want") >/dev/null; then
       ok "A:files:$p" "$(printf '%s\n' "$got" | wc -l) 个文件清单一致"
     else
-      bad "A:files:$p" "与快照不同：$(diff <(printf '%s\n' "$got") <(printf '%s\n' "$want") | head -6 | tr '\n' ' ')"
+      # 2026-12-06：本项守的是「收敛没丢东西」，不是「永远不长新文件」——发版批正常演进会新增
+      # 测试/文档。所以只有**快照里的文件在 HEAD 里消失**才 FAIL；纯新增只报 INFO（并列出前几条，
+      # 让人能看出这一批多了什么）。原来的逐字全等把「新增测试文件」也判红，等于把 gate 逼成
+      # 每批都要改基线，反而让「丢失」这条噪声里沉底。
+      lost="$(comm -13 <(printf '%s\n' "$got") <(printf '%s\n' "$want"))"
+      added="$(comm -23 <(printf '%s\n' "$got") <(printf '%s\n' "$want"))"
+      if [ -z "$lost" ]; then
+        ok "A:files:$p" "快照 $(printf '%s\n' "$want" | wc -l) 个文件无丢失（本批新增 $(printf '%s\n' "$added" | grep -c . || true) 个）"
+      else
+        bad "A:files:$p" "丢了快照里的文件：$(printf '%s\n' "$lost" | head -6 | tr '\n' ' ')"
+      fi
     fi
     if [ -d "$SNAP/$p.repo" ]; then
       # package.json 只允许 version 变（发版必须 bump）；其余字段（name/files/engines/deps/pi）任何漂移都算回归
