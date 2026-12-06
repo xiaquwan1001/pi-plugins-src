@@ -495,6 +495,6 @@ bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即�
 - 本仓只覆盖**无人值守持续自动化**：服务/plan.json、会话内续轮（`auto_switch`）、error 轻推、构建与内存槽位。
 - 其余自研插件各有独立功能与语义，**不并入本仓**，各自保留独立 GitHub 仓与独立 git 工作区：
   `pi-agent-handoff`、`pi-wechat-gateway`、`pi-context-readout`、`pi-file-write-guard`、`pi-review-chain`、
-  `pi-sub-view`、`pi-session-lock`、`pi-mailbox`、`pi-web-search-local`、`pi-firefox-browser-prompt`、`pi-sessions-index`。
+  `pi-sub-view`、`pi-session-lock`、`pi-mailbox`、`pi-web-search-local`、`pi-firefox-browser-prompt`。
 - 本仓通过**文件契约**（mailbox inbox）用 `pi-mailbox`，是调用方而不是宿主，不持有其源码。
 - 上游 fork（`pi-archimedes`、`pi-subagents`）仍保留原 fork 仓以便跟上游/提 PR。
