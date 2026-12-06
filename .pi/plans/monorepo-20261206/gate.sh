@@ -41,7 +41,7 @@ if [ -d "$SNAP" ]; then
     if [ -z "$merge" ]; then bad "A:files:$p" "找不到 subtree 导入提交"; continue; fi
     base="$(git rev-parse "$merge^2")"
     got="$(git ls-tree -r "HEAD:$p" | awk '{print $3"\t"$4}' | sed "s|\t$p/|\t|" | sort)"
-    want="$(git ls-tree -r "$base" | awk '{print $3"\t"$4}' | sort | grep -Ev '^(\.github/workflows/ci\.yml|package-lock\.json)\t')"
+    want="$(git ls-tree -r "$base" | awk '$4!=".github/workflows/ci.yml" && $4!="package-lock.json" {print $3"\t"$4}' | sort)"
     if diff -q <(printf '%s\n' "$got") <(printf '%s\n' "$want") >/dev/null; then
       ok "A:files:$p" "$(printf '%s\n' "$got" | wc -l) 个文件 (blob,path) 全等"
     else
