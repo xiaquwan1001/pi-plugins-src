@@ -23,6 +23,10 @@
 - **文档纠错**：README 说"本机实际加载 npm 包"已过时——本机 `settings.json` 指向本仓、service `ExecStart`
   也指向本仓，改完即生效；残留的 `node_modules/pi-auto-unattended@0.9.4` 已从本机移除。
   一次性定时任务改写「第一选择是内置 `schedule once`」，不再教人装 systemd timer。
+- **内部重构（行为零变更，2026-12-06 第二批）**：`src/state.ts` 按语义拆到 `src/contract/*`（8 模块 + 26 行 barrel，
+  导出面 85→85 逐字不变）；工具体外移 `src/session/{switch,schedule,today,timer,bg,idle,handoff}.ts`，
+  `extensions/pi-auto.ts` 1601→123 行（只剩 `createRuntime` + 5 register + 5 钩子装配）。parity 门新增
+  「注册名集合逐字+顺序」与「入口 re-export 不得丢符号」两条断言。
 - 门禁：`test/lib.test.sh` 增四组（同目录锁互斥/释放重拿/不串目录；轮转跨天截断+快照+当日不动+daily marker；
   unit 模板 `@GATEWAY_UNIT@` 占位/看门狗/熔断/无写死网关；退役模板已删），`test/pi-auto.test.mjs` 增 `daemonUnit`。
 
