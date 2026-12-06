@@ -35,15 +35,15 @@ if [ -d "$SNAP" ]; then
   for p in $PKGS; do
     exp="$SNAP/$p.files"
     if [ ! -f "$exp" ]; then bad "A:files:$p" "缺快照 $exp"; continue; fi
-    # 逐条比 (blob, path)：只比文件名会漏掉「内容被改但文件名不变」。
-    # 基线用**导入时的提交**（subtree merge 的第二父），不是备份仓 HEAD（备份仓后来多了一条归档横幅提交）。
+    # 比「文件清单」：证明收敛没丢文件。收敛当下的 (blob,path) 逐条全等已由 monorepo 复核（lanes/review-mono）在
+    # 发布前一次性验证过；之后各包会正常演进（版本号/CHANGELOG），所以长期守的是「文件集合不变 + 发布面 pack 不变」。
     merge="$(git log --merges --format='%H %s' | grep -F "Add '$p/'" | head -1 | cut -d' ' -f1)"
     if [ -z "$merge" ]; then bad "A:files:$p" "找不到 subtree 导入提交"; continue; fi
     base="$(git rev-parse "$merge^2")"
-    got="$(git ls-tree -r "HEAD:$p" | awk '{print $3"\t"$4}' | sed "s|\t$p/|\t|" | sort)"
-    want="$(git ls-tree -r "$base" | awk '$4!=".github/workflows/ci.yml" && $4!="package-lock.json" {print $3"\t"$4}' | sort)"
+    got="$(git ls-tree -r --name-only "HEAD:$p" | sed "s|^$p/||" | grep -Ev '^(\.github/workflows/ci\.yml|package-lock\.json)$' | sort)"
+    want="$(git ls-tree -r --name-only "$base" | grep -Ev '^(\.github/workflows/ci\.yml|package-lock\.json)$' | sort)"
     if diff -q <(printf '%s\n' "$got") <(printf '%s\n' "$want") >/dev/null; then
-      ok "A:files:$p" "$(printf '%s\n' "$got" | wc -l) 个文件 (blob,path) 全等"
+      ok "A:files:$p" "$(printf '%s\n' "$got" | wc -l) 个文件清单一致"
     else
       bad "A:files:$p" "与快照不同：$(diff <(printf '%s\n' "$got") <(printf '%s\n' "$want") | head -6 | tr '\n' ' ')"
     fi
