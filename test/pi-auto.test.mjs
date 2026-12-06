@@ -49,6 +49,7 @@ import register, {
 	readConfig,
 	envDefaultOn,
 	initialKeepAlive,
+	daemonUnit,
 	firstRunNotice,
 	probeDaemon,
 	statePath,
@@ -321,6 +322,9 @@ test("纯函数：envDefaultOn / initialKeepAlive / probeDaemon / firstRunNotice
 	assert.match(firstRunNotice(cfg, missing), /未安装/);
 	assert.match(firstRunNotice(cfg, disabled), /未启用/);
 	assert.equal(firstRunNotice({ ...cfg, daemonRemindedAt: "2026-12-05T00:00:00Z" }, missing), "", "提醒过就不再提");
+	// unit 名可换（非 systemd 部署 / 多实例）：底栏与首访提醒不能永远写死 pi-auto.service
+	assert.equal(daemonUnit({}), "pi-auto.service");
+	assert.equal(daemonUnit({ PI_AUTO_DAEMON_UNIT: "  pi-auto-2.service " }), "pi-auto-2.service");
 	void okRun;
 });
 

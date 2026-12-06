@@ -49,7 +49,7 @@ extensions/pi-auto.ts    会话内 idle 轻推 + 交接提醒 + auto_timer/auto_
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
-residual.sh / scripts/    本服务自用的小工具（含 trim-logs.sh 日志轮转）（预算类工具已迁出 pi 生态：~/host-budget，入口 host-load/build-slot/mem-slot）
+residual.sh / scripts/    本服务自用的小工具（scripts/trim-logs.sh 只是 `pi_trim_logs` 的手动入口）（预算类工具已迁出 pi 生态：~/host-budget，入口 host-load/build-slot/mem-slot）
 logs/                    runner.log / alerts.log / <会话>.log；archive/ = 轮转归档
 ```
 
@@ -66,8 +66,9 @@ logs/                    runner.log / alerts.log / <会话>.log；archive/ = 轮
 **新配置一律用 `PI_MAILBOX_DIR`** —— 旧名只保证不疼迁移。
 
 `logs/*.log` 是追加型（tmux `pipe-pane >>`），**不轮转就会无限长**（2026-12-05 实测 245 MB）：
-`scripts/trim-logs.sh` 用「gzip 快照 → 原地截断」（不用 logrotate 的 rename，写者会留在旧 inode），判据 =
->32 MB 或跨天；归档 `logs/archive/` 留 14 天。接线 = `systemd/pi-auto-trim-logs.{service,timer}`（每天 04:20）。
+`lib.sh:pi_trim_logs` 用「gzip 快照 → 原地截断」（不用 logrotate 的 rename，写者会留在旧 inode），判据 =
+>32 MB 或跨天；归档 `logs/archive/` 留 14 天。接线 = **daemon tick 每天跑一次**（`pi_trim_logs_daily`，marker
+`state/pi-auto/.trim-<日期>`），不再需要独立的 systemd timer；手动/排障入口 `scripts/trim-logs.sh [--dry-run]`。
 
 ## plan.json
 
@@ -332,29 +333,27 @@ pi-auto plan today ""        # 提前清空
 daemon **没有**夜间时段门禁（见下节最后一条），`retired/` 也只按**天**失效 ⇒ 想让某仓「明早才开始」，
 不能在 plan.json 里直接 `enabled: true`（一过 00:00 就会被拉起 = 今晚）。已定的做法：
 
-1. plan.json 里照常写条目与 `prompt`（常驻需求），但 `enabled: false`；
-2. 装**一次性** systemd user timer（`OnCalendar=<日期> <时刻>` + `Persistent=true`，不要用 `*-*-*` 每天），
-   到点跑一个脚本：`enabled=true` → `pi-auto plan today -C <目录> "<当日简报>"` → `pi-auto on -C <目录>`。
+**第一选择是内置预约，不是 systemd timer**（2026-12-06 起）：
 
-现成例子（limbus-auto 真机跑批，2026-12-05 07:40）：
+```bash
+pi-auto schedule once "明天 07:40" "按当日简报跑批；先 pi-auto plan today -C <目录> '…'"   # 或 agent 用 auto_schedule
+```
 
-| 文件 | 作用 |
-|---|---|
-| `scripts/limbus-morning.sh` | 日期守卫（只服务 2026-12-05）→ `limbus-boot.sh --status` 只读体检 → 开 `enabled` → 写 `today.prompt`（`-C` 限定 limbus-auto）→ `pi-auto on` |
-| `scripts/limbus-morning-brief.md` | 当日简报正文（前置/主任务/要收的样本/批尾三件套） |
-| `systemd/pi-limbus-morning.{service,timer}` | 模板；实际装到 `~/.config/systemd/user/` 的副本已于 2026-12-05 跑完后归档到 `~/pi-plugins/archive/systemd/`（一次性 `OnCalendar=2026-12-05 07:40:00`，已 elapsed），仓里只留模板 |
-| 日志 | `~/.local/state/pi-auto/limbus-morning.log` |
+预约到点会：打开该目录（缺条目就加今天到期的临时条目）→ 清 retired → 用带时间语义的消息拉起会话；
+`once` 触发即删，迟到超过 `PI_AUTO_SCHED_SLACK_MIN`（默认 90 min）只记「错过」不乱跑。详见「预约」一节。
 
-判据（2026-12-05 已核）：日志尾行 `==== limbus-morning 结束` + `pi-auto list` 出现 `pi-auto-limbus-auto`
-（当时 `systemctl --user list-timers pi-limbus-morning.timer` 也已跑完）。
+历史例子（limbus-auto 2026-12-05 07:40 真机跑批）：当时用一次性 systemd timer + `scripts/limbus-morning.sh`
+（日期守卫 → 只读体检 → 开 `enabled` → 写 `today.prompt` → `pi-auto on`）+ `limbus-morning-brief.md`。
+该批已跑完，**unit 模板 2026-12-06 已从 `systemd/` 删除**（`pi-auto service install` 会顺手 disable/移走旧副本）；
+脚本与简报留在 `scripts/` 只作参考，不要再用这套路线。
 
 ## 服务行为（唯一循环）
 
 ```text
 systemd --user pi-auto.service
   └─ pi-auto-daemon
-       ├─ 启动：apply runtime/proxy + 踢一次模型网关
-       └─ 每 60s：pi-auto sync
+       ├─ 启动：apply runtime/proxy + 踢一次模型网关 + systemd-notify --ready
+       └─ 每 60s：systemd-notify WATCHDOG=1 → pi-auto sync
             ├─ plan 跨天清理 / hash 同步 / 过期临时项目条目清理
             ├─ 预约（schedules）到点的：打开目录 → 清 retired → 用一次性 prompt 拉起 →
             │    once 删条目 / recurring 记 lastFiredDay
@@ -365,10 +364,17 @@ systemd --user pi-auto.service
             │    retired 今天?   → 跳过
             │    网关健康?       → 不健康就下一 tick 重试
             │    今天已拉起 6 次? → 跳过并告警（防 fork 风暴）
-            │    否则            → tmux new-session pi-auto-<slug> + 新 session id
+            │    否则            → 拿目录锁（flock fd 9，双检活会话）→ tmux new-session pi-auto-<slug> + 新 session id
             ├─ 夜间提醒（默认 23:30，PI_AUTO_NIGHT_REMIND；只提醒不落盘/不关会话，每目录每天一次）
+            ├─ 日志轮转（每天一次，pi_trim_logs_daily；不用独立 timer）
             └─ 清理过期状态
 ```
+
+- **拉起互斥**：daemon tick 与人工 `pi-auto sync` 可能同时判「没有活会话」。要拉起时按目录拿 `flock`
+  （`state/pi-auto/.locks/launch-<slug>.lock`），拿到后**再查一次**活会话；tmux 起来时用 `9>&-` 不继承锁 fd
+  （否则拉起方暴毙会让常驻的 tmux server 占着锁，之后静默不再拉起）。
+- **自监控**：`WatchdogSec=300` + 每 tick `WATCHDOG=1`，tick 循环卡死（tmux 挂死等）会被 systemd 杀掉重启；
+  `StartLimitBurst=5/300s` 防「缺 jq 之类硬故障每 30s 重启」的循环。
 
 - 「没有 agent 实例」的判据是 tmux 会话是否存在且 pane 未死；旧名 `boot-<slug>` 也认。
 - 拉起后进程自己退出（崩溃/断流/手动 quit）→ 下一 tick 会再拉起；成功跑到 agent `auto_switch off` →
@@ -419,9 +425,10 @@ systemctl --user status pi-auto.service
 
 ## 安装
 
-npm 包：**`pi-auto-unattended`**（0.9.4 于 2026-12-05 发布（staged 审核后即为 latest）；命令仍叫 `pi-auto` / `pi-auto-daemon`）。
-本机现状：pi 的 `settings.json` 用 `npm:pi-auto-unattended`（实际加载 `~/.pi/agent/npm/node_modules/pi-auto-unattended/`），
-服务 `ExecStart` 也指向该包；本仓是**源码 + 发布源**，改完要 `npm-pub publish` 才生效。
+npm 包：**`pi-auto-unattended`**（命令仍叫 `pi-auto` / `pi-auto-daemon`）。
+**加载源只有一处**：看 pi 的 `settings.json` 里 packages 指向哪。本机现状 = 指向本仓（`../../pi-plugins/pi-auto`），
+service 的 `ExecStart` 也是本仓路径 ⇒ **改完即生效**，不需要 `npm-pub publish`；npm 包只服务其它机器。
+（2026-12-06 清掉过一份残留的 `node_modules/pi-auto-unattended@0.9.4`：两处并存时最容易改错文件。）
 
 ```bash
 # 1) 插件 + 命令（pi 会自动加载 package.json 里的 pi.extensions）
@@ -441,8 +448,12 @@ pi-auto service status | log | uninstall
 
 *实机截图：首次安装且守护进程缺位 —— 只提醒一次的警告 + 底栏 `auto on svc!` + `/auto status` 带修复命令。*
 - npm 安装时日志落 `$XDG_STATE_HOME/pi-auto/logs`（不会写进 `node_modules`）；仓内直跑仍用仓内 `logs/`。
-- 从仓路径升级到 npm 包时，`plan.json` / `retired/` / `~/.local/state/pi-auto/` 都不变；
-  重跑 `pi-auto service install` 把 `ExecStart` 改到新路径即可。
+- 从仓路径切到 npm 包（或反过来）时，`plan.json` / `retired/` / `~/.local/state/pi-auto/` 都不变；
+  重跑 `pi-auto service install` 把 `ExecStart` 改到新路径即可（同时会清掉退役的 trim-logs / limbus-morning unit）。
+- 网关依赖不是写死的：`PI_AUTO_GATEWAY_UNIT=litellm-proxy.service`（默认）决定 unit 里的 `After/Wants`；
+  `PI_AUTO_GATEWAY_UNIT=`（空）/`off` = 不写依赖。守护进程 unit 名可用 `PI_AUTO_DAEMON_UNIT` 覆盖（底栏体检口径）。
+- 自监控：unit 带 `WatchdogSec=300`（daemon 每 tick `systemd-notify WATCHDOG=1`）+ `StartLimitBurst=5/300s`
+  —— tick 循环卡死会被重启；缺 jq 这类硬故障会进 `failed` 而不是无限重启。
 
 仓内安装（本机现状，仍可用）：
 
@@ -467,7 +478,7 @@ bash test/schedule.test.sh      # 预约端到端（dry-launch：once 消费即�
 - `watchdog.sh`、`wrapup.sh`、`nightly.json`、`extensions/nightly.ts`、`scripts/gate-nightly.sh`：
   夜间收尾/10min 续接/wake 登记不再存在。
 - `pi-boot-agents.service` / `pi-boot-agents-watchdog.{service,timer}` / `pi-nightly-wrapup.{service,timer}` /
-  `pi-limbus-morning.{service,timer}`：已 disable，2026-12-05 已从 `~/.config/systemd/user/` 移出并归档到
+  `pi-limbus-morning.{service,timer}`（仓内模板 2026-12-06 已删）：已 disable，2026-12-05 已从 `~/.config/systemd/user/` 移出并归档到
   `~/pi-plugins/archive/systemd/`（`daemon-reload` 后 `list-unit-files 'pi-*'` 只剩 pi-auto/pi-hub/pi-web*/pi-wechat-gateway）；
   不要再 enable。
 - `pi-agents-cron.{service,timer}`（agents-cron 0.18.2 的定时驱动）：2026-12-05 评估结束、**不采用**，

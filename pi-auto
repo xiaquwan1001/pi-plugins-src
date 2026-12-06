@@ -106,11 +106,31 @@ ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
     return 0
   fi
 
+  # 到这里确定「要拉起」：拿目录级锁，再查一次活会话（另一个 sync 可能刚起好）
+  if ! pi_launch_lock_acquire "$PI_AUTO_DIR"; then
+    pi_log "跳过 $session：另一个 sync 正在拉起它（launch lock 被占）"
+    return 0
+  fi
+  local rc=0
+  ensure_one_launch "$PI_AUTO_DIR" "$session" "$req" "$force" "$extra" || rc=$?
+  pi_launch_lock_release
+  return "$rc"
+}
+
+# 双检锁内的实际拉起（只由 ensure_one 调；锁由调用方持有/释放）
+ensure_one_launch() { # <目录> <会话> <需求> <force> <额外请求>
+  local dir="$1" session="$2" req="$3" force="$4" extra="$5"
+  local live sid launches today_prompt prompt renew_brief
+  if live="$(pi_live_session "$dir")"; then
+    pi_log "跳过 $session：另一个 sync 刚把它拉起来了（双检锁）"
+    return 0
+  fi
+
   # 干跑：只打日志不真起会话（测试/排障用；预约触发链路也走这里）
   if [ "${PI_AUTO_DRY_LAUNCH:-0}" = "1" ]; then
     local dry_renew=""
-    dry_renew="$(pi_renew_pending "$PI_AUTO_DIR" || true)"
-    pi_log "[dry-launch] would launch $session（cwd=$PI_AUTO_DIR req=${req:-无} extra=$(printf '%s' "$extra" | head -c 80)）${dry_renew:+ 交棒兜底=yes}"
+    dry_renew="$(pi_renew_pending "$dir" || true)"
+    pi_log "[dry-launch] would launch $session（cwd=$dir req=${req:-无} extra=$(printf '%s' "$extra" | head -c 80)）${dry_renew:+ 交棒兜底=yes}"
     return 0
   fi
 
@@ -128,28 +148,28 @@ ensure_one() { # <目录> <常驻需求> [force] [一次性请求]
     return 1
   fi
 
-  today_prompt="$(pi_plan_today_for "$PI_AUTO_DIR")"
+  today_prompt="$(pi_plan_today_for "$dir")"
   prompt="$(pi_prompt_build "$req" "$today_prompt")"
   # 交棒兜底：上一个会话宣布了 handoff 但没派发出去就没了 ⇒ 用状态里的最小事实补一份 brief 放最前
-  renew_brief="$(pi_renew_pending "$PI_AUTO_DIR" || true)"
+  renew_brief="$(pi_renew_pending "$dir" || true)"
   if [ -n "$renew_brief" ]; then
     prompt="$renew_brief"$'\n\n----\n\n'"$prompt"
-    pi_renew_mark "$PI_AUTO_DIR"
-    pi_log "交棒兜底：$PI_AUTO_DIR 上一会话宣布交棒后消失，已把「已完成（不要重做）」并入首条 prompt"
-    pi_alert INFO "交棒兜底注入：$PI_AUTO_DIR"
+    pi_renew_mark "$dir"
+    pi_log "交棒兜底：$dir 上一会话宣布交棒后消失，已把「已完成（不要重做）」并入首条 prompt"
+    pi_alert INFO "交棒兜底注入：$dir"
   fi
   [ -n "$extra" ] && prompt+=$'\n\n【本次请求】'"$extra"
 
   sid="$(pi_sid_new "$session")"
-  if ! pi_tmux_up "$session" "$PI_AUTO_DIR" "$prompt"; then
-    pi_alert ALERT "无法创建 tmux 会话 $session（$PI_AUTO_DIR）"
+  if ! pi_tmux_up "$session" "$dir" "$prompt"; then
+    pi_alert ALERT "无法创建 tmux 会话 $session（$dir）"
     return 1
   fi
   pi_state_set "$session" launched "$(date +%F)"
   pi_state_set "$session" launches "$((launches + 1))"
   pi_state_set "$session" lastLaunchAt "$(date '+%F %T')"
-  [ -n "$today_prompt" ] && pi_plan_mark_delivered "$PI_AUTO_DIR"
-  pi_log "已拉起 $session（sid=$sid，cwd=$PI_AUTO_DIR，launch #$((launches + 1))）"
+  [ -n "$today_prompt" ] && pi_plan_mark_delivered "$dir"
+  pi_log "已拉起 $session（sid=$sid，cwd=$dir，launch #$((launches + 1))）"
   return 0
 }
 
@@ -244,6 +264,7 @@ cmd_sync() {
   done < <(pi_projects_list)
   [ "$n" -eq 0 ] && pi_log "plan.json 没有 enabled 项目"
   pi_night_remind || true
+  pi_trim_logs_daily || true
   pi_cleanup
   return 0
 }
@@ -598,10 +619,21 @@ cmd_service() {
     install)
       [ -r "$HERE/systemd/pi-auto.service" ] || die "缺模板：$HERE/systemd/pi-auto.service"
       mkdir -p "$(dirname -- "$unit")"
-      sed "s|@EXECSTART@|$HERE/pi-auto-daemon|" "$HERE/systemd/pi-auto.service" >"$unit" || die "写 $unit 失败"
+      local gw="${PI_AUTO_GATEWAY_UNIT-litellm-proxy.service}" gw_after="" stale
+      # 空串/off/none = 不写网关依赖（换机器、网关不叫这个 unit 时不至于本地起不来）
+      case "$gw" in ""|off|none|no|0) gw_after="" ;; *) gw_after=" $gw" ;; esac
+      sed -e "s|@EXECSTART@|$HERE/pi-auto-daemon|g" -e "s|@GATEWAY_UNIT@|$gw_after|g" \
+        "$HERE/systemd/pi-auto.service" >"$unit" || die "写 $unit 失败"
+      # 退役的配套 unit：日志轮转已并入 daemon tick；limbus-morning 是一次性历史件
+      for stale in pi-auto-trim-logs.timer pi-auto-trim-logs.service pi-limbus-morning.timer pi-limbus-morning.service; do
+        systemctl --user disable --now "$stale" >/dev/null 2>&1 || true
+        rm -f "$HOME/.config/systemd/user/$stale"
+      done
+      command -v systemd-notify >/dev/null 2>&1 \
+        || echo "警告：缺 systemd-notify（WatchdogSec 会每 300s 判卡死并重启）" >&2
       systemctl --user daemon-reload
       systemctl --user enable --now pi-auto.service || die "enable/start 失败（journalctl --user -u pi-auto.service -n 50）"
-      echo "已安装并启动：$unit（ExecStart=$HERE/pi-auto-daemon）"
+      echo "已安装并启动：$unit（ExecStart=$HERE/pi-auto-daemon，网关依赖=${gw:-无}）"
       echo "状态：pi-auto service status；日志：pi-auto service log"
       return 0 ;;
     uninstall|remove)

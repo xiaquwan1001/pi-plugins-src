@@ -332,4 +332,43 @@ after=0; [ -f "$PI_AUTO_ALERTS" ] && after=$(wc -l <"$PI_AUTO_ALERTS")
 [ "$after" -gt "$before" ] || fail "缺 jq 要落 alerts.log（响亮失败，不是静默降级）"
 case "$(tail -1 "$PI_AUTO_ALERTS")" in *jq*) : ;; *) fail "alerts.log 要写明缺 jq（实际：$(tail -1 "$PI_AUTO_ALERTS"))" ;; esac
 
+# 拉起锁：同目录互斥（防 daemon tick 与人工 sync 双拉起）、释放后可重拿、不串目录
+lock_dir="$TMP/lockproj"; mkdir -p "$lock_dir"
+pi_launch_lock_acquire "$lock_dir" || fail "第一次拿拉起锁"
+[ "$PI_AUTO_LOCK_FD" = 9 ] || fail "拉起锁要固定 fd 9（tmux 靠 9>&- 不继承）"
+# 另一个进程模拟并发 sync：必须拿不到
+bash -c '. "$1"; pi_launch_lock_acquire "$2"' _ "$HERE/../lib.sh" "$lock_dir" && fail "并发进程不该拿到同目录拉起锁"
+pi_launch_lock_release
+[ -z "$PI_AUTO_LOCK_FD" ] || fail "释放后要清空锁标记"
+bash -c '. "$1"; pi_launch_lock_acquire "$2"' _ "$HERE/../lib.sh" "$lock_dir" || fail "释放后应能重拿"
+mkdir -p "$TMP/lockproj2"
+pi_launch_lock_acquire "$TMP/lockproj2" || fail "不同目录的锁不该互相阻塞"
+pi_launch_lock_acquire "$TMP/lockproj2" || fail "持有锁时重复 acquire 要幂等"
+pi_launch_lock_release
+
+# 日志轮转：跨天文件必须被 gzip 快照 + 原地截断（写者 fd 不被 rename 掉），当日小文件不动
+logdir="$TMP/rotlogs"; mkdir -p "$logdir"
+printf 'old\n' >"$logdir/session-a.log"; touch -d '3 days ago' "$logdir/session-a.log"
+printf 'today\n' >"$logdir/session-b.log"
+LOG_DIR="$logdir" pi_trim_logs >/dev/null || fail "pi_trim_logs 返回非 0"
+[ -s "$logdir/session-a.log" ] && fail "跨天日志要原地截断为 0 字节"
+[ -f "$logdir/session-b.log" ] || fail "当日小文件不该被动"
+ls "$logdir"/archive/session-a-*.log.gz >/dev/null 2>&1 || fail "要留下 gzip 快照"
+zcat "$logdir"/archive/session-a-*.log.gz | grep -q old || fail "快照要含原内容"
+# daily 门槛：已经轮转过的文件当天不再被再包一次（marker 落盘）
+printf 'again\n' >"$logdir/session-c.log"; touch -d '2 days ago' "$logdir/session-c.log"
+LOG_DIR="$logdir" pi_trim_logs_daily
+[ -e "$PI_AUTO_STATE_DIR/.trim-$(date +%F)" ] || fail "当日 marker 要落盘（防一天多次跑）"
+
+# unit 模板：网关依赖靠 install 时替换（不许写死 litellm-proxy.service）；要有看门狗与熔断
+tmpl="$HERE/../systemd/pi-auto.service"
+grep -q 'network-online.target@GATEWAY_UNIT@' "$tmpl" || fail "unit 模板要留 @GATEWAY_UNIT@ 占位"
+grep -q 'litellm-proxy.service' "$tmpl" && fail "unit 模板不许写死网关 unit 名（换机器会起不来）"
+grep -q 'WatchdogSec=300' "$tmpl" || fail "unit 要开看门狗"
+grep -q 'StartLimitBurst=5' "$tmpl" || fail "unit 要熔断（缺 jq 不许无限重启）"
+
+# 日志轮转不再靠独立 timer；历史死件一并退役
+ls "$HERE/../systemd/" | grep -q 'trim-logs' && fail "退役的 trim-logs unit 模板要删掉"
+ls "$HERE/../systemd/" | grep -q 'limbus-morning' && fail "死件 limbus-morning unit 模板要删掉"
+
 echo "lib.sh gate: OK"

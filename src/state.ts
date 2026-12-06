@@ -243,6 +243,10 @@ export function initialKeepAlive(cfg: AutoConfig | null, boot = isBootSession(),
 }
 
 export const DAEMON_UNIT = "pi-auto.service";
+/** 守护进程 unit 名：`PI_AUTO_DAEMON_UNIT` 可改（非 systemd 部署 / 多实例 / 换名时底栏与首访提醒不至于永远 svc!）。 */
+export function daemonUnit(env: NodeJS.ProcessEnv = process.env): string {
+	return env.PI_AUTO_DAEMON_UNIT?.trim() || DAEMON_UNIT;
+}
 
 export type DaemonState = { installed: boolean; enabled: boolean; active: boolean; ok: boolean };
 
@@ -263,7 +267,7 @@ function systemctlUser(...args: string[]): UnitProbe {
 }
 
 /** `systemctl --user` 三态判定（可注入 runner，便于离线自测）。 */
-export function probeDaemon(run: (args: string[]) => UnitProbe = (args) => systemctlUser(...args), unit = DAEMON_UNIT): DaemonState {
+export function probeDaemon(run: (args: string[]) => UnitProbe = (args) => systemctlUser(...args), unit = daemonUnit()): DaemonState {
 	const enabled = run(["is-enabled", unit]);
 	const active = run(["is-active", unit]);
 	const blob = `${enabled.out}\n${active.out}`;
@@ -286,7 +290,7 @@ export function firstRunNotice(cfg: AutoConfig, daemon: DaemonState): string {
 	if (!daemon.active) problems.push("没在运行");
 	return (
 		`【pi-auto 首次提醒】auto 已默认开启（本会话 keepAlive=on，idle 到点会经 pi-mailbox 轻推一次）。\n` +
-		`配套守护进程 ${DAEMON_UNIT} ${problems.join("、")}：按 plan.json 自动拉起/保活项目会话还不会工作。\n` +
+		`配套守护进程 ${daemonUnit()} ${problems.join("、")}：按 plan.json 自动拉起/保活项目会话还不会工作。\n` +
 		"启用：`pi-auto service install`，再用 `pi-auto plan edit` 把项目目录加进 plan.json。\n" +
 		"（这条提醒只说一次；状态见底栏 `auto … svc!` 或 `pi-auto service status`。）"
 	);

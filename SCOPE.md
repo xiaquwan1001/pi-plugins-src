@@ -98,3 +98,15 @@ audit.log           一行一条 JSON 审计
 5. **与守护进程的联动不变**：插件只写文件（`retired`/`timers`/`session-*`），daemon 只读文件 + 拉起缺失目录；没有第二个守护进程/第二个 timer。
 
 顺带修掉的真 bug：`PI_AUTO_HANDOFF_COOLDOWN_MS` 未设置时 `Number("") === 0` ⇒ 默认冷却实际是 0（现在回落到 10 分钟，并有回归测试）。
+
+## 5. 落地记录（2026-12-06，v0.11.5：精简 + 已知问题）
+
+| 问题 | 处理 | 判据 |
+|---|---|---|
+| 双拉起竞态（TOCTOU） | `lib.sh:pi_launch_lock_acquire/release`（flock 固定 fd 9）+ `ensure_one` 双检；tmux 用 `9>&-` 不继承 | `test/lib.test.sh` 三格（互斥/重拿/不串目录） |
+| tick 卡死无感知 | unit `WatchdogSec=300` + daemon `systemd-notify WATCHDOG=1` | `grep WatchdogSec` 门禁 |
+| 缺 jq 无限重启 | unit `StartLimitBurst=5/300s` | 同上 |
+| 一个服务三个 timer | 日志轮转并进 daemon（`pi_trim_logs_daily`）；删 trim-logs/limbus-morning 四个旧模板 | `systemd/` 只剩 `pi-auto.service`；gate 断言两个死件不回来 |
+| 宿主耦合写死 | `PI_AUTO_GATEWAY_UNIT` / `PI_AUTO_DAEMON_UNIT` / `PI_AUTO_MAILBOX_SEND` 可覆盖 | `@GATEWAY_UNIT@` 占位 + `daemonUnit` 单测 |
+| 加载源文档失真 | README 改成「看 settings.json packages 指向哪」，本机 = 本仓直跑 | 无（行为本就如此，只修文档） |
+

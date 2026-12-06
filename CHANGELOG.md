@@ -1,5 +1,31 @@
 # CHANGELOG
 
+## 0.11.5 — 2026-12-06
+
+主题：**精简 + 把已知问题收掉**（不是新功能）。三处 unit / 四个耦合点 / 一个竞态。
+
+- **拉起竞态**：`ensure_one` 只有 TOCTOU —— daemon tick 与人工 `pi-auto sync` 同时判「没有活会话」时
+  双拉起（撞名那次 rc!=0 报 ALERT；`respawn-pane -k` 甚至会杀掉刚起的新 pane）。现在按目录拿
+  `flock`（固定 fd 9，`state/pi-auto/.locks/launch-<slug>.lock`），拿到锁**再查一次**活会话；
+  `pi_tmux_up` 起 tmux 时用 `9>&-` 不把锁 fd 交给常驻的 tmux server（否则拉起方暴毙 ⇒ 锁被永久占住，
+  之后静默不再拉起）。`ensure_one` 拆成「闸门（快路径）」+ `ensure_one_launch`（锁内实际拉起）。
+- **自监控**：unit 加 `WatchdogSec=300` + `NotifyAccess=all`，daemon 启动 `systemd-notify --ready`、
+  每 tick 发 `WATCHDOG=1`（不在 systemd 下时静默跳过）。tick 循环卡死不再"看起来还活着"。
+- **启动风暴熔断**：`StartLimitIntervalSec=300` + `StartLimitBurst=5`。缺 jq 时 `pi_require_jq` 的非 0
+  退出原来会每 30s 无限重启，现在 5 次内进 `failed`。
+- **systemd 目录精简（4 → 1 个模板）**：删 `pi-auto-trim-logs.{service,timer}`（日志轮转并进 daemon：
+  `pi_trim_logs_daily` 每天一次，marker `state/pi-auto/.trim-<日期>`）与 `pi-limbus-morning.{service,timer}`
+  （2026-12-05 一次性件，早已跑完）。`pi-auto service install` 会顺手 `disable --now` 并删掉这四个旧 unit。
+  轮转实现从 `scripts/trim-logs.sh` 收进 `lib.sh:pi_trim_logs`（脚本变成 6 行手动入口），npm 包也多发了 `scripts/`。
+- **写死的耦合点改成可通过环境变量覆盖**：
+  `PI_AUTO_GATEWAY_UNIT`（默认 `litellm-proxy.service`；空/`off` = unit 不写 `After/Wants`），
+  `PI_AUTO_DAEMON_UNIT`（底栏体检/首访提醒的 unit 名），`PI_AUTO_MAILBOX_SEND`（`mailbox-send` 路径）。
+- **文档纠错**：README 说"本机实际加载 npm 包"已过时——本机 `settings.json` 指向本仓、service `ExecStart`
+  也指向本仓，改完即生效；残留的 `node_modules/pi-auto-unattended@0.9.4` 已从本机移除。
+  一次性定时任务改写「第一选择是内置 `schedule once`」，不再教人装 systemd timer。
+- 门禁：`test/lib.test.sh` 增四组（同目录锁互斥/释放重拿/不串目录；轮转跨天截断+快照+当日不动+daily marker；
+  unit 模板 `@GATEWAY_UNIT@` 占位/看门狗/熔断/无写死网关；退役模板已删），`test/pi-auto.test.mjs` 增 `daemonUnit`。
+
 ## 0.11.4 — 2026-12-06
 
 主题：**预约的时间语义**（「有时候莫名其妙就唤起了」）。两处都是判据太宽，不是调度器坏。

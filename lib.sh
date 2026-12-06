@@ -624,8 +624,8 @@ pi_prompt_build() { # <项目需求> [今日补充]
 
 # ---- 消息：唯一通道是 pi-mailbox（不在这里实现注入）-----------------------
 pi_mailbox_send() { # <目录> <消息>；0 = 至少投给一个在线会话
-  local dir="$1" msg="$2" bin="$HOME/.pi/agent/bin/mailbox-send" out
-  [ -x "$bin" ] || { pi_alert ALERT "mailbox-send 不存在"; return 1; }
+  local dir="$1" msg="$2" bin="${PI_AUTO_MAILBOX_SEND:-$HOME/.pi/agent/bin/mailbox-send}" out
+  [ -x "$bin" ] || { pi_alert ALERT "mailbox-send 不存在（$bin）"; return 1; }
   out="$(MAILBOX_FROM="pi-auto" timeout -k 5 20 "$bin" -C "$dir" --include-boot "$msg" 2>&1)" || {
     pi_alert ALERT "mailbox 投递失败（$dir）：$out"; return 1; }
   printf '%s\n' "$out" | grep -q '^\[mailbox\] →' || {
@@ -633,22 +633,58 @@ pi_mailbox_send() { # <目录> <消息>；0 = 至少投给一个在线会话
   printf '[%s] MSG %s ← %s\n' "$(date '+%F %T')" "$dir" "$(printf '%s' "$msg" | head -c 160)" | tee -a "$PI_AUTO_ALERTS"
 }
 
+# ---- 拉起互斥：daemon tick 与人工 `pi-auto sync` 可能同时判「没有活会话」----
+# 双检锁：先不加锁查一次活会话（快路径，绝大多数 tick 走这里），确实要拉起时才拿锁再查一次。
+# 没有它时两次 sync 会同时进 pi_tmux_up：撞名的那次 rc!=0 报一堆 ALERT，respawn-pane -k 甚至会
+# 杀掉刚起的新 pane。
+# 锁占固定 fd 9，且 `pi_tmux_up` 起 tmux 时用 `9>&-` 把它关掉：tmux server 是常驻进程，
+# 若继承这个 fd，拉起方一旦在 spawn 后暴毙，锁就会被共享的 open file description 永久占住
+# （之后每次 -n 都失败 ⇒ 静默不再拉起）。
+PI_AUTO_LOCK_FD=""
+pi_launch_lock_acquire() { # <目录>；0 = 拿到锁（或本来就持有），1 = 别人正在拉起
+  local f
+  [ -n "$PI_AUTO_LOCK_FD" ] && return 0
+  mkdir -p "$PI_AUTO_STATE_DIR/.locks" 2>/dev/null || return 0
+  f="$PI_AUTO_STATE_DIR/.locks/launch-$(pi_slug_for "$1").lock"
+  exec 9>"$f" 2>/dev/null || return 0
+  if ! flock -n 9; then
+    exec 9>&-
+    return 1
+  fi
+  PI_AUTO_LOCK_FD="9"
+  return 0
+}
+pi_launch_lock_release() {
+  [ -n "$PI_AUTO_LOCK_FD" ] || return 0
+  flock -u 9 2>/dev/null || true
+  exec 9>&-
+  PI_AUTO_LOCK_FD=""
+}
+
 # ---- 拉起会话（唯一实现）--------------------------------------------------
-pi_tmux_up() { # <会话> <目录> <首条消息>
+pi_tmux_up() { # <会话> <目录> <首条消息>；调用方可能持有拉起锁（fd 9）⇒ 不传给 tmux
   local s="$1" dir="$2" msg="$3" rc=0
-  if tmux has-session -t "$s" 2>/dev/null; then
-    tmux respawn-pane -k -t "$s:" -c "$dir" -- "$PI_AUTO_HOME/agent-wrapper.sh" --approve --name "$s" "$msg" || rc=$?
+  if [ -n "${PI_AUTO_LOCK_FD:-}" ]; then
+    _pi_tmux_spawn "$s" "$dir" "$msg" 9>&- || rc=$?
   else
-    tmux new-session -d -s "$s" -c "$dir" -- "$PI_AUTO_HOME/agent-wrapper.sh" --approve --name "$s" "$msg" || rc=$?
-    if [ "$rc" -eq 0 ]; then
-      tmux set-option -t "$s" history-limit 50000
-      tmux set-option -w -t "$s:" remain-on-exit on
-      tmux set-option -t "$s" destroy-unattached off
-    fi
+    _pi_tmux_spawn "$s" "$dir" "$msg" || rc=$?
   fi
   [ "$rc" -eq 0 ] || return "$rc"
   tmux pipe-pane -t "$s:" "exec '$PI_AUTO_HOME/ansi-strip' >> '$PI_AUTO_LOG_DIR/$s.log'"
   pi_state_init "$s" "$dir" "$PI_AUTO_TAG"
+  return 0
+}
+
+_pi_tmux_spawn() { # <会话> <目录> <首条消息>
+  local s="$1" dir="$2" msg="$3"
+  if tmux has-session -t "$s" 2>/dev/null; then
+    tmux respawn-pane -k -t "$s:" -c "$dir" -- "$PI_AUTO_HOME/agent-wrapper.sh" --approve --name "$s" "$msg"
+    return $?
+  fi
+  tmux new-session -d -s "$s" -c "$dir" -- "$PI_AUTO_HOME/agent-wrapper.sh" --approve --name "$s" "$msg" || return $?
+  tmux set-option -t "$s" history-limit 50000
+  tmux set-option -w -t "$s:" remain-on-exit on
+  tmux set-option -t "$s" destroy-unattached off
   return 0
 }
 
@@ -806,6 +842,48 @@ pi_timer_list() { # <pid> → id <TAB> 到点 <TAB> 来源 <TAB> 备注
 }
 
 # ---- 清理 ------------------------------------------------------------------
+# ---- 日志轮转（原 scripts/trim-logs.sh；2026-12-06 收进 lib.sh，daemon tick 每天跑一次）----
+# 不用 logrotate：日志由 `tmux pipe-pane 'exec ansi-strip >> <log>'` 持有 fd 追加写（O_APPEND），
+# rename+create 会把写者留在旧 inode 上；这里用「gzip 快照 → 原地截断」，写者截断后自动从新 EOF 继续。
+# 判据：体量 > MAX_MB，或最后修改日不是今天。
+#   pi_trim_logs [--dry-run]        直接扫日志目录；LOG_DIR 可只处理一个（测试用）
+#   pi_trim_logs_daily              每天最多一次（daemon tick 调）
+pi_trim_logs() {
+  local dry=0 max_mb="${MAX_MB:-32}" keep_days="${KEEP_DAYS:-14}" dir dirs=() today stamp f size_mb mday dest n=0
+  [ "${1:-}" = "--dry-run" ] && dry=1
+  today="$(date +%F)"; stamp="$(date +%F_%H%M%S)"
+  if [ -n "${LOG_DIR:-}" ]; then dirs=("$LOG_DIR"); else dirs=("$PI_AUTO_LOG_DIR" "$PI_AUTO_STATE_DIR/logs"); fi
+  for dir in "${dirs[@]}"; do
+    [ -d "$dir" ] || continue
+    [ "$dry" = 1 ] || mkdir -p "$dir/archive" 2>/dev/null
+    while IFS= read -r -d '' f; do
+      size_mb=$(( $(stat -c %s "$f" 2>/dev/null || echo 0) / 1024 / 1024 ))
+      mday="$(date -r "$f" +%F 2>/dev/null || echo missing)"
+      [ "$size_mb" -lt "$max_mb" ] && [ "$mday" = "$today" ] && continue
+      dest="$dir/archive/$(basename "$f" .log)-$stamp.log.gz"
+      if [ "$dry" = 1 ]; then
+        printf '[dry] %s %sMB last=%s → %s\n' "$f" "$size_mb" "$mday" "$(basename "$dest")"
+      else
+        gzip -9 -c "$f" >"$dest" 2>/dev/null && : >"$f" && printf '[trim] %s %sMB last=%s → %s\n' "$(basename "$f")" "$size_mb" "$mday" "$(basename "$dest")"
+      fi
+      n=$((n + 1))
+    done < <(find "$dir" -maxdepth 1 -type f -name '*.log' -print0 2>/dev/null)
+    [ "$dry" = 1 ] && continue
+    find "$dir/archive" -maxdepth 1 -type f \( -name '*.log.gz' -o -name '*.log' \) -mtime +"$keep_days" -delete 2>/dev/null || true
+    find "$dir/archive" -maxdepth 1 -type f -name '*.log' -mtime +1 -exec gzip -9 -f {} + 2>/dev/null || true
+  done
+  printf '[trim] 轮转 %s 个活动日志%s\n' "$n" "$([ "$dry" = 1 ] && echo '（dry-run）')"
+  return 0
+}
+
+pi_trim_logs_daily() { # 每天最多一次（tick 里调；失败不阻塞 sync）
+  local marker="$PI_AUTO_STATE_DIR/.trim-$(date +%F)"
+  [ -e "$marker" ] && return 0
+  pi_trim_logs >>"$PI_AUTO_LOG_DIR/trim.log" 2>&1 || true
+  : >"$marker" 2>/dev/null
+  return 0
+}
+
 pi_cleanup() {
   local f pid
   for f in "$PI_AUTO_AGENT_STATE"/session-*.json; do
