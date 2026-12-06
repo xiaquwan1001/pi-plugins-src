@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 0.12.0 — 2026-12-06
 
 - **换会话不再抹掉会话状态**：`/new`、交接换会话、`/reload` 只 reload 扩展实例（pid 与 cwd 不变），
   模块级状态随之重建 ⇒ 原来 `session_start` 直接 touch，把 `renewDone`/`renewCount`/15s 去抖与 10min 冷却/

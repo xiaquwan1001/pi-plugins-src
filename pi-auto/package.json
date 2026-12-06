@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-unattended",
-  "version": "0.11.6",
+  "version": "0.12.0",
   "description": "Unattended Pi sessions without a loop: idle-timeout nudge via pi-mailbox (bounded per day), context-threshold handoff reminder, agent/TUI/CLI timers (auto_timer, /timer, pi-auto timer), timed schedules, and a systemd daemon that keeps one agent per selected folder alive plus a nightly 'wrap up' reminder.",
   "keywords": [
     "pi-package",

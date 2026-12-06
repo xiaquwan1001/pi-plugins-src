@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-06
 
 - Fix (unattended gate covers pi-auto's own path): the `pi-subagents` patch precondition was keyed only on
   `PI_AUTO_HANDOFF=auto`, but `auto_switch handoff` swaps an unattended session without setting it. New

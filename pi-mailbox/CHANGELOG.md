@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-06
 
 - **读方语义 7（换会话扣旧 handoff 件）**：`session_start` 且 `reason ∈ {"new","fork"}` 时，把本收件箱里
   `from==="pi-auto" && kind==="handoff"` 的件改名 `.stale` 并记 `logs/dropped.log`
