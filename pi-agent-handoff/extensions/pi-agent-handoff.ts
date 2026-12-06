@@ -20,9 +20,11 @@
  * Boundaries:
  *   - Session replacement only happens in `ctx.mode === "tui"`; print/RPC modes get a clear error.
  *   - Subagent child processes do not register the tool (a child must never replace the parent).
- *   - One handoff per run, 15 s debounce, brief between `minBriefChars` and 32 KiB.
- *   - A session swap drops this process's scheduled continuations and foreground subagent bindings;
- *     background async subagents follow the work if `pi-subagents` lets them (see below).
+ *   - One handoff per run, 15 s debounce, brief between `minBriefChars` and 32 KiB — on both the tool and
+ *     the `/handoff-new` command channel (pi-auto dispatches the command itself).
+ *   - A session swap drops foreground commands and subagent bindings; disk-backed `pi-auto` timers and
+ *     background commands live in the same process (same pid) and keep waking the replacement session.
+ *     Background async subagents follow the work if `pi-subagents` lets them (see below).
  *
  * `pi-subagents` bridge: its session switch guard pops a TUI select ("Stay here / Switch and take the
  * work / Switch and leave the work here") whenever background subagent work exists. TUI has no
@@ -41,6 +43,7 @@ const AGENT_DIR = process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedi
 const STATE_DIR = path.join(AGENT_DIR, "state", "agent-handoff");
 const BRIEF_DIR = path.join(STATE_DIR, "briefs");
 const CONFIG_FILE = process.env.PI_AGENT_HANDOFF_CONFIG?.trim() || path.join(AGENT_DIR, "agent-handoff.json");
+const LAST_HANDOFF_FILE = path.join(STATE_DIR, "last-handoff.json");
 const SUBAGENTS_BUNDLE_DIR = path.join(AGENT_DIR, "npm", "node_modules", "pi-subagents", "bundle");
 const PATCH_MARK = "pi-switch-policy patch";
 
@@ -52,8 +55,10 @@ const SWITCH_POLICIES = ["ask", "take", "leave", "stay"] as const;
 
 const LOOP_HINT =
 	"\n\n---\n(This session was created by a handoff from the previous session; the brief above is the task. " +
-	"If you need more autonomous rounds, keep the auto switch on yourself (`auto_switch`). Any continuation " +
-	"scheduled in the previous session died with it.)";
+	"If you need more autonomous rounds, keep the auto switch on yourself (`auto_switch`). Disk-backed timers " +
+	"and background commands (pi-auto `auto_timer` / `auto_bg`) live in the process under the same pid, so they " +
+	"survive the swap and can still wake you; foreground commands and subagent bindings ended with the previous " +
+	"session.)";
 
 export type HandoffConfig = {
 	/** `ask` keeps pi-subagents' select; anything else answers it without a prompt. */
@@ -87,6 +92,61 @@ type Pending = {
 let pending: Pending | undefined;
 let usedThisRun = false;
 let lastHandoffAt = 0;
+
+/**
+ * 上次真正开始换会话的时刻（去抖时钟）。
+ *
+ * 模块级 `lastHandoffAt` 只在**同一个扩展实例**里有效，而换会话（`/new`、交接本身、`/reload`）会重新
+ * 实例化扩展 ⇒ 新实例从 0 起算，15 s 去抖对「刚换完会话马上再交接」等于不存在（交接 ping-pong）。
+ * 所以把这一刻同时落盘到 `<agentDir>/state/agent-handoff/last-handoff.json`：
+ * `{ at: ISO, fromPid, sessionId, cwd }`。读写失败一律当没有（写失败不影响交接，读失败就是 0）。
+ *
+ * `cwd` 是判据的一部分：一个 agentDir 会被多个项目共用，换到另一个项目后 15 s 内的**首次**交接不该被
+ * 上一个项目的记录挡住。所以读回时只采纳 `cwd` 与当前 `ctx.cwd` 相同的记录（没有 `cwd` 的旧记录仍算
+ * 全局约束）；别的项目的记录留在文件里不删 —— 那个项目下次启动还要用它去抖自己。
+ */
+type LastHandoffRecord = { at?: unknown; cwd?: unknown };
+
+function readLastHandoffRecord(): LastHandoffRecord | undefined {
+	try {
+		return JSON.parse(fs.readFileSync(LAST_HANDOFF_FILE, "utf8")) as LastHandoffRecord;
+	} catch {
+		return undefined;
+	}
+}
+
+function readLastHandoffAt(cwd: string): number {
+	const raw = readLastHandoffRecord();
+	if (!raw) return 0;
+	if (typeof raw.cwd === "string" && raw.cwd && raw.cwd !== cwd) return 0;
+	const at = Date.parse(String(raw.at ?? ""));
+	return Number.isFinite(at) ? at : 0;
+}
+
+/** 同时落内存与磁盘（`at === 0` = 本 cwd 回滚到无记录：只删本 cwd 那条，别的项目的记录留着）。 */
+function stampLastHandoff(at: number, sessionId: string, cwd: string): void {
+	lastHandoffAt = at;
+	try {
+		if (!at) {
+			const raw = readLastHandoffRecord();
+			const foreign = typeof raw?.cwd === "string" && raw.cwd !== "" && raw.cwd !== cwd;
+			if (!foreign) fs.rmSync(LAST_HANDOFF_FILE, { force: true });
+			return;
+		}
+		fs.mkdirSync(STATE_DIR, { recursive: true });
+		fs.writeFileSync(
+			LAST_HANDOFF_FILE,
+			`${JSON.stringify({ at: new Date(at).toISOString(), fromPid: process.pid, sessionId, cwd }, null, 2)}\n`,
+		);
+	} catch {
+		/* 写不进去就少一层跨会话去抖，不阻断交接 */
+	}
+}
+
+/** 去抖基线：内存值与磁盘值里的**最新者**（换过会话的实例也要认上一次交接；只认同 cwd 的记录）。 */
+function lastHandoffClock(cwd: string): number {
+	return Math.max(lastHandoffAt, readLastHandoffAt(cwd));
+}
 
 function inChildProcess(): boolean {
 	const depth = (v: string | undefined) => Number(v ?? "") >= 1;
@@ -204,7 +264,7 @@ export function subagentsPatchState(bundleDir: string = SUBAGENTS_BUNDLE_DIR): "
 }
 
 /**
- * Can an unattended handoff (`PI_AUTO_HANDOFF=auto`, nobody at the TUI) proceed with this patch state?
+ * Can an unattended handoff (nobody at the TUI — see `unattended()`) proceed with this patch state?
  * This is a hard precondition, not a warning: without the patch the switch guard pops a TUI select
  * with no timeout and the replacement session never starts, so the run would hang instead of fail.
  */
@@ -226,9 +286,27 @@ function inAutoMode(): boolean {
 	return (process.env.PI_AUTO_HANDOFF ?? "").trim().toLowerCase() === "auto";
 }
 
+/**
+ * The boot markers pi-auto's runner injects; same source as `pi-auto/src/contract/paths.ts:isBootSession`.
+ * Any of them means an orchestrator launched this session, so nobody is at the TUI even when
+ * `PI_AUTO_HANDOFF` was never set (`auto_switch handoff` does not set it).
+ */
+const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"] as const;
+
+export function isBootSession(env: NodeJS.ProcessEnv = process.env): boolean {
+	return BOOT_ENV.some((name) => Boolean(env[name]?.trim()));
+}
+
+/** Nobody is at the TUI: pi-auto's own handoff mode, or a boot-marked (orchestrator-launched) session. */
+function unattended(): boolean {
+	return inAutoMode() || isBootSession();
+}
+
+const UNATTENDED_LABEL = "PI_AUTO_HANDOFF=auto or a pi-auto boot session";
+
 /** Readiness gate applied at the two places a handoff actually starts. */
 function autoReadiness(): { ok: true } | { ok: false; reason: string } {
-	return inAutoMode() ? handoffAutoReadiness(subagentsPatchState()) : { ok: true };
+	return unattended() ? handoffAutoReadiness(subagentsPatchState()) : { ok: true };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -265,7 +343,7 @@ export default function (pi: ExtensionAPI) {
 			if (!readiness.ok) {
 				// Hard precondition (D5): fall back to remind instead of starting a handoff that cannot finish.
 				return fail(
-					`Unattended handoff (PI_AUTO_HANDOFF=auto) is blocked: ${readiness.reason} ` +
+					`Unattended handoff (${UNATTENDED_LABEL}) is blocked: ${readiness.reason} ` +
 						"Falling back to remind mode: write the brief yourself and hand off with a human present, or patch and retry.",
 				);
 			}
@@ -281,13 +359,13 @@ export default function (pi: ExtensionAPI) {
 				return fail(`session_handoff needs an interactive session (current mode=${ctx.mode}); session replacement is TUI-only.`);
 			}
 			if (usedThisRun) return fail("A handoff already happened in this run; refusing a second one (no session ping-pong).");
-			if (Date.now() - lastHandoffAt < DEBOUNCE_MS) {
+			if (Date.now() - lastHandoffClock(ctx.cwd) < DEBOUNCE_MS) {
 				return fail(`Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`);
 			}
 
-			const debounceBefore = lastHandoffAt;
+			const debounceBefore = lastHandoffClock(ctx.cwd);
 			usedThisRun = true;
-			lastHandoffAt = Date.now();
+			stampLastHandoff(Date.now(), ctx.sessionManager.getSessionId(), ctx.cwd);
 			const briefFile = saveBrief(brief, {
 				sessionId: ctx.sessionManager.getSessionId(),
 				sessionFile: ctx.sessionManager.getSessionFile(),
@@ -311,9 +389,27 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("handoff-new", {
 		description: "Hand the work to a fresh session: /handoff-new [brief text] (no argument = the brief the model just wrote)",
 		handler: async (args, ctx) => {
-			const text = args.trim() || pending?.brief || "";
+			const typed = args.trim();
+			// The tool stamps the debounce clock when it records the brief and then dispatches this command itself:
+			// that dispatch *is* the recorded attempt, so it must not be refused by its own stamp. A brief that
+			// arrives any other way (a model typing /handoff-new, pi-auto dispatching its own text) is a second
+			// handoff request and has to clear the window — otherwise two dispatchers swap the session twice.
+			const attempt = pending;
+			const replay = Boolean(attempt) && !typed;
+			const text = typed || attempt?.brief || "";
 			if (!text) {
 				ctx.ui.notify("No brief available: call the session_handoff tool first, or pass /handoff-new <brief text>", "error");
+				return;
+			}
+			if (Buffer.byteLength(text, "utf8") > MAX_BRIEF_BYTES) {
+				ctx.ui.notify(
+					`Brief is too large (> ${MAX_BRIEF_BYTES / 1024} KiB); refusing. Write the long part to a file and reference its path.`,
+					"error",
+				);
+				return;
+			}
+			if (!replay && Date.now() - lastHandoffClock(ctx.cwd) < DEBOUNCE_MS) {
+				ctx.ui.notify(`Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`, "error");
 				return;
 			}
 			if (ctx.mode !== "tui") {
@@ -323,7 +419,7 @@ export default function (pi: ExtensionAPI) {
 			const readiness = autoReadiness();
 			if (!readiness.ok) {
 				ctx.ui.notify(
-					`Handoff blocked (PI_AUTO_HANDOFF=auto): ${readiness.reason} Staying in this session; fix it and retry, or hand off with a human present.`,
+					`Handoff blocked (${UNATTENDED_LABEL}): ${readiness.reason} Staying in this session; fix it and retry, or hand off with a human present.`,
 					"error",
 				);
 				return;
@@ -336,16 +432,16 @@ export default function (pi: ExtensionAPI) {
 			// receives it, and the model can only get "already happened" (or "less than 15s") if it retries
 			// (an unattended run stalls silently). The clock baseline comes from the attempt itself: the tool
 			// stamped it when the brief was recorded, which is earlier than this point.
-			const attempt = pending;
 			const goal = attempt?.goal;
-			const previousLastHandoffAt = attempt?.debounceBefore ?? lastHandoffAt;
+			const previousLastHandoffAt = attempt?.debounceBefore ?? lastHandoffClock(ctx.cwd);
 			pending = undefined;
-			lastHandoffAt = Date.now();
+			stampLastHandoff(Date.now(), ctx.sessionManager.getSessionId(), ctx.cwd);
 			const kickoff = buildKickoff(text, goal);
 			const rollback = () => {
 				pending = attempt;
 				usedThisRun = false;
-				lastHandoffAt = previousLastHandoffAt;
+				// 回滚也要落到磁盘上：否则新实例（或下次读回）看见的还是「刚换过会话」，重试要白等 15 s
+				stampLastHandoff(previousLastHandoffAt, ctx.sessionManager.getSessionId(), ctx.cwd);
 			};
 
 			try {
@@ -389,12 +485,14 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		// 换会话会 reload 本扩展：去抖时钟的初值取自磁盘（上一次交接真正开始的时刻），不只是 0
+		lastHandoffAt = lastHandoffClock(ctx.cwd);
 		applySwitchPolicy();
 		const patchState = subagentsPatchState();
 		if (patchState !== "patched") {
 			const readiness = handoffAutoReadiness(patchState);
-			const lead = inAutoMode()
-				? "PI_AUTO_HANDOFF=auto is blocked until the pi-subagents patch is in place:"
+			const lead = unattended()
+				? `Unattended handoff (${UNATTENDED_LABEL}) is blocked until the pi-subagents patch is in place:`
 				: "an unattended handoff can block on the pi-subagents switch guard:";
 			try {
 				ctx.ui.notify(`${lead} ${readiness.reason}`, "warning");

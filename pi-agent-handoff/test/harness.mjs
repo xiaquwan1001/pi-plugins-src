@@ -141,6 +141,19 @@ export function makeAgentDir() {
 		writeConfig(config) {
 			writeFileSync(join(dir, "agent-handoff.json"), JSON.stringify(config));
 		},
+		/**
+		 * 预写「上一次交接真正开始的时刻」（路径与扩展的 `<agentDir>/state/agent-handoff/` 同源）。
+		 * `cwd` 不传 = 旧记录（文件里没有 cwd ⇒ 扩展当全局约束）。
+		 */
+		writeLastHandoff(at, { cwd } = {}) {
+			const stateDir = join(dir, "state", "agent-handoff");
+			mkdirSync(stateDir, { recursive: true });
+			const file = join(stateDir, "last-handoff.json");
+			const record = { at: new Date(at).toISOString(), fromPid: 1, sessionId: "previous-session" };
+			if (cwd) record.cwd = cwd;
+			writeFileSync(file, JSON.stringify(record));
+			return file;
+		},
 		writeBundle(name, body) {
 			const bundleDir = join(dir, "npm", "node_modules", "pi-subagents", "bundle");
 			mkdirSync(bundleDir, { recursive: true });
@@ -153,6 +166,9 @@ export function makeAgentDir() {
 	};
 }
 
+/** The boot markers that make a session unattended (same source as `pi-auto/src/contract/paths.ts`). */
+export const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
+
 /** Clears the env vars the extension mirrors its config into, so tests do not leak state. */
 export function clearSwitchEnv() {
 	for (const name of [
@@ -163,6 +179,7 @@ export function clearSwitchEnv() {
 		"PI_AGENT_HANDOFF_CONFIG",
 		"PI_CODING_AGENT_DIR",
 		"PI_AUTO_HANDOFF",
+		...BOOT_ENV,
 	]) {
 		delete process.env[name];
 	}

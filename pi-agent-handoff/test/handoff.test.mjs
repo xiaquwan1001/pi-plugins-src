@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import test from "node:test";
 
-import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
+import { join } from "node:path";
+
+import { BOOT_ENV, clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
 	"Ship the release notes for pi-agent-handoff 0.1.0: read /home/me/pi-agent-handoff/CHANGELOG.md, " +
@@ -151,6 +153,60 @@ test("command without a brief fails loudly and does not switch", async () => {
 		await host.command("");
 		assert.match(host.notes.at(-1).message, /No brief available/);
 		assert.equal(host.calls.newSession.length, 0);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("the /handoff-new channel refuses a brief above 32 KiB and points at the file escape hatch", async () => {
+	const { agent, host } = await setup();
+	try {
+		await host.command("x".repeat(40 * 1024));
+		assert.equal(host.calls.newSession.length, 0, "no session swap");
+		assert.equal(host.notes.at(-1).kind, "error");
+		assert.match(host.notes.at(-1).message, /too large/);
+		assert.match(host.notes.at(-1).message, /reference its path/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("the /handoff-new channel debounces: two dispatches 15 s apart are one handoff, not two swaps", async () => {
+	const { agent, host } = await setup();
+	const brief = "brief for a pi-auto style dispatch, long enough to pass the size checks";
+	try {
+		await host.command(brief);
+		assert.equal(host.calls.newSession.length, 1, "the first dispatch swaps");
+		assert.equal(host.calls.sendUserMessage.length, 1);
+
+		// pi-auto dispatches its own /handoff-new (or a model types one) right after: a second swap would
+		// replace the session the first dispatch just created.
+		await host.command(brief);
+		assert.equal(host.calls.newSession.length, 1, "the second dispatch must not swap again");
+		assert.equal(host.notes.at(-1).kind, "error");
+		assert.match(host.notes.at(-1).message, /since the last handoff/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("a typed /handoff-new cannot swap while the tool's recorded attempt is pending (dual dispatch)", async () => {
+	const { agent, host } = await setup();
+	try {
+		await host.tool({ brief: BRIEF });
+		assert.equal(host.calls.newSession.length, 0);
+
+		await host.command("a different brief typed by someone else, long enough to be accepted");
+		assert.equal(host.calls.newSession.length, 0, "the tool's attempt stamped the debounce clock");
+		assert.match(host.notes.at(-1).message, /since the last handoff/);
+
+		// The dispatch of the recorded attempt itself is that same handoff, so it still goes through once.
+		await host.command("");
+		assert.equal(host.calls.newSession.length, 1);
+		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -473,6 +529,224 @@ test("auto mode is satisfied once the bundle is patched", async () => {
 		assert.equal(result.terminate, true);
 	} finally {
 		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+// ---------------------------------------------------------------- unattended (boot-marked session)
+
+const UNPATCHED = "function createSessionSwitchGuard(deps) {}";
+
+test("isBootSession: any of the four pi-auto boot markers means nobody is at the TUI", async () => {
+	const agent = makeAgentDir();
+	try {
+		const mod = await loadExtension(agent.dir);
+		for (const name of BOOT_ENV) {
+			assert.equal(mod.isBootSession({ [name]: "/run/1" }), true, name);
+			assert.equal(mod.isBootSession({ [name]: "   " }), false, `${name} blank is not a marker`);
+		}
+		assert.equal(mod.isBootSession({}), false);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("boot session without PI_AUTO_HANDOFF: the tool refuses with the reason", async () => {
+	const { agent, mod, host } = await setup({ bundle: UNPATCHED });
+	process.env.PI_AUTO_SESSION_ID = "boot-session-1";
+	try {
+		assert.equal(process.env.PI_AUTO_HANDOFF, undefined, "the boot marker alone must be enough");
+		assert.equal(mod.isBootSession(), true);
+		const blocked = await host.tool({ brief: BRIEF });
+		assert.equal(blocked.isError, true);
+		assert.match(blocked.content[0].text, /boot session/);
+		assert.match(blocked.content[0].text, /unpatched/);
+		assert.equal(host.calls.newSession.length, 0);
+		assert.equal(host.sent.length, 0, "no kickoff message");
+
+		// The blocked attempt must not consume the one-handoff-per-run budget or the debounce clock.
+		delete process.env.PI_AUTO_SESSION_ID;
+		const allowed = await host.tool({ brief: BRIEF });
+		assert.equal(allowed.isError, undefined);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("boot session without PI_AUTO_HANDOFF: /handoff-new notifies the reason and never swaps", async () => {
+	const { agent, host } = await setup({ bundle: UNPATCHED });
+	process.env.PI_RUN_DIR = "/tmp/pi-run/1";
+	try {
+		await host.command(BRIEF);
+		assert.equal(host.calls.newSession.length, 0, "no session swap");
+		assert.equal(host.notes.at(-1).kind, "error");
+		assert.match(host.notes.at(-1).message, /boot session/);
+		assert.match(host.notes.at(-1).message, /pi-agent-handoff-patch/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("boot session: the session_start warning uses the boot criterion too", async () => {
+	const { agent, host } = await setup({ bundle: UNPATCHED });
+	process.env.PI_GUARD_DIR = "/tmp/pi-guard/1";
+	try {
+		await host.emit("session_start", {}, host.newCtx());
+		assert.equal(host.notes.at(-1).kind, "warning");
+		assert.match(host.notes.at(-1).message, /boot session/);
+		assert.match(host.notes.at(-1).message, /unpatched/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+// ------------------------------------------------- 跨会话去抖（last-handoff.json）
+
+/**
+ * 与 `setup()` 相同，但先预写「上一次交接真正开始的时刻」再加载扩展 —— 模拟「刚换完会话，
+ * 扩展实例是新的一份」：模块级 `lastHandoffAt` 归零，只有磁盘上的 `last-handoff.json` 能拦住 ping-pong。
+ * `prewrittenCwd` 是**记录里**的 cwd（哪个项目交接过）；`options.cwd` 是当前会话的 cwd。
+ */
+async function setupAfterHandoff(at, options = {}, prewrittenCwd) {
+	const agent = makeAgentDir();
+	const file = agent.writeLastHandoff(at, { cwd: prewrittenCwd });
+	const mod = await loadExtension(agent.dir);
+	const host = createHost((pi) => mod.default(pi), options);
+	return { agent, host, file };
+}
+
+test("跨换会话去抖：磁盘上刚写过 last-handoff.json ⇒ 新实例的 tool 与 command 都被拒", async () => {
+	const { agent, host } = await setupAfterHandoff(Date.now());
+	try {
+		// 还没 session_start：这个实例的模块级时钟是 0，只有磁盘上的 last-handoff.json 能拦住它
+		const viaTool = await host.tool({ brief: BRIEF });
+		assert.equal(viaTool.isError, true, "刚换完会话，新实例的 tool 不许再交接");
+		assert.match(viaTool.content[0].text, /since the last handoff/);
+		assert.equal(host.sent.length, 0, "被拒的 tool 不派发 /handoff-new");
+
+		// 换完会话的 session_start 也要把磁盘值读回成初值：命令通道靠它去抖
+		await host.emit("session_start", {}, host.newCtx());
+		await host.command("a brief typed into the command channel, long enough to pass the size checks");
+		assert.equal(host.calls.newSession.length, 0, "命令通道同样不许换会话");
+		assert.equal(host.notes.at(-1).kind, "error");
+		assert.match(host.notes.at(-1).message, /since the last handoff/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("跨换会话去抖：磁盘上是 now-16s ⇒ 新实例的 tool 与 command 都放行（不等真时间）", async () => {
+	const tool = await setupAfterHandoff(Date.now() - 16_000);
+	try {
+		// 同样先不经 session_start：磁盘上那条已出窗口 ⇒ 直接放行
+		const result = await tool.host.tool({ brief: BRIEF });
+		assert.equal(result.isError, undefined, `16 s 前那次交接已出窗口：${result.content?.[0]?.text}`);
+		assert.equal(result.terminate, true);
+		assert.equal(
+			Date.parse(JSON.parse(readFileSync(tool.file, "utf8")).at) >= Date.now() - 1000,
+			true,
+			"这次尝试要把新的时刻写回磁盘",
+		);
+	} finally {
+		tool.agent.cleanup();
+		clearSwitchEnv();
+	}
+
+	const command = await setupAfterHandoff(Date.now() - 16_000);
+	try {
+		await command.host.emit("session_start", {}, command.host.newCtx());
+		await command.host.command("a brief typed into the command channel, long enough to pass the size checks");
+		assert.equal(command.host.calls.newSession.length, 1, "命令通道也要放行");
+	} finally {
+		command.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("交棒真的开始时落盘 last-handoff.json：{at,fromPid,sessionId,cwd}，at 可解析", async () => {
+	const { agent, host } = await setup();
+	const file = join(agent.dir, "state", "agent-handoff", "last-handoff.json");
+	try {
+		assert.equal(existsSync(file), false, "还没交接过 ⇒ 文件不存在");
+		await host.tool({ brief: BRIEF });
+		await host.emit("agent_settled", {});
+		await host.command("");
+		assert.ok(existsSync(file), "一次成功交棒之后磁盘上必须有 last-handoff.json");
+		const record = JSON.parse(readFileSync(file, "utf8"));
+		assert.equal(Number.isFinite(Date.parse(record.at)), true, `at 必须是可解析的 ISO 时刻：${record.at}`);
+		assert.equal(record.fromPid, process.pid);
+		assert.match(record.sessionId, /^01234567/, "记的是交棒方（旧会话）的 sessionId");
+		assert.equal(record.cwd, "/tmp/work", "cwd 也要落盘：去抖只认同 cwd 的记录");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("last-handoff.json 记 cwd：另一个项目 now 交接过 ⇒ 本项目 tool 与 command 都放行", async () => {
+	const tool = await setupAfterHandoff(Date.now(), { cwd: "/tmp/proj-B" }, "/tmp/proj-A");
+	try {
+		// 同样不经 session_start：内存时钟是 0，能拦住它的只有磁盘记录，而那条记录属于 /tmp/proj-A
+		const result = await tool.host.tool({ brief: BRIEF });
+		assert.equal(result.isError, undefined, `别的项目的记录不许挡本项目的首次交接：${result.content?.[0]?.text}`);
+		assert.equal(result.terminate, true);
+	} finally {
+		tool.agent.cleanup();
+		clearSwitchEnv();
+	}
+
+	const command = await setupAfterHandoff(Date.now(), { cwd: "/tmp/proj-B" }, "/tmp/proj-A");
+	try {
+		await command.host.emit("session_start", {}, command.host.newCtx());
+		await command.host.command("a brief typed into the command channel, long enough to pass the size checks");
+		assert.equal(command.host.calls.newSession.length, 1, "命令通道也要放行（跨项目的记录无约束）");
+	} finally {
+		command.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("last-handoff.json 记 cwd：同项目 now 交接过 ⇒ 照样被 15 s 去抖挡住", async () => {
+	const { agent, host } = await setupAfterHandoff(Date.now(), { cwd: "/tmp/proj-A" }, "/tmp/proj-A");
+	try {
+		const viaTool = await host.tool({ brief: BRIEF });
+		assert.equal(viaTool.isError, true, "同 cwd 的记录就是本项目的去抖基线，仍要拒");
+		assert.match(viaTool.content[0].text, /since the last handoff/);
+		assert.equal(host.sent.length, 0, "被拒的 tool 不派发 /handoff-new");
+
+		await host.emit("session_start", {}, host.newCtx());
+		await host.command("a brief typed into the command channel, long enough to pass the size checks");
+		assert.equal(host.calls.newSession.length, 0, "命令通道同样不许换会话");
+		assert.match(host.notes.at(-1).message, /since the last handoff/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("last-handoff.json 记 cwd：同项目 now-16s ⇒ 已出窗口，tool 与 command 都放行", async () => {
+	const tool = await setupAfterHandoff(Date.now() - 16_000, { cwd: "/tmp/proj-A" }, "/tmp/proj-A");
+	try {
+		const result = await tool.host.tool({ brief: BRIEF });
+		assert.equal(result.isError, undefined, `16 s 前那次交接已出窗口：${result.content?.[0]?.text}`);
+		assert.equal(result.terminate, true);
+	} finally {
+		tool.agent.cleanup();
+		clearSwitchEnv();
+	}
+
+	const command = await setupAfterHandoff(Date.now() - 16_000, { cwd: "/tmp/proj-A" }, "/tmp/proj-A");
+	try {
+		await command.host.emit("session_start", {}, command.host.newCtx());
+		await command.host.command("a brief typed into the command channel, long enough to pass the size checks");
+		assert.equal(command.host.calls.newSession.length, 1, "命令通道也要放行");
+	} finally {
+		command.agent.cleanup();
 		clearSwitchEnv();
 	}
 });

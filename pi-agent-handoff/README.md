@@ -57,7 +57,9 @@ working immediately.
 5. Lineage lands in the new session header (`parentSession`), so `--resume` can walk back.
 
 **Command `/handoff-new [brief text]`** — human entry point; no argument reuses the brief the model
-just wrote.
+just wrote. It is also pi-auto's orchestration entry (`pi-auto` settles and dispatches the same command),
+so both channels sit behind the same gates: TUI-only, the unattended `pi-subagents` patch precondition,
+the 32 KiB brief ceiling and the 15 s debounce.
 
 **Skill `agent-handoff`** — when to hand off, how to write a brief that survives the swap, and what the
 swap drops.
@@ -111,7 +113,10 @@ Backups are kept under `state/agent-handoff/pi-subagents-backup/`.
 
 `pi install npm:pi-subagents` rewrites `node_modules` and therefore wipes the patch. Re-run
 `pi-agent-handoff-patch` afterwards; the extension warns at session start when it sees an unpatched
-guard. Once upstream ships the option, the patcher becomes unnecessary.
+guard. Once upstream ships the option, the patcher becomes unnecessary. The precondition applies to every
+unattended handoff: `PI_AUTO_HANDOFF=auto`, or a session launched by an orchestrator (boot markers
+`PI_AUTO_SESSION_ID` / `PI_BOOT_SESSION_ID` / `PI_RUN_DIR` / `PI_GUARD_DIR`, as pi-auto's
+`auto_switch handoff` does).
 
 ## Security and limits
 
@@ -119,8 +124,10 @@ guard. Once upstream ships the option, the patcher becomes unnecessary.
 - Subagent child processes never register the tool: a child must never replace its parent's session.
 - Briefs are written to disk — treat `state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).
-- A handoff drops this process's scheduled continuations and foreground subagent bindings. Background
-  async subagents follow the work when the bridge above allows it.
+- A handoff drops foreground commands and subagent bindings. Disk-backed timers and background commands
+  (`pi-auto` `auto_timer` / `auto_bg`) live in the same process under the same pid, so they survive the
+  swap and can still wake the replacement session; background async subagents follow the work when the
+  bridge above allows it.
 - The tool cannot be undone: the previous session is not resumed automatically (it stays on disk and in
   `--resume`).
 
