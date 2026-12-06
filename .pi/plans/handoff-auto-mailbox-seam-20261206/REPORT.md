@@ -67,3 +67,9 @@ VERDICT（终验，非产出方）：**APPROVE-WITH-NITS** — 3 条全 CLOSED�
 3. `/handoff-new` 命令通道仍无 `usedThisRun`（>15 s 的第二次派发仍可能再换一次会话）。
 4. mailbox requeue 件要等下一次 drain（4 s POLL 或 session_start）才扣，未加定向重扫。
 5. `lib.test.sh` 剩余窗口在「lib 自己取一次日期 vs 测试取一次」之间，不改 lib 无法消除。
+
+### 延期项（用户 2026-12-06 晚决定）
+
+- `pi-mailbox` `deliverAs` 合并口径（「同批取最新一条」会把 `followUp` 的交接提醒抬成插话）：**暂不动**，
+  已预约 `pi-auto` 明天 07:40 一次性任务 `sch-20261206-3d5686`（dir=pi-plugins），口径改成「合并批里只要
+  有一条 followUp ⇒ 整批 followUp」，含契约 §2/§6、`planDelivery` 实现、4 条用例与 gate 验收。

@@ -43,6 +43,16 @@ PI_AUTO_NO_PROXY="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/1
 
 mkdir -p "$PI_AUTO_LOG_DIR" "$PI_AUTO_STATE_DIR" "$PI_AUTO_AGENT_STATE" "$PI_AUTO_RETIRED_DIR" 2>/dev/null
 
+# 「今天」的唯一口径：所有按天判定的业务逻辑都走这里，注入 PI_AUTO_TODAY（YYYY-MM-DD）即可与系统时钟解耦
+# （测试用：同一轮测试里 lib 与断言各取一次日期时，跨午夜会判到两天）。未设/格式不对则回落到 date +%F。
+# 纯日志/展示行（pi_log、pi_alert、trim 快照文件名）仍直接取系统日期，保持日志可读。
+pi_today() {
+  case "${PI_AUTO_TODAY:-}" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) printf '%s\n' "$PI_AUTO_TODAY" ;;
+    *) date +%F ;;
+  esac
+}
+
 pi_log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$PI_AUTO_RUN_LOG"; }
 pi_alert() { printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "$2" >>"$PI_AUTO_ALERTS"; }
 
@@ -135,7 +145,7 @@ pi_state_set() { # <会话> <字段> <值>
 # 建档 + 日切（launches/lastLaunchAt 每天清零）
 pi_state_init() { # <会话> <目录> <tag>
   local s="$1" dir="$2" tag="$3" f today
-  f="$(pi_state_file "$s")"; today="$(date +%F)"
+  f="$(pi_state_file "$s")"; today="$(pi_today)"
   mkdir -p "$PI_AUTO_STATE_DIR/.locks" 2>/dev/null
   (
     flock 9
@@ -152,7 +162,7 @@ pi_state_init() { # <会话> <目录> <tag>
 pi_session_dir_of() { pi_state_get "$1" dir; }
 
 pi_sessions_today() {
-  local f name today; today="$(date +%F)"
+  local f name today; today="$(pi_today)"
   for f in "$PI_AUTO_STATE_DIR"/*.json; do
     [ -f "$f" ] || continue
     case "${f##*/}" in _*) continue ;; esac
@@ -173,7 +183,7 @@ pi_renew_match() { # <目录> <状态文件> [支]；0 = 命中。<支>：dead�
   #         递一条 nudge 让它重试/收工；打过 renewNudgeAt 就只做这一次；上一次投递失败过的
   #         （renewNudgeFailAt）在一个 stall 窗口内不再重试（否则每 tick 一次 ALERT）。
   local dir="$1" f="$2" branch="${3:-dead}" pid day stall upd upd_s now_s failat fail_s
-  day="$(date +%F)"
+  day="$(pi_today)"
   jq -e --arg d "$dir" --arg day "$day" '
     (.cwd==$d) and (.phase=="renew") and ((.renewDate//"")==$day) and ((.boot//false)==true)
   ' "$f" >/dev/null 2>&1 || return 1
@@ -356,7 +366,7 @@ pi_retired_today() { # <目录>；返回 0 = 这份工单今天已收工
   f="$(pi_retired_file "$dir")"
   [ -f "$f" ] || return 1
   d="$(jq -r '.date // empty' "$f" 2>/dev/null)"
-  [ "$d" = "$(date +%F)" ] || return 1
+  [ "$d" = "$(pi_today)" ] || return 1
   ph="$(jq -r '.promptHash // empty' "$f" 2>/dev/null)"
   [ -n "$ph" ] || return 0   # legacy（升级前的收工标记）按已收工处理，避免被当成新活
   [ "$ph" = "$(pi_job_fingerprint "$dir")" ] && return 0
@@ -368,7 +378,7 @@ pi_retired_set() { # <目录> <原因>
   local f tmp
   f="$(pi_retired_file "$1")"
   tmp="$f.tmp.$$"
-  jq -n --arg d "$(date +%F)" --arg r "${2:-}" '{date:$d,reason:$r}' >"$tmp" && mv -f "$tmp" "$f"
+  jq -n --arg d "$(pi_today)" --arg r "${2:-}" '{date:$d,reason:$r}' >"$tmp" && mv -f "$tmp" "$f"
 }
 
 pi_retired_clear() { rm -f "$(pi_retired_file "$1")"; }
@@ -453,7 +463,7 @@ pi_plan_migrate() {
 pi_plan_tick() {
   pi_plan_has || return 0
   local today d p s h need
-  today="$(date +%F)"
+  today="$(pi_today)"
   d="$(jq -r '.today.date // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
   p="$(jq -r '.today.prompt // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
   s="$(jq -r '.today.dir // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
@@ -507,7 +517,7 @@ pi_plan_sched_list() { # id<TAB>mode<TAB>启用<TAB>时点<TAB>目录<TAB>prompt
 _pi_sched_filter() { # <due|overdue>；输出 id<TAB>mode<TAB>dir<TAB>prompt
   pi_plan_has || return 0
   local want="$1"
-  jq -r --argjson now "$(date +%s)" --arg hm "$(date +%H:%M)" --arg today "$(date +%F)" \
+  jq -r --argjson now "$(date +%s)" --arg hm "$(date +%H:%M)" --arg today "$(pi_today)" \
     --argjson slack "$PI_AUTO_SCHED_SLACK_MIN" --arg want "$want" '
     def mins(h): (h | split(":") | ((.[0] | tonumber) * 60) + (.[1] | tonumber));
     (mins($hm)) as $nowmin
@@ -558,12 +568,12 @@ pi_plan_sched_prefix() { # <id> <mode>；输出带结尾换行的一行
   when="$(pi_plan_sched_when "$id")"
   if [ "$late" -le 1 ]; then timenote="准点"; else timenote="晚到 ${late} 分钟"; fi
   printf '【pi-auto 预约】%s 触发：%s 的预约（%s，%s）。以下是这次预约要干的活：\n' \
-    "$(date '+%F %H:%M')" "$when" "$timenote" "$mode"
+    "$(pi_today) $(date +%H:%M)" "$when" "$timenote" "$mode"
 }
 
 pi_plan_sched_mark_missed() { # <id>；once=停用并留条目（人能看到「错过」），recurring=只记当天已过
   local id="$1"
-  pi_plan_apply --arg id "$id" --arg now "$(date --iso-8601=seconds)" --arg today "$(date +%F)" '
+  pi_plan_apply --arg id "$id" --arg now "$(date --iso-8601=seconds)" --arg today "$(pi_today)" '
     .schedules = ((.schedules // []) | map(
       if .id != $id then .
       elif (.mode // "once") == "recurring" then .lastFiredDay = $today | .missedAt = $now
@@ -572,7 +582,7 @@ pi_plan_sched_mark_missed() { # <id>；once=停用并留条目（人能看到「
 
 pi_plan_sched_mark_fired() { # <id>；once=消费即删除，recurring=只记当天已触发
   local id="$1"
-  pi_plan_apply --arg id "$id" --arg now "$(date --iso-8601=seconds)" --arg today "$(date +%F)" '
+  pi_plan_apply --arg id "$id" --arg now "$(date --iso-8601=seconds)" --arg today "$(pi_today)" '
     .schedules = ((.schedules // []) | map(
       if .id != $id then .
       elif (.mode // "once") == "recurring" then .firedAt = $now | .lastFiredDay = $today
@@ -622,7 +632,7 @@ pi_plan_sched_set_enabled() { # <id> <0|1>
 # 有长期条目但被关掉的，今天打开、跨天自动关回（schedRevive）。
 pi_plan_project_touch() { # <目录>
   local dir="$1" today
-  today="$(date +%F)"
+  today="$(pi_today)"
   pi_plan_apply --arg dir "$dir" --arg today "$today" '
     .projects = ((.projects // []) as $p
       | if ([$p[] | select(.dir == $dir)] | length) > 0 then
@@ -640,7 +650,7 @@ pi_plan_today_prompt() {
   pi_plan_has || return 0
   local d
   d="$(jq -r '.today.date // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null)"
-  [ "$d" = "$(date +%F)" ] || return 0
+  [ "$d" = "$(pi_today)" ] || return 0
   jq -r '.today.prompt // ""' "$PI_AUTO_PLAN_FILE" 2>/dev/null
 }
 
@@ -698,7 +708,7 @@ pi_projects_list_legacy() { # [文件] → enabled<TAB>目录<TAB>需求
 
 pi_projects_list() { # 输出 enabled<TAB>目录<TAB>需求（plan.json 优先；过期 until 视为关）
   pi_plan_has || { pi_projects_list_legacy; return $?; }
-  jq -r --arg today "$(date +%F)" '
+  jq -r --arg today "$(pi_today)" '
     .projects[]?
     | select((.dir // "") != "")
     | [ (if ((.enabled // false) and (((.until // "") == "") or (.until >= $today))) then "1" else "0" end), (.dir // ""), (.prompt // "") ]
@@ -873,7 +883,7 @@ pi_night_remind() {
   case "$at" in ""|0|off|no|false) return 0 ;; esac
   hm="$(date +%H:%M)"
   [ "$hm" \< "$at" ] && return 0
-  day="$(date +%F)"
+  day="$(pi_today)"
   mkdir -p "$PI_AUTO_STATE_DIR/night" 2>/dev/null || return 0
   while IFS=$'\t' read -r en dir req; do
     [ "$en" = "1" ] || continue
@@ -949,7 +959,7 @@ pi_timer_list() { # <pid> → id <TAB> 到点 <TAB> 来源 <TAB> 备注
 pi_trim_logs() {
   local dry=0 max_mb="${MAX_MB:-32}" keep_days="${KEEP_DAYS:-14}" dir dirs=() today stamp f size_mb mday dest n=0
   [ "${1:-}" = "--dry-run" ] && dry=1
-  today="$(date +%F)"; stamp="$(date +%F_%H%M%S)"
+  today="$(pi_today)"; stamp="$(date +%F_%H%M%S)"
   if [ -n "${LOG_DIR:-}" ]; then dirs=("$LOG_DIR"); else dirs=("$PI_AUTO_LOG_DIR" "$PI_AUTO_STATE_DIR/logs"); fi
   for dir in "${dirs[@]}"; do
     [ -d "$dir" ] || continue
@@ -975,22 +985,39 @@ pi_trim_logs() {
 }
 
 pi_trim_logs_daily() { # 每天最多一次（tick 里调；失败不阻塞 sync）
-  local marker="$PI_AUTO_STATE_DIR/.trim-$(date +%F)"
+  local marker="$PI_AUTO_STATE_DIR/.trim-$(pi_today)"
   [ -e "$marker" ] && return 0
   pi_trim_logs >>"$PI_AUTO_LOG_DIR/trim.log" 2>&1 || true
   : >"$marker" 2>/dev/null
   return 0
 }
 
+# 单件清理：缺 pid ⇒ 删；活 pid ⇒ 留；死 pid ⇒ 崩溃残留保留 1 天供排查（mtime 超 1440 分钟才删）。
+pi_cleanup_session_state() { # <状态文件> <pid|空>
+  [ -n "${2:-}" ] || { rm -f "$1"; return 0; }
+  kill -0 "$2" 2>/dev/null && return 0
+  find "$1" -mmin +1440 -delete 2>/dev/null || true
+}
+
 pi_cleanup() {
-  local f pid
+  local f pid out
+  # 一次 jq 拿全量「文件 → pid」（`-r` + input_filename），不再每件 spawn 一个 jq。
+  out="$(
+    jq -r 'input_filename + "\t" + ((.pid // "") | tostring)' \
+      "$PI_AUTO_AGENT_STATE"/session-*.json 2>/dev/null
+  )"
+  # 前面补一个换行：下面的成员判断靠「\n<文件>\t」定位，否则 session-12 会误命中 session-112
+  out=$'\n'"$out"
+  while IFS=$'\t' read -r f pid; do
+    [ -n "$f" ] || continue
+    pi_cleanup_session_state "$f" "$pid"
+  done <<<"${out#?}"
+  # 坏 JSON 会让上面那一遍提前结束（jq 解析失败即退出且不再续读），没被覆盖到的件逐件兜底：
+  # 坏件解析不出 pid ⇒ 按「缺 pid」删掉，与改前逐字相同。
   for f in "$PI_AUTO_AGENT_STATE"/session-*.json; do
     [ -f "$f" ] || continue
-    pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
-    [ -n "$pid" ] || { rm -f "$f"; continue; }
-    kill -0 "$pid" 2>/dev/null && continue
-    # 崩溃进程留下的状态保留 1 天供排查，之后删
-    find "$f" -mmin +1440 -delete 2>/dev/null || true
+    case "$out" in *$'\n'"$f"$'\t'*) continue ;; esac
+    pi_cleanup_session_state "$f" "$(jq -r '.pid // empty' "$f" 2>/dev/null)"
   done
   find "$PI_AUTO_RETIRED_DIR" -name '*.json' -mtime +7 -delete 2>/dev/null || true
 }

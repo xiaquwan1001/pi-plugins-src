@@ -11,10 +11,27 @@ export PI_AUTO_AGENT_STATE="$TMP/state"
 export PI_AUTO_LOG_DIR="$TMP/logs"
 export PI_AUTO_PLAN_FILE="$TMP/state/plan.json"
 export PI_AUTO_PROJECTS_FILE="$TMP/projects.conf"
+# 固定「今天」：lib 的按天口径走 PI_AUTO_TODAY，测试与 lib 不再各取一次系统日期（跨午夜窗口）。
+# 其余仍依赖墙钟的地方（预约迟到判据的「同一天」开关）用 $wall_day。
+TODAY="2026-06-15"
+export PI_AUTO_TODAY="$TODAY"
+wall_day="$(date +%F)"
 # shellcheck source=../lib.sh
 . "$HERE/../lib.sh"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# 日期口径：注入值优先；未注入/格式不对回落系统 date +%F（否则所有按天判定会锁死在常量上）
+[ "$(pi_today)" = "$TODAY" ] || fail "pi_today 应返回 PI_AUTO_TODAY"
+d1="$(date +%F)"; got_fallback="$(PI_AUTO_TODAY= pi_today)"; d2="$(date +%F)"
+case "$got_fallback" in
+  "$d1" | "$d2") : ;;
+  *) fail "未注入时 pi_today 应返回 date +%F（实际：$got_fallback）" ;;
+esac
+case "$(PI_AUTO_TODAY=2026-6-1 pi_today)" in
+  "$d1" | "$d2") : ;;
+  *) fail "PI_AUTO_TODAY 格式不对时应回落 date +%F" ;;
+esac
 
 # slug
 [ "$(pi_slug_for "$HOME")" = home ] || fail "home slug"
@@ -30,7 +47,7 @@ pi_plan_tick >/dev/null
 [ "$(jq -r '.today.deliveredTo|length' "$PI_AUTO_PLAN_FILE")" = 0 ] || fail "deliveredTo not reset"
 
 # plan: 设置今天的补充 → hash 落盘、未投递
-today="$(date +%F)"
+today="$TODAY"
 jq --arg d "$today" --arg p "今天补一件事" --arg h "$(pi_plan_today_hash "今天补一件事")" \
   '.today={date:$d,dir:"",prompt:$p,hash:$h,deliveredTo:[]}' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" && mv "$PI_AUTO_PLAN_FILE.t" "$PI_AUTO_PLAN_FILE"
 pi_plan_tick
@@ -44,7 +61,7 @@ pi_plan_tick
 pi_plan_delivered "$HOME/repo" && fail "prompt change should reset deliveredTo"
 
 # ---- 今日补充作用域：单个项目的简报不许投给别的会话（2026-12-05 误投事故回归） ----
-today="$(date +%F)"
+today="$TODAY"
 set_today() { # <作用域目录|空字符串> <文本>
   jq --arg d "$today" --arg dir "$1" --arg p "$2" --arg h "$(pi_plan_today_hash "$2" "$1")" \
     '.today={date:$d,dir:$dir,prompt:$p,hash:$h,deliveredTo:[]}' "$PI_AUTO_PLAN_FILE" >"$PI_AUTO_PLAN_FILE.t" \
@@ -145,7 +162,8 @@ pi_plan_sched_rm --all >/dev/null || fail "sched cleanup (overdue)"
 # recurring 迟到超过窗口：同样只记错过（跨午夜就跳过：那是另一个日期）
 past_day="$(date -d "@$old" +%F)"
 hm_old="$(date -d "@$old" +%H:%M)"
-if [ "$past_day" = "$today" ]; then
+# 开关看墙钟（本段判据是「当天的墙钟时分」），不参与断言；$TODAY 是注入的业务日
+if [ "$past_day" = "$wall_day" ]; then
   pi_plan_sched_add recurring "$(date --iso-8601=seconds)" "$now" "$hm_old" "$HOME/repo" "晨间长期任务" >/dev/null \
     || fail "sched add recurring overdue"
   [ -z "$(pi_plan_sched_due)" ] || fail "recurring 迟到超过窗口不应 due"
@@ -166,8 +184,8 @@ pfx="$(pi_plan_sched_prefix "$pid_prefix" once)"
 printf '%s' "$pfx" | grep -q '^【pi-auto 预约】' || fail "前缀应以【pi-auto 预约】开头"
 printf '%s' "$pfx" | grep -qE '晚到 [0-9]+ 分钟' || fail "前缀应说明晚到多少分钟"
 printf '%s' "$pfx" | grep -q '以下是这次预约要干的活' || fail "前缀应交代这是预约带来的活"
-# 触发日期/时分都只取一次再复用：两次独立 date 会在跨分钟/跨午夜边界偶发误判（曾 rc=1，重跑 rc=0）
-prefix_day="$(date +%F)"
+# 触发日期/时分：日期走 pi_today（$TODAY），时分只取一次（跨午夜不再判到两天）
+prefix_day="$TODAY"
 printf '%s' "$pfx" | grep -q "$prefix_day" || fail "前缀应带触发日期"
 # 准点（atEpoch=now）：不应说成晚到
 pi_plan_sched_rm --all >/dev/null
@@ -282,7 +300,7 @@ PI_AUTO_NIGHT_REMIND=0 pi_night_remind
 [ -z "$(ls -A "$PI_AUTO_STATE_DIR/night" 2>/dev/null)" ] || fail "PI_AUTO_NIGHT_REMIND=0 应该完全不动"
 # 已收工 ⇒ 只记 marker（明天不再重复提醒），不动 retired/会话
 # marker 的日期只取一次再复用：lib 与断言各取一次 date +%F，跨午夜时同一条会判到两天（夜间偶发 rc=1）
-night_marker="$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$(date +%F)"
+night_marker="$PI_AUTO_STATE_DIR/night/$(pi_slug_for "$night_dir").$TODAY"
 pi_retired_set "$night_dir" "test"
 PI_AUTO_NIGHT_REMIND=00:00 pi_night_remind
 [ -e "$night_marker" ] || fail "已收工的目录应记 marker 防重复"
@@ -298,7 +316,7 @@ renew_dir="$HOME/renew-repo"
 mkdir -p "$renew_dir/.pi/plans"
 touch "$renew_dir/AGENTS.md" "$renew_dir/TODO.md"
 dead_pid=999997          # 不可能存在的 pid（kill -0 必失败）
-day="$(date +%F)"
+day="$TODAY"
 now="$(date -Iseconds)"
 mk_state() { # <pid> <phase> <day> <boot> <file> [updatedAt]
   jq -n --arg pid "$1" --arg dir "$renew_dir" --arg ph "$2" --arg d "$3" --argjson boot "$4" \
@@ -428,17 +446,18 @@ pi_launch_lock_release
 
 # 日志轮转：跨天文件必须被 gzip 快照 + 原地截断（写者 fd 不被 rename 掉），当日小文件不动
 logdir="$TMP/rotlogs"; mkdir -p "$logdir"
-printf 'old\n' >"$logdir/session-a.log"; touch -d '3 days ago' "$logdir/session-a.log"
-printf 'today\n' >"$logdir/session-b.log"
+# mtime 全部用固定日期：日切判据是 pi_today（$TODAY），不许跟着墙钟跑
+printf 'old\n' >"$logdir/session-a.log"; touch -d '2026-05-01 12:00' "$logdir/session-a.log"
+printf 'today\n' >"$logdir/session-b.log"; touch -d "$TODAY 12:00" "$logdir/session-b.log"
 LOG_DIR="$logdir" pi_trim_logs >/dev/null || fail "pi_trim_logs 返回非 0"
 [ -s "$logdir/session-a.log" ] && fail "跨天日志要原地截断为 0 字节"
 [ -f "$logdir/session-b.log" ] || fail "当日小文件不该被动"
 ls "$logdir"/archive/session-a-*.log.gz >/dev/null 2>&1 || fail "要留下 gzip 快照"
 zcat "$logdir"/archive/session-a-*.log.gz | grep -q old || fail "快照要含原内容"
 # daily 门槛：已经轮转过的文件当天不再被再包一次（marker 落盘）
-# marker 的日期只取一次（调用前取，断言复用）：两次独立 date +%F 在跨午夜时会判到两天
-trim_day="$(date +%F)"
-printf 'again\n' >"$logdir/session-c.log"; touch -d '2 days ago' "$logdir/session-c.log"
+# marker 的日期直接复用注入口径（不再各取一次 date +%F）
+trim_day="$TODAY"
+printf 'again\n' >"$logdir/session-c.log"; touch -d '2026-06-13 12:00' "$logdir/session-c.log"
 LOG_DIR="$logdir" pi_trim_logs_daily
 [ -e "$PI_AUTO_STATE_DIR/.trim-$trim_day" ] || fail "当日 marker 要落盘（防一天多次跑）"
 
