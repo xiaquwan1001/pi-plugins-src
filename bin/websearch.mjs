@@ -9,67 +9,25 @@
  *
  * It reuses the exact same provider adapters as the pi extension (curl based).
  */
-import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnExec } from "./exec.mjs";
+import { loadSourceJiti } from "./jiti.mjs";
 
-const require = createRequire(import.meta.url);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, "..");
 
-function resolveJiti() {
-	try {
-		return require.resolve("jiti");
-	} catch {
-		/* fall through */
-	}
-	try {
-		const piPkg = require.resolve("@earendil-works/pi-coding-agent/package.json");
-		return require.resolve("jiti", { paths: [dirname(piPkg)] });
-	} catch {
-		return undefined;
-	}
-}
-
-const jitiPath = resolveJiti();
-if (!jitiPath) {
-	console.error("jiti is required to run the CLI. Install it with: npm install jiti");
+let jiti;
+try {
+	jiti = loadSourceJiti(import.meta.url);
+} catch (error) {
+	console.error(`websearch: ${error.message}`);
 	process.exit(1);
 }
-const { createJiti } = require(jitiPath);
-const jiti = createJiti(import.meta.url);
 
 const { getProvider, providers } = await jiti.import(join(SRC, "providers.ts"));
 const { loadConfig, resolveRuntime, saveCredential, setDefaultProvider, GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH } = await jiti.import(join(SRC, "config.ts"));
 const { fetchCandidates, fetchOnce, formatHits, providerSummary, searchCandidates, searchOnce, truncate } = await jiti.import(join(SRC, "client.ts"));
-
-function exec(command, args, options = {}) {
-	return new Promise((resolve) => {
-		const proc = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "";
-		let stderr = "";
-		let killed = false;
-		let timer;
-		const kill = () => {
-			if (!killed) {
-				killed = true;
-				proc.kill("SIGTERM");
-			}
-		};
-		if (options.signal) {
-			if (options.signal.aborted) kill();
-			else options.signal.addEventListener("abort", kill, { once: true });
-		}
-		if (options.timeout) timer = setTimeout(kill, options.timeout);
-		proc.stdout.on("data", (d) => (stdout += d));
-		proc.stderr.on("data", (d) => (stderr += d));
-		proc.on("close", (code) => {
-			if (timer) clearTimeout(timer);
-			resolve({ stdout, stderr, code: code ?? 0, killed });
-		});
-	});
-}
 
 function parseArgs(argv) {
 	const positional = [];
@@ -122,7 +80,7 @@ async function runTest(only) {
 			continue;
 		}
 		try {
-			const parsed = await searchOnce(exec, provider, runtime, "hello world", 1, false, timeoutMs);
+			const parsed = await searchOnce(spawnExec, provider, runtime, "hello world", 1, false, timeoutMs);
 			console.log(`✓ ${provider.id}: OK in ${parsed.ms}ms (${parsed.hits.length} hit)`);
 		} catch (error) {
 			console.log(`✗ ${provider.id}: ${error.message}`);
@@ -154,7 +112,7 @@ async function runSearch(query, flags) {
 	const attempts = [];
 	for (const candidate of candidates) {
 		try {
-			const parsed = await searchOnce(exec, candidate.provider, candidate.runtime, query, limit, includeContent, timeoutMs);
+			const parsed = await searchOnce(spawnExec, candidate.provider, candidate.runtime, query, limit, includeContent, timeoutMs);
 			attempts.push(`${parsed.label}: ${parsed.hits.length} result(s) in ${parsed.ms}ms`);
 			if (parsed.hits.length === 0 && candidates.length > 1) continue;
 			console.log(`Provider: ${parsed.label} | query: ${JSON.stringify(query)} | ${parsed.hits.length} result(s) | ${parsed.ms}ms`);
@@ -199,7 +157,7 @@ async function runFetch(url, flags) {
 	const attempts = [];
 	for (const candidate of candidates) {
 		try {
-			const parsed = await fetchOnce(exec, candidate.provider, candidate.runtime, url, timeoutMs);
+			const parsed = await fetchOnce(spawnExec, candidate.provider, candidate.runtime, url, timeoutMs);
 			attempts.push(`${parsed.label}: ${parsed.ms}ms`);
 			console.log(`Provider: ${parsed.label} | ${parsed.url || url}${parsed.title ? `\nTitle: ${parsed.title}` : ""}\n`);
 			console.log(truncate(parsed.content, maxContentChars));

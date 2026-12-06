@@ -5,13 +5,16 @@
   "type": "module",
   "license": "MIT",
   "bin": {
-    "websearch": "bin/websearch.mjs"
+    "websearch": "bin/websearch.mjs",
+    "pi-web-search-mcp": "mcp-server.mjs"
   },
   "files": [
     "index.ts",
     "config.ts",
     "providers.ts",
     "client.ts",
+    "tools.ts",
+    "mcp-server.mjs",
     "bin",
     "README.md"
   ],
