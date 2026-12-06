@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+
+# Secrets — never commit credentials
+.env
+*.env
+!.env.example
+web-search.json
+web-search.local.json
+
+# OS / editor
+.DS_Store
+*.log
