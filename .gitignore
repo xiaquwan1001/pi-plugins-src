@@ -1,0 +1,25 @@
+# monorepo 根忽略项
+node_modules/
+__pycache__/
+*.pyc
+*.tgz
+logs/
+.archive-tmp/
+
+# 环境专属符号链接（指向仓外 ~/host-budget）
+pi-budget
+
+# P2 导入期间的临时忽略（导入完成后删除本节）
+/pi-agent-handoff/
+/context-meter/
+/pi-file-write-guard/
+/pi-session-lock/
+/pi-session-follow/
+/pi-mailbox/
+/pi-auto/
+/web-search/
+/pi-wechat-gateway/
+
+# archive 里两个退役仓自带 .git（历史留在原地；不嵌 gitlink）
+/archive/pi-sessions-index-retired-20261206/
+/archive/pi-undo-retired-20261206/

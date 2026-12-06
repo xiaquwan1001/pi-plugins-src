@@ -1,0 +1,244 @@
+/**
+ * session-lock — 同一个 session .jsonl 只允许一个写者（advisory，本地 Linux）。
+ *
+ * 背景：pi 的 SessionManager 没有锁，两个进程打开同一 session 文件会各自按内存里的
+ * 旧 leafId 追加 → 一个文件长出两棵树；compaction/fork 的整文件重写还会抹掉对方条目。
+ *
+ * 设计取舍（宁可少管，不可锁死自己）：
+ *   1. 只在 session_start 之后“认领”锁，绝不阻止启动 —— 启动前 pi 仍可能写
+ *      model/thinking 元数据（核心层才能根治），另外 paseo 的 history 读取进程
+ *      也要能正常打开同一文件。
+ *   2. 只拦“人的动作”：input（含 RPC/手机端）与 user_bash。不拦工具、不拦退出。
+ *   3. 只有在**能证明**另一个活进程持锁时才拦；owner 记录残缺/跨主机/读不到
+ *      /proc 一律 fail-open + 警告一次 —— 避免把用户锁在自己的会话外面。
+ *   4. 证明 owner 已死（ESRCH，或 boot_id / starttime 对不上，即 PID 被复用）自动回收。
+ *   5. 逃生阀：环境变量 PI_SESSION_LOCK=off 整个扩展不生效。
+ *
+ * 锁位置：<agentDir>/session-locks/<sha256(realpath(session))>.lock/{owner.json}
+ * 命令：/session-lock（状态）、/session-lock-release（仅回收已证死的锁）
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+type Owner = {
+	v: 1;
+	pid: number;
+	host: string;
+	bootId: string;
+	startTicks: string;
+	sessionFile: string;
+	instanceId: string;
+	acquiredAt: string;
+};
+type State =
+	| { kind: "off" | "none" }
+	| { kind: "owned"; dir: string }
+	| { kind: "conflict" | "unknown"; dir: string; warning: string; owner?: Owner; reason: string };
+
+const IDENTITY = Symbol.for("pi.session-lock.identity");
+const ENABLED = () => (process.env.PI_SESSION_LOCK ?? "").toLowerCase() !== "off";
+const HOST = os.hostname();
+
+function readBootId(): string {
+	try {
+		return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+	} catch {
+		return "";
+	}
+}
+function readStartTicks(pid: number): string {
+	try {
+		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		// 字段从 "pid (comm) " 之后从 #3(state) 开始；starttime 是 #22 → 下标 19。
+		const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+		return rest[19] ?? "";
+	} catch {
+		return "";
+	}
+}
+function isAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+/** 本进程的稳定身份；扩展 reload 时经 globalThis 复用，避免自己把自己判成冲突。 */
+function identity() {
+	const g = globalThis as Record<symbol, unknown>;
+	if (!g[IDENTITY]) {
+		const bootId = readBootId();
+		g[IDENTITY] = {
+			pid: process.pid,
+			host: HOST,
+			bootId,
+			startTicks: readStartTicks(process.pid),
+			instanceId: crypto.randomUUID(),
+		};
+	}
+	return g[IDENTITY] as Owner;
+}
+function lockDirFor(sessionFile: string): string {
+	const canonical = (() => {
+		try {
+			return fs.realpathSync(sessionFile);
+		} catch {
+			return path.resolve(sessionFile);
+		}
+	})();
+	return path.join(getAgentDir(), "session-locks", `${crypto.createHash("sha256").update(canonical).digest("hex")}.lock`);
+}
+function readOwner(dir: string): Owner | undefined {
+	try {
+		return JSON.parse(fs.readFileSync(path.join(dir, "owner.json"), "utf8")) as Owner;
+	} catch {
+		return undefined;
+	}
+}
+/** live = 证明有另一个活进程；dead = 证明所有者已消失；unknown = 说不清（→ fail-open）。 */
+function classify(owner: Owner): { kind: "live" | "dead" | "self" | "unknown"; reason: string } {
+	const me = identity();
+	if (owner.pid === me.pid && owner.instanceId === me.instanceId) return { kind: "self", reason: "owned by this process" };
+	if (owner.host !== HOST) return { kind: "unknown", reason: `owner on another host (${owner.host})` };
+	if (owner.bootId !== me.bootId) return { kind: "dead", reason: "host rebooted since lock was taken" };
+	if (!isAlive(owner.pid)) return { kind: "dead", reason: `pid ${owner.pid} is gone` };
+	if (owner.startTicks && owner.startTicks !== readStartTicks(owner.pid))
+		return { kind: "dead", reason: `pid ${owner.pid} was reused (starttime mismatch)` };
+	return { kind: "live", reason: `pid ${owner.pid} is alive` };
+}
+function acquire(sessionFile: string): State {
+	if (!ENABLED()) return { kind: "off" };
+	const dir = lockDirFor(sessionFile);
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		try {
+			fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
+			fs.mkdirSync(dir, { mode: 0o700 });
+			const owner: Owner = { ...identity(), v: 1, sessionFile, acquiredAt: new Date().toISOString() };
+			fs.writeFileSync(path.join(dir, "owner.json"), `${JSON.stringify(owner, null, 2)}\n`, { mode: 0o600 });
+			return { kind: "owned", dir };
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") return { kind: "unknown", dir, reason: String(error) };
+		}
+		const owner = readOwner(dir);
+		if (!owner || typeof owner.pid !== "number") return { kind: "unknown", dir, reason: "owner.json missing or malformed" };
+		const verdict = classify(owner);
+		if (verdict.kind === "self") return { kind: "owned", dir };
+		if (verdict.kind === "unknown") return { kind: "unknown", dir, warning: verdict.reason, owner };
+		if (verdict.kind === "live")
+			return {
+				kind: "conflict",
+				dir,
+				reason: verdict.reason,
+				owner,
+				warning: `另一个活进程正在用这个会话（${verdict.reason}，${owner.sessionFile}）。已拦输入：先 /exit 那个进程，或 /clone 出一份新的再继续。`,
+			};
+		// dead → 回收后重试
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {
+			return { kind: "unknown", dir, reason: "stale lock could not be removed" };
+		}
+	}
+	return { kind: "unknown", dir, reason: "lock reclaim retried 3x" };
+}
+function release(state: State): void {
+	if (state.kind !== "owned") return;
+	try {
+		const owner = readOwner(state.dir);
+		if (owner && owner.instanceId === identity().instanceId) fs.rmSync(state.dir, { recursive: true, force: true });
+	} catch {
+		/* best effort */
+	}
+}
+
+export default function sessionLock(pi: ExtensionAPI) {
+	let state: State = { kind: "none" };
+	const block = () => state.kind === "conflict";
+	const warn = (ctx: ExtensionContext, message: string, level: "info" | "warning" | "error") => {
+		try {
+			ctx.ui.notify(message, level);
+		} catch {
+			/* notify 不是关键路径 */
+		}
+	};
+
+	pi.on("session_start", (_event, ctx) => {
+		if (!ENABLED()) return;
+		const file = ctx.sessionManager.getSessionFile();
+		if (!file) return; // --no-session / ephemeral
+		state = acquire(file);
+		if (state.kind === "conflict") warn(ctx, `🔒 ${state.warning}`, "error");
+		else if (state.kind === "unknown") warn(ctx, `🔒 会话锁无法判定（${state.reason}）：本会话仍可用，但并发保护未生效。`, "warning");
+	});
+
+	// 只拦人的输入（TUI 打字 / RPC / 手机端 / steer 全部经这里）。扩展命令在 input 之前处理，故 /session-lock 仍可用。
+	pi.on("input", (_event, ctx) => {
+		if (!block()) return;
+		warn(ctx, `🔒 输入已拦：${state.warning}`, "error");
+		return { action: "handled" };
+	});
+
+	pi.on("user_bash", (_event, ctx) => {
+		if (!block()) return;
+		warn(ctx, "🔒 会话被另一进程占用，用户 bash 已拦。", "error");
+		return { result: { output: "blocked: session is locked by another live pi process", exitCode: 1, cancelled: false, truncated: false } };
+	});
+
+	// 切到别人的会话前先看一眼（不让 /resume 撞上活进程）。拿不到就放行。
+	pi.on("session_before_switch", (event, ctx) => {
+		if (!ENABLED() || event.reason !== "resume" || !event.targetSessionFile) return;
+		const probe = acquire(event.targetSessionFile);
+		if (probe.kind === "owned") {
+			// 别把自己当前会话的锁给放了（resume 到同一文件或后续被取消时还要用）
+			if (probe.dir !== (state.kind === "owned" ? state.dir : "")) release(probe);
+			return;
+		}
+		if (probe.kind === "conflict") {
+			warn(ctx, `🔒 不能 resume：${probe.warning}`, "error");
+			return { cancel: true };
+		}
+	});
+
+	pi.on("session_shutdown", () => {
+		release(state);
+		state = { kind: "none" };
+	});
+
+	pi.registerCommand("session-lock", {
+		description: "查看当前会话锁状态",
+		handler: async (_args, ctx) => {
+			const file = ctx.sessionManager.getSessionFile();
+			const describe = () =>
+				state.kind === "owned"
+					? `owned by this process (pid ${process.pid})\n${state.dir}`
+					: state.kind === "conflict" || state.kind === "unknown"
+						? `${state.kind}: ${state.warning ?? state.reason}\n${state.dir}`
+						: state.kind === "off"
+							? "disabled by PI_SESSION_LOCK=off"
+							: "no lock (ephemeral session)";
+			warn(ctx, `🔒 ${file ? describe() : "no session file"}`, state.kind === "conflict" ? "error" : "info");
+		},
+	});
+
+	pi.registerCommand("session-lock-release", {
+		description: "回收已证明死掉的会话锁（不抢活进程的锁）",
+		handler: async (_args, ctx) => {
+			const file = ctx.sessionManager.getSessionFile();
+			if (!file) return;
+			const dir = lockDirFor(file);
+			const owner = readOwner(dir);
+			if (owner) {
+				const verdict = classify(owner);
+				if (verdict.kind === "live")
+					return warn(ctx, `🔒 拒绝回收：${verdict.reason}（真要强拆请自己删 ${dir} 并确认没有进程在用）`, "error");
+			}
+			release(state);
+			state = acquire(file);
+			warn(ctx, `🔒 已回收并重新认领：${state.dir}`, "info");
+		},
+	});
+}

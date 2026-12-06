@@ -1,0 +1,12 @@
+[Unit]
+Description=每 5 分钟驱动 agents-cron run-due（到期任务在隔离 Task Session 里执行）
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=false
+Unit=pi-agents-cron.service
+
+[Install]
+WantedBy=timers.target

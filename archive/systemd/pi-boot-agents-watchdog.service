@@ -1,0 +1,12 @@
+[Unit]
+Description=巡检今早 runner 拉起的 pi agent（pane 死了告警/按需复活）
+Documentation=file://%h/.pi/boot-agents/README.md
+# 与 runner 同一 user manager，tmux server 也就是同一个（/tmp/tmux-1000/default）
+[Service]
+Type=oneshot
+ExecStart=%h/.pi/boot-agents/pi-orch supervise
+Environment=TMPDIR=%h/.cache/pi-tmp
+# 复活一个会话要等 tmux respawn + pipe-pane，给 3 分钟足够
+TimeoutStartSec=180
+StandardOutput=journal
+StandardError=journal

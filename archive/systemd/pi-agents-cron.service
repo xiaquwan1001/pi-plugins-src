@@ -1,0 +1,21 @@
+[Unit]
+Description=agents-cron run-due —— 每 5 分钟检查到期任务，每个 run 一个隔离 Task Session
+Documentation=https://pi.dev/packages/agents-cron
+After=network-online.target
+
+[Service]
+Type=oneshot
+# cron 环境没有 node/代理：由 boot-agents 的 lib 兜底不可用（这里是独立域），
+# 所以显式给 pi 路径 + 代理（境外网关走 7890）。
+Environment=AGENTS_CRON_PI_BIN=%h/.pi/agent/bin/pi
+Environment=PATH=%h/.local/share/pi-node/current/bin:/usr/local/bin:/usr/bin:/bin
+Environment=http_proxy=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=no_proxy=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,ustc.edu.cn,edu.cn,nexavlinks.com
+ExecStart=%h/pi-orch-lab/.pi/npm/node_modules/.bin/agents-cron run-due --all
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+StandardOutput=journal
+StandardError=journal

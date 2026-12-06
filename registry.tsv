@@ -1,0 +1,62 @@
+# 本机 pi 插件统一入口 —— 注册表（SSOT）
+# 列：name <TAB> group <TAB> path <TAB> legacy <TAB> repo <TAB> install <TAB> status <TAB> summary
+# 第9列 origin = 来源分类：原创 | fork | 附属 | 仅参考（可带括号说明）；README 的「按来源分类」由它生成
+# install 列的写法（结构化，按 `; ` 分段；自由说明只许写在段尾括号里）：
+#   settings.json: <相对/绝对路径>   → 必须在 ~/.pi/agent/settings.json 的 packages 里
+#   npm:<pkg>@<ver>                  → 已发布版本
+#   systemd user: <unit>             → systemd --user 单元
+#   CLI: <path>                      → 本机入口脚本/软链
+# 改这里 → 跑 `pi-plugins refresh` 重建 README.md / sessions.md
+# group 取值：自研插件 | 上游分支 | 本机扩展 | 补丁集 | 配套工具
+# path = 物理位置（2026-11-27 起全部搬进 ~/pi-plugins）；legacy = 原位保留的软链（兼容老引用）
+#
+# 2026-12-05 退役/删除：pi-loop-core（续轮归 boot-agents 的 pi-auto，见 extensions/pi-auto.ts）、pi-extras（选路改 litellm 侧）、pi-notify（日后并入微信通道）、pi-web-remote（手机原生 app 取代）、
+#   pi-nightly（并入 boot-agents/extensions/nightly.ts）、pi-extensions、pi-fabric-resume、provider-manager、
+#   pi-wechat-assistant-{src,plus,patches}（备份见 ~/backups/pi-plugins-prune-20261204-204334/；GitHub 上这批仓已删除或 archive）
+# 2026-12-05 迁出：pi-budget 不再算插件（它是宿主机物理资源调度，不该只存在于 pi 生态）：
+#   物理位置 ~/host-budget（git 远端仍叫 pi-budget），入口 ~/.local/bin/{host-load,pi-load,build-slot,mem-slot}；
+#   ~/pi-plugins/pi-budget 只留兼容软链，不再登记在册。
+# 2026-12-06 删除：pi-archimedes fork 工作区（sudo 补丁已全在 npm @pi-archimedes/sudo@2.16.0；bundle 归档 ~/archive/pi-archimedes-fork-20261206.bundle）。
+# 2026-12-06 精简：退役 pi-undo-stack / pi-sessions-index；sudo-ttl 外壳删除，改 npm:@pi-archimedes/sudo@2.16.0 原生（settings.packages 已切）。
+# 2026-12-05 修正：「统一为 pi-auto」只指**无人值守持续自动化**那一类；其余自研插件各有独立功能，不并入 pi-auto，
+#   各自保留独立仓（此前误把 11 个仓 archive 并做 plugins/ 快照，已 unarchive + 撤销快照）。
+# 2026-12-05 引用清理：删失效软链 ~/pi-loop-core（退役，无任何 ~/pi-loop-core/... 引用，后继 = pi-auto.service）、
+#   ~/.local/bin/qdl（指向 ~/edl/qdl/build/qdl，该构建产物不存在、仓也没 make 过）；settings.json 的 extensionChangelogVersions
+#   删了 4 个指向已删包的陈旧键；退役 systemd 单元（boot-agents/watchdog/nightly-wrapup/limbus-morning）归档到 archive/systemd/。
+# 2026-12-06 删除（原生能力替代；用户决定彻底删除，无备份）：
+#   firefox-browser-prompt → 原生 skill research/firefox-browser（本地目录 + GitHub 仓已删；npm 已 deprecate，未删：granular token 无 unpublish 权限）
+#   pi-review-chain      → 活资产已搬到 ~/.pi/agent/skills/software-development/review-chain/scripts/review-chain.js（本地目录 + GitHub 仓已删；npm 已 deprecate，未删）
+#   pi-sub-view          → pi-subagents 原生 /subagents-fleet（本地目录 + GitHub 仓已删；npm 已 deprecate，未删：granular token 无 unpublish 权限）
+#   pi-session-fork      → 原生 /clone；重放逻辑在 pi-session-lock/lib/fork.mjs（本地目录已删；无远端/npm）
+#   删除记录（tag/commit 摘要）见 archive/README.md；registry 不再保留这些行。
+pi-agent-handoff	自研插件	~/pi-plugins/pi-agent-handoff	~/pi-agent-handoff	github.com/xiaquwan1001/pi-agent-handoff	settings.json: ../../pi-plugins/pi-agent-handoff	活跃 0.2.0	session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句	原创
+pi-wechat-gateway	配套工具	~/pi-plugins/pi-wechat-gateway	-	github.com/xiaquwan1001/pi-wechat-gateway	systemd user: pi-wechat-gateway.service ; npm:pi-wechat-gateway@0.4.0 ; MCP: mcp.json 的 wechat（enabled:true，PI_WECHAT_DELIVER=queue，入站由 wechat_pull 拉取）	活跃 0.4.0	**独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；投递 PI_WECHAT_DELIVER=mailbox|queue（queue 不依赖 pi-mailbox presence）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）	原创
+pi-context-readout	自研插件	~/pi-plugins/context-meter	-	github.com/xiaquwan1001/pi-context-readout	settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter)	活跃 0.1.4	context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文）	原创
+pi-file-write-guard	自研插件	~/pi-plugins/pi-file-write-guard	~/pi-file-write-guard	github.com/xiaquwan1001/pi-file-write-guard	settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.3	活跃 0.3.3	拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警	原创
+# 2026-12-06 退役（用户裁定：原生 /tree + ctrl+z 编辑器撤销已覆盖，不自建 ergonomics 层）
+# pi-undo-stack	自研插件	~/pi-plugins/pi-undo	-	github.com/xiaquwan1001/pi-undo-stack	settings.json: ../../pi-plugins/pi-undo ; npm:pi-undo-stack@0.1.3 (2026-12-05 仓/包改名：npm 上的 pi-undo 属第三方 richardanaya、无发布权限；本地目录仍叫 pi-undo，同 context-meter→pi-context-readout 之例)	活跃 0.1.3	栈式撤销：/undo（alt+u）每按一次撤当前分支最后一条 user 消息、可连按回退（等价 /tree 逐级点上一条）；navigateTree+pi-undo-pin 哨兵防 resume 复活、草稿守卫、执行中先 abort；不做 redo/不回滚文件副作用	原创（机制与上游 @inobit/pi-undo 同源，极简重写）
+# --- 上游分支（我们的 fork / 源码副本） ---
+# --- 本机扩展（pi 从 agentDir/extensions、local-packages 加载；原位留软链） ---
+pi-web-search-local	本机扩展	~/pi-plugins/web-search	-	github.com/xiaquwan1001/pi-web-search-local	settings.json: ../../pi-plugins/web-search ; npm:pi-web-search-local@0.3.0 ; MCP: mcp.json 的 web-search（direct，3 tools）	活跃 0.3.0	多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底	原创
+pi-mailbox	本机扩展	~/pi-plugins/pi-mailbox	-	github.com/xiaquwan1001/pi-mailbox	settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.4.1 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓)	活跃 0.4.1	外部脚本（收尾/watchdog/微信网关）给正在跑的交互会话递一句话，文件信箱 + presence 名册；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）	原创
+# 2026-12-06 移交上游（用户裁定：不用自研附属。TTL/确认语义上游原生 ttlMs/confirmWhenCached，guard heredoc bug 上游 2.16.0 已修）
+# sudo-ttl	本机扩展	~/pi-plugins/sudo-ttl.ts	~/.pi/agent/extensions/sudo-ttl.ts	无	软链进 ~/.pi/agent/extensions	活跃（@pi-archimedes/sudo 的唯一加载方，含上游 guard 死循环本地补丁）	sudo 凭据 TTL / 预授权；sudo 包已是唯一加载方	附属（@pi-archimedes/sudo 的增强外壳，包升级即跟着生效）
+# --- 补丁集（不产出扩展，只改别人的 dist/行为） ---
+# --- 配套工具 / 基建（不是插件，但绕 pi 服务） ---
+# 2026-12-06 退役（用户裁定：pi 原生 picker 已支持 scope=all + ctrl+s 排序 threaded/recent/fuzzy，且按 modified 倒序；正文用 sessfind）
+# [退役 2026-12-06，勿按此行操作] pi-sessions-index	配套工具	~/pi-plugins/pi-sessions-index	~/pi-sessions-index	github.com/xiaquwan1001/pi-sessions-index	CLI: ~/.local/bin/sessidx (软链到本目录) ; npm:pi-sessions-index@0.2.2	活跃 0.2.2	把 4k+ 会话抽成 index.csv/md + 查询 CLI sessidx	原创
+pi-auto	配套工具	~/pi-plugins/pi-auto	~/.pi/boot-agents	github.com/xiaquwan1001/pi-auto	settings.json: ../../pi-plugins/pi-auto ; npm:pi-auto-unattended@0.11.5 ; systemd user: pi-auto.service	活跃 0.11.5（src/contract 已按语义拆分）	只做无人值守持续自动化：按 plan.json 拉起/保活会话（今日补充次日自清；auto_switch 续轮、abort/error 走 pi-mailbox 轻推；0.9.3 起首装默认 auto on + 守护进程缺位只提醒一次；夜间收尾/watchdog/wrapup 已退役）。预算/槽位工具已迁出到宿主机侧 ~/host-budget（非插件）；日志轮转 = scripts/trim-logs.sh + systemd/pi-auto-trim-logs.timer（追加型 logs/ 此前只增不减，245 MB→40 MB）	原创
+pi-session-lock	自研插件	~/pi-plugins/pi-session-lock	~/.pi/agent/extensions/session-lock.ts	github.com/xiaquwan1001/pi-session-lock	settings.json: ../../pi-plugins/pi-session-lock ; npm:pi-session-lock@0.7.1 (仅依赖 pi-session-follow；fork+重放已并入 lib/fork.mjs)	活跃 0.7.1	单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随）/ lib/fork.mjs（fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态	原创（core 由 pi 扩展与 pi-hub 共用）
+
+# --- 硬盘上其它 pi 相关目录（2026-12-05 全盘扫描结论：非插件/非源码，不搬进本目录） ---
+# ~/pi-firefox                  Firefox profile 数据（web-search 有头渲染/browserfetch 用，151MB），非插件源码
+# ~/archive/agents-cron-eval-20261205  agents-cron 评估舱退役归档（含 ~/pi-orch-lab 与 ~/.agents/cron 的 3 条任务记录）；2026-12-05 并入 pi-auto 结论见其 ARCHIVED.md
+# ~/work/pi-upstream            上游 pi 源码参考副本（origin=earendil-works/pi），只读对照
+# ~/pi-hub-suite                活跃独立项目（pi-hub 服务端 + pi-hub-android 客户端，两个 git 仓；2026-12-05 确认非插件形式，不登记、不搬）
+# ~/work/pi-subagents         上游 nicobailon/pi-subagents 自用 fork clone（origin=upstream，fork=xiaquwan1001）：
+#                            OPEN PR 分支本地可切 #3417 fix/folded-async-count、#3434 fix/widget-lane-workspace-noise、#3436 fix/widget-lane-tree
+# ~/work/pi-subagents-pristine-0.90.0  npm 0.90.0 原版解包基线（给本地 widget-lanes 补丁做 diff）
+# ~/work/pi-subagents-notes    PR 说明 + format-patch 留档（session-switch #3383 已合并）
+# ~/.paseo/plugins              paseo 生态插件，不属于 pi
+# ~/backups/pi-*                各轮清理前的备份
+pi-session-follow	自研插件	~/pi-plugins/pi-session-follow	-	github.com/xiaquwan1001/pi-session-follow	依赖: pi-session-lock（本地 node_modules 软链；单独安装则启用 /follow） ; npm:pi-session-follow@0.1.1（0.1.1 修只读跟随浮层退出崩溃）	活跃 0.1.1	只读跟随另一个进程正在写的 pi 会话：增量 tail session.jsonl（(ino,size) 判重扫、只吃完整行、只还原当前分支）、pi-tui 文本浮层、输入经 pi-mailbox 转给持有者；不持锁、不写被跟随会话。库接口 pi-session-follow/read|mailbox|overlay|target，pi-session-lock 的 /session-lock-follow 复用读取面	原创（2026-12-06 从 pi-session-lock 拆出）

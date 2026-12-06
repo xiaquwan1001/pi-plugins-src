@@ -1,0 +1,29 @@
+[Unit]
+Description=开机（登录）后按 projects.conf 逐个拉起项目级 agent 会话（tmux boot-<slug>；用户已在桌面则不拉）
+Documentation=file://%h/.pi/boot-agents/README.md
+# 模型网关是同一 user manager 下的 litellm 单元，必须先于 agent 起来；
+# run.sh 另外还会踢一脚 litellm-watchdog 并等 :4000 健康，双重保险。
+# [2026-12-03] 别再 Wants=ustc-litellm.service（单实例 legacy）：:4000 已被 litellm-proxy
+# 占着，legacy 绑不上会退到 4608 起一个**空闲的第二套池**（同 config/同 state 文件）。
+# 真正要起的是 blue/green 前端，它自己 ensure_backend 拉起 ACTIVE 那一色。
+Wants=litellm-proxy.service
+After=litellm-proxy.service
+After=network-online.target
+# 纯 tmux + TUI，不需要 X/Wayland
+IgnoreOnIsolate=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/.pi/boot-agents/pi-orch batch
+# 预算：用户优先观察 100s + 等网关 240s + 各会话拉起 + 统一检查 15s，留足余量
+# （用户优先 2026-11-19 12:00 曾被删，导致每次登录都拉起 boot-home；14:30 已恢复）
+TimeoutStartSec=900
+# 代理/TMPDIR 由 lib.sh 的 boot_apply_runtime / boot_apply_proxy 还原（systemd 不 source .bashrc）
+Environment=TMPDIR=%h/.cache/pi-tmp
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
