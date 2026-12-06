@@ -45,3 +45,25 @@ VERDICT（终验，非产出方）：**APPROVE-WITH-NITS** — 3 条全 CLOSED�
 1. `git add` + commit（建议按包拆 3 个提交：`fix(pi-auto): 会话状态跨换会话回灌 + 交棒停滞兜底`、`fix(pi-agent-handoff): 无人值守门与 /handoff-new 命令通道同闸`、`feat(pi-mailbox): 换会话扣旧交接件 + C14–C17 契约机检`）
 2. 版本 bump + `npm publish`（三个包：pi-auto 0.11.6→0.11.7、pi-agent-handoff 0.2.1→0.2.2、pi-mailbox 0.5.0→0.5.1，CHANGELOG 里本批都在 `## Unreleased` 段）
 3. push（未登录图形会话禁 HTTPS 远端，走 SSH）
+
+---
+
+## 第二批（用户批准「下一批」后的收尾 + 发版）— 2026-12-06
+
+| 项 | 值 |
+|---|---|
+| 残留处置 | A lib.test 跨午夜 / B tick 期循环粗筛（jq 13→8、grep 33→3 实测）/ C 跨 swap 去抖落盘（`last-handoff.json`，按 cwd 只比同项目）/ D mailbox 内容级守卫（`ts < replacedAt`，堵 requeue 窗口）/ E stall 判据改用活动时间（`tool_execution_start`，30s 节流 `PI_AUTO_ACTIVITY_TOUCH_MS`） |
+| 复核 | 两轮非产出方复核：`final3-LANE.md`（APPROVE-WITH-NITS，A–E 全 CLOSED，一次阴性控制真红）+ 发版前两 P3（跨 cwd 误挡 / 写放大）由 `rel-LANE.md` 收口（各带阴性控制） |
+| 闸 | `gate.sh --lane all` rc=0 PASS=22；`contract-check` 17/17；`lib.test.sh` ×5 rc=0；`parity` rc=0；仓库收敛 gate **39/0** |
+| 提交 | `f2514bf` pi-auto · `8329089` pi-agent-handoff · `c85c81d` pi-mailbox · `0a43847` plans · `d46d7b2` monorepo-gate 修（A:files 只守「无丢失」）· `68ec797` chore(release) |
+| 发布 | `pi-mailbox@0.6.0` · `pi-agent-handoff@0.3.0` · `pi-auto-unattended@0.12.0`（`npm-pub publish` 走 keyring；registry 已核 `dist-tags.latest`） |
+| tag / push | 三个 `<pkg>@<ver>` tag 已推；`main` 已推到 `68ec797` |
+| CI | 三次 `ci` 已触发（commit 68ec797） |
+
+### 仍未处置（都不阻塞，下一批候选）
+
+1. `pi-mailbox` 的发布物里带了 `bin/__pycache__/mailbox-sendcpython-314.pyc`（15 KB 垃圾）——应在 `.gitignore` + `files` 里排除，随下一版重发。
+2. `pi_cleanup()` 仍逐件 jq（每天一次，非 tick 路径）。
+3. `/handoff-new` 命令通道仍无 `usedThisRun`（>15 s 的第二次派发仍可能再换一次会话）。
+4. mailbox requeue 件要等下一次 drain（4 s POLL 或 session_start）才扣，未加定向重扫。
+5. `lib.test.sh` 剩余窗口在「lib 自己取一次日期 vs 测试取一次」之间，不改 lib 无法消除。
