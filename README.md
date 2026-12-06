@@ -49,7 +49,7 @@ extensions/pi-auto.ts    会话内 idle 轻推 + 交接提醒 + auto_timer/auto_
 prompt.md                首条指令（只声明无人值守 + 指到 AGENTS.md/技能）
 systemd/pi-auto.service  单元模板（实际安装在 ~/.config/systemd/user/）
 test/                    node 单测 + lib.sh shell 门禁
-residual.sh / scripts/    本服务自用的小工具（scripts/trim-logs.sh 只是 `pi_trim_logs` 的手动入口）（预算类工具已迁出 pi 生态：~/host-budget，入口 host-load/build-slot/mem-slot）
+scripts/                 本服务自用的小工具（residual.sh / trim-logs.sh）（scripts/trim-logs.sh 只是 `pi_trim_logs` 的手动入口）（预算类工具已迁出 pi 生态：~/host-budget，入口 host-load/build-slot/mem-slot）
 logs/                    runner.log / alerts.log / <会话>.log；archive/ = 轮转归档
 ```
 

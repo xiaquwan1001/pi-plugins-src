@@ -44,11 +44,11 @@ audit.log           一行一条 JSON 审计
 | 名称 | 能力 | 锚点 |
 |---|---|---|
 | `auto_switch` on/off/status | 允许 idle 轻推 / 收工（写 retired+指纹）/ 看开关·轮次·预约 | `auto_switch` |
-| `auto_schedule` add/list/cancel/off/on | 写 `schedules`：`once`（触发即消费）/ `recurring`（每天固定时刻，无 interval 语义）；`when` 自解析（`明天 07:40`/`明早七点`/`+90m`/`每天 07:40`） | `1061`、`~430` |
-| `auto_today` set/show/clear | 写 `today.prompt`，作用域默认 = 会话 cwd；跨项目/广播/覆盖别人要二次确认（`checkTodayWrite`） | `1202` |
-| `auto_timer` set/list/cancel | 相对时长到点唤醒（上限 7 天）；落 `timers/<pid>.json`；到点 `enqueueMailbox` | `1332` |
-| `auto_bg` run/list/tail/cancel | `detached` 进程 + rc 文件 + 5s 轮询 ⇒ 命令真结束时唤醒（带 rc/日志尾） | `1434` |
-| `/auto on\|off\|status` | 用户 TUI 侧开关 | `1560` |
+| `auto_schedule` add/list/cancel/off/on | 写 `schedules`：`once`（触发即消费）/ `recurring`（每天固定时刻，无 interval 语义）；`when` 自解析（`明天 07:40`/`明早七点`/`+90m`/`每天 07:40`） | `state.ts:430`（解析）、`extensions/pi-auto.ts:772`（工具） |
+| `auto_today` set/show/clear | 写 `today.prompt`，作用域默认 = 会话 cwd；跨项目/广播/覆盖别人要二次确认（`checkTodayWrite`） | `extensions/pi-auto.ts:919` |
+| `auto_timer` set/list/cancel | 相对时长到点唤醒（上限 7 天）；落 `timers/<pid>.json`；到点 `enqueueMailbox` | `extensions/pi-auto.ts:1053` |
+| `auto_bg` run/list/tail/cancel | `detached` 进程 + rc 文件 + 5s 轮询 ⇒ 命令真结束时唤醒（带 rc/日志尾） | `extensions/pi-auto.ts:1172` |
+| `/auto on\|off\|status` | 用户 TUI 侧开关 | `extensions/pi-auto.ts:1300` |
 
 钩子（`pi.on`）与行为：
 
