@@ -88,7 +88,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
    投递；全都是 `steer` 才 `steer`（不按「最后一条」定）。单条消息不受影响（各自 `resolveDeliverAs`）。
    为什么保守：pi-auto 里写 `followUp` 的只有 `handoff`（「等这一轮干完再交接」），同批晚到的
    `timer` / `bg` / `idle` 是 `steer`（下一个窗口就插）；按「最新一条」定就会把「等本轮收尾」抬成
-   「插进当前轮」，让 agent 半途扔下手上的活去写 brief。反过来把 `steer` 抬成 `followUp` 只是晚一个窗口，不误事。
+   「插进当前轮」，让 agent 半途扔下手上的活去写 brief。反过来把 `steer` 抬成 `followUp` 至多晚到本轮收尾，不误事。
 
 为什么要区分：全口径 `followUp` 会让「后台命令结束」这类通知排在一整轮长活后面，信箱积压、通知过期
 （实测等了一整轮）；`steer` 才是「下一个窗口就插」的口径。

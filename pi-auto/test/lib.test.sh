@@ -444,11 +444,31 @@ pi_launch_lock_acquire "$TMP/lockproj2" || fail "不同目录的锁不该互相�
 pi_launch_lock_acquire "$TMP/lockproj2" || fail "持有锁时重复 acquire 要幂等"
 pi_launch_lock_release
 
+# pi_cleanup：一次 jq 取全量 + 坏 JSON 逐件兜底（2026-12-07 重写）——五态行为与旧逐件 jq 相同
+cl="$PI_AUTO_AGENT_STATE"; mkdir -p "$cl"
+mk_state_file() { printf '%s' "$2" >"$cl/$1"; }
+state_day="$(date +%F)"
+live_pid="$$"                                   # 本测试进程：一定活着
+dead_pid="999997"                               # 不可能存在的 pid
+mk_state_file session-live.json "{\"pid\":$live_pid}"
+mk_state_file session-dead-old.json "{\"pid\":$dead_pid}"
+mk_state_file session-dead-fresh.json "{\"pid\":$dead_pid}"
+mk_state_file session-nopid.json '{"cwd":"/x"}'
+mk_state_file session-bad.json '{not json'
+touch -d "$(date -d "$state_day -2 days" +%F) 12:00" "$cl/session-dead-old.json"
+pi_cleanup
+[ -f "$cl/session-live.json" ] || fail "活 pid 的状态文件必须保留"
+[ -f "$cl/session-dead-fresh.json" ] || fail "死 pid 的崩溃残留当天要留（供排查）"
+[ -e "$cl/session-dead-old.json" ] && fail "死 pid 且超过 1440 分钟的状态文件要删"
+[ -e "$cl/session-nopid.json" ] && fail "缺 pid 的状态文件要删"
+[ -e "$cl/session-bad.json" ] && fail "坏 JSON（解析不出 pid）要删"
+rm -f "$cl"/session-*.json
+
 # 日志轮转：跨天文件必须被 gzip 快照 + 原地截断（写者 fd 不被 rename 掉），当日小文件不动
 logdir="$TMP/rotlogs"; mkdir -p "$logdir"
-# mtime 全部用固定日期：日切判据是 pi_today（$TODAY），不许跟着墙钟跑
+# mtime 是墙钟事实（lib 用它跟系统日期比），所以固定值要挂在墙钟日上，不跟注入的 $TODAY 走
 printf 'old\n' >"$logdir/session-a.log"; touch -d '2026-05-01 12:00' "$logdir/session-a.log"
-printf 'today\n' >"$logdir/session-b.log"; touch -d "$TODAY 12:00" "$logdir/session-b.log"
+printf 'today\n' >"$logdir/session-b.log"; touch -d "$wall_day 12:00" "$logdir/session-b.log"
 LOG_DIR="$logdir" pi_trim_logs >/dev/null || fail "pi_trim_logs 返回非 0"
 [ -s "$logdir/session-a.log" ] && fail "跨天日志要原地截断为 0 字节"
 [ -f "$logdir/session-b.log" ] || fail "当日小文件不该被动"
@@ -457,7 +477,7 @@ zcat "$logdir"/archive/session-a-*.log.gz | grep -q old || fail "快照要含原
 # daily 门槛：已经轮转过的文件当天不再被再包一次（marker 落盘）
 # marker 的日期直接复用注入口径（不再各取一次 date +%F）
 trim_day="$TODAY"
-printf 'again\n' >"$logdir/session-c.log"; touch -d '2026-06-13 12:00' "$logdir/session-c.log"
+printf 'again\n' >"$logdir/session-c.log"; touch -d "$(date -d "$wall_day -2 days" +%F) 12:00" "$logdir/session-c.log"
 LOG_DIR="$logdir" pi_trim_logs_daily
 [ -e "$PI_AUTO_STATE_DIR/.trim-$trim_day" ] || fail "当日 marker 要落盘（防一天多次跑）"
 

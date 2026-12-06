@@ -84,3 +84,31 @@
 
 偏离：无。测试全部用 `mkdtemp`（`boot()` 里 `mkdtempSync` + `HOME` 重定向），未动 `~/.pi/agent/state`；
 未改 `package.json` / `bin/contract-check.mjs` / `gate.sh` / 其它包；`git diff --cached` 为空（无 staged）。
+
+---
+
+## L0 复核 + 非产出方 review（2026-12-07）
+
+**VERDICT: APPROVE-WITH-NITS**（P1=0；非产出方 reviewer 独立重跑 4 条命令全 rc=0，阴性控制真红）。
+
+| 命令（reviewer 自跑） | rc | 末行 |
+|---|---|---|
+| `node pi-mailbox/bin/contract-check.mjs` | 0 | `SUMMARY pass=17 fail=0` |
+| `node --test 'pi-mailbox/test/*.test.mjs'` | 0 | `tests 45 / pass 45 / fail 0` |
+| `gate.sh --lane mailbox` | 0 | `PASS=8 FAIL=0 SKIP=0` |
+| `gate.sh --lane all` | 0 | `PASS=22 FAIL=0 SKIP=0` |
+
+阴性控制：改回「取最后一条」⇒ (a) 与纯函数用例真红（`actual 'steer' expected 'followUp'`）；
+`PI_MAILBOX_DELIVER=followUp` 全量跑确认新用例不受 env 泄漏影响（隔离有效）。
+
+### NITS 处置（本批一并修，已重跑 gate）
+
+| 来源 | 项 | 处置 |
+|---|---|---|
+| review P2 | `pi_cleanup()` 重写零测试覆盖 | `pi-auto/test/lib.test.sh` 加五态用例（live / dead-fresh 保留；dead-old / 缺 pid / 坏 JSON 删）；阴性控制：让「缺 pid」不删 ⇒ `FAIL: 缺 pid 的状态文件要删`，还原 45/45 绿 |
+| review P3 | `contract.md` 「只是晚一个窗口」与下文「followUp 会排一整轮」措辞矛盾 | 改为「至多晚到本轮收尾」 |
+| review P3 | `pi_trim_logs` 把注入的 `PI_AUTO_TODAY` 与文件 mtime（墙钟）比 ⇒ 测试态全轮转 | 活动日改回系统日期，marker 仍走 `pi_today`；用例 mtime 改挂墙钟日 |
+| review P3 | `PI_AUTO_TODAY` 生产导出会让 shell/TS 两侧判不同日 | lib.sh 注释标「生产勿导出」 |
+| L0 额外 | `pi_launch_lock_acquire` 的 `exec 9>"$f" 2>/dev/null` 把**整个进程 stderr 永久接 /dev/null**（lock 之后所有 fail()/报错静默，只看到 rc=1） | 改 `{ exec 9>"$f"; } 2>/dev/null` 限定作用域；阴性控制现在能直接看到 `FAIL:` 原因 |
+
+复跑（修完 NITS 后，L0 自跑）：`gate.sh --lane all` rc=0 `PASS=22 FAIL=0`；`contract-check` 17/17。

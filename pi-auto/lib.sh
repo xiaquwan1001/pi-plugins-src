@@ -44,7 +44,7 @@ PI_AUTO_NO_PROXY="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/1
 mkdir -p "$PI_AUTO_LOG_DIR" "$PI_AUTO_STATE_DIR" "$PI_AUTO_AGENT_STATE" "$PI_AUTO_RETIRED_DIR" 2>/dev/null
 
 # 「今天」的唯一口径：所有按天判定的业务逻辑都走这里，注入 PI_AUTO_TODAY（YYYY-MM-DD）即可与系统时钟解耦
-# （测试用：同一轮测试里 lib 与断言各取一次日期时，跨午夜会判到两天）。未设/格式不对则回落到 date +%F。
+# （测试用：同一轮测试里 lib 与断言各取一次日期时，跨午夜会判到两天；**生产勿导出**）。未设/格式不对则回落到 date +%F。
 # 纯日志/展示行（pi_log、pi_alert、trim 快照文件名）仍直接取系统日期，保持日志可读。
 pi_today() {
   case "${PI_AUTO_TODAY:-}" in
@@ -754,7 +754,9 @@ pi_launch_lock_acquire() { # <目录>；0 = 拿到锁（或本来就持有），
   [ -n "$PI_AUTO_LOCK_FD" ] && return 0
   mkdir -p "$PI_AUTO_STATE_DIR/.locks" 2>/dev/null || return 0
   f="$PI_AUTO_STATE_DIR/.locks/launch-$(pi_slug_for "$1").lock"
-  exec 9>"$f" 2>/dev/null || return 0
+  # 注意：`exec` 不带命令时重定向会**落在当前 shell**上，`exec 9>"$f" 2>/dev/null` 会把整个进程的
+  # stderr 永久接到 /dev/null（之后 fail()/报错全部静默，测试只剩 rc=1 没有原因）。用命令组限定作用域。
+  { exec 9>"$f"; } 2>/dev/null || return 0
   if ! flock -n 9; then
     exec 9>&-
     return 1
@@ -959,7 +961,9 @@ pi_timer_list() { # <pid> → id <TAB> 到点 <TAB> 来源 <TAB> 备注
 pi_trim_logs() {
   local dry=0 max_mb="${MAX_MB:-32}" keep_days="${KEEP_DAYS:-14}" dir dirs=() today stamp f size_mb mday dest n=0
   [ "${1:-}" = "--dry-run" ] && dry=1
-  today="$(pi_today)"; stamp="$(date +%F_%H%M%S)"
+  # 活动的「今天」比的是文件 mtime（墙钟）⇒ 这里必须用系统日期，不能用 pi_today 的注入值，
+  # 否则测试注入 PI_AUTO_TODAY 时所有活动日志都会被判成「非今天」而全轮转。marker 仍走 pi_today。
+  today="$(date +%F)"; stamp="$(date +%F_%H%M%S)"
   if [ -n "${LOG_DIR:-}" ]; then dirs=("$LOG_DIR"); else dirs=("$PI_AUTO_LOG_DIR" "$PI_AUTO_STATE_DIR/logs"); fi
   for dir in "${dirs[@]}"; do
     [ -d "$dir" ] || continue
