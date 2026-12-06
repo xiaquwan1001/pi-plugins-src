@@ -287,6 +287,4 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
   pi.on("session_shutdown", async () => {
     reset();
   });
-
-  // 供测试/调试：强制把已触发集合清空
-  (pi as unknown as { __contextReadout?: unknown }).__contextReadout = { reset, fired, thresholds, meaning };}
+}

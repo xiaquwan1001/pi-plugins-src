@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- 删掉扩展工厂里往宿主对象挂私有属性（`pi.__contextReadout`）的测试钩子 —— 测试并未使用它，属生产路径里的隐式副作用。
+- 新增 `.github/workflows/ci.yml`（`npm test` + `npm run check`）。
+
 ## 0.1.3 — 2026-12-05
 
 - 修**自动提示被静默吃掉**：`agent_before_settle` 原本调 `check()` 却丢掉返回值，而 `check()`
