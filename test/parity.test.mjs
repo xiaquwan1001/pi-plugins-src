@@ -321,6 +321,44 @@ test("extensions/pi-auto.ts 仍 re-export 契约层全部公开符号（barrel /
 	assert.equal(typeof ext.default, "function", "扩展入口的 default 必须仍是插件工厂");
 });
 
+// ---------------------------------------------------------------- 注册面门
+
+// 语义拆分（src/contract → src/session）只许挪代码，不许改对外契约：工具名/命令名/钩子名是宿主与
+// prompt 里写死的东西（`auto_switch`、`/timer`、`agent_before_settle`…），少一个或多一个都是行为变更。
+// 这里按注册顺序逐字锁住三张表；注册面由 extensions/pi-auto.ts 的装配决定，拆到哪一层都必须回到这三张表。
+const REGISTERED = {
+	tools: ["auto_switch", "auto_schedule", "auto_today", "auto_timer", "auto_bg"],
+	commands: ["auto", "timer"],
+	events: ["agent_before_settle", "agent_settled", "turn_end", "session_start", "session_shutdown"],
+};
+
+test("扩展注册面：工具/命令/钩子的 name 集合与拆分前逐字相同", async () => {
+	// 扩展在子代理/async runner 进程里故意不注册：先把这些判据摘掉，测的是宿主会话形态。
+	const saved = new Map();
+	for (const key of ["PI_SUBAGENT_CHILD", "PI_SUBAGENT_PARENT_SESSION", "PI_SUBAGENT_DEPTH", "PI_FABRIC_DEPTH", "PI_FABRIC_AGENT_NAME", "PI_ASYNC_NATIVE_RUNNER"]) {
+		saved.set(key, process.env[key]);
+		delete process.env[key];
+	}
+	const tools = [];
+	const commands = [];
+	const events = [];
+	try {
+		const ext = await import("../extensions/pi-auto.ts");
+		ext.default({
+			registerTool: (def) => tools.push(def.name),
+			registerCommand: (name) => commands.push(name),
+			on: (event) => events.push(event),
+			sendUserMessage: () => Promise.resolve(),
+		});
+	} finally {
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+	assert.deepEqual({ tools, commands, events }, REGISTERED, "注册面变了：工具名/命令名/钩子名是对外契约，语义拆分不许动");
+});
+
 // ---------------------------------------------------------------- 预约迟到窗口（schedules）
 // 判据在 bash（pi_plan_sched_due / overdue），TS 只提供同一份默认值给 auto_schedule 的文案。
 // 两边的默认值一旦漂移，「预约定成错过」的门槛就会跟人看到的不一样，所以这里对拍默认值与 env 覆盖。
