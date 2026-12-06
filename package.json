@@ -1,6 +1,6 @@
 {
   "name": "pi-web-search-local",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Thin multi-provider web search and content extraction for pi (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl.",
   "type": "module",
   "license": "MIT",

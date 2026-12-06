@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-06
 
 - **MCP stdio server**（`mcp-server.mjs`，bin `pi-web-search-mcp`）：同一套 `web_search` / `web_fetch` /
   `web_providers`（schema、默认值、错误文案来自新的 `tools.ts`，扩展与 MCP 共用），
