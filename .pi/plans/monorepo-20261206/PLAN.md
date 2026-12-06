@@ -55,7 +55,7 @@
 ## 人工门
 
 1. GitHub 新仓可见性：已按此执行 **private**（含 `.pi/plans/**` 内部审计与被忽略端点等细节）；旧仓保持 public+archived ⇒ 源码公开性不变。若要 public 需先剔除 `.pi/plans`。
-2. npm 发版（未 bump、未 publish，留给你或下一批明确授权）；线上 systemd 重装（wechat unit 已改，未 `install`）。
+2. ~~npm 发版~~ **已完成 2026-12-06**：8 个包发版（`pi-mailbox` 0.5.0 走 minor，其余 patch），`context-meter` 0.1.4 无代码改动跳过；`<pkg>@<ver>` tag 已推。线上 systemd 重装（wechat unit 已改，未 `install`）仍需人执行。
 
 ## 裁定记录
 
