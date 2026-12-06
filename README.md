@@ -177,6 +177,25 @@ node bin/websearch.mjs fetch https://blocked.example.com --provider browser
 node bin/websearch.mjs default auto
 ```
 
+### MCP stdio server
+
+The same three tools are also an MCP server (`mcp-server.mjs`, bin `pi-web-search-mcp`), for
+clients that speak MCP instead of loading a pi extension. It uses the newline-delimited
+JSON-RPC framing and the `initialize` / `tools/list` / `tools/call` subset of MCP; parameters,
+defaults and error text come from the same `tools.ts` as the extension.
+
+```json
+{
+  "mcpServers": {
+    "web-search": {
+      "command": "/usr/bin/node",
+      "args": ["/path/to/web-search/mcp-server.mjs"],
+      "exposure": "direct"
+    }
+  }
+}
+```
+
 ---
 
 ## Provider API research (verified 2026-09)
@@ -261,10 +280,14 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
 ```
 web-search/
 ├── index.ts        # pi extension: registers web_search / web_fetch / web_providers + /websearch
+├── tools.ts        # the three tools' schemas + behaviour, shared by index.ts and the MCP server
+├── mcp-server.mjs  # MCP stdio server (same tools; child_process ExecFn)
 ├── client.ts       # framework-agnostic core (curl execution, fallback, parsing, formatting)
 ├── providers.ts    # the 6 provider adapters (request builder + response parser)
 ├── config.ts       # .env + JSON config resolution, credential storage
 ├── bin/websearch.mjs
+├── bin/exec.mjs    # child_process ExecFn for both bins
+├── bin/jiti.mjs    # jiti lookup for loading the TS sources
 ├── package.json
 └── README.md
 ```

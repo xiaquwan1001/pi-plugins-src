@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **MCP stdio server**（`mcp-server.mjs`，bin `pi-web-search-mcp`）：同一套 `web_search` / `web_fetch` /
+  `web_providers`（schema、默认值、错误文案来自新的 `tools.ts`，扩展与 MCP 共用），
+  按 `@earendil-works/pi-mcp` 的换行分隔 JSON-RPC 帧实现 `initialize` / `tools/list` / `tools/call`。
+  `ExecFn` 用 `child_process.spawn`（`bin/exec.mjs`，CLI 也复用）。无新增运行时依赖。
+- 新增 `test/mcp-server.test.mjs`：起子进程做真实握手 + tools/list + 三次 tools/call
+  （假 curl 的 firecrawl 路径、参数错误、AnySearch 真网络失败即跳过）。
+
 ## 0.2.2 — 2026-12-06
 
 - **`websearch` CLI 退出码分档**：0 成功 / 1 运行期失败（网络、凭据、全部后端失败）/ 2 用法错误
