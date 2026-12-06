@@ -48,9 +48,11 @@ if [ -d "$SNAP" ]; then
       bad "A:files:$p" "与快照不同：$(diff <(printf '%s\n' "$got") <(printf '%s\n' "$want") | head -6 | tr '\n' ' ')"
     fi
     if [ -d "$SNAP/$p.repo" ]; then
-      a="$(git rev-parse "HEAD:$p/package.json" 2>/dev/null)"
-      b="$(git -C "$SNAP/$p.repo" rev-parse "HEAD:package.json" 2>/dev/null)"
-      [ -n "$a" ] && [ "$a" = "$b" ] && ok "A:blob:$p" "package.json 未变" || bad "A:blob:$p" "package.json blob 不一致"
+      # package.json 只允许 version 变（发版必须 bump）；其余字段（name/files/engines/deps/pi）任何漂移都算回归
+      norm() { node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));delete p.version;process.stdout.write(JSON.stringify(p))'; }
+      a="$(git show "HEAD:$p/package.json" 2>/dev/null | norm)"
+      b="$(git -C "$SNAP/$p.repo" show "HEAD:package.json" 2>/dev/null | norm)"
+      [ -n "$a" ] && [ "$a" = "$b" ] && ok "A:blob:$p" "package.json 除 version 外未变" || bad "A:blob:$p" "package.json 除 version 外有漂移"
     fi
   done
   # 历史：每包引入的 commit 数（=merge 的第二父可达提交数）必须 > 1
