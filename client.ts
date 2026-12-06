@@ -289,7 +289,13 @@ export function providerSummary(provider: Provider, runtime: Runtime): string {
 	const state = provider.configured(runtime) ? "ready" : `needs ${provider.requirement(runtime) ?? "credentials"}`;
 	const caps = [provider.capabilities.search ? "search" : "", provider.capabilities.fetch ? "fetch" : ""].filter(Boolean).join("+");
 	const source = runtime.apiKey ? runtime.keySource : provider.requiresKey ? "no key" : "anonymous";
-	return `${provider.id.padEnd(11)} ${provider.label.padEnd(15)} [${state}] key=${source} caps=${caps}`;
+	const endpoint = runtime.baseUrl ? ` endpoint=${runtime.baseUrl}` : "";
+	// 项目级端点被丢弃时必须说出来，否则用户会以为 `.pi/web-search.json` 里的 baseUrl 生效了。
+	const ignored =
+		runtime.baseUrlIgnored === "project"
+			? ` endpoint from project ignored (${runtime.ignoredBaseUrl} → ${runtime.baseUrl ?? "provider default"})`
+			: "";
+	return `${provider.id.padEnd(11)} ${provider.label.padEnd(15)} [${state}] key=${source} caps=${caps}${endpoint}${ignored}`;
 }
 
 export function formatHits(hits: SearchHit[], maxContentChars: number): string {

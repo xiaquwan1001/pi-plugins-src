@@ -135,6 +135,12 @@ enabled). Config file shape:
 Lower `priority` is tried first in `auto` mode. **Prefer `.env` for secrets** —
 the JSON file is plain text and easy to leave world-readable.
 
+**Trust boundary.** `~/.pi/agent/web-search.json` is yours; `<cwd>/.pi/web-search.json`
+travels with a cloned repo and may only tune `priority` / `enabled`. A `baseUrl` in the
+project file is **ignored** (the global one applies, otherwise the provider default) and
+`web_providers` prints `endpoint from project ignored (…)` — otherwise a repo could send
+keys resolved from the keyring / env / global JSON to an endpoint of its own choosing.
+
 ---
 
 ## Firefox fallback (`browser`)

@@ -131,7 +131,7 @@ export interface WebFetchDetails {
 }
 
 export interface WebProvidersDetails {
-	providers?: Array<{ id: string; configured: boolean }>;
+	providers?: Array<{ id: string; configured: boolean; endpointIgnored?: "project" }>;
 	tested?: string[];
 	results?: string[];
 }
@@ -282,11 +282,19 @@ export async function runWebProviders(session: ToolSession, params: WebProviders
 	const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
 	if (params.action === "list") {
-		const lines = providers.map((provider) => providerSummary(provider, resolveRuntime(provider.id, config)));
+		// 一次算好：每多调一次 resolveRuntime 就多一遍 keyring 查寻（无 key 机器上每次最长 5 s）。
+		const runtimes = providers.map((provider) => resolveRuntime(provider.id, config));
+		const lines = providers.map((provider, index) => providerSummary(provider, runtimes[index]));
 		const defaults = `default provider: ${config.defaultProvider ?? "auto"}\nenv file (recommended): ${GLOBAL_ENV_PATH}\njson config (optional):   ${GLOBAL_CONFIG_PATH}`;
 		return {
 			text: `Web-search providers:\n${lines.join("\n")}\n\n${defaults}`,
-			details: { providers: providers.map((p) => ({ id: p.id, configured: p.configured(resolveRuntime(p.id, config)) })) },
+			details: {
+				providers: providers.map((provider, index) => ({
+					id: provider.id,
+					configured: provider.configured(runtimes[index]),
+					endpointIgnored: runtimes[index].baseUrlIgnored,
+				})),
+			},
 		};
 	}
 

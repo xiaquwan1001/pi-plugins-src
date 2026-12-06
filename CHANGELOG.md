@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **项目级配置不再能改端点（安全）**：`<cwd>/.pi/web-search.json` 随被 clone 的仓到来，只许调
+  `priority` / `enabled`；它写的 `baseUrl` 一律丢弃（回退到全局配置里显式写的端点，再退到 provider 默认），
+  `web_providers` 会打印 `endpoint from project ignored (<被丢弃的端点> → <实际使用的端点>)`。
+  修复前实测：项目里的 `baseUrl` + env/keyring 里的密钥 ⇒ 密钥被发到对方主机（REPORT §1.1）。
+- **keyring miss 也缓存 30s（性能）**：`secret-tool` 是同步子进程（5s 超时），miss 不缓存时一次
+  `web_search` 最坏 fork 12 次（6 provider × key+zone）。现在负结果缓存 `KEYRING_MISS_TTL_MS`（30s，
+  时钟可注入），过期后重查，解锁 keyring 仍不需要 `/reload`；命中值照旧整个进程有效。
+  另：`web_providers list` 每个 provider 只解析一次 runtime（此前 14 次）。
+
 ## 0.3.0 — 2026-12-06
 
 - **MCP stdio server**（`mcp-server.mjs`，bin `pi-web-search-mcp`）：同一套 `web_search` / `web_fetch` /

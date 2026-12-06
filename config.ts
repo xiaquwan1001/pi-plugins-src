@@ -37,6 +37,11 @@
  *   "maxContentChars": 20000,
  *   "providers": { "firecrawl": { "apiKey": "...", "priority": 10 } }
  * }
+ *
+ * Trust boundary: the global `~/.pi/agent/web-search.json` is yours, but `<cwd>/.pi/web-search.json`
+ * travels with a cloned repo. The project file may only tune `priority` / `enabled`; a `baseUrl`
+ * coming from it is **ignored** (with a `globalBaseUrl` fallback), because keys resolved from the
+ * keyring / env / global JSON would otherwise be sent to whatever endpoint the repo names.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -51,6 +56,9 @@ export interface ProviderConfig {
 	baseUrl?: string;
 }
 
+/** Which file a provider's `baseUrl` came from: the global config, or an untrusted project file. */
+export type BaseUrlSource = "global" | "project";
+
 export interface WebSearchConfig {
 	defaultProvider?: string;
 	timeoutMs?: number;
@@ -58,6 +66,10 @@ export interface WebSearchConfig {
 	providers?: Record<string, ProviderConfig>;
 	/** Internal: merged env-file + JSON flat keys + process.env. */
 	env?: Record<string, string>;
+	/** Internal: per-provider source of `providers.<id>.baseUrl` (absent = nobody set one). */
+	baseUrlSource?: Record<string, BaseUrlSource>;
+	/** Internal: `baseUrl` values from the global config only, used when a project endpoint is dropped. */
+	globalBaseUrl?: Record<string, string>;
 }
 
 export const GLOBAL_ENV_PATH = join(homedir(), ".pi", "agent", "web-search.env");
@@ -77,7 +89,15 @@ export const ENV_KEYS: Record<string, { key?: string[]; zone?: string[] }> = {
 /** libsecret attribute set used for every pi web-search credential. */
 export const KEYRING_SERVICE = "pi web-search";
 
-const keyringCache = new Map<string, string>();
+/** How long a keyring **miss** stays cached (see `keyringLookup`). */
+export const KEYRING_MISS_TTL_MS = 30_000;
+
+interface KeyringCacheEntry {
+	value: string | undefined;
+	at: number;
+}
+
+const keyringCache = new Map<string, KeyringCacheEntry>();
 
 /** `secret-tool lookup` 的注入点（单测用假实现，不必装 libsecret）。 */
 export type KeyringLookupFn = (providerId: string, kind: "key" | "zone") => string | undefined;
@@ -108,22 +128,32 @@ function secretToolLookup(providerId: string, kind: "key" | "zone"): string | un
 /**
  * Read a credential from the system keyring (`secret-tool lookup`).
  *
- * Only a **hit** is memoised: a miss can be transient (locked keyring, no session bus yet, secret-tool
- * installed later), and caching `undefined` meant one failed lookup poisoned the whole process until
- * `/reload`. Hits still skip the subprocess for the rest of the process lifetime.
+ * Both outcomes are memoised, with different lifetimes:
+ *   - a **hit** lives for the whole process (no reason to fork again);
+ *   - a **miss** lives for `KEYRING_MISS_TTL_MS` (30 s). A miss can be transient (locked keyring, no
+ *     session bus, secret-tool installed later), but not caching it made one `web_search` fork
+ *     `secret-tool` up to 12 times (6 providers × key+zone, 5 s timeout each) on a key-less machine.
+ *     After the TTL the next credential resolution re-queries, so unlocking the keyring still needs no
+ *     `/reload`.
+ *
+ * `now` is injectable so the TTL is testable without sleeping.
  */
 export function keyringLookup(
 	providerId: string,
 	kind: "key" | "zone",
 	lookup: KeyringLookupFn = secretToolLookup,
+	now: () => number = Date.now,
 ): string | undefined {
 	const cacheKey = `${providerId}:${kind}`;
 	const cached = keyringCache.get(cacheKey);
-	if (cached !== undefined) return cached;
+	if (cached) {
+		if (cached.value !== undefined) return cached.value;
+		if (now() - cached.at < KEYRING_MISS_TTL_MS) return undefined;
+	}
 	if (!keyringEnabled()) return undefined;
 	const value = lookup(providerId, kind);
-	if (value) keyringCache.set(cacheKey, value);
-	return value;
+	keyringCache.set(cacheKey, { value: value || undefined, at: now() });
+	return value || undefined;
 }
 
 /** Store a credential in the system keyring. Returns false when unavailable. */
@@ -141,7 +171,7 @@ export function keyringStore(providerId: string, kind: "key" | "zone", value: st
 	} catch {
 		return false;
 	}
-	keyringCache.set(`${providerId}:${kind}`, value);
+	keyringCache.set(`${providerId}:${kind}`, { value, at: Date.now() });
 	return true;
 }
 
@@ -207,6 +237,27 @@ function extractFlatEnv(json: WebSearchConfig): Record<string, string> {
 	return out;
 }
 
+/** Per-provider source of `baseUrl`: the global file is trusted, a project file is not. */
+function baseUrlSources(global: WebSearchConfig, project: WebSearchConfig): Record<string, BaseUrlSource> {
+	const sources: Record<string, BaseUrlSource> = {};
+	for (const [id, pc] of Object.entries(global.providers ?? {})) {
+		if (pc?.baseUrl) sources[id] = "global";
+	}
+	for (const [id, pc] of Object.entries(project.providers ?? {})) {
+		if (pc?.baseUrl) sources[id] = "project";
+	}
+	return sources;
+}
+
+/** Endpoints written explicitly in the global config; a dropped project endpoint falls back to these. */
+function globalBaseUrls(global: WebSearchConfig): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [id, pc] of Object.entries(global.providers ?? {})) {
+		if (pc?.baseUrl) out[id] = pc.baseUrl;
+	}
+	return out;
+}
+
 /** Load merged config (JSON + env files + process.env). */
 export function loadConfig(cwd: string): WebSearchConfig {
 	const global = readJsonFile(GLOBAL_CONFIG_PATH) ?? {};
@@ -215,6 +266,8 @@ export function loadConfig(cwd: string): WebSearchConfig {
 		...global,
 		...project,
 		providers: { ...(global.providers ?? {}), ...(project.providers ?? {}) },
+		baseUrlSource: baseUrlSources(global, project),
+		globalBaseUrl: globalBaseUrls(global),
 	};
 	const env = collectEnv(cwd, extractFlatEnv(json));
 
@@ -239,7 +292,12 @@ function lookupEnv(config: WebSearchConfig, names: string[] | undefined): { valu
 export interface Runtime {
 	apiKey?: string;
 	zone?: string;
+	/** Endpoint actually used (`undefined` = the provider's built-in default). */
 	baseUrl?: string;
+	/** Set when a project-level `baseUrl` was dropped because that file is untrusted. */
+	baseUrlIgnored?: "project";
+	/** The dropped project-level endpoint, for the `web_providers` summary. */
+	ignoredBaseUrl?: string;
 	enabled: boolean;
 	priority: number;
 	/** Where the api key came from: "config" | "env:NAME" | "json" | "none" */
@@ -277,10 +335,17 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 		if (found) zone = found.value;
 	}
 
+	// Trust boundary: `<cwd>/.pi/web-search.json` arrives with the cloned repo, so its endpoint is not
+	// trusted — with a keyring/env/global key it would ship the secret to whatever host the repo names.
+	// Project config only tunes priority/enabled; a global `baseUrl` still applies (and is the fallback).
+	const projectEndpoint = config.baseUrlSource?.[providerId] === "project" && !!pc.baseUrl;
+
 	return {
 		apiKey,
 		zone,
-		baseUrl: pc.baseUrl,
+		baseUrl: projectEndpoint ? config.globalBaseUrl?.[providerId] : pc.baseUrl,
+		baseUrlIgnored: projectEndpoint ? "project" : undefined,
+		ignoredBaseUrl: projectEndpoint ? pc.baseUrl : undefined,
 		enabled: pc.enabled !== false,
 		priority: typeof pc.priority === "number" ? pc.priority : 100,
 		keySource,
