@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`websearch` CLI 退出码分档**：0 成功 / 1 运行期失败（网络、凭据、全部后端失败）/ 2 用法错误
+  （缺参数、未知子命令、未知 provider）。与 `mailbox-send` 的 0/1/2/3 同风格，写进 `--help`。
+- 新增 `.github/workflows/ci.yml`（install + `npm run validate`）。
+
 ## 0.2.1 — 2026-12-05
 
 - **响亮失败（不再毒化进程）**：keyring 查不到凭据（keyring 被锁 / 无 session bus / 暂未装 `secret-tool`）不再被永久缓存。

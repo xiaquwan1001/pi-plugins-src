@@ -96,6 +96,10 @@ const config = loadConfig(process.cwd());
 const timeoutMs = config.timeoutMs ?? 60_000;
 const maxContentChars = config.maxContentChars ?? 20_000;
 
+/** 退出码约定（与 mailbox-send 同风格）：0 成功；1 运行期失败（网络/凭据/全部后端失败）；2 用法错误。 */
+const EXIT_ERROR = 1;
+const EXIT_USAGE = 2;
+
 function printProviders() {
 	for (const provider of providers) console.log(providerSummary(provider, resolveRuntime(provider.id, config)));
 	console.log(`\ndefault:  ${config.defaultProvider ?? "auto"}\nenv file: ${GLOBAL_ENV_PATH}\njson:     ${GLOBAL_CONFIG_PATH}`);
@@ -105,7 +109,7 @@ async function runTest(only) {
 	const targets = only ? providers.filter((p) => p.id === only) : providers;
 	if (targets.length === 0) {
 		console.error(`Unknown provider "${only}".`);
-		process.exit(1);
+		process.exit(EXIT_USAGE);
 	}
 	for (const provider of targets) {
 		const runtime = resolveRuntime(provider.id, config);
@@ -136,7 +140,7 @@ async function runSearch(query, flags) {
 		const provider = getProvider(requested);
 		if (!provider) {
 			console.error(`Unknown provider "${requested}".`);
-			process.exit(1);
+			process.exit(EXIT_USAGE);
 		}
 		candidates = [{ provider, runtime: resolveRuntime(provider.id, config) }];
 	} else {
@@ -144,7 +148,7 @@ async function runSearch(query, flags) {
 	}
 	if (candidates.length === 0) {
 		console.error(`No provider configured. Set a key in ${GLOBAL_CONFIG_PATH} or use env vars.`);
-		process.exit(1);
+		process.exit(EXIT_ERROR);
 	}
 
 	const attempts = [];
@@ -164,13 +168,13 @@ async function runSearch(query, flags) {
 		}
 	}
 	console.error(`All providers failed:\n${attempts.map((a) => `- ${a}`).join("\n")}`);
-	process.exit(1);
+	process.exit(EXIT_ERROR);
 }
 
 async function runFetch(url, flags) {
 	if (!/^https?:\/\//i.test(url)) {
 		console.error(`fetch expects an absolute http(s) URL, got: ${url}`);
-		process.exit(1);
+		process.exit(EXIT_ERROR);
 	}
 	const requested = String(flags.provider ?? config.defaultProvider ?? "auto").toLowerCase();
 	let candidates;
@@ -178,11 +182,11 @@ async function runFetch(url, flags) {
 		const provider = getProvider(requested);
 		if (!provider) {
 			console.error(`Unknown provider "${requested}".`);
-			process.exit(1);
+			process.exit(EXIT_USAGE);
 		}
 		if (!provider.capabilities.fetch) {
 			console.error(`${provider.label} does not support content extraction.`);
-			process.exit(1);
+			process.exit(EXIT_ERROR);
 		}
 		candidates = [{ provider, runtime: resolveRuntime(provider.id, config) }];
 	} else {
@@ -190,7 +194,7 @@ async function runFetch(url, flags) {
 	}
 	if (candidates.length === 0) {
 		console.error("No provider with extraction support is configured.");
-		process.exit(1);
+		process.exit(EXIT_ERROR);
 	}
 	const attempts = [];
 	for (const candidate of candidates) {
@@ -206,7 +210,7 @@ async function runFetch(url, flags) {
 		}
 	}
 	console.error(`All providers failed to fetch ${url}:\n${attempts.map((a) => `- ${a}`).join("\n")}`);
-	process.exit(1);
+	process.exit(EXIT_ERROR);
 }
 
 function help() {
@@ -223,7 +227,9 @@ Usage:
 Providers: ${providers.map((p) => p.id).join(", ")}
 Env file:  ${GLOBAL_ENV_PATH}
 JSON:      ${GLOBAL_CONFIG_PATH}
-Env keys:  FIRECRAWL_API_KEY, BRAVE_API_KEY, EXA_API_KEY, TAVILY_API_KEY, BRIGHTDATA_API_KEY+BRIGHTDATA_ZONE, ANYSEARCH_API_KEY`);
+Env keys:  FIRECRAWL_API_KEY, BRAVE_API_KEY, EXA_API_KEY, TAVILY_API_KEY, BRIGHTDATA_API_KEY+BRIGHTDATA_ZONE, ANYSEARCH_API_KEY
+
+Exit codes: 0 ok / 1 runtime failure (network, credentials, all providers failed) / 2 usage error`);
 }
 
 if (command === "providers") printProviders();
@@ -231,13 +237,13 @@ else if (command === "test") await runTest(positional[1]?.toLowerCase());
 else if (command === "search") {
 	if (!positional[1]) {
 		console.error('Usage: websearch search "query"');
-		process.exit(1);
+		process.exit(EXIT_USAGE);
 	}
 	await runSearch(positional.slice(1).join(" "), flags);
 } else if (command === "fetch") {
 	if (!positional[1]) {
 		console.error("Usage: websearch fetch <url>");
-		process.exit(1);
+		process.exit(EXIT_USAGE);
 	}
 	await runFetch(positional[1], flags);
 } else if (command === "key") {
@@ -245,7 +251,7 @@ else if (command === "search") {
 	const key = positional[2];
 	if (!providerId || !key) {
 		console.error("Usage: websearch key <provider> <key>");
-		process.exit(1);
+		process.exit(EXIT_USAGE);
 	}
 	const saved = saveCredential(providerId, "key", key);
 	console.log(`Saved ${saved.varName} to ${saved.path}`);
@@ -253,12 +259,12 @@ else if (command === "search") {
 	const providerId = positional[1]?.toLowerCase();
 	if (!providerId) {
 		console.error("Usage: websearch default <provider|auto>");
-		process.exit(1);
+		process.exit(EXIT_USAGE);
 	}
 	console.log(`Default set to ${providerId} (${setDefaultProvider(providerId)})`);
 } else if (command === "help" || flags.help) help();
 else {
 	console.error(`Unknown command "${command}".`);
 	help();
-	process.exit(1);
+	process.exit(EXIT_USAGE);
 }
