@@ -45,3 +45,12 @@ CI matrix 9 个 `cmd` 用 `node -p` 逐个确认存在；`apt: "jq tmux"` 只给
 - 「备份 `.repo` HEAD = 收敛时状态」不成立（多一条横幅提交），正确基线是导入 sha；子孙仓 HEAD 与单仓内容的唯一差异就是那条横幅。
 - 本文件所在 `.pi/plans/monorepo-20261206/lanes/` 未提交期间，实仓 gate 会 `FAIL D:clean 未提交: ?? …/lanes/`（提交后即 0，副本已验证 38/0/0）。
 - 本复核没跑 9 包完整测试（保持只读、避免动 `~/.pi` 状态）；CI/gate 层面已覆盖。
+
+## 父会话裁定（2026-12-06 23:4x）
+
+- P1（context-meter CI 少 `check`）→ **已修**：matrix `cmd: validate`（= test && check），CI 复跑 10/10 绿。
+- P2-1（gate 只比文件名）→ **已修**：改比 `(blob,path)`，基线用 subtree 导入提交 `^2`（备份仓 HEAD 多了一条归档横幅，不能当基线）。9/9 包逐条全等。
+- P2-2（release.sh `whoami` 判的是 `tail` 状态）→ **已修**：`if ! who=$(…); then`。
+- P2-3（旧 gate 的 l0 静态锚点无处跑）→ **已修**：`pi-plugins check` 移进 monorepo gate 的 `B:registry`。
+- 既有问题（settings.json 陈旧键 `../../pi-plugins/pi-undo`）→ **不动**：它只在 `extensionChangelogVersions` 里，不在 `packages`，按本批「不动 ~/.pi/agent」约束上报用户。
+- 已知限制（subtree 不带 tag）→ **已缓解**：9 个 `<pkg>@<ver>` tag 回填到各自导入的发布提交并推送。

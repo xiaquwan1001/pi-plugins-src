@@ -70,4 +70,7 @@
 | 2026-12-06 22:4x | P6 | registry `repo` 列改 monorepo 路径；build.py 文案 + `pi-plugins doctor` 按仓去重 | `pi-plugins check` 无漂移、doctor 正常 |
 | 2026-12-06 22:5x | P7 | 推送 `xiaquwan1001/pi-plugins`（private，SSH）；9 旧仓加归档横幅并 `archived=true` | `git push` ok；9/9 archived=true |
 | 2026-12-06 23:0x | 自检 | monorepo gate 38/38 PASS；旧审计 gate 诚实 exit 77 | `gate.sh` rc=0 / legacy rc=77 |
-| 2026-12-06 23:1x | P8 | 派独立 reviewer 复核（完整性/历史/运行面/验收面 + 3 组负面控制） | 待回 |
+| 2026-12-06 23:1x | P8 | 派独立 reviewer 复核（完整性/历史/运行面/验收面 + 3 组负面控制） | 5/5 PASS，P0=0 P1=1 P2=3 |
+| 2026-12-06 23:3x | P8 修复 | P1：context-meter CI 改 `validate`（补回 import 冒烟）；P2：gate 完整性改比 `(blob,path)` 且基线用导入提交 `^2`、`pi-plugins check` 移入 B 面、`release.sh` whoami 判据修正 | 修完 `gate.sh` = **pass=39 fail=0**；CI 10/10 绿 |
+| 2026-12-06 23:4x | 附 | 回填 9 个 `<pkg>@<ver>` tag 到各自导入的发布提交并推送 | `git push --tags` = 9 个 new tag |
+| 2026-12-06 23:4x | 余 | settings.json 的 `extensionChangelogVersions` 里 `../../pi-plugins/pi-undo` 是**陈旧键**（不在 `packages`，只影响版本标注）；按「不动 ~/.pi/agent」约束留给用户 | 复核顺手发现（既有问题） |
