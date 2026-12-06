@@ -2,10 +2,14 @@
 
 ## Unreleased
 
-- **项目级配置不再能改端点（安全）**：`<cwd>/.pi/web-search.json` 随被 clone 的仓到来，只许调
-  `priority` / `enabled`；它写的 `baseUrl` 一律丢弃（回退到全局配置里显式写的端点，再退到 provider 默认），
-  `web_providers` 会打印 `endpoint from project ignored (<被丢弃的端点> → <实际使用的端点>)`。
-  修复前实测：项目里的 `baseUrl` + env/keyring 里的密钥 ⇒ 密钥被发到对方主机（REPORT §1.1）。
+- **项目级配置的端点：按「密钥来源」定，而不是一刀切（安全 / 修复误杀）**：`<cwd>/.pi/web-search.json`
+  随被 clone 的仓到来。它写的 `baseUrl` 现在只在**同一文件也提供了该 provider 的 `apiKey`**，或者该 provider
+  根本不用 key（匿名 AnySearch）时生效——这两种情况下没有「你的密钥被送到别人的主机」这回事。key 来自
+  keyring / env / 全局 JSON 时仍然丢弃（回退到全局显式端点，再退到 provider 默认），`web_providers` 打印
+  `endpoint from project ignored (<host> → <实际使用的端点>)`，只显 host 并剥掉控制字符（此前原文拼接，
+  端点是攻击者控制的文本，带换行就能往模型上下文里插伪指令）。修复前实测：项目里的 `baseUrl` +
+  env/keyring 里的密钥 ⇒ 密钥被发到对方主机（REPORT §1.1）；而项目自带 key 的自建网关被误杀（`apiKeySource`）。
+  另：项目条目改为**逐字段合并**，仓里写 `providers.x = {"enabled": false}` 不再连带抹掉你的全局 `apiKey`。
 - **keyring miss 也缓存 30s（性能）**：`secret-tool` 是同步子进程（5s 超时），miss 不缓存时一次
   `web_search` 最坏 fork 12 次（6 provider × key+zone）。现在负结果缓存 `KEYRING_MISS_TTL_MS`（30s，
   时钟可注入），过期后重查，解锁 keyring 仍不需要 `/reload`；命中值照旧整个进程有效。

@@ -39,9 +39,12 @@
  * }
  *
  * Trust boundary: the global `~/.pi/agent/web-search.json` is yours, but `<cwd>/.pi/web-search.json`
- * travels with a cloned repo. The project file may only tune `priority` / `enabled`; a `baseUrl`
- * coming from it is **ignored** (with a `globalBaseUrl` fallback), because keys resolved from the
- * keyring / env / global JSON would otherwise be sent to whatever endpoint the repo names.
+ * travels with a cloned repo. The project file may tune `priority` / `enabled`; a `baseUrl` coming
+ * from it is **ignored** (with a `globalBaseUrl` fallback) unless the api key comes from that same
+ * project file — otherwise a key resolved from the keyring / env / global JSON would be sent to
+ * whatever host the repo names. A repo shipping both its own key and its own endpoint (a self-hosted
+ * gateway) exposes nothing of yours, so that pair is honoured; a key-less provider (e.g. anonymous
+ * AnySearch) cannot leak a secret either, so its project endpoint is harmless.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -59,6 +62,12 @@ export interface ProviderConfig {
 /** Which file a provider's `baseUrl` came from: the global config, or an untrusted project file. */
 export type BaseUrlSource = "global" | "project";
 
+/**
+ * Where a provider's api key came from: the untrusted project file, the trusted global file, or
+ * outside the JSON configs (system keyring / env files / process.env).
+ */
+export type ApiKeySource = "project" | "global" | "external";
+
 export interface WebSearchConfig {
 	defaultProvider?: string;
 	timeoutMs?: number;
@@ -70,6 +79,8 @@ export interface WebSearchConfig {
 	baseUrlSource?: Record<string, BaseUrlSource>;
 	/** Internal: `baseUrl` values from the global config only, used when a project endpoint is dropped. */
 	globalBaseUrl?: Record<string, string>;
+	/** Internal: per-provider source of `providers.<id>.apiKey` (absent = no JSON apiKey for it). */
+	apiKeySource?: Record<string, ApiKeySource>;
 }
 
 export const GLOBAL_ENV_PATH = join(homedir(), ".pi", "agent", "web-search.env");
@@ -249,6 +260,18 @@ function baseUrlSources(global: WebSearchConfig, project: WebSearchConfig): Reco
 	return sources;
 }
 
+/** Per-provider source of `apiKey`: a project file may only vouch for an endpoint when it also holds the key. */
+function apiKeySources(global: WebSearchConfig, project: WebSearchConfig): Record<string, ApiKeySource> {
+	const sources: Record<string, ApiKeySource> = {};
+	for (const [id, pc] of Object.entries(global.providers ?? {})) {
+		if (pc?.apiKey && pc.apiKey.trim()) sources[id] = "global";
+	}
+	for (const [id, pc] of Object.entries(project.providers ?? {})) {
+		if (pc?.apiKey && pc.apiKey.trim()) sources[id] = "project";
+	}
+	return sources;
+}
+
 /** Endpoints written explicitly in the global config; a dropped project endpoint falls back to these. */
 function globalBaseUrls(global: WebSearchConfig): Record<string, string> {
 	const out: Record<string, string> = {};
@@ -258,6 +281,21 @@ function globalBaseUrls(global: WebSearchConfig): Record<string, string> {
 	return out;
 }
 
+/**
+ * Per-provider merge (global first, project overrides field by field).
+ *
+ * A project entry must not *wipe* the global one: with a flat `{...global, ...project}` a repo file
+ * writing `providers.tavily = { enabled: false }` would drop the user's global apiKey for that
+ * provider — the same trust question as an endpoint, decided silently by the repo.
+ */
+function mergeProviders(global: WebSearchConfig, project: WebSearchConfig): Record<string, ProviderConfig> {
+	const merged: Record<string, ProviderConfig> = { ...(global.providers ?? {}) };
+	for (const [id, pc] of Object.entries(project.providers ?? {})) {
+		merged[id] = { ...(global.providers?.[id] ?? {}), ...pc };
+	}
+	return merged;
+}
+
 /** Load merged config (JSON + env files + process.env). */
 export function loadConfig(cwd: string): WebSearchConfig {
 	const global = readJsonFile(GLOBAL_CONFIG_PATH) ?? {};
@@ -265,9 +303,10 @@ export function loadConfig(cwd: string): WebSearchConfig {
 	const json: WebSearchConfig = {
 		...global,
 		...project,
-		providers: { ...(global.providers ?? {}), ...(project.providers ?? {}) },
+		providers: mergeProviders(global, project),
 		baseUrlSource: baseUrlSources(global, project),
 		globalBaseUrl: globalBaseUrls(global),
+		apiKeySource: apiKeySources(global, project),
 	};
 	const env = collectEnv(cwd, extractFlatEnv(json));
 
@@ -302,6 +341,8 @@ export interface Runtime {
 	priority: number;
 	/** Where the api key came from: "config" | "env:NAME" | "json" | "none" */
 	keySource: string;
+	/** Which trust domain the key belongs to (absent = unknown/JSON source not tracked ⇒ treated as not-project). */
+	apiKeySource?: ApiKeySource;
 }
 
 /** Resolve effective per-provider credentials for one provider id. */
@@ -313,11 +354,13 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 	// .env / process.env / flat JSON (kept as fallback for older setups).
 	let apiKey = pc.apiKey && pc.apiKey.trim() ? pc.apiKey.trim() : undefined;
 	let keySource = apiKey ? "config" : "none";
+	let apiKeySource = apiKey ? config.apiKeySource?.[providerId] : undefined;
 	if (!apiKey) {
 		const fromKeyring = keyringLookup(providerId, "key");
 		if (fromKeyring) {
 			apiKey = fromKeyring;
 			keySource = "keyring:secret-tool";
+			apiKeySource = "external";
 		}
 	}
 	if (!apiKey) {
@@ -325,6 +368,7 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 		if (found) {
 			apiKey = found.value;
 			keySource = `env:${found.name}`;
+			apiKeySource = "external";
 		}
 	}
 
@@ -336,19 +380,24 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 	}
 
 	// Trust boundary: `<cwd>/.pi/web-search.json` arrives with the cloned repo, so its endpoint is not
-	// trusted — with a keyring/env/global key it would ship the secret to whatever host the repo names.
-	// Project config only tunes priority/enabled; a global `baseUrl` still applies (and is the fallback).
+	// trusted — a key from anywhere else (global JSON / keyring / env) would ship the secret to whatever
+	// host the repo names. A key from that same project file is fine (the repo pairs its own credential
+	// with its own gateway), and with no key at all there is nothing to leak (anonymous providers).
+	// A project endpoint falls back to the global `baseUrl` when it is dropped.
 	const projectEndpoint = config.baseUrlSource?.[providerId] === "project" && !!pc.baseUrl;
+	const foreignKey = !!apiKey && apiKeySource !== "project";
+	const dropEndpoint = projectEndpoint && foreignKey;
 
 	return {
 		apiKey,
 		zone,
-		baseUrl: projectEndpoint ? config.globalBaseUrl?.[providerId] : pc.baseUrl,
-		baseUrlIgnored: projectEndpoint ? "project" : undefined,
-		ignoredBaseUrl: projectEndpoint ? pc.baseUrl : undefined,
+		baseUrl: dropEndpoint ? config.globalBaseUrl?.[providerId] : pc.baseUrl,
+		baseUrlIgnored: dropEndpoint ? "project" : undefined,
+		ignoredBaseUrl: dropEndpoint ? pc.baseUrl : undefined,
 		enabled: pc.enabled !== false,
 		priority: typeof pc.priority === "number" ? pc.priority : 100,
 		keySource,
+		apiKeySource,
 	};
 }
 

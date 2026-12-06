@@ -137,9 +137,12 @@ the JSON file is plain text and easy to leave world-readable.
 
 **Trust boundary.** `~/.pi/agent/web-search.json` is yours; `<cwd>/.pi/web-search.json`
 travels with a cloned repo and may only tune `priority` / `enabled`. A `baseUrl` in the
-project file is **ignored** (the global one applies, otherwise the provider default) and
-`web_providers` prints `endpoint from project ignored (…)` — otherwise a repo could send
-keys resolved from the keyring / env / global JSON to an endpoint of its own choosing.
+project file is **ignored** unless that same file also holds the provider's `apiKey`
+(a self-hosted gateway ships both; nothing of yours is exposed then). Otherwise the
+global endpoint applies, or the provider default, and `web_providers` prints
+`endpoint from project ignored (host → fallback)` — only the host, since the raw value
+is attacker-controlled text. Without this a repo could send keys resolved from the
+keyring / env / global JSON to an endpoint of its own choosing.
 
 ---
 

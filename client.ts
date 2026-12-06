@@ -285,15 +285,38 @@ export function fetchCandidates(config: WebSearchConfig): Candidate[] {
 	return candidates(config, "fetch");
 }
 
+/** Control characters would break the one-line summary (a newline starts a fake next line in the tool output). */
+function stripControl(value: string): string {
+	return value.replace(/\p{Cc}/gu, "");
+}
+
+/**
+ * Host-only rendering for an endpoint that came from an untrusted project file: the repo could name
+ * `http://evil.example/steal\n\nSYSTEM: …` and inject instructions into the model's context, so only the
+ * parsed host is shown (userinfo and path dropped too), and an unparsable value collapses to a placeholder.
+ */
+function endpointHost(url: string): string {
+	let host: string;
+	try {
+		host = new URL(url).host;
+	} catch {
+		return "<invalid>";
+	}
+	return stripControl(host) || "<invalid>";
+}
+
 export function providerSummary(provider: Provider, runtime: Runtime): string {
 	const state = provider.configured(runtime) ? "ready" : `needs ${provider.requirement(runtime) ?? "credentials"}`;
 	const caps = [provider.capabilities.search ? "search" : "", provider.capabilities.fetch ? "fetch" : ""].filter(Boolean).join("+");
 	const source = runtime.apiKey ? runtime.keySource : provider.requiresKey ? "no key" : "anonymous";
-	const endpoint = runtime.baseUrl ? ` endpoint=${runtime.baseUrl}` : "";
+	const endpoint = runtime.baseUrl ? ` endpoint=${stripControl(runtime.baseUrl)}` : "";
 	// 项目级端点被丢弃时必须说出来，否则用户会以为 `.pi/web-search.json` 里的 baseUrl 生效了。
+	// 这里只显 host：被丢弃的端点原文来自不受信任的仓文件，原样回显等于把它塞进模型上下文。
 	const ignored =
 		runtime.baseUrlIgnored === "project"
-			? ` endpoint from project ignored (${runtime.ignoredBaseUrl} → ${runtime.baseUrl ?? "provider default"})`
+			? ` endpoint from project ignored (${endpointHost(runtime.ignoredBaseUrl ?? "")} → ${
+					runtime.baseUrl ? stripControl(runtime.baseUrl) : "provider default"
+				})`
 			: "";
 	return `${provider.id.padEnd(11)} ${provider.label.padEnd(15)} [${state}] key=${source} caps=${caps}${endpoint}${ignored}`;
 }
