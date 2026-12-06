@@ -1809,7 +1809,9 @@ test("收工标记绑的是会话+工单（不是目录）：写 sessionId/scope
 		assert.equal(retiredToday(host.ctx.cwd), false);
 
 		// legacy 标记（升级前写的、没有 promptHash）仍按已收工处理
-		writeFileSync(retiredFile(host.ctx.cwd), JSON.stringify({ date: new Date().toISOString().slice(0, 10), reason: "old" }));
+		// 收工标记的日期口径是**本地日**（paths.ts:localDate，lib.sh:pi_today 同口径）：拿 UTC 的 toISOString()
+		// 在 UTC 与本地不同日的时间窗（如 CST 早上）会写成昨天，这条用例就会假红。
+		writeFileSync(retiredFile(host.ctx.cwd), JSON.stringify({ date: localDate(new Date()), reason: "old" }));
 		assert.equal(retiredToday(host.ctx.cwd), true);
 	} finally {
 		host.cleanup();
