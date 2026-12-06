@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1 — 2026-12-06
+
+- Fix (a vetoed swap is retryable): when `ctx.newSession()` returns `{cancelled:true}` or throws, the command
+  now restores the pending brief, this run's one-handoff budget and the 15 s debounce clock before it notifies,
+  so the brief the tool already recorded can be replayed at once (`/handoff-new`, or `session_handoff` again).
+  Before, the brief only sat under `state/agent-handoff/briefs/`, `usedThisRun` stayed `true` and every retry
+  was answered with "a handoff already happened in this run" (or "less than 15s since the last handoff") — an
+  unattended run stalls silently with the work lost. The debounce baseline is the timestamp the tool stamped
+  when the brief was recorded, not the swap time, so a successful swap keeps the usual one-per-run budget and
+  the 15 s window; the error path rolls back and re-throws instead of swallowing.
+- Tests: cancelled-switch retry through the tool and through a bare `/handoff-new`, the throwing branch, and the
+  negative controls (a successful swap still refuses a second handoff and still enforces the 15 s debounce).
+
 ## 0.2.0 — 2026-12-05
 
 - Fix (loud failure): `PI_AUTO_HANDOFF=auto` (unattended) now treats "the `pi-subagents` patch is in

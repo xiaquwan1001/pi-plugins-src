@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 — 2026-12-06
 
 - 认领改为**原子发布**（2026-12-06 复核 p2-3）：`mkdir(<dir>.tmp.<pid>.<rand>)` → 写 `owner.json`
   → `rename(tmp, dir)`。旧写法 `mkdir(dir)` + 写 `owner.json` 是两步，并发 claimer 会读到

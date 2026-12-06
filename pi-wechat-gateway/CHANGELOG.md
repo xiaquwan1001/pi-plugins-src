@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1 — 2026-12-06
+
+- **状态/队列文件改为 0600、目录 0700**：新增 `src/state-file.ts`（`ensureStateDir()` / `writeStateJson()`，
+  tmp+rename），替换 11 处裸 `writeFileSync`。状态与队列 JSON 含完整聊天正文，此前走 `0666 & ~umask`
+  （常见 0644）＝同机其它用户可读。与 pi-mailbox 的跨进程契约（文件名形状与 `text`/`from`/`ts`/`expiresAt`）
+  未动，用例显式锁住；已有老目录/老文件不会就地 chmod（只对新建生效）。
+- **崩溃兜底 + systemd 自愈**：`uncaughtException` / `unhandledRejection` 记一行 JSON 到 stderr（进 journal）
+  后 `exit(1)`，不吞也不忽略；unit 由 `Restart=on-failure` + `StartLimitBurst=3` 改为 `Restart=always` +
+  `StartLimitBurst=10`——单通道网关停了就是全仓收不到微信，忙时连崩 4 次不该被钉在 `failed`。
+- **配置类失败不空转重启（复核修正）**：unit 加 `RestartPreventExitStatus=3 4`。无凭据/没配对（exit 3）、
+  vendor 探针缺符号（exit 4）重启也不会自愈，此前在 `always` 下会空转约 11 次 × 10s 才进 `failed`，
+  这 110 秒全仓收不到消息、journal 只重复同一句原因；现在直接 `failed` 等人跑 `login` / `npm install`。
+  `test/crash.test.mjs` 另加一条一致性用例：`run` 缺凭据必须真的 exit 3，unit 认的数字不会与实际脱钩。
+- 测试 73 → 87 条：`test/state-mode.test.mjs`（7）、`test/crash.test.mjs`（5 → 7），各有阴性对照。
+  只改仓内 unit，未 daemon-reload / 未重装到线上服务，生效需人跑 `pi-wechat-gateway install`。
+
 ## 0.4.0 — 2026-12-06
 
 - **投递适配器（解耦 pi-mailbox）**：新增 `src/deliver.ts`，入站落点由 `PI_WECHAT_DELIVER` 决定。

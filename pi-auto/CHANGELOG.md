@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.11.6 — 2026-12-06
+
+- **后台命令取消不再误杀进程**：`auto_bg` 的 cancel 只对 `pid > 1` 的条目发信号——启动拿不到 pid 时写的是
+  `-1`，而 `process.kill(-pid)` 在 pid 为 -1 时等于杀 init、为 0 时等于杀自己的进程组。`readJobs()` 同时丢弃
+  pid 非数字/≤1 的脏条目，脏记录不再进后续轮询。
+- **npm 包不再带 `test/`**：`files` 去掉 `test`，`npm pack` 41 文件 / 463 KB → 37 文件 / 345 KB，不再把
+  `test/schedule.test.sh` 发给使用者；本地 `npm test` / `npm run test:shell` 不变。
+
 ## 0.11.5 — 2026-12-06
 
 主题：**精简 + 把已知问题收掉**（不是新功能）。三处 unit / 四个耦合点 / 一个竞态。

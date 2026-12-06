@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-06
 
 - 新增 `bin/contract-check.mjs`：**跨仓契约 gate**（13 条，源自 2026-12-05 的 C1–C13，删掉退役插件
   pi-sub-view / pi-sessions-index / pi-undo / pi-review-chain 的 7 条）。检查 5 份 `mailboxRoot()` 行为同式、

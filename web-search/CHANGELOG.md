@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 — 2026-12-06
 
 - **项目级配置的端点：按「密钥来源」定，而不是一刀切（安全 / 修复误杀）**：`<cwd>/.pi/web-search.json`
   随被 clone 的仓到来。它写的 `baseUrl` 现在只在**同一文件也提供了该 provider 的 `apiKey`**，或者该 provider
