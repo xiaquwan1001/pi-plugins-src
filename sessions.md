@@ -1,21 +1,21 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-06 21:09（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-06 21:28（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 595 | 2026-12-06 |
-| pi-wechat-gateway | 42 | 2026-12-06 |
+| pi-agent-handoff | 597 | 2026-12-06 |
+| pi-wechat-gateway | 44 | 2026-12-06 |
 | pi-context-readout | 23 | 2026-12-06 |
-| pi-file-write-guard | 65 | 2026-12-06 |
+| pi-file-write-guard | 67 | 2026-12-06 |
 | pi-web-search-local | 56 | 2026-12-06 |
 | pi-mailbox | 47 | 2026-12-06 |
-| pi-auto | 145 | 2026-12-06 |
+| pi-auto | 147 | 2026-12-06 |
 | pi-session-lock | 79 | 2026-12-06 |
-| pi-session-follow | 18 | 2026-12-06 |
+| pi-session-follow | 20 | 2026-12-06 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句
 
