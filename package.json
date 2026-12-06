@@ -1,66 +1,66 @@
 {
-	"name": "pi-auto-unattended",
-	"version": "0.11.5",
-	"description": "Unattended Pi sessions without a loop: idle-timeout nudge via pi-mailbox (bounded per day), context-threshold handoff reminder, agent/TUI/CLI timers (auto_timer, /timer, pi-auto timer), timed schedules, and a systemd daemon that keeps one agent per selected folder alive plus a nightly 'wrap up' reminder.",
-	"keywords": [
-		"pi-package",
-		"pi-extension",
-		"pi-coding-agent",
-		"unattended",
-		"automation",
-		"scheduler",
-		"daemon",
-		"systemd",
-		"tmux"
-	],
-	"type": "module",
-	"license": "MIT",
-	"author": "Qianhui Xu",
-	"repository": {
-		"type": "git",
-		"url": "git+https://github.com/xiaquwan1001/pi-auto.git"
-	},
-	"homepage": "https://github.com/xiaquwan1001/pi-auto#readme",
-	"bugs": {
-		"url": "https://github.com/xiaquwan1001/pi-auto/issues"
-	},
-	"engines": {
-		"node": ">=22.19.0"
-	},
-	"bin": {
-		"pi-auto": "./pi-auto",
-		"pi-auto-daemon": "./pi-auto-daemon"
-	},
-	"pi": {
-		"extensions": [
-			"./extensions/pi-auto.ts"
-		]
-	},
-	"files": [
-		"extensions",
-		"src",
-		"pi-auto",
-		"pi-auto-daemon",
-		"agent-wrapper.sh",
-		"lib.sh",
-		"prompt.md",
-		"ansi-strip",
-		"systemd/pi-auto.service",
-		"scripts",
-		"test",
-		"SCOPE.md",
-		"README.md",
-		"CHANGELOG.md",
-		"LICENSE"
-	],
-	"scripts": {
-		"test": "node --test 'test/*.test.mjs'",
-		"test:shell": "bash test/lib.test.sh && bash test/schedule.test.sh",
-		"check": "node -e \"import('./extensions/pi-auto.ts').then(m=>console.log('pi-auto: import ok, default =', typeof m.default))\"",
-		"pack:dry": "npm pack --dry-run",
-		"validate": "npm run test && npm run test:shell && npm run check && npm run pack:dry"
-	},
-	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": ">=1.0.0"
-	}
+  "name": "pi-auto-unattended",
+  "version": "0.11.5",
+  "description": "Unattended Pi sessions without a loop: idle-timeout nudge via pi-mailbox (bounded per day), context-threshold handoff reminder, agent/TUI/CLI timers (auto_timer, /timer, pi-auto timer), timed schedules, and a systemd daemon that keeps one agent per selected folder alive plus a nightly 'wrap up' reminder.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "unattended",
+    "automation",
+    "scheduler",
+    "daemon",
+    "systemd",
+    "tmux"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-auto.git"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-auto#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-auto/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "pi-auto": "./pi-auto",
+    "pi-auto-daemon": "./pi-auto-daemon"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-auto.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "src",
+    "pi-auto",
+    "pi-auto-daemon",
+    "agent-wrapper.sh",
+    "lib.sh",
+    "prompt.md",
+    "ansi-strip",
+    "systemd/pi-auto.service",
+    "scripts",
+    "test",
+    "SCOPE.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "test:shell": "bash test/lib.test.sh && bash test/schedule.test.sh",
+    "check": "node -e \"import('./extensions/pi-auto.ts').then(m=>console.log('pi-auto: import ok, default =', typeof m.default))\"",
+    "pack:dry": "npm pack --dry-run",
+    "validate": "npm run test && npm run test:shell && npm run check && npm run pack:dry"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  }
 }
