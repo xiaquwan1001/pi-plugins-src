@@ -35,12 +35,17 @@ if [ -d "$SNAP" ]; then
   for p in $PKGS; do
     exp="$SNAP/$p.files"
     if [ ! -f "$exp" ]; then bad "A:files:$p" "缺快照 $exp"; continue; fi
-    got="$(git ls-files "$p" | sed "s|^$p/||" | sort)"
-    want="$(grep -Ev "$DELIBERATELY_REMOVED" "$exp" | sort)"
+    # 逐条比 (blob, path)：只比文件名会漏掉「内容被改但文件名不变」。
+    # 基线用**导入时的提交**（subtree merge 的第二父），不是备份仓 HEAD（备份仓后来多了一条归档横幅提交）。
+    merge="$(git log --merges --format='%H %s' | grep -F "Add '$p/'" | head -1 | cut -d' ' -f1)"
+    if [ -z "$merge" ]; then bad "A:files:$p" "找不到 subtree 导入提交"; continue; fi
+    base="$(git rev-parse "$merge^2")"
+    got="$(git ls-tree -r "HEAD:$p" | awk '{print $3"\t"$4}' | sed "s|\t$p/|\t|" | sort)"
+    want="$(git ls-tree -r "$base" | awk '{print $3"\t"$4}' | sort | grep -Ev '^(\.github/workflows/ci\.yml|package-lock\.json)\t')"
     if diff -q <(printf '%s\n' "$got") <(printf '%s\n' "$want") >/dev/null; then
-      ok "A:files:$p" "$(printf '%s\n' "$got" | wc -l) 个文件一致"
+      ok "A:files:$p" "$(printf '%s\n' "$got" | wc -l) 个文件 (blob,path) 全等"
     else
-      bad "A:files:$p" "与快照不同：$(diff <(printf '%s\n' "$got") <(printf '%s\n' "$want") | head -4 | tr '\n' ' ')"
+      bad "A:files:$p" "与快照不同：$(diff <(printf '%s\n' "$got") <(printf '%s\n' "$want") | head -6 | tr '\n' ' ')"
     fi
     if [ -d "$SNAP/$p.repo" ]; then
       a="$(git rev-parse "HEAD:$p/package.json" 2>/dev/null)"
@@ -84,6 +89,12 @@ if [ "$FAST" = 0 ]; then
   done
 else
   skip "B:pack:*" "--fast"
+fi
+
+if command -v pi-plugins >/dev/null 2>&1; then
+  if timeout -k 5 120 pi-plugins check >/tmp/mono-check.log 2>&1; then ok "B:registry" "registry/README 无漂移"; else bad "B:registry" "$(tail -2 /tmp/mono-check.log | tr '\n' ' ')"; fi
+else
+  skip "B:registry" "无 pi-plugins CLI"
 fi
 
 # ---------- C 契约

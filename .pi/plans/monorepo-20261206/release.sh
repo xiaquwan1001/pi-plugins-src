@@ -42,12 +42,16 @@ branch="$(git branch --show-current)"
 
 if [ "$MODE" = "publish" ]; then
   if command -v npm-pub >/dev/null 2>&1; then
-    who="$(timeout -k 5 60 npm-pub whoami 2>&1 | tail -1)"
-    [ $? -eq 0 ] && note OK "npm 身份：$who（npm-pub/keyring）" || { note FAIL "npm-pub whoami 失败：$who"; exit 1; }
+    if ! who="$(timeout -k 5 60 npm-pub whoami 2>&1 | tail -1)"; then
+      note FAIL "npm-pub whoami 失败：$who"; exit 1
+    fi
+    note OK "npm 身份：$who（npm-pub/keyring）"
     PUB=(npm-pub publish)
   else
-    who="$(timeout -k 5 60 npm whoami 2>&1 | tail -1)"
-    [ $? -eq 0 ] && note WARN "没有 npm-pub，退回 npm whoami=$who（2FA 需交互终端）" || { note FAIL "npm whoami 失败：$who"; exit 1; }
+    if ! who="$(timeout -k 5 60 npm whoami 2>&1 | tail -1)"; then
+      note FAIL "npm whoami 失败：$who"; exit 1
+    fi
+    note WARN "没有 npm-pub，退回 npm whoami=$who（2FA 需交互终端）"
     PUB=(npm publish)
   fi
 fi

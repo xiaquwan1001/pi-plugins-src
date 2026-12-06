@@ -34,7 +34,7 @@ jobs:
       matrix:
         include:
           - { pkg: pi-agent-handoff,   cmd: validate, apt: "" }
-          - { pkg: context-meter,      cmd: test,     apt: "" }
+          - { pkg: context-meter,      cmd: validate, apt: "" }
           - { pkg: pi-file-write-guard, cmd: check,   apt: "" }
           - { pkg: pi-session-lock,    cmd: test,     apt: "" }
           - { pkg: pi-session-follow,  cmd: test,     apt: "" }
