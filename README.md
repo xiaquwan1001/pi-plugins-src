@@ -9,10 +9,17 @@ pi-plugins sessions   # 每个项目哪些会话做过它
 pi-plugins doctor     # 路径 / git 状态 / settings.json 接线体检
 pi-plugins refresh    # 改完 registry.tsv 重建本文件 + sessions.md，并把新会话实体搬进来
 pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）
+
+```bash
+npm install                                  # 一次装全部 workspace（含 workspace 互相链接）
+npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）
+node pi-mailbox/bin/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）
+bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真发用 --publish）
+```
 ```
 
 - 注册表 SSOT：`/home/xuqianhui/pi-plugins/registry.tsv`（一行一个项目，改这里而不是改本文件）
-- 目录即入口：`ls ~/pi-plugins` 就是全部项目（每个都是独立的 git 工作区）
+- 目录即入口：`ls ~/pi-plugins` 就是全部项目（**monorepo**：一个 git 仓 `xiaquwan1001/pi-plugins`，每个子目录仍是独立 npm 包）
 - `registry.tsv` 的 `legacy` 列记着原位软链，核对：`pi-plugins legacy`
 
 ## 按来源分类（原创 / fork / 附属 / 仅参考）
@@ -34,12 +41,18 @@ pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已�
 
 ## 目录里未登记在册的条目
 
+- `.git` — （未写说明）
+- `.github` — （未写说明）
+- `.gitignore` — （未写说明）
 - `.no-backlinks` — 哨兵：不在原 session slug 目录留软链
 - `.pi` — 本目录的 pi 项目元数据
 - `README.md` — 生成产物：总表 + 来源分类 + 加载顺序
 - `__pycache__` — （未写说明）
 - `archive` — 归档区（只读留档，不是插件；索引见 archive/README.md）
 - `build.py` — 本文件生成器（registry.tsv -> README.md / sessions.md）
+- `node_modules` — （未写说明）
+- `package-lock.json` — （未写说明）
+- `package.json` — （未写说明）
 - `pi-budget` — 兼容软链 -> ~/host-budget（宿主机资源调度，2026-12-05 迁出，非插件）
 - `registry.tsv` — 注册表 SSOT
 - `sessions.md` — 生成产物：按项目分组的会话清单
@@ -48,25 +61,25 @@ pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已�
 
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
-| **pi-agent-handoff** | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句 | settings.json: ../../pi-plugins/pi-agent-handoff | 活跃 0.2.0 | `~/pi-plugins/pi-agent-handoff`<br>github.com/xiaquwan1001/pi-agent-handoff | `~/pi-agent-handoff` |
-| **pi-context-readout** | context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文） | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-context-readout | `-` |
-| **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.3 | 活跃 0.3.3 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-file-write-guard | `~/pi-file-write-guard` |
-| **pi-session-lock** | 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随）/ lib/fork.mjs（fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态 | settings.json: ../../pi-plugins/pi-session-lock ; npm:pi-session-lock@0.7.1 (仅依赖 pi-session-follow；fork+重放已并入 lib/fork.mjs) | 活跃 0.7.1 | `~/pi-plugins/pi-session-lock`<br>github.com/xiaquwan1001/pi-session-lock | `~/.pi/agent/extensions/session-lock.ts` |
-| **pi-session-follow** | 只读跟随另一个进程正在写的 pi 会话：增量 tail session.jsonl（(ino,size) 判重扫、只吃完整行、只还原当前分支）、pi-tui 文本浮层、输入经 pi-mailbox 转给持有者；不持锁、不写被跟随会话。库接口 pi-session-follow/read／mailbox／overlay／target，pi-session-lock 的 /session-lock-follow 复用读取面 | 依赖: pi-session-lock（本地 node_modules 软链；单独安装则启用 /follow） ; npm:pi-session-follow@0.1.1（0.1.1 修只读跟随浮层退出崩溃） | 活跃 0.1.1 | `~/pi-plugins/pi-session-follow`<br>github.com/xiaquwan1001/pi-session-follow | `-` |
+| **pi-agent-handoff** | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句 | settings.json: ../../pi-plugins/pi-agent-handoff | 活跃 0.2.0 | `~/pi-plugins/pi-agent-handoff`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff | `~/pi-agent-handoff` |
+| **pi-context-readout** | context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文） | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-plugins/tree/main/context-meter | `-` |
+| **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.3 | 活跃 0.3.3 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard | `~/pi-file-write-guard` |
+| **pi-session-lock** | 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随）/ lib/fork.mjs（fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态 | settings.json: ../../pi-plugins/pi-session-lock ; npm:pi-session-lock@0.7.1 (仅依赖 pi-session-follow；fork+重放已并入 lib/fork.mjs) | 活跃 0.7.1 | `~/pi-plugins/pi-session-lock`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-lock | `~/.pi/agent/extensions/session-lock.ts` |
+| **pi-session-follow** | 只读跟随另一个进程正在写的 pi 会话：增量 tail session.jsonl（(ino,size) 判重扫、只吃完整行、只还原当前分支）、pi-tui 文本浮层、输入经 pi-mailbox 转给持有者；不持锁、不写被跟随会话。库接口 pi-session-follow/read／mailbox／overlay／target，pi-session-lock 的 /session-lock-follow 复用读取面 | 依赖: pi-session-lock（本地 node_modules 软链；单独安装则启用 /follow） ; npm:pi-session-follow@0.1.1（0.1.1 修只读跟随浮层退出崩溃） | 活跃 0.1.1 | `~/pi-plugins/pi-session-follow`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-follow | `-` |
 
 ## 本机扩展（2）
 
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
-| **pi-web-search-local** | 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底 | settings.json: ../../pi-plugins/web-search ; npm:pi-web-search-local@0.3.0 ; MCP: mcp.json 的 web-search（direct，3 tools） | 活跃 0.3.0 | `~/pi-plugins/web-search`<br>github.com/xiaquwan1001/pi-web-search-local | `-` |
-| **pi-mailbox** | 外部脚本（收尾/watchdog/微信网关）给正在跑的交互会话递一句话，文件信箱 + presence 名册；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾） | settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.4.1 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓) | 活跃 0.4.1 | `~/pi-plugins/pi-mailbox`<br>github.com/xiaquwan1001/pi-mailbox | `-` |
+| **pi-web-search-local** | 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底 | settings.json: ../../pi-plugins/web-search ; npm:pi-web-search-local@0.3.0 ; MCP: mcp.json 的 web-search（direct，3 tools） | 活跃 0.3.0 | `~/pi-plugins/web-search`<br>github.com/xiaquwan1001/pi-plugins/tree/main/web-search | `-` |
+| **pi-mailbox** | 外部脚本（收尾/watchdog/微信网关）给正在跑的交互会话递一句话，文件信箱 + presence 名册；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾） | settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.4.1 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓) | 活跃 0.4.1 | `~/pi-plugins/pi-mailbox`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox | `-` |
 
 ## 配套工具（2）
 
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
-| **pi-wechat-gateway** | **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；投递 PI_WECHAT_DELIVER=mailbox／queue（queue 不依赖 pi-mailbox presence）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts） | systemd user: pi-wechat-gateway.service ; npm:pi-wechat-gateway@0.4.0 ; MCP: mcp.json 的 wechat（enabled:true，PI_WECHAT_DELIVER=queue，入站由 wechat_pull 拉取） | 活跃 0.4.0 | `~/pi-plugins/pi-wechat-gateway`<br>github.com/xiaquwan1001/pi-wechat-gateway | `-` |
-| **pi-auto** | 只做无人值守持续自动化：按 plan.json 拉起/保活会话（今日补充次日自清；auto_switch 续轮、abort/error 走 pi-mailbox 轻推；0.9.3 起首装默认 auto on + 守护进程缺位只提醒一次；夜间收尾/watchdog/wrapup 已退役）。预算/槽位工具已迁出到宿主机侧 ~/host-budget（非插件）；日志轮转 = scripts/trim-logs.sh + systemd/pi-auto-trim-logs.timer（追加型 logs/ 此前只增不减，245 MB→40 MB） | settings.json: ../../pi-plugins/pi-auto ; npm:pi-auto-unattended@0.11.5 ; systemd user: pi-auto.service | 活跃 0.11.5（src/contract 已按语义拆分） | `~/pi-plugins/pi-auto`<br>github.com/xiaquwan1001/pi-auto | `~/.pi/boot-agents` |
+| **pi-wechat-gateway** | **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；投递 PI_WECHAT_DELIVER=mailbox／queue（queue 不依赖 pi-mailbox presence）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts） | systemd user: pi-wechat-gateway.service ; npm:pi-wechat-gateway@0.4.0 ; MCP: mcp.json 的 wechat（enabled:true，PI_WECHAT_DELIVER=queue，入站由 wechat_pull 拉取） | 活跃 0.4.0 | `~/pi-plugins/pi-wechat-gateway`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway | `-` |
+| **pi-auto** | 只做无人值守持续自动化：按 plan.json 拉起/保活会话（今日补充次日自清；auto_switch 续轮、abort/error 走 pi-mailbox 轻推；0.9.3 起首装默认 auto on + 守护进程缺位只提醒一次；夜间收尾/watchdog/wrapup 已退役）。预算/槽位工具已迁出到宿主机侧 ~/host-budget（非插件）；日志轮转 = scripts/trim-logs.sh + systemd/pi-auto-trim-logs.timer（追加型 logs/ 此前只增不减，245 MB→40 MB） | settings.json: ../../pi-plugins/pi-auto ; npm:pi-auto-unattended@0.11.5 ; systemd user: pi-auto.service | 活跃 0.11.5（src/contract 已按语义拆分） | `~/pi-plugins/pi-auto`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto | `~/.pi/boot-agents` |
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 
