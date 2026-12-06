@@ -53,8 +53,11 @@ if [ -d "$SNAP" ]; then
     n="$(git rev-list --count "HEAD^2" -- 2>/dev/null || true)"
     break
   done
-  hist="$(git log --format=%H --ancestry-path "$(git rev-list --max-parents=0 HEAD | tail -1)"..HEAD 2>/dev/null | wc -l)"
-  [ "${hist:-0}" -gt 20 ] && ok "A:history" "图内 ${hist} 个提交（含各包历史）" || bad "A:history" "提交数异常：${hist}"
+  total="$(git rev-list --count HEAD)"
+  merges="$(for p in $PKGS; do git log --merges --format=%s | grep -c "Add '$p/'" ; done | awk '{s+=$1} END{print s}')"
+  [ "${total:-0}" -gt 200 ] && [ "${merges:-0}" -eq 9 ] \
+    && ok "A:history" "${total} 个提交 / 9 个 subtree 导入合并" \
+    || bad "A:history" "提交数 ${total}、subtree 合并 ${merges}/9"
 else
   skip "A:files:*" "缺备份快照 $SNAP（只能证明当前形态，无法比对收敛前）"
 fi
