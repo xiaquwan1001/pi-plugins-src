@@ -147,4 +147,5 @@ console.log(r.baseUrl, r.keySource)'   # → http://127.0.0.1:9/steal  env:FIREC
 | §4.7 CHANGELOG Unreleased 归位 | L0 | lock `89afcdf` | 已随 0.7.1 发布的两条移入 0.7.1 段 |
 
 **收口核对**：`gate.sh --lane all` rc=0；`pi-plugins check` 无漂移；`pi-plugins doctor` 整体正常；`docs-health --brief` = 0 FAIL / 0 WARN。
-**未做（需你决定/授权）**：① `git push`（9 仓共 25 个本地提交）；② `npm publish`（未 bump 版本，我按纪律没动版本号）；③ §3.2 monorepo 收敛；④ 线上 systemd 重装（wechat unit 改了但未 `install`）；⑤ 复核 R2 的可选 p2（`{"apiKey":""}` 仍抹全局 key、引号包裹目标漏检、`$TMPDIR` 目标要两次 block、CI 里契约 gate 恒 SKIP 的局限）。
+**已做（2026-12-06 收口）**：① 8 仓整改提交**已推送**（各仓 `ahead=0`）；② §3.2 **已收敛成 monorepo** `xiaquwan1001/pi-plugins`（240 commits / 9 个 subtree 导入 / 单一 CI matrix，契约 gate 在 CI 里真跑 21s PASS），详见 `.pi/plans/monorepo-20261206/`。
+**未做（需你决定/授权）**：① `npm publish`（未 bump 版本，按纪律没动版本号）；② 线上 systemd 重装（wechat unit 改了但未 `install`）；③ 复核 R2 的可选 p2（`{"apiKey":""}` 仍抹全局 key、引号包裹目标漏检、`$TMPDIR` 目标要两次 block、旧单仓 CI 里契约 gate 恒 SKIP 的局限——最后一条已被 monorepo 解决）。
