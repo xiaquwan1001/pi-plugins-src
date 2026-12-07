@@ -1,22 +1,102 @@
 /**
- * `auto_bg` 工具：后台命令（命令结束即用 pi-mailbox 唤醒本会话）。轮询句柄由 jobs runtime 持有。
+ * `auto_bg` 工具：跑一条长命令（跑批/编译/长测试），**命令真的结束**时叫醒本会话。
+ *
+ * 命令进程与 pi 脱离（pi 退出不影响它），输出写 `<state>/bg/<id>/out.log`、rc 落 `<id>/rc`；
+ * 本单元只在有活任务时挂一个 5s 的 unref 轮询（`PI_AUTO_BG_POLL_MS` 可调）。
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { audit, shellQuote } from "../core/paths.ts";
-import { bgRoot, readJobs, writeJobs } from "./bg.ts";
-import type { BgJob } from "./bg.ts";
-import type { JobsRuntime } from "./runtime.ts";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export function registerBg(rt: JobsRuntime): void {
-	// ---------------------------------------------------------------- 后台命令入口
-	rt.pi.registerTool({
+import { audit, shellQuote } from "../../kit/paths.ts";
+import type { WakeMessage } from "../../kit/wake.ts";
+import { bgRoot, readJobs, writeJobs } from "./store.ts";
+import type { BgJob } from "./store.ts";
+
+export interface BgUnit {
+	statusSegments(): string[];
+	count(): number;
+	/** 有活任务就挂轮询，没有就停掉。 */
+	refresh(): void;
+	dispose(): void;
+}
+
+export function createBgUnit(
+	pi: ExtensionAPI,
+	wake: (m: WakeMessage) => void,
+	onChange: () => void = () => undefined,
+): BgUnit {
+	let poller: ReturnType<typeof setInterval> | undefined;
+
+	const refresh = (): void => {
+		if (poller) {
+			clearInterval(poller);
+			poller = undefined;
+		}
+		if (!readJobs().length) return;
+		const pollMs = Number(process.env.PI_AUTO_BG_POLL_MS ?? "");
+		const interval = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 5_000;
+		poller = setInterval(() => {
+			const jobs = readJobs();
+			if (!jobs.length) {
+				refresh();
+				return;
+			}
+			let changed = false;
+			const keep: BgJob[] = [];
+			for (const job of jobs) {
+				let rc: string | undefined;
+				try {
+					rc = fs.readFileSync(job.rcFile, "utf8").trim();
+				} catch {
+					rc = undefined;
+				}
+				if (rc === undefined) {
+					keep.push(job);
+					continue;
+				}
+				changed = true;
+				let tail = "";
+				try {
+					tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
+				} catch {
+					tail = "（日志读不到）";
+				}
+				wake({
+					text:
+						`【pi-auto 后台命令结束】${job.command}\n` +
+						`  rc=${rc}  日志：${job.log}\n` +
+						(tail ? `  日志尾：\n${tail}\n` : "") +
+						"开关仍开就接着收这单（读数/收口/提交）；做完才 `auto_switch({action:\"off\"})`。",
+					cwd: job.cwd,
+					kind: "bg",
+				});
+				audit({ kind: "bg-done", id: job.id, rc, log: job.log, command: job.command.slice(0, 120) });
+			}
+			if (changed) {
+				writeJobs(keep);
+				refresh();
+				onChange();
+			}
+		}, interval);
+		(poller as unknown as { unref?: () => void }).unref?.();
+	};
+
+	const state = (job: BgJob): string => {
+		try {
+			return `rc=${fs.readFileSync(job.rcFile, "utf8").trim()}`;
+		} catch {
+			return "running";
+		}
+	};
+
+	pi.registerTool({
 		name: "auto_bg",
 		label: "后台命令（完成即唤醒）",
 		description:
-			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时用 pi-mailbox 叫醒本会话；不等进程数完就结束本轮。" +
+			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时叫醒本会话；不等进程数完就结束本轮。" +
 			"命令进程与 pi 脱离（pi 退出不影响它），输出写 $PI_CODING_AGENT_DIR/state/auto/bg/<id>/out.log。" +
 			"action=run（需 command）| list | tail（需 id）| cancel（id 或 all）。",
 		promptSnippet: "后台命令（pi-auto）：auto_bg({command:\"…\"}) 立即返回，命令结束时叫醒本会话",
@@ -35,17 +115,10 @@ export function registerBg(rt: JobsRuntime): void {
 			required: ["action"],
 			additionalProperties: false,
 		},
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx: ExtensionContext) {
 			const p = (params ?? {}) as { action?: string; command?: string; id?: string };
 			const action = String(p.action ?? "list");
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
-			const state = (job: BgJob): string => {
-				try {
-					return `rc=${fs.readFileSync(job.rcFile, "utf8").trim()}`;
-				} catch {
-					return "running";
-				}
-			};
 
 			if (action === "list") {
 				const jobs = readJobs();
@@ -93,14 +166,15 @@ export function registerBg(rt: JobsRuntime): void {
 					}
 				}
 				writeJobs(jobs.filter((j) => !hit.includes(j)));
-				rt.paintStatus(ctx);
+				refresh();
+				onChange();
 				audit({ kind: "bg-cancel", id, removed: hit.length, cwd: ctx.cwd });
 				return { content: [{ type: "text" as const, text: `已取消 ${hit.length} 条后台命令（${id}）` }], details: { id } };
 			}
 
 			if (action !== "run") return fail(`未知 action：${action}（run | list | tail | cancel）`);
 			const command = String(p.command ?? "").trim();
-			if (!command) return fail('run 需要 command');
+			if (!command) return fail("run 需要 command");
 			if (!fs.existsSync(ctx.cwd) || !fs.statSync(ctx.cwd).isDirectory()) return fail(`cwd 不存在：${ctx.cwd}`);
 			const id = `bg-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
 			const dir = path.join(bgRoot(), id);
@@ -124,8 +198,8 @@ export function registerBg(rt: JobsRuntime): void {
 				return fail(`起后台命令失败：${String(error)}`);
 			}
 			writeJobs([...readJobs(), job]);
-			rt.refreshBgPoller();
-			rt.paintStatus(ctx);
+			refresh();
+			onChange();
 			audit({ kind: "bg-start", id, pid: job.pid, command: command.slice(0, 160), cwd: ctx.cwd });
 			return {
 				content: [
@@ -134,11 +208,26 @@ export function registerBg(rt: JobsRuntime): void {
 						text:
 							`后台命令已起：${id}（pid=${job.pid}，cwd=${job.cwd}）\n` +
 							`  日志：${job.log}\n` +
-							"  结束时会用 pi-mailbox 叫醒本会话（rc + 日志尾）；现在可以结束这一轮。",
+							"  结束时会叫醒本会话（rc + 日志尾）；现在可以结束这一轮。",
 					},
 				],
 				details: { job },
 			};
 		},
 	});
+
+	return {
+		statusSegments() {
+			const jobs = readJobs();
+			return jobs.length ? [`bg${jobs.length}`] : [];
+		},
+		count: () => readJobs().length,
+		refresh,
+		dispose() {
+			if (poller) {
+				clearInterval(poller);
+				poller = undefined;
+			}
+		},
+	};
 }

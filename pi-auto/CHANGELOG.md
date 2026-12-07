@@ -1,5 +1,31 @@
 # CHANGELOG
 
+## 2.0.0 — 2026-12-07
+
+**单元化 + 自唤醒改走 pi API（不再写文件信箱）。** src 2903 → 约 2000 行，入口 2 → 1，死码/重复段清掉。
+
+- **投递**：新增 `src/kit/wake.ts`（`createWaker`）—— 自唤醒用 `pi.sendUserMessage` 直投，50ms 合并窗口
+  （`PI_AUTO_WAKE_MS`），`dedupeKey` 队列内替换，`deliverAs` 保守口径（任一条 followUp ⇒ 整批 followUp）。
+  删除 `core/mailbox.ts`（`enqueueMailbox` / `purgeAutoMailbox` / `mailboxRoot`）：1.0 没装 pi-mailbox 时
+  所有计时器/idle 唤醒会静默丢失，而 package.json 从没声明它。跨进程投递仍归 pi-mailbox（不再是写方，
+  `contract.md` 写方 5→3、读侧 `from:"pi-auto"` 分支降级为旧版兼容）。
+- **结构**：单包多单元，依赖方向机检 —— `kit/`（纯 Node）← `policy/`（纯策略）← `units/{session,timer,bg,night}`
+  ← `extensions/pi-auto.ts`（唯一装配点）。单元之间零 import：等待件计数/清场/交棒命令判据/底栏段一律由入口
+  注入 port，删掉 `session/handoff.ts → jobs/*` 与 `jobs/runtime.ts → core/mailbox` 两条反向依赖。
+  新增 `src/contract.ts` 作为公共出口（原 `src/state.ts` 的角色）。
+- **复用 pi API**：`pi.getCommands()` 判 `/handoff-new` 是否可用（不再正则扫 settings.json）；
+  `ctx.getContextUsage()` / `ctx.isIdle()` / `ctx.sessionManager` / `ctx.ui` 原样沿用；
+  唯一入口让 `inChildProcess()` 与 `session_start` 只广播一次。
+- **语义修正**：删掉 `boot` 会话标记（`PI_AUTO_SESSION_ID` 等自 1.0 起没有设置者，导致 `auto_switch handoff`
+  在所有真实会话里都降级成「手开会话」）：显式 `handoff` 任何会话都允许，`PI_AUTO_HANDOFF=auto` 只看命令表。
+  删首装 `config.json`（默认 on + `PI_AUTO_DEFAULT_ON=0`）。
+- **死码清理**：`continuationText` / `handoffContinuationText` / `resolveDir` / `slugFor` / `slug` / `boot` 字段、
+  `renewBrief` 与 `mechanicalBrief` 各抄一份的 git 事实采集（合并为 `repoFacts()`）、`timer-wait` 时读 jobs 的
+  重复判断、`isBootSession`。
+- **测试**：33 → 40 个用例（投递合并/去重/清场、交接 auto 与缺命令降级、计时器同批 dedupe、结构分层不变量）。
+  跨仓 `contract-check` 从 11 pass / 6 fail（C6/C7/C8/C16/C17 全是 1.0 删除后的陈旧引用）修到 17 pass / 0 fail：
+  C6 改「state/timers/bg 同根」、C7「不再当信箱写方」、C8「单元分层」、C17「无 tmux/守护进程残留」。
+
 ## 1.0.0 — 2026-12-07
 
 **精简到「会话内」：删掉服务侧（约 3800 行 bash/脚本）与 tmux 进程托管。**

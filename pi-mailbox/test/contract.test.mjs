@@ -1,4 +1,4 @@
-// 跨包契约用例（contract.md, contractVersion: 1）：4 个真实写方的 payload 形状
+// 跨包契约用例（contract.md, contractVersion: 1）：3 个真实写方的 payload 形状
 // 喂给读方已导出的纯函数 planDelivery() / isExpired()，断言三条投递语义：
 //   全额投递（非 pi-auto 来源原样逐条）/ 去重（同 dedupeKey 只留最新）/ 过期扣下。
 // payload 不手抄：真对拍用例直接调 4 个真实写方（mailbox-send 真跑 Python，其余 import 写方函数）
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { CONTRACT_VERSION, isExpired, mailboxRoot, planDelivery, selfCheckMailbox } from "../index.ts";
 
-// 「真对拍」需要同 checkout 的兄弟仓写方（pi-auto / pi-wechat-gateway / pi-session-follow）。
+// 「真对拍」需要同 checkout 的兄弟仓写方（pi-wechat-gateway / pi-session-follow；pi-auto 2.0 起不再是写方）。
 // 优先包里解析（npm i 后），退回兄弟目录；缺任何一个就把那一条用例**诚实 SKIP**——
 // 包被单独 clone 时不该假红，也不该拿桩数据冒充真实写方（假绿）。
 async function tryImport(specifiers) {
@@ -26,14 +26,12 @@ async function tryImport(specifiers) {
 	}
 	return { ok: false, mod: null };
 }
-const [autoWriter, wechatWriter, followWriter] = await Promise.all([
-	tryImport(["../../pi-auto/src/state.ts"]),
+const [wechatWriter, followWriter] = await Promise.all([
 	tryImport(["../../pi-wechat-gateway/src/mailbox.ts"]),
 	// 写方 #4 在 2026-12-06 从 pi-session-lock 拆到 pi-session-follow（lib/mailbox.js）。
 	tryImport(["pi-session-follow/mailbox", "../../pi-session-follow/lib/mailbox.js"]),
 ]);
 const missingWriters = [
-	["pi-auto/src/state.ts", autoWriter.ok],
 	["pi-wechat-gateway/src/mailbox.ts", wechatWriter.ok],
 	["pi-session-follow/lib/mailbox.js", followWriter.ok],
 ]
@@ -109,7 +107,7 @@ test("信箱根：PI_MAILBOX_DIR > 旧名 > 默认（读方与写方同一口径
 });
 
 test(
-	"真对拍：4 个真实写方落盘的 payload → planDelivery()（写方改字段名/ts 口径这里必红）",
+	"真对拍：3 个真实写方落盘的 payload → planDelivery()（写方改字段名/ts 口径这里必红）",
 	{ skip: missingWriters.length ? `缺写方模块（需同 checkout 的兄弟仓）：${missingWriters.join(", ")}` : false },
 	() => {
 	const root = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-writers-"));
@@ -133,17 +131,7 @@ test(
 		assert.match(String(fromSend.ts), ISO_UTC_MS, "ts 与 TS 侧同口径：ISO-8601 UTC 毫秒 + Z");
 		assert.equal("expiresAt" in fromSend, false, "mailbox-send 不写 expiresAt");
 
-		// 2) pi-auto/src/state.ts:enqueueMailbox
-		autoWriter.mod.enqueueMailbox("到点：把今天的 plan 收个尾", { kind: "timer", cwd: "/repo", dedupeKey: "today-abc123" });
-		const fromAuto = newPayload(inbox, seen);
-		assert.equal(fromAuto.from, "pi-auto");
-		assert.equal(fromAuto.kind, "timer");
-		assert.equal(fromAuto.cwd, "/repo");
-		assert.equal(fromAuto.dedupeKey, "today-abc123");
-		assert.match(String(fromAuto.ts), ISO_UTC_MS);
-		assert.match(String(fromAuto.expiresAt), ISO_UTC_MS);
-
-		// 3) pi-wechat-gateway/src/mailbox.ts:deliverInbox（独立 pid 目录，from = `wechat:<slug>`）
+		// 2) pi-wechat-gateway/src/mailbox.ts:deliverInbox（独立 pid 目录，from = `wechat:<slug>`）
 		const wechatPid = pid + 1;
 		wechatWriter.mod.deliverInbox(root, wechatPid, "微信：帮我看下这个报错", "wechat:repo");
 		const fromWechat = newPayload(path.join(root, "inbox", String(wechatPid)), new Set());
@@ -151,7 +139,7 @@ test(
 		assert.match(String(fromWechat.ts), ISO_UTC_MS);
 		assert.match(String(fromWechat.expiresAt), ISO_UTC_MS);
 
-		// 4) pi-session-follow/lib/mailbox.js:sendToMailbox（要求目标 pid 有名册且活着）
+		// 3) pi-session-follow/lib/mailbox.js:sendToMailbox（要求目标 pid 有名册且活着）
 		const follow = followWriter.mod.sendToMailbox({ pid, text: "/follow 转发：停下来，先解释一下", mailboxDir: root });
 		assert.equal(follow.ok, true, follow.reason);
 		const fromFollow = JSON.parse(readFileSync(follow.file, "utf8"));
@@ -160,20 +148,19 @@ test(
 		assert.match(String(fromFollow.ts), ISO_UTC_MS);
 		assert.match(String(fromFollow.expiresAt), ISO_UTC_MS);
 
-		// 真实 payload → 读方纯函数：非 pi-auto 原样逐条，pi-auto 单条不合并
+		// 真实 payload → 读方纯函数：三条都原样逐条（pi-auto 2.0 起不再是写方，不再有 auto 单条）
 		const items = [
 			{ file: "1-mailbox-send.json", message: fromSend },
-			{ file: "2-pi-auto.json", message: fromAuto },
-			{ file: "3-wechat.json", message: fromWechat },
-			{ file: "4-follow.json", message: fromFollow },
+			{ file: "2-wechat.json", message: fromWechat },
+			{ file: "3-follow.json", message: fromFollow },
 		];
 		const plan = planDelivery(items);
 		assert.equal(plan.dropped.length, 0, "一条都不该被扣");
-		assert.equal(plan.merged, null, "pi-auto 只有一条，不合并");
+		assert.equal(plan.merged, null, "没有 pi-auto 批，不合并");
 		assert.deepEqual(
 			plan.singles.map((it) => it.file),
 			items.map((it) => it.file),
-			"四条原样逐条投递，顺序不变",
+			"三条原样逐条投递，顺序不变",
 		);
 		assert.deepEqual(
 			plan.singles.map((it) => it.message),

@@ -1,30 +1,48 @@
-# pi-auto：会话内的无人值守助手（1.0 精简版）
+# pi-auto：会话内的无人值守助手（2.0 单元化版）
 
-**不做 loop、不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
+**不做 loop、不拉起会话、不用 tmux、没有守护进程、也不绕文件信箱。** 会话由你自己开（终端 / 任何启动器），
 这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
-后台命令完成唤醒、夜间收盘提醒。
+后台命令完成唤醒、夜间收盘提醒。叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-会话之间的投递通道只有 [`pi-mailbox`](../pi-mailbox/)（文件信箱）；本包只写信箱，不自己发消息。
+跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../pi-mailbox/) 的职责；
+pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbox 也能正常被自己的计时器叫醒）。
 
 ```
 extensions/
-  pi-auto-session.ts   开关(auto_switch//auto) + idle/错误轻推 + 交接线 + 夜间提醒
-  pi-auto-jobs.ts      auto_timer(/timer) + auto_bg
+  pi-auto.ts          唯一入口：子进程闸 + 装配 + 事件转接
 src/
-  core/                路径/状态文件/审计、config、pi-mailbox 写方
-  session/             会话侧判据与文案（idle、handoff、switch、night、text）
-  jobs/                计时器与后台命令（契约 + 工具 + 运行期句柄）
+  kit/                纯 Node 公共件：路径/状态契约/投递(wake)/时长解析
+  policy/             纯策略：交接线判据 + 交接 brief（无状态、不认识 pi）
+  units/session/      开关(auto_switch//auto) + idle/错误轻推 + settle 编排
+  units/timer/        auto_timer(/timer)
+  units/bg/           auto_bg
+  units/night.ts      夜间提醒
 ```
+
+分层是机检的（`npm test` 的结构用例 + 跨仓 `contract-check` C8）：`kit` 不 import 单元，
+`policy` 只 import `kit`，**单元之间零 import** —— 交叉需求由入口注入 port（投递、等待件计数、清场、
+`/handoff-new` 是否存在、底栏附加段）。
 
 ## 能力
 
 | 工具 / 命令 | 作用 |
 |---|---|
-| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递消息）；`handoff` = 写 brief 交棒给新会话 |
-| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点经 pi-mailbox 叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
+| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话 |
+| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒 |
-| 夜间提醒（默认 23:30） | 只给**活着的本会话**发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
-| 交接线（默认 35%） | 上下文到线经 mailbox 提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
+| 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
+| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
+
+## 叫醒语义（2.0 变更）
+
+| | 1.x | 2.0 |
+|---|---|---|
+| 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendUserMessage` 直投（`steer`；`handoff` 用 `followUp`） |
+| 延迟 | ≤4s | 合并窗口 50ms（`PI_AUTO_WAKE_MS` 可调，0 = 每 tick 立即） |
+| 合并 | pi-mailbox 同批合并 | waker 合并：`【pi-auto 汇总 N 条】`；`dedupeKey` 相同只留最新 |
+| 过期 | `expiresAt`（20min / 1h） | 不需要（进程内排队最长 50ms） |
+| `off` 清场 | 删收件箱里 pi-auto 件 | 清空 waker 队列（同 cwd） |
+| 缺 pi-mailbox | 所有唤醒静默丢失 | 无影响 |
 
 ## 常用环境变量
 
@@ -33,57 +51,41 @@ src/
 | `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认允许 idle 轻推（`0` = 默认关，用 `/auto on` 打开） |
 | `PI_AUTO_IDLE_NUDGE` / `_MAX` | `5m` / `3` | idle 轻推起点与当天次数上限（间隔 ×3 退避） |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `3` / `0` | 上游错误结束后的重推次数；`aborted`（人按 Esc）默认不推 |
-| `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式（`auto` 需要 `pi-agent-handoff` 已装） |
+| `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式（`auto` 需要 `pi-agent-handoff` 已装 —— 判据是命令表里有 `/handoff-new`） |
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
+| `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
+| `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`audit.log`） |
 
 ## 跨天 / 会话没开时的「到点提醒」
 
-本包不再负责跨进程唤醒。要「每天 07:40 给某项目发一句话」，用 systemd timer + 现成的
-`mailbox-send`（投不进就丢弃，不会堆积）：
-
-```ini
-# ~/.config/systemd/user/pi-auto-morning.service
-[Service]
-Type=oneshot
-ExecStart=%h/.pi/agent/bin/mailbox-send -C %h/myproj "晨间任务：按 AGENTS.md 继续推进；收工用 auto_switch off"
-
-# ~/.config/systemd/user/pi-auto-morning.timer
-[Timer]
-OnCalendar=*-*-* 07:40:00
-Persistent=true
-[Install]
-WantedBy=timers.target
-```
-
-一次性任务把 `OnCalendar` 写成具体时刻（`2026-12-08 07:40:00`），别用 `Persistent=true` 补跑。
-完整示例与排障见 `docs/schedules.md`。
+本包不负责跨进程唤醒。要「每天 07:40 给某项目发一句话」，用 systemd timer + 现成的
+`mailbox-send`（投不进就丢弃，不会堆积），完整示例见 `docs/schedules.md`。
 
 ## 装载
 
-`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 两条会自动加载）：
+`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口）：
 
 ```json
-"packages": [
-  "../../pi-plugins/pi-auto",
-  "../../pi-plugins/pi-mailbox"
-]
+"packages": ["../../pi-plugins/pi-auto"]
 ```
 
 ## 验证
 
 ```bash
-npm test          # node --test：33 个用例（开关/idle/交接/计时器/后台命令/信箱/夜间）
-npm run check     # 两个扩展入口的 import 冒烟
+npm test          # node --test：40 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/结构不变量）
+npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```
 
-## 与 0.x 的差异（迁移必读）
+跨仓门（在 pi-plugins 检出里跑）：`node pi-mailbox/bin/contract-check.mjs`。
 
-0.x 的服务侧（`pi-auto` CLI、`pi-auto-daemon`、`systemd/pi-auto.service`、`lib.sh`、
-`agent-wrapper.sh`、`ansi-strip`、`scripts/` 与所有 compat shim）已全部删除：
+## 与 1.x 的差异（迁移必读）
 
-- **不再自动拉起/保活会话**，也不再有 `plan.json` 的 `projects`/`today`/`schedules`；
-- **收工只关本会话**，没有 `retired/` 与「服务今天不再拉起这个目录」；
-- `auto_schedule` / `auto_today` 工具删除（前者见上面的 systemd timer，后者直接写进会话即可）；
-- `~/.local/bin/{pi-auto,pi-ctl,pi-run,pi-orch,pi-ops}` 这些入口不再存在。
+- **自唤醒不再走文件信箱**：`from: "pi-auto"` 的 inbox 文件不会再出现。旧版 pi-mailbox 的
+  「同批合并 / dedupeKey / 换会话扣旧 handoff 件」分支对新版不再生效（读侧代码保留兼容）。
+- **不再靠环境变量判「是不是自动化会话」**（`PI_AUTO_SESSION_ID` 等已无意义）：`auto_switch handoff`
+  在任何会话都允许；`PI_AUTO_HANDOFF=auto` 只看命令表里有没有 `/handoff-new`。
+**首装 `config.json` 删除**：默认 on，`PI_AUTO_DEFAULT_ON=0` 关。
+- 两个扩展入口合并为 `extensions/pi-auto.ts`；`src/state.ts` 公共出口改为 `src/contract.ts`。
+- 0.x 的服务侧（CLI、daemon、systemd、lib.sh、tmux 托管、plan.json、retired/）在 1.0 已删，2.0 不回头。

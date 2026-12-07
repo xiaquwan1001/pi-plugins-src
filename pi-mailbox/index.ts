@@ -23,7 +23,8 @@
  *   - 任何异常都吞掉并写 `mailbox/logs/error.log`：绝不因为信箱坏了影响会话本身。
  *
  * 目录根与两类文件的字段表在本仓 `contract.md`（contractVersion: 1）：根只由 `mailboxRoot()` 解析，
- * 5 个写方（mailbox-send / pi-auto / pi-wechat-gateway / pi-session-lock / 外部脚本）都指向它。
+ * 3 个写方（mailbox-send / pi-wechat-gateway / pi-session-lock+session-follow）+ 外部脚本都指向它；
+ * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），本文件里 `from: "pi-auto"` 的分支只服务旧版。
  */
 import fs from "node:fs";
 import os from "node:os";

@@ -12,14 +12,18 @@
 //
 // 检查项以 2026-12-05 `.pi/plans/plugin-interface-remediation-20261205/contract-check.mjs` 的 C1–C13 为底，
 // 删掉 4 个退役插件（sub-view / sessions-index / undo / review-chain）的 7 条：
-//   C1 5 份 mailboxRoot 行为同式 · C2 contract.md 与读方版本一致 · C3 读方无多处硬编码信箱根
-//   C4 core.mjs CORE_API_VERSION 冻结面 · C5 autoRoot() 行为 · C6 bash↔TS 路径逐字一致
-//   C7 plan.json v>2 拒写 · C8 plan v2 写回保留未知顶层键 · C9 wechat 依赖精确版本
+//   C1 4 份 mailboxRoot 行为同式 · C2 contract.md 与读方版本一致 · C3 读方无多处硬编码信箱根
+//   C4 core.mjs CORE_API_VERSION 冻结面 · C5 autoRoot() 行为
+//   C6 pi-auto 路径口径（state/timers/bg 同根）· C7 pi-auto 不再当信箱写方 · C8 pi-auto 单元分层
+//   C9 wechat 依赖精确版本
 //   C10 wechat vendor 探针 · C11 handoff auto 前置判据 · C12 handoff validate 接 --check
 //   C13 write-guard 缺 truncation 按截断
 // 2026-12-06 衔接整改批新增（handoff × pi-auto × mailbox 的这条链路本身进 gate）：
 //   C14 /handoff-new 命令名同源 · C15 brief 32 KiB 上限同源 + 命令通道拒绝
-//   C16 pi-auto 会话状态回灌不变量 · C17 交棒停滞支可触发 + sync 调用点
+//   C16 pi-auto 会话状态回灌不变量 · C17 pi-auto 无 tmux/守护进程残留
+// 2026-12-07 pi-auto 2.0（单元化 + 自唤醒改走 pi.sendUserMessage）：
+//   C1 去 pi-auto 写方；C6 bash↔TS 对拍（lib.sh 1.0 已删）改为同根路径口径；
+//   C7/C8 plan.json 两条（plan.json 1.0 已删）改为「不自写信箱」「单元分层」；C17 CLI 停滞支改为残留检查。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -145,17 +149,17 @@ function bashProbe(script, env) {
 
 // ───────────────────────────── C1–C4：信箱根单一真源 ─────────────────────────────
 
-/** 5 份实现（读方 1 + 写方 4）必须同式：同一组 env 下算出同一个绝对路径。 */
+/** 4 份实现（读方 1 + 写方 3）必须同式：同一组 env 下算出同一个绝对路径。
+ * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），见 C7。 */
 const MAILBOX_IMPLS = [
 	["pi-mailbox/index.ts", "读方 mailbox"],
 	["pi-session-lock/core.mjs", "写方 session-lock"],
 	["pi-session-follow/lib/mailbox.js", "写方 session-follow"],
-	["pi-auto/src/contract/mailbox.ts", "写方 auto"],
 	["pi-wechat-gateway/src/config.ts", "写方 wechat"],
 ];
 
 async function checkMailboxRoots() {
-	const id = "C1 五方 mailboxRoot 行为同式";
+	const id = "C1 四方 mailboxRoot 行为同式";
 	const loaded = [];
 	const failed = [];
 	for (const [rel, label] of MAILBOX_IMPLS) {
@@ -253,13 +257,13 @@ async function checkAutoRoot() {
 	const id = "C5 autoRoot() 行为";
 	let mod;
 	try {
-		mod = await importTs("pi-auto/src/state.ts");
+		mod = await importTs("pi-auto/src/contract.ts");
 	} catch (error) {
 		bad(id, `import 失败: ${short(error)}`);
 		return;
 	}
 	if (typeof mod.autoRoot !== "function") {
-		bad(id, "pi-auto/src/state.ts 未导出 autoRoot()");
+		bad(id, "pi-auto/src/contract.ts 未导出 autoRoot()");
 		return;
 	}
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-autoroot-"));
@@ -283,118 +287,108 @@ async function checkAutoRoot() {
 	}
 }
 
-async function checkBashParity() {
-	const id = "C6 bash↔TS 路径逐字一致";
+/** C6：pi-auto 的三类落盘路径必须同根（`autoRoot()` 一个口径，不许各算一份）。 */
+async function checkAutoPaths() {
+	const id = "C6 pi-auto 路径口径（state/timers/bg 同根）";
 	let mod;
 	try {
-		mod = await importTs("pi-auto/src/state.ts");
+		mod = await importTs("pi-auto/src/contract.ts");
 	} catch (error) {
 		bad(id, `import 失败: ${short(error)}`);
 		return;
 	}
-	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-bash-"));
+	const missing = ["statePath", "timersPath", "bgIndexPath", "autoRoot"].filter((k) => typeof mod[k] !== "function");
+	if (missing.length) {
+		bad(id, `contract.ts 未导出 ${missing.join("/")}`);
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-paths-"));
 	try {
-		// PI_AUTO_STATE_DIR 是 CLI 的运行态根，故意设上：三条契约路径都不该被它带跑。
-		const env = {
-			PI_AUTO_STATE_DIR: path.join(tmp, "xdg2"),
-			PI_AUTO_AGENT_STATE: path.join(tmp, "agent-state-2"),
-			PI_AUTO_PLAN_FILE: undefined,
-			PI_AUTO_LOG_DIR: path.join(tmp, "logs"),
-		};
-		const bashPlan = bashProbe('printf "%s" "$PI_AUTO_PLAN_FILE"', env);
-		// timers 契约是 timers/req/<pid>（lib.sh 与 timersReqDir(pid) 同口径），探针必须带 pid
-		const bashTimers = bashProbe('printf "%s" "$PI_AUTO_AGENT_STATE/timers/req/123"', env);
-		const bashSession = bashProbe('printf "%s/%s" "$PI_AUTO_AGENT_STATE" "session-123.json"', env);
-		const tsPlan = withEnv(env, () => mod.planFile());
-		const tsTimers = withEnv(env, () => mod.timersReqDir(123));
-		const tsSession = withEnv(env, () => mod.statePath(123));
+		const env = { PI_AUTO_AGENT_STATE: tmp, PI_AUTO_STATE_DIR: undefined, PI_CODING_AGENT_DIR: undefined };
 		const drift = [];
-		if (path.resolve(tsPlan) !== path.resolve(bashPlan)) drift.push(`plan ts=${tsPlan} bash=${bashPlan}`);
-		if (path.resolve(tsTimers) !== path.resolve(bashTimers)) drift.push(`timers ts=${tsTimers} bash=${bashTimers}`);
-		if (path.resolve(tsSession) !== path.resolve(bashSession)) drift.push(`session ts=${tsSession} bash=${bashSession}`);
-		if (drift.length === 0) ok(id, "plan/timers/session 三路径（PI_AUTO_STATE_DIR 已设）");
+		withEnv(env, () => {
+			const root = path.resolve(mod.autoRoot());
+			for (const [label, file, want] of [
+				["state", mod.statePath(7), path.join(root, "session-7.json")],
+				["timers", mod.timersPath(7), path.join(root, "timers", "7.json")],
+				["bg", mod.bgIndexPath(7), path.join(root, "bg", "7.json")],
+			]) {
+				if (path.resolve(file) !== path.resolve(want)) drift.push(`${label} got=${file} want=${want}`);
+			}
+		});
+		if (drift.length === 0) ok(id, "session/timers/bg 三路径同根（PI_AUTO_AGENT_STATE 已设）");
 		else bad(id, drift.join(" | "));
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
 }
 
-async function importPlan() {
-	const mod = await importTs("pi-auto/src/contract/plan.ts");
-	if (typeof mod.updatePlan !== "function") throw new Error("plan.ts 未导出 updatePlan");
-	return mod;
+/** C7：pi-auto 自唤醒不再写文件信箱（`pi.sendUserMessage` 直投）；写方清单与源码双向对拍。 */
+function checkAutoNoMailboxWriter() {
+	const id = "C7 pi-auto 不再是信箱写方";
+	const contract = read("pi-mailbox/contract.md") ?? "";
+	const inDoc = /\|\s*\d+\s*\|[^\n]*pi-auto[^\n]*enqueueMailbox/.test(contract);
+	/** 去注释后的源码（注释里写「以前绕信箱」不算写方）。 */
+	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	const files = [];
+	const walk = (dir) => {
+		let names;
+		try {
+			names = fs.readdirSync(dir);
+		} catch {
+			return;
+		}
+		for (const name of names) {
+			const full = path.join(dir, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else if (/\.tsx?$/.test(name)) files.push(full);
+		}
+	};
+	walk(path.join(ROOT, "pi-auto", "src"));
+	walk(path.join(ROOT, "pi-auto", "extensions"));
+	const codeHits = files.filter((f) => /enqueueMailbox\s*\(|mailboxRoot\s*\(/.test(stripComments(fs.readFileSync(f, "utf8"))));
+	const problems = [];
+	if (inDoc) problems.push("contract.md 写方清单仍列 pi-auto/enqueueMailbox");
+	if (codeHits.length) problems.push(`源码仍有信箱写方：${codeHits.map((f) => path.relative(ROOT, f)).slice(0, 3).join("/")}`);
+	if (problems.length === 0) ok(id, `${files.length} 个源码文件无信箱写方；contract.md 已去 pi-auto`);
+	else bad(id, problems.join(" | "));
 }
 
-function planFixture(extra) {
-	return JSON.stringify({
-		today: { date: "2026-12-05", prompt: "x", hash: "h", deliveredTo: [] },
-		projects: [],
-		schedules: [],
-		...extra,
-	});
-}
-
-/** 跑一次 updatePlan 并读回磁盘；返回 { threw, after }。 */
-function runPlanUpdate(mod, file) {
-	let threw = false;
-	try {
-		withEnv({ PI_AUTO_PLAN_FILE: file }, () => mod.updatePlan((plan) => {
-			plan.today.prompt = "y";
-		}));
-	} catch {
-		threw = true;
+/** C8：单元分层可机检（kit ← policy ← units ← 唯一入口；units 之间零 import）。 */
+function checkAutoUnits() {
+	const id = "C8 pi-auto 单元分层";
+	const src = path.join(ROOT, "pi-auto", "src");
+	const files = [];
+	const walk = (dir) => {
+		for (const name of fs.readdirSync(dir)) {
+			const full = path.join(dir, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else if (/\.ts$/.test(name)) files.push(full);
+		}
+	};
+	walk(src);
+	const unitOf = (rel) => /^units\/([^/]+)\//.exec(rel)?.[1] ?? null;
+	const problems = [];
+	for (const file of files) {
+		const rel = path.relative(src, file).split(path.sep).join("/");
+		const text = fs.readFileSync(file, "utf8");
+		for (const spec of [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1])) {
+			if (!spec.startsWith(".")) {
+				if (/tmux|mailbox/i.test(spec)) problems.push(`${rel} import ${spec}`);
+				continue;
+			}
+			const target = path.relative(src, path.resolve(path.dirname(file), spec)).split(path.sep).join("/");
+			const from = unitOf(rel);
+			const to = unitOf(target);
+			if (from && to && from !== to) problems.push(`${rel} → ${target}（跨单元）`);
+			if (rel.startsWith("kit/") && to !== null) problems.push(`${rel} → ${target}（kit 不许 import units）`);
+			if (rel.startsWith("policy/") && to !== null) problems.push(`${rel} → ${target}（policy 只许 import kit）`);
+		}
 	}
-	let after;
-	try {
-		after = JSON.parse(fs.readFileSync(file, "utf8"));
-	} catch {
-		after = undefined;
-	}
-	return { threw, after };
-}
-
-async function checkPlanVersionGuard() {
-	const id = "C7 plan.json version>2 拒写";
-	let mod;
-	try {
-		mod = await importPlan();
-	} catch (error) {
-		bad(id, short(error));
-		return;
-	}
-	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-plan-"));
-	try {
-		const file = path.join(tmp, "plan.json");
-		fs.writeFileSync(file, planFixture({ version: 3, extraTop: { keep: 1 } }));
-		const { threw, after } = runPlanUpdate(mod, file);
-		if (threw && after?.version === 3 && after?.extraTop?.keep === 1) ok(id, "updatePlan 抛出，磁盘仍是 version=3 + 未知键");
-		else if (!threw && after?.version === 3 && after?.extraTop?.keep === 1) ok(id, "未抛但保留 version=3 与未知顶层键");
-		else bad(id, `未拒写: threw=${threw} version=${after?.version} extraTop=${JSON.stringify(after?.extraTop)}`);
-	} finally {
-		fs.rmSync(tmp, { recursive: true, force: true });
-	}
-}
-
-async function checkPlanKeepsUnknownKeys() {
-	const id = "C8 plan v2 写回保留未知顶层键";
-	let mod;
-	try {
-		mod = await importPlan();
-	} catch (error) {
-		bad(id, short(error));
-		return;
-	}
-	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-plan-v2-"));
-	try {
-		const file = path.join(tmp, "plan.json");
-		fs.writeFileSync(file, planFixture({ version: 2, extraTop: { keep: 1 } }));
-		const { threw, after } = runPlanUpdate(mod, file);
-		if (threw) bad(id, "updatePlan 对 version=2 抛异常");
-		else if (after?.version === 2 && after?.extraTop?.keep === 1 && after?.today?.prompt === "y") ok(id, "version=2 + 未知键 extraTop 保留 + 改动落盘");
-		else bad(id, `version=${after?.version} extraTop=${JSON.stringify(after?.extraTop)} prompt=${after?.today?.prompt}`);
-	} finally {
-		fs.rmSync(tmp, { recursive: true, force: true });
-	}
+	const entries = json("pi-auto/package.json")?.pi?.extensions;
+	if (!Array.isArray(entries) || entries.length !== 1) problems.push(`pi.extensions=${JSON.stringify(entries)}（需唯一入口）`);
+	if (problems.length === 0) ok(id, `${files.length} 个源文件依赖方向成立；入口 ${entries?.[0]}`);
+	else bad(id, problems.slice(0, 3).join(" | "));
 }
 
 // ───────────────────────────── C9–C12：wechat / handoff ─────────────────────────────
@@ -476,11 +470,11 @@ async function checkWriteGuardTruncation() {
 /** C14：pi-auto 派发字面量里的命令名必须等于 handoff 扩展 registerCommand 的名字（两侧都从源码抓）。 */
 function checkHandoffCommandName() {
 	const id = "C14 /handoff-new 命令名同源";
-	const dispatchSrc = read("pi-auto/src/session/handoff.ts") ?? "";
+	const dispatchSrc = read("pi-auto/src/units/session/settle.ts") ?? "";
 	const handoffSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
 	const dispatched = /sendUserMessage\(\s*`\/([\w-]+)\s/.exec(dispatchSrc)?.[1];
 	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(handoffSrc)?.[1];
-	if (!dispatched) bad(id, "pi-auto/src/session/handoff.ts 未见 sendUserMessage(`/<name> …`) 派发字面量");
+	if (!dispatched) bad(id, "pi-auto/src/units/session/settle.ts 未见 sendUserMessage(`/<name> …`) 派发字面量");
 	else if (!registered) bad(id, "pi-agent-handoff 未见 registerCommand(\"<name>\")");
 	else if (dispatched !== registered) bad(id, `pi-auto 派发=${dispatched} ≠ handoff 注册=${registered}`);
 	else ok(id, `pi-auto 派发=${dispatched} == handoff 注册=${registered}`);
@@ -625,60 +619,34 @@ async function checkAutoRehydrate() {
 	}
 }
 
-/** C17：lib.sh 的交棒 stall 支可触发（活 pid+旧 updatedAt 命中、死 pid 走老支），且 sync 路径真的调用它。 */
-function checkRenewStallBranch() {
-	const id = "C17 交棒停滞支可触发 + sync 调用点";
-	const cli = read("pi-auto/pi-auto") ?? "";
-	const callSite = /^.*pi_renew_stall_nudge\s+"?\$dir".*$/m.exec(cli)?.[0]?.trim();
-	if (!callSite) {
-		bad(id, "pi-auto/pi-auto 未见 pi_renew_stall_nudge 调用点（sync 路径）");
-		return;
+/** C17：pi-auto 2.0 无 tmux / 无守护进程残留（1.0 删掉服务侧后不许回流）。 */
+function checkAutoNoLegacyRuntime() {
+	const id = "C17 pi-auto 无 tmux/守护进程残留";
+	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	const files = [];
+	const walk = (dir) => {
+		for (const name of fs.readdirSync(dir)) {
+			const full = path.join(dir, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else files.push(full);
+		}
+	};
+	for (const sub of ["src", "extensions", "docs"]) walk(path.join(ROOT, "pi-auto", sub));
+	const hits = [];
+	for (const file of files) {
+		if (!/\.(ts|md)$/.test(file)) continue;
+		const rel = path.relative(path.join(ROOT, "pi-auto"), file);
+		const text = stripComments(fs.readFileSync(file, "utf8"));
+		if (rel.startsWith("extensions/") || rel.startsWith("src/")) {
+			if (/tmux/.test(text)) hits.push(`${rel}: tmux`);
+			if (/spawn\(\s*["'](?:pi-auto-daemon|tmux)["']/.test(text)) hits.push(`${rel}: spawn 守护进程/tmux`);
+		}
 	}
-	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-stall-"));
-	try {
-		const repo = path.join(tmp, "repo");
-		for (const dir of [repo, path.join(tmp, "home"), path.join(tmp, "state"), path.join(tmp, "logs"), path.join(tmp, "xdg")]) fs.mkdirSync(dir, { recursive: true });
-		const env = {
-			...process.env,
-			HOME: path.join(tmp, "home"),
-			PI_AUTO_AGENT_STATE: path.join(tmp, "state"),
-			PI_AUTO_STATE_DIR: path.join(tmp, "xdg"),
-			PI_AUTO_LOG_DIR: path.join(tmp, "logs"),
-			PI_AUTO_PLAN_FILE: path.join(tmp, "state", "plan.json"),
-			SEAM_REPO: repo,
-		};
-		const script = `
-set -uo pipefail
-. ./lib.sh
-dir="$SEAM_REPO"
-day="$(date +%F)"
-stale="$(date -Iseconds -d '-20 min')"
-sleep 300 & live=$!
-trap 'kill "$live" 2>/dev/null' EXIT
-bash -c 'exit 0' & dead=$!
-wait "$dead" 2>/dev/null || true
-live_file="$PI_AUTO_AGENT_STATE/session-$live.json"
-dead_file="$PI_AUTO_AGENT_STATE/session-$dead.json"
-printf '{"pid":%s,"cwd":"%s","phase":"renew","renewDate":"%s","boot":true,"updatedAt":"%s"}\n' "$live" "$dir" "$day" "$stale" >"$live_file"
-printf '{"pid":%s,"cwd":"%s","phase":"renew","renewDate":"%s","boot":true,"updatedAt":"%s"}\n' "$dead" "$dir" "$day" "$stale" >"$dead_file"
-pi_renew_match "$dir" "$live_file" stall || { echo "stall-live=miss"; exit 1; }
-pi_renew_match "$dir" "$dead_file" dead || { echo "dead-dead=miss"; exit 1; }
-pi_renew_match "$dir" "$live_file" dead && { echo "dead-branch-hit-live=yes"; exit 1; }
-pi_renew_match "$dir" "$dead_file" stall && { echo "stall-branch-hit-dead=yes"; exit 1; }
-echo "stall-live=hit dead-dead=hit cross=clean live=$live dead=$dead"
-`;
-		const out = execFileSync("bash", ["-c", script], {
-			cwd: path.join(ROOT, "pi-auto"),
-			env,
-			encoding: "utf8",
-			timeout: 30_000,
-		}).trim();
-		ok(id, `${out.split("\n").pop()}；sync 调用点 pi-auto：${callSite.replace(/\s+/g, " ").slice(0, 90)}`);
-	} catch (error) {
-		const detail = String(error?.stdout ?? "").trim() || short(error);
-		bad(id, `pi_renew_match 两支断言失败: ${detail.replace(/\s+/g, " ").slice(0, 140)}`);
-	} finally {
-		fs.rmSync(tmp, { recursive: true, force: true });
+	if (!fs.existsSync(path.join(ROOT, "pi-auto", "pi-auto"))) {
+		if (hits.length === 0) ok(id, `${files.length} 个文件：无 tmux/守护进程；CLI 入口已删`);
+		else bad(id, hits.slice(0, 3).join(" | "));
+	} else {
+		bad(id, "pi-auto/pi-auto CLI 仍存在（1.0 起已删，别回流）");
 	}
 }
 
@@ -689,9 +657,9 @@ const checks = [
 	["C3", checkNoHardcodedRoot],
 	["C4", checkCoreApiVersion],
 	["C5", checkAutoRoot],
-	["C6", checkBashParity],
-	["C7", checkPlanVersionGuard],
-	["C8", checkPlanKeepsUnknownKeys],
+	["C6", checkAutoPaths],
+	["C7", checkAutoNoMailboxWriter],
+	["C8", checkAutoUnits],
 	["C9", checkWechatVendorVersion],
 	["C10", checkWechatVendorProbe],
 	["C11", checkHandoffReadiness],
@@ -700,7 +668,7 @@ const checks = [
 	["C14", checkHandoffCommandName],
 	["C15", checkBriefLimit],
 	["C16", checkAutoRehydrate],
-	["C17", checkRenewStallBranch],
+	["C17", checkAutoNoLegacyRuntime],
 ];
 for (const [id, check] of checks) {
 	try {

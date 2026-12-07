@@ -1,6 +1,9 @@
 # pi-mailbox 文件契约（contractVersion: 1）
 
-> 真源：本文件。5 个写方 + 1 个读方（`index.ts`）都指这一份；改字段先改这里，再改写方。
+> 真源：本文件。3 个写方 + 1 个读方（`index.ts`）都指这一份；改字段先改这里，再改写方。
+> **2026-12-07 起 `pi-auto` 不再是写方**：它叫醒自己所在会话走 `pi.sendUserMessage`（进程内直投，见其 README）。
+> 下文 `from: "pi-auto"` 的合并/去重/换会话扣件语义只对**旧版 pi-auto（≤1.x）**生效，保留读侧代码兼容，
+> 新代码不要再依赖这些分支。
 > 读方在 `session_start` 会跑一次自检（`selfCheckMailbox()`）：目录可创建 + presence 可解析 +
 > presence 里的 `contractVersion` 与本读方一致。**只有真失败**（目录不可创建 / presence 不可解析 /
 > 缺必填字段 / 版本字段非整数）才 `ui.notify` 一次并写 `logs/error.log`；版本漂移（缺字段、旧版本、
@@ -25,7 +28,6 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 |---|---|---|
 | 读（插件） | `pi-mailbox/index.ts` | `mailboxRoot(env = process.env)` |
 | 写（CLI） | `pi-mailbox/bin/mailbox-send` | `mailbox_root(env=None)`（Python，同优先级） |
-| 写 | `pi-auto/src/state.ts` | `mailboxRoot(env)` |
 | 写 | `pi-wechat-gateway/src/config.ts` | `mailboxRoot(env)` / `loadConfig().mailboxDir` |
 | 写 | `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | `sendToMailbox()`（0.1.0 起从 pi-session-lock 拆出）/ `core.mjs:readPresence()` |
 | 写（外部） | 任意脚本（boot-agents、watchdog、手工 nudge） | 同上优先级的目录 |
@@ -93,7 +95,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 为什么要区分：全口径 `followUp` 会让「后台命令结束」这类通知排在一整轮长活后面，信箱积压、通知过期
 （实测等了一整轮）；`steer` 才是「下一个窗口就插」的口径。
 
-7. **换会话扣旧交接件（2026-12-06 新增）**：`session_start` 且 `reason` 为 `"new"` / `"fork"`（换会话实例；
+7. **换会话扣旧交接件（2026-12-06 新增；2026-12-07 起只对旧版 pi-auto ≤1.x 生效）**：`session_start` 且 `reason` 为 `"new"` / `"fork"`（换会话实例；
    `startup` / `reload` / `resume` 不算）时，本收件箱里 `from === "pi-auto"` 且 `kind === "handoff"` 的件改名
    `<name>.json.stale` 并记 `logs/dropped.log`（`reason: "stale-after-session-replacement"`），**不投递**。
    其余 `kind`（`timer` / `bg` / `idle` / `nudge` / `null`）与所有非 `pi-auto` 来源**一律不动** ——
@@ -121,10 +123,9 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
 | 1 | `pi-mailbox/bin/mailbox-send`（Python） | `inbox/<pid>/*.json`：`text` / `from` / `ts` | `mailbox_root()` |
-| 2 | `pi-auto/src/state.ts:enqueueMailbox` | `inbox/<pid>/*.json`：`text` / `from:"pi-auto"` / `kind` / `cwd` / `dedupeKey` / `deliverAs`（仅 handoff 写） / `ts` / `expiresAt` | `mailboxRoot()` |
-| 3 | `pi-wechat-gateway/src/mailbox.ts:deliverInbox` | `inbox/<pid>/*.json`：`text` / `from:"wechat:<slug>"` / `ts` / `expiresAt` | `loadConfig().mailboxDir` |
-| 4 | `pi-session-follow/lib/mailbox.js:sendToMailbox` | `inbox/<pid>/*.json`：`text` / `from`（默认 `"session-follow"`；`session-lock`/`follow` 会覆盖） / `ts` / `expiresAt` | 同包 `mailboxRoot(env)` |
-| 5 | 外部脚本（boot-agents、watchdog、手工 nudge） | `inbox/<pid>/*.json` 或读 `presence/` | 自行按 §0 解析 |
+| 2 | `pi-wechat-gateway/src/mailbox.ts:deliverInbox` | `inbox/<pid>/*.json`：`text` / `from:"wechat:<slug>"` / `ts` / `expiresAt` | `loadConfig().mailboxDir` |
+| 3 | `pi-session-follow/lib/mailbox.js:sendToMailbox` | `inbox/<pid>/*.json`：`text` / `from`（默认 `"session-follow"`；`session-lock`/`follow` 会覆盖） / `ts` / `expiresAt` | 同包 `mailboxRoot(env)` |
+| 4 | 外部脚本（boot-agents、watchdog、手工 nudge） | `inbox/<pid>/*.json` 或读 `presence/` | 自行按 §0 解析 |
 
 唯一写 presence 的是 `pi-mailbox/index.ts`；其余写方只写 inbox（+ 读 presence）。
 
@@ -148,3 +149,4 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 2026-12-05 | 1 | 加可选字段 `deliverAs`（兼容变更，版本不变）：投递时机从全口径 `followUp` 改为默认 `steer`，发送方可逐条回退 |
 | 2026-12-06 | 1 | 读方语义加第 7 条（兼容变更，版本不变）：换会话（`reason` 为 `new` / `fork`）时把本收件箱里 `from:"pi-auto"` + `kind:"handoff"` 的件改名 `.stale` 并记 `logs/dropped.log`（`stale-after-session-replacement`），其余 kind 不动；新增证据后缀 `.stale` |
 | 2026-12-07 | 1 | 读方语义第 6 条改口径（兼容变更，版本不变）：同批合并的 pi-auto 消息从「取最新一条的 `deliverAs`」改为**保守**口径——批里有一条 `followUp` 即整批 `followUp`，全 `steer` 才 `steer`（单条不受影响）；`planDelivery()` 的 `merged` 带出整批时机，`drainInbox()` 直接用它 |
+| 2026-12-07 | 1 | **写方清单去 pi-auto**（pi-auto 2.0 自唤醒改走 `pi.sendUserMessage`，不再写 inbox）；`from:"pi-auto"` 的合并/去重/换会话扣件分支降级为旧版兼容（读侧代码保留，语义不再演进） |

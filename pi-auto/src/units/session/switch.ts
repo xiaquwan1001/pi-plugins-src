@@ -1,35 +1,32 @@
 /**
  * `auto_switch` 工具 + `/auto` 命令：本会话的**开关/收工/交棒/状态**。
  *
- * 只通过 `runtime` 读写会话闭包，不自己持有状态、不发消息（投递通道只有 pi-mailbox 文件信箱）。
+ * 只通过 runtime 读写会话闭包，不自己持有状态、不发消息（投递只有 runtime.wake）。
+ * 口径（2026-12-07 起）：显式 `handoff` 在任何会话都允许（agent 自己判断该交棒；换会话是可见动作，
+ * 不靠环境变量标记）。`PI_AUTO_HANDOFF=auto`（到线**自动**派）仍按「`/handoff-new` 存在」判据。
  */
-import { audit, statePath } from "../state.ts";
-import type { AutoState } from "../state.ts";
-import { readJobs } from "../jobs/bg.ts";
-import { readTimers } from "../jobs/timers.ts";
-import { renewBrief } from "./text.ts";
-import type { Runtime } from "./runtime.ts";
+import { audit, statePath } from "../../kit/paths.ts";
+import { renewBrief } from "../../policy/handoff-brief.ts";
+import type { AutoState } from "../../kit/state.ts";
+import type { SessionRuntime } from "./runtime.ts";
 
-function statusLine(now: AutoState): string {
-	const timers = readTimers();
-	const jobs = readJobs();
+function statusLine(now: AutoState, pending: { timers: number; jobs: number; nextDue: number | null }): string {
 	const bits = [
 		`keepAlive=${now.keepAlive}`,
 		`轮次=${now.rounds}`,
 		`phase=${now.phase}`,
-		`自动化会话=${now.boot}`,
-		`计时器=${timers.length}`,
-		`后台命令=${jobs.length}`,
+		`计时器=${pending.timers}`,
+		`后台命令=${pending.jobs}`,
 	];
 	return `${bits.join("，")}，状态文件 ${statePath(now.pid)}`;
 }
 
-export function registerSwitch(rt: Runtime): void {
+export function registerSwitch(rt: SessionRuntime): void {
 	rt.pi.registerTool({
 		name: "auto_switch",
 		label: "无人值守会话开关",
 		description:
-			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被 pi-mailbox 轻推；" +
+			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被轻推；" +
 			"off = 本会话收工（撤掉待响计时器、扣下未投递消息；以后需要这个目录再干活由你/外部启动器重新开）；" +
 			"handoff = 本会话按完成语义交棒给新会话（写 brief，由 pi-agent-handoff 的 /handoff-new 换会话）；" +
 			"status = 看开关/轮次/计时器/后台命令。",
@@ -64,28 +61,27 @@ export function registerSwitch(rt: Runtime): void {
 				if (!done) {
 					return fail('handoff 需要 done：本会话这批做完了什么（1-3 行，会成为新会话的「不要重做」清单）。只收工用 action="off"。');
 				}
+				if (!rt.handoffCommandAvailable()) {
+					return fail(
+						"pi-auto：没装/没启用 pi-agent-handoff（当前会话里没有 `/handoff-new` 命令）⇒ 交棒发不出去。" +
+							'\n  装上后再试；只收工用 action="off"。',
+					);
+				}
 				const todo = String(p.todo ?? "").trim();
 				const human = String(p.human ?? "").trim();
 				const now = rt.touch(ctx);
-				if (!now.boot) {
-					return {
-						content: [
-							{
-								type: "text" as const,
-								text:
-									"pi-auto：这是手开会话，交棒会换掉你眼前的窗口，交给用户决定 ⇒ 没有自动交接。" +
-									'\n  该走 `session_handoff({brief, goal})`；只收工用 action="off"。',
-							},
-						],
-						details: { skipped: "interactive" },
-					};
-				}
 				const brief = renewBrief(now.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", { done, todo, human });
-				// 交棒前清场：计时器/信箱里都是本会话的等待，新会话自己会重排
+				// 交棒前清场：计时器/未投递唤醒都是本会话的等待，新会话自己会重排
 				const cleared = rt.clearPendingForOff(now.cwd);
 				rt.touch(ctx, { phase: "renew" });
 				rt.pendingHandoff = { text: brief, kind: "renew" };
-				audit({ kind: "renew-requested", cwd: now.cwd, todo: todo.slice(0, 200), human: human.slice(0, 200), briefBytes: Buffer.byteLength(brief, "utf8") });
+				audit({
+					kind: "renew-requested",
+					cwd: now.cwd,
+					todo: todo.slice(0, 200),
+					human: human.slice(0, 200),
+					briefBytes: Buffer.byteLength(brief, "utf8"),
+				});
 				return {
 					content: [
 						{
@@ -118,7 +114,7 @@ export function registerSwitch(rt: Runtime): void {
 									? "本轮结束不会被立刻唤醒；idle 超时（默认 5m，当天有界）才轻推一次。等东西用 auto_timer/auto_bg，收工记得 off。"
 									: "本会话已收工：不再被轻推。" +
 										(cleared && (cleared.timers || cleared.files)
-											? `\n  顺手清场：撤掉 ${cleared.timers} 个待响计时器、扣下 ${cleared.files} 条未投递的 pi-auto 消息（收工后不会再被旧指令叫醒）。`
+											? `\n  顺手清场：撤掉 ${cleared.timers} 个待响计时器、扣下 ${cleared.files} 条未投递消息（收工后不会再被旧指令叫醒）。`
 											: "")),
 						},
 					],
@@ -127,12 +123,12 @@ export function registerSwitch(rt: Runtime): void {
 			}
 
 			const now = rt.touch(ctx);
-			return { content: [{ type: "text" as const, text: `pi-auto：${statusLine(now)}` }], details: { state: now } };
+			return { content: [{ type: "text" as const, text: `pi-auto：${statusLine(now, rt.pending())}` }], details: { state: now } };
 		},
 	});
 
 	rt.pi.registerCommand("auto", {
-		description: "pi-auto 开关：/auto on|off|status（首装默认 on；PI_AUTO_DEFAULT_ON=0 可改默认）",
+		description: "pi-auto 开关：/auto on|off|status（默认 on；PI_AUTO_DEFAULT_ON=0 可改默认）",
 		handler: async (args, ctx) => {
 			const action = String(args ?? "").trim() || "status";
 			if (action === "on" || action === "off") {
@@ -149,7 +145,7 @@ export function registerSwitch(rt: Runtime): void {
 				return;
 			}
 			const now = rt.touch(ctx);
-			ctx.ui?.notify?.(`pi-auto：${statusLine(now)}`, "info");
+			ctx.ui?.notify?.(`pi-auto：${statusLine(now, rt.pending())}`, "info");
 		},
 	});
 }

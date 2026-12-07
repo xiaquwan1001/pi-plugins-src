@@ -1,7 +1,7 @@
 {
   "name": "pi-auto-unattended",
-  "version": "1.0.0",
-  "description": "Unattended Pi sessions without a daemon or tmux: in-session idle nudges via pi-mailbox, context-threshold handoff reminders, session timers (auto_timer, /timer), background commands (auto_bg) and a nightly wrap-up reminder. Sessions are opened by you (or any launcher); this package only drives the session it runs in.",
+  "version": "2.0.0",
+  "description": "Unattended Pi sessions without a daemon, tmux or a mailbox round-trip: wake-ups for the session this extension runs in use pi.sendUserMessage directly (idle nudges, context-threshold handoff reminders, auto_timer /timer, auto_bg completion, nightly wrap-up). Units are self-contained; cross-process delivery stays pi-mailbox's job.",
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -9,7 +9,7 @@
     "unattended",
     "automation",
     "timer",
-    "pi-mailbox"
+    "handoff"
   ],
   "type": "module",
   "license": "MIT",
@@ -27,8 +27,7 @@
   },
   "pi": {
     "extensions": [
-      "./extensions/pi-auto-session.ts",
-      "./extensions/pi-auto-jobs.ts"
+      "./extensions/pi-auto.ts"
     ]
   },
   "files": [
@@ -41,7 +40,7 @@
   ],
   "scripts": {
     "test": "node --test 'test/*.test.mjs'",
-    "check": "node --input-type=module -e \"await import('./extensions/pi-auto-session.ts'); await import('./extensions/pi-auto-jobs.ts'); console.log('import smoke ok')\"",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-auto.ts'); console.log('import smoke ok')\"",
     "pack:dry": "npm pack --dry-run",
     "validate": "npm run test && npm run check && npm run pack:dry"
   },

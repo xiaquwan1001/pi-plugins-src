@@ -1,20 +1,13 @@
 /**
  * 后台命令契约（`auto_bg`）：`bg/<pid>.json` 索引 + 每条命令的 out.log / rc 文件。
  *
- * 纯 TS 独占；「跑完叫我」靠会话内轮询 rc 落盘，不走钟点。
- *
- * 本文件只依赖 paths.autoRoot()。
+ * 「跑完叫我」靠会话内轻量轮询 rc 落盘，不挂钟点；与计时器的区别是「按命令真的结束」而不是按时刻。
  */
 import fs from "node:fs";
 import path from "node:path";
 
-import { autoRoot } from "../core/paths.ts";
+import { autoRoot } from "../../kit/paths.ts";
 
-// ---------------------------------------------------------------- 后台命令（完成即唤醒）
-//
-// `auto_bg` = 「跑一条长命令，跑完叫我」：脱离会话起进程（pi 退出也不受影响），
-// 命令结束时写 rc 文件，会话内 5 s 一轮的轻量轮询发现 rc 落盘 ⇒ 走 pi-mailbox 唤醒。
-// 与 auto_timer 的区别：那个按钟点叫，这个按「命令真的结束」叫（跑批/编译/长测试）。
 export type BgJob = {
 	id: string;
 	pid: number;

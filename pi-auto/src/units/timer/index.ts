@@ -1,27 +1,140 @@
 /**
- * `auto_timer` 工具 + `/timer` 命令：会话内计时器（磁盘列表是权威，内存只挂「到点提醒」句柄）。
+ * `auto_timer` 工具 + `/timer` 命令 + 到点句柄（磁盘列表是权威，内存只挂「到点唤醒」句柄）。
  *
- * 写方只有本插件：`/timer` 在会话内直接改权威列表，没有外部请求文件通道。
+ * 场景（2026-12-05 事故）：一轮里 110 分钟是 `bash sleep 1500`（轮内阻塞等待），一次 abort 就白等。
+ * 改成「预约一个到点唤醒」：调完直接结束本轮，到点由 waker 把会话叫起来 —— 等待期间不烧 token、可 list/cancel。
  */
 import crypto from "node:crypto";
-import { audit, formatLocal } from "../core/paths.ts";
-import {
-	MAX_TIMER_MS,
-	parseAfter,
-	readTimers,
-	supersedePendingTimers,
-	writeTimers,
-} from "./timers.ts";
-import type { TimerEntry } from "./timers.ts";
-import type { JobsRuntime } from "./runtime.ts";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export function registerTimer(rt: JobsRuntime): void {
-	// ---------------------------------------------------------------- 计时器入口
-	rt.pi.registerTool({
+import { parseAfter } from "../../kit/duration.ts";
+import { audit, formatLocal } from "../../kit/paths.ts";
+import type { WakeMessage } from "../../kit/wake.ts";
+import { MAX_TIMER_MS, pruneDeadTimerFiles, readTimers, supersedePendingTimers, writeTimers } from "./store.ts";
+import type { TimerEntry } from "./store.ts";
+
+export interface TimerUnit {
+	/** 底栏段：`tm2@15:06`；没有等待件就是空数组。 */
+	statusSegments(): string[];
+	count(): number;
+	nextDue(): number | null;
+	/** 撤掉这个 cwd 的待响计时器（`auto_switch off` 清场）。 */
+	dropWaiting(cwd: string): number;
+	/** 以磁盘为准对齐句柄（session_start / `/reload` 后调用）。 */
+	reconcile(): void;
+	/** 恢复磁盘计时器前的清理：删掉死进程的残留件。 */
+	prune(): number;
+	dispose(event: { reason?: string }): void;
+}
+
+function timerText(entry: TimerEntry): string {
+	const at = formatLocal(new Date(entry.dueAt));
+	const lateMin = Math.max(0, Math.round((Date.now() - entry.dueAt) / 60_000));
+	return (
+		`【pi-auto 计时器】到点（${at}）${lateMin >= 2 ? `，迟到 ${lateMin} 分钟` : ""}：${entry.note}\n` +
+		"先核实状态：这单若已完成，只回一句确认 + `auto_timer cancel all` + `auto_switch off`，别重做一遍。" +
+		"开关仍开且活没完就接着推进；等的东西还没好就再 `auto_timer` 排下一次（默认会替换掉本 cwd 的旧计时器）。"
+	);
+}
+
+export function createTimerUnit(
+	pi: ExtensionAPI,
+	wake: (m: WakeMessage) => void,
+	onChange: () => void = () => undefined,
+): TimerUnit {
+	const handles = new Map<string, ReturnType<typeof setTimeout>>();
+
+	const fire = (entry: TimerEntry): void => {
+		handles.delete(entry.id);
+		writeTimers(readTimers().filter((t) => t.id !== entry.id));
+		onChange();
+		wake({
+			text: timerText(entry),
+			cwd: entry.cwd,
+			kind: "timer",
+			// 同一 cwd 的计时器唤醒只该有一次：合并窗口里的旧件由 waker 就地替换。
+			dedupeKey: `timer:${entry.cwd ?? ""}`,
+		});
+		audit({
+			kind: "timer-fired",
+			id: entry.id,
+			dueAt: formatLocal(new Date(entry.dueAt)),
+			note: entry.note.slice(0, 120),
+			cwd: entry.cwd,
+			lateMin: Math.max(0, Math.round((Date.now() - entry.dueAt) / 60_000)),
+		});
+	};
+
+	const arm = (entry: TimerEntry): void => {
+		const prev = handles.get(entry.id);
+		if (prev) clearTimeout(prev);
+		const handle = setTimeout(() => fire(entry), Math.max(0, entry.dueAt - Date.now()));
+		(handle as unknown as { unref?: () => void }).unref?.();
+		handles.set(entry.id, handle);
+		onChange();
+	};
+
+	/** 以磁盘为准对齐句柄：删掉消失的、补上新增的、到点的立即触发。 */
+	const reconcile = (): void => {
+		const disk = readTimers();
+		const ids = new Set(disk.map((t) => t.id));
+		for (const [id, h] of [...handles]) {
+			if (ids.has(id)) continue;
+			clearTimeout(h);
+			handles.delete(id);
+		}
+		for (const t of disk) {
+			if (handles.has(t.id)) continue;
+			if (t.dueAt <= Date.now()) fire(t);
+			else arm(t);
+		}
+		onChange();
+	};
+
+	const dropWaiting = (cwd: string): number => {
+		const before = readTimers();
+		const keep = before.filter((t) => t.cwd && t.cwd !== cwd);
+		if (keep.length === before.length) return 0;
+		for (const t of before) {
+			if (keep.includes(t)) continue;
+			const h = handles.get(t.id);
+			if (h) clearTimeout(h);
+			handles.delete(t.id);
+		}
+		writeTimers(keep);
+		onChange();
+		return before.length - keep.length;
+	};
+
+	const unit: TimerUnit = {
+		statusSegments() {
+			const list = readTimers();
+			if (!list.length) return [];
+			const next = Math.min(...list.map((t) => t.dueAt));
+			return [`tm${list.length}@${formatLocal(new Date(next)).slice(11)}`];
+		},
+		count: () => readTimers().length,
+		nextDue() {
+			const list = readTimers();
+			return list.length ? Math.min(...list.map((t) => t.dueAt)) : null;
+		},
+		dropWaiting,
+		reconcile,
+		prune: () => pruneDeadTimerFiles(),
+		dispose(event) {
+			for (const h of handles.values()) clearTimeout(h);
+			handles.clear();
+			// 进程真退出（quit）才丢计时器；`/reload`、`/new`、交棒都是同一进程换实例，留着给新实例重新 arm。
+			if (event.reason === "quit") writeTimers([]);
+		},
+	};
+
+	// ---------------------------------------------------------------- 工具
+	pi.registerTool({
 		name: "auto_timer",
 		label: "会话内计时器",
 		description:
-			"给自己排一个到点唤醒（不阻塞、不烧 token）：调完就结束这一轮，到点 pi-mailbox 把会话叫起来。" +
+			"给自己排一个到点唤醒（不阻塞、不烧 token）：调完就结束这一轮，到点把会话叫起来。" +
 			"等几分钟到几小时都用它，代替 `bash sleep 600`（那个会把整轮堵死、被 abort 就白等）。" +
 			"只吃相对时长（25m/90s/2h/150min）；跨进程/跨天用 systemd timer + `mailbox-send`（见 README）。" +
 			"action=set（需 after）| list | cancel（id 或 all）。用户侧等价入口：TUI `/timer 25m 备注`。",
@@ -72,13 +185,13 @@ export function registerTimer(rt: JobsRuntime): void {
 				const after = id === "all" ? [] : before.filter((t) => t.id !== id);
 				for (const t of before) {
 					if (id === "all" || t.id === id) {
-						const h = rt.timerHandles.get(t.id);
+						const h = handles.get(t.id);
 						if (h) clearTimeout(h);
-						rt.timerHandles.delete(t.id);
+						handles.delete(t.id);
 					}
 				}
 				writeTimers(after);
-				rt.paintStatus(ctx);
+				onChange();
 				audit({ kind: "timer-cancel", id, removed: before.length - after.length, cwd: ctx.cwd });
 				if (before.length === after.length) return fail(`没有这个计时器：${id}`);
 				return { content: [{ type: "text" as const, text: `已取消 ${before.length - after.length} 个计时器（${id}）` }], details: { id } };
@@ -107,12 +220,12 @@ export function registerTimer(rt: JobsRuntime): void {
 			const pending = readTimers();
 			const sup = p.stack ? { list: [...pending, entry], replaced: [] as TimerEntry[] } : supersedePendingTimers(pending, entry);
 			for (const t of sup.replaced) {
-				const h = rt.timerHandles.get(t.id);
+				const h = handles.get(t.id);
 				if (h) clearTimeout(h);
-				rt.timerHandles.delete(t.id);
+				handles.delete(t.id);
 			}
 			writeTimers(sup.list);
-			rt.armTimer(entry);
+			arm(entry);
 			if (sup.replaced.length) {
 				audit({ kind: "timer-superseded", by: entry.id, ids: sup.replaced.map((t) => t.id), cwd: ctx.cwd });
 			}
@@ -126,8 +239,8 @@ export function registerTimer(rt: JobsRuntime): void {
 							(sup.replaced.length
 								? `  已替换本 cwd 之前排的 ${sup.replaced.length} 个计时器（${sup.replaced.map((t) => formatLocal(new Date(t.dueAt))).join("、")}）——同一单只留一次唤醒，要并存用 stack:true。\n`
 								: "") +
-							`  到点会以 pi-mailbox 消息叫醒：${entry.note}\n` +
-							"  现在可以直接结束这一轮（不要再 `bash sleep`）；开关仍开就 auto_switch 不管它。到点后 20 分钟内没被投递就当过期扣下。",
+							`  到点会叫醒本会话：${entry.note}\n` +
+							"  现在可以直接结束这一轮（不要再 `bash sleep`）；开关仍开就 auto_switch 不管它。",
 					},
 				],
 				details: { timer: entry, replaced: sup.replaced },
@@ -135,9 +248,10 @@ export function registerTimer(rt: JobsRuntime): void {
 		},
 	});
 
-	rt.pi.registerCommand("timer", {
+	// ---------------------------------------------------------------- `/timer`
+	pi.registerCommand("timer", {
 		description: "会话内计时器（不做 loop）：/timer 25m 看批进度 | /timer list | /timer cancel <id|all>",
-		handler: async (args, ctx) => {
+		handler: async (args: string, ctx: ExtensionContext) => {
 			const raw = String(args ?? "").trim();
 			const parts = raw.split(/\s+/).filter(Boolean);
 			const sub = (parts[0] ?? "").toLowerCase();
@@ -156,7 +270,7 @@ export function registerTimer(rt: JobsRuntime): void {
 				const before = readTimers();
 				const after = id === "all" ? [] : before.filter((t) => t.id !== id);
 				writeTimers(after);
-				rt.reconcileTimers();
+				reconcile();
 				audit({ kind: "timer-cancel", id, source: "tui", removed: before.length - after.length, cwd: ctx.cwd });
 				ctx.ui?.notify?.(`已取消 ${before.length - after.length} 条计时器（${id}）`, "info");
 				return;
@@ -180,9 +294,11 @@ export function registerTimer(rt: JobsRuntime): void {
 				source: "tui",
 			};
 			writeTimers([...readTimers(), entry]);
-			rt.reconcileTimers();
+			reconcile();
 			audit({ kind: "timer-set", id: entry.id, dueAt: formatLocal(due), note: entry.note.slice(0, 120), source: "tui", cwd: ctx.cwd });
-			ctx.ui?.notify?.(`计时器已排：${formatLocal(due)}（${entry.id}）${entry.note}\n到点会经 pi-mailbox 叫醒本会话。`, "info");
+			ctx.ui?.notify?.(`计时器已排：${formatLocal(due)}（${entry.id}）${entry.note}\n到点会叫醒本会话。`, "info");
 		},
 	});
+
+	return unit;
 }

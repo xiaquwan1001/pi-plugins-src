@@ -96,6 +96,8 @@ function createHost({ cwd }) {
 		registerCommand: (name, def) => (commands[name] = def),
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
 		getSessionName: () => null,
+		// pi-auto 2.0 用「命令表里有没有 /handoff-new」判交棒可用性（不再扫 settings.json 文本）
+		getCommands: () => Object.keys(commands).map((name) => ({ name, description: "", source: "extension" })),
 		sendUserMessage: (text, opts) => {
 			sent.push({ text, opts });
 			if (opts?.expandPromptTemplates) {

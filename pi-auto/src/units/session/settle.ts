@@ -1,28 +1,26 @@
 /**
  * settle 判据（交接线 + 交棒 + 收工）：`agent_before_settle` / `agent_settled` 的身体。
  *
- * 判据：交接线 `handoffStage/handoffThreshold`、自动交接 `mechanicalBrief`、批次交棒 `renewBrief`；
- * 交棒/收工状态在传进来的 `runtime` 里，投递仍只走 pi-mailbox。
+ * 只决定「排不排 idle 轻推 / 发不发交接提醒 / 派不派交棒」；状态在 runtime 里，投递只经 runtime.wake，
+ * 交接文案与 brief 在 `src/policy/`（纯函数，无状态，不 import 任何 unit）。
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+import { audit, formatLocal } from "../../kit/paths.ts";
+import { mechanicalBrief } from "../../policy/handoff-brief.ts";
 import {
-	audit,
-	enqueueMailbox,
-	formatLocal,
 	HANDOFF_COOLDOWN_MS,
 	HANDOFF_REARM_DROP,
 	handoffCoolingDown,
 	handoffMode,
+	handoffNotifyText,
 	handoffNudgeText,
 	handoffStage,
 	handoffThreshold,
-	mechanicalBrief,
-	nudgeOnAbort,
-	readJobs,
-	readState,
-	readTimers,
-} from "../state.ts";
-import type { Runtime } from "./runtime.ts";
+} from "../../policy/handoff-policy.ts";
+import { nudgeOnAbort } from "./idle.ts";
+import { readState } from "../../kit/state.ts";
+import type { SessionRuntime } from "./runtime.ts";
 
 /** `agent_before_settle` 只看本轮结局（其余字段本插件不用）。 */
 export interface SettleEvent {
@@ -34,7 +32,14 @@ export interface SettledEvent {
 	aborted: boolean;
 }
 
-export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: ExtensionContext): Promise<void> {
+function handoffCooldownMs(): number {
+	const raw = String(process.env.PI_AUTO_HANDOFF_COOLDOWN_MS ?? "").trim();
+	// 注意：`Number("") === 0`。未设置环境变量时必须回落到默认 10 分钟，不能静默变成「无冷却」
+	const n = Number(raw);
+	return raw === "" || !Number.isFinite(n) || n < 0 ? HANDOFF_COOLDOWN_MS : n;
+}
+
+export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: ExtensionContext): Promise<void> {
 	if (rt.inflight) return;
 	rt.inflight = true;
 	try {
@@ -54,14 +59,11 @@ export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: Extensi
 		}
 		if (!now.keepAlive) {
 			// 手开会话：到线只提一句（不注入消息、不触发新一轮），同一条线只提醒一次
-			// 已经自己的收工的不再提醒（off 之后 keepAlive=false，别在收工后弹一句「该交接了」）
+			// 已经自己收工的不再提醒（off 之后 keepAlive=false，别在收工后弹一句「该交接了」）
 			if (hMode !== "off" && pct !== null && pct >= hAt && (now.handoffStage ?? 0) === 0) {
 				rt.touch(ctx, { handoffStage: 1, handoffReminders: 1 });
 				try {
-					ctx.ui?.notify?.(
-						`上下文 ${pct.toFixed(1)}% ≥ ${hAt}%：按规则 23 该准备/执行交接（session_handoff），或把这一轮收口到可交接状态`,
-						"info",
-					);
+					ctx.ui?.notify?.(handoffNotifyText(pct, hAt), "info");
 				} catch {
 					/* print/json 模式没有 UI */
 				}
@@ -77,28 +79,25 @@ export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: Extensi
 		}
 		// 不做 loop：settle 时不再 continue。下面只决定「排不排 idle 轻推 / 发不发交接提醒」。
 		if (event.outcome !== "completed") {
-			// aborted/error：不改开关，交给 agent_settled 用 mailbox 轻推
+			// aborted/error：不改开关，交给 agent_settled 用 wake 轻推
 			rt.clearIdle();
 			return;
 		}
 		const round = now.rounds + 1;
 		const cur = rt.touch(ctx, { rounds: round, phase: "settle" });
-		// 交接线：到线用 mailbox 提醒（提醒，不强制续轮）；auto 模式仍按 opt-in 自动派 handoff
+		// 交接线：到线递一条提醒（提醒，不强制续轮）；auto 模式按仓内事实自动派 /handoff-new
 		if (hMode !== "off" && pct !== null) {
 			if (pct < hAt - HANDOFF_REARM_DROP && (cur.handoffStage ?? 0) > 0) {
 				rt.touch(ctx, { handoffStage: 0, handoffReminders: 0 });
 				audit({ kind: "handoff-rearm", percent: pct, threshold: hAt, cwd: cur.cwd });
 			}
 			const stage = handoffStage(pct, hAt, cur.handoffReminders ?? 0);
-			const cooldownRaw = String(process.env.PI_AUTO_HANDOFF_COOLDOWN_MS ?? "").trim();
-			// 注意：`Number("") === 0`。未设置环境变量时必须回落到默认 10 分钟，不能静默变成「无冷却」
-			const cooldownNum = Number(cooldownRaw);
-			const cooldown = cooldownRaw === "" || !Number.isFinite(cooldownNum) || cooldownNum < 0 ? HANDOFF_COOLDOWN_MS : cooldownNum;
+			const cooldown = handoffCooldownMs();
 			if (stage > 0 && handoffCoolingDown(cur.lastHandoffAt, Date.now(), cooldown)) {
 				// 刚交接完（同一进程换会话）就别再提醒一次
 				audit({ kind: "handoff-cooldown", percent: pct, threshold: hAt, lastHandoffAt: cur.lastHandoffAt, cwd: cur.cwd });
 			} else if (stage > 0) {
-				const auto = hMode === "auto" && rt.handoffExtensionInstalled();
+				const auto = hMode === "auto" && rt.handoffCommandAvailable();
 				rt.touch(ctx, {
 					phase: "handoff",
 					handoffStage: stage,
@@ -115,30 +114,34 @@ export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: Extensi
 						kind: "auto",
 						text: mechanicalBrief(ctx.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", pct, hAt),
 					};
-					audit({ kind: "handoff-auto-pending", percent: pct, threshold: hAt, stage, briefBytes: Buffer.byteLength(rt.pendingHandoff.text, "utf8") });
+					audit({
+						kind: "handoff-auto-pending",
+						percent: pct,
+						threshold: hAt,
+						stage,
+						briefBytes: Buffer.byteLength(rt.pendingHandoff.text, "utf8"),
+					});
 					return;
 				}
 				// handoff 要等这一轮干完才交接：steer 会在下一窗口插进来，等于让 agent 半途扔下手上的活去写 brief。
-				enqueueMailbox(handoffNudgeText(pct, hAt, stage), { cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
+				rt.wake({ text: handoffNudgeText(pct, hAt, stage), cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
 				return;
 			}
 		}
 		// 有排着的计时器/后台命令 ⇒ 它们到点会叫醒，不再叠一次 idle 轻推
-		const pendingTimers = readTimers();
-		const pendingJobs = readJobs();
-		if (pendingTimers.length || pendingJobs.length) {
+		const waiting = rt.pending();
+		if (waiting.timers || waiting.jobs) {
 			rt.clearIdle();
-			const nextDue = pendingTimers.length ? Math.min(...pendingTimers.map((t) => t.dueAt)) : 0;
 			audit({
 				kind: "timer-wait",
 				cwd: cur.cwd,
-				timers: pendingTimers.length,
-				jobs: pendingJobs.length,
-				next: nextDue ? formatLocal(new Date(nextDue)) : null,
+				timers: waiting.timers,
+				jobs: waiting.jobs,
+				next: waiting.nextDue ? formatLocal(new Date(waiting.nextDue)) : null,
 			});
 			return;
 		}
-		// 没有等待件：不续轮，排一次 idle 轻推（当天有界，到点由 pi-mailbox 叫醒）
+		// 没有等待件：不续轮，排一次 idle 轻推（当天有界，到点才叫醒）
 		rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
 		return;
 	} finally {
@@ -146,7 +149,7 @@ export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: Extensi
 	}
 }
 
-export async function afterSettled(rt: Runtime, event: SettledEvent, ctx: ExtensionContext): Promise<void> {
+export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx: ExtensionContext): Promise<void> {
 	// 用户在 agent 宣布交棒之后按了 Esc（aborted）⇒ 撤回这次交棒：换会话是重动作，不能拿被中断的意图去执行。
 	if (rt.pendingHandoff && event.aborted) {
 		audit({ kind: "renew-cancelled", reason: "aborted", kindPrev: rt.pendingHandoff.kind, cwd: ctx.cwd });
@@ -181,12 +184,7 @@ export async function afterSettled(rt: Runtime, event: SettledEvent, ctx: Extens
 		rt.nudgeAttempts = 0;
 		// aborted 会跳过 agent_before_settle，这里补一下：别让早先排着的 idle watchdog 5 分钟后又把会话推起来。
 		rt.clearIdle();
-		if (rt.nudgeTimer) {
-			// 已经排着的错误轻推也作废：人已经回来接手了。
-			clearTimeout(rt.nudgeTimer);
-			rt.nudgeTimer = undefined;
-			audit({ kind: "nudge-cancelled", reason: "aborted", cwd: now.cwd });
-		}
+		rt.cancelNudge("aborted");
 		audit({ kind: "nudge-skip", reason: "aborted", cwd: now.cwd });
 		return;
 	}

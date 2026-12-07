@@ -1,20 +1,20 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-07 10:09（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-07 10:28（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 634 | 2026-12-06 |
-| pi-wechat-gateway | 46 | 2026-12-06 |
-| pi-context-readout | 24 | 2026-12-06 |
-| pi-file-write-guard | 67 | 2026-12-06 |
-| pi-web-search-local | 58 | 2026-12-06 |
-| pi-mailbox | 69 | 2026-12-06 |
-| pi-auto | 174 | 2026-12-06 |
-| pi-session-lock | 81 | 2026-12-06 |
+| pi-agent-handoff | 634 | 2026-12-07 |
+| pi-wechat-gateway | 45 | 2026-12-06 |
+| pi-context-readout | 25 | 2026-12-06 |
+| pi-file-write-guard | 69 | 2026-12-06 |
+| pi-web-search-local | 59 | 2026-12-06 |
+| pi-mailbox | 70 | 2026-12-07 |
+| pi-auto | 176 | 2026-12-07 |
+| pi-session-lock | 82 | 2026-12-06 |
 | pi-session-follow | 21 | 2026-12-06 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句
@@ -95,7 +95,7 @@
 | 2026-12-05 13:33 | 22 | Task: 你是 reviewer，独立复核 lane L1（mailbox-contract）的产出。你**没有**参与产出。工作目录 / | `session.jsonl` ⤬未收藏 |
 | 2026-12-06 11:58 | 20 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（不要派子代理）。 开工先读 /home/xuqianhui | `session.jsonl` ⤬未收藏 |
 
-## pi-auto — 只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（经 pi-mailbox 叫醒）。1.0 删除服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired/auto_schedule/auto_today）；跨天到点提醒改用 systemd timer + mailbox-send
+## pi-auto — 只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

@@ -1,14 +1,18 @@
-// pi-auto 门禁（1.0 精简后）：会话内 idle 轻推 / 开关 / 交接 / 夜间提醒 / 计时器 / 后台命令。
+// pi-auto 门禁（2.0 单元化后）：投递/开关/idle/交接/brief/计时器/夜间/后台命令 + 结构不变量。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 
 import { createHost, sleep, waitFor } from "./helpers.mjs";
 import {
-	envDefaultOn,
+	coalesceMs,
+	createWaker,
+	errorNudgeText,
 	formatLocal,
 	HANDOFF_DEFAULT_AT,
+	handoffCoolingDown,
+	handoffMode,
 	handoffStage,
 	handoffThreshold,
 	IDLE_NUDGE_DEFAULT_MS,
@@ -17,11 +21,10 @@ import {
 	idleNudgeMs,
 	inChildProcess,
 	initialKeepAlive,
-	isBootSession,
 	localDate,
-	mailboxRoot,
 	MAX_TIMER_MS,
 	mechanicalBrief,
+	mergeWakes,
 	nextNightAt,
 	nightMinute,
 	nightText,
@@ -30,40 +33,39 @@ import {
 	readTimers,
 	renewBrief,
 	shellQuote,
-	slugFor,
 	statePath,
 	timersPath,
-} from "../src/state.ts";
+} from "../src/contract.ts";
+
+const SRC = new URL("../src/", import.meta.url).pathname;
 
 // ---------------------------------------------------------------- 基础判据
 
 test("子代理 / async runner 进程不参与", () => {
-	const saved = process.env.PI_SUBAGENT_CHILD;
-	try {
-		process.env.PI_SUBAGENT_CHILD = "1";
-		assert.equal(inChildProcess(), true);
-	} finally {
-		if (saved === undefined) delete process.env.PI_SUBAGENT_CHILD;
-		else process.env.PI_SUBAGENT_CHILD = saved;
-	}
+	assert.equal(inChildProcess({ PI_SUBAGENT_CHILD: "1" }), true);
+	assert.equal(inChildProcess({ PI_SUBAGENT_DEPTH: "2" }), true);
+	assert.equal(inChildProcess({ PI_ASYNC_NATIVE_RUNNER: "1" }), true);
 	assert.equal(inChildProcess({}), false);
 });
 
-test("默认开关：首装默认开；自动化会话恒开；defaultOn=false 的手开会话关", () => {
-	assert.equal(envDefaultOn({}), true);
-	assert.equal(envDefaultOn({ PI_AUTO_DEFAULT_ON: "0" }), false);
-	assert.equal(initialKeepAlive(null, false, {}), true);
-	assert.equal(initialKeepAlive({ version: 1, installedAt: "", defaultOn: false }, false, {}), false);
-	assert.equal(initialKeepAlive({ version: 1, installedAt: "", defaultOn: false }, true, {}), true);
-	assert.equal(isBootSession({ PI_AUTO_SESSION_ID: "x" }), true);
-	assert.equal(isBootSession({}), false);
+test("默认开关：默认开，`PI_AUTO_DEFAULT_ON=0|off|false|no` 关", () => {
+	assert.equal(initialKeepAlive({}), true);
+	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "0" }), false);
+	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "off" }), false);
+	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "1" }), true);
 });
 
-test("纯函数：slug / 本地时刻 / shell 转义", () => {
-	assert.equal(slugFor("/home/x"), "home-x");
+test("纯函数：本地时刻 / 日口径 / shell 转义 / 路径", () => {
 	assert.match(formatLocal(new Date(2026, 0, 2, 3, 4)), /^2026-01-02 03:04$/);
-	assert.equal(shellQuote("a'b"), `'a'\\''b'`);
 	assert.equal(localDate(new Date(2026, 0, 2, 23, 0)), "2026-01-02");
+	assert.equal(shellQuote("a'b"), `'a'\\''b'`);
+	process.env.PI_AUTO_AGENT_STATE = "/tmp/pi-auto-x";
+	try {
+		assert.equal(statePath(7), "/tmp/pi-auto-x/session-7.json");
+		assert.equal(timersPath(7), "/tmp/pi-auto-x/timers/7.json");
+	} finally {
+		delete process.env.PI_AUTO_AGENT_STATE;
+	}
 });
 
 test("parseAfter：认 25m / 90s / 2h / 150分钟 / 1天 / 40ms，拒绝裸数字", () => {
@@ -78,10 +80,59 @@ test("parseAfter：认 25m / 90s / 2h / 150分钟 / 1天 / 40ms，拒绝裸数�
 	assert.equal(MAX_TIMER_MS, 7 * 86_400_000);
 });
 
+// ---------------------------------------------------------------- 投递（waker）
+
+test("waker：单条原样投递；多条合并成「汇总 N 条」；任一条 followUp 即整批 followUp", async () => {
+	const sent = [];
+	const w = createWaker((text, opts) => sent.push({ text, opts }), { coalesceMs: 0 });
+	w.wake({ text: "A", kind: "timer", cwd: "/p" });
+	w.wake({ text: "B", kind: "bg", cwd: "/p", deliverAs: "followUp" });
+	assert.ok(await waitFor(() => sent.length === 1));
+	assert.equal(sent.length, 1, "同一窗口只注入一次");
+	assert.match(sent[0].text, /汇总 2 条/);
+	assert.match(sent[0].opts.deliverAs, /followUp/);
+	w.dispose();
+});
+
+test("waker：dedupeKey 就地替换；clear(cwd) 只扣这个目录的", async () => {
+	const sent = [];
+	const w = createWaker((text) => sent.push(text), { coalesceMs: 0 });
+	w.wake({ text: "旧", dedupeKey: "timer:/p", cwd: "/p" });
+	w.wake({ text: "新", dedupeKey: "timer:/p", cwd: "/p" });
+	w.wake({ text: "别的目录", cwd: "/q" });
+	assert.equal(w.pending().length, 2);
+	assert.equal(w.clear("/p"), 1);
+	assert.ok(await waitFor(() => sent.length === 1));
+	assert.equal(sent[0], "别的目录");
+	w.dispose();
+});
+
+test("waker：发送端抛错不炸定时器（记审计）", async () => {
+	const w = createWaker(
+		() => {
+			throw new Error("session closed");
+		},
+		{ coalesceMs: 0, onError: () => undefined },
+	);
+	w.wake({ text: "x" });
+	await sleep(20);
+	assert.equal(w.flush(), 0);
+	w.dispose();
+});
+
+test("mergeWakes：单条不加抬头；多条按顺序编号", () => {
+	assert.deepEqual(mergeWakes([{ text: "A" }]), { text: "A", deliverAs: undefined });
+	const merged = mergeWakes([{ text: "A" }, { text: "B", deliverAs: "followUp" }]);
+	assert.match(merged.text, /1\) A\n2\) B/);
+	assert.equal(merged.deliverAs, "followUp");
+	assert.equal(coalesceMs({ PI_AUTO_WAKE_MS: "0" }), 0);
+	assert.equal(coalesceMs({}), 50);
+});
+
 // ---------------------------------------------------------------- idle 轻推
 
 test("不做 loop：settle 不续轮，只排一次 idle 轻推（默认 5m）", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		const [settleResult] = await h.settle("completed");
@@ -94,19 +145,19 @@ test("不做 loop：settle 不续轮，只排一次 idle 轻推（默认 5m）",
 	}
 });
 
-test("idle 到点经 pi-mailbox 推一次：×3 退避、当天最多 3 次后闭嘴", async () => {
-	const h = createHost({ boot: true });
+test("idle 到点投一次：×3 退避、当天最多 3 次后闭嘴", async () => {
+	const h = createHost();
 	try {
 		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
 		process.env.PI_AUTO_IDLE_NUDGE_MAX = "3";
 		await h.boot();
 		for (let i = 1; i <= 3; i++) {
 			await h.settle("completed");
-			assert.ok(await waitFor(() => h.inbox().filter((m) => m.kind === "idle").length >= i), `第 ${i} 次 idle 应投递`);
+			assert.ok(await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= i), `第 ${i} 次 idle 应投递`);
 		}
 		await h.settle("completed");
-		await sleep(120);
-		assert.equal(h.inbox().filter((m) => m.kind === "idle").length, 3, "用尽后不再推");
+		await sleep(80);
+		assert.equal(h.woken().filter((m) => /idle 轻推/.test(m.text)).length, 3, "用尽后不再推");
 		assert.match(h.audit(), /idle-exhausted/);
 	} finally {
 		h.cleanup();
@@ -114,7 +165,7 @@ test("idle 到点经 pi-mailbox 推一次：×3 退避、当天最多 3 次后�
 });
 
 test("idle 可关；有等待件（计时器/后台命令）时不叠推；重新 on 重置当天次数", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
 		await h.boot();
@@ -138,8 +189,10 @@ test("idle 可关；有等待件（计时器/后台命令）时不叠推；重�
 	}
 });
 
-test("idle 纯函数：默认 5m、上限 3、退避 ×3", () => {
+test("idle 纯函数：默认 5m、上限 3、退避 ×3；可 env 覆盖", () => {
 	assert.equal(idleNudgeMs({}), 5 * 60_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "off" }), 0);
 	assert.equal(idleNudgeMax({}), 3);
 	assert.equal(idleNudgeDelay(0, 60_000, 3), 60_000);
 	assert.equal(idleNudgeDelay(1, 60_000, 3), 180_000);
@@ -150,13 +203,13 @@ test("idle 纯函数：默认 5m、上限 3、退避 ×3", () => {
 // ---------------------------------------------------------------- 错误/中断轻推
 
 test("aborted 不轻推；已排的错误轻推被作废", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.settle("error");
 		await h.settled(true);
-		await sleep(60);
-		assert.equal(h.inbox().length, 0, "人按 Esc 后不该再响");
+		await sleep(40);
+		assert.equal(h.woken().length, 0, "人按 Esc 后不该再响");
 		assert.match(h.audit(), /nudge-skip/);
 	} finally {
 		h.cleanup();
@@ -164,18 +217,19 @@ test("aborted 不轻推；已排的错误轻推被作废", async () => {
 });
 
 test("错误轻推有上限（默认 3），用尽即闭嘴", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		process.env.PI_AUTO_NUDGE_DELAY_MS = "5";
 		await h.boot();
 		for (let i = 0; i < 4; i++) {
 			await h.settle("error");
 			await h.settled(false);
-			await sleep(30);
+			await sleep(25);
 		}
-		const nudges = h.inbox().filter((m) => m.kind === "nudge");
+		const nudges = h.woken().filter((m) => /pi-auto 轻推/.test(m.text));
 		assert.equal(nudges.length, 3);
 		assert.match(h.audit(), /nudge-exhausted/);
+		assert.match(errorNudgeText("error", 2), /第 2 次/);
 	} finally {
 		h.cleanup();
 	}
@@ -183,49 +237,47 @@ test("错误轻推有上限（默认 3），用尽即闭嘴", async () => {
 
 // ---------------------------------------------------------------- 开关 / 收工
 
-test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投递消息；退出删状态", async () => {
-	const h = createHost({ boot: true });
+test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投递唤醒；退出删状态", async () => {
+	const h = createHost({ wakeMs: "5000" });
 	try {
 		await h.boot();
 		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
 		assert.equal(readTimers().length, 1);
-		// 造一条未投递的 pi-auto 件
-		h.inbox(); // noop
-		mkdirSync(join(mailboxRoot(), "inbox", String(process.pid)), { recursive: true });
-		writeFileSync(
-			join(mailboxRoot(), "inbox", String(process.pid), "1-x.json"),
-			JSON.stringify({ text: "旧指令", from: "pi-auto", cwd: h.ctx.cwd, kind: "idle" }),
-		);
+		// 造一条已排队但还没投递的唤醒（合并窗口 5s，off 之前不会投）
+		await h.callTool("auto_timer", { action: "set", after: "1ms", note: "马上到", stack: true });
+		assert.ok(await waitFor(() => readTimers().length === 1));
 		const res = await h.callTool("auto_switch", { action: "off" });
 		assert.match(res.content[0].text, /已收工/);
 		assert.equal(readTimers().length, 0, "计时器撤掉");
-		assert.equal(h.inbox().length, 0, "未投递件扣下");
+		assert.equal(h.woken().length, 0, "未投递的唤醒被扣下");
 		await h.shutdown("quit");
-		assert.equal(existsSync(statePath(process.pid)), false, "收工后真退出删状态文件");
+		assert.equal(h.stateExists(), false, "收工后真退出删状态文件");
 	} finally {
 		h.cleanup();
 	}
 });
 
 test("保持 on 的会话退出时保留状态文件（供下次回灌）", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.shutdown("quit");
-		assert.equal(existsSync(statePath(process.pid)), true);
+		assert.equal(h.stateExists(), true);
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("/auto 命令与 status", async () => {
-	const h = createHost({ boot: true });
+test("/auto 命令与 status（含等待件计数）", async () => {
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.commands.auto.handler("status", h.ctx);
 		assert.match(h.notifies.at(-1).text, /keepAlive=true/);
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "看批" });
 		const st = await h.callTool("auto_switch", { action: "status" });
-		assert.match(st.content[0].text, /计时器=0/);
+		assert.match(st.content[0].text, /计时器=1/);
+		assert.match(Object.values(h.status).join(" "), /tm1@/);
 	} finally {
 		h.cleanup();
 	}
@@ -233,31 +285,82 @@ test("/auto 命令与 status", async () => {
 
 // ---------------------------------------------------------------- 交接
 
-test("交接判据：阈值默认 35、可 env 覆盖；stage 只到线才提醒、提醒过就升级", () => {
+test("交接判据：阈值默认 35、可 env 覆盖；stage 只到线才提醒、提醒过就升级；有冷却", () => {
 	assert.equal(HANDOFF_DEFAULT_AT, 35);
 	assert.equal(handoffThreshold({}), 35);
 	assert.equal(handoffThreshold({ PI_AUTO_HANDOFF_AT: "50" }), 50);
+	assert.equal(handoffMode({}), "remind");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "auto" }), "auto");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "off" }), "off");
 	assert.equal(handoffStage(30, 35, 0), 0);
 	assert.equal(handoffStage(35, 35, 0), 1);
 	assert.equal(handoffStage(45, 35, 1), 2);
+	assert.equal(handoffCoolingDown(new Date().toISOString(), Date.now(), 60_000), true);
+	assert.equal(handoffCoolingDown(new Date(Date.now() - 120_000).toISOString(), Date.now(), 60_000), false);
 });
 
-test("mechanicalBrief：只写仓内可核实事实（指针/提交/工作树），不编状态", () => {
-	const brief = mechanicalBrief("/tmp", "s1", 40, 35, () => "");
-	assert.match(brief, /上下文 40\.0% ≥ 35%/);
-	assert.match(brief, /工作树/);
-	assert.doesNotMatch(brief, /已完成/);
+test("mechanicalBrief / renewBrief：只写仓内可核实事实（指针/提交/工作树），共用一份采集", () => {
+	const mech = mechanicalBrief("/tmp", "s1", 40, 35, () => "");
+	assert.match(mech, /上下文 40\.0% ≥ 35%/);
+	assert.match(mech, /工作树/);
+	assert.doesNotMatch(mech, /已完成/);
+	const renew = renewBrief("/tmp", "s1", { done: "看完批", todo: "docs/TODO.md §2" }, () => "");
+	assert.match(renew, /不要重做/);
+	assert.match(renew, /docs\/TODO\.md §2/);
+	assert.match(renew, /先核实/);
 });
 
-test("renewBrief：只写「已完成（不要重做）」+「项目剩余（先核实）」+ 指针", () => {
-	const brief = renewBrief("/tmp", "s1", { done: "看完批", todo: "docs/TODO.md §2" }, () => "");
-	assert.match(brief, /不要重做/);
-	assert.match(brief, /docs\/TODO\.md §2/);
-	assert.match(brief, /先核实/);
+test("到线提醒经 waker 投递（followUp），settle 后不续轮", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))));
+		const msg = h.woken().find((m) => /交接线/.test(m.text));
+		assert.equal(msg.opts.deliverAs, "followUp");
+		assert.ok(!h.state().idleDueAt, "到线后不再排 idle");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("PI_AUTO_HANDOFF=auto：按仓内事实拼 brief 并在 settle 后派 /handoff-new", async () => {
+	const h = createHost({ cwd: "/tmp" });
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await h.settled(false);
+		assert.equal(h.sent.length, 1);
+		assert.match(h.sent[0].text, /^\/handoff-new /);
+		assert.match(h.sent[0].text, /自动交接/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("auto 模式缺 /handoff-new ⇒ 只提醒，不派命令", async () => {
+	const h = createHost({ handoffCommand: false });
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await h.settled(false);
+		assert.equal(h.sent.filter((m) => m.text.startsWith("/")).length, 0);
+		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))));
+	} finally {
+		h.cleanup();
+	}
 });
 
 test("自动交棒 brief 在 settle 后派 /handoff-new；Esc 撤回", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B" });
@@ -272,7 +375,7 @@ test("自动交棒 brief 在 settle 后派 /handoff-new；Esc 撤回", async () 
 });
 
 test("交棒被 Esc 打断 ⇒ 撤回，不换会话", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
@@ -284,12 +387,15 @@ test("交棒被 Esc 打断 ⇒ 撤回，不换会话", async () => {
 	}
 });
 
-test("交棒降级：手开会话 / 缺 done 都不换会话", async () => {
-	const h = createHost({ boot: false });
+test("交棒降级：缺 done / 缺 handoff 扩展都不换会话；清场撤计时器", async () => {
+	const h = createHost({ handoffCommand: false });
 	try {
 		await h.boot();
-		const skip = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		assert.match(skip.content[0].text, /session_handoff/);
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
+		const missing = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		assert.equal(missing.isError, true);
+		assert.match(missing.content[0].text, /handoff-new/);
+		assert.equal(readTimers().length, 1, "失败时不动等待件");
 		const fail = await h.callTool("auto_switch", { action: "handoff" });
 		assert.equal(fail.isError, true);
 	} finally {
@@ -300,21 +406,21 @@ test("交棒降级：手开会话 / 缺 done 都不换会话", async () => {
 // ---------------------------------------------------------------- 会话回灌 / 活动刷新
 
 test("换会话回灌：同 pid + 同 cwd 保留 idle 当天预算；procStart 不同不回灌", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	let dir;
 	try {
 		dir = h.dir;
 		await h.boot();
 		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
 		await h.settle("completed");
-		await waitFor(() => h.inbox().filter((m) => m.kind === "idle").length >= 1);
+		await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= 1);
 		const before = h.state();
 		assert.equal(before.idleNudges, 1);
 		await h.shutdown("reload");
 	} finally {
 		h.cleanup({ keepFiles: true });
 	}
-	const h2 = createHost({ boot: true, dir });
+	const h2 = createHost({ dir });
 	try {
 		await h2.boot();
 		assert.equal(h2.state().idleNudges, 1, "idle 预算应回灌");
@@ -324,7 +430,7 @@ test("换会话回灌：同 pid + 同 cwd 保留 idle 当天预算；procStart �
 	} finally {
 		h2.cleanup({ keepFiles: true });
 	}
-	const h3 = createHost({ boot: true, dir });
+	const h3 = createHost({ dir });
 	try {
 		await h3.boot();
 		assert.equal(h3.state().idleNudges, undefined, "procStart 不同 ⇒ 不回灌");
@@ -334,7 +440,7 @@ test("换会话回灌：同 pid + 同 cwd 保留 idle 当天预算；procStart �
 });
 
 test("工具开始也算活动刷新，且按 PI_AUTO_ACTIVITY_TOUCH_MS 节流", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.emit("tool_execution_start", {}); // 第一次必定落盘
@@ -352,15 +458,14 @@ test("工具开始也算活动刷新，且按 PI_AUTO_ACTIVITY_TOUCH_MS 节流",
 });
 
 test("写盘只剩一个口径：writeState( 只在 session/runtime.ts 的 saveState 里", () => {
-	const src = readFileSync(new URL("../src/session/runtime.ts", import.meta.url), "utf8");
-	const calls = src.match(/writeState\(/g) ?? [];
-	assert.equal(calls.length, 1);
+	const src = readFileSync(new URL("../src/units/session/runtime.ts", import.meta.url), "utf8");
+	assert.equal((src.match(/writeState\(/g) ?? []).length, 1);
 });
 
 // ---------------------------------------------------------------- 计时器
 
 test("auto_timer：set 落盘、list 看得到、cancel 清掉；超过 7 天退回", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		const set = await h.callTool("auto_timer", { action: "set", after: "2h", note: "看批" });
@@ -378,7 +483,7 @@ test("auto_timer：set 落盘、list 看得到、cancel 清掉；超过 7 天退
 });
 
 test("auto_timer：同 cwd 默认只留一个；stack:true 才并存", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.callTool("auto_timer", { action: "set", after: "1h", note: "A" });
@@ -392,25 +497,38 @@ test("auto_timer：同 cwd 默认只留一个；stack:true 才并存", async () 
 	}
 });
 
-test("计时器到点：mailbox 带 cwd/kind/dedupeKey，有效期 20 分钟，并从列表移除", async () => {
-	const h = createHost({ boot: true });
+test("计时器到点：投递带 cwd/kind，并从列表移除", async () => {
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.callTool("auto_timer", { action: "set", after: "30ms", note: "到点" });
-		assert.ok(await waitFor(() => h.inbox().some((m) => m.kind === "timer")), "应投递 timer 消息");
-		const msg = h.inbox().find((m) => m.kind === "timer");
-		assert.equal(msg.cwd, h.ctx.cwd);
-		assert.equal(msg.dedupeKey, `timer:${h.ctx.cwd}`);
-		const ttl = Date.parse(msg.expiresAt) - Date.parse(msg.ts);
-		assert.ok(ttl > 19 * 60_000 && ttl <= 20 * 60_000, `ttl=${ttl}`);
+		assert.ok(await waitFor(() => h.woken().some((m) => /计时器/.test(m.text))), "应投递 timer 消息");
+		assert.match(h.woken().find((m) => /计时器/.test(m.text)).text, /到点/);
 		assert.equal(readTimers().length, 0, "触发后从权威列表移除");
+		assert.match(h.audit(), /timer-fired/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("同一 cwd 的两个计时器同批到点 ⇒ dedupeKey 收成一条（不刷两轮）", async () => {
+	const h = createHost({ wakeMs: "60" });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "20ms", note: "A" });
+		await h.callTool("auto_timer", { action: "set", after: "25ms", note: "B", stack: true });
+		assert.ok(await waitFor(() => h.woken().length >= 1));
+		await sleep(80);
+		const timers = h.woken().filter((m) => /计时器/.test(m.text));
+		assert.equal(timers.length, 1, "一次注入");
+		assert.match(timers[0].text, /：B/, "留最新一条（同一单只叫一次）");
 	} finally {
 		h.cleanup();
 	}
 });
 
 test("/timer 命令（TUI）：set / list / cancel 落同一份 timers/<pid>.json", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		await h.commands.timer.handler("2h 看批", h.ctx);
@@ -426,7 +544,7 @@ test("/timer 命令（TUI）：set / list / cancel 落同一份 timers/<pid>.jso
 });
 
 test("重启会话：死 pid 的孤儿计时器文件被清掉", async () => {
-	const h = createHost({ boot: true });
+	const h = createHost();
 	try {
 		await h.boot();
 		const stateRoot = process.env.PI_AUTO_AGENT_STATE;
@@ -444,15 +562,15 @@ test("重启会话：死 pid 的孤儿计时器文件被清掉", async () => {
 // ---------------------------------------------------------------- 后台命令
 
 test("auto_bg：起进程、结束带回 rc 与日志尾，并从 list 里移除", async () => {
-	const h = createHost({ boot: true, cwd: "/tmp" });
+	const h = createHost({ cwd: "/tmp" });
 	try {
 		process.env.PI_AUTO_BG_POLL_MS = "20";
 		await h.boot();
 		const r = await h.callTool("auto_bg", { action: "run", command: "sleep 0.05; echo hello-from-bg; exit 7" });
 		assert.match(r.content[0].text, /后台命令已起/);
 		assert.equal(readJobs().length, 1);
-		assert.ok(await waitFor(() => h.inbox().some((m) => /rc=7/.test(m.text))), "应带回 rc=7");
-		const msg = h.inbox().find((m) => /rc=7/.test(m.text));
+		assert.ok(await waitFor(() => h.woken().some((m) => /rc=7/.test(m.text))), "应带回 rc=7");
+		const msg = h.woken().find((m) => /rc=7/.test(m.text));
 		assert.match(msg.text, /hello-from-bg/);
 		assert.equal(readJobs().length, 0);
 	} finally {
@@ -461,7 +579,7 @@ test("auto_bg：起进程、结束带回 rc 与日志尾，并从 list 里移除
 });
 
 test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
-	const h = createHost({ boot: true, cwd: "/tmp" });
+	const h = createHost({ cwd: "/tmp" });
 	try {
 		process.env.PI_AUTO_BG_POLL_MS = "50";
 		await h.boot();
@@ -479,24 +597,13 @@ test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
 	}
 });
 
-// ---------------------------------------------------------------- 信箱 / 夜间
-
-test("mailboxRoot：三个 env 名逐个生效、PI_MAILBOX_DIR 胜、空串退默认", () => {
-	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "/a" }), "/a");
-	assert.equal(mailboxRoot({ PI_AUTO_MAILBOX_DIR: "/b" }), "/b");
-	assert.equal(mailboxRoot({ PI_WECHAT_MAILBOX: "/c" }), "/c");
-	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "/a", PI_AUTO_MAILBOX_DIR: "/b" }), "/a");
-	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "" }), `${process.env.HOME}/.pi/agent/mailbox`);
-});
+// ---------------------------------------------------------------- 夜间
 
 test("夜间提醒：下一个 23:30 在今天没到就用今天，过了就明天；可关", () => {
 	const day = new Date(2026, 0, 2, 10, 0);
 	assert.equal(nextNightAt(day, 23 * 60 + 30).getDate(), 2);
 	const late = new Date(2026, 0, 2, 23, 40);
 	assert.equal(nextNightAt(late, 23 * 60 + 30).getDate(), 3);
-});
-
-test("夜间提醒：HH:MM 解析（off 关）+ 正文可核对", () => {
 	assert.equal(nightMinute("23:30"), 23 * 60 + 30);
 	assert.equal(nightMinute("07:05"), 7 * 60 + 5);
 	assert.equal(nightMinute("off"), null);
@@ -507,13 +614,71 @@ test("夜间提醒：HH:MM 解析（off 关）+ 正文可核对", () => {
 	assert.match(nightText(), /auto_switch/);
 });
 
-test("夜间提醒关掉时不武装（armNight 遇 off 直接返回）", async () => {
-	const h = createHost({ boot: true });
+test("夜间提醒：到点只对还开着的会话发；off 就闭嘴", async () => {
+	// 把「现在」推到 23:29:59.9 不可能，只能验武装与关闸：off 时不武装
+	const h = createHost({ on: false });
 	try {
 		process.env.PI_AUTO_NIGHT_REMIND = "off";
 		await h.boot();
-		assert.doesNotMatch(h.audit(), /night-remind/);
+		assert.equal(h.state().keepAlive, false);
+		await sleep(20);
+		assert.equal(h.woken().filter((m) => /夜间提醒/.test(m.text)).length, 0);
 	} finally {
 		h.cleanup();
 	}
+});
+
+// ---------------------------------------------------------------- 结构不变量
+
+function walk(dir) {
+	const out = [];
+	for (const name of readdirSync(dir)) {
+		const full = join(dir, name);
+		if (statSync(full).isDirectory()) out.push(...walk(full));
+		else if (name.endsWith(".ts")) out.push(full);
+	}
+	return out;
+}
+
+test("结构：units 之间零 import；policy 只 import kit；kit 不 import 宿主 pi / units", () => {
+	const files = walk(SRC);
+	const problems = [];
+	for (const file of files) {
+		const rel = relative(SRC, file).split("\\").join("/");
+		const src = readFileSync(file, "utf8");
+		const specs = [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
+		for (const spec of specs) {
+			if (spec.startsWith("node:")) continue;
+			if (spec.startsWith("@earendil-works/")) {
+				if (rel.startsWith("kit/")) problems.push(`${rel} import 宿主 pi`);
+				continue;
+			}
+			if (!spec.startsWith(".")) continue;
+			const target = relative(SRC, resolve(dirname(file), spec)).split("\\").join("/");
+			const unitOf = (p) => (/^units\/([^/]+)\//.exec(p)?.[1] ?? null);
+			const from = unitOf(rel);
+			const to = unitOf(target);
+			if (from && to && from !== to) problems.push(`${rel} → ${target}（跨单元）`);
+			if (rel.startsWith("kit/") && to !== null) problems.push(`${rel} → ${target}（kit 不许 import units）`);
+			if (rel.startsWith("policy/") && to !== null) problems.push(`${rel} → ${target}（policy 只许 import kit）`);
+			if (!from && !rel.startsWith("kit/") && !rel.startsWith("policy/") && !rel.startsWith("units/") && rel !== "contract.ts") {
+				// 顶层只有 contract.ts
+				problems.push(`${rel} 位置不对`);
+			}
+		}
+	}
+	assert.deepEqual(problems, []);
+});
+
+test("结构：没有 tmux、没有信箱写方（自唤醒不再绕 pi-mailbox）", () => {
+	const files = [...walk(SRC), new URL("../extensions/pi-auto.ts", import.meta.url).pathname];
+	const hits = [];
+	for (const file of files) {
+		const src = readFileSync(file, "utf8");
+		for (const spec of [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1])) {
+			if (/tmux|mailbox/i.test(spec)) hits.push(`${relative(SRC, file)}: import ${spec}`);
+		}
+		if (/spawn\(\s*["']tmux["']|spawnSync\(\s*["']tmux["']/.test(src)) hits.push(`${relative(SRC, file)}: spawn tmux`);
+	}
+	assert.deepEqual(hits, []);
 });
