@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { sessionKey as sessionKeyOf } from "../core.mjs";
 import zlib from "node:zlib";
 import {
   CORE_API_VERSION,
@@ -19,6 +20,7 @@ import {
   escapeMode,
   inspect,
   legacyHistory,
+  legacyShadowActivity,
   listClaims,
   listConflicts,
   openWriters,
@@ -172,6 +174,37 @@ test("detectConflicts：只有自己 claim 时不算风险", () => {
   const detection = detectConflicts(file, { agentDir, scanProc: true });
   assert.equal(detection.risk, false);
   assert.deepEqual(detection.others, []);
+});
+
+test("迁移期：旧版 0.3.0 进程刚同步过旧影子 ⇒ 硬风险（它没有 claim 心跳）", () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  const legacyDir = path.join(agentDir, "session-history", sessionKeyOf(file));
+  fs.mkdirSync(legacyDir, { recursive: true });
+  const metaFile = path.join(legacyDir, "meta.json");
+  fs.writeFileSync(
+    metaFile,
+    JSON.stringify({ v: 1, sessionFile: fs.realpathSync(file), size: 10, updatedAt: new Date().toISOString() }),
+  );
+
+  const activity = legacyShadowActivity(file, { agentDir });
+  assert.equal(activity.active, true);
+  const detection = detectConflicts(file, { agentDir, legacyShadow: true });
+  assert.equal(detection.risk, true, "旧影子刚更新 = 还有 0.3.0 进程在写它");
+  assert.ok(detection.reasons.includes("legacy-shadow"));
+  assert.equal(detection.legacy.active, true);
+
+  // 旧影子 10 分钟没动 ⇒ 不算（可能只是上次退出前同步过）
+  const old = new Date(Date.now() - 10 * 60_000);
+  fs.utimesSync(metaFile, old, old);
+  fs.writeFileSync(metaFile, JSON.stringify({ v: 1, sessionFile: fs.realpathSync(file), updatedAt: old.toISOString() }));
+  fs.utimesSync(metaFile, old, old);
+  assert.equal(legacyShadowActivity(file, { agentDir }).active, false);
+  assert.equal(detectConflicts(file, { agentDir, legacyShadow: true }).risk, false);
+
+  // 没开 legacyShadow 时不看这条（CLI/外部调用保持只认 claim+fd 的语义）
+  fs.utimesSync(metaFile, new Date(), new Date());
+  fs.writeFileSync(metaFile, JSON.stringify({ v: 1, sessionFile: fs.realpathSync(file), updatedAt: new Date().toISOString() }));
+  assert.equal(detectConflicts(file, { agentDir }).risk, false);
 });
 
 test("软信号（growth/truncated）不作为硬风险", () => {

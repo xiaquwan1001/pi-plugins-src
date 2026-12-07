@@ -11,7 +11,12 @@
 - 扩展目录定位：pi/jiti 把扩展编成 `data:` URL，`import.meta.url` 不可用于定位（但注入 `__dirname`）；Node ESM 冒烟
   只有 `import.meta.url`。两条都试且都校验文件存在，`npm run check` 与 pi 内加载都能过。
 - 新增回归测试 `test/reload-cache.test.mjs`：静态值 import core 会红；jiti 忽略查询串、换路径才重新加载（实测）；
-  把 core 契约版本改成 3 后重新加载扩展必须报「版本不匹配」，改回 2 再加载必须正常。共 26 项。
+  把 core 契约版本改成 3 后重新加载扩展必须报「版本不匹配」，改回 2 再加载必须正常。
+- 新增迁移期硬信号 `legacyShadowActivity()`：仍在跑 0.3.0 的进程没有 claim 心跳，但它们仍会同步
+  `session-history/<key>/meta.json`；该 meta 120 s 内更新过 ⇒ 视为「另一个活进程正在写这份会话」。
+  实测抓到真实双写现场（同一会话：新进程 claim + 老进程 legacy-shadow）。旧库清干净后信号自然消失。
+- 旧影子库按用户确认删除：4564 个目录 / 2.26 GB（`legacy --purge`；残留的 0.3.0 进程会短暂重建，全部退出后再清一次）。
+- 共 27 项测试。
 
 ## 0.4.0 — 2026-12-07
 

@@ -123,6 +123,7 @@ const {
   purgeLegacyHistory,
   readClaim,
   repairTail,
+  legacyShadowActivity,
   stateRoot,
   writeClaim,
 } = core;
@@ -232,10 +233,16 @@ export default function sessionGuard(pi: ExtensionAPI) {
     }
 
     const who = describeOthers(detection.others);
+    const legacyNote = detection.legacy?.active
+      ? `另一个仍在跑 0.3.0 的 pi 进程（旧影子 ${
+          detection.legacy.ageMs === null ? "刚刚" : `${Math.round(detection.legacy.ageMs / 1000)}s 前`
+        }同步过）`
+      : "";
+    const whoAll = [detection.others.length ? who : "", legacyNote].filter(Boolean).join("；") || "未知进程";
     const soft = detection.reasons.includes("fd") ? "（/proc: 有进程以写方式打开着它）" : "";
     notify(
       ctx,
-      `🛟 检测到「多进程同写」风险${soft}：${who} 也在用这份会话文件。\n` +
+      `🛟 检测到「多进程同写」风险${soft}：${whoAll} 也在用这份会话文件。\n` +
         `已留一个分歧点快照${checkpoint ? `（${checkpoint}）` : "（读不到文件，只记录事件）"}，不再复制任何历史。\n` +
         `要彻底避开双写，用 /session-integrity-fork 换到自己的新会话文件继续（当前文件留给对方）。`,
       "warning",
@@ -296,7 +303,7 @@ export default function sessionGuard(pi: ExtensionAPI) {
       }
     }
 
-    const detection = detectConflicts(sessionFile, { scanProc: wantProc, selfPid: process.pid });
+    const detection = detectConflicts(sessionFile, { scanProc: wantProc, legacyShadow: true, selfPid: process.pid });
     if (wantProc) lastProcScan = now;
     lastScanAt = now;
     dbg(
@@ -397,7 +404,7 @@ export default function sessionGuard(pi: ExtensionAPI) {
     if (!fs.existsSync(target)) return;
     let detection;
     try {
-      detection = detectConflicts(target, { scanProc: true, selfPid: process.pid });
+      detection = detectConflicts(target, { scanProc: true, legacyShadow: true, selfPid: process.pid });
     } catch (error) {
       dbg("before_switch_error", String(error));
       return;
@@ -440,11 +447,19 @@ export default function sessionGuard(pi: ExtensionAPI) {
       .map((row) => ({ pid: row.claim.pid, cmdline: "", ageMs: Date.now() - Date.parse(row.claim.updatedAt), source: "claim" }));
     const conflicts = listConflicts();
     const legacy = legacyHistory();
+    const legacyActive = legacyShadowActivity(file);
     const parts = [
       `🛟 会话写者守卫（不复制历史，只查「谁在写」）`,
       `文件：${file}`,
       `我的 claim：${claim ? `${claimPath(file)}（pid ${claim.pid}，心跳 ${Math.max(0, Math.round((Date.now() - Date.parse(claim.updatedAt)) / 1000))}s 前）` : "未登记"}`,
-      `其他写者：${others.length ? describeOthers(others) : "无"}`,
+      `其他写者：${
+        [
+          others.length ? describeOthers(others) : "",
+          legacyActive ? `旧版 0.3.0 进程（旧影子 ${Math.round((legacyActive.ageMs ?? 0) / 1000)}s 前同步过）` : "",
+        ]
+          .filter(Boolean)
+          .join("；") || "无"
+      }`,
       `本次冲突：${episode ? `进行中（快照 ${checkpoint ?? "无"}）` : "无"}`,
       `分歧点快照：${conflicts.sessions} 个会话 / ${conflicts.snapshots} 份 / ${fmtBytes(conflicts.bytes)}`,
       `旧影子库（0.3.0 遗留，本版本不再写）：${legacy.exists ? `${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}，用 /session-integrity-legacy purge 清` : "无"}`,
@@ -457,14 +472,15 @@ export default function sessionGuard(pi: ExtensionAPI) {
     const file = ctx.sessionManager.getSessionFile() ?? null;
     if (!file) return notify(ctx, "🛟 ephemeral session（--no-session）：没有会话文件可让位。", "info");
     if (!enabled()) return notify(ctx, "🛟 已关闭（PI_SESSION_INTEGRITY_OFF=off）。", "info");
-    const detection = detectConflicts(file, { scanProc: true, selfPid: process.pid });
+    const detection = detectConflicts(file, { scanProc: true, legacyShadow: true, selfPid: process.pid });
     if (!detection.risk && !/\B--force\b/.test(` ${args} `)) {
       return notify(ctx, `🛟 现在没有别的活进程在写这份会话（${describeOthers(detection.others)}），不需要让位。要强制 fork 加 --force。`, "info");
     }
     const leaf = ctx.sessionManager.getLeafId();
     if (!leaf) return notify(ctx, "🛟 这个会话还没有可 fork 的条目（空会话）。", "info");
     await ctx.waitForIdle();
-    const who = detection.risk ? describeOthers(detection.others) : "（--force）";
+    const legacyWho = detection.legacy?.active ? "还有一个仍在跑 0.3.0 的 pi 进程" : "";
+    const who = [detection.risk ? describeOthers(detection.others) : "", legacyWho].filter(Boolean).join("；") || "（--force）";
     notify(ctx, `🛟 让位：fork 到新会话文件继续，当前文件留给 ${who}。`, "info");
     const result = await ctx.fork(leaf, {
       position: "at",
@@ -509,6 +525,11 @@ export default function sessionGuard(pi: ExtensionAPI) {
             `claim 冲突：${liveClaims.length ? describeOthers(liveClaims.map((row) => ({ pid: row.claim.pid, cmdline: "", ageMs: Date.now() - Date.parse(row.claim.updatedAt), source: "claim" }))) : "无"}（另有过期 claim ${claims.length - liveClaims.length} 个）`,
             `/proc 写 fd：${writers.length ? writers.map((row) => `pid ${row.pid}${row.cmdline ? ` \`${row.cmdline}\`` : ""}（fd ${row.fd}）`).join("；") : "无"}`,
             `空闲期观察：${result?.growth ? "文件变长了" : result?.truncated ? "文件被截短了" : "无异常"}`,
+            `旧版（0.3.0）进程：${
+              result?.detection.legacy?.active
+                ? `刚同步过旧影子（${Math.round((result.detection.legacy.ageMs ?? 0) / 1000)}s 前）⇒ 它很可能正在写这份会话`
+                : "无活动"
+            }`,
             `结论：${result?.detection.risk ? "有活进程在同写这份文件（硬信号）" : "当前没有硬信号；软信号只作参考"}`,
           ].join("\n"),
           result?.detection.risk ? "warning" : "info",

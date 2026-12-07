@@ -96,7 +96,7 @@ function printStatus(file) {
   }
   const claim = readClaim(file, opts);
   const writers = openWriters(file);
-  const detection = detectConflicts(file, { ...opts, scanProc: true });
+  const detection = detectConflicts(file, { ...opts, scanProc: true, legacyShadow: true });
   console.log(`会话：    ${path.resolve(file)}`);
   console.log(`大小：    ${fmt(fs.existsSync(file) ? fs.statSync(file).size : 0)} 字节`);
   console.log(
@@ -106,6 +106,9 @@ function printStatus(file) {
   console.log(`claim TTL：${claimTtlMs(opts)}ms`);
   console.log(`其他活写者：${detection.others.length ? describeOthers(detection.others) : "无"}`);
   console.log(`/proc 写 fd：${writers.length ? writers.map((row) => `pid ${row.pid}${row.cmdline ? ` (${row.cmdline})` : ""}`).join("；") : "无"}`);
+  console.log(
+    `旧版 0.3.0 进程：${detection.legacy?.active ? `刚同步过旧影子（${Math.round((detection.legacy.ageMs ?? 0) / 1000)}s 前）` : "无活动"}`,
+  );
   console.log(`结论：${detection.risk ? "有活进程在同写这份文件" : "没有硬信号"}`);
 }
 
@@ -115,7 +118,7 @@ switch (cmd) {
     break;
   case "scan": {
     const file = needSession();
-    const detection = detectConflicts(file, { ...opts, scanProc: true });
+    const detection = detectConflicts(file, { ...opts, scanProc: true, legacyShadow: true });
     if (flags.get("json")) {
       console.log(JSON.stringify(detection, null, 2));
     } else {
@@ -158,7 +161,7 @@ switch (cmd) {
       }
       console.log(`旧影子库（0.3.0 遗留，本版本不再写）：${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}`);
       console.log(legacy.root);
-      console.log("（dry-run：加 --purge 才删，删了不可恢复）");
+      console.log("（dry-run：加 --purge 才删，删了不可恢复；还在跑 0.3.0 的进程会重建影子，它们全部退出/重载后再删一次）");
       break;
     }
     const result = purgeLegacyHistory({ ...opts, write: true });

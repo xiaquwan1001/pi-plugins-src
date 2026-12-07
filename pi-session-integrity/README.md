@@ -24,6 +24,9 @@ pi-session-integrity legacy           # 只读盘点（本机实测：4561 个�
 pi-session-integrity legacy --purge   # 显式删（不可恢复）
 ```
 
+> 还在跑 0.3.0 的进程会给自己的活跃会话重建影子：**它们全部 `/reload` 或退出后再 `--purge` 一次**。
+> 这些进程没有 claim 心跳，所以扩展把「旧影子 meta 120 s 内刚更新过」当作硬信号（迁移期桥接）。
+
 ## 它现在防的是什么
 
 两个 pi 进程（或一个 pi + 一个以写方式打开会话文件的工具）追加同一份 `.jsonl`，
@@ -36,6 +39,7 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
 |---|---|---|---|
 | **claim 心跳** | 每个开着本插件的 pi 实例给当前会话登记 `{pid, starttime, sessionFile, cwd, 心跳}` | 硬 | **会**（告警 + 快照 + 拒绝切进） |
 | **/proc 写 fd** | 扫 `/proc/*/fd` + `fdinfo` 的 flags，只看 O_WRONLY/O_RDWR | 硬 | **会** |
+| **旧影子 meta 刚更新** | 仍在跑 0.3.0 的进程没有 claim，但它会写 `session-history/<key>/meta.json`（120 s 内更新过 = 它正写着这份会话）；旧库清干净后自然消失 | 硬 | **会** |
 | **空闲期增长/截短** | 我没在写（`agent_start`→`agent_settled` 之外）文件却变长/变短 | 软 | **不会**，只报告（pi 自己也可能追加，误报代价高） |
 
 `claim` 用 `pid + /proc/<pid>/stat` 的 starttime 校验：pid 被复用不算冲突；进程退出后 claim
@@ -139,6 +143,7 @@ pi-session-integrity repair <session>
 | `detectConflicts(file, opts)` | `{risk, reasons, others, claim, size, foreignGrowth, truncated}`；`risk` 只认硬信号 |
 | `checkpointConflict(file, detection, opts)` | 一次性分歧点快照（同 episode 幂等） |
 | `listConflicts/cleanConflicts` | 快照盘点/清理（默认只报告） |
+| `legacyShadowActivity(file, opts)` | 旧影子 meta 是否刚被更新（= 还有 0.3.0 进程在写这份会话）；`detectConflicts` 的 `legacyShadow:true` 会把它算作硬信号 |
 | `inspect(file)` | `{badLines, salvageable, nulLines, tailPartial, tailFresh, lastWriteMs, ...}`（只读） |
 | `repairTail(file)` | 先把孤儿字节落证到 `repairs/`，再截到最后一个 `\n` |
 | `auditSessions(opts)` | 只读扫全库，`writing` = 尾半行且刚被写过 |
@@ -148,8 +153,8 @@ pi-session-integrity repair <session>
 ## 测试
 
 ```bash
-npm test          # node --test：26 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
-                  #  修尾只落证不留副本 / 旧影子库清理 / reload 穿透 core 缓存（含 jiti 缓存实测）+ 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
+npm test          # node --test：27 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
+                  #  修尾只落证不留副本 / 旧影子库清理 / 旧版进程活动判定 / reload 穿透 core 缓存（含 jiti 缓存实测）+ 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
 npm run validate  # test + import check + typecheck
 ```
 

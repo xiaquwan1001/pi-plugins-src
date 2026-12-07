@@ -365,7 +365,8 @@ export function pruneStaleClaims(opts = {}) {
  * 判定一个会话文件当前是否存在「多进程同写」风险。
  * @returns {{sessionFile:string, at:string, risk:boolean, reasons:string[],
  *            others:Array<{pid:number,cmdline:string,ageMs:number|null,source:string,cwd:string|null,startedAt:string|null}>,
- *            claim:object|null, size:number|null, foreignGrowth:boolean, truncated:boolean}}
+ *            claim:object|null, legacy:{dir:string,ageMs:number,active:boolean,updatedAt:string|null,sessionFile:string|null}|null,
+ *            size:number|null, foreignGrowth:boolean, truncated:boolean}}
  */
 export function detectConflicts(file, opts = {}) {
   const sessionFile = canonicalSessionPath(file);
@@ -388,6 +389,13 @@ export function detectConflicts(file, opts = {}) {
     });
   }
   if (others.size) reasons.push("claim");
+
+  // 2) 迁移期：仍在跑 0.3.0 的进程没有 claim，但它们还会同步旧影子（meta 刚更新过 = 它正写着这份会话）
+  let legacy = null;
+  if (opts.legacyShadow) {
+    legacy = legacyShadowActivity(sessionFile, opts);
+    if (legacy?.active) reasons.push("legacy-shadow");
+  }
 
   // 3) /proc：有进程以写方式打开着它（抓长持有者；成本高，只在 scanProc=true 时跑）
   if (opts.scanProc) {
@@ -421,6 +429,7 @@ export function detectConflicts(file, opts = {}) {
     hard: reasons.length > 0,
     others: [...others.values()],
     claim: readClaim(sessionFile, opts),
+    legacy,
     size,
     foreignGrowth: Boolean(opts.foreignGrowth),
     truncated: Boolean(opts.truncated),
@@ -753,6 +762,39 @@ export function auditSessions(opts = {}) {
 }
 
 // ---------------------------------------------------------------- 旧影子库（只读 / 显式清理）
+
+/**
+ * 旧版（0.3.0）实例是不是**刚刚**同步过这份会话。
+ *
+ * 0.4.x 迁移期桥接：还在跑的 0.3.0 进程没有 claim 心跳，但它们仍在写
+ * `<agentDir>/session-history/<key>/meta.json`（每 30 s / 轮次边界一次）。这份 meta 刚刚被更新过，
+ * 就等价于「另一个活着的 pi 进程正在写这个会话文件」——用它是为了在迁移窗口里也不漏判。
+ * 旧库删干净后这个信号自然消失。
+ * @returns {{dir:string, ageMs:number, active:boolean, updatedAt:string|null, sessionFile:string|null}|null}
+ */
+export function legacyShadowActivity(file, opts = {}) {
+  const dir = path.join(legacyHistoryRoot(opts), sessionKey(file));
+  const metaFile = path.join(dir, "meta.json");
+  const meta = readJson(metaFile);
+  if (!meta) return null;
+  let mtimeMs = 0;
+  try {
+    mtimeMs = fs.statSync(metaFile).mtimeMs;
+  } catch {
+    /* 用 meta.updatedAt 兜底 */
+  }
+  const parsed = Date.parse(meta.updatedAt ?? "");
+  const last = Math.max(Number.isFinite(parsed) ? parsed : 0, mtimeMs);
+  const ageMs = Date.now() - last;
+  const ttl = Number(opts.legacyTtlMs ?? envValue("LEGACY_TTL_MS", 120_000));
+  return {
+    dir,
+    ageMs,
+    active: Number.isFinite(ageMs) && ageMs <= ttl,
+    updatedAt: meta.updatedAt ?? null,
+    sessionFile: meta.sessionFile ?? null,
+  };
+}
 
 /**
  * 盘点 0.3.0 及以前留下的 `session-history/` 全库镜像（本版本只读，不再写）。
