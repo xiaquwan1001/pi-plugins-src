@@ -26,8 +26,8 @@
 //   C7/C8 plan.json 两条（plan.json 1.0 已删）改为「不自写信箱」「单元分层」；C17 CLI 停滞支改为残留检查。
 // 2026-12-07 信箱契约收敛（审计 §2.2/§2.4）：C1 改为「pi-mailbox/contract 本体 + wechat 独立实现」同式；
 //   C3 判定面随拆文件扩到 index.ts + src/。
-// 2026-12-07b：pi-session-lock / pi-session-follow 整体退役（改为 pi-session-guard，不再收发信箱），
-//   C1 去掉两个转出出口、C4 冻结面改指 pi-session-guard/core.mjs。
+// 2026-12-07b：pi-session-lock / pi-session-follow 整体退役（改为 pi-session-integrity，不再收发信箱），
+//   C1 去掉两个转出出口、C4 冻结面改指 pi-session-integrity/core.mjs。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -283,13 +283,13 @@ function checkNoHardcodedRoot() {
 
 function checkCoreApiVersion() {
 	const id = "C4 guard core.mjs CORE_API_VERSION 冻结面";
-	const core = read("pi-session-guard/core.mjs") ?? "";
+	const core = read("pi-session-integrity/core.mjs") ?? "";
 	const version = /export const CORE_API_VERSION\s*=\s*(\d+)/.exec(core);
-	const readme = read("pi-session-guard/README.md") ?? "";
+	const readme = read("pi-session-integrity/README.md") ?? "";
 	const problems = [];
-	if (!core) problems.push("pi-session-guard/core.mjs 不存在");
+	if (!core) problems.push("pi-session-integrity/core.mjs 不存在");
 	if (!version) problems.push("core.mjs 未见 export const CORE_API_VERSION");
-	if (!/CORE_API_VERSION/.test(readme)) problems.push("pi-session-guard/README.md 未列冻结面");
+	if (!/CORE_API_VERSION/.test(readme)) problems.push("pi-session-integrity/README.md 未列冻结面");
 	if (problems.length === 0) ok(id, `CORE_API_VERSION=${version[1]} + README 已列`);
 	else bad(id, problems.join(" | "));
 }

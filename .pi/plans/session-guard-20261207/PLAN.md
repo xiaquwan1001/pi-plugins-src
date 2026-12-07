@@ -1,4 +1,4 @@
-# PLAN: 退役 pi-session-lock / pi-session-follow，改为 pi-session-guard（会话完整性保护）
+# PLAN: 退役 pi-session-lock / pi-session-follow，改为 pi-session-integrity（会话完整性保护）
 
 ## 0. 决策（2026-12-07，用户口径）
 
@@ -14,7 +14,7 @@
 - 全文件重写只有 3 处：空文件初始化、`migrateToCurrentVersion`（本机仅 1 个 v1 文件）、`createBranchedSession`（写新文件）；**compaction 是追加，不重写**（旧 README 的立论在 1.8.0 已过期）。
 - 旧包规模：extensions 857 行 + core 593 行 + pi-session-follow 804 行 + 8 个 e2e；锁目录 6 个活锁、无双写证据。
 
-## 2. 新包 pi-session-guard
+## 2. 新包 pi-session-integrity
 
 ### A. core.mjs（纯函数，可离线测）
 - 影子副本 `<agentDir>/session-history/<sha256(realpath)[:32]>/shadow.jsonl`：
@@ -30,7 +30,7 @@
 - **没有 `input` / `user_bash` / `agent_start` 钩子**：一条写入都不拦，一次弹窗都不弹。
 - 命令：`/session-guard`（状态）、`/session-guard-check`（立即自检+修复+同步）、`/session-guard-restore`（恢复到新文件，打印 `pi --session` 用法）。
 
-### C. bin/pi-session-guard（离线入口）
+### C. bin/pi-session-integrity（离线入口）
 `status | audit [--json] | inspect <session> | restore <session> [--out|--in-place] | sync <session>`
 
 ### D. 验收（gate）
@@ -40,6 +40,6 @@
 
 ## 3. 退役清单
 - `git rm -r pi-session-lock pi-session-follow`（历史留在 git；本机 `~/.pi/agent/session-locks` 清空）。
-- `settings.json`：`../../pi-plugins/pi-session-lock` → `../../pi-plugins/pi-session-guard`；版本键同步。
+- `settings.json`：`../../pi-plugins/pi-session-lock` → `../../pi-plugins/pi-session-integrity`；版本键同步。
 - 根 `tsconfig.json` include 换包名；`registry.tsv` 换条目；`pi-plugins refresh`。
 - pi-mailbox 文档/契约里「pi-session-follow/lock 复用」的表述改成事实（只读跟随已退役）。

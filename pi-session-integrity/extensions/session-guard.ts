@@ -28,7 +28,7 @@ import {
 const SYNC_MS = Number(process.env.PI_SESSION_GUARD_SYNC_MS ?? 30_000);
 const SCAN_MB = Number(process.env.PI_SESSION_GUARD_SCAN_MB ?? 32);
 const DEBUG = process.env.PI_SESSION_GUARD_DEBUG === "1";
-const DEBUG_LOG = process.env.PI_SESSION_GUARD_DEBUG_LOG ?? "/tmp/pi-session-guard-debug.log";
+const DEBUG_LOG = process.env.PI_SESSION_GUARD_DEBUG_LOG ?? "/tmp/pi-session-integrity-debug.log";
 
 type Level = "info" | "warning" | "error";
 
@@ -304,7 +304,7 @@ export default function sessionGuard(pi: ExtensionAPI) {
         ctx,
         `🛟 扫描 ${report.scanned} 个会话：损坏 ${report.damaged}，其中有影子可恢复 ${report.restorable}。${
           lines.length ? `\n${lines.join("\n")}` : ""
-        }\n逐个恢复用：pi-session-guard restore <session.jsonl>`,
+        }\n逐个恢复用：pi-session-integrity restore <session.jsonl>`,
         report.damaged ? "warning" : "info",
       );
     },

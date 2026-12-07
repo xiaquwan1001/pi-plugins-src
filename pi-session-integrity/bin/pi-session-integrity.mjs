@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * pi-session-guard CLI —— 离线入口（不需要 pi 在跑）。
+ * pi-session-integrity CLI —— 离线入口（不需要 pi 在跑）。
  *
- *   pi-session-guard status [session]
- *   pi-session-guard audit [--json] [--root <sessions>]
- *   pi-session-guard inspect <session>
- *   pi-session-guard sync <session>
- *   pi-session-guard repair <session>
- *   pi-session-guard restore <session> [--out <path>] [--in-place]
+ *   pi-session-integrity status [session]
+ *   pi-session-integrity audit [--json] [--root <sessions>]
+ *   pi-session-integrity inspect <session>
+ *   pi-session-integrity sync <session>
+ *   pi-session-integrity repair <session>
+ *   pi-session-integrity restore <session> [--out <path>] [--in-place]
  *
  * 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
  */
@@ -163,7 +163,7 @@ switch (cmd) {
   default:
     console.log(
       [
-        "用法：pi-session-guard <command> [args]",
+        "用法：pi-session-integrity <command> [args]",
         "",
         "  status [session]                 影子/快照/记录状态",
         "  audit [--json] [--root <dir>]    扫全部会话，列损坏/可恢复",

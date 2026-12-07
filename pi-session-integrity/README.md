@@ -1,10 +1,10 @@
-# pi-session-guard
+# pi-session-integrity
 
 **会话历史完整性保护**：给每个会话留一份只增不减的影子副本，崩溃/截断/清零之后都能重建；
 **不持锁、不弹窗、不拦任何输入**。
 
 ```bash
-pi install npm:pi-session-guard    # 发布后；本机是从 ~/.pi/agent/settings.json 的 packages 加载
+pi install npm:pi-session-integrity    # 发布后；本机是从 ~/.pi/agent/settings.json 的 packages 加载
 ```
 
 ## 为什么是「完整性」而不是「锁」
@@ -73,13 +73,13 @@ pi install npm:pi-session-guard    # 发布后；本机是从 ~/.pi/agent/settin
 CLI（不需要 pi 在跑）：
 
 ```bash
-pi-session-guard status [session]
-pi-session-guard audit [--json] [--root <sessions>]     # 退出码 2 = 发现损坏
-pi-session-guard inspect <session>
-pi-session-guard sync <session>
-pi-session-guard repair <session>                       # 先落证，再截掉不完整尾行
-pi-session-guard salvage <session> [--write]            # 抢救「崩溃半行粘连」，默认 dry-run
-pi-session-guard restore <session> [--out <path>] [--in-place]
+pi-session-integrity status [session]
+pi-session-integrity audit [--json] [--root <sessions>]     # 退出码 2 = 发现损坏
+pi-session-integrity inspect <session>
+pi-session-integrity sync <session>
+pi-session-integrity repair <session>                       # 先落证，再截掉不完整尾行
+pi-session-integrity salvage <session> [--write]            # 抢救「崩溃半行粘连」，默认 dry-run
+pi-session-integrity restore <session> [--out <path>] [--in-place]
 # 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
 ```
 
@@ -133,8 +133,8 @@ npm run validate  # test + import check + typecheck
 
 ```bash
 # 本机（settings.json 的 packages 里已有这一行）
-#   "../../pi-plugins/pi-session-guard"
-ln -s ~/pi-plugins/pi-session-guard/bin/pi-session-guard.mjs ~/.pi/agent/bin/pi-session-guard   # 可选 CLI 入口
+#   "../../pi-plugins/pi-session-integrity"
+ln -s ~/pi-plugins/pi-session-integrity/bin/pi-session-integrity.mjs ~/.pi/agent/bin/pi-session-integrity   # 可选 CLI 入口
 ```
 
 环境变量：
@@ -145,4 +145,4 @@ ln -s ~/pi-plugins/pi-session-guard/bin/pi-session-guard.mjs ~/.pi/agent/bin/pi-
 | `PI_SESSION_GUARD_SYNC_MS` | `30000` | 定时追平间隔；`0` = 只在轮次边界同步 |
 | `PI_SESSION_GUARD_SCAN_MB` | `32` | 启动时完整度扫描上限（大文件只扫前段） |
 | `PI_SESSION_GUARD_SNAPSHOT_KEEP` | `20` | 每把影子保留的快照个数 |
-| `PI_SESSION_GUARD_DEBUG=1` | — | 事件流水（`PI_SESSION_GUARD_DEBUG_LOG`，默认 `/tmp/pi-session-guard-debug.log`） |
+| `PI_SESSION_GUARD_DEBUG=1` | — | 事件流水（`PI_SESSION_GUARD_DEBUG_LOG`，默认 `/tmp/pi-session-integrity-debug.log`） |

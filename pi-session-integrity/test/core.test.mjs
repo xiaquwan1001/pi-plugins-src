@@ -1,4 +1,4 @@
-// pi-session-guard core 单测：影子副本 / 尾行修复 / 恢复 / 审计（全部离线，不启动 pi）
+// pi-session-integrity core 单测：影子副本 / 尾行修复 / 恢复 / 审计（全部离线，不启动 pi）
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +18,7 @@ import {
   trimShadowTail,
 } from "../core.mjs";
 
-const tmpRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-guard-"));
+const tmpRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-"));
 
 /** 造一个最小合法会话文件。lines = 额外写入的条目数。 */
 function makeSession({ entries = 3, dir } = {}) {

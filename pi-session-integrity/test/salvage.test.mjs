@@ -22,7 +22,7 @@ test("salvageLine：救不了就返回 null（不瞎猜）", () => {
 });
 
 test("inspect：粘连行既算坏行，也算可抢救", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-guard-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-"));
   const file = path.join(root, "s", "a.jsonl");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const header = { type: "session", version: 3, id: "s", timestamp: "2026-12-07T00:00:00.000Z", cwd: root };
@@ -37,7 +37,7 @@ test("inspect：粘连行既算坏行，也算可抢救", () => {
 });
 
 test("restore：粘连行被抢救进重建结果", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-guard-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-"));
   const file = path.join(root, "s", "a.jsonl");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const header = { type: "session", version: 3, id: "s", timestamp: "2026-12-07T00:00:00.000Z", cwd: root };
@@ -71,7 +71,7 @@ test("不变量：扩展不注册任何阻塞型钩子（input / user_bash / age
 });
 
 test("salvageFile：默认 dry-run 不落盘；--write 先备份再原子替换；孤儿前缀留证", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-guard-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-"));
   const file = path.join(root, "s", "a.jsonl");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const header = { type: "session", version: 3, id: "s", timestamp: "2026-12-07T00:00:00.000Z", cwd: root };

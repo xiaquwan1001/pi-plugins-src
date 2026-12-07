@@ -32,7 +32,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | 原创 | **pi-file-write-guard** | — |
 | 原创 | **pi-web-search-local** | — |
 | 原创 | **pi-mailbox** | — |
-| 原创 | **pi-session-guard** | SESSION_INTEGRITY 取代单写者锁 |
+| 原创 | **pi-session-integrity** | SESSION_INTEGRITY 取代单写者锁 |
 | 原创 | **pi-auto** | — |
 | 原创 | **pi-undo** | — |
 
@@ -66,7 +66,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | **pi-agent-handoff** | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句；pi-subagents 上游 sessionSwitch 已合入时只读探测+提示，不写别人的安装/env、不再带 Python 补丁 | settings.json: ../../pi-plugins/pi-agent-handoff | 活跃 0.3.0 | `~/pi-plugins/pi-agent-handoff`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff | `~/pi-agent-handoff` |
 | **pi-context-readout** | context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文） | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-plugins/tree/main/context-meter | `-` |
 | **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.4 | 活跃 0.3.4 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard | `~/pi-file-write-guard` |
-| **pi-session-guard** | 会话历史完整性保护（不持锁、不拦输入）：增量影子副本 + 轮次边界/30s/关停同步、尾行半行修复（先落证再截）、崩溃半行粘连抢救、影子+快照一键恢复、离线全库审计（pi-session-lock / pi-session-follow 2026-12-07 整体退役） | settings.json: ../../pi-plugins/pi-session-guard ; CLI: bin/pi-session-guard.mjs (本机入口 ~/.pi/agent/bin/pi-session-guard 软链本仓；尚未发布 npm) | 活跃 0.1.0 | `~/pi-plugins/pi-session-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-guard | `-` |
+| **pi-session-integrity** | 会话历史完整性保护（不持锁、不拦输入）：增量影子副本 + 轮次边界/30s/关停同步、尾行半行修复（先落证再截）、崩溃半行粘连抢救、影子+快照一键恢复、离线全库审计（pi-session-lock / pi-session-follow 2026-12-07 整体退役） | settings.json: ../../pi-plugins/pi-session-integrity ; CLI: bin/pi-session-integrity.mjs (本机入口 ~/.pi/agent/bin/pi-session-integrity 软链本仓) ; npm:pi-session-integrity@0.1.0 | 活跃 0.1.0 | `~/pi-plugins/pi-session-integrity`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity | `-` |
 | **pi-undo** | /undo（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退；被撤轮次仍留在会话树里用 /tree 找回；不做 redo、不回滚文件副作用 | settings.json: ../../pi-plugins/pi-undo | 活跃 0.1.4 | `~/pi-plugins/pi-undo`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-undo | `-` |
 
 ## 本机扩展（2）
@@ -85,7 +85,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 
-1. `settings.json` 的 `packages`（10）：`npm:pi-subagents`、`../../pi-plugins/context-meter`、`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-auto`、`../../pi-plugins/pi-undo`、`../../pi-plugins/pi-mailbox`、`../../pi-plugins/web-search`、`../../pi-plugins/pi-file-write-guard`、`../../pi-plugins/pi-session-guard`、`npm:@pi-archimedes/sudo@2.16.0`
+1. `settings.json` 的 `packages`（10）：`npm:pi-subagents`、`../../pi-plugins/context-meter`、`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-auto`、`../../pi-plugins/pi-undo`、`../../pi-plugins/pi-mailbox`、`../../pi-plugins/web-search`、`../../pi-plugins/pi-file-write-guard`、`../../pi-plugins/pi-session-integrity`、`npm:@pi-archimedes/sudo@2.16.0`
 2. `~/.pi/agent/extensions/` 自动加载（1）：（无软链）
    目录内的非软链件（本地件/补丁/备份，不来自本仓）：`subagent`
 3. `~/.pi/agent/local-packages/`：空

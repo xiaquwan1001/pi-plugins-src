@@ -16,7 +16,7 @@ const EXT = new URL("../extensions/session-guard.ts", import.meta.url).pathname;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function makeFixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-guard-e2e-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-e2e-"));
   const sessions = path.join(root, "sessions");
   const agentDir = path.join(root, "agent");
   const file = path.join(sessions, "proj", "s1.jsonl");

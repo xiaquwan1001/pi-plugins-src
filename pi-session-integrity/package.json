@@ -1,5 +1,5 @@
 {
-  "name": "pi-session-guard",
+  "name": "pi-session-integrity",
   "version": "0.1.0",
   "description": "Session history integrity guard for the Pi coding agent: append-only shadow of every session (never blocks input, never takes locks), tail-repair for interrupted writes, and one-command restore from shadow/snapshots.",
   "keywords": [
@@ -20,7 +20,7 @@
     "node": ">=22.19.0"
   },
   "bin": {
-    "pi-session-guard": "./bin/pi-session-guard.mjs"
+    "pi-session-integrity": "./bin/pi-session-integrity.mjs"
   },
   "pi": {
     "extensions": [
@@ -41,7 +41,7 @@
   ],
   "scripts": {
     "test": "node --test 'test/*.test.mjs'",
-    "check": "node -e \"import('./extensions/session-guard.ts').then(m=>console.log('pi-session-guard: import ok, default =', typeof m.default))\"",
+    "check": "node -e \"import('./extensions/session-guard.ts').then(m=>console.log('pi-session-integrity: import ok, default =', typeof m.default))\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "validate": "npm test && npm run check && npm run typecheck"
   },
@@ -56,9 +56,9 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
-    "directory": "pi-session-guard"
+    "directory": "pi-session-integrity"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-guard#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity#readme",
   "bugs": {
     "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
   }
