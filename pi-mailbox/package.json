@@ -19,11 +19,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/xiaquwan1001/pi-mailbox.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "directory": "pi-mailbox"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-mailbox#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-mailbox/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./contract": "./src/contract.mjs"
   },
   "pi": {
     "extensions": [
@@ -32,13 +37,14 @@
   },
   "files": [
     "index.ts",
+    "src",
     "bin",
-    "!bin/__pycache__",
     "contract.md",
     "README.md",
     "CHANGELOG.md"
   ],
   "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test 'test/*.test.mjs'",
     "validate": "npm test"
   },

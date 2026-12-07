@@ -1,17 +1,27 @@
 // 跨包契约用例（contract.md, contractVersion: 1）：3 个真实写方的 payload 形状
 // 喂给读方已导出的纯函数 planDelivery() / isExpired()，断言三条投递语义：
 //   全额投递（非 pi-auto 来源原样逐条）/ 去重（同 dedupeKey 只留最新）/ 过期扣下。
-// payload 不手抄：真对拍用例直接调 4 个真实写方（mailbox-send 真跑 Python，其余 import 写方函数）
+// payload 不手抄：真对拍用例直接调真实写方（mailbox-send 真跑一次 Node CLI，其余 import 写方函数）
 // 生成文件再读回来；写方一改字段名/时间戳口径，那条用例必红。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CONTRACT_VERSION, isExpired, mailboxRoot, planDelivery, selfCheckMailbox } from "../index.ts";
+import {
+	CONTRACT_VERSION,
+	inboxRoot,
+	isExpired,
+	logsDir,
+	mailboxRoot,
+	planDelivery,
+	presenceDir,
+	rotateLog,
+	selfCheckMailbox,
+} from "../index.ts";
 
 // 「真对拍」需要同 checkout 的兄弟仓写方（pi-wechat-gateway / pi-session-follow；pi-auto 2.0 起不再是写方）。
 // 优先包里解析（npm i 后），退回兄弟目录；缺任何一个就把那一条用例**诚实 SKIP**——
@@ -106,6 +116,29 @@ test("信箱根：PI_MAILBOX_DIR > 旧名 > 默认（读方与写方同一口径
 	assert.equal(CONTRACT_VERSION, 1);
 });
 
+// 路径口径是函数、调用点现取（2026-12-07 审计 §2.4）：`const MAILBOX = mailboxRoot()` 那种模块级常量
+// 一旦回潮，这条用例必红 —— 本文件的 import 在文件顶部就发生了，下面才改 env。
+test("路径现取：import 之后再设 PI_MAILBOX_DIR 仍生效（不再有模块级目录常量）", () => {
+	const root = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-late-env-"));
+	const prev = process.env.PI_MAILBOX_DIR;
+	try {
+		process.env.PI_MAILBOX_DIR = root;
+		assert.equal(mailboxRoot(), root);
+		assert.equal(presenceDir(), path.join(root, "presence"), "名册目录跟着根现取");
+		assert.equal(inboxRoot(), path.join(root, "inbox"), "收件箱根跟着根现取");
+		assert.equal(logsDir(), path.join(root, "logs"), "日志目录跟着根现取");
+		// 行为级：默认参数也现取（selfCheckMailbox() 会把三个子目录建在新根下）
+		assert.deepEqual(selfCheckMailbox(), { ok: true, problems: [], notes: [] });
+		assert.ok(existsSync(path.join(root, "presence")), "子目录必须建在改后的根下");
+		assert.ok(existsSync(path.join(root, "inbox")));
+		assert.ok(existsSync(path.join(root, "logs")));
+	} finally {
+		if (prev === undefined) delete process.env.PI_MAILBOX_DIR;
+		else process.env.PI_MAILBOX_DIR = prev;
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test(
 	"真对拍：3 个真实写方落盘的 payload → planDelivery()（写方改字段名/ts 口径这里必红）",
 	{ skip: missingWriters.length ? `缺写方模块（需同 checkout 的兄弟仓）：${missingWriters.join(", ")}` : false },
@@ -119,10 +152,9 @@ test(
 		const inbox = path.join(root, "inbox", String(pid));
 		const seen = new Set();
 
-		// 1) pi-mailbox/bin/mailbox-send（Python）：真跑一次投递，读它落盘的文件
-		execFileSync("python3", [MAILBOX_SEND, "--pid", String(pid), "--from", "wrapup.sh", "收尾：今晚的活干完了吗？"], {
-			// PYTHONDONTWRITEBYTECODE：别在仓里留下 bin/__pycache__（用例只关心落盘的 JSON）
-			env: { ...process.env, PI_MAILBOX_DIR: root, MAILBOX_FROM: "wrapup.sh", PYTHONDONTWRITEBYTECODE: "1" },
+		// 1) pi-mailbox/bin/mailbox-send（Node，2026-12-07 起不再是 Python）：真跑一次投递，读它落盘的文件
+		execFileSync(process.execPath, [MAILBOX_SEND, "--pid", String(pid), "--from", "wrapup.sh", "收尾：今晚的活干完了吗？"], {
+			env: { ...process.env, PI_MAILBOX_DIR: root, MAILBOX_FROM: "wrapup.sh" },
 			stdio: ["ignore", "ignore", "pipe"],
 		});
 		const fromSend = newPayload(inbox, seen);
@@ -170,6 +202,39 @@ test(
 	} finally {
 		if (prevEnv === undefined) delete process.env.PI_MAILBOX_DIR;
 		else process.env.PI_MAILBOX_DIR = prevEnv;
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+// 审计 §3.2：旧写法 `stat → rename(file, file + ".1")` 在多进程同写时会覆盖别人刚轮转出的 `.1`
+// （同一批证据丢一半）。现在 rename 到带 pid 的唯一名字，谁的都不踩。
+test("日志轮转原子：rename 到 <log>.<pid>，不覆盖别人的 .1 / 别的进程的轮转文件", () => {
+	const root = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-rotate-"));
+	const file = path.join(root, "error.log");
+	try {
+		writeFileSync(file, "a".repeat(64));
+		writeFileSync(`${file}.1`, "旧覆盖式轮转的残留");
+		writeFileSync(`${file}.424242`, "别的进程轮转出来的（新鲜，要留）");
+		rotateLog(file, 16);
+		assert.equal(existsSync(file), false, "轮转后正式文件让位");
+		assert.equal(readFileSync(`${file}.${process.pid}`, "utf8"), "a".repeat(64), "本轮内容落到 <log>.<pid>");
+		assert.equal(existsSync(`${file}.1`), false, "旧覆盖式轮转的 .1 被清掉（不再半新半旧）");
+		assert.equal(existsSync(`${file}.424242`), true, "别的进程的轮转文件不许被覆盖或顺手删");
+
+		// 没超阈值：不动文件（否则每次 append 都在轮转）
+		writeFileSync(file, "short");
+		rotateLog(file, 16);
+		assert.equal(readFileSync(file, "utf8"), "short");
+
+		// 超过保留期的历史 <log>.<pid> 由轮转顺手清掉（否则每轮一份，无界长）
+		const stale = `${file}.515151`;
+		writeFileSync(stale, "old");
+		const old = new Date(Date.now() - 30 * 86_400_000);
+		utimesSync(stale, old, old);
+		writeFileSync(file, "b".repeat(64));
+		rotateLog(file, 16);
+		assert.equal(existsSync(stale), false, "保留期外的历史轮转文件被清理");
+	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 });

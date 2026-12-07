@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- **拆文件（审计 §2.4）**：780 行的 `index.ts` 拆成 `src/paths.ts`（根与子目录）/ `src/presence.ts`（名册只读面）/
+  `src/delivery.ts`（`planDelivery()` + `drainInbox()`）/ `src/gc.ts`（收件箱卫生 + 换会话扣件）/
+  `src/log.ts`（`logLine()` + 原子轮转）/ `src/contract.ts`（对外纯 Node 面）。`index.ts` 只留扩展装配与事件，
+  老名（`CONTRACT_VERSION` / `planDelivery` / `collectInboxGarbage` / `selfCheckMailbox`…）继续 re-export，import 不用改。
+- **目录常量改函数（审计 §2.4）**：删掉模块级 `const MAILBOX/PRESENCE_DIR/INBOX_DIR/LOG_DIR`（import 时固化 env），
+  改成 `mailboxRoot()/presenceDir()/inboxRoot()/logsDir()` 调用点现取；补一条用例「import 之后再设
+  `PI_MAILBOX_DIR` 仍生效」。
+- **新增纯 Node 出口 `pi-mailbox/contract`（审计 §2.2）**：`mailboxRoot` / `expandHomeTilde` / `writePresenceFile` /
+  `readPresence` / `writeMessage` / `atomicWriteJson` / `rotateLog`（+ `selfCheckMailbox`、`CONTRACT_VERSION`）。
+  `pi-session-follow` 与 `pi-session-lock` 改为依赖并 import 它（不再各抄一份信箱根/原子写）；
+  `pi-wechat-gateway` 保持独立实现，两份行为由 `bin/contract-check.mjs` 的 C1 对拍。包加 `exports`
+  （`"."` → `index.ts`，`"./contract"` → `src/contract.ts`），`files` 加 `src`。
+- **`bin/mailbox-send` 改 Node（审计 §2.9）**：参数/输出/`--list`/`--pid`/`--follow-up`/`-n` 全保留，写盘走
+  `contract.writeMessage()`（原子写）；退出码统一 0 成功 / 2 用法 / 3 前置不满足（无匹配会话）/
+  4 环境不可用（一条都没写进去）。删 `bin/__pycache__` 与 `files` 里的 `!bin/__pycache__`。
+- **日志轮转原子（审计 §3.2）**：不再 `stat → rename(file, file+".1")` 覆盖，改成 `rename` 到带 pid 的唯一名字
+  （谁都不覆盖谁），顺手清旧 `.1` 残留、按保留期清历史 `<log>.<pid>`。
+- **包元数据（审计 §2.8）**：`repository` 改 `https://github.com/xiaquwan1001/pi-plugins` + `directory: "pi-mailbox"`，
+  `homepage`/`bugs` 同步到 monorepo。
+- **用例：requeue 路径不再多躺一轮**（无行为改动）：`src/delivery.ts` 的 `isHandoffFromBeforeReplacement()` 在
+  **认领阶段**就已经命中，所以 `requeueClaimed()` 不可能把上一会话的交接件放回 `*.json` —— 补一条不变量用例
+  锁住它（认领后 `send` 抛错 ⇒ 命中件直接 `.stale` + `logs/dropped.log`，inbox 里没有放回的 `.json`，同批
+  `timer` 照常放回）。原 P2-3 工单要求在 `requeueClaimed()` 里再加一次同一守卫，那是不可区分的死代码，未做。
+- **发布面改纯 JS（审计 L0 追加待办）**：`src/paths|presence|log|contract` 从 `.ts` 改成同名 `.mjs`（行为/导出/
+  `0o600` 原子写/fsync 目录/轮转/env 优先级/`~` 展开逐字不变），各配一份手写同名 `.d.mts` 兜住 TS 消费面；
+  `exports["./contract"]` → `./src/contract.mjs`，`bin/mailbox-send` 改 import `../src/contract.mjs`。
+  原因：装进 `node_modules` 后 Node 拒绝剥离那儿的 `.ts`（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），
+  安装态的 `mailbox-send` 与 follow/lock 的库面会直接崩。新增 `test/npm-install.test.mjs` 把安装态钉住。
+
 ## 0.6.1 — 2026-12-07
 
 - **合并批的 `deliverAs` 改成保守口径（2026-12-07）**：同批合并的 pi-auto 消息不再取「最新一条」的时机，

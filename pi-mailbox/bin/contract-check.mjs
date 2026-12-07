@@ -16,7 +16,7 @@
 //   C4 core.mjs CORE_API_VERSION 冻结面 · C5 autoRoot() 行为
 //   C6 pi-auto 路径口径（state/timers/bg 同根）· C7 pi-auto 不再当信箱写方 · C8 pi-auto 单元分层
 //   C9 wechat 依赖精确版本
-//   C10 wechat vendor 探针 · C11 handoff auto 前置判据 · C12 handoff validate 接 --check
+//   C10 wechat vendor 探针 · C11 handoff 无补丁 + 只读探测 · C12 handoff validate 三步
 //   C13 write-guard 缺 truncation 按截断
 // 2026-12-06 衔接整改批新增（handoff × pi-auto × mailbox 的这条链路本身进 gate）：
 //   C14 /handoff-new 命令名同源 · C15 brief 32 KiB 上限同源 + 命令通道拒绝
@@ -24,6 +24,8 @@
 // 2026-12-07 pi-auto 2.0（单元化 + 自唤醒改走 pi.sendUserMessage）：
 //   C1 去 pi-auto 写方；C6 bash↔TS 对拍（lib.sh 1.0 已删）改为同根路径口径；
 //   C7/C8 plan.json 两条（plan.json 1.0 已删）改为「不自写信箱」「单元分层」；C17 CLI 停滞支改为残留检查。
+// 2026-12-07 信箱契约收敛（审计 §2.2/§2.4）：C1 改为「pi-mailbox/contract 本体 + lock/follow 两个转出 + wechat
+//   独立实现」四方行为同式，且转出必须真的 import 契约；C3 判定面随拆文件扩到 index.ts + src/。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -149,19 +151,29 @@ function bashProbe(script, env) {
 
 // ───────────────────────────── C1–C4：信箱根单一真源 ─────────────────────────────
 
-/** 4 份实现（读方 1 + 写方 3）必须同式：同一组 env 下算出同一个绝对路径。
+/** 信箱根的 4 个**出口**必须同式：同一组 env 下算出同一个绝对路径。
+ * 2026-12-07 起只有骨架 3 份：pi-mailbox 的 `contract` 本体 + lock/follow 的**转出**（import 后 re-export，
+ * 不再各抄一份），再加故意独立的 wechat 实现 —— 见下面 checkMailboxRoots() 里的「转出不得自带实现」。
  * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），见 C7。 */
 const MAILBOX_IMPLS = [
-	["pi-mailbox/index.ts", "读方 mailbox"],
-	["pi-session-lock/core.mjs", "写方 session-lock"],
-	["pi-session-follow/lib/mailbox.js", "写方 session-follow"],
-	["pi-wechat-gateway/src/config.ts", "写方 wechat"],
+	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
+	["pi-session-lock/core.mjs", "转出 session-lock"],
+	["pi-session-follow/lib/mailbox.js", "转出 session-follow"],
+	["pi-wechat-gateway/src/config.ts", "独立实现 wechat"],
 ];
 
+/** 转出的两个出口：源码必须真的 `from "pi-mailbox/contract"`（把实现再抄回来这条就红）。 */
+const MAILBOX_REEXPORTS = ["pi-session-lock/core.mjs", "pi-session-follow/lib/mailbox.js"];
+
 async function checkMailboxRoots() {
-	const id = "C1 四方 mailboxRoot 行为同式";
+	const id = "C1 三份同源（本体 + 2 转出）+ wechat 独立，行为同式";
 	const loaded = [];
 	const failed = [];
+	for (const rel of MAILBOX_REEXPORTS) {
+		const src = read(rel);
+		if (src === undefined) failed.push(`${rel} 不存在`);
+		else if (!/from\s+"pi-mailbox\/contract"/.test(src)) failed.push(`${rel} 未从 "pi-mailbox/contract" import（别再抄一份实现）`);
+	}
 	for (const [rel, label] of MAILBOX_IMPLS) {
 		try {
 			const mod = await importTs(rel);
@@ -231,12 +243,42 @@ async function checkContractDoc() {
 	else bad(id, problems.join(" | "));
 }
 
+/** C3：默认根字面量只许有一处（`src/paths.mjs:mailboxRoot()` 的兜底分支），且不许再有模块级目录常量。
+ * 2026-12-07 拆文件后判定面从 `index.ts` 一个文件扩到 `index.ts + src/`：常量一回来（import 时固化 env）
+ * 与字面量抄第二份，两条都红。扫 `.ts` 与 `.mjs`（paths/presence/log/contract 是发布面的纯 JS）。 */
 function checkNoHardcodedRoot() {
 	const id = "C3 读方不再多处硬编码信箱根";
-	const idx = read("pi-mailbox/index.ts") ?? "";
-	const hardcoded = (idx.match(/path\.join\(os\.homedir\(\),\s*"\.pi",\s*"agent",\s*"mailbox"\)/g) ?? []).length;
-	if (hardcoded <= 1 && /PI_MAILBOX_DIR/.test(idx)) ok(id, `硬编码 ${hardcoded} 次（只应在 mailboxRoot 默认分支）`);
-	else bad(id, `硬编码 ${hardcoded} 次 / PI_MAILBOX_DIR 缺失`);
+	const dir = path.join(ROOT, "pi-mailbox");
+	const files = [path.join(dir, "index.ts")];
+	const walk = (target) => {
+		let names;
+		try {
+			names = fs.readdirSync(target);
+		} catch {
+			return;
+		}
+		for (const name of names) {
+			const full = path.join(target, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else if (/\.(ts|mjs)$/.test(name)) files.push(full);
+		}
+	};
+	walk(path.join(dir, "src"));
+	const rel = (file) => path.relative(ROOT, file).split(path.sep).join("/");
+	const sources = files.map((file) => [rel(file), fs.readFileSync(file, "utf8")]);
+	const problems = [];
+	const hardcoded = sources
+		.filter(([, text]) => /path\.join\(os\.homedir\(\),\s*"\.pi",\s*"agent",\s*"mailbox"\)/.test(text))
+		.map(([name]) => name);
+	// 模块级目录常量（`const MAILBOX = mailboxRoot()`）同理：import 时就把 env 固化了。
+	const captured = sources.filter(([, text]) => /^const (MAILBOX|PRESENCE_DIR|INBOX_DIR|LOG_DIR)\s*=/m.test(text)).map(([name]) => name);
+	const pathsSrc = sources.find(([name]) => name === "pi-mailbox/src/paths.mjs")?.[1] ?? "";
+	if (hardcoded.length !== 1) problems.push(`默认根字面量出现在 ${hardcoded.length} 个文件（只应在 src/paths.mjs）: ${hardcoded.join(",") || "none"}`);
+	else if (hardcoded[0] !== "pi-mailbox/src/paths.mjs") problems.push(`默认根字面量在 ${hardcoded[0]}（应只在 src/paths.mjs）`);
+	if (captured.length) problems.push(`仍有模块级目录常量（import 时固化 env）: ${captured.join(",")}`);
+	if (!/PI_MAILBOX_DIR/.test(pathsSrc)) problems.push("src/paths.mjs 未见 PI_MAILBOX_DIR");
+	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/）：默认根字面量 1 处、无模块级目录常量、PI_MAILBOX_DIR 在 paths.mjs`);
+	else bad(id, problems.join(" | "));
 }
 
 function checkCoreApiVersion() {
@@ -407,31 +449,85 @@ function checkWechatVendorProbe() {
 	else bad(id, probe ? "缺 getUpdates/sendMessageWeixin 检查" : "src/vendor-probe.ts 不存在");
 }
 
+/** C11：Python 补丁已删（上游 #3383 已合入）；探测器存在、能分辨支持/不支持，且探测前后一个文件都不写。 */
 async function checkHandoffReadiness() {
-	const id = "C11 handoff auto 前置判据";
+	const id = "C11 handoff 无补丁 + 只读 sessionSwitch 探测";
+	if (fs.existsSync(path.join(ROOT, "pi-agent-handoff", "bin", "pi-agent-handoff-patch"))) {
+		bad(id, "bin/pi-agent-handoff-patch 仍存在（补丁已删，别再回流）");
+		return;
+	}
+	const validate = json("pi-agent-handoff/package.json")?.scripts?.validate ?? "";
+	if (/pi-agent-handoff-patch/.test(validate)) {
+		bad(id, `validate 仍依赖补丁: ${validate}`);
+		return;
+	}
 	let mod;
 	try {
-		mod = await importTs("pi-agent-handoff/extensions/pi-agent-handoff.ts");
+		mod = await importTs("pi-agent-handoff/extensions/pi-subagents-support.ts");
 	} catch (error) {
-		bad(id, `import 失败: ${short(error)}`);
+		bad(id, `探测器 import 失败: ${short(error)}`);
 		return;
 	}
-	if (typeof mod.handoffAutoReadiness !== "function") {
-		bad(id, "未导出 handoffAutoReadiness(patchState)");
+	if (typeof mod.detectSubagentsSupport !== "function" || typeof mod.resetSubagentsSupportCache !== "function") {
+		bad(id, "未导出 detectSubagentsSupport()/resetSubagentsSupportCache()");
 		return;
 	}
-	const blocked = mod.handoffAutoReadiness("unpatched");
-	const absent = mod.handoffAutoReadiness("absent");
-	const allowed = mod.handoffAutoReadiness("patched");
-	const blockedOk = (r) => r && r.ok === false && typeof r.reason === "string" && r.reason.length > 0;
-	if (blockedOk(blocked) && blockedOk(absent) && allowed?.ok === true) ok(id, "unpatched/absent→blocked(有原因)、patched→ok");
-	else bad(id, `unpatched=${JSON.stringify(blocked)} absent=${JSON.stringify(absent)} patched=${JSON.stringify(allowed)}`);
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-handoff-probe-"));
+	try {
+		const pkg = path.join(tmp, "pi-subagents");
+		const configSource = path.join(pkg, "src", "extension", "config.ts");
+		const agentDir = path.join(tmp, "agent");
+		fs.mkdirSync(path.join(pkg, "src", "extension"), { recursive: true });
+		fs.mkdirSync(agentDir, { recursive: true });
+		fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "pi-subagents", version: "0.91.0" }));
+		fs.writeFileSync(configSource, "export function createSessionSwitchGuard(deps) { return deps; }\n");
+		const snapshot = () => {
+			const files = [];
+			const walk = (dir) => {
+				for (const name of fs.readdirSync(dir).sort()) {
+					const full = path.join(dir, name);
+					if (fs.statSync(full).isDirectory()) walk(full);
+					else files.push(`${path.relative(tmp, full)}:${fs.readFileSync(full, "utf8")}`);
+				}
+			};
+			walk(pkg);
+			walk(agentDir);
+			return files.join("\n");
+		};
+		const probe = () => mod.detectSubagentsSupport({ agentDir, packageJsonPath: path.join(pkg, "package.json") });
+		const before = snapshot();
+		const older = probe();
+		const firstProbeQuiet = snapshot() === before;
+		fs.writeFileSync(
+			configSource,
+			'export const DEFAULTS = { sessionSwitch: { policy: "ask", promptTimeoutMs: 0, timeoutAnswer: "take" } };\n',
+		);
+		const rewritten = snapshot();
+		mod.resetSubagentsSupportCache();
+		const newer = probe();
+		const readOnly = firstProbeQuiet && snapshot() === rewritten;
+		const configPathOk = older.configPath === path.join(agentDir, "extensions", "subagent", "config.json");
+		const olderOk = older.found === true && older.version === "0.91.0" && older.supportsSessionSwitch === false;
+		const newerOk = newer.supportsSessionSwitch === true;
+		if (olderOk && newerOk && readOnly && configPathOk) {
+			ok(id, `无补丁；只有 sessionSwitchGuard →不支持、有 sessionSwitch 键 →支持；探测前后文件集与内容不变；configPath=${path.relative(tmp, older.configPath)}`);
+		} else {
+			bad(
+				id,
+				`older=${JSON.stringify(older)} newer.supports=${newer.supportsSessionSwitch} readOnly=${readOnly} configPathOk=${configPathOk}`,
+			);
+		}
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
 }
 
+/** C12：validate 就是 test + check + pack:dry（补丁 --check 已随补丁删掉）。 */
 function checkHandoffValidate() {
-	const id = "C12 handoff validate 接上 patch --check";
+	const id = "C12 handoff validate = test + check + pack:dry";
 	const validate = json("pi-agent-handoff/package.json")?.scripts?.validate ?? "";
-	if (/--check/.test(validate)) ok(id, validate);
+	const steps = [/npm run test\b/, /npm run check\b/, /npm run pack:dry\b/].every((re) => re.test(validate));
+	if (steps && !/--check|pi-agent-handoff-patch/.test(validate)) ok(id, validate);
 	else bad(id, `validate=${validate}`);
 }
 
@@ -650,6 +746,48 @@ function checkAutoNoLegacyRuntime() {
 	}
 }
 
+
+// ───────────────────────────── C18：MCP 协议版本与 pi-mcp 同源 ─────────────────────────────
+
+/** 两处 stdio MCP server 各自硬编码了 pi-mcp 的协议版本表（wechat / web-search）；这里与已装 pi-mcp 逐字对拍。 */
+async function checkMcpProtocolVersions() {
+	const id = "C18 MCP 协议版本与 pi-mcp 同源";
+	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/types.js");
+	if (!fs.existsSync(upstreamFile)) {
+		bad(id, `pi-mcp 未安装：${path.relative(ROOT, upstreamFile)}（先 npm install）`);
+		return;
+	}
+	let upstream;
+	try {
+		upstream = (await import(pathToFileURL(upstreamFile).href)).SUPPORTED_PROTOCOL_VERSIONS;
+	} catch (error) {
+		bad(id, `import pi-mcp 失败: ${short(error)}`);
+		return;
+	}
+	if (!Array.isArray(upstream) || !upstream.length) {
+		bad(id, "pi-mcp 未导出 SUPPORTED_PROTOCOL_VERSIONS 数组");
+		return;
+	}
+	const parse = (rel, re) => {
+		const src = read(rel) ?? "";
+		const m = re.exec(src);
+		if (!m) return undefined;
+		return [...m[1].matchAll(/"(\d{4}-\d{2}-\d{2})"/g)].map((x) => x[1]);
+	};
+	const sides = [
+		["pi-wechat-gateway/src/mcp.ts", /export const SUPPORTED_PROTOCOL_VERSIONS = \[([^\]]+)\]/, "wechat"],
+		["web-search/mcp-server.mjs", /const PROTOCOL_VERSIONS = \[([^\]]+)\]/, "web-search"],
+	];
+	const drift = [];
+	for (const [rel, re, label] of sides) {
+		const got = parse(rel, re);
+		if (!got) drift.push(`${label}: ${rel} 未找到协议版本常量`);
+		else if (JSON.stringify(got) !== JSON.stringify(upstream)) drift.push(`${label}: ${got.join(",")} ≠ pi-mcp ${upstream.join(",")}`);
+	}
+	if (drift.length === 0) ok(id, `${sides.length} 处与 pi-mcp [${upstream.join(", ")}] 逐字一致`);
+	else bad(id, drift.join(" | "));
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -669,6 +807,7 @@ const checks = [
 	["C15", checkBriefLimit],
 	["C16", checkAutoRehydrate],
 	["C17", checkAutoNoLegacyRuntime],
+	["C18", checkMcpProtocolVersions],
 ];
 for (const [id, check] of checks) {
 	try {

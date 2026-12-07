@@ -20,16 +20,17 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 ```
 
 优先级严格自上而下。默认根**不跟** `PI_CODING_AGENT_DIR`（保持现状，不迁移任何已有数据）。
-取值里的 `~` / `~/…` 前缀**两侧都展开成 home**（Python `os.path.expanduser` / TS `os.homedir()`）；`~user` 形式不支持，原样返回。
+取值里的 `~` / `~/…` 前缀**都展开成 home**（`src/paths.mjs:expandHomeTilde()` = `os.homedir()`）；`~user` 形式不支持，原样返回。
 
 各语言的实现（必须同式）：
 
 | 侧 | 位置 | 入口 |
 |---|---|---|
-| 读（插件） | `pi-mailbox/index.ts` | `mailboxRoot(env = process.env)` |
-| 写（CLI） | `pi-mailbox/bin/mailbox-send` | `mailbox_root(env=None)`（Python，同优先级） |
-| 写 | `pi-wechat-gateway/src/config.ts` | `mailboxRoot(env)` / `loadConfig().mailboxDir` |
-| 写 | `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | `sendToMailbox()`（0.1.0 起从 pi-session-lock 拆出）/ `core.mjs:readPresence()` |
+| 读/写（唯一实现） | `pi-mailbox/src/contract.mjs`（出口 `pi-mailbox/contract`；纯 JS + `contract.d.mts`，安装态可被纯 Node import） | `mailboxRoot(env = process.env)` / `readPresence()` / `writeMessage()` / `atomicWriteJson()` / `rotateLog()` |
+| 读（插件） | `pi-mailbox/index.ts` | re-export `mailboxRoot()`（扩展装配与事件在这里） |
+| 写（CLI） | `pi-mailbox/bin/mailbox-send`（Node，2026-12-07 起不再是 Python） | `import { writeMessage } from "pi-mailbox/contract"` |
+| 写（独立实现） | `pi-wechat-gateway/src/config.ts` | `mailboxRoot(env)` / `loadConfig().mailboxDir`（故意不依赖 pi-mailbox） |
+| 写（转出） | `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | 从 `pi-mailbox/contract` import 后 re-export：`sendToMailbox()` / `readPresence()` |
 | 写（外部） | 任意脚本（boot-agents、watchdog、手工 nudge） | 同上优先级的目录 |
 
 根下三个子目录：`presence/`、`inbox/`、`logs/`。
@@ -112,8 +113,9 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 ## 3. 时间戳口径
 
 - **写方一律写 ISO-8601 UTC，毫秒精度，带 `Z`**：
-  `new Date().toISOString()`（TS）/ `datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")`（Python）。
-  两种写法产出的字符串形状相同（如 `2026-12-05T15:00:00.123Z`）。
+  `new Date().toISOString()`（本仓全部写方，含 Node 版 `bin/mailbox-send`；Python 旧版写的是
+  `datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")`，形状相同，
+  如 `2026-12-05T15:00:00.123Z`）。
 - 读方解析到**没有时区**的历史写法（`2026-12-05T23:40:00`）时，按**本地时间**解释
   （`Date.parse` 的行为；`bin/mailbox-send` 旧版这么写过）。
 - 文件名里的毫秒前缀仅供排序，**不是**权威时间；权威时间是 `ts`。
@@ -122,12 +124,12 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
-| 1 | `pi-mailbox/bin/mailbox-send`（Python） | `inbox/<pid>/*.json`：`text` / `from` / `ts` | `mailbox_root()` |
+| 1 | `pi-mailbox/bin/mailbox-send`（Node） | `inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs`） | `mailboxRoot()` |
 | 2 | `pi-wechat-gateway/src/mailbox.ts:deliverInbox` | `inbox/<pid>/*.json`：`text` / `from:"wechat:<slug>"` / `ts` / `expiresAt` | `loadConfig().mailboxDir` |
-| 3 | `pi-session-follow/lib/mailbox.js:sendToMailbox` | `inbox/<pid>/*.json`：`text` / `from`（默认 `"session-follow"`；`session-lock`/`follow` 会覆盖） / `ts` / `expiresAt` | 同包 `mailboxRoot(env)` |
+| 3 | `pi-session-follow/lib/mailbox.js:sendToMailbox`（写法来自 `pi-mailbox/contract:writeMessage`） | `inbox/<pid>/*.json`：`text` / `from`（默认 `"session-follow"`；`session-lock`/`follow` 会覆盖） / `ts` / `expiresAt` | `mailboxRoot(env)` |
 | 4 | 外部脚本（boot-agents、watchdog、手工 nudge） | `inbox/<pid>/*.json` 或读 `presence/` | 自行按 §0 解析 |
 
-唯一写 presence 的是 `pi-mailbox/index.ts`；其余写方只写 inbox（+ 读 presence）。
+唯一写 presence 的是 `pi-mailbox/index.ts`（走 `contract.writePresenceFile()`）；其余写方只写 inbox（+ 读 presence）。
 
 ## 5. 未知字段与版本策略
 

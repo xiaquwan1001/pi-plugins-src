@@ -19,7 +19,7 @@ const ctxOf = {
 };
 
 /** 装一份全新模块实例（MAILBOX 在加载时确定）+ 假 host；HOME 指到临时目录。 */
-async function boot() {
+async function boot({ sendFails = false } = {}) {
 	const home = mkdtempSync(join(tmpdir(), "pi-mailbox-session-"));
 	process.env.HOME = home;
 	const mod = await import(`../index.ts?t=${Math.random()}`);
@@ -28,7 +28,10 @@ async function boot() {
 	const pi = {
 		on: (event, cb) => ((handlers[event] = cb), undefined),
 		getSessionName: () => null,
-		sendUserMessage: (text) => sent.push(text),
+		sendUserMessage: (text) => {
+			if (sendFails) throw new Error("sendUserMessage exploded");
+			sent.push(text);
+		},
 		registerCommand: () => undefined,
 	};
 	mod.default(pi);
@@ -216,4 +219,39 @@ test("内容级守卫的纯函数口径：ts 晚于 replacedAt 不算旧件", as
 	assert.equal(isHandoffFromBeforeReplacement({ ...handoff, kind: "timer", ts: before }, replacedAt), false, "非 handoff ⇒ 放行");
 	assert.equal(isHandoffFromBeforeReplacement({ ...handoff, from: "wechat:x", ts: before }, replacedAt), false, "非 pi-auto ⇒ 放行");
 	assert.equal(isHandoffFromBeforeReplacement({ ...handoff, ts: undefined }, replacedAt), false, "没有 ts ⇒ 不扣（不误伤）");
+});
+
+// ------------------------------------------- requeue 路径（认领之后 send 失败）
+/**
+ * 认领后 `send` 抛错 ⇒ `drainInbox()` 的失败分支把认领的件放回收件箱（`requeueClaimed()`）。
+ * 换会话之前写的 handoff 件在这条路上**不许被放回** `*.json`：它在认领阶段就已经被内容级守卫命中
+ * （`isHandoffFromBeforeReplacement()`），放回只会让它在收件箱里多躺一轮、还要等下一次 drain 再扣一次。
+ * 同批的 `timer` 是给新会话的合法唤醒，照常放回。
+ */
+test("认领后 send 失败：已命中的 handoff 件直接 .stale，不放回 inbox；同批 timer 照常放回", async () => {
+	const { home, handlers, sent, root, inboxDir } = await boot({ sendFails: true });
+	try {
+		// 1) 先记下「换会话时刻」（此时收件箱是空的：dropStaleHandoffs 没有机会按文件名扣）
+		await handlers.session_start?.({ reason: "new" }, ctxOf);
+		// 2) 上一会话写的交接件（ts < replacedAt）+ 一条给新会话的 timer，同一批到
+		seed(inboxDir, "100-pi-auto-handoff.json", { ...handoff, ts: oldTs() });
+		seed(inboxDir, "200-pi-auto-timer.json", { text: "【pi-auto 计时器】到点（19:07）", from: "pi-auto", kind: "timer" });
+		// 3) 下一次 drain：send 抛错 ⇒ 走 requeue 分支
+		await handlers.session_start?.({ reason: "resume" }, ctxOf);
+
+		assert.deepEqual(sent, [], "send 一直失败 ⇒ 一条都没进上下文");
+		assert.equal(existsSync(join(inboxDir, "100-pi-auto-handoff.json")), false, "命中的交接件不许被放回 *.json");
+		assert.deepEqual(
+			readdirSync(inboxDir).sort(),
+			["100-pi-auto-handoff.json.stale", "200-pi-auto-timer.json"],
+			"命中的交接件留证 .stale；timer 放回下一轮",
+		);
+		const dropped = readFileSync(join(root, "logs", "dropped.log"), "utf8");
+		assert.match(dropped, /stale-after-session-replacement/, "扣件理由沿用同一口径");
+		assert.match(dropped, /100-pi-auto-handoff\.json/, "日志要指出是哪一件");
+		assert.doesNotMatch(dropped, /200-pi-auto-timer/, "合法唤醒不得记成扣下");
+	} finally {
+		handlers.session_shutdown();
+		rmSync(home, { recursive: true, force: true });
+	}
 });
