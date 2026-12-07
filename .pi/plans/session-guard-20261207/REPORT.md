@@ -6,7 +6,7 @@
 
 | 项 | 结果 | 出处 |
 |---|---|---|
-| 新包 | `~/pi-plugins/pi-session-integrity` 0.1.0（core 663 行 / 扩展 296 行 / CLI 190 行） | `wc -l` |
+| 新包 | `~/pi-plugins/pi-session-integrity` 0.1.0（npm 包名同目录名；`pi-session-guard` 被别人占用）（core 663 行 / 扩展 296 行 / CLI 190 行） | `wc -l` |
 | 单测 + 真 pi e2e | **22 pass / 0 fail**（含真起 `pi --mode rpc -ne -e` 的 e2e，1.1 s） | `npm test -w pi-session-integrity` |
 | typecheck | 0 error | `npm run typecheck`（根） |
 | 旧包 | `pi-session-lock` 0.7.2 + `pi-session-follow` 0.1.2 **已 git rm**（历史可回滚） | `git status` |
@@ -34,5 +34,5 @@
 - 影子与原始文件同盘：扛不住整盘/家目录丢失（README「边界」写明）。
 - 已被 NUL 清零的字节不可逆；能救的是同一行里被粘连的完整条目（`salvage`）。
 - `~/.pi/agent/session-locks/` 里旧锁目录仍在（无人再读；hub 回落实现按需自建/回收），本批未动。
-- 新包**尚未发布 npm**（registry `install` 列已如实标注）；发布前需 keyring 登录 + `--otp`。
-- 旧包 npm 版本（`pi-session-lock@0.7.2`、`pi-session-follow@0.1.2`）仍在 registry 上：deprecate 需人工登录，本批未做。
+- 新包已发布：`npm-pub publish` → `pi-session-integrity@0.1.0`（dist-tag latest，registry 复核过；`npm i` + bin + `import` 三项实测通过）。
+- 旧包 npm 版本（`pi-session-lock@0.7.2`、`pi-session-follow@0.1.2`）仍在 registry 上：deprecate/unpublish 命令已交用户执行（2FA 人工步骤）。
