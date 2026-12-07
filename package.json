@@ -15,6 +15,7 @@
     "pi-session-follow",
     "pi-mailbox",
     "pi-auto",
+    "pi-undo",
     "web-search",
     "pi-wechat-gateway"
   ],

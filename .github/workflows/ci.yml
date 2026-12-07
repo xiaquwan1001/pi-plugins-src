@@ -43,6 +43,7 @@ jobs:
           - { pkg: pi-session-follow,  cmd: test,     apt: "" }
           - { pkg: pi-mailbox,         cmd: test,     apt: "" }
           - { pkg: pi-auto,            cmd: validate, apt: "" }
+          - { pkg: pi-undo,            cmd: validate, apt: "" }
           - { pkg: web-search,         cmd: test,     apt: "" }
           - { pkg: pi-wechat-gateway,  cmd: validate, apt: "" }
     env:

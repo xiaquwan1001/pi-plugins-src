@@ -33,10 +33,11 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | 原创 | **pi-web-search-local** | — |
 | 原创 | **pi-mailbox** | — |
 | 原创 | **pi-auto** | — |
+| 原创 | **pi-undo** | — |
 | 原创 | **pi-session-lock** | core 由 pi 扩展与 pi-hub 共用 |
 | 原创 | **pi-session-follow** | 2026-12-06 从 pi-session-lock 拆出 |
 
-计数：原创 9、fork 0、附属 0、仅参考 0。
+计数：原创 10、fork 0、附属 0、仅参考 0。
 口径：**原创** = 自己写的独立实现；**fork** = 已有上游仓的分支；**附属** = 缺父插件就没意义；**仅参考** = 留档/已被别处取代，不再单独生效。
 
 ## 目录里未登记在册的条目
@@ -59,13 +60,14 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 - `sessions.md` — 生成产物：按项目分组的会话清单
 - `tsconfig.json` — 全仓 TS 面：根 typecheck 入口（各包 tsconfig.json 只改 include）
 
-## 自研插件（5）
+## 自研插件（6）
 
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
 | **pi-agent-handoff** | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句；pi-subagents 上游 sessionSwitch 已合入时只读探测+提示，不写别人的安装/env、不再带 Python 补丁 | settings.json: ../../pi-plugins/pi-agent-handoff | 活跃 0.3.0 | `~/pi-plugins/pi-agent-handoff`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff | `~/pi-agent-handoff` |
 | **pi-context-readout** | context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文） | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-plugins/tree/main/context-meter | `-` |
 | **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.4 | 活跃 0.3.4 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard | `~/pi-file-write-guard` |
+| **pi-undo** | /undo（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退；被撤轮次仍留在会话树里用 /tree 找回；不做 redo、不回滚文件副作用 | settings.json: ../../pi-plugins/pi-undo | 活跃 0.1.4 | `~/pi-plugins/pi-undo`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-undo | `-` |
 | **pi-session-lock** | 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随 + fork.js 的 fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态 | settings.json: ../../pi-plugins/pi-session-lock ; npm:pi-session-lock@0.7.2 (依赖 pi-session-follow：follow 与 fork 实现都在那边；本包只做锁) | 活跃 0.7.2 | `~/pi-plugins/pi-session-lock`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-lock | `-` |
 | **pi-session-follow** | 只读跟随另一个进程正在写的 pi 会话：增量 tail session.jsonl（(ino,size) 判重扫、只吃完整行、只还原当前分支）、pi-tui 文本浮层、输入经 pi-mailbox 转给持有者；不持锁、不写被跟随会话。库接口 pi-session-follow/read／mailbox／overlay／target／fork（fork+重放在本包），pi-session-lock 的 /session-lock-follow 与 /session-lock-fork 复用 | 被 pi-session-lock 依赖（workspace 内解析；单独安装仍可 /follow） ; npm:pi-session-follow@0.1.2 修只读跟随浮层退出崩溃） | 活跃 0.1.2 | `~/pi-plugins/pi-session-follow`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-follow | `-` |
 
@@ -85,7 +87,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 
-1. `settings.json` 的 `packages`（9）：`npm:pi-subagents`、`../../pi-plugins/context-meter`、`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-auto`、`../../pi-plugins/pi-mailbox`、`../../pi-plugins/web-search`、`../../pi-plugins/pi-file-write-guard`、`../../pi-plugins/pi-session-lock`、`npm:@pi-archimedes/sudo@2.16.0`
+1. `settings.json` 的 `packages`（10）：`npm:pi-subagents`、`../../pi-plugins/context-meter`、`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-auto`、`../../pi-plugins/pi-undo`、`../../pi-plugins/pi-mailbox`、`../../pi-plugins/web-search`、`../../pi-plugins/pi-file-write-guard`、`../../pi-plugins/pi-session-lock`、`npm:@pi-archimedes/sudo@2.16.0`
 2. `~/.pi/agent/extensions/` 自动加载（1）：（无软链）
    目录内的非软链件（本地件/补丁/备份，不来自本仓）：`subagent`
 3. `~/.pi/agent/local-packages/`：空
