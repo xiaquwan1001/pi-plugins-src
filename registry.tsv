@@ -16,6 +16,10 @@
 # 2026-12-05 迁出：pi-budget 不再算插件（它是宿主机物理资源调度，不该只存在于 pi 生态）：
 #   物理位置 ~/host-budget（git 远端仍叫 pi-budget），入口 ~/.local/bin/{host-load,pi-load,build-slot,mem-slot}；
 #   ~/pi-plugins/pi-budget 只留兼容软链，不再登记在册。
+# 2026-12-07 口径更正（用户）：npm 退役**先 unpublish，不能才 deprecate** —— 上面几行「npm 已 deprecate，未删」是 2026-12-06
+#   的一次性权宜（当时 granular token 无 unpublish 权限），不是常规；细则见 ~/.pi/agent/rules/publish-ci.md「先 unpublish」。
+# 2026-12-07 退役：pi-session-lock 0.7.2 / pi-session-follow 0.1.2（本地目录 rm、settings/registry/workspaces 同步）
+#   → pi-session-integrity 0.1.0（npm 首发；`pi-session-guard` 名字被他人占用）。
 # 2026-12-06 删除：pi-archimedes fork 工作区（sudo 补丁已全在 npm @pi-archimedes/sudo@2.16.0；bundle 归档 ~/archive/pi-archimedes-fork-20261206.bundle）。
 # 2026-12-06 精简：退役 pi-undo-stack / pi-sessions-index；sudo-ttl 外壳删除，改 npm:@pi-archimedes/sudo@2.16.0 原生（settings.packages 已切）。
 # 2026-12-05 修正：「统一为 pi-auto」只指**无人值守持续自动化**那一类；其余自研插件各有独立功能，不并入 pi-auto，
