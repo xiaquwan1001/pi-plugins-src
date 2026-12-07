@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { gwPaths, loadConfig } from "./config.ts";
+import { gwPaths, loadConfig, retiredDeliveryNotice } from "./config.ts";
 import { ensureDirs, writeOutbox } from "./queue.ts";
 import { readLogin, sendVerifyCode, startLogin } from "./login.ts";
 import { drainOutbox, realDeps, runGateway, type GatewayDeps } from "./gateway.ts";
@@ -425,6 +425,8 @@ async function main(): Promise<number> {
 	const rest = process.argv.slice(3);
 	const cfg = loadConfig();
 	const p = gwPaths(cfg.stateDir);
+	const retired = retiredDeliveryNotice();
+	if (retired) process.stderr.write(`${retired}\n`);
 
 	if (cmd === "status") {
 		console.log(JSON.stringify(buildStatus(cfg), null, 2));

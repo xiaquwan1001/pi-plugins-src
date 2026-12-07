@@ -2,8 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { deliveryModeOf, type DeliveryMode } from "./deliver.ts";
-
 export type GatewayConfig = {
 	baseUrl: string;
 	token: string;
@@ -12,9 +10,7 @@ export type GatewayConfig = {
 	stateDir: string;
 	credentialsFile: string;
 	credentialCleared: boolean;
-	/** 入站落点：mailbox = pi-mailbox 信箱（默认，线上在用）；queue = 只写 stateDir/inbox-queue（不依赖 pi-mailbox）。 */
-	delivery: DeliveryMode;
-	mailboxDir: string;
+	/** pi-mailbox 名册目录（`<mailboxRoot>/presence`）：只给 status.online 与 `wechat_send pid=` 用，不参与投递。 */
 	presenceDir: string;
 	quietFrom: number; // 分钟数（0-1439）
 	quietTo: number;
@@ -23,8 +19,6 @@ export type GatewayConfig = {
 	requireReplyTtlMs: number;
 	/** 超过这个年龄的入站消息按「积压」标注（默认 10 分钟）。 */
 	staleAfterMs: number;
-	/** 落在信箱里的入站消息多久后失效（默认 12 小时；0 = 不过期）。 */
-	inboxTtlMs: number;
 	hubSlug: string;
 };
 
@@ -50,10 +44,10 @@ function expandHomeTilde(p: string): string {
 }
 
 /**
- * 信箱根（契约 D1，与 pi-mailbox 的 `mailboxRoot()` 同式）：
+ * 名册根（契约 D1，与 pi-mailbox 的 `mailboxRoot()` 同式）：
  *   `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。
- * `PI_WECHAT_MAILBOX` 降级为只读别名 —— 它曾经是本仓独有的名字，读方不认，
- * 设了就会「入站落进没人轮询的目录」（2026-12-05 审计 §1.1）。
+ * `PI_WECHAT_MAILBOX` 降级为只读别名 —— 它曾经是本仓独有的名字，读方不认。
+ * 入站不再写信箱（2026-12-07），这里只用来定位 `presence/`。
  */
 export function mailboxRoot(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
 	return expandHomeTilde(
@@ -62,6 +56,18 @@ export function mailboxRoot(env: NodeJS.ProcessEnv | Record<string, string | und
 			env.PI_WECHAT_MAILBOX?.trim() ||
 			path.join(home(), ".pi", "agent", "mailbox"),
 	);
+}
+
+/**
+ * 2026-12-07 起入站只有队列一条路：旧 `PI_WECHAT_DELIVER`（mailbox|queue）不再有含义。
+ * 设了就给一句提示（不改行为、不报错）—— 免得有人以为改它能把消息投进 pi-mailbox 信箱。
+ */
+export function retiredDeliveryNotice(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string | null {
+	const raw = env.PI_WECHAT_DELIVER?.trim();
+	if (!raw) return null;
+	// 写 `queue` 的人本来就得到队列：行为一致，不用打扰（线上配置与 mcp.json 里还留着这一行）
+	if (raw.toLowerCase() === "queue") return null;
+	return `PI_WECHAT_DELIVER=${raw} 已失效：入站只有 <stateDir>/inbox-queue 一条路，由 wechat_pull 拉取`;
 }
 
 /** "HH:MM" → 分钟；解析失败回退默认。 */
@@ -99,7 +105,7 @@ export function loadConfig(): GatewayConfig {
 			return { token: "", userId: "" };
 		}
 	})();
-	const mailboxDir = mailboxRoot();
+	const presenceDir = path.join(mailboxRoot(), "presence");
 	return {
 		baseUrl: envStr("PI_WECHAT_BASE_URL", creds.baseUrl || "https://ilinkai.weixin.qq.com"),
 		token: creds.token,
@@ -108,16 +114,13 @@ export function loadConfig(): GatewayConfig {
 		stateDir,
 		credentialsFile,
 		credentialCleared: cleared,
-		delivery: deliveryModeOf(process.env.PI_WECHAT_DELIVER),
-		mailboxDir,
-		presenceDir: path.join(mailboxDir, "presence"),
+		presenceDir,
 		quietFrom: parseClock(envStr("PI_WECHAT_QUIET_FROM", "23:40"), 23 * 60 + 40),
 		quietTo: parseClock(envStr("PI_WECHAT_QUIET_TO", "07:30"), 7 * 60 + 30),
 		throttleMs: envInt("PI_WECHAT_THROTTLE_MS", 1500),
 		pollTimeoutMs: envInt("PI_WECHAT_POLL_TIMEOUT_MS", 35_000),
 		requireReplyTtlMs: envInt("PI_WECHAT_REPLY_TTL_MS", 30 * 60_000),
 		staleAfterMs: envInt("PI_WECHAT_STALE_AFTER_MS", 10 * 60_000),
-		inboxTtlMs: envInt("PI_WECHAT_INBOX_TTL_MS", 12 * 60 * 60_000),
 		hubSlug: envStr("PI_WECHAT_HUB_SLUG", "hub"),
 	};
 }

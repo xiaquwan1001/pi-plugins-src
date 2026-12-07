@@ -29,7 +29,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 读/写（唯一实现） | `pi-mailbox/src/contract.mjs`（出口 `pi-mailbox/contract`；纯 JS + `contract.d.mts`，安装态可被纯 Node import） | `mailboxRoot(env = process.env)` / `readPresence()` / `writeMessage()` / `atomicWriteJson()` / `rotateLog()` |
 | 读（插件） | `pi-mailbox/index.ts` | re-export `mailboxRoot()`（扩展装配与事件在这里） |
 | 写（CLI） | `pi-mailbox/bin/mailbox-send`（Node，2026-12-07 起不再是 Python） | `import { writeMessage } from "pi-mailbox/contract"` |
-| 写（独立实现） | `pi-wechat-gateway/src/config.ts` | `mailboxRoot(env)` / `loadConfig().mailboxDir`（故意不依赖 pi-mailbox） |
+| 读（独立实现，只定位名册） | `pi-wechat-gateway/src/config.ts` | `mailboxRoot(env)` / `loadConfig().presenceDir`（故意不依赖 pi-mailbox；2026-12-07 起该仓不再写信箱，只用它读 `presence/`） |
 | 写（转出） | `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | 从 `pi-mailbox/contract` import 后 re-export：`sendToMailbox()` / `readPresence()` |
 | 写（外部） | 任意脚本（boot-agents、watchdog、手工 nudge） | 同上优先级的目录 |
 
@@ -37,7 +37,8 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 
 ## 1. `presence/<pid>.json` —— 在线名册（一个会话一份，每 15s 刷新，退出删除）
 
-唯一写方：`pi-mailbox/index.ts`（`writePresence()`）。
+唯一写方：`pi-mailbox/index.ts`（`writePresence()`）。它同时是唯一清扫方：死 pid 的 `<pid>.json`
+由 `collectPresenceGarbage()` 删掉（判据 = pid 已不在 且 mtime 超过 5 分钟宽限期；活 pid 与其名册一律不动）。
 
 | 字段 | 必填 | 类型 / 取值 | 说明 |
 |---|---|---|---|
@@ -125,7 +126,6 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
 | 1 | `pi-mailbox/bin/mailbox-send`（Node） | `inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs`） | `mailboxRoot()` |
-| 2 | `pi-wechat-gateway/src/mailbox.ts:deliverInbox` | `inbox/<pid>/*.json`：`text` / `from:"wechat:<slug>"` / `ts` / `expiresAt` | `loadConfig().mailboxDir` |
 | 3 | `pi-session-follow/lib/mailbox.js:sendToMailbox`（写法来自 `pi-mailbox/contract:writeMessage`） | `inbox/<pid>/*.json`：`text` / `from`（默认 `"session-follow"`；`session-lock`/`follow` 会覆盖） / `ts` / `expiresAt` | `mailboxRoot(env)` |
 | 4 | 外部脚本（boot-agents、watchdog、手工 nudge） | `inbox/<pid>/*.json` 或读 `presence/` | 自行按 §0 解析 |
 

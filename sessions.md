@@ -1,20 +1,20 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-07 16:07（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-07 17:16（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 418 | 2026-12-07 |
+| pi-agent-handoff | 423 | 2026-12-07 |
 | pi-wechat-gateway | 50 | 2026-12-07 |
 | pi-context-readout | 27 | 2026-12-07 |
-| pi-file-write-guard | 73 | 2026-12-07 |
+| pi-file-write-guard | 74 | 2026-12-07 |
 | pi-web-search-local | 64 | 2026-12-07 |
 | pi-mailbox | 80 | 2026-12-07 |
-| pi-auto | 182 | 2026-12-07 |
-| pi-undo | 10 | 2026-12-06 |
+| pi-auto | 183 | 2026-12-07 |
+| pi-undo | 11 | 2026-12-07 |
 | pi-session-lock | 85 | 2026-12-07 |
 | pi-session-follow | 26 | 2026-12-07 |
 
@@ -31,7 +31,7 @@
 | 2026-12-06 11:25 | 47 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
 |  | 31 | (无标题) | `a9a0e7a4-0513-4e90-ac82-0b52017186c9_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-wechat-gateway — **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；投递 PI_WECHAT_DELIVER=mailbox|queue（queue 不依赖 pi-mailbox presence）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78
+## pi-wechat-gateway — **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；入站只有 stateDir/inbox-queue 一条路（0.5.0 删掉 PI_WECHAT_DELIVER=mailbox 投递与 pending 补投，不依赖 pi-mailbox）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -83,7 +83,7 @@
 |  | 60 | (无标题) | `ca488f57-e10b-467b-bd32-a418ee20bdfe_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 11:54 | 29 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
 
-## pi-mailbox — 外部脚本（收尾/watchdog/微信网关）给正在跑的交互会话递一句话，文件信箱 + presence 名册；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），pi-session-follow 与 pi-session-lock 复用
+## pi-mailbox — 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），pi-session-follow 与 pi-session-lock 复用
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -115,12 +115,12 @@
 |---|---|---|---|
 | 2026-12-05 11:06 | 28 | 我们本地的这个undo插件语义很弱，只能undo一次。这个插件复杂吗？我们能自己做吗？我希望按照栈的顺序撤回。可以参考pi原生提供的/tre | `2026-12-05T11-06-35-040Z_01a245e2-66a0-72eb-88c8-9218946e2c1b.jsonl` |
 | 2026-12-05 12:34 | 14 | 检查我们本地自研的插件，评估是否需要整改。检查是否有清晰的接口、数据传递契约、错误返回，是否存在隐耦合或者功能与声称不符、依赖可能变化的ap | `2026-12-05T12-34-33-463Z_01a24632-f177-76d9-b3a2-3d23c631f93d.jsonl` |
+| 2026-12-07 07:59 | 9 | 我怎么样快捷包装一个/undo命令以便回到上一次发送内容？现有/tree可以复用代码接口，但它不够快速 | `2026-12-07T07-59-47-630Z_01a24f84-1bad-749b-a501-910e6d673d27.jsonl` ⤬未收藏 |
 | 2026-12-06 07:52 | 9 | 我们自己写的插件哪些生效了？pi list看起来没有会话锁什么的 | `2026-12-06T07-52-29-884Z_01a24a57-11bc-7121-ad55-c7913975bff5.jsonl` |
 | 2026-12-06 05:20 | 6 | 检查我们自研的插件是否处理干净，干净指的是api接口清晰、不隐式依赖pi内部接口、退出码正确处理错误、没有副作用和隐式依赖等 | `2026-12-06T05-20-17-898Z_01a249cb-b9e9-7059-8a4d-7dffa20c2870.jsonl` |
 | 2026-12-05 11:54 | 6 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
 | 2026-12-05 12:53 | 5 | Task: 你是 lane L5（docs-misc）的 lane lead。工作目录 /home/xuqianhui/pi-plugins | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 13:07 | 2 | Task: 你是 reviewer，独立复核 lane L5（docs-misc）的产出。你**没有**参与产出。工作目录 /home/xu | `session.jsonl` ⤬未收藏 |
-|  | 2 | (无标题) | `7a2f02e9-777a-4ff9-a43b-6881c6511841_reviewer_transcript.jsonl` ⤬未收藏 |
 
 ## pi-session-lock — 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随 + fork.js 的 fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态
 

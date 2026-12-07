@@ -1,64 +1,39 @@
 /**
- * 入站投递适配器：网关只负责把消息路由到 slug，落点由 `PI_WECHAT_DELIVER` 决定。
+ * 入站投递：网关只负责把消息路由到 slug，落点只有一条 ——
+ *   `stateDir/inbox-queue/<slug>/<到达毫秒>-<seq>-<rand>.json`：**不读 presence**，
+ *   消费方（MCP `wechat_pull` 或任何读文件的程序）自己拉走；拉走 = 原子 rename 到
+ *   `inbox-queue-read/`，两个消费者抢同一条也只会有一个人拿到。
  *
- *   mailbox（默认）pi-mailbox 文件信箱：会话在线进 `inbox/<pid>/`，离线落 `pending/`。
- *                 线上 systemd 服务正在跑的就是这条，不能改默认值。
- *   queue         `stateDir/inbox-queue/<slug>/<到达毫秒>-<seq>-<rand>.json`：**不读 presence**，
- *                 消费方（MCP `wechat_pull` 或任何读文件的程序）自己拉走；拉走 = 原子 rename 到
- *                 `inbox-queue-read/`，两个消费者抢同一条也只会有一个人拿到。
+ * 2026-12-07：`mailbox` 模式（直接写 pi-mailbox 信箱 + 离线落 pending）已删除。
+ * 理由：线上自 2026-12-06 起一直跑 queue（`wechat_pull` 拉取），mailbox 分支只剩 presence 依赖和
+ * 一条没人验证的补投路径；TUI 会话的跨进程注入本来只有 pi-mailbox 一条路，网关不必自己再实现一半。
+ * 旧 `PI_WECHAT_DELIVER` 不再有含义（`queue` 静默；别的值 stderr 提示一次，见 `retiredDeliveryNotice()`）。
  *
- * 两种模式都只写自己那份文件，进程之间没有共享内存：daemon 与 MCP server 只通过文件协作。
+ * 只写自己那份文件，进程之间没有共享内存：daemon 与 MCP server 只通过文件协作。
  */
 import fs from "node:fs";
 import path from "node:path";
 
 import type { GatewayConfig } from "./config.ts";
-import { drainPending, findPidForSlug, deliverInbox, writePending } from "./mailbox.ts";
-import { formatInbound } from "./router.ts";
 import { ensureStateDir, writeStateJson } from "./state-file.ts";
 
-export type DeliveryMode = "mailbox" | "queue";
-
-/** 认不出来的值一律回 mailbox：默认值错了会直接改掉线上行为。 */
-export function deliveryModeOf(value: unknown): DeliveryMode {
-	return String(value ?? "").trim().toLowerCase() === "queue" ? "queue" : "mailbox";
-}
-
-export type DeliveryOutcome = { file: string; via: "inbox" | "pending" | "queue" };
+export type DeliveryOutcome = { file: string; via: "queue" };
 
 /**
  * 投递一条已路由的入站消息。`text` 是**原始正文**（不带前缀）：
- * mailbox 直接投时按此刻年龄加前缀；离线和 queue 都存原文，由消费方在投递那一刻重算（积压标记才不会说谎）。
+ * 存原文，由消费方（`wechat_pull`）在拉取那一刻重算前缀与积压标记（积压标记才不会说谎）。
  */
 export function deliverInbound(
-	cfg: Pick<GatewayConfig, "delivery" | "stateDir" | "presenceDir" | "mailboxDir" | "inboxTtlMs" | "staleAfterMs">,
+	cfg: Pick<GatewayConfig, "stateDir">,
 	msg: { slug: string; text: string; now: Date; sentAt: Date },
 ): DeliveryOutcome {
-	if (cfg.delivery === "queue") {
-		const file = writeQueuedInbound(path.join(cfg.stateDir, "inbox-queue"), {
-			slug: msg.slug,
-			text: msg.text,
-			sentAt: msg.sentAt.toISOString(),
-			arrivedAt: msg.now.toISOString(),
-		});
-		return { file, via: "queue" };
-	}
-	const pid = findPidForSlug(cfg.presenceDir, msg.slug);
-	if (pid) {
-		const body = formatInbound(msg.text, { now: msg.now, sentAt: msg.sentAt, staleAfterMs: cfg.staleAfterMs });
-		return { file: deliverInbox(cfg.mailboxDir, pid, body, `wechat:${msg.slug}`, { now: msg.now, ttlMs: cfg.inboxTtlMs }), via: "inbox" };
-	}
-	return { file: writePending(path.join(cfg.stateDir, "pending"), { slug: msg.slug, text: msg.text, at: msg.now.toISOString(), sentAt: msg.sentAt.toISOString() }), via: "pending" };
-}
-
-/** mailbox 模式的补投（会话上线后把 pending 送进信箱）；queue 模式没有 pending 概念。 */
-export function drainDelivered(cfg: GatewayConfig, now: Date): string[] {
-	if (cfg.delivery !== "mailbox") return [];
-	return drainPending(path.join(cfg.stateDir, "pending"), cfg.presenceDir, cfg.mailboxDir, {
-		now,
-		staleAfterMs: cfg.staleAfterMs,
-		inboxTtlMs: cfg.inboxTtlMs,
+	const file = writeQueuedInbound(path.join(cfg.stateDir, "inbox-queue"), {
+		slug: msg.slug,
+		text: msg.text,
+		sentAt: msg.sentAt.toISOString(),
+		arrivedAt: msg.now.toISOString(),
 	});
+	return { file, via: "queue" };
 }
 
 // ---------------------------------------------------------------- queue 落盘

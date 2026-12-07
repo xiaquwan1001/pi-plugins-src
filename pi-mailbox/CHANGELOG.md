@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **名册卫生：死 pid 的 presence 文件会被清掉（2026-12-07 审计）**：实测 `~/.pi/agent/mailbox/presence`
+  有 138 份文件、只有 8 个 pid 活着（含 0 字节半截文件）—— 读方按 `readdirSync` 遍历名册，
+  幽灵会话会让 `mailbox-send --list` / `status.online` 说谎。新增 `collectPresenceGarbage()`：
+  只删 **pid 已不在 且 文件 mtime 超过 5 分钟宽限期** 的 `<pid>.json`（活 pid 哪怕心跳很旧一律不动，
+  避免 pid 复用误删活会话名册；自己的 pid 永不删），由 `drainInbox()` 每轮调用、内部 60s 节流。
+  本机实跑一次：138 → 8（删 130 份死 pid 文件）。
+
 - **拆文件（审计 §2.4）**：780 行的 `index.ts` 拆成 `src/paths.ts`（根与子目录）/ `src/presence.ts`（名册只读面）/
   `src/delivery.ts`（`planDelivery()` + `drainInbox()`）/ `src/gc.ts`（收件箱卫生 + 换会话扣件）/
   `src/log.ts`（`logLine()` + 原子轮转）/ `src/contract.ts`（对外纯 Node 面）。`index.ts` 只留扩展装配与事件，

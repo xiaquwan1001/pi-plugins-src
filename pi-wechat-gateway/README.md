@@ -1,9 +1,9 @@
 # pi-wechat-gateway
 
 **一条微信通道，多个 Pi 会话**，一个**独立 CLI 包**（没有 pi 扩展面：装它不需要 Pi，也不需要 pi-mailbox）。
-出站：任何程序往 `outbox/` 落一个 JSON，网关是唯一发送者；入站：网关按引用/前缀路由到某个 slug，再交给
-**投递适配器**——默认写 `pi-mailbox` 信箱（装了 pi-mailbox 的会话直接进上下文），也可以切成纯文件队列
-（`PI_WECHAT_DELIVER=queue`，任何进程/agent 自己来拉）。
+出站：任何程序往 `outbox/` 落一个 JSON，网关是唯一发送者；入站：网关按引用/前缀路由到某个 slug，落进
+**纯文件队列** `inbox-queue/`，由消费方（MCP `wechat_pull`，或任何读文件的程序）自己拉走。
+网关**不依赖 pi-mailbox**：跨进程注入到交互会话是 pi-mailbox 的事，网关只管把消息按 slug 排好队。
 
 ## 安装
 
@@ -45,12 +45,12 @@ systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，�
 把 `npm pack → npm install → status` 做成了门禁），systemd 单元也因此走同一个包装器。
 `exports` 只给 `"."`（= `./src/main.ts`，CLI 包没有多出口：程序化入口就是这份 CLI 模块，`src/` 下其余文件
 不是公开 API）。
-pi-mailbox **不是**依赖：`mailbox` 模式下它存在就投进信箱，不存在就用 `queue` 模式。
+pi-mailbox **不是**依赖：入站只写自己的队列，读写名册只影响 `status.online` 与 `wechat_send pid=`。
 
 ## 命令
 
 ```bash
-pi-wechat-gateway status                     # 服务/心跳/凭据/投递模式+队列深度/outbox/pending（JSON）
+pi-wechat-gateway status                     # 服务/心跳/凭据/入站队列深度/outbox/在线会话（JSON）
 pi-wechat-gateway send <slug> <text…> [--priority=digest|now|urgent] [--reply]
 pi-wechat-gateway drain-once                 # 只跑一轮发送（排查发送失败用）
 pi-wechat-gateway mcp                        # stdio MCP server（见下）
@@ -65,15 +65,18 @@ pi-wechat-gateway install | uninstall | run | help
 `4` 环境不可用（没有 systemd user 会话、systemd 操作失败）／`78` 配置错（第三方微信 SDK 探针缺符号、
 当前 node 没有内置 TypeScript 支持、生成的单元自检失败）。
 
-## 入站投递：`PI_WECHAT_DELIVER`
+## 入站投递：只有一条路
 
-| 值 | 行为 | 依赖 |
-|---|---|---|
-| `mailbox`（默认） | 路由后进 `pi-mailbox` 的 `inbox/<pid>/`；目标会话离线则落 `pending/`，上线后补投（积压消息自报年龄） | 需要 pi-mailbox 的 `presence/<pid>.json` 才能知道投给谁 |
-| `queue` | 落 `<stateDir>/inbox-queue/<slug>/<到达毫秒>-<seq>.json`，含 `slug`/`text`/`sentAt`/`arrivedAt`；**不读 presence** | 无。消费方自己拉（MCP `wechat_pull`，或任何读文件的程序）；拉走 = 原子 rename 到 `inbox-queue-read/<slug>/` |
+路由后落 `<stateDir>/inbox-queue/<slug>/<到达毫秒>-<seq>.json`，含 `slug`/`text`/`sentAt`/`arrivedAt`，
+**不读 presence**。消费方自己拉（MCP `wechat_pull`，或任何读文件的程序）；拉走 = 原子 rename 到
+`inbox-queue-read/<slug>/`，两个消费者抢同一条也只会有一个人拿到。
 
-认不出来的值一律当 `mailbox`（拼错不许静默改线上行为）。`status` 的 `delivery.mode` / `delivery.queue.depth`
-就是当前模式与积压深度。
+`status` 的 `inbound.queue.depth` 是还没被拉走的条数，`inbound.legacyPending` 只列历史遗留的
+`pending/`（2026-12-07 删掉 mailbox 模式后不再写入）。
+
+> **2026-12-07 变更**：`PI_WECHAT_DELIVER`（`mailbox`｜`queue`）已退役 —— 入站不再写 pi-mailbox 信箱、
+> 也不再落 `pending/` 补投。设成 `queue` 完全无感（行为本来就一样），设成别的值只在 stderr 提示一句「已失效」。
+> 需要把消息注入到某个正在跑的 TUI 会话，仍由 pi-mailbox 那条通道负责（`bin/mailbox-send`），与本包无关。
 
 ## MCP server（stdio）
 
@@ -85,7 +88,7 @@ stdout 只有换行分隔的 JSON-RPC 2.0，诊断一律进 stderr。它与 daem
 |---|---|---|
 | `wechat_send` | `slug` 或 `pid`（二选一）+ `text`，可选 `priority`/`reply` | 往 outbox 落一条，由 daemon 发出（`[slug]` 前缀） |
 | `wechat_pull` | 可选 `slug`/`limit`（默认 20） | 拉 `inbox-queue` 里的入站消息并标记已读；前缀（含积压年龄）按拉取时刻算 |
-| `wechat_status` | — | 与 CLI `status` 同一份 JSON 载荷 |
+| `wechat_status` | — | 与 CLI `status` 同一份 JSON 载荷（`inbound.queue` / `outbox` / `online`…） |
 
 接进 pi 的配置片段（写进 `~/.pi/agent/mcp.json` 的 `mcpServers`，由 L0 接线）：
 
@@ -93,12 +96,12 @@ stdout 只有换行分隔的 JSON-RPC 2.0，诊断一律进 stderr。它与 daem
 "wechat": {
   "command": "pi-wechat-gateway",
   "args": ["mcp"],
-  "env": { "PI_WECHAT_STATE": "/home/<you>/.pi/wechat", "PI_WECHAT_DELIVER": "queue" },
+  "env": { "PI_WECHAT_STATE": "/home/<you>/.pi/wechat" },
   "description": "微信网关：wechat_send / wechat_pull / wechat_status"
 }
 ```
 
-注意：`wechat_pull` 只读 `queue` 模式的队列；`mailbox` 模式下入站直接进 pi-mailbox，队列为空。
+注意：`wechat_pull` 只读 `inbox-queue`；队列空就是没人给你发过消息（或已经被别的消费者拉走）。
 
 ![cli](docs/demo.png)
 
@@ -124,10 +127,6 @@ stdout 只有换行分隔的 JSON-RPC 2.0，诊断一律进 stderr。它与 daem
            路由：引用文本里的 [slug] > @slug > 最近一条 requiresReply > hub
                         │
                         ▼
-   PI_WECHAT_DELIVER=mailbox（默认）
-     ~/.pi/agent/mailbox/inbox/<pid>/*.json → pi-mailbox 扩展 → 该会话上下文
-     （目标会话离线）~/.pi/wechat/pending/<ts>-<seq>-<rand>.json → 上线后补投
-   PI_WECHAT_DELIVER=queue
      ~/.pi/wechat/inbox-queue/<slug>/<ts>-<seq>.json → wechat_pull / 任何读文件的程序
 ```
 
@@ -136,22 +135,20 @@ stdout 只有换行分隔的 JSON-RPC 2.0，诊断一律进 stderr。它与 daem
 前缀只有 `【微信】`（落点会话本身就是按 slug 路由出来的，正文里再带 slug 是噪音）；
 **积压补投的消息自报年龄**，不会伪装成「刚说的」：
 
-| 情况 | 投进会话的文本 |
+| 情况 | 拉取时拼出的文本 |
 |---|---|
 | 正常（≤10 分钟） | `【微信】跑一下测试` |
-| 会话离线 / 网关停机后补投（>10 分钟） | `【微信·积压 3 小时（12-04 09:00 发出）→ 先确认是否仍要执行】跑一下测试` |
+| 压了超过 10 分钟（没人拉 / 网关停机后补回） | `【微信·积压 3 小时（12-04 09:00 发出）→ 先确认是否仍要执行】跑一下测试` |
 
 - 年龄优先用消息自带的 `create_time_ms`（网关重启后 `getUpdates` 补回的历史消息靠它认年龄），
   不可信（缺失/未来/超过 14 天）才退回「收到时刻」；
-- pending 里存**原始正文 + 发送时刻**，补投那一刻重算年龄：压一晚的消息一定带「积压」标记；
-- 一条一个文件（旧版按 `<slug>.json` 存，同一会话离线期间的第二条会静默顶掉第一条）；
-- 落在信箱里的消息带 `expiresAt`（默认 12h）：进程被杀后残留的旧消息不会被 pid 复用的新会话当「刚收到」，
-  pi-mailbox 见过期就扣下并写 `~/.pi/agent/mailbox/logs/expired.log`。
+- 队列里存**原始正文 + 发送时刻**，拉取那一刻重算年龄：压一晚的消息一定带「积压」标记；
+- 一条一个文件（文件名以到达毫秒开头，按名排序即投递顺序）。
 
-环境变量：`PI_WECHAT_DELIVER`（`mailbox`｜`queue`，默认 `mailbox`）、`PI_WECHAT_STALE_AFTER_MS`（积压判定阈值，默认 600000）、
-`PI_WECHAT_INBOX_TTL_MS`（信箱有效期，默认 12h，`0` = 不过期）、
+环境变量：`PI_WECHAT_STALE_AFTER_MS`（积压判定阈值，默认 600000）、
 `PI_WECHAT_THROTTLE_MS`（出站间隔，默认 1500）、`PI_WECHAT_POLL_TIMEOUT_MS`（长轮询超时，默认 35000）、
-`PI_WECHAT_REPLY_TTL_MS`（「最近提问」路由有效期，默认 30min）。
+`PI_WECHAT_REPLY_TTL_MS`（「最近提问」路由有效期，默认 30min）、
+`PI_MAILBOX_DIR`（只影响 `status.online` 与 `wechat_send pid=` 读哪份 presence 名册，默认 `~/.pi/agent/mailbox`）。
 
 ## 出站消息格式
 
@@ -236,6 +233,7 @@ pi-wechat-gateway install | uninstall
   第二条会顶掉第一条（旧消息甚至可能不是用户最后说的那句）；残留信箱文件过期也照投。
 - 修复：`create_time_ms` → 年龄 → 超 10 分钟标「积压 + 发送时刻 + 先确认」；pending 改一条一文件、
   存原始正文、补投时重算年龄；信箱消息带 `expiresAt` 由 pi-mailbox 拦住过期件。
+  （2026-12-07 删掉 mailbox 模式后，这一条的落点只剩队列：年龄在 `wechat_pull` 拉取那一刻算。）
 
 ### 2026-12-05：`Number("") === 0` → 三个环境变量默认值全变成 0
 
@@ -244,7 +242,7 @@ pi-wechat-gateway install | uninstall
   `requireReplyTtlMs=0` 让 `pendingFresh` 恒为 null —— **不引用、不带 `@slug` 的回复永远落 hub**，
   看起来就像「回了没反应」。
 - 根因：`Number(process.env[name] ?? "")` 对空串给 0，`0` 又是合法值，于是把「没设」当「设成 0」。
-- 修复：空串/未设 → 用默认值；显式 `0` 仍然生效（`PI_WECHAT_INBOX_TTL_MS=0` = 不过期）。
+- 修复：空串/未设 → 用默认值；显式 `0` 仍然生效（当时靠 `PI_WECHAT_INBOX_TTL_MS=0` 举例，该变量随 mailbox 模式一起删了）。
   回归门禁 `test/config.test.mjs` 三条（默认值 / 覆盖 / 空串与非法值）。
 
 ### 2026-12-04：命令行入口是符号链接 → 「是否被直接执行」判断必须 realpath

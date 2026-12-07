@@ -9,7 +9,6 @@ import test, { after } from "node:test";
 import { gwPaths } from "../src/config.ts";
 import { claimQueuedInbound, writeQueuedInbound } from "../src/deliver.ts";
 import { saveState } from "../src/gateway.ts";
-import { deliverInbox, writePending } from "../src/mailbox.ts";
 import { clearCredentials } from "../src/ops.ts";
 import { ensureDirs, finish, writeOutbox } from "../src/queue.ts";
 
@@ -76,23 +75,6 @@ test("queue 投递：inbox-queue/<slug> 目录 0700、消息文件 0600；拉走
 		const claimed = claimQueuedInbound({ file, slug: "proj-a", item: JSON.parse(readFileSync(file, "utf8")) }, readDir);
 		assert.equal(mode(join(readDir, "proj-a")), 0o700);
 		assert.equal(mode(claimed), 0o600, "rename 不改 mode，但也不能因为落盘路径变化变成 0644");
-	});
-});
-
-test("mailbox 投递：pending 与 inbox/<pid> 都是 0700，条目 0600，且 pi-mailbox 契约字段不变", () => {
-	withRoot("mailbox", (root) => {
-		const pendingDir = join(root, "state", "pending");
-		const pending = writePending(pendingDir, { slug: "a", text: "离线消息", at: "2026-12-06T12:00:00.000Z" });
-		assert.equal(mode(pendingDir), 0o700);
-		assert.equal(mode(pending), 0o600);
-
-		const mailboxDir = join(root, "mailbox");
-		const inbox = deliverInbox(mailboxDir, 4242, "【微信·a】正文", "wechat:a", { now: new Date("2026-12-06T12:00:00.000Z"), ttlMs: 60_000 });
-		assert.equal(mode(join(mailboxDir, "inbox", "4242")), 0o700);
-		assert.equal(mode(inbox), 0o600);
-		// 跨进程契约（pi-mailbox 读方）：文件名形状与 JSON 字段一个都不能变
-		assert.match(inbox.split("/").pop(), /^\d+-\d{6}-[a-z0-9]{4}\.json$/);
-		assert.deepEqual(Object.keys(JSON.parse(readFileSync(inbox, "utf8"))).sort(), ["expiresAt", "from", "text", "ts"]);
 	});
 });
 

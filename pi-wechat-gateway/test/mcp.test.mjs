@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const main = join(here, "..", "src", "main.ts");
 const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"));
 
-function makeCtx(delivery = "queue") {
+function makeCtx() {
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-mcp-"));
 	const stateDir = join(root, "state");
 	const mailboxDir = join(root, "mailbox");
@@ -29,8 +29,6 @@ function makeCtx(delivery = "queue") {
 		stateDir,
 		credentialsFile: join(root, "creds.json"),
 		credentialCleared: false,
-		delivery,
-		mailboxDir,
 		presenceDir,
 		quietFrom: 23 * 60 + 40,
 		quietTo: 7 * 60 + 30,
@@ -38,7 +36,6 @@ function makeCtx(delivery = "queue") {
 		pollTimeoutMs: 1000,
 		requireReplyTtlMs: 30 * 60_000,
 		staleAfterMs: 10 * 60_000,
-		inboxTtlMs: 12 * 60 * 60_000,
 		hubSlug: "hub",
 	};
 	const ctx = { cfg, now: () => new Date("2026-12-06T04:00:00.000Z") };
@@ -82,7 +79,7 @@ test("初始化握手：用 pi 客户端自己的 McpClient + StdioTransport 打
 			new StdioTransport({
 				command: process.execPath,
 				args: [main, "mcp"],
-				env: { PI_WECHAT_STATE: env.stateDir, PI_WECHAT_DELIVER: "queue", HOME: env.root, PI_WECHAT_SYSTEMD: "off" },
+				env: { PI_WECHAT_STATE: env.stateDir, HOME: env.root, PI_WECHAT_SYSTEMD: "off" },
 			}),
 		);
 		const tools = await client.listTools();
@@ -182,16 +179,16 @@ test("wechat_pull：slug 过滤与 limit 生效", () => {
 	}
 });
 
-test("wechat_status：报当前投递模式与队列深度（与 CLI status 同一份载荷）", () => {
-	const env = makeCtx("queue");
+test("wechat_status：报入站队列深度（与 CLI status 同一份载荷）", () => {
+	const env = makeCtx();
 	const saved = process.env.PI_WECHAT_SYSTEMD;
 	process.env.PI_WECHAT_SYSTEMD = "off";
 	try {
 		writeQueuedInbound(join(env.stateDir, "inbox-queue"), { slug: "proj-a", text: "压着", sentAt: new Date().toISOString(), arrivedAt: new Date().toISOString() });
 		const result = call(env.ctx, "wechat_status", {});
-		assert.equal(result.structuredContent.delivery.mode, "queue");
-		assert.equal(result.structuredContent.delivery.queue.depth, 1);
-		assert.deepEqual(result.structuredContent.delivery.queue.slugs.map((s) => s.slug), ["proj-a"]);
+		assert.equal(result.structuredContent.inbound.queue.depth, 1);
+		assert.deepEqual(result.structuredContent.inbound.queue.slugs.map((s) => s.slug), ["proj-a"]);
+		assert.deepEqual(result.structuredContent.inbound.legacyPending, [], "pending 已退役，空目录即空列表");
 	} finally {
 		if (saved === undefined) delete process.env.PI_WECHAT_SYSTEMD;
 		else process.env.PI_WECHAT_SYSTEMD = saved;
@@ -227,7 +224,7 @@ test("stdio 端到端：stdout 只有 JSON-RPC 行，stderr 才有诊断（客�
 				process.execPath,
 				[main, "mcp"],
 				{
-					env: { ...process.env, PI_WECHAT_STATE: join(root, "state"), PI_WECHAT_DELIVER: "queue", HOME: root, PI_WECHAT_SYSTEMD: "off" },
+					env: { ...process.env, PI_WECHAT_STATE: join(root, "state"), HOME: root, PI_WECHAT_SYSTEMD: "off" },
 					timeout: 20_000,
 				},
 				(error, out, err) => resolve({ code: error ? 1 : 0, stdout: String(out), stderr: String(err) }),
@@ -243,7 +240,7 @@ test("stdio 端到端：stdout 只有 JSON-RPC 行，stderr 才有诊断（客�
 		);
 		assert.equal(messages[1].result.tools.length, 3);
 		assert.equal(messages[2].result.isError, undefined);
-		assert.match(stderr, /delivery=queue/);
+		assert.match(stderr, /state=/);
 		assert.equal(listOutbox(join(root, "state", "outbox")).length, 1);
 	} finally {
 		rmSync(root, { recursive: true, force: true });

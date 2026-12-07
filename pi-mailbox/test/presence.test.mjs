@@ -402,3 +402,56 @@ test("(d) 单条消息的时机不受合并口径影响", async () => {
 		rmSync(second.home, { recursive: true, force: true });
 	}
 });
+
+// ---------------------------------------------------------------- 名册卫生（2026-12-07 审计 §presence 泄漏）
+// 实测：~/.pi/agent/mailbox/presence 138 份文件里只有 8 个 pid 活着（含 0 字节半截文件）。
+// 判据：死 pid + 过宽限期 ⇒ 删；活 pid（哪怕心跳很旧）与自己的 pid 一律不动。
+const { collectPresenceGarbage, maybeCollectPresenceGarbage, DEAD_PRESENCE_AGE_MS } = await import(`../index.ts?t=${Math.random()}`);
+
+test("名册清扫：死 pid 文件按宽限期清理，活 pid 与自己的名字永不动", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-mailbox-presence-gc-"));
+	try {
+		const now = Date.now();
+		const past = (Date.now() - DEAD_PRESENCE_AGE_MS - 1000) / 1000;
+		const write = (name, body = "{}") => writeFileSync(join(dir, name), body);
+		write("111111.json", JSON.stringify({ pid: 111111, cwd: "/tmp/a", heartbeatAt: new Date(now).toISOString() }));
+		write("222222.json", ""); // 0 字节半截文件（实测存在）
+		write("333333.json", JSON.stringify({ pid: 333333, cwd: "/tmp/c", heartbeatAt: new Date(now).toISOString() }));
+		write("444444.json", JSON.stringify({ pid: 444444, cwd: "/tmp/d", heartbeatAt: new Date(now).toISOString() }));
+		write("555555.json", JSON.stringify({ pid: 555555, cwd: "/tmp/e", heartbeatAt: new Date(now).toISOString() }));
+		for (const f of ["111111.json", "222222.json", "444444.json", "555555.json"]) fs.utimesSync(join(dir, f), past, past);
+		// 444444 = 自己（哪怕 isAlive 说不活也不许删）；555555 = pid 活着但心跳旧（休眠/长阻塞）
+		const r = collectPresenceGarbage(dir, now, (pid) => pid === 555555, 444444);
+		assert.deepEqual(r.removed, [111111, 222222], "只删死 pid 且过了宽限期的");
+		assert.equal(r.inspected, 5);
+		assert.deepEqual(fs.readdirSync(dir).sort(), ["333333.json", "444444.json", "555555.json"], "333333 是新鲜死件，宽限期内不删");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("名册清扫：60s 节流（每 4s 的 tick 不会每次都扫目录），force 可绕过", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-mailbox-presence-throttle-"));
+	const saved = process.env.PI_MAILBOX_DIR;
+	try {
+		const now = Date.now();
+		process.env.PI_MAILBOX_DIR = dir;
+		mkdirSync(join(dir, "presence"), { recursive: true });
+		const dead = join(dir, "presence", "999999.json");
+		writeFileSync(dead, "{}");
+		const past = (now - DEAD_PRESENCE_AGE_MS - 1000) / 1000;
+		fs.utimesSync(dead, past, past);
+		// 用未来的钟：同一模块实例在这一条之前已经被别的用例的 tick 摸过，节流窗口要绕开
+		const later = now + 3_600_000;
+		assert.equal(maybeCollectPresenceGarbage(later), 1, "第一次跑：删掉死件");
+		writeFileSync(join(dir, "presence", "999998.json"), "{}");
+		fs.utimesSync(join(dir, "presence", "999998.json"), past, past);
+		assert.equal(maybeCollectPresenceGarbage(later + 1000), 0, "60s 内第二次调用直接返回（节流）");
+		assert.equal(existsSync(join(dir, "presence", "999998.json")), true);
+		assert.equal(maybeCollectPresenceGarbage(later + 2000, true), 1, "force 绕过节流");
+	} finally {
+		if (saved === undefined) delete process.env.PI_MAILBOX_DIR;
+		else process.env.PI_MAILBOX_DIR = saved;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

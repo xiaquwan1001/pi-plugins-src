@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **删除 `mailbox` 投递模式（入站收敛到唯一一条队列）**：`src/mailbox.ts` 整文件删除（`deliverInbox` /
+  `writePending` / `drainPending` / `findPidForSlug`），`src/deliver.ts` 只剩 `inbox-queue` 一条落点，
+  `drainDelivered` 与 `pending/` 补投路径一并移除。理由：线上自 2026-12-06 起一直跑
+  `PI_WECHAT_DELIVER=queue`（`wechat_pull` 拉取），mailbox 分支只剩 presence 依赖与一条没人验证的补投路径；
+  跨进程注入交互会话本来只有 pi-mailbox 一条通道，网关不必自己再实现一半。
+  - 环境变量 `PI_WECHAT_DELIVER` 退役：设成 `queue` 静默无感（行为一致），设成别的值只在 stderr 提示一次
+    「已失效」；systemd 模板里那行同步删掉（已装单元里的旧行留着也无害）。
+  - `GatewayConfig` 去掉 `delivery` / `mailboxDir` / `inboxTtlMs`；`presenceDir` 保留（只给 `status.online`
+    与 `wechat_send pid=` 查名册，不参与投递）。`src/presence.ts` 承接 `listPresence`。
+  - `status` 载荷：`delivery:{mode,queue}` → `inbound:{queue, legacyPending}`（`legacyPending` 只列历史遗留，
+    2026-12-07 起不再写入）。
+  - 测试 84 条全过：mailbox 模式用例删除或改写成队列语义（连发多条不覆盖、引用路由不看在线、status 不再报 mode）。
+
 - **systemd 单元模板化（审计 §1.1）**：`systemd/pi-wechat-gateway.service` 不再带本机路径/代理（`7890`、
   `pi-plugins`、no_proxy 域名），改成占位符 `@NODE@` / `@PKG_ROOT@` / `@BIN@` 的模板；`install` 读模板、用
   `process.execPath` + 包根渲染成 `~/.config/systemd/user/pi-wechat-gateway.service`，`ExecStart` 指向

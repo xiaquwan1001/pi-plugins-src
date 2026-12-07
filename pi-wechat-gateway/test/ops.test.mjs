@@ -139,8 +139,8 @@ test("CLI status：干净状态要报「无凭据」并给 login 指引（不崩
 	assert.equal(parsed.credentials.ok, false);
 	assert.equal(parsed.service.unit, "pi-wechat-gateway.service");
 	assert.equal(typeof parsed.heartbeatFresh, "boolean");
-	assert.equal(parsed.delivery.mode, "mailbox", "status 必须自报入站投递模式");
-	assert.equal(parsed.delivery.queue.depth, 0);
+	assert.equal(parsed.inbound.queue.depth, 0, "status 必须自报入站队列深度");
+	assert.equal("delivery" in parsed, false, "模式开关已退役（入站只有队列）");
 
 	const creds = await run(["check-credentials"]);
 	assert.equal(creds.code, 3, "无凭据退出码 3，便于脚本判断");

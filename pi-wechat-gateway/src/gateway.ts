@@ -1,7 +1,7 @@
 /**
  * 网关主循环：**唯一**持有 iLink 长轮询的进程。
  *
- *   微信 → 路由（引用/前缀/最近提问/hub）→ 投递适配器（mailbox | queue，见 src/deliver.ts）
+ *   微信 → 路由（引用/前缀/最近提问/hub）→ 入站队列（见 src/deliver.ts）
  *   会话 → outbox 文件 → 网关发送（节流、免打扰、失败重试）
  *
  * 协议原语来自腾讯官方 `@tencent-weixin/openclaw-weixin`（MIT）的纯协议模块；
@@ -12,7 +12,7 @@ import path from "node:path";
 
 import type { GatewayConfig } from "./config.ts";
 import { gwPaths } from "./config.ts";
-import { drainDelivered, deliverInbound } from "./deliver.ts";
+import { deliverInbound } from "./deliver.ts";
 import { ensureDirs, listOutbox, claim, finish, readItem, type OutboxItem } from "./queue.ts";
 import { cursorBelongsToBot, importContextTokens, importCursor, type LegacyCursor, type LegacyTokens } from "./migrate.ts";
 import { formatOutbound, mergeDigest, priorityOf, routeInbound, shouldSend, trustedSentAt, type Priority } from "./router.ts";
@@ -376,14 +376,11 @@ export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?:
 
 		const sent = await drainOutbox(cfg, state, deps);
 		saveState(p, state);
-		const delivered = drainDelivered(cfg, deps.now());
 		saveJson(p.heartbeat, {
 			at: new Date().toISOString(),
 			pid: process.pid,
 			pollOkAt: lastPollOk ? new Date(lastPollOk).toISOString() : null,
 			sent,
-			delivery: cfg.delivery,
-			pendingDelivered: delivered,
 			pendingOutbox: listOutbox(p.outbox).length,
 			pendingReply: state.pending ?? null,
 		});

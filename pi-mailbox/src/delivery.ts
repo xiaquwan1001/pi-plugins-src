@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { collectInboxGarbage, isHandoffFromBeforeReplacement } from "./gc.ts";
+import { collectInboxGarbage, isHandoffFromBeforeReplacement, maybeCollectPresenceGarbage } from "./gc.ts";
 import { logLine } from "./log.mjs";
 
 export type InboxMessage = {
@@ -178,6 +178,8 @@ export function drainInbox(deps: DrainDeps): number {
 	const inboxDir = deps.inboxDir;
 	try {
 		collectInboxGarbage();
+		// 名册卫生（死 pid 文件）：内部按 60s 节流，每 4s 的 tick 不会每次都扫目录
+		maybeCollectPresenceGarbage();
 	} catch {
 		/* 卫生动作失败不影响投递 */
 	}

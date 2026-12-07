@@ -60,7 +60,15 @@ export {
 	writeMessage,
 	writePresenceFile,
 } from "./src/contract.mjs";
-export { collectInboxGarbage, dropStaleHandoffs, isHandoffFromBeforeReplacement } from "./src/gc.ts";
+export {
+	collectInboxGarbage,
+	collectPresenceGarbage,
+	DEAD_PRESENCE_AGE_MS,
+	dropStaleHandoffs,
+	isHandoffFromBeforeReplacement,
+	maybeCollectPresenceGarbage,
+	PRESENCE_GC_INTERVAL_MS,
+} from "./src/gc.ts";
 export { isExpired, planDelivery, resolveDeliverAs } from "./src/delivery.ts";
 export type { DeliverAs, DeliveryPlan, InboxItem, InboxMessage } from "./src/delivery.ts";
 export type { SelfCheckResult } from "./src/contract.mjs";

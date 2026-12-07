@@ -15,7 +15,7 @@
 
 ```
 名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / heartbeatAt
-                 ▲ 每 15s 刷新，退出即删
+                 ▲ 每 15s 刷新，退出即删；死 pid 的残留文件由名册卫生清掉（60s 节流）
 投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, expiresAt?, deliverAs? }
                  │ 每 4s 扫描 → 先改名认领（.delivering）再注入，失败放回，不重复投递
                  ▼

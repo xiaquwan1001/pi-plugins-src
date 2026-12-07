@@ -30,8 +30,6 @@ WorkingDirectory=@PKG_ROOT@
 # （ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
 ExecStart=@NODE@ @BIN@ run
 Environment=PI_WECHAT_STATE=%h/.pi/wechat
-# 只保留 CLI/MCP 通道：入站落 inbox-queue，由 wechat_pull 拉取（不再注入 pi-mailbox）
-Environment=PI_WECHAT_DELIVER=queue
 Environment=NODE_ENV=production
 # 代理/域名策略放用户自己的文件；`-` 前缀 = 文件不存在也不报错（绝大多数机器不需要）
 EnvironmentFile=-%h/.config/pi-wechat-gateway.env

@@ -60,8 +60,8 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 		const status = await run(bin, ["status"], { env, cwd: home });
 		assert.equal(status.code, 0, `装好的 CLI 跑不起来（${how}）：${status.stderr}`);
 		const parsed = JSON.parse(status.stdout);
-		assert.equal(parsed.delivery.mode, "mailbox", "默认模式必须是 mailbox（线上行为）");
-		assert.equal(parsed.delivery.queue.depth, 0);
+		assert.equal("delivery" in parsed, false, "模式开关已退役（入站只有队列）");
+		assert.equal(parsed.inbound.queue.depth, 0);
 		assert.doesNotMatch(status.stderr, /ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING/, "类型剥离在 node_modules 下不可用 —— 说明 bin 又指回 .ts 了");
 		assert.doesNotMatch(status.stderr, /ExperimentalWarning/, "包装器的 shebang 必须压掉这一条警告（用户不该每次跑 CLI 都看到）");
 
@@ -93,14 +93,16 @@ test("线上路径零变更：systemd 模板仍由 install 按运行态生成、
 	assert.match(unit, /^ExecStart=@NODE@ @BIN@ run$/m, "单元入口必须是包内 bin 包装器（不是 src/main.ts）");
 	assert.match(unit, /^WorkingDirectory=@PKG_ROOT@$/m);
 	assert.match(unit, /^Environment=PI_WECHAT_STATE=/m);
-	// 默认（不设 PI_WECHAT_DELIVER）必须还是旧行为，否则 systemd 重启那一刻线上就换通道了
+	// 入站只有队列一条路（2026-12-07 删掉 mailbox 模式）：status 该报 inbound.queue，且不再有 delivery.mode
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-direct-"));
 	try {
 		const status = await run(process.execPath, [main, "status"], {
 			env: { ...process.env, HOME: root, PI_WECHAT_STATE: join(root, "state"), PI_WECHAT_SYSTEMD: "off" },
 		});
 		assert.equal(status.code, 0, status.stderr);
-		assert.equal(JSON.parse(status.stdout).delivery.mode, "mailbox");
+		const payload = JSON.parse(status.stdout);
+		assert.equal("delivery" in payload, false, "模式开关已退役");
+		assert.equal(payload.inbound.queue.depth, 0);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

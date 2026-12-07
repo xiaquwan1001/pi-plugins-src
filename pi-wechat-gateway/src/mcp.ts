@@ -21,7 +21,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import { gwPaths, loadConfig, type GatewayConfig } from "./config.ts";
 import { claimQueuedInbound, listQueuedInbound } from "./deliver.ts";
-import { listPresence } from "./mailbox.ts";
+import { listPresence } from "./presence.ts";
 import { writeOutbox } from "./queue.ts";
 import { formatInbound, priorityOf } from "./router.ts";
 import { slugFor } from "./slug.ts";
@@ -73,7 +73,7 @@ export const MCP_TOOLS = [
 			type: "object",
 			properties: {
 				slug: { type: "string", description: "会话 slug（如 proj-a）；与 pid 二选一" },
-				pid: { type: "integer", description: "在线会话的进程号（pi-mailbox presence）；与 slug 二选一" },
+				pid: { type: "integer", description: "在线会话的进程号（查 pi-mailbox 名册换成 slug）；与 slug 二选一" },
 				text: { type: "string", description: "消息正文；出站会加 [slug] 前缀（引用回复靠它路由）" },
 				priority: { type: "string", enum: ["digest", "now", "urgent"], description: "默认 digest：免打扰窗口内排队，urgent 永远发" },
 				reply: { type: "boolean", description: "true = 把该会话记为「最近提问」，用户不带前缀直接回也回到它" },
@@ -84,12 +84,12 @@ export const MCP_TOOLS = [
 	},
 	{
 		name: "wechat_status",
-		description: "网关状态：systemd 单元/心跳/凭据/入站投递模式与队列深度/outbox/pending/在线会话（JSON）。",
+		description: "网关状态：systemd 单元/心跳/凭据/入站队列深度/outbox/在线会话（JSON）。",
 		inputSchema: { type: "object", properties: {} },
 	},
 	{
 		name: "wechat_pull",
-		description: "拉取入站队列（PI_WECHAT_DELIVER=queue 模式下的消息）。拉走的条目移进 inbox-queue-read/，不会重复投递。",
+		description: "拉取入站队列（网关唯一的入站落点）。拉走的条目移进 inbox-queue-read/，不会重复投递。",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -108,9 +108,9 @@ function resolveSlug(args: Record<string, unknown>, cfg: GatewayConfig): string 
 	}
 	const pid = Number(args.pid);
 	if (!Number.isInteger(pid) || pid <= 0) throw new Error("需要 slug 或 pid（正整数）之一");
+	// pid → slug 靠 pi-mailbox 写的 presence 名册；名册里没有就直说，不猜
 	const hit = listPresence(cfg.presenceDir).find((p) => p.pid === pid);
-	// 只有 mailbox 模式才有人写 presence；queue 模式下 pid 无从映射，直接说清楚而不是猜
-	if (!hit) throw new Error(`没有 pid=${pid} 的在线会话（presence 由 pi-mailbox 写；queue 模式请直接用 slug）`);
+	if (!hit) throw new Error(`没有 pid=${pid} 的在线会话（presence 由 pi-mailbox 写；不确定就直接用 slug）`);
 	return slugFor(hit.cwd);
 }
 
@@ -152,10 +152,10 @@ function toolPull(ctx: McpContext, args: Record<string, unknown>): Record<string
 		});
 	}
 	const remaining = Math.max(0, queued.length - messages.length);
-	const hint = ctx.cfg.delivery === "queue" ? "" : `（当前投递模式是 ${ctx.cfg.delivery}，队列里通常没有东西）`;
+
 	const body = messages.length
-		? `${messages.map((m) => `[${m.slug}] ${m.text}`).join("\n")}\n---\n拉了 ${messages.length} 条，剩 ${remaining} 条${hint}`
-		: `0 条${hint}`;
+		? `${messages.map((m) => `[${m.slug}] ${m.text}`).join("\n")}\n---\n拉了 ${messages.length} 条，剩 ${remaining} 条`
+		: "0 条";
 	return textResult(body, { pulled: messages.length, remaining, messages });
 }
 
@@ -215,7 +215,7 @@ export async function serveMcp(opts: { cfg?: GatewayConfig; input?: NodeJS.Reada
 	const input = opts.input ?? process.stdin;
 	const output = opts.output ?? process.stdout;
 	const ctx: McpContext = { cfg, now: () => new Date() };
-	process.stderr.write(`pi-wechat-gateway mcp: state=${cfg.stateDir} delivery=${cfg.delivery}\n`);
+	process.stderr.write(`pi-wechat-gateway mcp: state=${cfg.stateDir}\n`);
 
 	let buffer = "";
 	// decoder 而不是 String(chunk)：一个汉字可能被切成两个 chunk，直接 toString 会得到两个替换符

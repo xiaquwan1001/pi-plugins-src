@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { loadConfig, mailboxRoot, parseClock } from "../src/config.ts";
+import { loadConfig, mailboxRoot, parseClock, retiredDeliveryNotice } from "../src/config.ts";
 
 const ENV_KEYS = [
 	"PI_WECHAT_STATE",
@@ -19,7 +19,6 @@ const ENV_KEYS = [
 	"PI_WECHAT_POLL_TIMEOUT_MS",
 	"PI_WECHAT_REPLY_TTL_MS",
 	"PI_WECHAT_STALE_AFTER_MS",
-	"PI_WECHAT_INBOX_TTL_MS",
 	"PI_WECHAT_QUIET_FROM",
 	"PI_WECHAT_QUIET_TO",
 	"PI_WECHAT_HUB_SLUG",
@@ -48,7 +47,6 @@ test("没设环境变量时用文档里的默认值（不能因为 Number(\"\")=
 		assert.equal(cfg.pollTimeoutMs, 35_000);
 		assert.equal(cfg.requireReplyTtlMs, 30 * 60_000, "0 会让「最近提问」路由完全失效");
 		assert.equal(cfg.staleAfterMs, 10 * 60_000);
-		assert.equal(cfg.inboxTtlMs, 12 * 60 * 60_000);
 		assert.equal(cfg.hubSlug, "hub");
 		assert.deepEqual([cfg.quietFrom, cfg.quietTo], [23 * 60 + 40, 7 * 60 + 30]);
 	} finally {
@@ -57,9 +55,9 @@ test("没设环境变量时用文档里的默认值（不能因为 Number(\"\")=
 });
 
 
-test("信箱根走契约 D1：PI_MAILBOX_DIR 优先，PI_WECHAT_MAILBOX 降级为别名", () => {
-	// 读方 pi-mailbox 只认 PI_MAILBOX_DIR 及两个旧别名；本仓曾经只认自己的 PI_WECHAT_MAILBOX,
-	// 于是有人按惯例设 PI_MAILBOX_DIR 时，入站消息落进没人轮询的目录 ⇒「发了没反应」。
+test("名册根走契约 D1：PI_MAILBOX_DIR 优先，PI_WECHAT_MAILBOX 降级为别名", () => {
+	// 入站不再写信箱（2026-12-07），这里只定位 presence 名册；口径仍必须与 pi-mailbox 一致，
+	// 否则 status.online 与 `wechat_send pid=` 会对着一份没人写的目录。
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "/tmp/mbx-main" }), "/tmp/mbx-main");
 	assert.equal(mailboxRoot({ PI_WECHAT_MAILBOX: "/tmp/mbx-wx" }), "/tmp/mbx-wx");
 	assert.equal(mailboxRoot({ PI_AUTO_MAILBOX_DIR: "/tmp/mbx-auto" }), "/tmp/mbx-auto");
@@ -76,37 +74,34 @@ test("信箱根走契约 D1：PI_MAILBOX_DIR 优先，PI_WECHAT_MAILBOX 降级�
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-cfg-"));
 	try {
 		const viaMain = withEnv({ PI_WECHAT_STATE: root, PI_MAILBOX_DIR: join(root, "mbx") }, () => loadConfig());
-		assert.equal(viaMain.mailboxDir, join(root, "mbx"));
-		assert.equal(viaMain.presenceDir, join(root, "mbx", "presence"), "presenceDir 跟着 mailboxDir 走");
+		assert.equal(viaMain.presenceDir, join(root, "mbx", "presence"), "presenceDir 从名册根派生");
 		const viaAlias = withEnv({ PI_WECHAT_STATE: root, PI_WECHAT_MAILBOX: join(root, "mbx-wx") }, () => loadConfig());
-		assert.equal(viaAlias.mailboxDir, join(root, "mbx-wx"));
+		assert.equal(viaAlias.presenceDir, join(root, "mbx-wx", "presence"));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
 
-test("投递模式：默认 mailbox（线上 systemd 在跑的就是它）；只认 queue，拼错不许静默改行为", () => {
+test("投递模式已退役：配置里没有 delivery，旧 PI_WECHAT_DELIVER 只给一句提示、不改行为", () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-cfg-"));
 	try {
-		assert.equal(withEnv({ PI_WECHAT_STATE: root }, () => loadConfig()).delivery, "mailbox");
-		assert.equal(withEnv({ PI_WECHAT_STATE: root, PI_WECHAT_DELIVER: "queue" }, () => loadConfig()).delivery, "queue");
-		assert.equal(withEnv({ PI_WECHAT_STATE: root, PI_WECHAT_DELIVER: " Queue " }, () => loadConfig()).delivery, "queue");
-		assert.equal(withEnv({ PI_WECHAT_STATE: root, PI_WECHAT_DELIVER: "quueue" }, () => loadConfig()).delivery, "mailbox");
-		assert.equal(withEnv({ PI_WECHAT_STATE: root, PI_WECHAT_DELIVER: "" }, () => loadConfig()).delivery, "mailbox");
+		const cfg = withEnv({ PI_WECHAT_STATE: root }, () => loadConfig());
+		assert.equal("delivery" in cfg, false, "入站只有队列一条路，配置面不该再留模式开关");
+		assert.equal(retiredDeliveryNotice({}), null, "没设就什么都不说");
+		assert.equal(retiredDeliveryNotice({ PI_WECHAT_DELIVER: "queue" }), null, "写 queue 的人行为不变，不打扰");
+		assert.match(String(retiredDeliveryNotice({ PI_WECHAT_DELIVER: "mailbox" })), /已失效/);
+		// 设了邮箱模式也必须照旧落队列：提示只是提示
+		assert.equal(withEnv({ PI_WECHAT_STATE: root, PI_WECHAT_DELIVER: "mailbox" }, () => loadConfig()).stateDir, root);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
 
-test("环境变量能覆盖默认值；显式 0 仍然有效（inbox TTL 0 = 不过期）", () => {
+test("环境变量能覆盖默认值", () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-cfg-"));
 	try {
-		const cfg = withEnv(
-			{ PI_WECHAT_STATE: root, PI_WECHAT_THROTTLE_MS: "250", PI_WECHAT_INBOX_TTL_MS: "0", PI_WECHAT_STALE_AFTER_MS: "120000" },
-			() => loadConfig(),
-		);
+		const cfg = withEnv({ PI_WECHAT_STATE: root, PI_WECHAT_THROTTLE_MS: "250", PI_WECHAT_STALE_AFTER_MS: "120000" }, () => loadConfig());
 		assert.equal(cfg.throttleMs, 250);
-		assert.equal(cfg.inboxTtlMs, 0);
 		assert.equal(cfg.staleAfterMs, 120_000);
 	} finally {
 		rmSync(root, { recursive: true, force: true });

@@ -159,7 +159,7 @@ const MAILBOX_IMPLS = [
 	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
 	["pi-session-lock/core.mjs", "转出 session-lock"],
 	["pi-session-follow/lib/mailbox.js", "转出 session-follow"],
-	["pi-wechat-gateway/src/config.ts", "独立实现 wechat"],
+	["pi-wechat-gateway/src/config.ts", "独立实现 wechat（只用于 presence 名册根）"],
 ];
 
 /** 转出的两个出口：源码必须真的 `from "pi-mailbox/contract"`（把实现再抄回来这条就红）。 */
