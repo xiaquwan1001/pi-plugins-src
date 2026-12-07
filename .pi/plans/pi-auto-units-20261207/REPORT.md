@@ -92,7 +92,8 @@ bash .pi/plans/monorepo-20261206/gate.sh
   `package.json`（`files`/`pi.extensions`/`bin`）。证据：`git ls-tree -r --name-only HEAD:pi-auto` 里没有这些文件；
   该门在基线 commit 上同样是红的。修法是归档新快照或把这些**故意删除**项加进 `DELIBERATELY_REMOVED`，
   属于 monorepo 门自己的维护，不在本批范围。
-- `D:clean`：本批改动未提交（见下）。
+- `A:blob:pi-mailbox`：快照基线缺 `files` 里的 `"!bin/__pycache__"`（56f7f1f 发版时加的），同样与 HEAD 基线无关。
+  （提交后复跑 `--fast`：27 pass / 3 fail / 1 skip，三条 fail 全是上述快照陈旧项；`D:clean` 已转绿。）
 
 ## 5 未做 / 可继续
 
