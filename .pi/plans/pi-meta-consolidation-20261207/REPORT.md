@@ -82,8 +82,22 @@ reviewer 另独立确认了「孤儿 `settings.packages` 静默跳过」（沙�
 `~/pi-plugins` `e4df3f7`（gate-lib + 薄 gate + CLI 入仓；`plugin-audit gate` 的内容已在 `cb1b7c2` 提前入库，本轮无 diff）。
 未提交（他人在飞 WIP，不动）：`memory/{USER,topics-git,topics-model-gateway,topics-pi-tooling}.md`、`bin/pi-retry-e2e`、`mcp.json`、`settings.json`、`models.json` 等。
 
-## 6. 遗留（本轮不做，登记）
+## 6. 遗留项补完（第二轮，2026-12-07）
 
-- 8 个 memory 文件头「现 N 条」是手抄读数，搬迁前就有漂移（如 misc 写 45 实 46）；未改，建议后续配 `--check` 断言或删数字。
-- L3 提的两处指针已修（`MEMORY.md` Snapcast 条 → `failures-media.md`；`topics-waydroid.md` 头部 d8/AOSP 指回本文件）。
-- 兜底未做：`docs-health` 仍无「记忆分域错位」机检（判域会误报，改为一次性搬迁）。
+| 遗留 | 补完方式 | 判据 / 自证 |
+|---|---|---|
+| 8 个 memory 文件头「现 N 条」手抄读数漂移 | 头部改「现查，不手抄计数」（harness / misc 两处实际有写死数字；其余文件只在历史叙述里提数字，非活读数） | `rg -n '^#.*现 [0-9]' ~/.pi/agent/memory/*.md` = 0 命中 |
+| 没有机检能发现「手抄读数」再长回来 | `docs-health` 新增 `[handcount]`：记忆/常驻层前 3 行出现「现 N 条/（」即 WARN | 负向自证：临时项目 `--root $T` 造 `现 42 条` → 1 WARN 命中该文件、干净文件不报 |
+| 记忆分域错位（曾 57% 域外条目）无提示 | `docs-health` 新增 `[domain]`：`memory/failures-harness.md` 出现 `ath12k/libcamera/hidl-gen/avbtool/snapserver/mkbootimg/camerasrc` 即 WARN（列出前 5 行号） | 负向自证：临时往 harness 追加一行含 `libcamera/ath12k` → 1 WARN，`git checkout` 还原后 0 WARN |
+| gate 只看 `git status`，**已提交**的越界路径看不见 | `gate.sh` 新增 D3/D3b：比 `baseline-commit-{agent,pi-plugins}.txt` 到 `HEAD` 的 `diff --name-only`，越 allowlist 即 FAIL | 正向自证：`bin/docs-health` 首次出现时 D1 立即红（同一 allowlist 机制）；补齐后 D3/D3b 绿，`gate.sh all` = **23 PASS / 0 FAIL** |
+
+补完后的读数：`gate.sh all` = 23 PASS / 0 FAIL / 0 SKIP；`docs-health` = 0 FAIL / 0 WARN / 0 NOTE（184 文档 / 15 项目）。
+仍**不做**的两件（有意，非欠账）：
+- 不自动判「某条记忆属哪个域」——同一条可属两域，规则化必然误报；只做**单向**的 `failures-harness` 外域词告警。
+- 不把 memory 分域搬进 skill/references：域内事实不是流程，搬过去只会让 `mem` 检索变远。
+
+## 7. 本轮新增的机检（对其他批次可复用）
+
+- `bin/docs-health`：`handcount`（手抄读数反模式）、`domain`（记忆分域错位）——两条都是 WARN，`--fail-on warn` 可用于严格批。
+- `pi-plugins doctor`：反向孤儿 / 退役残留 / 装载冒烟（`pi -p --no-session`），`--self-test` 带两条负向 fixture。
+- `.pi/plans/*/gate.sh`：`source scripts/gate-lib.sh` 拿三态 helper；新建批次直接照抄 `pi-meta-consolidation-20261207/gate.sh` 的 A/B/C/D 分段。

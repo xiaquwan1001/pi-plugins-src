@@ -119,7 +119,7 @@ lane_C(){
 # ---------------------------------------------------------------- D 越界
 lane_D(){
   sec D "改动面（只允许登记路径）"
-  allow='skills/software-development/pi-extension-dev|AGENTS.md|memory/|reports/|SKILLS-INDEX.md|state/'
+  allow='skills/software-development/pi-extension-dev|AGENTS.md|memory/|reports/|SKILLS-INDEX.md|state/|bin/docs-health'
   git -C "$AG" status --porcelain | awk '{print $NF}' | LC_ALL=C sort -u > /tmp/now-agent.txt
   awk '{print $NF}' "$HERE/baseline-agent-dir.txt" | LC_ALL=C sort -u > /tmp/base-agent.txt
   out=$(LC_ALL=C comm -13 /tmp/base-agent.txt /tmp/now-agent.txt | grep -Ev "^($allow)" || true)
@@ -129,6 +129,22 @@ lane_D(){
   awk '{print $NF}' "$HERE/baseline-pi-plugins.txt" | LC_ALL=C sort -u > /tmp/base-plug.txt
   outp=$(LC_ALL=C comm -13 /tmp/base-plug.txt /tmp/now-plug.txt | grep -Ev "$allowp" || true)
   [ -z "$outp" ] && ok "D2 pi-plugins 无越界改动" || bad "D2 pi-plugins 越界" "$(echo "$outp" | tr '\n' ' ')"
+
+  # 提交越界（status 看不到「已提交」的路径，必须比 base..HEAD 的名字）
+  b1=$(cat "$HERE/baseline-commit-agent.txt" 2>/dev/null | tr -d '[:space:]')
+  if [ -n "$b1" ] && git -C "$AG" rev-parse -q --verify "$b1^{commit}" >/dev/null; then
+    o1=$(git -C "$AG" diff --name-only "$b1"..HEAD | grep -Ev "^($allow)" || true)
+    [ -z "$o1" ] && ok "D3 agent 已提交路径无越界" "base=$b1..HEAD" || bad "D3 agent 提交越界" "$(echo "$o1" | tr '\n' ' ')"
+  else
+    skip "D3 agent 提交越界" "缺 baseline-commit-agent.txt 或 commit 不存在"
+  fi
+  b2=$(cat "$HERE/baseline-commit-pi-plugins.txt" 2>/dev/null | tr -d '[:space:]')
+  if [ -n "$b2" ] && git -C "$PLUG" rev-parse -q --verify "$b2^{commit}" >/dev/null; then
+    o2=$(git -C "$PLUG" diff --name-only "$b2"..HEAD | grep -Ev "$allowp" || true)
+    [ -z "$o2" ] && ok "D3b pi-plugins 已提交路径无越界" "base=$b2..HEAD" || bad "D3b pi-plugins 提交越界" "$(echo "$o2" | tr '\n' ' ')"
+  else
+    skip "D3b pi-plugins 提交越界" "缺 baseline-commit-pi-plugins.txt 或 commit 不存在"
+  fi
 }
 
 case "${1:-all}" in
