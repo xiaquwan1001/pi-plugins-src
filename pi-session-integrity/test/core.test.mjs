@@ -15,6 +15,7 @@ import {
   shadowDir,
   shadowPath,
   sync,
+  syncAll,
   trimShadowTail,
 } from "../core.mjs";
 
@@ -110,6 +111,8 @@ test("repairTail：孤儿字节先落证，再截到最后一个完整行，meta
   const cleanSize = fs.statSync(file).size;
   fs.appendFileSync(file, '{"type":"message","id":"half","mess');
   const dirtySize = fs.statSync(file).size;
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, old, old); // 半行是崩溃残骸（不是活进程正在写）
 
   const repaired = repairTail(file, { agentDir });
   assert.equal(repaired.repaired, true);
@@ -233,4 +236,71 @@ test("不可解析的尾行不会让 restore 崩：全坏时返回空结果而�
   const result = restore(file, { agentDir });
   assert.equal(result.header, false);
   assert.equal(result.out, null);
+});
+
+test("syncAll：给整库建基线，跳过非会话 jsonl，报告统计", () => {
+  const { root, file, agentDir } = makeSession({ entries: 2 });
+  const second = path.join(path.dirname(file), "second.jsonl");
+  fs.writeFileSync(second, fs.readFileSync(file));
+  const artifactDir = path.join(path.dirname(file), "subagent-artifacts");
+  fs.mkdirSync(artifactDir, { recursive: true });
+  fs.writeFileSync(path.join(artifactDir, "transcript.jsonl"), '{"recordType":"message","text":"not a session"}\n');
+  const junk = path.join(path.dirname(file), "junk.jsonl");
+  fs.writeFileSync(junk, '{"notASession":true}\n');
+
+  const report = syncAll({ root: path.join(root, "sessions"), agentDir });
+  assert.equal(report.scanned, 2); // transcript / junk 不算会话
+  assert.equal(report.baselined, 2);
+  assert.equal(report.failed, 0);
+  assert.ok(report.bytes > 0);
+  assert.ok(fs.existsSync(shadowPath(file, { agentDir })));
+  assert.ok(fs.existsSync(shadowPath(second, { agentDir })));
+
+  // 再跑一次：全部是增量 0（幂等）
+  const again = syncAll({ root: path.join(root, "sessions"), agentDir });
+  assert.equal(again.baselined, 0);
+  assert.equal(again.appendedBytes, 0);
+});
+
+test("syncAll：超过 maxFileBytes 的文件跳过而不是硬读", () => {
+  const { root, file, agentDir } = makeSession({ entries: 2 });
+  const report = syncAll({ root: path.join(root, "sessions"), agentDir, maxFileBytes: 10 });
+  assert.equal(report.scanned, 1);
+  assert.equal(report.skipped, 1);
+  assert.equal(fs.existsSync(shadowPath(file, { agentDir })), false);
+});
+
+test("repairTail：刚被写过的尾半行不截（活进程正在追加），旧了才修", () => {
+  const { file, agentDir } = makeSession({ entries: 2 });
+  const cleanSize = fs.statSync(file).size;
+  fs.appendFileSync(file, '{"type":"message","id":"inflight","mess');
+  const dirtySize = fs.statSync(file).size;
+
+  const fresh = repairTail(file, { agentDir });
+  assert.equal(fresh.repaired, false);
+  assert.equal(fresh.reason, "fresh");
+  assert.equal(fs.statSync(file).size, dirtySize, "新鲜半行必须原样留着");
+
+  // 把 mtime 拨回 1 分钟前（模拟崩溃残骸），再修
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, old, old);
+  const repaired = repairTail(file, { agentDir });
+  assert.equal(repaired.repaired, true);
+  assert.equal(fs.statSync(file).size, cleanSize);
+});
+
+test("auditSessions：活进程正在写（新鲜尾半行）算 writing，不算损坏", () => {
+  const { root, file, agentDir } = makeSession({ entries: 1 });
+  fs.appendFileSync(file, '{"type":"message","id":"inflight","mess');
+  const report = auditSessions({ root: path.join(root, "sessions"), agentDir });
+  assert.equal(report.damaged, 0);
+  assert.equal(report.writing, 1);
+  assert.equal(report.rows[0].writing, true);
+  assert.equal(report.rows[0].recoverable, false);
+
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, old, old);
+  const aged = auditSessions({ root: path.join(root, "sessions"), agentDir });
+  assert.equal(aged.damaged, 1);
+  assert.equal(aged.writing, 0);
 });

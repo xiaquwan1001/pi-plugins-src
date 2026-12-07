@@ -35,6 +35,8 @@ export const DEFAULT_SYNC_CAP = 64 * 1024 * 1024;
 export const DEFAULT_SCAN_CAP = 32 * 1024 * 1024;
 /** 尾行判定读的窗口。 */
 const TAIL_WINDOW = 1024 * 1024;
+/** 尾行「新鲜度」阈值：mtime 比这更近 ⇒ 认为是活进程正在写，不是崩溃残骸（绝不动它）。 */
+export const FRESH_TAIL_MS = Number(process.env.PI_SESSION_INTEGRITY_FRESH_MS ?? 5000);
 /** 每把影子的快照保留个数（超过删最旧；0 = 不删）。 */
 const SNAPSHOT_KEEP = Number(process.env.PI_SESSION_GUARD_SNAPSHOT_KEEP ?? 20);
 
@@ -280,9 +282,9 @@ export function sync(file, opts = {}) {
 
 /**
  * 检查一个会话文件：NUL 空洞、不可解析行、尾行是否完整。
- * @returns {{missing:true}|{missing:false,size:number,scanned:number,truncatedScan:boolean,
+ * @returns {{missing:true}|{missing:false,size:number,mtimeMs:number,scanned:number,truncatedScan:boolean,
  *            lines:number,badLines:number,salvageable:number,nulLines:number,nulOffsets:number[],
- *            tailPartial:boolean,tailBytes:number}}
+ *            tailPartial:boolean,tailFresh:boolean,tailBytes:number}}
  */
 export function inspect(file, opts = {}) {
   let st;
@@ -334,9 +336,11 @@ export function inspect(file, opts = {}) {
     }
   }
 
+  const tailFresh = tailPartial && Date.now() - st.mtimeMs < FRESH_TAIL_MS;
   return {
     missing: false,
     size: st.size,
+    mtimeMs: st.mtimeMs,
     scanned,
     truncatedScan: scanned < st.size,
     lines,
@@ -345,6 +349,7 @@ export function inspect(file, opts = {}) {
     nulLines,
     nulOffsets,
     tailPartial,
+    tailFresh,
     tailBytes,
   };
 }
@@ -361,12 +366,17 @@ export function repairTail(file, opts = {}) {
     return { repaired: false, reason: "missing" };
   }
   if (st.size === 0) return { repaired: false, reason: "empty" };
+  // 末字节就是换行 ⇒ 已经是完整行，什么都不用做（最常见）。
+  if (readRange(file, st.size - 1, st.size)[0] === 10) return { repaired: false, reason: "complete" };
+  // 半行且刚被写过（mtime 很新）⇒ 可能是活进程正在追加这条消息，截断会吃掉别人正在写的行。
+  const ageMs = Date.now() - st.mtimeMs;
+  const minAgeMs = opts.minAgeMs ?? FRESH_TAIL_MS;
+  if (ageMs < minAgeMs) return { repaired: false, reason: "fresh", ageMs, minAgeMs };
   const nl = lastNewlineOffset(file);
   if (nl < 0) {
     // 整个文件没有换行：没法安全判断，交给人工（restore 走影子）。
     return { repaired: false, reason: "no-newline" };
   }
-  if (nl + 1 === st.size) return { repaired: false, reason: "complete" };
 
   const orphan = readRange(file, nl + 1, st.size);
   const dir = shadowDir(file, opts);
@@ -566,8 +576,22 @@ export function salvageFile(file, opts = {}) {
     kept.push(JSON.stringify(rescued));
   }
 
-  const result = { missing: false, recovered, skipped, orphans, write: Boolean(opts.write), backup: null, orphansPath: null };
+  const result = { missing: false, recovered, skipped, orphans, write: Boolean(opts.write), backup: null, orphansPath: null, fresh: false };
   if (!opts.write || recovered === 0) return result;
+  // 刚被写过 ⇒ 可能是另一个活进程正在写这个文件；整份替换会把它的写入吞掉。默认拒绝（--force 可越过）。
+  if (!opts.force) {
+    try {
+      const ageMs = Date.now() - fs.statSync(file).mtimeMs;
+      if (ageMs < (opts.minAgeMs ?? FRESH_TAIL_MS)) {
+        result.fresh = true;
+        result.write = false;
+        result.ageMs = ageMs;
+        return result;
+      }
+    } catch {
+      /* stat 失败就让后续步骤自己报 */
+    }
+  }
 
   const dir = shadowDir(file, opts);
   const snapDir = path.join(dir, "snapshots");
@@ -586,13 +610,10 @@ export function salvageFile(file, opts = {}) {
   return result;
 }
 
-/** 扫一个会话根目录（默认 `<agentDir>/sessions`）下所有会话文件，出损坏清单。 */
-export function auditSessions(opts = {}) {
-  const root = opts.root ?? path.join(resolveAgentDir(opts.agentDir), "sessions");
-  const files = [];
-  // 最深 4 层：<root>/<project>/<session>/<subagent-session>.jsonl（hub/子代理会话会嵌一层），
-  // 但 `subagent-artifacts` 里的 transcript 不是会话，跳过。
+/** 列出会话根目录下的会话文件（默认 `<agentDir>/sessions`；跳过 subagent-artifacts 里的 transcript）。 */
+export function listSessionFiles(root, opts = {}) {
   const maxDepth = opts.maxDepth ?? 4;
+  const files = [];
   const walk = (dir, depth) => {
     let entries;
     try {
@@ -610,19 +631,79 @@ export function auditSessions(opts = {}) {
     }
   };
   walk(root, 0);
-  const isSessionFile = (file) => {
+  if (opts.allJsonl) return files;
+  // 只认首行是会话头的文件（转写/导出的 jsonl 不是会话）
+  return files.filter((file) => {
     try {
       const head = readRange(file, 0, Math.min(4096, fs.statSync(file).size));
       return head.toString("utf8").slice(0, 200).includes('"type":"session"');
     } catch {
       return false;
     }
-  };
-  const candidates = opts.allJsonl ? files : files.filter(isSessionFile);
+  });
+}
+
+/**
+ * 给整个会话库建基线（已有的历史也进入影子覆盖范围）。只读原文件、写影子，不动任何会话文件。
+ * @returns {{scanned:number,baselined:number,appended:number,appendedBytes:number,failed:number,skipped:number,bytes:number,rows:Array}}
+ */
+export function syncAll(opts = {}) {
+  const root = opts.root ?? path.join(resolveAgentDir(opts.agentDir), "sessions");
+  const files = listSessionFiles(root, opts);
+  const maxFileBytes = opts.maxFileBytes ?? 256 * 1024 * 1024;
+  let baselined = 0;
+  let appended = 0;
+  let appendedBytes = 0;
+  let failed = 0;
+  let skipped = 0;
+  let bytes = 0;
+  let scanned = 0;
+  const rows = [];
+  const progress = typeof opts.onProgress === "function" ? opts.onProgress : null;
+  for (const file of files) {
+    scanned += 1;
+    let size = 0;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      failed += 1;
+      continue;
+    }
+    if (size > maxFileBytes) {
+      skipped += 1;
+      progress?.({ file, state: "skipped", size });
+      continue;
+    }
+    try {
+      const result = sync(file, opts);
+      bytes += result.bytes ?? 0;
+      appendedBytes += result.appended ?? 0;
+      if (result.state === "baseline" || result.state === "rebased" || result.state === "truncated") {
+        baselined += 1;
+        if (result.state === "truncated") {
+          rows.push({ file, state: result.state, lostBytes: result.lostBytes ?? 0, archived: result.archived ?? null });
+        }
+      } else if ((result.appended ?? 0) > 0) {
+        appended += 1;
+      }
+      progress?.({ file, state: result.state, size });
+    } catch (error) {
+      failed += 1;
+      rows.push({ file, state: "error", error: String(error) });
+    }
+  }
+  return { root, scanned, baselined, appended, appendedBytes, failed, skipped, bytes, rows };
+}
+
+/** 扫一个会话根目录（默认 `<agentDir>/sessions`）下所有会话文件，出损坏清单。 */
+export function auditSessions(opts = {}) {
+  const root = opts.root ?? path.join(resolveAgentDir(opts.agentDir), "sessions");
+  const candidates = listSessionFiles(root, opts);
 
   const rows = [];
   let scanned = 0;
   let damaged = 0;
+  let writingCount = 0;
   let restorable = 0;
   let bytesScanned = 0;
   for (const file of candidates) {
@@ -632,9 +713,11 @@ export function auditSessions(opts = {}) {
     const shadow = shadowPath(file, opts);
     const hasShadow = fs.existsSync(shadow);
     if (info.missing) continue;
-    const bad = info.tailPartial || info.nulLines > 0 || info.badLines > 0;
-    if (!bad) continue;
-    damaged += 1;
+    const writing = info.tailPartial && info.tailFresh;
+    const bad = (info.tailPartial && !writing) || info.nulLines > 0 || info.badLines > 0;
+    if (!bad && !writing) continue;
+    if (bad) damaged += 1;
+    else writingCount += 1;
     let recoverable = false;
     if (hasShadow) {
       // 只看「影子能否补回文件里没有的条目」，不真写盘：restore 的只读预演（entries 计数用）。
@@ -648,11 +731,13 @@ export function auditSessions(opts = {}) {
       badLines: info.badLines,
       salvageable: info.salvageable,
       tailPartial: info.tailPartial,
+      tailFresh: info.tailFresh ?? false,
+      writing,
       tailBytes: info.tailBytes,
       hasShadow,
       recoverable,
       shadow,
     });
   }
-  return { root, scanned, damaged, restorable, rows, bytesScanned, candidates: candidates.length, jsonl: files.length };
+  return { root, scanned, damaged, writing: writingCount, restorable, rows, bytesScanned };
 }

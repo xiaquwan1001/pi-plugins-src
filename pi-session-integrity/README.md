@@ -29,6 +29,7 @@ pi install npm:pi-session-integrity    # 发布后；本机是从 ~/.pi/agent/se
 | 时机 | 动作 |
 |---|---|
 | `session_start` | 完整度扫描（NUL / 坏行 / 尾半行）→ 必要时修尾 → 影子追平；有损坏才给**一条**提示 |
+| 修尾判定 | 半行 **且** mtime 已过 5 s 才动（`PI_SESSION_INTEGRITY_FRESH_MS`）：mtime 很新说明有活进程正在写，绝不吃别人正在写的行 |
 | `agent_settled` | 增量追平（轮次边界，一条消息写完就进影子） |
 | 每 30 s | 增量追平（`PI_SESSION_GUARD_SYNC_MS`，0 = 关闭定时） |
 | `session_before_switch` | 切到别处之前顺手把**目标**会话算干净：修不完整尾行、抢救崩溃粘连行（不 cancel 切换） |
@@ -67,7 +68,7 @@ pi install npm:pi-session-integrity    # 发布后；本机是从 ~/.pi/agent/se
 /session-guard                 当前会话的保护状态（影子/快照/上次同步）
 /session-guard-check           立即自检：尾行修复 + 追平 + 坏行统计
 /session-guard-restore         从影子/快照重建当前会话（默认写新文件，打印 `pi --session` 用法）
-/session-guard-audit           离线扫全库，列损坏/可恢复清单（只读）
+/session-guard-audit           离线扫全库，列损坏/可恢复清单（只读；正在写的文件单独算 writing）
 ```
 
 CLI（不需要 pi 在跑）：
@@ -77,6 +78,7 @@ pi-session-integrity status [session]
 pi-session-integrity audit [--json] [--root <sessions>]     # 退出码 2 = 发现损坏
 pi-session-integrity inspect <session>
 pi-session-integrity sync <session>
+pi-session-integrity baseline [--root <dir>] [--quiet]   # 给整个会话库建基线（只读原文件、只写影子）
 pi-session-integrity repair <session>                       # 先落证，再截掉不完整尾行
 pi-session-integrity salvage <session> [--write]            # 抢救「崩溃半行粘连」，默认 dry-run
 pi-session-integrity restore <session> [--out <path>] [--in-place]
@@ -95,6 +97,16 @@ pi-session-integrity restore <session> [--out <path>] [--in-place]
 半行前缀存进 `*-salvage-orphans.bin`，其余行逐字不动（NUL 行、看不出来的垃圾行一律不碰）。
 `restore` 也会在重建时自动做同样的抢救。
 
+## 存量会话：`baseline` 一次性铺开
+
+本包只在会话被打开时保护它。要把**已经在库里的历史**也纳入影子覆盖，跑一次：
+
+```bash
+pi-session-integrity baseline        # 本机实测：4533 个会话 / 2.3 GB / 4.3 s，影子合计 2,390,871,861 B
+```
+
+只读原文件、只写 `<agentDir>/session-history/`；同一命令重复跑是幂等的（第二次 `appendedBytes = 0`）。
+
 ## 冻结面（外部消费者契约，`CORE_API_VERSION = 1`）
 
 `core.mjs` 是纯函数库，pi 扩展、CLI 与外部脚本共用一份实现：
@@ -107,7 +119,8 @@ pi-session-integrity restore <session> [--out <path>] [--in-place]
 | `repairTail(sessionFile, opts)` | 先把孤儿字节落证，再截到最后一个 `\n`；完整文件返回 `{repaired:false}` |
 | `salvageLine(text)` / `salvageFile(file, opts)` | 从粘连行里救出后置条目；`salvageFile` 默认 dry-run |
 | `restore(sessionFile, opts)` | `{out, entries, salvaged, dropped, duplicates, danglingParents, sources}` |
-| `auditSessions(opts)` | `{scanned, damaged, restorable, rows}`（只读） |
+| `syncAll(opts)` | `{scanned, baselined, appended, appendedBytes, failed, skipped, bytes, rows}`（只读原文件） |
+| `auditSessions(opts)` | `{scanned, damaged, writing, restorable, rows}`（只读；`writing` = 活进程正在写，不算损坏） |
 | `shadowDir/shadowPath/historyRoot/sessionKey` | 路径口径（与扩展、CLI 一致） |
 
 ## 测试
@@ -144,5 +157,6 @@ ln -s ~/pi-plugins/pi-session-integrity/bin/pi-session-integrity.mjs ~/.pi/agent
 | `PI_SESSION_GUARD` | 开 | `off` 全关 |
 | `PI_SESSION_GUARD_SYNC_MS` | `30000` | 定时追平间隔；`0` = 只在轮次边界同步 |
 | `PI_SESSION_GUARD_SCAN_MB` | `32` | 启动时完整度扫描上限（大文件只扫前段） |
+| `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 「刚被写过」阈值：新于此的尾半行/整份替换一律不动（防吃活进程的写入） |
 | `PI_SESSION_GUARD_SNAPSHOT_KEEP` | `20` | 每把影子保留的快照个数 |
 | `PI_SESSION_GUARD_DEBUG=1` | — | 事件流水（`PI_SESSION_GUARD_DEBUG_LOG`，默认 `/tmp/pi-session-integrity-debug.log`） |

@@ -13,7 +13,9 @@
 - 扩展：`session_start` 自检+追平、`agent_settled` / 每 30 s / `session_before_compact` / `session_shutdown` 同步；
   `session_before_switch` 在打开目标会话前修尾 + 抢救粘连行（不 cancel 切换）；
   命令 `/session-guard`、`/session-guard-check`、`/session-guard-restore`、`/session-guard-audit`。
-- CLI：`pi-session-integrity status|audit|inspect|sync|repair|salvage|restore`。
+- CLI：`pi-session-integrity status|audit|inspect|sync|baseline|repair|salvage|restore`。
+- 新鲜度闸（`PI_SESSION_INTEGRITY_FRESH_MS`，默认 5 s）：`repairTail` / `salvageFile --write` 对刚被写过的文件
+  一律不动（否则会截掉活进程正在追加的行）；`audit` 把这类文件单列为 `writing`，不计入损坏。
 - **不持锁、不弹窗、不拦输入**（无 `input` / `user_bash` / `agent_start` 钩子，静态单测钉住）。
 - 退役：`pi-session-lock` 0.7.2 与 `pi-session-follow` 0.1.2（本仓库同批删除；pi-hub 自动回落到自带的
   `session-lock-fallback.mjs`，`lockSource=fallback`，非错误）。

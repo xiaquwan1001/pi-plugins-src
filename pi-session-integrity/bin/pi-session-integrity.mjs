@@ -21,6 +21,7 @@ import {
   repairTail,
   restore,
   salvageFile,
+  syncAll,
   shadowDir,
   shadowPath,
   sync,
@@ -90,14 +91,14 @@ switch (cmd) {
       console.log(JSON.stringify(report, null, 2));
     } else {
       console.log(
-        `扫描 ${report.scanned} 个会话（${(report.bytesScanned / 1024 / 1024).toFixed(1)} MB）：损坏 ${report.damaged}，有影子可恢复 ${report.restorable}`,
+        `扫描 ${report.scanned} 个会话（${(report.bytesScanned / 1024 / 1024).toFixed(1)} MB）：损坏 ${report.damaged}，正在写 ${report.writing}，有影子 ${report.restorable}（可重建现存条目；已清零的字节救不回来）`,
       );
       for (const row of report.rows) {
         const badges = [];
         if (row.nulLines) badges.push(`NUL ${row.nulLines}`);
         if (row.badLines) badges.push(`坏行 ${row.badLines}${row.salvageable ? `（可抢救 ${row.salvageable}）` : ""}`);
         if (row.tailPartial) badges.push(`尾半行 ${row.tailBytes}B`);
-        badges.push(row.recoverable ? "可恢复" : "无影子");
+        badges.push(row.recoverable ? "有影子" : "无影子");
         console.log(`  ${row.file}\n    ${badges.join(" · ")}`);
       }
     }
@@ -119,6 +120,26 @@ switch (cmd) {
     const info = inspect(file, { maxScanBytes: 256 * 1024 * 1024 });
     const result = repairTail(file, opts);
     console.log(JSON.stringify({ before: { tailPartial: info.tailPartial, nulLines: info.nulLines, badLines: info.badLines }, repair: result }, null, 2));
+    break;
+  }
+  case "baseline": {
+    const started = Date.now();
+    const report = syncAll({
+      ...opts,
+      root: flags.get("root") && flags.get("root") !== true ? String(flags.get("root")) : undefined,
+      onProgress: flags.get("quiet")
+        ? null
+        : (row) => {
+            if (row.state === "error") process.stderr.write(`  ! ${row.file}: ${row.error}\n`);
+          },
+    });
+    console.log(
+      `扫描 ${fmt(report.scanned)} 个会话：新建/重建基线 ${fmt(report.baselined)}，增量 ${fmt(report.appended)}，` +
+        `跳过超大 ${fmt(report.skipped)}，失败 ${fmt(report.failed)}；影子合计 ${fmt(report.bytes)} 字节` +
+        `（新增 ${fmt(report.appendedBytes)}），耗时 ${((Date.now() - started) / 1000).toFixed(1)}s`,
+    );
+    for (const row of report.rows) console.log(`  · ${row.file} — ${row.state}${row.lostBytes ? ` 少 ${row.lostBytes} 字节（旧影子已归档）` : ""}`);
+    process.exitCode = report.failed ? 1 : 0;
     break;
   }
   case "salvage": {
@@ -169,6 +190,7 @@ switch (cmd) {
         "  audit [--json] [--root <dir>]    扫全部会话，列损坏/可恢复",
         "  inspect <session>                完整性检查（NUL/坏行/尾半行）",
         "  sync <session>                   立即把新增内容追进影子",
+        "  baseline [--root <dir>] [--quiet] 给整个会话库建基线（只读原文件、只写影子）",
         "  repair <session>                 先把孤儿尾字节落证，再截到最后一个完整行",
         "  salvage <session> [--write]      离线抢救「崩溃半行粘连」的条目（默认 dry-run）",
         "  restore <session> [--out p] [--in-place]  从影子/快照重建",

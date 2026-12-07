@@ -302,7 +302,7 @@ export default function sessionGuard(pi: ExtensionAPI) {
       if (report.rows.length > 8) lines.push(`  … 另有 ${report.rows.length - 8} 个`);
       notify(
         ctx,
-        `🛟 扫描 ${report.scanned} 个会话：损坏 ${report.damaged}，其中有影子可恢复 ${report.restorable}。${
+        `🛟 扫描 ${report.scanned} 个会话：损坏 ${report.damaged}，正在写 ${report.writing}，有影子 ${report.restorable}（可重建现存条目）。${
           lines.length ? `\n${lines.join("\n")}` : ""
         }\n逐个恢复用：pi-session-integrity restore <session.jsonl>`,
         report.damaged ? "warning" : "info",

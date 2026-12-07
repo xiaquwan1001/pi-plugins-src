@@ -88,6 +88,8 @@ test("salvageFile：默认 dry-run 不落盘；--write 先备份再原子替换�
   assert.equal(dry.skipped, 1); // NUL 行不动
   assert.equal(fs.readFileSync(file, "utf8").includes('{"type":"message","id":"half"'), true, "dry-run 不许改文件");
 
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, old, old); // 崩溃残骸（不是活进程正在写）
   const written = salvageFile(file, { agentDir, write: true });
   assert.ok(written.backup && fs.existsSync(written.backup));
   assert.ok(written.orphansPath && fs.existsSync(written.orphansPath));
@@ -103,4 +105,27 @@ test("salvageFile：默认 dry-run 不落盘；--write 先备份再原子替换�
   assert.ok(parsed.some((entry) => entry?.id === "m1"), "抢救出来的条目应在文件里");
   assert.equal(inspect(file).salvageable, 0);
   assert.equal(inspect(file).nulLines, 1, "NUL 行原样保留（不猜、不删）");
+});
+
+test("salvageFile --write：刚被写过就拒绝整份替换（--force 才越过）", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-"));
+  const file = path.join(root, "s", "a.jsonl");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const header = { type: "session", version: 3, id: "s", timestamp: "2026-12-07T00:00:00.000Z", cwd: root };
+  const glued =
+    '{"type":"message","id":"half","mess' +
+    JSON.stringify({ type: "model_change", id: "m1", parentId: "e0", timestamp: "2026-12-07T00:00:01.000Z", provider: "p", modelId: "m" });
+  fs.writeFileSync(file, `${JSON.stringify(header)}\n${glued}\n`);
+  const agentDir = path.join(root, "agent");
+  const before = fs.readFileSync(file, "utf8");
+
+  const refused = salvageFile(file, { agentDir, write: true });
+  assert.equal(refused.recovered, 1);
+  assert.equal(refused.fresh, true);
+  assert.equal(refused.write, false);
+  assert.equal(fs.readFileSync(file, "utf8"), before, "新鲜文件不许被整份替换");
+
+  const forced = salvageFile(file, { agentDir, write: true, force: true });
+  assert.ok(forced.backup);
+  assert.ok(fs.readFileSync(file, "utf8").includes('"id":"m1"'));
 });
