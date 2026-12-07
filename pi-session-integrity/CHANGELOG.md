@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 0.5.0 — 2026-12-07
+
+「一个会话一个写者」：加**主人指针**，让「谁是第一个认领者」可判定；follower 只登记、不再被算成写者。
+
+- 新增 `<stateRoot>/owners/<key>.owner.json`（`O_CREAT|O_EXCL` 建，pid + starttime + 心跳 TTL）：
+  两个进程同时启动只有一家建得出来，另一家读到同一份；死主（进程不在 / starttime 不符 / 心跳过期）
+  可被下一个进程接管（`adopted=true`），主人每拍刷指针，shutdown 主动让位（不必等 TTL）。
+- 扩展改为**先选举再登记**：`session_start` 先抢指针；抢不到就以 `mode:"follower"` 写 claim 并提示一次
+  「本会话主人是 pid X；本插件只登记、不拦输入」。每个心跳重新确认角色，主人掉线时 follower 自动接手。
+- `detectConflicts` 只把**写者**算硬信号（新增 `claimIsWriter()`）；`detection.owner` / `detection.followers`
+  随结果返回。follower 自己的会话不再触发「多写风险」误报。
+- 新增 `electOwner()`（主人/写者/follower 三路简况）与 CLI `pi-session-integrity owner <session> [--json]`
+  （无主 = 0，死指针 = 3），给 hub 与离线排障用。
+- `CORE_API_VERSION` 2 → 3（`detectConflicts` 结果的语义变了：follower 不再计入 `others`）。
+- 诚实边界（写进 README）：**本插件不接管输入**。follower 只是「登记 + 提示」，它照常能写会话文件，
+  所以硬保证仍是「别开第二个写者」（hub/只读跟随/上游只读 attach 才有硬保证）。
+
 ## 0.4.1 — 2026-12-07
 
 - 修 `/reload` 崩溃：`(0,_core.detectConflicts) is not a function`。pi 的 `/reload` 只重编扩展、**不清模块缓存**，

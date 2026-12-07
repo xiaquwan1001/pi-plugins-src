@@ -84,7 +84,7 @@ function runtimeCorePath(source: Buffer): string {
 }
 
 /** 扩展写死它认的 core 契约版本：core 契约变了就要求重启 pi，而不是半新半旧地跑。 */
-const CORE_API_VERSION_EXPECTED = 2;
+const CORE_API_VERSION_EXPECTED = 3;
 
 /** 载入 core.mjs 的当前内容（内容寻址副本），保证 `/reload` 读到磁盘最新版本。 */
 async function loadCore(): Promise<typeof CoreModule> {
@@ -112,6 +112,7 @@ const {
   clearClaim,
   describeOthers,
   detectConflicts,
+  electOwner,
   enabled,
   envValue,
   inspect,
@@ -119,12 +120,17 @@ const {
   listClaims,
   listConflicts,
   openWriters,
+  ownerAlive,
   pruneStaleClaims,
   purgeLegacyHistory,
   readClaim,
+  readOwner,
+  refreshOwner,
+  releaseOwner,
   repairTail,
   legacyShadowActivity,
   stateRoot,
+  tryClaimOwner,
   writeClaim,
 } = core;
 
@@ -163,6 +169,13 @@ export default function sessionGuard(pi: ExtensionAPI) {
   /** 当前冲突批次的指纹：同一批 writer 只告警/落快照一次。 */
   let episode: string | null = null;
   let checkpoint: string | null = null;
+  // ---- 0.5.0 主人指针：同一份会话只许一个 owner；抢不到的登记为 follower（不拦输入）
+  let ownerToken: string | null = null;
+  let amOwner = false;
+  /** 已经就「谁是主人」提示过谁（只用于去重，避免每个心跳都弹一次）。 */
+  let followerNotifiedFor: number | null = null;
+  /** 最近一次选举结果（状态面板用）：false = 主人，true = follower。 */
+  let lastRoleFollow = false;
 
   const dbg = (tag: string, detail = "") => {
     if (!DEBUG) return;
@@ -192,18 +205,74 @@ export default function sessionGuard(pi: ExtensionAPI) {
 
   const claimNow = () => {
     if (!sessionFile || !token) return null;
+    // 指针刷在 claim 之前：先确认「我还是主人」，claim 才敢报 owner
+    if (amOwner && ownerToken) {
+      const refreshed = refreshOwner(sessionFile, { token: ownerToken });
+      if (!refreshed) {
+        dbg("owner_lost", `token=${ownerToken}`);
+        amOwner = false;
+      }
+    }
     try {
       const result = writeClaim(sessionFile, {
         token,
         startedAt: startedAt ?? undefined,
         cwd: process.cwd(),
         beatMs: BEAT_MS,
+        mode: amOwner ? "session" : "follower",
       });
       return result.claim;
     } catch (error) {
       dbg("claim_error", String(error));
       return null;
     }
+  };
+
+  /**
+   * 选举一次：抢到指针 = owner；抢不到 = follower（登记一笔，让主人看得见谁在看）。
+   * 只在角色变化时提示，心跳里不重复弹。
+   */
+  const ensureRole = (ctx: ExtensionContext | null, origin: string): "owner" | "follower" | null => {
+    if (!sessionFile || !token) return null;
+    if (amOwner && ownerToken) return "owner";
+    let result: { ok: boolean; owner: any; adopted?: boolean; reason?: string };
+    try {
+      result = tryClaimOwner(
+        sessionFile,
+        { token: ownerToken ?? undefined, cwd: process.cwd(), pid: process.pid },
+        { attempts: 3 },
+      ) as typeof result;
+    } catch (error) {
+      dbg("owner_error", String(error));
+      return amOwner ? "owner" : null;
+    }
+    if (result.ok) {
+      ownerToken = result.owner.token;
+      amOwner = true;
+      lastRoleFollow = false;
+      followerNotifiedFor = null;
+      dbg("owner_claim", `${origin} pid=${process.pid} adopted=${Boolean(result.adopted)}`);
+      if (result.adopted) {
+        notify(ctx, "🛟 已接手这份会话（原主人心跳过期或已退出）：从现在起只有你在写它。", "info");
+      }
+      return "owner";
+    }
+    const heldBy = result.owner as { pid?: number; updatedAt?: string } | null;
+    amOwner = false;
+    lastRoleFollow = true;
+    dbg("follower", `${origin} ownedBy=${heldBy?.pid ?? "?"} reason=${result.reason}`);
+    if (heldBy?.pid && heldBy.pid !== followerNotifiedFor) {
+      followerNotifiedFor = heldBy.pid;
+      const age = heldBy.updatedAt ? Math.max(0, Math.round((Date.now() - Date.parse(heldBy.updatedAt)) / 1000)) : null;
+      notify(
+        ctx,
+        `🛟 跟随者登记：这份会话的主人是指标 pid ${heldBy.pid}${age === null ? "" : `（心跳 ${age}s 前）`}。\n` +
+          `本插件只登记、**不拦输入** —— 你在这里发的消息仍会写进同一个文件并与主人分叉。\n` +
+          `把话交给主人（pi-mailbox / 只读跟随），或用 /session-integrity-fork 让位，才不会多出一条支。`,
+        "warning",
+      );
+    }
+    return "follower";
   };
 
   const dropClaim = () => {
@@ -256,6 +325,8 @@ export default function sessionGuard(pi: ExtensionAPI) {
    */
   const scan = (ctx: ExtensionContext | null, origin: string, opts: { force?: boolean } = {}) => {
     if (!sessionFile || !enabled()) return null;
+    // 每个心跳都先确认角色：主人刷指针；follower 发现指针过期就顺手接手（崩溃后的自动接管）
+    ensureRole(ctx, origin);
     claimNow();
     if (!fs.existsSync(sessionFile)) return null;
     const now = Date.now();
@@ -367,13 +438,19 @@ export default function sessionGuard(pi: ExtensionAPI) {
     oursDirty = false;
     lastProcScan = 0;
     lastClaimPrune = 0;
+    // 新会话 = 重新选一次（旧指针可能还落在上一个会话文件上）
+    ownerToken = null;
+    amOwner = false;
+    lastRoleFollow = false;
+    followerNotifiedFor = null;
     stopTimer();
     baselineSize = sessionFile ? statSize(sessionFile) : null;
     if (!sessionFile || !enabled()) {
       dbg("start", `reason=${event.reason} no-file`);
       return;
     }
-    // 登记 + 立刻看一眼：如果这份文件已经有别的活进程在写，这是「后来者」，必须马上知道。
+    // 先选主人（抢指针），再登记 claim + 检测：后来者从第一秒就知道自己是 follower。
+    ensureRole(ctx, `start:${event.reason}`);
     selfCheck(ctx, `start:${event.reason}`);
     startTimer();
   });
@@ -430,9 +507,20 @@ export default function sessionGuard(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", (_event, _ctx) => {
     stopTimer();
+    // 先让主人位置（否则死指针要等 TTL 才能被接手），再撤自己的 claim
+    if (sessionFile && ownerToken) {
+      try {
+        releaseOwner(sessionFile, { token: ownerToken });
+      } catch (error) {
+        dbg("owner_release_error", String(error));
+      }
+    }
     dropClaim();
     sessionFile = null;
     token = null;
+    ownerToken = null;
+    amOwner = false;
+    followerNotifiedFor = null;
   });
 
   // ---------------------------------------------------------------- 命令
@@ -448,9 +536,28 @@ export default function sessionGuard(pi: ExtensionAPI) {
     const conflicts = listConflicts();
     const legacy = legacyHistory();
     const legacyActive = legacyShadowActivity(file);
+    const roles = electOwner(file) as {
+      owner: { pid: number; updatedAt?: string } | null;
+      pointer: { pid: number; updatedAt?: string } | null;
+      writers: Array<{ claim: { pid: number } }>;
+      followers: Array<{ claim: { pid: number } }>;
+    };
+    const ownerRec = roles.owner ?? roles.pointer;
+    const role = amOwner
+      ? "owner（写者：持有本会话）"
+      : lastRoleFollow
+        ? "follower（只登记；本插件不拦输入）"
+        : "未选主";
     const parts = [
       `🛟 会话写者守卫（不复制历史，只查「谁在写」）`,
       `文件：${file}`,
+      `我的角色：${role}`,
+      `会话主人：${
+        ownerRec
+          ? `pid ${ownerRec.pid}${roles.owner ? "（活）" : "（指针已过期，下一个进程可接管）"}`
+          : "无（可接管）"
+      }`,
+      `跟随者：${roles.followers.length ? roles.followers.map((row) => `pid ${row.claim.pid}`).join("、") : "无"}`,
       `我的 claim：${claim ? `${claimPath(file)}（pid ${claim.pid}，心跳 ${Math.max(0, Math.round((Date.now() - Date.parse(claim.updatedAt)) / 1000))}s 前）` : "未登记"}`,
       `其他写者：${
         [

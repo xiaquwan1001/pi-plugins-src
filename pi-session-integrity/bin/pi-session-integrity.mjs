@@ -3,6 +3,7 @@
  * pi-session-integrity CLI —— 离线入口（不需要 pi 在跑）。
  *
  *   pi-session-integrity status [session]          本周期的 claim/其他写者/冲突快照
+ *   pi-session-integrity owner <session> [--json]   会话主人指针 + 写者/follower（给 hub 与排障用）
  *   pi-session-integrity scan <session> [--proc]   立即检测多写风险（claim + /proc 写 fd）
  *   pi-session-integrity claims                    列出所有 claim 心跳（含已失效）
  *   pi-session-integrity conflicts [--clean --older-than=N]
@@ -23,6 +24,7 @@ import {
   cleanConflicts,
   describeOthers,
   detectConflicts,
+  electOwner,
   inspect,
   legacyHistory,
   listClaims,
@@ -133,6 +135,40 @@ switch (cmd) {
   case "claims":
     printClaims();
     break;
+  case "owner": {
+    const file = needSession();
+    const roles = electOwner(file, { ...opts, selfPid: -1 });
+    if (flags.get("json")) {
+      console.log(
+        JSON.stringify(
+          {
+            sessionFile: path.resolve(file),
+            owner: roles.owner ? { pid: roles.owner.pid, alive: true, cwd: roles.owner.cwd, updatedAt: roles.owner.updatedAt } : null,
+            stalePointer: roles.pointer && !roles.owner ? { pid: roles.pointer.pid, updatedAt: roles.pointer.updatedAt } : null,
+            writers: roles.writers.map((row) => ({ pid: row.claim.pid, mode: row.claim.mode ?? "session", cwd: row.claim.cwd ?? null })),
+            followers: roles.followers.map((row) => ({ pid: row.claim.pid, cwd: row.claim.cwd ?? null })),
+          },
+          null,
+          2,
+        ),
+      );
+      process.exitCode = roles.owner ? 0 : roles.pointer ? 3 : 0;
+      break;
+    }
+    console.log(`文件：    ${path.resolve(file)}`);
+    console.log(`主人：    ${roles.owner ? `pid ${roles.owner.pid}（活，心跳 ${Math.max(0, Math.round((Date.now() - Date.parse(roles.owner.updatedAt)) / 1000))}s 前）` : "无"}`);
+    if (roles.pointer && !roles.owner) {
+      console.log(`死指针：  pid ${roles.pointer.pid}（心跳 ${roles.pointer.updatedAt ?? "?"}）—— 下一个进程可接管`);
+    }
+    console.log(
+      `写者 claim：${roles.writers.length ? roles.writers.map((row) => `pid ${row.claim.pid}`).join("、") : "无"}`,
+    );
+    console.log(
+      `跟随者：  ${roles.followers.length ? roles.followers.map((row) => `pid ${row.claim.pid}`).join("、") : "无"}`,
+    );
+    process.exitCode = roles.owner ? 0 : roles.pointer ? 3 : 0;
+    break;
+  }
   case "conflicts": {
     const clean = Boolean(flags.get("clean"));
     const days = Number(flags.get("older-than") ?? 14);
@@ -224,6 +260,7 @@ switch (cmd) {
         "  status [session]               claim 心跳 / 其他写者 / 冲突快照",
         "  scan <session> [--json]        立即检测多写风险（claim + /proc 写 fd；有硬信号退出码 2）",
         "  claims                         列出所有 claim 心跳（含已失效）",
+        "  owner <session> [--json]        会话主人指针 + 写者/follower（无主=0，死指针=3）",
         "  conflicts [--clean --older-than=N]  分歧点快照盘点/清理（默认只报告）",
         "  legacy [--purge]               0.3.0 遗留影子库盘点/清理（默认 dry-run）",
         "  audit [--json] [--root <dir>]  扫全部会话，列坏行/尾半行（只读，无恢复副本）",

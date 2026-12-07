@@ -36,7 +36,9 @@ case "$LANE" in l0|A|B|C|all) ;; *) echo "unknown lane: $LANE" >&2; exit 1 ;; es
 # A1 本 lane 边界：PLAN_DIR 内文件必须正好是预期清单（多出可疑件就红，防止计划目录长草）
 EXPECTED="$PLAN_DIR/PLAN.md
 $PLAN_DIR/gate.sh
+$PLAN_DIR/LANE-B.md
 $PLAN_DIR/evidence/RESULTS.md
+$PLAN_DIR/evidence/UPSTREAM-RESEARCH.md
 $PLAN_DIR/evidence/probe-multiwriter.mjs
 $PLAN_DIR/evidence/attach-writes.mjs
 $PLAN_DIR/evidence/forkscan.py
@@ -48,12 +50,27 @@ if [ "$actual" = "$(printf '%s\n' "$EXPECTED" | sort)" ]; then ok "A1 plan-scope
 # A1b 兄弟 lane 的脏文件：只报 INFO（pi-auto units 批次在并发进行），不算 FAIL
 sibling="$(git status --porcelain | awk '{print $2}' | grep -Ev "^${PLAN_DIR}/|^$|^pi-session-integrity/|^pi-hub-suite/" || true)"
 [ -n "$sibling" ] && say INFO "A1b sibling-dirty" "$(printf '%s' "$sibling" | grep -c .) 个文件（别的批次，未提交时正常）"
-bumped="$(git diff -U0 -- '*/package.json' | grep -E '^\+\s*"version"' || true)"
-if [ -z "$bumped" ]; then ok "A2 no-version-bump"; else bad "A2 no-version-bump" "$(printf '%s' "$bumped" | head -2 | tr '\n' ' ')"; fi
-# A3 本批目标（A/B lane 的边界）必须零改动：L0 只写 .pi/plans
-if [ -z "$(git status --porcelain -- pi-session-integrity pi-hub-suite 2>/dev/null)" ]; then
-  ok "A3 no-code-touched" "pi-session-integrity / pi-hub 零改动（A/B 未开工）"
-else bad "A3 no-code-touched" "$(git status --porcelain -- pi-session-integrity pi-hub-suite | head -3 | tr '\n' ' ')"; fi
+# A2 版本 bump 只许发生在 A lane 的包（pi-session-integrity），其它包一律退回
+outside_bump="$(git diff -U0 -- '*/package.json' | python3 -c '
+import re,sys
+cur=None
+for line in sys.stdin:
+    if line.startswith("+++ b/"): cur=line[6:].strip()
+    elif re.match(r"^\+\s*\"version\"", line) and cur and not cur.startswith("pi-session-integrity/"):
+        print(cur)
+' | sort -u | tr '\n' ' ')"
+if [ -z "$outside_bump" ]; then ok "A2 bump-only-A"; else bad "A2 bump-only-A" "$outside_bump"; fi
+langver="$(node -p "require('./pi-session-integrity/package.json').version" 2>/dev/null || true)"
+case "$langver" in
+  0.5.*) ok "A2b A-lane-version" "pi-session-integrity=$langver" ;;
+  *) bad "A2b A-lane-version" "A lane 应已 bump 到 0.5.x，实际 $langver" ;;
+esac
+# A3 lane 边界：A lane（pi-session-integrity）可以动；B lane（pi-hub-suite）归 pi-hub 的 agent，本仓一律不许动
+if [ -z "$(git status --porcelain -- pi-hub-suite 2>/dev/null)" ]; then
+  ok "A3 hub-untouched" "pi-hub-suite 零改动（B lane 由那边的 agent 做）"
+else bad "A3 hub-untouched" "$(git status --porcelain -- pi-hub-suite | head -3 | tr '\n' ' ')"; fi
+other_pkg="$(git status --porcelain -- pi-auto pi-mailbox pi-agent-handoff pi-undo context-meter web-search pi-file-write-guard pi-reload-queue | awk '{print $2}' | head -3 | tr '\n' ' ')"
+if [ -z "$other_pkg" ]; then ok "A3b other-packages-clean"; else say INFO "A3b other-packages-dirty" "别的批次的在途改动（不算本 lane）：$other_pkg"; fi
 # A4 计划目标包仍在生效位置（别对着退役包写计划）
 if grep -q 'pi-plugins/pi-session-integrity' "$HOME/.pi/agent/settings.json" 2>/dev/null; then
   ok "A4 target-installed" "settings.json 仍加载 pi-session-integrity"
@@ -118,6 +135,15 @@ fi
 log; if timeout -k 10 120 node --test "$PLAN_DIR/prototype/owner-elect.test.mjs" >/tmp/owner-gate/proto.log 2>&1; then
   ok "E6 owner-elect-prototype" "$(grep -m1 '# pass' /tmp/owner-gate/proto.log || grep -m1 'pass ' /tmp/owner-gate/proto.log)"
 else bad "E6 owner-elect-prototype" "选举原型测试红了：$(tail -3 /tmp/owner-gate/proto.log | tr '\n' ' ')"; fi
+
+# ------------------------------------------------------------------ S 分层自测（A lane）
+if [ "$FAST" = 1 ]; then skip "S1 integrity-tests" "--fast"
+elif timeout -k 10 600 node --test "pi-session-integrity/test/"*.test.mjs >/tmp/owner-gate/integrity.log 2>&1; then
+  ok "S1 integrity-tests" "$(grep -E '(pass|fail) [0-9]+' /tmp/owner-gate/integrity.log | tail -2 | tr '\n' ' ')"
+else bad "S1 integrity-tests" "$(grep -E '^# (pass|fail)|not ok' /tmp/owner-gate/integrity.log | head -3 | tr '\n' ' ')"; fi
+if node -e "import('./pi-session-integrity/extensions/session-guard.ts').then(m=>process.exit(typeof m.default==='function'?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
+  ok "S2 extension-imports" "extension ↔ core 契约版本一致"
+else bad "S2 extension-imports" "扩展 import 失败（契约版本/语法）"; fi
 
 # ------------------------------------------------------------------ 收口
 echo "-----"

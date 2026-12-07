@@ -1,7 +1,7 @@
 {
   "name": "pi-session-integrity",
-  "version": "0.4.1",
-  "description": "Multi-writer guard for Pi session files: claim heartbeats + /proc write-fd detection, one-shot divergence snapshot, refuse to join a session another live process is writing. No per-session copies, no locks.",
+  "version": "0.5.0",
+  "description": "Single-writer ownership for Pi session files: atomic owner pointer (first process wins) + claim heartbeats + /proc write-fd detection; followers register read-only intent; one-shot divergence snapshot. No per-session copies, no input hooks.",
   "keywords": [
     "pi",
     "pi-package",

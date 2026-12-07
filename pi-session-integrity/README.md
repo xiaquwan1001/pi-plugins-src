@@ -4,8 +4,26 @@
 可能被两个进程同时追加时**，才告警一次、留一份分歧点快照，并拒绝「切进别人正在写的会话」。
 
 ```bash
-pi install npm:pi-session-integrity    # 本仓 0.4.1（npm 上还是 0.4.0，待发布）；本机是从 ~/.pi/agent/settings.json 的 packages 加载
+pi install npm:pi-session-integrity    # 本仓 0.5.0（npm 上还是 0.4.0，待发布）；本机是从 ~/.pi/agent/settings.json 的 packages 加载
 ```
+
+## 0.5.0：主人指针（谁是「第一个认领者」）
+
+0.4 只能**看见**冲突；0.5 让「谁是主人」可判定：
+
+| 角色 | 怎么来 | 意味着什么 |
+|---|---|---|
+| **owner** | 启动时用 `O_CREAT\|O_EXCL` 抢到 `session-integrity/owners/<key>.owner.json`（pid + starttime + 心跳 TTL） | 这份会话的写者；每拍刷指针，shutdown 主动让位 |
+| **follower** | 抢不到，且指针指向一个活进程 | 只写一笔 `mode:"follower"` 的 claim 并提示一次；**不拦输入**，你发的消息照样会写文件 |
+| 死指针 | 进程不在 / starttime 不符 / 心跳过期 | 下一个进程可接管（`adopted=true`），不需要 `kill` 或删文件 |
+
+**为什么不是「从 claim 里挑最早的那个」**：claim 是*一进程一文件*（否则后来者会覆盖前者、冲突就看不见了），
+天然排不出「谁是第一个」；同一毫秒双启只能靠 pid 兜底，还依赖「双方都已写下 claim」的时间窗。指针是原子的。
+
+**诚实边界**：扩展没有持久化否决点（`ctx.sessionManager` 是 `ReadonlySessionManager`），
+且 pi **光 attach 就会追加** `thinking_level_change` / `model_change`。所以 follower 只是
+「登记 + 提示」，硬保证只能靠「别开第二个写者」：手机端走只读跟随（pi-hub attach）、
+或上游加只读 attach。要硬隔离，用 `/session-integrity-fork` 让位。
 
 ## 0.4.0 为什么把「影子副本」删了
 
@@ -87,7 +105,7 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
 ## 命令
 
 ```text
-/session-integrity                当前会话的写者状态（我的 claim / 其他活写者 / 冲突快照 / 旧影子库占用）
+/session-integrity                当前会话的写者状态（我的角色/主人/跟随者 / claim / 冲突快照 / 旧影子库占用）
 /session-integrity-check          立即检测：claim + /proc 写 fd + 空闲期增长/截短 + 会话文件体检
 /session-integrity-fork [--force] 让位：fork 到自己的新会话文件继续
 /session-integrity-conflicts [--clean --older-than=N]   分歧点快照盘点 / 清理（默认只报告）
@@ -104,6 +122,7 @@ CLI（不需要 pi 在跑）：
 pi-session-integrity status [session]         claim / 其他写者 / 冲突快照
 pi-session-integrity scan <session> [--json]  立即检测（有硬信号退出码 2）
 pi-session-integrity claims                   列出所有 claim 心跳（含失效）
+pi-session-integrity owner <session> [--json] 会话主人指针 + 写者/follower（无主 0，死指针 3）
 pi-session-integrity conflicts [--clean --older-than=N]
 pi-session-integrity legacy [--purge]
 pi-session-integrity audit [--json] [--root <dir>]
@@ -131,14 +150,15 @@ pi-session-integrity repair <session>
 对 `.mjs` **按文件名缓存、忽略 URL 查询串**，所以扩展改为加载 `<agentDir>/session-integrity/runtime/core-<sha1>.mjs`
 （内容寻址副本，只在内容变化时写一份，最多留 5 份）。契约版本不符时宁可报错（「先重启 pi」），不会半新半旧地跑。
 
-## 冻结面（外部消费者契约，`CORE_API_VERSION = 2`）
+## 冻结面（外部消费者契约，`CORE_API_VERSION = 3`）
 
 `core.mjs` 是纯函数库，扩展、CLI 与外部脚本共用一份实现：
 
 | 导出 | 契约 |
 |---|---|
-| `CORE_API_VERSION` | 当前 **2**；删/改名/改语义必须 +1（1 → 2 删除了 `sync`/`syncAll`/`restore`/`salvageFile`/`pruneShadows`） |
+| `CORE_API_VERSION` | 当前 **3**；删/改名/改语义必须 +1（2 → 3：`detectConflicts` 只把写者算硬信号，新增 owner/followers） |
 | `writeClaim/readClaim/clearClaim/listClaims/claimAlive/pruneStaleClaims` | claim 心跳（一进程一文件，token 只删自己） |
+| `tryClaimOwner/readOwner/refreshOwner/releaseOwner/ownerAlive/ownerPath/electOwner/claimIsWriter` | **主人指针**（0.5.0）：`owners/<key>.owner.json` 用 `O_EXCL` 建；follower 只登记、不算写者 |
 | `openWriters(file, opts)` | `/proc` 里以写方式打开该文件的活进程（不含自己；只读者不算） |
 | `detectConflicts(file, opts)` | `{risk, reasons, others, claim, size, foreignGrowth, truncated}`；`risk` 只认硬信号 |
 | `checkpointConflict(file, detection, opts)` | 一次性分歧点快照（同 episode 幂等） |

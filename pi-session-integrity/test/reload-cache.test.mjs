@@ -98,25 +98,31 @@ test("core.mjs 改了以后，重新加载扩展必须读到新文件（而不�
   const prev = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
   try {
-    // 1) 首次加载：core 契约版本 2 → 正常
+    // 契约版本从磁盘现读，不写死数字（0.5.0 起是 3）
+    const readVersion = () =>
+      Number(/export const CORE_API_VERSION = (\d+);/.exec(fs.readFileSync(coreFile, "utf8"))?.[1]);
+    const v0 = readVersion();
+    assert.ok(Number.isInteger(v0), "core.mjs 里应有 CORE_API_VERSION");
+
+    // 1) 首次加载：扩展与 core 同版本 → 正常
     const first = await import(extUrl(1));
     assert.equal(typeof first.default, "function");
 
-    // 2) 磁盘上的 core 改成版本 3（模拟「改了 core.mjs 后 reload」）：必须按新文件报错，而不是用缓存里的 2
+    // 2) 磁盘上的 core 改成 v0+1（模拟「改了 core.mjs 后 reload」）：必须按新文件报错，而不是用缓存里的 v0
     fs.writeFileSync(
       coreFile,
-      fs.readFileSync(coreFile, "utf8").replace("export const CORE_API_VERSION = 2;", "export const CORE_API_VERSION = 3;"),
+      fs.readFileSync(coreFile, "utf8").replace(`export const CORE_API_VERSION = ${v0};`, `export const CORE_API_VERSION = ${v0 + 1};`),
     );
     await assert.rejects(
       () => import(extUrl(2)),
-      /core\.mjs 与扩展不匹配（期望 CORE_API_VERSION=2，实际 3）/,
+      new RegExp(`core\\.mjs 与扩展不匹配（期望 CORE_API_VERSION=${v0}，实际 ${v0 + 1}）`),
       "reload 后拿到的还是旧 core（内容寻址没生效）",
     );
 
-    // 3) 改回版本 2：再加载一次又能起来（证明读的是磁盘内容，不是第一次的缓存）
+    // 3) 改回原版本：再加载一次又能起来（证明读的是磁盘内容，不是第一次的缓存）
     fs.writeFileSync(
       coreFile,
-      fs.readFileSync(coreFile, "utf8").replace("export const CORE_API_VERSION = 3;", "export const CORE_API_VERSION = 2;"),
+      fs.readFileSync(coreFile, "utf8").replace(`export const CORE_API_VERSION = ${v0 + 1};`, `export const CORE_API_VERSION = ${v0};`),
     );
     const third = await import(extUrl(3));
     assert.equal(typeof third.default, "function");

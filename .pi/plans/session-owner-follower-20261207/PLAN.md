@@ -1,6 +1,8 @@
 # PLAN: 会话「一个写者 + 多个只读跟随者」（认领制，减少并发分叉）
 
-> 状态：**只做了 L0（决策 + 证据 + 选举原型），A/B/C 三条实现 lane 未开工。**
+> 状态（2026-12-07 晚）：**A lane 已落地（pi-session-integrity 0.5.0，34/34 测试 + 真 pi 实测）**；
+> **B lane 已派给 pi-hub 的 agent（清单 `LANE-B.md`，经 pi-mailbox 投到 pid 3590903）**；
+> **C lane 调研完成 → 改口径**（见 `evidence/UPSTREAM-RESEARCH.md`：上游零维护者回应，最可能收口的是「打开前可取消事件」而不是只读 attach）。
 > 证据见 [`evidence/RESULTS.md`](./evidence/RESULTS.md)（全部可重跑）；选举原型见 [`prototype/`](./prototype/)（7/7 过）。
 > 立论与数字重跑：`bash .pi/plans/session-owner-follower-20261207/gate.sh`。
 
@@ -32,9 +34,9 @@
 
 | lane | 边界（文件互斥） | 交付 | gate | 依赖 | 资源槽 |
 |---|---|---|---|---|---|
-| **A** 认领 + follower 语义 | `pi-session-integrity/{core.mjs,extensions/,test/,README.md,CHANGELOG.md}` | ① owner 指针（`session-integrity/owners/<key>.owner.json`，`wx` 创建 + pid/starttime + 心跳 TTL）② `claim.mode:"owner"\|"follower"`，`detectConflicts` 只把 owner 与 `/proc` 写 fd 当硬信号 ③ `session_before_switch` 仍拒切「活写者」④ 告警文案改「对方在写：跟随 / 显式 fork」⑤ `bin` 加 `owner` 子命令（给 hub 与离线排障） | `npm test -w pi-session-integrity` + 新增选举/接管/误报用例 + 真 pi e2e + `gate.sh --lane A` | 无（独立可发 0.5.0） | 无（纯 Node，秒级） |
-| **B** hub attach 模式 | `~/pi-hub-suite/pi-hub/{src/pi-session.mjs,src/session-lock.mjs,src/pi-args.mjs,test/}` | 目标会话有**活 owner 且不是本 hub 自己的子进程**时不起 writer 子进程：① 转录 tail 会话文件（完整消息粒度）② 输入 `mailbox-send` 给 owner pid（steer）③ UI/接口明示「已转给桌面 pid X」④ owner 死后允许接管或显式 fork（原生 `/clone` 或 `forkSessionWithReplay` 重放） | `node test/smoke.mjs` + `test/lock-per-turn.mjs` + 真机一轮（桌面写、手机看到、手机输入进桌面上下文） | A 的 owner 指针协议（B 只读 claim 面，不 import 插件代码） | 无 |
-| **C** 上游只读 attach 提案 | `~/work/pi-upstream`（只做 patch 草案，不提交） | `pi --attach <session>`：载入 entries、`persist=false`、输入交给扩展/RPC 转发；`_rewriteFile` 改 temp+rename 让读者可 reopen | 草案 patch + 影响面清单；**不阻塞 A/B** | 用户裁定是否发上游 | 无 |
+| **A** 认领 + follower 语义 ✅ 已落地 0.5.0 | `pi-session-integrity/{core.mjs,extensions/,test/,README.md,CHANGELOG.md}` | ① owner 指针（`session-integrity/owners/<key>.owner.json`，`wx` 创建 + pid/starttime + 心跳 TTL）② `claim.mode:"owner"\|"follower"`，`detectConflicts` 只把 owner 与 `/proc` 写 fd 当硬信号 ③ `session_before_switch` 仍拒切「活写者」④ 告警文案改「对方在写：跟随 / 显式 fork」⑤ `bin` 加 `owner` 子命令（给 hub 与离线排障） | `npm test -w pi-session-integrity` + 新增选举/接管/误报用例 + 真 pi e2e + `gate.sh --lane A` | 无（独立可发 0.5.0） | 无（纯 Node，秒级） |
+| **B** hub attach 模式 ⏳ 已派单（`LANE-B.md`） | `~/pi-hub-suite/pi-hub/{src/pi-session.mjs,src/session-lock.mjs,src/pi-args.mjs,test/}` | 目标会话有**活 owner 且不是本 hub 自己的子进程**时不起 writer 子进程：① 转录 tail 会话文件（完整消息粒度）② 输入 `mailbox-send` 给 owner pid（steer）③ UI/接口明示「已转给桌面 pid X」④ owner 死后允许接管或显式 fork（原生 `/clone` 或 `forkSessionWithReplay` 重放） | `node test/smoke.mjs` + `test/lock-per-turn.mjs` + 真机一轮（桌面写、手机看到、手机输入进桌面上下文） | A 的 owner 指针协议（B 只读 claim 面，不 import 插件代码） | 无 |
+| **C** 上游提案 🔎 调研完，改做「打开前可取消事件」草案 | `~/work/pi-upstream`（只做 patch 草案，不提交） | `pi --attach <session>`：载入 entries、`persist=false`、输入交给扩展/RPC 转发；`_rewriteFile` 改 temp+rename 让读者可 reopen | 草案 patch + 影响面清单；**不阻塞 A/B** | 用户裁定是否发上游 | 无 |
 
 推荐顺序 **A → B**（C 单独立项）。B 才是把「手机=第二写者」彻底消掉的那一刀；A 是它的前提与通用语义。
 
@@ -66,11 +68,25 @@ PI_UPSTREAM_SRC=/tmp/fake-up bash .pi/plans/session-owner-follower-20261207/gate
 
 正常态：`bash .pi/plans/session-owner-follower-20261207/gate.sh` → PASS=14 FAIL=0 SKIP=0。
 
-## 5. 待人工裁定（唯一阻塞项）
+## 5. 裁定记录（2026-12-07，用户）
 
-- **D1** 只做 A（TUI 仍是「告警 + 拒切」），还是 A+B（hub 真正只读跟随）？默认建议 A+B。
-- **D2** follower 的诚实口径接受吗：**「不产回合、不写消息」但不保证不写元数据**（除非走 B/C）。
-- **D3** C（上游提案）发不发；不发就只在本机文档里留决议。
+- **D1 = A+B**：A 本批落地；B 通过 mailbox 派给 `pi-hub-suite` 的 agent（`LANE-B.md`）。
+- **D2 = 交给 B lane 的 agent 在 hub 侧定口径**（attach 模式的只读边界写进 hub 的 README/接口）。
+- **D3 = 先查上游 issue/PR 再决定**：已完成，见 `evidence/UPSTREAM-RESEARCH.md` 的判读 1–5。
+
+## 5b. A lane 实测（本机，2026-12-07）
+
+```
+# 第一个实例（真 pi --mode rpc --session <f>）
+pi-session-integrity owner <f> --json
+{"owner":{"pid":2173109,"alive":true,…},"writers":[{"pid":2173109,"mode":"session"}],"followers":[]}
+# 第二个实例（同一份文件）
+主人：pid 2173109（活，心跳 4s 前）  写者 claim：pid 2173109  跟随者：pid 2178358
+# 第二个实例自己的提示（extension_ui_request）
+跟随者登记：这份会话的主人是指标 pid 2173109…本插件只登记、**不拦输入** —— 你在这里发的消息仍会写进同一个文件并与主人分叉。
+```
+测试：`node --test pi-session-integrity/test/*.test.mjs` → **34 pass / 0 fail**（新增 8 项 owner 面）；
+gate：**PASS=17 FAIL=0 SKIP=0**。
 
 ## 6. 后续（不在本批）
 
