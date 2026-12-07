@@ -1,7 +1,7 @@
 # PLAN: 会话「一个写者 + 多个只读跟随者」（认领制，减少并发分叉）
 
 > 状态（2026-12-07 晚）：**A lane 已落地（pi-session-integrity 0.5.0，34/34 测试 + 真 pi 实测）**；
-> **B lane 已交付并验收（pi-hub 0.14.0：impl + attach + 真机 verify 全 PASS，`gate --lane all` FAILS=0；剩余 3 项已回派）**；
+> **B lane 已完成并独立验收（pi-hub `1532b59` / 0.14.0：impl + attach + 真机 verify 全 PASS，`gate --lane all` FAILS=0，P1-1 已修）**；
 > **C lane 调研完成 → 改口径**（见 `evidence/UPSTREAM-RESEARCH.md`：上游零维护者回应，最可能收口的是「打开前可取消事件」而不是只读 attach）。
 > 证据见 [`evidence/RESULTS.md`](./evidence/RESULTS.md)（全部可重跑）；选举原型见 [`prototype/`](./prototype/)（7/7 过）。
 > 立论与数字重跑：`bash .pi/plans/session-owner-follower-20261207/gate.sh`。
@@ -89,10 +89,28 @@ attach 判定 → 不 spawn → `POST /prompt` **202** + `inbox/<ownerPid>/*.jso
 `assistant_start → assistant_message → turn_end → settled`（无 token 增量）→ `kill -TERM` 外部 pi 后
 **1 s** 指针消失 → 之后 prompt 走 spawn 接管（`200 started`，新 writer 落盘）。
 
-遗留（已回派 hub 侧）：
-- **P1-1**：桌面刚开、**一句话没说**时 pi 不建 jsonl ⇒ `entry=null` ⇒ 拿不到 sessionFile 就跳过 readOwner ⇒ 仍双写（真缺口）。
-- **P1-2**：`pgrep -fa 'pi --mode rpc.*<id>'` 在本机恒 0（pi 启动改写 argv 为 `pi`）⇒ 判据换 presence + `/proc/<pid>/cwd`。
-- **Q4**：派单里的 `PI_HUB_LISTEN` 应为 `PI_HUB_HOST`（我方文档错误，已改）。
+收单（2026-12-07 22:4x，commit `1532b59`，我独立重跑，不看自报）：
+
+```
+gate --lane all            FAILS=0 SKIPS=0
+node test/owner-attach.mjs OWNER-ATTACH: OK (30 passed)   # 含 P1-1 新用例 + 坏样本自证
+node test/smoke.mjs        SMOKE: OK
+node test/lock-per-turn.mjs 5 pass, 0 fail
+hub 服务未重启              MainPID 1579286 / ActiveEnterTimestamp 21:15:58（早于本批）
+提交面                     14 files，只有本 lane 的 src/test/docs + .pi/plans/owner-attach/
+```
+
+三条遗留的处置：
+
+- **P1-1（真缺口）已修**：`entry=null` 时 `findSessionFileById()` 先扫 `owners/*.owner.json` 的 `sessionFile`、再扫
+  sessions 目录；`resolveTarget` 与 `POST /v1/sessions` 都走这个兜底。新单测「0 消息 + 活 owner ⇒ attached 不 spawn」
+  通过，且带「不存在的 id 必须返回 null（不许凭猜 attach）」的反向断言。
+- **P1-2 已改口径**：hub 侧 README/PLAN/gate 删掉 `pgrep -fa 'pi --mode rpc…'`，统一 `presence(sessionId)` +
+  `readlink /proc/<pid>/cwd` 并注明 argv 改写；本仓同步（`LANE-B.md`、`RESULTS E7`、gate `F7a/F7b`）。
+- **Q4 是我方文档错误**（`PI_HUB_LISTEN` → `PI_HUB_HOST`），不改代码。
+
+剩余人工门（不属本批）：`systemctl --user restart pi-hub` 才会让**现网 `:6768`** 用上 0.14.0。
+小瑕疵（对方仓，未改）：`REPORT.md` 首段仍写「29 断言」，实际 30（gate/单测读数为准）。
 
 ## 5b. A lane 实测（本机，2026-12-07）
 
