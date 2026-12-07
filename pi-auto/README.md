@@ -11,17 +11,27 @@ pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbo
 extensions/
   pi-auto.ts          唯一入口：子进程闸 + 装配 + 事件转接
 src/
-  kit/                纯 Node 公共件：路径/状态契约/投递(wake)/时长解析
-  policy/             纯策略：交接线判据 + 交接 brief（无状态、不认识 pi）
-  units/session/      开关(auto_switch//auto) + idle/错误轻推 + settle 编排
+  kit/                纯 Node 公共件：路径/状态契约/投递(wake)/时长解析/句柄(schedule)
+  policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder)
+  units/session/      开关(auto_switch//auto) + idle/错误轻推 + settle 编排（settle driver）
   units/timer/        auto_timer(/timer)
   units/bg/           auto_bg
-  units/night.ts      夜间提醒
+  units/night.ts      夜间提醒（clock driver：只排不定判据）
 ```
 
 分层是机检的（`npm test` 的结构用例 + 跨仓 `contract-check` C8）：`kit` 不 import 单元，
 `policy` 只 import `kit`，**单元之间零 import** —— 交叉需求由入口注入 port（投递、等待件计数、清场、
 `/handoff-new` 是否存在、底栏附加段）。
+
+### 条件触发提醒只有两层（不做「服务」层）
+
+`policy/reminder.ts` 声明判据与文案（`evaluateNight` / `evaluateHandoff`），driver 只负责**什么时候求值**：
+夜间是 clock（自持定时器，不依赖任何外部读数），交接线是 settle（只有 settle 事件里拿得到
+`ctx.getContextUsage()`，定时轮询无读数可读）。新增一条提醒 = 在 `reminders` 里加一条声明 + 指定 driver。
+
+判据的状态（`stage` / 冷却 / rearm / 当天日期键）仍各自拥有：policy 只返回 `patch` 与 `audit` 事件名，
+回写状态与落审计归 driver。交接的 `auto`（拼 brief 派 `/handoff-new`）不在这层——它本质是「换会话」
+且要 beforeSettle 排 → afterSettled 派的两阶段状态，留在 `units/session/settle.ts`。
 
 ## 能力
 

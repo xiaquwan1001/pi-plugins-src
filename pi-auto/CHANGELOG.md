@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **条件提醒判据层（不做「服务」层）**：新增 `src/policy/reminder.ts`，把「夜间收尾」与「交接线」两条提醒的
+  判据/文案/审计口径收在一处（`evaluateNight` / `evaluateHandoff` + `reminders` 注册表 + `evaluateReminders(driver, input)`）。
+  **没有统一驱动器，也不合并工具面**：两类条件的可求值时机不同（夜间是自持时钟，交接线只有 settle 事件里
+  拿得到 `ctx.getContextUsage()`），所以 driver 仍分开——`units/night.ts` 收成纯 clock driver，`settle.ts`
+  只凑事实/选通道/回写 `patch`。交接的 `auto` 分支（拼 brief 派 `/handoff-new`）按设计留在 settle：
+  它本质是换会话且要两阶段状态。`nightMinute` / `nextNightAt` / `nightText` 随判据搬到 policy（`contract.ts` 加导出）。
+  测试 43 → 47：driver 过滤、夜间「同一晚只响一次」、交接「到线/升级/冷却/重新武装/读数缺失」、手开会话只 notify 一次。
+
+- **句柄层 `src/kit/schedule.ts`**：`once` / `every` / `cancel` / `unref` —— timer / idle / nudge / night / bg
+  五种触发源的判据与状态不合并，只把「挂句柄 + 一律 `unref()` + 取消」收成一处；
+  `as unknown as { unref? }` 的 cast 从 7 处降到 1 处。
+
 - **修复：自唤醒必须带 `deliverAs`（2026-12-07 实踩）** —— pi 在 streaming 时收到不带 `streamingBehavior`
   的消息会抛 `Agent is already processing...`。`createWaker` 现在把 `deliverAs` 作为必填参数一路传到
   `pi.sendUserMessage(text, { deliverAs })`（timer/bg/idle 用 `steer`，交接用 `followUp`）。

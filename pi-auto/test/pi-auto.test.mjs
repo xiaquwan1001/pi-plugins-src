@@ -13,6 +13,9 @@ import {
 	coalesceMs,
 	createWaker,
 	errorNudgeText,
+	evaluateHandoff,
+	evaluateNight,
+	evaluateReminders,
 	formatLocal,
 	HANDOFF_DEFAULT_AT,
 	handoffCoolingDown,
@@ -36,9 +39,11 @@ import {
 	readJobs,
 	readTimers,
 	renewBrief,
+	reminderInput,
 	shellQuote,
 	statePath,
 	timersPath,
+	todayKey,
 } from "../src/contract.ts";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
@@ -314,6 +319,61 @@ test("交接判据：阈值默认 35、可 env 覆盖；stage 只到线才提醒
 	assert.equal(handoffStage(45, 35, 1), 2);
 	assert.equal(handoffCoolingDown(new Date().toISOString(), Date.now(), 60_000), true);
 	assert.equal(handoffCoolingDown(new Date(Date.now() - 120_000).toISOString(), Date.now(), 60_000), false);
+});
+
+test("条件提醒：driver 过滤——clock 只跑 night，settle 只跑 handoff", () => {
+	const at = new Date(2026, 0, 2, 23, 30);
+	const clock = evaluateReminders("clock", reminderInput({ now: at, keepAlive: true, cwd: "/p" }));
+	assert.equal(clock.length, 1);
+	assert.equal(clock[0].hit.id, "night");
+	const settle = evaluateReminders("settle", reminderInput({ now: at, keepAlive: true, percent: 80, handoffThreshold: 35 }));
+	assert.equal(settle.length, 1);
+	assert.equal(settle[0].hit.id, "handoff");
+});
+
+test("夜间提醒判据：只对开着的会话；同一晚只响一次（阴性对照：off / 已响过）", () => {
+	const at = new Date(2026, 0, 2, 23, 30);
+	// 阴性对照：开关关着不响
+	assert.equal(evaluateNight(reminderInput({ now: at, keepAlive: false, cwd: "/p" })).hit, undefined);
+	const first = evaluateNight(reminderInput({ now: at, keepAlive: true, cwd: "/p", nightDayKey: null }));
+	assert.equal(first.hit.hint, "wake");
+	assert.equal(first.hit.dedupeKey, `night:/p:${todayKey(at)}`);
+	// 阴性对照：同一晚已响过
+	const again = evaluateNight(reminderInput({ now: at, keepAlive: true, cwd: "/p", nightDayKey: todayKey(at) }));
+	assert.equal(again.hit, undefined);
+});
+
+test("交接提醒判据：到线才响、提醒过升级、冷却静默、掉线重新武装、读数缺失/off 不猜", () => {
+	const now = new Date();
+	const base = { now, keepAlive: true, cwd: "/p", percent: 40, handoffThreshold: 35, handoffMode: "remind" };
+	// 阴性对照：没到线
+	assert.equal(evaluateHandoff(reminderInput({ ...base, percent: 34 })).hit, undefined);
+	const first = evaluateHandoff(reminderInput(base));
+	assert.equal(first.hit.hint, "wake");
+	assert.equal(first.patch.handoffStage, 1);
+	assert.match(first.hit.text, /交接线/);
+	assert.equal(first.audit.kind, "handoff-nudge");
+	// 提醒过仍未交接 ⇒ 升级口径
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffReminders: 1 })).patch.handoffStage, 2);
+	// 冷却：刚交接完不再响，只留审计
+	const cooled = evaluateHandoff(reminderInput({ ...base, lastHandoffAt: new Date().toISOString(), handoffCooldownMs: 600_000 }));
+	assert.equal(cooled.hit, undefined);
+	assert.equal(cooled.audit.kind, "handoff-cooldown");
+	// 掉回阈值 −5 以下：回写阶段变更，不发声
+	const rearm = evaluateHandoff(reminderInput({ ...base, percent: 29, handoffStage: 2 }));
+	assert.equal(rearm.hit, undefined);
+	assert.deepEqual(rearm.patch, { handoffStage: 0, handoffReminders: 0 });
+	// 读数拿不到 / 面板关掉：不猜、不参与
+	assert.equal(evaluateHandoff(reminderInput({ ...base, percent: null })).hit, undefined);
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffMode: "off" })).hit, undefined);
+});
+
+test("手开会话到线：只 notify 一次（不注入消息），已提示过就静默", () => {
+	const now = new Date();
+	const first = evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35 }));
+	assert.equal(first.hit.hint, "notify");
+	assert.equal(first.audit.kind, "handoff-notify");
+	assert.equal(evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35, handoffStage: 1 })).hit, undefined);
 });
 
 test("mechanicalBrief / renewBrief：只写仓内可核实事实（指针/提交/工作树），共用一份采集", () => {

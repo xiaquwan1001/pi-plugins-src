@@ -8,18 +8,12 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, formatLocal } from "../../kit/paths.ts";
 import { mechanicalBrief } from "../../policy/handoff-brief.ts";
-import {
-	HANDOFF_COOLDOWN_MS,
-	HANDOFF_REARM_DROP,
-	handoffCoolingDown,
-	handoffMode,
-	handoffNotifyText,
-	handoffNudgeText,
-	handoffStage,
-	handoffThreshold,
-} from "../../policy/handoff-policy.ts";
-import { nudgeOnAbort } from "./idle.ts";
+import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold } from "../../policy/handoff-policy.ts";
+import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
+import type { ReminderOutcome } from "../../policy/reminder.ts";
 import { readState } from "../../kit/state.ts";
+import type { AutoState } from "../../kit/state.ts";
+import { nudgeOnAbort } from "./idle.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
 /** `agent_before_settle` 只看本轮结局（其余字段本插件不用）。 */
@@ -37,6 +31,35 @@ function handoffCooldownMs(): number {
 	// 注意：`Number("") === 0`。未设置环境变量时必须回落到默认 10 分钟，不能静默变成「无冷却」
 	const n = Number(raw);
 	return raw === "" || !Number.isFinite(n) || n < 0 ? HANDOFF_COOLDOWN_MS : n;
+}
+
+/** 交接提醒求值：判据/文案在 `policy/reminder.ts`，这里只凑事实。 */
+function handoffInput(state: AutoState, percent: number | null, keepAlive: boolean) {
+	return reminderInput({
+		now: new Date(),
+		keepAlive,
+		cwd: state.cwd,
+		percent,
+		handoffMode: handoffMode(),
+		handoffThreshold: handoffThreshold(),
+		handoffStage: state.handoffStage ?? 0,
+		handoffReminders: state.handoffReminders ?? 0,
+		lastHandoffAt: state.lastHandoffAt ?? null,
+		handoffCooldownMs: handoffCooldownMs(),
+	});
+}
+
+/** 落求值结果：状态补丁回写 + 审计（policy 只声明事件名，写盘归这里）。 */
+function applyHandoffOutcome(
+	rt: SessionRuntime,
+	ctx: ExtensionContext,
+	out: ReminderOutcome,
+	cwd: string,
+	extra: Record<string, string | number | boolean | null> = {},
+): void {
+	if (out.hit) rt.touch(ctx, { phase: "handoff", ...(out.patch ?? {}) });
+	else if (out.patch) rt.touch(ctx, out.patch);
+	if (out.audit) audit({ kind: out.audit.kind, ...(out.audit.detail ?? {}), ...extra, cwd });
 }
 
 export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: ExtensionContext): Promise<void> {
@@ -60,14 +83,14 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 		if (!now.keepAlive) {
 			// 手开会话：到线只提一句（不注入消息、不触发新一轮），同一条线只提醒一次
 			// 已经自己收工的不再提醒（off 之后 keepAlive=false，别在收工后弹一句「该交接了」）
-			if (hMode !== "off" && pct !== null && pct >= hAt && (now.handoffStage ?? 0) === 0) {
-				rt.touch(ctx, { handoffStage: 1, handoffReminders: 1 });
+			const out = evaluateHandoff(handoffInput(now, pct, false));
+			applyHandoffOutcome(rt, ctx, out, now.cwd);
+			if (out.hit?.hint === "notify") {
 				try {
-					ctx.ui?.notify?.(handoffNotifyText(pct, hAt), "info");
+					ctx.ui?.notify?.(out.hit.text, "info");
 				} catch {
 					/* print/json 模式没有 UI */
 				}
-				audit({ kind: "handoff-notify", percent: pct, threshold: hAt, cwd: now.cwd });
 			}
 			audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 			return;
@@ -85,48 +108,35 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 		}
 		const round = now.rounds + 1;
 		const cur = rt.touch(ctx, { rounds: round, phase: "settle" });
-		// 交接线：到线递一条提醒（提醒，不强制续轮）；auto 模式按仓内事实自动派 /handoff-new
-		if (hMode !== "off" && pct !== null) {
-			if (pct < hAt - HANDOFF_REARM_DROP && (cur.handoffStage ?? 0) > 0) {
-				rt.touch(ctx, { handoffStage: 0, handoffReminders: 0 });
-				audit({ kind: "handoff-rearm", percent: pct, threshold: hAt, cwd: cur.cwd });
-			}
-			const stage = handoffStage(pct, hAt, cur.handoffReminders ?? 0);
-			const cooldown = handoffCooldownMs();
-			if (stage > 0 && handoffCoolingDown(cur.lastHandoffAt, Date.now(), cooldown)) {
-				// 刚交接完（同一进程换会话）就别再提醒一次
-				audit({ kind: "handoff-cooldown", percent: pct, threshold: hAt, lastHandoffAt: cur.lastHandoffAt, cwd: cur.cwd });
-			} else if (stage > 0) {
-				const auto = hMode === "auto" && rt.handoffCommandAvailable();
-				rt.touch(ctx, {
-					phase: "handoff",
-					handoffStage: stage,
-					handoffReminders: (cur.handoffReminders ?? 0) + 1,
-					handoffPercent: pct,
-					lastHandoffAt: new Date().toISOString(),
+		// 交接线：到线递一条提醒（提醒，不强制续轮）。判据/文案在 policy/reminder.ts，这里只凑事实、
+		// 选通道；`auto`（换会话）留在本文件：它要 beforeSettle 排 brief → afterSettled 派命令的两阶段状态。
+		const out = evaluateHandoff(handoffInput(cur, pct, true));
+		const auto = hMode === "auto" && rt.handoffCommandAvailable() && Boolean(out.hit);
+		applyHandoffOutcome(rt, ctx, out, cur.cwd, out.hit ? { auto, round } : {});
+		if (out.hit) {
+			// hit 只在 percent 非 null 时出现（policy 保证），这里取同一份 detail 避免再猜
+			const hitPct = Number(out.hit.detail?.percent ?? pct);
+			const stage = Number(out.hit.detail?.stage ?? 1);
+			rt.clearIdle();
+			rt.nudgeAttempts = 0;
+			if (auto) {
+				// 直接自动化交接：brief 由插件按仓内事实拼，settle 后派 /handoff-new，不需要模型再跑一轮
+				rt.pendingHandoff = {
+					kind: "auto",
+					text: mechanicalBrief(ctx.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", hitPct, hAt),
+				};
+				audit({
+					kind: "handoff-auto-pending",
+					percent: hitPct,
+					threshold: hAt,
+					stage,
+					briefBytes: Buffer.byteLength(rt.pendingHandoff.text, "utf8"),
 				});
-				rt.clearIdle();
-				rt.nudgeAttempts = 0;
-				audit({ kind: "handoff-nudge", percent: pct, threshold: hAt, stage, mode: hMode, auto, round, cwd: cur.cwd });
-				if (auto) {
-					// 直接自动化交接：brief 由插件按仓内事实拼，settle 后派 /handoff-new，不需要模型再跑一轮
-					rt.pendingHandoff = {
-						kind: "auto",
-						text: mechanicalBrief(ctx.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", pct, hAt),
-					};
-					audit({
-						kind: "handoff-auto-pending",
-						percent: pct,
-						threshold: hAt,
-						stage,
-						briefBytes: Buffer.byteLength(rt.pendingHandoff.text, "utf8"),
-					});
-					return;
-				}
-				// handoff 要等这一轮干完才交接：steer 会在下一窗口插进来，等于让 agent 半途扔下手上的活去写 brief。
-				rt.wake({ text: handoffNudgeText(pct, hAt, stage), cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
 				return;
 			}
+			// handoff 要等这一轮干完才交接：steer 会在下一窗口插进来，等于让 agent 半途扔下手上的活去写 brief。
+			rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
+			return;
 		}
 		// 有排着的计时器/后台命令 ⇒ 它们到点会叫醒，不再叠一次 idle 轻推
 		const waiting = rt.pending();

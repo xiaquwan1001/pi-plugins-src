@@ -9,6 +9,7 @@ export * from "./kit/wake.ts";
 export * from "./kit/duration.ts";
 export * from "./policy/handoff-policy.ts";
 export * from "./policy/handoff-brief.ts";
+export * from "./policy/reminder.ts";
 export * from "./units/session/idle.ts";
 export * from "./units/timer/store.ts";
 export * from "./units/bg/store.ts";
