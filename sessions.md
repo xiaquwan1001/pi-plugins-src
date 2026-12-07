@@ -1,16 +1,16 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-07 13:20（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-07 14:31（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 384 | 2026-12-07 |
-| pi-wechat-gateway | 33 | 2026-12-06 |
+| pi-agent-handoff | 388 | 2026-12-07 |
+| pi-wechat-gateway | 34 | 2026-12-07 |
 | pi-context-readout | 23 | 2026-12-06 |
-| pi-file-write-guard | 58 | 2026-12-06 |
+| pi-file-write-guard | 57 | 2026-12-06 |
 | pi-web-search-local | 45 | 2026-12-07 |
 | pi-mailbox | 54 | 2026-12-07 |
 | pi-auto | 152 | 2026-12-07 |

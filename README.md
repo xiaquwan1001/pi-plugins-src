@@ -48,12 +48,14 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 - `.pi` — 本目录的 pi 项目元数据
 - `README.md` — 生成产物：总表 + 来源分类 + 加载顺序
 - `archive` — 归档区（只读留档，不是插件；索引见 archive/README.md）
+- `bin` — （未写说明）
 - `build.py` — 本文件生成器（registry.tsv -> README.md / sessions.md）
 - `node_modules` — （未写说明）
 - `package-lock.json` — （未写说明）
 - `package.json` — （未写说明）
 - `pi-budget` — 兼容软链 -> ~/host-budget（宿主机资源调度，2026-12-05 迁出，非插件）
 - `registry.tsv` — 注册表 SSOT
+- `scripts` — （未写说明）
 - `sessions.md` — 生成产物：按项目分组的会话清单
 - `tsconfig.json` — 全仓 TS 面：根 typecheck 入口（各包 tsconfig.json 只改 include）
 

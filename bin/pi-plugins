@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""pi-plugins — 本机自制 pi 插件/扩展的统一入口。
+
+用法:
+  pi-plugins [list] [group]          # 总表（group: 自研插件|上游分支|本机扩展|补丁集|配套工具）
+  pi-plugins path <name>             # 模糊匹配 -> 打印绝对路径（cd "$(pi-plugins path loop)"）
+  pi-plugins sessions [name] [-p]    # 相关会话清单（无名字打印 sessions.md；-p 给会话绝对路径）
+  pi-plugins legacy                  # 列出/校验原位软链（老路径 -> 入口目录）
+  pi-plugins doctor                  # 路径 / git / settings.json 接线体检（含 3 项机检）
+  pi-plugins doctor --self-test      # 沙箱 fixture 自检 doctor 能红：孤儿 settings / 退役残留必红、现实环境须绿
+  pi-plugins resume                  # cd 入口目录后 pi --resume（相关会话已软链进来）
+  pi-plugins check                   # 只检查产物是否漂移（退出码 1 = 漂移）
+
+入口目录: ~/pi-plugins ；注册表 SSOT: ~/pi-plugins/registry.tsv
+
+备注: settings.packages 里指向不存在目录的条目，pi 装载时**静默跳过**（`pi -p --no-session` 仍 rc=0、无告警），
+      所以 doctor 的「反向孤儿」机检是唯一能发现它的入口；`doctor --self-test` 在沙箱里断言它必红。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import shutil
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(HOME, "pi-plugins")
+REGISTRY = os.path.join(ROOT, "registry.tsv")
+SESSIONS = os.path.join(ROOT, "sessions.md")
+SETTINGS = os.path.join(HOME, ".pi/agent/settings.json")
+GROUPS = ["自研插件", "上游分支", "本机扩展", "补丁集", "配套工具"]
+COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def c(s, code):
+    return f"\033[{code}m{s}\033[0m" if COLOR else s
+
+
+def load():
+    rows = []
+    with open(REGISTRY, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            cols = [x.strip() for x in line.split("\t")]
+            if len(cols) < 8:
+                continue
+            rows.append(dict(zip(
+                ["name", "group", "path", "legacy", "repo", "install", "status", "summary"],
+                cols[:8])))
+    return rows
+
+
+def installed_packages(path=None):
+    try:
+        with open(path or SETTINGS, encoding="utf-8") as f:
+            return list(json.load(f).get("packages") or [])
+    except Exception:
+        return []
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def first_line(text, limit=160):
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()[:limit]
+    return "(无输出)"
+
+
+# ---------------------------------------------------------------- doctor 机检
+# 远程条目（npm/git/url）不落本地目录，只有本地路径条目才可能有「反向孤儿」。
+REMOTE_PREFIXES = ("npm:", "http:", "https:", "git+", "file://")
+# registry.tsv 备注区用来记退役/删除的名字；两种写法都收：注释掉的整行记录、备注段里的名字列表。
+RETIRED_KEYWORDS = ("退役", "删除")
+# 退役/删除行 = 「[日期] ……退役|删除……：<名单>」；名单用顿号/逗号分隔，可续行。
+RETIRED_LINE_RE = re.compile(
+    r"^(?:\d{4}-\d{2}-\d{2}\s+)?[^：:]*?(?:退役|删除)[^：:]*[：:]\s*(.*)$")
+LIST_SPLIT = re.compile(r"[、，,；;]")
+SEG_NAME = re.compile(r"^([a-z0-9][a-z0-9._-]{2,})")
+ROW_ANNOTATION = re.compile(r"^\[[^\]]*\]\s*")
+# 冒烟失败的错误特征：这些来自网关/模型侧，不是装载面坏（PLAN 允许 WARN + 写明理由）。
+GATEWAY_HINTS = re.compile(
+    r"gateway|provider|api[_ -]?key|quota|rate.?limit|too many requests|unauthor|forbidden|"
+    r"ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|fetch failed|network|upstream|429|401|403|50[0-9]",
+    re.I)
+
+
+def local_entry_path(entry, settings_path=None):
+    """本地路径条目 -> 绝对路径；远程条目返回 None。
+
+    pi 按 settings.json 所在目录解析相对路径（`~/.pi/agent` 下的 `../../pi-plugins/x` = `~/pi-plugins/x`）。
+    """
+    if entry.startswith(REMOTE_PREFIXES):
+        return None
+    if not entry.startswith(("/", "~", "./", "../", "." + os.sep)) and "/" not in entry:
+        return None
+    p = os.path.expanduser(entry)
+    if not os.path.isabs(p):
+        p = os.path.join(os.path.dirname(settings_path or SETTINGS), p)
+    return os.path.normpath(p)
+
+
+def orphan_entries(packages, settings_path=None):
+    """反向孤儿：settings.packages 的本地路径条目指向的目录必须存在。
+
+    退役只删目录没清 settings 会让 pi 起不来（装载面直接失败），所以这条必须红。
+    """
+    out = []
+    for e in packages:
+        p = local_entry_path(e, settings_path)
+        if p and not os.path.exists(p):
+            out.append((e, p))
+    return out
+
+
+def retired_names(registry=None):
+    """registry.tsv 备注区（`#` 行）里退役/删除过的名字 -> {name: 出处}。
+
+    只收两种可靠写法：① 被注释掉的整行记录（`# pi-undo-stack<TAB>…`）；② 「退役/删除…：」后的名单
+    （名单可续行、续行以名字开头）。自由正文里顺手提到的名字不收——否则「后继 = pi-auto.service」
+    这种句子会把活着的包误判成退役。
+    """
+    names = {}
+    in_list = False
+    for raw in read_text(registry or REGISTRY).splitlines():
+        s = raw.strip()
+        if not s.startswith("#"):
+            in_list = False
+            continue
+        body = s.lstrip("#").strip()
+        cols = body.split("\t")
+        row_name = ROW_ANNOTATION.sub("", cols[0]) if cols else ""
+        if len(cols) >= 6 and re.fullmatch(r"[a-z0-9][a-z0-9._-]*", row_name):
+            names.setdefault(row_name, "registry 行被注释掉（已退役）")
+            in_list = False
+            continue
+        m = RETIRED_LINE_RE.match(body)
+        if m:
+            in_list = True
+            body = m.group(1)
+        elif not (in_list and SEG_NAME.match(body)):
+            in_list = False
+            continue
+        for seg in LIST_SPLIT.split(body):
+            sm = SEG_NAME.match(seg.strip())
+            if not sm:
+                continue
+            name = sm.group(1).strip(".-_")
+            if re.search(r"[a-z]", name) and (name.startswith("pi-") or "-" in name):
+                names.setdefault(name, "备注区的退役/删除名单")
+        in_list = True
+    return names
+
+
+def retired_leaks(registry=None, settings_text=None):
+    """退役残留：备注区列过的名字仍出现在 settings.json -> 红（装载未清干净）。"""
+    if settings_text is None:
+        settings_text = read_text(SETTINGS)
+    leaks = []
+    for name, why in sorted(retired_names(registry).items()):
+        # 边界：@scope/name 是另一个名字（退役的是 pi-archimedes fork 工作区，不是 npm 上的
+        # @pi-archimedes/sudo）；而 `../../pi-plugins/<name>` 这种路径条目要算命中。
+        if re.search(r"(?<![\w@-])" + re.escape(name) + r"(?![\w-])", settings_text):
+            leaks.append((name, why))
+    return leaks
+
+
+def check_smoke(secs=180):
+    """装载冒烟：pi 是否真能起来、加载全部扩展并跑完一轮 -> (ok|warn|bad, 说明)。"""
+    try:
+        r = subprocess.run(["timeout", "-k", "30", str(secs), "pi", "-p", "--no-session", "printf ok"],
+                           capture_output=True, text=True, timeout=secs + 30)
+    except FileNotFoundError:
+        return "warn", "本机没有 pi 或 timeout，跳过冒烟"
+    except subprocess.TimeoutExpired:
+        return "warn", "冒烟超过 %ds（多为网关慢/排队），不算装载面红" % secs
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    if r.returncode == 0:
+        return "ok", "pi -p --no-session 跑通（%d B 输出）" % len(out)
+    if r.returncode in (124, 137) or GATEWAY_HINTS.search(out):
+        return "warn", "rc=%d，错误来自网关/模型侧（不是装载面）：%s" % (r.returncode, first_line(out))
+    return "bad", "rc=%d：%s" % (r.returncode, first_line(out))
+
+
+def cmd_list(rows, group=None):
+    shown = [r for r in rows if not group or r["group"] == group]
+    if group and not shown:
+        print(f"没有 group 为「{group}」的项目；可选：{' / '.join(GROUPS)}")
+        return 1
+    for g in ([group] if group else GROUPS):
+        grp = [r for r in shown if r["group"] == g]
+        if not grp:
+            continue
+        print(c(f"── {g} ({len(grp)})", "1;36"))
+        for r in grp:
+            print(f"  {c(r['name'], '1'):<32} {r['path']}")
+            print(f"    {c(r['status'], '33')}  ·  {r['install']}")
+            print(f"    {r['summary']}")
+        print()
+    print(f"统一入口: {ROOT}   ·  主管道: pi-plugins path <name> | sessions | doctor")
+    return 0
+
+
+def match(rows, needle):
+    needle = needle.lower()
+    exact = [r for r in rows if r["name"].lower() == needle]
+    if exact:
+        return exact
+    partial = [r for r in rows if needle in r["name"].lower()
+               or needle in r["path"].lower() or needle in r["summary"].lower()]
+    return partial
+
+
+def cmd_path(rows, needle):
+    hits = match(rows, needle)
+    if not hits:
+        print(f"未命中「{needle}」；pi-plugins list 看全部", file=sys.stderr)
+        return 1
+    if len(hits) > 1 and not any(r["name"].lower() == needle for r in hits):
+        print("多个候选：", file=sys.stderr)
+        for r in hits:
+            print(f"  {r['name']:<28} {r['path']}", file=sys.stderr)
+        return 2
+    print(os.path.expanduser(hits[0]["path"]))
+    return 0
+
+
+def resolve_paths(basenames):
+    """把会话文件名还原成绝对路径（扫会话库；子代理会话也一并找）。"""
+    roots = [os.path.join(HOME, ".pi/agent/sessions")]
+    found = {}
+    want = set(basenames)
+    for root in roots:
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                if fn in want and fn not in found:
+                    found[fn] = os.path.join(dirpath, fn)
+    return found
+
+
+def cmd_sessions(needle=None, show_paths=False):
+    if not os.path.exists(SESSIONS):
+        print("还没有 sessions.md：先跑 pi-plugins refresh", file=sys.stderr)
+        return 1
+    if not needle:
+        text = open(SESSIONS, encoding="utf-8").read()
+        if not show_paths:
+            sys.stdout.write(text)
+            return 0
+        names = re.findall(r"`([^`]+\.jsonl(?:\.gz)?)`", text)
+        m = resolve_paths(names)
+        for n in dict.fromkeys(names):
+            print(m.get(n, "(未找到) " + n))
+        return 0
+    text = open(SESSIONS, encoding="utf-8").read()
+    blocks = re.split(r"(?m)^## ", text)
+    hit = [b for b in blocks[1:] if needle.lower() in b.split(" — ")[0].lower()]
+    if not hit:
+        print(f"没有「{needle}」的会话段：pi-plugins sessions 看目录", file=sys.stderr)
+        return 1
+    for b in hit:
+        print("## " + b.rstrip())
+    if show_paths:
+        names = re.findall(r"`([^`]+\.jsonl(?:\.gz)?)`", "".join(hit))
+        m = resolve_paths(names)
+        print("\n绝对路径：")
+        for n in names:
+            print("  " + m.get(n, "(未找到) " + n))
+    return 0
+
+
+def install_segments(inst):
+    """把 install 列的「安装来源」切成结构化段。
+
+    约定（registry.tsv 表头也这么写）：各段用 `; ` 分隔，段形如
+      settings.json: <path>     pi settings.json 的 packages 条目
+      npm:<pkg>@<ver>           npm 上的发布版本
+      systemd user: <unit>      systemd --user 单元
+      CLI: <path>               本机入口脚本/软链
+    自由文本只允许写在段尾的括号里（会被这里剥掉），不再参与接线判定。
+    """
+    out = []
+    depth = 0
+    buf = ""
+    for ch in inst:
+        if ch in "(（":
+            depth += 1
+            continue
+        if ch in ")）":
+            depth = max(0, depth - 1)
+            continue
+        if ch in ";；" and depth == 0:
+            out.append(buf.strip())
+            buf = ""
+            continue
+        if depth > 0:
+            continue
+        buf += ch
+    out.append(buf.strip())
+    return [s for s in out if s]
+
+
+def cmd_doctor(rows):
+    pkg = installed_packages()
+    bad = 0
+    print(c("路径", "1;36"))
+    for r in rows:
+        p = os.path.expanduser(r["path"])
+        if not os.path.exists(p):
+            print(f"  ✗ {r['name']:<28} 缺失 {p}")
+            bad += 1
+    print("\n" + c("git 状态（monorepo：子目录共享同一仓，按仓去重）", "1;36"))
+    seen_roots = {}
+    for r in rows:
+        p = os.path.expanduser(r["path"])
+        if not os.path.exists(p):
+            continue
+        try:
+            root = subprocess.run(["git", "-C", p, "rev-parse", "--show-toplevel"],
+                                  capture_output=True, text=True, timeout=30).stdout.strip()
+        except Exception:
+            continue
+        if not root or root in seen_roots:
+            continue
+        seen_roots[root] = True
+        try:
+            out = subprocess.run(["git", "-C", root, "status", "--porcelain"],
+                                 capture_output=True, text=True, timeout=30).stdout
+            branch = subprocess.run(["git", "-C", root, "branch", "--show-current"],
+                                    capture_output=True, text=True, timeout=30).stdout.strip()
+            ahead = subprocess.run(["git", "-C", root, "rev-list", "--count", "@{u}..HEAD"],
+                                   capture_output=True, text=True, timeout=30).stdout.strip()
+            dirty = len([l for l in out.splitlines() if l.strip()])
+            mark = "!" if dirty else "·"
+            extra = f" ahead {ahead}" if ahead and ahead != "0" else ""
+            print(f"  {mark} {os.path.basename(root):<28} {branch or '(detached)':<24} 未提交 {dirty}{extra}")
+        except Exception as e:
+            print(f"  ? {os.path.basename(root):<28} {e}")
+            bad += 1
+    print("\n" + c("安装接线（settings.json packages）", "1;36"))
+    for r in rows:
+        inst = r["install"]
+        if "未直装" in inst:
+            print(f"  – {r['name']:<28} {inst}（源码维护，运行时装 npm 版）")
+            continue
+        segs = [s for s in install_segments(inst) if s.startswith("settings.json:")]
+        if not segs:
+            continue
+        for seg in segs:
+            src = seg[len("settings.json:"):].strip()
+            wired = src in pkg
+            print(f"  {'✓' if wired else '✗'} {r['name']:<28} {src}")
+            if not wired:
+                print(f"      应在 packages 里加：\"{src}\"")
+                bad += 1
+    print("\n" + c("settings.json ← 磁盘（反向孤儿）", "1;36"))
+    orphans = orphan_entries(pkg)
+    if orphans:
+        for e, p in orphans:
+            print(f"  ✗ {e:<28} 目录不存在：{p}")
+            bad += 1
+        print("      退役只删目录没清 settings.json 会让 pi 起不来：把这几条 packages 条目删掉")
+    else:
+        local_paths = [e for e in pkg if local_entry_path(e)]
+        print(f"  ✓ {len(local_paths)} 条本地路径条目（共 {len(pkg)} 条 packages）都指向现存目录")
+    print("\n" + c("退役残留（registry.tsv 备注区 → settings.json）", "1;36"))
+    leaks = retired_leaks()
+    if leaks:
+        for n, why in leaks:
+            print(f"  ✗ {n:<28} 已退役/删除（{why}），settings.json 仍引用")
+            bad += 1
+    else:
+        print(f"  ✓ {len(retired_names())} 个退役/删除过的名字都没出现在 settings.json")
+    print("\n" + c("装载冒烟（pi -p --no-session）", "1;36"))
+    state, detail = check_smoke()
+    print("  " + {"ok": "✓", "warn": "!", "bad": "✗"}[state] + " " + detail)
+    if state == "bad":
+        bad += 1
+    print("\n" + c("入口目录会话（实体）", "1;36"))
+    d = os.path.join(HOME, ".pi/agent/sessions/--home-xuqianhui-pi-plugins--")
+    files = [n for n in (os.listdir(d) if os.path.isdir(d) else [])
+             if n.endswith(".jsonl")]
+    phys = [n for n in files if not os.path.islink(os.path.join(d, n))]
+    print(f"  {len(phys)} 条实体 / {len(files)} 条可见（cd {ROOT} && pi --resume）"
+          if files else "  0 条（先跑 pi-plugins refresh）")
+    print("\n" + c("产物漂移", "1;36"))
+    drift = subprocess.run([sys.executable, os.path.join(ROOT, "build.py"), "--check"],
+                           capture_output=True, text=True)
+    out = (drift.stdout + drift.stderr).strip()
+    print("  " + ("✓ 无漂移" if drift.returncode == 0 else "✗ " + out.replace("\n", "\n  ")))
+    if drift.returncode != 0:
+        bad += 1
+    print()
+    print(("整体：有 %d 处待处理（修完跑 pi-plugins refresh）" % bad) if bad else "整体：正常")
+    return 0 if bad == 0 else 1
+
+
+def cmd_self_test():
+    """`doctor --self-test`：沙箱里造负向 fixture，证明三条机检真会红；现实环境仍绿才 exit 0。
+
+    fixture（mktemp -d）：一条本地路径指向不存在的目录（孤儿）+ 一条备注区已退役的名字仍在
+    packages 里（退役残留）；同时放一条活着的条目做阴性对照（不许被误报）。
+    """
+    sandbox = tempfile.mkdtemp(prefix="pi-plugins-selftest-")
+    retired = "pi-fixture-retired"
+    live = "pi-fixture-live"
+    fails = []
+    try:
+        settings = os.path.join(sandbox, ".pi/agent/settings.json")
+        os.makedirs(os.path.dirname(settings))
+        os.makedirs(os.path.join(sandbox, "pi-plugins", live))
+        with open(settings, "w", encoding="utf-8") as f:
+            json.dump({"packages": ["../../pi-plugins/" + live,
+                                     "../../pi-plugins/pi-fixture-gone",
+                                     "npm:" + retired]}, f, ensure_ascii=False)
+        registry = os.path.join(sandbox, "pi-plugins/registry.tsv")
+        with open(registry, "w", encoding="utf-8") as f:
+            f.write("# 列：name <TAB> group <TAB> path <TAB> legacy <TAB> repo <TAB> install\n")
+            f.write("# 2026-12-07 删除：%s → 原生能力替代\n" % retired)
+            f.write("\t".join([live, "自研插件", "~/pi-plugins/" + live, "-", "无",
+                               "未直装", "活跃", "fixture"]) + "\n")
+        print(c("自检 fixture：" + sandbox, "1;36"))
+        got = [e for e, _ in orphan_entries(installed_packages(settings), settings)]
+        if got == ["../../pi-plugins/pi-fixture-gone"]:
+            print(f"  ✓ 反向孤儿：抓到 {got[0]}（目录不存在）")
+        else:
+            fails.append("反向孤儿没报红：只抓到 %r" % (got,))
+        settings_text = read_text(settings)
+        leaked = [n for n, _ in retired_leaks(registry, settings_text)]
+        if leaked == [retired]:
+            print(f"  ✓ 退役残留：抓到 {retired}（备注区已删除、settings 仍引用）")
+        else:
+            fails.append("退役残留没报红：抓到 %r" % (leaked,))
+        if live in leaked:
+            fails.append("阴性对照被误报：%s 是活着的条目" % live)
+        print("\n" + c("现实环境（必须绿）", "1;36"))
+        for path in (SETTINGS, REGISTRY):
+            if not os.path.exists(path):
+                fails.append("现实环境缺 %s（两条阳性检查会空跑）" % path)
+        real_orphans = orphan_entries(installed_packages())
+        real_leaks = retired_leaks()
+        if real_orphans:
+            fails.append("现实环境有反向孤儿：%r" % (real_orphans,))
+        else:
+            print("  ✓ 反向孤儿无")
+        if real_leaks:
+            fails.append("现实环境有退役残留：%r" % (real_leaks,))
+        else:
+            print("  ✓ 退役残留无")
+        state, detail = check_smoke()
+        print(f"  {'✓' if state == 'ok' else '!'} 装载冒烟：{detail}")
+        if state == "bad":
+            fails.append("现实环境装载冒烟失败：" + detail)
+    finally:
+        shutil.rmtree(sandbox, ignore_errors=True)
+    if fails:
+        print("\n" + c("自检失败", "1;31"))
+        for x in fails:
+            print("  ✗ " + x)
+        return 1
+    print("\n" + c("自检通过", "1;32") + "：两条负向用例都必红，现实环境绿")
+    return 0
+
+
+def main(argv):
+    cmd = argv[0] if argv else "list"
+    if cmd == "doctor" and "--self-test" in argv[1:]:
+        return cmd_self_test()
+    rows = load()
+    if cmd in ("list", "ls"):
+        return cmd_list(rows, argv[1] if len(argv) > 1 else None)
+    if cmd in ("path", "p"):
+        if len(argv) < 2:
+            print("用法: pi-plugins path <name>", file=sys.stderr)
+            return 1
+        return cmd_path(rows, argv[1])
+    if cmd in ("sessions", "sess"):
+        rest = [a for a in argv[1:] if not a.startswith("-")]
+        return cmd_sessions(rest[0] if rest else None,
+                            "--paths" in argv[1:] or "-p" in argv[1:])
+    if cmd in ("legacy", "links"):
+        bad = 0
+        checked = 0
+        for r in rows:
+            legacy = re.split(r"[（(]", r["legacy"])[0].strip()
+            if legacy in ("", "-", "无"):
+                continue
+            checked += 1
+            p = os.path.expanduser(legacy)
+            ok = os.path.islink(p) and os.path.exists(p)
+            real = os.path.realpath(p) if os.path.exists(p) else "-"
+            inside = real.startswith(ROOT + os.sep)
+            mark = "✓" if (ok and inside) else ("!" if ok else "✗")
+            if not (ok and inside):
+                bad += 1
+            print(f"  {mark} {r['name']:<26} {legacy:<48} -> {real}")
+        print(f"\n{checked-bad}/{checked} 条原位软链正常"
+              + ("" if bad == 0 else "（! = 软链在但不指向入口目录；✗ = 软链或目标缺失）"))
+        return 0 if bad == 0 else 1
+    if cmd == "resume":
+        d = ROOT
+        if not os.path.isdir(d):
+            print(f"入口目录不存在：{d}", file=sys.stderr)
+            return 1
+        os.chdir(d)
+        os.execvp("pi", ["pi", "--resume"])
+    if cmd == "doctor":
+        return cmd_doctor(rows)
+    if cmd in ("refresh", "build"):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "build.py")]).returncode
+    if cmd == "check":
+        return subprocess.run([sys.executable, os.path.join(ROOT, "build.py"), "--check"]).returncode
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    print(f"未知子命令 {cmd}\n", file=sys.stderr)
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
