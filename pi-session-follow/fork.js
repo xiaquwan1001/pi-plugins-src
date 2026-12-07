@@ -1,10 +1,10 @@
 /**
  * 「从当前 leaf 复制一份新会话继续」的实现（pi 扩展 ctx.fork 的薄封装）。
  *
- * 2026-12-06 从 `pi-session-fork` 0.1.0（已退役）并入：fork 是**会话复制**能力，
- * 与「谁持有会话锁」无关；但唯一在用的调用方就是本包的冲突处理
- * （`/session-lock-fork`，含 `--auto`），独立 `/fork-session` 命令由 pi 原生 `/clone`
- * （`ctx.fork` position `"at"`）覆盖，所以不再单独成包。
+ * 2026-12-07 审计 §2.5：本文件从 `pi-session-lock/lib/fork.mjs` 迁来（行为不变）。
+ * fork 是**会话复制**能力，与「谁持有会话锁」无关：`pi-session-lock` 只做派发
+ * （`/session-lock-fork`），实现归本包，与只读跟随同属「冲突时怎么继续」的另一半。
+ * 独立 `/fork-session` 命令由 pi 原生 `/clone`（`ctx.fork` position `"at"`）覆盖，不再单独成包。
  *
  * 只做一件事：复制当前分支（header 记 parentSession），把调用方交来的消息
  * 在 `withSession` 里逐条重放到新会话。取消/失败时返回结构化结果，不吞异常。

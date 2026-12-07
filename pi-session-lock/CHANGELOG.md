@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- **修复：`sendUserMessage` 必须带 `deliverAs`（2026-12-07 实踩）** —— pi 在 streaming 时收到不带
+  `streamingBehavior` 的消息会抛 `Agent is already processing...`。排队信件 flush（4 处）与
+  `/session-lock-fork` 的派发现在都显式给 `deliverAs`：信件 `steer`（下一个窗口就插），fork 命令
+  `followUp`（等本轮收尾）。此前冲突队列里的信在 streaming 窗口里会被这一抛吞掉。
+
+- **fork + 重放移归 `pi-session-follow`（审计 §2.5）**：`lib/fork.mjs` 删除（文件、单测、`files` 里的实现
+  都迁到 follow 的 `fork.js` / `test/fork.test.mjs`）；`extensions/session-lock.ts` 的
+  `/session-lock-fork` 改成 `import { forkSessionWithReplay } from "pi-session-follow/fork"`，
+  **本包只做派发**。行为、命令名、重放时机均未变（依赖 `pi-session-follow: ^0.1.0` 已有）。
+- **paseo 探测抽成可选集成（审计 §2.5）**：`detectPaseo` / `paseoManaged` 从 `core.mjs` 移到
+  `lib/integrations/paseo.mjs`，`core.mjs` 用 `export * from "./lib/integrations/paseo.mjs"` 保名；
+  导出面不变，所以 `CORE_API_VERSION` 仍为 **1**（文件搬迁不改契约）。README 写明 paseo 是可选集成：
+  不装 paseo 时两个函数恒返回 `null`，锁算法不依赖它。
+- **README 口径（审计 §2.5）**：开头（本包只做锁 + 冲突转交）、能力表、命令表、冻结面表、测试清单同步；
+  删除已不存在的 `test/fork.test.mjs`（现位于 `pi-session-follow/test/`）。
+- **信箱实现复用（审计 §2.2）**：`core.mjs` 不再自带 `mailboxRoot()` 与 `readPresence()` 的实现，改为从
+  `pi-mailbox/contract` import；`mailboxRoot` 原样 re-export，`readPresence(pid, opts)` 保留冻结的
+  `CORE_API` 签名（内部转发给契约实现）。`CORE_API_VERSION` 仍为 1，导出面不变。新增依赖 `pi-mailbox: ^0.6.1`。
+- **包元数据（审计 §2.8）**：`repository` 改 `https://github.com/xiaquwan1001/pi-plugins` + `directory: "pi-session-lock"`,
+  `homepage`/`bugs` 同步到 monorepo。
+
 ## 0.7.2 — 2026-12-06
 
 - 认领改为**原子发布**（2026-12-06 复核 p2-3）：`mkdir(<dir>.tmp.<pid>.<rand>)` → 写 `owner.json`

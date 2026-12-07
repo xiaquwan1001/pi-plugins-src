@@ -1,7 +1,7 @@
 {
   "name": "pi-session-lock",
   "version": "0.7.2",
-  "description": "One writer per pi session (advisory) with dead-lock recycling and per-instance release; conflict policy composes pi-session-follow (read-only follow) and a bundled fork + replay helper (lib/fork.mjs).",
+  "description": "One writer per pi session (advisory) with dead-lock recycling and per-instance release; the conflict policy hands off to pi-session-follow (read-only follow and the fork + replay helper live there).",
   "keywords": [
     "pi",
     "pi-extension",
@@ -17,15 +17,17 @@
   },
   "type": "module",
   "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node test/run.mjs"
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/xiaquwan1001/pi-session-lock.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "directory": "pi-session-lock"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-session-lock#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-lock#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-session-lock/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
   },
   "files": [
     "core.mjs",
@@ -56,6 +58,7 @@
     }
   },
   "dependencies": {
+    "pi-mailbox": "^0.6.1",
     "pi-session-follow": "^0.1.0"
   }
 }

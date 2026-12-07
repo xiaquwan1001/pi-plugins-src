@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **fork + 重放从 `pi-session-lock` 迁入（审计 §2.5）**：新增 `fork.js`（`forkSessionWithReplay`，行为与
+  `pi-session-lock/lib/fork.mjs` 一字未改）与导出 `pi-session-follow/fork`；单测 `test/fork.test.mjs` 一并
+  迁过来（`npm test` 现在跑 follow + fork + overlay 三份）。本包从「只读跟随」变成「冲突时怎么继续」的
+  完整实现（follow + fork），`pi-session-lock` 只做派发。
+- **README 口径（审计 §2.5 / §3.6）**：开头改成「follow + fork 都在这」，补 `pi-session-follow/fork`
+  的库接口；`bin/pi-session-follow` 明确声明前置：**`PATH` 里必须有 `pi`**（它 `exec pi --no-session "/follow …"`），
+  没装就 `pi: command not found`，也可直接 `pi --no-session` 手敲 `/follow`。
+
+- **信箱实现复用（审计 §2.2）**：`lib/mailbox.js` 不再自带信箱根解析与写盘，改为从 `pi-mailbox/contract`
+  import 后 re-export（`mailboxRoot` / `readPresence`），投递走 `writeMessage()`（tmp+rename+fsync 目录）；
+  导出名不变（`findPresenceBySession` / `sendToMailbox` / `PRESENCE_STALE_MS` 仍在本文件，语义没动）。
+  新增依赖 `pi-mailbox: ^0.6.1`。
+- **包元数据（审计 §2.8）**：`repository` 改 `https://github.com/xiaquwan1001/pi-plugins` + `directory: "pi-session-follow"`，
+  `homepage`/`bugs` 同步到 monorepo。
+
 ## 0.1.2 — 2026-12-06
 
 - **跟随大会话不再整块吃内存**：增量读改成 64 KiB 分块（`CHUNK_BYTES`），compaction 原地重写 200 MB 会话时

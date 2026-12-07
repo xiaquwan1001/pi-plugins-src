@@ -1,8 +1,7 @@
 /**
  * session-lock（pi 侧适配层）—— 逻辑全在 ../core.mjs，与进程外调用方共用一份实现。
- * 只读跟随（读取/浮层）在 pi-session-follow；fork + 重放在本包 ./lib/fork.mjs
- * （pi 原生 /clone 已覆盖独立 /fork-session，pi-session-fork 0.1.0 退役后并入）；
- * 本文件只保留「单写者锁 + 冲突策略」。
+ * 只读跟随（读取/浮层）与 fork + 重放都在 `pi-session-follow`（`/fork` 出口）；
+ * 本包只做「单写者锁 + 冲突策略 + 把冲突转交给 follow/fork」。
  *
  * 这里只做：把 pi 的 extension 钩子接到 core 的 claim/peek/release 上。
  *
@@ -58,7 +57,7 @@ import {
 import { createFollowOverlay } from "pi-session-follow/overlay";
 import { findPresenceBySession, sendToMailbox } from "pi-session-follow/mailbox";
 import { resolveFollowTarget } from "pi-session-follow/target";
-import { forkSessionWithReplay } from "../lib/fork.mjs";
+import { forkSessionWithReplay } from "pi-session-follow/fork";
 
 const PASEO = paseoManaged();
 const PASEO_SOURCE = PASEO?.label ?? "pi-session-lock";
@@ -148,7 +147,9 @@ export default function sessionLock(pi: ExtensionAPI) {
   const take = (file: string): Held => {
     const result = claim(file, { source: PASEO_SOURCE, idleYield: Boolean(PASEO) });
     if (result.state === "conflict") {
-      return { dir: result.dir ?? null, conflict: result.warning ?? "会话被另一活进程占用", unknown: null };
+      // core.mjs 的 claim() JSDoc 没写 conflict 分支额外的 warning 字段（运行时确实返回）⇒ 这里显式收窄。
+      const warning = (result as unknown as { warning?: string }).warning;
+      return { dir: result.dir ?? null, conflict: warning ?? "会话被另一活进程占用", unknown: null };
     }
     if (result.state === "unknown") {
       return { dir: result.dir ?? null, conflict: null, unknown: result.reason };
@@ -211,7 +212,7 @@ export default function sessionLock(pi: ExtensionAPI) {
         if (held.dir) requestYield(held.dir, { source: PASEO_SOURCE, sessionFile });
       } else if (held.dir) {
         clearYieldRequest(held.dir);
-        const sent = flushQueued((content) => pi.sendUserMessage(content as never));
+        const sent = flushQueued((content) => pi.sendUserMessage(content as never, { deliverAs: "steer" }));
         stopRetry();
         if (sent > 0) warn(lastCtx, `🔒 已拿到会话锁，重放了 ${sent} 条被拦下的消息。`, "info");
         return;
@@ -264,7 +265,7 @@ export default function sessionLock(pi: ExtensionAPI) {
     forkAttempts += 1;
     dbg("auto_fork", reason);
     try {
-      pi.sendUserMessage(FORK_COMMAND, { expandPromptTemplates: true });
+      pi.sendUserMessage(FORK_COMMAND, { deliverAs: "followUp", expandPromptTemplates: true });
     } catch (error) {
       forking = false;
       warn(lastCtx, `🔀 自动 fork 没有派发成功（${String(error)}）：退回为拦输入。`, "error");
@@ -356,7 +357,7 @@ export default function sessionLock(pi: ExtensionAPI) {
         claimNow(ctx);
         if (held.dir && !held.conflict) {
           warn(ctx, "🔒 占用方已经退出：直接接管原会话继续。", "info");
-          flushQueued((content) => pi.sendUserMessage(content as never));
+          flushQueued((content) => pi.sendUserMessage(content as never, { deliverAs: "steer" }));
         } else {
           warn(ctx, `🔒 占用方已退出，但认领没成功：${held.unknown ?? "未知原因"}`, "warning");
         }
@@ -452,7 +453,7 @@ export default function sessionLock(pi: ExtensionAPI) {
         if (held.dir) clearYieldRequest(held.dir);
         stopWait();
         warn(lastCtx, "🔒 对方已让出会话：现在由本窗口继续。", "info");
-        const sent = flushQueued((content) => pi.sendUserMessage(content as never));
+        const sent = flushQueued((content) => pi.sendUserMessage(content as never, { deliverAs: "steer" }));
         if (sent) warn(lastCtx, `🔒 已重放 ${sent} 条等待中的消息。`, "info");
         return;
       }
@@ -844,8 +845,11 @@ export default function sessionLock(pi: ExtensionAPI) {
         fixedLines: FOLLOW_LINES_ENV,
         toolRunLimit: FOLLOW_TOOL_RUN,
         onSubmit: (text, owner) => {
-          const sent = sendToMailbox({ pid: owner.pid as number, text, from: "session-follow" });
-          return sent.ok ? { ok: true, reason: `已转给 pid ${owner.pid}` } : sent;
+          // overlay 的 JSDoc 允许 owner 为 null（lib/overlay.js 的 onSubmit 契约），但它在调用前已挡掉
+          // `owner?.pid == null`（lib/overlay.js:140）⇒ 这里只做类型收敛，不改运行时语义。
+          const pid = (owner as unknown as { pid: number }).pid;
+          const sent = sendToMailbox({ pid, text, from: "session-follow" });
+          return sent.ok ? { ok: true, reason: `已转给 pid ${pid}` } : sent;
         },
       }),
     );

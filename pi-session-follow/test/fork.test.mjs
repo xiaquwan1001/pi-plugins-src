@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// forkSessionWithReplay 单测（lib/fork.mjs）：注入假 ctx.fork，不起真实会话。
+// forkSessionWithReplay 单测（../fork.js）：注入假 ctx.fork，不起真实会话。
 // 覆盖：正常 fork / 带 carry 重放 / 单条重放失败仍 ok / cancelled / ctx.fork 抛异常。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { forkSessionWithReplay } from "../lib/fork.mjs";
+import { forkSessionWithReplay } from "../fork.js";
 
 /**
  * 假 ctx：记录 ctx.fork(leafId, {position, withSession}) 调用；

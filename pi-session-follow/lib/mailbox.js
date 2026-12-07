@@ -4,42 +4,24 @@
  * 唯一写盘：`<mailboxRoot>/inbox/<pid>/<ts>-<rand>.json`（交给持有会话的 pi-mailbox
  * 用 sendUserMessage(deliverAs="steer") 注入）。绝不碰会话文件。
  *
- * 目录根口径（契约 D1，与 pi-mailbox / pi-session-lock 同式）：
- *   `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<home>/.pi/agent/mailbox`
- * 默认**不跟** `PI_CODING_AGENT_DIR`：读方 pi-mailbox 固定在 home，跟了反而读不到名册。
+ * 2026-12-07 审计 §2.2：目录根口径、名册读、原子写**不再各自实现一份**，全部来自 pi-mailbox 的
+ * `contract` 出口（`mailboxRoot` / `readPresence` / `writeMessage`）；本文件只保留跟随特有的语义
+ * （按 sessionFile 找持有者、投递前的存活/心跳前置检查），并把老名字继续 re-export 出去 ——
+ * `lib/index.js`、扩展与 pi-session-lock 都按 `pi-session-follow/mailbox` 的旧名 import。
+ *
+ * 目录根口径（契约 D1）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` >
+ * `<home>/.pi/agent/mailbox`。默认**不跟** `PI_CODING_AGENT_DIR`：读方 pi-mailbox 固定在 home，
+ * 跟了反而读不到名册。
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+import { mailboxRoot, readPresence, writeMessage } from "pi-mailbox/contract";
+
+export { mailboxRoot, readPresence };
 
 /** 名册心跳超过这个时间视为僵尸（与 mailbox-send 的默认 --stale 一致）。 */
 export const PRESENCE_STALE_MS = 90_000;
-
-function expandHomeTilde(p) {
-  if (p === "~") return os.homedir();
-  if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
-  return p;
-}
-
-/** 信箱根；`~` 展开与读方一致。 */
-export function mailboxRoot(env = process.env) {
-  return expandHomeTilde(
-    env.PI_MAILBOX_DIR?.trim() ||
-      env.PI_AUTO_MAILBOX_DIR?.trim() ||
-      env.PI_WECHAT_MAILBOX?.trim() ||
-      path.join(os.homedir(), ".pi", "agent", "mailbox"),
-  );
-}
-
-/** 读 pi-mailbox 名册（只读）；没有/坏掉返回 null。 */
-export function readPresence(pid, mailboxDir = mailboxRoot()) {
-  if (!Number.isFinite(pid)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(path.join(mailboxDir, "presence", `${pid}.json`), "utf8"));
-  } catch {
-    return null;
-  }
-}
 
 /**
  * 按会话文件找持有者 pid（名册里 sessionFile 相同、心跳未过期）。用于没有会话锁时的跟随。
@@ -93,20 +75,16 @@ export function sendToMailbox(opts) {
   } catch (error) {
     if (error.code !== "EPERM") return { ok: false, reason: `pid ${pid} 已经不在` };
   }
-  const inboxDir = path.join(mailboxDir, "inbox", String(pid));
   try {
-    fs.mkdirSync(inboxDir, { recursive: true });
-    const file = path.join(inboxDir, `${now}-${Math.random().toString(36).slice(2, 8)}.json`);
-    fs.writeFileSync(
-      file,
-      `${JSON.stringify({
-        text,
-        from: opts.from ?? "session-follow",
-        ts: new Date(now).toISOString(),
-        expiresAt: new Date(now + (opts.ttlMs ?? 3600_000)).toISOString(),
-      })}\n`,
-      { mode: 0o600 },
-    );
+    // 原子写（tmp + rename）由 contract.writeMessage() 统一做：读方按 *.json 扫，半截文件会被扣成 .bad。
+    const file = writeMessage({
+      pid,
+      text,
+      from: opts.from ?? "session-follow",
+      now,
+      expiresAt: new Date(now + (opts.ttlMs ?? 3600_000)).toISOString(),
+      root: mailboxDir,
+    });
     return { ok: true, reason: "已投递", file };
   } catch (error) {
     return { ok: false, reason: `写入信箱失败：${String(error)}` };

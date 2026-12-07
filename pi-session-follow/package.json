@@ -1,7 +1,7 @@
 {
   "name": "pi-session-follow",
   "version": "0.1.2",
-  "description": "Read-only follow for a pi session written by another process: incremental JSONL tail, current-branch transcript, and text overlay that forwards input via pi-mailbox (never writes the session).",
+  "description": "Conflict-continuation for a pi session written by another process: read-only follow (incremental JSONL tail, current-branch transcript, text overlay forwarding input via pi-mailbox) and fork + replay (forkSessionWithReplay). Never writes the followed session.",
   "type": "module",
   "pi": {
     "extensions": [
@@ -12,12 +12,14 @@
     "lib/",
     "extensions/",
     "bin/",
+    "fork.js",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
   "exports": {
     ".": "./lib/index.js",
+    "./fork": "./fork.js",
     "./read": "./lib/read.js",
     "./mailbox": "./lib/mailbox.js",
     "./overlay": "./lib/overlay.js",
@@ -36,20 +38,22 @@
     "session",
     "follow",
     "read-only",
+    "fork",
     "tui"
   ],
   "author": "xuqianhui",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/xiaquwan1001/pi-session-follow.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "directory": "pi-session-follow"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-session-follow#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-follow#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-session-follow/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
   },
   "scripts": {
-    "test": "node test/follow.test.mjs && (node test/overlay.test.mjs || [ $? -eq 77 ])"
+    "test": "node test/follow.test.mjs && node test/fork.test.mjs && (node test/overlay.test.mjs || [ $? -eq 77 ])"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
@@ -62,5 +66,8 @@
     "@earendil-works/pi-tui": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "pi-mailbox": "^0.6.1"
   }
 }
