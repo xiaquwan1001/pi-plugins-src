@@ -14,7 +14,7 @@ pi install npm:pi-session-integrity    # 本仓 0.5.0（npm 上还是 0.4.0，�
 | 角色 | 怎么来 | 意味着什么 |
 |---|---|---|
 | **owner** | 启动时用 `O_CREAT\|O_EXCL` 抢到 `session-integrity/owners/<key>.owner.json`（pid + starttime + 心跳 TTL） | 这份会话的写者；每拍刷指针，shutdown 主动让位 |
-| **follower** | 抢不到，且指针指向一个活进程 | 只写一笔 `mode:"follower"` 的 claim 并提示一次；**不拦输入**，你发的消息照样会写文件 |
+| **follower** | 抢不到，且指针指向一个活进程 | 只写一笔 `mode:"follower"` 的 claim 并提示一次；**不拦输入**，你发的消息照样会写文件；**一旦开跑回合就自动改登记成写者**（主人才会看到告警） |
 | 死指针 | 进程不在 / starttime 不符 / 心跳过期 | 下一个进程可接管（`adopted=true`），不需要 `kill` 或删文件 |
 
 **为什么不是「从 claim 里挑最早的那个」**：claim 是*一进程一文件*（否则后来者会覆盖前者、冲突就看不见了），

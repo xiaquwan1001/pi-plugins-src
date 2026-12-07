@@ -176,6 +176,11 @@ export default function sessionGuard(pi: ExtensionAPI) {
   let followerNotifiedFor: number | null = null;
   /** 最近一次选举结果（状态面板用）：false = 主人，true = follower。 */
   let lastRoleFollow = false;
+  /**
+   * follower 正在跑回合：这时它**真的会写**会话文件，claim 必须改登记成写者，
+   * 否则主人那边会因为「跟随者不算写者」而漏掉告警（0.5.0 的诚实口径就靠这一条）。
+   */
+  let writingAsFollower = false;
 
   const dbg = (tag: string, detail = "") => {
     if (!DEBUG) return;
@@ -219,7 +224,8 @@ export default function sessionGuard(pi: ExtensionAPI) {
         startedAt: startedAt ?? undefined,
         cwd: process.cwd(),
         beatMs: BEAT_MS,
-        mode: amOwner ? "session" : "follower",
+        // 只「挂着」= follower；一旦跑回合就是真写者（不许用 follower 标签压掉主人的告警）
+        mode: amOwner || writingAsFollower ? "session" : "follower",
       });
       return result.claim;
     } catch (error) {
@@ -442,6 +448,7 @@ export default function sessionGuard(pi: ExtensionAPI) {
     ownerToken = null;
     amOwner = false;
     lastRoleFollow = false;
+    writingAsFollower = false;
     followerNotifiedFor = null;
     stopTimer();
     baselineSize = sessionFile ? statSize(sessionFile) : null;
@@ -457,11 +464,17 @@ export default function sessionGuard(pi: ExtensionAPI) {
 
   pi.on("agent_start", () => {
     oursDirty = true;
+    if (!amOwner && sessionFile) {
+      // 跟随者开跑了：立刻把自己改登记成写者（主人下一拍就会看到多写风险）
+      writingAsFollower = true;
+      claimNow();
+    }
   });
 
   pi.on("agent_settled", (_event, ctx) => {
     lastCtx = ctx;
     oursDirty = false;
+    writingAsFollower = false;
     if (!sessionFile) sessionFile = ctx.sessionManager.getSessionFile() ?? null;
     baselineSize = sessionFile ? statSize(sessionFile) : null;
     scan(ctx, "settled");
@@ -520,6 +533,7 @@ export default function sessionGuard(pi: ExtensionAPI) {
     token = null;
     ownerToken = null;
     amOwner = false;
+    writingAsFollower = false;
     followerNotifiedFor = null;
   });
 

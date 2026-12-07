@@ -14,6 +14,9 @@
 - 新增 `electOwner()`（主人/写者/follower 三路简况）与 CLI `pi-session-integrity owner <session> [--json]`
   （无主 = 0，死指针 = 3），给 hub 与离线排障用。
 - `CORE_API_VERSION` 2 → 3（`detectConflicts` 结果的语义变了：follower 不再计入 `others`）。
+- **follower 一开跑回合就自我降级成写者**（`agent_start` → claim 改 `mode:"session"`，`agent_settled` 再改回）：
+  「只挂着不写」不告警、「真在写」必须告警。实测：同一份会话 pid A=owner、pid B=follower 闲置 6 s
+  都只看到 `writers=[A]`；给 B 发一句后连续采样 11 次都是 `writers=[A,B]`，收尾后又回到 `writers=[A]`。
 - 诚实边界（写进 README）：**本插件不接管输入**。follower 只是「登记 + 提示」，它照常能写会话文件，
   所以硬保证仍是「别开第二个写者」（hub/只读跟随/上游只读 attach 才有硬保证）。
 
