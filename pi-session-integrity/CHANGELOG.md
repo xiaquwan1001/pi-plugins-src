@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 0.4.0 — 2026-12-07
+
+- **重定位：会话历史镜像 → 多进程同写守卫**。删掉每个会话一份的影子副本（`sync`/`syncAll`/`baseline`/
+  `restore`/`salvageFile`/`pruneShadows`/快照归档），`CORE_API_VERSION` 1 → 2。
+  依据：硬件已稳（崩溃损失口径过时），断电损失由夜间收尾 agent（`pi-auto`）兜；2.3 GB 全库镜像没有收益。
+- 新增 claim 心跳（`session-integrity/claims/<key>-<pid>.json`，一进程一文件，pid + starttime 校验，
+  过期/进程退出即失效；token 只删自己的登记）。
+- 新增 `/proc` 写者检测：只看 O_WRONLY/O_RDWR 的 fd（只读者不算），只抓长持有者。
+- 新增「空闲期增长/截短」软信号：**只报告不行动**（pi 自己也可能追加，误报代价高）。
+- 冲突时的临时措施：一条告警 + 一份分歧点快照（`conflicts/<key>/<ts>-divergence.jsonl.gz`，同 episode 幂等）
+  + `session_before_switch` 拒绝切进「正被别人写」的会话（`PI_SESSION_INTEGRITY_CANCEL_SWITCH=off` 可关）
+  + 命令 `/session-integrity-fork` 让位到新会话文件（事件钩子拿不到 `ctx.fork`，这一步只能由命令触发）。
+- 命令：`/session-integrity`、`-check`、`-fork`、`-conflicts`、`-legacy`、`-audit`；
+  `-restore`/`-prune` 随副本机制退役（`/session-guard*` 别名保留）。
+- CLI：`status|scan|claims|conflicts|legacy|audit|inspect|repair`；`legacy --purge` 才删旧影子库（默认 dry-run）。
+- 保留：尾半行修复（只截最后一条没写完的行，孤儿字节落 `repairs/`），以及只读的 `inspect`/`audit`。
+- 测试重写为 23 项：真子进程 claim/PROC 判定、快照幂等、软信号不动手、修尾不留副本、旧库清理，真 pi e2e 两条。
+
 ## 0.3.0 — 2026-12-07
 
 - 命令正名 `/session-integrity*`（`-check` / `-restore` / `-audit` / `-prune`），`/session-guard*` 保留为别名。

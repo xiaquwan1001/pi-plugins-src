@@ -1,7 +1,7 @@
 {
   "name": "pi-session-integrity",
-  "version": "0.3.0",
-  "description": "Session history integrity guard for the Pi coding agent: append-only shadow of every session (never blocks input, never takes locks), tail-repair for interrupted writes, and one-command restore from shadow/snapshots.",
+  "version": "0.4.0",
+  "description": "Multi-writer guard for Pi session files: claim heartbeats + /proc write-fd detection, one-shot divergence snapshot, refuse to join a session another live process is writing. No per-session copies, no locks.",
   "keywords": [
     "pi",
     "pi-package",
@@ -9,9 +9,9 @@
     "pi-coding-agent",
     "session",
     "session-history",
-    "backup",
+    "multi-writer",
     "integrity",
-    "recovery"
+    "concurrency"
   ],
   "type": "module",
   "license": "MIT",

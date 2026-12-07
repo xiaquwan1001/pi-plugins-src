@@ -47,6 +47,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 - `.no-backlinks` — 哨兵：不在原 session slug 目录留软链
 - `.pi` — 本目录的 pi 项目元数据
 - `README.md` — 生成产物：总表 + 来源分类 + 加载顺序
+- `__pycache__` — （未写说明）
 - `archive` — 归档区（只读留档，不是插件；索引见 archive/README.md）
 - `bin` — （未写说明）
 - `build.py` — 本文件生成器（registry.tsv -> README.md / sessions.md）
@@ -66,7 +67,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | **pi-agent-handoff** | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句；pi-subagents 上游 sessionSwitch 已合入时只读探测+提示，不写别人的安装/env、不再带 Python 补丁 | settings.json: ../../pi-plugins/pi-agent-handoff | 活跃 0.3.0 | `~/pi-plugins/pi-agent-handoff`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff | `~/pi-agent-handoff` |
 | **pi-context-readout** | context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文） | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-plugins/tree/main/context-meter | `-` |
 | **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.4 | 活跃 0.3.4 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard | `~/pi-file-write-guard` |
-| **pi-session-integrity** | 会话历史完整性保护（不持锁、不拦输入）：增量影子副本（`baseline` 全库铺开、`prune` 盘点孤儿影子）；命令 `/session-integrity*`（`/session-guard*` 别名） + 轮次边界/30s/关停同步、尾行半行修复（先落证再截）、崩溃半行粘连抢救、影子+快照一键恢复、离线全库审计（pi-session-lock / pi-session-follow 2026-12-07 整体退役） | settings.json: ../../pi-plugins/pi-session-integrity ; CLI: bin/pi-session-integrity.mjs (本机入口 ~/.pi/agent/bin/pi-session-integrity 软链本仓) ; npm:pi-session-integrity@0.3.0 | 活跃 0.3.0 | `~/pi-plugins/pi-session-integrity`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity | `-` |
+| **pi-session-integrity** | 会话多进程同写守卫（不复制历史、不持锁、不拦输入）：claim 心跳（一进程一文件，pid+starttime 校验）+ /proc 写 fd 检测；只有命中硬信号才告警一次 + 一份分歧点快照 + 拒绝切进「别人正在写」的会话（session_before_switch cancel）；软信号（空闲期增长/截短）只报告不行动；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`；0.3.0 的每会话影子副本（session-history 2.3 GB）已停写，`legacy --purge` 显式清理 | settings.json: ../../pi-plugins/pi-session-integrity ; CLI: bin/pi-session-integrity.mjs (本机入口 ~/.pi/agent/bin/pi-session-integrity 软链本仓) ; npm:pi-session-integrity@0.4.0 | 活跃 0.4.0 | `~/pi-plugins/pi-session-integrity`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity | `-` |
 | **pi-undo** | /undo（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退；被撤轮次仍留在会话树里用 /tree 找回；不做 redo、不回滚文件副作用 | settings.json: ../../pi-plugins/pi-undo | 活跃 0.1.4 | `~/pi-plugins/pi-undo`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-undo | `-` |
 
 ## 本机扩展（2）

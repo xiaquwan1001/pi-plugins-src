@@ -1,29 +1,41 @@
-// pi-session-integrity core 单测：影子副本 / 尾行修复 / 恢复 / 审计（全部离线，不启动 pi）
+// pi-session-integrity core 单测：claim 心跳 / /proc 写者判定 / 冲突快照 / 旧影子库（全部离线，不启动 pi）
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import zlib from "node:zlib";
 import {
+  CORE_API_VERSION,
   auditSessions,
+  claimAlive,
+  claimPath,
+  cleanConflicts,
+  clearClaim,
+  conflictDir,
+  detectConflicts,
   envValue,
+  escapeMode,
   inspect,
-  listSnapshots,
-  readMeta,
+  legacyHistory,
+  listClaims,
+  listConflicts,
+  openWriters,
+  pidAlive,
+  procStartTime,
+  purgeLegacyHistory,
+  readClaim,
   repairTail,
-  restore,
-  shadowDir,
-  pruneShadows,
-  shadowPath,
-  sync,
-  syncAll,
-  trimShadowTail,
+  stateRoot,
+  writeClaim,
+  checkpointConflict,
 } from "../core.mjs";
 
+const CORE_URL = new URL("../core.mjs", import.meta.url).href;
 const tmpRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-"));
 
-/** 造一个最小合法会话文件。lines = 额外写入的条目数。 */
+/** 造一个最小合法会话文件。entries = 额外写入的条目数。 */
 function makeSession({ entries = 3, dir } = {}) {
   const root = dir ?? tmpRoot();
   const file = path.join(root, "sessions", "proj", "2026-12-07T00-00-00-000Z_test.jsonl");
@@ -40,265 +52,233 @@ function makeSession({ entries = 3, dir } = {}) {
   return { root, file, agentDir: path.join(root, "agent") };
 }
 
-const appendEntry = (file, i, parentId = null) => {
-  fs.appendFileSync(file, `${JSON.stringify({ type: "message", id: `x${i}`, parentId, timestamp: new Date().toISOString(), message: { role: "user", content: `extra-${i}` } })}\n`);
-};
+/** 起一个真进程：写 claim（可选）+ 以写方式持有一个 fd（可选），stdout 打 ready 后等退出信号。 */
+function spawnHolder({ file, agentDir, claim = true, holdWrite = true }) {
+  const script = path.join(path.dirname(file), `holder-${Math.random().toString(36).slice(2)}.mjs`);
+  fs.writeFileSync(
+    script,
+    `
+import fs from "node:fs";
+const core = await import(${JSON.stringify(CORE_URL)});
+const file = ${JSON.stringify(file)};
+const agentDir = ${JSON.stringify(agentDir)};
+${claim ? `core.writeClaim(file, { agentDir, cwd: process.cwd() });` : ""}
+${holdWrite ? `const fd = fs.openSync(file, "a");` : `const fd = fs.openSync(file, "r");`}
+process.stdout.write("ready\\n");
+process.stdin.resume();
+process.stdin.on("close", () => process.exit(0));
+`,
+  );
+  const child = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"] });
+  const ready = new Promise((resolve, reject) => {
+    let out = "";
+    child.stdout.on("data", (chunk) => {
+      out += chunk.toString("utf8");
+      if (out.includes("ready")) resolve();
+    });
+    child.on("exit", (code) => reject(new Error(`holder 提前退出：${code}`)));
+  });
+  return { child, ready, stop: () => child.kill("SIGKILL") };
+}
 
-test("第一次 sync = 建基线，把整份文件拷进影子", () => {
-  const { file, agentDir } = makeSession({ entries: 3 });
-  const result = sync(file, { agentDir });
-  assert.equal(result.state, "baseline");
-  assert.equal(fs.readFileSync(shadowPath(file, { agentDir }), "utf8"), fs.readFileSync(file, "utf8"));
-  const meta = readMeta(shadowDir(file, { agentDir }));
-  assert.equal(meta.size, fs.statSync(file).size);
+test("核心契约：版本号、不再有影子同步导出", () => {
+  assert.equal(CORE_API_VERSION, 2);
+  const mod = fs.readFileSync(new URL("../core.mjs", import.meta.url), "utf8");
+  assert.ok(!/export function sync\s*\(/.test(mod), "不应再有 sync()：本版本不给每个会话留副本");
+  assert.ok(!/export function restore\s*\(/.test(mod), "不应再有 restore()：没有副本可恢复");
+  assert.ok(!/export function syncAll\s*\(/.test(mod), "不应再有 baseline 全库铺开");
 });
 
-test("增量 sync 只追加新增的完整行", () => {
-  const { file, agentDir } = makeSession({ entries: 2 });
-  sync(file, { agentDir });
-  const before = fs.statSync(shadowPath(file, { agentDir })).size;
-  appendEntry(file, 1);
-  appendEntry(file, 2);
-  const result = sync(file, { agentDir });
-  assert.equal(result.state, "ok");
-  assert.equal(result.appended, fs.statSync(file).size - before);
-  assert.equal(fs.readFileSync(shadowPath(file, { agentDir }), "utf8"), fs.readFileSync(file, "utf8"));
-});
-
-test("半行（进程被杀）不会被写进影子，行完整后才补上", () => {
+test("claim：写入/读回/只删自己的 token", () => {
   const { file, agentDir } = makeSession({ entries: 1 });
-  sync(file, { agentDir });
-  const line = `${JSON.stringify({ type: "message", id: "half", parentId: "e0", timestamp: new Date().toISOString(), message: { role: "user", content: "half" } })}`;
-  fs.appendFileSync(file, line.slice(0, 40));
-  const partial = sync(file, { agentDir });
-  assert.equal(partial.appended, 0);
-  assert.ok(partial.pending > 0);
-  const shadowBefore = fs.readFileSync(shadowPath(file, { agentDir }), "utf8");
-  assert.ok(!shadowBefore.includes("half"));
+  const mine = writeClaim(file, { agentDir, cwd: "/tmp/x" });
+  assert.equal(mine.claim.pid, process.pid);
+  assert.ok(fs.existsSync(claimPath(file, { agentDir })));
+  const back = readClaim(file, { agentDir });
+  assert.equal(back.token, mine.claim.token);
+  assert.equal(back.sessionFile, fs.realpathSync(file));
 
-  fs.appendFileSync(file, `${line.slice(40)}\n`);
-  const done = sync(file, { agentDir });
-  assert.ok(done.appended > 0);
-  assert.ok(fs.readFileSync(shadowPath(file, { agentDir }), "utf8").includes('"id":"half"'));
+  // 别人的 token 删不动
+  assert.equal(clearClaim(file, { agentDir, token: "not-mine" }), false);
+  assert.ok(fs.existsSync(claimPath(file, { agentDir })));
+  assert.equal(clearClaim(file, { agentDir, token: mine.claim.token }), true);
+  assert.equal(readClaim(file, { agentDir }), null);
 });
 
-test("原始文件缩水 = 先把旧影子归档成快照，再重建基线", () => {
+test("claimAlive：活进程 + 新鲜心跳 = live；死 pid / 过期心跳 / 自己 = 不算", () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  const claim = writeClaim(file, { agentDir, pid: process.pid }).claim;
+  assert.equal(claimAlive(claim, { agentDir }), false, "自己的 claim 不算外部写者");
+  assert.equal(claimAlive({ ...claim, pid: 999_999 }, { agentDir }), false, "不存在的 pid 不算");
+  assert.equal(claimAlive({ ...claim, pid: process.pid, startTime: "0" }, { agentDir, selfPid: -1 }), false, "starttime 不符 = pid 复用");
+  assert.equal(
+    claimAlive({ ...claim, pid: process.pid, updatedAt: new Date(Date.now() - 10 * 60_000).toISOString() }, { agentDir, selfPid: -1 }),
+    false,
+    "过期心跳不算",
+  );
+  assert.equal(claimAlive({ ...claim, pid: process.pid }, { agentDir, selfPid: -1 }), true, "活进程 + 新鲜心跳 = live");
+  assert.ok(procStartTime(process.pid));
+  assert.equal(pidAlive(999_999), false);
+});
+
+test("openWriters：只认以写方式打开的进程，只读者不算", async () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  const writer = spawnHolder({ file, agentDir, claim: false, holdWrite: true });
+  await writer.ready;
+  try {
+    const found = openWriters(file);
+    assert.ok(
+      found.some((row) => row.pid === writer.child.pid),
+      `应以写方式持有该文件的进程没被抓到：${JSON.stringify(found)}`,
+    );
+  } finally {
+    writer.stop();
+  }
+
+  const reader = spawnHolder({ file, agentDir, claim: false, holdWrite: false });
+  await reader.ready;
+  try {
+    const found = openWriters(file);
+    assert.ok(
+      !found.some((row) => row.pid === reader.child.pid),
+      "只读打开的进程不该算 writer",
+    );
+  } finally {
+    reader.stop();
+  }
+});
+
+test("detectConflicts：另一活进程的 claim = 硬风险；它退出后风险消失", async () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  const holder = spawnHolder({ file, agentDir, claim: true, holdWrite: false });
+  await holder.ready;
+  try {
+    const detection = detectConflicts(file, { agentDir });
+    assert.equal(detection.risk, true);
+    assert.deepEqual(detection.reasons.sort(), ["claim"]);
+    assert.equal(detection.others.length, 1);
+    assert.equal(detection.others[0].pid, holder.child.pid);
+  } finally {
+    holder.stop();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const after = detectConflicts(file, { agentDir });
+  assert.equal(after.risk, false, "对方进程没了就不该再报风险");
+});
+
+test("detectConflicts：只有自己 claim 时不算风险", () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  writeClaim(file, { agentDir });
+  const detection = detectConflicts(file, { agentDir, scanProc: true });
+  assert.equal(detection.risk, false);
+  assert.deepEqual(detection.others, []);
+});
+
+test("软信号（growth/truncated）不作为硬风险", () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  const detection = detectConflicts(file, { agentDir, foreignGrowth: true, truncated: true });
+  assert.equal(detection.risk, false, "空闲期增长只作参考，不能据此报警/动手");
+  assert.equal(detection.foreignGrowth, true);
+});
+
+test("checkpointConflict：同一批 writer 只留一份快照，换了 writer 才再留", async () => {
   const { file, agentDir } = makeSession({ entries: 3 });
-  sync(file, { agentDir });
-  const full = fs.readFileSync(file, "utf8");
-  fs.writeFileSync(file, full.split("\n").slice(0, 3).join("\n")); // 只剩 header + 2 条（模拟重写/截断）
-  const result = sync(file, { agentDir });
-  assert.equal(result.state, "truncated");
-  assert.ok(result.lostBytes > 0);
-  assert.ok(result.archived && fs.existsSync(result.archived));
-  const archived = zlib.gunzipSync(fs.readFileSync(result.archived)).toString("utf8");
-  assert.equal(archived, full);
-  assert.ok(listSnapshots(shadowDir(file, { agentDir })).length >= 1);
+  const holder = spawnHolder({ file, agentDir, claim: true, holdWrite: false });
+  await holder.ready;
+  try {
+    const detection = detectConflicts(file, { agentDir });
+    const first = checkpointConflict(file, detection, { agentDir });
+    assert.equal(first.created, true);
+    assert.ok(fs.existsSync(first.path));
+    const body = zlib.gunzipSync(fs.readFileSync(first.path)).toString("utf8");
+    assert.equal(body, fs.readFileSync(file, "utf8"), "分歧点快照就是那一刻的文件内容");
+
+    const again = checkpointConflict(file, detectConflicts(file, { agentDir }), { agentDir });
+    assert.equal(again.created, false, "同一 episode 不重复留快照");
+    assert.equal(
+      fs.readdirSync(first.dir).filter((name) => name.endsWith(".jsonl.gz")).length,
+      1,
+    );
+
+    const report = listConflicts({ agentDir });
+    assert.equal(report.sessions, 1);
+    assert.equal(report.snapshots, 1);
+  } finally {
+    holder.stop();
+  }
 });
 
-test("换 inode（文件被替换）= 归档旧影子并按新文件重建", () => {
-  const { file, agentDir } = makeSession({ entries: 2 });
-  sync(file, { agentDir });
-  fs.unlinkSync(file);
-  makeSession({ entries: 4, dir: path.dirname(path.dirname(file)) });
-  fs.renameSync(path.join(path.dirname(path.dirname(file)), "sessions", "proj", "2026-12-07T00-00-00-000Z_test.jsonl"), file);
-  const result = sync(file, { agentDir });
-  assert.equal(result.state, "rebased");
-  assert.ok(result.archived);
+test("cleanConflicts：默认只报告；显式 write + olderThanDays 才删", async () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  const holder = spawnHolder({ file, agentDir, claim: true, holdWrite: false });
+  await holder.ready;
+  try {
+    const detection = detectConflicts(file, { agentDir });
+    checkpointConflict(file, detection, { agentDir });
+  } finally {
+    holder.stop();
+  }
+  const dir = conflictDir(file, { agentDir });
+  const marker = path.join(dir, "episode.json");
+  const meta = JSON.parse(fs.readFileSync(marker, "utf8"));
+  meta.at = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+  fs.writeFileSync(marker, JSON.stringify(meta));
+
+  const dry = cleanConflicts({ agentDir, olderThanDays: 14 });
+  assert.equal(dry.removed, 0);
+  assert.ok(fs.existsSync(dir), "dry-run 不许删");
+  const cleaned = cleanConflicts({ agentDir, olderThanDays: 14, write: true });
+  assert.equal(cleaned.removed, 1);
+  assert.equal(fs.existsSync(dir), false);
 });
 
-test("repairTail：孤儿字节先落证，再截到最后一个完整行，meta 对齐", () => {
+test("repairTail：孤儿字节落证到 stateRoot/repairs，不建任何历史副本", () => {
   const { file, agentDir } = makeSession({ entries: 2 });
-  sync(file, { agentDir });
   const cleanSize = fs.statSync(file).size;
   fs.appendFileSync(file, '{"type":"message","id":"half","mess');
-  const dirtySize = fs.statSync(file).size;
-  const old = new Date(Date.now() - 60_000);
-  fs.utimesSync(file, old, old); // 半行是崩溃残骸（不是活进程正在写）
-
-  const repaired = repairTail(file, { agentDir });
-  assert.equal(repaired.repaired, true);
-  assert.equal(repaired.removedBytes, dirtySize - cleanSize);
-  assert.equal(fs.statSync(file).size, cleanSize);
-  assert.equal(fs.readFileSync(repaired.orphanPath, "utf8"), '{"type":"message","id":"half","mess');
-  assert.equal(readMeta(shadowDir(file, { agentDir })).size, cleanSize);
-
-  appendEntry(file, 9);
-  const result = sync(file, { agentDir });
-  assert.equal(result.state, "ok");
-  assert.ok(fs.readFileSync(shadowPath(file, { agentDir }), "utf8").includes('"id":"x9"'));
-});
-
-test("repairTail：完整文件不动", () => {
-  const { file, agentDir } = makeSession({ entries: 1 });
-  const before = fs.statSync(file).size;
-  assert.deepEqual(repairTail(file, { agentDir }), { repaired: false, reason: "complete" });
-  assert.equal(fs.statSync(file).size, before);
-});
-
-test("inspect：NUL 行 / 不可解析行 / 尾半行分别识别", () => {
-  const { file } = makeSession({ entries: 2 });
-  const clean = inspect(file);
-  assert.equal(clean.tailPartial, false);
-  assert.equal(clean.nulLines, 0);
-  assert.equal(clean.badLines, 0);
-
-  fs.appendFileSync(file, `${"\u0000".repeat(30)}\n`);
-  fs.appendFileSync(file, "not-json\n");
-  fs.appendFileSync(file, '{"type":"message","id":"tail"');
-  const info = inspect(file);
-  assert.equal(info.nulLines, 1);
-  assert.equal(info.badLines, 1);
-  assert.equal(info.tailPartial, true);
-  assert.ok(info.tailBytes > 0);
-});
-
-test("restore：从影子 + 快照重建，按 id 去重、跳过坏行、报告悬空父节点", () => {
-  const { file, agentDir } = makeSession({ entries: 3 });
-  sync(file, { agentDir });
-  // 制造一次截断 → 归档快照
-  const full = fs.readFileSync(file, "utf8");
-  fs.writeFileSync(file, full.split("\n").slice(0, 2).join("\n"));
-  sync(file, { agentDir });
-  // 再追加一条（父节点不在文件里）和一行垃圾
-  fs.appendFileSync(file, `${JSON.stringify({ type: "message", id: "orphan", parentId: "gone", timestamp: new Date().toISOString(), message: { role: "user", content: "x" } })}\n`);
-  fs.appendFileSync(file, "\u0000\u0000\u0000\n");
-  sync(file, { agentDir });
-
-  const out = path.join(path.dirname(file), "restored.jsonl");
-  const result = restore(file, { agentDir, out });
-  assert.equal(result.header, true);
-  assert.equal(result.entries, 4); // e0,e1,e2,orphan
-  assert.ok(result.duplicates >= 0);
-  assert.equal(result.danglingParents, 1);
-  assert.ok(result.dropped >= 1); // 那行 NUL
-  const lines = fs.readFileSync(out, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.equal(lines[0].type, "session");
-  const ids = new Set(lines.slice(1).map((entry) => entry.id));
-  assert.deepEqual([...ids].sort(), ["e0", "e1", "e2", "orphan"]);
-});
-
-test("restore：原文件仍完好时也能用影子重建（预演恢复）", () => {
-  const { file, agentDir } = makeSession({ entries: 2 });
-  sync(file, { agentDir });
-  const result = restore(file, { agentDir });
-  assert.equal(result.entries, 2);
-  assert.ok(result.out && fs.existsSync(result.out));
-  assert.notEqual(path.resolve(result.out), path.resolve(file));
-});
-
-test("restore --in-place：先备份再覆盖", () => {
-  const { file, agentDir } = makeSession({ entries: 2 });
-  sync(file, { agentDir });
-  fs.appendFileSync(file, "\u0000\u0000\n");
-  const result = restore(file, { agentDir, inPlace: true });
-  assert.equal(path.resolve(result.out), path.resolve(file));
-  assert.ok(result.backup && fs.existsSync(result.backup));
-  assert.equal(inspect(file).nulLines, 0);
-});
-
-test("trimShadowTail：影子自身的半行被截掉，下一段不会粘连", () => {
-  const { file, agentDir } = makeSession({ entries: 1 });
-  sync(file, { agentDir });
-  const dir = shadowDir(file, { agentDir });
-  fs.appendFileSync(path.join(dir, "shadow.jsonl"), '{"type":"mess');
-  const dropped = trimShadowTail(dir);
-  assert.ok(dropped > 0);
-  assert.ok(fs.readFileSync(path.join(dir, "shadow.jsonl"), "utf8").endsWith("\n"));
-});
-
-test("sync：会话文件还不存在时报 missing，不建目录", () => {
-  const root = tmpRoot();
-  const file = path.join(root, "sessions", "x", "nope.jsonl");
-  const result = sync(file, { agentDir: path.join(root, "agent") });
-  assert.equal(result.state, "missing");
-  assert.equal(fs.existsSync(path.dirname(file)), false);
-});
-
-test("auditSessions：只报坏文件，可恢复的标出来", () => {
-  const { root, file, agentDir } = makeSession({ entries: 2 });
-  const clean = path.join(path.dirname(file), "clean.jsonl");
-  fs.writeFileSync(clean, fs.readFileSync(file));
-  sync(file, { agentDir });
-  fs.appendFileSync(file, "\u0000\u0000\u0000\n");
-
-  const report = auditSessions({ root: path.join(root, "sessions"), agentDir });
-  assert.equal(report.scanned, 2);
-  assert.equal(report.damaged, 1);
-  assert.equal(report.rows[0].file, file);
-  assert.equal(report.rows[0].recoverable, true);
-  assert.equal(report.restorable, 1);
-});
-
-test("不可解析的尾行不会让 restore 崩：全坏时返回空结果而不是写半份文件", () => {
-  const { file, agentDir } = makeSession({ entries: 0 });
-  sync(file, { agentDir });
-  const dir = shadowDir(file, { agentDir });
-  fs.writeFileSync(path.join(dir, "shadow.jsonl"), "\u0000\u0000garbage\n");
-  const result = restore(file, { agentDir });
-  assert.equal(result.header, false);
-  assert.equal(result.out, null);
-});
-
-test("syncAll：给整库建基线，跳过非会话 jsonl，报告统计", () => {
-  const { root, file, agentDir } = makeSession({ entries: 2 });
-  const second = path.join(path.dirname(file), "second.jsonl");
-  fs.writeFileSync(second, fs.readFileSync(file));
-  const artifactDir = path.join(path.dirname(file), "subagent-artifacts");
-  fs.mkdirSync(artifactDir, { recursive: true });
-  fs.writeFileSync(path.join(artifactDir, "transcript.jsonl"), '{"recordType":"message","text":"not a session"}\n');
-  const junk = path.join(path.dirname(file), "junk.jsonl");
-  fs.writeFileSync(junk, '{"notASession":true}\n');
-
-  const report = syncAll({ root: path.join(root, "sessions"), agentDir });
-  assert.equal(report.scanned, 2); // transcript / junk 不算会话
-  assert.equal(report.baselined, 2);
-  assert.equal(report.failed, 0);
-  assert.ok(report.bytes > 0);
-  assert.ok(fs.existsSync(shadowPath(file, { agentDir })));
-  assert.ok(fs.existsSync(shadowPath(second, { agentDir })));
-
-  // 再跑一次：全部是增量 0（幂等）
-  const again = syncAll({ root: path.join(root, "sessions"), agentDir });
-  assert.equal(again.baselined, 0);
-  assert.equal(again.appendedBytes, 0);
-});
-
-test("syncAll：超过 maxFileBytes 的文件跳过而不是硬读", () => {
-  const { root, file, agentDir } = makeSession({ entries: 2 });
-  const report = syncAll({ root: path.join(root, "sessions"), agentDir, maxFileBytes: 10 });
-  assert.equal(report.scanned, 1);
-  assert.equal(report.skipped, 1);
-  assert.equal(fs.existsSync(shadowPath(file, { agentDir })), false);
-});
-
-test("repairTail：刚被写过的尾半行不截（活进程正在追加），旧了才修", () => {
-  const { file, agentDir } = makeSession({ entries: 2 });
-  const cleanSize = fs.statSync(file).size;
-  fs.appendFileSync(file, '{"type":"message","id":"inflight","mess');
-  const dirtySize = fs.statSync(file).size;
 
   const fresh = repairTail(file, { agentDir });
   assert.equal(fresh.repaired, false);
   assert.equal(fresh.reason, "fresh");
-  assert.equal(fs.statSync(file).size, dirtySize, "新鲜半行必须原样留着");
 
-  // 把 mtime 拨回 1 分钟前（模拟崩溃残骸），再修
   const old = new Date(Date.now() - 60_000);
   fs.utimesSync(file, old, old);
   const repaired = repairTail(file, { agentDir });
   assert.equal(repaired.repaired, true);
   assert.equal(fs.statSync(file).size, cleanSize);
+  assert.ok(repaired.orphanPath.startsWith(path.join(stateRoot({ agentDir }), "repairs")));
+  assert.ok(fs.existsSync(repaired.orphanPath));
+  assert.equal(fs.existsSync(path.join(agentDir, "session-history")), false, "不许再建影子/副本目录");
 });
 
-test("auditSessions：活进程正在写（新鲜尾半行）算 writing，不算损坏", () => {
+test("inspect：坏行 / NUL / 尾半行 / 新鲜度", () => {
+  const { file } = makeSession({ entries: 2 });
+  let info = inspect(file);
+  assert.equal(info.missing, false);
+  assert.equal(info.lines, 3);
+  assert.equal(info.badLines, 0);
+  assert.equal(info.tailPartial, false);
+
+  fs.appendFileSync(file, "\u0000\u0000\u0000\n");
+  info = inspect(file);
+  assert.equal(info.nulLines, 1);
+
+  fs.appendFileSync(file, '{"type":"message","id":"x","mess');
+  info = inspect(file);
+  assert.equal(info.tailPartial, true);
+  assert.equal(info.tailFresh, true);
+
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, old, old);
+  assert.equal(inspect(file).tailFresh, false);
+});
+
+test("auditSessions：新鲜尾半行算 writing，不算损坏；只读不写", () => {
   const { root, file, agentDir } = makeSession({ entries: 1 });
   fs.appendFileSync(file, '{"type":"message","id":"inflight","mess');
   const report = auditSessions({ root: path.join(root, "sessions"), agentDir });
   assert.equal(report.damaged, 0);
   assert.equal(report.writing, 1);
-  assert.equal(report.rows[0].writing, true);
-  assert.equal(report.rows[0].recoverable, false);
 
   const old = new Date(Date.now() - 60_000);
   fs.utimesSync(file, old, old);
@@ -307,37 +287,49 @@ test("auditSessions：活进程正在写（新鲜尾半行）算 writing，不�
   assert.equal(aged.writing, 0);
 });
 
-test("pruneShadows：默认只报告孤儿影子，不删", () => {
-  const { root, file, agentDir } = makeSession({ entries: 1 });
-  sync(file, { agentDir });
-  const gone = path.join(path.dirname(file), "gone.jsonl");
-  fs.writeFileSync(gone, fs.readFileSync(file));
-  sync(gone, { agentDir });
-  fs.unlinkSync(gone);
+test("legacyHistory：只读盘点旧影子库；purge 默认 dry-run", () => {
+  const { agentDir } = makeSession({ entries: 1 });
+  const legacy = path.join(agentDir, "session-history", "abc123");
+  fs.mkdirSync(path.join(legacy, "snapshots"), { recursive: true });
+  fs.writeFileSync(path.join(legacy, "shadow.jsonl"), "x".repeat(1000));
+  fs.writeFileSync(path.join(legacy, "snapshots", "old.jsonl.gz"), "y".repeat(500));
 
-  const dry = pruneShadows({ agentDir });
-  assert.equal(dry.scanned, 2);
-  assert.equal(dry.orphan, 1);
-  assert.equal(dry.removed, 0);
-  assert.ok(fs.existsSync(shadowPath(gone, { agentDir })), "dry-run 不许删影子");
+  const report = legacyHistory({ agentDir });
+  assert.equal(report.exists, true);
+  assert.equal(report.dirs, 1);
+  assert.equal(report.bytes, 1500);
 
-  // 把孤儿影子的 meta 拨回 30 天前，再按 30 天删（判据确定，不靠计时）
-  const metaFile = path.join(shadowDir(gone, { agentDir }), "meta.json");
-  const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
-  meta.updatedAt = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
-  fs.writeFileSync(metaFile, JSON.stringify(meta));
-  const pruned = pruneShadows({ agentDir, deleteOrphanDays: 30 });
-  assert.equal(pruned.removed, 1);
-  assert.equal(fs.existsSync(shadowPath(gone, { agentDir })), false);
-  assert.ok(fs.existsSync(shadowPath(file, { agentDir })), "活会话的影子不许动");
+  const dry = purgeLegacyHistory({ agentDir });
+  assert.equal(dry.removed, false);
+  assert.ok(fs.existsSync(legacy), "dry-run 不许删");
+
+  const purged = purgeLegacyHistory({ agentDir, write: true });
+  assert.equal(purged.removed, true);
+  assert.equal(fs.existsSync(path.join(agentDir, "session-history")), false);
+});
+
+test("listClaims：列出所有登记并标出失效项", async () => {
+  const { file, agentDir } = makeSession({ entries: 1 });
+  const mine = writeClaim(file, { agentDir });
+  const rows = listClaims({ agentDir });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].claim.token, mine.claim.token);
+  assert.equal(rows[0].alive, false, "自己的 claim 对自己不算 live");
 });
 
 test("envValue：新前缀优先，旧前缀作别名", () => {
-  assert.equal(envValue("SYNC_MS", "30000", {}), "30000");
-  assert.equal(envValue("SYNC_MS", "30000", { PI_SESSION_GUARD_SYNC_MS: "1000" }), "1000");
+  assert.equal(envValue("BEAT_MS", "15000", {}), "15000");
+  assert.equal(envValue("BEAT_MS", "15000", { PI_SESSION_GUARD_BEAT_MS: "1000" }), "1000");
   assert.equal(
-    envValue("SYNC_MS", "30000", { PI_SESSION_GUARD_SYNC_MS: "1000", PI_SESSION_INTEGRITY_SYNC_MS: "2000" }),
+    envValue("BEAT_MS", "15000", { PI_SESSION_GUARD_BEAT_MS: "1000", PI_SESSION_INTEGRITY_BEAT_MS: "2000" }),
     "2000",
   );
-  assert.equal(envValue("SYNC_MS", "30000", { PI_SESSION_INTEGRITY_SYNC_MS: "  " }), "30000");
+  assert.equal(envValue("BEAT_MS", "15000", { PI_SESSION_INTEGRITY_BEAT_MS: "  " }), "15000");
+});
+
+test("escapeMode：默认 newcomer，非法值回落默认", () => {
+  assert.equal(escapeMode({}), "newcomer");
+  assert.equal(escapeMode({ PI_SESSION_INTEGRITY_ESCAPE: "always" }), "always");
+  assert.equal(escapeMode({ PI_SESSION_INTEGRITY_ESCAPE: "off" }), "off");
+  assert.equal(escapeMode({ PI_SESSION_INTEGRITY_ESCAPE: "wat" }), "newcomer");
 });

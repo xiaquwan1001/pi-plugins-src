@@ -1,176 +1,162 @@
 # pi-session-integrity
 
-**会话历史完整性保护**：给每个会话留一份只增不减的影子副本，崩溃/截断/清零之后都能重建；
-**不持锁、不弹窗、不拦任何输入**。
+**会话「多进程同写」风险守卫**：平时什么都不复制、不持锁、不拦输入；**只有检测到同一份会话文件
+可能被两个进程同时追加时**，才告警一次、留一份分歧点快照，并拒绝「切进别人正在写的会话」。
 
 ```bash
-pi install npm:pi-session-integrity    # npm latest = 0.2.0；本机是从 ~/.pi/agent/settings.json 的 packages 加载
+pi install npm:pi-session-integrity    # npm latest = 0.4.0；本机是从 ~/.pi/agent/settings.json 的 packages 加载
 ```
 
-## 为什么是「完整性」而不是「锁」
+## 0.4.0 为什么把「影子副本」删了
 
-2026-12-07 对 `/home/xuqianhui/.pi/agent/sessions` 全库实测（5419 个会话 / 2.94 GB）：
+0.1–0.3 是「给每个会话留一份只增不减的影子副本」（`session-history/`，本机 4533 个会话 / 2.3 GB），
+依据是当时硬件不稳 + 断电会毁数据。现在：
 
-| 现象 | 数量 | 说明 |
-|---|---|---|
-| 含 NUL 空洞的会话文件 | **89** | 95 行不可解析 / 119,665 字节，60 个是**尾部被清零 = 最后一条消息已丢** |
-| pi 对这些行的处理 | — | **静默跳过**（`session-manager.js:328 loadEntriesFromFile` → `parseSessionEntryLine` 返回 null），无告警、无修复 |
-| 追加方式 | — | `appendFileSync`（`session-manager.js:842`）：非原子、无 fsync ⇒ 崩溃留半行；下一次追加把半行和新 JSON 粘成一行垃圾 |
+- 硬件已稳（随机位翻转/页缓存写坏不再按常态算），**崩溃损失口径过时**；
+- 断电/掉电的损失由**夜间收尾 agent**（`pi-auto` 提醒）兜；
+- 每会话一份副本的收益趋零，成本是 2.3 GB + 每次轮次边界/30 s 的同步写。
 
-这些损失**没有一条**是「两个进程抢同一份文件」造成的，单写者锁在语义上就管不到。
-所以本包只做一件事：**让历史在任何单点损坏之后都还能重建出来**。
+所以本版本**不再对任何会话做副本**：唯一常驻落盘是 claim 心跳（几行 JSON）与冲突瞬间的一份快照。
+旧的 `session-history/` 不再写、也不再读；确认不需要后：
 
-> 旧包 `pi-session-lock` / `pi-session-follow`（单写者锁 + 冲突弹窗 + fork/只读跟随/让锁，约 2200 行）
-> 于 2026-12-07 整体退役。它们防的是低频、可事后识别的双写；代价是默认会拦住人的输入。
-> 现在双写退化成「树多一根分支」（`/tree` 可见，且影子把两边的写入都留住了），不再阻塞使用。
+```bash
+pi-session-integrity legacy           # 只读盘点（本机实测：4561 个目录 / 2.3 GB）
+pi-session-integrity legacy --purge   # 显式删（不可恢复）
+```
 
-## 行为
+## 它现在防的是什么
+
+两个 pi 进程（或一个 pi + 一个以写方式打开会话文件的工具）追加同一份 `.jsonl`，
+会把历史写成两个分支：每条行本身仍可解析，但 leaf/分支互相踩，`/resume` 之后看到的是其中一支。
+老包 `pi-session-lock` 用锁 + 弹窗 + 拦输入来防，代价是默认拦住人；本版本只在**真有活进程**时才动。
+
+### 三路信号
+
+| 信号 | 怎么来 | 强度 | 会不会据此动手 |
+|---|---|---|---|
+| **claim 心跳** | 每个开着本插件的 pi 实例给当前会话登记 `{pid, starttime, sessionFile, cwd, 心跳}` | 硬 | **会**（告警 + 快照 + 拒绝切进） |
+| **/proc 写 fd** | 扫 `/proc/*/fd` + `fdinfo` 的 flags，只看 O_WRONLY/O_RDWR | 硬 | **会** |
+| **空闲期增长/截短** | 我没在写（`agent_start`→`agent_settled` 之外）文件却变长/变短 | 软 | **不会**，只报告（pi 自己也可能追加，误报代价高） |
+
+`claim` 用 `pid + /proc/<pid>/stat` 的 starttime 校验：pid 被复用不算冲突；进程退出后 claim
+立刻失效（TTL 默认 45 s，心跳 15 s）。心跳文件**一进程一个**（`<key>-<pid>.json`）—— 按会话归一个文件
+会被后来的进程覆盖，冲突就看不见了。
+
+## 检测到风险时做的事（全部是临时的）
+
+1. **一条告警**：谁（pid / 命令行 / 心跳多久前）在写同一份文件；
+2. **一份分歧点快照**：那一刻的文件内容 gzip 落到 `conflicts/<key>/<ts>-divergence.jsonl.gz`，
+   同一批 writer 的同一段冲突只留一份（不是镜像，不追增量）；
+3. **拒绝切进**被写的会话（`session_before_switch` 返回 `cancel`）：这是「别把自己变成第二个 writer」的唯一硬闸，
+   `PI_SESSION_INTEGRITY_CANCEL_SWITCH=off` 可关；
+4. **让位（手动）**：`/session-integrity-fork` 在空闲时 `fork` 到自己的新会话文件，
+   当前文件留给对方，谁都不再往同一个文件里写。
+
+> 为什么让位不是全自动：pi 只把 `fork`/`newSession` 暴露给**命令上下文**（`ExtensionCommandContext`），
+> 事件钩子里拿不到。所以检测/告警/拒绝切换是自动的，换会话文件这一步由一条命令触发（告警里就写着命令）。
+
+## 行为表
 
 | 时机 | 动作 |
 |---|---|
-| `session_start` | 完整度扫描（NUL / 坏行 / 尾半行）→ 必要时修尾 → 影子追平；有损坏才给**一条**提示 |
-| 修尾判定 | 半行 **且** mtime 已过 5 s 才动（`PI_SESSION_INTEGRITY_FRESH_MS`）：mtime 很新说明有活进程正在写，绝不吃别人正在写的行 |
-| `agent_settled` | 增量追平（轮次边界，一条消息写完就进影子） |
-| 每 30 s | 增量追平（`PI_SESSION_GUARD_SYNC_MS`，0 = 关闭定时） |
-| `session_before_switch` | 切到别处之前顺手把**目标**会话算干净：修不完整尾行、抢救崩溃粘连行（不 cancel 切换） |
-| `session_before_compact` | 压缩前先落一次 |
-| `session_shutdown` | 退出前最后追平 |
+| `session_start` | 写 claim 心跳；尾半行（上次进程没写完）先落证再截掉；立刻检测（含一次 /proc 扫描） |
+| `agent_start` / `agent_settled` | 标记「我在写」/ 结束标记 + 重设基线大小 + 检测 |
+| `session_compact` | 重设基线（压缩会追加条目，避免误判成外来增长） |
+| 每 15 s（可调） | 刷心跳 + 检测；/proc 扫描默认每 60 s 一次；每 5 min 清一次「登记者进程已不在」的 claim 残骸 |
+| `session_before_switch` | 目标会话有活 writer ⇒ 告警并 `cancel` 这次切换（可关） |
+| `session_shutdown` | 删掉自己的 claim（只删 token 对得上的那份） |
 
-**只会改动原始会话文件的两种操作**，都先落证：
+**唯一会改会话文件的操作**：尾半行修复（`repairTail`）——只截掉「最后一条没写完的行」，
+原始字节先存 `repairs/<ts>-<key>-tail-orphan.bin`。文件刚被写过（mtime < 5 s）一律不动。
 
-1. 尾行不完整时，把孤儿字节原样存成证据，再把文件截到最后一个 `\n`
-   （阻止「半行 + 新 JSON 粘连」，不是删历史）；
-2. 切到某个会话之前（`session_before_switch`，那是目标文件还没被 pi 打开、可以安全重写的唯一窗口），
-   抢救「崩溃半行粘连」的行（`salvage` 同样的逻辑，先整份备份）。
-
-## 落盘布局
+## 落盘布局（都很小）
 
 ```
-<agentDir>/session-history/<sha256(realpath(session))[:32]>/
-  meta.json                            {v, sessionFile, dev, ino, size, updatedAt}
-  shadow.jsonl                         影子副本（只追加完整行）
-  snapshots/<iso>-truncated.jsonl.gz   原始文件缩水/换 inode 之前的旧影子（完整历史）
-  snapshots/<iso>-tail-orphan.bin      修尾时摘下来的孤儿字节
-  snapshots/<iso>-pre-salvage.jsonl.gz 抢救粘连行前的整份备份
-  snapshots/<iso>-salvage-orphans.bin  抢救时丢弃的半行前缀（原样留证）
+<agentDir>/session-integrity/
+  claims/<sha256(realpath(session))[:32]>-<pid>.json   claim 心跳（几行 JSON，退出即删）
+  conflicts/<key>/<iso>-divergence.jsonl.gz            分歧点快照（只在冲突那一刻写一份）
+  conflicts/<key>/episode.json                          那一批 writer 是谁、为什么
+  repairs/<iso>-<key>-tail-orphan.bin                  修尾摘下来的孤儿字节（原样留证）
 ```
-
-不变量：
-
-1. **影子只增不减**——唯一例外是「原始文件缩水/换 inode」，而那时必先归档成快照。
-2. **先落证再动原始文件**：原始文件只被截掉不完整的尾行。
-3. **恢复默认写新文件**；`--in-place` 必须先整份备份。
-4. 增量只追加**完整行**：轮次中间读到的半行不写进影子，等行完整后补上，影子永远不含半行。
 
 ## 命令
 
 ```text
-/session-integrity             当前会话的保护状态（影子/快照/上次同步）
-/session-integrity-check       立即自检：尾行修复 + 追平 + 坏行统计
-/session-integrity-restore     从影子/快照重建当前会话（默认写新文件，打印 `pi --session` 用法）
-/session-integrity-audit       离线扫全库，列损坏/可恢复清单（只读；正在写的文件单独算 writing）
-/session-integrity-prune       盘点影子库（只读）：孤儿影子、占用大小
+/session-integrity                当前会话的写者状态（我的 claim / 其他活写者 / 冲突快照 / 旧影子库占用）
+/session-integrity-check          立即检测：claim + /proc 写 fd + 空闲期增长/截短 + 会话文件体检
+/session-integrity-fork [--force] 让位：fork 到自己的新会话文件继续
+/session-integrity-conflicts [--clean --older-than=N]   分歧点快照盘点 / 清理（默认只报告）
+/session-integrity-legacy [purge]                       0.3.0 遗留影子库盘点 / 清理（默认 dry-run）
+/session-integrity-audit          只读扫全库，列坏行/尾半行（本版本没有恢复副本）
 ```
 
-`/session-guard*` 是改名前的别名，仍然可用（四个命令同名同行为）。
+`/session-guard*` 仍是别名（改名前的肌肉记忆）；`/session-guard-restore` 与 `/session-integrity-restore`
+随副本机制一起退役。
 
 CLI（不需要 pi 在跑）：
 
 ```bash
-pi-session-integrity status [session]
-pi-session-integrity audit [--json] [--root <sessions>]     # 退出码 2 = 发现损坏
+pi-session-integrity status [session]         claim / 其他写者 / 冲突快照
+pi-session-integrity scan <session> [--json]  立即检测（有硬信号退出码 2）
+pi-session-integrity claims                   列出所有 claim 心跳（含失效）
+pi-session-integrity conflicts [--clean --older-than=N]
+pi-session-integrity legacy [--purge]
+pi-session-integrity audit [--json] [--root <dir>]
 pi-session-integrity inspect <session>
-pi-session-integrity sync <session>
-pi-session-integrity baseline [--root <dir>] [--quiet]   # 给整个会话库建基线（只读原文件、只写影子）
-pi-session-integrity repair <session>                       # 先落证，再截掉不完整尾行
-pi-session-integrity salvage <session> [--write]            # 抢救「崩溃半行粘连」，默认 dry-run
-pi-session-integrity restore <session> [--out <path>] [--in-place]
-pi-session-integrity prune [--delete-orphan-days 30] [--root <dir>]   # 盘点/清理孤儿影子（默认 dry-run）
+pi-session-integrity repair <session>
 # 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
 ```
 
-### 半行粘连抢救（`salvage`）
+## 配置
 
-崩溃留下的半行会被 pi 的下一次追加粘成一行：
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `PI_SESSION_INTEGRITY_OFF` | 开 | `off` 全关 |
+| `PI_SESSION_INTEGRITY_BEAT_MS` | `15000` | 心跳/检测间隔（claim TTL = max(45 s, 3×BEAT)） |
+| `PI_SESSION_INTEGRITY_SCAN_MS` | `60000` | /proc fd 扫描的最小间隔 |
+| `PI_SESSION_INTEGRITY_CANCEL_SWITCH` | `on` | 拒绝切进「正被别人写」的会话 |
+| `PI_SESSION_INTEGRITY_SOFT_STREAK` | `2` | 软信号连续观察到几次才报告 |
+| `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 尾半行「太新就别动」的阈值 |
+| `PI_SESSION_INTEGRITY_SCAN_MB` | `32` | 启动体检的读取上限 |
+| `PI_SESSION_INTEGRITY_DEBUG` | — | `1` 开事件流水（`PI_SESSION_INTEGRITY_DEBUG_LOG`，默认 `/tmp/pi-session-integrity-debug.log`） |
 
-```
-{"type":"message","id":"half","mess{"type":"thinking_level_change","id":"t1",...}
-```
+`PI_SESSION_GUARD_*` 旧前缀仍被接受（新前缀优先）。
 
-半行本身永远补不回来，但**被粘在它后面的那条完整条目是可救的**：`salvage` 把它切出来写成独立一行，
-半行前缀存进 `*-salvage-orphans.bin`，其余行逐字不动（NUL 行、看不出来的垃圾行一律不碰）。
-`restore` 也会在重建时自动做同样的抢救。
+## 冻结面（外部消费者契约，`CORE_API_VERSION = 2`）
 
-## 存量会话：`baseline` 一次性铺开
-
-本包只在会话被打开时保护它。要把**已经在库里的历史**也纳入影子覆盖，跑一次：
-
-```bash
-pi-session-integrity baseline        # 本机实测：4533 个会话 / 2.3 GB / 4.3 s，影子合计 2,390,871,861 B
-```
-
-只读原文件、只写 `<agentDir>/session-history/`；同一命令重复跑是幂等的（第二次 `appendedBytes = 0`）。
-
-## 影子库占用与 `prune`
-
-影子是原文件的完整镜像（本机 4533 个会话 ≈ 2.3 GB）。原始会话被删除后，影子仍留着那份历史 ——
-它是**最后一份拷贝**，所以默认只报告、不删：
-
-```bash
-pi-session-integrity prune                              # 只报告（孤儿几个、占多少）
-pi-session-integrity prune --delete-orphan-days 30      # 显式删「原会话已消失且 30 天没更新」的
-```
-
-## 冻结面（外部消费者契约，`CORE_API_VERSION = 1`）
-
-`core.mjs` 是纯函数库，pi 扩展、CLI 与外部脚本共用一份实现：
+`core.mjs` 是纯函数库，扩展、CLI 与外部脚本共用一份实现：
 
 | 导出 | 契约 |
 |---|---|
-| `CORE_API_VERSION` | 当前 **1**；删/改名/改语义必须 +1 |
-| `sync(sessionFile, opts)` | `{state: "missing"\|"baseline"\|"rebased"\|"truncated"\|"ok", dir, shadow, appended?, bytes?, archived?}` |
-| `inspect(sessionFile, opts)` | `{missing, size, lines, badLines, salvageable, nulLines, tailPartial, tailBytes, truncatedScan}` |
-| `repairTail(sessionFile, opts)` | 先把孤儿字节落证，再截到最后一个 `\n`；完整文件返回 `{repaired:false}` |
-| `salvageLine(text)` / `salvageFile(file, opts)` | 从粘连行里救出后置条目；`salvageFile` 默认 dry-run |
-| `restore(sessionFile, opts)` | `{out, entries, salvaged, dropped, duplicates, danglingParents, sources}` |
-| `syncAll(opts)` | `{scanned, baselined, appended, appendedBytes, failed, skipped, bytes, rows}`（只读原文件） |
-| `auditSessions(opts)` | `{scanned, damaged, writing, restorable, rows}`（只读；`writing` = 活进程正在写，不算损坏） |
-| `shadowDir/shadowPath/historyRoot/sessionKey` | 路径口径（与扩展、CLI 一致） |
+| `CORE_API_VERSION` | 当前 **2**；删/改名/改语义必须 +1（1 → 2 删除了 `sync`/`syncAll`/`restore`/`salvageFile`/`pruneShadows`） |
+| `writeClaim/readClaim/clearClaim/listClaims/claimAlive/pruneStaleClaims` | claim 心跳（一进程一文件，token 只删自己） |
+| `openWriters(file, opts)` | `/proc` 里以写方式打开该文件的活进程（不含自己；只读者不算） |
+| `detectConflicts(file, opts)` | `{risk, reasons, others, claim, size, foreignGrowth, truncated}`；`risk` 只认硬信号 |
+| `checkpointConflict(file, detection, opts)` | 一次性分歧点快照（同 episode 幂等） |
+| `listConflicts/cleanConflicts` | 快照盘点/清理（默认只报告） |
+| `inspect(file)` | `{badLines, salvageable, nulLines, tailPartial, tailFresh, lastWriteMs, ...}`（只读） |
+| `repairTail(file)` | 先把孤儿字节落证到 `repairs/`，再截到最后一个 `\n` |
+| `auditSessions(opts)` | 只读扫全库，`writing` = 尾半行且刚被写过 |
+| `legacyHistory/purgeLegacyHistory` | 0.3.0 遗留影子库盘点（`--purge` 才删） |
+| `stateRoot/claimsDir/conflictRoot/claimPath/conflictDir/legacyHistoryRoot/sessionKey` | 路径口径（与扩展、CLI 一致） |
 
 ## 测试
 
 ```bash
-npm test          # node --test：22 项（影子基线/增量/半行/缩水归档/换 inode/修尾/NUL/粘连抢救/恢复/审计 + 真 pi e2e）
+npm test          # node --test：23 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
+                  #  修尾只落证不留副本 / 旧影子库清理 + 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
 npm run validate  # test + import check + typecheck
 ```
 
-真 pi e2e 会造一个「半行结尾」的会话，`pi --mode rpc -ne -e <本扩展>` 起一次，断言影子建立、
-损坏有告警、`restore` 能重建；没装 pi 的机器诚实 SKIP。
+真 pi e2e 会起 `pi --mode rpc -ne -e <本扩展>`；没装 pi 的机器诚实 SKIP，不假红。
 
 ## 边界（诚实说明）
 
-- 影子与原始文件**同一块盘**：能扛进程被杀、部分写、块清零、误改/误截、压缩或迁移重写；
-  **扛不住整盘/家目录丢失**（`rm -rf ~/.pi`、磁盘故障）。那类风险要靠外部备份。
-- 已被 NUL 清零的字节**不可逆**（信息物理消失）；能救的是「同一行里被粘连的完整条目」。
-- 不读 pi 内部状态、不调用未公开 API（只 `stat`/读/追加/截断会话文件 + 公开扩展钩子）。
-- 不做「实时镜像到远端」：同步点是轮次边界 + 30 s + 关停，最多丢最后一轮正在写的内容（且如果进程
-  还活着下一次同步就会补上）。
-
-## 安装
-
-```bash
-# 本机（settings.json 的 packages 里已有这一行）
-#   "../../pi-plugins/pi-session-integrity"
-ln -s ~/pi-plugins/pi-session-integrity/bin/pi-session-integrity.mjs ~/.pi/agent/bin/pi-session-integrity   # 可选 CLI 入口
-```
-
-环境变量：
-
-| 变量 | 默认 | 作用 |
-|---|---|---|
-| `PI_SESSION_GUARD` | 开 | `off` 全关 |
-| `PI_SESSION_GUARD_SYNC_MS` | `30000` | 定时追平间隔；`0` = 只在轮次边界同步 |
-| `PI_SESSION_GUARD_SCAN_MB` | `32` | 启动时完整度扫描上限（大文件只扫前段） |
-
-| `PI_SESSION_GUARD_SNAPSHOT_KEEP` | `20` | 每把影子保留的快照个数 |
-| `PI_SESSION_GUARD_DEBUG=1` | — | 事件流水（`PI_SESSION_GUARD_DEBUG_LOG`，默认 `/tmp/pi-session-integrity-debug.log`） |
+- 只能看见**能看见的**：不带本插件的 writer 靠「空闲期增长」发现（软信号，只报告）；
+  `/proc` 只抓得住长持有者（pi 是逐行 `appendFileSync`，写完就关 fd）。
+- **不做历史副本**：坏行/尾半行只报告与最小修复（截尾），没有「从影子恢复」这条路 —— 这是 0.4.0 的取舍；
+  需要旧能力请留在 0.3.x（npm 上还有）。
+- fork 让位会**把当前会话历史复制成新会话文件**（pi 自己的 fork 语义），这是冲突时唯一的一次性副本，
+  不是常驻镜像；不想让位就只用告警，别执行该命令。
+- 不读 pi 内部状态、不调用未公开 API（只 `stat`/读/截断会话文件 + 公开扩展钩子）。
+- 单写者锁（`pi-session-lock`）与只读跟随（`pi-session-follow`）仍是退役状态：本包不接管输入。

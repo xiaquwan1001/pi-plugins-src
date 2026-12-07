@@ -2,12 +2,14 @@
 /**
  * pi-session-integrity CLI —— 离线入口（不需要 pi 在跑）。
  *
- *   pi-session-integrity status [session]
- *   pi-session-integrity audit [--json] [--root <sessions>]
+ *   pi-session-integrity status [session]          本周期的 claim/其他写者/冲突快照
+ *   pi-session-integrity scan <session> [--proc]   立即检测多写风险（claim + /proc 写 fd）
+ *   pi-session-integrity claims                    列出所有 claim 心跳（含已失效）
+ *   pi-session-integrity conflicts [--clean --older-than=N]
+ *   pi-session-integrity legacy [--purge]          0.3.0 遗留影子库盘点/清理
+ *   pi-session-integrity audit [--json] [--root <dir>]
  *   pi-session-integrity inspect <session>
- *   pi-session-integrity sync <session>
  *   pi-session-integrity repair <session>
- *   pi-session-integrity restore <session> [--out <path>] [--in-place]
  *
  * 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
  */
@@ -15,17 +17,20 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   auditSessions,
+  claimAlive,
+  claimPath,
+  claimTtlMs,
+  cleanConflicts,
+  describeOthers,
+  detectConflicts,
   inspect,
-  listSnapshots,
-  readMeta,
+  legacyHistory,
+  listClaims,
+  listConflicts,
+  openWriters,
+  purgeLegacyHistory,
+  readClaim,
   repairTail,
-  pruneShadows,
-  restore,
-  salvageFile,
-  syncAll,
-  shadowDir,
-  shadowPath,
-  sync,
 } from "../core.mjs";
 
 const argv = process.argv.slice(2);
@@ -34,12 +39,11 @@ const positional = [];
 for (let i = 0; i < argv.length; i += 1) {
   const arg = argv[i];
   if (arg.startsWith("--")) {
-    const name = arg.slice(2);
-    const takesValue = ["agent-dir", "root", "out"].includes(name) || !name.includes("=");
-    const inline = name.split("=");
+    const inline = arg.slice(2).split("=");
     if (inline.length > 1) flags.set(inline[0], inline.slice(1).join("="));
-    else if (takesValue && i + 1 < argv.length && !argv[i + 1].startsWith("--")) flags.set(name, argv[++i]);
-    else flags.set(name, true);
+    else if (i + 1 < argv.length && !argv[i + 1].startsWith("--") && ["agent-dir", "root", "older-than", "scan-mb"].includes(arg.slice(2))) {
+      flags.set(arg.slice(2), argv[++i]);
+    } else flags.set(arg.slice(2), true);
   } else positional.push(arg);
 }
 
@@ -48,6 +52,13 @@ const opts = agentDir && agentDir !== true ? { agentDir: String(agentDir) } : {}
 const [cmd, target] = positional;
 
 const fmt = (n) => `${n}`.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+const fmtBytes = (bytes) => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+};
 const fail = (msg) => {
   console.error(msg);
   process.exit(1);
@@ -58,144 +69,148 @@ const needSession = () => {
   return path.resolve(target);
 };
 
-function printStatus(file) {
-  if (!file) {
-    console.log("影子根目录：", path.join(process.env.PI_CODING_AGENT_DIR || path.join(process.env.HOME || "", ".pi/agent"), "session-history"));
+function printClaims() {
+  const rows = listClaims(opts);
+  if (!rows.length) {
+    console.log("没有 claim 心跳（当前没有 pi 实例开着本插件）。");
     return;
   }
-  const dir = shadowDir(file, opts);
-  const meta = readMeta(dir);
-  const snapshots = listSnapshots(dir);
-  const shadow = shadowPath(file, opts);
-  console.log(`会话：  ${path.resolve(file)}`);
-  console.log(`大小：  ${fmt(fs.existsSync(file) ? fs.statSync(file).size : 0)} 字节`);
-  console.log(`影子：  ${fs.existsSync(shadow) ? shadow : "(未建立)"}`);
-  console.log(`记录：  ${meta ? `${fmt(meta.size)} 字节 @ ${meta.updatedAt}` : "-"}`);
-  console.log(`快照：  ${snapshots.length} 个`);
-  for (const snap of snapshots.slice(-3)) console.log(`  · ${path.basename(snap)}`);
+  for (const row of rows) {
+    const claim = row.claim;
+    const age = Math.max(0, Math.round((Date.now() - Date.parse(claim.updatedAt ?? "")) / 1000));
+    console.log(
+      `${row.alive ? "LIVE " : "stale"} pid ${claim.pid} 心跳 ${age}s 前  ${claim.sessionFile}` +
+        `${claim.cwd ? `  cwd=${claim.cwd}` : ""}`,
+    );
+  }
 }
 
-function printInspect(file) {
-  const info = inspect(file, { maxScanBytes: Number(flags.get("scan-mb") ?? 256) * 1024 * 1024 });
-  if (info.missing) fail(`会话文件不存在：${file}`);
-  console.log(JSON.stringify({ file, ...info }, null, 2));
-  return info;
+function printStatus(file) {
+  if (!file) {
+    printClaims();
+    const conflicts = listConflicts(opts);
+    const legacy = legacyHistory(opts);
+    console.log(`分歧点快照：${conflicts.sessions} 个会话 / ${conflicts.snapshots} 份 / ${fmtBytes(conflicts.bytes)}`);
+    if (legacy.exists) console.log(`旧影子库（0.3.0 遗留，不再写）：${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}`);
+    return;
+  }
+  const claim = readClaim(file, opts);
+  const writers = openWriters(file);
+  const detection = detectConflicts(file, { ...opts, scanProc: true });
+  console.log(`会话：    ${path.resolve(file)}`);
+  console.log(`大小：    ${fmt(fs.existsSync(file) ? fs.statSync(file).size : 0)} 字节`);
+  console.log(
+    `我的/最新 claim：${claim ? `pid ${claim.pid}，${claimAlive(claim) ? "LIVE" : "stale"}，心跳 ${Math.max(0, Math.round((Date.now() - Date.parse(claim.updatedAt)) / 1000))}s 前` : "无"}`,
+  );
+  console.log(`claim 文件：${claimPath(file, opts)}`);
+  console.log(`claim TTL：${claimTtlMs(opts)}ms`);
+  console.log(`其他活写者：${detection.others.length ? describeOthers(detection.others) : "无"}`);
+  console.log(`/proc 写 fd：${writers.length ? writers.map((row) => `pid ${row.pid}${row.cmdline ? ` (${row.cmdline})` : ""}`).join("；") : "无"}`);
+  console.log(`结论：${detection.risk ? "有活进程在同写这份文件" : "没有硬信号"}`);
 }
 
 switch (cmd) {
   case "status":
     printStatus(target ? path.resolve(target) : null);
     break;
-  case "audit": {
-    const report = auditSessions({ ...opts, root: flags.get("root") && flags.get("root") !== true ? String(flags.get("root")) : undefined });
+  case "scan": {
+    const file = needSession();
+    const detection = detectConflicts(file, { ...opts, scanProc: true });
+    if (flags.get("json")) {
+      console.log(JSON.stringify(detection, null, 2));
+    } else {
+      console.log(`文件：${detection.sessionFile}`);
+      console.log(`风险：${detection.risk ? "有（硬信号）" : "无"}`);
+      console.log(`信号：${detection.reasons.length ? detection.reasons.join(", ") : "-"}`);
+      console.log(`其他写者：${describeOthers(detection.others)}`);
+    }
+    process.exitCode = detection.risk ? 2 : 0;
+    break;
+  }
+  case "claims":
+    printClaims();
+    break;
+  case "conflicts": {
+    const clean = Boolean(flags.get("clean"));
+    const days = Number(flags.get("older-than") ?? 14);
+    const report = clean ? cleanConflicts({ ...opts, olderThanDays: days, write: true }) : listConflicts(opts);
     if (flags.get("json")) {
       console.log(JSON.stringify(report, null, 2));
     } else {
       console.log(
-        `扫描 ${report.scanned} 个会话（${(report.bytesScanned / 1024 / 1024).toFixed(1)} MB）：损坏 ${report.damaged}，正在写 ${report.writing}，有影子 ${report.restorable}（可重建现存条目；已清零的字节救不回来）`,
+        `分歧点快照：${report.sessions} 个会话 / ${report.snapshots} 份 / ${fmtBytes(report.bytes)}（${report.root}）`,
+      );
+      for (const row of report.rows) {
+        console.log(`  · ${row.at ?? "时间未知"} — ${row.snapshots} 份 / ${fmtBytes(row.size)} — ${describeOthers(row.others)}`);
+        if (row.sessionFile) console.log(`    ${row.sessionFile}`);
+      }
+      if ("removed" in report) console.log(`清理：删了 ${report.removed} 个目录（${fmtBytes(report.removedBytes)}），阈值 ${report.olderThanDays} 天`);
+      else console.log("（只报告；加 --clean --older-than=N 才删）");
+    }
+    break;
+  }
+  case "legacy": {
+    if (!flags.get("purge")) {
+      const legacy = legacyHistory(opts);
+      if (!legacy.exists) {
+        console.log("没有旧影子库（session-history 不存在）。");
+        break;
+      }
+      console.log(`旧影子库（0.3.0 遗留，本版本不再写）：${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}`);
+      console.log(legacy.root);
+      console.log("（dry-run：加 --purge 才删，删了不可恢复）");
+      break;
+    }
+    const result = purgeLegacyHistory({ ...opts, write: true });
+    if (result.removed) console.log(`已删除旧影子库：${result.dirs} 个目录 / ${fmtBytes(result.bytes)}（${result.root}）`);
+    else {
+      console.error(`删除失败：${result.error ?? "未知原因"}`);
+      process.exitCode = 1;
+    }
+    break;
+  }
+  case "audit": {
+    const report = auditSessions({
+      ...opts,
+      root: flags.get("root") && flags.get("root") !== true ? String(flags.get("root")) : undefined,
+    });
+    if (flags.get("json")) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `扫描 ${report.scanned} 个会话（${(report.bytesScanned / 1024 / 1024).toFixed(1)} MB）：坏行 ${report.damaged}，正在写 ${report.writing}`,
       );
       for (const row of report.rows) {
         const badges = [];
         if (row.nulLines) badges.push(`NUL ${row.nulLines}`);
-        if (row.badLines) badges.push(`坏行 ${row.badLines}${row.salvageable ? `（可抢救 ${row.salvageable}）` : ""}`);
+        if (row.badLines) badges.push(`坏行 ${row.badLines}${row.salvageable ? `（粘连可救 ${row.salvageable}）` : ""}`);
         if (row.tailPartial) badges.push(`尾半行 ${row.tailBytes}B`);
-        badges.push(row.recoverable ? "有影子" : "无影子");
+        if (row.writing) badges.push("正在写");
         console.log(`  ${row.file}\n    ${badges.join(" · ")}`);
       }
+      console.log("（本版本不留历史副本：这些只报告。）");
     }
     process.exitCode = report.damaged ? 2 : 0;
     break;
   }
-  case "inspect":
-    printInspect(needSession());
-    break;
-  case "sync": {
+  case "inspect": {
     const file = needSession();
-    const result = sync(file, opts);
-    printStatus(file);
-    console.log(`同步：${result.state}${result.appended ? `，新增 ${fmt(result.appended)} 字节` : ""}${result.archived ? `，旧影子归档 ${result.archived}` : ""}`);
+    const info = inspect(file, { maxScanBytes: Number(flags.get("scan-mb") ?? 256) * 1024 * 1024 });
+    if (info.missing) fail(`会话文件不存在：${file}`);
+    console.log(JSON.stringify({ file, ...info }, null, 2));
     break;
   }
   case "repair": {
     const file = needSession();
     const info = inspect(file, { maxScanBytes: 256 * 1024 * 1024 });
     const result = repairTail(file, opts);
-    console.log(JSON.stringify({ before: { tailPartial: info.tailPartial, nulLines: info.nulLines, badLines: info.badLines }, repair: result }, null, 2));
-    break;
-  }
-  case "baseline": {
-    const started = Date.now();
-    const report = syncAll({
-      ...opts,
-      root: flags.get("root") && flags.get("root") !== true ? String(flags.get("root")) : undefined,
-      onProgress: flags.get("quiet")
-        ? null
-        : (row) => {
-            if (row.state === "error") process.stderr.write(`  ! ${row.file}: ${row.error}\n`);
-          },
-    });
-    console.log(
-      `扫描 ${fmt(report.scanned)} 个会话：新建/重建基线 ${fmt(report.baselined)}，增量 ${fmt(report.appended)}，` +
-        `跳过超大 ${fmt(report.skipped)}，失败 ${fmt(report.failed)}；影子合计 ${fmt(report.bytes)} 字节` +
-        `（新增 ${fmt(report.appendedBytes)}），耗时 ${((Date.now() - started) / 1000).toFixed(1)}s`,
-    );
-    for (const row of report.rows) console.log(`  · ${row.file} — ${row.state}${row.lostBytes ? ` 少 ${row.lostBytes} 字节（旧影子已归档）` : ""}`);
-    process.exitCode = report.failed ? 1 : 0;
-    break;
-  }
-  case "prune": {
-    const days = Number(flags.get("delete-orphan-days") ?? flags.get("older-than") ?? 0) || 0;
-    const report = pruneShadows({ ...opts, deleteOrphanDays: days });
-    if (flags.get("json")) {
-      console.log(JSON.stringify(report, null, 2));
-    } else {
-      console.log(
-        `影子目录 ${fmt(report.scanned)} 个 / ${(report.bytes / 1024 / 1024 / 1024).toFixed(2)} GB：` +
-          `原始会话已不存在 ${fmt(report.orphan)} 个（${(report.orphanBytes / 1024 / 1024).toFixed(1)} MB）` +
-          `${days ? `，删除 ${fmt(report.removed)} 个（${(report.removedBytes / 1024 / 1024).toFixed(1)} MB）` : "（dry-run：加 --delete-orphan-days N 才删）"}`,
-      );
-      for (const row of report.rows.slice(0, 10)) console.log(`  · ${row.dir} — ${row.ageDays}d ${row.action}`);
-    }
-    process.exitCode = 0;
-    break;
-  }
-  case "salvage": {
-    const file = needSession();
-    const write = Boolean(flags.get("write"));
-    const result = salvageFile(file, { ...opts, write });
     console.log(
       JSON.stringify(
-        {
-          file,
-          dryRun: !write,
-          recovered: result.recovered,
-          skipped: result.skipped,
-          backup: result.backup,
-          orphansPath: result.orphansPath,
-          orphanPreview: result.orphans.slice(0, 3),
-        },
+        { before: { tailPartial: info.tailPartial, nulLines: info.nulLines, badLines: info.badLines }, repair: result },
         null,
         2,
       ),
     );
-    if (!write && result.recovered > 0) console.log("\n（dry-run：加 --write 才落盘；落盘前会整份备份成快照）");
-    break;
-  }
-  case "restore": {
-    const file = needSession();
-    const result = restore(file, {
-      ...opts,
-      out: flags.get("out") && flags.get("out") !== true ? String(flags.get("out")) : undefined,
-      inPlace: Boolean(flags.get("in-place")),
-    });
-    console.log(
-      JSON.stringify(
-        { out: result.out, entries: result.entries, salvaged: result.salvaged, dropped: result.dropped, duplicates: result.duplicates, danglingParents: result.danglingParents, sources: result.sources, backup: result.backup },
-        null,
-        2,
-      ),
-    );
-    if (!result.out) process.exitCode = 1;
     break;
   }
   default:
@@ -203,18 +218,17 @@ switch (cmd) {
       [
         "用法：pi-session-integrity <command> [args]",
         "",
-        "  status [session]                 影子/快照/记录状态",
-        "  audit [--json] [--root <dir>]    扫全部会话，列损坏/可恢复",
-        "  inspect <session>                完整性检查（NUL/坏行/尾半行）",
-        "  sync <session>                   立即把新增内容追进影子",
-        "  baseline [--root <dir>] [--quiet] 给整个会话库建基线（只读原文件、只写影子）",
-        "  repair <session>                 先把孤儿尾字节落证，再截到最后一个完整行",
-        "  salvage <session> [--write]      离线抢救「崩溃半行粘连」的条目（默认 dry-run）",
-        "  prune [--delete-orphan-days N]   盘点影子库；原会话已消失的孤儿影子可显式清理（默认 dry-run）",
-        "  restore <session> [--out p] [--in-place]  从影子/快照重建",
+        "  status [session]               claim 心跳 / 其他写者 / 冲突快照",
+        "  scan <session> [--json]        立即检测多写风险（claim + /proc 写 fd；有硬信号退出码 2）",
+        "  claims                         列出所有 claim 心跳（含已失效）",
+        "  conflicts [--clean --older-than=N]  分歧点快照盘点/清理（默认只报告）",
+        "  legacy [--purge]               0.3.0 遗留影子库盘点/清理（默认 dry-run）",
+        "  audit [--json] [--root <dir>]  扫全部会话，列坏行/尾半行（只读，无恢复副本）",
+        "  inspect <session>              完整性检查（NUL/坏行/尾半行）",
+        "  repair <session>               先把孤儿尾字节落证，再截到最后一个完整行",
         "",
         "公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）",
-        "退出码：0 正常 / 1 失败 / 2 audit 发现损坏",
+        "退出码：0 正常 / 1 失败 / 2 audit 或 scan 发现风险",
       ].join("\n"),
     );
     if (!cmd) process.exitCode = 1;

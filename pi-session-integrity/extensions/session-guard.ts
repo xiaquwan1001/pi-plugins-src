@@ -1,45 +1,81 @@
 /**
- * session-guard（pi 侧适配层）—— 会话历史完整性保护。逻辑全在 ../core.mjs。
+ * session-guard（pi 侧适配层）—— 会话「多进程同写」风险守卫。逻辑全在 ../core.mjs。
  *
- * 设计口径（2026-12-07 重定位）：
- *   - **不持锁、不弹窗、不拦任何输入**：没有 input / user_bash / agent_start 钩子。
- *   - 只在会话边界做三件事：影子副本追平、尾巴自检与必要修复、损坏时给一条可行动的告警。
- *   - 原始会话文件只做一种修改：截掉「最后一条没写完的半行」（先落证再截）。
+ * 设计口径（2026-12-07 重定位，0.4.0）：
+ *   - **不再给每个会话留副本**：0.3.0 的 `session-history/` 全库镜像已停写（硬件稳定、断电损失由夜间
+ *     收尾 agent 兜；镜像只有占用没有收益）。旧目录用 `/session-integrity-legacy purge` 显式清。
+ *   - **只在「同一份会话文件可能被两个进程同时追加」时动**：
+ *       硬信号（另一个活进程确实拿着它）→ claim 心跳 / /proc 写 fd → 一条告警 + 分歧点快照 +
+ *       （`/resume` 进这样的会话时）拒绝切换；
+ *       软信号（我们空闲时文件却变长/变短）→ 只报告，不据此动手（可能是 pi 自己写的，误报代价高）。
+ *   - 唯一常驻落盘是 claim 心跳（几行 JSON，不是历史副本）。
  *
- * 钩子：session_start（自检+追平） / agent_settled / session_before_compact / session_shutdown / 定时。
- * 命令：/session-guard、/session-guard-check、/session-guard-restore。
+ * 钩子：session_start / agent_start / agent_settled / session_compact / session_before_switch / session_shutdown / 定时。
+ * 命令：`/session-integrity`、`-check`、`-fork`、`-conflicts`、`-legacy`（`/session-guard*` 为别名）。
  */
 import fs from "node:fs";
-import path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   auditSessions,
+  cancelSwitchEnabled,
+  checkpointConflict,
+  claimAlive,
+  claimPath,
+  claimTtlMs,
+  cleanConflicts,
+  clearClaim,
+  describeOthers,
+  detectConflicts,
   enabled,
   envValue,
   inspect,
-  listSnapshots,
+  legacyHistory,
+  listClaims,
+  listConflicts,
+  openWriters,
+  pruneStaleClaims,
+  purgeLegacyHistory,
+  readClaim,
   repairTail,
-  restore,
-  pruneShadows,
-  salvageFile,
-  shadowDir,
-  shadowPath,
-  sync,
+  stateRoot,
+  writeClaim,
 } from "../core.mjs";
 
-const SYNC_MS = Number(process.env.PI_SESSION_GUARD_SYNC_MS ?? 30_000);
-const SCAN_MB = Number(process.env.PI_SESSION_GUARD_SCAN_MB ?? 32);
-const DEBUG = process.env.PI_SESSION_GUARD_DEBUG === "1";
-const DEBUG_LOG = process.env.PI_SESSION_GUARD_DEBUG_LOG ?? "/tmp/pi-session-integrity-debug.log";
+const BEAT_MS = Number(envValue("BEAT_MS", 15_000));
+const SCAN_MS = Number(envValue("SCAN_MS", 60_000));
+const SCAN_MB = Number(envValue("SCAN_MB", 32));
+const DEBUG = envValue("DEBUG", "0") === "1";
+const DEBUG_LOG = envValue("DEBUG_LOG", "/tmp/pi-session-integrity-debug.log");
+/** 软信号（空闲期增长/截短）要连续观察到几次才报（防 pi 自己的零散追加误报）。 */
+const SOFT_STREAK = Number(envValue("SOFT_STREAK", 2));
 
 type Level = "info" | "warning" | "error";
 
+const fmtBytes = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+};
+
 export default function sessionGuard(pi: ExtensionAPI) {
   let sessionFile: string | null = null;
-  let timer: ReturnType<typeof setInterval> | null = null;
   let lastCtx: ExtensionContext | null = null;
-  let lastSync: { at: number; bytes: number; appended: number } | null = null;
-  let reported = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let token: string | null = null;
+  let startedAt: string | null = null;
+  /** 上一次「我们知道文件该有多大」的读数（用于空闲期外来增长判定）。 */
+  let baselineSize: number | null = null;
+  let oursDirty = false;
+  let softStreak = 0;
+  let softReported = false;
+  let lastProcScan = 0;
+  let lastClaimPrune = 0;
+  let lastScanAt = 0;
+  /** 当前冲突批次的指纹：同一批 writer 只告警/落快照一次。 */
+  let episode: string | null = null;
+  let checkpoint: string | null = null;
 
   const dbg = (tag: string, detail = "") => {
     if (!DEBUG) return;
@@ -67,276 +103,422 @@ export default function sessionGuard(pi: ExtensionAPI) {
     timer = null;
   };
 
-  /** 增量追平影子；只在「原始文件被截短」这种真损坏上告警。 */
-  const syncNow = (ctx: ExtensionContext | null, reason: string) => {
-    if (!sessionFile) return null;
-    let result;
+  const claimNow = () => {
+    if (!sessionFile || !token) return null;
     try {
-      result = sync(sessionFile);
+      const result = writeClaim(sessionFile, {
+        token,
+        startedAt: startedAt ?? undefined,
+        cwd: process.cwd(),
+        beatMs: BEAT_MS,
+      });
+      return result.claim;
     } catch (error) {
-      dbg("sync_error", `${reason} ${String(error)}`);
+      dbg("claim_error", String(error));
       return null;
     }
-    dbg("sync", `${reason} state=${result.state} appended=${result.appended ?? 0} bytes=${result.bytes ?? 0}`);
-    if (result.state === "ok" || result.state === "baseline" || result.state === "rebased") {
-      if (typeof result.bytes === "number") {
-        lastSync = { at: Date.now(), bytes: result.bytes, appended: result.appended ?? 0 };
-      }
-      return result;
-    }
-    if (result.state === "truncated") {
-      notify(
-        ctx,
-        `🛟 会话文件被截短了 ${result.lostBytes} 字节（重写或损坏）：截短前的完整历史已存到 ${
-          result.archived ?? shadowDir(sessionFile)
-        }，需要时用 /session-guard-restore 找回。`,
-        "warning",
-      );
-    }
-    return result;
   };
 
-  /** 启动自检：完整度扫描 → 必要修复 → 追平影子 → 一条汇总告警（不打扰就什么都不说）。 */
+  const dropClaim = () => {
+    if (!sessionFile || !token) return;
+    try {
+      clearClaim(sessionFile, { token });
+    } catch (error) {
+      dbg("claim_clear_error", String(error));
+    }
+  };
+
+  /** 硬信号命中时：一条告警 + 一个一次性分歧点快照（同一批 writer 只做一次）。 */
+  const handleHardConflict = (ctx: ExtensionContext | null, detection: any, origin: string) => {
+    const key = `${detection.others
+      .map((row: any) => row.pid)
+      .sort((a: number, b: number) => a - b)
+      .join(",")}|${detection.reasons.slice().sort().join(",")}`;
+    if (episode === key) return;
+    episode = key;
+
+    try {
+      const shot = checkpointConflict(sessionFile as string, detection);
+      checkpoint = shot?.path ?? null;
+    } catch (error) {
+      dbg("checkpoint_error", String(error));
+      checkpoint = null;
+    }
+
+    const who = describeOthers(detection.others);
+    const soft = detection.reasons.includes("fd") ? "（/proc: 有进程以写方式打开着它）" : "";
+    notify(
+      ctx,
+      `🛟 检测到「多进程同写」风险${soft}：${who} 也在用这份会话文件。\n` +
+        `已留一个分歧点快照${checkpoint ? `（${checkpoint}）` : "（读不到文件，只记录事件）"}，不再复制任何历史。\n` +
+        `要彻底避开双写，用 /session-integrity-fork 换到自己的新会话文件继续（当前文件留给对方）。`,
+      "warning",
+    );
+    dbg("conflict", `${origin} pid=${detection.others.map((row: any) => row.pid).join(",")}`);
+  };
+
+  /**
+   * 一轮检测：claim 心跳先刷新（让别的实例能看到我们），再看硬信号（claim / proc fd），
+   * 最后看软信号（空闲期增长/截短，只报告）。
+   */
+  const scan = (ctx: ExtensionContext | null, origin: string, opts: { force?: boolean } = {}) => {
+    if (!sessionFile || !enabled()) return null;
+    claimNow();
+    if (!fs.existsSync(sessionFile)) return null;
+    const now = Date.now();
+    const wantProc = opts.force || now - lastProcScan >= SCAN_MS;
+
+    let stat: fs.Stats | null = null;
+    try {
+      stat = fs.statSync(sessionFile);
+    } catch {
+      stat = null;
+    }
+    // 软信号：我们没在写，文件却变了
+    let growth = false;
+    let truncated = false;
+    if (stat && baselineSize !== null && !oursDirty) {
+      if (stat.size > baselineSize) growth = true;
+      else if (stat.size < baselineSize) truncated = true;
+    }
+    if (growth || truncated) {
+      softStreak += 1;
+      if (softStreak >= SOFT_STREAK && !softReported) {
+        softReported = true;
+        const delta = stat ? stat.size - (baselineSize ?? stat.size) : 0;
+        notify(
+          ctx,
+          `🛟 我在空闲时这份会话文件${growth ? `又长了 ${fmtBytes(delta)}` : `被截短了 ${fmtBytes(-delta)}`}` +
+            `（本人没在写）。可能是另一个不带本插件的进程在写，也可能只是 pi 自己的零散追加。\n` +
+            `用 /session-integrity-check 看现场；确认是外部进程就用 /session-integrity-fork 让位。`,
+          "warning",
+        );
+      }
+    } else {
+      softStreak = 0;
+    }
+    if (stat) baselineSize = stat.size;
+
+    // 清掉「登记者进程确实已经不在」的 claim 残骸（强杀/崩溃留的），每 5 分钟一次。
+    if (now - lastClaimPrune >= 5 * 60_000) {
+      lastClaimPrune = now;
+      try {
+        const pruned = pruneStaleClaims({ selfPid: process.pid });
+        if (pruned.removed) dbg("claim_prune", `removed=${pruned.removed}`);
+      } catch (error) {
+        dbg("claim_prune_error", String(error));
+      }
+    }
+
+    const detection = detectConflicts(sessionFile, { scanProc: wantProc, selfPid: process.pid });
+    if (wantProc) lastProcScan = now;
+    lastScanAt = now;
+    dbg(
+      "scan",
+      `${origin} risk=${detection.risk} reasons=${detection.reasons.join(",")} others=${detection.others.length} proc=${wantProc} growth=${growth} truncated=${truncated}`,
+    );
+
+    if (detection.risk) handleHardConflict(ctx, detection, origin);
+    else if (episode) {
+      episode = null;
+      checkpoint = null;
+      notify(ctx, "🛟 多写风险解除：那份会话不再有别的活进程在写它。", "info");
+    }
+    return { detection, growth, truncated };
+  };
+
+  const startTimer = () => {
+    stopTimer();
+    if (!sessionFile || !enabled() || BEAT_MS <= 0) return;
+    timer = setInterval(() => {
+      scan(lastCtx, "timer");
+    }, Math.max(1000, BEAT_MS));
+    timer.unref?.();
+  };
+
   const selfCheck = (ctx: ExtensionContext | null, origin: string) => {
     if (!sessionFile || !enabled()) return;
     if (!fs.existsSync(sessionFile)) {
       dbg("check", `${origin} no-file-yet`);
       return;
     }
+    // 尾半行（上次进程被杀留下的）：先落证再截掉，阻止「半行 + 新 JSON 粘成垃圾行」。
     const info = inspect(sessionFile, { maxScanBytes: SCAN_MB * 1024 * 1024 });
-    let repair: { repaired?: boolean; removedBytes?: number; orphanPath?: string } = {};
-    if (info.missing) return;
-    if (info.tailPartial) {
+    if (!info.missing && info.tailPartial && !info.tailFresh) {
       try {
-        repair = repairTail(sessionFile);
-      } catch (error) {
-        notify(ctx, `🛟 尾行修复失败（${String(error)}）：原文件未改动，可用 /session-guard-restore 从影子恢复。`, "error");
-        return;
-      }
-    }
-    const synced = syncNow(ctx, `check:${origin}`);
-    dbg(
-      "check",
-      `${origin} nulLines=${info.nulLines} badLines=${info.badLines} tailPartial=${info.tailPartial} repaired=${
-        repair.repaired ?? false
-      }`,
-    );
-
-    if (repair.repaired) {
-      notify(
-        ctx,
-        `🛟 会话尾行不完整（${repair.removedBytes} 字节，通常是上次进程被杀）：已把孤儿字节存到 ${
-          repair.orphanPath
-        } 并截到最后一个完整行；磁盘上的历史条目不受影响。`,
-        "info",
-      );
-    }
-    if (info.nulLines > 0 || info.badLines > 0) {
-      reported = true;
-      const shadow = shadowPath(sessionFile);
-      notify(
-        ctx,
-        `🛟 这个会话有 ${info.nulLines} 行被清零 / ${info.badLines} 行无法解析${info.salvageable ? `（其中 ${info.salvageable} 行是崩溃半行粘连，可抢救）` : ""}（pi 加载时会静默跳过）。影子副本：${shadow}${
-          synced && synced.state !== "missing" ? "（已建立/已追平）" : "（还没建立，先跑 /session-guard-check）"
-        }。用 /session-guard-restore 可重建一份完整会话。`,
-        "warning",
-      );
-    }
-  };
-
-  const startTimer = () => {
-    stopTimer();
-    if (!sessionFile || !enabled() || SYNC_MS <= 0) return;
-    timer = setInterval(() => syncNow(lastCtx, "timer"), SYNC_MS);
-    timer.unref?.();
-  };
-
-  pi.on("session_start", (_event, ctx) => {
-    lastCtx = ctx;
-    sessionFile = ctx.sessionManager.getSessionFile() ?? null;
-    reported = false;
-    lastSync = null;
-    stopTimer();
-    if (!sessionFile || !enabled()) return;
-    selfCheck(ctx, "session_start");
-    startTimer();
-  });
-
-  // 轮次结束是主要同步点：一条消息刚写完就该进影子。
-  pi.on("agent_settled", (_event, ctx) => {
-    lastCtx = ctx;
-    if (!enabled()) return;
-    if (!sessionFile) sessionFile = ctx.sessionManager.getSessionFile() ?? null;
-    syncNow(ctx, "agent_settled");
-  });
-
-  // 切到另一个会话之前：那是唯一「目标文件还没被 pi 打开、可以安全整份重写」的窗口。
-  // 只做两件事：修不完整的尾行、抢救崩溃粘连行；**从不 cancel 切换**。
-  pi.on("session_before_switch", (event, ctx) => {
-    lastCtx = ctx;
-    if (!enabled() || !event.targetSessionFile) return;
-    const target = event.targetSessionFile;
-    if (!fs.existsSync(target)) return;
-    const info = inspect(target, { maxScanBytes: SCAN_MB * 1024 * 1024 });
-    if (info.missing) return;
-    try {
-      if (info.tailPartial) {
-        const rep = repairTail(target);
-        if (rep.repaired) {
+        const repaired = repairTail(sessionFile);
+        if (repaired.repaired) {
           notify(
             ctx,
-            `🛟 目标会话尾行不完整（${rep.removedBytes} 字节）：已先修好再打开（孤儿字节存 ${rep.orphanPath}）。`,
+            `🛟 会话尾行不完整（${repaired.removedBytes} 字节，通常是上次进程没写完）：已把孤儿字节存到 ${repaired.orphanPath} 并截到最后一个完整行。`,
             "info",
           );
         }
+      } catch (error) {
+        dbg("repair_error", String(error));
       }
-      if (info.salvageable > 0) {
-        const sal = salvageFile(target, { write: true });
-        if (sal.recovered > 0) {
-          notify(ctx, `🛟 目标会话有 ${sal.recovered} 行崩溃粘连：已抢救成独立条目（备份 ${sal.backup}）。`, "info");
-        }
-      }
+    }
+
+    scan(ctx, `check:${origin}`, { force: true });
+  };
+
+  pi.on("session_start", (event, ctx) => {
+    lastCtx = ctx;
+    sessionFile = ctx.sessionManager.getSessionFile() ?? null;
+    token = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    startedAt = new Date().toISOString();
+    episode = null;
+    checkpoint = null;
+    softStreak = 0;
+    softReported = false;
+    oursDirty = false;
+    lastProcScan = 0;
+    lastClaimPrune = 0;
+    stopTimer();
+    baselineSize = sessionFile ? statSize(sessionFile) : null;
+    if (!sessionFile || !enabled()) {
+      dbg("start", `reason=${event.reason} no-file`);
+      return;
+    }
+    // 登记 + 立刻看一眼：如果这份文件已经有别的活进程在写，这是「后来者」，必须马上知道。
+    selfCheck(ctx, `start:${event.reason}`);
+    startTimer();
+  });
+
+  pi.on("agent_start", () => {
+    oursDirty = true;
+  });
+
+  pi.on("agent_settled", (_event, ctx) => {
+    lastCtx = ctx;
+    oursDirty = false;
+    if (!sessionFile) sessionFile = ctx.sessionManager.getSessionFile() ?? null;
+    baselineSize = sessionFile ? statSize(sessionFile) : null;
+    scan(ctx, "settled");
+  });
+
+  pi.on("session_compact", (_event, ctx) => {
+    lastCtx = ctx;
+    baselineSize = sessionFile ? statSize(sessionFile) : null;
+    scan(ctx, "compact");
+  });
+
+  // 切进一个正被别人写的会话 = 主动变成第二个 writer。除非显式关掉，这里直接拒绝并说清理由。
+  pi.on("session_before_switch", (event, ctx) => {
+    lastCtx = ctx;
+    if (!enabled() || !event.targetSessionFile || !cancelSwitchEnabled()) return;
+    const target = event.targetSessionFile;
+    if (!fs.existsSync(target)) return;
+    let detection;
+    try {
+      detection = detectConflicts(target, { scanProc: true, selfPid: process.pid });
     } catch (error) {
       dbg("before_switch_error", String(error));
+      return;
     }
+    if (!detection.risk) {
+      // 顺手清掉目标会话的失效 claim（进程已退出但文件还在），别让下次误判。
+      try {
+        const stale = readClaim(target);
+        if (stale && !claimAlive(stale)) fs.rmSync(claimPath(target), { force: true });
+      } catch {
+        /* 清理不是关键路径 */
+      }
+      return;
+    }
+    notify(
+      ctx,
+      `🛟 拒绝切进这个会话：${describeOthers(detection.others)} 正在写它。\n` +
+        `两个进程同时追加会把历史写成双叉。确认对方已经退出后再切，或临时用 PI_SESSION_INTEGRITY_CANCEL_SWITCH=off 关掉这道闸。`,
+      "warning",
+    );
+    return { cancel: true };
   });
 
-  // 上游压缩是追加（1.8.0），但压缩前先落一次影子，防将来改成重写。
-  pi.on("session_before_compact", (_event, ctx) => {
-    lastCtx = ctx;
-    if (!enabled()) return;
-    syncNow(ctx, "before_compact");
-  });
-
-  pi.on("session_shutdown", (_event, ctx) => {
-    lastCtx = ctx;
+  pi.on("session_shutdown", (_event, _ctx) => {
     stopTimer();
-    if (enabled()) syncNow(ctx, "shutdown");
+    dropClaim();
     sessionFile = null;
+    token = null;
   });
+
+  // ---------------------------------------------------------------- 命令
 
   const statusText = (ctx: ExtensionContext): string => {
     const file = ctx.sessionManager.getSessionFile() ?? null;
-    if (!file) return "🛟 ephemeral session（--no-session）：没有历史可保护。";
-    if (!enabled()) return "🛟 已关闭（PI_SESSION_GUARD=off）。";
-    const dir = shadowDir(file);
-    const shadow = shadowPath(file);
-    const snapshots = listSnapshots(dir);
-    const meta = (() => {
-      try {
-        return JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
-      } catch {
-        return null;
-      }
-    })();
+    if (!file) return "🛟 ephemeral session（--no-session）：没有会话文件，也不会有多写风险。";
+    if (!enabled()) return "🛟 已关闭（PI_SESSION_INTEGRITY_OFF=off）。";
+    const claim = readClaim(file);
+    const others = listClaims()
+      .filter((row) => row.claim.sessionFile === file && row.alive)
+      .map((row) => ({ pid: row.claim.pid, cmdline: "", ageMs: Date.now() - Date.parse(row.claim.updatedAt), source: "claim" }));
+    const conflicts = listConflicts();
+    const legacy = legacyHistory();
     const parts = [
-      `🛟 会话保护：${fs.existsSync(shadow) ? "影子已建立" : "影子尚未建立（下个同步点会建）"}`,
+      `🛟 会话写者守卫（不复制历史，只查「谁在写」）`,
       `文件：${file}`,
-      `影子：${shadow}${meta ? `（记录 ${meta.size} 字节）` : ""}`,
-      `快照：${snapshots.length} 个${snapshots.length ? `（最新 ${path.basename(snapshots[snapshots.length - 1])}）` : ""}`,
-      `上次同步：${lastSync ? `${Math.max(0, Math.round((Date.now() - lastSync.at) / 1000))}s 前，+${lastSync.appended} 字节` : "尚未同步"}`,
-      `同步间隔：${SYNC_MS}ms（0 = 只在轮次边界）`,
+      `我的 claim：${claim ? `${claimPath(file)}（pid ${claim.pid}，心跳 ${Math.max(0, Math.round((Date.now() - Date.parse(claim.updatedAt)) / 1000))}s 前）` : "未登记"}`,
+      `其他写者：${others.length ? describeOthers(others) : "无"}`,
+      `本次冲突：${episode ? `进行中（快照 ${checkpoint ?? "无"}）` : "无"}`,
+      `分歧点快照：${conflicts.sessions} 个会话 / ${conflicts.snapshots} 份 / ${fmtBytes(conflicts.bytes)}`,
+      `旧影子库（0.3.0 遗留，本版本不再写）：${legacy.exists ? `${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}，用 /session-integrity-legacy purge 清` : "无"}`,
+      `心跳 ${BEAT_MS}ms / claim TTL ${claimTtlMs({ beatMs: BEAT_MS })}ms / proc 扫描 ${SCAN_MS}ms`,
     ];
     return parts.join("\n");
   };
 
-  // 命令名：`/session-integrity*` 是正名，`/session-guard*` 保留为别名（改名前的肌肉记忆）。
-  const commands: Array<{ names: string[]; description: string; handler: (args: string, ctx: ExtensionContext) => Promise<void> }> = [
+  const forkEscape = async (args: string, ctx: ExtensionCommandContext) => {
+    const file = ctx.sessionManager.getSessionFile() ?? null;
+    if (!file) return notify(ctx, "🛟 ephemeral session（--no-session）：没有会话文件可让位。", "info");
+    if (!enabled()) return notify(ctx, "🛟 已关闭（PI_SESSION_INTEGRITY_OFF=off）。", "info");
+    const detection = detectConflicts(file, { scanProc: true, selfPid: process.pid });
+    if (!detection.risk && !/\B--force\b/.test(` ${args} `)) {
+      return notify(ctx, `🛟 现在没有别的活进程在写这份会话（${describeOthers(detection.others)}），不需要让位。要强制 fork 加 --force。`, "info");
+    }
+    const leaf = ctx.sessionManager.getLeafId();
+    if (!leaf) return notify(ctx, "🛟 这个会话还没有可 fork 的条目（空会话）。", "info");
+    await ctx.waitForIdle();
+    const who = detection.risk ? describeOthers(detection.others) : "（--force）";
+    notify(ctx, `🛟 让位：fork 到新会话文件继续，当前文件留给 ${who}。`, "info");
+    const result = await ctx.fork(leaf, {
+      position: "at",
+      withSession: async (next) => {
+        notify(next, "🛟 已在新会话文件里继续（旧文件没有停留的双写者）。", "info");
+      },
+    });
+    if (result?.cancelled) {
+      notify(ctx, "🛟 fork 被取消（另一个扩展拦住了），没有切换会话文件。", "warning");
+    }
+  };
+
+  const commands: Array<{
+    names: string[];
+    description: string;
+    handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+  }> = [
     {
       names: ["session-integrity", "session-guard"],
-      description: "查看会话历史保护状态（影子/快照/上次同步）",
+      description: "查看会话写者守卫状态（claim / 其他写者 / 分歧点快照）",
       handler: async (_args, ctx) => notify(ctx, statusText(ctx), "info"),
     },
     {
       names: ["session-integrity-check", "session-guard-check"],
-      description: "立即自检当前会话：尾部修复 + 影子追平 + 损坏行统计",
+      description: "立即检测：claim 心跳 + /proc 写 fd + 空闲期增长/截短 + 会话文件体检",
       handler: async (_args, ctx) => {
         const file = ctx.sessionManager.getSessionFile() ?? null;
         if (!file) return notify(ctx, "🛟 当前会话不落盘（--no-session）。", "info");
-        selfCheck(ctx, "manual");
+        if (!enabled()) return notify(ctx, "🛟 已关闭（PI_SESSION_INTEGRITY_OFF=off）。", "info");
         const info = inspect(file, { maxScanBytes: SCAN_MB * 1024 * 1024 });
-        if (info.missing) return notify(ctx, "🛟 会话文件不在了（可能刚被删除/替换）。", "warning");
+        const writers = openWriters(file);
+        const claims = listClaims().filter((row) => row.claim.sessionFile === file && row.claim.pid !== process.pid);
+        const mine = readClaim(file);
+        const liveClaims = claims.filter((row) => row.alive);
+        const result = scan(ctx, "manual", { force: true });
         notify(
           ctx,
-          `🛟 自检：${info.size ?? 0} 字节 / ${info.lines ?? 0} 行；坏行 ${info.badLines ?? 0}${
-            info.salvageable ? `（可抢救 ${info.salvageable}）` : ""
-          }，NUL 行 ${info.nulLines ?? 0}，尾行${
-            info.tailPartial ? (info.tailFresh ? "不完整（活进程正在写，不动）" : "不完整（已尝试修复）") : "完整"
-          }${info.truncatedScan ? "（大文件只扫了前段）" : ""}。`,
-          info.badLines || info.nulLines ? "warning" : "info",
+          [
+            `🛟 现场：${file}`,
+            `文件：${info.missing ? "不见了" : `${fmtBytes(info.size ?? 0)} / ${info.lines ?? 0} 行；坏行 ${info.badLines ?? 0}，NUL 行 ${info.nulLines ?? 0}，尾行${info.tailPartial ? (info.tailFresh ? "不完整（刚被写，可能是活进程）" : "不完整") : "完整"}（最后写入 ${Math.round((info.lastWriteMs ?? 0) / 1000)}s 前）`}`,
+            `我的 claim：${mine ? `pid ${mine.pid}，心跳 ${Math.round((Date.now() - Date.parse(mine.updatedAt)) / 1000)}s 前` : "未登记"}`,
+            `claim 冲突：${liveClaims.length ? describeOthers(liveClaims.map((row) => ({ pid: row.claim.pid, cmdline: "", ageMs: Date.now() - Date.parse(row.claim.updatedAt), source: "claim" }))) : "无"}（另有过期 claim ${claims.length - liveClaims.length} 个）`,
+            `/proc 写 fd：${writers.length ? writers.map((row) => `pid ${row.pid}${row.cmdline ? ` \`${row.cmdline}\`` : ""}（fd ${row.fd}）`).join("；") : "无"}`,
+            `空闲期观察：${result?.growth ? "文件变长了" : result?.truncated ? "文件被截短了" : "无异常"}`,
+            `结论：${result?.detection.risk ? "有活进程在同写这份文件（硬信号）" : "当前没有硬信号；软信号只作参考"}`,
+          ].join("\n"),
+          result?.detection.risk ? "warning" : "info",
         );
       },
     },
     {
-      names: ["session-integrity-restore", "session-guard-restore"],
-      description: "从影子/快照重建当前会话（默认写到新文件，不动原文件）",
+      names: ["session-integrity-fork", "session-guard-fork"],
+      description: "让位：fork 到自己的新会话文件继续（不复制历史到影子，只是换写目标）",
       handler: async (args, ctx) => {
-        const file = ctx.sessionManager.getSessionFile() ?? null;
-        if (!file) return notify(ctx, "🛟 当前会话不落盘（--no-session），没有可恢复的历史。", "info");
-        syncNow(ctx, "restore:pre");
-        const inPlace = /\B--in-place\b/.test(` ${args} `);
-        const result = restore(file, { inPlace });
-        if (!result.out) {
-          return notify(
-            ctx,
-            `🛟 没有可恢复的内容：影子/快照都不存在或为空（条目 0，丢弃 ${result.dropped}）。先跑 /session-integrity-check 建立影子。`,
-            "warning",
-          );
-        }
-        const how = inPlace
-          ? `已原地写回（备份 ${result.backup ?? "无"}）；当前进程内存里的会话不会自动刷新，用完这一轮请 /resume 或重开。`
-          : `已写到新文件：${result.out}\n用 \`pi --session ${result.out}\` 打开；需要原地覆盖再用 --in-place。`;
-        notify(
-          ctx,
-          `🛟 恢复完成：${result.entries} 条（抢救 ${result.salvaged} 行、丢弃 ${result.dropped} 行、去重 ${result.duplicates} 条、悬空父节点 ${
-            result.danglingParents
-          }，来源 ${result.sources.length} 个）。\n${how}`,
-          result.dropped > 0 ? "warning" : "info",
-        );
+        await forkEscape(args, ctx);
       },
     },
     {
-      names: ["session-integrity-audit", "session-guard-audit"],
-      description: "离线扫全部会话文件，列出损坏/可恢复清单（只读，不动任何文件）",
-      handler: async (_args, ctx) => {
-        notify(ctx, "🛟 正在扫描会话库（只读，大库要几秒）…", "info");
-        const report = auditSessions({});
-        const lines = report.rows
-          .slice(0, 8)
-          .map(
-            (row) =>
-              `  · ${path.basename(row.file)} — NUL ${row.nulLines} / 坏行 ${row.badLines}${
-                row.writing ? " / 正在写" : row.tailPartial ? " / 尾半行" : ""
-              }${row.recoverable ? "（有影子）" : ""}`,
-          );
+      names: ["session-integrity-conflicts", "session-guard-conflicts"],
+      description: "盘点多写冲突留下的分歧点快照（默认只报告）",
+      handler: async (args, ctx) => {
+        const keepDays = /--older-than=(\d+)/.exec(args)?.[1];
+        const write = /\B--clean\b/.test(` ${args} `);
+        const report: any = write
+          ? cleanConflicts({ olderThanDays: keepDays ? Number(keepDays) : 14, write: true })
+          : listConflicts();
+        const lines = report.rows.slice(0, 8).map((row: any) => {
+          const at = row.at ? row.at.slice(0, 19).replace("T", " ") : "时间未知";
+          const who = row.others?.length ? describeOthers(row.others) : "未知写者";
+          return `  · ${at} — ${row.snapshots} 份 / ${fmtBytes(row.size)} — ${who}${row.sessionFile ? ` — ${row.sessionFile}` : ""}`;
+        });
         if (report.rows.length > 8) lines.push(`  … 另有 ${report.rows.length - 8} 个`);
+        const removed = "removed" in report ? `\n清理：删了 ${report.removed} 个目录（${fmtBytes(report.removedBytes)}），阈值 ${report.olderThanDays} 天` : "";
         notify(
           ctx,
-          `🛟 扫描 ${report.scanned} 个会话：损坏 ${report.damaged}，正在写 ${report.writing}，有影子 ${report.restorable}（可重建现存条目）。${
-            lines.length ? `\n${lines.join("\n")}` : ""
-          }\n逐个恢复用：pi-session-integrity restore <session.jsonl>`,
-          report.damaged ? "warning" : "info",
-        );
-      },
-    },
-    {
-      names: ["session-integrity-prune"],
-      description: "盘点影子库（只读）：原始会话已消失的孤儿影子、占用大小",
-      handler: async (_args, ctx) => {
-        const report = pruneShadows({});
-        notify(
-          ctx,
-          `🛟 影子 ${report.scanned} 个 / ${(report.bytes / 1024 / 1024 / 1024).toFixed(2)} GB；孤儿 ${report.orphan} 个（${
-            (report.orphanBytes / 1024 / 1024).toFixed(1)
-          } MB，原会话已不存在）。清理走离线：\`pi-session-integrity prune --delete-orphan-days 30\``,
+          `🛟 分歧点快照：${report.sessions} 个会话 / ${report.snapshots} 份 / ${fmtBytes(report.bytes)}\n${report.rows.length ? lines.join("\n") : "  （还没有冲突记录）"}${removed}\n目录：${report.root}`,
           "info",
         );
       },
     },
+    {
+      names: ["session-integrity-legacy", "session-guard-legacy"],
+      description: "盘点/清理 0.3.0 遗留的影子库（session-history）",
+      handler: async (args, ctx) => {
+        const purge = /\Bpurge\b/.test(` ${args} `);
+        if (!purge) {
+          const legacy = legacyHistory();
+          if (!legacy.exists) return notify(ctx, "🛟 没有旧影子库（session-history 不存在）。", "info");
+          return notify(
+            ctx,
+            `🛟 旧影子库（0.3.0 遗留，本版本不再写）：${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}\n${legacy.root}\n确认不再需要后：/session-integrity-legacy purge（不可恢复）。`,
+            "info",
+          );
+        }
+        const result: any = purgeLegacyHistory({ write: true });
+        notify(
+          ctx,
+          result.removed
+            ? `🛟 已删除旧影子库：${result.dirs} 个目录 / ${fmtBytes(result.bytes)}（${result.root}）。`
+            : `🛟 删除失败：${result.error ?? "未知原因"}${result.exists ? `（${result.root} 仍在，${fmtBytes(result.bytes)}）` : ""}`,
+          result.removed ? "info" : "error",
+        );
+      },
+    },
   ];
+
   for (const command of commands) {
     for (const name of command.names) {
       pi.registerCommand(name, { description: command.description, handler: command.handler });
     }
+  }
+
+  // 离线审计：`/session-integrity-audit` 保留为「只读扫全库找坏行」，不再对应任何恢复副本。
+  const auditHandler = async (_args: string, ctx: ExtensionCommandContext) => {
+    notify(ctx, "🛟 正在扫描会话库（只读，大库要几秒）…", "info");
+    const report = auditSessions({});
+    const lines = report.rows
+      .slice(0, 8)
+      .map(
+        (row) =>
+          `  · ${row.file.split("/").slice(-1)[0]} — NUL ${row.nulLines} / 坏行 ${row.badLines}${row.writing ? " / 正在写" : row.tailPartial ? " / 尾半行" : ""}`,
+      );
+    if (report.rows.length > 8) lines.push(`  … 另有 ${report.rows.length - 8} 个`);
+    notify(
+      ctx,
+      `🛟 扫描 ${report.scanned} 个会话：坏行 ${report.damaged}，正在写 ${report.writing}。${
+        lines.length ? `\n${lines.join("\n")}` : ""
+      }\n（本版本不做历史副本：这些只报告，不再有「从影子恢复」这条路。）`,
+      report.damaged ? "warning" : "info",
+    );
+  };
+  for (const name of ["session-integrity-audit", "session-guard-audit"]) {
+    pi.registerCommand(name, { description: "只读扫会话库，列出坏行/尾半行（没有恢复副本）", handler: auditHandler });
+  }
+}
+
+function statSize(file: string): number | null {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return null;
   }
 }
