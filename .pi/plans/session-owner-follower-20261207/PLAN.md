@@ -1,7 +1,7 @@
 # PLAN: 会话「一个写者 + 多个只读跟随者」（认领制，减少并发分叉）
 
 > 状态（2026-12-07 晚）：**A lane 已落地（pi-session-integrity 0.5.0，34/34 测试 + 真 pi 实测）**；
-> **B lane 已派给 pi-hub 的 agent（清单 `LANE-B.md`，经 pi-mailbox 投到 pid 3590903）**；
+> **B lane 已交付并验收（pi-hub 0.14.0：impl + attach + 真机 verify 全 PASS，`gate --lane all` FAILS=0；剩余 3 项已回派）**；
 > **C lane 调研完成 → 改口径**（见 `evidence/UPSTREAM-RESEARCH.md`：上游零维护者回应，最可能收口的是「打开前可取消事件」而不是只读 attach）。
 > 证据见 [`evidence/RESULTS.md`](./evidence/RESULTS.md)（全部可重跑）；选举原型见 [`prototype/`](./prototype/)（7/7 过）。
 > 立论与数字重跑：`bash .pi/plans/session-owner-follower-20261207/gate.sh`。
@@ -35,7 +35,7 @@
 | lane | 边界（文件互斥） | 交付 | gate | 依赖 | 资源槽 |
 |---|---|---|---|---|---|
 | **A** 认领 + follower 语义 ✅ 已落地 0.5.0 | `pi-session-integrity/{core.mjs,extensions/,test/,README.md,CHANGELOG.md}` | ① owner 指针（`session-integrity/owners/<key>.owner.json`，`wx` 创建 + pid/starttime + 心跳 TTL）② `claim.mode:"owner"\|"follower"`，`detectConflicts` 只把 owner 与 `/proc` 写 fd 当硬信号 ③ `session_before_switch` 仍拒切「活写者」④ 告警文案改「对方在写：跟随 / 显式 fork」⑤ `bin` 加 `owner` 子命令（给 hub 与离线排障） | `npm test -w pi-session-integrity` + 新增选举/接管/误报用例 + 真 pi e2e + `gate.sh --lane A` | 无（独立可发 0.5.0） | 无（纯 Node，秒级） |
-| **B** hub attach 模式 ⏳ 已派单（`LANE-B.md`） | `~/pi-hub-suite/pi-hub/{src/pi-session.mjs,src/session-lock.mjs,src/pi-args.mjs,test/}` | 目标会话有**活 owner 且不是本 hub 自己的子进程**时不起 writer 子进程：① 转录 tail 会话文件（完整消息粒度）② 输入 `mailbox-send` 给 owner pid（steer）③ UI/接口明示「已转给桌面 pid X」④ owner 死后允许接管或显式 fork（原生 `/clone` 或 `forkSessionWithReplay` 重放） | `node test/smoke.mjs` + `test/lock-per-turn.mjs` + 真机一轮（桌面写、手机看到、手机输入进桌面上下文） | A 的 owner 指针协议（B 只读 claim 面，不 import 插件代码） | 无 |
+| **B** hub attach 模式 ✅ 已交付（`~/pi-hub-suite/pi-hub/.pi/plans/owner-attach/REPORT.md` + `DEVICE-VERIFY.md`） | `~/pi-hub-suite/pi-hub/{src/pi-session.mjs,src/session-lock.mjs,src/pi-args.mjs,test/}` | 目标会话有**活 owner 且不是本 hub 自己的子进程**时不起 writer 子进程：① 转录 tail 会话文件（完整消息粒度）② 输入 `mailbox-send` 给 owner pid（steer）③ UI/接口明示「已转给桌面 pid X」④ owner 死后允许接管或显式 fork（原生 `/clone` 或 `forkSessionWithReplay` 重放） | `node test/smoke.mjs` + `test/lock-per-turn.mjs` + 真机一轮（桌面写、手机看到、手机输入进桌面上下文） | A 的 owner 指针协议（B 只读 claim 面，不 import 插件代码） | 无 |
 | **C** 上游跟进 ✅ 已投两条评论（`#12266` / `#8300`，含复现与结构证据）；**不改口径不提 PR**（等 `lgtm`） | `~/work/pi-upstream`（只做 patch 草案，不提交） | `pi --attach <session>`：载入 entries、`persist=false`、输入交给扩展/RPC 转发；`_rewriteFile` 改 temp+rename 让读者可 reopen | 草案 patch + 影响面清单；**不阻塞 A/B** | 用户裁定是否发上游 | 无 |
 
 推荐顺序 **A → B**（C 单独立项）。B 才是把「手机=第二写者」彻底消掉的那一刀；A 是它的前提与通用语义。
@@ -74,6 +74,25 @@ PI_UPSTREAM_SRC=/tmp/fake-up bash .pi/plans/session-owner-follower-20261207/gate
 - **D2 = 交给 B lane 的 agent 在 hub 侧定口径**（attach 模式的只读边界写进 hub 的 README/接口）。
 - **D3 = 先查上游 issue/PR 再决定**：已完成，见 `evidence/UPSTREAM-RESEARCH.md` 的判读 1–5；
   2026-12-07 已按「增量发言、不开新 issue」投递两条评论（链接与回检命令见同文件 §7）。
+
+## 5a. B lane 验收（2026-12-07 晚，本机代理跑对方 gate）
+
+```
+$ bash ~/pi-hub-suite/pi-hub/.pi/plans/owner-attach/gate.sh --lane all
+PASS I1..I5 / T(owner-attach,lock-per-turn,smoke,syntax,README) / V1 验收报告锚点 / V2 证据 14 个
+[lane=all FAILS=0 SKIPS=0]
+```
+
+真机读数（对方 `DEVICE-VERIFY.md`，一次性 hub 实例 `127.0.0.1:6791`，未重启现有服务）：
+attach 判定 → 不 spawn → `POST /prompt` **202** + `inbox/<ownerPid>/*.json`(`deliverAs:steer`, 0600)
+→ 桌面 pi 真消费（`delivered.log`）→ jsonl `45188 → 46096 B` + 尾行 assistant → SSE
+`assistant_start → assistant_message → turn_end → settled`（无 token 增量）→ `kill -TERM` 外部 pi 后
+**1 s** 指针消失 → 之后 prompt 走 spawn 接管（`200 started`，新 writer 落盘）。
+
+遗留（已回派 hub 侧）：
+- **P1-1**：桌面刚开、**一句话没说**时 pi 不建 jsonl ⇒ `entry=null` ⇒ 拿不到 sessionFile 就跳过 readOwner ⇒ 仍双写（真缺口）。
+- **P1-2**：`pgrep -fa 'pi --mode rpc.*<id>'` 在本机恒 0（pi 启动改写 argv 为 `pi`）⇒ 判据换 presence + `/proc/<pid>/cwd`。
+- **Q4**：派单里的 `PI_HUB_LISTEN` 应为 `PI_HUB_HOST`（我方文档错误，已改）。
 
 ## 5b. A lane 实测（本机，2026-12-07）
 

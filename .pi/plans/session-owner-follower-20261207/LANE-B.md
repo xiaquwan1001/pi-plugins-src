@@ -3,6 +3,8 @@
 > 派单方：pi-plugins 会话（pid 1580073，cwd `~/pi-plugins`）
 > 目标仓：`~/pi-hub-suite/pi-hub`（**独立 git 仓**，与 `~/pi-plugins` 不互改）
 > 前置：A lane 已落地（`pi-session-integrity` 0.5.0，本机已生效），主人指针协议见下。
+> **状态（2026-12-07 晚，收单验收后回填）**：impl + attach + 真机 verify 全部 PASS（`gate --lane all` FAILS=0）；
+> 剩余三项已回派给 hub 侧（P1-1 零消息会话的 attach 缺口 / Q1–Q2 判据改口径 / 只提交本 lane 的文件）。
 
 ## 背景（一句话）
 
@@ -54,7 +56,10 @@ hub 原来靠 `session-locks/` 那套锁拦，但 `pi-session-lock` 已退役，
    旧的 `session-locks/` 只剩兼容读（遇到还在跑老版本插件的机器时用）。删除/改写前先跑 doctor 与测试。
 4. **验收**（真机可复现）：
    - 桌面 `pi` 打开会话 S 跑一轮 ⇒ owner 指针 pid = 桌面 pi。
-   - 手机打开 S：`pgrep -fa 'pi --mode rpc.*<S>'` **只有桌面那条**；hub 日志出现 `attach mode`。
+   - 手机打开 S：**不要用 `pgrep -fa 'pi --mode rpc.*<S>'`** —— 本机 pi 1.8.0 启动即把 argv 改写成单字 `pi`
+     （`/proc/<pid>/cmdline` 只剩 `pi`），这个 pattern 对桌面进程和 hub 子进程**都恒返回 0**（假读数，2026-12-07 实测）。
+     改用两路等效读数：`~/.pi/agent/mailbox/presence/<pid>.json` 的 `sessionId`/`sessionFile`/`mode`，
+     加 `readlink /proc/<pid>/cwd`；hub 日志应出现 `attach mode … owned by live pi pid <N>`。
    - 手机发一句 ⇒ 桌面 TUI 里以 steer 出现并执行；`stat -c %s S` 的增长**只来自桌面 pid**。
    - 桌面退出 ⇒ 手机再发才允许接管（并明确提示「主线交接」）。
    - `node test/smoke.mjs`、`node test/lock-per-turn.mjs` 全过（受影响的断言同批改）。

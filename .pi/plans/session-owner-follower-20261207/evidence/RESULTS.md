@@ -93,3 +93,16 @@ $ cd .pi/plans/session-owner-follower-20261207/prototype && node --test owner-el
 ✔ 并发抢指针：多次抢只可能有一个赢，输家都读到赢家
 pass 7 / fail 0
 ```
+
+## E7 pi 1.8.0 启动后 argv 被改写成单字 `pi`（判据陷阱）
+
+```
+$ tr '\0' ' ' < /proc/<任一本机 pi>/cmdline
+pi
+```
+
+后果：任何 `pgrep -fa 'pi --mode rpc.*<session>'` 形态的判据**对桌面 pi 和 hub 子进程都恒返回 0**，
+既不能证明「有」也不能证明「无」（2026-12-07 由 hub 侧真机验收独立发现，证据
+`~/pi-hub-suite/pi-hub/.pi/plans/owner-attach/DEVICE-VERIFY.md` §2 Q1）。
+等效读数：`~/.pi/agent/mailbox/presence/<pid>.json`（`sessionId`/`sessionFile`/`mode`）+ `readlink /proc/<pid>/cwd`。
+本仓 `core.mjs` 的 `procCmdline()` 因此也只读得到 `pi`（告警里那截命令文本没有信息量，别当证据用）。

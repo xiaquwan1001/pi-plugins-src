@@ -111,6 +111,15 @@ if [ -f "$HUB/bin/pi-hub.mjs" ]; then
   else skip "F6 hub-lock-orphan" "doctor 跑不起来（退出码非 0）"; fi
 else skip "F6 hub-lock-orphan" "没有 $HUB"; fi
 
+# F7 判据陷阱（pi 启动改写 argv 为单字 pi ⇒ argv 形态的 pgrep 恒 0）：
+# 不做「出现过就红」的粗 grep（正文里本来就要解释这个坑），只钉两条正向不变量。
+if grep -q '^## E7' "$PLAN_DIR/evidence/RESULTS.md" 2>/dev/null; then
+  ok "F7a argv-rewrite-recorded" "RESULTS.md 有 E7（argv 改写 + 等效读数）"
+else bad "F7a argv-rewrite-recorded" "E7 被删了：判据陷阱又没人记得了"; fi
+if grep -q 'presence' "$PLAN_DIR/LANE-B.md" && grep -q '/proc/<pid>/cwd' "$PLAN_DIR/LANE-B.md"; then
+  ok "F7b lane-b-uses-measurable" "LANE-B 的验收口径 = presence + /proc/<pid>/cwd"
+else bad "F7b lane-b-uses-measurable" "LANE-B 又只剩 argv 形态判据"; fi
+
 # ------------------------------------------------------------------ E 证据可重跑
 if [ "$FAST" = 1 ]; then
   skip "E1 multiwriter-probe" "--fast"; skip "E2 attach-writes" "--fast"
