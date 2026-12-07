@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+- **修复：`sendUserMessage` 必须带 `deliverAs`（2026-12-07 实踩）** —— pi 在 streaming 时收到不带
+  `streamingBehavior` 的消息会抛 `Agent is already processing...`。交接在 `agent_before_settle`/工具收尾
+  这类 streaming 窗口里派发，此前不带 `deliverAs` 的那次调用会直接失败（交接静默不发生）。现在派发
+  `/handoff-new` 用 `{ deliverAs: "followUp", expandPromptTemplates: true }`（等本轮收尾再换会话），
+  替换会话里的 kickoff 用 `{ deliverAs: "steer" }`。linter：仓级 gate 的 S9 机检所有扩展 `sendUserMessage(` 都带 `deliverAs`。
+
+- **Breaking (removed the bundled `pi-subagents` patcher):** `bin/pi-agent-handoff-patch` is gone, together
+  with its `bin`/`files` entries and the `validate` step that ran it. The package no longer edits another
+  package's installed bundle and no longer writes `PI_SUBAGENTS_SWITCH_*` — a package that declared only
+  `engines.node` should never have implied a Python patcher, and an install/upgrade silently undid it.
+  Upstream nicobailon/pi-subagents#3383 (`sessionSwitch.policy` / `promptTimeoutMs` / `timeoutAnswer`)
+  merged 2026-11-27 and is the supported path; `pi-subagents >=` the release that carries it is now the
+  documented requirement.
+- New `extensions/pi-subagents-support.ts`: read-only capability probe (`detectSubagentsSupport()`),
+  no pi dependency, unit-testable. Locates the installed `pi-subagents` (Node resolution, then
+  `<agentDir>/npm/node_modules/pi-subagents`), reads its version, and scans `src/extension/config.ts`
+  (or the shipped `bundle/*.js`) for the `sessionSwitch` key — never confused with `sessionSwitchGuard`.
+  Install facts are cached per package root; `sessionSwitch.policy` is read fresh from pi-subagents' own
+  config (`<agentDir>/extensions/subagent/config.json`). Nothing is written, ever.
+- `session_start` now *advises* instead of blocking: when the session is unattended (`PI_AUTO_HANDOFF=auto`
+  or a pi-auto boot session) or a handoff already happened in this project, exactly one notification is
+  shown per process and appended to `state/agent-handoff/pi-subagents-bridge.log` — "install predates
+  #3383, do not hand off unattended with background subagents" or "supported, but the policy is still
+  `ask`, paste this snippet". The old hard precondition (`handoffAutoReadiness`) is gone: blocking a handoff
+  on a file this package does not own was the same coupling as patching it.
+- `agent-handoff.json` `switchPolicy` is deprecated (hint only): it no longer feeds any environment or any
+  other package, it only sets the suggested value in that snippet, so old files are not silently ignored.
+  `switchPromptTimeoutMs` / `switchTimeoutAnswer` likewise.
+- Package metadata: `exports`, `repository` (`pi-plugins` + `directory: pi-agent-handoff`), `homepage`,
+  `bugs` point at the monorepo.
+- Tests: 52 cases. The probe has its own fixtures (not installed / predates #3383 / supports it /
+  bundle-only / configured policy / cache / read-only snapshot) and the extension tests assert the three
+  notification states, one-per-process, and that a handoff writes no switch env and leaves the installed
+  package byte-identical. `npm pack --dry-run` no longer contains a patcher.
+- Fix (no second handoff from the same session): the 15 s debounce only caught the *immediate* ping-pong.
+  Twenty minutes into the same session a re-dispatch (model retry, pi-auto renew) still swapped the
+  session again, which cannot fix anything — it replaces the session that already holds the brief.
+  `last-handoff.json` records `sessionId`, so both channels now refuse when that record is this cwd's,
+  carries the **current** `sessionId`, and is younger than `SAME_SESSION_WINDOW_MS` (30 min, override
+  `PI_AGENT_HANDOFF_SAME_SESSION_MS`): “本会话已经交接过（sessionId 相同），换会话不解决任何问题；确实要
+  再交一次就 /reload 或开新会话”. A record from another session (the replacement session, pi-auto renew
+  after a swap, another project) is unaffected, and the tool's own dispatch of `/handoff-new` (`replay`)
+  is exempt — that dispatch *is* the recorded handoff. The cancel/failure rollback now restores
+  `sessionId` together with `at`, otherwise the rollback itself would mark this session as “just handed
+  off” and block the retry it just promised.
+- Tests: +6 cases for that window (same-session now / now-60s refused on both channels, different
+  `sessionId` allowed, 40-minute-old record allowed, `replay` allowed, rollback keeps the old
+  `sessionId`).
+
 ## 0.3.0 — 2026-12-06
 
 - Fix (unattended gate covers pi-auto's own path): the `pi-subagents` patch precondition was keyed only on

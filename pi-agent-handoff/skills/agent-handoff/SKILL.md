@@ -49,13 +49,18 @@ When a session switch has outstanding subagent work, `pi-subagents` shows a TUI 
 ("Stay here" / "Switch and take the work" / "Switch and leave the work here"). Only RPC mode passes a
 timeout, so an unattended handoff would block forever on that prompt.
 
-`pi-agent-handoff` handles this two ways:
+`pi-agent-handoff` does not fight that prompt; the policy belongs to `pi-subagents`:
 
-- it always announces `take` for its own swaps, so a handoff never prompts;
-- `pi-agent-handoff-patch` (this package's `bin/`) teaches the installed bundle to honor
-  `PI_SUBAGENTS_SWITCH_*`, and the extension mirrors `agent-handoff.json`
-  (`switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer`) into those variables.
+- upstream nicobailon/pi-subagents#3383 added `sessionSwitch.policy` / `promptTimeoutMs` /
+  `timeoutAnswer` (merged 2026-11-27, released after 0.90.0). `pi-subagents` must be new enough to
+  include it;
+- set `sessionSwitch.policy` in pi-subagents' own config
+  (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`): `"take"` carries background work into the
+  replacement session, `"leave"` stops it here;
+- on an install that predates #3383, do not hand off while background subagents are running: the select
+  has no timeout and the replacement session never starts.
 
-`pi install npm:pi-subagents` rewrites `node_modules` and wipes the patch — re-run
-`pi-agent-handoff-patch` after any upgrade. The extension warns at session start when it detects an
-unpatched guard.
+This package only probes the installed copy (read-only, once per process) and prints the advice at
+session start when the session is unattended or was created by a handoff. It never edits another
+package and never sets `PI_SUBAGENTS_SWITCH_*`; `agent-handoff.json` `switchPolicy` is a deprecated
+hint that only feeds the suggested snippet.

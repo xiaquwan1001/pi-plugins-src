@@ -93,7 +93,7 @@ export function createHost(extension, options = {}) {
 		};
 		if (options.withNewSession !== false) {
 			ctx.newSession = async (opts) => {
-				calls.newSession.push({ parentSession: opts.parentSession, duringAnswer: process.env.PI_SUBAGENTS_SWITCH_ANSWER });
+				calls.newSession.push({ parentSession: opts.parentSession });
 				// `cancelled: true` vetoes every swap; `cancelled: N` vetoes the first N and lets the rest through.
 				const vetoed = options.cancelled === true || (typeof options.cancelled === "number" && calls.newSession.length <= options.cancelled);
 				// Pi contract: a `session_before_switch` handler that vetoes the swap means `withSession` never runs.
@@ -143,13 +143,13 @@ export function makeAgentDir() {
 		},
 		/**
 		 * 预写「上一次交接真正开始的时刻」（路径与扩展的 `<agentDir>/state/agent-handoff/` 同源）。
-		 * `cwd` 不传 = 旧记录（文件里没有 cwd ⇒ 扩展当全局约束）。
+		 * `cwd` 不传 = 旧记录（文件里没有 cwd ⇒ 扩展当全局约束）；`sessionId` 不传 = 另一个会话的记录。
 		 */
-		writeLastHandoff(at, { cwd } = {}) {
+		writeLastHandoff(at, { cwd, sessionId = "previous-session" } = {}) {
 			const stateDir = join(dir, "state", "agent-handoff");
 			mkdirSync(stateDir, { recursive: true });
 			const file = join(stateDir, "last-handoff.json");
-			const record = { at: new Date(at).toISOString(), fromPid: 1, sessionId: "previous-session" };
+			const record = { at: new Date(at).toISOString(), fromPid: 1, sessionId };
 			if (cwd) record.cwd = cwd;
 			writeFileSync(file, JSON.stringify(record));
 			return file;
@@ -160,6 +160,30 @@ export function makeAgentDir() {
 			writeFileSync(join(bundleDir, name), body);
 			return bundleDir;
 		},
+		/**
+		 * Fake installed `pi-subagents`: `<agentDir>/npm/node_modules/pi-subagents` with a manifest and the
+		 * config source the probe reads. `sessionSwitch: true` writes the shape upstream #3383 ships; `false`
+		 * writes today's guard symbols only (the key must not be confused with `sessionSwitchGuard`).
+		 */
+		writeSubagentsPackage({ version = "0.90.0", sessionSwitch = false } = {}) {
+			const root = join(dir, "npm", "node_modules", "pi-subagents");
+			mkdirSync(join(root, "src", "extension"), { recursive: true });
+			writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pi-subagents", version }));
+			const guard = 'export function createSessionSwitchGuard(deps) { return deps; }\n';
+			const option = sessionSwitch
+				? 'export function resolveSessionSwitch(config) { return { policy: config.sessionSwitch?.policy ?? "ask" }; }\n'
+				: "";
+			writeFileSync(join(root, "src", "extension", "config.ts"), guard + option);
+			return root;
+		},
+		/** pi-subagents' own config file (`<agentDir>/extensions/subagent/config.json`). */
+		writeSubagentsConfig(config) {
+			const target = join(dir, "extensions", "subagent");
+			mkdirSync(target, { recursive: true });
+			const file = join(target, "config.json");
+			writeFileSync(file, JSON.stringify(config));
+			return file;
+		},
 		cleanup() {
 			rmSync(dir, { recursive: true, force: true });
 		},
@@ -169,7 +193,7 @@ export function makeAgentDir() {
 /** The boot markers that make a session unattended (same source as `pi-auto/src/contract/paths.ts`). */
 export const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
 
-/** Clears the env vars the extension mirrors its config into, so tests do not leak state. */
+/** Clears the switch env vars these tests must never see set, so state cannot leak between cases. */
 export function clearSwitchEnv() {
 	for (const name of [
 		"PI_SUBAGENTS_SWITCH_ANSWER",

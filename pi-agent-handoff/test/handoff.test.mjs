@@ -10,10 +10,10 @@ const BRIEF =
 	"Ship the release notes for pi-agent-handoff 0.1.0: read /home/me/pi-agent-handoff/CHANGELOG.md, " +
 	"add the 0.1.0 section, then verify with `npm run validate` and report the exit code.";
 
-async function setup({ config, bundle, ...options } = {}) {
+async function setup({ config, subagents, ...options } = {}) {
 	const agent = makeAgentDir();
 	if (config) agent.writeConfig(config);
-	if (bundle) agent.writeBundle("chunk-test.js", bundle);
+	if (subagents) agent.writeSubagentsPackage(subagents);
 	const mod = await loadExtension(agent.dir);
 	const host = createHost((pi) => mod.default(pi), options);
 	return { agent, mod, host };
@@ -94,15 +94,14 @@ test("records the brief, ends the run, and dispatches the command once settled",
 		// Nothing happens until the run settles; then the command is dispatched, not model input.
 		assert.equal(host.calls.newSession.length, 0);
 		await host.emit("agent_settled", {});
-		assert.deepEqual(host.sent, [{ text: "/handoff-new", opts: { expandPromptTemplates: true } }]);
+		assert.deepEqual(host.sent, [{ text: "/handoff-new", opts: { deliverAs: "followUp", expandPromptTemplates: true } }]);
 		assert.equal(host.calls.newSession.length, 0, "dispatching the command does not itself switch");
 
 		// The command performs the swap and kicks the replacement session.
 		await host.command("");
 		assert.equal(host.calls.newSession.length, 1);
 		assert.equal(host.calls.newSession[0].parentSession, "/tmp/parent-session.jsonl");
-		assert.equal(host.calls.newSession[0].duringAnswer, "take", "handoff always travels as take");
-		assert.equal(process.env.PI_SUBAGENTS_SWITCH_ANSWER, undefined, "one-shot answer restored");
+		assert.equal(process.env.PI_SUBAGENTS_SWITCH_ANSWER, undefined, "no switch env is written any more");
 
 		assert.equal(host.calls.sendUserMessage.length, 1);
 		const kickoff = host.calls.sendUserMessage[0].text;
@@ -384,63 +383,131 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 	}
 });
 
-test("applySwitchPolicy mirrors the config into PI_SUBAGENTS_SWITCH_* env", async () => {
-	const agent = makeAgentDir();
+// ---------------------------------------------------------------- pi-subagents bridge (read-only)
+
+test("a handoff writes no pi-subagents switch env and never touches the installed package", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
+	const packageRoot = join(agent.dir, "npm", "node_modules", "pi-subagents");
+	const configSource = join(packageRoot, "src", "extension", "config.ts");
+	const before = readFileSync(configSource, "utf8");
+	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
-		const mod = await loadExtension(agent.dir);
+		await host.tool({ brief: BRIEF });
+		await host.emit("agent_settled", {});
+		await host.command("");
+		assert.equal(host.calls.newSession.length, 1, "the swap itself still happens");
 
-		mod.applySwitchPolicy({ switchPolicy: "ask", switchPromptTimeoutMs: 0, switchTimeoutAnswer: "take", minBriefChars: 40 });
-		assert.equal(process.env.PI_SUBAGENTS_SWITCH_POLICY, undefined);
-		assert.equal(process.env.PI_SUBAGENTS_SWITCH_PROMPT_TIMEOUT_MS, undefined);
-		assert.equal(process.env.PI_SUBAGENTS_SWITCH_TIMEOUT_ANSWER, "take");
-
-		mod.applySwitchPolicy({ switchPolicy: "take", switchPromptTimeoutMs: 90_000, switchTimeoutAnswer: "leave", minBriefChars: 40 });
-		assert.equal(process.env.PI_SUBAGENTS_SWITCH_POLICY, "take");
-		assert.equal(process.env.PI_SUBAGENTS_SWITCH_PROMPT_TIMEOUT_MS, "90000");
-		assert.equal(process.env.PI_SUBAGENTS_SWITCH_TIMEOUT_ANSWER, "leave");
+		for (const name of [
+			"PI_SUBAGENTS_SWITCH_ANSWER",
+			"PI_SUBAGENTS_SWITCH_POLICY",
+			"PI_SUBAGENTS_SWITCH_PROMPT_TIMEOUT_MS",
+			"PI_SUBAGENTS_SWITCH_TIMEOUT_ANSWER",
+		]) {
+			assert.equal(process.env[name], undefined, `${name} must never be written`);
+		}
+		assert.equal(readFileSync(configSource, "utf8"), before, "the installed config source is read-only for us");
+		assert.equal(existsSync(join(packageRoot, "bundle")), false, "no bundle is generated or patched");
+		assert.equal(existsSync(join(agent.dir, "extensions", "subagent", "config.json")), false, "pi-subagents' config is not created");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
 	}
 });
 
-// ---------------------------------------------------------------- pi-subagents bridge
-
-test("subagentsPatchState distinguishes absent / unpatched / patched bundles", async () => {
-	const agent = makeAgentDir();
-	try {
-		const mod = await loadExtension(agent.dir);
-		assert.equal(mod.subagentsPatchState(), "absent");
-
-		const bundleDir = agent.writeBundle("chunk-guard.js", "function createSessionSwitchGuard(deps) {}");
-		assert.equal(mod.subagentsPatchState(), "unpatched");
-
-		agent.writeBundle("chunk-guard.js", "/* pi-switch-policy patch */\nfunction createSessionSwitchGuard(deps) {}");
-		assert.equal(mod.subagentsPatchState(bundleDir), "patched");
-	} finally {
-		agent.cleanup();
-		clearSwitchEnv();
-	}
-});
-
-test("session_start warns when the pi-subagents guard is unpatched, stays quiet otherwise", async () => {
-	const { agent, host } = await setup({ bundle: "function createSessionSwitchGuard(deps) {}" });
+test("session_start says the sessionSwitch release is still pending when the install predates it", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
+	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
 		await host.emit("session_start", {}, host.newCtx());
-		assert.equal(host.notes.at(-1).kind, "warning");
-		assert.match(host.notes.at(-1).message, /unpatched/);
+		const note = host.notes.at(-1);
+		assert.equal(note.kind, "warning");
+		assert.match(note.message, /0\.90\.0/, "names the installed version");
+		assert.match(note.message, /#3383/, "points at the upstream PR");
+		assert.match(note.message, /not released yet/, "says the release is pending");
+		assert.match(note.message, /do not hand off unattended/i, "the actionable warning");
+		assert.match(note.message, /no longer patches/, "says this package stopped patching");
+
+		const log = readFileSync(join(agent.dir, "state", "agent-handoff", "pi-subagents-bridge.log"), "utf8");
+		assert.match(log, /#3383/, "the same hint is appended to the log");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
 	}
+});
 
-	const patched = await setup({ bundle: "/* pi-switch-policy patch */\nfunction createSessionSwitchGuard(deps) {}" });
+test("session_start gives a copy-pasteable sessionSwitch snippet when the install supports it but still asks", async () => {
+	const { agent, host } = await setup({
+		config: { switchPolicy: "leave", switchPromptTimeoutMs: 60_000, switchTimeoutAnswer: "stay" },
+		subagents: { version: "0.91.0", sessionSwitch: true },
+	});
+	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
-		const before = patched.host.notes.length;
-		await patched.host.emit("session_start", {}, patched.host.newCtx());
-		assert.equal(patched.host.notes.length, before, "no warning when patched");
+		await host.emit("session_start", {}, host.newCtx());
+		const note = host.notes.at(-1);
+		assert.equal(note.kind, "warning");
+		assert.match(note.message, /0\.91\.0/);
+		assert.match(note.message, /extensions\/subagent\/config\.json/, "names pi-subagents' own config path");
+		assert.match(note.message, /deprecated/, "agent-handoff.json switchPolicy is a suggestion only now");
+
+		const snippet = note.message.slice(note.message.indexOf("{"), note.message.lastIndexOf("}") + 1);
+		assert.deepEqual(JSON.parse(snippet), {
+			sessionSwitch: { policy: "leave", promptTimeoutMs: 60_000, timeoutAnswer: "stay" },
+		});
 	} finally {
-		patched.agent.cleanup();
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("session_start stays quiet when pi-subagents already answers the switch itself", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.91.0", sessionSwitch: true } });
+	agent.writeSubagentsConfig({ sessionSwitch: { policy: "take", promptTimeoutMs: 180_000, timeoutAnswer: "take" } });
+	process.env.PI_AUTO_HANDOFF = "auto";
+	try {
+		await host.emit("session_start", {}, host.newCtx());
+		assert.deepEqual(host.notes, [], "nothing to say: policy is configured");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("an ordinary attended session with no handoff behind it gets no bridge hint", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
+	try {
+		await host.emit("session_start", {}, host.newCtx());
+		assert.deepEqual(host.notes, [], "a human is at the TUI and no handoff happened here");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("a session created by a handoff still gets the hint with a human present", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
+	try {
+		// last-handoff.json for the host's cwd ⇒ this project handed off (e.g. the replacement session).
+		agent.writeLastHandoff(Date.now(), { cwd: "/tmp/work" });
+		await host.emit("session_start", {}, host.newCtx());
+		assert.equal(host.notes.at(-1)?.kind, "warning");
+		assert.match(host.notes.at(-1).message, /do not hand off unattended/i);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("the bridge hint is shown once per process and logged once", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
+	process.env.PI_AUTO_HANDOFF = "auto";
+	try {
+		await host.emit("session_start", {}, host.newCtx());
+		await host.emit("session_start", {}, host.newCtx());
+		assert.equal(host.notes.length, 1, "one notification per process");
+		const log = readFileSync(join(agent.dir, "state", "agent-handoff", "pi-subagents-bridge.log"), "utf8");
+		assert.equal(log.trim().split("\n").length, 1, "one log line");
+	} finally {
+		agent.cleanup();
 		clearSwitchEnv();
 	}
 });
@@ -464,69 +531,30 @@ test("subagent child processes never register the tool", async () => {
 
 // ---------------------------------------------------------------- unattended (PI_AUTO_HANDOFF=auto)
 
-test("handoffAutoReadiness: only a patched bundle may start an unattended handoff", async () => {
-	const agent = makeAgentDir();
-	try {
-		const mod = await loadExtension(agent.dir);
-		const patched = mod.handoffAutoReadiness("patched");
-		assert.deepEqual(patched, { ok: true });
-		for (const state of ["unpatched", "absent"]) {
-			const blocked = mod.handoffAutoReadiness(state);
-			assert.equal(blocked.ok, false, state);
-			assert.match(blocked.reason, /pi-agent-handoff-patch/, `${state} must say what to run`);
-		}
-		assert.match(mod.handoffAutoReadiness("absent").reason, /install/i, "absent names the install step");
-	} finally {
-		agent.cleanup();
-		clearSwitchEnv();
-	}
-});
-
-test("auto mode: the tool refuses with the reason instead of starting a handoff that would hang", async () => {
-	const { agent, host } = await setup({ bundle: "function createSessionSwitchGuard(deps) {}" });
-	process.env.PI_AUTO_HANDOFF = "auto";
-	try {
-		const blocked = await host.tool({ brief: BRIEF });
-		assert.equal(blocked.isError, true);
-		assert.match(blocked.content[0].text, /PI_AUTO_HANDOFF=auto/);
-		assert.match(blocked.content[0].text, /unpatched/);
-		assert.match(blocked.content[0].text, /remind/);
-		assert.equal(host.sent.length, 0, "no kickoff message");
-		assert.equal(host.calls.newSession.length, 0);
-
-		// The blocked attempt must not consume the one-handoff-per-run budget.
-		delete process.env.PI_AUTO_HANDOFF;
-		const allowed = await host.tool({ brief: BRIEF });
-		assert.equal(allowed.isError, undefined);
-		assert.equal(allowed.terminate, true);
-	} finally {
-		agent.cleanup();
-		clearSwitchEnv();
-	}
-});
-
-test("auto mode: the /handoff-new command notifies the reason and never swaps the session", async () => {
-	const { agent, host } = await setup({ bundle: "function createSessionSwitchGuard(deps) {}" });
-	process.env.PI_AUTO_HANDOFF = "auto";
-	try {
-		await host.command(BRIEF);
-		assert.equal(host.calls.newSession.length, 0, "no session swap");
-		assert.equal(host.notes.at(-1).kind, "error");
-		assert.match(host.notes.at(-1).message, /PI_AUTO_HANDOFF=auto/);
-		assert.match(host.notes.at(-1).message, /pi-agent-handoff-patch/);
-	} finally {
-		agent.cleanup();
-		clearSwitchEnv();
-	}
-});
-
-test("auto mode is satisfied once the bundle is patched", async () => {
-	const { agent, host } = await setup({ bundle: "/* pi-switch-policy patch */\nfunction createSessionSwitchGuard(deps) {}" });
+test("auto mode is no longer blocked: an unsupported install only gets a hint, the handoff proceeds", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
 	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
 		const result = await host.tool({ brief: BRIEF });
-		assert.equal(result.isError, undefined);
+		assert.equal(result.isError, undefined, "no hard precondition on a file we do not own");
 		assert.equal(result.terminate, true);
+
+		await host.emit("session_start", {}, host.newCtx());
+		assert.equal(host.notes.at(-1)?.kind, "warning", "the warning replaces the old block");
+		assert.match(host.notes.at(-1).message, /do not hand off unattended/i);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("auto mode: /handoff-new swaps even when the install cannot answer its own select", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
+	process.env.PI_AUTO_HANDOFF = "auto";
+	try {
+		await host.command(BRIEF);
+		assert.equal(host.calls.newSession.length, 1, "the swap is attempted (advice, not a gate)");
+		assert.equal(host.calls.sendUserMessage.length, 1);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -534,8 +562,6 @@ test("auto mode is satisfied once the bundle is patched", async () => {
 });
 
 // ---------------------------------------------------------------- unattended (boot-marked session)
-
-const UNPATCHED = "function createSessionSwitchGuard(deps) {}";
 
 test("isBootSession: any of the four pi-auto boot markers means nobody is at the TUI", async () => {
 	const agent = makeAgentDir();
@@ -552,52 +578,32 @@ test("isBootSession: any of the four pi-auto boot markers means nobody is at the
 	}
 });
 
-test("boot session without PI_AUTO_HANDOFF: the tool refuses with the reason", async () => {
-	const { agent, mod, host } = await setup({ bundle: UNPATCHED });
+test("boot session without PI_AUTO_HANDOFF: the tool swaps, and the hint still fires at session start", async () => {
+	const { agent, mod, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
 	process.env.PI_AUTO_SESSION_ID = "boot-session-1";
 	try {
 		assert.equal(process.env.PI_AUTO_HANDOFF, undefined, "the boot marker alone must be enough");
 		assert.equal(mod.isBootSession(), true);
-		const blocked = await host.tool({ brief: BRIEF });
-		assert.equal(blocked.isError, true);
-		assert.match(blocked.content[0].text, /boot session/);
-		assert.match(blocked.content[0].text, /unpatched/);
-		assert.equal(host.calls.newSession.length, 0);
-		assert.equal(host.sent.length, 0, "no kickoff message");
+		await host.emit("session_start", {}, host.newCtx());
+		assert.equal(host.notes.at(-1)?.kind, "warning");
+		assert.match(host.notes.at(-1).message, /do not hand off unattended/i);
 
-		// The blocked attempt must not consume the one-handoff-per-run budget or the debounce clock.
-		delete process.env.PI_AUTO_SESSION_ID;
-		const allowed = await host.tool({ brief: BRIEF });
-		assert.equal(allowed.isError, undefined);
+		const result = await host.tool({ brief: BRIEF });
+		assert.equal(result.isError, undefined);
+		assert.equal(result.terminate, true);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
 	}
 });
 
-test("boot session without PI_AUTO_HANDOFF: /handoff-new notifies the reason and never swaps", async () => {
-	const { agent, host } = await setup({ bundle: UNPATCHED });
+test("boot session without PI_AUTO_HANDOFF: /handoff-new swaps and kicks the replacement session", async () => {
+	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
 	process.env.PI_RUN_DIR = "/tmp/pi-run/1";
 	try {
 		await host.command(BRIEF);
-		assert.equal(host.calls.newSession.length, 0, "no session swap");
-		assert.equal(host.notes.at(-1).kind, "error");
-		assert.match(host.notes.at(-1).message, /boot session/);
-		assert.match(host.notes.at(-1).message, /pi-agent-handoff-patch/);
-	} finally {
-		agent.cleanup();
-		clearSwitchEnv();
-	}
-});
-
-test("boot session: the session_start warning uses the boot criterion too", async () => {
-	const { agent, host } = await setup({ bundle: UNPATCHED });
-	process.env.PI_GUARD_DIR = "/tmp/pi-guard/1";
-	try {
-		await host.emit("session_start", {}, host.newCtx());
-		assert.equal(host.notes.at(-1).kind, "warning");
-		assert.match(host.notes.at(-1).message, /boot session/);
-		assert.match(host.notes.at(-1).message, /unpatched/);
+		assert.equal(host.calls.newSession.length, 1, "no patch precondition any more");
+		assert.equal(host.calls.sendUserMessage.length, 1);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -610,10 +616,11 @@ test("boot session: the session_start warning uses the boot criterion too", asyn
  * 与 `setup()` 相同，但先预写「上一次交接真正开始的时刻」再加载扩展 —— 模拟「刚换完会话，
  * 扩展实例是新的一份」：模块级 `lastHandoffAt` 归零，只有磁盘上的 `last-handoff.json` 能拦住 ping-pong。
  * `prewrittenCwd` 是**记录里**的 cwd（哪个项目交接过）；`options.cwd` 是当前会话的 cwd。
+ * `recordSessionId` 是**记录里**的 sessionId（默认另一个会话）：与当前会话相同 ⇒「同一会话已交接过」。
  */
-async function setupAfterHandoff(at, options = {}, prewrittenCwd) {
+async function setupAfterHandoff(at, options = {}, prewrittenCwd, recordSessionId = "previous-session") {
 	const agent = makeAgentDir();
-	const file = agent.writeLastHandoff(at, { cwd: prewrittenCwd });
+	const file = agent.writeLastHandoff(at, { cwd: prewrittenCwd, sessionId: recordSessionId });
 	const mod = await loadExtension(agent.dir);
 	const host = createHost((pi) => mod.default(pi), options);
 	return { agent, host, file };
@@ -747,6 +754,148 @@ test("last-handoff.json 记 cwd：同项目 now-16s ⇒ 已出窗口，tool 与 
 		assert.equal(command.host.calls.newSession.length, 1, "命令通道也要放行");
 	} finally {
 		command.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+// --------------------------------- 同一会话已交接过（HANDOFF_SAME_SESSION_WINDOW_MS，默认 30 分钟）
+/**
+ * 15 s 去抖之外的第二道闸：磁盘上的 `last-handoff.json` 若是**本会话**写的、且还在窗口内，
+ * 再派一次只会把刚建好的会话再换掉一次。换了会话（新 sessionId）不受影响 —— 那正是交接要做的事。
+ */
+const CURRENT_SESSION_ID = "01234567-89ab-cdef-0123-456789abcdef"; // harness 的默认会话
+const SAME_SESSION_HINT = /本会话已经交接过（sessionId 相同），换会话不解决任何问题/;
+const COMMAND_BRIEF = "a brief typed into the command channel, long enough to pass the size checks";
+
+test("同一会话 now 交接过 ⇒ tool 与 command 都拒，一次会话都不换", async () => {
+	const tool = await setupAfterHandoff(Date.now(), {}, undefined, CURRENT_SESSION_ID);
+	try {
+		const viaTool = await tool.host.tool({ brief: BRIEF });
+		assert.equal(viaTool.isError, true, "刚交接过（15 s 内）不许再交接");
+		assert.equal(tool.host.sent.length, 0, "被拒的 tool 不派发 /handoff-new");
+	} finally {
+		tool.agent.cleanup();
+		clearSwitchEnv();
+	}
+
+	const command = await setupAfterHandoff(Date.now(), {}, undefined, CURRENT_SESSION_ID);
+	try {
+		await command.host.emit("session_start", {}, command.host.newCtx());
+		await command.host.command(COMMAND_BRIEF);
+		assert.equal(command.host.calls.newSession.length, 0, "命令通道同样不许换会话");
+		assert.equal(command.host.notes.at(-1).kind, "error");
+	} finally {
+		command.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("同一会话 now-60s（过了 15 s 去抖、还在 30 分钟窗内）⇒ tool 与 command 都拒，理由指向「同一会话」", async () => {
+	const at = Date.now() - 60_000;
+	const tool = await setupAfterHandoff(at, {}, undefined, CURRENT_SESSION_ID);
+	try {
+		const viaTool = await tool.host.tool({ brief: BRIEF });
+		assert.equal(viaTool.isError, true, "同一会话再交一次不解决任何问题");
+		assert.match(viaTool.content[0].text, SAME_SESSION_HINT, `被拒理由要说清是同一会话：${viaTool.content[0].text}`);
+		assert.equal(tool.host.sent.length, 0, "被拒的 tool 不派发 /handoff-new");
+	} finally {
+		tool.agent.cleanup();
+		clearSwitchEnv();
+	}
+
+	const command = await setupAfterHandoff(at, {}, undefined, CURRENT_SESSION_ID);
+	try {
+		await command.host.emit("session_start", {}, command.host.newCtx());
+		await command.host.command(COMMAND_BRIEF);
+		assert.equal(command.host.calls.newSession.length, 0, "命令通道同样不许换会话");
+		assert.match(command.host.notes.at(-1).message, SAME_SESSION_HINT);
+	} finally {
+		command.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("记录里的 sessionId 不同（模拟新会话）⇒ 同一会话窗不生效，tool 与 command 都放行", async () => {
+	const at = Date.now() - 60_000;
+	const tool = await setupAfterHandoff(at, {}, undefined, "fedcba98-7654-3210-fedc-ba9876543210");
+	try {
+		const result = await tool.host.tool({ brief: BRIEF });
+		assert.equal(result.isError, undefined, `新会话必须能交接：${result.content?.[0]?.text}`);
+		assert.equal(result.terminate, true);
+	} finally {
+		tool.agent.cleanup();
+		clearSwitchEnv();
+	}
+
+	const command = await setupAfterHandoff(at, {}, undefined, "fedcba98-7654-3210-fedc-ba9876543210");
+	try {
+		await command.host.emit("session_start", {}, command.host.newCtx());
+		await command.host.command(COMMAND_BRIEF);
+		assert.equal(command.host.calls.newSession.length, 1, "新会话的命令通道也要放行");
+	} finally {
+		command.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("同一会话但记录在窗口外（40 分钟前）⇒ 放行（窗口会过期）", async () => {
+	const at = Date.now() - 40 * 60_000;
+	const tool = await setupAfterHandoff(at, {}, undefined, CURRENT_SESSION_ID);
+	try {
+		const result = await tool.host.tool({ brief: BRIEF });
+		assert.equal(result.isError, undefined, `30 分钟窗已过：${result.content?.[0]?.text}`);
+		assert.equal(result.terminate, true);
+	} finally {
+		tool.agent.cleanup();
+		clearSwitchEnv();
+	}
+
+	const command = await setupAfterHandoff(at, {}, undefined, CURRENT_SESSION_ID);
+	try {
+		await command.host.emit("session_start", {}, command.host.newCtx());
+		await command.host.command(COMMAND_BRIEF);
+		assert.equal(command.host.calls.newSession.length, 1, "窗口过期后命令通道也要放行");
+	} finally {
+		command.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("replay（tool 自己派发的裸 /handoff-new）不被同一会话窗拦：记下 brief 之后照样换一次会话", async () => {
+	const { agent, host } = await setup();
+	try {
+		const recorded = await host.tool({ brief: BRIEF });
+		assert.equal(recorded.isError, undefined, `tool 本身要能记下 brief：${recorded.content?.[0]?.text}`);
+		await host.emit("agent_settled", {});
+		await host.command("");
+		assert.equal(host.calls.newSession.length, 1, "tool 记下 brief 之后的那次派发就是这次交接");
+		assert.equal(host.calls.sendUserMessage.length, 1);
+		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("取消回滚把磁盘记录的 sessionId 一起还原：本会话不会被顺手写成「刚交接过」，重试照样放行", async () => {
+	const twentyMinutesAgo = Date.now() - 20 * 60_000;
+	const { agent, host } = await setupAfterHandoff(twentyMinutesAgo, { cancelled: 1 });
+	const file = join(agent.dir, "state", "agent-handoff", "last-handoff.json");
+	try {
+		await host.emit("session_start", {}, host.newCtx());
+		await host.tool({ brief: BRIEF });
+		await host.emit("agent_settled", {});
+		await host.command("");
+		assert.match(host.notes.at(-1).message, /cancelled/);
+
+		const record = JSON.parse(readFileSync(file, "utf8"));
+		assert.equal(record.sessionId, "previous-session", "回滚要还原旧记录的 sessionId，而不是当前会话");
+		assert.ok(Math.abs(Date.parse(record.at) - twentyMinutesAgo) < 2000, `回滚要还原旧时刻：${record.at}`);
+
+		// 旧记录属于另一个会话、也出了 15 s 窗口 ⇒ 立刻能重试
+		const retry = await host.tool({ brief: BRIEF });
+		assert.equal(retry.isError, undefined, `取消之后必须能重试：${retry.content?.[0]?.text}`);
+	} finally {
+		agent.cleanup();
 		clearSwitchEnv();
 	}
 });

@@ -1,0 +1,184 @@
+// The read-only pi-subagents probe: it may look at an install, never touch it — and it must not confuse
+// the `sessionSwitch` config key with the unrelated `sessionSwitchGuard` symbol.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+	agentDirFromEnv,
+	detectSubagentsSupport,
+	resetSubagentsSupportCache,
+	subagentsConfigPath,
+} from "../extensions/pi-subagents-support.ts";
+
+const GUARD = "export function createSessionSwitchGuard(deps) { return deps; }\n";
+const OPTION = 'export const DEFAULTS = { sessionSwitch: { policy: "ask", promptTimeoutMs: 0, timeoutAnswer: "take" } };\n';
+
+function fixture({ version = "0.90.0", configSource = GUARD, bundle } = {}) {
+	const root = mkdtempSync(join(tmpdir(), "pi-agent-handoff-support-"));
+	const pkg = join(root, "pi-subagents");
+	mkdirSync(join(pkg, "src", "extension"), { recursive: true });
+	writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "pi-subagents", version }));
+	writeFileSync(join(pkg, "src", "extension", "config.ts"), configSource);
+	if (bundle) {
+		mkdirSync(join(pkg, "bundle"), { recursive: true });
+		for (const [name, body] of Object.entries(bundle)) writeFileSync(join(pkg, "bundle", name), body);
+	}
+	return {
+		root,
+		agentDir: join(root, "agent"),
+		packageJson: join(pkg, "package.json"),
+		pkg,
+		cleanup: () => rmSync(root, { recursive: true, force: true }),
+	};
+}
+
+function snapshot(dir) {
+	const entries = [];
+	const walk = (current) => {
+		for (const name of readdirSync(current).sort()) {
+			const full = join(current, name);
+			const stat = statSync(full);
+			if (stat.isDirectory()) walk(full);
+			else entries.push([full.slice(dir.length), readFileSync(full, "utf8"), stat.mtimeMs]);
+		}
+	};
+	walk(dir);
+	return entries;
+}
+
+test("no install anywhere: found=false, no support, config path still follows pi-subagents' convention", () => {
+	const agentDir = mkdtempSync(join(tmpdir(), "pi-agent-handoff-agent-"));
+	try {
+		const support = detectSubagentsSupport({ agentDir });
+		assert.deepEqual(support, {
+			found: false,
+			supportsSessionSwitch: false,
+			configPath: join(agentDir, "extensions", "subagent", "config.json"),
+		});
+	} finally {
+		rmSync(agentDir, { recursive: true, force: true });
+	}
+});
+
+test("an install that only has the guard symbol does not count as sessionSwitch support", () => {
+	const f = fixture();
+	try {
+		const support = detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson });
+		assert.equal(support.found, true);
+		assert.equal(support.version, "0.90.0");
+		assert.equal(support.supportsSessionSwitch, false, "sessionSwitchGuard is not the config key");
+		assert.equal(support.configuredPolicy, undefined);
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("an install whose config source carries the sessionSwitch key supports it", () => {
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION });
+	try {
+		const support = detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson });
+		assert.equal(support.version, "0.91.0");
+		assert.equal(support.supportsSessionSwitch, true);
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("bundle-only installs are detected through their chunks", () => {
+	const f = fixture({ configSource: "", bundle: { "index.js": "export const x = 1;\n", "chunk-config.js": OPTION } });
+	try {
+		const support = detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson });
+		assert.equal(support.supportsSessionSwitch, true, "the option is read from the shipped bundle");
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("configuredPolicy is read from pi-subagents' own config, fresh on every probe", () => {
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION });
+	const configFile = subagentsConfigPath(f.agentDir);
+	try {
+		mkdirSync(join(f.agentDir, "extensions", "subagent"), { recursive: true });
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { policy: "TAKE" } }));
+		assert.equal(
+			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy,
+			"take",
+			"normalized, so the caller can compare against \"ask\"",
+		);
+
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 1000 } }));
+		assert.equal(
+			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy,
+			undefined,
+			"a missing policy is not an answer",
+		);
+
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: "take" }));
+		assert.equal(
+			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy,
+			undefined,
+			"a malformed section is ignored",
+		);
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("agentDirFromEnv honours PI_CODING_AGENT_DIR (pi-subagents' own resolution)", () => {
+	assert.equal(agentDirFromEnv({ PI_CODING_AGENT_DIR: "/tmp/agent-x" }), "/tmp/agent-x");
+	assert.equal(subagentsConfigPath("/tmp/agent-x"), join("/tmp/agent-x", "extensions", "subagent", "config.json"));
+	assert.match(agentDirFromEnv({}), /\.pi[\\/]agent$/, "default is <home>/.pi/agent");
+});
+
+test("install facts are cached per package root; the config is not", () => {
+	const f = fixture({ version: "0.90.0" });
+	try {
+		const first = detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson });
+		assert.equal(first.version, "0.90.0");
+
+		writeFileSync(f.packageJson, JSON.stringify({ name: "pi-subagents", version: "9.9.9" }));
+		assert.equal(
+			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).version,
+			"0.90.0",
+			"a running session does not re-read the install",
+		);
+		resetSubagentsSupportCache();
+		assert.equal(
+			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).version,
+			"9.9.9",
+			"the cache can be dropped (tests / one-shot CLIs)",
+		);
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("the probe is read-only: no file in the install or agent dir is created, changed or touched", () => {
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION });
+	mkdirSync(f.agentDir, { recursive: true });
+	try {
+		const packages = snapshot(f.pkg);
+		const agent = snapshot(f.agentDir);
+		detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson });
+		assert.deepEqual(snapshot(f.pkg), packages, "installed package untouched");
+		assert.deepEqual(snapshot(f.agentDir), agent, "no config/log written into the agent dir");
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("a decoy package.json that is not pi-subagents is ignored", () => {
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION });
+	try {
+		const decoy = join(f.root, "decoy", "package.json");
+		mkdirSync(join(f.root, "decoy"), { recursive: true });
+		writeFileSync(decoy, JSON.stringify({ name: "not-pi-subagents", version: "9.9.9" }));
+		const support = detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: decoy });
+		assert.equal(support.found, false, "the manifest name must match");
+	} finally {
+		f.cleanup();
+	}
+});
