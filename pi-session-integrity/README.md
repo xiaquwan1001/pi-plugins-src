@@ -4,7 +4,7 @@
 可能被两个进程同时追加时**，才告警一次、留一份分歧点快照，并拒绝「切进别人正在写的会话」。
 
 ```bash
-pi install npm:pi-session-integrity    # npm latest = 0.4.0；本机是从 ~/.pi/agent/settings.json 的 packages 加载
+pi install npm:pi-session-integrity    # 本仓 0.4.1（npm 上还是 0.4.0，待发布）；本机是从 ~/.pi/agent/settings.json 的 packages 加载
 ```
 
 ## 0.4.0 为什么把「影子副本」删了
