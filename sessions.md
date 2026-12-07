@@ -1,47 +1,47 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-07 10:28（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-07 13:20（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 634 | 2026-12-07 |
-| pi-wechat-gateway | 45 | 2026-12-06 |
-| pi-context-readout | 25 | 2026-12-06 |
-| pi-file-write-guard | 69 | 2026-12-06 |
-| pi-web-search-local | 59 | 2026-12-06 |
-| pi-mailbox | 70 | 2026-12-07 |
-| pi-auto | 176 | 2026-12-07 |
-| pi-session-lock | 82 | 2026-12-06 |
-| pi-session-follow | 21 | 2026-12-06 |
+| pi-agent-handoff | 384 | 2026-12-07 |
+| pi-wechat-gateway | 33 | 2026-12-06 |
+| pi-context-readout | 23 | 2026-12-06 |
+| pi-file-write-guard | 58 | 2026-12-06 |
+| pi-web-search-local | 45 | 2026-12-07 |
+| pi-mailbox | 54 | 2026-12-07 |
+| pi-auto | 152 | 2026-12-07 |
+| pi-session-lock | 61 | 2026-12-06 |
+| pi-session-follow | 15 | 2026-12-06 |
 
-## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句
+## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句；pi-subagents 上游 sessionSwitch 已合入时只读探测+提示，不写别人的安装/env、不再带 Python 补丁
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 |  | 67 | (无标题) | `654ead99-47c7-442a-ab28-4d046a0c45d9_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-05 12:53 | 65 | Task: 你是 lane L3（loud-failure）的 lane lead：把 4 处「静默退化」改成「响亮失败」。工作目录 /ho | `session.jsonl` ⤬未收藏 |
 |  | 58 | (无标题) | `afbb566c-c717-4549-bdd7-99ae6194a791_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-06 13:52 | 49 | Task: 你是 lane L1-handoff 的 lane lead（角色写在 task 里，不用新 agent）。仓根 /home/x | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 12:00 | 48 | Task: 你是 pi-plugins 审计整改批的修复 lane worker（不要派子代理）。只读复核已经跑完，现在按复核结论修 bug | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 11:25 | 47 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 15:01 | 29 | Task: 你是 lane L1-rel 的 lane lead（角色写在本 task 里，不新增 agent）。仓根 /home/xuqi | `session.jsonl` ⤬未收藏 |
+|  | 31 | (无标题) | `a9a0e7a4-0513-4e90-ac82-0b52017186c9_worker_transcript.jsonl` ⤬未收藏 |
 |  | 27 | (无标题) | `e7c76c5c-c728-4ff7-b99f-0eee7a2074f9_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-11-25 06:45 | 26 | 有没有一个工具能让agent自己执行pi的/new？这样做的原因是有时候主进程上下文在loop里渐渐满了，它可以自行决定是否交接：如果工作流 | `2026-11-25T06-45-03-409Z_01a21173-5f31-77d8-9806-44255f66adda.jsonl` |
+|  | 25 | (无标题) | `bff9cfb1-cab3-4074-b40b-2da00f6b1e7d_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-11-27 10:53 | 23 | 只回答两行，不要解释：第一行=agent-handoff 技能里 minBriefChars 的默认值（数字）；第二行=你说的这个数字来自哪 | `2026-11-27T10-53-13-332Z_01a21ca3-4af4-76fe-839d-651f947e6abc.jsonl` |
+|  | 17 | (无标题) | `85197f39-479c-4dbf-882c-b5848ca29693_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-wechat-gateway — **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；投递 PI_WECHAT_DELIVER=mailbox|queue（queue 不依赖 pi-mailbox presence）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）
+## pi-wechat-gateway — **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；投递 PI_WECHAT_DELIVER=mailbox|queue（queue 不依赖 pi-mailbox presence）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 |  | 178 | (无标题) | `cea826f2-b1b6-4f73-8aef-30a781e5e8f5_worker_transcript.jsonl` ⤬未收藏 |
 |  | 125 | (无标题) | `35c246f4-d2ea-4f7e-8741-da6d15cd6660_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-06 11:25 | 110 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 08:53 | 107 | Task: 把 ~/pi-plugins/pi-wechat-gateway 收敛成「独立 npm CLI 包」，把 pi-mailbox  | `session.jsonl` ⤬未收藏 |
 | 2026-12-04 12:16 | 103 | 【微信·pi-plugins】test | `2026-12-04T12-16-26-572Z_01a240fb-ffcc-725b-9026-ff56adca9488.jsonl` |
 | 2026-12-04 11:04 | 97 | 我们继续自建微信通道的插件任务。上一个会话敲定的方案是？通过@点名工作目录或者通过quote引用回复来处理消息分流。 | `2026-12-04T11-04-21-049Z_01a240b9-ff39-76eb-9504-f60cb3d4807a.jsonl` |
-| 2026-12-05 12:53 | 56 | Task: 你是 lane L3（loud-failure）的 lane lead：把 4 处「静默退化」改成「响亮失败」。工作目录 /ho | `session.jsonl` ⤬未收藏 |
 | 2026-12-04 08:46 | 56 | 评估一下我们本地已经有的插件和自动化服务。我现在的需要是这样的。我希望精简各种自动化相关的脚本和文件。我最终对于自动化的需求是这样的。每天深 | `2026-12-04T08-46-45-816Z_01a2403c-0837-7545-99e6-2c6019a821d4.jsonl` |
+|  | 52 | (无标题) | `94c91b9c-d0af-473c-92bb-fb5d44a4b59b_worker_transcript.jsonl` ⤬未收藏 |
+|  | 42 | (无标题) | `184ec9db-d99a-48f2-8436-4764ffbcb9ef_worker_transcript.jsonl` ⤬未收藏 |
+|  | 27 | (无标题) | `e7c76c5c-c728-4ff7-b99f-0eee7a2074f9_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-context-readout — context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文）
 
@@ -50,50 +50,50 @@
 | 2026-12-05 07:08 | 30 | 处理几个待办：我们自己的pi-auto插件需要1.第一次安装的时候auto应该自动开，如果配套的守护进程没有安装或开启则提醒首次提醒（后续不 | `2026-12-05T07-08-19-561Z_01a24508-44e9-701a-aeea-da369e9b75a1.jsonl` |
 | 2026-12-05 11:54 | 26 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
 | 2026-11-28 02:33 | 24 | 做一个全局pi agent的prompt和记忆检查，跨项目，可以上提项目内容或者下沉到对应项目。精简去重，更新归档。然后把一级会话的默认要求 | `2026-11-28T02-33-40-273Z_01a22000-4cb0-7650-8c0e-40c049d32e01.jsonl` |
+|  | 18 | (无标题) | `af1d4e7e-7ff8-4cd8-aa4a-bbac6c0a697a_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 06:15 | 16 | 把我们自己的pi-auto插件功能整理和列举一下。我希望它能做：1.会话若干分钟的idle以后nudge；2.暴露计时器timer功能，允许 | `2026-12-05T06-15-30-354Z_01a244d7-e932-701a-aeea-da33ab9c9ab8.jsonl` |
 | 2026-12-06 05:20 | 11 | 检查我们自研的插件是否处理干净，干净指的是api接口清晰、不隐式依赖pi内部接口、退出码正确处理错误、没有副作用和隐式依赖等 | `2026-12-06T05-20-17-898Z_01a249cb-b9e9-7059-8a4d-7dffa20c2870.jsonl` |
 | 2026-12-05 11:34 | 8 | npm:better-custom-provider这个插件还在被使用吗 | `2026-12-05T11-34-48-064Z_01a245fc-3c00-733d-8516-f32679b93014.jsonl` |
 | 2026-12-04 08:46 | 7 | 评估一下我们本地已经有的插件和自动化服务。我现在的需要是这样的。我希望精简各种自动化相关的脚本和文件。我最终对于自动化的需求是这样的。每天深 | `2026-12-04T08-46-45-816Z_01a2403c-0837-7545-99e6-2c6019a821d4.jsonl` |
-| 2026-12-06 07:52 | 4 | 我们自己写的插件哪些生效了？pi list看起来没有会话锁什么的 | `2026-12-06T07-52-29-884Z_01a24a57-11bc-7121-ad55-c7913975bff5.jsonl` |
 
 ## pi-file-write-guard — 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
-| 2026-12-06 11:25 | 122 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
 |  | 119 | (无标题) | `69f20f87-b885-4259-b8bb-89faddf9c7a8_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-11-23 12:55 | 101 | 检查我们自研的插件，有关pi的read和write的， write blocked by write-guard: forks/pi-arc | `2026-11-23T12-55-29-410Z_01a20879-cb82-7256-909b-d2c0fcffe987.jsonl` |
-| 2026-12-05 12:53 | 56 | Task: 你是 lane L3（loud-failure）的 lane lead：把 4 处「静默退化」改成「响亮失败」。工作目录 /ho | `session.jsonl` ⤬未收藏 |
+|  | 61 | (无标题) | `af1d4e7e-7ff8-4cd8-aa4a-bbac6c0a697a_worker_transcript.jsonl` ⤬未收藏 |
 |  | 51 | (无标题) | `b609821f-16ae-40c5-a357-0fd0097f37f8_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-06 12:00 | 41 | Task: 你是 pi-plugins 审计整改批的修复 lane worker（不要派子代理）。只读复核已经跑完，现在按复核结论修 bug | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 15:26 | 33 | 两个插件的显示问题：1. 只读跟随 2026-12-05T15-23-26-266Z_pi-auto-pi-plugins-20261205 | `2026-12-05T15-26-24-335Z_01a246d0-464e-7439-8207-72df8910b176.jsonl` |
 |  | 31 | (无标题) | `e7c76c5c-c728-4ff7-b99f-0eee7a2074f9_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-05 11:54 | 20 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
+| 2026-12-03 09:05 | 19 | 给wechat插件做pr：现在这个wechat的/wechat加空格不弹出二级子命令参数，这是一个经典bug，有参考 | `2026-12-03T09-05-43-320Z_01a23b27-0798-76a4-be3c-379a2174a1c7.jsonl` |
 
-## pi-web-search-local — 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底
+## pi-web-search-local — 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；jiti 仅为 MCP/bin 加载 node_modules 下 .ts 的声明依赖（无 pi 安装树回退）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 |  | 92 | (无标题) | `cb959157-2762-4cfb-ad93-8d17565ed0c8_worker_transcript.jsonl` ⤬未收藏 |
 |  | 82 | (无标题) | `6f020c83-bcdb-4baf-abd3-c5119bd78ee2_worker_transcript.jsonl` ⤬未收藏 |
 |  | 81 | (无标题) | `6efd0da0-6df6-473e-8a5a-50ce0a001b1a_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-06 12:02 | 70 | Task: 你是 pi-plugins 审计整改批的修复 lane worker（不要派子代理）。这是**重试**：上一次同工单在开始前因网 | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 11:25 | 61 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
+|  | 60 | (无标题) | `ca488f57-e10b-467b-bd32-a418ee20bdfe_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 11:54 | 29 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
-| 2026-12-06 08:51 | 28 | Task: 把 ~/pi-plugins/web-search 改造成「同时提供 MCP stdio server」的包。背景：它现在是 p | `session.jsonl` ⤬未收藏 |
-| 2026-12-05 12:53 | 20 | Task: 你是 lane L3（loud-failure）的 lane lead：把 4 处「静默退化」改成「响亮失败」。工作目录 /ho | `session.jsonl` ⤬未收藏 |
+|  | 17 | (无标题) | `0fa84058-0fd2-46d8-857f-9b7cb3df1865_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-06 11:07 | 13 | 审计自研插件，给出改进建议 | `2026-12-06T11-07-25-043Z_01a24b09-85f3-7121-ad55-c797318a95e4.jsonl` |
+| 2026-12-06 05:20 | 12 | 检查我们自研的插件是否处理干净，干净指的是api接口清晰、不隐式依赖pi内部接口、退出码正确处理错误、没有副作用和隐式依赖等 | `2026-12-06T05-20-17-898Z_01a249cb-b9e9-7059-8a4d-7dffa20c2870.jsonl` |
 
-## pi-mailbox — 外部脚本（收尾/watchdog/微信网关）给正在跑的交互会话递一句话，文件信箱 + presence 名册；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）
+## pi-mailbox — 外部脚本（收尾/watchdog/微信网关）给正在跑的交互会话递一句话，文件信箱 + presence 名册；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），pi-session-follow 与 pi-session-lock 复用
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
-| 2026-12-05 12:53 | 63 | Task: 你是 lane L1（mailbox-contract）的 lane lead。工作目录 /home/xuqianhui/pi- | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 14:50 | 60 | 我们的Mailbox插件的插入时机有点不对：Follow-up: 【pi-auto 后台命令结束】cd /home/xuqianhui/pi | `2026-12-05T14-50-56-977Z_01a246af-d051-71d7-8067-36481a07b266.jsonl` |
 | 2026-12-05 11:54 | 48 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
-| 2026-12-05 13:51 | 43 | Task: L1 复核给了 BLOCK，一个 P1 + 三个 P2，都在你边界内（另有一条交 L2，你不要碰 pi-auto/src/sta | `session.jsonl` ⤬未收藏 |
 |  | 34 | (无标题) | `e3b22e3b-02d5-4037-a74a-2ea4985d7441_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-06 13:52 | 26 | Task: 你是 lane L1-mailbox 的 lane lead（角色写在 task 里，不用新 agent）。仓根 /home/x | `session.jsonl` ⤬未收藏 |
-| 2026-12-05 13:33 | 22 | Task: 你是 reviewer，独立复核 lane L1（mailbox-contract）的产出。你**没有**参与产出。工作目录 / | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 11:58 | 20 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（不要派子代理）。 开工先读 /home/xuqianhui | `session.jsonl` ⤬未收藏 |
+|  | 21 | (无标题) | `50594c8e-2861-4437-8da2-cfd493ccc068_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-06 05:20 | 20 | 检查我们自研的插件是否处理干净，干净指的是api接口清晰、不隐式依赖pi内部接口、退出码正确处理错误、没有副作用和隐式依赖等 | `2026-12-06T05-20-17-898Z_01a249cb-b9e9-7059-8a4d-7dffa20c2870.jsonl` |
+| 2026-12-05 12:34 | 19 | 检查我们本地自研的插件，评估是否需要整改。检查是否有清晰的接口、数据传递契约、错误返回，是否存在隐耦合或者功能与声称不符、依赖可能变化的ap | `2026-12-05T12-34-33-463Z_01a24632-f177-76d9-b3a2-3d23c631f93d.jsonl` |
+| 2026-12-04 12:16 | 17 | 【微信·pi-plugins】test | `2026-12-04T12-16-26-572Z_01a240fb-ffcc-725b-9026-ff56adca9488.jsonl` |
+|  | 16 | (无标题) | `004e5353-5cea-45a8-8361-4511972f9a47_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-auto — 只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send
 
@@ -102,13 +102,13 @@
 | 2026-12-05 06:15 | 285 | 把我们自己的pi-auto插件功能整理和列举一下。我希望它能做：1.会话若干分钟的idle以后nudge；2.暴露计时器timer功能，允许 | `2026-12-05T06-15-30-354Z_01a244d7-e932-701a-aeea-da33ab9c9ab8.jsonl` |
 | 2026-12-04 13:37 | 229 | 继续处理有关pi无人自动化的插件和服务的配置，拆掉循环依赖，并精简逻辑。我希望统一pi-auto为起始命名。服务守护进程负责开机以后读取用户 | `2026-12-04T13-37-49-855Z_01a24146-831f-725b-9026-ff5909ce3213.jsonl` |
 | 2026-12-04 15:25 | 201 | 把我们自己做的pi auto插件添加功能；调整一下。我希望暴露一个agent可以使用的入口，让agent能自己主动预约第二天的自动化，可以选 | `2026-12-04T15-25-55-288Z_01a241a9-78d8-744b-ae6c-6c4bc123ec88.jsonl` |
+| 2026-12-07 02:10 | 157 | 考虑继续拆分精简pi-auto。我希望：1.能用pi提供的api的尽量复用；2.能拆分成自包含最小单元的拆分；3.能复用本地其他插件机制的做 | `2026-12-07T02-10-57-315Z_01a24e44-bca3-7188-83f6-0eff213ce82b.jsonl` |
 | 2026-12-05 15:26 | 143 | 两个插件的显示问题：1. 只读跟随 2026-12-05T15-23-26-266Z_pi-auto-pi-plugins-20261205 | `2026-12-05T15-26-24-335Z_01a246d0-464e-7439-8207-72df8910b176.jsonl` |
 | 2026-12-05 01:28 | 137 | 修复一个bug：pi-auto-y700-elden | `2026-12-05T01-28-59-641Z_01a243d1-99f8-7603-b61b-b5ae3592027e.jsonl` |
-| 2026-12-05 12:53 | 128 | Task: 你是 lane L2（pi-auto-state）的 lane lead。工作目录 /home/xuqianhui/pi-plu | `session.jsonl` ⤬未收藏 |
 | 2026-11-15 02:18 | 122 | 把早上的自动化boot agent相关的prompt、脚本等都拿出来读一下，检查哪些过时了 | `2026-11-15T02-18-52-362Z_01a1dd00-1449-7246-b0b6-23f77be5767a.jsonl` |
 | 2026-11-19 01:35 | 110 | 检查早上自动化有关的脚本和服务进程，pi-add。我希望把他拓展到日常使用范围。也就是平时也使用，并且每晚到11点自动落盘和通知各个项目开始 | `2026-11-19T01-35-41-330Z_01a1f171-fb12-7612-b989-58fc70570652.jsonl` |
 
-## pi-session-lock — 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随）/ lib/fork.mjs（fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态
+## pi-session-lock — 单会话单写者建议锁（只做锁）：core.mjs 一份实现（pi 扩展与 pi-hub 共用）+ 死锁/孤儿锁回收（pruneLocks、releaseClaimed、/session-lock-gc）；冲突时组合 pi-session-follow（只读跟随 + fork.js 的 fork+重放，0.7.1 吸收已删除的 pi-session-fork）；paseo/hub 按轮持锁与让锁；/session-lock 查状态
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -118,32 +118,30 @@
 |  | 65 | (无标题) | `9fd3e99b-3251-4a2c-be9e-b843b51587c3_worker_transcript.jsonl` ⤬未收藏 |
 |  | 62 | (无标题) | `544b804c-7c12-443f-a374-d219a11c2220_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 15:26 | 61 | 两个插件的显示问题：1. 只读跟随 2026-12-05T15-23-26-266Z_pi-auto-pi-plugins-20261205 | `2026-12-05T15-26-24-335Z_01a246d0-464e-7439-8207-72df8910b176.jsonl` |
-| 2026-12-06 12:09 | 47 | Task: 你是 pi-plugins 审计整改批的修复 lane worker（不要派子代理）。 开工必读：/home/xuqianhui | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 11:25 | 44 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
+| 2026-12-06 07:52 | 29 | 我们自己写的插件哪些生效了？pi list看起来没有会话锁什么的 | `2026-12-06T07-52-29-884Z_01a24a57-11bc-7121-ad55-c7913975bff5.jsonl` |
+| 2026-12-06 03:42 | 20 | 审查我们自研的插件，评估哪些可以用pi原生提供的功能代替，或者仅做薄封装 | `2026-12-06T03-42-35-510Z_01a24972-45f6-722d-8e85-c466a61367f0.jsonl` |
 
-## pi-session-follow — 只读跟随另一个进程正在写的 pi 会话：增量 tail session.jsonl（(ino,size) 判重扫、只吃完整行、只还原当前分支）、pi-tui 文本浮层、输入经 pi-mailbox 转给持有者；不持锁、不写被跟随会话。库接口 pi-session-follow/read|mailbox|overlay|target，pi-session-lock 的 /session-lock-follow 复用读取面
+## pi-session-follow — 只读跟随另一个进程正在写的 pi 会话：增量 tail session.jsonl（(ino,size) 判重扫、只吃完整行、只还原当前分支）、pi-tui 文本浮层、输入经 pi-mailbox 转给持有者；不持锁、不写被跟随会话。库接口 pi-session-follow/read|mailbox|overlay|target|fork（fork+重放在本包），pi-session-lock 的 /session-lock-follow 与 /session-lock-fork 复用
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 |  | 60 | (无标题) | `3b062cf8-0abc-4eee-a317-6a4e50dec704_worker_transcript.jsonl` ⤬未收藏 |
 |  | 50 | (无标题) | `dc2a86aa-8df9-4f37-a060-b60c82790b60_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-06 11:25 | 36 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 10:02 | 34 | Task: 修一个真机崩溃：只读跟随浮层按 Esc / Ctrl+C / 输入 /quit 退出时，pi 进程 uncaughtExcept | `session.jsonl` ⤬未收藏 |
 | 2026-12-06 03:13 | 30 | 拆分本地的插件里面有关会话锁的部分。现在有概率历史会话产生孤儿死锁。并且会话锁插件关于只读跟随或者fork的哪些额外乱七八糟的功能应该被独立 | `2026-12-06T03-13-08-537Z_01a24957-4fb8-722d-8e85-c465192f9fd8.jsonl` |
 | 2026-12-06 08:29 | 8 | 检查已经安装的插件，我注意到有些我们自己写的插件有隐含的功能依赖，还有一些可以拆分。有一些似乎格式不太符合插件的定义 | `2026-12-06T08-29-33-668Z_01a24a79-0064-7121-ad55-c79216eb48f9.jsonl` |
 | 2026-12-06 05:20 | 8 | 检查我们自研的插件是否处理干净，干净指的是api接口清晰、不隐式依赖pi内部接口、退出码正确处理错误、没有副作用和隐式依赖等 | `2026-12-06T05-20-17-898Z_01a249cb-b9e9-7059-8a4d-7dffa20c2870.jsonl` |
-| 2026-12-06 11:41 | 5 | Task: 你是独立 reviewer（非产出方），只读复核，**不许修改任何文件、不许 git commit**。 背景：/home/xu | `session.jsonl` ⤬未收藏 |
+|  | 8 | (无标题) | `f27318a0-debd-417a-a77a-3b0ce5d6eab3_worker_transcript.jsonl` ⤬未收藏 |
+|  | 5 | (无标题) | `e91c635e-370d-42ff-aae9-8f0914d40f52_reviewer_transcript.jsonl` ⤬未收藏 |
+| 2026-12-06 07:52 | 3 | 我们自己写的插件哪些生效了？pi list看起来没有会话锁什么的 | `2026-12-06T07-52-29-884Z_01a24a57-11bc-7121-ad55-c7913975bff5.jsonl` |
 
 ## 已收藏、但本期不在任何项目 top-8 的会话
 
-（实体在入口会话库、原 slug 目录留软链；共 88 条，按时间倒序）
+（实体在入口会话库、原 slug 目录留软链；共 83 条，按时间倒序）
 
 | 时间 | 会话标题 | 会话文件 |
 |---|---|---|
-| 2026-12-06 03:42 | 审查我们自研的插件，评估哪些可以用pi原生提供的功能代替，或者仅做薄封装 | `2026-12-06T03-42-35-510Z_01a24972-45f6-722d-8e85-c466a61367f0.jsonl` |
 | 2026-12-06 02:39 | 把我们自己做的sub-view组件删除重写。现在是 ● assistant · ↑551 ↓1.1k · $0.0037 ✳ thinkin | `2026-12-06T02-39-02-632Z_01a24938-17e8-722d-8e85-c4629d90f3e7.jsonl` |
 | 2026-12-06 01:26 | ../../pi-plugins/pi-sub-view /home/xuqianhui/pi-plugins/pi-sub-view _我 | `2026-12-06T01-26-45-914Z_01a248f5-eb99-767c-a52b-a39162540514.jsonl` |
-| 2026-12-05 12:34 | 检查我们本地自研的插件，评估是否需要整改。检查是否有清晰的接口、数据传递契约、错误返回，是否存在隐耦合或者功能与声称不符、依赖可能变化的ap | `2026-12-05T12-34-33-463Z_01a24632-f177-76d9-b3a2-3d23c631f93d.jsonl` |
 | 2026-12-05 12:01 | 1.电脑上安装服务器端以后，pi-hub命令能直接用吗？这是模拟一个真实用户安装的过程，我希望开箱即用；2.我们的服务端有没有依赖pi内部符 | `2026-12-05T12-01-03-415Z_01a24614-45b6-7630-96f2-6e181e8ad7fd.jsonl` |
 | 2026-12-05 11:22 | pi-auto插件的 【pi-auto 计时器】到点（2026-12-05 19:07）：lane c（droidloom 61 设备窗2） | `2026-12-05T11-22-55-978Z_01a245f1-5e6a-76d9-b3a2-3d1f8c2c8c88.jsonl` |
 | 2026-12-05 11:06 | 我们本地的这个undo插件语义很弱，只能undo一次。这个插件复杂吗？我们能自己做吗？我希望按照栈的顺序撤回。可以参考pi原生提供的/tre | `2026-12-05T11-06-35-040Z_01a245e2-66a0-72eb-88c8-9218946e2c1b.jsonl` |
@@ -171,7 +169,6 @@
 | 2026-12-04 00:40 | 我们自己做的wechat插件的补丁现在有哪些功能？是否有bug | `2026-12-04T00-40-56-896Z_01a23e7f-4140-7005-80b0-a54a0c6148c4.jsonl` |
 | 2026-12-03 14:40 | subagent | `2026-12-03T14-40-42-862Z_01a23c59-b96e-7079-8580-79fdb8343183.jsonl` |
 | 2026-12-03 14:04 | 把我们自己做的loop插件改一下，我希望能自定义loop发送的文本。比如第一次会话内开启的时候，可以对父会话说“独立规划并派发，能自主决策就 | `2026-12-03T14-04-56-907Z_01a23c38-facb-70e5-8c98-84244a251c86.jsonl` |
-| 2026-12-03 09:05 | 给wechat插件做pr：现在这个wechat的/wechat加空格不弹出二级子命令参数，这是一个经典bug，有参考 | `2026-12-03T09-05-43-320Z_01a23b27-0798-76a4-be3c-379a2174a1c7.jsonl` |
 | 2026-12-03 08:30 | 构造活跃的大型项目的二级子代理布局。现在全局记忆强行让父代理独自复核，串行占用时间。需要重改项目分工协调的布局，利用2到3层（不需要钉死在两 | `2026-12-03T08-30-36-828Z_01a23b06-e31c-7598-b839-23b66ea40a11.jsonl` |
 | 2026-12-03 07:19 | 有没有什么app能让我用手机访问电脑agent？之前串流方案证明了校园网可以直接互相访问，所以考虑有校园网的情况；我不需要投屏串流，只需要a | `2026-12-03T07-19-04-295Z_01a23ac5-6367-74d2-9312-cfa3c6b77d37.jsonl` |
 | 2026-12-01 15:17 | 把我们自己做的loop插件功能拓展改一下：grow_loop after_seconds=1500 loop 开关是关闭的（/loop of | `2026-12-01T15-17-11-116Z_01a2322e-654b-713e-a99d-2582c28a91f8.jsonl` |
@@ -184,12 +181,10 @@
 | 2026-11-27 13:45 | 我们有关sudo的插件的上游作者回复了，检查一下 | `2026-11-27T13-45-45-567Z_01a21d41-415f-707f-878f-ce728e36e8d9.jsonl` |
 | 2026-11-27 13:11 | 把我们自己做的有关pi的插件的项目文件夹和会话收集起来，统一入口 | `2026-11-27T13-11-59-233Z_01a21d22-5601-712d-8ce2-b30f3516f33b.jsonl` |
 | 2026-11-27 12:02 | 审计一下我们自己做的测速插件逻辑，并且考虑如何让agent也知情并合理的选择最近响应更及时的模型 | `2026-11-27T12-02-00-022Z_01a21ce2-42d6-76eb-bfb0-21a42afe4b18.jsonl` |
-| 2026-11-27 10:53 | 只回答两行，不要解释：第一行=agent-handoff 技能里 minBriefChars 的默认值（数字）；第二行=你说的这个数字来自哪 | `2026-11-27T10-53-13-332Z_01a21ca3-4af4-76fe-839d-651f947e6abc.jsonl` |
 | 2026-11-27 09:09 | y700项目的终端会话卡死了？ | `2026-11-27T09-09-27-310Z_01a21c44-4a8e-73ca-aac6-fe3fc597731f.jsonl` |
 | 2026-11-27 02:15 | 我们自己做的loop插件，有些agent会忘记调用，只是发了文本，比如 收尾: 文档（PLAN §320 / STATUS / 真值卡 de | `2026-11-27T02-15-25-188Z_01a21ac9-3b04-7488-b6d8-01a2ab2d4d1c.jsonl` |
 | 2026-11-26 06:47 | * ustc-qwen: TTFT 487ms · large 376ms · 111 tok/s · n=32 (8 probe) · 2 | `2026-11-26T06-47-56-401Z_01a2169c-5ef1-70a8-9edd-5a1217b36203.jsonl` |
 | 2026-11-25 07:03 | pi agent的工具调用这个计时$ cd /home/xuqianhui/y700-elden && timeout -k 5 120 b | `2026-11-25T07-03-14-528Z_01a21184-0560-706d-8cab-e54808260e0f.jsonl` |
-| 2026-11-25 06:45 | 有没有一个工具能让agent自己执行pi的/new？这样做的原因是有时候主进程上下文在loop里渐渐满了，它可以自行决定是否交接：如果工作流 | `2026-11-25T06-45-03-409Z_01a21173-5f31-77d8-9806-44255f66adda.jsonl` |
 | 2026-11-25 04:30 | 检查pi agent的全局和各个项目文档，需要精简和拆分预注入prompt，改为去重+指针索引 | `2026-11-25T04-30-10-959Z_01a210f7-e40f-7288-8234-6ca069ae356a.jsonl` |
 | 2026-11-25 03:37 | 上一个会话把网关搞炸了，检查它的改动，并修补 | `2026-11-25T03-37-26-548Z_01a210c7-9b14-71f5-9863-a0759d568ed2.jsonl` |
 | 2026-11-25 01:43 | 查一下我们自己的测速切换插件与subagent的不兼容。 已核对：「完成」只代表进程退出码 0，三份产出都是空的（ustc-dsf2 网关侧 | `2026-11-25T01-43-54-550Z_01a2105f-a9b6-71f5-9863-a0723d411ecb.jsonl` |

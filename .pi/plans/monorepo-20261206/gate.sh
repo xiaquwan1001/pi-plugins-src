@@ -19,10 +19,30 @@ while [ $# -gt 0 ]; do
 done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"; cd "$ROOT" || exit 1
-SNAP="$HOME/backups/monorepo-20261206"
+# 快照目录可用 MONOREPO_SNAPSHOT 覆盖，供「无快照」形态（CI/新机器）演练 A 段诚实 SKIP
+SNAP="${MONOREPO_SNAPSHOT:-$HOME/backups/monorepo-20261206}"
 PKGS="pi-agent-handoff context-meter pi-file-write-guard pi-session-lock pi-session-follow pi-mailbox pi-auto web-search pi-wechat-gateway"
 # 收敛时**故意删掉**的文件（子包 CI 合并到根 CI；子包 lock 合并到根 lock）——比对时从快照里剔除
 DELIBERATELY_REMOVED='^(\.github/workflows/ci\.yml|package-lock\.json)$'
+# plugin-audit-20261207 批：为修审计问题而**故意删除/搬迁**的文件（相对包根的路径，ERE）。
+# 只登记「快照里有、本批之后 HEAD 里不再有」的路径；新增文件本来就不算丢失，不必登记。
+# 注意：A 段比的是 HEAD 树，所以还没提交的删除不会出现在这里——登记上是为了本批 commit 之后门仍绿。
+deliberately_removed() { # deliberately_removed <pkg> -> ERE
+  case "$1" in
+    # 删 Python 补丁：pi-subagents 上游已合入 sessionSwitch（未发版），改为只读探测 + 提示，不再写别人 bundle
+    pi-agent-handoff)  echo '^bin/pi-agent-handoff-patch$|^test/patch\.test\.mjs$' ;;
+    # vitest → node:test：测试改由 npm run check 里的 node --test 驱动，vitest 配置随之删除
+    pi-file-write-guard) echo '^vitest\.config\.ts$' ;;
+    # 契约出口 src/contract.ts → src/contract.mjs（纯 JS，避免 node_modules 里 .ts 剥离报 ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）
+    pi-mailbox) echo '^src/contract\.ts$' ;;
+    # fork + 重放归位到 pi-session-follow（fork.js / test/fork.test.mjs），lock 只做锁
+    pi-session-lock) echo '^lib/fork\.mjs$|^test/fork\.test\.mjs$' ;;
+    # 内部 specifier 改 .ts 后不再需要 .js→.ts 的测试期解析钩子
+    web-search) echo '^test/ts-resolve\.mjs$' ;;
+    # pi-auto 2.0 去服务化（5548dd7 / c2de76f）：删 systemd/tmux/plan.json/脚本与旧 src 分层，唤醒改走 pi.sendUserMessage
+    pi-auto) echo '^(ARCHIVED\.md|SCOPE\.md|agent-wrapper\.sh|ansi-strip|lib\.sh|nudge\.sh|pi-auto|pi-auto-daemon|pi-ctl|pi-ops|pi-orch|pi-run|projects\.conf|prompt\.md|run\.sh|systemd/pi-auto\.service|test/lib\.test\.sh|test/parity\.test\.mjs|test/schedule\.test\.sh|docs/demo\.png|docs/first-run\.png|scripts/[^/]+|src/contract/[^/]+|src/session/[^/]+|src/state\.ts)$' ;;
+  esac
+}
 # settings.json 直装的包（wechat 是 CLI/MCP，session-follow 是 lock 的依赖，都不直装）
 INSTALLED="pi-agent-handoff context-meter pi-file-write-guard pi-session-lock pi-mailbox pi-auto web-search"
 
@@ -41,8 +61,12 @@ if [ -d "$SNAP" ]; then
     merge="$(git log --merges --format='%H %s' | grep -F "Add '$p/'" | head -1 | cut -d' ' -f1)"
     if [ -z "$merge" ]; then bad "A:files:$p" "找不到 subtree 导入提交"; continue; fi
     base="$(git rev-parse "$merge^2")"
-    got="$(git ls-tree -r --name-only "HEAD:$p" | sed "s|^$p/||" | grep -Ev '^(\.github/workflows/ci\.yml|package-lock\.json)$' | sort)"
-    want="$(git ls-tree -r --name-only "$base" | grep -Ev '^(\.github/workflows/ci\.yml|package-lock\.json)$' | sort)"
+    # 本批故意删除/遺迁的路径（相对包根）——两侧都剔除，才叫「不丢」而非「不改基线就红」
+    re_removed="$(deliberately_removed "$p" || true)"
+    re_all="$DELIBERATELY_REMOVED"
+    [ -n "$re_removed" ] && re_all="$re_all|$re_removed"
+    got="$(git ls-tree -r --name-only "HEAD:$p" | sed "s|^$p/||" | grep -Ev "$re_all" | LC_ALL=C sort)"
+    want="$(git ls-tree -r --name-only "$base" | grep -Ev "$re_all" | LC_ALL=C sort)"
     if diff -q <(printf '%s\n' "$got") <(printf '%s\n' "$want") >/dev/null; then
       ok "A:files:$p" "$(printf '%s\n' "$got" | wc -l) 个文件清单一致"
     else
@@ -50,8 +74,9 @@ if [ -d "$SNAP" ]; then
       # 测试/文档。所以只有**快照里的文件在 HEAD 里消失**才 FAIL；纯新增只报 INFO（并列出前几条，
       # 让人能看出这一批多了什么）。原来的逐字全等把「新增测试文件」也判红，等于把 gate 逼成
       # 每批都要改基线，反而让「丢失」这条噪声里沉底。
-      lost="$(comm -13 <(printf '%s\n' "$got") <(printf '%s\n' "$want"))"
-      added="$(comm -23 <(printf '%s\n' "$got") <(printf '%s\n' "$want"))"
+      # LC_ALL=C：sort 与 comm 必须同一套字节序，否则 comm 会报 "input is not in sorted order" 并给错结果
+      lost="$(LC_ALL=C comm -13 <(printf '%s\n' "$got") <(printf '%s\n' "$want"))"
+      added="$(LC_ALL=C comm -23 <(printf '%s\n' "$got") <(printf '%s\n' "$want"))"
       if [ -z "$lost" ]; then
         ok "A:files:$p" "快照 $(printf '%s\n' "$want" | wc -l) 个文件无丢失（本批新增 $(printf '%s\n' "$added" | grep -c . || true) 个）"
       else
@@ -61,9 +86,16 @@ if [ -d "$SNAP" ]; then
     if [ -d "$SNAP/$p.repo" ]; then
       # package.json 只允许 version 变（发版必须 bump）；其余字段（name/files/engines/deps/pi）任何漂移都算回归
       norm() { node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));delete p.version;process.stdout.write(JSON.stringify(p))'; }
-      a="$(git show "HEAD:$p/package.json" 2>/dev/null | norm)"
-      b="$(git -C "$SNAP/$p.repo" show "HEAD:package.json" 2>/dev/null | norm)"
-      [ -n "$a" ] && [ "$a" = "$b" ] && ok "A:blob:$p" "package.json 除 version 外未变" || bad "A:blob:$p" "package.json 除 version 外有漂移"
+      # 基线：`.pi/plans/monorepo-20261206/pkgjson-expected/<pkg>.json`（plugin-audit-20261207 批更新）。
+      # 有基线就与基线比（后续任何发布面漂移都会红，不是白名单放行）；没基线才退回收敛快照。
+      exp=".pi/plans/monorepo-20261206/pkgjson-expected/$p.json"
+      a="$(cat "$p/package.json" 2>/dev/null | norm)"
+      if [ -f "$exp" ]; then b="$(cat "$exp" | norm)"; src="基线 $exp"; else b="$(git -C "$SNAP/$p.repo" show "HEAD:package.json" 2>/dev/null | norm)"; src="收敛快照"; fi
+      if [ -n "$a" ] && [ "$a" = "$b" ]; then
+        ok "A:blob:$p" "package.json 除 version 外与$src 一致"
+      else
+        bad "A:blob:$p" "package.json 除 version 外与$src 有漂移（发布面改动必须同步更新基线并写理由）"
+      fi
     fi
   done
   # 历史：每包引入的 commit 数（=merge 的第二父可达提交数）必须 > 1
@@ -130,8 +162,17 @@ locks="$(git ls-files '*/package-lock.json' | head -3 | tr '\n' ' ')"
 [ -d .git ] && ok "D:git" "根是 git 仓" || bad "D:git" "根不是 git 仓"
 nested="$(for p in $PKGS; do [ -e "$p/.git" ] && echo "$p"; done)"
 [ -z "$nested" ] && ok "D:no-nested-git" "子目录无嵌套 .git" || bad "D:no-nested-git" "仍有嵌套: $nested"
-dirty="$(git status --porcelain | grep -v '^?? archive/pi-\(sessions-index\|undo\)-retired' | head -5)"
-[ -z "$dirty" ] && ok "D:clean" "工作区干净" || bad "D:clean" "未提交: $(echo "$dirty" | tr '\n' ' ')"
+dirty_all="$(git status --porcelain | grep -v '^?? archive/pi-\(sessions-index\|undo\)-retired')"
+dirty="$(printf '%s\n' "$dirty_all" | head -5)"
+if [ -z "$dirty" ]; then
+  ok "D:clean" "工作区干净"
+elif [ "${MONOREPO_ALLOW_DIRTY:-0}" = 1 ]; then
+  # 只有调用方**显式**声明「这是提交前的整改批」才允许跳过；不得根据仓里有没有历史 LANE.md 自动降级
+  # （那会让脏树永远 SKIP，等于把这条检查废掉）。提交后不加 env 复跑必须 PASS。
+  skip "D:clean" "调用方声明 pre-commit（MONOREPO_ALLOW_DIRTY=1）：$(printf '%s\n' "$dirty_all" | wc -l) 个路径待 commit"
+else
+  bad "D:clean" "未提交: $(echo "$dirty" | tr '\n' ' ')"
+fi
 if [ -f .github/workflows/ci.yml ]; then
   python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/ci.yml'))" 2>/dev/null \
     && ok "D:ci" "workflow 可解析" || bad "D:ci" "workflow YAML 解析失败"
