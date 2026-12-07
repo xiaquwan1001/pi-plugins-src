@@ -6,6 +6,7 @@
  * `PI_AUTO_NIGHT_REMIND`：`HH:MM`；空/`off`/`none`/`0` = 关。
  */
 import { audit, formatLocal } from "../kit/paths.ts";
+import { cancel, once } from "../kit/schedule.ts";
 import type { WakeMessage } from "../kit/wake.ts";
 import { readState } from "../kit/state.ts";
 
@@ -51,7 +52,7 @@ export function createNightUnit(wake: (m: WakeMessage) => void): NightUnit {
 
 	const arm = (): void => {
 		if (handle) {
-			clearTimeout(handle);
+			cancel(handle);
 			handle = undefined;
 		}
 		const minutes = nightMinute(process.env.PI_AUTO_NIGHT_REMIND ?? DEFAULT_AT);
@@ -59,7 +60,7 @@ export function createNightUnit(wake: (m: WakeMessage) => void): NightUnit {
 		const now = new Date();
 		const due = nextNightAt(now, minutes);
 		const dayKey = `${due.getFullYear()}-${due.getMonth() + 1}-${due.getDate()}`;
-		handle = setTimeout(() => {
+		handle = once(Math.max(0, due.getTime() - now.getTime()), () => {
 			handle = undefined;
 			const cur = readState(process.pid);
 			if (cur?.keepAlive) {
@@ -68,15 +69,14 @@ export function createNightUnit(wake: (m: WakeMessage) => void): NightUnit {
 			}
 			// 跨天：给下一个晚上重新武装
 			arm();
-		}, Math.max(0, due.getTime() - now.getTime()));
-		(handle as unknown as { unref?: () => void }).unref?.();
+		});
 	};
 
 	return {
 		arm,
 		dispose() {
 			if (handle) {
-				clearTimeout(handle);
+				cancel(handle);
 				handle = undefined;
 			}
 		},

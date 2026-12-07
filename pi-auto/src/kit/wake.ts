@@ -11,6 +11,7 @@
  * `dedupeKey` 相同的队列内只留最新一条；`deliverAs` 取保守口径（任一条 followUp ⇒ 整批 followUp）。
  */
 import { audit } from "./paths.ts";
+import { once } from "./schedule.ts";
 
 export type WakeKind = "timer" | "bg" | "idle" | "nudge" | "handoff" | "night";
 export type DeliverAs = "steer" | "followUp";
@@ -101,11 +102,10 @@ export function createWaker(
 
 	const schedule = (): void => {
 		if (handle) return;
-		handle = setTimeout(() => {
+		handle = once(windowMs, () => {
 			handle = undefined;
 			flush();
-		}, windowMs);
-		(handle as unknown as { unref?: () => void }).unref?.();
+		});
 	};
 
 	return {

@@ -5,6 +5,7 @@
  * idle 到点才递一条消息。当天有界（默认 5 分钟起、×3 退避、最多 3 次），所以「一直 on」不会变成无限续轮。
  */
 import { audit, localDate } from "../../kit/paths.ts";
+import { once } from "../../kit/schedule.ts";
 import { parseAfter } from "../../kit/duration.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import type { AutoState } from "../../kit/state.ts";
@@ -156,8 +157,7 @@ export function fireIdle(host: IdleHost): void {
 		audit({ kind: "idle-exhausted", used: used + 1, max, cwd: cur.cwd });
 		return;
 	}
-	host.idleTimer = setTimeout(() => fireIdle(host), nextDelay);
-	(host.idleTimer as unknown as { unref?: () => void }).unref?.();
+	host.idleTimer = once(nextDelay, () => fireIdle(host));
 }
 
 export function armIdle(host: IdleHost, cur: AutoState): void {
@@ -174,8 +174,7 @@ export function armIdle(host: IdleHost, cur: AutoState): void {
 	if (host.idleTimer) clearTimeout(host.idleTimer);
 	host.state = { ...cur, idleDate: day, idleDueAt: new Date(Date.now() + delay).toISOString() };
 	host.saveState();
-	host.idleTimer = setTimeout(() => fireIdle(host), delay);
-	(host.idleTimer as unknown as { unref?: () => void }).unref?.();
+	host.idleTimer = once(delay, () => fireIdle(host));
 	audit({ kind: "idle-armed", attempt: used, delayMs: delay, cwd: cur.cwd });
 }
 
@@ -193,12 +192,11 @@ export function scheduleNudge(host: IdleHost, now: AutoState, reason: string): v
 	host.nudgeAttempts += 1;
 	const attempt = host.nudgeAttempts;
 	audit({ kind: "nudge-scheduled", reason, delayMs: delay, attempt, cwd: now.cwd });
-	host.nudgeTimer = setTimeout(() => {
+	host.nudgeTimer = once(delay, () => {
 		host.nudgeTimer = undefined;
 		host.wake({ text: errorNudgeText(reason, attempt), cwd: now.cwd, kind: "nudge" });
 		audit({ kind: "nudge-enqueued", reason, attempt });
-	}, delay);
-	(host.nudgeTimer as unknown as { unref?: () => void }).unref?.();
+	});
 }
 
 /** 人按 Esc / 宿主 abort ⇒ 已排的错误轻推作废（人已经回来接手了）。 */

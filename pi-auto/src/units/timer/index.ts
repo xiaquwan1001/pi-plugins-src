@@ -9,6 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { parseAfter } from "../../kit/duration.ts";
 import { audit, formatLocal } from "../../kit/paths.ts";
+import { once } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import { MAX_TIMER_MS, pruneDeadTimerFiles, readTimers, supersedePendingTimers, writeTimers } from "./store.ts";
 import type { TimerEntry } from "./store.ts";
@@ -68,8 +69,7 @@ export function createTimerUnit(
 	const arm = (entry: TimerEntry): void => {
 		const prev = handles.get(entry.id);
 		if (prev) clearTimeout(prev);
-		const handle = setTimeout(() => fire(entry), Math.max(0, entry.dueAt - Date.now()));
-		(handle as unknown as { unref?: () => void }).unref?.();
+		const handle = once(Math.max(0, entry.dueAt - Date.now()), () => fire(entry));
 		handles.set(entry.id, handle);
 		onChange();
 	};

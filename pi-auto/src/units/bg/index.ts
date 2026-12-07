@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, shellQuote } from "../../kit/paths.ts";
+import { every } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import { bgRoot, pruneDeadBgDirs, pruneDeadBgJobs, readJobs, writeJobs } from "./store.ts";
 import type { BgJob } from "./store.ts";
@@ -40,7 +41,7 @@ export function createBgUnit(
 		if (!readJobs().length) return;
 		const pollMs = Number(process.env.PI_AUTO_BG_POLL_MS ?? "");
 		const interval = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 5_000;
-		poller = setInterval(() => {
+		poller = every(interval, () => {
 			const jobs = readJobs();
 			if (!jobs.length) {
 				refresh();
@@ -82,8 +83,7 @@ export function createBgUnit(
 				refresh();
 				onChange();
 			}
-		}, interval);
-		(poller as unknown as { unref?: () => void }).unref?.();
+		});
 	};
 
 	const state = (job: BgJob): string => {
