@@ -1,8 +1,7 @@
 /**
  * idle 轻推 + 错误轻推（不做 loop）：settle 时排一个到点的 mailbox 轻推，当天有界。
  *
- * 语义拆分 step 4 从 `extensions/pi-auto.ts` / `src/session/runtime.ts` 原样搬出：状态与句柄都在
- * 传进来的 `runtime` 里（磁盘状态是权威，这里只决定「进程内什么时候把哪句话写进信箱」）。
+ * 状态与句柄都在传进来的 `runtime` 里（磁盘状态是权威，这里只决定「进程内什么时候把哪句话写进信箱」）。
  */
 import {
 	audit,
@@ -17,7 +16,6 @@ import {
 	readJobs,
 	readState,
 	readTimers,
-	retiredToday,
 } from "../state.ts";
 import type { AutoState } from "../state.ts";
 import type { Runtime } from "./runtime.ts";
@@ -51,7 +49,6 @@ export function fireIdle(rt: Runtime): void {
 		rt.state = { ...cur, idleDueAt: null };
 		rt.saveState(rt.state);
 	}
-	if (retiredToday(cur.cwd)) return;
 	let busy = false;
 	try {
 		busy = rt.ctxRef?.isIdle?.() === false;

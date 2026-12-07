@@ -1,14 +1,14 @@
 /**
  * 后台命令契约（`auto_bg`）：`bg/<pid>.json` 索引 + 每条命令的 out.log / rc 文件。
  *
- * 纯 TS 独占（bash 侧不读不写）；「跑完叫我」靠会话内轮询 rc 落盘，不走钟点。
+ * 纯 TS 独占；「跑完叫我」靠会话内轮询 rc 落盘，不走钟点。
  *
  * 本文件只依赖 paths.autoRoot()。
  */
 import fs from "node:fs";
 import path from "node:path";
 
-import { autoRoot } from "./paths.ts";
+import { autoRoot } from "../core/paths.ts";
 
 // ---------------------------------------------------------------- 后台命令（完成即唤醒）
 //

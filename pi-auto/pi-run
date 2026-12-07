@@ -1,7 +1,0 @@
-#!/bin/sh
-# pi-run —— 兼容入口：实体在 pi-auto（2026-12-05 统一命名）。等价 `pi-auto run "$@"`。
-case "${1:-}" in
-  -h|--help) exec pi-auto help ;;
-  run|go|list|status|sync|logs|attach|msg|done|on|plan|daemon) exec pi-auto "$@" ;;
-  *) exec pi-auto run "$@" ;;
-esac

@@ -2,16 +2,16 @@
  * 交接线 / idle 轻推 / 批次交棒的**判据与文案**：阈值、冷却、升级口径、交接 brief 与各条提醒正文。
  *
  * 全部是纯函数 + 模板（读数由调用方从 `ctx.getContextUsage()` 取），不读文件、不发消息：
- * 怎么投递归 mailbox，什么时候调用归 `extensions/pi-auto.ts` 的钩子。
+ * 怎么投递归 mailbox，什么时候调用归 `extensions/pi-auto-session.ts` 的钩子。
  * `renewBrief` / `mechanicalBrief` 只写仓内**可核实的事实**（git log/status + 待办文件指针）。
  *
- * 本文件只依赖 timers.parseAfter（`PI_AUTO_IDLE_NUDGE` 的时长口径与 auto_timer 同源）。
+ * 本文件只依赖 jobs/timers.parseAfter（`PI_AUTO_IDLE_NUDGE` 的时长口径与 auto_timer 同源）。
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { parseAfter } from "./timers.ts";
+import { parseAfter } from "../jobs/timers.ts";
 
 /** 续轮草稿：只提醒「还开着自己 decide」，不判定收工。 */
 export function continuationText(round: number): string {
@@ -143,26 +143,10 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 // ---------------------------------------------------------------- 批次交接（会话完成 ≠ 项目完成）
 //
 // 2026-12-05 实测的两难：agent 把「本会话这一批」干完了（预算内能调度的批次做完了，或剩下的都要人），
-// 按完成语义它该收工 —— 但它一 `off`，pi-auto 就把目录 retire 掉、当天不再拉起，而项目其实还有不依赖人的待办；
+// 按完成语义它该收工 —— 但项目其实还有不依赖人的待办；
 // 反过来逼它「再找点活干」是把一个会话当无限流水线，上下文会烂。正确出口是**交棒**：
 // 本会话按完成语义结束，把「已完成（不要重做）」+「项目剩余（先核实）」写成 brief，换一个新会话接着做。
 
-/** 每天最多自动交棒几次：默认 **-1 = 不限制**；0 = 关掉自动交棒；N>0 = 上限（`PI_AUTO_RENEW_MAX`）。 */
-export const RENEW_MAX_DEFAULT = -1;
-export function renewCap(env: NodeJS.ProcessEnv = process.env): number {
-	const raw = String(env.PI_AUTO_RENEW_MAX ?? "").trim();
-	if (raw === "") return RENEW_MAX_DEFAULT;
-	const n = Number(raw);
-	return Number.isFinite(n) && n >= -1 ? Math.floor(n) : RENEW_MAX_DEFAULT;
-}
-
-/** 交棒前的最小间隔（同进程连续交棒防乒乓；`PI_AUTO_RENEW_MIN_GAP_MS`）。 */
-export const RENEW_MIN_GAP_MS = 60_000;
-export function renewMinGap(env: NodeJS.ProcessEnv = process.env): number {
-	const raw = String(env.PI_AUTO_RENEW_MIN_GAP_MS ?? "").trim();
-	const n = Number(raw);
-	return raw !== "" && Number.isFinite(n) && n >= 0 ? n : RENEW_MIN_GAP_MS;
-}
 
 export type RenewFacts = {
 	/** 本会话这批做完了什么（agent 写的 1-3 行）= 新会话的「不要重做」清单。 */
@@ -171,8 +155,6 @@ export type RenewFacts = {
 	todo?: string;
 	/** 卡人的项（等用户；新会话不要再试）。 */
 	human?: string;
-	/** 今天早先批次已完成（跨会话累计）。 */
-	history?: string[];
 };
 
 /** 交棒 brief：只写「可核实的事实 + agent 明确声明」，不替 agent 判断还剩多少活。 */
@@ -203,7 +185,6 @@ export function renewBrief(
 		}
 	});
 	const pointers = found.length ? found.map((f) => path.join(cwd, f)).join("\n  - ") : "（仓内没找到 AGENTS/TODO/PLAN，向上游/记忆里找）";
-	const history = (facts.history ?? []).filter(Boolean);
 	return [
 		`# 会话批次交接（pi-auto：上一个会话已完成它这一批）`,
 		"",
@@ -214,7 +195,6 @@ export function renewBrief(
 		"",
 		"## 上一个会话已完成（**不要重做**）",
 		facts.done.trim(),
-		...(history.length ? ["", "## 今天早先批次已完成（同一目录，累计；同样不要重做）", ...history.map((h) => `- ${h}`)] : []),
 		"",
 		"## 项目剩余（不依赖人）—— 先核实它还在，再动手",
 		facts.todo?.trim() || "（上一个会话没写指针：先按下面「单一出处」自己找不依赖人的待办；找不到就按收工处理）",
@@ -287,8 +267,4 @@ export function mechanicalBrief(
 		"- 先核现状（git status / 日志 / 子代理 / 待办文件），再决定这条线的下一步；口径不确定先查记忆/技能。",
 		"- 要等（批次/CI/长命令）用 `auto_timer` / `auto_bg`，不要轮内 `sleep`；做完或只剩人工门就 `auto_switch({action:\"off\", note:\"…\"})`。",
 	].join("\n");
-}
-
-export function shellQuote(value: string): string {
-	return `'${value.replace(/'/g, `'\\''`)}'`;
 }

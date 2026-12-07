@@ -1,23 +1,16 @@
 /**
- * `auto_bg` 工具：后台命令（命令结束即用 pi-mailbox 唤醒本会话）。
- *
- * 语义拆分 step 3 从 `extensions/pi-auto.ts` 原样搬出；轮询句柄由 runtime 持有。
+ * `auto_bg` 工具：后台命令（命令结束即用 pi-mailbox 唤醒本会话）。轮询句柄由 jobs runtime 持有。
  */
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import {
-	audit,
-	bgRoot,
-	readJobs,
-	shellQuote,
-	writeJobs,
-} from "../state.ts";
-import type { BgJob } from "../state.ts";
-import type { Runtime } from "./runtime.ts";
+import { audit, shellQuote } from "../core/paths.ts";
+import { bgRoot, readJobs, writeJobs } from "./bg.ts";
+import type { BgJob } from "./bg.ts";
+import type { JobsRuntime } from "./runtime.ts";
 
-export function registerBg(rt: Runtime): void {
+export function registerBg(rt: JobsRuntime): void {
 	// ---------------------------------------------------------------- 后台命令入口
 	rt.pi.registerTool({
 		name: "auto_bg",
@@ -30,7 +23,7 @@ export function registerBg(rt: Runtime): void {
 		promptGuidelines: [
 			"等一条长命令（真机批/全量测试/大编译，>5 min）⇒ `auto_bg({command:\"timeout -k 60 9600 bash tools/… \\| tee logs/…\"})`，然后本轮结束，**不要**守着 `sleep`。",
 			"命令里必须自带 `timeout -k`（硬规则 14）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
-			"会话被 kill / 进程退出 ⇒ 唤醒丢失（命令照样跑完）；那种场景用 `auto_schedule` 预约到点回收。",
+			"会话被 kill / 进程退出 ⇒ 唤醒丢失（命令照样跑完）；那种场景下次开会话先 `auto_bg({action:\"list\"})` 收货。",
 		],
 		parameters: {
 			type: "object",

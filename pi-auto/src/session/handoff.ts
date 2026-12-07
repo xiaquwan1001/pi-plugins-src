@@ -1,9 +1,8 @@
 /**
  * settle 判据（交接线 + 交棒 + 收工）：`agent_before_settle` / `agent_settled` 的身体。
  *
- * 语义拆分 step 4 从 `extensions/pi-auto.ts` 原样搬出，钩子注册处只留装配（`pi.on(..., beforeSettle)`）。
- * 判据与文案不变：交接线 `handoffStage/handoffThreshold`、自动交接 `mechanicalBrief`、批次交棒 `renewBrief`；
- * 交棒/收工状态都在传进来的 `runtime` 里，投递仍只走 pi-mailbox。
+ * 判据：交接线 `handoffStage/handoffThreshold`、自动交接 `mechanicalBrief`、批次交棒 `renewBrief`；
+ * 交棒/收工状态在传进来的 `runtime` 里，投递仍只走 pi-mailbox。
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -22,7 +21,6 @@ import {
 	readJobs,
 	readState,
 	readTimers,
-	retiredToday,
 } from "../state.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -40,7 +38,7 @@ export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: Extensi
 	if (rt.inflight) return;
 	rt.inflight = true;
 	try {
-		// 开关以磁盘为准：外部 pi-auto done / 手动改状态要在下一轮生效
+		// 开关以磁盘为准：外部改状态（手改 JSON）要在下一轮生效
 		const disk = readState(process.pid);
 		const cached = rt.state;
 		if (disk && cached && disk.keepAlive !== cached.keepAlive) {
@@ -57,7 +55,7 @@ export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: Extensi
 		if (!now.keepAlive) {
 			// 手开会话：到线只提一句（不注入消息、不触发新一轮），同一条线只提醒一次
 			// 已经自己的收工的不再提醒（off 之后 keepAlive=false，别在收工后弹一句「该交接了」）
-			if (hMode !== "off" && !retiredToday(now.cwd) && pct !== null && pct >= hAt && (now.handoffStage ?? 0) === 0) {
+			if (hMode !== "off" && pct !== null && pct >= hAt && (now.handoffStage ?? 0) === 0) {
 				rt.touch(ctx, { handoffStage: 1, handoffReminders: 1 });
 				try {
 					ctx.ui?.notify?.(
@@ -75,10 +73,6 @@ export async function beforeSettle(rt: Runtime, event: SettleEvent, ctx: Extensi
 		if (rt.pendingHandoff) {
 			// 交棒待发：这一轮结束就会被 /handoff-new 换掉会话，别排 idle 轻推
 			rt.clearIdle();
-			return;
-		}
-		if (retiredToday(now.cwd)) {
-			rt.setKeepAlive(ctx, false, "retired", "retired file");
 			return;
 		}
 		// 不做 loop：settle 时不再 continue。下面只决定「排不排 idle 轻推 / 发不发交接提醒」。
@@ -172,17 +166,13 @@ export async function afterSettled(rt: Runtime, event: SettledEvent, ctx: Extens
 			});
 		} catch (error) {
 			audit({ kind: kind === "renew" ? "renew-handoff-failed" : "handoff-auto-failed", cwd: ctx.cwd, error: String(error) });
-			// 交棒发不出去就不能把目录留在「on 但没人在跑」：退化成正常收工（写 retired，服务今晚不再拉起）
+			// 交棒发不出去就不能停在「on 却没人接手」：退化成正常收工
 			if (kind === "renew") rt.setKeepAlive(ctx, false, "agent", "交棒失败，退回收工");
 		}
 		return;
 	}
 	const now = rt.touch(ctx, { phase: "settled" });
 	if (!now.keepAlive) return;
-	if (retiredToday(now.cwd)) {
-		rt.setKeepAlive(ctx, false, "retired", "retired file");
-		return;
-	}
 	if (rt.lastOutcome === "completed" && !event.aborted) return;
 	if (event.aborted && !nudgeOnAbort()) {
 		// 人按 Esc / 宿主主动 abort：这是「停」的信号，不是「接着干」。

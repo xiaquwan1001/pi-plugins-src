@@ -1,63 +1,49 @@
 {
   "name": "pi-auto-unattended",
-  "version": "0.12.1",
-  "description": "Unattended Pi sessions without a loop: idle-timeout nudge via pi-mailbox (bounded per day), context-threshold handoff reminder, agent/TUI/CLI timers (auto_timer, /timer, pi-auto timer), timed schedules, and a systemd daemon that keeps one agent per selected folder alive plus a nightly 'wrap up' reminder.",
+  "version": "1.0.0",
+  "description": "Unattended Pi sessions without a daemon or tmux: in-session idle nudges via pi-mailbox, context-threshold handoff reminders, session timers (auto_timer, /timer), background commands (auto_bg) and a nightly wrap-up reminder. Sessions are opened by you (or any launcher); this package only drives the session it runs in.",
   "keywords": [
     "pi-package",
     "pi-extension",
     "pi-coding-agent",
     "unattended",
     "automation",
-    "scheduler",
-    "daemon",
-    "systemd",
-    "tmux"
+    "timer",
+    "pi-mailbox"
   ],
   "type": "module",
   "license": "MIT",
   "author": "Qianhui Xu",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaquwan1001/pi-auto.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-auto#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-auto/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
   },
   "engines": {
     "node": ">=22.19.0"
   },
-  "bin": {
-    "pi-auto": "./pi-auto",
-    "pi-auto-daemon": "./pi-auto-daemon"
-  },
   "pi": {
     "extensions": [
-      "./extensions/pi-auto.ts"
+      "./extensions/pi-auto-session.ts",
+      "./extensions/pi-auto-jobs.ts"
     ]
   },
   "files": [
     "extensions",
     "src",
-    "pi-auto",
-    "pi-auto-daemon",
-    "agent-wrapper.sh",
-    "lib.sh",
-    "prompt.md",
-    "ansi-strip",
-    "systemd/pi-auto.service",
-    "scripts",
-    "SCOPE.md",
+    "docs",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
     "test": "node --test 'test/*.test.mjs'",
-    "test:shell": "bash test/lib.test.sh && bash test/schedule.test.sh",
-    "check": "node -e \"import('./extensions/pi-auto.ts').then(m=>console.log('pi-auto: import ok, default =', typeof m.default))\"",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-auto-session.ts'); await import('./extensions/pi-auto-jobs.ts'); console.log('import smoke ok')\"",
     "pack:dry": "npm pack --dry-run",
-    "validate": "npm run test && npm run test:shell && npm run check && npm run pack:dry"
+    "validate": "npm run test && npm run check && npm run pack:dry"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0"

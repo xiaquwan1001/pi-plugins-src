@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 1.0.0 — 2026-12-07
+
+**精简到「会话内」：删掉服务侧（约 3800 行 bash/脚本）与 tmux 进程托管。**
+
+- 删除：`pi-auto` CLI、`pi-auto-daemon`、`lib.sh`、`agent-wrapper.sh`、`ansi-strip`、
+  `systemd/pi-auto.service`、`scripts/`、6 个兼容 shim（`pi-ctl`/`pi-ops`/`pi-orch`/`pi-run`/`run.sh`/`nudge.sh`）、
+  `projects.conf`、`prompt.md`、`SCOPE.md`、`ARCHIVED.md`。
+- 删除工具：`auto_schedule`（跨天到点开工 → 改用 systemd timer + `mailbox-send`，见 `docs/schedules.md`）、
+  `auto_today`（跨项目今日补充随 daemon 一起消失）。
+- 删除语义：`retired/` 收工标记与「服务当天不再拉起这个目录」、plan.json 的 projects/today/schedules、
+  守护进程体检与首装 `svc!` 提醒、日志轮转/清理、拉起互斥锁。
+- 保留并重组：`src/core`（路径/状态/审计/配置/信箱）、`src/session`（switch/idle/handoff/night/text）、
+  `src/jobs`（timer/bg）。两个扩展入口：`extensions/pi-auto-session.ts`、`extensions/pi-auto-jobs.ts`。
+- 新增：夜间提醒改为**会话内**到点计时器（默认 23:30，`PI_AUTO_NIGHT_REMIND` 可关；只在会话活着时发）。
+- 测试：删掉 bash 门禁与 bash↔TS parity 门禁；node 用例重写为 33 个（开关/轻推/交接/计时器/后台命令/信箱/夜间）。
+
 ## 0.12.1 — 2026-12-07
 
 - **按天口径统一（消跨午夜偶发误判）**：`lib.sh` 新增 `pi_today()`（`PI_AUTO_TODAY` 优先、格式不对回落

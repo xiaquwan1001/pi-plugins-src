@@ -1,23 +1,21 @@
 /**
  * `auto_timer` 工具 + `/timer` 命令：会话内计时器（磁盘列表是权威，内存只挂「到点提醒」句柄）。
  *
- * 语义拆分 step 3 从 `extensions/pi-auto.ts` 原样搬出：`/timer`、`pi-auto timer` 只丢请求文件，
- * 权威列表由 runtime 的 `reconcileTimers`/`drainTimerRequests` 统一维护。
+ * 写方只有本插件：`/timer` 在会话内直接改权威列表，没有外部请求文件通道。
  */
 import crypto from "node:crypto";
+import { audit, formatLocal } from "../core/paths.ts";
 import {
 	MAX_TIMER_MS,
-	audit,
-	formatLocal,
 	parseAfter,
 	readTimers,
 	supersedePendingTimers,
 	writeTimers,
-} from "../state.ts";
-import type { TimerEntry } from "../state.ts";
-import type { Runtime } from "./runtime.ts";
+} from "./timers.ts";
+import type { TimerEntry } from "./timers.ts";
+import type { JobsRuntime } from "./runtime.ts";
 
-export function registerTimer(rt: Runtime): void {
+export function registerTimer(rt: JobsRuntime): void {
 	// ---------------------------------------------------------------- 计时器入口
 	rt.pi.registerTool({
 		name: "auto_timer",
@@ -25,8 +23,8 @@ export function registerTimer(rt: Runtime): void {
 		description:
 			"给自己排一个到点唤醒（不阻塞、不烧 token）：调完就结束这一轮，到点 pi-mailbox 把会话叫起来。" +
 			"等几分钟到几小时都用它，代替 `bash sleep 600`（那个会把整轮堵死、被 abort 就白等）。" +
-			"只吃相对时长（25m/90s/2h/150min）；跨进程/明天到点开工用 auto_schedule。" +
-			"action=set（需 after）| list | cancel（id 或 all）。用户侧等价入口：TUI `/timer 25m 备注`、CLI `pi-auto timer set 25m [-C 目录]`。",
+			"只吃相对时长（25m/90s/2h/150min）；跨进程/跨天用 systemd timer + `mailbox-send`（见 README）。" +
+			"action=set（需 after）| list | cancel（id 或 all）。用户侧等价入口：TUI `/timer 25m 备注`。",
 		promptSnippet: "会话内计时器（pi-auto）：auto_timer({after:\"25m\", note:\"继续看批\"})，然后直接结束这一轮",
 		promptGuidelines: [
 			"等批次/CI/外部作业几分钟以上 ⇒ `auto_timer({after:\"25m\", note:\"要接着看什么\"})` 然后本轮结束，**不要** `bash sleep 1500`。",
@@ -96,7 +94,7 @@ export function registerTimer(rt: Runtime): void {
 				return fail(String((error as Error).message ?? error));
 			}
 			if (due.getTime() - Date.now() > MAX_TIMER_MS) {
-				return fail(`计时器最长 ${MAX_TIMER_MS / 86_400_000} 天；跨天开工请用 auto_schedule（mode:\"once\", when:\"明天 07:40\"）`);
+				return fail(`计时器最长 ${MAX_TIMER_MS / 86_400_000} 天；跨天开工请用 systemd timer + mailbox-send（见 README）`);
 			}
 			const entry: TimerEntry = {
 				id: `tm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
@@ -171,10 +169,9 @@ export function registerTimer(rt: Runtime): void {
 				return;
 			}
 			if (due.getTime() - Date.now() > MAX_TIMER_MS) {
-				ctx.ui?.notify?.("上限 7 天；跟进程走的计时器不适合跨天，跨天开工请用 auto_schedule / pi-auto schedule", "error");
+				ctx.ui?.notify?.("上限 7 天；跟进程走的计时器不适合跨天（跨天用 systemd timer + mailbox-send）", "error");
 				return;
 			}
-			rt.touch(ctx);
 			const entry: TimerEntry = {
 				id: `tm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
 				dueAt: due.getTime(),

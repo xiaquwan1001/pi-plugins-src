@@ -78,7 +78,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
 | **pi-wechat-gateway** | **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；投递 PI_WECHAT_DELIVER=mailbox／queue（queue 不依赖 pi-mailbox presence）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts） | systemd user: pi-wechat-gateway.service ; npm:pi-wechat-gateway@0.4.1 ; MCP: mcp.json 的 wechat（enabled:true，PI_WECHAT_DELIVER=queue，入站由 wechat_pull 拉取） | 活跃 0.4.1 | `~/pi-plugins/pi-wechat-gateway`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway | `-` |
-| **pi-auto** | 只做无人值守持续自动化：按 plan.json 拉起/保活会话（今日补充次日自清；auto_switch 续轮、abort/error 走 pi-mailbox 轻推；0.9.3 起首装默认 auto on + 守护进程缺位只提醒一次；夜间收尾/watchdog/wrapup 已退役）。预算/槽位工具已迁出到宿主机侧 ~/host-budget（非插件）；日志轮转 = scripts/trim-logs.sh + systemd/pi-auto-trim-logs.timer（追加型 logs/ 此前只增不减，245 MB→40 MB） | settings.json: ../../pi-plugins/pi-auto ; npm:pi-auto-unattended@0.12.0 ; systemd user: pi-auto.service | 活跃 0.12.0（src/contract 已按语义拆分） | `~/pi-plugins/pi-auto`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto | `~/.pi/boot-agents` |
+| **pi-auto** | 只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（经 pi-mailbox 叫醒）。1.0 删除服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired/auto_schedule/auto_today）；跨天到点提醒改用 systemd timer + mailbox-send | settings.json: ../../pi-plugins/pi-auto ; npm:pi-auto-unattended@1.0.0 | 活跃 1.0.0（会话内两扩展：pi-auto-session + pi-auto-jobs） | `~/pi-plugins/pi-auto`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto | `~/.pi/boot-agents` |
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 

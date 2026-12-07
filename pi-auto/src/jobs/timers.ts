@@ -1,15 +1,15 @@
 /**
- * 会话内计时器契约：权威列表落盘 `timers/<pid>.json`，外部（`/timer`、`pi-auto timer`）只往
- * `timers/req/<pid>/` 丢请求文件；外加「多久之后」的相对时长解析与计时器消息有效期。
+ * 会话内计时器契约：权威列表落盘 `timers/<pid>.json`（写方只有本插件），外加「多久之后」的
+ * 相对时长解析与计时器消息有效期。
  *
- * 与 bash 的分界：写方只有本插件，`pi_timer_list` 只读、`pi_timer_req` 只写请求。
+ * 写方只有本插件；没有外部 CLI 写请求（`/timer` 在会话内直接改权威列表）。
  *
  * 本文件只依赖 paths.autoRoot()。
  */
 import fs from "node:fs";
 import path from "node:path";
 
-import { autoRoot } from "./paths.ts";
+import { autoRoot } from "../core/paths.ts";
 
 /** 计时器消息的有效期：到点后这么久还没被投递（会话忙/已 off）就当成过期指令扣下。 */
 export const TIMER_STALE_MS = 20 * 60_000;
@@ -21,13 +21,13 @@ export const TIMER_STALE_MS = 20 * 60_000;
 // 递一条消息把会话叫起来 —— 等待期间不烧 token、不占工具位、可 list/cancel。
 //
 // 落盘 `state/auto/timers/<pid>.json`（与 session-<pid>.json 分开，避免 touch() 覆盖它）。
-// 进程死了就不再有唤醒（这是本工具与 auto_schedule 的分界：跨进程用 auto_schedule）。
+// 进程死了就不再有唤醒：这是「会话内」计时器，不跨进程。
 export type TimerEntry = {
 	id: string;
 	dueAt: number;
 	note: string;
 	createdAt: string;
-	/** 谁排的：agent 工具 / TUI `/timer` / CLI `pi-auto timer`。 */
+	/** 谁排的：agent 工具 / TUI `/timer`。 */
 	source?: string;
 	/** 排这条时的会话 cwd：同一个 cwd 的待响计时器默认互斥（见 supersedePendingTimers）。 */
 	cwd?: string;
@@ -51,15 +51,6 @@ export function supersedePendingTimers(
 
 export function timersRoot(): string {
 	return path.join(autoRoot(), "timers");
-}
-
-/** 外部（`/timer`、`pi-auto timer`）只往这里丢请求文件，权威列表仍由会话插件独占。 */
-export function timersReqRoot(): string {
-	return path.join(timersRoot(), "req");
-}
-
-export function timersReqDir(pid: number = process.pid): string {
-	return path.join(timersReqRoot(), String(pid));
 }
 
 export function timersPath(pid: number = process.pid): string {
@@ -127,7 +118,7 @@ export function writeTimers(list: TimerEntry[], pid: number = process.pid): void
 
 /**
  * 认「多久之后」：25m / 90s / 2h / 150min / 25分钟 / 1天。
- * 只吃相对时长；绝对时点归 auto_schedule（不要在会话里挂一个跨进程的钟）。
+ * 只吃相对时长；绝对时点请用 systemd timer + mailbox-send（不要在会话里挂一个跨进程的钟）。
  */
 export function parseAfter(raw: string, now = new Date()): Date {
 	const s = String(raw ?? "")
@@ -151,5 +142,5 @@ export function parseAfter(raw: string, now = new Date()): Date {
 	return new Date(now.getTime() + n * ms);
 }
 
-/** 计时器一律走 auto_schedule 的上限：会话内 setTimeout 只可靠到几小时~几天。 */
+/** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
 export const MAX_TIMER_MS = 7 * 86_400_000;

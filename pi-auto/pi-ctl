@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-# pi-ctl —— 兼容 shim（2026-12-05 起实体并入 pi-auto）。
-# 保留本文件是为了 ~/.local/bin/pi-ctl 的符号链接、README/文档、以及人的肌肉记忆；
-# 逻辑只在 pi-auto 一份。新代码请直接调 pi-auto。
-H="$HOME/.pi/boot-agents"
-[ "$#" -eq 0 ] && set -- run
-exec "$H/pi-auto" "$@"

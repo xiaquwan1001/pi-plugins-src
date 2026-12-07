@@ -1,12 +1,10 @@
 /**
- * 状态根、路径与会话文件契约：`session-<pid>.json`、`retired/<slug>.json` 的位置、slug 口径、
- * 审计旁路（`audit.log`），以及「哪些进程参与本插件」的判定。
+ * 状态根、路径与会话文件契约：`session-<pid>.json` 的位置、slug 口径、审计旁路（`audit.log`），
+ * 以及「哪些进程参与本插件」的判定。
  *
- * 根只有一个，且必须与 lib.sh:PI_AUTO_AGENT_STATE 同名同义：
- * `PI_AUTO_AGENT_STATE` || `<agentDir>/state/auto`。`PI_AUTO_STATE_DIR` 是 CLI 的运行态/日志根
- * （`pi_state_file`/`sid.*`/`.locks`），不参与这里。
+ * 根只有一个：`PI_AUTO_AGENT_STATE` || `<agentDir>/state/auto`。
  *
- * 本文件是 `src/contract/` 的叶子：不 import 兄弟模块，也不 import 宿主 pi API。
+ * 本文件是 `src/core/` 的叶子：不 import 兄弟模块，也不 import 宿主 pi API。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -43,20 +41,6 @@ export type AutoState = {
 	idleNudges?: number;
 	idleDate?: string;
 	idleDueAt?: string | null;
-	/** 「批次完成 → 交棒」：当天次数 / 日期 / 各批次完成摘要（跨会话累计，写进下一份 brief 的「不要重做」）/ 上次交接时刻。 */
-	renewCount?: number;
-	renewDate?: string;
-	renewDone?: string[];
-	lastRenewAt?: string | null;
-	/**
-	 * 兜底「已经做过了」的两个标记（**owner = daemon `lib.sh`，扩展只读不写**）：
-	 * `renewFallbackAt` = 死 pid 支已补过兜底 brief；`renewNudgeAt` = 停滞支已递过 nudge。
-	 * 扩展侧 `touch()` 写盘前必须把它们从磁盘合并回来，否则整份重写会抹掉。
-	 */
-	renewFallbackAt?: string | null;
-	renewNudgeAt?: string | null;
-	/** 停滞 nudge 投递失败的时刻（owner 同上）：daemon 据此做退避，别每 tick 重试一次。 */
-	renewNudgeFailAt?: string | null;
 };
 
 export const STATUS_KEY = "pi-auto";
@@ -66,7 +50,7 @@ export function agentDir(): string {
 }
 
 /**
- * 共享状态根（session/retired/plan/timers/bg/audit）。
+ * 共享状态根（session/timers/bg/audit）。
  * 必须与 lib.sh:PI_AUTO_AGENT_STATE 同名同义：`PI_AUTO_AGENT_STATE` || `<agentDir>/state/auto`。
  * `PI_AUTO_STATE_DIR` 是 CLI 的运行态/日志根（`pi_state_file`/`sid.*`/`.locks`），不参与这里。
  */
@@ -74,13 +58,8 @@ export function autoRoot(): string {
 	return process.env.PI_AUTO_AGENT_STATE?.trim() || path.join(agentDir(), "state", "auto");
 }
 
-export function retiredRoot(): string {
-	return path.join(autoRoot(), "retired");
-}
-
 /**
- * 工作目录 → retired 文件名。必须与 lib.sh:pi_slug_for 同构：
- * 相对 $HOME 的路径，非 [A-Za-z0-9_-] 全部折成 '-'，连续 '-' 合并，去首尾。
+ * 工作目录 → 稳定 slug（相对 $HOME 的路径，非 [A-Za-z0-9_-] 折成 '-'）。
  */
 export function slugFor(cwd: string): string {
 	const home = path.resolve(os.homedir());
@@ -104,7 +83,7 @@ export function inChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
 	);
 }
 
-/** 托管会话的判据（新名 + 兼容旧名）。 */
+/** 自动化会话的判据（环境变量标记，由外部启动器设置）。 */
 const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"] as const;
 
 export function isBootSession(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -138,6 +117,12 @@ export function procStartTime(): string | undefined {
 	}
 }
 
+/** 本地时刻 `YYYY-MM-DD HH:MM`（展示/审计用）。 */
+export function formatLocal(d: Date): string {
+	const pad2 = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 export function localDate(d: Date): string {
 	const off = d.getTimezoneOffset() * 60_000;
 	return new Date(d.getTime() - off).toISOString().slice(0, 10);
@@ -162,6 +147,11 @@ export function writeState(state: AutoState): void {
 	} catch {
 		/* 写不进去就少一次 nudge，不阻断会话 */
 	}
+}
+
+/** POSIX 单引号转义（拼 shell 命令用）。 */
+export function shellQuote(value: string): string {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 export function resolveDir(input: string): string {

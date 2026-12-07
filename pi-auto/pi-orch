@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# pi-orch —— 兼容 shim（2026-12-05 起实体并入 pi-auto）。
-# 保留本名是为了 README/脚本/肌肉记忆；逻辑只在 pi-auto 一份。
-H="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-exec "$H/pi-auto" "$@"
