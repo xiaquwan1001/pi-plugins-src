@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+/**
+ * pi-session-guard CLI —— 离线入口（不需要 pi 在跑）。
+ *
+ *   pi-session-guard status [session]
+ *   pi-session-guard audit [--json] [--root <sessions>]
+ *   pi-session-guard inspect <session>
+ *   pi-session-guard sync <session>
+ *   pi-session-guard repair <session>
+ *   pi-session-guard restore <session> [--out <path>] [--in-place]
+ *
+ * 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
+ */
+import fs from "node:fs";
+import path from "node:path";
+import {
+  auditSessions,
+  inspect,
+  listSnapshots,
+  readMeta,
+  repairTail,
+  restore,
+  salvageFile,
+  shadowDir,
+  shadowPath,
+  sync,
+} from "../core.mjs";
+
+const argv = process.argv.slice(2);
+const flags = new Map();
+const positional = [];
+for (let i = 0; i < argv.length; i += 1) {
+  const arg = argv[i];
+  if (arg.startsWith("--")) {
+    const name = arg.slice(2);
+    const takesValue = ["agent-dir", "root", "out"].includes(name) || !name.includes("=");
+    const inline = name.split("=");
+    if (inline.length > 1) flags.set(inline[0], inline.slice(1).join("="));
+    else if (takesValue && i + 1 < argv.length && !argv[i + 1].startsWith("--")) flags.set(name, argv[++i]);
+    else flags.set(name, true);
+  } else positional.push(arg);
+}
+
+const agentDir = flags.get("agent-dir");
+const opts = agentDir && agentDir !== true ? { agentDir: String(agentDir) } : {};
+const [cmd, target] = positional;
+
+const fmt = (n) => `${n}`.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+const fail = (msg) => {
+  console.error(msg);
+  process.exit(1);
+};
+const needSession = () => {
+  if (!target) fail("缺少会话文件参数：<session.jsonl>");
+  if (!fs.existsSync(target)) fail(`会话文件不存在：${target}`);
+  return path.resolve(target);
+};
+
+function printStatus(file) {
+  if (!file) {
+    console.log("影子根目录：", path.join(process.env.PI_CODING_AGENT_DIR || path.join(process.env.HOME || "", ".pi/agent"), "session-history"));
+    return;
+  }
+  const dir = shadowDir(file, opts);
+  const meta = readMeta(dir);
+  const snapshots = listSnapshots(dir);
+  const shadow = shadowPath(file, opts);
+  console.log(`会话：  ${path.resolve(file)}`);
+  console.log(`大小：  ${fmt(fs.existsSync(file) ? fs.statSync(file).size : 0)} 字节`);
+  console.log(`影子：  ${fs.existsSync(shadow) ? shadow : "(未建立)"}`);
+  console.log(`记录：  ${meta ? `${fmt(meta.size)} 字节 @ ${meta.updatedAt}` : "-"}`);
+  console.log(`快照：  ${snapshots.length} 个`);
+  for (const snap of snapshots.slice(-3)) console.log(`  · ${path.basename(snap)}`);
+}
+
+function printInspect(file) {
+  const info = inspect(file, { maxScanBytes: Number(flags.get("scan-mb") ?? 256) * 1024 * 1024 });
+  if (info.missing) fail(`会话文件不存在：${file}`);
+  console.log(JSON.stringify({ file, ...info }, null, 2));
+  return info;
+}
+
+switch (cmd) {
+  case "status":
+    printStatus(target ? path.resolve(target) : null);
+    break;
+  case "audit": {
+    const report = auditSessions({ ...opts, root: flags.get("root") && flags.get("root") !== true ? String(flags.get("root")) : undefined });
+    if (flags.get("json")) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `扫描 ${report.scanned} 个会话（${(report.bytesScanned / 1024 / 1024).toFixed(1)} MB）：损坏 ${report.damaged}，有影子可恢复 ${report.restorable}`,
+      );
+      for (const row of report.rows) {
+        const badges = [];
+        if (row.nulLines) badges.push(`NUL ${row.nulLines}`);
+        if (row.badLines) badges.push(`坏行 ${row.badLines}${row.salvageable ? `（可抢救 ${row.salvageable}）` : ""}`);
+        if (row.tailPartial) badges.push(`尾半行 ${row.tailBytes}B`);
+        badges.push(row.recoverable ? "可恢复" : "无影子");
+        console.log(`  ${row.file}\n    ${badges.join(" · ")}`);
+      }
+    }
+    process.exitCode = report.damaged ? 2 : 0;
+    break;
+  }
+  case "inspect":
+    printInspect(needSession());
+    break;
+  case "sync": {
+    const file = needSession();
+    const result = sync(file, opts);
+    printStatus(file);
+    console.log(`同步：${result.state}${result.appended ? `，新增 ${fmt(result.appended)} 字节` : ""}${result.archived ? `，旧影子归档 ${result.archived}` : ""}`);
+    break;
+  }
+  case "repair": {
+    const file = needSession();
+    const info = inspect(file, { maxScanBytes: 256 * 1024 * 1024 });
+    const result = repairTail(file, opts);
+    console.log(JSON.stringify({ before: { tailPartial: info.tailPartial, nulLines: info.nulLines, badLines: info.badLines }, repair: result }, null, 2));
+    break;
+  }
+  case "salvage": {
+    const file = needSession();
+    const write = Boolean(flags.get("write"));
+    const result = salvageFile(file, { ...opts, write });
+    console.log(
+      JSON.stringify(
+        {
+          file,
+          dryRun: !write,
+          recovered: result.recovered,
+          skipped: result.skipped,
+          backup: result.backup,
+          orphansPath: result.orphansPath,
+          orphanPreview: result.orphans.slice(0, 3),
+        },
+        null,
+        2,
+      ),
+    );
+    if (!write && result.recovered > 0) console.log("\n（dry-run：加 --write 才落盘；落盘前会整份备份成快照）");
+    break;
+  }
+  case "restore": {
+    const file = needSession();
+    const result = restore(file, {
+      ...opts,
+      out: flags.get("out") && flags.get("out") !== true ? String(flags.get("out")) : undefined,
+      inPlace: Boolean(flags.get("in-place")),
+    });
+    console.log(
+      JSON.stringify(
+        { out: result.out, entries: result.entries, salvaged: result.salvaged, dropped: result.dropped, duplicates: result.duplicates, danglingParents: result.danglingParents, sources: result.sources, backup: result.backup },
+        null,
+        2,
+      ),
+    );
+    if (!result.out) process.exitCode = 1;
+    break;
+  }
+  default:
+    console.log(
+      [
+        "用法：pi-session-guard <command> [args]",
+        "",
+        "  status [session]                 影子/快照/记录状态",
+        "  audit [--json] [--root <dir>]    扫全部会话，列损坏/可恢复",
+        "  inspect <session>                完整性检查（NUL/坏行/尾半行）",
+        "  sync <session>                   立即把新增内容追进影子",
+        "  repair <session>                 先把孤儿尾字节落证，再截到最后一个完整行",
+        "  salvage <session> [--write]      离线抢救「崩溃半行粘连」的条目（默认 dry-run）",
+        "  restore <session> [--out p] [--in-place]  从影子/快照重建",
+        "",
+        "公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）",
+        "退出码：0 正常 / 1 失败 / 2 audit 发现损坏",
+      ].join("\n"),
+    );
+    if (!cmd) process.exitCode = 1;
+}

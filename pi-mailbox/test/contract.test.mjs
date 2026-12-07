@@ -23,7 +23,7 @@ import {
 	selfCheckMailbox,
 } from "../index.ts";
 
-// 「真对拍」需要同 checkout 的兄弟仓写方（pi-wechat-gateway / pi-session-follow；pi-auto 2.0 起不再是写方）。
+// 「真对拍」需要同 checkout 的兄弟仓写方（pi-wechat-gateway；pi-auto 2.0 起、pi-session-follow 2026-12-07 起都不是写方）。
 // 优先包里解析（npm i 后），退回兄弟目录；缺任何一个就把那一条用例**诚实 SKIP**——
 // 包被单独 clone 时不该假红，也不该拿桩数据冒充真实写方（假绿）。
 async function tryImport(specifiers) {
@@ -36,15 +36,9 @@ async function tryImport(specifiers) {
 	}
 	return { ok: false, mod: null };
 }
-const [wechatWriter, followWriter] = await Promise.all([
-	tryImport(["../../pi-wechat-gateway/src/mailbox.ts"]),
-	// 写方 #4 在 2026-12-06 从 pi-session-lock 拆到 pi-session-follow（lib/mailbox.js）。
-	tryImport(["pi-session-follow/mailbox", "../../pi-session-follow/lib/mailbox.js"]),
-]);
-const missingWriters = [
-	["pi-wechat-gateway/src/mailbox.ts", wechatWriter.ok],
-	["pi-session-follow/lib/mailbox.js", followWriter.ok],
-]
+const [wechatWriter] = await Promise.all([tryImport(["../../pi-wechat-gateway/src/mailbox.ts"])]);
+// pi-session-follow / pi-session-lock 2026-12-07 整体退役（改为 pi-session-guard），不再是写方。
+const missingWriters = [["pi-wechat-gateway/src/mailbox.ts", wechatWriter.ok]]
 	.filter(([, ok]) => !ok)
 	.map(([name]) => name);
 
@@ -171,20 +165,10 @@ test(
 		assert.match(String(fromWechat.ts), ISO_UTC_MS);
 		assert.match(String(fromWechat.expiresAt), ISO_UTC_MS);
 
-		// 3) pi-session-follow/lib/mailbox.js:sendToMailbox（要求目标 pid 有名册且活着）
-		const follow = followWriter.mod.sendToMailbox({ pid, text: "/follow 转发：停下来，先解释一下", mailboxDir: root });
-		assert.equal(follow.ok, true, follow.reason);
-		const fromFollow = JSON.parse(readFileSync(follow.file, "utf8"));
-		seen.add(path.basename(follow.file));
-		assert.equal(fromFollow.from, "session-follow");
-		assert.match(String(fromFollow.ts), ISO_UTC_MS);
-		assert.match(String(fromFollow.expiresAt), ISO_UTC_MS);
-
-		// 真实 payload → 读方纯函数：三条都原样逐条（pi-auto 2.0 起不再是写方，不再有 auto 单条）
+		// 真实 payload → 读方纯函数：来自 send / wechat 的两条都原样逐条
 		const items = [
 			{ file: "1-mailbox-send.json", message: fromSend },
 			{ file: "2-wechat.json", message: fromWechat },
-			{ file: "3-follow.json", message: fromFollow },
 		];
 		const plan = planDelivery(items);
 		assert.equal(plan.dropped.length, 0, "一条都不该被扣");
@@ -192,7 +176,7 @@ test(
 		assert.deepEqual(
 			plan.singles.map((it) => it.file),
 			items.map((it) => it.file),
-			"三条原样逐条投递，顺序不变",
+			"两条原样逐条投递，顺序不变",
 		);
 		assert.deepEqual(
 			plan.singles.map((it) => it.message),

@@ -1,0 +1,38 @@
+# REPORT: pi-session-guard 落地（旧锁整体退役）
+
+日期：2026-12-07 · 计划：`PLAN.md`（同目录）· 提交：见 `git log -1`
+
+## 1. 结论（数字先）
+
+| 项 | 结果 | 出处 |
+|---|---|---|
+| 新包 | `~/pi-plugins/pi-session-guard` 0.1.0（core 663 行 / 扩展 296 行 / CLI 190 行） | `wc -l` |
+| 单测 + 真 pi e2e | **22 pass / 0 fail**（含真起 `pi --mode rpc -ne -e` 的 e2e，1.1 s） | `npm test -w pi-session-guard` |
+| typecheck | 0 error | `npm run typecheck`（根） |
+| 旧包 | `pi-session-lock` 0.7.2 + `pi-session-follow` 0.1.2 **已 git rm**（历史可回滚） | `git status` |
+| 全库审计（真实数据） | 4531 个会话 / 2277.8 MB，**损坏 97**（NUL 行 35 个文件、尾部清零/半行 64 个文件），7.5 s | `pi-session-guard audit` |
+| 真机影子 | 一次真实 `pi -p` 会话：影子 56,907 字节 = 原文件 56,907 字节（完整镜像） | `pi-session-guard status <file>` |
+| pi-hub 回落 | `session lock: fallback`；`no-plugin.mjs` 16 pass、`lock-fallback.mjs` OK | `pi-hub doctor`、`node test/*` |
+| 接线 | `pi-plugins doctor` 整体正常；`docs-health` 0 FAIL；mailbox 契约 `C1`/`C4` 改指后 18 pass | 各命令 |
+
+## 2. 设计（为什么不是锁）
+
+- 本机实测的损失类型是「进程被杀/掉电/块清零/部分写」，锁在语义上管不到；锁防的双写会退化成「树多一根分支」，`/tree` 可见且影子把两边写入都留住。
+- 因此扩展**没有任何 `input` / `user_bash` / `agent_start` 钩子**（`test/salvage.test.mjs` 用静态不变量钉住），只有 4 个会话边界钩子 + 30 s 定时。
+- 唯一会改原始文件的动作：`repairTail()`（先落证再截掉不完整尾行）。
+
+## 3. 落地面
+
+- `pi-session-guard/core.mjs`：`sync` / `inspect` / `repairTail` / `salvageLine` / `salvageFile` / `restore` / `auditSessions`；`CORE_API_VERSION = 1`。
+- `extensions/session-guard.ts`：`session_start` 自检+追平、`agent_settled`、每 30 s、`session_before_compact`、`session_shutdown`；命令 `/session-guard{,-check,-restore,-audit}`。
+- `bin/pi-session-guard.mjs` + `~/.pi/agent/bin/pi-session-guard` 软链；`audit` 退出码 2 = 发现损坏。
+- `settings.json` packages 改指；`registry.tsv` 换条目；根 `package.json` workspaces、根 `tsconfig.json` include 同步。
+- `pi-mailbox`：`contract-check.mjs` 去掉 lock/follow 两个转出出口，`C4` 改验 guard 的 `CORE_API_VERSION`；`contract.test.mjs` 删 follow 写方对拍。
+
+## 4. 已知残余（不掩盖）
+
+- 影子与原始文件同盘：扛不住整盘/家目录丢失（README「边界」写明）。
+- 已被 NUL 清零的字节不可逆；能救的是同一行里被粘连的完整条目（`salvage`）。
+- `~/.pi/agent/session-locks/` 里旧锁目录仍在（无人再读；hub 回落实现按需自建/回收），本批未动。
+- 新包**尚未发布 npm**（registry `install` 列已如实标注）；发布前需 keyring 登录 + `--otp`。
+- 旧包 npm 版本（`pi-session-lock@0.7.2`、`pi-session-follow@0.1.2`）仍在 registry 上：deprecate 需人工登录，本批未做。

@@ -24,8 +24,10 @@
 // 2026-12-07 pi-auto 2.0（单元化 + 自唤醒改走 pi.sendUserMessage）：
 //   C1 去 pi-auto 写方；C6 bash↔TS 对拍（lib.sh 1.0 已删）改为同根路径口径；
 //   C7/C8 plan.json 两条（plan.json 1.0 已删）改为「不自写信箱」「单元分层」；C17 CLI 停滞支改为残留检查。
-// 2026-12-07 信箱契约收敛（审计 §2.2/§2.4）：C1 改为「pi-mailbox/contract 本体 + lock/follow 两个转出 + wechat
-//   独立实现」四方行为同式，且转出必须真的 import 契约；C3 判定面随拆文件扩到 index.ts + src/。
+// 2026-12-07 信箱契约收敛（审计 §2.2/§2.4）：C1 改为「pi-mailbox/contract 本体 + wechat 独立实现」同式；
+//   C3 判定面随拆文件扩到 index.ts + src/。
+// 2026-12-07b：pi-session-lock / pi-session-follow 整体退役（改为 pi-session-guard，不再收发信箱），
+//   C1 去掉两个转出出口、C4 冻结面改指 pi-session-guard/core.mjs。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -152,21 +154,19 @@ function bashProbe(script, env) {
 // ───────────────────────────── C1–C4：信箱根单一真源 ─────────────────────────────
 
 /** 信箱根的 4 个**出口**必须同式：同一组 env 下算出同一个绝对路径。
- * 2026-12-07 起只有骨架 3 份：pi-mailbox 的 `contract` 本体 + lock/follow 的**转出**（import 后 re-export，
- * 不再各抄一份），再加故意独立的 wechat 实现 —— 见下面 checkMailboxRoots() 里的「转出不得自带实现」。
+ * 2026-12-07b 起只有骨架 2 份：pi-mailbox 的 `contract` 本体 + 故意独立的 wechat 实现。
+ * （pi-session-lock / pi-session-follow 同日整体退役，不再有转出出口。）
  * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），见 C7。 */
 const MAILBOX_IMPLS = [
 	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
-	["pi-session-lock/core.mjs", "转出 session-lock"],
-	["pi-session-follow/lib/mailbox.js", "转出 session-follow"],
 	["pi-wechat-gateway/src/config.ts", "独立实现 wechat（只用于 presence 名册根）"],
 ];
 
-/** 转出的两个出口：源码必须真的 `from "pi-mailbox/contract"`（把实现再抄回来这条就红）。 */
-const MAILBOX_REEXPORTS = ["pi-session-lock/core.mjs", "pi-session-follow/lib/mailbox.js"];
+/** 转出出口：当前没有（历史 lock/follow 已退役）。留空数组表达「谁都不许自带实现」。 */
+const MAILBOX_REEXPORTS = [];
 
 async function checkMailboxRoots() {
-	const id = "C1 三份同源（本体 + 2 转出）+ wechat 独立，行为同式";
+	const id = "C1 本体 + wechat 独立实现行为同式";
 	const loaded = [];
 	const failed = [];
 	for (const rel of MAILBOX_REEXPORTS) {
@@ -282,13 +282,14 @@ function checkNoHardcodedRoot() {
 }
 
 function checkCoreApiVersion() {
-	const id = "C4 core.mjs CORE_API_VERSION 冻结面";
-	const core = read("pi-session-lock/core.mjs") ?? "";
+	const id = "C4 guard core.mjs CORE_API_VERSION 冻结面";
+	const core = read("pi-session-guard/core.mjs") ?? "";
 	const version = /export const CORE_API_VERSION\s*=\s*(\d+)/.exec(core);
-	const readme = read("pi-session-lock/README.md") ?? "";
+	const readme = read("pi-session-guard/README.md") ?? "";
 	const problems = [];
+	if (!core) problems.push("pi-session-guard/core.mjs 不存在");
 	if (!version) problems.push("core.mjs 未见 export const CORE_API_VERSION");
-	if (!/CORE_API_VERSION/.test(readme)) problems.push("pi-session-lock/README.md 未列冻结面");
+	if (!/CORE_API_VERSION/.test(readme)) problems.push("pi-session-guard/README.md 未列冻结面");
 	if (problems.length === 0) ok(id, `CORE_API_VERSION=${version[1]} + README 已列`);
 	else bad(id, problems.join(" | "));
 }
