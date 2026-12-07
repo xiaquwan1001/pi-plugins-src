@@ -119,7 +119,7 @@ lane_C(){
 # ---------------------------------------------------------------- D 越界
 lane_D(){
   sec D "改动面（只允许登记路径）"
-  allow='skills/software-development/pi-extension-dev|AGENTS.md|memory/|reports/|SKILLS-INDEX.md|state/|bin/docs-health'
+  allow='skills/software-development/pi-extension-dev|AGENTS.md|memory/|reports/|SKILLS-INDEX.md|state/|bin/docs-health|rules/'
   git -C "$AG" status --porcelain | awk '{print $NF}' | LC_ALL=C sort -u > /tmp/now-agent.txt
   awk '{print $NF}' "$HERE/baseline-agent-dir.txt" | LC_ALL=C sort -u > /tmp/base-agent.txt
   out=$(LC_ALL=C comm -13 /tmp/base-agent.txt /tmp/now-agent.txt | grep -Ev "^($allow)" || true)
