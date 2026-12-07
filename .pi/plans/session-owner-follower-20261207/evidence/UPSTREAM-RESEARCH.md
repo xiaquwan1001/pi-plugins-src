@@ -1,6 +1,6 @@
 # EVIDENCE —— 上游（earendil-works/pi）关于「同一会话多进程 / 只读 attach」的现状
 
-调查日：**2026-12-07**。方法（可重跑）：
+调查日：**2026-12-07**（当日 main = `c429592e`，最新 release v1.8.0）。方法（可重跑）：
 
 ```bash
 gh search issues --repo earendil-works/pi "session lock" --limit 8 --json number,title,state,isPullRequest,updatedAt
@@ -26,11 +26,41 @@ gh api repos/earendil-works/pi/contents/packages/coding-agent/src/core/session-m
    #12266 是被提报方关闭，修复分支留在个人仓。⇒ 现在发一个新的大设计（`--attach` 只读模式）**没有先例可依**。
 2. **已合并的行为里唯一明确的是「不加锁」**：`session-manager` 里没有任何 `flock/lockfile/O_EXCL`（gate F1 机检），
    且 `_rewriteFile` 仍是 `openSync(...,"w")`（F1b）。`--tools read,…` 只读的是**工具**，不是会话。
-3. **最可能被接受的形状是 #8300 里被点名的那两个窄口子**，不是完整 attach：
-   - **a. 可取消的「打开前」扩展事件**（`session_before_open` / `before_session_load`，带 resolved path）——
-     它正好补上「扩展拦不住 hook 之前写入」这个已被外人独立测到的缺口；改动面小、不引入锁、不改变默认行为。
-   - **b. core 级 lease**（#8177 的「可恢复 lease」）—— 语义更重，需要与 fork/compaction/崩溃恢复对齐，接受概率更低。
-4. **我们自己的 C lane 相应改口径**：从「实现只读 attach」改成
-   「**a 的补丁草案 + 本仓实测数据**（E1/E2 + 48/3194 并发指纹）」；attach 模式留作 hub 侧（B lane）已能自给的能力。
-5. **投递路径**：新贡献者开新 issue 会被 bot 自动关（CONTRIBUTING），所以要么在该 issue 线程里以复现报告追加，
+3. **结构证据：`session_before_open` 这类「打开前」钩子并不便宜**（与 #8300 的诉求 ② 直接相关）：
+   `packages/coding-agent/src/main.ts:751` 就 `await createSessionManager(...)`（打开/迁移/追加都在这一步），
+   而扩展路径要到 `:796` 的 `resolveCliPaths(parsed.extensions)` 才开始解析，runner 更晚。
+   也就是说**启动路径上扩展还不存在**；要做这个钩子得重排启动顺序（先解析扩展路径 → 造最小 runner → 开会话 → 换正式 runner），
+   这大概率就是上游一直没做的原因。相对的，**core 级 lease 反而更容易**（在 `createSessionManager` 里检查一个
+   `<session>.lock/owner.json`，不依赖扩展 runner，几十行）。
+4. **最现实的三个形状（按落地成本排序，不是按我们的需要）**：
+   - **i. 复活 #12266 的 stale-leaf 修复**（`shinjiyu` 的分支：append 前重读、只跟文件 tip、不加锁、不改默认行为）——
+     这是**唯一已经有实现 + 提报方 A/B 复核**的东西，且符合上游「容忍而不是阻塞」的取向。
+     代价：它只让「空闲实例晚写」不再制造空支，**并发写仍会交错**（提案者自己写明），所以对我们「一个写者」的目标只是减害。
+   - **ii. core 级 lease**（#8177）：不依赖扩展 runner（见上一条结构证据），几十行；但会改变「两个 pane 都能开会话」的
+     现有用户习惯，需要 stale-owner 恢复与 `--fork` 语义，接受概率中等。
+   - **iii. 可取消的「打开前」扩展事件**（#8300 诉求 ②）：语义最干净，但要重排启动顺序（见上），成本和评审难度最高。
+5. **我们自己的 C lane 相应改口径**：从「实现只读 attach」降级为
+   「**先做 i 的复现数据 + 评审意见**（我们本仓的 E1/E2 + 48/3198 并发指纹正好是它缺的现场证据）；
+   ii 只有在 i 被拒时再提」。attach/只读跟随留作 hub 侧（B lane）自给能力，不指望上游。
+6. **投递路径**：新贡献者开新 issue 会被 bot 自动关（CONTRIBUTING），所以要么在 #8300/#12266 线程里以复现报告追加，
    要么先有合并记录再提；不要在没数据的情况下新开设计 issue。
+
+## 7. 已投递（2026-12-07）
+
+| 落点 | 评论 | 内容要点 |
+|---|---|---|
+| #12266（stale leaf 修复线程） | <https://github.com/earendil-works/pi/issues/12266#issuecomment-7484565510> | 今日 main 仍复现；给出 4 行 `SessionManager` 复现（两个**活**写者交错 = 同父兄弟分支，不止「空闲实例 shutdown 追加」）；48/3198 会话有 10 s 内同父兄弟指纹；指出该修复分支的两个缺口（并发交错仍在 / `_rewriteFile` 截断才是真丢数据，建议 temp+rename）；说明扩展拦不住 hook 之前的追加 |
+| #8300（两进程共享会话 · 伞形 issue） | <https://github.com/earendil-works/pi/issues/8300#issuecomment-7484575117> | 两条诉求在 main 仍未实现；**结构证据**：`main.ts:751` 先开会话、`:796` 才解析扩展路径 ⇒ 「打开前可取消事件」要重排启动顺序，core lease 反而更便宜；问了一个决定：lease 该放 `SessionManager` 还是别处 |
+
+两处都按仓库 CONTRIBUTING 的要求标了 **AI-assisted**（该文档明确：可以用 AI，但**必须**清楚标注）。
+没有开 PR —— CONTRIBUTING 要求先拿到维护者 `lgtm` 才允许开 PR。
+
+**回检命令**（有新回复就跑一次）：
+
+```bash
+gh issue view 12266 --repo earendil-works/pi --json comments --jq '.comments[-1] | [.author.login,.createdAt]'
+gh issue view 8300  --repo earendil-works/pi --json comments --jq '.comments[-1] | [.author.login,.createdAt]'
+gh issue view 12266 --repo earendil-works/pi --json state,labels --jq '[.state, [.labels[].name]]'
+```
+
+判读口径：`state=OPEN` 或出现 `lgtm`/`lgtmi` 才算被接单；被重开但没回话 = 排队中，**不要**再追comment。

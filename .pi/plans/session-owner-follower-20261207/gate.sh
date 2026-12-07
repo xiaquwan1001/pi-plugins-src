@@ -43,7 +43,9 @@ $PLAN_DIR/evidence/probe-multiwriter.mjs
 $PLAN_DIR/evidence/attach-writes.mjs
 $PLAN_DIR/evidence/forkscan.py
 $PLAN_DIR/prototype/owner-elect.mjs
-$PLAN_DIR/prototype/owner-elect.test.mjs"
+$PLAN_DIR/prototype/owner-elect.test.mjs
+$PLAN_DIR/upstream/12266-comment.md
+$PLAN_DIR/upstream/8300-comment.md"
 actual="$(find "$PLAN_DIR" -type f | sort)"
 if [ "$actual" = "$(printf '%s\n' "$EXPECTED" | sort)" ]; then ok "A1 plan-scope" "$(printf '%s\n' "$actual" | grep -c .) files"; else
   bad "A1 plan-scope" "多/少文件: $(diff <(printf '%s\n' "$EXPECTED" | sort) <(printf '%s\n' "$actual" | sort) | grep -E '^[<>]' | head -4 | tr '\n' ' ')"; fi
