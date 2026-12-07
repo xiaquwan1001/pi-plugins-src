@@ -6,12 +6,13 @@
 
 ## 安装
 
-```bash
-pi install ../../pi-plugins/pi-undo   # 本机
-# 或发布后： pi install npm:pi-undo
+本仓是 `~/pi-plugins` monorepo 的一个 workspace（目录名 `pi-undo`，包名 `pi-undo-stack`，npm 上的 `pi-undo` 属第三方、我们没有发布权限）。本机加载面是 `~/.pi/agent/settings.json` 的 `packages` 里那一行：
+
+```json
+"../../pi-plugins/pi-undo"
 ```
 
-重启或 `/reload` 生效。
+重启或 `/reload` 生效。不在 `packages` 里就不会加载（2026-12-06 曾按「原生 /tree 够用」退役，同日晚复活）。
 
 ## 行为
 
