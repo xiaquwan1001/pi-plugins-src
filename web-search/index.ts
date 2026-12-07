@@ -14,9 +14,19 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { providers, type SearchHit } from "./providers.js";
-import { getProvider, providerSummary, searchOnce, type ExecFn } from "./client.js";
-import { GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH, loadConfig, resolveRuntime, saveCredential, setDefaultProvider } from "./config.js";
+import { providers, type SearchHit } from "./providers.ts";
+import { getProvider, providerSummary, searchOnce, type ExecFn } from "./client.ts";
+import {
+	GLOBAL_CONFIG_PATH,
+	GLOBAL_ENV_PATH,
+	loadConfig,
+	resolveRuntime,
+	saveCredential,
+	setDefaultProvider,
+	setKeyringRunner,
+	spawnKeyringRunner,
+	type KeyringRunner,
+} from "./config.ts";
 import {
 	DEFAULT_TIMEOUT_MS,
 	WEB_FETCH_DESCRIPTION,
@@ -29,10 +39,23 @@ import {
 	runWebProviders,
 	runWebSearch,
 	type ToolSession,
-} from "./tools.js";
+	type WebFetchParams,
+	type WebProvidersParams,
+	type WebSearchParams,
+} from "./tools.ts";
 
 export default function (pi: ExtensionAPI) {
 	const exec: ExecFn = (command, args, options) => pi.exec(command, args, options);
+
+	// Keyring access must not pin the extension's event loop while a locked keyring or a missing
+	// `secret-tool` times out, so lookups go through `pi.exec` (async). `secret-tool store` feeds the
+	// secret on stdin, which `pi.exec` does not expose, so stores keep using the async spawn runner.
+	const keyringRunner: KeyringRunner = async (command, args, options) => {
+		if (options?.input !== undefined) return spawnKeyringRunner(command, args, options);
+		const result = await pi.exec(command, args, { timeout: options?.timeoutMs });
+		return { code: result.code, stdout: result.stdout };
+	};
+	setKeyringRunner(keyringRunner);
 
 	// Session-level memory (plan C): domains whose extraction failed for
 	// non-network/non-quota reasons. Later fetches try the browser renderer first.
@@ -62,7 +85,8 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const outcome = await runWebSearch(
 				session(ctx, signal, (text) => onUpdate?.({ content: [{ type: "text", text }], details: {} })),
-				params,
+				// parameters 是 Type.Unsafe(...) ⇒ pi 侧类型只有 unknown；运行时形状由 tools.ts 的 schema 把关。
+				params as unknown as WebSearchParams,
 			);
 			return { content: [{ type: "text", text: outcome.text }], details: outcome.details };
 		},
@@ -78,7 +102,8 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const outcome = await runWebFetch(
 				session(ctx, signal, (text) => onUpdate?.({ content: [{ type: "text", text }], details: {} })),
-				params,
+				// parameters 是 Type.Unsafe(...) ⇒ pi 侧类型只有 unknown；运行时形状由 tools.ts 的 schema 把关。
+				params as unknown as WebFetchParams,
 			);
 			return { content: [{ type: "text", text: outcome.text }], details: outcome.details };
 		},
@@ -94,7 +119,8 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const outcome = await runWebProviders(
 				session(ctx, signal, (text) => onUpdate?.({ content: [{ type: "text", text }], details: {} })),
-				params,
+				// parameters 是 Type.Unsafe(...) ⇒ pi 侧类型只有 unknown；运行时形状由 tools.ts 的 schema 把关。
+				params as unknown as WebProvidersParams,
 			);
 			return { content: [{ type: "text", text: outcome.text }], details: outcome.details };
 		},
@@ -127,7 +153,8 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (action === "status") {
-				const lines = providers.map((provider) => providerSummary(provider, resolveRuntime(provider.id, config)));
+				const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
+				const lines = providers.map((provider, index) => providerSummary(provider, runtimes[index]));
 				ctx.ui.notify(`Web-search providers:\n${lines.join("\n")}\ndefault: ${config.defaultProvider ?? "auto"}\nenv: ${GLOBAL_ENV_PATH}`, "info");
 				return;
 			}
@@ -143,7 +170,7 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify(`Usage: /websearch ${action} ${providerId} <value>`, "error");
 					return;
 				}
-				const { path, varName } = saveCredential(providerId, action === "key" ? "key" : "zone", value);
+				const { path, varName } = await saveCredential(providerId, action === "key" ? "key" : "zone", value);
 				ctx.ui.notify(`Saved ${varName} for ${providerId} to ${path}`, "info");
 				return;
 			}
@@ -169,7 +196,7 @@ export default function (pi: ExtensionAPI) {
 				const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 				const lines: string[] = [];
 				for (const provider of targets) {
-					const runtime = resolveRuntime(provider.id, config);
+					const runtime = await resolveRuntime(provider.id, config);
 					if (!provider.configured(runtime)) {
 						lines.push(`✗ ${provider.id}: not configured (${provider.requirement(runtime) ?? "credentials"})`);
 						continue;
@@ -195,7 +222,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		const config = loadConfig(ctx.cwd);
-		const configured = providers.filter((provider) => provider.configured(resolveRuntime(provider.id, config)));
+		const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
+		const configured = providers.filter((provider, index) => provider.configured(runtimes[index]));
 		if (configured.length === 0) {
 			ctx.ui.notify("web-search: no provider configured. AnySearch works anonymously; run /websearch help to add keys.", "warning");
 		}

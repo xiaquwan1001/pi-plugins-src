@@ -47,14 +47,20 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/xiaquwan1001/pi-web-search-local.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "directory": "web-search"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-web-search-local#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/web-search#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-web-search-local/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
   },
   "scripts": {
-    "test": "node --import ./test/ts-resolve.mjs --test 'test/*.test.mjs'",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
     "validate": "npm test"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./tools": "./tools.ts"
   }
 }

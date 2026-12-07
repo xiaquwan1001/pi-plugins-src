@@ -123,18 +123,18 @@ test("markedDomainOrder：已标记域名先试本地 Firefox（免费、不烧�
 	assert.deepEqual(markedDomainOrder(list).map((c) => c.provider.id), ["browser", "brightdata", "exa"]);
 });
 
-test("searchCandidates/fetchCandidates：只留已配置且支持该能力的，fallback 永远排最后", () => {
+test("searchCandidates/fetchCandidates：只留已配置且支持该能力的，fallback 永远排最后", async () => {
 	const config = {
 		providers: { firecrawl: { apiKey: "fc-test-key-0123456789", priority: 50 } },
 		env: {},
 		defaultProvider: "auto",
 	};
-	const search = searchCandidates(config).map((c) => c.provider.id);
+	const search = (await searchCandidates(config)).map((c) => c.provider.id);
 	assert.ok(search.includes("firecrawl"), "配置了 key 的要在候选里");
 	assert.equal(search.includes("brave"), false, "没 key 的不进候选");
 	const anonymous = search.filter((id) => getProvider(id)?.fallback);
 	if (anonymous.length) assert.equal(search.at(-1), anonymous.at(-1), "fallback 后端必须垫底");
-	assert.ok(fetchCandidates(config).every((c) => c.provider.capabilities.fetch));
+	assert.ok((await fetchCandidates(config)).every((c) => c.provider.capabilities.fetch));
 });
 
 test("providerSummary：没配 key 的说清楚缺什么", () => {
@@ -164,13 +164,13 @@ test("parseEnvText / providerEnvName：.env 语法与规范变量名", () => {
 	assert.equal(providerEnvName("nope", "key"), undefined);
 });
 
-test("resolveRuntime：JSON 里的 key 优先，来源要标清楚", () => {
-	const rt = resolveRuntime("firecrawl", { providers: { firecrawl: { apiKey: "  fc-json-key  ", priority: 7 } }, env: {} });
+test("resolveRuntime：JSON 里的 key 优先，来源要标清楚", async () => {
+	const rt = await resolveRuntime("firecrawl", { providers: { firecrawl: { apiKey: "  fc-json-key  ", priority: 7 } }, env: {} });
 	assert.equal(rt.apiKey, "fc-json-key");
 	assert.equal(rt.keySource, "config");
 	assert.equal(rt.priority, 7);
 	// env 兜底（keyring 已关）
-	const fromEnv = resolveRuntime("brave", { providers: {}, env: { BRAVE_API_KEY: "env-key-123456" } });
+	const fromEnv = await resolveRuntime("brave", { providers: {}, env: { BRAVE_API_KEY: "env-key-123456" } });
 	assert.equal(fromEnv.apiKey, "env-key-123456");
 	assert.equal(fromEnv.keySource, "env:BRAVE_API_KEY");
 });

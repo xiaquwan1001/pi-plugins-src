@@ -77,6 +77,12 @@ secret-tool lookup service 'pi web-search' provider brightdata field apiKey
 Attributes are always `service=pi web-search`, `provider=<id>`,
 `field=apiKey|zone`. Set `WEBSEARCH_KEYRING=0` to disable keyring access.
 
+Keyring access never blocks the caller: lookups run asynchronously (through `pi.exec` inside
+the extension, through `child_process.spawn` in the CLI / MCP server), each one is bounded by
+`PI_WEBSEARCH_KEYRING_TIMEOUT_MS` (default `5000`), and concurrent resolutions of the same
+credential share a single `secret-tool` call. A miss is cached for 30 s, a hit for the rest of
+the process — so unlocking the keyring takes effect without a `/reload`.
+
 **Fallback: a `.env` file.** Put credentials in `~/.pi/agent/web-search.env`
 (created with mode `0600`).
 
@@ -176,7 +182,7 @@ JSON config. `PI_FIREFOX_BIN` overrides the Firefox binary
 The same adapters are available without pi:
 
 ```bash
-npm install                 # installs jiti (only runtime dep)
+npm install                 # installs jiti (the only runtime dep; it compiles the .ts sources)
 node bin/websearch.mjs providers
 node bin/websearch.mjs test anysearch
 node bin/websearch.mjs search "Go 1.26 release notes" --limit 3
@@ -185,6 +191,16 @@ node bin/websearch.mjs fetch https://example.com/article --provider exa
 node bin/websearch.mjs fetch https://blocked.example.com --provider browser
 node bin/websearch.mjs default auto
 ```
+
+Exit codes are the same across this package's binaries:
+
+| code | meaning |
+|------|---------|
+| `0` | success |
+| `2` | usage error (unknown command/provider, missing argument, non-http(s) URL) |
+| `3` | precondition missing (no usable provider configured, missing key/zone) |
+| `4` | environment unusable (network down, every backend failed, jiti missing) |
+| `78` | invalid configuration (a `web-search.json` that does not parse) |
 
 ### MCP stdio server
 
@@ -296,7 +312,7 @@ web-search/
 ├── config.ts       # .env + JSON config resolution, credential storage
 ├── bin/websearch.mjs
 ├── bin/exec.mjs    # child_process ExecFn for both bins
-├── bin/jiti.mjs    # jiti lookup for loading the TS sources
+├── bin/jiti.mjs    # loads the TS sources through the declared jiti dependency
 ├── package.json
 └── README.md
 ```

@@ -10,7 +10,10 @@
  *   6. process.env
  *
  * Credentials may also live in the system keyring (libsecret via `secret-tool`),
- * which takes precedence over env files (but not over an explicit JSON apiKey):
+ * which takes precedence over env files (but not over an explicit JSON apiKey).
+ * Keyring access is **asynchronous** so a locked/absent keyring can never block the caller:
+ * the runner is injectable (`setKeyringRunner`) and bounded by `PI_WEBSEARCH_KEYRING_TIMEOUT_MS`
+ * (default 5 s).
  *
  *   secret-tool store --label "pi web-search brightdata apiKey" \
  *     service pi-web-search provider brightdata field apiKey
@@ -46,7 +49,7 @@
  * gateway) exposes nothing of yours, so that pair is honoured; a key-less provider (e.g. anonymous
  * AnySearch) cannot leak a secret either, so its project endpoint is harmless.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -103,15 +106,82 @@ export const KEYRING_SERVICE = "pi web-search";
 /** How long a keyring **miss** stays cached (see `keyringLookup`). */
 export const KEYRING_MISS_TTL_MS = 30_000;
 
+/** Default ceiling for one `secret-tool` call; `PI_WEBSEARCH_KEYRING_TIMEOUT_MS` overrides it. */
+export const KEYRING_TIMEOUT_MS = 5_000;
+
+/** Effective `secret-tool` timeout: the env override when it is a positive number, else 5 s. */
+export function keyringTimeoutMs(): number {
+	const raw = Number((process.env.PI_WEBSEARCH_KEYRING_TIMEOUT_MS ?? "").trim());
+	return Number.isFinite(raw) && raw > 0 ? raw : KEYRING_TIMEOUT_MS;
+}
+
 interface KeyringCacheEntry {
 	value: string | undefined;
 	at: number;
 }
 
 const keyringCache = new Map<string, KeyringCacheEntry>();
+/** In-flight lookups, so N providers resolving at once fork `secret-tool` once per credential. */
+const keyringInflight = new Map<string, Promise<string | undefined>>();
+
+/** Result of one keyring command; `code` is -1 for spawn failures and timeouts. */
+export interface KeyringCommandResult {
+	code: number;
+	stdout: string;
+}
+
+/**
+ * Async `secret-tool` runner. The host injects one (`setKeyringRunner`): the pi extension routes
+ * lookups through `pi.exec`, while the CLI / MCP server / tests use the promise-spawn default.
+ * `input` is a secret to write on stdin (`secret-tool store`).
+ */
+export type KeyringRunner = (
+	command: string,
+	args: string[],
+	options?: { input?: string; timeoutMs?: number },
+) => Promise<KeyringCommandResult>;
+
+/** Default runner: spawn `secret-tool` without a shell and settle once, never blocking the loop. */
+export function spawnKeyringRunner(
+	command: string,
+	args: string[],
+	options: { input?: string; timeoutMs?: number } = {},
+): Promise<KeyringCommandResult> {
+	return new Promise((resolve) => {
+		let stdout = "";
+		let settled = false;
+		const finish = (result: KeyringCommandResult): void => {
+			if (settled) return;
+			settled = true;
+			if (timer) clearTimeout(timer);
+			resolve(result);
+		};
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const child = spawn(command, args, { stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "ignore"] });
+		timer = setTimeout(() => {
+			child.kill("SIGTERM");
+			finish({ code: -1, stdout });
+		}, options.timeoutMs ?? keyringTimeoutMs());
+		child.stdout?.setEncoding("utf8");
+		child.stdout?.on("data", (chunk: string) => (stdout += chunk));
+		if (options.input !== undefined) {
+			child.stdin?.on("error", () => {}); // the child may exit before reading; that is a normal "miss"
+			child.stdin?.end(`${options.input}\n`);
+		}
+		child.on("error", () => finish({ code: -1, stdout })); // secret-tool not installed
+		child.on("close", (code) => finish({ code: code ?? -1, stdout }));
+	});
+}
+
+let keyringRunner: KeyringRunner = spawnKeyringRunner;
+
+/** Host hook: replace the `secret-tool` runner (the pi extension passes one built on `pi.exec`). */
+export function setKeyringRunner(runner: KeyringRunner): void {
+	keyringRunner = runner;
+}
 
 /** `secret-tool lookup` 的注入点（单测用假实现，不必装 libsecret）。 */
-export type KeyringLookupFn = (providerId: string, kind: "key" | "zone") => string | undefined;
+export type KeyringLookupFn = (providerId: string, kind: "key" | "zone") => Promise<string | undefined> | string | undefined;
 
 /** WEBSEARCH_KEYRING=0/false/off disables all keyring access. */
 export function keyringEnabled(): boolean {
@@ -123,17 +193,25 @@ function keyringAttrs(providerId: string, kind: "key" | "zone"): string[] {
 	return ["service", KEYRING_SERVICE, "provider", providerId, "field", kind === "key" ? "apiKey" : "zone"];
 }
 
-function secretToolLookup(providerId: string, kind: "key" | "zone"): string | undefined {
+/** Run one keyring command; any spawn failure / timeout / rejection is a miss, never an error. */
+async function runKeyring(
+	command: string,
+	args: string[],
+	options: { input?: string; timeoutMs?: number } = {},
+): Promise<KeyringCommandResult> {
 	try {
-		const out = execFileSync("secret-tool", ["lookup", ...keyringAttrs(providerId, kind)], {
-			encoding: "utf8",
-			timeout: 5000,
-			stdio: ["ignore", "pipe", "ignore"],
-		}).trim();
-		return out || undefined;
+		return await keyringRunner(command, args, options);
 	} catch {
-		return undefined; // secret-tool missing / no entry / locked keyring / no session bus
+		return { code: -1, stdout: "" };
 	}
+}
+
+async function secretToolLookup(providerId: string, kind: "key" | "zone"): Promise<string | undefined> {
+	const result = await runKeyring("secret-tool", ["lookup", ...keyringAttrs(providerId, kind)], {
+		timeoutMs: keyringTimeoutMs(),
+	});
+	if (result.code !== 0) return undefined; // missing / no entry / locked keyring / no session bus
+	return result.stdout.trim() || undefined;
 }
 
 /**
@@ -147,14 +225,15 @@ function secretToolLookup(providerId: string, kind: "key" | "zone"): string | un
  *     After the TTL the next credential resolution re-queries, so unlocking the keyring still needs no
  *     `/reload`.
  *
- * `now` is injectable so the TTL is testable without sleeping.
+ * `now` is injectable so the TTL is testable without sleeping; `lookup` is injectable and async
+ * (`Promise<string | undefined>` or a plain value) so tests never touch libsecret.
  */
-export function keyringLookup(
+export async function keyringLookup(
 	providerId: string,
 	kind: "key" | "zone",
 	lookup: KeyringLookupFn = secretToolLookup,
 	now: () => number = Date.now,
-): string | undefined {
+): Promise<string | undefined> {
 	const cacheKey = `${providerId}:${kind}`;
 	const cached = keyringCache.get(cacheKey);
 	if (cached) {
@@ -162,26 +241,32 @@ export function keyringLookup(
 		if (now() - cached.at < KEYRING_MISS_TTL_MS) return undefined;
 	}
 	if (!keyringEnabled()) return undefined;
-	const value = lookup(providerId, kind);
-	keyringCache.set(cacheKey, { value: value || undefined, at: now() });
-	return value || undefined;
+	const pending = keyringInflight.get(cacheKey);
+	if (pending) return pending;
+	const promise = (async (): Promise<string | undefined> => {
+		let value: string | undefined;
+		try {
+			value = (await lookup(providerId, kind)) || undefined;
+		} catch {
+			value = undefined;
+		}
+		keyringCache.set(cacheKey, { value, at: now() });
+		keyringInflight.delete(cacheKey);
+		return value;
+	})();
+	keyringInflight.set(cacheKey, promise);
+	return promise;
 }
 
 /** Store a credential in the system keyring. Returns false when unavailable. */
-export function keyringStore(providerId: string, kind: "key" | "zone", value: string): boolean {
+export async function keyringStore(providerId: string, kind: "key" | "zone", value: string): Promise<boolean> {
 	if (!keyringEnabled()) return false;
 	const label = `pi ${KEYRING_SERVICE} ${providerId} ${kind === "key" ? "apiKey" : "zone"}`;
-	try {
-		const res = spawnSync("secret-tool", ["store", "--label", label, ...keyringAttrs(providerId, kind)], {
-			input: `${value}\n`,
-			encoding: "utf8",
-			timeout: 5000,
-			stdio: ["pipe", "ignore", "ignore"],
-		});
-		if (res.status !== 0) return false;
-	} catch {
-		return false;
-	}
+	const result = await runKeyring("secret-tool", ["store", "--label", label, ...keyringAttrs(providerId, kind)], {
+		input: value,
+		timeoutMs: keyringTimeoutMs(),
+	});
+	if (result.code !== 0) return false;
 	keyringCache.set(`${providerId}:${kind}`, { value, at: Date.now() });
 	return true;
 }
@@ -195,6 +280,24 @@ function readJsonFile(path: string): WebSearchConfig | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * JSON config files that exist but are not valid JSON. `loadConfig` ignores them (a broken config
+ * must not break the extension); the CLI reports them and exits with `EXIT_CONFIG` (78).
+ */
+export function invalidConfigFiles(cwd: string): string[] {
+	const broken: string[] = [];
+	for (const path of [GLOBAL_CONFIG_PATH, join(cwd, ".pi", "web-search.json")]) {
+		try {
+			if (!existsSync(path)) continue;
+			const text = readFileSync(path, "utf8");
+			if (text.trim()) JSON.parse(text);
+		} catch {
+			broken.push(path);
+		}
+	}
+	return broken;
 }
 
 /** Minimal .env parser: KEY=value, optional `export `, optional quotes, # comments. */
@@ -345,10 +448,17 @@ export interface Runtime {
 	apiKeySource?: ApiKeySource;
 }
 
-/** Resolve effective per-provider credentials for one provider id. */
-export function resolveRuntime(providerId: string, config: WebSearchConfig): Runtime {
+/** Resolve effective per-provider credentials for one provider id (keyring access is async). */
+export async function resolveRuntime(providerId: string, config: WebSearchConfig): Promise<Runtime> {
 	const pc = config.providers?.[providerId] ?? {};
 	const spec = ENV_KEYS[providerId] ?? {};
+
+	// Both keyring lookups run at once: neither depends on the other, and the TUI must not wait for
+	// them sequentially on a machine where both are misses.
+	const [keyringKey, keyringZone] = await Promise.all([
+		pc.apiKey?.trim() ? undefined : keyringLookup(providerId, "key"),
+		pc.zone?.trim() ? undefined : keyringLookup(providerId, "zone"),
+	]);
 
 	// Nested JSON apiKey wins, then the system keyring, then env vars from
 	// .env / process.env / flat JSON (kept as fallback for older setups).
@@ -356,9 +466,8 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 	let keySource = apiKey ? "config" : "none";
 	let apiKeySource = apiKey ? config.apiKeySource?.[providerId] : undefined;
 	if (!apiKey) {
-		const fromKeyring = keyringLookup(providerId, "key");
-		if (fromKeyring) {
-			apiKey = fromKeyring;
+		if (keyringKey) {
+			apiKey = keyringKey;
 			keySource = "keyring:secret-tool";
 			apiKeySource = "external";
 		}
@@ -373,7 +482,7 @@ export function resolveRuntime(providerId: string, config: WebSearchConfig): Run
 	}
 
 	let zone = pc.zone && pc.zone.trim() ? pc.zone.trim() : undefined;
-	if (!zone) zone = keyringLookup(providerId, "zone");
+	if (!zone) zone = keyringZone;
 	if (!zone) {
 		const found = lookupEnv(config, spec.zone);
 		if (found) zone = found.value;
@@ -441,10 +550,14 @@ export function setEnvValue(name: string, value: string): string {
  * Save an api key / zone for a provider. Goes to the system keyring when
  * available (libsecret), otherwise falls back to the global .env file.
  */
-export function saveCredential(providerId: string, kind: "key" | "zone", value: string): { path: string; varName: string } {
+export async function saveCredential(
+	providerId: string,
+	kind: "key" | "zone",
+	value: string,
+): Promise<{ path: string; varName: string }> {
 	const varName = providerEnvName(providerId, kind);
 	if (!varName) throw new Error(`Provider "${providerId}" has no ${kind} env var.`);
-	if (keyringStore(providerId, kind, value)) {
+	if (await keyringStore(providerId, kind, value)) {
 		process.env[varName] = value;
 		return { path: `keyring (service "${KEYRING_SERVICE}", provider ${providerId})`, varName };
 	}

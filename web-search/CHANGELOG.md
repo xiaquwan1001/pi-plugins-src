@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **内部 specifier 改 `.ts`（审计 §2.1）**：`client.ts` / `index.ts` / `providers.ts` / `tools.ts` 的 10 处
+  `from "./x.js"` 改成 `./x.ts`（源码即发布物，不再靠 `.js`→`.ts` 的测试期解析钩子）；删掉
+  `test/ts-resolve.mjs` 与测试脚本里的 `--import`。`bin/jiti.mjs` 只 `require.resolve("jiti")`，
+  不再回退到 pi 安装树/probe env——jiti 仍是**声明依赖**，因为 MCP/bin 在 `node_modules` 下跑，Node 拒绝剥离那里的 `.ts`；
+  缺 jiti 时 `websearch` 以 EXIT_ENV 退出并说清 `npm i jiti`。
+- **keyring 全异步（审计 §2.6）**：`secret-tool` 从 `execFileSync`/`spawnSync` 改成 promise + 超时
+  （`PI_WEBSEARCH_KEYRING_TIMEOUT_MS`，默认 5s），miss 负缓存 30s + in-flight 合并；`resolveRuntime` /
+  `saveCredential` / `searchCandidates` / `fetchCandidates` 随之变 async，不再同步钉住事件循环
+  （keyring 被锁时，一次列表查询此前会把整个 pi 会话卡十几秒）。扩展侧 keyring 读写改走 `pi.exec`。
+- **退出码分档（审计 §2.10）**：`EXIT_USAGE=2 / EXIT_PRECOND=3 / EXIT_ENV=4 / EXIT_CONFIG=78`（成功 0）；
+  JSON 配置文件存在但解析失败归 78。README 加退出码表。
+- **元数据（审计 §2.8）**：补 `exports`（`.` → `index.ts`、`./tools` → `tools.ts`），`repository` 改 monorepo +
+  `directory: "web-search"`，`homepage`/`bugs` 同步。
+- 测试 40 → 44：新增 `test/cli-exit-codes.test.mjs`（0/2/3/4/78 真子进程），keyring 并发合并/超时/不阻塞用例，
+  project-config 与主用例改 await 异步 API（断言不变）。
+
 ## 0.3.1 — 2026-12-06
 
 - **项目级配置的端点：按「密钥来源」定，而不是一刀切（安全 / 修复误杀）**：`<cwd>/.pi/web-search.json`

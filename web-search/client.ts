@@ -4,8 +4,8 @@
  * The `exec` function is injected so this module works both inside a pi
  * extension (pi.exec) and in a plain Node CLI (child_process.spawn).
  */
-import { getProvider, providers, type CurlSpec, type ParsedSearch, type Provider, type SearchHit } from "./providers.js";
-import { resolveRuntime, type Runtime, type WebSearchConfig } from "./config.js";
+import { getProvider, providers, type CurlSpec, type ParsedSearch, type Provider, type SearchHit } from "./providers.ts";
+import { resolveRuntime, type Runtime, type WebSearchConfig } from "./config.ts";
 
 export interface ExecResult {
 	stdout: string;
@@ -265,9 +265,10 @@ export function markedDomainOrder(list: Candidate[]): Candidate[] {
 	return [...renderer, ...bypass, ...rest];
 }
 
-function candidates(config: WebSearchConfig, capability: "search" | "fetch"): Candidate[] {
+async function candidates(config: WebSearchConfig, capability: "search" | "fetch"): Promise<Candidate[]> {
+	const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
 	return providers
-		.map((provider) => ({ provider, runtime: resolveRuntime(provider.id, config) }))
+		.map((provider, index) => ({ provider, runtime: runtimes[index] }))
 		.filter(({ provider, runtime }) => runtime.enabled && provider.capabilities[capability] && provider.configured(runtime))
 		.sort(
 			(a, b) =>
@@ -277,11 +278,11 @@ function candidates(config: WebSearchConfig, capability: "search" | "fetch"): Ca
 		);
 }
 
-export function searchCandidates(config: WebSearchConfig): Candidate[] {
+export function searchCandidates(config: WebSearchConfig): Promise<Candidate[]> {
 	return candidates(config, "search");
 }
 
-export function fetchCandidates(config: WebSearchConfig): Candidate[] {
+export function fetchCandidates(config: WebSearchConfig): Promise<Candidate[]> {
 	return candidates(config, "fetch");
 }
 

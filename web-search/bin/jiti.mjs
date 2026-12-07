@@ -2,52 +2,31 @@
  * Loads this package's TypeScript sources (providers/config/client/tools) from the plain-Node
  * entry points (bin/websearch.mjs, mcp-server.mjs) through jiti.
  *
- * jiti is this package's only runtime dependency, but when pi runs the package from a source
- * checkout nothing installs it locally. pi's own install tree ships jiti, so fall back to it,
- * located through the environment pi's launcher exports.
+ * jiti is this package's declared dependency and the only lookup performed here. It stays
+ * necessary: the MCP server's `bin` is installed under node_modules, where Node refuses to strip
+ * TypeScript types, so the sources must be compiled by jiti. There is no fallback to another
+ * package's dependencies — an installed package has its own node_modules next to it, and a source
+ * checkout gets jiti from `npm install`.
  */
-import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
-import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 
-/** Directories whose dependency trees are searched for jiti, in order. */
-function piInstallDirs() {
-	const dirs = [process.env.PI_PACKAGE_DIR, process.env.PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT];
-	const root = process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), ".pi", "agent", "install");
-	let version;
-	try {
-		version = readFileSync(join(root, "current-version"), "utf8").trim();
-	} catch {
-		/* fall through: the release dir is simply not searched */
-	}
-	if (version && existsSync(join(root, "releases", version))) dirs.push(join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent"));
-	return dirs.filter(Boolean);
-}
-
-/** Absolute path of jiti, or undefined when it is installed nowhere this process can see. */
+/** Absolute path of the declared jiti dependency, or undefined when it is not installed here. */
 export function resolveJiti() {
 	try {
 		return require.resolve("jiti");
 	} catch {
-		/* fall through */
+		return undefined;
 	}
-	for (const dir of piInstallDirs()) {
-		try {
-			return require.resolve("jiti", { paths: [dir] });
-		} catch {
-			/* try the next one */
-		}
-	}
-	return undefined;
 }
 
 /** createJiti() bound to the resolved jiti, or a throw with an actionable message. */
 export function loadSourceJiti(url) {
 	const jitiPath = resolveJiti();
-	if (!jitiPath) throw new Error("jiti is required to run this package from source. Install it with: npm install jiti");
+	if (!jitiPath) {
+		throw new Error("jiti is required to load this package's TypeScript sources. Install it with: npm i jiti");
+	}
 	const { createJiti } = require(jitiPath);
 	return createJiti(url);
 }

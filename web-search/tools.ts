@@ -5,7 +5,7 @@
  * expose the same parameters, defaults and error text. The schemas are plain JSON Schema
  * objects (MCP needs JSON on the wire); index.ts wraps them with Type.Unsafe for pi.
  */
-import { providers, type SearchHit } from "./providers.js";
+import { providers, type SearchHit } from "./providers.ts";
 import {
 	challengeOrder,
 	classifyFailure,
@@ -21,8 +21,8 @@ import {
 	truncate,
 	type Attempt,
 	type ExecFn,
-} from "./client.js";
-import { GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH, loadConfig, resolveRuntime } from "./config.js";
+} from "./client.ts";
+import { GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH, loadConfig, resolveRuntime } from "./config.ts";
 
 export const PROVIDER_IDS = ["auto", "firecrawl", "brave", "exa", "tavily", "brightdata", "anysearch", "browser"] as const;
 export const DEFAULT_TIMEOUT_MS = 60_000;
@@ -151,9 +151,9 @@ export async function runWebSearch(session: ToolSession, params: WebSearchParams
 	if (requested !== "auto") {
 		const provider = getProvider(requested);
 		if (!provider) throw new Error(`Unknown provider "${requested}". Known: ${providers.map((p) => p.id).join(", ")}`);
-		candidates = [{ provider, runtime: resolveRuntime(provider.id, config) }];
+		candidates = [{ provider, runtime: await resolveRuntime(provider.id, config) }];
 	} else {
-		candidates = searchCandidates(config);
+		candidates = await searchCandidates(config);
 	}
 	if (candidates.length === 0) {
 		throw new Error(
@@ -216,9 +216,9 @@ export async function runWebFetch(session: ToolSession, params: WebFetchParams):
 		const provider = getProvider(requested);
 		if (!provider) throw new Error(`Unknown provider "${requested}".`);
 		if (!provider.capabilities.fetch) throw new Error(`${provider.label} does not support content extraction.`);
-		candidates = [{ provider, runtime: resolveRuntime(provider.id, config) }];
+		candidates = [{ provider, runtime: await resolveRuntime(provider.id, config) }];
 	} else {
-		candidates = fetchCandidates(config);
+		candidates = await fetchCandidates(config);
 	}
 	if (candidates.length === 0) throw new Error("No provider with extraction support is configured. Run /websearch help.");
 
@@ -282,8 +282,8 @@ export async function runWebProviders(session: ToolSession, params: WebProviders
 	const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
 	if (params.action === "list") {
-		// 一次算好：每多调一次 resolveRuntime 就多一遍 keyring 查寻（无 key 机器上每次最长 5 s）。
-		const runtimes = providers.map((provider) => resolveRuntime(provider.id, config));
+		// 一次并发算好：keyring 查寻是异步的，但每多调一次 resolveRuntime 就多一遍查寻。
+		const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
 		const lines = providers.map((provider, index) => providerSummary(provider, runtimes[index]));
 		const defaults = `default provider: ${config.defaultProvider ?? "auto"}\nenv file (recommended): ${GLOBAL_ENV_PATH}\njson config (optional):   ${GLOBAL_CONFIG_PATH}`;
 		return {
@@ -303,7 +303,7 @@ export async function runWebProviders(session: ToolSession, params: WebProviders
 	const results: string[] = [];
 	for (const provider of targets) {
 		if (signal?.aborted) throw new Error("Cancelled");
-		const runtime = resolveRuntime(provider.id, config);
+		const runtime = await resolveRuntime(provider.id, config);
 		if (!provider.configured(runtime)) {
 			results.push(`✗ ${provider.id}: not configured — needs ${provider.requirement(runtime) ?? "credentials"}`);
 			continue;

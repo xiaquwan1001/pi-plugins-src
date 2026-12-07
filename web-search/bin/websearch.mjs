@@ -17,16 +17,22 @@ import { loadSourceJiti } from "./jiti.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, "..");
 
+/** 统一退出码（与 mailbox-send / wechat 同口径）：0 = 成功（正常返回）。 */
+const EXIT_USAGE = 2; // 用法错误：未知命令/provider、缺参数
+const EXIT_PRECOND = 3; // 前置不满足：没有可用 provider、缺 key/zone
+const EXIT_ENV = 4; // 环境不可用：jiti 缺失、网络不可用、全部后端失败
+const EXIT_CONFIG = 78; // 配置非法：JSON 配置文件解析失败
+
 let jiti;
 try {
 	jiti = loadSourceJiti(import.meta.url);
 } catch (error) {
 	console.error(`websearch: ${error.message}`);
-	process.exit(1);
+	process.exit(EXIT_ENV);
 }
 
 const { getProvider, providers } = await jiti.import(join(SRC, "providers.ts"));
-const { loadConfig, resolveRuntime, saveCredential, setDefaultProvider, GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH } = await jiti.import(join(SRC, "config.ts"));
+const { loadConfig, resolveRuntime, saveCredential, setDefaultProvider, invalidConfigFiles, GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH } = await jiti.import(join(SRC, "config.ts"));
 const { fetchCandidates, fetchOnce, formatHits, providerSummary, searchCandidates, searchOnce, truncate } = await jiti.import(join(SRC, "client.ts"));
 
 function parseArgs(argv) {
@@ -50,16 +56,19 @@ function parseArgs(argv) {
 
 const { positional, flags } = parseArgs(process.argv.slice(2));
 const command = (positional[0] ?? "providers").toLowerCase();
-const config = loadConfig(process.cwd());
+const CWD = process.cwd();
+const brokenConfig = invalidConfigFiles(CWD);
+if (brokenConfig.length > 0) {
+	console.error(`websearch: invalid JSON config: ${brokenConfig.join(", ")}\nFix or remove the file; see ${GLOBAL_ENV_PATH} for the env-file alternative.`);
+	process.exit(EXIT_CONFIG);
+}
+const config = loadConfig(CWD);
 const timeoutMs = config.timeoutMs ?? 60_000;
 const maxContentChars = config.maxContentChars ?? 20_000;
 
-/** 退出码约定（与 mailbox-send 同风格）：0 成功；1 运行期失败（网络/凭据/全部后端失败）；2 用法错误。 */
-const EXIT_ERROR = 1;
-const EXIT_USAGE = 2;
-
-function printProviders() {
-	for (const provider of providers) console.log(providerSummary(provider, resolveRuntime(provider.id, config)));
+async function printProviders() {
+	const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
+	for (const [index, provider] of providers.entries()) console.log(providerSummary(provider, runtimes[index]));
 	console.log(`\ndefault:  ${config.defaultProvider ?? "auto"}\nenv file: ${GLOBAL_ENV_PATH}\njson:     ${GLOBAL_CONFIG_PATH}`);
 }
 
@@ -70,7 +79,7 @@ async function runTest(only) {
 		process.exit(EXIT_USAGE);
 	}
 	for (const provider of targets) {
-		const runtime = resolveRuntime(provider.id, config);
+		const runtime = await resolveRuntime(provider.id, config);
 		if (!provider.configured(runtime)) {
 			console.log(`✗ ${provider.id}: not configured — needs ${provider.requirement(runtime) ?? "credentials"}`);
 			continue;
@@ -100,13 +109,13 @@ async function runSearch(query, flags) {
 			console.error(`Unknown provider "${requested}".`);
 			process.exit(EXIT_USAGE);
 		}
-		candidates = [{ provider, runtime: resolveRuntime(provider.id, config) }];
+		candidates = [{ provider, runtime: await resolveRuntime(provider.id, config) }];
 	} else {
-		candidates = searchCandidates(config);
+		candidates = await searchCandidates(config);
 	}
 	if (candidates.length === 0) {
 		console.error(`No provider configured. Set a key in ${GLOBAL_CONFIG_PATH} or use env vars.`);
-		process.exit(EXIT_ERROR);
+		process.exit(EXIT_PRECOND);
 	}
 
 	const attempts = [];
@@ -126,13 +135,13 @@ async function runSearch(query, flags) {
 		}
 	}
 	console.error(`All providers failed:\n${attempts.map((a) => `- ${a}`).join("\n")}`);
-	process.exit(EXIT_ERROR);
+	process.exit(EXIT_ENV);
 }
 
 async function runFetch(url, flags) {
 	if (!/^https?:\/\//i.test(url)) {
 		console.error(`fetch expects an absolute http(s) URL, got: ${url}`);
-		process.exit(EXIT_ERROR);
+		process.exit(EXIT_USAGE);
 	}
 	const requested = String(flags.provider ?? config.defaultProvider ?? "auto").toLowerCase();
 	let candidates;
@@ -144,15 +153,15 @@ async function runFetch(url, flags) {
 		}
 		if (!provider.capabilities.fetch) {
 			console.error(`${provider.label} does not support content extraction.`);
-			process.exit(EXIT_ERROR);
+			process.exit(EXIT_USAGE);
 		}
-		candidates = [{ provider, runtime: resolveRuntime(provider.id, config) }];
+		candidates = [{ provider, runtime: await resolveRuntime(provider.id, config) }];
 	} else {
-		candidates = fetchCandidates(config);
+		candidates = await fetchCandidates(config);
 	}
 	if (candidates.length === 0) {
 		console.error("No provider with extraction support is configured.");
-		process.exit(EXIT_ERROR);
+		process.exit(EXIT_PRECOND);
 	}
 	const attempts = [];
 	for (const candidate of candidates) {
@@ -168,7 +177,7 @@ async function runFetch(url, flags) {
 		}
 	}
 	console.error(`All providers failed to fetch ${url}:\n${attempts.map((a) => `- ${a}`).join("\n")}`);
-	process.exit(EXIT_ERROR);
+	process.exit(EXIT_ENV);
 }
 
 function help() {
@@ -187,10 +196,10 @@ Env file:  ${GLOBAL_ENV_PATH}
 JSON:      ${GLOBAL_CONFIG_PATH}
 Env keys:  FIRECRAWL_API_KEY, BRAVE_API_KEY, EXA_API_KEY, TAVILY_API_KEY, BRIGHTDATA_API_KEY+BRIGHTDATA_ZONE, ANYSEARCH_API_KEY
 
-Exit codes: 0 ok / 1 runtime failure (network, credentials, all providers failed) / 2 usage error`);
+Exit codes: 0 ok / 2 usage / 3 precondition (no provider or missing key) / 4 environment (network down, all backends failed) / 78 invalid config`);
 }
 
-if (command === "providers") printProviders();
+if (command === "providers") await printProviders();
 else if (command === "test") await runTest(positional[1]?.toLowerCase());
 else if (command === "search") {
 	if (!positional[1]) {
@@ -211,7 +220,7 @@ else if (command === "search") {
 		console.error("Usage: websearch key <provider> <key>");
 		process.exit(EXIT_USAGE);
 	}
-	const saved = saveCredential(providerId, "key", key);
+	const saved = await saveCredential(providerId, "key", key);
 	console.log(`Saved ${saved.varName} to ${saved.path}`);
 } else if (command === "default") {
 	const providerId = positional[1]?.toLowerCase();

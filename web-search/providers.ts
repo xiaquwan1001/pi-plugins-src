@@ -14,7 +14,7 @@
  *   brightdata POST https://api.brightdata.com/request
  *   anysearch  POST https://api.anysearch.com/v1/search
  */
-import type { Runtime } from "./config.js";
+import type { Runtime } from "./config.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
