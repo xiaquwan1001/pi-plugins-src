@@ -65,11 +65,14 @@ pi install npm:pi-session-integrity    # npm latest = 0.2.0；本机是从 ~/.pi
 ## 命令
 
 ```text
-/session-guard                 当前会话的保护状态（影子/快照/上次同步）
-/session-guard-check           立即自检：尾行修复 + 追平 + 坏行统计
-/session-guard-restore         从影子/快照重建当前会话（默认写新文件，打印 `pi --session` 用法）
-/session-guard-audit           离线扫全库，列损坏/可恢复清单（只读；正在写的文件单独算 writing）
+/session-integrity             当前会话的保护状态（影子/快照/上次同步）
+/session-integrity-check       立即自检：尾行修复 + 追平 + 坏行统计
+/session-integrity-restore     从影子/快照重建当前会话（默认写新文件，打印 `pi --session` 用法）
+/session-integrity-audit       离线扫全库，列损坏/可恢复清单（只读；正在写的文件单独算 writing）
+/session-integrity-prune       盘点影子库（只读）：孤儿影子、占用大小
 ```
+
+`/session-guard*` 是改名前的别名，仍然可用（四个命令同名同行为）。
 
 CLI（不需要 pi 在跑）：
 
@@ -82,6 +85,7 @@ pi-session-integrity baseline [--root <dir>] [--quiet]   # 给整个会话库建
 pi-session-integrity repair <session>                       # 先落证，再截掉不完整尾行
 pi-session-integrity salvage <session> [--write]            # 抢救「崩溃半行粘连」，默认 dry-run
 pi-session-integrity restore <session> [--out <path>] [--in-place]
+pi-session-integrity prune [--delete-orphan-days 30] [--root <dir>]   # 盘点/清理孤儿影子（默认 dry-run）
 # 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
 ```
 
@@ -106,6 +110,16 @@ pi-session-integrity baseline        # 本机实测：4533 个会话 / 2.3 GB / 
 ```
 
 只读原文件、只写 `<agentDir>/session-history/`；同一命令重复跑是幂等的（第二次 `appendedBytes = 0`）。
+
+## 影子库占用与 `prune`
+
+影子是原文件的完整镜像（本机 4533 个会话 ≈ 2.3 GB）。原始会话被删除后，影子仍留着那份历史 ——
+它是**最后一份拷贝**，所以默认只报告、不删：
+
+```bash
+pi-session-integrity prune                              # 只报告（孤儿几个、占多少）
+pi-session-integrity prune --delete-orphan-days 30      # 显式删「原会话已消失且 30 天没更新」的
+```
 
 ## 冻结面（外部消费者契约，`CORE_API_VERSION = 1`）
 
@@ -157,6 +171,6 @@ ln -s ~/pi-plugins/pi-session-integrity/bin/pi-session-integrity.mjs ~/.pi/agent
 | `PI_SESSION_GUARD` | 开 | `off` 全关 |
 | `PI_SESSION_GUARD_SYNC_MS` | `30000` | 定时追平间隔；`0` = 只在轮次边界同步 |
 | `PI_SESSION_GUARD_SCAN_MB` | `32` | 启动时完整度扫描上限（大文件只扫前段） |
-| `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 「刚被写过」阈值：新于此的尾半行/整份替换一律不动（防吃活进程的写入） |
+
 | `PI_SESSION_GUARD_SNAPSHOT_KEEP` | `20` | 每把影子保留的快照个数 |
 | `PI_SESSION_GUARD_DEBUG=1` | — | 事件流水（`PI_SESSION_GUARD_DEBUG_LOG`，默认 `/tmp/pi-session-integrity-debug.log`） |

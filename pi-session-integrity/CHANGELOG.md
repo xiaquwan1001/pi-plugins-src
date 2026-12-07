@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.3.0 — 2026-12-07
+
+- 命令正名 `/session-integrity*`（`-check` / `-restore` / `-audit` / `-prune`），`/session-guard*` 保留为别名。
+- 环境变量正名 `PI_SESSION_INTEGRITY_*`；`PI_SESSION_GUARD_*` 仍被接受（新前缀优先）。
+- 新增 `pruneShadows()` / CLI `prune`：盘点影子库，孤儿影子（原会话已删）默认只报告，显式 `--delete-orphan-days N` 才删。
+
 ## 0.2.0 — 2026-12-07
 
 - `baseline`：给整个已有会话库一次性建影子（只读原文件；本机 4533 个 / 2.3 GB / 4.3 s，幂等）。

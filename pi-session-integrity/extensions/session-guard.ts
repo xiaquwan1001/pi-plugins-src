@@ -15,10 +15,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import {
   auditSessions,
   enabled,
+  envValue,
   inspect,
   listSnapshots,
   repairTail,
   restore,
+  pruneShadows,
   salvageFile,
   shadowDir,
   shadowPath,
@@ -238,75 +240,103 @@ export default function sessionGuard(pi: ExtensionAPI) {
     return parts.join("\n");
   };
 
-  pi.registerCommand("session-guard", {
-    description: "查看会话历史保护状态（影子/快照/上次同步）",
-    handler: async (_args, ctx) => notify(ctx, statusText(ctx), "info"),
-  });
-
-  pi.registerCommand("session-guard-check", {
-    description: "立即自检当前会话：尾部修复 + 影子追平 + 损坏行统计",
-    handler: async (_args, ctx) => {
-      const file = ctx.sessionManager.getSessionFile() ?? null;
-      if (!file) return notify(ctx, "🛟 当前会话不落盘（--no-session）。", "info");
-      selfCheck(ctx, "manual");
-      const info = inspect(file, { maxScanBytes: SCAN_MB * 1024 * 1024 });
-      if (info.missing) return notify(ctx, "🛟 会话文件不在了（可能刚被删除/替换）。", "warning");
-      notify(
-        ctx,
-        `🛟 自检：${info.size ?? 0} 字节 / ${info.lines ?? 0} 行；坏行 ${info.badLines ?? 0}${
-          info.salvageable ? `（可抢救 ${info.salvageable}）` : ""
-        }，NUL 行 ${info.nulLines ?? 0}，尾行${info.tailPartial ? "不完整（已尝试修复）" : "完整"}${
-          info.truncatedScan ? "（大文件只扫了前段）" : ""
-        }。`,
-        info.badLines || info.nulLines ? "warning" : "info",
-      );
+  // 命令名：`/session-integrity*` 是正名，`/session-guard*` 保留为别名（改名前的肌肉记忆）。
+  const commands: Array<{ names: string[]; description: string; handler: (args: string, ctx: ExtensionContext) => Promise<void> }> = [
+    {
+      names: ["session-integrity", "session-guard"],
+      description: "查看会话历史保护状态（影子/快照/上次同步）",
+      handler: async (_args, ctx) => notify(ctx, statusText(ctx), "info"),
     },
-  });
-
-  pi.registerCommand("session-guard-restore", {
-    description: "从影子/快照重建当前会话（默认写到新文件，不动原文件）",
-    handler: async (args, ctx) => {
-      const file = ctx.sessionManager.getSessionFile() ?? null;
-      if (!file) return notify(ctx, "🛟 当前会话不落盘（--no-session），没有可恢复的历史。", "info");
-      syncNow(ctx, "restore:pre");
-      const inPlace = /\B--in-place\b/.test(` ${args} `);
-      const result = restore(file, { inPlace });
-      if (!result.out) {
-        return notify(
+    {
+      names: ["session-integrity-check", "session-guard-check"],
+      description: "立即自检当前会话：尾部修复 + 影子追平 + 损坏行统计",
+      handler: async (_args, ctx) => {
+        const file = ctx.sessionManager.getSessionFile() ?? null;
+        if (!file) return notify(ctx, "🛟 当前会话不落盘（--no-session）。", "info");
+        selfCheck(ctx, "manual");
+        const info = inspect(file, { maxScanBytes: SCAN_MB * 1024 * 1024 });
+        if (info.missing) return notify(ctx, "🛟 会话文件不在了（可能刚被删除/替换）。", "warning");
+        notify(
           ctx,
-          `🛟 没有可恢复的内容：影子/快照都不存在或为空（条目 0，丢弃 ${result.dropped}）。先跑 /session-guard-check 建立影子。`,
-          "warning",
+          `🛟 自检：${info.size ?? 0} 字节 / ${info.lines ?? 0} 行；坏行 ${info.badLines ?? 0}${
+            info.salvageable ? `（可抢救 ${info.salvageable}）` : ""
+          }，NUL 行 ${info.nulLines ?? 0}，尾行${
+            info.tailPartial ? (info.tailFresh ? "不完整（活进程正在写，不动）" : "不完整（已尝试修复）") : "完整"
+          }${info.truncatedScan ? "（大文件只扫了前段）" : ""}。`,
+          info.badLines || info.nulLines ? "warning" : "info",
         );
-      }
-      const how = inPlace
-        ? `已原地写回（备份 ${result.backup ?? "无"}）；当前进程内存里的会话不会自动刷新，用完这一轮请 /resume 或重开。`
-        : `已写到新文件：${result.out}\n用 \`pi --session ${result.out}\` 打开；需要原地覆盖再用 --in-place。`;
-      notify(
-        ctx,
-        `🛟 恢复完成：${result.entries} 条（抢救 ${result.salvaged} 行、丢弃 ${result.dropped} 行、去重 ${result.duplicates} 条、悬空父节点 ${
-          result.danglingParents
-        }，来源 ${result.sources.length} 个）。\n${how}`,
-        result.dropped > 0 ? "warning" : "info",
-      );
+      },
     },
-  });
-
-  pi.registerCommand("session-guard-audit", {
-    description: "离线扫全部会话文件，列出损坏/可恢复清单（只读，不动任何文件）",
-    handler: async (_args, ctx) => {
-      notify(ctx, "🛟 正在扫描会话库（只读，大库要几秒）…", "info");
-      const report = auditSessions({});
-      const lines = report.rows
-        .slice(0, 8)
-        .map((row) => `  · ${path.basename(row.file)} — NUL ${row.nulLines} / 坏行 ${row.badLines}${row.tailPartial ? " / 尾半行" : ""}${row.recoverable ? "（可恢复）" : ""}`);
-      if (report.rows.length > 8) lines.push(`  … 另有 ${report.rows.length - 8} 个`);
-      notify(
-        ctx,
-        `🛟 扫描 ${report.scanned} 个会话：损坏 ${report.damaged}，正在写 ${report.writing}，有影子 ${report.restorable}（可重建现存条目）。${
-          lines.length ? `\n${lines.join("\n")}` : ""
-        }\n逐个恢复用：pi-session-integrity restore <session.jsonl>`,
-        report.damaged ? "warning" : "info",
-      );
+    {
+      names: ["session-integrity-restore", "session-guard-restore"],
+      description: "从影子/快照重建当前会话（默认写到新文件，不动原文件）",
+      handler: async (args, ctx) => {
+        const file = ctx.sessionManager.getSessionFile() ?? null;
+        if (!file) return notify(ctx, "🛟 当前会话不落盘（--no-session），没有可恢复的历史。", "info");
+        syncNow(ctx, "restore:pre");
+        const inPlace = /\B--in-place\b/.test(` ${args} `);
+        const result = restore(file, { inPlace });
+        if (!result.out) {
+          return notify(
+            ctx,
+            `🛟 没有可恢复的内容：影子/快照都不存在或为空（条目 0，丢弃 ${result.dropped}）。先跑 /session-integrity-check 建立影子。`,
+            "warning",
+          );
+        }
+        const how = inPlace
+          ? `已原地写回（备份 ${result.backup ?? "无"}）；当前进程内存里的会话不会自动刷新，用完这一轮请 /resume 或重开。`
+          : `已写到新文件：${result.out}\n用 \`pi --session ${result.out}\` 打开；需要原地覆盖再用 --in-place。`;
+        notify(
+          ctx,
+          `🛟 恢复完成：${result.entries} 条（抢救 ${result.salvaged} 行、丢弃 ${result.dropped} 行、去重 ${result.duplicates} 条、悬空父节点 ${
+            result.danglingParents
+          }，来源 ${result.sources.length} 个）。\n${how}`,
+          result.dropped > 0 ? "warning" : "info",
+        );
+      },
     },
-  });
+    {
+      names: ["session-integrity-audit", "session-guard-audit"],
+      description: "离线扫全部会话文件，列出损坏/可恢复清单（只读，不动任何文件）",
+      handler: async (_args, ctx) => {
+        notify(ctx, "🛟 正在扫描会话库（只读，大库要几秒）…", "info");
+        const report = auditSessions({});
+        const lines = report.rows
+          .slice(0, 8)
+          .map(
+            (row) =>
+              `  · ${path.basename(row.file)} — NUL ${row.nulLines} / 坏行 ${row.badLines}${
+                row.writing ? " / 正在写" : row.tailPartial ? " / 尾半行" : ""
+              }${row.recoverable ? "（有影子）" : ""}`,
+          );
+        if (report.rows.length > 8) lines.push(`  … 另有 ${report.rows.length - 8} 个`);
+        notify(
+          ctx,
+          `🛟 扫描 ${report.scanned} 个会话：损坏 ${report.damaged}，正在写 ${report.writing}，有影子 ${report.restorable}（可重建现存条目）。${
+            lines.length ? `\n${lines.join("\n")}` : ""
+          }\n逐个恢复用：pi-session-integrity restore <session.jsonl>`,
+          report.damaged ? "warning" : "info",
+        );
+      },
+    },
+    {
+      names: ["session-integrity-prune"],
+      description: "盘点影子库（只读）：原始会话已消失的孤儿影子、占用大小",
+      handler: async (_args, ctx) => {
+        const report = pruneShadows({});
+        notify(
+          ctx,
+          `🛟 影子 ${report.scanned} 个 / ${(report.bytes / 1024 / 1024 / 1024).toFixed(2)} GB；孤儿 ${report.orphan} 个（${
+            (report.orphanBytes / 1024 / 1024).toFixed(1)
+          } MB，原会话已不存在）。清理走离线：\`pi-session-integrity prune --delete-orphan-days 30\``,
+          "info",
+        );
+      },
+    },
+  ];
+  for (const command of commands) {
+    for (const name of command.names) {
+      pi.registerCommand(name, { description: command.description, handler: command.handler });
+    }
+  }
 }

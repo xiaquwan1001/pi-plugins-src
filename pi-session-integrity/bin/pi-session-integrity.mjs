@@ -19,6 +19,7 @@ import {
   listSnapshots,
   readMeta,
   repairTail,
+  pruneShadows,
   restore,
   salvageFile,
   syncAll,
@@ -142,6 +143,22 @@ switch (cmd) {
     process.exitCode = report.failed ? 1 : 0;
     break;
   }
+  case "prune": {
+    const days = Number(flags.get("delete-orphan-days") ?? flags.get("older-than") ?? 0) || 0;
+    const report = pruneShadows({ ...opts, deleteOrphanDays: days });
+    if (flags.get("json")) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `影子目录 ${fmt(report.scanned)} 个 / ${(report.bytes / 1024 / 1024 / 1024).toFixed(2)} GB：` +
+          `原始会话已不存在 ${fmt(report.orphan)} 个（${(report.orphanBytes / 1024 / 1024).toFixed(1)} MB）` +
+          `${days ? `，删除 ${fmt(report.removed)} 个（${(report.removedBytes / 1024 / 1024).toFixed(1)} MB）` : "（dry-run：加 --delete-orphan-days N 才删）"}`,
+      );
+      for (const row of report.rows.slice(0, 10)) console.log(`  · ${row.dir} — ${row.ageDays}d ${row.action}`);
+    }
+    process.exitCode = 0;
+    break;
+  }
   case "salvage": {
     const file = needSession();
     const write = Boolean(flags.get("write"));
@@ -193,6 +210,7 @@ switch (cmd) {
         "  baseline [--root <dir>] [--quiet] 给整个会话库建基线（只读原文件、只写影子）",
         "  repair <session>                 先把孤儿尾字节落证，再截到最后一个完整行",
         "  salvage <session> [--write]      离线抢救「崩溃半行粘连」的条目（默认 dry-run）",
+        "  prune [--delete-orphan-days N]   盘点影子库；原会话已消失的孤儿影子可显式清理（默认 dry-run）",
         "  restore <session> [--out p] [--in-place]  从影子/快照重建",
         "",
         "公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）",

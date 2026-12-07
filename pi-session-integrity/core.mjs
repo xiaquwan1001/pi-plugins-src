@@ -36,14 +36,27 @@ export const DEFAULT_SCAN_CAP = 32 * 1024 * 1024;
 /** 尾行判定读的窗口。 */
 const TAIL_WINDOW = 1024 * 1024;
 /** 尾行「新鲜度」阈值：mtime 比这更近 ⇒ 认为是活进程正在写，不是崩溃残骸（绝不动它）。 */
-export const FRESH_TAIL_MS = Number(process.env.PI_SESSION_INTEGRITY_FRESH_MS ?? 5000);
+export const FRESH_TAIL_MS = Number(
+  process.env.PI_SESSION_INTEGRITY_FRESH_MS ?? process.env.PI_SESSION_GUARD_FRESH_MS ?? 5000,
+);
 /** 每把影子的快照保留个数（超过删最旧；0 = 不删）。 */
-const SNAPSHOT_KEEP = Number(process.env.PI_SESSION_GUARD_SNAPSHOT_KEEP ?? 20);
+const SNAPSHOT_KEEP = Number(
+  process.env.PI_SESSION_INTEGRITY_SNAPSHOT_KEEP ?? process.env.PI_SESSION_GUARD_SNAPSHOT_KEEP ?? 20,
+);
 
 // ---------------------------------------------------------------- 路径与开关
 
+/** 环境变量取值：`PI_SESSION_INTEGRITY_*` 为准，`PI_SESSION_GUARD_*` 作兼容别名（改名前的旧名）。 */
+export function envValue(suffix, fallback, env = process.env) {
+  const next = env[`PI_SESSION_INTEGRITY_${suffix}`];
+  if (next !== undefined && String(next).trim() !== "") return String(next).trim();
+  const legacy = env[`PI_SESSION_GUARD_${suffix}`];
+  if (legacy !== undefined && String(legacy).trim() !== "") return String(legacy).trim();
+  return fallback;
+}
+
 export function enabled(env = process.env) {
-  return String(env.PI_SESSION_GUARD ?? "").trim().toLowerCase() !== "off";
+  return envValue("OFF", "on", env).toLowerCase() !== "off";
 }
 
 export function resolveAgentDir(agentDir) {
@@ -693,6 +706,66 @@ export function syncAll(opts = {}) {
     }
   }
   return { root, scanned, baselined, appended, appendedBytes, failed, skipped, bytes, rows };
+}
+
+/**
+ * 盘点/清理影子库。默认**只报告**：删影子等于删掉某段历史的最后一份拷贝，必须显式点名。
+ * `deleteOrphanDays: N` 才真删「原始会话文件已不存在、且影子 N 天没更新」的目录。
+ * @returns {{scanned:number,orphan:number,orphanBytes:number,bytes:number,removed:number,removedBytes:number,rows:Array}}
+ */
+export function pruneShadows(opts = {}) {
+  const root = historyRoot(opts);
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  } catch {
+    return { root, scanned: 0, orphan: 0, orphanBytes: 0, bytes: 0, removed: 0, removedBytes: 0, rows: [] };
+  }
+  const dayMs = 24 * 60 * 60 * 1000;
+  const olderThanMs = (opts.deleteOrphanDays ?? 0) * dayMs;
+  const now = Date.now();
+  let scanned = 0;
+  let orphan = 0;
+  let orphanBytes = 0;
+  let bytes = 0;
+  let removed = 0;
+  let removedBytes = 0;
+  const rows = [];
+  for (const entry of dirs) {
+    scanned += 1;
+    const dir = path.join(root, entry.name);
+    const meta = readMeta(dir);
+    let size = 0;
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      try {
+        const st = fs.statSync(full);
+        size += st.isFile() ? st.size : 0;
+      } catch {
+        /* 统计不是关键路径 */
+      }
+    }
+    bytes += size;
+    const sourceExists = meta?.sessionFile ? fs.existsSync(meta.sessionFile) : false;
+    if (sourceExists) continue;
+    orphan += 1;
+    orphanBytes += size;
+    const updatedAt = Date.parse(meta?.updatedAt ?? "") || fs.statSync(dir).mtimeMs;
+    const ageDays = Math.round((now - updatedAt) / dayMs);
+    let action = "keep";
+    if (olderThanMs > 0 && now - updatedAt >= olderThanMs) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        removed += 1;
+        removedBytes += size;
+        action = "removed";
+      } catch {
+        action = "error";
+      }
+    }
+    if (rows.length < 50) rows.push({ dir, size, ageDays, sessionFile: meta?.sessionFile ?? null, action });
+  }
+  return { root, scanned, orphan, orphanBytes, bytes, removed, removedBytes, rows };
 }
 
 /** 扫一个会话根目录（默认 `<agentDir>/sessions`）下所有会话文件，出损坏清单。 */

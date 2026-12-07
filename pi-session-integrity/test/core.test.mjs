@@ -7,12 +7,14 @@ import test from "node:test";
 import zlib from "node:zlib";
 import {
   auditSessions,
+  envValue,
   inspect,
   listSnapshots,
   readMeta,
   repairTail,
   restore,
   shadowDir,
+  pruneShadows,
   shadowPath,
   sync,
   syncAll,
@@ -303,4 +305,39 @@ test("auditSessions：活进程正在写（新鲜尾半行）算 writing，不�
   const aged = auditSessions({ root: path.join(root, "sessions"), agentDir });
   assert.equal(aged.damaged, 1);
   assert.equal(aged.writing, 0);
+});
+
+test("pruneShadows：默认只报告孤儿影子，不删", () => {
+  const { root, file, agentDir } = makeSession({ entries: 1 });
+  sync(file, { agentDir });
+  const gone = path.join(path.dirname(file), "gone.jsonl");
+  fs.writeFileSync(gone, fs.readFileSync(file));
+  sync(gone, { agentDir });
+  fs.unlinkSync(gone);
+
+  const dry = pruneShadows({ agentDir });
+  assert.equal(dry.scanned, 2);
+  assert.equal(dry.orphan, 1);
+  assert.equal(dry.removed, 0);
+  assert.ok(fs.existsSync(shadowPath(gone, { agentDir })), "dry-run 不许删影子");
+
+  // 把孤儿影子的 meta 拨回 30 天前，再按 30 天删（判据确定，不靠计时）
+  const metaFile = path.join(shadowDir(gone, { agentDir }), "meta.json");
+  const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  meta.updatedAt = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+  fs.writeFileSync(metaFile, JSON.stringify(meta));
+  const pruned = pruneShadows({ agentDir, deleteOrphanDays: 30 });
+  assert.equal(pruned.removed, 1);
+  assert.equal(fs.existsSync(shadowPath(gone, { agentDir })), false);
+  assert.ok(fs.existsSync(shadowPath(file, { agentDir })), "活会话的影子不许动");
+});
+
+test("envValue：新前缀优先，旧前缀作别名", () => {
+  assert.equal(envValue("SYNC_MS", "30000", {}), "30000");
+  assert.equal(envValue("SYNC_MS", "30000", { PI_SESSION_GUARD_SYNC_MS: "1000" }), "1000");
+  assert.equal(
+    envValue("SYNC_MS", "30000", { PI_SESSION_GUARD_SYNC_MS: "1000", PI_SESSION_INTEGRITY_SYNC_MS: "2000" }),
+    "2000",
+  );
+  assert.equal(envValue("SYNC_MS", "30000", { PI_SESSION_INTEGRITY_SYNC_MS: "  " }), "30000");
 });

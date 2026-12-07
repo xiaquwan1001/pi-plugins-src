@@ -1,6 +1,6 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-07 18:33（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-07 18:37（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
@@ -10,11 +10,11 @@
 | pi-agent-handoff | 428 | 2026-12-07 |
 | pi-wechat-gateway | 53 | 2026-12-07 |
 | pi-context-readout | 27 | 2026-12-07 |
-| pi-file-write-guard | 73 | 2026-12-07 |
+| pi-file-write-guard | 74 | 2026-12-07 |
 | pi-web-search-local | 65 | 2026-12-07 |
 | pi-mailbox | 81 | 2026-12-07 |
 | pi-session-integrity | 0 | — |
-| pi-auto | 184 | 2026-12-07 |
+| pi-auto | 183 | 2026-12-07 |
 | pi-undo | 11 | 2026-12-07 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句；pi-subagents 上游 sessionSwitch 已合入时只读探测+提示，不写别人的安装/env、不再带 Python 补丁
@@ -95,7 +95,7 @@
 |  | 34 | (无标题) | `e3b22e3b-02d5-4037-a74a-2ea4985d7441_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-07 08:50 | 26 | 有多少插件还在调用mailbox？哪些地方值得改用pi原生的消息注入接口？ | `2026-12-07T08-50-08-042Z_01a24fb2-322a-749b-a501-91128b619935.jsonl` |
 
-## pi-session-integrity — 会话历史完整性保护（不持锁、不拦输入）：增量影子副本 + 轮次边界/30s/关停同步、尾行半行修复（先落证再截）、崩溃半行粘连抢救、影子+快照一键恢复、离线全库审计（pi-session-lock / pi-session-follow 2026-12-07 整体退役）
+## pi-session-integrity — 会话历史完整性保护（不持锁、不拦输入）：增量影子副本（`baseline` 全库铺开、`prune` 盘点孤儿影子）；命令 `/session-integrity*`（`/session-guard*` 别名） + 轮次边界/30s/关停同步、尾行半行修复（先落证再截）、崩溃半行粘连抢救、影子+快照一键恢复、离线全库审计（pi-session-lock / pi-session-follow 2026-12-07 整体退役）
 
 （正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-session-integrity && sessfind --all <关键词>` 查）
 
