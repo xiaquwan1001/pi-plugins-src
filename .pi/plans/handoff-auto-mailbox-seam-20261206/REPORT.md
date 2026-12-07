@@ -90,3 +90,15 @@ VERDICT（终验，非产出方）：**APPROVE-WITH-NITS** — 3 条全 CLOSED�
 | 提交 | 855611a · 8c1c49e · 4dda95e · 15ae126 |
 | 发版 | `pi-mailbox@0.6.1` · `pi-auto-unattended@0.12.1`（bump 已提交；**publish 卡 keyring**：`npm-pub whoami` → 「secret-tool 取 token 失败或超时（keyring 锁了？）」rc=1，需用户登录图形会话后 `npm-pub publish`） |
 | 残留 | mailbox 发布物里的 `bin/__pycache__/*.pyc` 已从 `files` 排除（`!bin/__pycache__`）+ 删除本地目录，`npm pack --dry-run` 8 files 无 pyc |
+
+### 第三批（12h 后的实际情况：工单大面积被另一会话超前完成）— 2026-12-07
+
+| 项 | 结果 |
+|---|---|
+| P1（`pi_cleanup` 单次 jq / `pi_today` 日期注入） | **NO-OP**：已由 `855611a` / `8c1c49e` / `15ae126` 闭环，随后 `5548dd7`（pi-auto 1.0 精简）把 `lib.sh` 整体删除 ⇒ 目标面不存在。记录见 `lanes/p1-LANE.md`（零改动） |
+| `deliverAs` 合并保守口径 | 已由 07:40 预约任务完成并发布（`4dda95e` → `pi-mailbox 0.6.1`，`56f7f1f`），见 `lanes/deliveras-LANE.md` |
+| P2-1 `/handoff-new` 每会话一次预算 | **已落地**（`sameSessionHandoffAt()` + `PI_AGENT_HANDOFF_SAME_SESSION_MS` 默认 30 min；tool 与 command 同闸，`replay` 豁免）：`node --test 'pi-agent-handoff/test/*.test.mjs'` **52/52**，含阴性控制。**未提交、未发版**（与另一会话的重构混在同一批脏文件里） |
+| P2-3 requeue 预扣 | 裁定 **B**：认领阶段已跑 `isHandoffFromBeforeReplacement()`，`requeueClaimed()` 再加守卫是不可区分的死代码 ⇒ 只落**不变量回归用例** + CHANGELOG 一行，不改行为（`pi-mailbox` 48/48） |
+| P2-2 打包 `files` 收窄 | **deferred**：`pi-mailbox/package.json` 正被另一会话按 2.0 布局改写。正确口径已核实：显式列 `bin/mailbox-send` + `bin/contract-check.mjs`、**保留 `src`**（`exports["./contract"]` → `./src/contract.ts`），当前 `npm pack --dry-run` = 14 files / 0 `.pyc`（不是工单写的 9→8）。待下一批单开 |
+| 本批 gate | 旧 plan 的 `gate.sh` 已过期（锚点指向已删的 `lib.sh` / `bin/pi-agent-handoff-patch`）；现树另有 ~80 个别人未提交文件 ⇒ `--lane all` 结构性 rc=1。逐条红因分类 + 「只含本 lane 改动的归档树」对照（handoff lane rc=0）见 `lanes/p2-LANE.md` |
+| 现状 | `contract-check` 17/17（C17 已改成「pi-auto 无 tmux/守护进程残留」）；两个包测试 52/52 与 48/48；**未 commit / 未 push / 未发版** |

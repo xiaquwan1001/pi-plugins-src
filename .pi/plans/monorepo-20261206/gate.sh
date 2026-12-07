@@ -159,7 +159,7 @@ locks="$(git ls-files '*/package-lock.json' | head -3 | tr '\n' ' ')"
 [ -z "$locks" ] && ok "A:single-lock" "只有一个根 lock" || bad "A:single-lock" "仍有子包 lock: $locks"
 
 # ---------- D 仓库面
-[ -d .git ] && ok "D:git" "根是 git 仓" || bad "D:git" "根不是 git 仓"
+git rev-parse --git-dir >/dev/null 2>&1 && ok "D:git" "git 仓（worktree 亦可）" || bad "D:git" "根不是 git 仓"
 nested="$(for p in $PKGS; do [ -e "$p/.git" ] && echo "$p"; done)"
 [ -z "$nested" ] && ok "D:no-nested-git" "子目录无嵌套 .git" || bad "D:no-nested-git" "仍有嵌套: $nested"
 dirty_all="$(git status --porcelain | grep -v '^?? archive/pi-\(sessions-index\|undo\)-retired')"
