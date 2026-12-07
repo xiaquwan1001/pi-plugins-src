@@ -14,50 +14,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT" || exit 1
 
-PASS=0; FAIL=0; SKIP=0
-ok(){   printf 'PASS %-34s %s\n' "$1" "${2:-}"; PASS=$((PASS+1)); }
-bad(){  printf 'FAIL %-34s %s\n' "$1" "${2:-}"; FAIL=$((FAIL+1)); }
-skip(){ printf 'SKIP %-34s %s\n' "$1" "${2:-}"; SKIP=$((SKIP+1)); }
-
-# chk <id> <bash snippet>；片段退出 0 = PASS
-chk(){
-  local id="$1"; shift
-  if bash -c "$*" >/tmp/pa07-chk.out 2>&1; then ok "$id"; else bad "$id" "$(tail -2 /tmp/pa07-chk.out | tr '\n' ' ')"; fi
-}
-# notgrep <id> <pattern> <paths...>：期望没有命中
-notgrep(){
-  local id="$1" pat="$2"; shift 2
-  if grep -RInE "$pat" "$@" >/tmp/pa07-grep.out 2>/dev/null; then
-    bad "$id" "$(head -2 /tmp/pa07-grep.out | tr '\n' ' ')"
-  else ok "$id"; fi
-}
-# hasgrep <id> <pattern> <paths...>：期望至少一处命中
-hasgrep(){
-  local id="$1" pat="$2"; shift 2
-  if grep -RInE "$pat" "$@" >/tmp/pa07-grep.out 2>/dev/null; then ok "$id" "$(head -1 /tmp/pa07-grep.out)"; else bad "$id" "未命中 /$pat/"; fi
-}
-tests(){ # tests <pkg-dir> <cmd...>
-  local pkg="$1"; shift
-  if timeout -k 20 420 npm test -w "$pkg" >/tmp/pa07-test-$pkg.log 2>&1; then
-    ok "test:$pkg" "$(grep -E '^ℹ (tests|pass|fail)|OK' /tmp/pa07-test-$pkg.log | tail -3 | tr '\n' ' ')"
-  else bad "test:$pkg" "$(tail -3 /tmp/pa07-test-$pkg.log | tr '\n' ' ')"; fi
-}
-pkgtest(){ # pkgtest <pkg-dir> <script>
-  local pkg="$1" script="${2:-test}"
-  if timeout -k 20 420 npm run "$script" -w "$pkg" >/tmp/pa07-run-$pkg.log 2>&1; then
-    ok "run:$pkg:$script" "$(grep -E 'passed|OK|tests [0-9]+' /tmp/pa07-run-$pkg.log | tail -2 | tr '\n' ' ')"
-  else bad "run:$pkg:$script" "$(tail -3 /tmp/pa07-run-$pkg.log | tr '\n' ' ')"; fi
-}
-pack(){ # pack <pkg-dir>
-  local pkg="$1"
-  if timeout -k 10 180 npm pack --dry-run -w "$pkg" >/tmp/pa07-pack-$pkg.log 2>&1; then
-    ok "pack:$pkg" "$(grep -oE 'total files: [0-9]+' /tmp/pa07-pack-$pkg.log | tail -1)"
-  else bad "pack:$pkg" "$(tail -2 /tmp/pa07-pack-$pkg.log | tr '\n' ' ')"; fi
-}
+# 断言原语（ok/bad/skip/chk/notgrep/hasgrep/pkgtest/pack/finish）来自 scripts/gate-lib.sh；
+# 本文件只留本批的 lane 白名单与断言。日志名沿用 pa07-* 口径（/tmp/pa07-chk.out 等）。
+GATE_LOG_PREFIX=pa07
+source "$ROOT/scripts/gate-lib.sh"
 
 lane_shared(){
-  # S9：扩展调用 pi.sendUserMessage 必须给 deliverAs。pi 在 streaming 时缺 streamingBehavior 会抛
-  # "Agent is already processing..."（2026-12-07 实踩：pi-auto 的 timer/bg 唤醒被静默吞掉）。
+  # S9：扩展调用 pi.sendUserMessage 必须给 deliverAs。pi 在 streaming 时缺 streamingBehavior 会抛 "Agent is already
+  # processing..."（2026-12-07 实踩：pi-auto 的 timer/bg 唤醒被静默吞掉）。
   if node -e '
 const {execFileSync}=require("node:child_process");
 const files=execFileSync("git",["ls-files","*.ts","*.js","*.mjs"],{encoding:"utf8"}).trim().split("\n")
@@ -89,7 +53,7 @@ lane_wechat(){
   hasgrep W5-install-自检 'ExecStart|execStart' pi-wechat-gateway/src/main.ts pi-wechat-gateway/test
   hasgrep W6-退出码口径 '78' pi-wechat-gateway/src/main.ts
   chk W7-exports节点 "node -e \"const p=require('./pi-wechat-gateway/package.json');process.exit(p.exports?0:1)\""
-  tests pi-wechat-gateway
+  pkgtest pi-wechat-gateway
   pack pi-wechat-gateway
 }
 
@@ -102,7 +66,7 @@ lane_web(){
   chk S6-exports节点 "node -e \"const p=require('./web-search/package.json');process.exit(p.exports&&p.exports['.']?0:1)\""
   chk S7-repository-directory "node -e \"const p=require('./web-search/package.json');process.exit(p.repository&&p.repository.directory==='web-search'?0:1)\""
   hasgrep S8-退出码口径 'EXIT_(USAGE|PRECOND|ENV|CONFIG)' web-search/bin/websearch.mjs
-  tests web-search
+  pkgtest web-search
   pack web-search
 }
 
@@ -113,7 +77,7 @@ lane_handoff(){
   notgrep H4-不再改别人的env 'PI_SUBAGENTS_SWITCH_(ANSWER|POLICY|PROMPT|TIMEOUT)' pi-agent-handoff/extensions
   chk H5-validate不再依赖补丁 "! grep -q 'pi-agent-handoff-patch' pi-agent-handoff/package.json"
   hasgrep H6-README记上游门槛 'sessionSwitch' pi-agent-handoff/README.md pi-agent-handoff/CHANGELOG.md
-  tests pi-agent-handoff
+  pkgtest pi-agent-handoff
   pack pi-agent-handoff
 }
 
@@ -128,12 +92,11 @@ lane_mailbox(){
   chk M8-contract是纯mjs "test -f pi-mailbox/src/contract.mjs && test ! -f pi-mailbox/src/contract.ts"
   hasgrep M9-bin引mjs 'src/contract\.mjs' pi-mailbox/bin/mailbox-send
   chk M10-安装态门禁 "test -f pi-mailbox/test/npm-install.test.mjs"
-  tests pi-mailbox
-  tests pi-session-follow
-  tests pi-session-lock
+  pkgtest pi-mailbox
+  pkgtest pi-session-follow
+  pkgtest pi-session-lock
   pack pi-mailbox
 }
-
 lane_lockfollow(){
   chk L1-fork已移出lock "test ! -f pi-session-lock/lib/fork.mjs"
   chk L2-fork在follow "test -f pi-session-follow/fork.js"
@@ -141,8 +104,8 @@ lane_lockfollow(){
   hasgrep L4-paseo独立文件 'paseo' pi-session-lock/lib/integrations
   notgrep L5-core不含paseo实现 'function detectPaseo' pi-session-lock/core.mjs
   hasgrep L6-README口径 '只做锁|only.*lock' pi-session-lock/README.md
-  tests pi-session-lock
-  tests pi-session-follow
+  pkgtest pi-session-lock
+  pkgtest pi-session-follow
   pack pi-session-lock
   pack pi-session-follow
 }
@@ -154,30 +117,26 @@ lane_small(){
   pkgtest pi-file-write-guard check
   hasgrep C4-auto清孤儿bg 'prune.*[Bb]g|pruneDeadBg' pi-auto/src/units/bg pi-auto/src/units/session
   hasgrep C5-auto-audit轮转 'rotate|LOG_MAX|audit\.log\.1' pi-auto/src/kit
-  tests context-meter
-  tests pi-auto
+  pkgtest context-meter
+  pkgtest pi-auto
   pack pi-auto
 }
-
 lane_gates(){
   # 提交前（脏树）显式声明 pre-commit；提交后本命令不带 env，D:clean 必须自己 PASS。
-  if [ -n "$(git status --porcelain)" ]; then
-    chk G1-monorepo门 "MONOREPO_ALLOW_DIRTY=1 bash .pi/plans/monorepo-20261206/gate.sh --fast"
-  else
-    chk G1-monorepo门 "bash .pi/plans/monorepo-20261206/gate.sh --fast"
-  fi
+  d=""; [ -n "$(git status --porcelain)" ] && d="MONOREPO_ALLOW_DIRTY=1 "
+  chk G1-monorepo门 "${d}bash .pi/plans/monorepo-20261206/gate.sh --fast"
   chk G2-契约门 "node pi-mailbox/bin/contract-check.mjs"
   hasgrep G3-CI跑monorepo门 'monorepo-20261206/gate\.sh' .github/workflows/ci.yml
   hasgrep G4-CI跑契约门 'contract-check\.mjs' .github/workflows/ci.yml
   chk G5-无nested-node_modules "test ! -d pi-file-write-guard/node_modules"
   chk G6-lock与package.json一致 'cp package-lock.json /tmp/pa07-lock.bak && timeout -k 10 180 npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 && cmp -s /tmp/pa07-lock.bak package-lock.json' 
   chk G7-registry无漂移 "timeout -k 10 120 pi-plugins check"
-  for p in pi-agent-handoff context-meter pi-mailbox pi-auto web-search pi-wechat-gateway pi-session-lock pi-session-follow; do tests "$p"; done
+  for p in pi-agent-handoff context-meter pi-mailbox pi-auto web-search pi-wechat-gateway pi-session-lock pi-session-follow; do pkgtest "$p"; done
   pkgtest pi-file-write-guard check
 }
 
 lane_types(){
-  chk T1-根typecheck "timeout -k 20 900 npm run typecheck"
+  typecheck T1-根typecheck
   hasgrep T2-CI有typecheck 'npm run typecheck' .github/workflows/ci.yml
   chk T3-每包tsconfig "for d in pi-agent-handoff context-meter pi-mailbox pi-auto web-search pi-wechat-gateway pi-session-lock pi-file-write-guard; do test -f \$d/tsconfig.json || exit 1; done"
 }
@@ -195,27 +154,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -z "$TARGET" ] && { echo "用法：--lane <$LANES|all>" >&2; exit 2; }
-if [ "$TARGET" = "all" ]; then ALL=1; fi
+[ "$TARGET" = "all" ] && ALL=1
 
 run_lane(){
   lane_shared
   case "$1" in
-    wechat) lane_wechat ;;
-    web) lane_web ;;
-    handoff) lane_handoff ;;
-    mailbox) lane_mailbox ;;
-    lockfollow) lane_lockfollow ;;
-    small) lane_small ;;
-    gates) lane_gates ;;
-    types) lane_types ;;
-    *) echo "unknown lane: $1" >&2; FAIL=$((FAIL+1)) ;;
+    wechat|web|handoff|mailbox|lockfollow|small|gates|types) "lane_$1" ;;
+    *) echo "unknown lane: $1" >&2; GATE_FAIL=$((GATE_FAIL+1)) ;;
   esac
 }
 
 if [ "$ALL" -eq 1 ]; then for l in $LANES; do run_lane "$l"; done
 else run_lane "$TARGET"; fi
 
-echo "SUMMARY pass=$PASS fail=$FAIL skip=$SKIP lane=$TARGET"
-if [ "$FAIL" -gt 0 ]; then exit 1; fi
-if [ "$PASS" -eq 0 ]; then exit 77; fi
-exit 0
+finish "lane=$TARGET"

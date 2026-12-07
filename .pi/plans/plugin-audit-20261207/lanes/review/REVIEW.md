@@ -25,3 +25,21 @@ verdict: **blocked**（1 个 P1：门自检被静默放宽；产品代码本身�
 
 ## 结论
 产品代码/测试面可提交（4 个 P1 中 1.1/1.2/1.4 已闭环、1.3 只差 P1 那条门语义），`sendUserMessage`、契约 .mjs、fork 归位、vitest→node:test、typecheck 都经我独立复跑证实。**当前不可提交**：先把 P1 那行 `D:clean` 改成显式开关并复跑（提交后无 env 必须 PASS），顺手并按 P2 处理 §2.3 注释/机检与跨批次文件拆分；P1 修完即可转 pass。
+
+---
+
+## L0 复核附录（2026-12-07 提交后，针对本 REVIEW 的 P1/P2）
+
+提交：`fb36e6e..d950f49`（8 个 commit，按包拆分；`pi-meta-consolidation-20261207/` 属另一会话，未提交）。
+
+| 本 REVIEW 条目 | 处置 | 提交后读数（证据） |
+|---|---|---|
+| **P1** `D:clean` 见到历史 LANE.md 就自动 SKIP | 改为显式 `MONOREPO_ALLOW_DIRTY=1`；审计门只在脏树时自己加该 env | 干净 worktree（HEAD）跑 `bash .pi/plans/monorepo-20261206/gate.sh`（无 env）→ **D:clean PASS**，整门 39 PASS / 0 FAIL / 0 SKIP |
+| P2 §2.3 协议版本对拍不存在 | contract-check 新增 **C18**：import 已装 `pi-mcp` 的 `SUPPORTED_PROTOCOL_VERSIONS` 与 wechat/web-search 常量逐字比 | `SUMMARY pass=18 fail=0`（C18 PASS，两处一致） |
+| P2 jiti 残留未写清 | `web-search/README.md:185,315` + `CHANGELOG.md:7-9` 已写明「MCP/bin 在 node_modules 需 jiti」；审计门 S4 标题改为「jiti 保留为发布面依赖」 | `S4-jiti保留为发布面依赖 PASS` |
+| P2 `pkgjson_drift_ok` 全包永久放行 | 删除白名单函数；`A:blob` 改与仓内基线 `.pi/plans/monorepo-20261206/pkgjson-expected/<pkg>.json` 比；`A:files` 的 pi-auto 白名单收紧为 45 个精确路径 | 干净 worktree 门 `A:blob:*` 9/9 PASS；以后 package.json 漂移会红 |
+| P2 跨批次文件混入 | `.pi/plans/handoff-auto-mailbox-seam-20261206/**` 单独 `docs(plans)` 提交；handoff 的 `sameSessionHandoffAt` 在其包 commit message 里注明来自上批 | `git log --oneline -8` |
+| P2 各 LANE.md 读数与实跑不符 / repository 两种形态 | 各 LANE.md 保留为当时读数（不改写历史）；9 包 `repository.url` 统一 `git+https://…/pi-plugins.git` + `directory`，基线已同步 | `git diff` 复核；`gate --lane all` 87 PASS |
+
+补充修：`D:git` 由 `[ -d .git ]` 改为 `git rev-parse --git-dir`（worktree 也是 git 仓）。
+提交前全量门：`gate.sh --lane all` → `pass=87 fail=0`；提交后复跑同命令 → `rc=0`（同读数）。
