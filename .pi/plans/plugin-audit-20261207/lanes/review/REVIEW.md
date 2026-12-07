@@ -43,3 +43,16 @@ verdict: **blocked**（1 个 P1：门自检被静默放宽；产品代码本身�
 
 补充修：`D:git` 由 `[ -d .git ]` 改为 `git rev-parse --git-dir`（worktree 也是 git 仓）。
 提交前全量门：`gate.sh --lane all` → `pass=87 fail=0`；提交后复跑同命令 → `rc=0`（同读数）。
+
+### 并发会话导致的假红（同仓第二个 writer）
+
+`2026-12-07` 提交后我在**共享工作树**复跑 `gate.sh --lane all`，G1/G7 变红，原因不是本批：
+另一个会话正在跑 `pi-meta-consolidation-20261207`，它在仓根新建了未跟踪的 `scripts/`（`build.py` 眼里的
+「未登记条目」⇒ README 漂移）并改了 `.pi/plans/monorepo-20261206/gate.sh`、`sessions.md`（未提交）。
+把这些外部 WIP 排除后，在**干净 worktree（HEAD=cb1b7c2 之前一笔）**上复跑：
+
+- `bash .pi/plans/monorepo-20261206/gate.sh --fast`（无 env，`PATH` 指向该 worktree 的 `pi-plugins`）→
+  **30 PASS / 0 FAIL / 1 SKIP**（skip = --fast 跳过 pack；`B:registry`、`C:contract 18/0`、`D:clean` 全 PASS）。
+- 提交前全量门 `gate.sh --lane all` → **87 PASS / 0 FAIL**（产品代码自那以后未变）。
+
+结论：本批可提交已提交并 push；共享树上的 G1/G7 红是第二个会话的 WIP，等它自己收口。
