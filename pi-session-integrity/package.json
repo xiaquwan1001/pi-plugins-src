@@ -1,6 +1,6 @@
 {
   "name": "pi-session-integrity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Session history integrity guard for the Pi coding agent: append-only shadow of every session (never blocks input, never takes locks), tail-repair for interrupted writes, and one-command restore from shadow/snapshots.",
   "keywords": [
     "pi",

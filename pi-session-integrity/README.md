@@ -4,7 +4,7 @@
 **不持锁、不弹窗、不拦任何输入**。
 
 ```bash
-pi install npm:pi-session-integrity    # 发布后；本机是从 ~/.pi/agent/settings.json 的 packages 加载
+pi install npm:pi-session-integrity    # npm latest = 0.2.0；本机是从 ~/.pi/agent/settings.json 的 packages 加载
 ```
 
 ## 为什么是「完整性」而不是「锁」
