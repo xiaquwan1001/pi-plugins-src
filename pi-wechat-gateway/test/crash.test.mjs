@@ -105,29 +105,29 @@ function assertRestartPolicy(unit) {
 	assert.match(unit, /^StartLimitBurst=10$/m, "3 次/300s 太紧：忙时崩 4 次就进 failed，要人工 reset-failed");
 	assert.doesNotMatch(unit, /^StartLimitBurst=3$/m);
 	assert.match(unit, /全仓收不到/, "注释要写清为什么放宽/为什么 always");
-	// 无凭据（exit 3）/ vendor 探针缺符号（exit 4）重试 11 次也不会自愈：那 110s 里单通道网关收不到
+	// 无凭据（exit 3）/ vendor 探针缺符号（exit 78）重试 11 次也不会自愈：那 110s 里单通道网关收不到
 	// 任何消息，只是把同一句原因刷进 journal。这类必须直接 failed 等人修。
-	assert.match(unit, /^RestartPreventExitStatus=3 4$/m, "配置/探针类失败（exit 3/4）必须不重启，直接进 failed 等人");
+	assert.match(unit, /^RestartPreventExitStatus=3 78$/m, "配置/探针类失败（exit 3/78）必须不重启，直接进 failed 等人");
 	assert.match(unit, /exit 3[^\n]*凭据/, "注释要写清 3 = 没凭据/没配对（否则没人知道该跑 login）");
-	assert.match(unit, /exit 4[^\n]*探针/, "注释要写清 4 = vendor 探针缺符号（否则没人知道该重装 SDK）");
+	assert.match(unit, /exit 78[^\n]*探针/, "注释要写清 78 = vendor 探针缺符号（否则没人知道该重装 SDK）");
 }
 
-test("systemd 单元：Restart=always + StartLimitBurst=10 + RestartPreventExitStatus=3 4，并写明「单通道：停 = 全仓收不到」", () => {
+test("systemd 单元：Restart=always + StartLimitBurst=10 + RestartPreventExitStatus=3 78，并写明「单通道：停 = 全仓收不到」", () => {
 	assertRestartPolicy(readFileSync(unitFile, "utf8"));
 });
 
-test("阴性对照：fixture 去掉 `RestartPreventExitStatus=3 4`（或把 4 漏掉）⇒ 上面的断言必须红", () => {
+test("阴性对照：fixture 去掉 `RestartPreventExitStatus=3 78`（或把 78 漏掉）⇒ 上面的断言必须红", () => {
 	const real = readFileSync(unitFile, "utf8");
 	const withoutPrevent = real.replace(/^RestartPreventExitStatus=.*\n/m, "");
 	assert.notEqual(withoutPrevent, real, "fixture 构造失败：unit 里已经没有那行，阴性对照就失去意义");
 	assert.throws(() => assertRestartPolicy(withoutPrevent), /必须不重启/, "整行被删时必须红");
-	const missingProbe = real.replace(/^RestartPreventExitStatus=3 4$/m, "RestartPreventExitStatus=3");
+	const missingProbe = real.replace(/^RestartPreventExitStatus=3 78$/m, "RestartPreventExitStatus=3");
 	assert.notEqual(missingProbe, real, "fixture 构造失败：值没被改到");
-	assert.throws(() => assertRestartPolicy(missingProbe), /必须不重启/, "只防 3、漏了 4 同样要红（探针失败仍会被拉起 11 次）");
+	assert.throws(() => assertRestartPolicy(missingProbe), /必须不重启/, "只防 3、漏了 78 同样要红（探针失败仍会被拉起 11 次）");
 	assertRestartPolicy(real);
 });
 
-test("退出码含义与 unit 一致：`run` 没凭据 ⇒ 3（vendor 探针缺符号 ⇒ 4，见 vendor-probe.test.mjs）", async () => {
+test("退出码含义与 unit 一致：`run` 没凭据 ⇒ 3（vendor 探针缺符号 ⇒ 78，见 vendor-probe.test.mjs）", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-exit3-"));
 	try {
 		const r = await new Promise((resolve) => {
@@ -149,7 +149,7 @@ test("退出码含义与 unit 一致：`run` 没凭据 ⇒ 3（vendor 探针缺�
 	}
 });
 
-// 接线检查（文本形态，与 npm-install 里「unit 仍指 src/main.ts」同式）：handler 写得再对，
+// 接线检查（文本形态，与 npm-install 里「unit 指包内 bin 包装器」同式）：handler 写得再对，
 // 没人 install 也等于没写。CLI 一遇到崩溃就 exit，外部没法在存活窗口里数 listener，只能看接线。
 test("接线：CLI 直接执行分支必须调 installCrashHandlers()", () => {
 	const src = readFileSync(main, "utf8");

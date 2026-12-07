@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **systemd 单元模板化（审计 §1.1）**：`systemd/pi-wechat-gateway.service` 不再带本机路径/代理（`7890`、
+  `pi-plugins`、no_proxy 域名），改成占位符 `@NODE@` / `@PKG_ROOT@` / `@BIN@` 的模板；`install` 读模板、用
+  `process.execPath` + 包根渲染成 `~/.config/systemd/user/pi-wechat-gateway.service`，`ExecStart` 指向
+  `bin/pi-wechat-gateway.mjs`，写完再自检盘上那行 `ExecStart` 的目标真实存在（缺则删单元 + `disable` + exit 78）。
+- **首装引导 + linger（审计 §1.1）**：`install` 成功打印 login → start → status 三步与
+  `loginctl enable-linger $USER`（不 enable linger 时注销后服务会被 systemd 停掉），README 安装节同步；
+  systemd 不可用时 exit 4 + 人话（给出 `pi-wechat-gateway run` 退路，不写半成品单元）。
+- **退出码统一（审计 §2.10）**：命名常量 `EXIT_OK/FAILURE/USAGE/PRECONDITION/ENV/CONFIG`，口径 0/1/2/3/4/78；
+  无凭据缺配对、单元未装 → 3（前置），systemd 不可用 → 4，vendor 探针缺符号 → 78（配置）。
+  单元 `RestartPreventExitStatus` 随之从 `3 4` 改成 `3 78`（配置错重启不会自愈，别空转）。
+- **元数据（审计 §2.8）**：补 `exports`（`.` → `src/main.ts`），`repository` 改 monorepo +
+  `directory: "pi-wechat-gateway"`，`homepage`/`bugs` 同步。
+- 测试 87 → 91：单元渲染（无本机路径、`ExecStart` 目标存在、阴性控制）、首装引导顺序、install 无 systemd 的退出码。
+
 ## 0.4.1 — 2026-12-06
 
 - **状态/队列文件改为 0600、目录 0700**：新增 `src/state-file.ts`（`ensureStateDir()` / `writeStateJson()`，

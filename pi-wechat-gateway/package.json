@@ -21,6 +21,9 @@
   "bin": {
     "pi-wechat-gateway": "bin/pi-wechat-gateway.mjs"
   },
+  "exports": {
+    ".": "./src/main.ts"
+  },
   "files": [
     "bin",
     "src",
@@ -31,6 +34,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test 'test/*.test.mjs'",
     "check": "node --check bin/pi-wechat-gateway.mjs && node --input-type=module -e \"await import('./src/router.ts'); await import('./src/queue.ts'); console.log('check ok')\"",
     "validate": "npm run test && npm run check && npm run smoke",
@@ -42,10 +46,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/xiaquwan1001/pi-wechat-gateway.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "directory": "pi-wechat-gateway"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-wechat-gateway#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-wechat-gateway/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
   }
 }

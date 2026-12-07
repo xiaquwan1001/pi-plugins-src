@@ -108,7 +108,7 @@ test("reportVendorProbe 把清单与建议逐行打到日志里（非 0 退出�
 	assert.ok(lines.some((line) => /npm install/.test(line)), "给出修复命令");
 });
 
-test("run 子命令：第三方接口不匹配 ⇒ 退出码 4，且不起轮询/不写心跳", async () => {
+test("run 子命令：第三方接口不匹配 ⇒ 退出码 78（配置错），且不起轮询/不写心跳", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-probe-"));
 	const creds = join(root, "creds.json");
 	writeFileSync(creds, JSON.stringify({ token: "t", userId: "me" }));
@@ -124,7 +124,7 @@ test("run 子命令：第三方接口不匹配 ⇒ 退出码 4，且不起轮询
 			child.stdout.resume();
 			child.on("close", (status) => resolve({ status, stderr }));
 		});
-		assert.equal(result.status, 4, result.stderr);
+		assert.equal(result.status, 78, result.stderr);
 		assert.match(result.stderr, /不匹配/);
 		assert.match(result.stderr, /缺符号：notifyStart, notifyStop/);
 		assert.match(result.stderr, /sendMessageWeixin/);

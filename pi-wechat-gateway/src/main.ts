@@ -43,6 +43,22 @@ import {
 	type LoginStage,
 } from "./ops.ts";
 
+/**
+ * 统一退出码口径（审计 §2.10）：0 成功 / 1 操作失败 / 2 用法 / 3 前置不满足 / 4 环境不可用 / 78 配置错。
+ * 只在本文件用命名常量，别再写字面量 —— `run` 的 3/78 与 systemd 单元的 RestartPreventExitStatus 是同一套契约。
+ */
+export const EXIT_OK = 0;
+/** 命令本身失败（systemctl 报错、配对进程失败…）：可能自愈，不算配置错。 */
+export const EXIT_FAILURE = 1;
+/** 用法错：参数不对、非交互终端缺 `--yes`。 */
+export const EXIT_USAGE = 2;
+/** 前置不满足：没凭据、单元没装 —— 人跑一条命令就能解决。 */
+export const EXIT_PRECONDITION = 3;
+/** 环境不可用：没有 systemd user 会话 / systemd 操作失败。 */
+export const EXIT_ENV = 4;
+/** 配置错：vendor 探针缺符号、当前 node 没有内置 TypeScript 支持、生成的单元自检失败。 */
+export const EXIT_CONFIG = 78;
+
 const readJson = (file: string): unknown => {
 	try {
 		return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -84,21 +100,21 @@ function tail(file: string, lines = 25): string {
 async function lifecycle(verb: "start" | "stop" | "restart", rest: string[], heartbeatFile: string): Promise<number> {
 	if (!systemdEnabled()) {
 		console.error("systemd 被禁用（PI_WECHAT_SYSTEMD=off）：只能 `pi-wechat-gateway run` 前台跑。");
-		return 4;
+		return EXIT_ENV;
 	}
 	if (!unitInstalled()) {
 		console.error(`没有安装 systemd 单元 ${UNIT}。先跑：pi-wechat-gateway install`);
-		return 4;
+		return EXIT_PRECONDITION;
 	}
 	const sinceMs = Date.now();
 	if (verb === "stop") {
 		if (!unitActive()) {
 			console.log("网关本来就没在跑。");
-			return 0;
+			return EXIT_OK;
 		}
 		const r = systemctl("stop");
 		console.log(r.ok ? "已停止。" : `停止失败：${r.text}`);
-		return r.ok ? 0 : 1;
+		return r.ok ? EXIT_OK : EXIT_FAILURE;
 	}
 	// 启动限流（start-limit-hit）会让单元停在 failed，后续 start 全是 ExitCode 1；
 	// 这里先清一次失败态，避免「restart 报了一行提示就静默停着」（2026-12-05 实踩）。
@@ -107,24 +123,24 @@ async function lifecycle(verb: "start" | "stop" | "restart", rest: string[], hea
 		const r = systemctl("restart");
 		if (!r.ok) {
 			console.error(`重启失败：${r.text}${r.hint ? `\n${r.hint}` : ""}`);
-			return 1;
+			return EXIT_FAILURE;
 		}
 	} else {
 		const r = systemctl("start");
 		if (!r.ok) {
 			console.error(`启动失败：${r.text}${r.hint ? `\n${r.hint}` : ""}`);
-			return 1;
+			return EXIT_FAILURE;
 		}
 	}
 	const timeoutMs = flagNum(rest, "wait", 20);
 	const h = await waitHealthy(heartbeatFile, { timeoutMs, sinceMs });
 	if (h.fresh) {
 		console.log(`${verb === "restart" ? "已重启" : "已启动"}：心跳 ${(h.ageMs ?? 0) / 1000}s 前刷新（等了 ${Math.round(h.waitedMs / 1000)}s）。`);
-		return 0;
+		return EXIT_OK;
 	}
 	console.error(`进程起来了，但 ${timeoutMs / 1000}s 内心跳没刷新 —— 看日志：`);
 	console.error("  journalctl --user -u pi-wechat-gateway -n 30 --no-pager");
-	return 1;
+	return EXIT_FAILURE;
 }
 
 function ensureBin(): string {
@@ -142,24 +158,145 @@ function unitPath(): string {
 	return path.join(os.homedir(), ".config", "systemd", "user", UNIT);
 }
 
+/** 模板文件（随包发布）：放在包的 `systemd/` 下，不含任何本机路径。 */
+function unitTemplatePath(): string {
+	return fileURLToPath(new URL("../systemd/" + UNIT, import.meta.url));
+}
+
+/** 包根（本文件的上一级）：install 生成的 WorkingDirectory / ExecStart 都以它为准（path.resolve 去掉尾斜杠）。 */
+export function packageRoot(): string {
+	return path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+}
+
+/** 单元模板里的占位符。模板自己只写占位符，本机路径只出现在 install 生成的那份里。 */
+export const UNIT_PLACEHOLDER = { node: "@NODE@", packageRoot: "@PKG_ROOT@", bin: "@BIN@" } as const;
+
+/**
+ * systemd 的一个执行参数：含空白/引号才加双引号（否则会被拆成两个参数），`%` 要写成 `%%`
+ * （否则 systemd 当 specifier 展开，装在家目录带 `%` 的机器上会直接报错），引号内 `"` 用 `\"` 转义。
+ */
+function systemdArg(value: string): string {
+	const escaped = value.replaceAll("%", "%%");
+	return /[\s"'\\]/.test(value) ? `"${escaped.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"` : escaped;
+}
+
+/** `ExecStart=` 的参数拆分（只认双引号分组 + `%%` 反转义），给 install 自检与单测用。 */
+export function parseExecStart(unit: string): string[] {
+	const line = unit.split("\n").find((l) => l.startsWith("ExecStart="));
+	if (!line) return [];
+	const body = line.slice("ExecStart=".length);
+	const args: string[] = [];
+	let current = "";
+	let quoted = false;
+	let started = false;
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i];
+		if (quoted && ch === "\\" && i + 1 < body.length) {
+			current += body[++i];
+			continue;
+		}
+		if (ch === '"') {
+			quoted = !quoted;
+			started = true;
+			continue;
+		}
+		if (!quoted && /\s/.test(ch)) {
+			if (started || current) args.push(current);
+			current = "";
+			started = false;
+			continue;
+		}
+		current += ch;
+		started = true;
+	}
+	if (started || current) args.push(current);
+	return args.map((a) => a.replaceAll("%%", "%"));
+}
+
+/** ExecStart 里「应该是现有文件」的参数（跳过 argv[0] 以外的非路径参数，如 `run`）。 */
+export function execStartTargets(unit: string): string[] {
+	return parseExecStart(unit).filter((arg) => arg.startsWith("/"));
+}
+
+/**
+ * 把 systemd 模板渲染成本机可用的单元（**纯函数**：不做 I/O、不读 env，测试直接传假包根）。
+ * `install` 只负责读模板 + 写文件 + 拿运行态（`process.execPath` / 包根）。
+ */
+export function renderUnit(template: string, input: { execPath: string; packageRoot: string }): string {
+	const bin = path.join(input.packageRoot, "bin", "pi-wechat-gateway.mjs");
+	return template
+		.replaceAll(UNIT_PLACEHOLDER.node, systemdArg(input.execPath))
+		.replaceAll(UNIT_PLACEHOLDER.bin, systemdArg(bin))
+		.replaceAll(UNIT_PLACEHOLDER.packageRoot, systemdArg(input.packageRoot));
+}
+
+/** install 自检：渲染后 ExecStart 指向的文件必须真的存在，否则写下去只会让单元反复 failed。 */
+export function missingExecStartTargets(unit: string, exists: (file: string) => boolean = fs.existsSync): string[] {
+	return execStartTargets(unit).filter((file) => !exists(file));
+}
+
+/**
+ * 首装引导（纯函数，单测能查顺序与 linger）：顺序是 **login → start → status**，
+ * 并说清 linger —— systemd --user 默认随登录会话存活，退出登录停 = 全仓收不到微信。
+ */
+export function installNextSteps(paths: { link: string; unitPath: string }): string[] {
+	return [
+		`命令行：${paths.link}`,
+		`系统单元：${paths.unitPath}（enabled，ExecStart 已自检）`,
+		"",
+		"下一步（按顺序）：",
+		"  1. pi-wechat-gateway login    # 没配对过先扫码（会停网关 → 二维码 → 成功后自动 start）",
+		"  2. pi-wechat-gateway start    # login 已拉起就跳过",
+		"  3. pi-wechat-gateway status   # 看 heartbeatFresh=true 才算真的好",
+		"",
+		"重要：systemd --user 默认只随登录会话存活，退出登录即停 ——",
+		"      网关是单通道，停 = 全仓收不到微信。要它常驻（推荐）：",
+		"      loginctl enable-linger $USER",
+		"排障：systemctl --user status pi-wechat-gateway / journalctl --user -u pi-wechat-gateway -n 50",
+	];
+}
+
 function install(): number {
+	// 没有 systemd user 会话时不做任何写入：装一个永远起不来的单元，只会把排障引到错方向。
+	if (!systemdEnabled()) {
+		console.error("这台机器上没有可用的 systemd user 会话（也见 PI_WECHAT_SYSTEMD=off）：不做安装。");
+		console.error("直接前台跑：pi-wechat-gateway run（一个微信账号只能有一个长轮询）。");
+		return EXIT_ENV;
+	}
+	const root = packageRoot();
+	const binFile = path.join(root, "bin", "pi-wechat-gateway.mjs");
+	if (!fs.existsSync(binFile)) {
+		console.error(`安装前置不满足：${binFile} 不存在（包不完整？重新 npm i -g pi-wechat-gateway）。`);
+		return EXIT_PRECONDITION;
+	}
 	const link = ensureBin();
-	const srcUnit = fileURLToPath(new URL("../systemd/" + UNIT, import.meta.url));
 	const dest = unitPath();
+	// 按运行态生成：WorkingDirectory = 包根，ExecStart = 当前 node + 包内 bin 包装器。
+	// 入口不能用 src/main.ts：Node 拒绝剥离 node_modules 下的 .ts（ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
+	const unit = renderUnit(fs.readFileSync(unitTemplatePath(), "utf8"), { execPath: process.execPath, packageRoot: root });
 	fs.mkdirSync(path.dirname(dest), { recursive: true });
-	fs.copyFileSync(srcUnit, dest);
+	fs.writeFileSync(dest, unit);
 	const reload = systemctl("daemon-reload", undefined, false);
 	const enable = systemctl("enable");
 	const out = [reload, enable].find((r) => !r.ok);
 	if (out) {
+		// 不留下半成品单元（否则下次 start 看到的是人的配置残骸，排障会跑到错方向）
+		fs.rmSync(dest, { force: true });
+		systemctl("daemon-reload", undefined, false);
 		console.error(`安装未完成：${out.text}${out.hint ? `\n${out.hint}` : ""}`);
-		return 1;
+		return /Failed to connect to bus|No medium found|XDG_RUNTIME_DIR/.test(out.text) ? EXIT_ENV : EXIT_FAILURE;
 	}
-	console.log(`命令行：${link}`);
-	console.log(`系统单元：${dest}（enabled）`);
-	console.log("下一步：pi-wechat-gateway login   # 没配对过就先扫码");
-	console.log("        pi-wechat-gateway start");
-	return 0;
+	// 写完之后再自检一次盘上那份（防的是「渲染出来的路径跟真实文件对不上」这种只会在别人机器上爆的错）
+	const missing = missingExecStartTargets(fs.readFileSync(dest, "utf8"));
+	if (missing.length > 0) {
+		fs.rmSync(dest, { force: true });
+		systemctl("disable");
+		systemctl("daemon-reload", undefined, false);
+		console.error(`安装未完成：单元里 ExecStart 指向的文件不存在（已删除${dest}）：\n  ${missing.join("\n  ")}`);
+		return EXIT_CONFIG;
+	}
+	for (const line of installNextSteps({ link, unitPath: dest })) console.log(line);
+	return EXIT_OK;
 }
 
 function uninstall(): number {
@@ -169,7 +306,7 @@ function uninstall(): number {
 	systemctl("daemon-reload", undefined, false);
 	fs.rmSync(path.join(os.homedir(), ".local", "bin", "pi-wechat-gateway"), { force: true });
 	console.log("已卸载单元与命令行入口（凭据/状态保留在 ~/.pi/wechat，需要彻底清掉用 logout）。");
-	return 0;
+	return EXIT_OK;
 }
 
 /** 给人看的凭据一览（status 是 JSON；这一行在 login/logout/run 的报错里都要用）。 */
@@ -191,7 +328,7 @@ async function loginCommand(cfg: ReturnType<typeof loadConfig>, rest: string[]):
 		const r = systemctl("stop");
 		if (!r.ok) {
 			console.error(`重配前停网关失败：${r.text}`);
-			return 1;
+			return EXIT_FAILURE;
 		}
 		console.log("已停网关（配对期间绝不能有两个长轮询）。");
 	}
@@ -217,7 +354,7 @@ async function loginCommand(cfg: ReturnType<typeof loadConfig>, rest: string[]):
 	const { wait, timeoutMs } = rest.includes("--no-wait") ? { wait: false, timeoutMs: 0 } : { wait: true, timeoutMs: flagNum(rest, "wait", 480) };
 	if (!wait) {
 		console.log("\n扫码完成后跑：pi-wechat-gateway start");
-		return 0;
+		return EXIT_OK;
 	}
 	console.log("\n等待扫码…（Ctrl-C 退出，配对进程会自己超时）\n");
 	const outcome = await waitForLogin(read, { timeoutMs, intervalMs: 1500 });
@@ -229,13 +366,13 @@ async function loginCommand(cfg: ReturnType<typeof loadConfig>, rest: string[]):
 			const h = r.ok ? await waitHealthy(p.heartbeat, { timeoutMs: 20_000, sinceMs }) : { fresh: false, ageMs: null, waitedMs: 0 };
 			if (h.fresh) {
 				console.log(`网关已启动：心跳 ${Math.round((h.ageMs ?? 0) / 1000)}s 前刷新。`);
-				return 0;
+				return EXIT_OK;
 			}
 			console.error("配对成功但网关没起来：journalctl --user -u pi-wechat-gateway -n 30 --no-pager");
-			return 1;
+			return EXIT_FAILURE;
 		}
 		console.log("配对成功；但 systemd 单元未安装，手动跑：pi-wechat-gateway run（或先 install）");
-		return 0;
+		return EXIT_OK;
 	}
 	if (outcome.state === "timeout") {
 		console.error(`等扫码超时（${timeoutMs / 1000}s）。重新来：pi-wechat-gateway login`);
@@ -245,7 +382,7 @@ async function loginCommand(cfg: ReturnType<typeof loadConfig>, rest: string[]):
 	const log = tail(path.join(cfg.stateDir, "login.log"), 15);
 	if (log) console.error(`\n--- login.log 末尾 ---\n${log}`);
 	if (wasActive) console.error("\n网关仍是停止状态；重配成功或放弃后再 `pi-wechat-gateway start`。");
-	return 1;
+	return EXIT_FAILURE;
 }
 
 async function logoutCommand(cfg: ReturnType<typeof loadConfig>, rest: string[]): Promise<number> {
@@ -253,7 +390,7 @@ async function logoutCommand(cfg: ReturnType<typeof loadConfig>, rest: string[])
 	if (!yes) {
 		if (!process.stdin.isTTY) {
 			console.error("清除凭据要确认：加 --yes（本机没有交互终端）。");
-			return 2;
+			return EXIT_USAGE;
 		}
 		process.stdout.write("将删除微信凭据与游标（~/.pi/wechat），网关会先停下。输入 yes 继续：");
 		const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -261,7 +398,7 @@ async function logoutCommand(cfg: ReturnType<typeof loadConfig>, rest: string[])
 		rl.close();
 		if (answer !== "yes" && answer !== "y") {
 			console.log("已取消。");
-			return 0;
+			return EXIT_OK;
 		}
 	}
 	const active = unitInstalled() && unitActive();
@@ -269,7 +406,7 @@ async function logoutCommand(cfg: ReturnType<typeof loadConfig>, rest: string[])
 		const r = systemctl("stop");
 		if (!r.ok) {
 			console.error(`停网关失败，未动凭据：${r.text}`);
-			return 1;
+			return EXIT_FAILURE;
 		}
 		console.log("已停网关。");
 	}
@@ -280,7 +417,7 @@ async function logoutCommand(cfg: ReturnType<typeof loadConfig>, rest: string[])
 	console.log(`墓碑：${res.marker}`);
 	console.log(`旧插件凭据仍在原处但已被墓碑挡住：${path.join(os.homedir(), ".pi", "agent", "wechat-assistant", "credentials.json")}`);
 	console.log("重新配对：pi-wechat-gateway login");
-	return 0;
+	return EXIT_OK;
 }
 
 async function main(): Promise<number> {
@@ -291,7 +428,7 @@ async function main(): Promise<number> {
 
 	if (cmd === "status") {
 		console.log(JSON.stringify(buildStatus(cfg), null, 2));
-		return 0;
+		return EXIT_OK;
 	}
 
 	if (cmd === "start" || cmd === "stop" || cmd === "restart") return lifecycle(cmd, rest, p.heartbeat);
@@ -307,7 +444,7 @@ async function main(): Promise<number> {
 		const text = rest.slice(1).filter((x) => !x.startsWith("--")).join(" ");
 		if (!slug || !text) {
 			console.error("用法：pi-wechat-gateway send <slug> <text…> [--priority=digest|now|urgent] [--reply]");
-			return 2;
+			return EXIT_USAGE;
 		}
 		const priority = priorityOf(flags.find((f) => f.startsWith("--priority="))?.split("=")[1]);
 		const file = writeOutbox(p.outbox, {
@@ -319,65 +456,65 @@ async function main(): Promise<number> {
 			createdAt: new Date().toISOString(),
 		});
 		console.log(file);
-		return 0;
+		return EXIT_OK;
 	}
 
 	if (cmd === "drain-once") {
 		// 深引第三方 dist/：发不出去就是静默失败，先确认 4 个符号还在（缺即非 0 退出）。
-		if (!(await reportVendorProbe())) return 4;
+		if (!(await reportVendorProbe())) return EXIT_CONFIG;
 		ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });
 		const deps: GatewayDeps = realDeps(p.log, cfg);
 		const state = { syncBuf: "", contextTokens: (readJson(p.context) as Record<string, string>) ?? {} };
 		const sent = await drainOutbox(cfg, state, deps);
 		console.log(`drained: ${sent} 条（看 ${p.sent} / ${p.failed}）`);
-		return 0;
+		return EXIT_OK;
 	}
 
 	if (cmd === "mcp") {
 		// stdio MCP server：stdout 只走 JSON-RPC，日志/诊断一律进 stderr（否则客户端解析器会把日志当协议帧）
 		await serveMcp();
-		return 0;
+		return EXIT_OK;
 	}
 
 	if (cmd === "login-status") {
 		console.log(JSON.stringify(readLogin(cfg.stateDir), null, 2));
-		return 0;
+		return EXIT_OK;
 	}
 
 	if (cmd === "login-code") {
 		const code = rest[0] ?? "";
 		if (!/^\d{2,8}$/.test(code)) {
 			console.error("用法：pi-wechat-gateway login-code <手机微信显示的数字>");
-			return 2;
+			return EXIT_USAGE;
 		}
 		sendVerifyCode(cfg.stateDir, code);
 		console.log("验证码已交给配对进程");
-		return 0;
+		return EXIT_OK;
 	}
 
 	if (cmd === "check-credentials") {
 		console.log(credentialLine(cfg));
 		if (!cfg.token) console.log("下一步：pi-wechat-gateway login");
-		return cfg.token ? 0 : 3;
+		return cfg.token ? EXIT_OK : EXIT_PRECONDITION;
 	}
 
 	if (cmd === "help" || cmd === "--help" || cmd === "-h") {
 		console.log(HELP);
-		return 0;
+		return EXIT_OK;
 	}
 
 	if (cmd !== "run") {
 		console.error(`未知子命令：${cmd}（start|stop|restart|status|install|uninstall|login|logout|send|drain-once|run）`);
-		return 2;
+		return EXIT_USAGE;
 	}
 
 	if (!cfg.token || !cfg.userId) {
 		console.error(`没有可用凭据（${cfg.credentialsFile}）。先跑：pi-wechat-gateway login`);
-		return 3;
+		return EXIT_PRECONDITION;
 	}
 	// 启动前置：第三方 SDK 的 4 个符号（getUpdates / sendMessageWeixin / notifyStart / notifyStop）
 	// 缺一个就不启动 —— 否则失败姿势是「日志里 poll-failed + 退避 + 收不到消息」。
-	if (!(await reportVendorProbe())) return 4;
+	if (!(await reportVendorProbe())) return EXIT_CONFIG;
 	ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });
 	const controller = new AbortController();
 	const stop = () => controller.abort();
@@ -385,7 +522,7 @@ async function main(): Promise<number> {
 	process.on("SIGINT", stop);
 	console.log(`pi-wechat-gateway 启动：user=${cfg.userId} state=${cfg.stateDir} 免打扰=${Math.floor(cfg.quietFrom / 60)}:${String(cfg.quietFrom % 60).padStart(2, "0")}→${Math.floor(cfg.quietTo / 60)}:${String(cfg.quietTo % 60).padStart(2, "0")}`);
 	await runGateway(cfg, realDeps(p.log, cfg), controller.signal);
-	return 0;
+	return EXIT_OK;
 }
 
 // 只有被直接执行时才跑：`import('./src/main.ts')`（单测/自检）绝不能顺手拉起真网关。
@@ -430,11 +567,11 @@ export function installCrashHandlers(deps: CrashHandlerDeps = {}): void {
 	const exit = deps.exit ?? ((code: number): never => process.exit(code));
 	process.on("uncaughtException", (error) => {
 		log(crashLine("uncaught-exception", error));
-		exit(1);
+		exit(EXIT_FAILURE);
 	});
 	process.on("unhandledRejection", (reason) => {
 		log(crashLine("unhandled-rejection", reason));
-		exit(1);
+		exit(EXIT_FAILURE);
 	});
 }
 
@@ -444,7 +581,7 @@ if (invokedDirectly) {
 		.then((code) => process.exit(code))
 		.catch((error) => {
 			console.error(String(error instanceof Error ? (error.stack ?? error.message) : error));
-			process.exit(1);
+			process.exit(EXIT_FAILURE);
 		});
 }
 

@@ -86,9 +86,12 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 	}
 });
 
-test("线上路径零变更：systemd 单元仍直接跑 `node src/main.ts run`，仓库内直跑 status 正常", async () => {
+test("线上路径零变更：systemd 模板仍由 install 按运行态生成、入口是包内 bin 包装器，仓库内直跑 status 正常", async () => {
 	const unit = readFileSync(join(repo, "systemd", "pi-wechat-gateway.service"), "utf8");
-	assert.match(unit, /ExecStart=.*src\/main\.ts run/, "包装器只是 npm 包的 bin 入口，不能改 unit 的入口");
+	// 模板里只有占位符：本机路径由 `install` 填（用 src/main.ts 当 ExecStart 在 npm i -g 后会因
+	// ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING 起不来，所以入口是 bin 包装器）
+	assert.match(unit, /^ExecStart=@NODE@ @BIN@ run$/m, "单元入口必须是包内 bin 包装器（不是 src/main.ts）");
+	assert.match(unit, /^WorkingDirectory=@PKG_ROOT@$/m);
 	assert.match(unit, /^Environment=PI_WECHAT_STATE=/m);
 	// 默认（不设 PI_WECHAT_DELIVER）必须还是旧行为，否则 systemd 重启那一刻线上就换通道了
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-direct-"));

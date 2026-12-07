@@ -27,7 +27,11 @@ import { formatInbound, priorityOf } from "./router.ts";
 import { slugFor } from "./slug.ts";
 import { buildStatus } from "./status.ts";
 
-/** 客户端 `SUPPORTED_PROTOCOL_VERSIONS` 的原样副本：答一个它不认的版本会让握手直接失败。 */
+/**
+ * 客户端（`@earendil-works/pi-mcp`）`SUPPORTED_PROTOCOL_VERSIONS` 的原样副本：答一个它不认的版本会让
+ * 握手直接失败。**由 `pi-mailbox/bin/contract-check.mjs` 对拍 pi-mcp**（常量名与值逐字比较，pi 升级协议
+ * 版本时会红），所以这里保持可 import、值与本包行为不变，不要就地改名/改序。
+ */
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
 

@@ -9,17 +9,42 @@
 
 ```bash
 npm i -g pi-wechat-gateway        # Node >= 22.19；无构建步骤（源码就是 .ts，Node 运行时擦类型）
-pi-wechat-gateway login           # 扫码配对（第一次必须做）
 pi-wechat-gateway install         # 写 systemd user 单元 + ~/.local/bin 符号链接并 enable
-pi-wechat-gateway start
 ```
 
-不装 systemd 也行：`pi-wechat-gateway run` 前台跑（一个账号只能有一个长轮询）。
+装好之后按 **login → start → status** 三步走（`install` 结束时打印的就是这三步）：
+
+```bash
+pi-wechat-gateway login           # 1. 扫码配对（第一次必须做；成功后会自动 start）
+pi-wechat-gateway start           # 2. login 已经拉起来了就跳过
+pi-wechat-gateway status          # 3. 看到 heartbeatFresh=true 才算真的好
+```
+
+**另必做一步（漏了等于没装）**：`systemd --user` 默认只随登录会话存活，**退出登录就停**；网关是单通道，
+停 = 所有 Pi 会话都收不到微信。要它常驻：
+
+```bash
+loginctl enable-linger $USER      # 开机即起 user manager，不随 logout 停
+```
+
+排障一行：`systemctl --user status pi-wechat-gateway` / `journalctl --user -u pi-wechat-gateway -n 50`。
+
+不装 systemd 也行：`pi-wechat-gateway run` 前台跑（一个账号只能有一个长轮询）；`install` 在没有可用
+systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，不会留下起不来的单元。
+
+`install` 生成的是**按运行态渲染的单元**（`WorkingDirectory` = 本包根目录，`ExecStart` = 当前 `node` +
+包内 `bin/pi-wechat-gateway.mjs run`），写完还会自检一次 ExecStart 指向的文件确实存在，不存在就删掉单元并
+报错（退出码 78）。仓库里的 `systemd/pi-wechat-gateway.service` 只是**模板/示例**（占位符 `@NODE@` /
+`@PKG_ROOT@` / `@BIN@`），里面没有本机路径。代理与 `no_proxy` 不写进单元，放你自己的
+`~/.config/pi-wechat-gateway.env`（单元里是 `EnvironmentFile=-%h/.config/pi-wechat-gateway.env`，文件不存在
+也不报错）。
 
 **关于入口**：包里的 `bin` 是 `bin/pi-wechat-gateway.mjs`（薄包装器），它注册一个「擦类型」loader 再
 `import ../src/main.ts`。之所以不能直接 `bin: src/main.ts`：Node 的类型剥离拒绝 node_modules 下的 `.ts`
 （`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），`npm i -g` 后 CLI 会直接崩（`test/npm-install.test.mjs`
-把 `npm pack → npm install → status` 做成了门禁）。`node src/main.ts run`（systemd 单元走的就是它）不受影响。
+把 `npm pack → npm install → status` 做成了门禁），systemd 单元也因此走同一个包装器。
+`exports` 只给 `"."`（= `./src/main.ts`，CLI 包没有多出口：程序化入口就是这份 CLI 模块，`src/` 下其余文件
+不是公开 API）。
 pi-mailbox **不是**依赖：`mailbox` 模式下它存在就投进信箱，不存在就用 `queue` 模式。
 
 ## 命令
@@ -35,8 +60,10 @@ pi-wechat-gateway login-status | login-code <数字>
 pi-wechat-gateway install | uninstall | run | help
 ```
 
-**退出码**：`0` 成功 ／ `1` 操作失败 ／ `2` 用法错误或需要 `--yes` ／ `3` 无凭据 ／ `4` systemd 单元不可用或
-第三方微信 SDK 接口不匹配（`run` 拒绝启动）。
+**退出码**（全包统一口径）：`0` 成功 ／ `1` 操作失败（systemctl/配对进程本身报错，可能自愈）／
+`2` 用法错（参数不对、非交互终端缺 `--yes`）／`3` 前置不满足（没凭据、单元没装 —— 跑一条命令就能解决）／
+`4` 环境不可用（没有 systemd user 会话、systemd 操作失败）／`78` 配置错（第三方微信 SDK 探针缺符号、
+当前 node 没有内置 TypeScript 支持、生成的单元自检失败）。
 
 ## 入站投递：`PI_WECHAT_DELIVER`
 
@@ -175,7 +202,8 @@ pi-wechat-gateway install | uninstall
   （可能已解绑），表现是「清了却还在轮询 / 一直 `-2`」。重配成功（`login-worker` 写新凭据）自动删墓碑。
 - **`start`/`restart` 先 `systemctl --user reset-failed`**：短时间内反复重启会触发 systemd 启动限流，
   单元停在 `failed`，后续 `start` 只会打一行提示（网关静默停着，微信那边就是没反应）。
-- 退出码：`0` 成功 / `2` 用法错误或需要 `--yes` / `3` 无凭据 / `4` systemd 单元未安装或不可用 / `1` 操作失败。
+- 退出码：`0` 成功 / `1` 操作失败 / `2` 用法错 / `3` 前置不满足（没凭据、单元没装）/ `4` 环境不可用（没有
+  systemd user 会话）/ `78` 配置错（SDK 探针缺符号等）。
 - 单测里 **`PI_WECHAT_SYSTEMD=off`**：systemd user manager 是按用户的，不受 `HOME` 隔离，测试真调
   `systemctl` 会停掉生产网关（2026-12-04 被 `ops.test` 的 clear 用例实锤过一次）。
 
