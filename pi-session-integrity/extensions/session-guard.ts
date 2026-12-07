@@ -14,8 +14,94 @@
  * 命令：`/session-integrity`、`-check`、`-fork`、`-conflicts`、`-legacy`（`/session-guard*` 为别名）。
  */
 import fs from "node:fs";
+import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import {
+import type * as CoreModule from "../core.mjs";
+
+declare const __dirname: string | undefined;
+
+/**
+ * 扩展自己的目录。pi/jiti 把扩展编成 `data:` URL（`import.meta.url` 不可用于定位），但会注入 `__dirname`；
+ * Node ESM（`npm run check` 冒烟）反过来只有 `import.meta.url`。两条都试，且都要能验证到文件真的存在。
+ */
+function extensionDir(): string {
+  try {
+    const meta = import.meta.url;
+    if (typeof meta === "string" && meta.startsWith("file:")) {
+      const dir = path.dirname(fileURLToPath(meta));
+      if (fs.existsSync(path.join(dir, "session-guard.ts"))) return dir;
+    }
+  } catch {
+    /* 有些加载器不给 import.meta，落到下面的 __dirname */
+  }
+  if (typeof __dirname === "string" && __dirname && fs.existsSync(path.join(__dirname, "session-guard.ts"))) {
+    return __dirname;
+  }
+  throw new Error("无法定位扩展目录（session-guard.ts）：import.meta.url 与 __dirname 都不可用");
+}
+
+const CORE_PATH = path.resolve(extensionDir(), "..", "core.mjs");
+
+/**
+ * core.mjs 的「内容寻址运行时副本」路径。
+ *
+ * 为什么不能直接 import 源码、也不能靠 URL 加查询串：pi 的 `/reload` 只重新编译扩展，**不清模块缓存**；
+ * 而 pi 的加载器（jiti）对自己 import 的 `.mjs` 按文件名缓存，**忽略查询串**（实测：`?m=<mtime>` 仍返回旧模块），
+ * 于是 reload 后会拿到进程首次加载的旧 core（0.4.0 事故：`(0,_core.detectConflicts) is not a function`）。
+ * 用 sha1(内容) 命名副本，内容一变路径就变，原生 ESM 与 jiti 的缓存都必然穿透；副本很小且只在内容变化时才写。
+ */
+function resolveStateDir(): string {
+  const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+  return path.join(agentDir, "session-integrity");
+}
+
+function runtimeCorePath(source: Buffer): string {
+  const hash = crypto.createHash("sha1").update(source).digest("hex").slice(0, 12);
+  const dir = path.join(resolveStateDir(), "runtime");
+  const out = path.join(dir, `core-${hash}.mjs`);
+  if (!fs.existsSync(out)) {
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `.core-${hash}.tmp.${process.pid}`);
+    fs.writeFileSync(tmp, source, { mode: 0o644 });
+    fs.renameSync(tmp, out);
+    // 只保留最近 5 份副本（旧内容不再需要；删已加载的文件不影响运行中的进程）
+    try {
+      const stale = fs
+        .readdirSync(dir)
+        .filter((name) => name.startsWith("core-") && name.endsWith(".mjs") && name !== path.basename(out))
+        .map((name) => ({ name, mtime: fs.statSync(path.join(dir, name)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime)
+        .slice(5);
+      for (const row of stale) fs.rmSync(path.join(dir, row.name), { force: true });
+    } catch {
+      /* 清理不是关键路径 */
+    }
+  }
+  return out;
+}
+
+/** 扩展写死它认的 core 契约版本：core 契约变了就要求重启 pi，而不是半新半旧地跑。 */
+const CORE_API_VERSION_EXPECTED = 2;
+
+/** 载入 core.mjs 的当前内容（内容寻址副本），保证 `/reload` 读到磁盘最新版本。 */
+async function loadCore(): Promise<typeof CoreModule> {
+  const source = fs.readFileSync(CORE_PATH);
+  const runtime = runtimeCorePath(source);
+  const mod = (await import(pathToFileURL(runtime).href)) as typeof CoreModule;
+  const probe: any = mod;
+  if (CORE_API_VERSION_EXPECTED !== probe.CORE_API_VERSION || typeof probe.detectConflicts !== "function") {
+    throw new Error(
+      `core.mjs 与扩展不匹配（期望 CORE_API_VERSION=${CORE_API_VERSION_EXPECTED}，实际 ${probe.CORE_API_VERSION}）：先重启 pi`,
+    );
+  }
+  return mod;
+}
+
+const core = await loadCore();
+const {
   auditSessions,
   cancelSwitchEnabled,
   checkpointConflict,
@@ -39,7 +125,7 @@ import {
   repairTail,
   stateRoot,
   writeClaim,
-} from "../core.mjs";
+} = core;
 
 const BEAT_MS = Number(envValue("BEAT_MS", 15_000));
 const SCAN_MS = Number(envValue("SCAN_MS", 60_000));

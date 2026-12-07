@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 0.4.1 — 2026-12-07
+
+- 修 `/reload` 崩溃：`(0,_core.detectConflicts) is not a function`。pi 的 `/reload` 只重编扩展、**不清模块缓存**，
+  静态 `import { ... } from "../core.mjs"` 会一直拿到进程首次加载的旧 core。
+- 穿透方式：**内容寻址副本**（`<agentDir>/session-integrity/runtime/core-<sha1>.mjs`，只在内容变化时写，最多留 5 份）。
+  先试过「URL 加 `?m=<mtime>`」，实测在 pi 的加载器（jiti）下**无效**——jiti 按文件名缓存 `.mjs`、忽略查询串
+  （已有回归测试钉住这个事实），所以最终换成换路径。
+- 加契约版本闸：期望 `CORE_API_VERSION=2`，不符时给「先重启 pi」的明确错误，而不是半新半旧地跑。
+- 扩展目录定位：pi/jiti 把扩展编成 `data:` URL，`import.meta.url` 不可用于定位（但注入 `__dirname`）；Node ESM 冒烟
+  只有 `import.meta.url`。两条都试且都校验文件存在，`npm run check` 与 pi 内加载都能过。
+- 新增回归测试 `test/reload-cache.test.mjs`：静态值 import core 会红；jiti 忽略查询串、换路径才重新加载（实测）；
+  把 core 契约版本改成 3 后重新加载扩展必须报「版本不匹配」，改回 2 再加载必须正常。共 26 项。
+
 ## 0.4.0 — 2026-12-07
 
 - **重定位：会话历史镜像 → 多进程同写守卫**。删掉每个会话一份的影子副本（`sync`/`syncAll`/`baseline`/

@@ -77,6 +77,7 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
   conflicts/<key>/<iso>-divergence.jsonl.gz            分歧点快照（只在冲突那一刻写一份）
   conflicts/<key>/episode.json                          那一批 writer 是谁、为什么
   repairs/<iso>-<key>-tail-orphan.bin                  修尾摘下来的孤儿字节（原样留证）
+  runtime/core-<sha1>.mjs                             扩展加载 core.mjs 的内容寻址副本（让 /reload 读到最新代码）
 ```
 
 ## 命令
@@ -122,6 +123,10 @@ pi-session-integrity repair <session>
 
 `PI_SESSION_GUARD_*` 旧前缀仍被接受（新前缀优先）。
 
+改了 `core.mjs` 之后 `/reload` 会重新加载它：pi 的 `/reload` 只重编扩展、不清模块缓存，而 pi 的加载器（jiti）
+对 `.mjs` **按文件名缓存、忽略 URL 查询串**，所以扩展改为加载 `<agentDir>/session-integrity/runtime/core-<sha1>.mjs`
+（内容寻址副本，只在内容变化时写一份，最多留 5 份）。契约版本不符时宁可报错（「先重启 pi」），不会半新半旧地跑。
+
 ## 冻结面（外部消费者契约，`CORE_API_VERSION = 2`）
 
 `core.mjs` 是纯函数库，扩展、CLI 与外部脚本共用一份实现：
@@ -143,8 +148,8 @@ pi-session-integrity repair <session>
 ## 测试
 
 ```bash
-npm test          # node --test：23 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
-                  #  修尾只落证不留副本 / 旧影子库清理 + 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
+npm test          # node --test：26 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
+                  #  修尾只落证不留副本 / 旧影子库清理 / reload 穿透 core 缓存（含 jiti 缓存实测）+ 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
 npm run validate  # test + import check + typecheck
 ```
 

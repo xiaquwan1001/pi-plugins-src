@@ -60,5 +60,11 @@ test("不变量：只有「切进别人正在写的会话」这一种取消，�
   const handlerEnd = src.indexOf('pi.on("session_shutdown"');
   assert.ok(handlerStart > 0 && handlerEnd > handlerStart, "钩子边界应可定位");
   assert.ok(src.slice(handlerStart, handlerEnd).includes("cancel: true"));
-  assert.ok(!/unlinkSync|rmSync/.test(src.slice(0, handlerStart)), "扩展其它位置不应删文件");
+  const before = src.slice(0, handlerStart);
+  assert.ok(!/unlinkSync/.test(before), "扩展其它位置不应删用户文件");
+  const rmCalls = [...before.matchAll(/fs\.rmSync\(/g)].length;
+  assert.ok(
+    rmCalls <= 1 && /fs\.rmSync\(path\.join\(dir, row\.name\)/.test(before),
+    "只允许清自己写的 runtime 副本（core-<sha1>.mjs）",
+  );
 });
