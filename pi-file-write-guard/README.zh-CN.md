@@ -61,15 +61,18 @@ pi install npm:pi-file-write-guard
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
 | `enabled` | `true` | 整体关掉 |
-| `mode` | `"block"` | `"warn"` 把所有 gate 降级为通知（迁移期） |
+| `mode` | `"block"` | **0.3.4 起 deprecated**：`"warn"` 把所有 gate 降级为通知；用 `codes` 代替 |
 | `codes` | 除 `bash_mutation: "warn"` 外全 `"block"` | 单 gate 严重度：`block` / `warn` / `off`（off 连计算都跳过） |
 | `readGateTools` | `["write"]` | 读态 gate 作用在哪些工具上；要严格老行为就加 `"edit"` |
 | `keepRatio` | `0.5` | 超过这个既有行保留率，未读覆盖视为自证、放行 |
-| `requireRead` | `true` | 旧别名：`false` 等价 `codes.not_read: "off"` |
-| `checkStaleness` | `true` | 旧别名：`false` 等价 `codes.modified_since_read: "off"` |
+| `requireRead` | `true` | **0.3.4 起 deprecated**：旧别名，用 `codes.not_read` 代替 |
+| `checkStaleness` | `true` | **0.3.4 起 deprecated**：旧别名，用 `codes.modified_since_read` 代替 |
 | `exempt` | `[]` | 绝对路径 glob；相对模式自动锚定为 `**/<pattern>` |
 
 显式写了 `codes` 里的键，一律盖过旧布尔量。
+
+这三个旧键（`mode` / `requireRead` / `checkStaleness`）**行为不变**，但第一次读到含它们的配置时会发一条 `info`
+通知，指出替代键（每个进程最多一次，没 UI 就只记 diag）； 0.4 删除。
 
 glob 由本包自实现（`src/glob.ts`），刻意不用 `node:path.matchesGlob`：后者不让 `**` 跨点号开头的路径段，`**/generated/**` 在 `~/.cache` 下会静默失效。
 
@@ -84,7 +87,7 @@ glob 由本包自实现（`src/glob.ts`），刻意不用 `node:path.matchesGlob
 
 ```bash
 npm install
-npm run check     # tsc --noEmit + vitest
+npm run check     # tsc --noEmit + node --test
 npm run pack:check
 ```
 

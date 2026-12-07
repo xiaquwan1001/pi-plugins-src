@@ -26,7 +26,7 @@ export interface WakeMessage {
 	deliverAs?: DeliverAs;
 }
 
-export type SendUserMessage = (text: string, options: { deliverAs?: DeliverAs }) => void;
+export type SendUserMessage = (text: string, options: { deliverAs: DeliverAs }) => void;
 
 export interface Waker {
 	/** 排一条唤醒（合并窗口到点统一投递）。 */
@@ -50,8 +50,10 @@ export function coalesceMs(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 /** 同批消息的注入正文；单条原样，多条加一行「汇总」抬头（与 1.0 的 pi-mailbox 合并口径同名）。 */
-export function mergeWakes(list: WakeMessage[]): { text: string; deliverAs?: DeliverAs } {
-	if (list.length === 1) return { text: list[0].text, deliverAs: list[0].deliverAs };
+export function mergeWakes(list: WakeMessage[]): { text: string; deliverAs: DeliverAs } {
+	// 单条也**必须**带 deliverAs：pi 在 agent 正在 streaming 时要求 streamingBehavior，
+	// 缺了会抛 "Agent is already processing..."（定时器/后台命令恰好在长回合里到点，正好踩这一条）。
+	if (list.length === 1) return { text: list[0].text, deliverAs: list[0].deliverAs ?? "steer" };
 	const items = list.map((m, i) => `${i + 1}) ${m.text}`).join("\n");
 	const deliverAs = list.some((m) => m.deliverAs === "followUp") ? "followUp" : "steer";
 	return {
@@ -81,7 +83,7 @@ export function createWaker(
 		queue.clear();
 		const { text, deliverAs } = mergeWakes(list);
 		try {
-			send(text, deliverAs ? { deliverAs } : {});
+			send(text, { deliverAs });
 		} catch (error) {
 			// 会话已经关掉/宿主拒绝：记一笔，不让定时器回调抛出去
 			(opts.onError ?? ((e: unknown) => audit({ kind: "wake-failed", error: String(e) })))(error);

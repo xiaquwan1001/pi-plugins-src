@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## Unreleased
+
+- **修复：自唤醒必须带 `deliverAs`（2026-12-07 实踩）** —— pi 在 streaming 时收到不带 `streamingBehavior`
+  的消息会抛 `Agent is already processing...`。`createWaker` 现在把 `deliverAs` 作为必填参数一路传到
+  `pi.sendUserMessage(text, { deliverAs })`（timer/bg/idle 用 `steer`，交接用 `followUp`）。
+  此前不带它的那次调用会让 **timer / bg 完成唤醒被静默吞掉**（看起来像「提醒没生效」）。
+  仓级 gate 的 S9 对全仓扩展机检「`sendUserMessage(` 必带 `deliverAs`」。
+
+- **bg 孤儿自清（§3.1）**：`session_start` 新增 `bg.prune()` —— 索引 `bg/<pid>.json` 里 `pid ≤ 1` 的脏条目与
+  `pid` 已经不存在的条目直接删掉（命令被 kill / 重启后永远没人写 rc，留一行 `running` 只会让人误以为还有活在跑）；
+  对应的 `bg/<id>/` 目录不立即删（out.log / rc 是现场），超过 1 天且没有任何索引引用才清（`DEAD_JOB_DIR_AGE_MS`）。
+  清掉时记一条 `bg-prune` 审计。
+- **audit.log 轮转（§3.3）**：`src/kit/paths.ts` 的 `audit()` 超过 2 MiB 先 `rename` 成 `audit.log.1` 再追加，
+  与 pi-mailbox 的 `logLine` 同式、但不 import 它（「不装 pi-mailbox 也能用」是 pi-auto 的卖点）。
+- `repository` 补 `directory: "pi-auto"`（url 已是 monorepo https 形式）并补 `exports`（`.` → 扩展入口、
+  `./contract` → `src/contract.ts`）。
+- 测试 40 → 42：bg 孤儿条目/目录清理、audit.log 轮转（含「没超阈值不轮转」阴性对照）。
+
 ## 2.0.0 — 2026-12-07
 
 **单元化 + 自唤醒改走 pi API（不再写文件信箱）。** src 2903 → 约 2000 行，入口 2 → 1，死码/重复段清掉。

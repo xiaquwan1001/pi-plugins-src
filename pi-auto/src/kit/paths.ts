@@ -61,11 +61,22 @@ export function localDate(d: Date): string {
 	return new Date(d.getTime() - off).toISOString().slice(0, 10);
 }
 
+/** 审计日志轮转阈值（与 pi-mailbox 的 `LOG_MAX_BYTES` 同值，便于两边对读）。 */
+const AUDIT_MAX_BYTES = 2 * 1024 * 1024;
+
 /** 只追加的审计旁路：任何读者都不依赖它，写失败也绝不影响会话。 */
 export function audit(fields: Record<string, unknown>): void {
 	try {
 		fs.mkdirSync(autoRoot(), { recursive: true });
-		fs.appendFileSync(path.join(autoRoot(), "audit.log"), `${JSON.stringify({ ts: new Date().toISOString(), ...fields })}\n`);
+		const file = path.join(autoRoot(), "audit.log");
+		// 与 pi-mailbox 的 logLine 同式（超 2 MiB 先 rename 成 `.1` 再追加），但有意不 import 它：
+		// pi-auto 的卖点就是「不装 pi-mailbox 也能用」，两边各自一份十行实现，不互相依赖。
+		try {
+			if (fs.statSync(file).size > AUDIT_MAX_BYTES) fs.renameSync(file, `${file}.1`);
+		} catch {
+			/* 文件还不存在 */
+		}
+		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...fields })}\n`);
 	} catch {
 		/* 审计失败不影响会话 */
 	}

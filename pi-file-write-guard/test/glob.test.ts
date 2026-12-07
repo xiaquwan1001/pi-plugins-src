@@ -1,33 +1,34 @@
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { globToRegExp, matchesAnyGlob } from "../src/glob.ts";
 
 describe("glob matcher", () => {
 	// The community implementation this was compared against uses node:path.matchesGlob, whose `**`
 	// refuses to cross dot-prefixed segments, so `**/generated/**` silently fails under `~/.cache`.
 	it("lets ** cross dot directories", () => {
-		expect(matchesAnyGlob("/home/u/.cache/x/generated/a.ts", ["**/generated/**"])).toBe(true);
-		expect(matchesAnyGlob("/home/u/.config/x/vendor/b.js", ["**/vendor/**"])).toBe(true);
+		assert.equal(matchesAnyGlob("/home/u/.cache/x/generated/a.ts", ["**/generated/**"]), true);
+		assert.equal(matchesAnyGlob("/home/u/.config/x/vendor/b.js", ["**/vendor/**"]), true);
 	});
 
 	it("anchors relative patterns anywhere in the tree", () => {
-		expect(matchesAnyGlob("/repo/generated/a.ts", ["generated/**"])).toBe(true);
-		expect(matchesAnyGlob("/repo/a.lock", ["*.lock"])).toBe(true);
-		expect(matchesAnyGlob("/repo/src/a.ts", ["generated/**"])).toBe(false);
+		assert.equal(matchesAnyGlob("/repo/generated/a.ts", ["generated/**"]), true);
+		assert.equal(matchesAnyGlob("/repo/a.lock", ["*.lock"]), true);
+		assert.equal(matchesAnyGlob("/repo/src/a.ts", ["generated/**"]), false);
 	});
 
 	it("keeps absolute patterns absolute", () => {
-		expect(matchesAnyGlob("/repo/generated/a.ts", ["/tmp/**"])).toBe(false);
-		expect(matchesAnyGlob("/tmp/x/a.ts", ["/tmp/**"])).toBe(true);
+		assert.equal(matchesAnyGlob("/repo/generated/a.ts", ["/tmp/**"]), false);
+		assert.equal(matchesAnyGlob("/tmp/x/a.ts", ["/tmp/**"]), true);
 	});
 
 	it("compiles the documented syntax", () => {
-		expect(globToRegExp("**/a/**").test("/x/a/y/z")).toBe(true);
-		expect(globToRegExp("**/a").test("/a")).toBe(true);
-		expect(globToRegExp("a/?/c").test("/a/b/c")).toBe(true);
-		expect(globToRegExp("a/*/c").test("/a/b/d/c")).toBe(false);
+		assert.equal(globToRegExp("**/a/**").test("/x/a/y/z"), true);
+		assert.equal(globToRegExp("**/a").test("/a"), true);
+		assert.equal(globToRegExp("a/?/c").test("/a/b/c"), true);
+		assert.equal(globToRegExp("a/*/c").test("/a/b/d/c"), false);
 	});
 
 	it("ignores blank and malformed patterns", () => {
-		expect(matchesAnyGlob("/a/b", ["", "   "])).toBe(false);
+		assert.equal(matchesAnyGlob("/a/b", ["", "   "]), false);
 	});
 });

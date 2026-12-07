@@ -34,7 +34,7 @@ npm:pi-context-readout     # 注意：`pi-context-meter` / `pi-context-usage` �
 | 状态条 `ctx ≥40% ⚠` | **不重复当前百分比**（原生 footer 已有 `41%/1.0M`）：只在跨过阈值且未重新武装时占一段，其余/未知时清空 |
 | 自动提示 | 40/60/80% 各一次（`deliverAs:"followUp"`，**不** `triggerTurn`） |
 
-阈值语义（= 全局规则 23）：
+阈值语义（默认判读；可用 `PI_CONTEXT_READOUT_ADVICE` 改）：
 
 | 阈值 | 判读 |
 |---|---|
@@ -51,14 +51,30 @@ npm:pi-context-readout     # 注意：`pi-context-meter` / `pi-context-usage` �
 
 ```
 【上下文实测 41%（自动提示，阈值 40%）】41,000 / 100,000 tokens，剩 59,000 tokens（59% 可用）。
-规则 23 的 40% 是「开始准备交接」的提示线，**不是硬限**：还可以继续做，只是别新开一大片工作范围；把手上的活做到能交接的程度即可。
+40% 是「开始准备交接」的提示线，**不是硬限**：还可以继续做，只是别新开一大片工作范围；把手上的活做到能交接的程度即可。
 （要准确数字随时调 `context_usage`；这条是事实通报，不是要求你停手。）
 ```
+
+### 改文案 / 关掉自动提示：`PI_CONTEXT_READOUT_ADVICE`
+
+| 值 | 效果 |
+|---|---|
+| 未设 / 空 | 用内置三档文案（上一节那张表） |
+| `off`（或 `0` / `false` / `no`） | **不自动注入**；`context_usage` 工具、`/context` 命令、状态条照旧 |
+| JSON | 逐档覆盖，如 `{"40":"…","60":"…","80":"…"}`；没写的档继续用默认文案 |
+
+```bash
+# 只想改 80% 那句：
+PI_CONTEXT_READOUT_ADVICE='{"80":"到 80% 了：先写交接说明，再换会话。"}' pi
+export PI_CONTEXT_READOUT_ADVICE=off   # 完全不要自动提示
+```
+
+坏 JSON 按「未设」处理（退回默认文案）——一句写错的配置不该让提示静默消失。
 
 ## 开发
 
 ```bash
-npm test        # node --test，13 例 fake-host 测试（含「不重复注入」「跨阈值只发最高」「压缩后重新武装」）
+npm test        # node --test，22 例 fake-host 测试（含「不重复注入」「跨阈值只发最高」「压缩后重新武装」「advice=off 不注入」）
 npm run check   # 直接 import TS，验证扩展默认导出
 ```
 
@@ -76,7 +92,8 @@ cat /tmp/cm.log
 # check ... fired=[1]                     ← 第二次不再重复注入
 ```
 
-`PI_CONTEXT_METER_THRESHOLDS`（如 `1,2`）覆盖默认阈值，`PI_CONTEXT_METER_DEBUG=<文件>` 记录每次判定与注入结果。
+`PI_CONTEXT_METER_THRESHOLDS`（如 `1,2`）覆盖默认阈值，`PI_CONTEXT_METER_DEBUG=<文件>` 记录每次判定与注入结果，
+`PI_CONTEXT_READOUT_ADVICE=off` 关掉自动注入（用 JSON 则只改文案，见上）。
 
 ## 已知限制
 

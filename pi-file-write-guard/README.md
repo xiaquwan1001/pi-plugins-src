@@ -95,15 +95,20 @@ editing them takes effect without `/reload`; `session_start`, `/tree` and compac
 | key | default | meaning |
 | --- | --- | --- |
 | `enabled` | `true` | turn the extension off entirely |
-| `mode` | `"block"` | `"warn"` downgrades every gate to a notification (migration aid) |
+| `mode` | `"block"` | **deprecated since 0.3.4**: `"warn"` downgrades every gate to a notification. Use `codes` |
 | `codes` | all `"block"` except `bash_mutation: "warn"` | per-gate severity: `block`, `warn`, or `off` (off skips the gate *and* its work) |
 | `readGateTools` | `["write"]` | tools the read-state gates apply to; add `"edit"` for the strict behaviour |
 | `keepRatio` | `0.5` | survival ratio above which an unread overwrite counts as self-evidencing |
-| `requireRead` | `true` | legacy alias: `false` means `codes.not_read: "off"` |
-| `checkStaleness` | `true` | legacy alias: `false` means `codes.modified_since_read: "off"` |
+| `requireRead` | `true` | **deprecated since 0.3.4**: legacy alias for `codes.not_read` |
+| `checkStaleness` | `true` | **deprecated since 0.3.4**: legacy alias for `codes.modified_since_read` |
 | `exempt` | `[]` | absolute-path globs; a relative pattern is anchored as `**/<pattern>` |
 
 An explicit `codes` key always wins over the legacy boolean.
+
+The three legacy keys (`mode`, `requireRead`, `checkStaleness`) still behave exactly as before, but the
+first time a config that uses one of them is read, the extension sends one `info` notification naming the
+key that replaces it (`mode` → `codes`, `requireRead` → `codes.not_read`, `checkStaleness` →
+`codes.modified_since_read`). They are removed in 0.4.
 
 Globs are matched by this package (`src/glob.ts`), not by `node:path.matchesGlob`: that matcher refuses
 to let `**` cross a dot-prefixed segment, so `**/generated/**` silently fails under `~/.cache`.
@@ -138,7 +143,7 @@ The one user-facing once-per-process notice (a `read` result with no `details.tr
 
 ```bash
 npm install
-npm run check     # tsc --noEmit + vitest
+npm run check     # tsc --noEmit + node --test (71 cases, same runner as the rest of the monorepo)
 npm run pack:check
 ```
 

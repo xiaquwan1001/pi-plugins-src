@@ -24,7 +24,15 @@ import { appendFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ConfigCache, type CodeMode, type GateCodeName, type GuardConfig } from "../src/config.ts";
+import {
+	ConfigCache,
+	DEPRECATED_CONFIG_KEYS,
+	deprecatedConfigKeysIn,
+	readRawConfig,
+	type CodeMode,
+	type GateCodeName,
+	type GuardConfig,
+} from "../src/config.ts";
 import { matchesAnyGlob } from "../src/glob.ts";
 import { readKindOf, truncationReported } from "../src/readkind.ts";
 import {
@@ -50,6 +58,8 @@ const attempts = new Map<string, number>();
 const configCache = new ConfigCache();
 /** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
 let warnedMissingTruncation = false;
+/** One notice per process about the legacy config keys (0.3.4; removed in 0.4). */
+let warnedDeprecatedConfig = false;
 
 /**
  * Diagnostics must never write to stderr by default: pi's TUI does not capture console/stderr, so a bare
@@ -138,9 +148,35 @@ function releaseOrBlock(options: {
 	return { block: true, reason: options.reason };
 }
 
+/**
+ * `mode` / `requireRead` / `checkStaleness` still work but are legacy since 0.3.4. Tell the user once, with
+ * the key that replaces each one, and change nothing about the behaviour. No UI (print mode, headless)
+ * means silence: this is advice, not a gate.
+ */
+function warnDeprecatedConfig(ctx: ExtensionContext | undefined): void {
+	if (warnedDeprecatedConfig) return;
+	let keys: (keyof typeof DEPRECATED_CONFIG_KEYS)[] = [];
+	try {
+		keys = deprecatedConfigKeysIn(readRawConfig(ctx?.cwd ?? process.cwd()));
+	} catch {
+		return;
+	}
+	// 没用到 legacy 键就不消耗这一次机会：配置随时可能被改回来，那时再提示才算「读到」。
+	if (!keys.length) return;
+	warnedDeprecatedConfig = true;
+	diag(`deprecated config keys: ${keys.join(", ")}`);
+	const detail = keys.map((key) => `\`${key}\` → \`${DEPRECATED_CONFIG_KEYS[key]}\``).join("；");
+	try {
+		ctx?.ui?.notify(`write-guard：配置里的 ${detail} 自 0.3.4 起是 deprecated 的兼容键（仍然生效，0.4 删除）。`, "info");
+	} catch {
+		/* 没 UI 就只留 diag 一行 */
+	}
+}
+
 function rebuild(ctx: ExtensionContext): void {
 	// Session start / tree / compaction re-read the config instead of waiting for the mtime window.
 	configCache.invalidate();
+	warnDeprecatedConfig(ctx);
 	table.resetOffsets();
 	table.replaceAll([]);
 	try {

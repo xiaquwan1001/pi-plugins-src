@@ -1,11 +1,15 @@
 // pi-auto 门禁（2.0 单元化后）：投递/开关/idle/交接/brief/计时器/夜间/后台命令 + 结构不变量。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 
 import { createHost, sleep, waitFor } from "./helpers.mjs";
 import {
+	audit,
+	bgIndexPath,
+	bgRoot,
 	coalesceMs,
 	createWaker,
 	errorNudgeText,
@@ -107,6 +111,19 @@ test("waker：dedupeKey 就地替换；clear(cwd) 只扣这个目录的", async 
 	w.dispose();
 });
 
+test("waker：无 deliverAs 的唤醒在 streaming 时也带 steer（回归：Agent is already processing）", async () => {
+	const sent = [];
+	// 模拟 pi：streaming 时没有 deliverAs 就抛错
+	const w = createWaker((text, opts) => {
+		if (!opts?.deliverAs) throw new Error("Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+		sent.push({ text, opts });
+	}, { coalesceMs: 0 });
+	w.wake({ text: "timer", kind: "timer", cwd: "/p" });
+	assert.ok(await waitFor(() => sent.length === 1));
+	assert.equal(sent[0].opts.deliverAs, "steer");
+	w.dispose();
+});
+
 test("waker：发送端抛错不炸定时器（记审计）", async () => {
 	const w = createWaker(
 		() => {
@@ -121,7 +138,7 @@ test("waker：发送端抛错不炸定时器（记审计）", async () => {
 });
 
 test("mergeWakes：单条不加抬头；多条按顺序编号", () => {
-	assert.deepEqual(mergeWakes([{ text: "A" }]), { text: "A", deliverAs: undefined });
+	assert.deepEqual(mergeWakes([{ text: "A" }]), { text: "A", deliverAs: "steer" });
 	const merged = mergeWakes([{ text: "A" }, { text: "B", deliverAs: "followUp" }]);
 	assert.match(merged.text, /1\) A\n2\) B/);
 	assert.equal(merged.deliverAs, "followUp");
@@ -594,6 +611,76 @@ test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
 		assert.equal(readJobs().length, 0);
 	} finally {
 		h.cleanup();
+	}
+});
+
+test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，现场目录留到 1 天", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const root = bgRoot();
+		mkdirSync(root, { recursive: true });
+		const fresh = join(root, "bg-live");
+		const stale = join(root, "bg-stale");
+		for (const dir of [fresh, stale]) {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "rc"), "0");
+		}
+		const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+		utimesSync(stale, twoDaysAgo, twoDaysAgo);
+		const entry = (id, pid, dir) => ({
+			id,
+			pid,
+			command: "sleep 1",
+			cwd: "/tmp",
+			log: join(dir, "out.log"),
+			rcFile: join(dir, "rc"),
+			startedAt: "",
+		});
+		// 一条真活（当前进程）、一条已死 pid、两条脏 pid≤1；目录一个有人认领、一个超过 1 天没人认领。
+		writeFileSync(
+			bgIndexPath(),
+			JSON.stringify([
+				entry("bg-live", process.pid, fresh),
+				entry("bg-dead", 999_999, stale),
+				entry("bg-zero", 0, stale),
+				entry("bg-neg", -1, stale),
+			]),
+		);
+
+		await h.boot();
+		assert.deepEqual(
+			readJobs().map((j) => j.id),
+			["bg-live"],
+			"死 pid 与 pid≤1 的条目都该删",
+		);
+		assert.ok(existsSync(fresh), "还有条目的目录不能动");
+		assert.equal(existsSync(stale), false, "没人认领且超过 1 天的目录该清掉");
+		assert.match(h.audit(), /bg-prune/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("audit.log 超 2 MiB 就轮转成 audit.log.1（与 mailbox 同式，不互相依赖）", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-auto-audit-"));
+	process.env.PI_AUTO_AGENT_STATE = dir;
+	try {
+		writeFileSync(join(dir, "audit.log"), "x".repeat(2 * 1024 * 1024 + 1));
+		audit({ kind: "rotate-probe" });
+		const rotated = join(dir, "audit.log.1");
+		assert.ok(existsSync(rotated), "旧内容应被 rename 成 .1");
+		assert.equal(statSync(rotated).size, 2 * 1024 * 1024 + 1);
+		const fresh = readFileSync(join(dir, "audit.log"), "utf8");
+		assert.match(fresh, /rotate-probe/);
+		assert.ok(fresh.length < 1024, "轮转后的新文件只留这一行");
+		// 阴性对照：没超阈值就不轮转。
+		audit({ kind: "second-probe" });
+		assert.equal(statSync(rotated).size, 2 * 1024 * 1024 + 1);
+		assert.match(readFileSync(join(dir, "audit.log"), "utf8"), /second-probe/);
+	} finally {
+		delete process.env.PI_AUTO_AGENT_STATE;
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

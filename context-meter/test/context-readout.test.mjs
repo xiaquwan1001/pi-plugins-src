@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import contextReadout, { crossed, report, verdict } from "../extensions/pi-context-readout.ts";
+import contextReadout, { MEANING, crossed, parseAdvice, report, verdict } from "../extensions/pi-context-readout.ts";
 import { createHost } from "./harness.mjs";
 
 // ---------------------------------------------------------------- 判定单元
@@ -21,6 +21,30 @@ test("verdict: 四档文案，40% 明确写「不是硬限」", () => {
   assert.match(verdict({ known: true, percent: 41 }), /开始准备交接/);
   assert.match(verdict({ known: true, percent: 65 }), /优先收口/);
   assert.match(verdict({ known: true, percent: 85 }), /立即收口或交接/);
+});
+
+// 2026-12-07 审计 §2.7：发布的包面向所有用户，正文不得引用本机规范文件里的条款号。
+test("文案中性：MEANING / verdict / report 都不含本机规则号", () => {
+  for (const text of Object.values(MEANING)) assert.doesNotMatch(text, /规则\s*\d+/);
+  for (const percent of [10, 41, 65, 85, null]) {
+    const text = verdict({ known: percent !== null, percent });
+    assert.doesNotMatch(text, /规则\s*\d+/);
+  }
+  const text = report({ at: "t", tokens: 41_000, contextWindow: 100_000, percent: 41, remainingTokens: 59_000, remainingPercent: 59, model: "x/y", known: true });
+  assert.doesNotMatch(text, /规则\s*\d+/);
+});
+
+test("parseAdvice：未设用默认、off 关、JSON 逐档覆盖、坏 JSON 退回默认", () => {
+  assert.deepEqual(parseAdvice(undefined), { enabled: true, meaning: MEANING });
+  assert.deepEqual(parseAdvice("  "), { enabled: true, meaning: MEANING });
+  assert.deepEqual(parseAdvice("off"), { enabled: false });
+  assert.deepEqual(parseAdvice("NO"), { enabled: false });
+  const custom = parseAdvice('{"40":"自定义 40","80":"自定义 80","x":"忽略"}');
+  assert.equal(custom.enabled, true);
+  assert.equal(custom.meaning[40], "自定义 40");
+  assert.equal(custom.meaning[80], "自定义 80");
+  assert.equal(custom.meaning[60], MEANING[60], "没覆盖的档继续用默认文案");
+  assert.deepEqual(parseAdvice("{not json"), { enabled: true, meaning: MEANING });
 });
 
 // ---------------------------------------------------------------- 工具
@@ -213,4 +237,56 @@ test("窗口跟随 provider 配置：getContextUsage 报 0 时退回 ctx.model.c
   assert.match(res.content[0].text, /30,000 \/ 100,000/);
   assert.equal(res.details.contextWindow, 100_000);
   host.cleanup();
+});
+
+// ---------------------------------------------------------------- PI_CONTEXT_READOUT_ADVICE（§2.7）
+
+test("PI_CONTEXT_READOUT_ADVICE=off：不自动注入，工具与 /context 照旧", async () => {
+  process.env.PI_CONTEXT_READOUT_ADVICE = "off";
+  const host = createHost(contextReadout, { tokens: 85_000, contextWindow: 100_000 });
+  try {
+    await host.call("session_start", {});
+    await host.turn();
+    assert.equal(host.sent.length, 0, "off 时一条都不注入");
+
+    // 读数照旧可查：关掉的只是自动提示。
+    const text = (await host.tool()).content[0].text;
+    assert.match(text, /\*\*85%\*\* 已用/);
+  } finally {
+    delete process.env.PI_CONTEXT_READOUT_ADVICE;
+    host.cleanup();
+  }
+});
+
+test("PI_CONTEXT_READOUT_ADVICE=JSON：只覆盖写的那一档", async () => {
+  process.env.PI_CONTEXT_READOUT_ADVICE = '{"40":"自定义四十档"}';
+  const host = createHost(contextReadout, { tokens: 41_000, contextWindow: 100_000 });
+  try {
+    await host.call("session_start", {});
+    await host.turn();
+    assert.equal(host.sent.length, 1);
+    assert.match(host.sent[0].message.content, /自定义四十档/);
+    assert.match(host.sent[0].message.content, /不是要求你停手/);
+  } finally {
+    delete process.env.PI_CONTEXT_READOUT_ADVICE;
+    host.cleanup();
+  }
+});
+
+test("options.advice 优先于 env（宿主/测试可直接关掉）", async () => {
+  process.env.PI_CONTEXT_READOUT_ADVICE = "off";
+  const host = createHost(contextReadout, {
+    tokens: 41_000,
+    contextWindow: 100_000,
+    options: { advice: { enabled: true, meaning: { 40: "显式给的文案" } } },
+  });
+  try {
+    await host.call("session_start", {});
+    await host.turn();
+    assert.equal(host.sent.length, 1);
+    assert.match(host.sent[0].message.content, /显式给的文案/);
+  } finally {
+    delete process.env.PI_CONTEXT_READOUT_ADVICE;
+    host.cleanup();
+  }
 });

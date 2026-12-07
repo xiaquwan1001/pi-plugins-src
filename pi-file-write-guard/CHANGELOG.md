@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **测试框架统一到 `node:test`（§2.11a）**：8 个 vitest 文件 1:1 迁到 `node:test`（`vi.spyOn` →
+  `mock.method`、`vi.useFakeTimers("Date")` → `mock.timers.enable/setTime`、`expect` → `assert`），
+  用例数不变（68 → 71，新增的全是 §3.4 的）。删 `vitest.config.ts` 与 `vitest` devDependency，
+  `npm run check` = `tsc --noEmit` + `node --test 'test/*.test.ts'`（Node 22.19 直接剥离类型，无需编译）。
+  为让「剥离类型」跑得动，`ConfigCache` / `ReadStateTable` 的参数属性改成显式字段（行为不变）。
+- **legacy 配置键标注 deprecated（§3.4）**：`mode` / `requireRead` / `checkStaleness` 三个键加 `@deprecated
+  since 0.3.4`（0.4 删除），行为不变。第一次读到含这三个键的配置时，发一条 `info` 通知说明替代键
+  （`mode` → `codes`、`requireRead` → `codes.not_read`、`checkStaleness` → `codes.modified_since_read`），
+  每个进程最多一次；没有 UI 时只写 diag。新增 `readRawConfig` / `deprecatedConfigKeysIn` / `DEPRECATED_CONFIG_KEYS`。
+- `repository` 改指 monorepo（`https://github.com/xiaquwan1001/pi-plugins` + `directory: "pi-file-write-guard"`）
+  并补 `exports`；`homepage`/`bugs` 同步；README 配置表标出 deprecated 键。
+
 ## 0.3.4 — 2026-12-06
 
 - **改配置不用再 `/reload`**：配置的进程级缓存加了 mtime 判据——距上次检查满 1 秒才重新比对两份配置文件的

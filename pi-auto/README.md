@@ -29,7 +29,7 @@ src/
 |---|---|
 | `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
-| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒 |
+| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
 | 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
 
@@ -55,7 +55,7 @@ src/
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
 | `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
-| `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`audit.log`） |
+| `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`audit.log`）。`audit.log` 超过 2 MiB 轮转成 `audit.log.1` |
 
 ## 跨天 / 会话没开时的「到点提醒」
 

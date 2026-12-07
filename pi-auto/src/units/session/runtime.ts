@@ -87,7 +87,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 	/** 与 footer / context_usage 同一个数；拿不到就是 null（不猜）。 */
 	const contextPercent = (ctx: ExtensionContext): number | null => {
 		try {
-			const pct = ctx.getContextUsage?.().percent;
+			const pct = ctx.getContextUsage?.()?.percent;
 			return typeof pct === "number" && Number.isFinite(pct) ? pct : null;
 		} catch {
 			return null;

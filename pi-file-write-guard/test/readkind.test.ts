@@ -3,46 +3,47 @@
  * explicit `truncation.truncated: false` must not be read as "the model saw the whole file".
  */
 
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { readKindOf, truncationReported } from "../src/readkind.ts";
 
 describe("readKindOf", () => {
 	it("reports the host's truncation verdict when there is one", () => {
-		expect(readKindOf({}, { truncation: { truncated: true } })).toBe("truncated");
-		expect(readKindOf({}, { truncation: { truncated: false } })).toBe("full");
+		assert.equal(readKindOf({}, { truncation: { truncated: true } }), "truncated");
+		assert.equal(readKindOf({}, { truncation: { truncated: false } }), "full");
 	});
 
 	it("calls an untruncated slice ranged, not full", () => {
-		expect(readKindOf({ offset: 10 }, { truncation: { truncated: false } })).toBe("ranged");
-		expect(readKindOf({ limit: 20 }, { truncation: { truncated: false } })).toBe("ranged");
+		assert.equal(readKindOf({ offset: 10 }, { truncation: { truncated: false } }), "ranged");
+		assert.equal(readKindOf({ limit: 20 }, { truncation: { truncated: false } }), "ranged");
 	});
 
 	it("pinned: truncated === false with offset/limit is ranged, not full", () => {
-		expect(readKindOf({ offset: 10 }, { truncation: { truncated: false } })).toBe("ranged");
+		assert.equal(readKindOf({ offset: 10 }, { truncation: { truncated: false } }), "ranged");
 	});
 
 	it("pinned: an empty details object is truncated (contract-check C13)", () => {
-		expect(readKindOf({}, {})).toBe("truncated");
+		assert.equal(readKindOf({}, {}), "truncated");
 	});
 
 	it("falls back to truncated whenever the field is missing or unusable", () => {
-		expect(readKindOf({}, undefined)).toBe("truncated");
-		expect(readKindOf({}, {})).toBe("truncated");
-		expect(readKindOf({}, { truncation: {} })).toBe("truncated");
-		expect(readKindOf({}, { truncation: { truncated: "false" } })).toBe("truncated");
-		expect(readKindOf({}, "full")).toBe("truncated");
+		assert.equal(readKindOf({}, undefined), "truncated");
+		assert.equal(readKindOf({}, {}), "truncated");
+		assert.equal(readKindOf({}, { truncation: {} }), "truncated");
+		assert.equal(readKindOf({}, { truncation: { truncated: "false" } }), "truncated");
+		assert.equal(readKindOf({}, "full"), "truncated");
 		// A ranged read with no details is the same unknown, not a licence to overwrite.
-		expect(readKindOf({ offset: 10 }, undefined)).toBe("truncated");
-		expect(readKindOf({ offset: 10, limit: 5 }, {})).toBe("truncated");
+		assert.equal(readKindOf({ offset: 10 }, undefined), "truncated");
+		assert.equal(readKindOf({ offset: 10, limit: 5 }, {}), "truncated");
 	});
 });
 
 describe("truncationReported", () => {
 	it("is true only when truncated is an actual boolean", () => {
-		expect(truncationReported({ truncation: { truncated: false } })).toBe(true);
-		expect(truncationReported({ truncation: { truncated: true } })).toBe(true);
-		expect(truncationReported({ truncation: { truncated: 0 } })).toBe(false);
-		expect(truncationReported({ truncation: null })).toBe(false);
-		expect(truncationReported(undefined)).toBe(false);
+		assert.equal(truncationReported({ truncation: { truncated: false } }), true);
+		assert.equal(truncationReported({ truncation: { truncated: true } }), true);
+		assert.equal(truncationReported({ truncation: { truncated: 0 } }), false);
+		assert.equal(truncationReported({ truncation: null }), false);
+		assert.equal(truncationReported(undefined), false);
 	});
 });

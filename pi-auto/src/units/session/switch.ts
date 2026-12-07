@@ -53,7 +53,8 @@ export function registerSwitch(rt: SessionRuntime): void {
 			const p = (params ?? {}) as { action?: string; note?: string; done?: string; todo?: string; human?: string };
 			const action = String(p.action ?? "status");
 			const note = String(p.note ?? "").trim();
-			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
+			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
 			// 批次交接：本会话按完成语义收工，但项目还有不依赖人的待办 ⇒ 换新会话接着做。
 			if (action === "handoff") {

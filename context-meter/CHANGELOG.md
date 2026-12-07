@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **判读文案中性化**：`MEANING` / `verdict` / README 不再引用本机 `AGENTS.md` 的「规则 23」条款号（npm 包面向所有
+  用户，条款号对别人无意义）。四档含义不变：<40% 余量充足、≥40% 开始准备交接、≥60% 优先收口、≥80% 立即收口或交接。
+- **新增 `PI_CONTEXT_READOUT_ADVICE`**：`off`（或 `0`/`false`/`no`）关掉自动注入（`context_usage`、`/context`、
+  状态条照旧）；JSON（如 `{"40":"…"}`）逐档覆盖文案，没写的档用默认文案；坏 JSON 按「未设」处理。
+- 扩展工厂新增 `advice` 选项（测试/宿主可直接注入，优先于 env）。
+- `repository` 改指 monorepo（`https://github.com/xiaquwan1001/pi-plugins` + `directory: "context-meter"`）
+  并补 `exports`（`.` → 扩展入口）；`homepage`/`bugs` 同步。
+- 测试 17 → 22：新增「文案不含规则号」「parseAdvice 四种输入」「advice=off 不注入」「JSON 覆盖单档」
+  「options.advice 优先于 env」。
+
 ## 0.1.4 — 2026-12-06
 
 - 删掉扩展工厂里往宿主对象挂私有属性（`pi.__contextReadout`）的测试钩子 —— 测试并未使用它，属生产路径里的隐式副作用。

@@ -1,23 +1,27 @@
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import {
 	CONFIG_RELOAD_MIN_INTERVAL_MS,
 	ConfigCache,
 	DEFAULT_GUARD_CONFIG,
+	DEPRECATED_CONFIG_KEYS,
+	deprecatedConfigKeysIn,
 	loadConfig,
 	parseGuardConfig,
+	readRawConfig,
 } from "../src/config.ts";
 
 describe("config", () => {
 	it("parses and filters raw values", () => {
 		const config = parseGuardConfig({ mode: "warn", exempt: ["**/gen/**", 42], requireRead: false });
-		expect(config.mode).toBe("warn");
-		expect(config.exempt).toEqual(["**/gen/**"]);
-		expect(config.requireRead).toBe(false);
+		assert.equal(config.mode, "warn");
+		assert.deepEqual(config.exempt, ["**/gen/**"]);
+		assert.equal(config.requireRead, false);
 	});
 
 	it("falls back on invalid values", () => {
-		expect(parseGuardConfig({ mode: "nope" }).mode).toBe(DEFAULT_GUARD_CONFIG.mode);
-		expect(parseGuardConfig(null)).toEqual(DEFAULT_GUARD_CONFIG);
+		assert.equal(parseGuardConfig({ mode: "nope" }).mode, DEFAULT_GUARD_CONFIG.mode);
+		assert.deepEqual(parseGuardConfig(null), DEFAULT_GUARD_CONFIG);
 	});
 
 	it("deep-merges project config over global config", () => {
@@ -30,37 +34,63 @@ describe("config", () => {
 						? JSON.stringify({ exempt: ["b/**"] })
 						: undefined,
 		});
-		expect(config.checkStaleness).toBe(false);
-		expect(config.exempt).toEqual(["b/**"]);
+		assert.equal(config.checkStaleness, false);
+		assert.deepEqual(config.exempt, ["b/**"]);
 	});
 
 	it("maps legacy booleans and explicit codes onto per-gate severity", () => {
-		expect(parseGuardConfig({ requireRead: false }).codes.not_read).toBe("off");
-		expect(parseGuardConfig({ checkStaleness: false }).codes.modified_since_read).toBe("off");
-		expect(parseGuardConfig({ codes: { not_read: "warn" } }).codes).toEqual({
+		assert.equal(parseGuardConfig({ requireRead: false }).codes.not_read, "off");
+		assert.equal(parseGuardConfig({ checkStaleness: false }).codes.modified_since_read, "off");
+		assert.deepEqual(parseGuardConfig({ codes: { not_read: "warn" } }).codes, {
 			not_read: "warn",
 			modified_since_read: "block",
 			truncated_write: "block",
 			bash_mutation: "warn",
 		});
 		// An explicit code wins over the legacy boolean.
-		expect(parseGuardConfig({ requireRead: false, codes: { not_read: "block" } }).codes.not_read).toBe("block");
-		expect(parseGuardConfig({ codes: { not_read: "nope" } }).codes.not_read).toBe("block");
+		assert.equal(parseGuardConfig({ requireRead: false, codes: { not_read: "block" } }).codes.not_read, "block");
+		assert.equal(parseGuardConfig({ codes: { not_read: "nope" } }).codes.not_read, "block");
 	});
 
 	it("defaults the read gates to write only and keeps shared defaults immutable", () => {
 		const config = parseGuardConfig(null);
-		expect(config.readGateTools).toEqual(["write"]);
-		expect(config.keepRatio).toBe(0.5);
+		assert.deepEqual(config.readGateTools, ["write"]);
+		assert.equal(config.keepRatio, 0.5);
 		config.readGateTools.push("edit");
 		config.codes.not_read = "off";
-		expect(DEFAULT_GUARD_CONFIG.readGateTools).toEqual(["write"]);
-		expect(DEFAULT_GUARD_CONFIG.codes.not_read).toBe("block");
+		assert.deepEqual(DEFAULT_GUARD_CONFIG.readGateTools, ["write"]);
+		assert.equal(DEFAULT_GUARD_CONFIG.codes.not_read, "block");
 	});
 
 	it("falls back to defaults on a broken file", () => {
 		const config = loadConfig("/proj", { agentDir: "/agent", readText: () => "{not json" });
-		expect(config).toEqual(DEFAULT_GUARD_CONFIG);
+		assert.deepEqual(config, DEFAULT_GUARD_CONFIG);
+	});
+
+	// 2026-12-07 审计 §3.4：三个 legacy 键只做兼容，读到时必须能定位「改哪个键」。
+	it("names the deprecated keys and their replacements", () => {
+		assert.deepEqual(deprecatedConfigKeysIn({ mode: "warn", exempt: [] }), ["mode"]);
+		assert.deepEqual(deprecatedConfigKeysIn({ requireRead: false, checkStaleness: true }), ["requireRead", "checkStaleness"]);
+		assert.deepEqual(deprecatedConfigKeysIn({ codes: { not_read: "off" } }), []);
+		assert.deepEqual(deprecatedConfigKeysIn(null), []);
+		assert.equal(DEPRECATED_CONFIG_KEYS.requireRead, "codes.not_read");
+		assert.equal(DEPRECATED_CONFIG_KEYS.checkStaleness, "codes.modified_since_read");
+		// 行为不变：legacy 键照旧映射到 codes。
+		assert.equal(parseGuardConfig({ mode: "warn" }).mode, "warn");
+	});
+
+	it("reads the merged raw files (what the extension inspects for legacy keys)", () => {
+		const raw = readRawConfig("/proj", {
+			agentDir: "/agent",
+			readText: (path) =>
+				path === "/agent/extensions/write-guard.json"
+					? JSON.stringify({ mode: "warn", exempt: ["a/**"] })
+					: path === "/proj/.pi/write-guard.json"
+						? JSON.stringify({ exempt: ["b/**"] })
+						: undefined,
+		});
+		assert.deepEqual(raw, { mode: "warn", exempt: ["b/**"] });
+		assert.deepEqual(deprecatedConfigKeysIn(raw), ["mode"]);
 	});
 });
 
@@ -82,32 +112,32 @@ describe("config hot reload", () => {
 
 	it("reloads when a config file's mtime moves, at most once per second", () => {
 		const { cache, state } = countingCache(1);
-		expect(cache.get("/proj").keepRatio).toBe(0.5);
-		expect(state.loads).toBe(1);
+		assert.equal(cache.get("/proj").keepRatio, 0.5);
+		assert.equal(state.loads, 1);
 
 		// 阴性对照 1：文件改了，但限频窗口内不重载（每秒最多一次）。
 		state.mtime = 2;
 		state.clock += CONFIG_RELOAD_MIN_INTERVAL_MS - 1;
-		expect(cache.get("/proj").keepRatio).toBe(0.5);
-		expect(state.loads).toBe(1);
+		assert.equal(cache.get("/proj").keepRatio, 0.5);
+		assert.equal(state.loads, 1);
 
 		// 阳性：窗口过去 + mtime 变了 ⇒ 重载。
 		state.clock += 1;
-		expect(cache.get("/proj").keepRatio).toBe(0.9);
-		expect(state.loads).toBe(2);
+		assert.equal(cache.get("/proj").keepRatio, 0.9);
+		assert.equal(state.loads, 2);
 
 		// 阴性对照 2：窗口过去但 mtime 没变 ⇒ 不重复解析（静态解析成本不随调用次数增长）。
 		state.clock += CONFIG_RELOAD_MIN_INTERVAL_MS * 3;
-		expect(cache.get("/proj").keepRatio).toBe(0.9);
-		expect(state.loads).toBe(2);
+		assert.equal(cache.get("/proj").keepRatio, 0.9);
+		assert.equal(state.loads, 2);
 	});
 
 	it("re-parses eagerly on invalidate (session_start / tree / compact)", () => {
 		const { cache, state } = countingCache(1);
-		expect(cache.get("/proj").keepRatio).toBe(0.5);
+		assert.equal(cache.get("/proj").keepRatio, 0.5);
 		cache.invalidate();
-		expect(cache.get("/proj").keepRatio).toBe(0.9);
-		expect(state.loads).toBe(2);
+		assert.equal(cache.get("/proj").keepRatio, 0.9);
+		assert.equal(state.loads, 2);
 	});
 
 	it("reloads when only the global config file changes", () => {
@@ -123,10 +153,10 @@ describe("config hot reload", () => {
 				return parseGuardConfig(null);
 			},
 		});
-		expect(cache.get("/proj").keepRatio).toBe(DEFAULT_GUARD_CONFIG.keepRatio);
+		assert.equal(cache.get("/proj").keepRatio, DEFAULT_GUARD_CONFIG.keepRatio);
 		globalMtime = 11;
 		clock += CONFIG_RELOAD_MIN_INTERVAL_MS;
-		expect(cache.get("/proj").keepRatio).toBe(DEFAULT_GUARD_CONFIG.keepRatio);
-		expect(loads).toBe(2);
+		assert.equal(cache.get("/proj").keepRatio, DEFAULT_GUARD_CONFIG.keepRatio);
+		assert.equal(loads, 2);
 	});
 });

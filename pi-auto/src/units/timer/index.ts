@@ -159,7 +159,8 @@ export function createTimerUnit(
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const p = (params ?? {}) as { action?: string; after?: string; note?: string; id?: string; stack?: boolean };
 			const action = String(p.action ?? "list");
-			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
+			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 			const describe = (t: TimerEntry) =>
 				`  ${t.id}  ${formatLocal(new Date(t.dueAt))}${t.dueAt <= Date.now() ? "（已到点，下一轮会叫）" : ""}\n      ${t.note.replace(/\s+/g, " ").slice(0, 160)}`;
 

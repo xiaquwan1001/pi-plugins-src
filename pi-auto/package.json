@@ -16,7 +16,8 @@
   "author": "Qianhui Xu",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "directory": "pi-auto"
   },
   "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto#readme",
   "bugs": {
@@ -24,6 +25,11 @@
   },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./extensions/pi-auto.ts",
+    "./contract": "./src/contract.ts",
+    "./package.json": "./package.json"
   },
   "pi": {
     "extensions": [
@@ -39,6 +45,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test 'test/*.test.mjs'",
     "check": "node --input-type=module -e \"await import('./extensions/pi-auto.ts'); console.log('import smoke ok')\"",
     "pack:dry": "npm pack --dry-run",

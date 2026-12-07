@@ -4,10 +4,11 @@
  * also what resets the cached config).
  */
 
+import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, it, mock } from "node:test";
 import register from "../extensions/write-guard.ts";
 import { ctxFor, mount } from "./harness.ts";
 
@@ -23,6 +24,12 @@ const bootstrap = (cwd: string, branch: unknown[] = []) => fire("session_start",
 const call = (name: string, input: unknown) => fire("tool_call", { toolName: name, input }, ctxFor(dir));
 const result = (name: string, input: unknown, extra: Record<string, unknown> = {}) =>
 	fire("tool_result", { toolName: name, input, isError: false, details: undefined, ...extra }, ctxFor(dir));
+
+/** `{ block: true, reason }` 是处理器唯一的拦截形状；其余返回 undefined（放行）。 */
+function blocked(res: unknown): { block: true; reason: string } {
+	assert.equal((res as { block?: unknown } | undefined)?.block, true, "应被拦下");
+	return res as { block: true; reason: string };
+}
 
 function newWorkspace(): string {
 	dir = mkdtempSync(join(tmpdir(), "write-guard-"));
@@ -40,13 +47,43 @@ describe("diagnostics surface", () => {
 		const file = join(dir, "big.txt");
 		writeFileSync(file, ALL);
 		const notes: string[] = [];
-		const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
-		await bootstrap(dir);
-		await fire("tool_result", { toolName: "read", input: { path: file }, isError: false, details: undefined }, ctxFor(dir, [], notes));
+		const stderr = mock.method(console, "error", () => {});
+		try {
+			await bootstrap(dir);
+			await fire("tool_result", { toolName: "read", input: { path: file }, isError: false, details: undefined }, ctxFor(dir, [], notes));
 
-		expect(notes.join("\n")).toContain("截断");
-		expect(stderr).not.toHaveBeenCalled();
-		stderr.mockRestore();
+			assert.match(notes.join("\n"), /截断/);
+			assert.equal(stderr.mock.calls.length, 0);
+		} finally {
+			stderr.mock.restore();
+		}
+	});
+});
+
+// 2026-12-07 审计 §3.4：legacy 键（`mode`/`requireRead`/`checkStaleness`）仍生效，但读到就提示一次。
+// 必须排在「respects exempt globs, warn mode...」之前：那个用例的配置也写了 `mode`，进程内的
+// 「只提示一次」会被它先消耗掉。
+describe("legacy config keys", () => {
+	it("announces a deprecated key once, with its replacement, and keeps the behaviour", async () => {
+		const file = join(dir, "legacy.txt");
+		writeFileSync(file, "alpha\nbeta\n");
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		writeFileSync(join(dir, ".pi", "write-guard.json"), JSON.stringify({ requireRead: false, mode: "warn" }));
+		const notes: string[] = [];
+		await fire("session_start", { reason: "startup" }, ctxFor(dir, [], notes));
+
+		const notice = notes.find((note) => note.includes("deprecated"));
+		assert.ok(notice, `应有一次性提示，实际：${JSON.stringify(notes)}`);
+		assert.match(notice, /`requireRead` → `codes\.not_read`/);
+		assert.match(notice, /`mode` → `codes/);
+
+		// 第二次 session_start 不再重复提示。
+		const again: string[] = [];
+		await fire("session_start", { reason: "startup" }, ctxFor(dir, [], again));
+		assert.equal(again.filter((note) => note.includes("deprecated")).length, 0);
+
+		// 行为不变：mode=warn 仍然降级成通知而不是拦截。
+		assert.equal(await call("write", { path: file, content: "totally\ndifferent\n" }), undefined);
 	});
 });
 
@@ -57,13 +94,12 @@ describe("truncation write-back", () => {
 		await bootstrap(dir);
 		await result("read", { path: file });
 
-		const first = await call("write", { path: file, content: HEAD2000 });
-		expect(first).toMatchObject({ block: true });
-		expect((first as { reason: string }).reason).toContain("truncated_write");
-		expect(readFileSync(file, "utf8")).toBe(ALL);
+		const first = blocked(await call("write", { path: file, content: HEAD2000 }));
+		assert.match(first.reason, /truncated_write/);
+		assert.equal(readFileSync(file, "utf8"), ALL);
 
-		expect(await call("write", { path: file, content: HEAD2000 })).toMatchObject({ block: true });
-		expect(await call("write", { path: file, content: HEAD2000 })).toBeUndefined();
+		blocked(await call("write", { path: file, content: HEAD2000 }));
+		assert.equal(await call("write", { path: file, content: HEAD2000 }), undefined);
 	});
 
 	it("releases the first attempt when the model already read the part it is dropping", async () => {
@@ -73,7 +109,7 @@ describe("truncation write-back", () => {
 		await result("read", { path: file });
 		await result("read", { path: file, offset: 2001 });
 
-		expect(await call("write", { path: file, content: HEAD2000 })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: HEAD2000 }), undefined);
 	});
 
 	it("does not flag a genuine rewrite after a truncated read", async () => {
@@ -83,7 +119,7 @@ describe("truncation write-back", () => {
 		await result("read", { path: file });
 		const rewritten = `${Array.from({ length: 300 }, (_, i) => `rewritten ${i + 1}`).join("\n")}\n`;
 
-		expect(await call("write", { path: file, content: rewritten })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: rewritten }), undefined);
 	});
 });
 
@@ -94,12 +130,11 @@ describe("read-before-write", () => {
 		await bootstrap(dir);
 
 		// Keeps only one of the three existing lines, so it is a blind clobber, not a small change.
-		const blocked = await call("write", { path: file, content: "ONE\ntwo-and-a-half\nother\n" });
-		expect(blocked).toMatchObject({ block: true });
-		expect((blocked as { reason: string }).reason).toContain("not_read");
+		const first = blocked(await call("write", { path: file, content: "ONE\ntwo-and-a-half\nother\n" }));
+		assert.match(first.reason, /not_read/);
 
 		await result("read", { path: file });
-		expect(await call("write", { path: file, content: "ONE\ntwo-and-a-half\nother\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "ONE\ntwo-and-a-half\nother\n" }), undefined);
 	});
 
 	it("does not gate edit: pi's edit already re-reads the file and requires a unique oldText match", async () => {
@@ -107,7 +142,7 @@ describe("read-before-write", () => {
 		writeFileSync(file, "const a = 1;\n");
 		await bootstrap(dir);
 
-		expect(await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] })).toBeUndefined();
+		assert.equal(await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] }), undefined);
 	});
 
 	it("does not gate edit even when the file moved on after it was read", async () => {
@@ -119,7 +154,7 @@ describe("read-before-write", () => {
 		const later = new Date(Date.now() + 5000);
 		utimesSync(file, later, later);
 
-		expect(await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] })).toBeUndefined();
+		assert.equal(await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] }), undefined);
 	});
 
 	it("allows a small change written through write when it keeps the file's content", async () => {
@@ -128,7 +163,7 @@ describe("read-before-write", () => {
 		await bootstrap(dir);
 
 		// Never read in this session, but the new content reproduces what is there: self-evidencing.
-		expect(await call("write", { path: file, content: "one\ntwo!\nthree\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "one\ntwo!\nthree\n" }), undefined);
 	});
 
 	it("still blocks a blind clobber that keeps nothing", async () => {
@@ -136,9 +171,8 @@ describe("read-before-write", () => {
 		writeFileSync(file, "#!/bin/sh\necho one\necho two\necho three\n");
 		await bootstrap(dir);
 
-		const blocked = await call("write", { path: file, content: "totally\ndifferent\n" });
-		expect(blocked).toMatchObject({ block: true });
-		expect((blocked as { reason: string }).reason).toContain("not_read");
+		const res = blocked(await call("write", { path: file, content: "totally\ndifferent\n" }));
+		assert.match(res.reason, /not_read/);
 	});
 });
 
@@ -153,12 +187,11 @@ describe("staleness", () => {
 		const bumped = new Date(Date.now() + 5000);
 		utimesSync(file, bumped, bumped);
 
-		const blocked = await call("write", { path: file, content: SMALL });
-		expect(blocked).toMatchObject({ block: true });
-		expect((blocked as { reason: string }).reason).toContain("modified_since_read");
+		const res = blocked(await call("write", { path: file, content: SMALL }));
+		assert.match(res.reason, /modified_since_read/);
 
 		await result("read", { path: file });
-		expect(await call("write", { path: file, content: SMALL })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: SMALL }), undefined);
 	});
 
 	it("allows a pure touch (mtime moved, content identical)", async () => {
@@ -170,7 +203,7 @@ describe("staleness", () => {
 
 		const later = new Date(Date.now() + 5000);
 		utimesSync(file, later, later);
-		expect(await call("write", { path: file, content: "one\ntwo!\nthree\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "one\ntwo!\nthree\n" }), undefined);
 	});
 
 	it("fails closed when the read result carries no truncation details", async () => {
@@ -183,9 +216,8 @@ describe("staleness", () => {
 
 		const later = new Date(Date.now() + 5000);
 		utimesSync(file, later, later);
-		const blocked = await call("write", { path: file, content: "one\ntwo!\nthree\n" });
-		expect(blocked).toMatchObject({ block: true });
-		expect((blocked as { reason: string }).reason).toContain("modified_since_read");
+		const res = blocked(await call("write", { path: file, content: "one\ntwo!\nthree\n" }));
+		assert.match(res.reason, /modified_since_read/);
 	});
 
 	it("still blocks not_read for a file that only has an unread-path history", async () => {
@@ -196,20 +228,19 @@ describe("staleness", () => {
 		await bootstrap(dir);
 		await result("read", { path: read });
 
-		const blocked = await call("write", { path: write, content: "ONE\ntwo-and-a-half\nother\n" });
-		expect(blocked).toMatchObject({ block: true });
-		expect((blocked as { reason: string }).reason).toContain("not_read");
+		const res = blocked(await call("write", { path: write, content: "ONE\ntwo-and-a-half\nother\n" }));
+		assert.match(res.reason, /not_read/);
 	});
 });
 
 describe("scope and escapes", () => {
 	it("allows new files and skips binaries", async () => {
 		await bootstrap(dir);
-		expect(await call("write", { path: join(dir, "fresh.txt"), content: "new\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: join(dir, "fresh.txt"), content: "new\n" }), undefined);
 
 		const binary = join(dir, "blob.bin");
 		writeFileSync(binary, Buffer.from([0x00, 0x01, 0x02]));
-		expect(await call("write", { path: binary, content: "x" })).toBeUndefined();
+		assert.equal(await call("write", { path: binary, content: "x" }), undefined);
 	});
 
 	it("counts the guard's own writes as reads, so a second write is not blocked", async () => {
@@ -217,9 +248,9 @@ describe("scope and escapes", () => {
 		writeFileSync(file, "start\n");
 		await bootstrap(dir);
 		await result("read", { path: file });
-		expect(await call("write", { path: file, content: "rewritten\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "rewritten\n" }), undefined);
 		await result("write", { path: file, content: "rewritten\n" });
-		expect(await call("write", { path: file, content: "rewritten twice\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "rewritten twice\n" }), undefined);
 	});
 
 	it("replays branch read state on session_start (no not_read after resume)", async () => {
@@ -234,7 +265,7 @@ describe("scope and escapes", () => {
 			{ type: "message", timestamp: readAt, message: { role: "toolResult", toolCallId: "c1", toolName: "read" } },
 		];
 		await bootstrap(dir, branch);
-		expect(await call("write", { path: file, content: "hello!\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "hello!\n" }), undefined);
 	});
 
 	it("respects exempt globs, warn mode and enabled:false", async () => {
@@ -247,17 +278,17 @@ describe("scope and escapes", () => {
 
 		writeFileSync(configPath, JSON.stringify({ exempt: ["**/generated/**"] }));
 		await bootstrap(dir);
-		expect(await call("write", { path: generatedFile, content: "x\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: generatedFile, content: "x\n" }), undefined);
 
 		const other = join(dir, "warned.txt");
 		writeFileSync(other, "a\n");
 		writeFileSync(configPath, JSON.stringify({ mode: "warn" }));
 		await bootstrap(dir);
-		expect(await call("write", { path: other, content: "b\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: other, content: "b\n" }), undefined);
 
 		writeFileSync(configPath, JSON.stringify({ enabled: false }));
 		await bootstrap(dir);
-		expect(await call("write", { path: other, content: "c\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: other, content: "c\n" }), undefined);
 	});
 
 	it("honours per-gate severity: not_read off leaves staleness armed", async () => {
@@ -269,7 +300,7 @@ describe("scope and escapes", () => {
 		await bootstrap(dir);
 
 		// not_read is off, so an unread blind clobber passes...
-		expect(await call("write", { path: file, content: "totally\ndifferent\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "totally\ndifferent\n" }), undefined);
 
 		// ...but staleness still fires for a file read before an external change.
 		writeFileSync(file, SMALL);
@@ -277,8 +308,8 @@ describe("scope and escapes", () => {
 		writeFileSync(file, `${SMALL}external\n`);
 		const bumped = new Date(Date.now() + 5000);
 		utimesSync(file, bumped, bumped);
-		const blocked = await call("write", { path: file, content: SMALL });
-		expect((blocked as { reason: string }).reason).toContain("modified_since_read");
+		const res = blocked(await call("write", { path: file, content: SMALL }));
+		assert.match(res.reason, /modified_since_read/);
 	});
 
 	it("honours codes.not_read: warn (notifies, still writes)", async () => {
@@ -288,7 +319,7 @@ describe("scope and escapes", () => {
 		writeFileSync(join(dir, ".pi", "write-guard.json"), JSON.stringify({ codes: { not_read: "warn" } }));
 		await bootstrap(dir);
 
-		expect(await call("write", { path: file, content: "gamma\ndelta\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: file, content: "gamma\ndelta\n" }), undefined);
 	});
 
 	it("marks bash file mutations (warn by default), and can block them per config", async () => {
@@ -304,18 +335,17 @@ describe("scope and escapes", () => {
 			await bootstrap(dir);
 
 			// Default severity for bash_mutation is warn: notify, still run.
-			expect(await call("bash", { command: `echo x > ${file}` })).toBeUndefined();
-			expect(readFileSync(file, "utf8")).toBe("keep\n");
+			assert.equal(await call("bash", { command: `echo x > ${file}` }), undefined);
+			assert.equal(readFileSync(file, "utf8"), "keep\n");
 
 			// Flipping the gate to block stops the same command.
 			mkdirSync(join(dir, ".pi"), { recursive: true });
 			const configPath = join(dir, ".pi", "write-guard.json");
 			writeFileSync(configPath, JSON.stringify({ codes: { bash_mutation: "block" } }));
 			await bootstrap(dir);
-			const blocked = await call("bash", { command: `echo x > ${file}` });
-			expect(blocked).toMatchObject({ block: true });
-			expect((blocked as { reason: string }).reason).toContain("bash_mutation");
-			expect(readFileSync(file, "utf8")).toBe("keep\n");
+			const res = blocked(await call("bash", { command: `echo x > ${file}` }));
+			assert.match(res.reason, /bash_mutation/);
+			assert.equal(readFileSync(file, "utf8"), "keep\n");
 		} finally {
 			if (previousTmpdir === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = previousTmpdir;
@@ -326,9 +356,9 @@ describe("scope and escapes", () => {
 		const file = join(dir, "untouched.txt");
 		writeFileSync(file, "keep\n");
 		await bootstrap(dir);
-		expect(await call("read", { path: file })).toBeUndefined();
-		expect(await call("bash", { command: "true" })).toBeUndefined();
-		expect(readFileSync(file, "utf8")).toBe("keep\n");
+		assert.equal(await call("read", { path: file }), undefined);
+		assert.equal(await call("bash", { command: "true" }), undefined);
+		assert.equal(readFileSync(file, "utf8"), "keep\n");
 	});
 });
 
@@ -342,22 +372,22 @@ describe("edges", () => {
 		writeFileSync(configPath, JSON.stringify({ codes: { not_read: "block" } }));
 		await bootstrap(dir);
 		// 内容每次都不同，避开「第三次相同尝试放行」的退路。
-		expect(await call("write", { path: file, content: "x1\ny1\n" })).toMatchObject({ block: true });
+		blocked(await call("write", { path: file, content: "x1\ny1\n" }));
 
 		// 改配置不必 /reload：mtime 变了且过了限频窗口就重新解析。
 		const realNow = Date.now();
-		vi.useFakeTimers({ toFake: ["Date"], now: realNow });
+		mock.timers.enable({ apis: ["Date"], now: realNow });
 		try {
 			writeFileSync(configPath, JSON.stringify({ codes: { not_read: "off" } }));
 			// mtime 必须真的变（两次写入可能落在同一毫秒），否则测不到 mtime 判据。
 			utimesSync(configPath, new Date(realNow + 5000), new Date(realNow + 5000));
-			vi.setSystemTime(realNow + 500);
+			mock.timers.setTime(realNow + 500);
 			// 阴性对照：限频窗口（1s）内不重载，仍然是旧配置。
-			expect(await call("write", { path: file, content: "x2\ny2\n" })).toMatchObject({ block: true });
-			vi.setSystemTime(realNow + 2000);
-			expect(await call("write", { path: file, content: "x3\ny3\n" })).toBeUndefined();
+			blocked(await call("write", { path: file, content: "x2\ny2\n" }));
+			mock.timers.setTime(realNow + 2000);
+			assert.equal(await call("write", { path: file, content: "x3\ny3\n" }), undefined);
 		} finally {
-			vi.useRealTimers();
+			mock.timers.reset();
 		}
 	});
 
@@ -369,12 +399,12 @@ describe("edges", () => {
 		await bootstrap(dir);
 		// 通过软链读、通过真实路径写：同一个文件，必须是同一个键。
 		await result("read", { path: link });
-		expect(await call("write", { path: real, content: "totally\ndifferent\n" })).toBeUndefined();
+		assert.equal(await call("write", { path: real, content: "totally\ndifferent\n" }), undefined);
 
 		// 阴性对照：真正没读过的另一个文件照旧被 not_read 拦住。
 		const other = join(dir, "unread.ts");
 		writeFileSync(other, "alpha\nbeta\ngamma\ndelta\n");
-		expect(await call("write", { path: other, content: "totally\ndifferent\n" })).toMatchObject({ block: true });
+		blocked(await call("write", { path: other, content: "totally\ndifferent\n" }));
 	});
 
 	it("lets a bash redirect to a new or temp file through, still flags a real file", async () => {
@@ -390,10 +420,10 @@ describe("edges", () => {
 			const tracked = join(dir, "app.js");
 			writeFileSync(tracked, "keep\n");
 			// 临时目录里的日志 / 新建文件：不是绕门禁改文件。
-			expect(await call("bash", { command: `node bench.mjs > ${join(fakeTmp, "bench.log")}` })).toBeUndefined();
-			expect(await call("bash", { command: `node bench.mjs > ${join(dir, "fresh.log")}` })).toBeUndefined();
+			assert.equal(await call("bash", { command: `node bench.mjs > ${join(fakeTmp, "bench.log")}` }), undefined);
+			assert.equal(await call("bash", { command: `node bench.mjs > ${join(dir, "fresh.log")}` }), undefined);
 			// 阴性对照：非临时目录里已存在的文件仍然被拦。
-			expect(await call("bash", { command: `echo x > ${tracked}` })).toMatchObject({ block: true });
+			blocked(await call("bash", { command: `echo x > ${tracked}` }));
 		} finally {
 			if (previousTmpdir === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = previousTmpdir;

@@ -31,7 +31,7 @@ export default function (pi: ExtensionAPI) {
 	// 子代理 / async runner：无人值守语义不归它，直接不参与（也不留状态文件）
 	if (inChildProcess()) return;
 
-	const waker = createWaker((text, options) => pi.sendUserMessage(text, options));
+	const waker = createWaker((text, options) => pi.sendUserMessage(text, { deliverAs: options.deliverAs }));
 	// 等待件变化时刷底栏（rt 在本段之后才建好，先留一个引用）
 	let rtRef: SessionRuntime | undefined;
 	const bump = () => rtRef?.paintStatus();
@@ -81,6 +81,9 @@ export default function (pi: ExtensionAPI) {
 		const pruned = timer.prune();
 		if (pruned) audit({ kind: "timer-prune", removed: pruned, cwd: ctx.cwd });
 		timer.reconcile();
+		// 上次会话被 kill / 重启：bg 索引里的死条目与过期的 bg/<id>/ 目录已经没人收货了
+		const bgPruned = bg.prune();
+		if (bgPruned.jobs || bgPruned.dirs) audit({ kind: "bg-prune", jobs: bgPruned.jobs, dirs: bgPruned.dirs, cwd: ctx.cwd });
 		bg.refresh();
 		night.arm();
 		rt.paintStatus(ctx);

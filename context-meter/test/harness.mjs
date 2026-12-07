@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export function createHost(extension, opts = {}) {
-  const { tokens = 1000, contextWindow = 10_000, cwd, idle = true } = opts;
+  const { tokens = 1000, contextWindow = 10_000, cwd, idle = true, options } = opts;
   const dir = mkdtempSync(join(tmpdir(), "pi-context-readout-"));
   process.env.PI_CODING_AGENT_DIR = dir;
 
@@ -53,7 +53,7 @@ export function createHost(extension, opts = {}) {
     },
   };
 
-  extension(api);
+  extension(api, options);
 
   const call = async (event, payload = {}) => {
     const handlers = registrations.events[event] ?? [];

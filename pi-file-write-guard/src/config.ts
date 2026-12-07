@@ -14,11 +14,23 @@ export type GateCodeName = "not_read" | "modified_since_read" | "truncated_write
 
 export interface GuardConfig {
 	enabled: boolean;
-	/** Legacy global override: `warn` downgrades every gate at once. */
+	/**
+	 * Legacy global override: `warn` downgrades every gate at once.
+	 *
+	 * @deprecated since 0.3.4 — 用 `codes`（每个门单独设 `block` | `warn` | `off`）。0.4 删除。
+	 */
 	mode: GuardMode;
-	/** Legacy alias for `codes.not_read !== "off"`. */
+	/**
+	 * Legacy alias for `codes.not_read !== "off"`.
+	 *
+	 * @deprecated since 0.3.4 — 用 `codes.not_read`。0.4 删除。
+	 */
 	requireRead: boolean;
-	/** Legacy alias for `codes.modified_since_read !== "off"`. */
+	/**
+	 * Legacy alias for `codes.modified_since_read !== "off"`.
+	 *
+	 * @deprecated since 0.3.4 — 用 `codes.modified_since_read`。0.4 删除。
+	 */
 	checkStaleness: boolean;
 	/** Per-gate severity; an explicit key here wins over the legacy aliases. */
 	codes: Record<GateCodeName, CodeMode>;
@@ -55,6 +67,24 @@ function parseCodeMode(value: unknown): CodeMode | undefined {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 0.3.4 起这三个键是 legacy（仍生效，0.4 删除）：值 → 替代键。
+ * 表本身也是判据：扩展拿它给用户一句「改哪个键」。
+ */
+export const DEPRECATED_CONFIG_KEYS = {
+	mode: "codes（逐个门设 block | warn | off）",
+	requireRead: "codes.not_read",
+	checkStaleness: "codes.modified_since_read",
+} as const;
+
+export type DeprecatedConfigKey = keyof typeof DEPRECATED_CONFIG_KEYS;
+
+/** 原始配置（两份文件 deep-merge 后的 JSON）里出现的 legacy 键。 */
+export function deprecatedConfigKeysIn(raw: unknown): DeprecatedConfigKey[] {
+	if (!isPlainObject(raw)) return [];
+	return (Object.keys(DEPRECATED_CONFIG_KEYS) as DeprecatedConfigKey[]).filter((key) => key in raw);
 }
 
 export function deepMerge<T extends Record<string, unknown>>(base: T, override: Record<string, unknown>): T {
@@ -166,8 +196,13 @@ export class ConfigCache {
 	private cwd: string | undefined;
 	private fingerprint: string | undefined;
 	private checkedAt = Number.NEGATIVE_INFINITY;
+	private readonly options: ConfigCacheOptions;
 
-	constructor(private readonly options: ConfigCacheOptions = {}) {}
+	// 不用参数属性（`constructor(private readonly options)`）：Node 的类型剥离（strip-only）不支持它，
+	// 而本包的测试直接 `node --test` 跑 `.ts`，没有编译器参与。
+	constructor(options: ConfigCacheOptions = {}) {
+		this.options = options;
+	}
 
 	/** `session_start` / `session_tree` / `session_compact`: the next lookup must re-parse. */
 	invalidate(): void {
@@ -191,7 +226,8 @@ export class ConfigCache {
 	}
 }
 
-export function loadConfig(cwd: string, options: LoadConfigOptions = {}): GuardConfig {
+/** 两份配置文件 deep-merge 后的原始 JSON（未解析成 `GuardConfig`）：扩展用它看 legacy 键。 */
+export function readRawConfig(cwd: string, options: LoadConfigOptions = {}): Record<string, unknown> {
 	const readText =
 		options.readText ??
 		((path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined));
@@ -206,7 +242,9 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): GuardC
 			return {};
 		}
 	};
-	const globalRaw = parse(globalPath);
-	const projectRaw = parse(projectPath);
-	return parseGuardConfig(deepMerge(globalRaw, projectRaw));
+	return deepMerge(parse(globalPath), parse(projectPath));
+}
+
+export function loadConfig(cwd: string, options: LoadConfigOptions = {}): GuardConfig {
+	return parseGuardConfig(readRawConfig(cwd, options));
 }

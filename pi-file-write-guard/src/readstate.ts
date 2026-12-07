@@ -139,8 +139,12 @@ export class ReadStateTable {
 	/** Highest offset the model asked for per path, for the truncation escape hatch. */
 	private readonly readOffsets = new Map<string, number>();
 	private seq = 0;
+	private readonly maxEntries: number;
 
-	constructor(private readonly maxEntries = 512) {}
+	// 不用参数属性：Node 的类型剥离（strip-only）不支持它，测试直接 `node --test` 跑 `.ts`。
+	constructor(maxEntries = 512) {
+		this.maxEntries = maxEntries;
+	}
 
 	nextSeq(): number {
 		return ++this.seq;

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { ReadStateTable, hashText, normalizeKey } from "../src/readstate.ts";
 import { replayReadState } from "../src/replay.ts";
 
@@ -35,13 +36,13 @@ describe("replay from the session branch", () => {
 			],
 			{ cwd: "/w", platform: "linux" },
 		);
-		expect(table.get(normalizeKey("/w/a.txt", "linux"))?.kind).toBe("truncated");
+		assert.equal(table.get(normalizeKey("/w/a.txt", "linux"))?.kind, "truncated");
 		// No `details` in the tool result: the kind falls back to the conservative "truncated".
-		expect(table.get(normalizeKey("/w/b.txt", "linux"))?.kind).toBe("truncated");
+		assert.equal(table.get(normalizeKey("/w/b.txt", "linux"))?.kind, "truncated");
 		// The host reported an untruncated slice: still only part of the file, so "ranged".
-		expect(table.get(normalizeKey("/w/e.txt", "linux"))?.kind).toBe("ranged");
-		expect(table.get(normalizeKey("/w/c.txt", "linux"))?.contentHash).toBe(hashText("hello\n"));
-		expect(table.readOffsetOf(normalizeKey("/w/b.txt", "linux"))).toBe(2001);
+		assert.equal(table.get(normalizeKey("/w/e.txt", "linux"))?.kind, "ranged");
+		assert.equal(table.get(normalizeKey("/w/c.txt", "linux"))?.contentHash, hashText("hello\n"));
+		assert.equal(table.readOffsetOf(normalizeKey("/w/b.txt", "linux")), 2001);
 	});
 
 	it("skips failed calls and keeps the last entry per path", () => {
@@ -56,6 +57,6 @@ describe("replay from the session branch", () => {
 			],
 			{ cwd: "/w", platform: "linux" },
 		);
-			expect(table.get(normalizeKey("/w/d.txt", "linux"))?.kind).toBe("truncated");
+		assert.equal(table.get(normalizeKey("/w/d.txt", "linux"))?.kind, "truncated");
 	});
 });

@@ -20,16 +20,52 @@ import { appendFileSync } from "node:fs";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-/** 阈值 = 规则 23 的判据线（40% 开始准备交接 / 60% 优先收口 / 80% 立即交接）。 */
+/** 阈值：40% 开始准备交接 / 60% 优先收口 / 80% 立即收口或交接（判读文案可被 `PI_CONTEXT_READOUT_ADVICE` 覆盖）。 */
 export const THRESHOLDS = [40, 60, 80] as const;
 /** 百分比掉回「已触发阈值 − 这个数」时重新武装（压缩/新会话后能再次提示）。 */
 export const REARM_DROP = 10;
 
+/**
+ * 自动提示里那句判读的默认文案：中性、可移植，不引用任何本机规范文件。
+ * 每档只回答两件事——现在能干什么、什么时候该收口/交接。
+ */
 export const MEANING: Record<number, string> = {
-  40: "规则 23 的 40% 是「开始准备交接」的提示线，**不是硬限**：还可以继续做，只是别新开一大片工作范围；把手上的活做到能交接的程度即可。",
-  60: "已过半：优先把当前这条线收口到可交接状态，别再开新的支线；需要时用 `session_handoff` 带 brief 换新会话。",
+  40: "40% 是「开始准备交接」的提示线，**不是硬限**：还可以继续做，只是别新开一大片工作范围；把手上的活做到能交接的程度即可。",
+  60: "已过半：优先把当前这条线收口到可交接状态，别再开新的支线；需要时带着交接说明换新会话继续。",
   80: "接近压缩区间：建议立刻收口或交接，别再开新工作。数字随时可用 `context_usage` 复查。",
 };
+
+/** 自动提示判读文案的开关/覆盖入口：`off`（或 `0`/`false`/`no`）关掉注入，JSON 覆盖单档文案。 */
+export const ADVICE_ENV = "PI_CONTEXT_READOUT_ADVICE";
+
+export type Advice = { enabled: true; meaning: Record<number, string> } | { enabled: false };
+
+/**
+ * `PI_CONTEXT_READOUT_ADVICE`：
+ *   - 未设/空：用 `MEANING`；
+ *   - `off`：不自动注入（工具与 `/context` 照旧）；
+ *   - JSON（如 `{"40":"…","80":"…"}`）：逐档覆盖，缺的档继续用默认文案。
+ * 坏 JSON 按「没设置」处理：一句写错的配置不该让提示静默消失。
+ */
+export function parseAdvice(raw: string | undefined): Advice {
+  const text = raw?.trim();
+  if (!text) return { enabled: true, meaning: MEANING };
+  if (/^(off|0|false|no)$/i.test(text)) return { enabled: false };
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const meaning: Record<number, string> = { ...MEANING };
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        const threshold = Number(key);
+        if (Number.isFinite(threshold) && typeof value === "string" && value.trim()) meaning[threshold] = value;
+      }
+      return { enabled: true, meaning };
+    }
+  } catch {
+    /* 坏 JSON ⇒ 退回默认文案 */
+  }
+  return { enabled: true, meaning: MEANING };
+}
 
 const STATUS_KEY = "pi-context-readout";
 
@@ -105,7 +141,7 @@ export function verdict(s: Snapshot): string {
   }
   const p = s.percent as number;
   if (p < 40) return "未到 40%：余量充足，按原计划做整块工作即可。";
-  if (p < 60) return "已过 40%：可以继续做，但按规则 23 开始准备交接（把手上的活做到可交接）。";
+  if (p < 60) return "已过 40%：可以继续做，但开始准备交接（把手上的活做到可交接）。";
   if (p < 80) return "已过 60%：优先收口当前这条线，别再开新支线。";
   return "已过 80%：立即收口或交接。";
 }
@@ -141,8 +177,10 @@ export function notice(s: Snapshot, threshold: number, meaning: Record<number, s
 export type ContextMeterOptions = {
   /** 测试用：覆盖阈值。 */
   thresholds?: readonly number[];
-  /** 测试用：覆盖判读文案。 */
+  /** 测试用：覆盖判读文案（优先于 `PI_CONTEXT_READOUT_ADVICE`）。 */
   meaning?: Record<number, string>;
+  /** 测试用：直接给这份 advice（默认读 `PI_CONTEXT_READOUT_ADVICE`）。 */
+  advice?: Advice;
 };
 
 /** 环境变量覆盖阈值（按逗号分隔的百分比，升序；用于冒烟测试与临时调参）。 */
@@ -159,7 +197,8 @@ function envThresholds(): number[] | null {
 
 export default function contextReadoutExtension(pi: ExtensionAPI, options: ContextMeterOptions = {}): void {
   const thresholds = options.thresholds ?? envThresholds() ?? THRESHOLDS;
-  const meaning = options.meaning ?? MEANING;
+  const advice = options.advice ?? parseAdvice(process.env[ADVICE_ENV]);
+  const meaning = options.meaning ?? (advice.enabled ? advice.meaning : MEANING);
 
   /** 本会话已注入过的阈值（session_start 重置）。 */
   const fired = new Set<number>();
@@ -216,6 +255,8 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
 
   /** 过阈值就注入一条（先 claim 再发；发失败有降级提示，不把额度白烧掉）。返回注入的阈值。 */
   const checkAndInject = (ctx: ExtensionContext): number | null => {
+    // `PI_CONTEXT_READOUT_ADVICE=off`：只关自动注入，工具与 `/context` 照旧
+    if (!advice.enabled) return null;
     const { target, hit, snap } = observe(ctx);
     if (target === null) return null;
     claim(hit);

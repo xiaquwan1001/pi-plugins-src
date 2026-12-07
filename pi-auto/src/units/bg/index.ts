@@ -8,11 +8,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, shellQuote } from "../../kit/paths.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
-import { bgRoot, readJobs, writeJobs } from "./store.ts";
+import { bgRoot, pruneDeadBgDirs, pruneDeadBgJobs, readJobs, writeJobs } from "./store.ts";
 import type { BgJob } from "./store.ts";
 
 export interface BgUnit {
@@ -20,6 +20,8 @@ export interface BgUnit {
 	count(): number;
 	/** 有活任务就挂轮询，没有就停掉。 */
 	refresh(): void;
+	/** 清孤儿：索引里 pid 已死的条目 + 没人认领且超过 1 天的 `bg/<id>/` 目录。 */
+	prune(): { jobs: number; dirs: number };
 	dispose(): void;
 }
 
@@ -115,10 +117,12 @@ export function createBgUnit(
 			required: ["action"],
 			additionalProperties: false,
 		},
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx: ExtensionContext) {
+		// registerTool 的 execute 拿到的是 ExtensionToolContext；标成 ExtensionContext 与契约不兼容（本文件只用 cwd）。
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
 			const p = (params ?? {}) as { action?: string; command?: string; id?: string };
 			const action = String(p.action ?? "list");
-			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
+			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
 			if (action === "list") {
 				const jobs = readJobs();
@@ -223,6 +227,12 @@ export function createBgUnit(
 		},
 		count: () => readJobs().length,
 		refresh,
+		prune() {
+			// 先清条目再清目录：条目没删的话，目录还会被当成「有人认领」。
+			const jobs = pruneDeadBgJobs();
+			const dirs = pruneDeadBgDirs();
+			return { jobs, dirs };
+		},
 		dispose() {
 			if (poller) {
 				clearInterval(poller);

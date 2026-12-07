@@ -160,7 +160,7 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 		const { text: brief, kind } = rt.pendingHandoff;
 		rt.pendingHandoff = undefined;
 		try {
-			rt.pi.sendUserMessage(`/handoff-new ${brief}`, { expandPromptTemplates: true });
+			rt.pi.sendUserMessage(`/handoff-new ${brief}`, { deliverAs: "followUp", expandPromptTemplates: true });
 			audit({
 				kind: kind === "renew" ? "renew-handoff" : "handoff-auto",
 				cwd: ctx.cwd,
