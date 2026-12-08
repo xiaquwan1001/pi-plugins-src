@@ -29,6 +29,8 @@ export type OutboxMessage = {
 	deliverAs?: "steer" | "followUp" | null;
 	/** 发送方限定有效期（ISO-8601）；不给就不写字段（读方视为不过期）。 */
 	expiresAt?: string | null;
+	/** 附件路径引用（`contract.md` §2）：只写路径，不传二进制；不给/空数组就不写字段。 */
+	attachments?: Array<{ path: string; mimeType?: string | null; name?: string | null }> | null;
 	/** 时间基准（毫秒），默认 now；文件名前缀与 `ts` 都用它。 */
 	now?: number;
 	/** 信箱根，默认现取 `mailboxRoot()`。 */

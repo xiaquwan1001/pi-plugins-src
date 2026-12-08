@@ -75,6 +75,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `kind` | 可选 | `timer` \| `nudge` \| `idle` \| `handoff` \| null | pi-auto 专用：类别 |
 | `dedupeKey` | 可选 | string \| null | pi-auto 专用：同 key 的未投递件只留一条 |
 | `deliverAs` | 可选 | `"steer"` \| `"followUp"` | 投递时机（见读方语义 6）；缺失 = 跟读方默认（`steer`） |
+| `attachments` | 可选 | `Array<{ path: string; mimeType?: string; name?: string }>` | 附件路径引用（见读方语义 8）：只写路径、不传二进制；缺失/空数组 = 老行为（纯文本，零回归） |
 
 读方语义（`planDelivery()` + `drainInbox()`）：
 
@@ -111,6 +112,19 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
    **与文件名、是否被认领过（`.json` / `.json.delivering`）无关** —— `.delivering` 在 10 分钟后被 requeue
    放回 `.json` 时仍会被扣下（否则那道文件名口径只管到下一次投递）。
 
+8. **附件路径引用（`attachments`，2026-12-08 新增；兼容变更，版本不变）**：`path` 是绝对路径引用，
+   读方把它变成模型能看的输入，**不复制字节、不把二进制写进信箱**：
+   - **路径白名单**：`path` 必须落在 `mailboxRoot()` 子树或 pi-hub 上传目录
+     （`$PI_HUB_UPLOAD_DIR || ~/.cache/pi-hub/uploads`）子树内。读方 `fs.realpathSync` 解析后**比前缀**
+     （挡 `../` 穿越与符号链接绕过）；相对路径一律拒绝。`mimeType` 缺省按扩展名猜
+     （`.png` / `.jpg` / `.jpeg` / `.gif` / `.webp` / `.bmp` / `.heic`）。
+   - **失败只降级、不整条丢**：不在白名单 / 不存在 / 不是普通文件 / 单附件超过 32MB（与 pi-hub 的
+     `MAX_ATTACHMENT_BYTES` 同口径）/ 读失败 ⇒ 该条降级为正文引用 `[附件] <path>`，并记一行
+     `logs/error.log`（`where:"attachment"` + `reason`）；**不让整条消息 `.bad`**，其余附件与正文照常投递。
+   - **读方不复制字节**：图片只在本次注入的 content 数组里持有一份 base64（pi 原生 `ImageContent`）；
+     非图片不进 content（pi 没有通用文件附件输入），只在正文尾部追加 `[附件] <path>`；无 `attachments`
+     字段时仍注入纯字符串，与改动前完全一致。
+
 ## 3. 时间戳口径
 
 - **写方一律写 ISO-8601 UTC，毫秒精度，带 `Z`**：
@@ -125,7 +139,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
-| 1 | `pi-mailbox/bin/mailbox-send`（Node） | `inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs`） | `mailboxRoot()` |
+| 1 | `pi-mailbox/bin/mailbox-send`（Node） | `inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs` / `attachments`，附件只写路径） | `mailboxRoot()` |
 | 3 | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js:sendToMailbox` | — | — |
 | 4 | 外部脚本（boot-agents、watchdog、手工 nudge） | `inbox/<pid>/*.json` 或读 `presence/` | 自行按 §0 解析 |
 
@@ -152,3 +166,4 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 2026-12-06 | 1 | 读方语义加第 7 条（兼容变更，版本不变）：换会话（`reason` 为 `new` / `fork`）时把本收件箱里 `from:"pi-auto"` + `kind:"handoff"` 的件改名 `.stale` 并记 `logs/dropped.log`（`stale-after-session-replacement`），其余 kind 不动；新增证据后缀 `.stale` |
 | 2026-12-07 | 1 | 读方语义第 6 条改口径（兼容变更，版本不变）：同批合并的 pi-auto 消息从「取最新一条的 `deliverAs`」改为**保守**口径——批里有一条 `followUp` 即整批 `followUp`，全 `steer` 才 `steer`（单条不受影响）；`planDelivery()` 的 `merged` 带出整批时机，`drainInbox()` 直接用它 |
 | 2026-12-07 | 1 | **写方清单去 pi-auto**（pi-auto 2.0 自唤醒改走 `pi.sendUserMessage`，不再写 inbox）；`from:"pi-auto"` 的合并/去重/换会话扣件分支降级为旧版兼容（读侧代码保留，语义不再演进） |
+| 2026-12-08 | 1 | 加可选字段 `attachments`（兼容变更，版本不变）：附件路径引用（白名单根 + 32MB 闸 + 失败降级为正文引用），读方把图片复用 pi 原生 `ImageContent` 注入，不复制字节；`bin/mailbox-send` 加 `--attach` / `--attach-mime` |

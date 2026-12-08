@@ -114,6 +114,8 @@ export function writeMessage(message) {
 	};
 	if (message.deliverAs) payload.deliverAs = message.deliverAs;
 	if (message.expiresAt) payload.expiresAt = message.expiresAt;
+	// 附件路径引用（契约 §2）：只写 `{path,mimeType?,name?}`，不传二进制、不复制字节。
+	if (Array.isArray(message.attachments) && message.attachments.length) payload.attachments = message.attachments;
 	atomicWriteJson(file, payload);
 	return file;
 }
