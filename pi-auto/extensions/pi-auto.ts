@@ -23,6 +23,7 @@ import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
 import type { SessionRuntime } from "../src/units/session/runtime.ts";
 import { afterSettled, beforeSettle } from "../src/units/session/settle.ts";
+import { rearmAfterStart } from "../src/units/session/start.ts";
 import { registerSwitch } from "../src/units/session/switch.ts";
 import { createTimerUnit } from "../src/units/timer/index.ts";
 
@@ -79,7 +80,7 @@ export default function (pi: ExtensionAPI) {
 		rt.touchActivity(ctx);
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		// 换会话（/new、交棒、/reload）只 reload 扩展实例，pid 不变：先按 pid 回灌跨会话字段再写盘。
 		const resumed = rt.rehydrate(ctx, readState(process.pid));
 		const now = rt.touch(ctx, { phase: "start" });
@@ -94,6 +95,9 @@ export default function (pi: ExtensionAPI) {
 		const bgPruned = bg.prune();
 		if (bgPruned.jobs || bgPruned.dirs) audit({ kind: "bg-prune", jobs: bgPruned.jobs, dirs: bgPruned.dirs, cwd: ctx.cwd });
 		bg.refresh();
+		// 到这里等待件与句柄都和磁盘对齐了（reload_runtime 是 terminate:true ⇒ 这一轮不会有 settle），
+		// 由 rearmAfterStart 补一次「开关还开着就重新排程」，否则 on + /reload 之后会话再也不会被叫醒。
+		rearmAfterStart(rt, event, ctx);
 		night.arm();
 		rt.paintStatus(ctx);
 	});

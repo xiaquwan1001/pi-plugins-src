@@ -4,6 +4,9 @@
 这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
 后台命令完成唤醒、夜间收盘提醒。叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
+**开机/常驻启动面不在本包**：那是外部项目 `pi-hub`（`~/pi-hub-suite`）的 `pi-hub boot`
+（会话清单 `boot-sessions.json`，配 `~/.config/systemd/user/pi-hub-boot.{service,timer}`）；本包只驱动自己所在的那个会话。
+
 跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../pi-mailbox/) 的职责；
 pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbox 也能正常被自己的计时器叫醒）。
 
@@ -37,11 +40,27 @@ src/
 
 | 工具 / 命令 | 作用 |
 |---|---|
-| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话 |
+| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
 | 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
+
+## `/reload`、`/new` 之后自动重排
+
+`armIdle` 只在 settle 里调，而 `reload_runtime` 是 `terminate: true`（**本轮回合到此结束、不会再有 settle**）。
+所以旧实现在「`auto_switch on` + `/reload`」之后会停在 `phase=start, keepAlive=true, idleDueAt=null` 零事件
+（y700，2026-12-08）。现在 `session_start` 收尾会调 `rearmAfterStart`（`src/units/session/start.ts`）：
+
+| 启动时的现状 | 动作 |
+|---|---|
+| `keepAlive=false` | 不排程，只审计 `skip reason=off-after-start` |
+| 还有计时器 / 后台命令 | 不排 idle（它们到点会叫醒），审计 `timer-wait`（口径同 settle） |
+| 否则 | 重新排一次 idle 轻推，审计 `idle-rearm-after-start` |
+
+即：**`/reload` 与 `/new`（以及 resume / fork、交棒）之后会自动重排**，不需要人再敲一句。
+另外，`auto_switch on` 在空闲会话里本身就等于**立即接上**（`wake` kind=idle、`deliverAs=steer`，
+回合中则只置位）；工具返回文本会写明走的是哪一支，agent 不必猜「到底醒没醒」。
 
 ## 叫醒语义（2.0 变更）
 
@@ -103,7 +122,7 @@ src/
 ## 验证
 
 ```bash
-npm test          # node --test：40 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/结构不变量）
+npm test          # node --test：60 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/结构不变量）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```

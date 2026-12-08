@@ -21,13 +21,12 @@ import {
 	isPending,
 	QUEUED_NOTICE,
 	RELOAD_COMMAND,
+	SHORTCUT,
 	STATUS_KEY,
 	STATUS_TEXT,
 	takeOnSettle,
 	type QueueState,
 } from "../src/queue.ts";
-
-const SHORTCUT = "ctrl+shift+r";
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -91,18 +90,31 @@ export default function (pi: ExtensionAPI) {
 	 * LLM 也能请求热更新：工具拿不到 `ExtensionCommandContext`，而 pi 又不能在 run 中 reload，
 	 * 所以只记录请求并终止本轮，真正的 reload 由下面的 `agent_settled` 派发命令完成
 	 * （官方 examples/extensions/reload-runtime.ts 的用法）。
+	 *
+	 * 文案＋返回文本都要把「reload 之后谁接着干」说清：`terminate: true` 意味着本轮回合到此结束、
+	 * 不会再有 settle，所以 pi-auto 的 idle 排程也不在 settle 里发生——它在 `session_start` 重新排
+	 * （`rearmAfterStart`）。以前没人说这一句，agent 只能靠人再敲一句才知道自己没被叫醒。
 	 */
 	pi.registerTool({
 		name: "reload_runtime",
 		label: "Reload Runtime",
 		description:
-			"Request a runtime reload: extensions, skills, prompts, themes, and context files. Pi reloads after this response finishes; nothing is dropped if the session is busy.",
+			"Request a runtime reload: extensions, skills, prompts, themes, and context files. This ends the current turn (nothing is dropped if the session is busy; Pi reloads right after it). " +
+			"You do not need to wake the session up again yourself: when auto_switch is on, pi-auto re-arms on session_start after the reload and an idle session continues immediately.",
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx: ExtensionToolContext) {
 			state = enqueue(state).state;
 			paint(ctx, state);
 			return {
-				content: [{ type: "text" as const, text: "Reload requested. Pi reloads after this response." }],
+				content: [
+					{
+						type: "text" as const,
+						text:
+							"Reload requested. Pi reloads after this response." +
+							"\n本轮到此结束（terminate）；重载后若 auto_switch 是 on，pi-auto 会在 session_start 重新排程" +
+							"（会话空闲就直接续一轮），不需要人再敲一句。",
+					},
+				],
 				details: {},
 				terminate: true,
 			};
@@ -130,6 +142,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// 快捷键的 ctx 没有命令上下文能力（没有 reload），所以委托命令管道，与手敲 /reload-later 同一条路径。
+	// `as never`：宿主 `registerShortcut` 要的是 `Keybinding`，但扩展 API 的类型面没有把它导出
+	// （`types.d.ts` 里 `Keybinding` 不是 export），字符串无法在编译期归一 ⇒ 只能在这里收窄一次；
+	// 一旦宿主导出该类型，删掉 `as never` 即可。
 	let shortcutError: string | undefined;
 	try {
 		pi.registerShortcut(SHORTCUT as never, {

@@ -5,6 +5,8 @@
  * 口径（2026-12-07 起）：显式 `handoff` 在任何会话都允许（agent 自己判断该交棒；换会话是可见动作，
  * 不靠环境变量标记）。`PI_AUTO_HANDOFF=auto`（到线**自动**派）仍按「`/handoff-new` 存在」判据。
  */
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+
 import { audit, statePath } from "../../kit/paths.ts";
 import { renewBrief } from "../../policy/handoff-brief.ts";
 import type { AutoState } from "../../kit/state.ts";
@@ -21,12 +23,40 @@ function statusLine(now: AutoState, pending: { timers: number; jobs: number; nex
 	return `${bits.join("，")}，状态文件 ${statePath(now.pid)}`;
 }
 
+/** `auto_switch on` 在**空闲**会话里立刻接上一轮时的文案（这就是 agent 收到的那条消息）。 */
+export const IDLE_RESUME_TEXT =
+	"【pi-auto】开关已开（agent 自唤）：接着上一条线索继续；只做编排 + 复核，收工 auto_switch off。";
+
+/**
+ * `on` 的两支语义：
+ *   - 会话**空闲** ⇒ 立即 `wake` 一轮（kind=idle，steer）。只置位 keepAlive 的话 agent 以为醒了、其实没人叫
+ *     （y700：on 之后 reload 结束，会话停在 start 零事件）；
+ *   - 回合**进行中** ⇒ 只置位，由这一轮的 settle 排程（wake 会插进正在跑的这一轮，没必要）。
+ * 返回是否真的叫醒了（工具文案必须把这一支说清，否则 agent 判断不出「到底醒没醒」）。
+ */
+function wakeIdleNow(rt: SessionRuntime, ctx: ExtensionContext): boolean {
+	let idle = false;
+	try {
+		idle = ctx.isIdle?.() === true;
+	} catch {
+		idle = false;
+	}
+	if (!idle) return false;
+	// 立即唤醒 ⇒ 原来排着的 idle 句柄作废（唤醒后这一轮结束时 settle 会重新排）
+	rt.clearIdle();
+	const now = rt.touch(ctx, { phase: "idle-wait" });
+	rt.wake({ text: IDLE_RESUME_TEXT, cwd: now.cwd, kind: "idle", deliverAs: "steer" });
+	audit({ kind: "on-wake-idle", cwd: now.cwd, rounds: now.rounds });
+	return true;
+}
+
 export function registerSwitch(rt: SessionRuntime): void {
 	rt.pi.registerTool({
 		name: "auto_switch",
 		label: "无人值守会话开关",
 		description:
 			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被轻推；" +
+			"会话当时空闲的话 on 等于立即叫醒（直接接上一轮，不用再敲一句）；回合进行中则只置位，由这一轮的 settle 排程。" +
 			"off = 本会话收工（撤掉待响计时器、扣下未投递消息；以后需要这个目录再干活由你/外部启动器重新开）；" +
 			"handoff = 本会话按完成语义交棒给新会话（写 brief，由 pi-agent-handoff 的 /handoff-new 换会话）；" +
 			"status = 看开关/轮次/计时器/后台命令。",
@@ -105,6 +135,8 @@ export function registerSwitch(rt: SessionRuntime): void {
 				rt.lastCleared = null;
 				const next = rt.setKeepAlive(ctx, action === "on", "agent", note);
 				const cleared = rt.lastCleared as { timers: number; files: number } | null;
+				// off 分支短路（off 绝不唤醒）；on 且空闲才真的叫醒
+				const resumed = next.keepAlive && wakeIdleNow(rt, ctx);
 				return {
 					content: [
 						{
@@ -112,14 +144,16 @@ export function registerSwitch(rt: SessionRuntime): void {
 							text:
 								`pi-auto：keepAlive=${next.keepAlive}（本轮计数 ${next.rounds}）。` +
 								(next.keepAlive
-									? "本轮结束不会被立刻唤醒；idle 超时（默认 5m，当天有界）才轻推一次。等东西用 auto_timer/auto_bg，收工记得 off。"
+									? resumed
+										? "本会话当时空闲 ⇒ **已经叫醒了**：上面那条「开关已开（agent 自唤）」就是新一轮，接着干；收工记得 off。"
+										: "本会话当时在回合中 ⇒ 只置了开关、没有额外唤醒：这一轮 settle 时才排 idle 轻推（默认 5m，当天有界）。等东西用 auto_timer/auto_bg，收工记得 off。"
 									: "本会话已收工：不再被轻推。" +
 										(cleared && (cleared.timers || cleared.files)
 											? `\n  顺手清场：撤掉 ${cleared.timers} 个待响计时器、扣下 ${cleared.files} 条未投递消息（收工后不会再被旧指令叫醒）。`
 											: "")),
 						},
 					],
-					details: { state: next, cleared },
+					details: { state: next, cleared, resumed },
 				};
 			}
 

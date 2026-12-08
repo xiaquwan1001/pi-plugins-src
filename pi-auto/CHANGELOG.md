@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **修复 y700 的「`auto_switch on` + `reload_runtime` 之后零事件」**：`armIdle` 原先只在 settle 里调，
+  而 `reload_runtime` 是 `terminate: true`（本轮回合已结束）⇒ 没有 settle ⇒ 永不排 idle。现在
+  `session_start` 收尾调新的 `rearmAfterStart`（`src/units/session/start.ts`）：开关关着只审计
+  `skip reason=off-after-start`；还有计时器/后台命令则只审计 `timer-wait`（口径同 settle）；否则
+  `armIdle` 并审计 `idle-rearm-after-start`（带 `reason`）。另外 `auto_switch({action:"on"})` 在
+  **空闲**会话里直接接一轮（`wake` kind=idle、`deliverAs=steer`），回合中则只置位，工具返回文本
+  写明走的是哪一支。新增 `test/auto-wake.test.mjs`（6 条），测试 54 → 60。
+- 文档（2026-12-08 审计 §2.3）：`README.md` 写明**启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按
+  `boot-sessions.json` 开会话；本包只驱动自己所在会话），`registry.tsv` 同步一句。行为未变。
+- 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
 - **错误轻推按错误类型分档（2026-12-07）**：新增纯函数层 `src/policy/error-class.ts`
   （`classifyError` / `lastAssistantError` / `gatewayNudgeDelayMs` / `errorNudgeMode` / `nudgeDelay`）。
   连接类（`litellm.APIConnectionError`、断流、5xx/429）首推降到 **3s** 并换专门话术

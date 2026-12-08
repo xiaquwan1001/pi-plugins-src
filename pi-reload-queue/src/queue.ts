@@ -23,6 +23,12 @@ export const QUEUED_NOTICE = "已排队：本轮结束后自动 reload";
 /** 队列派发自己用的命令名：`agent_settled` 与快捷键都走这一条，保证只有一条执行路径。 */
 export const RELOAD_COMMAND = "/reload-later";
 
+/**
+ * 快捷键字符串。宿主的 `registerShortcut` 要一个 `Keybinding` 类型但没从扩展 API 导出，
+ * 所以入口用 `as never` 过类型；字符串只在这里定义一份，测试与通知文案都引用它。
+ */
+export const SHORTCUT = "ctrl+shift+r";
+
 export function isPending(state: QueueState): boolean {
 	return state.pending;
 }

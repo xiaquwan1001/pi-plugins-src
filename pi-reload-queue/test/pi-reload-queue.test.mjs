@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import registerReloadQueue from "../extensions/pi-reload-queue.ts";
+import { SHORTCUT } from "../src/queue.ts";
 
 const RELOAD_BUSY = new Error("Wait for the current response to finish before reloading.");
 const RELOAD_COMPACTING = new Error("Wait for compaction to finish before reloading.");
@@ -81,6 +82,7 @@ test("注册面：/reload-later 与 /rl 指向同一 handler，快捷键与工�
 	assert.equal(host.commands.get("rl").handler, host.commands.get("reload-later").handler);
 	assert.equal(host.shortcuts.length, 1);
 	assert.equal(host.shortcuts[0].key, "ctrl+shift+r");
+	assert.equal(SHORTCUT, "ctrl+shift+r", "快捷键字符串只在 src/queue.ts 定义一份（入口只引用）");
 	assert.equal(host.tool("reload_runtime").label, "Reload Runtime");
 });
 
@@ -152,6 +154,10 @@ test("reload_runtime 工具：登记待办、terminate 本轮、不自己 reload
 
 	assert.equal(result.terminate, true);
 	assert.match(result.content[0].text, /Reload requested/);
+	// 契约：说清「本轮到此结束；重载后 pi-auto 会重新排程」，别让人以为还得自己敲一句叫醒（y700）
+	assert.match(result.content[0].text, /本轮到此结束/);
+	assert.match(result.content[0].text, /auto_switch 是 on/);
+	assert.match(host.tool("reload_runtime").description, /re-arms on session_start/);
 	assert.equal(host.calls.reloads, 0);
 	assert.deepEqual(host.statuses, [{ key: "reload-queue", text: "reload queued" }]);
 

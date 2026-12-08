@@ -21,7 +21,7 @@ export interface AutoState {
 	startedAt: string;
 	updatedAt: string;
 	/**
-	 * 写这份状态的进程启动时刻（`/proc/self/stat` 第 22 字段）：回灌的进程身份闸——
+	 * 写这份状态的进程启动时刻（kit 的 `procStart` 口径）：回灌的进程身份闸——
 	 * 同 pid 同 cwd 也可能来自「死会话状态留 1 天 + pid 复用」，而 pid 一样时 procStart 必不同。
 	 */
 	procStart?: string;

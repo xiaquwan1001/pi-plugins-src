@@ -633,15 +633,17 @@ test("换会话回灌：同 pid + 同 cwd 保留 idle 当天预算；procStart �
 		h.cleanup({ keepFiles: true });
 	}
 	const h2 = createHost({ dir });
+	// 状态文件路径要在 cleanup 清 env 之前取好
+	const stateFile = statePath(process.pid);
 	try {
 		await h2.boot();
 		assert.equal(h2.state().idleNudges, 1, "idle 预算应回灌");
-		// 伪造「别人的状态」：pid 相同但 procStart 不同
-		const disk = h2.state();
-		writeFileSync(statePath(process.pid), `${JSON.stringify({ ...disk, procStart: "999999", idleNudges: 99 })}`);
 	} finally {
 		h2.cleanup({ keepFiles: true });
 	}
+	// 伪造「别人的状态」：pid 相同但 procStart 不同。
+	// 写在 shutdown 之后：收工时 clearIdle 会把内存状态回写磁盘（启动就会排 idle，idleDueAt 非 null）。
+	writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(readFileSync(stateFile, "utf8")), procStart: "999999", idleNudges: 99 }));
 	const h3 = createHost({ dir });
 	try {
 		await h3.boot();

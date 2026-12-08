@@ -5,11 +5,19 @@
 然后**把这条命令吃掉**（编辑器已清空、命令没进队列）—— 用户只能等本轮结束见缝插针重打，
 或者先 abort。本包兜住这个意图：**忙时排队，本轮结束后自动热更新**，执行的是 pi 原生 reload。
 
+一句话：**内置 `/reload` 忙时会丢掉命令文本（只 warn、不排队），本包就是它的排队壳** ——
+不接管同名命令，只保证「这条意图」活到会话空闲。
+
 | 入口 | 行为 |
 |---|---|
 | `/reload-later`、`/rl` | 空闲 ⇒ 立刻 reload；忙 ⇒ 排队一次（底栏 `reload queued` + 一条提示） |
 | `ctrl+shift+r` | 同上，经命令管道委托给 `/reload-later`（快捷键 ctx 没有 reload 能力） |
 | 工具 `reload_runtime` | 模型也能请求热更新：只登记 + `terminate: true` 结束本轮，settled 后再 reload |
+
+**reload 之后谁接着干**（2026-12-08 起写进工具 description）：`reload_runtime` 是 `terminate: true` ——
+本轮回合到此结束，**不会再有 settle**。所以「重载完还得有人叫醒」这件事已经交给 `pi-auto`：
+只要 `auto_switch` 是 **on**，它就在 `session_start`（`reason=reload`）重新排程，会话当时空闲就直接续一轮。
+**不需要人再敲一句**；`off` 的会话照旧不会自己动。
 
 ```
 extensions/
@@ -80,6 +88,17 @@ docs/
   谁先谁后都跑得完。
 - 极端情况：某个 settled handler 又开了一轮（例如 pi-auto 的唤醒），我们的命令派发时 `isIdle()` 为假
   ⇒ reload 抛错 ⇒ 自动降级为排队，等下一次 settle 再兑现。**不会丢，也不会崩**。
+
+### reload 结束之后：pi-auto 在 `session_start` 重新排程
+
+`reload_runtime` 是 `terminate: true`（`AgentToolResult.terminate`，见 `types.d.ts`）——**这一轮回合到此结束**，
+之后不会再有 `agent_settled`，也就没有 settle 去排下一轮。旧版 pi-auto 的 `armIdle` 只在 settle 里调，
+所以「`auto_switch on` + `reload_runtime`」曾经等于「许可了但没人叫」（y700，2026-12-08：resumed 之后零事件）。
+
+现在由 pi-auto 的 `rearmAfterStart` 在 `session_start` 收尾：开关还开着且没有等待件就重新排 idle，
+**会话当时空闲的话直接续一轮**（`auto_switch on` 在空闲会话里本身就是立即唤醒）。
+所以本包的工具文案与返回文本都写明「本轮到此结束；重载后 pi-auto 重排，不需要人再敲一句」——
+读者不该再以为 reload 之后必须人肉叫醒。
 
 ## 已知限制
 
