@@ -1,5 +1,5 @@
 // Fake Pi host: enough of ExtensionAPI/ExtensionContext to exercise every path
-// in pi-context-readout (tool, command, turn_end injection, settle check, session reset).
+// in pi-context-readout (tool, command, status refresh, session reset).
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,6 @@ export function createHost(extension, opts = {}) {
   process.env.PI_CODING_AGENT_DIR = dir;
 
   const registrations = { tools: {}, commands: {}, events: {} };
-  const sent = [];
   const status = {};
   const notes = [];
 
@@ -26,8 +25,8 @@ export function createHost(extension, opts = {}) {
     on: (event, handler) => {
       (registrations.events[event] ??= []).push(handler);
     },
-    sendMessage: (message, options) => {
-      sent.push({ message, options });
+    sendMessage: () => {
+      throw new Error("pi-context-readout 只测不催：不应调用 pi.sendMessage");
     },
   };
 
@@ -64,7 +63,6 @@ export function createHost(extension, opts = {}) {
   return {
     dir,
     ctx,
-    sent,
     status,
     notes,
     registrations,
@@ -73,10 +71,9 @@ export function createHost(extension, opts = {}) {
       state.tokens = usedTokens;
       if (window !== undefined) state.contextWindow = window;
     },
-    /** 模拟一个 assistant 回合结束（+ 随后的 settle 边界） */
+    /** 模拟一次 assistant 回合结束（扩展在 agent_end 刷底栏读数） */
     async turn() {
-      await call("turn_end", { outcome: "completed", message: { role: "assistant", content: [] }, entries: [] });
-      await call("agent_before_settle", {});
+      await call("agent_end", { type: "agent_end" });
     },
     tool: (args = {}) => registrations.tools.context_usage.execute("call-1", args, undefined, undefined, ctx),
     command: (args = "") => registrations.commands.context.handler(args, ctx),

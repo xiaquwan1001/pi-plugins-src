@@ -1,7 +1,7 @@
 {
   "name": "pi-context-readout",
   "version": "0.1.4",
-  "description": "Real context-usage readings for the Pi coding agent: a context_usage tool, /context command, and auto-injected factual notices at 40/60/80% instead of prompt-side anxiety.",
+  "description": "Real context-usage readings for the Pi coding agent: a context_usage tool, a /context command, and a footer threshold marker — measurement only, no injected notices.",
   "keywords": [
     "pi-package",
     "pi-extension",

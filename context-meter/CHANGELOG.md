@@ -2,15 +2,30 @@
 
 ## Unreleased
 
+### 行为变化
+
+- **只测不催（2026-12-08 审计 §1.3 / D2）**：40/60/80% **自动注入没了** —— 删掉 `turn_end` /
+  `agent_before_settle` 钩子、`notice()`、`checkAndInject()`、`PI_CONTEXT_READOUT_ADVICE` /
+  `parseAdvice()` / `Advice`，及 `fired` / rearm / `claim` / `observe` 状态。会话里不再出现
+  「上下文实测…」消息；交接线催办只由 `pi-auto` 递一条。理由：两套阈值并存会给模型互相矛盾的口径。
+- 底栏阈值标记改成按**当前读数现算**（`percent >= 阈值`，不再靠 fired 集合）——读数掉回线下即消失。
+  保留：`context_usage` 工具、`/context` 命令、四档判读（<40% 余量充足 / ≥40% 准备交接 /
+  ≥60% 优先收口 / ≥80% 立即收口或交接）、`THRESHOLDS` / `crossed()` / `verdict()` / `report()` 导出。
+
+### 内部
+
+- `package.json` 的 `description` 改成纯读数口径（工具 + `/context` + 底栏阈值标记，明确 **不注入提示**）：
+  D2 删掉 40/60/80% 自动注入后，原描述「auto-injected factual notices at 40/60/80%」已不实（审计 P2）。
+
+- 测试 22 → 13：删掉注入/advice 用例，新增「不注册注入钩子、不调用 sendMessage」与
+  「状态条按当前读数现算」两条回归；工具与命令用例保留。
 - **判读文案中性化**：`MEANING` / `verdict` / README 不再引用本机 `AGENTS.md` 的「规则 23」条款号（npm 包面向所有
-  用户，条款号对别人无意义）。四档含义不变：<40% 余量充足、≥40% 开始准备交接、≥60% 优先收口、≥80% 立即收口或交接。
-- **新增 `PI_CONTEXT_READOUT_ADVICE`**：`off`（或 `0`/`false`/`no`）关掉自动注入（`context_usage`、`/context`、
-  状态条照旧）；JSON（如 `{"40":"…"}`）逐档覆盖文案，没写的档用默认文案；坏 JSON 按「未设」处理。
-- 扩展工厂新增 `advice` 选项（测试/宿主可直接注入，优先于 env）。
+  用户，条款号对别人无意义）。
 - `repository` 改指 monorepo（`https://github.com/xiaquwan1001/pi-plugins` + `directory: "context-meter"`）
   并补 `exports`（`.` → 扩展入口）；`homepage`/`bugs` 同步。
-- 测试 17 → 22：新增「文案不含规则号」「parseAdvice 四种输入」「advice=off 不注入」「JSON 覆盖单档」
-  「options.advice 优先于 env」。
+- 撤回本 Unreleased 里先前记过的两条（它们描述的东西已随 D2 删除，不再成立）：`PI_CONTEXT_READOUT_ADVICE`
+  环境变量 / `options.advice` 工厂选项（含 `off`、JSON 逐档覆盖、坏 JSON 当未设），以及随之而来的
+  「测试 17 → 22」增量。
 
 ## 0.1.4 — 2026-12-06
 
