@@ -13,6 +13,7 @@ import type { Waker } from "../../kit/wake.ts";
 import { initialKeepAlive, rehydrateState, writeState } from "../../kit/state.ts";
 import type { AutoState } from "../../kit/state.ts";
 import * as idle from "./idle.ts";
+import type { NudgeOptions } from "./idle.ts";
 
 export const STATUS_KEY = "pi-auto";
 
@@ -56,6 +57,8 @@ export interface SessionRuntime {
 	state: AutoState | undefined;
 	inflight: boolean;
 	lastOutcome: string;
+	/** 本轮结局的原始错误文本（`agent_end` 里从 assistant.stopReason==="error" 抓）；只用于错误分类与轻推话术。 */
+	lastError: string | undefined;
 	nudgeAttempts: number;
 	nudgeTimer: ReturnType<typeof setTimeout> | undefined;
 	idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -68,7 +71,7 @@ export interface SessionRuntime {
 	resetIdleBudget(reason: string): void;
 	fireIdle(): void;
 	armIdle(cur: AutoState): void;
-	scheduleNudge(now: AutoState, reason: string): void;
+	scheduleNudge(now: AutoState, reason: string, opts?: NudgeOptions): void;
 	cancelNudge(reason: string): boolean;
 	paintStatus(ctx?: ExtensionContext): void;
 	rehydrate(ctx: ExtensionContext, disk: AutoState | null): AutoState | undefined;
@@ -179,6 +182,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		state: undefined,
 		inflight: false,
 		lastOutcome: "completed",
+		lastError: undefined,
 		nudgeAttempts: 0,
 		nudgeTimer: undefined,
 		idleTimer: undefined,
@@ -191,7 +195,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		resetIdleBudget: (reason) => idle.resetIdleBudget(rt, reason),
 		fireIdle: () => idle.fireIdle(rt),
 		armIdle: (cur) => idle.armIdle(rt, cur),
-		scheduleNudge: (now, reason) => idle.scheduleNudge(rt, now, reason),
+		scheduleNudge: (now, reason, opts) => idle.scheduleNudge(rt, now, reason, opts),
 		cancelNudge: (reason) => idle.cancelNudge(rt, reason),
 		paintStatus,
 		rehydrate(ctx, disk) {

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **错误轻推按错误类型分档（2026-12-07）**：新增纯函数层 `src/policy/error-class.ts`
+  （`classifyError` / `lastAssistantError` / `gatewayNudgeDelayMs` / `errorNudgeMode` / `nudgeDelay`）。
+  连接类（`litellm.APIConnectionError`、断流、5xx/429）首推降到 **3s** 并换专门话术
+  （工具调用未执行 ⇒ 直接重发上一步，别重新规划）；额度/预算类（`out of budget` / `insufficient_quota`）
+  **不再推**；其它沿用 15s→5m。audit 增加 `errorClass`，`nudge-skip` 增加 `quota` / `mode-off` 两个理由。
+  新增开关 `PI_ERROR_NUDGE=auto|always|off`（`always` = 人工会话也推，此前错误轻推被 keepAlive 隐式绑死）
+  与 `PI_ERROR_NUDGE_GATEWAY_DELAY_MS`。扩展侧用 `agent_end` 记录 `lastError`。
+- **修复：`PI_AUTO_NUDGE_DELAY_MS` 未设置时被当成 0**（`Number("") === 0`）—— 本机 audit 里一串
+  `nudge-scheduled delayMs:0` 就是这个坑：错误轻推一直是「立刻推」，`NUDGE_DELAYS` 的 15s→5m 退避表
+  从未生效。现在未设置/空串一律回落退避表。测试 47 → 54。
+
+
 - **条件提醒判据层（不做「服务」层）**：新增 `src/policy/reminder.ts`，把「夜间收尾」与「交接线」两条提醒的
   判据/文案/审计口径收在一处（`evaluateNight` / `evaluateHandoff` + `reminders` 注册表 + `evaluateReminders(driver, input)`）。
   **没有统一驱动器，也不合并工具面**：两类条件的可求值时机不同（夜间是自持时钟，交接线只有 settle 事件里

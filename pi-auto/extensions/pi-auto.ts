@@ -17,6 +17,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { audit, inChildProcess } from "../src/kit/paths.ts";
 import { readState, removeState } from "../src/kit/state.ts";
 import { createWaker } from "../src/kit/wake.ts";
+import { lastAssistantError } from "../src/policy/error-class.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
 import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
@@ -60,8 +61,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_before_settle", async (event, ctx) => beforeSettle(rt, event, ctx));
 	pi.on("agent_settled", async (event, ctx) => afterSettled(rt, event, ctx));
 
+	// 错误轻推要分类（连接断流 vs 预算耗尽 vs 其它）：错误文本只在 agent_end 的 messages 里
+	pi.on("agent_end", async (event) => {
+		rt.lastError = lastAssistantError(event.messages);
+	});
+
 	pi.on("turn_end", async (event, ctx) => {
-		if (event.outcome === "completed") rt.nudgeAttempts = 0;
+		if (event.outcome === "completed") {
+			rt.nudgeAttempts = 0;
+			rt.lastError = undefined;
+		}
 		rt.touch(ctx, { outcome: event.outcome });
 	});
 

@@ -1,21 +1,22 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-07 18:37（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-07 21:50（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 428 | 2026-12-07 |
-| pi-wechat-gateway | 53 | 2026-12-07 |
-| pi-context-readout | 27 | 2026-12-07 |
-| pi-file-write-guard | 74 | 2026-12-07 |
-| pi-web-search-local | 65 | 2026-12-07 |
-| pi-mailbox | 81 | 2026-12-07 |
-| pi-session-integrity | 0 | — |
-| pi-auto | 183 | 2026-12-07 |
-| pi-undo | 11 | 2026-12-07 |
+| pi-agent-handoff | 447 | 2026-12-07 |
+| pi-wechat-gateway | 56 | 2026-12-07 |
+| pi-context-readout | 28 | 2026-12-07 |
+| pi-file-write-guard | 75 | 2026-12-07 |
+| pi-web-search-local | 68 | 2026-12-07 |
+| pi-mailbox | 83 | 2026-12-07 |
+| pi-session-integrity | 3 | 2026-12-07 |
+| pi-auto | 188 | 2026-12-07 |
+| pi-reload-queue | 4 | 2026-12-07 |
+| pi-undo | 12 | 2026-12-07 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句；pi-subagents 上游 sessionSwitch 已合入时只读探测+提示，不写别人的安装/env、不再带 Python 补丁
 
@@ -95,9 +96,13 @@
 |  | 34 | (无标题) | `e3b22e3b-02d5-4037-a74a-2ea4985d7441_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-07 08:50 | 26 | 有多少插件还在调用mailbox？哪些地方值得改用pi原生的消息注入接口？ | `2026-12-07T08-50-08-042Z_01a24fb2-322a-749b-a501-91128b619935.jsonl` |
 
-## pi-session-integrity — 会话历史完整性保护（不持锁、不拦输入）：增量影子副本（`baseline` 全库铺开、`prune` 盘点孤儿影子）；命令 `/session-integrity*`（`/session-guard*` 别名） + 轮次边界/30s/关停同步、尾行半行修复（先落证再截）、崩溃半行粘连抢救、影子+快照一键恢复、离线全库审计（pi-session-lock / pi-session-follow 2026-12-07 整体退役）
+## pi-session-integrity — 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警），CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`
 
-（正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-session-integrity && sessfind --all <关键词>` 查）
+| 时间 | 提及 | 会话标题 | 会话文件 |
+|---|---|---|---|
+| 2026-12-07 10:49 | 143 | 把我们的会话完整性的插件修改一下。我希望不要对每个都副本。只需要在检测到某个会话可能被多个进程写的风险时候才临时采取措施。没必要对以前已经落 | `2026-12-07T10-49-05-676Z_01a2501f-1b8c-749b-a501-9116d461e541.jsonl` |
+| 2026-12-07 11:48 | 27 | 几个改动：1.web端体验没有和安卓端对齐：每个工作区只加载靠前的几个会话、工作区排序根据活跃会话数量决定以免低频使用的工作区占据高位、对会 | `2026-12-07T11-48-01-758Z_01a25055-105d-749a-94af-04706ef8ec33.jsonl` ⤬未收藏 |
+| 2026-12-07 09:24 | 14 | 评估会话锁的插件，我希望重心不在于锁而是在于保护会话历史不丢失。不能过分阻碍使用 | `2026-12-07T09-24-46-630Z_01a24fd1-e9a6-749b-a501-911557441f63.jsonl` |
 
 ## pi-auto — 只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send
 
@@ -111,6 +116,15 @@
 | 2026-12-05 01:28 | 137 | 修复一个bug：pi-auto-y700-elden | `2026-12-05T01-28-59-641Z_01a243d1-99f8-7603-b61b-b5ae3592027e.jsonl` |
 | 2026-12-05 12:53 | 128 | Task: 你是 lane L2（pi-auto-state）的 lane lead。工作目录 /home/xuqianhui/pi-plu | `session.jsonl` ⤬未收藏 |
 | 2026-11-15 02:18 | 122 | 把早上的自动化boot agent相关的prompt、脚本等都拿出来读一下，检查哪些过时了 | `2026-11-15T02-18-52-362Z_01a1dd00-1449-7246-b0b6-23f77be5767a.jsonl` |
+
+## pi-reload-queue — 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime；空闲立即 ctx.reload()，忙时只登记一次并在 agent_settled 后派发命令兑现（去重 + 底栏 reload queued）。内置 /reload 在 busy 时只 warn 且命令文本已被吃掉，扩展抢不到同名命令
+
+| 时间 | 提及 | 会话标题 | 会话文件 |
+|---|---|---|---|
+| 2026-12-07 12:32 | 55 | Task: 在 /home/xuqianhui/pi-plugins 下**新建**一个 pi 扩展包 `pi-reload-queue/` | `session.jsonl` ⤬未收藏 |
+|  | 37 | (无标题) | `28499bb0-8cf4-45e7-adf9-54c1d2812c5e_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-07 12:12 | 9 | 我们有没有针对 Error: litellm.APIConnectionError: APIConnectionError: OpenAIE | `2026-12-07T12-12-55-357Z_01a2506b-dabd-749b-a501-91190d96d7f2.jsonl` ⤬未收藏 |
+| 2026-12-07 12:58 | 3 | 我们自己写的reload-later插件有必要向pi上游提issue/pr吗？ | `2026-12-07T12-58-44-860Z_01a25095-cefc-749b-a501-911ac1cdff84.jsonl` ⤬未收藏 |
 
 ## pi-undo — /undo（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退；被撤轮次仍留在会话树里用 /tree 找回；不做 redo、不回滚文件副作用
 

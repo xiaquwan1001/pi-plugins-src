@@ -7,6 +7,8 @@
 import { audit, localDate } from "../../kit/paths.ts";
 import { once } from "../../kit/schedule.ts";
 import { parseAfter } from "../../kit/duration.ts";
+import { gatewayNudgeDelayMs } from "../../policy/error-class.ts";
+import type { ErrorClass } from "../../policy/error-class.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import type { AutoState } from "../../kit/state.ts";
 
@@ -65,7 +67,21 @@ export function nudgeMax(env: NodeJS.ProcessEnv = process.env): number {
 	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : NUDGE_MAX_DEFAULT;
 }
 
-export function errorNudgeText(reason: string, attempt: number): string {
+/** 连接类错误：文案要压住「重新规划」的冲动 —— 工具调用没执行过，重发上一步是幂等的。 */
+export function errorNudgeText(
+	reason: string,
+	attempt: number,
+	kind: ErrorClass = "generic",
+	errorText?: string,
+): string {
+	if (kind === "gateway") {
+		const tail = errorText ? `（${errorText.slice(0, 200)}）` : "";
+		return (
+			`【pi-auto 轻推·网关断流 ${attempt}】上一轮因连接/网关错误结束${tail}。` +
+			"这类失败发生在服务端返回途中，**工具调用尚未执行** ⇒ 直接重发上一步（同一命令/同一次编辑）就是幂等的，不要重新规划、不要改方案。" +
+			"若连续两次仍断，先 `ustc-pool status` 看池是否全红，再决定等还是收工（`auto_switch({action:\"off\"})`）。"
+		);
+	}
 	return (
 		`【pi-auto 轻推】上一轮${reason === "aborted" ? "被中断" : "因上游/工具错误结束"}（第 ${attempt} 次）。` +
 		"开关仍开：先看现状（git status / 日志 / 子代理），再继续推进；确实收工才 `auto_switch({action:\"off\"})`。"
@@ -179,7 +195,24 @@ export function armIdle(host: IdleHost, cur: AutoState): void {
 }
 
 // ---- 错误/中断轻推（有界，不 loop）-----------------------------------
-export function scheduleNudge(host: IdleHost, now: AutoState, reason: string): void {
+export interface NudgeOptions {
+	/** 错误分类（`classifyError`）：`gateway` 首推走 3s 快档，`quota` 根本不排（调用方已过滤）。 */
+	kind?: ErrorClass;
+	/** 原始错误文本：只用于给轻推文案补一句「哪条错误」（截断 200 字）。 */
+	errorText?: string;
+}
+
+export function nudgeDelay(attempt: number, kind: ErrorClass, env: NodeJS.ProcessEnv = process.env): number {
+	// 注意 `Number("") === 0`：未设置环境变量时不能静默变成「立即推」（历史 bug：audit 里一串 delayMs:0）
+	const raw = String(env.PI_AUTO_NUDGE_DELAY_MS ?? "").trim();
+	const override = raw === "" ? Number.NaN : Number(raw);
+	if (Number.isFinite(override) && override >= 0) return override;
+	// 连接类：第一次就快（默认 3s，pi 自己的 agent 级重试可能刚失败完），之后回到普通退避表
+	if (kind === "gateway" && attempt === 1) return gatewayNudgeDelayMs(env);
+	return NUDGE_DELAYS[Math.min(attempt - 1, NUDGE_DELAYS.length - 1)];
+}
+
+export function scheduleNudge(host: IdleHost, now: AutoState, reason: string, opts: NudgeOptions = {}): void {
 	if (host.nudgeTimer) return;
 	const max = nudgeMax();
 	// 有界：错误轻推用尽就闭嘴（否则「推一轮→又错→再推」会无限打转）
@@ -187,15 +220,15 @@ export function scheduleNudge(host: IdleHost, now: AutoState, reason: string): v
 		audit({ kind: "nudge-exhausted", reason, attempt: host.nudgeAttempts, max, cwd: now.cwd });
 		return;
 	}
-	const override = Number(process.env.PI_AUTO_NUDGE_DELAY_MS ?? "");
-	const delay = Number.isFinite(override) && override >= 0 ? override : NUDGE_DELAYS[Math.min(host.nudgeAttempts, NUDGE_DELAYS.length - 1)];
+	const kind: ErrorClass = opts.kind ?? "generic";
 	host.nudgeAttempts += 1;
 	const attempt = host.nudgeAttempts;
-	audit({ kind: "nudge-scheduled", reason, delayMs: delay, attempt, cwd: now.cwd });
+	const delay = nudgeDelay(attempt, kind);
+	audit({ kind: "nudge-scheduled", reason, delayMs: delay, attempt, errorClass: kind, cwd: now.cwd });
 	host.nudgeTimer = once(delay, () => {
 		host.nudgeTimer = undefined;
-		host.wake({ text: errorNudgeText(reason, attempt), cwd: now.cwd, kind: "nudge" });
-		audit({ kind: "nudge-enqueued", reason, attempt });
+		host.wake({ text: errorNudgeText(reason, attempt, kind, opts.errorText), cwd: now.cwd, kind: "nudge" });
+		audit({ kind: "nudge-enqueued", reason, attempt, errorClass: kind });
 	});
 }
 

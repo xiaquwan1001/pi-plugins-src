@@ -1,0 +1,65 @@
+# 错误轻推：为什么先「逻辑拆」而不「物理拆」
+
+2026-12-07 定的口径。讨论对象：`agent_settled` 之后那条「上一轮因上游/工具错误结束，接着干」的注入
+（`src/units/session/settle.ts` + `src/units/session/idle.ts` 的 `scheduleNudge`）。
+问题：它该不该从 pi-auto 里拆成独立插件？
+
+## 结论
+
+**逻辑拆（已做），物理不拆（现在不拆）。**
+判据纯函数搬到 `src/policy/error-class.ts`（无状态、只做正则与常量），启用口径改成独立 env
+`PI_ERROR_NUDGE`（不再隐式由 `auto_switch on/off` 决定）；包边界不动。
+
+**再拆的触发条件（满足任一条再动手）**：
+
+1. 出现第二个消费者（例如工具级重试、自动换模型、pi-budget 接管 quota 类处置）；
+2. 错误处置长出第三种动作（现在只有「推一次」与「不推」）；
+3. 需要给**非 unattended** 的会话类型（宿主/子代理/RPC）复用这套策略。
+
+## 为什么不现在拆
+
+| 维度 | idle 轻推 | 错误轻推 | 是否必须拆 |
+|---|---|---|---|
+| 触发源 | 时间（沉默即触发） | 事件（失败即触发） | 不同，但共享 waker |
+| 预算 | `idleNudges`（每天有界） | `nudgeAttempts`（有界，成功即清零） | 已各自独立 |
+| 文案 | 现状检视 | 按错误分类（gateway/quota/generic） | 已各自独立 |
+| 状态 | `session-<pid>.json` | 同文件两个字段 | **共享一份写方 = 不拆的理由** |
+
+真实的依赖不是「代码混在一个包」，而是**同一份会话状态文件、同一个 `pi.sendUserMessage` 出口、
+同一次 `agent_settled` 分发**。物理拆包会：
+
+- 多一个进程内 waker（`deliverAs` 必填这条硬约束要在两处同时成立，仓级 gate 需覆盖两处）；
+- 拆状态：要么双写 `session-<pid>.json`（引入并发写），要么各写一份（`off` 清场要跨文件做，
+  现在 `off` 是一次原子动作）；
+- 多一个 `settings.packages` 装载位（本仓已出现过「退役后忘记清 packages ⇒ 静默不装载」的事故）；
+- 两个扩展都在 settle 注入时，执行顺序不确定（`pi-auto` 的交接注入已经是这个面）。
+
+反过来，物理拆包此刻**不带来任何复用**：pi-auto 是唯一消费者，错误分类表刚成形（gateway/quota/generic
+三个粗类），过早固化接口只会让第二次改动变成跨包重构。
+
+## 已解除的耦合（这才是拆分的真正动机）
+
+原来错误轻推挂在 `keepAlive` 后面：
+
+```ts
+if (!now.keepAlive) return;   // 人工会话出错 ⇒ 一句话都不说
+```
+
+`keepAlive` 同时管 idle 轻推、交接线、`off` 清场 —— 一个开关干三件事，导致「我只要出错自动续跑」
+这个需求只能靠把整个会话设成无人值守来换。现在口径是 `PI_ERROR_NUDGE`：
+
+- `auto`（默认）：与原来一致，只是显式化；
+- `always`：人工会话也推（无人值守但忘了 `on` 的兜底）；
+- `off`：一律不推（键盘前的人不需要 15s 后被打断）。
+
+## 如果将来拆，接口长什么样
+
+```
+pi-error-recovery
+  ├─ decision: (errorText, outcome, aborted, budget, now) -> {action: "push"|"skip", kind, delayMs, text}
+  ├─ 端口: (text) -> void   // 由宿主注入，错误恢复不自己碰 pi.sendUserMessage
+  └─ 自己的预算与审计文件（不写 session-<pid>.json）
+```
+
+`decision` 就是现在的 `classifyError` + `nudgeDelay` + `errorNudgeText` 三件套，已经是纯函数 ⇒
+那时只是把文件搬出去、把端口传进来，不需要重写判据。

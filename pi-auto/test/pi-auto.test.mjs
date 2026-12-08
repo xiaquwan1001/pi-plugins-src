@@ -11,8 +11,13 @@ import {
 	bgIndexPath,
 	bgRoot,
 	coalesceMs,
+	classifyError,
 	createWaker,
+	errorNudgeMode,
 	errorNudgeText,
+	gatewayNudgeDelayMs,
+	lastAssistantError,
+	nudgeDelay,
 	evaluateHandoff,
 	evaluateNight,
 	evaluateReminders,
@@ -254,6 +259,136 @@ test("错误轻推有上限（默认 3），用尽即闭嘴", async () => {
 		assert.match(errorNudgeText("error", 2), /第 2 次/);
 	} finally {
 		h.cleanup();
+	}
+});
+
+
+// ---------------------------------------------------------------- 错误分类（连接 vs 额度 vs 其它）
+
+test("classifyError：litellm 连接断流归 gateway，预算/额度归 quota，其它归 generic", () => {
+	const gateway = [
+		"litellm.APIConnectionError: APIConnectionError: OpenAIException - Connection error.",
+		"litellm.APIError: APIError: OpenAIException - Internal Server Error",
+		"litellm.RateLimitError: OpenAIException - rate limit exceeded",
+		"aiohttp TransferEncodingError: Not enough data to satisfy transfer length header",
+		"upstream_stream_read_error: stream was interrupted",
+		"fetch failed (ECONNRESET)",
+	];
+	for (const text of gateway) assert.equal(classifyError(text), "gateway", text);
+	const quota = [
+		"ExceededBudget: out of budget for this month",
+		"litellm.BadRequestError: insufficient_quota",
+		"Monthly usage limit reached",
+	];
+	for (const text of quota) assert.equal(classifyError(text), "quota", text);
+	// 混合串：额度类必须先判（否则 rate limit 会把终态误判成可推）
+	assert.equal(classifyError("rate limit hit: out of budget"), "quota");
+	for (const text of ["shell exited 127", "TypeError: x is not a function", "", undefined]) {
+		assert.equal(classifyError(text), "generic", String(text));
+	}
+});
+
+test("lastAssistantError：倒着取最后一条 assistant+error 的 errorMessage；成功那轮自然清空", () => {
+	const messages = [
+		{ role: "user", content: "hi" },
+		{ role: "assistant", stopReason: "error", errorMessage: "first" },
+		{ role: "assistant", stopReason: "error", errorMessage: "  " },
+	];
+	assert.equal(lastAssistantError(messages), "first");
+	assert.equal(lastAssistantError([{ role: "assistant", stopReason: "stop" }]), undefined);
+	assert.equal(lastAssistantError([]), undefined);
+	assert.equal(lastAssistantError(undefined), undefined);
+});
+
+test("错误轻推节奏：gateway 首推走快档（默认 3s），之后回退避表；env 可覆盖", () => {
+	assert.equal(gatewayNudgeDelayMs({}), 3_000);
+	assert.equal(gatewayNudgeDelayMs({ PI_ERROR_NUDGE_GATEWAY_DELAY_MS: "0" }), 0);
+	assert.equal(gatewayNudgeDelayMs({ PI_ERROR_NUDGE_GATEWAY_DELAY_MS: "oops" }), 3_000);
+	assert.equal(nudgeDelay(1, "gateway", {}), 3_000);
+	assert.equal(nudgeDelay(2, "gateway", {}), 30_000);
+	assert.equal(nudgeDelay(1, "generic", {}), 15_000);
+	assert.equal(nudgeDelay(1, "gateway", { PI_AUTO_NUDGE_DELAY_MS: "7" }), 7);
+});
+
+test("errorNudgeMode：auto（默认）/ always / off（1/0 也认）", () => {
+	assert.equal(errorNudgeMode({}), "auto");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "always" }), "always");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "1" }), "always");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "off" }), "off");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "0" }), "off");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "whatever" }), "auto");
+});
+
+test("集成：连接类错误 ⇒ 轻推文案走「网关断流/直接重发上一步」，audit 记 errorClass", async () => {
+	const h = createHost({ nudgeDelayMs: "null" });
+	try {
+		process.env.PI_ERROR_NUDGE_GATEWAY_DELAY_MS = "5";
+		await h.boot();
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "error", errorMessage: "litellm.APIConnectionError: Connection error." }],
+		});
+		await h.settle("error");
+		await h.settled(false);
+		await sleep(40);
+		const nudges = h.woken().filter((m) => /网关断流/.test(m.text));
+		assert.equal(nudges.length, 1, "应有一条连接类轻推");
+		assert.match(nudges[0].text, /直接重发上一步/);
+		assert.match(h.audit(), /"errorClass":"gateway"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("集成：预算/额度类错误一律不推（nudge-skip reason=quota）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "error", errorMessage: "ExceededBudget: out of budget" }],
+		});
+		await h.settle("error");
+		await h.settled(false);
+		await sleep(40);
+		assert.equal(h.woken().length, 0, "额度耗尽重推只会再撞一次");
+		assert.match(h.audit(), /nudge-skip.*quota|quota/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("PI_ERROR_NUDGE=always：人工会话（off）也推；off 则一律不推", async () => {
+	const h = createHost({ on: false });
+	try {
+		await h.boot();
+		await h.settle("error");
+		await h.settled(false);
+		await sleep(40);
+		assert.equal(h.woken().length, 0, "默认 auto：人工会话不插话");
+	} finally {
+		h.cleanup();
+	}
+	const h2 = createHost({ on: false });
+	try {
+		process.env.PI_ERROR_NUDGE = "always";
+		await h2.boot();
+		await h2.settle("error");
+		await h2.settled(false);
+		await sleep(40);
+		assert.equal(h2.woken().filter((m) => /pi-auto 轻推/.test(m.text)).length, 1);
+	} finally {
+		h2.cleanup();
+	}
+	const h3 = createHost({ on: true });
+	try {
+		process.env.PI_ERROR_NUDGE = "off";
+		await h3.boot();
+		await h3.settle("error");
+		await h3.settled(false);
+		await sleep(40);
+		assert.equal(h3.woken().length, 0);
+		assert.match(h3.audit(), /mode-off/);
+	} finally {
+		h3.cleanup();
 	}
 });
 

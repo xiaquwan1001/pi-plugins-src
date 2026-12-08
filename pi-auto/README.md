@@ -61,11 +61,31 @@ src/
 | `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认允许 idle 轻推（`0` = 默认关，用 `/auto on` 打开） |
 | `PI_AUTO_IDLE_NUDGE` / `_MAX` | `5m` / `3` | idle 轻推起点与当天次数上限（间隔 ×3 退避） |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `3` / `0` | 上游错误结束后的重推次数；`aborted`（人按 Esc）默认不推 |
+| `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖**所有**错误轻推的延迟（调试用）。未设置时走分类退避表，别写空串 |
+| `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：`auto` 仅 `auto_switch on` 的会话推 / `always` 人工会话也推 / `off` 一律不推 |
+| `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（`litellm.APIConnectionError`、断流、5xx/429）首推延迟；`0` = 立即推 |
 | `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式（`auto` 需要 `pi-agent-handoff` 已装 —— 判据是命令表里有 `/handoff-new`） |
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
 | `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`audit.log`）。`audit.log` 超过 2 MiB 轮转成 `audit.log.1` |
+
+## 错误轻推（按错误类型分档）
+
+`agent_settled` 拿到 `outcome=error` 后不会立刻喊「继续」，而是先分类错误（`src/policy/error-class.ts`）：
+
+| 分类 | 判据（节选） | 处置 |
+|---|---|---|
+| `gateway` | `litellm.APIConnectionError`、`Connection error`、流中断、`ECONNRESET`、429/5xx、`overloaded` | **3s** 后推一条：明说「工具调用尚未执行 ⇒ 直接重发上一步，别重新规划」 |
+| `quota` | `out of budget`、`insufficient_quota`、`usage limit`、`ExceededBudget` | **不推**（终态，重推只会再撞一次），audit 记 `nudge-skip reason=quota` |
+| `generic` | 其它（工具报错、模型输出坏、未知） | 原 15s→30s→1m→2m→5m 退避 + 通用话术 |
+
+按 `PI_AUTO_NUDGE_MAX`（默认 3 次）有界；`aborted`（人按 Esc）默认不推。错误文本来自
+`agent_end.messages` 里最后一条 `assistant + stopReason=error` 的 `errorMessage`，分类结果写进
+`audit.log` 的 `errorClass` 字段，事后可核查「推了没、按哪档推的」。
+
+注意：`gateway` 类错误 pi 自己的 agent 级重试（`settings.retry`）也会先试，两条路径不冲突 ——
+轻推只负责「整轮重试也用尽之后，让人/AI 知道该重发而不是重新规划」。
 
 ## 跨天 / 会话没开时的「到点提醒」
 

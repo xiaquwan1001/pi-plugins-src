@@ -7,6 +7,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, formatLocal } from "../../kit/paths.ts";
+import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
 import { mechanicalBrief } from "../../policy/handoff-brief.ts";
 import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold } from "../../policy/handoff-policy.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
@@ -185,7 +186,14 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 		return;
 	}
 	const now = rt.touch(ctx, { phase: "settled" });
-	if (!now.keepAlive) return;
+	// 错误轻推的启用口径独立于 auto_switch（`PI_ERROR_NUDGE`）：
+	//   auto（默认）= 仅 keepAlive 会话推；always = 人工会话也推；off = 一律不推。
+	const mode = errorNudgeMode();
+	if (mode === "off") {
+		audit({ kind: "nudge-skip", reason: "mode-off", cwd: now.cwd });
+		return;
+	}
+	if (!now.keepAlive && mode !== "always") return;
 	if (rt.lastOutcome === "completed" && !event.aborted) return;
 	if (event.aborted && !nudgeOnAbort()) {
 		// 人按 Esc / 宿主主动 abort：这是「停」的信号，不是「接着干」。
@@ -198,5 +206,16 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 		audit({ kind: "nudge-skip", reason: "aborted", cwd: now.cwd });
 		return;
 	}
-	rt.scheduleNudge(now, event.aborted ? "aborted" : "error");
+	// 分类：quota/billing 是终态，重推只会再撞一次（与 pi 的 NON_RETRYABLE 列表对齐）
+	const kind = event.aborted ? "generic" : classifyError(rt.lastError);
+	if (kind === "quota") {
+		audit({
+			kind: "nudge-skip",
+			reason: "quota",
+			cwd: now.cwd,
+			error: (rt.lastError ?? "").slice(0, 200),
+		});
+		return;
+	}
+	rt.scheduleNudge(now, event.aborted ? "aborted" : "error", { kind, errorText: rt.lastError });
 }

@@ -34,9 +34,10 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | 原创 | **pi-mailbox** | — |
 | 原创 | **pi-session-integrity** | SESSION_INTEGRITY 取代单写者锁 |
 | 原创 | **pi-auto** | — |
+| 原创 | **pi-reload-queue** | — |
 | 原创 | **pi-undo** | — |
 
-计数：原创 9、fork 0、附属 0、仅参考 0。
+计数：原创 10、fork 0、附属 0、仅参考 0。
 口径：**原创** = 自己写的独立实现；**fork** = 已有上游仓的分支；**附属** = 缺父插件就没意义；**仅参考** = 留档/已被别处取代，不再单独生效。
 
 ## 目录里未登记在册的条目
@@ -67,7 +68,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | **pi-agent-handoff** | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句；pi-subagents 上游 sessionSwitch 已合入时只读探测+提示，不写别人的安装/env、不再带 Python 补丁 | settings.json: ../../pi-plugins/pi-agent-handoff | 活跃 0.3.0 | `~/pi-plugins/pi-agent-handoff`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff | `~/pi-agent-handoff` |
 | **pi-context-readout** | context_usage 工具 + /context + 40/60/80% 自动注入实测读数（替代模型自估上下文） | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-plugins/tree/main/context-meter | `-` |
 | **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.4 | 活跃 0.3.4 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard | `~/pi-file-write-guard` |
-| **pi-session-integrity** | 会话多进程同写守卫（不复制历史、不持锁、不拦输入）：claim 心跳（一进程一文件，pid+starttime 校验）+ /proc 写 fd 检测；只有命中硬信号才告警一次 + 一份分歧点快照 + 拒绝切进「别人正在写」的会话（session_before_switch cancel）；软信号（空闲期增长/截短）只报告不行动；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`；0.3.0 的每会话影子副本已停写并已清理；0.4.1 修 reload 缓存（按 core mtime 动态 import） | settings.json: ../../pi-plugins/pi-session-integrity ; CLI: bin/pi-session-integrity.mjs (本机入口 ~/.pi/agent/bin/pi-session-integrity 软链本仓) ; npm:pi-session-integrity@0.4.1 | 活跃 0.4.1 | `~/pi-plugins/pi-session-integrity`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity | `-` |
+| **pi-session-integrity** | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警），CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit` | settings.json: ../../pi-plugins/pi-session-integrity ; CLI: bin/pi-session-integrity.mjs (本机入口 ~/.pi/agent/bin/pi-session-integrity 软链本仓) ; npm:pi-session-integrity@0.5.0 | 活跃 0.5.0 | `~/pi-plugins/pi-session-integrity`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity | `-` |
 | **pi-undo** | /undo（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退；被撤轮次仍留在会话树里用 /tree 找回；不做 redo、不回滚文件副作用 | settings.json: ../../pi-plugins/pi-undo | 活跃 0.1.4 | `~/pi-plugins/pi-undo`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-undo | `-` |
 
 ## 本机扩展（2）
@@ -77,16 +78,17 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | **pi-web-search-local** | 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；jiti 仅为 MCP/bin 加载 node_modules 下 .ts 的声明依赖（无 pi 安装树回退） | settings.json: ../../pi-plugins/web-search ; npm:pi-web-search-local@0.3.1 ; MCP: mcp.json 的 web-search（direct，3 tools） | 活跃 0.3.1 | `~/pi-plugins/web-search`<br>github.com/xiaquwan1001/pi-plugins/tree/main/web-search | `-` |
 | **pi-mailbox** | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），pi-session-follow 与 pi-session-lock 复用 | settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.6.2 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓) | 活跃 0.6.2 | `~/pi-plugins/pi-mailbox`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox | `-` |
 
-## 配套工具（2）
+## 配套工具（3）
 
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
 | **pi-wechat-gateway** | **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；入站只有 stateDir/inbox-queue 一条路（0.5.0 删掉 PI_WECHAT_DELIVER=mailbox 投递与 pending 补投，不依赖 pi-mailbox）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78 | systemd user: pi-wechat-gateway.service（模板渲染 ExecStart，首装后 loginctl enable-linger $USER）; npm:pi-wechat-gateway@0.5.0 ; MCP: mcp.json 的 wechat（enabled:true，入站由 wechat_pull 拉取） | 活跃 0.5.0 | `~/pi-plugins/pi-wechat-gateway`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway | `-` |
 | **pi-auto** | 只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send | settings.json: ../../pi-plugins/pi-auto ; npm:pi-auto-unattended@2.0.0 | 活跃 2.0.0（单入口 + 单元化；自唤醒走 pi.sendUserMessage） | `~/pi-plugins/pi-auto`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto | `~/.pi/boot-agents` |
+| **pi-reload-queue** | 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime；空闲立即 ctx.reload()，忙时只登记一次并在 agent_settled 后派发命令兑现（去重 + 底栏 reload queued）。内置 /reload 在 busy 时只 warn 且命令文本已被吃掉，扩展抢不到同名命令 | settings.json: ../../pi-plugins/pi-reload-queue | 活跃 0.1.0（未发布 npm） | `~/pi-plugins/pi-reload-queue`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-reload-queue | `-` |
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 
-1. `settings.json` 的 `packages`（10）：`npm:pi-subagents`、`../../pi-plugins/context-meter`、`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-auto`、`../../pi-plugins/pi-undo`、`../../pi-plugins/pi-mailbox`、`../../pi-plugins/web-search`、`../../pi-plugins/pi-file-write-guard`、`../../pi-plugins/pi-session-integrity`、`npm:@pi-archimedes/sudo@2.16.0`
+1. `settings.json` 的 `packages`（11）：`npm:pi-subagents`、`../../pi-plugins/context-meter`、`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-auto`、`../../pi-plugins/pi-undo`、`../../pi-plugins/pi-mailbox`、`../../pi-plugins/web-search`、`../../pi-plugins/pi-file-write-guard`、`../../pi-plugins/pi-session-integrity`、`npm:@pi-archimedes/sudo@2.16.0`、`../../pi-plugins/pi-reload-queue`
 2. `~/.pi/agent/extensions/` 自动加载（1）：（无软链）
    目录内的非软链件（本地件/补丁/备份，不来自本仓）：`subagent`
 3. `~/.pi/agent/local-packages/`：空

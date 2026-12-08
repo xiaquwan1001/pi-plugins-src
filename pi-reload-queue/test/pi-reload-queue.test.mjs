@@ -1,0 +1,207 @@
+// 装配层门禁：把扩展装到一份假 pi API 上，验证命令 / 快捷键 / 工具 / settled 的实际行为。
+// 不连真 pi（真进程的注册可见性在 docs/verification.md 里用 RPC 验）。
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import registerReloadQueue from "../extensions/pi-reload-queue.ts";
+
+const RELOAD_BUSY = new Error("Wait for the current response to finish before reloading.");
+const RELOAD_COMPACTING = new Error("Wait for compaction to finish before reloading.");
+
+/** 假宿主：记录命令表、状态段、通知、派发出的消息与 reload 次数。 */
+function createHost(options = {}) {
+	const statuses = [];
+	const notices = [];
+	const sent = [];
+	const commands = new Map();
+	const tools = [];
+	const shortcuts = [];
+	const events = new Map();
+	const calls = { reloads: 0 };
+
+	const pi = {
+		on(type, handler) {
+			if (!events.has(type)) events.set(type, []);
+			events.get(type).push(handler);
+		},
+		registerCommand(name, opts) {
+			commands.set(name, opts);
+		},
+		registerTool(tool) {
+			tools.push(tool);
+		},
+		registerShortcut(key, opts) {
+			shortcuts.push({ key, ...opts });
+		},
+		sendUserMessage(text, opts) {
+			sent.push({ text, options: opts });
+		},
+	};
+
+	registerReloadQueue(pi);
+
+	/** 一份「看起来还活着」的扩展上下文；reload 按 options 抛错或记一次。 */
+	const createCtx = (ctxOptions = {}) => ({
+		isIdle: () => ctxOptions.idle ?? false,
+		reload: async () => {
+			if (ctxOptions.reloadError) throw ctxOptions.reloadError;
+			calls.reloads++;
+		},
+		ui: {
+			setStatus: (key, text) => statuses.push({ key, text }),
+			notify: (message, level) => notices.push({ message, level }),
+		},
+	});
+
+	const command = async (name, ctxOptions) => {
+		const entry = commands.get(name);
+		assert.ok(entry, `命令 ${name} 应已注册`);
+		await entry.handler("", createCtx(ctxOptions));
+	};
+
+	const emit = async (type, event, ctxOptions) => {
+		const handlers = events.get(type) ?? [];
+		assert.ok(handlers.length > 0, `事件 ${type} 应已注册 handler`);
+		for (const handler of handlers) await handler(event, createCtx(ctxOptions));
+	};
+
+	const tool = (name) => {
+		const found = tools.find((t) => t.name === name);
+		assert.ok(found, `工具 ${name} 应已注册`);
+		return found;
+	};
+
+	return { pi, commands, statuses, notices, sent, tools, shortcuts, events, calls, createCtx, command, emit, tool };
+}
+
+test("注册面：/reload-later 与 /rl 指向同一 handler，快捷键与工具都在", () => {
+	const host = createHost();
+	assert.ok(host.commands.has("reload-later"));
+	assert.ok(host.commands.has("rl"));
+	assert.equal(host.commands.get("rl").handler, host.commands.get("reload-later").handler);
+	assert.equal(host.shortcuts.length, 1);
+	assert.equal(host.shortcuts[0].key, "ctrl+shift+r");
+	assert.equal(host.tool("reload_runtime").label, "Reload Runtime");
+});
+
+test("空闲时 /reload-later 立即 reload，不排队也不提示", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: true });
+	assert.equal(host.calls.reloads, 1);
+	assert.deepEqual(host.statuses, []);
+	assert.deepEqual(host.notices, []);
+	// 没有待办 ⇒ settled 不派发
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.deepEqual(host.sent, []);
+});
+
+test("忙时 /reload-later 只排队一次：setStatus + 一次通知，不 reload", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	assert.equal(host.calls.reloads, 0);
+	assert.deepEqual(host.statuses, [{ key: "reload-queue", text: "reload queued" }]);
+	assert.deepEqual(host.notices, [{ message: "已排队：本轮结束后自动 reload", level: "info" }]);
+
+	// 第二次（换个别名打）不再重复提示
+	await host.command("rl", { idle: false });
+	assert.equal(host.statuses.length, 1);
+	assert.equal(host.notices.length, 1);
+});
+
+test("settled 后恰好 fire 一次：pending 清空、status 清空、命令只派发一条", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+
+	assert.equal(host.sent.length, 1);
+	assert.deepEqual(host.sent[0], { text: "/reload-later", options: { expandPromptTemplates: true } });
+	assert.deepEqual(host.statuses.at(-1), { key: "reload-queue", text: undefined });
+});
+
+test("aborted 的 settle 照旧兑现（reload 与 abort 不冲突）", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	await host.emit("agent_settled", { type: "agent_settled", aborted: true }, { idle: true });
+	assert.equal(host.sent.length, 1);
+});
+
+test("reload 抛 'Wait for the current response…' 时降级为排队，不向上抛", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: true, reloadError: RELOAD_BUSY });
+	assert.equal(host.calls.reloads, 0);
+	assert.deepEqual(host.statuses, [{ key: "reload-queue", text: "reload queued" }]);
+	assert.equal(host.notices.length, 1);
+
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.equal(host.sent.length, 1);
+});
+
+test("reload 抛 'Wait for compaction…' 同样降级为排队", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: true, reloadError: RELOAD_COMPACTING });
+	assert.equal(host.statuses.length, 1);
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.equal(host.sent.length, 1);
+});
+
+test("reload_runtime 工具：登记待办、terminate 本轮、不自己 reload", async () => {
+	const host = createHost();
+	const ctx = host.createCtx({ idle: false });
+	const result = await host.tool("reload_runtime").execute("call-1", {}, undefined, undefined, ctx);
+
+	assert.equal(result.terminate, true);
+	assert.match(result.content[0].text, /Reload requested/);
+	assert.equal(host.calls.reloads, 0);
+	assert.deepEqual(host.statuses, [{ key: "reload-queue", text: "reload queued" }]);
+
+	// 工具与命令共用同一份待办：只兑现一次
+	await host.command("reload-later", { idle: false });
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.equal(host.sent.length, 1);
+});
+
+test("session_shutdown 清掉待办与底栏状态：之后 settle 不再派发", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	await host.emit("session_shutdown", { type: "session_shutdown", reason: "reload" }, { idle: true });
+	assert.deepEqual(host.statuses.at(-1), { key: "reload-queue", text: undefined });
+
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.deepEqual(host.sent, []);
+});
+
+test("session_start 也归零（reload 后是新实例，别继承旧状态）", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	await host.emit("session_start", { type: "session_start", reason: "reload" }, { idle: true });
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.deepEqual(host.sent, []);
+});
+
+test("快捷键经命令管道委托：派发 /reload-later 而不是自己 reload", async () => {
+	const host = createHost();
+	await host.shortcuts[0].handler(host.createCtx({ idle: false }));
+	assert.deepEqual(host.sent, [{ text: "/reload-later", options: { expandPromptTemplates: true } }]);
+	assert.equal(host.calls.reloads, 0);
+});
+
+test("ctx 已失效（ui 抛错）时排队路径不炸", async () => {
+	const host = createHost();
+	const deadCtx = {
+		isIdle: () => false,
+		reload: async () => {},
+		ui: {
+			setStatus: () => {
+				throw new Error("stale ctx");
+			},
+			notify: () => {
+				throw new Error("stale ctx");
+			},
+		},
+	};
+	await host.commands.get("reload-later").handler("", deadCtx);
+	// 状态仍登记成功，只是画不出来
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.equal(host.sent.length, 1);
+});

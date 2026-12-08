@@ -16,7 +16,8 @@
     "pi-auto",
     "pi-undo",
     "web-search",
-    "pi-wechat-gateway"
+    "pi-wechat-gateway",
+    "pi-reload-queue"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
