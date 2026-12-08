@@ -47,7 +47,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "web-search"
   },
   "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/web-search#readme",

@@ -13,7 +13,11 @@ import test from "node:test";
 
 const SRC_CORE = new URL("../core.mjs", import.meta.url);
 const SRC_EXT = new URL("../extensions/session-guard.ts", import.meta.url);
+const SRC_LOADER = new URL("../src/core-loader.mjs", import.meta.url);
 const EXT_SRC = fs.readFileSync(SRC_EXT, "utf8");
+// 2026-12-08 拆分：内容寻址的哈希 + 副本布局在 src/core-loader.mjs，扩展只动态调 `loadCore()`。
+// 断言跟着代码走（否则删掉 loader 里的 createHash 也绿）：机制在 loader 文件里，纪律在扩展文件里。
+const LOADER_SRC = fs.readFileSync(SRC_LOADER, "utf8");
 
 /** pi 安装目录里的 jiti（不在本包依赖里）；找不到就诚实 SKIP。 */
 function loadJiti() {
@@ -57,9 +61,12 @@ test("扩展对 core.mjs 只能是 type-only import；运行时走内容寻址�
     `相对路径只允许 type import：${valueImports.join(", ")}`,
   );
   assert.ok(/import type \* as CoreModule from "\.\.\/core\.mjs"/.test(EXT_SRC), "core 的类型仍应来自 type-only import");
-  assert.ok(/createHash\("sha1"\)/.test(EXT_SRC), "内容寻址副本的哈希缺了");
-  assert.ok(/core-\$\{hash\}\.mjs/.test(EXT_SRC), "运行时副本路径应含内容哈希");
-  assert.ok(!/searchParams\.set\("m"/.test(EXT_SRC), "不要再用 mtime 查询串（jiti 忽略查询串）");
+  assert.ok(/createHash\("sha1"\)/.test(LOADER_SRC), "内容寻址副本的哈希缺了");
+  assert.ok(/core-\$\{hash\}\.mjs/.test(LOADER_SRC), "运行时副本路径应含内容哈希");
+  assert.ok(!/searchParams\.set\("m"/.test(EXT_SRC + LOADER_SRC), "不要再用 mtime 查询串（jiti 忽略查询串）");
+  // 拆分后的新缝隙：guard/commands 也从副本目录载入（同一条缓存律），扩展自己不写死副本路径布局。
+  assert.ok(/importRuntimeModule\(/.test(EXT_SRC), "扩展应通过 importRuntimeModule 从副本载入 .mjs");
+  assert.ok(/loadCore\(\{ extensionDir/.test(EXT_SRC), "扩展应把自身目录交给 loadCore 定位包根");
 });
 
 test("jiti 按文件名缓存 .mjs 且忽略查询串（这是必须换路径的原因）", async (t) => {

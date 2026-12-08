@@ -12,7 +12,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"; cd "$ROOT" || exit 1
 SLUG=".pi/plans/archive-and-design-remediation-20261208"
-LANES_ALL="ci-infra code-fix registry-docs publish-prep public-plan hub-seam"
+LANES_ALL="ci-infra code-fix registry-docs publish-prep public-plan hub-seam followups"
 GATE_LABEL_WIDTH=36 GATE_LOG_PREFIX=aar GATE_KILL_AFTER=10
 source "$ROOT/scripts/gate-lib.sh"
 
@@ -225,9 +225,43 @@ lane_hub_seam() {
   fi
 }
 
+
+# ───────────────────────────────────────────── lane: followups（REPORT §4 的「另开小 lane」三项）
+lane_followups() {
+  sec A "wechat 状态文件写收口到 kit"
+  # 为什么这样判：kit 现在支持 mode；wechat 自写的 0700/0600 那份是第 4 份原子写副本的尾巴。
+  chk "A:wechat state-file 用 kit.writeJsonAtomic" \
+    "grep -q 'writeJsonAtomic' '$ROOT/pi-wechat-gateway/src/state-file.ts'"
+  chk "A:wechat 无 writeFileSync+renameSync 成对副本" \
+    "! { grep -q 'writeFileSync' '$ROOT/pi-wechat-gateway/src/state-file.ts' && grep -q 'renameSync' '$ROOT/pi-wechat-gateway/src/state-file.ts'; }"
+  chk "A:wechat 目录权限仍是 0700" \
+    "grep -qE 'mode: *0o?700|0o700' '$ROOT/pi-wechat-gateway/src/state-file.ts'"
+
+  sec A "web-search 发布面（本地依赖已变 ⇒ 必须抬版本）"
+  chk "A:web-search 版本已抬到 0.3.2" \
+    "python3 -c \"import json,sys;p=json.load(open('$ROOT/web-search/package.json'));sys.exit(0 if p['version']=='0.3.2' else 1)\""
+  chk "A:web-search pin mcp-stdio-server 0.1.0" \
+    "python3 -c \"import json,sys;p=json.load(open('$ROOT/web-search/package.json'));sys.exit(0 if p.get('dependencies',{}).get('mcp-stdio-server')=='0.1.0' else 1)\""
+
+  sec A "session-guard 拆分（800 行单文件）"
+  chk "A:session-guard < 400 行" "test \$(wc -l < '$ROOT/pi-session-integrity/extensions/session-guard.ts') -lt 400"
+  chk "A:命令面未缩水（6 条命令名仍在）" \
+    "for c in '-check' '-fork' '-conflicts' '-legacy' '-audit'; do grep -rq -- \"\$c\" '$ROOT/pi-session-integrity/src' || exit 1; done; true"
+
+  if [ "$FAST" = 0 ]; then
+    sec S "受影响包测试"
+    for w in pi-wechat-gateway web-search pi-session-integrity; do
+      GATE_LOG="/tmp/$GATE_LOG_PREFIX-fu-$w.out"
+      if run_boxed 600 npm test -w "$w"; then ok "S:test $w" "$(grep -E '^# (pass|fail)|^\u2139 (tests|pass|fail)' "$GATE_LOG" | tr '\n' ' ' | head -c 80)"; else bad "S:test $w" "$(grep -E '^# fail|not ok' "$GATE_LOG" | head -2 | tr '\n' ' ')"; fi
+    done
+    GATE_LOG="/tmp/$GATE_LOG_PREFIX-scan2.out"
+    if run_boxed 300 node scripts/prepublish-scan.mjs; then ok "S:prepublish-scan rc=0"; else bad "S:prepublish-scan rc=0" "$(tail -3 "$GATE_LOG" | tr '\n' ' ')"; fi
+  fi
+}
+
 case "$LANE" in
   all) for l in $LANES_ALL; do "lane_$(echo "$l" | tr '-' '_')"; done ;;
-  ci-infra|code-fix|registry-docs|publish-prep|public-plan|hub-seam) "lane_$(echo "$LANE" | tr '-' '_')" ;;
+  ci-infra|code-fix|registry-docs|publish-prep|public-plan|hub-seam|followups) "lane_$(echo "$LANE" | tr '-' '_')" ;;
   *) echo "unknown lane: $LANE" >&2; exit 1 ;;
 esac
 

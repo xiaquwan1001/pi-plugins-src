@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-08
+
+- **状态文件写委托 `pi-plugin-kit`（新增依赖，精确 pin `0.1.0`）**：`src/state-file.ts` 不再自写 tmp+rename，
+  改调 `writeJsonAtomic(file, value, { mode: 0o600 })`。权限口径不变——目录 `0700`、文件 `0600`；建目录那一行
+  仍留本地（已发布的 kit 0.1.0 只接文件 `mode`，靠它建目录会得到 0755）。唯一行为差异是失败时抛的错误只带
+  目标路径、不带 errno（kit 的失败口径是「不抛，返回 `false`」）。于是同类原子写的第 4 份副本消失。
+  发布顺序：`pi-plugin-kit` 与 `mcp-stdio-server` 都要**先于本包**发布（否则安装态报
+  `Cannot find package 'pi-plugin-kit'`）。npm 上的 0.5.0 不带这个依赖 ⇒ 抬到 0.6.0 才能重发。
+
+### 用例
+
+- `test/state-mode.test.mjs` 补三组断言：状态目录（含递归中间层）`stat.mode & 0o777 === 0o700`、
+  状态文件 `0o600`、两进程并发写同一目标后目标文件仍是完整 JSON 且目录里不留 `.tmp`。
+- `test/npm-install.test.mjs`（真 `npm pack` → 安装 → 跑 `.bin`）在**未声明** `pi-plugin-kit` 时红、
+  声明后绿——这就是新依赖的阴性控制。
+
+## 0.5.0 — 2026-12-08
+
+（本批内容此前一直挂在 `## Unreleased` 下，0.5.0 实发后补上版本号归到这里。）
 
 - **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
 ### 行为变化

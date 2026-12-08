@@ -1,22 +1,22 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-08 16:02（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-08 16:48（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 486 | 2026-12-08 |
-| pi-wechat-gateway | 67 | 2026-12-08 |
+| pi-agent-handoff | 489 | 2026-12-08 |
+| pi-wechat-gateway | 70 | 2026-12-08 |
 | pi-context-readout | 38 | 2026-12-08 |
 | pi-file-write-guard | 82 | 2026-12-08 |
-| pi-web-search-local | 78 | 2026-12-08 |
-| pi-mailbox | 104 | 2026-12-08 |
-| pi-session-integrity | 28 | 2026-12-08 |
+| pi-web-search-local | 81 | 2026-12-08 |
+| pi-mailbox | 106 | 2026-12-08 |
+| pi-session-integrity | 32 | 2026-12-08 |
 | pi-auto | 211 | 2026-12-08 |
 | pi-reload-queue | 14 | 2026-12-08 |
-| pi-plugin-kit | 8 | 2026-12-08 |
+| pi-plugin-kit | 10 | 2026-12-08 |
 | mcp-stdio-server | 2 | 2026-12-08 |
 | pi-undo-stack | 23 | 2026-12-08 |
 
@@ -106,10 +106,10 @@
 | 2026-12-08 04:17 | 122 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 | 2026-12-07 13:16 | 81 | 我们本地经历了几轮插件的重构和增删以后现在留下了哪些能力？今天我需要了解的是关于多个pi进程试图操作同一个会话。我想知道，如果我在主机终端上 | `2026-12-07T13-16-04-676Z_52fde301-4bcc-4463-bbcf-92cf5f44e59a.jsonl` |
 |  | 57 | (无标题) | `f5b5a4d3-f0d0-4aed-b154-38acd9bee53c_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-08 08:15 | 47 | Task: 你是 lane `followups`（session-guard 拆分）的唯一写者。仓库 /home/xuqianhui/pi | `session.jsonl` ⤬未收藏 |
+|  | 30 | (无标题) | `f104dd65-e183-4235-b385-0815f45a999d_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-07 11:48 | 27 | 几个改动：1.web端体验没有和安卓端对齐：每个工作区只加载靠前的几个会话、工作区排序根据活跃会话数量决定以免低频使用的工作区占据高位、对会 | `2026-12-07T11-48-01-758Z_01a25055-105d-749a-94af-04706ef8ec33.jsonl` |
 | 2026-12-07 09:24 | 14 | 评估会话锁的插件，我希望重心不在于锁而是在于保护会话历史不丢失。不能过分阻碍使用 | `2026-12-07T09-24-46-630Z_01a24fd1-e9a6-749b-a501-911557441f63.jsonl` |
-| 2026-12-08 03:52 | 13 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
-|  | 13 | (无标题) | `c09f56e8-266f-4c85-9d92-1566c67e09a8_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send
 
@@ -141,9 +141,11 @@
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+| 2026-12-08 08:15 | 17 | Task: 你是 lane `followups`（IO 部分）的唯一写者。仓库 /home/xuqianhui/pi-plugins。今天 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 07:24 | 14 | Task: 你是 lane `code-fix` 的唯一写者。仓库 /home/xuqianhui/pi-plugins。今天 2026-1 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 04:07 | 11 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 |  | 6 | (无标题) | `8758afae-6d9c-466f-a667-156477a14f04_worker_transcript.jsonl` ⤬未收藏 |
+|  | 5 | (无标题) | `86ca191e-2ef9-4110-9afc-df07140bc768_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 4 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 04:37 | 4 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 |  | 4 | (无标题) | `8f66bbd1-c943-489e-88c7-4ee03211f5fa_worker_transcript.jsonl` ⤬未收藏 |

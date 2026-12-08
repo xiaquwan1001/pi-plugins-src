@@ -15,7 +15,7 @@
   "author": "Qianhui Xu",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "pi-reload-queue"
   },
   "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-reload-queue#readme",

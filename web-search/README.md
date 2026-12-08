@@ -195,7 +195,7 @@ node bin/websearch.mjs default auto
 **Publish order**: the MCP server's protocol skeleton comes from the workspace package `mcp-stdio-server`
 (pinned exactly in `dependencies`). Publish `mcp-stdio-server` **before** this package — publishing this one
 first makes the installed `pi-web-search-mcp` bin fail with `Cannot find package 'mcp-stdio-server'`
-(`websearch` itself is unaffected). This batch does not publish or bump versions.
+(`websearch` itself is unaffected). npm's `0.3.1` predates that dependency, so this batch ships as `0.3.2`.
 
 Exit codes are the same across this package's binaries:
 

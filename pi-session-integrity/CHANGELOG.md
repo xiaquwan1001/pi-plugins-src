@@ -6,6 +6,13 @@
   「活主人」永远挡着新主，且不报错。现在 `readOwner` 对不认识的 `v` 返回 `null`、`ownerAlive` 判死
   （= 可接管），`refreshOwner` 也不再给不认识的指针续命。补用例 2 条：版本不符可接管（接管后写回本版
   `v`）、`claim-race-retried-out`（`attempts` 用完）不动别人的指针（34 → 36）。
+- 内部：扩展 `extensions/session-guard.ts` 由 800 行单文件拆成「薄装配层（69 行）+ 3 个职责模块」：
+  `src/core-loader.mjs`（core 的内容寻址副本装载 + `CORE_API_VERSION` 闸，env 在调用时读）、
+  `src/guard.mjs`（状态机 + 6 个钩子，`createGuard(pi, { core })`，env 在工厂里读）、
+  `src/commands.mjs`（6 条命令 + `forkEscape`，`registerCommands(pi, { core, guard })`）。
+  三个模块都从副本目录 `importRuntimeModule()` 载入（同一条 jiti 按文件名缓存律），扩展不再静态 import 相对路径。
+  命令名/别名（12 个注册名）、钩子集合、包导出面（`CORE_API_VERSION` 等）逐条不变；新增 2 例缝用例（守卫不串 env、
+  命令面逐条锁死，36 → 38）。
 - **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
 - 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
 - 内部：`core.mjs` 按职责拆成 `src/{paths,proc,claim,owner,inspect,salvage}.mjs`，`core.mjs`（92 行）只做

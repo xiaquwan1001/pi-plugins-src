@@ -63,7 +63,11 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 			symlinkSync(source, join(prefix, "node_modules", name));
 			linked.push(name);
 		}
-		assert.deepEqual(linked, ["mcp-stdio-server"], "工作区内部依赖目前只有 mcp-stdio-server；声明变了这里要跟着改（否则链接逻辑会默默漏包）");
+		assert.deepEqual(
+			linked,
+			["mcp-stdio-server", "pi-plugin-kit"],
+			"工作区内部依赖目前是 mcp-stdio-server + pi-plugin-kit；声明变了这里要跟着改（否则链接逻辑会默默漏包）",
+		);
 		assert.equal(existsSync(bin), true, `没有 bin 链接（${how}）`);
 		const pkg = JSON.parse(readFileSync(join(prefix, "node_modules", "pi-wechat-gateway", "package.json"), "utf8"));
 		assert.equal(pkg.bin["pi-wechat-gateway"], "bin/pi-wechat-gateway.mjs", "bin 必须指向包装器，不能是 .ts（Node 拒绝剥离 node_modules 下的 .ts）");

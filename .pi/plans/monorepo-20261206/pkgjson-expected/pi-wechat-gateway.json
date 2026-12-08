@@ -42,11 +42,12 @@
   "dependencies": {
     "@tencent-weixin/openclaw-weixin": "2.4.10",
     "mcp-stdio-server": "0.1.0",
+    "pi-plugin-kit": "0.1.0",
     "qrcode-terminal": "0.12.0"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "pi-wechat-gateway"
   },
   "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway#readme",
