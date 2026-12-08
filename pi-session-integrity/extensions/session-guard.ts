@@ -17,6 +17,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type * as CoreModule from "../core.mjs";
@@ -44,6 +45,7 @@ function extensionDir(): string {
 }
 
 const CORE_PATH = path.resolve(extensionDir(), "..", "core.mjs");
+const CORE_SRC_DIR = path.resolve(extensionDir(), "..", "src");
 
 /**
  * core.mjs 的「内容寻址运行时副本」路径。
@@ -58,29 +60,76 @@ function resolveStateDir(): string {
   return path.join(agentDir, "session-integrity");
 }
 
-function runtimeCorePath(source: Buffer): string {
-  const hash = crypto.createHash("sha1").update(source).digest("hex").slice(0, 12);
+/**
+ * 运行时副本落在 `<agentDir>/session-integrity/runtime/`，离开了包目录 ⇒ 裸 import（`pi-plugin-kit`）解析不到。
+ * 把 kit 的两个文件复制成副本旁边的 `node_modules/pi-plugin-kit`，让 Node 解析从 runtime 目录就能找到它。
+ * 解析/复制失败时不抛：让真正的 import 去报错（错误信息更贴近事实）。
+ */
+function ensureKitRuntime(dir: string): void {
+  try {
+    const kitEntry = createRequire(CORE_PATH).resolve("pi-plugin-kit");
+    const kitDir = path.dirname(kitEntry);
+    const dest = path.join(dir, "node_modules", "pi-plugin-kit");
+    fs.mkdirSync(dest, { recursive: true });
+    for (const name of ["index.mjs", "package.json"]) fs.copyFileSync(path.join(kitDir, name), path.join(dest, name));
+  } catch {
+    /* 让 import 自己失败，错误里有真实原因 */
+  }
+}
+
+/**
+ * core.mjs 现在只是 re-export 面（`./src/*.mjs`）：副本必须搬**整张图**，只搬 core.mjs 会在 runtime
+ * 目录里解析不到兄弟文件。src 里的文件同样要按内容换路径 —— 否则改 `src/` 后 reload 拿到的还是旧模块。
+ */
+function coreGraph(): Array<{ rel: string; file: string }> {
+  const rows: Array<{ rel: string; file: string }> = [];
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(CORE_SRC_DIR).filter((name) => name.endsWith(".mjs")).sort();
+  } catch {
+    /* 没有 src/：让下面的 import 自己报错（错误信息比这里猜的准） */
+  }
+  for (const name of names) rows.push({ rel: `src/${name}`, file: path.join(CORE_SRC_DIR, name) });
+  rows.push({ rel: "core.mjs", file: CORE_PATH });
+  return rows;
+}
+
+/**
+ * 副本按**全图内容**的 sha1 命名：`runtime/core-<hash>.mjs/`（一棵目录：`core.mjs` + `src/`）。
+ * 目录名沿用 `core-<hash>.mjs` 的形状是有意的：`test/reload-cache.test.mjs` 的判据就是「runtime 下
+ * 出现 ≥2 个 `core-…mjs` 条目」，这条回归不该因为内部拆分而改口径。
+ */
+function runtimeCorePath(): string {
+  const graph = coreGraph();
+  const digest = crypto.createHash("sha1");
+  for (const row of graph) digest.update(row.rel).update("\u0000").update(fs.readFileSync(row.file));
+  const hash = digest.digest("hex").slice(0, 12);
   const dir = path.join(resolveStateDir(), "runtime");
   const out = path.join(dir, `core-${hash}.mjs`);
-  if (!fs.existsSync(out)) {
-    fs.mkdirSync(dir, { recursive: true });
-    const tmp = path.join(dir, `.core-${hash}.tmp.${process.pid}`);
-    fs.writeFileSync(tmp, source, { mode: 0o644 });
-    fs.renameSync(tmp, out);
+  const entry = path.join(out, "core.mjs");
+  if (!fs.existsSync(entry)) {
+    // 写入顺序 = 先 src/ 最后 core.mjs：`core.mjs` 在场就表示这棵树是完整的，
+    // 不需要 tmp 目录 + rename（两个进程同时写的是同一份字节）。
+    for (const row of graph) {
+      const dest = path.join(out, row.rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(row.file, dest);
+    }
     // 只保留最近 5 份副本（旧内容不再需要；删已加载的文件不影响运行中的进程）
     try {
       const stale = fs
         .readdirSync(dir)
-        .filter((name) => name.startsWith("core-") && name.endsWith(".mjs") && name !== path.basename(out))
+        .filter((name) => name.startsWith("core-") && name !== `core-${hash}.mjs`)
         .map((name) => ({ name, mtime: fs.statSync(path.join(dir, name)).mtimeMs }))
         .sort((a, b) => b.mtime - a.mtime)
         .slice(5);
-      for (const row of stale) fs.rmSync(path.join(dir, row.name), { force: true });
+      for (const row of stale) fs.rmSync(path.join(dir, row.name), { recursive: true, force: true });
     } catch {
       /* 清理不是关键路径 */
     }
   }
-  return out;
+  ensureKitRuntime(out);
+  return entry;
 }
 
 /** 扩展写死它认的 core 契约版本：core 契约变了就要求重启 pi，而不是半新半旧地跑。 */
@@ -88,8 +137,7 @@ const CORE_API_VERSION_EXPECTED = 3;
 
 /** 载入 core.mjs 的当前内容（内容寻址副本），保证 `/reload` 读到磁盘最新版本。 */
 async function loadCore(): Promise<typeof CoreModule> {
-  const source = fs.readFileSync(CORE_PATH);
-  const runtime = runtimeCorePath(source);
+  const runtime = runtimeCorePath();
   const mod = (await import(pathToFileURL(runtime).href)) as typeof CoreModule;
   const probe: any = mod;
   if (CORE_API_VERSION_EXPECTED !== probe.CORE_API_VERSION || typeof probe.detectConflicts !== "function") {

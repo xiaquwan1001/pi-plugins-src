@@ -37,11 +37,13 @@ function makeSession({ entries = 2 } = {}) {
   return { root, file, agentDir: path.join(root, "agent") };
 }
 
-test("契约版本 3：主人指针是新增面（claim 语义不变）", () => {
+test("契约版本 3：主人指针是新增面（claim 语义不变）", async () => {
+  // core.mjs 拆成 re-export 面（实现在 src/*.mjs）后，**文件文本不再代表导出面** ⇒ 改查模块命名空间。
+  const mod = await import("../core.mjs");
   assert.equal(CORE_API_VERSION, 3);
-  const mod = fs.readFileSync(new URL("../core.mjs", import.meta.url), "utf8");
+  assert.equal(mod.CORE_API_VERSION, 3, "命名空间里的版本号也要是 3");
   for (const name of ["tryClaimOwner", "refreshOwner", "releaseOwner", "electOwner", "ownerAlive", "claimIsWriter"]) {
-    assert.ok(new RegExp(`export function ${name}\\s*\\(`).test(mod), `应导出 ${name}`);
+    assert.equal(typeof mod[name], "function", `应导出可调用的 ${name}`);
   }
 });
 

@@ -16,24 +16,13 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import {
-  auditSessions,
-  claimAlive,
-  claimPath,
-  claimTtlMs,
-  cleanConflicts,
-  describeOthers,
-  detectConflicts,
-  electOwner,
-  inspect,
-  legacyHistory,
-  listClaims,
-  listConflicts,
-  openWriters,
-  purgeLegacyHistory,
-  readClaim,
-  repairTail,
-} from "../core.mjs";
+// CLI 直接读职责模块（core.mjs 的 re-export 面是给外部消费者的契约，不是 CLI 的入口）。
+import { claimAlive, claimTtlMs, listClaims, readClaim } from "../src/claim.mjs";
+import { auditSessions, inspect, legacyHistory, purgeLegacyHistory } from "../src/inspect.mjs";
+import { describeOthers, detectConflicts, electOwner } from "../src/owner.mjs";
+import { claimPath } from "../src/paths.mjs";
+import { openWriters } from "../src/proc.mjs";
+import { cleanConflicts, listConflicts, repairTail } from "../src/salvage.mjs";
 
 const argv = process.argv.slice(2);
 const flags = new Map();

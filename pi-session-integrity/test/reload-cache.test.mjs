@@ -89,9 +89,18 @@ test("core.mjs 改了以后，重新加载扩展必须读到新文件（而不�
   const pkg = path.join(root, "pkg");
   const agentDir = path.join(root, "agent");
   fs.mkdirSync(path.join(pkg, "extensions"), { recursive: true });
+  // core.mjs 现在从 pi-plugin-kit 取叶子工具；临时包树要在根上能解析到它（运行时副本也靠这条链）。
+  fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
+  fs.symlinkSync(
+    fs.realpathSync(new URL("../../node_modules/pi-plugin-kit", import.meta.url).pathname),
+    path.join(root, "node_modules", "pi-plugin-kit"),
+    "dir",
+  );
   const coreFile = path.join(pkg, "core.mjs");
   const extFile = path.join(pkg, "extensions", "session-guard.ts");
   fs.copyFileSync(SRC_CORE.pathname, coreFile);
+  // core.mjs 只是 re-export 面，实现在 src/：临时包树要带上整张图（扩展的运行时副本也按整张图内容命名）。
+  fs.cpSync(new URL("../src", import.meta.url).pathname, path.join(pkg, "src"), { recursive: true });
   fs.copyFileSync(SRC_EXT.pathname, extFile);
   const extUrl = (tag) => `${pathToFileURL(extFile).href}?probe=${tag}`;
 

@@ -33,6 +33,7 @@
   },
   "files": [
     "core.mjs",
+    "src",
     "extensions",
     "bin",
     "README.md",
@@ -61,5 +62,8 @@
   "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity#readme",
   "bugs": {
     "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.1.0"
   }
 }

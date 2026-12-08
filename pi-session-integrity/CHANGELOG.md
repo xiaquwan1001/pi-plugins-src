@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## Unreleased
+
+- 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
+- 内部：`core.mjs` 按职责拆成 `src/{paths,proc,claim,owner,inspect,salvage}.mjs`，`core.mjs`（92 行）只做
+  re-export：`exports["./core"]` 与 57 个导出名逐条不变，`CORE_API_VERSION` 仍为 3。扩展的 `/reload`
+  运行时副本相应从「单个 core.mjs」改成「整张图（core.mjs + src/）」并按全图内容命名（`runtime/core-<sha1>.mjs/`），
+  CLI 直接 import 职责模块。无日志/文案/命令语义变化。
+- 文档：写明 liveness 的真源只有 `owners/<key>.owner.json` 一份；`claims/` 是 0.4 → 0.5 迁移期双轨
+  （退役条件见 README）；`pi-mailbox` 的 `presence/<pid>.json` 属另一个包，两者不互相替代。
+- 外部消费面（拆分后必须留住的名字）：`~/pi-hub-suite/pi-hub` 已改成 `import … from "pi-session-integrity/core"`
+  并使用 `CORE_API_VERSION` / `STATE_DIRNAME` / `DEFAULT_TTL_MS` / `sessionKey` / `canonicalSessionPath` /
+  `ownerPath` / `procStartTime` / `ownerAlive` / `readOwner`（hub 里不再抄一份 key/判活副本）。
+
 ## 0.5.0 — 2026-12-07
 
 「一个会话一个写者」：加**主人指针**，让「谁是第一个认领者」可判定；follower 只登记、不再被算成写者。

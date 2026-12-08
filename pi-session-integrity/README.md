@@ -95,12 +95,29 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
 
 ```
 <agentDir>/session-integrity/
-  claims/<sha256(realpath(session))[:32]>-<pid>.json   claim 心跳（几行 JSON，退出即删）
-  conflicts/<key>/<iso>-divergence.jsonl.gz            分歧点快照（只在冲突那一刻写一份）
-  conflicts/<key>/episode.json                          那一批 writer 是谁、为什么
-  repairs/<iso>-<key>-tail-orphan.bin                  修尾摘下来的孤儿字节（原样留证）
-  runtime/core-<sha1>.mjs                             扩展加载 core.mjs 的内容寻址副本（让 /reload 读到最新代码）
+  owners/<sha256(realpath(session))[:32]>.owner.json         主人指针：**liveness 的唯一真源**
+  claims/<sha256(realpath(session))[:32]>-<pid>.json        claim 心跳（几行 JSON，退出即删）
+  conflicts/<key>/<iso>-divergence.jsonl.gz                分歧点快照（只在冲突那一刻写一份）
+  conflicts/<key>/episode.json                             那一批 writer 是谁、为什么
+  repairs/<iso>-<key>-tail-orphan.bin                      修尾摘下来的孤儿字节（原样留证）
+  runtime/core-<sha1>.mjs/                                 扩展加载的运行时副本（让 /reload 读到最新代码）
+    core.mjs + src/*.mjs                                   整张图按全图内容命名；core.mjs 在场 = 树完整
+    node_modules/pi-plugin-kit/                            离开包目录后裸 import 的解析目标
 ```
+
+## liveness 只有一份：`owners/`（`claims/` 是迁移期双轨）
+
+「谁还活着、谁是这份会话的写者」只有一个权威真源：`owners/<key>.owner.json`（pid + starttime + 心跳 TTL）。
+`claims/` 是 0.4 → 0.5 的**迁移期双轨**，现在只承担展示（follower 是谁、心跳多久前）与 pid 复用校验；
+判断「能不能动手」看指针，不看 claim。
+
+**退役条件**（给 `claims/` 的读侧定期限，不要让它长成第二份真源）：本机与相关机器上不再有 0.3.0/0.4 的
+pi 进程（`pidAlive` 全部为假）之后，删掉检测里的读侧（`listClaims()` 仅剩的两处调用与 `claims/` 目录），
+`CORE_API_VERSION += 1`。在那之前别加新的 claim 消费者。
+
+**与 `pi-mailbox` 的 `presence/<pid>.json` 不是同一件事**：那份名单属于另一个包，答的是「哪个会话能收消息」
+（投递用 pid 名册），本包既不读也不写它。两者**不互相替代**：一个答「谁的会话文件是权威」，
+一个答「消息能递给谁」。不要为了少一份文件把两者合并。
 
 ## 命令
 
@@ -147,12 +164,18 @@ pi-session-integrity repair <session>
 `PI_SESSION_GUARD_*` 旧前缀仍被接受（新前缀优先）。
 
 改了 `core.mjs` 之后 `/reload` 会重新加载它：pi 的 `/reload` 只重编扩展、不清模块缓存，而 pi 的加载器（jiti）
-对 `.mjs` **按文件名缓存、忽略 URL 查询串**，所以扩展改为加载 `<agentDir>/session-integrity/runtime/core-<sha1>.mjs`
-（内容寻址副本，只在内容变化时写一份，最多留 5 份）。契约版本不符时宁可报错（「先重启 pi」），不会半新半旧地跑。
+对 `.mjs` **按文件名缓存、忽略 URL 查询串**，所以扩展改为加载 `<agentDir>/session-integrity/runtime/core-<sha1>.mjs/core.mjs`
+（内容寻址副本，只在内容变化时写一份，最多留 5 份）。`core.mjs` 只是 re-export 面（实现在 `src/`），
+所以副本是**整张图**：`core.mjs` + `src/*.mjs`，hash 覆盖全图内容 —— 改 `src/` 也会换路径。
+契约版本不符时宁可报错（「先重启 pi」），不会半新半旧地跑。
 
 ## 冻结面（外部消费者契约，`CORE_API_VERSION = 3`）
 
-`core.mjs` 是纯函数库，扩展、CLI 与外部脚本共用一份实现：
+`exports["./core"]` → `core.mjs`，它**只做 re-export**，实现在 `src/`（按职责拆开：`paths` 路径/开关 ·
+`proc` `/proc` 取证 · `claim` claim 心跳 · `owner` 主人指针+检测 · `inspect` 只读体检 · `salvage` 快照/抢救）。
+导出名与 `CORE_API_VERSION` 是契约（一个不少、一个不多）；`src/` 里的模块路径不属契约。
+
+扩展、CLI 与外部脚本共用一份实现：
 
 | 导出 | 契约 |
 |---|---|
