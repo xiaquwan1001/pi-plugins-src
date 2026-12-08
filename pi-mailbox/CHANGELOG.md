@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+（暂无）
+
+## 0.7.0 — 2026-12-08
+
+**消息带附件路径引用，投递复用 pi 原生 content 数组**
+
+- `inbox/<pid>/*.json` 新增可选字段 `attachments: [{path, mimeType?, name?}]`：只存绝对路径地址、不复制字节；缺字段 = 老行为，`contractVersion` 仍为 1。
+- 投递层（`src/attachments.ts`）把图片读成 pi 原生 `ImageContent`（`[{type:"text",text},{type:"image",data,mimeType}]`）；非图片保持 `[附件] <path>` 正文引用（pi 没有通用文件附件输入）。
+- 安全边界：路径必须 `realpath` 后落在 `mailboxRoot()` 或 pi-hub `UPLOAD_DIR` 子树内（比前缀，挡 `../` 穿越与符号链接）；单附件 ≤32MB；不合格条目只降级为正文引用，不让整条消息失败。
+- `bin/mailbox-send` 增 `--attach`（可重复）与 `--attach-mime`（作用于最后一个 `--attach`）。
+- `test/attachments.test.mjs` 7 条用例：图片转 `ImageContent`、非图片文本引用、白名单外/`../` 穿越不读文件、超 32MB 降级、无 `attachments` 字段零回归。
+
+## 0.6.2 — 2026-12-08
+
+**内部整理与发布面收口（本次补记；0.6.2 已于 2026-12-08 07:55 发布到 npm，代码即本段各条）**
+
 - **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
 - **新增机检 C19：systemd 单元模板渲染（2026-12-08 审计 §4）**：`bin/contract-check.mjs` 用假 node
   （`/nonexistent-node/bin/node`）与假包根直接调 `renderUnit()`（不 spawn systemd），断言渲染后无 `@…@`
