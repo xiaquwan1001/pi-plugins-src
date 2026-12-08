@@ -43,6 +43,8 @@
 #   其余三只只是卡在滚动 7 天的下载窗口上：日序列 12-07 已降到 25–61，预计 12-10（loop-core）/12-12（wechat-plus）/12-13（sessions-index）达标），
 #   已全版本 deprecate 且每个包只剩一条统一文案，写成「retired <日期>: … use <后继>」指向 pi-session-integrity /
 #   pi-auto-unattended / 原生 /resume / pi-wechat-gateway；12-08 全量复核：5 包 31/31 版本全覆盖、0 个默认客服文案。
+#   12-08 结论更正：本账号**事实上无法 unpublish**（npm 新配 2FA 只有 security key、不产生 6 位 OTP ⇒ CLI `--otp` 永久不可用；
+#   web 旧包的旧版本页没有 Delete 按钮）⇒ 上面「预计 12-10～12-13 达标」不再当计划，deprecate 就是终态。
 #   细则与 token 坑见 ~/.pi/agent/rules/publish-ci.md「能不能 unpublish 是注册表判的」。
 pi-agent-handoff	自研插件	~/pi-plugins/pi-agent-handoff	~/pi-agent-handoff	github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff	settings.json: ../../pi-plugins/pi-agent-handoff	活跃 0.3.0	session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env	原创
 pi-wechat-gateway	配套工具	~/pi-plugins/pi-wechat-gateway	-	github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway	systemd user: pi-wechat-gateway.service（模板渲染 ExecStart，首装后 loginctl enable-linger $USER）; npm:pi-wechat-gateway@0.6.0 ; MCP: mcp.json 的 wechat（enabled:true，入站由 wechat_pull 拉取）	活跃 0.6.0	**独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；入站只有 stateDir/inbox-queue 一条路（0.5.0 删掉 PI_WECHAT_DELIVER=mailbox 投递与 pending 补投，不依赖 pi-mailbox）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78	原创
