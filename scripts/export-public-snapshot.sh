@@ -100,7 +100,8 @@ echo "== 扫描闸门（命中即失败）"
 bad=0
 while IFS= read -r hit; do
   case "$hit" in
-    ./LICENSE:*|*/LICENSE:*) continue ;;   # 作者署名（GitHub handle）允许
+    ./LICENSE:*|*/LICENSE:*) continue ;;                       # 作者署名（GitHub handle）允许
+    ./scripts/export-public-snapshot.sh:*) continue ;;         # 本脚本自己写着这些模式串（自指，不是泄露）
   esac
   echo "HIT $hit"; bad=$((bad + 1))
 done < <(grep -rInE '/home/xuqianhui|xuqianhui1001|pi-hub-suite|127\.0\.0\.1:7890|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|npm_[A-Za-z0-9]{20,}|BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}' . 2>/dev/null | grep -v '^\./\.git/')

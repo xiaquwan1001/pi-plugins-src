@@ -72,3 +72,26 @@
 2. `publish-surface` lane 曾误跑 `python3 build.py --help`（该脚本不吃 `--help`，直接进写模式）改了 `sessions.md`，已 `git checkout --` 复原；L0 事后 `git status` 复核干净。
 3. 本轮 L0 自己修掉 3 处**假绿判据**：`~/.pi/agent` 阻塞项（publish-scan）、`deprecate 而不是 unpublish` 字面量（反引号排版导致 grep 0 命中）、hub `grep expiresAt`（删字段仍绿）。gate 里都留了「为什么这样判」的注释。
 4. 子代理实测出的两处弱判据（kit tmp pid 命中注释、`/auto on` 计数由定义凑满）已改成「非注释行 + 命令分支必须有调用点」。
+
+---
+
+## 7. 追加批次：公开源码快照 + 第二批发布（2026-12-08 晚）
+
+用户裁定：公开仓用推荐名 **`xiaquwan1001/pi-plugins-src`**；允许继续下一步。
+
+| 动作 | 读数 |
+|---|---|
+| 建公开快照仓 | `gh repo create xiaquwan1001/pi-plugins-src --public`（`private=false`，`pushed=2026-12-08T08:53:31Z`） |
+| 快照导出 | `scripts/export-public-snapshot.sh` → **3.0 MB / 242 文件**，隐私扫描 **0 命中**；快照内 `npm install` 成功、`npm test -w pi-mailbox` 50/50、`-w pi-plugin-kit` 12/12 |
+| 快照内容边界 | 剔除 `.pi/`、`archive/`、`sessions.md`、`registry.tsv`、`bin/`、`build.py`、`.no-backlinks`；`~`/家目录/内部项目名通用化；CI 去掉跑 `.pi/plans` 的 2 个 step（`grep -c .pi/plans ci.yml` = 0） |
+| 推送 | public repo commit `8d5d9ae`，`raw.githubusercontent.com/.../main/README.md` 匿名可读 |
+| 12 个包 `repository` | 全部 → `git+https://github.com/xiaquwan1001/pi-plugins-src.git`（`directory` 保留）；`pkgjson-expected/` 基线同步并写理由（新增 `README.md` 变更记录） |
+| 第二批发布 | `pi-web-search-local@0.3.2`（本地依赖已变）、`pi-wechat-gateway@0.6.0`（新增 `pi-plugin-kit` 依赖）；干净目录装过，`mcp-stdio-server`/`pi-plugin-kit` 正确解析为 0.1.0 |
+| 发布面验收 | `npm view <pkg> dist-tags` = 0.3.2 / 0.6.0；装出来的 `repository` 字段指向公开快照仓 |
+
+**结构收口**：`pi-session-integrity/extensions/session-guard.ts` **800 → 69 行**，拆成 `src/core-loader.mjs`(141)、`src/guard.mjs`(440，状态机+6 钩子，env 在工厂里读)、`src/commands.mjs`(208，6 命令+`forkEscape`)；12 个注册名与 `CORE_API_VERSION=3` 逐条不变，测试 36→38 例。三条阴性控制：loader `sha1→sha256` ⇒ `reload-cache` 例 1 红；扩展插相对 value import ⇒ 同例红；注释掉 `-legacy` 注册 ⇒ commands 例红。
+
+**wechat 状态写收口**：本地只留 0700 建目录，写文件走 `kit.writeJsonAtomic({mode:0o600})`，第 4 份原子写副本消失（`kit` 未改动，避免为一处 dirMode 再抬一版）。
+
+**门**：本轮门 `pass=56 fail=0`（rc=0），第 6 轮门回归 `pass=48 fail=0 skip=13`，monorepo 门 `25/0/6`。
+**过程记录**：monorepo 门的 `pkgjson-expected` 基线在改 `repository` 后如实报红（3 个包），已按「发布面改动必须同步基线并写理由」更新并留变更记录——门这次是按设计起作用的。

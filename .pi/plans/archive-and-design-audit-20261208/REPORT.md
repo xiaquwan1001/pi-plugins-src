@@ -119,7 +119,7 @@ L0 汇总 4 条只读 lane：`lanes/{remote-archive,design-session,design-io,pub
 | D-1 两仓 banner 失真 | **完成**：unarchive → 改文案（目录已删 / 由 pi-session-integrity 取代 / npm 已 deprecated）→ 再 archive（`dd3d4f7`、`b3e82ba`） |
 | D-2 npm 退役 | **部分完成**：10/10 版本全部 deprecate；**unpublish 被 npm 政策挡**（`403 …bypass two-factor authentication…`），需用户新建不带 bypass 的 token + OTP 才能删 `pi-session-lock@0.7.2` |
 | D-3 registry 4 行 | **真发**：`pi-plugin-kit@0.1.0`、`mcp-stdio-server@0.1.0`（两个缺失的精确 pin 依赖）+ mailbox 0.6.2 / si 0.5.0 / auto 2.0.0 / wechat 0.5.0；干净目录装过验证 |
-| D-4 公开源码 | **方案已定未执行**：推荐「保持 private + 干净快照导出公开仓」（零凭据进仓，但 `.pi/plans` 169 文件/88 处本机路径需先剔除） |
+| D-4 公开源码 | **已执行（B 方案）**：建 `xiaquwan1001/pi-plugins-src`，`scripts/export-public-snapshot.sh` 导出 3.0 MB/242 文件、隐私扫描 0 命中、快照内可 `npm install` 与跑测试；12 个包 `repository` 已改指它，权威开发仓仍私有 |
 | D-5 pi-undo 命名 | **完成**：registry/README 写实为 `pi-undo-stack`（npm 上 `pi-undo` 是第三方包） |
 | D-6 hub 修法 | **完成**：hub 改用 `pi-mailbox/contract`（`~` 展开 + `expiresAt`），顺带删掉手写原子写副本 |
 | P1-1..P1-7 / P2 去重 | **完成**：详见整改 REPORT §4；两道门全绿（本轮门 45/0，第 6 轮门回归 48/0） |

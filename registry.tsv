@@ -17,6 +17,9 @@
 # 2026-12-05 迁出：pi-budget 不再算插件（它是宿主机物理资源调度，不该只存在于 pi 生态）：
 #   物理位置 ~/host-budget（git 远端仍叫 pi-budget），入口 ~/.local/bin/{host-load,pi-load,build-slot,mem-slot}；
 #   ~/pi-plugins/pi-budget 只留兼容软链，不再登记在册。
+# 2026-12-08 公开源码面：12 个包的 repository/homepage/bugs 指向只读源码快照仓 github.com/xiaquwan1001/pi-plugins-src
+#   （单 commit、无历史、无 .pi/plans/会话库/生成器；生成器 scripts/export-public-snapshot.sh 带隐私扫描闸门）。
+#   权威开发仓仍是私有的 pi-plugins：快照只解决「公开包 -> 可匿名读源码」，不承接 PR/issue。
 # 2026-12-07 口径更正（用户）：npm 退役**先 unpublish，不能才 deprecate** —— 上面几行「npm 已 deprecate，未删」是 2026-12-06
 #   的一次性权宜（当时 granular token 无 unpublish 权限），不是常规；细则见 ~/.pi/agent/rules/publish-ci.md「先 unpublish」。
 # 2026-12-07 退役：pi-session-lock 0.7.2 / pi-session-follow 0.1.2（本地目录 rm、settings/registry/workspaces 同步）
