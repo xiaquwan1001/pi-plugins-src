@@ -24,6 +24,11 @@ jobs:
       - run: npm install --no-audit --no-fund
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         run: node pi-mailbox/bin/contract-check.mjs
+      # 第 6 轮审计门的 A 段（monorepo 基线漂移 + C19 单元模板渲染）：选 lane 门而不是裸 monorepo 门，
+      # 因为它把本批的静态不变量聚在一处（含 C19）；--fast 跳掉逐包测试/pack —— 那些由下面的 packages
+      # matrix 各自跑一遍，这里重复没有新信息，只多花 10 分钟。
+      - name: 审计整改门（lane gates，--fast = 只跑 A 段不变量）
+        run: bash .pi/plans/plugin-audit-20261208/gate.sh --lane gates --fast
       # 收敛门：无本机备份快照时 A 段诚实 SKIP（不 FAIL），CI 只证「路径/pack/registry/仓库面」仍成立。
       - name: monorepo 收敛门（--fast：跳过本机快照与逐包 pack）
         run: bash .pi/plans/monorepo-20261206/gate.sh --fast

@@ -25,7 +25,18 @@ GATE_LABEL_WIDTH=30 GATE_LOG_PREFIX=mono GATE_KILL_AFTER=5
 source "$ROOT/scripts/gate-lib.sh"
 # 快照目录可用 MONOREPO_SNAPSHOT 覆盖，供「无快照」形态（CI/新机器）演练 A 段诚实 SKIP
 SNAP="${MONOREPO_SNAPSHOT:-$HOME/backups/monorepo-20261206}"
-PKGS="pi-agent-handoff context-meter pi-file-write-guard pi-session-lock pi-session-follow pi-mailbox pi-auto web-search pi-wechat-gateway"
+# 当前工作树里的包（A 段比对 / B 段路径 / pack / 子包 CI 都按它跑）。
+PKGS="pi-agent-handoff context-meter pi-file-write-guard pi-mailbox pi-auto web-search pi-wechat-gateway"
+# 12-07 整体退役的两个 session 插件（session-lock / session-follow：目录已 rm，锁与 fork 职责并入
+# pi-session-integrity）。它们不再进 PKGS —— 否则 B:path / B:pack 每轮必红，人就开始不信退出码。
+# 备份快照与历史提交仍在，A 段按「整包 deliberately_removed」处理（见 retired_pkgs()）：只报 SKIP 不报丢失。
+retired_pkgs() { # -> 快照里有、工作树里没有的包名（不写死：下次再退役一个包自动生效）
+  [ -d "$SNAP" ] || return 0
+  for f in "$SNAP"/*.files; do
+    r="$(basename "$f" .files)"
+    [ -d "$r" ] || echo "$r"
+  done
+}
 # 收敛时**故意删掉**的文件（子包 CI 合并到根 CI；子包 lock 合并到根 lock）——比对时从快照里剔除
 DELIBERATELY_REMOVED='^(\.github/workflows/ci\.yml|package-lock\.json)$'
 # plugin-audit-20261207 批：为修审计问题而**故意删除/搬迁**的文件（相对包根，ERE）。只登记「快照里有、本批
@@ -38,19 +49,25 @@ deliberately_removed() { # deliberately_removed <pkg> -> ERE
     pi-file-write-guard) echo '^vitest\.config\.ts$' ;;
     # 契约出口 src/contract.ts → src/contract.mjs（纯 JS，避免 node_modules 里 .ts 剥离报 ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）
     pi-mailbox) echo '^src/contract\.ts$' ;;
-    # fork + 重放归位到 pi-session-follow（fork.js / test/fork.test.mjs），lock 只做锁
-    pi-session-lock) echo '^lib/fork\.mjs$|^test/fork\.test\.mjs$' ;;
+    # wechat 0.5.0 删掉 mailbox 投递模式：src/mailbox.ts 整文件删除（入站只剩 inbox-queue 一条落点，
+    # 见其 CHANGELOG `## Unreleased`）——比对时两侧剔除，否则这条永远红。
+    pi-wechat-gateway) echo '^src/mailbox\.ts$' ;;
     # 内部 specifier 改 .ts 后不再需要 .js→.ts 的测试期解析钩子
     web-search) echo '^test/ts-resolve\.mjs$' ;;
     # pi-auto 2.0 去服务化（5548dd7 / c2de76f）：删 systemd/tmux/plan.json/脚本与旧 src 分层，唤醒改走 pi.sendUserMessage
     pi-auto) echo '^(ARCHIVED\.md|SCOPE\.md|agent-wrapper\.sh|ansi-strip|lib\.sh|nudge\.sh|pi-auto|pi-auto-daemon|pi-ctl|pi-ops|pi-orch|pi-run|projects\.conf|prompt\.md|run\.sh|systemd/pi-auto\.service|test/lib\.test\.sh|test/parity\.test\.mjs|test/schedule\.test\.sh|docs/demo\.png|docs/first-run\.png|scripts/[^/]+|src/contract/[^/]+|src/session/[^/]+|src/state\.ts)$' ;;
   esac
 }
-# settings.json 直装的包（wechat 是 CLI/MCP，session-follow 是 lock 的依赖，都不直装）
-INSTALLED="pi-agent-handoff context-meter pi-file-write-guard pi-session-lock pi-mailbox pi-auto web-search"
+# settings.json 直装的包（wechat 是 CLI/MCP，不直装）
+INSTALLED="pi-agent-handoff context-meter pi-file-write-guard pi-mailbox pi-auto web-search"
 
 # ---------- A 完整性
 if [ -d "$SNAP" ]; then
+  # 退役包：只证明「知道少了什么」，不假装清单一致（明细见 retired_pkgs 的注释）
+  for r in $(retired_pkgs); do
+    skip "A:files:$r" "整包已退役（目录删除）：快照仅留作历史"
+    skip "A:blob:$r"  "整包已退役（目录删除）：package.json 基线仅留作历史"
+  done
   for p in $PKGS; do
     [ -f "$SNAP/$p.files" ] || { bad "A:files:$p" "缺快照 $SNAP/$p.files"; continue; }
     # 比「文件清单」：证明收敛没丢文件（收敛当下 (blob,path) 逐条全等已由发布前复核一次性验证；之后各包正常演进）。
@@ -86,7 +103,8 @@ if [ -d "$SNAP" ]; then
   done
   # 历史：提交总数 > 200 且 9 个包的 subtree 导入合并都在
   total="$(git rev-list --count HEAD)"
-  merges="$(for p in $PKGS; do git log --merges --format=%s | grep -c "Add '$p/'" ; done | awk '{s+=$1} END{print s}')"
+  # 9 = 收敛当天 subtree 导入的包数（含已退役的两个：历史不许改写，所以数提交图里的导入合并，不数当前 PKGS）
+  merges="$(git log --merges --format=%s | grep -cE "^Add '[^/]+/' from commit" || true)"
   [ "${total:-0}" -gt 200 ] && [ "${merges:-0}" -eq 9 ] \
     && ok "A:history" "${total} 个提交 / 9 个 subtree 导入合并" \
     || bad "A:history" "提交数 ${total}、subtree 合并 ${merges}/9"
@@ -99,7 +117,7 @@ if [ -f "$GATE_SETTINGS" ]; then
   miss=0
   for p in $INSTALLED; do settings_wired "pi-plugins/$p" || { miss=$((miss+1)); bad "B:settings:$p" "settings.json 未引用"; }; done
   for p in $PKGS; do [ -d "$p" ] || bad "B:path:$p" "目录缺失"; done
-  [ "$miss" -eq 0 ] && ok "B:settings" "7 条直装路径仍被引用（wechat=CLI/MCP、session-follow=依赖）"
+  [ "$miss" -eq 0 ] && ok "B:settings" "6 条直装路径仍被引用（wechat=CLI/MCP，不直装）"
 else
   skip "B:settings" "没有 $GATE_SETTINGS"
 fi

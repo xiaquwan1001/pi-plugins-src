@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **新增机检 C19：systemd 单元模板渲染（2026-12-08 审计 §4）**：`bin/contract-check.mjs` 用假 node
+  （`/nonexistent-node/bin/node`）与假包根直接调 `renderUnit()`（不 spawn systemd），断言渲染后无 `@…@`
+  残留、`ExecStart` 指向 `bin/*.mjs`、`RestartPreventExitStatus` 同时含 3 与 78、仓内模板本身只含
+  `@NODE@`/`@PKG_ROOT@`/`@BIN@`；`SUMMARY` 编号 C1–C19 连续。理由：模板与已装单元已悄悄漂移过一次
+  （注释段与 `PI_WECHAT_DELIVER`）。只加判据，本包行为未变。
 - **名册卫生：死 pid 的 presence 文件会被清掉（2026-12-07 审计）**：实测 `~/.pi/agent/mailbox/presence`
   有 138 份文件、只有 8 个 pid 活着（含 0 字节半截文件）—— 读方按 `readdirSync` 遍历名册，
   幽灵会话会让 `mailbox-send --list` / `status.online` 说谎。新增 `collectPresenceGarbage()`：

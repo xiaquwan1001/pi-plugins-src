@@ -28,6 +28,8 @@
 //   C3 判定面随拆文件扩到 index.ts + src/。
 // 2026-12-07b：pi-session-lock / pi-session-follow 整体退役（改为 pi-session-integrity，不再收发信箱），
 //   C1 去掉两个转出出口、C4 冻结面改指 pi-session-integrity/core.mjs。
+// 2026-12-08 第 6 轮审计（§4 缺失项）新增：C19 systemd 单元模板可渲染（假 node/假包根调 renderUnit，
+//   不 spawn systemd）；C 编号 C1–C19 连续。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -580,7 +582,11 @@ function checkHandoffCommandName() {
 /** C15：brief 上限同源（解析常量）+ 命令通道行为（>32 KiB 拒绝且不换会话）。 */
 async function checkBriefLimit() {
 	const id = "C15 brief 32 KiB 上限同源 + 命令通道拒绝";
-	const src = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
+	// spec 常量已随 handoff 拆分迁到 `src/brief.ts`；判据要跟着常量走，两处都读、取第一个命中的声明。
+	// 不许放宽成「任一文件出现 32768 就算过」：仍要求是 `const MAX_BRIEF_BYTES = <数字表达式>` 且解析值 = 32768。
+	const src = ["pi-agent-handoff/src/brief.ts", "pi-agent-handoff/extensions/pi-agent-handoff.ts"]
+		.map((f) => read(f) ?? "")
+		.join("\n");
 	const expr = /const MAX_BRIEF_BYTES\s*=\s*([0-9\s*+()\-/]+);/.exec(src)?.[1]?.trim();
 	if (!expr) {
 		bad(id, "pi-agent-handoff 未见 const MAX_BRIEF_BYTES = <数字表达式>");
@@ -708,8 +714,32 @@ async function checkAutoRehydrate() {
 		if (result.handoffStage !== 1) drift.push(`handoffStage=${result.handoffStage}`);
 		if (result.handoffPercent !== 88) drift.push(`handoffPercent=${result.handoffPercent}`);
 		if (result.rounds !== 0) drift.push(`rounds=${result.rounds}`);
-		if (result.phase !== "start") drift.push(`phase=${result.phase}`);
-		if (drift.length === 0) ok(id, `预写 renewCount=3/renewDone/handoffStage=1/keepAlive=true → 重载后仍在；rounds=0 phase=start（保留 ${keep.join("/")}）`);
+		// 2026-12-08：session_start 之后必须重新排程（`rearmAfterStart`，修 y700「on+reload 后不动」），
+		// 因此本夹具（keepAlive=true、无等待件）的**正确结果是 phase=idle-wait 且 idleDueAt 是合法时刻**。
+		// 判据跟着语义走：不许放宽成 `phase !== "start"` 或只比字符串 —— 去掉那次 armIdle 时必须变红。
+		if (result.phase !== "idle-wait") drift.push(`phase=${result.phase}（keepAlive 且无等待件时必须重排 idle）`);
+		// `idleDueAt` 不能当证据：`clearIdle()` 在 session_shutdown 会把它抹成 null（释放句柄才是对的）。
+		// 真正只有 `armIdle()` 才会写的是审计行 `idle-armed`；`rearmAfterStart()` 自己写 `idle-rearm-after-start`。
+		// 两条都要在 ⇒ 拆掉 armIdle（只剩审计）或拆掉整段重排，都会红。
+		let kinds = [];
+		try {
+			kinds = fs
+				.readFileSync(path.join(stateDir, "audit.log"), "utf8")
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line).kind);
+		} catch {
+			/* 没有审计文件就当缺证据 */
+		}
+		for (const need of ["idle-armed", "idle-rearm-after-start"]) {
+			if (!kinds.includes(need)) drift.push(`缺审计 ${need}`);
+		}
+		if (drift.length === 0)
+			ok(
+				id,
+				`预写 renewCount=3/renewDone/handoffStage=1/keepAlive=true → 重载后仍在；rounds=0 phase=idle-wait + 审计 idle-armed/idle-rearm-after-start（保留 ${keep.join("/")}）`,
+			);
 		else bad(id, `回灌丢字段: ${drift.join(" | ")}`);
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
@@ -789,6 +819,54 @@ async function checkMcpProtocolVersions() {
 	else bad(id, drift.join(" | "));
 }
 
+// ───────────────────────────── C19：systemd 单元模板可渲染 ─────────────────────────────
+
+/**
+ * 仓库里唯一的 systemd 面是 wechat 的单元：仓库只放占位符模板，真实单元由 `install` 按运行态渲染。
+ * 模板漂移上一轮真的发生过（已装单元与本仓模板不一致，只能人肉发现）⇒ 这里机检四条，不 spawn systemd：
+ *  ① `renderUnit()` 用假 node 路径 + 假包根渲染后不得有 `@…@` 残留；
+ *  ② ExecStart 必须是 `<node> <包根>/bin/*.mjs run`（不能是 src/main.ts：node 拒绝剥 node_modules 下的 .ts）；
+ *  ③ `RestartPreventExitStatus` 必须同时含 3（前置不满足）与 78（配置错）——这两类重启不会自愈；
+ *  ④ 仓库里的模板本身只含占位符：不许出现本机家目录字面量或代理端口。
+ */
+async function checkSystemdUnitRendering() {
+	const id = "C19 systemd 单元模板可渲染";
+	const templateRel = "pi-wechat-gateway/systemd/pi-wechat-gateway.service";
+	const template = read(templateRel);
+	if (template === undefined) {
+		bad(id, `缺模板 ${templateRel}`);
+		return;
+	}
+	let mod;
+	try {
+		mod = await importTs("pi-wechat-gateway/src/main.ts");
+	} catch (error) {
+		bad(id, `import renderUnit 失败: ${short(error)}`);
+		return;
+	}
+	if (typeof mod.renderUnit !== "function" || typeof mod.parseExecStart !== "function") {
+		bad(id, "src/main.ts 未导出 renderUnit / parseExecStart");
+		return;
+	}
+	const fakeNode = "/nonexistent-node/bin/node";
+	const fakeRoot = "/nonexistent-pkg-root/pi-wechat-gateway";
+	const rendered = mod.renderUnit(template, { execPath: fakeNode, packageRoot: fakeRoot });
+	const problems = [];
+	const leftover = /@[A-Z_]+@/.exec(rendered);
+	if (leftover) problems.push(`渲染后仍有占位符 ${leftover[0]}`);
+	const args = mod.parseExecStart(rendered);
+	const bin = `${fakeRoot}/bin/pi-wechat-gateway.mjs`;
+	if (args[0] !== fakeNode) problems.push(`ExecStart 的 node=${args[0]}`);
+	if (args[1] !== bin || !args[1].endsWith(".mjs")) problems.push(`ExecStart 的可执行文件=${args[1]}（要 ${bin}）`);
+	if (args[2] !== "run") problems.push(`ExecStart 的子命令=${args[2]}（要 run）`);
+	const prevent = (/^RestartPreventExitStatus=(.*)$/m.exec(rendered)?.[1] ?? "").trim().split(/\s+/);
+	if (!prevent.includes("3") || !prevent.includes("78")) problems.push(`RestartPreventExitStatus=${prevent.join(" ")}（要含 3 与 78）`);
+	if (/\/home\/|7890/.test(template)) problems.push("模板含本机家目录或代理端口（只能留占位符）");
+	for (const ph of ["@NODE@", "@PKG_ROOT@", "@BIN@"]) if (!template.includes(ph)) problems.push(`模板缺占位符 ${ph}`);
+	if (problems.length === 0) ok(id, `假根 ${fakeRoot}：无 @…@ 残留、ExecStart=<node> bin/*.mjs run、排除 3/78；模板仅占位符`);
+	else bad(id, problems.slice(0, 3).join(" | "));
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -809,6 +887,7 @@ const checks = [
 	["C16", checkAutoRehydrate],
 	["C17", checkAutoNoLegacyRuntime],
 	["C18", checkMcpProtocolVersions],
+	["C19", checkSystemdUnitRendering],
 ];
 for (const [id, check] of checks) {
 	try {

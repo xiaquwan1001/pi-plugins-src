@@ -53,5 +53,8 @@
   },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.1.0"
   }
 }
