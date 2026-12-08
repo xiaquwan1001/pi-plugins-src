@@ -22,9 +22,10 @@
  *   - Subagent child processes do not register the tool (a child must never replace the parent).
  *   - One handoff per run, 15 s debounce, brief between `minBriefChars` and 32 KiB — on both the tool and
  *     the `/handoff-new` command channel (pi-auto dispatches the command itself).
- *   - A session that already handed off is not asked to hand off again inside `SAME_SESSION_WINDOW_MS`
- *     (30 min): the second dispatch can only swap the session it just created, which fixes nothing. A
- *     *different* sessionId (the replacement session, or another project) is unaffected.
+ *   - A session that already handed off is not asked to hand off again inside the same-session window
+ *     (30 min, `src/last-handoff.ts`): the second dispatch can only swap the session it just created,
+ *     which fixes nothing. A *different* sessionId (the replacement session, or another project) is
+ *     unaffected.
  *   - A session swap drops foreground commands and subagent bindings; disk-backed `pi-auto` timers and
  *     background commands live in the same process (same pid) and keep waking the replacement session.
  *     Background async subagents follow the work if `pi-subagents` lets them (see below).
@@ -34,15 +35,31 @@
  * no timeout, so an unattended handoff would block forever. That policy is pi-subagents' own now
  * (`sessionSwitch.policy` / `promptTimeoutMs` / `timeoutAnswer`, upstream #3383). This extension no longer
  * patches anyone's install and no longer writes switch env vars: `extensions/pi-subagents-support.ts`
- * looks at the installed copy and, at session start, prints what to configure (or that the release the
- * option ships in is still pending).
+ * looks at the installed copy and, at session start, prints what to configure.
+ *
+ * This file is the assembly + the words: `src/config.ts` (agent-handoff.json + env: child / unattended),
+ * `src/last-handoff.ts` (the 15 s debounce and 30 min same-session window over `last-handoff.json`, atomic
+ * write + rollback snapshot), `src/brief.ts` (brief size ceiling, archive, kickoff message).
  */
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import { MAX_BRIEF_BYTES, buildKickoff, saveBrief as saveBriefTo } from "../src/brief.ts";
+import {
+	inChildProcess,
+	isBootSession,
+	readConfig as readConfigFile,
+	unattended,
+	type HandoffConfig,
+} from "../src/config.ts";
+import { DEBOUNCE_MS, createLastHandoffStore, type LastHandoffSnapshot } from "../src/last-handoff.ts";
 import { agentDirFromEnv, detectSubagentsSupport, type SubagentsSupport } from "./pi-subagents-support.ts";
+
+export { buildKickoff } from "../src/brief.ts";
+export { isBootSession } from "../src/config.ts";
+export type { HandoffConfig } from "../src/config.ts";
 
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR?.trim() || agentDirFromEnv();
 const STATE_DIR = path.join(AGENT_DIR, "state", "agent-handoff");
@@ -50,54 +67,6 @@ const BRIEF_DIR = path.join(STATE_DIR, "briefs");
 const CONFIG_FILE = process.env.PI_AGENT_HANDOFF_CONFIG?.trim() || path.join(AGENT_DIR, "agent-handoff.json");
 const LAST_HANDOFF_FILE = path.join(STATE_DIR, "last-handoff.json");
 const BRIDGE_LOG = path.join(STATE_DIR, "pi-subagents-bridge.log");
-
-const MAX_BRIEF_BYTES = 32 * 1024;
-const DEFAULT_MIN_BRIEF = 40;
-const DEBOUNCE_MS = 15_000;
-/**
- * 「同一会话已经交接过」的判定窗口：默认 30 分钟，`PI_AGENT_HANDOFF_SAME_SESSION_MS` 可覆盖。
- *
- * 15 s 去抖只拦「刚换完会话马上又来一次」；同一会话里隔几分钟再派一次（pi-auto renew、模型自己
- * 再调一次 tool）不会被它挡住，而那次派发只会把刚建好的会话再换掉一次 —— 交接乒乓。磁盘记的
- * `sessionId` 是判据：同一个 sessionId 既有记录、记录又在窗口内 ⇒ 换会话不解决任何问题。
- */
-const SAME_SESSION_WINDOW_MS = 30 * 60_000;
-
-function sameSessionWindowMs(): number {
-	const raw = Number(process.env.PI_AGENT_HANDOFF_SAME_SESSION_MS ?? "");
-	return Number.isFinite(raw) && raw > 0 ? raw : SAME_SESSION_WINDOW_MS;
-}
-const SWITCH_ANSWERS = ["take", "leave", "stay"] as const;
-const SWITCH_POLICIES = ["ask", "take", "leave", "stay"] as const;
-
-const LOOP_HINT =
-	"\n\n---\n(This session was created by a handoff from the previous session; the brief above is the task. " +
-	"If you need more autonomous rounds, keep the auto switch on yourself (`auto_switch`). Disk-backed timers " +
-	"and background commands (pi-auto `auto_timer` / `auto_bg`) live in the process under the same pid, so they " +
-	"survive the swap and can still wake you; foreground commands and subagent bindings ended with the previous " +
-	"session.)";
-
-/**
- * `agent-handoff.json`. The three `switch*` fields no longer drive anything (pi-subagents reads its own
- * config now); they are kept as the *suggested* values echoed in the session-start hint, and marked
- * deprecated so nobody expects them to take effect.
- */
-export type HandoffConfig = {
-	/** @deprecated suggestion only: the policy to put in pi-subagents' `sessionSwitch.policy`. */
-	switchPolicy: (typeof SWITCH_POLICIES)[number];
-	/** @deprecated suggestion only: `sessionSwitch.promptTimeoutMs`. */
-	switchPromptTimeoutMs: number;
-	/** @deprecated suggestion only: `sessionSwitch.timeoutAnswer`. */
-	switchTimeoutAnswer: (typeof SWITCH_ANSWERS)[number];
-	minBriefChars: number;
-};
-
-const DEFAULTS: HandoffConfig = {
-	switchPolicy: "ask",
-	switchPromptTimeoutMs: 180_000,
-	switchTimeoutAnswer: "take",
-	minBriefChars: DEFAULT_MIN_BRIEF,
-};
 
 type Pending = {
 	brief: string;
@@ -116,166 +85,66 @@ type Pending = {
 
 let pending: Pending | undefined;
 let usedThisRun = false;
-let lastHandoffAt = 0;
-
 /**
- * 上次真正开始换会话的时刻（去抖时钟）。
+ * 去抖与同会话窗口的所有状态都在这一份 store 里（磁盘 `last-handoff.json` + 本实例的内存基线）。
  *
- * 模块级 `lastHandoffAt` 只在**同一个扩展实例**里有效，而换会话（`/new`、交接本身、`/reload`）会重新
- * 实例化扩展 ⇒ 新实例从 0 起算，15 s 去抖对「刚换完会话马上再交接」等于不存在（交接 ping-pong）。
- * 所以把这一刻同时落盘到 `<agentDir>/state/agent-handoff/last-handoff.json`：
- * `{ at: ISO, fromPid, sessionId, cwd }`。读写失败一律当没有（写失败不影响交接，读失败就是 0）。
- *
- * `cwd` 是判据的一部分：一个 agentDir 会被多个项目共用，换到另一个项目后 15 s 内的**首次**交接不该被
- * 上一个项目的记录挡住。所以读回时只采纳 `cwd` 与当前 `ctx.cwd` 相同的记录（没有 `cwd` 的旧记录仍算
- * 全局约束）；别的项目的记录留在文件里不删 —— 那个项目下次启动还要用它去抖自己。
+ * 为什么不能只靠内存：换会话（`/new`、交接本身、`/reload`）会重新实例化扩展，新实例从 0 起算，15 s
+ * 去抖对「刚换完会话马上再交接」等于不存在（交接 ping-pong）。记录形状/`cwd` 判据见 `src/last-handoff.ts`。
  */
-type LastHandoffRecord = { at?: unknown; cwd?: unknown; sessionId?: unknown };
-
-/** `{at, sessionId}`：两半必须一起还原（见 `Pending.debounceBefore`）。 */
-type LastHandoffSnapshot = { at: number; sessionId?: string };
-
-function readLastHandoffRecord(): LastHandoffRecord | undefined {
-	try {
-		return JSON.parse(fs.readFileSync(LAST_HANDOFF_FILE, "utf8")) as LastHandoffRecord;
-	} catch {
-		return undefined;
-	}
-}
-
-function readLastHandoffAt(cwd: string): number {
-	const raw = readLastHandoffRecord();
-	if (!raw) return 0;
-	if (typeof raw.cwd === "string" && raw.cwd && raw.cwd !== cwd) return 0;
-	const at = Date.parse(String(raw.at ?? ""));
-	return Number.isFinite(at) ? at : 0;
-}
-
-/**
- * 同时落内存与磁盘（`at === 0` = 本 cwd 回滚到无记录：只删本 cwd 那条，别的项目的记录留着）。
- * `sessionId` 缺省（只可能是回滚到一条盘上已不存在的记录）时写 `null`：这条记录不参与「同一会话」判据。
- */
-function stampLastHandoff(at: number, sessionId: string | undefined, cwd: string): void {
-	lastHandoffAt = at;
-	try {
-		if (!at) {
-			const raw = readLastHandoffRecord();
-			const foreign = typeof raw?.cwd === "string" && raw.cwd !== "" && raw.cwd !== cwd;
-			if (!foreign) fs.rmSync(LAST_HANDOFF_FILE, { force: true });
-			return;
-		}
-		fs.mkdirSync(STATE_DIR, { recursive: true });
-		fs.writeFileSync(
-			LAST_HANDOFF_FILE,
-			`${JSON.stringify({ at: new Date(at).toISOString(), fromPid: process.pid, sessionId: sessionId ?? null, cwd }, null, 2)}\n`,
-		);
-	} catch {
-		/* 写不进去就少一层跨会话去抖，不阻断交接 */
-	}
-}
-
-/** 去抖基线：内存值与磁盘值里的**最新者**（换过会话的实例也要认上一次交接；只认同 cwd 的记录）。 */
-function lastHandoffClock(cwd: string): number {
-	return Math.max(lastHandoffAt, readLastHandoffAt(cwd));
-}
-
-/**
- * 当前 cwd 的「上一次交接」快照（回滚用）。`sessionId` 只在盘上那条记录**就是**这个 `at` 的时候才取：
- * 否则 `at` 来自本实例内存（那就是本会话自己刚盖的章），没有 sessionId 可还原。
- */
-function snapshotLastHandoff(cwd: string): LastHandoffSnapshot {
-	const at = lastHandoffClock(cwd);
-	if (!at) return { at: 0 };
-	const raw = readLastHandoffRecord();
-	const sameProject = !(typeof raw?.cwd === "string" && raw.cwd !== "" && raw.cwd !== cwd);
-	const diskAt = Date.parse(String(raw?.at ?? ""));
-	const sessionId = sameProject && diskAt === at && typeof raw?.sessionId === "string" ? raw.sessionId : undefined;
-	return { at, sessionId };
-}
-
-/**
- * 本会话已经交接过 ⇒ 返回那一刻（毫秒），否则 `undefined`。
- *
- * 判据三件：盘上记录属于这个 cwd、`sessionId` 与当前会话相同、`at` 在 `SAME_SESSION_WINDOW_MS` 内。
- * 换了会话（新 sessionId）或换了项目都不受影响 —— 那正是交接该做的事。
- */
-function sameSessionHandoffAt(cwd: string, sessionId: string): number | undefined {
-	if (!sessionId) return undefined;
-	const raw = readLastHandoffRecord();
-	if (!raw) return undefined;
-	if (typeof raw.cwd === "string" && raw.cwd !== "" && raw.cwd !== cwd) return undefined;
-	if (String(raw.sessionId ?? "") !== sessionId) return undefined;
-	const at = Date.parse(String(raw.at ?? ""));
-	if (!Number.isFinite(at) || Date.now() - at >= sameSessionWindowMs()) return undefined;
-	return at;
-}
+const lastHandoff = createLastHandoffStore(LAST_HANDOFF_FILE);
 
 /** 同一会话交接过就拒绝：换一次会话只会把刚建好的会话再换掉一次。 */
 const SAME_SESSION_REFUSAL =
 	"本会话已经交接过（sessionId 相同），换会话不解决任何问题；确实要再交一次就 /reload 或开新会话";
 
-function inChildProcess(): boolean {
-	const depth = (v: string | undefined) => Number(v ?? "") >= 1;
-	return (
-		process.env.PI_SUBAGENT_CHILD === "1" ||
-		depth(process.env.PI_SUBAGENT_DEPTH) ||
-		depth(process.env.PI_FABRIC_DEPTH) ||
-		Boolean(process.env.PI_FABRIC_AGENT_NAME)
-	);
-}
-
-function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
-	const text = typeof value === "string" ? value.trim().toLowerCase() : "";
-	return (allowed as readonly string[]).includes(text) ? (text as T) : fallback;
-}
-
-/** Reads `agent-handoff.json`; unknown/invalid fields fall back to defaults (never throws). */
+/** Reads `agent-handoff.json` (defaults for unknown/invalid fields, see `src/config.ts`). */
 export function readConfig(): HandoffConfig {
-	let raw: Record<string, unknown> = {};
-	try {
-		raw = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")) as Record<string, unknown>;
-	} catch {
-		/* missing or broken config: defaults */
-	}
-	const timeout = Number(raw.switchPromptTimeoutMs ?? DEFAULTS.switchPromptTimeoutMs);
-	const minBrief = Number(raw.minBriefChars ?? DEFAULTS.minBriefChars);
-	return {
-		switchPolicy: pick(raw.switchPolicy, SWITCH_POLICIES, DEFAULTS.switchPolicy),
-		switchPromptTimeoutMs: Number.isFinite(timeout) && timeout >= 0 ? timeout : DEFAULTS.switchPromptTimeoutMs,
-		switchTimeoutAnswer: pick(raw.switchTimeoutAnswer, SWITCH_ANSWERS, DEFAULTS.switchTimeoutAnswer),
-		minBriefChars: Number.isFinite(minBrief) && minBrief > 0 ? minBrief : DEFAULTS.minBriefChars,
-	};
+	return readConfigFile(CONFIG_FILE);
+}
+
+/** 归档到本进程的 `<state>/agent-handoff/briefs/`（导出面与拆分前一致）。 */
+export function saveBrief(
+	brief: string,
+	meta: { sessionId: string; sessionFile?: string; cwd: string; goal?: string },
+	now: Date = new Date(),
+): string | undefined {
+	return saveBriefTo(BRIEF_DIR, brief, meta, now);
 }
 
 /**
  * The hint shown when this session is unattended (or was created by a handoff) and the installed
- * pi-subagents cannot yet answer its own switch prompt.
+ * pi-subagents cannot answer its own switch prompt by itself.
  *
- * Returns `undefined` when there is nothing to say: pi-subagents is new enough *and* its own config
- * already answers the select. Everything is advice — a handoff is never blocked on it, because blocking
- * on a file this package does not own is exactly the coupling the patcher used to create.
+ * Three states, and only one of them speaks: the copy Pi loads answers the select (`promptTimeoutMs` > 0)
+ * ⇒ `undefined`, nothing is printed on every `session_start`; the copy supports the option but its config
+ * does not answer ⇒ the snippet to paste; the copy predates #3383 ⇒ where to get a build that has it.
+ * Everything is advice — a handoff is never blocked on it, because blocking on a file this package does
+ * not own is exactly the coupling the patcher used to create.
  */
 export function switchBridgeHint(support: SubagentsSupport, config: HandoffConfig = readConfig()): string | undefined {
 	if (!support.found) {
 		return (
-			"pi-subagents is not installed, so its session-switch policy is unknown. If you switch sessions unattended " +
-			"with background subagents running, install a release that ships `sessionSwitch` (`pi install npm:pi-subagents`)."
+			"pi-subagents is not installed, so nothing bounds its session-switch prompt. If you switch sessions unattended " +
+			"with background subagents running, install it (`pi install npm:pi-subagents`) and set `sessionSwitch` " +
+			"(`promptTimeoutMs` + `timeoutAnswer`) in its config."
 		);
 	}
 	if (!support.supportsSessionSwitch) {
 		return (
 			`The installed pi-subagents ${support.version ?? "(unknown version)"} predates the \`sessionSwitch\` config option ` +
-			"(nicobailon/pi-subagents#3383, merged upstream 2026-11-27 but not released yet). With background subagents " +
-			"running, do not hand off unattended: the switch guard's TUI select has no timeout and the replacement session " +
-			"never starts. Wait for the release, or keep a human at the TUI for the swap. pi-agent-handoff no longer patches " +
-			"that install."
+			"(nicobailon/pi-subagents#3383, shipped upstream in 7db673d4). That copy always shows the switch select and the " +
+			"select has no timeout, so an unattended handoff with background subagents waits until someone answers it. Fix: " +
+			"pin a checkout of 7db673d4 or newer in `settings.json` `packages` instead of `npm:pi-subagents` (on this machine " +
+			"the source worktree is `~/work/pi-subagents-7db673d4`, installed with `npm install --omit=dev`), then set " +
+			"`promptTimeoutMs` in its config. pi-agent-handoff no longer patches that install."
 		);
 	}
 	if (support.configuredPolicy && support.configuredPolicy !== "ask") return undefined;
+	// Upstream 7db673d4 validates `sessionSwitch` key by key and rejects anything but these two: writing the
+	// `policy` key from #3383's first revision makes pi-subagents refuse the whole config file, not just that key.
 	const snippet = JSON.stringify(
 		{
 			sessionSwitch: {
-				policy: config.switchPolicy === "ask" ? "take" : config.switchPolicy,
 				promptTimeoutMs: config.switchPromptTimeoutMs,
 				timeoutAnswer: config.switchTimeoutAnswer,
 			},
@@ -284,11 +153,12 @@ export function switchBridgeHint(support: SubagentsSupport, config: HandoffConfi
 		2,
 	);
 	return (
-		`pi-subagents ${support.version ?? ""} supports \`sessionSwitch\`, but ${support.configPath} still answers "ask", so an ` +
-		"unattended handoff waits on the switch select forever. Add (or merge) this into that file:\n" +
+		`pi-subagents ${support.version ?? ""} supports \`sessionSwitch\`, but ${support.configPath} does not answer the ` +
+		"select yet, so an unattended handoff waits on it until someone replies. Merge this into that file:\n" +
 		`${snippet}\n` +
-		"`policy: \"take\"` carries the work into the replacement session, `\"leave\"` stops it here. `agent-handoff.json` `switchPolicy` `" +
-		"is only the suggestion used for this snippet now (deprecated: pi-subagents reads its own config)."
+		`After \`promptTimeoutMs\` a prompt nobody answers is answered \`timeoutAnswer\`: "take" carries the running ` +
+		'subagents into the replacement session, "leave" keeps them in this one, "stay" cancels the switch. Only these two ' +
+		"keys are supported — `policy` was dropped before #3383 merged and is rejected, so do not add it."
 	);
 }
 
@@ -309,7 +179,7 @@ export function notifySwitchBridge(
 	if (bridgeHintShown) return undefined;
 	// Only worth saying where a handoff is actually unattended: pi-auto's auto mode, an orchestrator-launched
 	// (boot-marked) session, or a project whose last-handoff.json says a handoff already happened.
-	if (!unattended() && readLastHandoffAt(ctx.cwd) === 0) return undefined;
+	if (!unattended() && lastHandoff.at(ctx.cwd) === 0) return undefined;
 	const hint = switchBridgeHint(support, config);
 	if (!hint) return undefined;
 	bridgeHintShown = true;
@@ -326,58 +196,6 @@ export function notifySwitchBridge(
 	}
 	return hint;
 }
-
-/** Writes the brief next to the state dir for audit/replay. Returns the path when it worked. */
-export function saveBrief(
-	brief: string,
-	meta: { sessionId: string; sessionFile?: string; cwd: string; goal?: string },
-	now: Date = new Date(),
-): string | undefined {
-	try {
-		fs.mkdirSync(BRIEF_DIR, { recursive: true });
-		const stamp = now.toISOString().replace(/[:.]/g, "-");
-		const file = path.join(BRIEF_DIR, `${stamp}-${meta.sessionId.slice(0, 8)}.md`);
-		const header = [
-			`<!-- handoff ${now.toISOString()} -->`,
-			`from-session: ${meta.sessionId}`,
-			`from-file: ${meta.sessionFile ?? "-"}`,
-			`cwd: ${meta.cwd}`,
-			meta.goal ? `goal: ${meta.goal}` : "",
-			"",
-			"",
-		].join("\n");
-		fs.writeFileSync(file, header + brief + "\n");
-		return file;
-	} catch {
-		return undefined;
-	}
-}
-
-export function buildKickoff(brief: string, goal?: string): string {
-	return (goal ? `# ${goal}\n\n${brief}` : brief) + LOOP_HINT;
-}
-
-/** `PI_AUTO_HANDOFF=auto` means no human is watching; mirrors pi-auto's `handoffMode()`. */
-function inAutoMode(): boolean {
-	return (process.env.PI_AUTO_HANDOFF ?? "").trim().toLowerCase() === "auto";
-}
-
-/**
- * The boot markers pi-auto's runner injects; same source as `pi-auto/src/contract/paths.ts:isBootSession`.
- * Any of them means an orchestrator launched this session, so nobody is at the TUI even when
- * `PI_AUTO_HANDOFF` was never set (`auto_switch handoff` does not set it).
- */
-const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"] as const;
-
-export function isBootSession(env: NodeJS.ProcessEnv = process.env): boolean {
-	return BOOT_ENV.some((name) => Boolean(env[name]?.trim()));
-}
-
-/** Nobody is at the TUI: pi-auto's own handoff mode, or a boot-marked (orchestrator-launched) session. */
-function unattended(): boolean {
-	return inAutoMode() || isBootSession();
-}
-
 
 export default function (pi: ExtensionAPI) {
 	if (inChildProcess()) return;
@@ -421,17 +239,17 @@ export default function (pi: ExtensionAPI) {
 				return fail(`session_handoff needs an interactive session (current mode=${ctx.mode}); session replacement is TUI-only.`);
 			}
 			if (usedThisRun) return fail("A handoff already happened in this run; refusing a second one (no session ping-pong).");
-			if (Date.now() - lastHandoffClock(ctx.cwd) < DEBOUNCE_MS) {
+			if (Date.now() - lastHandoff.clock(ctx.cwd) < DEBOUNCE_MS) {
 				return fail(`Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`);
 			}
 			// 15 s 去抖之后还有第二道：同一会话已经交接过（窗口内）⇒ 再派一次只是换掉这个会话自己。
 			const sessionId = ctx.sessionManager.getSessionId();
-			if (sameSessionHandoffAt(ctx.cwd, sessionId) !== undefined) return fail(SAME_SESSION_REFUSAL);
+			if (lastHandoff.sameSessionAt(ctx.cwd, sessionId) !== undefined) return fail(SAME_SESSION_REFUSAL);
 
-			const debounceBefore = snapshotLastHandoff(ctx.cwd);
+			const debounceBefore = lastHandoff.snapshot(ctx.cwd);
 			usedThisRun = true;
-			stampLastHandoff(Date.now(), sessionId, ctx.cwd);
-			const briefFile = saveBrief(brief, {
+			lastHandoff.stamp(Date.now(), sessionId, ctx.cwd);
+			const briefFile = saveBriefTo(BRIEF_DIR, brief, {
 				sessionId,
 				sessionFile: ctx.sessionManager.getSessionFile(),
 				cwd: ctx.cwd,
@@ -473,13 +291,13 @@ export default function (pi: ExtensionAPI) {
 				);
 				return;
 			}
-			if (!replay && Date.now() - lastHandoffClock(ctx.cwd) < DEBOUNCE_MS) {
+			if (!replay && Date.now() - lastHandoff.clock(ctx.cwd) < DEBOUNCE_MS) {
 				ctx.ui.notify(`Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`, "error");
 				return;
 			}
 			// 同一会话已经交接过 ⇒ 换会话不解决任何问题。`replay` 是 tool 自己派发的裸 `/handoff-new`：
 			// 那一次派发就是 tool 刚记下 brief 的那次交接，不受这条（也不受去抖）限制。
-			if (!replay && sameSessionHandoffAt(ctx.cwd, ctx.sessionManager.getSessionId()) !== undefined) {
+			if (!replay && lastHandoff.sameSessionAt(ctx.cwd, ctx.sessionManager.getSessionId()) !== undefined) {
 				ctx.ui.notify(SAME_SESSION_REFUSAL, "error");
 				return;
 			}
@@ -496,16 +314,16 @@ export default function (pi: ExtensionAPI) {
 			// (an unattended run stalls silently). The clock baseline comes from the attempt itself: the tool
 			// stamped it when the brief was recorded, which is earlier than this point.
 			const goal = attempt?.goal;
-			const previousHandoff = attempt?.debounceBefore ?? snapshotLastHandoff(ctx.cwd);
+			const previousHandoff = attempt?.debounceBefore ?? lastHandoff.snapshot(ctx.cwd);
 			pending = undefined;
-			stampLastHandoff(Date.now(), ctx.sessionManager.getSessionId(), ctx.cwd);
+			lastHandoff.stamp(Date.now(), ctx.sessionManager.getSessionId(), ctx.cwd);
 			const kickoff = buildKickoff(text, goal);
 			const rollback = () => {
 				pending = attempt;
 				usedThisRun = false;
 				// 回滚也要落到磁盘上：否则新实例（或下次读回）看见的还是「刚换过会话」，重试要白等 15 s。
 				// `sessionId` 一起还原：只还原 `at` 会把**本会话**写成「已经交接过」，撞上同一会话窗。
-				stampLastHandoff(previousHandoff.at, previousHandoff.sessionId, ctx.cwd);
+				lastHandoff.stamp(previousHandoff.at, previousHandoff.sessionId, ctx.cwd);
 			};
 
 			try {
@@ -548,7 +366,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		// 换会话会 reload 本扩展：去抖时钟的初值取自磁盘（上一次交接真正开始的时刻），不只是 0
-		lastHandoffAt = lastHandoffClock(ctx.cwd);
+		lastHandoff.adopt(ctx.cwd);
 		// Read-only: pi-subagents owns its switch policy; we only say what is missing (once per process).
 		notifySwitchBridge(ctx);
 	});

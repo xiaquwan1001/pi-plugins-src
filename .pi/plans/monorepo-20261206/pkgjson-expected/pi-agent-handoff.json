@@ -39,6 +39,7 @@
   },
   "files": [
     "extensions",
+    "src",
     "skills",
     "README.md",
     "CHANGELOG.md",
@@ -57,5 +58,8 @@
   },
   "devDependencies": {
     "typebox": "^1.4.7"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.1.0"
   }
 }

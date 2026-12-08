@@ -113,7 +113,7 @@ test("configuredPolicy is read from pi-subagents' own config, fresh on every pro
 		assert.equal(
 			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy,
 			undefined,
-			"a missing policy is not an answer",
+			"a missing timeoutAnswer is not an answer",
 		);
 
 		writeFileSync(configFile, JSON.stringify({ sessionSwitch: "take" }));
@@ -122,6 +122,47 @@ test("configuredPolicy is read from pi-subagents' own config, fresh on every pro
 			undefined,
 			"a malformed section is ignored",
 		);
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("the shipped shape (`promptTimeoutMs` + `timeoutAnswer`) counts as an answer, an unbounded one does not", () => {
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION });
+	const configFile = subagentsConfigPath(f.agentDir);
+	const answer = () => detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy;
+	try {
+		mkdirSync(join(f.agentDir, "extensions", "subagent"), { recursive: true });
+
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "take" } }));
+		assert.equal(answer(), "take", "the deadline answers with timeoutAnswer");
+
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { timeoutAnswer: "take" } }));
+		assert.equal(answer(), undefined, "without a deadline the select still waits for a human");
+
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 0, timeoutAnswer: "take" } }));
+		assert.equal(answer(), undefined, "0 is pi-subagents' spelling of unbounded");
+
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "LEAVE" } }));
+		assert.equal(answer(), "leave", "normalized like `policy`");
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("the checkout pinned in settings.json packages is the install that gets probed", () => {
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION });
+	try {
+		mkdirSync(f.agentDir, { recursive: true });
+		// A checkout whose directory name says nothing: the manifest name is what identifies it.
+		writeFileSync(
+			join(f.agentDir, "settings.json"),
+			JSON.stringify({ packages: ["../../pi-plugins/pi-auto", f.pkg] }),
+		);
+		const support = detectSubagentsSupport({ agentDir: f.agentDir });
+		assert.equal(support.found, true, "the source install is found without any packageJsonPath seam");
+		assert.equal(support.version, "0.91.0");
+		assert.equal(support.supportsSessionSwitch, true);
 	} finally {
 		f.cleanup();
 	}

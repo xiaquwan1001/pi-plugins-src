@@ -1,11 +1,21 @@
 /**
- * Read-only probe of the installed `pi-subagents`: does it already ship the `sessionSwitch` option?
+ * Read-only probe of the installed `pi-subagents`: does the copy Pi actually loads honour `sessionSwitch`?
  *
  * Why: an unattended handoff used to deadlock on pi-subagents' "stay / take / leave" select, and this
- * package answered by patching that package's bundle. The option is upstream now
- * (nicobailon/pi-subagents#3383, merged 2026-11-27, unreleased as of pi-subagents 0.90.0), so the honest
- * split is: pi-subagents owns the policy, `pi-agent-handoff` only *looks* at the installed copy and tells
- * the user what to configure. Nothing here writes: no bundle edits, no `sessionSwitch` keys, no env vars.
+ * package answered by patching that package's bundle. The option is pi-subagents' own now (upstream
+ * nicobailon/pi-subagents#3383, commit 7db673d4) and takes two keys, `promptTimeoutMs` + `timeoutAnswer`;
+ * the `policy` key that PR started with was dropped before the merge. So the honest split is: pi-subagents
+ * owns the answer, `pi-agent-handoff` only *reads* the loaded install plus that install's config and says
+ * what is missing. Nothing here writes: no bundle edits, no `sessionSwitch` keys, no env vars.
+ *
+ * Which copy is "the installed one": the npm release (pi-subagents 0.90.0, 2026-11-22) predates the option
+ * and ignores it, so the working setup pins a source checkout through `settings.json` `packages`. That entry
+ * is therefore the first candidate here — a probe that only looked at `npm/node_modules` would report
+ * "unsupported" for a source install and nag on every `session_start`.
+ *
+ * When this reports `configuredPolicy` (the answer that will actually be used, `"ask"` excluded) the caller
+ * stays silent; when it does not, the caller's hint is the fix: point `packages` at a checkout containing
+ * #3383, or set `sessionSwitch.promptTimeoutMs` so the select can time out by itself.
  *
  * Everything is best-effort and never throws; a missing/unreadable install is `found: false`, not an error.
  */
@@ -22,7 +32,10 @@ export type SubagentsSupport = {
 	supportsSessionSwitch: boolean;
 	/** pi-subagents' own config file, resolved by its convention (`<agentDir>/extensions/subagent/config.json`). */
 	configPath: string;
-	/** `sessionSwitch.policy` as configured there; `undefined` when unset (pi-subagents then asks). */
+	/**
+	 * The answer pi-subagents will use without a human (`take` / `leave` / `stay`), lowercased; `undefined`
+	 * when the config does not answer, i.e. the TUI select still waits (or, without a UI, proceeds).
+	 */
 	configuredPolicy?: string;
 };
 
@@ -55,13 +68,42 @@ function packageJsonNamedPiSubagents(dir: string): string | undefined {
 }
 
 /**
- * Candidate package.json paths, in order: what Node resolves (works when the package is a dependency of
- * this install), then the pi install tree. `pi-subagents` declares `exports` without `./package.json`, so
- * `resolve("pi-subagents/package.json")` throws ERR_PACKAGE_PATH_NOT_EXPORTED on today's release — resolving
- * the entry point and walking up to the manifest is what actually locates it.
+ * pi-subagents' roots declared by `settings.json` `packages`, which is what Pi loads (and what the user
+ * edits). Entries are `npm:<name>[@<version>]` or paths relative to the agent dir, exactly like
+ * `PackageManager` resolves them.
+ */
+function packageJsonFromSettings(agentDir: string): string | undefined {
+	let entries: unknown;
+	try {
+		entries = (JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8")) as { packages?: unknown })
+			.packages;
+	} catch {
+		return undefined;
+	}
+	if (!Array.isArray(entries)) return undefined;
+	for (const entry of entries) {
+		if (typeof entry !== "string") continue;
+		const dir = entry.startsWith("npm:")
+			? path.join(agentDir, "npm", "node_modules", entry.slice("npm:".length).replace(/@[^@/]*$/, ""))
+			: path.resolve(agentDir, entry);
+		// The manifest's name is the check, not the entry text: a checkout can be named anything.
+		const manifest = packageJsonNamedPiSubagents(dir);
+		if (manifest) return manifest;
+	}
+	return undefined;
+}
+
+/**
+ * Candidate package.json paths, in order: `settings.json` `packages`, then what Node resolves (works when
+ * the package is a dependency of this install), then the pi install tree. `pi-subagents` declares `exports`
+ * without `./package.json`, so `resolve("pi-subagents/package.json")` throws ERR_PACKAGE_PATH_NOT_EXPORTED
+ * on today's release — resolving the entry point and walking up to the manifest is what actually locates it.
  */
 function candidatePackageJsons(agentDir: string): string[] {
 	const found: string[] = [];
+	// What Pi loads first: `settings.json` names the copy, so it beats anything this file can resolve.
+	const fromSettings = packageJsonFromSettings(agentDir);
+	if (fromSettings) found.push(fromSettings);
 	for (const spec of ["pi-subagents/package.json", "pi-subagents"]) {
 		let resolved: string;
 		try {
@@ -138,14 +180,26 @@ function probeInstall(packageJsonPath: string) {
 	return result;
 }
 
-/** `sessionSwitch.policy` from pi-subagents' config; read fresh (that file is what the user edits). */
-function readConfiguredPolicy(configPath: string): string | undefined {
+/**
+ * The answer pi-subagents derives from its own config, read fresh (that file is what the user edits).
+ *
+ * `promptTimeoutMs` is the key that decides it: `0`/absent keeps the old unbounded select, so the
+ * `timeoutAnswer` alone is not an answer. `policy` is read only for a fork that still ships the key the
+ * original PR proposed; upstream 7db673d4 rejects an unknown `sessionSwitch` key, so it never coexists.
+ */
+function readConfiguredAnswer(configPath: string): string | undefined {
 	try {
 		const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
 		const switchConfig = raw?.sessionSwitch;
 		if (!switchConfig || typeof switchConfig !== "object") return undefined;
-		const policy = (switchConfig as Record<string, unknown>).policy;
-		return typeof policy === "string" && policy.trim() ? policy.trim().toLowerCase() : undefined;
+		const section = switchConfig as Record<string, unknown>;
+		const normalize = (value: unknown) =>
+			typeof value === "string" && value.trim() ? value.trim().toLowerCase() : undefined;
+		const policy = normalize(section.policy);
+		if (policy) return policy;
+		const timeout = section.promptTimeoutMs;
+		if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout <= 0) return undefined;
+		return normalize(section.timeoutAnswer);
 	} catch {
 		return undefined;
 	}
@@ -171,7 +225,7 @@ export function detectSubagentsSupport(
 			version: install.version,
 			supportsSessionSwitch: install.supportsSessionSwitch,
 			configPath,
-			configuredPolicy: readConfiguredPolicy(configPath),
+			configuredPolicy: readConfiguredAnswer(configPath),
 		};
 	}
 	return { found: false, supportsSessionSwitch: false, configPath };

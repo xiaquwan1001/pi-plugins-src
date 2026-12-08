@@ -414,7 +414,7 @@ test("a handoff writes no pi-subagents switch env and never touches the installe
 	}
 });
 
-test("session_start says the sessionSwitch release is still pending when the install predates it", async () => {
+test("session_start names the source worktree when the loaded install predates #3383", async () => {
 	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
 	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
@@ -423,9 +423,11 @@ test("session_start says the sessionSwitch release is still pending when the ins
 		assert.equal(note.kind, "warning");
 		assert.match(note.message, /0\.90\.0/, "names the installed version");
 		assert.match(note.message, /#3383/, "points at the upstream PR");
-		assert.match(note.message, /not released yet/, "says the release is pending");
-		assert.match(note.message, /do not hand off unattended/i, "the actionable warning");
+		assert.match(note.message, /7db673d4/, "the commit that ships the option (not a release that did not happen)");
+		assert.match(note.message, /settings\.json` `packages/, "says what to change");
+		assert.match(note.message, /pi-subagents-7db673d4/, "points at the local source worktree");
 		assert.match(note.message, /no longer patches/, "says this package stopped patching");
+		assert.doesNotMatch(note.message, /not released yet/, "no stale 'wait for the release' advice");
 
 		const log = readFileSync(join(agent.dir, "state", "agent-handoff", "pi-subagents-bridge.log"), "utf8");
 		assert.match(log, /#3383/, "the same hint is appended to the log");
@@ -447,12 +449,12 @@ test("session_start gives a copy-pasteable sessionSwitch snippet when the instal
 		assert.equal(note.kind, "warning");
 		assert.match(note.message, /0\.91\.0/);
 		assert.match(note.message, /extensions\/subagent\/config\.json/, "names pi-subagents' own config path");
-		assert.match(note.message, /deprecated/, "agent-handoff.json switchPolicy is a suggestion only now");
+		assert.match(note.message, /`policy` .* rejected/, "warns that the policy key breaks the whole config");
 
 		const snippet = note.message.slice(note.message.indexOf("{"), note.message.lastIndexOf("}") + 1);
 		assert.deepEqual(JSON.parse(snippet), {
-			sessionSwitch: { policy: "leave", promptTimeoutMs: 60_000, timeoutAnswer: "stay" },
-		});
+			sessionSwitch: { promptTimeoutMs: 60_000, timeoutAnswer: "stay" },
+		}, "only the two keys 7db673d4 validates");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -466,6 +468,21 @@ test("session_start stays quiet when pi-subagents already answers the switch its
 	try {
 		await host.emit("session_start", {}, host.newCtx());
 		assert.deepEqual(host.notes, [], "nothing to say: policy is configured");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("session_start stays quiet when pi-subagents answers through promptTimeoutMs alone", async () => {
+	// Upstream #3383 shipped `promptTimeoutMs` + `timeoutAnswer`; the `policy` key from the PR draft never landed.
+	// A configured deadline is an answer, so the hint must not fire on every start of an unattended session.
+	const { agent, host } = await setup({ subagents: { version: "0.91.0", sessionSwitch: true } });
+	agent.writeSubagentsConfig({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "take" } });
+	process.env.PI_AUTO_HANDOFF = "auto";
+	try {
+		await host.emit("session_start", {}, host.newCtx());
+		assert.deepEqual(host.notes, [], "a bounded select that answers take is configured");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -490,7 +507,7 @@ test("a session created by a handoff still gets the hint with a human present", 
 		agent.writeLastHandoff(Date.now(), { cwd: "/tmp/work" });
 		await host.emit("session_start", {}, host.newCtx());
 		assert.equal(host.notes.at(-1)?.kind, "warning");
-		assert.match(host.notes.at(-1).message, /do not hand off unattended/i);
+		assert.match(host.notes.at(-1).message, /unattended handoff .* waits until someone answers/i);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -541,7 +558,7 @@ test("auto mode is no longer blocked: an unsupported install only gets a hint, t
 
 		await host.emit("session_start", {}, host.newCtx());
 		assert.equal(host.notes.at(-1)?.kind, "warning", "the warning replaces the old block");
-		assert.match(host.notes.at(-1).message, /do not hand off unattended/i);
+		assert.match(host.notes.at(-1).message, /unattended handoff .* waits until someone answers/i);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -586,7 +603,7 @@ test("boot session without PI_AUTO_HANDOFF: the tool swaps, and the hint still f
 		assert.equal(mod.isBootSession(), true);
 		await host.emit("session_start", {}, host.newCtx());
 		assert.equal(host.notes.at(-1)?.kind, "warning");
-		assert.match(host.notes.at(-1).message, /do not hand off unattended/i);
+		assert.match(host.notes.at(-1).message, /unattended handoff .* waits until someone answers/i);
 
 		const result = await host.tool({ brief: BRIEF });
 		assert.equal(result.isError, undefined);

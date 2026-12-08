@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### 行为变化
+
+- **pi-subagents 换会话提示改成「先说清状态，再给片段」**（2026-12-08 审计 D3）：`pi-subagents-support.ts`
+  先读 `settings.json` 的 `packages`，探测**真正会被加载的那份** pi-subagents（原来只看 `npm:pi-subagents`，
+  源检出会被误判「不支持」），并按上游真实键（`promptTimeoutMs` / `timeoutAnswer`，`policy` 只作旧 fork 兼容）
+  推导「实际会用的答案」；`switchBridgeHint()` 三段文案：已生效则静默 / 支持但没配则给可粘贴片段 /
+  不支持则给 7db673d4+ 源检出方案。仍不写别人的安装、不写 env。
+- 本机侧（不是代码）：`settings.packages` 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383），
+  `<agentDir>/extensions/subagent/config.json` 加 `sessionSwitch{timeoutAnswer:"take", promptTimeoutMs:5000}`
+  —— 上游发版后切回 `npm:pi-subagents`。
+
+### 内部
+
+- **入口拆开（审计 §2.4）**：555 行的 `extensions/pi-agent-handoff.ts` → 374 行只装配 + `src/config.ts`（读配置/
+  环境口径）+ `src/last-handoff.ts`（去抖与同会话窗口状态机 + 原子写 + 回滚）+ `src/brief.ts`（32 KiB 上限 /
+  kickoff / 落盘）。导出面 `Object.keys` 与拆分前逐项相同，tool/command/事件的判据与文案未动。
+- 交接时间戳落盘从 `fs.writeFileSync` 换成 `writeJsonAtomic`（tmp+rename）：写不进去不再毁旧记录，
+  回滚把 `at` 与 `sessionId` 一起还原。
+- 测试 60 → 70：新增 `test/last-handoff.test.mjs`（10 例：原子写/回滚/窗口/坏记录）与
+  `test/switch-regression.test.mjs`（活跃 async run + 会抛错的 `ui.select` 桩 ⇒ 只在 guard 的
+  deadline 后按 take 继续，不挂在 TUI）。
+
+- 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
 - **修复：`sendUserMessage` 必须带 `deliverAs`（2026-12-07 实踩）** —— pi 在 streaming 时收到不带
   `streamingBehavior` 的消息会抛 `Agent is already processing...`。交接在 `agent_before_settle`/工具收尾
   这类 streaming 窗口里派发，此前不带 `deliverAs` 的那次调用会直接失败（交接静默不发生）。现在派发
