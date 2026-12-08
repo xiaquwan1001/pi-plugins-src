@@ -6,6 +6,9 @@
  * 兄弟分支，需要找回时用 /tree —— 本插件不做 redo、不做编辑器历史。
  *
  * 只做四件事：导航 leaf → 回填编辑器 → 落哨兵（防 resume 复活）→ 维护草稿归属。
+ * 导航一律走 `ctx.navigateTree(userEntryId)`：宿主对 user 目标自己把 leaf 移到它的 parent，
+ * parentId 为 null（会话首条消息）时宿主自己把 leaf 清空到根 + 刷新内存视图，
+ * 扩展不碰 SessionManager 的写接口。
  * 队列取回（排队 steer/followUp）交给官方 alt+up，不碰宿主 TUI 内部结构。
  */
 
@@ -28,7 +31,11 @@ export default function (pi: ExtensionAPI) {
    */
   const filledByUndo = new Map<string, string>();
 
-  const sidOf = (ctx: ExtensionCommandContext): string => {
+  /**
+   * 只读会话 id。形参只声明真正用到的形状：命令 ctx 与事件 ctx 的 `sessionManager` 都满足它
+   * （宿主 `ReadonlySessionManager.getSessionId`），所以不必从事件 ctx 来回 cast。
+   */
+  const sidOf = (ctx: { sessionManager: { getSessionId(): string | null } }): string => {
     try {
       return ctx.sessionManager.getSessionId() ?? "__global__";
     } catch {
@@ -80,7 +87,7 @@ export default function (pi: ExtensionAPI) {
     // 4) 找当前分支上最后一条 user 消息
     let branch: readonly BranchEntryLike[] = [];
     try {
-      branch = ctx.sessionManager.getBranch() as unknown as readonly BranchEntryLike[];
+      branch = ctx.sessionManager.getBranch();
     } catch {
       branch = [];
     }
@@ -91,32 +98,17 @@ export default function (pi: ExtensionAPI) {
     }
 
     const leafBefore = ctx.sessionManager.getLeafId();
-    const step = resolveUndoStep(found, leafBefore);
+    const step = resolveUndoStep(found);
 
-    // 5) 导航；结果字段不可信（no-op 早退同样返回 cancelled:false），以 leaf 是否实际移动为准
-    let moved = false;
-    let resetRoot = false;
+    // 5) 导航；`cancelled` 不可信（no-op 早退同样返回 cancelled:false），以 leaf 是否实际移动为准
     try {
-      if (step.kind === "reset-root") {
-        const sm = ctx.sessionManager as unknown as { resetLeaf?: () => void };
-        if (typeof sm.resetLeaf !== "function") {
-          notify("Hard undo unavailable here");
-          return;
-        }
-        sm.resetLeaf();
-        moved = true;
-        resetRoot = true;
-      } else {
-        const result = await ctx.navigateTree(step.targetId, { summarize: false });
-        const cancelled = (result as { cancelled?: boolean } | undefined)?.cancelled === true;
-        moved = !cancelled && ctx.sessionManager.getLeafId() !== leafBefore;
+      const result = await ctx.navigateTree(step.targetId, { summarize: false });
+      if (result.cancelled || ctx.sessionManager.getLeafId() === leafBefore) {
+        notify("Undo did not take effect, try again");
+        return;
       }
     } catch (e) {
       notify(`Undo failed: ${errText(e)}`);
-      return;
-    }
-    if (!moved) {
-      notify("Undo did not take effect, try again");
       return;
     }
 
@@ -130,10 +122,6 @@ export default function (pi: ExtensionAPI) {
     try {
       pi.appendEntry(PIN_ENTRY, { v: 1, at: found.parentId ?? null });
     } catch {}
-
-    if (resetRoot) {
-      notify("Undone on disk. In-memory view not refreshed — restart or /new to apply.", "warning");
-    }
   };
 
   pi.registerCommand("undo", {
@@ -161,11 +149,11 @@ export default function (pi: ExtensionAPI) {
 
   // 新一轮开始：编辑器内容已提交，不再归撤销所有
   pi.on("before_agent_start", async (_e, ctx) => {
-    filledByUndo.delete(sidOf(ctx as unknown as ExtensionCommandContext));
+    filledByUndo.delete(sidOf(ctx));
   });
 
   pi.on("session_start", async (_e, ctx) => {
-    filledByUndo.delete(sidOf(ctx as unknown as ExtensionCommandContext));
+    filledByUndo.delete(sidOf(ctx));
     if (shortcutError) {
       try {
         ctx.ui.notify(`pi-undo：快捷键 ${SHORTCUT} 注册失败（${shortcutError}）；/undo 仍可用。`, "warning");
@@ -175,6 +163,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_e, ctx) => {
-    filledByUndo.delete(sidOf(ctx as unknown as ExtensionCommandContext));
+    filledByUndo.delete(sidOf(ctx));
   });
 }

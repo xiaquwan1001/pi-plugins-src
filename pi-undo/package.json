@@ -21,6 +21,10 @@
     "url": "git+https://github.com/xiaquwan1001/pi-plugins.git",
     "directory": "pi-undo"
   },
+  "exports": {
+    ".": "./extensions/undo.ts",
+    "./package.json": "./package.json"
+  },
   "pi": {
     "extensions": [
       "./extensions/undo.ts"
