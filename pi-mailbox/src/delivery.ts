@@ -7,6 +7,16 @@ import path from "node:path";
 import { collectInboxGarbage, isHandoffFromBeforeReplacement, maybeCollectPresenceGarbage } from "./gc.ts";
 import { logLine } from "./log.mjs";
 
+/** 一条附件路径引用（契约 §2）：读方校验后把图片变成 `ImageContent`，其余降级为正文里的路径。 */
+export type InboxAttachment = {
+	/** 绝对路径引用；必须落在允许根内，否则只追加到正文（不读、不报错，记日志）。 */
+	path?: string;
+	/** 可选；缺省按扩展名猜（.png/.jpg/.jpeg/.gif/.webp/.bmp/.heic）。 */
+	mimeType?: string | null;
+	/** 可选：给日志/展示用的原文件名，不参与读取。 */
+	name?: string | null;
+};
+
 export type InboxMessage = {
 	text?: string;
 	from?: string;
@@ -20,6 +30,8 @@ export type InboxMessage = {
 	dedupeKey?: string | null;
 	/** 发送方指定的投递时机：`"steer"`（下一个窗口，默认）/ `"followUp"`（等本轮收尾）。 */
 	deliverAs?: string | null;
+	/** 附件路径引用；缺字段 = 老行为（纯文本，零回归）。 */
+	attachments?: InboxAttachment[] | null;
 };
 
 export type DeliverAs = "steer" | "followUp";
@@ -33,7 +45,7 @@ export type DeliveryPlan = {
 	 * 同一批到达的 pi-auto 消息合成一条：只起一轮，不把会话叫 N 次。
 	 * `deliverAs` 是**整批**的投递时机（保守口径，见 `planDelivery()`）。
 	 */
-	merged: { text: string; files: string[]; deliverAs: DeliverAs } | null;
+	merged: { text: string; files: string[]; deliverAs: DeliverAs; attachments: InboxAttachment[] } | null;
 	/** 同 dedupeKey 的重复件 / 空件：扣下并留痕。 */
 	dropped: { file: string; reason: string }[];
 };
@@ -134,6 +146,8 @@ export function planDelivery(
 						auto.map((it, i) => `${i + 1}) ${String(it.message.text ?? "").trim()}`).join("\n"),
 					files: auto.map((it) => it.file),
 					deliverAs: batchDeliverAs,
+					// 合并不会丢附件：逐条按原顺序拼接，各自仍走同一道白名单校验（见 src/attachments.ts）
+					attachments: auto.flatMap((it) => (Array.isArray(it.message.attachments) ? it.message.attachments : [])),
 			  }
 			: null;
 	const mergedFiles = new Set(merged?.files ?? []);
@@ -159,8 +173,8 @@ function requeueClaimed(inboxDir: string, claimed: string | undefined, name: str
 export type DrainDeps = {
 	/** 本进程的收件箱目录（`<mailboxRoot>/inbox/<pid>`）。 */
 	inboxDir: string;
-	/** 注入一条用户消息（默认 `deliverAs` 见 `resolveDeliverAs()`）。 */
-	send: (text: string, deliverAs: DeliverAs) => void;
+	/** 注入一条用户消息（默认 `deliverAs` 见 `resolveDeliverAs()`）；`attachments` 空数组 = 纯文本。 */
+	send: (text: string, attachments: InboxAttachment[], deliverAs: DeliverAs) => void;
 	/** 本进程上一次「换会话实例」的时刻（ISO）；内容级扣件判据用。 */
 	replacedAt?: string;
 	/** 成功投递一条后的回调（扩展统计 delivered）。 */
@@ -256,18 +270,32 @@ export function drainInbox(deps: DrainDeps): number {
 
 	const plan = planDelivery(items);
 	let delivered = 0;
-	const send = (text: string, from: string, consumed: string[], deliverAs: DeliverAs): boolean => {
+	const send = (
+		text: string,
+		attachments: InboxAttachment[],
+		from: string,
+		consumed: string[],
+		deliverAs: DeliverAs,
+	): boolean => {
 		try {
 			// steer（默认）：忙时在下一个窗口（当前 turn 的工具调用跑完后、下次 LLM 调用前）就注入，
 			// 等同用户插话；空闲时直接起一轮。followUp：等本轮收尾（发送方显式要求时才用）。
-			deps.send(text, deliverAs);
+			deps.send(text, attachments, deliverAs);
 			for (const f of consumed) {
 				const claimed = claimedByFile.get(f);
 				if (claimed) fs.rmSync(claimed, { force: true });
 			}
 			delivered += 1;
 			deps.onDelivered?.();
-			logLine("delivered", { pid: process.pid, from, deliverAs, chars: text.length, items: consumed.length, text: text.slice(0, 200) });
+			logLine("delivered", {
+				pid: process.pid,
+				from,
+				deliverAs,
+				chars: text.length,
+				items: consumed.length,
+				attachments: attachments.length,
+				text: text.slice(0, 200),
+			});
 			return true;
 		} catch (error) {
 			if (isStaleCtx(error)) {
@@ -292,12 +320,13 @@ export function drainInbox(deps: DrainDeps): number {
 	}
 	for (const it of plan.singles) {
 		const text = String(it.message.text ?? "").trim();
-		if (!send(text, it.message.from ?? "", [it.file], resolveDeliverAs(it.message))) break;
+		const attachments = Array.isArray(it.message.attachments) ? it.message.attachments : [];
+		if (!send(text, attachments, it.message.from ?? "", [it.file], resolveDeliverAs(it.message))) break;
 	}
 	if (plan.merged) {
 		// 合并批的时机由 planDelivery() 按保守口径算好（批里有一条 followUp ⇒ 整批 followUp，全 steer 才 steer）：
 		// 不能让同批晚到的一条 timer(steer) 把 handoff 的「等本轮收尾」抬成「插进当前轮」。
-		send(plan.merged.text, "pi-auto", plan.merged.files, plan.merged.deliverAs);
+		send(plan.merged.text, plan.merged.attachments, "pi-auto", plan.merged.files, plan.merged.deliverAs);
 	}
 	// 已经认领但这一轮没投出去（send 失败 break / 合并失败）的，一律放回：
 	// 否则它们以 `.json.delivering` 留在磁盘上，扫描只看 `*.json` ⇒ 消息永久丢失。
