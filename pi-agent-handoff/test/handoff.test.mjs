@@ -463,11 +463,29 @@ test("session_start gives a copy-pasteable sessionSwitch snippet when the instal
 
 test("session_start stays quiet when pi-subagents already answers the switch itself", async () => {
 	const { agent, host } = await setup({ subagents: { version: "0.91.0", sessionSwitch: true } });
-	agent.writeSubagentsConfig({ sessionSwitch: { policy: "take", promptTimeoutMs: 180_000, timeoutAnswer: "take" } });
+	agent.writeSubagentsConfig({ sessionSwitch: { promptTimeoutMs: 180_000, timeoutAnswer: "take" } });
 	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
 		await host.emit("session_start", {}, host.newCtx());
-		assert.deepEqual(host.notes, [], "nothing to say: policy is configured");
+		assert.deepEqual(host.notes, [], "nothing to say: the deadline answers take");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("a configured `policy` the loaded install rejects still counts as needs-config", async () => {
+	// Regression: `policy` was in #3383's first revision only. Upstream validates the section key by key, so
+	// this config is refused whole (its fail-closed keys make pi-subagents throw instead of falling back) and
+	// the select waits again — treating `policy` as an answer would silence the one hint that says so.
+	const { agent, host } = await setup({ subagents: { version: "0.91.0", sessionSwitch: true } });
+	agent.writeSubagentsConfig({ sessionSwitch: { policy: "take" } });
+	process.env.PI_AUTO_HANDOFF = "auto";
+	try {
+		await host.emit("session_start", {}, host.newCtx());
+		const note = host.notes.at(-1);
+		assert.equal(note.kind, "warning", "configured but ineffective must not be silent");
+		assert.match(note.message, /`policy` .* rejected/, "says why the key does nothing");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();

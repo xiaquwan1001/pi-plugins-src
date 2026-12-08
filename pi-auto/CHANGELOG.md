@@ -8,7 +8,9 @@
   `skip reason=off-after-start`；还有计时器/后台命令则只审计 `timer-wait`（口径同 settle）；否则
   `armIdle` 并审计 `idle-rearm-after-start`（带 `reason`）。另外 `auto_switch({action:"on"})` 在
   **空闲**会话里直接接一轮（`wake` kind=idle、`deliverAs=steer`），回合中则只置位，工具返回文本
-  写明走的是哪一支。新增 `test/auto-wake.test.mjs`（6 条），测试 54 → 60。
+  写明走的是哪一支。`rearmAfterStart` 只对 `reload|new|resume|fork` 生效：`reason=startup`（人刚开的
+  空会话）只审计 `skip reason=startup-rearm-skip` 不排程，否则空会话闲置 5 分钟就会被 steer 一条消息。
+  新增 `test/auto-wake.test.mjs`（6 条），测试 54 → 61。
 - 文档（2026-12-08 审计 §2.3）：`README.md` 写明**启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按
   `boot-sessions.json` 开会话；本包只驱动自己所在会话），`registry.tsv` 同步一句。行为未变。
 - 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。

@@ -4,8 +4,9 @@
 
 - **修复 y700 的「`auto_switch on` + `reload_runtime` 之后不动」**：`reload_runtime` 的 description 与返回文本
   现在写明「本轮到到此结束（`terminate`）；重载后若 `auto_switch` 是 on，`pi-auto` 会在 `session_start`
-  重新排程（会话空闲就立即续一轮），不需要人再敲一句」。README 补了同名小节（含 `rearmAfterStart` 的由来）。
-  本包行为未变，改的是对外契约文案。
+  重新排 idle」——**默认 5 分钟后才轻推一次、当天有界，不是立刻续轮**（2026-12-08 复核 P2-a：旧文案把
+  “重排 idle”写成了「立即续一轮」，实测延迟 5 分钟）。要立刻接上得显式 `auto_switch on`。README 补了同名
+  小节（含 `rearmAfterStart` 的由来）。本包行为未变，改的是对外契约文案。
 
 - 快捷键字符串收进 `src/queue.ts` 常量（2026-12-08 审计 §2.9）：入口 `registerShortcut(SHORTCUT as never)`
   只剩一处类型收窄，并补了理由（宿主编排层没导出 `Keybinding` 类型）。README 写明「内置 `/reload`

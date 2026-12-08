@@ -51,16 +51,17 @@ timeout, so an unattended handoff would block forever on that prompt.
 
 `pi-agent-handoff` does not fight that prompt; the policy belongs to `pi-subagents`:
 
-- upstream nicobailon/pi-subagents#3383 added `sessionSwitch.policy` / `promptTimeoutMs` /
-  `timeoutAnswer` (merged 2026-11-27, released after 0.90.0). `pi-subagents` must be new enough to
-  include it;
-- set `sessionSwitch.policy` in pi-subagents' own config
-  (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`): `"take"` carries background work into the
-  replacement session, `"leave"` stops it here;
+- upstream nicobailon/pi-subagents#3383 added `sessionSwitch.promptTimeoutMs` / `timeoutAnswer`
+  (merged 2026-11-27, released after 0.90.0). `pi-subagents` must be new enough to include it;
+- set `sessionSwitch.promptTimeoutMs` + `sessionSwitch.timeoutAnswer` in pi-subagents' own config
+  (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`): only after that deadline is the select answered,
+  and `"take"` carries background work into the replacement session while `"leave"` stops it here. `policy`
+  is not an upstream key — it is rejected, and a rejected `sessionSwitch` takes the whole config with it;
+  `timeoutAnswer` alone (no `promptTimeoutMs`) answers nothing;
 - on an install that predates #3383, do not hand off while background subagents are running: the select
   has no timeout and the replacement session never starts.
 
 This package only probes the installed copy (read-only, once per process) and prints the advice at
 session start when the session is unattended or was created by a handoff. It never edits another
 package and never sets `PI_SUBAGENTS_SWITCH_*`; `agent-handoff.json` `switchPolicy` is a deprecated
-hint that only feeds the suggested snippet.
+field that is parsed and dropped (the two timeout fields only feed the suggested snippet).

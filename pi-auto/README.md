@@ -54,6 +54,7 @@ src/
 
 | 启动时的现状 | 动作 |
 |---|---|
+| `reason=startup`（人刚开的会话，还没有任何一轮） | 不排程，只审计 `skip reason=startup-rearm-skip`（否则空会话 5 分钟后会收到一条 steer） |
 | `keepAlive=false` | 不排程，只审计 `skip reason=off-after-start` |
 | 还有计时器 / 后台命令 | 不排 idle（它们到点会叫醒），审计 `timer-wait`（口径同 settle） |
 | 否则 | 重新排一次 idle 轻推，审计 `idle-rearm-after-start` |

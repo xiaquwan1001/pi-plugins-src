@@ -23,7 +23,7 @@ const DEFAULT_MIN_BRIEF = 40;
  * deprecated so nobody expects them to take effect.
  */
 export type HandoffConfig = {
-	/** @deprecated suggestion only: the policy to put in pi-subagents' `sessionSwitch.policy`. */
+	/** @deprecated parsed and dropped: upstream has no `sessionSwitch.policy` (it is rejected, not read). */
 	switchPolicy: (typeof SWITCH_POLICIES)[number];
 	/** @deprecated suggestion only: `sessionSwitch.promptTimeoutMs`. */
 	switchPromptTimeoutMs: number;

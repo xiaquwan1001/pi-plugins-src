@@ -100,7 +100,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Reload Runtime",
 		description:
 			"Request a runtime reload: extensions, skills, prompts, themes, and context files. This ends the current turn (nothing is dropped if the session is busy; Pi reloads right after it). " +
-			"You do not need to wake the session up again yourself: when auto_switch is on, pi-auto re-arms on session_start after the reload and an idle session continues immediately.",
+			"You do not need to wake the session up again yourself: when auto_switch is on, pi-auto re-arms its idle timer on session_start after the reload, so the session is nudged again once the idle delay passes (5 minutes by default, a few times a day at most) - not immediately. For an immediate continuation ask for `auto_switch on`, which wakes an idle session right away.",
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx: ExtensionToolContext) {
 			state = enqueue(state).state;
@@ -111,8 +111,8 @@ export default function (pi: ExtensionAPI) {
 						type: "text" as const,
 						text:
 							"Reload requested. Pi reloads after this response." +
-							"\n本轮到此结束（terminate）；重载后若 auto_switch 是 on，pi-auto 会在 session_start 重新排程" +
-							"（会话空闲就直接续一轮），不需要人再敲一句。",
+							"\n本轮到此结束（terminate）；重载后若 auto_switch 是 on，pi-auto 会在 session_start 重排 idle" +
+							"（默认 5 分钟后轻推一次、当天有界，不是立刻续轮；要立刻接上就 `auto_switch on`）——不需要人再敲一句。",
 					},
 				],
 				details: {},

@@ -23,6 +23,21 @@ test("session_start + on + 无等待件 ⇒ 重新排 idle（rearmAfterStart）"
 	}
 });
 
+test("session_start + reason=startup ⇒ 不排程（startup-rearm-skip）", async () => {
+	// 人刚开的会话：谁也没在等接续，默认 keepAlive=true，但闲置 5 分钟就被投一条 steer 是惊吓。
+	// 只有「换了个实例、上一条线索还在」的启动（reload/new/resume/fork）才重排。
+	const h = createHost();
+	try {
+		await h.emit("session_start", { reason: "startup" });
+		assert.equal(h.state().keepAlive, true, "默认仍是 on");
+		assert.ok(!h.state().idleDueAt, "startup 不排 idle");
+		assert.match(h.audit(), /"kind":"skip","reason":"startup-rearm-skip"/);
+		assert.doesNotMatch(h.audit(), /idle-rearm-after-start/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("session_start + 还有计时器 ⇒ 不排 idle，只留 timer-wait 审计", async () => {
 	const h = createHost();
 	try {

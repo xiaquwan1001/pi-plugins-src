@@ -37,7 +37,11 @@ HUB="$HOME/pi-hub-suite/pi-hub"
 lane_gates() {
   sec A "门基线（R1.1）"
   chk "A:mono:pkgs 不再含退役包" \
-    "! grep -qE 'pi-session-(lock|follow)' '$ROOT/.pi/plans/monorepo-20261206/gate.sh'"
+    "! sed -n 's/^PKGS=//p' '$ROOT/.pi/plans/monorepo-20261206/gate.sh' | grep -qE 'pi-session-(lock|follow)'"
+  # 退役包必须是**显式常量名单**：原来是「快照有 .files 且工作树无目录 ⇒ SKIP」的动态推导，误删任一遍绿包会变成
+  # SKIP 而不是 FAIL（fail-open）。名单外的包缺失由 monorepo 门里的 A:gone 判红。
+  chk "A:mono:退役名单是显式常量" \
+    "grep -qE '^RETIRED_PKGS=\"pi-session-lock pi-session-follow\"' '$ROOT/.pi/plans/monorepo-20261206/gate.sh'"
   chk "A:mono:deliberately-removed 有记录" \
     "grep -qE 'DELIBERATELY_REMOVED|deliberately_removed' '$ROOT/.pi/plans/monorepo-20261206/gate.sh' && grep -qE 'src/mailbox\.ts' '$ROOT/.pi/plans/monorepo-20261206/gate.sh'"
   GATE_LOG="/tmp/$GATE_LOG_PREFIX-mono.log"
@@ -129,6 +133,15 @@ NODE
   then ok "A:switch 配置生效" "$(tail -1 "$GATE_LOG")"
   else bad "A:switch 配置生效" "$(tail -2 "$GATE_LOG" | tr '\n' ' ')"; fi
   hasgrep "A:switch 回归用例存在" "sessionSwitch|session_before_switch" pi-agent-handoff/test
+  # 判据：README 里能粘进别人配置的东西只能是上游真收的两个键。`"policy"` 是 JSON 键的写法 ⇒ 出现即红：
+  # 上游 `validateSessionSwitchConfig` 多一个键就抛，而本机 config 带 `FAIL_CLOSED_CONFIG_KEYS`（
+  # modelResponseAliases / checkpointBeforeDeadlineMs）⇒ 照 README 写会让整份子代理配置失效（不是只少一行）。
+  # 同一节还必须同时给出两个真键：只写 timeoutAnswer 而没 promptTimeoutMs 仍然是不生效。
+  chk "A:switch README 不教 \"policy\" 键" "! grep -q '\"policy\"' pi-agent-handoff/README.md"
+  chk "A:switch README 同节给出两个真键" \
+    "awk '/pi-subagents. bridge/,/## Security and limits/' pi-agent-handoff/README.md | grep -q promptTimeoutMs && awk '/pi-subagents. bridge/,/## Security and limits/' pi-agent-handoff/README.md | grep -q timeoutAnswer"
+  # 换 `settings.packages`（或换 pi-subagents 版本）必须重启 pi（`/reload` 换不掉已加载模块）—— 文件测不出行为，只能测「说过」。
+  chk "A:switch README 写明要重启 pi" "grep -q 'needs a restart of pi' pi-agent-handoff/README.md"
   if [ "$FAST" = 0 ]; then pkgtest pi-agent-handoff; else skip "S:test:pi-agent-handoff" "--fast"; fi
 }
 
@@ -211,6 +224,8 @@ lane_autowake() {
   hasgrep "A:auto on=立即接上" "armIdle|wakeIdle|resumeNow" pi-auto/src/units/session/switch.ts
   hasgrep "A:rl 工具文案讲续轮" "auto_switch|续轮|重载后" pi-reload-queue/extensions/pi-reload-queue.ts
   hasgrep "A:auto 回归用例存在" "rearmAfterStart|rearmIdleAfterStart" pi-auto/test
+  # 判据：`startup` 不排程（人刚开的空会话不该 5 分钟后被 steer 一条消息）；只有换实例的启动才重排。
+  hasgrep "A:auto startup 只审计不排程" "startup-rearm-skip" pi-auto/src/units/session/start.ts pi-auto/test
   if [ "$FAST" = 0 ]; then pkgtest pi-auto; pkgtest pi-reload-queue; else skip "S:autowake:2 包测试" "--fast"; fi
 }
 

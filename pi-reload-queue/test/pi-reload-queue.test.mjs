@@ -154,10 +154,18 @@ test("reload_runtime 工具：登记待办、terminate 本轮、不自己 reload
 
 	assert.equal(result.terminate, true);
 	assert.match(result.content[0].text, /Reload requested/);
-	// 契约：说清「本轮到此结束；重载后 pi-auto 会重新排程」，别让人以为还得自己敲一句叫醒（y700）
+	// 契约：说清「本轮到此结束；重载后 pi-auto 会重新排 idle」——而且不能再说「立刻续一轮」：
+	// 排的是默认 5 分钟的 idle 延迟（当天有界），立即接上要显式 `auto_switch on`（复核 P2-a）。
 	assert.match(result.content[0].text, /本轮到此结束/);
 	assert.match(result.content[0].text, /auto_switch 是 on/);
-	assert.match(host.tool("reload_runtime").description, /re-arms on session_start/);
+	assert.match(result.content[0].text, /5 分钟后轻推/);
+	assert.match(result.content[0].text, /auto_switch on/);
+	assert.doesNotMatch(result.content[0].text, /直接续一轮/, "5 分钟的延迟不许写成立即续轮");
+	const description = host.tool("reload_runtime").description;
+	assert.match(description, /re-arms its idle timer on session_start/);
+	assert.match(description, /5 minutes by default/);
+	assert.match(description, /auto_switch on/, "immediate continuation has to be asked for");
+	assert.doesNotMatch(description, /continues immediately/, "the old, false claim must stay gone");
 	assert.equal(host.calls.reloads, 0);
 	assert.deepEqual(host.statuses, [{ key: "reload-queue", text: "reload queued" }]);
 

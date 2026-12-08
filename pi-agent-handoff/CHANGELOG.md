@@ -6,9 +6,17 @@
 
 - **pi-subagents 换会话提示改成「先说清状态，再给片段」**（2026-12-08 审计 D3）：`pi-subagents-support.ts`
   先读 `settings.json` 的 `packages`，探测**真正会被加载的那份** pi-subagents（原来只看 `npm:pi-subagents`，
-  源检出会被误判「不支持」），并按上游真实键（`promptTimeoutMs` / `timeoutAnswer`，`policy` 只作旧 fork 兼容）
-  推导「实际会用的答案」；`switchBridgeHint()` 三段文案：已生效则静默 / 支持但没配则给可粘贴片段 /
-  不支持则给 7db673d4+ 源检出方案。仍不写别人的安装、不写 env。
+  源检出会被误判「不支持」），并按上游真实键（`promptTimeoutMs` / `timeoutAnswer`）推导「实际会用的答案」；
+  `switchBridgeHint()` 三段文案：已生效则静默 / 支持但没配则给可粘贴片段 / 不支持则给 7db673d4+ 源检出方案。
+  仍不写别人的安装、不写 env。
+- **修：`policy` 不再被当成已生效的答案**（复核 P1）。上游 7db673d4 的 `validateSessionSwitchConfig` 只认
+  `promptTimeoutMs` / `timeoutAnswer`，多一个键就抛错；本机 config 还带 `modelResponseAliases` /
+  `checkpointBeforeDeadlineMs`（`FAIL_CLOSED_CONFIG_KEYS`）⇒ 照旧 README 写 `policy` 会让 pi-subagents
+  **整份配置失效**、无人值守换会话回到无限等。现在只有「已装源真的解引用 `sessionSwitch.policy`」时
+  `policy` 才算答案，否则必须 `promptTimeoutMs` 是正整数且 `timeoutAnswer ∈ {take,leave,stay}`；
+  README/SKILL 的示例片段只给这两个键，并写明 `policy` 不是上游键。
+- **换 `settings.packages`（或换 pi-subagents 版本）后必须重启 pi**：`/reload` 只是重跑已知扩展，
+  已加载包的模块图不变，旧副本（及其缺的 `sessionSwitch` 校验）会一直用到进程退出。
 - 本机侧（不是代码）：`settings.packages` 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383），
   `<agentDir>/extensions/subagent/config.json` 加 `sessionSwitch{timeoutAnswer:"take", promptTimeoutMs:5000}`
   —— 上游发版后切回 `npm:pi-subagents`。
@@ -35,20 +43,20 @@
   with its `bin`/`files` entries and the `validate` step that ran it. The package no longer edits another
   package's installed bundle and no longer writes `PI_SUBAGENTS_SWITCH_*` — a package that declared only
   `engines.node` should never have implied a Python patcher, and an install/upgrade silently undid it.
-  Upstream nicobailon/pi-subagents#3383 (`sessionSwitch.policy` / `promptTimeoutMs` / `timeoutAnswer`)
-  merged 2026-11-27 and is the supported path; `pi-subagents >=` the release that carries it is now the
-  documented requirement.
+  Upstream nicobailon/pi-subagents#3383 (`sessionSwitch`, merged 2026-11-27) is the supported path;
+  `pi-subagents >=` the release that carries it is now the documented requirement. `policy` was in the PR's
+  first revision and did **not** merge — see the Unreleased "复核 P1" bullet.
 - New `extensions/pi-subagents-support.ts`: read-only capability probe (`detectSubagentsSupport()`),
   no pi dependency, unit-testable. Locates the installed `pi-subagents` (Node resolution, then
   `<agentDir>/npm/node_modules/pi-subagents`), reads its version, and scans `src/extension/config.ts`
   (or the shipped `bundle/*.js`) for the `sessionSwitch` key — never confused with `sessionSwitchGuard`.
-  Install facts are cached per package root; `sessionSwitch.policy` is read fresh from pi-subagents' own
+  Install facts are cached per package root; the switch answer is read fresh from pi-subagents' own
   config (`<agentDir>/extensions/subagent/config.json`). Nothing is written, ever.
 - `session_start` now *advises* instead of blocking: when the session is unattended (`PI_AUTO_HANDOFF=auto`
   or a pi-auto boot session) or a handoff already happened in this project, exactly one notification is
   shown per process and appended to `state/agent-handoff/pi-subagents-bridge.log` — "install predates
-  #3383, do not hand off unattended with background subagents" or "supported, but the policy is still
-  `ask`, paste this snippet". The old hard precondition (`handoffAutoReadiness`) is gone: blocking a handoff
+  #3383, do not hand off unattended with background subagents" or "supported, but the switch is still
+  unanswered, paste this snippet". The old hard precondition (`handoffAutoReadiness`) is gone: blocking a handoff
   on a file this package does not own was the same coupling as patching it.
 - `agent-handoff.json` `switchPolicy` is deprecated (hint only): it no longer feeds any environment or any
   other package, it only sets the suggested value in that snippet, so old files are not silently ignored.

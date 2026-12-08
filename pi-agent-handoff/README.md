@@ -82,9 +82,9 @@ skill, so agents in any project find it without being told.
 | `minBriefChars` | `40` | Lower bound for a brief; the upper bound is 32 KiB. |
 
 The `switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer` fields of older config files are
-**deprecated and have no effect on switching**: that policy belongs to `pi-subagents` now. They are still
-parsed, and only used as the *suggested* values in the session-start snippet described below (so an old
-file keeps steering what you are advised to configure, instead of being silently ignored).
+**deprecated and have no effect on switching**: that answer belongs to `pi-subagents` now. They are still
+parsed so an old file does not start erroring, but only the two timeout fields steer the *suggested*
+snippet described below (`switchPolicy` is dropped — upstream has no such key, see the note further down).
 
 ## The `pi-subagents` bridge
 
@@ -94,8 +94,11 @@ timeout, so in TUI an unattended switch — exactly what a handoff is — would 
 
 That decision is `pi-subagents`' own: upstream
 [nicobailon/pi-subagents#3383](https://github.com/nicobailon/pi-subagents/pull/3383) added
-`sessionSwitch.policy` / `promptTimeoutMs` / `timeoutAnswer` (merged 2026-11-27, in releases after
-0.90.0). **Requirement: a `pi-subagents` version new enough to include #3383** — check the version in the
+`sessionSwitch.promptTimeoutMs` / `sessionSwitch.timeoutAnswer` (merged 2026-11-27, in releases after
+0.90.0). **`policy` is not an upstream key**: it was dropped before the merge, and the validator accepts no
+`sessionSwitch` key but those two — writing `policy` gets the *whole* subagent config rejected, so a file
+with other fail-closed keys (`modelResponseAliases`, `checkpointBeforeDeadlineMs`, …) stops loading
+altogether. **Requirement: a `pi-subagents` version new enough to include #3383** — check the version in the
 installed `pi-subagents/package.json` (the probe reports it), and upgrade with
 `pi install npm:pi-subagents`.
 
@@ -107,17 +110,27 @@ looks at the installed `pi-subagents` once (read-only, cached for the process) a
 - **install predates #3383** — "merged upstream, not released yet; with background subagents running, do
   not hand off unattended" (the switch select has no timeout there). Wait for the release, or keep a human
   at the TUI for the swap.
-- **#3383 present but `sessionSwitch.policy` still unset/`"ask"`** — the notification carries a
-  copy-pasteable snippet for pi-subagents' own config
+- **#3383 present but no bounded answer configured** — the notification carries a copy-pasteable snippet
+  (it uses `agent-handoff.json`'s `switchPromptTimeoutMs`, default 180000 ms; drop it to 5 s if you want an
+  unattended swap to answer almost immediately)
+  for pi-subagents' own config
   (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`, default `~/.pi/agent/extensions/subagent/config.json`):
 
   ```json
-  { "sessionSwitch": { "policy": "take", "promptTimeoutMs": 180000, "timeoutAnswer": "take" } }
+  { "sessionSwitch": { "promptTimeoutMs": 180000, "timeoutAnswer": "take" } }
   ```
 
-  `"take"` carries the work into the replacement session, `"leave"` stops it here. Nothing is written for
+  `promptTimeoutMs` is what decides it: `0`/absent leaves the select unbounded (that is the old
+  behaviour), so `timeoutAnswer` on its own answers nothing. After the deadline `"take"` carries the work
+  into the replacement session, `"leave"` stops it here, `"stay"` cancels the switch. 5000 ms = a human at
+  the TUI still sees the prompt, an unattended switch waits at most five seconds. Nothing is written for
   you — edit that file (or use pi-subagents' own settings UI) and start a new session.
-- **#3383 present and a policy is configured** — silent.
+- **#3383 present and a bounded answer configured** — silent.
+
+> **Changing `settings.packages` (or the `pi-subagents` version behind it) needs a restart of pi, not
+> `/reload`.** `/reload` re-imports extensions it already knows about; the module graph of the package that
+> is already loaded stays as it was, so the running process keeps the old copy (and the old, or missing,
+> `sessionSwitch` validation) until pi is restarted. Restart, then check `pi-subagents/package.json`.
 
 The hint is also appended to `state/agent-handoff/pi-subagents-bridge.log`. It is advice, never a gate:
 a handoff always runs (blocking on a file this package does not own is the coupling the old bundled
@@ -132,7 +145,7 @@ patcher created, and it is gone).
 - A handoff drops foreground commands and subagent bindings. Disk-backed timers and background commands
   (`pi-auto` `auto_timer` / `auto_bg`) live in the same process under the same pid, so they survive the
   swap and can still wake the replacement session; background async subagents follow the work when the
-  pi-subagents policy above says `take`. Handing off unattended with background subagents on a
+  pi-subagents `timeoutAnswer` above says `take`. Handing off unattended with background subagents on a
   `pi-subagents` that predates #3383 waits on its select forever; the session-start hint says so.
 - The tool cannot be undone: the previous session is not resumed automatically (it stays on disk and in
   `--resume`).

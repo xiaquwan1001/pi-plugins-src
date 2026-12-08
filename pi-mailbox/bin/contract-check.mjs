@@ -655,26 +655,6 @@ async function checkAutoRehydrate() {
 		for (const dir of [agentDir, stateDir, proj]) fs.mkdirSync(dir, { recursive: true });
 		const file = path.join(stateDir, `session-${process.pid}.json`);
 		const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-		fs.writeFileSync(
-			file,
-			JSON.stringify({
-				pid: process.pid,
-				cwd: proj,
-				slug: "proj",
-				sessionId: "old-session",
-				boot: true,
-				keepAlive: true,
-				rounds: 7,
-				outcome: "completed",
-				phase: "renew",
-				updatedAt: new Date().toISOString(),
-				renewCount: 3,
-				renewDate: today,
-				renewDone: ["batch-a"],
-				handoffStage: 1,
-				handoffPercent: 88,
-			}),
-		);
 		const env = {
 			...childEnvCleared,
 			PI_CODING_AGENT_DIR: agentDir,
@@ -684,63 +664,111 @@ async function checkAutoRehydrate() {
 			PI_AUTO_SKIP_DAEMON_CHECK: "1",
 			PI_AUTO_SESSION_ID: "contract-rehydrate",
 		};
-		const handlers = {};
-		const api = {
-			registerTool: () => undefined,
-			registerCommand: () => undefined,
-			on: (event, handler) => ((handlers[event] ??= []).push(handler), undefined),
-			sendUserMessage: () => undefined,
+		const auditEvents = () => {
+			try {
+				return fs
+					.readFileSync(path.join(stateDir, "audit.log"), "utf8")
+					.trim()
+					.split("\n")
+					.filter(Boolean)
+					.map((line) => JSON.parse(line));
+			} catch {
+				/* 没有审计文件就当缺证据 */
+				return [];
+			}
 		};
-		const ctx = {
-			cwd: proj,
-			mode: "tui",
-			sessionManager: { getSessionId: () => "new-session", getSessionFile: () => path.join(tmp, "s.jsonl"), getCwd: () => proj },
-			ui: { notify: () => undefined, setStatus: () => undefined },
-			isIdle: () => true,
-			getContextUsage: () => ({ tokens: null, contextWindow: 200_000, percent: null }),
+		/**
+		 * 预写状态 → 重载实例 → 发一次 `session_start(reason)` + `session_shutdown`，返回磁盘上的状态与审计 kind。
+		 * 每个 reason 用自己的实例（`freshImport` 后缀不同）、自己的状态文件与 audit.log，两次读数不互相污染。
+		 */
+		const runStart = async (reason) => {
+			fs.writeFileSync(
+				file,
+				JSON.stringify({
+					pid: process.pid,
+					cwd: proj,
+					slug: "proj",
+					sessionId: "old-session",
+					boot: true,
+					keepAlive: true,
+					rounds: 7,
+					outcome: "completed",
+					phase: "renew",
+					updatedAt: new Date().toISOString(),
+					renewCount: 3,
+					renewDate: today,
+					renewDone: ["batch-a"],
+					handoffStage: 1,
+					handoffPercent: 88,
+				}),
+			);
+			fs.rmSync(path.join(stateDir, "audit.log"), { force: true });
+			const handlers = {};
+			const api = {
+				registerTool: () => undefined,
+				registerCommand: () => undefined,
+				on: (event, handler) => ((handlers[event] ??= []).push(handler), undefined),
+				sendUserMessage: () => undefined,
+			};
+			const ctx = {
+				cwd: proj,
+				mode: "tui",
+				sessionManager: { getSessionId: () => "new-session", getSessionFile: () => path.join(tmp, "s.jsonl"), getCwd: () => proj },
+				ui: { notify: () => undefined, setStatus: () => undefined },
+				isIdle: () => true,
+				getContextUsage: () => ({ tokens: null, contextWindow: 200_000, percent: null }),
+			};
+			return withEnvAsync(env, async () => {
+				const mod = await freshImport("pi-auto/extensions/pi-auto.ts", `rehydrate-${reason}`);
+				mod.default(api);
+				for (const handler of handlers.session_start ?? []) await handler({ reason }, ctx);
+				for (const handler of handlers.session_shutdown ?? []) await handler({ reason: "shutdown" }, ctx);
+				return { state: JSON.parse(fs.readFileSync(file, "utf8")), events: auditEvents() };
+			});
 		};
-		const result = await withEnvAsync(env, async () => {
-			const mod = await freshImport("pi-auto/extensions/pi-auto.ts", "rehydrate");
-			mod.default(api);
-			for (const handler of handlers.session_start ?? []) await handler({ reason: "startup" }, ctx);
-			for (const handler of handlers.session_shutdown ?? []) await handler({ reason: "shutdown" }, ctx);
-			return JSON.parse(fs.readFileSync(file, "utf8"));
-		});
 		const keep = ["keepAlive", "renewCount", "renewDone", "handoffStage", "handoffPercent"];
-		const drift = [];
-		if (result.keepAlive !== true) drift.push(`keepAlive=${result.keepAlive}`);
-		if (result.renewCount !== 3) drift.push(`renewCount=${result.renewCount}`);
-		if (JSON.stringify(result.renewDone) !== JSON.stringify(["batch-a"])) drift.push(`renewDone=${JSON.stringify(result.renewDone)}`);
-		if (result.handoffStage !== 1) drift.push(`handoffStage=${result.handoffStage}`);
-		if (result.handoffPercent !== 88) drift.push(`handoffPercent=${result.handoffPercent}`);
-		if (result.rounds !== 0) drift.push(`rounds=${result.rounds}`);
-		// 2026-12-08：session_start 之后必须重新排程（`rearmAfterStart`，修 y700「on+reload 后不动」），
-		// 因此本夹具（keepAlive=true、无等待件）的**正确结果是 phase=idle-wait 且 idleDueAt 是合法时刻**。
-		// 判据跟着语义走：不许放宽成 `phase !== "start"` 或只比字符串 —— 去掉那次 armIdle 时必须变红。
-		if (result.phase !== "idle-wait") drift.push(`phase=${result.phase}（keepAlive 且无等待件时必须重排 idle）`);
+		/** 跨实例回灌的公共不变式：预写的字段全在、轮次归零。 */
+		const rehydrateDrift = (state) => {
+			const drift = [];
+			if (state.keepAlive !== true) drift.push(`keepAlive=${state.keepAlive}`);
+			if (state.renewCount !== 3) drift.push(`renewCount=${state.renewCount}`);
+			if (JSON.stringify(state.renewDone) !== JSON.stringify(["batch-a"])) drift.push(`renewDone=${JSON.stringify(state.renewDone)}`);
+			if (state.handoffStage !== 1) drift.push(`handoffStage=${state.handoffStage}`);
+			if (state.handoffPercent !== 88) drift.push(`handoffPercent=${state.handoffPercent}`);
+			if (state.rounds !== 0) drift.push(`rounds=${state.rounds}`);
+			return drift;
+		};
+
+		// ① 跨实例回灌（`resume`/`fork`/`reload`/`new` 才是 rearmAfterStart 的场景）：2026-12-08 起
+		// `session_start` 必须重新排程（修 y700「on+reload 后不动」）⇒ 本夹具（keepAlive=true、无等待件）的
+		// **正确结果是 phase=idle-wait**。判据跟着语义走：不许放宽成 `phase !== "start"` —— 去掉那次
+		// armIdle 时必须变红。
+		const resumed = await runStart("resume");
+		const resumeDrift = rehydrateDrift(resumed.state);
+		if (resumed.state.phase !== "idle-wait") resumeDrift.push(`phase=${resumed.state.phase}（keepAlive 且无等待件时必须重排 idle）`);
 		// `idleDueAt` 不能当证据：`clearIdle()` 在 session_shutdown 会把它抹成 null（释放句柄才是对的）。
 		// 真正只有 `armIdle()` 才会写的是审计行 `idle-armed`；`rearmAfterStart()` 自己写 `idle-rearm-after-start`。
 		// 两条都要在 ⇒ 拆掉 armIdle（只剩审计）或拆掉整段重排，都会红。
-		let kinds = [];
-		try {
-			kinds = fs
-				.readFileSync(path.join(stateDir, "audit.log"), "utf8")
-				.trim()
-				.split("\n")
-				.filter(Boolean)
-				.map((line) => JSON.parse(line).kind);
-		} catch {
-			/* 没有审计文件就当缺证据 */
-		}
 		for (const need of ["idle-armed", "idle-rearm-after-start"]) {
-			if (!kinds.includes(need)) drift.push(`缺审计 ${need}`);
+			if (!resumed.events.some((e) => e.kind === need)) resumeDrift.push(`缺审计 ${need}`);
 		}
-		if (drift.length === 0)
+		if (resumeDrift.length === 0)
 			ok(
 				id,
-				`预写 renewCount=3/renewDone/handoffStage=1/keepAlive=true → 重载后仍在；rounds=0 phase=idle-wait + 审计 idle-armed/idle-rearm-after-start（保留 ${keep.join("/")}）`,
+				`预写 renewCount=3/renewDone/handoffStage=1/keepAlive=true → 重载后仍在；resume 后 rounds=0 phase=idle-wait + 审计 idle-armed/idle-rearm-after-start（保留 ${keep.join("/")}）`,
 			);
-		else bad(id, `回灌丢字段: ${drift.join(" | ")}`);
+		else bad(id, `回灌丢字段: ${resumeDrift.join(" | ")}`);
+
+		// ② `startup`（人刚开的空会话）**只审计不排程**：谁也没在等接续，默认 keepAlive=true，但 5 分钟后
+		// 被投一条 steer 是惊吓不是帮忙。phase 必须停在 start，且不许有 `idle-armed`。
+		const started = await runStart("startup");
+		const startupDrift = rehydrateDrift(started.state);
+		if (started.state.phase !== "start") startupDrift.push(`phase=${started.state.phase}（startup 不该排 idle）`);
+		if (!started.events.some((e) => e.kind === "skip" && e.reason === "startup-rearm-skip")) startupDrift.push("缺审计 skip/startup-rearm-skip");
+		if (started.events.some((e) => e.kind === "idle-armed")) startupDrift.push("startup 不该 armIdle（默认 5 分钟后无端 steer 一轮）");
+		if (startupDrift.length === 0)
+			ok(`${id}（startup 不排程）`, "startup 回灌后 phase=start + 审计 startup-rearm-skip、无 idle-armed（人刚开的会话不许 5 分钟后被叫醒）");
+		else bad(`${id}（startup 不排程）`, startupDrift.join(" | "));
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

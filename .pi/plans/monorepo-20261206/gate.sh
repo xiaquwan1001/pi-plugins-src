@@ -29,14 +29,15 @@ SNAP="${MONOREPO_SNAPSHOT:-$HOME/backups/monorepo-20261206}"
 PKGS="pi-agent-handoff context-meter pi-file-write-guard pi-mailbox pi-auto web-search pi-wechat-gateway"
 # 12-07 整体退役的两个 session 插件（session-lock / session-follow：目录已 rm，锁与 fork 职责并入
 # pi-session-integrity）。它们不再进 PKGS —— 否则 B:path / B:pack 每轮必红，人就开始不信退出码。
-# 备份快照与历史提交仍在，A 段按「整包 deliberately_removed」处理（见 retired_pkgs()）：只报 SKIP 不报丢失。
-retired_pkgs() { # -> 快照里有、工作树里没有的包名（不写死：下次再退役一个包自动生效）
-  [ -d "$SNAP" ] || return 0
-  for f in "$SNAP"/*.files; do
-    r="$(basename "$f" .files)"
-    [ -d "$r" ] || echo "$r"
-  done
+# 备份快照与历史提交仍在，A 段按「整包 deliberately_removed」处理（见下面的 RETIRED_PKGS）：只报 SKIP 不报丢失。
+#
+# **显式常量名单，不再由「快照有 .files 且工作树没目录」动态推导**：那种推导下误删任一遍绿包也会变成 SKIP
+# 而不是 FAIL（fail-open）。名单外的包在工作树里缺目录 ⇒ A:gone 判红（2026-12-08 复核 P2-c）。
+RETIRED_PKGS="pi-session-lock pi-session-follow"
+retired_pkgs() { # -> 退役包名（常量名单；再退役一个包就在这里加一行并写理由，不许改回动态推导）
+  echo "$RETIRED_PKGS"
 }
+is_retired() { case " $RETIRED_PKGS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 # 收敛时**故意删掉**的文件（子包 CI 合并到根 CI；子包 lock 合并到根 lock）——比对时从快照里剔除
 DELIBERATELY_REMOVED='^(\.github/workflows/ci\.yml|package-lock\.json)$'
 # plugin-audit-20261207 批：为修审计问题而**故意删除/搬迁**的文件（相对包根，ERE）。只登记「快照里有、本批
@@ -63,11 +64,19 @@ INSTALLED="pi-agent-handoff context-meter pi-file-write-guard pi-mailbox pi-auto
 
 # ---------- A 完整性
 if [ -d "$SNAP" ]; then
-  # 退役包：只证明「知道少了什么」，不假装清单一致（明细见 retired_pkgs 的注释）
+  # 退役包：只证明「知道少了什么」，不假装清单一致（明细见 RETIRED_PKGS 的注释）
   for r in $(retired_pkgs); do
     skip "A:files:$r" "整包已退役（目录删除）：快照仅留作历史"
     skip "A:blob:$r"  "整包已退役（目录删除）：package.json 基线仅留作历史"
   done
+  # 名单外的包缺目录 = 真回归（FAIL）。快照是「收敛前有哪些包」的唯一清单，别让下一次误删变 SKIP。
+  gone=""
+  for f in "$SNAP"/*.files; do
+    r="$(basename "$f" .files)"
+    [ -d "$r" ] || is_retired "$r" || gone="$gone $r"
+  done
+  [ -z "$gone" ] && ok "A:gone" "快照里的包都在工作树（除显式退役的 $(echo $RETIRED_PKGS | wc -w) 个）" \
+    || bad "A:gone" "整包目录缺失但不在退役名单:$gone"
   for p in $PKGS; do
     [ -f "$SNAP/$p.files" ] || { bad "A:files:$p" "缺快照 $SNAP/$p.files"; continue; }
     # 比「文件清单」：证明收敛没丢文件（收敛当下 (blob,path) 逐条全等已由发布前复核一次性验证；之后各包正常演进）。

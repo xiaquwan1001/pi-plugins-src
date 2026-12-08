@@ -16,8 +16,9 @@
 
 **reload 之后谁接着干**（2026-12-08 起写进工具 description）：`reload_runtime` 是 `terminate: true` ——
 本轮回合到此结束，**不会再有 settle**。所以「重载完还得有人叫醒」这件事已经交给 `pi-auto`：
-只要 `auto_switch` 是 **on**，它就在 `session_start`（`reason=reload`）重新排程，会话当时空闲就直接续一轮。
-**不需要人再敲一句**；`off` 的会话照旧不会自己动。
+只要 `auto_switch` 是 **on**，它就在 `session_start`（`reason=reload`）**重排 idle**：默认 **5 分钟**后
+轻推一次、当天有界（3 次、×3 退避）——**不是立刻续一轮**。要立刻接上，让 agent 调 `auto_switch on`
+（空闲会话里它就是立即唤醒）。**不需要人再敲一句**；`off` 的会话照旧不会自己动。
 
 ```
 extensions/
@@ -96,8 +97,10 @@ docs/
 所以「`auto_switch on` + `reload_runtime`」曾经等于「许可了但没人叫」（y700，2026-12-08：resumed 之后零事件）。
 
 现在由 pi-auto 的 `rearmAfterStart` 在 `session_start` 收尾：开关还开着且没有等待件就重新排 idle，
-**会话当时空闲的话直接续一轮**（`auto_switch on` 在空闲会话里本身就是立即唤醒）。
-所以本包的工具文案与返回文本都写明「本轮到此结束；重载后 pi-auto 重排，不需要人再敲一句」——
+到点（默认 5 分钟）才轻推一次、当天有界；**要立刻接上得显式 `auto_switch on`**（它在空闲会话里
+本身就是立即唤醒）。
+所以本包的工具文案与返回文本都写明「本轮到此结束；重载后 pi-auto 重排 idle（默认 5 分钟后轻推、
+当天有界；要立刻接上就 `auto_switch on`），不需要人再敲一句」——
 读者不该再以为 reload 之后必须人肉叫醒。
 
 ## 已知限制

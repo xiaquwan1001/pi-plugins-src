@@ -41,6 +41,13 @@ export type SubagentsSupport = {
 
 /** `sessionSwitch` as a config key, not the unrelated `sessionSwitchGuard` symbol in the bundle. */
 const SUPPORT_PATTERN = /sessionSwitch(?![A-Za-z])/;
+/**
+ * A copy that *dereferences* `sessionSwitch.policy` honours that key. Upstream 7db673d4 validates the section
+ * key by key and rejects everything but `promptTimeoutMs` / `timeoutAnswer`, so the `policy` it still carries
+ * in its defaults object is a mention, not support: reading the key is the only thing a fork that answers
+ * through `policy` has to do.
+ */
+const POLICY_KEY_PATTERN = /sessionSwitch\??\.policy(?![A-Za-z])/;
 const PROBE_FILES = ["src/extension/config.ts", "src/extension/config.js"];
 const CONFIG_SUFFIX = ["extensions", "subagent", "config.json"];
 
@@ -128,49 +135,60 @@ function candidatePackageJsons(agentDir: string): string[] {
 }
 
 /** Support scan over the config sources pi-subagents ships (source and compiled); bundle only as a fallback. */
-function scanForSessionSwitch(root: string): boolean {
-	const sources = PROBE_FILES.map((rel) => path.join(root, rel));
-	for (const file of sources) {
+function scanInstall(root: string): { supportsSessionSwitch: boolean; honoursPolicyKey: boolean } {
+	const found = { supportsSessionSwitch: false, honoursPolicyKey: false };
+	const note = (text: string) => {
+		if (SUPPORT_PATTERN.test(text)) found.supportsSessionSwitch = true;
+		if (POLICY_KEY_PATTERN.test(text)) found.honoursPolicyKey = true;
+	};
+	for (const rel of PROBE_FILES) {
 		try {
-			if (SUPPORT_PATTERN.test(fs.readFileSync(file, "utf8"))) return true;
+			note(fs.readFileSync(path.join(root, rel), "utf8"));
 		} catch {
 			/* absent in a bundle-only install */
 		}
 	}
+	if (found.supportsSessionSwitch) return found;
 	const bundleDir = path.join(root, "bundle");
 	let names: string[] = [];
 	try {
 		names = fs.readdirSync(bundleDir).filter((name) => name.endsWith(".js"));
 	} catch {
-		return false;
+		return found;
 	}
 	for (const name of names) {
 		try {
-			if (SUPPORT_PATTERN.test(fs.readFileSync(path.join(bundleDir, name), "utf8"))) return true;
+			note(fs.readFileSync(path.join(bundleDir, name), "utf8"));
 		} catch {
 			/* unreadable chunk: ignore */
 		}
 	}
-	return false;
+	return found;
 }
 
 /** Install facts, cached per package root: the filesystem layout does not change under a running session. */
-const installCache = new Map<string, { found: boolean; version?: string; supportsSessionSwitch: boolean }>();
+const installCache = new Map<
+	string,
+	{ found: boolean; version?: string; supportsSessionSwitch: boolean; honoursPolicyKey: boolean }
+>();
 
 function probeInstall(packageJsonPath: string) {
 	const cached = installCache.get(packageJsonPath);
 	if (cached) return cached;
-	let result: { found: boolean; version?: string; supportsSessionSwitch: boolean } = {
+	let result: { found: boolean; version?: string; supportsSessionSwitch: boolean; honoursPolicyKey: boolean } = {
 		found: false,
 		supportsSessionSwitch: false,
+		honoursPolicyKey: false,
 	};
 	try {
 		const pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as { name?: unknown; version?: unknown };
 		if (pkg.name === "pi-subagents") {
+			const { supportsSessionSwitch, honoursPolicyKey } = scanInstall(path.dirname(packageJsonPath));
 			result = {
 				found: true,
 				version: typeof pkg.version === "string" ? pkg.version : undefined,
-				supportsSessionSwitch: scanForSessionSwitch(path.dirname(packageJsonPath)),
+				supportsSessionSwitch,
+				honoursPolicyKey,
 			};
 		}
 	} catch {
@@ -183,11 +201,13 @@ function probeInstall(packageJsonPath: string) {
 /**
  * The answer pi-subagents derives from its own config, read fresh (that file is what the user edits).
  *
- * `promptTimeoutMs` is the key that decides it: `0`/absent keeps the old unbounded select, so the
- * `timeoutAnswer` alone is not an answer. `policy` is read only for a fork that still ships the key the
- * original PR proposed; upstream 7db673d4 rejects an unknown `sessionSwitch` key, so it never coexists.
+ * `promptTimeoutMs` is the key that decides it: `0`/absent keeps the old unbounded select, so
+ * `timeoutAnswer` alone is not an answer, and neither is a `timeoutAnswer` upstream would reject. `policy`
+ * counts only on an install that *dereferences* the key: upstream 7db673d4 rejects any other `sessionSwitch`
+ * key, so a config carrying `policy` next to its fail-closed keys is thrown away whole (that is the
+ * `needs-config` case, not an answer).
  */
-function readConfiguredAnswer(configPath: string): string | undefined {
+function readConfiguredAnswer(configPath: string, honoursPolicyKey: boolean): string | undefined {
 	try {
 		const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
 		const switchConfig = raw?.sessionSwitch;
@@ -195,11 +215,14 @@ function readConfiguredAnswer(configPath: string): string | undefined {
 		const section = switchConfig as Record<string, unknown>;
 		const normalize = (value: unknown) =>
 			typeof value === "string" && value.trim() ? value.trim().toLowerCase() : undefined;
-		const policy = normalize(section.policy);
-		if (policy) return policy;
+		if (honoursPolicyKey) {
+			const policy = normalize(section.policy);
+			if (policy) return policy;
+		}
 		const timeout = section.promptTimeoutMs;
 		if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout <= 0) return undefined;
-		return normalize(section.timeoutAnswer);
+		const answer = normalize(section.timeoutAnswer);
+		return answer === "take" || answer === "leave" || answer === "stay" ? answer : undefined;
 	} catch {
 		return undefined;
 	}
@@ -225,7 +248,7 @@ export function detectSubagentsSupport(
 			version: install.version,
 			supportsSessionSwitch: install.supportsSessionSwitch,
 			configPath,
-			configuredPolicy: readConfiguredAnswer(configPath),
+			configuredPolicy: readConfiguredAnswer(configPath, install.honoursPolicyKey),
 		};
 	}
 	return { found: false, supportsSessionSwitch: false, configPath };

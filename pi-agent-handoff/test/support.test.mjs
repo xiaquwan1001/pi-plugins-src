@@ -15,6 +15,16 @@ import {
 
 const GUARD = "export function createSessionSwitchGuard(deps) { return deps; }\n";
 const OPTION = 'export const DEFAULTS = { sessionSwitch: { policy: "ask", promptTimeoutMs: 0, timeoutAnswer: "take" } };\n';
+// What upstream 7db673d4 actually ships: the section is validated key by key and everything but these two
+// throws. `policy` in the defaults above is a mention, so it must not be mistaken for support.
+const VALIDATOR =
+	'export function validateSessionSwitchConfig(value) {\n' +
+	'\tfor (const key of Object.keys(value)) {\n' +
+	'\t\tif (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error("config.sessionSwitch." + key + " is not supported");\n' +
+	'\t}\n' +
+	'}\n';
+// A fork that still honours #3383's first revision: it dereferences the key, so `policy` is an answer there.
+const POLICY_FORK = 'export function resolveSessionSwitch(config) { return config.sessionSwitch?.policy ?? "ask"; }\n';
 
 function fixture({ version = "0.90.0", configSource = GUARD, bundle } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "pi-agent-handoff-support-"));
@@ -98,16 +108,16 @@ test("bundle-only installs are detected through their chunks", () => {
 });
 
 test("configuredPolicy is read from pi-subagents' own config, fresh on every probe", () => {
-	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION });
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION + VALIDATOR });
 	const configFile = subagentsConfigPath(f.agentDir);
+	const answer = () =>
+		detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy;
 	try {
 		mkdirSync(join(f.agentDir, "extensions", "subagent"), { recursive: true });
+		// The regression this guards: the config *has* a policy, the loaded install rejects the key ⇒ the whole
+		// config is thrown away (fail-closed) and the select waits again. That is needs-config, not an answer.
 		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { policy: "TAKE" } }));
-		assert.equal(
-			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy,
-			"take",
-			"normalized, so the caller can compare against \"ask\"",
-		);
+		assert.equal(answer(), undefined, "configured but ineffective: the install never reads `policy`");
 
 		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 1000 } }));
 		assert.equal(
@@ -145,6 +155,25 @@ test("the shipped shape (`promptTimeoutMs` + `timeoutAnswer`) counts as an answe
 
 		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "LEAVE" } }));
 		assert.equal(answer(), "leave", "normalized like `policy`");
+
+		// Upstream's validator accepts these three spellings only; anything else makes it refuse the file.
+		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "ask" } }));
+		assert.equal(answer(), undefined, "`ask` is not one of the answers upstream accepts");
+	} finally {
+		f.cleanup();
+	}
+});
+
+test("`policy` is an answer only on a fork that dereferences the key", () => {
+	const f = fixture({ version: "0.91.0", configSource: GUARD + POLICY_FORK });
+	try {
+		mkdirSync(join(f.agentDir, "extensions", "subagent"), { recursive: true });
+		writeFileSync(subagentsConfigPath(f.agentDir), JSON.stringify({ sessionSwitch: { policy: "TAKE" } }));
+		assert.equal(
+			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy,
+			"take",
+			"normalized, so the caller can compare against \"ask\"",
+		);
 	} finally {
 		f.cleanup();
 	}

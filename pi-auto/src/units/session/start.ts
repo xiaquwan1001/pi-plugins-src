@@ -5,6 +5,8 @@
  * （这一轮**到此结束**、不会再有 settle），`auto_switch on` 又只改 keepAlive 不改句柄 ⇒
  * 「on + /reload」在旧实现里等于「许可了但没人叫」（y700，2026-12-08：resumed 之后零事件）。
  * 换实例（`/reload`、`/new`、resume、交棒 fork）后由入口在等待件对齐之后调这里补一次排程。
+ * `startup`（人刚开的会话）**故意不排**：新开的空会话里谁也没在等接续，闲置 5 分钟就被投一条
+ * steer 消息是惊吓不是帮忙（fixture 也默认 keepAlive=true）——只留 `startup-rearm-skip` 审计。
  *
  * 口径与 settle 完全一致（别在这里另立一套）：
  *   - 开关关着 ⇒ 只留审计（`skip reason=off-after-start`）；
@@ -22,11 +24,18 @@ export interface StartEvent {
 	reason: string;
 }
 
+/** 只有「换了个实例、上一条线索还在」的启动才重排；`startup` 不在里面（见文件头）。 */
+const REARM_REASONS: readonly string[] = ["reload", "new", "resume", "fork"];
+
 export function rearmAfterStart(rt: SessionRuntime, event: StartEvent, ctx: ExtensionContext): void {
 	// 先作废旧句柄：换实例后旧 idle 定时器指向的是上一份闭包，重复排会让会话被叫两次
 	rt.clearIdle();
 	const now = rt.state;
 	if (!now) return;
+	if (!REARM_REASONS.includes(event.reason)) {
+		audit({ kind: "skip", reason: "startup-rearm-skip", startReason: event.reason, cwd: now.cwd, rounds: now.rounds });
+		return;
+	}
 	if (!now.keepAlive) {
 		audit({ kind: "skip", reason: "off-after-start", cwd: now.cwd, rounds: now.rounds });
 		return;

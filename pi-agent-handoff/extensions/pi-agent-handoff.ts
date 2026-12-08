@@ -32,8 +32,9 @@
  *
  * `pi-subagents` bridge (read-only): its session switch guard pops a TUI select ("Stay here / Switch and
  * take the work / Switch and leave the work here") whenever background subagent work exists, and TUI has
- * no timeout, so an unattended handoff would block forever. That policy is pi-subagents' own now
- * (`sessionSwitch.policy` / `promptTimeoutMs` / `timeoutAnswer`, upstream #3383). This extension no longer
+ * no timeout, so an unattended handoff would block forever. That answer is pi-subagents' own now
+ * (`sessionSwitch.promptTimeoutMs` / `timeoutAnswer`, upstream #3383 — `policy` was dropped before the merge
+ * and is rejected). This extension no longer
  * patches anyone's install and no longer writes switch env vars: `extensions/pi-subagents-support.ts`
  * looks at the installed copy and, at session start, prints what to configure.
  *
