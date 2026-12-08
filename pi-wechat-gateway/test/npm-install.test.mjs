@@ -51,6 +51,19 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 			process.stderr.write(`[npm-install.test] 用了降级路径：${how}\n`);
 		}
 		const bin = join(prefix, "node_modules", ".bin", "pi-wechat-gateway");
+		// 工作区内部包（`mcp-stdio-server`）还没发布：`npm install --offline` 装不到它，降级路径也不会带。
+		// 按 npm 的布局把仓库里的同名 workspace 目录链接进临时前缀（`node_modules/<name> -> <repo>/../<name>`），
+		// 断言一条不改 —— 验的仍是「入口能在 node_modules 里跑起来」。
+		const declared = Object.keys(JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).dependencies ?? {});
+		const linked = [];
+		for (const name of declared) {
+			const source = join(dirname(repo), name);
+			if (!existsSync(join(source, "package.json"))) continue; // 已发布的依赖由 npm 自己装
+			mkdirSync(join(prefix, "node_modules"), { recursive: true });
+			symlinkSync(source, join(prefix, "node_modules", name));
+			linked.push(name);
+		}
+		assert.deepEqual(linked, ["mcp-stdio-server"], "工作区内部依赖目前只有 mcp-stdio-server；声明变了这里要跟着改（否则链接逻辑会默默漏包）");
 		assert.equal(existsSync(bin), true, `没有 bin 链接（${how}）`);
 		const pkg = JSON.parse(readFileSync(join(prefix, "node_modules", "pi-wechat-gateway", "package.json"), "utf8"));
 		assert.equal(pkg.bin["pi-wechat-gateway"], "bin/pi-wechat-gateway.mjs", "bin 必须指向包装器，不能是 .ts（Node 拒绝剥离 node_modules 下的 .ts）");

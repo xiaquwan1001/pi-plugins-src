@@ -29,6 +29,10 @@ loginctl enable-linger $USER      # 开机即起 user manager，不随 logout �
 
 排障一行：`systemctl --user status pi-wechat-gateway` / `journalctl --user -u pi-wechat-gateway -n 50`。
 
+**发布顺序**：MCP 子命令的协议骨架来自工作区内部包 `mcp-stdio-server`（`dependencies` 里精确 pin）。
+发布时必须**先发 `mcp-stdio-server`、再发本包**；直接 `npm publish` 本包会让安装态下 `pi-wechat-gateway mcp`
+崩在 `Cannot find package 'mcp-stdio-server'`（CLI 其余子命令不受影响）。本批不发布、不 bump 版本。
+
 不装 systemd 也行：`pi-wechat-gateway run` 前台跑（一个账号只能有一个长轮询）；`install` 在没有可用
 systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，不会留下起不来的单元。
 
@@ -80,8 +84,9 @@ pi-wechat-gateway install | uninstall | run | help
 
 ## MCP server（stdio）
 
-`pi-wechat-gateway mcp` 起一个 stdio MCP server（协议照 `@earendil-works/pi-mcp` 客户端实现，零新增依赖）：
-stdout 只有换行分隔的 JSON-RPC 2.0，诊断一律进 stderr。它与 daemon 是**同一 `stateDir` 的两个进程，只通过文件协作**
+`pi-wechat-gateway mcp` 起一个 stdio MCP server（协议照 `@earendil-works/pi-mcp` 客户端实现；换行分帧 /
+错误码 / `initialize`·`tools/list`·`tools/call` 分发走工作区内部包 `mcp-stdio-server`，本包只留工具表与
+`callTool`）：stdout 只有换行分隔的 JSON-RPC 2.0，诊断一律进 stderr。它与 daemon 是**同一 `stateDir` 的两个进程，只通过文件协作**
 （发送 = 落 outbox；拉取 = rename 队列文件），互不 import 运行时状态。
 
 | 工具 | 参数 | 作用 |

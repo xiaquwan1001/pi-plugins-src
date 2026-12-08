@@ -192,6 +192,11 @@ node bin/websearch.mjs fetch https://blocked.example.com --provider browser
 node bin/websearch.mjs default auto
 ```
 
+**Publish order**: the MCP server's protocol skeleton comes from the workspace package `mcp-stdio-server`
+(pinned exactly in `dependencies`). Publish `mcp-stdio-server` **before** this package — publishing this one
+first makes the installed `pi-web-search-mcp` bin fail with `Cannot find package 'mcp-stdio-server'`
+(`websearch` itself is unaffected). This batch does not publish or bump versions.
+
 Exit codes are the same across this package's binaries:
 
 | code | meaning |
@@ -205,9 +210,10 @@ Exit codes are the same across this package's binaries:
 ### MCP stdio server
 
 The same three tools are also an MCP server (`mcp-server.mjs`, bin `pi-web-search-mcp`), for
-clients that speak MCP instead of loading a pi extension. It uses the newline-delimited
-JSON-RPC framing and the `initialize` / `tools/list` / `tools/call` subset of MCP; parameters,
-defaults and error text come from the same `tools.ts` as the extension.
+clients that speak MCP instead of loading a pi extension. Framing, error codes and the
+`initialize` / `tools/list` / `tools/call` dispatch come from the workspace package `mcp-stdio-server`;
+this file only holds the tools table, `callTool` and the server identity. Parameters, defaults and
+error text come from the same `tools.ts` as the extension.
 
 ```json
 {

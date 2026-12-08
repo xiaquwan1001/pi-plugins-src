@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### 行为变化
+
+- `tools/call` 的 `arguments` 不是对象时回 `-32602`（原来按 `{}` 处理）；分发改为并行、stdin 结束后等完
+  在途请求再退出（骨架行为）。
+- **发布顺序**：先发 `mcp-stdio-server`、再发本包（否则安装态 `mcp` 子命令起不来，其余子命令不受影响）。
+
+### 内部
+
+- **MCP stdio 骨架抽到 `mcp-stdio-server`（审计 §2.6 / PLAN D5.2）**：`src/mcp.ts` 不再自己写换行分帧、
+  JSON-RPC 错误码表和 `initialize`/`ping`/`tools/list`/`tools/call` 分发，只留工具表 `MCP_TOOLS`、`callTool`
+  与 serverInfo；协议版本常量仍在本文件（C18 靠正则读它与已装 pi-mcp 对拍）。新增依赖
+  `mcp-stdio-server: 0.1.0`（工作区内部包）。`handleRequest()` 变 async（只影响调用方 await），断言未改。
+
 - **删除 `mailbox` 投递模式（入站收敛到唯一一条队列）**：`src/mailbox.ts` 整文件删除（`deliverInbox` /
   `writePending` / `drainPending` / `findPidForSlug`），`src/deliver.ts` 只剩 `inbox-queue` 一条落点，
   `drainDelivered` 与 `pending/` 补投路径一并移除。理由：线上自 2026-12-06 起一直跑

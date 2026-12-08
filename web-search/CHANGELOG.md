@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### 行为变化
+
+- 未知工具从 `-32602` 改成 `isError` 结果（与 wechat 网关同一口径，客户端不会当协议故障重连）；
+  `arguments` 不是对象仍回 `-32602`；stdin 结束后等完在途请求再退出（骨架行为）。
+- **发布顺序**：先发 `mcp-stdio-server`、再发本包（否则安装态 `pi-web-search-mcp` 起不来；`websearch` 不受影响）。
+
+### 内部
+
+- **MCP stdio 骨架抽到 `mcp-stdio-server`（审计 §2.6 / PLAN D5.2）**：`mcp-server.mjs` 不再自己写换行分帧、
+  JSON-RPC 错误码表与 `initialize`/`ping`/`tools/list`/`tools/call` 分发，只留工具表、`callTool` 与 serverInfo；
+  协议版本常量仍在本文件（C18 用它跟已装 pi-mcp 对拍）。新增依赖 `mcp-stdio-server: 0.1.0`（工作区内部包）。
+
 - **内部 specifier 改 `.ts`（审计 §2.1）**：`client.ts` / `index.ts` / `providers.ts` / `tools.ts` 的 10 处
   `from "./x.js"` 改成 `./x.ts`（源码即发布物，不再靠 `.js`→`.ts` 的测试期解析钩子）；删掉
   `test/ts-resolve.mjs` 与测试脚本里的 `--import`。`bin/jiti.mjs` 只 `require.resolve("jiti")`，

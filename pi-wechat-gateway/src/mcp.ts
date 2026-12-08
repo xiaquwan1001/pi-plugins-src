@@ -1,23 +1,21 @@
 /**
  * stdio MCP server（子命令 `pi-wechat-gateway mcp`）：把网关的两条文件通道暴露成 MCP 工具。
  *
- * 协议按 pi 客户端（`@earendil-works/pi-mcp@1.8.0`）的实现对齐，零新增依赖：
- *   - stdio 分帧 = **换行分隔的 JSON-RPC 2.0**（`dist/transports/lines.js`：按 `\n` 切、容忍 `\r`），
- *     不是 LSP 的 `Content-Length` 头；
- *   - 握手是 `initialize` → 结果必须是 `{ protocolVersion, capabilities, serverInfo{name,version} }`，
- *     且 `protocolVersion` 必须落在客户端的 `SUPPORTED_PROTOCOL_VERSIONS` 里
- *     （`dist/protocol/types.js`：2025-11-25 / 2025-06-18 / 2025-03-26 / 2024-11-05），随后客户端发
- *     `notifications/initialized`；
- *   - `tools/list` 每项 `{ name, description, inputSchema }`；`tools/call` 结果 `{ content: [{type:"text",text}] }`
- *     （`content` 缺失/非数组会被客户端判为 Invalid MCP tools/call result）；
- *   - 客户端的 `ping` 要答 `{}`。
+ * 骨架（换行分帧 / JSON-RPC 错误码表 / `initialize`·`ping`·`tools/list`·`tools/call` 分发）在内部包
+ * `mcp-stdio-server`；本文件只留网关自己的东西：工具表（`MCP_TOOLS`）、`callTool` 派发、serverInfo，
+ * 以及协议版本常量。
+ *
+ * 协议版本常量为什么仍在本文件：它是 MCP 客户端（`@earendil-works/pi-mcp@1.8.0`）的事实 —— 握手回的版本
+ * 必须是客户端 `SUPPORTED_PROTOCOL_VERSIONS` 里的一员（`dist/protocol/types.js`），而
+ * `pi-mailbox/bin/contract-check.mjs` 的 C18 用正则读本文件的 `export const SUPPORTED_PROTOCOL_VERSIONS`
+ * 与已装 pi-mcp 逐字对拍。**不要改名/改序**；也不要搬进共享骨架（骨架零宿主依赖，standalone bin 里宿主
+ * 包不可假定存在 —— 版本是调用方传进去的参数）。
  *
  * 与 daemon 的协作**只通过文件**：发送 = 往 `<stateDir>/outbox` 落一个 JSON（daemon 是唯一发送者）；
  * 拉取 = 把 `<stateDir>/inbox-queue/<slug>/*.json` 原子 rename 进 `inbox-queue-read/`。
  * 本文件不 import 网关的运行时状态（无长轮询、无内存态），两个进程可以各自重启。
  */
 import fs from "node:fs";
-import { StringDecoder } from "node:string_decoder";
 
 import { gwPaths, loadConfig, type GatewayConfig } from "./config.ts";
 import { claimQueuedInbound, listQueuedInbound } from "./deliver.ts";
@@ -39,15 +37,11 @@ const SERVER_NAME = "pi-wechat-gateway";
 const SERVER_INSTRUCTIONS =
 	"微信网关：wechat_send 把消息发到用户微信，wechat_pull 拉取入站队列（拉走即标记已读），wechat_status 看服务/队列/凭据状态。";
 
-const JSON_RPC_PARSE_ERROR = -32700;
-const JSON_RPC_INVALID_REQUEST = -32600;
-const JSON_RPC_METHOD_NOT_FOUND = -32601;
-const JSON_RPC_INVALID_PARAMS = -32602;
-
-export type JsonRpcId = string | number | null;
-export type McpRequest = { jsonrpc?: string; id?: JsonRpcId; method?: string; params?: Record<string, unknown> };
-export type McpResponse = { jsonrpc: "2.0"; id: JsonRpcId; result?: unknown; error?: { code: number; message: string } };
+export type McpRequest = { jsonrpc?: "2.0"; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 export type McpContext = { cfg: GatewayConfig; now: () => Date };
+
+/** 共享骨架（`mcp-stdio-server`）的配置形状：类型从本包自己的 index.mjs JSDoc 推出来，不手抄。 */
+type StdioServerOptions = Parameters<typeof import("mcp-stdio-server").createRequestHandler>[0];
 
 const pkgVersion = (): string => {
 	try {
@@ -176,76 +170,39 @@ export function callTool(name: string, args: Record<string, unknown>, ctx: McpCo
 	}
 }
 
-/** 一条 JSON-RPC 消息 → 一条响应（通知返回 null）。纯函数，测试直接调。 */
-export function handleRequest(msg: McpRequest, ctx: McpContext): McpResponse | null {
-	const id = msg.id ?? null;
-	const method = String(msg.method ?? "");
-	const params = msg.params ?? {};
-	const reply = (result: unknown): McpResponse => ({ jsonrpc: "2.0", id, result });
-	const fail = (code: number, message: string): McpResponse => ({ jsonrpc: "2.0", id, error: { code, message } });
+/** 默认诊断通路：stderr（stdout 归协议）。 */
+const stderrLog = (message: string): void => {
+	process.stderr.write(`${message}\n`);
+};
 
-	if (!method) return id === null ? null : fail(JSON_RPC_INVALID_REQUEST, "缺少 method");
+/**
+ * 本 server 交给共享骨架的配置（工具表 / callTool / serverInfo / 协议版本）。
+ *
+ * 值与行为都在本文件里，骨架只做分发；`ctx` 在闭包里绑定，所以每个 ctx 一份配置。
+ */
+const serverOptions = (ctx: McpContext, log: (message: string) => void = stderrLog): StdioServerOptions => ({
+	serverInfo: { name: SERVER_NAME, version: pkgVersion() },
+	protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+	tools: MCP_TOOLS,
+	instructions: SERVER_INSTRUCTIONS,
+	callTool: (name, args) => callTool(name, args, ctx),
+	log,
+});
 
-	if (method === "initialize") {
-		const asked = String(params.protocolVersion ?? "");
-		return reply({
-			protocolVersion: (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(asked) ? asked : LATEST_PROTOCOL_VERSION,
-			capabilities: { tools: {} },
-			serverInfo: { name: SERVER_NAME, version: pkgVersion() },
-			instructions: SERVER_INSTRUCTIONS,
-		});
-	}
-	if (method === "ping") return reply({});
-	if (method === "tools/list") return reply({ tools: MCP_TOOLS });
-	if (method === "tools/call") {
-		const name = String(params.name ?? "");
-		if (!name) return fail(JSON_RPC_INVALID_PARAMS, "tools/call 缺少 name");
-		const args = (params.arguments ?? {}) as Record<string, unknown>;
-		return reply(callTool(name, args, ctx));
-	}
-
-	// 通知（无 id）：initialized / cancelled 之类，不需要回包
-	if (id === null) return null;
-	return fail(JSON_RPC_METHOD_NOT_FOUND, `不支持的方法：${method}`);
+/** 一条 JSON-RPC 消息 → 一条响应（通知返回 null）。测试直接调；stdio 循环走 `serveMcp`。 */
+export async function handleRequest(msg: McpRequest, ctx: McpContext) {
+	// 骨架是工作区内部包，用动态 import：CLI 的其余子命令（status/send/…）不该因为 MCP 这条通路的依赖
+	// 缺席就整体崩（test/npm-install.test.mjs 走真实 tarball 安装，那里只有一个包）。
+	const { createRequestHandler } = await import("mcp-stdio-server");
+	return createRequestHandler(serverOptions(ctx))(msg);
 }
 
-/** stdio 主循环：按换行读 stdin、按换行写 stdout。stdout 上除了 JSON-RPC 一个字都不能有。 */
+/** stdio 主循环：骨架在 `mcp-stdio-server`（换行分帧、错误码、分发），这里只启动它并报一行状态。 */
 export async function serveMcp(opts: { cfg?: GatewayConfig; input?: NodeJS.ReadableStream; output?: NodeJS.WritableStream } = {}): Promise<void> {
 	const cfg = opts.cfg ?? loadConfig();
-	const input = opts.input ?? process.stdin;
-	const output = opts.output ?? process.stdout;
-	const ctx: McpContext = { cfg, now: () => new Date() };
-	process.stderr.write(`pi-wechat-gateway mcp: state=${cfg.stateDir}\n`);
-
-	let buffer = "";
-	// decoder 而不是 String(chunk)：一个汉字可能被切成两个 chunk，直接 toString 会得到两个替换符
-	const decoder = new StringDecoder("utf8");
-	const handleLine = (line: string): void => {
-		if (!line.trim()) return;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(line);
-		} catch (error) {
-			output.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: JSON_RPC_PARSE_ERROR, message: `JSON 解析失败：${String(error)}` } })}\n`);
-			return;
-		}
-		if (Array.isArray(parsed) || typeof parsed !== "object" || parsed === null) {
-			output.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: JSON_RPC_INVALID_REQUEST, message: "只接受单条 JSON-RPC 对象" } })}\n`);
-			return;
-		}
-		const response = handleRequest(parsed as McpRequest, ctx);
-		if (response) output.write(`${JSON.stringify(response)}\n`);
-	};
-
-	for await (const chunk of input) {
-		buffer += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-		for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-			const line = buffer.slice(0, at).replace(/\r$/, "");
-			buffer = buffer.slice(at + 1);
-			handleLine(line);
-		}
-	}
-	buffer += decoder.end();
-	// 关闭时残留的半条消息按解析失败处理：静默丢弃会让客户端一直等
-	if (buffer.trim()) handleLine(buffer);
+	const log = stderrLog;
+	// 状态这一行是运维/排障唯一的「起没起来」证据（MCP 客户端看不到 stderr 以外的诊断）
+	log(`pi-wechat-gateway mcp: state=${cfg.stateDir}`);
+	const { serveStdio } = await import("mcp-stdio-server");
+	await serveStdio({ ...serverOptions({ cfg, now: () => new Date() }, log), input: opts.input, output: opts.output });
 }

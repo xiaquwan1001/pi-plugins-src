@@ -29,6 +29,7 @@ function startServer(t, env = {}) {
 	child.stderr.on("data", (chunk) => (stderr += chunk));
 
 	const waiters = new Map();
+	const seen = [];
 	let buffer = "";
 	let exited;
 	const exit = new Promise((resolve) => (exited = resolve));
@@ -41,6 +42,7 @@ function startServer(t, env = {}) {
 			buffer = buffer.slice(newline + 1);
 			if (!line.trim()) continue;
 			const message = JSON.parse(line);
+			seen.push(message);
 			const waiter = waiters.get(message.id);
 			if (waiter) {
 				waiters.delete(message.id);
@@ -71,8 +73,20 @@ function startServer(t, env = {}) {
 			child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
 		});
 	const notify = (method, params) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+	/** Wait for a frame the id-keyed `send()` cannot see (id-null protocol errors). */
+	const waitFor = (predicate) =>
+		new Promise((resolve, reject) => {
+			const deadline = Date.now() + 30_000;
+			const poll = () => {
+				const hit = seen.find(predicate);
+				if (hit) resolve(hit);
+				else if (Date.now() > deadline) reject(new Error(`timeout waiting for frame; stderr: ${stderr}`));
+				else setTimeout(poll, 10);
+			};
+			poll();
+		});
 
-	return { child, send, notify, stderr: () => stderr, exit };
+	return { child, send, notify, waitFor, stderr: () => stderr, exit };
 }
 
 async function connected(t, env) {
@@ -152,6 +166,24 @@ test("tools/call web_search 走假 curl：解析出命中并回 structuredConten
 	assert.equal(call.result.structuredContent.provider, "firecrawl");
 	assert.equal(call.result.structuredContent.results[0].url, "https://example.com/a");
 	assert.equal(call.result.structuredContent.attempts[0].ok, true);
+});
+
+test("握手与分发走共享骨架（mcp-stdio-server）：坏 JSON -32700、未知方法 -32601、未知工具是 isError", { skip: SKIP }, async (t) => {
+	const { server } = await connected(t);
+
+	const unknownMethod = await server.send("resources/list");
+	assert.equal(unknownMethod.error.code, -32601);
+
+	// 坏 JSON 的响应 id 是 null，`send()` 按 id 等不到 —— 直接写半条帧，再等 id=null 的 -32700。
+	server.child.stdin.write('{"jsonrpc":"2.0",\n');
+	const parseError = await server.waitFor((message) => message.error?.code === -32700);
+	assert.equal(parseError.id, null);
+
+	// 未知工具按 isError 结果回（与 wechat 网关同一口径），不是协议错误：客户端不会因此重连。
+	const badTool = await server.send("tools/call", { name: "web_nope", arguments: {} });
+	assert.equal(badTool.error, undefined);
+	assert.equal(badTool.result.isError, true);
+	assert.match(badTool.result.content[0].text, /^Unknown tool: web_nope\./);
 });
 
 test("tools/call web_search 真网络（AnySearch 匿名）：失败则诚实跳过", { skip: SKIP }, async (t) => {
