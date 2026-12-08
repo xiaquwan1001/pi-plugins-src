@@ -41,18 +41,24 @@ export function readJson(file) {
 }
 
 /**
- * 原子写一份 JSON：先写 `<file>.tmp` 再 rename（同目录内 rename 是原子的）。
+ * 原子写一份 JSON：先写 `<file>.<pid>.tmp` 再 rename（同目录内 rename 是原子的）。
+ * tmp 名带 pid：两个进程写同一个目标（`timers/<pid>.json` 由各自 pid 区分，但 `state.json` 这类可能被并发写）
+ * 时不再互相覆盖对方的半截文件；失败路径清掉的也是自己那一份，不会删掉别人的。
  * 任一步失败都返回 `false`，并且不留下 `.tmp`（失败路径会尽力清理）。成功返回 `true`。
+ *
+ * `mode` 可选：调用方要 0600 这类权限时传 `{ mode: 0o600 }`（不传就沿用进程 umask，别在这里硬编码）。
  *
  * @param {string} file
  * @param {unknown} value
+ * @param {{mode?: number}} [opts]
  * @returns {boolean}
  */
-export function writeJsonAtomic(file, value) {
-	const tmp = `${file}.tmp`;
+export function writeJsonAtomic(file, value, opts = {}) {
+	const tmp = `${file}.${process.pid}.tmp`;
+	const writeOpts = typeof opts.mode === "number" ? { mode: opts.mode } : undefined;
 	try {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
-		fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+		fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, writeOpts);
 		fs.renameSync(tmp, file);
 		return true;
 	} catch {
@@ -97,24 +103,74 @@ export function rotateLog(file, maxBytes = DEFAULT_LOG_MAX_BYTES) {
 export function procStart(pid = process.pid) {
 	if (!Number.isInteger(pid) || pid <= 0) return undefined;
 	try {
-		const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-		const rest = raw.slice(raw.lastIndexOf(")") + 1).trim().split(/\s+/);
-		return rest[19] || undefined;
+		return startTimeOfStat(fs.readFileSync(`/proc/${pid}/stat`, "utf8"));
 	} catch {
 		return undefined;
 	}
 }
 
 /**
+ * `/proc/<pid>/stat` 的一行 → starttime；解析不出来返回 `undefined`。
+ * @param {string} raw
+ * @returns {string | undefined}
+ */
+function startTimeOfStat(raw) {
+	const rest = raw.slice(raw.lastIndexOf(")") + 1).trim().split(/\s+/);
+	return rest[19] || undefined;
+}
+
+/**
+ * 这台机器有没有 `/proc`：starttime 判据只在 Linux 上有，其它平台只能退回 `kill(pid, 0)` 探测。
+ * @returns {boolean}
+ */
+function hasProcFs() {
+	try {
+		return fs.statSync("/proc/self/stat").isFile();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * 无 `/proc` 平台的判活：`kill(pid, 0)` 只探测存在性，`EPERM`/`EACCES` 也算活。
+ * @param {number} pid
+ * @returns {boolean}
+ */
+function killProbe(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code === "EPERM" || error?.code === "EACCES";
+	}
+}
+
+/**
  * pid 是否还活着（且不是 pid 复用）：读得到 starttime，并且给了 `start` 时与之一致。
- * 非 Linux（无 `/proc`）恒 `false` —— 调用方应把它当「无法证明存活」，不是「已死」。
+ *
+ * 失败口径（判死会让人去抢活主人、删活会话的等待件，所以只认「真的不在」）：
+ *   - `ESRCH` / `/proc/<pid>` 条目不在 ⇒ `false`；
+ *   - `EACCES` / `EPERM`（进程在，只是本 uid 读不到它的 `/proc` 项）⇒ `true`：存在性已被内核确认，
+ *     starttime 证明不了 ⇒ 给了 `start` 也按活处理；
+ *   - 没有 `/proc`（非 Linux）⇒ 退回 `kill(pid, 0)`：活着就 `true`，但**证明不了 starttime**，
+ *     所以给了 `start` 也只能按活处理。
  *
  * @param {number} pid
  * @param {string} [start] 期望的 starttime；不给就只判进程存在
  * @returns {boolean}
  */
 export function pidAlive(pid, start) {
-	const actual = procStart(pid);
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	let raw;
+	try {
+		raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+	} catch (error) {
+		const code = error?.code;
+		if (code === "EACCES" || code === "EPERM") return true;
+		if (code === "ENOENT" && !hasProcFs()) return killProbe(pid);
+		return false;
+	}
+	const actual = startTimeOfStat(raw);
 	if (!actual) return false;
 	if (start === undefined || start === null || start === "") return true;
 	return actual === start;

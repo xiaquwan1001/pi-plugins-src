@@ -23,7 +23,10 @@ function statusLine(now: AutoState, pending: { timers: number; jobs: number; nex
 	return `${bits.join("，")}，状态文件 ${statePath(now.pid)}`;
 }
 
-/** `auto_switch on` 在**空闲**会话里立刻接上一轮时的文案（这就是 agent 收到的那条消息）。 */
+/**
+ * `on` 在**空闲**会话里立刻接上一轮时的文案（这就是 agent 收到的那条消息）。
+ * `auto_switch` 工具与 `/auto on` 命令共用这一条路径，否则两条入口的「醒没醒」会不一致。
+ */
 export const IDLE_RESUME_TEXT =
 	"【pi-auto】开关已开（agent 自唤）：接着上一条线索继续；只做编排 + 复核，收工 auto_switch off。";
 
@@ -170,11 +173,18 @@ export function registerSwitch(rt: SessionRuntime): void {
 				rt.lastCleared = null;
 				const next = rt.setKeepAlive(ctx, action === "on", "command");
 				const cleared = rt.lastCleared as { timers: number; files: number } | null;
+				// 与工具分支同一口径（否则 `/auto on` 只是置位、人却以为会话已经在跑下一轮）：
+				// off 短路；on 且会话空闲才真的叫醒，回合中只置位。
+				const resumed = next.keepAlive && wakeIdleNow(rt, ctx);
 				ctx.ui?.notify?.(
 					`pi-auto：keepAlive=${next.keepAlive}` +
-						(!next.keepAlive && cleared && (cleared.timers || cleared.files)
-							? `（清场：撤 ${cleared.timers} 个计时器 / 扣 ${cleared.files} 条消息）`
-							: ""),
+						(next.keepAlive
+							? resumed
+								? "（会话空闲 ⇒ 已叫醒：上面那条「开关已开（agent 自唤）」就是新一轮）"
+								: "（回合进行中 ⇒ 只置位，这一轮 settle 时才排 idle 轻推）"
+							: cleared && (cleared.timers || cleared.files)
+								? `（清场：撤 ${cleared.timers} 个计时器 / 扣 ${cleared.files} 条消息）`
+								: ""),
 					"info",
 				);
 				return;

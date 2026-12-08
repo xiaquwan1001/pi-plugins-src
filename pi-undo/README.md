@@ -1,4 +1,4 @@
-# pi-undo
+# pi-undo-stack
 
 `/undo`（`alt+u`）是**原生 `/tree` 的快捷入口**：每按一次撤回当前分支上最后一条 user 消息，可以连按逐级往回退——顺序就是栈序，等价于在 `/tree` 里连续点「上一条」，但不用自己找节点。导航用的是**同一套原生导航**（`ctx.navigateTree`），没有任何私有的 leaf 操作。
 
@@ -6,7 +6,7 @@
 
 ## 安装
 
-本仓是 `~/pi-plugins` monorepo 的一个 workspace（目录名 `pi-undo`，包名 `pi-undo-stack`，npm 上的 `pi-undo` 属第三方、我们没有发布权限）。本机加载面是 `~/.pi/agent/settings.json` 的 `packages` 里那一行：
+本仓是 `~/pi-plugins` monorepo 的一个 workspace（包名 `pi-undo-stack`，**目录名仍为 `pi-undo`**；npm 上的 `pi-undo` 属第三方、我们没有发布权限）。本机加载面是 `~/.pi/agent/settings.json` 的 `packages` 里那一行：
 
 ```json
 "../../pi-plugins/pi-undo"

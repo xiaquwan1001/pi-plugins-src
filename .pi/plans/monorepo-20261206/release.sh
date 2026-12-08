@@ -27,15 +27,23 @@ for a in "$@"; do
   esac
 done
 
-ALL_PKGS=(pi-agent-handoff context-meter pi-file-write-guard pi-session-lock pi-session-follow pi-mailbox pi-auto web-search pi-wechat-gateway)
+# 顺序是语义：`pi-plugin-kit` 是其它包的叶子依赖，`mcp-stdio-server` 是两个 MCP server 的骨架 ⇒ 都排在消费者前，
+# 发布日志里「底先上」才可读（npm 安装时并不看发布顺序，这是给人看的）。
+ALL_PKGS=(pi-plugin-kit pi-agent-handoff context-meter pi-file-write-guard pi-session-integrity pi-mailbox pi-auto pi-undo pi-reload-queue mcp-stdio-server web-search pi-wechat-gateway)
 [ "${#PKGS[@]}" -eq 0 ] && PKGS=("${ALL_PKGS[@]}")
 
 fail=0
 note() { printf '%-4s %s\n' "$1" "$2"; }
 
 # 前置闸门
+# 干净树是 `--publish` 的硬线（发布物必须可指回一个 commit）；`--dry-run` 只是自检，多 lane 并行整改时树
+# 本来就是脏的 ⇒ 允许显式 `MONOREPO_ALLOW_DIRTY=1` 跳过，但**打一行 WARN**：读数不再代表能指回某个 commit。
 if [ -n "$(git status --porcelain)" ]; then
-  note FAIL "工作区不干净（先提交：发布物必须可指回一个 commit）"; git status --short | head -10; exit 1
+  if [ "$MODE" = "dry" ] && [ "${MONOREPO_ALLOW_DIRTY:-0}" = 1 ]; then
+    note WARN "跳过干净闸门（MONOREPO_ALLOW_DIRTY=1, dry-run）：本读数不代表能指回某个 commit"
+  else
+    note FAIL "工作区不干净（先提交：发布物必须可指回一个 commit）"; git status --short | head -10; exit 1
+  fi
 fi
 branch="$(git branch --show-current)"
 [ "$branch" = "main" ] || { note FAIL "当前分支 $branch（发布只允许在 main）"; exit 1; }

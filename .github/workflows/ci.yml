@@ -2,7 +2,7 @@ name: ci
 
 # monorepo 单一 CI：每个 workspace 跑自己的验证命令 + 跨仓契约 gate（现在能真跑，不再 SKIP）
 #   - 契约 gate 需要「兄弟目录同时在」⇒ 单仓 checkout 的旧布局只能在 CI 里 SKIP；这里 checkout 整仓即可真检。
-#   - pi-session-lock / pi-session-follow 的 e2e 需要真实 pi 二进制，CI 里按既有语义 exit 77（诚实 SKIP）。
+#   - matrix 必须与根 package.json 的 `workspaces` 完全一致（双向差集为空）：留一个已删包，那条 job 只会 `No workspaces found`。
 
 on:
   push:
@@ -41,16 +41,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { pkg: pi-agent-handoff,   cmd: validate, apt: "" }
-          - { pkg: context-meter,      cmd: validate, apt: "" }
-          - { pkg: pi-file-write-guard, cmd: check,   apt: "" }
-          - { pkg: pi-session-lock,    cmd: test,     apt: "" }
-          - { pkg: pi-session-follow,  cmd: test,     apt: "" }
-          - { pkg: pi-mailbox,         cmd: test,     apt: "" }
-          - { pkg: pi-auto,            cmd: validate, apt: "" }
-          - { pkg: pi-undo,            cmd: validate, apt: "" }
-          - { pkg: web-search,         cmd: test,     apt: "" }
-          - { pkg: pi-wechat-gateway,  cmd: validate, apt: "" }
+          - { pkg: pi-agent-handoff,     cmd: validate, apt: "" }
+          - { pkg: context-meter,        cmd: validate, apt: "" }
+          - { pkg: pi-file-write-guard,  cmd: check,    apt: "" }
+          - { pkg: pi-session-integrity, cmd: validate, apt: "" }
+          - { pkg: pi-mailbox,           cmd: test,     apt: "" }
+          - { pkg: pi-auto,              cmd: validate, apt: "" }
+          - { pkg: pi-undo,              cmd: validate, apt: "" }
+          - { pkg: web-search,           cmd: test,     apt: "" }
+          - { pkg: pi-wechat-gateway,    cmd: validate, apt: "" }
+          - { pkg: pi-reload-queue,      cmd: validate, apt: "" }
+          - { pkg: pi-plugin-kit,        cmd: validate, apt: "" }
+          - { pkg: mcp-stdio-server,     cmd: validate, apt: "" }
     env:
       TZ: Asia/Shanghai
     steps:

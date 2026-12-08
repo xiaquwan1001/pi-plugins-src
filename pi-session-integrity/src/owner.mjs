@@ -30,13 +30,22 @@ export function ownerPath(file, opts = {}) {
   return path.join(ownersDir(opts), `${sessionKey(file)}.owner.json`);
 }
 
-export function readOwner(file, opts = {}) {
-  return readJson(ownerPath(file, opts));
+/**
+ * 指针记录是不是本版认识的那一份。`OWNER_VERSION` 写进记录却没人读，升级后旧版指针就会被
+ * 当成「活主人」永远挡着新主 —— 读侧必须认版本：不认识的 `v` 一律等于「没有主人」（可接管）。
+ */
+function ownerVersionOk(owner) {
+  return Boolean(owner) && owner.v === OWNER_VERSION;
 }
 
-/** 指针是否属于一个还活着的进程（自己的指针当然算活；心跳过期 / starttime 不符 = 死主可接管）。 */
+export function readOwner(file, opts = {}) {
+  const owner = readJson(ownerPath(file, opts));
+  return ownerVersionOk(owner) ? owner : null;
+}
+
+/** 指针是否属于一个还活着的进程（自己的指针当然算活；版本不符 / 心跳过期 / starttime 不符 = 死主可接管）。 */
 export function ownerAlive(owner, opts = {}) {
-  if (!owner || typeof owner.pid !== "number") return false;
+  if (!ownerVersionOk(owner) || typeof owner.pid !== "number") return false;
   if (owner.pid === (opts.selfPid ?? process.pid)) return true;
   if (!pidAlive(owner.pid, owner.startTime)) return false;
   const age = Date.now() - Date.parse(owner.updatedAt ?? "");
@@ -87,7 +96,7 @@ export function tryClaimOwner(file, info = {}, opts = {}) {
 export function refreshOwner(file, opts = {}) {
   const target = ownerPath(file, opts);
   const current = readJson(target);
-  if (!current || (opts.token && current.token !== opts.token)) return null;
+  if (!ownerVersionOk(current) || (opts.token && current.token !== opts.token)) return null;
   const next = { ...current, updatedAt: nowIso() };
   writeJson(target, next);
   return next;

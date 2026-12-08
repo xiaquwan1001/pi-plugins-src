@@ -42,7 +42,7 @@ import {
 	normalizeKey,
 	type ReadKind,
 } from "../src/readstate.ts";
-import { replayReadState } from "../src/replay.ts";
+import { replayReadState, type SessionEntryLike } from "../src/replay.ts";
 import { analyzeShrink, analyzeSurvival, buildTruncationReason } from "../src/shape.ts";
 import { bashMutationReason, detectBashMutation } from "../src/bashgate.ts";
 
@@ -180,7 +180,8 @@ function rebuild(ctx: ExtensionContext): void {
 	table.resetOffsets();
 	table.replaceAll([]);
 	try {
-		const branch = ctx.sessionManager.getBranch() as unknown as Parameters<typeof replayReadState>[1];
+		// The host's entry type is wider than the replay needs; `SessionEntryLike` states only what is read.
+		const branch: readonly SessionEntryLike[] = ctx.sessionManager.getBranch();
 		replayReadState(table, branch, { cwd: ctx.sessionManager.getCwd() || ctx.cwd });
 	} catch (error) {
 		// A session whose entries cannot be read must not break writing; start with an empty table.
@@ -271,8 +272,9 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
-		// 2 + 3. Read-before-write and staleness.
-		const notReadOn = cfg.requireRead && isWrite && codeModeOf("not_read", cfg) !== "off";
+		// 2 + 3. Read-before-write and staleness. Both read gates follow `readGateTools`: listing `edit`
+		// there (the README's strict mode) must arm `not_read` too, not only staleness.
+		const notReadOn = cfg.requireRead && readGatesApply && codeModeOf("not_read", cfg) !== "off";
 		const staleOn = cfg.checkStaleness && readGatesApply && codeModeOf("modified_since_read", cfg) !== "off";
 		if (notReadOn || staleOn) {
 			let currentContentHash: string | undefined;

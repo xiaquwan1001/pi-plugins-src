@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
 - **新增机检 C19：systemd 单元模板渲染（2026-12-08 审计 §4）**：`bin/contract-check.mjs` 用假 node
   （`/nonexistent-node/bin/node`）与假包根直接调 `renderUnit()`（不 spawn systemd），断言渲染后无 `@…@`
   残留、`ExecStart` 指向 `bin/*.mjs`、`RestartPreventExitStatus` 同时含 3 与 78、仓内模板本身只含
@@ -78,7 +79,7 @@
   handoff auto 前置判据、write-guard 缺 `truncation` 按截断。从脚本自身位置向上找 `pi-plugins` 根，
   找不到（单仓 clone / CI）打印 `SKIP` 并 `exit 77`，不假 PASS；阴性对照：改坏一份 `mailboxRoot()` 优先级即 `FAIL`。
 - 5 个写方仓（本仓 / pi-auto / pi-session-lock / pi-session-follow / pi-wechat-gateway）CI 各加一步
-  `node … || [ $? -eq 77 ]`：CI 单仓 checkout 恒为 77 SKIP，本机 `~/pi-plugins` 下才是真检查。
+  `node … || [ $? -eq 77 ]`：CI 单仓 checkout 恒为 77 SKIP，本机 monorepo 检出下才是真检查。
 - README 新增「跨仓契约怎么跑」一节。
 
 ## 0.4.1 — 2026-12-06

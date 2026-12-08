@@ -23,6 +23,22 @@ test("session_start + on + 无等待件 ⇒ 重新排 idle（rearmAfterStart）"
 	}
 });
 
+test("session_start + reason=new|fork ⇒ 同样重排 idle（换会话 / 交棒 fork 后上一条线索还在）", async () => {
+	// `reload` 只盖了一种换实例；`new`（/new）与 `fork`（交棒 fork）也是「新实例继续上一条线索」。
+	// 两个理由各一条读数：都得排上 idle，且审计里带对应的 reason。
+	const h = createHost();
+	try {
+		for (const reason of ["new", "fork"]) {
+			await h.emit("session_start", { reason });
+			assert.ok(h.state().idleDueAt, `${reason} 之后必须重新排上 idle`);
+			assert.match(h.audit(), new RegExp(`"kind":"idle-rearm-after-start","reason":"${reason}"`), reason);
+		}
+		assert.equal(h.woken().length, 0, "排程不等于立刻唤醒");
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("session_start + reason=startup ⇒ 不排程（startup-rearm-skip）", async () => {
 	// 人刚开的会话：谁也没在等接续，默认 keepAlive=true，但闲置 5 分钟就被投一条 steer 是惊吓。
 	// 只有「换了个实例、上一条线索还在」的启动（reload/new/resume/fork）才重排。

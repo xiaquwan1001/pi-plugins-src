@@ -13,12 +13,16 @@ import { isAbsolute, resolve } from "node:path";
 import { readKindOf } from "./readkind.ts";
 import { normalizeKey, hashText, type ReadEntry, type ReadStateTable } from "./readstate.ts";
 
+/**
+ * Only the fields the replay reads. Deliberately **no** index signature: the host's `SessionEntry`
+ * (an interface union) is assignable to this shape but not to one with `[key: string]: unknown`, so
+ * keeping it out is what lets callers pass `getBranch()` without a cast.
+ */
 export interface SessionEntryLike {
 	id?: string;
 	type?: string;
 	timestamp?: string;
 	message?: unknown;
-	[key: string]: unknown;
 }
 
 interface ToolCallInput {

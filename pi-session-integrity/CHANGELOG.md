@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`OWNER_VERSION` 读侧校验**：此前只写不校验（`v` 写进记录但读侧不看）⇒ 升级后旧版指针会被当成
+  「活主人」永远挡着新主，且不报错。现在 `readOwner` 对不认识的 `v` 返回 `null`、`ownerAlive` 判死
+  （= 可接管），`refreshOwner` 也不再给不认识的指针续命。补用例 2 条：版本不符可接管（接管后写回本版
+  `v`）、`claim-race-retried-out`（`attempts` 用完）不动别人的指针（34 → 36）。
+- **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
 - 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
 - 内部：`core.mjs` 按职责拆成 `src/{paths,proc,claim,owner,inspect,salvage}.mjs`，`core.mjs`（92 行）只做
   re-export：`exports["./core"]` 与 57 个导出名逐条不变，`CORE_API_VERSION` 仍为 3。扩展的 `/reload`

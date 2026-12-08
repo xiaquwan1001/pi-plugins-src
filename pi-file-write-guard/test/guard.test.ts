@@ -157,6 +157,29 @@ describe("read-before-write", () => {
 		assert.equal(await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] }), undefined);
 	});
 
+	it("arms not_read for edit once readGateTools lists it (the README's strict mode)", async () => {
+		// 默认 `readGateTools: ["write"]` 时 edit 不受读闸约束（pi 的 edit 自己会重读并校验 oldText）；
+		// 显式 opt-in 之后两道读闸都要生效，否则「strict」只严了一半。
+		const file = join(dir, "strict.ts");
+		writeFileSync(file, "const a = 1;\nconst b = 2;\n");
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		writeFileSync(join(dir, ".pi", "write-guard.json"), JSON.stringify({ readGateTools: ["write", "edit"] }));
+		await bootstrap(dir);
+
+		// 一次 edit 覆盖整份文件（oldText 是全文）＝ 全量覆盖，而本会话从没读过它。
+		const res = blocked(
+			await call("edit", {
+				path: file,
+				edits: [{ oldText: "const a = 1;\nconst b = 2;\n", newText: "totally\ndifferent\n" }],
+			}),
+		);
+		assert.match(res.reason, /not_read/);
+
+		// 读过之后同一个 edit 放行。
+		await result("read", { path: file });
+		assert.equal(await call("edit", { path: file, edits: [{ oldText: "const a = 1;", newText: "const a = 9;" }] }), undefined);
+	});
+
 	it("allows a small change written through write when it keeps the file's content", async () => {
 		const file = join(dir, "small-change.ts");
 		writeFileSync(file, SMALL);

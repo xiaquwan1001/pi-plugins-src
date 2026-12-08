@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
 ### 行为变化
 
 - `tools/call` 的 `arguments` 不是对象时回 `-32602`（原来按 `{}` 处理）；分发改为并行、stdin 结束后等完

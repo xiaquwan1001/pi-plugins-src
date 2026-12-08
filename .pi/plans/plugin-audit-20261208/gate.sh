@@ -170,6 +170,19 @@ lane_kit() {
     "test -f pi-plugin-kit/package.json && grep -q '\"pi-plugin-kit\"' package.json"
   notgrep "A:kit 之外无 /proc stat 解析" 'proc/self/stat|/proc/\$\{pid\}/stat' \
     pi-auto/src pi-agent-handoff/extensions pi-agent-handoff/src pi-file-write-guard/src pi-session-integrity pi-plugin-kit/src
+  # 原子写（tmp+rename）也必须只剩 kit 一份：上面那条只抓 `/proc`，4 份原子写副本它一个也看不见
+  # （P2-①：`pi-auto/src/units/{bg,timer}/store.ts`、`pi-session-integrity/src/paths.mjs`、`pi-mailbox/src/contract.mjs`）。
+  # 判据取「同一文件里既有 `writeFileSync` 又有 `renameSync`」这个成对形状：单看 `renameSync` 会误伤
+  # pi-mailbox 的投递/轮转（它们 rename 的是收件箱文件，不是 JSON 落盘）。
+  # 白名单 `pi-mailbox/src/contract.mjs`：对外契约的第二真源 —— 外部仓直接 import 它的裸 `.mjs`，
+  # 加 `pi-plugin-kit` 依赖会在没有 node_modules 的宿主里解析失败；那份实现属于契约本身，不是副本回流。
+  # 认领中（2026-12-08）：白名单外的 3 个文件仍是待清的副本，属 `code-fix` lane 的 P2 去重；
+  # 它们清掉之前这条**诚实地红**，不要删判据（删了注释里的承诺就又变成假话）。
+  chk "A:kit 之外无原子写副本（writeFileSync+renameSync）" \
+    "hits=\$(for d in pi-auto/src pi-agent-handoff/src pi-agent-handoff/extensions pi-file-write-guard/src pi-session-integrity pi-mailbox/src; do \
+       for f in \$(grep -rl 'writeFileSync' \"\$d\" 2>/dev/null); do grep -q 'renameSync' \"\$f\" && echo \"\$f\"; done; done \
+       | grep -v '^pi-mailbox/src/contract.mjs\$'); \
+     [ -z \"\$hits\" ] || { echo \"non-kit-atomic-write:\" \$hits; exit 1; }"
   for p in pi-auto pi-agent-handoff pi-file-write-guard pi-session-integrity; do
     chk "A:dep:$p → kit" \
       "node -e \"const d=require('./$p/package.json').dependencies||{};if(!d['pi-plugin-kit'])process.exit(1);\""

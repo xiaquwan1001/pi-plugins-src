@@ -5,7 +5,7 @@
  * `pi-plugin-kit`（与其它插件同一实现），这里只保留本包的契约：读不到 = null / 空。
  */
 import fs from "node:fs";
-import { procStart } from "pi-plugin-kit";
+import { pidAlive as kitPidAlive, procStart } from "pi-plugin-kit";
 import { canonicalSessionPath } from "./paths.mjs";
 
 /** 进程的 starttime（/proc/<pid>/stat 第 22 字段）；进程不在返回 null。用于排除 pid 复用。 */
@@ -28,12 +28,13 @@ export function procCmdline(pid) {
   }
 }
 
-/** 进程是否活着且（可选）starttime 对得上。 */
+/**
+ * 进程是否活着且（可选）starttime 对得上。
+ * 口径只在 `pi-plugin-kit` 一处：读不到 `/proc/<pid>/stat` 且错误是 `EACCES/EPERM`（进程在、本 uid 读不到）
+ * 时 kit 判**活**——这里曾自己写「读不到即死」，会让别的用户的活进程被当成死主接管。
+ */
 export function pidAlive(pid, startTime = null) {
-  const live = procStartTime(pid);
-  if (live === null) return false;
-  if (startTime && String(startTime) !== live) return false;
-  return true;
+  return kitPidAlive(pid, startTime === null ? null : String(startTime));
 }
 
 /** 写方式打开（O_WRONLY / O_RDWR）的 fd 才算 writer；只读者不算风险。 */

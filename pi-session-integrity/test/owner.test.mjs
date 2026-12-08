@@ -7,11 +7,13 @@ import test from "node:test";
 
 import {
   CORE_API_VERSION,
+  OWNER_VERSION,
   claimIsWriter,
   detectConflicts,
   electOwner,
   ownerAlive,
   ownerPath,
+  procStartTime,
   readClaim,
   readOwner,
   refreshOwner,
@@ -103,6 +105,63 @@ test("死主可接管：心跳过期后新进程直接拿指针（adopted=true�
   assert.equal(takeover.ok, true);
   assert.equal(takeover.adopted, true);
   assert.equal(readOwner(file, { agentDir }).token, "alive");
+});
+
+test("指针版本不符 = 死主：旧版 `v` 不算主人，也不挡接管", () => {
+  // `OWNER_VERSION` 只写不校验的后果：升级后旧指针被当成活主人，新进程永远拿不到指针（也不会报错）。
+  const { agentDir, file } = makeSession();
+  const p = ownerPath(file, { agentDir });
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const legacy = {
+    v: OWNER_VERSION + 1,
+    token: "from-the-future",
+    pid: process.pid,
+    startTime: procStartTime(process.pid),
+    sessionFile: file,
+    cwd: "/w",
+    mode: "owner",
+    claimedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(p, `${JSON.stringify(legacy)}\n`);
+
+  assert.equal(readOwner(file, { agentDir }), null, "读侧不认的版本就等于没指针");
+  assert.equal(ownerAlive(legacy, { agentDir, selfPid: -1 }), false, "版本不符 = 死主（pid 活着也不算）");
+  assert.equal(refreshOwner(file, { agentDir, token: "from-the-future" }), null, "不能给不认识的指针续命");
+
+  const takeover = tryClaimOwner(file, { token: "after-upgrade" }, { agentDir, selfPid: -1 });
+  assert.equal(takeover.ok, true, "死主可接管");
+  assert.equal(takeover.adopted, true);
+  const now = readOwner(file, { agentDir });
+  assert.equal(now.token, "after-upgrade");
+  assert.equal(now.v, OWNER_VERSION, "接管后写回本版版本号");
+});
+
+test("claim 竞态耗尽（attempts 用完仍未建出指针）⇒ claim-race-retried-out，不动别人的指针", () => {
+  // 分支存在的理由：三个回合都碰 EEXIST（每次都被更快的对手抢回）时不能假装成功，
+  // 也不能把自己的想法当成主人 —— 返回读到的那个指针 + 一个可辨认的理由。用 `attempts: 0` 把
+  // 「一次都没抢到」这条出口钉住（真抢三回合要靠时序，不稳定）。
+  const { agentDir, file } = makeSession();
+  const p = ownerPath(file, { agentDir });
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const winner = {
+    v: OWNER_VERSION,
+    token: "winner",
+    pid: process.ppid,
+    startTime: procStartTime(process.ppid),
+    sessionFile: file,
+    cwd: "/w",
+    mode: "owner",
+    claimedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(p, `${JSON.stringify(winner)}\n`);
+
+  const res = tryClaimOwner(file, { token: "loser" }, { agentDir, attempts: 0 });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "claim-race-retried-out");
+  assert.equal(res.owner.token, "winner", "返回的是现场读到的那个指针");
+  assert.equal(readOwner(file, { agentDir }).token, "winner", "抢输的一方不能动别人的指针");
 });
 
 test("electOwner：主人 / 写者 / follower 三路分得清（含自己）", () => {

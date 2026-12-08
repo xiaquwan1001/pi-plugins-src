@@ -4,7 +4,7 @@ Stop pi's agent from destroying a file it only half-saw.
 
 ![gate](docs/demo.png)
 
-*实机截图：门禁跑完的告警（`blocked` / `warn` 两类）+ 44 条用例全绿。*
+*实机截图：门禁跑完的告警（`blocked` / `warn` 两类）+ 72 条用例全绿。*
 
 `pi`'s built-in `read` returns at most **2000 lines / 50KB** per call (hardcoded, no setting), and its
 `write` is a full overwrite with **no checks in front of it**. So the everyday pattern
@@ -143,7 +143,7 @@ The one user-facing once-per-process notice (a `read` result with no `details.tr
 
 ```bash
 npm install
-npm run check     # tsc --noEmit + node --test (71 cases, same runner as the rest of the monorepo)
+npm run check     # tsc --noEmit + node --test (72 cases, same runner as the rest of the monorepo)
 npm run pack:check
 ```
 

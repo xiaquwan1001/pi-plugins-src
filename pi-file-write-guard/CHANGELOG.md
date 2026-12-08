@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`readGateTools: ["edit"]` 现在真的启用 `not_read`（2026-12-07 审计 P1-4）**：`not_read` 的判据是
+  `cfg.requireRead && isWrite`，而 `modified_since_read` 用的是 `readGatesApply` ⇒ README 承诺的 strict 模式
+  只严了一半：把 `edit` 加进 `readGateTools` 挡不住「未读就全量覆盖」。现在两道读闸同口径。
+  `test/guard.test.ts` 补一例：`readGateTools:["write","edit"]` 下未读就 `edit` 覆盖整份文件被 `not_read`
+  拦住、读过即放行（71 → 72）。
+- 内部：`rebuild()` 的 `getBranch() as unknown as …` 双重断言删掉。`src/replay.ts` 的 `SessionEntryLike`
+  去掉 `[key: string]: unknown`（只声明回放真正读的字段）后，宿主 `SessionEntry[]` 直接可赋 —— 与 `pi-undo`
+  的「形参只声明用到的形状」同法。行为不变。
 - 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
 - **测试框架统一到 `node:test`（§2.11a）**：8 个 vitest 文件 1:1 迁到 `node:test`（`vi.spyOn` →
   `mock.method`、`vi.useFakeTimers("Date")` → `mock.timers.enable/setTime`、`expect` → `assert`），

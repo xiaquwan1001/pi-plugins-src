@@ -10,7 +10,7 @@
 //   - 不联网、不依赖本机历史数据，临时目录一律 mkdtemp 并在 finally 里删；
 //   - 拿不到前提（文件/函数不存在）一律 FAIL，不许 SKIP 冒充通过；唯一 SKIP 是「不在 pi-plugins 检出里」。
 //
-// 检查项以 2026-12-05 `.pi/plans/plugin-interface-remediation-20261205/contract-check.mjs` 的 C1–C13 为底，
+// 检查项以 2026-12-05 的 C1–C13 契约为底，
 // 删掉 4 个退役插件（sub-view / sessions-index / undo / review-chain）的 7 条：
 //   C1 4 份 mailboxRoot 行为同式 · C2 contract.md 与读方版本一致 · C3 读方无多处硬编码信箱根
 //   C4 core.mjs CORE_API_VERSION 冻结面 · C5 autoRoot() 行为

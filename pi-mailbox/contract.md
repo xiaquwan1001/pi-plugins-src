@@ -30,7 +30,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 读（插件） | `pi-mailbox/index.ts` | re-export `mailboxRoot()`（扩展装配与事件在这里） |
 | 写（CLI） | `pi-mailbox/bin/mailbox-send`（Node，2026-12-07 起不再是 Python） | `import { writeMessage } from "pi-mailbox/contract"` |
 | 读（独立实现，只定位名册） | `pi-wechat-gateway/src/config.ts` | `mailboxRoot(env)` / `loadConfig().presenceDir`（故意不依赖 pi-mailbox；2026-12-07 起该仓不再写信箱，只用它读 `presence/`） |
-| 写（转出） | `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | 从 `pi-mailbox/contract` import 后 re-export：`sendToMailbox()` / `readPresence()` |
+| 写（转出） | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | — |
 | 写（外部） | 任意脚本（boot-agents、watchdog、手工 nudge） | 同上优先级的目录 |
 
 根下三个子目录：`presence/`、`inbox/`、`logs/`。
@@ -126,7 +126,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
 | 1 | `pi-mailbox/bin/mailbox-send`（Node） | `inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs`） | `mailboxRoot()` |
-| 3 | `pi-session-follow/lib/mailbox.js:sendToMailbox`（写法来自 `pi-mailbox/contract:writeMessage`） | `inbox/<pid>/*.json`：`text` / `from`（默认 `"session-follow"`；`session-lock`/`follow` 会覆盖） / `ts` / `expiresAt` | `mailboxRoot(env)` |
+| 3 | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js:sendToMailbox` | — | — |
 | 4 | 外部脚本（boot-agents、watchdog、手工 nudge） | `inbox/<pid>/*.json` 或读 `presence/` | 自行按 §0 解析 |
 
 唯一写 presence 的是 `pi-mailbox/index.ts`（走 `contract.writePresenceFile()`）；其余写方只写 inbox（+ 读 presence）。

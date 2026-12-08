@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **收口重复实现（2026-12-07 审计 P2）**：`timers/<pid>.json` 与 `bg/<pid>.json` 的 tmp+rename 改调
+  `pi-plugin-kit.writeJsonAtomic`（原子写只剩 kit 一份，tmp 名带 pid）；两个 `pruneDead*` 的 pid 判活改调
+  `kit.pidAlive`（`ESRCH` 才算死，`EPERM`/`EACCES` 与无 `/proc` 的平台按活）。`src` 里已无 `renameSync`
+  与 `process.kill(pid, 0)`。
+- **`/auto on` 与 `auto_switch({action:"on"})` 行为统一**：命令分支原先只置位 `keepAlive`、不调
+  `wakeIdleNow` ⇒ 人敲 `/auto on` 以为会话已经在跑下一轮、实际零事件。现在两条入口同一路径，通知文案也
+  写明走的是「已叫醒」还是「只置位」。补用例：`/auto on|off` 的 TUI 分支（空闲叫醒 / 回合中只置位 /
+  off 不唤醒）、`rearmAfterStart` 的 `new|fork` 各一例、索引落盘不留 `.tmp`（61 → 65）。
+- **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
 - **修复 y700 的「`auto_switch on` + `reload_runtime` 之后零事件」**：`armIdle` 原先只在 settle 里调，
   而 `reload_runtime` 是 `terminate: true`（本轮回合已结束）⇒ 没有 settle ⇒ 永不排 idle。现在
   `session_start` 收尾调新的 `rearmAfterStart`（`src/units/session/start.ts`）：开关关着只审计

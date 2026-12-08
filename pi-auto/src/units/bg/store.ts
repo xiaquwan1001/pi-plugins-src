@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { autoRoot } from "../../kit/paths.ts";
+import { autoRoot, pidAlive, writeJsonAtomic } from "../../kit/paths.ts";
 
 export type BgJob = {
 	id: string;
@@ -43,19 +43,17 @@ export function readJobs(pid: number = process.pid): BgJob[] {
 }
 
 export function writeJobs(list: BgJob[], pid: number = process.pid): void {
-	try {
-		fs.mkdirSync(bgRoot(), { recursive: true });
-		const file = bgIndexPath(pid);
-		if (!list.length) {
+	const file = bgIndexPath(pid);
+	if (!list.length) {
+		try {
 			fs.rmSync(file, { force: true });
-			return;
+		} catch {
+			/* 删不掉就留一份空索引：读侧过滤后等于没有后台命令 */
 		}
-		const tmp = `${file}.tmp`;
-		fs.writeFileSync(tmp, `${JSON.stringify(list, null, 2)}\n`);
-		fs.renameSync(tmp, file);
-	} catch {
-		/* ignore */
+		return;
 	}
+	// 原子写只有一处实现（kit：`<file>.<pid>.tmp` + rename）；写不进去只影响本会话的索引。
+	writeJsonAtomic(file, list);
 }
 
 /**
@@ -64,22 +62,12 @@ export function writeJobs(list: BgJob[], pid: number = process.pid): void {
  */
 export const DEAD_JOB_DIR_AGE_MS = 86_400_000;
 
-/** 进程在不在（EPERM = 在但不属于我们，只把 ESRCH 当死亡）。 */
-function processAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException)?.code === "EPERM";
-	}
-}
-
 /**
  * 清掉本会话索引里的孤儿条目：`pid ≤ 1` 的脏条目、以及 pid 已经不在的（命令被 kill/重启后
  * 永远没人写 rc，留一行「running」只会让人以为还有活在跑）。返回删掉的条数。
  */
 export function pruneDeadBgJobs(
-	isAlive: (pid: number) => boolean = processAlive,
+	isAlive: (pid: number) => boolean = pidAlive,
 	pid: number = process.pid,
 ): number {
 	const jobs = readRawJobs(pid);

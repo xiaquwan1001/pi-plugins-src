@@ -11,6 +11,7 @@ import path from "node:path";
 import {
 	agentDir,
 	localDate,
+	pidAlive,
 	procStart,
 	readJson as readJsonLeaf,
 	rotateLog,
@@ -18,7 +19,8 @@ import {
 	writeJsonAtomic as writeJsonAtomicLeaf,
 } from "pi-plugin-kit";
 
-export { agentDir, localDate, shellQuote };
+/** `pidAlive` 的口径全在 kit（`ESRCH` 才算死；`EPERM`/`EACCES` 与无 `/proc` 的平台都按活处理）。 */
+export { agentDir, localDate, pidAlive, shellQuote };
 
 /** 本进程启动时刻（开机以来的 clock tick 数）；读不到一律 undefined（解析在 pi-plugin-kit 的 `procStart`）。 */
 export const procStartTime = procStart;

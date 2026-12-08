@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { autoRoot } from "../../kit/paths.ts";
+import { autoRoot, pidAlive, writeJsonAtomic } from "../../kit/paths.ts";
 
 /** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
 export const MAX_TIMER_MS = 7 * 86_400_000;
@@ -54,33 +54,21 @@ export function readTimers(pid: number = process.pid): TimerEntry[] {
 }
 
 export function writeTimers(list: TimerEntry[], pid: number = process.pid): void {
-	try {
-		fs.mkdirSync(timersRoot(), { recursive: true });
-		const file = timersPath(pid);
-		if (!list.length) {
+	const file = timersPath(pid);
+	if (!list.length) {
+		try {
 			fs.rmSync(file, { force: true });
-			return;
+		} catch {
+			/* 删不掉就留一份空列表：读侧过滤后等于没有计时器 */
 		}
-		const tmp = `${file}.tmp`;
-		fs.writeFileSync(tmp, `${JSON.stringify(list, null, 2)}\n`);
-		fs.renameSync(tmp, file);
-	} catch {
-		/* 写不进去就少一次唤醒，不阻断会话 */
+		return;
 	}
+	// 原子写只有一处实现（kit：`<file>.<pid>.tmp` + rename）；写不进去就少一次唤醒，不阻断会话。
+	writeJsonAtomic(file, list);
 }
 
 /** 清掉「持有者 pid 已经不在了」的计时器文件（崩溃/重启留下的孤儿，不参与唤醒）。 */
-export function pruneDeadTimerFiles(
-	isAlive: (pid: number) => boolean = (pid) => {
-		try {
-			process.kill(pid, 0);
-			return true;
-		} catch (error) {
-			// EPERM = 进程在但不属于我们；只把 ESRCH 当死亡
-			return (error as NodeJS.ErrnoException)?.code === "EPERM";
-		}
-	},
-): number {
+export function pruneDeadTimerFiles(isAlive: (pid: number) => boolean = pidAlive): number {
 	let removed = 0;
 	let files: string[] = [];
 	try {

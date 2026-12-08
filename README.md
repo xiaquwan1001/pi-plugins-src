@@ -37,7 +37,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | 原创 | **pi-reload-queue** | — |
 | 原创 | **pi-plugin-kit** | — |
 | 原创 | **mcp-stdio-server** | — |
-| 原创 | **pi-undo** | — |
+| 原创 | **pi-undo-stack** | — |
 
 计数：原创 12、fork 0、附属 0、仅参考 0。
 口径：**原创** = 自己写的独立实现；**fork** = 已有上游仓的分支；**附属** = 缺父插件就没意义；**仅参考** = 留档/已被别处取代，不再单独生效。
@@ -50,7 +50,6 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 - `.no-backlinks` — 哨兵：不在原 session slug 目录留软链
 - `.pi` — 本目录的 pi 项目元数据
 - `README.md` — 生成产物：总表 + 来源分类 + 加载顺序
-- `__pycache__` — （未写说明）
 - `archive` — 归档区（只读留档，不是插件；索引见 archive/README.md）
 - `bin` — （未写说明）
 - `build.py` — 本文件生成器（registry.tsv -> README.md / sessions.md）
@@ -71,14 +70,14 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | **pi-context-readout** | **纯测量、不催办**：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。本轮（Unreleased）删掉 turn_end/agent_before_settle 自动注入与 PI_CONTEXT_READOUT_ADVICE —— 交接线催办只归 pi-auto 一个主人 | settings.json: ../../pi-plugins/context-meter ; npm:pi-context-readout@0.1.4 (原 pi-context-meter：npm 包名/GitHub 仓名都已改名，本地目录仍叫 context-meter) | 活跃 0.1.4 | `~/pi-plugins/context-meter`<br>github.com/xiaquwan1001/pi-plugins/tree/main/context-meter | `-` |
 | **pi-file-write-guard** | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警 | settings.json: ../../pi-plugins/pi-file-write-guard（2026-12-05 从 extensions 软链迁入）；npm:pi-file-write-guard@0.3.4 | 活跃 0.3.4 | `~/pi-plugins/pi-file-write-guard`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard | `~/pi-file-write-guard` |
 | **pi-session-integrity** | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警），CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit` | settings.json: ../../pi-plugins/pi-session-integrity ; CLI: bin/pi-session-integrity.mjs (本机入口 ~/.pi/agent/bin/pi-session-integrity 软链本仓) ; npm:pi-session-integrity@0.5.0 | 活跃 0.5.0 | `~/pi-plugins/pi-session-integrity`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity | `-` |
-| **pi-undo** | **`/tree` 的快捷入口**（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）；被撤轮次仍在会话树里用 /tree 找回；不做 redo、不回滚文件副作用 | settings.json: ../../pi-plugins/pi-undo | 活跃 0.1.4 | `~/pi-plugins/pi-undo`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-undo | `-` |
+| **pi-undo-stack** | **`/tree` 的快捷入口**（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）；被撤轮次仍在会话树里用 /tree 找回；不做 redo、不回滚文件副作用 | settings.json: ../../pi-plugins/pi-undo ; npm:pi-undo-stack@0.1.4 | 活跃 0.1.4 | `~/pi-plugins/pi-undo`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-undo | `-` |
 
 ## 本机扩展（2）
 
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
 | **pi-web-search-local** | 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；jiti 仅为 MCP/bin 加载 node_modules 下 .ts 的声明依赖（无 pi 安装树回退） | settings.json: ../../pi-plugins/web-search ; npm:pi-web-search-local@0.3.1 ; MCP: mcp.json 的 web-search（direct，3 tools） | 活跃 0.3.1 | `~/pi-plugins/web-search`<br>github.com/xiaquwan1001/pi-plugins/tree/main/web-search | `-` |
-| **pi-mailbox** | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），pi-session-follow 与 pi-session-lock 复用 | settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.6.2 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓) | 活跃 0.6.2 | `~/pi-plugins/pi-mailbox`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox | `-` |
+| **pi-mailbox** | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），历史复用方已退役（2026-12-07） | settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.6.2 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓) | 活跃 0.6.2 | `~/pi-plugins/pi-mailbox`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox | `-` |
 
 ## 配套工具（5）
 
@@ -87,8 +86,8 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | **pi-wechat-gateway** | **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；入站只有 stateDir/inbox-queue 一条路（0.5.0 删掉 PI_WECHAT_DELIVER=mailbox 投递与 pending 补投，不依赖 pi-mailbox）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站【微信】前缀 + 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78 | systemd user: pi-wechat-gateway.service（模板渲染 ExecStart，首装后 loginctl enable-linger $USER）; npm:pi-wechat-gateway@0.5.0 ; MCP: mcp.json 的 wechat（enabled:true，入站由 wechat_pull 拉取） | 活跃 0.5.0 | `~/pi-plugins/pi-wechat-gateway`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway | `-` |
 | **pi-auto** | **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send | settings.json: ../../pi-plugins/pi-auto ; npm:pi-auto-unattended@2.0.0 | 活跃 2.0.0（单入口 + 单元化；自唤醒走 pi.sendUserMessage） | `~/pi-plugins/pi-auto`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto | `~/.pi/boot-agents` |
 | **pi-reload-queue** | 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime；空闲立即 ctx.reload()，忙时只登记一次并在 agent_settled 后派发命令兑现（去重 + 底栏 reload queued）。内置 /reload 在 busy 时只 warn 且命令文本已被吃掉，扩展抢不到同名命令 | settings.json: ../../pi-plugins/pi-reload-queue | 活跃 0.1.0（未发布 npm） | `~/pi-plugins/pi-reload-queue`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-reload-queue | `-` |
-| **pi-plugin-kit** | 零宿主依赖、零状态的叶子工具包：agentDir/readJson/writeJsonAtomic/rotateLog/procStart/pidAlive/shellQuote/once/localDate。`/proc` stat 解析只在这里出现（gate 机检防回流）；原子 JSON 写 kit 提供 `writeJsonAtomic`，但 `pi-auto` 的 bg/timer store、`pi-session-integrity/src/paths.mjs` 仍各自 tmp+rename（尚未迁移，见 CHANGELOG「后续可做」）。各包只留薄层 | workspace 内部依赖: pi-auto / pi-agent-handoff / pi-file-write-guard / pi-session-integrity（各包 dependencies 精确 pin 0.1.0；不是插件、不进 settings.json；先发本包再发消费包） | 活跃 0.1.0（未发布 npm） | `~/pi-plugins/pi-plugin-kit`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-plugin-kit | `-` |
-| **mcp-stdio-server** | stdio MCP 骨架（零宿主 import）：换行分帧（容忍 \r、UTF-8 跨 chunk）、JSON_RPC_ERROR_CODES、initialize 版本协商 + ping/tools/list/tools/call 分发；两个 bin 只留各自工具表，协议版本仍由 contract-check C18 与已装 pi-mcp 对拍 | workspace 内部依赖: pi-wechat-gateway / web-search（各包 dependencies 精确 pin 0.1.0；不是插件、不进 settings.json；先发本包再发消费包） | 活跃 0.1.0（未发布 npm） | `~/pi-plugins/mcp-stdio-server`<br>github.com/xiaquwan1001/pi-plugins/tree/main/mcp-stdio-server | `-` |
+| **pi-plugin-kit** | 零宿主依赖、零状态的叶子工具包：agentDir/readJson/writeJsonAtomic/rotateLog/procStart/pidAlive/shellQuote/once/localDate。`/proc` stat 解析与原子 JSON 写（`writeJsonAtomic`，支持 `mode`）都只在这里出现，gate（`.pi/plans/plugin-audit-20261208/gate.sh --lane kit`）按「同文件 writeFileSync+renameSync 成对形状」机检防回流；唯一白名单是 `pi-mailbox/src/contract.mjs`（对外契约出口，被外部仓直接 import 的纯 .mjs，不能加 kit 依赖 ⇒ 第二真源而非重复）。pi-auto 两处 store 与 `pi-session-integrity/src/paths.mjs` 已于 2026-12-08 迁入。各包只留薄层 | npm:pi-plugin-kit@0.1.0 ; workspace 内部依赖: pi-auto / pi-agent-handoff / pi-file-write-guard / pi-session-integrity（各包 dependencies 精确 pin 0.1.0；不是插件、不进 settings.json；先发本包再发消费包） | 活跃 0.1.0（2026-12-08 首发 npm） | `~/pi-plugins/pi-plugin-kit`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-plugin-kit | `-` |
+| **mcp-stdio-server** | stdio MCP 骨架（零宿主 import）：换行分帧（容忍 \r、UTF-8 跨 chunk）、JSON_RPC_ERROR_CODES、initialize 版本协商 + ping/tools/list/tools/call 分发；两个 bin 只留各自工具表，协议版本仍由 contract-check C18 与已装 pi-mcp 对拍 | npm:mcp-stdio-server@0.1.0 ; workspace 内部依赖: pi-wechat-gateway / web-search（各包 dependencies 精确 pin 0.1.0；不是插件、不进 settings.json；先发本包再发消费包） | 活跃 0.1.0（2026-12-08 首发 npm） | `~/pi-plugins/mcp-stdio-server`<br>github.com/xiaquwan1001/pi-plugins/tree/main/mcp-stdio-server | `-` |
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 

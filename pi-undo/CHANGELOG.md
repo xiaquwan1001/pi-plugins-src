@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### 文档
+
+- 包名统一写作 `pi-undo-stack`（npm 上的 `pi-undo` 属第三方）；本地目录名仍为 `pi-undo`，
+  加载路径 `../../pi-plugins/pi-undo` 与 `pi-undo-pin` 哨兵类型不变。
+
 ### 行为变化
 
 - **定位改成「`/tree` 的快捷入口：同一套原生导航」**：撤销只剩一条路径

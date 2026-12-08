@@ -7,7 +7,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { agentDir as agentDirFromEnv } from "pi-plugin-kit";
+import { agentDir as agentDirFromEnv, writeJsonAtomic } from "pi-plugin-kit";
 
 export const STATE_DIRNAME = "session-integrity";
 export const LEGACY_HISTORY_DIRNAME = "session-history";
@@ -130,15 +130,12 @@ export function readJson(file) {
   }
 }
 
-/** 原子写 JSON（tmp + rename）：并发写不会留半个文件。 */
+/**
+ * 原子写 JSON（tmp + rename）：并发写不会留半个文件。
+ * 实现只在 `pi-plugin-kit` 一处（本函数是保留 mode=0600 语义的薄包装；失败时抛，供调用方感知）。
+ */
 export function writeJson(file, value, mode = 0o600) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = path.join(
-    path.dirname(file),
-    `.${path.basename(file)}.tmp.${process.pid}.${Math.random().toString(36).slice(2)}`,
-  );
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode });
-  fs.renameSync(tmp, file);
+  if (!writeJsonAtomic(file, value, { mode })) throw new Error(`writeJson failed: ${file}`);
 }
 
 /** 文件里最后一个 `\n` 的绝对偏移（从尾部倒着扫窗口）。没有返回 -1。 */

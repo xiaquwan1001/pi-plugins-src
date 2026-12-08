@@ -440,6 +440,64 @@ test("/auto 命令与 status（含等待件计数）", async () => {
 	}
 });
 
+test("/auto on|off 命令分支：on 在空闲会话里也真的叫醒，off 只收工（阴性对照：不唤醒）", async () => {
+	// 2026-12-08 审计 P2：命令分支原先只置位 keepAlive、不调 wakeIdleNow，与 `auto_switch` 工具分支
+	// 不一致 —— 人敲 `/auto on` 以为会话开始跑了，实际零事件。
+	const h = createHost();
+	try {
+		await h.boot();
+
+		await h.commands.auto.handler("off", h.ctx);
+		assert.equal(h.state().keepAlive, false);
+		assert.match(h.notifies.at(-1).text, /keepAlive=false/);
+		assert.ok(!h.state().idleDueAt, "off 后不排 idle");
+		await sleep(20);
+		assert.equal(h.woken().length, 0, "off 绝不唤醒");
+
+		await h.commands.auto.handler("on", h.ctx);
+		assert.equal(h.state().keepAlive, true);
+		assert.ok(await waitFor(() => h.woken().length === 1), "空闲时 /auto on 必须真的叫醒");
+		assert.match(h.woken()[0].text, /开关已开（agent 自唤）/);
+		assert.equal(h.woken()[0].opts.deliverAs, "steer");
+		assert.match(h.notifies.at(-1).text, /已叫醒/, "通知里必须说清「醒没醒」");
+		assert.match(h.audit(), /"kind":"on-wake-idle"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("/auto on 但回合进行中 ⇒ 只置位（通知写「只置位」，不插一条唤醒）", async () => {
+	const h = createHost({ isIdle: () => false });
+	try {
+		await h.boot();
+		await h.commands.auto.handler("on", h.ctx);
+		await sleep(40);
+		assert.equal(h.state().keepAlive, true);
+		assert.equal(h.woken().length, 0);
+		assert.match(h.notifies.at(-1).text, /只置位/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("索引落盘走 kit 原子写：不留 .tmp，`<pid>.json` 才是权威件", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "落盘" });
+		assert.ok(existsSync(timersPath(process.pid)), "计时器必须落盘（换实例要重装）");
+		assert.deepEqual(
+			readdirSync(dirname(timersPath(process.pid))).filter((f) => f.endsWith(".tmp")),
+			[],
+			"原子写的中间件不能留下（kit 用 `<file>.<pid>.tmp` 并 rename）",
+		);
+		const bgDir = dirname(bgIndexPath(process.pid));
+		if (existsSync(bgDir)) assert.deepEqual(readdirSync(bgDir).filter((f) => f.endsWith(".tmp")), []);
+	} finally {
+		h.cleanup();
+	}
+});
+
 // ---------------------------------------------------------------- 交接
 
 test("交接判据：阈值默认 35、可 env 覆盖；stage 只到线才提醒、提醒过就升级；有冷却", () => {
