@@ -15,9 +15,10 @@
  *   mailbox-send -n …                   # 干跑，只打印会投给谁
  *
  * 选项：--from NAME（写进日志，默认 $MAILBOX_FROM 或调用者脚本名）、--stale SEC（心跳超过这么久的名册
- * 视为僵尸，默认 90s）、--json（配合 --list）、--follow-up（等这一轮收尾再插入；默认下一个窗口就插）。
+ * 视为僵尸，默认 90s）、--json（配合 --list）、--follow-up（等这一轮收尾再插入；默认下一个窗口就插）、
+ * --attach PATH（可重复；只写路径引用，不传二进制）、--attach-mime MIME（配合最后一个 --attach）。
  *
- * 实现：把 {text, from, ts, deliverAs?} 写进 `<信箱根>/inbox/<pid>/<ts>-<rand>.json`（原子写，
+ * 实现：把 {text, from, ts, deliverAs?, attachments?} 写进 `<信箱根>/inbox/<pid>/<ts>-<rand>.json`（原子写，
  * 走 `pi-mailbox/contract` 的 `writeMessage()`，与本包扩展同一份实现；2026-12-07 审计 §2.9 从 Python 改过来）。
  * 插件 4s 内轮询到并 `pi.sendUserMessage({deliverAs})` 注入。投递结果看
  * `<信箱根>/logs/delivered.log`。
@@ -55,6 +56,7 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
   mailbox-send -n …                    干跑，只打印会投给谁
 
 选项：--from NAME · --stale SEC（默认 90）· --json（配合 --list）· --follow-up（等本轮收尾再插）
+      --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
 退出码：0 成功 / 2 用法 / 3 前置不满足（没有匹配的在线会话）/ 4 环境不可用（写不进去）`;
 
 /** 解析 argv；用法错写进返回值的 `error`（调用方按 2 退出）。 */
@@ -71,6 +73,8 @@ function parse(argv) {
 		from: process.env.MAILBOX_FROM || path.basename(process.argv[1] ?? "mailbox-send"),
 		/** 投递时机：null = 不写字段（由读方默认 steer）；显式 --follow-up/--steer 才落盘。 */
 		deliver: null,
+		/** 附件路径引用（契约 §2）：只写 {path,mimeType?,name?}，不传二进制。 */
+		attachments: [],
 		text: [],
 		error: null,
 	};
@@ -107,6 +111,22 @@ function parse(argv) {
 		} else if (a === "--from") {
 			i += 1;
 			opts.from = argv[i] ?? opts.from;
+		} else if (a === "--attach") {
+			i += 1;
+			const value = argv[i];
+			if (!value) {
+				opts.error = "mailbox-send: --attach 需要文件路径";
+				return opts;
+			}
+			opts.attachments.push({ path: path.resolve(expandHomeTilde(value)), name: path.basename(value) });
+		} else if (a === "--attach-mime") {
+			i += 1;
+			const value = argv[i];
+			if (!value || !opts.attachments.length) {
+				opts.error = "mailbox-send: --attach-mime 需要 MIME，且前面必须有 --attach";
+				return opts;
+			}
+			opts.attachments[opts.attachments.length - 1].mimeType = value;
 		} else if (a === "--follow-up" || a === "--followup") opts.deliver = "followUp";
 		else if (a === "--steer") opts.deliver = "steer";
 		else if (a === "--") {
@@ -188,16 +208,16 @@ function matches(entry, o) {
 function deliver(entry, text, o) {
 	const pid = Number(entry.pid);
 	if (o.dry) {
-		console.log(`[dry-run] 会投给 pid ${pid}  (${entry.cwd})  ${text.length} 字符`);
+		console.log(`[dry-run] 会投给 pid ${pid}  (${entry.cwd})  ${text.length} 字符  附件 ${o.attachments?.length ?? 0} 个`);
 		return true;
 	}
 	try {
-		writeMessage({ pid, text, from: o.from, deliverAs: o.deliver ?? null, root: mailboxRoot() });
+		writeMessage({ pid, text, from: o.from, deliverAs: o.deliver ?? null, attachments: o.attachments, root: mailboxRoot() });
 	} catch (error) {
 		console.error(`[mailbox] pid ${pid} 投递失败：${error?.message ?? error}`);
 		return false;
 	}
-	console.log(`[mailbox] → pid ${pid}  ${entry.cwd}  ${text.length} 字符`);
+	console.log(`[mailbox] → pid ${pid}  ${entry.cwd}  ${text.length} 字符  附件 ${o.attachments?.length ?? 0} 个`);
 	return true;
 }
 
