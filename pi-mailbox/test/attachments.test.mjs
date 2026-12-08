@@ -1,0 +1,237 @@
+// 附件路径引用（contract.md §2 语义 8）：读方把 `attachments[]` 复用成 pi 原生 content。
+// 全部走**假 pi**（注入 `sendUserMessage`），不真起 pi；每个用例一份临时信箱根 + 一份临时上传目录。
+//
+// 覆盖：①图片 → content 数组含 {type:"image"}；②非图片 → 仍是字符串且含路径；③白名单外/穿越/符号链接
+// → 降级为正文引用且不读文件；④超过 32MB → 降级；⑤无 attachments → 调用形状与改动前完全一致。
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
+const ENV_NAMES = ["PI_MAILBOX_DIR", "PI_HUB_UPLOAD_DIR", "PI_AUTO_MAILBOX_DIR", "PI_WECHAT_MAILBOX", "PI_MAILBOX_DELIVER"];
+
+function saveEnv() {
+	return new Map(ENV_NAMES.map((name) => [name, process.env[name]]));
+}
+function restoreEnv(saved) {
+	for (const [name, value] of saved) {
+		if (value === undefined) delete process.env[name];
+		else process.env[name] = value;
+	}
+}
+
+/** 装一份新扩展实例；`sent` 收 (content, options)，`start()` 触发 session_start 立即 drain。 */
+async function boot() {
+	// mailbox 与 uploads 做同一临时根的兄弟目录：`../` 穿越目标（根下的其它文件）既不在信箱子树、
+	// 也不在上传子树，能真的被白名单拦下。
+	const base = mkdtempSync(join(tmpdir(), "pi-mailbox-attach-"));
+	const mailbox = join(base, "mailbox");
+	const uploads = join(base, "uploads");
+	mkdirSync(mailbox, { recursive: true });
+	mkdirSync(uploads, { recursive: true });
+	process.env.PI_MAILBOX_DIR = mailbox;
+	process.env.PI_HUB_UPLOAD_DIR = uploads;
+	delete process.env.PI_AUTO_MAILBOX_DIR;
+	delete process.env.PI_WECHAT_MAILBOX;
+	delete process.env.PI_MAILBOX_DELIVER;
+
+	const mod = await import(`../index.ts?t=${Math.random()}`);
+	const handlers = {};
+	const sent = [];
+	const pi = {
+		on: (event, cb) => ((handlers[event] = cb), undefined),
+		getSessionName: () => null,
+		sendUserMessage: (content, options) => sent.push({ content, options }),
+		registerCommand: () => undefined,
+	};
+	const ctx = {
+		mode: "tui",
+		hasUI: true,
+		cwd: "/tmp/project",
+		sessionManager: { getSessionId: () => "sid-attach", getSessionFile: () => "/tmp/s.jsonl", getCwd: () => "/tmp/project" },
+		isIdle: () => true,
+		ui: { notify: () => undefined },
+	};
+	mod.default(pi);
+	const write = (payload) => {
+		const dir = join(mailbox, "inbox", String(process.pid));
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
+		writeFileSync(file, JSON.stringify({ from: "wechat:test", ts: new Date().toISOString(), ...payload }));
+		return file;
+	};
+	const start = () => handlers.session_start?.({}, ctx);
+	const stop = () => handlers.session_shutdown?.();
+	const cleanup = () => {
+		stop();
+		rmSync(base, { recursive: true, force: true });
+	};
+	return { base, mailbox, uploads, sent, write, start, stop, cleanup };
+}
+
+test("图片附件：content 变成数组，文本在前、图片是 pi 原生 {type:'image',data,mimeType}", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		const photo = join(app.uploads, "photo.png");
+		const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+		writeFileSync(photo, bytes);
+		app.write({ text: "看下这张图", attachments: [{ path: photo, mimeType: "image/png", name: "photo.png" }] });
+		await app.start();
+
+		assert.equal(app.sent.length, 1);
+		const { content, options } = app.sent[0];
+		assert.ok(Array.isArray(content), "有图片时 content 必须是数组");
+		assert.deepEqual(content[0], { type: "text", text: "看下这张图" });
+		assert.deepEqual(content[1], { type: "image", data: bytes.toString("base64"), mimeType: "image/png" });
+		assert.equal(options?.deliverAs, "steer");
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("缺 mimeType 按扩展名猜（.jpg → image/jpeg）", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		const photo = join(app.uploads, "photo.jpg");
+		writeFileSync(photo, Buffer.from("jpeg-bytes"));
+		app.write({ text: "再一张", attachments: [{ path: photo }] });
+		await app.start();
+
+		assert.ok(Array.isArray(app.sent[0].content));
+		assert.equal(app.sent[0].content[1].type, "image");
+		assert.equal(app.sent[0].content[1].mimeType, "image/jpeg");
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("非图片附件：content 仍是字符串，路径以 [附件] 追加到正文尾", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		const pdf = join(app.uploads, "report.pdf");
+		writeFileSync(pdf, Buffer.from("%PDF-1.4"));
+		app.write({ text: "报告在这", attachments: [{ path: pdf, mimeType: "application/pdf" }] });
+		await app.start();
+
+		const { content } = app.sent[0];
+		assert.equal(typeof content, "string", "非图片不改变 content 形状（纯字符串）");
+		assert.equal(content, `报告在这\n[附件] ${pdf}`);
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("白名单外 / ../ 穿越 / 符号链接：降级为正文引用，不读文件、不抛异常", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		// 1) 白名单外但真实存在的路径（只允许 stat/realpath，不读字节）
+		const outsideFile = join(app.base, "secret.txt");
+		writeFileSync(outsideFile, "secret");
+		// 2) 上传目录内用 `../` 指向同一批件：realpath 后落在白名单外；不存在时更不能读
+		const traversal = join(app.uploads, "..", "secret.txt");
+		// 3) 上传目录内的符号链接指向白名单外：realpath 后必须被拦下
+		const symlink = join(app.uploads, "link.png");
+		fs.symlinkSync(outsideFile, symlink);
+
+		app.write({
+			text: "三个都不该读",
+			attachments: [
+				{ path: outsideFile, mimeType: "image/png" },
+				{ path: traversal, mimeType: "image/png" },
+				{ path: symlink, mimeType: "image/png" },
+			],
+		});
+		await app.start();
+
+		assert.equal(app.sent.length, 1, "整条消息照常投递，不能因为附件被 .bad");
+		const { content } = app.sent[0];
+		assert.equal(typeof content, "string", "失败条目只降级为正文引用，content 仍是字符串");
+		for (const ref of [outsideFile, traversal, symlink]) {
+			assert.ok(content.includes(`[附件] ${ref}`), `正文应含降级引用 ${ref}`);
+		}
+		const errorLog = readFileSync(join(app.mailbox, "logs", "error.log"), "utf8");
+		assert.match(errorLog, /"where":"attachment"/, "降级必须记 logs/error.log");
+		assert.match(errorLog, /"reason":"outside-allowlist"/, "白名单失败要有 reason");
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("单个附件超过 32MB：降级为正文引用，不进 content 数组", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		const { MAX_ATTACHMENT_BYTES } = await import("../src/attachments.ts");
+		const big = join(app.uploads, "big.png");
+		const fd = fs.openSync(big, "w");
+		fs.ftruncateSync(fd, MAX_ATTACHMENT_BYTES + 1);
+		fs.closeSync(fd);
+		app.write({ text: "大图", attachments: [{ path: big, mimeType: "image/png" }] });
+		await app.start();
+
+		const { content } = app.sent[0];
+		assert.equal(typeof content, "string");
+		assert.equal(content, `大图\n[附件] ${big}`);
+		assert.match(readFileSync(join(app.mailbox, "logs", "error.log"), "utf8"), /"reason":"too-large"/);
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("无 attachments 字段：调用形状与改动前完全一致（纯字符串 + deliverAs）", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		app.write({ text: "普通消息" });
+		await app.start();
+
+		assert.equal(app.sent.length, 1);
+		assert.equal(app.sent[0].content, "普通消息");
+		assert.equal(typeof app.sent[0].content, "string");
+		assert.deepEqual(app.sent[0].options, { deliverAs: "steer" });
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("mailbox-send --attach / --attach-mime 把路径写进 attachments（不写二进制）", () => {
+	const saved = saveEnv();
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-send-attach-"));
+	try {
+		process.env.PI_MAILBOX_DIR = root;
+		mkdirSync(join(root, "presence"), { recursive: true });
+		writeFileSync(
+			join(root, "presence", `${process.pid}.json`),
+			JSON.stringify({ pid: process.pid, cwd: "/repo", heartbeatAt: new Date().toISOString(), boot: false }),
+		);
+		const photo = join(root, "photo.png");
+		writeFileSync(photo, Buffer.from("png-bytes"));
+		execFileSync(process.execPath, [MAILBOX_SEND, "--pid", String(process.pid), "--attach", photo, "--attach-mime", "image/png", "看图"], {
+			env: { ...process.env, PI_MAILBOX_DIR: root },
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		const inbox = join(root, "inbox", String(process.pid));
+		const file = fs.readdirSync(inbox).find((name) => name.endsWith(".json"));
+		const payload = JSON.parse(readFileSync(join(inbox, file), "utf8"));
+		assert.equal(payload.text, "看图");
+		assert.deepEqual(payload.attachments, [{ path: photo, name: "photo.png", mimeType: "image/png" }]);
+		assert.equal("data" in payload.attachments[0], false, "只写路径，不传二进制");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+		restoreEnv(saved);
+	}
+});
