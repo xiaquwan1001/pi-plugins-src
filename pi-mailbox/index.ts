@@ -10,8 +10,10 @@
  *   1. 每个 TUI 会话写一份在线名册 `<mailboxRoot()>/presence/<pid>.json`
  *      （pid / sessionId / sessionFile / cwd / 是否自动化托管 / 心跳时间），每 15s 刷新，退出时删除。
  *   2. 外部脚本 `bin/mailbox-send`（Node）往 `<mailboxRoot()>/inbox/<pid>/` 落一个 JSON 文件。
- *   3. 本插件每 4s 扫自己的收件箱，读到就用 `pi.sendUserMessage(text, { deliverAs })` 注入 ——
- *      等同于用户自己敲这句话（会真正起一轮）。`deliverAs` 默认 `"steer"`：忙时在**下一个窗口**
+ *   3. 本插件每 4s 扫自己的收件箱，读到就用 `pi.sendUserMessage(content, { deliverAs })` 注入 ——
+ *      等同于用户自己敲这句话（会真正起一轮）。`content` 默认是正文纯字符串；消息带 `attachments[]`
+ *      且其中有图片时变成 pi 原生 content 数组（`ImageContent`，不复制字节；见 `src/attachments.ts`）。
+ *      `deliverAs` 默认 `"steer"`：忙时在**下一个窗口**
  *      （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前）就进上下文，不等 agent 收尾；
  *      需要「等这轮干完再说」的发送方写 `deliverAs: "followUp"`（见 `planDelivery()`）。
  *
@@ -38,6 +40,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { buildUserContent } from "./src/attachments.ts";
 import { CONTRACT_VERSION, selfCheckMailbox, writePresenceFile } from "./src/contract.mjs";
 import { drainInbox, isStaleCtx } from "./src/delivery.ts";
 import { dropStaleHandoffs, SESSION_REPLACEMENT_REASONS } from "./src/gc.ts";
@@ -70,7 +73,7 @@ export {
 	PRESENCE_GC_INTERVAL_MS,
 } from "./src/gc.ts";
 export { isExpired, planDelivery, resolveDeliverAs } from "./src/delivery.ts";
-export type { DeliverAs, DeliveryPlan, InboxItem, InboxMessage } from "./src/delivery.ts";
+export type { DeliverAs, DeliveryPlan, InboxAttachment, InboxItem, InboxMessage } from "./src/delivery.ts";
 export type { SelfCheckResult } from "./src/contract.mjs";
 
 const POLL_MS = 4000;
@@ -157,7 +160,9 @@ function drain(pi: ExtensionAPI): number {
 	return drainInbox({
 		inboxDir,
 		replacedAt: state.replacedAt,
-		send: (text, deliverAs) => pi.sendUserMessage(text, { deliverAs }),
+		// 无附件时 `buildUserContent()` 原样返回字符串（与改动前一字不差）；有图片才变成 pi 原生
+		// content 数组（`[{type:"text"}, {type:"image",data,mimeType}]`），非图片只追加 `[附件] <path>`。
+		send: (text, attachments, deliverAs) => pi.sendUserMessage(buildUserContent(text, attachments), { deliverAs }),
 		onDelivered: () => {
 			state.delivered += 1;
 		},
