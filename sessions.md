@@ -1,24 +1,24 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-08 17:01（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-08 19:42（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 489 | 2026-12-08 |
-| pi-wechat-gateway | 70 | 2026-12-08 |
-| pi-context-readout | 38 | 2026-12-08 |
-| pi-file-write-guard | 82 | 2026-12-08 |
-| pi-web-search-local | 81 | 2026-12-08 |
-| pi-mailbox | 106 | 2026-12-08 |
-| pi-session-integrity | 32 | 2026-12-08 |
-| pi-auto | 211 | 2026-12-08 |
-| pi-reload-queue | 14 | 2026-12-08 |
-| pi-plugin-kit | 10 | 2026-12-08 |
-| mcp-stdio-server | 2 | 2026-12-08 |
-| pi-undo-stack | 23 | 2026-12-08 |
+| pi-agent-handoff | 497 | 2026-12-08 |
+| pi-wechat-gateway | 74 | 2026-12-08 |
+| pi-context-readout | 41 | 2026-12-08 |
+| pi-file-write-guard | 85 | 2026-12-08 |
+| pi-web-search-local | 85 | 2026-12-08 |
+| pi-mailbox | 115 | 2026-12-08 |
+| pi-session-integrity | 37 | 2026-12-08 |
+| pi-auto | 214 | 2026-12-08 |
+| pi-reload-queue | 16 | 2026-12-08 |
+| pi-plugin-kit | 13 | 2026-12-08 |
+| mcp-stdio-server | 5 | 2026-12-08 |
+| pi-undo-stack | 26 | 2026-12-08 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env
 
@@ -89,14 +89,14 @@
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+|  | 65 | (无标题) | `95ca3427-99ea-45aa-9885-5329931cbd68_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 12:53 | 63 | Task: 你是 lane L1（mailbox-contract）的 lane lead。工作目录 /home/xuqianhui/pi- | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 14:50 | 60 | 我们的Mailbox插件的插入时机有点不对：Follow-up: 【pi-auto 后台命令结束】cd /home/xuqianhui/pi | `2026-12-05T14-50-56-977Z_01a246af-d051-71d7-8067-36481a07b266.jsonl` |
 | 2026-12-07 04:17 | 48 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 11:54 | 48 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
+| 2026-12-08 10:30 | 47 | Task: 任务：给 pi-mailbox 的消息契约加**附件路径引用字段**，并在投递时**复用 pi 原生 content 数组**（ | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 13:51 | 43 | Task: L1 复核给了 BLOCK，一个 P1 + 三个 P2，都在你边界内（另有一条交 L2，你不要碰 pi-auto/src/sta | `session.jsonl` ⤬未收藏 |
-| 2026-12-07 03:15 | 35 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
-|  | 34 | (无标题) | `e3b22e3b-02d5-4037-a74a-2ea4985d7441_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-07 08:50 | 26 | 有多少插件还在调用mailbox？哪些地方值得改用pi原生的消息注入接口？ | `2026-12-07T08-50-08-042Z_01a24fb2-322a-749b-a501-91128b619935.jsonl` |
+| 2026-12-08 09:10 | 35 | 查一下npm上我们自己做的插件的曝光量 | `2026-12-08T09-10-38-595Z_01a254eb-5502-7638-88ed-6b549f1fe196.jsonl` ⤬未收藏 |
 
 ## pi-session-integrity — 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警），CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`
 
@@ -144,11 +144,11 @@
 | 2026-12-08 08:15 | 17 | Task: 你是 lane `followups`（IO 部分）的唯一写者。仓库 /home/xuqianhui/pi-plugins。今天 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 07:24 | 14 | Task: 你是 lane `code-fix` 的唯一写者。仓库 /home/xuqianhui/pi-plugins。今天 2026-1 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 04:07 | 11 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
+| 2026-12-08 09:45 | 7 | Task: 任务：审计 18 个自己发布的 npm 包，看**中英双语介绍**到不到位，出一张清单。**只读，禁止修改任何包内文件、禁止 n | `session.jsonl` ⤬未收藏 |
 |  | 6 | (无标题) | `8758afae-6d9c-466f-a667-156477a14f04_worker_transcript.jsonl` ⤬未收藏 |
 |  | 5 | (无标题) | `86ca191e-2ef9-4110-9afc-df07140bc768_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 4 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 04:37 | 4 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
-|  | 4 | (无标题) | `8f66bbd1-c943-489e-88c7-4ee03211f5fa_worker_transcript.jsonl` ⤬未收藏 |
 
 ## mcp-stdio-server — stdio MCP 骨架（零宿主 import）：换行分帧（容忍 \r、UTF-8 跨 chunk）、JSON_RPC_ERROR_CODES、initialize 版本协商 + ping/tools/list/tools/call 分发；两个 bin 只留各自工具表，协议版本仍由 contract-check C18 与已装 pi-mcp 对拍
 
@@ -156,6 +156,8 @@
 |---|---|---|---|
 | 2026-12-08 04:17 | 21 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 |  | 9 | (无标题) | `1c50268c-ec98-4a7d-917d-0a2c3557e0a3_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-08 09:45 | 7 | Task: 任务：审计 18 个自己发布的 npm 包，看**中英双语介绍**到不到位，出一张清单。**只读，禁止修改任何包内文件、禁止 n | `session.jsonl` ⤬未收藏 |
+|  | 4 | (无标题) | `9d9dcf28-8f65-46de-ba8d-a95ed28eb8ee_reviewer_transcript.jsonl` ⤬未收藏 |
 
 ## pi-undo-stack — **`/tree` 的快捷入口**（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）；被撤轮次仍在会话树里用 /tree 找回；不做 redo、不回滚文件副作用
 
@@ -172,12 +174,13 @@
 
 ## 已收藏、但本期不在任何项目 top-8 的会话
 
-（实体在入口会话库、原 slug 目录留软链；共 96 条，按时间倒序）
+（实体在入口会话库、原 slug 目录留软链；共 97 条，按时间倒序）
 
 | 时间 | 会话标题 | 会话文件 |
 |---|---|---|
 | 2026-12-08 03:26 | 审计本地自研的插件，要求是能复用pi原生接口的尽量复用，需要systemd的保持好衔接，需要跨插件依赖的显式提出，没有隐式依赖；值得抽象/拆 | `2026-12-08T03-26-04-302Z_01a253af-de0e-76d2-8e3e-a3e56af3b9bf.jsonl` |
 | 2026-12-07 12:58 | 我们自己写的reload-later插件有必要向pi上游提issue/pr吗？ | `2026-12-07T12-58-44-860Z_01a25095-cefc-749b-a501-911ac1cdff84.jsonl` |
+| 2026-12-07 08:50 | 有多少插件还在调用mailbox？哪些地方值得改用pi原生的消息注入接口？ | `2026-12-07T08-50-08-042Z_01a24fb2-322a-749b-a501-91128b619935.jsonl` |
 | 2026-12-06 11:07 | 审计自研插件，给出改进建议 | `2026-12-06T11-07-25-043Z_01a24b09-85f3-7121-ad55-c797318a95e4.jsonl` |
 | 2026-12-06 08:29 | 检查已经安装的插件，我注意到有些我们自己写的插件有隐含的功能依赖，还有一些可以拆分。有一些似乎格式不太符合插件的定义 | `2026-12-06T08-29-33-668Z_01a24a79-0064-7121-ad55-c79216eb48f9.jsonl` |
 | 2026-12-06 03:42 | 审查我们自研的插件，评估哪些可以用pi原生提供的功能代替，或者仅做薄封装 | `2026-12-06T03-42-35-510Z_01a24972-45f6-722d-8e85-c466a61367f0.jsonl` |
