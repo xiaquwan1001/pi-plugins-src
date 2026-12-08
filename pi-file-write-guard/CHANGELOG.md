@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
 - **测试框架统一到 `node:test`（§2.11a）**：8 个 vitest 文件 1:1 迁到 `node:test`（`vi.spyOn` →
   `mock.method`、`vi.useFakeTimers("Date")` → `mock.timers.enable/setTime`、`expect` → `assert`），
   用例数不变（68 → 71，新增的全是 §3.4 的）。删 `vitest.config.ts` 与 `vitest` devDependency，

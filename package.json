@@ -17,7 +17,9 @@
     "pi-undo",
     "web-search",
     "pi-wechat-gateway",
-    "pi-reload-queue"
+    "pi-reload-queue",
+    "pi-plugin-kit",
+    "mcp-stdio-server"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

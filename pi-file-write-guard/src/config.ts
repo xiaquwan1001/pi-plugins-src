@@ -6,6 +6,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { agentDir as agentDirFromEnv } from "pi-plugin-kit";
 
 export type GuardMode = "block" | "warn";
 /** Per-gate severity: `warn` notifies and allows, `off` skips the gate (and its work) entirely. */
@@ -138,11 +139,9 @@ export function parseGuardConfig(raw: unknown): GuardConfig {
 	return config;
 }
 
-/** pi resolves its agent dir from `PI_CODING_AGENT_DIR`, falling back to `~/.pi/agent`. */
+/** pi resolves its agent dir from `PI_CODING_AGENT_DIR`, falling back to `~/.pi/agent` (kit 的同一口径). */
 export function resolveAgentDir(env: NodeJS.ProcessEnv = process.env): string {
-	const fromEnv = env.PI_CODING_AGENT_DIR;
-	if (typeof fromEnv === "string" && fromEnv.trim().length > 0) return fromEnv;
-	return join(env.HOME?.trim() || "/root", ".pi", "agent");
+	return agentDirFromEnv(env);
 }
 
 export interface LoadConfigOptions {
