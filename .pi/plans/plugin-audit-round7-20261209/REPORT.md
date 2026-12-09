@@ -81,3 +81,34 @@ aborted 后不续推（人按 Esc 就该停）· `pi-reload-queue` 仍不发 npm
 
 `lanes/w1..w6/LANE.md` + `lanes/A1..A4/FINDINGS.md`。阴性控制：每条 lane 均做「改坏 ⇒ 对应判据/用例红 ⇒ 还原 ⇒ 绿」，
 w2 另做 C25/C26 改坏复红、w5 做 5 条（非法 action / 200 ms 预算 / 无 curl / cancelled / zone+agentDir）。
+
+## 7. 事故与 CI 诊断（2026-12-09 追加）
+
+### 7.1 pi 会话被残留定时器带崩（用户现场，1 次）
+
+- 现场：`pi exiting due to uncaughtException: This extension ctx is stale after session replacement or reload`，
+  栈顶 `pi-auto/src/units/session/settle.ts` 的 `Timeout` 回调 → `get cwd`。宿主把「会话已换/扩展已 reload 之后
+  仍访问旧 ctx」当**致命错误**（`ExtensionRunner.assertActive`）。
+- 根因：会话级定时器（pending 兜底 / 换手轮询 / settle 兜底）捕获了 `ctx`，且 `session_shutdown` 只撤了 idle 与 nudge；
+  `newSession`/`/reload` 之后残留的那一 tick 读 `ctx.cwd` 直接抛。
+- 修复（pi-auto **2.1.3**）：① `session_shutdown` 撤**全部**会话级句柄（idle/nudge/pending/watch/settle，句柄存进 runtime）；
+  ② 所有定时器回调过 `guard()`——异常只落一条 `stale-ctx-skip` 审计；③ `touch()` 读 `ctx.cwd/sessionId` 失败时回落状态文件里的值。
+  用例 +3（`guard` 吞错、轮询不跨会话、**stale ctx 端到端**：夹具 `staleCtx`+`makeStale()` 让 ctx 变毒，
+  摘掉 `guard` 必红、还原 108/108）。
+
+### 7.2 GitHub CI 红（3 类，均已修）
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| `A:w6 release-face 门能跑` pass=0 fail=15 | registry 第 3 列是**本机**物理路径 `~/pi-plugins/<pkg>`，CI 的 `$HOME` 下不存在；legacy 软链/systemd 单元在 CI 也必然不存在 | 物理路径回落到仓库内同名目录；无 `~/.pi/agent/settings.json` 时 legacy/systemd 诚实 SKIP（12 pass / 4 skip） |
+| `A:w6 generation 无漂移` + `docs-health 0 FAIL` | README 的接线段是**现读本机 settings.json** 生成的（换机器必"漂移"）；CI 没有 `docs-health` 二进制 | `build.py --check` 读不到 settings.json 时 SKIP(77)；gate 接受诚实 SKIP |
+| `pi-auto test` 偶发一红（`phase` 从 `handoff` 变 `idle-wait`） | 换手轮询是 `kit.every()`（只 unref 不会停），`session_shutdown` 后残留一 tick 会写进**下一个**会话（测试里是下一用例的 agentDir） | 句柄存 `rt.watchTimer` + 代际守卫 + shutdown 撤（2.1.3） |
+| `monorepo 门 D:clean`：`M package-lock.json` | CI 的 npm 与本地版本不同，`npm install` 会重写 lock 元数据 ⇒ 装一次就把工作树弄脏 | CI 两个 `npm install` 加 `--no-package-lock` |
+
+CI 读数：最后 3 次 push（`3f87319` / `6a64011` / `48b9216`）**全部 success**（1m17s–1m18s，13 个 job）。
+
+### 7.3 追加发布
+
+`pi-auto-unattended@2.1.3`（2.1.1/2.1.2 的问题合并到这一版；2.1.2 未发布）+ tag 已推 origin/ustc；
+公开快照 `b6ac6f7 → 1f64248 → 4d517c9`（含修复与用例）。本批门在追加修复后：85→**84 pass / 1 fail → 修后 85/0**
+（最后一次全量 `--lane all` 与 `check-release-face.sh --tests` 均 0 fail）。
