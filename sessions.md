@@ -1,6 +1,6 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-09 14:03（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-09 14:11（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
@@ -111,7 +111,7 @@
 | 2026-12-07 11:48 | 27 | 几个改动：1.web端体验没有和安卓端对齐：每个工作区只加载靠前的几个会话、工作区排序根据活跃会话数量决定以免低频使用的工作区占据高位、对会 | `2026-12-07T11-48-01-758Z_01a25055-105d-749a-94af-04706ef8ec33.jsonl` |
 | 2026-12-07 09:24 | 14 | 评估会话锁的插件，我希望重心不在于锁而是在于保护会话历史不丢失。不能过分阻碍使用 | `2026-12-07T09-24-46-630Z_01a24fd1-e9a6-749b-a501-911557441f63.jsonl` |
 
-## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；用例 105
+## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；用例 108
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
