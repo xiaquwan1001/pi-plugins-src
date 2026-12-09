@@ -1,0 +1,58 @@
+{
+  "name": "pi-wechat-gateway",
+  "version": "0.6.1",
+  "description": "Standalone WeChat (iLink) CLI gateway: one WeChat channel for many Pi sessions — fans notifications in, routes replies back by quote/prefix into a per-slug file queue, and exposes send/pull/status as an MCP stdio server. Does not depend on pi-mailbox.",
+  "keywords": [
+    "pi",
+    "wechat",
+    "ilink",
+    "gateway",
+    "notifications",
+    "cli",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "pi-wechat-gateway": "bin/pi-wechat-gateway.mjs"
+  },
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "files": [
+    "bin",
+    "src",
+    "systemd",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node --check bin/pi-wechat-gateway.mjs && node --input-type=module -e \"await import('./src/router.ts'); await import('./src/queue.ts'); console.log('check ok')\"",
+    "validate": "npm run test && npm run check && npm run smoke",
+    "smoke": "node --input-type=module -e \"const p = await import('./src/vendor-probe.ts'); if (typeof p.probeVendor !== 'function') throw new Error('vendor-probe: 未导出 probeVendor'); await import('./src/gateway.ts'); await import('./src/mcp.ts'); await import('./src/status.ts'); await import('./src/main.ts'); console.log('import smoke ok')\""
+  },
+  "dependencies": {
+    "@tencent-weixin/openclaw-weixin": "2.4.10",
+    "mcp-stdio-server": "0.1.0",
+    "pi-plugin-kit": "0.2.0",
+    "qrcode-terminal": "0.12.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-wechat-gateway"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-wechat-gateway#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  }
+}

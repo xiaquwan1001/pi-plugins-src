@@ -1,0 +1,29 @@
+{
+  "name": "pi-plugins",
+  "version": "0.0.0",
+  "private": true,
+  "description": "本机 pi 插件/扩展的统一源码仓（monorepo；每个子目录仍是独立 npm 包，可单独发布）",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "workspaces": [
+    "pi-agent-handoff",
+    "context-meter",
+    "pi-file-write-guard",
+    "pi-session-integrity",
+    "pi-mailbox",
+    "pi-auto",
+    "pi-undo",
+    "web-search",
+    "pi-wechat-gateway",
+    "pi-reload-queue",
+    "pi-plugin-kit",
+    "mcp-stdio-server"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "contract": "node pi-mailbox/bin/contract-check.mjs",
+    "list:pkgs": "npm query .workspace | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{for(const p of JSON.parse(s))console.log(p.name+'@'+p.version+'  '+p.path)})\""
+  }
+}

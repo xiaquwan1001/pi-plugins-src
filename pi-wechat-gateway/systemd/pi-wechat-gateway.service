@@ -1,0 +1,51 @@
+# pi-wechat-gateway 的 systemd user 单元 —— **模板/示例**，不是可直接 cp 的文件。
+#
+# `pi-wechat-gateway install` 按运行态把占位符替换成真实路径后，写到
+# ~/.config/systemd/user/pi-wechat-gateway.service（本机路径不进仓库，也不进 npm 包）。
+# 手写时把占位符换成自己的值即可：
+#   @NODE@      `command -v node`（要带内置 TypeScript 支持：官方构建 / fnm / pi 自带的都行）
+#   @PKG_ROOT@  本包根目录（含 bin/ 与 src/）
+#   @BIN@       包根下的 bin 包装器入口（= @PKG_ROOT@/bin/pi-wechat-gateway.mjs）
+# 文档：本包 README.md（安装 / 退出码 / 排障都在里面）。
+#
+# 代理与 no_proxy（学校/公司域名策略）是**用户自己的事**，不写进单元：
+# 需要就走下面的 EnvironmentFile，例如 ~/.config/pi-wechat-gateway.env 里写
+#   http_proxy=http://127.0.0.1:<端口>
+#   https_proxy=http://127.0.0.1:<端口>
+#   no_proxy=localhost,127.0.0.1,::1
+[Unit]
+Description=pi 微信网关：唯一持有 iLink 长轮询，多会话共用一条微信通道
+After=network-online.target
+# 单通道：同一账号绝不连起两份（凭据/游标会互相踩）
+# 本单元是单通道网关，停 = 全仓收不到微信（没有第二个出口），所以启动限流不能太紧：
+# 旧的 3 次/300s 在忙时连续崩 4 次就把单元钉在 failed，只能人工 reset-failed；放到 10 次能自己回来。
+StartLimitBurst=10
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+WorkingDirectory=@PKG_ROOT@
+# 入口必须是 npm 包的 bin 包装器：它注册「擦类型」loader 后 import src/main.ts。
+# 直接 ExecStart=…node …/src/main.ts 在 `npm i -g` 之后必崩 —— Node 拒绝剥离 node_modules 下的 .ts
+# （ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
+ExecStart=@NODE@ @BIN@ run
+Environment=PI_WECHAT_STATE=%h/.pi/wechat
+Environment=NODE_ENV=production
+# 代理/域名策略放用户自己的文件；`-` 前缀 = 文件不存在也不报错（绝大多数机器不需要）
+EnvironmentFile=-%h/.config/pi-wechat-gateway.env
+# 单通道：停 = 全仓收不到消息。所以不是 on-failure 而是 always；进程内的未捕获异常/未处理
+# rejection 已在 src/main.ts 里记一行 journal 后 exit(1)（不吞不忽略），这里负责把它拉回来。
+Restart=always
+RestartSec=10
+# …但「重启也不会自愈」的配置类失败必须排除，否则它们跟着 always 空转约 11 次 × 10s 才进 failed：
+#   exit 3  = 没凭据/没配对（src/main.ts 的 `run` 分支：缺 token 或 userId）
+#   exit 78 = 配置错（vendor 探针缺符号：第三方 SDK 的 getUpdates/sendMessageWeixin/notifyStart/notifyStop 不全；
+#             或当前 node 没有内置 TypeScript 支持）
+# 这 110 秒里单通道网关收不到任何消息，journal 只重复同一句原因；直接 failed 等人跑
+# `pi-wechat-gateway login` 或按 vendor 提示 `npm install` 更诚实。异常崩溃是 exit 1 ⇒ 仍由 always 拉回来。
+RestartPreventExitStatus=3 78
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

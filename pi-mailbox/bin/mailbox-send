@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+/**
+ * mailbox-send —— 给交互式 pi 会话投递一条「用户消息」（配合本仓 pi-mailbox，走 settings.packages 装载）。
+ *
+ * 为什么需要它：tmux 托管会话（boot-*）走 `~/.pi/boot-agents/nudge.sh` 的 send-keys；
+ * 用户自己在终端里开的 pi 会话没有 tmux pane 可打，也没有 stdin 通道，只能靠插件信箱。
+ *
+ * 用法：
+ *   mailbox-send --list                 # 看名册（谁在线、忙闲、cwd、是否自动化托管）
+ *   mailbox-send --list --json
+ *   mailbox-send --all "消息…"           # 所有在线的手开会话（默认跳过自动化托管会话）
+ *   mailbox-send -C ~/some/repo "消息"    # cwd 等于/位于该目录下的会话
+ *   mailbox-send --pid 12345 "消息"       # 指定进程
+ *   mailbox-send --include-boot --all "…" # 连 tmux 托管的 boot-* 也算上（会和 nudge.sh 重复投递）
+ *   mailbox-send -n …                   # 干跑，只打印会投给谁
+ *
+ * 选项：--from NAME（写进日志，默认 $MAILBOX_FROM 或调用者脚本名）、--stale SEC（心跳超过这么久的名册
+ * 视为僵尸，默认 90s）、--json（配合 --list）、--follow-up（等这一轮收尾再插入；默认下一个窗口就插）、
+ * --attach PATH（可重复；只写路径引用，不传二进制）、--attach-mime MIME（配合最后一个 --attach）。
+ *
+ * 实现：把 {text, from, ts, deliverAs?, attachments?} 写进 `<信箱根>/inbox/<pid>/<ts>-<rand>.json`（原子写，
+ * 走 `pi-mailbox/contract` 的 `writeMessage()`，与本包扩展同一份实现；2026-12-07 审计 §2.9 从 Python 改过来）。
+ * 插件 4s 内轮询到并 `pi.sendUserMessage({deliverAs})` 注入。投递结果看
+ * `<信箱根>/logs/delivered.log`。
+ *
+ * 插什么时机：默认 `steer` —— agent 忙时在**下一个窗口**（当前 turn 的工具调用跑完、下一次 LLM
+ * 调用之前）就进上下文，不等它正式收尾（`followUp` 会排在一整轮长活后面，通知会过期）。
+ * 需要「等这轮干完」的用 `--follow-up`（或 env `PI_MAILBOX_DELIVER=followUp`）。
+ *
+ * 退出码（统一口径，2026-12-07 审计 §2.10）：0 成功（含 `--list`/`--help`/`-n`）·
+ * 2 用法错（未知选项、`--pid`/`--stale` 值不对、没有消息正文）· 3 前置不满足（没有匹配的在线会话）·
+ * 4 环境不可用（一条都没写进去：权限/磁盘/名册目录不可创建）。
+ *
+ * 信箱根与两类文件的字段表：见本仓 `contract.md`（contractVersion: 1）。根只由 priority 解析：
+ * `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`
+ * （后两个旧名只作只读别名；默认不跟 `PI_CODING_AGENT_DIR`）。与 `src/paths.mjs:mailboxRoot()` 同式
+ * —— 直接 import，不再手抄一份。
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { expandHomeTilde, mailboxRoot, presenceDir, writeMessage } from "../src/contract.mjs";
+
+const EXIT = { ok: 0, usage: 2, precondition: 3, environment: 4 };
+const DEFAULT_STALE_SECONDS = 90;
+
+const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消息」（配合 pi-mailbox 插件）。
+
+用法：
+  mailbox-send --list                 看名册（谁在线、忙闲、cwd、是否自动化托管）
+  mailbox-send --list --json
+  mailbox-send --all "消息…"           所有在线的手开会话（默认跳过自动化托管会话）
+  mailbox-send -C ~/some/repo "消息"     cwd 等于/位于该目录下的会话
+  mailbox-send --pid 12345 "消息"       指定进程
+  mailbox-send --include-boot --all "…" 连 tmux 托管的 boot-* 也算上（会和 nudge.sh 重复投递）
+  mailbox-send -n …                    干跑，只打印会投给谁
+
+选项：--from NAME · --stale SEC（默认 90）· --json（配合 --list）· --follow-up（等本轮收尾再插）
+      --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
+退出码：0 成功 / 2 用法 / 3 前置不满足（没有匹配的在线会话）/ 4 环境不可用（写不进去）`;
+
+/** 解析 argv；用法错写进返回值的 `error`（调用方按 2 退出）。 */
+function parse(argv) {
+	const opts = {
+		mode: "send",
+		all: true,
+		dir: null,
+		pid: null,
+		includeBoot: false,
+		dry: false,
+		json: false,
+		stale: DEFAULT_STALE_SECONDS,
+		from: process.env.MAILBOX_FROM || path.basename(process.argv[1] ?? "mailbox-send"),
+		/** 投递时机：null = 不写字段（由读方默认 steer）；显式 --follow-up/--steer 才落盘。 */
+		deliver: null,
+		/** 附件路径引用（契约 §2）：只写 {path,mimeType?,name?}，不传二进制。 */
+		attachments: [],
+		text: [],
+		error: null,
+	};
+	for (let i = 0; i < argv.length; i += 1) {
+		const a = argv[i];
+		if (a === "-h" || a === "--help") {
+			opts.mode = "help";
+			return opts;
+		}
+		if (a === "-l" || a === "--list") opts.mode = "list";
+		else if (a === "-n" || a === "--dry-run") opts.dry = true;
+		else if (a === "--json") opts.json = true;
+		else if (a === "--all" || a === "-a") opts.all = true;
+		else if (a === "--include-boot") opts.includeBoot = true;
+		else if (a === "-C" || a === "--dir") {
+			i += 1;
+			opts.dir = argv[i] ?? null;
+			opts.all = false;
+		} else if (a === "--pid") {
+			i += 1;
+			opts.pid = Number(argv[i]);
+			if (!Number.isInteger(opts.pid)) {
+				opts.error = "mailbox-send: --pid 需要数字";
+				return opts;
+			}
+			opts.all = false;
+		} else if (a === "--stale") {
+			i += 1;
+			opts.stale = Number(argv[i]);
+			if (!Number.isFinite(opts.stale)) {
+				opts.error = "mailbox-send: --stale 需要秒数";
+				return opts;
+			}
+		} else if (a === "--from") {
+			i += 1;
+			opts.from = argv[i] ?? opts.from;
+		} else if (a === "--attach") {
+			i += 1;
+			const value = argv[i];
+			if (!value) {
+				opts.error = "mailbox-send: --attach 需要文件路径";
+				return opts;
+			}
+			opts.attachments.push({ path: path.resolve(expandHomeTilde(value)), name: path.basename(value) });
+		} else if (a === "--attach-mime") {
+			i += 1;
+			const value = argv[i];
+			if (!value || !opts.attachments.length) {
+				opts.error = "mailbox-send: --attach-mime 需要 MIME，且前面必须有 --attach";
+				return opts;
+			}
+			opts.attachments[opts.attachments.length - 1].mimeType = value;
+		} else if (a === "--follow-up" || a === "--followup") opts.deliver = "followUp";
+		else if (a === "--steer") opts.deliver = "steer";
+		else if (a === "--") {
+			opts.text.push(...argv.slice(i + 1));
+			break;
+		} else if (a.startsWith("-") && a !== "-") {
+			opts.error = `mailbox-send: 未知选项 ${a}（--help 看用法）`;
+			return opts;
+		} else opts.text.push(a);
+	}
+	return opts;
+}
+
+/** 名册里还活着的条目：心跳够新、进程还在。顺手清理僵尸文件（pid 已不存在）。 */
+function aliveEntries(root, staleSeconds) {
+	const dir = presenceDir(root);
+	const out = [];
+	let names;
+	try {
+		names = fs.readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
+	} catch {
+		return out;
+	}
+	const now = Date.now();
+	for (const name of names) {
+		let entry;
+		try {
+			entry = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+		} catch {
+			continue;
+		}
+		const pid = Number(entry?.pid ?? 0);
+		if (!(pid > 0) || !alive(pid)) {
+			try {
+				fs.rmSync(path.join(dir, name), { force: true }); // 进程没了：名册条目是残留
+			} catch {
+				/* ignore */
+			}
+			continue;
+		}
+		const beat = Date.parse(String(entry.heartbeatAt ?? ""));
+		const age = Number.isFinite(beat) ? (now - beat) / 1000 : Number.POSITIVE_INFINITY;
+		if (age > staleSeconds) continue;
+		out.push({ ...entry, _age: Math.round(age * 10) / 10 });
+	}
+	return out;
+}
+
+/** pid 还活着吗？EPERM 也算（别人的进程）。 */
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code === "EPERM";
+	}
+}
+
+function realpathOrSelf(target) {
+	try {
+		return fs.realpathSync(target);
+	} catch {
+		return path.resolve(target);
+	}
+}
+
+function matches(entry, o) {
+	if (o.pid != null) return Number(entry?.pid ?? 0) === o.pid;
+	if (!o.includeBoot && entry?.boot) return false;
+	if (o.dir) {
+		const target = realpathOrSelf(expandHomeTilde(o.dir));
+		const cwd = realpathOrSelf(String(entry?.cwd || "/"));
+		return cwd === target || cwd.startsWith(`${target}${path.sep}`);
+	}
+	return true;
+}
+
+/** 投一条；返回是否写进去了。干跑只打印。 */
+function deliver(entry, text, o) {
+	const pid = Number(entry.pid);
+	if (o.dry) {
+		console.log(`[dry-run] 会投给 pid ${pid}  (${entry.cwd})  ${text.length} 字符  附件 ${o.attachments?.length ?? 0} 个`);
+		return true;
+	}
+	try {
+		writeMessage({ pid, text, from: o.from, deliverAs: o.deliver ?? null, attachments: o.attachments, root: mailboxRoot() });
+	} catch (error) {
+		console.error(`[mailbox] pid ${pid} 投递失败：${error?.message ?? error}`);
+		return false;
+	}
+	console.log(`[mailbox] → pid ${pid}  ${entry.cwd}  ${text.length} 字符  附件 ${o.attachments?.length ?? 0} 个`);
+	return true;
+}
+
+function printList(entries, o) {
+	if (o.json) {
+		console.log(JSON.stringify(entries, null, 1));
+		return;
+	}
+	if (!entries.length) {
+		console.log("名册为空：没有在线交互 pi 会话（子代理/pi -p 不留名册）");
+		return;
+	}
+	const pad = (value, width) => String(value).padEnd(width);
+	console.log(`${pad("pid", 8)}${pad("类型", 10)}${pad("状态", 6)}${pad("心跳", 8)}cwd`);
+	for (const e of entries) {
+		console.log(
+			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}`,
+		);
+	}
+}
+
+function main(argv) {
+	const opts = parse(argv);
+	if (opts.error) {
+		console.error(opts.error);
+		return EXIT.usage;
+	}
+	if (opts.mode === "help") {
+		console.log(HELP);
+		return EXIT.ok;
+	}
+	const root = mailboxRoot();
+	const entries = aliveEntries(root, opts.stale);
+	if (opts.mode === "list") {
+		printList(entries, opts);
+		return EXIT.ok;
+	}
+	const text = opts.text.join(" ").trim();
+	if (!text) {
+		console.error("mailbox-send: 没有消息正文（--help 看用法）");
+		return EXIT.usage;
+	}
+	const targets = entries.filter((e) => matches(e, opts));
+	if (!targets.length) {
+		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走 nudge.sh）");
+		return EXIT.precondition;
+	}
+	const deliverAs = opts.deliver ?? ((process.env.PI_MAILBOX_DELIVER || "").trim() || null);
+	let ok = 0;
+	for (const entry of targets) {
+		if (deliver(entry, text, { ...opts, deliver: deliverAs })) ok += 1;
+	}
+	return ok > 0 ? EXIT.ok : EXIT.environment;
+}
+
+process.exit(main(process.argv.slice(2)));

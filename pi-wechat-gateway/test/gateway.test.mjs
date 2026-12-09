@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { assertSendResult, handleInbound, drainOutbox, runGateway, bodyOf, quoteOf, sentAtOf } from "../src/gateway.ts";
+import { listPresence } from "../src/presence.ts";
+import { listOutbox, writeOutbox } from "../src/queue.ts";
+
+const fixedNow = (iso) => () => new Date(iso);
+// presence.cwd → slug 用的是「相对 $HOME」口径（与 pi-auto 同一份算法），所以夹具目录必须落在 $HOME 下
+const dirOf = (slug) => join(homedir(), slug);
+
+function makeEnv({ now = "2026-12-04T12:00:00+08:00", quietFrom = 23 * 60 + 40, quietTo = 7 * 60 + 30 } = {}) {
+	const root = mkdtempSync(join(tmpdir(), "pi-wx-gw-"));
+	const stateDir = join(root, "state");
+	const mailboxDir = join(root, "mailbox");
+	const presenceDir = join(mailboxDir, "presence");
+	mkdirSync(presenceDir, { recursive: true });
+	const cfg = {
+		baseUrl: "https://example.invalid",
+		token: "t",
+		userId: "me",
+		stateDir,
+		credentialsFile: join(root, "creds.json"),
+		presenceDir,
+		quietFrom,
+		quietTo,
+		throttleMs: 0,
+		pollTimeoutMs: 1000,
+		requireReplyTtlMs: 30 * 60_000,
+		hubSlug: "hub",
+	};
+	const logs = [];
+	const sent = [];
+	const deps = {
+		getUpdates: async () => ({ msgs: [] }),
+		sendText: async (p) => {
+			sent.push(p);
+			return {};
+		},
+		sleep: async () => {},
+		now: fixedNow(now),
+		log: (kind, fields) => logs.push({ kind, ...(fields ?? {}) }),
+	};
+	const presence = (pid, cwd) => writeFileSync(join(presenceDir, `${pid}.json`), JSON.stringify({ pid, cwd, heartbeatAt: new Date().toISOString() }));
+	const cleanup = () => rmSync(root, { recursive: true, force: true });
+	return { root, stateDir, mailboxDir, presenceDir, cfg, deps, logs, sent, presence, cleanup };
+}
+
+const state = () => ({ syncBuf: "", contextTokens: {} });
+
+test("入站：带前缀 → 落进该 slug 的队列，并记录 context_token", () => {
+	const env = makeEnv();
+	try {
+		const st = state();
+		const out = handleInbound(env.cfg, { from_user_id: "me", context_token: "ctx-1", item_list: [{ type: 1, text_item: { text: "@proj-a 跑一下测试" } }] }, st, env.deps);
+		assert.equal(out.slug, "proj-a");
+		assert.equal(st.contextTokens.me, "ctx-1");
+		const files = readdirSync(join(env.stateDir, "inbox-queue", "proj-a"));
+		assert.equal(files.length, 1);
+		const msg = JSON.parse(readFileSync(join(env.stateDir, "inbox-queue", "proj-a", files[0]), "utf8"));
+		assert.equal(msg.text, "跑一下测试", "队列存原始正文，【微信】前缀由 wechat_pull 在拉取时加");
+		assert.equal(msg.slug, "proj-a");
+		assert.equal(env.logs.find((l) => l.kind === "inbound").via, "queue");
+		assert.equal(existsSync(join(env.mailboxDir, "inbox")), false, "入站不写 pi-mailbox 信箱（presence 名册与它无关）");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("入站：引用回复按被引用消息里的 [slug] 路由（不看在不在线）", () => {
+	const env = makeEnv();
+	try {
+		env.presence(7, dirOf("other"));
+		const out = handleInbound(
+			env.cfg,
+			{ from_user_id: "me", item_list: [{ type: 1, text_item: { text: "确认" }, ref_msg: { title: "[lobcorp] 需要你确认" } }] },
+			state(),
+			env.deps,
+		);
+		assert.equal(out.slug, "lobcorp");
+		const queued = readdirSync(join(env.stateDir, "inbox-queue", "lobcorp"));
+		assert.equal(queued.length, 1);
+		const item = JSON.parse(readFileSync(join(env.stateDir, "inbox-queue", "lobcorp", queued[0]), "utf8"));
+		// 队列存原始正文 + 发送时刻；前缀（含积压标记）在拉取时才生成
+		assert.equal(item.slug, "lobcorp");
+		assert.equal(item.text, "确认");
+		assert.equal(typeof item.sentAt, "string");
+		assert.equal(existsSync(join(env.stateDir, "pending")), false, "不再有 pending 落点");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("入站：非本人账号的消息忽略；空文本忽略", () => {
+	const env = makeEnv();
+	try {
+		assert.equal(handleInbound(env.cfg, { from_user_id: "stranger", item_list: [{ type: 1, text_item: { text: "hi" } }] }, state(), env.deps), null);
+		assert.equal(env.logs.some((l) => l.kind === "inbound-dropped" && l.reason === "from-mismatch"), true, "丢弃必须留痕");
+		assert.equal(handleInbound(env.cfg, { from_user_id: "me", item_list: [{ type: 1, text_item: { text: "   " } }] }, state(), env.deps), null);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("出站：urgent 免打扰也发；digest 在免打扰里留在 outbox", async () => {
+	const env = makeEnv({ now: "2026-12-04T23:50:00+08:00" });
+	try {
+		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "紧急", priority: "urgent", createdAt: "2026-12-04T15:50:00.000Z" });
+		writeOutbox(join(env.stateDir, "outbox"), { id: "2", slug: "b", text: "日报", priority: "digest", createdAt: "2026-12-04T15:50:01.000Z" });
+		const st = state();
+		const sentCount = await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(sentCount, 1);
+		assert.equal(env.sent.length, 1);
+		assert.match(env.sent[0].text, /^\[a\] 紧急/);
+		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 1, "digest 必须留着等免打扰结束");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("出站：多条 digest 合并成一条；requiresReply 记成 pendingReply", async () => {
+	const env = makeEnv();
+	try {
+		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "第一件", priority: "digest", requiresReply: true, createdAt: "2026-12-04T04:00:00.000Z" });
+		writeOutbox(join(env.stateDir, "outbox"), { id: "2", slug: "b", text: "第二件", priority: "digest", createdAt: "2026-12-04T04:00:01.000Z" });
+		const st = state();
+		await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(env.sent.length, 1, "合并后只发一条");
+		assert.match(env.sent[0].text, /\[a\] 第一件/);
+		assert.match(env.sent[0].text, /\[b\] 第二件/);
+		assert.equal(st.pending.slug, "a");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("出站：发送失败重试 3 次后落 failed", async () => {
+	const env = makeEnv();
+	try {
+		env.deps.sendText = async () => {
+			throw new Error("boom");
+		};
+		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "x", priority: "now", createdAt: "2026-12-04T04:00:00.000Z" });
+		const st = state();
+		for (let i = 0; i < 3; i += 1) await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 0);
+		assert.equal(readdirSync(join(env.stateDir, "failed")).length, 1);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("解析：bodyOf 支持文本/语音转写/媒体占位；quoteOf 取 ref_msg", () => {
+	assert.equal(bodyOf({ item_list: [{ type: 1, text_item: { text: "hi" } }] }), "hi");
+	assert.equal(bodyOf({ item_list: [{ type: 3, voice_item: { text: "语音转写" } }] }), "语音转写");
+	assert.equal(bodyOf({ item_list: [{ type: 2 }] }), "[图片]");
+	assert.equal(bodyOf({}), "");
+	assert.equal(quoteOf({ item_list: [{ type: 1, text_item: { text: "x" }, ref_msg: { title: "[a] 原消息" } }] }), "[a] 原消息");
+	assert.equal(quoteOf({ item_list: [{ type: 1, text_item: { text: "x" } }] }), null);
+});
+
+test("入站：同一会话连发多条按到达顺序排队，不互相覆盖", () => {
+	const env = makeEnv();
+	try {
+		for (const t of ["第一条", "第二条", "第三条"]) {
+			handleInbound(env.cfg, { from_user_id: "me", item_list: [{ type: 1, text_item: { text: `@late ${t}` } }] }, state(), env.deps);
+		}
+		const files = readdirSync(join(env.stateDir, "inbox-queue", "late")).sort();
+		assert.equal(files.length, 3, "旧版按 slug 存名，第二条会顶掉第一条");
+		const texts = files.map((f) => JSON.parse(readFileSync(join(env.stateDir, "inbox-queue", "late", f), "utf8")).text);
+		assert.deepEqual(texts, ["第一条", "第二条", "第三条"], "文件名以到达毫秒开头，按名排序即投递顺序");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("presence：陈旧心跳不算在线", () => {
+	const env = makeEnv();
+	try {
+		writeFileSync(join(env.presenceDir, "1.json"), JSON.stringify({ pid: 1, cwd: "/tmp/a", heartbeatAt: new Date(Date.now() - 10 * 60_000).toISOString() }));
+		assert.deepEqual(listPresence(env.presenceDir), []);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("启动握手：notifyStart → 轮询 → 退出 notifyStop（顺序固定）", async () => {
+	const env = makeEnv();
+	try {
+		const calls = [];
+		const ac = new AbortController();
+		const deps = {
+			...env.deps,
+			notifyStart: async () => calls.push("start"),
+			notifyStop: async () => calls.push("stop"),
+			getUpdates: async () => {
+				calls.push("poll");
+				ac.abort();
+				return { msgs: [] };
+			},
+			sleep: async () => {},
+		};
+		await runGateway(env.cfg, deps, ac.signal);
+		assert.deepEqual(calls, ["start", "poll", "stop"]);
+		assert.equal(env.logs.some((l) => l.kind === "notify-start"), true);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("轮询被服务端拒绝（ret!=0）不得当作成功", async () => {
+	const env = makeEnv();
+	try {
+		const ac = new AbortController();
+		let polls = 0;
+		const deps = {
+			...env.deps,
+			getUpdates: async () => {
+				polls += 1;
+				if (polls >= 2) ac.abort();
+				return { msgs: [], ret: -14, errmsg: "session expired" };
+			},
+			sleep: async () => {},
+		};
+		await runGateway(env.cfg, deps, ac.signal);
+		assert.equal(env.logs.filter((l) => l.kind === "poll-rejected").length >= 1, true, "ret!=0 必须记 poll-rejected");
+		assert.equal(env.logs.filter((l) => l.kind === "poll-failed").length, 0);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("sentAtOf：消息级缺失时退回 item 级 create_time_ms", () => {
+	const now = new Date("2026-12-04T12:00:00+08:00");
+	const nowMs = now.getTime();
+	assert.equal(sentAtOf({ create_time_ms: nowMs - 1000 }, now), nowMs - 1000);
+	assert.equal(sentAtOf({ item_list: [{ create_time_ms: nowMs - 5000 }] }, now), nowMs - 5000);
+	assert.equal(sentAtOf({ create_time_ms: 0, item_list: [{ create_time_ms: nowMs - 2000 }] }, now), nowMs - 2000);
+	assert.equal(sentAtOf({}, now), null);
+});
+
+test("sendMessageWeixin 返回体形状校验：缺 messageId 当失败，不当成功", () => {
+	assert.doesNotThrow(() => assertSendResult({ messageId: "c-1" }));
+	assert.doesNotThrow(() => assertSendResult({ messageId: "c-1", serverMessageId: "s-1" }));
+	assert.throws(() => assertSendResult({}), /缺 messageId/);
+	assert.throws(() => assertSendResult(null), /缺 messageId/);
+	assert.throws(() => assertSendResult({ messageId: 42 }), /缺 messageId/);
+});

@@ -1,0 +1,210 @@
+# Changelog
+
+## 0.4.1 — 2026-12-09
+
+- `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。
+
+## 0.4.0 — 2026-12-09
+
+### 修复
+
+- **`inChildProcess()` 的 env 名单补齐为与 pi-auto 一致（6 个）**（审计 P2-5 耦合）：补
+  `PI_SUBAGENT_PARENT_SESSION`、`PI_ASYNC_NATIVE_RUNNER`，与 `pi-auto/src/kit/paths.ts` 的同名函数逐字一致
+  （`gate.sh` 做两处名单的文本对拍）。**这是有意的行为修正**：pi-subagents 的 async runner 与带父会话标记的
+  子进程里，以前仍会注册 `session_handoff` / `/handoff-new`，等于把「子 agent 也能换掉父会话」这种做不到的
+  操作摆给模型；现在这两类进程里什么都不注册。补用例 1 条（两个新标记各断言注册面为空 + 普通会话照常注册）。
+
+- **`/handoff-new` 也要过 `minBriefChars`**（审计 P2-6）：长度校验抽成 `extensions/pi-agent-handoff.ts` 里的
+  单一函数 `assertBriefLength(brief, config)`，工具 `session_handoff` 与 `/handoff-new` 命令通道都调它
+  （同一句话、同一门槛）。此前只有工具路径查长度，手敲 `/handoff-new fix it` 能直接换手，把一次「没有 brief
+  的交接」留给新会话。命令通道现在**明确拒收**（`notify(error)` + 审计 `refuse`/`reason:"brief-too-short"`），
+  不静默通过。补用例 1 条（两条路径的拒收文案逐字相同 + 审计落盘）。
+
+- **`/handoff-new` 的两处等待加上界**（审计 P1-3）：`ctx.waitForIdle()` 与 `ctx.newSession()` 各自包一层
+  `withTimeout`（新 `src/wait.ts`，`PI_AGENT_HANDOFF_WAIT_MS` 默认 **90 000 ms**；空串/非法/≤0 回落默认值——
+  `Number("") === 0`，不先 trim 就会把「没配」读成「0 ms 超时」）。起因：`newSession` 先过
+  `session_before_switch`，pi-subagents 的换会话守卫在有后台子代理时弹一个**自身无超时**的 TUI select；
+  没配 `sessionSwitch.promptTimeoutMs` 的机器（npm 0.90.0 不认这个键）上那次 select 没人答 ⇒ 两条 await
+  永不返回 ⇒ 整条派发链挂住。超时按「可重试的取消」收口：先 `rollback()` 再 `refuse("timeout")`（审计带
+  label 与毫秒，只有一条 error notify），**正常 return 不 throw**。成功/取消/异常路径语义未变，
+  工具 `session_handoff` 与 pi-subagents 探测未动。新增 `test/wait-timeout.test.mjs`（3 例：
+  `waitForIdle` 上界 + 回滚可重试 / `newSession` 上界 + 裸命令重放 / 上界解析默认 90 000）。
+
+### 可观测性
+
+- **`/handoff-new` 的每条出口都落盘审计**（`<agentDir>/state/agent-handoff/audit.log`，JSONL）：`dispatch` / `refuse`
+  （`no-brief` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `switch-cancelled` / `timeout` / `error`）/ `swapped`
+  （带新 sessionId），字段固定且有 `via`（`command` | `tool`）与 `replay`。起因是 2026-12-08/09 两次
+  「agent 调 `auto_switch handoff`、pi-auto 也记了 `renew-handoff`，但会话根本没换手」——当时所有拒收/取消路径
+  只 `ctx.ui.notify` 一句（TUI 滚掉即无），pi 的扩展命令错误也只走 UI 监听器，事后无法归因。
+  新增 `test/audit-log.test.mjs`（4 条：成功 / 取消 / 非 TUI / 审计目录不可写时不挡交接）。
+
+### 行为变化
+
+- **pi-subagents 换会话提示改成「先说清状态，再给片段」**（2026-12-08 审计 D3）：`pi-subagents-support.ts`
+  先读 `settings.json` 的 `packages`，探测**真正会被加载的那份** pi-subagents（原来只看 `npm:pi-subagents`，
+  源检出会被误判「不支持」），并按上游真实键（`promptTimeoutMs` / `timeoutAnswer`）推导「实际会用的答案」；
+  `switchBridgeHint()` 三段文案：已生效则静默 / 支持但没配则给可粘贴片段 / 不支持则给 7db673d4+ 源检出方案。
+  仍不写别人的安装、不写 env。
+- **修：`policy` 不再被当成已生效的答案**（复核 P1）。上游 7db673d4 的 `validateSessionSwitchConfig` 只认
+  `promptTimeoutMs` / `timeoutAnswer`，多一个键就抛错；本机 config 还带 `modelResponseAliases` /
+  `checkpointBeforeDeadlineMs`（`FAIL_CLOSED_CONFIG_KEYS`）⇒ 照旧 README 写 `policy` 会让 pi-subagents
+  **整份配置失效**、无人值守换会话回到无限等。现在只有「已装源真的解引用 `sessionSwitch.policy`」时
+  `policy` 才算答案，否则必须 `promptTimeoutMs` 是正整数且 `timeoutAnswer ∈ {take,leave,stay}`；
+  README/SKILL 的示例片段只给这两个键，并写明 `policy` 不是上游键。
+- **换 `settings.packages`（或换 pi-subagents 版本）后必须重启 pi**：`/reload` 只是重跑已知扩展，
+  已加载包的模块图不变，旧副本（及其缺的 `sessionSwitch` 校验）会一直用到进程退出。
+- 本机侧（不是代码）：`settings.packages` 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383），
+  `<agentDir>/extensions/subagent/config.json` 加 `sessionSwitch{timeoutAnswer:"take", promptTimeoutMs:5000}`
+  —— 上游发版后切回 `npm:pi-subagents`。
+
+### 内部
+
+- pi-subagents 换会话建议文案（`switchBridgeHint` / `notifySwitchBridge`）搬到 `src/switch-bridge.ts`，
+  入口回到「装配 + 命令正文」（369 行，第 6 轮审计门的 `<380` 判据重新绿）；`switchBridgeHint` 仍从入口
+  re-export，行为与「一进程一条提示」的语义不变。
+- **入口拆开（审计 §2.4）**：555 行的 `extensions/pi-agent-handoff.ts` → 374 行只装配 + `src/config.ts`（读配置/
+  环境口径）+ `src/last-handoff.ts`（去抖与同会话窗口状态机 + 原子写 + 回滚）+ `src/brief.ts`（32 KiB 上限 /
+  kickoff / 落盘）。导出面 `Object.keys` 与拆分前逐项相同，tool/command/事件的判据与文案未动。
+- 交接时间戳落盘从 `fs.writeFileSync` 换成 `writeJsonAtomic`（tmp+rename）：写不进去不再毁旧记录，
+  回滚把 `at` 与 `sessionId` 一起还原。
+- 测试 60 → 70：新增 `test/last-handoff.test.mjs`（10 例：原子写/回滚/窗口/坏记录）与
+  `test/switch-regression.test.mjs`（活跃 async run + 会抛错的 `ui.select` 桩 ⇒ 只在 guard 的
+  deadline 后按 take 继续，不挂在 TUI）。
+
+- 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
+- **修复：`sendUserMessage` 必须带 `deliverAs`（2026-12-07 实踩）** —— pi 在 streaming 时收到不带
+  `streamingBehavior` 的消息会抛 `Agent is already processing...`。交接在 `agent_before_settle`/工具收尾
+  这类 streaming 窗口里派发，此前不带 `deliverAs` 的那次调用会直接失败（交接静默不发生）。现在派发
+  `/handoff-new` 用 `{ deliverAs: "followUp", expandPromptTemplates: true }`（等本轮收尾再换会话），
+  替换会话里的 kickoff 用 `{ deliverAs: "steer" }`。linter：仓级 gate 的 S9 机检所有扩展 `sendUserMessage(` 都带 `deliverAs`。
+
+- **Breaking (removed the bundled `pi-subagents` patcher):** `bin/pi-agent-handoff-patch` is gone, together
+  with its `bin`/`files` entries and the `validate` step that ran it. The package no longer edits another
+  package's installed bundle and no longer writes `PI_SUBAGENTS_SWITCH_*` — a package that declared only
+  `engines.node` should never have implied a Python patcher, and an install/upgrade silently undid it.
+  Upstream nicobailon/pi-subagents#3383 (`sessionSwitch`, merged 2026-11-27) is the supported path;
+  `pi-subagents >=` the release that carries it is now the documented requirement. `policy` was in the PR's
+  first revision and did **not** merge — see the Unreleased "复核 P1" bullet.
+- New `extensions/pi-subagents-support.ts`: read-only capability probe (`detectSubagentsSupport()`),
+  no pi dependency, unit-testable. Locates the installed `pi-subagents` (Node resolution, then
+  `<agentDir>/npm/node_modules/pi-subagents`), reads its version, and scans `src/extension/config.ts`
+  (or the shipped `bundle/*.js`) for the `sessionSwitch` key — never confused with `sessionSwitchGuard`.
+  Install facts are cached per package root; the switch answer is read fresh from pi-subagents' own
+  config (`<agentDir>/extensions/subagent/config.json`). Nothing is written, ever.
+- `session_start` now *advises* instead of blocking: when the session is unattended (`PI_AUTO_HANDOFF=auto`
+  or a pi-auto boot session) or a handoff already happened in this project, exactly one notification is
+  shown per process and appended to `state/agent-handoff/pi-subagents-bridge.log` — "install predates
+  #3383, do not hand off unattended with background subagents" or "supported, but the switch is still
+  unanswered, paste this snippet". The old hard precondition (`handoffAutoReadiness`) is gone: blocking a handoff
+  on a file this package does not own was the same coupling as patching it.
+- `agent-handoff.json` `switchPolicy` is deprecated (hint only): it no longer feeds any environment or any
+  other package, it only sets the suggested value in that snippet, so old files are not silently ignored.
+  `switchPromptTimeoutMs` / `switchTimeoutAnswer` likewise.
+- Package metadata: `exports`, `repository` (`pi-plugins` + `directory: pi-agent-handoff`), `homepage`,
+  `bugs` point at the monorepo.
+- Tests: 52 cases. The probe has its own fixtures (not installed / predates #3383 / supports it /
+  bundle-only / configured policy / cache / read-only snapshot) and the extension tests assert the three
+  notification states, one-per-process, and that a handoff writes no switch env and leaves the installed
+  package byte-identical. `npm pack --dry-run` no longer contains a patcher.
+- Fix (no second handoff from the same session): the 15 s debounce only caught the *immediate* ping-pong.
+  Twenty minutes into the same session a re-dispatch (model retry, pi-auto renew) still swapped the
+  session again, which cannot fix anything — it replaces the session that already holds the brief.
+  `last-handoff.json` records `sessionId`, so both channels now refuse when that record is this cwd's,
+  carries the **current** `sessionId`, and is younger than `SAME_SESSION_WINDOW_MS` (30 min, override
+  `PI_AGENT_HANDOFF_SAME_SESSION_MS`): “本会话已经交接过（sessionId 相同），换会话不解决任何问题；确实要
+  再交一次就 /reload 或开新会话”. A record from another session (the replacement session, pi-auto renew
+  after a swap, another project) is unaffected, and the tool's own dispatch of `/handoff-new` (`replay`)
+  is exempt — that dispatch *is* the recorded handoff. The cancel/failure rollback now restores
+  `sessionId` together with `at`, otherwise the rollback itself would mark this session as “just handed
+  off” and block the retry it just promised.
+- Tests: +6 cases for that window (same-session now / now-60s refused on both channels, different
+  `sessionId` allowed, 40-minute-old record allowed, `replay` allowed, rollback keeps the old
+  `sessionId`).
+
+## 0.3.0 — 2026-12-06
+
+- Fix (unattended gate covers pi-auto's own path): the `pi-subagents` patch precondition was keyed only on
+  `PI_AUTO_HANDOFF=auto`, but `auto_switch handoff` swaps an unattended session without setting it. New
+  exported `isBootSession()` (same boot markers as `pi-auto/src/contract/paths.ts`: `PI_AUTO_SESSION_ID`,
+  `PI_BOOT_SESSION_ID`, `PI_RUN_DIR`, `PI_GUARD_DIR`) widens the gate to `inAutoMode() || isBootSession()`
+  for the tool, the `/handoff-new` command and the `session_start` warning, so an unpatched boot session
+  refuses with the reason instead of hanging on the guard's TUI select.
+- Fix (the command channel gets the tool's gates): `/handoff-new` now enforces `MAX_BRIEF_BYTES` (32 KiB,
+  tells the caller to write the long part to a file and reference its path) and the 15 s debounce. Two
+  dispatchers (the model plus pi-auto) used to swap the session twice in a row; the dispatch that replays
+  the tool's recorded attempt still goes through, since its clock was stamped by that same attempt.
+- `LOOP_HINT` corrected: disk-backed timers and background commands (`pi-auto` `auto_timer` / `auto_bg`)
+  live in the process under the same pid and keep waking the replacement session; only foreground commands
+  and subagent bindings end with the previous session.
+- Fix (the 15 s debounce survives a session swap): the clock was module state only, and a swap reloads the
+  extension instance, so a freshly created session could hand off again immediately (ping-pong). The moment a
+  handoff really starts is now persisted to `<agentDir>/state/agent-handoff/last-handoff.json`
+  (`{at, fromPid, sessionId}`; a failed write never blocks a handoff), `session_start` reads it back as the
+  initial `lastHandoffAt`, and both the tool and `/handoff-new` compare against the newer of the in-memory and
+  on-disk value. A cancelled or failing swap rolls the file back too, so the documented immediate retry still
+  works.
+- Fix (the debounce is per project, not per agentDir): `last-handoff.json` now records `cwd` too
+  (`{at, fromPid, sessionId, cwd}`) and both channels only honour a record whose `cwd` equals the current
+  session's `cwd` (a record without `cwd` still counts globally). One `agentDir` serves every project, so the
+  first handoff in project B used to be refused for 15 s by project A's record. A different project's record
+  is left in the file; the rollback path writes/deletes only this project's record.
+- Tests: a pre-written `cwd=/tmp/proj-A` record stamped now lets a `/tmp/proj-B` session through on both
+  channels, still refuses `/tmp/proj-A`, and a same-cwd `now-16s` record is out of the window (both channels).
+- Tests: boot-marked session refuses on both channels with `PI_AUTO_HANDOFF` unset, the `session_start`
+  warning uses the boot criterion, the command channel rejects an oversized brief, and two `/handoff-new`
+  dispatches (or a typed one while the tool's attempt is pending) swap exactly once.
+
+## 0.2.1 — 2026-12-06
+
+- Fix (a vetoed swap is retryable): when `ctx.newSession()` returns `{cancelled:true}` or throws, the command
+  now restores the pending brief, this run's one-handoff budget and the 15 s debounce clock before it notifies,
+  so the brief the tool already recorded can be replayed at once (`/handoff-new`, or `session_handoff` again).
+  Before, the brief only sat under `state/agent-handoff/briefs/`, `usedThisRun` stayed `true` and every retry
+  was answered with "a handoff already happened in this run" (or "less than 15s since the last handoff") — an
+  unattended run stalls silently with the work lost. The debounce baseline is the timestamp the tool stamped
+  when the brief was recorded, not the swap time, so a successful swap keeps the usual one-per-run budget and
+  the 15 s window; the error path rolls back and re-throws instead of swallowing.
+- Tests: cancelled-switch retry through the tool and through a bare `/handoff-new`, the throwing branch, and the
+  negative controls (a successful swap still refuses a second handoff and still enforces the 15 s debounce).
+
+## 0.2.0 — 2026-12-05
+
+- Fix (loud failure): `PI_AUTO_HANDOFF=auto` (unattended) now treats "the `pi-subagents` patch is in
+  place" as a hard precondition instead of a session-start warning. New exported
+  `handoffAutoReadiness(patchState)` (`absent`/`unpatched` → `{ok:false, reason}`, `patched` → `{ok:true}`)
+  drives both entry points: the `session_handoff` tool returns `isError` with the reason (and leaves the
+  one-handoff-per-run budget untouched, so the caller can fall back to `remind`), and `/handoff-new`
+  notifies the reason and never swaps the session.
+- `npm run validate` now runs `bin/pi-agent-handoff-patch --check || [ $? -eq 2 ]`: rc=1 (installed but
+  unpatched) fails the gate, rc=2 (pi-subagents not installed) is allowed.
+- `pi-agent-handoff-patch --revert` records the bundle file set at patch time and verifies it after
+  restoring; a chunk left over from another version exits 4 with the file names to remove.
+
+## 0.1.1
+
+- Fix (bridge): `pi-agent-handoff-patch` no longer turns a dismissed `pi-subagents` prompt into an answer.
+  `ui.select` resolves `undefined` for Escape/ctrl+c *and* for its countdown, so an expiry is now only
+  honoured when the configured deadline actually passed (250 ms slack); a dismissal before it cancels the
+  switch, as the unpatched build does. The built-in RPC one-minute bound keeps cancelling too — only an
+  operator-set `switchPromptTimeoutMs` answers. Same fix as nicobailon/pi-subagents#3383 review finding.
+- Adds patcher tests: applies to the guard's bundle layout, idempotent, `--check` fails when unpatched,
+  `--revert` restores byte-identical content, and a changed upstream layout reports `anchor-mismatch`
+  instead of writing a half patch.
+
+## 0.1.0
+
+- Initial release: `session_handoff` tool plus `/handoff-new` command. The agent writes a
+  self-contained brief, the run ends, a `/new`-equivalent session starts with `parentSession` lineage,
+  and the brief is sent there as its first message so work continues unattended.
+- `agent-handoff` skill for discovery and brief-writing guidance.
+- `pi-agent-handoff-patch`: idempotent bridge that teaches the installed `pi-subagents` session-switch
+  guard to honor `PI_SUBAGENTS_SWITCH_*`, so an unattended handoff no longer blocks on its TUI select
+  (`--check` / `--revert` supported; backups under `state/agent-handoff/pi-subagents-backup/`).
+- Config file `agent-handoff.json` (`switchPolicy`, `switchPromptTimeoutMs`, `switchTimeoutAnswer`,
+  `minBriefChars`), mirrored into the environment on load and on every `session_start`.
+- Upstream proposal for the same knob: nicobailon/pi-subagents#3382 (issue) and #3383 (PR, config
+  `sessionSwitch.policy` / `promptTimeoutMs` / `timeoutAnswer`). The bundled patcher stays until that
+  lands, then `sessionSwitch.policy: "take"` replaces it.
+- Guards: TUI-only, one handoff per run, 15 s debounce, brief 40 chars – 32 KiB, subagent children
+  excluded, and a session-start warning when the `pi-subagents` patch is missing.

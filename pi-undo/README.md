@@ -1,0 +1,59 @@
+# pi-undo-stack
+
+`/undo`（`alt+u`）是**原生 `/tree` 的快捷入口**：每按一次撤回当前分支上最后一条 user 消息，可以连按逐级往回退——顺序就是栈序，等价于在 `/tree` 里连续点「上一条」，但不用自己找节点。导航用的是**同一套原生导航**（`ctx.navigateTree`），没有任何私有的 leaf 操作。
+
+被撤掉的轮次仍留在会话树里（兄弟分支），需要找回时用 `/tree`；本插件**不做 redo**，也**不回滚文件副作用**（edit/write/bash 落盘的内容保持原样）。
+
+## 安装
+
+本仓是 `~/pi-plugins` monorepo 的一个 workspace（包名 `pi-undo-stack`，**目录名仍为 `pi-undo`**；npm 上的 `pi-undo` 属第三方、我们没有发布权限）。本机加载面是 `~/.pi/agent/settings.json` 的 `packages` 里那一行：
+
+```json
+"../../pi-plugins/pi-undo"
+```
+
+重启或 `/reload` 生效。不在 `packages` 里就不会加载（2026-12-06 曾按「原生 /tree 够用」退役，同日晚复活）。
+
+## 行为
+
+- 撤回 = 把 **该 user 条目自己的 id** 交给 `ctx.navigateTree(id, {summarize:false})`；宿主把它翻译成「leaf 移到它的 parent」，并把它的文本回填进编辑器（一系列守卫都在导航之前）
+- **可连按**：第一次回填的文本算「插件自己的产物」，允许被下一次撤销覆盖；用户自己敲的草稿一律拦截（`Editor has draft, clear it first`）
+- 执行中：先 `abort()` 再 `await waitForIdle()`，然后撤刚发的那条
+- 队列里有待发文本（steer/followUp）：提示按官方 `alt+up` 取回，不动会话树
+- 每次真正移动后追加一条 `pi-undo-pin` 哨兵（`customType`，不进 LLM 上下文、不渲染），把分支终点钉进磁盘，否则 resume 会按文件末条重建 leaf 导致被撤消息复活；没有移动（导航被取消/无 user 消息）时**不写**哨兵
+
+### 首条消息（会话栈底）
+
+撤到会话第一条 user 消息时也是同一条路径：目标仍是那条 user 条目，宿主发现它的 `parentId` 是 `null`，
+于是自己 `resetLeaf()` + `_refreshFinalizedContext()` + `_restoreToolsFromTranscript()` 并发 `session_tree`。
+所以**磁盘和进程内视图一致**：上下文清空、编辑器拿回第一句，不需要重启、也不需要 `/new`。之后哨兵挂在
+`null` 分支端点上，再按 `/undo` 只会提示 `No message to undo`（不会把第一句「撤活」）。
+
+## 为什么不需要特判「目标恰是 leaf」
+
+宿主的 no-op 早退条件是 `targetId === oldLeafId && newLeafId === targetId`
+（`dist/core/agent-session.js` 的 `navigateTree`）。对 user 条目，`newLeafId === entry.parentId`，
+而 `parentId` 永远不会等于条目自己的 id ⇒ 该条件对 user 目标**永不成立**。
+因此「文件末条正是这条 user 消息」（上一轮 prompt 提交后崩溃、resume 回来 leaf 就是它）也不需要
+改以 `parentId` 为目标：直接交条目 id，宿主的 `branch(parentId)` 一样会把 leaf 移走。
+
+## 与 `/tree`、`/undo`(上游) 的关系
+
+机制与上游 `@inobit/pi-undo` 0.1.3 一脉相承（`navigateTree` + 哨兵 + 草稿守卫），本仓是极简自建：去掉「每轮只能撤一次」的开关、去掉用反射抓宿主 `CustomEditor.actionHandlers` 做 dequeue 的脆弱路径（改为提示用官方快捷键），核心约 160 行。
+
+## 开发
+
+```bash
+npm test        # node --test，纯函数 + 假 SessionManager（导航语义按宿主实现）驱动命令 handler
+npm run check   # 入口可 import
+```
+
+离线测试用假 `SessionManager` 模拟 leaf 移动（user 目标 → `parentId`，`null` → 回根），真机行为用隔离会话验证：
+
+```bash
+pi -ne -e ./pi-undo    # 屏蔽已安装扩展，只加载本插件
+```
+
+## License
+
+MIT

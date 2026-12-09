@@ -1,0 +1,133 @@
+# CHANGELOG
+
+## 0.5.2 — 2026-12-09
+
+- `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。
+
+## 0.5.1 — 2026-12-09
+
+- **`/session-integrity-fork` 的让位等待有上界（P2-4）**：`src/commands.mjs` 的 `ctx.waitForIdle()` 以前无超时，
+  宿主不发 settled 就一直挂着——命令看上去「没反应」，也不落任何提示。现在走 `Promise.race` 的有界等待
+  （新导出 `waitTimeoutMs()`，默认 **90 000 ms**，env `PI_SESSION_INTEGRITY_WAIT_MS` 覆盖；空串/非法/≤0 回落
+  默认——`Number("") === 0`）。超时只放弃**本次**让位：`notify(warning)` 说明等了多久，**不 fork、不 throw、
+  不动会话文件**。`waitForIdle()` 自己抛错仍照旧向上抛。补用例 3 条（永不 settle 的假 ctx + 外层
+  `Promise.race(2s)` 把「挂住」变成可断言失败 / 正常 idle 仍 fork 一次 / 上界解析默认与回落）（40 → 43）。
+
+- **丢主瞬间不再谎报 follower（P1-7）**：主人指针心跳过期被别的进程接手后，`refreshOwner` 返 null、
+  `amOwner=false`，而此前同一拍 `claimNow` 会把自己改登记成 `mode:"follower"` —— 可本轮仍在写这份会话，
+  于是多写既成事实却被 `detectConflicts` 当成「跟随者」漏掉。现在守卫多一维「本轮是否在跑」`inTurn`
+  （`agent_start` 置 true，`agent_settled`/`session_shutdown` 清 false，与 `writingAsFollower` 同生命周期）:
+  `claimNow` 丢主时若 `inTurn` 就把 `writingAsFollower` 置 true（
+  不能谎报 follower），`mode` 条件也加上 `|| inTurn`；`state()` 一并暴露 `inTurn`（排障/测试用）。
+  命令面不变。补用例 2 条：回合中丢主 ⇒ `mode` 仍为 `session`；空闲丢主 ⇒ 仍为 `follower`（38 → 40）。
+
+- **`OWNER_VERSION` 读侧校验**：此前只写不校验（`v` 写进记录但读侧不看）⇒ 升级后旧版指针会被当成
+  「活主人」永远挡着新主，且不报错。现在 `readOwner` 对不认识的 `v` 返回 `null`、`ownerAlive` 判死
+  （= 可接管），`refreshOwner` 也不再给不认识的指针续命。补用例 2 条：版本不符可接管（接管后写回本版
+  `v`）、`claim-race-retried-out`（`attempts` 用完）不动别人的指针（34 → 36）。
+- 内部：扩展 `extensions/session-guard.ts` 由 800 行单文件拆成「薄装配层（69 行）+ 3 个职责模块」：
+  `src/core-loader.mjs`（core 的内容寻址副本装载 + `CORE_API_VERSION` 闸，env 在调用时读）、
+  `src/guard.mjs`（状态机 + 6 个钩子，`createGuard(pi, { core })`，env 在工厂里读）、
+  `src/commands.mjs`（6 条命令 + `forkEscape`，`registerCommands(pi, { core, guard })`）。
+  三个模块都从副本目录 `importRuntimeModule()` 载入（同一条 jiti 按文件名缓存律），扩展不再静态 import 相对路径。
+  命令名/别名（12 个注册名）、钩子集合、包导出面（`CORE_API_VERSION` 等）逐条不变；新增 2 例缝用例（守卫不串 env、
+  命令面逐条锁死，36 → 38）。
+- **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
+- 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
+- 内部：`core.mjs` 按职责拆成 `src/{paths,proc,claim,owner,inspect,salvage}.mjs`，`core.mjs`（92 行）只做
+  re-export：`exports["./core"]` 与 57 个导出名逐条不变，`CORE_API_VERSION` 仍为 3。扩展的 `/reload`
+  运行时副本相应从「单个 core.mjs」改成「整张图（core.mjs + src/）」并按全图内容命名（`runtime/core-<sha1>.mjs/`），
+  CLI 直接 import 职责模块。无日志/文案/命令语义变化。
+- 文档：写明 liveness 的真源只有 `owners/<key>.owner.json` 一份；`claims/` 是 0.4 → 0.5 迁移期双轨
+  （退役条件见 README）；`pi-mailbox` 的 `presence/<pid>.json` 属另一个包，两者不互相替代。
+- 外部消费面（拆分后必须留住的名字）：`the hub project` 已改成 `import … from "pi-session-integrity/core"`
+  并使用 `CORE_API_VERSION` / `STATE_DIRNAME` / `DEFAULT_TTL_MS` / `sessionKey` / `canonicalSessionPath` /
+  `ownerPath` / `procStartTime` / `ownerAlive` / `readOwner`（hub 里不再抄一份 key/判活副本）。
+
+## 0.5.0 — 2026-12-07
+
+「一个会话一个写者」：加**主人指针**，让「谁是第一个认领者」可判定；follower 只登记、不再被算成写者。
+
+- 新增 `<stateRoot>/owners/<key>.owner.json`（`O_CREAT|O_EXCL` 建，pid + starttime + 心跳 TTL）：
+  两个进程同时启动只有一家建得出来，另一家读到同一份；死主（进程不在 / starttime 不符 / 心跳过期）
+  可被下一个进程接管（`adopted=true`），主人每拍刷指针，shutdown 主动让位（不必等 TTL）。
+- 扩展改为**先选举再登记**：`session_start` 先抢指针；抢不到就以 `mode:"follower"` 写 claim 并提示一次
+  「本会话主人是 pid X；本插件只登记、不拦输入」。每个心跳重新确认角色，主人掉线时 follower 自动接手。
+- `detectConflicts` 只把**写者**算硬信号（新增 `claimIsWriter()`）；`detection.owner` / `detection.followers`
+  随结果返回。follower 自己的会话不再触发「多写风险」误报。
+- 新增 `electOwner()`（主人/写者/follower 三路简况）与 CLI `pi-session-integrity owner <session> [--json]`
+  （无主 = 0，死指针 = 3），给 hub 与离线排障用。
+- `CORE_API_VERSION` 2 → 3（`detectConflicts` 结果的语义变了：follower 不再计入 `others`）。
+- **follower 一开跑回合就自我降级成写者**（`agent_start` → claim 改 `mode:"session"`，`agent_settled` 再改回）：
+  「只挂着不写」不告警、「真在写」必须告警。实测：同一份会话 pid A=owner、pid B=follower 闲置 6 s
+  都只看到 `writers=[A]`；给 B 发一句后连续采样 11 次都是 `writers=[A,B]`，收尾后又回到 `writers=[A]`。
+- 诚实边界（写进 README）：**本插件不接管输入**。follower 只是「登记 + 提示」，它照常能写会话文件，
+  所以硬保证仍是「别开第二个写者」（hub/只读跟随/上游只读 attach 才有硬保证）。
+
+## 0.4.1 — 2026-12-07
+
+- 修 `/reload` 崩溃：`(0,_core.detectConflicts) is not a function`。pi 的 `/reload` 只重编扩展、**不清模块缓存**，
+  静态 `import { ... } from "../core.mjs"` 会一直拿到进程首次加载的旧 core。
+- 穿透方式：**内容寻址副本**（`<agentDir>/session-integrity/runtime/core-<sha1>.mjs`，只在内容变化时写，最多留 5 份）。
+  先试过「URL 加 `?m=<mtime>`」，实测在 pi 的加载器（jiti）下**无效**——jiti 按文件名缓存 `.mjs`、忽略查询串
+  （已有回归测试钉住这个事实），所以最终换成换路径。
+- 加契约版本闸：期望 `CORE_API_VERSION=2`，不符时给「先重启 pi」的明确错误，而不是半新半旧地跑。
+- 扩展目录定位：pi/jiti 把扩展编成 `data:` URL，`import.meta.url` 不可用于定位（但注入 `__dirname`）；Node ESM 冒烟
+  只有 `import.meta.url`。两条都试且都校验文件存在，`npm run check` 与 pi 内加载都能过。
+- 新增回归测试 `test/reload-cache.test.mjs`：静态值 import core 会红；jiti 忽略查询串、换路径才重新加载（实测）；
+  把 core 契约版本改成 3 后重新加载扩展必须报「版本不匹配」，改回 2 再加载必须正常。
+- 新增迁移期硬信号 `legacyShadowActivity()`：仍在跑 0.3.0 的进程没有 claim 心跳，但它们仍会同步
+  `session-history/<key>/meta.json`；该 meta 120 s 内更新过 ⇒ 视为「另一个活进程正在写这份会话」。
+  实测抓到真实双写现场（同一会话：新进程 claim + 老进程 legacy-shadow）。旧库清干净后信号自然消失。
+- 旧影子库按用户确认删除：4564 个目录 / 2.26 GB（`legacy --purge`；残留的 0.3.0 进程会短暂重建，全部退出后再清一次）。
+- 共 27 项测试。
+
+## 0.4.0 — 2026-12-07
+
+- **重定位：会话历史镜像 → 多进程同写守卫**。删掉每个会话一份的影子副本（`sync`/`syncAll`/`baseline`/
+  `restore`/`salvageFile`/`pruneShadows`/快照归档），`CORE_API_VERSION` 1 → 2。
+  依据：硬件已稳（崩溃损失口径过时），断电损失由夜间收尾 agent（`pi-auto`）兜；2.3 GB 全库镜像没有收益。
+- 新增 claim 心跳（`session-integrity/claims/<key>-<pid>.json`，一进程一文件，pid + starttime 校验，
+  过期/进程退出即失效；token 只删自己的登记）。
+- 新增 `/proc` 写者检测：只看 O_WRONLY/O_RDWR 的 fd（只读者不算），只抓长持有者。
+- 新增「空闲期增长/截短」软信号：**只报告不行动**（pi 自己也可能追加，误报代价高）。
+- 冲突时的临时措施：一条告警 + 一份分歧点快照（`conflicts/<key>/<ts>-divergence.jsonl.gz`，同 episode 幂等）
+  + `session_before_switch` 拒绝切进「正被别人写」的会话（`PI_SESSION_INTEGRITY_CANCEL_SWITCH=off` 可关）
+  + 命令 `/session-integrity-fork` 让位到新会话文件（事件钩子拿不到 `ctx.fork`，这一步只能由命令触发）。
+- 命令：`/session-integrity`、`-check`、`-fork`、`-conflicts`、`-legacy`、`-audit`；
+  `-restore`/`-prune` 随副本机制退役（`/session-guard*` 别名保留）。
+- CLI：`status|scan|claims|conflicts|legacy|audit|inspect|repair`；`legacy --purge` 才删旧影子库（默认 dry-run）。
+- 保留：尾半行修复（只截最后一条没写完的行，孤儿字节落 `repairs/`），以及只读的 `inspect`/`audit`。
+- 测试重写为 23 项：真子进程 claim/PROC 判定、快照幂等、软信号不动手、修尾不留副本、旧库清理，真 pi e2e 两条。
+
+## 0.3.0 — 2026-12-07
+
+- 命令正名 `/session-integrity*`（`-check` / `-restore` / `-audit` / `-prune`），`/session-guard*` 保留为别名。
+- 环境变量正名 `PI_SESSION_INTEGRITY_*`；`PI_SESSION_GUARD_*` 仍被接受（新前缀优先）。
+- 新增 `pruneShadows()` / CLI `prune`：盘点影子库，孤儿影子（原会话已删）默认只报告，显式 `--delete-orphan-days N` 才删。
+
+## 0.2.0 — 2026-12-07
+
+- `baseline`：给整个已有会话库一次性建影子（只读原文件；本机 4533 个 / 2.3 GB / 4.3 s，幂等）。
+- 新鲜度闸 `PI_SESSION_INTEGRITY_FRESH_MS`（默认 5 s）：修尾/整份抢救对刚被写过的文件不动，
+  `audit` 把这类文件单列 `writing`。
+
+## 0.1.0 — 2026-12-07
+
+首个版本：以「会话历史完整性」取代单写者锁。
+
+- `core.mjs`：增量影子副本（只追加完整行）、`meta.json` 原子写、缩水/换 inode 时归档旧影子并重建基线。
+- `repairTail()`：把不完整的尾行孤儿字节先落证，再截到最后一个 `\n`（阻止「半行 + 新 JSON 粘连」）。
+- `inspect()`：NUL 行 / 不可解析行 / 可抢救行 / 尾半行。
+- `salvageLine()` / `salvageFile()`：抢救「崩溃半行 + 下一次追加」粘连出的完整条目（dry-run 默认）。
+- `restore()`：影子 + 快照按 `id` 去重重建，默认写新文件，`--in-place` 先备份。
+- `auditSessions()`：离线全库扫描，出损坏/可恢复清单。
+- 扩展：`session_start` 自检+追平、`agent_settled` / 每 30 s / `session_before_compact` / `session_shutdown` 同步；
+  `session_before_switch` 在打开目标会话前修尾 + 抢救粘连行（不 cancel 切换）；
+  命令 `/session-guard`、`/session-guard-check`、`/session-guard-restore`、`/session-guard-audit`。
+- CLI：`pi-session-integrity status|audit|inspect|sync|baseline|repair|salvage|restore`。
+- 新鲜度闸（`PI_SESSION_INTEGRITY_FRESH_MS`，默认 5 s）：`repairTail` / `salvageFile --write` 对刚被写过的文件
+  一律不动（否则会截掉活进程正在追加的行）；`audit` 把这类文件单列为 `writing`，不计入损坏。
+- **不持锁、不弹窗、不拦输入**（无 `input` / `user_bash` / `agent_start` 钩子，静态单测钉住）。
+- 退役：`pi-session-lock` 0.7.2 与 `pi-session-follow` 0.1.2（本仓库同批删除；pi-hub 自动回落到自带的
+  `session-lock-fallback.mjs`，`lockSource=fallback`，非错误）。

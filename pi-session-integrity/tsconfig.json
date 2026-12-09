@@ -1,0 +1,7 @@
+{
+  // 本包 TS 面：选项全部继承根 tsconfig.json，这里只声明自己的 include。
+  "extends": "../tsconfig.json",
+  "include": [
+    "extensions/**/*.ts"
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "name": "pi-file-write-guard",
+  "version": "0.3.5",
+  "description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "write-guard",
+    "file-safety",
+    "truncation"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-file-write-guard"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/write-guard.ts"
+    ]
+  },
+  "exports": {
+    ".": "./extensions/write-guard.ts",
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.2",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.ts'",
+    "check": "npm run typecheck && npm run test",
+    "pack:check": "npm pack --dry-run"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.2.0"
+  }
+}

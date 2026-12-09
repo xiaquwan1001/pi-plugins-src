@@ -1,0 +1,41 @@
+{
+  "name": "pi-plugin-kit",
+  "version": "0.2.0",
+  "description": "Leaf helpers shared by pi plugins: agent dir, JSON files, log rotation, /proc liveness, shell quoting, timers, local dates. Zero host imports, zero state.",
+  "keywords": [
+    "pi-package",
+    "pi-plugin",
+    "utilities"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-plugin-kit"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-plugin-kit#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./index.mjs').then(m=>console.log('pi-plugin-kit: import ok, exports =', Object.keys(m).length))\"",
+    "pack:dry": "npm pack --dry-run",
+    "validate": "npm test && npm run check && npm run pack:dry"
+  }
+}

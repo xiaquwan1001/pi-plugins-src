@@ -1,0 +1,13 @@
+# monorepo 根忽略项
+node_modules/
+__pycache__/
+*.pyc
+*.tgz
+logs/
+.archive-tmp/
+
+# 环境专属符号链接（指向仓外 ~/host-budget）
+pi-budget
+
+# archive 里两个退役仓自带 .git（历史留在原地；不嵌 gitlink）
+/archive/pi-sessions-index-retired-20261206/

@@ -1,0 +1,53 @@
+{
+  "name": "pi-undo-stack",
+  "version": "0.1.4",
+  "description": "Stack-style undo for the Pi coding agent: /undo steps back one user turn per press (file side-effects untouched, /tree can recover undone branches)",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "pi-coding-agent",
+    "undo",
+    "session-tree"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-undo"
+  },
+  "exports": {
+    ".": "./extensions/undo.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/undo.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./extensions/undo.ts').then(m=>console.log('pi-undo-stack: import ok, default =', typeof m.default))\"",
+    "validate": "npm test && npm run check && npm run typecheck",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-undo#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  }
+}

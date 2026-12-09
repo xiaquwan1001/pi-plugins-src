@@ -1,0 +1,191 @@
+# Changelog
+
+## 0.7.1 — 2026-12-09
+
+**S1 批合并单点化 + 观测/口径收口（2026-12-09 P2 批）**
+
+- **`planDelivery()` 改调 `pi-plugin-kit` 的 `mergeBatch()`（S1 单点化）**：同批合并 / `dedupeKey` 只留最新 /
+  「任一条 `followUp` ⇒ 整批 `followUp`」三条规则不再写在 `src/delivery.ts`，与 pi-auto 的 `mergeWakes()`
+  同调一个纯函数（此前两份实现已漂移：信箱按文件名做同刻序，wake 按入队序）。`planDelivery()` 仍负责
+  信箱字段口径（`isSource`/`keyOf`/`tsOf`/`orderOf=文件名`/`deliverAsOf=resolveDeliverAs` 含 env 回退）与把
+  结果翻译成投递计划（`files`/`attachments`/`dropped[].file`）；**行为零变化**，既有 8 条合并/去重用例全绿。
+- **`.delivering` 放回可观测**：收件箱卫生把超期认领（`DELIVERING_STALE_MS` 10 分钟）放回时记一行
+  `logs/requeued.log`（`file` = 原文件名含 `.delivering`、`claimedPid` = inbox 目录名即原认领进程、
+  `ageMs`、`staleMs`）。此前「放回」没有任何观测通道，消息默默晚投十分钟也查不出来。阈值与放回语义不变。
+- **presence 必填口径写实（P2-1）**：`contract.md` 的 presence 表把 `busy` / `boot` 从 ✅ 改成
+  「可选（写方总是写）」，并点明代码判据是 `PRESENCE_REQUIRED = pid/cwd/heartbeatAt`
+  （`src/presence.mjs`）；实现未变（判据一直是这三个），改的是「按表实现就会误杀旧名册」的文档漂移。
+- **pi-auto 兼容读侧标 legacy-only**：README 把「同批合并」与「换会话扣旧交接件」两节标成 legacy-only
+  （pi-auto 2.0 已不写信箱，现役写方一条都不命中这两条分支），并明确这两处是 `delivery` 的
+  `from === "pi-auto"` 合并语义与 `gc` 的 pi-auto 分支 —— 读侧代码保留（1.x 会话仍可能共存），语义不再演进。
+- 用例 61 → 62（`test/presence.test.mjs` 加一条 `logs/requeued.log` 的读数断言）。阴性控制：把
+  `planDelivery()` 还原成旧实现 ⇒ gate `A:w2 mailbox 与 auto 都调 kit` 红（行为用例仍绿 ⇒ 说明等价）；
+  删掉放回处的 `logLine` ⇒ 新用例红。
+**异步投递失败不再静默丢件（2026-12-09 审计 P1-6）**
+
+- 宿主 `pi.sendUserMessage()` 返回 `void`，内部把 reject 吞成 `emitError`（`agent-session.js:2909-2917`）⇒
+  `drainInbox()` 原来的 `try/catch` 只接得住**同步**抛，异步失败（如压缩期拒绝提交）照样删件 + `delivered++`，
+  消息静默丢失且盘上无件可重试。
+- `DrainDeps.send` 的返回类型改成 `void | Promise<void>`（`index.ts` 的 `send:` 也把返回值交出去）；
+  `drainInbox()` 用 `isThenable()` 判返回：同步/`undefined` 一律现行行为不变；thenable 则**先不删件**，
+  resolve 后才删件 + `delivered++` + `onDelivered()` + `delivered.log`，reject 则 `requeueClaimed()` 放回原名 +
+  `error.log`（`where: "sendUserMessage-async"`）。`.delivering` 认领保证不会重复投递；`drainInbox()` 的返回仍是
+  **同步**语义（thenable 那一批不计入本轮返回值）。
+- 本轮放回逻辑跳过「已发出、结果未定」的件（`pendingAsync`），否则会边等 promise 边放回 ⇒ 重复投递。
+- `test/async-delivery.test.mjs` 4 条：reject ⇒ 件仍在 `inbox/` 原名 + error 日志 + delivered 不增；resolve ⇒
+  删件且 delivered+1；同步 `undefined` 与同步抛两条零回归。阴性控制：摘掉 rejection 处理器 ⇒ reject 用例红。
+
+## 0.7.0 — 2026-12-08
+
+**消息带附件路径引用，投递复用 pi 原生 content 数组**
+
+- `inbox/<pid>/*.json` 新增可选字段 `attachments: [{path, mimeType?, name?}]`：只存绝对路径地址、不复制字节；缺字段 = 老行为，`contractVersion` 仍为 1。
+- 投递层（`src/attachments.ts`）把图片读成 pi 原生 `ImageContent`（`[{type:"text",text},{type:"image",data,mimeType}]`）；非图片保持 `[附件] <path>` 正文引用（pi 没有通用文件附件输入）。
+- 安全边界：路径必须 `realpath` 后落在 `mailboxRoot()` 或 pi-hub `UPLOAD_DIR` 子树内（比前缀，挡 `../` 穿越与符号链接）；单附件 ≤32MB；不合格条目只降级为正文引用，不让整条消息失败。
+- `bin/mailbox-send` 增 `--attach`（可重复）与 `--attach-mime`（作用于最后一个 `--attach`）。
+- `test/attachments.test.mjs` 7 条用例：图片转 `ImageContent`、非图片文本引用、白名单外/`../` 穿越不读文件、超 32MB 降级、无 `attachments` 字段零回归。
+
+## 0.6.2 — 2026-12-08
+
+**内部整理与发布面收口（本次补记；0.6.2 已于 2026-12-08 07:55 发布到 npm，代码即本段各条）**
+
+- **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
+- **新增机检 C19：systemd 单元模板渲染（2026-12-08 审计 §4）**：`bin/contract-check.mjs` 用假 node
+  （`/nonexistent-node/bin/node`）与假包根直接调 `renderUnit()`（不 spawn systemd），断言渲染后无 `@…@`
+  残留、`ExecStart` 指向 `bin/*.mjs`、`RestartPreventExitStatus` 同时含 3 与 78、仓内模板本身只含
+  `@NODE@`/`@PKG_ROOT@`/`@BIN@`；`SUMMARY` 编号 C1–C19 连续。理由：模板与已装单元已悄悄漂移过一次
+  （注释段与 `PI_WECHAT_DELIVER`）。只加判据，本包行为未变。
+- **名册卫生：死 pid 的 presence 文件会被清掉（2026-12-07 审计）**：实测 `~/.pi/agent/mailbox/presence`
+  有 138 份文件、只有 8 个 pid 活着（含 0 字节半截文件）—— 读方按 `readdirSync` 遍历名册，
+  幽灵会话会让 `mailbox-send --list` / `status.online` 说谎。新增 `collectPresenceGarbage()`：
+  只删 **pid 已不在 且 文件 mtime 超过 5 分钟宽限期** 的 `<pid>.json`（活 pid 哪怕心跳很旧一律不动，
+  避免 pid 复用误删活会话名册；自己的 pid 永不删），由 `drainInbox()` 每轮调用、内部 60s 节流。
+  本机实跑一次：138 → 8（删 130 份死 pid 文件）。
+
+- **拆文件（审计 §2.4）**：780 行的 `index.ts` 拆成 `src/paths.ts`（根与子目录）/ `src/presence.ts`（名册只读面）/
+  `src/delivery.ts`（`planDelivery()` + `drainInbox()`）/ `src/gc.ts`（收件箱卫生 + 换会话扣件）/
+  `src/log.ts`（`logLine()` + 原子轮转）/ `src/contract.ts`（对外纯 Node 面）。`index.ts` 只留扩展装配与事件，
+  老名（`CONTRACT_VERSION` / `planDelivery` / `collectInboxGarbage` / `selfCheckMailbox`…）继续 re-export，import 不用改。
+- **目录常量改函数（审计 §2.4）**：删掉模块级 `const MAILBOX/PRESENCE_DIR/INBOX_DIR/LOG_DIR`（import 时固化 env），
+  改成 `mailboxRoot()/presenceDir()/inboxRoot()/logsDir()` 调用点现取；补一条用例「import 之后再设
+  `PI_MAILBOX_DIR` 仍生效」。
+- **新增纯 Node 出口 `pi-mailbox/contract`（审计 §2.2）**：`mailboxRoot` / `expandHomeTilde` / `writePresenceFile` /
+  `readPresence` / `writeMessage` / `atomicWriteJson` / `rotateLog`（+ `selfCheckMailbox`、`CONTRACT_VERSION`）。
+  `pi-session-follow` 与 `pi-session-lock` 改为依赖并 import 它（不再各抄一份信箱根/原子写）；
+  `pi-wechat-gateway` 保持独立实现，两份行为由 `bin/contract-check.mjs` 的 C1 对拍。包加 `exports`
+  （`"."` → `index.ts`，`"./contract"` → `src/contract.ts`），`files` 加 `src`。
+- **`bin/mailbox-send` 改 Node（审计 §2.9）**：参数/输出/`--list`/`--pid`/`--follow-up`/`-n` 全保留，写盘走
+  `contract.writeMessage()`（原子写）；退出码统一 0 成功 / 2 用法 / 3 前置不满足（无匹配会话）/
+  4 环境不可用（一条都没写进去）。删 `bin/__pycache__` 与 `files` 里的 `!bin/__pycache__`。
+- **日志轮转原子（审计 §3.2）**：不再 `stat → rename(file, file+".1")` 覆盖，改成 `rename` 到带 pid 的唯一名字
+  （谁都不覆盖谁），顺手清旧 `.1` 残留、按保留期清历史 `<log>.<pid>`。
+- **包元数据（审计 §2.8）**：`repository` 改 `https://github.com/xiaquwan1001/pi-plugins` + `directory: "pi-mailbox"`，
+  `homepage`/`bugs` 同步到 monorepo。
+- **用例：requeue 路径不再多躺一轮**（无行为改动）：`src/delivery.ts` 的 `isHandoffFromBeforeReplacement()` 在
+  **认领阶段**就已经命中，所以 `requeueClaimed()` 不可能把上一会话的交接件放回 `*.json` —— 补一条不变量用例
+  锁住它（认领后 `send` 抛错 ⇒ 命中件直接 `.stale` + `logs/dropped.log`，inbox 里没有放回的 `.json`，同批
+  `timer` 照常放回）。原 P2-3 工单要求在 `requeueClaimed()` 里再加一次同一守卫，那是不可区分的死代码，未做。
+- **发布面改纯 JS（审计 L0 追加待办）**：`src/paths|presence|log|contract` 从 `.ts` 改成同名 `.mjs`（行为/导出/
+  `0o600` 原子写/fsync 目录/轮转/env 优先级/`~` 展开逐字不变），各配一份手写同名 `.d.mts` 兜住 TS 消费面；
+  `exports["./contract"]` → `./src/contract.mjs`，`bin/mailbox-send` 改 import `../src/contract.mjs`。
+  原因：装进 `node_modules` 后 Node 拒绝剥离那儿的 `.ts`（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），
+  安装态的 `mailbox-send` 与 follow/lock 的库面会直接崩。新增 `test/npm-install.test.mjs` 把安装态钉住。
+
+## 0.6.1 — 2026-12-07
+
+- **合并批的 `deliverAs` 改成保守口径（2026-12-07）**：同批合并的 pi-auto 消息不再取「最新一条」的时机，
+  而是**批里只要有一条解析为 `followUp`，整批 `followUp`；全是 `steer` 才 `steer`**（单条消息不变）。
+  为什么：pi-auto 里写 `followUp` 的只有 `handoff`（`src/session/handoff.ts:128`，等这一轮干完再交接），
+  同批晚到的 `timer` / `bg` / `idle` 是 `steer`；按「最后一条」定时机，一条晚到的 timer 就会把
+  「等本轮收尾」抬成「插进当前轮」，让 agent 半途扔下手上的活去写 brief。
+  `planDelivery()` 的 `merged` 现在带出整批 `deliverAs`（纯函数可断言），`drainInbox()` 直接用它，
+  删掉了 `[...plan.merged.files].reverse()` 取最新那条的实现。契约兼容变更，`contractVersion` 不变（`contract.md` §2.6 + §6）。
+
+## 0.6.0 — 2026-12-06
+
+- **读方语义 7（换会话扣旧 handoff 件）**：`session_start` 且 `reason ∈ {"new","fork"}` 时，把本收件箱里
+  `from==="pi-auto" && kind==="handoff"` 的件改名 `.stale` 并记 `logs/dropped.log`
+  （`reason:"stale-after-session-replacement"`）；其余 kind（`timer`/`bg`/`idle`/`nudge`）不动。
+  同时扫 `*.json.delivering`（上一个进程认领到一半、十分钟后会被放回）——只扫 `*.json` 会漏扣，
+  旧 handoff 仍会投给新会话；扣下时统一改成 `.stale`（`x.json.delivering` → `x.json.stale`）。
+- **内容级守卫（补 P2-4 的 requeue 窗口）**：扣件原来只按文件名（`*.json` / `*.json.delivering`）判，
+  被认领的件十分钟后被 `requeueClaimed()` 放回 `*.json` 时，文件名/认领状态都恢复成「没投过」，新会话仍会
+  被投一次。现在 `drainInbox()` 也按内容判：换过会话（`session_start` 且 `reason ∈ {new,fork}`，记下
+  `replacedAt`）时，`from==="pi-auto" && kind==="handoff"` 且 `ts < replacedAt` 的一并扣下（改名 `.stale` +
+  `logs/dropped.log`，`reason:"stale-after-session-replacement"`），并在同一次 drain 里跳过。
+  判据与文件名、认领状态无关；`timer`/`bg`/`idle`/`nudge` 与非 pi-auto 来源一律不动。
+- **C14–C17 机检化**：`bin/contract-check.mjs` 新增命令名同源、brief 上限同源、pi-auto 会话状态回灌不变量、
+  交棒停滞支可触发 + sync 调用点，跨仓契约从 13 条 → 17 条（`SUMMARY pass=17 fail=0`）。
+
+## 0.5.0 — 2026-12-06
+
+- 新增 `bin/contract-check.mjs`：**跨仓契约 gate**（13 条，源自 2026-12-05 的 C1–C13，删掉退役插件
+  pi-sub-view / pi-sessions-index / pi-undo / pi-review-chain 的 7 条）。检查 5 份 `mailboxRoot()` 行为同式、
+  `contract.md` 与读方 `CONTRACT_VERSION` 一致、`core.mjs` 的 `CORE_API_VERSION`、`pi-auto` 的 `autoRoot()`
+  与 bash↔TS 三路径逐字一致、`plan.json` v>2 拒写与未知顶层键保留、wechat vendor 精确版本+探针、
+  handoff auto 前置判据、write-guard 缺 `truncation` 按截断。从脚本自身位置向上找 `pi-plugins` 根，
+  找不到（单仓 clone / CI）打印 `SKIP` 并 `exit 77`，不假 PASS；阴性对照：改坏一份 `mailboxRoot()` 优先级即 `FAIL`。
+- 5 个写方仓（本仓 / pi-auto / pi-session-lock / pi-session-follow / pi-wechat-gateway）CI 各加一步
+  `node … || [ $? -eq 77 ]`：CI 单仓 checkout 恒为 77 SKIP，本机 monorepo 检出下才是真检查。
+- README 新增「跨仓契约怎么跑」一节。
+
+## 0.4.1 — 2026-12-06
+
+- 新增 `.github/workflows/ci.yml`（单独 clone 时跨包契约用例诚实 SKIP，其余照跑）。
+- **跨包契约测试修复**：写方 #4 在 2026-12-06 从 `pi-session-lock/follow.mjs` 拆到 `pi-session-follow/lib/mailbox.js`，`test/contract.test.mjs` 仍 import 旧路径 ⇒ `npm test` 直接 `ERR_MODULE_NOT_FOUND`、整份「4 写方 → 读方」对拍不再运行。现改为「先按包名 `pi-session-follow/mailbox` 解析、退回同 checkout 兄弟目录」；写方模块缺失时该条用例**诚实 SKIP**（不假红、不拿桩数据假绿）。`contract.md` 的写方表同步改到新位置。测试 17 → 26 条全绿。
+- 仓库卫生：`bin/__pycache__/*.pyc` 已从版本库移除，`.gitignore` 补 `__pycache__/`、`*.pyc`（此前每跑一次 Python 就产生二进制 diff）。
+
+## 0.4.0 — 2026-12-05
+
+- **投递时机修正：`followUp` → 默认 `steer`**（用户反馈）。`followUp` 要等 agent「本轮所有工具调用
+  跑完、正式收尾」才注入，于是「后台命令结束」这类通知会排在一整轮长活后面 —— 信箱里越堆越多，
+  时效性全丢（实测一条 bg-done 通知等了一整轮）。现在忙时在**下一个窗口**（当前 assistant turn 的
+  工具调用跑完、下一次 LLM 调用之前）就进上下文；会话空闲时两种模式都是立即起一轮，没区别。
+- 新增可选字段 `deliverAs`（`"steer"` / `"followUp"`）+ 环境变量 `PI_MAILBOX_DELIVER`：
+  优先级「消息 > env > steer」，写错的值当没写（不丢消息）。同批合并的 pi-auto 消息取最新一条的时机。
+  `contract.md` §2 新增字段与读方语义 6，`contractVersion` 不变（加字段 = 兼容变更）。
+- `bin/mailbox-send`：新增 `--follow-up` / `--steer`（不写则不落字段，跟读方默认）。
+- 新增导出 `resolveDeliverAs(message, env)`（纯函数），`test/presence.test.mjs` 断言三种优先级 +
+  `delivered.log` 里记上了 `deliverAs`。
+
+## 0.3.0 — 2026-12-05
+
+- **信箱根单一真源**（审计 §1.1）：新增导出 `mailboxRoot(env)` —— `PI_MAILBOX_DIR` > 旧名
+  `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`；默认仍不跟
+  `PI_CODING_AGENT_DIR`，不迁移任何已有数据。`index.ts` 的四个路径常量与 `bin/mailbox-send`
+  都改走它（此前读方硬编码 home，任一方设了覆盖名就「发了没反应」）。
+- 新增 `contract.md`（`contractVersion: 1`）：presence / inbox 字段表（必填、可选、未知字段策略）、
+  写方清单、时间戳口径。
+- 读方在 `session_start` 做一次契约自检（`selfCheckMailbox()`）：目录可创建 + presence 可解析 +
+  `contractVersion` 一致。**版本漂移与缺字段只算提示**（`SelfCheckResult.notes` → `logs/contract-selfcheck-note.log`，
+  不弹窗、不计入 `ok=false`）：滚动升级期活着的旧进程会一直写旧名册，按失败处理就是每次 `reload` 弹一次且永不消失。
+  `problems`（目录不可创建 / presence 不可解析 / 缺必填字段 / 版本字段非整数）才 `ui.notify` 一次 +
+  写 `logs/error.log`（`where:"contract-selfcheck"`），绝不抛。presence 新增 `contractVersion` 字段。
+- 新增导出 `isExpired(message, now)`：把 `drainInbox` 里原来内联的过期判据抽成纯函数，
+  跟 `planDelivery` 一样可被跨包用例直接断言（语义不变）。
+- `mailboxRoot()` 现在展开取值里的 `~` / `~/…` 前缀（与 `bin/mailbox-send` 的 `os.path.expanduser` 同式；
+  `~user` 不支持）：此前 `PI_MAILBOX_DIR=~/mbox` 在 TS 侧是字面量 `<cwd>/~/mbox`，与 Python 写方不是同一个目录。
+- `bin/mailbox-send` 的 `ts` 改写成与 TS 侧完全同口径的 ISO-8601 UTC（毫秒 + `Z`，
+  `datetime.now(timezone.utc).isoformat(timespec="milliseconds")`），`contract.md` §3 只留这一种表述。
+- `test/contract.test.mjs`：4 个写方**真实落盘**的 payload（mailbox-send 真跑 Python，其余直接 import 写方函数）
+  → `planDelivery()`，断言全额投递 / 去重 / 过期三条语义；写方一改字段名这条就红。
+  另加自检的版本漂移用例（缺字段/旧版本/新版本 ⇒ 仅 notes；不可解析/非整数 ⇒ problems）。
+
+## 0.2.0 — 2026-12-05
+
+- 同批到达的 pi-auto 消息**合成一条**只起一轮（`planDelivery`）；`dedupeKey` 相同的只留最新
+  （2026-12-05 事故：6 条计时器消息让同一件事被叫了 4 次）。
+- `bin/mailbox-send` 收进本仓（`package.json` 的 `bin`），此前它只存在于 `~/.pi/agent/bin/`，
+  npm 装下来的包没有任何可用入口。
+- 修**投递失败丢消息**：整批先改名 `.delivering` 认领，`singles` 循环第一次失败就 `break`，
+  剩余已认领文件既不发也不放回，而扫描只认 `*.json` ⇒ 永久滞留。现在这一轮没投出去的
+  一律放回收件箱，下一轮重试。
+- 新增收件箱卫生 `collectInboxGarbage()`（每次 drain 顺手跑一次）：
+  认领超过 10 分钟的 `.json.delivering` 放回重投；`.bad/.expired/.dropped` 证据文件留 7 天；
+  死 pid 的 `inbox/<pid>/` 目录留 1 天（审计实测 576 个死目录、5.4 MB，此前零清理）。
+
+## 0.1.0
+
+- 首个版本：presence 名册（每 15s 心跳）+ `inbox/<pid>/*.json` 文件信箱，
+  插件每 4s 扫描并用 `sendUserMessage(deliverAs="followUp")` 注入；`expiresAt` 拦住过期指令；
+  `tui` 与 `rpc` 都进名册（pi-web 走 rpc）。

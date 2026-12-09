@@ -1,0 +1,153 @@
+// 测试夹具：把唯一扩展入口装到一份假 pi API 上，共用一套临时 HOME/状态根。
+// 2.0 起不再有信箱文件：唤醒直接走 pi.sendUserMessage，断言看 `h.sent`。
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import registerAuto from "../extensions/pi-auto.ts";
+import { statePath } from "../src/contract.ts";
+
+/** 子代理宿主注入的 env 一律清掉（本仓扩展在子进程里故意不参与）。 */
+const CHILD_ENVS = [
+	"PI_SUBAGENT_CHILD",
+	"PI_SUBAGENT_PARENT_SESSION",
+	"PI_SUBAGENT_DEPTH",
+	"PI_FABRIC_DEPTH",
+	"PI_FABRIC_AGENT_NAME",
+	"PI_ASYNC_NATIVE_RUNNER",
+];
+
+/** 每个用例自己负责的 env（cleanup 里统一删）。 */
+const OWN_ENVS = [
+	"PI_MAILBOX_DIR",
+	"PI_AUTO_AGENT_STATE",
+	"PI_CODING_AGENT_DIR",
+	"PI_AUTO_DEFAULT_ON",
+	"PI_AUTO_NUDGE_DELAY_MS",
+	"PI_AUTO_NUDGE_MAX",
+	"PI_AUTO_NUDGE_ON_ABORT",
+	"PI_ERROR_NUDGE",
+	"PI_ERROR_NUDGE_GATEWAY_DELAY_MS",
+	"PI_AUTO_BG_POLL_MS",
+	"PI_AUTO_ACTIVITY_TOUCH_MS",
+	"PI_AUTO_IDLE_NUDGE",
+	"PI_AUTO_IDLE_NUDGE_MAX",
+	"PI_AUTO_HANDOFF",
+	"PI_AUTO_HANDOFF_AT",
+	"PI_AUTO_HANDOFF_COOLDOWN_MS",
+	"PI_AUTO_NIGHT_REMIND",
+	"PI_AUTO_WAKE_MS",
+	// 开机简报的位（由 hub 注入；用例自己设，cleanup 统一删）
+	"PI_HUB",
+	"PI_HUB_BOOT",
+];
+
+export function createHost({
+	cwd = "/tmp/proj-a",
+	sessionId = "sess-1",
+	on = true,
+	dir: reuseDir = null,
+	nudgeDelayMs = "5",
+	wakeMs = "0",
+	handoffCommand = true,
+	commands = [],
+	isIdle = () => true,
+} = {}) {
+	for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
+	const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "pi-auto-"));
+	mkdirSync(dir, { recursive: true });
+	process.env.PI_CODING_AGENT_DIR = dir;
+	process.env.PI_AUTO_AGENT_STATE = join(dir, "state", "auto");
+	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
+	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
+	process.env.PI_AUTO_WAKE_MS = wakeMs;
+	if (!on) process.env.PI_AUTO_DEFAULT_ON = "0";
+
+	const events = {};
+	const tools = {};
+	const registeredCommands = {};
+	const status = {};
+	const notifies = [];
+	const sent = [];
+	const usage = { percent: null };
+	const commandList = [
+		...(handoffCommand ? [{ name: "handoff-new", description: "写 brief 并换新会话" }] : []),
+		...commands,
+	];
+
+	const api = {
+		registerTool: (def) => (tools[def.name] = def),
+		registerCommand: (name, def) => (registeredCommands[name] = def),
+		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
+		getCommands: () => commandList,
+		sendUserMessage: (text, opts) => {
+			sent.push({ text, opts });
+			return undefined;
+		},
+	};
+	const ctx = {
+		cwd,
+		mode: "tui",
+		hasUI: true,
+		sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd, getSessionFile: () => join(dir, "s.jsonl") },
+		ui: { setStatus: (k, v) => (status[k] = v), notify: (text, level) => notifies.push({ text, level }) },
+		isIdle,
+		getContextUsage: () =>
+			usage.percent === null
+				? { tokens: null, contextWindow: 200_000, percent: null }
+				: { tokens: Math.round((200_000 * usage.percent) / 100), contextWindow: 200_000, percent: usage.percent },
+	};
+	registerAuto(api);
+
+	const emit = async (event, payload = {}) => {
+		const results = [];
+		for (const h of events[event] ?? []) results.push(await h(payload, ctx));
+		return results;
+	};
+
+	return {
+		dir,
+		ctx,
+		tools,
+		commands: registeredCommands,
+		status,
+		sent,
+		/** 被叫醒的消息（排除 `/handoff-new` 这类控制命令）。 */
+		woken: () => sent.filter((m) => !m.text.startsWith("/")),
+		notifies,
+		setPercent: (p) => {
+			usage.percent = p;
+		},
+		emit,
+		callTool: (name, args) => tools[name].execute("call-1", args, undefined, undefined, ctx),
+		/** `session_start`：默认不带 reason（与宿主 `startup` 前的老夹具同形）；用例要判闸就传 `{reason:"startup"}`。 */
+		boot: (payload = {}) => emit("session_start", payload),
+		settle: (outcome = "completed") => emit("agent_before_settle", { outcome }),
+		settled: (aborted = false) => emit("agent_settled", { aborted }),
+		turnEnd: (outcome = "completed") => emit("turn_end", { outcome }),
+		shutdown: (reason = "quit") => emit("session_shutdown", { reason }),
+		state: () => JSON.parse(readFileSync(statePath(process.pid), "utf8")),
+		stateExists: () => existsSync(statePath(process.pid)),
+		audit: () => {
+			const f = join(dir, "state", "auto", "audit.log");
+			return existsSync(f) ? readFileSync(f, "utf8") : "";
+		},
+		cleanup: ({ keepFiles = false } = {}) => {
+			void emit("session_shutdown", { reason: "quit" }).catch(() => undefined);
+			for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
+			if (!keepFiles) rmSync(dir, { recursive: true, force: true });
+		},
+	};
+}
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 等一个条件成立（最多 timeoutMs），避免用长 sleep 猜时序。 */
+export async function waitFor(fn, { timeoutMs = 2_000, stepMs = 5 } = {}) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (await fn()) return true;
+		await sleep(stepMs);
+	}
+	return false;
+}

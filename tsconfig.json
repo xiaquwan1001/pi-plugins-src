@@ -1,0 +1,37 @@
+{
+  // 全仓 TS 入口（audit 20261207 §2.11b）：根 `npm run typecheck` 一次覆盖所有带 .ts 的 workspace 包；
+  // 各包 tsconfig.json extends 本文件、只改 include。
+  // - pi-file-write-guard 另有更严的 tsconfig（noUncheckedIndexedAccess 等），不进本 include，由它自己的 typecheck 把关。
+  // - pi-session-integrity 的扩展 import ../core.mjs，所以要 allowJs 才能把 `.mjs` 当「无声明模块」
+  //   推断出形状（否则是 TS7016）；checkJs 关着，不检查它的实现。
+  // - pi-mailbox/src 的发布面是 .mjs + 手写 .d.mts：TS 优先用 .d.mts 的类型，allowJs 只是兜住没写声明的 .mjs。
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2023"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "allowJs": true
+  },
+  "include": [
+    "pi-agent-handoff/extensions/**/*.ts",
+    "context-meter/extensions/**/*.ts",
+    "pi-mailbox/index.ts",
+    "pi-mailbox/src/**/*.ts",
+    "pi-mailbox/src/**/*.mts",
+    "pi-auto/extensions/**/*.ts",
+    "pi-auto/src/**/*.ts",
+    "pi-reload-queue/extensions/**/*.ts",
+    "pi-reload-queue/src/**/*.ts",
+    "pi-undo/extensions/**/*.ts",
+    "pi-undo/src/**/*.ts",
+    "web-search/**/*.ts",
+    "pi-wechat-gateway/**/*.ts",
+    "pi-session-integrity/extensions/**/*.ts"
+  ],
+  "exclude": ["node_modules", "archive"]
+}

@@ -1,0 +1,31 @@
+# CHANGELOG
+
+## 0.2.0 — 2026-12-09
+
+- **新增 `mergeBatch(items, opts)`：同批合并 / 同 key 去重 / 批级投递时机（S1 单点化）**。此前这套规则在
+  `pi-mailbox/src/delivery.ts:planDelivery()` 与 `pi-auto/src/kit/wake.ts:mergeWakes()` 各写一份，已经漂移过
+  （信箱按文件名做同刻序，wake 按入队序）。现在是纯函数（不改入参、不碰盘、不读 env、零宿主 import）：
+  同来源（默认 `from === "pi-auto"`，可用 `isSource` 覆盖）才参与合并与去重；同 `dedupeKey` 只留最新
+  （先比 `ts`，相等/解析不出时比 `orderOf` —— 信箱传文件名、wake 传下标）；批里任一条 `followUp` ⇒ 整批
+  `followUp`；不足两条不包装（`merged: null`，原样单发）。落选者以 `dedupe:<key>` 进 `dropped`（与信箱
+  `logs/dropped.log` 的口径一字不差）。语义以两个消费方的现状为准，**不新增能力**。
+  用例 12 → 23（`test/merge-batch.test.mjs`：空批 / 无 key / 同 key 同刻 / followUp 混批 / 非来源原样 /
+  字面快照 / wake 口径 / 200 批固定种子随机语料的性质对拍 / 纯函数性）。阴性控制：去掉 `followUp` 传播
+  ⇒ 快照与随机语料两条红；把 `ts` 同刻的回落从 `orderOf` 删掉 ⇒ 同 key 同刻用例红。
+- **原子写的 tmp 名带 pid（`<file>.<pid>.tmp`）**：固定 `<file>.tmp` 时两个进程写同一个目标会互相踩
+  （一个进程 rename 走另一个进程刚写了一半的文件），失败清理也可能删掉别人正在写的中期件。现在各写各的
+  名字、各清各的。用例 10 → 11（别人的 tmp 不被改名也不被清理）。
+- **`pidAlive` 的失败口径写实**：`EACCES`/`EPERM`（进程在，只是本 uid 读不到它的 `/proc` 项）判**活**——
+  此前读不到即判死，调用方会因此去抢活主人 / 删活会话的等待件；没有 `/proc` 的平台退回 `kill(pid, 0)`
+  探测（`ESRCH` 才算死，`starttime` 证明不了时按活处理）。`/proc/<pid>/stat` 解析抽成 `startTimeOfStat`，
+  `procStart` 行为不变。
+- 初始包：`agentDir` / `readJson` / `writeJsonAtomic` / `rotateLog` / `procStart` / `pidAlive` / `shellQuote` /
+  `once` / `localDate`（零宿主依赖、零状态、失败不抛），自带 `node --test` 用例。
+- 消费方：`pi-auto` / `pi-agent-handoff` / `pi-file-write-guard` / `pi-session-integrity`（各包
+  `dependencies` 精确 pin `0.1.0`）。**发布顺序：先发本包、再发消费包**；本包只做加法，删改导出要走 major。
+
+### 后续可做
+
+- 原子写还没完全收口：`pi-auto/src/units/bg/store.ts`、`pi-auto/src/units/timer/store.ts`、
+  `pi-session-integrity/src/paths.mjs` 仍各自 tmp+rename，应改调 `writeJsonAtomic`（本批不扩范围）。
+  registry 的断言已相应收窄：只有 `/proc` stat 解析是「只在本包」并由 gate 机检。

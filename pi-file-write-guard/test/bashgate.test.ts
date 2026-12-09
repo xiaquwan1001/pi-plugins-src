@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { beforeEach, describe, it } from "node:test";
+import { detectBashMutation } from "../src/bashgate.ts";
+
+// 重定向的放行判据要看真实路径（审计 §2.6：临时目录 / 新文件），所以每个用例在自己的临时 cwd 里跑。
+let cwd = "";
+beforeEach(() => {
+	cwd = mkdtempSync(join(tmpdir(), "write-guard-bash-"));
+});
+
+// 工作区本身就在 os.tmpdir() 下，默认判据会把它当临时目录；这里把「临时目录」挪到一个不会用到的子目录，
+// 好让被测目标算「非临时目录里的已存在文件」。真正验默认值的那两条用例会显式不传 tmpDirs。
+const NOT_TMP = join(tmpdir(), "write-guard-not-a-tmpdir");
+
+/** 造一个「已存在、非临时目录」的目标文件，并返回它相对 cwd 的路径。 */
+function existing(name: string): string {
+	const path = join(cwd, name);
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, "");
+	return name;
+}
+
+const detect = (command: string) => detectBashMutation(command, { cwd, tmpDirs: [NOT_TMP] });
+const detectWithDefaults = (command: string) => detectBashMutation(command, { cwd });
+
+describe("bash mutation detection", () => {
+	it("flags in-place editors", () => {
+		assert.equal(detect("sed -i 's/a/b/' f.txt")?.kind, "sed_inplace");
+		assert.equal(detect("sed -i.bak 's/a/b/' f.txt")?.kind, "sed_inplace");
+		assert.equal(detect("perl -i -pe 's/a/b/' f.txt")?.kind, "perl_inplace");
+		assert.equal(detect("cd /tmp && sed --in-place s/1/2/ x.conf")?.kind, "sed_inplace");
+	});
+
+	it("flags redirections but not fd dups or /dev targets", () => {
+		assert.equal(detect(`echo hi > ${existing("out.txt")}`)?.kind, "redirect");
+		assert.equal(detect(`grep x f >> ${existing("log")}`)?.kind, "append_redirect");
+		assert.equal(detect(`cat <<'EOF' > ${existing("conf.ini")}`)?.kind, "redirect");
+		assert.equal(detect(`python3 gen.py > ${existing("out")} 2>&1`)?.kind, "redirect");
+		assert.equal(detect("cmd > /dev/null 2>&1"), undefined);
+		assert.equal(detect("ls; cat f 2>&1"), undefined);
+	});
+
+	it("flags tee, dd and truncate", () => {
+		assert.equal(detect("make | tee build.log")?.kind, "tee");
+		assert.equal(detect("dd if=img of=/dev/sdb")?.kind, "dd_of");
+		assert.equal(detect("truncate -s 0 huge.log")?.kind, "truncate");
+	});
+
+	it("leaves read-only and unrelated commands alone", () => {
+		assert.equal(detect("sed -n '10,20p' big.txt"), undefined);
+		assert.equal(detect("grep -rn foo src/"), undefined);
+		assert.equal(detect("npm test"), undefined);
+		assert.equal(detect("wc -l notes.md"), undefined);
+		// Legitimate writers invoked as programs are out of scope: they run builds, installs etc.
+		assert.equal(detect("npm run build"), undefined);
+		assert.equal(detect("echo hi | sed 's/h/H/'"), undefined);
+	});
+
+	// 2026-12-05 审计：`>` 出现在引号里不是重定向，但旧实现按整串正则匹配，把它们全判成文件变异。
+	it("ignores redirection-looking text inside quotes", () => {
+		assert.equal(detect('git commit -m "fix: a > b"'), undefined);
+		assert.equal(detect('echo "SELECT * FROM x > 3"'), undefined);
+		assert.equal(detect('rg "foo>bar" src/'), undefined);
+		assert.equal(detect('grep -c x file || echo "a>b"'), undefined);
+		assert.equal(detect("cut -d'>' -f1 x"), undefined);
+		assert.equal(detect(`python3 - <<'PY'\nprint("a > b")\nPY`), undefined);
+	});
+
+	it("still flags real redirections that sit next to quoted text", () => {
+		const real = existing("real.txt");
+		assert.equal(detect(`git commit -m "a > b" && echo done > ${existing("done.txt")}`)?.kind, "redirect");
+		assert.equal(detect(`python3 -c 'print(1)' > ${existing("out.txt")}`)?.kind, "redirect");
+		// heredoc 正文里的重定向不算，但 heredoc 自己的 `> target` 算
+		assert.equal(detect(`cat <<'EOF' > ${real}\nkey = a > b\nEOF`)?.kind, "redirect");
+	});
+
+	it("snippet stays readable when the match sits after quoted text", () => {
+		const real = existing("real.txt");
+		const hit = detect(`echo "a > b" > ${real}`);
+		assert.equal(hit?.kind, "redirect");
+		assert.equal(hit?.snippet, `> ${real}`);
+	});
+
+	// 2026-12-06 审计 §2.6：`node bench.mjs > /tmp/x.log` 这类正常流程不该被 bash_mutation: block 拦。
+	it("does not flag redirects into the temp dir", () => {
+		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-scratch.log")}`), undefined);
+		// 目标已存在也一样放行：临时目录里的落盘不是绕门禁改仓库文件。
+		const scratch = join(tmpdir(), "wg-scratch-existing.log");
+		writeFileSync(scratch, "seed\n");
+		assert.equal(detectWithDefaults(`node bench.mjs > ${scratch}`), undefined);
+	});
+
+	// 同口径的另一半：目标不存在 = 新建文件，不可能覆盖别人的内容（与 not_read 一致）。
+	it("does not flag a redirect that creates a new file", () => {
+		assert.equal(detect("node bench.mjs > out.txt"), undefined);
+		assert.equal(detect(`cargo build > ${join(cwd, "logs", "build.log")} 2>&1`), undefined);
+		assert.equal(detect("node bench.mjs >> out.txt"), undefined);
+	});
+
+	// 2026-12-06 复核 p1-2：“新文件不算变异”对带 `~`/`$VAR`/glob 的目标是安全回归：
+	// 它们解析成 `<cwd>/~/…`（必然不存在）被整条放过，而 shell 会展开到一个可能属于别人的文件。
+	it("flags redirect targets the shell must expand (~ / $VAR / glob)", () => {
+		assert.equal(detect("echo hi > ~/.bashrc")?.kind, "redirect");
+		assert.equal(detect("echo hi >> ~/.bashrc")?.kind, "append_redirect");
+		assert.equal(detect("echo hi > ~/.ssh/authorized_keys")?.kind, "redirect");
+		assert.equal(detect("echo hi > $HOME/.bashrc")?.kind, "redirect");
+		assert.equal(detect("echo hi > ${HOME}/.bashrc")?.kind, "redirect");
+		assert.equal(detect("echo hi > $(mktemp)")?.kind, "redirect");
+		assert.equal(detect("echo hi > `pwd`/x")?.kind, "redirect");
+		assert.equal(detect("echo hi > *.json")?.kind, "redirect");
+		assert.equal(detect("echo hi > src/?oo.ts")?.kind, "redirect");
+		assert.equal(detect("echo hi > src/[ab].ts")?.kind, "redirect");
+		// 临时目录里的 glob 也一样：豁免要查真实路径，而这里根本不知道落点。
+		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-*.log")}`)?.kind, "redirect");
+	});
+
+	// 阴性对照：可静态解析的新文件与临时文件仍放行（否则上一条就等于关掉整个重定向判据）。
+	it("keeps allowing statically resolvable new-file and temp-dir targets", () => {
+		assert.equal(detect("node bench.mjs > fresh-out.txt"), undefined);
+		assert.equal(detect("node bench.mjs >> fresh-out.txt"), undefined);
+		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-l11-scratch.log")}`), undefined);
+	});
+
+	// 阴性对照：非临时目录里已经存在的文件照旧检出，否则 §2.6 就变成了关掉整个重定向判据。
+	it("still flags existing files outside the temp dir", () => {
+		const tracked = existing("dist/app.js");
+		assert.equal(detect(`esbuild src.ts > ${tracked}`)?.kind, "redirect");
+		assert.equal(detect(`echo x >> ${tracked}`)?.kind, "append_redirect");
+		// 绝对路径的目标也要查真实路径（相对 cwd 解析），不能因为写法不同就放过。
+		assert.equal(detect(`echo x > ${join(cwd, tracked)}`)?.kind, "redirect");
+	});
+});

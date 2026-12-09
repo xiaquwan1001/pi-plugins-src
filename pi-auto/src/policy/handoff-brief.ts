@@ -1,0 +1,120 @@
+/**
+ * 交接 brief（纯函数 + 只读事实采集）：只写仓内**可核实的事实**（git log/status + 待办文件指针），
+ * 不替 agent 判断还剩多少活。
+ *
+ * `renewBrief`（agent 显式交棒）与 `mechanicalBrief`（`PI_AUTO_HANDOFF=auto` 到线自动交接）共用
+ * 一份 `repoFacts()`：1.0 里这两段各抄了一遍 40 行 git 采集，改一处漏一处。
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+/** 待办/口径文件的候选指针（存在哪个列哪个）。 */
+export const BRIEF_POINTER_CANDIDATES = ["AGENTS.md", "TODO.md", "PLAN.md", "BACKLOG.md", "ROADMAP.md", ".pi/plans"] as const;
+
+export type FactsExec = (file: string, args: string[]) => string;
+
+export interface RepoFacts {
+	commits: string;
+	dirty: string;
+	pointers: string;
+}
+
+export function defaultFactsExec(cwd: string): FactsExec {
+	return (file, args) => execFileSync(file, args, { cwd, timeout: 5_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+}
+
+export function repoFacts(cwd: string, exec: FactsExec = defaultFactsExec(cwd)): RepoFacts {
+	const git = (args: string[]): string => {
+		try {
+			return exec("git", args).trim();
+		} catch {
+			return "";
+		}
+	};
+	const commits = git(["log", "--oneline", "-5"]) || "（不是 git 仓或没有提交）";
+	const dirty = git(["status", "--short"]);
+	const dirtyLine = dirty ? dirty.split("\n").slice(0, 20).join("\n") : "（工作树干净）";
+	const found = BRIEF_POINTER_CANDIDATES.filter((f) => {
+		try {
+			fs.statSync(path.join(cwd, f));
+			return true;
+		} catch {
+			return false;
+		}
+	});
+	const pointers = found.length
+		? found.map((f) => path.join(cwd, f)).join("\n  - ")
+		: "（仓内没找到 AGENTS/TODO/PLAN，向上游/记忆里找）";
+	return { commits, dirty: dirtyLine, pointers };
+}
+
+export type RenewFacts = {
+	/** 本会话这批做完了什么（agent 写的 1-3 行）= 新会话的「不要重做」清单。 */
+	done: string;
+	/** 项目剩余的不依赖人的待办：指针（文件 + 章节）或一句具体任务。 */
+	todo?: string;
+	/** 卡人的项（等用户；新会话不要再试）。 */
+	human?: string;
+};
+
+/** 交棒 brief：本会话按完成语义收工，项目还有不依赖人的待办 ⇒ 换新会话接着做。 */
+export function renewBrief(cwd: string, sessionId: string, facts: RenewFacts, exec?: FactsExec): string {
+	const { commits, dirty, pointers } = repoFacts(cwd, exec);
+	return [
+		`# 会话批次交接（pi-auto：上一个会话已完成它这一批）`,
+		"",
+		`来源会话 ${sessionId}，cwd ${cwd}，交接时刻 ${new Date().toISOString()}。`,
+		"",
+		"**这不是项目完成**：上一个会话按「本会话完成」语义收工（预算内该调的批次做完了 / 剩下的都要人），",
+		"项目仍有不依赖人的待办，所以交棒给新会话，而不是停掉这个目录。",
+		"",
+		"## 上一个会话已完成（**不要重做**）",
+		facts.done.trim(),
+		"",
+		"## 项目剩余（不依赖人）—— 先核实它还在，再动手",
+		facts.todo?.trim() || "（上一个会话没写指针：先按下面「单一出处」自己找不依赖人的待办；找不到就按收工处理）",
+		"",
+		"## 单一出处（先读这些，别凭这段 brief 猜）",
+		`  - ${pointers}`,
+		"",
+		"## 卡人的项（不要再试，等用户）",
+		facts.human?.trim() || "（无）",
+		"",
+		"## 最近提交（git log --oneline -5）",
+		commits,
+		"",
+		"## 工作树（未提交改动，前 20 行）",
+		dirty,
+		"",
+		"## 口径",
+		"- 你是无人值守会话：不问问题、不等确认；按仓内 AGENTS.md 与规则推进，自己只做编排 + 复核。",
+		"- **第一件事**：核实上面「项目剩余」是否仍然成立（git log / 文件 / gate.sh）。已无活 ⇒ `auto_switch({action:\"off\", note:\"已无剩余\"})` 收工，**不要**再交棒。",
+		"- 做完这一批同理：`auto_switch({action:\"handoff\", done:\"…\", todo:\"…\"})` 交棒给下一个会话；只剩人工门就 `off`。",
+		"- 要等（批次/CI/长命令）用 `auto_timer` / `auto_bg`，不要轮内 `sleep`。",
+	].join("\n");
+}
+
+/** 机械 brief（`PI_AUTO_HANDOFF=auto` 用）：只写仓内可核实的事实，不编状态。 */
+export function mechanicalBrief(cwd: string, sessionId: string, percent: number, threshold: number, exec?: FactsExec): string {
+	const { commits, dirty, pointers } = repoFacts(cwd, exec);
+	return [
+		`# 自动交接（pi-auto：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%）`,
+		"",
+		`上一个会话已经 idle，上下文到线 ⇒ 由 pi-auto 自动交接。来源会话 ${sessionId}，cwd ${cwd}。`,
+		"",
+		"## 先读这些（单一出处，别凭这段 brief 猜）",
+		`  - ${pointers}`,
+		"",
+		"## 最近提交（git log --oneline -5）",
+		commits,
+		"",
+		"## 工作树（未提交改动，前 20 行）",
+		dirty,
+		"",
+		"## 接下来怎么干",
+		"- 这是无人值守会话：不问问题、不等确认；按仓内 AGENTS/规则 18 分层推进，自己只做编排 + 复核。",
+		"- 先核现状（git status / 日志 / 子代理 / 待办文件），再决定这条线的下一步；口径不确定先查记忆/技能。",
+		"- 要等（批次/CI/长命令）用 `auto_timer` / `auto_bg`，不要轮内 `sleep`；做完或只剩人工门就 `auto_switch({action:\"off\", note:\"…\"})`。",
+	].join("\n");
+}

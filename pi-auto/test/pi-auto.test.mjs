@@ -1,0 +1,1290 @@
+// pi-auto 门禁（2.0 单元化后）：投递/开关/idle/交接/brief/计时器/夜间/后台命令 + 结构不变量。
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import test from "node:test";
+
+import { createHost, sleep, waitFor } from "./helpers.mjs";
+import {
+	audit,
+	bgIndexPath,
+	bgRoot,
+	bootConsumedRoot,
+	coalesceMs,
+	classifyError,
+	createWaker,
+	errorNudgeMode,
+	errorNudgeText,
+	gatewayNudgeDelayMs,
+	lastAssistantError,
+	nudgeDelay,
+	evaluateHandoff,
+	evaluateNight,
+	formatLocal,
+	HANDOFF_DEFAULT_AT,
+	handoffCoolingDown,
+	handoffMode,
+	handoffStage,
+	handoffThreshold,
+	IDLE_NUDGE_DEFAULT_MS,
+	idleNudgeDelay,
+	idleNudgeMax,
+	idleNudgeMs,
+	inChildProcess,
+	initialKeepAlive,
+	localDate,
+	MAX_TIMER_MS,
+	mechanicalBrief,
+	mergeWakes,
+	nextNightAt,
+	nightMinute,
+	nightText,
+	parseAfter,
+	pruneDeadSessionStates,
+	readJobs,
+	readTimers,
+	renewBrief,
+	reminderInput,
+	shellQuote,
+	statePath,
+	timersPath,
+	todayKey,
+	writeJobs,
+} from "../src/contract.ts";
+import { createBgUnit } from "../src/units/bg/index.ts";
+
+const SRC = new URL("../src/", import.meta.url).pathname;
+
+// ---------------------------------------------------------------- 基础判据
+
+test("子代理 / async runner 进程不参与", () => {
+	assert.equal(inChildProcess({ PI_SUBAGENT_CHILD: "1" }), true);
+	assert.equal(inChildProcess({ PI_SUBAGENT_DEPTH: "2" }), true);
+	assert.equal(inChildProcess({ PI_ASYNC_NATIVE_RUNNER: "1" }), true);
+	assert.equal(inChildProcess({}), false);
+});
+
+test("默认开关：默认开，`PI_AUTO_DEFAULT_ON=0|off|false|no` 关", () => {
+	assert.equal(initialKeepAlive({}), true);
+	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "0" }), false);
+	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "off" }), false);
+	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "1" }), true);
+});
+
+test("纯函数：本地时刻 / 日口径 / shell 转义 / 路径", () => {
+	assert.match(formatLocal(new Date(2026, 0, 2, 3, 4)), /^2026-01-02 03:04$/);
+	assert.equal(localDate(new Date(2026, 0, 2, 23, 0)), "2026-01-02");
+	assert.equal(shellQuote("a'b"), `'a'\\''b'`);
+	process.env.PI_AUTO_AGENT_STATE = "/tmp/pi-auto-x";
+	try {
+		assert.equal(statePath(7), "/tmp/pi-auto-x/session-7.json");
+		assert.equal(timersPath(7), "/tmp/pi-auto-x/timers/7.json");
+	} finally {
+		delete process.env.PI_AUTO_AGENT_STATE;
+	}
+});
+
+test("parseAfter：认 25m / 90s / 2h / 150分钟 / 1天 / 40ms，拒绝裸数字", () => {
+	const base = new Date(0);
+	assert.equal(parseAfter("25m", base).getTime(), 25 * 60_000);
+	assert.equal(parseAfter("90s", base).getTime(), 90_000);
+	assert.equal(parseAfter("2h", base).getTime(), 2 * 3_600_000);
+	assert.equal(parseAfter("150分钟", base).getTime(), 150 * 60_000);
+	assert.equal(parseAfter("1天", base).getTime(), 86_400_000);
+	assert.equal(parseAfter("40ms", base).getTime(), 40);
+	assert.throws(() => parseAfter("90", base));
+	assert.equal(MAX_TIMER_MS, 7 * 86_400_000);
+});
+
+// ---------------------------------------------------------------- 投递（waker）
+
+test("waker：单条原样投递；多条合并成「汇总 N 条」；任一条 followUp 即整批 followUp", async () => {
+	const sent = [];
+	const w = createWaker((text, opts) => sent.push({ text, opts }), { coalesceMs: 0 });
+	w.wake({ text: "A", kind: "timer", cwd: "/p" });
+	w.wake({ text: "B", kind: "bg", cwd: "/p", deliverAs: "followUp" });
+	assert.ok(await waitFor(() => sent.length === 1));
+	assert.equal(sent.length, 1, "同一窗口只注入一次");
+	assert.match(sent[0].text, /汇总 2 条/);
+	assert.match(sent[0].opts.deliverAs, /followUp/);
+	w.dispose();
+});
+
+test("waker：dedupeKey 就地替换；clear(cwd) 只扣这个目录的", async () => {
+	const sent = [];
+	const w = createWaker((text) => sent.push(text), { coalesceMs: 0 });
+	w.wake({ text: "旧", dedupeKey: "timer:/p", cwd: "/p" });
+	w.wake({ text: "新", dedupeKey: "timer:/p", cwd: "/p" });
+	w.wake({ text: "别的目录", cwd: "/q" });
+	assert.equal(w.pending().length, 2);
+	assert.equal(w.clear("/p"), 1);
+	assert.ok(await waitFor(() => sent.length === 1));
+	assert.equal(sent[0], "别的目录");
+	w.dispose();
+});
+
+test("waker：无 deliverAs 的唤醒在 streaming 时也带 steer（回归：Agent is already processing）", async () => {
+	const sent = [];
+	// 模拟 pi：streaming 时没有 deliverAs 就抛错
+	const w = createWaker((text, opts) => {
+		if (!opts?.deliverAs) throw new Error("Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+		sent.push({ text, opts });
+	}, { coalesceMs: 0 });
+	w.wake({ text: "timer", kind: "timer", cwd: "/p" });
+	assert.ok(await waitFor(() => sent.length === 1));
+	assert.equal(sent[0].opts.deliverAs, "steer");
+	w.dispose();
+});
+
+test("waker：发送端抛错不炸定时器（记审计）", async () => {
+	const w = createWaker(
+		() => {
+			throw new Error("session closed");
+		},
+		{ coalesceMs: 0, onError: () => undefined },
+	);
+	w.wake({ text: "x" });
+	await sleep(20);
+	assert.equal(w.flush(), 0);
+	w.dispose();
+});
+
+test("mergeWakes：单条不加抬头；多条按顺序编号", () => {
+	assert.deepEqual(mergeWakes([{ text: "A" }]), { text: "A", deliverAs: "steer" });
+	const merged = mergeWakes([{ text: "A" }, { text: "B", deliverAs: "followUp" }]);
+	assert.match(merged.text, /1\) A\n2\) B/);
+	assert.equal(merged.deliverAs, "followUp");
+	assert.equal(coalesceMs({ PI_AUTO_WAKE_MS: "0" }), 0);
+	assert.equal(coalesceMs({}), 50);
+});
+
+// ---------------------------------------------------------------- idle 轻推
+
+test("不做 loop：settle 不续轮，只排一次 idle 轻推（默认 5m）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const [settleResult] = await h.settle("completed");
+		assert.equal(settleResult, undefined);
+		assert.ok(h.state().idleDueAt, "应排上下一次 idle");
+		const delay = Date.parse(h.state().idleDueAt) - Date.now();
+		assert.ok(Math.abs(delay - IDLE_NUDGE_DEFAULT_MS) < 5_000, `idle 默认 5m，实际 ${delay}ms`);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("idle 到点投一次：×3 退避、当天最多 3 次后闭嘴", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
+		process.env.PI_AUTO_IDLE_NUDGE_MAX = "3";
+		await h.boot();
+		for (let i = 1; i <= 3; i++) {
+			await h.settle("completed");
+			assert.ok(await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= i), `第 ${i} 次 idle 应投递`);
+		}
+		await h.settle("completed");
+		await sleep(80);
+		assert.equal(h.woken().filter((m) => /idle 轻推/.test(m.text)).length, 3, "用尽后不再推");
+		assert.match(h.audit(), /idle-exhausted/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("idle 可关；有等待件（计时器/后台命令）时不叠推；重新 on 重置当天次数", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
+		await h.boot();
+		await h.callTool("auto_switch", { action: "off" });
+		await h.settle("completed");
+		assert.equal(h.state().keepAlive, false);
+		assert.ok(!h.state().idleDueAt, "off 后不排 idle");
+
+		await h.callTool("auto_switch", { action: "on" });
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
+		await h.settle("completed");
+		assert.ok(!h.state().idleDueAt, "有计时器时不排 idle");
+		assert.match(h.audit(), /timer-wait/);
+
+		await h.callTool("auto_timer", { action: "cancel", id: "all" });
+		await h.settle("completed");
+		assert.ok(h.state().idleDueAt);
+		assert.match(h.audit(), /idle-reset/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("idle 纯函数：默认 5m、上限 3、退避 ×3；可 env 覆盖", () => {
+	assert.equal(idleNudgeMs({}), 5 * 60_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "off" }), 0);
+	assert.equal(idleNudgeMax({}), 3);
+	assert.equal(idleNudgeDelay(0, 60_000, 3), 60_000);
+	assert.equal(idleNudgeDelay(1, 60_000, 3), 180_000);
+	assert.equal(idleNudgeDelay(2, 60_000, 3), 540_000);
+	assert.equal(idleNudgeDelay(3, 60_000, 3), null);
+});
+
+// ---------------------------------------------------------------- 错误/中断轻推
+
+test("aborted 不轻推；已排的错误轻推被作废", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.settle("error");
+		await h.settled(true);
+		await sleep(40);
+		assert.equal(h.woken().length, 0, "人按 Esc 后不该再响");
+		assert.match(h.audit(), /nudge-skip/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("错误轻推有上限（默认 3），用尽即闭嘴", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_NUDGE_DELAY_MS = "5";
+		await h.boot();
+		for (let i = 0; i < 4; i++) {
+			await h.settle("error");
+			await h.settled(false);
+			await sleep(25);
+		}
+		const nudges = h.woken().filter((m) => /pi-auto 轻推/.test(m.text));
+		assert.equal(nudges.length, 3);
+		assert.match(h.audit(), /nudge-exhausted/);
+		assert.match(errorNudgeText("error", 2), /第 2 次/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+
+// ---------------------------------------------------------------- 错误分类（连接 vs 额度 vs 其它）
+
+test("classifyError：litellm 连接断流归 gateway，预算/额度归 quota，其它归 generic", () => {
+	const gateway = [
+		"litellm.APIConnectionError: APIConnectionError: OpenAIException - Connection error.",
+		"litellm.APIError: APIError: OpenAIException - Internal Server Error",
+		"litellm.RateLimitError: OpenAIException - rate limit exceeded",
+		"aiohttp TransferEncodingError: Not enough data to satisfy transfer length header",
+		"upstream_stream_read_error: stream was interrupted",
+		"fetch failed (ECONNRESET)",
+	];
+	for (const text of gateway) assert.equal(classifyError(text), "gateway", text);
+	const quota = [
+		"ExceededBudget: out of budget for this month",
+		"litellm.BadRequestError: insufficient_quota",
+		"Monthly usage limit reached",
+	];
+	for (const text of quota) assert.equal(classifyError(text), "quota", text);
+	// 混合串：额度类必须先判（否则 rate limit 会把终态误判成可推）
+	assert.equal(classifyError("rate limit hit: out of budget"), "quota");
+	for (const text of ["shell exited 127", "TypeError: x is not a function", "", undefined]) {
+		assert.equal(classifyError(text), "generic", String(text));
+	}
+});
+
+test("lastAssistantError：倒着取最后一条 assistant+error 的 errorMessage；成功那轮自然清空", () => {
+	const messages = [
+		{ role: "user", content: "hi" },
+		{ role: "assistant", stopReason: "error", errorMessage: "first" },
+		{ role: "assistant", stopReason: "error", errorMessage: "  " },
+	];
+	assert.equal(lastAssistantError(messages), "first");
+	assert.equal(lastAssistantError([{ role: "assistant", stopReason: "stop" }]), undefined);
+	assert.equal(lastAssistantError([]), undefined);
+	assert.equal(lastAssistantError(undefined), undefined);
+});
+
+test("错误轻推节奏：gateway 首推走快档（默认 3s），之后回退避表；env 可覆盖", () => {
+	assert.equal(gatewayNudgeDelayMs({}), 3_000);
+	assert.equal(gatewayNudgeDelayMs({ PI_ERROR_NUDGE_GATEWAY_DELAY_MS: "0" }), 0);
+	assert.equal(gatewayNudgeDelayMs({ PI_ERROR_NUDGE_GATEWAY_DELAY_MS: "oops" }), 3_000);
+	assert.equal(nudgeDelay(1, "gateway", {}), 3_000);
+	assert.equal(nudgeDelay(2, "gateway", {}), 30_000);
+	assert.equal(nudgeDelay(1, "generic", {}), 15_000);
+	assert.equal(nudgeDelay(1, "gateway", { PI_AUTO_NUDGE_DELAY_MS: "7" }), 7);
+});
+
+test("errorNudgeMode：auto（默认）/ always / off（1/0 也认）", () => {
+	assert.equal(errorNudgeMode({}), "auto");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "always" }), "always");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "1" }), "always");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "off" }), "off");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "0" }), "off");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "whatever" }), "auto");
+});
+
+test("集成：连接类错误 ⇒ 轻推文案走「网关断流/直接重发上一步」，audit 记 errorClass", async () => {
+	const h = createHost({ nudgeDelayMs: "null" });
+	try {
+		process.env.PI_ERROR_NUDGE_GATEWAY_DELAY_MS = "5";
+		await h.boot();
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "error", errorMessage: "litellm.APIConnectionError: Connection error." }],
+		});
+		await h.settle("error");
+		await h.settled(false);
+		await sleep(40);
+		const nudges = h.woken().filter((m) => /网关断流/.test(m.text));
+		assert.equal(nudges.length, 1, "应有一条连接类轻推");
+		assert.match(nudges[0].text, /直接重发上一步/);
+		assert.match(h.audit(), /"errorClass":"gateway"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("集成：预算/额度类错误一律不推（nudge-skip reason=quota）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "error", errorMessage: "ExceededBudget: out of budget" }],
+		});
+		await h.settle("error");
+		await h.settled(false);
+		await sleep(40);
+		assert.equal(h.woken().length, 0, "额度耗尽重推只会再撞一次");
+		assert.match(h.audit(), /nudge-skip.*quota|quota/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("PI_ERROR_NUDGE=always：人工会话（off）也推；off 则一律不推", async () => {
+	const h = createHost({ on: false });
+	try {
+		await h.boot();
+		await h.settle("error");
+		await h.settled(false);
+		await sleep(40);
+		assert.equal(h.woken().length, 0, "默认 auto：人工会话不插话");
+	} finally {
+		h.cleanup();
+	}
+	const h2 = createHost({ on: false });
+	try {
+		process.env.PI_ERROR_NUDGE = "always";
+		await h2.boot();
+		await h2.settle("error");
+		await h2.settled(false);
+		await sleep(40);
+		assert.equal(h2.woken().filter((m) => /pi-auto 轻推/.test(m.text)).length, 1);
+	} finally {
+		h2.cleanup();
+	}
+	const h3 = createHost({ on: true });
+	try {
+		process.env.PI_ERROR_NUDGE = "off";
+		await h3.boot();
+		await h3.settle("error");
+		await h3.settled(false);
+		await sleep(40);
+		assert.equal(h3.woken().length, 0);
+		assert.match(h3.audit(), /mode-off/);
+	} finally {
+		h3.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 开关 / 收工
+
+test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投递唤醒；退出删状态", async () => {
+	const h = createHost({ wakeMs: "5000" });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
+		assert.equal(readTimers().length, 1);
+		// 造一条已排队但还没投递的唤醒（合并窗口 5s，off 之前不会投）
+		await h.callTool("auto_timer", { action: "set", after: "1ms", note: "马上到", stack: true });
+		assert.ok(await waitFor(() => readTimers().length === 1));
+		const res = await h.callTool("auto_switch", { action: "off" });
+		assert.match(res.content[0].text, /已收工/);
+		assert.equal(readTimers().length, 0, "计时器撤掉");
+		assert.equal(h.woken().length, 0, "未投递的唤醒被扣下");
+		await h.shutdown("quit");
+		assert.equal(h.stateExists(), false, "收工后真退出删状态文件");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("保持 on 的会话退出时保留状态文件（供下次回灌）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.shutdown("quit");
+		assert.equal(h.stateExists(), true);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("/auto 命令与 status（含等待件计数）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.commands.auto.handler("status", h.ctx);
+		assert.match(h.notifies.at(-1).text, /keepAlive=true/);
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "看批" });
+		const st = await h.callTool("auto_switch", { action: "status" });
+		assert.match(st.content[0].text, /计时器=1/);
+		assert.match(Object.values(h.status).join(" "), /tm1@/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("/auto on|off 命令分支：on 在空闲会话里也真的叫醒，off 只收工（阴性对照：不唤醒）", async () => {
+	// 2026-12-08 审计 P2：命令分支原先只置位 keepAlive、不调 wakeIdleNow，与 `auto_switch` 工具分支
+	// 不一致 —— 人敲 `/auto on` 以为会话开始跑了，实际零事件。
+	const h = createHost();
+	try {
+		await h.boot();
+
+		await h.commands.auto.handler("off", h.ctx);
+		assert.equal(h.state().keepAlive, false);
+		assert.match(h.notifies.at(-1).text, /keepAlive=false/);
+		assert.ok(!h.state().idleDueAt, "off 后不排 idle");
+		await sleep(20);
+		assert.equal(h.woken().length, 0, "off 绝不唤醒");
+
+		await h.commands.auto.handler("on", h.ctx);
+		assert.equal(h.state().keepAlive, true);
+		assert.ok(await waitFor(() => h.woken().length === 1), "空闲时 /auto on 必须真的叫醒");
+		assert.match(h.woken()[0].text, /开关已开（agent 自唤）/);
+		assert.equal(h.woken()[0].opts.deliverAs, "steer");
+		assert.match(h.notifies.at(-1).text, /已叫醒/, "通知里必须说清「醒没醒」");
+		assert.match(h.audit(), /"kind":"on-wake-idle"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("/auto on 但回合进行中 ⇒ 只置位（通知写「只置位」，不插一条唤醒）", async () => {
+	const h = createHost({ isIdle: () => false });
+	try {
+		await h.boot();
+		await h.commands.auto.handler("on", h.ctx);
+		await sleep(40);
+		assert.equal(h.state().keepAlive, true);
+		assert.equal(h.woken().length, 0);
+		assert.match(h.notifies.at(-1).text, /只置位/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("索引落盘走 kit 原子写：不留 .tmp，`<pid>.json` 才是权威件", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "落盘" });
+		assert.ok(existsSync(timersPath(process.pid)), "计时器必须落盘（换实例要重装）");
+		assert.deepEqual(
+			readdirSync(dirname(timersPath(process.pid))).filter((f) => f.endsWith(".tmp")),
+			[],
+			"原子写的中间件不能留下（kit 用 `<file>.<pid>.tmp` 并 rename）",
+		);
+		const bgDir = dirname(bgIndexPath(process.pid));
+		if (existsSync(bgDir)) assert.deepEqual(readdirSync(bgDir).filter((f) => f.endsWith(".tmp")), []);
+	} finally {
+		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 交接
+
+test("交接判据：阈值默认 35、可 env 覆盖；stage 只到线才提醒、提醒过就升级；有冷却", () => {
+	assert.equal(HANDOFF_DEFAULT_AT, 35);
+	assert.equal(handoffThreshold({}), 35);
+	assert.equal(handoffThreshold({ PI_AUTO_HANDOFF_AT: "50" }), 50);
+	assert.equal(handoffMode({}), "remind");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "auto" }), "auto");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "off" }), "off");
+	assert.equal(handoffStage(30, 35, 0), 0);
+	assert.equal(handoffStage(35, 35, 0), 1);
+	assert.equal(handoffStage(45, 35, 1), 2);
+	assert.equal(handoffCoolingDown(new Date().toISOString(), Date.now(), 60_000), true);
+	assert.equal(handoffCoolingDown(new Date(Date.now() - 120_000).toISOString(), Date.now(), 60_000), false);
+});
+
+test("夜间提醒判据：只对开着的会话；同一晚只响一次（阴性对照：off / 已响过）", () => {
+	const at = new Date(2026, 0, 2, 23, 30);
+	// 阴性对照：开关关着不响
+	assert.equal(evaluateNight(reminderInput({ now: at, keepAlive: false, cwd: "/p" })).hit, undefined);
+	const first = evaluateNight(reminderInput({ now: at, keepAlive: true, cwd: "/p", nightDayKey: null }));
+	assert.equal(first.hit.hint, "wake");
+	assert.equal(first.hit.dedupeKey, `night:/p:${todayKey(at)}`);
+	// 阴性对照：同一晚已响过
+	const again = evaluateNight(reminderInput({ now: at, keepAlive: true, cwd: "/p", nightDayKey: todayKey(at) }));
+	assert.equal(again.hit, undefined);
+});
+
+test("交接提醒判据：到线才响、提醒过升级、冷却静默、掉线重新武装、读数缺失/off 不猜", () => {
+	const now = new Date();
+	const base = { now, keepAlive: true, cwd: "/p", percent: 40, handoffThreshold: 35, handoffMode: "remind" };
+	// 阴性对照：没到线
+	assert.equal(evaluateHandoff(reminderInput({ ...base, percent: 34 })).hit, undefined);
+	const first = evaluateHandoff(reminderInput(base));
+	assert.equal(first.hit.hint, "wake");
+	assert.equal(first.patch.handoffStage, 1);
+	assert.match(first.hit.text, /交接线/);
+	assert.equal(first.audit.kind, "handoff-nudge");
+	// 提醒过仍未交接 ⇒ 升级口径
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffReminders: 1 })).patch.handoffStage, 2);
+	// 冷却：刚交接完不再响，只留审计
+	const cooled = evaluateHandoff(reminderInput({ ...base, lastHandoffAt: new Date().toISOString(), handoffCooldownMs: 600_000 }));
+	assert.equal(cooled.hit, undefined);
+	assert.equal(cooled.audit.kind, "handoff-cooldown");
+	// 掉回阈值 −5 以下：回写阶段变更，不发声
+	const rearm = evaluateHandoff(reminderInput({ ...base, percent: 29, handoffStage: 2 }));
+	assert.equal(rearm.hit, undefined);
+	assert.deepEqual(rearm.patch, { handoffStage: 0, handoffReminders: 0 });
+	// 读数拿不到 / 面板关掉：不猜、不参与
+	assert.equal(evaluateHandoff(reminderInput({ ...base, percent: null })).hit, undefined);
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffMode: "off" })).hit, undefined);
+});
+
+test("手开会话到线：只 notify 一次（不注入消息），已提示过就静默", () => {
+	const now = new Date();
+	const first = evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35 }));
+	assert.equal(first.hit.hint, "notify");
+	assert.equal(first.audit.kind, "handoff-notify");
+	assert.equal(evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35, handoffStage: 1 })).hit, undefined);
+});
+
+test("mechanicalBrief / renewBrief：只写仓内可核实事实（指针/提交/工作树），共用一份采集", () => {
+	const mech = mechanicalBrief("/tmp", "s1", 40, 35, () => "");
+	assert.match(mech, /上下文 40\.0% ≥ 35%/);
+	assert.match(mech, /工作树/);
+	assert.doesNotMatch(mech, /已完成/);
+	const renew = renewBrief("/tmp", "s1", { done: "看完批", todo: "docs/TODO.md §2" }, () => "");
+	assert.match(renew, /不要重做/);
+	assert.match(renew, /docs\/TODO\.md §2/);
+	assert.match(renew, /先核实/);
+});
+
+test("到线提醒经 waker 投递（followUp），settle 后不续轮", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))));
+		const msg = h.woken().find((m) => /交接线/.test(m.text));
+		assert.equal(msg.opts.deliverAs, "followUp");
+		assert.ok(!h.state().idleDueAt, "到线后不再排 idle");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("PI_AUTO_HANDOFF=auto：按仓内事实拼 brief 并在 settle 后派 /handoff-new", async () => {
+	const h = createHost({ cwd: "/tmp" });
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await h.settled(false);
+		assert.equal(h.sent.length, 1);
+		assert.match(h.sent[0].text, /^\/handoff-new /);
+		assert.match(h.sent[0].text, /自动交接/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("auto 模式缺 /handoff-new ⇒ 只提醒，不派命令", async () => {
+	const h = createHost({ handoffCommand: false });
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await h.settled(false);
+		assert.equal(h.sent.filter((m) => m.text.startsWith("/")).length, 0);
+		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))));
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("自动交棒 brief 在 settle 后派 /handoff-new；Esc 撤回", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B" });
+		assert.match(r.content[0].text, /交棒/);
+		await h.settled(false);
+		assert.equal(h.sent.length, 1);
+		assert.match(h.sent[0].text, /^\/handoff-new /);
+		assert.match(h.sent[0].text, /做完 A/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("交棒被 Esc 打断 ⇒ 撤回，不换会话", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(true);
+		assert.equal(h.sent.length, 0);
+		assert.match(h.audit(), /renew-cancelled/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("交棒被 Esc 打断：keepAlive=true 重新排 idle；off 只清不排（P1-2）", async () => {
+	// 阴性对照：keepAlive=false 时仍为 null；旧实现（清 pending 直接 return）在 true 下也是 null。
+	const on = createHost();
+	try {
+		await on.boot();
+		await on.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await on.settle("completed");
+		assert.equal(on.state().idleDueAt ?? null, null, "beforeSettle 对 pendingHandoff 只 clearIdle");
+		await on.settled(true);
+		assert.ok(on.state().idleDueAt, "keepAlive=true ⇒ aborted 撤回后必须重新排程");
+		assert.equal(on.state().phase, "idle-wait");
+		assert.match(on.audit(), /renew-cancelled-rearmed/);
+	} finally {
+		on.cleanup();
+	}
+	const off = createHost();
+	try {
+		await off.boot();
+		await off.callTool("auto_switch", { action: "off" });
+		await off.callTool("auto_switch", { action: "handoff", done: "做完 B" });
+		await off.settled(true);
+		assert.equal(off.state().idleDueAt ?? null, null, "keepAlive=false 不排程");
+		assert.doesNotMatch(off.audit(), /renew-cancelled-rearmed/);
+	} finally {
+		off.cleanup();
+	}
+});
+
+test("交棒降级：缺 done / 缺 handoff 扩展都不换会话；清场撤计时器", async () => {
+	const h = createHost({ handoffCommand: false });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
+		const missing = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		assert.equal(missing.isError, true);
+		assert.match(missing.content[0].text, /handoff-new/);
+		assert.equal(readTimers().length, 1, "失败时不动等待件");
+		const fail = await h.callTool("auto_switch", { action: "handoff" });
+		assert.equal(fail.isError, true);
+	} finally {
+		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 会话回灌 / 活动刷新
+
+test("换会话回灌：同 pid + 同 cwd 保留 idle 当天预算；procStart 不同不回灌", async () => {
+	const h = createHost();
+	let dir;
+	try {
+		dir = h.dir;
+		await h.boot();
+		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
+		await h.settle("completed");
+		await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= 1);
+		const before = h.state();
+		assert.equal(before.idleNudges, 1);
+		await h.shutdown("reload");
+	} finally {
+		h.cleanup({ keepFiles: true });
+	}
+	const h2 = createHost({ dir });
+	// 状态文件路径要在 cleanup 清 env 之前取好
+	const stateFile = statePath(process.pid);
+	try {
+		await h2.boot();
+		assert.equal(h2.state().idleNudges, 1, "idle 预算应回灌");
+	} finally {
+		h2.cleanup({ keepFiles: true });
+	}
+	// 伪造「别人的状态」：pid 相同但 procStart 不同。
+	// 写在 shutdown 之后：收工时 clearIdle 会把内存状态回写磁盘（启动就会排 idle，idleDueAt 非 null）。
+	writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(readFileSync(stateFile, "utf8")), procStart: "999999", idleNudges: 99 }));
+	const h3 = createHost({ dir });
+	try {
+		await h3.boot();
+		assert.equal(h3.state().idleNudges, undefined, "procStart 不同 ⇒ 不回灌");
+	} finally {
+		h3.cleanup();
+	}
+});
+
+test("工具开始也算活动刷新，且按 PI_AUTO_ACTIVITY_TOUCH_MS 节流", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.emit("tool_execution_start", {}); // 第一次必定落盘
+		const t0 = h.state().updatedAt;
+		await sleep(5);
+		await h.emit("tool_execution_start", {});
+		assert.equal(h.state().updatedAt, t0, "默认 30s 内不重写");
+		process.env.PI_AUTO_ACTIVITY_TOUCH_MS = "0";
+		await sleep(5);
+		await h.emit("tool_execution_start", {});
+		assert.notEqual(h.state().updatedAt, t0, "0 = 每次刷新");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("写盘只剩一个口径：writeState( 只在 session/runtime.ts 的 saveState 里", () => {
+	const src = readFileSync(new URL("../src/units/session/runtime.ts", import.meta.url), "utf8");
+	assert.equal((src.match(/writeState\(/g) ?? []).length, 1);
+});
+
+// ---------------------------------------------------------------- 计时器
+
+test("auto_timer：set 落盘、list 看得到、cancel 清掉；超过 7 天退回", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const set = await h.callTool("auto_timer", { action: "set", after: "2h", note: "看批" });
+		assert.match(set.content[0].text, /计时器已排/);
+		assert.equal(readTimers().length, 1);
+		const list = await h.callTool("auto_timer", { action: "list" });
+		assert.match(list.content[0].text, /看批/);
+		const tooFar = await h.callTool("auto_timer", { action: "set", after: "8d" });
+		assert.equal(tooFar.isError, true);
+		await h.callTool("auto_timer", { action: "cancel", id: "all" });
+		assert.equal(readTimers().length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("auto_timer：同 cwd 默认只留一个；stack:true 才并存", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "1h", note: "A" });
+		const r = await h.callTool("auto_timer", { action: "set", after: "2h", note: "B" });
+		assert.match(r.content[0].text, /已替换/);
+		assert.equal(readTimers().length, 1);
+		await h.callTool("auto_timer", { action: "set", after: "3h", note: "C", stack: true });
+		assert.equal(readTimers().length, 2);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("计时器到点：投递带 cwd/kind，并从列表移除", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "30ms", note: "到点" });
+		assert.ok(await waitFor(() => h.woken().some((m) => /计时器/.test(m.text))), "应投递 timer 消息");
+		assert.match(h.woken().find((m) => /计时器/.test(m.text)).text, /到点/);
+		assert.equal(readTimers().length, 0, "触发后从权威列表移除");
+		assert.match(h.audit(), /timer-fired/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("同一 cwd 的两个计时器同批到点 ⇒ dedupeKey 收成一条（不刷两轮）", async () => {
+	const h = createHost({ wakeMs: "60" });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "20ms", note: "A" });
+		await h.callTool("auto_timer", { action: "set", after: "25ms", note: "B", stack: true });
+		assert.ok(await waitFor(() => h.woken().length >= 1));
+		await sleep(80);
+		const timers = h.woken().filter((m) => /计时器/.test(m.text));
+		assert.equal(timers.length, 1, "一次注入");
+		assert.match(timers[0].text, /：B/, "留最新一条（同一单只叫一次）");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("/timer 命令（TUI）：set / list / cancel 落同一份 timers/<pid>.json", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.commands.timer.handler("2h 看批", h.ctx);
+		assert.equal(readTimers().length, 1);
+		assert.match(h.notifies.at(-1).text, /计时器已排/);
+		await h.commands.timer.handler("list", h.ctx);
+		assert.match(h.notifies.at(-1).text, /看批/);
+		await h.commands.timer.handler("cancel all", h.ctx);
+		assert.equal(readTimers().length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("重启会话：死 pid 的孤儿计时器文件被清掉", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const stateRoot = process.env.PI_AUTO_AGENT_STATE;
+		mkdirSync(join(stateRoot, "timers"), { recursive: true });
+		writeFileSync(timersPath(999_999), JSON.stringify([{ id: "dead", dueAt: Date.now() + 1e6, note: "x", createdAt: "" }]));
+		assert.ok(existsSync(timersPath(999_999)));
+		await h.boot();
+		assert.equal(existsSync(timersPath(999_999)), false);
+		assert.match(h.audit(), /timer-prune/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 后台命令
+
+test("auto_bg：起进程、结束带回 rc 与日志尾，并从 list 里移除", async () => {
+	const h = createHost({ cwd: "/tmp" });
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "20";
+		await h.boot();
+		const r = await h.callTool("auto_bg", { action: "run", command: "sleep 0.05; echo hello-from-bg; exit 7" });
+		assert.match(r.content[0].text, /后台命令已起/);
+		assert.equal(readJobs().length, 1);
+		assert.ok(await waitFor(() => h.woken().some((m) => /rc=7/.test(m.text))), "应带回 rc=7");
+		const msg = h.woken().find((m) => /rc=7/.test(m.text));
+		assert.match(msg.text, /hello-from-bg/);
+		assert.equal(readJobs().length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
+	const h = createHost({ cwd: "/tmp" });
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "50";
+		await h.boot();
+		const run = await h.callTool("auto_bg", { action: "run", command: "sleep 30" });
+		const job = run.details.job;
+		const list = await h.callTool("auto_bg", { action: "list" });
+		assert.match(list.content[0].text, /running/);
+		const tail = await h.callTool("auto_bg", { action: "tail", id: job.id });
+		assert.match(tail.content[0].text, /日志/);
+		const cancel = await h.callTool("auto_bg", { action: "cancel", id: "all" });
+		assert.match(cancel.content[0].text, /已取消 1 条/);
+		assert.equal(readJobs().length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost），索引移除并唤醒（P1-4）", async () => {
+	const h = createHost();
+	const wakes = [];
+	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined);
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "20";
+		const dir = join(bgRoot(), "bg-lost");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "out.log"), "lost-tail-content");
+		writeJobs([
+			{
+				id: "bg-lost",
+				pid: 999_999,
+				command: "long-command --flag",
+				cwd: "/tmp",
+				log: join(dir, "out.log"),
+				rcFile: join(dir, "rc"),
+				startedAt: new Date().toISOString(),
+			},
+		]);
+		unit.refresh();
+		assert.ok(await waitFor(() => wakes.some((m) => /后台命令消失/.test(m.text))), "死 pid 且无 rc 必须结单唤醒");
+		const msg = wakes.find((m) => /后台命令消失/.test(m.text));
+		assert.match(msg.text, /long-command --flag/);
+		assert.match(msg.text, /lost-tail-content/);
+		assert.equal(msg.kind, "bg");
+		assert.equal(readJobs().length, 0, "索引条目必须移除");
+		assert.equal(existsSync(bgIndexPath()), false, "空索引落盘即删");
+		assert.match(h.audit(), /"kind":"bg-lost","id":"bg-lost","pid":999999/);
+	} finally {
+		unit.dispose();
+		h.cleanup();
+	}
+});
+
+test("pruneDeadSessionStates：删死 pid、保留本进程与坏 JSON（P1-5）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const root = process.env.PI_AUTO_AGENT_STATE;
+		const dead = join(root, "session-999999.json");
+		const bad = join(root, "session-888888.json");
+		writeFileSync(dead, JSON.stringify({ pid: 999_999, cwd: "/tmp", procStart: "1" }));
+		writeFileSync(bad, "{ not json");
+		const result = pruneDeadSessionStates();
+		assert.equal(result.removed, 1);
+		assert.equal(existsSync(dead), false, "死 pid 的状态文件要删");
+		assert.ok(h.stateExists(), "本进程的不动");
+		assert.ok(existsSync(bad), "读不出的文件不动");
+		// 装配面：session_start 在 bg.prune() 之后调它并审计（removed 为 0 时不写）。
+		const dead2 = join(root, "session-999998.json");
+		writeFileSync(dead2, JSON.stringify({ pid: 999_998, cwd: "/tmp", procStart: "1" }));
+		await h.boot();
+		assert.equal(existsSync(dead2), false);
+		assert.match(h.audit(), /"kind":"state-prune","removed":1/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，现场目录留到 1 天", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const root = bgRoot();
+		mkdirSync(root, { recursive: true });
+		const fresh = join(root, "bg-live");
+		const stale = join(root, "bg-stale");
+		for (const dir of [fresh, stale]) {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "rc"), "0");
+		}
+		const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+		utimesSync(stale, twoDaysAgo, twoDaysAgo);
+		const entry = (id, pid, dir) => ({
+			id,
+			pid,
+			command: "sleep 1",
+			cwd: "/tmp",
+			log: join(dir, "out.log"),
+			rcFile: join(dir, "rc"),
+			startedAt: "",
+		});
+		// 一条真活（当前进程）、一条已死 pid、两条脏 pid≤1；目录一个有人认领、一个超过 1 天没人认领。
+		writeFileSync(
+			bgIndexPath(),
+			JSON.stringify([
+				entry("bg-live", process.pid, fresh),
+				entry("bg-dead", 999_999, stale),
+				entry("bg-zero", 0, stale),
+				entry("bg-neg", -1, stale),
+			]),
+		);
+
+		await h.boot();
+		assert.deepEqual(
+			readJobs().map((j) => j.id),
+			["bg-live"],
+			"死 pid 与 pid≤1 的条目都该删",
+		);
+		assert.ok(existsSync(fresh), "还有条目的目录不能动");
+		assert.equal(existsSync(stale), false, "没人认领且超过 1 天的目录该清掉");
+		assert.match(h.audit(), /bg-prune/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("audit.log 超 2 MiB 就轮转成 audit.log.1（与 mailbox 同式，不互相依赖）", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-auto-audit-"));
+	process.env.PI_AUTO_AGENT_STATE = dir;
+	try {
+		writeFileSync(join(dir, "audit.log"), "x".repeat(2 * 1024 * 1024 + 1));
+		audit({ kind: "rotate-probe" });
+		const rotated = join(dir, "audit.log.1");
+		assert.ok(existsSync(rotated), "旧内容应被 rename 成 .1");
+		assert.equal(statSync(rotated).size, 2 * 1024 * 1024 + 1);
+		const fresh = readFileSync(join(dir, "audit.log"), "utf8");
+		assert.match(fresh, /rotate-probe/);
+		assert.ok(fresh.length < 1024, "轮转后的新文件只留这一行");
+		// 阴性对照：没超阈值就不轮转。
+		audit({ kind: "second-probe" });
+		assert.equal(statSync(rotated).size, 2 * 1024 * 1024 + 1);
+		assert.match(readFileSync(join(dir, "audit.log"), "utf8"), /second-probe/);
+	} finally {
+		delete process.env.PI_AUTO_AGENT_STATE;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// ---------------------------------------------------------------- 夜间
+
+test("夜间提醒：下一个 23:30 在今天没到就用今天，过了就明天；可关", () => {
+	const day = new Date(2026, 0, 2, 10, 0);
+	assert.equal(nextNightAt(day, 23 * 60 + 30).getDate(), 2);
+	const late = new Date(2026, 0, 2, 23, 40);
+	assert.equal(nextNightAt(late, 23 * 60 + 30).getDate(), 3);
+	assert.equal(nightMinute("23:30"), 23 * 60 + 30);
+	assert.equal(nightMinute("07:05"), 7 * 60 + 5);
+	assert.equal(nightMinute("off"), null);
+	assert.equal(nightMinute(""), null);
+	assert.equal(nightMinute("24:00"), null);
+	assert.equal(nightMinute("坏"), null);
+	assert.match(nightText(new Date(2026, 0, 2, 23, 30)), /夜间提醒/);
+	assert.match(nightText(), /auto_switch/);
+});
+
+test("夜间提醒：到点只对还开着的会话发；off 就闭嘴", async () => {
+	// 把「现在」推到 23:29:59.9 不可能，只能验武装与关闸：off 时不武装
+	const h = createHost({ on: false });
+	try {
+		process.env.PI_AUTO_NIGHT_REMIND = "off";
+		await h.boot();
+		assert.equal(h.state().keepAlive, false);
+		await sleep(20);
+		assert.equal(h.woken().filter((m) => /夜间提醒/.test(m.text)).length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 结构不变量
+
+function walk(dir) {
+	const out = [];
+	for (const name of readdirSync(dir)) {
+		const full = join(dir, name);
+		if (statSync(full).isDirectory()) out.push(...walk(full));
+		else if (name.endsWith(".ts")) out.push(full);
+	}
+	return out;
+}
+
+test("结构：换手确认窗默认 15s，必须大于 pi-subagents 的 promptTimeoutMs（5000）（P1-1）", () => {
+	const src = readFileSync(new URL("../src/units/session/settle.ts", import.meta.url), "utf8");
+	const match = /const DEFAULT_SWAP_CONFIRM_MS = ([\d_]+);/.exec(src);
+	assert.ok(match, "默认窗口常量必须在");
+	const ms = Number(match[1].replace(/_/g, ""));
+	assert.equal(ms, 15_000);
+	assert.ok(ms > 5_000, "窗口必须大于第三方 session-switch 的 promptTimeoutMs（本机 5000）");
+});
+
+test("结构：units 之间零 import；policy 只 import kit；kit 不 import 宿主 pi / units", () => {
+	const files = walk(SRC);
+	const problems = [];
+	for (const file of files) {
+		const rel = relative(SRC, file).split("\\").join("/");
+		const src = readFileSync(file, "utf8");
+		const specs = [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
+		for (const spec of specs) {
+			if (spec.startsWith("node:")) continue;
+			if (spec.startsWith("@earendil-works/")) {
+				if (rel.startsWith("kit/")) problems.push(`${rel} import 宿主 pi`);
+				continue;
+			}
+			if (!spec.startsWith(".")) continue;
+			const target = relative(SRC, resolve(dirname(file), spec)).split("\\").join("/");
+			const unitOf = (p) => (/^units\/([^/]+)\//.exec(p)?.[1] ?? null);
+			const from = unitOf(rel);
+			const to = unitOf(target);
+			if (from && to && from !== to) problems.push(`${rel} → ${target}（跨单元）`);
+			if (rel.startsWith("kit/") && to !== null) problems.push(`${rel} → ${target}（kit 不许 import units）`);
+			if (rel.startsWith("policy/") && to !== null) problems.push(`${rel} → ${target}（policy 只许 import kit）`);
+			if (!from && !rel.startsWith("kit/") && !rel.startsWith("policy/") && !rel.startsWith("units/") && rel !== "contract.ts") {
+				// 顶层只有 contract.ts
+				problems.push(`${rel} 位置不对`);
+			}
+		}
+	}
+	assert.deepEqual(problems, []);
+});
+
+test("结构：没有 tmux、没有信箱写方（自唤醒不再绕 pi-mailbox）", () => {
+	const files = [...walk(SRC), new URL("../extensions/pi-auto.ts", import.meta.url).pathname];
+	const hits = [];
+	for (const file of files) {
+		const src = readFileSync(file, "utf8");
+		for (const spec of [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1])) {
+			if (/tmux|mailbox/i.test(spec)) hits.push(`${relative(SRC, file)}: import ${spec}`);
+		}
+		if (/spawn\(\s*["']tmux["']|spawnSync\(\s*["']tmux["']/.test(src)) hits.push(`${relative(SRC, file)}: spawn tmux`);
+	}
+	assert.deepEqual(hits, []);
+});
+
+// ---------------------------------------------------------------- 交棒「派发 ≠ 换手」
+
+// 背景（2026-12-08/09 两次实测）：`/handoff-new` 的拒收/取消路径只 `ui.notify`，而 pi-auto 记完
+// `renew-handoff` 就把 pendingHandoff 清掉、不再排 idle ⇒ 会话既不交棒、也不会再被叫醒，静默停摆。
+// 现在派发后回读状态文件确认 sessionId 真的换了；没换就审计 + 叫醒重试一次，再不行退回 idle 轻推。
+test("交棒派发后确认换手：sessionId 变了 ⇒ renew-handoff-done，不再打扰", async () => {
+	process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "300";
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		assert.equal(h.sent.length, 1, "派发了 /handoff-new");
+		// 模拟宿主换手：session_start(new) 会把状态文件改写成新 sessionId
+		const cur = h.state();
+		writeFileSync(statePath(process.pid), JSON.stringify({ ...cur, sessionId: "sess-2" }));
+		assert.ok(await waitFor(() => /renew-handoff-done/.test(h.audit())));
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		h.cleanup();
+	}
+});
+
+test("交棒没换手 ⇒ 审计 unconfirmed + 叫醒重试一次（第二次没成退回 idle 轻推）", async () => {
+	process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "200";
+	process.env.PI_AUTO_IDLE_NUDGE = "20ms";
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		assert.ok(await waitFor(() => /renew-handoff-unconfirmed/.test(h.audit())), "落盘审计（不靠 TUI notify）");
+		const isRetry = (m) => /没有生效/.test(m.text);
+		assert.ok(await waitFor(() => h.woken().some(isRetry)), "第一次没换手 ⇒ 叫醒本会话重试");
+		assert.equal(h.woken().find(isRetry).opts.deliverAs, "followUp");
+		// 第二次仍没换手 ⇒ 不再循环唤醒，退回 idle 轻推
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		assert.ok(await waitFor(() => /idle-armed/.test(h.audit())), "重试也没成 ⇒ 排 idle，别停在死状态");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		delete process.env.PI_AUTO_IDLE_NUDGE;
+		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- P2 收口（2026-12-09，w1）
+
+// 背景：`pendingHandoff` 的正常路径是「beforeSettle/switch 置位 → afterSettled 派发并清掉」。
+// 宿主在流式/abort 路径上可能只走 beforeSettle，pending 就一直挂着 ⇒ beforeSettle 那次 clearIdle 之后再没人排程。
+test("pendingHandoff 悬挂兜底：超时审计 + 清 pending + keepAlive 仍真则重新排 idle", async () => {
+	const h = createHost();
+	try {
+		// createHost 会清 env（每个用例自管），所以 env 必须在它之后设
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_PENDING_MS = "30";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed"); // 置位 pendingHandoff（auto 分支）
+		assert.equal(h.sent.length, 0, "settle 只置位，派发留给 settled");
+		assert.ok(await waitFor(() => /handoff-pending-lost/.test(h.audit())), "超时必须留审计（可查）");
+		assert.equal(h.state().phase, "idle-wait");
+		assert.ok(h.state().idleDueAt, "keepAlive 仍真 ⇒ 重新排程，不能停在零事件");
+		await h.settled(false);
+		assert.equal(h.sent.length, 0, "pending 已清 ⇒ settled 不再派 /handoff-new");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF;
+		delete process.env.PI_AUTO_HANDOFF_AT;
+		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
+		h.cleanup();
+	}
+});
+
+test("pendingHandoff 悬挂兜底：keepAlive 已关只清不排（阴性对照）", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_PENDING_MS = "30";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await h.callTool("auto_switch", { action: "off" });
+		assert.ok(await waitFor(() => /handoff-pending-lost/.test(h.audit())));
+		assert.equal(h.state().keepAlive, false);
+		assert.equal(h.state().idleDueAt ?? null, null, "keepAlive=false 是收工意图，不许再排 idle");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF;
+		delete process.env.PI_AUTO_HANDOFF_AT;
+		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
+		h.cleanup();
+	}
+});
+
+test("PI_AUTO_HANDOFF_PENDING_MS 空/非法/<=0 回落 60s（不会立刻判悬挂）", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_PENDING_MS = "0";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await sleep(120);
+		assert.doesNotMatch(h.audit(), /handoff-pending-lost/);
+		assert.equal(h.state().phase, "handoff", "pending 仍挂着等 settled，而不是被判悬挂");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF;
+		delete process.env.PI_AUTO_HANDOFF_AT;
+		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
+		h.cleanup();
+	}
+});
+
+test("交棒没换手的提示指向 agentDir 下的审计文件（不硬编码 HOME/agent 路径）", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "50";
+		await h.boot();
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		const logPath = join(h.dir, "state", "agent-handoff", "audit.log");
+		assert.ok(await waitFor(() => h.notifies.some((n) => n.text.includes(logPath))), `notify 里应给出 ${logPath}`);
+		assert.ok(await waitFor(() => h.woken().some((m) => m.text.includes(logPath))), "重试话术里同一路径");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		h.cleanup();
+	}
+});
+
+test("timers 坏件：备份成 <pid>.json.bad + 审计 timers-corrupt（不再静默 []）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		mkdirSync(dirname(timersPath(process.pid)), { recursive: true });
+		writeFileSync(timersPath(process.pid), "{ 这不是 JSON");
+		assert.deepEqual(readTimers(), [], "坏件按「没有计时器」返回（不让整轮炸掉）");
+		assert.equal(readFileSync(`${timersPath(process.pid)}.bad`, "utf8"), "{ 这不是 JSON", "坏件原件备份");
+		assert.equal(existsSync(timersPath(process.pid)), false, "挪走而不是留下，下一次读不再重复告警");
+		assert.match(h.audit(), /timers-corrupt/);
+		// 阴性对照：干净文件不产生 timers-corrupt
+		writeFileSync(timersPath(process.pid), "[]");
+		assert.deepEqual(readTimers(), []);
+		assert.equal(h.audit().match(/timers-corrupt/g).length, 1, "只有那次坏件落审计");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("off 清场只撤同 cwd 的计时器：TUI /timer（无 cwd）不连带撤", async () => {
+	const h = createHost({ cwd: "/tmp/proj-a" });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "agent 排的" });
+		await h.commands.timer.handler("30m TUI 排的", h.ctx);
+		assert.equal(readTimers().length, 2);
+		await h.callTool("auto_switch", { action: "off" });
+		const left = readTimers();
+		assert.equal(left.length, 1, "无 cwd 的 TUI 计时器属于会话本身，收工不该撤");
+		assert.equal(left[0].source, "tui");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("bootConsumedRoot：扁平名相同的 cwd 不再共用目录（短哈希后缀，仍可读）", () => {
+	const a = bootConsumedRoot("/work/proj");
+	const b = bootConsumedRoot("/work_proj");
+	assert.notEqual(a, b, "两个不同 cwd 不许撞同一个认领目录");
+	assert.equal(bootConsumedRoot("/work/proj"), a, "同一 cwd 恒定同一个目录");
+	assert.match(a, /\/boot-consumed\/work_proj-[0-9a-f]{8}$/);
+});

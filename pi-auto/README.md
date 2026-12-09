@@ -1,0 +1,160 @@
+# pi-auto：会话内的无人值守助手（2.0 单元化版）
+
+**不做 loop、不拉起会话、不用 tmux、没有守护进程、也不绕文件信箱。** 会话由你自己开（终端 / 任何启动器），
+这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
+后台命令完成唤醒、夜间收盘提醒。叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
+
+**「拉起会话」不在本包**：那是外部项目 `pi-hub`（`the hub project`）的 `pi-hub boot`
+（会话清单 `boot-sessions.json`，配 `~/.config/systemd/user/pi-hub-boot.{service,timer}`）。
+**拉起之后的那一句归本包**（`units/boot` 开机简报）：hub 拉起时给子进程 `PI_HUB_BOOT=1`，
+本包据它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md`（一次性指令）与
+`.pi/boot/pointers`（工作面指针）拼成一条首轮消息投进本会话，且保证只投一次。
+
+跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../pi-mailbox/) 的职责；
+pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbox 也能正常被自己的计时器叫醒）。
+
+```
+extensions/
+  pi-auto.ts          唯一入口：子进程闸 + 装配 + 事件转接
+src/
+  kit/                纯 Node 公共件：路径/状态契约/投递(wake)/时长解析/句柄(schedule)
+  policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder)
+  units/session/      开关(auto_switch//auto) + idle/错误轻推 + settle 编排（settle driver）
+  units/timer/        auto_timer(/timer)
+  units/bg/           auto_bg
+  units/night.ts      夜间提醒（clock driver：只排不定判据）
+```
+
+分层是机检的（`npm test` 的结构用例 + 跨仓 `contract-check` C8）：`kit` 不 import 单元，
+`policy` 只 import `kit`，**单元之间零 import** —— 交叉需求由入口注入 port（投递、等待件计数、清场、
+`/handoff-new` 是否存在、底栏附加段）。
+
+### 条件触发提醒只有两层（不做「服务」层）
+
+`policy/reminder.ts` 声明判据与文案（`evaluateNight` / `evaluateHandoff`），driver 只负责**什么时候求值**：
+夜间是 clock（自持定时器，不依赖任何外部读数），交接线是 settle（只有 settle 事件里拿得到
+`ctx.getContextUsage()`，定时轮询无读数可读）。driver 直接调用 `evaluateNight` / `evaluateHandoff`；
+原先的 `reminders` 声明表与 `evaluateReminders` 注册表已删（加一条提醒 = 在 driver 里排一次求值）。
+
+判据的状态（`stage` / 冷却 / rearm / 当天日期键）仍各自拥有：policy 只返回 `patch` 与 `audit` 事件名，
+回写状态与落审计归 driver。交接的 `auto`（拼 brief 派 `/handoff-new`）不在这层——它本质是「换会话」
+且要 beforeSettle 排 → afterSettled 派的两阶段状态，留在 `units/session/settle.ts`。
+
+## 能力
+
+| 工具 / 命令 | 作用 |
+|---|---|
+| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
+| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
+| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`），`bg/<id>/` 目录留 1 天再清 |
+| 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
+| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
+| 开机简报（`PI_HUB_BOOT=1` 才有） | hub 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老 hub 只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
+
+## 开机简报（`units/boot`）的边界
+
+- **做**：`PI_HUB_BOOT=1` 且 `session_start(reason="startup")` 时，读 `.pi/boot/INBOX.md`（一次性）与
+  `.pi/boot/pointers`（指针，`path` / `path:N`），拼一条消息投进**本会话**，`rename` 认领保证只投一次；
+  审计落 `state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`）。
+- **不做**：不判断该不该拉起（归 pi-hub）、不改 hub 配置、不解析项目文档文法（不猜 `AGENTS.md`、
+  不解析 `TASKS §7`；项目要指什么就自己在 `pointers` 里写）、不建第二套账本（rename 即 CAS）、
+  无 boot 位一律不注入、不做跨进程投递（归 pi-mailbox）。
+- **两个闸**：`PI_HUB_BOOT=1`（hub 开机 spawn 才有）＋ `reason="startup"`（进程级，不是会话级：
+  同进程 `/new`/`/reload`/`/resume`/fork 都不会二次注入）。子代理进程不参与（入口 `inChildProcess()` 早退）。
+- **顺序**：先 `rename` 认领（同步 CAS，多实例只有一个赢家），再 fire-and-forget 注入；
+  注入**同步抛**才回滚（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
+  认领后掉电 = 少投一次（原件留在状态根，可人工找回）；方向是「宁可少发，不可重发」。
+
+## `/reload`、`/new` 之后自动重排
+
+`armIdle` 只在 settle 里调，而 `reload_runtime` 是 `terminate: true`（**本轮回合到此结束、不会再有 settle**）。
+所以旧实现在「`auto_switch on` + `/reload`」之后会停在 `phase=start, keepAlive=true, idleDueAt=null` 零事件
+（y700，2026-12-08）。现在 `session_start` 收尾会调 `rearmAfterStart`（`src/units/session/start.ts`）：
+
+| 启动时的现状 | 动作 |
+|---|---|
+| `reason=startup`（进程第一次启动，还没有任何一轮） | 不排程，只审计 `skip reason=startup-rearm-skip`（否则空会话 5 分钟后会收到一条 steer） |
+| `keepAlive=false` | 不排程，只审计 `skip reason=off-after-start` |
+| 还有计时器 / 后台命令 | 不排 idle（它们到点会叫醒），审计 `timer-wait`（口径同 settle） |
+| 否则 | 重新排一次 idle 轻推，审计 `idle-rearm-after-start` |
+
+即：**`/reload` 与 `/new`（以及 resume / fork、交棒）之后会自动重排**，不需要人再敲一句。
+另外，`auto_switch on` 在空闲会话里本身就等于**立即接上**（`wake` kind=idle、`deliverAs=steer`，
+回合中则只置位）；工具返回文本会写明走的是哪一支，agent 不必猜「到底醒没醒」。
+
+## 叫醒语义（2.0 变更）
+
+| | 1.x | 2.0 |
+|---|---|---|
+| 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendUserMessage` 直投（`steer`；`handoff` 用 `followUp`） |
+| 延迟 | ≤4s | 合并窗口 50ms（`PI_AUTO_WAKE_MS` 可调，0 = 每 tick 立即） |
+| 合并 | pi-mailbox 同批合并 | waker 合并：`【pi-auto 汇总 N 条】`；`dedupeKey` 相同只留最新 |
+| 过期 | `expiresAt`（20min / 1h） | 不需要（进程内排队最长 50ms） |
+| `off` 清场 | 删收件箱里 pi-auto 件 | 清空 waker 队列（同 cwd） |
+| 缺 pi-mailbox | 所有唤醒静默丢失 | 无影响 |
+
+## 常用环境变量
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认允许 idle 轻推（`0` = 默认关，用 `/auto on` 打开） |
+| `PI_AUTO_IDLE_NUDGE` / `_MAX` | `5m` / `3` | idle 轻推起点与当天次数上限（间隔 ×3 退避） |
+| `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `3` / `0` | 上游错误结束后的重推次数；`aborted`（人按 Esc）默认不推 |
+| `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖**所有**错误轻推的延迟（调试用）。未设置时走分类退避表，别写空串 |
+| `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：`auto` 仅 `auto_switch on` 的会话推 / `always` 人工会话也推 / `off` 一律不推 |
+| `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（`litellm.APIConnectionError`、断流、5xx/429）首推延迟；`0` = 立即推 |
+| `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式（`auto` 需要 `pi-agent-handoff` 已装 —— 判据是命令表里有 `/handoff-new`） |
+| `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
+| `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
+| `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
+| `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`audit.log`）。`audit.log` 超过 2 MiB 轮转成 `audit.log.1` |
+
+## 错误轻推（按错误类型分档）
+
+`agent_settled` 拿到 `outcome=error` 后不会立刻喊「继续」，而是先分类错误（`src/policy/error-class.ts`）：
+
+| 分类 | 判据（节选） | 处置 |
+|---|---|---|
+| `gateway` | `litellm.APIConnectionError`、`Connection error`、流中断、`ECONNRESET`、429/5xx、`overloaded` | **3s** 后推一条：明说「工具调用尚未执行 ⇒ 直接重发上一步，别重新规划」 |
+| `quota` | `out of budget`、`insufficient_quota`、`usage limit`、`ExceededBudget` | **不推**（终态，重推只会再撞一次），audit 记 `nudge-skip reason=quota` |
+| `generic` | 其它（工具报错、模型输出坏、未知） | 原 15s→30s→1m→2m→5m 退避 + 通用话术 |
+
+按 `PI_AUTO_NUDGE_MAX`（默认 3 次）有界；`aborted`（人按 Esc）默认不推。错误文本来自
+`agent_end.messages` 里最后一条 `assistant + stopReason=error` 的 `errorMessage`，分类结果写进
+`audit.log` 的 `errorClass` 字段，事后可核查「推了没、按哪档推的」。
+
+注意：`gateway` 类错误 pi 自己的 agent 级重试（`settings.retry`）也会先试，两条路径不冲突 ——
+轻推只负责「整轮重试也用尽之后，让人/AI 知道该重发而不是重新规划」。
+
+## 跨天 / 会话没开时的「到点提醒」
+
+本包不负责跨进程唤醒。要「每天 07:40 给某项目发一句话」，用 systemd timer + 现成的
+`mailbox-send`（投不进就丢弃，不会堆积），完整示例见 `docs/schedules.md`。
+
+## 装载
+
+`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口）：
+
+```json
+"packages": ["../../pi-plugins/pi-auto"]
+```
+
+## 验证
+
+```bash
+npm test          # node --test：85 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/结构不变量）
+npm run check     # 入口 import 冒烟
+npm run validate  # test + check + npm pack --dry-run
+```
+
+跨仓门（在 pi-plugins 检出里跑）：`node pi-mailbox/bin/contract-check.mjs`。
+
+## 与 1.x 的差异（迁移必读）
+
+- **自唤醒不再走文件信箱**：`from: "pi-auto"` 的 inbox 文件不会再出现。旧版 pi-mailbox 的
+  「同批合并 / dedupeKey / 换会话扣旧 handoff 件」分支对新版不再生效（读侧代码保留兼容）。
+- **不再靠环境变量判「是不是自动化会话」**（`PI_AUTO_SESSION_ID` 等已无意义）：`auto_switch handoff`
+  在任何会话都允许；`PI_AUTO_HANDOFF=auto` 只看命令表里有没有 `/handoff-new`。
+**首装 `config.json` 删除**：默认 on，`PI_AUTO_DEFAULT_ON=0` 关。
+- 两个扩展入口合并为 `extensions/pi-auto.ts`；`src/state.ts` 公共出口改为 `src/contract.ts`。
+- 0.x 的服务侧（CLI、daemon、systemd、lib.sh、tmux 托管、plan.json、retired/）在 1.0 已删，2.0 不回头。

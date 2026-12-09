@@ -1,0 +1,60 @@
+{
+  "name": "pi-auto-unattended",
+  "version": "2.1.0",
+  "description": "Unattended Pi sessions without a daemon, tmux or a mailbox round-trip: wake-ups for the session this extension runs in use pi.sendUserMessage directly (idle nudges, context-threshold handoff reminders, auto_timer /timer, auto_bg completion, nightly wrap-up). Units are self-contained; cross-process delivery stays pi-mailbox's job.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "unattended",
+    "automation",
+    "timer",
+    "handoff"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-auto"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-auto#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./extensions/pi-auto.ts",
+    "./contract": "./src/contract.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-auto.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "src",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-auto.ts'); console.log('import smoke ok')\"",
+    "pack:dry": "npm pack --dry-run",
+    "validate": "npm run test && npm run check && npm run pack:dry"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.2.0"
+  }
+}

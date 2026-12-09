@@ -1,0 +1,69 @@
+{
+  "name": "pi-session-integrity",
+  "version": "0.5.2",
+  "description": "Single-writer ownership for Pi session files: atomic owner pointer (first process wins) + claim heartbeats + /proc write-fd detection; followers register read-only intent; one-shot divergence snapshot. No per-session copies, no input hooks.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "session",
+    "session-history",
+    "multi-writer",
+    "integrity",
+    "concurrency"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "pi-session-integrity": "./bin/pi-session-integrity.mjs"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/session-guard.ts"
+    ]
+  },
+  "exports": {
+    ".": "./core.mjs",
+    "./core": "./core.mjs"
+  },
+  "files": [
+    "core.mjs",
+    "src",
+    "extensions",
+    "bin",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./extensions/session-guard.ts').then(m=>console.log('pi-session-integrity: import ok, default =', typeof m.default))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-session-integrity"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.2.0"
+  }
+}

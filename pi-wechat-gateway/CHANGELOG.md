@@ -1,0 +1,147 @@
+# Changelog
+
+## 0.6.1 — 2026-12-09
+
+- `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。
+
+## 0.6.0 — 2026-12-08
+
+- **状态文件写委托 `pi-plugin-kit`（新增依赖，精确 pin `0.1.0`）**：`src/state-file.ts` 不再自写 tmp+rename，
+  改调 `writeJsonAtomic(file, value, { mode: 0o600 })`。权限口径不变——目录 `0700`、文件 `0600`；建目录那一行
+  仍留本地（已发布的 kit 0.1.0 只接文件 `mode`，靠它建目录会得到 0755）。唯一行为差异是失败时抛的错误只带
+  目标路径、不带 errno（kit 的失败口径是「不抛，返回 `false`」）。于是同类原子写的第 4 份副本消失。
+  发布顺序：`pi-plugin-kit` 与 `mcp-stdio-server` 都要**先于本包**发布（否则安装态报
+  `Cannot find package 'pi-plugin-kit'`）。npm 上的 0.5.0 不带这个依赖 ⇒ 抬到 0.6.0 才能重发。
+
+### 用例
+
+- `test/state-mode.test.mjs` 补三组断言：状态目录（含递归中间层）`stat.mode & 0o777 === 0o700`、
+  状态文件 `0o600`、两进程并发写同一目标后目标文件仍是完整 JSON 且目录里不留 `.tmp`。
+- `test/npm-install.test.mjs`（真 `npm pack` → 安装 → 跑 `.bin`）在**未声明** `pi-plugin-kit` 时红、
+  声明后绿——这就是新依赖的阴性控制。
+
+## 0.5.0 — 2026-12-08
+
+（本批内容此前一直挂在 `## Unreleased` 下，0.5.0 实发后补上版本号归到这里。）
+
+- **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
+### 行为变化
+
+- `tools/call` 的 `arguments` 不是对象时回 `-32602`（原来按 `{}` 处理）；分发改为并行、stdin 结束后等完
+  在途请求再退出（骨架行为）。
+- **发布顺序**：先发 `mcp-stdio-server`、再发本包（否则安装态 `mcp` 子命令起不来，其余子命令不受影响）。
+
+### 内部
+
+- **MCP stdio 骨架抽到 `mcp-stdio-server`（审计 §2.6 / PLAN D5.2）**：`src/mcp.ts` 不再自己写换行分帧、
+  JSON-RPC 错误码表和 `initialize`/`ping`/`tools/list`/`tools/call` 分发，只留工具表 `MCP_TOOLS`、`callTool`
+  与 serverInfo；协议版本常量仍在本文件（C18 靠正则读它与已装 pi-mcp 对拍）。新增依赖
+  `mcp-stdio-server: 0.1.0`（工作区内部包）。`handleRequest()` 变 async（只影响调用方 await），断言未改。
+
+- **删除 `mailbox` 投递模式（入站收敛到唯一一条队列）**：`src/mailbox.ts` 整文件删除（`deliverInbox` /
+  `writePending` / `drainPending` / `findPidForSlug`），`src/deliver.ts` 只剩 `inbox-queue` 一条落点，
+  `drainDelivered` 与 `pending/` 补投路径一并移除。理由：线上自 2026-12-06 起一直跑
+  `PI_WECHAT_DELIVER=queue`（`wechat_pull` 拉取），mailbox 分支只剩 presence 依赖与一条没人验证的补投路径；
+  跨进程注入交互会话本来只有 pi-mailbox 一条通道，网关不必自己再实现一半。
+  - 环境变量 `PI_WECHAT_DELIVER` 退役：设成 `queue` 静默无感（行为一致），设成别的值只在 stderr 提示一次
+    「已失效」；systemd 模板里那行同步删掉（已装单元里的旧行留着也无害）。
+  - `GatewayConfig` 去掉 `delivery` / `mailboxDir` / `inboxTtlMs`；`presenceDir` 保留（只给 `status.online`
+    与 `wechat_send pid=` 查名册，不参与投递）。`src/presence.ts` 承接 `listPresence`。
+  - `status` 载荷：`delivery:{mode,queue}` → `inbound:{queue, legacyPending}`（`legacyPending` 只列历史遗留，
+    2026-12-07 起不再写入）。
+  - 测试 84 条全过：mailbox 模式用例删除或改写成队列语义（连发多条不覆盖、引用路由不看在线、status 不再报 mode）。
+
+- **systemd 单元模板化（审计 §1.1）**：`systemd/pi-wechat-gateway.service` 不再带本机路径/代理（`7890`、
+  `pi-plugins`、no_proxy 域名），改成占位符 `@NODE@` / `@PKG_ROOT@` / `@BIN@` 的模板；`install` 读模板、用
+  `process.execPath` + 包根渲染成 `~/.config/systemd/user/pi-wechat-gateway.service`，`ExecStart` 指向
+  `bin/pi-wechat-gateway.mjs`，写完再自检盘上那行 `ExecStart` 的目标真实存在（缺则删单元 + `disable` + exit 78）。
+- **首装引导 + linger（审计 §1.1）**：`install` 成功打印 login → start → status 三步与
+  `loginctl enable-linger $USER`（不 enable linger 时注销后服务会被 systemd 停掉），README 安装节同步；
+  systemd 不可用时 exit 4 + 人话（给出 `pi-wechat-gateway run` 退路，不写半成品单元）。
+- **退出码统一（审计 §2.10）**：命名常量 `EXIT_OK/FAILURE/USAGE/PRECONDITION/ENV/CONFIG`，口径 0/1/2/3/4/78；
+  无凭据缺配对、单元未装 → 3（前置），systemd 不可用 → 4，vendor 探针缺符号 → 78（配置）。
+  单元 `RestartPreventExitStatus` 随之从 `3 4` 改成 `3 78`（配置错重启不会自愈，别空转）。
+- **元数据（审计 §2.8）**：补 `exports`（`.` → `src/main.ts`），`repository` 改 monorepo +
+  `directory: "pi-wechat-gateway"`，`homepage`/`bugs` 同步。
+- 测试 87 → 91：单元渲染（无本机路径、`ExecStart` 目标存在、阴性控制）、首装引导顺序、install 无 systemd 的退出码。
+
+## 0.4.1 — 2026-12-06
+
+- **状态/队列文件改为 0600、目录 0700**：新增 `src/state-file.ts`（`ensureStateDir()` / `writeStateJson()`，
+  tmp+rename），替换 11 处裸 `writeFileSync`。状态与队列 JSON 含完整聊天正文，此前走 `0666 & ~umask`
+  （常见 0644）＝同机其它用户可读。与 pi-mailbox 的跨进程契约（文件名形状与 `text`/`from`/`ts`/`expiresAt`）
+  未动，用例显式锁住；已有老目录/老文件不会就地 chmod（只对新建生效）。
+- **崩溃兜底 + systemd 自愈**：`uncaughtException` / `unhandledRejection` 记一行 JSON 到 stderr（进 journal）
+  后 `exit(1)`，不吞也不忽略；unit 由 `Restart=on-failure` + `StartLimitBurst=3` 改为 `Restart=always` +
+  `StartLimitBurst=10`——单通道网关停了就是全仓收不到微信，忙时连崩 4 次不该被钉在 `failed`。
+- **配置类失败不空转重启（复核修正）**：unit 加 `RestartPreventExitStatus=3 4`。无凭据/没配对（exit 3）、
+  vendor 探针缺符号（exit 4）重启也不会自愈，此前在 `always` 下会空转约 11 次 × 10s 才进 `failed`，
+  这 110 秒全仓收不到消息、journal 只重复同一句原因；现在直接 `failed` 等人跑 `login` / `npm install`。
+  `test/crash.test.mjs` 另加一条一致性用例：`run` 缺凭据必须真的 exit 3，unit 认的数字不会与实际脱钩。
+- 测试 73 → 87 条：`test/state-mode.test.mjs`（7）、`test/crash.test.mjs`（5 → 7），各有阴性对照。
+  只改仓内 unit，未 daemon-reload / 未重装到线上服务，生效需人跑 `pi-wechat-gateway install`。
+
+## 0.4.0 — 2026-12-06
+
+- **投递适配器（解耦 pi-mailbox）**：新增 `src/deliver.ts`，入站落点由 `PI_WECHAT_DELIVER` 决定。
+  `mailbox`（默认，线上 systemd 服务不变：在线进 `inbox/<pid>/`、离线落 `pending/`）；
+  `queue` 落 `<stateDir>/inbox-queue/<slug>/<到达毫秒>-<seq>.json`（`slug`/`text`/`sentAt`/`arrivedAt`），
+  **不读 presence**，消费方拉走 = 原子 rename 到 `inbox-queue-read/<slug>/`。认不出的值一律当 `mailbox`。
+- `status` 增加 `delivery: { mode, queue: { depth, slugs[] } }`；`status` 载荷抽到 `src/status.ts`，
+  CLI 与 MCP 共用同一份，不再各说一套。
+- **stdio MCP server**：`pi-wechat-gateway mcp`，工具 `wechat_send` / `wechat_pull` / `wechat_status`。
+  协议照 `@earendil-works/pi-mcp@1.8.0` 客户端实现：换行分隔 JSON-RPC 2.0、`initialize` 回客户端
+  `SUPPORTED_PROTOCOL_VERSIONS` 里的版本、`tools/list` 带 `inputSchema`、`tools/call` 回 `{content:[...]}`、
+  `ping` 回 `{}`；零新增依赖。与 daemon 只通过 `stateDir` 里的文件协作（发送落 outbox，拉取 rename 队列）。
+- **独立 CLI 包 / 打包可安装性**：`bin` 从 `src/main.ts` 改为 `bin/pi-wechat-gateway.mjs`（薄包装器：
+  `register()` + `stripTypeScriptTypes()` 擦类型后 import 源码）。原因实测：Node 拒绝剥离 node_modules 下的
+  `.ts`（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），原 bin 在 `npm i -g` 后必崩；仓库内
+  `node src/main.ts run`（systemd unit）与 `~/.local/bin` 软链路径不受影响。包装器 shebang 用
+  `--disable-warning=ExperimentalWarning` 定向压掉那一条警告（不用全局屏蔽）。`files` 补 `bin`/`docs`，
+  `keywords` 补 `mcp`/`cli`；`check` 脚本加包装器语法检查。
+- **运行环境要求**：包装器依赖 `node:module` 的 `stripTypeScriptTypes`，需要带 TypeScript 支持的 Node 构建
+  （官方二进制 / fnm / pi 自带都行；实测 Debian/Ubuntu 发行版 `/usr/bin/node` 22.22.1 报 `ERR_NO_TYPESCRIPT`）。
+  遇到这种 Node 时包装器直接打出可执行文件与版本并 `exit 78`，不再抛无头异常。systemd unit 增加
+  `PI_WECHAT_DELIVER=queue`（入站进队列，由 `wechat_pull` 拉取）。
+- README：npm 安装（含入口说明）、命令/退出码、`PI_WECHAT_DELIVER` 两种模式对照、MCP 工具表与
+  `mcp.json` 接线片段。
+- 测试 53 → 73 条：新增 `test/deliver.test.mjs`（7）、`test/mcp.test.mjs`（10，含用 pi 客户端自己的
+  `McpClient` + `StdioTransport` 打通握手）、`test/npm-install.test.mjs`（2：真实
+  `npm pack → npm install → .bin/… status`＋MCP 握手；以及「systemd unit 仍指 src/main.ts」的零变更门禁），
+  `config`/`ops` 各补默认模式与 status 的断言。
+
+## 0.3.2 — 2026-12-06
+
+- **发送返回体形状校验**：`realDeps.sendText` 调完第三方 `sendMessageWeixin` 后要求返回
+  `{ messageId: string }`（上游契约），结构变了当 `send-failed` 抛出，而不是把 `undefined` 当成功。
+  校验抽成纯函数 `assertSendResult`，新增 5 条断言。
+- 新增 `.github/workflows/ci.yml`（install + `npm run validate`）；CI 固定 `TZ=Asia/Shanghai`（用例断言本地时间格式，UTC runner 上 5 条红）。
+
+## 0.3.1 — 2026-12-05
+
+- **响亮失败**：`run` / `drain-once` 在第三方微信 SDK 的接口与锁定版本不匹配时**拒绝启动**——
+  stderr 列出缺的符号（`getUpdates` / `sendMessageWeixin` / `notifyStart` / `notifyStop`）与回锁定版本的命令，
+  退出码 **4**（此前是一边 `poll-failed` 退避一边静默收不到消息）。依赖由 `^2.4.10` 收紧为精确 `2.4.10`，
+  `npm run validate` 加一条 import 冒烟。
+
+## 0.3.0 — 2026-12-05
+
+- **slug 口径与 pi-auto 统一**：`src/slug.ts` 从 `path.basename()` 改为「相对 $HOME 的路径，
+  非 `[A-Za-z0-9_-]` 压成 `-`」（与 pi-auto `extensions/pi-auto.ts:slugFor` 同一份算法）。
+  影响：`$HOME` 下第一层目录的 slug 不变（`~/y700-elden` → `y700-elden`），
+  多层/`$HOME` 外的目录从「只取最后一段」变成完整相对路径（`/tmp/a/b`：`b` → `tmp-a-b`）。
+  为什么要改：pi-auto 用这个 slug 命名 tmux 会话与 `retired/<slug>.json`，用户看到的也是它；
+  两边不一致会让网关把消息投到错的会话（或找不到会话）。
+- 跨包对拍测试重写：直接 import pi-auto 的实现逐字比对，拿不到时**显式 skip**。
+  此前对拍对象是已退役的 `boot-agents/extensions/nightly.ts`，`import` 失败被 `catch {}` 吞掉
+  ⇒ 测试名写着「同口径」但从未真正比对（2026-12-05 插件质量审计）。
+- 测试夹具改用 `$HOME` 下目录（slug 语义如此），45 条全绿。
+
+## 0.2.1
+
+- 换绑/多账号：游标归属判定、`credentials clear` 墓碑、换 bot 后丢弃旧 context token。
+
+## 0.2.0
+
+- 一条微信通道多会话：引用 `>[slug]` > `@slug` > 最近提问 > hub 路由；出站 outbox（节流/免打扰/
+  失败重试）、入站 pi-mailbox 投递（前缀 `【微信】`、积压自报年龄、`expiresAt`）；单实例 systemd 服务。

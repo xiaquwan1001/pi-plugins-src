@@ -1,0 +1,63 @@
+/**
+ * 交接线判据与提醒文案（纯函数，不读文件、不发消息、不认识 pi）。
+ *
+ * 读数一律由调用方从 `ctx.getContextUsage()` 取（与 footer / context_usage 同一个数），unknown 就什么都不做。
+ * 怎么投递归 `kit/wake.ts`，什么时候调用归 `units/session/settle.ts`。
+ */
+export const HANDOFF_DEFAULT_AT = 35;
+export type HandoffMode = "off" | "remind" | "auto";
+
+export function handoffThreshold(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = Number(env.PI_AUTO_HANDOFF_AT ?? "");
+	return Number.isFinite(raw) && raw > 0 && raw < 100 ? raw : HANDOFF_DEFAULT_AT;
+}
+
+/** `remind`（默认，经 mailbox… 不，经 waker 给本会话递一句）/ `auto`（按仓内事实拼 brief 后派 `/handoff-new`）/ `off`。 */
+export function handoffMode(env: NodeJS.ProcessEnv = process.env): HandoffMode {
+	const raw = String(env.PI_AUTO_HANDOFF ?? "").trim().toLowerCase();
+	return raw === "off" || raw === "auto" || raw === "remind" ? (raw as HandoffMode) : "remind";
+}
+
+/** 百分比掉回「阈值 − 5」以下才重新武装（压缩后不该一直催交接）。 */
+export const HANDOFF_REARM_DROP = 5;
+
+/**
+ * 交接冷却：10 分钟内不重复交接。防的是「阈值配得比新会话基线还低」时的乒乓
+ * （每次交接出来的新会话一 settle 就又超线 ⇒ 无限换会话）。
+ */
+export const HANDOFF_COOLDOWN_MS = 10 * 60_000;
+
+export function handoffCoolingDown(
+	lastHandoffAt: string | null | undefined,
+	now = Date.now(),
+	cooldownMs = HANDOFF_COOLDOWN_MS,
+): boolean {
+	if (!lastHandoffAt) return false;
+	const at = Date.parse(lastHandoffAt);
+	if (!Number.isFinite(at)) return false;
+	return now - at < cooldownMs;
+}
+
+/** 本轮要不要发交接提醒：0 = 不用，1 = 首次提醒，2 = 提醒过仍未交接（升级）。 */
+export function handoffStage(percent: number | null, threshold: number, reminded: number): 0 | 1 | 2 {
+	if (percent === null || !Number.isFinite(percent)) return 0;
+	if (percent < threshold) return 0;
+	return reminded >= 1 ? 2 : 1;
+}
+
+/** 交接提醒正文：stage 2 = 提醒过还没交接，口径升级。 */
+export function handoffNudgeText(percent: number, threshold: number, stage: number): string {
+	const head =
+		stage >= 2
+			? `【pi-auto 交接线·升级】上下文 ${percent.toFixed(1)}% ≥ ${threshold}%，上一轮提醒过交接但还没交接。`
+			: `【pi-auto 交接线】上下文 ${percent.toFixed(1)}% ≥ ${threshold}%。`;
+	return (
+		`${head}本会话不要再开新活：写自包含 brief（背景与已定决策、绝对路径、待办、验收判据）后调 ` +
+		'`session_handoff({brief, goal})`；确实全部收口、只剩人工门才 `auto_switch({action:"off"})`。'
+	);
+}
+
+/** 手开会话（开关关着）到线时的一句话提醒：只提示，不注入消息、不起新一轮。 */
+export function handoffNotifyText(percent: number, threshold: number): string {
+	return `上下文 ${percent.toFixed(1)}% ≥ ${threshold}%：该准备/执行交接（session_handoff），或把这一轮收口到可交接状态`;
+}

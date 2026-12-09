@@ -1,0 +1,52 @@
+{
+  "name": "pi-context-readout",
+  "version": "0.1.4",
+  "description": "Real context-usage readings for the Pi coding agent: a context_usage tool, a /context command, and a footer threshold marker — measurement only, no injected notices.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "context",
+    "context-window",
+    "handoff"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "context-meter"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./extensions/pi-context-readout.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-context-readout.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "node -e \"import('./extensions/pi-context-readout.ts').then(m=>console.log('pi-context-readout: import ok, default =', typeof m.default))\"",
+    "validate": "npm run test && npm run check"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/context-meter#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  }
+}

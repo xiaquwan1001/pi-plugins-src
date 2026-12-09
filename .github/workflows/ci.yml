@@ -1,0 +1,63 @@
+name: ci
+
+# monorepo 单一 CI：每个 workspace 跑自己的验证命令 + 跨仓契约 gate（现在能真跑，不再 SKIP）
+#   - 契约 gate 需要「兄弟目录同时在」⇒ 单仓 checkout 的旧布局只能在 CI 里 SKIP；这里 checkout 整仓即可真检。
+#   - matrix 必须与根 package.json 的 `workspaces` 完全一致（双向差集为空）：留一个已删包，那条 job 只会 `No workspaces found`。
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: 跨仓契约 gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install --no-audit --no-fund
+      - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
+        run: node pi-mailbox/bin/contract-check.mjs
+  packages:
+    name: ${{ matrix.pkg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: pi-agent-handoff,     cmd: validate, apt: "" }
+          - { pkg: context-meter,        cmd: validate, apt: "" }
+          - { pkg: pi-file-write-guard,  cmd: check,    apt: "" }
+          - { pkg: pi-session-integrity, cmd: validate, apt: "" }
+          - { pkg: pi-mailbox,           cmd: test,     apt: "" }
+          - { pkg: pi-auto,              cmd: validate, apt: "" }
+          - { pkg: pi-undo,              cmd: validate, apt: "" }
+          - { pkg: web-search,           cmd: test,     apt: "" }
+          - { pkg: pi-wechat-gateway,    cmd: validate, apt: "" }
+          - { pkg: pi-reload-queue,      cmd: validate, apt: "" }
+          - { pkg: pi-plugin-kit,        cmd: validate, apt: "" }
+          - { pkg: mcp-stdio-server,     cmd: validate, apt: "" }
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - if: matrix.apt != ''
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
+      - run: npm install --no-audit --no-fund
+      # TS 面：根 tsconfig.json 一次覆盖所有带 .ts 的包（per-pkg tsconfig 只改 include，见各包 typecheck script）。
+      - name: typecheck（根 tsconfig 覆盖全部 .ts）
+        run: npm run typecheck
+      - name: test
+        run: npm run ${{ matrix.cmd }} -w ${{ matrix.pkg }}
+      - name: pack dry-run（发布面不漂）
+        run: npm pack --dry-run -w ${{ matrix.pkg }}

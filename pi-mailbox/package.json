@@ -1,0 +1,60 @@
+{
+  "name": "pi-mailbox",
+  "version": "0.7.1",
+  "description": "File-mailbox channel into running interactive pi sessions: a presence roster plus inbox/<pid>/*.json that the extension injects as user messages (deliverAs=steer by default: next window, not after the run settles; per-message followUp opt-in), with expiresAt so stale items never look freshly received.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "mailbox",
+    "presence",
+    "ipc"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-mailbox"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./contract": "./src/contract.mjs"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "files": [
+    "index.ts",
+    "src",
+    "bin",
+    "contract.md",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
+    "validate": "npm test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.2.0"
+  },
+  "bin": {
+    "mailbox-send": "./bin/mailbox-send"
+  }
+}

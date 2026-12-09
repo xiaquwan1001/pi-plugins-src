@@ -1,0 +1,330 @@
+// 开机简报（units/boot + policy/boot-brief）的门禁：G1 阴性控制 / G2 越权 / G3 单次消费 / G4 认领优先。
+//
+// 口径（2026-12-08 两份只读复核定稿）：
+//   - 只认 `PI_HUB_BOOT=1` 且 `reason==='startup'`；两条缺一都不注入（hub 手开会话与同进程 /new 不许被灌简报）。
+//   - 空 INBOX、空指针 ⇒ **什么都不投**（`criterion-self-proof`：空夹具必 SKIP 不得 PASS）。
+//   - 认领（rename）在任何 await 之前完成：并发只有一个赢家；注入口拿不到「真投进去了」这个结果 ⇒ 认领不回滚
+//     （原件留在状态根可人工找回，方向是「宁可少发，不可重发」）。
+//   - INBOX 超龄（默认 24h）⇒ 归档后 `skip("inbox-stale")`：一星期前的「今天先做 X」比没指令更危险。
+//   - `consumed/` 落状态根（`<autoRoot>/boot-consumed/<cwd slug>-<hash>/`），不污染项目 git status。
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { createHost, waitFor } from "./helpers.mjs";
+import { assembleBootBrief, bootConsumedRoot, headLines, parseBootPointers } from "../src/contract.ts";
+import { BOOT_INBOX_STALE_MS, createBootBriefUnit } from "../src/units/boot/index.ts";
+
+/** 造一个项目根：`.pi/boot/INBOX.md` 与 `.pi/boot/pointers` 按需写。 */
+function makeProject({ inbox = null, pointers = null, files = {} } = {}) {
+	const root = mkdtempSync(join(tmpdir(), "pi-auto-boot-"));
+	const bootDir = join(root, ".pi", "boot");
+	mkdirSync(bootDir, { recursive: true });
+	if (inbox !== null) writeFileSync(join(bootDir, "INBOX.md"), inbox);
+	if (pointers !== null) writeFileSync(join(bootDir, "pointers"), pointers);
+	for (const [rel, body] of Object.entries(files)) {
+		const file = join(root, rel);
+		mkdirSync(join(file, ".."), { recursive: true });
+		writeFileSync(file, body);
+	}
+	return root;
+}
+
+/** 单元级：注入收集 + 状态根隔离（`audit` 读 `PI_AUTO_AGENT_STATE`）。 */
+function makeUnit(cwd, { env = { PI_HUB_BOOT: "1" }, inject, now = () => Date.now() } = {}) {
+	const stateRoot = mkdtempSync(join(tmpdir(), "pi-auto-boot-state-"));
+	const previous = process.env.PI_AUTO_AGENT_STATE;
+	process.env.PI_AUTO_AGENT_STATE = stateRoot;
+	const sent = [];
+	const unit = createBootBriefUnit({
+		inject:
+			inject ??
+			((text, options, at) => {
+				sent.push({ text, options, at });
+			}),
+		env,
+		now,
+	});
+	return {
+		sent,
+		stateRoot,
+		call: (reason = "startup", at = cwd) => unit.onSessionStart({ reason }, at),
+		audit: () => {
+			const f = join(stateRoot, "audit.log");
+			return existsSync(f) ? readFileSync(f, "utf8") : "";
+		},
+		restore: () => {
+			if (previous === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+			else process.env.PI_AUTO_AGENT_STATE = previous;
+			rmSync(stateRoot, { recursive: true, force: true });
+		},
+	};
+}
+
+// ---------- 策略层（纯函数） ----------
+
+test("parseBootPointers：只认 path / path:N，拒绝对路径与 ..，N 夹到上限", () => {
+	const { specs, dropped } = parseBootPointers(
+		["# 注释", "", "TASKS/README.md", "docs/STATUS.md:5", "/etc/passwd", "../outside.md", "a.md:0", "b.md:9999"].join("\n"),
+	);
+	assert.deepEqual(
+		specs.map((s) => [s.path, s.lines]),
+		[
+			["TASKS/README.md", 20],
+			["docs/STATUS.md", 5],
+			["b.md", 200],
+		],
+	);
+	assert.equal(dropped, 3);
+	assert.deepEqual(parseBootPointers(null), { specs: [], dropped: 0 });
+});
+
+test("headLines：按行取头部，末尾换行不多占一行；超长截断", () => {
+	assert.equal(headLines("a\nb\nc\n", 2), "a\nb");
+	assert.equal(headLines("a\nb\nc", 10), "a\nb\nc");
+	assert.equal(headLines("a\nb", 0), "");
+});
+
+test("assembleBootBrief：空 inbox + 空指针 ⇒ null（不许发空消息）", () => {
+	assert.equal(assembleBootBrief({ inbox: null, pointers: [] }), null);
+	assert.equal(assembleBootBrief({ inbox: "   \n\n", pointers: [] }), null);
+	assert.equal(
+		assembleBootBrief({ inbox: "  ", pointers: [{ path: "a", lines: 1, text: "  \n" }] }),
+		null,
+	);
+});
+
+test("assembleBootBrief：inbox 与指针都在 ⇒ 两段都在，且带「不会重发」的说明", () => {
+	const brief = assembleBootBrief({
+		inbox: "今天先做 E-10 主题跟随",
+		pointers: [{ path: "docs/STATUS.md", lines: 5, text: "r2 待办：1) …" }],
+	});
+	assert.match(brief, /一次性指令/);
+	assert.match(brief, /不会重发/);
+	assert.match(brief, /今天先做 E-10 主题跟随/);
+	assert.match(brief, /docs\/STATUS\.md（前 5 行）/);
+	assert.match(brief, /r2 待办/);
+});
+
+// ---------- G1 阴性控制 ----------
+
+test("G1 空 INBOX + 无指针 ⇒ 不投，审计 skip reason=no-brief", () => {
+	const cwd = makeProject({ inbox: "   \n" });
+	const u = makeUnit(cwd);
+	try {
+		u.call("startup");
+		assert.equal(u.sent.length, 0);
+		assert.match(u.audit(), /boot-brief skip/);
+		assert.match(u.audit(), /no-brief/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G1b 指针文件存在但每条都读不到 ⇒ 也不投", () => {
+	const cwd = makeProject({ pointers: "missing/a.md\nmissing/b.md:3" });
+	const u = makeUnit(cwd);
+	try {
+		u.call("startup");
+		assert.equal(u.sent.length, 0);
+		assert.match(u.audit(), /no-brief/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+// ---------- G2 越权 / 闸 ----------
+
+test("G2 只有 PI_HUB=1（老 hub）⇒ 即使有 INBOX 也不投，审计 no-boot-flag", () => {
+	const cwd = makeProject({ inbox: "不该被投" });
+	const u = makeUnit(cwd, { env: { PI_HUB: "1" } });
+	try {
+		u.call("startup");
+		assert.equal(u.sent.length, 0);
+		assert.match(u.audit(), /no-boot-flag/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G2b 普通终端会话（无 PI_HUB）⇒ 不投也不留审计噪声", () => {
+	const cwd = makeProject({ inbox: "不该被投" });
+	const u = makeUnit(cwd, { env: {} });
+	try {
+		u.call("startup");
+		assert.equal(u.sent.length, 0);
+		assert.equal(u.audit(), "");
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G2c boot 位在但 reason 不是 startup（/new、/reload、fork）⇒ 不投", () => {
+	const cwd = makeProject({ inbox: "不该被投" });
+	const u = makeUnit(cwd);
+	try {
+		// `null` 代表「事件里没有 reason」（宿主的 startup 才有）；不能用 undefined，那会落到默认参数。
+		for (const reason of ["new", "reload", "resume", "fork", null]) {
+			u.call(reason);
+		}
+		assert.equal(u.sent.length, 0);
+		assert.match(u.audit(), /not-startup/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+// ---------- G3 单次消费 ----------
+
+test("G3 有 INBOX ⇒ 投一次、INBOX 已移走到状态根、再开一次不再投", () => {
+	const cwd = makeProject({ inbox: "今天先做 A-05 地址栏同步" });
+	const u = makeUnit(cwd);
+	try {
+		u.call("startup");
+		assert.equal(u.sent.length, 1);
+		assert.match(u.sent[0].text, /今天先做 A-05 地址栏同步/);
+		assert.equal(u.sent[0].at, cwd);
+		assert.deepEqual(u.sent[0].options, { deliverAs: "steer" });
+		// 项目里不再有 INBOX；状态根里有已认领的一份
+		assert.equal(existsSync(join(cwd, ".pi", "boot", "INBOX.md")), false);
+		const consumed = readdirSync(bootConsumedRoot(cwd));
+		assert.equal(consumed.length, 1);
+		assert.match(consumed[0], /INBOX\.md$/);
+		// 同状态根再开一次：没有 INBOX、没有指针 ⇒ no-brief，不重投
+		u.call("startup");
+		assert.equal(u.sent.length, 1);
+		assert.match(u.audit(), /no-brief/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G3b 指针每次开机都重读（工作面指针不是一次性）", () => {
+	const cwd = makeProject({ pointers: "docs/STATUS.md:2", files: { "docs/STATUS.md": "第一行\n第二行\n第三行\n" } });
+	const u = makeUnit(cwd);
+	try {
+		u.call("startup");
+		u.call("startup");
+		assert.equal(u.sent.length, 2);
+		assert.match(u.sent[0].text, /第一行\n第二行/);
+		assert.doesNotMatch(u.sent[0].text, /第三行/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+// ---------- G4 认领优先 + 回滚 ----------
+
+test("G4 注入同步抛 ⇒ 认领不回滚：原件留在状态根，审计 inject-failed 带路径", () => {
+	const cwd = makeProject({ inbox: "投不出去的指令" });
+	const u = makeUnit(cwd, {
+		inject: () => {
+			throw new Error("session already shut down");
+		},
+	});
+	try {
+		u.call("startup");
+		// 生产装配里 inject 是 waker 入队（不抛；真投递在 flush 且那里已 catch），所以这条回滚路径不可达。
+		// 认领不回滚：rename 回去只会在「其实已经投了」时让下一次开机再投一遍。
+		assert.equal(existsSync(join(cwd, ".pi", "boot", "INBOX.md")), false, "不回滚到项目里");
+		assert.equal(readdirSync(bootConsumedRoot(cwd)).length, 1, "认领件留在状态根可人工找回");
+		assert.match(u.audit(), /inject-failed/);
+		assert.match(u.audit(), /consumedPath/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G5 INBOX 超龄（>24h）⇒ 归档后 skip inbox-stale，不投递", () => {
+	const cwd = makeProject({ inbox: "上周写的：今天先做 A" });
+	const u = makeUnit(cwd);
+	try {
+		const file = join(cwd, ".pi", "boot", "INBOX.md");
+		const old = new Date(Date.now() - BOOT_INBOX_STALE_MS - 3_600_000);
+		utimesSync(file, old, old);
+		u.call("startup");
+		assert.equal(u.sent.length, 0, "陈旧指令不许当本轮任务投出去");
+		assert.match(u.audit(), /inbox-stale/);
+		assert.equal(existsSync(file), false, "陈旧件也要归档，否则每次开机重复判一次");
+		assert.equal(readdirSync(bootConsumedRoot(cwd)).length, 1);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G5b 阴性对照：1 小时内的 INBOX 照投（年龄闸不误伤新指令）", () => {
+	const cwd = makeProject({ inbox: "刚写的：今天先做 B" });
+	const u = makeUnit(cwd);
+	try {
+		const file = join(cwd, ".pi", "boot", "INBOX.md");
+		const fresh = new Date(Date.now() - 3_600_000);
+		utimesSync(file, fresh, fresh);
+		u.call("startup");
+		assert.equal(u.sent.length, 1);
+		assert.match(u.sent[0].text, /今天先做 B/);
+		assert.doesNotMatch(u.audit(), /inbox-stale/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G4b 认领竞争：existsSync 之后文件被别人 rename 走 ⇒ 输家 skip claimed-by-other，不重投", () => {
+	const cwd = makeProject({ inbox: "并发只能投一次" });
+	const stateRoot = mkdtempSync(join(tmpdir(), "pi-auto-boot-state-"));
+	const previous = process.env.PI_AUTO_AGENT_STATE;
+	process.env.PI_AUTO_AGENT_STATE = stateRoot;
+	const sent = [];
+	const unit = createBootBriefUnit({
+		inject: (text, options, at) => sent.push({ text, options, at }),
+		env: { PI_HUB_BOOT: "1" },
+		// 精确模拟「另一个实例在 existsSync 与 rename 之间赢下 CAS」：时钟回调里把文件抢走。
+		now: () => {
+			rmSync(join(cwd, ".pi", "boot", "INBOX.md"));
+			return Date.parse("2026-12-08T00:00:00Z");
+		},
+	});
+	try {
+		unit.onSessionStart({ reason: "startup" }, cwd);
+		assert.equal(sent.length, 0, "输家不许投");
+		assert.match(readFileSync(join(stateRoot, "audit.log"), "utf8"), /claimed-by-other/);
+		// 原件确实不在了（被赢家拿走），本地也没有再写回
+		assert.equal(existsSync(join(cwd, ".pi", "boot", "INBOX.md")), false);
+	} finally {
+		if (previous === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+		else process.env.PI_AUTO_AGENT_STATE = previous;
+		rmSync(stateRoot, { recursive: true, force: true });
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+// ---------- 装配面（走真实入口 + waker） ----------
+
+test("装配：hub 开机会话收到简报，走的是 waker（不是另写投递路径）", async () => {
+	const cwd = makeProject({ inbox: "装配面指令", pointers: "NOTES.md:1", files: { "NOTES.md": "指针一行\n第二行\n" } });
+	const h = createHost({ cwd });
+	process.env.PI_HUB_BOOT = "1";
+	try {
+		await h.boot({ reason: "startup" });
+		assert.ok(await waitFor(() => h.woken().length > 0), "没有收到开机简报");
+		const text = h.woken()[0].text;
+		assert.match(text, /装配面指令/);
+		assert.match(text, /指针一行/);
+		assert.doesNotMatch(text, /第二行/);
+		assert.equal(h.woken()[0].opts.deliverAs, "steer");
+	} finally {
+		h.cleanup();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
