@@ -495,6 +495,7 @@ def render_load_order():
     if plain:
         L.append("   目录内的非软链件（本地件/补丁/备份，不来自本仓）：" + "、".join(f"`{p}`" for p in plain))
     lp_dir = os.path.join(AGENT_DIR, "local-packages")
+    lp_exists = os.path.isdir(lp_dir)
     try:
         lps = sorted(os.listdir(lp_dir))
     except OSError:
@@ -503,8 +504,11 @@ def render_load_order():
         L.append("3. `~/.pi/agent/local-packages/`：" + "、".join(
             f"`{n}` -> `{os.path.realpath(os.path.join(lp_dir, n)).replace(HOME, '~')}`"
             + ("（失效软链）" if not os.path.exists(os.path.join(lp_dir, n)) else "") for n in lps))
-    else:
+    elif lp_exists:
         L.append("3. `~/.pi/agent/local-packages/`：空")
+    else:
+        # 目录不存在 ≠ 空：写成「空」会让文档里出现一条本机解析不到的路径（docs-health root-readme 报 WARN）
+        L.append("3. `~/.pi/agent/local-packages/`：（目录不存在；只有 pi install 装本地包时才创建）")
     L.append("4. 不在这三处的（`pi-archimedes` 分支）只做源码维护，运行时装的是 npm 版或打过补丁的 dist")
     return L
 

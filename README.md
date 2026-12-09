@@ -76,7 +76,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 1. `settings.json` 的 `packages`（11）：`/home/xuqianhui/work/pi-subagents-7db673d4`、`../../pi-plugins/context-meter`、`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-auto`、`../../pi-plugins/pi-undo`、`../../pi-plugins/pi-mailbox`、`../../pi-plugins/web-search`、`../../pi-plugins/pi-file-write-guard`、`../../pi-plugins/pi-session-integrity`、`npm:@pi-archimedes/sudo@2.16.0`、`../../pi-plugins/pi-reload-queue`
 2. `~/.pi/agent/extensions/` 自动加载（1）：（无软链）
    目录内的非软链件（本地件/补丁/备份，不来自本仓）：`subagent`
-3. `~/.pi/agent/local-packages/`：空
+3. `~/.pi/agent/local-packages/`：（目录不存在；只有 pi install 装本地包时才创建）
 4. 不在这三处的（`pi-archimedes` 分支）只做源码维护，运行时装的是 npm 版或打过补丁的 dist
 
 ## 在入口目录里看/续这些会话
