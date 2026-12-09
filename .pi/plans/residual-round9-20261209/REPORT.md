@@ -15,7 +15,7 @@
 | 既有门 | 第 7 轮门 72/0/13（改前同读数，判据收窄不改结论）· 存档门 **37/2 → 39/0** · wechat-mailbox-retire `--lane A` 9/0 |
 | 独立复核 | r1 **PASS**：P0 0 / P1 0 / P2 3 / P3 4；3 条阴性控制全部自己改坏 → 还原 |
 | hub 协查 | 已投（`file=…/inbox/2799977/1796819566293-2wwvjk.json`），hub 已回执并落地 |
-| 发版 | pi-mailbox **0.8.1**（registry/README/sessions/lock 已同步；`build.py --check` 无漂移） |
+| 发版 | pi-mailbox **0.8.1**（registry/README/sessions/lock 已同步；`build.py --check` 无漂移；`npm view` 可见；干净装 `/tmp/pi-install-check9` 2 包，`pi-mailbox/contract` 导出 `MESSAGE_ID_MAX=128`/`writeMessage`/`mailboxRoot`，kit 单份） |
 
 ## 1. 各 lane 结论
 
@@ -56,7 +56,7 @@
 
 1. **`state/delivered-ids.json` 的 `ids` 环（1000 条）不 gc**：只有 TTL 剔除与环形上限，「持久目录」的运维口径仍待写进 README（w6 §5.4）。
 2. **异步 reject 的可见性依赖 UI**：`ctx` 已拆时只剩 `error.log`；`pi -p` 场景没有任何提示（死信文件保留 7 天，够事后查）。
-3. **docs-health 5 WARN（与本批无关）**：均为别的项目 README 的 `readme-path-missing`（含 `~/pi-plugins/README.md:79`
+3. **docs-health 4 WARN（与本批无关；首轮 5 条中 hub 侧 `pi-hub-suite/README.md:12` 已由其自己修掉）**：均为别的项目 README 的 `readme-path-missing`（含 `~/pi-plugins/README.md:79`
    的 `~/.pi/agent/local-packages/`，今日 12:0x 之后出现的漂移，本批未触碰该 README 生成源）。
 
 ## 5. 门与自证
@@ -66,3 +66,15 @@
 - 判据自证：`--selftest` 5 条（`hasgrep_code` 只命中注释必红、代码行必绿；死信判据对真实回退必红、对现状必绿；
   存档门对旧版本字面量必红）。
 - 阴性控制总量：w1 3 条、w3 3 条、w4 2 条、r1 独立 3 条（含 reviewer 自己改坏 `settle.ts` 唯一代码行证明旧裸 grep 假绿）。
+
+## 6. 发布与推送
+
+| 动作 | 读数 |
+|---|---|
+| 提交 | `4c7dbcc` 代码+门禁+版本/生成物 · `4c62efa` 计划目录 |
+| npm | `pi-mailbox@0.8.1` 已发布（`npm-pub publish -w pi-mailbox`，rc=0；`npm view` 约 195s 后可见；`shasum ed0dea0f…`） |
+| tag | `pi-mailbox@0.8.1` 已推 origin + ustc |
+| 双推送 | `a717374..4c62efa`（github / ustc 同步） |
+| 本仓 CI | `main` push **success**（5m5s，含 tag 触发的 1m17s） |
+| 公开快照 | `export-public-snapshot.sh` ⇒ 3.4 MB / **262 文件** / `block=0 advisory=13`；快照仓 `adfae89 → 30799af`；`check-release-face --verify-snapshot` **13/0**（12 包版本一致）；快照 CI **success**（57s 级） |
+| docs-health | 0 FAIL / **4** WARN / 0 NOTE（4 条都在别的项目 README，与本批无关） |
