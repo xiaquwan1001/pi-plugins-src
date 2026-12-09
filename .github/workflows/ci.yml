@@ -26,6 +26,10 @@ jobs:
       - run: npm install --no-audit --no-fund --no-package-lock
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         run: node pi-mailbox/bin/contract-check.mjs
+      # 发布面洁净扫描：扫的是真实 `npm pack --dry-run --json` 清单（不是猜 files），12 个 workspace 全覆盖。
+      # 这条是「干净发包」的唯一机检点，必须在 push 时跑，而不是只在发版前手工跑一次。
+      - name: 发布面洁净扫描（tarball 清单 × 12 workspace）
+        run: node scripts/prepublish-scan.mjs
       # 第 6 轮审计门的 A 段（monorepo 基线漂移 + C19 单元模板渲染）：选 lane 门而不是裸 monorepo 门，
       # 因为它把本批的静态不变量聚在一处（含 C19）；--fast 跳掉逐包测试/pack —— 那些由下面的 packages
       # matrix 各自跑一遍，这里重复没有新信息，只多花 10 分钟。
