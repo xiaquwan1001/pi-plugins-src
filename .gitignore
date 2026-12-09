@@ -6,7 +6,7 @@ __pycache__/
 logs/
 .archive-tmp/
 
-# 环境专属符号链接（指向仓外 ~/host-budget）
+# 环境专属符号链接（指向仓外的本机资源预算目录）
 pi-budget
 
 # archive 里两个退役仓自带 .git（历史留在原地；不嵌 gitlink）
