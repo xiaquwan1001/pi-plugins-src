@@ -28,7 +28,7 @@ after(() => {
 
 test("agentDir：env 优先，其次 HOME，再退 homedir", () => {
 	assert.equal(agentDir({ PI_CODING_AGENT_DIR: "  /x/agent  " }), "/x/agent");
-	assert.equal(agentDir({ HOME: "/home/u" }), "<home>/.pi/agent");
+	assert.equal(agentDir({ HOME: "/home/u" }), "/home/u/.pi/agent");
 	assert.match(agentDir({}), /\.pi\/agent$/);
 	assert.match(agentDir(), /\.pi\/agent$/);
 });
