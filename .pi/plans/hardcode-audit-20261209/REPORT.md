@@ -8,12 +8,12 @@
 | 项 | 读数 | 命令 |
 |---|---|---|
 | 审计回执 | A1 19（P1×3/P2×7/P3×9）· A2 14（P1×5/P2×6/P3×3）· A3 9（P1×2/P2×4/P3×3）· A4 13 缺口 + 13 finding | `lanes/A{1,2,3,4}/FINDINGS.md` |
-| 本批门（L0 持有） | **pass=9 fail=0 skip=3**（skip 全部是「工作树脏 ⇒ 快照基于 HEAD 不反映本轮」的诚实 SKIP；提交后补跑） | `bash .pi/plans/hardcode-audit-20261209/gate.sh --lane all` |
+| 本批门（L0 持有） | **pass=12 fail=0 skip=0**（提交后快照三条转真跑：`A:snapshot` 261 文件、`A:snapshot-no-ssot`、`A:snapshot-clean-tree`） | `bash .pi/plans/hardcode-audit-20261209/gate.sh --lane all` |
 | 扫描器规则 / 阴性控制 | **32 条规则（+1 本机私有叠加层）· self-test cases=47 fail=0** | `node scripts/prepublish-scan.mjs --self-test` |
 | 发布面扫描 | 12 包 tarball **block=0 advisory=60**（agent-dir 53 + external-project 7）· 工作树快照面 **files=237 block=0** | 同上 / `--scan-dir` |
-| 契约门 / 发布面门 / monorepo 门 | 27/0 · 12/0（`--tests`）· 25/1（唯一红 = 工作树未提交） | `contract-check.mjs`、`check-release-face.sh --tests`、`monorepo/gate.sh --fast` |
-| 第 7 轮门 | 71/1→见 §5 | `plugin-audit-round7/gate.sh --lane all --fast` |
-| 包测试 | handoff **91** · context **15** · write-guard **72** · si **43** · mailbox **见 §5** · auto **112** · undo **14** · web-search **49** · wechat **88** · reload **18** · kit **23** · mcp **19** | 逐包 `npm test -w` |
+| 契约门 / 发布面门 / monorepo 门 | 27/0 · 12/0（`--tests`）· 26/0/5 | `contract-check.mjs`、`check-release-face.sh --tests`、`monorepo/gate.sh --fast` |
+| 第 7 轮门 / monorepo 门 | 72/0/13 · 26/0/5 | `plugin-audit-round7/gate.sh --lane all --fast`、`monorepo/gate.sh --fast` |
+| 包测试 | handoff **91** · context **15** · write-guard **72** · si **43** · mailbox **77** · auto **112** · undo **14** · web-search **49** · wechat **88** · reload **18** · kit **23** · mcp **19** | 逐包 `npm test -w` |
 | typecheck / 生成物 / docs | tsc rc=0 · `build.py --check` 无漂移 · docs-health 0 FAIL | — |
 | demo 截图 | 6/6 重渲染，OCR 本机数据命中 **0/6**（旧图 5/6） | `lanes/w4/LANE.md`、`.pi/bin/demo-shots.sh` |
 
@@ -81,8 +81,36 @@ gc 只在认领者已死时放回。
 
 ## 6. 发布与推送
 
-（收口后填：commit / npm / tag / 双推送 / 公开快照 / 干净装核对）
+| 动作 | 读数 |
+|---|---|
+| 提交 | `5598ef1` 代码+门禁+截图（59 文件）· `20dff55` 版本/CHANGELOG/lock/registry/生成物 · `f34627a` 计划目录 · `05f4048` 基线与 deliberate-removal · `3afbed8` 快照通用化修 CI 假红 |
+| npm（10 包） | `mcp-stdio-server@0.2.2` → `pi-mailbox@0.8.0` → `pi-agent-handoff@0.5.0` → `pi-auto-unattended@2.2.2` → `pi-wechat-gateway@0.7.0` → `pi-context-readout@0.1.7` → `pi-file-write-guard@0.3.7` → `pi-web-search-local@0.3.5` → `pi-session-integrity@0.5.4` → `pi-reload-queue@0.1.3`（`npm view` 全部可见；`npm whoami` 401 ⇒ 必须走 `npm-pub`，这是本轮唯一卡点） |
+| tag | 上述 10 个 `<pkg>@<ver>`，已推 origin + ustc |
+| 双推送 | `de9d95b..3afbed8`（github / ustc 同步） |
+| 公开快照 | `export-public-snapshot.sh` ⇒ 3.3 MB / **261 文件** / 扫描 block=0；`pi-plugins-src` `e733ecf → 8841cb3 → adfae89`；`--verify-snapshot` 12 包版本一致 13/0 |
+| 快照 CI | 首推（8841cb3）**红**：通用化把 `/home/u` 改成 `<home>/u` 但只改一侧 ⇒ `pi-plugin-kit` 断言假红；修法=夹具占位名与扫描器 `ALLOW_FIXTURE_HOME` 同源、通用化时保留 ⇒ 重推后 success |
+| 本仓 CI | 最后两次 push（`05f4048` / `3afbed8`）**success**（13 job） |
+| 干净装 | `/tmp/pi-install-check8` 装 mailbox 0.8.0 / handoff 0.5.0 / auto 2.2.2 / wechat 0.7.0 ⇒ `pi-plugin-kit@0.2.1` **嵌套 0 份**（deduped）；`pi-mailbox/contract` 导出 `writeMessage` + `MESSAGE_ID_MAX=128` |
 
-## 7. 残留
+## 7. 残留（如实登记）
 
-（收口后填）
+1. **`pi-hub` 侧尚未显式 export `PI_HUB_UPLOAD_DIR`**（hub 已登记 P2-4）：在那之前 pi-mailbox 的附件白名单是双根，
+   旧根 `~/.cache/pi-hub/uploads` 仍在（契约白名单）。hub 下版落地后可收敛为单根。
+2. **重复投递的第 2 类成因（两个投递者）无法在 mailbox 内部修**：`delivered.log` 现在有 `file`/`claimedPid`/`sha12`、
+   能一眼区分「同一文件重投 vs 两份文件」，但「pi-auto 进程内 wake + 外部 mailbox 各投一次」仍需 pi-auto 侧冷却窗口
+   （本轮未做，避免和 2.2.2 发布撞车）。
+3. **`sendUserMessage` 若将来返回 promise 且入队后 reject**，`delivery.ts` 的放回路径会重投；现役宿主返回 `undefined`，
+   属潜伏雷（调查报告 C5）。要根治得宿主给稳定 ack。
+4. **中文真名**无形态判据；只做发布前人工 grep（本轮 12 包 0 命中）。
+5. **`.pi/plans/**` 与 `.pi/memory` 仍有本机路径**（115 文件）：属私有仓内部面，公开面已被快照整删 + 门断言兜住；
+   若将来把私有仓直接改 public，这批是最大存量（A3-05 已登记）。
+6. **`pi-undo` / `pi-plugin-kit` 本轮零改动未发版**；`pi-sessions-index` 是退役包，registry 里留着历史行。
+7. 第 7 轮遗留的两条（`mergeBatch` 同引用双计、`escapeMode` 冻结面）本轮未动，按上轮决策原样保留。
+
+## 8. Lane 记录
+
+审计：`lanes/A{1,2,3,4}/FINDINGS.md`（A1 19 / A2 14 / A3 9 / A4 13 缺口+13 finding）。
+实施：`lanes/w1..w6/LANE.md`（扫描器单一真源 / 门禁可移植 / 包面 / 截图 / handoff stale-ctx / mailbox 幂等）。
+相邻调查：`.pi/plans/mailbox-duplicate-20261209/lanes/inv/REPORT.md`（C1–C7 成因表 + 6 个复现）。
+阴性控制：扫描器 47 例 · 双根白名单 · `PI_HUB_BOOT` · handoff stale-ctx · mailbox `duplicate-id` · demo 旧图 5/6 命中 ·
+OCR 阴性控制（PIL 渲染含 `/home/<user>` 的图，tesseract 必须读出）。
