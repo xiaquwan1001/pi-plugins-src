@@ -238,7 +238,21 @@ lane_snapshot() {
     elif [ "$local_ver" = "$remote_ver" ]; then
       ok "Q:snapshot:$p" "$local_ver 一致"
     else
-      bad "Q:snapshot:$p" "本地 $local_ver ≠ 快照 $remote_ver（发版后没推快照）"
+      # raw.githubusercontent.com 是 CDN，发版后可能还缓存着旧快照（实测 1–5 分钟）。用 GitHub API（不走同一层缓存）
+      # 复核一次：API 与本地一致 ⇒ 快照已推、只是 raw 落后，不算 FAIL（否则每次发版后都红几分钟）。
+      api_body="/tmp/$GATE_LOG_PREFIX-snap-api-$p.json"; api_log="/tmp/$GATE_LOG_PREFIX-snap-api-$p.log"
+      GATE_LOG="$api_log"
+      if run_boxed 45 curl -fsS --max-time 30 -H "Accept: application/vnd.github.raw" \
+        -o "$api_body" "https://api.github.com/repos/$SNAPSHOT_REPO/contents/$p/package.json?ref=$SNAPSHOT_BRANCH"; then
+        api_ver="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version)' "$api_body" 2>/dev/null)"
+      else
+        api_ver=""
+      fi
+      if [ "$local_ver" = "$api_ver" ]; then
+        ok "Q:snapshot:$p" "$local_ver 一致（raw 仍缓存 $remote_ver，GitHub API 已是新值）"
+      else
+        bad "Q:snapshot:$p" "本地 $local_ver ≠ 快照 $remote_ver${api_ver:+（API $api_ver）}（发版后没推快照）"
+      fi
     fi
   done
   if [ "$net_fail" -gt 0 ]; then
