@@ -79,3 +79,21 @@ wave 2 派 1 个 worker（契约门/文档，依赖 wave 1 落地），L0 收口
 
 `lanes/w1..w4/LANE.md`（改了什么 / 门读数 / 阴性控制 / 被删导出名 / 残留）。
 每 lane 都做了「改坏 ⇒ 红 ⇒ 还原 ⇒ 绿」的阴性控制，共 20 组（w1 9 / w2 3 / w3 4 / w4 4）。
+
+## 5. 发布与推送（2026-12-09，用户授权后执行）
+
+| 动作 | 读数 / 命令 |
+|---|---|
+| 提交 | `d8144d7` 代码+文档（48 文件 / +1778 −223）· `379810a` 版本文件 · `fdcb7f5` docs · `fad7b72` pi-auto 2.1.0 · `a004e35` 归档 4 个历史计划 |
+| tag | `pi-plugin-kit@0.2.0`、`pi-auto-unattended@2.1.0`、`pi-agent-handoff@0.4.0`、`pi-mailbox@0.7.1`、`pi-session-integrity@0.5.1`（已推 origin + ustc） |
+| 双推送 | `git-dual-push` ⇒ github `aa51bd4..fad7b72`、ustc `3b28571..fad7b72`；tags 同步 |
+| npm 发布 | kit 0.2.0 → 其余 4 个；`npm view` 复核全部可见（kit 轮询 8 次≈2.5 min 才更新，属 CDN 延迟） |
+| 公开快照 | `scripts/export-public-snapshot.sh` ⇒ **3.2 MB / 256 文件、扫描 0 命中**；`pi-plugins-src` HEAD `8d5d9ae → d1c052d`（`raw.githubusercontent.com` README http=200、manifest 内 kit 已是 0.2.0） |
+| 干净装验证 | `/tmp/pi-install-check` 装 4 个包：mailbox/auto 解析到 **kit 0.2.0 且 `mergeBatch` 是 function**；handoff/si 仍拿 0.1.0（只用旧叶子函数） |
+
+**版本口径**：pi-auto 由 2.0.0 → **2.1.0**（2.0.0 已于 12-08 发布，本批含 contract 收窄，按「行为变化」抬 minor）；
+kit 0.1.0 → 0.2.0（新增 `mergeBatch`）；handoff 0.3.0 → 0.4.0（inChildProcess 行为修正）；mailbox 0.7.0 → 0.7.1；
+si 0.5.0 → 0.5.1。`pi-reload-queue` 仍未发 npm（registry 记「未发布」），本批只有内部改动。
+
+**新增残留**：kit 0.2.0 与 handoff/si/write-guard/wechat 的 `0.1.0` 精确 pin 会在同一 install 里并存两份
+（纯函数、无状态 ⇒ 功能正确，装出来 `npm ls` 可见 dedupe）；下批统一对齐时再抬这些包的 patch。
