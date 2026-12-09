@@ -2,7 +2,7 @@
 /**
  * mailbox-send —— 给交互式 pi 会话投递一条「用户消息」（配合本仓 pi-mailbox，走 settings.packages 装载）。
  *
- * 为什么需要它：tmux 托管会话（boot-*）走 `~/.pi/boot-agents/nudge.sh` 的 send-keys；
+ * 为什么需要它：tmux 托管会话（`boot-*`）走外部 nudge 脚本的 send-keys；
  * 用户自己在终端里开的 pi 会话没有 tmux pane 可打，也没有 stdin 通道，只能靠插件信箱。
  *
  * 用法：

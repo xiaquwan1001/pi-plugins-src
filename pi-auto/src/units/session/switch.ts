@@ -33,7 +33,7 @@ export const IDLE_RESUME_TEXT =
 /**
  * `on` 的两支语义：
  *   - 会话**空闲** ⇒ 立即 `wake` 一轮（kind=idle，steer）。只置位 keepAlive 的话 agent 以为醒了、其实没人叫
- *     （y700：on 之后 reload 结束，会话停在 start 零事件）；
+ *     （实测：on 之后 reload 结束，会话停在 start 零事件）；
  *   - 回合**进行中** ⇒ 只置位，由这一轮的 settle 排程（wake 会插进正在跑的这一轮，没必要）。
  * 返回是否真的叫醒了（工具文案必须把这一支说清，否则 agent 判断不出「到底醒没醒」）。
  */

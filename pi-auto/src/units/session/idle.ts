@@ -80,7 +80,7 @@ export function errorNudgeText(
 		return (
 			`【pi-auto 轻推·网关断流 ${attempt}】上一轮因连接/网关错误结束${tail}。` +
 			"这类失败发生在服务端返回途中，**工具调用尚未执行** ⇒ 直接重发上一步（同一命令/同一次编辑）就是幂等的，不要重新规划、不要改方案。" +
-			"若连续两次仍断，先 `ustc-pool status` 看池是否全红，再决定等还是收工（`auto_switch({action:\"off\"})`）。"
+			"若连续两次仍断，先确认模型网关是否整池不可用，再决定等还是收工（`auto_switch({action:\"off\"})`）。"
 		);
 	}
 	return (

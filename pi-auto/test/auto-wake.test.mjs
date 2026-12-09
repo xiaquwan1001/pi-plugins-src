@@ -1,6 +1,6 @@
 // reload / 换会话之后的自唤醒（autowake lane，2026-12-08）。
 //
-// 现象依据（y700 已核实）：agent 调 `auto_switch on` 后调 `reload_runtime`（terminate: true ⇒ 本轮回合结束、
+// 现象依据（已核实）：agent 调 `auto_switch on` 后调 `reload_runtime`（terminate: true ⇒ 本轮回合结束、
 // 不会再有 settle），`session_start` 之后状态停在 `phase=start, keepAlive=true, idleDueAt=null` 且零事件——
 // 因为 `armIdle` 只在 settle 里调。这里钉住两件事：启动后必须重新排程（rearmAfterStart），
 // 以及 `auto_switch on` 在空闲会话里等于**立即叫醒**（否则 agent 判断不出「到底醒没醒」）。

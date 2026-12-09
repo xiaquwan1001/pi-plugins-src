@@ -38,8 +38,8 @@ export function switchBridgeHint(support: SupportFacts, config: HandoffConfig): 
 			`The installed pi-subagents ${support.version ?? "(unknown version)"} predates the \`sessionSwitch\` config option ` +
 			"(nicobailon/pi-subagents#3383, shipped upstream in 7db673d4). That copy always shows the switch select and the " +
 			"select has no timeout, so an unattended handoff with background subagents waits until someone answers it. Fix: " +
-			"pin a checkout of 7db673d4 or newer in `settings.json` `packages` instead of `npm:pi-subagents` (on this machine " +
-			"the source worktree is `~/work/pi-subagents-7db673d4`, installed with `npm install --omit=dev`), then set " +
+			"pin a checkout of 7db673d4 or newer in `settings.json` `packages` instead of `npm:pi-subagents` " +
+			"(installed with `npm install --omit=dev`), then set " +
 			"`promptTimeoutMs` in its config. pi-agent-handoff no longer patches that install."
 		);
 	}

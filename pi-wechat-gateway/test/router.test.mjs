@@ -16,7 +16,7 @@ import {
 import { slugFor } from "../src/slug.ts";
 
 test("出站统一带 [slug] 前缀，引用路由才有依据", () => {
-	assert.equal(formatOutbound("lobcorp", "构建好了"), "[lobcorp] 构建好了");
+	assert.equal(formatOutbound("demo", "构建好了"), "[demo] 构建好了");
 });
 
 test("slugFromQuote：取最后一个合法 [slug]", () => {
@@ -63,10 +63,10 @@ test("mergeDigest / priorityOf", () => {
 
 test("slugFor 与 pi-auto 同一份算法（跨包契约，逐字对拍）", async (t) => {
 	const home = (await import("node:os")).homedir();
-	const vectors = [home, "/tmp/lobcorp-remake-rs", "/tmp/a/b", "/tmp/中文 目录", "/tmp/a.b@c"];
+	const vectors = [home, "/tmp/demo-repo", "/tmp/a/b", "/tmp/中文 目录", "/tmp/a.b@c"];
 	// 固定向量：算法本身的期望值（GW 侧单独断言，别只想靠对拍）
 	assert.equal(slugFor(home), "home");
-	assert.equal(slugFor("/tmp/lobcorp-remake-rs"), "tmp-lobcorp-remake-rs");
+	assert.equal(slugFor("/tmp/demo-repo"), "tmp-demo-repo");
 	assert.equal(slugFor("/tmp/a/b"), "tmp-a-b", "多层目录不能只取 basename");
 	assert.equal(slugFor("/tmp/a.b@c"), "tmp-a-b-c");
 

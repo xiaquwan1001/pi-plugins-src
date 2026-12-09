@@ -32,11 +32,11 @@
 ## 装上
 
 ```bash
-# 本机按路径装（settings.json 的 packages）
-../../pi-plugins/context-meter
-# 或从 npm 装
-npm:pi-context-readout     # 注意：`pi-context-meter` / `pi-context-usage` 两个包名已被别人占用，故取名 readout
+pi install npm:pi-context-readout
+# 或让 ~/.pi/agent/settings.json 的 packages 指向本目录（绝对路径）
 ```
+
+包名说明：`pi-context-meter` / `pi-context-usage` 已被别人占用在 npm 上，故取名 `readout`。
 
 装完 `/reload` 或开新会话生效。
 

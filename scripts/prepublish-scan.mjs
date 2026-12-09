@@ -12,7 +12,7 @@
  * 用法：
  *   node scripts/prepublish-scan.mjs [--json] [--strict] [<包目录>...]
  *   node scripts/prepublish-scan.mjs --help
- * 默认包目录 = 4 个待发包：pi-wechat-gateway pi-mailbox pi-session-integrity pi-auto。
+ * 默认包目录 = 根 package.json 的 `workspaces`（全部 12 个包；发版面 = 全部 workspace，缺一个就等于漏检）。
  * 输出 `包: 文件: 行: 命中模式`（行 0 = 文件级/清单级命中），block 数非 0 ⇒ exit 1。
  */
 import { execFileSync } from 'node:child_process'
@@ -21,15 +21,24 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const DEFAULT_DIRS = ['pi-wechat-gateway', 'pi-mailbox', 'pi-session-integrity', 'pi-auto']
-
-// 只扫这 4 个包是**默认**，仓库里别的包同样可以直接传参扫。
+// 默认集合从 workspaces 现读：新增 workspace 自动进扫描面（写死清单一定会漏掉下一个包）。
+const DEFAULT_DIRS = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
+    return Array.isArray(pkg.workspaces) && pkg.workspaces.length > 0 ? pkg.workspaces : []
+  } catch {
+    return []
+  }
+})()
 const BLOCK_RULES = [
   { id: 'home-abs', re: /\/home\/(?!<)[A-Za-z0-9._-]+/i, note: '本机家目录绝对路径' },
   { id: 'root', re: /\/root\//, note: 'root 家目录' },
   { id: 'users-abs', re: /\/Users\/(?!<)[A-Za-z0-9._-]+/, note: 'macOS 家目录绝对路径' },
   // 只认 `~/pi-plugins` 这种本机写法：`https://github.com/<owner>/pi-plugins` 是公开仓库地址，不算隐私。
   { id: 'repo-abs', re: /~\/pi-plugins/, note: '本机 monorepo 路径' },
+  // 本机私活目录（检出/worktree/外部项目）：`~/work/<repo>`、`~/<name>-suite`。
+  { id: 'work-path', re: /~\/work\//, note: '本机 work 目录' },
+  { id: 'x-suite', re: /~\/[A-Za-z0-9._-]+-suite\b/, note: '外部项目家目录路径' },
   // `.pi/plans/<slug>/` 才指内部计划；裸 `.pi/plans` 是产品识别的交接指针目录名（pi-auto BRIEF_POINTER_CANDIDATES）。
   { id: 'plans', re: /\.pi\/plans\//, note: '内部计划目录' },
   { id: 'sessions-md', re: /sessions[^\s/]*\.md/i, note: '会话记录文件' },

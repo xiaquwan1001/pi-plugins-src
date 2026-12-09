@@ -754,7 +754,7 @@ async function checkAutoRehydrate() {
 		};
 
 		// ① 跨实例回灌（`resume`/`fork`/`reload`/`new` 才是 rearmAfterStart 的场景）：2026-12-08 起
-		// `session_start` 必须重新排程（修 y700「on+reload 后不动」）⇒ 本夹具（keepAlive=true、无等待件）的
+		// `session_start` 必须重新排程（修「on+reload 后不动」）⇒ 本夹具（keepAlive=true、无等待件）的
 		// **正确结果是 phase=idle-wait**。判据跟着语义走：不许放宽成 `phase !== "start"` —— 去掉那次
 		// armIdle 时必须变红。
 		const resumed = await runStart("resume");
