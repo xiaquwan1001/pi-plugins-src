@@ -131,7 +131,7 @@ pi-wechat-gateway install | uninstall | run | help
                    微信（[slug] 前缀）
                         │  用户回复：引用 or @slug
                         ▼
-           路由：引用文本里的 [slug] > @slug > 最近一条 requiresReply > hub
+           路由：引用文本里的 [slug] > @slug > 最近一条 requiresReply > 兜底桶（默认 inbox）
                         │
                         ▼
      ~/.pi/wechat/inbox-queue/<slug>/<ts>-<seq>.json → wechat_pull / 任何读文件的程序
@@ -246,7 +246,7 @@ pi-wechat-gateway install | uninstall
 
 - 现象：`loadConfig()` 在**没设任何变量**时给出 `throttleMs=0`、`pollTimeoutMs=0`、`requireReplyTtlMs=0`。
 - 影响：出站节流失效；长轮询没有客户端超时（连接挂了只能靠服务端）；最要命的是
-  `requireReplyTtlMs=0` 让 `pendingFresh` 恒为 null —— **不引用、不带 `@slug` 的回复永远落 hub**，
+  `requireReplyTtlMs=0` 让 `pendingFresh` 恒为 null —— **不引用、不带 `@slug` 的回复永远落兜底桶**，
   看起来就像「回了没反应」。
 - 根因：`Number(process.env[name] ?? "")` 对空串给 0，`0` 又是合法值，于是把「没设」当「设成 0」。
 - 修复：空串/未设 → 用默认值；显式 `0` 仍然生效（当时靠 `PI_WECHAT_INBOX_TTL_MS=0` 举例，该变量随 mailbox 模式一起删了）。
@@ -276,5 +276,5 @@ pi-wechat-gateway install | uninstall
 
 - ~~扫码登录子命令~~ 已有（`login` / `login-status` / `login-code`）；
 - 图片/文件入站（出站媒体走官方 `send.js`，但本条链路目前只处理文本）；
-- hub 会话（无主消息落到 `hub` slug，等 P2b 建一个专属会话）；
+- 兜底桶会话（无主消息落到 `PI_WECHAT_HUB_SLUG`，默认 `inbox`；给它建一个专属会话要自己加）；
 - 多账号（一个账号足够覆盖「单通道多会话」的需求）。

@@ -128,9 +128,27 @@ def self_session_files():
     return skip
 
 
+# 历史家目录变体：本机账户换过一次家目录（<user> → <user>1001），老会话里的 cwd 仍是旧前缀。
+# 只用来**筛会话文件**（本机 SSOT 生成物），不写进任何文档正文；想让生成物指到别处就设这个环境变量。
+LEGACY_HOMES = [h for h in (os.environ.get("PI_LEGACY_HOMES") or "/home/xuqianhui1001").split(":") if h]
+# 文档文案里列旧家目录用（带尾斜杠，与路径前缀同形）。
+LEGACY_HOME_LABEL = "、".join(f"`{h.rstrip('/')}/`" for h in LEGACY_HOMES)
+
+
+def legacy_variants(path):
+    """把当前家目录下的路径映射成同样多的旧家目录变体（不是家目录下的路径原样返回空）。"""
+    out = []
+    for old in LEGACY_HOMES:
+        # 只换前两段（/home/<user>），保留后面的相对部分
+        cur = "/".join(HOME.split("/")[:3])
+        if path.startswith(cur + "/"):
+            out.append(old.rstrip("/") + path[len(cur):])
+    return out
+
+
 def path_patterns(r):
     """一个项目在会话里可能出现的路径写法：入口实路径 + registry 里登记的原位 legacy 路径，
-    每种再补一份 /home/xuqianhui1001/ 旧家目录变体（老会话全是这个前缀）。"""
+    每种再补一份旧家目录变体（LEGACY_HOMES，老会话全是那个前缀）。"""
     bases = [r["abspath"]]
     legacy = (r.get("legacy") or "").strip()
     if legacy and legacy not in ("-", "无"):
@@ -140,8 +158,7 @@ def path_patterns(r):
         if not b:
             continue
         pats.add(b)
-        if b.startswith("/home/xuqianhui/"):
-            pats.add("/home/xuqianhui1001/" + b[len("/home/xuqianhui/"):])
+        pats.update(legacy_variants(b))
     return pats
 
 
@@ -406,8 +423,21 @@ def adopt_sessions(targets, write=True):
 
 
 # ---------------------------------------------------------------- readme
+# 裸私活项目名（不是 `PI_HUB_*` 环境变量/契约变量）：公开文档里一律叫「the hub project」。
+# 与 scripts/private-patterns.mjs 的 generalize 表同口径（那边管快照通用化，这里管生成物）。
+PRIVATE_PROJECT_NAMES = [
+    (re.compile(r"\bpi-hub\b(?![_\w.-])"), "the hub project"),
+]
+
+
+def neutralize(text):
+    for pat, to in PRIVATE_PROJECT_NAMES:
+        text = pat.sub(to, text)
+    return text
+
+
 def md_cell(s):
-    return s.replace("|", "／")
+    return neutralize(s.replace("|", "／"))
 
 
 def origin_key(s):
@@ -482,6 +512,9 @@ def render_load_order():
 def build_readme(rows):
     L = []
     L.append("# 本机 pi 插件 / 扩展 统一入口")
+    L.append("")
+    L.append("> 本机生成物（由 `build.py` 按 `registry.tsv` + 会话库拼出）——改内容请改 registry，别改本文件；"
+             "公开面由 `scripts/export-public-snapshot.sh` 重新生成（它不沿用本文件）。")
     L.append("")
     L.append("自己和深度改过的 [pi](https://pi.dev) 插件/扩展的**唯一物理位置**就在这里；"
              "老路径（`~/pi-*`、`~/.pi/agent/extensions/*`、`~/.pi/boot-agents`）全部保留为软链，"
@@ -587,7 +620,8 @@ def build_readme(rows):
     L.append("")
     L.append("## 相关会话")
     L.append("")
-    L.append("- 相关性判定：会话正文里出现该项目的**入口路径**或 registry `legacy` 列的原位路径（含 `/home/xuqianhui1001/` 旧家目录变体）≥2 次")
+    L.append(f"- 相关性判定：会话正文里出现该项目的**入口路径**或 registry `legacy` 列的原位路径"
+             f"（含 {LEGACY_HOME_LABEL} 旧家目录变体）≥2 次")
     L.append("- 换新机/搬迁前的老会话靠 legacy 路径才认得出来：新增项目时 `legacy` 列旧路径要填准")
     L.append("- 收藏清单与文档对账：`sessions.md` 列出的都是已物理收藏的（含本期没进项目 top-8 的那批）；"
              "末尾带 `⤬未收藏` 的是夜间 runner / 子代理转写件，只列表不搬")

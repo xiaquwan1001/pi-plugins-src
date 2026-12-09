@@ -227,13 +227,20 @@ export default function (pi: ExtensionAPI) {
 			// `replay` 只可能是 `agent_settled` 那次自动派发（它发的就是裸 `/handoff-new`）：`via` 因此三分。
 			const via = replay ? "auto" : "command";
 			const text = typed || attempt?.brief || "";
-			// 每一条出口都落一条审计：事后要能回答「谁派发的、被哪条判据挡下的」，而不是只有 TUI 里一闪而过的 notify。
+			// 换手成功后宿主把这条 ctx 判死（`ExtensionRunner.assertActive`：再读 `cwd`/`sessionManager`/`ui` 就抛
+			// "This extension ctx is stale after session replacement"，TUI 里显示成一条 command error）。而
+			// `swapped`、`switch-cancelled`、`timeout` 这些出口全都排在 `ctx.newSession()` 之后 ⇒ 入口先快照成普通值，
+			// 出口只碰快照（`ui` 也一起取好引用：换手后连 `ctx.ui` 这个属性都读不得）。
+			const cwd = ctx.cwd;
 			const sessionId = ctx.sessionManager.getSessionId();
+			const mode = ctx.mode;
+			const ui = ctx.ui;
+			// 每一条出口都落一条审计：事后要能回答「谁派发的、被哪条判据挡下的」，而不是只有 TUI 里一闪而过的 notify。
 			const log = (event: Omit<HandoffAuditEvent, "via">) =>
-				appendHandoffAudit(STATE_DIR, { via, cwd: ctx.cwd, sessionId, replay, ...event });
+				appendHandoffAudit(STATE_DIR, { via, cwd, sessionId, replay, ...event });
 			const refuse = (reason: string, message: string, extra: { briefBytes?: number } = {}) => {
 				log({ event: "refuse", reason, briefBytes: extra.briefBytes });
-				ctx.ui.notify(message, "error");
+				ui.notify(message, "error");
 			};
 			if (!text) {
 				refuse(
@@ -258,18 +265,18 @@ export default function (pi: ExtensionAPI) {
 				);
 				return;
 			}
-			if (!replay && Date.now() - lastHandoff.clock(ctx.cwd) < DEBOUNCE_MS) {
+			if (!replay && Date.now() - lastHandoff.clock(cwd) < DEBOUNCE_MS) {
 				refuse("debounce", `Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`, { briefBytes });
 				return;
 			}
 			// 同一会话已经交接过 ⇒ 换会话不解决任何问题。`replay` 是 tool 自己派发的裸 `/handoff-new`：
 			// 那一次派发就是 tool 刚记下 brief 的那次交接，不受这条（也不受去抖）限制。
-			if (!replay && lastHandoff.sameSessionAt(ctx.cwd, sessionId) !== undefined) {
+			if (!replay && lastHandoff.sameSessionAt(cwd, sessionId) !== undefined) {
 				refuse("same-session", SAME_SESSION_REFUSAL, { briefBytes });
 				return;
 			}
-			if (ctx.mode !== "tui") {
-				refuse("not-tui", `Session replacement is TUI-only (current mode=${ctx.mode})`, { briefBytes });
+			if (mode !== "tui") {
+				refuse("not-tui", `Session replacement is TUI-only (current mode=${mode})`, { briefBytes });
 				return;
 			}
 			// Snapshot before clearing: a cancelled or failing swap must put the brief, this run's handoff
@@ -279,13 +286,13 @@ export default function (pi: ExtensionAPI) {
 			// stamped it when the brief was recorded, which is earlier than this point — and taking it *before*
 			// the bounded wait below is what lets a timeout roll back to that same attempt.
 			const goal = attempt?.goal;
-			const previousHandoff = attempt?.debounceBefore ?? lastHandoff.snapshot(ctx.cwd);
+			const previousHandoff = attempt?.debounceBefore ?? lastHandoff.snapshot(cwd);
 			const rollback = () => {
 				pending = attempt;
 				usedThisRun = false;
 				// 回滚也要落到磁盘上：否则新实例（或下次读回）看见的还是「刚换过会话」，重试要白等 15 s。
 				// `fromSessionId` 一起还原：只还原 `at` 会把**本会话**写成「已经交接过」，撞上同一会话窗。
-				lastHandoff.stamp(previousHandoff.at, previousHandoff.fromSessionId, ctx.cwd);
+				lastHandoff.stamp(previousHandoff.at, previousHandoff.fromSessionId, cwd);
 			};
 
 			/**
@@ -312,7 +319,7 @@ export default function (pi: ExtensionAPI) {
 
 			const parentSession = ctx.sessionManager.getSessionFile();
 			pending = undefined;
-			lastHandoff.stamp(Date.now(), ctx.sessionManager.getSessionId(), ctx.cwd);
+			lastHandoff.stamp(Date.now(), sessionId, cwd);
 			const kickoff = buildKickoff(text, goal);
 
 			let replacementSessionId: string | null = null;
@@ -334,7 +341,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				rollback();
 				log({ event: "refuse", reason: "error", briefBytes, error: String(error) });
-				ctx.ui.notify(
+				ui.notify(
 					`Handoff failed (${error instanceof Error ? error.message : String(error)}); the brief, this run's handoff budget and the 15 s debounce clock are restored, so it can be retried right away (run /handoff-new again)`,
 					"error",
 				);

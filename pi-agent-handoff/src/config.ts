@@ -85,14 +85,21 @@ function inAutoMode(): boolean {
 }
 
 /**
- * The boot markers pi-auto's runner injects; same source as `pi-auto/src/contract/paths.ts:isBootSession`.
- * Any of them means an orchestrator launched this session, so nobody is at the TUI even when
- * `PI_AUTO_HANDOFF` was never set (`auto_switch handoff` does not set it).
+ * 无人值守会话的 boot 标记（读侧白名单）。`PI_HUB_BOOT=1` 是唯一有生产者的一个：hub 开机拉起子进程时设它。
+ * 其余四个是历史读侧兼容名（无生产者，留给仍在设它们的旧启动器/旧会话）；认它们不会误伤，
+ * 因为「被自动化拉起」的结论对这几个变量都成立。任何一个命中 ⇒ 没人坐在 TUI 前，
+ * 即使 `PI_AUTO_HANDOFF` 从未设置（`auto_switch handoff` 不设它）。
  */
-const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"] as const;
+const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"] as const;
+
+/** `PI_HUB_BOOT` 是开关位（只认 `"1"`）；其余四个历史名按「非空即真」——它们的值本身就是 id/路径。 */
+function isBootMarker(name: (typeof BOOT_ENV)[number], value: string | undefined): boolean {
+	const text = value?.trim();
+	return name === "PI_HUB_BOOT" ? text === "1" : Boolean(text);
+}
 
 export function isBootSession(env: NodeJS.ProcessEnv = process.env): boolean {
-	return BOOT_ENV.some((name) => Boolean(env[name]?.trim()));
+	return BOOT_ENV.some((name) => isBootMarker(name, env[name]));
 }
 
 /** Nobody is at the TUI: pi-auto's own handoff mode, or a boot-marked (orchestrator-launched) session. */

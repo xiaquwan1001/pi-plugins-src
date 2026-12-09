@@ -31,7 +31,7 @@ export interface SettledEvent {
 
 /**
  * 换手确认的轮询窗口（毫秒）：`newSession` 会在几帧内跑完 `session_shutdown` + `session_start`。
- * 必须大于第三方 session-switch 的 `promptTimeoutMs`（本机 5000）：有后台工作时它要等满 5s 才判定换手，
+ * 必须大于第三方 session-switch 的 `promptTimeoutMs`（第三方默认 5 s 量级）：有后台工作时它要等满 5s 才判定换手，
  * 窗口比它短就会把合法交接误判成「没换手」。15s 只是失败判定的上界，轮询一落盘 150ms 内就能确认。
  */
 const DEFAULT_SWAP_CONFIRM_MS = 15_000;

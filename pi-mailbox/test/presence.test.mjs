@@ -549,3 +549,42 @@ test("名册清扫：60s 节流（每 4s 的 tick 不会每次都扫目录），
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// boot 标记（contract.md §2 presence 表）：`PI_HUB_BOOT=1` 是唯一有生产者的 boot 标记，
+// `bootSession` 落固定名 `hub-boot`；显式 `PI_BOOT_SESSION_ID`（历史读侧兼容名）优先于它。
+test("boot 标记：PI_HUB_BOOT=1 ⇒ boot:true + bootSession='hub-boot'；PI_BOOT_SESSION_ID 优先；都没有 ⇒ false/null", async () => {
+	const saved = { hub: process.env.PI_HUB_BOOT, sid: process.env.PI_BOOT_SESSION_ID };
+	const restore = () => {
+		if (saved.hub === undefined) delete process.env.PI_HUB_BOOT;
+		else process.env.PI_HUB_BOOT = saved.hub;
+		if (saved.sid === undefined) delete process.env.PI_BOOT_SESSION_ID;
+		else process.env.PI_BOOT_SESSION_ID = saved.sid;
+	};
+	delete process.env.PI_HUB_BOOT;
+	delete process.env.PI_BOOT_SESSION_ID;
+	try {
+		const plain = await boot({ mode: "tui", hasUI: true });
+		const entry = JSON.parse(readFileSync(plain.presence, "utf8"));
+		assert.equal(entry.boot, false, "没有 boot 标记 ⇒ boot:false");
+		assert.equal(entry.bootSession, null, "没有 boot 标记 ⇒ bootSession:null");
+		plain.handlers.session_shutdown();
+		rmSync(plain.home, { recursive: true, force: true });
+
+		process.env.PI_HUB_BOOT = "1";
+		const hub = await boot({ mode: "tui", hasUI: true });
+		const hubEntry = JSON.parse(readFileSync(hub.presence, "utf8"));
+		assert.equal(hubEntry.boot, true, "PI_HUB_BOOT=1 ⇒ boot:true");
+		assert.equal(hubEntry.bootSession, "hub-boot", "PI_HUB_BOOT=1 没有 id ⇒ 固定名 hub-boot");
+		hub.handlers.session_shutdown();
+		rmSync(hub.home, { recursive: true, force: true });
+
+		process.env.PI_BOOT_SESSION_ID = "sess-explicit-1";
+		const explicit = await boot({ mode: "tui", hasUI: true });
+		const explicitEntry = JSON.parse(readFileSync(explicit.presence, "utf8"));
+		assert.equal(explicitEntry.bootSession, "sess-explicit-1", "显式 id 优先于 hub-boot");
+		explicit.handlers.session_shutdown();
+		rmSync(explicit.home, { recursive: true, force: true });
+	} finally {
+		restore();
+	}
+});

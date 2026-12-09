@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { GatewayConfig } from "./config.ts";
-import { gwPaths } from "./config.ts";
+import { gwPaths, legacyPluginDir } from "./config.ts";
 import { deliverInbound } from "./deliver.ts";
 import { ensureDirs, listOutbox, claim, finish, readItem, type OutboxItem } from "./queue.ts";
 import { cursorBelongsToBot, importContextTokens, importCursor, type LegacyCursor, type LegacyTokens } from "./migrate.ts";
@@ -92,7 +92,7 @@ export function quoteOf(msg: WeixinMsg): string | null {
 
 /** 首次启动（网关自己的 state 为空）时，从旧插件平移游标与 context token，避免重放/首条发不出去。 */
 function loadLegacyState(): { syncBuf: string; contextTokens: Record<string, string> } {
-	const legacyDir = process.env.PI_WECHAT_LEGACY_DIR?.trim() || path.join(process.env.HOME ?? "", ".pi", "agent", "wechat-assistant");
+	const legacyDir = legacyPluginDir();
 	const read = <T>(name: string): T | null => {
 		try {
 			return JSON.parse(fs.readFileSync(path.join(legacyDir, name), "utf8")) as T;

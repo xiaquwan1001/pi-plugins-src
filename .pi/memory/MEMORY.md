@@ -11,3 +11,7 @@
 **settings.json 已改指新路径**：`../../pi-plugins/pi-agent-handoff`、`../../pi-plugins/pi-extras/packages/model-speed`、`../../pi-plugins/pi-wechat-assistant-src`，以及 `subagents.defaultSubagentOnlyExtensions` 的绝对路径。
 
 **验收口径**：`pi list` 能解析全部 packages；`pi -p --no-session "..."` 回 `SMOKE-OK`（扩展全加载）；`pi-plugins doctor`+`legacy` 全绿；四个自研仓 `npm test`/`npm run smoke` 过（loop-core 16、agent-handoff 18、file-write-guard 44、extras 22 checks）。
+
+**本机 SSOT 边界（2026-12-09 A3-04/05）**：根 `README.md`/`sessions.md`/`registry.tsv` 与 `.pi/memory`、`.pi/plans`、`archive/` 是**本机数据，只进私有仓** —— 公开面由 `scripts/export-public-snapshot.sh` 剔除（后两者）或重新生成（README）。
+所以**不要为了「脱敏」手改生成物**：`README.md`/`sessions.md` 由 `build.py` 按 registry 生成，手改会直接破坏 `build.py --check`（rc=1 漂移）与 SSOT；要改内容改 `registry.tsv` 再 `pi-plugins refresh`。
+同理，`docs/demo.png` 这类「渲染成像素的本机数据」由 `.pi/bin/demo-shots.sh` 在消毒环境（`HOME=/tmp/pi-demo-home` + 只装本包的 agentDir）重渲染，而不是 P 图。

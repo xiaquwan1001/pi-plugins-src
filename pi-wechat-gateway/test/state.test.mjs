@@ -9,16 +9,17 @@ import { botOfCursor, cursorBelongsToBot } from "../src/migrate.ts";
 import { resolveState } from "../src/gateway.ts";
 import { gwPaths } from "../src/config.ts";
 
-// 2026-12-04 实测的两条 buf（base64 解出来带 bot 账号）
-const OLD_BUF = "ChAIAhCYkPP6nDQYq9ax1Jw0Ejo1NDEzNWQzMDkzYTRAaW0uYm90OjA2MDAwMDVkNGI4NWQ5OTczNmIyOTNiMmZmMmE3ZTY5NzU4MTIy";
-// 新 bot 的 buf 按实测结构手工构造（同样是 base64 proto，正文里带账号）
-const NEW_BUF = Buffer.from("\n\x10\x08\x02\x10\x83\xb1\xc4\x87\xa44\x18\xcf\xb0\xc4\x87\xa44\x12:12653dfa9556@im.bot:0600005d4b85d99736b293b2ff2a7e69758122", "binary").toString("base64");
-const OLD_BOT = "54135d3093a4@im.bot";
-const NEW_BOT = "12653dfa9556@im.bot";
+// 按线上结构复刻的假样本：两条 base64 的 proto buf，正文里各带一个 12 hex 的 bot 账号（不是真账号）
+const OLD_BUF =
+	"ChAIAhCDscSHpDQYz7DEh6Q0EjpkZWFkYmVlZjAwMDFAaW0uYm90OjA2MDAwMDVkNGI4NWQ5OTczNmIyOTNiMmZmMmE3ZTY5NzU4MTIy";
+const NEW_BUF =
+	"ChAIAhCDscSHpDQYz7DEh6Q0EjpmZWUxZGVhZDAwMDJAaW0uYm90OjA2MDAwMDlhMWM3ZjNlNWIwZDg0YzZhMTllMmY1YjdjM2Q4MDQxMjI=";
+const OLD_BOT = "deadbeef0001@im.bot";
+const NEW_BOT = "fee1dead0002@im.bot";
 
 test("botOfCursor：从 base64 游标里认出 bot 账号", () => {
-	assert.equal(botOfCursor(OLD_BUF), "54135d3093a4");
-	assert.equal(botOfCursor(NEW_BUF), "12653dfa9556");
+	assert.equal(botOfCursor(OLD_BUF), "deadbeef0001");
+	assert.equal(botOfCursor(NEW_BUF), "fee1dead0002");
 	assert.equal(botOfCursor("not-a-cursor"), null);
 });
 

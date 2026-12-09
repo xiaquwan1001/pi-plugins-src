@@ -35,8 +35,7 @@ docs/
 
 ## 为什么不能直接接管内置 `/reload`
 
-已核对本机 pi 1.8.0（`~/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent`，
-与仓内 `node_modules` 同版本）：
+已核对 pi 1.8.0（与仓内 `node_modules` 同版本）。**下面引用的行号都对应 1.8.0，换宿主版本需重核**：
 
 1. **内置 `/reload` 抢在扩展检查之前，而且硬编码**：
    `dist/modes/interactive/interactive-mode.js:2836` 的 `if (text === "/reload") { this.editor.setText(""); await this.handleReloadCommand(); return; }`
@@ -86,7 +85,7 @@ docs/
 
 ## 与 pi-auto 的 `agent_settled` 注入共存
 
-本机同时装着 `pi-auto`（会在 settle 后注入唤醒消息）。两者都在 `agent_settled` 里发消息，**不依赖执行顺序**：
+同一会话里通常还装着 `pi-auto`（会在 settle 后注入唤醒消息）。两者都在 `agent_settled` 里发消息，**不依赖执行顺序**：
 
 - 由于 settled 期间发出的 prompt 一律被推迟到所有 handler 结束后执行（同一 `_deferredSettledActions` 队列），
   谁先谁后都跑得完。

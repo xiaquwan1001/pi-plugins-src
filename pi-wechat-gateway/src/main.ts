@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { gwPaths, loadConfig, retiredDeliveryNotice } from "./config.ts";
+import { gwPaths, legacyPluginDir, loadConfig, retiredDeliveryNotice } from "./config.ts";
 import { ensureDirs, writeOutbox } from "./queue.ts";
 import { readLogin, sendVerifyCode, startLogin } from "./login.ts";
 import { drainOutbox, realDeps, runGateway, type GatewayDeps } from "./gateway.ts";
@@ -415,7 +415,7 @@ async function logoutCommand(cfg: ReturnType<typeof loadConfig>, rest: string[])
 	if (res.removed.length) console.log(`已删除：${res.removed.join("、")}`);
 	if (!hadOwn) console.log("状态目录里本来没有凭据文件（当前生效的是旧插件那份，已被墓碑挡住，不会再用）。");
 	console.log(`墓碑：${res.marker}`);
-	console.log(`旧插件凭据仍在原处但已被墓碑挡住：${path.join(os.homedir(), ".pi", "agent", "wechat-assistant", "credentials.json")}`);
+	console.log(`旧插件凭据仍在原处但已被墓碑挡住：${path.join(legacyPluginDir(), "credentials.json")}`);
 	console.log("重新配对：pi-wechat-gateway login");
 	return EXIT_OK;
 }

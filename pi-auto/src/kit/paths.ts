@@ -8,6 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
 	DEFAULT_LOG_MAX_BYTES,
@@ -89,6 +90,21 @@ export function formatLocal(d: Date): string {
  */
 const AUDIT_MAX_BYTES = DEFAULT_LOG_MAX_BYTES;
 
+/**
+ * 审计值的家目录归约：`$HOME` 前缀 → `~`（`cwd` / `command` / `log` 这类字段是绝对路径，贴日志到 issue 或
+ * 公开面时不该带本机家目录）；带 `$HOME` 前缀的字符串递归归约，其余（相对路径、`<home>` 外路径、数字等）原样。
+ */
+function tildeHome(value: unknown, home: string): unknown {
+	if (typeof value === "string") {
+		return value === home || value.startsWith(`${home}${path.sep}`) ? `~${value.slice(home.length)}` : value;
+	}
+	if (Array.isArray(value)) return value.map((item) => tildeHome(item, home));
+	if (value && typeof value === "object") {
+		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, tildeHome(item, home)]));
+	}
+	return value;
+}
+
 /** 只追加的审计旁路：任何读者都不依赖它，写失败也绝不影响会话。 */
 export function audit(fields: Record<string, unknown>): void {
 	try {
@@ -96,7 +112,10 @@ export function audit(fields: Record<string, unknown>): void {
 		const file = path.join(autoRoot(), "audit.log");
 		// 超 2 MiB 先 rename 成 `.1` 再追加（轮转口径在 kit 里，与其它插件同一实现）。
 		rotateLog(file, AUDIT_MAX_BYTES);
-		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...fields })}\n`);
+		// `agentDir()` 与家目录同口径（`HOME` 优先，没设回 `os.homedir()`）—— 与 kit 的 `agentDir()` 一致。
+		const home = process.env.HOME?.trim() || os.homedir();
+		const redacted = tildeHome(fields, home) as Record<string, unknown>;
+		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...redacted })}\n`);
 	} catch {
 		/* 审计失败不影响会话 */
 	}

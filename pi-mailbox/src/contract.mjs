@@ -95,10 +95,15 @@ export function writePresenceFile(pid, payload, root = mailboxRoot()) {
 	return file;
 }
 
+/** 投递件幂等键 `id` 的长度上限（读方按同一口径判，见 `pi-mailbox/src/delivery.ts` 的 `MESSAGE_ID_MAX`）。 */
+export const MESSAGE_ID_MAX = 128;
+
 /**
  * 写一条投递件到 `<root>/inbox/<pid>/<ms>-<rand>.json`；返回落盘路径。
  * 原子写：读方 4s 轮询按 `*.json` 扫，半截文件会被扣成 `.bad`。
  * 字段表（`contract.md` §3）见 `contract.d.mts` 的 `OutboxMessage`。
+ * `id` 是**可选**的幂等键：给了读方就按它去重，不给就完全维持老行为（写方不升级也能用）。
+ * 超长/非字符串/空白一律当没写（不阻断投递：去重能力丢了比消息投不出去轻）。
  * @param {import("./contract.d.mts").OutboxMessage & { pid: number, text: string }} message
  * @returns {string}
  */
@@ -112,6 +117,8 @@ export function writeMessage(message) {
 		from: message.from ?? "unknown",
 		ts: new Date(now).toISOString(),
 	};
+	const id = typeof message.id === "string" ? message.id.trim() : "";
+	if (id && id.length <= MESSAGE_ID_MAX) payload.id = id;
 	if (message.deliverAs) payload.deliverAs = message.deliverAs;
 	if (message.expiresAt) payload.expiresAt = message.expiresAt;
 	// 附件路径引用（契约 §2）：只写 `{path,mimeType?,name?}`，不传二进制、不复制字节。

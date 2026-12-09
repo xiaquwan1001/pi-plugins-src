@@ -20,8 +20,8 @@
  * 边界：
  *   - 只在有 UI 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
  *   - 子代理进程默认不加载 ambient 扩展，因此天然收不到外部消息。
- *   - 自动化托管会话（tmux 里的 `boot-*`）照样留名册（标 `boot: true`），但发送方默认跳过它们
- *     （那些会话走 `nudge.sh` 的 tmux 通道，避免同一句话投递两次）。
+ *   - 自动化托管会话（被启动器拉起的 `boot-*` 会话）照样留名册（标 `boot: true`），但发送方默认跳过它们
+ *     （那些会话走启动器自己的 tmux 通道，避免同一句话投递两次）。
  *   - 任何异常都吞掉并写 `mailbox/logs/error.log`：绝不因为信箱坏了影响会话本身。
  *
  * 文件布局（2026-12-07 审计 §2.4 从单文件 780 行拆出来）：
@@ -135,9 +135,15 @@ function writePresence(pi: ExtensionAPI): void {
 			cwd: ctx.sessionManager.getCwd() || ctx.cwd,
 			name: pi.getSessionName() ?? null,
 			mode: ctx.mode,
-			// 自动化托管会话的判据（wrapup/watchdog 用的同一批环境变量）
-			boot: Boolean(process.env.PI_BOOT_SESSION_ID || process.env.PI_GUARD_DIR || process.env.PI_RUN_DIR),
-			bootSession: process.env.PI_BOOT_SESSION_ID ?? null,
+			// 自动化托管会话的判据：`PI_HUB_BOOT=1`（hub 开机拉起子进程的标记）+ 三个历史读侧兼容名
+			boot: Boolean(
+				process.env.PI_BOOT_SESSION_ID ||
+					process.env.PI_GUARD_DIR ||
+					process.env.PI_RUN_DIR ||
+					process.env.PI_HUB_BOOT === "1",
+			),
+			// `bootSession` 是「这个会话叫什么」：显式 id 优先；只有 hub 开关位时用固定名 `hub-boot`（不认识就给 null）
+			bootSession: process.env.PI_BOOT_SESSION_ID ?? (process.env.PI_HUB_BOOT === "1" ? "hub-boot" : null),
 			tmux: Boolean(process.env.TMUX),
 			busy: !ctx.isIdle(),
 			delivered: state.delivered,
@@ -234,7 +240,9 @@ export default function (pi: ExtensionAPI) {
 		writePresence(pi);
 	});
 
-	pi.on("session_shutdown", () => teardown("shutdown"));
+	// 透传宿主给的原因（`reload` / `quit` / `new` / `fork`…）：恒写 "shutdown" 会让 teardown.log
+	// 分不出场景（2026-12-09 审计：近 7 天 4490 行全是 "shutdown"，等于没有这个字段）。
+	pi.on("session_shutdown", (event) => teardown(event?.reason ?? "shutdown"));
 
 	// `/mailbox` 只给人看现场：名册里有哪些会话、自己投递过几条
 	pi.registerCommand("mailbox", {

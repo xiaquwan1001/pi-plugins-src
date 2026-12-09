@@ -34,7 +34,7 @@ const QUOTA_PATTERN = new RegExp(
 /** 网关/连接层抖动：整轮重发（或重跑上一步工具）能救的那类。 */
 const GATEWAY_PATTERN = new RegExp(
 	[
-		// litellm 的异常类名（本机网关就是 litellm；只列可重试的那几个，BadRequest/Auth 不在此列）
+		// litellm 的异常类名（公开网关；只列可重试的那几个，BadRequest/Auth 不在此列）
 		"litellm\\.(APIConnectionError|APITimeoutError|APIError|Timeout|RateLimitError|ServiceUnavailableError|InternalServerError|MidStreamFallbackError)",
 		// 连接层
 		"connection.?error",
