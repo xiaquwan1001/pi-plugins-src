@@ -97,3 +97,19 @@ si 0.5.0 → 0.5.1。`pi-reload-queue` 仍未发 npm（registry 记「未发布�
 
 **新增残留**：kit 0.2.0 与 handoff/si/write-guard/wechat 的 `0.1.0` 精确 pin 会在同一 install 里并存两份
 （纯函数、无状态 ⇒ 功能正确，装出来 `npm ls` 可见 dedupe）；下批统一对齐时再抬这些包的 patch。
+
+## 6. 后续批次：四个 kit 消费包对齐 0.2.0（同日，用户授权「继续到做完」）
+
+上一条残留（kit 两份并存）已收口：`pi-agent-handoff` / `pi-session-integrity` / `pi-file-write-guard` / `pi-wechat-gateway`
+的 `dependencies["pi-plugin-kit"]` 0.1.0 → 0.2.0，各自抬 patch 并发布。
+
+| 项 | 读数 |
+|---|---|
+| 发布 | `pi-agent-handoff@0.4.1` · `pi-session-integrity@0.5.2` · `pi-file-write-guard@0.3.5` · `pi-wechat-gateway@0.6.1`（`npm view` 全部可见） |
+| 提交 / tag | `d054c66` docs + `b13785e` 版本文件；4 个 tag 已推 origin + ustc（`d735e5b..b13785e`） |
+| 公开快照 | `pi-plugins-src` `d1c052d → 6b53555`（3.2 MB / 256 文件、扫描 0 命中） |
+| 干净装复验 | `/tmp/pi-install-check2` 装 5 个包 ⇒ `npm ls pi-plugin-kit` **只有 0.2.0 一份（4 个 deduped）**，残留消除 |
+| 门 | monorepo 25/0/6 · 第 6 轮门 48/0/13 · 生成物无漂移；包测试 handoff 81 / si 43 / write-guard 72 / wechat 84(+1 skip) |
+| 附带 | `pi-file-write-guard` 的 `Unreleased` 段（12-07 审计整改内容）随 0.3.5 一并发布（该段已完成并有测试，此前只是没抬版本） |
+
+**仍不发布**：`pi-reload-queue`（registry 明确「未发布 npm」，本批只有内部改动）；`write-guard`/`wechat` 的其余可见变化无。
