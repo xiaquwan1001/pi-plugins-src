@@ -4,6 +4,7 @@
 // 用法：node pi-mailbox/bin/contract-check.mjs
 // 输出：PASS|FAIL <id> <证据>，末行 `SUMMARY pass=N fail=N`
 // 退出码：0 全过 / 1 有 FAIL / 77 诚实 SKIP（脚本自身位置向上找不到 pi-plugins 根，如 CI 单仓 checkout）
+// 注意：公开快照仓是「完整 monorepo 但无 registry.tsv」，根判定成立、只有 C25 诚实 SKIP ⇒ 退出码仍是 0。
 //
 // 纪律：
 //   - 每条检查只读源码或 import 模块做**行为**断言，不改任何产品代码；
@@ -45,13 +46,25 @@ const home = os.homedir();
 const AGENT_DIR = path.join(home, ".pi", "agent");
 
 /**
- * pi-plugins 根 = 从脚本自身位置向上第一个同时含 `registry.tsv` 与 `pi-agent-handoff/` 的目录。
- * 单仓 CI checkout 里没有兄弟目录 ⇒ 返回 undefined，调用方走 77 诚实 SKIP（不是假 PASS）。
+ * pi-plugins 根 = 从脚本自身位置向上第一个含 `pi-agent-handoff/` 且能证明自己是这个 monorepo 的目录：
+ * ① 私有开发仓形态：有 `registry.tsv`；② 公开快照形态：没有 registry.tsv，但 `package.json` 的
+ * `workspaces` 里有 `pi-agent-handoff`。两种形态都跑得动整套契约，只有依赖 SSOT 的 C25 在快照里诚实 SKIP。
+ * 单仓 CI checkout（既没 registry 也没 monorepo workspaces）⇒ 返回 undefined，调用方走 77 诚实 SKIP（不是假 PASS）。
  */
 function findPluginsRoot(start) {
+	const looksMonorepo = (dir) => {
+		try {
+			const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+			return Array.isArray(manifest.workspaces) && manifest.workspaces.includes("pi-agent-handoff");
+		} catch {
+			return false;
+		}
+	};
 	let dir = path.resolve(start);
 	for (;;) {
-		if (fs.existsSync(path.join(dir, "registry.tsv")) && fs.existsSync(path.join(dir, "pi-agent-handoff"))) return dir;
+		if (fs.existsSync(path.join(dir, "pi-agent-handoff"))) {
+			if (fs.existsSync(path.join(dir, "registry.tsv")) || looksMonorepo(dir)) return dir;
+		}
 		const parent = path.dirname(dir);
 		if (parent === dir) return undefined;
 		dir = parent;
@@ -60,7 +73,7 @@ function findPluginsRoot(start) {
 
 const ROOT = findPluginsRoot(HERE);
 if (!ROOT) {
-	console.log(`SKIP contract-check 从 ${HERE} 向上找不到 pi-plugins 根（需同时含 registry.tsv 与 pi-agent-handoff）`);
+	console.log(`SKIP contract-check 从 ${HERE} 向上找不到 pi-plugins 根（需含 pi-agent-handoff/ 且带 registry.tsv 或 monorepo workspaces）`);
 	console.log("SUMMARY pass=0 fail=0");
 	process.exit(77);
 }
@@ -1086,7 +1099,8 @@ function checkRegistryNpmVersions() {
 	const id = "C25 registry npm 段 ↔ package.json（含「本地 X 未发布」）";
 	const tsv = read("registry.tsv");
 	if (tsv === undefined) {
-		bad(id, "registry.tsv 不存在");
+		// 公开快照仓刻意不带 registry.tsv（内部 SSOT）。没有 SSOT 就没有可比对象 ⇒ 诚实 SKIP，不假红也不假绿。
+		console.log(`SKIP ${id} registry.tsv 不存在（公开快照/非开发仓形态）`);
 		return;
 	}
 	const problems = [];
