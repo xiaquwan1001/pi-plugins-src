@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.1.2 — 2026-12-09（仍未发布到 npm）
+
+- 文档去本机痕迹：README 安装示例不再写本机 monorepo 相对路径；README/CHANGELOG 的现象记录不再点名本机项目。
+- 发布面元数据对齐（`homepage` / `bugs` → 公开源码快照）。首次真发布时先发 `pi-plugin-kit@0.2.1`（本包精确 pin）。
+
 ## 0.1.1 — 2026-12-09
 
 - **派发失败不再假承诺（审计 A2-F1）**：宿主 `pi.sendUserMessage` 返回 `void`（命令先入 `_deferredSettledActions`、
@@ -25,7 +30,7 @@
   （`kind` 固定字符串 **`pending-dropped`**，带 `event` / `reason`）。**只有真丢了才提示**（空队列不弹）。
   空队列/正常兑现路径的行为不变。补用例 1 条（空队列不提示 + 丢弃时 warning 文案 + 审计行形状）（17 → 18）。
 
-- **修复 y700 的「`auto_switch on` + `reload_runtime` 之后不动」**：`reload_runtime` 的 description 与返回文本
+- **修复「`auto_switch on` + `reload_runtime` 之后不动」**：`reload_runtime` 的 description 与返回文本
   现在写明「本轮到到此结束（`terminate`）；重载后若 `auto_switch` 是 on，`pi-auto` 会在 `session_start`
   重新排 idle」——**默认 5 分钟后才轻推一次、当天有界，不是立刻续轮**（2026-12-08 复核 P2-a：旧文案把
   “重排 idle”写成了「立即续一轮」，实测延迟 5 分钟）。要立刻接上得显式 `auto_switch on`。README 补了同名

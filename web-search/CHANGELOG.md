@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 — 2026-12-09
+
+- `description` 重写：补本地 Firefox 渲染兜底、keyring/`.env` 凭据来源，以及「扩展 / `websearch` CLI / MCP server 共用同一实现」；补 `keywords`（原来为空）与 `author`。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 依赖 pin：`pi-plugin-kit` 0.2.1、`mcp-stdio-server` 0.2.1。
+
 ## 0.3.3 — 2026-12-09
 
 - `mcp-stdio-server` 依赖 0.1.0 → 0.2.0（`notifications/cancelled` 取消能力只在 0.2.0 里）。

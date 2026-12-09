@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3 — 2026-12-09
+
+- 测试夹具与 CHANGELOG 去掉本机私有项目名（slug 路由的样例改成中性目录名，断言同步；用例数不变）。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 依赖 pin：`pi-plugin-kit` 0.2.1、`mcp-stdio-server` 0.2.1。
+
 ## 0.6.2 — 2026-12-09
 
 - `mcp-stdio-server` 依赖 0.1.0 → 0.2.0（`notifications/cancelled` 取消能力只在 0.2.0 里）。
@@ -139,7 +145,7 @@
 
 - **slug 口径与 pi-auto 统一**：`src/slug.ts` 从 `path.basename()` 改为「相对 $HOME 的路径，
   非 `[A-Za-z0-9_-]` 压成 `-`」（与 pi-auto `extensions/pi-auto.ts:slugFor` 同一份算法）。
-  影响：`$HOME` 下第一层目录的 slug 不变（`~/y700-elden` → `y700-elden`），
+  影响：`$HOME` 下第一层目录的 slug 不变（`~/<dir>` → `<dir>`），
   多层/`$HOME` 外的目录从「只取最后一段」变成完整相对路径（`/tmp/a/b`：`b` → `tmp-a-b`）。
   为什么要改：pi-auto 用这个 slug 命名 tmux 会话与 `retired/<slug>.json`，用户看到的也是它；
   两边不一致会让网关把消息投到错的会话（或找不到会话）。

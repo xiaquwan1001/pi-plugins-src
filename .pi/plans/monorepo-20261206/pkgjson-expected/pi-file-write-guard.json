@@ -1,6 +1,6 @@
 {
   "name": "pi-file-write-guard",
-  "description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools",
+  "description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools, plus warnings when a shell command mutates a file behind the agent's back.",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -9,16 +9,17 @@
     "pi-extension",
     "write-guard",
     "file-safety",
-    "truncation"
+    "truncation",
+    "bash"
   ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "pi-file-write-guard"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-file-write-guard#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-file-write-guard#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "files": [
     "extensions",
@@ -55,6 +56,6 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.2.0"
+    "pi-plugin-kit": "0.2.1"
   }
 }

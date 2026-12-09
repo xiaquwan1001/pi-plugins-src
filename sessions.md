@@ -1,20 +1,20 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-09 14:11（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-09 14:30（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 542 | 2026-12-09 |
-| pi-wechat-gateway | 81 | 2026-12-09 |
+| pi-agent-handoff | 543 | 2026-12-09 |
+| pi-wechat-gateway | 82 | 2026-12-09 |
 | pi-context-readout | 46 | 2026-12-09 |
 | pi-file-write-guard | 91 | 2026-12-09 |
-| pi-web-search-local | 96 | 2026-12-09 |
-| pi-mailbox | 142 | 2026-12-09 |
+| pi-web-search-local | 97 | 2026-12-09 |
+| pi-mailbox | 143 | 2026-12-09 |
 | pi-session-integrity | 46 | 2026-12-09 |
-| pi-auto | 239 | 2026-12-09 |
+| pi-auto | 240 | 2026-12-09 |
 | pi-reload-queue | 24 | 2026-12-09 |
 | pi-plugin-kit | 23 | 2026-12-09 |
 | mcp-stdio-server | 12 | 2026-12-09 |
@@ -46,7 +46,7 @@
 | 2026-12-07 03:03 | 74 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 12:53 | 56 | Task: 你是 lane L3（loud-failure）的 lane lead：把 4 处「静默退化」改成「响亮失败」。工作目录 /ho | `session.jsonl` ⤬未收藏 |
 
-## pi-context-readout — **纯测量、不催办**：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。本轮（Unreleased）删掉 turn_end/agent_before_settle 自动注入与 PI_CONTEXT_READOUT_ADVICE —— 交接线催办只归 pi-auto 一个主人；用例 15
+## pi-context-readout — **纯测量、不催办**：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。0.1.5 起删掉 turn_end/agent_before_settle 自动注入与 PI_CONTEXT_READOUT_ADVICE —— 交接线催办只归 pi-auto 一个主人；用例 15
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

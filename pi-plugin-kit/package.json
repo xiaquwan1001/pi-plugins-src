@@ -1,11 +1,12 @@
 {
   "name": "pi-plugin-kit",
-  "version": "0.2.0",
-  "description": "Leaf helpers shared by pi plugins: agent dir, JSON files, log rotation, /proc liveness, shell quoting, timers, local dates. Zero host imports, zero state.",
+  "version": "0.2.1",
+  "description": "Leaf helpers shared by pi plugins: agent dir, JSON files, atomic writes, log rotation, /proc liveness, shell quoting, timers, local dates, plus the single batch-merge implementation (mergeBatch). Zero host imports, zero state.",
   "keywords": [
     "pi-package",
     "pi-plugin",
-    "utilities"
+    "utilities",
+    "merge"
   ],
   "type": "module",
   "license": "MIT",
@@ -15,9 +16,9 @@
     "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "pi-plugin-kit"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-plugin-kit#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-plugin-kit#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "engines": {
     "node": ">=22.19.0"

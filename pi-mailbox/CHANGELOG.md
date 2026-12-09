@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3 — 2026-12-09
+
+- 文档与注释去本机痕迹（行为不变）：README 的合并理由不再点名本机项目；`index.ts` / `bin/mailbox-send` 不再写本机 `~/.pi/boot-agents/*.sh` 路径；契约门夹具注释去掉本机项目名。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 依赖 pin：`pi-plugin-kit` 0.2.1。
+
 ## 0.7.2 — 2026-12-09
 
 **第 7 轮审计整改（投递语义 × 收件箱卫生 × 契约门；无 version bump）**

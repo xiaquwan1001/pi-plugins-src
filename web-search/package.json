@@ -1,7 +1,7 @@
 {
   "name": "pi-web-search-local",
-  "version": "0.3.3",
-  "description": "Thin multi-provider web search and content extraction for pi (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl.",
+  "version": "0.3.4",
+  "description": "Thin multi-provider web search and content extraction for pi (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl, with a local Firefox renderer as the blocked-page fallback. Credentials come from the keyring (or a 0600 .env); the same implementation backs the extension, the websearch CLI and the MCP server.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -26,8 +26,8 @@
   },
   "dependencies": {
     "jiti": "^2.4.2",
-    "mcp-stdio-server": "0.2.0",
-    "pi-plugin-kit": "0.2.0"
+    "mcp-stdio-server": "0.2.1",
+    "pi-plugin-kit": "0.2.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
@@ -49,9 +49,9 @@
     "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "web-search"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/web-search#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/web-search#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -61,5 +61,20 @@
   "exports": {
     ".": "./index.ts",
     "./tools": "./tools.ts"
-  }
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "web-search",
+    "search",
+    "firecrawl",
+    "brave",
+    "exa",
+    "tavily",
+    "brightdata",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "author": "Qianhui Xu"
 }

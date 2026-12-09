@@ -1,12 +1,14 @@
 # CHANGELOG
 
-## Unreleased
+## 0.2.1 — 2026-12-09
 
 - **文档修正，无代码变化**（2026-12-09 审计 A2-F4/F16）：README 写实 `pidAlive` 的无 `/proc` 口径 —— 退回
   `kill(pid, 0)`：活着 `true`；证明不了 starttime 时按活处理；只有读不到又没有 `/proc` 才 `false`
   （删掉「无 `/proc` 的平台恒 `false`」的旧说法，与 `index.mjs` 的失败口径一致）。导出清单补
   `mergeBatch`（同批合并 / 同 key 去重 / 批级时机的唯一实现）与 `DEFAULT_LOG_MAX_BYTES`（2 MiB 阈值单源）；
   `rotateLog` 标注**单代 `.1`**、多进程同写会互相覆盖，要保住每一代证据用 `<file>.<pid>` 变体（见 pi-mailbox）。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`；`description` 补批合并（`mergeBatch`）与原子写。上面那条 README 修正随本版**第一次**出现在 npm 页面（0.2.0 的 tarball README 还是旧文案）。
+- 消费方 pin：`pi-agent-handoff` / `pi-auto-unattended` / `pi-file-write-guard` / `pi-mailbox` / `pi-reload-queue` / `pi-session-integrity` / `pi-web-search-local` / `pi-wechat-gateway` 同批抬到 `0.2.1`。
 
 ## 0.2.0 — 2026-12-09
 
