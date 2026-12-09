@@ -76,6 +76,17 @@ export function truncate(text: string, max: number): string {
 	return `${text.slice(0, max)}… [truncated, ${text.length - max} chars omitted]`;
 }
 
+/**
+ * spawn 失败（命令不存在 / 不可执行，例如没装 curl）：`spawn` 只发 `error`，没有任何 HTTP 状态可谈。
+ * `bin/exec.mjs` 用 `code = -1` 标这种结果，这里直接按「执行失败」报，别掉进 `HTTP 0 (network/DNS/TLS)`
+ * 那条提示——那会让人去查网络而不是查 PATH。
+ */
+function throwIfExecFailed(result: ExecResult): void {
+	if (result.code >= 0) return;
+	const detail = result.stderr.trim().split("\n")[0];
+	throw new Error(`command failed to run (spawn error — binary missing or not executable)${detail ? `: ${detail}` : ""}`);
+}
+
 export function httpHint(status: number): string {
 	switch (status) {
 		case 0:
@@ -119,6 +130,7 @@ export async function runCurl(exec: ExecFn, spec: CurlSpec, timeoutMs: number, s
 	if (spec.command && spec.command !== "curl") {
 		// Local helper script: no curl flags, no HTTP status marker. Exit code 0 => 200.
 		const result = await exec(spec.command, spec.args, { signal, timeout: timeoutMs + 15_000 });
+		throwIfExecFailed(result);
 		return { status: result.code === 0 ? 200 : 500, body: result.stdout, stderr: result.stderr, code: result.code, killed: !!result.killed };
 	}
 	const args = [
@@ -131,6 +143,7 @@ export async function runCurl(exec: ExecFn, spec: CurlSpec, timeoutMs: number, s
 		...spec.args,
 	];
 	const result = await exec("curl", args, { signal, timeout: timeoutMs + 5_000 });
+	throwIfExecFailed(result);
 	const index = result.stdout.lastIndexOf(HTTP_MARKER);
 	const body = index >= 0 ? result.stdout.slice(0, index) : result.stdout;
 	const status = index >= 0 ? Number.parseInt(result.stdout.slice(index + HTTP_MARKER.length).trim(), 10) || 0 : 0;

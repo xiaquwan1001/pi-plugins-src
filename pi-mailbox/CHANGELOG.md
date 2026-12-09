@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.2 — 2026-12-09
+
+**第 7 轮审计整改（投递语义 × 收件箱卫生 × 契约门；无 version bump）**
+
+- **落选件的附件不再丢（A1-F9）**：`planDelivery()` 里被 `dedupeKey` 扣下的旧件若带 `attachments`，按 `path`
+  去重后并进 `merged.attachments`（逐条仍走 `attachments.ts` 的白名单校验）；没有合并条时附件无处投递，但
+  `dropped[].attachments` 记下条数，`drainInbox()` 的 `logs/dropped.log` 带上它 —— 扣的是重复文字，不是附件。
+- **`orderOf` 改数值序（A1-F10）**：`planDelivery()` 调 `kit.mergeBatch` 时显式传 `orderOf = parseInt(文件名)`。
+  此前传文件名字符串，`kit` 用 `>` 比 ⇒ 退化成字典序（`"10-…" < "2-…"`），`ts` 相同时反而留成旧件。
+- **空死目录早删（A3-P3-1）**：新增 `EMPTY_INBOX_DIR_AGE_MS`（默认 5 分钟，env `PI_MAILBOX_EMPTY_DIR_TTL_MS`）。
+  `inbox/<pid>/` 一个文件都没有 + pid 已死 + 超过该阈值 ⇒ 直接删；**有件**的死 pid 目录仍按
+  `DEAD_INBOX_AGE_MS`（1 天）留够看现场的时间。fanout 会话留下的空壳不再按天攒到 ~300 个。
+- **契约门 C25/C26**：`bin/contract-check.mjs` 新增 C25（registry.tsv 第 6 列 `npm:<pkg>@<ver>` 段 ↔ 包
+  `package.json` 的 name/version，支持“`npm:pkg@ver（本地 X 未发布）`”形态；无 npm 段的行跳过；**不联网**）
+  与 C26（`.github/workflows/ci.yml` packages matrix 的 `pkg:` 集合 ↔ 根 `workspaces`，双向差集为空）。
+  契约门 25 → 27 条 PASS。
+- **永久 SKIP 消灭（A4-F9）**：`test/contract.test.mjs` 的「真对拍」不再动态 import 已删/已退役的兄弟仓写方。
+  三条写方 payload 冻结在 `test/fixtures/writer-payloads.json`；现役写方 `bin/mailbox-send` 仍真跑一次 CLI，
+  把它落盘的字段集与 fixture 对拍。用例 63 → 66（63 pass + 1 skip → 66 pass）。
+
+
 ## 0.7.1 — 2026-12-09
 
 **S1 批合并单点化 + 观测/口径收口（2026-12-09 P2 批）**

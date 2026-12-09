@@ -24,8 +24,9 @@ export const QUEUED_NOTICE = "已排队：本轮结束后自动 reload";
 export const RELOAD_COMMAND = "/reload-later";
 
 /**
- * 快捷键字符串。宿主的 `registerShortcut` 要一个 `Keybinding` 类型但没从扩展 API 导出，
- * 所以入口用 `as never` 过类型；字符串只在这里定义一份，测试与通知文案都引用它。
+ * 快捷键字符串。宿主的 `registerShortcut(shortcut: KeyId, …)` 直接接字面量类型，而 `const` 声明的
+ * 字符串字面量类型就在 `KeyId` 的模板字面量集合里（`${Modifier}+${Key}`）⇒ 不需要任何类型收窄。
+ * 字符串只在这里定义一份，测试与通知文案都引用它。
  */
 export const SHORTCUT = "ctrl+shift+r";
 

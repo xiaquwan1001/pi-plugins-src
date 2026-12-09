@@ -137,6 +137,19 @@ test("crossed 接受自定义阈值（env 覆盖时不能退回 40/60/80）", ()
   assert.equal(crossed(45, [10, 20]), 20);
 });
 
+test("verdict 接受自定义阈值：档位按传进来的 thresholds 选，不写死 40/60/80", () => {
+  // 单档阈值：过了就是最后一档（立即收口）
+  assert.match(verdict({ known: true, percent: 1.5 }, [1]), /已过 1%：立即收口或交接/);
+  assert.match(verdict({ known: true, percent: 0.5 }, [1]), /未到 1%：余量充足/);
+  // 三档：[10] 是「准备交接」，中间档 [20] 是「优先收口」，最后一档 [30] 是「立即收口」
+  assert.match(verdict({ known: true, percent: 12 }, [10, 20, 30]), /已过 10%：可以继续做/);
+  assert.match(verdict({ known: true, percent: 22 }, [10, 20, 30]), /已过 20%：优先收口/);
+  assert.match(verdict({ known: true, percent: 35 }, [10, 20, 30]), /已过 30%：立即收口或交接/);
+  // 两档：[10] 是倒数第二档（优先收口），[20] 是最后一档（立即收口）
+  assert.match(verdict({ known: true, percent: 12 }, [10, 20]), /已过 10%：优先收口/);
+  assert.match(verdict({ known: true, percent: 25 }, [10, 20]), /已过 20%：立即收口或交接/);
+});
+
 test("PI_CONTEXT_METER_THRESHOLDS 覆盖底栏标记（真实宿主上就是这么验的）", async () => {
   process.env.PI_CONTEXT_METER_THRESHOLDS = "1,2";
   const host = createHost(contextReadout, { tokens: 15_000, contextWindow: 1_000_000 });
@@ -146,6 +159,26 @@ test("PI_CONTEXT_METER_THRESHOLDS 覆盖底栏标记（真实宿主上就是这�
     host.setUsage(25_000);
     await host.turn();
     assert.equal(host.status["pi-context-readout"], "ctx ≥2% ⚠");
+  } finally {
+    delete process.env.PI_CONTEXT_METER_THRESHOLDS;
+    host.cleanup();
+  }
+});
+
+test("env 阈值压到 1% 时 report() 的正文也说已过（不止底栏标记）", async () => {
+  // 审计 A2-F2：旧实现只有底栏读 thresholds，report()/verdict() 写死 40/60/80 ⇒
+  // 照 README「排障」把阈值压到 1% 后，正文仍说「未到 40%」，自证通路自相矛盾。
+  process.env.PI_CONTEXT_METER_THRESHOLDS = "1";
+  const host = createHost(contextReadout, { tokens: 15_000, contextWindow: 1_000_000 });
+  try {
+    const text = (await host.tool()).content[0].text;
+    assert.match(text, /阈值：1% 已到/);
+    assert.match(text, /判读：已过 1%：/);
+    assert.doesNotMatch(text, /40%/, "自定义阈值下不该再出现默认阈值");
+
+    await host.command();
+    const note = host.notes.at(-1).message;
+    assert.match(note, /判读：已过 1%：/);
   } finally {
     delete process.env.PI_CONTEXT_METER_THRESHOLDS;
     host.cleanup();

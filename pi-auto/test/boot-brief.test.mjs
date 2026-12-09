@@ -5,7 +5,9 @@
 //   - 空 INBOX、空指针 ⇒ **什么都不投**（`criterion-self-proof`：空夹具必 SKIP 不得 PASS）。
 //   - 认领（rename）在任何 await 之前完成：并发只有一个赢家；注入口拿不到「真投进去了」这个结果 ⇒ 认领不回滚
 //     （原件留在状态根可人工找回，方向是「宁可少发，不可重发」）。
-//   - INBOX 超龄（默认 24h）⇒ 归档后 `skip("inbox-stale")`：一星期前的「今天先做 X」比没指令更危险。
+//   - INBOX 超龄（默认 24h）⇒ 归档后 `skip("inbox-stale")`：一星期前的「今天先做 X」比没指令更危险；
+//     但 `pointers` 是工作面入口，**不连带丢**（A1-F1：陈旧指令归陈旧指令，指针照投，`boot-brief` 记
+//     `inbox: "stale-archived"`）。
 //   - `consumed/` 落状态根（`<autoRoot>/boot-consumed/<cwd slug>-<hash>/`），不污染项目 git status。
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -245,7 +247,32 @@ test("G4 注入同步抛 ⇒ 认领不回滚：原件留在状态根，审计 in
 	}
 });
 
-test("G5 INBOX 超龄（>24h）⇒ 归档后 skip inbox-stale，不投递", () => {
+test("G5 INBOX 超龄（>24h）⇒ 归档陈旧指令，但照投指针（A1-F1：指针是工作面入口，不能连带丢）", () => {
+	const cwd = makeProject({
+		inbox: "上周写的：今天先做 A",
+		pointers: "docs/STATUS.md:2",
+		files: { "docs/STATUS.md": "r2 待办：先看这里\n第二行不投\n" },
+	});
+	const u = makeUnit(cwd);
+	try {
+		const file = join(cwd, ".pi", "boot", "INBOX.md");
+		const old = new Date(Date.now() - BOOT_INBOX_STALE_MS - 3_600_000);
+		utimesSync(file, old, old);
+		u.call("startup");
+		assert.equal(u.sent.length, 1, "陈旧 INBOX + 有效指针 ⇒ 必须仍投一条（指针不能陪衬）");
+		assert.match(u.sent[0].text, /r2 待办：先看这里/, "正文要含指针内容");
+		assert.doesNotMatch(u.sent[0].text, /今天先做 A/, "陈旧指令不许当本轮任务投出去");
+		assert.match(u.audit(), /inbox-stale/);
+		assert.match(u.audit(), /"inbox":"stale-archived"/, "审计要能和「本来就没指令」区分开");
+		assert.equal(existsSync(file), false, "陈旧件也要归档，否则每次开机重复判一次");
+		assert.equal(readdirSync(bootConsumedRoot(cwd)).length, 1);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G5a 陈旧 INBOX + 无指针 ⇒ 归档后什么都不投（阴性对照）", () => {
 	const cwd = makeProject({ inbox: "上周写的：今天先做 A" });
 	const u = makeUnit(cwd);
 	try {
@@ -253,10 +280,9 @@ test("G5 INBOX 超龄（>24h）⇒ 归档后 skip inbox-stale，不投递", () =
 		const old = new Date(Date.now() - BOOT_INBOX_STALE_MS - 3_600_000);
 		utimesSync(file, old, old);
 		u.call("startup");
-		assert.equal(u.sent.length, 0, "陈旧指令不许当本轮任务投出去");
-		assert.match(u.audit(), /inbox-stale/);
-		assert.equal(existsSync(file), false, "陈旧件也要归档，否则每次开机重复判一次");
-		assert.equal(readdirSync(bootConsumedRoot(cwd)).length, 1);
+		assert.equal(u.sent.length, 0, "没有指针就没有可投的东西");
+		assert.match(u.audit(), /"reason":"no-brief"/);
+		assert.match(u.audit(), /"inbox":"stale-archived"/);
 	} finally {
 		u.restore();
 		rmSync(cwd, { recursive: true, force: true });

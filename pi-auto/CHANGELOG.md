@@ -2,6 +2,11 @@
 
 ## 2.1.0 — 2026-12-09
 
+> 校正（第 7 轮审计 A1-F8，2026-12-09 补记）：本段还包含**发布面收窄** —— `pi-auto-unattended/contract`
+> 从 13 条 `export *` 改成 12 条**显式名单**：实导 113 → 48（删掉 65 个内部名）。这是 published 子路径的 breaking
+> 变化，发布时没写进本段；已核消费方（本仓 `test/**`、`pi-mailbox/bin/contract-check.mjs`、跨仓 `the hub project`）
+> **0 处 import 删名**。
+
 - **配合审计 P2 收口（w1，2026-12-09）**：① `pendingHandoff` 悬挂兜底 —— 新增 `PI_AUTO_HANDOFF_PENDING_MS`
   （默认 60 000，空串/非法/<=0 回落默认）：pending 置位后超时 ⇒ 审计 `handoff-pending-lost` + 清 pending +
   若 `keepAlive` 仍真则 `touch(idle-wait)` + `armIdle`（此前 host 只走 beforeSettle 时 pending 永挂、

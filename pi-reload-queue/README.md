@@ -30,6 +30,9 @@ docs/
   rpc-commands-check.mjs  端到端脚本：真 pi 进程里 get_commands 看注册面
 ```
 
+审计（`<agent dir>/state/reload-queue/audit.log`）走 `pi-plugin-kit` 的 `agentDir()` + `rotateLog()`：
+与 pi-auto 的 `audit.log` 同一套目录解析与单代轮转（超 2 MiB 转 `.1`），本包只负责追加。
+
 ## 为什么不能直接接管内置 `/reload`
 
 已核对本机 pi 1.8.0（`~/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent`，
@@ -105,6 +108,10 @@ docs/
 
 ## 已知限制
 
+- **派发 `/reload-later` 的失败只能事后查**：宿主 `sendUserMessage` 返回 `void`，命令进 settle 之后的
+  延迟队列由 pi 自己执行，**异步失败本包接不到**（宿主自己记日志）；只有同步抛错会往
+  `<agent dir>/state/reload-queue/audit.log` 落一行 `kind:"dispatch-failed"`。要确认 reload 真的发生了，
+  看会话里的 `session_start(reason=reload)`。
 - **命令注册表没有别名机制**：`RegisteredCommand` 没有 `aliases` 字段（`types.d.ts:1221-1227`，`aliases` 只存在于
   `ToolNamespace`），所以 `/rl` 是**第二个注册命令指向同一 handler**，`get_commands` 里会出现两条。
 - **排队状态只在进程内**：不落盘、不跨 pi 进程。reload/换会话会换扩展实例，`session_start`/`session_shutdown`
@@ -121,7 +128,7 @@ docs/
 ```bash
 cd pi-reload-queue
 npm run typecheck     # tsc --noEmit（需要仓根 node_modules 里的 typescript）
-npm run test          # node --test，17 条：纯状态机 5 + 装配 12
+npm run test          # node --test，18 条：纯状态机 5 + 装配 13
 npm run check         # 直接 import 扩展入口做 smoke（无 node_modules 也能过：只 type-import SDK）
 npm run validate      # test + check
 ```

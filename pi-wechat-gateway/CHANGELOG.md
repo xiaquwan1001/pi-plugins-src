@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.2 — 2026-12-09
+
+- `mcp-stdio-server` 依赖 0.1.0 → 0.2.0（`notifications/cancelled` 取消能力只在 0.2.0 里）。
+- **启动阶段 poll 退避可观测（审计 A3-P2-3）**：开机时网络还没就绪，iLink `/updates` 会连吃几条
+  `TypeError: fetch failed`（实测每天启动各 3 条，之后自愈）。现在「还没成功轮询过」时的失败按 **1s/2s/4s**
+  退避（`STARTUP_POLL_RETRIES`/`STARTUP_POLL_BASE_MS`）并记 `poll-retry {attempt, backoffMs}`（与 `poll-failed` 同层），
+  3 次之后交回通用退避。连续失败次数进 `heartbeat.json` 的 **`pollFailStreak`**：成功一次归零；
+  成功过之后再失败时另写一份 `state:"poll-failing"` 心跳（`pollOkAt` 仍留上次成功时刻，
+  所以 `heartbeatFresh` 会随失败变旧，不会被这份心跳骗绿；还没成功过一次时不写心跳）。
+  用例 +2：前两次 fetch failed 第三次成功（退避 1s→2s、不记 `notify-start-failed` 终态）、成功后再失败的心跳字段。
+
 ## 0.6.1 — 2026-12-09
 
 - `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。

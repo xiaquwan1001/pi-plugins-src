@@ -56,7 +56,7 @@ const textResult = (text, structuredContent, isError = false) => ({
 	...(isError ? { isError: true } : {}),
 });
 
-async function callTool(name, args, { progressToken, emit }) {
+async function callTool(name, args, { progressToken, emit, signal }) {
 	const entry = TOOLS.find((tool) => tool.name === name);
 	// Unknown tool is an `isError` result rather than -32602, same as the wechat gateway: a client that treats
 	// JSON-RPC errors as transport failures would otherwise reconnect instead of telling the model.
@@ -72,7 +72,9 @@ async function callTool(name, args, { progressToken, emit }) {
 				};
 
 	try {
-		const outcome = await entry.run({ exec: spawnExec, cwd: process.cwd(), onProgress, markedDomains }, args);
+		// `signal` 来自骨架的 `notifications/cancelled`：透进工具层，让在途 curl / Firefox 真的停下来
+		// （否则取消只是客户端不再等，服务端照旧把 60s 跑完）。
+		const outcome = await entry.run({ exec: spawnExec, cwd: process.cwd(), onProgress, markedDomains, signal }, args);
 		return textResult(outcome.text, outcome.details);
 	} catch (error) {
 		// Tool failures are results with isError, not protocol errors (MCP spec).

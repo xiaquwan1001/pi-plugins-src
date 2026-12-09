@@ -32,6 +32,8 @@
 //   不 spawn systemd）；C 编号 C1–C19 连续。
 // 2026-12-09 P2 收口批新增（C20–C24）：presence 必填集 doc⊇code / core.mjs 导出名快照 /
 //   MCP 错误码对拍 / pi-auto 状态 schema / 批合并单点。C21 快照用 `--update-snapshot` 显式重生。
+// 2026-12-09 第 7 轮审计新增（C25–C26）：registry `npm:` 段 ↔ package.json（离线，含「本地 X 未发布」）/
+//   CI packages matrix ↔ 根 workspaces（双向差集为空）。两条件只解析仓内文件，无网也能跑。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -1068,6 +1070,95 @@ function checkMergeBatchSingle() {
 	else bad(id, problems.join(" | "));
 }
 
+// ───────────────────────────── C25–C26：发布面 / CI 对齐（第 7 轮审计） ─────────────────────────────
+
+/**
+ * C25：registry.tsv 第 6 列 install 的 `npm:<pkg>@<ver>` 段 ↔ 对应包的 package.json。
+ *
+ * 三种合法形态：
+ *   - `npm:pkg@ver` ⇒ `ver` 就是**已发布**版本，必须 == package.json 的 version；
+ *   - `npm:pkg@ver（本地 X 未发布）` ⇒ 段里 `ver` 是已发布版本，括号内 `X` 才是本地版本（必须 ==
+ *     package.json，且两版本确实不同）；这条把「照抄 registry 装不上」变成机器判据；
+ *   - 没有 npm 段（未发布 / 只装 settings）⇒ 该行跳过（不报错也不假绿）。
+ * 不联网：`ver` 当已发布版本**记录**，不向 npm 求证（CI 离线；网络闸由 `scripts/check-release-face.sh` 管）。
+ */
+function checkRegistryNpmVersions() {
+	const id = "C25 registry npm 段 ↔ package.json（含「本地 X 未发布」）";
+	const tsv = read("registry.tsv");
+	if (tsv === undefined) {
+		bad(id, "registry.tsv 不存在");
+		return;
+	}
+	const problems = [];
+	let inspected = 0;
+	let unpublished = 0;
+	for (const line of tsv.split("\n")) {
+		if (!line.trim() || line.startsWith("#")) continue;
+		const cols = line.split("\t");
+		if (cols.length < 6) continue;
+		const dir = cols[2].trim().replace(/^~\/pi-plugins\//, "");
+		for (const segment of cols[5].split(";").map((part) => part.trim())) {
+			const m = /^npm:([^@\s]+)@([0-9][0-9A-Za-z.\-]*)/.exec(segment);
+			if (!m) continue; // 没有 npm 段：该行跳过
+			inspected += 1;
+			const [, pkgName, published] = m;
+			const manifest = json(`${dir}/package.json`);
+			if (!manifest) {
+				problems.push(`${cols[0]}: 缺 ${dir}/package.json`);
+				continue;
+			}
+			if (manifest.name !== pkgName) problems.push(`${cols[0]}: npm 包名 ${pkgName} ≠ package.json name ${manifest.name}`);
+			const local = /（本地\s*([0-9][0-9A-Za-z.\-]*)\s*未发布）/.exec(segment);
+			if (local) {
+				unpublished += 1;
+				if (local[1] !== manifest.version) problems.push(`${cols[0]}: 括号内本地 ${local[1]} ≠ package.json ${manifest.version}`);
+				if (published === manifest.version) problems.push(`${cols[0]}: 标了「本地 ${local[1]} 未发布」，npm 段却与 package.json 同版本`);
+			} else if (published !== manifest.version) {
+				problems.push(`${cols[0]}: registry npm ${pkgName}@${published} ≠ package.json ${manifest.version}`);
+			}
+		}
+	}
+	if (inspected === 0) bad(id, "registry.tsv 未解析出任何 npm:<pkg>@<ver> 段");
+	else if (problems.length > 0) bad(id, problems.slice(0, 3).join(" | "));
+	else ok(id, `${inspected} 个 npm 段与 package.json 一致（其中 ${unpublished} 条「本地 X 未发布」；不联网）`);
+}
+
+/** C26：CI 的 packages matrix 的 `pkg:` 集合 ↔ 根 package.json 的 `workspaces` 集合（双向差集为空）。 */
+function checkCiMatrixWorkspaces() {
+	const id = "C26 CI packages matrix ↔ workspaces（双向差集为空）";
+	const yml = read(".github/workflows/ci.yml");
+	if (yml === undefined) {
+		bad(id, ".github/workflows/ci.yml 不存在");
+		return;
+	}
+	const matrix = new Set([...yml.matchAll(/^\s*-\s*\{\s*pkg:\s*([A-Za-z0-9_./-]+)/gm)].map((m) => m[1]));
+	const rootPkg = json("package.json");
+	const workspaces = new Set(Array.isArray(rootPkg?.workspaces) ? rootPkg.workspaces : []);
+	if (matrix.size === 0) {
+		bad(id, "ci.yml 未解析出 packages matrix 的 pkg 项");
+		return;
+	}
+	if (workspaces.size === 0) {
+		bad(id, "根 package.json 的 workspaces 为空或不可解析");
+		return;
+	}
+	const matrixOnly = [...matrix].filter((pkg) => !workspaces.has(pkg)).sort();
+	const workspacesOnly = [...workspaces].filter((pkg) => !matrix.has(pkg)).sort();
+	if (matrixOnly.length === 0 && workspacesOnly.length === 0) {
+		ok(id, `matrix ${matrix.size} 项 == workspaces ${workspaces.size} 项`);
+		return;
+	}
+	bad(
+		id,
+		[
+			matrixOnly.length ? `matrix 多出: ${matrixOnly.join(",")}` : "",
+			workspacesOnly.length ? `workspaces 多出: ${workspacesOnly.join(",")}` : "",
+		]
+			.filter(Boolean)
+			.join(" | "),
+	);
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -1094,6 +1185,8 @@ const checks = [
 	["C22", checkMcpErrorCodes],
 	["C23", checkAutoStateSchema],
 	["C24", checkMergeBatchSingle],
+	["C25", checkRegistryNpmVersions],
+	["C26", checkCiMatrixWorkspaces],
 ];
 for (const [id, check] of checks) {
 	try {

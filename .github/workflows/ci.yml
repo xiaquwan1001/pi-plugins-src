@@ -24,6 +24,9 @@ jobs:
       - run: npm install --no-audit --no-fund
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         run: node pi-mailbox/bin/contract-check.mjs
+      - name: 发布面门（离线：registry ↔ 真机/package.json）
+        run: bash scripts/check-release-face.sh --offline
+
   packages:
     name: ${{ matrix.pkg }}
     runs-on: ubuntu-latest

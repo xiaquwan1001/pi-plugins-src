@@ -55,19 +55,22 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 		// 按 npm 的布局把仓库里的同名 workspace 目录链接进临时前缀（`node_modules/<name> -> <repo>/../<name>`），
 		// 断言一条不改 —— 验的仍是「入口能在 node_modules 里跑起来」。
 		const declared = Object.keys(JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).dependencies ?? {});
-		const linked = [];
-		for (const name of declared) {
-			const source = join(dirname(repo), name);
-			if (!existsSync(join(source, "package.json"))) continue; // 已发布的依赖由 npm 自己装
-			mkdirSync(join(prefix, "node_modules"), { recursive: true });
-			symlinkSync(source, join(prefix, "node_modules", name));
-			linked.push(name);
-		}
+		// 工作区内部依赖（仓库目录里同名包）：`npm install --offline` 能用 npm 缓存装到时装的是注册表版本，
+		// 装不到（离线缓存不可用）时才由这里补链接。两条路径都必须让 node_modules 里有这两个包。
+		const workspaceDeps = declared.filter((name) => existsSync(join(dirname(repo), name, "package.json")));
 		assert.deepEqual(
-			linked,
+			workspaceDeps,
 			["mcp-stdio-server", "pi-plugin-kit"],
 			"工作区内部依赖目前是 mcp-stdio-server + pi-plugin-kit；声明变了这里要跟着改（否则链接逻辑会默默漏包）",
 		);
+		for (const name of workspaceDeps) {
+			if (existsSync(join(prefix, "node_modules", name, "package.json"))) continue; // npm 已经装到
+			mkdirSync(join(prefix, "node_modules"), { recursive: true });
+			symlinkSync(join(dirname(repo), name), join(prefix, "node_modules", name));
+		}
+		for (const name of workspaceDeps) {
+			assert.equal(existsSync(join(prefix, "node_modules", name, "package.json")), true, `${name} 必须能被装好的 CLI 解析到`);
+		}
 		assert.equal(existsSync(bin), true, `没有 bin 链接（${how}）`);
 		const pkg = JSON.parse(readFileSync(join(prefix, "node_modules", "pi-wechat-gateway", "package.json"), "utf8"));
 		assert.equal(pkg.bin["pi-wechat-gateway"], "bin/pi-wechat-gateway.mjs", "bin 必须指向包装器，不能是 .ts（Node 拒绝剥离 node_modules 下的 .ts）");

@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
 	localDate,
 	pidAlive,
@@ -82,8 +83,11 @@ export function formatLocal(d: Date): string {
 	return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-/** 审计日志轮转阈值（kit 的 `rotateLog` 默认值同值，这里写出来是为了让「与 mailbox 对读」有据可查）。 */
-const AUDIT_MAX_BYTES = 2 * 1024 * 1024;
+/**
+ * 审计日志轮转阈值：直接用 kit 的 `DEFAULT_LOG_MAX_BYTES`（A2-F10 —— 以前本文件又抄一份 `2 * 1024 * 1024`，
+ * 两处一旦分叉，「与 mailbox 同一份轮转口径」就成了空话）。
+ */
+const AUDIT_MAX_BYTES = DEFAULT_LOG_MAX_BYTES;
 
 /** 只追加的审计旁路：任何读者都不依赖它，写失败也绝不影响会话。 */
 export function audit(fields: Record<string, unknown>): void {

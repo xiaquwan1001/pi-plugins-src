@@ -3,7 +3,7 @@
 // 这里跑真实的 bin 子进程，用假 `curl` 与假 HOME 隔离开发机的 key/配置，断言的是进程退出码本身。
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -23,6 +23,7 @@ function fakeCurlBin() {
 /**
  * 跑一次 CLI。`cwd` 决定项目级配置（`<cwd>/.pi/web-search.json`）；HOME 指向空目录，
  * 连带把全局配置与 `.env` 也隔离掉，环境里只留 PATH（含假 curl）与关掉 keyring 的开关。
+ * 返回 `home` 是为了断言「用法错误时一个文件都没写」。
  */
 function run(args, { cwd, env = {} } = {}) {
 	const home = mkdtempSync(join(tmpdir(), "ws-cli-home-"));
@@ -44,7 +45,7 @@ function run(args, { cwd, env = {} } = {}) {
 	child.stdout.on("data", (chunk) => (stdout += chunk));
 	child.stderr.on("data", (chunk) => (stderr += chunk));
 	const done = new Promise((resolve) => child.on("close", (code) => resolve(code)));
-	return { done, stdout: () => stdout, stderr: () => stderr };
+	return { done, home, stdout: () => stdout, stderr: () => stderr };
 }
 
 /** 临时 cwd + 项目级 JSON 配置（原文写入，允许故意写坏）。 */
@@ -69,10 +70,48 @@ test("退出码 2：未知命令 / 缺参数 / 非 http(s) URL / 不存在的 pr
 		["search", "q", "--provider", "nope"],
 		["default"],
 		["key"],
+		["zone", "brightdata"],
 	]) {
 		const result = run(args);
 		assert.equal(await result.done, 2, `${args.join(" ")} → 2；stderr: ${result.stderr()}`);
 	}
+});
+
+test("退出码 2：`key` 写未知 provider 不吐栈，也不建 env 文件", async () => {
+	const result = run(["key", "nosuchprovider", "abc123"]);
+	assert.equal(await result.done, 2, result.stderr());
+	const stderr = result.stderr().trimEnd();
+	assert.match(stderr, /^Unknown provider "nosuchprovider"/);
+	assert.equal(stderr.split("\n").length, 1, `只该有一行错误：\n${stderr}`);
+	assert.equal(result.stdout(), "", "失败时不该打印 Saved");
+	assert.equal(existsSync(join(result.home, ".pi", "agent", "web-search.env")), false, "用法错误不能先把文件写坏");
+});
+
+test("退出码 2：`default` 写未知 provider 不吐栈，也不建 env 文件", async () => {
+	const result = run(["default", "bogus"]);
+	assert.equal(await result.done, 2, result.stderr());
+	const stderr = result.stderr().trimEnd();
+	assert.match(stderr, /^Unknown provider "bogus"/);
+	assert.equal(stderr.split("\n").length, 1, `只该有一行错误：\n${stderr}`);
+	assert.equal(existsSync(join(result.home, ".pi", "agent", "web-search.env")), false);
+});
+
+test("退出码 0：`zone` 写 BRIGHTDATA_ZONE（原子写：0600、不留 .tmp）", async () => {
+	const result = run(["zone", "brightdata", "serp_api1"]);
+	assert.equal(await result.done, 0, result.stderr());
+	const envPath = join(result.home, ".pi", "agent", "web-search.env");
+	assert.match(readFileSync(envPath, "utf8"), /^BRIGHTDATA_ZONE=serp_api1$/m);
+	assert.equal(statSync(envPath).mode & 0o777, 0o600);
+	assert.deepEqual(readdirSync(dirname(envPath)).filter((name) => name.endsWith(".tmp")), [], "tmp 不能留在目录里");
+	assert.match(result.stdout(), /Saved BRIGHTDATA_ZONE to/);
+});
+
+test("PI_CODING_AGENT_DIR：全局 env 文件跟着 agent dir 走（不是写死 ~/.pi/agent）", async () => {
+	const agentDir = mkdtempSync(join(tmpdir(), "ws-cli-agent-"));
+	const result = run(["default", "auto"], { env: { PI_CODING_AGENT_DIR: agentDir } });
+	assert.equal(await result.done, 0, result.stderr());
+	assert.match(readFileSync(join(agentDir, "web-search.env"), "utf8"), /^WEBSEARCH_DEFAULT_PROVIDER=auto$/m);
+	assert.equal(existsSync(join(result.home, ".pi", "agent", "web-search.env")), false, "默认目录下不该再写一份");
 });
 
 test("退出码 3：没有可用 provider（前置不满足）", async () => {

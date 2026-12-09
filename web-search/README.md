@@ -42,9 +42,15 @@ Fetch a single URL and return cleaned article content.
 
 Failures are classified as network / quota / challenge / other. A domain whose extraction fails for **non-network, non-quota** reasons is **auto-marked for the session**: later `web_fetch` calls for that domain try the Firefox renderer first (free, no credits), then the bypass-capable backends, then the rest, and the result notes the mark.
 
+One `web_search` call shares a single budget across every fallback candidate (`maxTotalMs`, default
+`120000`): each attempt's own timeout is capped by what is left, and when the budget runs out the error
+reports the attempts made so far. Without it, `auto` could burn ~7×65 s when the caller has no way to cancel.
+
 ### `web_providers`
-- `action: "list"` — show each backend's configuration state, key source, capabilities and config path.
+- `action: "list"` — show each backend's configuration state, key source, capabilities, config path and its docs URL.
 - `action: "test"` (+ optional `provider`) — run a live 1-result search per backend and report latency or the exact error.
+
+任何其它 `action` 直接报错（`web_providers action must be "list" or "test"`），不会静默跑成一轮付费连通性测试。
 
 ---
 
@@ -83,8 +89,8 @@ the extension, through `child_process.spawn` in the CLI / MCP server), each one 
 credential share a single `secret-tool` call. A miss is cached for 30 s, a hit for the rest of
 the process — so unlocking the keyring takes effect without a `/reload`.
 
-**Fallback: a `.env` file.** Put credentials in `~/.pi/agent/web-search.env`
-(created with mode `0600`).
+**Fallback: a `.env` file.** Put credentials in `<agent dir>/web-search.env`
+(created with mode `0600`, written atomically: tmp file + rename).
 
 ```dotenv
 # ~/.pi/agent/web-search.env
@@ -130,6 +136,7 @@ enabled). Config file shape:
 {
   "defaultProvider": "auto",
   "timeoutMs": 60000,
+  "maxTotalMs": 120000,
   "maxContentChars": 20000,
   "providers": {
     "firecrawl":  { "priority": 10 },
@@ -189,13 +196,20 @@ node bin/websearch.mjs search "Go 1.26 release notes" --limit 3
 node bin/websearch.mjs search "AI news" --provider tavily --no-content
 node bin/websearch.mjs fetch https://example.com/article --provider exa
 node bin/websearch.mjs fetch https://blocked.example.com --provider browser
+node bin/websearch.mjs key tavily tvly-xxx           # system keyring, falls back to the env file
+node bin/websearch.mjs zone brightdata serp_api1     # Bright Data SERP zone (same store as key)
 node bin/websearch.mjs default auto
 ```
+
+`key` / `zone` 先校验 provider（未知 id ⇒ 一行 `Unknown provider "…"` + 退出码 2，不写文件）；
+`default` 额外放行 `auto`。`<agent dir>` 默认是 `~/.pi/agent`，但跟随 `PI_CODING_AGENT_DIR`
+（宿主的 `pi --agent-dir` 就是设这个变量），所以自定义 agent dir 的会话能看到同一个 key 库。
 
 **Publish order**: the MCP server's protocol skeleton comes from the workspace package `mcp-stdio-server`
 (pinned exactly in `dependencies`). Publish `mcp-stdio-server` **before** this package — publishing this one
 first makes the installed `pi-web-search-mcp` bin fail with `Cannot find package 'mcp-stdio-server'`
-(`websearch` itself is unaffected). npm's `0.3.1` predates that dependency, so this batch ships as `0.3.2`.
+(`websearch` itself is unaffected). npm's `0.3.1` predates that dependency (0.3.2 added it); this batch's new
+dependency `pi-plugin-kit@0.2.0` (agent-dir resolver) is already on npm, so the order stays the same.
 
 Exit codes are the same across this package's binaries:
 

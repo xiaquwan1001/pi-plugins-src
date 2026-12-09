@@ -329,6 +329,14 @@ export function realDeps(logFile: string, cfg?: GatewayConfig): GatewayDeps {
 	};
 }
 
+/**
+ * 启动阶段的 poll 重试（审计 A3-P2-3）：开机时网络还没通，iLink 的 `/updates` 会连吃几条
+ * `TypeError: fetch failed`（实测 Dec 06/07/08 每天启动各 3 条，之后自愈）。所以「还没成功轮询过」
+ * 时的失败按 1s/2s/4s 退避并单独记 `poll-retry`；3 次之后交回通用退避（行为不变，只是可观测）。
+ */
+const STARTUP_POLL_RETRIES = 3;
+const STARTUP_POLL_BASE_MS = 1000;
+
 export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?: AbortSignal): Promise<void> {
 	const p = gwPaths(cfg.stateDir);
 	ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });
@@ -336,6 +344,8 @@ export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?:
 	if (dropped.length) deps.log("state-reset", { dropped, accountId: cfg.accountId });
 	let backoff = 1000;
 	let lastPollOk = 0;
+	/** 连续 poll 失败次数（成功一次归零）；本地也给 `heartbeat.json` 与 `poll-retry` 读。 */
+	let pollFailStreak = 0;
 
 	// 上线握手：失败不阻断（离线模式仍可收消息），但一定要记录下来
 	try {
@@ -357,19 +367,35 @@ export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?:
 			if (typeof resp.get_updates_buf === "string" && resp.get_updates_buf) state.syncBuf = resp.get_updates_buf;
 			lastPollOk = Date.now();
 			backoff = 1000;
+			pollFailStreak = 0;
 			if ((resp.msgs ?? []).length > 0) deps.log("poll-msgs", { n: resp.msgs!.length });
 			for (const msg of resp.msgs ?? []) handleInbound(cfg, msg, state, deps);
 			saveState(p, state);
 		} catch (error) {
 			const message = String(error);
-			deps.log("poll-failed", { error: message });
+			pollFailStreak += 1;
+			deps.log("poll-failed", { error: message, pollFailStreak });
 			if (/SESSION_EXPIRED|-14\b/.test(message)) {
 				// 凭据失效：不要空转（同官方语义：先暂停，等人工重扫码）
 				deps.log("session-expired", { hint: "重新扫码/更新 credentials.json 后重启网关" });
 				saveJson(p.heartbeat, { at: new Date().toISOString(), state: "session-expired" });
 				return;
 			}
-			await deps.sleep(backoff);
+			const startupRetry = lastPollOk === 0 && pollFailStreak <= STARTUP_POLL_RETRIES;
+			const waitMs = startupRetry ? STARTUP_POLL_BASE_MS * 2 ** (pollFailStreak - 1) : backoff;
+			if (startupRetry) deps.log("poll-retry", { attempt: pollFailStreak, backoffMs: waitMs });
+			if (lastPollOk) {
+				// 已经成功轮询过 ⇒ 留一份「正在失败」的心跳。`pollOkAt` 仍是上一次成功的时刻，
+				// 所以 `heartbeatFresh` 会随失败累计变旧，不会被这份心跳骗绿（还没成功过一次时不写心跳）。
+				saveJson(p.heartbeat, {
+					at: new Date().toISOString(),
+					pid: process.pid,
+					state: "poll-failing",
+					pollOkAt: new Date(lastPollOk).toISOString(),
+					pollFailStreak,
+				});
+			}
+			await deps.sleep(waitMs);
 			backoff = Math.min(backoff * 2, 30_000);
 			continue;
 		}
@@ -380,6 +406,7 @@ export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?:
 			at: new Date().toISOString(),
 			pid: process.pid,
 			pollOkAt: lastPollOk ? new Date(lastPollOk).toISOString() : null,
+			pollFailStreak,
 			sent,
 			pendingOutbox: listOutbox(p.outbox).length,
 			pendingReply: state.pending ?? null,

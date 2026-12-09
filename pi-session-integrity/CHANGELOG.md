@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## Unreleased
+
+文档-only（无代码变化，本轮不发布）：
+
+- **`escapeMode` 在冻结面表里标注遗留**（第 7 轮决策 3）：`export function escapeMode(env)` 已无产品调用
+  （`src/paths.mjs:44`，只有导出面与用例还在）。**不删不改**：`pi-hub` 的 `REQUIRED_CORE_API=3` 是硬校验，
+  现在删会直接打断它；保留到 `CORE_API_VERSION` 抬到 4 时与 hub 同步删。README《冻结面》表补了这行。
+
 ## 0.5.2 — 2026-12-09
 
 - `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。

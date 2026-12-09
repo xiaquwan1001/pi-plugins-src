@@ -70,7 +70,7 @@ function snapshot(ctx: ExtensionContext): Snapshot {
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
 
-/** 阈值判读：返回「已过的最高阈值」，没到 40% 返回 null。 */
+/** 阈值判读：返回「已过的最高阈值」，一档都没过（低于最低阈值）返回 null。 */
 export function crossed(percent: number | null, thresholds: readonly number[] = THRESHOLDS): number | null {
   if (percent === null) return null;
   let hit: number | null = null;
@@ -78,32 +78,39 @@ export function crossed(percent: number | null, thresholds: readonly number[] = 
   return hit;
 }
 
-/** 一句话判读（tool 与命令共用，避免两处口径漂移）。 */
-export function verdict(s: Snapshot): string {
+/**
+ * 一句话判读（tool 与命令共用，避免两处口径漂移）。
+ *
+ * 档位按 `thresholds` 现算（`crossed`），不写死 40/60/80：`PI_CONTEXT_METER_THRESHOLDS=1` 时
+ * 报告必须说「已过 1%」，否则排障通路自相矛盾。文案按「离最高一档还差几档」选：最后一档立即收口，
+ * 倒数第二档优先收口，更低的档都只是「开始准备交接」——默认 3 档时与旧文案逐字一致。
+ */
+export function verdict(s: Snapshot, thresholds: readonly number[] = THRESHOLDS): string {
   if (!s.known) {
     return "读数未知（刚压缩完、或还没拿到本轮 assistant 响应）——等下一轮再查，不要据此猜余量。";
   }
-  const p = s.percent as number;
-  if (p < 40) return "未到 40%：余量充足，按原计划做整块工作即可。";
-  if (p < 60) return "已过 40%：可以继续做，但开始准备交接（把手上的活做到可交接）。";
-  if (p < 80) return "已过 60%：优先收口当前这条线，别再开新支线。";
-  return "已过 80%：立即收口或交接。";
+  const hit = crossed(s.percent, thresholds);
+  if (hit === null) return `未到 ${thresholds[0]}%：余量充足，按原计划做整块工作即可。`;
+  const above = thresholds.length - 1 - thresholds.indexOf(hit);
+  if (above === 0) return `已过 ${hit}%：立即收口或交接。`;
+  if (above === 1) return `已过 ${hit}%：优先收口当前这条线，别再开新支线。`;
+  return `已过 ${hit}%：可以继续做，但开始准备交接（把手上的活做到可交接）。`;
 }
 
 /** 给模型看的完整报告（tool 与命令共用正文）。 */
-export function report(s: Snapshot): string {
+export function report(s: Snapshot, thresholds: readonly number[] = THRESHOLDS): string {
   if (!s.known) {
     return [
       `上下文占用：未知（模型 ${s.model}，窗口 ${fmt(s.contextWindow)} tokens）`,
       "原因：刚压缩完或还没有本轮 assistant 响应回报 usage。下一轮再查；**不要**自行估算替代。",
     ].join("\n");
   }
-  const marks = THRESHOLDS.map((t) => `${t}%${(s.percent as number) >= t ? " 已到" : " 未到"}`).join(" / ");
+  const marks = thresholds.map((t) => `${t}%${(s.percent as number) >= t ? " 已到" : " 未到"}`).join(" / ");
   return [
     `上下文占用（真实读数 ${s.at}）：**${s.percent}%** 已用 = ${fmt(s.tokens as number)} / ${fmt(s.contextWindow)} tokens`,
     `剩余 ${fmt(s.remainingTokens as number)} tokens（${s.remainingPercent}% 可用）；模型 ${s.model}`,
     `阈值：${marks}`,
-    `判读：${verdict(s)}`,
+    `判读：${verdict(s, thresholds)}`,
     "口径：pi 内置 getContextUsage（最近一次 assistant usage + 尾部估算），与 footer 同一个数。任何「我只剩 x%」的自估都不作数。",
   ].join("\n");
 }
@@ -155,7 +162,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
       const s = snapshot(ctx);
       paint(ctx);
       return {
-        content: [{ type: "text" as const, text: report(s) }],
+        content: [{ type: "text" as const, text: report(s, thresholds) }],
         details: s,
       };
     },
@@ -166,7 +173,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     handler: async (_args, ctx) => {
       const s = snapshot(ctx);
       paint(ctx);
-      ctx.ui.notify(report(s), "info");
+      ctx.ui.notify(report(s, thresholds), "info");
     },
   });
 

@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 — 2026-12-09
 
+### 行为变化
+
+- **`PI_CONTEXT_METER_THRESHOLDS` 真正贯通到正文（审计 A2-F2）**：`report(s, thresholds = THRESHOLDS)` /
+  `verdict(s, thresholds = THRESHOLDS)` 都接受阈值，档位文案由 `crossed(s.percent, thresholds)` 现算；
+  扩展里工具与 `/context` 两处都传 `thresholds`。以前只有底栏读 env，把阈值压到 1% 时正文仍写「未到 40%」，
+  与 README 的排障通路自相矛盾。默认 3 档的文案逐字不变。补 2 条用例（env=1% 时 `report()` 说已过；
+  `verdict()` 自定义两/三档选文案）。
+
+### 发布面
+
+- `peerDependencies["@earendil-works/pi-coding-agent"]` `>=1.0.0` → **`>=1.8.0`**（审计 A2-F22）：
+  本包用到的 `ctx.getContextUsage()` / `ui.setStatus` / `registerTool` 形态只在本机 1.8.0 上对拍过，
+  下限按实测版本收紧。
 ### 行为变化
 
 - **只测不催（2026-12-08 审计 §1.3 / D2）**：40/60/80% **自动注入没了** —— 删掉 `turn_end` /
@@ -18,7 +31,7 @@
   D2 删掉 40/60/80% 自动注入后，原描述「auto-injected factual notices at 40/60/80%」已不实（审计 P2）。
 
 - 测试 22 → 13：删掉注入/advice 用例，新增「不注册注入钩子、不调用 sendMessage」与
-  「状态条按当前读数现算」两条回归；工具与命令用例保留。
+  「状态条按当前读数现算」两条回归；工具与命令用例保留。（本批再 +2 ⇒ 15，见上。）
 - **判读文案中性化**：`MEANING` / `verdict` / README 不再引用本机 `AGENTS.md` 的「规则 23」条款号（npm 包面向所有
   用户，条款号对别人无意义）。
 - `repository` 改指 monorepo（`https://github.com/xiaquwan1001/pi-plugins` + `directory: "context-meter"`）

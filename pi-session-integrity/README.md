@@ -192,6 +192,7 @@ pi-session-integrity repair <session>
 | `auditSessions(opts)` | 只读扫全库，`writing` = 尾半行且刚被写过 |
 | `legacyHistory/purgeLegacyHistory` | 0.3.0 遗留影子库盘点（`--purge` 才删） |
 | `stateRoot/claimsDir/conflictRoot/claimPath/conflictDir/legacyHistoryRoot/sessionKey` | 路径口径（与扩展、CLI 一致） |
+| `escapeMode` | **已无产品调用**（历史遗留）：只在导出面与用例里还在。保留到 `CORE_API_VERSION` 4 —— 届时与 `pi-hub` 的 `REQUIRED_CORE_API` 一起抬版、同步删（现在删会直接打断 hub 的硬校验）；在那之前**不改不删** |
 
 ## 测试
 

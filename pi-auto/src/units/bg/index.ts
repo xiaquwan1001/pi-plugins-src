@@ -252,7 +252,18 @@ export function createBgUnit(
 		refresh,
 		prune() {
 			// 先清条目再清目录：条目没删的话，目录还会被当成「有人认领」。
-			const jobs = pruneDeadBgJobs();
+			// 删掉的死条目在本会话 wake 一次（A3-P1-2；以前只在轮询路径发 bg-lost，启动清理静默丢）。
+			const jobs = pruneDeadBgJobs(pidAlive, process.pid, (lost) => {
+				const lines = lost.map((j) => `  ${j.id}（pid=${j.pid}）${j.command.slice(0, 100)}`).join("\n");
+				wake({
+					text:
+						`【pi-auto 后台命令消失】上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
+						"看目录里的 out.log 决定重跑还是丢弃；开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
+					cwd: lost[0]?.cwd,
+					kind: "bg",
+					dedupeKey: "bg-lost-prune",
+				});
+			});
 			const dirs = pruneDeadBgDirs();
 			return { jobs, dirs };
 		},

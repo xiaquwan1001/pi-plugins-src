@@ -131,8 +131,9 @@ npm test   # node --test 'test/*.test.mjs'
 ## 跨仓契约怎么跑（`bin/contract-check.mjs`）
 
 `contract.md` 里的 4 份 `mailboxRoot()`、`pi-auto` 路径口径/不自写信箱/单元分层、wechat vendor 版本/探针、
-handoff auto 前置判据、write-guard 截断兜底 —— 13 条跨仓不变量由一条脚本机检（只读源码/import 模块做行为
-断言，不联网、不改产品代码，临时目录一律 `mkdtemp`）：
+handoff auto 前置判据、write-guard 截断兜底、registry `npm:` 段 ↔ package.json（C25）、CI matrix ↔ workspaces（C26）
+—— C1–C26 共 26 条跨仓不变量由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
+临时目录一律 `mkdtemp`）：
 
 ```bash
 node pi-mailbox/bin/contract-check.mjs     # 0 全 PASS / 1 有 FAIL / 77 诚实 SKIP
@@ -144,4 +145,4 @@ node pi-mailbox/bin/contract-check.mjs     # 0 全 PASS / 1 有 FAIL / 77 诚实
   `node … || [ $? -eq 77 ]`：CI 是单仓 checkout、没有兄弟目录，所以那里恒为 77 SKIP，本机才真跑。
   历史复用方 pi-session-follow / pi-session-lock 已退役（2026-12-07）。
 - 阴性对照（证明它会红）：临时把任一写方 `mailboxRoot()` 的优先级改坏（例如把 `PI_WECHAT_MAILBOX` 提到
-  `PI_MAILBOX_DIR` 前面）⇒ `FAIL C1 五方 mailboxRoot 行为同式` + 退出码 1；还原后回到 `pass=13 fail=0`。
+  `PI_MAILBOX_DIR` 前面）⇒ `FAIL C1 五方 mailboxRoot 行为同式` + 退出码 1；还原后回到 `pass=27 fail=0`。

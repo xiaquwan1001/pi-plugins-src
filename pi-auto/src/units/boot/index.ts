@@ -17,8 +17,9 @@
  *   回滚只会在「其实已经投了」的情况下让下一次开机再投一遍。方向是「宁可少发，不可重发」：
  *   认领件留在 `boot-consumed/` 可人工找回。
  *
- * 年龄闸（2026-12-09 P2）：认领前看 INBOX 的 `mtimeMs`，超过 `BOOT_INBOX_STALE_MS` 的当陈旧件 —— 归档后跳过。
- * 陈旧指令比「没指令」更危险：一星期前写的「今天先做 X」被当成本轮任务照做，没人能看出它是过期的。
+ * 年龄闸（2026-12-09 P2）：认领前看 INBOX 的 `mtimeMs`，超过 `BOOT_INBOX_STALE_MS` 的当陈旧件 —— 归档后**只丢指令**。
+ * 陈旧指令比「没指令」更危险（一星期前写的「今天先做 X」被当成本轮任务照做，没人能看出它是过期的）；
+ * 但 `pointers` 是工作面入口，不能连带丢（A1-F1），所以归档后继续拼简报、`audit boot-brief` 记 `inbox: "stale-archived"`。
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -37,7 +38,7 @@ export const BOOT_DIR = path.join(".pi", "boot");
 export const BOOT_INBOX = "INBOX.md";
 export const BOOT_POINTERS = "pointers";
 
-/** INBOX 的保质期：超过 24h 的当陈旧件（归档 + `skip("inbox-stale")`，不投递）。 */
+/** INBOX 的保质期：超过 24h 的当陈旧件（归档 + `skip("inbox-stale")`，不投指令但**照投** `pointers`）。 */
 export const BOOT_INBOX_STALE_MS = 24 * 60 * 60 * 1000;
 
 export interface BootBriefDeps {
@@ -112,9 +113,11 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 			};
 
 			let claimed: string | null = null;
+			/** 陈旧件已归档（指令不进简报，指针照投）：`boot-brief` 审计要能和「本来就没指令」区分开。 */
+			let staleArchived = false;
 			const hadInbox = fs.existsSync(inboxPath);
 			if (hadInbox) {
-				// 年龄闸：先 stat，超龄就「归档后跳过」（不能留在原地，否则每次开机都要重判一次）。
+				// 年龄闸：先 stat，超龄就「归档后跳过指令」（不能留在原地，否则每次开机都要重判一次）。
 				let ageMs: number | null = null;
 				try {
 					ageMs = now() - fs.statSync(inboxPath).mtimeMs;
@@ -123,30 +126,33 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 				}
 				if (ageMs !== null && ageMs > BOOT_INBOX_STALE_MS) {
 					const stale = claim();
+					staleArchived = true;
 					skip("inbox-stale", {
 						ageMin: Math.round(ageMs / 60_000),
 						consumedPath: stale.ok ? stale.target : null,
 						error: stale.ok ? null : stale.code,
 					});
-					return;
-				}
-				const got = claim();
-				if (!got.ok) {
-					if (got.code === "ENOENT") {
-						skip("claimed-by-other", { consumedRoot: bootConsumedRoot(cwd) });
+					// 不 return：`pointers` 是工作面入口，陈旧指令归陈旧指令（A1-F1）
+				} else {
+					const got = claim();
+					if (!got.ok) {
+						if (got.code === "ENOENT") {
+							skip("claimed-by-other", { consumedRoot: bootConsumedRoot(cwd) });
+							return;
+						}
+						// 认领失败（权限/只读 FS）：宁可不投，也不要在没认领的情况下投一次（会重投）。
+						skip("claim-failed", { error: String(got.code) });
 						return;
 					}
-					// 认领失败（权限/只读 FS）：宁可不投，也不要在没认领的情况下投一次（会重投）。
-					skip("claim-failed", { error: String(got.code) });
-					return;
+					claimed = got.target;
 				}
-				claimed = got.target;
 			}
 
 			const inboxText = claimed ? readText(claimed) : null;
+			const inboxState = claimed ? "claimed" : staleArchived ? "stale-archived" : "none";
 			const brief = assembleBootBrief({ inbox: inboxText, pointers });
 			if (!brief) {
-				skip("no-brief", { pointers: pointers.length, dropped: parsed.dropped, inbox: claimed !== null });
+				skip("no-brief", { pointers: pointers.length, dropped: parsed.dropped, inbox: inboxState });
 				return;
 			}
 
@@ -167,7 +173,7 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 				bytes,
 				// sha 只做事后核对「这次投的是哪一版」，**不作闸**（同一段话再写一次是新的指令）。
 				sha: createHash("sha256").update(brief).digest("hex").slice(0, 12),
-				inbox: claimed ? "claimed" : "none",
+				inbox: inboxState,
 				consumedPath: claimed,
 				pointers: pointers.filter((p) => (p.text ?? "").trim()).map((p) => p.path),
 				dropped: parsed.dropped,

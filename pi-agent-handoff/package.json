@@ -1,6 +1,6 @@
 {
   "name": "pi-agent-handoff",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Agent-initiated session handoff for the Pi coding agent: the agent writes a self-contained brief, /new-equivalent session swap happens on its own, and the brief kicks off the replacement session.",
   "keywords": [
     "pi-package",
@@ -54,7 +54,7 @@
     "validate": "npm run test && npm run check && npm run pack:dry"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.0.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
     "typebox": "*"
   },
   "devDependencies": {

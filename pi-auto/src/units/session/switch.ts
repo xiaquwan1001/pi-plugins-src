@@ -108,7 +108,8 @@ export function registerSwitch(rt: SessionRuntime): void {
 				// 交棒前清场：计时器/未投递唤醒都是本会话的等待，新会话自己会重排
 				const cleared = rt.clearPendingForOff(now.cwd);
 				rt.touch(ctx, { phase: "renew" });
-				rt.pendingHandoff = { text: brief, kind: "renew" };
+				// 置位前先撤上一条 pending 的兜底句柄（否则旧句柄会把这次交棒当成「悬挂」清掉）；
+				rt.setPendingHandoff(ctx, { text: brief, kind: "renew" });
 				audit({
 					kind: "renew-requested",
 					cwd: now.cwd,

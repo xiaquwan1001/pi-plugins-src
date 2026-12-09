@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.3.3 — 2026-12-09
+
+- `mcp-stdio-server` 依赖 0.1.0 → 0.2.0（`notifications/cancelled` 取消能力只在 0.2.0 里）。
+第 7 轮审计整改（A2-F5/F7/F8/F11/F12/F13/F17/F19/F20 + F6/F14/F21 的消费者侧）。
+
+### 行为变化
+
+- **CLI `key` / `default` 校验 provider（A2-F5）**：未知 id 现在是一行 `Unknown provider "…"` + 退出码 2，
+  不再抛栈退 1（`key`）或把坏值写进 `WEBSEARCH_DEFAULT_PROVIDER` 再退 0（`default`，之后所有
+  `search`/`fetch` 都会退 2）。`saveCredential` 的抛错在调用点包成退出码 2，用户看不到栈。
+- **新子命令 `websearch zone <provider> <zone>`（A2-F19）**：纯 CLI 用户不再需要手改 `.env` 才能配
+  Bright Data 的 SERP zone（与 `/websearch zone` 写同一个位置）。
+- **`web_providers` 非法 `action` 报错（A2-F11）**：schema 的 enum 只是 advertise，服务端以前把
+  `action: "bogus"` 当 `test` 跑（真烧一轮额度）；现在直接报 `action must be "list" or "test"`。
+- **`web_search` 总预算（A2-F12）**：一次调用跨所有 fallback 候选共用一个 `maxTotalMs`（默认 120 s），
+  每轮 timeout 被剩余预算截断，到点就带已有 attempts 报错——没有 `signal` 的 MCP 客户端不再可能
+  卡 ~7×65 s。
+- **`web_providers list` 带每个后端的 docs URL（A2-F17）**：`Provider.docs` 之前零消费者。
+- **执行失败不再讲成网络故障（A2-F20）**：`spawn` 失败（curl 没装 / 不可执行 / ENOENT）现在报
+  `command failed to run (spawn error …)`，不再变成 `HTTP 0 (network / DNS / TLS / timeout)`。
+- **MCP 取消真的会传下去（A2-F6）**：`mcp-stdio-server` 把 `notifications/cancelled` 变成 abort，
+  `callTool` 再把 `signal` 透进 `tools.ts` 的 `ToolSession`——在途 curl / Firefox 会被停掉，
+  而不是“客户端不等了、服务端跑满 60 s”。
+
+### 内部
+
+- **`setEnvValue` 原子写（A2-F7）**：`<path>.<pid>.tmp` + `renameSync`，失败 `rmSync(tmp, {force:true})`；
+  `.env` 不再可能被并发写截成半截（以前扩展 + CLI 同时写就会，后果是下次全部 401）。
+- **尊重 `PI_CODING_AGENT_DIR`（A2-F8）**：`GLOBAL_ENV_PATH` / `GLOBAL_CONFIG_PATH` / `<agent dir>/.env`
+  三处改走 `pi-plugin-kit` 的 `agentDir()`，新增依赖 `pi-plugin-kit@0.2.0`。用 `pi --agent-dir` 起的
+  会话从此能找到同一个 key 库。
+- **发布面（A2-F13/F17）**：`files` 补 `CHANGELOG.md`（tarball 里终于带上）；删掉零 import 的
+  `@earendil-works/pi-ai` peer + 对应 `peerDependenciesMeta`；`engines.node` 对齐 `>=22.19.0`；
+  删 `bin/browserfetch.mjs` 里未使用的 `target`。
+- **`bin/exec.mjs`（A2-F20）**：加 `proc.on("error")` → `code: -1`（并把 `e.message` 放进 stderr），
+  每条结算路径都摘掉 abort 监听（以前每次调用都往共享 signal 上挂一个、`close` 时不摘）。
+- **测试**：`test/cli-exit-codes.test.mjs` 加 4 条（`key` / `default` 未知 provider 不吐栈不建文件、
+  `zone` 写入 0600 且不留 `.tmp`、`PI_CODING_AGENT_DIR` 生效）；`test/mcp-server.test.mjs` 的真网络用例
+  改成 `t.skip()` 后 `return`（以前断网时会变成假红）。
+
 ## 0.3.2 — 2026-12-08
 
 - **抬版本重发（代码与下面这批一致，未再改）**：npm 上的 `0.3.1` 只有 `jiti` 一个依赖——MCP 骨架抽到

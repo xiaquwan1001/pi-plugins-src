@@ -3,11 +3,14 @@
  *
  * Credentials are resolved from an environment map (highest priority last):
  *   1. flat keys inside the JSON config (legacy / compatibility)
- *   2. ~/.pi/agent/.env
- *   3. ~/.pi/agent/web-search.env          <-- recommended store
+ *   2. <agent dir>/.env
+ *   3. <agent dir>/web-search.env          <-- recommended store
  *   4. <cwd>/.pi/web-search.env
  *   5. <cwd>/.env
  *   6. process.env
+ *
+ * `<agent dir>` 默认是 `~/.pi/agent`，与宿主的 `--agent-dir` / `PI_CODING_AGENT_DIR` 同步
+ * （解析走 `pi-plugin-kit` 的 `agentDir()`）。
  *
  * Credentials may also live in the system keyring (libsecret via `secret-tool`),
  * which takes precedence over env files (but not over an explicit JSON apiKey).
@@ -20,7 +23,7 @@
  *
  * Set WEBSEARCH_KEYRING=0 to disable keyring lookups/writes entirely.
  *
- * Fallback: keep keys in `~/.pi/agent/web-search.env` (created with 0600):
+ * Fallback: keep keys in `<agent dir>/web-search.env` (created with 0600):
  *
  *   FIRECRAWL_API_KEY=fc-...
  *   BRAVE_API_KEY=...
@@ -50,9 +53,9 @@
  * AnySearch) cannot leak a secret either, so its project endpoint is harmless.
  */
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
+import { agentDir } from "pi-plugin-kit";
 
 export interface ProviderConfig {
 	apiKey?: string;
@@ -74,6 +77,8 @@ export type ApiKeySource = "project" | "global" | "external";
 export interface WebSearchConfig {
 	defaultProvider?: string;
 	timeoutMs?: number;
+	/** Ceiling for one `web_search` call across every fallback candidate (default 120 s). */
+	maxTotalMs?: number;
 	maxContentChars?: number;
 	providers?: Record<string, ProviderConfig>;
 	/** Internal: merged env-file + JSON flat keys + process.env. */
@@ -86,8 +91,14 @@ export interface WebSearchConfig {
 	apiKeySource?: Record<string, ApiKeySource>;
 }
 
-export const GLOBAL_ENV_PATH = join(homedir(), ".pi", "agent", "web-search.env");
-export const GLOBAL_CONFIG_PATH = join(homedir(), ".pi", "agent", "web-search.json");
+/**
+ * 全局配置/凭据目录：走 `pi-plugin-kit` 的 `agentDir()`，所以 `pi --agent-dir` / `PI_CODING_AGENT_DIR`
+ * 会一并生效（手写 `~/.pi/agent` 会把用 `--agent-dir` 起的会话的 key 找到另一个目录里去）。
+ */
+const AGENT_DIR = agentDir();
+
+export const GLOBAL_ENV_PATH = join(AGENT_DIR, "web-search.env");
+export const GLOBAL_CONFIG_PATH = join(AGENT_DIR, "web-search.json");
 
 export const ENV_KEYS: Record<string, { key?: string[]; zone?: string[] }> = {
 	firecrawl: { key: ["FIRECRAWL_API_KEY"] },
@@ -333,7 +344,7 @@ function collectEnv(cwd: string, jsonFlat: Record<string, string>): Record<strin
 	const merged: Record<string, string> = { ...jsonFlat };
 	Object.assign(
 		merged,
-		readEnvFile(join(homedir(), ".pi", "agent", ".env")),
+		readEnvFile(join(AGENT_DIR, ".env")),
 		readEnvFile(GLOBAL_ENV_PATH),
 		readEnvFile(join(cwd, ".pi", "web-search.env")),
 		readEnvFile(join(cwd, ".env")),
@@ -536,7 +547,16 @@ export function setEnvValue(name: string, value: string): string {
 	}
 	if (!found) lines.push(`${name}=${value}`);
 
-	writeFileSync(path, `${lines.join("\n")}\n`, { mode: 0o600 });
+	// 原子写：同目录 tmp（带 pid，两个进程并发写时各删各的）→ rename。直接 writeFileSync 会让
+	// 扩展与 CLI 同时写这个共享 .env 时留下半截文件，下次全部凭据一起失效。
+	const tmp = `${path}.${process.pid}.tmp`;
+	try {
+		writeFileSync(tmp, `${lines.join("\n")}\n`, { mode: 0o600 });
+		renameSync(tmp, path);
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		throw error;
+	}
 	try {
 		chmodSync(path, 0o600);
 	} catch {

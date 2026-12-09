@@ -66,6 +66,22 @@ swap drops.
 Model-visible discovery: the tool carries a `promptSnippet` and guidelines, and the package ships the
 skill, so agents in any project find it without being told.
 
+## Audit log and the handoff record
+
+Every exit of `/handoff-new` appends one JSON line to `state/agent-handoff/audit.log`
+(`{ts, event, via, ...}`, same shape as `pi-auto`'s log): `dispatch` from each dispatch path with
+`via: "command" | "tool" | "auto"` (typed/pi-auto command, the tool recording its brief, the
+`agent_settled` self-dispatch), `refuse` with a machine-readable `reason`, and `swapped`.
+
+That log is paired with `state/agent-handoff/last-handoff.json` — a cross-package record frozen with
+`pi-auto`, shape `{fromPid, fromSessionId, cwd, at}`, written atomically and overwritten (only the last
+handoff survives). It is written when a dispatch starts and read back by the replacement session at
+`session_start`: a record for the same `cwd`, written by *this* process, naming a *different* session
+means the swap really happened (`swapped` audit entry, then the file is deleted). That is the only
+durable evidence — a session swap re-instantiates the extension in the same process, so nothing in
+memory survives it. Records left by *another* process are the other half of the same protocol and belong
+to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and neither steals the other's.
+
 ## Configuration
 
 `$PI_CODING_AGENT_DIR/agent-handoff.json` (default `~/.pi/agent/agent-handoff.json`), or point

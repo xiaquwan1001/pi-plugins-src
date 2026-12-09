@@ -132,6 +132,20 @@ test("settled 后恰好 fire 一次：pending 清空、status 清空、命令只
 	assert.equal(host.sent.length, 1);
 	assert.deepEqual(host.sent[0], { text: "/reload-later", options: { expandPromptTemplates: true } });
 	assert.deepEqual(host.statuses.at(-1), { key: "reload-queue", text: undefined });
+
+	// 审计 A2-F1：`sendUserMessage` 返回 `void`（请求入 `_deferredSettledActions` 后由宿主执行），
+	// 异步失败本包接不到 ⇒ 原来那句「派发失败就 notify」是空头承诺；同步抛错也只落一行审计，不假装能报给人。
+	host.pi.sendUserMessage = () => {
+		throw new Error("expand failed");
+	};
+	await host.command("reload-later", { idle: false });
+	const noticesBefore = host.notices.length;
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.equal(host.notices.length, noticesBefore, "派发失败不弹提示（别给保障错觉）");
+	const lines = readFileSync(auditPath(), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+	assert.equal(lines.at(-1).kind, "dispatch-failed");
+	assert.equal(lines.at(-1).command, "/reload-later");
+	assert.match(lines.at(-1).error, /expand failed/);
 });
 
 test("aborted 的 settle 照旧兑现（reload 与 abort 不冲突）", async () => {

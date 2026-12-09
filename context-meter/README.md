@@ -64,7 +64,7 @@ npm:pi-context-readout     # 注意：`pi-context-meter` / `pi-context-usage` �
 ## 开发
 
 ```bash
-npm test        # node --test，13 例 fake-host 测试
+npm test        # node --test，15 例 fake-host 测试
 npm run check   # 直接 import TS，验证扩展默认导出
 ```
 
@@ -78,7 +78,7 @@ npm run check   # 直接 import TS，验证扩展默认导出
 PI_CONTEXT_METER_THRESHOLDS=1 pi -p --no-session "/context" >/dev/null
 ```
 
-`PI_CONTEXT_METER_THRESHOLDS`（如 `1,2`）覆盖默认阈值（同时作用于 `/context` 的标记与底栏状态段）。
+`PI_CONTEXT_METER_THRESHOLDS`（如 `1,2`）覆盖默认阈值（同时作用于 `/context` 与 `context_usage` 的正文/标记、以及底栏状态段）。
 
 ## 已知限制
 
