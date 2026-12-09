@@ -5,11 +5,26 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 
+import { spawn } from "node:child_process";
+
 import { createHost, sleep, waitFor } from "./helpers.mjs";
+
+/** pid 是否还活着（测试侧只做 ESRCH 判定；/proc 的 starttime 校验由 kit 负责）。 */
+function pidAliveOf(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
 import {
 	audit,
+	bgDeadlineAt,
 	bgIndexPath,
 	bgRoot,
+	bgTimeoutMs,
+	DEFAULT_BG_TIMEOUT_MS,
 	bootConsumedRoot,
 	coalesceMs,
 	classifyError,
@@ -924,6 +939,86 @@ test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost）�
 		unit.dispose();
 		h.cleanup();
 	}
+});
+
+test("auto_bg 超时保底：到点仍在跑 ⇒ SIGTERM 进程组、结单唤醒、条目移除（bg-timeout）", async () => {
+	const h = createHost({ cwd: "/tmp" });
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "20";
+		await h.boot();
+		const r = await h.callTool("auto_bg", { action: "run", command: "sleep 30", timeout: "300ms" });
+		assert.match(r.content[0].text, /超时保底/);
+		const job = r.details.job;
+		assert.equal(job.timeoutMs, 300, "timeout 参数要落到条目里");
+		assert.ok(await waitFor(() => h.woken().some((m) => /后台命令超时/.test(m.text)), { timeoutMs: 5_000 }), "过线必须叫醒，不能无限等");
+		const msg = h.woken().find((m) => /后台命令超时/.test(m.text));
+		assert.match(msg.text, /sleep 30/, "消息要带命令");
+		assert.match(msg.text, /auto_bg\(\{timeout/, "消息要给出放大保底的办法");
+		assert.equal(readJobs().length, 0, "超时条目必须移除（否则每条轮询都再叫一次）");
+		assert.match(h.audit(), /"kind":"bg-timeout","id":"bg-/, "审计要落 bg-timeout");
+		// 进程组真被杀：等一拍后 pid 不再活着（SIGTERM 对小 sleep 立即生效）
+		assert.ok(await waitFor(() => !pidAliveOf(job.pid), { timeoutMs: 5_000 }), "进程组必须被杀掉");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("auto_bg 超时保底：还没到线的活任务不许被误杀；旧条目按 startedAt 补算超时线", async () => {
+	const h = createHost();
+	const wakes = [];
+	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined);
+	const child = spawn("/bin/bash", ["-c", "sleep 30"], { detached: true, stdio: "ignore" });
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "20";
+		const dir = join(bgRoot(), "bg-future");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "out.log"), "still-running");
+		const now = Date.now();
+		writeJobs([
+			{
+				id: "bg-future",
+				pid: child.pid,
+				command: "sleep 30",
+				cwd: "/tmp",
+				log: join(dir, "out.log"),
+				rcFile: join(dir, "rc"),
+				startedAt: new Date(now).toISOString(),
+				timeoutMs: 3_600_000,
+				deadlineAt: new Date(now + 3_600_000).toISOString(),
+			},
+		]);
+		unit.refresh();
+		await sleep(200);
+		assert.equal(wakes.length, 0, "离超时线还有 1h，不许叫醒");
+		assert.equal(readJobs().length, 1, "还在跑的任务必须留在索引里");
+
+		// 旧条目（没有 deadlineAt/timeoutMs）：startedAt 是 2 天前 ⇒ 默认 6h 保底已经过线
+		const legacy = { ...readJobs()[0], id: "bg-legacy", startedAt: new Date(now - 2 * 86_400_000).toISOString() };
+		delete legacy.deadlineAt;
+		delete legacy.timeoutMs;
+		writeJobs([legacy]);
+		assert.ok(bgDeadlineAt(legacy) < now, "缺字段时按 startedAt + 默认值补算");
+		assert.ok(await waitFor(() => wakes.some((m) => /后台命令超时/.test(m.text)), { timeoutMs: 5_000 }), "旧条目过线也要结单");
+		assert.equal(readJobs().length, 0);
+	} finally {
+		unit.dispose();
+		try {
+			process.kill(-child.pid, "SIGKILL");
+		} catch {
+			/* 已被超时路径杀掉 */
+		}
+		h.cleanup();
+	}
+});
+
+test("bgTimeoutMs：空/非法/≤0 回落 6h，正数按 env 值", () => {
+	assert.equal(bgTimeoutMs({}), DEFAULT_BG_TIMEOUT_MS);
+	assert.equal(DEFAULT_BG_TIMEOUT_MS, 6 * 3_600_000);
+	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "" }), DEFAULT_BG_TIMEOUT_MS);
+	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "0" }), DEFAULT_BG_TIMEOUT_MS, "保底不能被关掉");
+	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "-5" }), DEFAULT_BG_TIMEOUT_MS);
+	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "abc" }), DEFAULT_BG_TIMEOUT_MS);
+	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "7200000" }), 7_200_000);
 });
 
 test("pruneDeadSessionStates：删死 pid、保留本进程与坏 JSON（P1-5）", async () => {

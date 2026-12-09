@@ -11,10 +11,34 @@ import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, pidAlive, shellQuote } from "../../kit/paths.ts";
+import { parseAfter } from "../../kit/duration.ts";
 import { every } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
-import { bgRoot, pruneDeadBgDirs, pruneDeadBgJobs, readJobs, writeJobs } from "./store.ts";
+import { bgDeadlineAt, bgRoot, bgTimeoutMs, DEFAULT_BG_TIMEOUT_MS, pruneDeadBgDirs, pruneDeadBgJobs, readJobs, writeJobs } from "./store.ts";
 import type { BgJob } from "./store.ts";
+
+/** 超时保底：先 SIGTERM 整个进程组，宽限 10s 仍在就 SIGKILL（不宽限会漏掉挡住 TERM 的批）。 */
+const BG_KILL_GRACE_MS = 10_000;
+
+function killJobGroup(job: BgJob, onLateKill: (pid: number) => void): void {
+	if (!(job.pid > 1)) return;
+	try {
+		process.kill(-job.pid, "SIGTERM");
+	} catch {
+		/* 已经死了 */
+	}
+	const timer = setTimeout(() => {
+		if (!pidAlive(job.pid)) return;
+		try {
+			process.kill(-job.pid, "SIGKILL");
+			onLateKill(job.pid);
+		} catch {
+			/* 刚好退出 */
+		}
+	}, BG_KILL_GRACE_MS);
+	// unref：宿主退出不该被这个宽限计时器拖住（回调不碰 ctx，reload 后也不会踩 stale ctx）。
+	timer.unref?.();
+}
 
 export interface BgUnit {
 	statusSegments(): string[];
@@ -61,7 +85,32 @@ export function createBgUnit(
 					// timer-wait、不 armIdle。BgJob 没有 procStart，单靠 pid 只能尽力：pid 复用可能把死命令
 					// 误判成活（保守方向：再多等一轮），但已死 pid 一定能判出来。
 					if (pidAlive(job.pid)) {
-						keep.push(job);
+						const deadline = bgDeadlineAt(job);
+						if (Date.now() < deadline) {
+							keep.push(job);
+							continue;
+						}
+						// 超时保底：写漏 `timeout -k` 的命令可能永不返回，而唤醒只来自「命令结束」——
+						// 没有这条，会话会被一条死命令永久挂住。杀进程组后按「超时结单」叫醒。
+						let tail = "";
+						try {
+							tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
+						} catch {
+							tail = "（日志读不到）";
+						}
+						const timeoutMs = Math.max(0, deadline - Date.parse(job.startedAt));
+						killJobGroup(job, (pid) => audit({ kind: "bg-timeout-kill", id: job.id, pid, signal: "SIGKILL" }));
+						changed = true;
+						wake({
+							text:
+								`【pi-auto 后台命令超时】${job.command}\n` +
+								`  超过 ${Math.round(timeoutMs / 60_000)} 分钟仍未结束（pid=${job.pid}，已发 SIGTERM，10s 后仍在则 SIGKILL）。日志：${job.log}\n` +
+								(tail ? `  日志尾：\n${tail}\n` : "") +
+								"按「超时结单」处理：看日志判断是卡住还是本来就慢；下次给命令自带 `timeout -k`，或用 `auto_bg({timeout:\"12h\"})` 放大本条的保底。开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
+							cwd: job.cwd,
+							kind: "bg",
+						});
+						audit({ kind: "bg-timeout", id: job.id, pid: job.pid, timeoutMs, log: job.log, command: job.command.slice(0, 120) });
 						continue;
 					}
 					changed = true;
@@ -113,7 +162,10 @@ export function createBgUnit(
 		try {
 			return `rc=${fs.readFileSync(job.rcFile, "utf8").trim()}`;
 		} catch {
-			return "running";
+			// 超时线写进读数：agent 看到「还早」还是「快到了」可以直接决定等或放大 timeout。
+			const left = bgDeadlineAt(job) - Date.now();
+			const when = new Date(bgDeadlineAt(job)).toISOString().slice(11, 16);
+			return left > 0 ? `running（超时线 ${when}Z，剩 ${Math.round(left / 60_000)} 分钟）` : "running（已过超时线，下一轮轮询即结单）";
 		}
 	};
 
@@ -128,6 +180,7 @@ export function createBgUnit(
 		promptGuidelines: [
 			"等一条长命令（真机批/全量测试/大编译，>5 min）⇒ `auto_bg({command:\"timeout -k 60 9600 bash tools/… \\| tee logs/…\"})`，然后本轮结束，**不要**守着 `sleep`。",
 			"命令里必须自带 `timeout -k`（硬规则 14）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
+			`超时保底：缺省 ${DEFAULT_BG_TIMEOUT_MS / 3_600_000} h（\`PI_AUTO_BG_TIMEOUT_MS\` 可改）；真会跑更久的批用 \`auto_bg({command:…, timeout:\"12h\"})\` 放大——保底到点会 SIGTERM/SIGKILL 进程组并按「超时结单」叫醒，不是无限等。`,
 			"会话被 kill / 进程退出 ⇒ 唤醒丢失（命令照样跑完）；那种场景下次开会话先 `auto_bg({action:\"list\"})` 收货。",
 		],
 		parameters: {
@@ -135,6 +188,7 @@ export function createBgUnit(
 			properties: {
 				action: { type: "string", enum: ["run", "list", "tail", "cancel"], description: "run | list | tail | cancel" },
 				command: { type: "string", description: "要跑的命令（bash -c；自带 timeout）" },
+				timeout: { type: "string", description: "可选：本条命令的超时保底（例 90s / 2h / 12h；缺省 6h 或 PI_AUTO_BG_TIMEOUT_MS）" },
 				id: { type: "string", description: "tail/cancel 的目标 id（cancel 接受 all）" },
 			},
 			required: ["action"],
@@ -142,7 +196,7 @@ export function createBgUnit(
 		},
 		// registerTool 的 execute 拿到的是 ExtensionToolContext；标成 ExtensionContext 与契约不兼容（本文件只用 cwd）。
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
-			const p = (params ?? {}) as { action?: string; command?: string; id?: string };
+			const p = (params ?? {}) as { action?: string; command?: string; id?: string; timeout?: string };
 			const action = String(p.action ?? "list");
 			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
@@ -203,6 +257,17 @@ export function createBgUnit(
 			const command = String(p.command ?? "").trim();
 			if (!command) return fail("run 需要 command");
 			if (!fs.existsSync(ctx.cwd) || !fs.statSync(ctx.cwd).isDirectory()) return fail(`cwd 不存在：${ctx.cwd}`);
+			let timeoutMs = bgTimeoutMs();
+			const timeoutRaw = String(p.timeout ?? "").trim();
+			if (timeoutRaw) {
+				try {
+					const ms = parseAfter(timeoutRaw).getTime() - Date.now();
+					if (!(ms > 0)) return fail(`timeout 必须是正时长：${timeoutRaw}（例 90s / 2h / 12h）`);
+					timeoutMs = ms;
+				} catch (error) {
+					return fail(String(error instanceof Error ? error.message : error));
+				}
+			}
 			const id = `bg-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
 			const dir = path.join(bgRoot(), id);
 			let job: BgJob;
@@ -220,7 +285,18 @@ export function createBgUnit(
 				});
 				child.unref();
 				fs.closeSync(fd);
-				job = { id, pid: child.pid ?? -1, command, cwd: ctx.cwd, log, rcFile, startedAt: new Date().toISOString() };
+				const startedAt = new Date().toISOString();
+				job = {
+					id,
+					pid: child.pid ?? -1,
+					command,
+					cwd: ctx.cwd,
+					log,
+					rcFile,
+					startedAt,
+					timeoutMs,
+					deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
+				};
 			} catch (error) {
 				return fail(`起后台命令失败：${String(error)}`);
 			}
@@ -235,6 +311,7 @@ export function createBgUnit(
 						text:
 							`后台命令已起：${id}（pid=${job.pid}，cwd=${job.cwd}）\n` +
 							`  日志：${job.log}\n` +
+							`  超时保底：${new Date(Date.parse(job.startedAt) + timeoutMs).toISOString().slice(11, 16)}Z（${Math.round(timeoutMs / 60_000)} 分钟；到点仍在跑会杀进程组并叫醒）\n` +
 							"  结束时会叫醒本会话（rc + 日志尾）；现在可以结束这一轮。",
 					},
 				],

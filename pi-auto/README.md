@@ -46,7 +46,7 @@ src/
 |---|---|
 | `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
-| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
+| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
 | 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
 | 开机简报（`PI_HUB_BOOT=1` 才有） | hub 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老 hub 只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
@@ -129,6 +129,7 @@ src/
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
 | `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
+| `PI_AUTO_BG_TIMEOUT_MS` | `21600000`（6 h） | 后台命令的超时保底；单条可用 `auto_bg({…, timeout:"2h"})` 覆盖。空/非法/≤0 回落默认（保底不能被关掉） |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`audit.log`）。`audit.log` 超过 2 MiB 轮转成 `audit.log.1` |
 
 ## 错误轻推（按错误类型分档）
@@ -166,7 +167,7 @@ pi install npm:pi-auto-unattended
 ## 验证
 
 ```bash
-npm test          # node --test：105 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/结构不变量）
+npm test          # node --test：111 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/结构不变量）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```

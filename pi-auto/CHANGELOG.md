@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 2.2.0 — 2026-12-09
+
+- **`auto_bg` 加超时保底（P0 类：写漏 `timeout -k` 的命令会把会话永久挂住）**：`auto_bg` 的唤醒只来自
+  「命令结束（rc 落盘）」，agent 写错命令（没有自带 `timeout -k`、卡在等待输入 / 死循环）时这个会话就永远醒不过来。
+  现在每条后台命令都有一条超时线：`auto_bg({action:"run", timeout:"12h"})` 显式指定，缺省取
+  `PI_AUTO_BG_TIMEOUT_MS`（**默认 6 h**，空/非法/≤0 回落默认——保底不能被关掉）。到点仍未落 rc ⇒
+  `SIGTERM` 整个进程组（宽限 10 s 仍在则 `SIGKILL`，宽限计时器 `unref` 且回调不碰 ctx）+
+  按「超时结单」唤醒（带命令、超时分钟数与日志尾）+ 审计 `bg-timeout`，条目即时移除（否则每轮轮询都会再叫一次）；
+  宽限后补刀另落 `bg-timeout-kill`。`list`/`tail` 的读数改成「running（超时线 HH:MMZ，剩 N 分钟）」，
+  起命令的回执也写明超时线。旧索引条目（没有 `deadlineAt`）按 `startedAt + 默认值` 补算，不会因为缺字段被当场误杀。
+  用例 108 → 111（过线必杀必叫醒 / 未过线不误杀 + 旧条目补算 / `bgTimeoutMs` env 口径）。
+
 ## 2.1.4 — 2026-12-09
 
 - 文档与注释去本机痕迹（行为不变）：README/CHANGELOG/代码注释不再出现本机检出路径与私有项目名；`idle.ts` 的网关断流文案改为「先确认模型网关是否整池不可用」（原来点名本机网关 CLI）；README 装载段改为 `pi install npm:pi-auto-unattended` + 本地检出写绝对路径。

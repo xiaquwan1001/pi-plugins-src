@@ -16,7 +16,36 @@ export type BgJob = {
 	log: string;
 	rcFile: string;
 	startedAt: string;
+	/** 超时保底的绝对时刻（ISO）。缺字段的旧条目由 `bgDeadlineAt()` 按 `startedAt` + 默认值补算。 */
+	deadlineAt?: string;
+	/** 本条命令的超时窗口（毫秒）。0/缺省 ⇒ 用 `bgTimeoutMs()`（默认 6 h）。 */
+	timeoutMs?: number;
 };
+
+/**
+ * 超时保底的默认值：**6 小时**。命令真的会跑更久，就显式传 `timeout`（例 `"12h"`）或调大
+ * `PI_AUTO_BG_TIMEOUT_MS`。存在的理由：agent 写漏了 `timeout -k` 的命令可能永不返回，
+ * 而 auto_bg 的唤醒只来自「命令结束」⇒ 没有保底时这个会话会被一条死命令永久挂住。
+ */
+export const DEFAULT_BG_TIMEOUT_MS = 6 * 3_600_000;
+
+/** `PI_AUTO_BG_TIMEOUT_MS`：空/非法/≤0 ⇒ 默认值（保底不能被关掉，只能改大改小）。 */
+export function bgTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = Number(env.PI_AUTO_BG_TIMEOUT_MS ?? "");
+	return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_BG_TIMEOUT_MS;
+}
+
+/**
+ * 条目的超时线（毫秒时间戳）。新条目用 `deadlineAt`；旧条目（本轮之前写的索引）按
+ * `startedAt + (timeoutMs || 默认)` 补算 —— 绝不因为缺字段就当场判超时（那会误杀正在跑的批）。
+ */
+export function bgDeadlineAt(job: BgJob, fallbackMs: number = bgTimeoutMs()): number {
+	const explicit = job.deadlineAt ? Date.parse(job.deadlineAt) : Number.NaN;
+	if (Number.isFinite(explicit)) return explicit;
+	const started = job.startedAt ? Date.parse(job.startedAt) : Number.NaN;
+	const base = Number.isFinite(started) ? started : Date.now();
+	return base + (job.timeoutMs && job.timeoutMs > 0 ? job.timeoutMs : fallbackMs);
+}
 
 export function bgRoot(): string {
 	return path.join(autoRoot(), "bg");
