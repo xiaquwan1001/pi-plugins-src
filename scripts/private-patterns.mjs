@@ -266,8 +266,10 @@ export const GENERALIZE = [
   { re: /(?:~|\$HOME|\$\{HOME\})\/work(?:trees?|-)?[A-Za-z0-9._-]+(?:\/[^\s`'")]*)?/g, to: '<work checkout>' },
   { re: /~\/\.cache\/[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s`'")]*)?/g, to: '<cache dir>' },
   { re: /~\/\.pi\/agent\/?/g, to: '<agent dir>/' },
-  { re: /\/home\/[A-Za-z0-9._-]+\//g, to: '<home>/' },
-  { re: /\/Users\/[A-Za-z0-9._-]+\//g, to: '<home>/' },
+  // 测试夹具的占位家目录（`/home/u`、`/home/me` …）必须原样保留：`agentDir({ HOME: "/home/u" })`
+  // 这类断言两侧是同一个字面量，改一侧就会让快照里的测试假红（2026-12-09 快照 CI 实测）。
+  { re: /\/home\/(?!(?:me|u|user|you|alice|bob|demo|example)\b)[A-Za-z0-9._-]+\//g, to: '<home>/' },
+  { re: /\/Users\/(?!(?:me|u|user|you|alice|bob|demo|example)\b)[A-Za-z0-9._-]+\//g, to: '<home>/' },
 ]
 
 // ───────────────────────────── 规则装载（叠加未跟踪的本机字面量）─────────────────────
