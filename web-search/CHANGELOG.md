@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5 — 2026-12-09
+
+- **LICENSE 署名统一为 `Qianhui Xu`**（原写的是另一种拼法，与本包自己的 `author` 不一致）。
+- `files` 补 `LICENSE` 与 `docs`（README 首行引 `docs/demo.png`，此前不在 tarball 里 ⇒ npm 页面图裂）。
+- `peerDependencies["@earendil-works/pi-coding-agent"]` `"*"` → `">=1.8.0"`（按实测最低可用版本收紧；`typebox` 仍是 `*`）。
+
 ## 0.3.4 — 2026-12-09
 
 - `description` 重写：补本地 Firefox 渲染兜底、keyring/`.env` 凭据来源，以及「扩展 / `websearch` CLI / MCP server 共用同一实现」；补 `keywords`（原来为空）与 `author`。

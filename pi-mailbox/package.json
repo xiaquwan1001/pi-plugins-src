@@ -1,6 +1,6 @@
 {
   "name": "pi-mailbox",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "description": "File-mailbox channel into running interactive pi sessions: a presence roster plus inbox/<pid>/*.json that the extension injects as user messages (deliverAs=steer by default: next window, not after the run settles; per-message followUp opt-in), with expiresAt so stale items never look freshly received.",
   "keywords": [
     "pi",
@@ -41,7 +41,8 @@
     "bin",
     "contract.md",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

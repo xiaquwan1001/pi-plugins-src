@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 — 2026-12-09
+
+- `files` 补 `docs` 与 `LICENSE`（README 首行引 `docs/demo.png`，此前不在 tarball 里 ⇒ npm 页面图裂）。
+- README 去掉本机私有 provider pool 名与本机百分比样本：窗口大小改成「以你自己 provider 的 `contextWindow` 为准」；
+  另删一处指向本仓内部计划目录的条款号引用。
+
 ## 0.1.6 — 2026-12-09
 
 - README 安装段改成 `pi install npm:pi-context-readout`（本地检出写「指向本目录的绝对路径」），不再出现本机 monorepo 相对路径。
