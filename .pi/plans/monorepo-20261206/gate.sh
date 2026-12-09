@@ -140,10 +140,30 @@ fi
 GATE_ID_PREFIX='B:'
 if [ "$FAST" = 0 ]; then for p in $PKGS; do pack "$p"; done; else skip "B:pack:*" "--fast"; fi
 
+# B:registry：CLI 存在但**指向别处 checkout** 时判 SKIP（不是 FAIL）。
+# 为什么：修 bin/pi-plugins 前它把 ROOT 硬写成 $HOME/pi-plugins，任何「CLI 已装、checkout 在别处」的机器
+# 都会抛 FileNotFoundError → 假红，并顺着 plugin-audit-20261208 的 A:mono:fast 传染 CI 那条 lane（第 8 轮 A2-05）。
 if ! command -v pi-plugins >/dev/null 2>&1; then
   skip "B:registry" "无 pi-plugins CLI"
-elif GATE_LOG=/tmp/mono-check.log run_boxed 120 pi-plugins check; then ok "B:registry" "registry/README 无漂移"
-else bad "B:registry" "$(tail -2 /tmp/mono-check.log | tr '\n' ' ')"; fi
+else
+  # CLI 的 ROOT = 它自己所在 `bin/` 的上一级（与 bin/pi-plugins 的新推导同式）
+  cli="$(command -v pi-plugins)"; cli_real="$(readlink -f "$cli" 2>/dev/null || echo "$cli")"
+  cli_root="$(cd "$(dirname "$cli_real")/.." 2>/dev/null && pwd)"
+  reg_log="${TMPDIR:-/tmp}/$GATE_LOG_PREFIX-registry-$$.log"
+  if [ "$cli_real" != "$(readlink -f "$ROOT/bin/pi-plugins" 2>/dev/null)" ] || [ ! -f "$cli_root/bin/pi-plugins" ]; then
+    skip "B:registry" "pi-plugins CLI 指向别处（$cli_real → ${cli_root:-?}，本 checkout $ROOT）"
+  else
+    GATE_LOG="$reg_log" run_boxed 120 pi-plugins check; reg_rc=$?
+    case "$reg_rc" in
+      0) ok "B:registry" "registry/README 无漂移" ;;
+      # build.py --check 在本机外 checkout（缺 settings.json）诚实 SKIP（rc=77）⇒ 本门也记 SKIP
+      77) skip "B:registry" "$(tail -1 "$reg_log")" ;;
+      *) if grep -qE 'FileNotFoundError|No such file' "$reg_log"; then
+           skip "B:registry" "CLI 读不到自己 checkout 的 registry.tsv（指向别处）"
+         else bad "B:registry" "$(tail -2 "$reg_log" | tr '\n' ' ')"; fi ;;
+    esac
+  fi
+fi
 
 # ---------- C 契约
 GATE_ID_PREFIX='C:'

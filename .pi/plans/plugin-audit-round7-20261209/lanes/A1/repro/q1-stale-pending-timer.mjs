@@ -1,6 +1,7 @@
 // A1 / Q1 复跑：stale armPendingTimeout 清掉「刚置位」的 pendingHandoff ⇒ 交棒被静默吞掉。
-// 用法（在 pi-auto/ 下）：node ../.pi/plans/plugin-audit-round7-20261209/lanes/A1/repro/q1-stale-pending-timer.mjs
-import { createHost, sleep, waitFor } from "/home/xuqianhui/pi-plugins/pi-auto/test/helpers.mjs";
+// 用法（任意目录）：node .pi/plans/plugin-audit-round7-20261209/lanes/A1/repro/q1-stale-pending-timer.mjs
+// 相对本文件解析（不写死家目录/checkout 位置）。
+import { createHost, sleep, waitFor } from "../../../../../../pi-auto/test/helpers.mjs";
 
 const h = createHost();
 try {

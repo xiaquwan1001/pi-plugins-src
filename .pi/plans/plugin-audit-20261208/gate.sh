@@ -30,7 +30,8 @@ done
 [ -n "$LANE" ] || { echo "需要 --lane <name>（--list 看可选值）" >&2; exit 1; }
 
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-HUB="$HOME/pi-hub-suite/pi-hub"
+# hub 是**外部项目**（跨仓）：位置从 PI_HUB_DIR 取，未设时用老默认路径；不存在一律 SKIP，不许判红。
+HUB="${PI_HUB_DIR:-$HOME/pi-hub-suite/pi-hub}"
 
 # ───────────────────────────────────────────── lane: gates（R1.1 + C19 + CI）
 # 判据：monorepo 门重回应有的语义 —— 退役包必须从快照基线里「显式删除」，不能靠人肉无视。
@@ -71,7 +72,7 @@ lane_undo() {
   sec A "undo 只走原生树导航"
   notgrep "A:undo 无 resetLeaf" "resetLeaf" pi-undo/extensions pi-undo/src
   notgrep "A:undo 无类型逃逸" "sessionManager as unknown as" pi-undo/extensions pi-undo/src
-  hasgrep "A:undo 用 navigateTree" "navigateTree" pi-undo/extensions/undo.ts
+  hasgrep_code "A:undo 用 navigateTree" "navigateTree" pi-undo/extensions/undo.ts
   chk "A:undo exports 已补" \
     "node -e \"const p=require('./pi-undo/package.json');if(!p.exports)process.exit(1);\""
   if [ "$FAST" = 0 ]; then pkgtest pi-undo; else skip "S:test:pi-undo" "--fast"; fi
@@ -149,7 +150,13 @@ NODE
 # 判据：主人指针的**格式知识只有一处**（pi-session-integrity），hub 用它的导出面而不是抄一份。
 lane_hub() {
   sec A "跨仓依赖显式化"
-  hasgrep "A:hub 用 pi-session-integrity/core" "pi-session-integrity/core" "$HUB/src/session-owner.mjs"
+  # 整条 lane 的前提是 hub checkout 在本机：没有就是「本机外」，统一一条 SKIP（不给不存在的路径做 grep/require）。
+  if [ ! -d "$HUB" ]; then
+    skip "A:hub:*" "无 $HUB（本机外；设 PI_HUB_DIR 指向 hub checkout 再跑）"
+    return
+  fi
+  # 命中里注释多于代码（首条命中就是注释）⇒ 用 hasgrep_code：只删实现留注释不算「导入了 core」。
+  hasgrep_code "A:hub 用 pi-session-integrity/core" "pi-session-integrity/core" "$HUB/src/session-owner.mjs"
   chk "A:hub 声明依赖" \
     "node -e \"const p=require('$HUB/package.json');if(!(p.dependencies||{})['pi-session-integrity'])process.exit(1);\""
   notgrep "A:hub 无 key 算法副本" "createHash\(\"sha256\"\)" "$HUB/src/session-owner.mjs"
@@ -197,7 +204,7 @@ lane_kit() {
 lane_mcp() {
   sec A "MCP 骨架共用"
   hasgrep "A:mcp wechat 用共享骨架" "mcp-stdio-server|@earendil-works/pi-mcp" pi-wechat-gateway/src/mcp.ts
-  hasgrep "A:mcp web-search 用共享骨架" "mcp-stdio-server|@earendil-works/pi-mcp" web-search/mcp-server.mjs
+  hasgrep_code "A:mcp web-search 用共享骨架" "mcp-stdio-server|@earendil-works/pi-mcp" web-search/mcp-server.mjs
   chk "A:mcp 骨架包存在" "test -f mcp-stdio-server/package.json"
   if [ "$FAST" = 0 ]; then pkgtest pi-wechat-gateway; pkgtest web-search; else skip "S:mcp:2 包测试" "--fast"; fi
 }
@@ -236,7 +243,7 @@ lane_autowake() {
   hasgrep "A:auto 启动后重排 idle" "rearmAfterStart|rearmIdleAfterStart" pi-auto/extensions/pi-auto.ts pi-auto/src/units/session
   hasgrep "A:auto on=立即接上" "armIdle|wakeIdle|resumeNow" pi-auto/src/units/session/switch.ts
   hasgrep "A:rl 工具文案讲续轮" "auto_switch|续轮|重载后" pi-reload-queue/extensions/pi-reload-queue.ts
-  hasgrep "A:auto 回归用例存在" "rearmAfterStart|rearmIdleAfterStart" pi-auto/test
+  hasgrep_code "A:auto 回归用例存在" "rearmAfterStart|rearmIdleAfterStart" pi-auto/test
   # 判据：`startup` 不排程（人刚开的空会话不该 5 分钟后被 steer 一条消息）；只有换实例的启动才重排。
   hasgrep "A:auto startup 只审计不排程" "startup-rearm-skip" pi-auto/src/units/session/start.ts pi-auto/test
   if [ "$FAST" = 0 ]; then pkgtest pi-auto; pkgtest pi-reload-queue; else skip "S:autowake:2 包测试" "--fast"; fi
@@ -245,8 +252,22 @@ lane_autowake() {
 # ───────────────────────────────────────────── lane: docs（收口）
 lane_docs() {
   sec A "注册表/文档"
-  chk "A:registry 与目录一致" "timeout -k 10 120 python3 build.py --check"
-  chk "A:docs-health 0 FAIL" "~/.pi/agent/bin/docs-health --brief | grep -q '0 FAIL'"
+  # 三态：缺工具/本机外 checkout ⇒ SKIP。⚠ 不许用 `[ ! -x … ] && exit 0`：那会被 `chk` 记成 PASS（第 8 轮 A2-02）。
+  gen_out="$(timeout -k 10 120 python3 build.py --check 2>&1)"; gen_rc=$?
+  case "$gen_rc" in
+    0) ok "A:registry 与目录一致" "$(printf '%s' "$gen_out" | tail -1)" ;;
+    # build.py --check 在本机外 checkout（缺 settings.json）诚实 SKIP（rc=77）
+    77) skip "A:registry 与目录一致" "$(printf '%s' "$gen_out" | grep -m1 '^SKIP')" ;;
+    *) bad "A:registry 与目录一致" "$(printf '%s' "$gen_out" | tail -2 | tr '\n' ' ')" ;;
+  esac
+  docs_health="$AGENT_DIR/bin/docs-health"
+  if [ ! -x "$docs_health" ]; then
+    skip "A:docs-health 0 FAIL" "无 $docs_health（本机外）"
+  else
+    dh_out="$(timeout -k 10 120 "$docs_health" --brief 2>&1)"
+    case "$dh_out" in *'0 FAIL'*) ok "A:docs-health 0 FAIL" "$(printf '%s' "$dh_out" | tail -1)" ;;
+      *) bad "A:docs-health 0 FAIL" "$(printf '%s' "$dh_out" | tail -2 | tr '\n' ' ')" ;; esac
+  fi
   if [ "$FAST" = 0 ]; then
     sec S "全量"
     GATE_LOG="/tmp/$GATE_LOG_PREFIX-typecheck.log"

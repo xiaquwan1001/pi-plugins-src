@@ -7,11 +7,31 @@
  *
  * 退出码：0 = 复现（attach 追加了条目）；1 = 没复现（上游行为变了，PLAN 的立论要重审）。
  */
-import { SessionManager } from "/home/xuqianhui/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
+// 宿主安装位置从 `PI_CODING_AGENT_DIR || ~/.pi/agent` 解析，版本读 `install/current-version`
+// （原来写死 `releases/1.8.0/...` + 家目录：换机器/换版本必炸，第 8 轮 A2-14）。
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
+
+function hostEntry() {
+	const versionFile = join(agentDir, "install", "current-version");
+	if (!existsSync(versionFile)) {
+		throw new Error(`读不到 ${versionFile}：设 PI_CODING_AGENT_DIR 指向 pi 的 agent 目录（含 install/）后重跑`);
+	}
+	const version = readFileSync(versionFile, "utf8").trim();
+	const entry = join(agentDir, "install", "releases", version, "node_modules",
+		"@earendil-works", "pi-coding-agent", "dist", "index.js");
+	if (!existsSync(entry)) {
+		throw new Error(`读不到 ${entry}（current-version=${version}）：该 release 没装 pi-coding-agent`);
+	}
+	return pathToFileURL(entry).href;
+}
+
+const { SessionManager } = await import(hostEntry());
 
 const dir = mkdtempSync(join(tmpdir(), "attach-writes-"));
 const seed = SessionManager.create(dir, dir);

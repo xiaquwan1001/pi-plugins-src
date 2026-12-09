@@ -20,6 +20,9 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$LANE" ] || { echo "需要 --lane <name>（--list 看可选值）" >&2; exit 1; }
 
+# agent 目录（工具类判据按它找 docs-health 等）：与 pi 同口径，可用 PI_CODING_AGENT_DIR 覆盖。
+AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+
 # ── w1：pi-auto 排程死角 / 交棒确认 / boot 指针 / bg 泄漏
 lane_w1() {
   sec A "pi-auto：settle 重新武装 / 交棒确认 / boot 指针 / bg 死索引"
@@ -37,10 +40,10 @@ lane_w1() {
     "grep -A10 'renew-handoff-unconfirmed' pi-auto/src/units/session/settle.ts | grep -q 'armIdle'"
   chk "A:w1 重试耗尽 armIdle 前查 keepAlive" \
     "grep -B3 -A6 'idle-skip' pi-auto/src/units/session/settle.ts | grep -q 'keepAlive'"
-  hasgrep "A:w1 死 pid 的 timers .bad 会回收" 'timers-bad-pruned' pi-auto/src/units/timer/store.ts
+  hasgrep_code "A:w1 死 pid 的 timers .bad 会回收" 'timers-bad-pruned' pi-auto/src/units/timer/store.ts
   chk "A:w1 坏件告警同进程只记一次" \
     "grep -qE 'salvageWarned|warnedFiles' pi-auto/src/units/timer/store.ts"
-  hasgrep "A:w1 last-handoff 读侧" 'last-handoff\.json' pi-auto/src
+  hasgrep_code "A:w1 last-handoff 读侧" 'last-handoff\.json' pi-auto/src
   hasgrep "A:w1 读到 last-handoff 记 renew-handoff-done" 'renew-handoff-done' pi-auto/src
   chk "A:w1 last-handoff 判 fromPid 不是自己" \
     "grep -rq 'fromPid' pi-auto/src && grep -rqE 'fromPid !== process\.pid|fromPid === process\.pid|!= process\.pid' pi-auto/src"
@@ -68,7 +71,7 @@ lane_w2() {
   hasgrep "A:w2 kit README 导出清单含 mergeBatch" 'mergeBatch' pi-plugin-kit/README.md
   notgrep "A:w2 kit README 不再说 pidAlive 恒 false" '恒 `false`' pi-plugin-kit/README.md
   hasgrep "A:w2 kit README 讲清 rotateLog 单代" 'rotateLog' pi-plugin-kit/README.md
-  hasgrep "A:w2 契约门 C25 版本四方" 'C25' pi-mailbox/bin/contract-check.mjs
+  hasgrep_code "A:w2 契约门 C25 版本四方" 'C25' pi-mailbox/bin/contract-check.mjs
   hasgrep "A:w2 契约门 C26 matrix↔workspaces" 'C26' pi-mailbox/bin/contract-check.mjs
   chk "A:w2 C25 认得「本地 X 未发布」形态" \
     "grep -qE '未发布' pi-mailbox/bin/contract-check.mjs"
@@ -80,7 +83,7 @@ lane_w2() {
 lane_w3() {
   sec A "handoff × session-integrity"
   hasgrep "A:w3 handoff 派发路径有 dispatch 审计" 'event: "dispatch"' pi-agent-handoff/extensions
-  hasgrep "A:w3 last-handoff 写侧" 'last-handoff\.json' pi-agent-handoff/src
+  hasgrep_code "A:w3 last-handoff 写侧" 'last-handoff\.json' pi-agent-handoff/src
   hasgrep "A:w3 last-handoff 记录 fromPid" 'fromPid' pi-agent-handoff/src
   chk "A:w3 两侧读同一协议键（fromPid/fromSessionId/cwd）" \
     "for k in fromPid fromSessionId cwd; do \
@@ -134,7 +137,7 @@ lane_w5() {
     "node -e 'const p=require(\"./web-search/package.json\");process.exit(p.engines.node===\">=22.19.0\"?0:1)'"
   chk "A:w5 tarball 带 CHANGELOG" \
     "node -e 'const p=require(\"./web-search/package.json\");process.exit(p.files.includes(\"CHANGELOG.md\")?0:1)'"
-  hasgrep "A:w5 mcp 支持 notifications/cancelled" 'notifications/cancelled' mcp-stdio-server/index.mjs
+  hasgrep_code "A:w5 mcp 支持 notifications/cancelled" 'notifications/cancelled' mcp-stdio-server/index.mjs
   hasgrep "A:w5 mcp 在途请求表" 'inflight' mcp-stdio-server/index.mjs
   chk "A:w5 mcp README 不再引用不存在的测试" \
     "! grep -q 'web-search/test/npm-install' mcp-stdio-server/README.md"
@@ -160,8 +163,14 @@ lane_w6() {
     "! grep -q '无 renameSync 副本' .pi/plans/archive-and-design-remediation-20261208/gate.sh"
   chk "A:w6 build.py 有未登记白名单" \
     "grep -qE 'UNREGISTERED_WHITELIST|未登记白名单' build.py"
-  chk "A:w6 generation 无漂移（本机外 checkout 诚实 SKIP）" \
-    "o=\$(timeout -k 10 120 python3 build.py --check 2>&1); case \"\$o\" in *无漂移*) exit 0;; SKIP*) exit 0;; *) echo \"\$o\" >&2; exit 1;; esac"
+  # 本机外 checkout：build.py --check 诚实 SKIP（rc=77）⇒ 本门也记 SKIP。
+  # 不许写成 `chk "…" "case … SKIP*) exit 0"`：那会被 chk 记成 **PASS**，等于谎报「验过生成物」（第 8 轮 A2-02）。
+  gen_out="$(timeout -k 10 120 python3 build.py --check 2>&1)"; gen_rc=$?
+  case "$gen_rc" in
+    0) ok "A:w6 generation 无漂移" "$(printf '%s' "$gen_out" | tail -1)" ;;
+    77) skip "A:w6 generation" "$(printf '%s' "$gen_out" | grep -m1 '^SKIP')" ;;
+    *) bad "A:w6 generation 无漂移" "$(printf '%s' "$gen_out" | tail -2 | tr '\n' ' ')" ;;
+  esac
   chk "A:w6 registry handoff 有 npm 段" "grep -q 'npm:pi-agent-handoff@' registry.tsv"
   # 2026-12-09 首发 npm 后判据跟着语义走（原判据「显式写未发布」已过时）：registry 的 npm 段必须与
   # package.json 的 version 一致 —— 有人把行改回「（未发布）」而现在 npm 上有版本，这条会红。
@@ -169,8 +178,15 @@ lane_w6() {
     "v=\$(node -p \"require('./pi-reload-queue/package.json').version\"); grep -qE \"npm:pi-reload-queue@\${v//./\\.}([^0-9.]|\\$)\" registry.tsv"
   chk "A:w6 快照仓 pkgjson 基线同步 web-search 的 files" \
     "node -e 'const e=require(\"./.pi/plans/monorepo-20261206/pkgjson-expected/web-search.json\");const p=require(\"./web-search/package.json\");process.exit(JSON.stringify(e.files)===JSON.stringify(p.files)?0:1)'"
-  chk "A:w6 docs-health 0 FAIL（无该工具的环境诚实 SKIP）" \
-    "[ ! -x \"\$HOME/.pi/agent/bin/docs-health\" ] && exit 0; timeout -k 10 120 \$HOME/.pi/agent/bin/docs-health --brief 2>&1 | grep -q '0 FAIL'"
+  # 三态：缺工具 ⇒ SKIP（不是 PASS）。`[ ! -x … ] && exit 0` 塞进 chk 会被记成 PASS（第 8 轮 A2-02）。
+  docs_health="$AGENT_DIR/bin/docs-health"
+  if [ ! -x "$docs_health" ]; then
+    skip "A:w6 docs-health 0 FAIL" "无 $docs_health（本机外）"
+  else
+    dh_out="$(timeout -k 10 120 "$docs_health" --brief 2>&1)"
+    case "$dh_out" in *'0 FAIL'*) ok "A:w6 docs-health 0 FAIL" "$(printf '%s' "$dh_out" | tail -1)" ;;
+      *) bad "A:w6 docs-health 0 FAIL" "$(printf '%s' "$dh_out" | tail -2 | tr '\n' ' ')" ;; esac
+  fi
   if [ "$FAST" = 0 ]; then
     GATE_LOG="/tmp/$GATE_LOG_PREFIX-contract.log"
     if run_boxed 300 node pi-mailbox/bin/contract-check.mjs; then

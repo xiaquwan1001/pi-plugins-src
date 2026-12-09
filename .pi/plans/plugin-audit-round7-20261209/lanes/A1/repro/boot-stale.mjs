@@ -3,7 +3,8 @@
 import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBootBriefUnit, BOOT_INBOX_STALE_MS } from "/home/xuqianhui/pi-plugins/pi-auto/src/units/boot/index.ts";
+// 相对本文件解析（不写死家目录/checkout 位置）：文件在 .pi/plans/<batch>/lanes/A1/repro/ 下。
+import { createBootBriefUnit, BOOT_INBOX_STALE_MS } from "../../../../../../pi-auto/src/units/boot/index.ts";
 
 const root = mkdtempSync(join(tmpdir(), "a1-boot-"));
 const bootDir = join(root, ".pi", "boot");

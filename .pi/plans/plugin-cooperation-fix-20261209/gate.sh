@@ -47,7 +47,9 @@ lane_w2() {
     "grep -qE 'withTimeout\\(.*newSession|withTimeout\\(ctx\\.newSession' pi-agent-handoff/extensions/pi-agent-handoff.ts"
   # 固定串（不是 ERE）：`refuse("timeout"` 里的 `(` 未转义在 grep -E 里是「未闭合分组」，会让这条判据恒 FAIL。
   grep -qF 'refuse("timeout",' pi-agent-handoff/extensions/pi-agent-handoff.ts && ok "A:w2 超时出口有审计 reason" || bad "A:w2 超时出口有审计 reason" '未命中固定串 refuse("timeout",' 
-  hasgrep "A:w2 env 可覆盖" 'PI_AGENT_HANDOFF_WAIT_MS' pi-agent-handoff/extensions/pi-agent-handoff.ts
+  # 判据要的是「env 真的被读」，不是「文件里提过这个名字」：这里原来的唯一命中是扩展里的注释（真实读取在
+  # src/wait.ts 的 WAIT_MS_ENV）⇒ 加一句注释就能满足，改用 hasgrep_code 并把路径指到真源（第 8 轮 A2-08）。
+  hasgrep_code "A:w2 env 可覆盖" 'PI_AGENT_HANDOFF_WAIT_MS' pi-agent-handoff/src/wait.ts
   notgrep "A:w2 未留下裸 await waitForIdle" '^\\t\\t\\tawait ctx\\.waitForIdle\\(\\);' pi-agent-handoff/extensions
   if [ "$FAST" = 0 ]; then pkgtest pi-agent-handoff; else skip "S:test:pi-agent-handoff" "--fast"; fi
 }

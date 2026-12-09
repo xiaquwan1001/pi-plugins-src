@@ -4,8 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 process.env.PI_AUTO_AGENT_STATE = process.env.PI_AUTO_AGENT_STATE ?? "/tmp/piauto-a1";
+// 相对本文件解析（不写死家目录/checkout 位置）：文件在 .pi/plans/<batch>/lanes/A1/repro/ 下。
 const { readTimers, timersPath, pruneDeadTimerFiles, timersRoot } = await import(
-	"/home/xuqianhui/pi-plugins/pi-auto/src/units/timer/store.ts"
+	"../../../../../../pi-auto/src/units/timer/store.ts"
 );
 
 fs.rmSync(timersRoot(), { recursive: true, force: true });

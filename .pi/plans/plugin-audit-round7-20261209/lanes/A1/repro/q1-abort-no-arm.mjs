@@ -1,7 +1,8 @@
 // A1 / Q1 复跑：`beforeSettle(outcome!=completed)` 支 clearIdle 后没有任何兜底 ——
 // 若宿主只走 beforeSettle 不到 agent_settled（settle.ts:54-58 自己写的 P2-4 前提），会话零排程。
-// 用法（在 pi-auto/ 下）：node ../.pi/plans/plugin-audit-round7-20261209/lanes/A1/repro/q1-abort-no-arm.mjs
-import { createHost, sleep } from "/home/xuqianhui/pi-plugins/pi-auto/test/helpers.mjs";
+// 用法（任意目录）：node .pi/plans/plugin-audit-round7-20261209/lanes/A1/repro/q1-abort-no-arm.mjs
+// 相对本文件解析（不写死家目录/checkout 位置）。
+import { createHost, sleep } from "../../../../../../pi-auto/test/helpers.mjs";
 
 const h = createHost();
 try {

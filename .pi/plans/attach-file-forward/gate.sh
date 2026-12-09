@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # gate for attach-file-forward: pi-hub attach 模式能接附件（落盘 + 文本引用）
 set -uo pipefail
-HUB="${HUB:-/home/xuqianhui/pi-hub-suite/pi-hub}"
-cd "$HUB" 2>/dev/null || { echo "GATE: FAIL (no hub dir)"; exit 2; }
+# hub 是**外部项目**（跨仓）：位置从 PI_HUB_DIR / HUB 取，未设时用老默认路径。不存在 = 本机外，诚实 SKIP（77）。
+HUB="${HUB:-${PI_HUB_DIR:-$HOME/pi-hub-suite/pi-hub}}"
+[ -d "$HUB" ] || { echo "GATE: SKIP (no hub checkout at $HUB；设 PI_HUB_DIR= 指向 hub clone)"; exit 77; }
+cd "$HUB" 2>/dev/null || { echo "GATE: SKIP (cd $HUB 失败)"; exit 77; }
 fail=0; ok(){ printf '  PASS %s\n' "$1"; }; no(){ printf '  FAIL %s\n' "$1"; fail=1; }
 
 F=src/attached-session.mjs

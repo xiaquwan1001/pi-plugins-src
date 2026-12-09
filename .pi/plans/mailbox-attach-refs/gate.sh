@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # gate for mailbox-attach-refs: 消息带附件路径引用，投递复用 pi 原生 content 数组
 set -uo pipefail
-PM="${PM:-/home/xuqianhui/pi-plugins/pi-mailbox}"
-cd "$PM" 2>/dev/null || { echo "GATE: FAIL (no pi-mailbox)"; exit 2; }
+# 本仓根由脚本位置推导（`.pi/plans/<batch>/gate.sh` 的上三级）；PM 仍可用 env 覆盖。
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+PM="${PM:-$ROOT/pi-mailbox}"
+# 目标不存在 = 「这份 checkout 里没有这个包」，诚实 SKIP（77），不是 FAIL（第 8 轮 A2-07）。
+[ -d "$PM" ] || { echo "GATE: SKIP (no pi-mailbox at $PM；设 PM= 指向 checkout)"; exit 77; }
+cd "$PM" 2>/dev/null || { echo "GATE: SKIP (cd $PM 失败)"; exit 77; }
 fail=0; ok(){ printf '  PASS %s\n' "$1"; }; no(){ printf '  FAIL %s\n' "$1"; fail=1; }
 
 # 1) 契约文件必须写清 attachments 字段（真源优先）

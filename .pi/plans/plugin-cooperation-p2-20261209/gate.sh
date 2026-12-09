@@ -23,14 +23,18 @@ done
 # ── w1：pi-auto 静默停住/无观测通道（pending 悬挂、watchHandoff 句柄、timers 坏件、boot INBOX 年龄、reminder 注册表）
 lane_w1() {
   sec A "pi-auto：pending 悬挂 / watchHandoff / timers / boot / reminder"
-  hasgrep "A:w1 pending 有超时 env" 'PI_AUTO_HANDOFF_PENDING_MS' pi-auto/src/units/session/settle.ts
+  # 2026-12-09 复核（第 8 轮 A2-13）：这两个符号已随「pending 兜底挂点」从 settle.ts 搬到 runtime.ts
+  # （`armPendingTimeout`）。判据跟着符号走 —— 不跟着改就会长期红，红久了没人看（本门 --lane all 已不可信）。
+  hasgrep_code "A:w1 pending 有超时 env" 'PI_AUTO_HANDOFF_PENDING_MS' pi-auto/src/units/session/runtime.ts
+  # 到点分支的形状：审计 `handoff-pending-lost` → 读 keepAlive → **仍真才 armIdle**（重新排程）。
+  # 取审计行之后 6 行内必须有 armIdle：删掉重新排程那一行必红，且不会被相邻分支的 armIdle 侥幸满足。
   chk "A:w1 pending 超时后重新武装" \
-    "awk '/handoff-pending-lost/,/^\t\t}/' pi-auto/src/units/session/settle.ts | grep -q 'armIdle'"
+    "grep -A6 'handoff-pending-lost' pi-auto/src/units/session/runtime.ts | grep -q 'armIdle'"
   notgrep "A:w1 watchHandoff 不再裸 setInterval" 'setInterval' pi-auto/src/units/session/settle.ts
   chk "A:w1 handoff 审计路径走 agentDir" \
     "grep -q 'state\", \"agent-handoff\"' pi-auto/src/units/session/settle.ts"
   notgrep "A:w1 无硬编码 HOME 审计路径" 'pi/agent/state/agent-handoff' pi-auto/src/units/session/settle.ts
-  hasgrep "A:w1 timers 坏件有审计" 'timers-corrupt' pi-auto/src/units/timer/store.ts
+  hasgrep_code "A:w1 timers 坏件有审计" 'timers-corrupt' pi-auto/src/units/timer/store.ts
   hasgrep "A:w1 boot INBOX 年龄闸常量" 'BOOT_INBOX_STALE_MS' pi-auto/src/units/boot/index.ts
   hasgrep "A:w1 boot INBOX 超龄 skip" 'inbox-stale' pi-auto/src/units/boot/index.ts
   notgrep "A:w1 reminder 注册表已删" 'evaluateReminders|ReminderDriver' pi-auto/src pi-auto/test
@@ -56,14 +60,14 @@ lane_w2() {
 # ── w3：inChildProcess 并集 / minBriefChars 命令通道 / fork 有界 / reload pending 有提示
 lane_w3() {
   sec A "handoff × session-integrity × reload-queue"
-  hasgrep "A:w3 handoff 认 PI_SUBAGENT_PARENT_SESSION" 'PI_SUBAGENT_PARENT_SESSION' pi-agent-handoff/src/config.ts
-  hasgrep "A:w3 handoff 认 PI_ASYNC_NATIVE_RUNNER" 'PI_ASYNC_NATIVE_RUNNER' pi-agent-handoff/src/config.ts
+  hasgrep_code "A:w3 handoff 认 PI_SUBAGENT_PARENT_SESSION" 'PI_SUBAGENT_PARENT_SESSION' pi-agent-handoff/src/config.ts
+  hasgrep_code "A:w3 handoff 认 PI_ASYNC_NATIVE_RUNNER" 'PI_ASYNC_NATIVE_RUNNER' pi-agent-handoff/src/config.ts
   chk "A:w3 两处 inChildProcess env 名单一致" \
     "diff <(sed -n '/function inChildProcess/,/^\t}/p' pi-agent-handoff/src/config.ts | grep -oE 'PI_[A-Z_]+' | sort -u) \
           <(sed -n '/export function inChildProcess/,/^}/p' pi-auto/src/kit/paths.ts | grep -oE 'PI_[A-Z_]+' | sort -u) >/dev/null"
   chk "A:w3 两条路径共用一个长度校验" \
     "grep -q 'export function assertBriefLength' pi-agent-handoff/src/brief.ts && [ \"\$(grep -c 'assertBriefLength' pi-agent-handoff/extensions/pi-agent-handoff.ts)\" -ge 3 ]"
-  hasgrep "A:w3 fork 等待有界 env" 'PI_SESSION_INTEGRITY_WAIT_MS' pi-session-integrity/src/commands.mjs
+  hasgrep_code "A:w3 fork 等待有界 env" 'PI_SESSION_INTEGRITY_WAIT_MS' pi-session-integrity/src/commands.mjs
   hasgrep "A:w3 reload pending 丢弃有提示" 'pending-dropped' pi-reload-queue/extensions
   if [ "$FAST" = 0 ]; then pkgtest pi-agent-handoff; pkgtest pi-session-integrity; pkgtest pi-reload-queue
   else skip "S:test:pi-agent-handoff" "--fast"; skip "S:test:pi-session-integrity" "--fast"; skip "S:test:pi-reload-queue" "--fast"; fi

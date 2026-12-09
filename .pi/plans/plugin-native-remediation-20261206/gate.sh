@@ -5,9 +5,12 @@
 #   --full：跑需要真实 pi 会话的 e2e（L2）
 set -uo pipefail
 
-HOME_DIR="${HOME:-/home/xuqianhui}"
-PLUGINS="$HOME_DIR/pi-plugins"
-SKILLS="$HOME_DIR/.pi/agent/skills"
+# 本仓根由脚本位置推导（`.pi/plans/<batch>/gate.sh` 的上三级）；家目录只用来定位 agent 目录。
+# 原来写的是 `${HOME:-/home/<user>}`：HOME 永远存在 ⇒ 那个默认值是死代码 + 把本机路径伪装成"默认"（第 8 轮 A2-07）。
+PLUGINS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+HOME_DIR="${HOME:?HOME 未设置：本门要用它定位 agent 目录}"
+AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME_DIR/.pi/agent}"
+SKILLS="$AGENT_DIR/skills"
 SLUG="$PLUGINS/.pi/plans/plugin-native-remediation-20261206"
 LANE="all"
 FULL=0
@@ -32,6 +35,14 @@ section() { printf '\n[%s] %s\n' "$1" "$2"; }
 run_boxed() { # run_boxed <秒> <cmd...>
   local secs="$1"; shift
   timeout -k 10 "$secs" "$@"
+}
+
+# need <路径> <说明>：本机外（路径不存在）⇒ 记 SKIP 返回 1，调用方 `|| return` 退出该 lane。
+# 用它取代 `[ -f X ] || fail`：缺目标不是回归，红会训练人无视红（三态口径，第 8 轮 A2-07）。
+need() {
+  [ -e "$1" ] && return 0
+  skip "无 $1（$2；本机外 checkout）"
+  return 1
 }
 
 # ---------------------------------------------------------------- helpers
@@ -70,6 +81,7 @@ check_skill() { # check_skill <path> <expect-name> <max-chars>
 # ---------------------------------------------------------------- L1
 lane_L1() {
   section L1 "browser-skill：firefox-browser-prompt → 原生 skill"
+  need "$SKILLS" "skills 目录" || return
   local dir="$SKILLS/research/firefox-browser"
   local p="$dir/SKILL.md"
   local refs="$dir/references/browser-details.md"
@@ -90,6 +102,7 @@ lane_L1() {
 # ---------------------------------------------------------------- L2
 lane_L2() {
   section L2 "review-chain-workflow：扩展 → file-backed workflow 脚本 + skill"
+  need "$SKILLS" "skills 目录" || return
   local repo="$PLUGINS/pi-review-chain"
   local skilldir="$SKILLS/software-development/review-chain"
   local wf="$skilldir/scripts/review-chain.js"
@@ -126,6 +139,8 @@ lane_L2() {
 # ---------------------------------------------------------------- L3
 lane_L3() {
   section L3 "subview-retire：pi-sub-view → 原生 /subagents-fleet"
+  need "$AGENT_DIR" "agent 目录" || return
+  command -v rg >/dev/null 2>&1 || { skip "无 rg（跳过 L3 的源码扫描）"; return; }
   local repo="$PLUGINS/pi-sub-view"
   if [ -d "$repo" ]; then
     [ -n "$(git -C "$repo" tag -l legacy-subview-1.1.0)" ] && pass "tag legacy-subview-1.1.0 存在" || fail "缺 tag legacy-subview-1.1.0"
@@ -136,7 +151,10 @@ lane_L3() {
     skip "原仓已按用户决定删除（退役记录见 archive/README.md）"
   fi
   # 注意：~/.pi/agent/.gitignore 把 npm/ 整体忽略，rg 默认尊重 ignore ⇒ 必须 --no-ignore。
-  if rg --no-ignore -q 'registerCommand\("subagents-fleet"' "$HOME_DIR/.pi/agent/npm/node_modules/pi-subagents/bundle" 2>/dev/null; then
+  # 已装的 pi-subagents 不存在 = 本机外/未装：SKIP，不判红。
+  if [ ! -d "$AGENT_DIR/npm/node_modules/pi-subagents/bundle" ]; then
+    skip "无 $AGENT_DIR/npm/node_modules/pi-subagents/bundle（本机外/未装）"
+  elif rg --no-ignore -q 'registerCommand\("subagents-fleet"' "$AGENT_DIR/npm/node_modules/pi-subagents/bundle" 2>/dev/null; then
     pass "已安装 pi-subagents 注册了 /subagents-fleet"
   else fail "已安装 pi-subagents 未见 /subagents-fleet（原生替代不成立）"; fi
   local hits
@@ -149,6 +167,8 @@ lane_L3() {
 # ---------------------------------------------------------------- L4
 lane_L4() {
   section L4 "fork-absorb：pi-session-fork → pi-session-lock 内部模块"
+  need "$PLUGINS/pi-session-lock" "pi-session-lock 目录（已退役）" || return
+  command -v rg >/dev/null 2>&1 || { skip "无 rg（跳过 L4 的源码扫描）"; return; }
   local lock="$PLUGINS/pi-session-lock"
   local fork="$PLUGINS/pi-session-fork"
   if [ -f "$lock/lib/fork.mjs" ] && grep -q 'export async function forkSessionWithReplay' "$lock/lib/fork.mjs"; then
@@ -177,13 +197,18 @@ lane_L4() {
 # ---------------------------------------------------------------- L5
 lane_L5() {
   section L5 "ssot-wiring：settings / registry / 生成物（L0 亲自做）"
+  need "$PLUGINS/registry.tsv" "registry.tsv" || return
   local retired=(../../pi-plugins/firefox-browser-prompt ../../pi-plugins/pi-review-chain ../../pi-plugins/pi-sub-view ../../pi-plugins/pi-session-fork)
   local pkg
-  for pkg in "${retired[@]}"; do
-    if python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(1 if sys.argv[2] in d.get("packages",[]) else 0)' "$HOME_DIR/.pi/agent/settings.json" "$pkg"; then
-      pass "settings 已摘除 $pkg"
-    else fail "settings 仍加载 $pkg"; fi
-  done
+  if [ ! -f "$AGENT_DIR/settings.json" ]; then
+    skip "无 $AGENT_DIR/settings.json（本机外：settings 的 4 条摘除判据无从判）"
+  else
+    for pkg in "${retired[@]}"; do
+      if python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(1 if sys.argv[2] in d.get("packages",[]) else 0)' "$AGENT_DIR/settings.json" "$pkg"; then
+        pass "settings 已摘除 $pkg"
+      else fail "settings 仍加载 $pkg"; fi
+    done
+  fi
   local name
   for name in firefox-browser-prompt pi-review-chain pi-sub-view pi-session-fork; do
     row=$(awk -F'\t' -v n="$name" '$1==n' "$PLUGINS/registry.tsv")
@@ -193,10 +218,23 @@ lane_L5() {
       pass "registry 行 $name 标退役"
     else fail "registry 行 $name 未标退役"; fi
   done
-  if grep -q '`firefox-browser`' "$HOME_DIR/.pi/agent/SKILLS-INDEX.md"; then pass "SKILLS-INDEX 含 firefox-browser"; else fail "SKILLS-INDEX 缺 firefox-browser（跑 skills-index）"; fi
-  if grep -q '`review-chain`' "$HOME_DIR/.pi/agent/SKILLS-INDEX.md"; then pass "SKILLS-INDEX 含 review-chain"; else fail "SKILLS-INDEX 缺 review-chain（跑 skills-index）"; fi
-  if run_boxed 120 pi-plugins doctor >/tmp/gate-L5-doctor.log 2>&1; then pass "pi-plugins doctor 通过"; else fail "pi-plugins doctor 失败，见 /tmp/gate-L5-doctor.log"; fi
-  if run_boxed 180 docs-health --brief --fail-on fail >/tmp/gate-L5-docs.log 2>&1; then pass "docs-health 0 FAIL"; else fail "docs-health 有 FAIL，见 /tmp/gate-L5-docs.log"; fi
+  if [ ! -f "$AGENT_DIR/SKILLS-INDEX.md" ]; then skip "无 $AGENT_DIR/SKILLS-INDEX.md（本机外）"
+  else
+    if grep -q '`firefox-browser`' "$AGENT_DIR/SKILLS-INDEX.md"; then pass "SKILLS-INDEX 含 firefox-browser"; else fail "SKILLS-INDEX 缺 firefox-browser（跑 skills-index）"; fi
+    if grep -q '`review-chain`' "$AGENT_DIR/SKILLS-INDEX.md"; then pass "SKILLS-INDEX 含 review-chain"; else fail "SKILLS-INDEX 缺 review-chain（跑 skills-index）"; fi
+  fi
+  # doctor 读 settings.json、docs-health 读 agent 目录下的 memory/ ⇒ 两条都以「本机 agent 目录」为前提。
+  # 缺 settings.json = 本机外：记 SKIP（不判红，也不静默 PASS）。工具本身缺失同样 SKIP。
+  if [ ! -f "$AGENT_DIR/settings.json" ]; then
+    skip "本机外 agent 目录（$AGENT_DIR）：跳过 pi-plugins doctor / docs-health"
+  else
+    if ! command -v pi-plugins >/dev/null 2>&1; then skip "无 pi-plugins CLI（跳过 doctor）"
+    elif run_boxed 120 pi-plugins doctor >/tmp/gate-L5-doctor.log 2>&1; then pass "pi-plugins doctor 通过"
+    else fail "pi-plugins doctor 失败，见 /tmp/gate-L5-doctor.log"; fi
+    if ! command -v docs-health >/dev/null 2>&1; then skip "无 docs-health（跳过文档体检）"
+    elif run_boxed 180 docs-health --brief --fail-on fail >/tmp/gate-L5-docs.log 2>&1; then pass "docs-health 0 FAIL"
+    else fail "docs-health 有 FAIL，见 /tmp/gate-L5-docs.log"; fi
+  fi
 }
 
 # ---------------------------------------------------------------- main

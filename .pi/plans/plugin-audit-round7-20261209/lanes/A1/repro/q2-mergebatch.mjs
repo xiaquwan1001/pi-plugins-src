@@ -1,6 +1,7 @@
 // A1 / Q2 复跑：kit.mergeBatch 的 5 个语义边界（同源键 / dedupe 只留最新 / followUp 污染 / 单条 / 混合源）。
 // 用法（任意目录）：node .pi/plans/plugin-audit-round7-20261209/lanes/A1/repro/q2-mergebatch.mjs
-import { mergeBatch } from "/home/xuqianhui/pi-plugins/pi-plugin-kit/index.mjs";
+// 相对本文件解析（不写死家目录/checkout 位置）。
+import { mergeBatch } from "../../../../../../pi-plugin-kit/index.mjs";
 
 const show = (label, r) => {
 	console.log(`\n### ${label}`);

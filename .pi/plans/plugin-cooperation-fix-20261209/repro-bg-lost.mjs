@@ -1,4 +1,5 @@
-const { createHost, sleep } = await import("/home/xuqianhui/pi-plugins/pi-auto/test/helpers.mjs");
+// 相对本文件解析（不写死家目录/checkout 位置）：文件在 .pi/plans/<batch>/ 下。
+const { createHost, sleep } = await import("../../../pi-auto/test/helpers.mjs");
 const h = createHost({ cwd: "/tmp/proj-dl", wakeMs: "0", on: true });
 await h.boot({ reason: "new" });
 await h.callTool("auto_bg", { action: "run", command: "kill -9 $$" });
