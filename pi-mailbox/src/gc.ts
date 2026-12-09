@@ -21,6 +21,19 @@ export const GARBAGE_AGE_MS = 7 * 86_400_000;
 /** 死 pid 收件箱目录的保留期：进程没了就没人再来投它，留一天给人看现场足够。 */
 export const DEAD_INBOX_AGE_MS = 86_400_000;
 /**
+ * **空**死目录的保留期（默认 5 分钟）：`inbox/<pid>/` 里一个文件都没有、pid 也死了，就是 fanout 会话留下的
+ * 空壳，没有现场可留 —— 按「一个心跳量级」早删，不必陪死件的 1 天保留期一起攒（实测 309 个目录 / 0 文件）。
+ * env `PI_MAILBOX_EMPTY_DIR_TTL_MS` 可调（诊断/测试用：非负数字生效，空/非法值退回默认）。
+ */
+export const EMPTY_INBOX_DIR_AGE_MS = 5 * 60_000;
+
+/** 空死目录的实际阈值：`PI_MAILBOX_EMPTY_DIR_TTL_MS` 每次现读（与路径同口径，import 后再设也生效）。 */
+function emptyDirAgeMs(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): number {
+	const text = String(env.PI_MAILBOX_EMPTY_DIR_TTL_MS ?? "").trim();
+	const ms = text === "" ? Number.NaN : Number(text);
+	return Number.isFinite(ms) && ms >= 0 ? ms : EMPTY_INBOX_DIR_AGE_MS;
+}
+/**
  * 死 pid 名册文件的宽限期：心跳间隔 15s，5 分钟足够区分「刚退出」与「文件是尸块」。
  * 只按 **pid 死活** 判，不按心跳新旧 —— pid 被复用给别的进程时文件还在，误删会抹掉活会话的名册。
  */
@@ -95,6 +108,17 @@ export function collectInboxGarbage(
 			} catch {
 				/* ignore */
 			}
+		}
+		// 空死目录：没有文件就没现场可留，按 EMPTY_INBOX_DIR_AGE_MS 早删；有件的死 pid 目录仍按
+		// DEAD_INBOX_AGE_MS（1 天）留够看现场的时间 —— 附件/正文都还可能等人去看。
+		if (entries.length === 0 && !isAlive(pid) && now - newest >= emptyDirAgeMs()) {
+			try {
+				fs.rmSync(dir, { recursive: true, force: true });
+				result.removedDirs += 1;
+			} catch {
+				/* ignore */
+			}
+			continue;
 		}
 		// 死 pid 的目录：谁也不会再来投它，过期后整个删掉
 		if (!isAlive(pid) && now - newest >= DEAD_INBOX_AGE_MS) {

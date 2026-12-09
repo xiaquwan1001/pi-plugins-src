@@ -1,8 +1,9 @@
 // 跨包契约用例（contract.md, contractVersion: 1）：3 个真实写方的 payload 形状
 // 喂给读方已导出的纯函数 planDelivery() / isExpired()，断言三条投递语义：
 //   全额投递（非 pi-auto 来源原样逐条）/ 去重（同 dedupeKey 只留最新）/ 过期扣下。
-// payload 不手抄：真对拍用例直接调真实写方（mailbox-send 真跑一次 Node CLI，其余 import 写方函数）
-// 生成文件再读回来；写方一改字段名/时间戳口径，那条用例必红。
+// payload 形状冻结在 test/fixtures/writer-payloads.json（2026-12-09 审计 A4-F9）：两个退役写方的模块已删
+// （pi-wechat-gateway/src/mailbox.ts、pi-session-follow/lib/mailbox.js），动态 import 只能永久 SKIP。
+// 现役写方 mailbox-send 仍在本仓：下面的用例真跑一次 CLI，把它落盘的字段集与 fixture 对拍（写方改字段名/ts 口径必红）。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -23,24 +24,8 @@ import {
 	selfCheckMailbox,
 } from "../index.ts";
 
-// 「真对拍」需要同 checkout 的兄弟仓写方（pi-wechat-gateway；pi-auto 2.0 起、pi-session-follow 2026-12-07 起都不是写方）。
-// 优先包里解析（npm i 后），退回兄弟目录；缺任何一个就把那一条用例**诚实 SKIP**——
-// 包被单独 clone 时不该假红，也不该拿桩数据冒充真实写方（假绿）。
-async function tryImport(specifiers) {
-	for (const spec of specifiers) {
-		try {
-			return { ok: true, mod: await import(spec) };
-		} catch {
-			/* 试下一个来源 */
-		}
-	}
-	return { ok: false, mod: null };
-}
-const [wechatWriter] = await Promise.all([tryImport(["../../pi-wechat-gateway/src/mailbox.ts"])]);
-// pi-session-follow / pi-session-lock 2026-12-07 整体退役（改为 pi-session-guard），不再是写方。
-const missingWriters = [["pi-wechat-gateway/src/mailbox.ts", wechatWriter.ok]]
-	.filter(([, ok]) => !ok)
-	.map(([name]) => name);
+const FIXTURE = fileURLToPath(new URL("./fixtures/writer-payloads.json", import.meta.url));
+const { payloads: frozenPayloads } = JSON.parse(readFileSync(FIXTURE, "utf8"));
 
 const DEFAULT_ROOT = path.join(os.homedir(), ".pi", "agent", "mailbox");
 const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
@@ -133,50 +118,51 @@ test("路径现取：import 之后再设 PI_MAILBOX_DIR 仍生效（不再有模
 	}
 });
 
-test(
-	"真对拍：3 个真实写方落盘的 payload → planDelivery()（写方改字段名/ts 口径这里必红）",
-	{ skip: missingWriters.length ? `缺写方模块（需同 checkout 的兄弟仓）：${missingWriters.join(", ")}` : false },
-	() => {
+test("写方 payload 形状：fixture 3 条 + mailbox-send 真跑对拍 → planDelivery() 原样逐条", () => {
+	assert.equal(frozenPayloads.length, 3, "fixture 冻结的是 3 个写方各一条");
 	const root = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-writers-"));
 	const prevEnv = process.env.PI_MAILBOX_DIR;
 	const pid = process.pid;
 	try {
-		process.env.PI_MAILBOX_DIR = root; // enqueueMailbox / sendToMailbox 读 process.env
+		process.env.PI_MAILBOX_DIR = root; // mailbox-send 读 process.env
 		writePresence(root, pid);
 		const inbox = path.join(root, "inbox", String(pid));
 		const seen = new Set();
 
-		// 1) pi-mailbox/bin/mailbox-send（Node，2026-12-07 起不再是 Python）：真跑一次投递，读它落盘的文件
-		execFileSync(process.execPath, [MAILBOX_SEND, "--pid", String(pid), "--from", "wrapup.sh", "收尾：今晚的活干完了吗？"], {
-			env: { ...process.env, PI_MAILBOX_DIR: root, MAILBOX_FROM: "wrapup.sh" },
-			stdio: ["ignore", "ignore", "pipe"],
-		});
+		// 现役写方 pi-mailbox/bin/mailbox-send（Node）：真跑一次投递，读它落盘的文件，与 fixture 对拍
+		const [sendFixture] = frozenPayloads;
+		execFileSync(
+			process.execPath,
+			[MAILBOX_SEND, "--pid", String(pid), "--from", sendFixture.message.from, sendFixture.message.text],
+			{
+				env: { ...process.env, PI_MAILBOX_DIR: root, MAILBOX_FROM: sendFixture.message.from },
+				stdio: ["ignore", "ignore", "pipe"],
+			},
+		);
 		const fromSend = newPayload(inbox, seen);
-		assert.equal(fromSend.text, "收尾：今晚的活干完了吗？");
-		assert.equal(fromSend.from, "wrapup.sh");
+		assert.equal(fromSend.text, sendFixture.message.text);
+		assert.equal(fromSend.from, sendFixture.message.from);
 		assert.match(String(fromSend.ts), ISO_UTC_MS, "ts 与 TS 侧同口径：ISO-8601 UTC 毫秒 + Z");
-		assert.equal("expiresAt" in fromSend, false, "mailbox-send 不写 expiresAt");
+		assert.equal("expiresAt" in fromSend, false, "mailbox-send 不写 expiresAt（fixture 同示）");
+		assert.deepEqual(
+			Object.keys(fromSend).sort(),
+			Object.keys(sendFixture.message).sort(),
+			"写方改字段名/增删字段 ⇒ 这里必红（先改 contract.md 再改 fixture）",
+		);
 
-		// 2) pi-wechat-gateway/src/mailbox.ts:deliverInbox（独立 pid 目录，from = `wechat:<slug>`）
-		const wechatPid = pid + 1;
-		wechatWriter.mod.deliverInbox(root, wechatPid, "微信：帮我看下这个报错", "wechat:repo");
-		const fromWechat = newPayload(path.join(root, "inbox", String(wechatPid)), new Set());
-		assert.equal(fromWechat.from, "wechat:repo");
-		assert.match(String(fromWechat.ts), ISO_UTC_MS);
-		assert.match(String(fromWechat.expiresAt), ISO_UTC_MS);
-
-		// 真实 payload → 读方纯函数：来自 send / wechat 的两条都原样逐条
-		const items = [
-			{ file: "1-mailbox-send.json", message: fromSend },
-			{ file: "2-wechat.json", message: fromWechat },
-		];
+		// 三条 payload（1 条真实落盘 + 2 条冻结的退役写方）→ 读方纯函数：非 pi-auto 一律原样逐条
+		const items = frozenPayloads.map((entry) => ({ file: entry.file, message: entry.message }));
+		for (const item of items) {
+			assert.match(String(item.message.ts), ISO_UTC_MS, `${item.file} 的 ts 口径`);
+			if ("expiresAt" in item.message) assert.match(String(item.message.expiresAt), ISO_UTC_MS);
+		}
 		const plan = planDelivery(items);
 		assert.equal(plan.dropped.length, 0, "一条都不该被扣");
 		assert.equal(plan.merged, null, "没有 pi-auto 批，不合并");
 		assert.deepEqual(
 			plan.singles.map((it) => it.file),
 			items.map((it) => it.file),
-			"两条原样逐条投递，顺序不变",
+			"三条原样逐条投递，顺序不变",
 		);
 		assert.deepEqual(
 			plan.singles.map((it) => it.message),
@@ -227,13 +213,21 @@ test("去重：同 dedupeKey 的 pi-auto 件只留最新，旧件扣下并留痕
 	const older = { file: "1759682400000-pi-auto-old.json", message: autoMessage({ ts: "2026-12-05T15:00:00Z" }) };
 	const newer = { file: "1759682500000-pi-auto-new.json", message: autoMessage({ ts: "2026-12-05T15:01:40Z" }) };
 	const plan = planDelivery([older, newer, { file: "1759682500001-wechat.json", message: wechatMessage() }]);
-	assert.deepEqual(plan.dropped, [{ file: older.file, reason: "dedupe:today-abc123" }]);
+	assert.deepEqual(plan.dropped, [{ file: older.file, reason: "dedupe:today-abc123", attachments: 0 }]);
 	assert.deepEqual(
 		plan.singles.map((it) => it.file),
 		[newer.file, "1759682500001-wechat.json"],
 		"留最新的 pi-auto 件 + 微信件原样",
 	);
 	assert.equal(plan.merged, null, "去重后只剩一条 pi-auto，不合并");
+});
+
+test("去重：ts 相同比文件名前缀的**数值**，2.json 让位 10.json（不是字典序）", () => {
+	const two = { file: "2.json", message: autoMessage({ dedupeKey: "k-numeric", ts: "2026-12-05T15:00:00Z" }) };
+	const ten = { file: "10.json", message: autoMessage({ dedupeKey: "k-numeric", ts: "2026-12-05T15:00:00Z" }) };
+	const plan = planDelivery([two, ten]);
+	assert.deepEqual(plan.dropped.map((d) => d.file), ["2.json"], "同 ts 时留数值大的那条（字典序会把 2 当更新）");
+	assert.deepEqual(plan.singles.map((it) => it.file), ["10.json"]);
 });
 
 test("合并：同批到达的多条 pi-auto 合成一条（只起一轮），微信件仍单发", () => {

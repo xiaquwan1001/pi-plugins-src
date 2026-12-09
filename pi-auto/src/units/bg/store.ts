@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { autoRoot, pidAlive, writeJsonAtomic } from "../../kit/paths.ts";
+import { audit, autoRoot, pidAlive, writeJsonAtomic } from "../../kit/paths.ts";
 
 export type BgJob = {
 	id: string;
@@ -65,19 +65,32 @@ export const DEAD_JOB_DIR_AGE_MS = 86_400_000;
 /**
  * 清掉本会话索引里的孤儿条目：`pid ≤ 1` 的脏条目、以及 pid 已经不在的（命令被 kill/重启后
  * 永远没人写 rc，留一行「running」只会让人以为还有活在跑）。返回删掉的条数。
+ *
+ * 每条被删的死 job 都落 `bg-lost`（A3-P1-2）：否则「命令被 kill」与「命令还在跑」在磁盘上不可区分 ——
+ * 轮询路径的 `bg-lost` 只在活进程里发，已经没人跑的会话永远发不出来。`onLost` 把这一批交给
+ * 调用方并发**一次**唤醒（不按条叫醒：启动时的清理不该刷一屏消息）。
  */
 export function pruneDeadBgJobs(
 	isAlive: (pid: number) => boolean = pidAlive,
 	pid: number = process.pid,
+	onLost?: (lost: BgJob[]) => void,
 ): number {
 	const jobs = readRawJobs(pid);
 	const keep = jobs.filter((job) => job.pid > 1 && isAlive(job.pid));
-	const removed = jobs.length - keep.length;
-	if (removed > 0) writeJobs(keep, pid);
-	return removed;
+	const lost = jobs.filter((job) => !keep.includes(job));
+	if (!lost.length) return 0;
+	for (const job of lost) audit({ kind: "bg-lost", id: job.id, pid: job.pid, via: "prune", cwd: job.cwd });
+	writeJobs(keep, pid);
+	onLost?.(lost);
+	return lost.length;
 }
 
-/** 所有索引文件（含其他会话的）引用到的 job id：这些目录还有人认领，不能当垃圾清。 */
+/**
+ * 所有索引文件（含其他会话的）引用到的 job id：这些目录还有人认领，不能当垃圾清。
+ *
+ * 死会话的 `bg/<pid>.json` 先回收（A3-P1-2）：没人再收货的索引会把 job 目录**永久**钉住
+ * （目录清理按「有人认领」跳过），而索引本身只是本会话的一张快照，删了不丢现场（out.log/rc 还在目录里）。
+ */
 function referencedJobIds(): Set<string> {
 	const ids = new Set<string>();
 	let files: string[] = [];
@@ -88,6 +101,16 @@ function referencedJobIds(): Set<string> {
 	}
 	for (const file of files) {
 		if (!file.endsWith(".json")) continue;
+		const pid = Number(/^(\d+)\.json$/.exec(file)?.[1]);
+		if (Number.isFinite(pid) && pid !== process.pid && !pidAlive(pid)) {
+			try {
+				fs.rmSync(path.join(bgRoot(), file), { force: true });
+				audit({ kind: "bg-index-pruned", pid, file });
+				continue;
+			} catch {
+				/* 删不掉就继续当它在（宁可不收目录，也不要把有人认领的现场清掉） */
+			}
+		}
 		let raw: unknown;
 		try {
 			raw = JSON.parse(fs.readFileSync(path.join(bgRoot(), file), "utf8"));

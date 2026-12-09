@@ -37,9 +37,11 @@ function harness(overrides = {}) {
 	});
 	const server = options({ ...overrides, log: (message) => logs.push(message) });
 	const run = (chunks) => serveStdio({ ...server, input: Readable.from(chunks), output });
+	/** 自己持有的 input 流：给「输入流报错」这类要主动 destroy 的用例。 */
+	const runStream = (input) => serveStdio({ ...server, input, output });
 	const messages = () => seen.map((line) => JSON.parse(line));
 	const results = () => messages().filter((m) => m.id !== undefined && m.id !== null);
-	return { run, messages, results, logs, seen };
+	return { run, runStream, messages, results, logs, seen };
 }
 
 test("错误码表：五个数字是协议事实（断言字面值，不是拿常量跟自己比）", () => {
@@ -133,6 +135,76 @@ test("tools/call：_meta.progressToken 与 emit 透给 callTool，进度通知�
 	assert.equal(notification.params.progressToken, "tok");
 	assert.equal(response.id, 3);
 	assert.equal(response.result.content[0].text, "hi");
+});
+
+test("notifications/cancelled：命中在途 requestId 就 abort 掉 callTool 的 signal", async () => {
+	let seenSignal;
+	const env = harness({
+		callTool: (_name, args, io) => {
+			seenSignal = io.signal;
+			return new Promise((resolve) => {
+				io.signal.addEventListener("abort", () => resolve({ content: [{ type: "text", text: `aborted:${args.text}` }] }), { once: true });
+			});
+		},
+	});
+	await env.run([
+		`${JSON.stringify(request("tools/call", { name: "echo", arguments: { text: "慢" } }, 7))}\n`,
+		`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 7 } })}\n`,
+	]);
+	assert.ok(seenSignal instanceof AbortSignal, "callTool 的 io 里必须有 signal");
+	assert.equal(seenSignal.aborted, true);
+	const [response] = env.results();
+	assert.equal(response.id, 7, "取消后仍回一条包，否则客户端那个 id 永远悬着");
+	assert.equal(response.result.content[0].text, "aborted:慢");
+	assert.deepEqual(env.logs, [], "取消是正常路径，不该进诊断");
+});
+
+test("notifications/cancelled：未知 / 缺 requestId 无害（不回包、不报错）", async () => {
+	const env = harness();
+	await env.run([
+		`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 999 } })}\n`,
+		`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: {} })}\n`,
+		`${JSON.stringify(request("ping", undefined, 8))}\n`,
+	]);
+	assert.deepEqual(env.results().map((m) => m.id), [8]);
+	assert.deepEqual(env.logs, []);
+});
+
+test("正常调用不受取消支持影响：io.signal 在场且未 abort，回包照旧", async () => {
+	let observed;
+	const env = harness({
+		callTool: (_name, args, io) => {
+			observed = { isSignal: io.signal instanceof AbortSignal, aborted: io.signal.aborted };
+			return { content: [{ type: "text", text: String(args.text) }] };
+		},
+	});
+	await env.run([`${JSON.stringify(request("tools/call", { name: "echo", arguments: { text: "ok" } }, 9))}\n`]);
+	assert.deepEqual(observed, { isSignal: true, aborted: false });
+	assert.equal(env.results()[0].result.content[0].text, "ok");
+});
+
+test("分帧：最后一行没有换行符也要回包（EOF 前那一条不能丢）", async () => {
+	const env = harness();
+	await env.run([JSON.stringify(request("ping", undefined, 9))]);
+	assert.deepEqual(env.results().map((m) => m.id), [9]);
+});
+
+test("输入流先 error：serveStdio 不抛，诊断一行，在途请求照样结算", async () => {
+	const env = harness({
+		callTool: async (_name, args) => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			return { content: [{ type: "text", text: String(args.text) }] };
+		},
+	});
+	const input = new Readable({ read() {} });
+	const finished = env.runStream(input);
+	input.push(`${JSON.stringify(request("tools/call", { name: "echo", arguments: { text: "在途" } }, 12))}\n`);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	input.destroy(new Error("管道断了"));
+	await finished; // 不该 reject
+	assert.equal(env.results()[0]?.id, 12);
+	assert.equal(env.results()[0]?.result.content[0].text, "在途");
+	assert.match(env.logs[0] ?? "", /输入流中断：管道断了/);
 });
 
 test("分帧：坏 JSON 回 -32700（id 为 null），后续行照常处理", async () => {

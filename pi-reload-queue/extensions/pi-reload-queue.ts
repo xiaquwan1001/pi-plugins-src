@@ -14,8 +14,8 @@ import type {
 	ExtensionContext,
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
+import { agentDir, rotateLog } from "pi-plugin-kit";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 import {
@@ -34,23 +34,25 @@ import {
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
- * 丢弃事件的审计落盘（`<agent dir>/state/reload-queue/audit.log`，一行一条 JSON，`kind` 固定字符串）。
+ * 丢弃事件 / 派发失败的审计落盘（`<agent dir>/state/reload-queue/audit.log`，一行一条 JSON，`kind` 固定字符串）。
  *
  * 为什么写盘：`session_start` 会把上一个实例排的队归零，而那条提示只在 TUI 一闪；事后问「我排的
- * reload 怎么没发生」时只能有据可查。本包含只依赖宿主 API（没有 `pi-plugin-kit`），所以 agent 目录
- * 就地解析；写不进去只放弃这一条，绝不阻断 `session_start`。
+ * reload 怎么没发生」时只能有据可查。`agentDir()` 与 `rotateLog()` 都来自 `pi-plugin-kit`（与 pi-auto
+ * 的 audit.log 同一套 agent 目录解析与单代轮转口径），本包只管追加。写不进去只放弃这一条，绝不阻断事件。
  */
 function appendAudit(event: Record<string, unknown>): void {
-	const base = (process.env.PI_CODING_AGENT_DIR ?? "").trim() || path.join(os.homedir(), ".pi", "agent");
-	const dir = path.join(base, "state", "reload-queue");
+	const dir = path.join(agentDir(), "state", "reload-queue");
+	const file = path.join(dir, "audit.log");
 	try {
 		fs.mkdirSync(dir, { recursive: true });
-		fs.appendFileSync(path.join(dir, "audit.log"), `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
+		rotateLog(file);
+		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
 	} catch {}
 }
 
-/** 审计里的 `kind` 只这一个值：排期被新实例丢掉（对比 pi-auto 的 `timers-corrupt` 这类固定名）。 */
+/** 审计里的 `kind` 只有这两个值：排期被新实例丢掉 / settled 派发同步抛错。 */
 const DROPPED_KIND = "pending-dropped";
+const DISPATCH_FAILED_KIND = "dispatch-failed";
 
 export default function (pi: ExtensionAPI) {
 	/**
@@ -150,6 +152,10 @@ export default function (pi: ExtensionAPI) {
 	 *
 	 * `event.aborted` 不影响口径：用户按 Esc 只是放弃这一轮回答，排队的 reload 与 abort 不冲突，
 	 * 照旧执行（理由见 README「aborted 的口径」）。
+	 *
+	 * 派发这一步**没有失败可接**：宿主 `sendUserMessage` 返回 `void`，请求先入队、真正执行在
+	 * `_deferredSettledActions` 里，异步失败由宿主自己记日志。下面这个 catch 只能接住**同步**抛错
+	 * （`expandPromptTemplates` 解析当场炸这类），所以这里只落一行审计，不假装能报给人。
 	 */
 	pi.on("agent_settled", async (_event, ctx) => {
 		const next = takeOnSettle(state);
@@ -159,17 +165,15 @@ export default function (pi: ExtensionAPI) {
 		try {
 			pi.sendUserMessage(RELOAD_COMMAND, { expandPromptTemplates: true });
 		} catch (e) {
-			notify(ctx, `reload-queue：派发 ${RELOAD_COMMAND} 失败（${errText(e)}）`, "warning");
+			appendAudit({ kind: DISPATCH_FAILED_KIND, command: RELOAD_COMMAND, error: errText(e) });
 		}
 	});
 
 	// 快捷键的 ctx 没有命令上下文能力（没有 reload），所以委托命令管道，与手敲 /reload-later 同一条路径。
-	// `as never`：宿主 `registerShortcut` 要的是 `Keybinding`，但扩展 API 的类型面没有把它导出
-	// （`types.d.ts` 里 `Keybinding` 不是 export），字符串无法在编译期归一 ⇒ 只能在这里收窄一次；
-	// 一旦宿主导出该类型，删掉 `as never` 即可。
+	// `SHORTCUT` 是字面量常量（`src/queue.ts`），其类型本身就是宿主要求的 `KeyId`，不需要收窄。
 	let shortcutError: string | undefined;
 	try {
-		pi.registerShortcut(SHORTCUT as never, {
+		pi.registerShortcut(SHORTCUT, {
 			description: "Queue a runtime reload for when the current response finishes",
 			handler: async () => {
 				pi.sendUserMessage(RELOAD_COMMAND, { expandPromptTemplates: true });

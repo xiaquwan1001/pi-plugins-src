@@ -57,6 +57,7 @@ import {
 	unattended,
 	type HandoffConfig,
 } from "../src/config.ts";
+import { recordSwapOnStart, recordToolDispatch } from "../src/confirm.ts";
 import { DEBOUNCE_MS, createLastHandoffStore, type LastHandoffSnapshot } from "../src/last-handoff.ts";
 import { notifySwitchBridge as notifyBridge } from "../src/switch-bridge.ts";
 import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../src/wait.ts";
@@ -81,7 +82,7 @@ type Pending = {
 	 * The `last-handoff.json` state as it was before this attempt stamped the debounce clock. Recording the
 	 * brief starts the window, so a swap that is cancelled or fails must roll back to this snapshot (not to
 	 * the value it finds at swap time) or the documented "it can be retried" is a lie for 15 s.
-	 * `sessionId` is part of it: rolling back `at` alone would record *this* session as the one that handed
+	 * `fromSessionId` is part of it: rolling back `at` alone would record *this* session as the one that handed
 	 * off 15 s/30 min ago and block the retry it just promised.
 	 */
 	debounceBefore: LastHandoffSnapshot;
@@ -135,7 +136,9 @@ export function notifySwitchBridge(
 		stateDir: STATE_DIR,
 		support,
 		config,
-		speak: unattended() || lastHandoff.at(ctx.cwd) !== 0,
+		// `speak: 没人在看交棒（或本项目刚交接过）`。用 `clock` 而不是 `at`：`last-handoff.json` 会被
+		// `session_start` 的消费口删掉（交棒确认），而这个提示最该说话的就是「刚被交棒出来的会话」。
+		speak: unattended() || lastHandoff.clock(ctx.cwd) !== 0,
 	});
 	if (hint) bridgeHintShown = true;
 	return hint;
@@ -196,6 +199,7 @@ export default function (pi: ExtensionAPI) {
 				cwd: ctx.cwd,
 				goal,
 			});
+			recordToolDispatch(STATE_DIR, ctx.cwd, sessionId, brief);
 			pending = { brief, goal, from: sessionId, briefFile, debounceBefore };
 			return {
 				content: [
@@ -220,11 +224,13 @@ export default function (pi: ExtensionAPI) {
 			// handoff request and has to clear the window — otherwise two dispatchers swap the session twice.
 			const attempt = pending;
 			const replay = Boolean(attempt) && !typed;
+			// `replay` 只可能是 `agent_settled` 那次自动派发（它发的就是裸 `/handoff-new`）：`via` 因此三分。
+			const via = replay ? "auto" : "command";
 			const text = typed || attempt?.brief || "";
 			// 每一条出口都落一条审计：事后要能回答「谁派发的、被哪条判据挡下的」，而不是只有 TUI 里一闪而过的 notify。
 			const sessionId = ctx.sessionManager.getSessionId();
 			const log = (event: Omit<HandoffAuditEvent, "via">) =>
-				appendHandoffAudit(STATE_DIR, { via: "command", cwd: ctx.cwd, sessionId, replay, ...event });
+				appendHandoffAudit(STATE_DIR, { via, cwd: ctx.cwd, sessionId, replay, ...event });
 			const refuse = (reason: string, message: string, extra: { briefBytes?: number } = {}) => {
 				log({ event: "refuse", reason, briefBytes: extra.briefBytes });
 				ctx.ui.notify(message, "error");
@@ -278,8 +284,8 @@ export default function (pi: ExtensionAPI) {
 				pending = attempt;
 				usedThisRun = false;
 				// 回滚也要落到磁盘上：否则新实例（或下次读回）看见的还是「刚换过会话」，重试要白等 15 s。
-				// `sessionId` 一起还原：只还原 `at` 会把**本会话**写成「已经交接过」，撞上同一会话窗。
-				lastHandoff.stamp(previousHandoff.at, previousHandoff.sessionId, ctx.cwd);
+				// `fromSessionId` 一起还原：只还原 `at` 会把**本会话**写成「已经交接过」，撞上同一会话窗。
+				lastHandoff.stamp(previousHandoff.at, previousHandoff.fromSessionId, ctx.cwd);
 			};
 
 			/**
@@ -351,7 +357,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// The tool cannot replace a session while the agent runs; do it once the run has settled.
-	// 这一次派发会被 `/handoff-new` 以 `replay=true` 记进审计（`via: "command"`），这里不重复记录。
+	// 这一次派发会被 `/handoff-new` 以 `via: "auto"` 记进审计（`replay=true`），这里不重复记录。
 	pi.on("agent_settled", () => {
 		if (!pending) return;
 		// `expandPromptTemplates` makes this dispatch as a command instead of reaching the model.
@@ -366,6 +372,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		// 换会话会 reload 本扩展：去抖时钟的初值取自磁盘（上一次交接真正开始的时刻），不只是 0
 		lastHandoff.adopt(ctx.cwd);
+		recordSwapOnStart(STATE_DIR, lastHandoff, ctx.cwd, ctx.sessionManager.getSessionId() ?? "");
 		// Read-only: pi-subagents owns its switch policy; we only say what is missing (once per process).
 		notifySwitchBridge(ctx);
 	});

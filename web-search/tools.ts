@@ -26,6 +26,7 @@ import { GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH, loadConfig, resolveRuntime } from 
 
 export const PROVIDER_IDS = ["auto", "firecrawl", "brave", "exa", "tavily", "brightdata", "anysearch", "browser"] as const;
 export const DEFAULT_TIMEOUT_MS = 60_000;
+export const DEFAULT_MAX_TOTAL_MS = 120_000;
 export const DEFAULT_MAX_CONTENT_CHARS = 20_000;
 export const MAX_OUTPUT_CHARS = 40_000;
 
@@ -163,13 +164,28 @@ export async function runWebSearch(session: ToolSession, params: WebSearchParams
 	}
 
 	const attempts: Attempt[] = [];
+	// 总预算：一次 web_search 最多试 7 个候选，每个都给满 timeoutMs 就是 ~7×65s。没有 signal 的
+	// MCP 客户端按 Esc 救不了，所以跨候选要有同一个 deadline；到点就把已有的 attempts 报出来。
+	const budgetMs = config.maxTotalMs ?? DEFAULT_MAX_TOTAL_MS;
+	const deadline = Date.now() + budgetMs;
 	let idx = 0;
 	while (idx < candidates.length) {
 		const candidate = candidates[idx];
 		if (signal?.aborted) throw new Error("Cancelled");
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
 		onProgress?.(`Searching with ${candidate.provider.label}…`);
 		try {
-			const parsed = await searchOnce(exec, candidate.provider, candidate.runtime, params.query, limit, includeContent, timeoutMs, signal);
+			const parsed = await searchOnce(
+				exec,
+				candidate.provider,
+				candidate.runtime,
+				params.query,
+				limit,
+				includeContent,
+				Math.min(timeoutMs, remaining),
+				signal,
+			);
 			attempts.push({ provider: parsed.provider, label: parsed.label, ok: true, ms: parsed.ms, hits: parsed.hits.length, note: parsed.note });
 			const isLast = idx === candidates.length - 1;
 			if (parsed.hits.length === 0 && !isLast) {
@@ -199,7 +215,8 @@ export async function runWebSearch(session: ToolSession, params: WebSearchParams
 	}
 
 	const report = attempts.map((a) => `- ${a.label}: ${a.ok ? `${a.hits} result(s), ${a.ms}ms` : a.error}`).join("\n");
-	throw new Error(`All providers failed for query ${JSON.stringify(params.query)}:\n${report}`);
+	const exhausted = Date.now() >= deadline ? ` (total budget ${budgetMs}ms exhausted)` : "";
+	throw new Error(`All providers failed for query ${JSON.stringify(params.query)}${exhausted}:\n${report || "(no attempt started)"}`);
 }
 
 export async function runWebFetch(session: ToolSession, params: WebFetchParams): Promise<ToolOutcome<WebFetchDetails>> {
@@ -278,6 +295,9 @@ export async function runWebFetch(session: ToolSession, params: WebFetchParams):
 
 export async function runWebProviders(session: ToolSession, params: WebProvidersParams): Promise<ToolOutcome<WebProvidersDetails>> {
 	const { exec, cwd, signal, onProgress } = session;
+	// schema 里的 enum 只是 advertise（服务端不校验）：`action: "bogus"` 会静默跑成连通性测试，
+	// 真的去打一轮付费 API。错误的 action 必须在动手之前就报出来。
+	if (params.action !== "list" && params.action !== "test") throw new Error('web_providers action must be "list" or "test"');
 	const config = loadConfig(cwd);
 	const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -285,9 +305,11 @@ export async function runWebProviders(session: ToolSession, params: WebProviders
 		// 一次并发算好：keyring 查寻是异步的，但每多调一次 resolveRuntime 就多一遍查寻。
 		const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
 		const lines = providers.map((provider, index) => providerSummary(provider, runtimes[index]));
+		// `Provider.docs` 的唯一消费者：每个后端一行文档 URL，省得去翻 README。
+		const docs = providers.map((provider) => `${provider.id}: ${provider.docs}`).join("\n");
 		const defaults = `default provider: ${config.defaultProvider ?? "auto"}\nenv file (recommended): ${GLOBAL_ENV_PATH}\njson config (optional):   ${GLOBAL_CONFIG_PATH}`;
 		return {
-			text: `Web-search providers:\n${lines.join("\n")}\n\n${defaults}`,
+			text: `Web-search providers:\n${lines.join("\n")}\n\ndocs:\n${docs}\n\n${defaults}`,
 			details: {
 				providers: providers.map((provider, index) => ({
 					id: provider.id,

@@ -6,6 +6,9 @@
  *   websearch test [provider]
  *   websearch search "query" [--provider firecrawl] [--limit 5] [--no-content]
  *   websearch fetch https://example.com/article [--provider exa]
+ *   websearch key <provider> <key>
+ *   websearch zone <provider> <zone>
+ *   websearch default <provider|auto>
  *
  * It reuses the exact same provider adapters as the pi extension (curl based).
  */
@@ -65,6 +68,31 @@ if (brokenConfig.length > 0) {
 const config = loadConfig(CWD);
 const timeoutMs = config.timeoutMs ?? 60_000;
 const maxContentChars = config.maxContentChars ?? 20_000;
+
+/**
+ * 未知 provider 一律在这里挡掉：`saveCredential` 对未知 id 是 `throw`（栈 + 退出码 1），
+ * README 的退出码表承诺的是「一行错误 + 2」，而且不能先写文件再发现写错了。
+ * `allowAuto` 只给 `default` 用：`auto` 不是 provider，但是合法的默认值。
+ */
+function requireProvider(providerId, usage, { allowAuto = false } = {}) {
+	if (allowAuto && providerId === "auto") return;
+	if (!getProvider(providerId)) {
+		console.error(`Unknown provider "${providerId}". ${usage}`);
+		process.exit(EXIT_USAGE);
+	}
+}
+
+/** 凭据写入失败（provider 没有该环境变量、磁盘不可写）按用法错误报，不把栈甩给用户。 */
+async function saveAndReport(providerId, kind, value) {
+	let saved;
+	try {
+		saved = await saveCredential(providerId, kind, value);
+	} catch (error) {
+		console.error(`websearch: ${error instanceof Error ? error.message : String(error)}`);
+		process.exit(EXIT_USAGE);
+	}
+	console.log(`Saved ${saved.varName} to ${saved.path}`);
+}
 
 async function printProviders() {
 	const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
@@ -189,6 +217,7 @@ Usage:
   websearch search "query" [--provider <id>] [--limit <n>] [--no-content]
   websearch fetch <url> [--provider <id>]
   websearch key <provider> <key>     (system keyring; falls back to ${GLOBAL_ENV_PATH})
+  websearch zone <provider> <zone>   (Bright Data SERP zone; same store as key)
   websearch default <provider|auto>
 
 Providers: ${providers.map((p) => p.id).join(", ")}
@@ -213,21 +242,22 @@ else if (command === "search") {
 		process.exit(EXIT_USAGE);
 	}
 	await runFetch(positional[1], flags);
-} else if (command === "key") {
+} else if (command === "key" || command === "zone") {
 	const providerId = positional[1]?.toLowerCase();
-	const key = positional[2];
-	if (!providerId || !key) {
-		console.error("Usage: websearch key <provider> <key>");
+	const value = positional[2];
+	if (!providerId || !value) {
+		console.error(`Usage: websearch ${command} <provider> <${command}>`);
 		process.exit(EXIT_USAGE);
 	}
-	const saved = await saveCredential(providerId, "key", key);
-	console.log(`Saved ${saved.varName} to ${saved.path}`);
+	requireProvider(providerId, `Providers: ${providers.map((p) => p.id).join(", ")}`);
+	await saveAndReport(providerId, command === "key" ? "key" : "zone", value);
 } else if (command === "default") {
 	const providerId = positional[1]?.toLowerCase();
 	if (!providerId) {
 		console.error("Usage: websearch default <provider|auto>");
 		process.exit(EXIT_USAGE);
 	}
+	requireProvider(providerId, `Providers: auto, ${providers.map((p) => p.id).join(", ")}`, { allowAuto: true });
 	console.log(`Default set to ${providerId} (${setDefaultProvider(providerId)})`);
 } else if (command === "help" || flags.help) help();
 else {

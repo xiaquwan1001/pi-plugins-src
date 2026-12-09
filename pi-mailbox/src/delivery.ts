@@ -48,8 +48,11 @@ export type DeliveryPlan = {
 	 * `deliverAs` 是**整批**的投递时机（保守口径，见 `planDelivery()`）。
 	 */
 	merged: { text: string; files: string[]; deliverAs: DeliverAs; attachments: InboxAttachment[] } | null;
-	/** 同 dedupeKey 的重复件 / 空件：扣下并留痕。 */
-	dropped: { file: string; reason: string }[];
+	/**
+	 * 同 dedupeKey 的重复件 / 空件：扣下并留痕。
+	 * `attachments` = 该件带的附件数（附件本身已并入 `merged.attachments` 或无处投递，见 `planDelivery()`）。
+	 */
+	dropped: { file: string; reason: string; attachments: number }[];
 };
 
 function normalizeDeliverAs(raw: unknown): DeliverAs | undefined {
@@ -101,7 +104,7 @@ export function planDelivery(
 	items: InboxItem[],
 	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): DeliveryPlan {
-	// dedupeKey：同 key 只留最新（ts 越大越新；ts 相同看文件名 —— pi-auto 用毫秒前缀命名，字典序=时间序）。
+	// dedupeKey：同 key 只留最新（ts 越大越新；ts 相同按文件名前缀的**数值** —— pi-auto 用毫秒时间戳命名）。
 	// 整批时机取**保守**口径（2026-12-07）：只要有一条解析为 followUp，整批 followUp；全 steer 才 steer。
 	// 为什么保守：pi-auto 里写 followUp 的只有 handoff——「等这一轮干完再交接」；同批晚到的 timer/bg/idle
 	// 是 steer（下一个窗口就插）。若按「最后一条」定时机，一条晚到的 timer 就会把「等本轮收尾」抬成
@@ -111,7 +114,9 @@ export function planDelivery(
 		keyOf: (it) => it.message.dedupeKey,
 		tsOf: (it) => it.message.ts,
 		textOf: (it) => it.message.text,
-		orderOf: (it) => it.file,
+		// orderOf 必须给数值：kit 的 isNewer() 用 `>` 比，给文件名会退化成字典序（"10-…" < "2-…"），
+		// ts 相同反而留成旧件。文件名前缀是毫秒时间戳，parseInt 取数字（`2.json` 与 `10-….json` 都吃）。
+		orderOf: (it) => Number.parseInt(it.file, 10) || 0,
 		deliverAsOf: (it) => resolveDeliverAs(it.message, env),
 	});
 	const merged: DeliveryPlan["merged"] = plan.merged
@@ -125,11 +130,26 @@ export function planDelivery(
 				),
 		  }
 		: null;
+	// 落选件（同 dedupeKey 被扣下的旧件）带的 attachments 不能跟着文字一起丢：扣的是重复文字，不是附件。
+	// 有合并条就并进去（按 path 去重，逐条仍走 attachments.ts 的同一道白名单校验）；没有合并条时只在
+	// dropped 里留附件数，drainInbox() 的 `dropped` 日志把它记下来（无处投递，但不再静默）。
+	const dropped = plan.dropped.map((drop) => {
+		const attachments = Array.isArray(drop.item.message.attachments) ? drop.item.message.attachments : [];
+		if (merged) {
+			const known = new Set(merged.attachments.map((att) => att.path).filter((p): p is string => typeof p === "string"));
+			for (const att of attachments) {
+				if (att.path && known.has(att.path)) continue;
+				if (att.path) known.add(att.path);
+				merged.attachments.push(att);
+			}
+		}
+		return { file: drop.item.file, reason: drop.reason, attachments: attachments.length };
+	});
 	return {
 		// 非 pi-auto 的（微信网关/手工 nudge）顺序不变；被合并的 pi-auto 件不再单发
 		singles: plan.singles,
 		merged,
-		dropped: plan.dropped.map((drop) => ({ file: drop.item.file, reason: drop.reason })),
+		dropped,
 	};
 }
 
@@ -339,7 +359,7 @@ export function drainInbox(deps: DrainDeps): number {
 		} catch {
 			fs.rmSync(claimed, { force: true });
 		}
-		logLine("dropped", { pid: process.pid, file: it.file, reason: it.reason });
+		logLine("dropped", { pid: process.pid, file: it.file, reason: it.reason, attachments: it.attachments });
 	}
 	for (const it of plan.singles) {
 		const text = String(it.message.text ?? "").trim();

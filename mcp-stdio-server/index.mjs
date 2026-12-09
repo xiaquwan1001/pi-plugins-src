@@ -13,6 +13,10 @@
  *   - 分帧 = 换行分隔的 JSON-RPC 2.0（`dist/transports/lines.js`：按 `\n` 切、容忍 `\r`），不是 LSP 的
  *     `Content-Length` 头；stdout 上除了协议一行都不能有，诊断走 `log`（默认 stderr）。
  *   - 行帧按到达顺序切分，请求**并行**处理（客户端会并行发 tools/call），响应顺序不保证。
+ *   - 取消：`notifications/cancelled` 的 `params.requestId` 命中在途请求时 abort 它的 `AbortController`，
+ *     `callTool` 的 `io.signal` 就是那个 signal（工具自己决定怎么停）。取消后**仍回一条包**：
+ *     客户端已经不等了的话多一条无害，而不回包会让「一个请求恰好一条响应」不成立。
+ *   - 输入流报错（客户端崩了 / 管道断了）不往外抛：不再读，但把已收到的帧与在途请求结算完。
  *   - 工具层失败（模型可纠正的）应由 `callTool` 包成 `{ content, isError: true }` 结果 —— 客户端会把它
  *     回给模型；`callTool` 真抛出才是协议级故障 ⇒ `-32603` 加一条 `log`。
  */
@@ -50,6 +54,7 @@ const describeError = (error) => String(error instanceof Error ? error.message :
  *   callTool: (name: string, args: Record<string, unknown>, io: {
  *     progressToken?: unknown,
  *     emit: (message: Record<string, unknown>) => void,
+ *     signal: AbortSignal,
  *   }) => unknown,
  *   instructions?: string,
  *   log?: (message: string) => void,
@@ -66,6 +71,9 @@ export function createRequestHandler(options) {
 		throw new TypeError("mcp-stdio-server: protocolVersions 必须是非空数组（第一项当最新版本）");
 	}
 	const latest = protocolVersions[0];
+	// 在途 tools/call 的取消句柄：`notifications/cancelled` 带的是**被取消请求的 id**，
+	// 而通知自己没有 id，所以两边只能靠这张表碰头。
+	const inflight = new Map();
 
 	return async function handleRequest(message, io = {}) {
 		const id = message.id ?? null;
@@ -95,22 +103,40 @@ export function createRequestHandler(options) {
 			if (typeof args !== "object" || args === null || Array.isArray(args)) {
 				return fail(JSON_RPC_ERROR_CODES.invalidParams, "tools/call 的 arguments 必须是对象");
 			}
+			const controller = new AbortController();
+			if (id !== null) inflight.set(id, controller);
 			try {
-				return reply(await callTool(name, args, { progressToken: params._meta?.progressToken, emit: io.emit ?? (() => {}) }));
+				return reply(
+					await callTool(name, args, {
+						progressToken: params._meta?.progressToken,
+						emit: io.emit ?? (() => {}),
+						signal: controller.signal,
+					}),
+				);
 			} catch (error) {
 				log(`${serverInfo.name}: 工具 ${name} 抛出异常：${describeError(error)}`);
 				return fail(JSON_RPC_ERROR_CODES.internalError, describeError(error));
+			} finally {
+				// 只删自己登记的那一条：同 id 重发时后一条覆盖前一条，不能把新请求的句柄顺手删了
+				if (inflight.get(id) === controller) inflight.delete(id);
 			}
 		}
 
-		// 通知（无 id）：initialized / cancelled 之类，不需要回包
+		if (method === "notifications/cancelled") {
+			// 未知 requestId（已经回过包 / 客户端自己编的）就当没收到
+			inflight.get(params.requestId)?.abort();
+			return null;
+		}
+
+		// 通知（无 id，且不是 cancelled）：initialized / progress 回执之类，不需要回包
 		if (id === null) return null;
 		return fail(JSON_RPC_ERROR_CODES.methodNotFound, `不支持的方法：${method}`);
 	};
 }
 
 /**
- * 跑 stdio 主循环：按换行读 `input`、按换行写 `output`；resolve 时 stdin 已结束且所有在途请求都回过包。
+ * 跑 stdio 主循环：按换行读 `input`、按换行写 `output`；resolve 时输入流已结束（正常 EOF 或报错）、
+ * 所有在途请求都回过包。
  *
  * @param {Parameters<typeof createRequestHandler>[0] & {
  *   input?: NodeJS.ReadableStream,
@@ -155,13 +181,19 @@ export async function serveStdio(options) {
 	let buffer = "";
 	// decoder 而不是 String(chunk)：一个汉字可能被切成两个 chunk，直接 toString 会得到两个替换符
 	const decoder = new StringDecoder("utf8");
-	for await (const chunk of input) {
-		buffer += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-		for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-			const line = buffer.slice(0, at).replace(/\r$/, "");
-			buffer = buffer.slice(at + 1);
-			dispatch(line);
+	try {
+		for await (const chunk of input) {
+			buffer += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+			for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+				const line = buffer.slice(0, at).replace(/\r$/, "");
+				buffer = buffer.slice(at + 1);
+				dispatch(line);
+			}
 		}
+	} catch (error) {
+		// 输入流报错（客户端崩了 / 管道断了）：不再往里读，但不把异常扔给调用方 ——
+		// 已收到的帧跟在途请求还得结算，否则顶层 `await serveStdio()` 会带一个没人接的 rejection 退出。
+		log(`${serverInfo.name}: 输入流中断：${describeError(error)}`);
 	}
 	buffer += decoder.end();
 	// 关闭时残留的半条消息按一条消息处理：静默丢弃会让客户端一直等

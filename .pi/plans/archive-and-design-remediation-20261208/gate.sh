@@ -107,8 +107,11 @@ lane_code_fix() {
     "! grep -rqE 'as unknown as' '$ROOT/pi-file-write-guard/extensions' '$ROOT/pi-file-write-guard/src'"
 
   sec A "原子写/判活去重（P2）"
-  # 为什么这样判：kit 是唯一主人；pi-auto 里再出现 renameSync / process.kill(pid,0) 就是副本回流。
-  chk "A:pi-auto 无 renameSync 副本" "! grep -rq 'renameSync' '$ROOT/pi-auto/src'"
+  # 为什么这样判：kit 是判活 / `/proc` 解析的唯一主人；pi-auto 里再出现 `process.kill(pid,0)` 就是副本回流。
+  # 2026-12-09 第 7 轮 A4-F11 删掉了原来那条「pi-auto 里不许出现 renameSync」的检查：单看 `renameSync` 是**假红** ——
+  # pi-auto/src/units/boot/index.ts 用它做 INBOX 认领（rename 的是收件箱文件，不是 JSON 落盘）；
+  # 原子写的正确形状是「同一文件里 writeFileSync + renameSync 成对」，已由
+  # .pi/plans/plugin-audit-20261208/gate.sh 的 kit lane 机检（含 pi-mailbox/src/contract.mjs 白名单），不在这里重复一条会误伤的关键词检查。
   chk "A:pi-auto 无 process.kill(pid, 0) 副本" "! grep -rqE 'process\.kill\([a-zA-Z]+, 0\)' '$ROOT/pi-auto/src'"
   chk "A:kit tmp 名带 pid（非注释行）" \
     "grep -vE '^[[:space:]]*(//|\\*|/\\*)' '$ROOT/pi-plugin-kit/index.mjs' | grep -E '\\.tmp\`|tmp = ' | grep -q 'process\\.pid'"

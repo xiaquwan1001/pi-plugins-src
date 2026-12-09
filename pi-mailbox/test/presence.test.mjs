@@ -209,6 +209,26 @@ test("认领后进程被杀：过期 .delivering 放回重投，证据文件与�
 	rmSync(root, { recursive: true, force: true });
 });
 
+test("空死目录按 EMPTY_INBOX_DIR_AGE_MS 早删；有件的死 pid 目录仍等 1 天保留期", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-empty-dir-"));
+	const emptyDead = join(root, "999997");
+	const deadWithFile = join(root, "999998");
+	const emptyAlive = join(root, String(process.pid));
+	for (const d of [emptyDead, deadWithFile, emptyAlive]) fs.mkdirSync(d, { recursive: true });
+	fs.writeFileSync(join(deadWithFile, "m.json"), JSON.stringify({ text: "现场", from: "wechat:x" }));
+	const sixMinAgo = (Date.now() - 6 * 60_000) / 1000;
+	for (const d of [emptyDead, deadWithFile, emptyAlive]) fs.utimesSync(d, sixMinAgo, sixMinAgo);
+	try {
+		const r = collectInboxGarbage(root, Date.now(), (pid) => pid === process.pid);
+		assert.equal(existsSync(emptyDead), false, "空目录 + 死 pid + 超过 5 分钟 ⇒ 删（fanout 空壳没有现场可留）");
+		assert.equal(existsSync(deadWithFile), true, "有件的死 pid 目录不能在 5 分钟阈值上删（还有现场要看）");
+		assert.equal(existsSync(emptyAlive), true, "活 pid 的空目录一律不动");
+		assert.equal(r.removedDirs, 1);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("放回可观测：超时 .delivering 放回时记 logs/requeued.log（文件名 + 原认领 pid）", () => {
 	// 审阅口径（2026-12-09 P2）：「放回」本身没有别的观测通道 —— 不记日志就查不出「这条为什么晚投了十分钟」。
 	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-requeue-"));
@@ -284,7 +304,47 @@ test("同 dedupeKey 只留最新，其余扣下并留痕", () => {
 	]);
 	assert.equal(plan.merged, null);
 	assert.deepEqual(plan.singles.map((i) => i.message.text), ["新"]);
-	assert.deepEqual(plan.dropped, [{ file: "100-pi-auto.json", reason: "dedupe:timer:/tmp/project" }]);
+	assert.deepEqual(plan.dropped, [{ file: "100-pi-auto.json", reason: "dedupe:timer:/tmp/project", attachments: 0 }]);
+});
+
+test("落选件的附件并进合并条（按 path 去重），扣件日志带附件数", async () => {
+	const { home, handlers, sent } = await boot({ mode: "tui", hasUI: true });
+	const root = join(home, ".pi", "agent", "mailbox");
+	const inboxDir = join(root, "inbox", String(process.pid));
+	mkdirSync(join(root, "att"), { recursive: true });
+	mkdirSync(inboxDir, { recursive: true });
+	const a = join(root, "att", "a.png");
+	const b = join(root, "att", "b.png");
+	for (const f of [a, b]) fs.writeFileSync(f, "png");
+	const now = Date.now();
+	const older = {
+		text: "旧件",
+		from: "pi-auto",
+		kind: "timer",
+		dedupeKey: "k-att",
+		ts: new Date(now - 60_000).toISOString(),
+		attachments: [{ path: a }, { path: b }],
+	};
+	const newer = {
+		text: "新件",
+		from: "pi-auto",
+		kind: "timer",
+		dedupeKey: "k-att",
+		ts: new Date(now).toISOString(),
+		attachments: [{ path: a }],
+	};
+	const other = { text: "另一件", from: "pi-auto", kind: "timer", dedupeKey: "k-other", ts: new Date(now).toISOString() };
+	fs.writeFileSync(join(inboxDir, "100-pi-auto-old.json"), JSON.stringify(older));
+	fs.writeFileSync(join(inboxDir, "200-pi-auto-new.json"), JSON.stringify(newer));
+	fs.writeFileSync(join(inboxDir, "300-pi-auto-other.json"), JSON.stringify(other));
+	await handlers.session_start?.({}, ctxOf);
+	assert.deepEqual(sent.length, 1, "合并后只起一轮");
+	const delivered = readFileSync(join(root, "logs", "delivered.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+	assert.equal(delivered[0].attachments, 2, "合并条 1 张 + 落选件的 b（a 重复按 path 去重）");
+	const dropped = readFileSync(join(root, "logs", "dropped.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+	assert.equal(dropped[0].attachments, 2, "扣件日志记落选件带的附件数");
+	handlers.session_shutdown();
+	rmSync(home, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------- 契约自检（contract.md，contractVersion: 1）

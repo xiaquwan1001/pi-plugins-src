@@ -52,6 +52,8 @@ export function createHost({
 	handoffCommand = true,
 	commands = [],
 	isIdle = () => true,
+	/** `/handoff-new` 派发同步抛（真实宿主会在会话已关/拒收时抛；夹具默认不抛）。 */
+	handoffThrow = false,
 } = {}) {
 	for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
 	const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "pi-auto-"));
@@ -81,6 +83,7 @@ export function createHost({
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
 		getCommands: () => commandList,
 		sendUserMessage: (text, opts) => {
+			if (handoffThrow && text.startsWith("/handoff-new")) throw new Error("宿主拒绝派发（夹具）");
 			sent.push({ text, opts });
 			return undefined;
 		},

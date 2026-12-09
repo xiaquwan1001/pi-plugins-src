@@ -8,6 +8,9 @@
 
 | 日期 | 范围 | 理由 |
 |---|---|---|
+| 2026-12-09（第 7 轮，发版批） | `web-search`、`pi-wechat-gateway` | `dependencies["mcp-stdio-server"]` `0.1.0` → `0.2.0`：0.2.0 才实现 `notifications/cancelled`（在途请求 `AbortController`），两个消费方都经骨架的 `serveStdio` 拿 `io.signal`，pin 旧版等于取消能力不存在 |
+| 2026-12-09（第 7 轮） | `pi-agent-handoff`、`context-meter` | `peerDependencies["@earendil-works/pi-coding-agent"]` `>=1.0.0` → `>=1.8.0`：两个包都用了 1.8.0 才有的宿主 API（handoff 的换会话提示读上游 `sessionSwitch`；context meter 的底栏阈值标记），旧下限会让装在 1.7 上的用户拿到运行期报错 |
+| 2026-12-09（第 7 轮） | `web-search` | 三处发布面收口：`files` 加 `CHANGELOG.md`（tarball 原来不带变更记录）、新增 `dependencies["pi-plugin-kit"]="0.2.0"`（`agentDir()` 改从 kit 取，不再自带副本）、`engines.node` `>=22.18.0` → `>=22.19.0` 与其余包对齐；同时删掉从未 import 过的 `@earendil-works/pi-ai` peer（含 `peerDependenciesMeta` 里的 optional 条目） |
 | 2026-12-09 | `pi-agent-handoff`、`pi-session-integrity`、`pi-file-write-guard`、`pi-wechat-gateway` | `dependencies["pi-plugin-kit"]` 0.1.0 → 0.2.0：统一到当前 kit（否则同一 install 并存两份 kit）；四个包都只用旧叶子函数，行为不变 |
 | 2026-12-09 | `pi-auto`、`pi-mailbox` | `dependencies["pi-plugin-kit"]` 由 `0.1.0` → `0.2.0`：两个消费方现在都 import `mergeBatch()`（kit 0.2.0 新增导出），pin 旧版会在 npm 安装后 `ERR_MODULE_NOT_FOUND`/缺函数；发布顺序先 kit 0.2.0 |
 | 2026-12-09 | `pi-mailbox` | 新增 `dependencies["pi-plugin-kit"]="0.1.0"`：P2 批把批合并规则单点化到 kit 的 `mergeBatch()`（`src/delivery.ts` 直接 import）；此前未声明依赖，发布版会 `ERR_MODULE_NOT_FOUND`（版本不 bump，发布时先 kit 后 mailbox） |

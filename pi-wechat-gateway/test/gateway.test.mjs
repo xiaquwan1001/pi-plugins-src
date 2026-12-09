@@ -211,6 +211,70 @@ test("启动握手：notifyStart → 轮询 → 退出 notifyStop（顺序固定
 	}
 });
 
+test("启动首轮 poll 吃 fetch failed：按 1s/2s 退避重试，第 3 次成功不记终态失败", async () => {
+	// 审计 A3-P2-3：开机时网络未就绪，/updates 连吃几条 `TypeError: fetch failed`。
+	const env = makeEnv();
+	try {
+		const ac = new AbortController();
+		const waits = [];
+		let polls = 0;
+		const deps = {
+			...env.deps,
+			notifyStart: async () => {},
+			sleep: async (ms) => {
+				waits.push(ms);
+			},
+			getUpdates: async () => {
+				polls += 1;
+				if (polls <= 2) throw new TypeError("fetch failed");
+				ac.abort();
+				return { msgs: [] };
+			},
+		};
+		await runGateway(env.cfg, deps, ac.signal);
+
+		assert.equal(polls, 3, "前两次失败后仍继续轮询（自愈）");
+		assert.deepEqual(waits.slice(0, 2), [1000, 2000], "启动阶段指数退避 1s → 2s");
+		const retries = env.logs.filter((l) => l.kind === "poll-retry");
+		assert.deepEqual(retries.map((l) => [l.attempt, l.backoffMs]), [[1, 1000], [2, 2000]]);
+		assert.equal(env.logs.filter((l) => l.kind === "poll-failed").length, 2);
+		assert.equal(env.logs.some((l) => l.kind === "notify-start-failed"), false, "轮询失败不得讲成上线握手失败（终态）");
+
+		const hb = JSON.parse(readFileSync(join(env.stateDir, "heartbeat.json"), "utf8"));
+		assert.equal(hb.pollFailStreak, 0, "成功一次后连续失败数归零");
+		assert.notEqual(hb.pollOkAt, null);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("成功过后再失败：heartbeat 记 pollFailStreak 与 state=poll-failing，pollOkAt 保留上次成功时刻", async () => {
+	const env = makeEnv();
+	try {
+		const ac = new AbortController();
+		let polls = 0;
+		const deps = {
+			...env.deps,
+			notifyStart: async () => {},
+			getUpdates: async () => {
+				polls += 1;
+				if (polls === 1) return { msgs: [] };
+				// 第 2 次失败后，第 3 次先 abort 再抛 ⇒ catch 里写完失败心跳就退出循环
+				if (polls >= 3) ac.abort();
+				throw new TypeError("fetch failed");
+			},
+		};
+		await runGateway(env.cfg, deps, ac.signal);
+
+		const hb = JSON.parse(readFileSync(join(env.stateDir, "heartbeat.json"), "utf8"));
+		assert.equal(hb.state, "poll-failing", "失败心跳要让 status 看得出正在失败");
+		assert.equal(hb.pollFailStreak, 2);
+		assert.notEqual(hb.pollOkAt, null, "pollOkAt 保留上一次成功时刻（heartbeatFresh 据此变旧，不被骗绿）");
+	} finally {
+		env.cleanup();
+	}
+});
+
 test("轮询被服务端拒绝（ret!=0）不得当作成功", async () => {
 	const env = makeEnv();
 	try {

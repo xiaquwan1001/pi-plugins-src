@@ -7,20 +7,18 @@
  * 此前这段样板在 5 个文件里各写一遍（含 `as unknown as { unref? }` 的 cast）。
  *
  * Node 里 `clearTimeout` 与 `clearInterval` 对 Timeout 句柄等价，所以统一走 `cancel()`。
+ *
+ * `once` 不在这里实现（A2-F9）：`pi-plugin-kit` 的同名函数语义就是「一次性 + unref」，直接转出，
+ * 免得「两个实现 + 零对拍」；`every` / `cancel` 仍留本地（各有自己的下限与空值语义）。
  */
 
 type Handle = ReturnType<typeof setTimeout>;
 
+export { once } from "pi-plugin-kit";
+
 /** 不拖住进程退出。 */
 export function unref(handle: Handle | undefined): void {
 	(handle as unknown as { unref?: () => void } | undefined)?.unref?.();
-}
-
-/** 一次性到点。`delayMs < 0` 视为 0（到点即触发）。 */
-export function once(delayMs: number, fn: () => void): Handle {
-	const handle = setTimeout(fn, Math.max(0, delayMs));
-	unref(handle);
-	return handle;
 }
 
 /** 周期轮询（`intervalMs` 下限 1ms）。 */

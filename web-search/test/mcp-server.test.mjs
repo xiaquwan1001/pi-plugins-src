@@ -189,7 +189,11 @@ test("握手与分发走共享骨架（mcp-stdio-server）：坏 JSON -32700、�
 test("tools/call web_search 真网络（AnySearch 匿名）：失败则诚实跳过", { skip: SKIP }, async (t) => {
 	const { server } = await connected(t, { WEBSEARCH_TIMEOUT_MS: "10000" });
 	const call = await server.send("tools/call", { name: "web_search", arguments: { query: "hello world", provider: "anysearch", limit: 1, includeContent: false } });
-	if (call.result.isError) t.skip(`AnySearch unreachable from here: ${call.result.content[0].text.split("\n")[0]}`);
+	if (call.result.isError) {
+		// `t.skip()` 只标状态、不停执行：少了这个 return，断网时这条会变成假红（2026-12-09 实测无外网）
+		t.skip(`AnySearch unreachable from here: ${call.result.content[0].text.split("\n")[0]}`);
+		return;
+	}
 	assert.match(call.result.content[0].text, /Provider: AnySearch/);
 	assert.ok(Array.isArray(call.result.structuredContent.results));
 });

@@ -34,17 +34,14 @@ AGENT_DIR = os.environ.get("PI_AGENT_DIR") or os.path.join(HOME, ".pi/agent")
 SESSION_ROOTS = [os.path.join(AGENT_DIR, "sessions")]
 GROUPS = ["自研插件", "上游分支", "本机扩展", "补丁集", "配套工具"]
 ORIGIN_GROUPS = ["原创", "fork", "附属", "仅参考", "未标注"]
-# 目录里不登记在册的文件/软链，说明它们是什么（README「未登记在册的条目」段用）
-UNREGISTERED_NOTE = {
-    "build.py": "本文件生成器（registry.tsv -> README.md / sessions.md）",
-    "README.md": "生成产物：总表 + 来源分类 + 加载顺序",
-    "registry.tsv": "注册表 SSOT",
-    "tsconfig.json": "全仓 TS 面：根 typecheck 入口（各包 tsconfig.json 只改 include）",
-    "sessions.md": "生成产物：按项目分组的会话清单",
-    "archive": "归档区（只读留档，不是插件；索引见 archive/README.md）",
-    "pi-budget": "兼容软链 -> ~/host-budget（宿主机资源调度，2026-12-05 迁出，非插件）",
-    ".no-backlinks": "哨兵：不在原 session slug 目录留软链",
-    ".pi": "本目录的 pi 项目元数据",
+# 目录里不登记在册的结构件/生成器（白名单，不报）：它们不是包，进 README 只会盖住真正想抓的东西。
+# 2026-12-09 第 7 轮审计 A4-F15：旧判据是「顶层出现未登记条名就报」，于是 package.json / node_modules /
+# scripts / bin …… 全被列成「未登记在册」，一条「新包忘了登记」埋在 17 行噪声里。现在只对**像包的目录**报警
+# （含 package.json 的 npm 包，或含 extensions/ 的 pi 扩展），其余结构件白名单跳过。
+UNREGISTERED_WHITELIST = {
+    "package.json", "package-lock.json", "node_modules", "scripts", ".github", "bin", ".pi",
+    "archive", "tsconfig.json", "build.py", "registry.tsv", "sessions.md", "README.md",
+    ".gitignore", ".git", "links",
 }
 MIN_MENTIONS = 2          # 会话里提到项目 ≥ 这么多次才算「相关会话」
 TOP_PER_PROJECT = 8
@@ -423,9 +420,19 @@ def origin_note(s):
     return m.group(1).strip() if m else ""
 
 
+def looks_like_package(name):
+    """包的两条入口形态：有 package.json（npm 包）或有 extensions/（pi 扩展目录）。"""
+    path = os.path.join(ROOT, name)
+    if not os.path.isdir(path):
+        return False
+    return os.path.exists(os.path.join(path, "package.json")) or os.path.isdir(os.path.join(path, "extensions"))
+
+
 def unregistered_entries(rows):
     claimed = {os.path.basename(os.path.expanduser(r["path"])) for r in rows}
-    return [n for n in sorted(os.listdir(ROOT)) if n not in claimed]
+    return [n for n in sorted(os.listdir(ROOT))
+            if n not in claimed and n not in UNREGISTERED_WHITELIST
+            and not n.startswith(".") and looks_like_package(n)]
 
 
 def render_load_order():
@@ -540,7 +547,7 @@ def build_readme(rows):
         L.append("## 目录里未登记在册的条目")
         L.append("")
         for name in unreg:
-            L.append(f"- `{name}` — {UNREGISTERED_NOTE.get(name, '（未写说明）')}")
+            L.append(f"- `{name}` — 像包的目录但没登记：要么加进 registry.tsv，要么在 UNREGISTERED_WHITELIST 说明它是结构件")
         L.append("")
     for g in GROUPS:
         grp = [r for r in active if r["group"] == g]

@@ -143,13 +143,14 @@ export function makeAgentDir() {
 		},
 		/**
 		 * 预写「上一次交接真正开始的时刻」（路径与扩展的 `<agentDir>/state/agent-handoff/` 同源）。
-		 * `cwd` 不传 = 旧记录（文件里没有 cwd ⇒ 扩展当全局约束）；`sessionId` 不传 = 另一个会话的记录。
+		 * `cwd` 不传 = 旧记录（文件里没有 cwd ⇒ 扩展当全局约束）；`fromSessionId` 不传 = 另一个会话的记录；
+		 * `fromPid` 默认 1（另一个进程）—— 传 `process.pid` 才能造出「本进程派的、换手后回读」的形状。
 		 */
-		writeLastHandoff(at, { cwd, sessionId = "previous-session" } = {}) {
+		writeLastHandoff(at, { cwd, fromSessionId = "previous-session", fromPid = 1 } = {}) {
 			const stateDir = join(dir, "state", "agent-handoff");
 			mkdirSync(stateDir, { recursive: true });
 			const file = join(stateDir, "last-handoff.json");
-			const record = { at: new Date(at).toISOString(), fromPid: 1, sessionId };
+			const record = { at: new Date(at).toISOString(), fromPid, fromSessionId };
 			if (cwd) record.cwd = cwd;
 			writeFileSync(file, JSON.stringify(record));
 			return file;

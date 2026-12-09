@@ -46,7 +46,7 @@ src/
 |---|---|
 | `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
-| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`），`bg/<id>/` 目录留 1 天再清 |
+| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
 | 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
 | 开机简报（`PI_HUB_BOOT=1` 才有） | hub 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老 hub 只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
@@ -64,6 +64,9 @@ src/
 - **顺序**：先 `rename` 认领（同步 CAS，多实例只有一个赢家），再 fire-and-forget 注入；
   注入**同步抛**才回滚（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
   认领后掉电 = 少投一次（原件留在状态根，可人工找回）；方向是「宁可少发，不可重发」。
+- **年龄闸**：`INBOX.md` 的 `mtime` 超过 24h（`BOOT_INBOX_STALE_MS`）就算陈旧：归档后**只丢指令**，
+  `pointers` 照投（指针是工作面入口，不能连带丢），审计 `skip reason=inbox-stale` + `boot-brief` 记
+  `inbox: "stale-archived"`。陈旧指令 + 没有指针 ⇒ 什么都不投（`no-brief`）。
 
 ## `/reload`、`/new` 之后自动重排
 
@@ -81,6 +84,22 @@ src/
 即：**`/reload` 与 `/new`（以及 resume / fork、交棒）之后会自动重排**，不需要人再敲一句。
 另外，`auto_switch on` 在空闲会话里本身就等于**立即接上**（`wake` kind=idle、`deliverAs=steer`，
 回合中则只置位）；工具返回文本会写明走的是哪一支，agent 不必猜「到底醒没醒」。
+
+## 交棒确认：`last-handoff.json`（跨进程那一半）
+
+`/handoff-new` 被拒收/取消时只有 `pi-agent-handoff` 自己知道，所以把「派发 → 真的换手」做成一份**一次性快照**：
+`<agentDir>/state/agent-handoff/last-handoff.json` = `{fromPid, fromSessionId, cwd, at}`（字段名两侧冻结）。
+
+| 侧 | 时机 | 动作 |
+|---|---|---|
+| 写（`pi-agent-handoff`） | 派发成功后 | 原子写、覆盖式（只留最后一次） |
+| 读（本包，`session_start`） | 读到且 `fromPid !== process.pid`（旧进程已经不在） | 审计 `renew-handoff-done`（`from: "last-handoff"`）+ 删文件 |
+| 读（本包） | `fromPid === process.pid`（同进程 `/new`）或坏 JSON | 不动（交给写侧 / 当没发生过交棒） |
+
+进程内的那一半仍是 `watchHandoff`：派发后回读 `session-<pid>.json` 的 `sessionId`（`PI_AUTO_HANDOFF_CONFIRM_MS`，
+默认 15s）；变了 ⇒ `renew-handoff-done`；没变 ⇒ `renew-handoff-unconfirmed` + 叫醒重试一次，
+**两支都** `armIdle`（wake 可能整批丢）；`keepAlive` 已关时只留 `idle-skip`。
+`pendingHandoff` 的悬挂兜底（`PI_AUTO_HANDOFF_PENDING_MS`，默认 60s）带**代际号**：早先挂的兜底不会动之后才置位的 pending。
 
 ## 叫醒语义（2.0 变更）
 
@@ -104,6 +123,9 @@ src/
 | `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：`auto` 仅 `auto_switch on` 的会话推 / `always` 人工会话也推 / `off` 一律不推 |
 | `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（`litellm.APIConnectionError`、断流、5xx/429）首推延迟；`0` = 立即推 |
 | `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式（`auto` 需要 `pi-agent-handoff` 已装 —— 判据是命令表里有 `/handoff-new`） |
+| `PI_AUTO_HANDOFF_PENDING_MS` | `60000` | `pendingHandoff` 悬挂兜底（超时 ⇒ 审计 `handoff-pending-lost` + 清 pending + `keepAlive` 仍真则重排 idle）；空串/非法/`<=0` 回落默认 |
+| `PI_AUTO_HANDOFF_CONFIRM_MS` | `15000` | 派发 `/handoff-new` 后的换手确认窗（必须大于第三方 session-switch 的 `promptTimeoutMs=5000`） |
+| `PI_AUTO_SETTLE_FALLBACK_MS` | `30000` | `aborted/error` settle 的兜底：到点若 `phase` 仍停在 `settle` 且 `keepAlive` 还开着 ⇒ `touch(idle-wait)` + `armIdle`（宿主只走 beforeSettle 时不至于零事件死住） |
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
 | `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
@@ -142,7 +164,7 @@ src/
 ## 验证
 
 ```bash
-npm test          # node --test：85 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/结构不变量）
+npm test          # node --test：105 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/结构不变量）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```

@@ -44,6 +44,15 @@ export function timersPath(pid: number = process.pid): string {
 }
 
 /**
+ * 同一进程里已经告警过的坏件。
+ *
+ * `readTimers()` 是**读路径**（底栏 `statusSegments` / `nextDue` / `auto_timer list` 都调它）：
+ * rename 移不走（只读/权限/`.bad` 位置被占）时以前每次绘制底栏都重记一条 `timers-corrupt`。
+ * 同一份文件只告警一次（读路径可能每秒重入，重复告警只会淹没日志）。
+ */
+const salvageWarned = new Set<string>();
+
+/**
  * 坏件处理：把解析不了的列表挪到 `<pid>.json.bad` 并落一条审计，再按「没有计时器」返回。
  *
  * 为什么不再静默 `[]`：静默等于「这轮的唤醒凭空消失」，事后只有「会话没被叫起来」这一个现象可查；
@@ -58,6 +67,8 @@ function salvageCorruptTimers(file: string, reason: string): void {
 	} catch {
 		/* 挪不动（权限/只读）就只告警：调用方照样拿到空列表 */
 	}
+	if (salvageWarned.has(file)) return;
+	salvageWarned.add(file);
 	audit({ kind: "timers-corrupt", pid: process.pid, file, backup, moved, reason });
 }
 
@@ -97,7 +108,12 @@ export function writeTimers(list: TimerEntry[], pid: number = process.pid): void
 	writeJsonAtomic(file, list);
 }
 
-/** 清掉「持有者 pid 已经不在了」的计时器文件（崩溃/重启留下的孤儿，不参与唤醒）。 */
+/**
+ * 清掉「持有者 pid 已经不在了」的计时器文件（崩溃/重启留下的孤儿，不参与唤醒）。
+ *
+ * 也收 `<pid>.json.bad`（A1-F6）：salvage 只会在写侧恢复干净状态，坏件本身没人删 ⇒ 随崩溃次数单调累积。
+ * **只删 pid 已确证死亡的那份**（活会话的坏件留着供人工找回），且删前先落 `timers-bad-pruned`（死会话的现场）。
+ */
 export function pruneDeadTimerFiles(isAlive: (pid: number) => boolean = pidAlive): number {
 	let removed = 0;
 	let files: string[] = [];
@@ -107,11 +123,12 @@ export function pruneDeadTimerFiles(isAlive: (pid: number) => boolean = pidAlive
 		return 0;
 	}
 	for (const file of files) {
-		const m = /^(\d+)\.json$/.exec(file);
+		const m = /^(\d+)\.json(\.bad)?$/.exec(file);
 		if (!m) continue;
 		const pid = Number(m[1]);
 		if (pid === process.pid) continue;
 		if (isAlive(pid)) continue;
+		if (m[2]) audit({ kind: "timers-bad-pruned", pid, file });
 		try {
 			fs.rmSync(path.join(timersRoot(), file), { force: true });
 			removed += 1;

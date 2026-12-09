@@ -699,11 +699,11 @@ test("boot session without PI_AUTO_HANDOFF: /handoff-new swaps and kicks the rep
  * 与 `setup()` 相同，但先预写「上一次交接真正开始的时刻」再加载扩展 —— 模拟「刚换完会话，
  * 扩展实例是新的一份」：模块级 `lastHandoffAt` 归零，只有磁盘上的 `last-handoff.json` 能拦住 ping-pong。
  * `prewrittenCwd` 是**记录里**的 cwd（哪个项目交接过）；`options.cwd` 是当前会话的 cwd。
- * `recordSessionId` 是**记录里**的 sessionId（默认另一个会话）：与当前会话相同 ⇒「同一会话已交接过」。
+ * `recordFromSessionId` 是**记录里**的 fromSessionId（默认另一个会话）：与当前会话相同 ⇒「同一会话已交接过」。
  */
-async function setupAfterHandoff(at, options = {}, prewrittenCwd, recordSessionId = "previous-session") {
+async function setupAfterHandoff(at, options = {}, prewrittenCwd, recordFromSessionId = "previous-session") {
 	const agent = makeAgentDir();
-	const file = agent.writeLastHandoff(at, { cwd: prewrittenCwd, sessionId: recordSessionId });
+	const file = agent.writeLastHandoff(at, { cwd: prewrittenCwd, fromSessionId: recordFromSessionId });
 	const mod = await loadExtension(agent.dir);
 	const host = createHost((pi) => mod.default(pi), options);
 	return { agent, host, file };
@@ -758,7 +758,7 @@ test("跨换会话去抖：磁盘上是 now-16s ⇒ 新实例的 tool 与 comman
 	}
 });
 
-test("交棒真的开始时落盘 last-handoff.json：{at,fromPid,sessionId,cwd}，at 可解析", async () => {
+test("交棒真的开始时落盘 last-handoff.json：{at,fromPid,fromSessionId,cwd}，at 可解析", async () => {
 	const { agent, host } = await setup();
 	const file = join(agent.dir, "state", "agent-handoff", "last-handoff.json");
 	try {
@@ -770,7 +770,7 @@ test("交棒真的开始时落盘 last-handoff.json：{at,fromPid,sessionId,cwd}
 		const record = JSON.parse(readFileSync(file, "utf8"));
 		assert.equal(Number.isFinite(Date.parse(record.at)), true, `at 必须是可解析的 ISO 时刻：${record.at}`);
 		assert.equal(record.fromPid, process.pid);
-		assert.match(record.sessionId, /^01234567/, "记的是交棒方（旧会话）的 sessionId");
+		assert.match(record.fromSessionId, /^01234567/, "记的是交棒方（旧会话）的 fromSessionId");
 		assert.equal(record.cwd, "/tmp/work", "cwd 也要落盘：去抖只认同 cwd 的记录");
 	} finally {
 		agent.cleanup();
@@ -959,19 +959,20 @@ test("replay（tool 自己派发的裸 /handoff-new）不被同一会话窗拦�
 	}
 });
 
-test("取消回滚把磁盘记录的 sessionId 一起还原：本会话不会被顺手写成「刚交接过」，重试照样放行", async () => {
+test("取消回滚把磁盘记录的 fromSessionId 一起还原：本会话不会被顺手写成「刚交接过」，重试照样放行", async () => {
 	const twentyMinutesAgo = Date.now() - 20 * 60_000;
 	const { agent, host } = await setupAfterHandoff(twentyMinutesAgo, { cancelled: 1 });
 	const file = join(agent.dir, "state", "agent-handoff", "last-handoff.json");
 	try {
-		await host.emit("session_start", {}, host.newCtx());
+		// 不先发 session_start：那一步现在会**消费**（删除）这条别人的记录并记 `swapped`（协议：只留最后一次），
+		// 而本用例要的正是「盘上那条旧记录还在，回滚要把它还原」，消费路径另有用例。
 		await host.tool({ brief: BRIEF });
 		await host.emit("agent_settled", {});
 		await host.command("");
 		assert.match(host.notes.at(-1).message, /cancelled/);
 
 		const record = JSON.parse(readFileSync(file, "utf8"));
-		assert.equal(record.sessionId, "previous-session", "回滚要还原旧记录的 sessionId，而不是当前会话");
+		assert.equal(record.fromSessionId, "previous-session", "回滚要还原旧记录的 fromSessionId，而不是当前会话");
 		assert.ok(Math.abs(Date.parse(record.at) - twentyMinutesAgo) < 2000, `回滚要还原旧时刻：${record.at}`);
 
 		// 旧记录属于另一个会话、也出了 15 s 窗口 ⇒ 立刻能重试

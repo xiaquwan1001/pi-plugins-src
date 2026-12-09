@@ -59,8 +59,10 @@ deliberately_removed() { # deliberately_removed <pkg> -> ERE
     pi-auto) echo '^(ARCHIVED\.md|SCOPE\.md|agent-wrapper\.sh|ansi-strip|lib\.sh|nudge\.sh|pi-auto|pi-auto-daemon|pi-ctl|pi-ops|pi-orch|pi-run|projects\.conf|prompt\.md|run\.sh|systemd/pi-auto\.service|test/lib\.test\.sh|test/parity\.test\.mjs|test/schedule\.test\.sh|docs/demo\.png|docs/first-run\.png|scripts/[^/]+|src/contract/[^/]+|src/session/[^/]+|src/state\.ts)$' ;;
   esac
 }
-# settings.json 直装的包（wechat 是 CLI/MCP，不直装）
-INSTALLED="pi-agent-handoff context-meter pi-file-write-guard pi-mailbox pi-auto web-search"
+# settings.json 直装的包 = registry.tsv 里 install 列带 `settings.json:` 段的那些行（第 3 列物理路径的 basename）。
+# 2026-12-09（第 7 轮 A4-F5）：原来写死 6 个名字，每加一个直装包就得改门 —— 门因此变成第二份真相
+# （reload-queue / pi-undo / session-integrity 直装后这里仍是 6）。现读 registry，条数与名字都由数据决定。
+INSTALLED="$(awk -F'\t' '!/^#/ && NF>=6 && $6 ~ /settings\.json:/ {n=split($3, a, "/"); print a[n]}' registry.tsv | tr '\n' ' ')"
 
 # ---------- A 完整性
 if [ -d "$SNAP" ]; then
@@ -123,10 +125,15 @@ fi
 
 # ---------- B 运行面
 if [ -f "$GATE_SETTINGS" ]; then
-  miss=0
-  for p in $INSTALLED; do settings_wired "pi-plugins/$p" || { miss=$((miss+1)); bad "B:settings:$p" "settings.json 未引用"; }; done
+  miss=0; inst_n=0
+  for p in $INSTALLED; do
+    inst_n=$((inst_n + 1))
+    settings_wired "pi-plugins/$p" || { miss=$((miss+1)); bad "B:settings:$p" "settings.json 未引用"; }
+  done
   for p in $PKGS; do [ -d "$p" ] || bad "B:path:$p" "目录缺失"; done
-  [ "$miss" -eq 0 ] && ok "B:settings" "6 条直装路径仍被引用（wechat=CLI/MCP，不直装）"
+  if [ "$inst_n" -eq 0 ]; then bad "B:settings" "registry.tsv 未解析出任何 settings.json 段（第 6 列）"
+  elif [ "$miss" -eq 0 ]; then ok "B:settings" "$inst_n 条直装路径仍被引用（现读 registry.tsv 的 settings.json 段；wechat 是 CLI/MCP，不直装）"
+  fi
 else
   skip "B:settings" "没有 $GATE_SETTINGS"
 fi

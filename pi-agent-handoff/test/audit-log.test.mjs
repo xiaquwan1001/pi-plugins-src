@@ -123,3 +123,86 @@ test("审计目录不可写 ⇒ 只放弃这一条，命令照常换手（审计
 		clearSwitchEnv();
 	}
 });
+
+// A3-P2-2：三条派发路径各留一条 `dispatch`，`via` 分得开（`command` | `tool` | `auto`）。
+// 阴性控制：把工具里那条 `via:"tool"` 删掉 ⇒ 第一条断言红；把命令里的 `via = replay ? "auto" : "command"`
+// 改回写死 `"command"` ⇒ 第二条（`auto`）红 —— 那正是「16 次派发但两侧日志对不上账」的形状。
+test("三条派发路径各一条 dispatch：tool（记 brief）/ auto（agent_settled 派发）/ command（打字或 pi-auto）", async () => {
+	const { agent, host, read } = await setup();
+	try {
+		await host.tool({ brief: BRIEF });
+		assert.deepEqual(read().map((e) => [e.event, e.via]), [["dispatch", "tool"]], "工具记下 brief 那一刻");
+
+		// 真宿主把 `agent_settled` 里发的裸 `/handoff-new` 送回命令面 ⇒ 同一次交接的第二次落账（replay）
+		await host.emit("agent_settled", {});
+		await host.command("");
+		const events = read().map((e) => [e.event, e.via, e.replay ?? null]);
+		assert.deepEqual(events, [
+			["dispatch", "tool", null],
+			["dispatch", "auto", true],
+			["swapped", "auto", true],
+		]);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("命令通道被打字/被 pi-auto 派发 ⇒ via=command（不是 tool 的 replay）", async () => {
+	const { agent, host, read } = await setup();
+	try {
+		await host.command(BRIEF);
+		const [dispatch] = read();
+		assert.equal(dispatch.via, "command");
+		assert.equal(dispatch.replay, false);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+// 交棒确认写侧（第 7 轮决策 7）：`/handoff-new` 派发时写 `last-handoff.json`，新会话 `session_start` 读到
+// 同 cwd 的记录 ⇒ `swapped`（带 fromPid/fromSessionId）并删文件。阴性控制：把 `session_start` 里的
+// `consume` 删掉 ⇒ 这条红（没有 swapped、文件还在）。
+test("新会话 session_start 读到同 cwd 的 last-handoff.json ⇒ swapped 带 fromPid/fromSessionId 且删文件", async () => {
+	const { agent, host, read } = await setup();
+	const file = join(agent.dir, "state", "agent-handoff", "last-handoff.json");
+	try {
+		await host.tool({ brief: BRIEF });
+		await host.emit("agent_settled", {});
+		await host.command("");
+		assert.ok(existsSync(file), "派发成功就写下那份记录（协议：覆盖式，只留最后一次）");
+		const dispatched = JSON.parse(readFileSync(file, "utf8"));
+		assert.equal(dispatched.fromPid, process.pid, "同一进程换手：pid 不变");
+		assert.match(dispatched.fromSessionId, /^01234567/, "记的是被换掉的那个会话");
+
+		// 换手后的新会话：同 pid、另一个 sessionId
+		const replacement = {
+			...host.newCtx(),
+			sessionManager: { getSessionId: () => "fedcba98-7654-3210-fedc-ba9876543210", getSessionFile: () => "/tmp/replacement.jsonl" },
+		};
+		await host.emit("session_start", {}, replacement);
+		const swapped = read().filter((e) => e.event === "swapped" && e.fromPid !== undefined);
+		assert.equal(swapped.length, 1, "回读记录是换手成功的现场证据");
+		assert.equal(swapped[0].fromPid, process.pid);
+		assert.equal(swapped[0].fromSessionId, dispatched.fromSessionId);
+		assert.equal(swapped[0].sessionId, "fedcba98-7654-3210-fedc-ba9876543210", "新会话自己也要在审计里");
+		assert.equal(existsSync(file), false, "确认过就删（只留最后一次）");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("交棒确认：cwd 不一致的记录不记 swapped、也不删（那是别的项目的交棒）", async () => {
+	const { agent, host, read } = await setup();
+	try {
+		const file = agent.writeLastHandoff(Date.now(), { cwd: "/tmp/other-project", fromSessionId: "old-session" });
+		await host.emit("session_start", {}, host.newCtx());
+		assert.deepEqual(read().filter((e) => e.event === "swapped"), [], "cwd 不同的记录与本次会话无关");
+		assert.equal(existsSync(file), true, "别的项目的去抖基线不能被我删掉");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});

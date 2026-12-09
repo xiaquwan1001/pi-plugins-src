@@ -59,7 +59,6 @@ function flag(name, fallback) {
 }
 const timeoutMs = Number(flag("timeout", "30000")) || 30000;
 const limit = Math.max(1, Math.min(Number(flag("limit", "8")) || 8, 20));
-const target = argv.slice(1).filter((a) => !a.startsWith("--"));
 // drop values consumed by flags
 function positional() {
 	const out = [];
@@ -69,7 +68,6 @@ function positional() {
 	}
 	return out;
 }
-
 function emit(obj, code = 0) {
 	process.stdout.write(`${JSON.stringify(obj)}\n`);
 	process.exit(code);
