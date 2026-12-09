@@ -163,7 +163,10 @@ lane_w6() {
   chk "A:w6 generation 无漂移（本机外 checkout 诚实 SKIP）" \
     "o=\$(timeout -k 10 120 python3 build.py --check 2>&1); case \"\$o\" in *无漂移*) exit 0;; SKIP*) exit 0;; *) echo \"\$o\" >&2; exit 1;; esac"
   chk "A:w6 registry handoff 有 npm 段" "grep -q 'npm:pi-agent-handoff@' registry.tsv"
-  chk "A:w6 registry reload-queue 显式未发布" "grep -qE 'npm:pi-reload-queue.*未发布' registry.tsv"
+  # 2026-12-09 首发 npm 后判据跟着语义走（原判据「显式写未发布」已过时）：registry 的 npm 段必须与
+  # package.json 的 version 一致 —— 有人把行改回「（未发布）」而现在 npm 上有版本，这条会红。
+  chk "A:w6 registry reload-queue 的 npm 段与 package.json 同版本" \
+    "v=\$(node -p \"require('./pi-reload-queue/package.json').version\"); grep -qE \"npm:pi-reload-queue@\${v//./\\.}([^0-9.]|\\$)\" registry.tsv"
   chk "A:w6 快照仓 pkgjson 基线同步 web-search 的 files" \
     "node -e 'const e=require(\"./.pi/plans/monorepo-20261206/pkgjson-expected/web-search.json\");const p=require(\"./web-search/package.json\");process.exit(JSON.stringify(e.files)===JSON.stringify(p.files)?0:1)'"
   chk "A:w6 docs-health 0 FAIL（无该工具的环境诚实 SKIP）" \
