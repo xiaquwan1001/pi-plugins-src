@@ -33,7 +33,7 @@
 
 ## 3. 未做 / 边界
 
-- `description`（工具描述字段）只写 action 面，保底口径靠 `promptGuidelines` 与 README —— 若要写进 `description`，
-  下次发版顺手改（不影响行为）。
+- `description` 已在 **2.2.1** 补上保底口径（纯文案，行为仍在 2.2.0）：`npm view pi-auto-unattended version` = 2.2.1，
+  tag `pi-auto-unattended@2.2.1` 已推 origin + ustc。
 - 宽限后 `SIGKILL` 是 best-effort：进程若已 `setsid` 逃出进程组，只能靠 pid 判活兜底（记 `bg-timeout-kill` 说明发过补刀）。
 - 保底是「不无限等」的下限，不替代命令自带 `timeout -k`（硬规则 14）：`promptGuidelines` 仍要求命令自己带。

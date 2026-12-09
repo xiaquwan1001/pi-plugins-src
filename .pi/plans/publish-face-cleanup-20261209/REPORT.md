@@ -55,7 +55,10 @@
 
 ## 5. 残留（如实登记）
 
-1. `pi-reload-queue` 0.1.2 仍**不发 npm**（上轮决策：它依赖 kit，首发要单独拍板）；registry 照旧写「未发布」。
-2. `auto_bg` 的 `description` 字段只写了 action 面，保底口径在 `promptGuidelines` 与 README（若要让 `description` 也带上，下次发版顺手改）。
+1. ~~`pi-reload-queue` 0.1.2 仍不发 npm~~ —— **2026-12-09 用户拍板后已首发**：`npm:pi-reload-queue@0.1.2` 可见、
+   tag 已推、registry 的 npm 段从「（未发布）」换成 `@0.1.2`；round7 门里「显式未发布」那条判据同步改成
+   「npm 段必须与 `package.json` 的 version 一致」（`1766b3b`，改回「未发布」仍会红）。
+2. ~~`auto_bg` 的 `description` 只写 action 面~~ —— **已补**（pi-auto **2.2.1**，纯文案）：超时线缺省 6 h、
+   `timeout` 参数 / `PI_AUTO_BG_TIMEOUT_MS`、SIGTERM+SIGKILL 进程组 + 超时结单。行为仍在 2.2.0 里。
 3. 公开快照仓的 `ci.yml` 里 `.pi/plans` 门是导出时按块删掉的（快照里没有那些计划目录）；新增的「洁净扫描」step 不受影响，但**以后往 CI 里加 `.pi/plans` step 必须仍保持两处相邻**（注释里写着，导出脚本按块匹配）。
 4. 本批没有新增 `.pi/plans/*/gate.sh`：新不变量都接了 CI（洁净扫描）或进了既有门（发布面门），不另造一套。
