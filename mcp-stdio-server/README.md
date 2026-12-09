@@ -38,8 +38,8 @@ await serveStdio({
 
 | 消费者 | 用法 | 安装态要求 |
 |---|---|---|
-| `pi-wechat-gateway`（`dependencies: mcp-stdio-server@0.1.0`） | `src/mcp.ts` 里绑定工具表后 `serveStdio()` | 安装态必须有本包，否则 `pi-wechat-gateway mcp` 起不来（CLI 其余子命令不受影响） |
-| `web-search`（`pi-web-search-local`，`dependencies: mcp-stdio-server@0.1.0`） | `mcp-server.mjs`（bin `pi-web-search-mcp`）直接 `serveStdio()` | 同上：安装态缺本包则只有 MCP bin 崩，`websearch` 不受影响 |
+| `pi-wechat-gateway`（`dependencies: mcp-stdio-server@0.2.0`） | `src/mcp.ts` 里绑定工具表后 `serveStdio()` | 安装态必须有本包，否则 `pi-wechat-gateway mcp` 起不来（CLI 其余子命令不受影响） |
+| `web-search`（`pi-web-search-local`，`dependencies: mcp-stdio-server@0.2.0`） | `mcp-server.mjs`（bin `pi-web-search-mcp`）直接 `serveStdio()` | 同上：安装态缺本包则只有 MCP bin 崩，`websearch` 不受影响 |
 
 **发布顺序**：先发本包、再发上面两个包（本批不发布、不 bump 版本）。反序发布的结果就是安装态
 `Cannot find package 'mcp-stdio-server'` —— `pi-wechat-gateway/test/npm-install.test.mjs` 把这条写成了用例

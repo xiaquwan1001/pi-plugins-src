@@ -1,6 +1,6 @@
 {
   "name": "pi-agent-handoff",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Agent-initiated session handoff for the Pi coding agent: the agent writes a self-contained brief, /new-equivalent session swap happens on its own, and the brief kicks off the replacement session.",
   "keywords": [
     "pi-package",
@@ -20,9 +20,9 @@
     "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "pi-agent-handoff"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-agent-handoff#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-agent-handoff#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -61,6 +61,6 @@
     "typebox": "^1.4.7"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.2.0"
+    "pi-plugin-kit": "0.2.1"
   }
 }

@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.2.1 — 2026-12-09
+
+- README 的消费者依赖表更正为 `mcp-stdio-server@0.2.0`（原写 0.1.0，与实际 pin 不符）。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 注意：引用本包的 `pi-wechat-gateway` / `pi-web-search-local` 同批把 pin 抬到 0.2.1。
+
 ## 0.2.0 — 2026-12-09
 
 - 初始包：stdio MCP 骨架 —— 换行分帧（容忍 `\r`、跨 chunk 的 UTF-8 边界）、`JSON_RPC_ERROR_CODES`

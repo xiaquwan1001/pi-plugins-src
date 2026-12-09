@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5 — 2026-12-09
+
+- README 安装段改成 `pi install npm:pi-undo-stack` / 指向本目录的绝对路径，隔离调试示例改成在包目录里 `pi -ne -e .`；不再出现本机 monorepo 路径。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+
 ## 0.1.4 — 2026-12-09
 
 ### 文档
@@ -43,7 +48,7 @@
   原因：npm 上的 `pi-undo` 属第三方（`richardanaya`，2026-07-18 发布），我们没有该名字的发布权限
   （`403 Forbidden`）；此前 `registry.tsv` 与本 README 里「npm:pi-undo@0.1.0 已发布」的说法是错的，
   而且 `pi install npm:pi-undo` 会装到陌生人的代码。本机安装走本地路径，未受影响。
-- 本地目录名仍为 `./pi-undo`（与 `context-meter` → `pi-context-readout`、
+- 本地目录名仍为 `pi-undo`（与 `context-meter` → `pi-context-readout`、
   `web-search` → `pi-web-search-local` 同例：目录名 ≠ 包名）。
 - 内部 `customType: "pi-undo-pin"` 不变（它是会话条目类型，改名会让已有会话的哨兵失去意义）。
 

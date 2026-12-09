@@ -6,10 +6,11 @@
 
 ## 安装
 
-本仓是 `~/pi-plugins` monorepo 的一个 workspace（包名 `pi-undo-stack`，**目录名仍为 `pi-undo`**；npm 上的 `pi-undo` 属第三方、我们没有发布权限）。本机加载面是 `~/.pi/agent/settings.json` 的 `packages` 里那一行：
+本包是 `pi-plugins` monorepo 的一个 workspace（包名 `pi-undo-stack`，**目录名仍为 `pi-undo`**；npm 上的 `pi-undo` 属第三方、我们没有发布权限）。装载二选一：
 
-```json
-"../../pi-plugins/pi-undo"
+```bash
+pi install npm:pi-undo-stack                 # 从 npm 装
+# 或让 ~/.pi/agent/settings.json 的 packages 指向本目录（绝对路径）
 ```
 
 重启或 `/reload` 生效。不在 `packages` 里就不会加载（2026-12-06 曾按「原生 /tree 够用」退役，同日晚复活）。
@@ -51,7 +52,7 @@ npm run check   # 入口可 import
 离线测试用假 `SessionManager` 模拟 leaf 移动（user 目标 → `parentId`，`null` → 回根），真机行为用隔离会话验证：
 
 ```bash
-pi -ne -e ./pi-undo    # 屏蔽已安装扩展，只加载本插件
+pi -ne -e .                       # 在本包目录里跑：屏蔽已安装扩展，只加载本插件
 ```
 
 ## License

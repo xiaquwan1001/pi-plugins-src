@@ -26,7 +26,7 @@ export type TimerEntry = {
 /**
  * 同一个 cwd 只留一个待响计时器（默认语义）。
  *
- * 2026-12-05 事故（y700-elden / lobcorp 各一次）：一轮里每到 checkpoint 就再排一个 `auto_timer`，
+ * 2026-12-05 事故（两个长跑项目各一次）：一轮里每到 checkpoint 就再排一个 `auto_timer`，
  * 旧条目没人撤 ⇒ 6 条 dueAt 挤在 15 分钟内，到点各塞一条，同一个收口动作被叫 4 次。
  */
 export function supersedePendingTimers(list: TimerEntry[], entry: TimerEntry): { list: TimerEntry[]; replaced: TimerEntry[] } {

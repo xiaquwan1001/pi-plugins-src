@@ -3,7 +3,7 @@
  *
  * 为什么需要单独一段：`armIdle` 只在 settle 里调，而 `reload_runtime` 是 `terminate: true`
  * （这一轮**到此结束**、不会再有 settle），`auto_switch on` 又只改 keepAlive 不改句柄 ⇒
- * 「on + /reload」在旧实现里等于「许可了但没人叫」（y700，2026-12-08：resumed 之后零事件）。
+ * 「on + /reload」在旧实现里等于「许可了但没人叫」（2026-12-08 实测：resumed 之后零事件）。
  * 换实例（`/reload`、`/new`、resume、交棒 fork）后由入口在等待件对齐之后调这里补一次排程。
  * `startup`（人刚开的会话）**故意不排**：新开的空会话里谁也没在等接续，闲置 5 分钟就被投一条
  * steer 消息是惊吓不是帮忙（fixture 也默认 keepAlive=true）——只留 `startup-rearm-skip` 审计。

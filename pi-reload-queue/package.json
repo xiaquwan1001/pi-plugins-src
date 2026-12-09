@@ -1,6 +1,6 @@
 {
   "name": "pi-reload-queue",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Queue /reload while a Pi session is busy: the request survives the current response and runs as Pi's own reload on agent_settled. Built-in /reload is swallowed while streaming, so this package gives you a command, a shortcut and an LLM tool that never drop the intent.",
   "keywords": [
     "pi-package",
@@ -18,9 +18,9 @@
     "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "pi-reload-queue"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-reload-queue#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-reload-queue#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -53,6 +53,6 @@
     "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.2.0"
+    "pi-plugin-kit": "0.2.1"
   }
 }

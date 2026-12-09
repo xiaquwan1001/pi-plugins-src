@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3 — 2026-12-09
+
+- README 的 CI 徽章改指公开源码快照（原来的徽章指向并不存在的独立仓）。
+- `switchBridgeHint()` 的「pi-subagents 太旧」分支文案不再写出本机检出路径，只给「pin 一份 7db673d4 或更新的检出」与 `npm install --omit=dev`（行为不变）。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 依赖 pin：`pi-plugin-kit` 0.2.1。
+
 ## 0.4.2 — 2026-12-09
 
 ### 可观测性
@@ -78,7 +85,7 @@
   README/SKILL 的示例片段只给这两个键，并写明 `policy` 不是上游键。
 - **换 `settings.packages`（或换 pi-subagents 版本）后必须重启 pi**：`/reload` 只是重跑已知扩展，
   已加载包的模块图不变，旧副本（及其缺的 `sessionSwitch` 校验）会一直用到进程退出。
-- 本机侧（不是代码）：`settings.packages` 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383），
+- 开发侧（不是代码）：`settings.packages` 可暂时钉一份含 #3383 的 pi-subagents 检出，
   `<agentDir>/extensions/subagent/config.json` 加 `sessionSwitch{timeoutAnswer:"take", promptTimeoutMs:5000}`
   —— 上游发版后切回 `npm:pi-subagents`。
 

@@ -76,16 +76,16 @@ test("入站：引用回复按被引用消息里的 [slug] 路由（不看在不
 		env.presence(7, dirOf("other"));
 		const out = handleInbound(
 			env.cfg,
-			{ from_user_id: "me", item_list: [{ type: 1, text_item: { text: "确认" }, ref_msg: { title: "[lobcorp] 需要你确认" } }] },
+			{ from_user_id: "me", item_list: [{ type: 1, text_item: { text: "确认" }, ref_msg: { title: "[demo] 需要你确认" } }] },
 			state(),
 			env.deps,
 		);
-		assert.equal(out.slug, "lobcorp");
-		const queued = readdirSync(join(env.stateDir, "inbox-queue", "lobcorp"));
+		assert.equal(out.slug, "demo");
+		const queued = readdirSync(join(env.stateDir, "inbox-queue", "demo"));
 		assert.equal(queued.length, 1);
-		const item = JSON.parse(readFileSync(join(env.stateDir, "inbox-queue", "lobcorp", queued[0]), "utf8"));
+		const item = JSON.parse(readFileSync(join(env.stateDir, "inbox-queue", "demo", queued[0]), "utf8"));
 		// 队列存原始正文 + 发送时刻；前缀（含积压标记）在拉取时才生成
-		assert.equal(item.slug, "lobcorp");
+		assert.equal(item.slug, "demo");
 		assert.equal(item.text, "确认");
 		assert.equal(typeof item.sentAt, "string");
 		assert.equal(existsSync(join(env.stateDir, "pending")), false, "不再有 pending 落点");

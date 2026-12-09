@@ -1,6 +1,6 @@
 {
   "name": "pi-session-integrity",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Single-writer ownership for Pi session files: atomic owner pointer (first process wins) + claim heartbeats + /proc write-fd detection; followers register read-only intent; one-shot divergence snapshot. No per-session copies, no input hooks.",
   "keywords": [
     "pi",
@@ -59,11 +59,11 @@
     "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
     "directory": "pi-session-integrity"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-session-integrity#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-plugins/issues"
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.2.0"
+    "pi-plugin-kit": "0.2.1"
   }
 }

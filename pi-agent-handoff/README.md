@@ -1,7 +1,7 @@
 # pi-agent-handoff
 
 [![npm](https://img.shields.io/npm/v/pi-agent-handoff?color=blue)](https://www.npmjs.com/package/pi-agent-handoff)
-[![ci](https://github.com/xiaquwan1001/pi-agent-handoff/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-agent-handoff/actions/workflows/ci.yml)
+[![ci](https://github.com/xiaquwan1001/pi-plugins-src/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-plugins-src/actions/workflows/ci.yml)
 [![license](https://img.shields.io/npm/l/pi-agent-handoff)](LICENSE)
 
 Agent-initiated session handoff for the [Pi coding agent](https://github.com/earendil-works/pi): the

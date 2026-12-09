@@ -67,7 +67,13 @@ PY
 
 echo "== 5/5 生成公开 README（不沿用本机生成的 README）"
 python3 - "$ROOT/registry.tsv" "$PKGS" > README.public <<'PYEOF'
+import os
+import re
 import sys
+
+# 行按「第 3 列物理路径的 basename」索引：PKGS 是目录名，而 registry 第 1 列是插件/包名
+# （pi-undo-stack 在 pi-undo/、pi-context-readout 在 context-meter/、pi-web-search-local 在 web-search/），
+# 按第 1 列查表会漏掉这三行（曾经生成过三个空单元格）。
 rows = {}
 for line in open(sys.argv[1], encoding="utf-8"):
     if line.startswith("#") or not line.strip():
@@ -76,24 +82,55 @@ for line in open(sys.argv[1], encoding="utf-8"):
     if len(c) < 8:
         continue
     name, path, summary = c[0], c[2], c[7]
-    first = summary.split("；")[0].split("。")[0].strip()
-    first = (first.replace("the hub project", "the hub project")
-                  .replace("the hub project", "the hub project")
-                  .replace("./", "./")
-                  .replace("./", "./"))
-    rows[name] = first[:150]
+    rows[path.rstrip("/").split("/")[-1]] = (name, summary)
+
+HOST_LITERAL = [
+    ("the hub project", "pi-hub"),
+    ("the hub project", "pi-hub"),
+    ("./", "./"),
+    ("./", "./"),
+    ("~/.pi/agent/", "<agent dir>/"),
+    ("~/.pi/agent", "<agent dir>"),
+]
+HOST_REGEX = [(r"~/work/[A-Za-z0-9._-]+", "a pinned local checkout")]
+
+def one_liner(summary: str) -> str:
+    s = summary
+    for a, b in HOST_LITERAL:
+        s = s.replace(a, b)
+    for a, b in HOST_REGEX:
+        s = re.sub(a, b, s)
+    s = s.replace("**", "")
+    # 先取第一个句子；句子太长就在最近的分句标点处截断，不切半个词。
+    s = re.split(r"(?<=[。！？])", s)[0].strip()
+    if len(s) > 120:
+        cut = max(s.rfind("；", 0, 120), s.rfind("，", 0, 120), s.rfind("、", 0, 120))
+        s = s[: cut if cut > 40 else 120].rstrip("，；、") + "…"
+    return s
+
 print("# pi-plugins")
 print()
 print("自研 [pi](https://pi.dev) 插件 / 扩展的源码（monorepo，每个子目录一个独立 npm 包）。")
 print("本仓是**干净快照**：不含本机计划、会话库与生成器；权威开发仓保持私有。")
 print()
-print("| 包 | 一句话 |")
-print("|---|---|")
-for name in sys.argv[2].split():
-    print(f"| **{name}** | {rows.get(name, '')} |")
+print("| 目录 | npm 包 | 一句话 |")
+print("|---|---|---|")
+for d in sys.argv[2].split():
+    registry_name, summary = rows.get(d, (d, ""))
+    # npm 列取 package.json 的 name（registry 第 1 列是插件名：pi-auto 的包叫 pi-auto-unattended）
+    try:
+        import json
+        manifest = json.load(open(os.path.join(d, "package.json"), encoding="utf-8"))
+        npm_name = manifest.get("name") or registry_name
+    except OSError:
+        npm_name = registry_name
+    print(f"| `{d}` | `{npm_name}` | {one_liner(summary)} |")
 print()
+print("装任意一个：`pi install npm:<包名>`（本地检出则让 `~/.pi/agent/settings.json` 的 `packages` 指向该目录）。")
 print("安装面与 API 见各子目录的 `README.md`；许可证见各包的 `LICENSE`。")
 PYEOF
+# 生成器自己出错时 python 可能已经返回 0 并留下空文件（实际踩过：少一个右括号 ⇒ 0 字节 README）
+[ -s README.public ] || { echo "FAIL：README.public 为空（生成器出错）" >&2; exit 1; }
 mv README.public README.md
 
 echo "== 扫描闸门（命中即失败）"

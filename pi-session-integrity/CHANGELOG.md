@@ -1,12 +1,15 @@
 # CHANGELOG
 
-## Unreleased
+## 0.5.3 — 2026-12-09
 
-文档-only（无代码变化，本轮不发布）：
+文档-only（无代码变化）：
 
 - **`escapeMode` 在冻结面表里标注遗留**（第 7 轮决策 3）：`export function escapeMode(env)` 已无产品调用
   （`src/paths.mjs:44`，只有导出面与用例还在）。**不删不改**：`pi-hub` 的 `REQUIRED_CORE_API=3` 是硬校验，
   现在删会直接打断它；保留到 `CORE_API_VERSION` 抬到 4 时与 hub 同步删。README《冻结面》表补了这行。
+- README 的版本陈述更正为 0.5.2（原写 0.5.0）；CHANGELOG 里的跨仓引用不再带本机路径。
+- **发布面**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`。
+- 依赖 pin：`pi-plugin-kit` 0.2.1。
 
 ## 0.5.2 — 2026-12-09
 
@@ -48,7 +51,7 @@
   CLI 直接 import 职责模块。无日志/文案/命令语义变化。
 - 文档：写明 liveness 的真源只有 `owners/<key>.owner.json` 一份；`claims/` 是 0.4 → 0.5 迁移期双轨
   （退役条件见 README）；`pi-mailbox` 的 `presence/<pid>.json` 属另一个包，两者不互相替代。
-- 外部消费面（拆分后必须留住的名字）：`the hub project` 已改成 `import … from "pi-session-integrity/core"`
+- 外部消费面（拆分后必须留住的名字）：`pi-hub` 已改成 `import … from "pi-session-integrity/core"`
   并使用 `CORE_API_VERSION` / `STATE_DIRNAME` / `DEFAULT_TTL_MS` / `sessionKey` / `canonicalSessionPath` /
   `ownerPath` / `procStartTime` / `ownerAlive` / `readOwner`（hub 里不再抄一份 key/判活副本）。
 

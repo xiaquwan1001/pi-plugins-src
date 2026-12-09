@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.6 — 2026-12-09
+
+- `src/glob.ts` 的注释示例改为 `~/.cache/...`（原示例带本机风格绝对路径）；README 的 `~` / `$HOME` 说明不变。
+- `description` 补上 bash 变异告警（`bash_mutation`）这半个产品面。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 依赖 pin：`pi-plugin-kit` 0.2.1。
+
 ## 0.3.5 — 2026-12-09
 
 - **`readGateTools: ["edit"]` 现在真的启用 `not_read`（2026-12-07 审计 P1-4）**：`not_read` 的判据是

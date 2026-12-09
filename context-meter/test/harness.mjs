@@ -32,7 +32,7 @@ export function createHost(extension, opts = {}) {
 
   const ctx = {
     cwd: cwd ?? join(dir, "work"),
-    model: { provider: "custom.ustc-pool", id: "ustc-dsf", contextWindow: state.contextWindow },
+    model: { provider: "custom.local-gateway", id: "example-model", contextWindow: state.contextWindow },
     ui: {
       setStatus: (key, value) => {
         status[key] = value;

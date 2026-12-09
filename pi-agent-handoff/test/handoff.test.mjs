@@ -434,7 +434,7 @@ test("a handoff writes no pi-subagents switch env and never touches the installe
 	}
 });
 
-test("session_start names the source worktree when the loaded install predates #3383", async () => {
+test("session_start points at a pinned checkout when the loaded install predates #3383", async () => {
 	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
 	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
@@ -445,7 +445,8 @@ test("session_start names the source worktree when the loaded install predates #
 		assert.match(note.message, /#3383/, "points at the upstream PR");
 		assert.match(note.message, /7db673d4/, "the commit that ships the option (not a release that did not happen)");
 		assert.match(note.message, /settings\.json` `packages/, "says what to change");
-		assert.match(note.message, /pi-subagents-7db673d4/, "points at the local source worktree");
+		assert.match(note.message, /npm install --omit=dev/, "says how a pinned checkout is installed");
+		assert.doesNotMatch(note.message, /\/home\/|~\/work\//, "no local checkout path in the user-facing hint");
 		assert.match(note.message, /no longer patches/, "says this package stopped patching");
 		assert.doesNotMatch(note.message, /not released yet/, "no stale 'wait for the release' advice");
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 — 2026-12-09
+
+- README 安装段改成 `pi install npm:pi-context-readout`（本地检出写「指向本目录的绝对路径」），不再出现本机 monorepo 相对路径。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+
 ## 0.1.5 — 2026-12-09
 
 ### 行为变化

@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2.1.4 — 2026-12-09
+
+- 文档与注释去本机痕迹（行为不变）：README/CHANGELOG/代码注释不再出现本机检出路径与私有项目名；`idle.ts` 的网关断流文案改为「先确认模型网关是否整池不可用」（原来点名本机网关 CLI）；README 装载段改为 `pi install npm:pi-auto-unattended` + 本地检出写绝对路径。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 依赖 pin：`pi-plugin-kit` 0.2.1。
+
 ## 2.1.3 — 2026-12-09
 
 - **修「残留定时器把 pi 进程带崩」**（现场：`pi exiting due to uncaughtException: This extension ctx is stale after
@@ -31,7 +37,7 @@
 
 > 校正（第 7 轮审计 A1-F8，2026-12-09 补记）：本段还包含**发布面收窄** —— `pi-auto-unattended/contract`
 > 从 13 条 `export *` 改成 12 条**显式名单**：实导 113 → 48（删掉 65 个内部名）。这是 published 子路径的 breaking
-> 变化，发布时没写进本段；已核消费方（本仓 `test/**`、`pi-mailbox/bin/contract-check.mjs`、跨仓 `the hub project`）
+> 变化，发布时没写进本段；已核消费方（本仓 `test/**`、`pi-mailbox/bin/contract-check.mjs`、跨仓 `pi-hub`）
 > **0 处 import 删名**。
 
 - **配合审计 P2 收口（w1，2026-12-09）**：① `pendingHandoff` 悬挂兜底 —— 新增 `PI_AUTO_HANDOFF_PENDING_MS`
@@ -63,7 +69,7 @@
 
 - **交棒「派发 ≠ 换手」：派发后回读状态文件确认 sessionId 真的变了**（2026-12-09）。此前 `afterSettled` 记完
   `renew-handoff` 就清掉 `pendingHandoff` 且不再排 idle ⇒ 只要 `/handoff-new` 被拒收/取消（5 条拒收 + 3 种取消），
-  会话就既不交棒、也不会再被叫醒，静默停着（2026-12-08T14:47Z / 2026-12-09T01:22Z 两次实测，lobcorp）。
+  会话就既不交棒、也不会再被叫醒，静默停着（2026-12-08T14:47Z / 2026-12-09T01:22Z 两次实测）。
   现在 `watchHandoff()` 在窗口内（`PI_AUTO_HANDOFF_CONFIRM_MS`，默认 3000ms）轮询 `<pid>.json` 的 `sessionId`：
   变了 ⇒ `renew-handoff-done`；没变 ⇒ `renew-handoff-unconfirmed` + `ui.notify` + 叫醒本会话**重试一次**
   （pi-agent-handoff 失败会回滚去抖/同会话窗，所以立刻重试是允许的），再失败退回 `armIdle`（幂等、当天有界）。
@@ -93,7 +99,7 @@
   写明走的是「已叫醒」还是「只置位」。补用例：`/auto on|off` 的 TUI 分支（空闲叫醒 / 回合中只置位 /
   off 不唤醒）、`rearmAfterStart` 的 `new|fork` 各一例、索引落盘不留 `.tmp`（61 → 65）。
 - **发布面（2026-12-08 发布前收口，不 bump 版本）**：`repository`/`bugs`/`homepage` 指向 monorepo `xiaquwan1001/pi-plugins`（`directory` = 本目录）；`files` 白名单复核——`test/`、`.pi/` 内部计划、本机绝对路径、截图外泄项都不在 tarball 内；仓库根新增 `scripts/prepublish-scan.mjs`，按真实 `npm pack --dry-run --json` 清单扫隐私模式（本包 0 违规）。
-- **修复 y700 的「`auto_switch on` + `reload_runtime` 之后零事件」**：`armIdle` 原先只在 settle 里调，
+- **修复「`auto_switch on` + `reload_runtime` 之后零事件」**：`armIdle` 原先只在 settle 里调，
   而 `reload_runtime` 是 `terminate: true`（本轮回合已结束）⇒ 没有 settle ⇒ 永不排 idle。现在
   `session_start` 收尾调新的 `rearmAfterStart`（`src/units/session/start.ts`）：开关关着只审计
   `skip reason=off-after-start`；还有计时器/后台命令则只审计 `timer-wait`（口径同 settle）；否则
@@ -102,7 +108,7 @@
   写明走的是哪一支。`rearmAfterStart` 只对 `reload|new|resume|fork` 生效：`reason=startup`（人刚开的
   空会话）只审计 `skip reason=startup-rearm-skip` 不排程，否则空会话闲置 5 分钟就会被 steer 一条消息。
   新增 `test/auto-wake.test.mjs`（6 条），测试 54 → 61。
-- 文档（2026-12-08 审计 §2.3）：`README.md` 写明**启动面 = `pi-hub boot`**（外部项目 `the hub project`，按
+- 文档（2026-12-08 审计 §2.3）：`README.md` 写明**启动面 = `pi-hub boot`**（外部项目 `pi-hub`，按
   `boot-sessions.json` 开会话；本包只驱动自己所在会话），`registry.tsv` 同步一句。行为未变。
 - 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
 - **错误轻推按错误类型分档（2026-12-07）**：新增纯函数层 `src/policy/error-class.ts`
@@ -255,7 +261,7 @@
 - **启动风暴熔断**：`StartLimitIntervalSec=300` + `StartLimitBurst=5`。缺 jq 时 `pi_require_jq` 的非 0
   退出原来会每 30s 无限重启，现在 5 次内进 `failed`。
 - **systemd 目录精简（4 → 1 个模板）**：删 `pi-auto-trim-logs.{service,timer}`（日志轮转并进 daemon：
-  `pi_trim_logs_daily` 每天一次，marker `state/pi-auto/.trim-<日期>`）与 `pi-limbus-morning.{service,timer}`
+  `pi_trim_logs_daily` 每天一次，marker `state/pi-auto/.trim-<日期>`）与 `pi-<项目>-morning.{service,timer}`
   （2026-12-05 一次性件，早已跑完）。`pi-auto service install` 会顺手 `disable --now` 并删掉这四个旧 unit。
   轮转实现从 `scripts/trim-logs.sh` 收进 `lib.sh:pi_trim_logs`（脚本变成 6 行手动入口），npm 包也多发了 `scripts/`。
 - **写死的耦合点改成可通过环境变量覆盖**：
@@ -374,11 +380,11 @@
 主题：**一次工作只叫一次**（2026-12-05 两个仓各复现一遍「过期计时器重复叫醒」）。
 
 - 新：`auto_timer set` **默认替换同 cwd 的待响计时器**（audit `timer-superseded`），要并存传 `stack: true`。
-  旧行为是 append：一轮里每个 checkpoint 都再排一条，旧条目没人撤 ⇒ y700-elden 一轮积了 6 条、dueAt 挤在
+  旧行为是 append：一轮里每个 checkpoint 都再排一条，旧条目没人撤 ⇒ 长跑项目一轮积了 6 条、dueAt 挤在
   15 分钟内，同一件收口活被叫 4 次。外部入口（TUI `/timer`、CLI `pi-auto timer set`）同样守这条。
 - 新：`auto_switch off` **顺手清场**——撤掉本会话所有待响计时器、扣下 `inbox/<pid>/` 里未投递的 pi-auto 消息
   （audit `off-cleared`，工具返回里报数量）。旧 off 只关 keepAlive：已经 fired 的消息早已躺进信箱，
-  off 之后照旧把会话叫起来（y700-elden 19:11 实测：`cancel all` 只能撤 1 条，另外 5 条已在信箱里）。
+  off 之后照旧把会话叫起来（19:11 实测：`cancel all` 只能撤 1 条，另外 5 条已在信箱里）。
 - 新：计时器消息带 `cwd` / `kind: "timer"` / `dedupeKey: timer:<cwd>`，保鲜期 `TIMER_STALE_MS`（默认 20 min）：
   到点后 20 分钟还没被投递就当过期指令扣下，不再醒来重做。轻推/idle/交接消息只带 `cwd`/`kind`（不设 dedupeKey，
   次数本身有界，重复由 pi-mailbox 投递时合成一条）。
@@ -456,7 +462,7 @@
 - 交接**冷却**：10 分钟内不重复发交接指令（`PI_AUTO_HANDOFF_COOLDOWN_MS` 可覆盖，0 = 关）。
   防的是「阈值配得比新会话基线还低」时的乒乓（交接出来的新会话一 settle 又超线 ⇒ 无限换会话）；
   冷却期内按普通续轮走，audit `handoff-cooldown`。`handoffCoolingDown` 纯函数 + 4 条断言。
-- 网络闸门（同日的 limbus-auto 交付，见那边仓）：`tools/net-guard.py` 批前 `--check` + 批中 `--watch`。
+- 网络闸门（同日的另一个项目交付，见那边仓）：`tools/net-guard.py` 批前 `--check` + 批中 `--watch`。
 
 ## 0.8.0 (2026-12-05)
 
@@ -502,7 +508,7 @@
   脱离会话、输出进 `state/auto/bg/<id>/out.log`、子 shell 包一层保证 `exit N`/`set -e` 也拿得到 rc；
   会话内 5 s 轮询 rc（`PI_AUTO_BG_POLL_MS` 可调），落盘即经 pi-mailbox 带 rc + 日志尾叫醒
   （audit `bg-done`）；`list` / `tail` / `cancel`（杀进程组）。
-- 动机（实测数字）：2026-12-05 07:40 的 limbus 真机批会话 113 min 里 110 min 是 `bash sleep 1500`，
+- 动机（实测数字）：2026-12-05 07:40 的一次真机批会话 113 min 里 110 min 是 `bash sleep 1500`，
   一次 abort 整轮作废（0 收口）。`auto_switch` 的 `promptGuidelines` 相应改写：长等待不再建议轮内 `sleep`。
 - 回归：`parseAfter` / set-list-cancel / 有计时器时 settle 不续轮 / 到点 mailbox / 重启后过期计时器立刻叫 /
   `auto_bg` 完成带 rc=3 与日志尾且不重复叫醒 / cancel 真杀进程组；`node --test` 17 → 23 条全 pass。
@@ -520,12 +526,12 @@
 ## 0.4.1 (2026-12-05)
 
 - 修 bug：`plan.json` 的 `today.prompt` 原先是全局字段，**单个项目的一次性简报会被当成全员补充
-  投进所有 enabled 会话**（2026-12-05 07:40 limbus-auto 的跑批简报投到了 y700-elden / pi-plugins /
-  lobcorp-remake-rs）。新增 `today.dir` 作用域：空 = 广播，非空 = 只投给该目录；
+  投进所有 enabled 会话**（2026-12-05 07:40 一次跑批简报被投到了三个无关项目）。新增 `today.dir`
+  作用域：空 = 广播，非空 = 只投给该目录；
   `hash` 覆盖 prompt+dir，改作用域同样触发重投。
 - CLI 硬线：`pi-auto plan today` 必须显式给 `-C <目录>` 或 `--all`，缺了打印用法并退出 2
   （不再默认广播）；`plan list` / `status` / `sync -n` 都会显示作用域。
-- `scripts/limbus-morning.sh` 改为 `plan today -C "$REPO"`；回归测试覆盖
+- 项目侧的 `morning.sh` 改为 `plan today -C "$REPO"`；回归测试覆盖
   「作用域外拿不到 / 改作用域重投 / 广播可用」。
 - 服务单元 `KillMode=mixed → process`：tmux server 是 daemon 的子进程（同一 cgroup），mixed 在
   `systemctl --user restart` 时会把整个 cgroup KILL，连正在跑批的会话一起杀掉（2026-12-05 09:33 实证）。

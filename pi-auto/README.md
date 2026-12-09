@@ -4,7 +4,7 @@
 这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
 后台命令完成唤醒、夜间收盘提醒。叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**「拉起会话」不在本包**：那是外部项目 `pi-hub`（`the hub project`）的 `pi-hub boot`
+**「拉起会话」不在本包**：那是外部项目 `pi-hub` 的 `pi-hub boot`
 （会话清单 `boot-sessions.json`，配 `~/.config/systemd/user/pi-hub-boot.{service,timer}`）。
 **拉起之后的那一句归本包**（`units/boot` 开机简报）：hub 拉起时给子进程 `PI_HUB_BOOT=1`，
 本包据它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md`（一次性指令）与
@@ -72,7 +72,7 @@ src/
 
 `armIdle` 只在 settle 里调，而 `reload_runtime` 是 `terminate: true`（**本轮回合到此结束、不会再有 settle**）。
 所以旧实现在「`auto_switch on` + `/reload`」之后会停在 `phase=start, keepAlive=true, idleDueAt=null` 零事件
-（y700，2026-12-08）。现在 `session_start` 收尾会调 `rearmAfterStart`（`src/units/session/start.ts`）：
+（2026-12-08 实测）。现在 `session_start` 收尾会调 `rearmAfterStart`（`src/units/session/start.ts`）：
 
 | 启动时的现状 | 动作 |
 |---|---|
@@ -155,10 +155,12 @@ src/
 
 ## 装载
 
-`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口）：
+`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口）；
+也可以直接从 npm 装：
 
-```json
-"packages": ["../../pi-plugins/pi-auto"]
+```bash
+pi install npm:pi-auto-unattended
+# 或（本地检出）"packages": ["<本包绝对路径>"]
 ```
 
 ## 验证

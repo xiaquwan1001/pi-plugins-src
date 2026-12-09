@@ -97,7 +97,7 @@ docs/
 
 `reload_runtime` 是 `terminate: true`（`AgentToolResult.terminate`，见 `types.d.ts`）——**这一轮回合到此结束**，
 之后不会再有 `agent_settled`，也就没有 settle 去排下一轮。旧版 pi-auto 的 `armIdle` 只在 settle 里调，
-所以「`auto_switch on` + `reload_runtime`」曾经等于「许可了但没人叫」（y700，2026-12-08：resumed 之后零事件）。
+所以「`auto_switch on` + `reload_runtime`」曾经等于「许可了但没人叫」（2026-12-08 实测：resumed 之后零事件）。
 
 现在由 pi-auto 的 `rearmAfterStart` 在 `session_start` 收尾：开关还开着且没有等待件就重新排 idle，
 到点（默认 5 分钟）才轻推一次、当天有界；**要立刻接上得显式 `auto_switch on`**（它在空闲会话里
@@ -155,7 +155,7 @@ node docs/rpc-commands-check.mjs "$PWD/extensions/pi-reload-queue.ts"
 
 ```json
 "packages": [
-  "../../pi-plugins/pi-reload-queue"
+  "<本包绝对路径>"
 ]
 ```
 
