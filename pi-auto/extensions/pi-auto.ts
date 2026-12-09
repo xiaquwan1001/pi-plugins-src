@@ -19,6 +19,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { audit, inChildProcess } from "../src/kit/paths.ts";
+import { cancel } from "../src/kit/schedule.ts";
 import { pruneDeadSessionStates, readState, removeState } from "../src/kit/state.ts";
 import { createWaker } from "../src/kit/wake.ts";
 import { lastAssistantError } from "../src/policy/error-class.ts";
@@ -124,6 +125,13 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async (event) => {
 		rt.clearIdle();
 		rt.cancelNudge("shutdown");
+		// 换手确认的轮询是 setInterval（kit.every 只 unref，不会自己停）：不撤就会在本进程的下一个会话/用例里继续 tick。
+		cancel(rt.watchTimer);
+		rt.watchTimer = undefined;
+		cancel(rt.settleTimer);
+		rt.settleTimer = undefined;
+		cancel(rt.pendingTimer);
+		rt.pendingTimer = undefined;
 		night.dispose();
 		bg.dispose();
 		timer.dispose(event);

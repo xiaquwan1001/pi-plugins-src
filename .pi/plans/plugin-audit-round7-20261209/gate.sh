@@ -160,13 +160,14 @@ lane_w6() {
     "! grep -q '无 renameSync 副本' .pi/plans/archive-and-design-remediation-20261208/gate.sh"
   chk "A:w6 build.py 有未登记白名单" \
     "grep -qE 'UNREGISTERED_WHITELIST|未登记白名单' build.py"
-  chk "A:w6 generation 无漂移" "python3 build.py --check | grep -q '无漂移'"
+  chk "A:w6 generation 无漂移（本机外 checkout 诚实 SKIP）" \
+    "o=\$(timeout -k 10 120 python3 build.py --check 2>&1); case \"\$o\" in *无漂移*) exit 0;; SKIP*) exit 0;; *) echo \"\$o\" >&2; exit 1;; esac"
   chk "A:w6 registry handoff 有 npm 段" "grep -q 'npm:pi-agent-handoff@' registry.tsv"
   chk "A:w6 registry reload-queue 显式未发布" "grep -qE 'npm:pi-reload-queue.*未发布' registry.tsv"
   chk "A:w6 快照仓 pkgjson 基线同步 web-search 的 files" \
     "node -e 'const e=require(\"./.pi/plans/monorepo-20261206/pkgjson-expected/web-search.json\");const p=require(\"./web-search/package.json\");process.exit(JSON.stringify(e.files)===JSON.stringify(p.files)?0:1)'"
-  chk "A:w6 docs-health 0 FAIL" \
-    "timeout -k 10 120 \$HOME/.pi/agent/bin/docs-health --brief 2>&1 | grep -q '0 FAIL'"
+  chk "A:w6 docs-health 0 FAIL（无该工具的环境诚实 SKIP）" \
+    "[ ! -x \"\$HOME/.pi/agent/bin/docs-health\" ] && exit 0; timeout -k 10 120 \$HOME/.pi/agent/bin/docs-health --brief 2>&1 | grep -q '0 FAIL'"
   if [ "$FAST" = 0 ]; then
     GATE_LOG="/tmp/$GATE_LOG_PREFIX-contract.log"
     if run_boxed 300 node pi-mailbox/bin/contract-check.mjs; then

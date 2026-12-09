@@ -1,5 +1,30 @@
 # CHANGELOG
 
+## 2.1.3 — 2026-12-09
+
+- **修「残留定时器把 pi 进程带崩」**（现场：`pi exiting due to uncaughtException: This extension ctx is stale after
+  session replacement or reload`，栈顶是 `settle.ts` 的 `Timeout` 回调读 `ctx.cwd`）。宿主把「会话已换/扩展已 reload
+  之后仍访问旧 `ctx`」当致命错误，而定时器天然会跨 `newSession` / `/reload` 残留一 tick：
+  ① `session_shutdown` 现在撤掉**全部**会话级句柄（idle / nudge / pending 兜底 / 换手轮询 / settle 兜底；
+  此前只撤 idle 与 nudge）；② 所有定时器回调过 `guard()`（任何异常只落一条 `stale-ctx-skip` 审计，不往上抛）；
+  ③ `touch()` 读 `ctx.cwd`/`sessionId` 失败时回落到状态文件里的值，写盘仍然正确、不把死 ctx 存进 `ctxRef`。
+  新增 2 条用例（`guard` 吞错落审计 / 换手轮询不跨会话）。
+
+- **修 CI 偶发红：换手确认轮询跨会话残留**。`watchHandoff` 的 150 ms 轮询走 `kit.every()`（只 `unref`、不会自己停），
+  上一版把「没换手也要重新武装」加进去之后，`session_shutdown` 之后残留的那一 tick 会把 `touch(idle-wait)` 写进
+  **同一进程的下一个会话**（测试里是下一个用例的 agentDir）⇒ CI 上 `phase` 偶发从 `handoff` 变成 `idle-wait`。
+  现在句柄存 `rt.watchTimer`、`session_shutdown` 撤掉，并加代际守卫（句柄被替换/已撤 ⇒ 该 tick 直接返回）。
+  新增用例「上一轮残留的轮询不会污染下一个会话」。
+
+## 2.1.1 — 2026-12-09
+
+- 第 7 轮审计整改（pi-auto 侧 14 条）。**条目已按日期标注在下方 2.1.0 段的「2026-12-09」补记里**：发布 2.1.1 时
+  漏开本版本段（只见 2.1.0 的补记），此处补登版本号，避免「npm 上 2.1.1 没有变更记录」。摘要：
+  boot 陈旧 INBOX 不再连带吞 `pointers`；pending 兜底句柄 + 代际号；aborted settle 观测 + 30s 兜底重排；
+  auto 派发失败退回 idle；重试支重新武装 / 重试耗尽查 `keepAlive`；死 pid 的 `timers/*.json.bad` 回收；
+  `bg` 死索引 prune + `bg-lost` 审计；`last-handoff.json` 读侧记 `renew-handoff-done`；
+  `once`/`DEFAULT_LOG_MAX_BYTES` 改从 `pi-plugin-kit` 取。
+
 ## 2.1.0 — 2026-12-09
 
 > 校正（第 7 轮审计 A1-F8，2026-12-09 补记）：本段还包含**发布面收窄** —— `pi-auto-unattended/contract`

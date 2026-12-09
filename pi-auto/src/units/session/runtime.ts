@@ -9,7 +9,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, procStartTime } from "../../kit/paths.ts";
-import { cancel, once } from "../../kit/schedule.ts";
+import { cancel, guard, once } from "../../kit/schedule.ts";
 import type { Waker } from "../../kit/wake.ts";
 import { initialKeepAlive, readState, rehydrateState, writeState } from "../../kit/state.ts";
 import type { AutoState } from "../../kit/state.ts";
@@ -89,6 +89,10 @@ export interface SessionRuntime {
 	pendingTimer: ReturnType<typeof setTimeout> | undefined;
 	/** pending 代际号（单调递增；回调校验 `seq` 才动手）。 */
 	pendingSeq: number;
+	/** 换手确认的轮询句柄（唯一挂点见 `watchHandoff`）：`session_shutdown` 必须撤，否则会跨会话/跨用例继续跑。 */
+	watchTimer: ReturnType<typeof setInterval> | undefined;
+	/** settle 兜底句柄（`armSettleFallback`）：同样必须随 `session_shutdown` 撤掉。 */
+	settleTimer: ReturnType<typeof setTimeout> | undefined;
 	ctxRef: ExtensionContext | undefined;
 	pendingHandoff: PendingHandoff | undefined;
 	/** 交棒「派发了但没换手」之后已叫醒重试的次数（每个会话最多 1 次，防拒收循环）。 */
@@ -156,12 +160,22 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 	};
 
 	const touch = (ctx: ExtensionContext, patch: Partial<AutoState> = {}): AutoState => {
-		rt.ctxRef = ctx;
 		const now = new Date().toISOString();
-		const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
+		// 旧 ctx 在 session replacement / reload 之后一碰就抛（宿主当致命错误）。定时器残留时用状态文件里的
+		// cwd/sessionId 继续走完（写盘仍然正确），别把整进程带走、也别把 ctxRef 换成死 ctx。
+		let cwd: string;
+		let sessionId: string;
+		try {
+			cwd = ctx.cwd;
+			sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
+			rt.ctxRef = ctx;
+		} catch {
+			cwd = rt.state?.cwd ?? process.cwd();
+			sessionId = rt.state?.sessionId ?? "unknown";
+		}
 		rt.state ??= {
 			pid: process.pid,
-			cwd: ctx.cwd,
+			cwd,
 			sessionId,
 			keepAlive: initialKeepAlive(),
 			rounds: 0,
@@ -170,7 +184,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 			startedAt: now,
 			updatedAt: now,
 		};
-		rt.state = { ...rt.state, ...patch, cwd: ctx.cwd, sessionId, updatedAt: now };
+		rt.state = { ...rt.state, ...patch, cwd, sessionId, updatedAt: now };
 		saveState();
 		paintStatus(ctx);
 		return rt.state;
@@ -208,7 +222,8 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		const seq = (rt.pendingSeq += 1);
 		rt.pendingHandoff = { ...pending, seq };
 		const ms = pendingTimeoutMs();
-		rt.pendingTimer = once(ms, () => {
+		rt.pendingTimer = once(ms, () =>
+			guard(() => {
 			rt.pendingTimer = undefined;
 			const cur = rt.pendingHandoff;
 			// 代际号：早先那一代的兜底不许动之后才置位的 pending
@@ -218,7 +233,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 			audit({ kind: "handoff-pending-lost", cwd: live.cwd, kindPrev: cur.kind, afterMs: ms });
 			const keepAlive = readState(process.pid)?.keepAlive ?? rt.state?.keepAlive ?? false;
 			if (keepAlive) rt.armIdle(rt.touch(live, { phase: "idle-wait" }));
-		});
+			}));
 	};
 
 	const setPendingHandoff = (ctx: ExtensionContext, pending: Omit<PendingHandoff, "seq">): PendingHandoff => {
@@ -266,6 +281,8 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		idleTimer: undefined,
 		pendingTimer: undefined,
 		pendingSeq: 0,
+		watchTimer: undefined,
+		settleTimer: undefined,
 		ctxRef: undefined,
 		pendingHandoff: undefined,
 		handoffRetries: 0,

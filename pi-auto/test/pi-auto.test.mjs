@@ -1259,6 +1259,47 @@ test("交棒没换手的提示指向 agentDir 下的审计文件（不硬编码 
 	}
 });
 
+test("guard：定时器回调里旧 ctx 抛错只落一条审计，不往上抛（宿主会据此杀进程）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const { guard } = await import("../src/kit/schedule.ts");
+		assert.doesNotThrow(() =>
+			guard(() => {
+				throw new Error("This extension ctx is stale after session replacement or reload.");
+			}),
+		);
+		assert.match(h.audit(), /stale-ctx-skip/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("换手轮询不跨会话：shutdown 之后不再往下一个会话的状态文件里写 idle-wait", async () => {
+	const a = createHost();
+	let b;
+	try {
+		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "40";
+		await a.boot();
+		await a.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await a.settled(false);
+		// 轮询已经挂上（150 ms 周期），立刻换会话：新 host 有自己的 agentDir
+		await a.shutdown();
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		b = createHost();
+		await b.boot();
+		await b.settled(false);
+		await sleep(400); // > 轮询周期 + confirm 窗口：残留句柄若不撤，这一 tick 会写进 b 的状态文件
+		assert.doesNotMatch(b.audit(), /renew-handoff-unconfirmed|idle-skipped|idle-armed/,
+			"上一个会话的轮询不许叫醒新会话");
+		assert.notEqual(b.state().phase, "idle-wait", "新会话的 phase 由它自己的 settle 决定");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		a.cleanup();
+		b?.cleanup();
+	}
+});
+
 test("timers 坏件：备份成 <pid>.json.bad + 审计 timers-corrupt（不再静默 []）", async () => {
 	const h = createHost();
 	try {

@@ -5,6 +5,7 @@
  * idle 到点才递一条消息。当天有界（默认 5 分钟起、×3 退避、最多 3 次），所以「一直 on」不会变成无限续轮。
  */
 import { audit, localDate } from "../../kit/paths.ts";
+import { guard } from "../../kit/schedule.ts";
 import { once } from "../../kit/schedule.ts";
 import { parseAfter } from "../../kit/duration.ts";
 import { gatewayNudgeDelayMs } from "../../policy/error-class.ts";
@@ -173,7 +174,7 @@ export function fireIdle(host: IdleHost): void {
 		audit({ kind: "idle-exhausted", used: used + 1, max, cwd: cur.cwd });
 		return;
 	}
-	host.idleTimer = once(nextDelay, () => fireIdle(host));
+	host.idleTimer = once(nextDelay, () => guard(() => fireIdle(host)));
 }
 
 export function armIdle(host: IdleHost, cur: AutoState): void {
@@ -190,7 +191,7 @@ export function armIdle(host: IdleHost, cur: AutoState): void {
 	if (host.idleTimer) clearTimeout(host.idleTimer);
 	host.state = { ...cur, idleDate: day, idleDueAt: new Date(Date.now() + delay).toISOString() };
 	host.saveState();
-	host.idleTimer = once(delay, () => fireIdle(host));
+	host.idleTimer = once(delay, () => guard(() => fireIdle(host)));
 	audit({ kind: "idle-armed", attempt: used, delayMs: delay, cwd: cur.cwd });
 }
 
@@ -225,11 +226,12 @@ export function scheduleNudge(host: IdleHost, now: AutoState, reason: string, op
 	const attempt = host.nudgeAttempts;
 	const delay = nudgeDelay(attempt, kind);
 	audit({ kind: "nudge-scheduled", reason, delayMs: delay, attempt, errorClass: kind, cwd: now.cwd });
-	host.nudgeTimer = once(delay, () => {
-		host.nudgeTimer = undefined;
-		host.wake({ text: errorNudgeText(reason, attempt, kind, opts.errorText), cwd: now.cwd, kind: "nudge" });
-		audit({ kind: "nudge-enqueued", reason, attempt, errorClass: kind });
-	});
+	host.nudgeTimer = once(delay, () =>
+		guard(() => {
+			host.nudgeTimer = undefined;
+			host.wake({ text: errorNudgeText(reason, attempt, kind, opts.errorText), cwd: now.cwd, kind: "nudge" });
+			audit({ kind: "nudge-enqueued", reason, attempt, errorClass: kind });
+		}));
 }
 
 /** 人按 Esc / 宿主 abort ⇒ 已排的错误轻推作废（人已经回来接手了）。 */

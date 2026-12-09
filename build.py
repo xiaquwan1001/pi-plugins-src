@@ -635,6 +635,11 @@ def main(argv):
             out.append(write_or_check(README, build_readme(rows), write))
     else:
         # --check 只校验「由 registry 决定」的产物，不重扫会话（live 会话必然抖动）
+        # 本机外 checkout（CI/别人机器）：README 的接线段是**现读本机 settings.json/extensions** 生成的，
+        # 换台机器必然"漂移"——那不是代码漂移。诚实 SKIP（77），别训练人无视红。
+        if not os.path.exists(os.path.join(AGENT_DIR, "settings.json")):
+            print("SKIP 读不到 ~/.pi/agent/settings.json（本机外 checkout）⇒ README 接线段无从比对")
+            return 77
         if not os.path.exists(SESSIONS):
             out.append("drift sessions.md（缺文件，先 refresh）")
         out.append(write_or_check(README, build_readme(rows), write))

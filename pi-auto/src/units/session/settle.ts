@@ -8,7 +8,7 @@ import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { agentDir, audit, formatLocal } from "../../kit/paths.ts";
-import { cancel, every, once } from "../../kit/schedule.ts";
+import { cancel, every, guard, once } from "../../kit/schedule.ts";
 import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
 import { mechanicalBrief } from "../../policy/handoff-brief.ts";
 import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold } from "../../policy/handoff-policy.ts";
@@ -75,14 +75,20 @@ function watchHandoff(rt: SessionRuntime, ctx: ExtensionContext, kind: "auto" | 
 		const now = readState(process.pid)?.sessionId ?? null;
 		return Boolean(before && now && now !== before);
 	};
-	const handle = every(SWAP_POLL_MS, () => {
+	const handle = every(SWAP_POLL_MS, () =>
+		guard(() => {
+		// 代际守卫（第 7 轮回归）：`session_shutdown` 之后残留的轮询（同一进程里下一个用例/新会话已换过
+		// agentDir）绝不能把 `idle-wait` 写进别人的状态文件。句柄被替换或已撤 ⇒ 本 tick 什么也不做。
+		if (rt.watchTimer !== handle) return;
 		if (confirmed()) {
 			cancel(handle);
+			rt.watchTimer = undefined;
 			audit({ kind: "renew-handoff-done", cwd: ctx.cwd, from: before, to: readState(process.pid)?.sessionId ?? null });
 			return;
 		}
 		if (Date.now() < deadline) return;
 		cancel(handle);
+		rt.watchTimer = undefined;
 		audit({ kind: "renew-handoff-unconfirmed", cwd: ctx.cwd, kindPrev: kind, from: before });
 		const live = rt.ctxRef ?? ctx;
 		notifyHandoffUnconfirmed(rt, live);
@@ -93,7 +99,8 @@ function watchHandoff(rt: SessionRuntime, ctx: ExtensionContext, kind: "auto" | 
 		// 两支都重新武装（A1-F5/F7）：第二次没成也要有人再叫一次；armIdle 单槽幂等，下一轮 settle 会覆盖。
 		if (keepAliveNow(rt)) rt.armIdle(rt.touch(live, { phase: "idle-wait" }));
 		else audit({ kind: "idle-skip", reason: "off-at-handoff-fallback", cwd: live.cwd });
-	});
+		}));
+	rt.watchTimer = handle;
 }
 
 /** 开关以磁盘为准（外部手改 JSON 要在下一跳生效），读不到才回落内存快照。 */
@@ -115,7 +122,10 @@ function settleFallbackMs(): number {
 }
 
 function armSettleFallback(rt: SessionRuntime, ctx: ExtensionContext): void {
-	once(settleFallbackMs(), () => {
+	cancel(rt.settleTimer);
+	rt.settleTimer = once(settleFallbackMs(), () =>
+		guard(() => {
+		rt.settleTimer = undefined;
 		const live = rt.ctxRef ?? ctx;
 		if ((rt.state?.phase ?? "") !== "settle") return;
 		if (!keepAliveNow(rt)) {
@@ -123,7 +133,7 @@ function armSettleFallback(rt: SessionRuntime, ctx: ExtensionContext): void {
 			return;
 		}
 		rt.armIdle(rt.touch(live, { phase: "idle-wait" }));
-	});
+		}));
 }
 
 /** 没换手时的 `ui.notify`：审计文件路径与代码同一来源，只在真宿主上有一行提示。 */
