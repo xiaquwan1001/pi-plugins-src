@@ -1259,6 +1259,25 @@ test("交棒没换手的提示指向 agentDir 下的审计文件（不硬编码 
 	}
 });
 
+test("stale ctx 端到端：残留的 pending 兜底定时器不再把进程带崩（现场事故的形状）", async () => {
+	const h = createHost({ staleCtx: true });
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_PENDING_MS = "120"; // pending 兜底到点会读 live.cwd
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed"); // 到交接线 ⇒ 置 pending + 挂兜底
+		h.makeStale(); // 会话被换掉：旧 ctx 一碰就抛（无 guard 时这一 tick 会 kill 进程）
+		assert.ok(await waitFor(() => /stale-ctx-skip/.test(h.audit()), { timeoutMs: 3_000 }), "必须落审计而不是崩");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF;
+		delete process.env.PI_AUTO_HANDOFF_AT;
+		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
+		h.cleanup();
+	}
+});
+
 test("guard：定时器回调里旧 ctx 抛错只落一条审计，不往上抛（宿主会据此杀进程）", async () => {
 	const h = createHost();
 	try {

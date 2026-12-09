@@ -54,6 +54,11 @@ export function createHost({
 	isIdle = () => true,
 	/** `/handoff-new` 派发同步抛（真实宿主会在会话已关/拒收时抛；夹具默认不抛）。 */
 	handoffThrow = false,
+	/**
+	 * 模拟宿主「会话已换/扩展已 reload 之后旧 ctx 变毒」：`makeStale()` 之后任何 `ctx.cwd`/`ctx.ui`/
+	 * `ctx.sessionManager` 访问都抛（真实宿主抛的是致命错误、会杀进程）。用于证明定时器残留不会带崩进程。
+	 */
+	staleCtx = false,
 } = {}) {
 	for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
 	const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "pi-auto-"));
@@ -88,7 +93,7 @@ export function createHost({
 			return undefined;
 		},
 	};
-	const ctx = {
+	const rawCtx = {
 		cwd,
 		mode: "tui",
 		hasUI: true,
@@ -99,6 +104,20 @@ export function createHost({
 			usage.percent === null
 				? { tokens: null, contextWindow: 200_000, percent: null }
 				: { tokens: Math.round((200_000 * usage.percent) / 100), contextWindow: 200_000, percent: usage.percent },
+	};
+	let stale = false;
+	const ctx = staleCtx
+		? new Proxy(rawCtx, {
+				get(target, key) {
+					if (stale && ["cwd", "ui", "sessionManager", "isIdle", "getContextUsage"].includes(key)) {
+						throw new Error("This extension ctx is stale after session replacement or reload.");
+					}
+					return Reflect.get(target, key);
+				},
+			})
+		: rawCtx;
+	const makeStale = () => {
+		stale = true;
 	};
 	registerAuto(api);
 
@@ -111,6 +130,7 @@ export function createHost({
 	return {
 		dir,
 		ctx,
+		makeStale,
 		tools,
 		commands: registeredCommands,
 		status,

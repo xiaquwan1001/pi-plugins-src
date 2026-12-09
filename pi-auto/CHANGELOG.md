@@ -8,7 +8,9 @@
   ① `session_shutdown` 现在撤掉**全部**会话级句柄（idle / nudge / pending 兜底 / 换手轮询 / settle 兜底；
   此前只撤 idle 与 nudge）；② 所有定时器回调过 `guard()`（任何异常只落一条 `stale-ctx-skip` 审计，不往上抛）；
   ③ `touch()` 读 `ctx.cwd`/`sessionId` 失败时回落到状态文件里的值，写盘仍然正确、不把死 ctx 存进 `ctxRef`。
-  新增 2 条用例（`guard` 吞错落审计 / 换手轮询不跨会话）。
+  新增 3 条用例：`guard` 吞错落审计、换手轮询不跨会话、stale ctx 端到端（夹具新增 `staleCtx` +
+  `makeStale()`：之后访问 `ctx.cwd/ui/sessionManager` 直接抛，与真实宿主同形；把 pending 兜底里的 `guard` 摘掉
+  这条用例会红——阴性控制已跑）。
 
 - **修 CI 偶发红：换手确认轮询跨会话残留**。`watchHandoff` 的 150 ms 轮询走 `kit.every()`（只 `unref`、不会自己停），
   上一版把「没换手也要重新武装」加进去之后，`session_shutdown` 之后残留的那一 tick 会把 `touch(idle-wait)` 写进
