@@ -56,8 +56,17 @@ lane_offline() {
     return
   fi
 
+  # 本机外 checkout（CI / 别人机器）：registry 的物理路径与 ~ 下的软链/单元都不成立，那些向量诚实 SKIP，
+  # 只保留「registry ↔ package.json」这条与环境无关的判据。判据=本机 pi 的 settings.json 是否存在。
+  FOREIGN=0
+  [ -f "$HOME/.pi/agent/settings.json" ] || FOREIGN=1
+
   while IFS=$'\t' read -r name path legacy; do
     if [ "$legacy" = "-" ] || [ -z "$legacy" ]; then continue; fi
+    if [ "$FOREIGN" = 1 ]; then
+      skip "A:legacy:$name" "本机外 checkout（无 ~/.pi/agent/settings.json）⇒ 原位软链无从机检"
+      continue
+    fi
     l="${legacy/#\~/$HOME}"; p="${path/#\~/$HOME}"
     if [ ! -L "$l" ]; then
       if [ -e "$l" ]; then bad "A:legacy:$name" "$legacy 存在但不是软链"
@@ -75,6 +84,10 @@ lane_offline() {
   while IFS=$'\t' read -r name install; do
     while IFS= read -r unit; do
       if [ -z "$unit" ]; then continue; fi
+      if [ "$FOREIGN" = 1 ]; then
+        skip "A:systemd:$name" "本机外 checkout ⇒ 已装单元无从机检"
+        continue
+      fi
       if ! command -v systemctl >/dev/null 2>&1; then
         skip "A:systemd:$name" "无 systemctl（容器/非 systemd 机器）"
         continue
@@ -92,9 +105,10 @@ lane_offline() {
   done < <(awk -F'\t' '!/^#/ && NF >= 6 { print $1 "\t" $6 }' "$REG")
 
   GATE_LOG="/tmp/$GATE_LOG_PREFIX-npm.log"
-  if ! node - "$REG" >"$GATE_LOG" 2>&1 <<'JS'
+  if ! node - "$REG" "$ROOT" >"$GATE_LOG" 2>&1 <<'JS'
 const fs = require("node:fs");
 const path = require("node:path");
+const repoRoot = process.argv[3] || process.cwd();
 const rows = fs
 	.readFileSync(process.argv[2], "utf8")
 	.split("\n")
@@ -103,7 +117,12 @@ const rows = fs
 for (const cols of rows) {
 	if (cols.length < 6) continue;
 	const name = cols[0].trim();
-	const dir = cols[2].trim().replace(/^~/, process.env.HOME);
+	let dir = cols[2].trim().replace(/^~/, process.env.HOME);
+	// 本机外 checkout：第 3 列指向别人的家目录 ⇒ 等价物是仓库根下的同名目录（basename 是包目录名）
+	if (!fs.existsSync(path.join(dir, "package.json"))) {
+		const local = path.join(repoRoot, path.basename(dir));
+		if (fs.existsSync(path.join(local, "package.json"))) dir = local;
+	}
 	const manifestPath = path.join(dir, "package.json");
 	let manifest;
 	try {
@@ -238,7 +257,21 @@ lane_snapshot() {
     elif [ "$local_ver" = "$remote_ver" ]; then
       ok "Q:snapshot:$p" "$local_ver 一致"
     else
-      bad "Q:snapshot:$p" "本地 $local_ver ≠ 快照 $remote_ver（发版后没推快照）"
+      # raw.githubusercontent.com 是 CDN，发版后可能还缓存着旧快照（实测 1–5 分钟）。用 GitHub API（不走同一层缓存）
+      # 复核一次：API 与本地一致 ⇒ 快照已推、只是 raw 落后，不算 FAIL（否则每次发版后都红几分钟）。
+      api_body="/tmp/$GATE_LOG_PREFIX-snap-api-$p.json"; api_log="/tmp/$GATE_LOG_PREFIX-snap-api-$p.log"
+      GATE_LOG="$api_log"
+      if run_boxed 45 curl -fsS --max-time 30 -H "Accept: application/vnd.github.raw" \
+        -o "$api_body" "https://api.github.com/repos/$SNAPSHOT_REPO/contents/$p/package.json?ref=$SNAPSHOT_BRANCH"; then
+        api_ver="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version)' "$api_body" 2>/dev/null)"
+      else
+        api_ver=""
+      fi
+      if [ "$local_ver" = "$api_ver" ]; then
+        ok "Q:snapshot:$p" "$local_ver 一致（raw 仍缓存 $remote_ver，GitHub API 已是新值）"
+      else
+        bad "Q:snapshot:$p" "本地 $local_ver ≠ 快照 $remote_ver${api_ver:+（API $api_ver）}（发版后没推快照）"
+      fi
     fi
   done
   if [ "$net_fail" -gt 0 ]; then

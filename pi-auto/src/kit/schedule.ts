@@ -12,6 +12,8 @@
  * 免得「两个实现 + 零对拍」；`every` / `cancel` 仍留本地（各有自己的下限与空值语义）。
  */
 
+import { audit } from "./paths.ts";
+
 type Handle = ReturnType<typeof setTimeout>;
 
 export { once } from "pi-plugin-kit";
@@ -31,4 +33,19 @@ export function every(intervalMs: number, fn: () => void): Handle {
 /** 取消句柄（`setTimeout` / `setInterval` 都认；空值安全）。 */
 export function cancel(handle: Handle | undefined): void {
 	if (handle) clearTimeout(handle);
+}
+
+/**
+ * 定时器回调的兜底闸（2026-12-09 事故：pi 会话被残留句柄带崩）。
+ *
+ * 宿主把「会话已被替换/重载之后仍访问旧 `ctx`」当**致命错误**直接抛出（`assertActive` → 进程退出），
+ * 而定时器天然会跨 `newSession`/`/reload` 残留一 tick。会话级句柄已在 `session_shutdown` 撤掉；
+ * 这里是第二道防线：回调里任何异常都吞成一条审计，宁可少做一次轻推，也不能把整进程带走。
+ */
+export function guard(fn: () => void): void {
+	try {
+		fn();
+	} catch (error) {
+		audit({ kind: "stale-ctx-skip", error: String(error).slice(0, 240) });
+	}
 }
