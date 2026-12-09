@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-unattended",
-  "version": "2.1.4",
+  "version": "2.2.0",
   "description": "Unattended Pi sessions without a daemon, tmux or a mailbox round-trip: wake-ups for the session this extension runs in use pi.sendUserMessage directly (idle nudges, context-threshold handoff reminders, auto_timer /timer, auto_bg completion, nightly wrap-up). Units are self-contained; cross-process delivery stays pi-mailbox's job.",
   "keywords": [
     "pi-package",
