@@ -175,7 +175,8 @@ export function createBgUnit(
 		description:
 			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时叫醒本会话；不等进程数完就结束本轮。" +
 			"命令进程与 pi 脱离（pi 退出不影响它），输出写 $PI_CODING_AGENT_DIR/state/auto/bg/<id>/out.log。" +
-			"action=run（需 command）| list | tail（需 id）| cancel（id 或 all）。",
+			"**超时保底**：每条命令有超时线（缺省 6h；run 时传 timeout:\"12h\" 或设 PI_AUTO_BG_TIMEOUT_MS），到点仍未结束就 SIGTERM/SIGKILL 进程组并按「超时结单」叫醒 —— 写漏 timeout 的命令不会把会话永久挂住。" +
+			"action=run（需 command，可带 timeout）| list | tail（需 id）| cancel（id 或 all）。",
 		promptSnippet: "后台命令（pi-auto）：auto_bg({command:\"…\"}) 立即返回，命令结束时叫醒本会话",
 		promptGuidelines: [
 			"等一条长命令（真机批/全量测试/大编译，>5 min）⇒ `auto_bg({command:\"timeout -k 60 9600 bash tools/… \\| tee logs/…\"})`，然后本轮结束，**不要**守着 `sleep`。",

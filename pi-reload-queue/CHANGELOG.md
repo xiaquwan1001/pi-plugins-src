@@ -1,9 +1,10 @@
 # CHANGELOG
 
-## 0.1.2 — 2026-12-09（仍未发布到 npm）
+## 0.1.2 — 2026-12-09（首发 npm）
 
 - 文档去本机痕迹：README 安装示例不再写本机 monorepo 相对路径；README/CHANGELOG 的现象记录不再点名本机项目。
-- 发布面元数据对齐（`homepage` / `bugs` → 公开源码快照）。首次真发布时先发 `pi-plugin-kit@0.2.1`（本包精确 pin）。
+- 发布面元数据对齐（`homepage` / `bugs` → 公开源码快照）；`repository` 指 `pi-plugins-src`。
+- **首发 npm `0.1.2`**（依赖 `pi-plugin-kit@0.2.1` 已在 npm 上）：README 安装段改成 `pi install npm:pi-reload-queue`。
 
 ## 0.1.1 — 2026-12-09
 

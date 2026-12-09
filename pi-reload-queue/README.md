@@ -151,12 +151,9 @@ node docs/rpc-commands-check.mjs "$PWD/extensions/pi-reload-queue.ts"
 
 ## 安装
 
-`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口，本仓其他包同款）：
-
-```json
-"packages": [
-  "<本包绝对路径>"
-]
+```bash
+pi install npm:pi-reload-queue
+# 或（本地检出）让 ~/.pi/agent/settings.json 的 packages 指向本目录的绝对路径
 ```
 
 装好后重启会话（或 `/reload`）生效；本包自己也会在 `session_start` 清一次状态，不需要额外的初始化步骤。
