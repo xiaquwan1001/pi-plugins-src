@@ -81,6 +81,27 @@ export function createHost(extension, options = {}) {
 		getSessionFile: () => options.sessionFile ?? "/tmp/parent-session.jsonl",
 	};
 
+	// `staleCtx: true` makes the context die like the real host does after a session replacement
+	// (`ExtensionRunner.assertActive`): reading `cwd`/`mode`/`sessionManager`/`ui` throws. The flag flips
+	// the moment `newSession` really swapped, i.e. every read that the extension does *after* the swap
+	// is a reproduction of `Extension "command:handoff-new" error: This extension ctx is stale...`.
+	let stale = false;
+	const makeStale = () => {
+		stale = true;
+	};
+	const STALE_KEYS = ["cwd", "mode", "sessionManager", "ui"];
+	const guard = (ctx) =>
+		options.staleCtx
+			? new Proxy(ctx, {
+					get(target, key) {
+						if (stale && typeof key === "string" && STALE_KEYS.includes(key)) {
+							throw new Error("This extension ctx is stale after session replacement or reload.");
+						}
+						return Reflect.get(target, key);
+					},
+				})
+			: ctx;
+
 	const makeCtx = () => {
 		const ctx = {
 			mode: options.mode ?? "tui",
@@ -105,10 +126,12 @@ export function createHost(extension, options = {}) {
 					},
 				};
 				await opts.withSession(replacement);
+				// Pi contract: once the swap landed, the context the handler was called with is gone.
+				makeStale();
 				return { cancelled: false };
 			};
 		}
-		return ctx;
+		return guard(ctx);
 	};
 
 	const ctx = makeCtx();
@@ -128,6 +151,7 @@ export function createHost(extension, options = {}) {
 		calls,
 		registrations,
 		emit,
+		makeStale,
 		newCtx: makeCtx,
 		tool: (args, context = ctx) => registrations.tools.session_handoff.execute("call-1", args, undefined, undefined, context),
 		command: (args, context = ctx) => registrations.commands["handoff-new"].handler(args, context),
@@ -199,8 +223,8 @@ export function makeAgentDir() {
 	};
 }
 
-/** The boot markers that make a session unattended (same source as `pi-auto/src/contract/paths.ts`). */
-export const BOOT_ENV = ["PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
+/** 无人值守会话的 boot 标记（与 `src/config.ts` 的 `BOOT_ENV` 同名单：`PI_HUB_BOOT` 是唯一有生产者的一个）。 */
+export const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
 
 /** Clears the switch env vars these tests must never see set, so state cannot leak between cases. */
 export function clearSwitchEnv() {

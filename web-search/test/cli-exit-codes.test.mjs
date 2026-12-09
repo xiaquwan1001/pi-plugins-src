@@ -106,7 +106,7 @@ test("退出码 0：`zone` 写 BRIGHTDATA_ZONE（原子写：0600、不留 .tmp�
 	assert.match(result.stdout(), /Saved BRIGHTDATA_ZONE to/);
 });
 
-test("PI_CODING_AGENT_DIR：全局 env 文件跟着 agent dir 走（不是写死 ~/.pi/agent）", async () => {
+test("PI_CODING_AGENT_DIR：全局 env 文件跟着 agent dir 走（不是写死 <agent dir>/）", async () => {
 	const agentDir = mkdtempSync(join(tmpdir(), "ws-cli-agent-"));
 	const result = run(["default", "auto"], { env: { PI_CODING_AGENT_DIR: agentDir } });
 	assert.equal(await result.done, 0, result.stderr());

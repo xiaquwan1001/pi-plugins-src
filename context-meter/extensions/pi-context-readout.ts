@@ -47,7 +47,7 @@ function snapshot(ctx: ExtensionContext): Snapshot {
   }
   const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown";
   const tokens = usage?.tokens ?? null;
-  // 窗口一律跟随 provider 配置（~/.pi/agent/models.json 的 contextWindow，2026-12-05 起为原生格式）：
+  // 窗口一律跟随 provider 配置（<agent dir>/models.json 的 contextWindow，2026-12-05 起为原生格式）：
   // 先用 ctx.getContextUsage() 报的窗口，缺失/为 0 时退回当前 model 的 contextWindow。
   // 插件自己**不持有**任何窗口常量，改窗口只改 provider 那一处。
   const contextWindow = usage?.contextWindow || ctx.model?.contextWindow || 0;

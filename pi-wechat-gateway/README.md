@@ -97,7 +97,7 @@ pi-wechat-gateway install | uninstall | run | help
 | `wechat_pull` | 可选 `slug`/`limit`（默认 20） | 拉 `inbox-queue` 里的入站消息并标记已读；前缀（含积压年龄）按拉取时刻算 |
 | `wechat_status` | — | 与 CLI `status` 同一份 JSON 载荷（`inbound.queue` / `outbox` / `online`…） |
 
-接进 pi 的配置片段（写进 `~/.pi/agent/mcp.json` 的 `mcpServers`，由 L0 接线）：
+接进 pi 的配置片段（写进 `<agent dir>/mcp.json` 的 `mcpServers`，由 L0 接线）：
 
 ```json
 "wechat": {
@@ -131,7 +131,7 @@ pi-wechat-gateway install | uninstall | run | help
                    微信（[slug] 前缀）
                         │  用户回复：引用 or @slug
                         ▼
-           路由：引用文本里的 [slug] > @slug > 最近一条 requiresReply > hub
+           路由：引用文本里的 [slug] > @slug > 最近一条 requiresReply > 兜底桶（默认 inbox）
                         │
                         ▼
      ~/.pi/wechat/inbox-queue/<slug>/<ts>-<seq>.json → wechat_pull / 任何读文件的程序
@@ -155,7 +155,7 @@ pi-wechat-gateway install | uninstall | run | help
 环境变量：`PI_WECHAT_STALE_AFTER_MS`（积压判定阈值，默认 600000）、
 `PI_WECHAT_THROTTLE_MS`（出站间隔，默认 1500）、`PI_WECHAT_POLL_TIMEOUT_MS`（长轮询超时，默认 35000）、
 `PI_WECHAT_REPLY_TTL_MS`（「最近提问」路由有效期，默认 30min）、
-`PI_MAILBOX_DIR`（只影响 `status.online` 与 `wechat_send pid=` 读哪份 presence 名册，默认 `~/.pi/agent/mailbox`）。
+`PI_MAILBOX_DIR`（只影响 `status.online` 与 `wechat_send pid=` 读哪份 presence 名册，默认 `<agent dir>/mailbox`）。
 
 ## 出站消息格式
 
@@ -215,8 +215,8 @@ pi-wechat-gateway install | uninstall
 
 前置：**同一账号绝不能同时跑两个长轮询**（游标会互相踩，消息会丢）。
 
-1. 旧插件侧 `/wechat stop`，确认没有桥在跑：`ls ~/.pi/agent/<旧插件目录>/session.lock` 不存在；
-2. 从 `~/.pi/agent/settings.json` 的 `packages` 移除 `npm:pi-wechat-assistant-plus`（它会把上游一起带进来）；
+1. 旧插件侧 `/wechat stop`，确认没有桥在跑：`ls <agent dir>/<旧插件目录>/session.lock` 不存在；
+2. 从 `<agent dir>/settings.json` 的 `packages` 移除 `npm:pi-wechat-assistant-plus`（它会把上游一起带进来）；
 3. `pi-wechat-gateway install && pi-wechat-gateway login`（首次要扫码）；
 4. 验证：`pi-wechat-gateway status` 里 `heartbeatFresh=true`；自己发一条消息看 `gateway.log` 的 `inbound`；
 5. 回滚：`pi-wechat-gateway uninstall`，再把旧插件装回 settings、`/wechat start`。
@@ -228,7 +228,7 @@ pi-wechat-gateway install | uninstall
 > 于是它后期一直回 `ret=-2 prepare failed`，失败被吞进 outbox 没人发现。重新配对后即恢复。
 
 凭据优先级：`~/.pi/wechat/credentials.json`（`PI_WECHAT_CREDENTIALS` 可改）→ 没有且**没有墓碑**时退回
-旧插件的 `~/.pi/agent/<旧插件目录>/credentials.json`。网关**只读**凭据，不要把凭据写进仓库或记忆（硬规则 2）。
+旧插件的 `<agent dir>/<旧插件目录>/credentials.json`。网关**只读**凭据，不要把凭据写进仓库或记忆（硬规则 2）。
 
 ## 已踩的坑（改代码前先看）
 
@@ -246,7 +246,7 @@ pi-wechat-gateway install | uninstall
 
 - 现象：`loadConfig()` 在**没设任何变量**时给出 `throttleMs=0`、`pollTimeoutMs=0`、`requireReplyTtlMs=0`。
 - 影响：出站节流失效；长轮询没有客户端超时（连接挂了只能靠服务端）；最要命的是
-  `requireReplyTtlMs=0` 让 `pendingFresh` 恒为 null —— **不引用、不带 `@slug` 的回复永远落 hub**，
+  `requireReplyTtlMs=0` 让 `pendingFresh` 恒为 null —— **不引用、不带 `@slug` 的回复永远落兜底桶**，
   看起来就像「回了没反应」。
 - 根因：`Number(process.env[name] ?? "")` 对空串给 0，`0` 又是合法值，于是把「没设」当「设成 0」。
 - 修复：空串/未设 → 用默认值；显式 `0` 仍然生效（当时靠 `PI_WECHAT_INBOX_TTL_MS=0` 举例，该变量随 mailbox 模式一起删了）。
@@ -276,5 +276,5 @@ pi-wechat-gateway install | uninstall
 
 - ~~扫码登录子命令~~ 已有（`login` / `login-status` / `login-code`）；
 - 图片/文件入站（出站媒体走官方 `send.js`，但本条链路目前只处理文本）；
-- hub 会话（无主消息落到 `hub` slug，等 P2b 建一个专属会话）；
+- 兜底桶会话（无主消息落到 `PI_WECHAT_HUB_SLUG`，默认 `inbox`；给它建一个专属会话要自己加）；
 - 多账号（一个账号足够覆盖「单通道多会话」的需求）。

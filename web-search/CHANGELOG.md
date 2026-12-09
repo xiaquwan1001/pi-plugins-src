@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5 — 2026-12-09
+
+- **LICENSE 署名统一为 `Qianhui Xu`**（原写的是另一种拼法，与本包自己的 `author` 不一致）。
+- `files` 补 `LICENSE` 与 `docs`（README 首行引 `docs/demo.png`，此前不在 tarball 里 ⇒ npm 页面图裂）。
+- `peerDependencies["@earendil-works/pi-coding-agent"]` `"*"` → `">=1.8.0"`（按实测最低可用版本收紧；`typebox` 仍是 `*`）。
+
 ## 0.3.4 — 2026-12-09
 
 - `description` 重写：补本地 Firefox 渲染兜底、keyring/`.env` 凭据来源，以及「扩展 / `websearch` CLI / MCP server 共用同一实现」；补 `keywords`（原来为空）与 `author`。
@@ -120,7 +126,7 @@
 - **代价（负缓存去掉后的）**：每次凭据解析未命中时都会**同步 fork 一次 `secret-tool`**（本机 ≈8ms/次；
   7 个供应商 × key+zone 的列表合计 ≈110ms；keyring 被锁时每格最长等到 5s 超时）。
   嫌慢的话：`WEBSEARCH_KEYRING=0`（或 `false`/`off`/`no`）可以**整体关掉 keyring**，
-  凭据改走 `~/.pi/agent/web-search.env` / 进程 env，与以前一样一次都不 fork。
+  凭据改走 `<agent dir>/web-search.env` / 进程 env，与以前一样一次都不 fork。
 
 ## 0.2.0 — 2026-12-05
 

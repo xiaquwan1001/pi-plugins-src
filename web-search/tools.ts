@@ -75,7 +75,7 @@ export const WEB_PROVIDERS_PARAMETERS = {
 };
 
 export const WEB_SEARCH_DESCRIPTION =
-	"Search the web for articles by keyword across multiple backends (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch, Firefox). Returns titles, URLs, snippets and optionally extracted article content. On blocked/challenge failures the remaining backends are auto-reordered to try proxy backends (Bright Data/Firecrawl, which can bypass WAFs) and the headless Firefox renderer before plain APIs. Credentials come from env vars or ~/.pi/agent/web-search.json.";
+	"Search the web for articles by keyword across multiple backends (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch, Firefox). Returns titles, URLs, snippets and optionally extracted article content. On blocked/challenge failures the remaining backends are auto-reordered to try proxy backends (Bright Data/Firecrawl, which can bypass WAFs) and the headless Firefox renderer before plain APIs. Credentials come from env vars or <agent dir>/web-search.json.";
 
 export const WEB_FETCH_DESCRIPTION =
 	"Fetch a single URL and return its cleaned article content (markdown/text) using Firecrawl, Exa, Tavily, AnySearch or a headless Firefox renderer. If extraction for a domain fails for non-network/non-quota reasons, it is auto-marked for this session and later fetches try the Firefox renderer first. Headless Firefox may still fail Cloudflare-class challenges — proxy backends (Firecrawl/Bright Data) can bypass some WAFs.";

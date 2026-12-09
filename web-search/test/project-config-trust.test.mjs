@@ -1,6 +1,6 @@
 // 信任边界（2026-12-06 审计 §1.1，实证见 REPORT §1.1）：`<cwd>/.pi/web-search.json` 随被 clone 的仓一起到来，
 // 它写的 baseUrl 只在「key 也来自这个项目文件」或「该 provider 根本不需要 key」时才采纳；否则 keyring/env/
-// 全局 JSON 里的密钥会被发到对方的端点。全局配置 `~/.pi/agent/web-search.json` 里显式写的 baseUrl 仍然生效
+// 全局 JSON 里的密钥会被发到对方的端点。全局配置 `<agent dir>/web-search.json` 里显式写的 baseUrl 仍然生效
 // （阴性对照）。
 //
 // `GLOBAL_CONFIG_PATH` 在 config.ts 模块加载时由 `homedir()` 固化 ⇒ 先换假 HOME，再动态 import。

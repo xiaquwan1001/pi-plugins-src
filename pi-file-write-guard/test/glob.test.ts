@@ -6,8 +6,8 @@ describe("glob matcher", () => {
 	// The community implementation this was compared against uses node:path.matchesGlob, whose `**`
 	// refuses to cross dot-prefixed segments, so `**/generated/**` silently fails under `~/.cache`.
 	it("lets ** cross dot directories", () => {
-		assert.equal(matchesAnyGlob("/home/u/.cache/x/generated/a.ts", ["**/generated/**"]), true);
-		assert.equal(matchesAnyGlob("/home/u/.config/x/vendor/b.js", ["**/vendor/**"]), true);
+		assert.equal(matchesAnyGlob("<home>/.cache/x/generated/a.ts", ["**/generated/**"]), true);
+		assert.equal(matchesAnyGlob("<home>/.config/x/vendor/b.js", ["**/vendor/**"]), true);
 	});
 
 	it("anchors relative patterns anywhere in the tree", () => {

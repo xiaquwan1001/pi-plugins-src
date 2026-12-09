@@ -4,7 +4,7 @@
  * 这里只导出**纯函数 / 文件契约**（不导出 pi 宿主对象，也不导出单元闭包）。
  *
  * 2026-12-09 收窄（PLAN S2）：不再整片 re-export，只列**当前实际被消费**的名字
- * （pi-auto/test/**、pi-mailbox/bin/contract-check.mjs；跨仓 `pi-hub` 未 import 本包）。
+ * （pi-auto/test/**、pi-mailbox/bin/contract-check.mjs；跨仓消费方未 import 本包）。
  * 加新名字前先确认消费方，别再把内部类型整片漏出去。
  */
 export { audit, autoRoot, bootConsumedRoot, formatLocal, inChildProcess, localDate, shellQuote, statePath } from "./kit/paths.ts";

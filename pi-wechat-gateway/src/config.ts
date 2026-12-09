@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { agentDir } from "pi-plugin-kit";
+
 export type GatewayConfig = {
 	baseUrl: string;
 	token: string;
@@ -45,7 +47,7 @@ function expandHomeTilde(p: string): string {
 
 /**
  * 名册根（契约 D1，与 pi-mailbox 的 `mailboxRoot()` 同式）：
- *   `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。
+ *   `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`。
  * `PI_WECHAT_MAILBOX` 降级为只读别名 —— 它曾经是本仓独有的名字，读方不认。
  * 入站不再写信箱（2026-12-07），这里只用来定位 `presence/`。
  */
@@ -90,6 +92,15 @@ export function loadCredentials(file: string): Credentials {
 	return { token, userId, baseUrl: raw.baseUrl ? String(raw.baseUrl) : undefined, accountId: raw.accountId ? String(raw.accountId) : undefined };
 }
 
+/**
+ * 旧插件（`pi-wechat-assistant`）的落盘目录：`PI_WECHAT_LEGACY_DIR` 优先，否则 `<agentDir>/wechat-assistant`
+ * （`agentDir()` = `PI_CODING_AGENT_DIR` 或 `<agent dir>/`，与 iLink 官方插件同一布局）。
+ * 只有「兼容/过渡」三处用它：读旧凭据、平移旧游标、logout 时提示旧凭据位置。
+ */
+export function legacyPluginDir(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
+	return env.PI_WECHAT_LEGACY_DIR?.trim() || path.join(agentDir(env), "wechat-assistant");
+}
+
 export function loadConfig(): GatewayConfig {
 	const stateDir = envStr("PI_WECHAT_STATE", path.join(home(), ".pi", "wechat"));
 	// 优先用网关自己扫码得到的凭据；没有再退回旧插件那份（兼容/过渡）
@@ -97,7 +108,10 @@ export function loadConfig(): GatewayConfig {
 	// 有墓碑（`pi-wechat-gateway credentials clear`）就不再退回旧插件凭据：那份可能已解绑，
 	// 静默读回来会表现为「清除了却还在轮询 / 一直 -2」，比没有凭据更难查。
 	const cleared = fs.existsSync(path.join(stateDir, "credentials.cleared"));
-	const credentialsFile = envStr("PI_WECHAT_CREDENTIALS", fs.existsSync(ownCreds) || cleared ? ownCreds : path.join(home(), ".pi", "agent", "wechat-assistant", "credentials.json"));
+	const credentialsFile = envStr(
+		"PI_WECHAT_CREDENTIALS",
+		fs.existsSync(ownCreds) || cleared ? ownCreds : path.join(legacyPluginDir(), "credentials.json"),
+	);
 	const creds = ((): Credentials => {
 		try {
 			return loadCredentials(credentialsFile);
@@ -121,7 +135,7 @@ export function loadConfig(): GatewayConfig {
 		pollTimeoutMs: envInt("PI_WECHAT_POLL_TIMEOUT_MS", 35_000),
 		requireReplyTtlMs: envInt("PI_WECHAT_REPLY_TTL_MS", 30 * 60_000),
 		staleAfterMs: envInt("PI_WECHAT_STALE_AFTER_MS", 10 * 60_000),
-		hubSlug: envStr("PI_WECHAT_HUB_SLUG", "hub"),
+		hubSlug: envStr("PI_WECHAT_HUB_SLUG", "inbox"),
 	};
 }
 

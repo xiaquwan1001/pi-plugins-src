@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { loadConfig, mailboxRoot, parseClock, retiredDeliveryNotice } from "../src/config.ts";
+import { legacyPluginDir, loadConfig, mailboxRoot, parseClock, retiredDeliveryNotice } from "../src/config.ts";
 
 const ENV_KEYS = [
 	"PI_WECHAT_STATE",
@@ -22,6 +22,7 @@ const ENV_KEYS = [
 	"PI_WECHAT_QUIET_FROM",
 	"PI_WECHAT_QUIET_TO",
 	"PI_WECHAT_HUB_SLUG",
+	"PI_WECHAT_LEGACY_DIR",
 ];
 
 function withEnv(values, fn) {
@@ -47,7 +48,7 @@ test("没设环境变量时用文档里的默认值（不能因为 Number(\"\")=
 		assert.equal(cfg.pollTimeoutMs, 35_000);
 		assert.equal(cfg.requireReplyTtlMs, 30 * 60_000, "0 会让「最近提问」路由完全失效");
 		assert.equal(cfg.staleAfterMs, 10 * 60_000);
-		assert.equal(cfg.hubSlug, "hub");
+		assert.equal(cfg.hubSlug, "inbox");
 		assert.deepEqual([cfg.quietFrom, cfg.quietTo], [23 * 60 + 40, 7 * 60 + 30]);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
@@ -142,4 +143,19 @@ test("parseClock：合法 HH:MM → 分钟，非法回退", () => {
 	assert.equal(parseClock("24:00", 99), 99);
 	assert.equal(parseClock("7:5", 99), 99);
 	assert.equal(parseClock("", 99), 99);
+});
+
+test("旧插件目录只有一个口径：PI_WECHAT_LEGACY_DIR 优先，否则 <agentDir>/wechat-assistant", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-wx-legacy-"));
+	try {
+		const agentRoot = join(root, "agent");
+		withEnv({ PI_CODING_AGENT_DIR: agentRoot }, () => {
+			assert.equal(legacyPluginDir(), join(agentRoot, "wechat-assistant"), "默认跟 agentDir（不再各自拼 home）");
+		});
+		withEnv({ PI_CODING_AGENT_DIR: agentRoot, PI_WECHAT_LEGACY_DIR: join(root, "old-plugin") }, () => {
+			assert.equal(legacyPluginDir(), join(root, "old-plugin"), "显式 env 优先");
+		});
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

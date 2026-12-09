@@ -84,7 +84,7 @@ to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and ne
 
 ## Configuration
 
-`$PI_CODING_AGENT_DIR/agent-handoff.json` (default `~/.pi/agent/agent-handoff.json`), or point
+`$PI_CODING_AGENT_DIR/agent-handoff.json` (default `<agent dir>/agent-handoff.json`), or point
 `PI_AGENT_HANDOFF_CONFIG` at a file. `/reload` picks up changes; a restart is not needed.
 
 ```json
@@ -130,7 +130,7 @@ looks at the installed `pi-subagents` once (read-only, cached for the process) a
   (it uses `agent-handoff.json`'s `switchPromptTimeoutMs`, default 180000 ms; drop it to 5 s if you want an
   unattended swap to answer almost immediately)
   for pi-subagents' own config
-  (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`, default `~/.pi/agent/extensions/subagent/config.json`):
+  (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`, default `<agent dir>/extensions/subagent/config.json`):
 
   ```json
   { "sessionSwitch": { "promptTimeoutMs": 180000, "timeoutAnswer": "take" } }

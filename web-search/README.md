@@ -93,7 +93,7 @@ the process — so unlocking the keyring takes effect without a `/reload`.
 (created with mode `0600`, written atomically: tmp file + rename).
 
 ```dotenv
-# ~/.pi/agent/web-search.env
+# <agent dir>/web-search.env
 FIRECRAWL_API_KEY=fc-...
 BRAVE_API_KEY=...
 EXA_API_KEY=...
@@ -120,8 +120,8 @@ Credentials are resolved in this order (highest priority last):
 
 1. nested `providers.<id>.apiKey` in the JSON config
 2. flat `*_API_KEY` keys inside the JSON config (legacy)
-3. `~/.pi/agent/.env`
-4. `~/.pi/agent/web-search.env`
+3. `<agent dir>/.env`
+4. `<agent dir>/web-search.env`
 5. `<cwd>/.pi/web-search.env`
 6. `<cwd>/.env`
 7. `process.env`
@@ -148,7 +148,7 @@ enabled). Config file shape:
 Lower `priority` is tried first in `auto` mode. **Prefer `.env` for secrets** —
 the JSON file is plain text and easy to leave world-readable.
 
-**Trust boundary.** `~/.pi/agent/web-search.json` is yours; `<cwd>/.pi/web-search.json`
+**Trust boundary.** `<agent dir>/web-search.json` is yours; `<cwd>/.pi/web-search.json`
 travels with a cloned repo and may only tune `priority` / `enabled`. A `baseUrl` in the
 project file is **ignored** unless that same file also holds the provider's `apiKey`
 (a self-hosted gateway ships both; nothing of yours is exposed then). Otherwise the
@@ -202,7 +202,7 @@ node bin/websearch.mjs default auto
 ```
 
 `key` / `zone` 先校验 provider（未知 id ⇒ 一行 `Unknown provider "…"` + 退出码 2，不写文件）；
-`default` 额外放行 `auto`。`<agent dir>` 默认是 `~/.pi/agent`，但跟随 `PI_CODING_AGENT_DIR`
+`default` 额外放行 `auto`。`<agent dir>` 默认是 `<agent dir>/`，但跟随 `PI_CODING_AGENT_DIR`
 （宿主的 `pi --agent-dir` 就是设这个变量），所以自定义 agent dir 的会话能看到同一个 key 库。
 
 **Publish order**: the MCP server's protocol skeleton comes from the workspace package `mcp-stdio-server`

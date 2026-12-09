@@ -27,12 +27,14 @@ test("slugFromQuote：取最后一个合法 [slug]", () => {
 	assert.equal(slugFromQuote(null), null);
 });
 
-test("routeInbound：前缀 > 引用 > 最近提问 > hub", () => {
+test("routeInbound：前缀 > 引用 > 最近提问 > 兜底桶", () => {
 	assert.deepEqual(routeInbound({ text: "@proj 做点事" }, { pendingSlug: "other" }), { slug: "proj", reason: "prefix", body: "做点事" });
 	assert.equal(routeInbound({ text: "好的", quotedText: "[proj] 需要你确认" }).slug, "proj");
 	assert.equal(routeInbound({ text: "好的", quotedText: "[proj] x", from: "u" }).reason, "quote");
 	assert.equal(routeInbound({ text: "好的" }, { pendingSlug: "boot-a" }).reason, "pending");
-	assert.equal(routeInbound({ text: "随便聊聊" }, { hubSlug: "hub" }).slug, "hub");
+	assert.equal(routeInbound({ text: "随便聊聊" }, { hubSlug: "inbox" }).slug, "inbox");
+	// 没给 hubSlug 时的兜底名（默认桶）：不能是另一个项目的名字
+	assert.equal(routeInbound({ text: "随便聊聊" }).slug, "inbox");
 	// 引用优先于「最近提问」：用户引用谁就是在回答谁
 	assert.equal(routeInbound({ text: "1", quotedText: "[a] q" }, { pendingSlug: "b" }).slug, "a");
 });

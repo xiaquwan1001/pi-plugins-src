@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { BOOT_ENV, clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
-	"Ship the release notes for pi-agent-handoff 0.1.0: read /home/me/pi-agent-handoff/CHANGELOG.md, " +
+	"Ship the release notes for pi-agent-handoff 0.1.0: read <home>/pi-agent-handoff/CHANGELOG.md, " +
 	"add the 0.1.0 section, then verify with `npm run validate` and report the exit code.";
 
 async function setup({ config, subagents, ...options } = {}) {
@@ -647,14 +647,18 @@ test("auto mode: /handoff-new swaps even when the install cannot answer its own 
 
 // ---------------------------------------------------------------- unattended (boot-marked session)
 
-test("isBootSession: any of the four pi-auto boot markers means nobody is at the TUI", async () => {
+test("isBootSession: 五个 boot 标记都算无人值守（PI_HUB_BOOT 只认 1，其余四个非空即真）", async () => {
 	const agent = makeAgentDir();
 	try {
 		const mod = await loadExtension(agent.dir);
 		for (const name of BOOT_ENV) {
-			assert.equal(mod.isBootSession({ [name]: "/run/1" }), true, name);
+			const marker = name === "PI_HUB_BOOT" ? "1" : "/run/1";
+			assert.equal(mod.isBootSession({ [name]: marker }), true, name);
 			assert.equal(mod.isBootSession({ [name]: "   " }), false, `${name} blank is not a marker`);
 		}
+		// `PI_HUB_BOOT` 是开关位：`0` / 任意其它值都不是标记（旧四个历史名不看取值）
+		assert.equal(mod.isBootSession({ PI_HUB_BOOT: "0" }), false);
+		assert.equal(mod.isBootSession({ PI_HUB_BOOT: "yes" }), false);
 		assert.equal(mod.isBootSession({}), false);
 	} finally {
 		agent.cleanup();

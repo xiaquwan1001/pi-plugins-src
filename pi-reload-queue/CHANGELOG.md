@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.1.3 — 2026-12-09
+
+- README 删掉「本机 pi 安装布局」这类本机路径描述，改成「已核对 pi 1.8.0（与仓内 `node_modules` 同版本）」，
+  并标明后面的 `dist/...` 行号只对应 1.8.0（换版本需重核）。
+
 ## 0.1.2 — 2026-12-09（首发 npm）
 
 - 文档去本机痕迹：README 安装示例不再写本机 monorepo 相对路径；README/CHANGELOG 的现象记录不再点名本机项目。
@@ -18,7 +23,7 @@
   5 行注释与断言一并删除（`src/queue.ts` 里同源那段也改）。`npm run typecheck` rc=0。
 
 - **审计落盘复用 `pi-plugin-kit`（审计 A2-F18）**：新增 `dependencies {"pi-plugin-kit": "0.2.0"}`；
-  手写的 `PI_CODING_AGENT_DIR || ~/.pi/agent` 换成 `kit.agentDir()`，追加前走 `kit.rotateLog()`
+  手写的 `PI_CODING_AGENT_DIR || <agent dir>/` 换成 `kit.agentDir()`，追加前走 `kit.rotateLog()`
   （单代 `.1`、默认 2 MiB），文件名与 `kind` 不变。
 
 - **发布面**：`peerDependencies["@earendil-works/pi-coding-agent"]` `>=1.0.0` → **`>=1.8.0`**（审计 A2-F22）：

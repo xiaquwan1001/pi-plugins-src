@@ -76,7 +76,7 @@ The block reason carries the recovery path and ends with a machine-matchable lin
 
 ## Configuration
 
-Global `<agent-dir>/extensions/write-guard.json` (default `~/.pi/agent/extensions/write-guard.json`) is
+Global `<agent-dir>/extensions/write-guard.json` (default `<agent dir>/extensions/write-guard.json`) is
 deep-merged with project `<cwd>/.pi/write-guard.json`, project winning. A malformed file falls back to
 the defaults. The files are re-read when either one's mtime changes — at most once per second — so
 editing them takes effect without `/reload`; `session_start`, `/tree` and compaction re-read at once.

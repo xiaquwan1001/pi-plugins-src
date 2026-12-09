@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 — 2026-12-09
+
+- `files` 补 `docs` 与 `LICENSE`（README 首行引 `docs/demo.png`，此前不在 tarball 里 ⇒ npm 页面图裂）。
+- README 去掉本机私有 provider pool 名与本机百分比样本：窗口大小改成「以你自己 provider 的 `contextWindow` 为准」；
+  另删一处指向本仓内部计划目录的条款号引用。
+
 ## 0.1.6 — 2026-12-09
 
 - README 安装段改成 `pi install npm:pi-context-readout`（本地检出写「指向本目录的绝对路径」），不再出现本机 monorepo 相对路径。
@@ -57,7 +63,7 @@
   直到百分比回落重新武装（用仓内 harness 可复现：50% 只走 settle → 注入条数 0）。
   现在观测（`observe`）与认领（`claim`）分离，`turn_end` 与 `agent_before_settle` 走同一条
   `checkAndInject`，只有真正发出提示才标记已提示。回归：新增 settle 边界用例。
-- README 清理重复条目；窗口来源改为 `~/.pi/agent/models.json`（provider 原生格式）。
+- README 清理重复条目；窗口来源改为 `<agent dir>/models.json`（provider 原生格式）。
 
 ## 0.1.2
 

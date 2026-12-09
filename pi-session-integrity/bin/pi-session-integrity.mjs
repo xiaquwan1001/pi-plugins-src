@@ -12,7 +12,7 @@
  *   pi-session-integrity inspect <session>
  *   pi-session-integrity repair <session>
  *
- * 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
+ * 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 <agent dir>/）
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -256,7 +256,7 @@ switch (cmd) {
         "  inspect <session>              完整性检查（NUL/坏行/尾半行）",
         "  repair <session>               先把孤儿尾字节落证，再截到最后一个完整行",
         "",
-        "公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）",
+        "公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 <agent dir>/）",
         "退出码：0 正常 / 1 失败 / 2 audit 或 scan 发现风险",
       ].join("\n"),
     );

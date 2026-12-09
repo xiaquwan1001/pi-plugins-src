@@ -3,8 +3,8 @@
  * 图片读成 base64 的 `ImageContent`，其余只把 `[附件] <path>` 追加进正文 —— 读方**不复制字节**，
  * 也不把非图片塞进 content（pi 没有通用文件附件输入）。
  *
- * 安全边界（硬要求）：路径必须是绝对路径，且 realpath 后落在 `mailboxRoot()` 或 pi-hub 上传目录
- * （`$PI_HUB_UPLOAD_DIR || ~/.cache/pi-hub/uploads`）的子树内 —— 比前缀而不是比字符串，挡 `../` 穿越
+ * 安全边界（硬要求）：路径必须是绝对路径，且 realpath 后落在 `mailboxRoot()` 或上传目录白名单
+ * （`uploadsDirs()`，见 contract.md §2）的子树内 —— 比前缀而不是比字符串，挡 `../` 穿越
  * 与符号链接绕过；不存在 / 非普通文件 / 超过 `MAX_ATTACHMENT_BYTES` / 读失败 ⇒ 该条降级为正文引用，
  * 记一行 `logs/error.log`，**不让整条消息失败**。
  *
@@ -14,11 +14,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { agentDir } from "pi-plugin-kit";
+
 import type { InboxAttachment } from "./delivery.ts";
 import { logLine } from "./log.mjs";
 import { expandHomeTilde, mailboxRoot } from "./paths.mjs";
 
-/** 单附件上限，与 pi-hub 的 `MAX_ATTACHMENT_BYTES` 同口径（32MB）。 */
+/** 单附件上限（32MB），与写方的落盘上限同口径。 */
 export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
 /** pi 原生 content 数组的元素（形状与 `TextContent` / `ImageContent` 一致，不依赖 pi-ai 的类型包）。 */
@@ -39,10 +41,20 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 	".heic": "image/heic",
 };
 
-/** pi-hub 的附件落盘目录（attach 模式写这里，见 contract.md §2）。 */
-export function uploadsDir(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
-	const raw = env.PI_HUB_UPLOAD_DIR?.trim() || path.join(os.homedir(), ".cache", "pi-hub", "uploads");
-	return path.resolve(expandHomeTilde(raw));
+/**
+ * 附件白名单根（**双根**，见 contract.md §2）：
+ * - `PI_HUB_UPLOAD_DIR` 设了 ⇒ 只认它（hub 侧显式 export 后的单源形态）；
+ * - 未设 ⇒ 两个根都认：`<agentDir>/uploads`（本包自己的新默认）与 `<cache dir>`
+ *   （旧默认，**只作兼容读**；待 hub 显式 export 该 env 后收敛成单根）。
+ */
+export function uploadsDirs(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string[] {
+	const raw = env.PI_HUB_UPLOAD_DIR?.trim();
+	if (raw) return [path.resolve(expandHomeTilde(raw))];
+	// `HOME` 优先（与 `agentDir()` 同口径）：单元能在一份临时家目录里同时造出两个根。
+	const home = env.HOME?.trim() || os.homedir();
+	return [path.join(agentDir(env), "uploads"), path.join(home, ".cache", "pi-hub", "uploads")].map((root) =>
+		path.resolve(root),
+	);
 }
 
 /** 缺 `mimeType` 时按扩展名猜；不是已知图片扩展名 ⇒ undefined（走正文引用）。 */
@@ -78,7 +90,7 @@ function resolveAttachment(rawPath: unknown, declaredMime: unknown): ResolvedAtt
 	} catch {
 		return { ok: false, reason: "not-found" };
 	}
-	if (![mailboxRoot(), uploadsDir()].some((root) => isWithin(root, realPath))) {
+	if (![mailboxRoot(), ...uploadsDirs()].some((root) => isWithin(root, realPath))) {
 		return { ok: false, reason: "outside-allowlist" };
 	}
 	let stat: fs.Stats;

@@ -139,7 +139,7 @@ export function parseGuardConfig(raw: unknown): GuardConfig {
 	return config;
 }
 
-/** pi resolves its agent dir from `PI_CODING_AGENT_DIR`, falling back to `~/.pi/agent` (kit 的同一口径). */
+/** pi resolves its agent dir from `PI_CODING_AGENT_DIR`, falling back to `<agent dir>/` (kit 的同一口径). */
 export function resolveAgentDir(env: NodeJS.ProcessEnv = process.env): string {
 	return agentDirFromEnv(env);
 }

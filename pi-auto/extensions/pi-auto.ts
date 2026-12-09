@@ -5,7 +5,7 @@
  * 这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
  * 后台命令完成唤醒、夜间收盘提醒。叫醒手段是 pi 自己的 `pi.sendUserMessage`（不绕文件信箱）。
  *
- * 「拉起会话」不归本包（归 pi-hub 的 `pi-hub boot`）；**拉起之后那一句**归 `units/boot`：
+ * 「拉起会话」不归本包（归启动方，例如外部 hub 项目的 `pi-hub boot`）；**拉起之后那一句**归 `units/boot`：
  * 只在子进程带 `PI_HUB_BOOT=1` 且本进程第一次 `session_start` 时投一条开机简报（认领即消费）。
  *
  * 唯一装配点：kit（纯 Node）+ 六个互不 import 的单元，交叉需求由这里注入 port。
@@ -46,7 +46,7 @@ export default function (pi: ExtensionAPI) {
 	const timer = createTimerUnit(pi, waker.wake, bump);
 	const bg = createBgUnit(pi, waker.wake, bump);
 	const night = createNightUnit(waker.wake);
-	// 开机简报：只在 hub 开机拉起（PI_HUB_BOOT=1）且本进程第一次 session_start 时投一条。
+	// 开机简报：只在启动方开机拉起（PI_HUB_BOOT=1）且本进程第一次 session_start 时投一条。
 	// 注入复用同一个 waker（不另写投递路径）；消费（认领 rename）在单元内，失败只审计不影响会话。
 	const bootBrief = createBootBriefUnit({
 		inject: (text, options, cwd) => waker.wake({ text, kind: "boot", cwd, deliverAs: options.deliverAs }),
@@ -105,7 +105,7 @@ export default function (pi: ExtensionAPI) {
 		// 上次会话被 kill / 重启：bg 索引里的死条目与过期的 bg/<id>/ 目录已经没人收货了
 		const bgPruned = bg.prune();
 		if (bgPruned.jobs || bgPruned.dirs) audit({ kind: "bg-prune", jobs: bgPruned.jobs, dirs: bgPruned.dirs, cwd: ctx.cwd });
-		// 死进程留下的 session-<pid>.json 无人回收（本机 947 → 940 死）：起始时扫一次，跳过本进程。
+		// 死进程留下的 session-<pid>.json 无人回收（实测样本里绝大多数是死件）：起始时扫一次，跳过本进程。
 		const statePruned = pruneDeadSessionStates();
 		if (statePruned.removed) audit({ kind: "state-prune", removed: statePruned.removed, cwd: ctx.cwd });
 		bg.refresh();

@@ -4,7 +4,7 @@
 可能被两个进程同时追加时**，才告警一次、留一份分歧点快照，并拒绝「切进别人正在写的会话」。
 
 ```bash
-pi install npm:pi-session-integrity    # 本仓 0.5.2（npm 已发布 0.5.2）；本机也可以从 ~/.pi/agent/settings.json 的 packages 加载本地检出
+pi install npm:pi-session-integrity    # 本仓 0.5.2（npm 已发布 0.5.2）；本机也可以从 <agent dir>/settings.json 的 packages 加载本地检出
 ```
 
 ## 0.5.0：主人指针（谁是「第一个认领者」）
@@ -22,23 +22,23 @@ pi install npm:pi-session-integrity    # 本仓 0.5.2（npm 已发布 0.5.2）�
 
 **诚实边界**：扩展没有持久化否决点（`ctx.sessionManager` 是 `ReadonlySessionManager`），
 且 pi **光 attach 就会追加** `thinking_level_change` / `model_change`。所以 follower 只是
-「登记 + 提示」，硬保证只能靠「别开第二个写者」：手机端走只读跟随（pi-hub attach）、
+「登记 + 提示」，硬保证只能靠「别开第二个写者」：手机端走只读跟随（外部 hub 项目的 attach）、
 或上游加只读 attach。要硬隔离，用 `/session-integrity-fork` 让位。
 
 ## 0.4.0 为什么把「影子副本」删了
 
-0.1–0.3 是「给每个会话留一份只增不减的影子副本」（`session-history/`，本机 4533 个会话 / 2.3 GB），
+0.1–0.3 是「给每个会话留一份只增不减的影子副本」（`session-history/`，量级是数千个会话 / GB 级磁盘），
 依据是当时硬件不稳 + 断电会毁数据。现在：
 
 - 硬件已稳（随机位翻转/页缓存写坏不再按常态算），**崩溃损失口径过时**；
 - 断电/掉电的损失由**夜间收尾 agent**（`pi-auto` 提醒）兜；
-- 每会话一份副本的收益趋零，成本是 2.3 GB + 每次轮次边界/30 s 的同步写。
+- 每会话一份副本的收益趋零，成本是 GB 级磁盘 + 每次轮次边界/30 s 的同步写。
 
 所以本版本**不再对任何会话做副本**：唯一常驻落盘是 claim 心跳（几行 JSON）与冲突瞬间的一份快照。
 旧的 `session-history/` 不再写、也不再读；确认不需要后：
 
 ```bash
-pi-session-integrity legacy           # 只读盘点（本机实测：4561 个目录 / 2.3 GB）
+pi-session-integrity legacy           # 只读盘点（几千个目录 / GB 级占用，秒级跑完）
 pi-session-integrity legacy --purge   # 显式删（不可恢复）
 ```
 
@@ -145,7 +145,7 @@ pi-session-integrity legacy [--purge]
 pi-session-integrity audit [--json] [--root <dir>]
 pi-session-integrity inspect <session>
 pi-session-integrity repair <session>
-# 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
+# 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 <agent dir>/）
 ```
 
 ## 配置
@@ -192,7 +192,7 @@ pi-session-integrity repair <session>
 | `auditSessions(opts)` | 只读扫全库，`writing` = 尾半行且刚被写过 |
 | `legacyHistory/purgeLegacyHistory` | 0.3.0 遗留影子库盘点（`--purge` 才删） |
 | `stateRoot/claimsDir/conflictRoot/claimPath/conflictDir/legacyHistoryRoot/sessionKey` | 路径口径（与扩展、CLI 一致） |
-| `escapeMode` | **已无产品调用**（历史遗留）：只在导出面与用例里还在。保留到 `CORE_API_VERSION` 4 —— 届时与 `pi-hub` 的 `REQUIRED_CORE_API` 一起抬版、同步删（现在删会直接打断 hub 的硬校验）；在那之前**不改不删** |
+| `escapeMode` | **已无产品调用**（历史遗留）：只在导出面与用例里还在。保留到 `CORE_API_VERSION` 4 —— 届时与外部 hub 消费方的 `REQUIRED_CORE_API` 一起抬版、同步删（现在删会直接打断它的硬校验）；在那之前**不改不删** |
 
 ## 测试
 

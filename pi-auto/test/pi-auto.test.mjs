@@ -1171,7 +1171,7 @@ test("结构：换手确认窗默认 15s，必须大于 pi-subagents 的 promptT
 	assert.ok(match, "默认窗口常量必须在");
 	const ms = Number(match[1].replace(/_/g, ""));
 	assert.equal(ms, 15_000);
-	assert.ok(ms > 5_000, "窗口必须大于第三方 session-switch 的 promptTimeoutMs（本机 5000）");
+	assert.ok(ms > 5_000, "窗口必须大于第三方 session-switch 的 promptTimeoutMs（5000）");
 });
 
 test("结构：units 之间零 import；policy 只 import kit；kit 不 import 宿主 pi / units", () => {

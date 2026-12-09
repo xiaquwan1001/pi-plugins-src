@@ -1,9 +1,48 @@
 # Changelog
 
+## 0.8.0 — 2026-12-09
+
+**Added（兼容变更，`contractVersion` 不变；「同一段内容投两遍」调查报告的建议 1–3）**
+
+- **观测补齐（先做的那条）**：`logs/delivered.log` 每行加 `file`（本条消费的 inbox 文件名；合并批是数组）、
+  `claimedPid`（`.delivering` 文件名里的认领 pid）、`sha12`（`sha256(text)` 前 12 位 —— `text` 只存 200 字符，
+  同文本判等只能靠指纹）。`teardown.log` 的 `reason` 改为透传宿主 `event.reason`（原来恒写 `"shutdown"`，
+  近 7 天 4490 行分不出 reload/quit/new/fork）。字段表与 `dropped.log` 的 reason 取值写进 `contract.md` §6。
+- **契约加可选 `id` + 读方投递台账**：`writeMessage()` 接可选 `id`（≤128，**缺省不生成** —— 写方不升级也能用），
+  读方把已投的 `id` 记进 `<root>/state/delivered-ids.json`（原子写，24h / 环形 1000 条），再见同 id 的件直接
+  扣下并记 `logs/dropped.log`（`reason: "duplicate-id"`，带 `file`/`id`/`sha12`）；台账写不进去只记
+  `error.log`（`where: "delivered-ledger"`），不阻断投递。
+- **pi-auto `dedupeKey` 跨批去重**：同一份台账里另记 `pi-auto:<dedupeKey>` + 时间戳，窗口 **10 分钟**
+  （与「认领超时放回」同量级），命中记 `dropped.log` 的 `reason: "duplicate-key"`。此前去重只在单次
+  `drainInbox()` 的一批里（两次 4s 轮询之间落地就失效，实测有 16s 双投）。
+- **gc 不再误杀慢投递**：`.delivering` 文件名带认领 pid（`x.json.<pid>.delivering`，**兼容读旧格式**
+  `x.json.delivering`）；`collectInboxGarbage()` 只在「认领 pid 已死」或「年龄 > 3× `DELIVERING_STALE_MS`」时
+  放回，活着的慢投递不再被判 10 分钟超时（那是「同一文件投两次」的成因之一）；`requeued.log` 加 `dead` 字段。
+- **`bin/mailbox-send`**：加 `--id`（透传幂等键，>128 或空 ⇒ 用法错退出 2）；`--all` 按 **pid** 去重
+  （两份名册文件解析出同一个 pid 时只写一份，此前会写两份）；成功回执在 stdout 带 `file=<落盘路径>` 与 `id=`。
+
+**Changed（兼容读）**
+
+- **附件白名单改双根（`src/attachments.ts`）**：`PI_HUB_UPLOAD_DIR` 设了仍**只有它一个根**；未设时白名单变成
+  `[<agentDir>/uploads, <cache dir>` —— 前者是本包自己的新默认，后者是旧默认，**只作兼容读**
+  （老部署零回归）。待外部 hub 项目显式 export `PI_HUB_UPLOAD_DIR` 后，旧根从白名单里收敛掉（只改一处）。
+  口径同步写进 `contract.md` §2；补 2 条用例（未设 env ⇒ 两个根内的文件都合法、根外仍拒绝；设了 env ⇒ 单根）。
+- **`boot` / `bootSession` 认 `PI_HUB_BOOT=1`（`index.ts`）**：`PI_HUB_BOOT=1` 是外部 hub 项目开机拉起子进程的
+  唯一标记（其余三个 env 是历史读侧兼容名，无生产者）。`bootSession` 取值顺序：`PI_BOOT_SESSION_ID` 优先，
+  否则 `PI_HUB_BOOT === "1"` 时固定为 `"hub-boot"`，都没有则 `null`。`contract.md` 新增「boot 标记表」。
+
+**文档（行为不变）**
+
+- `contract.md` / `README.md` / `index.ts` / `bin/mailbox-send` 里的写方示例与 stderr 中性化：
+  `boot-agents` → 「托管会话的启动器」，`nudge.sh` → 「启动器自己的通道」（上一轮只删了路径，名字还在）。
+- 契约里对另一个项目的称呼改成「外部 hub 项目 / 外部消费方」；环境变量名 `PI_HUB_UPLOAD_DIR` / `PI_HUB_BOOT`
+  一律保留（它们是契约，不是叙述）。
+- `src/gc.ts` 注释里的本机实测计数只留结论（计数属 CHANGELOG 面，历史条目保留）。
+
 ## 0.7.4 — 2026-12-09
 
 - **`@earendil-works/pi-coding-agent` 的 peer 标 optional**：加 `peerDependenciesMeta."@earendil-works/pi-coding-agent".optional = true`。
-  理由：pi 宿主自带该包；只有要跑扩展入口（`pi.extensions` 里的 `./index.ts`）时才需要它，而消费方（如 pi-hub）
+  理由：pi 宿主自带该包；只有要跑扩展入口（`pi.extensions` 里的 `./index.ts`）时才需要它，而外部消费方
   只 import `./contract`，运行期不需要它。改前 npm 7+ 会把整棵 `pi-coding-agent`（125 包 / 171 MB）自动装进消费者；
   改后同一消费者只装 4 个包（含根；实测 `npm ls --all --parseable | wc -l` 125 → 4）。无代码变化。
 
@@ -75,7 +114,7 @@
 
 - `inbox/<pid>/*.json` 新增可选字段 `attachments: [{path, mimeType?, name?}]`：只存绝对路径地址、不复制字节；缺字段 = 老行为，`contractVersion` 仍为 1。
 - 投递层（`src/attachments.ts`）把图片读成 pi 原生 `ImageContent`（`[{type:"text",text},{type:"image",data,mimeType}]`）；非图片保持 `[附件] <path>` 正文引用（pi 没有通用文件附件输入）。
-- 安全边界：路径必须 `realpath` 后落在 `mailboxRoot()` 或 pi-hub `UPLOAD_DIR` 子树内（比前缀，挡 `../` 穿越与符号链接）；单附件 ≤32MB；不合格条目只降级为正文引用，不让整条消息失败。
+- 安全边界：路径必须 `realpath` 后落在 `mailboxRoot()` 或上传目录 `UPLOAD_DIR` 子树内（比前缀，挡 `../` 穿越与符号链接）；单附件 ≤32MB；不合格条目只降级为正文引用，不让整条消息失败。
 - `bin/mailbox-send` 增 `--attach`（可重复）与 `--attach-mime`（作用于最后一个 `--attach`）。
 - `test/attachments.test.mjs` 7 条用例：图片转 `ImageContent`、非图片文本引用、白名单外/`../` 穿越不读文件、超 32MB 降级、无 `attachments` 字段零回归。
 
@@ -89,7 +128,7 @@
   残留、`ExecStart` 指向 `bin/*.mjs`、`RestartPreventExitStatus` 同时含 3 与 78、仓内模板本身只含
   `@NODE@`/`@PKG_ROOT@`/`@BIN@`；`SUMMARY` 编号 C1–C19 连续。理由：模板与已装单元已悄悄漂移过一次
   （注释段与 `PI_WECHAT_DELIVER`）。只加判据，本包行为未变。
-- **名册卫生：死 pid 的 presence 文件会被清掉（2026-12-07 审计）**：实测 `~/.pi/agent/mailbox/presence`
+- **名册卫生：死 pid 的 presence 文件会被清掉（2026-12-07 审计）**：实测 `<agent dir>/mailbox/presence`
   有 138 份文件、只有 8 个 pid 活着（含 0 字节半截文件）—— 读方按 `readdirSync` 遍历名册，
   幽灵会话会让 `mailbox-send --list` / `status.online` 说谎。新增 `collectPresenceGarbage()`：
   只删 **pid 已不在 且 文件 mtime 超过 5 分钟宽限期** 的 `<pid>.json`（活 pid 哪怕心跳很旧一律不动，
@@ -133,7 +172,7 @@
   同批晚到的 `timer` / `bg` / `idle` 是 `steer`；按「最后一条」定时机，一条晚到的 timer 就会把
   「等本轮收尾」抬成「插进当前轮」，让 agent 半途扔下手上的活去写 brief。
   `planDelivery()` 的 `merged` 现在带出整批 `deliverAs`（纯函数可断言），`drainInbox()` 直接用它，
-  删掉了 `[...plan.merged.files].reverse()` 取最新那条的实现。契约兼容变更，`contractVersion` 不变（`contract.md` §2.6 + §6）。
+  删掉了 `[...plan.merged.files].reverse()` 取最新那条的实现。契约兼容变更，`contractVersion` 不变（`contract.md` §2.6 + §7）。
 
 ## 0.6.0 — 2026-12-06
 
@@ -185,7 +224,7 @@
 ## 0.3.0 — 2026-12-05
 
 - **信箱根单一真源**（审计 §1.1）：新增导出 `mailboxRoot(env)` —— `PI_MAILBOX_DIR` > 旧名
-  `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`；默认仍不跟
+  `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`；默认仍不跟
   `PI_CODING_AGENT_DIR`，不迁移任何已有数据。`index.ts` 的四个路径常量与 `bin/mailbox-send`
   都改走它（此前读方硬编码 home，任一方设了覆盖名就「发了没反应」）。
 - 新增 `contract.md`（`contractVersion: 1`）：presence / inbox 字段表（必填、可选、未知字段策略）、
@@ -209,7 +248,7 @@
 
 - 同批到达的 pi-auto 消息**合成一条**只起一轮（`planDelivery`）；`dedupeKey` 相同的只留最新
   （2026-12-05 事故：6 条计时器消息让同一件事被叫了 4 次）。
-- `bin/mailbox-send` 收进本仓（`package.json` 的 `bin`），此前它只存在于 `~/.pi/agent/bin/`，
+- `bin/mailbox-send` 收进本仓（`package.json` 的 `bin`），此前它只存在于 `<agent dir>/bin/`，
   npm 装下来的包没有任何可用入口。
 - 修**投递失败丢消息**：整批先改名 `.delivering` 认领，`singles` 循环第一次失败就 `break`，
   剩余已认领文件既不发也不放回，而扫描只认 `*.json` ⇒ 永久滞留。现在这一轮没投出去的

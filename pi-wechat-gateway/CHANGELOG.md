@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0 — 2026-12-09
+
+**Changed（默认值不兼容变更）**
+
+- **`hubSlug` 默认值 `"hub"` → `"inbox"`**（`src/config.ts` 的 `PI_WECHAT_HUB_SLUG` 默认、`src/router.ts` 的兜底字面量）：
+  无主消息的兜底路由桶此前直接叫另一个项目的名字，本机项目名因此漏进产品语义。`hubSlug` 只是**桶名**
+  （路由结果 `slug` → `stateDir/inbox-queue/<slug>/`），不参与任何判据 ⇒ 换默认值不影响路由逻辑。
+  **影响面**：没显式设 `PI_WECHAT_HUB_SLUG` 的部署，兜底桶目录名会从 `hub` 变成 `inbox`（已有的
+  `inbox-queue/hub/` 不会被自动搬过去）；显式设了的部署零影响。
+- 文档：数据流与历史条目里对兜底桶的称呼改中性（不再写「落 hub」）；删掉「等 P2b 建一个专属会话」这类
+  内部计划相位号。用例数不变（默认值断言与兜底用例同步改）。
+- **旧插件凭据/状态的目录口径收进一处（`legacyPluginDir()`）**：改成 `<agentDir>/wechat-assistant`
+  （`agentDir()` = `PI_CODING_AGENT_DIR` 或 `<agent dir>/`），`PI_WECHAT_LEGACY_DIR` 仍优先。此前三处各自
+  用 `os.homedir()` / `process.env.HOME` 拼同一段路径，且都不认 `PI_CODING_AGENT_DIR`。行为在默认布局下不变。
+
 ## 0.6.3 — 2026-12-09
 
 - 测试夹具与 CHANGELOG 去掉本机私有项目名（slug 路由的样例改成中性目录名，断言同步；用例数不变）。

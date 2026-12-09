@@ -9,7 +9,7 @@
  *   5. <cwd>/.env
  *   6. process.env
  *
- * `<agent dir>` 默认是 `~/.pi/agent`，与宿主的 `--agent-dir` / `PI_CODING_AGENT_DIR` 同步
+ * `<agent dir>` 默认是 `<agent dir>/`，与宿主的 `--agent-dir` / `PI_CODING_AGENT_DIR` 同步
  * （解析走 `pi-plugin-kit` 的 `agentDir()`）。
  *
  * Credentials may also live in the system keyring (libsecret via `secret-tool`),
@@ -44,7 +44,7 @@
  *   "providers": { "firecrawl": { "apiKey": "...", "priority": 10 } }
  * }
  *
- * Trust boundary: the global `~/.pi/agent/web-search.json` is yours, but `<cwd>/.pi/web-search.json`
+ * Trust boundary: the global `<agent dir>/web-search.json` is yours, but `<cwd>/.pi/web-search.json`
  * travels with a cloned repo. The project file may tune `priority` / `enabled`; a `baseUrl` coming
  * from it is **ignored** (with a `globalBaseUrl` fallback) unless the api key comes from that same
  * project file — otherwise a key resolved from the keyring / env / global JSON would be sent to
@@ -93,7 +93,7 @@ export interface WebSearchConfig {
 
 /**
  * 全局配置/凭据目录：走 `pi-plugin-kit` 的 `agentDir()`，所以 `pi --agent-dir` / `PI_CODING_AGENT_DIR`
- * 会一并生效（手写 `~/.pi/agent` 会把用 `--agent-dir` 起的会话的 key 找到另一个目录里去）。
+ * 会一并生效（手写 `<agent dir>/` 会把用 `--agent-dir` 起的会话的 key 找到另一个目录里去）。
  */
 const AGENT_DIR = agentDir();
 

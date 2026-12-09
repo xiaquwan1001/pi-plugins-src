@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+**Changed**
+
+- **`isBootSession()` 认 `PI_HUB_BOOT=1`**（`src/config.ts` 的 `BOOT_ENV`）：hub 开机拉起子进程时设的唯一 boot 标记。
+  它是开关位，**只认字面量 `"1"`**；另外四个历史名（`PI_AUTO_SESSION_ID` / `PI_BOOT_SESSION_ID` / `PI_RUN_DIR` /
+  `PI_GUARD_DIR`）按「非空即真」保留为读侧兼容（无生产者）。原注释指向一个不存在的仓内符号（`pi-auto/src/contract/paths.ts:isBootSession`），
+  连同「注释里写别包路径」这个坏习惯一起删掉，改成陈述本包判据。用例：五个名字逐个命中 + `PI_HUB_BOOT=0/yes` 不算标记。
+
 ## 0.4.3 — 2026-12-09
 
 - README 的 CI 徽章改指公开源码快照（原来的徽章指向并不存在的独立仓）。

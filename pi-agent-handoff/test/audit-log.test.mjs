@@ -16,7 +16,7 @@ import { appendHandoffAudit, auditPath } from "../src/audit-log.ts";
 import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
-	"Ship the release notes for pi-agent-handoff 0.1.0: read /home/me/pi-agent-handoff/CHANGELOG.md, " +
+	"Ship the release notes for pi-agent-handoff 0.1.0: read <home>/pi-agent-handoff/CHANGELOG.md, " +
 	"add the 0.1.0 section, then verify with `npm run validate` and report the exit code.";
 
 async function setup({ config, subagents, ...options } = {}) {
@@ -55,6 +55,31 @@ test("换手成功 ⇒ dispatch + swapped（带新会话 id，via/by 字段可�
 			assert.match(event.ts, /^\d{4}-\d{2}-\d{2}T/, "时刻在最前面，和 pi-auto 的 audit.log 同式");
 			assert.equal(event.cwd, "/tmp/work");
 		}
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+// 现场形状（w4 渲染真流程截图）：换手成功后宿主把命令拿到的 ctx 判死（`ExtensionRunner.assertActive`），
+// 而 `swapped` 这条审计是 `ctx.newSession()` **之后**才写的，旧代码在那里读 `ctx.cwd` ⇒ 用户每次交接都会在
+// TUI 里看到 `Extension "command:handoff-new" error: This extension ctx is stale after session replacement`。
+// 阴性控制：把入口快照改回 `cwd: ctx.cwd`（活 ctx）⇒ 这条红；还原 ⇒ 绿。
+// 后半段的 `cwd`/`sessionId` 断言钉的是「快照是换手**前**的值」，不是换手后补的。
+test("换手成功后 ctx 已失效 ⇒ 命令不抛，swapped 仍带换手前的 cwd/sessionId", async () => {
+	const BEFORE_SESSION = "aaaaaaaa-1111-2222-3333-444444444444";
+	const { agent, host, read } = await setup({ staleCtx: true, cwd: "/tmp/work-before", sessionId: BEFORE_SESSION });
+	try {
+		await host.command(BRIEF); // 旧代码在这里 rejects（stale ctx），TUI 显示成一条 command error
+		assert.throws(() => host.ctx.cwd, /stale after session replacement/, "前置：换手后 ctx 真的失效了（否则这条是假绿）");
+		const events = read();
+		assert.deepEqual(
+			events.map((e) => e.event),
+			["dispatch", "swapped"],
+			"换手照旧落账：审计不许因为 ctx 失效而丢",
+		);
+		assert.equal(events[1].cwd, "/tmp/work-before", "记的是换手前的 cwd");
+		assert.equal(events[1].sessionId, BEFORE_SESSION, "记的是被换掉的那个会话");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();

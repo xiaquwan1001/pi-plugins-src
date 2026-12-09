@@ -12,7 +12,15 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
-const ENV_NAMES = ["PI_MAILBOX_DIR", "PI_HUB_UPLOAD_DIR", "PI_AUTO_MAILBOX_DIR", "PI_WECHAT_MAILBOX", "PI_MAILBOX_DELIVER"];
+const ENV_NAMES = [
+	"PI_MAILBOX_DIR",
+	"PI_HUB_UPLOAD_DIR",
+	"PI_AUTO_MAILBOX_DIR",
+	"PI_WECHAT_MAILBOX",
+	"PI_MAILBOX_DELIVER",
+	"HOME",
+	"PI_CODING_AGENT_DIR",
+];
 
 function saveEnv() {
 	return new Map(ENV_NAMES.map((name) => [name, process.env[name]]));
@@ -125,6 +133,71 @@ test("非图片附件：content 仍是字符串，路径以 [附件] 追加到�
 		const { content } = app.sent[0];
 		assert.equal(typeof content, "string", "非图片不改变 content 形状（纯字符串）");
 		assert.equal(content, `报告在这\n[附件] ${pdf}`);
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("未设 PI_HUB_UPLOAD_DIR：白名单是双根（<agentDir>/uploads + <cache dir>", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		// 一份假家目录：`<agentDir>/uploads` 与旧根 `<cache dir>` 都能在它下面造出来
+		const home = join(app.base, "home");
+		const agentRoot = join(home, ".pi", "agent", "uploads");
+		const legacyRoot = join(home, ".cache", "pi-hub", "uploads");
+		mkdirSync(agentRoot, { recursive: true });
+		mkdirSync(legacyRoot, { recursive: true });
+		process.env.HOME = home;
+		delete process.env.PI_CODING_AGENT_DIR;
+		delete process.env.PI_HUB_UPLOAD_DIR;
+
+		const fromNew = join(agentRoot, "new.png");
+		const fromLegacy = join(legacyRoot, "legacy.png");
+		const outside = join(app.base, "outside.png");
+		writeFileSync(fromNew, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]));
+		writeFileSync(fromLegacy, Buffer.from([0x89, 0x50, 0x4e, 0x47, 2]));
+		writeFileSync(outside, Buffer.from([0x89, 0x50, 0x4e, 0x47, 3]));
+
+		app.write({
+			text: "双根",
+			attachments: [
+				{ path: fromNew, mimeType: "image/png" },
+				{ path: fromLegacy, mimeType: "image/png" },
+				{ path: outside, mimeType: "image/png" },
+			],
+		});
+		await app.start();
+
+		const { content } = app.sent[0];
+		assert.ok(Array.isArray(content), "两个根里的图片都该进 content 数组");
+		const images = content.filter((part) => part.type === "image").map((part) => part.data);
+		assert.deepEqual(images, [readFileSync(fromNew).toString("base64"), readFileSync(fromLegacy).toString("base64")]);
+		assert.match(content[0].text, new RegExp(`\\[附件\\] ${outside}`), "根外的图必须降级为正文引用");
+		assert.match(readFileSync(join(app.mailbox, "logs", "error.log"), "utf8"), /"reason":"outside-allowlist"/);
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("设了 PI_HUB_UPLOAD_DIR：白名单只剩它一个根（双根里的旧根不再算）", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		const home = join(app.base, "home");
+		const legacyRoot = join(home, ".cache", "pi-hub", "uploads");
+		mkdirSync(legacyRoot, { recursive: true });
+		process.env.HOME = home;
+		const legacyFile = join(legacyRoot, "legacy.png");
+		writeFileSync(legacyFile, Buffer.from("png-bytes"));
+
+		app.write({ text: "单根", attachments: [{ path: legacyFile, mimeType: "image/png" }] });
+		await app.start();
+
+		assert.equal(typeof app.sent[0].content, "string", "显式设了 env ⇒ 只认它，旧根降级");
+		assert.match(app.sent[0].content, /\[附件\]/);
 	} finally {
 		app.cleanup();
 		restoreEnv(saved);

@@ -17,7 +17,7 @@ import { DEFAULT_WAIT_MS, WAIT_MS_ENV, waitTimeoutMs } from "../src/wait.ts";
 import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
-	"Ship the release notes for pi-agent-handoff 0.1.0: read /home/me/pi-agent-handoff/CHANGELOG.md, " +
+	"Ship the release notes for pi-agent-handoff 0.1.0: read <home>/pi-agent-handoff/CHANGELOG.md, " +
 	"add the 0.1.0 section, then verify with `npm run validate` and report the exit code.";
 
 const WAIT_MS = 25;

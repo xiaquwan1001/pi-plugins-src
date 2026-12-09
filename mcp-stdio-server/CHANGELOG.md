@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.2 — 2026-12-09
+
+- 补 `LICENSE`（MIT，与本仓其它 11 包同文）并加进 `files`：此前 `package.json` 写 `license: MIT` 但 tarball 里没有许可正文。
+
 ## 0.2.1 — 2026-12-09
 
 - README 的消费者依赖表更正为 `mcp-stdio-server@0.2.0`（原写 0.1.0，与实际 pin 不符）。

@@ -3,7 +3,7 @@
  *
  * Deliberately NOT node:path's `matchesGlob`: that matcher treats a leading dot as a hidden
  * segment and refuses to let `**` cross it, so `**\/generated/**` silently fails on
- * `~/.cache/x/generated/a.ts`. The community extension this was compared against ships
+ * `<cache dir>`. The community extension this was compared against ships
  * exactly that bug (its own test fails for it). Here `**` crosses everything, dots included,
  * and the matcher is pure so it can be unit tested.
  *

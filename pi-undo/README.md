@@ -10,7 +10,7 @@
 
 ```bash
 pi install npm:pi-undo-stack                 # 从 npm 装
-# 或让 ~/.pi/agent/settings.json 的 packages 指向本目录（绝对路径）
+# 或让 <agent dir>/settings.json 的 packages 指向本目录（绝对路径）
 ```
 
 重启或 `/reload` 生效。不在 `packages` 里就不会加载（2026-12-06 曾按「原生 /tree 够用」退役，同日晚复活）。

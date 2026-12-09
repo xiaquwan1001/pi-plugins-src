@@ -1,15 +1,20 @@
 # CHANGELOG
 
+## 0.5.4 — 2026-12-09
+
+- README 删除本机会话库规模（会话条数 / 磁盘占用，且三处数字互不一致）→ 改成「数千个会话 / GB 级」量级表述；
+  对另一个项目的称呼改成「外部 hub 消费方」（环境变量名与契约字段不变）。
+
 ## 0.5.3 — 2026-12-09
 
 文档-only（无代码变化）：
 
 - **回填记账：`@earendil-works/pi-coding-agent` 的 peer 早已标 optional**（无改动）。
   `package.json` 的 `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true` 自包改名那版起就在，
-  但 CHANGELOG 一直没记：npm 7+ 因此不把整棵 `pi-coding-agent` 装进消费者（`pi-hub` 只 import `./core`，
+  但 CHANGELOG 一直没记：npm 7+ 因此不把整棵 `pi-coding-agent` 装进消费者（外部 hub 消费方只 import `./core`，
   运行期 peer 由宿主 pi 提供）。已发的 0.5.3 与当前 `package.json` 一致，本行只是补账。
 - **`escapeMode` 在冻结面表里标注遗留**（第 7 轮决策 3）：`export function escapeMode(env)` 已无产品调用
-  （`src/paths.mjs:44`，只有导出面与用例还在）。**不删不改**：`pi-hub` 的 `REQUIRED_CORE_API=3` 是硬校验，
+  （`src/paths.mjs:44`，只有导出面与用例还在）。**不删不改**：外部 hub 消费方的 `REQUIRED_CORE_API=3` 是硬校验，
   现在删会直接打断它；保留到 `CORE_API_VERSION` 抬到 4 时与 hub 同步删。README《冻结面》表补了这行。
 - README 的版本陈述更正为 0.5.2（原写 0.5.0）；CHANGELOG 里的跨仓引用不再带本机路径。
 - **发布面**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`。
@@ -55,7 +60,7 @@
   CLI 直接 import 职责模块。无日志/文案/命令语义变化。
 - 文档：写明 liveness 的真源只有 `owners/<key>.owner.json` 一份；`claims/` 是 0.4 → 0.5 迁移期双轨
   （退役条件见 README）；`pi-mailbox` 的 `presence/<pid>.json` 属另一个包，两者不互相替代。
-- 外部消费面（拆分后必须留住的名字）：`pi-hub` 已改成 `import … from "pi-session-integrity/core"`
+- 外部消费面（拆分后必须留住的名字）：外部 hub 消费方已改成 `import … from "pi-session-integrity/core"`
   并使用 `CORE_API_VERSION` / `STATE_DIRNAME` / `DEFAULT_TTL_MS` / `sessionKey` / `canonicalSessionPath` /
   `ownerPath` / `procStartTime` / `ownerAlive` / `readOwner`（hub 里不再抄一份 key/判活副本）。
 
@@ -144,5 +149,5 @@
 - 新鲜度闸（`PI_SESSION_INTEGRITY_FRESH_MS`，默认 5 s）：`repairTail` / `salvageFile --write` 对刚被写过的文件
   一律不动（否则会截掉活进程正在追加的行）；`audit` 把这类文件单列为 `writing`，不计入损坏。
 - **不持锁、不弹窗、不拦输入**（无 `input` / `user_bash` / `agent_start` 钩子，静态单测钉住）。
-- 退役：`pi-session-lock` 0.7.2 与 `pi-session-follow` 0.1.2（本仓库同批删除；pi-hub 自动回落到自带的
+- 退役：`pi-session-lock` 0.7.2 与 `pi-session-follow` 0.1.2（本仓库同批删除；外部 hub 消费方自动回落到自带的
   `session-lock-fallback.mjs`，`lockSource=fallback`，非错误）。

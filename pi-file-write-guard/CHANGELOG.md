@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7 — 2026-12-09
+
+- **LICENSE 署名统一为 `Qianhui Xu`**（原写的是本机 unix 账户名那种拼法，与其它 11 包不一致）。
+- 元数据补齐：`package.json` 补 `author`（12 包里唯一缺的一个）；`peerDependencies["@earendil-works/pi-coding-agent"]`
+  `"*"` → `">=1.8.0"`（按实测最低可用版本收紧）；删 `/.gitlab-ci.yml`（仓内无引用，CI matrix 已覆盖同一 job）。
+
 ## 0.3.6 — 2026-12-09
 
 - `src/glob.ts` 的注释示例改为 `~/.cache/...`（原示例带本机风格绝对路径）；README 的 `~` / `$HOME` 说明不变。

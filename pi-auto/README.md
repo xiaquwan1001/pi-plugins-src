@@ -4,9 +4,9 @@
 这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
 后台命令完成唤醒、夜间收盘提醒。叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**「拉起会话」不在本包**：那是外部项目 `pi-hub` 的 `pi-hub boot`
-（会话清单 `boot-sessions.json`，配 `~/.config/systemd/user/pi-hub-boot.{service,timer}`）。
-**拉起之后的那一句归本包**（`units/boot` 开机简报）：hub 拉起时给子进程 `PI_HUB_BOOT=1`，
+**「拉起会话」不在本包**：那是**启动方**的事（例如外部 hub 项目的 `pi-hub boot`，会话清单与定时器
+由启动方自己配置，本包不假设它们的文件名与位置）。
+**拉起之后的那一句归本包**（`units/boot` 开机简报）：启动方拉起时给子进程 `PI_HUB_BOOT=1`，
 本包据它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md`（一次性指令）与
 `.pi/boot/pointers`（工作面指针）拼成一条首轮消息投进本会话，且保证只投一次。
 
@@ -49,17 +49,17 @@ src/
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
 | 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
-| 开机简报（`PI_HUB_BOOT=1` 才有） | hub 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老 hub 只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
+| 开机简报（`PI_HUB_BOOT=1` 才有） | 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老启动方只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
 
 ## 开机简报（`units/boot`）的边界
 
 - **做**：`PI_HUB_BOOT=1` 且 `session_start(reason="startup")` 时，读 `.pi/boot/INBOX.md`（一次性）与
   `.pi/boot/pointers`（指针，`path` / `path:N`），拼一条消息投进**本会话**，`rename` 认领保证只投一次；
   审计落 `state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`）。
-- **不做**：不判断该不该拉起（归 pi-hub）、不改 hub 配置、不解析项目文档文法（不猜 `AGENTS.md`、
+- **不做**：不判断该不该拉起（归启动方）、不改启动方配置、不解析项目文档文法（不猜 `AGENTS.md`、
   不解析 `TASKS §7`；项目要指什么就自己在 `pointers` 里写）、不建第二套账本（rename 即 CAS）、
   无 boot 位一律不注入、不做跨进程投递（归 pi-mailbox）。
-- **两个闸**：`PI_HUB_BOOT=1`（hub 开机 spawn 才有）＋ `reason="startup"`（进程级，不是会话级：
+- **两个闸**：`PI_HUB_BOOT=1`（启动方开着拉子进程才有）＋ `reason="startup"`（进程级，不是会话级：
   同进程 `/new`/`/reload`/`/resume`/fork 都不会二次注入）。子代理进程不参与（入口 `inChildProcess()` 早退）。
 - **顺序**：先 `rename` 认领（同步 CAS，多实例只有一个赢家），再 fire-and-forget 注入；
   注入**同步抛**才回滚（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
@@ -156,7 +156,7 @@ src/
 
 ## 装载
 
-`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口）；
+`<agent dir>/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口）；
 也可以直接从 npm 装：
 
 ```bash

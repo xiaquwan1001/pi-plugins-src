@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 2.2.2 — 2026-12-09
+
+**Changed**
+
+- **审计里的绝对路径按 `$HOME` → `~` 归约**（`src/kit/paths.ts:audit()`）：`cwd` / `command` / `log` 这类字段带的是
+  绝对路径，贴日志到 issue 或公开面时不该带本机家目录。带 `$HOME` 前缀的字符串递归归约，非 HOME 路径原样。补 1 条用例。
+
+**文档（行为不变）**
+
+- 启动面不再写另一个项目的部署细节（会话清单文件名 / systemd 定时器路径）→ 改成「由启动方自行配置」；
+  `PI_HUB_BOOT=1` 与 `.pi/boot/*` 的口径保留（那是消费方契约）。
+- 注释里的本机实测数（名册快照计数、第三方超时实测量级）只留结论，不再带具体数。
+
 ## 2.2.1 — 2026-12-09
 
 - **只改文案（无行为变化）**：`auto_bg` 的工具 `description` 补上超时保底口径（缺省 6 h、`timeout:"12h"`
@@ -339,7 +352,7 @@
   扩展写的 `session-<pid>.json` daemon 扫不到（keepAlive/retired/工单指纹判据全部失效）。
 - 信箱根跟随读方（AUDIT §1.1，D1）：`enqueueMailbox()` 与 `auto_switch off` 清场都走 `mailboxRoot()` ——
   `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`（**只读别名**，两个都认，只认一个就会
-  「设了没人读、消息落进没人看的目录」）> 默认 `~/.pi/agent/mailbox` 不变；空串按未设，`~/x` 展开成 `<home>/x`
+  「设了没人读、消息落进没人看的目录」）> 默认 `<agent dir>/mailbox` 不变；空串按未设，`~/x` 展开成 `<home>/x`
   （与 `bin/mailbox-send` 的 `expanduser` 逐字相同）。
   仍不 import `pi-mailbox`（单向依赖）。新配置一律写 `PI_MAILBOX_DIR`，否则读方收不到（表现为「发了没反应」）。
 - plan.json 前向兼容（AUDIT §1.3，D3）：`readPlan` 读 `version > 2` 的 plan 只读视图、`version` 原样保留；

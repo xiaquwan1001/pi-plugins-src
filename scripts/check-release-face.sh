@@ -6,6 +6,7 @@
 #   bash scripts/check-release-face.sh --offline          # 同上（显式写出来）
 #   bash scripts/check-release-face.sh --tests            # 逐个跑包测试，用例数与 registry 的「用例 N」对账
 #   bash scripts/check-release-face.sh --verify-snapshot  # 公开快照仓 raw package.json 的 version ↔ 本地
+#   bash scripts/check-release-face.sh --machine          # 强制按「本机外 checkout」判（跳过 legacy/systemd 向量）
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 一致）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
 #
 # 口径（判据为什么长这样）：
@@ -24,13 +25,18 @@ GATE_LABEL_WIDTH=38 GATE_LOG_PREFIX=release-face GATE_KILL_AFTER=10
 source "$ROOT/scripts/gate-lib.sh"
 
 MODE="offline"
-case "${1:---offline}" in
-  --offline) MODE="offline" ;;
-  --tests) MODE="tests" ;;
-  --verify-snapshot) MODE="snapshot" ;;
-  -h | --help) sed -n '2,21p' "$0"; exit 0 ;;
-  *) echo "unknown arg: $1（--offline | --tests | --verify-snapshot）" >&2; exit 1 ;;
-esac
+MACHINE=0
+for a in "$@"; do
+  case "$a" in
+    --offline | "") MODE="offline" ;;
+    --tests) MODE="tests" ;;
+    --verify-snapshot) MODE="snapshot" ;;
+    --machine) MACHINE=1 ;;
+    -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
+    *) echo "unknown arg: $a（--offline | --tests | --verify-snapshot | --machine）" >&2; exit 1 ;;
+  esac
+done
+[ "${PI_RELEASE_FACE_MACHINE:-0}" = 1 ] && MACHINE=1
 
 REG="registry.tsv"
 SNAPSHOT_REPO="xiaquwan1001/pi-plugins-src"
@@ -56,15 +62,33 @@ lane_offline() {
     return
   fi
 
-  # 本机外 checkout（CI / 别人机器）：registry 的物理路径与 ~ 下的软链/单元都不成立，那些向量诚实 SKIP，
-  # 只保留「registry ↔ package.json」这条与环境无关的判据。判据=本机 pi 的 settings.json 是否存在。
-  FOREIGN=0
-  [ -f "$HOME/.pi/agent/settings.json" ] || FOREIGN=1
+  # 本机外 checkout（CI / 别人机器 / 仓库放在别处）：registry 的物理路径与 ~ 下的软链/单元都不成立，
+  # 那些向量诚实 SKIP，只保留「registry ↔ package.json」这条与环境无关的判据。
+  # 判据**不看 settings.json**（那是「装没装 pi」的代理，会在装了 pi 但仓库在别处的新机器上假红）：
+  #   FOREIGN=0 ⇔ git 的 toplevel 就是本脚本所在 checkout，且 registry 第 3 列物理路径的 basename
+  #   指向的目录就是本 checkout 里的同名包目录。`--machine` / `PI_RELEASE_FACE_MACHINE=1` 是显式逃生口。
+  FOREIGN="$MACHINE"
+  if [ "$FOREIGN" = 0 ]; then
+    top="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"
+    if [ -z "$top" ] || [ "$(readlink -f "$top" 2>/dev/null)" != "$(readlink -f "$ROOT" 2>/dev/null)" ]; then
+      FOREIGN=1
+    else
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        want="$(readlink -f "${p/#\~/$HOME}" 2>/dev/null)"
+        here="$(readlink -f "$ROOT/$(basename "${p%/}")" 2>/dev/null)"
+        if [ -z "$want" ] || [ "$want" != "$here" ]; then
+          FOREIGN=1
+          break
+        fi
+      done < <(awk -F'\t' '!/^#/ && NF >= 3 { print $3 }' "$REG")
+    fi
+  fi
 
   while IFS=$'\t' read -r name path legacy; do
     if [ "$legacy" = "-" ] || [ -z "$legacy" ]; then continue; fi
     if [ "$FOREIGN" = 1 ]; then
-      skip "A:legacy:$name" "本机外 checkout（无 ~/.pi/agent/settings.json）⇒ 原位软链无从机检"
+      skip "A:legacy:$name" "本机外 checkout（registry 路径不指向本 checkout）⇒ 原位软链无从机检"
       continue
     fi
     l="${legacy/#\~/$HOME}"; p="${path/#\~/$HOME}"

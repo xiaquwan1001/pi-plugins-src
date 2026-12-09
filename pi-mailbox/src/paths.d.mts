@@ -7,7 +7,7 @@
 /** `~` / `~/x` 展开成 `<home>/x`；`~user` 不支持，原样返回。 */
 export function expandHomeTilde(p: string): string;
 
-/** 信箱根：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。 */
+/** 信箱根：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`。 */
 export function mailboxRoot(env?: NodeJS.ProcessEnv | Record<string, string | undefined>): string;
 
 /** `<root>/presence`。 */

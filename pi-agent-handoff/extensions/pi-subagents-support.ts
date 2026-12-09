@@ -53,7 +53,7 @@ const CONFIG_SUFFIX = ["extensions", "subagent", "config.json"];
 
 const require = createRequire(import.meta.url);
 
-/** pi-subagents' `getAgentDir()`: `PI_CODING_AGENT_DIR` wins, else `~/.pi/agent`. */
+/** pi-subagents' `getAgentDir()`: `PI_CODING_AGENT_DIR` wins, else `<agent dir>/`. */
 export function agentDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
 	const configured = env.PI_CODING_AGENT_DIR?.trim();
 	if (configured) return configured === "~" ? os.homedir() : configured;

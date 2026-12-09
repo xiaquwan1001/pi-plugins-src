@@ -6,7 +6,7 @@
 | 目录 | npm 包 | 一句话 |
 |---|---|---|
 | `pi-agent-handoff` | `pi-agent-handoff` | session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句。 |
-| `pi-auto` | `pi-auto-unattended` | 启动面 = `pi-hub boot`（外部项目 `pi-hub`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。 |
+| `pi-auto` | `pi-auto-unattended` | 启动面 = `pi-hub boot`（外部项目 `the hub project`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。 |
 | `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警；用例 72 |
 | `pi-mailbox` | `pi-mailbox` | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件… |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零状态的叶子工具包：agentDir/readJson/writeJsonAtomic/rotateLog/procStart/pidAlive/shellQuote/once/localDate。 |
@@ -18,5 +18,5 @@
 | `web-search` | `pi-web-search-local` | 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底… |
 | `mcp-stdio-server` | `mcp-stdio-server` | stdio MCP 骨架（零宿主 import）：换行分帧（容忍 \r、UTF-8 跨 chunk）、JSON_RPC_ERROR_CODES、initialize 版本协商 + ping/tools/list/tools/call 分发… |
 
-装任意一个：`pi install npm:<包名>`（本地检出则让 `~/.pi/agent/settings.json` 的 `packages` 指向该目录）。
+装任意一个：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。
 安装面与 API 见各子目录的 `README.md`；许可证见各包的 `LICENSE`。

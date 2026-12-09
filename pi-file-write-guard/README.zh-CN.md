@@ -45,7 +45,7 @@ pi install npm:pi-file-write-guard
 
 ## 配置
 
-全局 `<agent-dir>/extensions/write-guard.json`（默认 `~/.pi/agent/extensions/write-guard.json`）与项目 `<cwd>/.pi/write-guard.json` 深合并，项目优先；坏 JSON 回落默认值。两份文件按 mtime 重读（最多 1 次/秒），所以改配置不必 `/reload`；`session_start`、`/tree`、压缩时立即重读。
+全局 `<agent-dir>/extensions/write-guard.json`（默认 `<agent dir>/extensions/write-guard.json`）与项目 `<cwd>/.pi/write-guard.json` 深合并，项目优先；坏 JSON 回落默认值。两份文件按 mtime 重读（最多 1 次/秒），所以改配置不必 `/reload`；`session_start`、`/tree`、压缩时立即重读。
 
 ```json
 {

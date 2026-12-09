@@ -30,6 +30,8 @@ jobs:
       # 这条是「干净发包」的唯一机检点，必须在 push 时跑，而不是只在发版前手工跑一次。
       - name: 发布面洁净扫描（tarball 清单 × 12 workspace）
         run: node scripts/prepublish-scan.mjs
+      # 发布面门离线段（第 7 轮 A4-F3）：registry 的 legacy 软链 / systemd 单元 / npm 段 ↔ package.json。
+      # 无 systemd 的 runner 与无 registry.tsv 的快照仓都诚实 SKIP，所以这一步在 public 快照里也不会假红。
       - name: 发布面门（离线：registry ↔ 真机/package.json）
         # gate-lib 的三态：0 全过 / 1 红 / 77 诚实 SKIP。公开快照仓刻意不带 registry.tsv ⇒ 这里只有
         # "缺 SSOT" 一条 SKIP，CI 必须把它当「跳过」而不是失败（此前 exit 77 让快照仓 CI 长期红）。

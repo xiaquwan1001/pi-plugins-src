@@ -11,3 +11,6 @@ pi-budget
 
 # archive 里两个退役仓自带 .git（历史留在原地；不嵌 gitlink）
 /archive/pi-sessions-index-retired-20261206/
+
+# 本机私有规则字面量（规则真源 scripts/private-patterns.mjs 的本地叠加层；提交会泄进公开快照）
+scripts/private-patterns.local.mjs

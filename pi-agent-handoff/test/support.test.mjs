@@ -186,7 +186,7 @@ test("the checkout pinned in settings.json packages is the install that gets pro
 		// A checkout whose directory name says nothing: the manifest name is what identifies it.
 		writeFileSync(
 			join(f.agentDir, "settings.json"),
-			JSON.stringify({ packages: ["../../pi-plugins/pi-auto", f.pkg] }),
+			JSON.stringify({ packages: ["./pi-auto", f.pkg] }),
 		);
 		const support = detectSubagentsSupport({ agentDir: f.agentDir });
 		assert.equal(support.found, true, "the source install is found without any packageJsonPath seam");

@@ -26,7 +26,7 @@ export function expandHomeTilde(p) {
 
 /**
  * 信箱根 —— 唯一的解析口径（契约 D1）：
- *   `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`
+ *   `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`
  * 两个旧名只作**只读别名**（写方历史上各设一个，读方不认它们 ⇒「发了没反应」）。
  * 默认**不跟** `PI_CODING_AGENT_DIR`：保持现状，不迁移任何已有数据。
  * `~` 前缀两侧都展开，否则同一个变量两边落点不同。

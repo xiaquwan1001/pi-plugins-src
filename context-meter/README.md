@@ -8,7 +8,7 @@
 
 ## 为什么
 
-模型会凭感觉报告「我上下文快满了 / 只剩 1%」——本机实测出现过**自称超支、实际只用了 10%**（另有多例自称 1%、实际 17–27%）。写进 prompt 的阈值会被复述成焦虑性结论，进而让 agent 无谓缩减工作范围。所以这里的口径是：
+模型会凭感觉报告「我上下文快满了 / 只剩 1%」——实测样本里出现过**自称超支、实际只用了一成**（也有自称 1%、实际两三成的例子）。写进 prompt 的阈值会被复述成焦虑性结论，进而让 agent 无谓缩减工作范围。所以这里的口径是：
 
 - **prompt 里不写数字**（全局 `AGENTS.md` 只留一句「要数字就调 `context_usage`」）；
 - 数字只从 `ctx.getContextUsage()` 现取（与 footer 同一个来源：最近一次 assistant usage + 尾部消息估算）；
@@ -16,7 +16,7 @@
 
 ## 只测不催：催办归 `pi-auto`
 
-2026-12-08 审计 §1.3：本包曾经在 40/60/80% 各自动注入一条提示，而 `pi-auto` 在同一条交接线（默认 35%）
+本包曾经在 40/60/80% 各自动注入一条提示，而 `pi-auto` 在同一条交接线（默认 35%）
 递唯一一条可操作提醒。无人值守会话会**同时**收到两套阈值、两套口径 —— 模型读到互相矛盾的建议。
 
 现在分工是：
@@ -33,7 +33,7 @@
 
 ```bash
 pi install npm:pi-context-readout
-# 或让 ~/.pi/agent/settings.json 的 packages 指向本目录（绝对路径）
+# 或让 <agent dir>/settings.json 的 packages 指向本目录（绝对路径）
 ```
 
 包名说明：`pi-context-meter` / `pi-context-usage` 已被别人占用在 npm 上，故取名 `readout`。
@@ -82,6 +82,6 @@ PI_CONTEXT_METER_THRESHOLDS=1 pi -p --no-session "/context" >/dev/null
 
 ## 已知限制
 
-- **窗口大小跟随 provider 配置**（`~/.pi/agent/models.json` 里 provider 声明的 `model.contextWindow`；本机池 dsf/dsf2/glm 声明 1,000,000、qwen 262,144）。插件**不持有任何窗口常量**：先用 `getContextUsage().contextWindow`，缺失/为 0 时退回 `ctx.model.contextWindow`。所以校准窗口只改 provider 那一处（改完 `/reload`），插件自动跟随；声明比上游实际宽松时它会跟着宽松，真实判据是上游返回 `ContextWindowExceededError`。
+- **窗口大小跟随 provider 配置**（`<agent dir>/models.json` 里 provider 声明的 `model.contextWindow`；不同模型/套餐差别很大，`262,144` 与 `1,000,000` 两档都常见）。插件**不持有任何窗口常量**：先用 `getContextUsage().contextWindow`，缺失/为 0 时退回 `ctx.model.contextWindow`。所以校准窗口只改 provider 那一处（改完 `/reload`），插件自动跟随；声明比上游实际宽松时它会跟着宽松，真实判据是上游返回 `ContextWindowExceededError`。
 - 尾部估算（`trailingTokens` / `getContextUsage()` 的估算）是 pi 实现的，插件只转发；`tokens` 为 null 的窗口期只报未知。
 - 底栏段只在 `session_start`、`agent_end`、工具/命令调用时重画：管线外的盘上变化（别的进程写会话文件）不会实时反映。

@@ -15,6 +15,9 @@ export const CONTRACT_VERSION: number;
 /** 原子写一份 JSON：`<file>.tmp.<pid>.<rand>` → `rename` → fsync 目录。 */
 export function atomicWriteJson(file: string, value: unknown, options?: { mode?: number }): void;
 
+/** 投递件幂等键 `id` 的长度上限（读方按同一口径判）。 */
+export const MESSAGE_ID_MAX: number;
+
 /** 写本进程/别人的名册条目；返回落盘路径。 */
 export function writePresenceFile(pid: number, payload: Record<string, unknown>, root?: string): string;
 
@@ -29,6 +32,12 @@ export type OutboxMessage = {
 	deliverAs?: "steer" | "followUp" | null;
 	/** 发送方限定有效期（ISO-8601）；不给就不写字段（读方视为不过期）。 */
 	expiresAt?: string | null;
+	/**
+	 * 可选幂等键（≤128 字符）：读方把已投过的 `id` 记进 `<root>/state/delivered-ids.json`（24h / 环形 1000 条），
+	 * 再见到同 `id` 的件直接扣下并记 `logs/dropped.log`（`reason: "duplicate-id"`）。
+	 * 不给就不生成、也不去重（老写方零回归）；超过 128/非字符串当没写。
+	 */
+	id?: string | null;
 	/** 附件路径引用（`contract.md` §2）：只写路径，不传二进制；不给/空数组就不写字段。 */
 	attachments?: Array<{ path: string; mimeType?: string | null; name?: string | null }> | null;
 	/** 时间基准（毫秒），默认 now；文件名前缀与 `ts` 都用它。 */

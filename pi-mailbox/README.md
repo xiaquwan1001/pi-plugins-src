@@ -14,25 +14,28 @@
 ## 机制
 
 ```
-名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / heartbeatAt
+名册：<agent dir>/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / heartbeatAt
                  ▲ 每 15s 刷新，退出即删；死 pid 的残留文件由名册卫生清掉（60s 节流）
-投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, expiresAt?, deliverAs? }
-                 │ 每 4s 扫描 → 先改名认领（.delivering）再注入，失败放回，不重复投递
-                 │ 认领后进程被杀：超 10 分钟（DELIVERING_STALE_MS）由卫生放回，并记 logs/requeued.log
+投递：<agent dir>/mailbox/inbox/<pid>/*.json      { text, from, ts, id?, expiresAt?, deliverAs? }
+                 │ 每 4s 扫描 → 先改名认领（x.json.<pid>.delivering）再注入，失败放回，不重复投递
+                 │ 认领后进程被杀（认领 pid 已死）由卫生放回；活着的慢投递只在超 3× stale 时放回
+                 │ 幂等键 id / pi-auto dedupeKey 命中 state/delivered-ids.json ⇒ 扣下，不投第二遍
                  ▼
             该会话上下文（steer：下一个窗口；跟 followUp 才等收尾）
 ```
 
 - **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` /
-  `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。
+  `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`。默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。
   字段表、3 个写方清单、时间戳口径见 [`contract.md`](contract.md)（`contractVersion: 1`）。
 pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUserMessage`）；下文 `from: "pi-auto"` 的
 合并/去重/换会话扣件语义只对旧版 pi-auto（≤1.x）生效，读侧代码保留兼容。
 - 只在**有 UI** 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
 - 子代理进程默认不加载 ambient 扩展，因此天然收不到外部消息。
-- 自动化托管会话（tmux 里的 `boot-*`）照样留名册（`boot: true`），但发送方默认跳过（它们走 `nudge.sh`，避免重复投递）。
-- 任何异常都吞掉并写 `~/.pi/agent/mailbox/logs/{error,expired,teardown,delivered,requeued}.log`：绝不因为信箱坏了影响会话本身。
-  `requeued.log` 每次「超时放回」一行（`file` / `claimedPid` / `ageMs` / `staleMs`），否则消息默默晚投十分钟查不出来。
+- 自动化托管会话（tmux 里的 `boot-*`）照样留名册（`boot: true`），但发送方默认跳过（它们走启动器自己的通道，避免重复投递）。
+- 任何异常都吞掉并写 `<agent dir>/mailbox/logs/{error,expired,teardown,delivered,dropped,requeued}.log`：绝不因为信箱坏了影响会话本身。
+  `delivered.log` 每行带 `file`（消费了哪个 inbox 文件）/ `claimedPid`（谁认领的）/ `sha12`（正文指纹）——
+  同一段内容投两遍时，一眼能分出「同一文件重投」还是「两份文件各投一次」（字段表见 `contract.md` §6）。
+  `requeued.log` 每次「放回」一行（`file` / `claimedPid` / `ageMs` / `staleMs` / `dead`），否则消息默默晚投查不出来。
 
 ## 同批合并：一次只起一轮（0.2.0 起；**legacy-only**）
 
@@ -95,12 +98,20 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 
 ```bash
 mailbox-send --list                 # 谁在线、忙闲、cwd、是否自动化托管
-mailbox-send --all "消息…"           # 所有在线的手开会话（默认跳过自动化托管会话）
+mailbox-send --all "消息…"           # 所有在线的手开会话（默认跳过自动化托管会话；按 pid 去重，一个会话只写一份）
 mailbox-send -C ~/some/repo "消息"    # cwd 等于/位于该目录下的会话
 mailbox-send --pid 12345 "消息"       # 指定进程
+mailbox-send --id req-42 "消息…"      # 幂等键：同一个 id 重复投递（重试/双击）读方只投一次
 mailbox-send --follow-up "消息…"      # 等这一轮收尾再插（默认下一个窗口就插）
 mailbox-send -n …                   # 干跑，只打印会投给谁
 ```
+
+每投成一条在 stdout 打一行回执，带 `file=<落盘路径>` 与 `id=`（给了 `--id` 时）—— 调用方可以拿它对账/重放，
+而不是只看「有没有报错」。
+
+**同一段内容投两遍**的三条路径（写方重试/双写、同一条逻辑消息落在两次 4s 轮询之间、崩溃后放回重投）由读方的
+幂等台账兜住：写方只要带 `id`（`writeMessage({ id })` / `mailbox-send --id`）就不会重复注入；不带 `id` 的老写方
+维持原行为（不去重、零回归）。
 
 也可以自己写文件（协议就是这个目录约定），例如微信网关的 `src/mailbox.ts`：
 `inbox/<pid>/<ts>-<seq>-<rand>.json` —— 文件名即投递顺序（插件按文件名排序投放）。
@@ -110,7 +121,7 @@ mailbox-send -n …                   # 干跑，只打印会投给谁
 ```bash
 pi install npm:pi-mailbox
 # 或本机开发：软链进扩展目录
-ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
+ln -s /path/to/pi-plugins/pi-mailbox <agent dir>/extensions/pi-mailbox
 ```
 
 ## 边界
@@ -126,7 +137,8 @@ npm test   # node --test 'test/*.test.mjs'
 
 覆盖：rpc 会话必须进名册、无 UI 会话不进名册、旧 ctx 失效不刷错误日志、过期件不注入且留痕、
 投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、同批合并与去重、
-`send` 返回 promise 时 reject 不丢件。
+`send` 返回 promise 时 reject 不丢件、幂等键（`id` 同批/跨批、`dedupeKey` 跨批）、`delivered.log`/`requeued.log`
+新字段、`.delivering` 带认领 pid 时「活的慢投递不放回、死了立即放回」。
 
 ## 跨仓契约怎么跑（`bin/contract-check.mjs`）
 

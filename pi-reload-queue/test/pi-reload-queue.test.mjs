@@ -11,7 +11,7 @@ import { SHORTCUT } from "../src/queue.ts";
 
 /**
  * 丟弃事件的审计会写 `<agent dir>/state/reload-queue/audit.log`：必须写进临时目录，
- * 否则每一条跑 `session_start` 的用例都会往开发者真实的 `~/.pi/agent` 里落一行。
+ * 否则每一条跑 `session_start` 的用例都会往开发者真实的 `<agent dir>/` 里落一行。
  */
 const AUDIT_AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-reload-queue-"));
 process.env.PI_CODING_AGENT_DIR = AUDIT_AGENT_DIR;

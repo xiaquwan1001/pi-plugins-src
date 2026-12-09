@@ -86,7 +86,7 @@ export function routeInbound(
 	const fromQuote = slugFromQuote(inbound.quotedText);
 	if (fromQuote) return { slug: fromQuote, reason: "quote", body: trimmed.trim() };
 	if (ctx.pendingSlug) return { slug: ctx.pendingSlug, reason: "pending", body: trimmed.trim() };
-	return { slug: ctx.hubSlug ?? "hub", reason: "hub", body: trimmed.trim() };
+	return { slug: ctx.hubSlug ?? "inbox", reason: "hub", body: trimmed.trim() };
 }
 
 /** 免打扰窗口（含跨零点）：urgent 永远放行，其它只排队。 */
