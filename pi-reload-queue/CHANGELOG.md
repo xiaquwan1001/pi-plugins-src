@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **丢弃排期不再静默（审计 §2.4）**：`session_start` / `session_shutdown` 把上一个扩展实例排的队归零时，
+  如果真有 pending，现在会 `notify(warning)`「上一个扩展实例的排期已丢弃（事件：原因），不会自动 reload；
+  要热更新请重新 `/reload-later`」，并往 `<agent dir>/state/reload-queue/audit.log` 追加一行 JSON
+  （`kind` 固定字符串 **`pending-dropped`**，带 `event` / `reason`）。**只有真丢了才提示**（空队列不弹）。
+  空队列/正常兑现路径的行为不变。补用例 1 条（空队列不提示 + 丢弃时 warning 文案 + 审计行形状）（17 → 18）。
+
 - **修复 y700 的「`auto_switch on` + `reload_runtime` 之后不动」**：`reload_runtime` 的 description 与返回文本
   现在写明「本轮到到此结束（`terminate`）；重载后若 `auto_switch` 是 on，`pi-auto` 会在 `session_start`
   重新排 idle」——**默认 5 分钟后才轻推一次、当天有界，不是立刻续轮**（2026-12-08 复核 P2-a：旧文案把

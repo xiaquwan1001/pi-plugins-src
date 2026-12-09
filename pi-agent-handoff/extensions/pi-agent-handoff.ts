@@ -49,7 +49,7 @@ import { Type } from "typebox";
 
 import { appendHandoffAudit } from "../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../src/audit-log.ts";
-import { MAX_BRIEF_BYTES, buildKickoff, saveBrief as saveBriefTo } from "../src/brief.ts";
+import { MAX_BRIEF_BYTES, assertBriefLength, buildKickoff, saveBrief as saveBriefTo } from "../src/brief.ts";
 import {
 	inChildProcess,
 	isBootSession,
@@ -171,11 +171,8 @@ export default function (pi: ExtensionAPI) {
 			const goal = params.goal ? String(params.goal).trim() : undefined;
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
-			if (brief.length < config.minBriefChars) {
-				return fail(
-					`Brief is too short (< ${config.minBriefChars} chars) to be self-contained. Include background, paths, to-dos and acceptance checks.`,
-				);
-			}
+			const tooShort = assertBriefLength(brief, config);
+			if (tooShort) return fail(tooShort);
 			if (Buffer.byteLength(brief, "utf8") > MAX_BRIEF_BYTES) {
 				return fail(`Brief is too large (> ${MAX_BRIEF_BYTES / 1024} KiB). Write the long part to a file and reference its path.`);
 			}
@@ -240,6 +237,12 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			const briefBytes = Buffer.byteLength(text, "utf8");
+			// 命令通道也得看 `minBriefChars`：否则手敲 `/handoff-new fix it` 就是一条「没 brief 的换手」。
+			const tooShort = assertBriefLength(text, readConfig());
+			if (tooShort) {
+				refuse("brief-too-short", tooShort, { briefBytes });
+				return;
+			}
 			log({ event: "dispatch", briefBytes });
 			if (briefBytes > MAX_BRIEF_BYTES) {
 				refuse(

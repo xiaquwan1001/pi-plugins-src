@@ -1,8 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-09
 
 ### 修复
+
+- **`inChildProcess()` 的 env 名单补齐为与 pi-auto 一致（6 个）**（审计 P2-5 耦合）：补
+  `PI_SUBAGENT_PARENT_SESSION`、`PI_ASYNC_NATIVE_RUNNER`，与 `pi-auto/src/kit/paths.ts` 的同名函数逐字一致
+  （`gate.sh` 做两处名单的文本对拍）。**这是有意的行为修正**：pi-subagents 的 async runner 与带父会话标记的
+  子进程里，以前仍会注册 `session_handoff` / `/handoff-new`，等于把「子 agent 也能换掉父会话」这种做不到的
+  操作摆给模型；现在这两类进程里什么都不注册。补用例 1 条（两个新标记各断言注册面为空 + 普通会话照常注册）。
+
+- **`/handoff-new` 也要过 `minBriefChars`**（审计 P2-6）：长度校验抽成 `extensions/pi-agent-handoff.ts` 里的
+  单一函数 `assertBriefLength(brief, config)`，工具 `session_handoff` 与 `/handoff-new` 命令通道都调它
+  （同一句话、同一门槛）。此前只有工具路径查长度，手敲 `/handoff-new fix it` 能直接换手，把一次「没有 brief
+  的交接」留给新会话。命令通道现在**明确拒收**（`notify(error)` + 审计 `refuse`/`reason:"brief-too-short"`），
+  不静默通过。补用例 1 条（两条路径的拒收文案逐字相同 + 审计落盘）。
 
 - **`/handoff-new` 的两处等待加上界**（审计 P1-3）：`ctx.waitForIdle()` 与 `ctx.newSession()` 各自包一层
   `withTimeout`（新 `src/wait.ts`，`PI_AGENT_HANDOFF_WAIT_MS` 默认 **90 000 ms**；空串/非法/≤0 回落默认值——

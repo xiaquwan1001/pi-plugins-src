@@ -4,6 +4,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { mergeBatch } from "pi-plugin-kit";
+
 import { collectInboxGarbage, isHandoffFromBeforeReplacement, maybeCollectPresenceGarbage } from "./gc.ts";
 import { logLine } from "./log.mjs";
 
@@ -91,71 +93,43 @@ export function isExpired(message: InboxMessage, now: number = Date.now()): bool
  * 2026-12-05 事故：一轮忙完后信箱里躺着 6 条 pi-auto 计时器消息（dueAt 挤在 15 分钟内），
  * 于是同一件事被叫 4 次、每次都从头核一遍状态。消息本身没写错，错在一次投递拆成 N 轮。
  * 这里把「同一来源（pi-auto）同批到达」的合成一条；其他来源（微信网关等）一律原样单发。
+ *
+ * 合并/去重/整批时机三条规则本身在 `pi-plugin-kit` 的 `mergeBatch()`（S1 单点化：pi-auto 的
+ * `mergeWakes()` 走同一个函数）；本函数只负责把信箱的字段口径喂进去、把结果翻译成投递计划。
  */
 export function planDelivery(
 	items: InboxItem[],
 	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): DeliveryPlan {
-	const dropped: DeliveryPlan["dropped"] = [];
-	const live: InboxItem[] = [];
-	// dedupeKey：同 key 只留最新（ts 越大越新；ts 相同看文件名，pi-auto 用毫秒前缀命名）
-	const newest = new Map<string, InboxItem>();
-	for (const it of items) {
-		const key = String(it.message.dedupeKey ?? "");
-		if (!key || it.message.from !== "pi-auto") {
-			live.push(it);
-			continue;
-		}
-		const prev = newest.get(key);
-		if (!prev) {
-			newest.set(key, it);
-			live.push(it);
-			continue;
-		}
-		// x 是否比 y 新：先看 ts，再退回文件名（pi-auto 用毫秒前缀命名，字典序=时间序）
-		const isNewerThan = (x: InboxItem, y: InboxItem) => {
-			const tx = Date.parse(String(x.message.ts ?? ""));
-			const ty = Date.parse(String(y.message.ts ?? ""));
-			if (Number.isFinite(tx) && Number.isFinite(ty) && tx !== ty) return tx > ty;
-			return x.file > y.file;
-		};
-		if (isNewerThan(it, prev)) {
-			newest.set(key, it);
-			const idx = live.indexOf(prev);
-			if (idx >= 0) live.splice(idx, 1);
-			live.push(it);
-			dropped.push({ file: prev.file, reason: `dedupe:${key}` });
-		} else {
-			dropped.push({ file: it.file, reason: `dedupe:${key}` });
-		}
-	}
-	const auto = live.filter((it) => it.message.from === "pi-auto");
+	// dedupeKey：同 key 只留最新（ts 越大越新；ts 相同看文件名 —— pi-auto 用毫秒前缀命名，字典序=时间序）。
 	// 整批时机取**保守**口径（2026-12-07）：只要有一条解析为 followUp，整批 followUp；全 steer 才 steer。
-	// 为什么保守：pi-auto 里写 followUp 的只有 handoff（pi-auto/src/session/handoff.ts:128）——
-	// 「等这一轮干完再交接」；同批晚到的 timer/bg/idle 是 steer（下一个窗口就插）。若按「最后一条」
-	// 定时机，一条晚到的 timer 就会把「等本轮收尾」抬成「插进当前轮」，让 agent 半途扔下手上的活
-	// 去写 brief。反过来把 steer 抬成 followUp 只是晚一个窗口，不误事，所以取并集而不是最新。
-	const batchDeliverAs: DeliverAs = auto.some((it) => resolveDeliverAs(it.message, env) === "followUp")
-		? "followUp"
-		: "steer";
-	const merged: DeliveryPlan["merged"] =
-		auto.length >= 2
-			? {
-					text:
-						`【pi-auto 汇总 ${auto.length} 条】同一批到达（多半是同一轮里排的几个到点唤起），按顺序处理：\n` +
-						auto.map((it, i) => `${i + 1}) ${String(it.message.text ?? "").trim()}`).join("\n"),
-					files: auto.map((it) => it.file),
-					deliverAs: batchDeliverAs,
-					// 合并不会丢附件：逐条按原顺序拼接，各自仍走同一道白名单校验（见 src/attachments.ts）
-					attachments: auto.flatMap((it) => (Array.isArray(it.message.attachments) ? it.message.attachments : [])),
-			  }
-			: null;
-	const mergedFiles = new Set(merged?.files ?? []);
+	// 为什么保守：pi-auto 里写 followUp 的只有 handoff——「等这一轮干完再交接」；同批晚到的 timer/bg/idle
+	// 是 steer（下一个窗口就插）。若按「最后一条」定时机，一条晚到的 timer 就会把「等本轮收尾」抬成
+	// 「插进当前轮」，让 agent 半途扔下手上的活去写 brief。反过来把 steer 抬成 followUp 只是晚一个窗口，不误事。
+	const plan = mergeBatch(items, {
+		isSource: (it) => it.message.from === "pi-auto",
+		keyOf: (it) => it.message.dedupeKey,
+		tsOf: (it) => it.message.ts,
+		textOf: (it) => it.message.text,
+		orderOf: (it) => it.file,
+		deliverAsOf: (it) => resolveDeliverAs(it.message, env),
+	});
+	const merged: DeliveryPlan["merged"] = plan.merged
+		? {
+				text: plan.merged.text,
+				files: plan.merged.items.map((it) => it.file),
+				deliverAs: plan.merged.deliverAs,
+				// 合并不会丢附件：逐条按原顺序拼接，各自仍走同一道白名单校验（见 src/attachments.ts）
+				attachments: plan.merged.items.flatMap((it) =>
+					Array.isArray(it.message.attachments) ? it.message.attachments : [],
+				),
+		  }
+		: null;
 	return {
 		// 非 pi-auto 的（微信网关/手工 nudge）顺序不变；被合并的 pi-auto 件不再单发
-		singles: live.filter((it) => !mergedFiles.has(it.file)),
+		singles: plan.singles,
 		merged,
-		dropped,
+		dropped: plan.dropped.map((drop) => ({ file: drop.item.file, reason: drop.reason })),
 	};
 }
 

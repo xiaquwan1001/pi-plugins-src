@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { autoRoot, pidAlive, writeJsonAtomic } from "../../kit/paths.ts";
+import { audit, autoRoot, pidAlive, writeJsonAtomic } from "../../kit/paths.ts";
 
 /** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
 export const MAX_TIMER_MS = 7 * 86_400_000;
@@ -43,14 +43,44 @@ export function timersPath(pid: number = process.pid): string {
 	return path.join(timersRoot(), `${pid}.json`);
 }
 
-export function readTimers(pid: number = process.pid): TimerEntry[] {
+/**
+ * 坏件处理：把解析不了的列表挪到 `<pid>.json.bad` 并落一条审计，再按「没有计时器」返回。
+ *
+ * 为什么不再静默 `[]`：静默等于「这轮的唤醒凭空消失」，事后只有「会话没被叫起来」这一个现象可查；
+ * 挪走原件（而不是原地留着）是为了让下一次写盘恢复干净状态 —— 留原地会让每次 `readTimers()` 都重复告警。
+ */
+function salvageCorruptTimers(file: string, reason: string): void {
+	const backup = `${file}.bad`;
+	let moved = false;
 	try {
-		const raw = JSON.parse(fs.readFileSync(timersPath(pid), "utf8"));
-		if (!Array.isArray(raw)) return [];
-		return raw.filter((t) => t && typeof t.dueAt === "number" && typeof t.id === "string") as TimerEntry[];
+		fs.renameSync(file, backup);
+		moved = true;
 	} catch {
+		/* 挪不动（权限/只读）就只告警：调用方照样拿到空列表 */
+	}
+	audit({ kind: "timers-corrupt", pid: process.pid, file, backup, moved, reason });
+}
+
+export function readTimers(pid: number = process.pid): TimerEntry[] {
+	const file = timersPath(pid);
+	let text: string;
+	try {
+		text = fs.readFileSync(file, "utf8");
+	} catch {
+		return []; // 没有这份文件 = 本会话没排过计时器（正常路径，不告警）
+	}
+	let raw: unknown;
+	try {
+		raw = JSON.parse(text);
+	} catch (error) {
+		salvageCorruptTimers(file, String(error).slice(0, 200));
 		return [];
 	}
+	if (!Array.isArray(raw)) {
+		salvageCorruptTimers(file, `not-array:${typeof raw}`);
+		return [];
+	}
+	return raw.filter((t) => t && typeof t.dueAt === "number" && typeof t.id === "string") as TimerEntry[];
 }
 
 export function writeTimers(list: TimerEntry[], pid: number = process.pid): void {

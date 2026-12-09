@@ -93,7 +93,8 @@ export function createTimerUnit(
 
 	const dropWaiting = (cwd: string): number => {
 		const before = readTimers();
-		const keep = before.filter((t) => t.cwd && t.cwd !== cwd);
+		// 只撤这个 cwd 的：没有 cwd 的条目（TUI `/timer` 排的，不绑定工作目录）属于会话本身，收工不能连带撤掉。
+		const keep = before.filter((t) => t.cwd !== cwd);
 		if (keep.length === before.length) return 0;
 		for (const t of before) {
 			if (keep.includes(t)) continue;

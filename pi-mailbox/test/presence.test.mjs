@@ -209,6 +209,40 @@ test("认领后进程被杀：过期 .delivering 放回重投，证据文件与�
 	rmSync(root, { recursive: true, force: true });
 });
 
+test("放回可观测：超时 .delivering 放回时记 logs/requeued.log（文件名 + 原认领 pid）", () => {
+	// 审阅口径（2026-12-09 P2）：「放回」本身没有别的观测通道 —— 不记日志就查不出「这条为什么晚投了十分钟」。
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-requeue-"));
+	const prevRoot = process.env.PI_MAILBOX_DIR;
+	process.env.PI_MAILBOX_DIR = root; // logLine() 的默认根现取 mailboxRoot()（logsDir()），所以这里能换根
+	try {
+		const claimedPid = 424242;
+		const dir = join(root, "inbox", String(claimedPid));
+		fs.mkdirSync(dir, { recursive: true });
+		const stale = join(dir, "1700000000000-m.json.delivering");
+		const fresh = join(dir, "1700000000001-n.json.delivering");
+		fs.writeFileSync(stale, JSON.stringify({ text: "被杀前的件", from: "wechat:x" }));
+		fs.writeFileSync(fresh, JSON.stringify({ text: "正在投", from: "wechat:x" }));
+		const old = (Date.now() - 3600_000) / 1000;
+		fs.utimesSync(stale, old, old);
+
+		const r = collectInboxGarbage(join(root, "inbox"), Date.now(), () => true);
+		assert.equal(r.requeued, 1);
+		const logged = readFileSync(join(root, "logs", "requeued.log"), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		assert.equal(logged.length, 1, "新鲜的认领不放回、也就不该有日志");
+		assert.equal(logged[0].file, "1700000000000-m.json.delivering", "记原文件名（含 .delivering）");
+		assert.equal(logged[0].claimedPid, claimedPid, "原认领 pid = inbox 目录名");
+		assert.ok(logged[0].ageMs >= 3600_000 - 5_000, `ageMs 是躺了多久，实际 ${logged[0].ageMs}`);
+		assert.equal(logged[0].staleMs, 10 * 60_000, "阈值口径写进日志，改阈值时要能对账");
+	} finally {
+		if (prevRoot === undefined) delete process.env.PI_MAILBOX_DIR;
+		else process.env.PI_MAILBOX_DIR = prevRoot;
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 // ---------------------------------------------------------------- 投递计划（planDelivery）
 // 2026-12-05：一轮忙完信箱里躺着 6 条 pi-auto 计时器消息 ⇒ 同一件事被叫 4 次。
 // 规则：同批到达的 pi-auto 消息合成一条；其他来源原样单发；同 dedupeKey 只留最新。

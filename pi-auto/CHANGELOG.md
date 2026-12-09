@@ -1,6 +1,25 @@
 # CHANGELOG
 
-## Unreleased
+## 2.0.0 — 2026-12-09（首发）
+
+- **配合审计 P2 收口（w1，2026-12-09）**：① `pendingHandoff` 悬挂兜底 —— 新增 `PI_AUTO_HANDOFF_PENDING_MS`
+  （默认 60 000，空串/非法/<=0 回落默认）：pending 置位后超时 ⇒ 审计 `handoff-pending-lost` + 清 pending +
+  若 `keepAlive` 仍真则 `touch(idle-wait)` + `armIdle`（此前 host 只走 beforeSettle 时 pending 永挂、
+  `clearIdle()` 后零排程）；② `watchHandoff` 的裸 `setInterval` 改走 `kit/schedule.every()/cancel()`（unref 语义不变），
+  交接审计日志路径不再硬编码 HOME，改 `path.join(agentDir(), "state", "agent-handoff", "audit.log")`
+  （`PI_CODING_AGENT_DIR` 生效，用户可见文案与代码同一来源）；③ `readTimers()` 的坏 JSON 不再静默 `[]`：
+  挪成 `<pid>.json.bad` + 审计 `timers-corrupt`（挪走而非原地留，避免每次读重复告警）；④ boot 新增
+  `BOOT_INBOX_STALE_MS = 24h` 年龄闸：认领前 stat INBOX `mtimeMs`，超龄 ⇒ 归档进 `boot-consumed/` +
+  `skip("inbox-stale")`；inject 回的 rename 回滚块**删除**（生产装配的 `inject` 是 waker 入队、拿不到投递结果，
+  回滚在生产不可达；认领件留状态根可人工找回，口径「宁可少发不可重发」）；⑤ `policy/reminder.ts` 删掉
+  `reminders` 注册表 / `evaluateReminders` / `ReminderDriver`（`evaluateNight` / `evaluateHandoff` /
+  `reminderInput` 保留，两个 driver 调用点各自直接调）；⑥ `bootConsumedRoot` 的 slug 加 8 位短哈希
+  （`/work/proj` 与 `/work_proj` 不再共用认领目录，确定性且仍可读）；⑦ `dropWaiting(cwd)` 只撤
+  `cwd === 传入值` 的计时器 —— 无 cwd 的 TUI `/timer` 不再被 `auto_switch off` 连带撤。
+  新增 8 条用例（含 keepAlive=false / 1h 新 INBOX / 非法 env 三条阴性对照），全包 85 → 93。
+
+- **配合审计 P2 收口（w2 连带，2026-12-09）**：`kit/wake.ts` 的 `mergeWakes()` 改调 `pi-plugin-kit` 的
+  `mergeBatch()`（与 pi-mailbox 同一份批合并规则，消掉「两份活实现 + 零对拍」）；行为由既有用例守，语义不变。
 
 - **配合审计 P1 修复（w1，2026-12-09）**：① 换手确认窗默认 3s → **15s**（必须大于第三方 session-switch 的
   `promptTimeoutMs=5000`，`PI_AUTO_HANDOFF_CONFIRM_MS` 仍可覆盖）；② aborted 撤回交棒后若 `keepAlive=true`
@@ -94,7 +113,7 @@
   `./contract` → `src/contract.ts`）。
 - 测试 40 → 42：bg 孤儿条目/目录清理、audit.log 轮转（含「没超阈值不轮转」阴性对照）。
 
-## 2.0.0 — 2026-12-07
+### 2.0.0 重写基线（2026-12-07 定稿，与本次同批首发）
 
 **单元化 + 自唤醒改走 pi API（不再写文件信箱）。** src 2903 → 约 2000 行，入口 2 → 1，死码/重复段清掉。
 

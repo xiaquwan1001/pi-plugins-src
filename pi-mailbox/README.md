@@ -18,6 +18,7 @@
                  ▲ 每 15s 刷新，退出即删；死 pid 的残留文件由名册卫生清掉（60s 节流）
 投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, expiresAt?, deliverAs? }
                  │ 每 4s 扫描 → 先改名认领（.delivering）再注入，失败放回，不重复投递
+                 │ 认领后进程被杀：超 10 分钟（DELIVERING_STALE_MS）由卫生放回，并记 logs/requeued.log
                  ▼
             该会话上下文（steer：下一个窗口；跟 followUp 才等收尾）
 ```
@@ -30,9 +31,15 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 - 只在**有 UI** 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
 - 子代理进程默认不加载 ambient 扩展，因此天然收不到外部消息。
 - 自动化托管会话（tmux 里的 `boot-*`）照样留名册（`boot: true`），但发送方默认跳过（它们走 `nudge.sh`，避免重复投递）。
-- 任何异常都吞掉并写 `~/.pi/agent/mailbox/logs/{error,expired,teardown,delivered}.log`：绝不因为信箱坏了影响会话本身。
+- 任何异常都吞掉并写 `~/.pi/agent/mailbox/logs/{error,expired,teardown,delivered,requeued}.log`：绝不因为信箱坏了影响会话本身。
+  `requeued.log` 每次「超时放回」一行（`file` / `claimedPid` / `ageMs` / `staleMs`），否则消息默默晚投十分钟查不出来。
 
-## 同批合并：一次只起一轮（0.2.0 起）
+## 同批合并：一次只起一轮（0.2.0 起；**legacy-only**）
+
+> **legacy-only（2026-12-07 起）**：这条分支只认 `from: "pi-auto"`，而 pi-auto 2.0 已经**不写信箱**（自唤醒走
+> `pi.sendUserMessage`）—— 现役来源（`mailbox-send` / 微信网关 / 外部脚本）**一条都不合并、不参与去重**。
+> 读侧代码为旧版 pi-auto（≤1.x）会话保留，语义不再演进；合并/去重/整批时机三条规则本身已单点化到
+> `pi-plugin-kit` 的 `mergeBatch()`（pi-auto 2.0 的进程内唤醒走同一个函数）。
 
 同一批扫描到的 **`from: "pi-auto"`** 消息（计时器/轻推/交接）合并成一条注入：
 
@@ -56,7 +63,11 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 一样注入。微信网关据此给入站消息写 12 小时有效期（`PI_WECHAT_INBOX_TTL_MS`，`0` = 不过期）。
 不带 `expiresAt` 的消息（如 `mailbox-send` 手工投递）照旧投递。
 
-## 换会话时扣下旧交接件（`/new`、`fork`）
+## 换会话时扣下旧交接件（`/new`、`fork`；**legacy-only**）
+
+> **legacy-only（2026-12-07 起）**：`src/gc.ts` 的 `dropStaleHandoffs()` / `isHandoffFromBeforeReplacement()`
+> 只对 `from: "pi-auto"` + `kind: "handoff"` 生效 —— pi-auto 2.0 不再写信箱，这两道守卫现在对**现役写方
+> 永远不命中**（它们的 `from` 不是 `pi-auto`，一条都不会被误扣）。代码保留给旧版（≤1.x）共存期会话。
 
 信箱按 `inbox/<pid>/` 分箱，而 `session_start` 的 `reason` 为 `new` / `fork` 时是**同进程换实例**（pid 不变），
 上一会话排的那条 `from: "pi-auto"` + `kind: "handoff"`（「本会话别再开新活、去写 brief」）会投给新会话，

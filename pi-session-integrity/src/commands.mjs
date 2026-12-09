@@ -2,10 +2,33 @@
  * 6 条命令 + `forkEscape`（原 `extensions/session-guard.ts:588-800`）。
  *
  * 只做「怎么说给人听」：检测/登记/扫描全在 `guard`（`src/guard.mjs`）与 `core`；
- * 两者都由装配层注入 —— 本模块不 import 宿主、不 import core、不读 env。
+ * 两者都由装配层注入 —— 本模块不 import 宿主、不 import core。唯一的 env 读是让位等待的上界
+ * （`PI_SESSION_INTEGRITY_WAIT_MS`）：它是命令自己的「等多久就不等了」，不读就无法在测试里把它缩短。
  * 命令名与别名是**对外契约**（`test/commands.test.mjs` 逐条锁死），改名等于换接口。
  */
 import { fmtBytes, notify } from "./guard.mjs";
+
+/** `ctx.waitForIdle()` 的默认上界：一轮长回答总有个头，等 90 s 还不 idle 就不值得再让路了。 */
+const DEFAULT_WAIT_MS = 90_000;
+
+/** env 覆盖；空串/非法/<=0 一律回落默认（配错不能变成「永不等」或「一点不等」）。 */
+export function waitTimeoutMs(env = process.env) {
+  const raw = Number((env.PI_SESSION_INTEGRITY_WAIT_MS ?? "").trim());
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WAIT_MS;
+}
+
+/** `waitForIdle()` 有界化：返回 `true` = idle，`false` = 超时。`waitForIdle` 自己抛错照旧向上抛。 */
+async function waitForIdleBounded(ctx, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([Promise.resolve(ctx.waitForIdle()).then(() => true), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function registerCommands(pi, { core, guard }) {
   const { scanMs, scanMb, beatMs } = guard.config;
@@ -67,7 +90,16 @@ export function registerCommands(pi, { core, guard }) {
     }
     const leaf = ctx.sessionManager.getLeafId();
     if (!leaf) return notify(ctx, "🛟 这个会话还没有可 fork 的条目（空会话）。", "info");
-    await ctx.waitForIdle();
+    // 让位前必须等到 idle，但 `waitForIdle()` 本身没有上界：宿主不发 settled 就永久挂住，命令看上去
+    // 「没反应」也不落任何提醒。超时只放弃**本次**让位（不 fork、不 throw、不动会话文件）。
+    const waitMs = waitTimeoutMs();
+    if (!(await waitForIdleBounded(ctx, waitMs))) {
+      return notify(
+        ctx,
+        `🛟 等了 ${waitMs}ms 还没 idle（还有一轮在跑？），本次不让位：没有 fork、会话文件没动。等这一轮结束再 /session-integrity-fork。`,
+        "warning",
+      );
+    }
     const legacyWho = detection.legacy?.active ? "还有一个仍在跑 0.3.0 的 pi 进程" : "";
     const who = [detection.risk ? core.describeOthers(detection.others) : "", legacyWho].filter(Boolean).join("；") || "（--force）";
     notify(ctx, `🛟 让位：fork 到新会话文件继续，当前文件留给 ${who}。`, "info");

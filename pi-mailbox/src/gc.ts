@@ -43,6 +43,8 @@ function mtimeOf(target: string): number {
 /**
  * 收件箱卫生：放回超时未投的 `.delivering`，清理过期证据文件与死 pid 目录。
  * `root` 是**收件箱根**（`<mailboxRoot>/inbox`，里面是 `<pid>/` 目录）。
+ * 每次放回都记一行 `logs/requeued.log`（`file` / `claimedPid` / `ageMs`）——“放回”没有其它观测通道，
+ * 否则消息默默晚投十分钟也查不出来。
  */
 export function collectInboxGarbage(
 	root: string = inboxRoot(),
@@ -66,15 +68,20 @@ export function collectInboxGarbage(
 			continue;
 		}
 		const pid = Number(name);
+		const claimedPid = Number.isInteger(pid) && pid > 0 ? pid : null;
 		let newest = mtimeOf(dir);
 		for (const entry of entries) {
 			const full = path.join(dir, entry);
 			newest = Math.max(newest, mtimeOf(full));
 			if (entry.endsWith(".json.delivering")) {
-				if (now - mtimeOf(full) < DELIVERING_STALE_MS) continue;
+				const ageMs = now - mtimeOf(full);
+				if (ageMs < DELIVERING_STALE_MS) continue;
 				try {
 					fs.renameSync(full, full.slice(0, -".delivering".length));
 					result.requeued += 1;
+					// 「放回」必须可观测（2026-12-09 审计 P2）：哪个件、原先是谁认领的（inbox 目录名 = 认领进程 pid）、
+					// 躺了多久。只记日志，阈值与放回语义不变。
+					logLine("requeued", { pid: process.pid, file: entry, claimedPid, ageMs, staleMs: DELIVERING_STALE_MS });
 				} catch {
 					/* 别的进程刚投掉 */
 				}

@@ -1,6 +1,13 @@
 # CHANGELOG
 
-## Unreleased
+## 0.5.1 — 2026-12-09
+
+- **`/session-integrity-fork` 的让位等待有上界（P2-4）**：`src/commands.mjs` 的 `ctx.waitForIdle()` 以前无超时，
+  宿主不发 settled 就一直挂着——命令看上去「没反应」，也不落任何提示。现在走 `Promise.race` 的有界等待
+  （新导出 `waitTimeoutMs()`，默认 **90 000 ms**，env `PI_SESSION_INTEGRITY_WAIT_MS` 覆盖；空串/非法/≤0 回落
+  默认——`Number("") === 0`）。超时只放弃**本次**让位：`notify(warning)` 说明等了多久，**不 fork、不 throw、
+  不动会话文件**。`waitForIdle()` 自己抛错仍照旧向上抛。补用例 3 条（永不 settle 的假 ctx + 外层
+  `Promise.race(2s)` 把「挂住」变成可断言失败 / 正常 idle 仍 fork 一次 / 上界解析默认与回落）（40 → 43）。
 
 - **丢主瞬间不再谎报 follower（P1-7）**：主人指针心跳过期被别的进程接手后，`refreshOwner` 返 null、
   `amOwner=false`，而此前同一拍 `claimNow` 会把自己改登记成 `mode:"follower"` —— 可本轮仍在写这份会话，

@@ -16,7 +16,7 @@ export interface HandoffAuditEvent {
 	/** 来源：`command`（`/handoff-new`，pi-auto 也走这条）| `tool`（`session_handoff` 自己派发的那次）。 */
 	via: "command" | "tool";
 	/**
-	 * `refuse` 的原因：`no-brief` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `switch-cancelled` /
+	 * `refuse` 的原因：`no-brief` / `brief-too-short` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `switch-cancelled` /
 	 * `timeout`（`waitForIdle`/`newSession` 超过 `PI_AGENT_HANDOFF_WAIT_MS`，见 `src/wait.ts`）/ `error`。
 	 */
 	reason?: string;

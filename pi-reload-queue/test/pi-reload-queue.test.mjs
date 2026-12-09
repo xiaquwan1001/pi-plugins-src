@@ -1,10 +1,23 @@
 // 装配层门禁：把扩展装到一份假 pi API 上，验证命令 / 快捷键 / 工具 / settled 的实际行为。
 // 不连真 pi（真进程的注册可见性在 docs/verification.md 里用 RPC 验）。
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import registerReloadQueue from "../extensions/pi-reload-queue.ts";
 import { SHORTCUT } from "../src/queue.ts";
+
+/**
+ * 丟弃事件的审计会写 `<agent dir>/state/reload-queue/audit.log`：必须写进临时目录，
+ * 否则每一条跑 `session_start` 的用例都会往开发者真实的 `~/.pi/agent` 里落一行。
+ */
+const AUDIT_AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-reload-queue-"));
+process.env.PI_CODING_AGENT_DIR = AUDIT_AGENT_DIR;
+process.on("exit", () => rmSync(AUDIT_AGENT_DIR, { recursive: true, force: true }));
+
+const auditPath = () => join(AUDIT_AGENT_DIR, "state", "reload-queue", "audit.log");
 
 const RELOAD_BUSY = new Error("Wait for the current response to finish before reloading.");
 const RELOAD_COMPACTING = new Error("Wait for compaction to finish before reloading.");
@@ -191,6 +204,29 @@ test("session_start 也归零（reload 后是新实例，别继承旧状态）",
 	await host.emit("session_start", { type: "session_start", reason: "reload" }, { idle: true });
 	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
 	assert.deepEqual(host.sent, []);
+});
+
+test("丢弃排期不再静默：notify(warning) + 审计 kind=pending-dropped（只真丢才提示）", async () => {
+	const host = createHost();
+	const before = host.notices.length;
+
+	// 没有待办 ⇒ 归零不该弹任何提示
+	await host.emit("session_start", { type: "session_start", reason: "startup" }, { idle: true });
+	assert.equal(host.notices.length, before, "空队列不提示");
+
+	await host.command("reload-later", { idle: false });
+	await host.emit("session_start", { type: "session_start", reason: "reload" }, { idle: true });
+
+	const dropped = host.notices.at(-1);
+	assert.equal(dropped.level, "warning");
+	assert.match(dropped.message, /排期已丢弃/);
+	assert.match(dropped.message, /reload/, "说清是哪个事件丢的");
+	assert.match(dropped.message, /\/reload-later/, "并告诉人怎么办");
+
+	const lines = readFileSync(auditPath(), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+	assert.equal(lines.at(-1).kind, "pending-dropped", "审计里 kind 是固定字符串");
+	assert.equal(lines.at(-1).event, "session_start");
+	assert.equal(lines.at(-1).reason, "reload");
 });
 
 test("快捷键经命令管道委托：派发 /reload-later 而不是自己 reload", async () => {

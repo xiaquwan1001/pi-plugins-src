@@ -58,14 +58,25 @@ export function readConfig(file: string): HandoffConfig {
 	};
 }
 
-export function inChildProcess(): boolean {
+/**
+ * Is this process a subagent / async-runner child (⇒ do not register anything)?
+ *
+ * 名单与 `pi-auto/src/kit/paths.ts:inChildProcess` **逐字一致**（六个 env；`gate.sh` 做两处 env 名单的
+ * 文本对拍）。写成一张表是为了那项对拍时名单只有一处可改；补齐 `PI_SUBAGENT_PARENT_SESSION` /
+ * `PI_ASYNC_NATIVE_RUNNER` 是有意的行为修正：这两类子进程（pi-subagents 的 async runner、子 agent）
+ * 以前仍会注册工具/命令，于是「子 agent 也能换掉父会话」这种做不到的操作会出现在模型面前。
+ */
+export function inChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
 	const depth = (v: string | undefined) => Number(v ?? "") >= 1;
-	return (
-		process.env.PI_SUBAGENT_CHILD === "1" ||
-		depth(process.env.PI_SUBAGENT_DEPTH) ||
-		depth(process.env.PI_FABRIC_DEPTH) ||
-		Boolean(process.env.PI_FABRIC_AGENT_NAME)
-	);
+	const markers: Record<string, (value: string | undefined) => boolean> = {
+		PI_SUBAGENT_CHILD: (value) => value === "1",
+		PI_SUBAGENT_DEPTH: depth,
+		PI_FABRIC_DEPTH: depth,
+		PI_FABRIC_AGENT_NAME: (value) => Boolean(value),
+		PI_SUBAGENT_PARENT_SESSION: (value) => Boolean(value),
+		PI_ASYNC_NATIVE_RUNNER: (value) => value === "1",
+	};
+	return Object.entries(markers).some(([name, isChild]) => isChild(env[name]));
 }
 
 /** `PI_AUTO_HANDOFF=auto` means no human is watching; mirrors pi-auto's `handoffMode()`. */

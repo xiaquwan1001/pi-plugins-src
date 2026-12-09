@@ -172,6 +172,26 @@ test("the /handoff-new channel refuses a brief above 32 KiB and points at the fi
 	}
 });
 
+test("both channels share one length check: /handoff-new refuses exactly the brief the tool refuses", async () => {
+	const { agent, host } = await setup();
+	try {
+		const fromTool = await host.tool({ brief: "fix it" });
+		assert.equal(fromTool.isError, true);
+
+		await host.command("fix it");
+		assert.equal(host.calls.newSession.length, 0, "a one-line non-brief must not swap the session");
+		assert.equal(host.notes.at(-1).kind, "error", "the command channel refuses out loud, never silently");
+		assert.equal(host.notes.at(-1).message, fromTool.content[0].text, "one wording for both paths (assertBriefLength)");
+		assert.match(host.notes.at(-1).message, /40 chars/);
+
+		const audit = readFileSync(join(agent.dir, "state", "agent-handoff", "audit.log"), "utf8");
+		assert.match(audit, /"reason":"brief-too-short"/, "the refusal is on disk, not only in a scrolled-away notify");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
 test("the /handoff-new channel debounces: two dispatches 15 s apart are one handoff, not two swaps", async () => {
 	const { agent, host } = await setup();
 	const brief = "brief for a pi-auto style dispatch, long enough to pass the size checks";
@@ -559,6 +579,34 @@ test("subagent child processes never register the tool", async () => {
 	} finally {
 		if (previous === undefined) delete process.env.PI_SUBAGENT_CHILD;
 		else process.env.PI_SUBAGENT_CHILD = previous;
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("a subagent parent session / async runner marker also suppresses registration (env list = pi-auto)", async () => {
+	const agent = makeAgentDir();
+	// 名单与 `pi-auto/src/kit/paths.ts:inChildProcess` 一致：补齐这两项后，async runner 与子 agent
+	// 里不再出现「让父会话换手」这种做不到的工具/命令。
+	const markers = { PI_SUBAGENT_PARENT_SESSION: "parent-session-id", PI_ASYNC_NATIVE_RUNNER: "1" };
+	try {
+		for (const [name, value] of Object.entries(markers)) {
+			process.env[name] = value;
+			try {
+				const mod = await loadExtension(agent.dir, { asChild: true });
+				const host = createHost((pi) => mod.default(pi));
+				assert.deepEqual(Object.keys(host.registrations.tools), [], `${name} must not register the tool`);
+				assert.equal(host.registrations.commands["handoff-new"], undefined, `${name} must not register /handoff-new`);
+			} finally {
+				delete process.env[name];
+			}
+		}
+
+		// 阴性对照：没有这些标记时照常注册，否则上面的空注册表可能只是「什么都没装上」。
+		const mod = await loadExtension(agent.dir);
+		const host = createHost((pi) => mod.default(pi));
+		assert.ok(host.registrations.tools.session_handoff, "a plain session still gets the tool");
+	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
 	}

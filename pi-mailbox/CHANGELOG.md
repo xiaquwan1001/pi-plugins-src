@@ -1,7 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 — 2026-12-09
 
+**S1 批合并单点化 + 观测/口径收口（2026-12-09 P2 批）**
+
+- **`planDelivery()` 改调 `pi-plugin-kit` 的 `mergeBatch()`（S1 单点化）**：同批合并 / `dedupeKey` 只留最新 /
+  「任一条 `followUp` ⇒ 整批 `followUp`」三条规则不再写在 `src/delivery.ts`，与 pi-auto 的 `mergeWakes()`
+  同调一个纯函数（此前两份实现已漂移：信箱按文件名做同刻序，wake 按入队序）。`planDelivery()` 仍负责
+  信箱字段口径（`isSource`/`keyOf`/`tsOf`/`orderOf=文件名`/`deliverAsOf=resolveDeliverAs` 含 env 回退）与把
+  结果翻译成投递计划（`files`/`attachments`/`dropped[].file`）；**行为零变化**，既有 8 条合并/去重用例全绿。
+- **`.delivering` 放回可观测**：收件箱卫生把超期认领（`DELIVERING_STALE_MS` 10 分钟）放回时记一行
+  `logs/requeued.log`（`file` = 原文件名含 `.delivering`、`claimedPid` = inbox 目录名即原认领进程、
+  `ageMs`、`staleMs`）。此前「放回」没有任何观测通道，消息默默晚投十分钟也查不出来。阈值与放回语义不变。
+- **presence 必填口径写实（P2-1）**：`contract.md` 的 presence 表把 `busy` / `boot` 从 ✅ 改成
+  「可选（写方总是写）」，并点明代码判据是 `PRESENCE_REQUIRED = pid/cwd/heartbeatAt`
+  （`src/presence.mjs`）；实现未变（判据一直是这三个），改的是「按表实现就会误杀旧名册」的文档漂移。
+- **pi-auto 兼容读侧标 legacy-only**：README 把「同批合并」与「换会话扣旧交接件」两节标成 legacy-only
+  （pi-auto 2.0 已不写信箱，现役写方一条都不命中这两条分支），并明确这两处是 `delivery` 的
+  `from === "pi-auto"` 合并语义与 `gc` 的 pi-auto 分支 —— 读侧代码保留（1.x 会话仍可能共存），语义不再演进。
+- 用例 61 → 62（`test/presence.test.mjs` 加一条 `logs/requeued.log` 的读数断言）。阴性控制：把
+  `planDelivery()` 还原成旧实现 ⇒ gate `A:w2 mailbox 与 auto 都调 kit` 红（行为用例仍绿 ⇒ 说明等价）；
+  删掉放回处的 `logLine` ⇒ 新用例红。
 **异步投递失败不再静默丢件（2026-12-09 审计 P1-6）**
 
 - 宿主 `pi.sendUserMessage()` 返回 `void`，内部把 reject 吞成 `emitError`（`agent-session.js:2909-2917`）⇒

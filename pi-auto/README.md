@@ -33,7 +33,8 @@ src/
 
 `policy/reminder.ts` 声明判据与文案（`evaluateNight` / `evaluateHandoff`），driver 只负责**什么时候求值**：
 夜间是 clock（自持定时器，不依赖任何外部读数），交接线是 settle（只有 settle 事件里拿得到
-`ctx.getContextUsage()`，定时轮询无读数可读）。新增一条提醒 = 在 `reminders` 里加一条声明 + 指定 driver。
+`ctx.getContextUsage()`，定时轮询无读数可读）。driver 直接调用 `evaluateNight` / `evaluateHandoff`；
+原先的 `reminders` 声明表与 `evaluateReminders` 注册表已删（加一条提醒 = 在 driver 里排一次求值）。
 
 判据的状态（`stage` / 冷却 / rearm / 当天日期键）仍各自拥有：policy 只返回 `patch` 与 `audit` 事件名，
 回写状态与落审计归 driver。交接的 `auto`（拼 brief 派 `/handoff-new`）不在这层——它本质是「换会话」

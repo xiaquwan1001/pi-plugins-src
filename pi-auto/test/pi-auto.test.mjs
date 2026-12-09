@@ -10,6 +10,7 @@ import {
 	audit,
 	bgIndexPath,
 	bgRoot,
+	bootConsumedRoot,
 	coalesceMs,
 	classifyError,
 	createWaker,
@@ -20,7 +21,6 @@ import {
 	nudgeDelay,
 	evaluateHandoff,
 	evaluateNight,
-	evaluateReminders,
 	formatLocal,
 	HANDOFF_DEFAULT_AT,
 	handoffCoolingDown,
@@ -515,16 +515,6 @@ test("交接判据：阈值默认 35、可 env 覆盖；stage 只到线才提醒
 	assert.equal(handoffStage(45, 35, 1), 2);
 	assert.equal(handoffCoolingDown(new Date().toISOString(), Date.now(), 60_000), true);
 	assert.equal(handoffCoolingDown(new Date(Date.now() - 120_000).toISOString(), Date.now(), 60_000), false);
-});
-
-test("条件提醒：driver 过滤——clock 只跑 night，settle 只跑 handoff", () => {
-	const at = new Date(2026, 0, 2, 23, 30);
-	const clock = evaluateReminders("clock", reminderInput({ now: at, keepAlive: true, cwd: "/p" }));
-	assert.equal(clock.length, 1);
-	assert.equal(clock[0].hit.id, "night");
-	const settle = evaluateReminders("settle", reminderInput({ now: at, keepAlive: true, percent: 80, handoffThreshold: 35 }));
-	assert.equal(settle.length, 1);
-	assert.equal(settle[0].hit.id, "handoff");
 });
 
 test("夜间提醒判据：只对开着的会话；同一晚只响一次（阴性对照：off / 已响过）", () => {
@@ -1169,4 +1159,132 @@ test("交棒没换手 ⇒ 审计 unconfirmed + 叫醒重试一次（第二次没
 		delete process.env.PI_AUTO_IDLE_NUDGE;
 		h.cleanup();
 	}
+});
+
+// ---------------------------------------------------------------- P2 收口（2026-12-09，w1）
+
+// 背景：`pendingHandoff` 的正常路径是「beforeSettle/switch 置位 → afterSettled 派发并清掉」。
+// 宿主在流式/abort 路径上可能只走 beforeSettle，pending 就一直挂着 ⇒ beforeSettle 那次 clearIdle 之后再没人排程。
+test("pendingHandoff 悬挂兜底：超时审计 + 清 pending + keepAlive 仍真则重新排 idle", async () => {
+	const h = createHost();
+	try {
+		// createHost 会清 env（每个用例自管），所以 env 必须在它之后设
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_PENDING_MS = "30";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed"); // 置位 pendingHandoff（auto 分支）
+		assert.equal(h.sent.length, 0, "settle 只置位，派发留给 settled");
+		assert.ok(await waitFor(() => /handoff-pending-lost/.test(h.audit())), "超时必须留审计（可查）");
+		assert.equal(h.state().phase, "idle-wait");
+		assert.ok(h.state().idleDueAt, "keepAlive 仍真 ⇒ 重新排程，不能停在零事件");
+		await h.settled(false);
+		assert.equal(h.sent.length, 0, "pending 已清 ⇒ settled 不再派 /handoff-new");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF;
+		delete process.env.PI_AUTO_HANDOFF_AT;
+		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
+		h.cleanup();
+	}
+});
+
+test("pendingHandoff 悬挂兜底：keepAlive 已关只清不排（阴性对照）", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_PENDING_MS = "30";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await h.callTool("auto_switch", { action: "off" });
+		assert.ok(await waitFor(() => /handoff-pending-lost/.test(h.audit())));
+		assert.equal(h.state().keepAlive, false);
+		assert.equal(h.state().idleDueAt ?? null, null, "keepAlive=false 是收工意图，不许再排 idle");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF;
+		delete process.env.PI_AUTO_HANDOFF_AT;
+		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
+		h.cleanup();
+	}
+});
+
+test("PI_AUTO_HANDOFF_PENDING_MS 空/非法/<=0 回落 60s（不会立刻判悬挂）", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_PENDING_MS = "0";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await sleep(120);
+		assert.doesNotMatch(h.audit(), /handoff-pending-lost/);
+		assert.equal(h.state().phase, "handoff", "pending 仍挂着等 settled，而不是被判悬挂");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF;
+		delete process.env.PI_AUTO_HANDOFF_AT;
+		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
+		h.cleanup();
+	}
+});
+
+test("交棒没换手的提示指向 agentDir 下的审计文件（不硬编码 HOME/agent 路径）", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "50";
+		await h.boot();
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		const logPath = join(h.dir, "state", "agent-handoff", "audit.log");
+		assert.ok(await waitFor(() => h.notifies.some((n) => n.text.includes(logPath))), `notify 里应给出 ${logPath}`);
+		assert.ok(await waitFor(() => h.woken().some((m) => m.text.includes(logPath))), "重试话术里同一路径");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		h.cleanup();
+	}
+});
+
+test("timers 坏件：备份成 <pid>.json.bad + 审计 timers-corrupt（不再静默 []）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		mkdirSync(dirname(timersPath(process.pid)), { recursive: true });
+		writeFileSync(timersPath(process.pid), "{ 这不是 JSON");
+		assert.deepEqual(readTimers(), [], "坏件按「没有计时器」返回（不让整轮炸掉）");
+		assert.equal(readFileSync(`${timersPath(process.pid)}.bad`, "utf8"), "{ 这不是 JSON", "坏件原件备份");
+		assert.equal(existsSync(timersPath(process.pid)), false, "挪走而不是留下，下一次读不再重复告警");
+		assert.match(h.audit(), /timers-corrupt/);
+		// 阴性对照：干净文件不产生 timers-corrupt
+		writeFileSync(timersPath(process.pid), "[]");
+		assert.deepEqual(readTimers(), []);
+		assert.equal(h.audit().match(/timers-corrupt/g).length, 1, "只有那次坏件落审计");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("off 清场只撤同 cwd 的计时器：TUI /timer（无 cwd）不连带撤", async () => {
+	const h = createHost({ cwd: "/tmp/proj-a" });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "agent 排的" });
+		await h.commands.timer.handler("30m TUI 排的", h.ctx);
+		assert.equal(readTimers().length, 2);
+		await h.callTool("auto_switch", { action: "off" });
+		const left = readTimers();
+		assert.equal(left.length, 1, "无 cwd 的 TUI 计时器属于会话本身，收工不该撤");
+		assert.equal(left[0].source, "tui");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("bootConsumedRoot：扁平名相同的 cwd 不再共用目录（短哈希后缀，仍可读）", () => {
+	const a = bootConsumedRoot("/work/proj");
+	const b = bootConsumedRoot("/work_proj");
+	assert.notEqual(a, b, "两个不同 cwd 不许撞同一个认领目录");
+	assert.equal(bootConsumedRoot("/work/proj"), a, "同一 cwd 恒定同一个目录");
+	assert.match(a, /\/boot-consumed\/work_proj-[0-9a-f]{8}$/);
 });

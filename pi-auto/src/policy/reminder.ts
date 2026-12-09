@@ -7,9 +7,13 @@
  *   night    clock   时钟条件（自持，不依赖任何外部读数）
  *   handoff  settle  上下文阈值（只有 settle 事件里拿得到 `ctx`，定时轮询无读数可读）
  *
- * driver 只做三件事：凑齐 `ReminderInput` → `evaluateReminders(driver, input)` → 按 `hit.hint` 选通道：
+ * 调用方只做三件事：凑齐 `ReminderInput` → 调对应的 `evaluateNight` / `evaluateHandoff` → 按 `hit.hint` 选通道：
  *   `notify`  只提示，不注入消息、不起新一轮（手开会话时用）
  *   `wake`    注入本会话（走 `kit/wake.ts` 的 waker）
+ *
+ * 这里**没有**注册表：此前的「提醒数组 + 按 driver 过滤求值」只是给两类提醒做了一次过滤 —— 两个 driver
+ * 调用点各自直接调自己的求值函数即可。注册表没有第三个消费方，留着只会让「新增提醒」看起来像一条不用改
+ * 代码的路径（实际仍要写 driver 与通道选择）。现在 `evaluateNight` / `evaluateHandoff` 就是全部入口。
  *
  * 不在这里的：交接的 `auto` 分支（拼 brief + 派 `/handoff-new`）。它本质是「换会话」而不是「提醒」，
  * 且要求 beforeSettle 排 → afterSettled 派的两阶段状态，留在 `units/session/settle.ts`。
@@ -28,9 +32,6 @@ import {
 import type { HandoffMode } from "./handoff-policy.ts";
 
 export type ReminderId = "night" | "handoff";
-
-/** 求值时机：clock = 自己挂定时器；settle = 每轮收尾时求值一次。 */
-export type ReminderDriver = "clock" | "settle";
 
 /** 一次求值需要的事实。缺什么就给 null/default —— 判据不猜。 */
 export interface ReminderInput {
@@ -82,13 +83,6 @@ export interface ReminderOutcome {
 	hit?: ReminderHit;
 	/** 需要落审计的事件（policy 只声明，写盘归 driver）。 */
 	audit?: ReminderAudit;
-}
-
-export interface Reminder {
-	id: ReminderId;
-	/** 能被哪些 driver 驱动（新增提醒时只声明，不改 driver）。 */
-	drivers: readonly ReminderDriver[];
-	evaluate(input: ReminderInput): ReminderOutcome;
 }
 
 /** 补默认值：driver 只写自己知道的那几个字段。 */
@@ -212,16 +206,4 @@ export function evaluateHandoff(input: ReminderInput): ReminderOutcome {
 		},
 		audit: { kind: "handoff-nudge", detail: { percent: pct, threshold: at, stage, mode: input.handoffMode } },
 	};
-}
-
-// ---------------------------------------------------------------- 注册表 + 统一求值
-
-export const reminders: readonly Reminder[] = [
-	{ id: "night", drivers: ["clock"], evaluate: evaluateNight },
-	{ id: "handoff", drivers: ["settle"], evaluate: evaluateHandoff },
-];
-
-/** 某个 driver 这一轮要跑的全部提醒（新增提醒 = 在 `reminders` 里加一条声明）。 */
-export function evaluateReminders(driver: ReminderDriver, input: ReminderInput): ReminderOutcome[] {
-	return reminders.filter((r) => r.drivers.includes(driver)).map((r) => r.evaluate(input));
 }

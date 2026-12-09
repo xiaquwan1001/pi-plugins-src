@@ -3,17 +3,19 @@
 // 口径（2026-12-08 两份只读复核定稿）：
 //   - 只认 `PI_HUB_BOOT=1` 且 `reason==='startup'`；两条缺一都不注入（hub 手开会话与同进程 /new 不许被灌简报）。
 //   - 空 INBOX、空指针 ⇒ **什么都不投**（`criterion-self-proof`：空夹具必 SKIP 不得 PASS）。
-//   - 认领（rename）在任何 await 之前完成：并发只有一个赢家；注入同步抛则把原件放回去。
-//   - `consumed/` 落状态根（`<autoRoot>/boot-consumed/<cwd slug>/`），不污染项目 git status。
+//   - 认领（rename）在任何 await 之前完成：并发只有一个赢家；注入口拿不到「真投进去了」这个结果 ⇒ 认领不回滚
+//     （原件留在状态根可人工找回，方向是「宁可少发，不可重发」）。
+//   - INBOX 超龄（默认 24h）⇒ 归档后 `skip("inbox-stale")`：一星期前的「今天先做 X」比没指令更危险。
+//   - `consumed/` 落状态根（`<autoRoot>/boot-consumed/<cwd slug>-<hash>/`），不污染项目 git status。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { createHost, waitFor } from "./helpers.mjs";
 import { assembleBootBrief, bootConsumedRoot, headLines, parseBootPointers } from "../src/contract.ts";
-import { createBootBriefUnit } from "../src/units/boot/index.ts";
+import { BOOT_INBOX_STALE_MS, createBootBriefUnit } from "../src/units/boot/index.ts";
 
 /** 造一个项目根：`.pi/boot/INBOX.md` 与 `.pi/boot/pointers` 按需写。 */
 function makeProject({ inbox = null, pointers = null, files = {} } = {}) {
@@ -31,7 +33,7 @@ function makeProject({ inbox = null, pointers = null, files = {} } = {}) {
 }
 
 /** 单元级：注入收集 + 状态根隔离（`audit` 读 `PI_AUTO_AGENT_STATE`）。 */
-function makeUnit(cwd, { env = { PI_HUB_BOOT: "1" }, inject } = {}) {
+function makeUnit(cwd, { env = { PI_HUB_BOOT: "1" }, inject, now = () => Date.now() } = {}) {
 	const stateRoot = mkdtempSync(join(tmpdir(), "pi-auto-boot-state-"));
 	const previous = process.env.PI_AUTO_AGENT_STATE;
 	process.env.PI_AUTO_AGENT_STATE = stateRoot;
@@ -43,7 +45,7 @@ function makeUnit(cwd, { env = { PI_HUB_BOOT: "1" }, inject } = {}) {
 				sent.push({ text, options, at });
 			}),
 		env,
-		now: () => Date.parse("2026-12-08T00:00:00Z"),
+		now,
 	});
 	return {
 		sent,
@@ -222,8 +224,8 @@ test("G3b 指针每次开机都重读（工作面指针不是一次性）", () =
 
 // ---------- G4 认领优先 + 回滚 ----------
 
-test("G4 注入同步抛 ⇒ 原件放回 INBOX，状态根不留认领记录", () => {
-	const cwd = makeProject({ inbox: "会被回滚的指令" });
+test("G4 注入同步抛 ⇒ 认领不回滚：原件留在状态根，审计 inject-failed 带路径", () => {
+	const cwd = makeProject({ inbox: "投不出去的指令" });
 	const u = makeUnit(cwd, {
 		inject: () => {
 			throw new Error("session already shut down");
@@ -231,11 +233,47 @@ test("G4 注入同步抛 ⇒ 原件放回 INBOX，状态根不留认领记录", 
 	});
 	try {
 		u.call("startup");
-		assert.equal(readFileSync(join(cwd, ".pi", "boot", "INBOX.md"), "utf8"), "会被回滚的指令");
-		// 认领目录可能已经建了（rename 前要 mkdir），但里面必须空：回滚把原件放回了项目。
-		const consumedDir = bootConsumedRoot(cwd);
-		assert.equal(existsSync(consumedDir) ? readdirSync(consumedDir).length : 0, 0);
+		// 生产装配里 inject 是 waker 入队（不抛；真投递在 flush 且那里已 catch），所以这条回滚路径不可达。
+		// 认领不回滚：rename 回去只会在「其实已经投了」时让下一次开机再投一遍。
+		assert.equal(existsSync(join(cwd, ".pi", "boot", "INBOX.md")), false, "不回滚到项目里");
+		assert.equal(readdirSync(bootConsumedRoot(cwd)).length, 1, "认领件留在状态根可人工找回");
 		assert.match(u.audit(), /inject-failed/);
+		assert.match(u.audit(), /consumedPath/);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G5 INBOX 超龄（>24h）⇒ 归档后 skip inbox-stale，不投递", () => {
+	const cwd = makeProject({ inbox: "上周写的：今天先做 A" });
+	const u = makeUnit(cwd);
+	try {
+		const file = join(cwd, ".pi", "boot", "INBOX.md");
+		const old = new Date(Date.now() - BOOT_INBOX_STALE_MS - 3_600_000);
+		utimesSync(file, old, old);
+		u.call("startup");
+		assert.equal(u.sent.length, 0, "陈旧指令不许当本轮任务投出去");
+		assert.match(u.audit(), /inbox-stale/);
+		assert.equal(existsSync(file), false, "陈旧件也要归档，否则每次开机重复判一次");
+		assert.equal(readdirSync(bootConsumedRoot(cwd)).length, 1);
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("G5b 阴性对照：1 小时内的 INBOX 照投（年龄闸不误伤新指令）", () => {
+	const cwd = makeProject({ inbox: "刚写的：今天先做 B" });
+	const u = makeUnit(cwd);
+	try {
+		const file = join(cwd, ".pi", "boot", "INBOX.md");
+		const fresh = new Date(Date.now() - 3_600_000);
+		utimesSync(file, fresh, fresh);
+		u.call("startup");
+		assert.equal(u.sent.length, 1);
+		assert.match(u.sent[0].text, /今天先做 B/);
+		assert.doesNotMatch(u.audit(), /inbox-stale/);
 	} finally {
 		u.restore();
 		rmSync(cwd, { recursive: true, force: true });

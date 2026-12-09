@@ -6,6 +6,7 @@
  *
  * 根只有一个：`PI_AUTO_AGENT_STATE` || `<agentDir>/state/auto`（与 1.0 同口径，老状态文件可直接回灌）。
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -56,7 +57,10 @@ export function statePath(pid: number): string {
  */
 export function bootConsumedRoot(cwd: string): string {
 	const slug = cwd.replace(/^[/\\]+/, "").replace(/[^A-Za-z0-9._-]+/g, "_") || "root";
-	return path.join(autoRoot(), "boot-consumed", slug);
+	// 扁平名会撞：`/a/b` 与 `/a_b`（以及「同前缀 + 长路径」）都归到同一个 slug，两个仓的认领记录会混在一起。
+	// 后缀挂 cwd 的短哈希：同一 cwd 恒定同一个目录（确定性），目录名仍可读。
+	const tag = createHash("sha256").update(cwd).digest("hex").slice(0, 8);
+	return path.join(autoRoot(), "boot-consumed", `${slug}-${tag}`);
 }
 
 /** 子代理进程（含 pi-subagents async runner）：无人值守语义不归它，直接不参与。 */

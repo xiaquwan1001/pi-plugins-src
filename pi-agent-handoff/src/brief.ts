@@ -10,6 +10,18 @@
 import fs from "node:fs";
 import path from "node:path";
 
+/**
+ * brief 长度下限的唯一判据：`session_handoff`（tool）与 `/handoff-new`（命令，pi-auto 也会直接派发）都调它。
+ *
+ * 以前只有 tool 路径查 `minBriefChars`：手敲 `/handoff-new <两个词>`（或拿工具拿不到的旧 brief 重放）
+ * 都能绕过它，「brief 必须自包含」的承诺只在模型那条路上成立。返回 `undefined` = 通过，
+ * 返回字符串 = 拒收文案（两条路径用同一句话，不各写一份门槛与说法）。
+ */
+export function assertBriefLength(brief: string, config: { minBriefChars: number }): string | undefined {
+	if (brief.length >= config.minBriefChars) return undefined;
+	return `Brief is too short (< ${config.minBriefChars} chars) to be self-contained. Include background, paths, to-dos and acceptance checks.`;
+}
+
 /** brief 的硬上限（32 KiB）：更大的内容应当写成文件、让 brief 引用路径。 */
 export const MAX_BRIEF_BYTES = 32 * 1024;
 

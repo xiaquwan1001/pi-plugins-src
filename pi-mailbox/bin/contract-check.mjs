@@ -30,6 +30,8 @@
 //   C1 去掉两个转出出口、C4 冻结面改指 pi-session-integrity/core.mjs。
 // 2026-12-08 第 6 轮审计（§4 缺失项）新增：C19 systemd 单元模板可渲染（假 node/假包根调 renderUnit，
 //   不 spawn systemd）；C 编号 C1–C19 连续。
+// 2026-12-09 P2 收口批新增（C20–C24）：presence 必填集 doc⊇code / core.mjs 导出名快照 /
+//   MCP 错误码对拍 / pi-auto 状态 schema / 批合并单点。C21 快照用 `--update-snapshot` 显式重生。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -59,6 +61,16 @@ if (!ROOT) {
 	console.log(`SKIP contract-check 从 ${HERE} 向上找不到 pi-plugins 根（需同时含 registry.tsv 与 pi-agent-handoff）`);
 	console.log("SUMMARY pass=0 fail=0");
 	process.exit(77);
+}
+
+/** C21 快照重生：唯一允许写仓内文件的显式路径；其余检查一律只读。 */
+if (process.argv.includes("--update-snapshot")) {
+	const coreFile = path.join(ROOT, "pi-session-integrity/core.mjs");
+	const keys = Object.keys(await import(pathToFileURL(coreFile).href)).sort();
+	const target = path.join(ROOT, "pi-mailbox/bin/core-exports.snapshot.txt");
+	fs.writeFileSync(target, `${keys.join("\n")}\n`);
+	console.log(`WROTE ${path.relative(ROOT, target)}（${keys.length} 个导出名）`);
+	process.exit(0);
 }
 
 let pass = 0;
@@ -895,6 +907,167 @@ async function checkSystemdUnitRendering() {
 	else bad(id, problems.slice(0, 3).join(" | "));
 }
 
+// ───────────────────────────── C20–C24：P2 收口批契约门 ─────────────────────────────
+
+/** C20：presence 必填集以代码为准，contract.md 的 ✅ 字段必须 ⊇ 代码必填集（doc 更严不算错，漏标算错）。 */
+function checkPresenceRequired() {
+	const id = "C20 presence 必填集 doc⊇code";
+	const src = read("pi-mailbox/src/presence.mjs");
+	if (src === undefined) {
+		bad(id, "pi-mailbox/src/presence.mjs 不存在");
+		return;
+	}
+	const required = [...(/export const PRESENCE_REQUIRED\s*=\s*\[([^\]]+)\]/.exec(src)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+	if (required.length === 0) {
+		bad(id, "presence.mjs 未解析出 PRESENCE_REQUIRED");
+		return;
+	}
+	const doc = read("pi-mailbox/contract.md") ?? "";
+	const start = doc.indexOf("## 1. `presence/");
+	const end = start >= 0 ? doc.indexOf("\n## ", start + 1) : -1;
+	const section = start >= 0 ? doc.slice(start, end >= 0 ? end : undefined) : "";
+	const documented = [...section.matchAll(/^\|\s*`([^`]+)`\s*\|\s*✅/gm)].map((m) => m[1]);
+	const missing = required.filter((name) => !documented.includes(name));
+	if (documented.length === 0) bad(id, "contract.md presence 表未解析出任何 ✅ 字段");
+	else if (missing.length > 0) bad(id, `code 必填 [${required.join(",")}] 中 doc 漏标: ${missing.join(",")}`);
+	else ok(id, `code [${required.join(",")}] ⊆ doc ✅ [${documented.join(",")}]`);
+}
+
+/** C21：pi-session-integrity/core.mjs 的导出名冻结面（Object.keys 排序后逐行）；快照文件是唯一真源。 */
+async function checkCoreExportSnapshot() {
+	const id = "C21 core.mjs 导出名快照";
+	const snapshotRel = "pi-mailbox/bin/core-exports.snapshot.txt";
+	const snapshot = read(snapshotRel);
+	if (snapshot === undefined) {
+		bad(id, `缺 ${snapshotRel}（用 node pi-mailbox/bin/contract-check.mjs --update-snapshot 重生）`);
+		return;
+	}
+	let keys;
+	try {
+		keys = Object.keys(await importTs("pi-session-integrity/core.mjs")).sort();
+	} catch (error) {
+		bad(id, `import core.mjs 失败: ${short(error)}`);
+		return;
+	}
+	const pinned = snapshot.split("\n").map((line) => line.trim()).filter(Boolean);
+	const added = keys.filter((name) => !pinned.includes(name));
+	const missing = pinned.filter((name) => !keys.includes(name));
+	if (added.length === 0 && missing.length === 0) ok(id, `${keys.length} 个导出名与快照一致`);
+	else
+		bad(
+			id,
+			[added.length ? `新增: ${added.join(",")}` : "", missing.length ? `缺失: ${missing.join(",")}` : ""]
+				.filter(Boolean)
+				.join(" | ") + "（确认后 --update-snapshot）",
+		);
+}
+
+/** C22：stdio MCP 骨架的 errorCode 表与已装 @earendil-works/pi-mcp 同名同值。 */
+async function checkMcpErrorCodes() {
+	const id = "C22 MCP 错误码与 pi-mcp 同源";
+	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/jsonrpc.js");
+	if (!fs.existsSync(upstreamFile)) {
+		console.log(`SKIP ${id} pi-mcp 未安装（${path.relative(ROOT, upstreamFile)}），无法对拍`);
+		return;
+	}
+	let upstream;
+	try {
+		upstream = (await import(pathToFileURL(upstreamFile).href)).JSON_RPC_ERROR_CODES;
+	} catch (error) {
+		bad(id, `import pi-mcp jsonrpc 失败: ${short(error)}`);
+		return;
+	}
+	let local;
+	try {
+		local = (await importTs("mcp-stdio-server/index.mjs")).JSON_RPC_ERROR_CODES;
+	} catch (error) {
+		bad(id, `import mcp-stdio-server 失败: ${short(error)}`);
+		return;
+	}
+	if (!upstream || !local) {
+		bad(id, `未导出 JSON_RPC_ERROR_CODES（upstream=${Boolean(upstream)} local=${Boolean(local)}）`);
+		return;
+	}
+	const keysOf = (table) => Object.keys(table).sort();
+	const drift = [];
+	const upKeys = keysOf(upstream);
+	const localKeys = keysOf(local);
+	if (JSON.stringify(upKeys) !== JSON.stringify(localKeys)) drift.push(`键不同: local=[${localKeys.join(",")}] upstream=[${upKeys.join(",")}]`);
+	for (const name of upKeys) {
+		if (local[name] !== upstream[name]) drift.push(`${name}: local=${local[name]} upstream=${upstream[name]}`);
+	}
+	if (drift.length === 0) ok(id, `${upKeys.length} 个码同名同值（parseError/invalidRequest/methodNotFound/invalidParams/internalError）`);
+	else bad(id, drift.join(" | "));
+}
+
+/** C23：pi-auto 状态 schema 快照（增删字段都必须显式过一遍契约门）。 */
+async function checkAutoStateSchema() {
+	const id = "C23 pi-auto AutoState schema 快照";
+	const AUTO_STATE_FIELDS = [
+		"pid",
+		"cwd",
+		"sessionId",
+		"keepAlive",
+		"rounds",
+		"outcome",
+		"phase",
+		"startedAt",
+		"updatedAt",
+		"procStart",
+		"handoffStage",
+		"handoffPercent",
+		"handoffReminders",
+		"contextPercentMax",
+		"lastHandoffAt",
+		"idleNudges",
+		"idleDate",
+		"idleDueAt",
+	];
+	const src = read("pi-auto/src/kit/state.ts");
+	if (src === undefined) {
+		bad(id, "pi-auto/src/kit/state.ts 不存在");
+		return;
+	}
+	const block = /export interface AutoState\s*\{([\s\S]*?)\n\}/.exec(src)?.[1];
+	if (!block) {
+		bad(id, "未见 export interface AutoState");
+		return;
+	}
+	const fields = [...block.matchAll(/^\s*([A-Za-z_$][\w$]*)\??:/gm)].map((m) => m[1]);
+	const added = fields.filter((name) => !AUTO_STATE_FIELDS.includes(name));
+	const missing = AUTO_STATE_FIELDS.filter((name) => !fields.includes(name));
+	if (added.length === 0 && missing.length === 0) ok(id, `${fields.length} 个字段与快照一致`);
+	else {
+		const hints = [
+			...added.map((name) => `新增 ${name}（先确认是否该进契约门）`),
+			...missing.map((name) => `删除 ${name}（先确认消费方与回灌兼容）`),
+		];
+		bad(id, `${hints.join(" | ")}；快照名单在 contract-check.mjs 的 AUTO_STATE_FIELDS`);
+	}
+}
+
+/** C24：批合并只有 kit.mergeBatch 一份实现，两个消费方都 import 并调用；出现第二段 dedupeKey 过滤即红。 */
+function checkMergeBatchSingle() {
+	const id = "C24 批合并单点（mailbox/wake 同调 kit.mergeBatch）";
+	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	const consumers = ["pi-mailbox/src/delivery.ts", "pi-auto/src/kit/wake.ts"];
+	const problems = [];
+	for (const rel of consumers) {
+		const src = read(rel);
+		if (src === undefined) {
+			problems.push(`${rel} 不存在`);
+			continue;
+		}
+		const code = stripComments(src);
+		if (!/import\s*\{[^}]*\bmergeBatch\b[^}]*\}\s*from\s*"pi-plugin-kit"/.test(code)) problems.push(`${rel} 未从 pi-plugin-kit import mergeBatch`);
+		else if (!/mergeBatch\s*\(/.test(code)) problems.push(`${rel} 未调用 mergeBatch()`);
+		const second = /\.(?:filter|reduce)\s*\([^)]*dedupeKey|for\s*\([^)]*\)\s*\{[^}]{0,400}?dedupeKey/.exec(code);
+		if (second) problems.push(`${rel} 出现第二份合并实现: ${second[0].replace(/\s+/g, " ").slice(0, 60)}`);
+	}
+	if (problems.length === 0) ok(id, `${consumers.length} 个消费方只 import/调 kit.mergeBatch；无 dedupeKey 过滤环`);
+	else bad(id, problems.join(" | "));
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -916,6 +1089,11 @@ const checks = [
 	["C17", checkAutoNoLegacyRuntime],
 	["C18", checkMcpProtocolVersions],
 	["C19", checkSystemdUnitRendering],
+	["C20", checkPresenceRequired],
+	["C21", checkCoreExportSnapshot],
+	["C22", checkMcpErrorCodes],
+	["C23", checkAutoStateSchema],
+	["C24", checkMergeBatchSingle],
 ];
 for (const [id, check] of checks) {
 	try {

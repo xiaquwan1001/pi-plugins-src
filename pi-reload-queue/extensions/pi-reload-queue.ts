@@ -14,6 +14,9 @@ import type {
 	ExtensionContext,
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import {
 	enqueue,
@@ -29,6 +32,25 @@ import {
 } from "../src/queue.ts";
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * 丢弃事件的审计落盘（`<agent dir>/state/reload-queue/audit.log`，一行一条 JSON，`kind` 固定字符串）。
+ *
+ * 为什么写盘：`session_start` 会把上一个实例排的队归零，而那条提示只在 TUI 一闪；事后问「我排的
+ * reload 怎么没发生」时只能有据可查。本包含只依赖宿主 API（没有 `pi-plugin-kit`），所以 agent 目录
+ * 就地解析；写不进去只放弃这一条，绝不阻断 `session_start`。
+ */
+function appendAudit(event: Record<string, unknown>): void {
+	const base = (process.env.PI_CODING_AGENT_DIR ?? "").trim() || path.join(os.homedir(), ".pi", "agent");
+	const dir = path.join(base, "state", "reload-queue");
+	try {
+		fs.mkdirSync(dir, { recursive: true });
+		fs.appendFileSync(path.join(dir, "audit.log"), `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
+	} catch {}
+}
+
+/** 审计里的 `kind` 只这一个值：排期被新实例丢掉（对比 pi-auto 的 `timers-corrupt` 这类固定名）。 */
+const DROPPED_KIND = "pending-dropped";
 
 export default function (pi: ExtensionAPI) {
 	/**
@@ -157,8 +179,21 @@ export default function (pi: ExtensionAPI) {
 		shortcutError = errText(e);
 	}
 
-	/** reload / 换会话都会换扩展实例：pending 与底栏状态一律归零，别把旧状态带进新实例。 */
-	const reset = async (_event: unknown, ctx: ExtensionContext): Promise<void> => {
+	/**
+	 * reload / 换会话都会换扩展实例：pending 与底栏状态一律归零，别把旧状态带进新实例。
+	 * 但归零不能静默：真丢了排期就 `notify(warning)` + 审计一行（只有真丢了才提示）。
+	 */
+	const reset = async (eventName: "session_start" | "session_shutdown", event: unknown, ctx: ExtensionContext): Promise<void> => {
+		const dropped = isPending(state);
+		if (dropped) {
+			const reason = typeof (event as { reason?: unknown } | undefined)?.reason === "string" ? (event as { reason: string }).reason : undefined;
+			notify(
+				ctx,
+				`pi-reload-queue：上一个扩展实例的排期已丢弃（${eventName}${reason ? `：${reason}` : ""}），不会自动 reload；要热更新请重新 /reload-later。`,
+				"warning",
+			);
+			appendAudit({ kind: DROPPED_KIND, event: eventName, reason: reason ?? null });
+		}
 		state = IDLE;
 		paint(ctx, state);
 		if (shortcutError) {
@@ -166,6 +201,6 @@ export default function (pi: ExtensionAPI) {
 			shortcutError = undefined;
 		}
 	};
-	pi.on("session_start", reset);
-	pi.on("session_shutdown", reset);
+	pi.on("session_start", (event, ctx) => reset("session_start", event, ctx));
+	pi.on("session_shutdown", (event, ctx) => reset("session_shutdown", event, ctx));
 }

@@ -12,8 +12,13 @@
  * 消费顺序为什么是「认领优先」而不是「投递成功再删」（2026-12-08 复核 P0）：
  *   宿主扩展面的 `sendUserMessage` 返回 `void`，异步失败只走 emitError ⇒ 「投递成功」不可观测；
  *   而 `await` 它会把 `session_start` 卡到整轮结束。所以只能 fire-and-forget：
- *     同步 rename 认领（CAS，多实例并发只有一个成功）→ 注入 → **同步抛**则 rename 回。
- *   接受的一次性损失：认领后掉电 = 少投一次（原件留在状态根，可人工找回）。方向是「宁可少发，不可重发」。
+ *     同步 rename 认领（CAS，多实例并发只有一个成功）→ 注入（waker 排队，投递时失败已就地 catch）。
+ *   认领**不回滚**：注入口拿不到「宿主真投进去了」这个结果（`wake` 只入队，flush 在别的 tick 且自己吞错），
+ *   回滚只会在「其实已经投了」的情况下让下一次开机再投一遍。方向是「宁可少发，不可重发」：
+ *   认领件留在 `boot-consumed/` 可人工找回。
+ *
+ * 年龄闸（2026-12-09 P2）：认领前看 INBOX 的 `mtimeMs`，超过 `BOOT_INBOX_STALE_MS` 的当陈旧件 —— 归档后跳过。
+ * 陈旧指令比「没指令」更危险：一星期前写的「今天先做 X」被当成本轮任务照做，没人能看出它是过期的。
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -31,6 +36,9 @@ import {
 export const BOOT_DIR = path.join(".pi", "boot");
 export const BOOT_INBOX = "INBOX.md";
 export const BOOT_POINTERS = "pointers";
+
+/** INBOX 的保质期：超过 24h 的当陈旧件（归档 + `skip("inbox-stale")`，不投递）。 */
+export const BOOT_INBOX_STALE_MS = 24 * 60 * 60 * 1000;
 
 export interface BootBriefDeps {
 	/** 投递口（装配时传 `waker.wake`，本单元不持有 pi 宿主）。第三条参数是会话 cwd（= 项目根）。 */
@@ -89,26 +97,50 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 			}));
 			// 认领（同步 CAS）：**先 rename 再读内容**。唯一判据是 rename 是否成功 ——
 			// 不存在「读到内容却没认领成功」的窗口。ENOENT 且事前确实有 INBOX ⇒ 另一个实例先认领了。
-			let claimed: string | null = null;
-			const hadInbox = fs.existsSync(inboxPath);
-			if (hadInbox) {
+			/** rename 认领（CAS）：返回归档路径；失败按 errno 分流后由调用方 return。 */
+			const claim = (): { ok: true; target: string } | { ok: false; code: string | null } => {
 				try {
 					const dir = bootConsumedRoot(cwd);
 					const stamp = new Date(now()).toISOString().replace(/[:.]/g, "-");
 					const target = path.join(dir, `${stamp}-${BOOT_INBOX}`);
 					fs.mkdirSync(dir, { recursive: true });
 					fs.renameSync(inboxPath, target);
-					claimed = target;
+					return { ok: true, target };
 				} catch (err) {
-					const code = (err as NodeJS.ErrnoException)?.code;
-					if (code === "ENOENT") {
+					return { ok: false, code: (err as NodeJS.ErrnoException)?.code ?? null };
+				}
+			};
+
+			let claimed: string | null = null;
+			const hadInbox = fs.existsSync(inboxPath);
+			if (hadInbox) {
+				// 年龄闸：先 stat，超龄就「归档后跳过」（不能留在原地，否则每次开机都要重判一次）。
+				let ageMs: number | null = null;
+				try {
+					ageMs = now() - fs.statSync(inboxPath).mtimeMs;
+				} catch {
+					ageMs = null; // stat 失败按「不超龄」处理：宁可按老口径投一次，也不要静默丢指令
+				}
+				if (ageMs !== null && ageMs > BOOT_INBOX_STALE_MS) {
+					const stale = claim();
+					skip("inbox-stale", {
+						ageMin: Math.round(ageMs / 60_000),
+						consumedPath: stale.ok ? stale.target : null,
+						error: stale.ok ? null : stale.code,
+					});
+					return;
+				}
+				const got = claim();
+				if (!got.ok) {
+					if (got.code === "ENOENT") {
 						skip("claimed-by-other", { consumedRoot: bootConsumedRoot(cwd) });
 						return;
 					}
 					// 认领失败（权限/只读 FS）：宁可不投，也不要在没认领的情况下投一次（会重投）。
-					skip("claim-failed", { error: String(err) });
+					skip("claim-failed", { error: String(got.code) });
 					return;
 				}
+				claimed = got.target;
 			}
 
 			const inboxText = claimed ? readText(claimed) : null;
@@ -122,15 +154,10 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 			try {
 				inject(brief, { deliverAs: "steer" }, cwd);
 			} catch (err) {
-				// 只有同步抛能回滚（异步失败宿主只 emitError，见文件头）。回滚 = 原件放回去，下次再来。
-				if (claimed) {
-					try {
-						fs.renameSync(claimed, inboxPath);
-					} catch {
-						audit({ kind: "boot-brief rollback-failed", cwd, from: claimed });
-					}
-				}
-				skip("inject-failed", { error: String(err), bytes });
+				// 生产装配里 `inject` 是 waker 的入队（不抛；真投递在 flush，那里已 catch 并记 `wake-failed`），
+				// 所以这里只兜住「换了个注入口」的情况：**不回滚**（见文件头「认领不回滚」），
+				// 认领件留在 consumedPath 供人工找回。此前那段 rename 回滚在生产路径上不可达。
+				skip("inject-failed", { error: String(err), bytes, consumedPath: claimed });
 				return;
 			}
 

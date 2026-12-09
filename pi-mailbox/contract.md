@@ -46,8 +46,8 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `contractVersion` | ✅ | `1` | 本契约版本；缺失或 ≠ `1` 见 §5（提示，不阻断） |
 | `cwd` | ✅ | string | 会话工作目录（微信网关按它 + `slugFor` 路由） |
 | `heartbeatAt` | ✅ | ISO-8601 UTC（`...Z`） | 心跳；超过 90s 视为僵尸（读方口径） |
-| `busy` | ✅ | boolean | 是否正在跑一轮（会话锁据此判「在线且正在跑」） |
-| `boot` | ✅ | boolean | 是否自动化托管（tmux `boot-*`）；`mailbox-send` 默认跳过 |
+| `busy` | 可选（写方总是写） | boolean | 是否正在跑一轮（会话锁据此判「在线且正在跑」）；缺 = 按「未知」处理 |
+| `boot` | 可选（写方总是写） | boolean | 是否自动化托管（tmux `boot-*`）；`mailbox-send` 默认跳过；缺 = 按「未知」处理 |
 | `sessionId` | 可选 | string | |
 | `sessionFile` | 可选 | string \| null | |
 | `name` | 可选 | string \| null | 会话名 |
@@ -60,6 +60,11 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 **读方必须容忍的**：只有 `pid` / `cwd` / `heartbeatAt` 是历史读方（`pi-wechat-gateway` 的
 `Presence` 类型、`mailbox-send`、`core.mjs:readPresence`）真正依赖的；其余字段缺失按「未知/默认」处理，
 不得因此丢弃整条名册。
+
+**代码判据就是这三个**：`PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"]`（`pi-mailbox/src/presence.mjs`，
+`contract.mjs` 的自检按它判「缺字段」⇒ 这一条才是 `problems` 口径）。本表的**必填**列只表示「缺失会不会
+让读方把它当失败」，`busy` / `boot` 标「可选（写方总是写）」：写方（`pi-mailbox/index.ts`）每次都写，
+但读方**不许**因为缺这两个字段丢弃名册或判契约失败。
 
 ## 2. `inbox/<pid>/*.json` —— 收件箱（一条一个文件，文件名排序 = 投递顺序）
 
@@ -167,3 +172,4 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 2026-12-07 | 1 | 读方语义第 6 条改口径（兼容变更，版本不变）：同批合并的 pi-auto 消息从「取最新一条的 `deliverAs`」改为**保守**口径——批里有一条 `followUp` 即整批 `followUp`，全 `steer` 才 `steer`（单条不受影响）；`planDelivery()` 的 `merged` 带出整批时机，`drainInbox()` 直接用它 |
 | 2026-12-07 | 1 | **写方清单去 pi-auto**（pi-auto 2.0 自唤醒改走 `pi.sendUserMessage`，不再写 inbox）；`from:"pi-auto"` 的合并/去重/换会话扣件分支降级为旧版兼容（读侧代码保留，语义不再演进） |
 | 2026-12-08 | 1 | 加可选字段 `attachments`（兼容变更，版本不变）：附件路径引用（白名单根 + 32MB 闸 + 失败降级为正文引用），读方把图片复用 pi 原生 `ImageContent` 注入，不复制字节；`bin/mailbox-send` 加 `--attach` / `--attach-mime` |
+| 2026-12-09 | 1 | presence 表的必填口径写实（兼容变更，版本不变）：`busy` / `boot` 从 ✅ 改为「可选（写方总是写）」，并在「读方必须容忍的」里点明代码判据是 `PRESENCE_REQUIRED = pid/cwd/heartbeatAt`（此前表说必填、代码不判，读方按表实现就会误杀旧名册） |
