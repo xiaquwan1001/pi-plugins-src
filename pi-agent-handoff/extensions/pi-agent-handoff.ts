@@ -47,6 +47,8 @@ import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import { appendHandoffAudit } from "../src/audit-log.ts";
+import type { HandoffAuditEvent } from "../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, buildKickoff, saveBrief as saveBriefTo } from "../src/brief.ts";
 import {
 	inChildProcess,
@@ -281,29 +283,43 @@ export default function (pi: ExtensionAPI) {
 			const attempt = pending;
 			const replay = Boolean(attempt) && !typed;
 			const text = typed || attempt?.brief || "";
+			// 每一条出口都落一条审计：事后要能回答「谁派发的、被哪条判据挡下的」，而不是只有 TUI 里一闪而过的 notify。
+			const sessionId = ctx.sessionManager.getSessionId();
+			const log = (event: Omit<HandoffAuditEvent, "via">) =>
+				appendHandoffAudit(STATE_DIR, { via: "command", cwd: ctx.cwd, sessionId, replay, ...event });
+			const refuse = (reason: string, message: string, extra: { briefBytes?: number } = {}) => {
+				log({ event: "refuse", reason, briefBytes: extra.briefBytes });
+				ctx.ui.notify(message, "error");
+			};
 			if (!text) {
-				ctx.ui.notify("No brief available: call the session_handoff tool first, or pass /handoff-new <brief text>", "error");
+				refuse(
+					"no-brief",
+					"No brief available: call the session_handoff tool first, or pass /handoff-new <brief text>",
+				);
 				return;
 			}
-			if (Buffer.byteLength(text, "utf8") > MAX_BRIEF_BYTES) {
-				ctx.ui.notify(
+			const briefBytes = Buffer.byteLength(text, "utf8");
+			log({ event: "dispatch", briefBytes });
+			if (briefBytes > MAX_BRIEF_BYTES) {
+				refuse(
+					"brief-too-large",
 					`Brief is too large (> ${MAX_BRIEF_BYTES / 1024} KiB); refusing. Write the long part to a file and reference its path.`,
-					"error",
+					{ briefBytes },
 				);
 				return;
 			}
 			if (!replay && Date.now() - lastHandoff.clock(ctx.cwd) < DEBOUNCE_MS) {
-				ctx.ui.notify(`Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`, "error");
+				refuse("debounce", `Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`, { briefBytes });
 				return;
 			}
 			// 同一会话已经交接过 ⇒ 换会话不解决任何问题。`replay` 是 tool 自己派发的裸 `/handoff-new`：
 			// 那一次派发就是 tool 刚记下 brief 的那次交接，不受这条（也不受去抖）限制。
-			if (!replay && lastHandoff.sameSessionAt(ctx.cwd, ctx.sessionManager.getSessionId()) !== undefined) {
-				ctx.ui.notify(SAME_SESSION_REFUSAL, "error");
+			if (!replay && lastHandoff.sameSessionAt(ctx.cwd, sessionId) !== undefined) {
+				refuse("same-session", SAME_SESSION_REFUSAL, { briefBytes });
 				return;
 			}
 			if (ctx.mode !== "tui") {
-				ctx.ui.notify(`Session replacement is TUI-only (current mode=${ctx.mode})`, "error");
+				refuse("not-tui", `Session replacement is TUI-only (current mode=${ctx.mode})`, { briefBytes });
 				return;
 			}
 			await ctx.waitForIdle();
@@ -327,23 +343,32 @@ export default function (pi: ExtensionAPI) {
 				lastHandoff.stamp(previousHandoff.at, previousHandoff.sessionId, ctx.cwd);
 			};
 
+			let replacementSessionId: string | null = null;
 			try {
 				const result = await ctx.newSession({
 					parentSession,
 					withSession: async (replacementCtx) => {
+						// 只用于审计：宿主不提供 sessionManager（测试夹/旧版）时留 null，绝不因此挡住换手。
+						replacementSessionId = replacementCtx.sessionManager?.getSessionId?.() ?? null;
 						replacementCtx.ui.notify("Handoff done: the new session is starting", "info");
 						await replacementCtx.sendUserMessage(kickoff, { deliverAs: "steer" });
 					},
 				});
 				if (result.cancelled) {
 					rollback();
-					ctx.ui.notify(
+					// 被 `session_before_switch` 挡下（pi-subagents 的换会话守卫、pi-session-integrity 的冲突闸都能挡）：
+					// 无人值守时这条 notify 没人看，审计里必须留下痕迹，否则「交棒没生效」只能靠猜。
+					refuse(
+						"switch-cancelled",
 						"Handoff cancelled by a session_before_switch handler; the brief, this run's handoff budget and the 15 s debounce clock are all restored, so it can be retried right away (run /handoff-new again)",
-						"error",
+						{ briefBytes },
 					);
+				} else {
+					log({ event: "swapped", briefBytes, replacementSessionId });
 				}
 			} catch (error) {
 				rollback();
+				log({ event: "refuse", reason: "error", briefBytes, error: String(error) });
 				ctx.ui.notify(
 					`Handoff failed (${error instanceof Error ? error.message : String(error)}); the brief, this run's handoff budget and the 15 s debounce clock are restored, so it can be retried right away (run /handoff-new again)`,
 					"error",
@@ -354,6 +379,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// The tool cannot replace a session while the agent runs; do it once the run has settled.
+	// 这一次派发会被 `/handoff-new` 以 `replay=true` 记进审计（`via: "command"`），这里不重复记录。
 	pi.on("agent_settled", () => {
 		if (!pending) return;
 		// `expandPromptTemplates` makes this dispatch as a command instead of reaching the model.

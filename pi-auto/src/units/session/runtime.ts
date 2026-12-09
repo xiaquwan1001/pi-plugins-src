@@ -64,6 +64,8 @@ export interface SessionRuntime {
 	idleTimer: ReturnType<typeof setTimeout> | undefined;
 	ctxRef: ExtensionContext | undefined;
 	pendingHandoff: PendingHandoff | undefined;
+	/** 交棒「派发了但没换手」之后已叫醒重试的次数（每个会话最多 1 次，防拒收循环）。 */
+	handoffRetries: number;
 	lastCleared: ClearedPending | null;
 	contextPercent(ctx: ExtensionContext): number | null;
 	handoffCommandAvailable(): boolean;
@@ -188,6 +190,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		idleTimer: undefined,
 		ctxRef: undefined,
 		pendingHandoff: undefined,
+		handoffRetries: 0,
 		lastCleared: null,
 		contextPercent,
 		handoffCommandAvailable: () => ports.handoffCommandAvailable(),

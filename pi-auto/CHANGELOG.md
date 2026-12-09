@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **交棒「派发 ≠ 换手」：派发后回读状态文件确认 sessionId 真的变了**（2026-12-09）。此前 `afterSettled` 记完
+  `renew-handoff` 就清掉 `pendingHandoff` 且不再排 idle ⇒ 只要 `/handoff-new` 被拒收/取消（5 条拒收 + 3 种取消），
+  会话就既不交棒、也不会再被叫醒，静默停着（2026-12-08T14:47Z / 2026-12-09T01:22Z 两次实测，lobcorp）。
+  现在 `watchHandoff()` 在窗口内（`PI_AUTO_HANDOFF_CONFIRM_MS`，默认 3000ms）轮询 `<pid>.json` 的 `sessionId`：
+  变了 ⇒ `renew-handoff-done`；没变 ⇒ `renew-handoff-unconfirmed` + `ui.notify` + 叫醒本会话**重试一次**
+  （pi-agent-handoff 失败会回滚去抖/同会话窗，所以立刻重试是允许的），再失败退回 `armIdle`（幂等、当天有界）。
+  新增 2 条用例（换手成功 / 没换手→重试→退回 idle）。
+
 - **新增 `units/boot` 开机简报（2026-12-08）**：hub 开机会话（子进程带 `PI_HUB_BOOT=1`）在**本进程第一次**
   `session_start` 时，把 `.pi/boot/INBOX.md`（一次性指令）与 `.pi/boot/pointers`（`path` / `path:N`）拼一条首轮消息
   投进本会话。消费采用「**认领优先**」：同步 `rename` CAS → fire-and-forget 注入 → 仅同步抛回滚（宿主

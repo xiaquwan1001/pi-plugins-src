@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 可观测性
+
+- **`/handoff-new` 的每条出口都落盘审计**（`<agentDir>/state/agent-handoff/audit.log`，JSONL）：`dispatch` / `refuse`
+  （`no-brief` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `switch-cancelled` / `error`）/ `swapped`
+  （带新 sessionId），字段固定且有 `via`（`command` | `tool`）与 `replay`。起因是 2026-12-08/09 两次
+  「agent 调 `auto_switch handoff`、pi-auto 也记了 `renew-handoff`，但会话根本没换手」——当时所有拒收/取消路径
+  只 `ctx.ui.notify` 一句（TUI 滚掉即无），pi 的扩展命令错误也只走 UI 监听器，事后无法归因。
+  新增 `test/audit-log.test.mjs`（4 条：成功 / 取消 / 非 TUI / 审计目录不可写时不挡交接）。
+
 ### 行为变化
 
 - **pi-subagents 换会话提示改成「先说清状态，再给片段」**（2026-12-08 审计 D3）：`pi-subagents-support.ts`

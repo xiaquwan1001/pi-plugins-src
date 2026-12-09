@@ -27,6 +27,71 @@ export interface SettledEvent {
 	aborted: boolean;
 }
 
+/** 换手确认的轮询窗口（毫秒）：`newSession` 会在几帧内跑完 `session_shutdown` + `session_start`。 */
+const DEFAULT_SWAP_CONFIRM_MS = 3_000;
+/** 轮询步长。 */
+const SWAP_POLL_MS = 150;
+
+function swapConfirmMs(): number {
+	const raw = String(process.env.PI_AUTO_HANDOFF_CONFIRM_MS ?? "").trim();
+	// `Number("") === 0`：未设置必须回落到默认窗口，不能静默变成「零窗口」（那会把成功也判成没换手）
+	const n = Number(raw);
+	return raw === "" || !Number.isFinite(n) || n <= 0 ? DEFAULT_SWAP_CONFIRM_MS : n;
+}
+
+/**
+ * 交棒派发后的**落地确认**：pi-auto 的 `renew-handoff` 审计只证明「命令派出去了」，不证明会话真换了。
+ *
+ * `session_start(reason=new)` 会把本进程的状态文件改写成新 sessionId，所以「state 里的 sessionId 变了」是换手成功的
+ * 现场证据（不需要 pi-agent-handoff 配合）。窗口内没变 ⇒ 交棒被拒收/取消/抛错：
+ *   - 审计 `renew-handoff-unconfirmed`（带 before/after），让「交棒没生效」可查；
+ *   - 第一次失败叫醒本会话重试一次（pi-agent-handoff 失败会回滚去抖与同会话窗，所以马上重试是允许的）；
+ *   - 再失败就退回 `armIdle`（幂等、当天有界）：宁可 5 分钟后被轻推，也不要停在既没交棒也没排程的死状态。
+ * 回调不 await：`sendUserMessage` 在 `agent_settled` 里是**延后执行**的，同步等只会等到「还没派发」。
+ */
+function watchHandoff(rt: SessionRuntime, ctx: ExtensionContext, kind: "auto" | "renew", before: string | null): void {
+	const deadline = Date.now() + swapConfirmMs();
+	const confirmed = (): boolean => {
+		const now = readState(process.pid)?.sessionId ?? null;
+		return Boolean(before && now && now !== before);
+	};
+	const timer = setInterval(() => {
+		if (confirmed()) {
+			clearInterval(timer);
+			audit({ kind: "renew-handoff-done", cwd: ctx.cwd, from: before, to: readState(process.pid)?.sessionId ?? null });
+			return;
+		}
+		if (Date.now() < deadline) return;
+		clearInterval(timer);
+		audit({ kind: "renew-handoff-unconfirmed", cwd: ctx.cwd, kindPrev: kind, from: before });
+		const live = rt.ctxRef ?? ctx;
+		try {
+			live.ui?.notify?.(
+				`pi-auto：交棒没换手（/handoff-new 被拒收或取消，细节见 ~/.pi/agent/state/agent-handoff/audit.log）。` +
+					(rt.handoffRetries < 1 ? "已叫醒本会话重试一次。" : "重试也没成 ⇒ 退回 idle 轻推，收工请用 auto_switch off。"),
+				"warning",
+			);
+		} catch {
+			/* print/json 模式没有 UI */
+		}
+		if (rt.handoffRetries < 1) {
+			rt.handoffRetries += 1;
+			rt.wake({
+				text:
+					"【pi-auto】上一轮的交棒**没有生效**（`/handoff-new` 被拒收/取消，会话还在原地）。先看 `~/.pi/agent/state/agent-handoff/audit.log` 末几行确认原因，" +
+					"再重试一次 `auto_switch({action:\"handoff\"})`；仍然不行就用 `auto_switch({action:\"off\", note:\"交棒通道故障\"})` 收工并把原因写进审计。",
+				cwd: live.cwd,
+				kind: "handoff",
+				deliverAs: "followUp",
+			});
+			return;
+		}
+		const cur = rt.touch(live, { phase: "idle-wait" });
+		rt.armIdle(cur);
+	}, SWAP_POLL_MS);
+	timer.unref?.();
+}
+
 function handoffCooldownMs(): number {
 	const raw = String(process.env.PI_AUTO_HANDOFF_COOLDOWN_MS ?? "").trim();
 	// 注意：`Number("") === 0`。未设置环境变量时必须回落到默认 10 分钟，不能静默变成「无冷却」
@@ -170,6 +235,7 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 	if (rt.pendingHandoff) {
 		const { text: brief, kind } = rt.pendingHandoff;
 		rt.pendingHandoff = undefined;
+		const before = rt.state?.sessionId ?? ctx.sessionManager?.getSessionId?.() ?? null;
 		try {
 			rt.pi.sendUserMessage(`/handoff-new ${brief}`, { deliverAs: "followUp", expandPromptTemplates: true });
 			audit({
@@ -178,6 +244,11 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 				percent: rt.contextPercent(ctx),
 				briefBytes: Buffer.byteLength(brief, "utf8"),
 			});
+			// **派发 ≠ 换手**：`/handoff-new` 有 5 条拒收路径 + `session_before_switch` 取消 + 抛错，
+			// 全都只 `ui.notify` 一句（pi-agent-handoff 的 `audit.log` 才落盘）。以前这里记完
+			// `renew-handoff` 就算完，还顺手 `clearIdle()` ⇒ 拒收后会话既不交棒、也不会再被叫醒，
+			// 就这么静默停着（2026-12-08/09 两次实测）。派发后回读状态文件确认 sessionId 真换了。
+			watchHandoff(rt, ctx, kind, before);
 		} catch (error) {
 			audit({ kind: kind === "renew" ? "renew-handoff-failed" : "handoff-auto-failed", cwd: ctx.cwd, error: String(error) });
 			// 交棒发不出去就不能停在「on 却没人接手」：退化成正常收工

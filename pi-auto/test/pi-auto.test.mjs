@@ -1024,3 +1024,49 @@ test("结构：没有 tmux、没有信箱写方（自唤醒不再绕 pi-mailbox�
 	}
 	assert.deepEqual(hits, []);
 });
+
+// ---------------------------------------------------------------- 交棒「派发 ≠ 换手」
+
+// 背景（2026-12-08/09 两次实测）：`/handoff-new` 的拒收/取消路径只 `ui.notify`，而 pi-auto 记完
+// `renew-handoff` 就把 pendingHandoff 清掉、不再排 idle ⇒ 会话既不交棒、也不会再被叫醒，静默停摆。
+// 现在派发后回读状态文件确认 sessionId 真的换了；没换就审计 + 叫醒重试一次，再不行退回 idle 轻推。
+test("交棒派发后确认换手：sessionId 变了 ⇒ renew-handoff-done，不再打扰", async () => {
+	process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "300";
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		assert.equal(h.sent.length, 1, "派发了 /handoff-new");
+		// 模拟宿主换手：session_start(new) 会把状态文件改写成新 sessionId
+		const cur = h.state();
+		writeFileSync(statePath(process.pid), JSON.stringify({ ...cur, sessionId: "sess-2" }));
+		assert.ok(await waitFor(() => /renew-handoff-done/.test(h.audit())));
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		h.cleanup();
+	}
+});
+
+test("交棒没换手 ⇒ 审计 unconfirmed + 叫醒重试一次（第二次没成退回 idle 轻推）", async () => {
+	process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "200";
+	process.env.PI_AUTO_IDLE_NUDGE = "20ms";
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		assert.ok(await waitFor(() => /renew-handoff-unconfirmed/.test(h.audit())), "落盘审计（不靠 TUI notify）");
+		const isRetry = (m) => /没有生效/.test(m.text);
+		assert.ok(await waitFor(() => h.woken().some(isRetry)), "第一次没换手 ⇒ 叫醒本会话重试");
+		assert.equal(h.woken().find(isRetry).opts.deliverAs, "followUp");
+		// 第二次仍没换手 ⇒ 不再循环唤醒，退回 idle 轻推
+		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await h.settled(false);
+		assert.ok(await waitFor(() => /idle-armed/.test(h.audit())), "重试也没成 ⇒ 排 idle，别停在死状态");
+	} finally {
+		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
+		delete process.env.PI_AUTO_IDLE_NUDGE;
+		h.cleanup();
+	}
+});
