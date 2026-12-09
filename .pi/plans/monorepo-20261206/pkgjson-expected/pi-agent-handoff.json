@@ -60,6 +60,6 @@
     "typebox": "^1.4.7"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.1.0"
+    "pi-plugin-kit": "0.2.0"
   }
 }

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.5.2 — 2026-12-09
+
+- `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。
+
 ## 0.5.1 — 2026-12-09
 
 - **`/session-integrity-fork` 的让位等待有上界（P2-4）**：`src/commands.mjs` 的 `ctx.waitForIdle()` 以前无超时，

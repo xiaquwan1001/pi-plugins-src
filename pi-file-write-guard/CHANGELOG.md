@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5 — 2026-12-09
 
 - **`readGateTools: ["edit"]` 现在真的启用 `not_read`（2026-12-07 审计 P1-4）**：`not_read` 的判据是
   `cfg.requireRead && isWrite`，而 `modified_since_read` 用的是 `readGatesApply` ⇒ README 承诺的 strict 模式
@@ -22,6 +22,8 @@
   每个进程最多一次；没有 UI 时只写 diag。新增 `readRawConfig` / `deprecatedConfigKeysIn` / `DEPRECATED_CONFIG_KEYS`。
 - `repository` 改指 monorepo（`https://github.com/xiaquwan1001/pi-plugins` + `directory: "pi-file-write-guard"`）
   并补 `exports`；`homepage`/`bugs` 同步；README 配置表标出 deprecated 键。
+
+- `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。
 
 ## 0.3.4 — 2026-12-06
 

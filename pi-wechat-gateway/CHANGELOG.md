@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1 — 2026-12-09
+
+- `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。
+
 ## 0.6.0 — 2026-12-08
 
 - **状态文件写委托 `pi-plugin-kit`（新增依赖，精确 pin `0.1.0`）**：`src/state-file.ts` 不再自写 tmp+rename，
