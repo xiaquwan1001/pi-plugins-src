@@ -1,6 +1,6 @@
 {
   "name": "pi-plugin-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Leaf helpers shared by pi plugins: agent dir, JSON files, log rotation, /proc liveness, shell quoting, timers, local dates. Zero host imports, zero state.",
   "keywords": [
     "pi-package",
