@@ -4,6 +4,10 @@
 
 文档-only（无代码变化）：
 
+- **回填记账：`@earendil-works/pi-coding-agent` 的 peer 早已标 optional**（无改动）。
+  `package.json` 的 `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true` 自包改名那版起就在，
+  但 CHANGELOG 一直没记：npm 7+ 因此不把整棵 `pi-coding-agent` 装进消费者（`pi-hub` 只 import `./core`，
+  运行期 peer 由宿主 pi 提供）。已发的 0.5.3 与当前 `package.json` 一致，本行只是补账。
 - **`escapeMode` 在冻结面表里标注遗留**（第 7 轮决策 3）：`export function escapeMode(env)` 已无产品调用
   （`src/paths.mjs:44`，只有导出面与用例还在）。**不删不改**：`pi-hub` 的 `REQUIRED_CORE_API=3` 是硬校验，
   现在删会直接打断它；保留到 `CORE_API_VERSION` 抬到 4 时与 hub 同步删。README《冻结面》表补了这行。
