@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.4 — 2026-12-09
+
+- **`@earendil-works/pi-coding-agent` 的 peer 标 optional**：加 `peerDependenciesMeta."@earendil-works/pi-coding-agent".optional = true`。
+  理由：pi 宿主自带该包；只有要跑扩展入口（`pi.extensions` 里的 `./index.ts`）时才需要它，而消费方（如 pi-hub）
+  只 import `./contract`，运行期不需要它。改前 npm 7+ 会把整棵 `pi-coding-agent`（125 包 / 171 MB）自动装进消费者；
+  改后同一消费者只装 4 个包（含根；实测 `npm ls --all --parseable | wc -l` 125 → 4）。无代码变化。
+
 ## 0.7.3 — 2026-12-09
 
 - 文档与注释去本机痕迹（行为不变）：README 的合并理由不再点名本机项目；`index.ts` / `bin/mailbox-send` 不再写本机 `~/.pi/boot-agents/*.sh` 路径；契约门夹具注释去掉本机项目名。

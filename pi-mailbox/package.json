@@ -1,6 +1,6 @@
 {
   "name": "pi-mailbox",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "File-mailbox channel into running interactive pi sessions: a presence roster plus inbox/<pid>/*.json that the extension injects as user messages (deliverAs=steer by default: next window, not after the run settles; per-message followUp opt-in), with expiresAt so stale items never look freshly received.",
   "keywords": [
     "pi",
@@ -50,6 +50,11 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
   },
   "dependencies": {
     "pi-plugin-kit": "0.2.1"
