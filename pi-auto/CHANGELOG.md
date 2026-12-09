@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2.2.1 — 2026-12-09
+
+- **只改文案（无行为变化）**：`auto_bg` 的工具 `description` 补上超时保底口径（缺省 6 h、`timeout:"12h"`
+  或 `PI_AUTO_BG_TIMEOUT_MS`、到点 SIGTERM/SIGKILL 进程组 + 超时结单），并写明 `run` 可带 `timeout`。
+  2.2.0 的行为已生效，这里只是让「工具描述」本身也能看出保底（此前只有 `promptGuidelines` 与 README 写了）。
+
 ## 2.2.0 — 2026-12-09
 
 - **`auto_bg` 加超时保底（P0 类：写漏 `timeout -k` 的命令会把会话永久挂住）**：`auto_bg` 的唤醒只来自
