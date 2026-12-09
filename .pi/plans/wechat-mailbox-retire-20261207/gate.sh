@@ -28,9 +28,15 @@ if run_lane A; then
 	notgrep "A4 模板无 PI_WECHAT_DELIVER" 'PI_WECHAT_DELIVER' pi-wechat-gateway/systemd
 	hasgrep "A5 名册清扫存在并接在 drainInbox 上" 'maybeCollectPresenceGarbage' pi-mailbox/src/delivery.ts
 	hasgrep "A6 清扫判据按 pid 死活 + 宽限期" 'DEAD_PRESENCE_AGE_MS' pi-mailbox/src/gc.ts
-	chk "A7 版本号与 registry 一致（0.5.0 / 0.6.2）" \
-		'grep -q "\"version\": \"0.5.0\"" pi-wechat-gateway/package.json && grep -q "pi-wechat-gateway@0.5.0" registry.tsv &&
-		 grep -q "\"version\": \"0.6.2\"" pi-mailbox/package.json && grep -q "pi-mailbox@0.6.2" registry.tsv'
+	# 判据不写死版本读数：0.5.0 / 0.6.2 是 2026-12-07 那天的版本，之后每发一次版这条就红（2026-12-09 实测已过期：
+	# 现为 wechat 0.7.0 / mailbox 0.8.0）。真不变量是「包与 registry 同版本」：只改一侧（改了 package.json
+	# 忘了 registry，或反之）才该红。
+	# 历史口径：2026-12-07 本批发布 pi-wechat-gateway 0.5.0 / pi-mailbox 0.6.2，勿改为现读（那只是那天的读数）。
+	chk "A7 版本号与 registry 一致" \
+		'for p in pi-wechat-gateway pi-mailbox; do \
+		   v=$(node -p "require(\"./$p/package.json\").version") || exit 1; \
+		   grep -q "npm:$p@$v\b" registry.tsv || { echo "$p: package.json $v 与 registry 的 npm 段不一致"; exit 1; }; \
+		 done'
 	notgrep "A8 网关 README 无 PI_WECHAT_DELIVER=queue 旧口径" 'PI_WECHAT_DELIVER=queue|delivery\.mode' pi-wechat-gateway/README.md
 	hasgrep "A9 mailbox README 提到名册卫生" '名册卫生' pi-mailbox/README.md
 fi

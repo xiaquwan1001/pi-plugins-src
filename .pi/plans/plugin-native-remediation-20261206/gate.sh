@@ -188,6 +188,7 @@ lane_L4() {
     rg -q 'registerCommand\(\s*"fork-session"' "$fork" --glob '!README.md' --glob '!CHANGELOG.md' 2>/dev/null \
       && fail "pi-session-fork 仍注册 /fork-session" || pass "pi-session-fork 不再注册 /fork-session"
     head -20 "$fork/README.md" | grep -q '退役' && pass "fork README 有退役横幅" || fail "fork README 缺退役横幅"
+    # 历史口径：2026-12-05 本批在 fork 仓打了退役 tag `legacy-fork-0.1.0`，0.1.0 是那批的标签名而非现读版本，勿改。
     [ -n "$(git -C "$fork" tag -l legacy-fork-0.1.0)" ] && pass "tag legacy-fork-0.1.0 存在" || fail "缺 tag legacy-fork-0.1.0"
   else
     skip "pi-session-fork 已按用户决定删除（重放逻辑在 lock/lib/fork.mjs）"

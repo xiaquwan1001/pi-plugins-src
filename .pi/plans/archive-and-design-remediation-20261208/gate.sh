@@ -241,10 +241,16 @@ lane_followups() {
     "grep -qE 'mode: *0o?700|0o700' '$ROOT/pi-wechat-gateway/src/state-file.ts'"
 
   sec A "web-search 发布面（本地依赖已变 ⇒ 必须抬版本）"
-  chk "A:web-search 版本已抬到 0.3.2" \
-    "python3 -c \"import json,sys;p=json.load(open('$ROOT/web-search/package.json'));sys.exit(0 if p['version']=='0.3.2' else 1)\""
-  chk "A:web-search pin mcp-stdio-server 0.1.0" \
-    "python3 -c \"import json,sys;p=json.load(open('$ROOT/web-search/package.json'));sys.exit(0 if p.get('dependencies',{}).get('mcp-stdio-server')=='0.1.0' else 1)\""
+  # 为什么不再写死版本：早先两条分别断言「version == 0.3.2」与「pin == 0.1.0」，那是第 8 轮发版那一刻的读数，之后每抬一次版本都要回来改门 ——
+  # 那是追版本，不是追不变量（2026-12-09 实测 fail=2，两条都是这样过期的）。改成两条真不变量：
+  #   ① web-search 版本不退回本批基线以下（只锁下限，抬版本不必改门）；
+  #   ② web-search 钉的 mcp-stdio-server 必须**等于** mcp-stdio-server/package.json 的 version
+  #      —— 本地依赖内容一变就该同步抬 pin，这才是 P1 要防的漂移。
+  # 历史口径：2026-12-08 本批发布 web-search 0.3.2、pin mcp-stdio-server 0.1.0，勿改为现读（这两条只是下限锚点）。
+  chk "A:web-search 版本不低于本批基线" \
+    "python3 -c \"import json,sys;p=json.load(open('$ROOT/web-search/package.json'));v=tuple(int(x) for x in p['version'].split('-')[0].split('.'));sys.exit(0 if v>=(0,3,2) else 1)\""
+  chk "A:web-search pin mcp-stdio-server 等于本地包版本" \
+    "python3 -c \"import json,sys;w=json.load(open('$ROOT/web-search/package.json'));m=json.load(open('$ROOT/mcp-stdio-server/package.json'));sys.exit(0 if w.get('dependencies',{}).get('mcp-stdio-server')==m['version'] else 1)\""
 
   sec A "session-guard 拆分（800 行单文件）"
   chk "A:session-guard < 400 行" "test \$(wc -l < '$ROOT/pi-session-integrity/extensions/session-guard.ts') -lt 400"

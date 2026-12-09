@@ -174,6 +174,15 @@ function drain(pi: ExtensionAPI): number {
 			state.delivered += 1;
 		},
 		onStaleContext: () => teardown("stale-ctx:sendUserMessage"),
+		// 异步投递失败已死信（`src/delivery.ts` 的 `deadLetterRejected()`）：把失败推到人能看见的地方。
+		// 这条消息不会自动重试，所以不能只靠日志；没有 UI（或 ctx 已拆）时只剩 `error.log`。
+		onRejected: (file, error) => {
+			try {
+				state.ctx?.ui.notify(`信箱投递失败，已留证 .rejected：${file}（${String(error)}）`, "error");
+			} catch {
+				/* notify 本身失败不再追：error.log 里已有这件文件的记录 */
+			}
+		},
 	});
 }
 

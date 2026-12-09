@@ -30,10 +30,10 @@ lane_w1() {
     "grep -q 'stale-archived' pi-auto/src/units/boot/index.ts"
   chk "A:w1 boot 认领后仍走拼简报" \
     "grep -q 'assembleBootBrief' pi-auto/src/units/boot/index.ts && [ \$(grep -c 'assembleBootBrief' pi-auto/src/units/boot/index.ts) -ge 1 ]"
-  hasgrep "A:w1 pending 兜底句柄入 runtime" 'pendingTimer' pi-auto/src/units/session
-  hasgrep "A:w1 pending 有代际号" 'pendingSeq' pi-auto/src/units/session
-  hasgrep "A:w1 settle 兜底 env" 'PI_AUTO_SETTLE_FALLBACK_MS' pi-auto/src/units/session
-  hasgrep "A:w1 aborted settle 有审计" 'idle-cleared' pi-auto/src/units/session/settle.ts
+  hasgrep_code "A:w1 pending 兜底句柄入 runtime" 'pendingTimer' pi-auto/src/units/session
+  hasgrep_code "A:w1 pending 有代际号" 'pendingSeq' pi-auto/src/units/session
+  hasgrep_code "A:w1 settle 兜底 env" 'PI_AUTO_SETTLE_FALLBACK_MS' pi-auto/src/units/session
+  hasgrep_code "A:w1 aborted settle 有审计" 'idle-cleared' pi-auto/src/units/session/settle.ts
   chk "A:w1 auto 派发失败退回 idle" \
     "grep -A12 'handoff-dispatch-failed' pi-auto/src/units/session/settle.ts | grep -q 'armIdle'"
   chk "A:w1 handoff 重试支也重新武装" \
@@ -44,10 +44,10 @@ lane_w1() {
   chk "A:w1 坏件告警同进程只记一次" \
     "grep -qE 'salvageWarned|warnedFiles' pi-auto/src/units/timer/store.ts"
   hasgrep_code "A:w1 last-handoff 读侧" 'last-handoff\.json' pi-auto/src
-  hasgrep "A:w1 读到 last-handoff 记 renew-handoff-done" 'renew-handoff-done' pi-auto/src
+  hasgrep_code "A:w1 读到 last-handoff 记 renew-handoff-done" 'renew-handoff-done' pi-auto/src
   chk "A:w1 last-handoff 判 fromPid 不是自己" \
     "grep -rq 'fromPid' pi-auto/src && grep -rqE 'fromPid !== process\.pid|fromPid === process\.pid|!= process\.pid' pi-auto/src"
-  hasgrep "A:w1 bg 死索引 prune 有审计" 'bg-index-pruned' pi-auto/src/units/bg
+  hasgrep_code "A:w1 bg 死索引 prune 有审计" 'bg-index-pruned' pi-auto/src/units/bg
   chk "A:w1 bg prune 也发 bg-lost" \
     "grep -q 'bg-lost' pi-auto/src/units/bg/store.ts"
   chk "A:w1 once 复用 kit" \
@@ -65,14 +65,14 @@ lane_w2() {
   sec A "pi-plugin-kit × pi-mailbox：落选件附件 / orderOf / 空目录 GC / C25–C26"
   chk "A:w2 落选件附件并入 merged" \
     "grep -B4 -A8 'plan.dropped' pi-mailbox/src/delivery.ts | grep -q 'attachments'"
-  hasgrep "A:w2 planDelivery 显式传数值 orderOf" 'orderOf:' pi-mailbox/src/delivery.ts
-  hasgrep "A:w2 空死目录有自己的阈值" 'EMPTY_INBOX_DIR_AGE_MS' pi-mailbox/src/gc.ts
+  hasgrep_code "A:w2 planDelivery 显式传数值 orderOf" 'orderOf:' pi-mailbox/src/delivery.ts
+  hasgrep_code "A:w2 空死目录有自己的阈值" 'EMPTY_INBOX_DIR_AGE_MS' pi-mailbox/src/gc.ts
   notgrep "A:w2 mailbox 无永久 SKIP 用例" '缺写方模块' pi-mailbox/test
   hasgrep "A:w2 kit README 导出清单含 mergeBatch" 'mergeBatch' pi-plugin-kit/README.md
   notgrep "A:w2 kit README 不再说 pidAlive 恒 false" '恒 `false`' pi-plugin-kit/README.md
   hasgrep "A:w2 kit README 讲清 rotateLog 单代" 'rotateLog' pi-plugin-kit/README.md
   hasgrep_code "A:w2 契约门 C25 版本四方" 'C25' pi-mailbox/bin/contract-check.mjs
-  hasgrep "A:w2 契约门 C26 matrix↔workspaces" 'C26' pi-mailbox/bin/contract-check.mjs
+  hasgrep_code "A:w2 契约门 C26 matrix↔workspaces" 'C26' pi-mailbox/bin/contract-check.mjs
   chk "A:w2 C25 认得「本地 X 未发布」形态" \
     "grep -qE '未发布' pi-mailbox/bin/contract-check.mjs"
   if [ "$FAST" = 0 ]; then pkgtest pi-mailbox; pkgtest pi-plugin-kit
@@ -82,9 +82,9 @@ lane_w2() {
 # ── w3：handoff 派发审计 / last-handoff 写侧 / peer 下限 / si 冻结面标注
 lane_w3() {
   sec A "handoff × session-integrity"
-  hasgrep "A:w3 handoff 派发路径有 dispatch 审计" 'event: "dispatch"' pi-agent-handoff/extensions
+  hasgrep_code "A:w3 handoff 派发路径有 dispatch 审计" 'event: "dispatch"' pi-agent-handoff/extensions
   hasgrep_code "A:w3 last-handoff 写侧" 'last-handoff\.json' pi-agent-handoff/src
-  hasgrep "A:w3 last-handoff 记录 fromPid" 'fromPid' pi-agent-handoff/src
+  hasgrep_code "A:w3 last-handoff 记录 fromPid" 'fromPid' pi-agent-handoff/src
   chk "A:w3 两侧读同一协议键（fromPid/fromSessionId/cwd）" \
     "for k in fromPid fromSessionId cwd; do \
        grep -rqw \"\$k\" pi-agent-handoff/src || exit 1; \
@@ -111,12 +111,12 @@ lane_w4() {
   chk "A:w4 context peer >=1.8.0" \
     "node -e 'const p=require(\"./context-meter/package.json\");process.exit(p.peerDependencies?.[\"@earendil-works/pi-coding-agent\"]===\">=1.8.0\"?0:1)'"
   notgrep "A:w4 reload-queue 无 as never" 'as never' pi-reload-queue
-  hasgrep "A:w4 reload-queue 派发失败落审计" 'dispatch-failed' pi-reload-queue
+  hasgrep_code "A:w4 reload-queue 派发失败落审计" 'dispatch-failed' pi-reload-queue
   chk "A:w4 reload-queue 复用 kit agentDir" \
     "node -e 'const p=require(\"./pi-reload-queue/package.json\");process.exit(p.dependencies?.[\"pi-plugin-kit\"]?0:1)'"
   chk "A:w4 reload-queue README 用例数=18" \
     "grep -q '18 条' pi-reload-queue/README.md && ! grep -q '17 条' pi-reload-queue/README.md"
-  hasgrep "A:w4 wechat 启动轮询有退避" 'poll-retry|pollRetry|backoff' pi-wechat-gateway/src
+  hasgrep_code "A:w4 wechat 启动轮询有退避" 'poll-retry|pollRetry|backoff' pi-wechat-gateway/src
   if [ "$FAST" = 0 ]; then pkgtest context-meter; pkgtest pi-reload-queue; pkgtest pi-wechat-gateway
   else skip "S:test:context-meter" "--fast"; skip "S:test:pi-reload-queue" "--fast"; skip "S:test:pi-wechat-gateway" "--fast"; fi
 }
@@ -124,21 +124,21 @@ lane_w4() {
 # ── w5：web-search CLI 契约/原子写/预算 / mcp 取消
 lane_w5() {
   sec A "web-search × mcp-stdio-server"
-  hasgrep "A:w5 CLI key/default 校验 provider" 'EXIT_USAGE' web-search/bin/websearch.mjs
-  hasgrep "A:w5 setEnvValue 原子写" 'renameSync' web-search/config.ts
+  hasgrep_code "A:w5 CLI key/default 校验 provider" 'EXIT_USAGE' web-search/bin/websearch.mjs
+  hasgrep_code "A:w5 setEnvValue 原子写" 'renameSync' web-search/config.ts
   chk "A:w5 web-search 用 kit agentDir" \
     "node -e 'const p=require(\"./web-search/package.json\");process.exit(p.dependencies?.[\"pi-plugin-kit\"]?0:1)'"
-  hasgrep "A:w5 web_providers 非法 action 报错" 'action must be' web-search/tools.ts
-  hasgrep "A:w5 web_search 有总预算" 'maxTotalMs|deadline' web-search/tools.ts
-  hasgrep "A:w5 CLI 有 zone 子命令" 'saveCredential\([^)]*\"zone\"|\"zone\"' web-search/bin/websearch.mjs
-  hasgrep "A:w5 exec 处理 spawn error" 'on\("error"' web-search/bin/exec.mjs
+  hasgrep_code "A:w5 web_providers 非法 action 报错" 'action must be' web-search/tools.ts
+  hasgrep_code "A:w5 web_search 有总预算" 'maxTotalMs|deadline' web-search/tools.ts
+  hasgrep_code "A:w5 CLI 有 zone 子命令" 'saveCredential\([^)]*\"zone\"|\"zone\"' web-search/bin/websearch.mjs
+  hasgrep_code "A:w5 exec 处理 spawn error" 'on\("error"' web-search/bin/exec.mjs
   notgrep "A:w5 无未使用的 pi-ai peer" 'pi-ai' web-search/package.json
   chk "A:w5 engines 对齐 22.19" \
     "node -e 'const p=require(\"./web-search/package.json\");process.exit(p.engines.node===\">=22.19.0\"?0:1)'"
   chk "A:w5 tarball 带 CHANGELOG" \
     "node -e 'const p=require(\"./web-search/package.json\");process.exit(p.files.includes(\"CHANGELOG.md\")?0:1)'"
   hasgrep_code "A:w5 mcp 支持 notifications/cancelled" 'notifications/cancelled' mcp-stdio-server/index.mjs
-  hasgrep "A:w5 mcp 在途请求表" 'inflight' mcp-stdio-server/index.mjs
+  hasgrep_code "A:w5 mcp 在途请求表" 'inflight' mcp-stdio-server/index.mjs
   chk "A:w5 mcp README 不再引用不存在的测试" \
     "! grep -q 'web-search/test/npm-install' mcp-stdio-server/README.md"
   if [ "$FAST" = 0 ]; then pkgtest web-search; pkgtest mcp-stdio-server

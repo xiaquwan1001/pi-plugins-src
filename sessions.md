@@ -1,20 +1,20 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-09 20:09（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-09 21:03（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 571 | 2026-12-09 |
-| pi-wechat-gateway | 91 | 2026-12-09 |
+| pi-agent-handoff | 576 | 2026-12-09 |
+| pi-wechat-gateway | 92 | 2026-12-09 |
 | pi-context-readout | 50 | 2026-12-09 |
-| pi-file-write-guard | 95 | 2026-12-09 |
-| pi-web-search-local | 104 | 2026-12-09 |
-| pi-mailbox | 168 | 2026-12-09 |
-| pi-session-integrity | 56 | 2026-12-09 |
-| pi-auto | 247 | 2026-12-09 |
+| pi-file-write-guard | 96 | 2026-12-09 |
+| pi-web-search-local | 106 | 2026-12-09 |
+| pi-mailbox | 177 | 2026-12-09 |
+| pi-session-integrity | 59 | 2026-12-09 |
+| pi-auto | 250 | 2026-12-09 |
 | pi-reload-queue | 24 | 2026-12-09 |
 | pi-plugin-kit | 26 | 2026-12-09 |
 | mcp-stdio-server | 12 | 2026-12-09 |
@@ -85,18 +85,18 @@
 | 2026-12-06 11:25 | 61 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
 |  | 60 | (无标题) | `ca488f57-e10b-467b-bd32-a418ee20bdfe_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-mailbox — 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），历史复用方已退役（2026-12-07）；pi-auto 1.x 换会话扣交接件的兼容读侧标 legacy-only（1.x 会话仍可能共存，不删代码）；用例 77
+## pi-mailbox — 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），历史复用方已退役（2026-12-07）；pi-auto 1.x 换会话扣交接件的兼容读侧标 legacy-only（1.x 会话仍可能共存，不删代码）；用例 83
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+| 2026-12-09 12:33 | 68 | Task: 你是 lane w1 的 L2 worker（实现 + 自检）。 先读（必须）： - /home/xuqianhui/pi-pl | `session.jsonl` ⤬未收藏 |
 |  | 65 | (无标题) | `95ca3427-99ea-45aa-9885-5329931cbd68_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 12:53 | 63 | Task: 你是 lane L1（mailbox-contract）的 lane lead。工作目录 /home/xuqianhui/pi- | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 14:50 | 60 | 我们的Mailbox插件的插入时机有点不对：Follow-up: 【pi-auto 后台命令结束】cd /home/xuqianhui/pi | `2026-12-05T14-50-56-977Z_01a246af-d051-71d7-8067-36481a07b266.jsonl` |
 | 2026-12-09 11:39 | 57 | Task: 按调查报告落两件低风险修法：`/home/xuqianhui/pi-plugins/.pi/plans/mailbox-dupl | `session.jsonl` ⤬未收藏 |
+|  | 54 | (无标题) | `4996c1a7-6d08-4cdc-9c48-a193e5f85a6f_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-07 04:17 | 48 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 | 2026-12-05 11:54 | 48 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
-| 2026-12-08 10:30 | 47 | Task: 任务：给 pi-mailbox 的消息契约加**附件路径引用字段**，并在投递时**复用 pi 原生 content 数组**（ | `session.jsonl` ⤬未收藏 |
-|  | 44 | (无标题) | `02ab049a-ea0b-4a15-86b6-e63e9f3b1968_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-session-integrity — 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警），CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`；用例 43
 

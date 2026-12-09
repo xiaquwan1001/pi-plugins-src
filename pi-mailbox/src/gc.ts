@@ -3,7 +3,7 @@
  *
  * 三类垃圾都是**无界增长**的实测问题：
  *   1. 认领后进程被杀 ⇒ `<name>.json.delivering` 永远不会被重新看到；
- *   2. `.bad/.expired/.dropped/.stale` 证据文件与死 pid 的收件箱目录（只增不减）；
+ *   2. `.bad/.expired/.dropped/.stale/.rejected` 证据文件与死 pid 的收件箱目录（只增不减）；
  *   3. **死 pid 的 presence 名册文件**（实测绝大多数是死 pid，还夹着 0 字节半截文件）——
  *      读方按 `readdirSync(presence)` 遍历，幽灵会话会让 `mailbox-send --list` 说谎。
  */
@@ -27,7 +27,7 @@ export const DELIVERING_ALIVE_MAX_MS = 3 * DELIVERING_STALE_MS;
  * 两种都必须认（滚动升级期旧进程会写旧名），命中后目标名都是 `x.json`。
  */
 export const DELIVERING_NAME = /\.json(?:\.(\d+))?\.delivering$/;
-/** 证据文件（.bad/.expired/.dropped/.stale）的保留期。 */
+/** 证据文件（.bad/.expired/.dropped/.stale/.rejected）的保留期；`.rejected` 是异步投递失败的死信（同档清理）。 */
 export const GARBAGE_AGE_MS = 7 * 86_400_000;
 /** 死 pid 收件箱目录的保留期：进程没了就没人再来投它，留一天给人看现场足够。 */
 export const DEAD_INBOX_AGE_MS = 86_400_000;
@@ -127,7 +127,7 @@ export function collectInboxGarbage(
 				}
 				continue;
 			}
-			if (!/\.(bad|expired|dropped|stale)$/.test(entry)) continue;
+			if (!/\.(bad|expired|dropped|stale|rejected)$/.test(entry)) continue;
 			if (now - mtimeOf(full) < GARBAGE_AGE_MS) continue;
 			try {
 				fs.rmSync(full, { force: true });
