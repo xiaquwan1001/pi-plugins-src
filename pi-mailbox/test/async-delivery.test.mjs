@@ -2,7 +2,9 @@
 // 背景：宿主的 `pi.sendUserMessage()` 返回 void，内部把 reject 吞成 emitError
 // （agent-session.js:2909-2917）⇒ 只靠同步 try/catch 的话，「压缩期拒绝提交」这类异步失败
 // 会照样删件 + delivered++，消息静默丢失且盘上无件可重试。
-// 现在：thenable ⇒ 先不删件；resolve 才删件 + delivered++；reject ⇒ 放回原名 + error.log。
+// 现在：thenable ⇒ 先不删件；resolve 才删件 + delivered++；reject ⇒ **死信** `<name>.json.rejected`
+// （不放回：宿主可能「已入队后又 reject」，放回就是再投一遍）+ error.log + `onRejected` 通知。
+// 直接对 `DrainDeps.onRejected` 的断言与 gc 保留期见 async-reject-deadletter.test.mjs。
 import assert from "node:assert/strict";
 import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,11 +20,16 @@ const ctxOf = {
 	ui: { notify: () => undefined },
 };
 
+/** 同一份 ctx 形状，但 `ui.notify` 把消息记进数组（`onRejected` 的唯一用户可见通道）。 */
+function recordingCtx(notices) {
+	return { ...ctxOf, ui: { notify: (text, level) => notices.push({ text, level }) } };
+}
+
 /**
  * 装一份全新模块实例（MAILBOX 在加载时确定）+ 假宿主。
  * `sendUserMessage` 的返回值由用例给定：`"undefined"`（当前宿主的 void 口径）/ `"reject"` / `"resolve"` / `"throw"`。
  */
-async function boot({ behavior = "undefined" } = {}) {
+async function boot({ behavior = "undefined", notices = [] } = {}) {
 	const home = mkdtempSync(join(tmpdir(), "pi-mailbox-async-"));
 	process.env.HOME = home;
 	delete process.env.PI_MAILBOX_DIR;
@@ -44,7 +51,7 @@ async function boot({ behavior = "undefined" } = {}) {
 	};
 	mod.default(pi);
 	const root = join(home, ".pi", "agent", "mailbox");
-	return { home, handlers, commands, sent, root, inboxDir: join(root, "inbox", String(process.pid)) };
+	return { home, handlers, commands, sent, notices, root, inboxDir: join(root, "inbox", String(process.pid)) };
 }
 
 function seed(inboxDir, name, payload) {
@@ -66,18 +73,36 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 const timer = { text: "【pi-auto 计时器】到点（19:07）", from: "pi-auto", kind: "timer" };
 
-test("send 返回 reject：件仍在 inbox（原名，可重投）、error.log 有 sendUserMessage-async、delivered 不增", async () => {
-	const ctx = await boot({ behavior: "reject" });
+test("send 返回 reject：件改名 .json.rejected（不放回）、error.log 带 file/message、onRejected 通知 UI、delivered 不增", async () => {
+	const notices = [];
+	const ctx = await boot({ behavior: "reject", notices });
 	try {
 		seed(ctx.inboxDir, "100-pi-auto-timer.json", timer);
-		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf);
+		await ctx.handlers.session_start?.({ reason: "startup" }, recordingCtx(notices));
 		await settle();
 
-		assert.equal(existsSync(join(ctx.inboxDir, "100-pi-auto-timer.json")), true, "异步投递失败必须把件放回原名");
-		assert.deepEqual(readdirSync(ctx.inboxDir), ["100-pi-auto-timer.json"], "磁盘上不能留 `.delivering` 半截状态");
-		const errors = readFileSync(join(ctx.root, "logs", "error.log"), "utf8");
-		assert.match(errors, /sendUserMessage-async/);
-		assert.match(errors, /host refused/, "日志要带上宿主给的原因");
+		assert.equal(
+			existsSync(join(ctx.inboxDir, "100-pi-auto-timer.json")),
+			false,
+			"死信不放回：盘上不能再有原名（否则下一轮又投一遍）",
+		);
+		assert.deepEqual(
+			readdirSync(ctx.inboxDir),
+			["100-pi-auto-timer.json.rejected"],
+			"只留死信证据；不能留 `.delivering` 半截状态",
+		);
+		const errors = readFileSync(join(ctx.root, "logs", "error.log"), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter((line) => line.where === "sendUserMessage-async");
+		assert.equal(errors.length, 1);
+		assert.equal(errors[0].file, "100-pi-auto-timer.json", "日志要能定位是哪份文件");
+		assert.match(errors[0].message, /host refused/, "message = 宿主给的拒绝原因");
+		assert.equal(errors[0].text, undefined, "日志不写正文（只写指纹/文件名）");
+		assert.equal(notices.length, 1, "onRejected 每件一次");
+		assert.match(notices[0].text, /已留证 \.rejected：100-pi-auto-timer\.json/);
+		assert.equal(notices[0].level, "error");
 		assert.equal(await deliveredCount(ctx), 0, "reject 不算投出去");
 	} finally {
 		ctx.handlers.session_shutdown();

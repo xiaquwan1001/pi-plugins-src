@@ -175,7 +175,7 @@ export const DELIVERED_ID_TTL_MS = 24 * 60 * 60_000;
  * 要压的是「同一条逻辑消息落在两次 4s 轮询之间」的重复件，不是长期业务的重复语义。
  */
 export const DELIVERED_KEY_TTL_MS = 10 * 60_000;
-/** 台账环形上限（`id` 与 `pi-auto:<dedupeKey>` 各自独立计数）。 */
+/** 台账环形上限（`id` 与 `pi-auto:<dedupeKey>:<sha12>` 各自独立计数）。 */
 export const DELIVERED_LEDGER_MAX = 1000;
 
 /** 一条消息的幂等键；缺失/写错（非字符串、空、超过 `MESSAGE_ID_MAX`）一律当没写 —— 不去重，但也不丢件。 */
@@ -185,11 +185,19 @@ export function messageIdOf(message: InboxMessage | undefined): string | undefin
 	return id && id.length <= MESSAGE_ID_MAX ? id : undefined;
 }
 
-/** pi-auto 的 `dedupeKey` 在台账里的键（带来源前缀，免得与业务 id 撞车）；只对 `from:"pi-auto"` 生效。 */
+/**
+ * pi-auto 的 `dedupeKey` 在台账里的键：`pi-auto:<key>:<sha12(text)>`（带来源前缀，免得与业务 id 撞车）。
+ *
+ * 为什么键里要带正文指纹：`dedupeKey` 是**稳定**的（`timer:<cwd>`、`night:<cwd>:<date>`），只按 key 记 10 分钟
+ * 就会扣掉同 cwd 的**第二个**合法唤醒（正文不同也算）—— 那是两条独立的消息。带指纹后只压「逐字重复」
+ * （写方重试/双写、同一条消息落在两次 4s 轮询之间），正是这个窗口要压的东西。单批内的同 key 去重仍按
+ * 原始 `dedupeKey`（见 `planDelivery()` 的语义 3：同批只留最新）。
+ */
 export function dedupeLedgerKeyOf(message: InboxMessage | undefined): string | undefined {
 	if (message?.from !== "pi-auto") return undefined;
 	const key = typeof message.dedupeKey === "string" ? message.dedupeKey.trim() : "";
-	return key ? `pi-auto:${key}` : undefined;
+	if (!key) return undefined;
+	return `pi-auto:${key}:${sha12(String(message.text ?? ""))}`;
 }
 
 /** 日志里的内容指纹（`delivered.log` / `dropped.log`）。`text` 只存前 200 字符，同文本判等只能靠它。 */
@@ -259,9 +267,14 @@ export type DrainDeps = {
 	 * 注入一条用户消息（默认 `deliverAs` 见 `resolveDeliverAs()`）；`attachments` 空数组 = 纯文本。
 	 *
 	 * 返回 thenable 时表示「投递还没定论」（宿主可能把 `sendUserMessage` 改成返回 promise）：
-	 * 本模块会等它 resolve 才删件，reject 就放回。见 `drainInbox()` 里 `isThenable` 分支。
+	 * 本模块会等它 resolve 才删件；reject 则死信（改名 `.rejected`，不放回）。见 `drainInbox()` 的 `isThenable` 分支。
 	 */
 	send: (text: string, attachments: InboxAttachment[], deliverAs: DeliverAs) => void | Promise<void>;
+	/**
+	 * 异步投递失败（`send` 的 promise reject）后的回调：**每件一次**，`file` = 该件原名、`error` = 宿主给的拒绝原因。
+	 * 扩展把它推到 UI（`ctx.ui.notify`），没有 UI 时只剩 `logs/error.log` 里 `where` 为 `sendUserMessage-async` 的那行。
+	 */
+	onRejected?: (file: string, error: unknown) => void;
 	/** 本进程上一次「换会话实例」的时刻（ISO）；内容级扣件判据用。 */
 	replacedAt?: string;
 	/** 成功投递一条后的回调（扩展统计 delivered）。 */
@@ -298,6 +311,23 @@ function duplicateReasonOf(message: InboxMessage, ledger: DeliveredLedger): "dup
 function dropClaimed(inboxDir: string, claimed: string, name: string): void {
 	try {
 		fs.renameSync(claimed, path.join(inboxDir, `${name}.dropped`));
+	} catch {
+		fs.rmSync(claimed, { force: true });
+	}
+}
+
+/**
+ * 异步投递失败的死信：认领名改名为证据文件 `<name>.rejected`（改不动就删掉，与 `dropClaimed()` 同取向）。
+ *
+ * 为什么不放回（2026-12-09 用户裁定）：`send` 返回的 promise reject 时，宿主**可能已经把这条入队**了
+ * （压缩期拒绝提交、内部 emitError 之后仍可能留在 session 里）。放回原名 ⇒ 下一次轮询再投一遍，
+ * 同一段内容进上下文两次。宁可让人看见失败（`error.log` + `onRejected` 通知），也不让盘上留一个
+ * 可能已入队的件。代价：这条消息不会再自动重试 —— 要重发就由写方/人重新投一次。
+ */
+function deadLetterRejected(inboxDir: string, claimed: string | undefined, name: string): void {
+	if (!claimed) return;
+	try {
+		fs.renameSync(claimed, path.join(inboxDir, `${name}.rejected`));
 	} catch {
 		fs.rmSync(claimed, { force: true });
 	}
@@ -428,6 +458,42 @@ export function drainInbox(deps: DrainDeps): number {
 	// 已发出、但结果还没落定的件（thenable 分支）：它们仍以 `.delivering` 躺在盘上，
 	// 末尾的「本轮没投出去就放回」必须跳过，否则会边等 promise 边放回 ⇒ 下一轮重复投递。
 	const pendingAsync = new Set<string>();
+	/** `pendingAsync` 里那些件的 `id`：同批被 hold 的副本要等它们的结果落定才能判（见 `resolveHeldDuplicate()`）。 */
+	const pendingIds = new Set<string>();
+	/** 已 hold、但第一份还在等宿主 promise 的副本文件名：本轮不动它，settle 时和第一份一起判。 */
+	const pendingHeld = new Set<string>();
+	/**
+	 * 本批被宿主异步 reject 的件的 `id`：同 id 的 hold 副本必须跟着死信。
+	 * 放回副本 = 下一轮把**同一段正文**再发一遍（第一份可能已入队），与「reject 不重投」的裁定自相矛盾。
+	 */
+	const rejectedIds = new Set<string>();
+	/**
+	 * 同批同 `id` 的 hold 副本怎么落地（第一份的结果落定后才判）：
+	 * 台账已有这个 id ⇒ 第一份投成了，副本是重复件 ⇒ 扣下；`rejectedIds` 命中 ⇒ 第一份被拒
+	 * （可能已入队）⇒ 副本也死信，绝不重投；都没命中 ⇒ 第一份没投出去 ⇒ 放回，下一轮再试。
+	 */
+	const resolveHeldDuplicate = (held: { file: string; claimed: string; message: InboxMessage }): void => {
+		pendingHeld.delete(held.file);
+		const id = messageIdOf(held.message);
+		if (id && ledger.ids.has(id)) {
+			dropClaimed(inboxDir, held.claimed, held.file);
+			logLine("dropped", {
+				pid: process.pid,
+				file: held.file,
+				from: held.message.from,
+				id,
+				sha12: sha12(String(held.message.text ?? "")),
+				reason: "duplicate-id",
+			});
+			return;
+		}
+		if (id && rejectedIds.has(id)) {
+			deadLetterRejected(inboxDir, held.claimed, held.file);
+			logLine("error", { where: "held-duplicate-rejected", file: held.file, id });
+			return;
+		}
+		requeueClaimed(inboxDir, held.claimed, held.file);
+	};
 	/** 投递成功后的账：删件 + 计数 + 回调 + 日志（同步与异步 resolve 共用，行为一字不差）。 */
 	const commitDelivered = (
 		text: string,
@@ -481,20 +547,55 @@ export function drainInbox(deps: DrainDeps): number {
 			const result = deps.send(text, attachments, deliverAs);
 			if (isThenable(result)) {
 				// 投递结果还没定论：**先不删件**。resolve 才算投出去（删件 + delivered++），
-				// reject 就放回原名（下一轮重试）+ 记 error。必须挂上 `.then/.catch`，不能留下
+				// reject 则死信（`.rejected`）+ 记 error（不放回，见 `deadLetterRejected()`）。必须挂上 `.then/.catch`，不能留下
 				// unhandled rejection；也不 await —— `drainInbox()` 的返回仍是同步语义，
 				// 这一批**不计入**本轮返回值（delivered 只在实际 resolve 后 +1）。
 				for (const f of consumed) pendingAsync.add(f);
+				const consumedIds = new Set<string>();
+				for (const f of consumed) {
+					const id = messageIdOf(messageByFile.get(f));
+					if (!id) continue;
+					pendingIds.add(id);
+					consumedIds.add(id);
+				}
 				void result.then(
 					() => {
 						for (const f of consumed) pendingAsync.delete(f);
 						commitDelivered(text, attachments, from, consumed, deliverAs);
+						// 副本跟着这一批的结论走：台账已记这个 id ⇒ 扣下（duplicate-id），不再等下一轮。
+						for (const held of heldDuplicates) {
+							const id = messageIdOf(held.message);
+							if (id && consumedIds.has(id)) resolveHeldDuplicate(held);
+						}
 					},
 					(error: unknown) => {
 						for (const f of consumed) pendingAsync.delete(f);
-						logLine("error", { where: "sendUserMessage-async", error: String(error) });
-						// 放回收件箱：`.delivering` 认领保证这一件不会被重复投递（扫描只看 `*.json`）
-						for (const f of consumed) requeueClaimed(inboxDir, claimedByFile.get(f), f);
+						if (isStaleCtx(error)) {
+							// 与同步抛错路径同口径：ctx 已换（件没进任何会话）⇒ 放回，留给新会话；**不写死信**。
+							deps.onStaleContext?.();
+							for (const f of consumed) requeueClaimed(inboxDir, claimedByFile.get(f), f);
+						} else {
+							// 死信、不重投（见 `deadLetterRejected()`）：宿主可能已入队，放回就等于再投一遍。
+							// 每件一行 error（`file` 定位是哪份文件、`message` 是宿主给的文本，**不写正文**）+
+							// 每件一次 `onRejected`（扩展据此弹 UI；合并批被拒时每份文件各回调一次，不是一个数组）。
+							const message = String(error);
+							for (const f of consumed) {
+								const id = messageIdOf(messageByFile.get(f));
+								if (id) rejectedIds.add(id);
+								deadLetterRejected(inboxDir, claimedByFile.get(f), f);
+								logLine("error", { where: "sendUserMessage-async", file: f, message });
+								try {
+									deps.onRejected?.(f, error);
+								} catch (cbError) {
+									logLine("error", { where: "onRejected", file: f, error: String(cbError) });
+								}
+							}
+						}
+						// 同 id 的 hold 副本这会儿才判它的第一份：被拒 ⇒ 一起死信；stale-ctx ⇒ 一起放回。
+						for (const held of heldDuplicates) {
+							const id = messageIdOf(held.message);
+							if (id && consumedIds.has(id)) resolveHeldDuplicate(held);
+						}
 					},
 				);
 				return true; // 同步口径：还没有失败，后面几条照发
@@ -528,29 +629,23 @@ export function drainInbox(deps: DrainDeps): number {
 		// 不能让同批晚到的一条 timer(steer) 把 handoff 的「等本轮收尾」抬成「插进当前轮」。
 		send(plan.merged.text, plan.merged.attachments, "pi-auto", plan.merged.files, plan.merged.deliverAs);
 	}
-	// 同批同 id 的第二份：第一份投成功（台账已有这个 id）才当重复扣下；第一份失败/还没定论就放回 ——
-	// 反过来先扣副本的话，第一份一失败这条消息就彻底没了。
+	// 同批同 id 的第二份：第一份投成功（台账已有这个 id）才当重复扣下；第一份失败就放回 ——
+	// 反过来先扣副本的话，第一份一失败这条消息就彻底没了。第一份**还没定论**（异步在飞）时
+	// 这一份也不能动：放回就等于下一轮把可能已入队的正文再发一遍（2026-12-09 review F2）。
 	for (const held of heldDuplicates) {
 		const id = messageIdOf(held.message);
-		if (id && ledger.ids.has(id)) {
-			dropClaimed(inboxDir, held.claimed, held.file);
-			logLine("dropped", {
-				pid: process.pid,
-				file: held.file,
-				from: held.message.from,
-				id,
-				sha12: sha12(String(held.message.text ?? "")),
-				reason: "duplicate-id",
-			});
+		if (id && pendingIds.has(id)) {
+			pendingHeld.add(held.file);
 			continue;
 		}
-		requeueClaimed(inboxDir, held.claimed, held.file);
+		resolveHeldDuplicate(held);
 	}
 	// 已经认领但这一轮没投出去（send 失败 break / 合并失败）的，一律放回：
 	// 否则它们以 `.json.delivering` 留在磁盘上，扫描只看 `*.json` ⇒ 消息永久丢失。
-	// 例外：`pendingAsync` 里的件刚交给宿主的 promise，结果未定 —— 放回就成了重复投递。
+	// 例外：`pendingAsync` / `pendingHeld` 里的件在等宿主的 promise，结果未定 —— 放回就成了重复投递。
 	for (const [name, claimed] of claimedByFile) {
 		if (pendingAsync.has(name)) continue;
+		if (pendingHeld.has(name)) continue;
 		if (!fs.existsSync(claimed)) continue;
 		requeueClaimed(inboxDir, claimed, name);
 	}

@@ -42,10 +42,10 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 };
 
 /**
- * 附件白名单根（**双根**，见 contract.md §2）：
- * - `PI_HUB_UPLOAD_DIR` 设了 ⇒ 只认它（hub 侧显式 export 后的单源形态）；
- * - 未设 ⇒ 两个根都认：`<agentDir>/uploads`（本包自己的新默认）与 `<cache dir>`
- *   （旧默认，**只作兼容读**；待 hub 显式 export 该 env 后收敛成单根）。
+ * 附件白名单根（**双根**，见 contract.md §2；双根是永久形态，不是过渡）：
+ * - `PI_HUB_UPLOAD_DIR` 设了 ⇒ 只认它（hub 拉起的子进程继承到该 env 时的单源形态）；
+ * - 未设 ⇒ 两个根都认：`<agentDir>/uploads`（本包自己的默认根）与 `<cache dir>`
+ *   （外部 hub 项目的上传根。桌面自开的会话继承不到 hub 的 env，attached 转发的附件只能靠它认出）。
  */
 export function uploadsDirs(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string[] {
 	const raw = env.PI_HUB_UPLOAD_DIR?.trim();

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.1 — 2026-12-09
+
+**Changed（兼容变更，`contractVersion` 仍 1；`writeMessage()` 契约不变）**
+
+- **异步注入 reject 改死信、不放回队列**：`send()` 返回 thenable 且最终 reject 时（宿主可能「已入队后又 reject」，
+  如压缩期拒绝提交），旧行为是把件放回原名等下一轮再投 —— 那等于把一段可能已经进上下文的内容再投一遍。
+  现在改成**死信**：认领名改名 `<name>.json.rejected` 留证（改不动就删，与 `.dropped` 同取向），
+  `logs/error.log` 每件一行 `where: "sendUserMessage-async"` + `file` + `message`（宿主错误文本，**不写正文**），
+  并通过新的可选回调 `DrainDeps.onRejected(file, error)` 推到 UI（扩展接成
+  `ctx.ui.notify("信箱投递失败，已留证 .rejected：<file>（<error>）", "error")`；合并批被拒时每份文件各一次）。
+  **代价（已知并接受）：这条消息不自动重试**，要重发由写方/人重新投一次。`.rejected` 与
+  `.bad`/`.expired`/`.dropped`/`.stale` 同保留期（7 天）后由 gc 清掉；同步抛错那条路径不变（仍放回）。
+  两条边界（同属这条语义，写清免得读方按错口径实现）：**同批同 `id` 的 hold 副本**跟着第一份的结论走 ——
+  第一份被 reject ⇒ 副本也死信（不放回，否则下一轮把同一段正文再发一遍）；**stale-ctx 例外** ——
+  reject 文本命中 `isStaleCtx()` 时与同步抛错同口径：件放回原件名留给新会话、不死信、不调 `onRejected`。
+- **跨批幂等台账键加正文指纹**：pi-auto 的 `dedupeKey` 台账键从 `pi-auto:<key>` 改成
+  `pi-auto:<key>:<sha12(text)>`。旧键只含 key，而写方的 key 是稳定的（`timer:<cwd>`、`night:<cwd>:<date>`），
+  同 cwd 的**第二个** timer 唤醒只要落在 10 分钟内就被误扣（正文不同也算）。加指纹后只压**逐字重复**
+  （写方重试/双写、同一条消息落在两次 4s 轮询之间 —— 16s 双投那份正文逐字相同，仍被扣）。
+  单批内同 key 去重（契约 §2 语义 3）不变；`dropped.log` 的 `duplicate-key` 行仍带 `file` / `dedupeKey`（台账键）/ `sha12`。
+  契约 §2 语义 9 与 §6（`error.log` 字段、新增「`.rejected` —— 异步投递失败的死信」节）已同步改写。
+- **附件白名单「双根」改口径为永久形态**（文档与注释，行为不变）：hub 侧已于 2026-12-09 显式 export
+  `PI_HUB_UPLOAD_DIR`（`pi-hub install` 写入 `hub.env` + unit），但它只让 **hub 拉起的子进程**走单根；
+  桌面自开的会话继承不到该 env，而 hub 的 attached 模式正是往那些会话投附件路径 ⇒ `<cache dir>`
+  兼容根不能收敛。`contract.md` §2.8 与 `src/attachments.ts` 的注释已改写，不再写「待 hub export 后收敛」。
+
 ## 0.8.0 — 2026-12-09
 
 **Added（兼容变更，`contractVersion` 不变；「同一段内容投两遍」调查报告的建议 1–3）**

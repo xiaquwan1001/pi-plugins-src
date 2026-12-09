@@ -125,7 +125,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
    `<name>.json.stale` 并记 `logs/dropped.log`（`reason: "stale-after-session-replacement"`），**不投递**。
    其余 `kind`（`timer` / `bg` / `idle` / `nudge` / `null`）与所有非 `pi-auto` 来源**一律不动** ——
    它们是给新会话的合法唤醒。收件箱缺失/单件不可解析时静默跳过（不抛），`.stale` 与
-   `.bad`/`.expired`/`.dropped` 同保留期清理。
+   `.bad`/`.expired`/`.dropped`/`.rejected` 同保留期清理。
    为什么：信箱按 `inbox/<pid>/` 分箱，而 `/new` 与 pi-auto 交接换会话是**同进程换实例**（pid 不变），
    上一会话那条「本会话别再开新活、去写 brief」会投给新会话，诱发第二次交棒 —— 那件事已经发生了。
    上面这条**不只靠文件名**：`drainInbox()` 另有一道内容级守卫 —— 本进程换过会话（`session_start` 且
@@ -138,9 +138,12 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
    读方把它变成模型能看的输入，**不复制字节、不把二进制写进信箱**：
    - **路径白名单（双根）**：`path` 必须落在 `mailboxRoot()` 子树或上传目录白名单子树内：
      - `PI_HUB_UPLOAD_DIR` 设了 ⇒ 白名单**只有它一个根**（外部 hub 项目显式 export 后的单源形态）；
-     - 未设 ⇒ **双根**：`<agentDir>/uploads`（本包自己的新默认，`agentDir()` = `PI_CODING_AGENT_DIR`
-       或 `<agent dir>/`）与 `<cache dir>`（旧默认，**只作兼容读**）。
-       待外部 hub 项目显式 export `PI_HUB_UPLOAD_DIR` 后，旧根会从白名单里收敛掉（只改 `uploadsDirs()` 一处）。
+     - 未设 ⇒ **双根**：`<agentDir>/uploads`（本包自己的默认根，`agentDir()` = `PI_CODING_AGENT_DIR`
+       或 `<agent dir>/`）与 `<cache dir>`（外部 hub 项目的上传根，**兼容读**）。
+       双根是**契约的永久形态**，不是过渡：hub 的 attached 模式把附件路径投给**桌面自己开的** pi 会话，
+       那些会话不是 hub 拉起的子进程、继承不到它的环境变量，只能靠这个根认出 hub 落的文件。
+       hub 显式 export `PI_HUB_UPLOAD_DIR`（2026-12-09 已落地：`pi-hub install` 写入 `hub.env` + unit）
+       只让 hub 拉起的会话走单根；不影响未设 env 的会话。
      读方 `fs.realpathSync` 解析后**比前缀**
      （挡 `../` 穿越与符号链接绕过）；相对路径一律拒绝。`mimeType` 缺省按扩展名猜
      （`.png` / `.jpg` / `.jpeg` / `.gif` / `.webp` / `.bmp` / `.heic`）。
@@ -155,8 +158,11 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
    - **`id`**（任意来源）：24h 内已投过同 `id` ⇒ 扣下留证，`logs/dropped.log` 的 `reason: "duplicate-id"`。
      同一批里出现两份同 `id` 时，第二份**等第一份投成才扣**（第一份失败/未定论就放回）—— 否则副本先被扣、
      原件一失败这条消息就彻底没了。
-   - **`dedupeKey`**（只对 `from: "pi-auto"`，台账键 `pi-auto:<key>`）：**跨批**去重窗口 10 分钟
+   - **`dedupeKey`**（只对 `from: "pi-auto"`，台账键 `pi-auto:<key>:<sha12(text)>`）：**跨批**去重窗口 10 分钟
      （与「认领超时放回」同量级），命中同样扣下，`reason: "duplicate-key"`。单批内的同 key 去重仍走语义 3。
+     **键里带正文指纹**（`sha12(text)` = `sha256(text)` 前 12 位）：只压**逐字重复**（写方重试/双写、同一条消息落在
+     两次 4s 轮询之间）；同 key 但正文不同的两条是两次独立的消息，都投（pi-auto 的 `dedupeKey` 是稳定的，
+     如 `timer:<cwd>` —— 只按 key 记窗口会把同 cwd 的第二个 timer 唤醒误扣）。
    上限：`id` 与 `dedupeKey` 各 1000 条环形（各按自己的 TTL 剔除）。
    为什么：认领是原子 `rename`（不会并发重复投），但「写方重试/双写两份文件」「同一条逻辑消息落在两次 4s
    轮询之间」「认领进程崩溃后 gc 放回重投」三条路径都会让同一段内容进上下文两次 —— 它们都不共享内存状态，
@@ -205,7 +211,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `dropped.log` | 扣下一件 | `file` / `reason` / `attachments`；`reason` 取值见下 |
 | `expired.log` | `expiresAt` 已过 | `from` / `expiresAt` / `text` |
 | `requeued.log` | gc 放回超时认领 | `file`（原文件名含 `.delivering`）/ `claimedPid` / `ageMs` / `staleMs` / `dead` |
-| `error.log` | 解析/注入/写台账失败 | `where`（`parse` / `sendUserMessage` / `sendUserMessage-async` / `delivered-ledger` / `contract-selfcheck` …）+ `error` |
+| `error.log` | 解析/注入/写台账失败 | `where`（`parse` / `sendUserMessage` / `sendUserMessage-async` / `delivered-ledger` / `contract-selfcheck` …）+ `error`；异步注入失败那一行（`where: "sendUserMessage-async"`）带 `file`（死信的 inbox 文件名）与 `message`（宿主给的错误文本），**不记正文** |
 | `teardown.log` | 会话收尾 | `reason` = 宿主给的 `event.reason`（`reload` / `quit` / `new` / `fork`…），没有 event 时 `"shutdown"` |
 
 `delivered.log` 的三个新字段（2026-12-09）——**为的是把「同一段内容投两遍」的形态一眼分开**：
@@ -224,11 +230,32 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `stale-after-session-replacement` | 换会话（`new`/`fork`）前的 pi-auto `handoff` 件（见 §2 语义 7） |
 | `dedupe:<key>` | 同一批里同 `dedupeKey` 的旧件（见 §2 语义 3） |
 | `duplicate-id` | 台账里已有同 `id`（24h 内投过）⇒ 写方重试/双写的副本；行内带 `file` / `id` / `sha12` |
-| `duplicate-key` | 台账里 10 分钟内投过同 `pi-auto:<dedupeKey>` ⇒ 跨批重复件；行内带 `file` / `dedupeKey` / `sha12` |
+| `duplicate-key` | 台账里 10 分钟内投过同 `pi-auto:<dedupeKey>:<sha12(text)>` ⇒ 跨批重复件（只压逐字重复）；行内带 `file` / `dedupeKey`（= 台账键，含 sha12 后缀）/ `sha12` |
 
 `requeued.log` 的 `dead`：认领 pid 是否已死（`kill(pid, 0)` 判据同 `pidAlive()`：`ESRCH` 算死、`EPERM` 算活）。
 `true` = 认领进程没了（真残留）；`false` = 认领者还活着但件躺得太久（> `staleMs`）。旧格式 `.delivering`
 （无 pid 段）没有认领 pid，`claimedPid` 退回 inbox 目录名、`staleMs` 仍是 `DELIVERING_STALE_MS`（10 分钟）。
+
+### `.rejected` —— 异步投递失败的死信（2026-12-09）
+
+证据后缀多一个 `.rejected`（`x.json.rejected`，与 `.dropped` 同族：由读方改名、不带 pid 段）：
+
+- **谁改名**：`drainInbox()` 的异步分支 —— `send` 返回 thenable 且**最终 reject** 的那一件。合并批被拒时，
+  整批**每份文件各改名一次**（各自一个 `.rejected`），也是每件一次 `onRejected` 回调。
+- **同批同 `id` 的副本一起死信**：同批里同 `id` 的第二份先被 hold（等第一份的结果落定才判）；
+  第一份被 reject ⇒ 副本也改名 `.rejected`，`logs/error.log` 另记一行 `where: "held-duplicate-rejected"` + `file` / `id`。
+  为什么：第一份可能已入队，副本放回原件名就等于下一轮把**同一段正文**再发一遍。
+  反过来第一份投成了 ⇒ 副本按 `duplicate-id` 扣下；第一份**还没定论**（promise 在飞）⇒ 副本原地不动，不提前放回。
+- **例外：stale-ctx 不死信**（与同步抛错路径同口径）：reject 的错误文本命中 `isStaleCtx()`
+  （`/stale after session replacement or reload/i`，即换会话/重载后 ctx 已失效）时，件**放回原件名**
+  （`x.json`，留给新会话），不写 `.rejected`、不调 `onRejected`，只调一次 `DrainDeps.onStaleContext()`。
+  理由：这条根本没进任何会话，不属于「可能已入队」。
+- **为什么不放回**：宿主可能「已入队后又 reject」（压缩期拒绝提交）；放回原名就等于下一轮再投一遍，
+  同一段内容进上下文两次。宁可让人看见失败，也不留一个可能已入队的件。**代价：不自动重试**。
+- **怎么被看见**：`logs/error.log` 一行 `where: "sendUserMessage-async"` + `file` + `message`（不含正文）；
+  扩展另接 `onRejected` → `ctx.ui.notify("信箱投递失败，已留证 .rejected：<file>（<error>）", "error")`
+  （`<error>` 是宿主给的错误文本，实现取 `String(error)`；没有 UI 时只剩日志）。
+- **保留期**：与 `.bad`/`.expired`/`.dropped`/`.stale` 同档（`GARBAGE_AGE_MS`，7 天）后由 `collectInboxGarbage()` 删除。
 
 ## 7. 变更记录
 
@@ -242,3 +269,4 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 2026-12-08 | 1 | 加可选字段 `attachments`（兼容变更，版本不变）：附件路径引用（白名单根 + 32MB 闸 + 失败降级为正文引用），读方把图片复用 pi 原生 `ImageContent` 注入，不复制字节；`bin/mailbox-send` 加 `--attach` / `--attach-mime` |
 | 2026-12-09 | 1 | presence 表的必填口径写实（兼容变更，版本不变）：`busy` / `boot` 从 ✅ 改为「可选（写方总是写）」，并在「读方必须容忍的」里点明代码判据是 `PRESENCE_REQUIRED = pid/cwd/heartbeatAt`（此前表说必填、代码不判，读方按表实现就会误杀旧名册） |
 | 2026-12-09 | 1 | 加可选字段 `id`（兼容变更，版本不变）+ 读方语义 9（投递台账 `state/delivered-ids.json`：`id` 24h / `pi-auto:<dedupeKey>` 10 分钟，各自环形 1000 条）+ 新增 `dropped.log` 的 `duplicate-id` / `duplicate-key`；`.delivering` 加认领 pid（`x.json.<pid>.delivering`，兼容读旧格式），gc 只在认领 pid 已死或年龄 > 3× stale 时放回；§6 新增「日志字段」把所有 `logs/*.log` 的字段与 reason 取值写实（`delivered.log` 加 `file` / `claimedPid` / `sha12`，`teardown.log` 透传 `event.reason`） |
+| 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |
