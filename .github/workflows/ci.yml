@@ -26,6 +26,10 @@ jobs:
       - run: npm install --no-audit --no-fund --no-package-lock
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         run: node pi-mailbox/bin/contract-check.mjs
+      # 发布面洁净扫描：扫的是真实 `npm pack --dry-run --json` 清单（不是猜 files），12 个 workspace 全覆盖。
+      # 这条是「干净发包」的唯一机检点，必须在 push 时跑，而不是只在发版前手工跑一次。
+      - name: 发布面洁净扫描（tarball 清单 × 12 workspace）
+        run: node scripts/prepublish-scan.mjs
       - name: 发布面门（离线：registry ↔ 真机/package.json）
         # gate-lib 的三态：0 全过 / 1 红 / 77 诚实 SKIP。公开快照仓刻意不带 registry.tsv ⇒ 这里只有
         # "缺 SSOT" 一条 SKIP，CI 必须把它当「跳过」而不是失败（此前 exit 77 让快照仓 CI 长期红）。
