@@ -97,3 +97,12 @@ start 会立刻真开 3 个会话+发 3 条 prompt；留待下次开机验证，
 - `pi-hub-boot.timer`：enabled（timers.target 软链在）/ inactive —— 等下个开机周期看 `journalctl --user -u pi-hub-boot.service` 的三行 `BOOT ok …prompt=sent`。
 - 文档/记忆：`docs-health --brief` → 0 FAIL / 0 WARN / 0 NOTE（184 文档 / 16 项目）；paseo 备份指针已随清理改掉。
 - 遗留（不阻塞）：`automation --check` 还剩 1 条 `~/litellm/local-hooks/output_validator.py` 报「孤儿脚本」——是工具误报（它被 `proxy_hook.py` import，且是生产接线路径），脚本名不带 `lib-` 前缀所以没被当库。
+
+## 结案（2026-12-09，经 mailbox 与 hub 会话核对；证据 `../residual-round9-20261209/lanes/h1/REPLY.md`）
+
+- `pi-hub boot --dry-run`（hub v0.22.x）：4 个配置 cwd（Median / y700-elden / lobcorp-remake-rs / limbus-auto）
+  全部 `would_prompt=no`；`GET /v1/sessions?live=1` → live=1、cwd=`/home/xuqianhui`（不在这 4 个里）⇒ live 判定与实测一致。
+- boot 文档已收口：CHANGELOG v0.22.0（serve/boot 转 internal、`pi-hub-boot.{service,timer}`）+ boot 标记段
+  （`PI_HUB_BOOT`、`boot_env=unsupported/attached`）；README 维护者段有对应条目。
+- 顺带：hub 已显式 export `PI_HUB_UPLOAD_DIR`（`pi-hub install` 写入 `hub.env` + unit），pi 子进程经 `liveSessionEnv()` 继承。
+- 剩余唯一环境门：下次真开机后看 `journalctl --user -u pi-hub-boot.service` 是否三行 `BOOT ok …prompt=sent`（人工/时间门，无需代码）。
