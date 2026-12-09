@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## Unreleased
+
+- **文档修正，无代码变化**（2026-12-09 审计 A2-F4/F16）：README 写实 `pidAlive` 的无 `/proc` 口径 —— 退回
+  `kill(pid, 0)`：活着 `true`；证明不了 starttime 时按活处理；只有读不到又没有 `/proc` 才 `false`
+  （删掉「无 `/proc` 的平台恒 `false`」的旧说法，与 `index.mjs` 的失败口径一致）。导出清单补
+  `mergeBatch`（同批合并 / 同 key 去重 / 批级时机的唯一实现）与 `DEFAULT_LOG_MAX_BYTES`（2 MiB 阈值单源）；
+  `rotateLog` 标注**单代 `.1`**、多进程同写会互相覆盖，要保住每一代证据用 `<file>.<pid>` 变体（见 pi-mailbox）。
+
 ## 0.2.0 — 2026-12-09
 
 - **新增 `mergeBatch(items, opts)`：同批合并 / 同 key 去重 / 批级投递时机（S1 单点化）**。此前这套规则在

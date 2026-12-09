@@ -1,6 +1,6 @@
 {
   "name": "pi-context-readout",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Real context-usage readings for the Pi coding agent: a context_usage tool, a /context command, and a footer threshold marker — measurement only, no injected notices.",
   "keywords": [
     "pi-package",
@@ -43,7 +43,7 @@
     "validate": "npm run test && npm run check"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.0.0"
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "homepage": "https://github.com/xiaquwan1001/pi-plugins/tree/main/context-meter#readme",
   "bugs": {

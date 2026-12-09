@@ -1,6 +1,6 @@
 {
   "name": "pi-reload-queue",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Queue /reload while a Pi session is busy: the request survives the current response and runs as Pi's own reload on agent_settled. Built-in /reload is swallowed while streaming, so this package gives you a command, a shortcut and an LLM tool that never drop the intent.",
   "keywords": [
     "pi-package",
@@ -50,6 +50,9 @@
     "validate": "npm run test && npm run check"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.0.0"
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.2.0"
   }
 }

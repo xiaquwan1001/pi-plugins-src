@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.2 — 2026-12-09
+
+### 可观测性
+
+- **三条派发路径各一条 `dispatch` 审计**（审计 A3-P2-2）：`audit.log` 的 `via` 从 `command | tool` 扩成
+  `command | tool | auto` —— 工具 `session_handoff` 记下 brief 那一刻落 `via:"tool"`，`agent_settled` 里
+  `pi.sendUserMessage("/handoff-new")` 的那次派发在命令面以 `via:"auto"`（`replay:true`）落账，打字/pi-auto
+  派发的命令仍是 `via:"command"`。起因：briefs 里有 3 次交接而 `audit.log` 无对应行，两侧日志无法对账。
+- **交棒确认写侧**（审计 A3-P1-1 / P2-2，第 7 轮决策 7 冻结的跨包协议）：`<agentDir>/state/agent-handoff/last-handoff.json`
+  的记录形状改为 `{fromPid, fromSessionId, cwd, at}`（`sessionId` → `fromSessionId`，与 `pi-auto` 读侧逐字一致；
+  原子写、覆盖式、只留最后一次）。`/handoff-new` 派发时写下它，**新会话 `session_start` 读到「同 cwd +
+  `fromPid` 是本进程 + `fromSessionId` 是另一个会话」⇒ 记 `swapped`（带 `fromPid`/`fromSessionId`）并删文件** ——
+  同一进程换手 pid 不变，`fromSessionId` 是唯一认得出「真换了会话」的信号。读侧分工（两侧各写各的审计、不抢同一份
+  记录）：**别的进程**留下的记录归 `pi-auto`（它写 `renew-handoff-done`）；`fromSessionId` 缺省（回滚写 `null`）
+  与 cwd 不同的记录都不消费（后者是别的项目的去抖基线）。`pi-subagents` 提示改看内存基线（`clock`），否则
+  记录被消费后「刚被交棒出来的会话」反倒不提示了。新增用例 9 条（`consume` 四型 + 三条派发路径 + 换手回读
+  `swapped` + cwd 不一致）。
+
+### 打包
+
+- **`peerDependencies["@earendil-works/pi-coding-agent"]` `>=1.0.0` → `>=1.8.0`**（审计 A2-F22 / 第 7 轮决策 9）：
+  `1.0.0` 是顺手写的下限，没有任何一台机器按它验过；按本轮裁定与 `context-meter` / `pi-reload-queue` / `web-search`
+  统一抬到**本机实测版本** 1.8.0。代码不变。
+
 ## 0.4.1 — 2026-12-09
 
 - `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。

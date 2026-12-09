@@ -1,6 +1,6 @@
 {
   "name": "pi-wechat-gateway",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Standalone WeChat (iLink) CLI gateway: one WeChat channel for many Pi sessions — fans notifications in, routes replies back by quote/prefix into a per-slug file queue, and exposes send/pull/status as an MCP stdio server. Does not depend on pi-mailbox.",
   "keywords": [
     "pi",
@@ -42,7 +42,7 @@
   },
   "dependencies": {
     "@tencent-weixin/openclaw-weixin": "2.4.10",
-    "mcp-stdio-server": "0.1.0",
+    "mcp-stdio-server": "0.2.0",
     "pi-plugin-kit": "0.2.0",
     "qrcode-terminal": "0.12.0"
   },
