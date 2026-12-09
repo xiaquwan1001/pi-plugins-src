@@ -47,6 +47,18 @@ export function statePath(pid: number): string {
 	return path.join(autoRoot(), `session-${pid}.json`);
 }
 
+/**
+ * 开机简报「已认领」的落点：`<autoRoot>/boot-consumed/<cwd 的扁平名>/`。
+ *
+ * 为什么放状态根而不放项目内的 `.pi/boot/consumed/`：那个目录会长期出现在**每个**被拉起仓的
+ * `git status`（未跟踪），要么 N 个仓各写一次 `.gitignore`，要么被 gate/审计当噪声。
+ * 认领记录是一次性的运维痕迹，不是项目产物 ⇒ 与 session/timers/bg 同根（`PI_AUTO_AGENT_STATE` 可覆盖）。
+ */
+export function bootConsumedRoot(cwd: string): string {
+	const slug = cwd.replace(/^[/\\]+/, "").replace(/[^A-Za-z0-9._-]+/g, "_") || "root";
+	return path.join(autoRoot(), "boot-consumed", slug);
+}
+
 /** 子代理进程（含 pi-subagents async runner）：无人值守语义不归它，直接不参与。 */
 export function inChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
 	const depth = (v: string | undefined) => Number(v ?? "") >= 1;

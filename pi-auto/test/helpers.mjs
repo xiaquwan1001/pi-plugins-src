@@ -37,6 +37,9 @@ const OWN_ENVS = [
 	"PI_AUTO_HANDOFF_COOLDOWN_MS",
 	"PI_AUTO_NIGHT_REMIND",
 	"PI_AUTO_WAKE_MS",
+	// 开机简报的位（由 hub 注入；用例自己设，cleanup 统一删）
+	"PI_HUB",
+	"PI_HUB_BOOT",
 ];
 
 export function createHost({
@@ -117,7 +120,8 @@ export function createHost({
 		},
 		emit,
 		callTool: (name, args) => tools[name].execute("call-1", args, undefined, undefined, ctx),
-		boot: () => emit("session_start", {}),
+		/** `session_start`：默认不带 reason（与宿主 `startup` 前的老夹具同形）；用例要判闸就传 `{reason:"startup"}`。 */
+		boot: (payload = {}) => emit("session_start", payload),
 		settle: (outcome = "completed") => emit("agent_before_settle", { outcome }),
 		settled: (aborted = false) => emit("agent_settled", { aborted }),
 		turnEnd: (outcome = "completed") => emit("turn_end", { outcome }),

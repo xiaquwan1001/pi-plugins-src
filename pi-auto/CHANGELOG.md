@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **新增 `units/boot` 开机简报（2026-12-08）**：hub 开机会话（子进程带 `PI_HUB_BOOT=1`）在**本进程第一次**
+  `session_start` 时，把 `.pi/boot/INBOX.md`（一次性指令）与 `.pi/boot/pointers`（`path` / `path:N`）拼一条首轮消息
+  投进本会话。消费采用「**认领优先**」：同步 `rename` CAS → fire-and-forget 注入 → 仅同步抛回滚（宿主
+  `sendUserMessage` 返回 void，异步失败只 emitError，「投成功再删」不可实现）。已认领件落
+  `<agentDir>/state/auto/boot-consumed/<cwd>/`，**不写项目内**（不污染 `git status`），不建账本（rename 即 CAS）。
+- **边界写进 README**：只做「拉起之后那一句」；不判断该不该拉起（归 `pi-hub boot`）、不改 hub 配置、
+  不解析项目文档文法（不猜 `AGENTS.md`、不解析 `TASKS §7`，要指什么就自己在 `pointers` 里写）、
+  无 boot 位一律不注入（老 hub 只留一条 `skip reason=no-boot-flag` 审计）。
+- **门禁 14 条（新增 `test/boot-brief.test.mjs`）**：策略层 6 条（`parseBootPointers` 拒绝对路径/`..`/`path:0`、
+  `headLines` 不多占行、空内容 ⇒ `null`）+ G1 阴性控制（空 INBOX/指针全读不到 ⇒ 不投）、G2 越权
+  （无 boot 位/普通终端/`reason≠startup`）、G3 单次消费（INBOX 认领后再开不投；指针每次重读）、
+  G4 回滚与认领竞争（注入同步抛 ⇒ 原件放回；`existsSync` 后被抢走 ⇒ `claimed-by-other` 不重投）、
+  装配面（走 waker 投递、content 正确）。**变异自证**：把两道闸短路 + 把 `rename` 换成 `copyFile` ⇒ 4 FAIL（不是恒绿）。
+  全包 65 → 79 条，`npm test` 绿；`tsc --noEmit` 绿。
+
 - **收口重复实现（2026-12-07 审计 P2）**：`timers/<pid>.json` 与 `bg/<pid>.json` 的 tmp+rename 改调
   `pi-plugin-kit.writeJsonAtomic`（原子写只剩 kit 一份，tmp 名带 pid）；两个 `pruneDead*` 的 pid 判活改调
   `kit.pidAlive`（`ESRCH` 才算死，`EPERM`/`EACCES` 与无 `/proc` 的平台按活）。`src` 里已无 `renameSync`

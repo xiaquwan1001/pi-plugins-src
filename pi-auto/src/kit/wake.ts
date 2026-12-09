@@ -13,7 +13,7 @@
 import { audit } from "./paths.ts";
 import { once } from "./schedule.ts";
 
-export type WakeKind = "timer" | "bg" | "idle" | "nudge" | "handoff" | "night";
+export type WakeKind = "timer" | "bg" | "idle" | "nudge" | "handoff" | "night" | "boot";
 export type DeliverAs = "steer" | "followUp";
 
 export interface WakeMessage {

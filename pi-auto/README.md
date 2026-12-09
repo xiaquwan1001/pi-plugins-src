@@ -4,8 +4,11 @@
 这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
 后台命令完成唤醒、夜间收盘提醒。叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**开机/常驻启动面不在本包**：那是外部项目 `pi-hub`（`~/pi-hub-suite`）的 `pi-hub boot`
-（会话清单 `boot-sessions.json`，配 `~/.config/systemd/user/pi-hub-boot.{service,timer}`）；本包只驱动自己所在的那个会话。
+**「拉起会话」不在本包**：那是外部项目 `pi-hub`（`~/pi-hub-suite`）的 `pi-hub boot`
+（会话清单 `boot-sessions.json`，配 `~/.config/systemd/user/pi-hub-boot.{service,timer}`）。
+**拉起之后的那一句归本包**（`units/boot` 开机简报）：hub 拉起时给子进程 `PI_HUB_BOOT=1`，
+本包据它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md`（一次性指令）与
+`.pi/boot/pointers`（工作面指针）拼成一条首轮消息投进本会话，且保证只投一次。
 
 跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../pi-mailbox/) 的职责；
 pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbox 也能正常被自己的计时器叫醒）。
@@ -45,6 +48,21 @@ src/
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
 | 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
+| 开机简报（`PI_HUB_BOOT=1` 才有） | hub 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老 hub 只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
+
+## 开机简报（`units/boot`）的边界
+
+- **做**：`PI_HUB_BOOT=1` 且 `session_start(reason="startup")` 时，读 `.pi/boot/INBOX.md`（一次性）与
+  `.pi/boot/pointers`（指针，`path` / `path:N`），拼一条消息投进**本会话**，`rename` 认领保证只投一次；
+  审计落 `state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`）。
+- **不做**：不判断该不该拉起（归 pi-hub）、不改 hub 配置、不解析项目文档文法（不猜 `AGENTS.md`、
+  不解析 `TASKS §7`；项目要指什么就自己在 `pointers` 里写）、不建第二套账本（rename 即 CAS）、
+  无 boot 位一律不注入、不做跨进程投递（归 pi-mailbox）。
+- **两个闸**：`PI_HUB_BOOT=1`（hub 开机 spawn 才有）＋ `reason="startup"`（进程级，不是会话级：
+  同进程 `/new`/`/reload`/`/resume`/fork 都不会二次注入）。子代理进程不参与（入口 `inChildProcess()` 早退）。
+- **顺序**：先 `rename` 认领（同步 CAS，多实例只有一个赢家），再 fire-and-forget 注入；
+  注入**同步抛**才回滚（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
+  认领后掉电 = 少投一次（原件留在状态根，可人工找回）；方向是「宁可少发，不可重发」。
 
 ## `/reload`、`/new` 之后自动重排
 
@@ -54,7 +72,7 @@ src/
 
 | 启动时的现状 | 动作 |
 |---|---|
-| `reason=startup`（人刚开的会话，还没有任何一轮） | 不排程，只审计 `skip reason=startup-rearm-skip`（否则空会话 5 分钟后会收到一条 steer） |
+| `reason=startup`（进程第一次启动，还没有任何一轮） | 不排程，只审计 `skip reason=startup-rearm-skip`（否则空会话 5 分钟后会收到一条 steer） |
 | `keepAlive=false` | 不排程，只审计 `skip reason=off-after-start` |
 | 还有计时器 / 后台命令 | 不排 idle（它们到点会叫醒），审计 `timer-wait`（口径同 settle） |
 | 否则 | 重新排一次 idle 轻推，审计 `idle-rearm-after-start` |

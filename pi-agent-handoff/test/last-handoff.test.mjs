@@ -73,11 +73,14 @@ test("写不进去时既不抛、也不毁掉已有记录（临时文件 + renam
 		const before = Date.now() - 45_000;
 		state.write({ at: new Date(before).toISOString(), fromPid: 1, sessionId: "old", cwd: CWD });
 		// 让临时文件路径写不进去：占成目录 ⇒ `writeFileSync` 失败 ⇒ 只有 rename 成功才会碰目标文件。
-		mkdirSync(`${state.file}.tmp`);
+		// tmp 名带 pid（`pi-plugin-kit.writeJsonAtomic`：`<file>.<pid>.tmp`），别再用裸 `.tmp` —— 那个路径
+		// 已经不会被写了，占它等于没占（2026-12-08 kit 迁移后的测试漂移）。
+		const tmpBlocker = `${state.file}.${process.pid}.tmp`;
+		mkdirSync(tmpBlocker);
 		assert.doesNotThrow(() => state.store().stamp(Date.now(), SESSION, CWD));
 		assert.equal(state.read().sessionId, "old", "已有的记录必须完好（不是被截断成半截 JSON）");
 		assert.equal(state.store().at(CWD), before, "磁盘这一刻没变，去抖基线还是旧的");
-		rmSync(`${state.file}.tmp`, { recursive: true, force: true });
+		rmSync(tmpBlocker, { recursive: true, force: true });
 		state.store().stamp(Date.now(), SESSION, CWD);
 		assert.equal(state.read().sessionId, SESSION, "障碍移开后正常写进去");
 	} finally {
