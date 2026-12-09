@@ -47,7 +47,9 @@ deliberately_removed() { # deliberately_removed <pkg> -> ERE
     # 删 Python 补丁：pi-subagents 上游已合入 sessionSwitch（未发版），改为只读探测 + 提示，不再写别人 bundle
     pi-agent-handoff)  echo '^bin/pi-agent-handoff-patch$|^test/patch\.test\.mjs$' ;;
     # vitest → node:test：测试改由 npm run check 里的 node --test 驱动，vitest 配置随之删除
-    pi-file-write-guard) echo '^vitest\.config\.ts$' ;;
+    # .gitlab-ci.yml：第 8 轮 A1-07 删除 —— 它只跑过一次的 USTC runner 专用入口（写死 $HOME/.local/share/pi-node），
+    # 同一 job 已由根 CI 的 packages matrix 覆盖（`{ pkg: pi-file-write-guard, cmd: check }`），仓内无其它引用。
+    pi-file-write-guard) echo '^vitest\.config\.ts$|^\.gitlab-ci\.yml$' ;;
     # 契约出口 src/contract.ts → src/contract.mjs（纯 JS，避免 node_modules 里 .ts 剥离报 ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）
     pi-mailbox) echo '^src/contract\.ts$' ;;
     # wechat 0.5.0 删掉 mailbox 投递模式：src/mailbox.ts 整文件删除（入站只剩 inbox-queue 一条落点，

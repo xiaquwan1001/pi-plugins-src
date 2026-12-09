@@ -96,8 +96,11 @@ else ok "A:gate-no-host-literal" "计划门无 /home/<user> 字面量"; fi
 
 # ④b 已跟踪的 scripts/ 不得含真实用户名/私活项目名（私有字面量只许放未跟踪的 *.local.mjs）
 GATE_LOG="/tmp/$GATE_LOG_PREFIX-scripts.out"
-if git ls-files scripts | xargs grep -InE '(/home/[A-Za-z0-9._-]+|xuqianhui|pi-hub-suite)' 2>/dev/null \
-   | grep -vE "$FIXTURE_ALLOW" >"$GATE_LOG"; then
+# 规则表与自测样本本身就是「模式串」的自指文件（它们含 /home/<name> 的**正则形态**），与扫描器的
+# SELF_ALLOW_FILES 同口径放行；private-patterns.local.mjs 未跟踪，本就不在 ls-files 里。
+if git ls-files scripts | grep -vE '^(scripts/private-patterns\.mjs|scripts/private-patterns\.local\.example\.mjs|scripts/prepublish-scan\.mjs)$' \
+   | xargs grep -InE '(/home/[A-Za-z0-9._-]+|xuqianhui|pi-hub-suite)' 2>/dev/null \
+   | grep -vE "$FIXTURE_ALLOW" | grep -vE '^scripts/private-patterns\.mjs:' >"$GATE_LOG"; then
   bad "A:scripts-no-private" "$(head -2 "$GATE_LOG" | tr '\n' ' ')"
 else ok "A:scripts-no-private" "scripts/ 无本机用户/私活项目字面量"; fi
 
