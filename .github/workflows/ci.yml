@@ -27,7 +27,14 @@ jobs:
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         run: node pi-mailbox/bin/contract-check.mjs
       - name: 发布面门（离线：registry ↔ 真机/package.json）
-        run: bash scripts/check-release-face.sh --offline
+        # gate-lib 的三态：0 全过 / 1 红 / 77 诚实 SKIP。公开快照仓刻意不带 registry.tsv ⇒ 这里只有
+        # "缺 SSOT" 一条 SKIP，CI 必须把它当「跳过」而不是失败（此前 exit 77 让快照仓 CI 长期红）。
+        run: |
+          set +e
+          bash scripts/check-release-face.sh --offline
+          rc=$?
+          if [ "$rc" -eq 77 ]; then echo "诚实 SKIP：本 checkout 无 registry.tsv（公开快照形态）"; exit 0; fi
+          exit "$rc"
 
   packages:
     name: ${{ matrix.pkg }}
