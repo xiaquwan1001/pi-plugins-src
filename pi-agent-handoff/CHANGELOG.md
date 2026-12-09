@@ -2,10 +2,22 @@
 
 ## Unreleased
 
+### 修复
+
+- **`/handoff-new` 的两处等待加上界**（审计 P1-3）：`ctx.waitForIdle()` 与 `ctx.newSession()` 各自包一层
+  `withTimeout`（新 `src/wait.ts`，`PI_AGENT_HANDOFF_WAIT_MS` 默认 **90 000 ms**；空串/非法/≤0 回落默认值——
+  `Number("") === 0`，不先 trim 就会把「没配」读成「0 ms 超时」）。起因：`newSession` 先过
+  `session_before_switch`，pi-subagents 的换会话守卫在有后台子代理时弹一个**自身无超时**的 TUI select；
+  没配 `sessionSwitch.promptTimeoutMs` 的机器（npm 0.90.0 不认这个键）上那次 select 没人答 ⇒ 两条 await
+  永不返回 ⇒ 整条派发链挂住。超时按「可重试的取消」收口：先 `rollback()` 再 `refuse("timeout")`（审计带
+  label 与毫秒，只有一条 error notify），**正常 return 不 throw**。成功/取消/异常路径语义未变，
+  工具 `session_handoff` 与 pi-subagents 探测未动。新增 `test/wait-timeout.test.mjs`（3 例：
+  `waitForIdle` 上界 + 回滚可重试 / `newSession` 上界 + 裸命令重放 / 上界解析默认 90 000）。
+
 ### 可观测性
 
 - **`/handoff-new` 的每条出口都落盘审计**（`<agentDir>/state/agent-handoff/audit.log`，JSONL）：`dispatch` / `refuse`
-  （`no-brief` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `switch-cancelled` / `error`）/ `swapped`
+  （`no-brief` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `switch-cancelled` / `timeout` / `error`）/ `swapped`
   （带新 sessionId），字段固定且有 `via`（`command` | `tool`）与 `replay`。起因是 2026-12-08/09 两次
   「agent 调 `auto_switch handoff`、pi-auto 也记了 `renew-handoff`，但会话根本没换手」——当时所有拒收/取消路径
   只 `ctx.ui.notify` 一句（TUI 滚掉即无），pi 的扩展命令错误也只走 UI 监听器，事后无法归因。
@@ -32,6 +44,9 @@
 
 ### 内部
 
+- pi-subagents 换会话建议文案（`switchBridgeHint` / `notifySwitchBridge`）搬到 `src/switch-bridge.ts`，
+  入口回到「装配 + 命令正文」（369 行，第 6 轮审计门的 `<380` 判据重新绿）；`switchBridgeHint` 仍从入口
+  re-export，行为与「一进程一条提示」的语义不变。
 - **入口拆开（审计 §2.4）**：555 行的 `extensions/pi-agent-handoff.ts` → 374 行只装配 + `src/config.ts`（读配置/
   环境口径）+ `src/last-handoff.ts`（去抖与同会话窗口状态机 + 原子写 + 回滚）+ `src/brief.ts`（32 KiB 上限 /
   kickoff / 落盘）。导出面 `Object.keys` 与拆分前逐项相同，tool/command/事件的判据与文案未动。

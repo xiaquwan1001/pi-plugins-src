@@ -10,7 +10,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, shellQuote } from "../../kit/paths.ts";
+import { audit, pidAlive, shellQuote } from "../../kit/paths.ts";
 import { every } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import { bgRoot, pruneDeadBgDirs, pruneDeadBgJobs, readJobs, writeJobs } from "./store.ts";
@@ -57,7 +57,30 @@ export function createBgUnit(
 					rc = undefined;
 				}
 				if (rc === undefined) {
-					keep.push(job);
+					// 命令在写 rc 前被杀（kill -9 / OOM / 宿主退出）：只读 rc 会永远 running ⇒ settle 永远
+					// timer-wait、不 armIdle。BgJob 没有 procStart，单靠 pid 只能尽力：pid 复用可能把死命令
+					// 误判成活（保守方向：再多等一轮），但已死 pid 一定能判出来。
+					if (pidAlive(job.pid)) {
+						keep.push(job);
+						continue;
+					}
+					changed = true;
+					let tail = "";
+					try {
+						tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
+					} catch {
+						tail = "（日志读不到）";
+					}
+					wake({
+						text:
+							`【pi-auto 后台命令消失】${job.command}\n` +
+							`  没有落 rc（pid=${job.pid} 已不在），命令可能被 kill 或随宿主退出。日志：${job.log}\n` +
+							(tail ? `  日志尾：\n${tail}\n` : "") +
+							"按「命令已消失」结单：看日志决定重跑还是继续。开关仍开就接着推进；做完才 `auto_switch({action:\"off\"})`。",
+						cwd: job.cwd,
+						kind: "bg",
+					});
+					audit({ kind: "bg-lost", id: job.id, pid: job.pid, log: job.log, command: job.command.slice(0, 120) });
 					continue;
 				}
 				changed = true;

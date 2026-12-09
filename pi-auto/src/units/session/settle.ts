@@ -27,8 +27,12 @@ export interface SettledEvent {
 	aborted: boolean;
 }
 
-/** 换手确认的轮询窗口（毫秒）：`newSession` 会在几帧内跑完 `session_shutdown` + `session_start`。 */
-const DEFAULT_SWAP_CONFIRM_MS = 3_000;
+/**
+ * 换手确认的轮询窗口（毫秒）：`newSession` 会在几帧内跑完 `session_shutdown` + `session_start`。
+ * 必须大于第三方 session-switch 的 `promptTimeoutMs`（本机 5000）：有后台工作时它要等满 5s 才判定换手，
+ * 窗口比它短就会把合法交接误判成「没换手」。15s 只是失败判定的上界，轮询一落盘 150ms 内就能确认。
+ */
+const DEFAULT_SWAP_CONFIRM_MS = 15_000;
 /** 轮询步长。 */
 const SWAP_POLL_MS = 150;
 
@@ -230,6 +234,13 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 	if (rt.pendingHandoff && event.aborted) {
 		audit({ kind: "renew-cancelled", reason: "aborted", kindPrev: rt.pendingHandoff.kind, cwd: ctx.cwd });
 		rt.pendingHandoff = undefined;
+		// `switch` 已 clearPendingForOff（撤计时器）、`beforeSettle` 已 clearIdle()：keepAlive 还开着就必须
+		// 重新排程，否则 phase=renew 且零排程 = 静默死状态（P1-2）。keepAlive=false 是收工意图，只清不排。
+		if (rt.state?.keepAlive) {
+			const cur = rt.touch(ctx, { phase: "idle-wait" });
+			rt.armIdle(cur);
+			audit({ kind: "renew-cancelled-rearmed", cwd: ctx.cwd });
+		}
 		return;
 	}
 	if (rt.pendingHandoff) {

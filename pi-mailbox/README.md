@@ -114,7 +114,8 @@ npm test   # node --test 'test/*.test.mjs'
 ```
 
 覆盖：rpc 会话必须进名册、无 UI 会话不进名册、旧 ctx 失效不刷错误日志、过期件不注入且留痕、
-投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、同批合并与去重。
+投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、同批合并与去重、
+`send` 返回 promise 时 reject 不丢件。
 
 ## 跨仓契约怎么跑（`bin/contract-check.mjs`）
 

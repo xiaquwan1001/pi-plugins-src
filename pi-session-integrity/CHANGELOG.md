@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **丢主瞬间不再谎报 follower（P1-7）**：主人指针心跳过期被别的进程接手后，`refreshOwner` 返 null、
+  `amOwner=false`，而此前同一拍 `claimNow` 会把自己改登记成 `mode:"follower"` —— 可本轮仍在写这份会话，
+  于是多写既成事实却被 `detectConflicts` 当成「跟随者」漏掉。现在守卫多一维「本轮是否在跑」`inTurn`
+  （`agent_start` 置 true，`agent_settled`/`session_shutdown` 清 false，与 `writingAsFollower` 同生命周期）:
+  `claimNow` 丢主时若 `inTurn` 就把 `writingAsFollower` 置 true（
+  不能谎报 follower），`mode` 条件也加上 `|| inTurn`；`state()` 一并暴露 `inTurn`（排障/测试用）。
+  命令面不变。补用例 2 条：回合中丢主 ⇒ `mode` 仍为 `session`；空闲丢主 ⇒ 仍为 `follower`（38 → 40）。
+
 - **`OWNER_VERSION` 读侧校验**：此前只写不校验（`v` 写进记录但读侧不看）⇒ 升级后旧版指针会被当成
   「活主人」永远挡着新主，且不报错。现在 `readOwner` 对不认识的 `v` 返回 `null`、`ownerAlive` 判死
   （= 可接管），`refreshOwner` 也不再给不认识的指针续命。补用例 2 条：版本不符可接管（接管后写回本版

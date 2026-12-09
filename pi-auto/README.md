@@ -141,7 +141,7 @@ src/
 ## 验证
 
 ```bash
-npm test          # node --test：60 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/结构不变量）
+npm test          # node --test：85 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/结构不变量）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```

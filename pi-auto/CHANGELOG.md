@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **配合审计 P1 修复（w1，2026-12-09）**：① 换手确认窗默认 3s → **15s**（必须大于第三方 session-switch 的
+  `promptTimeoutMs=5000`，`PI_AUTO_HANDOFF_CONFIRM_MS` 仍可覆盖）；② aborted 撤回交棒后若 `keepAlive=true`
+  重新 `touch(idle-wait)` + `armIdle` 并审计 `renew-cancelled-rearmed`（此前清 pending 直接 return ⇒ 零排程死状态）；
+  ③ bg 轮询在 `rc` 缺失时查 `pidAlive`：命令在写 rc 前被杀 ⇒ 按「命令消失」结单（`wake` + `bg-lost` 审计，
+  含 id/pid/日志尾），不再永挂 running；④ 新增 `pruneDeadSessionStates()`，`session_start` 在 `bg.prune()` 后扫
+  `session-<pid>.json` 删死进程（`procStart` 不符/pid 不在），跳过本进程与坏 JSON，审计 `state-prune`。
+  新增 4 条用例（含 keepAlive=false 阴性对照），`npm test -w pi-auto` 85/85、`gate.sh --lane w1` rc=0。
+
 - **交棒「派发 ≠ 换手」：派发后回读状态文件确认 sessionId 真的变了**（2026-12-09）。此前 `afterSettled` 记完
   `renew-handoff` 就清掉 `pendingHandoff` 且不再排 idle ⇒ 只要 `/handoff-new` 被拒收/取消（5 条拒收 + 3 种取消），
   会话就既不交棒、也不会再被叫醒，静默停着（2026-12-08T14:47Z / 2026-12-09T01:22Z 两次实测，lobcorp）。

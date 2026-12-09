@@ -19,7 +19,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { audit, inChildProcess } from "../src/kit/paths.ts";
-import { readState, removeState } from "../src/kit/state.ts";
+import { pruneDeadSessionStates, readState, removeState } from "../src/kit/state.ts";
 import { createWaker } from "../src/kit/wake.ts";
 import { lastAssistantError } from "../src/policy/error-class.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
@@ -104,6 +104,9 @@ export default function (pi: ExtensionAPI) {
 		// 上次会话被 kill / 重启：bg 索引里的死条目与过期的 bg/<id>/ 目录已经没人收货了
 		const bgPruned = bg.prune();
 		if (bgPruned.jobs || bgPruned.dirs) audit({ kind: "bg-prune", jobs: bgPruned.jobs, dirs: bgPruned.dirs, cwd: ctx.cwd });
+		// 死进程留下的 session-<pid>.json 无人回收（本机 947 → 940 死）：起始时扫一次，跳过本进程。
+		const statePruned = pruneDeadSessionStates();
+		if (statePruned.removed) audit({ kind: "state-prune", removed: statePruned.removed, cwd: ctx.cwd });
 		bg.refresh();
 		// 到这里等待件与句柄都和磁盘对齐了（reload_runtime 是 terminate:true ⇒ 这一轮不会有 settle），
 		// 由 rearmAfterStart 补一次「开关还开着就重新排程」，否则 on + /reload 之后会话再也不会被叫醒。

@@ -173,8 +173,13 @@ function requeueClaimed(inboxDir: string, claimed: string | undefined, name: str
 export type DrainDeps = {
 	/** 本进程的收件箱目录（`<mailboxRoot>/inbox/<pid>`）。 */
 	inboxDir: string;
-	/** 注入一条用户消息（默认 `deliverAs` 见 `resolveDeliverAs()`）；`attachments` 空数组 = 纯文本。 */
-	send: (text: string, attachments: InboxAttachment[], deliverAs: DeliverAs) => void;
+	/**
+	 * 注入一条用户消息（默认 `deliverAs` 见 `resolveDeliverAs()`）；`attachments` 空数组 = 纯文本。
+	 *
+	 * 返回 thenable 时表示「投递还没定论」（宿主可能把 `sendUserMessage` 改成返回 promise）：
+	 * 本模块会等它 resolve 才删件，reject 就放回。见 `drainInbox()` 里 `isThenable` 分支。
+	 */
+	send: (text: string, attachments: InboxAttachment[], deliverAs: DeliverAs) => void | Promise<void>;
 	/** 本进程上一次「换会话实例」的时刻（ISO）；内容级扣件判据用。 */
 	replacedAt?: string;
 	/** 成功投递一条后的回调（扩展统计 delivered）。 */
@@ -185,6 +190,17 @@ export type DrainDeps = {
 
 export function isStaleCtx(error: unknown): boolean {
 	return /stale after session replacement or reload/i.test(String(error));
+}
+
+/**
+ * `send` 的返回是不是 thenable（promise）。
+ *
+ * 为什么需要它（2026-12-09 审计 P1-6）：宿主的 `pi.sendUserMessage()` 返回 `void`，内部把 reject
+ * 吞成 `emitError`（`agent-session.js:2909-2917`）—— 只靠同步 `try/catch` 的话，「压缩期拒绝提交」
+ * 这类异步失败会照样删件 + `delivered++`，消息静默丢失且盘上无件可重试。
+ */
+function isThenable(value: unknown): value is PromiseLike<void> {
+	return typeof (value as PromiseLike<void> | null | undefined)?.then === "function";
 }
 
 /** 投递收件箱里所有消息；返回本轮投递条数。 */
@@ -270,6 +286,33 @@ export function drainInbox(deps: DrainDeps): number {
 
 	const plan = planDelivery(items);
 	let delivered = 0;
+	// 已发出、但结果还没落定的件（thenable 分支）：它们仍以 `.delivering` 躺在盘上，
+	// 末尾的「本轮没投出去就放回」必须跳过，否则会边等 promise 边放回 ⇒ 下一轮重复投递。
+	const pendingAsync = new Set<string>();
+	/** 投递成功后的账：删件 + 计数 + 回调 + 日志（同步与异步 resolve 共用，行为一字不差）。 */
+	const commitDelivered = (
+		text: string,
+		attachments: InboxAttachment[],
+		from: string,
+		consumed: string[],
+		deliverAs: DeliverAs,
+	): void => {
+		for (const f of consumed) {
+			const claimed = claimedByFile.get(f);
+			if (claimed) fs.rmSync(claimed, { force: true });
+		}
+		delivered += 1;
+		deps.onDelivered?.();
+		logLine("delivered", {
+			pid: process.pid,
+			from,
+			deliverAs,
+			chars: text.length,
+			items: consumed.length,
+			attachments: attachments.length,
+			text: text.slice(0, 200),
+		});
+	};
 	const send = (
 		text: string,
 		attachments: InboxAttachment[],
@@ -280,22 +323,28 @@ export function drainInbox(deps: DrainDeps): number {
 		try {
 			// steer（默认）：忙时在下一个窗口（当前 turn 的工具调用跑完后、下次 LLM 调用前）就注入，
 			// 等同用户插话；空闲时直接起一轮。followUp：等本轮收尾（发送方显式要求时才用）。
-			deps.send(text, attachments, deliverAs);
-			for (const f of consumed) {
-				const claimed = claimedByFile.get(f);
-				if (claimed) fs.rmSync(claimed, { force: true });
+			const result = deps.send(text, attachments, deliverAs);
+			if (isThenable(result)) {
+				// 投递结果还没定论：**先不删件**。resolve 才算投出去（删件 + delivered++），
+				// reject 就放回原名（下一轮重试）+ 记 error。必须挂上 `.then/.catch`，不能留下
+				// unhandled rejection；也不 await —— `drainInbox()` 的返回仍是同步语义，
+				// 这一批**不计入**本轮返回值（delivered 只在实际 resolve 后 +1）。
+				for (const f of consumed) pendingAsync.add(f);
+				void result.then(
+					() => {
+						for (const f of consumed) pendingAsync.delete(f);
+						commitDelivered(text, attachments, from, consumed, deliverAs);
+					},
+					(error: unknown) => {
+						for (const f of consumed) pendingAsync.delete(f);
+						logLine("error", { where: "sendUserMessage-async", error: String(error) });
+						// 放回收件箱：`.delivering` 认领保证这一件不会被重复投递（扫描只看 `*.json`）
+						for (const f of consumed) requeueClaimed(inboxDir, claimedByFile.get(f), f);
+					},
+				);
+				return true; // 同步口径：还没有失败，后面几条照发
 			}
-			delivered += 1;
-			deps.onDelivered?.();
-			logLine("delivered", {
-				pid: process.pid,
-				from,
-				deliverAs,
-				chars: text.length,
-				items: consumed.length,
-				attachments: attachments.length,
-				text: text.slice(0, 200),
-			});
+			commitDelivered(text, attachments, from, consumed, deliverAs);
 			return true;
 		} catch (error) {
 			if (isStaleCtx(error)) {
@@ -330,7 +379,9 @@ export function drainInbox(deps: DrainDeps): number {
 	}
 	// 已经认领但这一轮没投出去（send 失败 break / 合并失败）的，一律放回：
 	// 否则它们以 `.json.delivering` 留在磁盘上，扫描只看 `*.json` ⇒ 消息永久丢失。
+	// 例外：`pendingAsync` 里的件刚交给宿主的 promise，结果未定 —— 放回就成了重复投递。
 	for (const [name, claimed] of claimedByFile) {
+		if (pendingAsync.has(name)) continue;
 		if (!fs.existsSync(claimed)) continue;
 		requeueClaimed(inboxDir, claimed, name);
 	}

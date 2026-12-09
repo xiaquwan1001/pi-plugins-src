@@ -41,6 +41,7 @@ import {
 	nightMinute,
 	nightText,
 	parseAfter,
+	pruneDeadSessionStates,
 	readJobs,
 	readTimers,
 	renewBrief,
@@ -49,7 +50,9 @@ import {
 	statePath,
 	timersPath,
 	todayKey,
+	writeJobs,
 } from "../src/contract.ts";
+import { createBgUnit } from "../src/units/bg/index.ts";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
 
@@ -657,6 +660,34 @@ test("交棒被 Esc 打断 ⇒ 撤回，不换会话", async () => {
 	}
 });
 
+test("交棒被 Esc 打断：keepAlive=true 重新排 idle；off 只清不排（P1-2）", async () => {
+	// 阴性对照：keepAlive=false 时仍为 null；旧实现（清 pending 直接 return）在 true 下也是 null。
+	const on = createHost();
+	try {
+		await on.boot();
+		await on.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		await on.settle("completed");
+		assert.equal(on.state().idleDueAt ?? null, null, "beforeSettle 对 pendingHandoff 只 clearIdle");
+		await on.settled(true);
+		assert.ok(on.state().idleDueAt, "keepAlive=true ⇒ aborted 撤回后必须重新排程");
+		assert.equal(on.state().phase, "idle-wait");
+		assert.match(on.audit(), /renew-cancelled-rearmed/);
+	} finally {
+		on.cleanup();
+	}
+	const off = createHost();
+	try {
+		await off.boot();
+		await off.callTool("auto_switch", { action: "off" });
+		await off.callTool("auto_switch", { action: "handoff", done: "做完 B" });
+		await off.settled(true);
+		assert.equal(off.state().idleDueAt ?? null, null, "keepAlive=false 不排程");
+		assert.doesNotMatch(off.audit(), /renew-cancelled-rearmed/);
+	} finally {
+		off.cleanup();
+	}
+});
+
 test("交棒降级：缺 done / 缺 handoff 扩展都不换会话；清场撤计时器", async () => {
 	const h = createHost({ handoffCommand: false });
 	try {
@@ -869,6 +900,66 @@ test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
 	}
 });
 
+test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost），索引移除并唤醒（P1-4）", async () => {
+	const h = createHost();
+	const wakes = [];
+	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined);
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "20";
+		const dir = join(bgRoot(), "bg-lost");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "out.log"), "lost-tail-content");
+		writeJobs([
+			{
+				id: "bg-lost",
+				pid: 999_999,
+				command: "long-command --flag",
+				cwd: "/tmp",
+				log: join(dir, "out.log"),
+				rcFile: join(dir, "rc"),
+				startedAt: new Date().toISOString(),
+			},
+		]);
+		unit.refresh();
+		assert.ok(await waitFor(() => wakes.some((m) => /后台命令消失/.test(m.text))), "死 pid 且无 rc 必须结单唤醒");
+		const msg = wakes.find((m) => /后台命令消失/.test(m.text));
+		assert.match(msg.text, /long-command --flag/);
+		assert.match(msg.text, /lost-tail-content/);
+		assert.equal(msg.kind, "bg");
+		assert.equal(readJobs().length, 0, "索引条目必须移除");
+		assert.equal(existsSync(bgIndexPath()), false, "空索引落盘即删");
+		assert.match(h.audit(), /"kind":"bg-lost","id":"bg-lost","pid":999999/);
+	} finally {
+		unit.dispose();
+		h.cleanup();
+	}
+});
+
+test("pruneDeadSessionStates：删死 pid、保留本进程与坏 JSON（P1-5）", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		const root = process.env.PI_AUTO_AGENT_STATE;
+		const dead = join(root, "session-999999.json");
+		const bad = join(root, "session-888888.json");
+		writeFileSync(dead, JSON.stringify({ pid: 999_999, cwd: "/tmp", procStart: "1" }));
+		writeFileSync(bad, "{ not json");
+		const result = pruneDeadSessionStates();
+		assert.equal(result.removed, 1);
+		assert.equal(existsSync(dead), false, "死 pid 的状态文件要删");
+		assert.ok(h.stateExists(), "本进程的不动");
+		assert.ok(existsSync(bad), "读不出的文件不动");
+		// 装配面：session_start 在 bg.prune() 之后调它并审计（removed 为 0 时不写）。
+		const dead2 = join(root, "session-999998.json");
+		writeFileSync(dead2, JSON.stringify({ pid: 999_998, cwd: "/tmp", procStart: "1" }));
+		await h.boot();
+		assert.equal(existsSync(dead2), false);
+		assert.match(h.audit(), /"kind":"state-prune","removed":1/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，现场目录留到 1 天", async () => {
 	const h = createHost();
 	try {
@@ -981,6 +1072,15 @@ function walk(dir) {
 	}
 	return out;
 }
+
+test("结构：换手确认窗默认 15s，必须大于 pi-subagents 的 promptTimeoutMs（5000）（P1-1）", () => {
+	const src = readFileSync(new URL("../src/units/session/settle.ts", import.meta.url), "utf8");
+	const match = /const DEFAULT_SWAP_CONFIRM_MS = ([\d_]+);/.exec(src);
+	assert.ok(match, "默认窗口常量必须在");
+	const ms = Number(match[1].replace(/_/g, ""));
+	assert.equal(ms, 15_000);
+	assert.ok(ms > 5_000, "窗口必须大于第三方 session-switch 的 promptTimeoutMs（本机 5000）");
+});
 
 test("结构：units 之间零 import；policy 只 import kit；kit 不 import 宿主 pi / units", () => {
 	const files = walk(SRC);

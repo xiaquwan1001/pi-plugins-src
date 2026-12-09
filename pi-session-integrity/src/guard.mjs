@@ -81,6 +81,12 @@ export function createGuard(pi, { core }) {
    * 否则主人那边会因为「跟随者不算写者」而漏掉告警（0.5.0 的诚实口径就靠这一条）。
    */
   let writingAsFollower = false;
+  /**
+   * 本进程正跑着回合（`agent_start` → `agent_settled`/`session_shutdown`）。
+   * 与 `writingAsFollower` 同生命周期，但独立存在：主人指针被别人接管后 `amOwner` 会掉，
+   * 而回合仍在写这份文件 —— 这一维就是「丢主但仍在写」的事实。
+   */
+  let inTurn = false;
 
   const dbg = (tag, detail = "") => {
     if (!DEBUG) return;
@@ -107,6 +113,8 @@ export function createGuard(pi, { core }) {
       if (!refreshed) {
         dbg("owner_lost", `token=${ownerToken}`);
         amOwner = false;
+        // 丢主但仍在写：指针被别人接手了，本轮的写入不会因此停下 ⇒ 不能谎报 follower
+        if (inTurn) writingAsFollower = true;
       }
     }
     try {
@@ -115,8 +123,8 @@ export function createGuard(pi, { core }) {
         startedAt: startedAt ?? undefined,
         cwd: process.cwd(),
         beatMs: BEAT_MS,
-        // 只「挂着」= follower；一旦跑回合就是真写者（不许用 follower 标签压掉主人的告警）
-        mode: amOwner || writingAsFollower ? "session" : "follower",
+        // 只「挂着」= follower；一旦跑回合（或丢主时还在跑）就是真写者，不许用 follower 标签压掉主人的告警
+        mode: amOwner || writingAsFollower || inTurn ? "session" : "follower",
       });
       return result.claim;
     } catch (error) {
@@ -344,6 +352,7 @@ export function createGuard(pi, { core }) {
     amOwner = false;
     lastRoleFollow = false;
     writingAsFollower = false;
+    inTurn = false;
     followerNotifiedFor = null;
     stopTimer();
     baselineSize = sessionFile ? statSize(sessionFile) : null;
@@ -359,6 +368,7 @@ export function createGuard(pi, { core }) {
 
   pi.on("agent_start", () => {
     oursDirty = true;
+    inTurn = true;
     if (!amOwner && sessionFile) {
       // 跟随者开跑了：立刻把自己改登记成写者（主人下一拍就会看到多写风险）
       writingAsFollower = true;
@@ -370,6 +380,7 @@ export function createGuard(pi, { core }) {
     lastCtx = ctx;
     oursDirty = false;
     writingAsFollower = false;
+    inTurn = false;
     if (!sessionFile) sessionFile = ctx.sessionManager.getSessionFile() ?? null;
     baselineSize = sessionFile ? statSize(sessionFile) : null;
     scan(ctx, "settled");
@@ -429,12 +440,13 @@ export function createGuard(pi, { core }) {
     ownerToken = null;
     amOwner = false;
     writingAsFollower = false;
+    inTurn = false;
     followerNotifiedFor = null;
   });
 
   return {
     scan,
-    state: () => ({ amOwner, lastRoleFollow, episode, checkpoint, writingAsFollower, lastScanAt }),
+    state: () => ({ amOwner, lastRoleFollow, episode, checkpoint, writingAsFollower, inTurn, lastScanAt }),
     config: { beatMs: BEAT_MS, scanMs: SCAN_MS, scanMb: SCAN_MB, softStreak: SOFT_STREAK },
   };
 }

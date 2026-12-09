@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-（暂无）
+**异步投递失败不再静默丢件（2026-12-09 审计 P1-6）**
+
+- 宿主 `pi.sendUserMessage()` 返回 `void`，内部把 reject 吞成 `emitError`（`agent-session.js:2909-2917`）⇒
+  `drainInbox()` 原来的 `try/catch` 只接得住**同步**抛，异步失败（如压缩期拒绝提交）照样删件 + `delivered++`，
+  消息静默丢失且盘上无件可重试。
+- `DrainDeps.send` 的返回类型改成 `void | Promise<void>`（`index.ts` 的 `send:` 也把返回值交出去）；
+  `drainInbox()` 用 `isThenable()` 判返回：同步/`undefined` 一律现行行为不变；thenable 则**先不删件**，
+  resolve 后才删件 + `delivered++` + `onDelivered()` + `delivered.log`，reject 则 `requeueClaimed()` 放回原名 +
+  `error.log`（`where: "sendUserMessage-async"`）。`.delivering` 认领保证不会重复投递；`drainInbox()` 的返回仍是
+  **同步**语义（thenable 那一批不计入本轮返回值）。
+- 本轮放回逻辑跳过「已发出、结果未定」的件（`pendingAsync`），否则会边等 promise 边放回 ⇒ 重复投递。
+- `test/async-delivery.test.mjs` 4 条：reject ⇒ 件仍在 `inbox/` 原名 + error 日志 + delivered 不增；resolve ⇒
+  删件且 delivered+1；同步 `undefined` 与同步抛两条零回归。阴性控制：摘掉 rejection 处理器 ⇒ reject 用例红。
 
 ## 0.7.0 — 2026-12-08
 

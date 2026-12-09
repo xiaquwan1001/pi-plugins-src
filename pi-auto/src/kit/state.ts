@@ -6,8 +6,9 @@
  * 夜间提醒与「开关关着就不叫醒」也要读盘判开关。pi 的 `appendEntry` 随会话文件走，交接后新会话看不到。
  */
 import fs from "node:fs";
+import path from "node:path";
 
-import { procStartTime, readJson, statePath, writeJsonAtomic } from "./paths.ts";
+import { autoRoot, pidAlive, procStartTime, readJson, statePath, writeJsonAtomic } from "./paths.ts";
 
 export interface AutoState {
 	pid: number;
@@ -57,6 +58,41 @@ export function removeState(pid: number = process.pid): void {
 	} catch {
 		/* ignore */
 	}
+}
+
+/**
+ * 清掉死进程留下的 `session-<pid>.json`：`session_start` 调一次（不做定时 GC）。
+ *
+ * 判据：文件名里的 pid 与文件内 `procStart`（进程启动时刻）对不上当前 `/proc/<pid>` ⇒ 删。
+ *   - 跳过本进程（它自己正在写）；读不出的文件（坏 JSON/无权限）不动：没证据不删现场。
+ *   - 旧文件缺 `procStart` 时退回「只判 pid 是否存在」：pid 不在就能确定持有进程已死。
+ */
+export function pruneDeadSessionStates(opts: { selfPid?: number } = {}): { removed: number } {
+	const selfPid = opts.selfPid ?? process.pid;
+	let names: string[] = [];
+	try {
+		names = fs.readdirSync(autoRoot());
+	} catch {
+		return { removed: 0 };
+	}
+	let removed = 0;
+	for (const name of names) {
+		const match = /^session-(\d+)\.json$/.exec(name);
+		if (!match) continue;
+		const pid = Number(match[1]);
+		if (pid === selfPid) continue;
+		const file = path.join(autoRoot(), name);
+		const disk = readJson<AutoState>(file);
+		if (!disk) continue;
+		if (pidAlive(pid, disk.procStart ?? undefined)) continue;
+		try {
+			fs.rmSync(file, { force: true });
+			removed += 1;
+		} catch {
+			/* 删不掉就留到下一次 session_start */
+		}
+	}
+	return { removed };
 }
 
 /** 首会话的开关：默认开（无人值守会话默认已开），`PI_AUTO_DEFAULT_ON=0|off|false|no` 可关。 */

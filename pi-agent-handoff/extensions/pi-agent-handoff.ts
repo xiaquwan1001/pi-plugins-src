@@ -58,6 +58,8 @@ import {
 	type HandoffConfig,
 } from "../src/config.ts";
 import { DEBOUNCE_MS, createLastHandoffStore, type LastHandoffSnapshot } from "../src/last-handoff.ts";
+import { notifySwitchBridge as notifyBridge } from "../src/switch-bridge.ts";
+import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../src/wait.ts";
 import { agentDirFromEnv, detectSubagentsSupport, type SubagentsSupport } from "./pi-subagents-support.ts";
 
 export { buildKickoff } from "../src/brief.ts";
@@ -69,7 +71,6 @@ const STATE_DIR = path.join(AGENT_DIR, "state", "agent-handoff");
 const BRIEF_DIR = path.join(STATE_DIR, "briefs");
 const CONFIG_FILE = process.env.PI_AGENT_HANDOFF_CONFIG?.trim() || path.join(AGENT_DIR, "agent-handoff.json");
 const LAST_HANDOFF_FILE = path.join(STATE_DIR, "last-handoff.json");
-const BRIDGE_LOG = path.join(STATE_DIR, "pi-subagents-bridge.log");
 
 type Pending = {
 	brief: string;
@@ -114,89 +115,29 @@ export function saveBrief(
 	return saveBriefTo(BRIEF_DIR, brief, meta, now);
 }
 
-/**
- * The hint shown when this session is unattended (or was created by a handoff) and the installed
- * pi-subagents cannot answer its own switch prompt by itself.
- *
- * Three states, and only one of them speaks: the copy Pi loads answers the select (`promptTimeoutMs` > 0)
- * ⇒ `undefined`, nothing is printed on every `session_start`; the copy supports the option but its config
- * does not answer ⇒ the snippet to paste; the copy predates #3383 ⇒ where to get a build that has it.
- * Everything is advice — a handoff is never blocked on it, because blocking on a file this package does
- * not own is exactly the coupling the patcher used to create.
- */
-export function switchBridgeHint(support: SubagentsSupport, config: HandoffConfig = readConfig()): string | undefined {
-	if (!support.found) {
-		return (
-			"pi-subagents is not installed, so nothing bounds its session-switch prompt. If you switch sessions unattended " +
-			"with background subagents running, install it (`pi install npm:pi-subagents`) and set `sessionSwitch` " +
-			"(`promptTimeoutMs` + `timeoutAnswer`) in its config."
-		);
-	}
-	if (!support.supportsSessionSwitch) {
-		return (
-			`The installed pi-subagents ${support.version ?? "(unknown version)"} predates the \`sessionSwitch\` config option ` +
-			"(nicobailon/pi-subagents#3383, shipped upstream in 7db673d4). That copy always shows the switch select and the " +
-			"select has no timeout, so an unattended handoff with background subagents waits until someone answers it. Fix: " +
-			"pin a checkout of 7db673d4 or newer in `settings.json` `packages` instead of `npm:pi-subagents` (on this machine " +
-			"the source worktree is `~/work/pi-subagents-7db673d4`, installed with `npm install --omit=dev`), then set " +
-			"`promptTimeoutMs` in its config. pi-agent-handoff no longer patches that install."
-		);
-	}
-	if (support.configuredPolicy && support.configuredPolicy !== "ask") return undefined;
-	// Upstream 7db673d4 validates `sessionSwitch` key by key and rejects anything but these two: writing the
-	// `policy` key from #3383's first revision makes pi-subagents refuse the whole config file, not just that key.
-	const snippet = JSON.stringify(
-		{
-			sessionSwitch: {
-				promptTimeoutMs: config.switchPromptTimeoutMs,
-				timeoutAnswer: config.switchTimeoutAnswer,
-			},
-		},
-		null,
-		2,
-	);
-	return (
-		`pi-subagents ${support.version ?? ""} supports \`sessionSwitch\`, but ${support.configPath} does not answer the ` +
-		"select yet, so an unattended handoff waits on it until someone replies. Merge this into that file:\n" +
-		`${snippet}\n` +
-		`After \`promptTimeoutMs\` a prompt nobody answers is answered \`timeoutAnswer\`: "take" carries the running ` +
-		'subagents into the replacement session, "leave" keeps them in this one, "stay" cancels the switch. Only these two ' +
-		"keys are supported — `policy` was dropped before #3383 merged and is rejected, so do not add it."
-	);
-}
+export { switchBridgeHint } from "../src/switch-bridge.ts";
 
 /**
- * One hint per process: a `/reload` re-instantiates the extension (new module state), which is fine — the
- * user asked for it. The line is also appended to `<state>/pi-subagents-bridge.log`, so the advice is still
- * recoverable after a TUI notification scrolls away.
+ * Session-start advice: only for sessions where a handoff is actually unattended (pi-auto's auto mode,
+ * a boot-marked orchestrator session, or a project whose `last-handoff.json` says one already happened),
+ * and only when the installed pi-subagents cannot answer its own switch prompt. Never blocks anything.
  */
+/** One hint per process: `/reload` re-instantiates this module, which is the user asking for it. */
 let bridgeHintShown = false;
 
 export function notifySwitchBridge(
-	// 只依赖这两项，但 `kind` 必须用 pi 的联合类型：ExtensionContext.ui.notify 是
-	// `(message, type?: "warning" | "info" | "error") => void`，写成 `string` 会让真 ctx 不可赋值。
 	ctx: { cwd: string; ui: { notify: (message: string, kind?: "warning" | "info" | "error") => void } },
 	support: SubagentsSupport = detectSubagentsSupport({ agentDir: AGENT_DIR }),
 	config: HandoffConfig = readConfig(),
 ): string | undefined {
 	if (bridgeHintShown) return undefined;
-	// Only worth saying where a handoff is actually unattended: pi-auto's auto mode, an orchestrator-launched
-	// (boot-marked) session, or a project whose last-handoff.json says a handoff already happened.
-	if (!unattended() && lastHandoff.at(ctx.cwd) === 0) return undefined;
-	const hint = switchBridgeHint(support, config);
-	if (!hint) return undefined;
-	bridgeHintShown = true;
-	try {
-		fs.mkdirSync(STATE_DIR, { recursive: true });
-		fs.appendFileSync(BRIDGE_LOG, `${new Date().toISOString()} ${hint.replace(/\s+/g, " ")}\n`);
-	} catch {
-		/* logging is best-effort */
-	}
-	try {
-		ctx.ui.notify(hint, "warning");
-	} catch {
-		/* no UI: the log line is all we can do */
-	}
+	const hint = notifyBridge(ctx, {
+		stateDir: STATE_DIR,
+		support,
+		config,
+		speak: unattended() || lastHandoff.at(ctx.cwd) !== 0,
+	});
+	if (hint) bridgeHintShown = true;
 	return hint;
 }
 
@@ -322,19 +263,14 @@ export default function (pi: ExtensionAPI) {
 				refuse("not-tui", `Session replacement is TUI-only (current mode=${ctx.mode})`, { briefBytes });
 				return;
 			}
-			await ctx.waitForIdle();
-
-			const parentSession = ctx.sessionManager.getSessionFile();
 			// Snapshot before clearing: a cancelled or failing swap must put the brief, this run's handoff
 			// budget and the debounce clock back, otherwise the brief only sits on disk, the new session never
 			// receives it, and the model can only get "already happened" (or "less than 15s") if it retries
 			// (an unattended run stalls silently). The clock baseline comes from the attempt itself: the tool
-			// stamped it when the brief was recorded, which is earlier than this point.
+			// stamped it when the brief was recorded, which is earlier than this point — and taking it *before*
+			// the bounded wait below is what lets a timeout roll back to that same attempt.
 			const goal = attempt?.goal;
 			const previousHandoff = attempt?.debounceBefore ?? lastHandoff.snapshot(ctx.cwd);
-			pending = undefined;
-			lastHandoff.stamp(Date.now(), ctx.sessionManager.getSessionId(), ctx.cwd);
-			const kickoff = buildKickoff(text, goal);
 			const rollback = () => {
 				pending = attempt;
 				usedThisRun = false;
@@ -343,9 +279,37 @@ export default function (pi: ExtensionAPI) {
 				lastHandoff.stamp(previousHandoff.at, previousHandoff.sessionId, ctx.cwd);
 			};
 
-			let replacementSessionId: string | null = null;
+			/**
+			 * 两处等待都上界（`src/wait.ts`，`PI_AGENT_HANDOFF_WAIT_MS` 默认 90 s）。超时按「可重试的取消」处理：
+			 * 先 `rollback()` 再做 `refuse(reason="timeout")`（后者只落审计 + 一条 notify），然后正常 return —— 不 throw，
+			 * 否则宿主会把同一次超时再报一遍错，变成两条 error notify。
+			 */
+			const waitMs = waitTimeoutMs();
+			const refuseTimeout = (label: string) => {
+				rollback();
+				const message =
+					`Handoff aborted: ${label} did not return within ${waitMs} ms (unbounded session switch or a stalled run). ` +
+					"The brief, this run's handoff budget and the 15 s debounce clock are all restored, so it can be retried right away (run /handoff-new again)";
+				refuse("timeout", message, { briefBytes });
+			};
+
 			try {
-				const result = await ctx.newSession({
+				await withTimeout(ctx.waitForIdle(), waitMs, "waitForIdle");
+			} catch (error) {
+				if (!(error instanceof WaitTimeoutError)) throw error;
+				refuseTimeout(error.label);
+				return;
+			}
+
+			const parentSession = ctx.sessionManager.getSessionFile();
+			pending = undefined;
+			lastHandoff.stamp(Date.now(), ctx.sessionManager.getSessionId(), ctx.cwd);
+			const kickoff = buildKickoff(text, goal);
+
+			let replacementSessionId: string | null = null;
+			let result: { cancelled?: boolean };
+			try {
+				result = await withTimeout(ctx.newSession({
 					parentSession,
 					withSession: async (replacementCtx) => {
 						// 只用于审计：宿主不提供 sessionManager（测试夹/旧版）时留 null，绝不因此挡住换手。
@@ -353,20 +317,12 @@ export default function (pi: ExtensionAPI) {
 						replacementCtx.ui.notify("Handoff done: the new session is starting", "info");
 						await replacementCtx.sendUserMessage(kickoff, { deliverAs: "steer" });
 					},
-				});
-				if (result.cancelled) {
-					rollback();
-					// 被 `session_before_switch` 挡下（pi-subagents 的换会话守卫、pi-session-integrity 的冲突闸都能挡）：
-					// 无人值守时这条 notify 没人看，审计里必须留下痕迹，否则「交棒没生效」只能靠猜。
-					refuse(
-						"switch-cancelled",
-						"Handoff cancelled by a session_before_switch handler; the brief, this run's handoff budget and the 15 s debounce clock are all restored, so it can be retried right away (run /handoff-new again)",
-						{ briefBytes },
-					);
-				} else {
-					log({ event: "swapped", briefBytes, replacementSessionId });
-				}
+				}), waitMs, "newSession");
 			} catch (error) {
+				if (error instanceof WaitTimeoutError) {
+					refuseTimeout(error.label);
+					return;
+				}
 				rollback();
 				log({ event: "refuse", reason: "error", briefBytes, error: String(error) });
 				ctx.ui.notify(
@@ -374,6 +330,19 @@ export default function (pi: ExtensionAPI) {
 					"error",
 				);
 				throw error;
+			}
+
+			if (result.cancelled) {
+				rollback();
+				// 被 `session_before_switch` 挡下（pi-subagents 的换会话守卫、pi-session-integrity 的冲突闸都能挡）：
+				// 无人值守时这条 notify 没人看，审计里必须留下痕迹，否则「交棒没生效」只能靠猜。
+				refuse(
+					"switch-cancelled",
+					"Handoff cancelled by a session_before_switch handler; the brief, this run's handoff budget and the 15 s debounce clock are all restored, so it can be retried right away (run /handoff-new again)",
+					{ briefBytes },
+				);
+			} else {
+				log({ event: "swapped", briefBytes, replacementSessionId });
 			}
 		},
 	});
