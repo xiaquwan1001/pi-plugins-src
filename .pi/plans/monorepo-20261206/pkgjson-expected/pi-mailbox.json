@@ -50,6 +50,11 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0"
   },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
   "dependencies": {
     "pi-plugin-kit": "0.2.1"
   },

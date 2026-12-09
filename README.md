@@ -57,7 +57,7 @@ bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真�
 | 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |
 |---|---|---|---|---|---|
 | **pi-web-search-local** | 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；jiti 仅为 MCP/bin 加载 node_modules 下 .ts 的声明依赖（无 pi 安装树回退）；用例 49（+1 条 live 连通性用例按环境 skip） | settings.json: ../../pi-plugins/web-search ; npm:pi-web-search-local@0.3.4 ; MCP: mcp.json 的 web-search（direct，3 tools） | 活跃 0.3.4 | `~/pi-plugins/web-search`<br>github.com/xiaquwan1001/pi-plugins/tree/main/web-search | `-` |
-| **pi-mailbox** | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），历史复用方已退役（2026-12-07）；pi-auto 1.x 换会话扣交接件的兼容读侧标 legacy-only（1.x 会话仍可能共存，不删代码）；用例 66 | settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.7.3 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓) | 活跃 0.7.3 | `~/pi-plugins/pi-mailbox`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox | `-` |
+| **pi-mailbox** | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），历史复用方已退役（2026-12-07）；pi-auto 1.x 换会话扣交接件的兼容读侧标 legacy-only（1.x 会话仍可能共存，不删代码）；用例 66 | settings.json: ../../pi-plugins/pi-mailbox ; npm:pi-mailbox@0.7.4 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链本仓) | 活跃 0.7.4 | `~/pi-plugins/pi-mailbox`<br>github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox | `-` |
 
 ## 配套工具（5）
 
