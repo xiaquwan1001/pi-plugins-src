@@ -28,3 +28,12 @@ hub 侧建议：可收敛成单根，但**建议保留旧根兼容到下一次 r
 ⇒ 双根是**正确的永久形态**（单根只在 env 显式给出时生效），需要把 `contract.md` / CHANGELOG /
 `attachments.ts` 注释里「待 hub export 后收敛」的表述改成「双根是契约的一部分」，并把残留 1 结案。
 （这份文档改动等 w1 释放 `contract.md`/`CHANGELOG.md` 后由 L0 补，避免双写。）
+
+## 4) hub 侧最终收口（2026-12-09 21:2x，第二次回执）
+
+- 部署面**不再改**（`PI_HUB_UPLOAD_DIR` 已设，下次 restart 生效）。
+- hub 的 `README.md` 补了一句边界口径：「hub 拉起的 pi 子进程由 `liveSessionEnv()` 继承；attached 模式投给
+  桌面自开会话不继承 hub env，那些会话靠插件侧兼容根认文件」—— 与 `pi-mailbox/contract.md` §2.8 同口径。
+- hub 台账 P2-4 改为「双根为契约永久形态，hub 无需再动」。
+- 开机 journal 那条时间门归本仓跟（`pi-hub-boot-launch` 计划已结案，只剩下次真开机核 `BOOT ok …prompt=sent`）。
+⇒ h1 双向闭环，无未决项、无待外部依赖。

@@ -39,6 +39,8 @@
    第 7 轮 `mergeBatch`/`escapeMode` 维持已裁定（不修/不删）。
 6. **`pi-hub-boot-launch-20261208` 结案**：boot 复核（4 个 cwd 全 `would_prompt=no`、`?live=1` 判定一致）与
    CHANGELOG/README 条目由 hub 回执确认；只剩「下次真开机看 journal」这一条时间门。
+   hub 第二次回执确认：部署面不再改、其 README 补了「子进程继承 / 桌面会话靠兼容根」的边界口径、台账 P2-4
+   改为「双根为契约永久形态」⇒ h1 双向闭环，无待外部项。
 
 ## 3. r1 findings 处置
 
