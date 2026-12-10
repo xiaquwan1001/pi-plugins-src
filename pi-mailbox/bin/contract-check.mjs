@@ -593,17 +593,28 @@ async function checkWriteGuardTruncation() {
 
 // ───────────────────────────── C14–C17：handoff × pi-auto × mailbox 衔接 ─────────────────────────────
 
-/** C14：pi-auto 派发字面量里的命令名必须等于 handoff 扩展 registerCommand 的名字（两侧都从源码抓）。 */
+/**
+ * C14：交接的两条跨包同源字面量。
+ *
+ * 2026-12-10 P2 起 pi-auto 不再派发 `/handoff-new`（交接状态机全部移进 pi-agent-handoff），
+ * 所以换成「谁还真的在用这个字符串 + 两侧的 provider 键必须逐字相同」：
+ *   ① pi-agent-handoff 自己派发并注册的命令名一致（内部自洽，改名不会漏改）；
+ *   ② `Symbol.for("pi.handoff.provider")` 在两侧源码里逐字相同（跨包服务定位键，改名会静默失效）。
+ */
 function checkHandoffCommandName() {
-	const id = "C14 /handoff-new 命令名同源";
-	const dispatchSrc = read("pi-auto/src/units/session/settle.ts") ?? "";
-	const handoffSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
-	const dispatched = /sendUserMessage\(\s*`\/([\w-]+)\s/.exec(dispatchSrc)?.[1];
-	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(handoffSrc)?.[1];
-	if (!dispatched) bad(id, "pi-auto/src/units/session/settle.ts 未见 sendUserMessage(`/<name> …`) 派发字面量");
+	const id = "C14 /handoff-new 命令名 + provider 键同源";
+	const dispatchSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
+	const dispatch = /sendUserMessage\(\s*"\/([\w-]+)"/.exec(dispatchSrc)?.[1];
+	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(dispatchSrc)?.[1];
+	const keyProvider = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-agent-handoff/src/provider.ts") ?? "")?.[1];
+	const keyCaller = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-auto/src/units/session/handoff-bridge.ts") ?? "")?.[1];
+	if (!dispatch) bad(id, "pi-agent-handoff 未见 sendUserMessage(\"/<name>\" …) 派发字面量");
 	else if (!registered) bad(id, "pi-agent-handoff 未见 registerCommand(\"<name>\")");
-	else if (dispatched !== registered) bad(id, `pi-auto 派发=${dispatched} ≠ handoff 注册=${registered}`);
-	else ok(id, `pi-auto 派发=${dispatched} == handoff 注册=${registered}`);
+	else if (dispatch !== registered) bad(id, `handoff 派发=${dispatch} ≠ 注册=${registered}`);
+	else if (!keyProvider) bad(id, "pi-agent-handoff/src/provider.ts 未见 Symbol.for(\"<key>\")");
+	else if (!keyCaller) bad(id, "pi-auto/src/units/session/handoff-bridge.ts 未见 Symbol.for(\"<key>\")");
+	else if (keyProvider !== keyCaller) bad(id, `provider 键 ${keyProvider} ≠ ${keyCaller}（跨包服务会静默找不到）`);
+	else ok(id, `handoff 命令 ${dispatch} == 注册 ${registered}；provider 键 ${keyProvider} 两侧一致`);
 }
 
 /** C15：brief 上限同源（解析常量）+ 命令通道行为（>32 KiB 拒绝且不换会话）。 */

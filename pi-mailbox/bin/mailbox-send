@@ -301,9 +301,24 @@ function main(argv) {
 		console.error("mailbox-send: 没有消息正文（--help 看用法）");
 		return EXIT.usage;
 	}
-	const targets = entries.filter((e) => matches(e, opts));
+	const targets = entries.filter((e) => matches(e, opts)).sort((a, b) => Number(a.pid) - Number(b.pid));
 	if (!targets.length) {
 		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走它们自己的通道）");
+		return EXIT.precondition;
+	}
+	/**
+	 * `-C <dir>` 在**同一个 cwd 有多个会话**时是歧义的（实测：`-C <某个多会话目录>` 把一条给 reviewer 的
+	 * 回复投给了同目录另一个会话，2026-12-10）。目录是「项目」不是「人」，猜错一次就是别人的上下文被污染，
+	 * 所以这里**拒绝猜测**：列候选 pid 让调用方用 `--pid`（或显式 `--all` 广播）。
+	 */
+	if (opts.dir && opts.pid == null && !opts.all && targets.length > 1) {
+		console.error(
+			`mailbox-send: -C 命中 ${targets.length} 个会话（同一 cwd 多会话，无法判断该投给谁）⇒ 拒绝投递：`,
+		);
+		for (const e of targets) {
+			console.error(`  pid ${e.pid}	${e.status ?? "?"}	${e.cwd}`);
+		}
+		console.error("  用 --pid <pid> 指定目标；确实要广播给全部匹配会话时显式加 --all。");
 		return EXIT.precondition;
 	}
 	const deliverAs = opts.deliver ?? ((process.env.PI_MAILBOX_DELIVER || "").trim() || null);

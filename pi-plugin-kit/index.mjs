@@ -213,11 +213,12 @@ export function localDate(d = new Date()) {
 
 /**
  * 同批唤醒的合并抬头（`pi-mailbox` 的 `planDelivery()` 与 pi-auto 的 `mergeWakes()` 历史上是同一条文案）。
+ * 抬头自己带来源标签 `【pi:batch】`（合并是 kit 层的事，不属于某个插件的语义），条数写在人话里。
  * @param {number} count
  * @returns {string}
  */
 function mergeBatchHeader(count) {
-	return `【pi-auto 汇总 ${count} 条】同一批到达（多半是同一轮里排的几个到点唤起），按顺序处理：`;
+	return `【pi:batch】同一批到达（共 ${count} 条，多半是同一轮里排的几个到点唤起），按顺序处理：`;
 }
 
 /**
@@ -316,4 +317,70 @@ export function mergeBatch(items, opts = {}) {
 		singles: merged ? kept.filter((item) => !mergedItems.has(item)) : kept,
 		dropped,
 	};
+}
+
+/* ─────────────────────────── 消息来源标签（notify tag） ─────────────────────────── */
+
+/**
+ * 插件注入消息（唤醒/提醒/投递/交接 kickoff）的统一来源标签，用来**机械区分**：
+ *   1) 用户自己敲的话（**没有**标签）；
+ *   2) 哪个插件/子系统、因哪件事注入的话（`source` + `kind`）。
+ *
+ * 语法（冻结，机检正则 `NOTIFY_TAG_RE`）：
+ *
+ *     【pi:<source>】<正文>          只有来源
+ *     【pi:<source>:<kind>】<正文>   来源 + 事件类别
+ *
+ * - `source`/`kind` 一律 **小写 ASCII** `[a-z0-9][a-z0-9-]*`，冒号分隔、位置固定、必须在文本开头；
+ * - 标签后面是否带空格自由（人读时建议一个空格），解析只看标签本身；
+ * - `kind:"in"` 是约定：**带标签但内容是人的话**（微信/其他通道转进来的用户输入），
+ *   这样 `source !== undefined && kind !== "in"` 才是「插件自己产生的话」。
+ *
+ * 为什么用这套而不是 `pi.sendMessage` 的 custom message：唤醒类消息必须以 user message 投递
+ * （要起一轮、要进上下文），跨进程通道（mailbox/微信/hub）又只搬字符串，所以标签只能写在文本里。
+ */
+export const NOTIFY_TAG_RE = /^【pi:([a-z0-9][a-z0-9-]*)(?::([a-z0-9][a-z0-9-]*))?】/;
+
+const TAG_PART_RE = /^[a-z0-9][a-z0-9-]*$/;
+
+/**
+ * 造一个来源标签。参数不合法直接抛（这是编程错误，不是 IO 失败，不该被静默吞掉）。
+ *
+ * @param {string} source 插件/子系统名（不带 `pi-` 前缀）：`auto` / `mailbox` / `handoff` / `wechat` / `hub`
+ * @param {string} [kind] 事件类别：`idle` / `timer` / `bg` / `handoff` / `boot` / `nightly` / `in` …
+ * @returns {string} `【pi:auto:timer】`
+ */
+export function notifyTag(source, kind) {
+	const s = String(source ?? "").trim();
+	if (!TAG_PART_RE.test(s)) throw new Error(`notifyTag: bad source ${JSON.stringify(source)}（要求小写 ASCII [a-z0-9-]）`);
+	if (kind === undefined || kind === null || String(kind).trim() === "") return `【pi:${s}】`;
+	const k = String(kind).trim();
+	if (!TAG_PART_RE.test(k)) throw new Error(`notifyTag: bad kind ${JSON.stringify(kind)}（要求小写 ASCII [a-z0-9-]）`);
+	return `【pi:${s}:${k}】`;
+}
+
+/**
+ * 解析来源标签（只认文本开头的那一个）。没有标签 ⇒ `undefined`（= 用户自己输入的文本）。
+ *
+ * @param {unknown} text
+ * @returns {{ source: string, kind?: string, tag: string } | undefined}
+ */
+export function parseNotifyTag(text) {
+	if (typeof text !== "string") return undefined;
+	const m = NOTIFY_TAG_RE.exec(text);
+	if (!m) return undefined;
+	return m[2] ? { source: m[1], kind: m[2], tag: m[0] } : { source: m[1], tag: m[0] };
+}
+
+/**
+ * 给一段文本打标签（**幂等**：已经带合法标签就原样返回，避免 `【pi:mailbox】 【pi:auto:timer】…` 套娃）。
+ *
+ * @param {string} text
+ * @param {string} source
+ * @param {string} [kind]
+ * @returns {string}
+ */
+export function tagMessage(text, source, kind) {
+	const body = String(text ?? "");
+	return parseNotifyTag(body) ? body : `${notifyTag(source, kind)} ${body}`;
 }

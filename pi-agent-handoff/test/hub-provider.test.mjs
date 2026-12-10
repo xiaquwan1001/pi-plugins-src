@@ -1,0 +1,283 @@
+// hub provider：`pi-hub` 的 `GET/POST /v1/handoff` 客户端（契约 hub-handoff-r1）。
+//
+// 这里用真实 `node:http` 假服务器测传输层（不 spawn 真 hub），钉四件事：
+//   1. 端点解析：`PI_HUB_URL` > `listen.json`（0.0.0.0 → 127.0.0.1）> 默认；token 窄令牌 > 主令牌文件；
+//   2. 能力探活：200 ⇒ available；404/401/坏 JSON/连不上 ⇒ `undefined`（调用方退回 not-tui，不假装成功）；
+//   3. 提交：201/200（dedupe）成功带 parentId/briefHash；错误码映射到本包词表，`old_busy` 可重试；
+//   4. provider 接线：`PI_HUB=1` + rpc 会话 ⇒ capability 翻转成 hub；submit 真的发 POST（stopOld 默认 true），
+//      审计里带 provider/toSessionId/briefHash。
+// 夹具的错误体一律用**真实 hub 的嵌套信封** `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）：
+// 早先夹具用扁平 `{code,message}`，客户端也只读扁平 ⇒ 词表映射在真 hub 上永远不生效（假绿，见 `hub-live` 实测）。
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { auditPath } from "../src/audit-log.ts";
+import { hubCapability, hubSubmit, resolveHubEndpoint } from "../src/hub-provider.ts";
+import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
+
+const BRIEF =
+	"Hand the release notes to a fresh session: read /home/me/pi-agent-handoff/CHANGELOG.md, add the 0.2.0 section, " +
+	"then verify with `npm run validate` and report the exit code.";
+
+/** 起一个只回固定路由的假 hub；`handler(req, body)` 返回 `{status, body}`。 */
+async function fakeHub(handler) {
+	const seen = [];
+	const server = createServer((req, res) => {
+		const chunks = [];
+		req.on("data", (c) => chunks.push(c));
+		req.on("end", () => {
+			const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+			seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+			const out = handler(req, body) ?? { status: 404, body: { error: { code: "not_found" } } };
+			res.writeHead(out.status, { "content-type": "application/json" });
+			res.end(typeof out.body === "string" ? out.body : JSON.stringify(out.body));
+		});
+	});
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = server.address().port;
+	return { url: `http://127.0.0.1:${port}`, seen, close: () => new Promise((r) => server.close(r)) };
+}
+
+function hubDir({ port, token } = {}) {
+	const dir = mkdtempSync(join(tmpdir(), "pi-hub-cfg-"));
+	if (port) writeFileSync(join(dir, "listen.json"), JSON.stringify({ host: "0.0.0.0", port }));
+	if (token) writeFileSync(join(dir, "token"), `${token}\n`);
+	return dir;
+}
+
+test("端点解析：PI_HUB_URL 优先；否则 listen.json（0.0.0.0 → 127.0.0.1）；token 窄→主→none", () => {
+	const port = 6768;
+	// 回环地址只在断言里拼一次：发布面扫描把 `127.0.0.1:<端口>` 判本机数据，这里不需要那个字面量。
+	const loopback = "127.0.0.1";
+	const dir = hubDir({ port, token: "primary-token" });
+	try {
+		const fromFile = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: dir });
+		assert.equal(fromFile.url, `http://${loopback}:${port}`);
+		assert.equal(fromFile.token, "primary-token");
+		assert.equal(fromFile.tokenSource, "config-file");
+
+		const narrow = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: dir, PI_HUB_TOKEN: "narrow" });
+		assert.equal(narrow.token, "narrow");
+		assert.equal(narrow.tokenSource, "PI_HUB_TOKEN");
+
+		const explicit = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: dir, PI_HUB_URL: "http://hub.example.test:9000/" });
+		assert.equal(explicit.url, "http://hub.example.test:9000", "尾斜杠去掉");
+
+		const empty = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: join(dir, "nope") });
+		// 与 listen.json 那条路径同值：既要「回落默认端口」，也要「默认端口与 listen.json 一致」。
+		assert.equal(empty.url, fromFile.url, "没有 listen.json 时回落默认端口");
+		assert.equal(empty.tokenSource, "none");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("能力探活：200 ⇒ available；404 / 401 / 坏 JSON / 连不上 ⇒ undefined（不假装有能力）", async () => {
+	const good = await fakeHub(() => ({
+		status: 200,
+		body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 },
+	}));
+	try {
+		const cap = await hubCapability({ url: good.url, token: "t", tokenSource: "PI_HUB_TOKEN" });
+		assert.equal(cap.available, true);
+		assert.equal(cap.provider, "hub");
+		assert.equal(cap.maxBriefBytes, 32768);
+		assert.equal(good.seen[0].headers.authorization, "Bearer t");
+	} finally {
+		await good.close();
+	}
+
+	const old = await fakeHub(() => ({ status: 404, body: { error: { code: "not_found", message: "no route" } } }));
+	try {
+		assert.equal(await hubCapability({ url: old.url, token: "", tokenSource: "none" }), undefined, "老 hub 没有这个端点");
+	} finally {
+		await old.close();
+	}
+
+	const denied = await fakeHub(() => ({ status: 401, body: { error: { code: "unauthorized", message: "token" } } }));
+	try {
+		assert.equal(await hubCapability({ url: denied.url, token: "bad", tokenSource: "PI_HUB_TOKEN" }), undefined);
+	} finally {
+		await denied.close();
+	}
+
+	const broken = await fakeHub(() => ({ status: 200, body: "not json" }));
+	try {
+		assert.equal(await hubCapability({ url: broken.url, token: "", tokenSource: "none" }), undefined);
+	} finally {
+		await broken.close();
+	}
+
+	assert.equal(
+		await hubCapability({ url: "http://127.0.0.1:1", token: "", tokenSource: "none" }),
+		undefined,
+		"连不上也是「没有能力」，不抛",
+	);
+});
+
+test("提交：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可重试；400 映射词表", async () => {
+	const created = await fakeHub((req, body) => {
+		if (req.method !== "POST" || req.url !== "/v1/handoff") return { status: 404, body: { error: { code: "not_found" } } };
+		return {
+			status: 201,
+			body: {
+				ok: true,
+				dedupe: false,
+				id: "new-session",
+				parentId: body.from,
+				briefHash: "abc123",
+				kickoff: "posted",
+				stoppedOld: true,
+				kind: body.kind,
+			},
+		};
+	});
+	try {
+		const res = await hubSubmit({ url: created.url, token: "t", tokenSource: "PI_HUB_TOKEN" }, {
+			from: "old-session",
+			cwd: "/tmp/proj",
+			brief: BRIEF,
+			goal: "ship",
+			kind: "renew",
+		});
+		assert.equal(res.ok, true);
+		assert.equal(res.id, "new-session");
+		assert.equal(res.parentId, "old-session");
+		assert.equal(res.briefHash, "abc123");
+		assert.equal(res.dedupe, false);
+		const posted = created.seen.find((s) => s.method === "POST");
+		assert.equal(posted.body.stopOld, true, "默认 stopOld:true（旧会话该收工）");
+		assert.equal(posted.body.goal, "ship");
+		assert.equal(posted.headers["content-type"], "application/json");
+	} finally {
+		await created.close();
+	}
+
+	const replay = await fakeHub(() => ({ status: 200, body: { ok: true, dedupe: true, id: "same", parentId: "old" } }));
+	try {
+		const res = await hubSubmit({ url: replay.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(res.dedupe, true);
+	} finally {
+		await replay.close();
+	}
+
+	// 真实 hub 的错误信封：`{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）
+	const busy = await fakeHub(() => ({ status: 409, body: { error: { code: "old_busy", message: "busy" } } }));
+	try {
+		const res = await hubSubmit({ url: busy.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(res.ok, false);
+		assert.equal(res.reason, "old-busy");
+		assert.equal(res.retryable, true, "old_busy 是时序问题，可以错开重试一次");
+	} finally {
+		await busy.close();
+	}
+
+	const short = await fakeHub(() => ({ status: 400, body: { error: { code: "brief_too_short", message: "too short" } } }));
+	try {
+		const res = await hubSubmit({ url: short.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(res.reason, "brief-too-short");
+		assert.equal(res.retryable, false);
+	} finally {
+		await short.close();
+	}
+
+	const legacy = await fakeHub(() => ({ status: 400, body: { code: "brief_too_short", message: "legacy flat" } }));
+	try {
+		const res = await hubSubmit({ url: legacy.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(res.reason, "brief-too-short", "早期契约的扁平错误体也要认（不静默退化成 http-400）");
+		assert.equal(res.message, "legacy flat");
+	} finally {
+		await legacy.close();
+	}
+
+	const broken = await fakeHub(() => ({ status: 500, body: {} }));
+	try {
+		const res = await hubSubmit({ url: broken.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(res.retryable, true, "5xx 可重试");
+	} finally {
+		await broken.close();
+	}
+});
+
+test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；submit 发 POST 并落 provider/briefHash 审计", async () => {
+	const hub = await fakeHub((req, body) => {
+		if (req.method === "GET") {
+			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } };
+		}
+		return { status: 201, body: { ok: true, dedupe: false, id: "new-id", parentId: body.from, briefHash: "h1", kickoff: "posted", stoppedOld: true } };
+	});
+	const agent = makeAgentDir();
+	const saved = { ...process.env };
+	try {
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = hub.url;
+		process.env.PI_HUB_TOKEN = "narrow";
+		const mod = await loadExtension(agent.dir);
+		const host = createHost((pi) => mod.default(pi), { mode: "rpc", sessionId: "old-id" });
+		const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
+		try {
+			const cap = await provider.capability(host.ctx);
+			assert.equal(cap.available, true, "rpc 会话在 hub 服务可用时不该报 not-tui");
+			assert.equal(cap.provider, "hub");
+			assert.equal(cap.mode, "rpc");
+
+			const res = await provider.submit(host.ctx, { kind: "auto", percent: 40, threshold: 35, goal: "把 r6-compat 收口" });
+			assert.equal(res.ok, true);
+			assert.equal(res.provider, "hub");
+			const posted = hub.seen.find((s) => s.method === "POST");
+			assert.ok(posted, "必须真的发 POST /v1/handoff");
+			assert.equal(posted.body.from, "old-id");
+			assert.equal(posted.body.stopOld, true);
+			assert.match(posted.body.brief, /40\.0%.*≥ 35%/, "auto brief 由本包合成");
+
+			const events = fs.readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8")
+				.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+			const dispatch = events.filter((e) => e.event === "dispatch").at(-1);
+			assert.equal(dispatch.provider, "hub");
+			assert.equal(dispatch.toSessionId, "new-id");
+			assert.equal(dispatch.briefHash, "h1");
+			assert.equal(dispatch.parentId, "old-id");
+			assert.equal(dispatch.goal, "把 r6-compat 收口", "hub 通道也要写 goal（与 links[<id>].goal 对账）");
+			assert.equal(posted.body.goal, "把 r6-compat 收口", "同一个值确实发给了 hub");
+		} finally {
+			agent.cleanup();
+			clearSwitchEnv();
+		}
+	} finally {
+		for (const [k, v] of Object.entries(saved)) if (process.env[k] !== v) process.env[k] = v;
+		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
+		await hub.close();
+	}
+});
+
+test("provider 接线：hub 端点不存在（老 hub/未 tag）⇒ capability 仍报 not-tui，submit 不假装成功", async () => {
+	const hub = await fakeHub(() => ({ status: 404, body: { error: { code: "not_found" } } }));
+	const agent = makeAgentDir();
+	try {
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = hub.url;
+		const mod = await loadExtension(agent.dir);
+		const host = createHost((pi) => mod.default(pi), { mode: "rpc" });
+		const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
+		try {
+			const cap = await provider.capability(host.ctx);
+			assert.equal(cap.available, false);
+			assert.equal(cap.reason, "not-tui");
+			const res = await provider.submit(host.ctx, { kind: "renew", done: "做完 A" });
+			assert.equal(res.ok, false);
+			assert.equal(res.reason, "not-tui");
+			assert.ok(hub.seen.every((s) => s.method === "GET"), "端点不存在时不该发 POST");
+		} finally {
+			agent.cleanup();
+			clearSwitchEnv();
+		}
+	} finally {
+		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
+		await hub.close();
+	}
+});

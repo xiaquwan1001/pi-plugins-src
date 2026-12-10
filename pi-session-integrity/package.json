@@ -64,6 +64,6 @@
     "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.2.1"
+    "pi-plugin-kit": "0.3.0"
   }
 }

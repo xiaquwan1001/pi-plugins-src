@@ -1,5 +1,123 @@
 # Changelog
 
+## 0.9.1 — 2026-12-10
+
+**Added：`audit.log` 写 `goal`（与 hub 的 `links[<id>].goal` 对账）**
+
+- `dispatch` / `refuse` / `swapped` 三条出口都带 `goal`：`trim()` 后 **≤200 字符**（`clampGoal()`，
+  常量 `AUDIT_GOAL_MAX_CHARS`），空串/非字符串不写。hub 侧在 `handoffs.json` 的
+  `links[<id>].goal` 落同一个值、会话行给 `lineage.goal` ⇒ 混合链（hub 拉起 → TUI 再交接）
+  客户端两边都能取到「这次交接想干什么」。
+- 两条通道都覆盖：hub POST 路径（含拒收）与 TUI pending 路径。
+- 用例 +1（115，其中 1 条 live 按环境 SKIP）：截断口径单点 + tool 通道真实落盘 + hub 通道的
+  `dispatch.goal` 与 `POST body.goal` 同一个值。
+
+## 0.9.0 — 2026-12-10
+
+**消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
+
+插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以该标签开头，用来**机械区分**
+「用户自己敲的话」（无标签）与「哪个插件、因哪件事注入的话」。语法与判据在 `pi-plugin-kit`
+（`notifyTag` / `parseNotifyTag` / `tagMessage` / `NOTIFY_TAG_RE`）；`kind:"in"` 是约定：
+带标签但内容是人的话（微信等通道转进来的用户输入）。
+
+- 交接 kickoff（新会话的第一条消息）以 `【pi:handoff:kickoff】` 开头；标签只在投递面，
+  不写进 brief 归档文件。
+
+## 0.8.1 — 2026-12-10
+
+**Fixed：真 hub 的错误码映射从未生效（假绿）**
+
+- `hubSubmit` 只读扁平 `{code,message}`，而真 hub 统一回嵌套信封 `{error:{message,code}}`
+  （`pi-hub/src/server.mjs` 的错误出口）⇒ `old_busy`/`brief_too_short`/`from_not_found` 等**全部退化成
+  `http-4xx`**，调用方拿不到精确 reason（`retryable` 也判不出来）。现在两种信封都认（扁平只为早期契约保留）。
+- 假服务器夹具的错误体改成真 hub 的形状，并补一条扁平兼容用例——原来夹具与真机同错，一套用例全绿。
+- 新增 `test/hub-live.test.mjs`：对**真 hub** 钉「端点存在 + 窄令牌够用 + 负向错误词表映射」，
+  只在 `PI_HUB_LIVE=1` 时跑（默认诚实 SKIP；不做成功交接——那会 spawn 新会话并 abort 旧会话）。
+  阴性控制：去掉本修复 ⇒ `brief-too-short` 实测变 `http-400`，用例必红。
+
+## 0.8.0 — 2026-12-10
+
+**Added：hub provider（`GET/POST /v1/handoff`）**
+
+- `src/hub-provider.ts`：pi-hub 交接服务的客户端（契约 hub-handoff-r1，字段名冻结）。
+  - 端点：`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按 127.0.0.1）> 回环默认端口；
+    token：窄令牌 `PI_HUB_TOKEN`（hub spawn 时注入）> `~/.config/pi-hub/token`；都没有 ⇒ 401 走明确失败。
+  - `hubCapability`：200 且 `available:true` ⇒ 可用；404（老 hub / 未 tag）/401/坏 JSON/连不上 ⇒ **没有能力**
+    （调用方退回 `not-tui` 的明确失败，绝不假装成功）。
+  - `hubSubmit`：`POST {from,cwd,brief,goal,kind,stopOld:true}`；201/200(dedupe) ⇒ `{id,parentId,briefHash,stoppedOld}`；
+    错误码映射到本包词表（`brief-too-short`/`brief-too-large`/`old-busy`/`prompt-rejected`/`same-session`…），
+    `old_busy`/5xx 标记 `retryable`。
+- **provider 接上 hub**：`capability`/`submit` 允许 async。`PI_HUB=1` 且非 TUI 时：
+  `capability` 问 hub 并把能力翻转成 `{available:true, provider:"hub", mode:"rpc"}`（探活结果缓存 60 s）；
+  `submit` 先按本包纯函数层校验 brief（同一份上下限/去抖/同会话窗），再发 POST —— 原子路径没有 pending，
+  旧会话由 hub abort（`stopOld:true`）落 idle。审计写 `provider:"hub"` + `toSessionId`/`parentId`/`briefHash`/`dedupe`。
+- TUI 会话不受影响（有自己的 `ctx.newSession()` 路径，hub 探活直接跳过）。
+- 新增 `test/hub-provider.test.mjs`（5 条：端点解析、探活四种失败、提交成功/幂等/错误码映射、
+  provider 接线的能力翻转与 POST 审计、端点不存在时仍报 `not-tui` 且不发 POST）。
+
+**实测（hub v0.23.0 / v0.23.1）**
+
+- v0.23.0 隔离实例（`--port 6799`）：无令牌 401、带令牌 200，字段与契约逐字一致；
+- v0.23.1 起 hub 在 listen 成功后把 `PI_HUB_URL` 注入**每个** spawn 的子进程（`server.mjs` 的
+  `setHubBaseUrl(childBaseUrl())` → `liveSessionEnv`）。隔离实例（`--port 6796`）实测子进程 env：
+  `PI_HUB=1`、`PI_HUB_TOKEN=<窄令牌>`、`PI_HUB_URL=http://<loopback>:<port>`。
+  ⇒ 正常路径走 `PI_HUB_URL` 直接命中；`listen.json` 兜底只为 ≤v0.23.0 保留。
+
+## 0.7.0 — 2026-12-10
+
+**Added / Changed（P2：交接实现在本包闭环，pi-auto 只剩「何时」）**
+
+- **进程内服务 `src/provider.ts`**：`globalThis[Symbol.for("pi.handoff.provider")]` 上的
+  `{version:1, capability(ctx), submit(ctx, input)}`。
+  - `submit` 接受 `kind:"tool"|"renew"|"auto"`：`renew`/`auto` 由本包**合成** brief
+    （`src/brief-compose.ts`，从 pi-auto 搬来）、归档、去掉抖时钟、置 pending；`agent_settled` 时派发
+    `/handoff-new`，换手成败仍由命令通道落 `dispatch`/`refuse`/`swapped`。
+  - pending 悬挂兜底（`PI_AGENT_HANDOFF_PENDING_MS`，默认 60 s）与 `pending-lost` / `new-turn` /
+    `pending-replaced` / `session-shutdown` 审计在 provider 内；覆盖旧 pending 不再静默。
+  - 结构性拒收（`not-tui` / `child-process`）也归档 brief（事后可人工接手）。
+  - 子进程（子 agent / async runner）不注册 provider。
+- **brief 合成搬入**（`src/brief-compose.ts`）：`repoFacts` / `renewBrief` / `mechanicalBrief`。
+  理由：写 brief 的人必须同时是验 brief、存 brief 的人。
+- `src/handoff-api.ts` 的判据拆成「结构门」（不带 `retryAt`）与「时间窗」（带 `retryAt`），
+  `submit` 的顺序固定为 brief 三门 → 结构门 → 本轮预算 → 时间窗。
+- 入口改调 provider（tool / 命令 / 归档 / 审计不再各写一份门）；`recordToolDispatch` 由 provider 统一落。
+- 新增 `test/provider.test.mjs`（8 条：注册/子进程不注册、capability、renew/auto 提交与归档、
+  pending 生命周期与兜底、覆盖可查、shutdown 摘除）。
+
+**兼容**：`session_handoff` / `/handoff-new` 的外部行为不变；`pi-auto` 3.0.0 起不再自己派发命令。
+
+## 0.6.0 — 2026-12-10
+
+**Added（P1，只加不改：入口仍走原路径）**
+
+- **程序化交接接口 `pi-agent-handoff/handoff-api`**（`src/handoff-api.ts`，纯函数、无副作用）：
+  - `capability(facts)` ⇒ 这个会话现在能不能交棒。结构性不可用（`child-process` / `not-tui`）**不带** `retryAt`
+    （换模式才解决），时间窗（`debounce` / `same-session`）带 `retryAt`；可用时给
+    `{minBriefChars, maxBriefBytes, debounceRemainingMs}`。
+  - `submit(facts, {brief})` ⇒ 只判「收不收」：`no-brief` / `brief-too-short` / `brief-too-large` /
+    `child-process` / `not-tui` / `used-this-run` / `debounce` / `same-session`，`reason` 与 `audit.log`
+    的 `refuse.reason` **同名**，跨包读审计不用翻译。
+  - 目的：调用方（当前是 pi-auto）不必再用「命令表里有没有 `/handoff-new`」猜能力、也不必自己复制
+    一份门槛。能力判定属于实现方——rpc 会话里「命令在、换不了手」正是 2026-12-10 早上空转的根因。
+  - 边界：归档、写 `last-handoff.json`、审计、`ctx.newSession()` 仍留在入口（要宿主 ctx 与磁盘副作用）。
+- 新增 `test/handoff-api.test.mjs`（9 条：结构门/时间窗/brief 三门顺序/reason 词表/入口词表漂移闸）。
+
+## 0.5.1 — 2026-12-10
+
+**Fixed**
+
+- **非 TUI 拒收不再丢 brief、不再静默**：`session_handoff` 在 `ctx.mode !== "tui"`（hub / pi-web 的
+  `--mode rpc` 会话）时以前只回一句 `session_handoff needs an interactive session` —— 不归档 brief、
+  不落审计，事后 `audit.log` 里只有命令面的 `refuse reason=not-tui`，模型写的那份 brief 直接丢了
+  （2026-12-10 早上 PiliPlus-apk 现场）。现在先把 brief 归档进 `<agentDir>/state/agent-handoff/briefs/`，
+  落一条 `via:"tool"` 的 `refuse reason=not-tui`（带 `briefBytes`），再在错误文本里给出归档路径与
+  非 TUI 会话的收口路径（把 brief 写进项目的计划目录 + `auto_switch off`，由 TUI 会话接手）。
+- 配套 `pi-auto` 2.2.3：两处派发点（显式交棒 / 到线自动交接）在非 TUI 模式下**不再派发**，
+  所以这里现在是最后一道兜底，而不是主路径。
+
+**用例**：rpc 模式下 brief 归档 1 份、审计 1 条（`refuse`/`not-tui`/`via:"tool"`）、错误文本含 `mode=rpc` 与归档路径。
+
 ## 0.5.0 — 2026-12-09
 
 **Changed**

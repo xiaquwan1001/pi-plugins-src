@@ -150,7 +150,7 @@ test("wechat_pull：拉走即移进 inbox-queue-read，重复拉不会重复给�
 		const first = await call(env.ctx, "wechat_pull", {});
 		assert.equal(first.structuredContent.pulled, 2);
 		assert.match(first.content[0].text, /积压 3 小时/, "按拉取那一刻算年龄");
-		assert.match(first.content[0].text, /【微信】新的活/);
+		assert.match(first.content[0].text, /【pi:wechat:in】 新的活/);
 		assert.equal(readdirSync(join(env.stateDir, "inbox-queue-read", "proj-a")).length, 1);
 		const second = await call(env.ctx, "wechat_pull", {});
 		assert.equal(second.structuredContent.pulled, 0, "已读的不会被再拉一次");
@@ -170,7 +170,7 @@ test("wechat_pull：slug 过滤与 limit 生效", async () => {
 		const limited = await call(env.ctx, "wechat_pull", { slug: "proj-a", limit: 2 });
 		assert.deepEqual(
 			limited.structuredContent.messages.map((m) => m.text),
-			["【微信】第1条", "【微信】第2条"],
+			["【pi:wechat:in】 第1条", "【pi:wechat:in】 第2条"],
 		);
 		assert.equal(limited.structuredContent.remaining, 1);
 		assert.equal(readdirSync(join(env.stateDir, "inbox-queue", "proj-b")).length, 1, "别家 slug 不动");

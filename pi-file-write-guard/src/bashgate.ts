@@ -43,14 +43,64 @@ const REDIRECT_SKIP = new Set(["&1", "&2", "&-", "/dev/null", "/dev/zero", "/dev
  * 命中即无法静态判定落点，`exists()` / 临时目录两条豁免都不再可信。
  */
 const SHELL_EXPANDED_TARGET = /[~$`*?[]/;
+/** 同一组里只需要 fail-closed 的那几个：glob（`*?[`）可能匹配到临时目录里的符号链接，落点真的不可知。 */
+const GLOB_TARGET = /[*?[]/;
 
 export interface RedirectTargetOptions {
 	/** 相对目标按此目录解析（extension 传 `ctx.cwd`）。 */
 	cwd?: string;
 	/** 目标是否存在；缺省 `fs.existsSync`，测试可注入。 */
 	exists?: (absolutePath: string) => boolean;
-	/** 视为临时目录的前缀；缺省 `[os.tmpdir()]`（posix 下即 `$TMPDIR`）。 */
+	/**
+	 * 视为临时目录的前缀。缺省 `[os.tmpdir(), "/tmp", "/var/tmp"]`（去重）：
+	 * **不能只认 `os.tmpdir()`** —— pi 的托管会话把 `TMPDIR` 指到 `~/.cache/<私有目录>`，
+	 * 那样 `> /tmp/x`（历史上 9k+ 条命令的 scratch 输出）会被当成「非临时目标」，
+	 * 一旦 `codes.bash_mutation` 从 warn 翻 block 就是大面积误杀（2026-12-10 普查实测）。
+	 */
 	tmpDirs?: string[];
+}
+
+/**
+ * 默认的「临时目录」集合：`os.tmpdir()`（尊重 `TMPDIR`）+ 约定俗成的 `/tmp`、`/var/tmp`。
+ * 去重后保持顺序；`os.tmpdir()` 常被指到 `~/.cache/...`，所以三条都要认（见 `tmpDirs` 注释）。
+ * 每次都现算，不在模块级缓存（`TMPDIR` 在测试里会变）。
+ */
+export function defaultTmpDirs(): string[] {
+	const dirs = [tmpdir(), "/tmp", "/var/tmp"].filter((dir) => typeof dir === "string" && dir.length > 0);
+	return [...new Set(dirs.map((dir) => posixPath(dir).replace(/\/+$/, "")))];
+}
+
+/**
+ * 重定向/dd 的共同豁免：临时目录下的目标、尚不存在的新文件（写它覆盖不了任何人）、
+ * 以及**字面前缀落在临时根下且无 `..`** 的展开写法（`> /tmp/$b.log`）。
+ * 判不了落点的（`~`、`$HOME/...`）一律按变异处理（fail-closed）。
+ */
+function isExemptTarget(
+	target: string,
+	options: RedirectTargetOptions,
+	{ allowDev = true }: { allowDev?: boolean } = {},
+): boolean {
+	if (target.length === 0 || REDIRECT_SKIP.has(target)) return true;
+	// `dd of=/dev/sdb` 是**最**该拦的那种（覆盖块设备），所以 dd 不接受 /dev/* 豁免。
+	if (allowDev && target.startsWith("/dev/")) return true;
+	const cwd = options.cwd ?? process.cwd();
+	const tmpDirs = options.tmpDirs ?? defaultTmpDirs();
+	const literal = posixPath(target);
+	const inTmpRoot = tmpDirs.some((dir) => {
+		const base = posixPath(dir).replace(/\/+$/, "");
+		return literal === base || literal.startsWith(`${base}/`);
+	});
+	// `..` 一出现，路径就不再是「这个目录下面的东西」（`/tmp/../etc/passwd` 是 /etc/passwd）：
+	// 任何豁免都不成立，fail-closed。
+	if (literal.split("/").includes("..")) return false;
+	if (SHELL_EXPANDED_TARGET.test(target)) {
+		// 字面前缀已在临时根下、且没有 glob ⇒ 展开后仍只可能落在临时区（`$var` 不能重定根）。
+		return inTmpRoot && !GLOB_TARGET.test(target);
+	}
+	if (inTmpRoot) return true;
+	const resolved = isAbsolute(target) ? target : resolve(cwd, target);
+	const exists = options.exists ?? existsSync;
+	return !exists(resolved);
 }
 
 /** win32 与 posix 的路径分隔符都归一成 `/` 再比前缀。 */
@@ -174,11 +224,18 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 		}
 	}
 
-	// dd of=<file> — block-level overwrite.
+	// dd of=<file> — block-level overwrite. 与重定向同一套豁免：临时区/尚不存在的新文件放行
+	// （`dd if=kernel.img of=/tmp/x.bin` 这类切片取证是 scratch 输出，不是「覆盖别人的既有文件」）。
 	const ddIdx = toks.findIndex((t) => t === "dd" || t.endsWith(";dd"));
 	if (ddIdx !== -1) {
 		const of = toks.find((t) => /^of=\S+/.test(t));
-		if (of) return { kind: "dd_of", snippet: of };
+		if (of) {
+			const target = of.slice(3);
+			// `/dev/*` 对 dd 是**优先**命中的危险目标（覆盖块设备），不吃「不存在/临时区」豁免
+			if (target.startsWith("/dev/") || !isExemptTarget(target, options, { allowDev: false })) {
+				return { kind: "dd_of", snippet: of };
+			}
+		}
 	}
 
 	// truncate -s …
@@ -190,25 +247,14 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 	const tee = toks.find((t) => /(^|[;/|&])tee$/.test(t));
 	if (tee) return { kind: "tee", snippet: "tee" };
 
-	// Output redirection: `> file`, `>> file`, `>file`, `&> file`. Skip fd dups (2>&1) and /dev/*,
-	// plus targets a write cannot clobber: temp-dir scratch files and files that do not exist yet.
-	// Targets the shell must expand (`~`, `$VAR`, backticks, globs) get no such exemption.
-	const cwd = options.cwd ?? process.cwd();
-	const tmpDirs = options.tmpDirs ?? [tmpdir()];
-	const exists = options.exists ?? existsSync;
+	// Output redirection: `> file`, `>> file`, `>file`, `&> file`. 豁免口径见 `isExemptTarget()`
+	// （fd dup、/dev/*、临时区、尚不存在的新文件；判不了落点的展开写法 fail-closed）。
 	for (const match of masked.matchAll(REDIRECT_RE)) {
 		const target: string = match[1] ?? "";
-		if (target.length === 0 || REDIRECT_SKIP.has(target) || target.startsWith("/dev/")) continue;
+		if (isExemptTarget(target, options)) continue;
 		const start = match.index ?? 0;
 		const snippet = command.slice(start, start + match[0].length).trim();
 		const kind = match[0].startsWith(">>") ? "append_redirect" : "redirect";
-		// 展开前解析得到的路径不是落点：`> ~/.bashrc` 会被当成 `<cwd>/~/.bashrc`（必然不存在）。
-		// 所以这两条豁免之前先判可解析性，判不了按变异处理（fail-closed）。
-		if (SHELL_EXPANDED_TARGET.test(target)) return { kind, snippet };
-		// 相对目标按 cwd 解析后查真实路径：临时目录与新文件都放行，既有文件照旧拦。
-		const resolved = isAbsolute(target) ? target : resolve(cwd, target);
-		if (tmpDirs.some((dir) => underDir(resolved, dir))) continue;
-		if (!exists(resolved)) continue;
 		return { kind, snippet };
 	}
 

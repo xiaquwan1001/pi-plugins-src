@@ -10,7 +10,8 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, pidAlive, shellQuote } from "../../kit/paths.ts";
+import { audit, pidAlive, procStartTime, shellQuote } from "../../kit/paths.ts";
+import { notifyTag } from "pi-plugin-kit";
 import { parseAfter } from "../../kit/duration.ts";
 import { every } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
@@ -20,15 +21,28 @@ import type { BgJob } from "./store.ts";
 /** 超时保底：先 SIGTERM 整个进程组，宽限 10s 仍在就 SIGKILL（不宽限会漏掉挡住 TERM 的批）。 */
 const BG_KILL_GRACE_MS = 10_000;
 
-function killJobGroup(job: BgJob, onLateKill: (pid: number) => void): void {
-	if (!(job.pid > 1)) return;
+/**
+ * 杀这条命令的进程组（超时保底）。
+ *
+ * **身份核对**：杀之前先按 `procStart`（starttime）确认「这个 pid 还是当初那条命令」——
+ * 只按 pid 杀，pid 复用就可能把别人的进程组（例如某个 systemd 单元的主进程）整组 TERM 掉，
+ * 2026-12-10 生产 hub 就是这样被误杀的（另一个进程 kill 了 hub 的 MainPID）。缺 `procStart` 的旧条目
+ * 只能按 pid 尽力，审计里用 `identity:"pid-only"` 标出来。
+ *
+ * @returns 是否真的发了 SIGTERM（没发 = 身份不对/已经不在）
+ */
+function killJobGroup(job: BgJob, onLateKill: (pid: number) => void, onConfirm?: (identity: "starttime" | "pid-only") => void): boolean {
+	if (!(job.pid > 1)) return false;
+	if (!pidAlive(job.pid, job.procStart)) return false; // 身份不符（pid 复用）或已经退出：不敢杀
+	onConfirm?.(job.procStart ? "starttime" : "pid-only");
 	try {
 		process.kill(-job.pid, "SIGTERM");
 	} catch {
-		/* 已经死了 */
+		return false; // 已经死了
 	}
 	const timer = setTimeout(() => {
-		if (!pidAlive(job.pid)) return;
+		// 宽限期结束时**再核一次身份**：期间 pid 也可能被复用
+		if (!pidAlive(job.pid, job.procStart)) return;
 		try {
 			process.kill(-job.pid, "SIGKILL");
 			onLateKill(job.pid);
@@ -38,6 +52,7 @@ function killJobGroup(job: BgJob, onLateKill: (pid: number) => void): void {
 	}, BG_KILL_GRACE_MS);
 	// unref：宿主退出不该被这个宽限计时器拖住（回调不碰 ctx，reload 后也不会踩 stale ctx）。
 	timer.unref?.();
+	return true;
 }
 
 export interface BgUnit {
@@ -99,11 +114,15 @@ export function createBgUnit(
 							tail = "（日志读不到）";
 						}
 						const timeoutMs = Math.max(0, deadline - Date.parse(job.startedAt));
-						killJobGroup(job, (pid) => audit({ kind: "bg-timeout-kill", id: job.id, pid, signal: "SIGKILL" }));
+						killJobGroup(
+							job,
+							(pid) => audit({ kind: "bg-timeout-kill", id: job.id, pid, signal: "SIGKILL" }),
+							(identity) => audit({ kind: "bg-timeout-term", id: job.id, pid: job.pid, signal: "SIGTERM", identity }),
+						);
 						changed = true;
 						wake({
 							text:
-								`【pi-auto 后台命令超时】${job.command}\n` +
+								`${notifyTag("auto", "bg-timeout")} 后台命令超时：${job.command}\n` +
 								`  超过 ${Math.round(timeoutMs / 60_000)} 分钟仍未结束（pid=${job.pid}，已发 SIGTERM，10s 后仍在则 SIGKILL）。日志：${job.log}\n` +
 								(tail ? `  日志尾：\n${tail}\n` : "") +
 								"按「超时结单」处理：看日志判断是卡住还是本来就慢；下次给命令自带 `timeout -k`，或用 `auto_bg({timeout:\"12h\"})` 放大本条的保底。开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
@@ -122,7 +141,7 @@ export function createBgUnit(
 					}
 					wake({
 						text:
-							`【pi-auto 后台命令消失】${job.command}\n` +
+							`${notifyTag("auto", "bg-lost")} 后台命令消失：${job.command}\n` +
 							`  没有落 rc（pid=${job.pid} 已不在），命令可能被 kill 或随宿主退出。日志：${job.log}\n` +
 							(tail ? `  日志尾：\n${tail}\n` : "") +
 							"按「命令已消失」结单：看日志决定重跑还是继续。开关仍开就接着推进；做完才 `auto_switch({action:\"off\"})`。",
@@ -141,7 +160,7 @@ export function createBgUnit(
 				}
 				wake({
 					text:
-						`【pi-auto 后台命令结束】${job.command}\n` +
+						`${notifyTag("auto", "bg-done")} 后台命令结束：${job.command}\n` +
 						`  rc=${rc}  日志：${job.log}\n` +
 						(tail ? `  日志尾：\n${tail}\n` : "") +
 						"开关仍开就接着收这单（读数/收口/提交）；做完才 `auto_switch({action:\"off\"})`。",
@@ -295,6 +314,7 @@ export function createBgUnit(
 					log,
 					rcFile,
 					startedAt,
+					procStart: procStartTime(child.pid),
 					timeoutMs,
 					deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
 				};
@@ -335,7 +355,7 @@ export function createBgUnit(
 				const lines = lost.map((j) => `  ${j.id}（pid=${j.pid}）${j.command.slice(0, 100)}`).join("\n");
 				wake({
 					text:
-						`【pi-auto 后台命令消失】上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
+						`${notifyTag("auto", "bg-lost")} 后台命令消失：上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
 						"看目录里的 out.log 决定重跑还是丢弃；开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
 					cwd: lost[0]?.cwd,
 					kind: "bg",

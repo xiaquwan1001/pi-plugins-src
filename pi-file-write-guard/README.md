@@ -31,15 +31,20 @@ pi install npm:pi-file-write-guard
 | `modified_since_read` | file mtime moved past the watermark and its content hash differs (a pure `touch` is allowed) | reverting an edit made by the user, another tool, or a previous turn |
 | `bash_mutation` | the `bash` command matches a file-mutating shape (`>`, `>>`, heredoc redirect, `sed -i`, `perl -i`, `tee`, `dd of=`, `truncate`) | file changes sneaking around the gated tools, where neither the reviewable diff nor the gates apply |
 
-**`bash_mutation` defaults to `warn`**: it notifies and lets the command run. Flip it to `"block"` in
-`codes` once you trust the pattern list; the block message always offers the re-run escape (third
+**`bash_mutation` defaults to `block` since 0.4.0** (it was `warn` before). Set it to `"warn"` in
+`codes` if a repo needs the old behaviour; the block message always offers the re-run escape (third
 identical attempt), so nothing deadlocks. Read-only forms (`sed -n`, `2>&1`, `/dev/null`) are not
-flagged. A redirect is also skipped when its target sits under `os.tmpdir()`/`$TMPDIR` or does not
-exist yet: scratch output and brand-new files cannot overwrite anyone's content (the same rule as
-`not_read`), while an existing file outside the temp dir is still flagged. Those two exemptions need
-a target the path can be resolved for: one the shell has to expand (`~`, `$VAR`, backticks, glob
-metacharacters) is flagged instead — `> ~/.bashrc` and `> $HOME/.bashrc` land on a real file, and
-resolving them before expansion would point at a path that never exists. Arbitrary shell is
+flagged. A redirect is also skipped when its target sits under a temp root or does not exist yet:
+scratch output and brand-new files cannot overwrite anyone's content (the same rule as
+`not_read`), while an existing file outside the temp dir is still flagged. Temp roots are
+`$TMPDIR`, `/tmp` and `/var/tmp` — **`$TMPDIR` alone is not enough**: pi's managed sessions point
+`TMPDIR` at a `~/.cache/<private>/` path, and keying the exemption on it alone turned every `> /tmp/<existing>`
+into a hit (57% of all hits in a 236k-command replay, 2026-12-10). Those exemptions need a target the
+path can be resolved for: one the shell has to expand (`~`, `$VAR`, backticks, glob metacharacters)
+is flagged instead — `> ~/.bashrc` and `> $HOME/.bashrc` land on a real file, and resolving them
+before expansion would point at a path that never exists. Exception: a target whose **literal prefix**
+already sits under a temp root and has no glob/`..` (`> /tmp/$b.log`) is allowed, because `$var`
+cannot re-root the path. `dd of=/dev/...` is always flagged. Arbitrary shell is
 Turing-complete — this is a tripwire for the common accidental shapes, not a sandbox.
 
 `truncated_write` is shape-based and needs **no session state**, so it keeps working after `resume`,
@@ -96,7 +101,7 @@ editing them takes effect without `/reload`; `session_start`, `/tree` and compac
 | --- | --- | --- |
 | `enabled` | `true` | turn the extension off entirely |
 | `mode` | `"block"` | **deprecated since 0.3.4**: `"warn"` downgrades every gate to a notification. Use `codes` |
-| `codes` | all `"block"` except `bash_mutation: "warn"` | per-gate severity: `block`, `warn`, or `off` (off skips the gate *and* its work) |
+| `codes` | all `"block"` (including `bash_mutation` since 0.4.0) | per-gate severity: `block`, `warn`, or `off` (off skips the gate *and* its work) |
 | `readGateTools` | `["write"]` | tools the read-state gates apply to; add `"edit"` for the strict behaviour |
 | `keepRatio` | `0.5` | survival ratio above which an unread overwrite counts as self-evidencing |
 | `requireRead` | `true` | **deprecated since 0.3.4**: legacy alias for `codes.not_read` |

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 — 2026-12-10
+
+**消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
+
+插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以该标签开头，用来**机械区分**
+「用户自己敲的话」（无标签）与「哪个插件、因哪件事注入的话」。语法与判据在 `pi-plugin-kit`
+（`notifyTag` / `parseNotifyTag` / `tagMessage` / `NOTIFY_TAG_RE`）；`kind:"in"` 是约定：
+带标签但内容是人的话（微信等通道转进来的用户输入）。
+
+- 入站前缀 `【微信】` → `【pi:wechat:in】`（人的话，经微信通道进来）；积压件是
+  `【pi:wechat:in-stale】 积压 …`。队列里仍存原始正文，标签在 `wechat_pull` 拉取时加。
+
 ## 0.7.0 — 2026-12-09
 
 **Changed（默认值不兼容变更）**

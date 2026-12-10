@@ -102,17 +102,17 @@ test("旧插件状态平移：游标与 context token", async () => {
 	assert.deepEqual(importContextTokens(null), {});
 });
 
-test("formatInbound：新鲜消息只带【微信】；积压消息自报年龄与发送时刻", () => {
+test("formatInbound：新鲜消息只带【pi:wechat:in】；积压消息自报年龄与发送时刻", () => {
 	const now = new Date("2026-12-04T12:00:00+08:00");
-	assert.equal(formatInbound("跑一下测试", { now, sentAt: new Date("2026-12-04T11:55:00+08:00") }), "【微信】跑一下测试");
-	assert.equal(formatInbound("跑一下测试", { now, sentAt: null }), "【微信】跑一下测试");
+	assert.equal(formatInbound("跑一下测试", { now, sentAt: new Date("2026-12-04T11:55:00+08:00") }), "【pi:wechat:in】 跑一下测试");
+	assert.equal(formatInbound("跑一下测试", { now, sentAt: null }), "【pi:wechat:in】 跑一下测试");
 	assert.equal(
 		formatInbound("跑一下测试", { now, sentAt: new Date("2026-12-04T09:00:00+08:00") }),
-		"【微信·积压 3 小时（12-04 09:00 发出）→ 先确认是否仍要执行】跑一下测试",
+		"【pi:wechat:in-stale】 积压 3 小时（12-04 09:00 发出）→ 先确认是否仍要执行：跑一下测试",
 	);
 	// 阈值可调；临界值按 >= 判定（宁可多标一次）
-	assert.equal(formatInbound("x", { now, sentAt: new Date("2026-12-04T11:50:00+08:00"), staleAfterMs: 10 * 60_000 }).startsWith("【微信·积压"), true);
-	assert.equal(formatInbound("x", { now, sentAt: new Date("2026-12-04T11:50:01+08:00"), staleAfterMs: 10 * 60_000 }), "【微信】x");
+	assert.equal(formatInbound("x", { now, sentAt: new Date("2026-12-04T11:50:00+08:00"), staleAfterMs: 10 * 60_000 }).startsWith("【pi:wechat:in-stale】"), true);
+	assert.equal(formatInbound("x", { now, sentAt: new Date("2026-12-04T11:50:01+08:00"), staleAfterMs: 10 * 60_000 }), "【pi:wechat:in】 x");
 });
 
 test("ageText：分钟/小时/天的量级", () => {

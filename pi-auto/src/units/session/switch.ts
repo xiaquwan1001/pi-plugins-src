@@ -8,8 +8,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, statePath } from "../../kit/paths.ts";
-import { renewBrief } from "../../policy/handoff-brief.ts";
+import { notifyTag } from "pi-plugin-kit";
+import { handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "../../kit/state.ts";
+import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
 function statusLine(now: AutoState, pending: { timers: number; jobs: number; nextDue: number | null }): string {
@@ -28,7 +30,7 @@ function statusLine(now: AutoState, pending: { timers: number; jobs: number; nex
  * `auto_switch` 工具与 `/auto on` 命令共用这一条路径，否则两条入口的「醒没醒」会不一致。
  */
 export const IDLE_RESUME_TEXT =
-	"【pi-auto】开关已开（agent 自唤）：接着上一条线索继续；只做编排 + 复核，收工 auto_switch off。";
+	`${notifyTag("auto", "resume")} 开关已开（agent 自唤）：接着上一条线索继续；只做编排 + 复核，收工 auto_switch off。`;
 
 /**
  * `on` 的两支语义：
@@ -95,27 +97,36 @@ export function registerSwitch(rt: SessionRuntime): void {
 				if (!done) {
 					return fail('handoff 需要 done：本会话这批做完了什么（1-3 行，会成为新会话的「不要重做」清单）。只收工用 action="off"。');
 				}
-				if (!rt.handoffCommandAvailable()) {
-					return fail(
-						"pi-auto：没装/没启用 pi-agent-handoff（当前会话里没有 `/handoff-new` 命令）⇒ 交棒发不出去。" +
-							'\n  装上后再试；只收工用 action="off"。',
-					);
+				// 能力与原因由交接实现给（`handoff-bridge` → provider）：没装/非 TUI/去抖/同会话窗都如实报。
+				// 早先这里只查命令表，于是 rpc 会话里返回「已接受」、settle 时才被拒 ⇒ 白等 15 s + 一次重试。
+				const capability = await handoffCapability(ctx);
+				if (!capability.available) {
+					audit({ kind: "renew-refused", reason: capability.reason ?? "unknown", mode: capability.mode ?? ctx.mode, cwd: ctx.cwd });
+					return fail(handoffUnavailableText(capability));
 				}
 				const todo = String(p.todo ?? "").trim();
 				const human = String(p.human ?? "").trim();
 				const now = rt.touch(ctx);
-				const brief = renewBrief(now.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", { done, todo, human });
+				// brief 合成、归档、去抖时钟与 pending 都在实现方；这里只传三段事实。
+				const submitted = await handoffSubmit(ctx, { kind: "renew", done, todo, human });
+				if (!submitted.ok) {
+					audit({ kind: "renew-refused", reason: submitted.reason ?? "unknown", cwd: now.cwd });
+					return fail(
+						`pi-auto：交接实现拒收这次交棒（reason=${submitted.reason ?? "unknown"}）：${submitted.message ?? ""}` +
+							(submitted.retryable ? "\n  这条可能是时序（旧会话正忙）：错开 1–2 s 再交一次。" : "") +
+							(submitted.briefFile ? `\n  brief 已归档：${submitted.briefFile}` : "") +
+							'\n  只收工用 action="off"。',
+					);
+				}
 				// 交棒前清场：计时器/未投递唤醒都是本会话的等待，新会话自己会重排
 				const cleared = rt.clearPendingForOff(now.cwd);
-				rt.touch(ctx, { phase: "renew" });
-				// 置位前先撤上一条 pending 的兜底句柄（否则旧句柄会把这次交棒当成「悬挂」清掉）；
-				rt.setPendingHandoff(ctx, { text: brief, kind: "renew" });
+				rt.touch(ctx, { phase: "renew", lastHandoffAt: new Date().toISOString() });
 				audit({
 					kind: "renew-requested",
 					cwd: now.cwd,
 					todo: todo.slice(0, 200),
 					human: human.slice(0, 200),
-					briefBytes: Buffer.byteLength(brief, "utf8"),
+					briefBytes: submitted.briefBytes ?? null,
 				});
 				return {
 					content: [
@@ -123,15 +134,15 @@ export function registerSwitch(rt: SessionRuntime): void {
 							type: "text" as const,
 							text:
 								`pi-auto：本轮结束后交棒给新会话（目录不收、开关保持 on）。\n` +
-								`  brief ${Buffer.byteLength(brief, "utf8")} 字节：已完成（不要重做）+ 项目剩余（先核实）+ 卡人项 + 最近提交/工作树。\n` +
+								`  brief ${submitted.briefBytes ?? "?"} 字节：已完成（不要重做）+ 项目剩余（先核实）+ 卡人项 + 最近提交/工作树。\n` +
 								(todo ? `  剩余待办：${todo.slice(0, 120)}\n` : "  ⚠ 没写 todo：新会话会自己按 AGENTS/TODO/PLAN 找，找不到就按收工处理。\n") +
 								(cleared.timers || cleared.files
 									? `  顺手清场：撤掉 ${cleared.timers} 个计时器、扣下 ${cleared.files} 条未投递消息（新会话会重排）。\n`
 									: "") +
-								"  现在结束这一轮即可，不要再开新活；交棒由 settle 时的 `/handoff-new` 完成。",
+								"  现在结束这一轮即可，不要再开新活；交棒由交接实现（TUI 换会话 / hub 交接服务）在本轮结束后完成。",
 						},
 					],
-					details: { brief, cleared },
+					details: { briefFile: submitted.briefFile, cleared },
 				};
 			}
 

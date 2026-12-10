@@ -5,6 +5,7 @@
  * idle 到点才递一条消息。当天有界（默认 5 分钟起、×3 退避、最多 3 次），所以「一直 on」不会变成无限续轮。
  */
 import { audit, localDate } from "../../kit/paths.ts";
+import { notifyTag } from "pi-plugin-kit";
 import { guard } from "../../kit/schedule.ts";
 import { once } from "../../kit/schedule.ts";
 import { parseAfter } from "../../kit/duration.ts";
@@ -49,7 +50,7 @@ export function idleNudgeDelay(attempt: number, baseMs: number, max: number): nu
 
 export function idleNudgeText(attempt: number, max: number, waitedMin: number): string {
 	return (
-		`【pi-auto idle 轻推 ${attempt}/${max}】本会话已经 idle ${waitedMin} 分钟，开关仍开。` +
+		`${notifyTag("auto", "idle")} idle 轻推 ${attempt}/${max}：本会话已经 idle ${waitedMin} 分钟，开关仍开。` +
 		"还有自己能推进的活就接着做（不问、不等确认）；要等批次/CI 用 `auto_timer` / `auto_bg`，不要轮内 `sleep`；" +
 		'确实做完或只剩人工/审批/环境门就 `auto_switch({action:"off", note:"…"})` 收工。'
 	);
@@ -78,13 +79,13 @@ export function errorNudgeText(
 	if (kind === "gateway") {
 		const tail = errorText ? `（${errorText.slice(0, 200)}）` : "";
 		return (
-			`【pi-auto 轻推·网关断流 ${attempt}】上一轮因连接/网关错误结束${tail}。` +
+			`${notifyTag("auto", "nudge")} 轻推·网关断流（第 ${attempt} 次）：上一轮因连接/网关错误结束${tail}。` +
 			"这类失败发生在服务端返回途中，**工具调用尚未执行** ⇒ 直接重发上一步（同一命令/同一次编辑）就是幂等的，不要重新规划、不要改方案。" +
 			"若连续两次仍断，先确认模型网关是否整池不可用，再决定等还是收工（`auto_switch({action:\"off\"})`）。"
 		);
 	}
 	return (
-		`【pi-auto 轻推】上一轮${reason === "aborted" ? "被中断" : "因上游/工具错误结束"}（第 ${attempt} 次）。` +
+		`${notifyTag("auto", "nudge")} 轻推：上一轮${reason === "aborted" ? "被中断" : "因上游/工具错误结束"}（第 ${attempt} 次）。` +
 		"开关仍开：先看现状（git status / 日志 / 子代理），再继续推进；确实收工才 `auto_switch({action:\"off\"})`。"
 	);
 }

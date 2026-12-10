@@ -45,7 +45,7 @@ describe("config", () => {
 			not_read: "warn",
 			modified_since_read: "block",
 			truncated_write: "block",
-			bash_mutation: "warn",
+			bash_mutation: "block",
 		});
 		// An explicit code wins over the legacy boolean.
 		assert.equal(parseGuardConfig({ requireRead: false, codes: { not_read: "block" } }).codes.not_read, "block");

@@ -47,7 +47,7 @@ import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { appendHandoffAudit } from "../src/audit-log.ts";
+import { appendHandoffAudit, clampGoal } from "../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, assertBriefLength, buildKickoff, saveBrief as saveBriefTo } from "../src/brief.ts";
 import {
@@ -57,8 +57,10 @@ import {
 	unattended,
 	type HandoffConfig,
 } from "../src/config.ts";
-import { recordSwapOnStart, recordToolDispatch } from "../src/confirm.ts";
+import { recordSwapOnStart } from "../src/confirm.ts";
 import { DEBOUNCE_MS, createLastHandoffStore, type LastHandoffSnapshot } from "../src/last-handoff.ts";
+import { createHandoffProvider, lookupHandoffProvider, registerHandoffProvider } from "../src/provider.ts";
+import type { HandoffProvider, PendingHandoff } from "../src/provider.ts";
 import { notifySwitchBridge as notifyBridge } from "../src/switch-bridge.ts";
 import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../src/wait.ts";
 import { agentDirFromEnv, detectSubagentsSupport, type SubagentsSupport } from "./pi-subagents-support.ts";
@@ -88,7 +90,6 @@ type Pending = {
 	debounceBefore: LastHandoffSnapshot;
 };
 
-let pending: Pending | undefined;
 let usedThisRun = false;
 /**
  * 去抖与同会话窗口的所有状态都在这一份 store 里（磁盘 `last-handoff.json` + 本实例的内存基线）。
@@ -97,6 +98,21 @@ let usedThisRun = false;
  * 去抖对「刚换完会话马上再交接」等于不存在（交接 ping-pong）。记录形状/`cwd` 判据见 `src/last-handoff.ts`。
  */
 const lastHandoff = createLastHandoffStore(LAST_HANDOFF_FILE);
+
+/**
+ * 交接的进程内服务（`src/provider.ts`）：能力查询 + 交棒提交 + pending 与兜底都在这里。
+ *
+ * 为什么放在入口装配：provider 需要本实例的 store（去抖/同会话窗）、配置与归档目录，而这三样都是
+ * 本扩展的进程级状态。外部调用方（pi-auto）通过 `globalThis[Symbol.for("pi.handoff.provider")]` 拿到它，
+ * 不需要 import 本包（没装本包时那次查找失败 = 没有交接能力，调用方退化成「写 brief + off」）。
+ */
+const provider: HandoffProvider = createHandoffProvider({
+	store: lastHandoff,
+	briefDir: BRIEF_DIR,
+	stateDir: STATE_DIR,
+	config: () => readConfig(),
+	child: () => inChildProcess(),
+});
 
 /** 同一会话交接过就拒绝：换一次会话只会把刚建好的会话再换掉一次。 */
 const SAME_SESSION_REFUSAL =
@@ -146,6 +162,8 @@ export function notifySwitchBridge(
 
 export default function (pi: ExtensionAPI) {
 	if (inChildProcess()) return;
+	// 子进程（子 agent / async runner）不注册 provider：它换的是别人（父会话）的会话。
+	registerHandoffProvider(provider);
 
 	pi.registerTool({
 		name: "session_handoff",
@@ -169,46 +187,32 @@ export default function (pi: ExtensionAPI) {
 			"session_handoff ends this run and drops process-local scheduled continuations and foreground subagent bindings; background async subagents follow the work when pi-subagents allows it. Do not use it for work that this run can finish.",
 		],
 		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const config = readConfig();
 			const brief = String(params.brief ?? "").trim();
 			const goal = params.goal ? String(params.goal).trim() : undefined;
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
-			const tooShort = assertBriefLength(brief, config);
-			if (tooShort) return fail(tooShort);
-			if (Buffer.byteLength(brief, "utf8") > MAX_BRIEF_BYTES) {
-				return fail(`Brief is too large (> ${MAX_BRIEF_BYTES / 1024} KiB). Write the long part to a file and reference its path.`);
+			// 门槛、brief 上限、能力、去抖、同会话窗与「本轮已交过」都是 `src/provider.ts` 的判据（两条通道共用一份）。
+			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
+			const result = await provider.submit(ctx, { kind: "tool", brief, goal, usedThisRun });
+			if (!result.ok) {
+				const archived = result.briefFile ? `\nThe brief was archived at ${result.briefFile} (recoverable by hand).` : "";
+				// 「结构性不可用」只有入口知道该给什么收口路径（api 层不认识 pi-auto，也不该假设它装着）
+				const hint =
+					result.reason === "not-tui" || result.reason === "child-process"
+						? "\nWrite the brief into the project (e.g. `<project>/.pi/handoff-<date>.md`) and stop with `auto_switch({action:\"off\"})`; " +
+							"pick it up in a TUI session. hub / pi-web sessions always run `--mode rpc`, so they have no handoff channel."
+						: "";
+				return fail(`${result.message}${archived}${hint}`);
 			}
-			if (ctx.mode !== "tui") {
-				return fail(`session_handoff needs an interactive session (current mode=${ctx.mode}); session replacement is TUI-only.`);
-			}
-			if (usedThisRun) return fail("A handoff already happened in this run; refusing a second one (no session ping-pong).");
-			if (Date.now() - lastHandoff.clock(ctx.cwd) < DEBOUNCE_MS) {
-				return fail(`Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`);
-			}
-			// 15 s 去抖之后还有第二道：同一会话已经交接过（窗口内）⇒ 再派一次只是换掉这个会话自己。
-			const sessionId = ctx.sessionManager.getSessionId();
-			if (lastHandoff.sameSessionAt(ctx.cwd, sessionId) !== undefined) return fail(SAME_SESSION_REFUSAL);
-
-			const debounceBefore = lastHandoff.snapshot(ctx.cwd);
 			usedThisRun = true;
-			lastHandoff.stamp(Date.now(), sessionId, ctx.cwd);
-			const briefFile = saveBriefTo(BRIEF_DIR, brief, {
-				sessionId,
-				sessionFile: ctx.sessionManager.getSessionFile(),
-				cwd: ctx.cwd,
-				goal,
-			});
-			recordToolDispatch(STATE_DIR, ctx.cwd, sessionId, brief);
-			pending = { brief, goal, from: sessionId, briefFile, debounceBefore };
 			return {
 				content: [
 					{
 						type: "text" as const,
-						text: `Brief recorded${briefFile ? ` (${briefFile})` : ""}. The new session starts as soon as this run ends.`,
+						text: `Brief recorded${result.briefFile ? ` (${result.briefFile})` : ""}. The new session starts as soon as this run ends.`,
 					},
 				],
-				details: { briefFile, goal },
+				details: { briefFile: result.briefFile, goal },
 				terminate: true,
 			};
 		},
@@ -222,7 +226,7 @@ export default function (pi: ExtensionAPI) {
 			// that dispatch *is* the recorded attempt, so it must not be refused by its own stamp. A brief that
 			// arrives any other way (a model typing /handoff-new, pi-auto dispatching its own text) is a second
 			// handoff request and has to clear the window — otherwise two dispatchers swap the session twice.
-			const attempt = pending;
+			const attempt = provider.pending();
 			const replay = Boolean(attempt) && !typed;
 			// `replay` 只可能是 `agent_settled` 那次自动派发（它发的就是裸 `/handoff-new`）：`via` 因此三分。
 			const via = replay ? "auto" : "command";
@@ -238,8 +242,10 @@ export default function (pi: ExtensionAPI) {
 			// 每一条出口都落一条审计：事后要能回答「谁派发的、被哪条判据挡下的」，而不是只有 TUI 里一闪而过的 notify。
 			const log = (event: Omit<HandoffAuditEvent, "via">) =>
 				appendHandoffAudit(STATE_DIR, { via, cwd, sessionId, replay, ...event });
+			// `goal` 的落库口径与 hub 侧 `links[<id>].goal` 一致（trim 后 ≤200 字符）：混合链下客户端两边都能取到。
+			const goalOfAttempt = clampGoal(attempt?.goal);
 			const refuse = (reason: string, message: string, extra: { briefBytes?: number } = {}) => {
-				log({ event: "refuse", reason, briefBytes: extra.briefBytes });
+				log({ event: "refuse", reason, briefBytes: extra.briefBytes, goal: goalOfAttempt });
 				ui.notify(message, "error");
 			};
 			if (!text) {
@@ -256,7 +262,7 @@ export default function (pi: ExtensionAPI) {
 				refuse("brief-too-short", tooShort, { briefBytes });
 				return;
 			}
-			log({ event: "dispatch", briefBytes });
+			log({ event: "dispatch", briefBytes, goal: goalOfAttempt });
 			if (briefBytes > MAX_BRIEF_BYTES) {
 				refuse(
 					"brief-too-large",
@@ -286,13 +292,10 @@ export default function (pi: ExtensionAPI) {
 			// stamped it when the brief was recorded, which is earlier than this point — and taking it *before*
 			// the bounded wait below is what lets a timeout roll back to that same attempt.
 			const goal = attempt?.goal;
-			const previousHandoff = attempt?.debounceBefore ?? lastHandoff.snapshot(cwd);
+			// 回滚由 provider 做（pending + 去抖时钟 + `fromSessionId` 一起还原），入口只负责恢复本轮预算。
 			const rollback = () => {
-				pending = attempt;
+				provider.rollback(attempt);
 				usedThisRun = false;
-				// 回滚也要落到磁盘上：否则新实例（或下次读回）看见的还是「刚换过会话」，重试要白等 15 s。
-				// `fromSessionId` 一起还原：只还原 `at` 会把**本会话**写成「已经交接过」，撞上同一会话窗。
-				lastHandoff.stamp(previousHandoff.at, previousHandoff.fromSessionId, cwd);
 			};
 
 			/**
@@ -318,7 +321,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const parentSession = ctx.sessionManager.getSessionFile();
-			pending = undefined;
+			provider.take();
 			lastHandoff.stamp(Date.now(), sessionId, cwd);
 			const kickoff = buildKickoff(text, goal);
 
@@ -358,7 +361,7 @@ export default function (pi: ExtensionAPI) {
 					{ briefBytes },
 				);
 			} else {
-				log({ event: "swapped", briefBytes, replacementSessionId });
+				log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal) });
 			}
 		},
 	});
@@ -366,14 +369,24 @@ export default function (pi: ExtensionAPI) {
 	// The tool cannot replace a session while the agent runs; do it once the run has settled.
 	// 这一次派发会被 `/handoff-new` 以 `via: "auto"` 记进审计（`replay=true`），这里不重复记录。
 	pi.on("agent_settled", () => {
-		if (!pending) return;
+		// 不清 pending：`/handoff-new` 的 replay 判定与回滚都要看它，由命令通道 `take()`。
+		if (!provider.pending()) return;
 		// `expandPromptTemplates` makes this dispatch as a command instead of reaching the model.
 		pi.sendUserMessage("/handoff-new", { deliverAs: "followUp", expandPromptTemplates: true });
 	});
 
-	// A new user turn re-arms the one-handoff-per-run budget.
-	pi.on("before_agent_start", () => {
+	// A new user turn re-arms the one-handoff-per-run budget; a handoff queued in a previous run
+	// (dispatch refused / host never settled) must not survive into it.
+	pi.on("before_agent_start", (_event, ctx) => {
 		usedThisRun = false;
+		provider.clear("new-turn", ctx.cwd);
+	});
+
+	// 会话结束（含换会话、进程退出）：pending 与兜底计时器一起撤，并把全局 provider 摘掉，
+	// 免得下一个实例（或测试）拿到指向死 store 的服务。
+	pi.on("session_shutdown", () => {
+		provider.clear("session-shutdown");
+		if (lookupHandoffProvider() === provider) registerHandoffProvider(undefined);
 	});
 
 	pi.on("session_start", (_event, ctx) => {

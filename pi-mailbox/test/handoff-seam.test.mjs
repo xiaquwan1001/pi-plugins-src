@@ -172,8 +172,10 @@ test("seam：auto_switch handoff → settle → /handoff-new 被另一扩展消�
 		await host.emit("agent_before_settle", { outcome: "completed" });
 		await host.emit("agent_settled", { aborted: false });
 
-		const dispatched = host.sent.find((m) => m.text.startsWith("/handoff-new "));
-		assert.ok(dispatched, "pi-auto 必须在 settle 后派发 /handoff-new <brief>");
+		// 3.0 起 pi-auto 不再自己派发：交接实现（provider）在 settle 时发**裸** `/handoff-new`，
+		// brief 由它自己持有（不再走「命令里塞 32 KiB 文本」那条字符串协议）。
+		const dispatched = host.sent.find((m) => m.text === "/handoff-new");
+		assert.ok(dispatched, "交接实现必须在 settle 后派发裸 /handoff-new（brief 留在 provider 里）");
 		assert.equal(dispatched.opts?.expandPromptTemplates, true, "派发要靠 expandPromptTemplates 才走命令通道");
 		assert.equal(host.calls.newSession, 1, "两个扩展都监听 agent_settled，换会话只许发生一次");
 		assert.equal(host.calls.replacementMessages.length, 1, "新会话只该收到一条 kickoff");

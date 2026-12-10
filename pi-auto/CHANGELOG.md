@@ -1,5 +1,82 @@
 # CHANGELOG
 
+## 3.1.1 — 2026-12-10
+
+**Fixed：超时保底杀进程组前先核对身份（pid 复用会误杀别人的进程组）**
+
+- `BgJob` 新增 `procStart`（起命令那一刻的 `/proc/<pid>/stat` starttime）；`killJobGroup()` 在
+  **发 SIGTERM 前**和**宽限期结束发 SIGKILL 前**都先 `pidAlive(pid, procStart)` 核身份，核不上就不发信号。
+  动机是 2026-12-10 的生产事故同类风险：只按 pid 杀，pid 复用可能把别人的进程组（例如某个 systemd
+  单元的主进程）整组 TERM 掉——那次 hub 的 MainPID 就是被另一个进程 kill 的。
+- 审计新增 `bg-timeout-term`（`signal/identity` 写明用的是 `starttime` 还是 `pid-only`，老条目缺 `procStart`
+  只能按 pid 尽力）。结单唤醒不受影响：核不上也照常叫醒。
+- 用例 +1（100）：阴性控制 = 伪造 `procStart` 指向被复用的 pid ⇒ 不许杀、victim 必须活着；阳性 = 身份对得上必须杀。
+
+## 3.1.0 — 2026-12-10
+
+**消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
+
+插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以该标签开头，用来**机械区分**
+「用户自己敲的话」（无标签）与「哪个插件、因哪件事注入的话」。语法与判据在 `pi-plugin-kit`
+（`notifyTag` / `parseNotifyTag` / `tagMessage` / `NOTIFY_TAG_RE`）；`kind:"in"` 是约定：
+带标签但内容是人的话（微信等通道转进来的用户输入）。
+
+- 全部唤醒文案改用标签 + 人话：`idle` / `nudge` / `resume` / `handoff` / `handoff-escalate` /
+  `handoff-unavailable` / `timer` / `bg-done` / `bg-timeout` / `bg-lost` / `nightly` / `boot`。
+  原来散文式的 `【pi-auto 计时器】…`、`pi-auto：…` 一律去掉（机器读标签，人读正文）。
+- 新增契约用例：9 条文案构建器逐条断言「以 `【pi:auto:<kind>】` 开头且 kind 可机读」。
+
+## 3.0.0 — 2026-12-10
+
+**Breaking（交接实现全部移出本包；审计 kind 与两个 env 变量删除）**
+
+- **交棒不再由本包实现**：删掉 `pendingHandoff` / `armPendingTimeout` / `watchHandoff`（15 s 换手确认轮询）/
+  `handoffRetries`（拒收后叫醒重试）/ `last-handoff.json` 读侧 / 命令表探测 `handoffCommandAvailable` /
+  brief 合成（`policy/handoff-brief.ts`）/ 通道判据（`policy/handoff-channel.ts`）。
+  全部改调 `pi-agent-handoff` 的进程内服务（`globalThis[Symbol.for("pi.handoff.provider")]`）：
+  `capability(ctx)` 决定「能不能交」，`submit(ctx,{kind:"renew"|"auto",…})` 决定「收不收、怎么交」。
+  没装交接包 ⇒ `no-provider`，本包**不会**假装交棒成功。
+- 审计变化：不再有 `renew-handoff` / `renew-handoff-done` / `renew-handoff-unconfirmed` /
+  `renew-handoff-failed` / `handoff-pending-lost` / `handoff-dispatch-failed` / `renew-cancelled*`；
+  改为触发面的 `handoff-submitted` / `handoff-refused`（带 `kindWanted`/`reason`）/ `handoff-auto-submitted` /
+  `handoff-skip`（带 provider 的 `reason`）/ `renew-requested` / `renew-refused`。
+  换手成败的账在 `<agentDir>/state/agent-handoff/audit.log`（`dispatch`/`refuse`/`swapped`）。
+- 删两个 env：`PI_AUTO_HANDOFF_CONFIRM_MS`（换手确认窗）与 `PI_AUTO_HANDOFF_PENDING_MS`（pending 兜底）——
+  两者都随实现搬进交接包（后者改为 `PI_AGENT_HANDOFF_PENDING_MS`）。
+- 到线自动交接被拒收时**不在本包重试**（旧实现会叫醒重试一次）：退化成「交接线」提醒，由 agent 自己决定。
+
+**为什么**：2026-12-10 早上 hub（`--mode rpc`）会话里 `auto_switch handoff` 返回「已接受」，settle 时
+`/handoff-new` 以 `reason=not-tui` 拒收 ⇒ 空转两轮。根因是「实现散在触发器里，只能靠命令表猜能力、
+靠轮询猜结果」。审查与迁移计划见仓库内的交接解耦审计（不随包发布）。
+
+**新增测试**：到线自动交接必须委派 `submit(kind:"auto")`；provider 拒收 ⇒ 只提醒一次不重试；
+provider 不可用 ⇒ 显式交棒当轮失败且不动等待件；没装 provider ⇒ `no-provider` 且给收口路径；
+交棒收下后清场 + `renew-requested`。
+**小补（同日，hub 接线后）**：`submit` 的拒收结果会带上交接实现的 `retryable`（hub 的 `old_busy` / 5xx）；
+`auto_switch handoff` 命中时在错误文案里提示「错开 1–2 s 再交一次」，不自动重试（避免与 hub 的 abort 时序打架）。
+
+## 2.2.3 — 2026-12-10
+
+**Fixed（P0 类：静默失败）**
+
+- **非 TUI 会话（rpc/print/json）里交棒不再「假成功」**：2026-12-10 早上 hub 拉起的 PiliPlus-apk 会话
+  （`pi --mode rpc`）里 `auto_switch({action:"handoff"})` 回「已接受 · 交棒给新会话」，settle 时
+  `/handoff-new` 以 `reason=not-tui` 拒收 ⇒ 会话原地空转、5 分钟后照常 idle 轻推，只能人工 `off`。
+  根因是两处派发点只查「`/handoff-new` 命令在不在」，没查宿主模式。
+  - 判据抽成 `src/policy/handoff-channel.ts`（`handoffChannel(ctx.mode)`），两处共用一份说辞；
+  - `switch.ts`（显式交棒）：rpc/print/json 下**当轮直接失败**，文案给出收口路径（brief 写进项目 +
+    `auto_switch off`，由 TUI 会话接手），并落审计 `renew-refused reason=not-tui mode=<mode>`；
+    不再置 pending、不动计时器/未投递唤醒；
+  - `settle.ts`（到线自动交接）：到线但通道不可用 ⇒ 审计 `handoff-skip reason=not-tui mode=<mode>`，
+    **只提醒一次**（叫醒 agent 写 brief 收工），之后再超线只落 `repeat:true` + `armIdle`，
+    不再走「派发 → 15 s `renew-handoff-unconfirmed` → 叫醒重试 → 再拒收」那两轮空跑。
+- 背景：`pi-hub` / pi-web 拉起的会话永远是 `pi --mode rpc`（`pi-hub/src/pi-args.mjs`），所以开机/自动化
+  会话目前**没有**交棒通道；这条链路要能自动交接，得由 hub 侧提供「建新会话 + 投 kickoff」的入口
+  （本包不做拉起会话，见 README 的边界段）。
+
+**用例**：rpc 下显式交棒同步失败（含 `renew-refused` 审计、不派命令、不动等待件、`auto_timer` 仍在）；
+rpc 下 `PI_AUTO_HANDOFF=auto` 到线只提醒一次、不派 `/handoff-new`、第二轮 `repeat:true` 且 idle 仍被排程。
+
 ## 2.2.2 — 2026-12-09
 
 **Changed**

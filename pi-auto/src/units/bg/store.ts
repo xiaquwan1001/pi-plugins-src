@@ -20,6 +20,12 @@ export type BgJob = {
 	deadlineAt?: string;
 	/** 本条命令的超时窗口（毫秒）。0/缺省 ⇒ 用 `bgTimeoutMs()`（默认 6 h）。 */
 	timeoutMs?: number;
+	/**
+	 * 起这条命令那一刻的 `/proc/<pid>/stat` starttime（`pi-plugin-kit` 的 `procStart`）。
+	 * 超时保底**杀进程组前必须先核对它**：只按 pid 杀，pid 复用（宿主重启、大量短命令）就可能把
+	 * 别人（甚至 `pi-hub`、systemd 单元主进程）的进程组整组 TERM 掉。缺字段的旧条目只能按 pid 尽力。
+	 */
+	procStart?: string;
 };
 
 /**

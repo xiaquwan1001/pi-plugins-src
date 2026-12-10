@@ -19,6 +19,7 @@
  * 且要求 beforeSettle 排 → afterSettled 派的两阶段状态，留在 `units/session/settle.ts`。
  */
 import { formatLocal, localDate } from "../kit/paths.ts";
+import { notifyTag } from "pi-plugin-kit";
 import {
 	HANDOFF_COOLDOWN_MS,
 	HANDOFF_REARM_DROP,
@@ -127,7 +128,7 @@ export function nextNightAt(now: Date, minutes: number): Date {
 /** 夜间提醒正文（纯函数，便于离线自测）。 */
 export function nightText(now = new Date()): string {
 	return (
-		`【pi-auto 夜间提醒】${formatLocal(now)}：到收盘时间了。` +
+		`${notifyTag("auto", "nightly")} 夜间提醒 ${formatLocal(now)}：到收盘时间了。` +
 		"有进展就先落盘（提交/写 TODO 指针），只剩人工门就 `auto_switch({action:\"off\", note:\"夜间收盘\"})`；" +
 		"还有可自主推进的活就继续，别为了提醒硬停。"
 	);

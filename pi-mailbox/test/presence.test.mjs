@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+/** 信箱投递面的来源标签（未带标签的件由 pi-mailbox 添加）。 */
+const M = (t) => `【pi:mailbox】 ${t}`;
+
 async function boot({ mode, hasUI, throwStale = false, send, seedPresence }) {
 	const home = mkdtempSync(join(tmpdir(), "pi-mailbox-test-"));
 	process.env.HOME = home;
@@ -91,7 +94,7 @@ test("过期消息（expiresAt 已过）不注入：进程被杀后 pid 复用�
 		isIdle: () => true,
 		ui: { notify: () => undefined },
 	});
-	assert.deepEqual(sent, ["刚收到"], "只投未过期的");
+	assert.deepEqual(sent, [M("刚收到")], "只投未过期的（未带标签的件由信箱加上来源标签）");
 	const logs = join(home, ".pi", "agent", "mailbox", "logs", "expired.log");
 	assert.equal(existsSync(logs), true, "过期必须留痕");
 	assert.match(readFileSync(logs, "utf8"), /昨天的指令/);
@@ -113,9 +116,9 @@ function writeOne(home, payload) {
 
 test("默认投递时机是 steer（下一个窗口），不是等收尾的 followUp", async () => {
 	const { home, handlers, sent, sentOptions } = await boot({ mode: "tui", hasUI: true });
-	writeOne(home, { text: "【pi-auto 后台命令结束】rc=0", kind: null });
+	writeOne(home, { text: "【pi:auto:bg-done】 后台命令结束：rc=0", kind: null });
 	await handlers.session_start?.({}, ctxOf);
-	assert.deepEqual(sent, ["【pi-auto 后台命令结束】rc=0"]);
+	assert.deepEqual(sent, ["【pi:auto:bg-done】 后台命令结束：rc=0"]);
 	assert.equal(sentOptions[0]?.deliverAs, "steer");
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
@@ -164,7 +167,7 @@ test("一条投递失败不得让同批其它消息卡死：剩余件必须放�
 		mode: "tui",
 		hasUI: true,
 		send: (text) => {
-			if (text === "A" && failA) throw new Error("host refused followUp");
+			if (text === M("A") && failA) throw new Error("host refused followUp");
 			sent.push(text);
 		},
 	});
@@ -175,7 +178,7 @@ test("一条投递失败不得让同批其它消息卡死：剩余件必须放�
 	assert.deepEqual(left, ["1-a.json", "2-b.json"], "A/B 都必须放回收件箱（不得留成 .delivering）");
 	failA = false;
 	await handlers.session_start?.({}, ctxOf); // 第二轮：都投出去
-	assert.deepEqual(sent, ["A", "B"]);
+	assert.deepEqual(sent, [M("A"), M("B")]);
 	assert.deepEqual(fs.readdirSync(inboxDir), [], "投完不留文件");
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
@@ -277,7 +280,8 @@ test("同批 3 条 pi-auto 消息合成一条（只起一轮），原文按序�
 	assert.equal(plan.singles.length, 0);
 	assert.ok(plan.merged);
 	assert.equal(plan.merged.files.length, 3);
-	assert.match(plan.merged.text, /【pi-auto 汇总 3 条】/);
+	assert.match(plan.merged.text, /^【pi:batch】/);
+	assert.match(plan.merged.text, /共 3 条/);
 	assert.match(plan.merged.text, /1\) 到点事项 1[\s\S]*2\) 到点事项 2[\s\S]*3\) 到点事项 3/);
 });
 
@@ -421,7 +425,7 @@ test("(a) 同批 handoff(followUp) 在前 + 晚到 timer(steer) ⇒ 整批 follo
 		]);
 		await handlers.session_start?.({}, ctxOf);
 		assert.equal(sent.length, 1, "同批 pi-auto 合并成一条，只起一轮");
-		assert.match(sent[0], /【pi-auto 汇总 2 条】[\s\S]*交接[\s\S]*到点看读数/);
+		assert.match(sent[0], /^【pi:batch】[\s\S]*交接[\s\S]*到点看读数/);
 		assert.equal(sentOptions[0]?.deliverAs, "followUp", "晚到的 timer(steer) 不得把 handoff 的「等收尾」抬成「插当前轮」");
 		handlers.session_shutdown();
 	} finally {

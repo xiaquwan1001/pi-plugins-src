@@ -1,0 +1,219 @@
+// provider（`src/provider.ts`）是交接的**进程内服务**：能力查询 + 提交 + pending 状态机。
+//
+// 为什么单独测：pi-auto 现在不自己派发 `/handoff-new`、不合成 brief、不猜能力，全部走这里。
+// 这组用例钉的是「触发器只保留何时」之后，交接这边仍然守住的所有判据：
+//   1. 全局注册/摘除（`Symbol.for("pi.handoff.provider")`），没装本包 = 没有能力；
+//   2. `submit` 的结构门（rpc 拒绝且 brief 归档）、brief 合成（renew / auto 两种来源）；
+//   3. pending 生命周期：`agent_settled` 派发、`before_agent_start` 丢弃、悬空兜底、覆盖可查。
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import { auditPath } from "../src/audit-log.ts";
+import { HANDOFF_PROVIDER_KEY, lookupHandoffProvider } from "../src/provider.ts";
+import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
+
+async function setup(options = {}) {
+	const agent = makeAgentDir();
+	const mod = await loadExtension(agent.dir, { asChild: Boolean(options.asChild) });
+	const host = createHost((pi) => mod.default(pi), options);
+	const provider = lookupHandoffProvider();
+	const audit = () => {
+		const file = auditPath(join(agent.dir, "state", "agent-handoff"));
+		if (!existsSync(file)) return [];
+		return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	};
+	const briefs = () => {
+		const dir = join(agent.dir, "state", "agent-handoff", "briefs");
+		return existsSync(dir) ? readdirSync(dir) : [];
+	};
+	return { agent, host, mod, provider, audit, briefs };
+}
+
+const DONE = "做完 A：提交了 bfd2f204d（含 analyze 0 issue）";
+const TODO = "做 B：审计 lib/pages 与 lib/http，产出 FINDINGS.tsv ≥10 条";
+
+test("入口注册 provider；子进程不注册（子 agent 不许换父会话）", async () => {
+	const only = await setup();
+	try {
+		assert.equal(only.provider?.version, 1);
+		assert.equal((await only.provider.capability(only.host.ctx)).available, true);
+	} finally {
+		only.agent.cleanup();
+		clearSwitchEnv();
+	}
+	// 子进程路径：入口在 `inChildProcess()` 处提前 return，provider 不该出现在全局。
+	delete globalThis[HANDOFF_PROVIDER_KEY]; // 上一个实例注册过，先摘掉才能看出「这次没注册」
+	process.env.PI_SUBAGENT_CHILD = "1";
+	try {
+		const child = await setup({ asChild: true });
+		try {
+			assert.equal(child.provider, undefined, "子进程里没有 provider（也没有工具/命令）");
+		} finally {
+			child.agent.cleanup();
+		}
+	} finally {
+		delete process.env.PI_SUBAGENT_CHILD;
+		clearSwitchEnv();
+	}
+});
+
+test("capability：rpc 会话报 not-tui 且不带 retryAt（重试无用）", async () => {
+	const { agent, host, provider } = await setup({ mode: "rpc" });
+	try {
+		const cap = await provider.capability(host.ctx);
+		assert.equal(cap.available, false);
+		assert.equal(cap.reason, "not-tui");
+		assert.equal(cap.retryAt, undefined);
+		assert.match(cap.message, /mode=rpc/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("submit(kind:renew)：合成 brief + 归档 + 落 dispatch 审计；settle 后换手，kickoff 带上事实", async () => {
+	const { agent, host, provider, audit, briefs } = await setup({ sessionId: "session-old-1" });
+	try {
+		const submitted = await provider.submit(host.ctx, { kind: "renew", done: DONE, todo: TODO, human: "等 CI 凭据" });
+		assert.equal(submitted.ok, true);
+		assert.ok(submitted.briefBytes > 400, "brief 里应含 git 事实与三段");
+		assert.ok(briefs().length === 1, "brief 必须归档（拒收/换手失败后还能人工接手）");
+		const events = audit();
+		assert.equal(events.at(-1).event, "dispatch");
+		assert.equal(events.at(-1).via, "auto", "plugin 提交不是 tool 通道");
+		// pending 已置位：settle 时派发裸 /handoff-new，命令通道换手
+		await host.emit("agent_settled", {});
+		assert.deepEqual(host.sent, [{ text: "/handoff-new", opts: { deliverAs: "followUp", expandPromptTemplates: true } }]);
+		await host.command("");
+		assert.equal(host.calls.newSession.length, 1);
+		const kickoff = host.calls.sendUserMessage[0].text;
+		assert.ok(kickoff.includes(DONE), "已完成清单进 kickoff");
+		assert.ok(kickoff.includes(TODO), "剩余待办进 kickoff");
+		assert.ok(kickoff.includes("等 CI 凭据"), "卡人项进 kickoff");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("submit(kind:auto)：到线自动交接的 brief 写明读数；rpc 下拒收但把 brief 归档", async () => {
+	const tui = await setup();
+	try {
+		const r = await tui.provider.submit(tui.host.ctx, { kind: "auto", percent: 37.5, threshold: 35 });
+		assert.equal(r.ok, true);
+		const saved = readFileSync(join(tui.agent.dir, "state", "agent-handoff", "briefs", tui.briefs()[0]), "utf8");
+		assert.match(saved, /37\.5%.*≥ 35%/);
+	} finally {
+		tui.agent.cleanup();
+		clearSwitchEnv();
+	}
+	const rpc = await setup({ mode: "rpc" });
+	try {
+		const r = await rpc.provider.submit(rpc.host.ctx, { kind: "auto", percent: 40, threshold: 35 });
+		assert.equal(r.ok, false);
+		assert.equal(r.reason, "not-tui");
+		assert.ok(r.briefFile && existsSync(r.briefFile), "结构性拒收也要保住 brief");
+		const last = rpc.audit().at(-1);
+		assert.equal(last.event, "refuse");
+		assert.equal(last.reason, "not-tui");
+		assert.equal(last.via, "auto");
+	} finally {
+		rpc.agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("pending 生命周期：before_agent_start 丢弃并留审计；再提交不被幽灵 pending 挡住", async () => {
+	const { agent, host, provider, audit } = await setup();
+	try {
+		assert.equal((await provider.submit(host.ctx, { kind: "renew", done: DONE })).ok, true);
+		assert.ok(provider.pending());
+		await host.emit("before_agent_start", {});
+		assert.equal(provider.pending(), undefined, "新的一轮开始时旧的待派发交棒不许留到这一轮");
+		assert.equal(audit().at(-1).event, "refuse");
+		assert.equal(audit().at(-1).reason, "new-turn");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("pending 悬挂兜底：到点清掉 + 审计 pending-lost（不静默挂着）", async () => {
+	const { agent, host, provider, audit } = await setup();
+	process.env.PI_AGENT_HANDOFF_PENDING_MS = "30";
+	try {
+		assert.equal((await provider.submit(host.ctx, { kind: "renew", done: DONE })).ok, true);
+		const deadline = Date.now() + 2_000;
+		while (provider.pending() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+		assert.equal(provider.pending(), undefined, "兜底到点必须清 pending");
+		assert.equal(audit().at(-1).reason, "pending-lost");
+	} finally {
+		delete process.env.PI_AGENT_HANDOFF_PENDING_MS;
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("重试路径：换手被取消（回滚把 pending 放回去）后再提交，覆盖可查（pending-replaced）", async () => {
+	const { agent, host, provider, audit } = await setup({ cancelled: 1 });
+	try {
+		await provider.submit(host.ctx, { kind: "renew", done: DONE });
+		const firstBytes = Buffer.byteLength(provider.pending().brief, "utf8");
+		await host.emit("agent_settled", {});
+		await host.command(""); // 第一次换手被 session_before_switch 挡下 ⇒ rollback 把 pending 放回去
+		assert.ok(provider.pending(), "取消后 pending 必须回来（否则「马上重试」是空话）");
+		const retry = await provider.submit(host.ctx, { kind: "renew", done: DONE, todo: TODO });
+		assert.equal(retry.ok, true, "回滚也把去抖时钟还原了，所以重试不被 15 s 挡住");
+		const events = audit().filter((e) => e.reason === "pending-replaced");
+		assert.equal(events.length, 1);
+		assert.equal(events[0].briefBytes, firstBytes, "记的是被替换掉的那一份");
+		assert.ok(provider.pending().brief.includes(TODO), "最后一份生效");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("session_shutdown：清 pending 并摘掉全局 provider（不留给下一个实例/测试）", async () => {
+	const { agent, host, provider, audit } = await setup();
+	try {
+		await provider.submit(host.ctx, { kind: "renew", done: DONE });
+		await host.emit("session_shutdown", {});
+		assert.equal(lookupHandoffProvider(), undefined);
+		assert.equal(audit().at(-1).reason, "session-shutdown");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+		delete globalThis[HANDOFF_PROVIDER_KEY];
+	}
+});
+
+// ---------------------------------------------------------------- audit.log 的 goal 口径
+// hub 侧在 `handoffs.json` 的 `links[<id>].goal` 落同样的值（≤200 字符），混合链下客户端两边都能取到；
+// 两条通道（hub POST 与 TUI pending）都必须写，否则「网页看得到、TUI 看不到」。
+test("审计写 goal：tool 通道 ≤200 字符截断；hub 通道在 dispatch 里带同一个值", async () => {
+	const auditMod = await import("../src/audit-log.ts");
+	// 口径单点：trim + 截断 + 空串不写
+	assert.equal(auditMod.clampGoal("  ship 0.1.0  "), "ship 0.1.0");
+	assert.equal(auditMod.clampGoal("x".repeat(500)).length, auditMod.AUDIT_GOAL_MAX_CHARS);
+	assert.equal(auditMod.clampGoal(""), undefined);
+	assert.equal(auditMod.clampGoal(undefined), undefined);
+	assert.equal(auditMod.clampGoal(123), undefined, "非字符串一律不写（不把 number 塞进审计）");
+
+	// tool 通道：真实落盘的一行
+	const { agent, host, provider, audit: events } = await setup({ sessionId: "session-goal-1" });
+	try {
+		const goal = `goal-${"y".repeat(400)}`;
+		const brief = `Hand the release notes to a fresh session: read ${DONE} and ${TODO}, then verify with npm run validate.`;
+		const out = await provider.submit(host.ctx, { kind: "tool", brief, goal });
+		assert.equal(out.ok, true);
+		const dispatch = events().filter((e) => e.event === "dispatch").at(-1);
+		assert.equal(dispatch.goal.length, auditMod.AUDIT_GOAL_MAX_CHARS, "审计里的 goal 必须截断到同一上限");
+		assert.ok(dispatch.goal.startsWith("goal-yyy"), "截断只砍尾巴，不换内容");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});

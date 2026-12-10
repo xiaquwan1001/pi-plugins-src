@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
 import { join } from "node:path";
 
+import { auditPath } from "../src/audit-log.ts";
 import { BOOT_ENV, clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
@@ -64,11 +65,30 @@ test("rejects a brief above 32 KiB and points at the file escape hatch", async (
 });
 
 test("refuses non-interactive modes (session replacement is TUI-only)", async () => {
+	// 2026-12-10：hub（pi --mode rpc）会话里这条拒收是唯一失败原因，但以前它既不留审计、也不保 brief：
+	// 事后只能看到 `/handoff-new` 的 not-tui，模型写的那份 brief 直接丢了。现在必须两样都留。
 	const { agent, host } = await setup({ mode: "rpc" });
+	const read = () => {
+		const file = auditPath(join(agent.dir, "state", "agent-handoff"));
+		if (!existsSync(file)) return [];
+		return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	};
 	try {
-		const result = await host.tool({ brief: BRIEF });
+		const result = await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
 		assert.equal(result.isError, true);
 		assert.match(result.content[0].text, /interactive session/);
+		assert.match(result.content[0].text, /mode=rpc/, "说清是哪种模式挡下的");
+		assert.match(result.content[0].text, /archived at/, "给出 brief 的归档路径");
+		assert.match(result.content[0].text, /auto_switch/, "给出非 TUI 会话的收口路径");
+		const briefs = readdirSync(join(agent.dir, "state", "agent-handoff", "briefs"));
+		assert.equal(briefs.length, 1, "拒收也要保住 brief");
+		assert.ok(readFileSync(join(agent.dir, "state", "agent-handoff", "briefs", briefs[0]), "utf8").includes(BRIEF));
+		const events = read();
+		assert.equal(events.length, 1);
+		assert.equal(events[0].event, "refuse");
+		assert.equal(events[0].reason, "not-tui");
+		assert.equal(events[0].via, "tool");
+		assert.equal(events[0].briefBytes, Buffer.byteLength(BRIEF, "utf8"));
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -105,7 +125,7 @@ test("records the brief, ends the run, and dispatches the command once settled",
 
 		assert.equal(host.calls.sendUserMessage.length, 1);
 		const kickoff = host.calls.sendUserMessage[0].text;
-		assert.ok(kickoff.startsWith("# ship 0.1.0\n\n"), "goal becomes the kickoff title");
+		assert.ok(kickoff.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "kickoff 带来源标签 + goal 标题");
 		assert.ok(kickoff.includes(BRIEF));
 		assert.match(kickoff, /handoff from the previous session/);
 	} finally {
@@ -261,7 +281,7 @@ test("a cancelled switch keeps the brief (goal included), so /handoff-new can re
 		assert.equal(host.calls.newSession.length, 2);
 		assert.equal(host.calls.sendUserMessage.length, 1, "the retry reaches the replacement session");
 		const kickoff = host.calls.sendUserMessage[0].text;
-		assert.ok(kickoff.startsWith("# ship 0.1.0\n\n"), "the restored snapshot keeps the goal too");
+		assert.ok(kickoff.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "the restored snapshot keeps the goal too");
 		assert.ok(kickoff.includes(BRIEF), "the restored snapshot keeps the brief");
 
 		// The brief file written by the tool is untouched, so a later retry (or /handoff-new <brief>) can replay it.

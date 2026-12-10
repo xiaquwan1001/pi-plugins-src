@@ -10,12 +10,12 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { agentDir, audit, formatLocal } from "../../kit/paths.ts";
 import { cancel, every, guard, once } from "../../kit/schedule.ts";
 import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
-import { mechanicalBrief } from "../../policy/handoff-brief.ts";
-import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold } from "../../policy/handoff-policy.ts";
+import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
 import type { ReminderOutcome } from "../../policy/reminder.ts";
 import { readState } from "../../kit/state.ts";
 import type { AutoState } from "../../kit/state.ts";
+import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { nudgeOnAbort } from "./idle.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
@@ -29,79 +29,7 @@ export interface SettledEvent {
 	aborted: boolean;
 }
 
-/**
- * 换手确认的轮询窗口（毫秒）：`newSession` 会在几帧内跑完 `session_shutdown` + `session_start`。
- * 必须大于第三方 session-switch 的 `promptTimeoutMs`（第三方默认 5 s 量级）：有后台工作时它要等满 5s 才判定换手，
- * 窗口比它短就会把合法交接误判成「没换手」。15s 只是失败判定的上界，轮询一落盘 150ms 内就能确认。
- */
-const DEFAULT_SWAP_CONFIRM_MS = 15_000;
-/** 轮询步长。 */
-const SWAP_POLL_MS = 150;
 
-/**
- * 交手审计日志的落点口径：pi-agent-handoff 自己写的那份 `audit.log`。
- *
- * 不硬编码 `~/.pi`：`agentDir()` 优先 `PI_CODING_AGENT_DIR`（测试/多实例各有一份 agent 目录，
- * 运维也可能整体搬走），用户可见文案与代码取同一个来源，不再出现两套路径。
- */
-function handoffAuditLogPath(): string {
-	return path.join(agentDir(), "state", "agent-handoff", "audit.log");
-}
-
-// pendingHandoff 悬挂兜底的句柄与代际号都在 runtime（`setPendingHandoff` / `armPendingTimeout` /
-// `clearPendingHandoff`）：置位、派发、换手三处都要撤句柄，只留一个挂点才不会漏（A1-F2）。
-
-function swapConfirmMs(): number {
-	const raw = String(process.env.PI_AUTO_HANDOFF_CONFIRM_MS ?? "").trim();
-	// `Number("") === 0`：未设置必须回落到默认窗口，不能静默变成「零窗口」（那会把成功也判成没换手）
-	const n = Number(raw);
-	return raw === "" || !Number.isFinite(n) || n <= 0 ? DEFAULT_SWAP_CONFIRM_MS : n;
-}
-
-/**
- * 交棒派发后的**落地确认**：pi-auto 的 `renew-handoff` 审计只证明「命令派出去了」，不证明会话真换了。
- *
- * `session_start(reason=new)` 会把本进程的状态文件改写成新 sessionId，所以「state 里的 sessionId 变了」是换手成功的
- * 现场证据（不需要 pi-agent-handoff 配合）。窗口内没变 ⇒ 交棒被拒收/取消/抛错：
- *   - 审计 `renew-handoff-unconfirmed`（带 before/after），让「交棒没生效」可查；
- *   - 第一次失败叫醒本会话重试一次（pi-agent-handoff 失败会回滚去抖与同会话窗，所以马上重试是允许的）；
- *   - **两支都**退回 `armIdle`（幂等、当天有界）：wake 可能整批丢（`kit/wake.ts` 先清队列再 send），
- *     不排程就等于「既没交棒也没排程」的死状态。`keepAlive=false` 是收工意图，只留 `idle-skip`。
- * 回调不 await：`sendUserMessage` 在 `agent_settled` 里是**延后执行**的，同步等只会等到「还没派发」。
- */
-function watchHandoff(rt: SessionRuntime, ctx: ExtensionContext, kind: "auto" | "renew", before: string | null): void {
-	const deadline = Date.now() + swapConfirmMs();
-	const confirmed = (): boolean => {
-		const now = readState(process.pid)?.sessionId ?? null;
-		return Boolean(before && now && now !== before);
-	};
-	const handle = every(SWAP_POLL_MS, () =>
-		guard(() => {
-		// 代际守卫（第 7 轮回归）：`session_shutdown` 之后残留的轮询（同一进程里下一个用例/新会话已换过
-		// agentDir）绝不能把 `idle-wait` 写进别人的状态文件。句柄被替换或已撤 ⇒ 本 tick 什么也不做。
-		if (rt.watchTimer !== handle) return;
-		if (confirmed()) {
-			cancel(handle);
-			rt.watchTimer = undefined;
-			audit({ kind: "renew-handoff-done", cwd: ctx.cwd, from: before, to: readState(process.pid)?.sessionId ?? null });
-			return;
-		}
-		if (Date.now() < deadline) return;
-		cancel(handle);
-		rt.watchTimer = undefined;
-		audit({ kind: "renew-handoff-unconfirmed", cwd: ctx.cwd, kindPrev: kind, from: before });
-		const live = rt.ctxRef ?? ctx;
-		notifyHandoffUnconfirmed(rt, live);
-		if (rt.handoffRetries < 1) {
-			rt.handoffRetries += 1;
-			rt.wake({ text: handoffRetryText(), cwd: live.cwd, kind: "handoff", deliverAs: "followUp" });
-		}
-		// 两支都重新武装（A1-F5/F7）：第二次没成也要有人再叫一次；armIdle 单槽幂等，下一轮 settle 会覆盖。
-		if (keepAliveNow(rt)) rt.armIdle(rt.touch(live, { phase: "idle-wait" }));
-		else audit({ kind: "idle-skip", reason: "off-at-handoff-fallback", cwd: live.cwd });
-		}));
-	rt.watchTimer = handle;
-}
 
 /** 开关以磁盘为准（外部手改 JSON 要在下一跳生效），读不到才回落内存快照。 */
 function keepAliveNow(rt: SessionRuntime): boolean {
@@ -134,27 +62,6 @@ function armSettleFallback(rt: SessionRuntime, ctx: ExtensionContext): void {
 		}
 		rt.armIdle(rt.touch(live, { phase: "idle-wait" }));
 		}));
-}
-
-/** 没换手时的 `ui.notify`：审计文件路径与代码同一来源，只在真宿主上有一行提示。 */
-function notifyHandoffUnconfirmed(rt: SessionRuntime, live: ExtensionContext): void {
-	try {
-		live.ui?.notify?.(
-			`pi-auto：交棒没换手（/handoff-new 被拒收或取消，细节见 ${handoffAuditLogPath()}）。` +
-				(rt.handoffRetries < 1 ? "已叫醒本会话重试一次。" : "重试也没成 ⇒ 退回 idle 轻推，收工请用 auto_switch off。"),
-			"warning",
-		);
-	} catch {
-		/* print/json 模式没有 UI */
-	}
-}
-
-/** 叫醒本会话重试一次交棒的那条消息（文案里给出审计文件路径）。 */
-function handoffRetryText(): string {
-	return (
-		`【pi-auto】上一轮的交棒**没有生效**（\`/handoff-new\` 被拒收/取消，会话还在原地）。先看 \`${handoffAuditLogPath()}\` 末几行确认原因，` +
-		"再重试一次 `auto_switch({action:\"handoff\"})`；仍然不行就用 `auto_switch({action:\"off\", note:\"交棒通道故障\"})` 收工并把原因写进审计。"
-	);
 }
 
 /** 交棒冷却窗：`PI_AUTO_HANDOFF_COOLDOWN_MS` 可覆盖（默认 10 分钟）。 */
@@ -227,13 +134,6 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 			audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 			return;
 		}
-		if (rt.pendingHandoff) {
-			// 交棒待发：这一轮结束就会被 /handoff-new 换掉会话，别排 idle 轻推。
-			// 再挂一次悬挂兜底：switch 置位的 pending 也可能等不到 agent_settled（先撑旧句柄再挂新句柄）。
-			rt.clearIdle();
-			rt.armPendingTimeout(ctx);
-			return;
-		}
 		// 不做 loop：settle 时不再 continue。下面只决定「排不排 idle 轻推 / 发不发交接提醒」。
 		if (event.outcome !== "completed") {
 			// aborted/error：不改开关，交给 agent_settled 用 wake 轻推。但宿主在 abort/崩溃路径上可能只走
@@ -248,7 +148,9 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 		// 交接线：到线递一条提醒（提醒，不强制续轮）。判据/文案在 policy/reminder.ts，这里只凑事实、
 		// 选通道；`auto`（换会话）留在本文件：它要 beforeSettle 排 brief → afterSettled 派命令的两阶段状态。
 		const out = evaluateHandoff(handoffInput(cur, pct, true));
-		const auto = hMode === "auto" && rt.handoffCommandAvailable() && Boolean(out.hit);
+		// 到线 ≠ 能交棒：能力与原因由交接实现（`handoff-bridge` → provider）给，本文件不再自己猜命令表/模式。
+		const capability = await handoffCapability(ctx);
+		const auto = hMode === "auto" && capability.available && Boolean(out.hit);
 		applyHandoffOutcome(rt, ctx, out, cur.cwd, out.hit ? { auto, round } : {});
 		if (out.hit) {
 			// hit 只在 percent 非 null 时出现（policy 保证），这里取同一份 detail 避免再猜
@@ -256,19 +158,38 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 			const stage = Number(out.hit.detail?.stage ?? 1);
 			rt.clearIdle();
 			rt.nudgeAttempts = 0;
+			if (!capability.available) {
+				// 结构性不可用（没装 / 非 TUI / 子进程）：只说一次「写 brief + 收工」，之后不再刷。
+				const skip = { reason: capability.reason ?? "unknown", mode: capability.mode ?? ctx.mode, percent: hitPct, threshold: hAt, stage, cwd: cur.cwd };
+				if (!rt.channelWarned) {
+					rt.channelWarned = true;
+					audit({ kind: "handoff-skip", ...skip });
+					rt.wake({ text: handoffUnavailableText(capability), cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
+					return;
+				}
+				audit({ kind: "handoff-skip", ...skip, repeat: true });
+				if (keepAliveNow(rt)) rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
+				else audit({ kind: "idle-skip", reason: "off-at-handoff-unavailable", cwd: cur.cwd });
+				return;
+			}
 			if (auto) {
-				// 直接自动化交接：brief 由插件按仓内事实拼，settle 后派 /handoff-new，不需要模型再跑一轮
-				const pending = rt.setPendingHandoff(ctx, {
-					kind: "auto",
-					text: mechanicalBrief(ctx.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown", hitPct, hAt),
-				});
+				// 直接自动化交接：brief 合成/归档/pending/派发全在交接包里，这里只要一句「收下了没」。
+				const submitted = await handoffSubmit(ctx, { kind: "auto", percent: hitPct, threshold: hAt });
 				audit({
-					kind: "handoff-auto-pending",
+					kind: "handoff-auto-submitted",
+					ok: submitted.ok,
+					reason: submitted.reason ?? null,
 					percent: hitPct,
 					threshold: hAt,
 					stage,
-					briefBytes: Buffer.byteLength(pending.text, "utf8"),
+					briefBytes: submitted.briefBytes ?? null,
 				});
+				if (submitted.ok) {
+					rt.touch(ctx, { lastHandoffAt: new Date().toISOString() });
+					return;
+				}
+				// 交接实现拒收（同一会话/去抖/hub 4xx…）：本包不再重试，退化成提醒让 agent 自己收口。
+				rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
 				return;
 			}
 			// handoff 要等这一轮干完才交接：steer 会在下一窗口插进来，等于让 agent 半途扔下手上的活去写 brief。
@@ -297,51 +218,6 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 }
 
 export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx: ExtensionContext): Promise<void> {
-	// 用户在 agent 宣布交棒之后按了 Esc（aborted）⇒ 撤回这次交棒：换会话是重动作，不能拿被中断的意图去执行。
-	if (rt.pendingHandoff && event.aborted) {
-		audit({ kind: "renew-cancelled", reason: "aborted", kindPrev: rt.pendingHandoff.kind, cwd: ctx.cwd });
-		rt.clearPendingHandoff();
-		// `switch` 已 clearPendingForOff（撤计时器）、`beforeSettle` 已 clearIdle()：keepAlive 还开着就必须
-		// 重新排程，否则 phase=renew 且零排程 = 静默死状态（P1-2）。keepAlive=false 是收工意图，只清不排。
-		if (rt.state?.keepAlive) {
-			const cur = rt.touch(ctx, { phase: "idle-wait" });
-			rt.armIdle(cur);
-			audit({ kind: "renew-cancelled-rearmed", cwd: ctx.cwd });
-		}
-		return;
-	}
-	// 派发前先撤兜底句柄：pending 已经交出去，早先挂的「悬挂」判断不能再动它
-	const pending = rt.clearPendingHandoff();
-	if (pending) {
-		const { text: brief, kind } = pending;
-		const before = rt.state?.sessionId ?? ctx.sessionManager?.getSessionId?.() ?? null;
-		try {
-			rt.pi.sendUserMessage(`/handoff-new ${brief}`, { deliverAs: "followUp", expandPromptTemplates: true });
-			audit({
-				kind: kind === "renew" ? "renew-handoff" : "handoff-auto",
-				cwd: ctx.cwd,
-				percent: rt.contextPercent(ctx),
-				briefBytes: Buffer.byteLength(brief, "utf8"),
-			});
-			// **派发 ≠ 换手**：`/handoff-new` 有 5 条拒收路径 + `session_before_switch` 取消 + 抛错，
-			// 全都只 `ui.notify` 一句（pi-agent-handoff 的 `audit.log` 才落盘）。以前这里记完
-			// `renew-handoff` 就算完，还顺手 `clearIdle()` ⇒ 拒收后会话既不交棒、也不会再被叫醒，
-			// 就这么静默停着（2026-12-08/09 两次实测）。派发后回读状态文件确认 sessionId 真换了。
-			watchHandoff(rt, ctx, kind, before);
-		} catch (error) {
-			audit({ kind: kind === "renew" ? "renew-handoff-failed" : "handoff-auto-failed", cwd: ctx.cwd, error: String(error) });
-			// 发不出去就不能停在「on 却没人接手」：
-			//   renew ⇒ 退化成正常收工（交棒是 agent 显式动作，失败就该收）；
-			//   auto  ⇒ 退化成 idle 轻推（开关是无人值守的授权，零排程 = 静默死状态，A1-F4）。
-			if (kind === "renew") {
-				rt.setKeepAlive(ctx, false, "agent", "交棒失败，退回收工");
-			} else {
-				audit({ kind: "handoff-dispatch-failed", cwd: ctx.cwd, percent: rt.contextPercent(ctx), reason: "auto" });
-				rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
-			}
-		}
-		return;
-	}
 	const now = rt.touch(ctx, { phase: "settled" });
 	// 错误轻推的启用口径独立于 auto_switch（`PI_ERROR_NUDGE`）：
 	//   auto（默认）= 仅 keepAlive 会话推；always = 人工会话也推；off = 一律不推。

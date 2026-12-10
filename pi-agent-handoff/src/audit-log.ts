@@ -37,6 +37,20 @@ export interface HandoffAuditEvent {
 	fromPid?: number;
 	fromSessionId?: string | null;
 	error?: string;
+	/**
+	 * 这次交接的 `goal`（人类可读的一行目标，**≤200 字符截断**）。客户端/hub 侧 `lineage.goal` 的
+	 * 对账字段：hub 在 `handoffs.json` 的 links 记录里落同样的值，混合链下两边都能取到。
+	 * 只写目标本身，不写 brief 正文。
+	 */
+	goal?: string;
+}
+
+/** `goal` 的落库口径（与 hub 侧 `links[<id>].goal` 一致）：trim 后 ≤200 字符，空串 ⇒ 不写。 */
+export const AUDIT_GOAL_MAX_CHARS = 200;
+
+export function clampGoal(goal: unknown): string | undefined {
+	const text = typeof goal === "string" ? goal.trim() : "";
+	return text ? text.slice(0, AUDIT_GOAL_MAX_CHARS) : undefined;
 }
 
 export function auditPath(stateDir: string): string {

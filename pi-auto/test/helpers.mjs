@@ -49,7 +49,6 @@ export function createHost({
 	dir: reuseDir = null,
 	nudgeDelayMs = "5",
 	wakeMs = "0",
-	handoffCommand = true,
 	commands = [],
 	isIdle = () => true,
 	/** `/handoff-new` 派发同步抛（真实宿主会在会话已关/拒收时抛；夹具默认不抛）。 */
@@ -59,6 +58,14 @@ export function createHost({
 	 * `ctx.sessionManager` 访问都抛（真实宿主抛的是致命错误、会杀进程）。用于证明定时器残留不会带崩进程。
 	 */
 	staleCtx = false,
+	/** 宿主运行模式（`ctx.mode`）：`tui` 以外（rpc/print/json）交棒通道不可用。 */
+	mode = "tui",
+	/**
+	 * 假 provider（交接实现注册在 `globalThis[Symbol.for("pi.handoff.provider")]`）。
+	 * `null`（默认）= 没装交接插件 ⇒ capability 报 `no-provider`；
+	 * 传对象时两个方法都可省，默认「tui 可用 + 提交成功」。
+	 */
+	provider = null,
 } = {}) {
 	for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
 	const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "pi-auto-"));
@@ -77,10 +84,27 @@ export function createHost({
 	const notifies = [];
 	const sent = [];
 	const usage = { percent: null };
-	const commandList = [
-		...(handoffCommand ? [{ name: "handoff-new", description: "写 brief 并换新会话" }] : []),
-		...commands,
-	];
+	const commandList = [...commands];
+
+	const providerCalls = { capability: [], submit: [] };
+	const HANDOFF_KEY = Symbol.for("pi.handoff.provider");
+	if (provider) {
+		const capability = provider.capability ?? (() => ({ available: true, mode: "tui", provider: "fake" }));
+		const submit = provider.submit ?? (() => ({ ok: true, briefBytes: 1024, briefFile: "/tmp/brief.md" }));
+		globalThis[HANDOFF_KEY] = {
+			version: 1,
+			capability: (ctx) => {
+				providerCalls.capability.push(ctx);
+				return capability(ctx);
+			},
+			submit: (ctx, input) => {
+				providerCalls.submit.push({ ctx, input });
+				return submit(ctx, input);
+			},
+		};
+	} else {
+		delete globalThis[HANDOFF_KEY];
+	}
 
 	const api = {
 		registerTool: (def) => (tools[def.name] = def),
@@ -95,7 +119,7 @@ export function createHost({
 	};
 	const rawCtx = {
 		cwd,
-		mode: "tui",
+		mode,
 		hasUI: true,
 		sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd, getSessionFile: () => join(dir, "s.jsonl") },
 		ui: { setStatus: (k, v) => (status[k] = v), notify: (text, level) => notifies.push({ text, level }) },
@@ -131,6 +155,8 @@ export function createHost({
 		dir,
 		ctx,
 		makeStale,
+		/** 假 provider 收到的调用（断言「触发器确实委派了」）。 */
+		providerCalls,
 		tools,
 		commands: registeredCommands,
 		status,
@@ -158,6 +184,7 @@ export function createHost({
 		cleanup: ({ keepFiles = false } = {}) => {
 			void emit("session_shutdown", { reason: "quit" }).catch(() => undefined);
 			for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
+			delete globalThis[HANDOFF_KEY];
 			if (!keepFiles) rmSync(dir, { recursive: true, force: true });
 		},
 	};

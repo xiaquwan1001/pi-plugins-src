@@ -44,15 +44,15 @@ function seed(inboxDir, name, payload) {
 	fs.writeFileSync(join(inboxDir, name), JSON.stringify({ ts: new Date().toISOString(), ...payload }));
 }
 
-const handoff = { text: "【pi-auto 交接】本会话别再开新活，去写 brief", from: "pi-auto", kind: "handoff", deliverAs: "followUp" };
+const handoff = { text: "【pi:auto:handoff】 交接：本会话别再开新活，去写 brief", from: "pi-auto", kind: "handoff", deliverAs: "followUp" };
 
 test("reason=new：pi-auto 的 handoff 件被扣下（改名 .stale + dropped.log），同批 timer 照常投递", async () => {
 	const { home, handlers, sent, root, inboxDir } = await boot();
 	seed(inboxDir, "100-pi-auto-handoff.json", handoff);
-	seed(inboxDir, "200-pi-auto-timer.json", { text: "【pi-auto 计时器】到点（19:07）", from: "pi-auto", kind: "timer" });
+	seed(inboxDir, "200-pi-auto-timer.json", { text: "【pi:auto:timer】 计时器到点（19:07）", from: "pi-auto", kind: "timer" });
 	await handlers.session_start?.({ reason: "new" }, ctxOf);
 
-	assert.deepEqual(sent, ["【pi-auto 计时器】到点（19:07）"], "只有 timer 该进上下文");
+	assert.deepEqual(sent, ["【pi:auto:timer】 计时器到点（19:07）"], "只有 timer 该进上下文");
 	assert.deepEqual(readdirSync(inboxDir), ["100-pi-auto-handoff.json.stale"], "交接件改名留证，timer 投完不留文件");
 	const dropped = readFileSync(join(root, "logs", "dropped.log"), "utf8");
 	assert.match(dropped, /stale-after-session-replacement/);
@@ -88,9 +88,9 @@ test("reason=fork：同样扣下（fork 也是换会话实例）", async () => {
 
 test("kind=null（bg-done 一类）照常投递：只有 handoff 被扣", async () => {
 	const { home, handlers, sent, inboxDir } = await boot();
-	seed(inboxDir, "400-pi-auto-bg.json", { text: "【pi-auto 后台命令结束】rc=0", from: "pi-auto", kind: null });
+	seed(inboxDir, "400-pi-auto-bg.json", { text: "【pi:auto:bg-done】 后台命令结束：rc=0", from: "pi-auto", kind: null });
 	await handlers.session_start?.({ reason: "new" }, ctxOf);
-	assert.deepEqual(sent, ["【pi-auto 后台命令结束】rc=0"]);
+	assert.deepEqual(sent, ["【pi:auto:bg-done】 后台命令结束：rc=0"]);
 	assert.deepEqual(readdirSync(inboxDir), []);
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
@@ -110,7 +110,7 @@ test("非 pi-auto 来源的 handoff 风格消息不动：不按 kind 字面量�
 	const { home, handlers, sent, inboxDir } = await boot();
 	seed(inboxDir, "600-session-lock-handoff.json", { text: "/follow 转发：先写 brief 再停", from: "session-lock", kind: "handoff" });
 	await handlers.session_start?.({ reason: "new" }, ctxOf);
-	assert.deepEqual(sent, ["/follow 转发：先写 brief 再停"]);
+	assert.deepEqual(sent, ["【pi:mailbox】 /follow 转发：先写 brief 再停"], "非插件写的件由信箱加来源标签");
 	assert.deepEqual(readdirSync(inboxDir), []);
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
@@ -187,10 +187,10 @@ test("换会话后：requeue 回来的 handoff 件仍被扣（内容级守卫，
 test("换会话后：同样时序下的 timer 件照投（内容级守卫只认 handoff）", async () => {
 	const { home, handlers, sent, inboxDir } = await boot();
 	await handlers.session_start?.({ reason: "new" }, ctxOf);
-	seedRequeued(inboxDir, "200-pi-auto-timer.json", { text: "【pi-auto 计时器】到点（19:07）", from: "pi-auto", kind: "timer", ts: oldTs() });
+	seedRequeued(inboxDir, "200-pi-auto-timer.json", { text: "【pi:auto:timer】 计时器到点（19:07）", from: "pi-auto", kind: "timer", ts: oldTs() });
 	await handlers.session_start?.({ reason: "resume" }, ctxOf);
 
-	assert.deepEqual(sent, ["【pi-auto 计时器】到点（19:07）"], "timer 是给新会话的合法唤醒，照样投");
+	assert.deepEqual(sent, ["【pi:auto:timer】 计时器到点（19:07）"], "timer 是给新会话的合法唤醒，照样投");
 	assert.deepEqual(readdirSync(inboxDir), [], "投完不留文件");
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
@@ -235,7 +235,7 @@ test("认领后 send 失败：已命中的 handoff 件直接 .stale，不放回 
 		await handlers.session_start?.({ reason: "new" }, ctxOf);
 		// 2) 上一会话写的交接件（ts < replacedAt）+ 一条给新会话的 timer，同一批到
 		seed(inboxDir, "100-pi-auto-handoff.json", { ...handoff, ts: oldTs() });
-		seed(inboxDir, "200-pi-auto-timer.json", { text: "【pi-auto 计时器】到点（19:07）", from: "pi-auto", kind: "timer" });
+		seed(inboxDir, "200-pi-auto-timer.json", { text: "【pi:auto:timer】 计时器到点（19:07）", from: "pi-auto", kind: "timer" });
 		// 3) 下一次 drain：send 抛错 ⇒ 走 requeue 分支
 		await handlers.session_start?.({ reason: "resume" }, ctxOf);
 

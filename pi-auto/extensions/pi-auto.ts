@@ -56,14 +56,8 @@ export default function (pi: ExtensionAPI) {
 		wake: waker,
 		pending: () => ({ timers: timer.count(), jobs: bg.count(), nextDue: timer.nextDue() }),
 		dropWaiting: (cwd) => timer.dropWaiting(cwd),
-		// `/handoff-new` 由 pi-agent-handoff 注册（pi 原生命令表就是唯一真源，不再扫 settings.json 文本）
-		handoffCommandAvailable: () => {
-			try {
-				return pi.getCommands().some((c) => c.name === "handoff-new");
-			} catch {
-				return false;
-			}
-		},
+		// 交接能力不再由本包探测：`units/session/handoff-bridge.ts` 调交接实现注册的 provider
+		// （`globalThis[Symbol.for("pi.handoff.provider")]`），没装就是没能力。
 		statusSegments: () => [...timer.statusSegments(), ...bg.statusSegments()],
 	});
 	rtRef = rt;
@@ -125,13 +119,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async (event) => {
 		rt.clearIdle();
 		rt.cancelNudge("shutdown");
-		// 换手确认的轮询是 setInterval（kit.every 只 unref，不会自己停）：不撤就会在本进程的下一个会话/用例里继续 tick。
-		cancel(rt.watchTimer);
-		rt.watchTimer = undefined;
+		// 交接状态机（pending/换手确认）已移出，本包只剩 settle 兜底句柄要撤。
 		cancel(rt.settleTimer);
 		rt.settleTimer = undefined;
-		cancel(rt.pendingTimer);
-		rt.pendingTimer = undefined;
 		night.dispose();
 		bg.dispose();
 		timer.dispose(event);

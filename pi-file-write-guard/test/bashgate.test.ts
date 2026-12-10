@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, it } from "node:test";
-import { detectBashMutation } from "../src/bashgate.ts";
+import { defaultTmpDirs, detectBashMutation } from "../src/bashgate.ts";
 
 // 重定向的放行判据要看真实路径（审计 §2.6：临时目录 / 新文件），所以每个用例在自己的临时 cwd 里跑。
 let cwd = "";
@@ -115,6 +115,34 @@ describe("bash mutation detection", () => {
 		assert.equal(detect("echo hi > src/[ab].ts")?.kind, "redirect");
 		// 临时目录里的 glob 也一样：豁免要查真实路径，而这里根本不知道落点。
 		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-*.log")}`)?.kind, "redirect");
+	});
+
+	// 2026-12-10 普查（P2 前置）：临时目录口径 **不能只认 os.tmpdir()**。
+	// pi 托管会话把 TMPDIR 指到 <cache dir>；只认 TMPDIR 时 `> /tmp/<既有文件>` 会被当成
+	// 「非临时目标」——把 bash_mutation 翻 block 就是 8k 条历史命令级误杀（实测 /tmp 目标占 57% 命中）。
+	it("treats /tmp and /var/tmp as temp roots even when TMPDIR points elsewhere", () => {
+		const saved = process.env.TMPDIR;
+		process.env.TMPDIR = "/home/me/.cache/pi-tmp";
+		try {
+			// 这里**不能**用 `detect`：它把 tmpDirs 固定成 NOT_TMP。要验的是缺省口径。
+			const d = (command: string, exists: (p: string) => boolean = () => true) =>
+				detectBashMutation(command, { cwd, exists });
+			assert.deepEqual(defaultTmpDirs().slice(0, 3), ["/home/me/.cache/pi-tmp", "/tmp", "/var/tmp"]);
+			assert.equal(d("make > /tmp/build.log"), undefined, "既有文件、字面 /tmp 前缀 ⇒ 放行");
+			assert.equal(d("make >> /tmp/build.log"), undefined);
+			assert.equal(d("dd if=img of=/tmp/slice.bin"), undefined);
+			assert.equal(d("cat k > /tmp/$b.dmesg"), undefined, "字面在临时根下、无 glob/`..` 的展开写法也放行");
+			// 阴性对照：临时根外的既有文件照旧拦（证明上面不是把判据关掉）
+			assert.equal(d("make > /etc/passwd")?.kind, "redirect");
+			// glob/`..` 落在临时根下也 fail-closed（落点真的不可知）
+			assert.equal(d("cat k > /tmp/*.log")?.kind, "redirect");
+			assert.equal(d("cat k > /tmp/../etc/passwd")?.kind, "redirect");
+			// dd 覆盖块设备：即使不存在也必须拦（写它覆盖的是设备节点）
+			assert.equal(detectBashMutation("dd if=img of=/dev/sdb", { cwd, exists: () => false })?.kind, "dd_of");
+		} finally {
+			if (saved === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = saved;
+		}
 	});
 
 	// 阴性对照：可静态解析的新文件与临时文件仍放行（否则上一条就等于关掉整个重定向判据）。

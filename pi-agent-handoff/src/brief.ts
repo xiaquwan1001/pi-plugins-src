@@ -10,6 +10,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { notifyTag } from "pi-plugin-kit";
+
 /**
  * brief 长度下限的唯一判据：`session_handoff`（tool）与 `/handoff-new`（命令，pi-auto 也会直接派发）都调它。
  *
@@ -36,9 +38,14 @@ const LOOP_HINT =
 	"survive the swap and can still wake you; foreground commands and subagent bindings ended with the previous " +
 	"session.)";
 
-/** 新会话的第一条消息：`# goal` 标题（有 goal 时）+ brief + 交接说明。 */
+/**
+ * 新会话的第一条消息：来源标签 + `# goal` 标题（有 goal 时）+ brief + 交接说明。
+ *
+ * 标签（`【pi:handoff:kickoff】`）是**机械区分**用的：这条不是人敲的，是上一个会话交接过来的。
+ * 标签只在消息里，不进 brief 归档文件（归档的是 brief 正文，标签属于投递面）。
+ */
 export function buildKickoff(brief: string, goal?: string): string {
-	return (goal ? `# ${goal}\n\n${brief}` : brief) + LOOP_HINT;
+	return `${notifyTag("handoff", "kickoff")} ` + (goal ? `# ${goal}\n\n${brief}` : brief) + LOOP_HINT;
 }
 
 /**

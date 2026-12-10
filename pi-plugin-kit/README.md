@@ -1,7 +1,8 @@
 # pi-plugin-kit
 
 pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` / `rotateLog` /
-`procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数 `mergeBatch`（定位见下）。
+`procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数 `mergeBatch` 与消息来源标签
+`notifyTag`（定位见下）。
 
 - **零宿主依赖**：不 import `@earendil-works/pi-coding-agent`，standalone bin 里也能用。
 - **零状态**：没有模块级缓存/单例；`agentDir()` 每次按 `env` 现算（可传 env，便于测试）。
@@ -14,6 +15,24 @@ pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `
   都调它（契约门 C24 守这一点）。
 - `DEFAULT_LOG_MAX_BYTES`：审计/日志轮转的默认阈值（2 MiB），各消费包的「超过多少就轮转」都指它，
   不要在包里另写一个数。
+
+## 消息来源标签（notify tag）
+
+插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以标签开头，语法**冻结**：
+
+```
+【pi:<source>】<正文>          只有来源
+【pi:<source>:<kind>】<正文>   来源 + 事件类别
+```
+
+- `source` / `kind` 一律小写 ASCII `[a-z0-9][a-z0-9-]*`，冒号分隔、**必须在开头**；`NOTIFY_TAG_RE` 是唯一判据。
+- 没有标签 = **用户自己敲的话**；`kind:"in"` 是约定：带标签但内容是人的话（微信等通道转进来的输入）。
+- `tagMessage(text, source, kind)` **幂等**：已带合法标签原样返回（生产者标签优先，投递层不套娃）。
+- 生产者清单：`auto`（`idle`/`nudge`/`resume`/`handoff`/`handoff-escalate`/`handoff-unavailable`/`timer`/
+  `bg-done`/`bg-timeout`/`bg-lost`/`nightly`/`boot`）、`mailbox`、`handoff:kickoff`、`wechat:in`、
+  `wechat:in-stale`、`batch`（kit 自己的同批合并抬头）。
+- 为什么写在文本里而不是 `pi.sendMessage` 的 custom message：唤醒类消息必须以 user message 投递（要起一轮、
+  要进上下文），跨进程通道（mailbox / 微信 / hub）又只搬字符串。
 
 ## 判活与轮转的口径（两处容易被误读）
 

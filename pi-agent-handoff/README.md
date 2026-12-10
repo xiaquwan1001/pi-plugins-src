@@ -152,9 +152,51 @@ The hint is also appended to `state/agent-handoff/pi-subagents-bridge.log`. It i
 a handoff always runs (blocking on a file this package does not own is the coupling the old bundled
 patcher created, and it is gone).
 
+## Programmatic API (for other packages)
+
+Two layers, both without touching a session themselves:
+
+- `pi-agent-handoff/handoff-api` — pure validation: `capability(facts)` (structural gates
+  `child-process` / `not-tui` carry no `retryAt`; time windows `debounce` / `same-session` do) and
+  `submit(facts, {brief})` (`no-brief` / `brief-too-short` / `brief-too-large` / `child-process` /
+  `not-tui` / `used-this-run` / `debounce` / `same-session`). The reason words are the ones the audit
+  log uses, so a caller can read `audit.log` without translating.
+- **the process-local service** registered at `globalThis[Symbol.for("pi.handoff.provider")]`
+  (`src/provider.ts`): `{ version: 1, capability(ctx), submit(ctx, input) }`. `submit` takes
+  `kind: "tool" | "renew" | "auto"`; for `renew`/`auto` it composes the brief here
+  (`src/brief-compose.ts`), archives it, stamps the debounce clock and queues the pending dispatch that
+  this extension performs on `agent_settled`. Callers only learn "accepted / refused (reason)".
+
+Why it exists: `pi-auto` used to infer capability from "is `/handoff-new` in the command table" (true in
+`rpc` sessions that cannot swap at all — hub / pi-web always spawn `pi --mode rpc`, the 2026-12-10
+silent-failure shape) and to keep its own pending/confirm state machine next to this one. Capability,
+brief composition, pending and confirmation belong to the package that implements the handoff.
+
+Other providers (for example a hub-side handoff service) register the same symbol; callers do not change.
+
+## hub provider (`PI_HUB=1`)
+
+When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the hub for
+`GET /v1/handoff`; a 200 flips the capability to `{available: true, provider: "hub", mode: "rpc"}`
+(probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and posts
+`POST /v1/handoff {from, cwd, brief, goal, kind, stopOld: true}` — the hub creates the replacement session,
+posts the kickoff and aborts the old one (idle, not killed). That is the whole handoff; this process keeps
+no pending state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`.
+
+Endpoint: `PI_HUB_URL` (injected by hub ≥ v0.23.1 for every spawned session) >
+`~/.config/pi-hub/listen.json` > the loopback default port. The file fallback only matters for older hubs,
+because a one-shot `serve --port N` does not write `listen.json`.
+Token: narrow `PI_HUB_TOKEN` (injected by hub) > `~/.config/pi-hub/token`.
+An older hub without the route answers 404 and the capability stays `not-tui`: an explicit failure with
+an archived brief, never a fake success.
+
 ## Security and limits
 
 - Session replacement only happens in interactive (TUI) sessions; print and RPC modes get a clear error.
+  The refusal is not silent and does not cost the brief: the tool archives it under
+  `state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui` audit line. This matters
+  because hub / pi-web sessions always run `pi --mode rpc`, so unattended sessions have no handoff channel
+  at all — `pi-auto` 2.2.3 refuses `auto_switch handoff` up front in those modes instead of dispatching.
 - Subagent child processes never register the tool: a child must never replace its parent's session.
 - Briefs are written to disk — treat `state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).
