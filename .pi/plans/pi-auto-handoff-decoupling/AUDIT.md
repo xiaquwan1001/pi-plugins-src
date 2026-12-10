@@ -91,3 +91,9 @@ P2 之后 pi-auto 的交接实现面积：约 350 行 → **~40 行**（调用 +
 `capability()` 的 `available:false` 里已经有 `reason`，hub 侧如果实现「建新会话 + 投 kickoff」的服务，
 只需让 agent-handoff 在 `mode=rpc && PI_HUB=1` 时把 capability 报成 `available:true`（provider 换成 hub），
 pi-auto 一行不用改。这也是「把实现搬走」的真正收益：**能力可以来自第二个 provider**。
+
+## 7. 进度
+
+- 2026-12-10：**P1 已落**（`pi-agent-handoff` 0.6.0，`pi-agent-handoff/handoff-api`：`capability()` / `submit()`，
+  9 条用例，含「入口 reason 词表漂移闸」）。入口仍走原路径，pi-auto 未改。
+  下一步是 P2（pi-auto 改调 API、删 `watchHandoff`/`handoffRetries`/`pendingHandoff`/`last-handoff` 读侧）。

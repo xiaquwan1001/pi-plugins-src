@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 — 2026-12-10
+
+**Added（P1，只加不改：入口仍走原路径）**
+
+- **程序化交接接口 `pi-agent-handoff/handoff-api`**（`src/handoff-api.ts`，纯函数、无副作用）：
+  - `capability(facts)` ⇒ 这个会话现在能不能交棒。结构性不可用（`child-process` / `not-tui`）**不带** `retryAt`
+    （换模式才解决），时间窗（`debounce` / `same-session`）带 `retryAt`；可用时给
+    `{minBriefChars, maxBriefBytes, debounceRemainingMs}`。
+  - `submit(facts, {brief})` ⇒ 只判「收不收」：`no-brief` / `brief-too-short` / `brief-too-large` /
+    `child-process` / `not-tui` / `used-this-run` / `debounce` / `same-session`，`reason` 与 `audit.log`
+    的 `refuse.reason` **同名**，跨包读审计不用翻译。
+  - 目的：调用方（当前是 pi-auto）不必再用「命令表里有没有 `/handoff-new`」猜能力、也不必自己复制
+    一份门槛。能力判定属于实现方——rpc 会话里「命令在、换不了手」正是 2026-12-10 早上空转的根因。
+  - 边界：归档、写 `last-handoff.json`、审计、`ctx.newSession()` 仍留在入口（要宿主 ctx 与磁盘副作用）。
+- 新增 `test/handoff-api.test.mjs`（9 条：结构门/时间窗/brief 三门顺序/reason 词表/入口词表漂移闸）。
+
 ## 0.5.1 — 2026-12-10
 
 **Fixed**

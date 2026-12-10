@@ -152,6 +152,19 @@ The hint is also appended to `state/agent-handoff/pi-subagents-bridge.log`. It i
 a handoff always runs (blocking on a file this package does not own is the coupling the old bundled
 patcher created, and it is gone).
 
+## Programmatic API (for other packages)
+
+`pi-agent-handoff/handoff-api` answers two questions without touching the host, the disk or a session:
+`capability(facts)` (can this session hand off at all, and if not, which gate blocked it and when it
+reopens) and `submit(facts, {brief})` (does this brief pass: `no-brief` / `brief-too-short` /
+`brief-too-large` / `child-process` / `not-tui` / `used-this-run` / `debounce` / `same-session`).
+The `reason` values are the same words the audit log uses, so a caller can read `audit.log` without
+translating. Archive, `last-handoff.json`, audit writes and `ctx.newSession()` stay in the extension.
+
+Why it exists: `pi-auto` used to infer capability from "is `/handoff-new` in the command table", which
+is true in `rpc` sessions that cannot swap at all (hub / pi-web always spawn `pi --mode rpc`) — the
+2026-12-10 silent-failure shape. Capability belongs to the package that implements the handoff.
+
 ## Security and limits
 
 - Session replacement only happens in interactive (TUI) sessions; print and RPC modes get a clear error.
