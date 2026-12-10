@@ -37,9 +37,10 @@ if have "$UNIT_SVC" && have "$UNIT_TMR"; then
   grep -q "PI_TAKEOVER_ARMED=1" "$UNIT_SVC" || bad "A2 service 没有 arming 环境"
   grep -q "OnUnitActiveSec=90s" "$UNIT_TMR" || bad "A2 timer 不是 90s"
   grep -q "^WantedBy=timers.target" "$UNIT_TMR" || bad "A2 timer 没有 WantedBy=timers.target"
+  # 终态是「已武装」：timer enabled 才可能在会话退出后接手（arming 开关在 service 的 Environment 里）。
   if systemctl --user is-enabled pi-handoff-watch.timer >/dev/null 2>&1; then
-    bad "A2 timer 已被 enable（应先 -dry 验收，arming 由人决定）"
-  else ok "A2 unit 对就位且 timer 未启用"; fi
+    ok "A2 unit 对就位且 timer 已启用（= 武装）"
+  else bad "A2 timer 未启用 ⇒ 会话退出后不会有人接手"; fi
 else na "A2 pi-handoff-watch.{service,timer} 未生成（lane C）"; fi
 
 # A3 pi-auto marker 契约：目录常量、version/字段、off 的 next 参数
@@ -81,12 +82,44 @@ if have "$WATCH"; then
     && ok "S2 --dry 零写（状态/claim 未变）" || bad "S2 --dry 改动了状态目录"
 else na "S2 无 watcher 可干跑"; fi
 
-# S3 现存的 off 会话不会被接手（真收工不动作）：看审计里有没有 reason=no-marker 之外的误动作
+# S3 审视台账：按 JSON 解析（不是 grep —— 台账里是 `"action": "handoff"` 带空格的形状，
+# 用字面量 grep 永远不命中，那就是一条只会 PASS 的假判据）。
+audit_probe() {
+  python3 - "$1" <<'PYEOF'
+import json,sys
+path=sys.argv[1]
+hand=[];broke=0
+for line in open(path,encoding='utf-8',errors='replace'):
+    line=line.strip()
+    if not line: continue
+    try: e=json.loads(line)
+    except Exception: broke+=1; continue
+    if e.get("action")=="handoff" and e.get("result")=="ok": hand.append(e.get("cwd") or "")
+print(len(hand))
+for c in hand: print("CWD " + c)
+print("BROKE " + str(broke))
+PYEOF
+}
 if have "$AUTO_STATE/takeover/audit.log"; then
-  if grep -q '"action":"handoff"' "$AUTO_STATE/takeover/audit.log" 2>/dev/null; then
-    bad "S3 已经发生过一次真实接手 —— 核对是否在预期 cwd（人工确认）"
-  else ok "S3 至今没有真实接手动作（尚未 arming）"; fi
+  probe=$(audit_probe "$AUTO_STATE/takeover/audit.log")
+  n=$(printf '%s\n' "$probe" | grep -v '^CWD \|^BROKE ' | head -1)
+  broke=$(printf '%s\n' "$probe" | sed -n 's/^BROKE //p' | head -1)
+  outside=$(printf '%s\n' "$probe" | sed -n 's/^CWD //p' | grep -v '^/tmp/' | head -3)
+  [ "${n:-0}" -gt 0 ] 2>/dev/null || n=0
+  [ "${broke:-0}" = "0" ] || bad "S3 台账有 $broke 行不是 JSON"
+  if [ -n "$outside" ]; then
+    bad "S3 真实接手发生在非 /tmp cwd：$outside（arming 的副作用，必须人工核对）"
+  else ok "S3 台账可解析（${n} 次接手，全在 /tmp 夹具内）"; fi
 else na "S3 无 takeover 审计（还没跑过）"; fi
+
+# S3b 台账判据自证：喂 1 条接手 + 1 条坏行，必须两者都数得出（否则 S3 永远是假绿）
+printf '%s\n' '{"action": "handoff", "result": "ok", "cwd": "/p"}' 'not-json-at-all' > /tmp/gate-audit-fixture.log
+probe_fix=$(audit_probe /tmp/gate-audit-fixture.log)
+fx_n=$(printf '%s\n' "$probe_fix" | grep -v '^CWD \|^BROKE ' | head -1)
+fx_b=$(printf '%s\n' "$probe_fix" | sed -n 's/^BROKE //p' | head -1)
+[ "$fx_n" = "1" ] && [ "$fx_b" = "1" ] \
+  && ok "S3b 台账解析自证（1 条接手 + 1 条坏行都数得出）" || bad "S3b 台账解析自证失败（判据腿自伤）"
+
 
 # S4 pi-auto 侧不回归
 if [ -d "$PI_AUTO" ]; then
