@@ -34,3 +34,13 @@
 
 - 崩溃且没留 marker 的会话不在 P0 范围（PLAN §2 P1：`keepAlive=true` + 硬等待件，默认关）。
 - resume 形态（`POST /v1/sessions{id}`）未做；P0 只走新建会话 + brief。
+## 补：全链路 e2e（真 pi 进程，2026-12-10 18:38 CST）
+
+1. `PI_AUTO_AGENT_STATE=/tmp/marker-e2e/state pi -p --no-session "调用 auto_switch action=off next=… todo=…"`
+   ⇒ 真 pi 里工具真的写出 `/tmp/marker-e2e/state/next/33d34ce5.json`，字段与 §1.1 逐字一致
+   （`version/at/pid/procStart/sessionId/cwd/next/todo/human`）。
+2. `PI_AUTO_AGENT_STATE=/tmp/marker-e2e/state PI_TAKEOVER_ARMED=1 handoff-watch --once`
+   ⇒ `handoff / ok / http=201 / result=ok`，marker 被消费（`next/` 空）、claim+审计落盘。
+3. hub 新会话 `ff3efbc0-4f92`，首条 user 消息 = `【pi:handoff:kickoff】 # e2e marker 验证` + `【pi:auto:takeover】…` + Todo/原会话。
+4. 清理：`DELETE /v1/sessions/<id>`（`{"stopped":true}`）、删 `/tmp/marker-e2e` 与对应 session 目录；
+   现存 live 只剩 `/home/xuqianhui` 那条既有 hub 会话。
