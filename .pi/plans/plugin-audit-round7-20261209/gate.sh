@@ -30,23 +30,21 @@ lane_w1() {
     "grep -q 'stale-archived' pi-auto/src/units/boot/index.ts"
   chk "A:w1 boot 认领后仍走拼简报" \
     "grep -q 'assembleBootBrief' pi-auto/src/units/boot/index.ts && [ \$(grep -c 'assembleBootBrief' pi-auto/src/units/boot/index.ts) -ge 1 ]"
-  hasgrep_code "A:w1 pending 兜底句柄入 runtime" 'pendingTimer' pi-auto/src/units/session
-  hasgrep_code "A:w1 pending 有代际号" 'pendingSeq' pi-auto/src/units/session
+  # 2026-12-10 交接解耦（.pi/plans/pi-auto-handoff-decoupling/AUDIT.md P2）：pending 状态机、
+  # last-handoff 读侧、renew-handoff-done 通道全部搬到 pi-agent-handoff ⇒ 本 lane 反过来钉
+  # 「pi-auto 里不许再长回来」。判据仍是「代码行命中」（`hasgrep_code` 不看注释），notgrep 看整树。
+  notgrep "A:w1 pi-auto 不再自带 pending 状态机" 'pendingTimer|pendingSeq' pi-auto/src
+  hasgrep_code "A:w1 交棒委派给 provider（handoff-bridge）" 'handoffSubmit|handoffCapability' pi-auto/src/units/session
+  notgrep "A:w1 pi-auto 不读 last-handoff.json（写侧归 handoff）" 'last-handoff\.json' pi-auto/src
+  notgrep "A:w1 pi-auto 不写 renew-handoff-done" 'renew-handoff-done' pi-auto/src
+  notgrep "A:w1 pi-auto 不碰协议键 fromPid/fromSessionId" 'fromPid|fromSessionId' pi-auto/src
   hasgrep_code "A:w1 settle 兜底 env" 'PI_AUTO_SETTLE_FALLBACK_MS' pi-auto/src/units/session
   hasgrep_code "A:w1 aborted settle 有审计" 'idle-cleared' pi-auto/src/units/session/settle.ts
-  chk "A:w1 auto 派发失败退回 idle" \
-    "grep -A12 'handoff-dispatch-failed' pi-auto/src/units/session/settle.ts | grep -q 'armIdle'"
-  chk "A:w1 handoff 重试支也重新武装" \
-    "grep -A10 'renew-handoff-unconfirmed' pi-auto/src/units/session/settle.ts | grep -q 'armIdle'"
-  chk "A:w1 重试耗尽 armIdle 前查 keepAlive" \
-    "grep -B3 -A6 'idle-skip' pi-auto/src/units/session/settle.ts | grep -q 'keepAlive'"
+  chk "A:w1 交棒不可用仍重新武装 idle（先查 keepAlive）" \
+    "grep -A4 'handoff-skip' pi-auto/src/units/session/settle.ts | grep -q 'armIdle' && grep -B2 -A4 'off-at-handoff-unavailable' pi-auto/src/units/session/settle.ts | grep -q 'keepAlive'"
   hasgrep_code "A:w1 死 pid 的 timers .bad 会回收" 'timers-bad-pruned' pi-auto/src/units/timer/store.ts
   chk "A:w1 坏件告警同进程只记一次" \
     "grep -qE 'salvageWarned|warnedFiles' pi-auto/src/units/timer/store.ts"
-  hasgrep_code "A:w1 last-handoff 读侧" 'last-handoff\.json' pi-auto/src
-  hasgrep_code "A:w1 读到 last-handoff 记 renew-handoff-done" 'renew-handoff-done' pi-auto/src
-  chk "A:w1 last-handoff 判 fromPid 不是自己" \
-    "grep -rq 'fromPid' pi-auto/src && grep -rqE 'fromPid !== process\.pid|fromPid === process\.pid|!= process\.pid' pi-auto/src"
   hasgrep_code "A:w1 bg 死索引 prune 有审计" 'bg-index-pruned' pi-auto/src/units/bg
   chk "A:w1 bg prune 也发 bg-lost" \
     "grep -q 'bg-lost' pi-auto/src/units/bg/store.ts"
@@ -85,13 +83,12 @@ lane_w3() {
   hasgrep_code "A:w3 handoff 派发路径有 dispatch 审计" 'event: "dispatch"' pi-agent-handoff/extensions
   hasgrep_code "A:w3 last-handoff 写侧" 'last-handoff\.json' pi-agent-handoff/src
   hasgrep_code "A:w3 last-handoff 记录 fromPid" 'fromPid' pi-agent-handoff/src
-  chk "A:w3 两侧读同一协议键（fromPid/fromSessionId/cwd）" \
-    "for k in fromPid fromSessionId cwd; do \
-       grep -rqw \"\$k\" pi-agent-handoff/src || exit 1; \
-       grep -rqw \"\$k\" pi-auto/src || exit 1; \
-     done"
-  chk "A:w3 两侧用同一文件名 last-handoff.json" \
-    "grep -rq 'last-handoff\\.json' pi-agent-handoff/src && grep -rq 'last-handoff\\.json' pi-auto/src"
+  # 2026-12-10 起协议是**单向**的：handoff 写 `last-handoff.json`（{fromPid,fromSessionId,cwd,at}），
+  # pi-auto 不再读它（能力/结果都问 provider）⇒ 判据从「两侧同名同键」改成「写侧唯一 + 读侧为零」。
+  chk "A:w3 协议键只在 handoff 侧（fromPid/fromSessionId）" \
+    "for k in fromPid fromSessionId; do grep -rqw \"\$k\" pi-agent-handoff/src || exit 1; grep -rqw \"\$k\" pi-auto/src && exit 1; done; exit 0"
+  chk "A:w3 last-handoff.json 写侧唯一（pi-auto 不读）" \
+    "grep -rq 'last-handoff\.json' pi-agent-handoff/src && ! grep -rq 'last-handoff\.json' pi-auto/src"
   chk "A:w3 新会话回读记 swapped" \
     "grep -q 'swapped' pi-agent-handoff/extensions/pi-agent-handoff.ts"
   chk "A:w3 handoff peer 下限 >=1.8.0" \
