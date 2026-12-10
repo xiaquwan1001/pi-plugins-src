@@ -26,6 +26,8 @@
 **新增测试**：到线自动交接必须委派 `submit(kind:"auto")`；provider 拒收 ⇒ 只提醒一次不重试；
 provider 不可用 ⇒ 显式交棒当轮失败且不动等待件；没装 provider ⇒ `no-provider` 且给收口路径；
 交棒收下后清场 + `renew-requested`。
+**小补（同日，hub 接线后）**：`submit` 的拒收结果会带上交接实现的 `retryable`（hub 的 `old_busy` / 5xx）；
+`auto_switch handoff` 命中时在错误文案里提示「错开 1–2 s 再交一次」，不自动重试（避免与 hub 的 abort 时序打架）。
 
 ## 2.2.3 — 2026-12-10
 

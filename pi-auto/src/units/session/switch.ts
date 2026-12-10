@@ -112,6 +112,7 @@ export function registerSwitch(rt: SessionRuntime): void {
 					audit({ kind: "renew-refused", reason: submitted.reason ?? "unknown", cwd: now.cwd });
 					return fail(
 						`pi-auto：交接实现拒收这次交棒（reason=${submitted.reason ?? "unknown"}）：${submitted.message ?? ""}` +
+							(submitted.retryable ? "\n  这条可能是时序（旧会话正忙）：错开 1–2 s 再交一次。" : "") +
 							(submitted.briefFile ? `\n  brief 已归档：${submitted.briefFile}` : "") +
 							'\n  只收工用 action="off"。',
 					);

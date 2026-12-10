@@ -39,6 +39,8 @@ export interface HandoffSubmitLike {
 	message?: string;
 	briefBytes?: number;
 	briefFile?: string;
+	/** 交接实现说「这个失败可能只是时序」（hub 的 `old_busy` / 5xx）：调用方可错开一两秒再试一次。 */
+	retryable?: boolean;
 }
 
 /** provider 的最小面（见 `pi-agent-handoff/src/provider.ts`）。 */
