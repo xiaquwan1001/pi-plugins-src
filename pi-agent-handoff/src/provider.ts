@@ -16,7 +16,7 @@
  * 仍要能收工/提醒）。查找失败 = 没有交接能力，调用方退化成「写 brief + off」。
  * 将来的 provider（例如 hub 侧「建新会话 + 投 kickoff」的服务）注册同一个符号即可，调用方不用改。
  */
-import { appendHandoffAudit } from "./audit-log.ts";
+import { appendHandoffAudit, clampGoal } from "./audit-log.ts";
 import { MAX_BRIEF_BYTES, saveBrief } from "./brief.ts";
 import { mechanicalBrief, renewBrief } from "./brief-compose.ts";
 import type { FactsExec, RenewFacts } from "./brief-compose.ts";
@@ -303,6 +303,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					cwd: ctx.cwd,
 					sessionId,
 					briefBytes: result.briefBytes,
+					// 成功/拒收都带 goal：混合链下「这次想干什么」与「被哪条判据挡下」一样重要
+					goal: clampGoal(input.goal),
 					...(posted.ok
 						? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe }
 						: { provider: "hub", reason: posted.reason, retryable: posted.retryable }),
@@ -318,6 +320,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				cwd: ctx.cwd,
 				sessionId,
 				briefBytes: result.briefBytes,
+				goal: clampGoal(input.goal),
 			});
 			return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true };
 		},

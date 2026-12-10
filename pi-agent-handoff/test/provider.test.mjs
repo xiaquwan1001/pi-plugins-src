@@ -189,3 +189,31 @@ test("session_shutdown：清 pending 并摘掉全局 provider（不留给下一�
 		delete globalThis[HANDOFF_PROVIDER_KEY];
 	}
 });
+
+// ---------------------------------------------------------------- audit.log 的 goal 口径
+// hub 侧在 `handoffs.json` 的 `links[<id>].goal` 落同样的值（≤200 字符），混合链下客户端两边都能取到；
+// 两条通道（hub POST 与 TUI pending）都必须写，否则「网页看得到、TUI 看不到」。
+test("审计写 goal：tool 通道 ≤200 字符截断；hub 通道在 dispatch 里带同一个值", async () => {
+	const auditMod = await import("../src/audit-log.ts");
+	// 口径单点：trim + 截断 + 空串不写
+	assert.equal(auditMod.clampGoal("  ship 0.1.0  "), "ship 0.1.0");
+	assert.equal(auditMod.clampGoal("x".repeat(500)).length, auditMod.AUDIT_GOAL_MAX_CHARS);
+	assert.equal(auditMod.clampGoal(""), undefined);
+	assert.equal(auditMod.clampGoal(undefined), undefined);
+	assert.equal(auditMod.clampGoal(123), undefined, "非字符串一律不写（不把 number 塞进审计）");
+
+	// tool 通道：真实落盘的一行
+	const { agent, host, provider, audit: events } = await setup({ sessionId: "session-goal-1" });
+	try {
+		const goal = `goal-${"y".repeat(400)}`;
+		const brief = `Hand the release notes to a fresh session: read ${DONE} and ${TODO}, then verify with npm run validate.`;
+		const out = await provider.submit(host.ctx, { kind: "tool", brief, goal });
+		assert.equal(out.ok, true);
+		const dispatch = events().filter((e) => e.event === "dispatch").at(-1);
+		assert.equal(dispatch.goal.length, auditMod.AUDIT_GOAL_MAX_CHARS, "审计里的 goal 必须截断到同一上限");
+		assert.ok(dispatch.goal.startsWith("goal-yyy"), "截断只砍尾巴，不换内容");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});

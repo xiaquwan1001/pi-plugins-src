@@ -9,6 +9,16 @@ import { spawn } from "node:child_process";
 
 import { createHost, sleep, waitFor } from "./helpers.mjs";
 
+/** 读 pid 的 starttime（与生产侧同一份实现：kit 的 `procStart`）。 */
+function procStartOf(pid) {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+	} catch {
+		return undefined;
+	}
+}
+
 /** pid 是否还活着（测试侧只做 ESRCH 判定；/proc 的 starttime 校验由 kit 负责）。 */
 function pidAliveOf(pid) {
 	try {
@@ -1455,6 +1465,73 @@ test("审计出口覆盖：构造一次 nudge-cancelled ⇒ audit 落盘（A3-P3
 		assert.match(h.audit(), /"kind":"nudge-cancelled","reason":"aborted"/);
 	} finally {
 		delete process.env.PI_AUTO_NUDGE_DELAY_MS;
+		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- 杀进程组前核对身份（procStart）
+// 2026-12-10 生产事故的同类风险：只按 pid 杀，pid 复用就可能把别人的进程组（例如某个 systemd 单元的主进程）
+// 整组 TERM 掉。保底路径必须「先核 starttime 再杀」，核不上就不敢动。
+test("auto_bg 超时保底：procStart 核不上（pid 复用）⇒ 一律不发信号；核对得上才杀", async () => {
+	const h = createHost();
+	const wakes = [];
+	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined);
+	const victim = spawn("/bin/bash", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
+	try {
+		process.env.PI_AUTO_BG_POLL_MS = "20";
+		const dir = join(bgRoot(), "bg-stale-id");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "out.log"), "reused pid");
+		const past = new Date(Date.now() - 60_000).toISOString();
+		const base = {
+			id: "bg-stale-id",
+			pid: victim.pid,
+			command: "sleep 60",
+			cwd: "/tmp",
+			log: join(dir, "out.log"),
+			rcFile: join(dir, "rc"),
+			startedAt: past,
+			timeoutMs: 1,
+			deadlineAt: past,
+		};
+		// 阴性控制：starttime 是别人的（旧 pid 的记录，pid 现在被 victim 复用）⇒ 不许杀
+		writeJobs([{ ...base, procStart: "1" }]);
+		unit.refresh();
+		assert.ok(await waitFor(() => wakes.some((m) => /后台命令超时/.test(m.text)), { timeoutMs: 5_000 }), "过线仍要结单（叫醒不依赖杀）");
+		assert.ok(!h.audit().includes('"kind":"bg-timeout-term"'), "身份不符时不许发 SIGTERM（审计里也不该有 bg-timeout-term）");
+		assert.ok(pidAliveOf(victim.pid), "victim 必须还活着（阴性控制：去掉身份核对这条会变红）");
+		assert.equal(readJobs().length, 0, "结单后条目照常移除");
+
+		// 阳性：starttime 对得上 ⇒ 真的发 TERM 并杀掉进程组
+		const dir2 = join(bgRoot(), "bg-real-id");
+		mkdirSync(dir2, { recursive: true });
+		writeFileSync(join(dir2, "out.log"), "mine");
+		const victim2 = spawn("/bin/bash", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
+		writeJobs([
+			{
+				...base,
+				id: "bg-real-id",
+				pid: victim2.pid,
+				log: join(dir2, "out.log"),
+				rcFile: join(dir2, "rc"),
+				procStart: procStartOf(victim2.pid),
+			},
+		]);
+		unit.refresh();
+		assert.ok(
+			await waitFor(() => !pidAliveOf(victim2.pid), { timeoutMs: 5_000 }),
+			"身份核对通过 ⇒ 必须把这条命令的进程组杀掉",
+		);
+		assert.match(h.audit(), /"kind":"bg-timeout-term".*"identity":"starttime"/, "审计要写清用的是哪种身份判据");
+	} finally {
+		unit.dispose();
+		for (const child of [victim]) {
+			try {
+				process.kill(-child.pid, "SIGKILL");
+			} catch {
+				/* 已退出 */
+			}
+		}
 		h.cleanup();
 	}
 });

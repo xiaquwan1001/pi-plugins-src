@@ -47,7 +47,7 @@ import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { appendHandoffAudit } from "../src/audit-log.ts";
+import { appendHandoffAudit, clampGoal } from "../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, assertBriefLength, buildKickoff, saveBrief as saveBriefTo } from "../src/brief.ts";
 import {
@@ -242,8 +242,10 @@ export default function (pi: ExtensionAPI) {
 			// 每一条出口都落一条审计：事后要能回答「谁派发的、被哪条判据挡下的」，而不是只有 TUI 里一闪而过的 notify。
 			const log = (event: Omit<HandoffAuditEvent, "via">) =>
 				appendHandoffAudit(STATE_DIR, { via, cwd, sessionId, replay, ...event });
+			// `goal` 的落库口径与 hub 侧 `links[<id>].goal` 一致（trim 后 ≤200 字符）：混合链下客户端两边都能取到。
+			const goalOfAttempt = clampGoal(attempt?.goal);
 			const refuse = (reason: string, message: string, extra: { briefBytes?: number } = {}) => {
-				log({ event: "refuse", reason, briefBytes: extra.briefBytes });
+				log({ event: "refuse", reason, briefBytes: extra.briefBytes, goal: goalOfAttempt });
 				ui.notify(message, "error");
 			};
 			if (!text) {
@@ -260,7 +262,7 @@ export default function (pi: ExtensionAPI) {
 				refuse("brief-too-short", tooShort, { briefBytes });
 				return;
 			}
-			log({ event: "dispatch", briefBytes });
+			log({ event: "dispatch", briefBytes, goal: goalOfAttempt });
 			if (briefBytes > MAX_BRIEF_BYTES) {
 				refuse(
 					"brief-too-large",
@@ -359,7 +361,7 @@ export default function (pi: ExtensionAPI) {
 					{ briefBytes },
 				);
 			} else {
-				log({ event: "swapped", briefBytes, replacementSessionId });
+				log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal) });
 			}
 		},
 	});

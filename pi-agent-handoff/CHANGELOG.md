@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.1 — 2026-12-10
+
+**Added：`audit.log` 写 `goal`（与 hub 的 `links[<id>].goal` 对账）**
+
+- `dispatch` / `refuse` / `swapped` 三条出口都带 `goal`：`trim()` 后 **≤200 字符**（`clampGoal()`，
+  常量 `AUDIT_GOAL_MAX_CHARS`），空串/非字符串不写。hub 侧在 `handoffs.json` 的
+  `links[<id>].goal` 落同一个值、会话行给 `lineage.goal` ⇒ 混合链（hub 拉起 → TUI 再交接）
+  客户端两边都能取到「这次交接想干什么」。
+- 两条通道都覆盖：hub POST 路径（含拒收）与 TUI pending 路径。
+- 用例 +1（115，其中 1 条 live 按环境 SKIP）：截断口径单点 + tool 通道真实落盘 + hub 通道的
+  `dispatch.goal` 与 `POST body.goal` 同一个值。
+
 ## 0.9.0 — 2026-12-10
 
 **消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**

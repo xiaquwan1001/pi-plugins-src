@@ -222,7 +222,7 @@ test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；sub
 			assert.equal(cap.provider, "hub");
 			assert.equal(cap.mode, "rpc");
 
-			const res = await provider.submit(host.ctx, { kind: "auto", percent: 40, threshold: 35 });
+			const res = await provider.submit(host.ctx, { kind: "auto", percent: 40, threshold: 35, goal: "把 r6-compat 收口" });
 			assert.equal(res.ok, true);
 			assert.equal(res.provider, "hub");
 			const posted = hub.seen.find((s) => s.method === "POST");
@@ -238,6 +238,8 @@ test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；sub
 			assert.equal(dispatch.toSessionId, "new-id");
 			assert.equal(dispatch.briefHash, "h1");
 			assert.equal(dispatch.parentId, "old-id");
+			assert.equal(dispatch.goal, "把 r6-compat 收口", "hub 通道也要写 goal（与 links[<id>].goal 对账）");
+			assert.equal(posted.body.goal, "把 r6-compat 收口", "同一个值确实发给了 hub");
 		} finally {
 			agent.cleanup();
 			clearSwitchEnv();

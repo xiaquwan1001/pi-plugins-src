@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 3.1.1 — 2026-12-10
+
+**Fixed：超时保底杀进程组前先核对身份（pid 复用会误杀别人的进程组）**
+
+- `BgJob` 新增 `procStart`（起命令那一刻的 `/proc/<pid>/stat` starttime）；`killJobGroup()` 在
+  **发 SIGTERM 前**和**宽限期结束发 SIGKILL 前**都先 `pidAlive(pid, procStart)` 核身份，核不上就不发信号。
+  动机是 2026-12-10 的生产事故同类风险：只按 pid 杀，pid 复用可能把别人的进程组（例如某个 systemd
+  单元的主进程）整组 TERM 掉——那次 hub 的 MainPID 就是被另一个进程 kill 的。
+- 审计新增 `bg-timeout-term`（`signal/identity` 写明用的是 `starttime` 还是 `pid-only`，老条目缺 `procStart`
+  只能按 pid 尽力）。结单唤醒不受影响：核不上也照常叫醒。
+- 用例 +1（100）：阴性控制 = 伪造 `procStart` 指向被复用的 pid ⇒ 不许杀、victim 必须活着；阳性 = 身份对得上必须杀。
+
 ## 3.1.0 — 2026-12-10
 
 **消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
