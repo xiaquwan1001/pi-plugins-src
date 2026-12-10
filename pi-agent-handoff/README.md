@@ -183,7 +183,9 @@ When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the 
 posts the kickoff and aborts the old one (idle, not killed). That is the whole handoff; this process keeps
 no pending state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`.
 
-Endpoint: `PI_HUB_URL` > `~/.config/pi-hub/listen.json` > `127.0.0.1:6768`.
+Endpoint: `PI_HUB_URL` (injected by hub ≥ v0.23.1 for every spawned session) >
+`~/.config/pi-hub/listen.json` > `127.0.0.1:6768`. The file fallback only matters for older hubs,
+because a one-shot `serve --port N` does not write `listen.json`.
 Token: narrow `PI_HUB_TOKEN` (injected by hub) > `~/.config/pi-hub/token`.
 An older hub without the route answers 404 and the capability stays `not-tui`: an explicit failure with
 an archived brief, never a fake success.

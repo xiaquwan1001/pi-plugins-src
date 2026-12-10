@@ -20,6 +20,14 @@
 - 新增 `test/hub-provider.test.mjs`（5 条：端点解析、探活四种失败、提交成功/幂等/错误码映射、
   provider 接线的能力翻转与 POST 审计、端点不存在时仍报 `not-tui` 且不发 POST）。
 
+**实测（hub v0.23.0 / v0.23.1）**
+
+- v0.23.0 隔离实例（`--port 6799`）：无令牌 401、带令牌 200，字段与契约逐字一致；
+- v0.23.1 起 hub 在 listen 成功后把 `PI_HUB_URL` 注入**每个** spawn 的子进程（`server.mjs` 的
+  `setHubBaseUrl(childBaseUrl())` → `liveSessionEnv`）。隔离实例（`--port 6796`）实测子进程 env：
+  `PI_HUB=1`、`PI_HUB_TOKEN=<窄令牌>`、`PI_HUB_URL=http://127.0.0.1:6796`。
+  ⇒ 正常路径走 `PI_HUB_URL` 直接命中；`listen.json` 兜底只为 ≤v0.23.0 保留。
+
 ## 0.7.0 — 2026-12-10
 
 **Added / Changed（P2：交接实现在本包闭环，pi-auto 只剩「何时」）**
