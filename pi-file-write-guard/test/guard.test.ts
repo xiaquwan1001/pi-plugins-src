@@ -5,10 +5,11 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { beforeEach, describe, it, mock } from "node:test";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, beforeEach, describe, it, mock } from "node:test";
 import register from "../extensions/write-guard.ts";
 import { ctxFor, mount } from "./harness.ts";
 
@@ -31,10 +32,21 @@ function blocked(res: unknown): { block: true; reason: string } {
 	return res as { block: true; reason: string };
 }
 
+/**
+ * 工作区**必须落在任何「临时根」之外**：`bash_mutation` 的豁免认 `$TMPDIR` + `/tmp` + `/var/tmp`
+ * （`src/bashgate.ts:defaultTmpDirs()`），落在其中会把「既有文件该被拦」的用例变成豁免（CI 上跑在
+ * `/tmp/write-guard-*` 就会这样红）。所以放在包根下的 `.tmp-tests/`，退出时由 after() 清掉。
+ */
+const REPO_PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 function newWorkspace(): string {
-	dir = mkdtempSync(join(tmpdir(), "write-guard-"));
+	mkdirSync(join(REPO_PKG_ROOT, ".tmp-tests"), { recursive: true });
+	dir = mkdtempSync(join(REPO_PKG_ROOT, ".tmp-tests", "write-guard-"));
 	return dir;
 }
+
+after(() => {
+	rmSync(join(REPO_PKG_ROOT, ".tmp-tests"), { recursive: true, force: true });
+});
 
 beforeEach(() => {
 	newWorkspace();
