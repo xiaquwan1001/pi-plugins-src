@@ -18,7 +18,48 @@
      下一批**」。
 3. **因此最小切入 = P0（显式意图 marker + watcher 只认 marker）**，崩溃/断线替补做 P1，默认关。
 
-## 1. P0：显式意图（推荐先做，改动小、近零假阳）
+## 1. P0：显式意图（L0 定稿，2026-12-10；两条 lane 按 §1.1 契约并行）
+
+### 1.1 冻结契约（两条 lane 都不得改名/改语义）
+
+**marker 目录**：`$PI_AUTO_AGENT_STATE/next/`（缺省 `~/.pi/agent/state/auto/next/`），文件名由 pi-auto 决定，
+**消费方只 glob `next/*.json`**，一律以 JSON 内的 `cwd` 为准（不自己算哈希、不猜文件名）。
+
+**marker 形状**（`version:1`）：
+
+```json
+{
+  "version": 1,
+  "at": "2026-12-10T09:10:34.341Z",
+  "pid": 766159,
+  "procStart": "1962711",
+  "sessionId": "01a25e9e-6e18-7421-b9ba-dfe4c2af6f59",
+  "cwd": "/home/xuqianhui/y700-elden",
+  "next": "一句话：下一批要干什么（必填，非空）",
+  "todo": "文件+章节指针，可空",
+  "human": "卡人的项，可空"
+}
+```
+
+- **写**：仅 pi-auto `auto_switch({action:"off", next})`（`next` 非空才写）。`session_shutdown` **不删**。
+- **删**：① 同 cwd 的会话 `on` 成功、或 `handoff` 成功；② watcher 成功接手（hub 201/200）或 hub 回 409（已有 owner）；
+  ③ `at` 超过 24 h（watcher 删并审计）。
+- **watcher 动作**：`POST /v1/handoff {cwd, brief, goal, kind:"auto", stopOld:false}`；
+  `brief` = `【pi:auto:takeover】<next>` + `\n\nTodo: …` + `\nHuman: …` + `\n原会话: <sessionFile 若可得>`。
+- **端点/token 解析**：与 `pi-agent-handoff/src/hub-provider.ts:121-147` 同口径（`PI_HUB_URL` > `~/.config/pi-hub/listen.json`；
+  token = `PI_HUB_TOKEN` > `~/.config/pi-hub/token`）。**不写死端口**。
+
+### 1.2 lane 表
+
+| lane | 边界（只改这里） | 产物 | gate |
+|---|---|---|---|
+| A hub 运维 | `~/pi-hub-suite/pi-hub` + `~/.config/systemd/user/pi-hub.service*` | `pi-hub.service` 不再 auto-restart 死循环；6768 的唯一个持有者明确 | 重启计数 60 s 内不增；`GET /v1/health` 200 且版本 = `pi-hub/package.json`；不动正在服务的 hub 数据 |
+| B pi-auto marker | `~/pi-plugins/pi-auto/src/**`, `extensions/**`, `test/**` | `auto_switch off` 增可选 `next/todo/human`；写 marker；`on`/`handoff` 清 marker | `npm test` 全绿 + `tsc`；新增 3 条用例（写/清/TTL 语义不回归）；`PI_AUTO_HANDOFF=manual` 行为不变 |
+| C watcher | `~/.pi/agent/bin/handoff-watch`, `~/.config/systemd/user/pi-handoff-watch.{service,timer}` | 按 §1.1 消费 marker；`--once/--dry/--selftest/--json` | `--selftest` 0；`--dry` 零写；阴性对照（无 marker / 活 owner / 24 h 过期）各一条 |
+
+并行安全：B 与 C 的唯一交叉面是 §1.1 的 JSON 形状与目录；C 不 import B、不读 B 的源码路径。
+
+## 1.3 P0 实现要点（原表）
 
 | # | 绝对路径 | 动作 | 规模 |
 |---|---|---|---|
