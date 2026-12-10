@@ -96,7 +96,10 @@ open(p, 'w').write(s2)
 PY
 		local out; out="$(cd "$dir" && node --test --test-name-pattern="$pattern" 'test/*.test.mjs' 2>&1)"
 		git checkout -- "$file"
-		if printf '%s' "$out" | grep -qE '^ℹ fail [1-9]'; then
+		if printf '%s' "$out" | grep -qE '^ℹ tests 0'; then
+			note "  FAIL $want（pattern 没匹配到用例 ⇒ 自检本身假绿，检查 --test-name-pattern）"
+			rc=1
+		elif printf '%s' "$out" | grep -qE '^ℹ fail [1-9]'; then
 			note "  ok   $want（变异后必红）"
 		else
 			note "  FAIL $want（变异后仍绿 ⇒ 判据没有判别力）"
@@ -106,7 +109,7 @@ PY
 	probe pi-plugin-kit/index.mjs \
 		"s.replace('/^【pi:', '/^XX【pi:')" pi-plugin-kit "tagMessage" "kit：标签正则改坏 ⇒ 幂等用例红"
 	probe pi-auto/src/units/session/idle.ts \
-		"s.replace('\${notifyTag(\"auto\", \"idle\")} ', '')" pi-auto "来源标签" \
+		"s.replace('\${notifyTag(\"auto\", \"idle\")} ', '')" pi-auto "kind 可机读" \
 		"pi-auto：idle 文案去掉标签 ⇒ 契约用例红"
 	probe pi-mailbox/src/delivery.ts \
 		"s.replace('tagMessage(raw, \"mailbox\")', 'raw')" pi-mailbox "无 attachments 字段" \
