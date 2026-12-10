@@ -326,19 +326,44 @@ export default function (pi: ExtensionAPI) {
 			const kickoff = buildKickoff(text, goal);
 
 			let replacementSessionId: string | null = null;
+			/** `withSession` 是否真的跑过：这是「换会话已经发生」的唯一局部证据（不依赖宿主提供 sessionManager）。 */
+			let withSessionRan = false;
 			let result: { cancelled?: boolean };
 			try {
 				result = await withTimeout(ctx.newSession({
 					parentSession,
 					withSession: async (replacementCtx) => {
+						withSessionRan = true;
 						// 只用于审计：宿主不提供 sessionManager（测试夹/旧版）时留 null，绝不因此挡住换手。
 						replacementSessionId = replacementCtx.sessionManager?.getSessionId?.() ?? null;
 						replacementCtx.ui.notify("Handoff done: the new session is starting", "info");
-						await replacementCtx.sendUserMessage(kickoff, { deliverAs: "steer" });
+						// **不 await** `sendUserMessage`：它内部 `prompt()` → `_startRun()` 要等新会话把 kickoff
+						// 这一轮**跑完**才返回，而 `ctx.newSession()` 又 await 整个 `withSession`（宿主
+						// `finishSessionReplacement()`）。于是「换手已经成功」被拖成「newSession 一直不返回」，
+						// 到 90 s 上界被判成超时并回滚（2026-12-10 y700-elden 现场：5 s 就 swapped，
+						// 90 s 后还报 Handoff aborted，且回滚把去抖时钟改回旧值）。投递是同步入队的，
+						// 失败在异步路径上报给自己，不阻塞换会话事务。
+						void replacementCtx.sendUserMessage(kickoff, { deliverAs: "steer" }).catch((error: unknown) => {
+							try {
+								replacementCtx.ui.notify(
+									`Handoff kickoff was not delivered (${error instanceof Error ? error.message : String(error)}); the new session has the brief path on disk`,
+									"error",
+								);
+							} catch {
+								/* 新会话的 UI 也可能不可用：不影响换手本身 */
+							}
+						});
 					},
 				}), waitMs, "newSession");
 			} catch (error) {
 				if (error instanceof WaitTimeoutError) {
+					// `newSession` 不返回但 `withSession` 已经跑过 ⇒ 换会话**真的发生了**（新会话已 session_start、
+					// kickoff 已入队）。这时按超时回滚等于把「成功」改成「失败」：错误提示、去抖时钟被改回旧值、
+					// 同一份 brief 还会在新会话里再交一次。只认事实：记 swapped，不回滚、不报错。
+					if (withSessionRan) {
+						log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
+						return;
+					}
 					refuseTimeout(error.label);
 					return;
 				}

@@ -31,6 +31,11 @@ export interface HandoffAuditEvent {
 	/** 换手成功后的新会话 id。 */
 	replacementSessionId?: string | null;
 	/**
+	 * `swapped` 的迟到确认：`newSession` 到了等待上界才返回（换会话其实早已发生、`withSession` 已跑过）。
+	 * 与 `session_start` 回读那条 `swapped`（`fromPid`/`fromSessionId` 在场）不是同一来源，事后对账时区分。
+	 */
+	lateConfirm?: boolean;
+	/**
 	 * `session_start` 回读 `last-handoff.json` 确认换手时，那次派发是哪个进程/哪个会话发出的
 	 * （`swapped` 的现场证据；同一进程换手时 `fromPid` 等于本进程，`fromSessionId` 才是被换掉的那个会话）。
 	 */

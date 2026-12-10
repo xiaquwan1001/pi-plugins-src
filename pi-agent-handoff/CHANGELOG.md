@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.2 — 2026-12-10
+
+**Fixed：换手成功被报成 `Handoff aborted`（`newSession` 的 90 s 上界踩到自己人）**
+
+- 现场（y700-elden，2026-12-10T09:10Z）：`/handoff-new` 5 s 就换了会话（新会话 `session_start` +
+  `swapped` 审计都在），90 s 后却又收到 `Handoff aborted: newSession did not return within 90000 ms`，
+  并把 `last-handoff.json` 回滚到旧值（去抖时钟 + 同会话窗口失效，同一份 brief 可能再交一次）。
+- 根因：`withSession` 里 `await replacementCtx.sendUserMessage(kickoff)`。它走
+  `prompt()` → `_startRun()`，**要等新会话把 kickoff 这一轮跑完**才 resolve；而 `ctx.newSession()`
+  又必须 await 整个 `withSession`（宿主 `finishSessionReplacement()`）。第一轮超过 90 s 的交接
+  于是被判成「超时」，接着 `rollback()` 把一次成功改写成失败。
+- 修法两层：
+  1. kickoff **不再 await**（`void … .catch()`）：投递是同步入队，失败只在新会话里报一条 error，
+     不阻塞换会话事务（kickoff 本来就不该等着自己跑完）。
+  2. 兜底判据：`newSession` 到达上界但 `withSession` 已经跑过 ⇒ 换手**确实发生了**，只记
+     `swapped{lateConfirm:true}`，不回滚、不 notify（不把成功说成失败）。
+- 用例 +2（117）：`kickoff 那一轮永不返回 ⇒ 不拖住换手`、`withSession 跑过但 newSession 不返回
+  ⇒ swapped(lateConfirm)，不回滚不报错`；两条都做了阴性控制（改回 `await` / 去掉兜底判据即红）。
+
 ## 0.9.1 — 2026-12-10
 
 **Added：`audit.log` 写 `goal`（与 hub 的 `links[<id>].goal` 对账）**
