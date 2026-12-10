@@ -1,6 +1,6 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-10 11:39（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-10 11:48（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
@@ -12,7 +12,7 @@
 | pi-context-readout | 50 | 2026-12-09 |
 | pi-file-write-guard | 97 | 2026-12-10 |
 | pi-web-search-local | 118 | 2026-12-10 |
-| pi-mailbox | 183 | 2026-12-10 |
+| pi-mailbox | 184 | 2026-12-10 |
 | pi-session-integrity | 64 | 2026-12-09 |
 | pi-auto | 257 | 2026-12-10 |
 | pi-reload-queue | 24 | 2026-12-09 |
@@ -59,7 +59,7 @@
 |  | 18 | (无标题) | `af1d4e7e-7ff8-4cd8-aa4a-bbac6c0a697a_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 06:15 | 16 | 把我们自己的pi-auto插件功能整理和列举一下。我希望它能做：1.会话若干分钟的idle以后nudge；2.暴露计时器timer功能，允许 | `2026-12-05T06-15-30-354Z_01a244d7-e932-701a-aeea-da33ab9c9ab8.jsonl` |
 
-## pi-file-write-guard — 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异告警；用例 72
+## pi-file-write-guard — 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（0.4.0 起默认 block；临时根 = $TMPDIR + /tmp + /var/tmp）；用例 73
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

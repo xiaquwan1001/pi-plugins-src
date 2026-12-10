@@ -345,7 +345,7 @@ describe("scope and escapes", () => {
 		assert.equal(await call("write", { path: file, content: "gamma\ndelta\n" }), undefined);
 	});
 
-	it("marks bash file mutations (warn by default), and can block them per config", async () => {
+	it("blocks bash file mutations by default (0.4.0 起), and can be relaxed to warn per config", async () => {
 		// 工作区本身在 os.tmpdir() 下，而 §2.6 放行临时目录里的重定向；把 os.tmpdir() 指到一个子目录，
 		// 这个目标才是「非临时目录里已存在的文件」。
 		const previousTmpdir = process.env.TMPDIR;
@@ -357,18 +357,18 @@ describe("scope and escapes", () => {
 			writeFileSync(file, "keep\n");
 			await bootstrap(dir);
 
-			// Default severity for bash_mutation is warn: notify, still run.
-			assert.equal(await call("bash", { command: `echo x > ${file}` }), undefined);
-			assert.equal(readFileSync(file, "utf8"), "keep\n");
-
-			// Flipping the gate to block stops the same command.
-			mkdirSync(join(dir, ".pi"), { recursive: true });
-			const configPath = join(dir, ".pi", "write-guard.json");
-			writeFileSync(configPath, JSON.stringify({ codes: { bash_mutation: "block" } }));
-			await bootstrap(dir);
+			// 0.4.0 起默认 block：同一条命令必须被挡住（临时目录豁免已修，见 bashgate 的 defaultTmpDirs）。
 			const res = blocked(await call("bash", { command: `echo x > ${file}` }));
 			assert.match(res.reason, /bash_mutation/);
 			assert.equal(readFileSync(file, "utf8"), "keep\n");
+
+			// 显式 warn 仍能退回「只提示、照跑」（留一条降级通道：老用户/特殊仓可以用）。
+			mkdirSync(join(dir, ".pi"), { recursive: true });
+			const configPath = join(dir, ".pi", "write-guard.json");
+			writeFileSync(configPath, JSON.stringify({ codes: { bash_mutation: "warn" } }));
+			await bootstrap(dir);
+			// warn：不拦（这一步只断言「不返回 blocked」，命令真跑不跑归宿主）
+			assert.equal(await call("bash", { command: `echo y > ${file}` }), undefined);
 		} finally {
 			if (previousTmpdir === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = previousTmpdir;

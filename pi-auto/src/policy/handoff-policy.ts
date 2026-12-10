@@ -73,7 +73,7 @@ export function handoffUnavailableText(capability: { mode?: string; reason?: str
 		`${notifyTag("auto", "handoff-unavailable")} 本会话运行在 ${mode} 模式，交接实现报「不可用」（reason=${capability.reason ?? "unknown"}），` +
 		`交棒发不出去（与 brief 内容无关）。
   ${why}` +
-		"现在怎么收口：把 brief 写进项目（如 `.pi/plans/HANDOFF-<日期>.md`，自包含：背景与已定决策、绝对路径、待办、验收判据），" +
+		"现在怎么收口：把 brief 写进项目（如 `<project>/.pi/handoff-<日期>.md`，自包含：背景与已定决策、绝对路径、待办、验收判据），" +
 		`然后 auto_switch({action:"off", note:"交棒通道不可用：${capability.reason ?? mode}"}) 收工，由 TUI 会话（或 hub 侧交接服务）接手。`
 	);
 }

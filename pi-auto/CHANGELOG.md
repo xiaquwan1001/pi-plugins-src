@@ -47,7 +47,7 @@
 
 **为什么**：2026-12-10 早上 hub（`--mode rpc`）会话里 `auto_switch handoff` 返回「已接受」，settle 时
 `/handoff-new` 以 `reason=not-tui` 拒收 ⇒ 空转两轮。根因是「实现散在触发器里，只能靠命令表猜能力、
-靠轮询猜结果」。审查与迁移计划：`pi-plugins/.pi/plans/pi-auto-handoff-decoupling/AUDIT.md`。
+靠轮询猜结果」。审查与迁移计划见仓库内的交接解耦审计（不随包发布）。
 
 **新增测试**：到线自动交接必须委派 `submit(kind:"auto")`；provider 拒收 ⇒ 只提醒一次不重试；
 provider 不可用 ⇒ 显式交棒当轮失败且不动等待件；没装 provider ⇒ `no-provider` 且给收口路径；

@@ -41,7 +41,7 @@
 **Added：hub provider（`GET/POST /v1/handoff`）**
 
 - `src/hub-provider.ts`：pi-hub 交接服务的客户端（契约 hub-handoff-r1，字段名冻结）。
-  - 端点：`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按 127.0.0.1）> `127.0.0.1:6768`；
+  - 端点：`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按 127.0.0.1）> 回环默认端口；
     token：窄令牌 `PI_HUB_TOKEN`（hub spawn 时注入）> `~/.config/pi-hub/token`；都没有 ⇒ 401 走明确失败。
   - `hubCapability`：200 且 `available:true` ⇒ 可用；404（老 hub / 未 tag）/401/坏 JSON/连不上 ⇒ **没有能力**
     （调用方退回 `not-tui` 的明确失败，绝不假装成功）。
@@ -61,7 +61,7 @@
 - v0.23.0 隔离实例（`--port 6799`）：无令牌 401、带令牌 200，字段与契约逐字一致；
 - v0.23.1 起 hub 在 listen 成功后把 `PI_HUB_URL` 注入**每个** spawn 的子进程（`server.mjs` 的
   `setHubBaseUrl(childBaseUrl())` → `liveSessionEnv`）。隔离实例（`--port 6796`）实测子进程 env：
-  `PI_HUB=1`、`PI_HUB_TOKEN=<窄令牌>`、`PI_HUB_URL=http://127.0.0.1:6796`。
+  `PI_HUB=1`、`PI_HUB_TOKEN=<窄令牌>`、`PI_HUB_URL=http://<loopback>:<port>`。
   ⇒ 正常路径走 `PI_HUB_URL` 直接命中；`listen.json` 兜底只为 ≤v0.23.0 保留。
 
 ## 0.7.0 — 2026-12-10
@@ -112,7 +112,7 @@
   不落审计，事后 `audit.log` 里只有命令面的 `refuse reason=not-tui`，模型写的那份 brief 直接丢了
   （2026-12-10 早上 PiliPlus-apk 现场）。现在先把 brief 归档进 `<agentDir>/state/agent-handoff/briefs/`，
   落一条 `via:"tool"` 的 `refuse reason=not-tui`（带 `briefBytes`），再在错误文本里给出归档路径与
-  非 TUI 会话的收口路径（写进项目 `.pi/plans/HANDOFF-<date>.md` + `auto_switch off`，由 TUI 会话接手）。
+  非 TUI 会话的收口路径（把 brief 写进项目的计划目录 + `auto_switch off`，由 TUI 会话接手）。
 - 配套 `pi-auto` 2.2.3：两处派发点（显式交棒 / 到线自动交接）在非 TUI 模式下**不再派发**，
   所以这里现在是最后一道兜底，而不是主路径。
 

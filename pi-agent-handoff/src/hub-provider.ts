@@ -6,7 +6,7 @@
  * hub 侧的等价服务已经按本包 `capability`/`submit` 的语义定稿（`pi-hub/src/handoff.mjs`），
  * 这里只做客户端：**能力问 GET，交棒发 POST**，其余（pending/换手确认）不需要——POST 本身就是原子的。
  *
- * 契约（hub-handoff-r1，字段名冻结，见 `pi-hub/.pi/plans/hub-handoff-r1/PLAN.md` §1）：
+ * 契约（hub-handoff-r1，字段名冻结，形状以本文件头部的 GET/POST 说明为准）：
  * - `GET /v1/handoff` → `{available:true, provider:"hub", mode:"rpc", minBriefChars, maxBriefBytes}`
  * - `POST /v1/handoff {from, cwd, brief, goal?, kind?, stopOld?}` →
  *   201 `{ok:true, dedupe:false, id, parentId, briefHash, kickoff:"posted", stoppedOld, kind, session}`
@@ -83,7 +83,7 @@ function normalizeHost(host: string | undefined): string {
 }
 
 /**
- * 端点解析：`PI_HUB_URL` > `listen.json`（host/port）> `127.0.0.1:6768`。
+ * 端点解析：`PI_HUB_URL` > `listen.json`（host/port）> 回环默认端口。
  * 没有 token 也返回（`tokenSource:"none"`）：让调用方按 401 处理，而不是猜「没装 hub」。
  */
 export function resolveHubEndpoint(env: NodeJS.ProcessEnv = process.env): HubEndpoint | undefined {

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 — 2026-12-10
+
+**Changed：`codes.bash_mutation` 默认由 `warn` 翻 `block`**（先修临时目录口径，见下）
+
+- 普查实测（236k 条历史 bash 命令回放，`TMPDIR` 被指到 `~/.cache/<私有目录>`）：只把临时根当 `os.tmpdir()` 时，
+  `/tmp/**` 的既有文件会被当成「非临时目标」⇒ 命中 14,040 条；其中字面落点在 `/tmp`、`/var/tmp` 的
+  有 8,022 条（57%）。直接翻 block 就是这批量的误杀。
+- 修：临时根缺省改为 `[$TMPDIR, /tmp, /var/tmp]`（`defaultTmpDirs()`，每次现算、不缓存）；
+  字面前缀已在临时根下且无 glob/`..` 的展开写法（`> /tmp/$b.log`）也放行；`..` 一律 fail-closed；
+  `dd of=/dev/**` 即使不存在也必须拦（覆盖设备节点）。`dd of=` 与重定向共用一套豁免（`isExemptTarget()`）。
+- 回放读数：命中 14,040 → **6,018**（flipped 8,022 条**全部**是 `/tmp`、`/var/tmp` 目标；
+  残余里字面 `/tmp` 目标的只剩 4 条，2 条是 `~/tmp/**`（家目录，不是临时区）、2 条带 glob，按设计 fail-closed）。
+- 用例 +1（73）：`TMPDIR` 指到别处时 `/tmp`、`/var/tmp` 仍是临时根；`/tmp/*.log`、`/tmp/../etc`
+  与 `dd of=/dev/sdb` 的阴性对照仍在拦。
+
 ## 0.3.7 — 2026-12-09
 
 - **LICENSE 署名统一为 `Qianhui Xu`**（原写的是本机 unix 账户名那种拼法，与其它 11 包不一致）。

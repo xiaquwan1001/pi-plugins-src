@@ -109,7 +109,7 @@ provider（hub 的交接服务）才算有通道；没有 provider 时如实报�
 `last-handoff.json` / 15 s 换手确认 / 拒收后叫醒重试）已经删掉，全部搬进
 `pi-agent-handoff` 的进程内服务（`src/provider.ts`，注册在
 `globalThis[Symbol.for("pi.handoff.provider")]`）。原因与迁移计划：
-`pi-plugins/.pi/plans/pi-auto-handoff-decoupling/AUDIT.md`。
+仓库内的交接解耦审计（不随包发布）。
 
 | 谁 | 管什么 |
 |---|---|

@@ -199,7 +199,7 @@ export default function (pi: ExtensionAPI) {
 				// 「结构性不可用」只有入口知道该给什么收口路径（api 层不认识 pi-auto，也不该假设它装着）
 				const hint =
 					result.reason === "not-tui" || result.reason === "child-process"
-						? "\nWrite the brief into the project (e.g. `.pi/plans/HANDOFF-<date>.md`) and stop with `auto_switch({action:\"off\"})`; " +
+						? "\nWrite the brief into the project (e.g. `<project>/.pi/handoff-<date>.md`) and stop with `auto_switch({action:\"off\"})`; " +
 							"pick it up in a TUI session. hub / pi-web sessions always run `--mode rpc`, so they have no handoff channel."
 						: "";
 				return fail(`${result.message}${archived}${hint}`);

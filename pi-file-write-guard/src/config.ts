@@ -56,7 +56,7 @@ export const DEFAULT_GUARD_CONFIG: GuardConfig = {
 	mode: "block",
 	requireRead: true,
 	checkStaleness: true,
-	codes: { not_read: "block", modified_since_read: "block", truncated_write: "block", bash_mutation: "warn" },
+	codes: { not_read: "block", modified_since_read: "block", truncated_write: "block", bash_mutation: "block" },
 	readGateTools: ["write"],
 	keepRatio: 0.5,
 	exempt: [],
