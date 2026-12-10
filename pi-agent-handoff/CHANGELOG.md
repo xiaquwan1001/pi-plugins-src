@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0 — 2026-12-10
+
+**Added / Changed（P2：交接实现在本包闭环，pi-auto 只剩「何时」）**
+
+- **进程内服务 `src/provider.ts`**：`globalThis[Symbol.for("pi.handoff.provider")]` 上的
+  `{version:1, capability(ctx), submit(ctx, input)}`。
+  - `submit` 接受 `kind:"tool"|"renew"|"auto"`：`renew`/`auto` 由本包**合成** brief
+    （`src/brief-compose.ts`，从 pi-auto 搬来）、归档、去掉抖时钟、置 pending；`agent_settled` 时派发
+    `/handoff-new`，换手成败仍由命令通道落 `dispatch`/`refuse`/`swapped`。
+  - pending 悬挂兜底（`PI_AGENT_HANDOFF_PENDING_MS`，默认 60 s）与 `pending-lost` / `new-turn` /
+    `pending-replaced` / `session-shutdown` 审计在 provider 内；覆盖旧 pending 不再静默。
+  - 结构性拒收（`not-tui` / `child-process`）也归档 brief（事后可人工接手）。
+  - 子进程（子 agent / async runner）不注册 provider。
+- **brief 合成搬入**（`src/brief-compose.ts`）：`repoFacts` / `renewBrief` / `mechanicalBrief`。
+  理由：写 brief 的人必须同时是验 brief、存 brief 的人。
+- `src/handoff-api.ts` 的判据拆成「结构门」（不带 `retryAt`）与「时间窗」（带 `retryAt`），
+  `submit` 的顺序固定为 brief 三门 → 结构门 → 本轮预算 → 时间窗。
+- 入口改调 provider（tool / 命令 / 归档 / 审计不再各写一份门）；`recordToolDispatch` 由 provider 统一落。
+- 新增 `test/provider.test.mjs`（8 条：注册/子进程不注册、capability、renew/auto 提交与归档、
+  pending 生命周期与兜底、覆盖可查、shutdown 摘除）。
+
+**兼容**：`session_handoff` / `/handoff-new` 的外部行为不变；`pi-auto` 3.0.0 起不再自己派发命令。
+
 ## 0.6.0 — 2026-12-10
 
 **Added（P1，只加不改：入口仍走原路径）**

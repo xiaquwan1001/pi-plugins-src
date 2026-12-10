@@ -50,7 +50,6 @@ import {
 	initialKeepAlive,
 	localDate,
 	MAX_TIMER_MS,
-	mechanicalBrief,
 	mergeWakes,
 	nextNightAt,
 	nightMinute,
@@ -59,7 +58,6 @@ import {
 	pruneDeadSessionStates,
 	readJobs,
 	readTimers,
-	renewBrief,
 	reminderInput,
 	shellQuote,
 	statePath,
@@ -578,19 +576,9 @@ test("手开会话到线：只 notify 一次（不注入消息），已提示过
 	assert.equal(evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35, handoffStage: 1 })).hit, undefined);
 });
 
-test("mechanicalBrief / renewBrief：只写仓内可核实事实（指针/提交/工作树），共用一份采集", () => {
-	const mech = mechanicalBrief("/tmp", "s1", 40, 35, () => "");
-	assert.match(mech, /上下文 40\.0% ≥ 35%/);
-	assert.match(mech, /工作树/);
-	assert.doesNotMatch(mech, /已完成/);
-	const renew = renewBrief("/tmp", "s1", { done: "看完批", todo: "docs/TODO.md §2" }, () => "");
-	assert.match(renew, /不要重做/);
-	assert.match(renew, /docs\/TODO\.md §2/);
-	assert.match(renew, /先核实/);
-});
-
 test("到线提醒经 waker 投递（followUp），settle 后不续轮", async () => {
-	const h = createHost();
+	// 有 provider（remind 模式）：到线递的是「交接线」提醒，等这一轮干完才插（followUp）。
+	const h = createHost({ provider: {} });
 	try {
 		process.env.PI_AUTO_HANDOFF_AT = "20";
 		await h.boot();
@@ -605,27 +593,65 @@ test("到线提醒经 waker 投递（followUp），settle 后不续轮", async (
 	}
 });
 
-test("PI_AUTO_HANDOFF=auto：按仓内事实拼 brief 并在 settle 后派 /handoff-new", async () => {
-	const h = createHost({ cwd: "/tmp" });
+test("到线但交接不可用（没装 provider）⇒ 递「写 brief + off」而不是让他去调不存在的工具", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().some((m) => /交棒发不出去/.test(m.text))));
+		assert.match(h.audit(), /"kind":"handoff-skip","reason":"no-provider"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("PI_AUTO_HANDOFF=auto：到线时把「交棒」委派给 provider（合成 brief 不再在 pi-auto 里）", async () => {
+	const h = createHost({ cwd: "/tmp", provider: {} });
 	try {
 		process.env.PI_AUTO_HANDOFF = "auto";
 		process.env.PI_AUTO_HANDOFF_AT = "20";
 		await h.boot();
 		h.setPercent(30);
 		await h.settle("completed");
-		await h.settled(false);
-		assert.equal(h.sent.length, 1);
-		assert.match(h.sent[0].text, /^\/handoff-new /);
-		assert.match(h.sent[0].text, /自动交接/);
+		assert.equal(h.providerCalls.submit.length, 1, "到线自动交接必须真的交给 provider");
+		assert.equal(h.providerCalls.submit[0].input.kind, "auto");
+		assert.equal(h.providerCalls.submit[0].input.percent, 30);
+		assert.equal(h.providerCalls.submit[0].input.threshold, 20);
+		assert.match(h.audit(), /"kind":"handoff-auto-submitted","ok":true/);
+		assert.equal(h.sent.length, 0, "本包不再自己派 /handoff-new（也不合成 brief）");
+		assert.ok(!h.state().idleDueAt, "交棒已被收下 ⇒ 不排 idle");
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("rpc 会话里的显式交棒 ⇒ 当场拒收（not-tui），不写 pending、不清等待件", async () => {
+test("到线自动交接被 provider 拒收 ⇒ 退化成交接线提醒，本包不重试", async () => {
+	const h = createHost({
+		provider: { capability: () => ({ available: true, mode: "tui" }), submit: () => ({ ok: false, reason: "debounce", message: "Less than 15s" }) },
+	});
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.equal(h.providerCalls.submit.length, 1, "只交一次，不在本包重试");
+		assert.match(h.audit(), /"kind":"handoff-auto-submitted","ok":false,"reason":"debounce"/);
+		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))), "拒收后退回提醒");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("provider 报不可用（rpc/not-tui）⇒ 显式交棒当轮失败，不写 pending、不清等待件", async () => {
 	// 现场：2026-12-10 早上 hub（pi --mode rpc）会话里 auto_switch handoff 返回「已接受」，settle 时
 	// /handoff-new 以 reason=not-tui 拒收 ⇒ 两次白跑 + 一次重试 + 一次 idle 轻推才收工。
-	const h = createHost({ mode: "rpc" });
+	const h = createHost({
+		mode: "rpc",
+		provider: { capability: () => ({ available: false, mode: "rpc", reason: "not-tui", message: "session replacement is TUI-only" }) },
+	});
 	try {
 		await h.boot();
 		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
@@ -635,16 +661,19 @@ test("rpc 会话里的显式交棒 ⇒ 当场拒收（not-tui），不写 pendin
 		assert.match(r.content[0].text, /not-tui/);
 		assert.match(r.content[0].text, /action:"off"/, "必须给出现在该怎么收口");
 		assert.match(h.audit(), /"kind":"renew-refused","reason":"not-tui","mode":"rpc"/);
+		assert.equal(h.providerCalls.submit.length, 0, "不可用就不提交");
 		await h.settled(false);
-		assert.equal(h.sent.length, 0, "没写 pending ⇒ settle 不会派 /handoff-new");
+		assert.equal(h.sent.length, 0);
 		assert.equal(readTimers().length, 1, "拒收不动等待件");
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("auto 模式到线但会话是 rpc ⇒ 不派命令，只提醒一次（repeat 审计），不重复刷", async () => {
-	const h = createHost({ mode: "rpc" });
+test("provider 报不可用 ⇒ 到线只提醒一次（repeat 审计），不重复刷、不静默停住", async () => {
+	const h = createHost({
+		provider: { capability: () => ({ available: false, mode: "rpc", reason: "not-tui", message: "TUI-only" }) },
+	});
 	try {
 		process.env.PI_AUTO_HANDOFF = "auto";
 		process.env.PI_AUTO_HANDOFF_AT = "20";
@@ -652,106 +681,53 @@ test("auto 模式到线但会话是 rpc ⇒ 不派命令，只提醒一次（rep
 		await h.boot();
 		h.setPercent(30);
 		await h.settle("completed");
-		await h.settled(false);
-		assert.equal(h.sent.filter((m) => m.text.startsWith("/handoff-new")).length, 0, "通道不可用就别派");
 		assert.ok(await waitFor(() => h.woken().some((m) => /交棒发不出去/.test(m.text))), "要告诉 agent 写 brief 收工");
 		assert.match(h.audit(), /"kind":"handoff-skip","reason":"not-tui","mode":"rpc"/);
+		assert.equal(h.providerCalls.submit.length, 0, "不可用就别提交");
 		const first = h.woken().filter((m) => /交棒发不出去/.test(m.text)).length;
 		assert.equal(first, 1);
 		// 第二轮到线：不重复叫醒，只排 idle（keepAlive 仍为 true）
 		await h.settle("completed");
-		await h.settled(false);
 		assert.equal(h.woken().filter((m) => /交棒发不出去/.test(m.text)).length, first, "同一会话只刷一次");
 		assert.match(h.audit(), /"repeat":true/);
-		assert.ok(h.state().idleDueAt, "通道不可用不能把会话停成静默死状态");
+		assert.ok(h.state().idleDueAt, "不可用不能把会话停成静默死状态");
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("auto 模式缺 /handoff-new ⇒ 只提醒，不派命令", async () => {
-	const h = createHost({ handoffCommand: false });
-	try {
-		process.env.PI_AUTO_HANDOFF = "auto";
-		process.env.PI_AUTO_HANDOFF_AT = "20";
-		await h.boot();
-		h.setPercent(30);
-		await h.settle("completed");
-		await h.settled(false);
-		assert.equal(h.sent.filter((m) => m.text.startsWith("/")).length, 0);
-		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))));
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("自动交棒 brief 在 settle 后派 /handoff-new；Esc 撤回", async () => {
+test("没装交接插件（没有 provider）⇒ 显式交棒当轮失败并说清缺什么", async () => {
 	const h = createHost();
 	try {
 		await h.boot();
-		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B" });
-		assert.match(r.content[0].text, /交棒/);
-		await h.settled(false);
-		assert.equal(h.sent.length, 1);
-		assert.match(h.sent[0].text, /^\/handoff-new /);
-		assert.match(h.sent[0].text, /做完 A/);
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /no-provider/);
+		assert.match(r.content[0].text, /action:"off"/);
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("交棒被 Esc 打断 ⇒ 撤回，不换会话", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(true);
-		assert.equal(h.sent.length, 0);
-		assert.match(h.audit(), /renew-cancelled/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("交棒被 Esc 打断：keepAlive=true 重新排 idle；off 只清不排（P1-2）", async () => {
-	// 阴性对照：keepAlive=false 时仍为 null；旧实现（清 pending 直接 return）在 true 下也是 null。
-	const on = createHost();
-	try {
-		await on.boot();
-		await on.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await on.settle("completed");
-		assert.equal(on.state().idleDueAt ?? null, null, "beforeSettle 对 pendingHandoff 只 clearIdle");
-		await on.settled(true);
-		assert.ok(on.state().idleDueAt, "keepAlive=true ⇒ aborted 撤回后必须重新排程");
-		assert.equal(on.state().phase, "idle-wait");
-		assert.match(on.audit(), /renew-cancelled-rearmed/);
-	} finally {
-		on.cleanup();
-	}
-	const off = createHost();
-	try {
-		await off.boot();
-		await off.callTool("auto_switch", { action: "off" });
-		await off.callTool("auto_switch", { action: "handoff", done: "做完 B" });
-		await off.settled(true);
-		assert.equal(off.state().idleDueAt ?? null, null, "keepAlive=false 不排程");
-		assert.doesNotMatch(off.audit(), /renew-cancelled-rearmed/);
-	} finally {
-		off.cleanup();
-	}
-});
-
-test("交棒降级：缺 done / 缺 handoff 扩展都不换会话；清场撤计时器", async () => {
-	const h = createHost({ handoffCommand: false });
+test("交棒降级：缺 done 直接拒；provider 收下时清场撤计时器并落 renew-requested", async () => {
+	const h = createHost({ provider: {} });
 	try {
 		await h.boot();
 		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
-		const missing = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		assert.equal(missing.isError, true);
-		assert.match(missing.content[0].text, /handoff-new/);
-		assert.equal(readTimers().length, 1, "失败时不动等待件");
 		const fail = await h.callTool("auto_switch", { action: "handoff" });
 		assert.equal(fail.isError, true);
+		assert.equal(h.providerCalls.submit.length, 0);
+
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B" });
+		assert.equal(r.isError, undefined);
+		assert.equal(h.providerCalls.submit.length, 1);
+		const input = h.providerCalls.submit[0].input;
+		assert.deepEqual([input.kind, input.done, input.todo], ["renew", "做完 A", "做 B"]);
+		assert.match(r.content[0].text, /交棒给新会话/);
+		assert.match(h.audit(), /"kind":"renew-requested"/);
+		assert.match(h.audit(), /"kind":"handoff-submitted"/);
+		assert.equal(h.state().phase, "renew");
+		assert.equal(readTimers().length, 0, "交棒前清场：本会话的等待件撤掉");
 	} finally {
 		h.cleanup();
 	}
@@ -1212,15 +1188,6 @@ function walk(dir) {
 	return out;
 }
 
-test("结构：换手确认窗默认 15s，必须大于 pi-subagents 的 promptTimeoutMs（5000）（P1-1）", () => {
-	const src = readFileSync(new URL("../src/units/session/settle.ts", import.meta.url), "utf8");
-	const match = /const DEFAULT_SWAP_CONFIRM_MS = ([\d_]+);/.exec(src);
-	assert.ok(match, "默认窗口常量必须在");
-	const ms = Number(match[1].replace(/_/g, ""));
-	assert.equal(ms, 15_000);
-	assert.ok(ms > 5_000, "窗口必须大于第三方 session-switch 的 promptTimeoutMs（5000）");
-});
-
 test("结构：units 之间零 import；policy 只 import kit；kit 不 import 宿主 pi / units", () => {
 	const files = walk(SRC);
 	const problems = [];
@@ -1269,157 +1236,6 @@ test("结构：没有 tmux、没有信箱写方（自唤醒不再绕 pi-mailbox�
 // 背景（2026-12-08/09 两次实测）：`/handoff-new` 的拒收/取消路径只 `ui.notify`，而 pi-auto 记完
 // `renew-handoff` 就把 pendingHandoff 清掉、不再排 idle ⇒ 会话既不交棒、也不会再被叫醒，静默停摆。
 // 现在派发后回读状态文件确认 sessionId 真的换了；没换就审计 + 叫醒重试一次，再不行退回 idle 轻推。
-test("交棒派发后确认换手：sessionId 变了 ⇒ renew-handoff-done，不再打扰", async () => {
-	process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "300";
-	const h = createHost();
-	try {
-		await h.boot();
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(false);
-		assert.equal(h.sent.length, 1, "派发了 /handoff-new");
-		// 模拟宿主换手：session_start(new) 会把状态文件改写成新 sessionId
-		const cur = h.state();
-		writeFileSync(statePath(process.pid), JSON.stringify({ ...cur, sessionId: "sess-2" }));
-		assert.ok(await waitFor(() => /renew-handoff-done/.test(h.audit())));
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		h.cleanup();
-	}
-});
-
-test("交棒没换手 ⇒ 审计 unconfirmed + 叫醒重试一次（第二次没成退回 idle 轻推）", async () => {
-	process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "200";
-	process.env.PI_AUTO_IDLE_NUDGE = "20ms";
-	const h = createHost();
-	try {
-		await h.boot();
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(false);
-		assert.ok(await waitFor(() => /renew-handoff-unconfirmed/.test(h.audit())), "落盘审计（不靠 TUI notify）");
-		const isRetry = (m) => /没有生效/.test(m.text);
-		assert.ok(await waitFor(() => h.woken().some(isRetry)), "第一次没换手 ⇒ 叫醒本会话重试");
-		assert.equal(h.woken().find(isRetry).opts.deliverAs, "followUp");
-		// 第二次仍没换手 ⇒ 不再循环唤醒，退回 idle 轻推
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(false);
-		// 等第二次也走到终局（首次没换手也 armIdle，所以不能用 idle-armed 计数当「第二次」的判据）
-		assert.ok(
-			await waitFor(() => (h.audit().match(/renew-handoff-unconfirmed/g) ?? []).length >= 2),
-			"第二次没换手也要落审计",
-		);
-		assert.match(h.audit(), /"reason":"off-at-handoff-fallback"|idle-armed/, "重试也没成 ⇒ 排 idle，别停在死状态");
-		assert.equal(h.woken().filter((m) => /没有生效/.test(m.text)).length, 1, "只叫醒重试一次，不循环");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		delete process.env.PI_AUTO_IDLE_NUDGE;
-		h.cleanup();
-	}
-});
-
-// ---------------------------------------------------------------- P2 收口（2026-12-09，w1）
-
-// 背景：`pendingHandoff` 的正常路径是「beforeSettle/switch 置位 → afterSettled 派发并清掉」。
-// 宿主在流式/abort 路径上可能只走 beforeSettle，pending 就一直挂着 ⇒ beforeSettle 那次 clearIdle 之后再没人排程。
-test("pendingHandoff 悬挂兜底：超时审计 + 清 pending + keepAlive 仍真则重新排 idle", async () => {
-	const h = createHost();
-	try {
-		// createHost 会清 env（每个用例自管），所以 env 必须在它之后设
-		process.env.PI_AUTO_HANDOFF = "auto";
-		process.env.PI_AUTO_HANDOFF_AT = "20";
-		process.env.PI_AUTO_HANDOFF_PENDING_MS = "30";
-		await h.boot();
-		h.setPercent(30);
-		await h.settle("completed"); // 置位 pendingHandoff（auto 分支）
-		assert.equal(h.sent.length, 0, "settle 只置位，派发留给 settled");
-		assert.ok(await waitFor(() => /handoff-pending-lost/.test(h.audit())), "超时必须留审计（可查）");
-		assert.equal(h.state().phase, "idle-wait");
-		assert.ok(h.state().idleDueAt, "keepAlive 仍真 ⇒ 重新排程，不能停在零事件");
-		await h.settled(false);
-		assert.equal(h.sent.length, 0, "pending 已清 ⇒ settled 不再派 /handoff-new");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF;
-		delete process.env.PI_AUTO_HANDOFF_AT;
-		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
-		h.cleanup();
-	}
-});
-
-test("pendingHandoff 悬挂兜底：keepAlive 已关只清不排（阴性对照）", async () => {
-	const h = createHost();
-	try {
-		process.env.PI_AUTO_HANDOFF = "auto";
-		process.env.PI_AUTO_HANDOFF_AT = "20";
-		process.env.PI_AUTO_HANDOFF_PENDING_MS = "30";
-		await h.boot();
-		h.setPercent(30);
-		await h.settle("completed");
-		await h.callTool("auto_switch", { action: "off" });
-		assert.ok(await waitFor(() => /handoff-pending-lost/.test(h.audit())));
-		assert.equal(h.state().keepAlive, false);
-		assert.equal(h.state().idleDueAt ?? null, null, "keepAlive=false 是收工意图，不许再排 idle");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF;
-		delete process.env.PI_AUTO_HANDOFF_AT;
-		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
-		h.cleanup();
-	}
-});
-
-test("PI_AUTO_HANDOFF_PENDING_MS 空/非法/<=0 回落 60s（不会立刻判悬挂）", async () => {
-	const h = createHost();
-	try {
-		process.env.PI_AUTO_HANDOFF = "auto";
-		process.env.PI_AUTO_HANDOFF_AT = "20";
-		process.env.PI_AUTO_HANDOFF_PENDING_MS = "0";
-		await h.boot();
-		h.setPercent(30);
-		await h.settle("completed");
-		await sleep(120);
-		assert.doesNotMatch(h.audit(), /handoff-pending-lost/);
-		assert.equal(h.state().phase, "handoff", "pending 仍挂着等 settled，而不是被判悬挂");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF;
-		delete process.env.PI_AUTO_HANDOFF_AT;
-		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
-		h.cleanup();
-	}
-});
-
-test("交棒没换手的提示指向 agentDir 下的审计文件（不硬编码 HOME/agent 路径）", async () => {
-	const h = createHost();
-	try {
-		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "50";
-		await h.boot();
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(false);
-		const logPath = join(h.dir, "state", "agent-handoff", "audit.log");
-		assert.ok(await waitFor(() => h.notifies.some((n) => n.text.includes(logPath))), `notify 里应给出 ${logPath}`);
-		assert.ok(await waitFor(() => h.woken().some((m) => m.text.includes(logPath))), "重试话术里同一路径");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		h.cleanup();
-	}
-});
-
-test("stale ctx 端到端：残留的 pending 兜底定时器不再把进程带崩（现场事故的形状）", async () => {
-	const h = createHost({ staleCtx: true });
-	try {
-		process.env.PI_AUTO_HANDOFF = "auto";
-		process.env.PI_AUTO_HANDOFF_AT = "20";
-		process.env.PI_AUTO_HANDOFF_PENDING_MS = "120"; // pending 兜底到点会读 live.cwd
-		await h.boot();
-		h.setPercent(30);
-		await h.settle("completed"); // 到交接线 ⇒ 置 pending + 挂兜底
-		h.makeStale(); // 会话被换掉：旧 ctx 一碰就抛（无 guard 时这一 tick 会 kill 进程）
-		assert.ok(await waitFor(() => /stale-ctx-skip/.test(h.audit()), { timeoutMs: 3_000 }), "必须落审计而不是崩");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF;
-		delete process.env.PI_AUTO_HANDOFF_AT;
-		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
-		h.cleanup();
-	}
-});
-
 test("guard：定时器回调里旧 ctx 抛错只落一条审计，不往上抛（宿主会据此杀进程）", async () => {
 	const h = createHost();
 	try {
@@ -1433,31 +1249,6 @@ test("guard：定时器回调里旧 ctx 抛错只落一条审计，不往上抛�
 		assert.match(h.audit(), /stale-ctx-skip/);
 	} finally {
 		h.cleanup();
-	}
-});
-
-test("换手轮询不跨会话：shutdown 之后不再往下一个会话的状态文件里写 idle-wait", async () => {
-	const a = createHost();
-	let b;
-	try {
-		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "40";
-		await a.boot();
-		await a.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await a.settled(false);
-		// 轮询已经挂上（150 ms 周期），立刻换会话：新 host 有自己的 agentDir
-		await a.shutdown();
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		b = createHost();
-		await b.boot();
-		await b.settled(false);
-		await sleep(400); // > 轮询周期 + confirm 窗口：残留句柄若不撤，这一 tick 会写进 b 的状态文件
-		assert.doesNotMatch(b.audit(), /renew-handoff-unconfirmed|idle-skipped|idle-armed/,
-			"上一个会话的轮询不许叫醒新会话");
-		assert.notEqual(b.state().phase, "idle-wait", "新会话的 phase 由它自己的 settle 决定");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		a.cleanup();
-		b?.cleanup();
 	}
 });
 
@@ -1508,38 +1299,6 @@ test("bootConsumedRoot：扁平名相同的 cwd 不再共用目录（短哈希�
 
 // A1-F2：`armPendingTimeout` 的句柄以前不保存、无代际号 ⇒ 早先挂的 60s `once()` 会清掉**之后**才置位的
 // pendingHandoff（实测：显式 `auto_switch handoff` 那一次的 `/handoff-new` 一次都没派出去）。
-test("pending 兜底带代际号：先挂的短兜底不许动之后置位的 pending（A1-F2）", async () => {
-	const h = createHost();
-	try {
-		process.env.PI_AUTO_HANDOFF = "auto";
-		process.env.PI_AUTO_HANDOFF_AT = "20";
-		process.env.PI_AUTO_HANDOFF_PENDING_MS = "120";
-		await h.boot();
-		h.setPercent(30);
-		await h.settle("completed"); // 置位 auto pending + 挂 120ms 兜底
-		assert.equal(h.state().phase, "handoff");
-		// 120ms 内换成显式交棒：新 pending + 新窗口（旧句柄必须被撤）
-		process.env.PI_AUTO_HANDOFF_PENDING_MS = "5000";
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		assert.equal(h.state().phase, "renew");
-		await sleep(250);
-		assert.doesNotMatch(h.audit(), /handoff-pending-lost/, "老兜底不许把新 pending 清掉");
-		assert.equal(h.state().phase, "renew", "新 pending 应该还在等 settled");
-		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "80";
-		await h.settled(false);
-		assert.equal(h.sent.filter((m) => m.text.startsWith("/handoff-new")).length, 1, "pending 还在 ⇒ 真派发了那一次");
-		// 等这一轮的换手轮询走到终局（否则遗留的轮询会跨用例读写状态文件）
-		assert.ok(await waitFor(() => /renew-handoff-unconfirmed/.test(h.audit())));
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF;
-		delete process.env.PI_AUTO_HANDOFF_AT;
-		delete process.env.PI_AUTO_HANDOFF_PENDING_MS;
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		h.cleanup();
-	}
-});
-
-// A1-F3：`outcome!=completed` 支 clearIdle 之后既无排程也无审计（宿主只走 beforeSettle ⇒ 零事件死状态）。
 test("aborted settle：审计 idle-cleared + 到点兜底重新武装 idle（A1-F3）", async () => {
 	const h = createHost();
 	try {
@@ -1573,67 +1332,6 @@ test("settle 兜底：keepAlive 已关只留 idle-skip，不排 idle（A1-F3 阴
 });
 
 // A1-F4：auto 交棒派发同步抛（`sendUserMessage` 抛）时 pending 已清、keepAlive 仍真、零排程。
-test("auto 交棒派发同步抛 ⇒ handoff-dispatch-failed + 退回 idle 轻推（A1-F4）", async () => {
-	const h = createHost({ handoffThrow: true });
-	try {
-		process.env.PI_AUTO_HANDOFF = "auto";
-		process.env.PI_AUTO_HANDOFF_AT = "20";
-		await h.boot();
-		h.setPercent(30);
-		await h.settle("completed");
-		await h.settled(false);
-		assert.match(h.audit(), /"kind":"handoff-dispatch-failed"/);
-		assert.match(h.audit(), /idle-armed/);
-		assert.equal(h.state().phase, "idle-wait");
-		assert.ok(h.state().idleDueAt, "交棒发不出去必须退回 idle，不能停在零排程");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF;
-		delete process.env.PI_AUTO_HANDOFF_AT;
-		h.cleanup();
-	}
-});
-
-// A1-F5：重试支取消轮询后只靠 waker 投递；waker flush 抛错会整批丢 ⇒ 零排程死状态。
-test("交棒第一次没换手：叫醒重试后也重新武装 idle（A1-F5）", async () => {
-	const h = createHost();
-	try {
-		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "80";
-		await h.boot();
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(false);
-		assert.ok(await waitFor(() => h.woken().some((m) => /没有生效/.test(m.text))), "先叫醒重试一次");
-		assert.equal(h.state().phase, "idle-wait");
-		assert.ok(h.state().idleDueAt, "重试支也必须 armIdle（wake 丢了就没人再叫）");
-		assert.match(h.audit(), /idle-armed/);
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		h.cleanup();
-	}
-});
-
-// A1-F7：重试耗尽支以前不查 keepAlive ⇒ 刚 off 仍写 idleDueAt / idle-armed（状态与日志都被污染）。
-test("交棒重试耗尽且已 off ⇒ 只留 idle-skip，不排 idle（A1-F7）", async () => {
-	const h = createHost();
-	try {
-		process.env.PI_AUTO_HANDOFF_CONFIRM_MS = "80";
-		await h.boot();
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(false);
-		assert.ok(await waitFor(() => /renew-handoff-unconfirmed/.test(h.audit())));
-		await h.callTool("auto_switch", { action: "off" });
-		// 第二次交棒：handoffRetries 已用尽 ⇒ 只判 keepAlive
-		await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
-		await h.settled(false);
-		assert.ok(await waitFor(() => /off-at-handoff-fallback/.test(h.audit())), "keepAlive 已关要留 idle-skip");
-		assert.equal(h.state().keepAlive, false);
-		assert.equal(h.state().idleDueAt ?? null, null, "收工意图：不许再写 idleDueAt");
-	} finally {
-		delete process.env.PI_AUTO_HANDOFF_CONFIRM_MS;
-		h.cleanup();
-	}
-});
-
-// A1-F6：`timers/<pid>.json.bad` 以前永不回收（prune 只认 `^(\d+)\.json$`）⇒ 随崩溃次数单调累积。
 test("死 pid 的 timers/<pid>.json.bad 在 session_start 被回收，活会话的保留（A1-F6）", async () => {
 	const h = createHost();
 	try {
@@ -1680,33 +1378,6 @@ test("坏件告警去重：rename 移不走时同一文件只告警一次（A1-F
 
 // A3-P1-1：交棒确认读侧。协议冻结：`<agentDir>/state/agent-handoff/last-handoff.json`
 // = `{fromPid,fromSessionId,cwd,at}`（写侧在 pi-agent-handoff）。
-test("last-handoff 读侧：fromPid 不是本进程 ⇒ renew-handoff-done + 删文件（A3-P1-1）", async () => {
-	const h = createHost();
-	try {
-		const file = join(h.dir, "state", "agent-handoff", "last-handoff.json");
-		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(
-			file,
-			JSON.stringify({ fromPid: 999_997, fromSessionId: "sess-old", cwd: "/tmp/old", at: new Date().toISOString() }),
-		);
-		await h.boot({ reason: "reload" });
-		assert.match(h.audit(), /"kind":"renew-handoff-done","from":"last-handoff"/);
-		assert.equal(existsSync(file), false, "一次性快照，读到即删");
-		// 阴性对照：fromPid 是本进程（同进程 /new）⇒ 留给写侧消费，不重复记
-		writeFileSync(file, JSON.stringify({ fromPid: process.pid, fromSessionId: "s", cwd: h.ctx.cwd, at: "" }));
-		await h.boot({ reason: "new" });
-		assert.equal((h.audit().match(/renew-handoff-done/g) ?? []).length, 1);
-		assert.ok(existsSync(file), "同进程的快照归 handoff 侧消费");
-		// 坏 JSON ⇒ 当不存在，不抛
-		writeFileSync(file, "{ 这不是 JSON");
-		await h.boot({ reason: "new" });
-		assert.ok(existsSync(file), "读不出就不删：没证据不动现场");
-	} finally {
-		h.cleanup();
-	}
-});
-
-// A3-P1-2：死会话的 `bg/<pid>.json` 以前永不回收，反向把 `bg/<id>/` 目录永久钉住（清理按「有人认领」跳过）。
 test("bg 死索引被回收：不再钉住 job 目录，并落 bg-index-pruned（A3-P1-2）", async () => {
 	const h = createHost();
 	try {

@@ -3,8 +3,9 @@
  * 工具通道落 `dispatch` 审计。移出 `extensions/pi-agent-handoff.ts` 是为了让入口保持「装配 + 文案」
  * （第 6 轮门的 `A:handoff 入口变薄` 判据：< 380 行）。
  *
- * 两侧字段名与文件名是跨包契约（`pi-auto` 的读端同名）：`{fromPid, fromSessionId, cwd, at}`、
- * `state/agent-handoff/last-handoff.json`。改一处必须同时改 `pi-auto/src/units/session/start.ts`。
+ * 两侧字段名与文件名是跨包契约：`{fromPid, fromSessionId, cwd, at}`、`state/agent-handoff/last-handoff.json`。
+ * `pi-auto` 3.0.0 起不再读它（交棒确认的读侧与轮询都收在本包），但字段名仍是外部可查的审计口径，
+ * 改名要先确认没有别的消费方。
  */
 import { appendHandoffAudit } from "./audit-log.ts";
 import type { LastHandoffStore } from "./last-handoff.ts";

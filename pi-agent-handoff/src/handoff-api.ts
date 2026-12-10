@@ -79,51 +79,64 @@ function debounceWindow(facts: HandoffFacts): number {
 	return Number.isFinite(n) && n > 0 ? n : DEBOUNCE_MS;
 }
 
-/**
- * 1. 能力查询：这个会话现在能不能交棒。
- *
- * 顺序有意：先判「结构上做不到」（子进程 / 非 TUI），再判「时间窗」。前两条重试也没用，
- * 调用方应当换路径（写 brief 收工、等 TUI 会话接手），而不是过一会儿再来问。
- */
-export function capability(facts: HandoffFacts): HandoffCapability {
-	const mode = String(facts.mode ?? "").trim() || "unknown";
+type Gate = { ok: true } | { ok: false; reason: HandoffRefusalReason; message: string; retryAt?: number };
+
+/** 结构门：重试没用，换模式/换进程才解决。 */
+function structuralGate(facts: HandoffFacts): Gate {
 	if (facts.child) {
 		return {
-			available: false,
-			mode,
+			ok: false,
 			reason: "child-process",
 			message: "A subagent child must never replace its parent's session; run the handoff in the parent.",
 		};
 	}
-	if (mode !== "tui") {
+	if (String(facts.mode ?? "").trim() !== "tui") {
+		const mode = String(facts.mode ?? "").trim() || "unknown";
 		return {
-			available: false,
-			mode,
+			ok: false,
 			reason: "not-tui",
-			message: `Session replacement is TUI-only (current mode=${mode}).`,
+			message: `session_handoff needs an interactive session (current mode=${mode}); session replacement is TUI-only.`,
 		};
 	}
+	return { ok: true };
+}
+
+/** 时间窗：过一会儿/换个会话就能再试。 */
+function windowGate(facts: HandoffFacts): Gate {
 	const window = debounceWindow(facts);
 	const elapsed = facts.now - facts.lastHandoffAt;
 	if (facts.lastHandoffAt > 0 && elapsed >= 0 && elapsed < window) {
-		const retryAt = facts.lastHandoffAt + window;
 		return {
-			available: false,
-			mode,
+			ok: false,
 			reason: "debounce",
 			message: `Less than ${window / 1000}s since the last handoff; refusing.`,
-			retryAt,
+			retryAt: facts.lastHandoffAt + window,
 		};
 	}
 	if (facts.sameSessionAt !== undefined) {
 		return {
-			available: false,
-			mode,
+			ok: false,
 			reason: "same-session",
 			message:
 				"本会话已经交接过（sessionId 相同），换会话不解决任何问题；确实要再交一次就 /reload 或开新会话",
 			retryAt: facts.sameSessionAt + SAME_SESSION_RETRY_HINT_MS,
 		};
+	}
+	return { ok: true };
+}
+
+/**
+ * 1. 能力查询：这个会话现在能不能交棒。
+ *
+ * 顺序有意：先判「结构上做不到」（子进程 / 非 TUI），再判「时间窗」。前两条重试也没用，
+ * 调用方应当换路径（写 brief 收工、等 TUI 会话接手），而不是过一会儿再来问。
+ * 注意 `retryAt` 只为时间窗给：结构性不可用永远不带「等一会儿」的暗示。
+ */
+export function capability(facts: HandoffFacts): HandoffCapability {
+	const mode = String(facts.mode ?? "").trim() || "unknown";
+	const blocked = [structuralGate(facts), windowGate(facts)].find((gate) => !gate.ok);
+	if (blocked && !blocked.ok) {
+		return { available: false, mode, reason: blocked.reason as never, message: blocked.message, retryAt: blocked.retryAt };
 	}
 	return {
 		available: true,
@@ -134,7 +147,7 @@ export function capability(facts: HandoffFacts): HandoffCapability {
 	};
 }
 
-export type HandoffSubmitResult =
+type HandoffSubmitResult =
 	| { ok: true; brief: string; briefBytes: number }
 	| { ok: false; reason: HandoffRefusalReason; message: string; briefBytes: number };
 
@@ -162,8 +175,10 @@ export function submit(facts: HandoffFacts, input: { brief: string }): HandoffSu
 			briefBytes,
 		};
 	}
-	const cap = capability(facts);
-	if (!cap.available) return { ok: false, reason: cap.reason, message: cap.message, briefBytes };
+	// 顺序与既有两条通道一致：结构门（换模式才解决）→ 本轮预算（下一轮就放开）→ 时间窗（等 15 s/换会话）。
+	for (const gate of [structuralGate(facts)]) {
+		if (!gate.ok) return { ok: false, reason: gate.reason, message: gate.message, briefBytes };
+	}
 	if (facts.usedThisRun) {
 		return {
 			ok: false,
@@ -172,5 +187,7 @@ export function submit(facts: HandoffFacts, input: { brief: string }): HandoffSu
 			briefBytes,
 		};
 	}
+	const window = windowGate(facts);
+	if (!window.ok) return { ok: false, reason: window.reason, message: window.message, briefBytes };
 	return { ok: true, brief, briefBytes };
 }

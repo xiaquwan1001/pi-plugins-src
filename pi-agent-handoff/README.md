@@ -154,16 +154,25 @@ patcher created, and it is gone).
 
 ## Programmatic API (for other packages)
 
-`pi-agent-handoff/handoff-api` answers two questions without touching the host, the disk or a session:
-`capability(facts)` (can this session hand off at all, and if not, which gate blocked it and when it
-reopens) and `submit(facts, {brief})` (does this brief pass: `no-brief` / `brief-too-short` /
-`brief-too-large` / `child-process` / `not-tui` / `used-this-run` / `debounce` / `same-session`).
-The `reason` values are the same words the audit log uses, so a caller can read `audit.log` without
-translating. Archive, `last-handoff.json`, audit writes and `ctx.newSession()` stay in the extension.
+Two layers, both without touching a session themselves:
 
-Why it exists: `pi-auto` used to infer capability from "is `/handoff-new` in the command table", which
-is true in `rpc` sessions that cannot swap at all (hub / pi-web always spawn `pi --mode rpc`) — the
-2026-12-10 silent-failure shape. Capability belongs to the package that implements the handoff.
+- `pi-agent-handoff/handoff-api` — pure validation: `capability(facts)` (structural gates
+  `child-process` / `not-tui` carry no `retryAt`; time windows `debounce` / `same-session` do) and
+  `submit(facts, {brief})` (`no-brief` / `brief-too-short` / `brief-too-large` / `child-process` /
+  `not-tui` / `used-this-run` / `debounce` / `same-session`). The reason words are the ones the audit
+  log uses, so a caller can read `audit.log` without translating.
+- **the process-local service** registered at `globalThis[Symbol.for("pi.handoff.provider")]`
+  (`src/provider.ts`): `{ version: 1, capability(ctx), submit(ctx, input) }`. `submit` takes
+  `kind: "tool" | "renew" | "auto"`; for `renew`/`auto` it composes the brief here
+  (`src/brief-compose.ts`), archives it, stamps the debounce clock and queues the pending dispatch that
+  this extension performs on `agent_settled`. Callers only learn "accepted / refused (reason)".
+
+Why it exists: `pi-auto` used to infer capability from "is `/handoff-new` in the command table" (true in
+`rpc` sessions that cannot swap at all — hub / pi-web always spawn `pi --mode rpc`, the 2026-12-10
+silent-failure shape) and to keep its own pending/confirm state machine next to this one. Capability,
+brief composition, pending and confirmation belong to the package that implements the handoff.
+
+Other providers (for example a hub-side handoff service) register the same symbol; callers do not change.
 
 ## Security and limits
 

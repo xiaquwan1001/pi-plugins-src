@@ -1,9 +1,11 @@
 /**
- * 交接 brief（纯函数 + 只读事实采集）：只写仓内**可核实的事实**（git log/status + 待办文件指针），
+ * 交接 brief 的**合成**（纯函数 + 只读事实采集）：只写仓内可核实的事实（git log/status + 待办文件指针），
  * 不替 agent 判断还剩多少活。
  *
- * `renewBrief`（agent 显式交棒）与 `mechanicalBrief`（`PI_AUTO_HANDOFF=auto` 到线自动交接）共用
- * 一份 `repoFacts()`：1.0 里这两段各抄了一遍 40 行 git 采集，改一处漏一处。
+ * 为什么在交接包而不是在触发器（pi-auto）：brief 的格式、上限（32 KiB）与归档目录是一件事 ——
+ * 写 brief 的人必须就是验 brief、存 brief 的人，否则「写的人不验证」会出现「派发被拒、brief 只在
+ * 会话文本里」的形状（2026-12-10 现场）。`mechanicalBrief`（到线自动交接）与 `renewBrief`
+ * （agent 显式交棒）共用一份 `repoFacts()`。
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

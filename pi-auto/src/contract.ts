@@ -12,7 +12,6 @@ export { initialKeepAlive, pruneDeadSessionStates } from "./kit/state.ts";
 export { coalesceMs, createWaker, mergeWakes } from "./kit/wake.ts";
 export { parseAfter } from "./kit/duration.ts";
 export { HANDOFF_DEFAULT_AT, handoffCoolingDown, handoffMode, handoffStage, handoffThreshold } from "./policy/handoff-policy.ts";
-export { mechanicalBrief, renewBrief } from "./policy/handoff-brief.ts";
 export { evaluateHandoff, evaluateNight, nextNightAt, nightMinute, nightText, reminderInput, todayKey } from "./policy/reminder.ts";
 export { classifyError, errorNudgeMode, gatewayNudgeDelayMs, lastAssistantError } from "./policy/error-class.ts";
 export { assembleBootBrief, headLines, parseBootPointers } from "./policy/boot-brief.ts";

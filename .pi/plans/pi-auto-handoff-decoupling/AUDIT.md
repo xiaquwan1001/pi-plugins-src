@@ -97,3 +97,19 @@ pi-auto 一行不用改。这也是「把实现搬走」的真正收益：**能�
 - 2026-12-10：**P1 已落**（`pi-agent-handoff` 0.6.0，`pi-agent-handoff/handoff-api`：`capability()` / `submit()`，
   9 条用例，含「入口 reason 词表漂移闸」）。入口仍走原路径，pi-auto 未改。
   下一步是 P2（pi-auto 改调 API、删 `watchHandoff`/`handoffRetries`/`pendingHandoff`/`last-handoff` 读侧）。
+
+- 2026-12-10（同日续）：**P2 + P3 已完成**。
+  - `pi-agent-handoff` 0.7.0：新增 `src/provider.ts`（全局符号上的 `capability`/`submit`，含 brief 合成、
+    归档、pending、悬挂兜底、审计）与 `src/brief-compose.ts`（从 pi-auto 搬来的 `repoFacts`/`renewBrief`/
+    `mechanicalBrief`），入口改调 provider；新增 `test/provider.test.mjs`（8 条）。
+  - `pi-auto` 3.0.0：删 `policy/handoff-brief.ts`、`policy/handoff-channel.ts`、`pendingHandoff`/
+    `armPendingTimeout`/`watchHandoff`/`handoffRetries`/`last-handoff.json` 读侧/命令表探测；
+    新增 `units/session/handoff-bridge.ts`（结构性 type + `capability`/`submit` 包装 + 触发面审计）。
+    审计 kind 从 `renew-handoff-*` 改为 `handoff-submitted`/`handoff-refused`/`handoff-auto-submitted`/
+    `handoff-skip`，删 `PI_AUTO_HANDOFF_CONFIRM_MS` / `PI_AUTO_HANDOFF_PENDING_MS`。
+  - 改完的交接实现面积：pi-auto 里交接专用实现 ≈ 0 行（只剩 `handoff-bridge.ts` 的结构声明 + 工具壳 +
+    到线判据）；P4（阈值判据也搬走）按计划**不做**。
+  - 验证：两个包 `npm run validate`（pi-auto 98 用例、handoff 108 用例）+ `tsc` 全绿；docs-health 0 FAIL。
+- 下一步（外部依赖）：hub 侧 `GET/POST /v1/handoff`（v0.23.x，未 tag）+ 窄令牌 `PI_HUB_TOKEN`。
+  接线点已经明确：`provider.capability` 在 `PI_HUB=1 && mode!=="tui"` 时问 hub，`submit` 发 POST；
+  只改 `pi-agent-handoff/src/provider.ts` 的一处分支，pi-auto 一行不用动。

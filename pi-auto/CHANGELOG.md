@@ -1,5 +1,32 @@
 # CHANGELOG
 
+## 3.0.0 — 2026-12-10
+
+**Breaking（交接实现全部移出本包；审计 kind 与两个 env 变量删除）**
+
+- **交棒不再由本包实现**：删掉 `pendingHandoff` / `armPendingTimeout` / `watchHandoff`（15 s 换手确认轮询）/
+  `handoffRetries`（拒收后叫醒重试）/ `last-handoff.json` 读侧 / 命令表探测 `handoffCommandAvailable` /
+  brief 合成（`policy/handoff-brief.ts`）/ 通道判据（`policy/handoff-channel.ts`）。
+  全部改调 `pi-agent-handoff` 的进程内服务（`globalThis[Symbol.for("pi.handoff.provider")]`）：
+  `capability(ctx)` 决定「能不能交」，`submit(ctx,{kind:"renew"|"auto",…})` 决定「收不收、怎么交」。
+  没装交接包 ⇒ `no-provider`，本包**不会**假装交棒成功。
+- 审计变化：不再有 `renew-handoff` / `renew-handoff-done` / `renew-handoff-unconfirmed` /
+  `renew-handoff-failed` / `handoff-pending-lost` / `handoff-dispatch-failed` / `renew-cancelled*`；
+  改为触发面的 `handoff-submitted` / `handoff-refused`（带 `kindWanted`/`reason`）/ `handoff-auto-submitted` /
+  `handoff-skip`（带 provider 的 `reason`）/ `renew-requested` / `renew-refused`。
+  换手成败的账在 `<agentDir>/state/agent-handoff/audit.log`（`dispatch`/`refuse`/`swapped`）。
+- 删两个 env：`PI_AUTO_HANDOFF_CONFIRM_MS`（换手确认窗）与 `PI_AUTO_HANDOFF_PENDING_MS`（pending 兜底）——
+  两者都随实现搬进交接包（后者改为 `PI_AGENT_HANDOFF_PENDING_MS`）。
+- 到线自动交接被拒收时**不在本包重试**（旧实现会叫醒重试一次）：退化成「交接线」提醒，由 agent 自己决定。
+
+**为什么**：2026-12-10 早上 hub（`--mode rpc`）会话里 `auto_switch handoff` 返回「已接受」，settle 时
+`/handoff-new` 以 `reason=not-tui` 拒收 ⇒ 空转两轮。根因是「实现散在触发器里，只能靠命令表猜能力、
+靠轮询猜结果」。审查与迁移计划：`pi-plugins/.pi/plans/pi-auto-handoff-decoupling/AUDIT.md`。
+
+**新增测试**：到线自动交接必须委派 `submit(kind:"auto")`；provider 拒收 ⇒ 只提醒一次不重试；
+provider 不可用 ⇒ 显式交棒当轮失败且不动等待件；没装 provider ⇒ `no-provider` 且给收口路径；
+交棒收下后清场 + `renew-requested`。
+
 ## 2.2.3 — 2026-12-10
 
 **Fixed（P0 类：静默失败）**
