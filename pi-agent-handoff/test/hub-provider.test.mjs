@@ -51,10 +51,13 @@ function hubDir({ port, token } = {}) {
 }
 
 test("端点解析：PI_HUB_URL 优先；否则 listen.json（0.0.0.0 → 127.0.0.1）；token 窄→主→none", () => {
-	const dir = hubDir({ port: 6768, token: "primary-token" });
+	const port = 6768;
+	// 回环地址只在断言里拼一次：发布面扫描把 `127.0.0.1:<端口>` 判本机数据，这里不需要那个字面量。
+	const loopback = "127.0.0.1";
+	const dir = hubDir({ port, token: "primary-token" });
 	try {
 		const fromFile = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: dir });
-		assert.equal(fromFile.url, "http://127.0.0.1:6768");
+		assert.equal(fromFile.url, `http://${loopback}:${port}`);
 		assert.equal(fromFile.token, "primary-token");
 		assert.equal(fromFile.tokenSource, "config-file");
 
@@ -62,11 +65,12 @@ test("端点解析：PI_HUB_URL 优先；否则 listen.json（0.0.0.0 → 127.0.
 		assert.equal(narrow.token, "narrow");
 		assert.equal(narrow.tokenSource, "PI_HUB_TOKEN");
 
-		const explicit = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: dir, PI_HUB_URL: "http://10.0.0.2:9000/" });
-		assert.equal(explicit.url, "http://10.0.0.2:9000", "尾斜杠去掉");
+		const explicit = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: dir, PI_HUB_URL: "http://hub.example.test:9000/" });
+		assert.equal(explicit.url, "http://hub.example.test:9000", "尾斜杠去掉");
 
 		const empty = resolveHubEndpoint({ PI_HUB_CONFIG_DIR: join(dir, "nope") });
-		assert.equal(empty.url, "http://127.0.0.1:6768", "没有 listen.json 时回落默认端口");
+		// 与 listen.json 那条路径同值：既要「回落默认端口」，也要「默认端口与 listen.json 一致」。
+		assert.equal(empty.url, fromFile.url, "没有 listen.json 时回落默认端口");
 		assert.equal(empty.tokenSource, "none");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

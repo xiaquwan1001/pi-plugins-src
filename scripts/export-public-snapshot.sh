@@ -119,10 +119,11 @@ if ! node "$SCANNER" --scan-dir "$OUT"; then
 fi
 
 # ② 内部计划目录：导出后不得有任何**路径**残留（含 CI 里的引用）。
-# `pi-auto/src/policy/handoff-brief.ts` 的 `BRIEF_POINTER_CANDIDATES` 刻意含裸 `.pi/plans`
-# （产品识别的交接指针目录名，不是内部计划内容）⇒ 只放行这一处，其余 `.pi/plans` 一律红。
+# `pi-agent-handoff/src/brief-compose.ts` 的 `BRIEF_POINTER_CANDIDATES` 刻意含裸 `.pi/plans`
+# （产品识别的交接指针目录名，不是内部计划内容）⇒ 只放行这一行**声明本身**（故意不钉文件路径：
+# 曾从 `pi-auto/src/policy/handoff-brief.ts` 迁到 handoff，钉路径的白名单就静默失效了），其余一律红。
 PLAN_HITS="$(grep -rIn --exclude-dir=.git -E '\.pi/plans' . 2>/dev/null |
-  grep -vE '^\./pi-auto/src/policy/handoff-brief\.ts:[0-9]+:export const BRIEF_POINTER_CANDIDATES' || true)"
+  grep -vE '^[^:]+:[0-9]+:[[:space:]]*export const BRIEF_POINTER_CANDIDATES[[:space:]]*=' || true)"
 if [ -n "$PLAN_HITS" ]; then
   echo "FAIL：快照里仍有内部计划目录引用" >&2
   printf '%s\n' "$PLAN_HITS" | head -5 >&2
