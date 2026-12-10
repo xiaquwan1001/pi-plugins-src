@@ -113,3 +113,12 @@ pi-auto 一行不用改。这也是「把实现搬走」的真正收益：**能�
 - 下一步（外部依赖）：hub 侧 `GET/POST /v1/handoff`（v0.23.x，未 tag）+ 窄令牌 `PI_HUB_TOKEN`。
   接线点已经明确：`provider.capability` 在 `PI_HUB=1 && mode!=="tui"` 时问 hub，`submit` 发 POST；
   只改 `pi-agent-handoff/src/provider.ts` 的一处分支，pi-auto 一行不用动。
+
+- 2026-12-10（hub v0.23.0 发布后）：**hub provider 已接上**（`pi-agent-handoff` 0.8.0，提交 `4a33157`）。
+  `src/hub-provider.ts` 做客户端（`GET/POST /v1/handoff`），provider 在 `PI_HUB=1` 且非 TUI 时把
+  capability 翻成 `{provider:"hub",mode:"rpc"}`（探活缓存 60 s），submit 走 POST（`stopOld:true`，原子，无 pending）。
+  隔离实例实测：无令牌 401 / 带令牌 200，字段与契约逐字一致；老 hub（无路由）仍报 `not-tui` + brief 归档。
+  剩余是环境/外部项：① 生产 hub（pid 2296，昨日启动）需 `pi-hub restart` 才加载 `/v1/handoff`；
+  ② 请 hub 在 spawn env 注入 `PI_HUB_URL`（当前兜底读 `~/.config/pi-hub/listen.json`，一次性
+  `serve --port N` 不写该文件，非 6768 实例会找不到端点 → 安静退回 not-tui）。
+- 2026-12-10：顺手修了 `pi-mailbox` 的 `-C` 同 cwd 多会话歧义（0.8.2，提交 `76126a3`，命中多会话 ⇒ exit 3）。
