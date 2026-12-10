@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.2 — 2026-12-10
+
+**Fixed：`-C <dir>` 在同 cwd 多会话时不再猜目标**
+
+- 现场：`mailbox-send -C ~/pi-hub-suite "…"` 把一条本该给 reviewer 会话（pid 693249）的回复投给了同目录的
+  另一个会话（pid 1426160）—— 目录是「项目」不是「人」，猜错一次就是别人的上下文被污染。
+- 现在 `-C` 命中 >1 个在线会话 ⇒ **拒绝投递**（exit 3，前置不满足），stderr 列出候选
+  `pid / 状态 / cwd` 并提示用 `--pid`；确实要广播就显式 `--all`（每个匹配会话各一份）。
+- `--pid` 单目标路径不变；`--all` 语义不变。回执本来就有 `→ pid N`，不用另加。
+- 新增 `test/send-dir-ambiguity.test.mjs`（拒绝 + 不落盘、`--all` 广播、`--pid` 单目标三种形状）。
+
 ## 0.8.1 — 2026-12-09
 
 **Changed（兼容变更，`contractVersion` 仍 1；`writeMessage()` 契约不变）**
