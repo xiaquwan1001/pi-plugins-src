@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 3.1.3 — 2026-12-10
+
+**Added：`auto_switch({action:"off", next})` —— 收工但留下下一批（显式意图 marker）**
+
+- 为什么：单元任务做完 → `off` → 进程退出，**没人接手**。这个缺口插件自己补不了 —— 进程已经死了，
+  任何「再叫醒谁」的代码都不在运行；能活过进程死亡的只有盘上的意图。所以给 `off` 加一条显式出口：
+  agent 收工时说清「还有下一批」，由进程外的接手服务（`handoff-watch`）认领。
+- `off` 新增三个可选参数 `next`（非空才写）/ `todo` / `human`；marker 落
+  `<PI_AUTO_AGENT_STATE|~/.pi/agent/state/auto>/next/<cwd sha256 前 8 位>.json`，形状
+  `{version:1, at, pid, procStart, sessionId, cwd, next, todo, human}`（对外冻结，消费方只 glob `next/*.json`
+  并读文件内的 `cwd`）。短哈希与本包 `boot-consumed/` 的目录后缀同一个口径（`paths.ts` 的 `cwdTag`）。
+- **裸 `off` 行为零变化**：不给 `next` 就一个字节都不写；`session_shutdown` 也**不删** marker（删了就等于没留）。
+- 清：①同 cwd 的 `on` 成功（`auto_switch on` 与 `/auto on` 同一处理，否则人手敲 on 之后 watcher 会把同目录开成双会话）；
+  ②`handoff` 成功（那次交棒就是它的接手）；③24 h TTL 与「消费后删除」归 watcher，不归本包。
+- 写/清/列集中在 `units/session/marker.ts`（`writeNextMarker` / `clearNextMarker` / `listNextMarkers`；
+  后者把记录原样返回，不裁剪字段）。
+- 用例 +7（109）：off+next 写 marker（形状逐字段 + shutdown 不删）、裸 off 不写（阴性）、on 清、handoff 成功清 /
+  被拒不清、模块层（空白 next 不写 / list 原样 / 无 marker 时 clear 是 no-op）、cwd 短哈希只有一个口径。
+
 ## 3.1.2 — 2026-12-10
 
 **Added：`PI_AUTO_HANDOFF=manual` —— off 会话也把交接线递进 agent**

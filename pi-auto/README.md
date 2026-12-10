@@ -45,7 +45,7 @@ src/
 
 | 工具 / 命令 | 作用 |
 |---|---|
-| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 交棒给新会话（能力与 brief 由交接实现判；不可用时**当轮直接失败**并给收口路径，审计 `renew-refused`）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
+| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`off` 带 `next`（+ 可选 `todo`/`human`）= **收工但留下下一批**：在 `<state>/next/<cwd 短哈希>.json` 写一份接手意图 marker（进程退出后才有人接手，裸 `off` 不写；同 cwd 的 `on` 或 `handoff` 成功时销掉）；`handoff` = 交棒给新会话（能力与 brief 由交接实现判；不可用时**当轮直接失败**并给收口路径，审计 `renew-refused`）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |

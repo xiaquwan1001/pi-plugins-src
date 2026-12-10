@@ -15,6 +15,7 @@ import { initialKeepAlive, readState, rehydrateState, writeState } from "../../k
 import type { AutoState } from "../../kit/state.ts";
 import * as idle from "./idle.ts";
 import type { NudgeOptions } from "./idle.ts";
+import { clearNextMarker } from "./marker.ts";
 
 export const STATUS_KEY = "pi-auto";
 
@@ -177,6 +178,10 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 			// 人/agent 重新 on = 重新授权：当天 idle 次数重新起算
 			rt.clearIdle();
 			rt.resetIdleBudget("switch-on");
+			// 同一 cwd 已经有人开工了 ⇒ 「下一批」的意图已兑现，盘上的 marker 必须销掉，
+			// 否则进程外的接手服务会给同一个目录再开一个会话（双开）。
+			// 放在这里而不是 switch.ts：`auto_switch on` 与 `/auto on` 是同一件事，不能只钉住其中一条入口。
+			clearNextMarker(next.cwd);
 		} else {
 			rt.clearIdle();
 			const cleared = clearPendingForOff(next.cwd);

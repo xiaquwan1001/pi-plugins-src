@@ -51,6 +51,30 @@ export function statePath(pid: number): string {
 }
 
 /**
+ * cwd 的短哈希（sha256 前 8 位十六进制）：跨进程可复算、同 cwd 恒定。
+ *
+ * 本包所有「按 cwd 命名」的状态落点共用这一个口径（`boot-consumed/`、`next/` 的 marker 文件名），
+ * 免得同一件事长出两套哈希、后来的人分不清哪个才是权威。
+ */
+export function cwdTag(cwd: string): string {
+	return createHash("sha256").update(cwd).digest("hex").slice(0, 8);
+}
+
+/**
+ * 「收工但留下下一批」的意图 marker：`<autoRoot>/next/<cwdTag>.json`。
+ *
+ * 目录与 JSON 形状是对外契约（消费方是进程外的 `handoff-watch`）：它只 glob `next/*.json`、以文件内的
+ * `cwd` 为准，不自己算哈希。文件名由本包决定，改这里不影响消费方。
+ */
+export function nextMarkerRoot(): string {
+	return path.join(autoRoot(), "next");
+}
+
+export function nextMarkerPath(cwd: string): string {
+	return path.join(nextMarkerRoot(), `${cwdTag(cwd)}.json`);
+}
+
+/**
  * 开机简报「已认领」的落点：`<autoRoot>/boot-consumed/<cwd 的扁平名>/`。
  *
  * 为什么放状态根而不放项目内的 `.pi/boot/consumed/`：那个目录会长期出现在**每个**被拉起仓的
@@ -61,8 +85,7 @@ export function bootConsumedRoot(cwd: string): string {
 	const slug = cwd.replace(/^[/\\]+/, "").replace(/[^A-Za-z0-9._-]+/g, "_") || "root";
 	// 扁平名会撞：`/a/b` 与 `/a_b`（以及「同前缀 + 长路径」）都归到同一个 slug，两个仓的认领记录会混在一起。
 	// 后缀挂 cwd 的短哈希：同一 cwd 恒定同一个目录（确定性），目录名仍可读。
-	const tag = createHash("sha256").update(cwd).digest("hex").slice(0, 8);
-	return path.join(autoRoot(), "boot-consumed", `${slug}-${tag}`);
+	return path.join(autoRoot(), "boot-consumed", `${slug}-${cwdTag(cwd)}`);
 }
 
 /** 子代理进程（含 pi-subagents async runner）：无人值守语义不归它，直接不参与。 */
