@@ -61,7 +61,7 @@ test("入站：带前缀 → 落进该 slug 的队列，并记录 context_token"
 		const files = readdirSync(join(env.stateDir, "inbox-queue", "proj-a"));
 		assert.equal(files.length, 1);
 		const msg = JSON.parse(readFileSync(join(env.stateDir, "inbox-queue", "proj-a", files[0]), "utf8"));
-		assert.equal(msg.text, "跑一下测试", "队列存原始正文，【微信】前缀由 wechat_pull 在拉取时加");
+		assert.equal(msg.text, "跑一下测试", "队列存原始正文，【pi:wechat:in】 前缀由 wechat_pull 在拉取时加");
 		assert.equal(msg.slug, "proj-a");
 		assert.equal(env.logs.find((l) => l.kind === "inbound").via, "queue");
 		assert.equal(existsSync(join(env.mailboxDir, "inbox")), false, "入站不写 pi-mailbox 信箱（presence 名册与它无关）");

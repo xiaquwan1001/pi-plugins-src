@@ -11,6 +11,8 @@
  *     INBOX 空白、指针全读不到 ⇒ 返回 `null`，调用方记 `skip` 而不是投一条空简报。
  */
 
+import { notifyTag } from "pi-plugin-kit";
+
 /** 指针缺省取多少行（与 `.pi/boot/pointers` 里不写 `:N` 时同口径）。 */
 export const BOOT_POINTER_DEFAULT_LINES = 20;
 /** 单条指针最多取多少行（防一次开机把整份文件塞进上下文）。 */
@@ -76,7 +78,7 @@ export function assembleBootBrief({ inbox, pointers }: BootBriefInput): string |
 	const usable = pointers.filter((p) => (p.text ?? "").trim().length > 0);
 	if (!inboxText && usable.length === 0) return null;
 
-	const parts = ["【开机简报】开机拉起的会话：先按下面的内容继续，不需要再问「做什么」。"];
+	const parts = [`${notifyTag("auto", "boot")} 开机简报：开机拉起的会话，先按下面的内容继续，不需要再问「做什么」。`];
 	if (inboxText) {
 		parts.push(`\n[一次性指令] .pi/boot/INBOX.md（读完已被认领，不会重发）\n${inboxText}`);
 	}

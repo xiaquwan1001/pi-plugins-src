@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { mergeBatch } from "pi-plugin-kit";
+import { mergeBatch, tagMessage } from "pi-plugin-kit";
 
 import { atomicWriteJson, MESSAGE_ID_MAX } from "./contract.mjs";
 import { collectInboxGarbage, isHandoffFromBeforeReplacement, maybeCollectPresenceGarbage } from "./gc.ts";
@@ -620,7 +620,10 @@ export function drainInbox(deps: DrainDeps): number {
 		logLine("dropped", { pid: process.pid, file: it.file, reason: it.reason, attachments: it.attachments });
 	}
 	for (const it of plan.singles) {
-		const text = String(it.message.text ?? "").trim();
+		// 来源标签（`pi-plugin-kit` 的 notify tag）：信箱里的件都是「别的进程/插件替人递的话」，
+		// 必须和用户自己敲的话机械可分。发送方自己已经打了标签（pi-auto 的唤醒文案）就原样保留。
+		const raw = String(it.message.text ?? "").trim();
+		const text = raw ? tagMessage(raw, "mailbox") : raw;
 		const attachments = Array.isArray(it.message.attachments) ? it.message.attachments : [];
 		if (!send(text, attachments, it.message.from ?? "", [it.file], resolveDeliverAs(it.message))) break;
 	}

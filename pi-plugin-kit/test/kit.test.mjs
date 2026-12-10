@@ -149,3 +149,35 @@ test("localDate：按本地日历日，不用 UTC", () => {
 	assert.equal(localDate(new Date(2026, 0, 2, 23, 0)), "2026-01-02");
 	assert.equal(localDate(new Date(2026, 0, 3, 0, 30)), "2026-01-03");
 });
+
+// ---------------------------------------------------------------- 消息来源标签（notify tag）
+test("notifyTag：`【pi:<source>】` / `【pi:<source>:<kind>】`；参数不合法直接抛（编程错误不许静默）", async () => {
+	const { notifyTag } = await import("../index.mjs");
+	assert.equal(notifyTag("auto"), "【pi:auto】");
+	assert.equal(notifyTag("auto", "timer"), "【pi:auto:timer】");
+	assert.equal(notifyTag(" auto ", " bg-done "), "【pi:auto:bg-done】", "两侧空白去掉");
+	assert.equal(notifyTag("wechat", ""), "【pi:wechat】", "空 kind = 不带 kind");
+	assert.throws(() => notifyTag("Auto"), /bad source/, "大写不行：解析正则只认小写");
+	assert.throws(() => notifyTag("auto", "bg_done"), /bad kind/, "下划线/空格不行");
+	assert.throws(() => notifyTag(""), /bad source/);
+	assert.throws(() => notifyTag("auto:bg"), /bad source/, "冒号是分隔符，不能藏在 source 里");
+});
+
+test("parseNotifyTag：只有开头的标签算数；没有标签 = 用户自己敲的话（undefined）", async () => {
+	const { parseNotifyTag } = await import("../index.mjs");
+	assert.deepEqual(parseNotifyTag("【pi:auto:timer】 到点"), { source: "auto", kind: "timer", tag: "【pi:auto:timer】" });
+	assert.deepEqual(parseNotifyTag("【pi:mailbox】x"), { source: "mailbox", tag: "【pi:mailbox】" });
+	assert.equal(parseNotifyTag("普通消息"), undefined);
+	assert.equal(parseNotifyTag("【微信】旧前缀"), undefined, "旧的散文式方括号不是标签（没升过级的写方也不冒充）");
+	assert.equal(parseNotifyTag("  【pi:auto】 前面有空格"), undefined, "标签必须在开头，前面有空白就不认");
+	assert.equal(parseNotifyTag("正文里提到【pi:auto:timer】不算"), undefined);
+	assert.equal(parseNotifyTag(undefined), undefined);
+});
+
+test("tagMessage：幂等（已带标签不套娃），未带标签才加", async () => {
+	const { tagMessage } = await import("../index.mjs");
+	assert.equal(tagMessage("到点", "mailbox"), "【pi:mailbox】 到点");
+	assert.equal(tagMessage("【pi:auto:timer】 到点", "mailbox"), "【pi:auto:timer】 到点", "生产者标签优先，信箱不覆盖");
+	assert.equal(tagMessage("【pi:batch】同一批到达", "mailbox"), "【pi:batch】同一批到达");
+	assert.equal(tagMessage("", "mailbox"), "【pi:mailbox】 ", "空文本也留标签（调用方应避免投空件）");
+});

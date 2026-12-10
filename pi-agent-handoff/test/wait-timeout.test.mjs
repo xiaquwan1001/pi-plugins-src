@@ -124,7 +124,7 @@ test("newSession 永不返回 ⇒ 同型收口，挂掉的那次 attempt 回滚�
 		assert.equal(host.calls.newSession.length, 1, "重放真的换了会话");
 		assert.equal(host.calls.sendUserMessage.length, 1, "重放把 brief 送进新会话");
 		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
-		assert.ok(host.calls.sendUserMessage[0].text.startsWith("# ship 0.1.0\n\n"), "goal 也在回滚范围内");
+		assert.ok(host.calls.sendUserMessage[0].text.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "goal 也在回滚范围内");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();

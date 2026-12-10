@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, pidAlive, shellQuote } from "../../kit/paths.ts";
+import { notifyTag } from "pi-plugin-kit";
 import { parseAfter } from "../../kit/duration.ts";
 import { every } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
@@ -103,7 +104,7 @@ export function createBgUnit(
 						changed = true;
 						wake({
 							text:
-								`【pi-auto 后台命令超时】${job.command}\n` +
+								`${notifyTag("auto", "bg-timeout")} 后台命令超时：${job.command}\n` +
 								`  超过 ${Math.round(timeoutMs / 60_000)} 分钟仍未结束（pid=${job.pid}，已发 SIGTERM，10s 后仍在则 SIGKILL）。日志：${job.log}\n` +
 								(tail ? `  日志尾：\n${tail}\n` : "") +
 								"按「超时结单」处理：看日志判断是卡住还是本来就慢；下次给命令自带 `timeout -k`，或用 `auto_bg({timeout:\"12h\"})` 放大本条的保底。开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
@@ -122,7 +123,7 @@ export function createBgUnit(
 					}
 					wake({
 						text:
-							`【pi-auto 后台命令消失】${job.command}\n` +
+							`${notifyTag("auto", "bg-lost")} 后台命令消失：${job.command}\n` +
 							`  没有落 rc（pid=${job.pid} 已不在），命令可能被 kill 或随宿主退出。日志：${job.log}\n` +
 							(tail ? `  日志尾：\n${tail}\n` : "") +
 							"按「命令已消失」结单：看日志决定重跑还是继续。开关仍开就接着推进；做完才 `auto_switch({action:\"off\"})`。",
@@ -141,7 +142,7 @@ export function createBgUnit(
 				}
 				wake({
 					text:
-						`【pi-auto 后台命令结束】${job.command}\n` +
+						`${notifyTag("auto", "bg-done")} 后台命令结束：${job.command}\n` +
 						`  rc=${rc}  日志：${job.log}\n` +
 						(tail ? `  日志尾：\n${tail}\n` : "") +
 						"开关仍开就接着收这单（读数/收口/提交）；做完才 `auto_switch({action:\"off\"})`。",
@@ -335,7 +336,7 @@ export function createBgUnit(
 				const lines = lost.map((j) => `  ${j.id}（pid=${j.pid}）${j.command.slice(0, 100)}`).join("\n");
 				wake({
 					text:
-						`【pi-auto 后台命令消失】上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
+						`${notifyTag("auto", "bg-lost")} 后台命令消失：上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
 						"看目录里的 out.log 决定重跑还是丢弃；开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
 					cwd: lost[0]?.cwd,
 					kind: "bg",

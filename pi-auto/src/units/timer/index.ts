@@ -9,6 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { parseAfter } from "../../kit/duration.ts";
 import { audit, formatLocal } from "../../kit/paths.ts";
+import { notifyTag } from "pi-plugin-kit";
 import { once } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import { MAX_TIMER_MS, pruneDeadTimerFiles, readTimers, supersedePendingTimers, writeTimers } from "./store.ts";
@@ -32,7 +33,7 @@ function timerText(entry: TimerEntry): string {
 	const at = formatLocal(new Date(entry.dueAt));
 	const lateMin = Math.max(0, Math.round((Date.now() - entry.dueAt) / 60_000));
 	return (
-		`【pi-auto 计时器】到点（${at}）${lateMin >= 2 ? `，迟到 ${lateMin} 分钟` : ""}：${entry.note}\n` +
+		`${notifyTag("auto", "timer")} 计时器到点（${at}）${lateMin >= 2 ? `，迟到 ${lateMin} 分钟` : ""}：${entry.note}\n` +
 		"先核实状态：这单若已完成，只回一句确认 + `auto_timer cancel all` + `auto_switch off`，别重做一遍。" +
 		"开关仍开且活没完就接着推进；等的东西还没好就再 `auto_timer` 排下一次（默认会替换掉本 cwd 的旧计时器）。"
 	);

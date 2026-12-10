@@ -8,6 +8,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, statePath } from "../../kit/paths.ts";
+import { notifyTag } from "pi-plugin-kit";
 import { handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "../../kit/state.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
@@ -29,7 +30,7 @@ function statusLine(now: AutoState, pending: { timers: number; jobs: number; nex
  * `auto_switch` 工具与 `/auto on` 命令共用这一条路径，否则两条入口的「醒没醒」会不一致。
  */
 export const IDLE_RESUME_TEXT =
-	"【pi-auto】开关已开（agent 自唤）：接着上一条线索继续；只做编排 + 复核，收工 auto_switch off。";
+	`${notifyTag("auto", "resume")} 开关已开（agent 自唤）：接着上一条线索继续；只做编排 + 复核，收工 auto_switch off。`;
 
 /**
  * `on` 的两支语义：

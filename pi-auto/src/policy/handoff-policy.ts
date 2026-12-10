@@ -4,6 +4,8 @@
  * 读数一律由调用方从 `ctx.getContextUsage()` 取（与 footer / context_usage 同一个数），unknown 就什么都不做。
  * 怎么投递归 `kit/wake.ts`，什么时候调用归 `units/session/settle.ts`。
  */
+
+import { notifyTag } from "pi-plugin-kit";
 export const HANDOFF_DEFAULT_AT = 35;
 export type HandoffMode = "off" | "remind" | "auto";
 
@@ -49,8 +51,8 @@ export function handoffStage(percent: number | null, threshold: number, reminded
 export function handoffNudgeText(percent: number, threshold: number, stage: number): string {
 	const head =
 		stage >= 2
-			? `【pi-auto 交接线·升级】上下文 ${percent.toFixed(1)}% ≥ ${threshold}%，上一轮提醒过交接但还没交接。`
-			: `【pi-auto 交接线】上下文 ${percent.toFixed(1)}% ≥ ${threshold}%。`;
+			? `${notifyTag("auto", "handoff-escalate")} 交接线·升级：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%，上一轮提醒过交接但还没交接。`
+			: `${notifyTag("auto", "handoff")} 交接线：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%。`;
 	return (
 		`${head}本会话不要再开新活：写自包含 brief（背景与已定决策、绝对路径、待办、验收判据）后调 ` +
 		'`session_handoff({brief, goal})`；确实全部收口、只剩人工门才 `auto_switch({action:"off"})`。'
@@ -68,7 +70,7 @@ export function handoffUnavailableText(capability: { mode?: string; reason?: str
 	const why = capability.message ? `${capability.message}
   ` : "";
 	return (
-		`pi-auto：本会话运行在 ${mode} 模式，交接实现报「不可用」（reason=${capability.reason ?? "unknown"}），` +
+		`${notifyTag("auto", "handoff-unavailable")} 本会话运行在 ${mode} 模式，交接实现报「不可用」（reason=${capability.reason ?? "unknown"}），` +
 		`交棒发不出去（与 brief 内容无关）。
   ${why}` +
 		"现在怎么收口：把 brief 写进项目（如 `.pi/plans/HANDOFF-<日期>.md`，自包含：背景与已定决策、绝对路径、待办、验收判据），" +

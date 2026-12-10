@@ -94,7 +94,7 @@ test("图片附件：content 变成数组，文本在前、图片是 pi 原生 {
 		assert.equal(app.sent.length, 1);
 		const { content, options } = app.sent[0];
 		assert.ok(Array.isArray(content), "有图片时 content 必须是数组");
-		assert.deepEqual(content[0], { type: "text", text: "看下这张图" });
+		assert.deepEqual(content[0], { type: "text", text: "【pi:mailbox】 看下这张图" });
 		assert.deepEqual(content[1], { type: "image", data: bytes.toString("base64"), mimeType: "image/png" });
 		assert.equal(options?.deliverAs, "steer");
 	} finally {
@@ -132,7 +132,7 @@ test("非图片附件：content 仍是字符串，路径以 [附件] 追加到�
 
 		const { content } = app.sent[0];
 		assert.equal(typeof content, "string", "非图片不改变 content 形状（纯字符串）");
-		assert.equal(content, `报告在这\n[附件] ${pdf}`);
+		assert.equal(content, `【pi:mailbox】 报告在这\n[附件] ${pdf}`);
 	} finally {
 		app.cleanup();
 		restoreEnv(saved);
@@ -256,7 +256,7 @@ test("单个附件超过 32MB：降级为正文引用，不进 content 数组", 
 
 		const { content } = app.sent[0];
 		assert.equal(typeof content, "string");
-		assert.equal(content, `大图\n[附件] ${big}`);
+		assert.equal(content, `【pi:mailbox】 大图\n[附件] ${big}`);
 		assert.match(readFileSync(join(app.mailbox, "logs", "error.log"), "utf8"), /"reason":"too-large"/);
 	} finally {
 		app.cleanup();
@@ -272,7 +272,7 @@ test("无 attachments 字段：调用形状与改动前完全一致（纯字符�
 		await app.start();
 
 		assert.equal(app.sent.length, 1);
-		assert.equal(app.sent[0].content, "普通消息");
+		assert.equal(app.sent[0].content, "【pi:mailbox】 普通消息", "信箱来的话带来源标签：和用户自己敲的话机械可分");
 		assert.equal(typeof app.sent[0].content, "string");
 		assert.deepEqual(app.sent[0].options, { deliverAs: "steer" });
 	} finally {

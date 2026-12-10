@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.0 — 2026-12-10
+
+**消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
+
+插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以该标签开头，用来**机械区分**
+「用户自己敲的话」（无标签）与「哪个插件、因哪件事注入的话」。语法与判据在 `pi-plugin-kit`
+（`notifyTag` / `parseNotifyTag` / `tagMessage` / `NOTIFY_TAG_RE`）；`kind:"in"` 是约定：
+带标签但内容是人的话（微信等通道转进来的用户输入）。
+
+- 交接 kickoff（新会话的第一条消息）以 `【pi:handoff:kickoff】` 开头；标签只在投递面，
+  不写进 brief 归档文件。
+
 ## 0.8.1 — 2026-12-10
 
 **Fixed：真 hub 的错误码映射从未生效（假绿）**

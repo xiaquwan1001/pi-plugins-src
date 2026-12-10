@@ -66,6 +66,11 @@ import {
 	writeJobs,
 } from "../src/contract.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
+import { parseNotifyTag } from "pi-plugin-kit";
+import { assembleBootBrief } from "../src/policy/boot-brief.ts";
+import { handoffNudgeText, handoffUnavailableText } from "../src/policy/handoff-policy.ts";
+import { errorNudgeText as nudgeTextOf, idleNudgeText } from "../src/units/session/idle.ts";
+import { IDLE_RESUME_TEXT } from "../src/units/session/switch.ts";
 import { pruneDeadTimerFiles } from "../src/units/timer/store.ts";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
@@ -120,7 +125,8 @@ test("waker：单条原样投递；多条合并成「汇总 N 条」；任一条
 	w.wake({ text: "B", kind: "bg", cwd: "/p", deliverAs: "followUp" });
 	assert.ok(await waitFor(() => sent.length === 1));
 	assert.equal(sent.length, 1, "同一窗口只注入一次");
-	assert.match(sent[0].text, /汇总 2 条/);
+	assert.match(sent[0].text, /^【pi:batch】/);
+	assert.match(sent[0].text, /共 2 条/);
 	assert.match(sent[0].opts.deliverAs, /followUp/);
 	w.dispose();
 });
@@ -171,6 +177,28 @@ test("mergeWakes：单条不加抬头；多条按顺序编号", () => {
 	assert.equal(merged.deliverAs, "followUp");
 	assert.equal(coalesceMs({ PI_AUTO_WAKE_MS: "0" }), 0);
 	assert.equal(coalesceMs({}), 50);
+});
+
+// ---------------------------------------------------------------- 消息来源标签（notify tag）
+// 口径：本包注入的每一条消息都必须以 `【pi:auto:<kind>】` 开头 —— 这是「用户自己敲的话 vs 插件叫醒」
+// 唯一机械可判的依据（标签语法在 `pi-plugin-kit`，机检正则同那里）。新增/改文案时这条表要一起改。
+test("契约：pi-auto 注入的每条消息都以 【pi:auto:<kind>】 开头（kind 可机读）", async () => {
+	const cases = [
+		["idle", () => idleNudgeText(1, 3, 5)],
+		["nudge", () => nudgeTextOf("error", 1)],
+		["nudge", () => nudgeTextOf("error", 1, "gateway", "ECONNRESET")],
+		["resume", () => IDLE_RESUME_TEXT],
+		["nightly", () => nightText(new Date("2026-12-10T23:30:00+08:00"))],
+		["handoff", () => handoffNudgeText(40, 35, 1)],
+		["handoff-escalate", () => handoffNudgeText(40, 35, 2)],
+		["handoff-unavailable", () => handoffUnavailableText({ mode: "rpc", reason: "not-tui" })],
+		["boot", () => assembleBootBrief({ inbox: "开机待办：跑门禁", pointers: [] })],
+	];
+	for (const [kind, text] of cases) {
+		const tag = parseNotifyTag(text());
+		assert.ok(tag, `${kind}：文案必须以来源标签开头，实际：「${String(text()).slice(0, 40)}」`);
+		assert.deepEqual({ source: tag.source, kind: tag.kind }, { source: "auto", kind }, `${kind}：标签口径`);
+	}
 });
 
 // ---------------------------------------------------------------- idle 轻推
@@ -270,7 +298,7 @@ test("错误轻推有上限（默认 3），用尽即闭嘴", async () => {
 			await h.settled(false);
 			await sleep(25);
 		}
-		const nudges = h.woken().filter((m) => /pi-auto 轻推/.test(m.text));
+		const nudges = h.woken().filter((m) => /^【pi:auto:nudge】/.test(m.text));
 		assert.equal(nudges.length, 3);
 		assert.match(h.audit(), /nudge-exhausted/);
 		assert.match(errorNudgeText("error", 2), /第 2 次/);
@@ -391,7 +419,7 @@ test("PI_ERROR_NUDGE=always：人工会话（off）也推；off 则一律不推"
 		await h2.settle("error");
 		await h2.settled(false);
 		await sleep(40);
-		assert.equal(h2.woken().filter((m) => /pi-auto 轻推/.test(m.text)).length, 1);
+		assert.equal(h2.woken().filter((m) => /^【pi:auto:nudge】/.test(m.text)).length, 1);
 	} finally {
 		h2.cleanup();
 	}

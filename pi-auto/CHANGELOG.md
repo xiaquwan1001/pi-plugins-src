@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 3.1.0 — 2026-12-10
+
+**消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
+
+插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以该标签开头，用来**机械区分**
+「用户自己敲的话」（无标签）与「哪个插件、因哪件事注入的话」。语法与判据在 `pi-plugin-kit`
+（`notifyTag` / `parseNotifyTag` / `tagMessage` / `NOTIFY_TAG_RE`）；`kind:"in"` 是约定：
+带标签但内容是人的话（微信等通道转进来的用户输入）。
+
+- 全部唤醒文案改用标签 + 人话：`idle` / `nudge` / `resume` / `handoff` / `handoff-escalate` /
+  `handoff-unavailable` / `timer` / `bg-done` / `bg-timeout` / `bg-lost` / `nightly` / `boot`。
+  原来散文式的 `【pi-auto 计时器】…`、`pi-auto：…` 一律去掉（机器读标签，人读正文）。
+- 新增契约用例：9 条文案构建器逐条断言「以 `【pi:auto:<kind>】` 开头且 kind 可机读」。
+
 ## 3.0.0 — 2026-12-10
 
 **Breaking（交接实现全部移出本包；审计 kind 与两个 env 变量删除）**

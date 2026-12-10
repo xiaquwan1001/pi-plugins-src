@@ -1,3 +1,5 @@
+import { notifyTag } from "pi-plugin-kit";
+
 /**
  * 路由：一条微信消息该交给哪个会话。
  * 主键 = 引用回复（出站消息带 `[slug]`，被引用时从 ref_msg 文本里取）；`@slug` 前缀是兜底；
@@ -16,8 +18,13 @@ export function formatOutbound(slug: string, text: string): string {
 	return `[${slug}] ${text}`;
 }
 
-/** 入站统一前缀。落点会话已经是按 slug 路由过的，正文里再带 slug 只是噪音。 */
-export const INBOUND_TAG = "【微信】";
+/**
+ * 入站统一前缀。落点会话已经是按 slug 路由过的，正文里再带 slug 只是噪音。
+ *
+ * 标签口径（`pi-plugin-kit` 的 notify tag）：`【pi:wechat:in】` = **人的话，经微信通道进来**。
+ * `kind:"in"` 是约定，读方据此把它和「插件自己产生的提醒」区分开（后者 kind 不是 `in`）。
+ */
+export const INBOUND_TAG = notifyTag("wechat", "in");
 
 /** 超过这个年龄才当「积压」标出来：同一次对话里的正常回复不会等这么久。 */
 export const DEFAULT_STALE_AFTER_MS = 10 * 60_000;
@@ -46,10 +53,10 @@ export function formatInbound(
 ): string {
 	const staleAfter = opts.staleAfterMs ?? DEFAULT_STALE_AFTER_MS;
 	const sent = opts.sentAt == null ? null : opts.sentAt instanceof Date ? opts.sentAt : new Date(opts.sentAt);
-	if (!sent || Number.isNaN(sent.getTime())) return `${INBOUND_TAG}${body}`;
+	if (!sent || Number.isNaN(sent.getTime())) return `${INBOUND_TAG} ${body}`;
 	const age = opts.now.getTime() - sent.getTime();
-	if (age < staleAfter) return `${INBOUND_TAG}${body}`;
-	return `【微信·积压 ${ageText(age)}（${stampText(sent)} 发出）→ 先确认是否仍要执行】${body}`;
+	if (age < staleAfter) return `${INBOUND_TAG} ${body}`;
+	return `${notifyTag("wechat", "in-stale")} 积压 ${ageText(age)}（${stampText(sent)} 发出）→ 先确认是否仍要执行：${body}`;
 }
 
 /**

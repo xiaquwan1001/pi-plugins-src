@@ -8,7 +8,8 @@ import test from "node:test";
 
 import { mergeBatch } from "../index.mjs";
 
-const HEADER = "【pi-auto 汇总";
+/** 合并抬头（kit 层来源标签 `【pi:batch】` + 人话里一遍条数）。 */
+const header = (n) => `【pi:batch】同一批到达（共 ${n} 条，多半是同一轮里排的几个到点唤起），按顺序处理：`;
 
 /** 信箱口径的取字段（与 `planDelivery()` 喂给 `mergeBatch()` 的一致）。 */
 const mailboxOpts = {
@@ -57,7 +58,7 @@ test("无 dedupeKey 的同来源多条：全部保留并合并（key 空 = 不�
 	const r = mergeBatch([a, b], mailboxOpts);
 	assert.deepEqual(r.batch, [a, b]);
 	assert.deepEqual(r.dropped, []);
-	assert.equal(r.merged.text, `${HEADER} 2 条】同一批到达（多半是同一轮里排的几个到点唤起），按顺序处理：\n1) A\n2) B`);
+	assert.equal(r.merged.text, `${header(2)}\n1) A\n2) B`);
 });
 
 test("同 key 只留最新：ts 大者胜，落选者带 dedupe:<key> 进 dropped", () => {
@@ -108,7 +109,7 @@ test("字面快照：去重后的合并正文 / 附件口径的 files 顺序 / s
 	assert.deepEqual(mergeBatch([a, b, wx, c], mailboxOpts), {
 		batch: [b, c],
 		merged: {
-			text: `${HEADER} 2 条】同一批到达（多半是同一轮里排的几个到点唤起），按顺序处理：\n1) 计时器 B\n2) 交接`,
+			text: `${header(2)}\n1) 计时器 B\n2) 交接`,
 			deliverAs: "followUp",
 			items: [b, c],
 			count: 2,
@@ -215,7 +216,7 @@ test("随机语料（200 批 × 0–8 条）：性质对拍 —— 每个 key �
 		// 4) 合并正文 / 整批时机 / 条目列表
 		if (r.merged) {
 			const lines = r.batch.map((it, i) => `${i + 1}) ${String(it.message.text ?? "").trim()}`).join("\n");
-			assert.equal(r.merged.text, `${HEADER} ${r.batch.length} 条】同一批到达（多半是同一轮里排的几个到点唤起），按顺序处理：\n${lines}`);
+			assert.equal(r.merged.text, `${header(r.batch.length)}\n${lines}`);
 			assert.equal(r.merged.count, r.batch.length);
 			assert.deepEqual(r.merged.items, r.batch);
 			assert.equal(r.merged.deliverAs, r.batch.some((it) => it.message.deliverAs === "followUp") ? "followUp" : "steer");

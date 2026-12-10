@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 0.3.0 — 2026-12-10
+
+**消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
+
+插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以该标签开头，用来**机械区分**
+「用户自己敲的话」（无标签）与「哪个插件、因哪件事注入的话」。语法与判据在 `pi-plugin-kit`
+（`notifyTag` / `parseNotifyTag` / `tagMessage` / `NOTIFY_TAG_RE`）；`kind:"in"` 是约定：
+带标签但内容是人的话（微信等通道转进来的用户输入）。
+
+- 新增 `notifyTag(source, kind?)` / `parseNotifyTag(text)` / `tagMessage(text, source, kind?)` / `NOTIFY_TAG_RE`
+  （3 条用例：参数非法必抛、只有开头标签算数、`tagMessage` 幂等不套娃）。
+- `mergeBatch()` 的合并抬头从 `【pi-auto 汇总 N 条】` 改成 `【pi:batch】同一批到达（共 N 条…）`：
+  合并是 kit 层的事，不该冒用某个插件的名字（pi-mailbox 也在用这条抬头）。
+
 ## 0.2.1 — 2026-12-09
 
 - **文档修正，无代码变化**（2026-12-09 审计 A2-F4/F16）：README 写实 `pidAlive` 的无 `/proc` 口径 —— 退回

@@ -125,7 +125,7 @@ test("records the brief, ends the run, and dispatches the command once settled",
 
 		assert.equal(host.calls.sendUserMessage.length, 1);
 		const kickoff = host.calls.sendUserMessage[0].text;
-		assert.ok(kickoff.startsWith("# ship 0.1.0\n\n"), "goal becomes the kickoff title");
+		assert.ok(kickoff.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "kickoff 带来源标签 + goal 标题");
 		assert.ok(kickoff.includes(BRIEF));
 		assert.match(kickoff, /handoff from the previous session/);
 	} finally {
@@ -281,7 +281,7 @@ test("a cancelled switch keeps the brief (goal included), so /handoff-new can re
 		assert.equal(host.calls.newSession.length, 2);
 		assert.equal(host.calls.sendUserMessage.length, 1, "the retry reaches the replacement session");
 		const kickoff = host.calls.sendUserMessage[0].text;
-		assert.ok(kickoff.startsWith("# ship 0.1.0\n\n"), "the restored snapshot keeps the goal too");
+		assert.ok(kickoff.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "the restored snapshot keeps the goal too");
 		assert.ok(kickoff.includes(BRIEF), "the restored snapshot keeps the brief");
 
 		// The brief file written by the tool is untouched, so a later retry (or /handoff-new <brief>) can replay it.
