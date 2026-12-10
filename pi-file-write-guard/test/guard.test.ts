@@ -55,6 +55,31 @@ beforeEach(() => {
 // Must stay first in this file: the notice is once per process, and any earlier read result without
 // `details.truncation` would consume it.
 describe("diagnostics surface", () => {
+	// Must run **before** the missing-details case: it is the only way to prove an image read does not
+	// consume the once-per-process notice (2026-12-10: a PNG read was reported as a truncated read).
+	it("stays silent for an image read, which has no truncation to report", async () => {
+		const file = join(dir, "shot.png");
+		writeFileSync(file, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(8)]));
+		const notes: string[] = [];
+		await bootstrap(dir);
+		await fire(
+			"tool_result",
+			{
+				toolName: "read",
+				input: { path: file },
+				isError: false,
+				content: [
+					{ type: "text", text: "Read image file [image/png]" },
+					{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+				],
+				details: undefined,
+			},
+			ctxFor(dir, [], notes),
+		);
+
+		assert.equal(notes.length, 0, "图片读没有截断可报；不许占掉那条一次性提示");
+	});
+
 	it("reports the missing details.truncation through ui.notify, never raw stderr", async () => {
 		const file = join(dir, "big.txt");
 		writeFileSync(file, ALL);

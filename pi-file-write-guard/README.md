@@ -128,8 +128,10 @@ Diagnostics never write to stderr by default: pi's TUI does not capture `console
 - `PI_WRITE_GUARD_LOG=/path/to/log` — append one line per gate decision (works in TUI, no screen damage).
 - `PI_WRITE_GUARD_DEBUG=1` — stderr output *only* when no log file is set (interactive debugging).
 
-The one user-facing once-per-process notice (a `read` result with no `details.truncation`) is now an
-`info` notification instead of a stderr line.
+The one user-facing once-per-process notice (a text `read` result with no `details.truncation`) is
+an `info` notification instead of a stderr line. An image read (`read` of a jpg/png/gif/webp/bmp) is
+recognised by its image block and skipped entirely: it shows the model no text, so there is no
+truncation to report and nothing to gate.
 
 ## Limits
 
@@ -137,7 +139,8 @@ The one user-facing once-per-process notice (a `read` result with no `details.tr
   file tools do not pass through here. In particular a file read through `bash` (`cat`, `sed -n`) does
   **not** count as a read: that is the main source of `not_read` false positives, and why `not_read`
   yields to the survival check instead of insisting on a `read` call.
-- Binary targets (containing NUL) and files over 32MB are skipped.
+- Binary targets (containing NUL) and files over 32MB are skipped. So are image reads: an image shows
+  the model no text, so it is recorded as neither a full nor a truncated read.
 - Content hashes are recorded for `write` and for full reads up to 1MB; `edit` records none, so a write
   right after an `edit` of the same file can only pass on an unchanged mtime.
 - Deliberate tradeoff: the truncation gate is content-shaped, so *replacing* a truncated read with
