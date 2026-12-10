@@ -53,6 +53,6 @@
     "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.2.1"
+    "pi-plugin-kit": "0.3.0"
   }
 }
