@@ -1,13 +1,13 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-10 13:36（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-10 14:44（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 612 | 2026-12-10 |
+| pi-agent-handoff | 614 | 2026-12-10 |
 | pi-wechat-gateway | 106 | 2026-12-10 |
 | pi-context-readout | 50 | 2026-12-09 |
 | pi-file-write-guard | 98 | 2026-12-10 |
@@ -85,7 +85,7 @@
 | 2026-12-06 11:25 | 61 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
 |  | 60 | (无标题) | `ca488f57-e10b-467b-bd32-a418ee20bdfe_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-mailbox — 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；投递时给未带标签的件加 `【pi:mailbox】`（来源标签，12-10）；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），历史复用方已退役（2026-12-07）；pi-auto 1.x 换会话扣交接件的兼容读侧标 legacy-only（1.x 会话仍可能共存，不删代码）；用例 84
+## pi-mailbox — 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件；投递时给未带标签的件加 `【pi:mailbox】`（来源标签，12-10）；0.4.0 起投递时机默认 steer（下一个窗口就插，不等整轮收尾）；contract 出口 pi-mailbox/contract 为纯 .mjs（mailboxRoot/writeMessage/readPresence/原子写/日志轮转），历史复用方已退役（2026-12-07）；pi-auto 1.x 换会话扣交接件的兼容读侧标 legacy-only（1.x 会话仍可能共存，不删代码）；0.9.1 自投闸：`--list` 标本会话 / `--all` 默认跳过自己 / `--pid` 指自己拒绝（判据=ppid 链上 comm=pi 的祖先，不猜 cwd）/ `--include-self` 放行；用例 88
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

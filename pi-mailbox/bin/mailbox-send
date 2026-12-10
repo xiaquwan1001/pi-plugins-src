@@ -12,6 +12,7 @@
  *   mailbox-send -C ~/some/repo "消息"    # cwd 等于/位于该目录下的会话
  *   mailbox-send --pid 12345 "消息"       # 指定进程
  *   mailbox-send --include-boot --all "…" # 连 tmux 托管的 boot-* 也算上（会和它们自己的通道重复投递）
+ *   mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳过自己：自投＝消息绕一圈回到本上下文）
  *   mailbox-send --id req-42 "消息…"        # 幂等键：同一个 id 重复投递（重试/双击）读方只投一次
  *   mailbox-send -n …                   # 干跑，只打印会投给谁
  *
@@ -60,10 +61,14 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
   mailbox-send --include-boot --all "…" 连 tmux 托管的 boot-* 也算上（会和它们自己的通道重复投递）
   mailbox-send -n …                    干跑，只打印会投给谁
 
+本会话自己那行在 --list 里标「← 本会话」；--all/-C 默认跳过自己，--pid 指向自己直接拒绝（防自投：
+消息绕一圈回到本上下文、被当成「别人发来的协调」）。确实要投给自己加 --include-self。
+
 选项：--from NAME · --stale SEC（默认 90）· --json（配合 --list）· --follow-up（等本轮收尾再插）
       --id ID（幂等键，≤128；给同一个 id 重投，读方只投一次）
+      --include-self（连本会话自己也投；--pid 指向自己时也必须显式给）
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
-退出码：0 成功 / 2 用法 / 3 前置不满足（没有匹配的在线会话）/ 4 环境不可用（写不进去）`;
+退出码：0 成功 / 2 用法 / 3 前置不满足（没有匹配的在线会话·只命中本会话自己）/ 4 环境不可用（写不进去）`;
 
 /** 解析 argv；用法错写进返回值的 `error`（调用方按 2 退出）。 */
 function parse(argv) {
@@ -73,6 +78,8 @@ function parse(argv) {
 		dir: null,
 		pid: null,
 		includeBoot: false,
+		/** 允许投给本会话自己（默认跳过）：自投的消息绕一圈回到本上下文，会被当成别人发来的协调。 */
+		includeSelf: false,
 		dry: false,
 		json: false,
 		stale: DEFAULT_STALE_SECONDS,
@@ -97,6 +104,7 @@ function parse(argv) {
 		else if (a === "--json") opts.json = true;
 		else if (a === "--all" || a === "-a") opts.all = true;
 		else if (a === "--include-boot") opts.includeBoot = true;
+		else if (a === "--include-self" || a === "--allow-self") opts.includeSelf = true;
 		else if (a === "-C" || a === "--dir") {
 			i += 1;
 			opts.dir = argv[i] ?? null;
@@ -215,6 +223,47 @@ function alive(pid) {
 	}
 }
 
+/** `/proc/<pid>/comm`；读不到返回 ""。 */
+function comm(pid) {
+	try {
+		return fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+	} catch {
+		return "";
+	}
+}
+
+/** `/proc/<pid>/stat` 的 ppid（第 4 字段）；comm 可能含空格/括号，从最后一个 ")" 后切。 */
+function ppidOf(pid) {
+	try {
+		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+		const value = Number(rest[1]);
+		return Number.isInteger(value) && value > 0 ? value : 0;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * 本会话的 pi 进程 pid：沿 /proc 的 ppid 链上溯，第一个 `comm == "pi"` 的祖先。
+ *
+ * 为什么必须看进程树：`mailbox-send` 是会话里起的**子进程**（bash/工具），它自己没有会话身份 —— 名册里
+ * `<pid>.json` 写的是那个 `pi` 进程的 pid，不是 `$$`。2026-12-10 事故就是没这个判据：Median 会话把名册里
+ * 自己那行当成「同仓另一个会话」，用 `--pid` 给自己发协调消息，绕一圈回本上下文，白跑一轮。
+ *
+ * 找不到（终端里直接手跑）返回 null —— 那时本来就不存在「自己」。
+ *
+ * @returns {number | null}
+ */
+function owningPiPid() {
+	let pid = process.pid;
+	for (let hops = 0; hops < 64 && pid > 1; hops += 1) {
+		if (comm(pid) === "pi") return pid;
+		pid = ppidOf(pid);
+	}
+	return null;
+}
+
 function realpathOrSelf(target) {
 	try {
 		return fs.realpathSync(target);
@@ -262,9 +311,10 @@ function deliver(entry, text, o) {
 	return true;
 }
 
-function printList(entries, o) {
+function printList(entries, o, selfPid = null) {
 	if (o.json) {
-		console.log(JSON.stringify(entries, null, 1));
+		// `self` 是读本名册时**现算**的派生字段（不落盘）：脚本据此过滤「自己」，不用手抄 pid
+		console.log(JSON.stringify(entries.map((e) => ({ ...e, self: selfPid != null && Number(e.pid) === selfPid })), null, 1));
 		return;
 	}
 	if (!entries.length) {
@@ -274,8 +324,9 @@ function printList(entries, o) {
 	const pad = (value, width) => String(value).padEnd(width);
 	console.log(`${pad("pid", 8)}${pad("类型", 10)}${pad("状态", 6)}${pad("心跳", 8)}cwd`);
 	for (const e of entries) {
+		const self = selfPid != null && Number(e.pid) === selfPid ? "  ← 本会话" : "";
 		console.log(
-			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}`,
+			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}${self}`,
 		);
 	}
 }
@@ -292,8 +343,9 @@ function main(argv) {
 	}
 	const root = mailboxRoot();
 	const entries = aliveEntries(root, opts.stale);
+	const selfPid = owningPiPid();
 	if (opts.mode === "list") {
-		printList(entries, opts);
+		printList(entries, opts, selfPid);
 		return EXIT.ok;
 	}
 	const text = opts.text.join(" ").trim();
@@ -301,8 +353,30 @@ function main(argv) {
 		console.error("mailbox-send: 没有消息正文（--help 看用法）");
 		return EXIT.usage;
 	}
-	const targets = entries.filter((e) => matches(e, opts)).sort((a, b) => Number(a.pid) - Number(b.pid));
+	let targets = entries.filter((e) => matches(e, opts)).sort((a, b) => Number(a.pid) - Number(b.pid));
+	/**
+	 * 自投闸（2026-12-10 Median 事故）：`--pid` 明确指向本会话就直接拒，广播面（--all/-C）默认跳过。
+	 * 判据只看「目标是不是我的 pi 祖先」，不做任何 cwd/名字推断 —— 同目录多会话时猜错就是自己的上下文被污染。
+	 */
+	if (opts.pid != null && selfPid != null && opts.pid === selfPid && !opts.includeSelf) {
+		console.error(
+			`mailbox-send: pid ${selfPid} 就是本会话自己（名册里那行 cwd=${entries.find((e) => Number(e.pid) === selfPid)?.cwd ?? "?"}）⇒ 拒绝自投。`,
+		);
+		console.error("  真要投给自己（写进本会话上下文）加 --include-self。");
+		return EXIT.precondition;
+	}
+	let skippedSelf = 0;
+	if (selfPid != null && !opts.includeSelf) {
+		const before = targets.length;
+		targets = targets.filter((e) => Number(e.pid) !== selfPid);
+		skippedSelf = before - targets.length;
+		if (skippedSelf) console.error(`[mailbox] 跳过本会话 pid ${selfPid}（防自投；确实要投给自己加 --include-self）`);
+	}
 	if (!targets.length) {
+		if (skippedSelf) {
+			console.error("mailbox-send: 只命中本会话自己（已跳过）—— 目标应是别的会话；确实要自投加 --include-self。");
+			return EXIT.precondition;
+		}
 		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走它们自己的通道）");
 		return EXIT.precondition;
 	}

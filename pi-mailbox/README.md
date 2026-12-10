@@ -104,7 +104,12 @@ mailbox-send --pid 12345 "消息"       # 指定进程
 mailbox-send --id req-42 "消息…"      # 幂等键：同一个 id 重复投递（重试/双击）读方只投一次
 mailbox-send --follow-up "消息…"      # 等这一轮收尾再插（默认下一个窗口就插）
 mailbox-send -n …                   # 干跑，只打印会投给谁
+mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳过自己，见下）
 ```
+
+**本会话在 `--list` 里标 `← 本会话`**（`--json` 带 `self: true`）。`--all`/`-C` 默认跳过自己、`--pid <自己>`
+直接拒绝（exit 3，不落盘）—— 判据是进程树（ppid 链上第一个 `comm == "pi"` 的祖先），不靠 cwd/名字猜；
+终端里手跑没有 pi 祖先，行为不变。确实要投给自己加 `--include-self`。
 
 每投成一条在 stdout 打一行回执，带 `file=<落盘路径>` 与 `id=`（给了 `--id` 时）—— 调用方可以拿它对账/重放，
 而不是只看「有没有报错」。
@@ -138,7 +143,8 @@ npm test   # node --test 'test/*.test.mjs'
 覆盖：rpc 会话必须进名册、无 UI 会话不进名册、旧 ctx 失效不刷错误日志、过期件不注入且留痕、
 投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、同批合并与去重、
 `send` 返回 promise 时 reject 不丢件、幂等键（`id` 同批/跨批、`dedupeKey` 跨批）、`delivered.log`/`requeued.log`
-新字段、`.delivering` 带认领 pid 时「活的慢投递不放回、死了立即放回」。
+新字段、`.delivering` 带认领 pid 时「活的慢投递不放回、死了立即放回」、自投闸（`--list` 标本会话 /
+`--all` 跳过自己 / `--pid` 指自己拒绝 / `--include-self` 放行 + `--pid` 别人不误伤的负控）。
 
 ## 跨仓契约怎么跑（`bin/contract-check.mjs`）
 
