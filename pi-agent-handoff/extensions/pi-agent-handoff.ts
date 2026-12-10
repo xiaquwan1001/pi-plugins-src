@@ -193,7 +193,7 @@ export default function (pi: ExtensionAPI) {
 
 			// 门槛、brief 上限、能力、去抖、同会话窗与「本轮已交过」都是 `src/provider.ts` 的判据（两条通道共用一份）。
 			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
-			const result = provider.submit(ctx, { kind: "tool", brief, goal, usedThisRun });
+			const result = await provider.submit(ctx, { kind: "tool", brief, goal, usedThisRun });
 			if (!result.ok) {
 				const archived = result.briefFile ? `\nThe brief was archived at ${result.briefFile} (recoverable by hand).` : "";
 				// 「结构性不可用」只有入口知道该给什么收口路径（api 层不认识 pi-auto，也不该假设它装着）

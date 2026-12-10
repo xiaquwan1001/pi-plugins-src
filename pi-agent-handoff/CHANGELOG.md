@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.0 — 2026-12-10
+
+**Added：hub provider（`GET/POST /v1/handoff`）**
+
+- `src/hub-provider.ts`：pi-hub 交接服务的客户端（契约 hub-handoff-r1，字段名冻结）。
+  - 端点：`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按 127.0.0.1）> `127.0.0.1:6768`；
+    token：窄令牌 `PI_HUB_TOKEN`（hub spawn 时注入）> `~/.config/pi-hub/token`；都没有 ⇒ 401 走明确失败。
+  - `hubCapability`：200 且 `available:true` ⇒ 可用；404（老 hub / 未 tag）/401/坏 JSON/连不上 ⇒ **没有能力**
+    （调用方退回 `not-tui` 的明确失败，绝不假装成功）。
+  - `hubSubmit`：`POST {from,cwd,brief,goal,kind,stopOld:true}`；201/200(dedupe) ⇒ `{id,parentId,briefHash,stoppedOld}`；
+    错误码映射到本包词表（`brief-too-short`/`brief-too-large`/`old-busy`/`prompt-rejected`/`same-session`…），
+    `old_busy`/5xx 标记 `retryable`。
+- **provider 接上 hub**：`capability`/`submit` 允许 async。`PI_HUB=1` 且非 TUI 时：
+  `capability` 问 hub 并把能力翻转成 `{available:true, provider:"hub", mode:"rpc"}`（探活结果缓存 60 s）；
+  `submit` 先按本包纯函数层校验 brief（同一份上下限/去抖/同会话窗），再发 POST —— 原子路径没有 pending，
+  旧会话由 hub abort（`stopOld:true`）落 idle。审计写 `provider:"hub"` + `toSessionId`/`parentId`/`briefHash`/`dedupe`。
+- TUI 会话不受影响（有自己的 `ctx.newSession()` 路径，hub 探活直接跳过）。
+- 新增 `test/hub-provider.test.mjs`（5 条：端点解析、探活四种失败、提交成功/幂等/错误码映射、
+  provider 接线的能力翻转与 POST 审计、端点不存在时仍报 `not-tui` 且不发 POST）。
+
 ## 0.7.0 — 2026-12-10
 
 **Added / Changed（P2：交接实现在本包闭环，pi-auto 只剩「何时」）**

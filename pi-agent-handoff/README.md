@@ -174,6 +174,20 @@ brief composition, pending and confirmation belong to the package that implement
 
 Other providers (for example a hub-side handoff service) register the same symbol; callers do not change.
 
+## hub provider (`PI_HUB=1`)
+
+When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the hub for
+`GET /v1/handoff`; a 200 flips the capability to `{available: true, provider: "hub", mode: "rpc"}`
+(probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and posts
+`POST /v1/handoff {from, cwd, brief, goal, kind, stopOld: true}` — the hub creates the replacement session,
+posts the kickoff and aborts the old one (idle, not killed). That is the whole handoff; this process keeps
+no pending state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`.
+
+Endpoint: `PI_HUB_URL` > `~/.config/pi-hub/listen.json` > `127.0.0.1:6768`.
+Token: narrow `PI_HUB_TOKEN` (injected by hub) > `~/.config/pi-hub/token`.
+An older hub without the route answers 404 and the capability stays `not-tui`: an explicit failure with
+an archived brief, never a fake success.
+
 ## Security and limits
 
 - Session replacement only happens in interactive (TUI) sessions; print and RPC modes get a clear error.

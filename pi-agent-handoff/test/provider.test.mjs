@@ -38,7 +38,7 @@ test("入口注册 provider；子进程不注册（子 agent 不许换父会话�
 	const only = await setup();
 	try {
 		assert.equal(only.provider?.version, 1);
-		assert.equal(only.provider.capability(only.host.ctx).available, true);
+		assert.equal((await only.provider.capability(only.host.ctx)).available, true);
 	} finally {
 		only.agent.cleanup();
 		clearSwitchEnv();
@@ -62,7 +62,7 @@ test("入口注册 provider；子进程不注册（子 agent 不许换父会话�
 test("capability：rpc 会话报 not-tui 且不带 retryAt（重试无用）", async () => {
 	const { agent, host, provider } = await setup({ mode: "rpc" });
 	try {
-		const cap = provider.capability(host.ctx);
+		const cap = await provider.capability(host.ctx);
 		assert.equal(cap.available, false);
 		assert.equal(cap.reason, "not-tui");
 		assert.equal(cap.retryAt, undefined);
@@ -76,7 +76,7 @@ test("capability：rpc 会话报 not-tui 且不带 retryAt（重试无用）", a
 test("submit(kind:renew)：合成 brief + 归档 + 落 dispatch 审计；settle 后换手，kickoff 带上事实", async () => {
 	const { agent, host, provider, audit, briefs } = await setup({ sessionId: "session-old-1" });
 	try {
-		const submitted = provider.submit(host.ctx, { kind: "renew", done: DONE, todo: TODO, human: "等 CI 凭据" });
+		const submitted = await provider.submit(host.ctx, { kind: "renew", done: DONE, todo: TODO, human: "等 CI 凭据" });
 		assert.equal(submitted.ok, true);
 		assert.ok(submitted.briefBytes > 400, "brief 里应含 git 事实与三段");
 		assert.ok(briefs().length === 1, "brief 必须归档（拒收/换手失败后还能人工接手）");
@@ -101,7 +101,7 @@ test("submit(kind:renew)：合成 brief + 归档 + 落 dispatch 审计；settle 
 test("submit(kind:auto)：到线自动交接的 brief 写明读数；rpc 下拒收但把 brief 归档", async () => {
 	const tui = await setup();
 	try {
-		const r = tui.provider.submit(tui.host.ctx, { kind: "auto", percent: 37.5, threshold: 35 });
+		const r = await tui.provider.submit(tui.host.ctx, { kind: "auto", percent: 37.5, threshold: 35 });
 		assert.equal(r.ok, true);
 		const saved = readFileSync(join(tui.agent.dir, "state", "agent-handoff", "briefs", tui.briefs()[0]), "utf8");
 		assert.match(saved, /37\.5%.*≥ 35%/);
@@ -111,7 +111,7 @@ test("submit(kind:auto)：到线自动交接的 brief 写明读数；rpc 下拒�
 	}
 	const rpc = await setup({ mode: "rpc" });
 	try {
-		const r = rpc.provider.submit(rpc.host.ctx, { kind: "auto", percent: 40, threshold: 35 });
+		const r = await rpc.provider.submit(rpc.host.ctx, { kind: "auto", percent: 40, threshold: 35 });
 		assert.equal(r.ok, false);
 		assert.equal(r.reason, "not-tui");
 		assert.ok(r.briefFile && existsSync(r.briefFile), "结构性拒收也要保住 brief");
@@ -128,7 +128,7 @@ test("submit(kind:auto)：到线自动交接的 brief 写明读数；rpc 下拒�
 test("pending 生命周期：before_agent_start 丢弃并留审计；再提交不被幽灵 pending 挡住", async () => {
 	const { agent, host, provider, audit } = await setup();
 	try {
-		assert.equal(provider.submit(host.ctx, { kind: "renew", done: DONE }).ok, true);
+		assert.equal((await provider.submit(host.ctx, { kind: "renew", done: DONE })).ok, true);
 		assert.ok(provider.pending());
 		await host.emit("before_agent_start", {});
 		assert.equal(provider.pending(), undefined, "新的一轮开始时旧的待派发交棒不许留到这一轮");
@@ -144,7 +144,7 @@ test("pending 悬挂兜底：到点清掉 + 审计 pending-lost（不静默挂�
 	const { agent, host, provider, audit } = await setup();
 	process.env.PI_AGENT_HANDOFF_PENDING_MS = "30";
 	try {
-		assert.equal(provider.submit(host.ctx, { kind: "renew", done: DONE }).ok, true);
+		assert.equal((await provider.submit(host.ctx, { kind: "renew", done: DONE })).ok, true);
 		const deadline = Date.now() + 2_000;
 		while (provider.pending() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
 		assert.equal(provider.pending(), undefined, "兜底到点必须清 pending");
@@ -159,12 +159,12 @@ test("pending 悬挂兜底：到点清掉 + 审计 pending-lost（不静默挂�
 test("重试路径：换手被取消（回滚把 pending 放回去）后再提交，覆盖可查（pending-replaced）", async () => {
 	const { agent, host, provider, audit } = await setup({ cancelled: 1 });
 	try {
-		provider.submit(host.ctx, { kind: "renew", done: DONE });
+		await provider.submit(host.ctx, { kind: "renew", done: DONE });
 		const firstBytes = Buffer.byteLength(provider.pending().brief, "utf8");
 		await host.emit("agent_settled", {});
 		await host.command(""); // 第一次换手被 session_before_switch 挡下 ⇒ rollback 把 pending 放回去
 		assert.ok(provider.pending(), "取消后 pending 必须回来（否则「马上重试」是空话）");
-		const retry = provider.submit(host.ctx, { kind: "renew", done: DONE, todo: TODO });
+		const retry = await provider.submit(host.ctx, { kind: "renew", done: DONE, todo: TODO });
 		assert.equal(retry.ok, true, "回滚也把去抖时钟还原了，所以重试不被 15 s 挡住");
 		const events = audit().filter((e) => e.reason === "pending-replaced");
 		assert.equal(events.length, 1);
@@ -179,7 +179,7 @@ test("重试路径：换手被取消（回滚把 pending 放回去）后再提�
 test("session_shutdown：清 pending 并摘掉全局 provider（不留给下一个实例/测试）", async () => {
 	const { agent, host, provider, audit } = await setup();
 	try {
-		provider.submit(host.ctx, { kind: "renew", done: DONE });
+		await provider.submit(host.ctx, { kind: "renew", done: DONE });
 		await host.emit("session_shutdown", {});
 		assert.equal(lookupHandoffProvider(), undefined);
 		assert.equal(audit().at(-1).reason, "session-shutdown");

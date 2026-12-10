@@ -54,6 +54,8 @@ export type HandoffCapability =
 	| {
 			available: true;
 			mode: string;
+			/** 谁在服务这次交棒：`tui`（本包换会话）/ `hub`（代管交接服务，实现方填）。 */
+			provider?: string;
 			minBriefChars: number;
 			maxBriefBytes: number;
 			/** 去抖还剩多久（毫秒）；0 = 现在就能交。 */

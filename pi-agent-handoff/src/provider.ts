@@ -23,6 +23,8 @@ import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf, submit as submitOf } from "./handoff-api.ts";
 import type { HandoffCapability, HandoffRefusalReason } from "./handoff-api.ts";
+import { hubCapability, hubManaged, hubSubmit, resolveHubEndpoint } from "./hub-provider.ts";
+import type { HubCapability, HubEndpoint } from "./hub-provider.ts";
 import type { LastHandoffStore } from "./last-handoff.ts";
 
 /** 全局注册键：`Symbol.for` 保证跨模块实例（同一进程里各方 import 路径不同也算同一个键）。 */
@@ -63,15 +65,26 @@ export type HandoffSubmitInput = {
 };
 
 export type HandoffSubmitResult =
-	| { ok: true; briefBytes: number; briefFile?: string; queued: true }
-	| { ok: false; reason: HandoffRefusalReason; message: string; briefFile?: string };
+	| { ok: true; briefBytes: number; briefFile?: string; queued: true; provider?: "tui" | "hub" }
+	/**
+	 * 拒收原因：本包判据用 `HandoffRefusalReason` 的词表；hub 路径会带上 hub 错误码映射后的值
+	 * （`old-busy`/`prompt-rejected`/`same-session`/`hub-unreachable`…），所以这里是宽 string ——
+	 * 调用方只把它写进审计与提示，不按字符串分支。
+	 */
+	| { ok: false; reason: string; message: string; briefFile?: string };
 
 export interface HandoffProvider {
 	version: 1;
-	/** 现在能不能交棒（不产生副作用）。 */
-	capability(ctx: HandoffCallerContext): HandoffCapability;
-	/** 直接交棒：校验 + 归档 + 去掉抖时钟 + 置 pending；本扩展在 `agent_settled` 派发。 */
-	submit(ctx: HandoffCallerContext, input: HandoffSubmitInput): HandoffSubmitResult;
+	/**
+	 * 现在能不能交棒（不产生副作用）。
+	 * 允许返回 Promise：hub provider 要 `GET /v1/handoff` 才知道能力；调用方一律 `await`（对同步值也成立）。
+	 */
+	capability(ctx: HandoffCallerContext): HandoffCapability | Promise<HandoffCapability>;
+	/**
+	 * 直接交棒：校验 + 归档 + 去掉抖时钟 + 置 pending（TUI）或 `POST /v1/handoff`（hub）。
+	 * hub 路径是原子的，没有 pending；旧会话由 hub abort（`stopOld:true`）。
+	 */
+	submit(ctx: HandoffCallerContext, input: HandoffSubmitInput): HandoffSubmitResult | Promise<HandoffSubmitResult>;
 	/** 供本扩展的命令通道（`/handoff-new` 的 replay 判定与回滚）。 */
 	pending(): PendingHandoff | undefined;
 	take(): PendingHandoff | undefined;
@@ -107,6 +120,11 @@ export interface ProviderDeps {
 	now?: () => number;
 	/** 注入 git 采集（测试）；不注入时两个 brief 合成函数用自己的默认实现。 */
 	factsExec?: FactsExec;
+	/** hub provider 的探测（测试可注入 env/fetch/TTL；生产走 process.env + 全局 fetch）。 */
+	env?: NodeJS.ProcessEnv;
+	fetchImpl?: Parameters<typeof hubCapability>[1];
+	/** hub 能力探测的缓存时长（默认 60 s；0 = 每次都问，测试用）。 */
+	hubProbeTtlMs?: number;
 }
 
 /** pending 悬挂兜底的默认窗口：`agent_settled` 没来（宿主 abort / 崩溃路径）时别把 pending 永远挂着。 */
@@ -167,6 +185,27 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 		(timer as unknown as { unref?: () => void }).unref?.();
 	};
 
+	const env = deps.env ?? process.env;
+	let hubCache: { at: number; endpoint: HubEndpoint; cap: HubCapability } | undefined;
+	const hubTtl = deps.hubProbeTtlMs ?? 60_000;
+
+	/**
+	 * hub provider 探活：只在「hub 代管 + 非 TUI」时才值得问（TUI 会话有自己的换会话路径）。
+	 * 结果缓存 `hubTtl`（默认 60 s）：settle 会反复调 `capability`，每次都发 HTTP 太吵。
+	 * 端点不存在/401/坏 JSON ⇒ `undefined`，调用方退回 `not-tui` 的明确失败。
+	 */
+	const hubReady = async (ctx: HandoffCallerContext): Promise<{ endpoint: HubEndpoint; cap: HubCapability } | undefined> => {
+		if (String(ctx.mode ?? "").trim() === "tui") return undefined;
+		if (!hubManaged(env)) return undefined;
+		if (hubCache && now() - hubCache.at < hubTtl) return hubCache;
+		const endpoint = resolveHubEndpoint(env);
+		if (!endpoint) return undefined;
+		const cap = await hubCapability(endpoint, deps.fetchImpl);
+		if (!cap) return undefined;
+		hubCache = { at: now(), endpoint, cap };
+		return hubCache;
+	};
+
 	const compose = (ctx: HandoffCallerContext, input: HandoffSubmitInput): string => {
 		if (input.brief && input.brief.trim()) return input.brief.trim();
 		const exec = deps.factsExec;
@@ -185,13 +224,29 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 	return {
 		version: 1,
 
-		capability(ctx) {
-			return capabilityOf(facts(ctx));
+		async capability(ctx): Promise<HandoffCapability> {
+			const cap = capabilityOf(facts(ctx));
+			if (cap.available) return cap;
+			// rpc 会话：hub 的代管交接服务可能还在（`GET /v1/handoff` 200 ⇒ 能力翻转）。
+			if (cap.reason !== "not-tui") return cap;
+			const hub = await hubReady(ctx);
+			if (!hub) return cap;
+			return {
+				available: true,
+				mode: hub.cap.mode ?? "rpc",
+				provider: hub.cap.provider ?? "hub",
+				minBriefChars: hub.cap.minBriefChars ?? facts(ctx).minBriefChars,
+				maxBriefBytes: hub.cap.maxBriefBytes ?? MAX_BRIEF_BYTES,
+				debounceRemainingMs: 0,
+			};
 		},
 
-		submit(ctx, input) {
+		async submit(ctx, input): Promise<HandoffSubmitResult> {
 			const brief = compose(ctx, input);
 			const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
+			const baseFacts = facts(ctx, input.usedThisRun);
+			// hub 代管 + rpc：能力来自 `GET /v1/handoff`，提交走 `POST /v1/handoff`（原子）。
+			const hub = await hubReady(ctx);
 			// 已挂着一份待派发的交棒时再提交：**允许覆盖**（上一份是不是刚被取消/失败后回滚放回来的，
 			// 这里分不清），但把「被替换」落一条审计 —— 旧实现里这条覆盖是静默的，事后查不出谁盖了谁。
 			if (pending) {
@@ -204,7 +259,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					briefBytes: Buffer.byteLength(pending.brief, "utf8"),
 				});
 			}
-			const result = submitOf(facts(ctx, input.usedThisRun), { brief });
+			// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再是否决），brief/去抖/同会话窗仍按本包口径先判。
+			const result = submitOf(hub ? { ...baseFacts, mode: "tui" } : baseFacts, { brief });
 			if (!result.ok) {
 				// 结构性不可用（子进程 / 非 TUI）：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。
 				const structural = result.reason === "child-process" || result.reason === "not-tui";
@@ -231,6 +287,29 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 			const debounceBefore = deps.store.snapshot(ctx.cwd);
 			// 去掉抖时钟：交接从这一刻开始（命令通道真正换手时会再盖一次，那次才是权威时刻）
 			deps.store.stamp(now(), sessionId, ctx.cwd);
+			if (hub) {
+				// 原子路径：建新会话 + 投 kickoff +（stopOld）abort 旧会话，全在 hub 侧完成，本进程没有 pending。
+				const posted = await hubSubmit(hub.endpoint, {
+					from: sessionId,
+					cwd: ctx.cwd,
+					brief: result.brief,
+					goal: input.goal,
+					kind: input.kind,
+					stopOld: true,
+				});
+				appendHandoffAudit(deps.stateDir, {
+					event: posted.ok ? "dispatch" : "refuse",
+					via: input.kind === "tool" ? "tool" : "auto",
+					cwd: ctx.cwd,
+					sessionId,
+					briefBytes: result.briefBytes,
+					...(posted.ok
+						? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe }
+						: { provider: "hub", reason: posted.reason, retryable: posted.retryable }),
+				});
+				if (!posted.ok) return { ok: false, reason: posted.reason, message: posted.message, briefFile };
+				return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true, provider: "hub" };
+			}
 			pending = { brief: result.brief, goal: input.goal, kind: input.kind, seq: ++seq, cwd: ctx.cwd, briefFile, debounceBefore };
 			arm(ctx.cwd);
 			appendHandoffAudit(deps.stateDir, {
