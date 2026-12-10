@@ -7,17 +7,20 @@
 
 import { notifyTag } from "pi-plugin-kit";
 export const HANDOFF_DEFAULT_AT = 35;
-export type HandoffMode = "off" | "remind" | "auto";
+export type HandoffMode = "off" | "remind" | "manual" | "auto";
 
 export function handoffThreshold(env: NodeJS.ProcessEnv = process.env): number {
 	const raw = Number(env.PI_AUTO_HANDOFF_AT ?? "");
 	return Number.isFinite(raw) && raw > 0 && raw < 100 ? raw : HANDOFF_DEFAULT_AT;
 }
 
-/** `remind`（默认，经 mailbox… 不，经 waker 给本会话递一句）/ `auto`（按仓内事实拼 brief 后派 `/handoff-new`）/ `off`。 */
+/**
+ * `remind`（默认：开关开着的会话递一句 wake，开关关着只 notify）/ `manual`（开关关着也递 wake，但不排 idle、不改开关）
+ * / `auto`（按仓内事实拼 brief 后派 `/handoff-new`）/ `off`。
+ */
 export function handoffMode(env: NodeJS.ProcessEnv = process.env): HandoffMode {
 	const raw = String(env.PI_AUTO_HANDOFF ?? "").trim().toLowerCase();
-	return raw === "off" || raw === "auto" || raw === "remind" ? (raw as HandoffMode) : "remind";
+	return raw === "off" || raw === "auto" || raw === "remind" || raw === "manual" ? (raw as HandoffMode) : "remind";
 }
 
 /** 百分比掉回「阈值 − 5」以下才重新武装（压缩后不该一直催交接）。 */

@@ -122,6 +122,8 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 		if (!now.keepAlive) {
 			// 手开会话：到线只提一句（不注入消息、不触发新一轮），同一条线只提醒一次
 			// 已经自己收工的不再提醒（off 之后 keepAlive=false，别在收工后弹一句「该交接了」）
+			// `PI_AUTO_HANDOFF=manual` 时这一句走 wake：默认的 notify 只上 UI，agent 永远看不到
+			//（2026-12-10 y700-elden：35.4% 只闪在 footer 上）。仍然不排 idle、不续轮、不改开关。
 			const out = evaluateHandoff(handoffInput(now, pct, false));
 			applyHandoffOutcome(rt, ctx, out, now.cwd);
 			if (out.hit?.hint === "notify") {
@@ -130,6 +132,9 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 				} catch {
 					/* print/json 模式没有 UI */
 				}
+			}
+			if (out.hit?.hint === "wake") {
+				rt.wake({ text: out.hit.text, cwd: now.cwd, kind: "handoff", deliverAs: "followUp" });
 			}
 			audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 			return;

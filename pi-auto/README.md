@@ -49,7 +49,7 @@ src/
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
-| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / rpc / print，含 hub / pi-web 拉起的全部会话）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒 |
+| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|manual\|auto\|off`，`manual` 连 off 会话也把这一句递进 agent（默认 `remind` 在 off 会话里只上 UI））；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / rpc / print，含 hub / pi-web 拉起的全部会话）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒 |
 | 开机简报（`PI_HUB_BOOT=1` 才有） | 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老启动方只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
 
 ## 开机简报（`units/boot`）的边界
@@ -150,7 +150,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖**所有**错误轻推的延迟（调试用）。未设置时走分类退避表，别写空串 |
 | `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：`auto` 仅 `auto_switch on` 的会话推 / `always` 人工会话也推 / `off` 一律不推 |
 | `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（`litellm.APIConnectionError`、断流、5xx/429）首推延迟；`0` = 立即推 |
-| `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式（`auto` 需要交接实现可用 —— 判据是 provider 的 `capability()`，本包不再探测命令表） |
+| `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式：`remind`（开关开着的会话递 wake；开关关着只 `ui.notify`，agent 看不到）/ `manual`（开关关着也递 wake，但不排 idle、不改开关）/ `auto`（需要交接实现可用 —— 判据是 provider 的 `capability()`，本包不再探测命令表）/ `off` |
 | `PI_AUTO_SETTLE_FALLBACK_MS` | `30000` | `aborted/error` settle 的兜底：到点若 `phase` 仍停在 `settle` 且 `keepAlive` 还开着 ⇒ `touch(idle-wait)` + `armIdle`（宿主只走 beforeSettle 时不至于零事件死住） |
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |

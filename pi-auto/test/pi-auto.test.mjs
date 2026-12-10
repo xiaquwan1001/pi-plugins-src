@@ -606,12 +606,48 @@ test("交接提醒判据：到线才响、提醒过升级、冷却静默、掉�
 	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffMode: "off" })).hit, undefined);
 });
 
-test("手开会话到线：只 notify 一次（不注入消息），已提示过就静默", () => {
+test("手开会话到线：默认只 notify 一次（不注入消息），已提示过就静默", () => {
 	const now = new Date();
 	const first = evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35 }));
 	assert.equal(first.hit.hint, "notify");
 	assert.equal(first.audit.kind, "handoff-notify");
 	assert.equal(evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35, handoffStage: 1 })).hit, undefined);
+});
+
+test("`PI_AUTO_HANDOFF=manual`：开关关着也把交接线递进本会话（wake），不 notify、不排 idle", () => {
+	// 2026-12-10 现场：35.4% 那条只上了 UI（`ctx.ui.notify`），agent 永远不知道该交接。
+	const now = new Date();
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "manual" }), "manual");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "MANUAL " }), "manual", "大小写/空白不该退化成默认提醒");
+	const base = { now, keepAlive: false, percent: 40, handoffThreshold: 35, handoffMode: "manual" };
+	const first = evaluateHandoff(reminderInput(base));
+	assert.equal(first.hit.hint, "wake", "manual 模式不再只写 UI");
+	assert.equal(first.audit.kind, "handoff-nudge");
+	assert.match(first.hit.text, /交接线/);
+	assert.equal(first.patch.handoffStage, 1);
+	// 同一条线只响一次（与 notify 支同一份 stage 账）
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffStage: 1 })).hit, undefined);
+	// 阴性对照：默认模式仍是 notify（这次改动不许顺带改变默认行为）
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffMode: "remind" })).hit.hint, "notify");
+});
+
+test("`manual` 模式在 off 会话里真的投递 wake，且会话仍是 off、不排 idle、不续轮", async () => {
+	const h = createHost({ on: false });
+	try {
+		process.env.PI_AUTO_HANDOFF = "manual";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))), "wake 通道：agent 真的收到这一句");
+		const msg = h.woken().find((m) => /交接线/.test(m.text));
+		assert.equal(msg.opts.deliverAs, "followUp");
+		const st = h.state();
+		assert.equal(st.keepAlive, false, "不改开关：交不交接仍由人/agent 自己定");
+		assert.ok(!st.idleDueAt, "off 会话不排 idle 轻推");
+	} finally {
+		h.cleanup();
+	}
 });
 
 test("到线提醒经 waker 投递（followUp），settle 后不续轮", async () => {

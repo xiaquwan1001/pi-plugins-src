@@ -175,18 +175,24 @@ export function evaluateHandoff(input: ReminderInput): ReminderOutcome {
 	const stage = handoffStage(pct, at, reminded);
 	if (stage === 0) return {};
 
-	// 手开会话（开关关着）：只在首次到线时提一句，不注入消息、不起新一轮
+	// 手开会话（开关关着）：默认只在首次到线时提一句，不注入消息、不起新一轮。
+	// `manual` 模式例外：默认那一条只有 UI 能看见，agent 永远不知道该交接（2026-12-10 现场：35.4% 提醒只上了 footer）——
+	// 这里改成递进本会话（wake，followUp），但仍然**不**排 idle、**不**改开关：交不交接还是人/agent 自己定。
 	if (!input.keepAlive) {
 		if (stage0 !== 0) return {};
+		const manual = input.handoffMode === "manual";
 		return {
 			patch: { handoffStage: 1, handoffReminders: 1 },
 			hit: {
 				id: "handoff",
-				hint: "notify",
-				text: handoffNotifyText(pct, at),
+				hint: manual ? "wake" : "notify",
+				text: manual ? handoffNudgeText(pct, at, 1) : handoffNotifyText(pct, at),
 				detail: { percent: pct, threshold: at, stage: 1 },
 			},
-			audit: { kind: "handoff-notify", detail: { percent: pct, threshold: at } },
+			audit: {
+				kind: manual ? "handoff-nudge" : "handoff-notify",
+				detail: { percent: pct, threshold: at, mode: input.handoffMode },
+			},
 		};
 	}
 

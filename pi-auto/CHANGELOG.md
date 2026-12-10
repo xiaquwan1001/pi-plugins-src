@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 3.1.2 — 2026-12-10
+
+**Added：`PI_AUTO_HANDOFF=manual` —— off 会话也把交接线递进 agent**
+
+- 现场：`~/y700-elden` 的 35.4% 交接线只走了 `ctx.ui.notify`（`settle.ts` 的 `!keepAlive` 支），
+  footer 上闪一句就没了，agent 从头到尾不知道该收口交接（audit：`handoff-notify percent=35.366`）。
+  默认 `remind` 的这个口径是对的（手开会话不该被插件塞话），但它让「人不在、agent 自己跑」的会话完全失聪。
+- 新模式 `PI_AUTO_HANDOFF=manual`：开关关着时这一句改走 `wake`（`followUp`），**不排 idle、不续轮、不改开关**
+  —— 交不交接仍由人/agent 自己定。默认值不变（`remind`），不设 env 的机器行为零变化。
+- 判据在 `policy/reminder.ts` 的 `!keepAlive` 支（同一份 stage 账：同一条线仍只响一次），投递在
+  `units/session/settle.ts`；`policy/handoff-policy.ts` 的 `handoffMode()` 认 `manual`（大小写/空白不退化）。
+- 用例 +2（76）：判据层（manual ⇒ `wake`，默认仍 `notify` 的阴性对照）、settle 层（off 会话真投递、
+  `keepAlive` 仍 false、不排 idle）；settle 支去掉即红。
+
 ## 3.1.1 — 2026-12-10
 
 **Fixed：超时保底杀进程组前先核对身份（pid 复用会误杀别人的进程组）**
