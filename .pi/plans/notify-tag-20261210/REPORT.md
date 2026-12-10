@@ -35,3 +35,13 @@
   `【pi:hub:<kind>】`。
 - **pi-subagents**（上游 `~/work/pi-subagents-7db673d4`）：子代理结果以 tool result 回到上下文，
   不是注入的 user message，不适用本标签。
+
+## 4. 收尾（同日续，CI 由红转绿）
+
+| 项 | 读数 / 处置 |
+|---|---|
+| CI `c704273..6d144ca`（notify tag 本体） | 红在**发布面洁净扫描** `block=14`（历史会话把内部 `plans` 路径、回环端口、`~/.cache/<私有目录>` 泄进 tarball）＋ kit 依赖钉旧版导致的 `TS7016`；两者都已在后续 commit 修掉 |
+| `cfecc9c` | 发布面全部就地改写（不加白名单）⇒ `prepublish-scan` block=0（advisory=74 与 CI 同量级）、`--self-test` 47/0 |
+| `8e61b9e` | 第 7 轮 gate 的 9 条判据钉的是**交接解耦已删除的实现**（`pendingTimer`/`pendingSeq`/`last-handoff.json` 读侧/`renew-handoff-done`）⇒ 反向重钉（`notgrep`：pi-auto 里不许再长回来；`hasgrep`：交棒委派给 provider），并把 6 个包的 pkgjson 基线同步到 kit 0.3.0（理由写进 `pkgjson-expected/README.md`） |
+| `2583af4` | 最后一条红是**我引入的假绿**：临时根加了 `/tmp` 后，`pi-file-write-guard/test/guard.test.ts` 的夹具在 CI 上正好落在 `/tmp` ⇒ 被豁免 ⇒ 断言拿不到 block。工作区移到包根 `.tmp-tests/`（`TMPDIR` 三态各跑一遍 73/73） |
+| 终态 | run `48469043916` **success 1m13s**（main `2583af4`）；四个本地门 `--lane all`/`gates`/`monorepo`/`prepublish` 全绿 |

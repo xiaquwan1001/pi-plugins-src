@@ -15,3 +15,9 @@
 **本机 SSOT 边界（2026-12-09 A3-04/05）**：根 `README.md`/`sessions.md`/`registry.tsv` 与 `.pi/memory`、`.pi/plans`、`archive/` 是**本机数据，只进私有仓** —— 公开面由 `scripts/export-public-snapshot.sh` 剔除（后两者）或重新生成（README）。
 所以**不要为了「脱敏」手改生成物**：`README.md`/`sessions.md` 由 `build.py` 按 registry 生成，手改会直接破坏 `build.py --check`（rc=1 漂移）与 SSOT；要改内容改 `registry.tsv` 再 `pi-plugins refresh`。
 同理，`docs/demo.png` 这类「渲染成像素的本机数据」由 `.pi/bin/demo-shots.sh` 在消毒环境（`HOME=/tmp/pi-demo-home` + 只装本包的 agentDir）重渲染，而不是 P 图。
+
+**坑（2026-12-10，CI 实测）**：`pi-file-write-guard` 的 `bash_mutation` 把 `$TMPDIR` + `/tmp` + `/var/tmp` 都当临时根
+（`src/bashgate.ts:defaultTmpDirs()`）⇒ **夹具别放 `/tmp`**：任何「在 /tmp 造既有文件再断言被拦」的用例在本机会绿
+（`TMPDIR=~/.cache/pi-tmp` 时 /tmp 不在根内）、在 CI 上必红（`TMPDIR` 未设 ⇒ 工作区就在 /tmp ⇒ 被豁免）。
+写这类用例一律 `mkdtempSync(join(<包根>, ".tmp-tests", …))` 并在 `after()` 清理（`pi-file-write-guard/test/guard.test.ts` 是范式）。
+同一条口径也适用于写「断言写入/拦截」类门禁的外部仓（hub 侧已采纳）。
