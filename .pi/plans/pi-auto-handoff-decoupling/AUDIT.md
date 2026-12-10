@@ -122,3 +122,18 @@ pi-auto 一行不用改。这也是「把实现搬走」的真正收益：**能�
   ② 请 hub 在 spawn env 注入 `PI_HUB_URL`（当前兜底读 `~/.config/pi-hub/listen.json`，一次性
   `serve --port N` 不写该文件，非 6768 实例会找不到端点 → 安静退回 not-tui）。
 - 2026-12-10：顺手修了 `pi-mailbox` 的 `-C` 同 cwd 多会话歧义（0.8.2，提交 `76126a3`，命中多会话 ⇒ exit 3）。
+
+- 2026-12-10（收口核查）：**§7 的两条「外部依赖」都已关闭**，并且这次核查抓到一个假绿。
+  - ① 生产 hub（pid 1833689，10:18 重启）已带路由：`GET /v1/handoff` 用主令牌 ⇒
+    `{"available":true,"provider":"hub","mode":"rpc","minBriefChars":40,"maxBriefBytes":32768}`（无令牌 401，不是 404）。
+  - ② `PI_HUB_URL` 注入已生效：hub spawn 的两个 pi 子进程 env 实测都有
+    `PI_HUB=1` / `PI_HUB_URL=http://127.0.0.1:6768` / 各自的窄令牌 `PI_HUB_TOKEN`；用 8071 的窄令牌跑
+    `hubCapability` ⇒ `{available:true, provider:"hub", mode:"rpc", …}`（`tokenSource=PI_HUB_TOKEN`）。
+  - **假绿**：`pi-agent-handoff` 的 `hubSubmit` 只读扁平 `{code,message}`，真 hub 回嵌套 `{error:{message,code}}`
+    ⇒ `from_not_found`/`brief_too_short`/`old_busy` 全退化成 `http-4xx`（精确 reason 与 `retryable` 都丢），
+    而假服务器夹具写的也是扁平形状，所以 5 条用例全绿。真 hub 负向实测（404 `from_not_found` / 400
+    `brief_too_short`）才暴露。
+  - 修：`hubSubmit` 两种信封都认（0.8.1）；夹具改真形状 + 补扁平兼容；新增 `test/hub-live.test.mjs`
+    （`PI_HUB_LIVE=1` 才跑，默认 SKIP，只做负向，不 spawn/abort 会话）。阴性控制：去掉修复 ⇒
+    `brief-too-short` 实测变 `http-400`，用例必红。
+  - 读数：`npm run validate` 114 用例（1 SKIP）/ `tsc` 绿；live 用例带真令牌 1/1 绿。

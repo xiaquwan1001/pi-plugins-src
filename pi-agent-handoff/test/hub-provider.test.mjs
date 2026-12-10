@@ -6,6 +6,8 @@
 //   3. 提交：201/200（dedupe）成功带 parentId/briefHash；错误码映射到本包词表，`old_busy` 可重试；
 //   4. provider 接线：`PI_HUB=1` + rpc 会话 ⇒ capability 翻转成 hub；submit 真的发 POST（stopOld 默认 true），
 //      审计里带 provider/toSessionId/briefHash。
+// 夹具的错误体一律用**真实 hub 的嵌套信封** `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）：
+// 早先夹具用扁平 `{code,message}`，客户端也只读扁平 ⇒ 词表映射在真 hub 上永远不生效（假绿，见 `hub-live` 实测）。
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -31,7 +33,7 @@ async function fakeHub(handler) {
 		req.on("end", () => {
 			const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 			seen.push({ method: req.method, url: req.url, headers: req.headers, body });
-			const out = handler(req, body) ?? { status: 404, body: { code: "not_found" } };
+			const out = handler(req, body) ?? { status: 404, body: { error: { code: "not_found" } } };
 			res.writeHead(out.status, { "content-type": "application/json" });
 			res.end(typeof out.body === "string" ? out.body : JSON.stringify(out.body));
 		});
@@ -86,14 +88,14 @@ test("能力探活：200 ⇒ available；404 / 401 / 坏 JSON / 连不上 ⇒ un
 		await good.close();
 	}
 
-	const old = await fakeHub(() => ({ status: 404, body: { code: "not_found" } }));
+	const old = await fakeHub(() => ({ status: 404, body: { error: { code: "not_found", message: "no route" } } }));
 	try {
 		assert.equal(await hubCapability({ url: old.url, token: "", tokenSource: "none" }), undefined, "老 hub 没有这个端点");
 	} finally {
 		await old.close();
 	}
 
-	const denied = await fakeHub(() => ({ status: 401, body: { code: "unauthorized" } }));
+	const denied = await fakeHub(() => ({ status: 401, body: { error: { code: "unauthorized", message: "token" } } }));
 	try {
 		assert.equal(await hubCapability({ url: denied.url, token: "bad", tokenSource: "PI_HUB_TOKEN" }), undefined);
 	} finally {
@@ -116,7 +118,7 @@ test("能力探活：200 ⇒ available；404 / 401 / 坏 JSON / 连不上 ⇒ un
 
 test("提交：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可重试；400 映射词表", async () => {
 	const created = await fakeHub((req, body) => {
-		if (req.method !== "POST" || req.url !== "/v1/handoff") return { status: 404, body: { code: "not_found" } };
+		if (req.method !== "POST" || req.url !== "/v1/handoff") return { status: 404, body: { error: { code: "not_found" } } };
 		return {
 			status: 201,
 			body: {
@@ -160,7 +162,8 @@ test("提交：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可
 		await replay.close();
 	}
 
-	const busy = await fakeHub(() => ({ status: 409, body: { code: "old_busy", message: "busy" } }));
+	// 真实 hub 的错误信封：`{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）
+	const busy = await fakeHub(() => ({ status: 409, body: { error: { code: "old_busy", message: "busy" } } }));
 	try {
 		const res = await hubSubmit({ url: busy.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
 		assert.equal(res.ok, false);
@@ -170,13 +173,22 @@ test("提交：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可
 		await busy.close();
 	}
 
-	const short = await fakeHub(() => ({ status: 400, body: { code: "brief_too_short", message: "too short" } }));
+	const short = await fakeHub(() => ({ status: 400, body: { error: { code: "brief_too_short", message: "too short" } } }));
 	try {
 		const res = await hubSubmit({ url: short.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
 		assert.equal(res.reason, "brief-too-short");
 		assert.equal(res.retryable, false);
 	} finally {
 		await short.close();
+	}
+
+	const legacy = await fakeHub(() => ({ status: 400, body: { code: "brief_too_short", message: "legacy flat" } }));
+	try {
+		const res = await hubSubmit({ url: legacy.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(res.reason, "brief-too-short", "早期契约的扁平错误体也要认（不静默退化成 http-400）");
+		assert.equal(res.message, "legacy flat");
+	} finally {
+		await legacy.close();
 	}
 
 	const broken = await fakeHub(() => ({ status: 500, body: {} }));
@@ -238,7 +250,7 @@ test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；sub
 });
 
 test("provider 接线：hub 端点不存在（老 hub/未 tag）⇒ capability 仍报 not-tui，submit 不假装成功", async () => {
-	const hub = await fakeHub(() => ({ status: 404, body: { code: "not_found" } }));
+	const hub = await fakeHub(() => ({ status: 404, body: { error: { code: "not_found" } } }));
 	const agent = makeAgentDir();
 	try {
 		process.env.PI_HUB = "1";

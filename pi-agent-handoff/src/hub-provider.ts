@@ -197,8 +197,11 @@ export async function hubSubmit(
 			stoppedOld: body.stoppedOld === true,
 		};
 	}
-	const code = typeof body.code === "string" ? body.code : `http-${res.status}`;
-	const message = typeof body.message === "string" ? body.message : `hub returned ${res.status}`;
+	// 真实 hub 的错误体是嵌套信封 `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）；
+	// 早期契约/测试夹具用过扁平 `{code,message}`，两种都认，否则错误码永远映射不到词表（只剩 `http-4xx`）。
+	const envelope = body.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : body;
+	const code = typeof envelope.code === "string" ? envelope.code : `http-${res.status}`;
+	const message = typeof envelope.message === "string" ? envelope.message : `hub returned ${res.status}`;
 	return {
 		ok: false,
 		reason: HUB_REASON[code] ?? code,

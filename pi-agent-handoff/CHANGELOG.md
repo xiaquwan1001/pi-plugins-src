@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.1 — 2026-12-10
+
+**Fixed：真 hub 的错误码映射从未生效（假绿）**
+
+- `hubSubmit` 只读扁平 `{code,message}`，而真 hub 统一回嵌套信封 `{error:{message,code}}`
+  （`pi-hub/src/server.mjs` 的错误出口）⇒ `old_busy`/`brief_too_short`/`from_not_found` 等**全部退化成
+  `http-4xx`**，调用方拿不到精确 reason（`retryable` 也判不出来）。现在两种信封都认（扁平只为早期契约保留）。
+- 假服务器夹具的错误体改成真 hub 的形状，并补一条扁平兼容用例——原来夹具与真机同错，一套用例全绿。
+- 新增 `test/hub-live.test.mjs`：对**真 hub** 钉「端点存在 + 窄令牌够用 + 负向错误词表映射」，
+  只在 `PI_HUB_LIVE=1` 时跑（默认诚实 SKIP；不做成功交接——那会 spawn 新会话并 abort 旧会话）。
+  阴性控制：去掉本修复 ⇒ `brief-too-short` 实测变 `http-400`，用例必红。
+
 ## 0.8.0 — 2026-12-10
 
 **Added：hub provider（`GET/POST /v1/handoff`）**
