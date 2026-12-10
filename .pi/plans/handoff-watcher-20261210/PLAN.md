@@ -18,6 +18,16 @@
      下一批**」。
 3. **因此最小切入 = P0（显式意图 marker + watcher 只认 marker）**，崩溃/断线替补做 P1，默认关。
 
+## 0.1 落地事实（2026-12-10 18:35 CST，P0 完成）
+
+| 项 | 读数 / 证据 |
+|---|---|
+| lane A hub 启动归属 | 根因 = 手起实例占 6768 + unit 丢 `StartLimitIntervalSec/Burst`（restart counter 1634）；改为 systemd 唯一持有者后 `ActiveState=active`、`NRestarts=0`、`/v1/health` version `0.25.5` |
+| lane B pi-auto | 3.1.3（`off` 带 `next/todo/human` → `state/auto/next/<sha8>.json`）；`npm test` 109 pass / 0 fail；tsc 0；npm 已发 |
+| lane C handoff-watch | 父会话自做（子代理首启 headers timeout、零产出）：`--selftest` 11/11；`--dry` 零写；真阳性 e2e hub `201` + kickoff 首条含 `【pi:auto:takeover】`；活 owner 守卫实测 `skip live-owner ownerPid=2576297` |
+| 武装 | `systemctl --user enable --now pi-handoff-watch.timer` 已执行，首跳 `status=0/SUCCESS`，`OnUnitActiveSec=90s` |
+| 验收门 | `bash gate.sh` → **PASS=11 FAIL=0 SKIP=0（exit 0）**；其中 S3 由 grep 改成 JSON 解析 + S3b 判据自证（原写法在 `"action": "handoff"` 带空格时永不命中 = 假绿） |
+
 ## 1. P0：显式意图（L0 定稿，2026-12-10；两条 lane 按 §1.1 契约并行）
 
 ### 1.1 冻结契约（两条 lane 都不得改名/改语义）
