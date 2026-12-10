@@ -180,7 +180,31 @@ export default function (pi: ExtensionAPI) {
 				return fail(`Brief is too large (> ${MAX_BRIEF_BYTES / 1024} KiB). Write the long part to a file and reference its path.`);
 			}
 			if (ctx.mode !== "tui") {
-				return fail(`session_handoff needs an interactive session (current mode=${ctx.mode}); session replacement is TUI-only.`);
+				// 拒收也要留痕、也要保住 brief：以前这条路径什么都不写，事后只能看到 `/handoff-new` 的 not-tui，
+				// 而模型写的那份 brief 就这么丢了（2026-12-10 早上 hub rpc 会话现场）。归档 + 一条 refuse 审计，
+				// 让「交不上」可查后续可人工接手。
+				const sessionId = ctx.sessionManager.getSessionId();
+				const briefFile = saveBriefTo(BRIEF_DIR, brief, {
+					sessionId,
+					sessionFile: ctx.sessionManager.getSessionFile(),
+					cwd: ctx.cwd,
+					goal,
+				});
+				appendHandoffAudit(STATE_DIR, {
+					via: "tool",
+					cwd: ctx.cwd,
+					sessionId,
+					replay: false,
+					event: "refuse",
+					reason: "not-tui",
+					briefBytes: Buffer.byteLength(brief, "utf8"),
+				});
+				return fail(
+					`session_handoff needs an interactive session (current mode=${ctx.mode}); session replacement is TUI-only, ` +
+						"so hub/pi-web (rpc) sessions cannot swap.\n" +
+						`The brief was archived at ${briefFile ?? "(archive failed)"} — hand off by writing it into the project ` +
+						"(e.g. `.pi/plans/HANDOFF-<date>.md`) and stopping with `auto_switch({action:\"off\"})`, then pick it up in a TUI session.",
+				);
 			}
 			if (usedThisRun) return fail("A handoff already happened in this run; refusing a second one (no session ping-pong).");
 			if (Date.now() - lastHandoff.clock(ctx.cwd) < DEBOUNCE_MS) {

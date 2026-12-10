@@ -11,6 +11,7 @@ import { agentDir, audit, formatLocal } from "../../kit/paths.ts";
 import { cancel, every, guard, once } from "../../kit/schedule.ts";
 import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
 import { mechanicalBrief } from "../../policy/handoff-brief.ts";
+import { handoffChannel, handoffChannelUnavailableText } from "../../policy/handoff-channel.ts";
 import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold } from "../../policy/handoff-policy.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
 import type { ReminderOutcome } from "../../policy/reminder.ts";
@@ -248,7 +249,10 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 		// 交接线：到线递一条提醒（提醒，不强制续轮）。判据/文案在 policy/reminder.ts，这里只凑事实、
 		// 选通道；`auto`（换会话）留在本文件：它要 beforeSettle 排 brief → afterSettled 派命令的两阶段状态。
 		const out = evaluateHandoff(handoffInput(cur, pct, true));
-		const auto = hMode === "auto" && rt.handoffCommandAvailable() && Boolean(out.hit);
+		// 到线 ≠ 能交棒：rpc/print 会话里 `/handoff-new` 只会以 reason=not-tui 拒收（hub 拉起的会话永远是 rpc）。
+		// 以前这里只查命令表，于是派一次、60 s 后 unconfirmed、再叫醒重试、再拒收 —— 两次白跑才发现通道根本不存在。
+		const channel = handoffChannel(ctx.mode);
+		const auto = hMode === "auto" && rt.handoffCommandAvailable() && channel.ok && Boolean(out.hit);
 		applyHandoffOutcome(rt, ctx, out, cur.cwd, out.hit ? { auto, round } : {});
 		if (out.hit) {
 			// hit 只在 percent 非 null 时出现（policy 保证），这里取同一份 detail 避免再猜
@@ -256,6 +260,21 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 			const stage = Number(out.hit.detail?.stage ?? 1);
 			rt.clearIdle();
 			rt.nudgeAttempts = 0;
+			if (!channel.ok) {
+				const skip = { reason: channel.reason, mode: channel.mode, percent: hitPct, threshold: hAt, stage, cwd: cur.cwd };
+				if (!rt.channelWarned) {
+					// 只说一次：让 agent 把 brief 写进项目并收工（它自己决定 off）；不派命令、不留 pending。
+					rt.channelWarned = true;
+					audit({ kind: "handoff-skip", ...skip });
+					rt.wake({ text: handoffChannelUnavailableText(channel.mode), cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
+					return;
+				}
+				// 已经提醒过一轮：不再刷同一条消息，只保证会话不静默停住。
+				audit({ kind: "handoff-skip", ...skip, repeat: true });
+				if (keepAliveNow(rt)) rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
+				else audit({ kind: "idle-skip", reason: "off-at-handoff-unavailable", cwd: cur.cwd });
+				return;
+			}
 			if (auto) {
 				// 直接自动化交接：brief 由插件按仓内事实拼，settle 后派 /handoff-new，不需要模型再跑一轮
 				const pending = rt.setPendingHandoff(ctx, {

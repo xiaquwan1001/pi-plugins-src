@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.1 — 2026-12-10
+
+**Fixed**
+
+- **非 TUI 拒收不再丢 brief、不再静默**：`session_handoff` 在 `ctx.mode !== "tui"`（hub / pi-web 的
+  `--mode rpc` 会话）时以前只回一句 `session_handoff needs an interactive session` —— 不归档 brief、
+  不落审计，事后 `audit.log` 里只有命令面的 `refuse reason=not-tui`，模型写的那份 brief 直接丢了
+  （2026-12-10 早上 PiliPlus-apk 现场）。现在先把 brief 归档进 `<agentDir>/state/agent-handoff/briefs/`，
+  落一条 `via:"tool"` 的 `refuse reason=not-tui`（带 `briefBytes`），再在错误文本里给出归档路径与
+  非 TUI 会话的收口路径（写进项目 `.pi/plans/HANDOFF-<date>.md` + `auto_switch off`，由 TUI 会话接手）。
+- 配套 `pi-auto` 2.2.3：两处派发点（显式交棒 / 到线自动交接）在非 TUI 模式下**不再派发**，
+  所以这里现在是最后一道兜底，而不是主路径。
+
+**用例**：rpc 模式下 brief 归档 1 份、审计 1 条（`refuse`/`not-tui`/`via:"tool"`）、错误文本含 `mode=rpc` 与归档路径。
+
 ## 0.5.0 — 2026-12-09
 
 **Changed**

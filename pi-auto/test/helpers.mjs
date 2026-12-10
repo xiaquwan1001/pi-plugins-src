@@ -59,6 +59,8 @@ export function createHost({
 	 * `ctx.sessionManager` 访问都抛（真实宿主抛的是致命错误、会杀进程）。用于证明定时器残留不会带崩进程。
 	 */
 	staleCtx = false,
+	/** 宿主运行模式（`ctx.mode`）：`tui` 以外（rpc/print/json）交棒通道不可用。 */
+	mode = "tui",
 } = {}) {
 	for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
 	const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "pi-auto-"));
@@ -95,7 +97,7 @@ export function createHost({
 	};
 	const rawCtx = {
 		cwd,
-		mode: "tui",
+		mode,
 		hasUI: true,
 		sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd, getSessionFile: () => join(dir, "s.jsonl") },
 		ui: { setStatus: (k, v) => (status[k] = v), notify: (text, level) => notifies.push({ text, level }) },

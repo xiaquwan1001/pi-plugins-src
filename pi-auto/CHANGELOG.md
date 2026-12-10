@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 2.2.3 — 2026-12-10
+
+**Fixed（P0 类：静默失败）**
+
+- **非 TUI 会话（rpc/print/json）里交棒不再「假成功」**：2026-12-10 早上 hub 拉起的 PiliPlus-apk 会话
+  （`pi --mode rpc`）里 `auto_switch({action:"handoff"})` 回「已接受 · 交棒给新会话」，settle 时
+  `/handoff-new` 以 `reason=not-tui` 拒收 ⇒ 会话原地空转、5 分钟后照常 idle 轻推，只能人工 `off`。
+  根因是两处派发点只查「`/handoff-new` 命令在不在」，没查宿主模式。
+  - 判据抽成 `src/policy/handoff-channel.ts`（`handoffChannel(ctx.mode)`），两处共用一份说辞；
+  - `switch.ts`（显式交棒）：rpc/print/json 下**当轮直接失败**，文案给出收口路径（brief 写进项目 +
+    `auto_switch off`，由 TUI 会话接手），并落审计 `renew-refused reason=not-tui mode=<mode>`；
+    不再置 pending、不动计时器/未投递唤醒；
+  - `settle.ts`（到线自动交接）：到线但通道不可用 ⇒ 审计 `handoff-skip reason=not-tui mode=<mode>`，
+    **只提醒一次**（叫醒 agent 写 brief 收工），之后再超线只落 `repeat:true` + `armIdle`，
+    不再走「派发 → 15 s `renew-handoff-unconfirmed` → 叫醒重试 → 再拒收」那两轮空跑。
+- 背景：`pi-hub` / pi-web 拉起的会话永远是 `pi --mode rpc`（`pi-hub/src/pi-args.mjs`），所以开机/自动化
+  会话目前**没有**交棒通道；这条链路要能自动交接，得由 hub 侧提供「建新会话 + 投 kickoff」的入口
+  （本包不做拉起会话，见 README 的边界段）。
+
+**用例**：rpc 下显式交棒同步失败（含 `renew-refused` 审计、不派命令、不动等待件、`auto_timer` 仍在）；
+rpc 下 `PI_AUTO_HANDOFF=auto` 到线只提醒一次、不派 `/handoff-new`、第二轮 `repeat:true` 且 idle 仍被排程。
+
 ## 2.2.2 — 2026-12-09
 
 **Changed**

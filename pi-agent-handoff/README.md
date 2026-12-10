@@ -155,6 +155,10 @@ patcher created, and it is gone).
 ## Security and limits
 
 - Session replacement only happens in interactive (TUI) sessions; print and RPC modes get a clear error.
+  The refusal is not silent and does not cost the brief: the tool archives it under
+  `state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui` audit line. This matters
+  because hub / pi-web sessions always run `pi --mode rpc`, so unattended sessions have no handoff channel
+  at all — `pi-auto` 2.2.3 refuses `auto_switch handoff` up front in those modes instead of dispatching.
 - Subagent child processes never register the tool: a child must never replace its parent's session.
 - Briefs are written to disk — treat `state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).

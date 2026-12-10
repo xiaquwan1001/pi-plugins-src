@@ -8,6 +8,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, statePath } from "../../kit/paths.ts";
+import { handoffChannel, handoffChannelUnavailableText } from "../../policy/handoff-channel.ts";
 import { renewBrief } from "../../policy/handoff-brief.ts";
 import type { AutoState } from "../../kit/state.ts";
 import type { SessionRuntime } from "./runtime.ts";
@@ -100,6 +101,13 @@ export function registerSwitch(rt: SessionRuntime): void {
 						"pi-auto：没装/没启用 pi-agent-handoff（当前会话里没有 `/handoff-new` 命令）⇒ 交棒发不出去。" +
 							'\n  装上后再试；只收工用 action="off"。',
 					);
+				}
+				// 命令在 ≠ 换得了手：rpc/print 会话里 `/handoff-new` 只会以 reason=not-tui 拒收。
+				// 早先这里只查命令表，于是返回「已接受」，settle 时才被拒 ⇒ 白等 15 s + 一次重试 + 一次轻推。
+				const channel = handoffChannel(ctx.mode);
+				if (!channel.ok) {
+					audit({ kind: "renew-refused", reason: channel.reason, mode: channel.mode, cwd: ctx.cwd });
+					return fail(handoffChannelUnavailableText(channel.mode));
 				}
 				const todo = String(p.todo ?? "").trim();
 				const human = String(p.human ?? "").trim();

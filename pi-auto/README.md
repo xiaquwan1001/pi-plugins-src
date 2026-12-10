@@ -44,11 +44,11 @@ src/
 
 | 工具 / 命令 | 作用 |
 |---|---|
-| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
+| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 写 brief 交棒给新会话（**非 TUI 模式当轮直接失败**并给收口路径，不静默排队：判据 `src/policy/handoff-channel.ts`，审计 `renew-refused reason=not-tui mode=<mode>`）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
-| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff` |
+| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff`。**通道判据**：只有 TUI 会话换得了会话，rpc/print/json（含 hub / pi-web 拉起的全部会话）到线只审计 `handoff-skip reason=not-tui` 并提醒一次「写 brief + `off`」，不派 `/handoff-new` |
 | 开机简报（`PI_HUB_BOOT=1` 才有） | 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老启动方只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
 
 ## 开机简报（`units/boot`）的边界
@@ -84,6 +84,22 @@ src/
 即：**`/reload` 与 `/new`（以及 resume / fork、交棒）之后会自动重排**，不需要人再敲一句。
 另外，`auto_switch on` 在空闲会话里本身就等于**立即接上**（`wake` kind=idle、`deliverAs=steer`，
 回合中则只置位）；工具返回文本会写明走的是哪一支，agent 不必猜「到底醒没醒」。
+
+## 交棒通道：只有 TUI 换得了会话
+
+`/handoff-new` 靠宿主 `ctx.newSession()` 换会话，pi 只在 `ctx.mode === "tui"` 给这条路；rpc / print / json
+一律 `reason=not-tui` 拒收。**`pi-hub` / pi-web 拉起的会话永远是 `pi --mode rpc`**（会话清单由启动方配），
+所以开机与手机触发的自动化会话目前没有交棒通道 —— 别再去抖/同会话窗/ brief 上找原因。
+
+本包的做法（判据在 `src/policy/handoff-channel.ts`，两处派发点共用）：
+
+| 入口 | 非 TUI 时 |
+|---|---|
+| `auto_switch({action:"handoff"})` | **当轮就失败**（`isError`）：说明 mode、给出「brief 写进项目 + `off`」的路径，落 `renew-refused reason=not-tui`；不置 pending、不动计时器/未投递唤醒 |
+| 到线自动交接（`PI_AUTO_HANDOFF=auto`） | 不派命令：落 `handoff-skip reason=not-tui`，**只提醒一次**（叫醒 agent 写 brief 收工），之后再超线只落 `repeat:true` + `armIdle`（不把会话停成静默死状态） |
+
+要让自动化会话真的能自动交接，得由**启动方**（hub）提供「按 brief 建新会话 + 投 kickoff」的入口：
+本包只驱动它所在的那个会话，不拉起会话（见上面边界）。
 
 ## 交棒确认：`last-handoff.json`（跨进程那一半）
 

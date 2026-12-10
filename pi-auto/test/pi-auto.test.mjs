@@ -622,6 +622,53 @@ test("PI_AUTO_HANDOFF=auto：按仓内事实拼 brief 并在 settle 后派 /hand
 	}
 });
 
+test("rpc 会话里的显式交棒 ⇒ 当场拒收（not-tui），不写 pending、不清等待件", async () => {
+	// 现场：2026-12-10 早上 hub（pi --mode rpc）会话里 auto_switch handoff 返回「已接受」，settle 时
+	// /handoff-new 以 reason=not-tui 拒收 ⇒ 两次白跑 + 一次重试 + 一次 idle 轻推才收工。
+	const h = createHost({ mode: "rpc" });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B" });
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /rpc/);
+		assert.match(r.content[0].text, /not-tui/);
+		assert.match(r.content[0].text, /action:"off"/, "必须给出现在该怎么收口");
+		assert.match(h.audit(), /"kind":"renew-refused","reason":"not-tui","mode":"rpc"/);
+		await h.settled(false);
+		assert.equal(h.sent.length, 0, "没写 pending ⇒ settle 不会派 /handoff-new");
+		assert.equal(readTimers().length, 1, "拒收不动等待件");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("auto 模式到线但会话是 rpc ⇒ 不派命令，只提醒一次（repeat 审计），不重复刷", async () => {
+	const h = createHost({ mode: "rpc" });
+	try {
+		process.env.PI_AUTO_HANDOFF = "auto";
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "0"; // 冷却窗关掉，才测得到「第二轮」那一支
+		await h.boot();
+		h.setPercent(30);
+		await h.settle("completed");
+		await h.settled(false);
+		assert.equal(h.sent.filter((m) => m.text.startsWith("/handoff-new")).length, 0, "通道不可用就别派");
+		assert.ok(await waitFor(() => h.woken().some((m) => /交棒发不出去/.test(m.text))), "要告诉 agent 写 brief 收工");
+		assert.match(h.audit(), /"kind":"handoff-skip","reason":"not-tui","mode":"rpc"/);
+		const first = h.woken().filter((m) => /交棒发不出去/.test(m.text)).length;
+		assert.equal(first, 1);
+		// 第二轮到线：不重复叫醒，只排 idle（keepAlive 仍为 true）
+		await h.settle("completed");
+		await h.settled(false);
+		assert.equal(h.woken().filter((m) => /交棒发不出去/.test(m.text)).length, first, "同一会话只刷一次");
+		assert.match(h.audit(), /"repeat":true/);
+		assert.ok(h.state().idleDueAt, "通道不可用不能把会话停成静默死状态");
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("auto 模式缺 /handoff-new ⇒ 只提醒，不派命令", async () => {
 	const h = createHost({ handoffCommand: false });
 	try {
