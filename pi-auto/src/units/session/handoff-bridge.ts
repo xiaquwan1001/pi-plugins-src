@@ -44,11 +44,12 @@ export interface HandoffSubmitLike {
 /** provider 的最小面（见 `pi-agent-handoff/src/provider.ts`）。 */
 export interface HandoffProviderLike {
 	version: number;
-	capability(ctx: ExtensionContext): HandoffCapabilityLike;
+	/** 允许返回 Promise（hub provider 要发 `GET /v1/handoff`）；本包一律 await，对同步值也成立。 */
+	capability(ctx: ExtensionContext): HandoffCapabilityLike | Promise<HandoffCapabilityLike>;
 	submit(
 		ctx: ExtensionContext,
 		input: { kind: "renew" | "auto"; done?: string; todo?: string; human?: string; percent?: number; threshold?: number },
-	): HandoffSubmitLike;
+	): HandoffSubmitLike | Promise<HandoffSubmitLike>;
 }
 
 export function handoffProvider(): HandoffProviderLike | undefined {
@@ -57,7 +58,7 @@ export function handoffProvider(): HandoffProviderLike | undefined {
 }
 
 /** 能力查询：没有 provider 时如实报「没有交接实现」，不猜、不退回命令表探测。 */
-export function handoffCapability(ctx: ExtensionContext): HandoffCapabilityLike {
+export async function handoffCapability(ctx: ExtensionContext): Promise<HandoffCapabilityLike> {
 	const provider = handoffProvider();
 	if (!provider) {
 		return {
@@ -68,7 +69,7 @@ export function handoffCapability(ctx: ExtensionContext): HandoffCapabilityLike 
 		};
 	}
 	try {
-		return provider.capability(ctx);
+		return await provider.capability(ctx);
 	} catch (error) {
 		audit({ kind: "handoff-capability-error", cwd: ctx.cwd, error: String(error) });
 		return { available: false, mode: ctx.mode, reason: "error", message: String(error) };
@@ -79,10 +80,10 @@ export function handoffCapability(ctx: ExtensionContext): HandoffCapabilityLike 
  * 提交一次交棒。成败、brief 归档、pending 与换手确认都在 provider 里；这里只落一条 pi-auto 侧的审计
  * （`handoff-submitted` / `handoff-refused`），方便回答「pi-auto 什么时候要求的、对方怎么答的」。
  */
-export function handoffSubmit(
+export async function handoffSubmit(
 	ctx: ExtensionContext,
 	input: { kind: "renew" | "auto"; done?: string; todo?: string; human?: string; percent?: number; threshold?: number },
-): HandoffSubmitLike {
+): Promise<HandoffSubmitLike> {
 	const provider = handoffProvider();
 	if (!provider) {
 		const missing = { ok: false, reason: "no-provider", message: "pi-agent-handoff 没有加载（当前会话里没有交接服务）" };
@@ -90,7 +91,7 @@ export function handoffSubmit(
 		return missing;
 	}
 	try {
-		const result = provider.submit(ctx, input);
+		const result = await provider.submit(ctx, input);
 		if (result.ok) audit({ kind: "handoff-submitted", cwd: ctx.cwd, kindWanted: input.kind, briefBytes: result.briefBytes ?? null });
 		else audit({ kind: "handoff-refused", cwd: ctx.cwd, kindWanted: input.kind, reason: result.reason ?? null });
 		return result;

@@ -98,7 +98,7 @@ export function registerSwitch(rt: SessionRuntime): void {
 				}
 				// 能力与原因由交接实现给（`handoff-bridge` → provider）：没装/非 TUI/去抖/同会话窗都如实报。
 				// 早先这里只查命令表，于是 rpc 会话里返回「已接受」、settle 时才被拒 ⇒ 白等 15 s + 一次重试。
-				const capability = handoffCapability(ctx);
+				const capability = await handoffCapability(ctx);
 				if (!capability.available) {
 					audit({ kind: "renew-refused", reason: capability.reason ?? "unknown", mode: capability.mode ?? ctx.mode, cwd: ctx.cwd });
 					return fail(handoffUnavailableText(capability));
@@ -107,7 +107,7 @@ export function registerSwitch(rt: SessionRuntime): void {
 				const human = String(p.human ?? "").trim();
 				const now = rt.touch(ctx);
 				// brief 合成、归档、去抖时钟与 pending 都在实现方；这里只传三段事实。
-				const submitted = handoffSubmit(ctx, { kind: "renew", done, todo, human });
+				const submitted = await handoffSubmit(ctx, { kind: "renew", done, todo, human });
 				if (!submitted.ok) {
 					audit({ kind: "renew-refused", reason: submitted.reason ?? "unknown", cwd: now.cwd });
 					return fail(

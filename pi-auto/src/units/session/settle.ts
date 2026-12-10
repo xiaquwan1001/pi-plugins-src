@@ -149,7 +149,7 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 		// 选通道；`auto`（换会话）留在本文件：它要 beforeSettle 排 brief → afterSettled 派命令的两阶段状态。
 		const out = evaluateHandoff(handoffInput(cur, pct, true));
 		// 到线 ≠ 能交棒：能力与原因由交接实现（`handoff-bridge` → provider）给，本文件不再自己猜命令表/模式。
-		const capability = handoffCapability(ctx);
+		const capability = await handoffCapability(ctx);
 		const auto = hMode === "auto" && capability.available && Boolean(out.hit);
 		applyHandoffOutcome(rt, ctx, out, cur.cwd, out.hit ? { auto, round } : {});
 		if (out.hit) {
@@ -174,7 +174,7 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 			}
 			if (auto) {
 				// 直接自动化交接：brief 合成/归档/pending/派发全在交接包里，这里只要一句「收下了没」。
-				const submitted = handoffSubmit(ctx, { kind: "auto", percent: hitPct, threshold: hAt });
+				const submitted = await handoffSubmit(ctx, { kind: "auto", percent: hitPct, threshold: hAt });
 				audit({
 					kind: "handoff-auto-submitted",
 					ok: submitted.ok,
