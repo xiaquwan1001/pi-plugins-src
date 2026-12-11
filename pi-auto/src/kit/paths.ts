@@ -8,17 +8,17 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
 	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
+	expandHome,
 	inChildProcess,
 	localDate,
 	pidAlive,
 	procStart,
 	readJson as readJsonLeaf,
-	rotateLog,
+	rotateLogUnique,
 	shellQuote,
 	writeJsonAtomic as writeJsonAtomicLeaf,
 } from "pi-plugin-kit";
@@ -122,10 +122,12 @@ export function audit(fields: Record<string, unknown>): void {
 	try {
 		fs.mkdirSync(autoRoot(), { recursive: true });
 		const file = path.join(autoRoot(), "audit.log");
-		// 超 2 MiB 先 rename 成 `.1` 再追加（轮转口径在 kit 里，与其它插件同一实现）。
-		rotateLog(file, AUDIT_MAX_BYTES);
-		// `agentDir()` 与家目录同口径（`HOME` 优先，没设回 `os.homedir()`）—— 与 kit 的 `agentDir()` 一致。
-		const home = process.env.HOME?.trim() || os.homedir();
+		// 超 2 MiB 先 rename 到带 pid 的唯一名再追加。这份 `audit.log` 是**所有会话共用**的旁路：
+		// 单代 `.1` 会让两个会话的轮转互相覆盖（= 2026-12-07 mailbox 修过的同一事故形态），
+		// 所以用 `rotateLogUnique`（唯一名 + 清旧 `.1` + 按保留期 prune），与 `pi-mailbox/src/log.mjs` 同口径。
+		rotateLogUnique(file, AUDIT_MAX_BYTES);
+		// 家目录口径也在 kit（`HOME` trim 后优先，没设就退回系统家目录）：本包不再自己读 HOME / homedir。
+		const home = expandHome("~") as string;
 		const redacted = tildeHome(fields, home) as Record<string, unknown>;
 		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...redacted })}\n`);
 	} catch {

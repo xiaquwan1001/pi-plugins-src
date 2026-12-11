@@ -1276,14 +1276,21 @@ test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，
 	}
 });
 
-test("audit.log 超 2 MiB 就轮转成 audit.log.1（与 mailbox 同式，不互相依赖）", () => {
+test("audit.log 超 2 MiB 就轮转成 audit.log.<pid>（唯一名：多会话同写不互相覆盖）", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-auto-audit-"));
 	process.env.PI_AUTO_AGENT_STATE = dir;
 	try {
+		// 这份 `audit.log` 是**所有会话共用**的旁路：现场里既有旧覆盖式轮转留下的 `.1`，也有别的会话
+		// 刚轮转出的 `.<otherpid>`。改成唯一名之后只动自己那一代 —— 单代 `.1` 会把它整个覆盖掉。
+		writeFileSync(join(dir, "audit.log.1"), "left over from the old covering rotation");
+		const foreign = join(dir, `audit.log.${process.pid + 1}`);
+		writeFileSync(foreign, "another live session's generation");
 		writeFileSync(join(dir, "audit.log"), "x".repeat(2 * 1024 * 1024 + 1));
 		audit({ kind: "rotate-probe" });
-		const rotated = join(dir, "audit.log.1");
-		assert.ok(existsSync(rotated), "旧内容应被 rename 成 .1");
+		const rotated = join(dir, `audit.log.${process.pid}`);
+		assert.ok(existsSync(rotated), "旧内容应被 rename 成带 pid 的唯一名（不再是 .1）");
+		assert.equal(existsSync(join(dir, "audit.log.1")), false, "旧覆盖式的 .1 是残留，顺手清掉");
+		assert.equal(existsSync(foreign), true, "别人新鲜的 .<otherpid> 必须还在（被覆盖丢掉的正是这一半证据）");
 		assert.equal(statSync(rotated).size, 2 * 1024 * 1024 + 1);
 		const fresh = readFileSync(join(dir, "audit.log"), "utf8");
 		assert.match(fresh, /rotate-probe/);

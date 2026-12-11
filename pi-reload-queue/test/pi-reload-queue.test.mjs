@@ -1,9 +1,9 @@
 // 装配层门禁：把扩展装到一份假 pi API 上，验证命令 / 快捷键 / 工具 / settled 的实际行为。
 // 不连真 pi（真进程的注册可见性在 docs/verification.md 里用 RPC 验）。
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import registerReloadQueue from "../extensions/pi-reload-queue.ts";
@@ -241,6 +241,25 @@ test("丢弃排期不再静默：notify(warning) + 审计 kind=pending-dropped�
 	assert.equal(lines.at(-1).kind, "pending-dropped", "审计里 kind 是固定字符串");
 	assert.equal(lines.at(-1).event, "session_start");
 	assert.equal(lines.at(-1).reason, "reload");
+});
+
+test("审计轮转用唯一名：旧 .1 被清，别的 pi 进程刚轮转出的 .<pid> 不被覆盖", async () => {
+	// `<agent dir>/state/reload-queue/` 是所有会话共用的：单代 `.1` 轮转会让后一个进程把前一个刚搬出的
+	// `.1` 直接覆盖（审计丢掉一半）。这里预置现场，验证轮转只动自己那一代。
+	const dir = dirname(auditPath());
+	mkdirSync(dir, { recursive: true });
+	const foreign = `${auditPath()}.${process.pid + 1}`;
+	writeFileSync(foreign, "another pi process's generation");
+	writeFileSync(`${auditPath()}.1`, "left over from the old covering rotation");
+	writeFileSync(auditPath(), "x".repeat(2 * 1024 * 1024 + 1));
+
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	await host.emit("session_start", { type: "session_start", reason: "reload" }, { idle: true });
+
+	assert.equal(existsSync(`${auditPath()}.${process.pid}`), true, "超阈值的那一代轮转成带 pid 的唯一名");
+	assert.equal(existsSync(`${auditPath()}.1`), false, "旧覆盖式的 .1 是残留，顺手清掉");
+	assert.equal(existsSync(foreign), true, "别的进程新鲜的 .<otherpid> 仍在：唯一名轮转谁都不覆盖谁");
 });
 
 test("快捷键经命令管道委托：派发 /reload-later 而不是自己 reload", async () => {

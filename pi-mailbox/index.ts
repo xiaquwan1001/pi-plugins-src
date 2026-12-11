@@ -40,7 +40,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { procStart } from "pi-plugin-kit";
+import { bootMarker, procStart } from "pi-plugin-kit";
 
 import { buildUserContent } from "./src/attachments.ts";
 import { CONTRACT_VERSION, readPresence, selfCheckMailbox, writePresenceFile } from "./src/contract.mjs";
@@ -229,6 +229,10 @@ function writePresence(pi: ExtensionAPI): void {
 	try {
 		ensureDirs();
 		const cwd = ctx.sessionManager.getCwd() || ctx.cwd;
+		// 自动化托管的判据（`boot` / `bootSession`）**口径在 kit**：`bootMarker()` 认五个 `BOOT_ENV` 名字，
+		// `PI_HUB_BOOT` 只认字面量 `"1"`，其余四个 trim 后非空即真；空串/空白串当没写（否则会写出
+		// 「`boot:false` 却有 bootSession」的自相矛盾记录）。这里不自己拼名字，也不自己判真假。
+		const marker = bootMarker(process.env);
 		/** @type {Record<string, unknown>} */
 		const payload: Record<string, unknown> = {
 			pid: process.pid,
@@ -239,15 +243,9 @@ function writePresence(pi: ExtensionAPI): void {
 			cwd,
 			name: pi.getSessionName() ?? null,
 			mode: ctx.mode,
-			// 自动化托管会话的判据：`PI_HUB_BOOT=1`（hub 开机拉起子进程的标记）+ 三个历史读侧兼容名
-			boot: Boolean(
-				process.env.PI_BOOT_SESSION_ID ||
-					process.env.PI_GUARD_DIR ||
-					process.env.PI_RUN_DIR ||
-					process.env.PI_HUB_BOOT === "1",
-			),
-			// `bootSession` 是「这个会话叫什么」：显式 id 优先；只有 hub 开关位时用固定名 `hub-boot`（不认识就给 null）
-			bootSession: process.env.PI_BOOT_SESSION_ID ?? (process.env.PI_HUB_BOOT === "1" ? "hub-boot" : null),
+			// `boot` 是「要不要跳过它」，`bootSession` 是「它叫什么」：两个都由 kit 的 `bootMarker()` 一次给出
+			boot: marker.boot,
+			bootSession: marker.bootSession,
 			tmux: Boolean(process.env.TMUX),
 			busy: !ctx.isIdle(),
 			delivered: state.delivered,

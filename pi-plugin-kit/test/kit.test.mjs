@@ -1,7 +1,7 @@
 // pi-plugin-kit 自测：每个导出一个正例 + 一个失败口径（不抛）。零宿主、零状态，只在临时目录里动盘。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 
@@ -10,6 +10,7 @@ import {
 	agentDir,
 	bootMarker,
 	deliverAsOf,
+	expandHome,
 	inChildProcess,
 	localDate,
 	once,
@@ -17,6 +18,7 @@ import {
 	procStart,
 	readJson,
 	rotateLog,
+	rotateLogUnique,
 	sessionIdentity,
 	shellQuote,
 	writeJsonAtomic,
@@ -116,6 +118,94 @@ test("rotateLog：阈值可调，文件不存在不抛", () => {
 	writeFileSync(file, "y".repeat(20));
 	assert.equal(rotateLog(file, 10), true);
 	assert.equal(rotateLog(join(dir, "missing.log"), 10), false);
+});
+
+// ---------------------------------------------------------------- 多进程同写的唯一名轮转
+test("rotateLogUnique：未超阈值 ⇒ false 且文件在；超阈值 ⇒ true 且只剩 .<pid>（不再产出 .1）", () => {
+	const file = join(dir, "unique", "audit.log");
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, "small");
+	assert.equal(rotateLogUnique(file, 1024), false, "没超阈值就不是轮转");
+	assert.equal(readFileSync(file, "utf8"), "small", "没轮转就不能动文件");
+	assert.equal(existsSync(`${file}.${process.pid}`), false);
+
+	writeFileSync(file, "y".repeat(50));
+	assert.equal(rotateLogUnique(file, 10), true);
+	assert.equal(existsSync(file), false, "原文件已被搬走（下一次 append 自己重建）");
+	assert.equal(readFileSync(`${file}.${process.pid}`, "utf8").length, 50, "搬的是整份，不截断");
+	assert.equal(existsSync(`${file}.1`), false, "阴性控制：唯一名轮转不该再产出覆盖式的 .1");
+});
+
+test("rotateLogUnique：顺手清掉旧覆盖式的 .1，但别人的 .<otherpid> 一点不动", () => {
+	// 事故形态：A 轮转出 .1，B 的下一次 rename 直接覆盖它。改了唯一名之后，任何进程都只碰自己那份。
+	const file = join(dir, "mixed", "audit.log");
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(`${file}.1`, "left over from the old covering rotation");
+	const foreign = `${file}.${process.pid + 1}`;
+	writeFileSync(foreign, "another live session's generation");
+	writeFileSync(file, "z".repeat(40));
+
+	assert.equal(rotateLogUnique(file, 10), true);
+	assert.equal(existsSync(`${file}.1`), false, "旧 .1 是覆盖式的残留，清掉（不再有人读它）");
+	assert.equal(existsSync(foreign), true, "别人新鲜的 .<otherpid> 必须还在：那正是被覆盖丢掉的那一半证据");
+	assert.equal(readFileSync(foreign, "utf8"), "another live session's generation");
+});
+
+test("rotateLogUnique：超保留期的 .<pid> 被清，新鲜的不动（now 注入，保留期可判）", () => {
+	const file = join(dir, "prune", "audit.log");
+	mkdirSync(dirname(file), { recursive: true });
+	const now = Date.now(); // 注入点：函数自己不去读时钟，保留期完全由 now 与 mtime 比出来
+	const week = 7 * 86_400_000;
+	const stale = `${file}.424242`;
+	const fresh = `${file}.424243`;
+	writeFileSync(stale, "old generation");
+	writeFileSync(fresh, "recent generation");
+	utimesSync(stale, (now - week - 60_000) / 1000, (now - week - 60_000) / 1000);
+	utimesSync(fresh, (now - 60_000) / 1000, (now - 60_000) / 1000);
+	writeFileSync(file, "w".repeat(40));
+
+	assert.equal(rotateLogUnique(file, 10, undefined, now), true);
+	assert.equal(existsSync(stale), false, "超过 7 天保留期（默认 keepMs）的历史要清掉，否则无界长");
+	assert.equal(existsSync(fresh), true, "保留期内的历史要留着追现场");
+	assert.equal(existsSync(`${file}.${process.pid}`), true, "刚轮转出的那一代当然在");
+});
+
+test("rotateLogUnique：keepMs 可调（0 = 轮转后立刻清掉自己上一代）", () => {
+	const file = join(dir, "keep0", "audit.log");
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, "k".repeat(40));
+	// keepMs=0 ⇒ 连刚搬出去的那一代都算过期（不留历史）；now 往后抬 1s，避开 mtime 的亚毫秒精度。
+	assert.equal(rotateLogUnique(file, 10, 0, Date.now() + 1000), true);
+	assert.equal(existsSync(`${file}.${process.pid}`), false);
+});
+
+test("rotateLogUnique：文件不存在 / rename 搬不动 ⇒ false 不抛", () => {
+	assert.equal(rotateLogUnique(join(dir, "nope", "audit.log"), 10), false, "文件还不存在");
+
+	// rename 失败的真实现场：目标唯一名已被一个非空目录占住（搬不动），原文件必须原地不动。
+	const file = join(dir, "blocked", "audit.log");
+	mkdirSync(dirname(file), { recursive: true });
+	mkdirSync(`${file}.${process.pid}`, { recursive: true });
+	writeFileSync(join(`${file}.${process.pid}`, "x"), "x");
+	writeFileSync(file, "b".repeat(40));
+	assert.equal(rotateLogUnique(file, 10), false, "rename 失败 = 这次没轮转（别的进程刚动过）");
+	assert.equal(readFileSync(file, "utf8").length, 40, "失败路径不能把原文件丢了");
+});
+
+// ---------------------------------------------------------------- 家目录展开
+test("expandHome：`~` / `~/x` 展开，`~user/x` 与空值原样", () => {
+	assert.equal(expandHome("~", { HOME: "/home/u" }), "/home/u");
+	assert.equal(expandHome("~/x/y", { HOME: "/home/u" }), "/home/u/x/y");
+	assert.equal(expandHome("~", { HOME: "  /home/u  " }), "/home/u", "HOME 带空白先 trim（与 agentDir 同口径）");
+	assert.equal(expandHome("~", {}), homedir(), "HOME 没写 ⇒ os.homedir()");
+	assert.equal(expandHome("~", { HOME: "   " }), homedir(), "空白 HOME 当没写");
+	assert.equal(expandHome("~root/x", { HOME: "/home/u" }), "~root/x", "别的用户的家目录本机不知道 ⇒ 原样");
+	assert.equal(expandHome("x/~/y", { HOME: "/home/u" }), "x/~/y", "只展开开头那个 ~");
+	assert.equal(expandHome("/abs/x", { HOME: "/home/u" }), "/abs/x");
+	assert.equal(expandHome("", { HOME: "/home/u" }), "", "空串原样（调用方自己判空）");
+	assert.equal(expandHome(undefined), undefined, "没写就是没写，不编兜底");
+	assert.equal(expandHome(null), null);
+	assert.equal(expandHome(42), 42);
 });
 
 test("procStart / pidAlive：本进程可判活，非法输入与死 pid 为假", () => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.3 — 2026-12-11
+
+- 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；避免 npm 树里两份 kit 并存）。
+
 ## 0.8.2 — 2026-12-11
 
 - 内容与 0.8.1 **完全相同**（`pi-package` keyword + `skills/wechat-gateway`）：`0.8.1` 发出来时 npm 回了

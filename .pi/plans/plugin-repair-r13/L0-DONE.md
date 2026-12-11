@@ -1,0 +1,35 @@
+# L0 收口记录（r13）
+
+日期 2026-12-11 · 基线 `f082bb4` · 单提交（本文件随提交入库）
+
+## 读数（提交前实测）
+
+| 门 | 读数 |
+|---|---|
+| `.pi/plans/plugin-repair-r13/gate.sh` | `SUMMARY pass=12 skip=0 fail=0`（A1/A2/A3 静态 + 9 条逐包自测） |
+| `bash tools/verify.sh --tests` | `pass=6 skip=0 fail=0 mode=full`（contract 28 / release-face 17 / prepublish block=0 / registration rows=76 / typecheck / release-face --tests 13 包） |
+| 逐包用例 | kit 35→41 · mailbox 119→124 · reload-queue 18→19 · pi-auto 140 · handoff 122(+1 skip) |
+| 注册面 selftest | `negative control ok`（基线/删行/多 tool/变量展不开/可解析/非裸标识符/台账缺失 七条） |
+
+## L0 在 reviewer 之后做的改动（审的是 worker 产物，这部分由 L0 自证）
+
+1. 消费方 CHANGELOG ×6（pi-auto 3.2.1 / reload-queue 0.1.5 / handoff 0.10.1 / file-write-guard 0.4.2 /
+   session-integrity 0.5.5 / wechat-gateway 0.8.3）；mailbox 的 `## Unreleased` 段保留（0.10.1 发布时挪）。
+2. 7 个消费方 repin `pi-plugin-kit: 0.5.0`（reviewer P2-5：只 repin 4 个会留下两份 kit），各抬 patch。
+3. `package-lock.json` 一次 `npm install`：`git diff --stat` = 24/15 行，只含版本与 pin。
+4. `registry.tsv`：7 行版本/活跃说明 + 3 个用例数（kit 41 / mailbox 124 / reload 19）+ pi-auto 去掉「未提交」。
+   `pi-plugins refresh` 重建 `README.md` / `sessions.md`。
+5. reviewer P2 处置：
+   - P2-1/P2-3 **文档化接受**：`rotateLogUnique` 同 pid 二次轮转会覆盖自己上一代 ⇒ kit 注释 + README 写明
+     「同 pid 只留最近一代、跨进程不互覆盖」；（不改成 `.<pid>.<序号>`：两个调用点都是「过阈值就断代」的旁路）。
+   - P2-2 **已修**：`registerTool(makeTool())` / `registerTool(reg.tool)` 等非裸标识符形状进 `unresolved`；
+     selftest 新增控制 3c（沙盒实测 rc=1 并点到两条 `file:line`；仓内 rc=0 rows=76）。
+   - P2-4 接受（现网 `audit.log.1` 会被下次轮转清掉；要留证据需人工先归档）。
+   - P2-6 首轮 flake 未复现：收口时 gate 连跑 + verify --tests 均绿。
+
+## 遗留（不属本批）
+
+- 发布：kit 0.5.0 先发，再 7 个消费方（mailbox 0.10.1 / handoff 0.10.1 / auto 3.2.1 / reload 0.1.5 /
+  file-write-guard 0.4.2 / session-integrity 0.5.5 / wechat-gateway 0.8.3）。
+- A6 删 `auto_switch({action:"handoff"})` alias：2026-12-25 后按零命中取。
+- mailbox `src/log.mjs` 轮转去重：判为不做（契约出口零 kit 依赖）。

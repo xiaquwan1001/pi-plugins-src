@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 0.5.0 — 2026-12-11
+
+**多进程同写的唯一名轮转 + 家目录展开（只做加法，既有导出签名不动）**
+
+- 新增 `rotateLogUnique(file, maxBytes?, keepMs?, now?) → boolean` —— 超阈值 rename 到 `<file>.<pid>`（谁都不
+  覆盖谁），顺手清旧覆盖式残留 `<file>.1`，再按保留期（默认 7 天）prune `.<pid>` 历史。与
+  `pi-mailbox/src/log.mjs:rotateLog` **同语义**：那份因「契约出口零 `pi-plugin-kit` 运行时依赖」
+  （`presence.mjs:13`）留在自己包里，不回流；两处口径要一起改。`now` 是参数而非函数内唯一时间源（保留期可注入）。
+  消费方切过去：`pi-auto` 的 `state/auto/audit.log`、`pi-reload-queue` 的 `state/reload-queue/audit.log`
+  都是**多个 pi 进程共用**的旁路，单代 `.1` 会互相覆盖（= 2026-12-07 mailbox 修过的同一事故形态）。
+- 新增 `expandHome(p, env?)` —— `~` / `~/x` ⇒ `<home>/x`（`env.HOME` trim 后非空，否则 `os.homedir()`）；
+  `~user/x`、非字符串、空串**原样返回**，不抛。`agentDir()` 与它共用同一个 `homeDir()`，消掉
+  `pi-auto/src/kit/paths.ts` 与 `pi-agent-handoff/extensions/pi-subagents-support.ts` 两处手抄。
+- 单代 `rotateLog()` 保留不动（自己独占一份文件的消费方还用它）。
+
 ## 0.4.0 — 2026-12-11
 
 **进程身份 / 托管口径四件套（只做加法，既有导出签名不动）**

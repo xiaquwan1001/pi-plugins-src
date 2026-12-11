@@ -21,8 +21,36 @@ import path from "node:path";
 export function agentDir(env = process.env) {
 	const fromEnv = typeof env.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
 	if (fromEnv) return fromEnv;
-	const home = typeof env.HOME === "string" && env.HOME.trim() ? env.HOME.trim() : os.homedir();
-	return path.join(home, ".pi", "agent");
+	return path.join(homeDir(env), ".pi", "agent");
+}
+
+/**
+ * 家目录：`env.HOME` trim 后非空就用它，否则 `os.homedir()`。`agentDir()` 与 `expandHome()` 共用这一处，
+ * 免得「`~` 指哪个目录」在 kit 内部先分叉。
+ *
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+function homeDir(env = process.env) {
+	const fromEnv = typeof env?.HOME === "string" ? env.HOME.trim() : "";
+	return fromEnv || os.homedir();
+}
+
+/**
+ * `~` / `~/x` 展开成 `<home>/x`（`home` 取 `env.HOME` trim 后非空，否则 `os.homedir()`）。
+ *
+ * 只认裸 `~` 与 `~/…`：`~user/x` 是另一个用户的家目录，本机不知道 ⇒ **原样返回**；非字符串 / 空串也原样返回
+ * （`undefined` 进来就是 `undefined`，调用方按「没写」处理）。不抛。
+ *
+ * @param {unknown} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
+ * @returns {unknown} 入参本身（不需要展开或不是字符串时），否则展开后的绝对路径
+ */
+export function expandHome(p, env = process.env) {
+	if (typeof p !== "string" || p === "") return p;
+	if (p !== "~" && !p.startsWith("~/")) return p;
+	const home = homeDir(env);
+	return p === "~" ? home : `${home}${p.slice(1)}`;
 }
 
 /**
@@ -89,6 +117,85 @@ export function rotateLog(file, maxBytes = DEFAULT_LOG_MAX_BYTES) {
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+/** 轮转出来的历史文件（`<file>.<pid>`）的保留期：留一周够追现场，不能无界长。 */
+const DEFAULT_ROTATED_KEEP_MS = 7 * 86_400_000;
+
+/**
+ * 多进程同写用的轮转：超过 `maxBytes` 就把当前文件 rename 到**带 pid 的唯一名字**（`<file>.<pid>`）。
+ *
+ * 边界：**同 pid 只留最近一代**。同一个进程再次轮转时 `.<pid>` 已经存在，rename 会盖掉自己上一代；
+ * 跨进程则互不覆盖（每个 pid 一个名字）。要逐代留档得换成 `.<pid>.<序号>`，目前两个调用点都是「过了阈值
+ * 就断代」的旁路日志，接受这个上限。
+ *
+ * 为什么不能沿用上面的 `rotateLog()`（单代 `.1`）：全局旁路日志（`state/auto/audit.log`、
+ * `state/reload-queue/audit.log`）是所有会话共写的，A 刚 rename 出的 `.1` 会被 B 的下一次 rename 直接覆盖
+ * —— 同一批证据丢掉一半。这里谁都不覆盖谁：唯一名 + 顺手清掉旧覆盖式留下的 `.1` + 按保留期 prune `.<pid>`。
+ *
+ * **与 `pi-mailbox/src/log.mjs:rotateLog` 同语义**：那一份因「契约出口零 `pi-plugin-kit` 运行时依赖」
+ * （`pi-mailbox/src/presence.mjs:13`）而留在自己包里，不做回流；两处口径要一起改。
+ *
+ * `now` 是参数不是函数内 `Date.now()`：保留期判据要能被测试注入（生产调用点不传，取当前时刻）。
+ *
+ * 文件不存在 / 没超阈值 / rename 失败（别的进程刚轮转过）都返回 `false`，不抛；真的轮转了返回 `true`。
+ *
+ * @param {string} file
+ * @param {number} [maxBytes]
+ * @param {number} [keepMs] `.<pid>` 历史文件的保留期，默认 7 天
+ * @param {number} [now] 判定保留期的当前时刻（毫秒），默认 `Date.now()`
+ * @returns {boolean}
+ */
+export function rotateLogUnique(file, maxBytes = DEFAULT_LOG_MAX_BYTES, keepMs = DEFAULT_ROTATED_KEEP_MS, now = Date.now()) {
+	let size;
+	try {
+		size = fs.statSync(file).size;
+	} catch {
+		return false; // 文件还不存在（或读不到）：没得轮转
+	}
+	if (size <= maxBytes) return false;
+	try {
+		fs.renameSync(file, `${file}.${process.pid}`);
+	} catch {
+		return false; // 别的进程刚轮转过：这一代已经被它搬走 / 搬不动
+	}
+	try {
+		fs.rmSync(`${file}.1`, { force: true }); // 旧覆盖式轮转的残留
+	} catch {
+		/* 清不掉就算了：不是本次轮转的前提 */
+	}
+	pruneRotatedLogs(file, keepMs, now);
+	return true;
+}
+
+/**
+ * 清掉 `.<pid>` 历史里 `mtime` 早于 `now - keepMs` 的那些。只认「`<basename>.<纯数字>`」：别人的 tmp、
+ * `.1` 与目标文件本身都不在清理范围内（`.1` 由 `rotateLogUnique` 单独清）。读不到的条目跳过，不抛。
+ *
+ * @param {string} file
+ * @param {number} keepMs
+ * @param {number} now
+ * @returns {void}
+ */
+function pruneRotatedLogs(file, keepMs, now) {
+	const dir = path.dirname(file);
+	const prefix = `${path.basename(file)}.`;
+	let names;
+	try {
+		names = fs.readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		if (!name.startsWith(prefix) || !/^\d+$/.test(name.slice(prefix.length))) continue;
+		const full = path.join(dir, name);
+		try {
+			if (now - fs.statSync(full).mtimeMs < keepMs) continue;
+			fs.rmSync(full, { force: true });
+		} catch {
+			/* 清不掉就留着：不是本次轮转的前提 */
+		}
 	}
 }
 
@@ -243,7 +350,7 @@ export function inChildProcess(env = process.env) {
 
 /** 「被自动化拉起」的读侧白名单：`PI_HUB_BOOT` 是唯一的开关位（只认 `"1"`，有生产者）；
  *  其余四个是历史兼容名（值本身就是 id/路径，**非空即真**）。与 `pi-agent-handoff/src/config.ts` 的
- *  `BOOT_ENV` 同名同序（`pi-mailbox/index.ts` 只认其中四个，靠这里补齐成一份名单）。 */
+ *  `BOOT_ENV` 同名同序（唯一实现；`pi-mailbox/index.ts` 直接调本函数，2026-12-11 起不再手抄）。 */
 const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
 
 /** 只设了开关位、没给显式 id 时的固定会话名（hub 开机拉起的会话都叫这个）。 */

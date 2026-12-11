@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2 — 2026-12-11
+
+- 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；0.5.0 新增 `rotateLogUnique`/`expandHome`，本包不用，
+  但 kit 只有一份，避免 npm 树里同时出现 0.4.0 与 0.5.0 两份）。
+
 ## 0.4.1 — 2026-12-10
 
 **修复：图片读被当成「截断读」**（`read /tmp/vivo-install-bottom.png` 触发那条 fail-closed 提示）

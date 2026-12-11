@@ -201,6 +201,10 @@ test("agentDirFromEnv honours PI_CODING_AGENT_DIR (pi-subagents' own resolution)
 	assert.equal(agentDirFromEnv({ PI_CODING_AGENT_DIR: "/tmp/agent-x" }), "/tmp/agent-x");
 	assert.equal(subagentsConfigPath("/tmp/agent-x"), join("/tmp/agent-x", "extensions", "subagent", "config.json"));
 	assert.match(agentDirFromEnv({}), /\.pi[\\/]agent$/, "default is <home>/.pi/agent");
+	// `~` 与 `<home>/.pi/agent` 的展开都在 pi-plugin-kit（expandHome / agentDir）；这两行手抄过、漂移过。
+	assert.equal(agentDirFromEnv({ PI_CODING_AGENT_DIR: "~", HOME: "/tmp/home-x" }), "/tmp/home-x", "`~` is the home dir itself, not <home>/.pi/agent");
+	assert.equal(agentDirFromEnv({ HOME: "/tmp/home-x" }), join("/tmp/home-x", ".pi", "agent"), "the default is <home>/.pi/agent");
+	assert.equal(agentDirFromEnv({ PI_CODING_AGENT_DIR: "~/agent-x" }), "~/agent-x", "unchanged behaviour: only a bare `~` resolves");
 });
 
 test("install facts are cached per package root; the config is not", () => {

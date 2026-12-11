@@ -56,7 +56,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `sessionFile` | 可选 | string \| null | |
 | `name` | 可选 | string \| null | 会话名 |
 | `mode` | 可选 | `"tui"` \| `"rpc"` | 留名册的模式 |
-| `bootSession` | 可选 | string \| null | `PI_BOOT_SESSION_ID`，否则 `PI_HUB_BOOT=1` 时固定为 `"hub-boot"`，都没有则 `null`（见下「boot 标记表」） |
+| `bootSession` | 可选 | string \| null | `PI_BOOT_SESSION_ID`（去空白后非空），否则 `PI_HUB_BOOT=1` 时固定为 `"hub-boot"`，都没有则 `null`（见下「boot 标记表」） |
 | `tmux` | 可选 | boolean | |
 | `delivered` | 可选 | number | 本进程已投递条数 |
 | `startedAt` | 可选 | ISO-8601 UTC | |
@@ -91,16 +91,19 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 ### boot 标记表（`boot` / `bootSession` 的判据）
 
-写方（`pi-mailbox/index.ts`）按环境变量现算，读方不得自己猜：
+写方（`pi-mailbox/index.ts`）按环境变量现算，读方不得自己猜。**判据由 `pi-plugin-kit.bootMarker(env)` 给出**
+（写方只调它、不自己拼 env 名字；名单与 trim 规则以 kit 为准），下表是它的口径：
 
 | env | 生产者 | `boot` | `bootSession` |
 |---|---|---|---|
 | `PI_HUB_BOOT=1` | 外部 hub 项目开机拉起子进程时设（**唯一有生产者的一个**） | `true` | `"hub-boot"`（固定名；没有会话级 id 可拿） |
 | `PI_BOOT_SESSION_ID` | 无（历史读侧兼容名） | `true` | 取它的值（优先于 `hub-boot`） |
+| `PI_AUTO_SESSION_ID` | 无（`pi-auto` 灰度自拉起用的会话 id） | `true` | — （只判 boot，不编名字） |
 | `PI_RUN_DIR` / `PI_GUARD_DIR` | 无（0.x 退役工具的旧名，只读兼容） | `true` | — |
 | 都没有 | — | `false` | `null` |
 
-`PI_HUB_BOOT` 是开关位，**只认字面量 `"1"`**（`0`/其它值不算）；其余三个历史名按「非空即真」。
+`PI_HUB_BOOT` 是开关位，**只认字面量 `"1"`**（`0`/其它值不算）；其余四个历史名按「trim 后非空即真」。
+空串 / 纯空白一律当没写（否则会写出「`boot:false` 却有 `bootSession`」的自相矛盾记录）。
 同一口径也出现在消费侧：`pi-agent-handoff` 的 `isBootSession()`（`src/config.ts` 的 `BOOT_ENV` 认这五个名字）
 与 `pi-auto` 的开机简报（只认 `PI_HUB_BOOT=1` 这一条闸）。
 

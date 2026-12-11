@@ -1,9 +1,9 @@
 # pi-plugin-kit
 
-pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` / `rotateLog` /
-`procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数 `mergeBatch`、消息来源标签
-`notifyTag`，以及进程身份/投递口径四件套 `inChildProcess` / `bootMarker` / `sessionIdentity` / `deliverAsOf`
-（定位见下）。
+pi 插件共用的叶子工具：`agentDir` / `expandHome` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` /
+`rotateLog` / `rotateLogUnique` / `procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数
+`mergeBatch`、消息来源标签 `notifyTag`，以及进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
+`sessionIdentity` / `deliverAsOf`（定位见下）。
 
 - **零宿主依赖**：不 import `@earendil-works/pi-coding-agent`，standalone bin 里也能用。
 - **零状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
@@ -63,8 +63,16 @@ pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `
   `kill(pid, 0)`** —— 活着返回 `true`，但**证明不了 starttime**，所以给了 `start` 也按活处理；
   只有「读不到、且没有 `/proc`」（`ESRCH`）才 `false`。`EACCES` / `EPERM` 同样按活处理：判死的代价是去抢
   活主人、删活会话的等待件，所以只认「真的不在」。
-- `rotateLog(file, maxBytes)`：**单代**轮转，超阈值就 rename 成 `<file>.1`（旧的 `.1` 被覆盖）。多进程同写
-  同一个文件时，两个进程会互相覆盖对方刚轮转出的 `.1`（同一批证据丢一半）；要保住每一代证据就自己用
-  `<file>.<pid>` 变体（见 `pi-mailbox/src/log.mjs`）。
+- `rotateLog(file, maxBytes)`：**单代**轮转，超阈值就 rename 成 `<file>.1`（旧的 `.1` 被覆盖）。只适合
+  「一个进程独占一份文件」的日志（`timers/<pid>.json` 那类）。
+- `rotateLogUnique(file, maxBytes?, keepMs?, now?)`：**多进程同写**用这一个。超阈值 rename 到
+  `<file>.<pid>`（**同 pid 只留最近一代**：同一进程再次轮转就覆盖自己上次那份；跨进程不互覆盖），顺手清旧覆盖式残留 `<file>.1`，再按保留期（`keepMs` 默认 7 天）prune
+  `.<pid>` 历史。`state/auto/audit.log`、`state/reload-queue/audit.log` 这类**所有会话共用**的旁路只能用它：
+  单代 `.1` 会让两个会话的轮转互相覆盖（同一批证据丢一半）。失败口径同 `rotateLog`：文件不存在 / 没超阈值 /
+  rename 失败都 `false`，不抛。`now` 是参数（保留期可注入测试），生产调用点不传。
+  **与 `pi-mailbox/src/log.mjs:rotateLog` 同语义**：那一份因「契约出口必须零 `pi-plugin-kit` 运行时依赖」
+  而留在自己包里；两处口径要一起改。
+- `expandHome(p, env?)`：`~` / `~/x` ⇒ `<home>/x`（`HOME` trim 后优先，否则 `os.homedir()`）。`~user/x`、
+  非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。
 
 发布口径：只做加法；删/改导出或改语义要 bump major。

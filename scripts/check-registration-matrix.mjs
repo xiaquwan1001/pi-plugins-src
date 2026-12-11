@@ -7,8 +7,9 @@
  * 源码侧扫的写法（先屏蔽注释；单/双/模板字面量按状态机跳过，避免把 URL 里的 `//` 当注释）：
  *   registerTool({ name: "X" }) · registerCommand("x") · pi.on("ev")
  *   globalThis[Symbol.for("pi.X")] —— 只记**写方**（同文件里对该 KEY 变量有赋值）；纯读的消费方不登记
- *   动态注册 `registerCommand(<var>, …)` —— 按同文件的 `for (const <var> of ["a","b"])`
- *   或 `names: ["a","b"]` 表（`commands.mjs` 那种分组登记）展开；展开不了就报 unresolved（不静默漏）
+ *   动态注册 `registerCommand(<var>, …)` / `registerTool(<var>, …)` —— 按同文件的 `for (const <var> of ["a","b"])`
+ *   或 `names: ["a","b"]` 表（`commands.mjs` 那种分组登记）展开；`registerTool` 再退一步认同文件的
+ *   `const <var> = { name: "X" }` / `const <var> = makeTool("X")` 声明；都看不出就报 unresolved（不静默漏）
  * `bin` / `skills/` 是「清单里写着就有」的面（kind=cli / skill），与源码正则无关。
  *
  * 退出码（与 `scripts/gate-lib.sh`、`tools/verify.sh` 的三态同口径）：
@@ -164,6 +165,22 @@ function dynamicNames(masked, varName, callIndex) {
   return names
 }
 
+/** `registerTool(<var>, …)` 的名字来源：先走 `dynamicNames()`；再退一步看同文件里该变量**调用点之前**
+ *  最近的那处声明自己给的名字（`const t = { name: "x" }` / `const t = makeTool("x")`）。
+ *  两处都看不出 ⇒ 空数组，由调用方记 unresolved（不许静默漏）。 */
+function toolNames(masked, varName, callIndex) {
+  const fromLoop = dynamicNames(masked, varName, callIndex)
+  if (fromLoop.length) return fromLoop
+  const decl = new RegExp(
+    `(?:const|let|var)\\s+${varName}\\s*=\\s*(?:\\{[\\s\\S]{0,400}?\\bname\\s*:\\s*["'\`]([^"'\`]+)["'\`]|[\\w$.]+\\s*\\(\\s*["'\`]([^"'\`]+)["'\`])`,
+    'g',
+  )
+  let m
+  let last
+  while ((m = decl.exec(masked)) && m.index < callIndex) last = m
+  return last ? [last[1] ?? last[2]] : []
+}
+
 function scanSource(dir, pkgName) {
   const rows = []
   const unresolved = []
@@ -174,6 +191,23 @@ function scanSource(dir, pkgName) {
 
     const tool = /registerTool\(\s*\{[\s\S]{0,800}?\bname\s*:\s*["']([^"']+)["']/g
     while ((m = tool.exec(masked))) rows.push({ package: pkgName, kind: 'tool', name: m[1], file: at(m.index) })
+
+    const toolDynamic = /registerTool\(\s*([A-Za-z_$][\w$]*)\s*[,)]/g
+    while ((m = toolDynamic.exec(masked))) {
+      const names = toolNames(masked, m[1], m.index)
+      if (!names.length) unresolved.push(`${at(m.index)} registerTool(${m[1]}, …)`)
+      for (const name of names) rows.push({ package: pkgName, kind: 'tool', name, file: at(m.index) })
+    }
+
+    // 既不是对象字面量、也不是裸标识符的形状（`registerTool(makeTool())` / `registerTool(reg.tool)`）：
+    // 解析不出来就记 unresolved，**不许**因为「不是字面量也不是变量」而静默漏（2026-12-11 复核 P2-2）。
+    const toolHead = /registerTool\(/g
+    while ((m = toolHead.exec(masked))) {
+      const body = masked.slice(m.index + m[0].length).replace(/^\s+/, '')
+      if (body.startsWith('{')) continue // 对象字面量：上面那条字面量正则负责
+      if (/^[A-Za-z_$][\w$]*\s*[,)]/.test(body)) continue // 裸标识符：toolDynamic 负责
+      unresolved.push(`${at(m.index)} registerTool(${body.slice(0, 40).split('\n')[0]}…)`)
+    }
 
     const cmdLiteral = /registerCommand\(\s*["'`]([^"'`]+)["'`]/g
     while ((m = cmdLiteral.exec(masked))) rows.push({ package: pkgName, kind: 'command', name: m[1], file: at(m.index) })

@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.1.5 — 2026-12-11
+
+- **审计日志轮转改用 `pi-plugin-kit.rotateLogUnique()`**：`<agent dir>/state/reload-queue/audit.log` 落在所有会话
+  共用的目录里，单代 `.1` 会被两个 pi 进程的轮转互相覆盖；改唯一名 `<file>.<pid>` + 清旧 `.1` + 7 天 prune
+  （`pi-plugin-kit` 0.4.0 → 0.5.0）。行为级用例 18 → 19（断言轮转后是 `audit.log.<pid>` 而不是 `.1`）。
+
 ## 0.1.4 — 2026-12-11
 
 - 纯 patch 重发（代码无变化）：npm 上 0.1.3 已带 `pi-package` 关键词，pi.dev 的包详情页也存在，

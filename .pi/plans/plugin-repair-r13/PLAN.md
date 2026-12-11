@@ -1,0 +1,43 @@
+# plugin-repair-r13：r12 收尾后的「已知未做」修理批次
+
+状态：**A1/A2/A3 全收口（2026-12-11 16:2x）** · 仓 `~/pi-plugins` · 基线 commit `f082bb4`
+收口读数：`gate.sh` = 12 PASS / 0 FAIL；`tools/verify.sh --tests` = **6 PASS / 0 FAIL / 0 SKIP**；详见 `L0-DONE.md`，
+独立复核 `REVIEW.md`（A1 OK / A2·A3 ACCEPT-WITH-NITS，P1 只有 registry 记账、已在 L0 收口完成）。
+基线读数（本轮实测）：`bash tools/verify.sh --tests` = **6 PASS / 0 FAIL / 0 SKIP**；
+`contract-check` pass=28 · `release-face --tests` 13 包 · `registration-matrix` rows=76 packages=13 · 工作树干净。
+
+来源：`.pi/plans/plugin-responsibility-r12/REVIEW.md` §「已知未做（下一批）」六条 + 本轮逐条复核（下表「复核」列）。
+**不进本批**：发布（npm publish / tag）单独一拍；pi-hub 侧代码（另一仓，本仓只改活口径文档）。
+
+## 1. 修理清单（逐条带位置与判据）
+
+| # | 项 | 位置（复核后现状） | 复核 | 处置 |
+|---|---|---|---|---|
+| A1 | mailbox 的 boot 判据仍是手抄，与 kit `bootMarker()` 两真源；缺 `PI_AUTO_SESSION_ID`，`PI_BOOT_SESSION_ID=""` 不 trim | `pi-mailbox/index.ts:242-250`（4 个 env 手抄、无 trim） | 确认未修；`index.ts` 已 import kit | **本批修**：改用 `bootMarker(process.env)`，presence.mjs 不动（契约出口零 kit 依赖） |
+| A2 | `registerTool(<var>)` 形式被注册面机检静默漏掉（`registerCommand(<var>)` 有 unresolved 兜底，tool 没有） | `scripts/check-registration-matrix.mjs:177-180` | 确认未修；仓内源码**无** `registerTool(<var>)` 写法（只有测试 mock），故纯硬化，不产生台账变更 | **本批修**：同策略 unresolved 兜底 + selftest 负例 |
+| A3 | 审计日志轮转：kit 只有覆盖式 `.1`，多会话同写会互相覆盖（= 2026-12-07 mailbox 修过的同一事故形态）；mailbox 那份「唯一名 + 保留期」实现没进 kit | `pi-plugin-kit/index.mjs:85`（`rotateLog` 单代覆盖）；消费方 `pi-auto/src/kit/paths.ts:126`（全局 `state/auto/audit.log`，所有会话同写）、`pi-reload-queue/extensions/pi-reload-queue.ts:48` | 确认未修；kit 里**没有** `rotateLogUnique` | **本批修**：kit 增 `rotateLogUnique(file,maxBytes,keepMs)=boolean`，两消费方切过去；kit 0.4.0→0.5.0、消费方 repin |
+| A4 | mailbox `src/log.mjs` 轮转 ≈41 行去重 | `pi-mailbox/src/log.mjs:37-85`；`contract.mjs:25` 把它当契约出口重导出 | 复核后**改判不做**：`presence.mjs:13` 明写「契约出口必须零 `pi-plugin-kit` 运行时依赖」，去重就要违约；A3 只服务非契约消费方 | **不做**（A1 worker 在 `src/log.mjs` 头注释与 `contract.md` 记一句口径，防下一轮重复提议） |
+| A5 | `-C` 降级为范围是 breaking，存量调用需改 `--to/--pid` | 全机活口径只剩 `~/.pi/agent/rules/session-loop.md:62`；`pi-hub-suite` 侧代码 **0 处**（只有 `.pi/plans/**` 历史文档） | 复核后收敛：无运行时脚本依赖 `-C` | **L0 直改**（一行文档），历史 plan 文档不动 |
+| A6 | 删 `auto_switch({action:"handoff"})` deprecated alias | `pi-auto/src/units/session/switch.ts:112-120` | alias 引入于 2026-12-11（3.2.0）⇒ 14 天窗口到 **2026-12-25**；`state/auto/audit.log` 现 `handoff-deprecated-alias` 命中 **0** | **阻塞**（记入 §3，不派工） |
+
+## 2. Lanes（三条可并行，文件互斥）
+
+| lane | 边界（只许改这些文件） | 交付 | gate | 依赖 | 资源 |
+|---|---|---|---|---|---|
+| **A1 mailbox-boot** | `pi-mailbox/index.ts`、`pi-mailbox/test/index.test.mjs`、`pi-mailbox/src/log.mjs`（仅头注释）、`pi-mailbox/contract.md`、`pi-mailbox/CHANGELOG.md` | boot/bootSession 由 kit 单点决定；4 条判据用例（`PI_AUTO_SESSION_ID`⇒true、`PI_BOOT_SESSION_ID=" boot "`⇒trim、三处空白⇒false、手开会话⇒false/null）+ 阴性控制（拿旧实现跑新用例必红） | `npm test -w pi-mailbox`（≥119 且不降）· `node pi-mailbox/bin/contract-check.mjs`（pass=28） | 无 | 无 |
+| **A2 registration-matrix** | `scripts/check-registration-matrix.mjs`、`scripts/check-registration-matrix-selftest.sh` | `registerTool(<var>)` 不能解析时进 `unresolved`（与 command 同策略，指出 `file:line`）；selftest 加负例 | `node scripts/check-registration-matrix.mjs --check` rc=0（rows=76）· `bash scripts/check-registration-matrix-selftest.sh` 打印 `negative control ok` 且新负例 exit 1 | 无 | 无 |
+| **A3 kit-rotate-unique** | `pi-plugin-kit/index.mjs`、`pi-plugin-kit/test/kit.test.mjs`、`pi-plugin-kit/README.md`、`pi-plugin-kit/CHANGELOG.md`、`pi-plugin-kit/package.json`、`pi-auto/src/kit/paths.ts`、`pi-auto/package.json`、`pi-reload-queue/extensions/pi-reload-queue.ts`、`pi-reload-queue/package.json`、`pi-agent-handoff/extensions/pi-subagents-support.ts`、`pi-agent-handoff/package.json` | `rotateLogUnique` 叶子 + `expandHome` 叶子（消 `pi-auto/src/kit/paths.ts:128`、`pi-agent-handoff/extensions/pi-subagents-support.ts:59-60` 两处手抄）；kit 0.5.0，三消费方 repin | `npm test -w pi-plugin-kit`（35→35+N）· `npm test -w pi-auto-unattended`（≥140）· `npm test -w pi-reload-queue`（≥18）· `npm test -w pi-agent-handoff`（≥122）· 根 `npx tsc --noEmit -p tsconfig.json` | 无（worker 内顺序：kit 先改） | 无 |
+
+**非 target 的共享文件**：`registry.tsv`（用例数、活跃说明）与根 `package-lock.json` 只由 L0 收口时改一次：三个 worker 都不许动（双 writer 会打架）。
+
+## 3. 阻塞项台账（不派工，下批按日期取）
+
+| 项 | 开闸条件 | 判据命令 |
+|---|---|---|
+| A6 删 deprecated alias | ≥ 2026-12-25 且零命中 | `grep -c 'handoff-deprecated-alias' ~/.pi/agent/state/auto/audit.log` ⇒ 0；`grep -rn 'action:"handoff"' pi-auto/{src,extensions}` 只剩 alias 段 |
+| 发布（kit 0.5.0 + 三消费方） | A3 gate 全绿且 L0 收口提交后 | `npm view pi-plugin-kit@0.5.0 version` 三包 ALL_LIVE |
+
+## 4. 复核与收口
+
+- 每条 lane 独立 reviewer（不吃 worker 自报）：同一 gate 重跑 + 行为级阴性控制（A1：新用例对旧实现必红；A2：删台账一行必红；A3：把 kit 换回 `rotateLog` 后消费方新用例必红）。
+- L0 收口：`bash tools/verify.sh --tests` = 6 PASS（不得少）→ `registry.tsv` 用例数/说明一次改完 → 单提交。

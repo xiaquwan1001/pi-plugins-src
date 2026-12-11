@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 3.2.1 — 2026-12-11
+
+- **审计日志轮转改用 `pi-plugin-kit.rotateLogUnique()`**：`state/auto/audit.log` 是**所有会话共用**的旁路，
+  单代 `.1` 会让两个会话的轮转互相覆盖（与 2026-12-07 `pi-mailbox` 修过的事故同一形态）。现在 rename 到
+  `<file>.<pid>`、顺手清旧 `.1`、按 7 天保留期 prune（`pi-plugin-kit` 0.4.0 → 0.5.0）。
+- `audit()` 的家目录口径改走 kit 的 `expandHome("~")`（不再本包读 `HOME`/`os.homedir()`）。
+- 用例 140 不变（旧断言 `audit.log.1` 改成唯一名口径，属行为级同批修改）。
+
 ## 3.2.0 — 2026-12-11
 
 ### 交接入口唯一化（L2）

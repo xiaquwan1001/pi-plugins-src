@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1 — 2026-12-11
+
+- `agentDirFromEnv()` 的 `~` 展开与 `<home>/.pi/agent` 默认目录改走 `pi-plugin-kit`（`expandHome` / `agentDir`），
+  消掉本文件与 pi-auto 的第二份手抄；行为不变（`PI_CODING_AGENT_DIR="~"` 仍指家目录本身）。
+  `pi-plugin-kit` 0.4.0 → 0.5.0；用例 122 不变（断言加进既有 `agentDirFromEnv` 用例）。
+
 ## 0.10.0 — 2026-12-11
 
 **交接入口唯一 + `session_handoff` 收机械 brief**

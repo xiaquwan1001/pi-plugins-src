@@ -14,7 +14,7 @@ import type {
 	ExtensionContext,
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { agentDir, rotateLog } from "pi-plugin-kit";
+import { agentDir, rotateLogUnique } from "pi-plugin-kit";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -37,15 +37,19 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
  * 丢弃事件 / 派发失败的审计落盘（`<agent dir>/state/reload-queue/audit.log`，一行一条 JSON，`kind` 固定字符串）。
  *
  * 为什么写盘：`session_start` 会把上一个实例排的队归零，而那条提示只在 TUI 一闪；事后问「我排的
- * reload 怎么没发生」时只能有据可查。`agentDir()` 与 `rotateLog()` 都来自 `pi-plugin-kit`（与 pi-auto
- * 的 audit.log 同一套 agent 目录解析与单代轮转口径），本包只管追加。写不进去只放弃这一条，绝不阻断事件。
+ * reload 怎么没发生」时只能有据可查。`agentDir()` 与 `rotateLogUnique()` 都来自 `pi-plugin-kit`（与
+ * pi-auto 的 audit.log 同一套 agent 目录解析与轮转口径），本包只管追加。写不进去只放弃这一条，绝不阻断事件。
+ *
+ * 为什么不是单代轮转（`.1`）：这份 `audit.log` 落在**所有会话共用**的 `<agent dir>/state/reload-queue/`，
+ * 两个 pi 进程同时写时，单代 rename 会让后轮转的那个把前一个刚搬出的 `.1` 直接覆盖（丢掉一半现场）。
+ * 唯一名（`<file>.<pid>`）+ 清旧 `.1` + 按保留期 prune 才是能同时活下来的口径（= `pi-mailbox/src/log.mjs`）。
  */
 function appendAudit(event: Record<string, unknown>): void {
 	const dir = path.join(agentDir(), "state", "reload-queue");
 	const file = path.join(dir, "audit.log");
 	try {
 		fs.mkdirSync(dir, { recursive: true });
-		rotateLog(file);
+		rotateLogUnique(file);
 		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
 	} catch {}
 }

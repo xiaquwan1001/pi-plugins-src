@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed：名册写侧的 `boot` / `bootSession` 判据回到单源**：`pi-mailbox/index.ts` 不再手抄四个 env 名，改调
+  `pi-plugin-kit.bootMarker(process.env)`。两个可见变化：`PI_AUTO_SESSION_ID` 现在也算自动化托管（此前漏认
+  这一个，于是 pi-auto 拉起的会话会被人当普通会话广播打扰）；`PI_BOOT_SESSION_ID` 去空白后为空（`""` / `"  "`）
+  当没写（此前写成 `boot:false` + `bootSession:""` / 带空白的 id 这种自相矛盾名册）。用例 119 → 124
+  （新增 `test/boot-marker.test.mjs`：4 正 + 1 阴性控制，旧实现跑必红 3 条）。
+
 ## 0.10.0 — 2026-12-11
 
 **Breaking（行为变更，必须先读）：信箱可寻址身份（contractVersion 1 → 2）**
