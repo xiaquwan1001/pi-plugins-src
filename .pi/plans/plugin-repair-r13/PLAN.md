@@ -71,3 +71,11 @@
 - 用例：handoff **122+1skip → 123**（+1 静态：入口不得再读 env）、session-integrity **43 → 44**（+1：loader 只走 kit 的 agentDir）、wechat **88 tests 不变**（+4 断言钉 `HOME` 口径）、mailbox 124 / kit 41 / auto 140 / reload 19 不变。
 - 三处行为级阴性控制（把去重临时改回手抄）：session-integrity `reload-cache` 3 pass/1 fail、handoff 121 pass/1 fail、wechat `HOME` 两条断言红；恢复后全绿。
 - 版本：本批**不动版本、不发 npm**（`registry.tsv` 的「活跃」列标「待发」）；下个补丁版一起发（wechat 0.8.4 / session-integrity 0.5.6 / handoff 0.10.2 待定）。
+
+### B 批发布落地（2026-12-11 08:2xZ）
+
+- 升版提交 `143047e`（wechat 0.8.4 / session-integrity 0.5.6 / handoff 0.10.2：版本 + CHANGELOG + registry + lock）。
+- `release.sh --publish --push-tags` = `published=3 skipped=0 fail=0`；三包均回 `WARN 还没在 registry 可见`（npm 异步）⇒ tag 步跳过。
+- `release-tail-b.sh`（本目录，后台 `auto_bg`）等落地：**08:30:03Z** 三包 `tarball=200 且 dist-tags.latest=版本号` = `LIVE` ×3，annotated tag 打到 `143047e`，`origin` / `ustc` 各命中 3 条（`^{}` 均指 `143047e`）。
+- 坑（下次别再踩）：`npm-pub` 在 `~/bin`、`npm-kr` 在 `~/.local/bin`，两者都不在默认 `PATH` ⇒ `release.sh` 的 `command -v npm-pub` 落到 `npm whoami` 回退分支并回 401。正确调用：`PATH="$HOME/bin:$HOME/.local/bin:$PATH" bash .pi/plans/monorepo-20261206/release.sh --publish --push-tags <pkg…>`。
+- 发完 `tools/verify.sh --tests` = 6 PASS、`gate.sh` = 15 PASS、`build.py --check` 无漂移。
