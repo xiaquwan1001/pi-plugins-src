@@ -1,13 +1,13 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-11 20:37（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-11 20:40（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 698 | 2026-12-11 |
+| pi-agent-handoff | 697 | 2026-12-11 |
 | pi-wechat-gateway | 117 | 2026-12-11 |
 | pi-context-readout | 55 | 2026-12-11 |
 | pi-file-write-guard | 106 | 2026-12-11 |
@@ -110,7 +110,7 @@
 | 2026-12-08 08:15 | 47 | Task: 你是 lane `followups`（session-guard 拆分）的唯一写者。仓库 /home/xuqianhui/pi | `session.jsonl` ⤬未收藏 |
 |  | 30 | (无标题) | `f104dd65-e183-4235-b385-0815f45a999d_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-07 11:48 | 27 | 几个改动：1.web端体验没有和安卓端对齐：每个工作区只加载靠前的几个会话、工作区排序根据活跃会话数量决定以免低频使用的工作区占据高位、对会 | `2026-12-07T11-48-01-758Z_01a25055-105d-749a-94af-04706ef8ec33.jsonl` |
-| 2026-12-11 07:56 | 23 | 【pi:handoff:kickoff】 # R4 两条 P2 + L4 剩余去重 + alias 退役评估（均为小项，见 REVIEW.m | `2026-12-11T07-56-29-012Z_1fba6de5-459c-452e-a4c8-00aca9b6d885.jsonl` ⤬未收藏 |
+| 2026-12-11 07:56 | 23 | 【pi:handoff:kickoff】 # R4 两条 P2 + L4 剩余去重 + alias 退役评估（均为小项，见 REVIEW.m | `2026-12-11T07-56-29-012Z_1fba6de5-459c-452e-a4c8-00aca9b6d885.jsonl` |
 
 ## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；**2026-12-11**：交接入口唯一化（`auto_switch` 去 `handoff`，保留一个发布周期 deprecated alias；交棒只走 `session_handoff`）+ 等待件按会话归属（`TimerEntry/BgJob` 加 `sessionId/origin`、v2 信封带 `procStart`；`/new` 无血缘不继承、`new(parentSession)`/`fork` 收养、`reload`/`resume` 继承；`off` 清本会话保留 shared；`shutdown` 仅 quit 删 state）；用例 140
 
