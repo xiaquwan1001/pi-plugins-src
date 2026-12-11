@@ -84,41 +84,85 @@ else na "S2 无 watcher 可干跑"; fi
 
 # S3 审视台账：按 JSON 解析（不是 grep —— 台账里是 `"action": "handoff"` 带空格的形状，
 # 用字面量 grep 永远不命中，那就是一条只会 PASS 的假判据）。
+#
+# 判据（2026-12-11 修订）：arming 生效后**真接手发生在项目 cwd 是正常现象**（旧口径「只允许 /tmp 夹具」
+# 一武装就永远红，红久必被忽略）。现在查的是每条 handoff 台账都能对上一份 claim（cwd+sessionId+
+# claim 内容同源），即「每次接手都有占位、不是幽灵行」；真接手只报数，不作失败。
 audit_probe() {
-  python3 - "$1" <<'PYEOF'
-import json,sys
-path=sys.argv[1]
-hand=[];broke=0
-for line in open(path,encoding='utf-8',errors='replace'):
-    line=line.strip()
-    if not line: continue
-    try: e=json.loads(line)
-    except Exception: broke+=1; continue
-    if e.get("action")=="handoff" and e.get("result")=="ok": hand.append(e.get("cwd") or "")
-print(len(hand))
-for c in hand: print("CWD " + c)
-print("BROKE " + str(broke))
+  python3 - "$1" "$2" <<'PYEOF'
+import hashlib, json, pathlib, sys
+path, claim_dir = sys.argv[1], pathlib.Path(sys.argv[2])
+
+def sha8(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+hand = []
+broke = 0
+bad_claim = []
+for line in open(path, encoding="utf-8", errors="replace"):
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        e = json.loads(line)
+    except Exception:
+        broke += 1
+        continue
+    if e.get("action") != "handoff" or e.get("result") != "ok":
+        continue
+    cwd, sid = str(e.get("cwd") or ""), str(e.get("sessionId") or "")
+    hand.append(cwd)
+    claim = claim_dir / f"{sha8(cwd)}-{sid}.claim"
+    if not claim.exists():
+        bad_claim.append(f"{cwd}|{sid}|no-claim")
+        continue
+    try:
+        c = json.loads(claim.read_text())
+    except Exception:
+        bad_claim.append(f"{cwd}|{sid}|claim-not-json")
+        continue
+    if str(c.get("cwd")) != cwd or str(c.get("sessionId")) != sid:
+        bad_claim.append(f"{cwd}|{sid}|claim-mismatch")
+print(json.dumps({"handoffs": len(hand), "real": [c for c in hand if not c.startswith("/tmp/")],
+                  "broke": broke, "badClaim": bad_claim}, ensure_ascii=False))
 PYEOF
 }
+
+field() { python3 -c 'import json,sys; v=json.loads(sys.stdin.read()).get(sys.argv[1]); print(v if not isinstance(v,list) else "; ".join(v))' "$1"; }
+
 if have "$AUTO_STATE/takeover/audit.log"; then
-  probe=$(audit_probe "$AUTO_STATE/takeover/audit.log")
-  n=$(printf '%s\n' "$probe" | grep -v '^CWD \|^BROKE ' | head -1)
-  broke=$(printf '%s\n' "$probe" | sed -n 's/^BROKE //p' | head -1)
-  outside=$(printf '%s\n' "$probe" | sed -n 's/^CWD //p' | grep -v '^/tmp/' | head -3)
-  [ "${n:-0}" -gt 0 ] 2>/dev/null || n=0
+  probe=$(audit_probe "$AUTO_STATE/takeover/audit.log" "$AUTO_STATE/takeover")
+  n=$(printf '%s' "$probe" | field handoffs)
+  broke=$(printf '%s' "$probe" | field broke)
+  real=$(printf '%s' "$probe" | field real)
+  badclaim=$(printf '%s' "$probe" | field badClaim)
   [ "${broke:-0}" = "0" ] || bad "S3 台账有 $broke 行不是 JSON"
-  if [ -n "$outside" ]; then
-    bad "S3 真实接手发生在非 /tmp cwd：$outside（arming 的副作用，必须人工核对）"
-  else ok "S3 台账可解析（${n} 次接手，全在 /tmp 夹具内）"; fi
+  if [ -n "$badclaim" ]; then
+    bad "S3 接手台账缺少/对不上 claim：$badclaim（幽灵接手）"
+  elif [ "${broke:-0}" = "0" ]; then
+    ok "S3 台账可解析（${n} 次接手，每条都有同源 claim；其中真接管 ${real:-0} 处项目 cwd）"
+  fi
 else na "S3 无 takeover 审计（还没跑过）"; fi
 
-# S3b 台账判据自证：喂 1 条接手 + 1 条坏行，必须两者都数得出（否则 S3 永远是假绿）
-printf '%s\n' '{"action": "handoff", "result": "ok", "cwd": "/p"}' 'not-json-at-all' > /tmp/gate-audit-fixture.log
-probe_fix=$(audit_probe /tmp/gate-audit-fixture.log)
-fx_n=$(printf '%s\n' "$probe_fix" | grep -v '^CWD \|^BROKE ' | head -1)
-fx_b=$(printf '%s\n' "$probe_fix" | sed -n 's/^BROKE //p' | head -1)
-[ "$fx_n" = "1" ] && [ "$fx_b" = "1" ] \
-  && ok "S3b 台账解析自证（1 条接手 + 1 条坏行都数得出）" || bad "S3b 台账解析自证失败（判据腿自伤）"
+# S3b 台账判据自证：喂 1 条好行 + 1 条缺 claim 行 + 1 条坏行，三条腿都必须数得出
+# （否则 S3 就是只会 PASS 的假绿）。
+rm -rf /tmp/gate-claim-fixture; mkdir -p /tmp/gate-claim-fixture
+printf '%s\n' '{"action": "handoff", "result": "ok", "cwd": "/p", "sessionId": "s1"}' \
+              '{"action": "handoff", "result": "ok", "cwd": "/q", "sessionId": "s2"}' \
+              'not-json-at-all' > /tmp/gate-audit-fixture.log
+python3 - <<'PYEOF'
+import hashlib, json, pathlib
+cwd, sid = "/p", "s1"
+path = pathlib.Path("/tmp/gate-claim-fixture") / (hashlib.sha256(cwd.encode()).hexdigest()[:8] + f"-{sid}.claim")
+path.write_text(json.dumps({"cwd": cwd, "sessionId": sid}))
+PYEOF
+probe_fix=$(audit_probe /tmp/gate-audit-fixture.log /tmp/gate-claim-fixture)
+fx_n=$(printf '%s' "$probe_fix" | field handoffs)
+fx_b=$(printf '%s' "$probe_fix" | field broke)
+fx_m=$(printf '%s' "$probe_fix" | field badClaim)
+[ "$fx_n" = "2" ] && [ "$fx_b" = "1" ] && printf '%s' "$fx_m" | grep -q 'no-claim' \
+  && ok "S3b 台账解析自证（2 条接手 + 1 条坏行 + 1 条缺 claim 都数得出）" \
+  || bad "S3b 台账解析自证失败（判据腿自伤：n=$fx_n broke=$fx_b badClaim='$fx_m'）"
 
 
 # S4 pi-auto 侧不回归

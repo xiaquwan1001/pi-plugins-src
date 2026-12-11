@@ -55,7 +55,12 @@
 - **删**：① 同 cwd 的会话 `on` 成功、或 `handoff` 成功；② watcher 成功接手（hub 201/200）或 hub 回 409（已有 owner）；
   ③ `at` 超过 24 h（watcher 删并审计）。
 - **watcher 动作**：`POST /v1/handoff {cwd, brief, goal, kind:"auto", stopOld:false}`；
-  `brief` = `【pi:auto:takeover】<next>` + `\n\nTodo: …` + `\nHuman: …` + `\n原会话: <sessionFile 若可得>`。
+  `brief` = `【pi:auto:takeover】<next>` + `\n\nTodo: …` + [`\n\n` human 块，见下] + `\n\n原会话: <sessionId>（cwd，收工于 at）`。
+- **`human` 段的落文口径（2026-12-11 修订，必修）**：它**不是**新会话收到的用户发言，而是上一个会话收工时留下的历史门。
+  必须渲染成带四层标记的块（`human_gate_block()`）：时态（历史人工门）+ 出处（写于 `<at>`，会话 `<sessionId>`）
+  + 明确否定（不是这一轮收到的用户消息）+ 动作（先核实再动手）。裸 `Human: <一句话>` 行**不合格**
+  （`human_is_tagged()` 判据 + selftest 阴性控制）。现场：kirin-tool-linux `aa1feb0c` 的 kickoff 把旧门
+  当成「用户刚转达了一轮 review」，先排查 gh api 才判定是 11:57Z 残留。
 - **端点/token 解析**：与 `pi-agent-handoff/src/hub-provider.ts:121-147` 同口径（`PI_HUB_URL` > `~/.config/pi-hub/listen.json`；
   token = `PI_HUB_TOKEN` > `~/.config/pi-hub/token`）。**不写死端口**。
 
