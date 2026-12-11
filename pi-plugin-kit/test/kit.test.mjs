@@ -8,12 +8,16 @@ import { after, before, test } from "node:test";
 import {
 	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
+	bootMarker,
+	deliverAsOf,
+	inChildProcess,
 	localDate,
 	once,
 	pidAlive,
 	procStart,
 	readJson,
 	rotateLog,
+	sessionIdentity,
 	shellQuote,
 	writeJsonAtomic,
 } from "../index.mjs";
@@ -148,6 +152,177 @@ test("once：到点触发一次，负延时视为 0", async () => {
 test("localDate：按本地日历日，不用 UTC", () => {
 	assert.equal(localDate(new Date(2026, 0, 2, 23, 0)), "2026-01-02");
 	assert.equal(localDate(new Date(2026, 0, 3, 0, 30)), "2026-01-03");
+});
+
+// ---------------------------------------------------------------- 进程身份 / 托管口径
+
+test("inChildProcess：6 个 marker 逐个命中（与 pi-agent-handoff src/config.ts 逐条对齐）", () => {
+	// 阳性控制：每个 marker 单独给上就够判「这是子进程」。名单少一个 = 那类子进程又会去注册工具/命令。
+	const hits = {
+		PI_SUBAGENT_CHILD: "1",
+		PI_SUBAGENT_DEPTH: "1",
+		PI_FABRIC_DEPTH: "2",
+		PI_FABRIC_AGENT_NAME: "worker",
+		PI_SUBAGENT_PARENT_SESSION: "sess-parent",
+		PI_ASYNC_NATIVE_RUNNER: "1",
+	};
+	for (const [name, value] of Object.entries(hits)) {
+		assert.equal(inChildProcess({ [name]: value }), true, `${name}=${JSON.stringify(value)} 应判子进程`);
+	}
+	assert.equal(inChildProcess({}), false, "阴性控制：空 env 不是子进程（父会话照常注册）");
+	assert.equal(
+		inChildProcess(Object.fromEntries(["PI_SUBAGENT_CHILD", "PI_SUBAGENT_DEPTH"].map((n) => [n, "0"]))),
+		false,
+		"六个 marker 全阴性 = false",
+	);
+});
+
+test("inChildProcess：只认约定写法 —— `1` / 数字深度 / 非空串，`true` `0` 空串都不算", () => {
+	// 阴性控制：宽松化（Boolean(v) 代替 v==="1"）会让 PI_SUBAGENT_CHILD=0 的父会话误判成子进程，
+	// 于是父会话不注册任何工具/命令。
+	assert.equal(inChildProcess({ PI_SUBAGENT_CHILD: "true" }), false, "`true` 不算（只认字面 `1`）");
+	assert.equal(inChildProcess({ PI_SUBAGENT_CHILD: "0" }), false);
+	assert.equal(inChildProcess({ PI_ASYNC_NATIVE_RUNNER: "yes" }), false);
+	assert.equal(inChildProcess({ PI_SUBAGENT_DEPTH: "0" }), false);
+	assert.equal(inChildProcess({ PI_SUBAGENT_DEPTH: "abc" }), false, "非数字 = 没有深度信息");
+	assert.equal(inChildProcess({ PI_SUBAGENT_DEPTH: "" }), false);
+	assert.equal(inChildProcess({ PI_FABRIC_DEPTH: "1.5" }), true, ">=1 即可（不要求整数）");
+	assert.equal(inChildProcess({ PI_FABRIC_AGENT_NAME: "" }), false, "空串 = 没有名字");
+	assert.equal(inChildProcess({ PI_FABRIC_AGENT_NAME: " " }), true, "照抄源实现：非空即真，不 trim 空白");
+	assert.equal(inChildProcess({ PI_SUBAGENT_PARENT_SESSION: "" }), false);
+	assert.equal(inChildProcess({ PI_SUBAGENT_PARENT_SESSION: "s" }), true);
+});
+
+test("bootMarker：5 个名字任一命中就是 boot；PI_HUB_BOOT 是开关位（只认 `1`）", () => {
+	for (const name of ["PI_AUTO_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"]) {
+		const marker = bootMarker({ [name]: `x-${name}` });
+		assert.equal(marker.boot, true, `${name} 非空 ⇒ boot`);
+		assert.equal(marker.bootSession, null, `${name} 说的是「被拉起」，不是「叫什么」（只有 PI_BOOT_SESSION_ID 定名）`);
+	}
+	assert.deepEqual(
+		bootMarker({ PI_BOOT_SESSION_ID: "boot-1" }),
+		{ boot: true, bootSession: "boot-1" },
+		"唯一既算 boot 又能定名的历史名",
+	);
+	assert.equal(bootMarker({ PI_HUB_BOOT: "1" }).boot, true, "开关位 `1` ⇒ boot");
+	assert.equal(bootMarker({ PI_HUB_BOOT: "true" }).boot, false, "阴性控制：`true` 不是开关位（历史启动器只设 `1`）");
+	assert.equal(bootMarker({ PI_HUB_BOOT: "0" }).boot, false);
+	assert.equal(bootMarker({ PI_HUB_BOOT: " 1 " }).boot, true, "trim 后是 `1` 也算（源实现就 trim）");
+	assert.equal(bootMarker({ PI_RUN_DIR: "" }).boot, false, "空串 = 没写");
+	assert.equal(bootMarker({ PI_RUN_DIR: "   " }).boot, false, "空白串 = 没写");
+	assert.deepEqual(bootMarker({}), { boot: false, bootSession: null }, "阴性控制：手开会话，boot 与名字都给空");
+});
+
+test("bootMarker：bootSession 的 env 优先级 —— 显式 id > hub 固定名 `hub-boot` > null", () => {
+	assert.equal(bootMarker({ PI_BOOT_SESSION_ID: "boot-7" }).bootSession, "boot-7");
+	assert.equal(
+		bootMarker({ PI_BOOT_SESSION_ID: "boot-7", PI_HUB_BOOT: "1" }).bootSession,
+		"boot-7",
+		"显式 id 优先：hub 拉起时也别把真名换成 hub-boot（否则名册里两个会话同名）",
+	);
+	assert.equal(bootMarker({ PI_HUB_BOOT: "1" }).bootSession, "hub-boot", "只有开关位 ⇒ 固定名");
+	assert.equal(bootMarker({ PI_BOOT_SESSION_ID: "  boot-7  " }).bootSession, "boot-7", "两侧空白去掉");
+	assert.equal(
+		bootMarker({ PI_BOOT_SESSION_ID: "", PI_HUB_BOOT: "1" }).bootSession,
+		"hub-boot",
+		"空串当没写：不回退会出现「boot:false 却有 bootSession」的自相矛盾记录",
+	);
+	assert.equal(bootMarker({ PI_AUTO_SESSION_ID: "auto-1" }).bootSession, null, "不认识的名字不编名字");
+});
+
+/** 一个「照常工作」的 ctx 替身（只带 sessionIdentity 读的那几样）。 */
+function fakeCtx({ sessionId = "sess-1", sessionFile = "/tmp/sess-1.jsonl", getCwd = "/w", cwd = "/w-fallback" } = {}) {
+	return {
+		cwd,
+		sessionManager: {
+			getSessionId: () => sessionId,
+			getSessionFile: () => sessionFile,
+			getCwd: () => getCwd,
+		},
+	};
+}
+
+test("sessionIdentity：正常 ctx —— pid/sessionId/sessionFile/cwd + boot 字段", () => {
+	const id = sessionIdentity(fakeCtx());
+	assert.equal(id.pid, process.pid);
+	assert.equal(id.sessionId, "sess-1");
+	assert.equal(id.sessionFile, "/tmp/sess-1.jsonl");
+	assert.equal(id.cwd, "/w", "getCwd() 优先（与 pi-mailbox 名册的写实口径一致）");
+	assert.equal(id.boot, false);
+	assert.equal(id.bootSession, null);
+	const booted = sessionIdentity(fakeCtx(), { PI_BOOT_SESSION_ID: "boot-9" });
+	assert.deepEqual([booted.boot, booted.bootSession], [true, "boot-9"], "boot 两个字段来自 bootMarker(env)");
+});
+
+test("sessionIdentity：getCwd 为空时退回 ctx.cwd，都取不到给 null（不编包内兜底值）", () => {
+	assert.equal(sessionIdentity(fakeCtx({ getCwd: "", cwd: "/w2" })).cwd, "/w2");
+	const noManager = sessionIdentity({ cwd: "/w3" });
+	assert.equal(noManager.cwd, "/w3");
+	assert.equal(noManager.sessionId, null, "没有 sessionManager ⇒ null（不用 \"unknown\"/\"__global__\" 这类自造值）");
+	assert.equal(noManager.sessionFile, null);
+	assert.equal(sessionIdentity({ sessionManager: { getSessionId: () => "", getSessionFile: () => null } }).sessionId, null);
+});
+
+test("sessionIdentity：失效 ctx（getter 一碰就抛）不抛，字段给 null", () => {
+	// 旧 ctx 在 /resume、会话被替换后访问属性就抛；这里每次访问各包一层 try/catch，所以逐个埋雷都要试。
+	const throwingManager = {};
+	for (const name of ["getSessionId", "getSessionFile", "getCwd"]) {
+		Object.defineProperty(throwingManager, name, {
+			get() {
+				throw new Error(`${name}: stale ctx`);
+			},
+		});
+	}
+	const throwingCtx = { sessionManager: throwingManager };
+	Object.defineProperty(throwingCtx, "cwd", {
+		get() {
+			throw new Error("cwd: stale ctx");
+		},
+	});
+	Object.defineProperty(throwingCtx, "sessionManager", {
+		get() {
+			throw new Error("sessionManager: stale ctx");
+		},
+		configurable: true,
+	});
+	let id;
+	assert.doesNotThrow(() => {
+		id = sessionIdentity(throwingCtx);
+	});
+	assert.deepEqual(id, { pid: process.pid, sessionId: null, sessionFile: null, cwd: null, boot: false, bootSession: null });
+	assert.doesNotThrow(() => sessionIdentity(undefined));
+	assert.deepEqual(sessionIdentity(null).sessionId, null);
+});
+
+test("deliverAsOf：消息字段 > PI_MAILBOX_DELIVER > 默认 steer", () => {
+	assert.equal(deliverAsOf({ deliverAs: "followUp" }, {}), "followUp");
+	assert.equal(deliverAsOf({}, { PI_MAILBOX_DELIVER: "followUp" }), "followUp", "消息没写 ⇒ 看 env");
+	assert.equal(
+		deliverAsOf({ deliverAs: "steer" }, { PI_MAILBOX_DELIVER: "followUp" }),
+		"steer",
+		"消息自带字段优先（写方比读方的 env 更懂这条消息）",
+	);
+	assert.equal(deliverAsOf({}, {}), "steer", "阴性控制：两边都没写 ⇒ pi 的默认口径 steer");
+	assert.equal(deliverAsOf(undefined, undefined), "steer");
+});
+
+test("deliverAsOf：写法归一（大小写/连字符），非法值回退且不吞消息", () => {
+	assert.equal(deliverAsOf({ deliverAs: "follow_up" }, {}), "followUp");
+	assert.equal(deliverAsOf({ deliverAs: " FOLLOW-UP " }, {}), "followUp");
+	assert.equal(deliverAsOf({ deliverAs: "Steer" }, {}), "steer");
+	assert.equal(
+		deliverAsOf({ deliverAs: "bogus" }, { PI_MAILBOX_DELIVER: "followUp" }),
+		"followUp",
+		"非法值当没写：逐级回退（不是当成 steer 直接短路，否则 env 被无声覆盖）",
+	);
+	assert.equal(deliverAsOf({ deliverAs: 42 }, {}), "steer");
+	assert.equal(deliverAsOf({ deliverAs: "bogus" }, { PI_MAILBOX_DELIVER: "also-bogus" }), "steer");
+	const throwing = {
+		get deliverAs() {
+			throw new Error("stale message");
+		},
+	};
+	assert.equal(deliverAsOf(throwing, {}), "steer", "读消息抛异常也不外泄（本条仍照常投递）");
 });
 
 // ---------------------------------------------------------------- 消息来源标签（notify tag）

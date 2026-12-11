@@ -1,12 +1,35 @@
 # pi-plugin-kit
 
 pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` / `rotateLog` /
-`procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数 `mergeBatch` 与消息来源标签
-`notifyTag`（定位见下）。
+`procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数 `mergeBatch`、消息来源标签
+`notifyTag`，以及进程身份/投递口径四件套 `inChildProcess` / `bootMarker` / `sessionIdentity` / `deliverAsOf`
+（定位见下）。
 
 - **零宿主依赖**：不 import `@earendil-works/pi-coding-agent`，standalone bin 里也能用。
-- **零状态**：没有模块级缓存/单例；`agentDir()` 每次按 `env` 现算（可传 env，便于测试）。
-- **失败不抛**：读/写/轮转/判活失败只返回 `undefined` / `false`。
+- **零状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
+- **失败不抛**：读/写/轮转/判活失败只返回 `undefined` / `false`；环境变量读不懂一律当没写。
+
+## 进程身份 / 托管口径（跨包唯一一份）
+
+这四件此前在消费包里各手抄一份且已漂移（名单不一致、`cwd`/`sessionId` 三种空值兜底、`deliverAs` 两个默认来源），
+现在只在这里实现；全部是纯函数、零宿主 import，`env` 与 `ctx` 都当参数传（测试不用碰真环境）。
+
+- `inChildProcess(env = process.env) → boolean`：本进程是不是子进程/async runner。六个 marker：
+  `PI_SUBAGENT_CHILD==="1"`、`Number(PI_SUBAGENT_DEPTH)>=1`、`Number(PI_FABRIC_DEPTH)>=1`、
+  `PI_FABRIC_AGENT_NAME` 非空、`PI_SUBAGENT_PARENT_SESSION` 非空、`PI_ASYNC_NATIVE_RUNNER==="1"`。
+  与 `pi-agent-handoff/src/config.ts:inChildProcess` 逐条一致（含「空白串算非空」这种现状细节）。
+- `bootMarker(env = process.env) → { boot, bootSession }`：`boot` = 「被自动化拉起」（5 个读侧白名单名字：
+  `PI_HUB_BOOT` 只认 `"1"`，`PI_AUTO_SESSION_ID` / `PI_BOOT_SESSION_ID` / `PI_RUN_DIR` / `PI_GUARD_DIR`
+  trim 后非空即真）；`bootSession` = 这个会话叫什么：`PI_BOOT_SESSION_ID`（trim 后非空）优先，
+  只有 `PI_HUB_BOOT==="1"` 时用固定名 `hub-boot`，否则 `null`（**空串/空白串当没写**，避免
+  「`boot:false` 却有 bootSession」的自相矛盾名册记录）。
+- `sessionIdentity(ctx, env?) → { pid, sessionId, sessionFile, cwd, boot, bootSession }`：会话身份的**唯一**
+  取法。`cwd` = `sessionManager.getCwd()` 优先、空了退 `ctx.cwd`；取不到一律 `null`（不编 `""` /
+  `"unknown"` / `"__global__"` 这类包内兜底）。**每处 ctx 属性访问单独 `try/catch`**：失效 ctx（`/resume`、
+  会话被替换后）一碰就抛，本函数永不抛。
+- `deliverAsOf(message, env = process.env) → "steer" | "followUp"`：消息字段 `deliverAs` >
+  `PI_MAILBOX_DELIVER` > 默认 `"steer"`；写法归一（大小写、`followup`/`follow-up`/`follow_up`），
+  非法值**当没写**、逐级回退，不抛也不吞消息。与 `pi-mailbox/src/delivery.ts:resolveDeliverAs` 逐条一致。
 
 ## 两个非工具函数导出
 
