@@ -41,3 +41,12 @@
 
 - 每条 lane 独立 reviewer（不吃 worker 自报）：同一 gate 重跑 + 行为级阴性控制（A1：新用例对旧实现必红；A2：删台账一行必红；A3：把 kit 换回 `rotateLog` 后消费方新用例必红）。
 - L0 收口：`bash tools/verify.sh --tests` = 6 PASS（不得少）→ `registry.tsv` 用例数/说明一次改完 → 单提交。
+
+## 发布落地（2026-12-11 15:42Z）
+
+- `release.sh --publish --push-tags` = `published=8 skipped=5 fail=0`；其中 2 包回了 npm 异步 `202`
+  （`pi-auto-unattended@3.2.1` / `pi-wechat-gateway@0.8.3`），脚本的 tag 步只在「registry 可见」后才打 ⇒ 当时 0 tag。
+- `release-tail.sh`（本目录）等落地后补 tag：8 包全部 `tarball=200 且 dist-tags.latest=版本号`（`LIVE` ×8），
+  8 个 annotated tag 打到 `80129b0`，已推 `origin` 与 `ustc`（`git ls-remote --tags` 各命中 8 条）。
+- 若有下一批：`release.sh` 的 tag 逻辑建议改成「发布成功即打 tag，registry 可见只做 WARN 复核」，
+  避免异步发布把 tag 静默吞掉（本次是手工补的）。
