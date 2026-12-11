@@ -63,6 +63,13 @@
 > 不是「组」数——`extensions/session-guard.ts:19` 的注释写的是「6 条命令」，与代码实测 11 个名字不一致（**先记矛盾，不擅改注释**）。
 > 汇总数只作起步基数：正式基数由 §4 脚本生成，文档不再手写合计（手工合计已在本轮出现过一次自相矛盾）。
 
+**更正（L4 加法第二批实测，`scripts/check-registration-matrix.mjs --write` 生成基数）**：
+`pi-session-integrity` 的命令名是 **12** 个不是 11 —— `/session-integrity-audit` 自身也有别名 `/session-guard-audit`
+（`src/commands.mjs:237-238`），所以 command 总数是 **22** 不是 21。其余逐包数字与上表一致：
+tool 9 / event 34 / provider 1 / skill 3 / cli 5 / none 2（`pi-plugin-kit`、`mcp-stdio-server` 零注册面）= 台账 76 行 / 13 包。
+注：`extensions/session-guard.ts:19` 的「6 条命令」注释仍是旧口径（§5.5 已记），以代码为准、留待下轮修。
+行号也随本轮代码变动：上表 `file:line` 已被 `registration.tsv` 取代为真源（表内数字不再维护）。
+
 ---
 
 ## 2 语义重叠（a–e 共 21 项）

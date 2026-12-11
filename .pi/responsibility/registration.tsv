@@ -1,0 +1,92 @@
+# 注册面台账（单一真源）—— 「谁注册了什么」由这张表说了算，不由注释和 DRAFT 说了算。
+# 列（TAB 分隔，顺序固定）：package <TAB> entry <TAB> kind <TAB> name <TAB> file:line <TAB> status
+#   package   workspace 目录名（根 package.json 的 workspaces 全集；每个包至少一行）
+#   entry     这行挂在哪个入口声明上：pi.extensions:<值> / pi.skills:<值> / bin:<bin 名> / exports["."]:<值>
+#   kind      tool | command | event | provider | skill | cli | none
+#   name      注册名（tool/command/event 用注册名，command 含别名；skill 用 SKILL.md 的 name；
+#             cli 用 bin 名；provider 用 Symbol.for 的键；none 用 -）
+#   file:line 源码/清单里的位置（repo 相对路径）。行号只做人工定位，不参与判据。
+#   status    ok | no-surface（包存在但源码里没有任何注册面：诚实记「无」，不是假绿）
+# 改代码必须改这张表：scripts/check-registration-matrix.mjs --check 做双向差集，
+# 源有台账无 = extra、台账有源无 = missing，两条都 exit 1；只有路径漂移只 WARN。
+# 重生成：node scripts/check-registration-matrix.mjs --write（数据行全量重写，本注释块原样保留）。
+# 仓外事实（不参与机检，只备忘）：本机 ~/.pi/agent/settings.json 的 packages 只登记了 13 个 workspace 包中的 9 个；
+# pi-hub-status / pi-wechat-gateway / mcp-stdio-server / pi-plugin-kit 未登记（pi-hub-status 是「本机不吃这一口」，
+# 见 registry.tsv:74；另三个走 systemd / MCP mcp.json / workspace 内部依赖，见 DRAFT.md §1.1）。
+
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	tool	session_handoff	pi-agent-handoff/extensions/pi-agent-handoff.ts:168	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	command	handoff-new	pi-agent-handoff/extensions/pi-agent-handoff.ts:239	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	agent_settled	pi-agent-handoff/extensions/pi-agent-handoff.ts:414	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	before_agent_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:423	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_shutdown	pi-agent-handoff/extensions/pi-agent-handoff.ts:430	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:435	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	provider	pi.handoff.provider	pi-agent-handoff/src/provider.ts:31	ok
+pi-agent-handoff	pi.skills:./skills	skill	agent-handoff	pi-agent-handoff/skills/agent-handoff/SKILL.md:1	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	tool	context_usage	context-meter/extensions/pi-context-readout.ts:149	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	command	context	context-meter/extensions/pi-context-readout.ts:171	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	event	agent_end	context-meter/extensions/pi-context-readout.ts:181	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	event	session_start	context-meter/extensions/pi-context-readout.ts:185	ok
+pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	session_compact	pi-file-write-guard/extensions/write-guard.ts:197	ok
+pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	session_start	pi-file-write-guard/extensions/write-guard.ts:195	ok
+pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	session_tree	pi-file-write-guard/extensions/write-guard.ts:196	ok
+pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	tool_call	pi-file-write-guard/extensions/write-guard.ts:199	ok
+pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	tool_result	pi-file-write-guard/extensions/write-guard.ts:312	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-guard	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-guard-audit	pi-session-integrity/src/commands.mjs:238	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-guard-check	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-guard-conflicts	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-guard-fork	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-guard-legacy	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-integrity	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-integrity-audit	pi-session-integrity/src/commands.mjs:238	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-integrity-check	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-integrity-conflicts	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-integrity-fork	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	command	session-integrity-legacy	pi-session-integrity/src/commands.mjs:214	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	event	agent_settled	pi-session-integrity/src/guard.mjs:379	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	event	agent_start	pi-session-integrity/src/guard.mjs:369	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	event	session_before_switch	pi-session-integrity/src/guard.mjs:396	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	event	session_compact	pi-session-integrity/src/guard.mjs:389	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	event	session_shutdown	pi-session-integrity/src/guard.mjs:427	ok
+pi-session-integrity	pi.extensions:./extensions/session-guard.ts	event	session_start	pi-session-integrity/src/guard.mjs:338	ok
+pi-session-integrity	bin:pi-session-integrity	cli	pi-session-integrity	pi-session-integrity/bin/pi-session-integrity.mjs:1	ok
+pi-mailbox	pi.extensions:./index.ts	command	mailbox	pi-mailbox/index.ts:396	ok
+pi-mailbox	pi.extensions:./index.ts	event	session_info_changed	pi-mailbox/index.ts:386	ok
+pi-mailbox	pi.extensions:./index.ts	event	session_shutdown	pi-mailbox/index.ts:393	ok
+pi-mailbox	pi.extensions:./index.ts	event	session_start	pi-mailbox/index.ts:329	ok
+pi-mailbox	bin:mailbox-send	cli	mailbox-send	pi-mailbox/bin/mailbox-send:1	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	tool	auto_bg	pi-auto/src/units/bg/index.ts:299	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	tool	auto_switch	pi-auto/src/units/session/switch.ts:60	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	tool	auto_timer	pi-auto/src/units/timer/index.ts:228	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	command	auto	pi-auto/src/units/session/switch.ts:225	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	command	timer	pi-auto/src/units/timer/index.ts:362	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_before_settle	pi-auto/extensions/pi-auto.ts:79	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_end	pi-auto/extensions/pi-auto.ts:83	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_settled	pi-auto/extensions/pi-auto.ts:80	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_shutdown	pi-auto/extensions/pi-auto.ts:153	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_start	pi-auto/extensions/pi-auto.ts:100	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	tool_execution_start	pi-auto/extensions/pi-auto.ts:96	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	turn_end	pi-auto/extensions/pi-auto.ts:87	ok
+pi-undo	pi.extensions:./extensions/undo.ts	command	undo	pi-undo/extensions/undo.ts:127	ok
+pi-undo	pi.extensions:./extensions/undo.ts	event	before_agent_start	pi-undo/extensions/undo.ts:151	ok
+pi-undo	pi.extensions:./extensions/undo.ts	event	session_shutdown	pi-undo/extensions/undo.ts:165	ok
+pi-undo	pi.extensions:./extensions/undo.ts	event	session_start	pi-undo/extensions/undo.ts:155	ok
+web-search	pi.extensions:./index.ts	tool	web_fetch	web-search/index.ts:96	ok
+web-search	pi.extensions:./index.ts	tool	web_providers	web-search/index.ts:113	ok
+web-search	pi.extensions:./index.ts	tool	web_search	web-search/index.ts:73	ok
+web-search	pi.extensions:./index.ts	command	websearch	web-search/index.ts:130	ok
+web-search	pi.extensions:./index.ts	event	session_start	web-search/index.ts:223	ok
+web-search	bin:pi-web-search-mcp	cli	pi-web-search-mcp	web-search/mcp-server.mjs:1	ok
+web-search	bin:websearch	cli	websearch	web-search/bin/websearch.mjs:1	ok
+pi-wechat-gateway	pi.skills:./skills	skill	wechat-gateway	pi-wechat-gateway/skills/wechat-gateway/SKILL.md:1	ok
+pi-wechat-gateway	bin:pi-wechat-gateway	cli	pi-wechat-gateway	pi-wechat-gateway/bin/pi-wechat-gateway.mjs:1	ok
+pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	tool	reload_runtime	pi-reload-queue/extensions/pi-reload-queue.ts:122	ok
+pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	command	reload-later	pi-reload-queue/extensions/pi-reload-queue.ts:104	ok
+pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	command	rl	pi-reload-queue/extensions/pi-reload-queue.ts:108	ok
+pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	event	agent_settled	pi-reload-queue/extensions/pi-reload-queue.ts:160	ok
+pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	event	session_shutdown	pi-reload-queue/extensions/pi-reload-queue.ts:209	ok
+pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	event	session_start	pi-reload-queue/extensions/pi-reload-queue.ts:208	ok
+pi-plugin-kit	exports["."]:./index.mjs	none	-	pi-plugin-kit/index.mjs:1	no-surface
+pi-hub-status	pi.extensions:./extensions/pi-hub-status.ts	command	hub	pi-hub-status/extensions/pi-hub-status.ts:46	ok
+pi-hub-status	pi.skills:./skills	skill	pi-hub	pi-hub-status/skills/pi-hub/SKILL.md:1	ok
+mcp-stdio-server	exports["."]:./index.mjs	none	-	mcp-stdio-server/index.mjs:1	no-surface

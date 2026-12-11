@@ -28,8 +28,14 @@
 `353098c` mailbox 可寻址身份 / `eb92eaa` handoff 收机械 brief / `6e8be35` auto 入口唯一+会话归属 / `b468727` 台账+registry。
 收口闸：`tools/verify.sh --tests` = **5 PASS / 0 FAIL / 0 SKIP**。
 
-- L4 加法：kit 叶子（`inChildProcess`/`bootMarker`/`sessionIdentity`/`deliverAsOf`）+ 注册面/职责矩阵机检脚本；删重复（≈172 行）另起一拍。
-  草案：`lanes/L4-responsibility-matrix/DRAFT.md`（已列 top3 删除对象与机检三态口径）。
+- ~~L4 加法：注册面/职责矩阵机检脚本~~ **已做（本轮，只加法不删重复）**：真源 `.pi/responsibility/registration.tsv`
+  （76 行 / 13 包，含 2 个 `status=no-surface` 包）＋ `scripts/check-registration-matrix.mjs`
+  （`--check` 双向差集 / `--write` 重生成 / 三态 0-1-77）。实测：
+  `node scripts/check-registration-matrix.mjs --check` ⇒ rc=0；`bash scripts/check-registration-matrix-selftest.sh`
+  ⇒ `negative control ok`（台账删一行/源码多一个 tool 都 exit 1 并点到 `file:line`；台账缺失 exit 77 SKIP）；
+  `tools/verify.sh` 已接成第 4 腿（5→6 腿）。口径见 `lanes/L4-responsibility-matrix/DRAFT.md` §4。
+- L4 加法剩下的部分：kit 叶子（`inChildProcess`/`bootMarker`/`sessionIdentity`/`deliverAsOf`）+ 删重复（≈172 行）另起一拍。
+  草案：`lanes/L4-responsibility-matrix/DRAFT.md`（已列 top3 删除对象）。
 - P6：删 `auto_switch` 的 deprecated alias（需 `handoff-deprecated-alias` 14 天零命中）。
 - 版本号/发布：三个包行为已变但 `package.json` 未升版（registry 只改了用例数与摘要，npm 段仍指已发布版）；
   发布前还要跑 `pi-mailbox` 对外契约升级说明 + `npm-pub` 一键发布。

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # 仓根单入口：一条命令回答「这个仓库现在能不能发 / 能不能收尾」。
 #
-#   bash tools/verify.sh            # 默认：契约 + 发布面 + 发布扫描 + 类型（约 1 分钟）
-#   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账（最慢，约 3-5 分钟）
+#   bash tools/verify.sh            # 默认 5 腿：契约 + 发布面 + 发布扫描 + 注册面↔台账 + 类型（约 1 分钟）
+#   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账（最慢，约 3-5 分钟；6 腿）
+#
+# 注册面那条腿的入口是 scripts/check-registration-matrix.mjs（真源 .pi/responsibility/registration.tsv；
+# 阴性控制 == scripts/check-registration-matrix-selftest.sh）。各腿入口说明见 scripts/README.md。
 #
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 同口径）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
 # 每腿只印一行（PASS/SKIP/FAIL + 该腿自己的汇总尾行），细节各自去跑对应脚本。
 #
 # 为什么是「薄编排」而不是新写判据：真判据已经在各脚本里（contract-check 27 条、release-face 17 条、
-# prepublish-scan 的 block/advisory、根 tsconfig typecheck）。这里只做顺序、超时与三态收口，
-# 免得又多出一份会漂的第二真源。
+# prepublish-scan 的 block/advisory、registration-matrix 的双向差集、根 tsconfig typecheck）。
+# 这里只做顺序、超时与三态收口，免得又多出一份会漂的第二真源。
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
@@ -18,7 +21,7 @@ RUN_TESTS=0
 for a in "$@"; do
 	case "$a" in
 		--tests) RUN_TESTS=1 ;;
-		-h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+		-h | --help) sed -n '2,12p' "$0"; exit 0 ;;
 		*) echo "unknown arg: $a（--tests | -h）" >&2; exit 2 ;;
 	esac
 done
@@ -59,6 +62,7 @@ fi
 run "contract（跨仓契约 C1-C26）" node pi-mailbox/bin/contract-check.mjs
 run "release-face（registry↔package.json）" bash scripts/check-release-face.sh --offline
 run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs
+run "registration-matrix（注册面↔台账）" node scripts/check-registration-matrix.mjs --check
 run "typecheck（根 tsconfig 覆盖全部 .ts）" npm run typecheck --silent
 [ "$RUN_TESTS" = 1 ] && run "release-face --tests（用例数↔registry）" bash scripts/check-release-face.sh --tests
 
