@@ -8,7 +8,7 @@
   任何「再叫醒谁」的代码都不在运行；能活过进程死亡的只有盘上的意图。所以给 `off` 加一条显式出口：
   agent 收工时说清「还有下一批」，由进程外的接手服务（`handoff-watch`）认领。
 - `off` 新增三个可选参数 `next`（非空才写）/ `todo` / `human`；marker 落
-  `<PI_AUTO_AGENT_STATE|~/.pi/agent/state/auto>/next/<cwd sha256 前 8 位>.json`，形状
+  `<PI_AUTO_AGENT_STATE|agent 目录>/state/auto/next/<cwd sha256 前 8 位>.json`，形状
   `{version:1, at, pid, procStart, sessionId, cwd, next, todo, human}`（对外冻结，消费方只 glob `next/*.json`
   并读文件内的 `cwd`）。短哈希与本包 `boot-consumed/` 的目录后缀同一个口径（`paths.ts` 的 `cwdTag`）。
 - **裸 `off` 行为零变化**：不给 `next` 就一个字节都不写；`session_shutdown` 也**不删** marker（删了就等于没留）。

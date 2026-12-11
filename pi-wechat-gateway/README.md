@@ -5,6 +5,10 @@
 **纯文件队列** `inbox-queue/`，由消费方（MCP `wechat_pull`，或任何读文件的程序）自己拉走。
 网关**不依赖 pi-mailbox**：跨进程注入到交互会话是 pi-mailbox 的事，网关只管把消息按 slug 排好队。
 
+**也是一个 pi 包（`pi install npm:pi-wechat-gateway`，0.8.1 起）**：包内 `skills/wechat-gateway` 是给模型的
+用法与判据（三个 MCP 工具、`digest`/`now`/`urgent`、拉走即已读、心跳排障）。装成 pi 包只是把这套说明
+交给模型；服务本体仍然是你自己 `npm i -g` + `pi-wechat-gateway install` 起的 systemd 单元（pi 不代管）。
+
 ## 安装
 
 ```bash

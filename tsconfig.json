@@ -25,6 +25,8 @@
     "pi-mailbox/src/**/*.mts",
     "pi-auto/extensions/**/*.ts",
     "pi-auto/src/**/*.ts",
+    "pi-hub-status/extensions/**/*.ts",
+    "pi-hub-status/src/**/*.ts",
     "pi-reload-queue/extensions/**/*.ts",
     "pi-reload-queue/src/**/*.ts",
     "pi-undo/extensions/**/*.ts",

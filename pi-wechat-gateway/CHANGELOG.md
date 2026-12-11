@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1 — 2026-12-11
+
+**作为 pi 包可被发现（npm keyword `pi-package` + 包内 skill）**
+
+- `package.json` 加 `keywords: ["pi-package", …]` 与 `pi.skills: ["./skills"]`（`files` 同步加 `skills`）：
+  pi.dev 的包列表只收录带该 keyword 的 npm 包；之前本包在列表里没有页面（404）。
+- 新增 `skills/wechat-gateway/SKILL.md`：三个 MCP 工具的参数与默认值（`priority` 默认 `digest`、
+  `wechat_pull` 拉走即已读）、心跳/linger 排障、退出码口径。**只写入口与判据**，部署细节仍指回 README/docs。
+- 行为零变化：没有 extension 面，装成 pi 包只意味着「模型多一套用法说明」，服务仍由 systemd 自管。
+
 ## 0.8.0 — 2026-12-10
 
 **消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**

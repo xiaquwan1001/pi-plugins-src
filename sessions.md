@@ -1,29 +1,31 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-10 14:50（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-11 10:52（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 613 | 2026-12-10 |
-| pi-wechat-gateway | 106 | 2026-12-10 |
-| pi-context-readout | 50 | 2026-12-09 |
-| pi-file-write-guard | 98 | 2026-12-10 |
-| pi-web-search-local | 120 | 2026-12-10 |
-| pi-mailbox | 187 | 2026-12-10 |
-| pi-session-integrity | 67 | 2026-12-10 |
-| pi-auto | 258 | 2026-12-10 |
-| pi-reload-queue | 24 | 2026-12-09 |
-| pi-plugin-kit | 27 | 2026-12-09 |
-| mcp-stdio-server | 12 | 2026-12-09 |
-| pi-undo-stack | 28 | 2026-12-08 |
+| pi-agent-handoff | 643 | 2026-12-10 |
+| pi-wechat-gateway | 107 | 2026-12-10 |
+| pi-context-readout | 51 | 2026-12-09 |
+| pi-file-write-guard | 100 | 2026-12-10 |
+| pi-web-search-local | 124 | 2026-12-10 |
+| pi-mailbox | 192 | 2026-12-10 |
+| pi-session-integrity | 71 | 2026-12-10 |
+| pi-auto | 266 | 2026-12-10 |
+| pi-reload-queue | 25 | 2026-12-09 |
+| pi-plugin-kit | 32 | 2026-12-10 |
+| mcp-stdio-server | 13 | 2026-12-09 |
+| pi-undo-stack | 29 | 2026-12-08 |
+| pi-hub-status | 0 | — |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句（kickoff 带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 115（+1 条 live hub 联调用例按环境 skip）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+| 2026-12-10 09:07 | 86 | 上下文 35.4% ≥ 35%：该准备/执行交接（session_handoff），或把这一轮收口到可交接状态 _这个提醒没有变成agent | `2026-12-10T09-07-48-217Z_01a25f35-7379-704f-a1fe-541a81fd1716.jsonl` |
 |  | 67 | (无标题) | `654ead99-47c7-442a-ab28-4d046a0c45d9_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 12:53 | 65 | Task: 你是 lane L3（loud-failure）的 lane lead：把 4 处「静默退化」改成「响亮失败」。工作目录 /ho | `session.jsonl` ⤬未收藏 |
 | 2026-12-07 03:03 | 63 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
@@ -31,7 +33,6 @@
 | 2026-12-08 03:52 | 53 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 05:26 | 50 | Task: 仓库 /home/xuqianhui/pi-plugins。先读 .pi/plans/plugin-audit-20261208 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 04:17 | 50 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
-| 2026-12-06 13:52 | 49 | Task: 你是 lane L1-handoff 的 lane lead（角色写在 task 里，不用新 agent）。仓根 /home/x | `session.jsonl` ⤬未收藏 |
 
 ## pi-wechat-gateway — **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；入站只有 stateDir/inbox-queue 一条路（0.5.0 删掉 PI_WECHAT_DELIVER=mailbox 投递与 pending 补投，不依赖 pi-mailbox）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站 `【pi:wechat:in】` 前缀（人的话走通道，kind=in）+ 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78；用例 88（+2 条 pi-auto 跨包对拍用例按环境 skip）
 
@@ -59,7 +60,7 @@
 |  | 18 | (无标题) | `af1d4e7e-7ff8-4cd8-aa4a-bbac6c0a697a_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 06:15 | 16 | 把我们自己的pi-auto插件功能整理和列举一下。我希望它能做：1.会话若干分钟的idle以后nudge；2.暴露计时器timer功能，允许 | `2026-12-05T06-15-30-354Z_01a244d7-e932-701a-aeea-da33ab9c9ab8.jsonl` |
 
-## pi-file-write-guard — 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（0.4.0 起默认 block；临时根 = $TMPDIR + /tmp + /var/tmp）；用例 73
+## pi-file-write-guard — 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（0.4.0 起默认 block；临时根 = $TMPDIR + /tmp + /var/tmp）；图片读不按截断处理（0.4.1）；用例 78
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -70,7 +71,7 @@
 |  | 61 | (无标题) | `af1d4e7e-7ff8-4cd8-aa4a-bbac6c0a697a_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 12:53 | 56 | Task: 你是 lane L3（loud-failure）的 lane lead：把 4 处「静默退化」改成「响亮失败」。工作目录 /ho | `session.jsonl` ⤬未收藏 |
 |  | 51 | (无标题) | `b609821f-16ae-40c5-a357-0fd0097f37f8_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-06 12:00 | 41 | Task: 你是 pi-plugins 审计整改批的修复 lane worker（不要派子代理）。只读复核已经跑完，现在按复核结论修 bug | `session.jsonl` ⤬未收藏 |
+| 2026-12-10 08:31 | 49 | read /tmp/vivo-install-bottom.png write-guard：这次 read 的结果没带截断信息，按「截断」处 | `2026-12-10T08-31-45-132Z_01a25f14-71ec-75f0-b18b-7121c0d4a260.jsonl` |
 
 ## pi-web-search-local — 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现）（Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；jiti 仅为 MCP/bin 加载 node_modules 下 .ts 的声明依赖（无 pi 安装树回退）；用例 49（+1 条 live 连通性用例按环境 skip）
 
@@ -89,6 +90,7 @@
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+| 2026-12-10 06:32 | 79 | 检查一下插件这条是我自己发的，绕了一圈又回到我这里 —— 消息是发给 pid 1852688，而那就是本会话（我刚核：$$ 是 312108 | `2026-12-10T06-32-39-463Z_01a25ea7-6927-7492-abd8-f6ad2a88372e.jsonl` |
 | 2026-12-09 12:33 | 68 | Task: 你是 lane w1 的 L2 worker（实现 + 自检）。 先读（必须）： - /home/xuqianhui/pi-pl | `session.jsonl` ⤬未收藏 |
 |  | 65 | (无标题) | `95ca3427-99ea-45aa-9885-5329931cbd68_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-05 12:53 | 63 | Task: 你是 lane L1（mailbox-contract）的 lane lead。工作目录 /home/xuqianhui/pi- | `session.jsonl` ⤬未收藏 |
@@ -96,7 +98,6 @@
 | 2026-12-09 11:39 | 57 | Task: 按调查报告落两件低风险修法：`/home/xuqianhui/pi-plugins/.pi/plans/mailbox-dupl | `session.jsonl` ⤬未收藏 |
 |  | 54 | (无标题) | `4996c1a7-6d08-4cdc-9c48-a193e5f85a6f_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-07 04:17 | 48 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
-| 2026-12-05 11:54 | 48 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
 
 ## pi-session-integrity — 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警），CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`；用例 43
 
@@ -111,7 +112,7 @@
 | 2026-12-07 11:48 | 27 | 几个改动：1.web端体验没有和安卓端对齐：每个工作区只加载靠前的几个会话、工作区排序根据活跃会话数量决定以免低频使用的工作区占据高位、对会 | `2026-12-07T11-48-01-758Z_01a25055-105d-749a-94af-04706ef8ec33.jsonl` |
 |  | 16 | (无标题) | `18713c85-67df-493a-bbea-9ec29a7fc2e1_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；用例 100
+## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；用例 109
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -175,6 +176,10 @@
 | 2026-12-06 07:52 | 9 | 我们自己写的插件哪些生效了？pi list看起来没有会话锁什么的 | `2026-12-06T07-52-29-884Z_01a24a57-11bc-7121-ad55-c7913975bff5.jsonl` |
 |  | 9 | (无标题) | `7eb8ef9f-e75d-4aa3-b776-73d81780fdba_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 8 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
+
+## pi-hub-status — pi-hub（~/pi-hub-suite，独立项目）的**薄配套**：一个 `/hub` 命令摊开本机 hub 状态——地址解析与 hub 的 `src/listen.mjs` 同优先级（`PI_HUB_HOST`/`PI_HUB_PORT` > `~/.config/pi-hub/listen.json` > `127.0.0.1:6768`），在线时优先显示 `/v1/health.listen`（真实绑定值，`listen.json` 可能是旧的），3 s 超时，hub 没起/非 200/坏 JSON/坏端口都只出一条可执行提示；**无状态文件、无缓存、无事件钩子、无工具**，配对/重启/会话列表仍归 hub CLI（不复制第二份语义）。包内 skill `skills/pi-hub` 只留入口与判据，部署细节指回 hub 仓库；用例 15
+
+（正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-hub-status && sessfind --all <关键词>` 查）
 
 ## 已收藏、但本期不在任何项目 top-8 的会话
 
