@@ -9,7 +9,7 @@
 | `check-registration-matrix-selftest.sh` | 上面那个脚本的**阴性控制**：临时副本上「台账删一行」与「源码多一个 tool」都必须红，台账缺失必须 77 | `bash scripts/check-registration-matrix-selftest.sh`（末行 `negative control ok`） |
 | `check-release-face.sh` | `registry.tsv` 声称的发布面在这台机器/这份源码上成不成立（legacy 软链、systemd 单元、npm 段 ↔ `package.json`） | `bash scripts/check-release-face.sh --offline`（verify 腿）/ `--tests` 再加用例数对账 |
 | `prepublish-scan.mjs` | 发布面隐私/本机路径扫描（tarball 清单、`--scan-dir` 整树、`--self-test` 规则自测） | `node scripts/prepublish-scan.mjs [--strict] [--json]` |
-| `private-patterns.mjs` | 上面那条扫描的**规则单一真源**（被 `prepublish-scan.mjs` 与导出脚本共用） | 不直接跑；`private-patterns.local.example.mjs` 是未跟踪的本机覆盖样例 |
+| `private-patterns.mjs` | 上面那条扫描的**规则单一真源**（被 `prepublish-scan.mjs` 与导出脚本共用） | 不直接跑；`private-patterns.local.example.mjs` 是未跟踪的本机覆盖样例（复制成 `private-patterns.local.mjs`，已 gitignore，真实人名/私活名只许写这里） |
 | `gate-lib.sh` | 各批 `gate.sh` 共用的三态断言原语（`ok`/`bad`/`skip`/`run_boxed`/`finish`） | `source` 用，不直接跑 |
 | `export-public-snapshot.sh` | 把 HEAD 导出成可公开的干净快照（无历史、无本机路径、无内部计划/归档） | `bash scripts/export-public-snapshot.sh <输出目录>` |
 | `npm-retire-deps-chain.sh` | 依赖边清链（撤掉「声明过退役包」的依赖方版本，退役包才撤得掉） | 见脚本头注释；一次性运维，不在 verify 里 |

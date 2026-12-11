@@ -45,7 +45,7 @@ PY
 
 exists() { # 包或版本是否还在注册表
   local spec="$1"
-  curl -s "https://registry.npmjs.org/${spec%@*}?t=$(date +%s%N)" \
+  curl -s --max-time 30 "https://registry.npmjs.org/${spec%@*}?t=$(date +%s%N)" \
     | python3 -c "
 import json,sys
 spec='''$spec'''
