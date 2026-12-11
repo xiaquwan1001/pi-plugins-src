@@ -24,6 +24,13 @@
 
 ## 已知未做（下一批）
 
+已提交并推两远端（`origin/main` + `ustc/main` = `b468727`）：
+`353098c` mailbox 可寻址身份 / `eb92eaa` handoff 收机械 brief / `6e8be35` auto 入口唯一+会话归属 / `b468727` 台账+registry。
+收口闸：`tools/verify.sh --tests` = **5 PASS / 0 FAIL / 0 SKIP**。
+
 - L4 加法：kit 叶子（`inChildProcess`/`bootMarker`/`sessionIdentity`/`deliverAsOf`）+ 注册面/职责矩阵机检脚本；删重复（≈172 行）另起一拍。
+  草案：`lanes/L4-responsibility-matrix/DRAFT.md`（已列 top3 删除对象与机检三态口径）。
 - P6：删 `auto_switch` 的 deprecated alias（需 `handoff-deprecated-alias` 14 天零命中）。
-- 版本号/发布：三个包的行为变更尚未升版本（registry 只改了用例数与摘要，npm 段仍指已发布版本）。
+- 版本号/发布：三个包行为已变但 `package.json` 未升版（registry 只改了用例数与摘要，npm 段仍指已发布版）；
+  发布前还要跑 `pi-mailbox` 对外契约升级说明 + `npm-pub` 一键发布。
+- 上位风控：本轮动过的 `-C` 语义是 breaking，存量脚本（hg-stability/automation 里的 mailbox-send 调用）需扫一遍改用 `--to/--pid/--session-id`。
