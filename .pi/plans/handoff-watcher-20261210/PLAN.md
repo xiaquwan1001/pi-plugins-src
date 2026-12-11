@@ -27,6 +27,7 @@
 | lane C handoff-watch | 父会话自做（子代理首启 headers timeout、零产出）：`--selftest` 11/11；`--dry` 零写；真阳性 e2e hub `201` + kickoff 首条含 `【pi:auto:takeover】`；活 owner 守卫实测 `skip live-owner ownerPid=2576297` |
 | 武装 | `systemctl --user enable --now pi-handoff-watch.timer` 已执行，首跳 `status=0/SUCCESS`，`OnUnitActiveSec=90s` |
 | 验收门 | `bash gate.sh` → **PASS=11 FAIL=0 SKIP=0（exit 0）**；其中 S3 由 grep 改成 JSON 解析 + S3b 判据自证（原写法在 `"action": "handoff"` 带空格时永不命中 = 假绿） |
+| **现场回归（2026-12-11 20:5x，human 门修订）** | 假 hub（127.0.0.1:18923，`POST /v1/handoff` 落 body 到 /tmp）+ 临时 marker（`/tmp/hw-live/cwd`，`human="上游 review 回复，由用户转达"`）⇒ `handoff-watch --once` = `handoff ok`；**POST 正文（= kickoff brief）实测带四层标记**：「历史人工门（写于 …，由会话 sess-aa1feb0c 收工时留下；未核实是否已解决）/ 不是你这一轮收到的用户消息 / 先核实 / Human: 原文」。夹具已删（`rm -rf /tmp/hw-live`）。 |
 
 ## 1. P0：显式意图（L0 定稿，2026-12-10；两条 lane 按 §1.1 契约并行）
 
