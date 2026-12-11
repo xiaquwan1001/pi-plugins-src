@@ -19,7 +19,7 @@
 #   pi-nightly（并入 boot-agents/extensions/nightly.ts）、pi-extensions、pi-fabric-resume、provider-manager、
 #   pi-wechat-assistant-{src,plus,patches}（备份见 ~/backups/pi-plugins-prune-20261204-204334/；GitHub 上这批仓已删除或 archive）
 # 2026-12-05 迁出：pi-budget 不再算插件（它是宿主机物理资源调度，不该只存在于 pi 生态）：
-#   物理位置 ~/host-budget（git 远端仍叫 pi-budget），入口 ~/.local/bin/{host-load,pi-load,build-slot,mem-slot}；
+#   物理位置 ~/host-budget（git 远端仍叫 pi-budget），入口 ~/.local/bin/{host-load,pi-load,build-slot,mem-slot,dev-lease}（2026-12-11 起 dev-lease 也归此仓，按次使用租约）；
 #   ~/pi-plugins/pi-budget 只留兼容软链，不再登记在册。
 # 2026-12-08 公开源码面：12 个包的 repository/homepage/bugs 指向只读源码快照仓 github.com/xiaquwan1001/pi-plugins-src
 #   （单 commit、无历史、无 .pi/plans/会话库/生成器；生成器 scripts/export-public-snapshot.sh 带隐私扫描闸门）。
