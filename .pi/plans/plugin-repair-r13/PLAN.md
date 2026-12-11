@@ -49,7 +49,7 @@
 - `release-tail.sh`（本目录）等落地后补 tag：8 包全部 `tarball=200 且 dist-tags.latest=版本号`（`LIVE` ×8），
   8 个 annotated tag 打到 `80129b0`，已推 `origin` 与 `ustc`（`git ls-remote --tags` 各命中 8 条）。
 - 若有下一批：`release.sh` 的 tag 逻辑建议改成「发布成功即打 tag，registry 可见只做 WARN 复核」，
-  避免异步发布把 tag 静默吞掉（本次是手工补的）。
+  避免异步发布把 tag 静默吞掉（本次是手工补的）。→ **2026-12-11 16:5x 已改**，见 `L0-DONE.md` 末条。
 
 ## B 批：r12「已知未做」的剩余小项（2026-12-11 16:0x–16:4x，L0 直做）
 

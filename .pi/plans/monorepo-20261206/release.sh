@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # monorepo 发布入口：按 workspace 逐包 publish + 打 <pkg>@<ver> tag。
+# tag 判据：publish 成功即打（不等 registry）；registry 可见性只做事后 WARN 复核（npm 异步 202）。
 #
 #   bash .pi/plans/monorepo-20261206/release.sh --dry-run            # 只自检（默认）：看哪些包未发布、能打包、能打 tag
 #   bash .pi/plans/monorepo-20261206/release.sh --dry-run pi-mailbox # 只看一个
@@ -64,7 +65,9 @@ if [ "$MODE" = "publish" ]; then
   fi
 fi
 
-published=0; skipped=0
+published=0; skipped=0; PUBLISHED=()
+# tag 的规矩（2026-12-11 两次踩坑后定）：**发布成功即打 tag**，registry 可见性只做事后 WARN 复核。
+# 原因：npm 异步发布常回 202（十几秒到几分钟才可见），旧逻辑「可见才打 tag」会静默吞掉 tag，只能手工补。
 for d in "${PKGS[@]}"; do
   [ -f "$d/package.json" ] || { note FAIL "$d 不是包目录"; fail=1; continue; }
   name="$(node -p "require('./$d/package.json').name")"
@@ -74,6 +77,18 @@ for d in "${PKGS[@]}"; do
   # 已发布就不重复发（幂等：重跑安全）
   if timeout -k 5 90 npm view "$name@$ver" version >/dev/null 2>&1; then
     note SKIP "$name@$ver 已在 registry"; skipped=$((skipped+1))
+    # 已发布不代表 tag 在（旧版会吞 tag）⇒ 幂等补打；tag 已存在但不在 HEAD 说明版本号复用了，报 WARN。
+    # 只在 --publish 下打 tag（dry-run 只自检，不许有写操作）。
+    if [ "$MODE" = "publish" ]; then
+      if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+        [ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ] \
+          || note WARN "tag $tag 已存在但不在 HEAD（版本号复用？）"
+      else
+        # 补打按 HEAD：发布批次里 HEAD 就是升版提交；手动补历史版本请用 `git tag -a <tag> <commit>`。
+        git tag -a "$tag" -m "$name $ver" && note OK "补 tag $tag → $(git rev-parse --short HEAD)（幂等）" \
+          || note WARN "补 tag $tag 失败"
+      fi
+    fi
     continue
   fi
 
@@ -89,22 +104,27 @@ for d in "${PKGS[@]}"; do
 
   if timeout -k 5 600 "${PUB[@]}" -w "$d" >/tmp/rel-$d.log 2>&1; then
     note OK "published $name@$ver（$files）"
-    published=$((published+1))
+    published=$((published+1)); PUBLISHED+=("$tag|$name@$ver")
+    # 不等 registry：publish 返回成功（含异步 202）就打 tag。
+    git tag -a "$tag" -m "$name $ver" 2>/dev/null && note OK "tag $tag → $(git rev-parse --short HEAD)" \
+      || note WARN "tag $tag 已存在"
   else
     note FAIL "publish $name@$ver 失败：$(tail -3 /tmp/rel-$d.log | tr '\n' ' ')"; fail=1; continue
   fi
-
-  # 轮询 registry（2FA 宽限窗口别在这里耗：先发完再逐个核，这里只核刚发的这个）
-  for i in $(seq 1 20); do
-    timeout -k 5 60 npm view "$name@$ver" version >/dev/null 2>&1 && break
-    sleep 3
-  done
-  if timeout -k 5 60 npm view "$name@$ver" version >/dev/null 2>&1; then
-    git tag -a "$tag" -m "$name $ver" 2>/dev/null && note OK "tag $tag" || note WARN "tag $tag 已存在"
-  else
-    note WARN "$name@$ver 还没在 registry 可见（稍后手工核：npm view $name@$ver version）"
-  fi
 done
+
+# registry 可见性复核：只出 WARN（异步发布要几十秒到几分钟），**不**回滚 tag、不改 exit code。
+if [ "$MODE" = "publish" ] && [ "${#PUBLISHED[@]}" -gt 0 ]; then
+  for e in "${PUBLISHED[@]}"; do
+    nv="${e#*|}"; vis=0
+    for i in $(seq 1 20); do
+      timeout -k 5 60 npm view "$nv" version >/dev/null 2>&1 && { vis=1; break; }
+      sleep 3
+    done
+    [ "$vis" = 1 ] && note OK "registry LIVE $nv" \
+      || note WARN "$nv 还没在 registry 可见（异步发布常见；稍后核：npm view $nv version）"
+  done
+fi
 
 if [ "$MODE" = "publish" ] && [ "$PUSH_TAGS" = 1 ]; then
   timeout -k 5 180 git push origin --tags && note OK "tags pushed" || { note FAIL "push tags 失败"; fail=1; }

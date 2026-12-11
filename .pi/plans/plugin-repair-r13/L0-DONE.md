@@ -42,3 +42,6 @@
   8 个 annotated tag 打到 `80129b0`，已推 `origin` 与 `ustc`（`git ls-remote --tags` 各命中 8 条）。
 - 若有下一批：`release.sh` 的 tag 逻辑建议改成「发布成功即打 tag，registry 可见只做 WARN 复核」，
   避免异步发布把 tag 静默吞掉（本次是手工补的）。
+- **2026-12-11 16:5x 已改**（收尾批）：`release.sh` = publish 成功即打 tag；SKIP（版本已在 registry）时幂等补 tag
+  并对「tag 已存在但不在 HEAD」报 WARN；registry 可见性改成逐包事后复核、只出 WARN。
+  自测：dry-run 不产生 tag（`git status` 干净 + `git tag` 无新增）；`--publish` 对已发布版本走 SKIP+补 tag 分支。
