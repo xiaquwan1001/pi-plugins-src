@@ -1,6 +1,8 @@
 # CHANGELOG
 
-## 未发布（Unreleased）— 交接入口唯一化（L2）
+## 3.2.0 — 2026-12-11
+
+### 交接入口唯一化（L2）
 
 **Breaking：`auto_switch` 的 `handoff` 动作退役，交棒只走 `session_handoff`**
 
@@ -13,7 +15,7 @@
   `startup`/`reload`/`resume` 不动（负例在 `test/next-marker.test.mjs`）。
 - pi-auto 仍负责「何时交」：到线判据/提醒/冷却留在 `policy/handoff-policy.ts`；「能不能交 / 怎么交 / brief」全在交接实现。
 
-## 未发布（Unreleased）— 等待件按会话归属（L3）
+### 等待件按会话归属（L3）
 
 **Fixed：等待件按「会话」归属，不按 pid（`/new`、`/fork` 不再继承上一会话的计时器与预算）**
 
@@ -58,7 +60,7 @@
   off 的会话（keepAlive=false）整轮跳过 `prune`：索引与现场等 `on`/下一个会话再收。
   `pruneDeadBgDirs` 的「有人认领」判据改走 `readBgIndex`（v1 裸数组 / v2 信封都认）：只认裸数组会让引用集为空，
   把仍在索引、进程还活着的 job 目录删掉（out.log/rc 丢 ⇒ 假超时）。
-- 用例 +23（116 → 139）：`test/session-scope.test.mjs` 20 例（#1/#6/#7/#9/#12 是阴性控制，在旧实现上实测
+- 用例 +24（116 → 140；L3 +23、L2 的 next-marker 负例 +1）：`test/session-scope.test.mjs` 20 例（#1/#6/#7/#9/#12 是阴性控制，在旧实现上实测
   变红：新会话被叫醒 1 次 / 老条目被删 / 无 `procStart` 防线 / bg 串味；#13-#17 是 L3 复核补的：bg 目录两种
   形状、off 后 shared 不再叫醒 + on 重新武装、v1 bg 时间窗认领/休眠、`settledAt` 两个归宿、legacy 审计批指纹
   去重；#18-#20 是 off 与 bg 同口径：off 后轮询立即撤且 400ms 零唤醒/现场照留、不 off 仍收恰 1 条、

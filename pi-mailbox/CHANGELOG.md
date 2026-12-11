@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布 — 2026-12-11
+## 0.10.0 — 2026-12-11
 
 **Breaking（行为变更，必须先读）：信箱可寻址身份（contractVersion 1 → 2）**
 
@@ -24,7 +24,7 @@
   `session_start` 缓存）；`PI_MAILBOX_INSTANCE_GUARD=0` 是运行期 kill switch。缺 `to*` 的老写方 fail-open 照投。
 - `contractVersion` 1 → 2：字段是加法，但读方从「只按 pid 分箱」变成「校验收件实例身份」是行为变化，
   按 C2（本文件版本号 == 读方常量）显式升版。旧名册只产生 `contract-selfcheck-note`，不弹窗。
-- 用例：`test/addressing-label.test.mjs`（12 条发送侧 + 2 条 labels 写方；含「{自己, 新会话} + `-C` ⇒ exit 3、
+- 用例 88 → 119：`test/addressing-label.test.mjs`（12 条发送侧 + 2 条 labels 写方；含「{自己, 新会话} + `-C` ⇒ exit 3、
   0 个 inbox 文件」的事故复现负控）与 `test/recipient-instance.test.mjs`（11 条读侧；含「显式目标必须收到 +
   `--id` 重投只投一次」与 `/new` 换实例的负控）。
 
