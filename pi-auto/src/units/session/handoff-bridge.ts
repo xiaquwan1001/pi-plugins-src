@@ -1,16 +1,10 @@
 /**
- * 交棒的**调用面**：pi-auto 只问交接实现「能不能交 / 收不收这份 brief」，不再自己派发 `/handoff-new`、
- * 不再自己记 pending、也不再自己判「换手成功了没有」。
+ * 交棒的**调用面**：pi-auto 只问交接实现「能不能交 / 收不收这份 brief」。
+ * 交接的判据、brief 合成、pending、换手与结果审计都在实现方（`pi-agent-handoff/src/provider.ts`），
+ * 本文件只做三件事：找 provider（`globalThis[Symbol.for("pi.handoff.provider")]`）、转发调用、
+ * 落一条触发面审计（`handoff-submitted` / `handoff-refused`）。每个失败只在这里记一次，调用方不再重复记。
  *
- * 为什么改成服务调用（2026-12-10 的交接解耦审查：能力/结果都靠猜）：
- * 旧实现用字符串命令派发 + 回读自己的状态文件判结果，能力只能靠「命令表里有没有 `/handoff-new`」猜。
- * rpc 会话里命令在、换手做不到，于是「已接受 → 拒收 → 重试 → 再拒收」空转两轮才被人发现。
- *
- * 谁是实现：`pi-agent-handoff` 在入口注册 `globalThis[Symbol.for("pi.handoff.provider")]`；
- * 将来 hub 侧提供等价服务时注册同一个键即可（provider 自己决定 `mode=rpc` 时能不能交）。
- * 查找失败 = 没装交接插件 = 没有能力，这里退化成「写 brief + off」，绝不假装交棒成功。
- *
- * 刻意**不** import `pi-agent-handoff`：两个包各自独立发布，pi-auto 必须能在没装它的环境里工作。
+ * 刻意**不** import `pi-agent-handoff`：两个包各自独立发布，没装它时 pi-auto 仍要能收工/提醒。
  * 类型是本文件里的结构性最小面（duck typing），不是对方的类型导出。
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -19,6 +13,8 @@ import { audit } from "../../kit/paths.ts";
 
 /** 与 `pi-agent-handoff` 的 `HANDOFF_PROVIDER_KEY` 同键（`Symbol.for` 保证跨模块实例相同）。 */
 export const HANDOFF_PROVIDER_KEY = Symbol.for("pi.handoff.provider");
+
+const NO_PROVIDER = "pi-agent-handoff 没有加载（当前会话里没有交接服务）";
 
 /** provider 的 capability：结构性不可用（`child-process` / `not-tui` / 没装）与时间窗分开报。 */
 export interface HandoffCapabilityLike {
@@ -62,14 +58,7 @@ export function handoffProvider(): HandoffProviderLike | undefined {
 /** 能力查询：没有 provider 时如实报「没有交接实现」，不猜、不退回命令表探测。 */
 export async function handoffCapability(ctx: ExtensionContext): Promise<HandoffCapabilityLike> {
 	const provider = handoffProvider();
-	if (!provider) {
-		return {
-			available: false,
-			mode: ctx.mode,
-			reason: "no-provider",
-			message: "pi-agent-handoff 没有加载（当前会话里没有交接服务）",
-		};
-	}
+	if (!provider) return { available: false, mode: ctx.mode, reason: "no-provider", message: NO_PROVIDER };
 	try {
 		return await provider.capability(ctx);
 	} catch (error) {
@@ -78,19 +67,15 @@ export async function handoffCapability(ctx: ExtensionContext): Promise<HandoffC
 	}
 }
 
-/**
- * 提交一次交棒。成败、brief 归档、pending 与换手确认都在 provider 里；这里只落一条 pi-auto 侧的审计
- * （`handoff-submitted` / `handoff-refused`），方便回答「pi-auto 什么时候要求的、对方怎么答的」。
- */
+/** 提交一次交棒；成败、brief 归档、pending 与换手确认都在 provider 里，这里只落触发面审计。 */
 export async function handoffSubmit(
 	ctx: ExtensionContext,
 	input: { kind: "renew" | "auto"; done?: string; todo?: string; human?: string; percent?: number; threshold?: number },
 ): Promise<HandoffSubmitLike> {
 	const provider = handoffProvider();
 	if (!provider) {
-		const missing = { ok: false, reason: "no-provider", message: "pi-agent-handoff 没有加载（当前会话里没有交接服务）" };
-		audit({ kind: "handoff-refused", cwd: ctx.cwd, kindWanted: input.kind, reason: missing.reason });
-		return missing;
+		// 能力已经不可用还来提交：同一个失败只在调用方记一次（`handoff-skip` / 显式失败文案），这里不重复落账。
+		return { ok: false, reason: "no-provider", message: NO_PROVIDER };
 	}
 	try {
 		const result = await provider.submit(ctx, input);

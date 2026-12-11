@@ -40,6 +40,26 @@ export interface AutoState {
 	idleDueAt?: string | null;
 }
 
+/**
+ * 等待件（计时器 / 后台命令）的归属判据。
+ *
+ * 落点文件名仍按 pid（一个 pid 一个写方），身份在**条目里**：`sessionId` 是排它的那个会话，`origin` 说
+ * 这条是否跨会话。`startedAt` 只给「旧版写下的、没有 sessionId 的条目」用（按时间窗判是不是本会话的）。
+ */
+export interface WaitScope {
+	sessionId: string;
+	/** 本会话开始时刻（ISO）；空串 = 无可比起点（旧件只能保守处理）。 */
+	startedAt: string;
+}
+
+/**
+ * 谁该为这条等待件（计时器 / 后台命令）的唤醒负责。
+ *
+ * `"shared"` 是**显式**的：TUI `/timer` 是用户排的，不绑定工作目录、也不随 agent 收工消失；把它降级成
+ * `"session"` 就等于「agent 一 off 就静默丢掉用户意图」。`"session"` 是默认：换会话即休眠（不删、不 arm）。
+ */
+export type WaitOrigin = "session" | "shared";
+
 /** 回灌的兜底新鲜度闸：只在状态文件没写 `procStart`（旧版扩展写下的）时生效。 */
 export const REHYDRATE_MAX_AGE_MS = 10 * 60_000;
 
@@ -105,6 +125,11 @@ export function initialKeepAlive(env: NodeJS.ProcessEnv = process.env): boolean 
 /**
  * 换会话回灌：只保留「跨会话累计的账」，重置属于这一次会话的字段。
  * 判据：同 pid + 同 cwd + 进程身份（`procStart` 相同；旧文件缺 procStart 时用 10 分钟新鲜度兜底）。
+ *
+ * 预算字段（idle 当天次数 / 交接 stage / 观测到的最高上下文）**只在同一个 sessionId 时保留**：
+ * `/reload`、`resume` 是同一个会话换实例 ⇒ 原样接上；`/new`、`fork`、交棒是新会话 ⇒ 从 0 起算
+ * （否则新会话的基线就带着上一会话的交接 stage，第一轮就超线乒乓）。`keepAlive` 同样按会话：
+ * 新会话回到默认开关（`off` 不该被 `/new` 带走，`on` 也不该把新会话当接续）。
  */
 export function rehydrateState(
 	disk: AutoState | null,
@@ -120,14 +145,26 @@ export function rehydrateState(
 		const stamp = Date.parse(String(disk.updatedAt ?? ""));
 		if (!Number.isFinite(stamp) || now - stamp > REHYDRATE_MAX_AGE_MS) return undefined;
 	}
+	const startedAt = new Date(now).toISOString();
+	if (disk.sessionId === sessionId) {
+		// 同一个会话换实例（/reload、/resume）：会话内的账原样接上，只清「实例级的排程」。
+		return { ...disk, sessionId, rounds: 0, outcome: "completed", phase: "start", idleDueAt: null, startedAt };
+	}
 	return {
 		...disk,
 		sessionId,
+		keepAlive: initialKeepAlive(),
 		rounds: 0,
 		outcome: "completed",
 		phase: "start",
 		idleDueAt: null,
-		contextPercentMax: null,
-		startedAt: new Date(now).toISOString(),
+		idleNudges: undefined,
+		idleDate: undefined,
+		handoffStage: undefined,
+		handoffPercent: undefined,
+		handoffReminders: undefined,
+		contextPercentMax: undefined,
+		lastHandoffAt: undefined,
+		startedAt,
 	};
 }

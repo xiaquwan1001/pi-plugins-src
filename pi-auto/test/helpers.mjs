@@ -45,6 +45,8 @@ const OWN_ENVS = [
 export function createHost({
 	cwd = "/tmp/proj-a",
 	sessionId = "sess-1",
+	/** 新会话头里的血缘字段（`/fork`、交棒 `newSession({parentSession})`）；人类 `/new` 是空。 */
+	parentSession = null,
 	on = true,
 	dir: reuseDir = null,
 	nudgeDelayMs = "5",
@@ -121,7 +123,12 @@ export function createHost({
 		cwd,
 		mode,
 		hasUI: true,
-		sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd, getSessionFile: () => join(dir, "s.jsonl") },
+		sessionManager: {
+			getSessionId: () => sessionId,
+			getCwd: () => cwd,
+			getSessionFile: () => join(dir, "s.jsonl"),
+			getHeader: () => ({ type: "session", version: 3, id: sessionId, cwd, parentSession }),
+		},
 		ui: { setStatus: (k, v) => (status[k] = v), notify: (text, level) => notifies.push({ text, level }) },
 		isIdle,
 		getContextUsage: () =>

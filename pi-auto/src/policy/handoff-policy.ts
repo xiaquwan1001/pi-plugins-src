@@ -63,21 +63,14 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 }
 
 /**
- * 交接通道不可用时给 agent 的同一句话（pi-auto 的产品面文案；判据与原因来自 provider 的 capability）。
- *
- * 这里只说「现在该怎么收口」：brief 写进项目 + off。写 brief 具体在哪、怎么归档由交接实现负责，
- * 这条消息不假装知道（provider 已经在拒收时把 brief 归档了，路径由它回）。
+ * 交接通道不可用时的一句话（判据/原因来自 provider 的 capability）：只报 reason 与两条收口出口，
+ * brief 怎么写、归档到哪由交接实现自己的失败文案负责，这条不假装知道路径。
  */
 export function handoffUnavailableText(capability: { mode?: string; reason?: string; message?: string }): string {
-	const mode = capability.mode ?? "unknown";
-	const why = capability.message ? `${capability.message}
-  ` : "";
+	const reason = capability.reason ?? "unknown";
 	return (
-		`${notifyTag("auto", "handoff-unavailable")} 本会话运行在 ${mode} 模式，交接实现报「不可用」（reason=${capability.reason ?? "unknown"}），` +
-		`交棒发不出去（与 brief 内容无关）。
-  ${why}` +
-		"现在怎么收口：把 brief 写进项目（如 `<project>/.pi/handoff-<日期>.md`，自包含：背景与已定决策、绝对路径、待办、验收判据），" +
-		`然后 auto_switch({action:"off", note:"交棒通道不可用：${capability.reason ?? mode}"}) 收工，由 TUI 会话（或 hub 侧交接服务）接手。`
+		`${notifyTag("auto", "handoff-unavailable")} 交接实现报「不可用」（reason=${reason}，mode=${capability.mode ?? "unknown"}），本会话交棒发不出去。\n` +
+		`  收口：有 session_handoff 就用它交；确实交不出去就写一份自包含 brief 存进项目，然后 auto_switch({action:"off", note:"交棒通道不可用：${reason}"})。`
 	);
 }
 

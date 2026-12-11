@@ -24,6 +24,40 @@ export interface StartEvent {
 	reason: string;
 }
 
+/**
+ * 换会话时等待件（计时器 / 后台命令）与预算字段怎么处理。
+ *
+ * 判据全部来自宿主（`session_start.reason` + 新会话头的 `parentSession`），**不靠交接文件猜**：
+ *   - `none`  ⇒ 旧会话的条目**休眠**（不删、不 arm），预算从 0 起算；
+ *   - `adopt` ⇒ 条目改写成认领（fork / 交棒都是同一段对话的分支，等的是同一件事）；
+ *   - `own`   ⇒ sessionId 没变，天然继承（`/reload`、`resume`）。
+ *
+ * `/handoff-new` 走 `ctx.newSession({parentSession})`，宿主报的是 `reason:"new"` —— 单看 reason 区分不了
+ * 人类 `/new` 与交棒，必须看 `parentSession`。未知 reason 一律保守（`none`）。
+ */
+export type InheritPolicy = "none" | "adopt" | "own";
+
+export function inheritPolicyFor(reason: string, parentSession?: string | null): InheritPolicy {
+	if (reason === "startup") return "none";
+	if (reason === "reload" || reason === "resume") return "own";
+	if (reason === "fork") return "adopt";
+	if (reason === "new") return parentSession ? "adopt" : "none";
+	return "none";
+}
+
+/**
+ * 新会话头里的 `parentSession`（交棒/克隆/分支的血缘）。
+ * 旧 ctx 在 session replacement 之后一碰就抛（宿主当致命错误）⇒ 与 `runtime.touch()` 同一份 try/catch 兜底。
+ */
+export function parentSessionOf(ctx: ExtensionContext): string | undefined {
+	try {
+		const parent = ctx.sessionManager?.getHeader?.()?.parentSession;
+		return typeof parent === "string" && parent ? parent : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** 只有「换了个实例、上一条线索还在」的启动才重排；`startup` 不在里面（见文件头）。 */
 const REARM_REASONS: readonly string[] = ["reload", "new", "resume", "fork"];
 

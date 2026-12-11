@@ -1,5 +1,73 @@
 # CHANGELOG
 
+## 未发布（Unreleased）— 交接入口唯一化（L2）
+
+**Breaking：`auto_switch` 的 `handoff` 动作退役，交棒只走 `session_handoff`**
+
+- 背景：交接曾有两个入口——`session_handoff`（自包含 brief）与 `auto_switch({action:"handoff"})`
+  （`done/todo/human` 机械 brief）。两套 brief 口径对模型的指引不同，同一件事有两个收尾语义。
+- 现在 `auto_switch` 的 enum 只有 `on | off | status`；`action:"handoff"` 作为 **deprecated alias** 保留一个发布周期
+  （行为不变，但每次调用落 `handoff-deprecated-alias` 审计；成功/失败账只由 `handoff-bridge` 记一笔，不再双写）。
+  机械 brief 的能力已迁入 `session_handoff({done, todo, human})`，旧调用改为它即可。
+- `session_start(reason=new|fork)` 且 `keepAlive` 时销掉本 cwd 的 `next` marker（交接 / 人 `/new` 都是「接手已兑现」）；
+  `startup`/`reload`/`resume` 不动（负例在 `test/next-marker.test.mjs`）。
+- pi-auto 仍负责「何时交」：到线判据/提醒/冷却留在 `policy/handoff-policy.ts`；「能不能交 / 怎么交 / brief」全在交接实现。
+
+## 未发布（Unreleased）— 等待件按会话归属（L3）
+
+**Fixed：等待件按「会话」归属，不按 pid（`/new`、`/fork` 不再继承上一会话的计时器与预算）**
+
+- 根因：`timers/<pid>.json`、`bg/<pid>.json` 的文件名按 **pid**，而 `/new`、`/fork`、`/reload`、`resume`、
+  交棒在宿主里是**同进程换扩展实例**（pid 不变）。旧实现 `session_start` 之后 `reconcile()` 见盘就 arm
+  ⇒ 上一会话的计时器会叫醒新会话；`rehydrateState` 保留 `idleNudges/idleDate/handoffStage/handoffReminders`
+  ⇒ 新会话继承上一会话的预算；`session_shutdown` 对 `!keepAlive` 一律 `removeState` ⇒ `off` 之后 `/reload`
+  静默变回 on。
+- 契约（v2，读侧兼容 v1 裸数组）：`TimerEntry.sessionId`（必填）+ `origin:"session"|"shared"`；
+  `BgJob.sessionId` + `origin` + `settledAt/rc`。落盘改信封 `{v:2,pid,procStart,entries}`（`procStart` 是
+  pid 复用的防线）。文件名不动：一个 pid 仍只有一个写方一份文件。
+- 读/武装/计数只认本会话（+ 显式 `shared`）：`reconcile`、`count`、`nextDue`、`statusSegments`、`pending`、
+  `dropWaiting`、`bg.refresh`、`bg.prune`、`bg.count`。别人的条目**休眠**：不 arm、不 fire、不删
+  （`timer-dormant` 审计 + `auto_timer list` 一行「另休眠 N 条」）。
+- 策略矩阵（判据来自宿主）：`inheritPolicyFor(reason, parentSession)` = startup:none / reload,resume:own /
+  fork:adopt / new+parentSession:adopt / new:none / 未知:none。`adopt` 把条目 `sessionId` 改写成本会话
+  （审计 `timer-adopted` / `bg-adopted`）；`/handoff-new` 报的是 `reason:"new"`，与人类 `/new` 的区别只在
+  `sessionManager.getHeader().parentSession`。`parentSessionOf()` 照 `touch()` 的 try/catch 兜住旧 ctx。
+- `off` = 清**本会话**：撤 `sessionId===self && origin!=="shared"`，显式共享件保留并在文案
+  （`保留 N 条显式共享等待件`）与审计（`off-cleared.keptShared`）里点名。`/timer` 与
+  `auto_timer({shared:true})`/`auto_bg({shared:true})` 才是 `shared`。
+  共享件的**到点句柄一并撤掉**：off 之后本会话不再被它叫醒（文案「只会在下一个会话里叫醒」才算数），
+  盘上条目不动；下一次 `on`（`SessionPorts.reconcileWaiting` → `timer.reconcile()`）或换会话按盘重新武装。
+  `reload`（同 sessionId）也走未收件闸（`createTimerUnit(..., receiving)`）：off 的会话在 reload 后不会把
+  到点句柄偷偷挂回去（到点、未到点的都休眠，等 `on`）。
+  后台命令同口径：`off` 立即撤轮询句柄（`SessionPorts.dropWaitingJobs` → `bg.dropWaiting`，审计 `bg-poll-stopped`），
+  **进程照跑、索引与 out.log/rc 一概不动**；句柄回调里也有一道 `receiving()` 闸（keepAlive），off 后即便晚一步也不会 wake。
+- `rehydrateState`：只有 `disk.sessionId === 当前 sessionId` 才保留会话内预算（idle 次数/日期、交接 stage/
+  reminders/percent、`contextPercentMax`、`lastHandoffAt`），否则归零并回默认开关。`session_shutdown` 只在
+  `reason="quit"` 时 `removeState`。
+- 老文件惰性迁移（`claimLegacyTimers`）：本会话开始之后排的 ⇒ 认领（`timer-legacy-claimed`）；更早的用户
+  `/timer` ⇒ `legacy-unknown` + `shared` 照常叫醒（`timer-legacy-adopted-user`）；更早的非 tui ⇒ 休眠
+  （`timer-legacy-dormant`，超 7 天才回收且先审计）；`createdAt` 解析不出 ⇒ 休眠；信封 `procStart` 对不上
+  当前进程 ⇒ 整份按死件处理（`timers-legacy-pruned`，用户条目改休眠不删）。写失败保持旧形状继续跑。
+- bg：别人的命令照样轮询与超时保底（安全阀），终态写 `settledAt` 留档、审计 `bg-done-foreign` /
+  `bg-timeout foreign:true` / `bg-lost foreign:true`，**不 wake**；`prune` 对别人的死条目静默回收。
+- bg 老索引（无 `sessionId`）与计时器同口径：`startedAt >= state.startedAt` ⇒ 认领（`bg-legacy-claimed`），
+  更早/认不出 ⇒ `legacy-unknown` 休眠（`bg-legacy-dormant`；不 wake、不写 `settledAt`、不删）。
+- `settledAt` 条目的归宿是显式的（不再单调堆积）：归属会话回来 ⇒ 收货一次（`bg-received` + 一条「后台命令收货」
+  唤醒）后移除；不回来 ⇒ 下次 `prune` 带 `bg-settled-pruned` 回收。归属会话的条目 pid 已死但 rc 已落盘
+  （off 期间跑完、轮询已撤）也按完成收货一次，并用 `notifiedAt` 标已报告（同一 job 只补发一次，重复 reload 不刷）。
+  off 的会话（keepAlive=false）整轮跳过 `prune`：索引与现场等 `on`/下一个会话再收。
+  `pruneDeadBgDirs` 的「有人认领」判据改走 `readBgIndex`（v1 裸数组 / v2 信封都认）：只认裸数组会让引用集为空，
+  把仍在索引、进程还活着的 job 目录删掉（out.log/rc 丢 ⇒ 假超时）。
+- 用例 +23（116 → 139）：`test/session-scope.test.mjs` 20 例（#1/#6/#7/#9/#12 是阴性控制，在旧实现上实测
+  变红：新会话被叫醒 1 次 / 老条目被删 / 无 `procStart` 防线 / bg 串味；#13-#17 是 L3 复核补的：bg 目录两种
+  形状、off 后 shared 不再叫醒 + on 重新武装、v1 bg 时间窗认领/休眠、`settledAt` 两个归宿、legacy 审计批指纹
+  去重；#18-#20 是 off 与 bg 同口径：off 后轮询立即撤且 400ms 零唤醒/现场照留、不 off 仍收恰 1 条、
+  off 后换 `new` 会话补发恰 1 条且 reload 不重复）+ 3 条纯函数（策略矩阵、文件形状、老件判定四分支）。回归锚点 `auto-wake.test.mjs` 未改；
+  `pi-auto.test.mjs` 里直连 `createBgUnit` 的 4 个用例补了 `selfScope`（生产里 `startedAt` 一定有值），
+  「会话起始清孤儿」用例把已死条目的 rc 指到不存在的文件（「命令消失」的判据就是没落 rc）；断言未放松。
+- 顺带：`audit()` 的 `session-start` 现在带 `sessionId` + `policy` + `parentSession`（之前只能靠代码读，
+  事后拿审计追不出「同 pid 两个会话」）。
+
 ## 3.1.3 — 2026-12-10
 
 **Added：`auto_switch({action:"off", next})` —— 收工但留下下一批（显式意图 marker）**

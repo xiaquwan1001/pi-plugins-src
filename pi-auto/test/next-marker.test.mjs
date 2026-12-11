@@ -103,6 +103,10 @@ test("handoff 成功 ⇒ 销掉 marker（这次交棒就是它的接手）", asy
 		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B" });
 		assert.equal(r.details.markerCleared, true);
 		assert.equal(existsSync(markerFile()), false, "交棒成功清 marker");
+		// N5：交接路径只销不写 —— 写口仍然只有 `off+next`（这一次写入），不存在两份 marker
+		const audit = h.audit();
+		assert.equal((audit.match(/"kind":"next-marker-write"/g) ?? []).length, 1, "交接不写 marker");
+		assert.equal(listNextMarkers().length, 0);
 	} finally {
 		h.cleanup();
 	}
@@ -147,6 +151,63 @@ test("marker 模块：空白 next 不写、list 原样返回、无 marker 时 cl
 		assert.equal(existsSync(markerFile()), false);
 	} finally {
 		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- L2 P2：session_start 兑现 marker
+// 交棒成功后不再由 switch 分支销 marker（入口唯一化后那条路径不是唯一入口）：同 cwd 换上新会话
+// （`new` / `fork`）且开关还开着 = 盘上那份接手意图已经由这个会话兑现 ⇒ 入口销掉。`switch.ts` 的旧清理保留（幂等）。
+
+test("session_start(new/fork) 且开关开着 ⇒ 销掉本 cwd 的 marker，落一条 next-marker-clear", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		writeNextMarker({ cwd: CWD, next: "下一批：跑回归" });
+		await h.boot({ reason: "new" });
+		assert.equal(existsSync(markerFile()), false, "new 换上了新会话 ⇒ 接手意图已兑现");
+		assert.match(h.audit(), /"kind":"next-marker-clear"/);
+
+		// fork 是同一件事（交棒出来的新会话两种 reason 都见得到）
+		writeNextMarker({ cwd: CWD, next: "下一批：fork 那条线" });
+		await h.boot({ reason: "fork" });
+		assert.equal(existsSync(markerFile()), false);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("无 marker 时 session_start(new) 静默（不写 next-marker-clear 噪声）", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		await h.boot({ reason: "new" });
+		assert.equal(existsSync(markerFile()), false);
+		assert.doesNotMatch(h.audit(), /"kind":"next-marker-clear"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("阴性控制 N7：startup/reload 不动 marker；开关关着（keepAlive=false）也不动", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		for (const reason of ["startup", "reload", "resume"]) {
+			writeNextMarker({ cwd: CWD, next: `下一批（${reason}）` });
+			await h.boot({ reason });
+			assert.ok(existsSync(markerFile()), `${reason} 不是「换了新会话」⇒ marker 留着给 watcher/续跑`);
+		}
+	} finally {
+		h.cleanup();
+	}
+	const off = createHost({ cwd: CWD, on: false });
+	try {
+		await off.boot();
+		writeNextMarker({ cwd: CWD, next: "下一批：等 ack" });
+		await off.boot({ reason: "new" });
+		assert.ok(existsSync(markerFile()), "收工状态的会话不认领接手意图");
+	} finally {
+		off.cleanup();
 	}
 });
 

@@ -662,6 +662,12 @@ test("到线提醒经 waker 投递（followUp），settle 后不续轮", async (
 		const msg = h.woken().find((m) => /交接线/.test(m.text));
 		assert.equal(msg.opts.deliverAs, "followUp");
 		assert.ok(!h.state().idleDueAt, "到线后不再排 idle");
+		// N3：一次 settle 只递一条交接唤醒（双提醒的现场长这样：同一次 settle 两条 followUp）
+		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 1);
+		// 正例 1：审计与状态同一口径（stage=1 首次提醒）
+		assert.match(h.audit(), /"kind":"handoff-nudge"/);
+		assert.match(h.audit(), /"stage":1/);
+		assert.equal(h.state().handoffStage, 1);
 	} finally {
 		h.cleanup();
 	}
@@ -676,6 +682,9 @@ test("到线但交接不可用（没装 provider）⇒ 递「写 brief + off」�
 		await h.settle("completed");
 		assert.ok(await waitFor(() => h.woken().some((m) => /交棒发不出去/.test(m.text))));
 		assert.match(h.audit(), /"kind":"handoff-skip","reason":"no-provider"/);
+		// N1：没有 provider 时不许出现「假装交接成功」的账（lastHandoffAt 是提醒/尝试时刻，命中提醒就会写）
+		assert.doesNotMatch(h.audit(), /"kind":"handoff-submitted"/);
+		assert.doesNotMatch(h.audit(), /"kind":"handoff-auto-submitted"/);
 	} finally {
 		h.cleanup();
 	}
@@ -798,13 +807,74 @@ test("交棒降级：缺 done 直接拒；provider 收下时清场撤计时器�
 		const input = h.providerCalls.submit[0].input;
 		assert.deepEqual([input.kind, input.done, input.todo], ["renew", "做完 A", "做 B"]);
 		assert.match(r.content[0].text, /交棒给新会话/);
-		assert.match(h.audit(), /"kind":"renew-requested"/);
 		assert.match(h.audit(), /"kind":"handoff-submitted"/);
+		assert.doesNotMatch(h.audit(), /"kind":"renew-requested"/, "审计单点：同一笔交棒不许双记");
+		assert.match(h.audit(), /"kind":"handoff-deprecated-alias"/, "旧入口的调用要能被数出来（14 天零命中后再删）");
+		assert.match(r.content[0].text, /session_handoff/, "返回文案指向唯一入口");
 		assert.equal(h.state().phase, "renew");
 		assert.equal(readTimers().length, 0, "交棒前清场：本会话的等待件撤掉");
 	} finally {
 		h.cleanup();
 	}
+});
+
+test("N6 入口唯一：auto_switch 的 action 枚举/描述/guideline 里没有 handoff", async () => {
+	const h = createHost({ provider: {} });
+	try {
+		await h.boot();
+		const def = h.tools.auto_switch;
+		assert.deepEqual(def.parameters.properties.action.enum, ["on", "off", "status"], "enum 是模型能看到的唯一动作表");
+		const prompt = [def.description, def.promptSnippet, ...def.promptGuidelines].join("\n");
+		assert.doesNotMatch(prompt, /action:\s*"handoff"/, "prompt 面不再把 handoff 当动作");
+		assert.match(prompt, /session_handoff/, "交棒这件事要指到唯一入口");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("别名仍可执行：action:\"handoff\" 走原逻辑（kind:renew + 清场 + 销 marker），只是多一条别名审计", async () => {
+	const h = createHost({ provider: {} });
+	try {
+		await h.boot();
+		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B", human: "等审批" });
+		assert.equal(r.isError, undefined, r.content[0].text);
+		assert.equal(h.providerCalls.submit.length, 1);
+		const input = h.providerCalls.submit[0].input;
+		assert.deepEqual([input.kind, input.done, input.todo, input.human], ["renew", "做完 A", "做 B", "等审批"]);
+		assert.match(h.audit(), /"kind":"handoff-deprecated-alias"/);
+		assert.equal(r.details.cleared.timers, 1, "原逻辑不变：撤本会话待响计时器");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("P4 审计单点：交棒被拒只落一条 handoff-refused，switch 不再记第二份 renew-refused", async () => {
+	const h = createHost({
+		provider: { submit: () => ({ ok: false, reason: "debounce", message: "Less than 15s since the last handoff" }) },
+	});
+	try {
+		await h.boot();
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /debounce/);
+		assert.match(r.content[0].text, /session_handoff/, "失败文案也要指到唯一入口");
+		const audit = h.audit();
+		assert.equal((audit.match(/"kind":"handoff-refused"/g) ?? []).length, 1, "同一个失败只落一次");
+		assert.doesNotMatch(audit, /"kind":"renew-refused"/, "switch 侧的第二次记账已删");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("P4 收口文案 ≤4 行：只报 reason + 两条出口，不再教 brief 的落盘路径", () => {
+	const text = handoffUnavailableText({ mode: "rpc", reason: "not-tui" });
+	assert.ok(text.split("\n").length <= 4, `文案要短（实际 ${text.split("\n").length} 行）`);
+	assert.match(text, /reason=not-tui/);
+	assert.match(text, /mode=rpc/);
+	assert.match(text, /session_handoff/);
+	assert.match(text, /action:"off"/);
+	assert.doesNotMatch(text, /\.pi\/handoff-/, "brief 路径归交接实现自己的失败文案");
 });
 
 // ---------------------------------------------------------------- 会话回灌 / 活动刷新
@@ -1006,7 +1076,9 @@ test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
 test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost），索引移除并唤醒（P1-4）", async () => {
 	const h = createHost();
 	const wakes = [];
-	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined);
+	// 归属判据按真实注入给（生产里 startedAt 一定有值）；缺它的旧口径会把 v1 条目当自己的。
+	const ownScope = () => ({ sessionId: "s1", startedAt: new Date(Date.now() - 60_000).toISOString() });
+	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined, ownScope);
 	try {
 		process.env.PI_AUTO_BG_POLL_MS = "20";
 		const dir = join(bgRoot(), "bg-lost");
@@ -1063,7 +1135,8 @@ test("auto_bg 超时保底：到点仍在跑 ⇒ SIGTERM 进程组、结单唤�
 test("auto_bg 超时保底：还没到线的活任务不许被误杀；旧条目按 startedAt 补算超时线", async () => {
 	const h = createHost();
 	const wakes = [];
-	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined);
+	const ownScope = () => ({ sessionId: "s1", startedAt: new Date(Date.now() - 60_000).toISOString() });
+	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined, ownScope);
 	const child = spawn("/bin/bash", ["-c", "sleep 30"], { detached: true, stdio: "ignore" });
 	try {
 		process.env.PI_AUTO_BG_POLL_MS = "20";
@@ -1082,6 +1155,8 @@ test("auto_bg 超时保底：还没到线的活任务不许被误杀；旧条目
 				startedAt: new Date(now).toISOString(),
 				timeoutMs: 3_600_000,
 				deadlineAt: new Date(now + 3_600_000).toISOString(),
+				sessionId: "s1",
+				origin: "session",
 			},
 		]);
 		unit.refresh();
@@ -1157,6 +1232,7 @@ test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，
 		}
 		const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
 		utimesSync(stale, twoDaysAgo, twoDaysAgo);
+		// 归属必填（v2）：没有 sessionId 的 v1 条目按「startedAt >= 会话开始」判领，测试不该靠那条兜底。
 		const entry = (id, pid, dir) => ({
 			id,
 			pid,
@@ -1164,14 +1240,17 @@ test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，
 			cwd: "/tmp",
 			log: join(dir, "out.log"),
 			rcFile: join(dir, "rc"),
-			startedAt: "",
+			startedAt: new Date().toISOString(),
+			sessionId: "sess-1",
+			origin: "session",
 		});
 		// 一条真活（当前进程）、一条已死 pid、两条脏 pid≤1；目录一个有人认领、一个超过 1 天没人认领。
 		writeFileSync(
 			bgIndexPath(),
 			JSON.stringify([
 				entry("bg-live", process.pid, fresh),
-				entry("bg-dead", 999_999, stale),
+				// 已死且**没落 rc** 的条目才是「命令消失」；rc 还在的死条目按完成收货（见 session-scope ⑱#）。
+				{ ...entry("bg-dead", 999_999, stale), rcFile: join(root, "bg-dead-missing.rc") },
 				entry("bg-zero", 0, stale),
 				entry("bg-neg", -1, stale),
 			]),
@@ -1511,7 +1590,8 @@ test("审计出口覆盖：构造一次 nudge-cancelled ⇒ audit 落盘（A3-P3
 test("auto_bg 超时保底：procStart 核不上（pid 复用）⇒ 一律不发信号；核对得上才杀", async () => {
 	const h = createHost();
 	const wakes = [];
-	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined);
+	const ownScope = () => ({ sessionId: "s1", startedAt: new Date(Date.now() - 60_000).toISOString() });
+	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined, ownScope);
 	const victim = spawn("/bin/bash", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
 	try {
 		process.env.PI_AUTO_BG_POLL_MS = "20";
@@ -1529,6 +1609,8 @@ test("auto_bg 超时保底：procStart 核不上（pid 复用）⇒ 一律不发
 			startedAt: past,
 			timeoutMs: 1,
 			deadlineAt: past,
+			sessionId: "s1",
+			origin: "session",
 		};
 		// 阴性控制：starttime 是别人的（旧 pid 的记录，pid 现在被 victim 复用）⇒ 不许杀
 		writeJobs([{ ...base, procStart: "1" }]);
