@@ -20,11 +20,36 @@ const HOST_ENV = [
 	"PI_FABRIC_AGENT_NAME",
 ];
 
+/**
+ * Ambient hub-session env. When this suite itself runs inside a hub-spawned session, hub injects
+ * `PI_HUB=1` + `PI_HUB_URL`/`PI_HUB_TOKEN`/`PI_HUB_HOST`/... — and `src/hub-provider.ts` then flips
+ * capability/submit onto the hub channel (rpc 会话不再报 not-tui), i.e. the same tests pass in a plain
+ * terminal and fail under hub. Strip them at load; hub 接线用例自己显式设值（`hub-provider.test.mjs`），
+ * 联调用例的开关 `PI_HUB_LIVE*` 不在此列。
+ */
+function isAmbientHubEnv(name) {
+	return name.startsWith("PI_HUB") && !name.startsWith("PI_HUB_LIVE");
+}
+
+const AMBIENT_HUB_ENV = Object.keys(process.env).filter(isAmbientHubEnv);
+const savedAmbientHubEnv = new Map(AMBIENT_HUB_ENV.map((name) => [name, process.env[name]]));
+
+/** Delete hub-session env so the extension loads as it does in a human terminal session. */
+export function stripAmbientHubEnv() {
+	for (const name of Object.keys(process.env)) if (isAmbientHubEnv(name)) delete process.env[name];
+}
+
 const savedHostEnv = new Map(HOST_ENV.map((name) => [name, process.env[name]]));
 
 /** Delete the host's subagent markers so the extension loads as it does in a human session. */
 export function stripHostEnv() {
 	for (const name of HOST_ENV) delete process.env[name];
+}
+
+/** Both at once (module load only): subagent markers + ambient hub-session env. */
+function stripAmbientEnv() {
+	stripHostEnv();
+	stripAmbientHubEnv();
 }
 
 /** Put the host's original values back (called on process exit; tests must not leak state). */
@@ -33,10 +58,11 @@ export function restoreHostEnv() {
 		if (value === undefined) delete process.env[name];
 		else process.env[name] = value;
 	}
+	for (const [name, value] of savedAmbientHubEnv) process.env[name] = value;
 }
 
 // Strip as soon as the harness loads, i.e. before any test imports the extension.
-stripHostEnv();
+stripAmbientEnv();
 process.on("exit", restoreHostEnv);
 
 /**

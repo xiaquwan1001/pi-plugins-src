@@ -25,15 +25,28 @@ function fakeCtx() {
 	return { notes, ui: { notify: (message, level) => notes.push({ message, level }) } };
 }
 
-/** 造一个临时 config 目录（`PI_HUB_CONFIG_DIR` 指向它），隔离真机 `~/.config/pi-hub`。 */
+/**
+ * 造一个临时 config 目录（`PI_HUB_CONFIG_DIR` 指向它），隔离真机 `~/.config/pi-hub`。
+ *
+ * 同时清掉宿主的 env 层（`PI_HUB_HOST`/`PI_HUB_PORT`）：本套件可能就跑在 hub 代管会话里
+ * （hub spawn 时注入最外层 `PI_HUB_HOST=0.0.0.0`），不隔离的话「没有 listen.json ⇒ 默认回环」这类
+ * 用例会读到宿主地址 —— 在终端绿、在 hub 会话里红。env 层本身由 `resolveHubTarget` 单测覆盖。
+ */
+const HOST_ENV = ["PI_HUB_CONFIG_DIR", "PI_HUB_HOST", "PI_HUB_PORT"];
+
 function withConfigDir(t, listen) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-hub-status-"));
 	if (listen !== undefined) {
 		writeFileSync(join(dir, "listen.json"), typeof listen === "string" ? listen : JSON.stringify(listen));
 	}
+	const saved = new Map(HOST_ENV.map((name) => [name, process.env[name]]));
+	for (const name of HOST_ENV) delete process.env[name];
 	process.env.PI_HUB_CONFIG_DIR = dir;
 	t.after(() => {
-		delete process.env.PI_HUB_CONFIG_DIR;
+		for (const [name, value] of saved) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
 		rmSync(dir, { recursive: true, force: true });
 	});
 	return dir;
