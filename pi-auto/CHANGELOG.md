@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 3.2.2 — 2026-12-11
+
+- **Fixed：`auto_bg` 的 `timeout` 短时长会少 1 ms**。`parseAfter(timeoutRaw).getTime() - Date.now()` 读了两次
+  时钟，跨毫秒边界时 `timeout: "300ms"` 落到条目里是 299（短保底偏小，且用例 300 偶发一红：今天 gate 实测
+  `299 !== 300`）。改成单次读数 `parseAfter(raw, new Date(now)).getTime() - now`。
+  阴性控制（2000 次）：旧写法偏小 2 次、新写法 0 次；`npm test` 140 pass 连跑 8 次无红。
+  长保底（6h/12h）不受影响，只是时长不再被吃 1 ms。
+
 ## 3.2.1 — 2026-12-11
 
 - **审计日志轮转改用 `pi-plugin-kit.rotateLogUnique()`**：`state/auto/audit.log` 是**所有会话共用**的旁路，

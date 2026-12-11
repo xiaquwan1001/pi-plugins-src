@@ -391,7 +391,10 @@ export function createBgUnit(
 			const timeoutRaw = String(p.timeout ?? "").trim();
 			if (timeoutRaw) {
 				try {
-					const ms = parseAfter(timeoutRaw).getTime() - Date.now();
+					// 同一个时钟读数算时长：`parseAfter()` 内部再取一次 `Date.now()` 会吃掉 1 ms
+					// ⇒ `timeout: "300ms"` 落到条目里是 299（短保底偏小；测试偶发红 299 !== 300）。
+					const now = Date.now();
+					const ms = parseAfter(timeoutRaw, new Date(now)).getTime() - now;
 					if (!(ms > 0)) return fail(`timeout 必须是正时长：${timeoutRaw}（例 90s / 2h / 12h）`);
 					timeoutMs = ms;
 				} catch (error) {
