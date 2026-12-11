@@ -13,6 +13,7 @@ import path from "node:path";
 import {
 	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
+	inChildProcess,
 	localDate,
 	pidAlive,
 	procStart,
@@ -22,8 +23,9 @@ import {
 	writeJsonAtomic as writeJsonAtomicLeaf,
 } from "pi-plugin-kit";
 
-/** `pidAlive` 的口径全在 kit（`ESRCH` 才算死；`EPERM`/`EACCES` 与无 `/proc` 的平台都按活处理）。 */
-export { agentDir, localDate, pidAlive, shellQuote };
+/** `pidAlive` 的口径全在 kit（`ESRCH` 才算死；`EPERM`/`EACCES` 与无 `/proc` 的平台都按活处理）；
+ *  `inChildProcess`（六个 env 的子进程判据）同理只在 kit 实现，这里保留本包的 public 名字给调用点。 */
+export { agentDir, inChildProcess, localDate, pidAlive, shellQuote };
 
 /** 本进程启动时刻（开机以来的 clock tick 数）；读不到一律 undefined（解析在 pi-plugin-kit 的 `procStart`）。 */
 export const procStartTime = procStart;
@@ -86,19 +88,6 @@ export function bootConsumedRoot(cwd: string): string {
 	// 扁平名会撞：`/a/b` 与 `/a_b`（以及「同前缀 + 长路径」）都归到同一个 slug，两个仓的认领记录会混在一起。
 	// 后缀挂 cwd 的短哈希：同一 cwd 恒定同一个目录（确定性），目录名仍可读。
 	return path.join(autoRoot(), "boot-consumed", `${slug}-${cwdTag(cwd)}`);
-}
-
-/** 子代理进程（含 pi-subagents async runner）：无人值守语义不归它，直接不参与。 */
-export function inChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
-	const depth = (v: string | undefined) => Number(v ?? "") >= 1;
-	return (
-		env.PI_SUBAGENT_CHILD === "1" ||
-		depth(env.PI_SUBAGENT_DEPTH) ||
-		depth(env.PI_FABRIC_DEPTH) ||
-		Boolean(env.PI_FABRIC_AGENT_NAME) ||
-		Boolean(env.PI_SUBAGENT_PARENT_SESSION) ||
-		env.PI_ASYNC_NATIVE_RUNNER === "1"
-	);
 }
 
 /** 本地时刻 `YYYY-MM-DD HH:MM`（展示/审计用）。 */

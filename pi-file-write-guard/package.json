@@ -58,6 +58,6 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.3.0"
+    "pi-plugin-kit": "0.4.0"
   }
 }

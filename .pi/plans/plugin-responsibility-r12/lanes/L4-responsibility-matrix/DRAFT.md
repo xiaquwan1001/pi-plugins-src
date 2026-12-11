@@ -242,7 +242,7 @@ kit 新增（`pi-plugin-kit/index.mjs`，零宿主 import、纯函数、失败�
 |---|---|---|---|
 | 1 | `pi-mailbox/src/log.mjs:18,37-56,63-82`（`ROTATED_KEEP_MS`+`rotateLog`+`pruneRotated`） | **~41** | 先加 kit `rotateLogUnique` |
 | 2 | `pi-agent-handoff/src/config.ts:64-107`（`inChildProcess` + `BOOT_ENV`/`isBootMarker`，保留 `unattended()` 一行委托） | **~44** | 先加 kit `inChildProcess` + `bootMarker` |
-| 3 | `pi-mailbox/src/presence.mjs:36-50`（`pidAlive`） | **15** | 直接换 kit（kit 更严）；如要用 starttime，配合契约字段 7 |
+| 3 | ~~`pi-mailbox/src/presence.mjs:36-50`（`pidAlive`）~~ | ~~15~~ | **2026-12-11 裁定不迁**：presence 在 contract 模块图内（`contract.mjs` → 本文件 → `bin/mailbox-send`，外部仓还直接 import `pi-mailbox/contract`），禁止引入 kit 运行时依赖；判据改动同步改 kit 那份 |
 | 4 | `pi-session-integrity/src/paths.mjs:125-131`（`readJson`，改 `(readJsonLeaf(file) ?? null)` 两行） | 7 | 无 |
 | 5 | `pi-agent-handoff/src/hub-provider.ts:69-75` + `web-search/config.ts:285-293`（`readJsonFile`） | 16 | 无 |
 | 6 | `pi-session-integrity/src/core-loader.mjs:25-28` + `pi-agent-handoff/extensions/pi-subagents-support.ts:57-61`（agentDir 变体） | 9 | 先给 kit `agentDir` 补 `~` |

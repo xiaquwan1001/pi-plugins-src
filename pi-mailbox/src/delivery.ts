@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { mergeBatch, tagMessage } from "pi-plugin-kit";
+import { deliverAsOf, mergeBatch, tagMessage } from "pi-plugin-kit";
 
 import { atomicWriteJson, MESSAGE_ID_MAX } from "./contract.mjs";
 import { collectInboxGarbage, isHandoffFromBeforeReplacement, maybeCollectPresenceGarbage } from "./gc.ts";
@@ -66,13 +66,6 @@ export type DeliveryPlan = {
 	dropped: { file: string; reason: string; attachments: number }[];
 };
 
-function normalizeDeliverAs(raw: unknown): DeliverAs | undefined {
-	const value = String(raw ?? "").trim().toLowerCase();
-	if (value === "steer") return "steer";
-	if (value === "followup" || value === "follow-up" || value === "follow_up") return "followUp";
-	return undefined;
-}
-
 /**
  * 这条消息什么时候进上下文（2026-12-05 用户反馈修正）。
  *
@@ -88,7 +81,7 @@ export function resolveDeliverAs(
 	message: InboxMessage,
 	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): DeliverAs {
-	return normalizeDeliverAs(message.deliverAs) ?? normalizeDeliverAs(env.PI_MAILBOX_DELIVER) ?? "steer";
+	return deliverAsOf(message, env);
 }
 
 /**
