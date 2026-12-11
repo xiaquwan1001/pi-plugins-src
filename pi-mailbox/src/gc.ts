@@ -27,7 +27,10 @@ export const DELIVERING_ALIVE_MAX_MS = 3 * DELIVERING_STALE_MS;
  * 两种都必须认（滚动升级期旧进程会写旧名），命中后目标名都是 `x.json`。
  */
 export const DELIVERING_NAME = /\.json(?:\.(\d+))?\.delivering$/;
-/** 证据文件（.bad/.expired/.dropped/.stale/.rejected）的保留期；`.rejected` 是异步投递失败的死信（同档清理）。 */
+/**
+ * 证据文件（.bad/.expired/.dropped/.stale/.rejected/.wrong-recipient）的保留期；
+ * `.rejected` 是异步投递失败的死信、`.wrong-recipient` 是收件实例不符的扣件（同档清理）。
+ */
 export const GARBAGE_AGE_MS = 7 * 86_400_000;
 /** 死 pid 收件箱目录的保留期：进程没了就没人再来投它，留一天给人看现场足够。 */
 export const DEAD_INBOX_AGE_MS = 86_400_000;
@@ -127,7 +130,7 @@ export function collectInboxGarbage(
 				}
 				continue;
 			}
-			if (!/\.(bad|expired|dropped|stale|rejected)$/.test(entry)) continue;
+			if (!/\.(bad|expired|dropped|stale|rejected|wrong-recipient)$/.test(entry)) continue;
 			if (now - mtimeOf(full) < GARBAGE_AGE_MS) continue;
 			try {
 				fs.rmSync(full, { force: true });

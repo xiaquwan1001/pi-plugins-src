@@ -28,8 +28,13 @@ export { pidAlive, readPresence, PRESENCE_REQUIRED } from "./presence.mjs";
 /**
  * 契约版本（真源是 `contract.md`）。读方在 session_start 拿它与磁盘上的 presence 比对：
  * 真失败（见 `SelfCheckResult.problems`）只 notify 一次 + 记日志，版本漂移只记提示，绝不抛异常。
+ *
+ * v2（2026-12-11，L1 信箱可寻址身份）：presence 加 `labels` / `procStart`，inbox 加 `toPid` /
+ * `toSessionId` / `toLabel`，读方开始按收件实例身份扣件（`.wrong-recipient`）。字段本身是**加法**
+ * （旧写方零回归），但读方从「只按 pid 分箱」变成「校验实例身份」是行为变化 —— 按 C2（`contract.md`
+ * 的 `contractVersion` 必须与读方常量一致）显式升版记录。
  */
-export const CONTRACT_VERSION = 1;
+export const CONTRACT_VERSION = 2;
 
 /**
  * 原子写一份 JSON：`<file>.tmp.<pid>.<rand>` → `rename` → fsync 目录。
@@ -120,6 +125,14 @@ export function writeMessage(message) {
 	const id = typeof message.id === "string" ? message.id.trim() : "";
 	if (id && id.length <= MESSAGE_ID_MAX) payload.id = id;
 	if (message.deliverAs) payload.deliverAs = message.deliverAs;
+	// 收件实例指纹（契约 §2，2026-12-11 L1）：写方按**发件时刻**的 presence 解析出目标，
+	// 把「给哪个实例」盖在件上。读方据此扣下不属于本实例的件（`.wrong-recipient`）。
+	// 全部可选：缺 = 老写方形，读方 fail-open 照投（零回归）。
+	if (Number.isInteger(message.toPid) && message.toPid > 0) payload.toPid = message.toPid;
+	const toSessionId = typeof message.toSessionId === "string" ? message.toSessionId.trim() : "";
+	if (toSessionId) payload.toSessionId = toSessionId;
+	const toLabel = typeof message.toLabel === "string" ? message.toLabel.trim() : "";
+	if (toLabel) payload.toLabel = toLabel;
 	if (message.expiresAt) payload.expiresAt = message.expiresAt;
 	// 附件路径引用（契约 §2）：只写 `{path,mimeType?,name?}`，不传二进制、不复制字节。
 	if (Array.isArray(message.attachments) && message.attachments.length) payload.attachments = message.attachments;

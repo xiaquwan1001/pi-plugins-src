@@ -40,6 +40,14 @@ export type OutboxMessage = {
 	id?: string | null;
 	/** 附件路径引用（`contract.md` §2）：只写路径，不传二进制；不给/空数组就不写字段。 */
 	attachments?: Array<{ path: string; mimeType?: string | null; name?: string | null }> | null;
+	/**
+	 * 收件实例指纹（`contract.md` §2，2026-12-11 L1；全部可选）：写方发件时刻解析出的目标。
+	 * 读方按 `toPid` → `toSessionId` → `toLabel` 的判序校验，不属于本实例的件改名 `.wrong-recipient`。
+	 * 缺字段 = 老写方形，读方 fail-open 照投。
+	 */
+	toPid?: number | null;
+	toSessionId?: string | null;
+	toLabel?: string | null;
 	/** 时间基准（毫秒），默认 now；文件名前缀与 `ts` 都用它。 */
 	now?: number;
 	/** 信箱根，默认现取 `mailboxRoot()`。 */

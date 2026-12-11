@@ -1,5 +1,33 @@
 # Changelog
 
+## 未发布 — 2026-12-11
+
+**Breaking（行为变更，必须先读）：信箱可寻址身份（contractVersion 1 → 2）**
+
+- 现场：上一会话跑 `mailbox-send -C <repo> "两条低风险通报"`（`<repo>` = 项目根），同 cwd 名册是
+  `{自己, 2.5 分钟前刚起的新会话}`。旧歧义门算「跳过自己之后剩几个」⇒ 剩 1 个 ⇒ 门不触发 ⇒ 通报投给了
+  那个无关会话。根因是**把目录当成了人**。
+- **`-C` 降级为范围过滤**：歧义门改判**自投过滤之前**的命中数（含自己）—— 同 cwd 可投会话 >1 就 exit 3
+  且一条不投，stderr 列候选 `pid / sessionId / labels / startedAt / mode` 与下一步。「剩 1 个」永远不作为
+  投递依据；显式 `--all` 才广播（跳过自己的既有行为不变）。**存量 `-C` 调用会开始 exit 3**，改成
+  `--to <label>` / `--session-id` / `--pid`，或确认要广播时加 `--all`。
+- 新三条身份选择器（互斥；`-C` 可与任一组合成交集）：`--to <label>[,…]`（可重复）、`--to-role <role>`
+  （= `--to role:<role>` 的糖）、`--session-id <sid>`。命中 0 或 >1 都 exit 3（拒绝猜测）；两个身份选择器
+  同时给 = 用法错（exit 2，不再「窄者胜」）。
+- 新可选字段：presence `labels`（≤4 条 `<ns>:<value>`；来源 `PI_MAILBOX_LABELS` 覆盖 `<cwd>/.pi/mailbox-target`；
+  非法条目逐条丢弃并记 `logs/error.log`）、`labelSource`、`procStart`（与 `pi-plugin-kit.procStart()` 同口径，
+  写时现取，为 L4 的 pid 复用判据预留）；inbox `toPid` / `toSessionId` / `toLabel`（写方默认 `--pin` 盖，
+  `--no-pin` 退回旧写方形）。
+- 读方语义 10：`wrongRecipientReason()` 在认领之后、过期判断之前按 `toPid` → `toSessionId` → `toLabel`
+  校验，不属于本实例的件改名 `.wrong-recipient` + `logs/dropped.log`（`wrong-pid` / `wrong-instance` /
+  `not-for-me`）；该后缀进 gc 证据保留期（7 天，期间可人工 `mv` 回去重投）。`self` 每轮现取（不在
+  `session_start` 缓存）；`PI_MAILBOX_INSTANCE_GUARD=0` 是运行期 kill switch。缺 `to*` 的老写方 fail-open 照投。
+- `contractVersion` 1 → 2：字段是加法，但读方从「只按 pid 分箱」变成「校验收件实例身份」是行为变化，
+  按 C2（本文件版本号 == 读方常量）显式升版。旧名册只产生 `contract-selfcheck-note`，不弹窗。
+- 用例：`test/addressing-label.test.mjs`（12 条发送侧 + 2 条 labels 写方；含「{自己, 新会话} + `-C` ⇒ exit 3、
+  0 个 inbox 文件」的事故复现负控）与 `test/recipient-instance.test.mjs`（11 条读侧；含「显式目标必须收到 +
+  `--id` 重投只投一次」与 `/new` 换实例的负控）。
+
 ## 0.9.1 — 2026-12-10
 
 **Fixed：`mailbox-send` 不再把消息投给发信方自己（自投闸）**

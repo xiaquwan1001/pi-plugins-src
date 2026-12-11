@@ -14,7 +14,7 @@
 ## 机制
 
 ```
-名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / heartbeatAt
+名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / labels / procStart / heartbeatAt
                  ▲ 每 15s 刷新，退出即删；死 pid 的残留文件由名册卫生清掉（60s 节流）
 投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, id?, expiresAt?, deliverAs? }
                  │ 每 4s 扫描 → 先改名认领（x.json.<pid>.delivering）再注入，失败放回，不重复投递
@@ -26,7 +26,7 @@
 
 - **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` /
   `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。
-  字段表、3 个写方清单、时间戳口径见 [`contract.md`](contract.md)（`contractVersion: 1`）。
+  字段表、3 个写方清单、时间戳口径见 [`contract.md`](contract.md)（`contractVersion: 2`）。
 pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUserMessage`）；下文 `from: "pi-auto"` 的
 合并/去重/换会话扣件语义只对旧版 pi-auto（≤1.x）生效，读侧代码保留兼容。
 - 只在**有 UI** 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
@@ -97,15 +97,38 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 ## 发送端
 
 ```bash
-mailbox-send --list                 # 谁在线、忙闲、cwd、是否自动化托管
-mailbox-send --all "消息…"           # 所有在线的手开会话（默认跳过自动化托管会话；按 pid 去重，一个会话只写一份）
-mailbox-send -C ~/some/repo "消息"    # cwd 等于/位于该目录下的会话
+mailbox-send --list                 # 谁在线、忙闲、cwd、labels、是否自动化托管
+mailbox-send --to lane:L1 "消息…"     # 按名册 labels 选人（可重复/逗号；命中的会话必须恰好 1 个）
+mailbox-send --to-role reviewer "…"    # 糖：等价 --to role:reviewer
+mailbox-send --session-id <sid> "…"    # 钉住某个会话实例（UUID；/new 之后不会认错人）
 mailbox-send --pid 12345 "消息"       # 指定进程
+mailbox-send -C ~/some/repo --to lane:L1 "…"  # 范围（cwd 在目录下）× 身份：交集
+mailbox-send -C ~/some/repo "消息"    # 该目录下**恰好一个**会话时才投；命中多个 = 歧义拒绝（exit 3）
+mailbox-send --all "消息…"           # 显式广播：所有在线的手开会话（默认跳过自动化托管会话；按 pid 去重）
+mailbox-send --all --to role:reviewer "…" # 显式 --all 优先：广播给**所有**满足 --to 的会话（与 `--to … --all` 换序同义）
 mailbox-send --id req-42 "消息…"      # 幂等键：同一个 id 重复投递（重试/双击）读方只投一次
 mailbox-send --follow-up "消息…"      # 等这一轮收尾再插（默认下一个窗口就插）
+mailbox-send --no-pin "消息…"         # 不盖收件实例指纹（旧写方形，逃生口）
 mailbox-send -n …                   # 干跑，只打印会投给谁
 mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳过自己，见下）
 ```
+
+**`-C <repo>` 不是「这个仓的通道」，只是范围过滤**（2026-12-11 事故）：目录命中的是**会话集合**，
+歧义门算的是**自投过滤之前**的命中数 —— 同 cwd 有多个会话（哪怕其中一个是自己）就 exit 3、一条不投，
+并列出候选（`pid / sessionId / labels / startedAt / mode`）。「跳过自己之后剩 1 个」永远不作为投递依据。
+指名用 `--to` / `--session-id` / `--pid`；`--to` 命中 0 或 >1 也是 exit 3（拒绝猜测）。`--to` 的值里一个
+非空标签都解析不出来（`--to ","`）是**用法错**（exit 2），不会退化成全广播；显式 `--all` 与身份选择器
+并给时 `--all` 优先（广播面 = 所有满足过滤的会话，两个顺序同义）。
+
+**可寻址名字（`labels`）**：名册里的 `labels` 来自 `PI_MAILBOX_LABELS`（逗号分隔，启动器注入，**覆盖**下面的文件）
+> `<cwd>/.pi/mailbox-target`（一行一条，`#` 注释）。形状 `<ns>:<value>`（`repo:` / `lane:` / `role:` / `boot:` 是
+惯用名，未知 ns 照样匹配），最多 4 条、每条 ≤64 字符，非法条目逐条丢弃并记 `logs/error.log`（`where:"labels"`）。
+标签文件只读前 64KiB（超限截断并记一次 error.log）：心跳每 15s 现读一次，不设上限就变成周期性重复解析。
+
+**收件实例指纹**：写方默认 `--pin` 给件盖 `toPid` / `toSessionId` / `toLabel`，读方在**过期判断之前**校验，
+不属于本实例的件改名 `.wrong-recipient` 并记 `logs/dropped.log`（`reason: wrong-pid | wrong-instance | not-for-me`）。
+`/new`、`/fork` 换实例后旧实例的件不再投给新实例；`PI_MAILBOX_INSTANCE_GUARD=0` 可整体关掉这层校验（运行期 kill
+switch）。缺 `to*` 字段的旧写方照投（fail-open，零回归）。
 
 **本会话在 `--list` 里标 `← 本会话`**（`--json` 带 `self: true`）。`--all`/`-C` 默认跳过自己、`--pid <自己>`
 直接拒绝（exit 3，不落盘）—— 判据是进程树（ppid 链上第一个 `comm == "pi"` 的祖先），不靠 cwd/名字猜；
@@ -144,7 +167,10 @@ npm test   # node --test 'test/*.test.mjs'
 投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、同批合并与去重、
 `send` 返回 promise 时 reject 不丢件、幂等键（`id` 同批/跨批、`dedupeKey` 跨批）、`delivered.log`/`requeued.log`
 新字段、`.delivering` 带认领 pid 时「活的慢投递不放回、死了立即放回」、自投闸（`--list` 标本会话 /
-`--all` 跳过自己 / `--pid` 指自己拒绝 / `--include-self` 放行 + `--pid` 别人不误伤的负控）。
+`--all` 跳过自己 / `--pid` 指自己拒绝 / `--include-self` 放行 + `--pid` 别人不误伤的负控）、
+可寻址身份（`test/addressing-label.test.mjs`：`-C` 在 {自己, 新会话} 下的负控、`--to/--to-role/--session-id`、
+`--pin/--no-pin`、labels 来源与 `procStart`）与收件实例校验（`test/recipient-instance.test.mjs`：`wrong-instance`
+负控、`--id` 重投只投一次、`/new` 换实例、kill switch、`.wrong-recipient` 的 gc 保留期）。
 
 ## 跨仓契约怎么跑（`bin/contract-check.mjs`）
 

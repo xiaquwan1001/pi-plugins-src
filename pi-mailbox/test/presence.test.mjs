@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { CONTRACT_VERSION } from "../index.ts";
+
 /** 信箱投递面的来源标签（未带标签的件由 pi-mailbox 添加）。 */
 const M = (t) => `【pi:mailbox】 ${t}`;
 
@@ -351,20 +353,20 @@ test("落选件的附件并进合并条（按 path 去重），扣件日志带�
 	rmSync(home, { recursive: true, force: true });
 });
 
-// ---------------------------------------------------------------- 契约自检（contract.md，contractVersion: 1）
+// ---------------------------------------------------------------- 契约自检（contract.md，contractVersion: 2）
 // 版本漂移不是失败：滚动升级期活着的旧/新进程会一直写版本不同的名册（每 15s 重写），
 // 按失败处理就是每次 reload 弹一次且永不消失 —— 只记 note 日志，不打扰用户。
-test("契约自检：presence 版本漂移（v=2）⇒ 不弹窗、只记 note 日志，绝不抛", async () => {
+test("契约自检：presence 版本漂移（更新版本）⇒ 不弹窗、只记 note 日志，绝不抛", async () => {
 	const { home, handlers, notified, presence } = await boot({
 		mode: "tui",
 		hasUI: true,
-		seedPresence: { pid: process.pid, cwd: "/tmp/project", heartbeatAt: new Date().toISOString(), contractVersion: 2 },
+		seedPresence: { pid: process.pid, cwd: "/tmp/project", heartbeatAt: new Date().toISOString(), contractVersion: CONTRACT_VERSION + 1 },
 	});
 	assert.deepEqual(notified, [], "版本漂移不弹窗（响亮失败不能退化成噪声）");
 	const logs = join(home, ".pi", "agent", "mailbox", "logs");
 	assert.match(readFileSync(join(logs, "contract-selfcheck-note.log"), "utf8"), /更新版本的插件/, "提示要留档");
 	assert.equal(existsSync(join(logs, "error.log")), false, "版本漂移不得写 error.log");
-	assert.equal(JSON.parse(readFileSync(presence, "utf8")).contractVersion, 1, "本进程名册用当前版本覆盖");
+	assert.equal(JSON.parse(readFileSync(presence, "utf8")).contractVersion, CONTRACT_VERSION, "本进程名册用当前版本覆盖");
 	assert.ok(handlers.session_shutdown, "session_start 没有抛（否则连处理器都注册不上）");
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });

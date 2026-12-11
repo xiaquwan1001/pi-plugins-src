@@ -1,4 +1,4 @@
-# pi-mailbox 文件契约（contractVersion: 1）
+# pi-mailbox 文件契约（contractVersion: 2）
 
 > 真源：本文件。3 个写方 + 1 个读方（`index.ts`）都指这一份；改字段先改这里，再改写方。
 > **2026-12-07 起 `pi-auto` 不再是写方**：它叫醒自己所在会话走 `pi.sendUserMessage`（进程内直投，见其 README）。
@@ -44,12 +44,15 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 字段 | 必填 | 类型 / 取值 | 说明 |
 |---|---|---|---|
 | `pid` | ✅ | number | 写名册的进程 pid（也是文件名） |
-| `contractVersion` | ✅ | `1` | 本契约版本；缺失或 ≠ `1` 见 §5（提示，不阻断） |
+| `contractVersion` | ✅ | `2` | 本契约版本；缺失或 ≠ `2` 见 §5（提示，不阻断） |
 | `cwd` | ✅ | string | 会话工作目录（微信网关按它 + `slugFor` 路由） |
 | `heartbeatAt` | ✅ | ISO-8601 UTC（`...Z`） | 心跳；超过 90s 视为僵尸（读方口径） |
 | `busy` | 可选（写方总是写） | boolean | 是否正在跑一轮（会话锁据此判「在线且正在跑」）；缺 = 按「未知」处理 |
 | `boot` | 可选（写方总是写） | boolean | 是否自动化托管（被启动器拉起的 `boot-*` 会话）；`mailbox-send` 默认跳过；缺 = 按「未知」处理 |
-| `sessionId` | 可选 | string | |
+| `sessionId` | 可选 | string | 会话实例 id（UUID）；`mailbox-send --session-id` 按它钉住实例，读方按它判「件是不是给本实例的」 |
+| `labels` | 可选 | `string[]`（≤4 条，每条 `<ns>:<value>`，≤64 字符，全小写） | **可寻址名字**（2026-12-11）：`mailbox-send --to <label>` 按它选人。缺失 = 只能按 pid / sessionId / cwd 找它。来源见下「labels 来源」 |
+| `labelSource` | 可选 | `"env"` \| `"file"` \| `"none"` | 排障用：本进程的 `labels` 从哪来（`none` = 没有标签，此时不写 `labels` 字段） |
+| `procStart` | 可选 | string（`/proc/<pid>/stat` 第 22 字段，十进制） | 进程 starttime，与 `pi-plugin-kit.procStart()` 同口径，**写时现取**（2026-12-11 起写）。给 pid 复用判据用（L4 预留）；非 Linux / 读不到就不写，读侧缺省不影响任何判据 |
 | `sessionFile` | 可选 | string \| null | |
 | `name` | 可选 | string \| null | 会话名 |
 | `mode` | 可选 | `"tui"` \| `"rpc"` | 留名册的模式 |
@@ -61,6 +64,25 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 **读方必须容忍的**：只有 `pid` / `cwd` / `heartbeatAt` 是历史读方（`pi-wechat-gateway` 的
 `Presence` 类型、`mailbox-send`、`core.mjs:readPresence`）真正依赖的；其余字段缺失按「未知/默认」处理，
 不得因此丢弃整条名册。
+
+### labels 来源（写方现算，2026-12-11）
+
+优先级严格自上而下（**整体覆盖**，不合并 —— 同一个会话在两种来源下有两种身份，确定性优先）：
+
+1. `PI_MAILBOX_LABELS`（逗号分隔；启动器 / hub / 外部脚本注入）—— 给了就**只看它**，不读文件；
+2. `<cwd>/.pi/mailbox-target`（会话 cwd 下，一行一条，`#` 注释与空行忽略，`~` 不展开）—— 项目默认标签；
+3. 都没有 ⇒ `labels: []`（不写字段）。
+
+规范化：`trim` + 全小写；形状 `^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$`（总长 ≤64）。`ns` **不强制枚举**
+（`repo` / `lane` / `role` / `boot` 是惯用名，未知 ns 照样匹配）。非法条目**逐条丢弃**并记一行
+`logs/error.log`（`where:"labels"`，带 `source` / `dropped` / `kept`）—— 不阻断写名册；超过 4 条时截断、
+多出来的同样记进 `dropped`。同一份坏标签的日志只在解析结果变化时记一次（`writePresence()` 每 15s 跑）。
+`<cwd>/.pi/mailbox-target` 只读前 **64KiB**（超限截断到最后一整行，并记一次 `where:"labels"` 的
+`error.log`，带 `truncated:true` / `maxBytes`）：心跳 15s 现读一次，不设上限就是周期性重复解析大文件。
+
+boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不到项目文件 ⇒ **只认 env**：
+启动器给它注入 `PI_MAILBOX_LABELS=boot:hub-boot,role:hub` 之后，`--to boot:hub-boot` / `--to-role hub`
+才有名字可寻址。
 
 **代码判据就是这三个**：`PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"]`（`pi-mailbox/src/presence.mjs`，
 `contract.mjs` 的自检按它判「缺字段」⇒ 这一条才是 `problems` 口径）。本表的**必填**列只表示「缺失会不会
@@ -98,6 +120,12 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `dedupeKey` | 可选 | string \| null | pi-auto 专用：同 key 的未投递件只留一条 |
 | `deliverAs` | 可选 | `"steer"` \| `"followUp"` | 投递时机（见读方语义 6）；缺失 = 跟读方默认（`steer`） |
 | `attachments` | 可选 | `Array<{ path: string; mimeType?: string; name?: string }>` | 附件路径引用（见读方语义 8）：只写路径、不传二进制；缺失/空数组 = 老行为（纯文本，零回归） |
+| `toPid` | 可选 | number | **收件实例指纹**（2026-12-11）：写方解析出的目标 pid。文件落错目录时读方也能看出来（`wrong-pid`） |
+| `toSessionId` | 可选 | string | **实例钉**：写方发件时刻目标名册里的 `sessionId`。`/new` 换实例后旧件不再投给新实例（`wrong-instance`） |
+| `toLabel` | 可选 | string | 写方用的寻址标签（仅 `--to` / `--to-role` 时写，记**实际命中的那一个**；`--pid` / `--session-id` 不写）。不属于本的会话按 `not-for-me` 扣件 |
+
+三个 `to*` 字段由写方按 `--pin`（默认开）盖；`--no-pin` 退回旧写方形（三个都不写）。空白/超长按「没写」处理。
+全部缺失 = 老写方形，读方 fail-open 照投（**零回归**，见语义 10）。
 
 读方语义（`planDelivery()` + `drainInbox()`）：
 
@@ -168,6 +196,22 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
    轮询之间」「认领进程崩溃后 gc 放回重投」三条路径都会让同一段内容进上下文两次 —— 它们都不共享内存状态，
    只有落盘台账拦得住。
 
+10. **收件实例校验（`to*`，2026-12-11 新增；兼容变更但版本升到 2，见 §7）**：认领（`rename` 成
+    `.delivering`）解析成功之后、`isExpired()` **之前**判「这条件是不是给本实例的」——
+    不是给我的件，谈过期没有意义（旧实例的件可能永不过期，`mailbox-send` 从不写 `expiresAt`）。
+    判序固定 `toPid` → `toSessionId` → `toLabel`（第一个不匹配即返回）：
+    - `toPid` 有值且 ≠ 本进程 pid ⇒ `wrong-pid`（典型：手动把件塞进了别的 pid 的收件箱）；
+    - `toSessionId` 有值且本进程名册有 `sessionId` 且不等 ⇒ `wrong-instance`（典型：`/new` / `fork` 换了实例）；
+    - `toLabel` 有值且本会话 `labels` 非空且不含它 ⇒ `not-for-me`（典型：同名/撞名标签，或写方用了别的 lane 的名）。
+    命中 ⇒ 改名 `<name>.json.wrong-recipient`（与 `.dropped` 同族）并记 `logs/dropped.log`
+    （`reason` 取值见 §6，行内带 `toPid` / `toSessionId` / `toLabel` / `selfSessionId` / `sha12`），**不投递**。
+    三条 fail-open 口径（滚动升级期不许丢件）：`toSessionId` 有值但本进程名册没有 `sessionId`、
+    `toLabel` 有值但本会话没有 labels、三个字段都没有 ⇒ 照投。
+    运行期 kill switch：`PI_MAILBOX_INSTANCE_GUARD=0` 关掉整层校验（退化为旧口径，不用退版本）。
+    判据只依赖**实例身份**，与 `replacedAt` / `ts` 无关（那是语义 7 的交接件口径，只管 `pi-auto` 的 handoff）。
+    为什么：信箱按 `inbox/<pid>/` 分箱，`/new` 是**同 pid 换实例** —— 只按 pid 分箱时上一实例的件会投给新实例；
+    `expiresAt` 是唯一原有的闸，而 `mailbox-send` 从不写它。
+
 ## 3. 时间戳口径
 
 - **写方一律写 ISO-8601 UTC，毫秒精度，带 `Z`**：
@@ -182,7 +226,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
-| 1 | `pi-mailbox/bin/mailbox-send`（Node） | `inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs` / `attachments`，附件只写路径） | `mailboxRoot()` |
+| 1 | `pi-mailbox/bin/mailbox-send`（Node） | `inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs` / `attachments`，附件只写路径；默认 `--pin` 另写 `toPid` / `toSessionId` / `toLabel`，`--no-pin` 不写） | `mailboxRoot()` |
 | 3 | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js:sendToMailbox` | — | — |
 | 4 | 外部脚本（托管会话的启动器、watchdog、手工 nudge） | `inbox/<pid>/*.json` 或读 `presence/` | 自行按 §0 解析 |
 
@@ -199,6 +243,11 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
     只记 `logs/contract-selfcheck-note.log`，**不弹窗、不计入 `ok=false`**。
     理由：滚动升级期活着的旧进程会一直写旧名册（每 15s 重写），按失败处理就是每次 reload 弹一次且永不消失。
 - 加字段 = 兼容变更，`contractVersion` 不变；改名/改语义 = 升版本，并在本文件记一条变更。
+- **例外（2026-12-11，L1 信箱可寻址身份）：`contractVersion` 1 → 2**。字段本身是加法（presence 加
+  `labels` / `labelSource` / `procStart`，inbox 加 `toPid` / `toSessionId` / `toLabel`），但**读方行为变了**：
+  从「只按 pid 分箱」变成「校验收件实例身份并按 `.wrong-recipient` 扣件」。C2 要求本文件的版本号与读方
+  `CONTRACT_VERSION` 严格一致，升版让运维一眼分出「新读方 + 旧写方」的滚动升级窗口（旧名册只产生
+  `contract-selfcheck-note`，不弹窗）。
 
 ## 6. 日志字段（`logs/*.log`）
 
@@ -211,7 +260,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `dropped.log` | 扣下一件 | `file` / `reason` / `attachments`；`reason` 取值见下 |
 | `expired.log` | `expiresAt` 已过 | `from` / `expiresAt` / `text` |
 | `requeued.log` | gc 放回超时认领 | `file`（原文件名含 `.delivering`）/ `claimedPid` / `ageMs` / `staleMs` / `dead` |
-| `error.log` | 解析/注入/写台账失败 | `where`（`parse` / `sendUserMessage` / `sendUserMessage-async` / `delivered-ledger` / `contract-selfcheck` …）+ `error`；异步注入失败那一行（`where: "sendUserMessage-async"`）带 `file`（死信的 inbox 文件名）与 `message`（宿主给的错误文本），**不记正文** |
+| `error.log` | 解析/注入/写台账失败、标签非法 | `where`（`parse` / `sendUserMessage` / `sendUserMessage-async` / `delivered-ledger` / `contract-selfcheck` / `labels` …）+ `error`（`where:"labels"` 那行带 `source` / `dropped` / `kept`）；异步注入失败那一行（`where: "sendUserMessage-async"`）带 `file`（死信的 inbox 文件名）与 `message`（宿主给的错误文本），**不记正文** |
 | `teardown.log` | 会话收尾 | `reason` = 宿主给的 `event.reason`（`reload` / `quit` / `new` / `fork`…），没有 event 时 `"shutdown"` |
 
 `delivered.log` 的三个新字段（2026-12-09）——**为的是把「同一段内容投两遍」的形态一眼分开**：
@@ -231,6 +280,9 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `dedupe:<key>` | 同一批里同 `dedupeKey` 的旧件（见 §2 语义 3） |
 | `duplicate-id` | 台账里已有同 `id`（24h 内投过）⇒ 写方重试/双写的副本；行内带 `file` / `id` / `sha12` |
 | `duplicate-key` | 台账里 10 分钟内投过同 `pi-auto:<dedupeKey>:<sha12(text)>` ⇒ 跨批重复件（只压逐字重复）；行内带 `file` / `dedupeKey`（= 台账键，含 sha12 后缀）/ `sha12` |
+| `wrong-pid` | `toPid` ≠ 本进程 pid（件不在该会话的箱子里）；行内带 `toPid` / `sha12` |
+| `wrong-instance` | `toSessionId` ≠ 本会话**当前**实例的 `sessionId`（`/new`、`fork` 换了实例）；行内带 `toSessionId` / `selfSessionId` / `sha12` |
+| `not-for-me` | `toLabel` 不在本会话的 `labels` 里（撞名标签 / 写方用了别的名字）；行内带 `toLabel` / `sha12` |
 
 `requeued.log` 的 `dead`：认领 pid 是否已死（`kill(pid, 0)` 判据同 `pidAlive()`：`ESRCH` 算死、`EPERM` 算活）。
 `true` = 认领进程没了（真残留）；`false` = 认领者还活着但件躺得太久（> `staleMs`）。旧格式 `.delivering`
@@ -257,6 +309,15 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
   （`<error>` 是宿主给的错误文本，实现取 `String(error)`；没有 UI 时只剩日志）。
 - **保留期**：与 `.bad`/`.expired`/`.dropped`/`.stale` 同档（`GARBAGE_AGE_MS`，7 天）后由 `collectInboxGarbage()` 删除。
 
+### `.wrong-recipient` —— 收件实例不符的扣件（2026-12-11）
+
+- **谁改名**：`drainInbox()` 在认领之后、过期判断之前调到 `wrongRecipientReason()` 非 `undefined` 的那一件（语义 10）。
+  证据名 `<name>.json.wrong-recipient`（不带 pid 段，与 `.dropped` 同族）。
+- **同保留期**：`src/gc.ts` 的证据正则已含这个后缀，`GARBAGE_AGE_MS`（7 天）后删除 —— 期间可人工 `mv` 回
+  `<name>.json` 重投（例如确认目标实例其实还在）。
+- **怎么被看见**：`logs/dropped.log` 的 `reason`（`wrong-pid` / `wrong-instance` / `not-for-me`）+ 收件箱里的
+  证据文件。扩展不额外弹窗：这是「件本来就不属于这个实例」，不是投递失败。
+
 ## 7. 变更记录
 
 | 日期 | 版本 | 变更 |
@@ -269,4 +330,5 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 2026-12-08 | 1 | 加可选字段 `attachments`（兼容变更，版本不变）：附件路径引用（白名单根 + 32MB 闸 + 失败降级为正文引用），读方把图片复用 pi 原生 `ImageContent` 注入，不复制字节；`bin/mailbox-send` 加 `--attach` / `--attach-mime` |
 | 2026-12-09 | 1 | presence 表的必填口径写实（兼容变更，版本不变）：`busy` / `boot` 从 ✅ 改为「可选（写方总是写）」，并在「读方必须容忍的」里点明代码判据是 `PRESENCE_REQUIRED = pid/cwd/heartbeatAt`（此前表说必填、代码不判，读方按表实现就会误杀旧名册） |
 | 2026-12-09 | 1 | 加可选字段 `id`（兼容变更，版本不变）+ 读方语义 9（投递台账 `state/delivered-ids.json`：`id` 24h / `pi-auto:<dedupeKey>` 10 分钟，各自环形 1000 条）+ 新增 `dropped.log` 的 `duplicate-id` / `duplicate-key`；`.delivering` 加认领 pid（`x.json.<pid>.delivering`，兼容读旧格式），gc 只在认领 pid 已死或年龄 > 3× stale 时放回；§6 新增「日志字段」把所有 `logs/*.log` 的字段与 reason 取值写实（`delivered.log` 加 `file` / `claimedPid` / `sha12`，`teardown.log` 透传 `event.reason`） |
+| 2026-12-11 | 2 | **L1 信箱可寻址身份（升版）**：presence 加可选 `labels` / `labelSource` / `procStart`（来源 `PI_MAILBOX_LABELS` > `<cwd>/.pi/mailbox-target`）；inbox 加可选 `toPid` / `toSessionId` / `toLabel`（`mailbox-send` 默认 `--pin`，`--no-pin` 退回旧写方形）；读方语义 10 收件实例校验 + 证据后缀 `.wrong-recipient` + `dropped.log` 三个新 reason；`mailbox-send` 加 `--to` / `--to-role` / `--session-id`，`-C` 降级为范围过滤（歧义门改判**自投过滤之前**的命中数），两个身份选择器同时给 = 用法错（exit 2） |
 | 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |

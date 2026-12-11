@@ -92,7 +92,7 @@ test("信箱根：PI_MAILBOX_DIR > 旧名 > 默认（读方与写方同一口径
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~" }), os.homedir());
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox" }), path.join(os.homedir(), "mbox"));
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~someone/mbox" }), "~someone/mbox", "~user 形式不支持，原样返回");
-	assert.equal(CONTRACT_VERSION, 1);
+	assert.equal(CONTRACT_VERSION, 2);
 });
 
 // 路径口径是函数、调用点现取（2026-12-07 审计 §2.4）：`const MAILBOX = mailboxRoot()` 那种模块级常量
@@ -129,11 +129,13 @@ test("写方 payload 形状：fixture 3 条 + mailbox-send 真跑对拍 → plan
 		const inbox = path.join(root, "inbox", String(pid));
 		const seen = new Set();
 
-		// 现役写方 pi-mailbox/bin/mailbox-send（Node）：真跑一次投递，读它落盘的文件，与 fixture 对拍
+		// 现役写方 pi-mailbox/bin/mailbox-send（Node）：真跑一次投递，读它落盘的文件，与 fixture 对拍。
+		// `--no-pin` 是「旧写方形」的显式口子（2026-12-11 起默认 --pin 会给件盖 toPid/toSessionId/toLabel，
+		// 那是 fixture 之外的新字段，由 test/addressing-label.test.mjs 的 T4/T10 钉住）。
 		const [sendFixture] = frozenPayloads;
 		execFileSync(
 			process.execPath,
-			[MAILBOX_SEND, "--pid", String(pid), "--from", sendFixture.message.from, sendFixture.message.text],
+			[MAILBOX_SEND, "--pid", String(pid), "--no-pin", "--from", sendFixture.message.from, sendFixture.message.text],
 			{
 				env: { ...process.env, PI_MAILBOX_DIR: root, MAILBOX_FROM: sendFixture.message.from },
 				stdio: ["ignore", "ignore", "pipe"],
@@ -266,7 +268,7 @@ test("契约自检：目录可创建 + presence 可解析 + 版本一致；坏�
 		const presenceDir = path.join(root, "presence");
 		writeFileSync(
 			path.join(presenceDir, "1234.json"),
-			JSON.stringify({ pid: 1234, cwd: "/repo", heartbeatAt: "2026-12-05T15:00:00Z", contractVersion: 1 }),
+			JSON.stringify({ pid: 1234, cwd: "/repo", heartbeatAt: "2026-12-05T15:00:00Z", contractVersion: CONTRACT_VERSION }),
 		);
 		const clean = selfCheckMailbox(root, CONTRACT_VERSION, allAlive);
 		assert.equal(clean.ok, true);
@@ -307,14 +309,14 @@ test("契约自检：缺 contractVersion（兼容期/旧写方）⇒ ok=true、p
 	}
 });
 
-test("契约自检：整数版本漂移（v=2 未来写方 / v=0 旧写方）⇒ ok=true、notes 有、problems 空", () => {
+test("契约自检：整数版本漂移（v=3 未来写方 / v=1 旧写方）⇒ ok=true、notes 有、problems 空", () => {
 	const root = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-version-skew-"));
 	try {
 		const dir = path.join(root, "presence");
 		mkdirSync(dir, { recursive: true });
 		const beat = new Date().toISOString();
-		writeFileSync(path.join(dir, "2345.json"), JSON.stringify({ pid: 2345, cwd: "/repo", heartbeatAt: beat, contractVersion: 2 }));
-		writeFileSync(path.join(dir, "2346.json"), JSON.stringify({ pid: 2346, cwd: "/repo", heartbeatAt: beat, contractVersion: 0 }));
+		writeFileSync(path.join(dir, "2345.json"), JSON.stringify({ pid: 2345, cwd: "/repo", heartbeatAt: beat, contractVersion: 3 }));
+		writeFileSync(path.join(dir, "2346.json"), JSON.stringify({ pid: 2346, cwd: "/repo", heartbeatAt: beat, contractVersion: 1 }));
 		const result = selfCheckMailbox(root, CONTRACT_VERSION, () => true);
 		assert.equal(result.ok, true);
 		assert.deepEqual(result.problems, []);
