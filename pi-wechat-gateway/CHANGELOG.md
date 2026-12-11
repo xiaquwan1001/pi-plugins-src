@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2 — 2026-12-11
+
+- 内容与 0.8.1 相同（`pi-package` keyword + `skills/wechat-gateway`），**只是重发一次**：
+  npm 上 `0.8.1` 的版本元数据写进去了但 tarball 404（`Cannot publish over previously staged version`
+  → 半发布态），granular token 无 unpublish 权限、也无法覆盖同版本，只能抬 patch 再发。`0.8.1` 已 deprecate。
+- 教训见 `.pi/plans`（批量发布撞上 npm 2FA staging 会留下「metadata 有、tarball 没有」的版本；只有 2FA 会话才能收回）。
+
 ## 0.8.1 — 2026-12-11
 
 **作为 pi 包可被发现（npm keyword `pi-package` + 包内 skill）**
