@@ -44,7 +44,19 @@ working immediately.
 
 ## What it does
 
-**Tool `session_handoff({ brief, goal? })`**
+**Tool `session_handoff({ brief?, goal?, done?, todo?, human? })`** — the single handoff entry point
+(`pi-auto` no longer offers one of its own; its `auto_switch handoff` is a deprecated alias).
+
+Brief source, in order:
+
+- `brief` — a self-contained brief the model wrote (wins over the three facts below).
+- `done` + optional `todo` / `human` — the batch facts for a finished batch whose project still has
+  non-human work: the brief is composed here (`renewBrief`: what not to redo, what remains, what is
+  blocked on a human, plus git log/status and file pointers). `done` alone is enough.
+- all empty ⇒ the call is refused (`no-brief`) and nothing is archived or dispatched.
+
+The audit log records both `via:"tool"` and `briefSource:"written" | "renew"`, so a composed brief is
+distinguishable afterwards.
 
 1. Validates the brief (self-contained by size, TUI mode, one handoff per run, 15 s debounce) and
    persists it to `state/agent-handoff/briefs/`.

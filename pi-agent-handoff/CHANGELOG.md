@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布（Unreleased）— 2026-12-11：交棒入口唯一 + `session_handoff` 收机械 brief
+
+- `session_handoff({brief?, goal?, done?, todo?, human?})`：`brief` 优先；否则 `done/todo/human` 走 `provider.submit(kind:"renew")`
+  生成机械 brief（与 pi-auto 旧 `auto_switch({action:"handoff"})` 同一份生成器）；两者都空 ⇒ `isError`（`no-brief`）。
+- 审计新增 `briefSource: written|renew|mechanical`，`via` 与 `kind` 解耦（tool 入口恒 `via:"tool"`）。
+- 背景：交接曾有两个入口（`session_handoff` 与 pi-auto 的 `auto_switch handoff`），brief 口径不同。
+  2026-12-11 起**唯一推荐入口 = `session_handoff`**；pi-auto 的 `auto_switch` 只留 `on|off|status`，
+  旧 `action:"handoff"` 作为 deprecated alias 保留一个发布周期（审计 `handoff-deprecated-alias`）。
+- 用例 117 → 122（新增 5 条：renew 路径、只给 done、brief 优先、全空 isError、briefSource 审计）。
+
 ## 0.9.2 — 2026-12-10
 
 **Fixed：换手成功被报成 `Handoff aborted`（`newSession` 的 90 s 上界踩到自己人）**

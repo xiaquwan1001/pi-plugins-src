@@ -26,6 +26,11 @@ export interface HandoffAuditEvent {
 	cwd?: string;
 	sessionId?: string | null;
 	briefBytes?: number;
+	/**
+	 * brief 从哪来：`written`（调用方写好）| `renew`（按 done/todo/human 机械合成）| `mechanical`（到线自动交接）。
+	 * 同一个 `via:"tool"` 里也要分得清「模型写的」与「按三段事实合成的」。
+	 */
+	briefSource?: "written" | "renew" | "mechanical";
 	/** 命令参数是否就是 tool 刚记下的那份 brief（`replay`）；为 false 说明是第二个派发者（pi-auto）。 */
 	replay?: boolean;
 	/** 换手成功后的新会话 id。 */
