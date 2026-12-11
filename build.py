@@ -533,6 +533,7 @@ def build_readme(rows):
     L.append("pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）")
     L.append("")
     L.append("```bash")
+    L.append("bash tools/verify.sh                         # 仓根单入口：契约 + 发布面 + 发布扫描 + typecheck（--tests 再加逐包用例数对账）")
     L.append("npm install                                  # 一次装全部 workspace（含 workspace 互相链接）")
     L.append("npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）")
     L.append("node pi-mailbox/bin/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）")

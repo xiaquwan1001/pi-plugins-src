@@ -13,6 +13,7 @@ pi-plugins refresh    # 改完 registry.tsv 重建本文件 + sessions.md，并�
 pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）
 
 ```bash
+bash tools/verify.sh                         # 仓根单入口：契约 + 发布面 + 发布扫描 + typecheck（--tests 再加逐包用例数对账）
 npm install                                  # 一次装全部 workspace（含 workspace 互相链接）
 npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）
 node pi-mailbox/bin/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）

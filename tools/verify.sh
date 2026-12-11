@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# 仓根单入口：一条命令回答「这个仓库现在能不能发 / 能不能收尾」。
+#
+#   bash tools/verify.sh            # 默认：契约 + 发布面 + 发布扫描 + 类型（约 1 分钟）
+#   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账（最慢，约 3-5 分钟）
+#
+# 三态退出码（与 scripts/gate-lib.sh 的 finish 同口径）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
+# 每腿只印一行（PASS/SKIP/FAIL + 该腿自己的汇总尾行），细节各自去跑对应脚本。
+#
+# 为什么是「薄编排」而不是新写判据：真判据已经在各脚本里（contract-check 27 条、release-face 17 条、
+# prepublish-scan 的 block/advisory、根 tsconfig typecheck）。这里只做顺序、超时与三态收口，
+# 免得又多出一份会漂的第二真源。
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 1
+
+RUN_TESTS=0
+for a in "$@"; do
+	case "$a" in
+		--tests) RUN_TESTS=1 ;;
+		-h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+		*) echo "unknown arg: $a（--tests | -h）" >&2; exit 2 ;;
+	esac
+done
+
+fail=0
+skip=0
+pass=0
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+n=0
+
+# run <标签> <命令…>：rc 0⇒PASS / 77⇒SKIP（诚实跳过，前置不成立）/ 其它⇒FAIL。
+# 每腿都套 timeout -k：外部命令（npm/tsc/node）不许把门禁挂死。
+run() {
+	label="$1"
+	shift
+	n=$((n + 1))
+	out="$TMP/$n.log"
+	timeout -k 10 1800 "$@" >"$out" 2>&1
+	rc=$?
+	case "$rc" in
+		0) pass=$((pass + 1)); level=PASS ;;
+		77) skip=$((skip + 1)); level=SKIP ;;
+		*) fail=$((fail + 1)); level=FAIL ;;
+	esac
+	last="$(grep -vE '^\s*$' "$out" | tail -1 | cut -c1-100)"
+	printf '%-4s %-30s rc=%-3s %s\n' "$level" "$label" "$rc" "$last"
+	[ "$level" = FAIL ] && cp "$out" "$TMP/last-fail.log" 2>/dev/null
+	return 0
+}
+
+# 前置不成立时诚实 SKIP：没 node 就没有任何一条腿能跑，直接报 77 而不是 FAIL。
+if ! command -v node >/dev/null 2>&1; then
+	echo "SKIP 未找到 node（本仓全部判据都跑在 node 上）"
+	exit 77
+fi
+
+run "contract（跨仓契约 C1-C26）" node pi-mailbox/bin/contract-check.mjs
+run "release-face（registry↔package.json）" bash scripts/check-release-face.sh --offline
+run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs
+run "typecheck（根 tsconfig 覆盖全部 .ts）" npm run typecheck --silent
+[ "$RUN_TESTS" = 1 ] && run "release-face --tests（用例数↔registry）" bash scripts/check-release-face.sh --tests
+
+printf 'SUMMARY pass=%d skip=%d fail=%d mode=%s\n' "$pass" "$skip" "$fail" "$([ "$RUN_TESTS" = 1 ] && echo full || echo fast)"
+if [ "$fail" -gt 0 ]; then
+	[ -f "$TMP/last-fail.log" ] && tail -20 "$TMP/last-fail.log"
+	exit 1
+fi
+[ "$skip" -gt 0 ] && exit 77
+exit 0
