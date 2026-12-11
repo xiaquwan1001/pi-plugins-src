@@ -34,9 +34,21 @@
   `node scripts/check-registration-matrix.mjs --check` ⇒ rc=0；`bash scripts/check-registration-matrix-selftest.sh`
   ⇒ `negative control ok`（台账删一行/源码多一个 tool 都 exit 1 并点到 `file:line`；台账缺失 exit 77 SKIP）；
   `tools/verify.sh` 已接成第 4 腿（5→6 腿）。口径见 `lanes/L4-responsibility-matrix/DRAFT.md` §4。
-- L4 加法剩下的部分：kit 叶子（`inChildProcess`/`bootMarker`/`sessionIdentity`/`deliverAsOf`）+ 删重复（≈172 行）另起一拍。
-  草案：`lanes/L4-responsibility-matrix/DRAFT.md`（已列 top3 删除对象）。
+- **R4 的 P2（明确不入「零行为变化」提交）**：`pi-mailbox/index.ts:242-250` 的 boot 判据仍是手抄
+  （缺 `PI_AUTO_SESSION_ID`、`PI_BOOT_SESSION_ID=""` 不 trim），与 kit `bootMarker` 两真源；最小修是改用
+  `bootMarker()`（`index.ts` 已 import kit）。注意 presence.mjs 本体不得引 kit（contract 图），只有 index.ts 可以。
+- **R4 的 P2**：`scripts/check-registration-matrix.mjs:180` 的 `registerTool(<var>)` 形式静默漏；加 unresolved 兜底（与 command 同策略）。
+- L4 剩余去重（约 130 行）：mailbox `src/log.mjs` 轮转 ≈41（需 kit `rotateLogUnique`）、
+  `pi-mailbox/index.ts` boot 判据 10 行、`agentDir` 变体（需 kit 补 `~` 展开）。
 - P6：删 `auto_switch` 的 deprecated alias（需 `handoff-deprecated-alias` 14 天零命中）。
-- 版本号/发布：三个包行为已变但 `package.json` 未升版（registry 只改了用例数与摘要，npm 段仍指已发布版）；
-  发布前还要跑 `pi-mailbox` 对外契约升级说明 + `npm-pub` 一键发布。
-- 上位风控：本轮动过的 `-C` 语义是 breaking，存量脚本（hg-stability/automation 里的 mailbox-send 调用）需扫一遍改用 `--to/--pid/--session-id`。
+- 上位风控：`-C` 语义 breaking，存量脚本（`~/pi-hub-suite/.pi/plans/r11-boot-steer/PLAN.md:90`）
+  需改用 `--to/--pid/--session-id`；命中多会话现在会 exit 3。
+
+## 发布状态（2026-12-11 15:1x）
+
+- npm `latest` 实测（后台校验循环打 `ALL_LIVE`）：`pi-plugin-kit@0.4.0` · `pi-mailbox@0.10.0` ·
+  `pi-agent-handoff@0.10.0` · `pi-auto-unattended@3.2.0`。
+- tag：`pi-plugin-kit@0.4.0` → `552451c`；`pi-mailbox@0.10.0` / `pi-agent-handoff@0.10.0` /
+  `pi-auto-unattended@3.2.0` → `164b88f`；`--follow-tags` 已推 `origin` 与 `ustc`。
+- 收口闸：`bash tools/verify.sh --tests` = 6 PASS / 0 FAIL / 0 SKIP；`check-release-face --offline` 17/17。
+- 提交链：`353098c` → `eb92eaa` → `6e8be35` → `2302e46` → `552451c` → `ff8693c` → `37624d5` → `164b88f`。
