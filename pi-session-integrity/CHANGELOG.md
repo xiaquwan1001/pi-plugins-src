@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.5.6 — 2026-12-11
+
+- `src/core-loader.mjs` 的 agent 目录判据改走 `pi-plugin-kit` 的 `agentDir()`（原来手抄 env 且**不 trim**）：
+  `PI_CODING_AGENT_DIR` 带空白时，扩展与它写的内容寻址副本曾算到两个目录。`~` 仍原样（与 pi 自身一致）；
+  用例 43 → 44（+1 静态：loader 不得再读该 env）。
+
 ## 0.5.5 — 2026-12-11
 
 - 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；避免 npm 树里两份 kit 并存）。

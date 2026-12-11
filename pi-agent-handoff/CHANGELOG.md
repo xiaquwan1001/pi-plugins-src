@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.2 — 2026-12-11
+
+- 扩展入口的 `AGENT_DIR` 只走 `agentDirFromEnv()`：原来在它前面又 `process.env.PI_CODING_AGENT_DIR?.trim()` 一次，
+  于是 `PI_CODING_AGENT_DIR="~"` 在入口是字面量目录、在 `agentDirFromEnv()` 是家目录（同一次启动两个答案）。
+  行为只在 `"~"` / 带空白时变化；用例 122+1skip → 123（+1 静态：入口不得再读该 env）。
+
 ## 0.10.1 — 2026-12-11
 
 - `agentDirFromEnv()` 的 `~` 展开与 `<home>/.pi/agent` 默认目录改走 `pi-plugin-kit`（`expandHome` / `agentDir`），

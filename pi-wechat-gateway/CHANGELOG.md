@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.4 — 2026-12-11
+
+- `mailboxRoot()` 的 `~` 展开与默认家目录改走 `pi-plugin-kit` 的 `expandHome`（`HOME` trim 后优先、`~user` 原样返回），
+  删掉本地那份手抄的 `expandHomeTilde`。行为变化只在「`HOME` 与 `os.homedir()` 不一致」时：现在两边算同一个家目录。
+  仍**不**跟 `PI_CODING_AGENT_DIR`（契约 D1）；用例 88 不变（+4 条断言钉 `HOME` 口径）。
+
 ## 0.8.3 — 2026-12-11
 
 - 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；避免 npm 树里两份 kit 并存）。
