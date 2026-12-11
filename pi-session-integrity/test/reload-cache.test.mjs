@@ -69,8 +69,18 @@ test("扩展对 core.mjs 只能是 type-only import；运行时走内容寻址�
   assert.ok(/loadCore\(\{ extensionDir/.test(EXT_SRC), "扩展应把自身目录交给 loadCore 定位包根");
 });
 
-test("jiti 按文件名缓存 .mjs 且忽略查询串（这是必须换路径的原因）", async (t) => {
-  const createJiti = loadJiti();
+// 单源纪律：副本落在哪个 `<agentDir>` 下，只由 kit 的 `agentDir()`（`PI_CODING_AGENT_DIR` trim 后优先）决定。
+// loader 曾经手抄一份且不 trim ⇒ `PI_CODING_AGENT_DIR="  "` 时扩展与 core 算到两个目录；改回手抄 ⇒ 本用例必红。
+test("agent 目录判据只有一条：loader 用 kit 的 agentDir，不手摸 PI_CODING_AGENT_DIR", () => {
+  assert.match(
+    LOADER_SRC,
+    /import\s*\{[^}]*\bagentDir as resolveAgentDir\b[^}]*\}\s*from\s*"pi-plugin-kit"/,
+    "loader 应从 pi-plugin-kit 取 agentDir",
+  );
+  assert.ok(!/process\.env\.PI_CODING_AGENT_DIR/.test(LOADER_SRC), "手抄的 env 判据已去重：loader 里不应再读 process.env.PI_CODING_AGENT_DIR");
+});
+
+test("jiti 按文件名缓存 .mjs 且忽略查询串（这是必须换路径的原因）", async (t) => {  const createJiti = loadJiti();
   if (!createJiti) return t.skip("本机找不到 pi 自带的 jiti");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-jiti-"));
   const file = path.join(root, "core.mjs");

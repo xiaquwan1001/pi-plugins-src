@@ -13,18 +13,22 @@
  */
 import fs from "node:fs";
 import crypto from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
+import { agentDir as resolveAgentDir } from "pi-plugin-kit";
+
 /** 扩展写死它认的 core 契约版本：core 契约变了就要求重启 pi，而不是半新半旧地跑。 */
 export const CORE_API_VERSION_EXPECTED = 3;
 
-/** 副本落在 `<agentDir>/session-integrity/runtime/`；env 在这里读（调用时），不在模块顶层。 */
+/**
+ * 副本落在 `<agentDir>/session-integrity/runtime/`；env 在这里读（调用时），不在模块顶层。
+ * `agentDir` 的判据在 `pi-plugin-kit`（`PI_CODING_AGENT_DIR` trim 后优先，否则 `<home>/.pi/agent`）：
+ * 本文件手抄过一份且**不 trim**，扩展与守卫会在「变量带空白」时算到两个目录去（2026-12-11 去重）。
+ */
 function resolveStateDir() {
-  const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
-  return path.join(agentDir, "session-integrity");
+  return path.join(resolveAgentDir(), "session-integrity");
 }
 
 /**

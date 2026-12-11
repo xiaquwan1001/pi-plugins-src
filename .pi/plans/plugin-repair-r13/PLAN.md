@@ -50,3 +50,24 @@
   8 个 annotated tag 打到 `80129b0`，已推 `origin` 与 `ustc`（`git ls-remote --tags` 各命中 8 条）。
 - 若有下一批：`release.sh` 的 tag 逻辑建议改成「发布成功即打 tag，registry 可见只做 WARN 复核」，
   避免异步发布把 tag 静默吞掉（本次是手工补的）。
+
+## B 批：r12「已知未做」的剩余小项（2026-12-11 16:0x–16:4x，L0 直做）
+
+来源：r12 `REVIEW.md` §「已知未做（下一批）」剩下的五条。逐条复核后只有 1 项真需要动代码（B1），其余为改判/阻塞/跨仓文档。
+
+| # | 项 | 复核结论 | 处置 |
+|---|---|---|---|
+| B1 | agentDir / `~` 判据仍有多份手抄（r12 写的「≈130 行去重」的剩余部分） | 3 处：`pi-wechat-gateway/src/config.ts` 自写 `expandHomeTilde`、`pi-session-integrity/src/core-loader.mjs:26` 手抄 env 且**不 trim**、`pi-agent-handoff/extensions/pi-agent-handoff.ts:72` 在 `agentDirFromEnv()` 前再抄一遍 env（`"~"` 两处两个答案） | **本批修**：全部改走 kit `agentDir`/`expandHome`；wechat 的 mailboxRoot 默认根也改用同一条家目录口径（`HOME` trim 后优先，**不**跟 `PI_CODING_AGENT_DIR`） |
+| B2 | mailbox `src/log.mjs` 轮转 ≈41 行去重 | A4 已改判（`contract.mjs` 重导出它 ⇒ 契约出口零 kit 运行时依赖） | **不做**（口径在 `log.mjs` 头注释 + `presence.mjs:13`，gate A1 有 `contract-imports-kit` 腿防回流） |
+| B3 | P6 删 `auto_switch({action:"handoff"})` alias | 14 天窗口到 **2026-12-25**（alias 引入 2026-12-11 / 3.2.0）；实测 `grep -c handoff-deprecated-alias ~/.pi/agent/state/auto/audit.log` = **0** | **阻塞**（与 A6 同一台账；到日再取，判据不变） |
+| B4 | `-C` 降级为范围后的存量调用（上位风控） | 本仓活口径 `~/.pi/agent/rules/session-loop.md:62-63` 已改（A5）；`pi-hub-suite` 代码 0 处，只剩文档示例 `~/pi-hub-suite/.pi/plans/r11-boot-steer/PLAN.md:90` | **已改**（跨仓一行文档：示例改 `--to/--pid/--session-id`，并写明 `-C` 只是范围、命中 >1 即 exit 3） |
+| B5 | `handoff-deprecated-alias` 14 天零命中窗口 | 与 B3 同一项 | 见 B3 |
+
+读数（全部本机实跑）：
+
+- `bash .pi/plans/plugin-repair-r13/gate.sh` = **15 PASS / 0 FAIL / 0 SKIP**（新增 `B1 静态`（含阴性控制）+ `S3d`/`S3e` 两条腿）。
+  `B1` 阴性控制：把 `process.env.PI_CODING_AGENT_DIR?.trim()` 塞回 handoff 入口的临时副本 ⇒ `rc=1`；干净副本 `rc=0`。
+- `bash tools/verify.sh --tests` = **6 PASS / 0 FAIL / 0 SKIP**（`release-face --tests` 13 包，用例数已同步 registry）。
+- 用例：handoff **122+1skip → 123**（+1 静态：入口不得再读 env）、session-integrity **43 → 44**（+1：loader 只走 kit 的 agentDir）、wechat **88 tests 不变**（+4 断言钉 `HOME` 口径）、mailbox 124 / kit 41 / auto 140 / reload 19 不变。
+- 三处行为级阴性控制（把去重临时改回手抄）：session-integrity `reload-cache` 3 pass/1 fail、handoff 121 pass/1 fail、wechat `HOME` 两条断言红；恢复后全绿。
+- 版本：本批**不动版本、不发 npm**（`registry.tsv` 的「活跃」列标「待发」）；下个补丁版一起发（wechat 0.8.4 / session-integrity 0.5.6 / handoff 0.10.2 待定）。

@@ -69,7 +69,10 @@ export { buildKickoff } from "../src/brief.ts";
 export { isBootSession } from "../src/config.ts";
 export type { HandoffConfig } from "../src/config.ts";
 
-const AGENT_DIR = process.env.PI_CODING_AGENT_DIR?.trim() || agentDirFromEnv();
+// 判据只走 `agentDirFromEnv()`（env 变量 trim 后优先、`~` 走 kit 的 `expandHome`、否则 `<home>/.pi/agent`）：
+// 这里再手抄一遍 trim 会让 `"~"` 在本文件里解析成字面量目录、在 `agentDirFromEnv` 里解析成家目录
+// （同一次启动里 AGENT_DIR 与 detectSubagentsSupport 对着两个家目录）。
+const AGENT_DIR = agentDirFromEnv();
 const STATE_DIR = path.join(AGENT_DIR, "state", "agent-handoff");
 const BRIEF_DIR = path.join(STATE_DIR, "briefs");
 const CONFIG_FILE = process.env.PI_AGENT_HANDOFF_CONFIG?.trim() || path.join(AGENT_DIR, "agent-handoff.json");

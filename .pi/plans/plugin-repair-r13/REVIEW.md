@@ -57,3 +57,19 @@
 - 3 个消费方测试文件的越界修改（旧断言硬编码 `.1`，属行为级必要同步）。
 - 消费方 CHANGELOG（pi-auto/handoff/reload）未写 = L0 待办；`pi-mailbox/package.json` 仍 pin 0.4.0 = L0 统一 repin。
 - `registry.tsv`「活跃」段里 pi-auto 那条仍写「2026-12-11（未提交）」等旧描述，随 P1-1 一并改。
+
+## B 批（L0 自报，**待独立复核**；基线 `2d41f85` + 工作树）
+
+r12 §「已知未做」的剩余项。只 B1 动了代码：agentDir/`~` 判据的三份手抄改走 kit（wechat `expandHomeTilde` 删、
+session-integrity `core-loader` 手抄 env（且不 trim）改 kit `agentDir`、handoff 入口在 `agentDirFromEnv()` 前的重复 trim 删）。
+wechat 的 mailboxRoot 默认根一并改成同一条家目录口径（`HOME` trim 后优先、仍不跟 `PI_CODING_AGENT_DIR`）。
+
+**复核请重跑（不看我这份数的结论）**：
+
+- `bash .pi/plans/plugin-repair-r13/gate.sh` ⇒ 15 PASS（含新腿 `B1 静态` 与 `S3d`/`S3e`）；`B1` 自带阴性控制（临时副本塞回手抄 ⇒ rc=1）。
+- `bash tools/verify.sh --tests` ⇒ 6 PASS；`release-face --tests` 13 包全对得上（handoff 123 / SI 44 已入 registry）。
+- 三处行为级阴性控制（自行复现）：SI `node --test pi-session-integrity/test/reload-cache.test.mjs` 改回手抄 ⇒ 3 pass/1 fail；
+  handoff `npm test -w pi-agent-handoff` ⇒ 121 pass/1 fail；wechat 把默认根改回 `os.homedir()` ⇒ `HOME` 两条断言红。
+- 改判/阻塞：B2 log.mjs 轮转**不做**（契约出口零 kit）；B3 删 alias 阻塞到 2026-12-25（实测零命中）；B4 hub 侧仅一行文档已改。
+- r13 的 P2 存量（供一并裁定）：P2-1/P2-3 已按「同 pid 只留最近一代」写进 kit README/注释；P2-2（`makeTool()`/`reg.tool` 仍假绿）已在
+  `80129b0` 的非裸标识符分支修掉；P2-5 七个消费方已一并对齐 0.5.0；P2-4（升级后首次轮转会删 `audit.log.1`）与 P2-6（首轮 flake）本轮未复现、未处理。
