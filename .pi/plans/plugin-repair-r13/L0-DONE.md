@@ -45,3 +45,19 @@
 - **2026-12-11 16:5x 已改**（收尾批）：`release.sh` = publish 成功即打 tag；SKIP（版本已在 registry）时幂等补 tag
   并对「tag 已存在但不在 HEAD」报 WARN；registry 可见性改成逐包事后复核、只出 WARN。
   自测：dry-run 不产生 tag（`git status` 干净 + `git tag` 无新增）；`--publish` 对已发布版本走 SKIP+补 tag 分支。
+
+## 收尾批（2026-12-11 17:0x，L0 直做）
+
+| 项 | 处置 | 读数 |
+|---|---|---|
+| `release.sh` tag 逻辑 | publish 成功即打 tag；SKIP 补 tag；registry 可见性只做事后 WARN | 见上；dry-run 无 tag，`--publish` 对已发布版本走 SKIP+补 tag（`rc=77` 诚实三态） |
+| `proj-audit --check` | 3 条一次清：`upstream-handoff/gate.sh` cd 改仓根（gate-cwd FAIL）、`npm-retire-deps-chain.sh` curl 加 `--max-time`、`scripts/README.md` 点名未跟踪的 `private-patterns.local.mjs` | `FAIL=0 WARN=0 INFO=32`，已 `--reset-check-baseline` 冻结存量（0 条） |
+| 跨仓：pi-hub 依赖卫生 | `pi-hub` 提交 `a7e144e`（`pi-mailbox ^0.10.1` / `pi-session-integrity ^0.5.6` + registry 解析的 `package-lock.json` + gate 边界 + README §依赖 的 symlink 口径）；tag `v0.26.2` → CI success → Release `pi-hub-server-0.26.2.tgz`（531 900 B，sha256 `68624000…`）；`npm-pub publish` ⇒ `latest=0.26.2` | 改动前后 `hub-gaps gate --all` 均 PASS |
+| 跨会话通报 | `mailbox-send --pid 1230097 --follow-up --id pi-plugins-r13-close-20261211`：告知 hub 侧改动（`a7e144e` 勿冲突）、未触碰 pi-hub-android 工作树、租约已释放 | 投递成功（`inbox/1230097/…`） |
+| 过期设备租约 | `dev-lease status` 的 `pi-hub-suite:r12-input`（pid 2757248 已无进程）⇒ `dev-lease release` | `shipcheck` 的 `dev-leak` WARN 消失，全绿 |
+
+收尾读数：`bash tools/verify.sh --tests` = 6 PASS / 0 FAIL / 0 SKIP；`shipcheck .` = `FAIL=0 WARN=0 SKIP=0` 全绿；
+13 个包 npm `latest` 全部 = 本仓版本号（LIVE×13）；`git` 两远端（`origin` + `ustc`）均同步。
+
+**仍未做（有闸，不是漏项）**：A6/B3 删 `auto_switch({action:"handoff"})` alias —— 开闸条件为 2026-12-25 之后且
+`grep -c handoff-deprecated-alias ~/.pi/agent/state/auto/audit.log` = 0（今日实测 = 0，日期未到）。
