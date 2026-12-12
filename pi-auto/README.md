@@ -56,7 +56,7 @@ src/
 
 - **做**：`PI_HUB_BOOT=1` 且 `session_start(reason="startup")` 时，读 `.pi/boot/INBOX.md`（一次性）与
   `.pi/boot/pointers`（指针，`path` / `path:N`），拼一条消息投进**本会话**，`rename` 认领保证只投一次；
-  审计落 `state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`）。
+  审计落 `<agentDir>/state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`；`<agentDir>` 默认 `~/.pi/agent`）。
 - **不做**：不判断该不该拉起（归启动方）、不改启动方配置、不解析项目文档文法（不猜 `AGENTS.md`、
   不解析 `TASKS §7`；项目要指什么就自己在 `pointers` 里写）、不建第二套账本（rename 即 CAS）、
   无 boot 位一律不注入、不做跨进程投递（归 pi-mailbox）。
@@ -168,11 +168,14 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 |---|---|---|
 | `PI_AUTO_SLEEP_PROBE` | `off` | 轮内 `sleep` 探针（可选收紧，**默认关 = 完全旧的旧行为**）：`notify` = 同一会话提醒一次独立成句的 `sleep ≥60 s`；`block` = 再有 `auto_timer`/`auto_bg` 在等时直接拒掉这次白等（没有等待件则同 `notify`）。`echo sleep 300`、函数体里的、<60 s 的轮询不拦；关掉 = 不设或置 `off` |
 | `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认允许 idle 轻推（`0` = 默认关，用 `/auto on` 打开） |
-| `PI_AUTO_IDLE_NUDGE` / `_MAX` | `5m` / `3` | idle 轻推起点与当天次数上限（间隔 ×3 退避） |
+| `PI_AUTO_IDLE_NUDGE` | `5m` | 首次 idle 轻推的等待时长（`90s` / `25m` 这类相对时长都行；间隔 ×3 退避）；`0` / `off` = 关掉 idle 轻推 |
+| `PI_AUTO_IDLE_NUDGE_MAX` | `3` | idle 轻推的当天次数上限；`0` = 关掉 idle 轻推（效果同上一行置 `off`），空/非法回落默认 |
+| `PI_AUTO_ACTIVITY_TOUCH_MS` | `30000` | 「活动时间刷新」的节流：两次 `tool_execution_start` 间隔小于它就跳过这次 `touch`；`0` = 每次工具调用都刷新（别设负数，非法值回落默认） |
+| `PI_AUTO_HANDOFF_COOLDOWN_MS` | `600000`（10 min） | 交接冷却窗：上次交接后这段时间内不重复提醒/交接（防「阈值比新会话基线还低」时来回换会话）；`0` = 不冷却，空/非法回落默认 |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `3` / `0` | 上游错误结束后的重推次数；`aborted`（人按 Esc）默认不推 |
 | `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖**所有**错误轻推的延迟（调试用）。未设置时走分类退避表，别写空串 |
 | `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：`auto` 仅 `auto_switch on` 的会话推 / `always` 人工会话也推 / `off` 一律不推 |
-| `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（`litellm.APIConnectionError`、断流、5xx/429）首推延迟；`0` = 立即推 |
+| `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（例如 `litellm.APIConnectionError` / 断流 / 5xx / 429）的首推延迟；`0` = 立即推 |
 | `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式：`remind`（开关开着的会话递 wake；开关关着只 `ui.notify`，agent 看不到）/ `manual`（开关关着也递 wake，但不排 idle、不改开关）/ `auto`（需要交接实现可用 —— 判据是 provider 的 `capability()`，本包不再探测命令表）/ `off` |
 | `PI_AUTO_SETTLE_FALLBACK_MS` | `30000` | `aborted/error` settle 的兜底：到点若 `phase` 仍停在 `settle` 且 `keepAlive` 还开着 ⇒ `touch(idle-wait)` + `armIdle`（宿主只走 beforeSettle 时不至于零事件死住） |
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |

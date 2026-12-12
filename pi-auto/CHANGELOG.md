@@ -196,8 +196,8 @@ provider 不可用 ⇒ 显式交棒当轮失败且不动等待件；没装 provi
 
 **Fixed（P0 类：静默失败）**
 
-- **非 TUI 会话（rpc/print/json）里交棒不再「假成功」**：2026-12-10 早上 hub 拉起的 PiliPlus-apk 会话
-  （`pi --mode rpc`）里 `auto_switch({action:"handoff"})` 回「已接受 · 交棒给新会话」，settle 时
+- **非 TUI 会话（rpc/print/json）里交棒不再「假成功」**：2026-12-10 早上由外部启动器（hub，`--mode rpc`）
+  拉起的一个下游 Flutter 项目会话里 `auto_switch({action:"handoff"})` 回「已接受 · 交棒给新会话」，settle 时
   `/handoff-new` 以 `reason=not-tui` 拒收 ⇒ 会话原地空转、5 分钟后照常 idle 轻推，只能人工 `off`。
   根因是两处派发点只查「`/handoff-new` 命令在不在」，没查宿主模式。
   - 判据抽成 `src/policy/handoff-channel.ts`（`handoffChannel(ctx.mode)`），两处共用一份说辞；
