@@ -153,7 +153,7 @@
 - **非 TUI 拒收不再丢 brief、不再静默**：`session_handoff` 在 `ctx.mode !== "tui"`（hub / pi-web 的
   `--mode rpc` 会话）时以前只回一句 `session_handoff needs an interactive session` —— 不归档 brief、
   不落审计，事后 `audit.log` 里只有命令面的 `refuse reason=not-tui`，模型写的那份 brief 直接丢了
-  （2026-12-10 早上 PiliPlus-apk 现场）。现在先把 brief 归档进 `<agentDir>/state/agent-handoff/briefs/`，
+  （2026-12-10 早上，某下游 Flutter 项目的安卓打包任务上实测）。现在先把 brief 归档进 `<agentDir>/state/agent-handoff/briefs/`，
   落一条 `via:"tool"` 的 `refuse reason=not-tui`（带 `briefBytes`），再在错误文本里给出归档路径与
   非 TUI 会话的收口路径（把 brief 写进项目的计划目录 + `auto_switch off`，由 TUI 会话接手）。
 - 配套 `pi-auto` 2.2.3：两处派发点（显式交棒 / 到线自动交接）在非 TUI 模式下**不再派发**，
