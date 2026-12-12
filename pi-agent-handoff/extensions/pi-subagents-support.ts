@@ -82,6 +82,26 @@ function packageJsonNamedPiSubagents(dir: string): string | undefined {
  * edits). Entries are `npm:<name>[@<version>]` or paths relative to the agent dir, exactly like
  * `PackageManager` resolves them.
  */
+/**
+ * Where Pi puts a `git:` entry: user scope is `<agentDir>/git/<host>/<path>` (`PackageManager.getGitInstallPath`,
+ * root = `join(agentDir, "git")` + `source.host` + `source.path`). Handles the shapes `pi install` accepts
+ * (`git:git@host:owner/repo`, `git:https://host/owner/repo[.git]`, `git:ssh://git@host/owner/repo`, `#ref` trimmed).
+ * A pinned ref installs under `temporary`, which is a hash dir: no candidate here, the other fallbacks apply.
+ */
+export function gitInstallDir(agentDir: string, entry: string): string | undefined {
+	const url = entry
+		.slice("git:".length)
+		.split("#")[0]
+		.trim()
+		.replace(/^(?:https?|ssh|git):\/\//i, "");
+	const match = /^(?:[^@/]+@)?([^/:]+)[:/](.+)$/.exec(url);
+	if (!match) return undefined;
+	const host = match[1];
+	const repoPath = match[2].replace(/^\/+/, "").replace(/\.git$/, "");
+	if (!host || !repoPath) return undefined;
+	return path.join(agentDir, "git", host, repoPath);
+}
+
 function packageJsonFromSettings(agentDir: string): string | undefined {
 	let entries: unknown;
 	try {
@@ -93,9 +113,15 @@ function packageJsonFromSettings(agentDir: string): string | undefined {
 	if (!Array.isArray(entries)) return undefined;
 	for (const entry of entries) {
 		if (typeof entry !== "string") continue;
+		// Three entry shapes Pi resolves differently; `git:` used to fall through to `path.resolve(agentDir, entry)`,
+		// which turns `git:git@github.com:owner/repo` into a literal `agentDir/git:git@…` that never exists (so an
+		// installed-and-configured checkout was reported as `found: false` and nagged on every `session_start`).
 		const dir = entry.startsWith("npm:")
 			? path.join(agentDir, "npm", "node_modules", entry.slice("npm:".length).replace(/@[^@/]*$/, ""))
-			: path.resolve(agentDir, entry);
+			: entry.startsWith("git:")
+				? gitInstallDir(agentDir, entry)
+				: path.resolve(agentDir, entry);
+		if (!dir) continue;
 		// The manifest's name is the check, not the entry text: a checkout can be named anything.
 		const manifest = packageJsonNamedPiSubagents(dir);
 		if (manifest) return manifest;

@@ -197,6 +197,39 @@ test("the checkout pinned in settings.json packages is the install that gets pro
 	}
 });
 
+// A `git:` entry lives at `<agentDir>/git/<host>/<path>`, not at `path.resolve(agentDir, entry)`; reading it as a
+// plain path made an installed + configured checkout report `found: false` and nag on every session_start.
+test("a git: entry in settings.json packages resolves to pi's git install root", () => {
+	const f = fixture({ version: "0.92.0", configSource: GUARD + OPTION });
+	try {
+		const checkout = join(f.agentDir, "git", "github.com", "nicobailon", "pi-subagents");
+		mkdirSync(join(f.agentDir, "extensions", "subagent"), { recursive: true });
+		mkdirSync(checkout, { recursive: true });
+		writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "pi-subagents", version: "0.92.0" }));
+		mkdirSync(join(checkout, "src", "extension"), { recursive: true });
+		writeFileSync(join(checkout, "src", "extension", "config.ts"), GUARD + VALIDATOR);
+		writeFileSync(
+			join(f.agentDir, "extensions", "subagent", "config.json"),
+			JSON.stringify({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "take" } }),
+		);
+		for (const entry of [
+			"git:git@github.com:nicobailon/pi-subagents",
+			"git:https://github.com/nicobailon/pi-subagents.git",
+			"git:ssh://git@github.com/nicobailon/pi-subagents#main",
+		]) {
+			resetSubagentsSupportCache();
+			writeFileSync(join(f.agentDir, "settings.json"), JSON.stringify({ packages: [entry] }));
+			const support = detectSubagentsSupport({ agentDir: f.agentDir });
+			assert.equal(support.found, true, `${entry} is the installed copy`);
+			assert.equal(support.version, "0.92.0");
+			assert.equal(support.supportsSessionSwitch, true);
+			assert.equal(support.configuredPolicy, "take", `${entry}: the config answers, so the hint stays silent`);
+		}
+	} finally {
+		f.cleanup();
+	}
+});
+
 test("agentDirFromEnv honours PI_CODING_AGENT_DIR (pi-subagents' own resolution)", () => {
 	assert.equal(agentDirFromEnv({ PI_CODING_AGENT_DIR: "/tmp/agent-x" }), "/tmp/agent-x");
 	assert.equal(subagentsConfigPath("/tmp/agent-x"), join("/tmp/agent-x", "extensions", "subagent", "config.json"));
