@@ -107,7 +107,7 @@ pi-wechat-gateway install | uninstall | run | help
 "wechat": {
   "command": "pi-wechat-gateway",
   "args": ["mcp"],
-  "env": { "PI_WECHAT_STATE": "/home/<you>/.pi/wechat" },
+  "env": { "PI_WECHAT_STATE": "~/.pi/wechat" },
   "description": "微信网关：wechat_send / wechat_pull / wechat_status"
 }
 ```
@@ -156,10 +156,31 @@ pi-wechat-gateway install | uninstall | run | help
 - 队列里存**原始正文 + 发送时刻**，拉取那一刻重算年龄：压一晚的消息一定带「积压」标记；
 - 一条一个文件（文件名以到达毫秒开头，按名排序即投递顺序）。
 
-环境变量：`PI_WECHAT_STALE_AFTER_MS`（积压判定阈值，默认 600000）、
-`PI_WECHAT_THROTTLE_MS`（出站间隔，默认 1500）、`PI_WECHAT_POLL_TIMEOUT_MS`（长轮询超时，默认 35000）、
-`PI_WECHAT_REPLY_TTL_MS`（「最近提问」路由有效期，默认 30min）、
-`PI_MAILBOX_DIR`（只影响 `status.online` 与 `wechat_send pid=` 读哪份 presence 名册，默认 `~/.pi/agent/mailbox`）。
+这些阈值都能用环境变量改，全部开关在下面的[环境变量](#环境变量)表里。
+
+## 环境变量
+
+`<stateDir>` 默认为 `~/.pi/wechat`（由 `PI_WECHAT_STATE` 决定），`<agentDir>` 默认为 `~/.pi/agent`。
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `PI_WECHAT_STATE` | `~/.pi/wechat` | 换成任意路径即改落盘根（outbox / 队列 / 凭据 / 日志都跟它走）；换根等于新开一套，旧队列不会被读 |
+| `PI_WECHAT_CREDENTIALS` | `<stateDir>/credentials.json`；该文件不存在且**无墓碑**时退回 `<agentDir>/wechat-assistant/credentials.json` | 指向别处的凭据文件；想彻底断掉旧插件那份凭据就 `pi-wechat-gateway logout`（写墓碑 `credentials.cleared`） |
+| `PI_WECHAT_LEGACY_DIR` | `<agentDir>/wechat-assistant` | 只用于读旧插件凭据、平移旧游标、`logout` 时提示旧凭据位置；不迁移就别设 |
+| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | 宿主（pi 或 pi-plugin-kit）的 agent 目录，本包只借它算 `<agentDir>`；一般不要单独为本包设 |
+| `PI_WECHAT_BASE_URL` | 凭据里的 `baseUrl`，都没有则 `https://ilinkai.weixin.qq.com` | 换协议端点；删掉即回上面的顺序 |
+| `PI_WECHAT_QUIET_FROM` | `23:40` | 免打扰窗口起点，`HH:MM`；与 `QUIET_TO` 设成同一时刻 = 窗口为空（关掉免打扰） |
+| `PI_WECHAT_QUIET_TO` | `07:30` | 免打扰窗口终点，`HH:MM`（可跨零点）；同上 |
+| `PI_WECHAT_THROTTLE_MS` | `1500` | 出站最小间隔；`0` = 不节流（空/非法值回落默认） |
+| `PI_WECHAT_POLL_TIMEOUT_MS` | `35000` | 长轮询客户端超时；`0` = 不设客户端超时（只靠服务端断） |
+| `PI_WECHAT_REPLY_TTL_MS` | `1800000`（30 min） | 「最近提问」路由有效期；`0` = 关掉该路由（回复只能靠引用或 `@slug`） |
+| `PI_WECHAT_STALE_AFTER_MS` | `600000`（10 min） | 超过这个年龄的入站标「积压」；调大 = 更少标，设到很大即等同不标 |
+| `PI_WECHAT_HUB_SLUG` | `inbox` | 兜底桶 slug（认不出引用/前缀的消息落这里） |
+| `PI_WECHAT_SYSTEMD` | 未设置（= 启用） | `off` = 完全不碰 systemd，只能用 `pi-wechat-gateway run` 前台跑；测试/沙箱也必须设它 |
+| `PI_MAILBOX_DIR` | `~/.pi/agent/mailbox` | 只影响 `status.online` 与 `wechat_send pid=` 读哪份 presence 名册，**不改投递行为**；想恢复默认就删掉 |
+| `PI_AUTO_MAILBOX_DIR` | 未设置（旧名，读序在 `PI_MAILBOX_DIR` 之后） | pi-auto 旧版的变量名，保留只读；新配置别用它，删掉即回默认 |
+| `PI_WECHAT_MAILBOX` | 未设置（只读别名，读序最低） | 本仓早期用过的名字，别处读方不认；不设即为默认 |
+| `PI_WECHAT_DELIVER` | 未设置（**已退役**） | 删掉即可：入站只有 `<stateDir>/inbox-queue` 一条路；设 `queue` 静默，设成别的值只在 stderr 提示一句「已失效」 |
 
 ## 出站消息格式
 
@@ -215,24 +236,27 @@ pi-wechat-gateway install | uninstall
 - 单测里 **`PI_WECHAT_SYSTEMD=off`**：systemd user manager 是按用户的，不受 `HOME` 隔离，测试真调
   `systemctl` 会停掉生产网关（2026-12-04 被 `ops.test` 的 clear 用例实锤过一次）。
 
-## 首次落地 / 切流（一次性，已完成 2026-12-04）
+## 迁移注意（从别的微信桥接切过来时）
 
-前置：**同一账号绝不能同时跑两个长轮询**（游标会互相踩，消息会丢）。
+前置：**同一账号绝不能同时跑两个长轮询**（游标会互相踩，消息会丢）。所以顺序是「先停旧的，再起新的」。
 
-1. 旧插件侧 `/wechat stop`，确认没有桥在跑：`ls ~/.pi/agent/<旧插件目录>/session.lock` 不存在；
-2. 从 `~/.pi/agent/settings.json` 的 `packages` 移除 `npm:pi-wechat-assistant-plus`（它会把上游一起带进来）；
+1. 停掉原来那个桥：把它自己的 `session.lock` 清到不存在（例如 `ls <agentDir>/<旧插件目录>/session.lock`），
+   并确认它的进程已经退出；
+2. 如果那个桥是通过 pi 的 `packages` 装的，先从 `~/.pi/agent/settings.json` 的 `packages` 移除它
+   （有的包会把上游依赖一起带进来，留着等于两个桥在抢同一个账号）；
 3. `pi-wechat-gateway install && pi-wechat-gateway login`（首次要扫码）；
-4. 验证：`pi-wechat-gateway status` 里 `heartbeatFresh=true`；自己发一条消息看 `gateway.log` 的 `inbound`；
-5. 回滚：`pi-wechat-gateway uninstall`，再把旧插件装回 settings、`/wechat start`。
+4. 验证：`status` 里 `heartbeatFresh=true`，自己发一条消息，`<stateDir>/gateway.log` 里应出现 `inbound`；
+5. 回滚：`pi-wechat-gateway uninstall`，再把旧插件装回 `packages` 并启动它。
+
+本包只**读**旧插件的布局（`<agentDir>/wechat-assistant/`，`PI_WECHAT_LEGACY_DIR` 可覆盖），用来读旧凭据、
+平移旧游标、`logout` 时提示位置；它不接管、也不停旧插件的进程和锁。
 
 **配对机制**：官方流程会读 stdin，所以配对跑在独立子进程里，stdin 接 `~/.pi/wechat/login.fifo`；
 与 CLI 只通过 `login.{json,log,fifo}` 交换。成功后写 `~/.pi/wechat/credentials.json`（0600）并作废旧游标。
 
-> 历史教训：iLink 的 `sendmessage` 需要会话 `context_token`，旧插件那份停在 2026-11-12，
-> 于是它后期一直回 `ret=-2 prepare failed`，失败被吞进 outbox 没人发现。重新配对后即恢复。
-
-凭据优先级：`~/.pi/wechat/credentials.json`（`PI_WECHAT_CREDENTIALS` 可改）→ 没有且**没有墓碑**时退回
-旧插件的 `~/.pi/agent/<旧插件目录>/credentials.json`。网关**只读**凭据，不要把凭据写进仓库或记忆（硬规则 2）。
+凭据优先级：`<stateDir>/credentials.json`（`PI_WECHAT_CREDENTIALS` 可改）→ 没有该文件且**没有墓碑
+`credentials.cleared`** 时退回旧插件的 `<agentDir>/wechat-assistant/credentials.json`。
+网关**只读**凭据：不要把凭据写进仓库、提交历史或长期记忆里。
 
 ## 已踩的坑（改代码前先看）
 
