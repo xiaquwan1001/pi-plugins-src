@@ -17,7 +17,7 @@ test("env 层优先于 listen.json（与 hub 的 CLI 同优先级）", () => {
 
 test("只给 env 一半时，另一半落到 listen.json 再落默认", () => {
 	assert.equal(resolveHubTarget({ env: { PI_HUB_HOST: "0.0.0.0" }, listen: { port: 7001 } }).port, 7001);
-	assert.equal(resolveHubTarget({ env: { PI_HUB_PORT: "8123" }, listen: { host: "10.0.0.2" } }).host, "10.0.0.2");
+	assert.equal(resolveHubTarget({ env: { PI_HUB_PORT: "8123" }, listen: { host: "198.51.100.2" } }).host, "198.51.100.2");
 	assert.deepEqual(
 		{ host: resolveHubTarget({ env: { PI_HUB_HOST: "::1" } }).host },
 		{ host: "::1" },
