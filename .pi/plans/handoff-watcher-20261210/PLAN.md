@@ -155,3 +155,10 @@ realpath 归一（`/x/../y` 同键）；`PI_TAKEOVER_WORKSPACES` 差路。
 `~/.config/systemd/user/pi-handoff-watch.service`（注释写清两层闸门）、
 `~/.pi/agent/rules/session-loop.md`、`~/.pi/agent/skills/software-development/pi-autonomous-loop/SKILL.md`（默认关口径）、
 本目录 `gate.sh`（A5 静态 + S6 默认关端到端/阴性控制）。
+
+**落地读数（2026-12-12 18:5x，用户点名）**：白名单只开两个、常开 ——
+`/home/xuqianhui/y700-elden`、`/home/xuqianhui/lobcorp-remake-rs`（`enabled:true`），
+`defaultEnabled:false`，其余工作区一律关。核查：
+`handoff-watch --list` ⇒ 两行「开」；干跑（临时状态目录 + 三份 marker 夹具）⇒ 两个开着的 cwd `handoff ok`、
+其它 cwd `skip workspace-off`。现存唯一 marker 属 y700-elden（`01a26925`，H51 收工留的下一批），
+其原会话 pid 4103075 仍活 ⇒ `skip live-pid`（不会立刻 kickoff；该会话退出后才会接手）。
