@@ -7,7 +7,7 @@
 #
 # 注册面那条腿的入口是 scripts/check-registration-matrix.mjs（真源 .pi/responsibility/registration.tsv；
 # 阴性控制 == scripts/check-registration-matrix-selftest.sh）。随包 docs 那条腿的入口是
-# scripts/gate-docs.sh（清单由同目录 docs-manifest.sh 生成，不手抄；2026-12-12 从 .pi/plans 晋升）。
+# scripts/gate-docs.sh（清单由同目录 docs-manifest.sh 生成，不手抄）。
 # 边界四条腿 G1（工具名唯一）/G2（状态根唯一写方）/G3（skip 上限棘轮）/G4（settle 派发者↔表）共用
 # tools/boundary-gates.mjs，判据与白名单（含每项理由）都在那个文件里；
 # G3 依赖 --tests 的结果，所以只在 --tests 模式跑。

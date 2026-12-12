@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# 生成「随包发布的非主 README 的 .md」清单（2026-12-12-closeout3 lane D3；
-# 2026-12-12 从 `.pi/plans/2026-12-12-closeout3/` 晋升为常驻 `scripts/`，被
-# `scripts/gate-docs.sh` source、由 `tools/verify.sh` 的一条腿执行。）
+# 生成「随包发布的非主 README 的 .md」清单（被 `scripts/gate-docs.sh` source、
+# 由 `tools/verify.sh` 的一条腿执行；不手抄清单，避免第二真源。）
 #
 # 口径：对每个包，取 package.json 的 `files` 字段 ∩ 磁盘实际存在的 `.md`，
 # 排除包根主 `README.md`；`CHANGELOG.md` 有意豁免（历史段，与

@@ -17,8 +17,7 @@
 ## 注册面台账（`.pi/responsibility/registration.tsv`）
 
 - 为什么单独一张表而不进 `registry.tsv`：`registry.tsv` 是**发布面/机器布局**的 SSOT，注册面是**代码职责**的 SSOT，
-  混在一起就有两个 SSOT 同一张表（`build.py` 只读前 9 列）。理由与判据草案见
-  `.pi/plans/plugin-responsibility-r12/lanes/L4-responsibility-matrix/DRAFT.md` §3.2 第 10 条、§4。
+  混在一起就有两个 SSOT 同一张表（`build.py` 只读前 9 列）；而且这张表要能单独机检（双向差集 + `file:line` 漂移 WARN）。
 - 列：`package / entry / kind / name / file:line / status`；列义写在 tsv 首部注释里。
 - 判据口径：键 = `package + kind + name`；`file:line` 的行号**不作判据**（只 WARN 路径漂移）；
   源码里一个注册都没有的包记 `kind=none` + `status=no-surface`（诚实记「无」，不是假绿）。

@@ -67,7 +67,7 @@ test("注册了 /hub，且只有一个命令（薄：不加别的入口）", () 
 });
 
 test("hub 在线：打 listen.json 里的地址，渲染 health 的版本/活会话/地址", async (t) => {
-	const dir = withConfigDir(t, { host: "127.0.0.1", port: 7009 });
+	const dir = withConfigDir(t, { host: "192.0.2.9", port: 7009 });
 	const calls = [];
 	stubFetch(t, async (url) => {
 		calls.push(String(url));
@@ -81,7 +81,7 @@ test("hub 在线：打 listen.json 里的地址，渲染 health 的版本/活会
 	const ctx = fakeCtx();
 	await commands.hub.handler("", ctx);
 
-	assert.deepEqual(calls, ["http://127.0.0.1:7009/v1/health"]);
+	assert.deepEqual(calls, ["http://192.0.2.9:7009/v1/health"]);
 	assert.equal(ctx.notes.length, 1);
 	assert.equal(ctx.notes[0].level, "info");
 	assert.match(ctx.notes[0].message, /hub v0\.26\.1/);

@@ -2,9 +2,9 @@
 # gate-docs — 把 POLICY 的 A/B/C 判据套到「随包发布的非主 README 的 .md」上。
 #
 # 清单来源：同目录 docs-manifest.sh（package.json.files ∩ 磁盘，不手抄）。
-# 位置：2026-12-12 从 `.pi/plans/2026-12-12-closeout3/` 晋升为 `scripts/`，由
-#       `tools/verify.sh` 的一条腿执行（三态对齐 gate-lib：0/1/77）。
-# 判据口径照抄 ../2026-12-12-npm-selfdesc/POLICY.md 与 gate.sh，对象换成这些文件：
+# 位置：`scripts/gate-docs.sh`，由 `tools/verify.sh` 的一条腿执行（三态对齐 gate-lib：0/1/77）。
+# 判据口径：A/B/C 三腿原文在 `docs/` 与本脚本头注释里（对象 = 随包发布的非主 README 的 .md），
+#   B 的「文档默认值与 src 真值一致」与 E 的「description/README/promptGuidelines 三方一致」是人工判据，不在本门禁内。
 #   A 前置条件明确：文件里提到需要外部命令/宿主配置文件（systemctl/journalctl/systemd-run/
 #     loginctl/mcp.json/@earendil-works/、本包之外的 mailbox-send）时，必须声明怎么装/需要什么
 #     （「前置/依赖/需要/要求/Prerequisite」行，或 `pi install` / `npm i -g` 之类安装命令）。
@@ -23,7 +23,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/.." && pwd)   # scripts/ -> ~/pi-plugins（2026-12-12 晋升后）
+ROOT=$(cd "$HERE/.." && pwd)   # scripts/ -> 仓根
 LIST_ONLY=0
 
 while (($#)); do

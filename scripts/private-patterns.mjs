@@ -62,7 +62,7 @@ const ALLOW_SYNTHETIC_UUID = [
 ]
 const ALLOW_SYNTHETIC_PHONE = [/^1[3-9]0{9}$/] // 1x000000000，测试用假号
 const ALLOW_CHAT_ADDRESS = [/@im\.(?:wechat|bot)$/i] // 微信/机器人地址形态（非邮箱、非个人标识）
-const ALLOW_LOCALHOST_PORT = [/:9$/] // discard 端口（测试夹具）
+const ALLOW_LOCALHOST_PORT = [/:9$/, /^127\.0\.0\.1:6768$/] // discard 端口（测试夹具）+ pi-hub 文档化的默认监听端口（产品常量，不是本机代理口）
 // 测试 fixture 里合法的占位家目录（与 gate.sh 的 FIXTURE_ALLOW 同源，不是本机数据）
 const ALLOW_FIXTURE_HOME = [/^\/(?:home|Users)\/(?:me|u|user|you|alice|bob|demo|example)$/]
 
@@ -208,6 +208,18 @@ export const SELF_TEST_EXTRA = [
     line: '~/.pi/agent/mailbox/presence/x.json',
     pattern: 'agent-dir-private',
     expect: 'clean',
+  },
+  {
+    name: 'localhost-port:产品默认端口(白名单,不红)',
+    line: 'assert.equal(dflt.baseUrl, "http://127.0.0.1:6768")',
+    pattern: 'localhost-port',
+    expect: 'clean',
+  },
+  {
+    name: 'localhost-port:默认端口的邻居(仍红)',
+    line: 'assert.equal(t.baseUrl, "http://127.0.0.1:6769")',
+    pattern: 'localhost-port',
+    expect: 'hit',
   },
 ]
 

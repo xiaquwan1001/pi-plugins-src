@@ -7,7 +7,7 @@ import { formatHealth, formatUnreachable, parsePort, resolveHubTarget } from "..
 test("env 层优先于 listen.json（与 hub 的 CLI 同优先级）", () => {
 	const t = resolveHubTarget({
 		env: { PI_HUB_HOST: "100.64.0.7", PI_HUB_PORT: "7000" },
-		listen: { host: "192.168.1.5", port: 6768 },
+		listen: { host: "192.0.2.5", port: 6768 },
 	});
 	assert.equal(t.source, "env");
 	assert.equal(t.baseUrl, "http://100.64.0.7:7000");
