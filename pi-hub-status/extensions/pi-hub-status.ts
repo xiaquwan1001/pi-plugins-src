@@ -30,7 +30,7 @@ function readListenFile(dir: string): unknown {
 
 /**
  * 打一次 `/v1/health`。3s 超时：hub 没起时这条路等于连本地关闭端口（立即 ECONNREFUSED），
- * 但 Tailscale/反代地址挂住时不能把会话卡住 —— 所以 `AbortSignal.timeout` 是必需的。
+ * 但 hub 挂在反代/隧道地址后面、那个地址不回应时不能把会话卡住 —— 所以 `AbortSignal.timeout` 是必需的。
  */
 async function probe(url: string): Promise<{ ok: true; health: HealthPayload } | { ok: false; error: string }> {
 	try {
