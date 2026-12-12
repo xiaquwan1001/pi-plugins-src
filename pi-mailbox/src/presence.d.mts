@@ -17,6 +17,12 @@ export type PresenceEntry = {
 	busy?: boolean;
 	boot?: boolean;
 	contractVersion?: number;
+	/** 可寻址名字（`<ns>:<value>`，≤4 条；2026-12-11 L1）：`mailbox-send --to` 按它选人。缺 = 只能按 pid/sessionId/cwd 找。 */
+	labels?: string[] | null;
+	/** 标签来源（排障用）：`env` / `file` / `none`；缺 = 未知。 */
+	labelSource?: "env" | "file" | "none";
+	/** 进程 starttime（`/proc/<pid>/stat` 第 22 字段，与 `pi-plugin-kit.procStart()` 同口径）：给 L4 的 pid 复用判据用。 */
+	procStart?: string;
 	[key: string]: unknown;
 };
 

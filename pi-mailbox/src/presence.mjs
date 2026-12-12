@@ -7,6 +7,10 @@
  * 纯 JS（`.mjs`）+ 手写 `presence.d.mts`（2026-12-07 审计 L0 追加待办）：`pi-mailbox/contract` 要从
  * `node_modules` 里被纯 Node 直接 import，那儿 Node 不剥离 `.ts`（ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
  * 类型真源是 `presence.d.mts`；本文件的 JSDoc 只描述运行时形状。
+ *
+ * `pidAlive` **刻意留在本文件**（2026-12-11 L4 裁定）：本文件在 contract 模块图里
+ * （`contract.mjs` → 本文件 → `bin/mailbox-send`，外部仓也直接 import `pi-mailbox/contract`），
+ * 契约出口必须零 `pi-plugin-kit` 运行时依赖，所以不迁 kit 的 `pidAlive()`；判据改动请同步 kit 那份。
  */
 import fs from "node:fs";
 import path from "node:path";

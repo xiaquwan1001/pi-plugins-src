@@ -45,18 +45,18 @@ src/
 
 | 工具 / 命令 | 作用 |
 |---|---|
-| `auto_switch on\|off\|handoff\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤待响计时器 + 扣下未投递唤醒）；`handoff` = 交棒给新会话（能力与 brief 由交接实现判；不可用时**当轮直接失败**并给收口路径，审计 `renew-refused`）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程 |
-| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒；同一 cwd 默认只留一个（`stack:true` 才并存） |
-| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
+| `auto_switch on\|off\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤**本会话**的待响计时器与后台命令轮询 + 扣下未投递唤醒；后台命令进程/索引/out.log 一概不动，`on` 或下一个会话重载；`origin:"shared"` 的显式共享件保留，并在文案 `保留 N 条显式共享等待件` 与 `off-cleared.keptShared` 审计里点名）；`off` 带 `next`（+ 可选 `todo`/`human`）= **收工但留下下一批**：在 `<state>/next/<cwd 短哈希>.json` 写一份接手意图 marker（进程退出后才有人接手，裸 `off` 不写；同 cwd 的 `on`、或 `session_start(new/fork)` 且开关开着时销掉）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程。**交棒不在这个工具里**（入口唯一 = `session_handoff`）；`action:"handoff"` 只剩一个 deprecated alias，落 `handoff-deprecated-alias` 审计并在文案里指向新入口 |
+| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒**排它的那个会话**；同一 cwd 默认只留一个（`stack:true` 才并存）。条目自带归属（`sessionId` + `origin`）：`auto_timer` 默认 `origin:"session"`（换会话即休眠），`/timer 与 auto_timer({shared:true})` 是显式跨会话的 `"shared"`。`list` 会单独列一行「另休眠 N 条（其他会话或旧版本遗留）」 |
+| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒**排它的会话**（`auto_bg({shared:true})` 才跨会话）。别的会话的命令照样轮询/超时保底，但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
-| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|auto\|off`）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / rpc / print，含 hub / pi-web 拉起的全部会话）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒 |
+| 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|manual\|auto\|off`，`manual` 连 off 会话也把这一句递进 agent（默认 `remind` 在 off 会话里只上 UI））；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / rpc / print，含 hub / pi-web 拉起的全部会话）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒 |
 | 开机简报（`PI_HUB_BOOT=1` 才有） | 开机会话的首轮消息：`.pi/boot/INBOX.md`（**读一次就认领走**，落 `<agentDir>/state/auto/boot-consumed/<cwd>/`）+ `.pi/boot/pointers`（每行 `path` 或 `path:N`，只取头部 N 行，**每次开机重读**）。空内容一律 SKIP 不投；老启动方只给 `PI_HUB=1` ⇒ 只留一条 `skip reason=no-boot-flag` 审计 |
 
 ## 开机简报（`units/boot`）的边界
 
 - **做**：`PI_HUB_BOOT=1` 且 `session_start(reason="startup")` 时，读 `.pi/boot/INBOX.md`（一次性）与
   `.pi/boot/pointers`（指针，`path` / `path:N`），拼一条消息投进**本会话**，`rename` 认领保证只投一次；
-  审计落 `state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`）。
+  审计落 `<agentDir>/state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`；`<agentDir>` 默认 `<agent dir>/`）。
 - **不做**：不判断该不该拉起（归启动方）、不改启动方配置、不解析项目文档文法（不猜 `AGENTS.md`、
   不解析 `TASKS §7`；项目要指什么就自己在 `pointers` 里写）、不建第二套账本（rename 即 CAS）、
   无 boot 位一律不注入、不做跨进程投递（归 pi-mailbox）。
@@ -83,6 +83,27 @@ src/
 | 否则 | 重新排一次 idle 轻推，审计 `idle-rearm-after-start` |
 
 即：**`/reload` 与 `/new`（以及 resume / fork、交棒）之后会自动重排**，不需要人再敲一句。
+
+### 等待件归谁：按会话，不按 pid
+
+`timers/<pid>.json`、`bg/<pid>.json` 的文件名仍按 pid（一个 pid 一个写方），**身份在条目里**
+（`sessionId` + `origin`，`{v:2,pid,procStart,entries}` 信封；读侧兼容 v1 裸数组）。`/new`、`/fork`、`/reload`
+都是同进程换实例，所以「谁该被这条叫醒」只能看条目字段：
+
+| `session_start.reason` | 等待件（计时器 / 后台命令） | 会话预算（idle 当天次数 / 交接 stage / …） |
+|---|---|---|
+| `startup` | 不继承 | 不继承 |
+| `reload`、`resume` | 继承（sessionId 没变，天然命中） | 继承 |
+| `fork` | **收养**（条目改写成新会话，审计 `timer-adopted` / `bg-adopted`） | 从 0 起算 |
+| `new` + `parentSession`（交棒 / 克隆） | **收养** | 从 0 起算 |
+| `new`（无血缘） | **休眠**（不删、不 arm、不 fire，`timer-dormant` 审计 + `auto_timer list` 可见） | 归零，开关回默认 |
+
+`/handoff-new` 在宿主里报的是 `reason:"new"`，与人类 `/new` 的唯一区别是会话头的 `parentSession` —— 判据看它，
+不看交接文件。旧版本写下的裸数组条目惰性迁移：本会话开始之后排的认领（`timer-legacy-claimed`）、更早的用户
+`/timer` 标 `legacy-unknown` + `shared` 照常叫醒（`timer-legacy-adopted-user`）、更早的 agent checkpoint 休眠
+（`timer-legacy-dormant`，只有超 7 天才回收并先审计）；信封 `procStart` 对不上当前进程（pid 复用）整份按死件
+处理（`timers-legacy-pruned`，用户 `/timer` 条目改休眠不删）。`session_shutdown` 只在 `reason="quit"` 时删状态
+文件 —— 否则 `off` 之后 `/reload` 会因为文件没了而静默变回 on。
 另外，`auto_switch on` 在空闲会话里本身就等于**立即接上**（`wake` kind=idle、`deliverAs=steer`，
 回合中则只置位）；工具返回文本会写明走的是哪一支，agent 不必猜「到底醒没醒」。
 
@@ -96,7 +117,7 @@ provider（hub 的交接服务）才算有通道；没有 provider 时如实报�
 
 | 入口 | 非 TUI 时 |
 |---|---|
-| `auto_switch({action:"handoff"})` | **当轮就失败**（`isError`）：说明 mode、给出「brief 写进项目 + `off`」的路径，落 `renew-refused reason=not-tui`；不置 pending、不动计时器/未投递唤醒 |
+| `session_handoff({brief \| done/todo/human})`（交接实现的工具，**唯一交棒入口**） | 工具自己失败（`isError`）、把 brief 归档后给出收口路径；本包不参与 |
 | 到线自动交接（`PI_AUTO_HANDOFF=auto`） | 不派命令：落 `handoff-skip reason=not-tui`，**只提醒一次**（叫醒 agent 写 brief 收工），之后再超线只落 `repeat:true` + `armIdle`（不把会话停成静默死状态） |
 
 要让 rpc 会话真的能自动交接，得由**启动方**（hub）提供「按 brief 建新会话 + 投 kickoff」的入口，
@@ -118,14 +139,15 @@ provider（hub 的交接服务）才算有通道；没有 provider 时如实报�
 
 行为口径：
 
-- `auto_switch({action:"handoff"})`：`capability` 不可用 ⇒ **当轮失败**（`isError` + 收口路径），
-  可用 ⇒ `submit({kind:"renew", done, todo, human})`，收下后再撤本会话的计时器/未投递消息；
+- **交棒入口 = `session_handoff`**（`pi-agent-handoff` 的工具；`{brief}` 或 `{done, todo, human}` 二选一，brief 优先）。
+  pi-auto 只在到线时提醒 / 排程（`PI_AUTO_HANDOFF`），不提供第二个入口；
 - 到线自动交接（`PI_AUTO_HANDOFF=auto`）：`submit({kind:"auto", percent, threshold})`；
   被拒收 ⇒ 退回「交接线」提醒，**不在本包重试**；
-- 不可用（没装交接包 / rpc / print）⇒ 只提醒一次「写 brief + `off`」（审计 `handoff-skip`），
-  同一会话不重复刷，并保证 idle 仍在排程（不把会话停成静默死状态）；
+- 不可用（没装交接包 / rpc / print）⇒ 只提醒一次（reason + 「有 session_handoff 就用它，否则写 brief 后 `off`」，
+  审计 `handoff-skip`），同一会话不重复刷，并保证 idle 仍在排程（不把会话停成静默死状态）；
 - 换手成败的账在交接实现那里：`<agentDir>/state/agent-handoff/audit.log`（`dispatch` / `refuse` /
-  `swapped`）。本包只落 `handoff-submitted` / `handoff-refused` / `handoff-skip` 三条触发面审计。
+  `swapped`）。本包只落 `handoff-submitted` / `handoff-refused` / `handoff-skip` 三条触发面审计
+  （同一个失败只记一次；deprecated alias 另落 `handoff-deprecated-alias`）。
 
 lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装交棒成功。
 
@@ -137,20 +159,24 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | 延迟 | ≤4s | 合并窗口 50ms（`PI_AUTO_WAKE_MS` 可调，0 = 每 tick 立即） |
 | 合并 | pi-mailbox 同批合并 | waker 合并：`【pi-auto 汇总 N 条】`；`dedupeKey` 相同只留最新 |
 | 过期 | `expiresAt`（20min / 1h） | 不需要（进程内排队最长 50ms） |
-| `off` 清场 | 删收件箱里 pi-auto 件 | 清空 waker 队列（同 cwd） |
+| `off` 清场 | 删收件箱里 pi-auto 件 | 撤本会话的待响计时器 + 清空 waker 队列（同 cwd）；`origin:"shared"` 保留 |
 | 缺 pi-mailbox | 所有唤醒静默丢失 | 无影响 |
 
 ## 常用环境变量
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
+| `PI_AUTO_SLEEP_PROBE` | `off` | 轮内 `sleep` 探针（可选收紧，**默认关 = 完全旧的旧行为**）：`notify` = 同一会话提醒一次独立成句的 `sleep ≥60 s`；`block` = 再有 `auto_timer`/`auto_bg` 在等时直接拒掉这次白等（没有等待件则同 `notify`）。`echo sleep 300`、函数体里的、<60 s 的轮询不拦；关掉 = 不设或置 `off` |
 | `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认允许 idle 轻推（`0` = 默认关，用 `/auto on` 打开） |
-| `PI_AUTO_IDLE_NUDGE` / `_MAX` | `5m` / `3` | idle 轻推起点与当天次数上限（间隔 ×3 退避） |
+| `PI_AUTO_IDLE_NUDGE` | `5m` | 首次 idle 轻推的等待时长（`90s` / `25m` 这类相对时长都行；间隔 ×3 退避）；`0` / `off` = 关掉 idle 轻推 |
+| `PI_AUTO_IDLE_NUDGE_MAX` | `3` | idle 轻推的当天次数上限；`0` = 关掉 idle 轻推（效果同上一行置 `off`），空/非法回落默认 |
+| `PI_AUTO_ACTIVITY_TOUCH_MS` | `30000` | 「活动时间刷新」的节流：两次 `tool_execution_start` 间隔小于它就跳过这次 `touch`；`0` = 每次工具调用都刷新（别设负数，非法值回落默认） |
+| `PI_AUTO_HANDOFF_COOLDOWN_MS` | `600000`（10 min） | 交接冷却窗：上次交接后这段时间内不重复提醒/交接（防「阈值比新会话基线还低」时来回换会话）；`0` = 不冷却，空/非法回落默认 |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `3` / `0` | 上游错误结束后的重推次数；`aborted`（人按 Esc）默认不推 |
 | `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖**所有**错误轻推的延迟（调试用）。未设置时走分类退避表，别写空串 |
 | `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：`auto` 仅 `auto_switch on` 的会话推 / `always` 人工会话也推 / `off` 一律不推 |
-| `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（`litellm.APIConnectionError`、断流、5xx/429）首推延迟；`0` = 立即推 |
-| `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式（`auto` 需要交接实现可用 —— 判据是 provider 的 `capability()`，本包不再探测命令表） |
+| `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（例如 `litellm.APIConnectionError` / 断流 / 5xx / 429）的首推延迟；`0` = 立即推 |
+| `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | `35` / `remind` | 交接线阈值与模式：`remind`（开关开着的会话递 wake；开关关着只 `ui.notify`，agent 看不到）/ `manual`（开关关着也递 wake，但不排 idle、不改开关）/ `auto`（需要交接实现可用 —— 判据是 provider 的 `capability()`，本包不再探测命令表）/ `off` |
 | `PI_AUTO_SETTLE_FALLBACK_MS` | `30000` | `aborted/error` settle 的兜底：到点若 `phase` 仍停在 `settle` 且 `keepAlive` 还开着 ⇒ `touch(idle-wait)` + `armIdle`（宿主只走 beforeSettle 时不至于零事件死住） |
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
@@ -193,7 +219,7 @@ pi install npm:pi-auto-unattended
 ## 验证
 
 ```bash
-npm test          # node --test：111 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/结构不变量）
+npm test          # node --test：140 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/会话归属/结构不变量）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```
@@ -204,8 +230,10 @@ npm run validate  # test + check + npm pack --dry-run
 
 - **自唤醒不再走文件信箱**：`from: "pi-auto"` 的 inbox 文件不会再出现。旧版 pi-mailbox 的
   「同批合并 / dedupeKey / 换会话扣旧 handoff 件」分支对新版不再生效（读侧代码保留兼容）。
-- **不再靠环境变量判「是不是自动化会话」**（`PI_AUTO_SESSION_ID` 等已无意义）：`auto_switch handoff`
-  在任何会话都允许；`PI_AUTO_HANDOFF=auto` 只看交接实现报的 `capability()`（3.0 起不再探测命令表）。
+- **不再靠环境变量判「是不是自动化会话」**（`PI_AUTO_SESSION_ID` 等已无意义）：`PI_AUTO_HANDOFF=auto`
+  只看交接实现报的 `capability()`（3.0 起不再探测命令表）。
+- **交棒入口收成一个**：`session_handoff`（交接实现）。`auto_switch({action:"handoff"})` 是 deprecated alias，
+  行为不变但落 `handoff-deprecated-alias`，下一个 minor 删；`on`/`off`/`status` 与 `off+next` 的 marker 语义不变。
 **首装 `config.json` 删除**：默认 on，`PI_AUTO_DEFAULT_ON=0` 关。
 - 两个扩展入口合并为 `extensions/pi-auto.ts`；`src/state.ts` 公共出口改为 `src/contract.ts`。
 - 0.x 的服务侧（CLI、daemon、systemd、lib.sh、tmux 托管、plan.json、retired/）在 1.0 已删，2.0 不回头。

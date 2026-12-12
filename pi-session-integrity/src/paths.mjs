@@ -7,7 +7,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { agentDir as agentDirFromEnv, writeJsonAtomic } from "pi-plugin-kit";
+import { agentDir as agentDirFromEnv, readJson as readJsonLeaf, writeJsonAtomic } from "pi-plugin-kit";
 
 export const STATE_DIRNAME = "session-integrity";
 export const LEGACY_HISTORY_DIRNAME = "session-history";
@@ -123,11 +123,8 @@ export function readRange(file, start, end) {
 }
 
 export function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
+  // 失败口径沿用本包历史契约（解析/读失败 = null），kit 的叶子函数给的是 undefined。
+  return readJsonLeaf(file) ?? null;
 }
 
 /**

@@ -26,6 +26,7 @@ Then the agent can call `session_handoff` (or you can type `/handoff-new <brief>
 - [Configuration](#configuration)
 - [The `pi-subagents` bridge](#the-pi-subagents-bridge)
 - [Security and limits](#security-and-limits)
+- [排障（失败看哪里）](#排障失败看哪里)
 - [Development](#development)
 
 ## Why
@@ -44,10 +45,22 @@ working immediately.
 
 ## What it does
 
-**Tool `session_handoff({ brief, goal? })`**
+**Tool `session_handoff({ brief?, goal?, done?, todo?, human? })`** — the single handoff entry point
+(`pi-auto` no longer offers one of its own; its `auto_switch handoff` is a deprecated alias).
+
+Brief source, in order:
+
+- `brief` — a self-contained brief the model wrote (wins over the three facts below).
+- `done` + optional `todo` / `human` — the batch facts for a finished batch whose project still has
+  non-human work: the brief is composed here (`renewBrief`: what not to redo, what remains, what is
+  blocked on a human, plus git log/status and file pointers). `done` alone is enough.
+- all empty ⇒ the call is refused (`no-brief`) and nothing is archived or dispatched.
+
+The audit log records both `via:"tool"` and `briefSource:"written" | "renew"`, so a composed brief is
+distinguishable afterwards.
 
 1. Validates the brief (self-contained by size, TUI mode, one handoff per run, 15 s debounce) and
-   persists it to `state/agent-handoff/briefs/`.
+   persists it to `<agentDir>/state/agent-handoff/briefs/`.
 2. Ends the run (`terminate: true`).
 3. On `agent_settled` the extension dispatches its own `/handoff-new` command with
    `pi.sendUserMessage(..., { expandPromptTemplates: true })`.
@@ -68,12 +81,12 @@ skill, so agents in any project find it without being told.
 
 ## Audit log and the handoff record
 
-Every exit of `/handoff-new` appends one JSON line to `state/agent-handoff/audit.log`
+Every exit of `/handoff-new` appends one JSON line to `<agentDir>/state/agent-handoff/audit.log`
 (`{ts, event, via, ...}`, same shape as `pi-auto`'s log): `dispatch` from each dispatch path with
 `via: "command" | "tool" | "auto"` (typed/pi-auto command, the tool recording its brief, the
 `agent_settled` self-dispatch), `refuse` with a machine-readable `reason`, and `swapped`.
 
-That log is paired with `state/agent-handoff/last-handoff.json` — a cross-package record frozen with
+That log is paired with `<agentDir>/state/agent-handoff/last-handoff.json` — a cross-package record frozen with
 `pi-auto`, shape `{fromPid, fromSessionId, cwd, at}`, written atomically and overwritten (only the last
 handoff survives). It is written when a dispatch starts and read back by the replacement session at
 `session_start`: a record for the same `cwd`, written by *this* process, naming a *different* session
@@ -101,6 +114,28 @@ The `switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer` fields of o
 **deprecated and have no effect on switching**: that answer belongs to `pi-subagents` now. They are still
 parsed so an old file does not start erroring, but only the two timeout fields steer the *suggested*
 snippet described below (`switchPolicy` is dropped — upstream has no such key, see the note further down).
+
+`<agentDir>` 默认 `<agent dir>/`，可用 `PI_CODING_AGENT_DIR` 改（状态目录、配置、pi-subagents 探查都跟着它走）。
+
+### 环境变量
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `PI_CODING_AGENT_DIR` | 未设置 ⇒ `<agent dir>/` | 指到别的 agent 根（状态与配置一起搬）；空/未设回落默认 |
+| `PI_AGENT_HANDOFF_CONFIG` | 未设置 ⇒ `<agentDir>/agent-handoff.json` | 指向别的 json；删键即回到 agent 根下那份 |
+| `PI_AGENT_HANDOFF_WAIT_MS` | `90000` | 正整数毫秒；`0`/空/非法回落默认。没有「关掉」——它是 `waitForIdle`/`newSession` 的安全上界，超时按可重试取消处理 |
+| `PI_AGENT_HANDOFF_PENDING_MS` | `60000` | 正整数毫秒；`0`/空/非法回落默认。pending 悬挂兜底窗口（`agent_settled` 没来时用它收尾） |
+| `PI_AGENT_HANDOFF_SAME_SESSION_MS` | `1800000`（30 min） | 正整数毫秒；`0`/空/非法回落默认。同一会话内的交接窗口 |
+| `PI_AUTO_HANDOFF` | 未设置 | `auto` = 无人值守（启用 session_start 的 pi-subagents 提示）；删键即当「有 TUI」 |
+| `PI_HUB` | 未设置 | `1` = hub 代管会话（改走 hub provider）；删键即本地 TUI 判定 |
+| `PI_HUB_BOOT` | 未设置 | `1` = 自动化拉起的 boot 会话（**只认字面量 `1`**）；删键即关。历史兼容名 `PI_AUTO_SESSION_ID` / `PI_BOOT_SESSION_ID` / `PI_RUN_DIR` / `PI_GUARD_DIR` 非空即真 |
+| `PI_HUB_URL` | 未设置 ⇒ `~/.config/pi-hub/listen.json` 的 host/port ⇒ 回环 `http://127.0.0.1:<port>`（pi-hub 默认端口 6768，以 `listen.json` 为准） | 写死 `http://host:port`；删键即走文件/回环默认 |
+| `PI_HUB_TOKEN` | 未设置 ⇒ `<hub config dir>/token` | 会话窄令牌（hub spawn 时注入）；删键即读配置文件 |
+| `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | 指向别处的 hub 配置目录（`listen.json` / `token` 都从这儿读） |
+
+`pi-plugin-kit` 里的子进程判据（`PI_SUBAGENT_CHILD` / `PI_SUBAGENT_DEPTH` / `PI_SUBAGENT_PARENT_SESSION` /
+`PI_FABRIC_DEPTH` / `PI_FABRIC_AGENT_NAME` / `PI_ASYNC_NATIVE_RUNNER`）由宿主注入，本包只读不设：
+任一命中就不注册工具/命令（子代理绝不能换掉父会话）。
 
 ## The `pi-subagents` bridge
 
@@ -148,7 +183,7 @@ looks at the installed `pi-subagents` once (read-only, cached for the process) a
 > is already loaded stays as it was, so the running process keeps the old copy (and the old, or missing,
 > `sessionSwitch` validation) until pi is restarted. Restart, then check `pi-subagents/package.json`.
 
-The hint is also appended to `state/agent-handoff/pi-subagents-bridge.log`. It is advice, never a gate:
+The hint is also appended to `<agentDir>/state/agent-handoff/pi-subagents-bridge.log`. It is advice, never a gate:
 a handoff always runs (blocking on a file this package does not own is the coupling the old bundled
 patcher created, and it is gone).
 
@@ -194,11 +229,11 @@ an archived brief, never a fake success.
 
 - Session replacement only happens in interactive (TUI) sessions; print and RPC modes get a clear error.
   The refusal is not silent and does not cost the brief: the tool archives it under
-  `state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui` audit line. This matters
+  `<agentDir>/state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui` audit line. This matters
   because hub / pi-web sessions always run `pi --mode rpc`, so unattended sessions have no handoff channel
   at all — `pi-auto` 2.2.3 refuses `auto_switch handoff` up front in those modes instead of dispatching.
 - Subagent child processes never register the tool: a child must never replace its parent's session.
-- Briefs are written to disk — treat `state/agent-handoff/briefs/` as sensitive (they contain paths,
+- Briefs are written to disk — treat `<agentDir>/state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).
 - A handoff drops foreground commands and subagent bindings. Disk-backed timers and background commands
   (`pi-auto` `auto_timer` / `auto_bg`) live in the same process under the same pid, so they survive the
@@ -207,6 +242,22 @@ an archived brief, never a fake success.
   `pi-subagents` that predates #3383 waits on its select forever; the session-start hint says so.
 - The tool cannot be undone: the previous session is not resumed automatically (it stays on disk and in
   `--resume`).
+
+## 排障（失败看哪里）
+
+状态根：`<agentDir>/state/agent-handoff/`（`<agentDir>` 默认 `<agent dir>/`）。审计是一行一条 JSON，事件名
+`dispatch` / `refuse` / `swapped`，`refuse` 必带机器可读的 `reason`。
+
+| 现象 | 看这里 |
+|---|---|
+| 叫了交接但没换会话 | `<agentDir>/state/agent-handoff/audit.log`，`rg '"event":"refuse"'` 看 `reason`（`not-tui` / `debounce` / `same-session` / `brief-too-short` / `no-brief`） |
+| 换了会话但新会话没跑 brief | 同一份 `audit.log` 的 `swapped` 行 + `<agentDir>/state/agent-handoff/last-handoff.json`（`fromPid` / `fromSessionId` / `cwd` / `at`，只留最后一次） |
+| 命令挂住不返回 | `audit.log` 里 `reason:"timeout"`；上界由 `PI_AGENT_HANDOFF_WAIT_MS`（默认 90 s）定 |
+| 收到 pi-subagents 换会话提示 | `<agentDir>/state/agent-handoff/pi-subagents-bridge.log`（一次一条建议，不是闸门） |
+| 想找回被拒收的 brief | `<agentDir>/state/agent-handoff/briefs/`（拒收不丢件，先归档再报错） |
+
+`audit.log` 里什么都没有 ⇒ 交接链路根本没被调到（工具没注册：子代理进程、或 `pi -p`/`json` 模式），
+先确认会话 `mode` 与 `PI_SUBAGENT_*` 是否命中。
 
 ## Development
 

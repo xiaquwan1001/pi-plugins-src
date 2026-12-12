@@ -1,12 +1,58 @@
 # pi-plugin-kit
 
-pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` / `rotateLog` /
-`procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数 `mergeBatch` 与消息来源标签
-`notifyTag`（定位见下）。
+pi 插件共用的叶子工具：`agentDir` / `expandHome` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` /
+`rotateLog` / `rotateLogUnique` / `procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数
+`mergeBatch`、消息来源标签 `notifyTag`、进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
+`sessionIdentity` / `deliverAsOf`，以及 settle 派发仲裁 `claimSettleDispatch`（定位见下）。
 
 - **零宿主依赖**：不 import `@earendil-works/pi-coding-agent`，standalone bin 里也能用。
-- **零状态**：没有模块级缓存/单例；`agentDir()` 每次按 `env` 现算（可传 env，便于测试）。
-- **失败不抛**：读/写/轮转/判活失败只返回 `undefined` / `false`。
+- **几乎零状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
+  唯一例外是 `claimSettleDispatch()` 的仲裁槽（`globalThis[Symbol.for("pi.settleDispatch.v1")]`，只存一个事件引用）——
+  放在 globalThis 而不是模块级变量，是因为从 npm 装的每个插件各带一份本包副本，模块级变量不共享。
+- **失败不抛**：读/写/轮转/判活失败只返回 `undefined` / `false`；环境变量读不懂一律当没写。
+  （参数类型错是编程错误，`claimSettleDispatch` / `notifyTag` 这类会直接抛。）
+
+## 安装
+
+**本包不单独启用**：它没有 bin、没有 pi 安装面、没有扩展入口，只是给别的插件/CLI `import` 的库 ——
+装成你自己的包的依赖就能用：
+
+```bash
+npm i pi-plugin-kit
+```
+
+```js
+import { agentDir, rotateLogUnique } from "pi-plugin-kit";
+
+const dir = agentDir(); // PI_CODING_AGENT_DIR 或 <agent dir>/
+const file = `${dir}/state/my-plugin/audit.log`;
+rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单代的 rotateLog
+```
+
+所有函数都是纯的：`env` / `ctx` / `now` 都当参数传（不传才用 `process.env`），所以测试不用碰真环境；
+每个函数的具体契约在下面的段落里。
+
+## 进程身份 / 托管口径（跨包唯一一份）
+
+这四件此前在消费包里各手抄一份且已漂移（名单不一致、`cwd`/`sessionId` 三种空值兜底、`deliverAs` 两个默认来源），
+现在只在这里实现；全部是纯函数、零宿主 import，`env` 与 `ctx` 都当参数传（测试不用碰真环境）。
+
+- `inChildProcess(env = process.env) → boolean`：本进程是不是子进程/async runner。六个 marker：
+  `PI_SUBAGENT_CHILD==="1"`、`Number(PI_SUBAGENT_DEPTH)>=1`、`Number(PI_FABRIC_DEPTH)>=1`、
+  `PI_FABRIC_AGENT_NAME` 非空、`PI_SUBAGENT_PARENT_SESSION` 非空、`PI_ASYNC_NATIVE_RUNNER==="1"`。
+  与 `pi-agent-handoff/src/config.ts:inChildProcess` 逐条一致（含「空白串算非空」这种现状细节）。
+- `bootMarker(env = process.env) → { boot, bootSession }`：`boot` = 「被自动化拉起」（5 个读侧白名单名字：
+  `PI_HUB_BOOT` 只认 `"1"`，`PI_AUTO_SESSION_ID` / `PI_BOOT_SESSION_ID` / `PI_RUN_DIR` / `PI_GUARD_DIR`
+  trim 后非空即真）；`bootSession` = 这个会话叫什么：`PI_BOOT_SESSION_ID`（trim 后非空）优先，
+  只有 `PI_HUB_BOOT==="1"` 时用固定名 `hub-boot`，否则 `null`（**空串/空白串当没写**，避免
+  「`boot:false` 却有 bootSession」的自相矛盾名册记录）。
+- `sessionIdentity(ctx, env?) → { pid, sessionId, sessionFile, cwd, boot, bootSession }`：会话身份的**唯一**
+  取法。`cwd` = `sessionManager.getCwd()` 优先、空了退 `ctx.cwd`；取不到一律 `null`（不编 `""` /
+  `"unknown"` / `"__global__"` 这类包内兜底）。**每处 ctx 属性访问单独 `try/catch`**：失效 ctx（`/resume`、
+  会话被替换后）一碰就抛，本函数永不抛。
+- `deliverAsOf(message, env = process.env) → "steer" | "followUp"`：消息字段 `deliverAs` >
+  `PI_MAILBOX_DELIVER` > 默认 `"steer"`；写法归一（大小写、`followup`/`follow-up`/`follow_up`），
+  非法值**当没写**、逐级回退，不抛也不吞消息。与 `pi-mailbox/src/delivery.ts:resolveDeliverAs` 逐条一致。
 
 ## 两个非工具函数导出
 
@@ -15,6 +61,19 @@ pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `
   都调它（契约门 C24 守这一点）。
 - `DEFAULT_LOG_MAX_BYTES`：审计/日志轮转的默认阈值（2 MiB），各消费包的「超过多少就轮转」都指它，
   不要在包里另写一个数。
+
+## settle 派发仲裁
+
+- `claimSettleDispatch(cycle, owner) → { ok: true, owner } | { ok: false, owner, winner }`：**同一个 settle 周期
+  最多一个派发者**。`cycle` 就是宿主给 `agent_settled` handler 的那个事件对象（同一次 settle 的所有 handler
+  拿到同一个引用），`owner` 只是给人看的名字（`"handoff"` / `"reload-queue"`）。
+
+  用法：派发方在 `pi.sendUserMessage()` **之前**调一次；拿到 `ok:false` 就本次不派发，把自己的 pending 原样留着，
+  下一个周期重试（最坏晚一个周期，不会丢、也不会两个一起发）。参数不合法（空 `owner`、非对象 `cycle`）直接抛。
+
+  背景：`agent_settled` 有四方 handler，其中 pi-agent-handoff（派 `/handoff-new`）与 pi-reload-queue（派
+  `/reload-later`）都会在 settle 后 `sendUserMessage`，宿主把它们塞进同一条 deferred 队列按调用顺序执行 ——
+  顺序取决于扩展注册顺序，撞一起时一个会吃掉另一个的 settle 语义。
 
 ## 消息来源标签（notify tag）
 
@@ -40,8 +99,41 @@ pi 插件共用的叶子工具：`agentDir` / `readJson` / `writeJsonAtomic` / `
   `kill(pid, 0)`** —— 活着返回 `true`，但**证明不了 starttime**，所以给了 `start` 也按活处理；
   只有「读不到、且没有 `/proc`」（`ESRCH`）才 `false`。`EACCES` / `EPERM` 同样按活处理：判死的代价是去抢
   活主人、删活会话的等待件，所以只认「真的不在」。
-- `rotateLog(file, maxBytes)`：**单代**轮转，超阈值就 rename 成 `<file>.1`（旧的 `.1` 被覆盖）。多进程同写
-  同一个文件时，两个进程会互相覆盖对方刚轮转出的 `.1`（同一批证据丢一半）；要保住每一代证据就自己用
-  `<file>.<pid>` 变体（见 `pi-mailbox/src/log.mjs`）。
+- `rotateLog(file, maxBytes)`：**单代**轮转，超阈值就 rename 成 `<file>.1`（旧的 `.1` 被覆盖）。只适合
+  「一个进程独占一份文件」的日志（`timers/<pid>.json` 那类）。
+- `rotateLogUnique(file, maxBytes?, keepMs?, now?)`：**多进程同写**用这一个。超阈值 rename 到
+  `<file>.<pid>`（**同 pid 只留最近一代**：同一进程再次轮转就覆盖自己上次那份；跨进程不互覆盖），顺手清旧覆盖式残留 `<file>.1`，再按保留期（`keepMs` 默认 7 天）prune
+  `.<pid>` 历史。`state/auto/audit.log`、`state/reload-queue/audit.log` 这类**所有会话共用**的旁路只能用它：
+  单代 `.1` 会让两个会话的轮转互相覆盖（同一批证据丢一半）。失败口径同 `rotateLog`：文件不存在 / 没超阈值 /
+  rename 失败都 `false`，不抛。`now` 是参数（保留期可注入测试），生产调用点不传。
+  **与 `pi-mailbox/src/log.mjs:rotateLog` 同语义**：那一份因「契约出口必须零 `pi-plugin-kit` 运行时依赖」
+  而留在自己包里；两处口径要一起改。
+- `expandHome(p, env?)`：`~` / `~/x` ⇒ `<home>/x`（`HOME` trim 后优先，否则 `os.homedir()`）。`~user/x`、
+  非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。
+
+## 环境变量
+
+本包**自己没有开关**：下表这些变量都是宿主的（pi 本体、subagent 层、pi-hub），本包只在调用方没传 `env`
+时读 `process.env` 把它们翻译成布尔值/字符串，**从不修改、也从不要求它们存在**。在你自己机器上要做的
+通常就是「不设」；要验证时按「关掉 / 改法」一列临时设一下再删。
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `PI_CODING_AGENT_DIR` | 未设置（`agentDir()` 回落 `<agent dir>/`） | 宿主定的 agent 目录；本包只读。想在自己进程里指别处就传 `agentDir({ …env })` 或设这个变量 |
+| `PI_MAILBOX_DELIVER` | 未设置（`deliverAsOf()` 默认 `steer`） | `steer` / `followUp`（写法归一）；非法值当没写，删掉即回默认 |
+| `PI_SUBAGENT_CHILD` | 未设置 | `"1"` 表示子进程；删掉即不再按子进程算 |
+| `PI_SUBAGENT_DEPTH` | 未设置 | `>=1` 即子进程；删掉 |
+| `PI_SUBAGENT_PARENT_SESSION` | 未设置 | 非空即子进程（空白串也算非空）；删掉 |
+| `PI_FABRIC_DEPTH` | 未设置 | `>=1` 即子进程；删掉 |
+| `PI_FABRIC_AGENT_NAME` | 未设置 | 非空即子进程；删掉 |
+| `PI_ASYNC_NATIVE_RUNNER` | 未设置 | `"1"` 即子进程/async runner；删掉 |
+| `PI_HUB_BOOT` | 未设置 | 只认 `"1"`；删掉 = 不算 hub 拉起 |
+| `PI_AUTO_SESSION_ID` | 未设置 | 非空即算「被自动化拉起」（boot）；删掉 |
+| `PI_BOOT_SESSION_ID` | 未设置 | 非空 = `bootSession` 用这个名字；删掉 |
+| `PI_RUN_DIR` | 未设置 | 非空即算 boot；删掉 |
+| `PI_GUARD_DIR` | 未设置 | 非空即算 boot；删掉 |
+
+要“关掉”这一整类推断，正确做法是**传 `env`**（`inChildProcess({})`、`bootMarker({})`），
+而不是去改环境的 global 状态。
 
 发布口径：只做加法；删/改导出或改语义要 bump major。

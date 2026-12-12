@@ -10,7 +10,7 @@
  */
 
 import { isAbsolute, resolve } from "node:path";
-import { readKindOf } from "./readkind.ts";
+import { isImageRead, readKindOf } from "./readkind.ts";
 import { normalizeKey, hashText, type ReadEntry, type ReadStateTable } from "./readstate.ts";
 
 /**
@@ -97,6 +97,8 @@ export function replayReadState(
 		if (mtimeMs === undefined) continue;
 
 		if (call.name === "read") {
+			// An image read carries an image block instead of text; it is neither "full" nor "truncated".
+			if (isImageRead(message.content, message.details)) continue;
 			const kind = readKindOf(call.arguments, message.details);
 			record(absolutePath, { kind, mtimeMs, sizeBytes: 0 });
 			const offset = call.arguments.offset;

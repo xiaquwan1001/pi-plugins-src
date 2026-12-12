@@ -682,7 +682,14 @@ async function checkBriefLimit() {
 	}
 }
 
-/** C16：pi-auto 的 session_start 是「先回灌再 touch」——预写状态 → 重载实例 → 保留字段还在、轮次归零。 */
+/**
+ * C16：pi-auto 的 session_start 是「先回灌再 touch」——不变式是**按会话归属**，不是「一律保留」：
+ *   - 同一个 sessionId 换实例（`/reload`、`/resume`）⇒ 会话内的账（handoffStage/handoffPercent/
+ *     handoffReminders/idle 当天预算）原样接上，轮次归零；
+ *   - 换了会话（`/new`、交棒 fork）⇒ 上面这些预算归零，开关回到新会话的默认值（不沿用上一会话的 off）。
+ * 2026-12-11（plugin-responsibility-r12 / L3）：旧断言在 `sessionId` 不同的夹具上也要求保留 handoffStage，
+ * 那正是 L3 要修的串味（新会话基线带着上一会话的交接 stage，第一轮就超线乒乓）⇒ 改成上面两条正/负不变式。
+ */
 async function checkAutoRehydrate() {
 	const id = "C16 pi-auto 会话状态回灌不变量";
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-rehydrate-"));
@@ -717,18 +724,21 @@ async function checkAutoRehydrate() {
 		};
 		/**
 		 * 预写状态 → 重载实例 → 发一次 `session_start(reason)` + `session_shutdown`，返回磁盘上的状态与审计 kind。
-		 * 每个 reason 用自己的实例（`freshImport` 后缀不同）、自己的状态文件与 audit.log，两次读数不互相污染。
+		 * 每个用例用自己的实例（`freshImport` 后缀不同）、自己的状态文件与 audit.log，读数不互相污染。
+		 * `opts.diskSessionId` / `opts.ctxSessionId` 决定「是同一个会话换实例」还是「换了会话」。
 		 */
-		const runStart = async (reason) => {
+		const runStart = async (reason, opts = {}) => {
+			const diskSessionId = opts.diskSessionId ?? "old-session";
+			const ctxSessionId = opts.ctxSessionId ?? diskSessionId;
 			fs.writeFileSync(
 				file,
 				JSON.stringify({
 					pid: process.pid,
 					cwd: proj,
 					slug: "proj",
-					sessionId: "old-session",
+					sessionId: diskSessionId,
 					boot: true,
-					keepAlive: true,
+					keepAlive: opts.keepAlive ?? true,
 					rounds: 7,
 					outcome: "completed",
 					phase: "renew",
@@ -738,6 +748,9 @@ async function checkAutoRehydrate() {
 					renewDone: ["batch-a"],
 					handoffStage: 1,
 					handoffPercent: 88,
+					handoffReminders: 2,
+					idleNudges: 2,
+					idleDate: today,
 				}),
 			);
 			fs.rmSync(path.join(stateDir, "audit.log"), { force: true });
@@ -751,21 +764,34 @@ async function checkAutoRehydrate() {
 			const ctx = {
 				cwd: proj,
 				mode: "tui",
-				sessionManager: { getSessionId: () => "new-session", getSessionFile: () => path.join(tmp, "s.jsonl"), getCwd: () => proj },
+				sessionManager: {
+					getSessionId: () => ctxSessionId,
+					getSessionFile: () => path.join(tmp, "s.jsonl"),
+					getCwd: () => proj,
+					// 宿主 `SessionHeader`：`/fork`、交棒 `newSession({parentSession})` 才有值。
+					getHeader: () => ({ type: "session", version: 3, id: ctxSessionId, cwd: proj }),
+				},
 				ui: { notify: () => undefined, setStatus: () => undefined },
 				isIdle: () => true,
 				getContextUsage: () => ({ tokens: null, contextWindow: 200_000, percent: null }),
 			};
 			return withEnvAsync(env, async () => {
-				const mod = await freshImport("pi-auto/extensions/pi-auto.ts", `rehydrate-${reason}`);
+				const mod = await freshImport("pi-auto/extensions/pi-auto.ts", `rehydrate-${reason}-${diskSessionId}-${ctxSessionId}-${opts.keepAlive}`);
 				mod.default(api);
 				for (const handler of handlers.session_start ?? []) await handler({ reason }, ctx);
 				for (const handler of handlers.session_shutdown ?? []) await handler({ reason: "shutdown" }, ctx);
-				return { state: JSON.parse(fs.readFileSync(file, "utf8")), events: auditEvents() };
+				// 读回磁盘：文件被删也算一处漂移（`off` 的会话换个实例之后不许 removeState —— 那会把 off 静默打成 on）。
+				let state;
+				try {
+					state = JSON.parse(fs.readFileSync(file, "utf8"));
+				} catch {
+					state = { __missing: true };
+				}
+				return { state, events: auditEvents() };
 			});
 		};
-		const keep = ["keepAlive", "renewCount", "renewDone", "handoffStage", "handoffPercent"];
-		/** 跨实例回灌的公共不变式：预写的字段全在、轮次归零。 */
+		const keep = ["keepAlive", "renewCount", "renewDone", "handoffStage", "handoffPercent", "handoffReminders"];
+		/** 同一个会话换实例：预写的会话内账全在、轮次归零。 */
 		const rehydrateDrift = (state) => {
 			const drift = [];
 			if (state.keepAlive !== true) drift.push(`keepAlive=${state.keepAlive}`);
@@ -773,17 +799,20 @@ async function checkAutoRehydrate() {
 			if (JSON.stringify(state.renewDone) !== JSON.stringify(["batch-a"])) drift.push(`renewDone=${JSON.stringify(state.renewDone)}`);
 			if (state.handoffStage !== 1) drift.push(`handoffStage=${state.handoffStage}`);
 			if (state.handoffPercent !== 88) drift.push(`handoffPercent=${state.handoffPercent}`);
+			if (state.handoffReminders !== 2) drift.push(`handoffReminders=${state.handoffReminders}`);
+			if (state.idleNudges !== 2) drift.push(`idleNudges=${state.idleNudges}`);
 			if (state.rounds !== 0) drift.push(`rounds=${state.rounds}`);
 			return drift;
 		};
 
-		// ① 跨实例回灌（`resume`/`fork`/`reload`/`new` 才是 rearmAfterStart 的场景）：2026-12-08 起
-		// `session_start` 必须重新排程（修「on+reload 后不动」）⇒ 本夹具（keepAlive=true、无等待件）的
-		// **正确结果是 phase=idle-wait**。判据跟着语义走：不许放宽成 `phase !== "start"` —— 去掉那次
-		// armIdle 时必须变红。
+		// ① 正例：`resume` 打开的是**同一份会话**（sessionId 相同）⇒ 会话内的账原样接上。
+		// 2026-12-08 起 `session_start` 必须重新排程（修「on+reload 后不动」）⇒ 本夹具（keepAlive=true、
+		// 无等待件）的**正确结果是 phase=idle-wait**。判据跟着语义走：不许放宽成 `phase !== "start"` ——
+		// 去掉那次 armIdle 时必须变红。
 		const resumed = await runStart("resume");
-		const resumeDrift = rehydrateDrift(resumed.state);
+		const resumeDrift = resumed.state.__missing ? ["状态文件被删（同会话换实例必须留盘）"] : rehydrateDrift(resumed.state);
 		if (resumed.state.phase !== "idle-wait") resumeDrift.push(`phase=${resumed.state.phase}（keepAlive 且无等待件时必须重排 idle）`);
+		if (resumed.state.sessionId !== "old-session") resumeDrift.push(`sessionId=${resumed.state.sessionId}（同会话换实例，id 不该变）`);
 		// `idleDueAt` 不能当证据：`clearIdle()` 在 session_shutdown 会把它抹成 null（释放句柄才是对的）。
 		// 真正只有 `armIdle()` 才会写的是审计行 `idle-armed`；`rearmAfterStart()` 自己写 `idle-rearm-after-start`。
 		// 两条都要在 ⇒ 拆掉 armIdle（只剩审计）或拆掉整段重排，都会红。
@@ -793,14 +822,34 @@ async function checkAutoRehydrate() {
 		if (resumeDrift.length === 0)
 			ok(
 				id,
-				`预写 renewCount=3/renewDone/handoffStage=1/keepAlive=true → 重载后仍在；resume 后 rounds=0 phase=idle-wait + 审计 idle-armed/idle-rearm-after-start（保留 ${keep.join("/")}）`,
+				`预写 renewCount=3/renewDone/handoffStage=1/handoffPercent=88/handoffReminders=2/idleNudges=2 + keepAlive=true → 同 sessionId 重载后仍在；resume 后 rounds=0 phase=idle-wait + 审计 idle-armed/idle-rearm-after-start（保留 ${keep.join("/")}）`,
 			);
 		else bad(id, `回灌丢字段: ${resumeDrift.join(" | ")}`);
 
-		// ② `startup`（人刚开的空会话）**只审计不排程**：谁也没在等接续，默认 keepAlive=true，但 5 分钟后
+		// ② 负例（旧实现会红）：换了会话（disk="old-session"、ctx="new-session"）⇒ 会话内的预算**归零**，
+		// 开关回到新会话默认（盘上写着 off 也不许沿用）。跨会话累计的账（renewCount/renewDone）仍保留。
+		const reset = await runStart("new", { diskSessionId: "old-session", ctxSessionId: "new-session", keepAlive: false });
+		const resetDrift = [];
+		if (reset.state.__missing) resetDrift.push("状态文件被删（off 的会话换实例后不许 removeState）");
+		if (reset.state.sessionId !== "new-session") resetDrift.push(`sessionId=${reset.state.sessionId}`);
+		if (reset.state.keepAlive !== true) resetDrift.push(`keepAlive=${reset.state.keepAlive}（新会话回默认开关，不许沿用上一会话的 off）`);
+		// `idleDate` 不在此列：新会话自己 armIdle 会重新盖当天的戳（那是它自己的账，不是继承来的）。
+		for (const field of ["handoffStage", "handoffPercent", "handoffReminders", "idleNudges", "lastHandoffAt"]) {
+			if (reset.state[field] !== undefined) resetDrift.push(`${field}=${JSON.stringify(reset.state[field])}（换了会话必须归零）`);
+		}
+		if (reset.state.renewCount !== 3) resetDrift.push(`renewCount=${reset.state.renewCount}（跨会话累计的账不该被一并清掉）`);
+		if (reset.state.rounds !== 0) resetDrift.push(`rounds=${reset.state.rounds}`);
+		if (reset.state.phase !== "idle-wait") resetDrift.push(`phase=${reset.state.phase}（新会话 keepAlive=true 且无等待件 ⇒ 重排 idle）`);
+		if (resetDrift.length === 0)
+			ok(`${id}（换会话归零）`, "disk=old-session → ctx=new-session：handoffStage/handoffPercent/handoffReminders/idleNudges 全归零、keepAlive 回默认 true，renewCount 仍在、rounds=0");
+		else bad(`${id}（换会话归零）`, resetDrift.join(" | "));
+
+		// ③ `startup`（人刚开的空会话）**只审计不排程**：谁也没在等接续，默认 keepAlive=true，但 5 分钟后
 		// 被投一条 steer 是惊吓不是帮忙。phase 必须停在 start，且不许有 `idle-armed`。
 		const started = await runStart("startup");
-		const startupDrift = rehydrateDrift(started.state);
+		const startupDrift = [];
+		if (started.state.keepAlive !== true) startupDrift.push(`keepAlive=${started.state.keepAlive}`);
+		if (started.state.rounds !== 0) startupDrift.push(`rounds=${started.state.rounds}`);
 		if (started.state.phase !== "start") startupDrift.push(`phase=${started.state.phase}（startup 不该排 idle）`);
 		if (!started.events.some((e) => e.kind === "skip" && e.reason === "startup-rearm-skip")) startupDrift.push("缺审计 skip/startup-rearm-skip");
 		if (started.events.some((e) => e.kind === "idle-armed")) startupDrift.push("startup 不该 armIdle（默认 5 分钟后无端 steer 一轮）");
@@ -949,7 +998,10 @@ function checkPresenceRequired() {
 		return;
 	}
 	const doc = read("pi-mailbox/contract.md") ?? "";
-	const start = doc.indexOf("## 1. `presence/");
+	// 2026-12-12 修：原判据把标题钉成字面量 `## 1. \`presence/`，contract.md 把路径锚成
+	// `<root>/presence/…`（docs 门 C 腿要求锚点）后整段解析不到 ⇒ C20 变成恒红。
+	// 改成结构性匹配：`## 1.` 段标题里出现 `presence/` 即可，段尾仍是下一个 `## `。
+	const start = /^## 1\.[^\n]*presence\//m.exec(doc)?.index ?? -1;
 	const end = start >= 0 ? doc.indexOf("\n## ", start + 1) : -1;
 	const section = start >= 0 ? doc.slice(start, end >= 0 ? end : undefined) : "";
 	const documented = [...section.matchAll(/^\|\s*`([^`]+)`\s*\|\s*✅/gm)].map((m) => m[1]);

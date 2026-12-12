@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { mergeBatch, tagMessage } from "pi-plugin-kit";
+import { deliverAsOf, mergeBatch, tagMessage } from "pi-plugin-kit";
 
 import { atomicWriteJson, MESSAGE_ID_MAX } from "./contract.mjs";
 import { collectInboxGarbage, isHandoffFromBeforeReplacement, maybeCollectPresenceGarbage } from "./gc.ts";
@@ -39,6 +39,12 @@ export type InboxMessage = {
 	deliverAs?: string | null;
 	/** 附件路径引用；缺字段 = 老行为（纯文本，零回归）。 */
 	attachments?: InboxAttachment[] | null;
+	/** 写方解析出的目标 pid（契约 §2，2026-12-11 L1）：文件落错目录时读方也能看出来。 */
+	toPid?: number | null;
+	/** 实例钉：写方发件时刻目标名册里的 `sessionId`；`/new` 换实例后旧件不再投给新实例。 */
+	toSessionId?: string | null;
+	/** 写方用的寻址标签（仅 `--to` / `--to-role` 时写）。 */
+	toLabel?: string | null;
 };
 
 export type DeliverAs = "steer" | "followUp";
@@ -60,13 +66,6 @@ export type DeliveryPlan = {
 	dropped: { file: string; reason: string; attachments: number }[];
 };
 
-function normalizeDeliverAs(raw: unknown): DeliverAs | undefined {
-	const value = String(raw ?? "").trim().toLowerCase();
-	if (value === "steer") return "steer";
-	if (value === "followup" || value === "follow-up" || value === "follow_up") return "followUp";
-	return undefined;
-}
-
 /**
  * 这条消息什么时候进上下文（2026-12-05 用户反馈修正）。
  *
@@ -82,7 +81,7 @@ export function resolveDeliverAs(
 	message: InboxMessage,
 	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): DeliverAs {
-	return normalizeDeliverAs(message.deliverAs) ?? normalizeDeliverAs(env.PI_MAILBOX_DELIVER) ?? "steer";
+	return deliverAsOf(message, env);
 }
 
 /**
@@ -257,6 +256,50 @@ function saveDeliveredLedger(ledger: DeliveredLedger, now: number = Date.now(), 
 	}
 }
 
+/**
+ * 收件实例身份（读侧校验用）：本进程 pid + 当前会话实例的 sessionId + 名册里的 labels。
+ *
+ * 每轮现取，**不许缓存**：`/new` / `fork` / `resume` 之后 ctx 会换实例，缓存的 sessionId 会让旧实例的
+ * 身份一直生效（访「同 pid 换实例后旧件照投」那条路）。
+ */
+export type InstanceIdentity = {
+	pid: number;
+	sessionId?: string | null;
+	labels?: string[] | null;
+};
+
+/** `wrongRecipientReason()` 的可能返回值：写进 `logs/dropped.log` 的 `reason`。 */
+export const WRONG_RECIPIENT_REASONS = ["wrong-pid", "wrong-instance", "not-for-me"] as const;
+export type WrongRecipientReason = (typeof WRONG_RECIPIENT_REASONS)[number];
+
+/**
+ * 这条件到底是不是给**本会话实例**的（契约 §2 读方语义 10）。
+ *
+ * `undefined` = 投（缺字段按旧行为，fail-open）；否则返回扣件原因。判序固定
+ * `toPid` → `toSessionId` → `toLabel`（第一个不匹配即返回，后面的字段不再看）：
+ * 实例身份比标签更窄，先判窄的才能给出准确的扣件原因。
+ *
+ * fail-open 的两条（旧写方 / 滚动升级期不许丢件）：`toSessionId` 有值但本进程名册没有 `sessionId`、
+ * `toLabel` 有值但本会话没有 labels —— 判不了就不猜，照投。
+ */
+export function wrongRecipientReason(
+	message: InboxMessage,
+	self: InstanceIdentity,
+): WrongRecipientReason | undefined {
+	if (Number.isInteger(message.toPid) && message.toPid !== self.pid) return "wrong-pid";
+	const toSessionId = typeof message.toSessionId === "string" ? message.toSessionId.trim() : "";
+	if (toSessionId) {
+		const own = typeof self.sessionId === "string" ? self.sessionId.trim() : "";
+		if (own && own !== toSessionId) return "wrong-instance";
+	}
+	const toLabel = typeof message.toLabel === "string" ? message.toLabel.trim().toLowerCase() : "";
+	if (toLabel) {
+		const own = (self.labels ?? []).map((label) => String(label).trim().toLowerCase()).filter(Boolean);
+		if (own.length && !own.includes(toLabel)) return "not-for-me";
+	}
+	return undefined;
+}
+
 /** 投递收件箱要的外部动作；扩展把 `pi.sendUserMessage` 与自己的状态挂在这里，本模块不 import pi。 */
 export type DrainDeps = {
 	/** 本进程的收件箱目录（`<mailboxRoot>/inbox/<pid>`）。 */
@@ -277,6 +320,11 @@ export type DrainDeps = {
 	onRejected?: (file: string, error: unknown) => void;
 	/** 本进程上一次「换会话实例」的时刻（ISO）；内容级扣件判据用。 */
 	replacedAt?: string;
+	/**
+	 * 本会话实例的身份（`wrongRecipientReason()` 的判据）。缺 = 不校验（单元测试与老调用方的口子；
+	 * 扩展每轮现取，`PI_MAILBOX_INSTANCE_GUARD=0` 时传 undefined 就是运行期 kill switch）。
+	 */
+	self?: InstanceIdentity;
 	/** 成功投递一条后的回调（扩展统计 delivered）。 */
 	onDelivered?: () => void;
 	/** ctx 已失效（换会话/重载）后的回调：扩展据此摘掉 timer 与名册。 */
@@ -390,6 +438,29 @@ export function drainInbox(deps: DrainDeps): number {
 			continue;
 		}
 		claimedByFile.set(name, claimed);
+		// 收件实例校验（2026-12-11 L1）：这条件是不是给本会话实例的。**比过期更早判** ——
+		// 不是给我的件，谈过期没有意义（旧实例的件可能永不过期，`mailbox-send` 从不写 expiresAt）。
+		// 缺 `to*` 字段 = 旧写方形 ⇒ undefined ⇒ 照投（零回归）。
+		const wrongRecipient = deps.self ? wrongRecipientReason(message, deps.self) : undefined;
+		if (wrongRecipient) {
+			try {
+				fs.renameSync(claimed, path.join(inboxDir, `${name}.wrong-recipient`));
+			} catch {
+				fs.rmSync(claimed, { force: true });
+			}
+			logLine("dropped", {
+				pid: process.pid,
+				file: name,
+				from: message.from,
+				reason: wrongRecipient,
+				toPid: message.toPid ?? null,
+				toSessionId: message.toSessionId ?? null,
+				toLabel: message.toLabel ?? null,
+				selfSessionId: deps.self?.sessionId ?? null,
+				sha12: sha12(String(message.text ?? "")),
+			});
+			continue;
+		}
 		// 过期语义（2026-12-05）：发送方（微信网关 / pi-auto 计时器）写明 expiresAt。
 		// 进程被杀的会话会把消息留在 `inbox/<pid>/`；pid 被新会话复用时，这条旧指令会像“刚收到”一样注入。
 		// 过期就直接扣下，改名留证并记日志，不自作主张执行。

@@ -5,19 +5,32 @@
  * 为什么需要它：被启动器托管的会话（`boot-*`）有自己的 tmux 通道（send-keys）；
  * 用户自己在终端里开的 pi 会话没有 tmux pane 可打，也没有 stdin 通道，只能靠插件信箱。
  *
- * 用法：
- *   mailbox-send --list                 # 看名册（谁在线、忙闲、cwd、是否自动化托管）
+ * 用法（三条身份选择器互斥，`-C` 只是范围过滤、可以和任一条组合）：
+ *   mailbox-send --list                 # 看名册（谁在线、忙闲、cwd、labels、是否自动化托管）
  *   mailbox-send --list --json
- *   mailbox-send --all "消息…"           # 所有在线的手开会话（默认跳过自动化托管会话）
- *   mailbox-send -C ~/some/repo "消息"    # cwd 等于/位于该目录下的会话
+ *   mailbox-send --to lane:L1 "消息…"     # 按 labels 选人（可重复/逗号；命中须恰 1 个会话）
+ *   mailbox-send --to-role reviewer "…"    # 糖：等价 --to role:reviewer
+ *   mailbox-send --session-id <sid> "…"    # 钉住某个会话实例（UUID；跨 /new 不会认错人）
  *   mailbox-send --pid 12345 "消息"       # 指定进程
+ *   mailbox-send -C ~/some/repo --to lane:L1 "…"  # 范围（cwd 在目录下）× 身份：交集
+ *   mailbox-send -C ~/some/repo "消息"    # 范围：该目录下**恰好一个**会话时才投（命中多个 = 歧义拒绝）
+ *   mailbox-send --all "消息…"           # 显式广播：所有在线的手开会话（默认跳过自己与自动化托管会话）
+ *   mailbox-send --all --to role:reviewer "…" # 显式 --all 优先：广播给**所有**满足 --to 的会话（与 `--to … --all` 同义）
  *   mailbox-send --include-boot --all "…" # 连 tmux 托管的 boot-* 也算上（会和它们自己的通道重复投递）
+ *   mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳过自己：自投＝消息绕一圈回到本上下文）
  *   mailbox-send --id req-42 "消息…"        # 幂等键：同一个 id 重复投递（重试/双击）读方只投一次
  *   mailbox-send -n …                   # 干跑，只打印会投给谁
+ *
+ * 为什么 `-C <repo>` 不再是「这个仓的通道」（2026-12-11 事故）：目录命中的是**会话集合**，而歧义门
+ * 曾经算「跳过自己之后剩几个」—— `{自己, 刚开的新会话}` 跳过自己只剩 1 个，于是把给上一批工作的通报
+ * 投给了那个 2.5 分钟前才起的无关会话。现在判据是**自投过滤之前**的命中数：目录里可投会话 >1 就
+ * exit 3 并列出候选，「剩 1 个」永远不作为投递依据。要指名就用 `--to` / `--session-id` / `--pid`。
  *
  * 选项：--from NAME（写进日志，默认 $MAILBOX_FROM 或调用者脚本名）、--stale SEC（心跳超过这么久的名册
  * 视为僵尸，默认 90s）、--json（配合 --list）、--follow-up（等这一轮收尾再插入；默认下一个窗口就插）、
  * --id ID（幂等键，≤128 字符；给了就写进 `id`，读方据此去重）、
+ * --pin / --no-pin（默认 `--pin`：写方给件盖收件实例指纹 `toPid`/`toSessionId`/`toLabel`，
+ * 读方据此扣下不属于本实例的件；`--no-pin` 退回旧写方形，逃生口）、
  * --attach PATH（可重复；只写路径引用，不传二进制）、--attach-mime MIME（配合最后一个 --attach）。
  *
  * 回执（receipt）：每投成一条在 stdout 打一行，带 `file=` 落盘路径与 `id=`（给了 --id 时）——
@@ -33,10 +46,11 @@
  * 需要「等这轮干完」的用 `--follow-up`（或 env `PI_MAILBOX_DELIVER=followUp`）。
  *
  * 退出码（统一口径，2026-12-07 审计 §2.10）：0 成功（含 `--list`/`--help`/`-n`）·
- * 2 用法错（未知选项、`--pid`/`--stale` 值不对、没有消息正文）· 3 前置不满足（没有匹配的在线会话）·
+ * 2 用法错（未知选项、`--pid`/`--stale` 值不对、两个身份选择器同时给、`--to` 的值里没有非空标签、没有消息正文）·
+ * 3 前置不满足（没有匹配的在线会话 / 身份选择器命中 0 或 >1 / 范围命中多个会话而没显式 `--all`）·
  * 4 环境不可用（一条都没写进去：权限/磁盘/名册目录不可创建）。
  *
- * 信箱根与两类文件的字段表：见本仓 `contract.md`（contractVersion: 1）。根只由 priority 解析：
+ * 信箱根与两类文件的字段表：见本仓 `contract.md`（contractVersion: 2）。根只由 priority 解析：
  * `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`
  * （后两个旧名只作只读别名；默认不跟 `PI_CODING_AGENT_DIR`）。与 `src/paths.mjs:mailboxRoot()` 同式
  * —— 直接 import，不再手抄一份。
@@ -51,28 +65,49 @@ const DEFAULT_STALE_SECONDS = 90;
 
 const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消息」（配合 pi-mailbox 插件）。
 
-用法：
-  mailbox-send --list                 看名册（谁在线、忙闲、cwd、是否自动化托管）
+用法（身份选择器 --to / --to-role / --session-id / --pid 互斥；-C 只是范围，可与任一组合）：
+  mailbox-send --list                 看名册（谁在线、忙闲、cwd、labels、是否自动化托管）
   mailbox-send --list --json
-  mailbox-send --all "消息…"           所有在线的手开会话（默认跳过自动化托管会话）
-  mailbox-send -C ~/some/repo "消息"     cwd 等于/位于该目录下的会话
+  mailbox-send --to lane:L1 "消息…"     按名册 labels 选人（可重复/逗号；命中的会话必须恰好 1 个）
+  mailbox-send --to-role reviewer "…"    糖：等价 --to role:reviewer
+  mailbox-send --session-id <sid> "…"    钉住某个会话实例（UUID）
   mailbox-send --pid 12345 "消息"       指定进程
+  mailbox-send -C ~/some/repo --to lane:L1 "…"  范围 × 身份：交集
+  mailbox-send -C ~/some/repo "消息"    该目录下恰好一个会话时才投；命中多个 = 歧义拒绝（exit 3）
+  mailbox-send --all "消息…"           显式广播：所有在线的手开会话（默认跳过自动化托管会话）
+  mailbox-send --all --to role:reviewer "…"  显式 --all 优先：广播给**所有**满足 --to 的会话（换序同义）
   mailbox-send --include-boot --all "…" 连 tmux 托管的 boot-* 也算上（会和它们自己的通道重复投递）
   mailbox-send -n …                    干跑，只打印会投给谁
 
+本会话自己那行在 --list 里标「← 本会话」；--all/-C 默认跳过自己，--pid 指向自己直接拒绝（防自投：
+消息绕一圈回到本上下文、被当成「别人发来的协调」）。确实要投给自己加 --include-self。
+
 选项：--from NAME · --stale SEC（默认 90）· --json（配合 --list）· --follow-up（等本轮收尾再插）
       --id ID（幂等键，≤128；给同一个 id 重投，读方只投一次）
+      --pin / --no-pin（默认 --pin：盖收件实例指纹 toPid/toSessionId/toLabel，读方据此扣下不属于本实例的件）
+      --include-self（连本会话自己也投；身份选择器指向自己时也必须显式给）
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
-退出码：0 成功 / 2 用法 / 3 前置不满足（没有匹配的在线会话）/ 4 环境不可用（写不进去）`;
+退出码：0 成功 / 2 用法（含两个身份选择器同时给、--to 的值里没有非空标签）/ 3 前置不满足（没有匹配的在线会话·身份选择器命中 0
+        或 >1·范围命中多个会话而没显式 --all·只命中本会话自己）/ 4 环境不可用（写不进去）`;
 
 /** 解析 argv；用法错写进返回值的 `error`（调用方按 2 退出）。 */
 function parse(argv) {
 	const opts = {
 		mode: "send",
 		all: true,
+		/** 用户**显式**给过 `--all`（不能被后置的 `--to`/`--pid` 之类把 `all` 覆写成窄投）。 */
+		allExplicit: false,
 		dir: null,
+		/** 身份选择器（三条互斥，见 `identitySelectorKinds()`）：`--pid` / `--session-id` / `--to`。 */
 		pid: null,
+		sessionId: null,
+		/** 寻址标签（可重复/逗号，小写；`--to-role R` = `--to role:R`）。命中须恰 1 个会话。 */
+		to: [],
+		/** 默认给件盖收件实例指纹（`toPid`/`toSessionId`/`toLabel`）；`--no-pin` 退回旧写方形。 */
+		pin: true,
 		includeBoot: false,
+		/** 允许投给本会话自己（默认跳过）：自投的消息绕一圈回到本上下文，会被当成别人发来的协调。 */
+		includeSelf: false,
 		dry: false,
 		json: false,
 		stale: DEFAULT_STALE_SECONDS,
@@ -95,8 +130,12 @@ function parse(argv) {
 		if (a === "-l" || a === "--list") opts.mode = "list";
 		else if (a === "-n" || a === "--dry-run") opts.dry = true;
 		else if (a === "--json") opts.json = true;
-		else if (a === "--all" || a === "-a") opts.all = true;
+		else if (a === "--all" || a === "-a") {
+			opts.all = true;
+			opts.allExplicit = true;
+		}
 		else if (a === "--include-boot") opts.includeBoot = true;
+		else if (a === "--include-self" || a === "--allow-self") opts.includeSelf = true;
 		else if (a === "-C" || a === "--dir") {
 			i += 1;
 			opts.dir = argv[i] ?? null;
@@ -109,7 +148,44 @@ function parse(argv) {
 				return opts;
 			}
 			opts.all = false;
-		} else if (a === "--stale") {
+		} else if (a === "--session-id") {
+			i += 1;
+			const value = (argv[i] ?? "").trim();
+			if (!value) {
+				opts.error = "mailbox-send: --session-id 需要会话 id";
+				return opts;
+			}
+			opts.sessionId = value;
+			opts.all = false;
+		} else if (a === "--to") {
+			i += 1;
+			const value = (argv[i] ?? "").trim();
+			if (!value) {
+				opts.error = "mailbox-send: --to 需要标签（<ns>:<value>，如 lane:L1）";
+				return opts;
+			}
+			// 值非空但一个标签都解析不出来（`--to ","` / `--to " , "`）也是用法错：留给后面的判据会把
+			// `to=[]` + `all=false` 当成「没给身份选择器」⇒ 静默退化成全广播（2026-12-11 L1 复核的 P1）。
+			const labels = parseLabels(value);
+			if (!labels.length) {
+				opts.error = "mailbox-send: --to 的值里没有非空标签（形如 `--to lane:L1` 或 `--to a:x,b:y`）";
+				return opts;
+			}
+			opts.to.push(...labels);
+			opts.all = false;
+		} else if (a === "--to-role") {
+			i += 1;
+			const value = (argv[i] ?? "").trim();
+			if (!value) {
+				opts.error = "mailbox-send: --to-role 需要角色名（如 reviewer / hub）";
+				return opts;
+			}
+			// 糖：role 不是独立字段，只是 labels 的一个命名空间（与 presence 的 `<ns>:<value>` 同形）。
+			opts.to.push(...parseLabels(`role:${value}`));
+			opts.all = false;
+		} else if (a === "--pin") opts.pin = true;
+		else if (a === "--no-pin") opts.pin = false;
+		else if (a === "--stale") {
 			i += 1;
 			opts.stale = Number(argv[i]);
 			if (!Number.isFinite(opts.stale)) {
@@ -157,7 +233,38 @@ function parse(argv) {
 			return opts;
 		} else opts.text.push(a);
 	}
+	// 显式 `--all` 是广播意图，不能被后面出现的身份选择器把 `all` 覆写成窄投：《`--all --to X` 先给会变成
+	// `all=false` ⇒ rc 3，且报错还劝人「显式加 --all」（自相矛盾）。换序同义：广播面 = 满足过滤的**全部**会话。
+	if (opts.allExplicit) opts.all = true;
+	// 两个身份选择器同时给不是「窄者胜」而是**用法错**（2026-12-11）：隐式优先级会让调用方以为自己指定了
+	// 唯一目标，实际却按另一条规则选人 —— 这正是「猜错就是别人的上下文被污染」的那类错。
+	const kinds = identitySelectorKinds(opts);
+	if (kinds.length > 1) {
+		opts.error = `mailbox-send: 身份选择器只能给一个（收到 ${kinds.join(" + ")}）：--pid / --session-id / --to 三选一；-C 是范围过滤，可以叠加`;
+	}
 	return opts;
+}
+
+/** `--to` / `--to-role` 的值 → 标签数组（逗号分隔、小写；名册里的标签也是这个形状）。 */
+function parseLabels(value) {
+	return value
+		.split(",")
+		.map((label) => label.trim().toLowerCase())
+		.filter(Boolean);
+}
+
+/** 用到的身份选择器（名字数组，用来判「同时给两个」）。 */
+function identitySelectorKinds(o) {
+	const kinds = [];
+	if (o.pid != null) kinds.push("--pid");
+	if (o.sessionId != null) kinds.push("--session-id");
+	if (o.to.length) kinds.push("--to");
+	return kinds;
+}
+
+/** 给了任一条身份选择器吗（`-C` 只是范围，不算）。 */
+function hasIdentity(o) {
+	return o.pid != null || o.sessionId != null || o.to.length > 0;
 }
 
 /** 名册里还活着的条目：心跳够新、进程还在。顺手清理僵尸文件（pid 已不存在）。 */
@@ -215,6 +322,47 @@ function alive(pid) {
 	}
 }
 
+/** `/proc/<pid>/comm`；读不到返回 ""。 */
+function comm(pid) {
+	try {
+		return fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+	} catch {
+		return "";
+	}
+}
+
+/** `/proc/<pid>/stat` 的 ppid（第 4 字段）；comm 可能含空格/括号，从最后一个 ")" 后切。 */
+function ppidOf(pid) {
+	try {
+		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+		const value = Number(rest[1]);
+		return Number.isInteger(value) && value > 0 ? value : 0;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * 本会话的 pi 进程 pid：沿 /proc 的 ppid 链上溯，第一个 `comm == "pi"` 的祖先。
+ *
+ * 为什么必须看进程树：`mailbox-send` 是会话里起的**子进程**（bash/工具），它自己没有会话身份 —— 名册里
+ * `<pid>.json` 写的是那个 `pi` 进程的 pid，不是 `$$`。2026-12-10 事故就是没这个判据：Median 会话把名册里
+ * 自己那行当成「同仓另一个会话」，用 `--pid` 给自己发协调消息，绕一圈回本上下文，白跑一轮。
+ *
+ * 找不到（终端里直接手跑）返回 null —— 那时本来就不存在「自己」。
+ *
+ * @returns {number | null}
+ */
+function owningPiPid() {
+	let pid = process.pid;
+	for (let hops = 0; hops < 64 && pid > 1; hops += 1) {
+		if (comm(pid) === "pi") return pid;
+		pid = ppidOf(pid);
+	}
+	return null;
+}
+
 function realpathOrSelf(target) {
 	try {
 		return fs.realpathSync(target);
@@ -223,9 +371,36 @@ function realpathOrSelf(target) {
 	}
 }
 
+/** 名册条目带的标签（小写；缺字段 = 没有标签，老 presence 零回归）。 */
+function entryLabels(entry) {
+	return (Array.isArray(entry?.labels) ? entry.labels : []).map((label) => String(label).toLowerCase());
+}
+
+/**
+ * 命中身份选择器吗。`--pid` / `--session-id` 是精确实例；`--to` 是**任一标签命中**（OR），
+ * 命中几个会话由调用方判歧义（0 或 >1 都是拒绝，不猜）。
+ */
+function identityMatches(entry, o) {
+	if (o.pid != null && Number(entry?.pid ?? 0) !== o.pid) return false;
+	if (o.sessionId != null && String(entry?.sessionId ?? "") !== o.sessionId) return false;
+	if (o.to.length) {
+		const own = entryLabels(entry);
+		if (!o.to.some((label) => own.includes(label))) return false;
+	}
+	return true;
+}
+
+/**
+ * 这条名册条目是不是**候选**（还没做自投过滤）。三类条件可叠加（交集）：
+ * 身份选择器 / 范围 `-C` / boot 过滤。
+ *
+ * boot 过滤只作用于**广播面**（没给身份选择器）：`boot-*` 会话有自己的 tmux 通道，广播会重复投递；
+ * 而 `--pid` / `--session-id` / `--to` 是点名，点名就是有意，照投（`--to boot:hub-boot` 是 boot 会话
+ * 唯一可寻址的名字）。
+ */
 function matches(entry, o) {
-	if (o.pid != null) return Number(entry?.pid ?? 0) === o.pid;
-	if (!o.includeBoot && entry?.boot) return false;
+	if (!hasIdentity(o) && !o.includeBoot && entry?.boot) return false;
+	if (!identityMatches(entry, o)) return false;
 	if (o.dir) {
 		const target = realpathOrSelf(expandHomeTilde(o.dir));
 		const cwd = realpathOrSelf(String(entry?.cwd || "/"));
@@ -234,9 +409,28 @@ function matches(entry, o) {
 	return true;
 }
 
+/** 歧义/空命中要列的那一行候选：pid / sessionId / labels / startedAt / mode（照实，不猜）。 */
+function candidateLine(entry) {
+	const labels = entryLabels(entry);
+	return `  pid ${entry.pid}	sessionId ${entry.sessionId ?? "-"}	labels ${labels.length ? labels.join(",") : "-"}	started ${entry.startedAt ?? "-"}	mode ${entry.mode ?? "-"}	cwd ${entry.cwd ?? "?"}`;
+}
+
 /** 投一条；返回是否写进去了。干跑只打印。 */
 function deliver(entry, text, o) {
 	const pid = Number(entry.pid);
+	/**
+	 * 收件实例指纹（契约 §2，2026-12-11 L1）：按**发件时刻**的名册盖「这条给哪个实例」。
+	 * `toLabel` 只记**实际命中的那个寻址标签**（`--to a,b` 是 OR，记第一个可能记成目标没有的标签）。
+	 * `--no-pin` 退回旧写方形（三个字段都不写，读方 fail-open 照投）。
+	 */
+	const own = entryLabels(entry);
+	const pin = o.pin
+		? {
+				toPid: pid,
+				toSessionId: typeof entry.sessionId === "string" && entry.sessionId.trim() ? entry.sessionId.trim() : null,
+				toLabel: o.to.find((label) => own.includes(label)) ?? null,
+			}
+		: {};
 	if (o.dry) {
 		console.log(`[dry-run] 会投给 pid ${pid}  (${entry.cwd})  ${text.length} 字符  附件 ${o.attachments?.length ?? 0} 个`);
 		return true;
@@ -251,6 +445,7 @@ function deliver(entry, text, o) {
 			deliverAs: o.deliver ?? null,
 			attachments: o.attachments,
 			root: mailboxRoot(),
+			...pin,
 		});
 	} catch (error) {
 		console.error(`[mailbox] pid ${pid} 投递失败：${error?.message ?? error}`);
@@ -262,9 +457,10 @@ function deliver(entry, text, o) {
 	return true;
 }
 
-function printList(entries, o) {
+function printList(entries, o, selfPid = null) {
 	if (o.json) {
-		console.log(JSON.stringify(entries, null, 1));
+		// `self` 是读本名册时**现算**的派生字段（不落盘）：脚本据此过滤「自己」，不用手抄 pid
+		console.log(JSON.stringify(entries.map((e) => ({ ...e, self: selfPid != null && Number(e.pid) === selfPid })), null, 1));
 		return;
 	}
 	if (!entries.length) {
@@ -274,8 +470,9 @@ function printList(entries, o) {
 	const pad = (value, width) => String(value).padEnd(width);
 	console.log(`${pad("pid", 8)}${pad("类型", 10)}${pad("状态", 6)}${pad("心跳", 8)}cwd`);
 	for (const e of entries) {
+		const self = selfPid != null && Number(e.pid) === selfPid ? "  ← 本会话" : "";
 		console.log(
-			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}`,
+			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}${self}`,
 		);
 	}
 }
@@ -292,8 +489,9 @@ function main(argv) {
 	}
 	const root = mailboxRoot();
 	const entries = aliveEntries(root, opts.stale);
+	const selfPid = owningPiPid();
 	if (opts.mode === "list") {
-		printList(entries, opts);
+		printList(entries, opts, selfPid);
 		return EXIT.ok;
 	}
 	const text = opts.text.join(" ").trim();
@@ -301,24 +499,71 @@ function main(argv) {
 		console.error("mailbox-send: 没有消息正文（--help 看用法）");
 		return EXIT.usage;
 	}
-	const targets = entries.filter((e) => matches(e, opts)).sort((a, b) => Number(a.pid) - Number(b.pid));
-	if (!targets.length) {
-		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走它们自己的通道）");
+	/**
+	 * 候选集合 = 命中（身份 / 范围 / boot 过滤）的全部会话，**含本会话自己**。
+	 *
+	 * 顺序是本次事故的根因（2026-12-11）：旧代码先做自投过滤、再数「剩几个」——`{自己, 刚开的新会话}`
+	 * 跳过自己只剩 1 个，歧义门就没触发，给上一批工作的通报投给了 2.5 分钟前才起的无关会话。
+	 * 判据必须是**过滤之前**的命中数：`-C` 命中多个就 exit 3，「剩 1 个」永远不作为投递依据。
+	 */
+	const eligible = entries.filter((e) => matches(e, opts)).sort((a, b) => Number(a.pid) - Number(b.pid));
+	const identity = hasIdentity(opts);
+	/**
+	 * 自投闸（2026-12-10 Median 事故）：`--pid` 明确指向本会话就直接拒，广播面（--all/-C）默认跳过。
+	 * 判据只看「目标是不是我的 pi 祖先」，不做任何 cwd/名字推断 —— 同目录多会话时猜错就是自己的上下文被污染。
+	 */
+	if (opts.pid != null && selfPid != null && opts.pid === selfPid && !opts.includeSelf) {
+		console.error(
+			`mailbox-send: pid ${selfPid} 就是本会话自己（名册里那行 cwd=${entries.find((e) => Number(e.pid) === selfPid)?.cwd ?? "?"}）⇒ 拒绝自投。`,
+		);
+		console.error("  真要投给自己（写进本会话上下文）加 --include-self。");
 		return EXIT.precondition;
 	}
 	/**
-	 * `-C <dir>` 在**同一个 cwd 有多个会话**时是歧义的（实测：`-C <某个多会话目录>` 把一条给 reviewer 的
-	 * 回复投给了同目录另一个会话，2026-12-10）。目录是「项目」不是「人」，猜错一次就是别人的上下文被污染，
-	 * 所以这里**拒绝猜测**：列候选 pid 让调用方用 `--pid`（或显式 `--all` 广播）。
+	 * 身份选择器命中 0 ⇒ 响亮失败（契约 §4）：老名册没有 labels / 标签写错时，猜一个「大概是谁」比不投更糟。
+	 * 把当前名册里所有可用 labels 打出来，调用方一眼能看出是标签没设还是打错了。
 	 */
-	if (opts.dir && opts.pid == null && !opts.all && targets.length > 1) {
+	if (identity && !eligible.length) {
+		console.error("mailbox-send: 身份选择器没有命中任何在线会话 ⇒ 一条不投（不猜）。");
+		const available = [...new Set(entries.flatMap((e) => entryLabels(e)))].sort();
 		console.error(
-			`mailbox-send: -C 命中 ${targets.length} 个会话（同一 cwd 多会话，无法判断该投给谁）⇒ 拒绝投递：`,
+			available.length
+				? `  名册里现有的 labels：${available.join(", ")}`
+				: "  名册里没有任何 labels（发送方需设 PI_MAILBOX_LABELS 或 <cwd>/.pi/mailbox-target）",
 		);
-		for (const e of targets) {
-			console.error(`  pid ${e.pid}	${e.status ?? "?"}	${e.cwd}`);
+		console.error("  mailbox-send --list --json 看完整名册（pid / sessionId / labels / startedAt / mode）。");
+		return EXIT.precondition;
+	}
+	/**
+	 * 歧义门（判据 = **自投过滤之前**的命中数，含自己）：`-C` 是「项目」不是「人」，`--to` 也可能撞名
+	 * （两个会话都标 `role:reviewer`）。命中 >1 就拒绝猜测，列候选与下一步；显式 `--all` 才是广播意图。
+	 * `--pid` / `--session-id` 是精确实例，命中数天然 ≤1，不走这道门。
+	 */
+	if (!opts.all && eligible.length > 1 && (opts.dir || opts.to.length)) {
+		const what = opts.dir ? `-C ${expandHomeTilde(opts.dir)}` : `--to ${opts.to.join(",")}`;
+		console.error(
+			`mailbox-send: [ambiguous] ${what} 命中 ${eligible.length} 个会话（含本会话自己），无法判断该投给谁 ⇒ 拒绝投递、一条不投：`,
+		);
+		for (const e of eligible) console.error(candidateLine(e));
+		console.error(
+			"  下一步：--pid <pid> / --session-id <sid> / --to <label> 指定唯一目标；确实要广播给全部匹配会话时显式加 --all。",
+		);
+		return EXIT.precondition;
+	}
+	let targets = eligible;
+	let skippedSelf = 0;
+	if (selfPid != null && !opts.includeSelf) {
+		const before = targets.length;
+		targets = targets.filter((e) => Number(e.pid) !== selfPid);
+		skippedSelf = before - targets.length;
+		if (skippedSelf) console.error(`[mailbox] 跳过本会话 pid ${selfPid}（防自投；确实要投给自己加 --include-self）`);
+	}
+	if (!targets.length) {
+		if (skippedSelf) {
+			console.error("mailbox-send: 只命中本会话自己（已跳过）—— 目标应是别的会话；确实要自投加 --include-self。");
+			return EXIT.precondition;
 		}
-		console.error("  用 --pid <pid> 指定目标；确实要广播给全部匹配会话时显式加 --all。");
+		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走它们自己的通道）");
 		return EXIT.precondition;
 	}
 	const deliverAs = opts.deliver ?? ((process.env.PI_MAILBOX_DELIVER || "").trim() || null);

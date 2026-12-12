@@ -12,16 +12,35 @@ import { audit, formatLocal } from "../../kit/paths.ts";
 import { notifyTag } from "pi-plugin-kit";
 import { once } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
-import { MAX_TIMER_MS, pruneDeadTimerFiles, readTimers, supersedePendingTimers, writeTimers } from "./store.ts";
-import type { TimerEntry } from "./store.ts";
+import type { WaitScope } from "../../kit/state.ts";
+import {
+	claimLegacyTimers,
+	isOwnTimer,
+	LEGACY_SESSION_ID,
+	MAX_TIMER_MS,
+	pruneDeadTimerFiles,
+	readTimers,
+	readTimersFor,
+	supersedePendingTimers,
+	writeTimers,
+} from "./store.ts";
+import type { StoredTimerEntry, TimerEntry } from "./store.ts";
+
+/** `off` 清场的结果：撤掉的条数 + **保留的**显式共享条数（后者必须在文案与审计里点名）。 */
+export interface DroppedWaiting {
+	removed: number;
+	keptShared: number;
+}
 
 export interface TimerUnit {
 	/** 底栏段：`tm2@15:06`；没有等待件就是空数组。 */
 	statusSegments(): string[];
 	count(): number;
 	nextDue(): number | null;
-	/** 撤掉这个 cwd 的待响计时器（`auto_switch off` 清场）。 */
-	dropWaiting(cwd: string): number;
+	/** 撤掉本会话的待响计时器（`auto_switch off` 清场）；`origin:"shared"` 留在盘上但撤掉本实例的句柄。 */
+	dropWaiting(scope: WaitScope & { cwd: string }): DroppedWaiting;
+	/** `session_start` 的收养策略（fork / new+parentSession）：把别的会话的条目改写成本会话的。 */
+	adoptWaiting(by: string): number;
 	/** 以磁盘为准对齐句柄（session_start / `/reload` 后调用）。 */
 	reconcile(): void;
 	/** 恢复磁盘计时器前的清理：删掉死进程的残留件。 */
@@ -29,7 +48,18 @@ export interface TimerUnit {
 	dispose(event: { reason?: string }): void;
 }
 
-function timerText(entry: TimerEntry): string {
+/** 已经报过的休眠条目（每次 `reconcile` 都看盘，重复告警只会淹没日志）。 */
+const dormantWarned = new Set<string>();
+
+function sessionIdOf(ctx: ExtensionContext): string {
+	try {
+		return ctx.sessionManager?.getSessionId?.() ?? "unknown";
+	} catch {
+		return "unknown";
+	}
+}
+
+function timerText(entry: StoredTimerEntry): string {
 	const at = formatLocal(new Date(entry.dueAt));
 	const lateMin = Math.max(0, Math.round((Date.now() - entry.dueAt) / 60_000));
 	return (
@@ -43,10 +73,20 @@ export function createTimerUnit(
 	pi: ExtensionAPI,
 	wake: (m: WakeMessage) => void,
 	onChange: () => void = () => undefined,
+	/** 本会话的归属判据（入口按 `runtime.state` 注入）：读/武装/计数都只认它。 */
+	selfScope: () => WaitScope = () => ({ sessionId: "unknown", startedAt: "" }),
+	/**
+	 * 本会话现在还在收件状态吗（入口按 `runtime.state.keepAlive` 注入）。
+	 *
+	 * `off` 之后即使 reconcile 被再调一次（`/reload` 同 sessionId 换实例、后台 prune 触发），
+	 * 也不许把到点句柄重新挂上 —— 否则「off 的会话不再被叫醒」在 reload 这条路上又是假的。
+	 * 盘上条目一律不动：下一个 `on` / 新会话的 reconcile 再重新武装。
+	 */
+	receiving: () => boolean = () => true,
 ): TimerUnit {
 	const handles = new Map<string, ReturnType<typeof setTimeout>>();
 
-	const fire = (entry: TimerEntry): void => {
+	const fire = (entry: StoredTimerEntry): void => {
 		handles.delete(entry.id);
 		writeTimers(readTimers().filter((t) => t.id !== entry.id));
 		onChange();
@@ -67,7 +107,7 @@ export function createTimerUnit(
 		});
 	};
 
-	const arm = (entry: TimerEntry): void => {
+	const arm = (entry: StoredTimerEntry): void => {
 		const prev = handles.get(entry.id);
 		if (prev) clearTimeout(prev);
 		const handle = once(Math.max(0, entry.dueAt - Date.now()), () => fire(entry));
@@ -75,16 +115,40 @@ export function createTimerUnit(
 		onChange();
 	};
 
-	/** 以磁盘为准对齐句柄：删掉消失的、补上新增的、到点的立即触发。 */
+	/**
+	 * 以磁盘为准对齐句柄：只 arm/fire **本会话 + 显式共享**的条目。
+	 *
+	 * 别的会话的条目（`/new` 之前的 checkpoint、旧版本遗留）属于「休眠」：不 arm、不 fire、**不删**
+	 * —— 删掉就等于把上一会话的等待静默吃掉，而它可能是那个会话还需要的线索。休眠只在
+	 * `auto_timer list` / `off` 文案 / `timer-dormant` 审计里可见。
+	 */
 	const reconcile = (): void => {
+		const scope = selfScope();
+		claimLegacyTimers(scope);
 		const disk = readTimers();
-		const ids = new Set(disk.map((t) => t.id));
+		const own = disk.filter((t) => isOwnTimer(t, scope.sessionId));
+		const dormant = disk.filter((t) => !isOwnTimer(t, scope.sessionId));
+		if (dormant.length) {
+			const sig = dormant.map((t) => t.id).sort().join(",");
+			if (!dormantWarned.has(sig)) {
+				dormantWarned.add(sig);
+				audit({ kind: "timer-dormant", sessionId: scope.sessionId, count: dormant.length, ids: dormant.map((t) => t.id) });
+			}
+		}
+		const ids = new Set(own.map((t) => t.id));
 		for (const [id, h] of [...handles]) {
 			if (ids.has(id)) continue;
 			clearTimeout(h);
 			handles.delete(id);
 		}
-		for (const t of disk) {
+		// 收工（off）的会话不武装任何句柄：到点的、没到点的都留着盘上，等 `on` 或下一个会话。
+		if (!receiving()) {
+			for (const h of handles.values()) clearTimeout(h);
+			handles.clear();
+			onChange();
+			return;
+		}
+		for (const t of own) {
 			if (handles.has(t.id)) continue;
 			if (t.dueAt <= Date.now()) fire(t);
 			else arm(t);
@@ -92,35 +156,64 @@ export function createTimerUnit(
 		onChange();
 	};
 
-	const dropWaiting = (cwd: string): number => {
+	/**
+	 * `off` = 清本会话：撤 `sessionId===self && origin!=="shared"`（cwd 只作二次收窄）。
+	 *
+	 * `origin:"shared"` 留在盘上（用户 `/timer` 的显式意图跨会话成立），但**本实例的到点句柄一并撤掉**：
+	 * 收工的会话不许再被它叫醒（否则文案「只会在下一个会话里叫醒」就是假的）。下一个 `on` / 换会话
+	 * 的 `reconcile()` 再从盘上重新武装。
+	 */
+	const dropWaiting = (scope: WaitScope & { cwd: string }): DroppedWaiting => {
 		const before = readTimers();
-		// 只撤这个 cwd 的：没有 cwd 的条目（TUI `/timer` 排的，不绑定工作目录）属于会话本身，收工不能连带撤掉。
-		const keep = before.filter((t) => t.cwd !== cwd);
-		if (keep.length === before.length) return 0;
-		for (const t of before) {
-			if (keep.includes(t)) continue;
+		const removable = before.filter(
+			(t) => t.sessionId === scope.sessionId && t.origin !== "shared" && (t.cwd === undefined || t.cwd === scope.cwd),
+		);
+		const keptShared = before.filter((t) => t.origin === "shared");
+		if (!removable.length && !keptShared.length) return { removed: 0, keptShared: 0 };
+		const gone = new Set(removable.map((t) => t.id));
+		for (const t of [...removable, ...keptShared]) {
 			const h = handles.get(t.id);
 			if (h) clearTimeout(h);
 			handles.delete(t.id);
 		}
-		writeTimers(keep);
+		writeTimers(before.filter((t) => !gone.has(t.id)));
 		onChange();
-		return before.length - keep.length;
+		return { removed: gone.size, keptShared: keptShared.length };
+	};
+
+	/** `fork` / `new+parentSession`（交棒、克隆）：同一段对话的分支，等待的是同一件事 ⇒ 改写成认领。 */
+	const adoptWaiting = (by: string): number => {
+		const scope = selfScope();
+		const all = readTimers();
+		const targets = all.filter(
+			(t) =>
+				t.origin !== "shared" &&
+				Boolean(t.sessionId) &&
+				t.sessionId !== scope.sessionId &&
+				t.sessionId !== LEGACY_SESSION_ID,
+		);
+		if (!targets.length) return 0;
+		const ids = new Set(targets.map((t) => t.id));
+		writeTimers(all.map((t) => (ids.has(t.id) ? { ...t, sessionId: scope.sessionId } : t)));
+		audit({ kind: "timer-adopted", by, ids: [...ids], sessionId: scope.sessionId, from: [...new Set(targets.map((t) => t.sessionId))] });
+		reconcile();
+		return ids.size;
 	};
 
 	const unit: TimerUnit = {
 		statusSegments() {
-			const list = readTimers();
+			const list = readTimersFor(selfScope().sessionId);
 			if (!list.length) return [];
 			const next = Math.min(...list.map((t) => t.dueAt));
 			return [`tm${list.length}@${formatLocal(new Date(next)).slice(11)}`];
 		},
-		count: () => readTimers().length,
+		count: () => readTimersFor(selfScope().sessionId).length,
 		nextDue() {
-			const list = readTimers();
+			const list = readTimersFor(selfScope().sessionId);
 			return list.length ? Math.min(...list.map((t) => t.dueAt)) : null;
 		},
 		dropWaiting,
+		adoptWaiting,
 		reconcile,
 		prune: () => pruneDeadTimerFiles(),
 		dispose(event) {
@@ -154,30 +247,37 @@ export function createTimerUnit(
 				note: { type: "string", description: "到点时给自己看的一句话：该干什么/该看什么" },
 				id: { type: "string", description: "cancel 的目标 id（或 all）" },
 				stack: { type: "boolean", description: "允许与本 cwd 已有计时器并存（默认 false = 新点替换旧点）" },
+				shared: { type: "boolean", description: "显式跨会话：本 pid 的下一个会话也被它叫醒（默认 false = 只属于本会话）" },
 			},
 			required: ["action"],
 			additionalProperties: false,
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const p = (params ?? {}) as { action?: string; after?: string; note?: string; id?: string; stack?: boolean };
+			const p = (params ?? {}) as { action?: string; after?: string; note?: string; id?: string; stack?: boolean; shared?: boolean };
 			const action = String(p.action ?? "list");
 			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
-			const describe = (t: TimerEntry) =>
+			const describe = (t: StoredTimerEntry) =>
 				`  ${t.id}  ${formatLocal(new Date(t.dueAt))}${t.dueAt <= Date.now() ? "（已到点，下一轮会叫）" : ""}\n      ${t.note.replace(/\s+/g, " ").slice(0, 160)}`;
 
 			if (action === "list") {
-				const list = readTimers();
+				const scope = selfScope();
+				const list = readTimersFor(scope.sessionId);
+				const dormant = readTimers().filter((t) => !isOwnTimer(t, scope.sessionId));
+				const dormantNote = dormant.length
+					? `\n另休眠 ${dormant.length} 条（其他会话或旧版本遗留，不会叫醒本会话；auto_timer cancel <id> 可清）`
+					: "";
 				return {
 					content: [
 						{
 							type: "text" as const,
-							text: list.length
-								? `本会话计时器（${list.length} 个）：\n${list.map(describe).join("\n")}`
-								: "本会话没有计时器（auto_timer({action:\"set\", after:\"25m\"}) 排一个）",
+							text:
+								(list.length
+									? `本会话计时器（${list.length} 个）：\n${list.map(describe).join("\n")}`
+									: "本会话没有计时器（auto_timer({action:\"set\", after:\"25m\"}) 排一个）") + dormantNote,
 						},
 					],
-					details: { timers: list },
+					details: { timers: list, dormant },
 				};
 			}
 
@@ -212,6 +312,7 @@ export function createTimerUnit(
 			if (due.getTime() - Date.now() > MAX_TIMER_MS) {
 				return fail(`计时器最长 ${MAX_TIMER_MS / 86_400_000} 天；跨天开工请用 systemd timer + mailbox-send（见 README）`);
 			}
+			const sessionId = sessionIdOf(ctx);
 			const entry: TimerEntry = {
 				id: `tm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
 				dueAt: due.getTime(),
@@ -219,15 +320,21 @@ export function createTimerUnit(
 				createdAt: new Date().toISOString(),
 				source: "agent",
 				cwd: ctx.cwd,
+				sessionId,
+				// 默认只属于本会话；显式 shared:true 才允许「本 pid 的下一个会话也被它叫醒」。
+				origin: p.shared ? "shared" : "session",
 			};
-			const pending = readTimers();
-			const sup = p.stack ? { list: [...pending, entry], replaced: [] as TimerEntry[] } : supersedePendingTimers(pending, entry);
+			const all = readTimers();
+			// 互斥只在本会话自己的同 cwd 条目之间做：别的会话（休眠）与共享件一条都不许被这条顶掉。
+			const mutable = all.filter((t) => isOwnTimer(t, sessionId) && t.origin !== "shared" && (t.cwd ?? "") === (entry.cwd ?? ""));
+			const others = all.filter((t) => !mutable.includes(t));
+			const sup = p.stack ? { list: [...mutable, entry], replaced: [] as TimerEntry[] } : supersedePendingTimers(mutable, entry);
 			for (const t of sup.replaced) {
 				const h = handles.get(t.id);
 				if (h) clearTimeout(h);
 				handles.delete(t.id);
 			}
-			writeTimers(sup.list);
+			writeTimers([...others, ...sup.list]);
 			arm(entry);
 			if (sup.replaced.length) {
 				audit({ kind: "timer-superseded", by: entry.id, ids: sup.replaced.map((t) => t.id), cwd: ctx.cwd });
@@ -259,7 +366,7 @@ export function createTimerUnit(
 			const parts = raw.split(/\s+/).filter(Boolean);
 			const sub = (parts[0] ?? "").toLowerCase();
 			if (!raw || sub === "list" || sub === "ls") {
-				const list = readTimers();
+				const list = readTimersFor(selfScope().sessionId);
 				ctx.ui?.notify?.(
 					list.length
 						? `本会话计时器（${list.length} 个）：\n${list.map((t) => `${t.id}  ${formatLocal(new Date(t.dueAt))}  ${t.note}`).join("\n")}`
@@ -295,6 +402,9 @@ export function createTimerUnit(
 				note: parts.slice(1).join(" ") || "（TUI 计时器）",
 				createdAt: new Date().toISOString(),
 				source: "tui",
+				sessionId: sessionIdOf(ctx),
+				// 用户显式排的：不绑定工作目录、不随 agent 收工消失（off 只清本会话的 agent 等待件）。
+				origin: "shared",
 			};
 			writeTimers([...readTimers(), entry]);
 			reconcile();

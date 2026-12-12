@@ -25,6 +25,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { readJson } from "pi-plugin-kit";
+
 /** 交接端点的解析结果。`url` 不带尾斜杠。 */
 export interface HubEndpoint {
 	url: string;
@@ -66,14 +68,6 @@ function configDir(env: NodeJS.ProcessEnv): string {
 	return env.PI_HUB_CONFIG_DIR?.trim() || path.join(os.homedir(), ".config", "pi-hub");
 }
 
-function readJsonFile(file: string): Record<string, unknown> | undefined {
-	try {
-		return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-	} catch {
-		return undefined;
-	}
-}
-
 function normalizeHost(host: string | undefined): string {
 	const text = String(host ?? "").trim();
 	// `0.0.0.0` / `::` 是监听地址，不是可连地址；本机会话一律走回环。
@@ -91,7 +85,7 @@ export function resolveHubEndpoint(env: NodeJS.ProcessEnv = process.env): HubEnd
 	const explicit = env.PI_HUB_URL?.trim();
 	let url = explicit ? explicit.replace(/\/+$/, "") : "";
 	if (!url) {
-		const listen = readJsonFile(path.join(dir, "listen.json"));
+		const listen = readJson<Record<string, unknown>>(path.join(dir, "listen.json"));
 		const port = Number(listen?.port ?? 6768);
 		const host = normalizeHost(typeof listen?.host === "string" ? listen.host : undefined);
 		if (!Number.isFinite(port) || port <= 0) return undefined;

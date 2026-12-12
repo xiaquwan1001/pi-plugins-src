@@ -131,6 +131,85 @@ test("newSession 永不返回 ⇒ 同型收口，挂掉的那次 attempt 回滚�
 	}
 });
 
+test("newSession 跑完 withSession 才不返回 ⇒ 换手已发生：记 swapped(lateConfirm)，不回滚、不报错", async () => {
+	// 2026-12-10 y700-elden 现场：5 s 就 swapped，但 `newSession` 的 promise 90 s 后才被上界摇醒，
+	// handler 把一次**成功**的交接判成 timeout 并回滚（去抖时钟改回旧值 + 一条 Handoff aborted）。
+	// 真实成因：`withSession` 里 await 的 `sendUserMessage` 要等新会话把 kickoff 这一轮跑完。
+	const { agent, host, read } = await setup();
+	process.env.PI_AGENT_HANDOFF_WAIT_MS = String(WAIT_MS);
+	try {
+		await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
+		await host.emit("agent_settled", {});
+
+		const healthy = host.ctx.newSession;
+		host.ctx.newSession = async (opts) => {
+			host.calls.newSession.push({ parentSession: opts.parentSession });
+			await opts.withSession({
+				ui: { notify: (message, kind) => host.notes.push({ message: `[new] ${message}`, kind }) },
+				sendUserMessage: async (text, sendOpts) => {
+					host.calls.sendUserMessage.push({ text, opts: sendOpts });
+				},
+			});
+			return never(); // 换手已经落地，但宿主那条 promise 永不 settle（旧调用帧被换掉了）
+		};
+
+		const outcome = await bounded(host.command(""));
+		assert.notEqual(outcome, "STILL_WAITING", "仍然必须有上界，不能把会话挂住");
+		assert.equal(host.calls.sendUserMessage.length, 1, "kickoff 已经投进新会话（不 await 也一样入队）");
+
+		const last = read().at(-1);
+		assert.equal(last.event, "swapped", "换手已发生：只记成功，不记 refuse");
+		assert.equal(last.lateConfirm, true, "这条是迟到确认，与 session_start 回读那条区分开");
+		const errors = host.notes.filter((note) => note.kind === "error");
+		assert.equal(errors.length, 0, "一次成功的交接不生产 error notify");
+		assert.equal(
+			read().filter((line) => line.event === "refuse").length,
+			0,
+			"没有 refuse（timeout 分支根本没走）",
+		);
+
+		host.ctx.newSession = healthy;
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("kickoff 那一轮跑很久（sendUserMessage 不返回）⇒ 不拖住换手：正常记 swapped，不超时", async () => {
+	// 这才是 y700-elden 真正的成因：`sendUserMessage()` → `prompt()` → `_startRun()` 要等新会话
+	// 把 kickoff 这一轮**跑完**才 resolve，而 `newSession()` await 整个 `withSession`。
+	const { agent, host, read } = await setup();
+	process.env.PI_AGENT_HANDOFF_WAIT_MS = String(WAIT_MS);
+	try {
+		await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
+		await host.emit("agent_settled", {});
+
+		const healthy = host.ctx.newSession;
+		host.ctx.newSession = async (opts) => {
+			host.calls.newSession.push({ parentSession: opts.parentSession });
+			await opts.withSession({
+				ui: { notify: (message, kind) => host.notes.push({ message: `[new] ${message}`, kind }) },
+				sendUserMessage: (text, sendOpts) => {
+					host.calls.sendUserMessage.push({ text, opts: sendOpts });
+					return never(); // 新会话的第一轮一直在跑
+				},
+			});
+			return { cancelled: false };
+		};
+
+		const outcome = await bounded(host.command(""));
+		assert.notEqual(outcome, "STILL_WAITING", "不 await kickoff ⇒ withSession 立即返回，newSession 不该挂住");
+		const kinds = read().map((line) => `${line.event}/${line.reason ?? ""}`);
+		assert.equal(kinds.at(-1), "swapped/", `没超时也没报错，而是直接换了会话（实际审计：${kinds.join(" | ")}）`);
+		assert.notEqual(read().at(-1).lateConfirm, true, "走的是正常完成路径，不是靠上界兑底的迟到确认（否则 kickoff 仍在拖住换手）");
+		assert.equal(host.notes.filter((note) => note.kind === "error").length, 0);
+		host.ctx.newSession = healthy;
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
 test("PI_AGENT_HANDOFF_WAIT_MS 未设置/空串/非法/≤0 ⇒ 90 000（Number(\"\") === 0 陷阱）", () => {
 	const saved = process.env[WAIT_MS_ENV];
 	try {

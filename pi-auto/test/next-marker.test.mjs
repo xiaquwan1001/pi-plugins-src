@@ -1,0 +1,223 @@
+// 「收工但留下下一批」的显式意图 marker（PLAN `handoff-watcher-20261210` §1.1 冻结契约）：
+// 写/清/列三件事 + 形状逐字段 + 「裸 off 不写」「shutdown 不删」两条阴性对照。
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import test from "node:test";
+
+import { createHost } from "./helpers.mjs";
+import { autoRoot, bootConsumedRoot, nextMarkerPath, nextMarkerRoot, procStartTime } from "../src/kit/paths.ts";
+import { clearNextMarker, listNextMarkers, writeNextMarker } from "../src/units/session/marker.ts";
+
+const CWD = "/tmp/proj-marker";
+
+function markerFile(cwd = CWD) {
+	return nextMarkerPath(cwd);
+}
+
+function readMarker(cwd = CWD) {
+	return JSON.parse(readFileSync(markerFile(cwd), "utf8"));
+}
+
+test("off + next 写出 marker：形状逐字段符合 §1.1，且 session_shutdown 不删", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		const res = await h.callTool("auto_switch", {
+			action: "off",
+			next: "跑 §2 的回归并回填读数",
+			todo: "src/a.ts:12 + CHANGELOG",
+			human: "等审批（不要在会话里重试）",
+			note: "这批完，下一批在盘上",
+		});
+		assert.equal(res.details.marker?.next, "跑 §2 的回归并回填读数");
+
+		const file = markerFile();
+		assert.equal(file, join(autoRoot(), "next", `${createHash("sha256").update(CWD).digest("hex").slice(0, 8)}.json`));
+		assert.ok(existsSync(file), "marker 落在 <state>/next/<cwd 短哈希>.json");
+
+		const m = readMarker();
+		assert.equal(m.version, 1);
+		assert.match(m.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, "at 是 ISO 时刻（TTL 由 watcher 按它判）");
+		assert.equal(m.pid, process.pid);
+		assert.equal(m.procStart, procStartTime(), "procStart 与状态文件同口径（pid 复用不认错人）");
+		assert.equal(m.sessionId, "sess-1");
+		assert.equal(m.cwd, CWD);
+		assert.equal(m.next, "跑 §2 的回归并回填读数");
+		assert.equal(m.todo, "src/a.ts:12 + CHANGELOG");
+		assert.equal(m.human, "等审批（不要在会话里重试）");
+		assert.deepEqual(Object.keys(m).sort(), ["at", "cwd", "human", "next", "pid", "procStart", "sessionId", "todo", "version"]);
+
+		// 收工退出：状态文件按老口径删掉，marker 必须留（它就是为了活过进程退出）
+		await h.shutdown("quit");
+		assert.equal(h.stateExists(), false);
+		assert.ok(existsSync(file), "session_shutdown 不删 marker");
+		assert.match(h.audit(), /"kind":"next-marker-write"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("裸 off 不写 marker（阴性对照：真做完了就没有接手意图）", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		const res = await h.callTool("auto_switch", { action: "off", note: "真做完了" });
+		assert.equal(res.details.marker, null);
+		assert.equal(existsSync(markerFile()), false);
+		assert.equal(listNextMarkers().length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("同 cwd 的 on 成功 ⇒ 销掉 marker（不许给同一目录再开一个会话）", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "off", next: "下一批" });
+		assert.ok(existsSync(markerFile()));
+
+		await h.callTool("auto_switch", { action: "on" });
+		assert.equal(existsSync(markerFile()), false, "auto_switch on 清 marker");
+		assert.match(h.audit(), /"kind":"next-marker-clear"/);
+
+		// `/auto on` 是同一件事的另一条入口，也必须清（否则人手敲 on 之后 watcher 仍会双开）
+		await h.callTool("auto_switch", { action: "off", next: "再下一批" });
+		assert.ok(existsSync(markerFile()));
+		await h.commands.auto.handler("on", h.ctx);
+		assert.equal(existsSync(markerFile()), false, "/auto on 也清 marker");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("handoff 成功 ⇒ 销掉 marker（这次交棒就是它的接手）", async () => {
+	const h = createHost({ cwd: CWD, provider: {} });
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "off", next: "下一批" });
+		assert.ok(existsSync(markerFile()));
+
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A", todo: "做 B" });
+		assert.equal(r.details.markerCleared, true);
+		assert.equal(existsSync(markerFile()), false, "交棒成功清 marker");
+		// N5：交接路径只销不写 —— 写口仍然只有 `off+next`（这一次写入），不存在两份 marker
+		const audit = h.audit();
+		assert.equal((audit.match(/"kind":"next-marker-write"/g) ?? []).length, 1, "交接不写 marker");
+		assert.equal(listNextMarkers().length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("交棒被拒 ⇒ marker 留着继续等接手（没接手就不该销）", async () => {
+	const h = createHost({ cwd: CWD, provider: { submit: () => ({ ok: false, reason: "old_busy" }) } });
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "off", next: "下一批" });
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		assert.equal(r.isError, true);
+		assert.equal(r.details.markerCleared, undefined);
+		assert.ok(existsSync(markerFile()), "交棒被拒 ⇒ marker 留着");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("marker 模块：空白 next 不写、list 原样返回、无 marker 时 clear 是 no-op", () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		assert.equal(writeNextMarker({ cwd: CWD, next: "   " }), null, "空串/空白 = 没有下一批，不写盘");
+		assert.equal(writeNextMarker({ cwd: CWD, next: "  收紧 §3 的 gate  " })?.next, "收紧 §3 的 gate", "next 去首尾空白后入库");
+		assert.equal(existsSync(markerFile()), true);
+
+		// 外部字段原样透出（消费方自己关心什么拿什么，本包不裁剪）
+		writeFileSync(
+			join(nextMarkerRoot(), "extra.json"),
+			`${JSON.stringify({ version: 1, cwd: "/tmp/other", next: "x", owner: "lane-c" })}\n`,
+		);
+		const listed = listNextMarkers();
+		assert.equal(listed.length, 2);
+		assert.deepEqual(
+			listed.find((m) => m.cwd === "/tmp/other"),
+			{ version: 1, cwd: "/tmp/other", next: "x", owner: "lane-c" },
+			"list 返回记录原样（TTL/消费判定归 watcher）",
+		);
+
+		assert.equal(clearNextMarker("/tmp/no-such-cwd"), false, "没有 marker 时 clear 不动盘、不写噪声审计");
+		assert.equal(clearNextMarker(CWD), true);
+		assert.equal(existsSync(markerFile()), false);
+	} finally {
+		h.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- L2 P2：session_start 兑现 marker
+// 交棒成功后不再由 switch 分支销 marker（入口唯一化后那条路径不是唯一入口）：同 cwd 换上新会话
+// （`new` / `fork`）且开关还开着 = 盘上那份接手意图已经由这个会话兑现 ⇒ 入口销掉。`switch.ts` 的旧清理保留（幂等）。
+
+test("session_start(new/fork) 且开关开着 ⇒ 销掉本 cwd 的 marker，落一条 next-marker-clear", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		writeNextMarker({ cwd: CWD, next: "下一批：跑回归" });
+		await h.boot({ reason: "new" });
+		assert.equal(existsSync(markerFile()), false, "new 换上了新会话 ⇒ 接手意图已兑现");
+		assert.match(h.audit(), /"kind":"next-marker-clear"/);
+
+		// fork 是同一件事（交棒出来的新会话两种 reason 都见得到）
+		writeNextMarker({ cwd: CWD, next: "下一批：fork 那条线" });
+		await h.boot({ reason: "fork" });
+		assert.equal(existsSync(markerFile()), false);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("无 marker 时 session_start(new) 静默（不写 next-marker-clear 噪声）", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		await h.boot({ reason: "new" });
+		assert.equal(existsSync(markerFile()), false);
+		assert.doesNotMatch(h.audit(), /"kind":"next-marker-clear"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("阴性控制 N7：startup/reload 不动 marker；开关关着（keepAlive=false）也不动", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		for (const reason of ["startup", "reload", "resume"]) {
+			writeNextMarker({ cwd: CWD, next: `下一批（${reason}）` });
+			await h.boot({ reason });
+			assert.ok(existsSync(markerFile()), `${reason} 不是「换了新会话」⇒ marker 留着给 watcher/续跑`);
+		}
+	} finally {
+		h.cleanup();
+	}
+	const off = createHost({ cwd: CWD, on: false });
+	try {
+		await off.boot();
+		writeNextMarker({ cwd: CWD, next: "下一批：等 ack" });
+		await off.boot({ reason: "new" });
+		assert.ok(existsSync(markerFile()), "收工状态的会话不认领接手意图");
+	} finally {
+		off.cleanup();
+	}
+});
+
+test("cwd 短哈希只有一个口径：marker 文件名与 boot-consumed 目录段同值", () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		const tag = createHash("sha256").update(CWD).digest("hex").slice(0, 8);
+		assert.equal(nextMarkerPath(CWD), join(nextMarkerRoot(), `${tag}.json`));
+		assert.equal(bootConsumedRoot(CWD), join(autoRoot(), "boot-consumed", `${CWD.replace(/^[/\\]+/, "").replace(/[^A-Za-z0-9._-]+/g, "_")}-${tag}`));
+	} finally {
+		h.cleanup();
+	}
+});

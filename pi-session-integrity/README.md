@@ -4,7 +4,7 @@
 可能被两个进程同时追加时**，才告警一次、留一份分歧点快照，并拒绝「切进别人正在写的会话」。
 
 ```bash
-pi install npm:pi-session-integrity    # 本仓 0.5.2（npm 已发布 0.5.2）；本机也可以从 <agent dir>/settings.json 的 packages 加载本地检出
+pi install npm:pi-session-integrity    # 本仓 0.5.6（npm 已发布 0.5.6）；不走 npm 的本地检出也可以从 <agent dir>/settings.json 的 packages 加载
 ```
 
 ## 0.5.0：主人指针（谁是「第一个认领者」）
@@ -59,6 +59,16 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
 | **/proc 写 fd** | 扫 `/proc/*/fd` + `fdinfo` 的 flags，只看 O_WRONLY/O_RDWR | 硬 | **会** |
 | **旧影子 meta 刚更新** | 仍在跑 0.3.0 的进程没有 claim，但它会写 `session-history/<key>/meta.json`（120 s 内更新过 = 它正写着这份会话）；旧库清干净后自然消失 | 硬 | **会** |
 | **空闲期增长/截短** | 我没在写（`agent_start`→`agent_settled` 之外）文件却变长/变短 | 软 | **不会**，只报告（pi 自己也可能追加，误报代价高） |
+
+**平台前提（非 Linux 会静默降级，务必知道）**：`/proc` 是 Linux 才有的，其余两条硬信号都不依赖它。
+
+| 平台 | `openWriters()`（/proc 写 fd） | `pidAlive()` 判活 |
+|---|---|---|
+| Linux（有 `/proc`） | 能扫，`pid + starttime` 双校验 | 读 `/proc/<pid>/stat`：pid 被复用不算活 |
+| 无 `/proc`（macOS / 部分 BSD / 容器里没挂） | 直接返回空集（诚实不假装扫过），即**这条硬信号不存在** | 退化成 `kill(pid, 0)`：只判「进程存在」，**证明不了 starttime**，给了 starttime 也按活处理 |
+
+所以在无 `/proc` 的平台上，本包**只剩** claim 心跳 / 旧影子 meta 两条硬信号，加上空闲期增长这条软信号；
+「谁拿着写 fd」是看不见的（pi 本来也是逐行 `appendFileSync`）。
 
 `claim` 用 `pid + /proc/<pid>/stat` 的 starttime 校验：pid 被复用不算冲突；进程退出后 claim
 立刻失效（TTL 默认 45 s，心跳 15 s）。心跳文件**一进程一个**（`<key>-<pid>.json`）—— 按会话归一个文件
@@ -150,18 +160,21 @@ pi-session-integrity repair <session>
 
 ## 配置
 
-| 变量 | 默认 | 作用 |
+| 变量 | 默认 | 作用 / 怎么关（全关掉就 `PI_SESSION_INTEGRITY_OFF=off`） |
 |---|---|---|
-| `PI_SESSION_INTEGRITY_OFF` | 开 | `off` 全关 |
-| `PI_SESSION_INTEGRITY_BEAT_MS` | `15000` | 心跳/检测间隔（claim TTL = max(45 s, 3×BEAT)） |
-| `PI_SESSION_INTEGRITY_SCAN_MS` | `60000` | /proc fd 扫描的最小间隔 |
-| `PI_SESSION_INTEGRITY_CANCEL_SWITCH` | `on` | 拒绝切进「正被别人写」的会话 |
-| `PI_SESSION_INTEGRITY_SOFT_STREAK` | `2` | 软信号连续观察到几次才报告 |
-| `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 尾半行「太新就别动」的阈值 |
-| `PI_SESSION_INTEGRITY_SCAN_MB` | `32` | 启动体检的读取上限 |
-| `PI_SESSION_INTEGRITY_DEBUG` | — | `1` 开事件流水（`PI_SESSION_INTEGRITY_DEBUG_LOG`，默认 `/tmp/pi-session-integrity-debug.log`） |
-
-`PI_SESSION_GUARD_*` 旧前缀仍被接受（新前缀优先）。
+| `PI_SESSION_INTEGRITY_OFF` | 未设置（= 开） | `off` 全关：不登记 claim、不扫描、不拦切换 |
+| `PI_SESSION_INTEGRITY_BEAT_MS` | `15000` | 心跳/检测间隔（claim TTL = max(45 s, 3×BEAT)）；调大 = 更懒 |
+| `PI_SESSION_INTEGRITY_SCAN_MS` | `60000` | /proc fd 扫描的最小间隔；调大 = 扫得更少 |
+| `PI_SESSION_INTEGRITY_CANCEL_SWITCH` | `on` | 拒绝切进「正被别人写」的会话；`off` = 只告警、照旧切 |
+| `PI_SESSION_INTEGRITY_SOFT_STREAK` | `2` | 软信号连续观察到几次才报告；调大 = 更少报告 |
+| `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 尾半行「太新就别动」的阈值；`0` = 不再按新鲜度放过（风险自负） |
+| `PI_SESSION_INTEGRITY_SCAN_MB` | `32` | 启动体检的读取上限（MB） |
+| `PI_SESSION_INTEGRITY_WAIT_MS` | `90000` | `/session-integrity-fork` 等 `waitForIdle()` 的上界；空串/非法/≤0 回落默认 |
+| `PI_SESSION_INTEGRITY_DEBUG` | 未设置 | `1` 开事件流水（写到下面 `DEBUG_LOG`） |
+| `PI_SESSION_INTEGRITY_DEBUG_LOG` | `/tmp/pi-session-integrity-debug.log` | 调试流水文件路径；删掉变量即回默认 |
+| `PI_SESSION_GUARD_FRESH_MS` | 未设置（旧前缀别名，默认同 `PI_SESSION_INTEGRITY_FRESH_MS`） | 改名前的旧名，`PI_SESSION_GUARD_*` 整族都仍被接受；**新前缀优先**，新配置别用它 |
+| `PI_VERSION_EXPECTED` | —（本包**不读**这个变量） | 版本闸用的是 `CORE_API_VERSION` / `CORE_API_VERSION_EXPECTED`（在 `src/core-loader.mjs` 里比对，不是环境变量）；名字相近只是为了被认出来，设它无效 |
+| `PI_CODING_AGENT_DIR` | `<agent dir>/` | 宿主的 agent 目录，本包只借它算 `<agentDir>`（也可用 `--agent-dir <dir>` 临时指定）；一般不要单独为本包设 |
 
 改了 `core.mjs` 之后 `/reload` 会重新加载它：pi 的 `/reload` 只重编扩展、不清模块缓存，而 pi 的加载器（jiti）
 对 `.mjs` **按文件名缓存、忽略 URL 查询串**，所以扩展改为加载 `<agentDir>/session-integrity/runtime/core-<sha1>.mjs/core.mjs`

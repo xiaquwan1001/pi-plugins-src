@@ -23,7 +23,7 @@ pi install npm:pi-file-write-guard
 | `modified_since_read` | 文件 mtime 越过读水位且内容 hash 变了（纯 `touch` 放行） | 把用户/别的工具/上一轮的改动冲掉 |
 | `bash_mutation` | `bash` 命令命中改写文件的形状（`>`、`>>`、heredoc 重定向、`sed -i`、`perl -i`、`tee`、`dd of=`、`truncate`） | 绕过受闸工具改文件：既没有可审的 diff，也逃过所有读态检查 |
 
-**`bash_mutation` 默认 `warn`**：只通知、照常执行。信得过这份模式清单后在 `codes` 里改成 `"block"`；拦下来的文案永远给重发这条退路（第三次相同尝试放行），不会死锁。只读形式（`sed -n`、`2>&1`、`/dev/null`）不标记；重定向目标落在 `os.tmpdir()`/`$TMPDIR` 下、或目标本来就不存在（新建文件）也不标记——临时输出和新文件不可能覆盖别人的内容（与 `not_read` 同口径），非临时目录里的既有文件照旧标记。这两条放行都要求目标**能静态解析**：要由 shell 展开的目标（`~`、`$VAR`、反引号、glob 元字符）一律照标记，因为 `> ~/.bashrc`、`> $HOME/.bashrc` 写的是真实文件，而展开前解析出的路径永远不存在。任意 shell 是图灵完备的——这是常见误用形状的绊线，不是沙箱。
+**`bash_mutation` 自 0.4.0 起默认 `block`**（之前是 `warn`）。仓库需要旧行为就在 `codes` 里改成 `"warn"`；拦下来的文案永远给重发这条退路（第三次相同尝试放行），不会死锁。只读形式（`sed -n`、`2>&1`、`/dev/null`）不标记；重定向目标落在 `os.tmpdir()`/`$TMPDIR` 下、或目标本来就不存在（新建文件）也不标记——临时输出和新文件不可能覆盖别人的内容（与 `not_read` 同口径），非临时目录里的既有文件照旧标记。这两条放行都要求目标**能静态解析**：要由 shell 展开的目标（`~`、`$VAR`、反引号、glob 元字符）一律照标记，因为 `> ~/.bashrc`、`> $HOME/.bashrc` 写的是真实文件，而展开前解析出的路径永远不存在。任意 shell 是图灵完备的——这是常见误用形状的绊线，不是沙箱。
 
 `truncated_write` 是纯内容形状判定，**不依赖会话状态**，所以 `resume`、`/tree`、压缩之后依然有效——这是它排第一的原因。
 
@@ -62,7 +62,7 @@ pi install npm:pi-file-write-guard
 | --- | --- | --- |
 | `enabled` | `true` | 整体关掉 |
 | `mode` | `"block"` | **0.3.4 起 deprecated**：`"warn"` 把所有 gate 降级为通知；用 `codes` 代替 |
-| `codes` | 除 `bash_mutation: "warn"` 外全 `"block"` | 单 gate 严重度：`block` / `warn` / `off`（off 连计算都跳过） |
+| `codes` | 全 `"block"`（含 0.4.0 起的 `bash_mutation`） | 单 gate 严重度：`block` / `warn` / `off`（off 连计算都跳过） |
 | `readGateTools` | `["write"]` | 读态 gate 作用在哪些工具上；要严格老行为就加 `"edit"` |
 | `keepRatio` | `0.5` | 超过这个既有行保留率，未读覆盖视为自证、放行 |
 | `requireRead` | `true` | **0.3.4 起 deprecated**：旧别名，用 `codes.not_read` 代替 |
@@ -76,10 +76,19 @@ pi install npm:pi-file-write-guard
 
 glob 由本包自实现（`src/glob.ts`），刻意不用 `node:path.matchesGlob`：后者不让 `**` 跨点号开头的路径段，`**/generated/**` 在 `~/.cache` 下会静默失效。
 
+## 环境变量
+
+| 变量 | 默认 | 关掉 / 改法 |
+| --- | --- | --- |
+| `PI_WRITE_GUARD_LOG` | 不设 = **不落任何日志文件**（磁盘上什么都不写） | 指向一个可写路径，即每做一次门禁判定追加一行，例如 `PI_WRITE_GUARD_LOG=<agentDir>/state/write-guard/guard.log`（`<agentDir>` 默认 `<agent dir>/`，目录需已存在）；不设或置空即停 |
+| `PI_WRITE_GUARD_DEBUG` | 不设 = 关（完全不写 stderr） | 置 `1` 把诊断打到 stderr，但只在 `PI_WRITE_GUARD_LOG` 未设时生效；删掉变量即关 |
+
+两者都在进程启动时读一次，所以改完要 `/reload`。
+
 ## 边界
 
 - 只覆盖内置 `write` / `edit`；`bash` 重定向、MCP 与其它扩展的文件工具不经过这里。特别是**用 `bash`（`cat` / `sed -n`）看文件不算“读过”**，这是 `not_read` 绝大多数误报的来源，也是它让位给“保留率自证”而不是死等一次 `read` 的原因。
-- 二进制（含 NUL）、>32MB 的文件跳过。
+- 二进制（含 NUL）、>32MB 的文件跳过。图片读（jpg/png/gif/webp/bmp）也跳过：图片不给模型任何文本，所以既不算“完整读”也不算“截断读”，不会触发那条截断提示。
 - 内容 hash 只对 `write` 与 ≤1MB 的完整读记录；`edit` 不记，所以 edit 后紧接着 write 同一文件只能靠 mtime 相等放行。
 - 有意取舍：截断判据看内容形状，所以「截断读之后写一份完全不同的内容」放行（读态判据会误拦），「在截断视图上追加」也不拦。
 

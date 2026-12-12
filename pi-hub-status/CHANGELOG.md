@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.1 — 2026-12-12
+
+- 纯重发（只读 `/hub` 的行为与 `PI_HUB_*` 层叠无变化）：0.1.0 之后改的 README（`env` 三件套成表、
+  「不回应就 `AbortSignal.timeout`」那条注释去掉专有服务名）随本版进入 npm 包。
+
+## 0.1.0 — 2026-12-11（首发 npm）
+
+- `/hub`：只读展示本机 pi-hub 状态（`GET /v1/health`：版本/活会话/真实监听地址/TLS/运行时长/写保护/pi 版本）。
+  地址解析与 hub 的 `src/listen.mjs` 同优先级（`PI_HUB_HOST`/`PI_HUB_PORT` > `~/.config/pi-hub/listen.json` > 回环地址 + 默认端口 6768），
+  `PI_HUB_CONFIG_DIR` 可覆盖配置目录。
+- 冷启动/异常路径：hub 没起、回非 200、`listen.json` 是坏 JSON、端口非法 —— 都只出一条可执行的提示，不抛、不写盘。
+- 刻意做薄：一个命令、无工具、无事件钩子、无缓存文件、3 秒超时；配对/重启/会话列表仍归 hub CLI。
+- 随包 skill `skills/pi-hub`：入口与判据（部署细节指回 hub 仓库，不复制）。

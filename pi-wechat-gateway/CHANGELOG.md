@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.8.5 — 2026-12-12
+
+- 依赖 pin：`pi-plugin-kit` 0.5.0 → 0.6.0、`mcp-stdio-server` 0.2.2 → 0.2.3。
+- `src/slug.ts` 改成 gateway 自有语义（删掉「与 pi-auto 同一份算法」的旧注释与动态对拍用例 —— pi-auto 2.0
+  已无 `slugFor`，那条对拍长期恒 skip）；`src/state-file.ts` 的原子写委托 kit `writeJsonAtomic`。
+- 文档：入站标签口径对齐、`now`/`urgent` 语义修正、SKILL 补前置、版本号与已发布包对齐。
+
+## 未发布（文档）
+
+- README 去本机化：`mcp.json` 片段的 `PI_WECHAT_STATE` 示例改成 `~/.pi/wechat`；「首次落地 / 切流」
+  一次性迁移史从 README 移出（README 现在只留中性的「迁移注意」），「硬规则 2」这种本机 rules 编号不再出现；
+  散在正文里的环境变量收成一张「变量｜默认｜关掉方式」表（含 `PI_WECHAT_STATE`/`_CREDENTIALS`/`_LEGACY_DIR`/
+  `_BASE_URL`/`_QUIET_FROM`/`_QUIET_TO`/`_SYSTEMD`/`_HUB_SLUG`、读名册的 `PI_MAILBOX_DIR` 系列、`PI_CODING_AGENT_DIR`）。
+- 迁移史（原 README 记录）：2026-12-04 从旧微信插件一次性切流 —— 旧插件侧 stop 并清 `session.lock` →
+  从 `<agent dir>/settings.json` 的 `packages` 移除 `npm:pi-wechat-assistant-plus` → `install` + `login`（首次扫码）→
+  用 `status.heartbeatFresh` 与 `gateway.log` 的 `inbound` 验收 → 回滚就 `uninstall` 再把旧插件装回。
+  当时踩到的一个坑：iLink 的 `sendmessage` 需要会话 `context_token`，旧插件那份凭据停在 2026-11-12，
+  于是它后期一直回 `ret=-2 prepare failed`，失败被吞进 outbox 没人发现；重新配对即恢复。
+
+## 0.8.4 — 2026-12-11
+
+- `mailboxRoot()` 的 `~` 展开与默认家目录改走 `pi-plugin-kit` 的 `expandHome`（`HOME` trim 后优先、`~user` 原样返回），
+  删掉本地那份手抄的 `expandHomeTilde`。行为变化只在「`HOME` 与 `os.homedir()` 不一致」时：现在两边算同一个家目录。
+  仍**不**跟 `PI_CODING_AGENT_DIR`（契约 D1）；用例 88 不变（+4 条断言钉 `HOME` 口径）。
+
+## 0.8.3 — 2026-12-11
+
+- 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；避免 npm 树里两份 kit 并存）。
+
+## 0.8.2 — 2026-12-11
+
+- 内容与 0.8.1 **完全相同**（`pi-package` keyword + `skills/wechat-gateway`）：`0.8.1` 发出来时 npm 回了
+  `202`（异步处理），版本元数据先可见、tarball 约 10 分钟后才 200，当时判定为半发布态 → 抬 patch 重发。
+  两个版本都完整，装哪个都一样；`latest` 会落在 0.8.2。
+- 教训：npm 的异步发布只有 `PUT 202` 一条线索（`Your package is being processed`），**别在第 1 分钟就判
+  tarball 缺失**；granular token 无 unpublish 权限，抬 patch 是唯一退路，成本是版本号跳一格。
+
+## 0.8.1 — 2026-12-11
+
+**作为 pi 包可被发现（npm keyword `pi-package` + 包内 skill）**
+
+- `package.json` 加 `keywords: ["pi-package", …]` 与 `pi.skills: ["./skills"]`（`files` 同步加 `skills`）：
+  pi.dev 的包列表只收录带该 keyword 的 npm 包；之前本包在列表里没有页面（404）。
+- 新增 `skills/wechat-gateway/SKILL.md`：三个 MCP 工具的参数与默认值（`priority` 默认 `digest`、
+  `wechat_pull` 拉走即已读）、心跳/linger 排障、退出码口径。**只写入口与判据**，部署细节仍指回 README/docs。
+- 行为零变化：没有 extension 面，装成 pi 包只意味着「模型多一套用法说明」，服务仍由 systemd 自管。
+
 ## 0.8.0 — 2026-12-10
 
 **消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**
@@ -144,7 +191,7 @@
   `--disable-warning=ExperimentalWarning` 定向压掉那一条警告（不用全局屏蔽）。`files` 补 `bin`/`docs`，
   `keywords` 补 `mcp`/`cli`；`check` 脚本加包装器语法检查。
 - **运行环境要求**：包装器依赖 `node:module` 的 `stripTypeScriptTypes`，需要带 TypeScript 支持的 Node 构建
-  （官方二进制 / fnm / pi 自带都行；实测 Debian/Ubuntu 发行版 `/usr/bin/node` 22.22.1 报 `ERR_NO_TYPESCRIPT`）。
+  （官方二进制 / fnm / pi 自带的都行；部分发行版打包的 node 没编入 TypeScript 支持，跑起来报 `ERR_NO_TYPESCRIPT`）。
   遇到这种 Node 时包装器直接打出可执行文件与版本并 `exit 78`，不再抛无头异常。systemd unit 增加
   `PI_WECHAT_DELIVER=queue`（入站进队列，由 `wechat_pull` 拉取）。
 - README：npm 安装（含入口说明）、命令/退出码、`PI_WECHAT_DELIVER` 两种模式对照、MCP 工具表与

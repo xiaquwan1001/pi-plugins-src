@@ -59,4 +59,23 @@ describe("replay from the session branch", () => {
 		);
 		assert.equal(table.get(normalizeKey("/w/d.txt", "linux"))?.kind, "truncated");
 	});
+
+	it("does not record an image read as a truncated read", () => {
+		const table = new ReadStateTable();
+		replayReadState(
+			table,
+			[
+				readCall("c1", { path: "shot.png" }),
+				toolResult("c1", {
+					toolName: "read",
+					content: [
+						{ type: "text", text: "Read image file [image/png]" },
+						{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+					],
+				}),
+			],
+			{ cwd: "/w", platform: "linux" },
+		);
+		assert.equal(table.get(normalizeKey("/w/shot.png", "linux")), undefined);
+	});
 });

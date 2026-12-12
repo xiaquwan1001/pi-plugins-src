@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.3 — 2026-12-12
+
+- 纯重发（门禁判据与 hook 无变化）：依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；0.4.2 之后改的
+  `description`（明写「默认 block、可用 `codes` 降为 warn/off」）与中英 README 的 env 表随本版进入 npm 包。
+
+## 0.4.2 — 2026-12-11
+
+- 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；0.5.0 新增 `rotateLogUnique`/`expandHome`，本包不用，
+  但 kit 只有一份，避免 npm 树里同时出现 0.4.0 与 0.5.0 两份）。
+
+## 0.4.1 — 2026-12-10
+
+**修复：图片读被当成「截断读」**（`read /tmp/vivo-install-bottom.png` 触发那条 fail-closed 提示）
+
+- 现象：`read` 一张图（720×712 PNG）后弹「这次 read 的结果没带截断信息，按「截断」处理」。宿主对图片读只返回
+  image block + note，`details` 里根本没有 `truncation`（模型不支持图像时最多带 `imageUnsupportedByModel`），
+  于是 0.3.5 的 fail-closed 规则把「压根没有文本可截断的读」判成了截断。
+- 修：`src/readkind.ts` 新增 `isImageRead(content, details)`，只看结构化字段（内容里的 `type: "image"` 或
+  `details.imageUnsupportedByModel`），**不认** 「Read image file [image/png]」这类文案（措辞会变）。命中就不记录
+  读态、也不发那条提示；`src/replay.ts` 同口径（会话恢复时不把图片读回放成 `truncated`）。文本读的 fail-closed
+  规则一格未动。
+- 测试 +5（73 → 78）：`isImageRead` 三例（含阴性对照：文本读、字符串形态的文案都不算图片）、
+  `test/guard.test.ts` 新增「图片读零通知」——**排在**缺 `details` 那例之前，所以它一旦误占掉那条一次性提示，
+  后一例就红；`test/replay.test.ts` 新增图片读不回放成读态。
+
 ## 0.4.0 — 2026-12-10
 
 **Changed：`codes.bash_mutation` 默认由 `warn` 翻 `block`**（先修临时目录口径，见下）

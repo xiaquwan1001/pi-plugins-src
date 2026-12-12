@@ -21,8 +21,8 @@
  */
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import os from "node:os";
 import path from "node:path";
+import { agentDir, expandHome } from "pi-plugin-kit";
 
 export type SubagentsSupport = {
 	/** A `pi-subagents` package.json was located and read. */
@@ -53,12 +53,15 @@ const CONFIG_SUFFIX = ["extensions", "subagent", "config.json"];
 
 const require = createRequire(import.meta.url);
 
-/** pi-subagents' `getAgentDir()`: `PI_CODING_AGENT_DIR` wins, else `<agent dir>/`. */
-export function agentDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
-	const configured = env.PI_CODING_AGENT_DIR?.trim();
-	if (configured) return configured === "~" ? os.homedir() : configured;
-	return path.join(os.homedir(), ".pi", "agent");
-}
+/**
+ * pi-subagents' `getAgentDir()`: `PI_CODING_AGENT_DIR` wins, else `<agent dir>/`.
+ *
+ * The `~` expansion and the `<home>/.pi/agent` default are `pi-plugin-kit`'s (`expandHome` / `agentDir`):
+ * hand-copying them here is how this file and pi-auto drifted apart. `configured === "~"` still resolves to
+ * the home dir itself (not `<home>/.pi/agent`), which is what pi-subagents means by it.
+ */
+export const agentDirFromEnv = (env: NodeJS.ProcessEnv = process.env): string =>
+	env.PI_CODING_AGENT_DIR?.trim() === "~" ? (expandHome("~", env) as string) : agentDir(env);
 
 export function subagentsConfigPath(agentDir: string = agentDirFromEnv()): string {
 	return path.join(agentDir, ...CONFIG_SUFFIX);

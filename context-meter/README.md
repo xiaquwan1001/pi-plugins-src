@@ -10,7 +10,7 @@
 
 模型会凭感觉报告「我上下文快满了 / 只剩 1%」——实测样本里出现过**自称超支、实际只用了一成**（也有自称 1%、实际两三成的例子）。写进 prompt 的阈值会被复述成焦虑性结论，进而让 agent 无谓缩减工作范围。所以这里的口径是：
 
-- **prompt 里不写数字**（全局 `AGENTS.md` 只留一句「要数字就调 `context_usage`」）；
+- **prompt 里不写数字**：工具自带的那点提示面（`description` / `promptSnippet` / 一条 guideline）只说「要数字就调 `context_usage`」，不含任何阈值百分比；也不要求你在 `AGENTS.md` 里登记；要数字就调 `context_usage`（或 `/context`）；
 - 数字只从 `ctx.getContextUsage()` 现取（与 footer 同一个来源：最近一次 assistant usage + 尾部消息估算）；
 - **只测不催**：本包不往上下文注入任何消息，也不定义「该收工了」的时间点。
 
@@ -71,6 +71,14 @@ npm run check   # 直接 import TS，验证扩展默认导出
 `test/harness.mjs` 是一个够用的假宿主：注册表、`getContextUsage`（可随时改 tokens/window）、`ui.notify/setStatus` 捕获；
 它的 `sendMessage` 故意抛错 —— 任何「又偷偷注入一条消息」的改动都会让测试红。
 
+## 环境变量
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `PI_CONTEXT_METER_THRESHOLDS` | `40,60,80` | 逗号分隔的百分比，现取现排升序（如 `1,2` 做冒烟测试）；**删掉变量或置空** = 回默认阈值。`<=0` / `>100` / 非数字的项直接丢弃，全丢光也回默认 |
+
+它同时作用于 `/context`、`context_usage` 的正文/阈值标记与底栏状态段。
+
 ## 排障
 
 ```bash
@@ -78,7 +86,7 @@ npm run check   # 直接 import TS，验证扩展默认导出
 PI_CONTEXT_METER_THRESHOLDS=1 pi -p --no-session "/context" >/dev/null
 ```
 
-`PI_CONTEXT_METER_THRESHOLDS`（如 `1,2`）覆盖默认阈值（同时作用于 `/context` 与 `context_usage` 的正文/标记、以及底栏状态段）。
+`PI_CONTEXT_METER_THRESHOLDS`（默认 `40,60,80`，见上「环境变量」）压到 `1` 就是这条自证：阈值不再是 40，底栏和正文都该标记已过。
 
 ## 已知限制
 

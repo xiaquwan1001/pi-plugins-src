@@ -1,7 +1,7 @@
 {
   "name": "pi-plugin-kit",
-  "version": "0.3.0",
-  "description": "Leaf helpers shared by pi plugins: agent dir, JSON files, atomic writes, log rotation, /proc liveness, shell quoting, timers, local dates, plus the single batch-merge implementation (mergeBatch). Zero host imports, zero state.",
+  "version": "0.6.0",
+  "description": "Leaf helpers shared by pi plugins: agent dir, home (~) expansion, JSON files, atomic writes, single-generation and multi-process (unique-name) log rotation, /proc liveness, shell quoting, timers, local dates, child/boot markers, session identity, delivery timing, plus the single batch-merge implementation (mergeBatch). Zero host imports, zero state.",
   "keywords": [
     "pi-package",
     "pi-plugin",

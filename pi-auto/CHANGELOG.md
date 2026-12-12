@@ -1,5 +1,149 @@
 # CHANGELOG
 
+## 3.3.0 — 2026-12-12
+
+### 等待纪律探针（可选，默认关）+ 早收工提示
+
+- **轮内 `sleep` 探针 `PI_AUTO_SLEEP_PROBE`，默认 `off`（= 完全旧的旧行为）**：只认 `notify` / `block`，
+  空/非法一律回落 `off`。开着时看 `tool_call` 里 `bash` 命令独立成句的 `sleep ≥60 s`：
+  `block` 档且本会话已有 `auto_timer`/`auto_bg` 在等 ⇒ 直接拒掉这次调用（`{block:true}` 带改法）；
+  其余只 `ui.notify` 提醒一次（同会话不重复）。审计 `wait-discipline`（默认关时不落审计）。
+  背景：2026-12-12 netease-mini-player 会话已用 `auto_bg` 起长命令仍排 `sleep 240; tail …`（白占 2 m 43 s）；
+  2026-12-05 limbus 那轮 113 min 里 110 min 是 `bash sleep 1500`。
+- **早收工提示**：`auto_switch off`（裸 off、无 next marker）且实测上下文 `< 交接线 − 10%` 时，工具结果追加一句
+  「若只是怕上下文超而收尾，规则 23 是到线才交接」。背景：会话在 ~10% 就自估「怕超」写收尾，
+  而交接提醒本来就是插件按 `context_usage` 实测自动注入的。
+- **交接提醒文案**：`handoffNudgeText` 显式写明「这条提醒由插件按实测上下文自动注入，没收到就是没到线，
+  不要凭自估提前收尾（自估百分比不作数，读数只看 context_usage）」。
+- 用例 149（新增 8 条：开关默认/判据/默认关不说话/notify 只一次/block 必拦/降级/早收工三态/文案口径；另 1 条为回滚重置）。
+  阴性对照 2 条：开关不再回落 `off` ⇒「默认关…一个字节都不发」红；`block` 档不再拦 ⇒「block 档 + 已有等待件…」红。
+
+### 回滚后轻推作废（`session_tree`）
+
+- **回滚（`/undo`、`/tree` 选回旧点）⇒ 撤掉待响的错误轻推 + settle 兜底，`nudgeAttempts`/`lastError` 清零，
+  当天 idle 预算重起算，`keepAlive` 会话从回滚这一刻重新 arm idle**。审计 `tree-navigate`。
+  背景：2026-12-12 网关断流后回滚，那条 3 s 的轻推仍按旧 settle 时刻发进回滚后的新对话（计时器从来没接过
+  `session_tree`）。
+
+## 3.2.2 — 2026-12-11
+
+- **Fixed：`auto_bg` 的 `timeout` 短时长会少 1 ms**。`parseAfter(timeoutRaw).getTime() - Date.now()` 读了两次
+  时钟，跨毫秒边界时 `timeout: "300ms"` 落到条目里是 299（短保底偏小，且用例 300 偶发一红：今天 gate 实测
+  `299 !== 300`）。改成单次读数 `parseAfter(raw, new Date(now)).getTime() - now`。
+  阴性控制（2000 次）：旧写法偏小 2 次、新写法 0 次；`npm test` 140 pass 连跑 8 次无红。
+  长保底（6h/12h）不受影响，只是时长不再被吃 1 ms。
+
+## 3.2.1 — 2026-12-11
+
+- **审计日志轮转改用 `pi-plugin-kit.rotateLogUnique()`**：`state/auto/audit.log` 是**所有会话共用**的旁路，
+  单代 `.1` 会让两个会话的轮转互相覆盖（与 2026-12-07 `pi-mailbox` 修过的事故同一形态）。现在 rename 到
+  `<file>.<pid>`、顺手清旧 `.1`、按 7 天保留期 prune（`pi-plugin-kit` 0.4.0 → 0.5.0）。
+- `audit()` 的家目录口径改走 kit 的 `expandHome("~")`（不再本包读 `HOME`/`os.homedir()`）。
+- 用例 140 不变（旧断言 `audit.log.1` 改成唯一名口径，属行为级同批修改）。
+
+## 3.2.0 — 2026-12-11
+
+### 交接入口唯一化（L2）
+
+**Breaking：`auto_switch` 的 `handoff` 动作退役，交棒只走 `session_handoff`**
+
+- 背景：交接曾有两个入口——`session_handoff`（自包含 brief）与 `auto_switch({action:"handoff"})`
+  （`done/todo/human` 机械 brief）。两套 brief 口径对模型的指引不同，同一件事有两个收尾语义。
+- 现在 `auto_switch` 的 enum 只有 `on | off | status`；`action:"handoff"` 作为 **deprecated alias** 保留一个发布周期
+  （行为不变，但每次调用落 `handoff-deprecated-alias` 审计；成功/失败账只由 `handoff-bridge` 记一笔，不再双写）。
+  机械 brief 的能力已迁入 `session_handoff({done, todo, human})`，旧调用改为它即可。
+- `session_start(reason=new|fork)` 且 `keepAlive` 时销掉本 cwd 的 `next` marker（交接 / 人 `/new` 都是「接手已兑现」）；
+  `startup`/`reload`/`resume` 不动（负例在 `test/next-marker.test.mjs`）。
+- pi-auto 仍负责「何时交」：到线判据/提醒/冷却留在 `policy/handoff-policy.ts`；「能不能交 / 怎么交 / brief」全在交接实现。
+
+### 等待件按会话归属（L3）
+
+**Fixed：等待件按「会话」归属，不按 pid（`/new`、`/fork` 不再继承上一会话的计时器与预算）**
+
+- 根因：`timers/<pid>.json`、`bg/<pid>.json` 的文件名按 **pid**，而 `/new`、`/fork`、`/reload`、`resume`、
+  交棒在宿主里是**同进程换扩展实例**（pid 不变）。旧实现 `session_start` 之后 `reconcile()` 见盘就 arm
+  ⇒ 上一会话的计时器会叫醒新会话；`rehydrateState` 保留 `idleNudges/idleDate/handoffStage/handoffReminders`
+  ⇒ 新会话继承上一会话的预算；`session_shutdown` 对 `!keepAlive` 一律 `removeState` ⇒ `off` 之后 `/reload`
+  静默变回 on。
+- 契约（v2，读侧兼容 v1 裸数组）：`TimerEntry.sessionId`（必填）+ `origin:"session"|"shared"`；
+  `BgJob.sessionId` + `origin` + `settledAt/rc`。落盘改信封 `{v:2,pid,procStart,entries}`（`procStart` 是
+  pid 复用的防线）。文件名不动：一个 pid 仍只有一个写方一份文件。
+- 读/武装/计数只认本会话（+ 显式 `shared`）：`reconcile`、`count`、`nextDue`、`statusSegments`、`pending`、
+  `dropWaiting`、`bg.refresh`、`bg.prune`、`bg.count`。别人的条目**休眠**：不 arm、不 fire、不删
+  （`timer-dormant` 审计 + `auto_timer list` 一行「另休眠 N 条」）。
+- 策略矩阵（判据来自宿主）：`inheritPolicyFor(reason, parentSession)` = startup:none / reload,resume:own /
+  fork:adopt / new+parentSession:adopt / new:none / 未知:none。`adopt` 把条目 `sessionId` 改写成本会话
+  （审计 `timer-adopted` / `bg-adopted`）；`/handoff-new` 报的是 `reason:"new"`，与人类 `/new` 的区别只在
+  `sessionManager.getHeader().parentSession`。`parentSessionOf()` 照 `touch()` 的 try/catch 兜住旧 ctx。
+- `off` = 清**本会话**：撤 `sessionId===self && origin!=="shared"`，显式共享件保留并在文案
+  （`保留 N 条显式共享等待件`）与审计（`off-cleared.keptShared`）里点名。`/timer` 与
+  `auto_timer({shared:true})`/`auto_bg({shared:true})` 才是 `shared`。
+  共享件的**到点句柄一并撤掉**：off 之后本会话不再被它叫醒（文案「只会在下一个会话里叫醒」才算数），
+  盘上条目不动；下一次 `on`（`SessionPorts.reconcileWaiting` → `timer.reconcile()`）或换会话按盘重新武装。
+  `reload`（同 sessionId）也走未收件闸（`createTimerUnit(..., receiving)`）：off 的会话在 reload 后不会把
+  到点句柄偷偷挂回去（到点、未到点的都休眠，等 `on`）。
+  后台命令同口径：`off` 立即撤轮询句柄（`SessionPorts.dropWaitingJobs` → `bg.dropWaiting`，审计 `bg-poll-stopped`），
+  **进程照跑、索引与 out.log/rc 一概不动**；句柄回调里也有一道 `receiving()` 闸（keepAlive），off 后即便晚一步也不会 wake。
+- `rehydrateState`：只有 `disk.sessionId === 当前 sessionId` 才保留会话内预算（idle 次数/日期、交接 stage/
+  reminders/percent、`contextPercentMax`、`lastHandoffAt`），否则归零并回默认开关。`session_shutdown` 只在
+  `reason="quit"` 时 `removeState`。
+- 老文件惰性迁移（`claimLegacyTimers`）：本会话开始之后排的 ⇒ 认领（`timer-legacy-claimed`）；更早的用户
+  `/timer` ⇒ `legacy-unknown` + `shared` 照常叫醒（`timer-legacy-adopted-user`）；更早的非 tui ⇒ 休眠
+  （`timer-legacy-dormant`，超 7 天才回收且先审计）；`createdAt` 解析不出 ⇒ 休眠；信封 `procStart` 对不上
+  当前进程 ⇒ 整份按死件处理（`timers-legacy-pruned`，用户条目改休眠不删）。写失败保持旧形状继续跑。
+- bg：别人的命令照样轮询与超时保底（安全阀），终态写 `settledAt` 留档、审计 `bg-done-foreign` /
+  `bg-timeout foreign:true` / `bg-lost foreign:true`，**不 wake**；`prune` 对别人的死条目静默回收。
+- bg 老索引（无 `sessionId`）与计时器同口径：`startedAt >= state.startedAt` ⇒ 认领（`bg-legacy-claimed`），
+  更早/认不出 ⇒ `legacy-unknown` 休眠（`bg-legacy-dormant`；不 wake、不写 `settledAt`、不删）。
+- `settledAt` 条目的归宿是显式的（不再单调堆积）：归属会话回来 ⇒ 收货一次（`bg-received` + 一条「后台命令收货」
+  唤醒）后移除；不回来 ⇒ 下次 `prune` 带 `bg-settled-pruned` 回收。归属会话的条目 pid 已死但 rc 已落盘
+  （off 期间跑完、轮询已撤）也按完成收货一次，并用 `notifiedAt` 标已报告（同一 job 只补发一次，重复 reload 不刷）。
+  off 的会话（keepAlive=false）整轮跳过 `prune`：索引与现场等 `on`/下一个会话再收。
+  `pruneDeadBgDirs` 的「有人认领」判据改走 `readBgIndex`（v1 裸数组 / v2 信封都认）：只认裸数组会让引用集为空，
+  把仍在索引、进程还活着的 job 目录删掉（out.log/rc 丢 ⇒ 假超时）。
+- 用例 +24（116 → 140；L3 +23、L2 的 next-marker 负例 +1）：`test/session-scope.test.mjs` 20 例（#1/#6/#7/#9/#12 是阴性控制，在旧实现上实测
+  变红：新会话被叫醒 1 次 / 老条目被删 / 无 `procStart` 防线 / bg 串味；#13-#17 是 L3 复核补的：bg 目录两种
+  形状、off 后 shared 不再叫醒 + on 重新武装、v1 bg 时间窗认领/休眠、`settledAt` 两个归宿、legacy 审计批指纹
+  去重；#18-#20 是 off 与 bg 同口径：off 后轮询立即撤且 400ms 零唤醒/现场照留、不 off 仍收恰 1 条、
+  off 后换 `new` 会话补发恰 1 条且 reload 不重复）+ 3 条纯函数（策略矩阵、文件形状、老件判定四分支）。回归锚点 `auto-wake.test.mjs` 未改；
+  `pi-auto.test.mjs` 里直连 `createBgUnit` 的 4 个用例补了 `selfScope`（生产里 `startedAt` 一定有值），
+  「会话起始清孤儿」用例把已死条目的 rc 指到不存在的文件（「命令消失」的判据就是没落 rc）；断言未放松。
+- 顺带：`audit()` 的 `session-start` 现在带 `sessionId` + `policy` + `parentSession`（之前只能靠代码读，
+  事后拿审计追不出「同 pid 两个会话」）。
+
+## 3.1.3 — 2026-12-10
+
+**Added：`auto_switch({action:"off", next})` —— 收工但留下下一批（显式意图 marker）**
+
+- 为什么：单元任务做完 → `off` → 进程退出，**没人接手**。这个缺口插件自己补不了 —— 进程已经死了，
+  任何「再叫醒谁」的代码都不在运行；能活过进程死亡的只有盘上的意图。所以给 `off` 加一条显式出口：
+  agent 收工时说清「还有下一批」，由进程外的接手服务（`handoff-watch`）认领。
+- `off` 新增三个可选参数 `next`（非空才写）/ `todo` / `human`；marker 落
+  `<PI_AUTO_AGENT_STATE|agent 目录>/state/auto/next/<cwd sha256 前 8 位>.json`，形状
+  `{version:1, at, pid, procStart, sessionId, cwd, next, todo, human}`（对外冻结，消费方只 glob `next/*.json`
+  并读文件内的 `cwd`）。短哈希与本包 `boot-consumed/` 的目录后缀同一个口径（`paths.ts` 的 `cwdTag`）。
+- **裸 `off` 行为零变化**：不给 `next` 就一个字节都不写；`session_shutdown` 也**不删** marker（删了就等于没留）。
+- 清：①同 cwd 的 `on` 成功（`auto_switch on` 与 `/auto on` 同一处理，否则人手敲 on 之后 watcher 会把同目录开成双会话）；
+  ②`handoff` 成功（那次交棒就是它的接手）；③24 h TTL 与「消费后删除」归 watcher，不归本包。
+- 写/清/列集中在 `units/session/marker.ts`（`writeNextMarker` / `clearNextMarker` / `listNextMarkers`；
+  后者把记录原样返回，不裁剪字段）。
+- 用例 +7（109）：off+next 写 marker（形状逐字段 + shutdown 不删）、裸 off 不写（阴性）、on 清、handoff 成功清 /
+  被拒不清、模块层（空白 next 不写 / list 原样 / 无 marker 时 clear 是 no-op）、cwd 短哈希只有一个口径。
+
+## 3.1.2 — 2026-12-10
+
+**Added：`PI_AUTO_HANDOFF=manual` —— off 会话也把交接线递进 agent**
+
+- 现场：`~/y700-elden` 的 35.4% 交接线只走了 `ctx.ui.notify`（`settle.ts` 的 `!keepAlive` 支），
+  footer 上闪一句就没了，agent 从头到尾不知道该收口交接（audit：`handoff-notify percent=35.366`）。
+  默认 `remind` 的这个口径是对的（手开会话不该被插件塞话），但它让「人不在、agent 自己跑」的会话完全失聪。
+- 新模式 `PI_AUTO_HANDOFF=manual`：开关关着时这一句改走 `wake`（`followUp`），**不排 idle、不续轮、不改开关**
+  —— 交不交接仍由人/agent 自己定。默认值不变（`remind`），不设 env 的机器行为零变化。
+- 判据在 `policy/reminder.ts` 的 `!keepAlive` 支（同一份 stage 账：同一条线仍只响一次），投递在
+  `units/session/settle.ts`；`policy/handoff-policy.ts` 的 `handoffMode()` 认 `manual`（大小写/空白不退化）。
+- 用例 +2（76）：判据层（manual ⇒ `wake`，默认仍 `notify` 的阴性对照）、settle 层（off 会话真投递、
+  `keepAlive` 仍 false、不排 idle）；settle 支去掉即红。
+
 ## 3.1.1 — 2026-12-10
 
 **Fixed：超时保底杀进程组前先核对身份（pid 复用会误杀别人的进程组）**
@@ -59,8 +203,8 @@ provider 不可用 ⇒ 显式交棒当轮失败且不动等待件；没装 provi
 
 **Fixed（P0 类：静默失败）**
 
-- **非 TUI 会话（rpc/print/json）里交棒不再「假成功」**：2026-12-10 早上 hub 拉起的 PiliPlus-apk 会话
-  （`pi --mode rpc`）里 `auto_switch({action:"handoff"})` 回「已接受 · 交棒给新会话」，settle 时
+- **非 TUI 会话（rpc/print/json）里交棒不再「假成功」**：2026-12-10 早上由外部启动器（hub，`--mode rpc`）
+  拉起的一个下游 Flutter 项目会话里 `auto_switch({action:"handoff"})` 回「已接受 · 交棒给新会话」，settle 时
   `/handoff-new` 以 `reason=not-tui` 拒收 ⇒ 会话原地空转、5 分钟后照常 idle 轻推，只能人工 `off`。
   根因是两处派发点只查「`/handoff-new` 命令在不在」，没查宿主模式。
   - 判据抽成 `src/policy/handoff-channel.ts`（`handoffChannel(ctx.mode)`），两处共用一份说辞；

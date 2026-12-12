@@ -12,19 +12,24 @@ import { audit, procStartTime } from "../../kit/paths.ts";
 import { cancel, guard, once } from "../../kit/schedule.ts";
 import type { Waker } from "../../kit/wake.ts";
 import { initialKeepAlive, readState, rehydrateState, writeState } from "../../kit/state.ts";
-import type { AutoState } from "../../kit/state.ts";
+import type { AutoState, WaitScope } from "../../kit/state.ts";
 import * as idle from "./idle.ts";
 import type { NudgeOptions } from "./idle.ts";
+import { clearNextMarker } from "./marker.ts";
 
 export const STATUS_KEY = "pi-auto";
 
 /** 入口注入的 port（units 之间零 import 的桥）。 */
 export interface SessionPorts {
 	wake: Waker;
-	/** 当前有多少等待件（有就不排 idle 轻推）。 */
+	/** 当前有多少等待件（有就不排 idle 轻推；只数本会话会因此被叫醒的）。 */
 	pending(): { timers: number; jobs: number; nextDue: number | null };
-	/** 收工清场：撤掉这个 cwd 的待响计时器，返回撤掉的条数。 */
-	dropWaiting(cwd: string): number;
+	/** 收工清场：撤掉本会话的待响计时器（`origin:"shared"` 留在盘上，但本实例的句柄也撤）。 */
+	dropWaiting(scope: WaitScope & { cwd: string }): { removed: number; keptShared: number };
+	/** 收工清场：撤掉本实例的后台命令轮询（进程/索引/out.log 一概不动，`on`/换会话再装载）。 */
+	dropWaitingJobs(): { stopped: boolean; jobs: number };
+	/** 重新武装：以盘为准对齐到点句柄（`on` 之后被 off 撤掉的共享计时器要重新挂上）。 */
+	reconcileWaiting(): void;
 	/** 底栏附加段（`tm1@15:06 bg1`）。 */
 	statusSegments(): string[];
 }
@@ -38,6 +43,10 @@ export interface SessionPorts {
 export interface ClearedPending {
 	timers: number;
 	files: number;
+	/** 显式共享（`/timer`、`auto_bg({shared:true})`）的等待件：off 不撤，但必须在文案/审计里点名。 */
+	keptShared: number;
+	/** off 时撤掉轮询的后台命令条数：进程照跑、索引/out.log 照留，on/下一个会话重新装载。 */
+	jobs: number;
 }
 
 /** 「活动时间刷新」（`tool_execution_start`）的最小间隔。 */
@@ -66,6 +75,8 @@ export interface SessionRuntime {
 	ctxRef: ExtensionContext | undefined;
 	/** 已经就「交接不可用」提醒过一次（本包的提醒文案纪律：同一会话不重复刷同一条消息）。 */
 	channelWarned: boolean;
+	/** 已经就「轮内 sleep」提醒过一次（同上：只提醒，不重复刷屏）。 */
+	sleepWarned: boolean;
 	lastCleared: ClearedPending | null;
 	contextPercent(ctx: ExtensionContext): number | null;
 	clearIdle(): void;
@@ -165,10 +176,12 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 
 	/** 收工清场：撤掉本会话待响计时器 + 扣下 waker 里未投递的消息。 */
 	const clearPendingForOff = (cwd: string): ClearedPending => {
-		const timers = ports.dropWaiting(cwd);
+		const dropped = ports.dropWaiting({ sessionId: rt.state?.sessionId ?? "unknown", startedAt: rt.state?.startedAt ?? "", cwd });
+		// 后台命令与计时器同口径：off 之后本会话不再被叫醒（撤轮询句柄，不动盘上现场）。
+		const stoppedJobs = ports.dropWaitingJobs();
 		const files = ports.wake.clear(cwd);
 		paintStatus();
-		return { timers, files };
+		return { timers: dropped.removed, files, keptShared: dropped.keptShared, jobs: stoppedJobs.jobs };
 	};
 
 	const setKeepAlive = (ctx: ExtensionContext, enabled: boolean, by: "agent" | "command", note?: string): AutoState => {
@@ -177,11 +190,17 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 			// 人/agent 重新 on = 重新授权：当天 idle 次数重新起算
 			rt.clearIdle();
 			rt.resetIdleBudget("switch-on");
+			// 同一 cwd 已经有人开工了 ⇒ 「下一批」的意图已兑现，盘上的 marker 必须销掉，
+			// 否则进程外的接手服务会给同一个目录再开一个会话（双开）。
+			// 放在这里而不是 switch.ts：`auto_switch on` 与 `/auto on` 是同一件事，不能只钉住其中一条入口。
+			clearNextMarker(next.cwd);
+			// off 撤掉的共享计时器句柄还在盘上：重新 on = 重新授权，按盘重新武装（否则它会「休眠」到下次换会话）。
+			ports.reconcileWaiting();
 		} else {
 			rt.clearIdle();
 			const cleared = clearPendingForOff(next.cwd);
 			rt.lastCleared = cleared;
-			if (cleared.timers || cleared.files) audit({ kind: "off-cleared", by, cwd: next.cwd, ...cleared });
+			if (cleared.timers || cleared.files || cleared.keptShared) audit({ kind: "off-cleared", by, cwd: next.cwd, ...cleared });
 		}
 		audit({ kind: enabled ? "on" : "off", by, cwd: next.cwd, note: note ?? null, rounds: next.rounds });
 		return next;
@@ -200,6 +219,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		settleTimer: undefined,
 		ctxRef: undefined,
 		channelWarned: false,
+		sleepWarned: false,
 		lastCleared: null,
 		contextPercent,
 			clearIdle: () => idle.clearIdle(rt),

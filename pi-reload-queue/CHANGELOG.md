@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 0.1.6 — 2026-12-12
+
+- **settle 派发权显式仲裁**：兑现排队前先调 `pi-plugin-kit.claimSettleDispatch(event, "reload-queue")`；
+  拿不到就不 `takeOnSettle`（排期留在原地），落一条 `dispatch-deferred` 审计（带 `winner`），下一个 settle 周期重试。
+  以前它和 pi-agent-handoff 的 `/handoff-new` 撞进同一条 deferred 队列，谁先谁后只由扩展注册顺序决定。
+- 依赖 `pi-plugin-kit` 0.5.0 → 0.6.0。用例 19 → 20。
+
+## 0.1.5 — 2026-12-11
+
+- **审计日志轮转改用 `pi-plugin-kit.rotateLogUnique()`**：`<agent dir>/state/reload-queue/audit.log` 落在所有会话
+  共用的目录里，单代 `.1` 会被两个 pi 进程的轮转互相覆盖；改唯一名 `<file>.<pid>` + 清旧 `.1` + 7 天 prune
+  （`pi-plugin-kit` 0.4.0 → 0.5.0）。行为级用例 18 → 19（断言轮转后是 `audit.log.<pid>` 而不是 `.1`）。
+
+## 0.1.4 — 2026-12-11
+
+- 纯 patch 重发（代码无变化）：npm 上 0.1.3 已带 `pi-package` 关键词，pi.dev 的包详情页也存在，
+  但列表页的下载数显示 `not available`，按作者名搜索的结果里也没列出它 —— 重发一个新版本触发索引刷新。
+
 ## 0.1.3 — 2026-12-09
 
 - README 删掉「本机 pi 安装布局」这类本机路径描述，改成「已核对 pi 1.8.0（与仓内 `node_modules` 同版本）」，

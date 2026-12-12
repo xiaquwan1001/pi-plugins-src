@@ -1,6 +1,6 @@
 {
   "name": "mcp-stdio-server",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Shared stdio MCP server skeleton for pi's standalone MCP bins: newline-delimited JSON-RPC 2.0 framing, error-code table, initialize/ping/tools/list/tools/call dispatch. Zero host imports, zero state.",
   "keywords": [
     "pi",

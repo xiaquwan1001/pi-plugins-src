@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.6 — 2026-12-12
+
+- 纯重发（代码无行为变化）：依赖 pin 对齐 —— `pi-plugin-kit` 0.2.1 → 0.6.0（只用 `agentDir()`）、
+  `mcp-stdio-server` 0.2.1 → 0.2.3。
+- 0.3.5 之后改的 README（安装段、env 与排障表、去掉 `/usr/bin/node` 与 `/path/to`）随本版进入 npm 包。
+  用例 49（1 条真网络 live 用例断网时 skip）。
+
 ## 0.3.5 — 2026-12-09
 
 - **LICENSE 署名统一为 `Qianhui Xu`**（原写的是另一种拼法，与本包自己的 `author` 不一致）。

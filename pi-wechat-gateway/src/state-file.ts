@@ -23,12 +23,14 @@ export function ensureStateDir(dir: string): void {
 
 /**
  * 原子写一个状态 JSON：父目录 0700、tmp 文件 0600、再 rename 覆盖目标。
+ * 原子写本身不在这里：委托 kit 的 `writeJsonAtomic`，本函数只补两件 kit 不管的事——
+ * 先建 0700 目录、把 `mode` 钉成 0600（审计 §2.7）。
  * 失败照旧**抛**给调用方（kit 的叶子函数不抛、只返回 `false`）——各调用点现有的「吞掉 / 往上抛」
  * 取舍不在这里改；代价是 errno 被 kit 吞掉，错误信息只带目标路径。
  */
-export function writeStateJson(file: string, value: unknown): void {
+export const writeStateJson = (file: string, value: unknown): void => {
 	ensureStateDir(path.dirname(file));
 	if (!writeJsonAtomic(file, value, { mode: STATE_FILE_MODE })) {
 		throw new Error(`写状态文件失败：${file}`);
 	}
-}
+};

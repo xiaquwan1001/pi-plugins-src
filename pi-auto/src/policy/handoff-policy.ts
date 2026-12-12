@@ -7,17 +7,20 @@
 
 import { notifyTag } from "pi-plugin-kit";
 export const HANDOFF_DEFAULT_AT = 35;
-export type HandoffMode = "off" | "remind" | "auto";
+export type HandoffMode = "off" | "remind" | "manual" | "auto";
 
 export function handoffThreshold(env: NodeJS.ProcessEnv = process.env): number {
 	const raw = Number(env.PI_AUTO_HANDOFF_AT ?? "");
 	return Number.isFinite(raw) && raw > 0 && raw < 100 ? raw : HANDOFF_DEFAULT_AT;
 }
 
-/** `remind`（默认，经 mailbox… 不，经 waker 给本会话递一句）/ `auto`（按仓内事实拼 brief 后派 `/handoff-new`）/ `off`。 */
+/**
+ * `remind`（默认：开关开着的会话递一句 wake，开关关着只 notify）/ `manual`（开关关着也递 wake，但不排 idle、不改开关）
+ * / `auto`（按仓内事实拼 brief 后派 `/handoff-new`）/ `off`。
+ */
 export function handoffMode(env: NodeJS.ProcessEnv = process.env): HandoffMode {
 	const raw = String(env.PI_AUTO_HANDOFF ?? "").trim().toLowerCase();
-	return raw === "off" || raw === "auto" || raw === "remind" ? (raw as HandoffMode) : "remind";
+	return raw === "off" || raw === "auto" || raw === "remind" || raw === "manual" ? (raw as HandoffMode) : "remind";
 }
 
 /** 百分比掉回「阈值 − 5」以下才重新武装（压缩后不该一直催交接）。 */
@@ -55,26 +58,20 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 			: `${notifyTag("auto", "handoff")} 交接线：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%。`;
 	return (
 		`${head}本会话不要再开新活：写自包含 brief（背景与已定决策、绝对路径、待办、验收判据）后调 ` +
-		'`session_handoff({brief, goal})`；确实全部收口、只剩人工门才 `auto_switch({action:"off"})`。'
+		'`session_handoff({brief, goal})`；确实全部收口、只剩人工门才 `auto_switch({action:"off"})`。' +
+		"\n  这条提醒由 pi-auto 按实测上下文自动注入：没收到就说明没到线，不要凭自估提前收尾（自估百分比不作数，读数只看 context_usage）。"
 	);
 }
 
 /**
- * 交接通道不可用时给 agent 的同一句话（pi-auto 的产品面文案；判据与原因来自 provider 的 capability）。
- *
- * 这里只说「现在该怎么收口」：brief 写进项目 + off。写 brief 具体在哪、怎么归档由交接实现负责，
- * 这条消息不假装知道（provider 已经在拒收时把 brief 归档了，路径由它回）。
+ * 交接通道不可用时的一句话（判据/原因来自 provider 的 capability）：只报 reason 与两条收口出口，
+ * brief 怎么写、归档到哪由交接实现自己的失败文案负责，这条不假装知道路径。
  */
 export function handoffUnavailableText(capability: { mode?: string; reason?: string; message?: string }): string {
-	const mode = capability.mode ?? "unknown";
-	const why = capability.message ? `${capability.message}
-  ` : "";
+	const reason = capability.reason ?? "unknown";
 	return (
-		`${notifyTag("auto", "handoff-unavailable")} 本会话运行在 ${mode} 模式，交接实现报「不可用」（reason=${capability.reason ?? "unknown"}），` +
-		`交棒发不出去（与 brief 内容无关）。
-  ${why}` +
-		"现在怎么收口：把 brief 写进项目（如 `<project>/.pi/handoff-<日期>.md`，自包含：背景与已定决策、绝对路径、待办、验收判据），" +
-		`然后 auto_switch({action:"off", note:"交棒通道不可用：${capability.reason ?? mode}"}) 收工，由 TUI 会话（或 hub 侧交接服务）接手。`
+		`${notifyTag("auto", "handoff-unavailable")} 交接实现报「不可用」（reason=${reason}，mode=${capability.mode ?? "unknown"}），本会话交棒发不出去。\n` +
+		`  收口：有 session_handoff 就用它交；确实交不出去就写一份自包含 brief 存进项目，然后 auto_switch({action:"off", note:"交棒通道不可用：${reason}"})。`
 	);
 }
 

@@ -15,8 +15,32 @@ import { notifyTag } from "pi-plugin-kit";
 import { parseAfter } from "../../kit/duration.ts";
 import { every } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
-import { bgDeadlineAt, bgRoot, bgTimeoutMs, DEFAULT_BG_TIMEOUT_MS, pruneDeadBgDirs, pruneDeadBgJobs, readJobs, writeJobs } from "./store.ts";
-import type { BgJob } from "./store.ts";
+import type { WaitScope } from "../../kit/state.ts";
+import {
+	bgDeadlineAt,
+	bgRoot,
+	bgTimeoutMs,
+	claimLegacyBgJobs,
+	DEFAULT_BG_TIMEOUT_MS,
+	LEGACY_BG_SESSION_ID,
+	isOwnJob,
+	pruneDeadBgDirs,
+	pruneDeadBgJobs,
+	readJobs,
+	writeJobs,
+} from "./store.ts";
+import type { StoredBgJob } from "./store.ts";
+
+/** 命令条目在内部按盘上形状走（v1 老索引可能没有归属字段）。 */
+type BgJob = StoredBgJob;
+
+function sessionIdOf(ctx: ExtensionToolContext): string {
+	try {
+		return ctx.sessionManager?.getSessionId?.() ?? "unknown";
+	} catch {
+		return "unknown";
+	}
+}
 
 /** 超时保底：先 SIGTERM 整个进程组，宽限 10s 仍在就 SIGKILL（不宽限会漏掉挡住 TERM 的批）。 */
 const BG_KILL_GRACE_MS = 10_000;
@@ -31,7 +55,7 @@ const BG_KILL_GRACE_MS = 10_000;
  *
  * @returns 是否真的发了 SIGTERM（没发 = 身份不对/已经不在）
  */
-function killJobGroup(job: BgJob, onLateKill: (pid: number) => void, onConfirm?: (identity: "starttime" | "pid-only") => void): boolean {
+function killJobGroup(job: StoredBgJob, onLateKill: (pid: number) => void, onConfirm?: (identity: "starttime" | "pid-only") => void): boolean {
 	if (!(job.pid > 1)) return false;
 	if (!pidAlive(job.pid, job.procStart)) return false; // 身份不符（pid 复用）或已经退出：不敢杀
 	onConfirm?.(job.procStart ? "starttime" : "pid-only");
@@ -58,8 +82,12 @@ function killJobGroup(job: BgJob, onLateKill: (pid: number) => void, onConfirm?:
 export interface BgUnit {
 	statusSegments(): string[];
 	count(): number;
+	/** `fork` / `new+parentSession` 收养：把别的会话的命令改写成本会话的（同一段对话的分支在等同一件事）。 */
+	adoptWaiting(by: string): number;
 	/** 有活任务就挂轮询，没有就停掉。 */
 	refresh(): void;
+	/** `off`：撤掉本实例的轮询（不杀进程、不删索引/现场；`on` / 换会话的 refresh 再装载）。 */
+	dropWaiting(): { stopped: boolean; jobs: number };
 	/** 清孤儿：索引里 pid 已死的条目 + 没人认领且超过 1 天的 `bg/<id>/` 目录。 */
 	prune(): { jobs: number; dirs: number };
 	dispose(): void;
@@ -69,26 +97,77 @@ export function createBgUnit(
 	pi: ExtensionAPI,
 	wake: (m: WakeMessage) => void,
 	onChange: () => void = () => undefined,
+	/** 本会话的归属判据（入口按 `runtime.state` 注入）：只对它自己的（+ shared）命令叫醒。 */
+	selfScope: () => WaitScope = () => ({ sessionId: "unknown", startedAt: "" }),
+	/** 本会话现在是否还在收件状态（入口按 `runtime.state.keepAlive` 注入）：`off` 后一律不 wake。 */
+	receiving: () => boolean = () => true,
 ): BgUnit {
 	let poller: ReturnType<typeof setInterval> | undefined;
+
+	/** 本会话现在能不能被这条命令叫醒。 */
+	const own = (job: BgJob): boolean => isOwnJob(job, selfScope());
+
+	/** v1 老条目认不出归属 ⇒ 休眠：不 wake、不写 `settledAt`、不删；也不值得为它挂轮询（回收归 pruner）。 */
+	const dormantLegacy = (job: BgJob): boolean => job.sessionId === LEGACY_BG_SESSION_ID && job.origin !== "shared";
+
+	/** 别人的命令到了终态：结单留档（`settledAt`/`rc`），**不叫醒**本会话。 */
+	const settleForeign = (job: BgJob, patch: { rc?: string } = {}): BgJob => ({
+		...job,
+		...patch,
+		settledAt: new Date().toISOString(),
+	});
+
+	/** 收养：别的会话的非共享条目改写成本会话（收工/换会话后交棒与 fork 是同一段对话）。 */
+	const adoptWaiting = (by: string): number => {
+		const sessionId = selfScope().sessionId;
+		const all = readJobs();
+		const targets = all.filter((j) => j.origin !== "shared" && j.sessionId && j.sessionId !== sessionId);
+		if (!targets.length) return 0;
+		const ids = new Set(targets.map((j) => j.id));
+		writeJobs(all.map((j) => (ids.has(j.id) ? { ...j, sessionId } : j)));
+		audit({ kind: "bg-adopted", by, ids: [...ids], sessionId });
+		refresh();
+		return ids.size;
+	};
 
 	const refresh = (): void => {
 		if (poller) {
 			clearInterval(poller);
 			poller = undefined;
 		}
-		if (!readJobs().length) return;
+		// off = 本会话不再被任何等待件叫醒：不挂轮询（条目/现场留在盘上，等 on 或下一个会话）。
+		if (!receiving()) return;
+		// 结单留档的（别的会话的终态）与休眠的老条目都不需要再轮询；只有还在跑的才值得挂钟。
+		if (!readJobs().some((job) => !job.settledAt && !dormantLegacy(job))) return;
 		const pollMs = Number(process.env.PI_AUTO_BG_POLL_MS ?? "");
 		const interval = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 5_000;
 		poller = every(interval, () => {
+			// `off` 之后即使句柄晚一步才撤，也不许把消息投出去（与 timer 的「off 后不 fire」同口径）。
+			if (!receiving()) {
+				if (poller) {
+					clearInterval(poller);
+					poller = undefined;
+				}
+				return;
+			}
 			const jobs = readJobs();
-			if (!jobs.length) {
+			if (!jobs.some((job) => !job.settledAt && !dormantLegacy(job))) {
 				refresh();
 				return;
 			}
 			let changed = false;
 			const keep: BgJob[] = [];
 			for (const job of jobs) {
+				// 终态留档：归属会话不在了，条目留在索引里等它回来收货（不 wake、不重复结单）。
+				if (job.settledAt) {
+					keep.push(job);
+					continue;
+				}
+				// 休眠的 v1 老条目：不 wake、不写 settledAt、不删（回收归 pruner：进程死时按 pid 判废）。
+				if (dormantLegacy(job)) {
+					keep.push(job);
+					continue;
+				}
 				let rc: string | undefined;
 				try {
 					rc = fs.readFileSync(job.rcFile, "utf8").trim();
@@ -120,6 +199,12 @@ export function createBgUnit(
 							(identity) => audit({ kind: "bg-timeout-term", id: job.id, pid: job.pid, signal: "SIGTERM", identity }),
 						);
 						changed = true;
+						if (!own(job)) {
+							// 超时保底照样执行（命令不许永久挂住），但叫醒只归归属会话。
+							keep.push(settleForeign(job));
+							audit({ kind: "bg-timeout", id: job.id, pid: job.pid, timeoutMs, foreign: true, log: job.log, command: job.command.slice(0, 120) });
+							continue;
+						}
 						wake({
 							text:
 								`${notifyTag("auto", "bg-timeout")} 后台命令超时：${job.command}\n` +
@@ -133,6 +218,11 @@ export function createBgUnit(
 						continue;
 					}
 					changed = true;
+					if (!own(job)) {
+						keep.push(settleForeign(job));
+						audit({ kind: "bg-lost", id: job.id, pid: job.pid, foreign: true, log: job.log, command: job.command.slice(0, 120) });
+						continue;
+					}
 					let tail = "";
 					try {
 						tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
@@ -152,6 +242,12 @@ export function createBgUnit(
 					continue;
 				}
 				changed = true;
+				if (!own(job)) {
+					// 别的会话的命令结束了：结单留档，**不叫醒**本会话（否则 /new 之后会被上一会话的作业打扰）。
+					keep.push(settleForeign(job, { rc }));
+					audit({ kind: "bg-done-foreign", id: job.id, rc, sessionId: job.sessionId ?? null, log: job.log, command: job.command.slice(0, 120) });
+					continue;
+				}
 				let tail = "";
 				try {
 					tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
@@ -177,7 +273,19 @@ export function createBgUnit(
 		});
 	};
 
-	const state = (job: BgJob): string => {
+	/** `off`：立即撤轮询句柄（不等下一个 5s 窗口）；进程、索引、out.log/rc 一概不动。 */
+	const dropWaiting = (): { stopped: boolean; jobs: number } => {
+		const jobs = readJobs().filter((job) => own(job) && !job.settledAt && !dormantLegacy(job)).length;
+		const stopped = poller !== undefined;
+		if (poller) {
+			clearInterval(poller);
+			poller = undefined;
+		}
+		if (stopped) audit({ kind: "bg-poll-stopped", sessionId: selfScope().sessionId, jobs });
+		return { stopped, jobs };
+	};
+
+	const state = (job: StoredBgJob): string => {
 		try {
 			return `rc=${fs.readFileSync(job.rcFile, "utf8").trim()}`;
 		} catch {
@@ -199,7 +307,7 @@ export function createBgUnit(
 		promptSnippet: "后台命令（pi-auto）：auto_bg({command:\"…\"}) 立即返回，命令结束时叫醒本会话",
 		promptGuidelines: [
 			"等一条长命令（真机批/全量测试/大编译，>5 min）⇒ `auto_bg({command:\"timeout -k 60 9600 bash tools/… \\| tee logs/…\"})`，然后本轮结束，**不要**守着 `sleep`。",
-			"命令里必须自带 `timeout -k`（硬规则 14）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
+			"命令里自带 `timeout -k`（给命令自己一条先 TERM 后 KILL 的硬上限）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
 			`超时保底：缺省 ${DEFAULT_BG_TIMEOUT_MS / 3_600_000} h（\`PI_AUTO_BG_TIMEOUT_MS\` 可改）；真会跑更久的批用 \`auto_bg({command:…, timeout:\"12h\"})\` 放大——保底到点会 SIGTERM/SIGKILL 进程组并按「超时结单」叫醒，不是无限等。`,
 			"会话被 kill / 进程退出 ⇒ 唤醒丢失（命令照样跑完）；那种场景下次开会话先 `auto_bg({action:\"list\"})` 收货。",
 		],
@@ -209,6 +317,7 @@ export function createBgUnit(
 				action: { type: "string", enum: ["run", "list", "tail", "cancel"], description: "run | list | tail | cancel" },
 				command: { type: "string", description: "要跑的命令（bash -c；自带 timeout）" },
 				timeout: { type: "string", description: "可选：本条命令的超时保底（例 90s / 2h / 12h；缺省 6h 或 PI_AUTO_BG_TIMEOUT_MS）" },
+				shared: { type: "boolean", description: "显式跨会话：本 pid 的下一个会话也被这条命令叫醒（默认 false = 只属于本会话）" },
 				id: { type: "string", description: "tail/cancel 的目标 id（cancel 接受 all）" },
 			},
 			required: ["action"],
@@ -216,13 +325,14 @@ export function createBgUnit(
 		},
 		// registerTool 的 execute 拿到的是 ExtensionToolContext；标成 ExtensionContext 与契约不兼容（本文件只用 cwd）。
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
-			const p = (params ?? {}) as { action?: string; command?: string; id?: string; timeout?: string };
+			const p = (params ?? {}) as { action?: string; command?: string; id?: string; timeout?: string; shared?: boolean };
 			const action = String(p.action ?? "list");
 			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
 			if (action === "list") {
-				const jobs = readJobs();
+				// 只看本会话的（+ shared）：别人的命令是休眠现场，不该被当成「我的活」。
+				const jobs = readJobs().filter(own);
 				return {
 					content: [
 						{
@@ -242,7 +352,7 @@ export function createBgUnit(
 				const id = String(p.id ?? "").trim();
 				if (!id) return fail(`${action} 需要 id（用 action="list" 查）`);
 				const jobs = readJobs();
-				const hit = jobs.filter((j) => (id === "all" ? true : j.id === id));
+				const hit = jobs.filter((j) => own(j) && (id === "all" ? true : j.id === id));
 				if (!hit.length) return fail(`没有这个后台命令：${id}`);
 				if (action === "tail") {
 					const job = hit[0];
@@ -281,7 +391,10 @@ export function createBgUnit(
 			const timeoutRaw = String(p.timeout ?? "").trim();
 			if (timeoutRaw) {
 				try {
-					const ms = parseAfter(timeoutRaw).getTime() - Date.now();
+					// 同一个时钟读数算时长：`parseAfter()` 内部再取一次 `Date.now()` 会吃掉 1 ms
+					// ⇒ `timeout: "300ms"` 落到条目里是 299（短保底偏小；测试偶发红 299 !== 300）。
+					const now = Date.now();
+					const ms = parseAfter(timeoutRaw, new Date(now)).getTime() - now;
 					if (!(ms > 0)) return fail(`timeout 必须是正时长：${timeoutRaw}（例 90s / 2h / 12h）`);
 					timeoutMs = ms;
 				} catch (error) {
@@ -317,6 +430,9 @@ export function createBgUnit(
 					procStart: procStartTime(child.pid),
 					timeoutMs,
 					deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
+					sessionId: sessionIdOf(ctx),
+					// 默认只叫醒排它的会话；显式 shared:true 才是跨会话长期命令。
+					origin: p.shared ? "shared" : "session",
 				};
 			} catch (error) {
 				return fail(`起后台命令失败：${String(error)}`);
@@ -343,14 +459,21 @@ export function createBgUnit(
 
 	return {
 		statusSegments() {
-			const jobs = readJobs();
+			const jobs = readJobs().filter(own);
 			return jobs.length ? [`bg${jobs.length}`] : [];
 		},
-		count: () => readJobs().length,
+		count: () => readJobs().filter(own).length,
+		adoptWaiting,
 		refresh,
+		dropWaiting,
 		prune() {
-			// 先清条目再清目录：条目没删的话，目录还会被当成「有人认领」。
+			// `off` 的会话不收货：索引与现场一律保留（含已结束未报告的），等 on 或下一个会话装载。
+			if (!receiving()) return { jobs: 0, dirs: 0 };
+			// 先迁移 v1 老索引（无归属字段 ⇒ 按时间窗认领/休眠），再清条目、再清目录：
+			// 条目没删的话，目录还会被当成「有人认领」。
+			claimLegacyBgJobs(selfScope());
 			// 删掉的死条目在本会话 wake 一次（A3-P1-2；以前只在轮询路径发 bg-lost，启动清理静默丢）。
+			// 别的会话的死条目静默回收（`bg-lost foreign:true` 审计，不 wake）：换会话不该被上一会话的尸检打扰。
 			const jobs = pruneDeadBgJobs(pidAlive, process.pid, (lost) => {
 				const lines = lost.map((j) => `  ${j.id}（pid=${j.pid}）${j.command.slice(0, 100)}`).join("\n");
 				wake({
@@ -361,7 +484,22 @@ export function createBgUnit(
 					kind: "bg",
 					dedupeKey: "bg-lost-prune",
 				});
-			});
+			},
+				own,
+				// 终态留档的归宿：归属会话回来了就收货（rc 与日志尾交给它），否则上面的 pruner 带审计回收。
+				(received) => {
+					const lines = received.map((j) => `  ${j.id}  rc=${j.rc ?? "?"}  ${j.command.slice(0, 100)}\n      日志：${j.log}`).join("\n");
+					wake({
+						text:
+							`${notifyTag("auto", "bg")} 后台命令收货：本会话不在时已经结束的 ${received.length} 条命令：\n${lines}\n` +
+							"看 rc/日志决定是否重跑；开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
+						cwd: received[0]?.cwd,
+						kind: "bg",
+						dedupeKey: "bg-receive",
+					});
+					for (const job of received) audit({ kind: "bg-received", id: job.id, rc: job.rc ?? null, cwd: job.cwd });
+				},
+			);
 			const dirs = pruneDeadBgDirs();
 			return { jobs, dirs };
 		},

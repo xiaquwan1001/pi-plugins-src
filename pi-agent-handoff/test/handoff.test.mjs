@@ -134,6 +134,26 @@ test("records the brief, ends the run, and dispatches the command once settled",
 	}
 });
 
+test("same settle cycle already claimed（比如 /reload-later 先拿到仲裁）⇒ 不派发、pending 不丢，下一个周期重派", async () => {
+	const { agent, host } = await setup();
+	try {
+		const result = await host.tool({ brief: BRIEF });
+		assert.equal(result.terminate, true);
+		const { claimSettleDispatch } = await import("pi-plugin-kit");
+		// 宿主对同一次 settle 的所有 handler 传的是同一个 event 引用
+		const cycle = {};
+		assert.equal(claimSettleDispatch(cycle, "reload-queue").ok, true, "模拟 reload-queue 抢先");
+		await host.emit("agent_settled", cycle);
+		assert.deepEqual(host.sent, [], "拿不到仲裁就不许派发（两个命令撞一条 deferred 队列）");
+		// 下一个 settle 周期（新 event 对象）：pending 还在盘上 ⇒ 照常派发
+		await host.emit("agent_settled", {});
+		assert.deepEqual(host.sent, [{ text: "/handoff-new", opts: { deliverAs: "followUp", expandPromptTemplates: true } }]);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
 test("one handoff per run; a new user turn re-arms the per-run budget (debounce still applies)", async () => {
 	const { agent, host } = await setup();
 	try {
@@ -1007,4 +1027,108 @@ test("取消回滚把磁盘记录的 fromSessionId 一起还原：本会话不�
 		agent.cleanup();
 		clearSwitchEnv();
 	}
+});
+
+// ---------------------------------------------------------------- 机械 brief（done/todo/human）
+// 2026-12-11 L2 P1：交棒入口唯一化之后，pi-auto 的 `auto_switch handoff` 要能整体搬到本工具，
+// 而它带的正是 `done/todo/human` 三段事实 —— `provider.submit({kind:"renew"})` 早就有这条路径，缺的只是工具参数。
+
+function readAudit(agent) {
+	const file = auditPath(join(agent.dir, "state", "agent-handoff"));
+	if (!existsSync(file)) return [];
+	return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+test("done/todo/human ⇒ kind:\"renew\"：brief 按批次交接形状合成、归档，审计 via=tool + briefSource=renew", async () => {
+	const { agent, host } = await setup();
+	try {
+		const result = await host.tool({ done: "做完 A：改了 /tmp/work/a.ts", todo: "做 B：/tmp/work/b.ts §2", human: "等审批" });
+		assert.equal(result.isError, undefined, result.content[0].text);
+		assert.equal(result.terminate, true);
+		assert.equal(result.details.composedFromBatchFacts, true);
+
+		const saved = readFileSync(result.details.briefFile, "utf8");
+		assert.match(saved, /# 会话批次交接/, "renewBrief 的形状，不是机械到线 brief");
+		assert.match(saved, /## 上一个会话已完成/);
+		assert.ok(saved.includes("做完 A：改了 /tmp/work/a.ts"));
+		assert.ok(saved.includes("做 B：/tmp/work/b.ts §2"));
+		assert.ok(saved.includes("等审批"));
+
+		const [dispatch] = readAudit(agent);
+		assert.equal(dispatch.event, "dispatch");
+		assert.equal(dispatch.via, "tool", "入口是工具，不是 pi-auto 的自动派发");
+		assert.equal(dispatch.briefSource, "renew", "审计分得清「模型写的」与「按三段事实合成的」");
+		// briefBytes 是 brief 正文的字节数（归档文件另外带 from-session/goal 头）
+		assert.ok(dispatch.briefBytes > Buffer.byteLength("做完 A：改了 /tmp/work/a.ts"));
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("只给 done 也成 brief（todo/human 可省）", async () => {
+	const { agent, host } = await setup();
+	try {
+		const result = await host.tool({ done: "做完 A" });
+		assert.equal(result.isError, undefined, result.content[0].text);
+		const saved = readFileSync(result.details.briefFile, "utf8");
+		assert.match(saved, /做完 A/);
+		assert.match(saved, /（上一个会话没写指针/, "todo 缺省时留一条「自己核实」的口径");
+		assert.equal(readAudit(agent)[0].briefSource, "renew");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("brief 与 done 同时给 ⇒ brief 优先（done 不参与合成），审计 briefSource=written", async () => {
+	const { agent, host } = await setup();
+	try {
+		const result = await host.tool({ brief: BRIEF, done: "这段不该出现在 brief 里" });
+		assert.equal(result.isError, undefined, result.content[0].text);
+		const saved = readFileSync(result.details.briefFile, "utf8");
+		assert.ok(saved.includes(BRIEF));
+		assert.ok(!saved.includes("这段不该出现在 brief 里"));
+		assert.equal(result.details.composedFromBatchFacts, false);
+		assert.equal(readAudit(agent)[0].briefSource, "written");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("brief/done/todo/human 全空 ⇒ isError(no-brief)，不归档、不派发", async () => {
+	const { agent, host } = await setup();
+	try {
+		const result = await host.tool({});
+		assert.equal(result.isError, true);
+		assert.match(result.content[0].text, /No brief/);
+		assert.match(result.content[0].text, /`done`/, "说清还能用三段事实代替 brief");
+		assert.equal(host.sent.length, 0, "没 brief 就没有待派发的命令");
+		const events = readAudit(agent);
+		assert.deepEqual(events.map((e) => [e.event, e.via, e.reason]), [["refuse", "tool", "no-brief"]]);
+		const briefDir = join(agent.dir, "state", "agent-handoff", "briefs");
+		assert.equal(existsSync(briefDir) ? readdirSync(briefDir).length : 0, 0, "空 brief 不值得归档");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+// ---------------------------------------------------------------- 阴性控制 N4
+test("N4 gate：交接实现不许自己判上下文阈值（src/ 与 extensions/ 里 getContextUsage 命中为 0）", () => {
+	// 「到线」是 pi-auto 的时机信号（L2 裁定 a）；这里一旦出现读上下文，就是第二套判据 ⇒ 双提醒/反向依赖。
+	// 机制上「今天为 0」不靠人记：这条一出现命中就红。
+	const root = new URL("../", import.meta.url);
+	const hits = [];
+	for (const dir of ["src", "extensions"]) {
+		for (const name of readdirSync(new URL(`${dir}/`, root), { recursive: true })) {
+			if (!/\.(ts|mjs|js)$/.test(String(name))) continue;
+			const text = readFileSync(new URL(`${dir}/${name}`, root), "utf8");
+			text.split("\n").forEach((line, i) => {
+				if (line.includes("getContextUsage")) hits.push(`${dir}/${name}:${i + 1}: ${line.trim()}`);
+			});
+		}
+	}
+	assert.deepEqual(hits, [], `交接实现自己判阈值了（回滚到「时机归 pi-auto」）：\n${hits.join("\n")}`);
 });

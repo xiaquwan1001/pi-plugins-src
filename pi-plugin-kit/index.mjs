@@ -1,5 +1,6 @@
 /**
- * pi-plugin-kit —— pi 插件共用的叶子工具（纯 Node、零宿主 import、零模块状态）。
+ * pi-plugin-kit —— pi 插件共用的叶子工具（纯 Node、零宿主 import、几乎零状态：唯一例外是
+ * `claimSettleDispatch()` 的进程级仲裁槽，理由写在那段注释里）。
  *
  * 为什么单独成包：`agentDir` / 原子写 / 审计轮转 / `/proc` starttime 这几件事在四个插件里各写过一份，
  * 已经漂移过（pi-auto 的 audit.log 一度没轮转；`/proc stat` 解析两处各写一次）。这里只收**没有语义争议**
@@ -21,8 +22,36 @@ import path from "node:path";
 export function agentDir(env = process.env) {
 	const fromEnv = typeof env.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
 	if (fromEnv) return fromEnv;
-	const home = typeof env.HOME === "string" && env.HOME.trim() ? env.HOME.trim() : os.homedir();
-	return path.join(home, ".pi", "agent");
+	return path.join(homeDir(env), ".pi", "agent");
+}
+
+/**
+ * 家目录：`env.HOME` trim 后非空就用它，否则 `os.homedir()`。`agentDir()` 与 `expandHome()` 共用这一处，
+ * 免得「`~` 指哪个目录」在 kit 内部先分叉。
+ *
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+function homeDir(env = process.env) {
+	const fromEnv = typeof env?.HOME === "string" ? env.HOME.trim() : "";
+	return fromEnv || os.homedir();
+}
+
+/**
+ * `~` / `~/x` 展开成 `<home>/x`（`home` 取 `env.HOME` trim 后非空，否则 `os.homedir()`）。
+ *
+ * 只认裸 `~` 与 `~/…`：`~user/x` 是另一个用户的家目录，本机不知道 ⇒ **原样返回**；非字符串 / 空串也原样返回
+ * （`undefined` 进来就是 `undefined`，调用方按「没写」处理）。不抛。
+ *
+ * @param {unknown} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
+ * @returns {unknown} 入参本身（不需要展开或不是字符串时），否则展开后的绝对路径
+ */
+export function expandHome(p, env = process.env) {
+	if (typeof p !== "string" || p === "") return p;
+	if (p !== "~" && !p.startsWith("~/")) return p;
+	const home = homeDir(env);
+	return p === "~" ? home : `${home}${p.slice(1)}`;
 }
 
 /**
@@ -89,6 +118,85 @@ export function rotateLog(file, maxBytes = DEFAULT_LOG_MAX_BYTES) {
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+/** 轮转出来的历史文件（`<file>.<pid>`）的保留期：留一周够追现场，不能无界长。 */
+const DEFAULT_ROTATED_KEEP_MS = 7 * 86_400_000;
+
+/**
+ * 多进程同写用的轮转：超过 `maxBytes` 就把当前文件 rename 到**带 pid 的唯一名字**（`<file>.<pid>`）。
+ *
+ * 边界：**同 pid 只留最近一代**。同一个进程再次轮转时 `.<pid>` 已经存在，rename 会盖掉自己上一代；
+ * 跨进程则互不覆盖（每个 pid 一个名字）。要逐代留档得换成 `.<pid>.<序号>`，目前两个调用点都是「过了阈值
+ * 就断代」的旁路日志，接受这个上限。
+ *
+ * 为什么不能沿用上面的 `rotateLog()`（单代 `.1`）：全局旁路日志（`state/auto/audit.log`、
+ * `state/reload-queue/audit.log`）是所有会话共写的，A 刚 rename 出的 `.1` 会被 B 的下一次 rename 直接覆盖
+ * —— 同一批证据丢掉一半。这里谁都不覆盖谁：唯一名 + 顺手清掉旧覆盖式留下的 `.1` + 按保留期 prune `.<pid>`。
+ *
+ * **与 `pi-mailbox/src/log.mjs:rotateLog` 同语义**：那一份因「契约出口零 `pi-plugin-kit` 运行时依赖」
+ * （`pi-mailbox/src/presence.mjs:13`）而留在自己包里，不做回流；两处口径要一起改。
+ *
+ * `now` 是参数不是函数内 `Date.now()`：保留期判据要能被测试注入（生产调用点不传，取当前时刻）。
+ *
+ * 文件不存在 / 没超阈值 / rename 失败（别的进程刚轮转过）都返回 `false`，不抛；真的轮转了返回 `true`。
+ *
+ * @param {string} file
+ * @param {number} [maxBytes]
+ * @param {number} [keepMs] `.<pid>` 历史文件的保留期，默认 7 天
+ * @param {number} [now] 判定保留期的当前时刻（毫秒），默认 `Date.now()`
+ * @returns {boolean}
+ */
+export function rotateLogUnique(file, maxBytes = DEFAULT_LOG_MAX_BYTES, keepMs = DEFAULT_ROTATED_KEEP_MS, now = Date.now()) {
+	let size;
+	try {
+		size = fs.statSync(file).size;
+	} catch {
+		return false; // 文件还不存在（或读不到）：没得轮转
+	}
+	if (size <= maxBytes) return false;
+	try {
+		fs.renameSync(file, `${file}.${process.pid}`);
+	} catch {
+		return false; // 别的进程刚轮转过：这一代已经被它搬走 / 搬不动
+	}
+	try {
+		fs.rmSync(`${file}.1`, { force: true }); // 旧覆盖式轮转的残留
+	} catch {
+		/* 清不掉就算了：不是本次轮转的前提 */
+	}
+	pruneRotatedLogs(file, keepMs, now);
+	return true;
+}
+
+/**
+ * 清掉 `.<pid>` 历史里 `mtime` 早于 `now - keepMs` 的那些。只认「`<basename>.<纯数字>`」：别人的 tmp、
+ * `.1` 与目标文件本身都不在清理范围内（`.1` 由 `rotateLogUnique` 单独清）。读不到的条目跳过，不抛。
+ *
+ * @param {string} file
+ * @param {number} keepMs
+ * @param {number} now
+ * @returns {void}
+ */
+function pruneRotatedLogs(file, keepMs, now) {
+	const dir = path.dirname(file);
+	const prefix = `${path.basename(file)}.`;
+	let names;
+	try {
+		names = fs.readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		if (!name.startsWith(prefix) || !/^\d+$/.test(name.slice(prefix.length))) continue;
+		const full = path.join(dir, name);
+		try {
+			if (now - fs.statSync(full).mtimeMs < keepMs) continue;
+			fs.rmSync(full, { force: true });
+		} catch {
+			/* 清不掉就留着：不是本次轮转的前提 */
+		}
 	}
 }
 
@@ -209,6 +317,135 @@ export function once(ms, fn) {
 export function localDate(d = new Date()) {
 	const off = d.getTimezoneOffset() * 60_000;
 	return new Date(d.getTime() - off).toISOString().slice(0, 10);
+}
+
+// ---------------------------------------------------------------- 进程身份 / 「被拉起 / 被托管」口径
+
+/**
+ * 本进程是不是子进程（pi-subagents 的 async runner 一类）：子进程不注册工具/命令、也不算「有人在看」。
+ *
+ * 六个 marker 与 `pi-agent-handoff/src/config.ts:inChildProcess` **逐条一致**（此前两份手抄：
+ * `pi-auto/src/kit/paths.ts` + `pi-agent-handoff/src/config.ts`；`config.ts:64` 注释声称的
+ * 「`gate.sh` 做两处名单文本对拍」并不存在，所以只能靠这里单点）。
+ *
+ * 判据细节（照抄现状，不改语义）：
+ * - `PI_SUBAGENT_CHILD` / `PI_ASYNC_NATIVE_RUNNER` 只认字面 `"1"`（`"true"` 不算）；
+ * - `PI_SUBAGENT_DEPTH` / `PI_FABRIC_DEPTH` 只要 `Number(v) >= 1`（`"0"` / 非数字都不算）；
+ * - `PI_FABRIC_AGENT_NAME` / `PI_SUBAGENT_PARENT_SESSION` **非空即真**（不 trim：空白串也算，与源实现一致）。
+ *
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
+ * @returns {boolean}
+ */
+export function inChildProcess(env = process.env) {
+	const depthAtLeastOne = (value) => Number(value ?? "") >= 1;
+	const markers = [
+		["PI_SUBAGENT_CHILD", (value) => value === "1"],
+		["PI_SUBAGENT_DEPTH", depthAtLeastOne],
+		["PI_FABRIC_DEPTH", depthAtLeastOne],
+		["PI_FABRIC_AGENT_NAME", (value) => Boolean(value)],
+		["PI_SUBAGENT_PARENT_SESSION", (value) => Boolean(value)],
+		["PI_ASYNC_NATIVE_RUNNER", (value) => value === "1"],
+	];
+	return markers.some(([name, isChild]) => isChild(env?.[name]));
+}
+
+/** 「被自动化拉起」的读侧白名单：`PI_HUB_BOOT` 是唯一的开关位（只认 `"1"`，有生产者）；
+ *  其余四个是历史兼容名（值本身就是 id/路径，**非空即真**）。与 `pi-agent-handoff/src/config.ts` 的
+ *  `BOOT_ENV` 同名同序（唯一实现；`pi-mailbox/index.ts` 直接调本函数，2026-12-11 起不再手抄）。 */
+const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
+
+/** 只设了开关位、没给显式 id 时的固定会话名（hub 开机拉起的会话都叫这个）。 */
+const HUB_BOOT_SESSION = "hub-boot";
+
+/**
+ * 「这个会话是自动化拉起的吗、叫什么名字」—— 两份字段都要，因为消费方口径不同：
+ * `boot` 是**要不要跳过它**（发送方默认不打扰自动化会话），`bootSession` 是**它叫什么**。
+ *
+ * - `boot`：五个名字任一命中（`PI_HUB_BOOT` 只认 `"1"`，其余四个 trim 后非空即真）。
+ * - `bootSession`：`PI_BOOT_SESSION_ID`（trim 后非空）优先；只有 `PI_HUB_BOOT="1"` 时用固定名
+ *   `"hub-boot"`；都没有 = `null`（不认识的名字不编名字 —— `PI_AUTO_SESSION_ID` 等只判 boot）。
+ *   空串/空白串当没写：否则会出现「`boot:false` 却有 bootSession」的自相矛盾记录。
+ *
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
+ * @returns {{ boot: boolean, bootSession: string | null }}
+ */
+export function bootMarker(env = process.env) {
+	const textOf = (name) => {
+		const value = env?.[name];
+		return typeof value === "string" ? value.trim() : "";
+	};
+	const boot = BOOT_ENV.some((name) => (name === "PI_HUB_BOOT" ? textOf(name) === "1" : Boolean(textOf(name))));
+	const hubBoot = textOf("PI_HUB_BOOT") === "1";
+	const bootSession = textOf("PI_BOOT_SESSION_ID") || (hubBoot ? HUB_BOOT_SESSION : null);
+	return { boot, bootSession };
+}
+
+/** 读一次可能抛异常的属性（旧 ctx 在会话被替换后**一碰就抛**，所以每处访问各包一次）。 */
+function safeRead(fn) {
+	try {
+		return fn();
+	} catch {
+		return undefined;
+	}
+}
+
+/** 取不到的字符串一律给 `null`（不给 `""` / `"unknown"` / `"__global__"` 这类包内自造的兜底）。 */
+function textOrNull(value) {
+	return typeof value === "string" && value ? value : null;
+}
+
+/**
+ * 会话身份（跨包唯一取法）：`pid` / `sessionId` / `sessionFile` / `cwd` / `boot` / `bootSession`。
+ *
+ * 此前四种取法、三种空值兜底（`getSessionId()` 直写 / `?? ""` / `?? "__global__"` / 可选链），
+ * `cwd` 又有 `sessionManager.getCwd() || ctx.cwd` 与 `ctx.cwd` 两套 —— 这里按 mailbox 的写实口径统一
+ * （`getCwd()` 优先，空了退回 `ctx.cwd`），空值统一 `null`，跨包比较才有同一个口径。
+ *
+ * **任何一处属性访问都可能抛**（旧 ctx 失效）：逐个 `try/catch`，拿不到就是 `null`，本函数永不抛。
+ *
+ * @param {unknown} ctx pi 的 extension context（只按鸭子类型读，不 import 宿主类型）
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 只用于 `boot`/`bootSession`，默认 `process.env`
+ * @returns {{ pid: number, sessionId: string | null, sessionFile: string | null, cwd: string | null,
+ *   boot: boolean, bootSession: string | null }}
+ */
+export function sessionIdentity(ctx, env = process.env) {
+	const marker = bootMarker(env);
+	const sessionManager = safeRead(() => ctx?.sessionManager);
+	return {
+		pid: process.pid,
+		sessionId: textOrNull(safeRead(() => sessionManager?.getSessionId?.())),
+		sessionFile: textOrNull(safeRead(() => sessionManager?.getSessionFile?.())),
+		cwd: textOrNull(safeRead(() => sessionManager?.getCwd?.())) ?? textOrNull(safeRead(() => ctx?.cwd)),
+		boot: marker.boot,
+		bootSession: marker.bootSession,
+	};
+}
+
+/** 投递时机的合法写法（大小写/连字符/下划线都收；其余一律当没写）。 */
+function normalizeDeliverAs(raw) {
+	const value = String(raw ?? "")
+		.trim()
+		.toLowerCase();
+	if (value === "steer") return "steer";
+	if (value === "followup" || value === "follow-up" || value === "follow_up") return "followUp";
+	return undefined;
+}
+
+/**
+ * 这条消息什么时候进上下文（`"steer"` = 下一次 LLM 调用前插进去；`"followUp"` = 等本轮收尾）。
+ *
+ * 优先级：消息自带 `deliverAs` > `PI_MAILBOX_DELIVER` > `"steer"`（pi 的默认口径）。
+ * 写错的值一律当没写、逐级回退，**绝不抛也不吞消息**（老写方没有这个字段，读方升级不能让它丢件）。
+ * 与 `pi-mailbox/src/delivery.ts:resolveDeliverAs` **逐条一致**（此前两处兜底：wake 侧缺省 `steer`、
+ * mailbox 侧读 env）。
+ *
+ * @param {{ deliverAs?: unknown } | null | undefined} message
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
+ * @returns {"steer" | "followUp"}
+ */
+export function deliverAsOf(message, env = process.env) {
+	const fromMessage = safeRead(() => normalizeDeliverAs(message?.deliverAs));
+	return fromMessage ?? normalizeDeliverAs(env?.PI_MAILBOX_DELIVER) ?? "steer";
 }
 
 /**
@@ -383,4 +620,42 @@ export function parseNotifyTag(text) {
 export function tagMessage(text, source, kind) {
 	const body = String(text ?? "");
 	return parseNotifyTag(body) ? body : `${notifyTag(source, kind)} ${body}`;
+}
+
+/**
+ * settle 派发仲裁：**同一个 settle 周期最多一个派发者**。
+ *
+ * 为什么需要（2026-12-12 审计的债）：`agent_settled` 有四个 handler（pi-auto 轻推、pi-agent-handoff 派
+ * `/handoff-new`、pi-reload-queue 派 `/reload-later`、pi-session-integrity 心跳），其中三个会在
+ * settle 后 `pi.sendUserMessage`。宿主把这些消息塞进同一条 deferred 队列、按调用顺序执行，顺序取决于
+ * 扩展注册顺序且没有任何测试 —— 两个命令撞在同一周期时，一个会吃掉另一个的 settle 语义。
+ *
+ * 契约：派发方在 `sendUserMessage` **之前**调本函数；拿到 `ok:false` 就**本次不派发**，把自己的
+ * pending 原样留着（不清、不 take），下一个 settle 周期重新尝试。最坏情况是「晚一个周期」，
+ * 不会「丢一次」，也不会「两个一起发」。
+ *
+ * 周期判据：宿主对同一次 settle 的**所有 handler 传同一个 event 对象**
+ * （`pi-coding-agent` 的 `extensionRunner.emit()` 是 `for (handler of handlers) await handler(event, ctx)`），
+ * 所以这里直接用 event 的引用相等当周期 ID —— 不需要时间窗、不需要时钟，也不受 handler 顺序影响。
+ *
+ * 状态放在 `globalThis[Symbol.for("pi.settleDispatch.v1")]` 而不是模块级变量：从 npm 装的每个插件各带
+ * 一份 kit 副本（monorepo 里是软链、装上包就是各一份），模块级变量在那种情况下**不共享**，仲裁会失效。
+ * 这是本文件唯一一处进程级状态，只存一个 event 引用，活到下一次 settle。
+ */
+const SETTLE_DISPATCH_KEY = Symbol.for("pi.settleDispatch.v1");
+
+/**
+ * @param {object} cycle 宿主给的 settle 事件对象（同一个 settle 的 handler 拿到的是同一个引用）
+ * @param {string} owner 派发方标识，只用于解释「谁赢了」（如 `handoff` / `reload-queue`）
+ * @returns {{ ok: true, owner: string } | { ok: false, owner: string, winner: string }}
+ */
+export function claimSettleDispatch(cycle, owner) {
+	const name = String(owner ?? "").trim();
+	if (!name) throw new Error("claimSettleDispatch: owner 不能为空");
+	if (!cycle || typeof cycle !== "object") throw new Error("claimSettleDispatch: cycle 必须是宿主事件对象");
+	const slot = (globalThis[SETTLE_DISPATCH_KEY] ??= { cycle: null, owner: "" });
+	if (slot.cycle === cycle) return { ok: false, owner: name, winner: slot.owner };
+	slot.cycle = cycle;
+	slot.owner = name;
+	return { ok: true, owner: name };
 }

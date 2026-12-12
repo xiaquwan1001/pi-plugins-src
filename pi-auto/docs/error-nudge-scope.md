@@ -23,13 +23,21 @@
 | 触发源 | 时间（沉默即触发） | 事件（失败即触发） | 不同，但共享 waker |
 | 预算 | `idleNudges`（每天有界） | `nudgeAttempts`（有界，成功即清零） | 已各自独立 |
 | 文案 | 现状检视 | 按错误分类（gateway/quota/generic） | 已各自独立 |
-| 状态 | `session-<pid>.json` | 同文件两个字段 | **共享一份写方 = 不拆的理由** |
+| 状态 | `idleNudges` / `idleDate` 落盘 `<agentDir>/state/auto/session-<pid>.json` | `nudgeAttempts` **只在进程内存**（`SessionRuntime`），`reload`/重启归 0，不落盘 | 不同 —— 不拆的理由不是「同一份状态」 |
 
-真实的依赖不是「代码混在一个包」，而是**同一份会话状态文件、同一个 `pi.sendUserMessage` 出口、
-同一次 `agent_settled` 分发**。物理拆包会：
+> 路径口径：`<agentDir>` = pi 的 agent 目录，默认 `<agent dir>/`（`PI_CODING_AGENT_DIR` 可改），`<agentDir>/state/auto/` 是本包的状态根（会话状态、审计与等待件都在它下面）。
+
+> **注（按代码更正，2026-12-12）**：`<agentDir>/state/auto/session-<pid>.json` 的字段表里**没有** `nudgeAttempts`
+> （`src/kit/state.ts:38` 只有 `idleNudges`；`nudgeAttempts` 在 `src/units/session/runtime.ts:70,216`，
+> `settle.ts:165,240` 只做清零）。所以下文「`off` 清场是一次原子动作」这个论据**只对 `idleNudges` 成立**：
+> 错误轻推的预算本来就是「这个进程活着的这段时间里推了几次」，跨 `reload` 不存活，也就没有「清场」问题。
+> 真要给错误轻推加持久预算，才是「双写 or 跨文件清场」第一次真正成立的时候。
+
+真实的依赖不是「代码混在一个包」，而是**同一个 `pi.sendUserMessage` 出口、同一次 `agent_settled` 分发、
+同一个 waker**（状态各管各的，见上表）。物理拆包会：
 
 - 多一个进程内 waker（`deliverAs` 必填这条硬约束要在两处同时成立，仓级 gate 需覆盖两处）；
-- 拆状态：要么双写 `session-<pid>.json`（引入并发写），要么各写一份（`off` 清场要跨文件做，
+- 拆状态：要么双写 `<agentDir>/state/auto/session-<pid>.json`（引入并发写），要么各写一份（`off` 清场要跨文件做，
   现在 `off` 是一次原子动作）；
 - 多一个 `settings.packages` 装载位（本仓已出现过「退役后忘记清 packages ⇒ 静默不装载」的事故）；
 - 两个扩展都在 settle 注入时，执行顺序不确定（`pi-auto` 的交接注入已经是这个面）。
@@ -58,7 +66,7 @@ if (!now.keepAlive) return;   // 人工会话出错 ⇒ 一句话都不说
 pi-error-recovery
   ├─ decision: (errorText, outcome, aborted, budget, now) -> {action: "push"|"skip", kind, delayMs, text}
   ├─ 端口: (text) -> void   // 由宿主注入，错误恢复不自己碰 pi.sendUserMessage
-  └─ 自己的预算与审计文件（不写 session-<pid>.json）
+  └─ 自己的预算与审计文件（不写 `<agentDir>/state/auto/session-<pid>.json`）
 ```
 
 `decision` 就是现在的 `classifyError` + `nudgeDelay` + `errorNudgeText` 三件套，已经是纯函数 ⇒

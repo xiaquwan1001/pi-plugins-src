@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { agentDir } from "pi-plugin-kit";
+import { agentDir, expandHome } from "pi-plugin-kit";
 
 export type GatewayConfig = {
 	baseUrl: string;
@@ -36,28 +36,23 @@ const envInt = (name: string, fallback: number): number => {
 const envStr = (name: string, fallback: string): string => process.env[name]?.trim() || fallback;
 
 /**
- * `~` / `~/x` 展开成 `<home>/x`（与 `bin/mailbox-send` 的 `os.path.expanduser` 同式；`~user` 不支持，原样返回）。
- * 不展开的话 `PI_MAILBOX_DIR=~/mbox` 在本仓是字面量目录 `<cwd>/~/mbox`，与读方算的不是一个地方。
- */
-function expandHomeTilde(p: string): string {
-	if (p === "~") return os.homedir();
-	if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
-	return p;
-}
-
-/**
  * 名册根（契约 D1，与 pi-mailbox 的 `mailboxRoot()` 同式）：
  *   `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`。
  * `PI_WECHAT_MAILBOX` 降级为只读别名 —— 它曾经是本仓独有的名字，读方不认。
  * 入站不再写信箱（2026-12-07），这里只用来定位 `presence/`。
+ * `~` 展开用 kit 的 `expandHome`（`HOME` trim 后优先，`~user` 原样返回）：本地那份 `expandHomeTilde`
+ * 与 pi-mailbox 手抄过两份，已经漂移过（2026-12-11 去重）。
  */
 export function mailboxRoot(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
-	return expandHomeTilde(
+	return expandHome(
 		env.PI_MAILBOX_DIR?.trim() ||
 			env.PI_AUTO_MAILBOX_DIR?.trim() ||
 			env.PI_WECHAT_MAILBOX?.trim() ||
-			path.join(home(), ".pi", "agent", "mailbox"),
-	);
+			// 家目录也走同一条口径（`HOME` trim 后优先、`os.homedir()` 兵底），
+			// 否则同一个 env 下「`~` 展开」与「默认根」会算到两个家目录（不跟 `PI_CODING_AGENT_DIR`，契约 D1）。
+			path.join(expandHome("~", env) as string, ".pi", "agent", "mailbox"),
+		env,
+	) as string;
 }
 
 /**

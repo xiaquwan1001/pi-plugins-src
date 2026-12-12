@@ -55,6 +55,22 @@ npm run check   # 入口可 import
 pi -ne -e .                       # 在本包目录里跑：屏蔽已安装扩展，只加载本插件
 ```
 
+## 排障（失败看哪里）
+
+**无状态文件**：本包不写任何独立的日志/状态文件/目录。唯一持久化的痕迹是 `pi-undo-pin` 哨兵，
+它是**会话 JSONL 里的一条 custom entry**（`customType: "pi-undo-pin"`，不进 LLM 上下文、不渲染），
+落在该会话的 transcript 里：`<agentDir>/sessions/<按 cwd 派生的目录>/<session>.jsonl`
+（`<agentDir>` = pi 的 agent 目录，默认 `<agent dir>/`）。
+没有任何东西落在包目录或工作目录下。
+
+| 现象 | 看这里 |
+|---|---|
+| 按了没反应 | 编辑器里的草稿拦截提示 `Editor has draft, clear it first`（先清草稿再按）；队列有待发文本时提示按官方 `alt+up` 取回 |
+| 撤过头 / 想找回被撤的轮次 | `/tree`：被撤的轮次仍在会话树里，作为兄弟分支存在（本包不做 redo） |
+| 只剩提示 `No message to undo` | 已经撤到栈底（首条 user 消息之后）：哨兵挂在 `null` 分支端点上，属预期 |
+| 想知道哨兵写没写 | `rg 'pi-undo-pin' <agentDir>/sessions/<按 cwd 派生的目录>/<session>.jsonl`：**只有真正移动过**才有，导航被取消/没有 user 消息时不写 |
+| resume 后被撤的消息「复活」 | 说明哨兵没落盘（见上一行）：确认那次导航是否真发生了，再用 `/tree` 手动切回目标分支 |
+
 ## License
 
 MIT

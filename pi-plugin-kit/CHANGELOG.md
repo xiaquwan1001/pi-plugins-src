@@ -1,5 +1,59 @@
 # CHANGELOG
 
+## 0.6.0 — 2026-12-12
+
+**settle 派发仲裁（只做加法，既有导出签名不动）**
+
+- 新增 `claimSettleDispatch(cycle, owner)` —— 同一个 settle 周期最多一个派发者。`cycle` 就是宿主给
+  `agent_settled` handler 的事件对象（`extensionRunner.emit()` 对同一次 settle 的所有 handler 传同一个引用，
+  所以引用相等就是周期 ID，不需要时间窗、也不受注册顺序影响）。
+- 仲裁槽挂 `globalThis[Symbol.for("pi.settleDispatch.v1")]`：从 npm 装的每个插件各带一份本包副本，
+  模块级变量在那情况下**不共享**，仲裁会失效。这是本包唯一一处进程级状态（只存一个事件引用）。
+- 消费方（2026-12-12 同时上线）：`pi-agent-handoff` 的 `/handoff-new` 派发、`pi-reload-queue` 的
+  `/reload-later` 兑现；拿不到仲裁时都不清 pending，落一条 `deferred` 审计，下个周期重试。
+- 用例 41 → 43（同一周期第二个派发者被拒 + 槽在 globalThis + 参数非法抛）。
+
+## 0.5.0 — 2026-12-11
+
+**多进程同写的唯一名轮转 + 家目录展开（只做加法，既有导出签名不动）**
+
+- 新增 `rotateLogUnique(file, maxBytes?, keepMs?, now?) → boolean` —— 超阈值 rename 到 `<file>.<pid>`（谁都不
+  覆盖谁），顺手清旧覆盖式残留 `<file>.1`，再按保留期（默认 7 天）prune `.<pid>` 历史。与
+  `pi-mailbox/src/log.mjs:rotateLog` **同语义**：那份因「契约出口零 `pi-plugin-kit` 运行时依赖」
+  （`presence.mjs:13`）留在自己包里，不回流；两处口径要一起改。`now` 是参数而非函数内唯一时间源（保留期可注入）。
+  消费方切过去：`pi-auto` 的 `state/auto/audit.log`、`pi-reload-queue` 的 `state/reload-queue/audit.log`
+  都是**多个 pi 进程共用**的旁路，单代 `.1` 会互相覆盖（= 2026-12-07 mailbox 修过的同一事故形态）。
+- 新增 `expandHome(p, env?)` —— `~` / `~/x` ⇒ `<home>/x`（`env.HOME` trim 后非空，否则 `os.homedir()`）；
+  `~user/x`、非字符串、空串**原样返回**，不抛。`agentDir()` 与它共用同一个 `homeDir()`，消掉
+  `pi-auto/src/kit/paths.ts` 与 `pi-agent-handoff/extensions/pi-subagents-support.ts` 两处手抄。
+- 单代 `rotateLog()` 保留不动（自己独占一份文件的消费方还用它）。
+
+## 0.4.0 — 2026-12-11
+
+**进程身份 / 托管口径四件套（只做加法，既有导出签名不动）**
+
+L4 职责矩阵调查（r12，内部计划 §2 d7/d8、§3.2）指出的「共享叶子仍手抄」和「env 读在 import 时固化」，
+本批先把叶子收到 kit，消费方迁移另走一条 lane。
+
+- 新增 `inChildProcess(env?)` —— 六个 marker（`PI_SUBAGENT_CHILD` / `PI_SUBAGENT_DEPTH` / `PI_FABRIC_DEPTH` /
+  `PI_FABRIC_AGENT_NAME` / `PI_SUBAGENT_PARENT_SESSION` / `PI_ASYNC_NATIVE_RUNNER`），与
+  `pi-agent-handoff/src/config.ts` 现行实现逐条对齐（替代 `pi-auto/src/kit/paths.ts` 与 `config.ts` 两份手抄；
+  `config.ts:64` 声称的 gate 文本对拍实际不存在）。
+- 新增 `bootMarker(env?) → { boot, bootSession }` —— 五个读侧白名单名 + `PI_HUB_BOOT==="1"` 开关位；
+  `bootSession` 优先 `PI_BOOT_SESSION_ID`，只设开关位时给固定名 `hub-boot`（替代 d8 的三份：
+  handoff 5 名 / mailbox 4 名 / pi-auto 只看 `PI_HUB_BOOT`）。
+- 新增 `sessionIdentity(ctx, env?) → { pid, sessionId, sessionFile, cwd, boot, bootSession }` —— `cwd` 按
+  mailbox 写实口径（`getCwd() || ctx.cwd`），空值统一 `null`；每处 ctx 访问单独 `try/catch`，失效 ctx 不抛。
+- 新增 `deliverAsOf(message, env?) → "steer" | "followUp"` —— 消息字段 > `PI_MAILBOX_DELIVER` > 默认
+  `steer`，非法值当没写（与 `pi-mailbox/src/delivery.ts:resolveDeliverAs` 逐条一致）。
+- 用例 26 → 35（`test/kit.test.mjs`：inChildProcess 3 条 / bootMarker 2 条 / sessionIdentity 3 条 /
+  deliverAsOf 2 条）。阴性控制：删掉某个 marker ⇒ 逐个 marker 用例红；把 `PI_HUB_BOOT` 从开关位改成
+  「非空即真」⇒ `"true"` 用例红；`sessionIdentity` 去掉 try/catch ⇒ getter 抛异常的用例红；
+  `deliverAsOf` 把非法值当成 `steer` 短路 ⇒ env 回退用例红。
+- **口径写实**：`bootMarker` 把 `PI_BOOT_SESSION_ID` 的空串/空白串当没写（mailbox 现状的 `??` 会留 `""`，
+  于是出现 `boot:false` 却带 `bootSession` 的名册记录）；`inChildProcess` 的两个名字 marker 不 trim
+  （照抄源实现，空白串算非空），按「现状优先」保留。
+
 ## 0.3.0 — 2026-12-10
 
 **消息来源标签（notify tag）：`【pi:<source>】` / `【pi:<source>:<kind>】`**

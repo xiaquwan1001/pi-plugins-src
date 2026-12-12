@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.10.3 — 2026-12-12
+
+- **settle 派发权改为显式仲裁**：`agent_settled` 里派 `/handoff-new` 之前调 `pi-plugin-kit.claimSettleDispatch(event, "handoff")`。
+  被 pi-reload-queue（或任何后来的派发者）抢到本周期时**不发、也不清 pending**，落一条 `deferred` 审计
+  （`reason: settle-claimed:<winner>`），下一个 settle 周期重试。以前两个命令撞进同一条 deferred 队列时，
+  谁先谁后只由扩展注册顺序决定、无测试。
+- 依赖 `pi-plugin-kit` 0.5.0 → 0.6.0（仲裁原语）。用例 123 → 124（同周期被抢先 ⇒ 不派发且下周期重试）。
+
+## 0.10.2 — 2026-12-11
+
+- 扩展入口的 `AGENT_DIR` 只走 `agentDirFromEnv()`：原来在它前面又 `process.env.PI_CODING_AGENT_DIR?.trim()` 一次，
+  于是 `PI_CODING_AGENT_DIR="~"` 在入口是字面量目录、在 `agentDirFromEnv()` 是家目录（同一次启动两个答案）。
+  行为只在 `"~"` / 带空白时变化；用例 122+1skip → 123（+1 静态：入口不得再读该 env）。
+
+## 0.10.1 — 2026-12-11
+
+- `agentDirFromEnv()` 的 `~` 展开与 `<home>/.pi/agent` 默认目录改走 `pi-plugin-kit`（`expandHome` / `agentDir`），
+  消掉本文件与 pi-auto 的第二份手抄；行为不变（`PI_CODING_AGENT_DIR="~"` 仍指家目录本身）。
+  `pi-plugin-kit` 0.4.0 → 0.5.0；用例 122 不变（断言加进既有 `agentDirFromEnv` 用例）。
+
+## 0.10.0 — 2026-12-11
+
+**交接入口唯一 + `session_handoff` 收机械 brief**
+
+- `session_handoff({brief?, goal?, done?, todo?, human?})`：`brief` 优先；否则 `done/todo/human` 走 `provider.submit(kind:"renew")`
+  生成机械 brief（与 pi-auto 旧 `auto_switch({action:"handoff"})` 同一份生成器）；两者都空 ⇒ `isError`（`no-brief`）。
+- 审计新增 `briefSource: written|renew|mechanical`，`via` 与 `kind` 解耦（tool 入口恒 `via:"tool"`）。
+- 背景：交接曾有两个入口（`session_handoff` 与 pi-auto 的 `auto_switch handoff`），brief 口径不同。
+  2026-12-11 起**唯一推荐入口 = `session_handoff`**；pi-auto 的 `auto_switch` 只留 `on|off|status`，
+  旧 `action:"handoff"` 作为 deprecated alias 保留一个发布周期（审计 `handoff-deprecated-alias`）。
+- 用例 117 → 122（+1 条 live hub 联调用例按环境 skip；新增 5 条：renew 路径、只给 done、brief 优先、全空 isError、briefSource 审计）。
+
+## 0.9.2 — 2026-12-10
+
+**Fixed：换手成功被报成 `Handoff aborted`（`newSession` 的 90 s 上界踩到自己人）**
+
+- 现场（y700-elden，2026-12-10T09:10Z）：`/handoff-new` 5 s 就换了会话（新会话 `session_start` +
+  `swapped` 审计都在），90 s 后却又收到 `Handoff aborted: newSession did not return within 90000 ms`，
+  并把 `last-handoff.json` 回滚到旧值（去抖时钟 + 同会话窗口失效，同一份 brief 可能再交一次）。
+- 根因：`withSession` 里 `await replacementCtx.sendUserMessage(kickoff)`。它走
+  `prompt()` → `_startRun()`，**要等新会话把 kickoff 这一轮跑完**才 resolve；而 `ctx.newSession()`
+  又必须 await 整个 `withSession`（宿主 `finishSessionReplacement()`）。第一轮超过 90 s 的交接
+  于是被判成「超时」，接着 `rollback()` 把一次成功改写成失败。
+- 修法两层：
+  1. kickoff **不再 await**（`void … .catch()`）：投递是同步入队，失败只在新会话里报一条 error，
+     不阻塞换会话事务（kickoff 本来就不该等着自己跑完）。
+  2. 兜底判据：`newSession` 到达上界但 `withSession` 已经跑过 ⇒ 换手**确实发生了**，只记
+     `swapped{lateConfirm:true}`，不回滚、不 notify（不把成功说成失败）。
+- 用例 +2（117）：`kickoff 那一轮永不返回 ⇒ 不拖住换手`、`withSession 跑过但 newSession 不返回
+  ⇒ swapped(lateConfirm)，不回滚不报错`；两条都做了阴性控制（改回 `await` / 去掉兜底判据即红）。
+
 ## 0.9.1 — 2026-12-10
 
 **Added：`audit.log` 写 `goal`（与 hub 的 `links[<id>].goal` 对账）**
@@ -110,7 +161,7 @@
 - **非 TUI 拒收不再丢 brief、不再静默**：`session_handoff` 在 `ctx.mode !== "tui"`（hub / pi-web 的
   `--mode rpc` 会话）时以前只回一句 `session_handoff needs an interactive session` —— 不归档 brief、
   不落审计，事后 `audit.log` 里只有命令面的 `refuse reason=not-tui`，模型写的那份 brief 直接丢了
-  （2026-12-10 早上 PiliPlus-apk 现场）。现在先把 brief 归档进 `<agentDir>/state/agent-handoff/briefs/`，
+  （2026-12-10 早上，某下游 Flutter 项目的安卓打包任务上实测）。现在先把 brief 归档进 `<agentDir>/state/agent-handoff/briefs/`，
   落一条 `via:"tool"` 的 `refuse reason=not-tui`（带 `briefBytes`），再在错误文本里给出归档路径与
   非 TUI 会话的收口路径（把 brief 写进项目的计划目录 + `auto_switch off`，由 TUI 会话接手）。
 - 配套 `pi-auto` 2.2.3：两处派发点（显式交棒 / 到线自动交接）在非 TUI 模式下**不再派发**，

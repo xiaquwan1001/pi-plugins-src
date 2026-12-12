@@ -1,6 +1,6 @@
 # pi-web-search-local
 
-A thin, multi-provider web-search / content-extraction plugin for the [pi](https://github.com/earendil-works/pi-mono) coding agent.
+A thin, multi-provider web-search / content-extraction plugin for the [pi](https://github.com/earendil-works/pi-mono) coding agent. The same implementation backs three surfaces: the pi extension (three tools + `/websearch`), the `websearch` CLI, and an MCP stdio server.
 
 ![providers](docs/demo.png)
 
@@ -19,6 +19,45 @@ Supported backends:
 | `brightdata` | Bright Data SERP | ✅ | — | ✅ (+ SERP zone) |
 | `anysearch` | AnySearch | ✅ | ✅ | optional (anonymous quota) |
 | `browser` | Firefox (headless) | ✅ | ✅ | no — local fallback |
+
+---
+
+## 安装
+
+As a pi package (recommended) — this is what enables the three tools and `/websearch`:
+
+```bash
+pi install npm:pi-web-search-local
+```
+
+装上后扩展自动加载：`web_search` / `web_fetch` / `web_providers` 三个工具与 `/websearch` 命令直接可用，
+不需要改 `settings.json`。运行时要求 node >= 22.19（见 `package.json` 的 `engines`）；Firefox 只在
+`browser` 后端真正被用到时才需要。
+
+同一个包也能单独当 CLI / MCP server 跑（不需要 pi）：
+
+```bash
+npm install -g pi-web-search-local   # 提供 websearch 与 pi-web-search-mcp 两个 bin
+websearch providers
+```
+
+MCP 客户端配置（`command` 只用 `node`，`args` 指向解包后的 `mcp-server.mjs`；`<repo>` = 你检出或解包的
+`pi-web-search-local` 目录，检出目录里先 `npm install` 装依赖）：
+
+```json
+{
+  "mcpServers": {
+    "web-search": {
+      "command": "node",
+      "args": ["<repo>/mcp-server.mjs"],
+      "exposure": "direct"
+    }
+  }
+}
+```
+
+用全局装好的 bin 也可以：`"command": "pi-web-search-mcp", "args": []`。缺 `mcp-stdio-server`
+依赖时只有这个 bin 会报 `Cannot find package 'mcp-stdio-server'`，扩展与 `websearch` 不受影响。
 
 ---
 
@@ -106,15 +145,7 @@ WEBSEARCH_TIMEOUT_MS=60000       # optional
 WEBSEARCH_MAX_CONTENT_CHARS=20000 # optional
 ```
 
-| provider | env var(s) |
-|----------|-----------|
-| firecrawl | `FIRECRAWL_API_KEY` |
-| brave | `BRAVE_API_KEY` / `BRAVE_SEARCH_API_KEY` |
-| exa | `EXA_API_KEY` |
-| tavily | `TAVILY_API_KEY` |
-| brightdata | `BRIGHTDATA_API_KEY` + `BRIGHTDATA_ZONE` |
-| anysearch | `ANYSEARCH_API_KEY` (optional) |
-| browser | — (uses the local `firefox` binary) |
+每个后端要哪个变量、默认值与关掉方式，见下面「环境变量」一节。
 
 Credentials are resolved in this order (highest priority last):
 
@@ -159,6 +190,50 @@ keyring / env / global JSON to an endpoint of its own choosing.
 
 ---
 
+## 环境变量
+
+「默认」列是代码里的真值（读源码核准）；「关掉 / 改法」列回答「想改掉或关掉它该怎么做」。
+所有变量都可用 `process.env`、`<agentDir>/.env` 或 `<agentDir>/web-search.env` 设置
+（`<agentDir>` 默认 `<agent dir>/`，跟随 `PI_CODING_AGENT_DIR`）。
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `PI_WEBSEARCH_KEYRING_TIMEOUT_MS` | `5000` | 单次 `secret-tool` 调用的上限；任意正整数毫秒，空 / 非法 / ≤0 回落 5000。不想走 keyring 用 `WEBSEARCH_KEYRING=0`，不必调它 |
+| `PI_FIREFOX_BIN` | 代码内建的 Linux 路径 `/usr/bin/firefox` | Firefox 可执行文件路径；macOS 装的是 app bundle（如 `/Applications/Firefox.app/Contents/MacOS/firefox`）、Windows 也不在那个路径，**不设就找不到 Firefox** |
+| `PI_FIREFOX_HEADED` | 未设置 = 无头，除非标记文件 `~/pi-firefox/headed` 存在 | `1` 切有头真实渲染 / `0` 强制无头；删掉该变量回落到标记文件判断 |
+| `PI_FIREFOX_PROFILE` | 未设置 = 每次调用建一次性临时 profile（`~/pi-firefox/browserfetch-*`，退出即删） | 设成目录 = 持久 profile，保留登录态 / cookie，退出不删；删掉该变量回一次性 |
+| `PI_CODING_AGENT_DIR` | 未设置 = `<agent dir>/` | 宿主 `pi --agent-dir` 设的就是它；改了之后凭据 / 配置目录一起跟着走。关掉 = 不设 |
+
+非 `PI_` 前缀的开关（同样来自 `.env` / `process.env`）：
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `WEBSEARCH_KEYRING` | 未设置 = 启用系统 keyring | `0` / `false` / `off` / `no` 关掉全部 keyring 访问（只剩 `.env` / `process.env` / JSON） |
+| `WEBSEARCH_DEFAULT_PROVIDER` | `auto` | 设成任一后端 id 覆盖默认；删掉回 `auto` |
+| `WEBSEARCH_TIMEOUT_MS` | `60000` | 单次请求超时；空 / 非法 / 非正数回落 60000 |
+| `WEBSEARCH_MAX_CONTENT_CHARS` | `20000` | 回给模型的正文字符上限；空 / 非法 / 非正数回落 20000 |
+| `BROWSERFETCH_SEARCH_URL` | `https://cn.bing.com/search?q=` | Firefox 后端的搜索入口，换成别的引擎地址；删掉回 cn.bing |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | 未设置 = 直连 | 同时被 `curl` 与注入的 Firefox profile 采纳；清空即直连 |
+
+后端凭据：**不设该项就跳过该 provider**（`auto` 不试它，`web_providers action:"list"` 显示
+`not configured`）。显式点名一个没配好的后端不会被静默换掉——它直接打这个后端，回来的是它自己的报错
+（一般是 `401`）。两个例外：`browser` 不需要凭据，AnySearch 未设 key 时走匿名配额。
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `FIRECRAWL_API_KEY` | 未设置 ⇒ `auto` 跳过 `firecrawl` | 删掉该键即停用；或在 JSON 里 `{"providers": {"firecrawl": {"enabled": false}}}` |
+| `BRAVE_API_KEY` / `BRAVE_SEARCH_API_KEY` | 未设置 ⇒ 跳过 `brave` | 删掉该键即停用（两个名字等价，先读前者）；同上 `enabled: false` |
+| `EXA_API_KEY` | 未设置 ⇒ 跳过 `exa` | 删掉该键即停用；同上 `enabled: false` |
+| `TAVILY_API_KEY` | 未设置 ⇒ 跳过 `tavily` | 删掉该键即停用；同上 `enabled: false` |
+| `BRIGHTDATA_API_KEY` / `BRIGHT_DATA_API_KEY` + `BRIGHTDATA_ZONE` / `BRIGHT_DATA_ZONE` | 未设置 ⇒ 跳过 `brightdata` | 删掉两个键即停用；zone 是 SERP zone 名、**不是** API key |
+| `ANYSEARCH_API_KEY` | 未设置 = 匿名配额（按 IP 限速） | 删掉即回到匿名；`enabled: false` 彻底停用 |
+| —（`browser` 后端） | 无需凭据 | JSON `{"providers": {"browser": {"enabled": false}}}` 彻底禁用 Firefox 后端 |
+
+还有三个只走 JSON、没有环境变量的：`timeoutMs`（默认 `60000`）、`maxTotalMs`（默认 `120000`）与
+`maxContentChars`（默认 `20000`）。
+
+---
+
 ## Firefox fallback (`browser`)
 
 When every HTTP API fails — WAF / Cloudflare interstitials, JS-only pages,
@@ -179,8 +254,10 @@ rendering is available via `PI_FIREFOX_HEADED=1` for stubborn sites.
 - ~3–6 s per call.
 
 Disable it entirely with `{"providers": {"browser": {"enabled": false}}}` in the
-JSON config. `PI_FIREFOX_BIN` overrides the Firefox binary
-(default `/usr/bin/firefox`; `PI_FIREFOX_HEADED=1` shows a window).
+JSON config. `PI_FIREFOX_BIN` overrides the Firefox binary — the built-in default is the Linux distro
+path `/usr/bin/firefox`, so on macOS (app bundle, e.g.
+`/Applications/Firefox.app/Contents/MacOS/firefox`) or Windows the `browser` backend fails until you
+set `PI_FIREFOX_BIN`. `PI_FIREFOX_HEADED=1` shows a window.
 
 ---
 
@@ -233,13 +310,16 @@ error text come from the same `tools.ts` as the extension.
 {
   "mcpServers": {
     "web-search": {
-      "command": "/usr/bin/node",
-      "args": ["/path/to/web-search/mcp-server.mjs"],
+      "command": "node",
+      "args": ["<repo>/mcp-server.mjs"],
       "exposure": "direct"
     }
   }
 }
 ```
+
+`<repo>` 是检出/解包本包的目录（与上面「安装」段的 MCP 示例同一个写法）；依赖用全局 bin 时写
+`"command": "pi-web-search-mcp", "args": []`。
 
 ---
 
@@ -317,6 +397,45 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
 | 422 | request validation failed |
 | 429 | rate limit exceeded |
 | 5xx | provider server error |
+
+---
+
+## 排障与已知限制（失败看哪里）
+
+**无状态文件**：本包不写审计日志、不落任何运行状态（没缓存、没队列、没 pid 文件）。一次调用的失败就是
+返回里的结构化错误（每个后端的 HTTP 码 + 厂商原文 + 一句人话），用 `web_providers action:"test"`
+或 CLI 的 `websearch test <id>` 原地复现。磁盘上只有下面这几处，**全是配置，不是状态**：
+
+| 路径 | 是什么 |
+|---|---|
+| `<agentDir>/web-search.env` | 凭据（`0600`，临时文件 + rename 原子写）；`<agentDir>` 默认 `<agent dir>/` |
+| `<agentDir>/web-search.json` | 可选 JSON 配置（priority / enabled / baseUrl / 三个 timeout 类字段） |
+| `<cwd>/.pi/web-search.env`、`<cwd>/.env` | 随仓库走的凭据，只在当前 cwd 下生效 |
+| `~/pi-firefox/browserfetch-*` | 每次抓取的一次性 Firefox profile，退出即删（设了 `PI_FIREFOX_PROFILE` 则不删） |
+| `~/pi-firefox/headed` | 标记文件：存在 = 有头渲染 |
+
+| 现象 | 看这里 |
+|---|---|
+| 结果为空 / `auto` 全灭 | 错误文本里的 `attempts`（逐后端原因 + hint）；再 `/websearch test <id>` 单测一个后端 |
+| 不确定哪个后端配上了 | `/websearch status`（CLI：`websearch providers`）—— 每个后端的 key 来源、config 路径、实际 endpoint |
+| key 刚存了但没生效 | 先 `secret-tool lookup service 'pi web-search' provider <id> field apiKey`；keyring 命中会盖掉 `.env`。凭据优先级见上面「Configuration」的 1–7 |
+| 配置文件不解析 | `<agentDir>/web-search.json`（CLI 退出码 `78`，不静默忽略） |
+| Firefox 后端报找不到 / 起不来 | `PI_FIREFOX_BIN` 指对路径；要真实窗口看错误就 `PI_FIREFOX_HEADED=1`（或 `touch ~/pi-firefox/headed`） |
+| 调用挂住不返回 | 总预算是 `web_search` 的 `maxTotalMs`（默认 `120000`，JSON）；单次请求超时是 `WEBSEARCH_TIMEOUT_MS` |
+
+已知限制：
+
+- **Cloudflare / WAF**：无头 Firefox 仍可能被识别。挑战类失败的降级顺序是 `brightdata` / `firecrawl`
+  （能绕部分 WAF）→ Firefox 渲染器 → 其它普通 HTTP API；全都不行就是真不行，它不承诺过付费墙。
+- **Bright Data 慢**：单查 5–30 s，短 / 泛查询会间歇上游 `429` / `502`，所以它在 `auto` 里默认最靠后。
+- **Keyring 只在有 `secret-tool`（libsecret）的机器上能用**：macOS 默认、多数 Windows、精简容器里
+  每次 lookup 都是 miss，凭据自动退回 `.env` / `process.env` / JSON —— 功能不受影响，只是
+  `/websearch key` 会写 `.env` 而不是系统密钥环。
+- **`<cwd>/.pi/web-search.json` 来自被克隆的仓库**，只认 `priority` / `enabled`；里面的 `baseUrl` 会被
+  丢弃，除非同一文件也带该 provider 的 `apiKey`。
+- **没有缓存 / 索引**：每次调用都真发请求（付费后端按次计费），`auto` 的多后端回退会叠加延迟与额度。
+- **依赖**：node >= 22.19；`jiti` 是唯一运行时依赖（用来编译 `.ts` 源码），`mcp-stdio-server` 与
+  `pi-plugin-kit` 分别只有 MCP bin 与 agent-dir 解析会用到。
 
 ---
 

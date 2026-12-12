@@ -30,6 +30,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Did the `read` show the model an image instead of text?
+ *
+ * An image read carries no `truncation` at all: the result is an image block plus a note, and `details`
+ * holds `{ imageUnsupportedByModel }` at most. Running the fail-closed rule on it labels a read that
+ * never had text as `"truncated"` and prints the "no truncation info" notice for it (reported
+ * 2026-12-10, `/tmp/vivo-install-bottom.png`). Detection uses only structured fields, in this order:
+ *   1. a content block with `type: "image"`;
+ *   2. `details.imageUnsupportedByModel` (the block is still an image, the model just cannot take it).
+ * Everything else is a text read and keeps the fail-closed rule above. The text note (`Read image file
+ * [image/png]`) is deliberately **not** matched: wording can change, and a failed image conversion
+ * simply stays a text read with unknown truncation.
+ */
+export function isImageRead(content: unknown, details: unknown): boolean {
+	if (Array.isArray(content)) {
+		for (const block of content) {
+			if (isRecord(block) && block.type === "image") return true;
+		}
+	}
+	return isRecord(details) && typeof details.imageUnsupportedByModel === "string";
+}
+
+/**
  * Did the tool result actually say whether it truncated?
  * `false` is the signal that lets the guard trust a `"full"` reading.
  */

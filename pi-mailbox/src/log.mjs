@@ -7,6 +7,9 @@
  *
  * 纯 JS（`.mjs`）+ 手写 `log.d.mts`（2026-12-07 审计 L0 追加待办）：`pi-mailbox/contract` 要从
  * `node_modules` 里被纯 Node 直接 import，那儿 Node 不剥离 `.ts`（ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
+ *
+ * 「唯一名轮转」这一份**不进 kit**：`contract.mjs` 出口必须零 `pi-plugin-kit` 运行时依赖（同
+ * `presence.mjs:13` 那句 `pidAlive` 的口径），kit 的 `rotateLogUnique` 只服务非契约消费方。
  */
 import fs from "node:fs";
 import path from "node:path";

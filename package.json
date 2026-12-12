@@ -19,6 +19,7 @@
     "pi-wechat-gateway",
     "pi-reload-queue",
     "pi-plugin-kit",
+    "pi-hub-status",
     "mcp-stdio-server"
   ],
   "scripts": {

@@ -8,8 +8,8 @@
  * `examples/extensions/handoff.ts` generates a brief but stops in the editor for a human to submit.
  *
  * Mechanism (the only safe path documented by Pi):
- *   1. Tool `session_handoff(brief, goal?)` — persists the brief, records `pending`, returns
- *      `terminate: true` (this run ends here).
+ *   1. Tool `session_handoff(brief | done/todo/human, goal?)` — persists the brief (written, or
+ *      composed from the batch facts), records `pending`, returns `terminate: true` (this run ends).
  *   2. On `agent_settled` (agent idle) the extension posts `/handoff-new` to itself with
  *      `pi.sendUserMessage(text, { expandPromptTemplates: true })`, so it dispatches as a command.
  *   3. The command has `ExtensionCommandContext`, so it can `ctx.newSession({ parentSession,
@@ -45,6 +45,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { claimSettleDispatch } from "pi-plugin-kit";
 import { Type } from "typebox";
 
 import { appendHandoffAudit, clampGoal } from "../src/audit-log.ts";
@@ -69,7 +70,10 @@ export { buildKickoff } from "../src/brief.ts";
 export { isBootSession } from "../src/config.ts";
 export type { HandoffConfig } from "../src/config.ts";
 
-const AGENT_DIR = process.env.PI_CODING_AGENT_DIR?.trim() || agentDirFromEnv();
+// 判据只走 `agentDirFromEnv()`（env 变量 trim 后优先、`~` 走 kit 的 `expandHome`、否则 `<home>/.pi/agent`）：
+// 这里再手抄一遍 trim 会让 `"~"` 在本文件里解析成字面量目录、在 `agentDirFromEnv` 里解析成家目录
+// （同一次启动里 AGENT_DIR 与 detectSubagentsSupport 对着两个家目录）。
+const AGENT_DIR = agentDirFromEnv();
 const STATE_DIR = path.join(AGENT_DIR, "state", "agent-handoff");
 const BRIEF_DIR = path.join(STATE_DIR, "briefs");
 const CONFIG_FILE = process.env.PI_AGENT_HANDOFF_CONFIG?.trim() || path.join(AGENT_DIR, "agent-handoff.json");
@@ -169,31 +173,45 @@ export default function (pi: ExtensionAPI) {
 		name: "session_handoff",
 		label: "Session Handoff",
 		description:
-			"Hand the work to a brand-new session: pass a self-contained brief, this run ends, a /new-equivalent " +
-			"session starts, and the brief is sent there as its first message so work continues without a human. " +
-			"Use when the context is nearly full or the remaining work is scattered enough to want a clean context " +
-			"(e.g. to fan out subagents). Irreversible: the current session is not resumed automatically.",
+			"Hand the work to a brand-new session: pass a self-contained brief (or the batch facts done/todo/human), " +
+			"this run ends, a /new-equivalent session starts, and the brief is sent there as its first message so work " +
+			"continues without a human. Use when the context is nearly full or the remaining work is scattered enough " +
+			"to want a clean context (e.g. to fan out subagents). Irreversible: the current session is not resumed automatically.",
 		parameters: Type.Object({
-			brief: Type.String({
-				description:
-					"Self-contained brief for the new session: background and decisions already made, absolute file/dir " +
-					"paths, the to-do list, and how each item is verified. The new session does not see this conversation.",
-			}),
+			brief: Type.Optional(
+				Type.String({
+					description:
+						"Self-contained brief for the new session: background and decisions already made, absolute file/dir " +
+						"paths, the to-do list, and how each item is verified. The new session does not see this conversation. " +
+						"Wins over done/todo/human when both are given.",
+				}),
+			),
 			goal: Type.Optional(Type.String({ description: "One-line goal, stored in the brief header and shown as the kickoff title." })),
+			done: Type.Optional(
+				Type.String({ description: "Batch facts instead of a written brief: what this session finished (1-3 lines, the new session's do-not-redo list)." }),
+			),
+			todo: Type.Optional(Type.String({ description: "Batch facts: the remaining non-human work (file/section pointers or one concrete task)." })),
+			human: Type.Optional(Type.String({ description: "Batch facts: what is blocked on a human (the new session must not retry it)." })),
 		}),
 		promptSnippet: "Hand the work to a fresh session with a self-contained brief (context full / work scattered).",
 		promptGuidelines: [
 			"Use session_handoff when the context is nearly full or the remaining work is scattered enough that a clean context (and fresh subagent fan-out) beats continuing here; the brief must be self-contained (background, absolute paths, to-dos, acceptance checks) because the new session cannot see this conversation.",
+			"Finishing a batch while the project still has non-human work: session_handoff({done, todo, human}) composes that brief for you (a written `brief` still wins over these three). With all of them empty the call is refused (no-brief).",
 			"session_handoff ends this run and drops process-local scheduled continuations and foreground subagent bindings; background async subagents follow the work when pi-subagents allows it. Do not use it for work that this run can finish.",
 		],
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const brief = String(params.brief ?? "").trim();
+			const done = String(params.done ?? "").trim();
+			const todo = String(params.todo ?? "").trim();
+			const human = String(params.human ?? "").trim();
 			const goal = params.goal ? String(params.goal).trim() : undefined;
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
 			// 门槛、brief 上限、能力、去抖、同会话窗与「本轮已交过」都是 `src/provider.ts` 的判据（两条通道共用一份）。
 			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
-			const result = await provider.submit(ctx, { kind: "tool", brief, goal, usedThisRun });
+			// brief 优先；只有 done/todo/human 时走 kind:"renew"（brief 由本包按三段事实合成）；全空 ⇒ provider 报 no-brief。
+			const kind = brief ? "tool" : done || todo || human ? "renew" : "tool";
+			const result = await provider.submit(ctx, { kind, brief, goal, done, todo, human, usedThisRun, via: "tool" });
 			if (!result.ok) {
 				const archived = result.briefFile ? `\nThe brief was archived at ${result.briefFile} (recoverable by hand).` : "";
 				// 「结构性不可用」只有入口知道该给什么收口路径（api 层不认识 pi-auto，也不该假设它装着）
@@ -202,7 +220,11 @@ export default function (pi: ExtensionAPI) {
 						? "\nWrite the brief into the project (e.g. `<project>/.pi/handoff-<date>.md`) and stop with `auto_switch({action:\"off\"})`; " +
 							"pick it up in a TUI session. hub / pi-web sessions always run `--mode rpc`, so they have no handoff channel."
 						: "";
-				return fail(`${result.message}${archived}${hint}`);
+				const noBrief =
+					result.reason === "no-brief"
+						? "\nPass a self-contained `brief`, or the batch facts as `done` (optional `todo`/`human`) so the brief is composed for you."
+						: "";
+				return fail(`${result.message}${noBrief}${archived}${hint}`);
 			}
 			usedThisRun = true;
 			return {
@@ -212,7 +234,7 @@ export default function (pi: ExtensionAPI) {
 						text: `Brief recorded${result.briefFile ? ` (${result.briefFile})` : ""}. The new session starts as soon as this run ends.`,
 					},
 				],
-				details: { briefFile: result.briefFile, goal },
+				details: { briefFile: result.briefFile, goal, composedFromBatchFacts: kind === "renew" },
 				terminate: true,
 			};
 		},
@@ -326,19 +348,44 @@ export default function (pi: ExtensionAPI) {
 			const kickoff = buildKickoff(text, goal);
 
 			let replacementSessionId: string | null = null;
+			/** `withSession` 是否真的跑过：这是「换会话已经发生」的唯一局部证据（不依赖宿主提供 sessionManager）。 */
+			let withSessionRan = false;
 			let result: { cancelled?: boolean };
 			try {
 				result = await withTimeout(ctx.newSession({
 					parentSession,
 					withSession: async (replacementCtx) => {
+						withSessionRan = true;
 						// 只用于审计：宿主不提供 sessionManager（测试夹/旧版）时留 null，绝不因此挡住换手。
 						replacementSessionId = replacementCtx.sessionManager?.getSessionId?.() ?? null;
 						replacementCtx.ui.notify("Handoff done: the new session is starting", "info");
-						await replacementCtx.sendUserMessage(kickoff, { deliverAs: "steer" });
+						// **不 await** `sendUserMessage`：它内部 `prompt()` → `_startRun()` 要等新会话把 kickoff
+						// 这一轮**跑完**才返回，而 `ctx.newSession()` 又 await 整个 `withSession`（宿主
+						// `finishSessionReplacement()`）。于是「换手已经成功」被拖成「newSession 一直不返回」，
+						// 到 90 s 上界被判成超时并回滚（2026-12-10 y700-elden 现场：5 s 就 swapped，
+						// 90 s 后还报 Handoff aborted，且回滚把去抖时钟改回旧值）。投递是同步入队的，
+						// 失败在异步路径上报给自己，不阻塞换会话事务。
+						void replacementCtx.sendUserMessage(kickoff, { deliverAs: "steer" }).catch((error: unknown) => {
+							try {
+								replacementCtx.ui.notify(
+									`Handoff kickoff was not delivered (${error instanceof Error ? error.message : String(error)}); the new session has the brief path on disk`,
+									"error",
+								);
+							} catch {
+								/* 新会话的 UI 也可能不可用：不影响换手本身 */
+							}
+						});
 					},
 				}), waitMs, "newSession");
 			} catch (error) {
 				if (error instanceof WaitTimeoutError) {
+					// `newSession` 不返回但 `withSession` 已经跑过 ⇒ 换会话**真的发生了**（新会话已 session_start、
+					// kickoff 已入队）。这时按超时回滚等于把「成功」改成「失败」：错误提示、去抖时钟被改回旧值、
+					// 同一份 brief 还会在新会话里再交一次。只认事实：记 swapped，不回滚、不报错。
+					if (withSessionRan) {
+						log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
+						return;
+					}
 					refuseTimeout(error.label);
 					return;
 				}
@@ -368,9 +415,26 @@ export default function (pi: ExtensionAPI) {
 
 	// The tool cannot replace a session while the agent runs; do it once the run has settled.
 	// 这一次派发会被 `/handoff-new` 以 `via: "auto"` 记进审计（`replay=true`），这里不重复记录。
-	pi.on("agent_settled", () => {
+	// 同一 settle 周期只许一个派发者（kit `claimSettleDispatch`）：pi-reload-queue 也会在 settle 后
+	// 派 `/reload-later`，两个命令撞一条 deferred 队列时谁也不比谁重要，以前靠扩展注册顺序分先后。
+	// 拿不到仲裁**不清 pending、不发**：下一个 settle 周期会重试（pending 与 brief 都在盘上）。
+	pi.on("agent_settled", (event, ctx) => {
 		// 不清 pending：`/handoff-new` 的 replay 判定与回滚都要看它，由命令通道 `take()`。
 		if (!provider.pending()) return;
+		const claim = claimSettleDispatch(event, "handoff");
+		if (!claim.ok) {
+			// 这一周期派发权归别人（典型：pi-reload-queue 的 `/reload-later`）。不发、也不清 pending：
+			// 下一个 settle 周期会重试（brief 与 pending 都在盘上）。落一条审计，否则「那次自动换手怎么晚了一轮」无从归因。
+			appendHandoffAudit(STATE_DIR, {
+				event: "deferred",
+				via: "auto",
+				reason: `settle-claimed:${claim.winner}`,
+				cwd: ctx.cwd,
+				sessionId: ctx.sessionManager.getSessionId(),
+				replay: true,
+			});
+			return;
+		}
 		// `expandPromptTemplates` makes this dispatch as a command instead of reaching the model.
 		pi.sendUserMessage("/handoff-new", { deliverAs: "followUp", expandPromptTemplates: true });
 	});

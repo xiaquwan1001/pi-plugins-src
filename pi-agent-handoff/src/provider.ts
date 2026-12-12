@@ -47,9 +47,15 @@ export type HandoffKind = "tool" | "renew" | "auto";
 /** `submit` 的入参：三选一决定 brief 从哪来。 */
 export type HandoffSubmitInput = {
 	kind: HandoffKind;
-	/** 现成的 brief（tool 路径、调用方自己写好时用）。 */
+	/** 现成的 brief（tool 路径、调用方自己写好时用）。非空时优先于 `done/todo/human`。 */
 	brief?: string;
 	goal?: string;
+	/**
+	 * 入口来源（只进审计的 `via`）：`tool` = `session_handoff` 工具，`auto` = 触发器（pi-auto）。
+	 * 缺省按 kind 推：`tool` ⇒ `tool`，其余 ⇒ `auto`。为什么独立于 kind：`session_handoff` 也会
+	 * 用 `kind:"renew"` 交棒，那时 brief 是合成的、入口仍是工具。
+	 */
+	via?: "tool" | "auto";
 	/** `kind:"renew"`：按完成语义拼 brief 的三段事实。 */
 	done?: string;
 	todo?: string;
@@ -206,8 +212,9 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 		return hubCache;
 	};
 
-	const compose = (ctx: HandoffCallerContext, input: HandoffSubmitInput): string => {
-		if (input.brief && input.brief.trim()) return input.brief.trim();
+	/** brief 从哪来（进审计 `briefSource`）：写好的 / 按 done·todo·human 合成 / 到线机械。 */
+	const compose = (ctx: HandoffCallerContext, input: HandoffSubmitInput): { brief: string; source: "written" | "renew" | "mechanical" } => {
+		if (input.brief && input.brief.trim()) return { brief: input.brief.trim(), source: "written" };
 		const exec = deps.factsExec;
 		const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
 		if (input.kind === "renew") {
@@ -216,9 +223,14 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				todo: input.todo,
 				human: input.human,
 			};
-			return renewBrief(ctx.cwd, sessionId, renewal, exec);
+			return { brief: renewBrief(ctx.cwd, sessionId, renewal, exec), source: "renew" };
 		}
-		return mechanicalBrief(ctx.cwd, sessionId, Number(input.percent ?? 0), Number(input.threshold ?? 0), exec);
+		// `kind:"tool"` 没给 brief ⇒ 原样交空串：让 submit 报 `no-brief`（工具三个参数都空时就是这个形状）。
+		if (input.kind === "tool") return { brief: "", source: "written" };
+		return {
+			brief: mechanicalBrief(ctx.cwd, sessionId, Number(input.percent ?? 0), Number(input.threshold ?? 0), exec),
+			source: "mechanical",
+		};
 	};
 
 	return {
@@ -242,7 +254,10 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 		},
 
 		async submit(ctx, input): Promise<HandoffSubmitResult> {
-			const brief = compose(ctx, input);
+			const composed = compose(ctx, input);
+			const brief = composed.brief;
+			// 入口来源独立于 kind：`session_handoff` 用 kind:"renew" 交棒时 via 仍是 tool。
+			const via = input.via ?? (input.kind === "tool" ? "tool" : "auto");
 			const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
 			const baseFacts = facts(ctx, input.usedThisRun);
 			// hub 代管 + rpc：能力来自 `GET /v1/handoff`，提交走 `POST /v1/handoff`（原子）。
@@ -269,11 +284,12 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					: undefined;
 				appendHandoffAudit(deps.stateDir, {
 					event: "refuse",
-					via: input.kind === "tool" ? "tool" : "auto",
+					via,
 					reason: result.reason,
 					cwd: ctx.cwd,
 					sessionId,
 					briefBytes: result.briefBytes,
+					briefSource: composed.source,
 				});
 				return { ok: false, reason: result.reason, message: result.message, briefFile };
 			}
@@ -299,10 +315,11 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				});
 				appendHandoffAudit(deps.stateDir, {
 					event: posted.ok ? "dispatch" : "refuse",
-					via: input.kind === "tool" ? "tool" : "auto",
+					via,
 					cwd: ctx.cwd,
 					sessionId,
 					briefBytes: result.briefBytes,
+					briefSource: composed.source,
 					// 成功/拒收都带 goal：混合链下「这次想干什么」与「被哪条判据挡下」一样重要
 					goal: clampGoal(input.goal),
 					...(posted.ok
@@ -316,10 +333,11 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 			arm(ctx.cwd);
 			appendHandoffAudit(deps.stateDir, {
 				event: "dispatch",
-				via: input.kind === "tool" ? "tool" : "auto",
+				via,
 				cwd: ctx.cwd,
 				sessionId,
 				briefBytes: result.briefBytes,
+				briefSource: composed.source,
 				goal: clampGoal(input.goal),
 			});
 			return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true };

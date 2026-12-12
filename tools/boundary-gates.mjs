@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+/**
+ * 边界不变量机检（G1/G2/G3）—— `tools/verify.sh` 唯一入口调用的三条腿。
+ *
+ * 为什么单独一个脚本而不是写进 verify.sh：verify.sh 只做顺序/超时/三态收口（见它自己的头注释），
+ * 判据要能被单跑（阴性控制、临时目录对拍），所以判据放这里，入口仍只有 verify.sh。
+ *
+ *   node tools/boundary-gates.mjs g1 [--root <dir>]   # 工具名唯一（registerTool 的 name: 不得重名）
+ *   node tools/boundary-gates.mjs g2                  # 状态根唯一写方（白名单 + grep）
+ *   node tools/boundary-gates.mjs g3 [--from-log <f>] # skip 上限 ↔ 实测（棘轮，容忍环境相关用例）
+ *   node tools/boundary-gates.mjs g4 [--root <dir>]   # settle 派发者 ↔ docs/ownership.md 的表（双向差集）
+ *
+ * 退出码与 scripts/gate-lib.sh 同口径：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CODE_EXT = /\.(ts|mts|cts|tsx|mjs|cjs|js)$/;
+// 只看「会被加载的代码」：node_modules 不是本仓源码；test 里的桩不算注册面；.pi/archive 是计划与历史。
+const SKIP_DIRS = new Set(["node_modules", ".git", ".pi", "archive", "dist", "coverage", "test", "tests"]);
+
+function walk(dir, out = []) {
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const p = path.join(dir, entry.name);
+		if (entry.isDirectory()) {
+			if (SKIP_DIRS.has(entry.name)) continue;
+			walk(p, out);
+		} else if (CODE_EXT.test(entry.name)) out.push(p);
+	}
+	return out;
+}
+
+/**
+ * 去掉块注释并把整行注释行清空：
+ * 判据只认代码，注释里举例写的 `registerTool({ name: "X" })`（scripts/check-registration-matrix.mjs）
+ * 或说明里的路径字面量不算注册/不算写方。行内 `//` 残留可能吃掉后半行（只会漏报，不会误报）。
+ */
+function stripComments(src) {
+	return src
+		.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+		.split("\n")
+		.map((line) => (/^\s*(\/\/|\*|\/\*)/.test(line) ? "" : line))
+		.join("\n");
+}
+
+const lineOf = (src, index) => src.slice(0, index).split("\n").length;
+const rel = (root, file) => path.relative(root, file);
+const lastLine = (s) => s.trimEnd().split("\n").at(-1) ?? "";
+
+// ───────────────────────────── G1 工具名唯一 ─────────────────────────────
+/**
+ * 全仓 `registerTool({ ... name: "x" ... })` 的字面量名字必须两两不同。
+ *
+ * 已知的「唯一重名源」不在本仓代码里：web-search 扩展（`web_search` 等）与 `<agent dir>/mcp.json`
+ * 里的 MCP server 双面注入同名工具。MCP 配置不在仓内 ⇒ 本门在仓内只判代码注册面（应已绿）。
+ * 若以后真有双面，正确修法是删一侧注册，不是往白名单里加名字。
+ */
+function g1(root) {
+	const files = walk(root);
+	const names = new Map();
+	for (const file of files) {
+		const src = stripComments(fs.readFileSync(file, "utf8"));
+		const re = /registerTool\s*\(\s*\{[\s\S]{0,800}?\bname\s*:\s*["']([^"']+)["']/g;
+		for (const m of src.matchAll(re)) {
+			const hit = `${rel(root, file)}:${lineOf(src, m.index)}`;
+			if (!names.has(m[1])) names.set(m[1], []);
+			names.get(m[1]).push(hit);
+		}
+	}
+	const dups = [...names].filter(([, hits]) => hits.length > 1);
+	for (const [name, hits] of dups) console.log(`FAIL G1:tool:${name} 重名 ${hits.length} 处：${hits.join(", ")}`);
+	console.log(`G1 names=${names.size} dup=${dups.length} root=${root}`);
+	return dups.length === 0 ? 0 : 1;
+}
+
+// ───────────────────────────── G2 状态根唯一写方 ─────────────────────────────
+/**
+ * 每个状态根只允许一个写方包；白名单每项都写了「为什么它可以碰这个根」。
+ *
+ * 判据是 grep 形状：markers 命中「构造/解析该根路径」的代码行，命中行所在包必须在该根的
+ * writers/readers 里。行号不作判据（只用来定位）。改代码把根挪走 ⇒ 这里与 docs/ownership.md 一起改。
+ *
+ * 扫描只覆盖 package.json 的 workspaces 目录（scripts/、tools/、.pi/ 不是运行时代码），
+ * 并显式跳过 `pi-mailbox/bin/contract-check.mjs`：跨仓契约验证器**有意**在临时目录里模拟别包的根，
+ * 它不写真实状态根（C6 就是拿 temp dir 验 pi-auto 的 state/auto 口径）。
+ *
+ * 怎么弄红：在非 owner 包的一行代码里构造该根路径即可，例如往 `pi-undo/extensions/undo.ts` 加一行
+ * `const dir = path.join(agentDir(), "state", "reload-queue");` ⇒ 命中 `state/reload-queue` 的 marker
+ * 而 pi-undo 既不是写方也不是读者 ⇒ `FAIL G2:root:state/reload-queue 出现白名单外的包：pi-undo/...`，exit 1。
+ * 反向（让门变绿）只有三条路：把写方并入 owner 包、把真实读者登记进 readers 并写理由、或删掉该写入点。
+ */
+const STATE_ROOTS = [
+	{
+		id: "state/auto",
+		markers: [/PI_AUTO_AGENT_STATE/, /["']state["']\s*,\s*["']auto["']/, /state\/auto/],
+		writers: ["pi-auto"], // 唯一写方：`pi-auto/src/kit/paths.ts` 的 autoRoot()
+		readers: [],
+	},
+	{
+		id: "state/agent-handoff",
+		markers: [/["']state["']\s*,\s*["']agent-handoff["']/, /state\/agent-handoff/, /["']agent-handoff["']/],
+		writers: ["pi-agent-handoff"], // 唯一写方：handoff-api / audit-log / last-handoff
+		// pi-auto 只经 `globalThis[Symbol.for("pi.handoff.provider")]` 问能力，不碰这个目录（REPORT §2.1）
+		readers: [],
+	},
+	{
+		id: "state/reload-queue",
+		markers: [/["']state["']\s*,\s*["']reload-queue["']/, /state\/reload-queue/, /["']reload-queue["']/],
+		writers: ["pi-reload-queue"], // 唯一写方：extensions/pi-reload-queue.ts 的 appendAudit()
+		readers: [],
+	},
+	{
+		id: "mailbox 根",
+		markers: [
+			/PI_MAILBOX_DIR|PI_AUTO_MAILBOX_DIR|PI_WECHAT_MAILBOX/,
+			/mailboxRoot\s*\(/,
+			/\.pi["']?\s*,\s*["']agent["']\s*,\s*["']mailbox/,
+		],
+		writers: ["pi-mailbox"], // 唯一写方：presence/<pid>.json、inbox/<pid>/
+		// 只读：wechat 用 presence 名册展示 status / 解析 `wechat_send pid=`（src/config.ts 自带一份
+		// mailboxRoot resolver —— REPORT §2「存活判据三套」记的债，本门只保证不出现第二个**写方**）。
+		readers: ["pi-wechat-gateway"],
+	},
+	{
+		id: "wechat inbox-queue",
+		markers: [/PI_WECHAT_STATE/, /inbox-queue/],
+		writers: ["pi-wechat-gateway"], // 唯一写方：src/deliver.ts（2026-12-07 起入站只有这一条路）
+		readers: [], // wechat_pull 也在这个包内（src/mcp.ts），跨包没有读者
+	},
+];
+
+const G2_EXCLUDE_FILES = new Set(["pi-mailbox/bin/contract-check.mjs"]); // 见上：跨仓验证器，只写 temp dir
+
+function g2() {
+	const pkgs = JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8")).workspaces ?? [];
+	let violations = 0;
+	let roots = 0;
+	for (const root of STATE_ROOTS) {
+		if (root.writers.length !== 1) {
+			console.log(`FAIL G2:config:${root.id} writers 必须恰好一个，现在是 ${root.writers.length}`);
+			violations++;
+			continue;
+		}
+		roots++;
+		const allowed = new Set([...root.writers, ...root.readers]);
+		const offenders = [];
+		for (const pkg of pkgs) {
+			const dir = path.join(REPO, pkg);
+			if (!fs.existsSync(dir)) continue;
+			for (const file of walk(dir)) {
+				const relPath = rel(REPO, file);
+				if (G2_EXCLUDE_FILES.has(relPath)) continue;
+				const lines = stripComments(fs.readFileSync(file, "utf8")).split("\n");
+				lines.forEach((line, i) => {
+					if (root.markers.some((re) => re.test(line)) && !allowed.has(pkg)) {
+						offenders.push(`${relPath}:${i + 1}`);
+					}
+				});
+			}
+		}
+		if (offenders.length > 0) {
+			console.log(
+				`FAIL G2:root:${root.id} 出现白名单外的包：${offenders.join(", ")}（写方=${root.writers.join(",")} 读者=${root.readers.join(",") || "-"}）`,
+			);
+			violations++;
+		}
+	}
+	console.log(`G2 roots=${roots} violations=${violations}`);
+	return violations === 0 ? 0 : 1;
+}
+
+// ───────────────────────────── G3 skip 上限 ↔ 实测 ─────────────────────────────
+/**
+ * registry 声明的「（+M skip）」是**上限**，`check-release-face --tests` 只保证 `实测 ≤ M`；
+ * 门在这里收紧：上限既不许放大到把永久 skip 洗成常态，也不许与实际差出环境方差。
+ *
+ * 每包两个数（棘轮：只许降，降完把本表同步降下来）：
+ *   ceiling — registry 当前允许声明的上限
+ *   slack   — 「capability - measured」允许的环境方差条数（有网/有 pi-subagents 安装时实测会变 0）
+ *
+ * 怎么弄红：
+ *   - registry.tsv 第 8 列把某包 `+M skip` 改大（例如 pi-undo 加 `（+1 skip）`）⇒ 未登记棘轮 / 放宽上限 ⇒ 红；
+ *   - 删掉一组用例让 `ℹ tests` 变少、或让某条按环境 skip 的用例恒 skip 而 registry 不降 ⇒ measured > declared ⇒ 红；
+ *   - 把本表 ceiling/slack 调小到低于实测 ⇒ 红。反向（让门变绿）只能靠改 registry 且同步改本表。
+ */
+const SKIP_RATCHET = {
+	// 123 用例里 6 条按环境 skip：PI_HUB_LIVE 未开 / 本机无 pi-subagents 安装（switch-regression）。
+	// 有全套环境时实测可为 0 ⇒ slack 6 是环境方差容量，不是许可永久 skip。
+	"pi-agent-handoff": { ceiling: 6, slack: 6 },
+	// 1 条真网络 live 用例（web-search/test/mcp-server.test.mjs:189）：有网 pass、断网 skip。
+	"web-search": { ceiling: 1, slack: 1 },
+	// W2 已删 pi-auto 跨包对拍用例，registry 声明上限同步收到 +1（仅 live 联调一条）；棘轮只许降。
+	"pi-wechat-gateway": { ceiling: 1, slack: 1 },
+};
+
+function declaredSkips() {
+	const file = path.join(REPO, "registry.tsv");
+	if (!fs.existsSync(file)) return null;
+	const map = new Map();
+	for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+		if (!line.trim() || line.startsWith("#")) continue;
+		const cols = line.split("\t");
+		const dir = (cols[2] ?? "").split("/").filter(Boolean).at(-1);
+		const summary = cols[7] ?? "";
+		const m = /\+(\d+)\s*[^）)]*skip/.exec(summary);
+		if (dir) map.set(dir, m ? Number(m[1]) : 0);
+	}
+	return map;
+}
+
+function measuredSkips(logText) {
+	const map = new Map();
+	for (const line of logText.split("\n")) {
+		const m = /^(?:PASS|FAIL|SKIP) S:test:(\S+)\s+用例 (\d+)(?:（\+(\d+) skip)?/.exec(line.trim());
+		if (m) map.set(m[1], m[3] ? Number(m[3]) : 0);
+	}
+	return map;
+}
+
+function g3(fromLog) {
+	const declared = declaredSkips();
+	if (!declared) {
+		console.log("SKIP G3 缺 registry.tsv（公开快照/非开发仓形态）⇒ 无对账基准");
+		return 77;
+	}
+	let logText;
+	if (fromLog) {
+		if (!fs.existsSync(fromLog)) {
+			console.log(`FAIL G3 --from-log 不存在：${fromLog}`);
+			return 1;
+		}
+		logText = fs.readFileSync(fromLog, "utf8");
+	} else {
+		const run = spawnSync("bash", ["scripts/check-release-face.sh", "--tests"], {
+			cwd: REPO,
+			encoding: "utf8",
+			timeout: 1_800_000,
+		});
+		logText = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+		if (run.status === 77) {
+			console.log("SKIP G3 check-release-face --tests 全腿诚实 SKIP（无网/无 systemd 之类前置不成立）");
+			return 77;
+		}
+		if (run.status !== 0) {
+			console.log(`FAIL G3 check-release-face --tests 自身红：${lastLine(logText)}`);
+			return 1;
+		}
+	}
+	const measured = measuredSkips(logText);
+	let violations = 0;
+	let checked = 0;
+	for (const [pkg, cap] of declared) {
+		if (!measured.has(pkg)) continue; // 该包不在本次 --tests 的 PKGS 里（workspaces 差集归别的腿判）
+		checked++;
+		const got = measured.get(pkg);
+		if (got > cap) {
+			console.log(`FAIL G3:${pkg} 实测 skip=${got} > registry 声明上限 +${cap}`);
+			violations++;
+			continue;
+		}
+		if (cap === 0) continue;
+		const ratchet = SKIP_RATCHET[pkg];
+		if (!ratchet) {
+			console.log(`FAIL G3:${pkg} 声明 +${cap} skip 但没在 SKIP_RATCHET 登记（新 skip 必须审过并写下理由）`);
+			violations++;
+		} else if (cap > ratchet.ceiling) {
+			console.log(`FAIL G3:${pkg} 声明上限被放宽到 +${cap}（棘轮登记 ${ratchet.ceiling}）`);
+			violations++;
+		} else if (cap - got > ratchet.slack) {
+			console.log(
+				`FAIL G3:${pkg} 声明上限 +${cap} 比实测 skip=${got} 多出 ${cap - got} 条，超过环境方差容量 ${ratchet.slack}`,
+			);
+			violations++;
+		} else if (cap < ratchet.ceiling) {
+			console.log(`NOTE G3:${pkg} 已收紧到 +${cap}（棘轮登记 ${ratchet.ceiling}）⇒ 请把 SKIP_RATCHET 同步改小`);
+		}
+	}
+	console.log(`G3 checked=${checked} declared=${[...declared.values()].reduce((a, b) => a + b, 0)} violations=${violations}`);
+	return violations === 0 ? 0 : 1;
+}
+
+// ───────────────────────────── G4 settle 派发者 ↔ 表 ─────────────────────────────
+/**
+ * `agent_settled` 上「会主动派发命令」的 handler 必须**全部**登记在 `docs/ownership.md` 的 settle 派发表里，
+ * 反向也要成立（表里有的文件必须在代码里真派发）。表里的每个派发者必须用 kit 的 `claimSettleDispatch()`
+ * 拿仲裁 —— 同一个 settle 周期只许一个派发者（判据就是 @earendil-works/pi-plugin-kit 那条契约）。
+ *
+ * 为什么判「文件集合」而不是「handler 集合」：一个文件里可能有多个 handler（write-guard 就有
+ * `session_tree` + `agent_settled`），按文件判既能指出该改哪个文件，又不会被分隔符/嵌套括号的雨林正则骗到。
+ *
+ * 怎么弄红：
+ *   - 新写一个 `pi.on("agent_settled", …)` 并在里调 `pi.sendUserMessage(…)`，不往 ownership.md 的表里加行 ⇒
+ *     `FAIL G4:unlisted <path>`（新增派发者必须先改表）；
+ *   - 表里删掉一行、代码还在派发 ⇒ 同上；表里留着行、代码已不派发 ⇒ `FAIL G4:stale <path>`；
+ *   - 派发者忘了调 `claimSettleDispatch(` ⇒ `FAIL G4:no-claim <path>`。
+ * 反向（让门变绿）：要么把派发点改成不派发（并入别人的队列），要么登记进表 + 用 claim 拿仲裁。
+ * 已知局限：只看字面量 `pi.sendUserMessage(`（别名/间接调用靠 registration-matrix 与用例兜底）。
+ */
+const SETTLE_TABLE_BEGIN = "<!-- settle-dispatch:begin -->";
+const SETTLE_TABLE_END = "<!-- settle-dispatch:end -->";
+
+function g4(root) {
+	const pkgFile = path.join(root, "package.json");
+	if (!fs.existsSync(pkgFile)) {
+		console.log(`SKIP G4 根目录没有 package.json：${root}`);
+		return 77;
+	}
+	const pkgs = JSON.parse(fs.readFileSync(pkgFile, "utf8")).workspaces ?? [];
+	const code = new Map(); // relPath -> {claimed, dispatched}
+	for (const pkg of pkgs) {
+		const dir = path.join(root, pkg);
+		if (!fs.existsSync(dir)) continue;
+		for (const file of walk(dir)) {
+			const src = stripComments(fs.readFileSync(file, "utf8"));
+			const settled = src.indexOf("agent_settled");
+			if (settled < 0) continue;
+			const dispatchAt = src.indexOf("sendUserMessage(", settled);
+			if (dispatchAt < 0) continue;
+			code.set(rel(root, file), { claimed: /claimSettleDispatch\s*\(/.test(src) });
+		}
+	}
+	const docFile = path.join(root, "docs", "ownership.md");
+	if (!fs.existsSync(docFile)) {
+		console.log(`FAIL G4:doc 缺 docs/ownership.md（表是真源，不能没有）`);
+		return 1;
+	}
+	const doc = fs.readFileSync(docFile, "utf8");
+	const begin = doc.indexOf(SETTLE_TABLE_BEGIN);
+	const end = doc.indexOf(SETTLE_TABLE_END);
+	if (begin < 0 || end < begin) {
+		console.log(`FAIL G4:doc ownership.md 缺 settle 派发表标记（${SETTLE_TABLE_BEGIN} … ${SETTLE_TABLE_END}）`);
+		return 1;
+	}
+	const listed = new Set();
+	for (const line of doc.slice(begin + SETTLE_TABLE_BEGIN.length, end).split("\n")) {
+		const m = /^\|\s*`?([^`|]+?)`?\s*\|/.exec(line.trim());
+		if (!m) continue;
+		const cand = m[1].trim();
+		if (!/\.[cm]?[jt]s$/.test(cand)) continue; // 跳过表头/分隔行
+		listed.add(cand);
+	}
+	let violations = 0;
+	for (const [file, info] of code) {
+		if (!listed.has(file)) {
+			console.log(`FAIL G4:unlisted ${file} 在 agent_settled 里 sendUserMessage，但 docs/ownership.md 的 settle 派发表没有它`);
+			violations++;
+			continue;
+		}
+		if (!info.claimed) {
+			console.log(`FAIL G4:no-claim ${file} 派发前没调 claimSettleDispatch()（同周期只许一个派发者）`);
+			violations++;
+		}
+	}
+	for (const file of listed) {
+		if (!code.has(file)) {
+			console.log(`FAIL G4:stale ${file} 登记在 settle 派发表里，但代码不再在 agent_settled 里 sendUserMessage`);
+			violations++;
+		}
+	}
+	console.log(`G4 dispatchers=${code.size} listed=${listed.size} violations=${violations} root=${root}`);
+	return violations === 0 ? 0 : 1;
+}
+
+// ───────────────────────────── 入口 ─────────────────────────────
+const [cmd, ...rest] = process.argv.slice(2);
+if (cmd === "-h" || cmd === "--help" || !cmd) {
+	console.log("usage: boundary-gates.mjs g1 [--root <dir>] | g2 | g3 [--from-log <file>] | g4 [--root <dir>]");
+	process.exit(cmd ? 0 : 2);
+}
+let root = REPO;
+let fromLog = "";
+for (let i = 0; i < rest.length; i++) {
+	const arg = rest[i];
+	if (arg === "--root" && rest[i + 1]) root = path.resolve(rest[++i]);
+	else if (arg === "--from-log" && rest[i + 1]) fromLog = path.resolve(rest[++i]);
+	else {
+		console.log(`unknown arg: ${arg}（--root <dir> | --from-log <file>）`);
+		process.exit(2);
+	}
+}
+const code =
+	cmd === "g1" ? g1(root) : cmd === "g2" ? g2() : cmd === "g3" ? g3(fromLog) : cmd === "g4" ? g4(root) : (console.log(`unknown gate: ${cmd}`), 2);
+process.exit(code);

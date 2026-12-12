@@ -4,7 +4,7 @@ Stop pi's agent from destroying a file it only half-saw.
 
 ![gate](docs/demo.png)
 
-*实机截图：门禁跑完的告警（`blocked` / `warn` 两类）+ 72 条用例全绿。*
+*实机截图：门禁跑完的告警（`blocked` / `warn` 两类）+ 当日用例全绿（用例数以 `npm test` 的 `pass` 行为准）。*
 
 `pi`'s built-in `read` returns at most **2000 lines / 50KB** per call (hardcoded, no setting), and its
 `write` is a full overwrite with **no checks in front of it**. So the everyday pattern
@@ -125,11 +125,17 @@ Diagnostics never write to stderr by default: pi's TUI does not capture `console
 `console.error` lands raw on top of the Working status row / input area (measured 2026-12-05 — the
 "warning inside the input box" report). Trace goes to a file instead:
 
-- `PI_WRITE_GUARD_LOG=/path/to/log` — append one line per gate decision (works in TUI, no screen damage).
-- `PI_WRITE_GUARD_DEBUG=1` — stderr output *only* when no log file is set (interactive debugging).
+| Variable | Default（默认） | How to turn it off |
+| --- | --- | --- |
+| `PI_WRITE_GUARD_LOG` | unset = **no log file is written at all** (nothing reaches the disk) | set it to a writable path to append one line per gate decision, e.g. `PI_WRITE_GUARD_LOG=<agentDir>/state/write-guard/guard.log` (`<agentDir>` default `<agent dir>/`, the directory must already exist); unset or empty to stop logging |
+| `PI_WRITE_GUARD_DEBUG` | unset = off (no stderr output at all) | `1` sends diagnostics to stderr, but only while `PI_WRITE_GUARD_LOG` is unset; delete the variable to turn it off |
 
-The one user-facing once-per-process notice (a `read` result with no `details.truncation`) is now an
-`info` notification instead of a stderr line.
+Both are read once at process start, so changing either needs `/reload`.
+
+The one user-facing once-per-process notice (a text `read` result with no `details.truncation`) is
+an `info` notification instead of a stderr line. An image read (`read` of a jpg/png/gif/webp/bmp) is
+recognised by its image block and skipped entirely: it shows the model no text, so there is no
+truncation to report and nothing to gate.
 
 ## Limits
 
@@ -137,18 +143,33 @@ The one user-facing once-per-process notice (a `read` result with no `details.tr
   file tools do not pass through here. In particular a file read through `bash` (`cat`, `sed -n`) does
   **not** count as a read: that is the main source of `not_read` false positives, and why `not_read`
   yields to the survival check instead of insisting on a `read` call.
-- Binary targets (containing NUL) and files over 32MB are skipped.
+- Binary targets (containing NUL) and files over 32MB are skipped. So are image reads: an image shows
+  the model no text, so it is recorded as neither a full nor a truncated read.
 - Content hashes are recorded for `write` and for full reads up to 1MB; `edit` records none, so a write
   right after an `edit` of the same file can only pass on an unchanged mtime.
 - Deliberate tradeoff: the truncation gate is content-shaped, so *replacing* a truncated read with
   entirely different content is allowed (a read-state gate would block it as a false positive), and an
   append on top of a truncated view is not flagged.
 
+## Troubleshooting（排障：被拦了看哪里）
+
+The conditions that fire are the `## What it blocks` table above; this section is about what to do when
+a gate fires — or when you expected it to and it did not.
+
+| symptom | where to look |
+| --- | --- |
+| a `write` was refused | the tool result: it names the code (`truncated_write` / `not_read` / `modified_since_read`), the path, the recovery path, and ends with a machine-matchable `(write-guard: <code>)` |
+| a `bash` command was refused | the same block message, code `bash_mutation`; the message quotes the mutating shape it matched (`>`, `>>`, heredoc, `sed -i`, `perl -i`, `tee`, `dd of=`, `truncate`) |
+| expected a block, got none | the target was out of scope: under a temp root (`$TMPDIR`, `/tmp`, `/var/tmp`), not existing yet, binary or >32MB, matching an `exempt` glob, `codes.<code>` is `"warn"`/`"off"`, or the tool is not in `readGateTools` (only `write` by default) |
+| need a trace of every decision | `<agentDir>/state/write-guard/guard.log`, **only if** `PI_WRITE_GUARD_LOG` points at it — by default the guard writes no log |
+| the guard is too noisy for one rule | downgrade just that gate in `<agentDir>/extensions/write-guard.json` or `<cwd>/.pi/write-guard.json`: `"codes": { "bash_mutation": "warn" }` (`warn` notifies and allows, `off` skips the gate and its work). Both files are re-read within a second, no `/reload` needed |
+| the guard is in the way everywhere | `"enabled": false` in the same config file; or remove the package (`pi` package removal) plus `/reload`. `"mode": "warn"` downgrades every gate at once but is deprecated since 0.3.4 |
+
 ## Development
 
 ```bash
 npm install
-npm run check     # tsc --noEmit + node --test (72 cases, same runner as the rest of the monorepo)
+npm run check     # tsc --noEmit + node --test (same runner as the rest of the monorepo; the `pass` count is the source of truth)
 npm run pack:check
 ```
 

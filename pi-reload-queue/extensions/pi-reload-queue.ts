@@ -14,7 +14,7 @@ import type {
 	ExtensionContext,
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { agentDir, rotateLog } from "pi-plugin-kit";
+import { agentDir, claimSettleDispatch, rotateLogUnique } from "pi-plugin-kit";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -37,15 +37,19 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
  * 丢弃事件 / 派发失败的审计落盘（`<agent dir>/state/reload-queue/audit.log`，一行一条 JSON，`kind` 固定字符串）。
  *
  * 为什么写盘：`session_start` 会把上一个实例排的队归零，而那条提示只在 TUI 一闪；事后问「我排的
- * reload 怎么没发生」时只能有据可查。`agentDir()` 与 `rotateLog()` 都来自 `pi-plugin-kit`（与 pi-auto
- * 的 audit.log 同一套 agent 目录解析与单代轮转口径），本包只管追加。写不进去只放弃这一条，绝不阻断事件。
+ * reload 怎么没发生」时只能有据可查。`agentDir()` 与 `rotateLogUnique()` 都来自 `pi-plugin-kit`（与
+ * pi-auto 的 audit.log 同一套 agent 目录解析与轮转口径），本包只管追加。写不进去只放弃这一条，绝不阻断事件。
+ *
+ * 为什么不是单代轮转（`.1`）：这份 `audit.log` 落在**所有会话共用**的 `<agent dir>/state/reload-queue/`，
+ * 两个 pi 进程同时写时，单代 rename 会让后轮转的那个把前一个刚搬出的 `.1` 直接覆盖（丢掉一半现场）。
+ * 唯一名（`<file>.<pid>`）+ 清旧 `.1` + 按保留期 prune 才是能同时活下来的口径（= `pi-mailbox/src/log.mjs`）。
  */
 function appendAudit(event: Record<string, unknown>): void {
 	const dir = path.join(agentDir(), "state", "reload-queue");
 	const file = path.join(dir, "audit.log");
 	try {
 		fs.mkdirSync(dir, { recursive: true });
-		rotateLog(file);
+		rotateLogUnique(file);
 		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
 	} catch {}
 }
@@ -53,6 +57,7 @@ function appendAudit(event: Record<string, unknown>): void {
 /** 审计里的 `kind` 只有这两个值：排期被新实例丢掉 / settled 派发同步抛错。 */
 const DROPPED_KIND = "pending-dropped";
 const DISPATCH_FAILED_KIND = "dispatch-failed";
+const DISPATCH_DEFERRED_KIND = "dispatch-deferred";
 
 export default function (pi: ExtensionAPI) {
 	/**
@@ -157,7 +162,16 @@ export default function (pi: ExtensionAPI) {
 	 * `_deferredSettledActions` 里，异步失败由宿主自己记日志。下面这个 catch 只能接住**同步**抛错
 	 * （`expandPromptTemplates` 解析当场炸这类），所以这里只落一行审计，不假装能报给人。
 	 */
-	pi.on("agent_settled", async (_event, ctx) => {
+	pi.on("agent_settled", async (event, ctx) => {
+		if (!isPending(state)) return;
+		// 同一 settle 周期只许一个派发者（kit `claimSettleDispatch`）：pi-agent-handoff 也会在 settle 后派
+		// `/handoff-new`，两个命令撞同一条 deferred 队列时谁也不比谁重要。拿不到仲裁就**不 take**、
+		// 把排期原样留到下一个 settle 周期（然后由下一次重试或 session_start 按现有口径丢弃/兑现）。
+		const claim = claimSettleDispatch(event, "reload-queue");
+		if (!claim.ok) {
+			appendAudit({ kind: DISPATCH_DEFERRED_KIND, command: RELOAD_COMMAND, winner: claim.winner });
+			return;
+		}
 		const next = takeOnSettle(state);
 		if (next.outcome === "none") return;
 		state = next.state;

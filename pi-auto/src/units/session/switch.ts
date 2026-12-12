@@ -1,18 +1,19 @@
 /**
- * `auto_switch` 工具 + `/auto` 命令：本会话的**开关/收工/交棒/状态**。
+ * `auto_switch` 工具 + `/auto` 命令：本会话的**开关/收工/状态**。
  *
  * 只通过 runtime 读写会话闭包，不自己持有状态、不发消息（投递只有 runtime.wake）。
- * 口径（2026-12-07 起）：显式 `handoff` 在任何会话都允许（agent 自己判断该交棒；换会话是可见动作，
- * 不靠环境变量标记）。`PI_AUTO_HANDOFF=auto`（到线**自动**派）仍按「`/handoff-new` 存在」判据。
+ * 交棒入口**唯一**：`session_handoff`（pi-agent-handoff 注册）。本工具不再暴露 `action:"handoff"`；
+ * 旧调用仍按原逻辑执行，但落一条 `handoff-deprecated-alias` 审计并在文案里指向新入口（下个 minor 删）。
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, statePath } from "../../kit/paths.ts";
+import { audit, nextMarkerPath, statePath } from "../../kit/paths.ts";
 import { notifyTag } from "pi-plugin-kit";
-import { handoffUnavailableText } from "../../policy/handoff-policy.ts";
+import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "../../kit/state.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
-import type { SessionRuntime } from "./runtime.ts";
+import { clearNextMarker, writeNextMarker } from "./marker.ts";
+import type { ClearedPending, SessionRuntime } from "./runtime.ts";
 
 function statusLine(now: AutoState, pending: { timers: number; jobs: number; nextDue: number | null }): string {
 	const bits = [
@@ -63,39 +64,60 @@ export function registerSwitch(rt: SessionRuntime): void {
 			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被轻推；" +
 			"会话当时空闲的话 on 等于立即叫醒（直接接上一轮，不用再敲一句）；回合进行中则只置位，由这一轮的 settle 排程。" +
 			"off = 本会话收工（撤掉待响计时器、扣下未投递消息；以后需要这个目录再干活由你/外部启动器重新开）；" +
-			"handoff = 本会话按完成语义交棒给新会话（写 brief，由 pi-agent-handoff 的 /handoff-new 换会话）；" +
+			"收工但项目还有下一批 → off 带 next（会在盘上留下接手意图，进程退出后由 pi 的接手服务认领）；裸 off = 真做完了；" +
 			"status = 看开关/轮次/计时器/后台命令。",
-		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off，本会话干完而项目还有活就 handoff",
+		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off（交棒用 session_handoff，不在这里）",
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；不要用轮内 sleep 等，要等就用计时器。",
 			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：关的是**本会话**。",
-			"**本会话这一批干完了、但项目还有不依赖人的待办** → `auto_switch({action:\"handoff\", done:\"…\", todo:\"…\"})`：交棒给新会话；别硬撑同一个会话找活，也别把项目收掉。",
+			"**收工但有下一批** → `auto_switch({action:\"off\", next:\"下一批要干什么\", todo:\"文件+章节\", human:\"卡人的项\"})`：进程退出后有人接手；**真做完了才裸 `off`**（裸 off 不写 marker，没人会接手）。",
+			"**本会话这一批干完了、但项目还有不依赖人的待办** → `session_handoff({done:\"…\", todo:\"…\"})`：交棒给新会话（交接实现提供的入口，不是本工具）；别硬撑同一个会话找活，也别把项目收掉。",
 			"等 CI/子代理/分钟级 ⇒ `auto_timer({after:\"25m\"})`；等一条长命令 ⇒ `auto_bg({command:…})`（都是调完就结束本轮，不要 `bash sleep`）；",
 		],
 		parameters: {
 			type: "object",
 			properties: {
-				action: { type: "string", enum: ["on", "off", "handoff", "status"], description: "on | off | handoff | status" },
+				action: { type: "string", enum: ["on", "off", "status"], description: "on | off | status" },
 				note: { type: "string", description: "写进审计的一句话（收工原因/下一步）" },
-				done: { type: "string", description: "handoff 必填：本会话这批做完了什么（1-3 行，新会话的「不要重做」清单）" },
-				todo: { type: "string", description: "handoff 建议填：项目剩余的非人工待办（文件+章节指针，或一句具体任务）" },
-				human: { type: "string", description: "handoff 可选：卡人的项（新会话不要再试）" },
+				done: {
+					type: "string",
+					description:
+						"已废弃：只给旧的 action:\"handoff\"（deprecated alias）用，本会话这批做完了什么；新交接请 session_handoff({done, todo, human})",
+				},
+				next: {
+					type: "string",
+					description:
+						"off 可选：收工但留下下一批时填（一句话，非空才会在盘上写接手意图 marker，进程退出后由接手服务认领）；做完了就别填",
+				},
+				todo: { type: "string", description: "off+next 建议填：项目剩余的非人工待办（文件+章节指针，或一句具体任务）" },
+				human: { type: "string", description: "off+next 可选：卡人的项（新会话不要再试）" },
 			},
 			required: ["action"],
 			additionalProperties: false,
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const p = (params ?? {}) as { action?: string; note?: string; done?: string; todo?: string; human?: string };
+			const p = (params ?? {}) as {
+				action?: string;
+				note?: string;
+				done?: string;
+				next?: string;
+				todo?: string;
+				human?: string;
+			};
 			const action = String(p.action ?? "status");
 			const note = String(p.note ?? "").trim();
 			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
-			// 批次交接：本会话按完成语义收工，但项目还有不依赖人的待办 ⇒ 换新会话接着做。
+			// 批次交接的旧入口（deprecated alias）：语义已迁到 `session_handoff({done,todo,human})`。
+			// 拍 1 只从 enum/description/guidelines 摘掉它，执行分支原样保留 + 落一条别名审计，供 14 天零命中后删。
 			if (action === "handoff") {
+				audit({ kind: "handoff-deprecated-alias", cwd: ctx.cwd, hasTodo: Boolean(String(p.todo ?? "").trim()) });
 				const done = String(p.done ?? "").trim();
 				if (!done) {
-					return fail('handoff 需要 done：本会话这批做完了什么（1-3 行，会成为新会话的「不要重做」清单）。只收工用 action="off"。');
+					return fail(
+						'action:"handoff" 已废弃：改用 session_handoff({done, todo, human})——done 是本会话这批做完了什么（1-3 行，新会话的「不要重做」清单）。只收工用 auto_switch({action:"off"})。',
+					);
 				}
 				// 能力与原因由交接实现给（`handoff-bridge` → provider）：没装/非 TUI/去抖/同会话窗都如实报。
 				// 早先这里只查命令表，于是 rpc 会话里返回「已接受」、settle 时才被拒 ⇒ 白等 15 s + 一次重试。
@@ -110,65 +132,97 @@ export function registerSwitch(rt: SessionRuntime): void {
 				// brief 合成、归档、去抖时钟与 pending 都在实现方；这里只传三段事实。
 				const submitted = await handoffSubmit(ctx, { kind: "renew", done, todo, human });
 				if (!submitted.ok) {
-					audit({ kind: "renew-refused", reason: submitted.reason ?? "unknown", cwd: now.cwd });
+					// 审计单点：这次拒收已由 handoff-bridge 落 `handoff-refused`，这里不再记第二份。
 					return fail(
 						`pi-auto：交接实现拒收这次交棒（reason=${submitted.reason ?? "unknown"}）：${submitted.message ?? ""}` +
 							(submitted.retryable ? "\n  这条可能是时序（旧会话正忙）：错开 1–2 s 再交一次。" : "") +
 							(submitted.briefFile ? `\n  brief 已归档：${submitted.briefFile}` : "") +
-							'\n  只收工用 action="off"。',
+							'\n  交棒入口是 session_handoff({done, todo, human})；只收工用 auto_switch({action:"off"})。',
 					);
 				}
+				// 交棒成功 = 接手已经有了：本 cwd 的「下一批」意图已被这份 brief 兑现，marker 必须销掉
+				// （否则进程外的接手服务会再建一个会话，同一个 cwd 双开）。
+				const markerCleared = clearNextMarker(now.cwd);
 				// 交棒前清场：计时器/未投递唤醒都是本会话的等待，新会话自己会重排
 				const cleared = rt.clearPendingForOff(now.cwd);
 				rt.touch(ctx, { phase: "renew", lastHandoffAt: new Date().toISOString() });
-				audit({
-					kind: "renew-requested",
-					cwd: now.cwd,
-					todo: todo.slice(0, 200),
-					human: human.slice(0, 200),
-					briefBytes: submitted.briefBytes ?? null,
-				});
+				// 审计单点：这一笔交棒已由 handoff-bridge 落 `handoff-submitted kindWanted:"renew"`，
+				// 这里不再记第二份 `renew-requested`（同一操作两条账 ⇒ 事后对不上）。
 				return {
 					content: [
 						{
 							type: "text" as const,
 							text:
 								`pi-auto：本轮结束后交棒给新会话（目录不收、开关保持 on）。\n` +
+								'  ⚠ action:"handoff" 已废弃：新交接请用 session_handoff({done, todo, human})（同一件事、brief 由交接实现合成）。\n' +
 								`  brief ${submitted.briefBytes ?? "?"} 字节：已完成（不要重做）+ 项目剩余（先核实）+ 卡人项 + 最近提交/工作树。\n` +
 								(todo ? `  剩余待办：${todo.slice(0, 120)}\n` : "  ⚠ 没写 todo：新会话会自己按 AGENTS/TODO/PLAN 找，找不到就按收工处理。\n") +
 								(cleared.timers || cleared.files
 									? `  顺手清场：撤掉 ${cleared.timers} 个计时器、扣下 ${cleared.files} 条未投递消息（新会话会重排）。\n`
 									: "") +
+								(markerCleared ? "  顺手销掉本目录的「下一批」意图 marker（这次交棒就是它的接手）。\n" : "") +
 								"  现在结束这一轮即可，不要再开新活；交棒由交接实现（TUI 换会话 / hub 交接服务）在本轮结束后完成。",
 						},
 					],
-					details: { briefFile: submitted.briefFile, cleared },
+					details: { briefFile: submitted.briefFile, cleared, markerCleared },
 				};
 			}
 
 			if (action === "on" || action === "off") {
 				rt.lastCleared = null;
-				const next = rt.setKeepAlive(ctx, action === "on", "agent", note);
-				const cleared = rt.lastCleared as { timers: number; files: number } | null;
+				const now = rt.setKeepAlive(ctx, action === "on", "agent", note);
+				const cleared = rt.lastCleared as ClearedPending | null;
+				// off + next：收工但留下下一批（`next` 空白 = 裸 off，一个字节都不写，行为零变化）。
+				// 写盘不是为了自己用：本进程退出后只有盘上的意图能被别人认。
+				const marker =
+					action === "off"
+						? writeNextMarker({
+								cwd: now.cwd,
+								next: String(p.next ?? ""),
+								todo: p.todo,
+								human: p.human,
+								sessionId: now.sessionId,
+								pid: now.pid,
+								procStart: now.procStart,
+							})
+						: null;
 				// off 分支短路（off 绝不唤醒）；on 且空闲才真的叫醒
-				const resumed = next.keepAlive && wakeIdleNow(rt, ctx);
+				const resumed = now.keepAlive && wakeIdleNow(rt, ctx);
+				// 早收工提示（2026-12-12 观察）：会话在上下文 ~10% 就写「收尾」，理由是「怕超」——
+				// 但交接提醒本来就是插件按实测自动注入的，没收到就是没到线。只在「裸 off + 远不到线」时说一句。
+				const pct = rt.contextPercent(ctx);
+				const threshold = handoffThreshold();
+				const earlyExitHint =
+					action === "off" && !marker && pct !== null && pct < threshold - 10
+						? `\n  注意：上下文实测只 ${pct.toFixed(1)}%（交接线 ${threshold}%）：若只是「怕上下文超」而收尾，到线才需要交接（没到线就继续做）；还有非人工待办就继续做，或 off 带 next 留下接手意图。`
+						: "";
 				return {
 					content: [
 						{
 							type: "text" as const,
 							text:
-								`pi-auto：keepAlive=${next.keepAlive}（本轮计数 ${next.rounds}）。` +
-								(next.keepAlive
+								`pi-auto：keepAlive=${now.keepAlive}（本轮计数 ${now.rounds}）。` +
+								(now.keepAlive
 									? resumed
 										? "本会话当时空闲 ⇒ **已经叫醒了**：上面那条「开关已开（agent 自唤）」就是新一轮，接着干；收工记得 off。"
 										: "本会话当时在回合中 ⇒ 只置了开关、没有额外唤醒：这一轮 settle 时才排 idle 轻推（默认 5m，当天有界）。等东西用 auto_timer/auto_bg，收工记得 off。"
 									: "本会话已收工：不再被轻推。" +
+										(marker
+											? `\n  已留下下一批的接手意图：${nextMarkerPath(marker.cwd)}（进程退出后由接手服务认领；同一 cwd 再 on 或交棒成功会销掉。）`
+											: "") +
 										(cleared && (cleared.timers || cleared.files)
 											? `\n  顺手清场：撤掉 ${cleared.timers} 个待响计时器、扣下 ${cleared.files} 条未投递消息（收工后不会再被旧指令叫醒）。`
-											: "")),
+											: "") +
+										(cleared?.jobs
+											? `\n  后台命令的唤醒已停（${cleared.jobs} 条）：进程照跑、out.log/rc 照留，on 或下一个会话重新装载。`
+											: "") +
+										(cleared?.keptShared
+											? `\n  保留 ${cleared.keptShared} 条显式共享等待件（/timer 或 shared 计时器/后台命令）：本会话已收工，它们只会在本 pid 的下一个会话里叫醒（要一起撤就 /timer cancel 或 auto_timer cancel）。`
+											: "")) +
+								earlyExitHint,
 						},
 					],
-					details: { state: next, cleared, resumed },
+					details: { state: now, cleared, resumed, marker },
 				};
 			}
 
@@ -184,7 +238,7 @@ export function registerSwitch(rt: SessionRuntime): void {
 			if (action === "on" || action === "off") {
 				rt.lastCleared = null;
 				const next = rt.setKeepAlive(ctx, action === "on", "command");
-				const cleared = rt.lastCleared as { timers: number; files: number } | null;
+				const cleared = rt.lastCleared as ClearedPending | null;
 				// 与工具分支同一口径（否则 `/auto on` 只是置位、人却以为会话已经在跑下一轮）：
 				// off 短路；on 且会话空闲才真的叫醒，回合中只置位。
 				const resumed = next.keepAlive && wakeIdleNow(rt, ctx);
@@ -194,8 +248,11 @@ export function registerSwitch(rt: SessionRuntime): void {
 							? resumed
 								? "（会话空闲 ⇒ 已叫醒：上面那条「开关已开（agent 自唤）」就是新一轮）"
 								: "（回合进行中 ⇒ 只置位，这一轮 settle 时才排 idle 轻推）"
-							: cleared && (cleared.timers || cleared.files)
-								? `（清场：撤 ${cleared.timers} 个计时器 / 扣 ${cleared.files} 条消息）`
+							: cleared && (cleared.timers || cleared.files || cleared.keptShared || cleared.jobs)
+								? `（清场：撤 ${cleared.timers} 个计时器 / 扣 ${cleared.files} 条消息` +
+									(cleared.keptShared ? ` / 保留 ${cleared.keptShared} 条显式共享等待件` : "") +
+									(cleared.jobs ? ` / 停 ${cleared.jobs} 条后台命令的唤醒` : "") +
+									"）"
 								: ""),
 					"info",
 				);

@@ -11,8 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 export interface HandoffAuditEvent {
-	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）。 */
-	event: "dispatch" | "refuse" | "swapped";
+	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）。 */
+	event: "dispatch" | "refuse" | "swapped" | "deferred";
 	/**
 	 * 来源：`command`（`/handoff-new` 被打字/被 pi-auto 派发）| `tool`（`session_handoff` 记下 brief 那一刻）|
 	 * `auto`（`agent_settled` 自动派发那次，以及 `session_start` 回读 `last-handoff.json` 确认换手成功）。
@@ -26,10 +26,20 @@ export interface HandoffAuditEvent {
 	cwd?: string;
 	sessionId?: string | null;
 	briefBytes?: number;
+	/**
+	 * brief 从哪来：`written`（调用方写好）| `renew`（按 done/todo/human 机械合成）| `mechanical`（到线自动交接）。
+	 * 同一个 `via:"tool"` 里也要分得清「模型写的」与「按三段事实合成的」。
+	 */
+	briefSource?: "written" | "renew" | "mechanical";
 	/** 命令参数是否就是 tool 刚记下的那份 brief（`replay`）；为 false 说明是第二个派发者（pi-auto）。 */
 	replay?: boolean;
 	/** 换手成功后的新会话 id。 */
 	replacementSessionId?: string | null;
+	/**
+	 * `swapped` 的迟到确认：`newSession` 到了等待上界才返回（换会话其实早已发生、`withSession` 已跑过）。
+	 * 与 `session_start` 回读那条 `swapped`（`fromPid`/`fromSessionId` 在场）不是同一来源，事后对账时区分。
+	 */
+	lateConfirm?: boolean;
 	/**
 	 * `session_start` 回读 `last-handoff.json` 确认换手时，那次派发是哪个进程/哪个会话发出的
 	 * （`swapped` 的现场证据；同一进程换手时 `fromPid` 等于本进程，`fromSessionId` 才是被换掉的那个会话）。

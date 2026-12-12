@@ -34,7 +34,7 @@ import {
 	type GuardConfig,
 } from "../src/config.ts";
 import { matchesAnyGlob } from "../src/glob.ts";
-import { readKindOf, truncationReported } from "../src/readkind.ts";
+import { isImageRead, readKindOf, truncationReported } from "../src/readkind.ts";
 import {
 	ReadStateTable,
 	decideReadGate,
@@ -321,6 +321,11 @@ export default function (pi: ExtensionAPI) {
 		const cwd = ctx?.cwd ?? process.cwd();
 		const absolutePath = absolutePathOf(input.path, cwd);
 		const key = normalizeKey(absolutePath);
+		const details = event.details;
+
+		// An image read shows the model no text, so there is no truncation to report and nothing to gate:
+		// recording it as "truncated" only prints the missing-details notice for a read that has no text.
+		if (name === "read" && isImageRead(event.content, details)) return;
 
 		if (name === "read" && typeof input.offset === "number" && input.offset >= 2) {
 			table.noteReadOffset(key, input.offset);
@@ -334,7 +339,6 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (!info.isFile()) return;
 
-		const details = event.details;
 		let kind: ReadKind = "full";
 		if (name === "read") {
 			kind = readKindOf(input as Record<string, unknown>, details);
