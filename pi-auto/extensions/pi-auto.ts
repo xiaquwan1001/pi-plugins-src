@@ -93,6 +93,30 @@ export default function (pi: ExtensionAPI) {
 		rt.touch(ctx, { outcome: event.outcome });
 	});
 
+	// 回滚（`/undo`、`/tree` 选回旧点）＝人已经回到键盘前：上一分支排的 idle / 错误轻推是按**旧 settle 时刻**
+	// 计的，到点会直接插进回滚后的新对话（2026-12-12 现场：网关错误后回滚，3s 那条轻推照样发出来）。
+	// 这里以回滚这一刻为新起点：撤掉待响轻推与 settle 兜底，清零计数，keepAlive 的会话重新起算 idle 倒计时。
+	pi.on("session_tree", async (event, ctx) => {
+		const cancelled = rt.cancelNudge("session-tree");
+		cancel(rt.settleTimer);
+		rt.settleTimer = undefined;
+		rt.nudgeAttempts = 0;
+		rt.lastError = undefined;
+		rt.clearIdle();
+		rt.resetIdleBudget("session-tree");
+		const now = rt.touch(ctx, { phase: "idle-wait" });
+		if (now.keepAlive && !rt.inflight) rt.armIdle(now);
+		audit({
+			kind: "tree-navigate",
+			leaf: event.newLeafId ?? null,
+			oldLeaf: event.oldLeafId ?? null,
+			cancelled,
+			fromExtension: Boolean(event.fromExtension),
+			keepAlive: now.keepAlive,
+			cwd: now.cwd,
+		});
+	});
+
 	// 一次工具调用开始 = 一次活动刷新（节流；长命令期间也留「会话还活着」的时间戳）。
 	pi.on("tool_execution_start", async (_event, ctx) => {
 		rt.touchActivity(ctx);

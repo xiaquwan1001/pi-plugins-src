@@ -394,6 +394,30 @@ test("集成：连接类错误 ⇒ 轻推文案走「网关断流/直接重发�
 	}
 });
 
+test("集成：回滚（session_tree）撤掉待响轻推，并按回滚时刻重排 idle", async () => {
+	const h = createHost({ nudgeDelayMs: "null" });
+	try {
+		process.env.PI_ERROR_NUDGE_GATEWAY_DELAY_MS = "40";
+		await h.boot();
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "error", errorMessage: "litellm.APIConnectionError: Connection error." }],
+		});
+		await h.settle("error");
+		await h.settled(false);
+		assert.match(h.audit(), /nudge-scheduled/);
+		// 回滚：旧分支排的那条轻推不许再发，idle 从回滚这一刻重新起算
+		await h.emit("session_tree", { newLeafId: "e1", oldLeafId: "e9" });
+		await sleep(90);
+		assert.equal(h.woken().filter((m) => /^【pi:auto:nudge】/.test(m.text)).length, 0, "回滚后旧分支的轻推必须作废");
+		assert.match(h.audit(), /"kind":"tree-navigate"/);
+		assert.match(h.audit(), /nudge-cancelled.*session-tree/);
+		assert.match(h.audit(), /idle-reset.*session-tree/);
+		assert.match(h.audit(), /idle-armed/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("集成：预算/额度类错误一律不推（nudge-skip reason=quota）", async () => {
 	const h = createHost();
 	try {
