@@ -2,7 +2,7 @@
  * Web Search — a thin, multi-provider web search / content extraction extension.
  *
  * Tools exposed to the LLM (schemas + behaviour live in tools.ts, shared with the MCP server):
- *   web_search     keyword search across Firecrawl / Brave / Exa / Tavily / Bright Data / AnySearch
+ *   web_search     keyword search across Firecrawl / Brave / Exa / Tavily / Bright Data / AnySearch / Firefox
  *   web_fetch      fetch + clean the article content of a URL
  *   web_providers  list configured providers and test connectivity
  *
@@ -74,7 +74,7 @@ export default function (pi: ExtensionAPI) {
 		name: "web_search",
 		label: "Web Search",
 		description: WEB_SEARCH_DESCRIPTION,
-		promptSnippet: "Keyword web search across configured providers (Firecrawl/Brave/Exa/Tavily/Bright Data/AnySearch)",
+		promptSnippet: "Keyword web search across configured providers (Firecrawl/Brave/Exa/Tavily/Bright Data/AnySearch/Firefox)",
 		promptGuidelines: [
 			"Use web_search when the user asks to search the internet or find articles/links on a topic.",
 			"Use web_providers with action='list' or action='test' when web_search fails, to diagnose which backend is misconfigured or unreachable.",
