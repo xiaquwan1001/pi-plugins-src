@@ -36,8 +36,8 @@ loginctl enable-linger $USER      # 开机即起 user manager，不随 logout �
 **发布顺序**：MCP 子命令的协议骨架来自工作区内部包 `mcp-stdio-server`，状态文件的原子写来自
 `pi-plugin-kit`（两者都在 `dependencies` 里精确 pin）。发布时必须**先发这两个包、再发本包**；直接
 `npm publish` 本包会让安装态下 `pi-wechat-gateway mcp` 崩在 `Cannot find package 'mcp-stdio-server'`、
-所有子命令崩在 `Cannot find package 'pi-plugin-kit'`。npm 上的 0.5.0 还不带 `pi-plugin-kit`，所以本地抬到了
-0.6.0（抬版本才能重发）。
+所有子命令崩在 `Cannot find package 'pi-plugin-kit'`。当前 `0.8.4` 的 `dependencies` 就是这两个的精确 pin
+（`mcp-stdio-server` 0.2.2 / `pi-plugin-kit` 0.5.0，无 `^`）；要换版本就同步改 `package.json` 与这里的读数。
 
 不装 systemd 也行：`pi-wechat-gateway run` 前台跑（一个账号只能有一个长轮询）；`install` 在没有可用
 systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，不会留下起不来的单元。
@@ -143,13 +143,13 @@ pi-wechat-gateway install | uninstall | run | help
 
 ## 入站消息在会话里长什么样
 
-前缀只有 `【微信】`（落点会话本身就是按 slug 路由出来的，正文里再带 slug 是噪音）；
-**积压补投的消息自报年龄**，不会伪装成「刚说的」：
+前缀是 `【pi:wechat:in】`（`src/router.ts` 的 `INBOUND_TAG = notifyTag("wechat", "in")`；落点会话本身就是按 slug
+路由出来的，正文里再带 slug 是噪音）；**积压补投的消息自报年龄**，不会伪装成「刚说的」：
 
 | 情况 | 拉取时拼出的文本 |
 |---|---|
-| 正常（≤10 分钟） | `【微信】跑一下测试` |
-| 压了超过 10 分钟（没人拉 / 网关停机后补回） | `【微信·积压 3 小时（12-04 09:00 发出）→ 先确认是否仍要执行】跑一下测试` |
+| 正常（≤10 分钟） | `【pi:wechat:in】 跑一下测试` |
+| 压了超过 10 分钟（没人拉 / 网关停机后补回） | `【pi:wechat:in-stale】 积压 3 小时（12-04 09:00 发出）→ 先确认是否仍要执行：跑一下测试` |
 
 - 年龄优先用消息自带的 `create_time_ms`（网关重启后 `getUpdates` 补回的历史消息靠它认年龄），
   不可信（缺失/未来/超过 14 天）才退回「收到时刻」；
@@ -278,7 +278,7 @@ pi-wechat-gateway install | uninstall
   看起来就像「回了没反应」。
 - 根因：`Number(process.env[name] ?? "")` 对空串给 0，`0` 又是合法值，于是把「没设」当「设成 0」。
 - 修复：空串/未设 → 用默认值；显式 `0` 仍然生效（当时靠 `PI_WECHAT_INBOX_TTL_MS=0` 举例，该变量随 mailbox 模式一起删了）。
-  回归门禁 `test/config.test.mjs` 三条（默认值 / 覆盖 / 空串与非法值）。
+  回归门禁 `test/config.test.mjs`（现 8 条，含默认值 / 覆盖 / 空串与非法值三组）。
 
 ### 2026-12-04：命令行入口是符号链接 → 「是否被直接执行」判断必须 realpath
 
