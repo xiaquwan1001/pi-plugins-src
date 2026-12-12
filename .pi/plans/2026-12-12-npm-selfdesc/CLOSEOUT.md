@@ -64,9 +64,34 @@ pi-session-integrity 44 · pi-undo 14 · pi-wechat-gateway 87 · web-search 49 �
 
 ## 5. 残余（未在本批做，都记在这）
 
-1. `web-search/src/index.ts:77` 的 `web_search` promptSnippet 漏 `browser` provider（**源码**改动，属行为面，不在文档批）。
+1. ~~`web-search/src/index.ts:77` 的 `web_search` promptSnippet 漏 `browser` provider~~ —— **第二批 C1 已修**（现为 `…/AnySearch/Firefox`，见 §6）。
 2. `pi-auto/README.md` 曾有一处裸相对路径 `state/auto/audit.log`（lane 标明范围外）已由父会话改成
    `<agentDir>/state/auto/audit.log`。
 3. 本门禁只看 `README.md` 的 A/B/C；随包发布的 `docs/*.md`、`skills/*/SKILL.md` 只受 D 覆盖。
    若要把 A/B/C 也扩到这些文件，另立批次（现在 13 包的 D 已 0 命中）。
 4. `pi-budget` 无 `package.json`，不在 npm 包范围（`gate.sh all` 自动跳过）。
+
+## 6. 第二批（`../2026-12-12-closeout2/`）：收尾，已全部落地
+
+| lane | 结果 | 读数 |
+|---|---|---|
+| C1 提示一致性 | `web-search/index.ts` 的 snippet 与文件头注释补 `Firefox`；另有 2 处「提示 vs README」文本矛盾 | `gate.sh all` = 13/0；web-search 49、context-meter 15、pi-auto 148，全 0 fail |
+| C1 补（父会话） | 扫出**提示面还在引本机规则编号**：`pi-auto/switch.ts` 的「规则 23」、`pi-agent-handoff/brief-compose.ts` 的「规则 18」 | pi-auto 148/0、pi-agent-handoff 117/0/6skip |
+| C2 gate v2 清单 | `GATE-V2-GAPS.md`：随包非主 README 的 `.md` **只有 8 个**（前提比任务里说的窄），差距 **23 条 / 7 包**（A6 B7 C6 E4） | 只读，未改包内文件 |
+| C3 docs-health | `~/litellm/README.md:381` 的已删 venv 改成「与本 README 同级的 `next-venv` 目录，冒烟后已删」；**不建豁免**（工具把豁免定义为跨机路径） | `docs-health --brief` = **0 FAIL / 0 WARN / 0 NOTE** |
+| C4 分支/工作树归档 | 5 个分支逐条取证后建 `archive/*` tag **只推 fork**、删本地分支；清 3 个 worktree + `/tmp/psub-main-check`；主检出 FF | `git branch` 只剩 `main`；`tag -l 'archive/*'` = 5（`ls-remote fork` 一致、origin 无）；`fsck` exit=0，11 个 dangling 均为历史 WIP（归档 tip 不在其中） |
+
+**C4 的一处前提更正（我原 brief 错了）**：`~/work/pi-subagents` 是**主工作区**（`.git` 在里面），`pi-subagents-7db673d4`
+只是它的 link worktree——`git worktree remove` 对主工作区必然拒绝，强删等于毁库。处置：先取证
+（`status --short` 干净 + `merge-base --is-ancestor` 成立）再 `checkout -B main origin/main`（本地 main 原落后 43 提交、
+无独有提交 ⇒ fast-forward），然后删最后一个被它占用的分支。
+
+复核（父会话独立跑）：`C2` 的 Top 两条抽查成立——① `wechat` SKILL 写「要立刻发用 `now`」，而
+`src/router.ts:108` 只对 `urgent` 放行免打扰（`now` 仍排队）= 真误导；② `pi-auto/docs/schedules.md:11,16`
+写 `~/.pi/agent/bin/mailbox-send`（本机软链）而非随包的 `mailbox-send`。
+
+## 7. 下一批的输入（不属本次，已登记）
+
+`../2026-12-12-closeout2/GATE-V2-GAPS.md` §3 给了 6 条「值得先修」；建议拆两 lane：
+`pi-wechat-gateway` 的 `skills/**/SKILL.md` + README 一组、`pi-auto` 的 `docs/schedules.md` + `docs/error-nudge-scope.md` 一组；
+修完用同一份清单当验收（本门禁 `gate.sh` 不覆盖这些文件，扩 A/B/C 到它们需要先把「随包 .md 清单」变成机检）。
