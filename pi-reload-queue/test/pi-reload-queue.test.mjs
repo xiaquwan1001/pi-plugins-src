@@ -288,3 +288,26 @@ test("ctx 已失效（ui 抛错）时排队路径不炸", async () => {
 	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
 	assert.equal(host.sent.length, 1);
 });
+
+test("同一 settle 周期被别人抢先（pi-agent-handoff 已占仲裁）⇒ 这条不派发、也不丢排期，下一个周期照常兑现", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	const { claimSettleDispatch } = await import("pi-plugin-kit");
+	// 与宿主行为一致：同一次 settle 的所有 handler 拿到同一个 event 引用
+	const cycle = { type: "agent_settled", aborted: false };
+	assert.equal(claimSettleDispatch(cycle, "handoff").ok, true, "模拟交接包抢先");
+	await host.emit("agent_settled", cycle, { idle: true });
+	assert.deepEqual(host.sent, [], "拿不到仲裁就不许派发");
+	assert.deepEqual(host.statuses.at(-1), { key: "reload-queue", text: "reload queued" }, "排期必须留在原地（不 take）");
+	const audit = readFileSync(auditPath(), "utf8")
+		.trim()
+		.split("\n")
+		.map((l) => JSON.parse(l));
+	assert.ok(
+		audit.some((l) => l.kind === "dispatch-deferred" && l.winner === "handoff"),
+		"被拒要落审计（一行 dispatch-deferred + winner），否则「我排的 reload 怎么晚了一轮」只能靠猜",
+	);
+	// 下一个 settle 周期（宿主给的是新 event 对象）⇒ 正常兑现
+	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
+	assert.deepEqual(host.sent, [{ text: "/reload-later", options: { expandPromptTemplates: true } }]);
+});

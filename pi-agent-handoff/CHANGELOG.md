@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.3 — 2026-12-12
+
+- **settle 派发权改为显式仲裁**：`agent_settled` 里派 `/handoff-new` 之前调 `pi-plugin-kit.claimSettleDispatch(event, "handoff")`。
+  被 pi-reload-queue（或任何后来的派发者）抢到本周期时**不发、也不清 pending**，落一条 `deferred` 审计
+  （`reason: settle-claimed:<winner>`），下一个 settle 周期重试。以前两个命令撞进同一条 deferred 队列时，
+  谁先谁后只由扩展注册顺序决定、无测试。
+- 依赖 `pi-plugin-kit` 0.5.0 → 0.6.0（仲裁原语）。用例 123 → 124（同周期被抢先 ⇒ 不派发且下周期重试）。
+
 ## 0.10.2 — 2026-12-11
 
 - 扩展入口的 `AGENT_DIR` 只走 `agentDirFromEnv()`：原来在它前面又 `process.env.PI_CODING_AGENT_DIR?.trim()` 一次，

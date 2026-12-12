@@ -8,6 +8,7 @@
  *   node tools/boundary-gates.mjs g1 [--root <dir>]   # 工具名唯一（registerTool 的 name: 不得重名）
  *   node tools/boundary-gates.mjs g2                  # 状态根唯一写方（白名单 + grep）
  *   node tools/boundary-gates.mjs g3 [--from-log <f>] # skip 上限 ↔ 实测（棘轮，容忍环境相关用例）
+ *   node tools/boundary-gates.mjs g4 [--root <dir>]   # settle 派发者 ↔ docs/ownership.md 的表（双向差集）
  *
  * 退出码与 scripts/gate-lib.sh 同口径：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
  */
@@ -281,10 +282,92 @@ function g3(fromLog) {
 	return violations === 0 ? 0 : 1;
 }
 
+// ───────────────────────────── G4 settle 派发者 ↔ 表 ─────────────────────────────
+/**
+ * `agent_settled` 上「会主动派发命令」的 handler 必须**全部**登记在 `docs/ownership.md` 的 settle 派发表里，
+ * 反向也要成立（表里有的文件必须在代码里真派发）。表里的每个派发者必须用 kit 的 `claimSettleDispatch()`
+ * 拿仲裁 —— 同一个 settle 周期只许一个派发者（判据就是 @earendil-works/pi-plugin-kit 那条契约）。
+ *
+ * 为什么判「文件集合」而不是「handler 集合」：一个文件里可能有多个 handler（write-guard 就有
+ * `session_tree` + `agent_settled`），按文件判既能指出该改哪个文件，又不会被分隔符/嵌套括号的雨林正则骗到。
+ *
+ * 怎么弄红：
+ *   - 新写一个 `pi.on("agent_settled", …)` 并在里调 `pi.sendUserMessage(…)`，不往 ownership.md 的表里加行 ⇒
+ *     `FAIL G4:unlisted <path>`（新增派发者必须先改表）；
+ *   - 表里删掉一行、代码还在派发 ⇒ 同上；表里留着行、代码已不派发 ⇒ `FAIL G4:stale <path>`；
+ *   - 派发者忘了调 `claimSettleDispatch(` ⇒ `FAIL G4:no-claim <path>`。
+ * 反向（让门变绿）：要么把派发点改成不派发（并入别人的队列），要么登记进表 + 用 claim 拿仲裁。
+ * 已知局限：只看字面量 `pi.sendUserMessage(`（别名/间接调用靠 registration-matrix 与用例兜底）。
+ */
+const SETTLE_TABLE_BEGIN = "<!-- settle-dispatch:begin -->";
+const SETTLE_TABLE_END = "<!-- settle-dispatch:end -->";
+
+function g4(root) {
+	const pkgFile = path.join(root, "package.json");
+	if (!fs.existsSync(pkgFile)) {
+		console.log(`SKIP G4 根目录没有 package.json：${root}`);
+		return 77;
+	}
+	const pkgs = JSON.parse(fs.readFileSync(pkgFile, "utf8")).workspaces ?? [];
+	const code = new Map(); // relPath -> {claimed, dispatched}
+	for (const pkg of pkgs) {
+		const dir = path.join(root, pkg);
+		if (!fs.existsSync(dir)) continue;
+		for (const file of walk(dir)) {
+			const src = stripComments(fs.readFileSync(file, "utf8"));
+			const settled = src.indexOf("agent_settled");
+			if (settled < 0) continue;
+			const dispatchAt = src.indexOf("sendUserMessage(", settled);
+			if (dispatchAt < 0) continue;
+			code.set(rel(root, file), { claimed: /claimSettleDispatch\s*\(/.test(src) });
+		}
+	}
+	const docFile = path.join(root, "docs", "ownership.md");
+	if (!fs.existsSync(docFile)) {
+		console.log(`FAIL G4:doc 缺 docs/ownership.md（表是真源，不能没有）`);
+		return 1;
+	}
+	const doc = fs.readFileSync(docFile, "utf8");
+	const begin = doc.indexOf(SETTLE_TABLE_BEGIN);
+	const end = doc.indexOf(SETTLE_TABLE_END);
+	if (begin < 0 || end < begin) {
+		console.log(`FAIL G4:doc ownership.md 缺 settle 派发表标记（${SETTLE_TABLE_BEGIN} … ${SETTLE_TABLE_END}）`);
+		return 1;
+	}
+	const listed = new Set();
+	for (const line of doc.slice(begin + SETTLE_TABLE_BEGIN.length, end).split("\n")) {
+		const m = /^\|\s*`?([^`|]+?)`?\s*\|/.exec(line.trim());
+		if (!m) continue;
+		const cand = m[1].trim();
+		if (!/\.[cm]?[jt]s$/.test(cand)) continue; // 跳过表头/分隔行
+		listed.add(cand);
+	}
+	let violations = 0;
+	for (const [file, info] of code) {
+		if (!listed.has(file)) {
+			console.log(`FAIL G4:unlisted ${file} 在 agent_settled 里 sendUserMessage，但 docs/ownership.md 的 settle 派发表没有它`);
+			violations++;
+			continue;
+		}
+		if (!info.claimed) {
+			console.log(`FAIL G4:no-claim ${file} 派发前没调 claimSettleDispatch()（同周期只许一个派发者）`);
+			violations++;
+		}
+	}
+	for (const file of listed) {
+		if (!code.has(file)) {
+			console.log(`FAIL G4:stale ${file} 登记在 settle 派发表里，但代码不再在 agent_settled 里 sendUserMessage`);
+			violations++;
+		}
+	}
+	console.log(`G4 dispatchers=${code.size} listed=${listed.size} violations=${violations} root=${root}`);
+	return violations === 0 ? 0 : 1;
+}
+
 // ───────────────────────────── 入口 ─────────────────────────────
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "-h" || cmd === "--help" || !cmd) {
-	console.log("usage: boundary-gates.mjs g1 [--root <dir>] | g2 | g3 [--from-log <file>]");
+	console.log("usage: boundary-gates.mjs g1 [--root <dir>] | g2 | g3 [--from-log <file>] | g4 [--root <dir>]");
 	process.exit(cmd ? 0 : 2);
 }
 let root = REPO;
@@ -299,5 +382,5 @@ for (let i = 0; i < rest.length; i++) {
 	}
 }
 const code =
-	cmd === "g1" ? g1(root) : cmd === "g2" ? g2() : cmd === "g3" ? g3(fromLog) : (console.log(`unknown gate: ${cmd}`), 2);
+	cmd === "g1" ? g1(root) : cmd === "g2" ? g2() : cmd === "g3" ? g3(fromLog) : cmd === "g4" ? g4(root) : (console.log(`unknown gate: ${cmd}`), 2);
 process.exit(code);

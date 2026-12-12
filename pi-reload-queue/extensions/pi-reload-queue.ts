@@ -14,7 +14,7 @@ import type {
 	ExtensionContext,
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { agentDir, rotateLogUnique } from "pi-plugin-kit";
+import { agentDir, claimSettleDispatch, rotateLogUnique } from "pi-plugin-kit";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -57,6 +57,7 @@ function appendAudit(event: Record<string, unknown>): void {
 /** 审计里的 `kind` 只有这两个值：排期被新实例丢掉 / settled 派发同步抛错。 */
 const DROPPED_KIND = "pending-dropped";
 const DISPATCH_FAILED_KIND = "dispatch-failed";
+const DISPATCH_DEFERRED_KIND = "dispatch-deferred";
 
 export default function (pi: ExtensionAPI) {
 	/**
@@ -161,7 +162,16 @@ export default function (pi: ExtensionAPI) {
 	 * `_deferredSettledActions` 里，异步失败由宿主自己记日志。下面这个 catch 只能接住**同步**抛错
 	 * （`expandPromptTemplates` 解析当场炸这类），所以这里只落一行审计，不假装能报给人。
 	 */
-	pi.on("agent_settled", async (_event, ctx) => {
+	pi.on("agent_settled", async (event, ctx) => {
+		if (!isPending(state)) return;
+		// 同一 settle 周期只许一个派发者（kit `claimSettleDispatch`）：pi-agent-handoff 也会在 settle 后派
+		// `/handoff-new`，两个命令撞同一条 deferred 队列时谁也不比谁重要。拿不到仲裁就**不 take**、
+		// 把排期原样留到下一个 settle 周期（然后由下一次重试或 session_start 按现有口径丢弃/兑现）。
+		const claim = claimSettleDispatch(event, "reload-queue");
+		if (!claim.ok) {
+			appendAudit({ kind: DISPATCH_DEFERRED_KIND, command: RELOAD_COMMAND, winner: claim.winner });
+			return;
+		}
 		const next = takeOnSettle(state);
 		if (next.outcome === "none") return;
 		state = next.state;

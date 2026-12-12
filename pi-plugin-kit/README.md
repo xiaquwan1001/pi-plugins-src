@@ -2,12 +2,15 @@
 
 pi 插件共用的叶子工具：`agentDir` / `expandHome` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` /
 `rotateLog` / `rotateLogUnique` / `procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数
-`mergeBatch`、消息来源标签 `notifyTag`，以及进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
-`sessionIdentity` / `deliverAsOf`（定位见下）。
+`mergeBatch`、消息来源标签 `notifyTag`、进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
+`sessionIdentity` / `deliverAsOf`，以及 settle 派发仲裁 `claimSettleDispatch`（定位见下）。
 
 - **零宿主依赖**：不 import `@earendil-works/pi-coding-agent`，standalone bin 里也能用。
-- **零状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
+- **几乎零状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
+  唯一例外是 `claimSettleDispatch()` 的仲裁槽（`globalThis[Symbol.for("pi.settleDispatch.v1")]`，只存一个事件引用）——
+  放在 globalThis 而不是模块级变量，是因为从 npm 装的每个插件各带一份本包副本，模块级变量不共享。
 - **失败不抛**：读/写/轮转/判活失败只返回 `undefined` / `false`；环境变量读不懂一律当没写。
+  （参数类型错是编程错误，`claimSettleDispatch` / `notifyTag` 这类会直接抛。）
 
 ## 安装
 
@@ -58,6 +61,19 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
   都调它（契约门 C24 守这一点）。
 - `DEFAULT_LOG_MAX_BYTES`：审计/日志轮转的默认阈值（2 MiB），各消费包的「超过多少就轮转」都指它，
   不要在包里另写一个数。
+
+## settle 派发仲裁
+
+- `claimSettleDispatch(cycle, owner) → { ok: true, owner } | { ok: false, owner, winner }`：**同一个 settle 周期
+  最多一个派发者**。`cycle` 就是宿主给 `agent_settled` handler 的那个事件对象（同一次 settle 的所有 handler
+  拿到同一个引用），`owner` 只是给人看的名字（`"handoff"` / `"reload-queue"`）。
+
+  用法：派发方在 `pi.sendUserMessage()` **之前**调一次；拿到 `ok:false` 就本次不派发，把自己的 pending 原样留着，
+  下一个周期重试（最坏晚一个周期，不会丢、也不会两个一起发）。参数不合法（空 `owner`、非对象 `cycle`）直接抛。
+
+  背景：`agent_settled` 有四方 handler，其中 pi-agent-handoff（派 `/handoff-new`）与 pi-reload-queue（派
+  `/reload-later`）都会在 settle 后 `sendUserMessage`，宿主把它们塞进同一条 deferred 队列按调用顺序执行 ——
+  顺序取决于扩展注册顺序，撞一起时一个会吃掉另一个的 settle 语义。
 
 ## 消息来源标签（notify tag）
 

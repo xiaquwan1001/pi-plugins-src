@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 0.6.0 — 2026-12-12
+
+**settle 派发仲裁（只做加法，既有导出签名不动）**
+
+- 新增 `claimSettleDispatch(cycle, owner)` —— 同一个 settle 周期最多一个派发者。`cycle` 就是宿主给
+  `agent_settled` handler 的事件对象（`extensionRunner.emit()` 对同一次 settle 的所有 handler 传同一个引用，
+  所以引用相等就是周期 ID，不需要时间窗、也不受注册顺序影响）。
+- 仲裁槽挂 `globalThis[Symbol.for("pi.settleDispatch.v1")]`：从 npm 装的每个插件各带一份本包副本，
+  模块级变量在那情况下**不共享**，仲裁会失效。这是本包唯一一处进程级状态（只存一个事件引用）。
+- 消费方（2026-12-12 同时上线）：`pi-agent-handoff` 的 `/handoff-new` 派发、`pi-reload-queue` 的
+  `/reload-later` 兑现；拿不到仲裁时都不清 pending，落一条 `deferred` 审计，下个周期重试。
+- 用例 41 → 43（同一周期第二个派发者被拒 + 槽在 globalThis + 参数非法抛）。
+
 ## 0.5.0 — 2026-12-11
 
 **多进程同写的唯一名轮转 + 家目录展开（只做加法，既有导出签名不动）**

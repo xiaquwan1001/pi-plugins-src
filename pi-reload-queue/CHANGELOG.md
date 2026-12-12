@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.1.6 — 2026-12-12
+
+- **settle 派发权显式仲裁**：兑现排队前先调 `pi-plugin-kit.claimSettleDispatch(event, "reload-queue")`；
+  拿不到就不 `takeOnSettle`（排期留在原地），落一条 `dispatch-deferred` 审计（带 `winner`），下一个 settle 周期重试。
+  以前它和 pi-agent-handoff 的 `/handoff-new` 撞进同一条 deferred 队列，谁先谁后只由扩展注册顺序决定。
+- 依赖 `pi-plugin-kit` 0.5.0 → 0.6.0。用例 19 → 20。
+
 ## 0.1.5 — 2026-12-11
 
 - **审计日志轮转改用 `pi-plugin-kit.rotateLogUnique()`**：`<agent dir>/state/reload-queue/audit.log` 落在所有会话

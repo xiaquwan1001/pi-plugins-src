@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # 仓根单入口：一条命令回答「这个仓库现在能不能发 / 能不能收尾」。
 #
-#   bash tools/verify.sh            # 默认 6 腿：契约 + 发布面 + 发布扫描 + 随包 docs + 注册面↔台账 + 类型（约 1 分钟）
-#   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账 + G3 skip 上限（最慢，约 3-5 分钟；8 腿）
+#   bash tools/verify.sh            # 默认 9 腿：G1+G2+G4 + 契约 + 发布面 + 发布扫描 + 随包 docs + 注册面↔台账 + 类型（约 1 分钟）
+#   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账 + G3 skip 上限（最慢，约 3-5 分钟；11 腿）
 #   bash tools/verify.sh --only-g1 [--root <dir>]   # 只跑 G1（阴性控制/临时目录对拍用；根默认本仓）
 #
 # 注册面那条腿的入口是 scripts/check-registration-matrix.mjs（真源 .pi/responsibility/registration.tsv；
 # 阴性控制 == scripts/check-registration-matrix-selftest.sh）。随包 docs 那条腿的入口是
 # scripts/gate-docs.sh（清单由同目录 docs-manifest.sh 生成，不手抄；2026-12-12 从 .pi/plans 晋升）。
-# 边界三条腿 G1（工具名唯一）/G2（状态根唯一写方）/G3（skip 上限棘轮）共用 tools/boundary-gates.mjs，
-# 判据与白名单（含每项理由）都在那个文件里；G3 依赖 --tests 的结果，所以只在 --tests 模式跑。
+# 边界四条腿 G1（工具名唯一）/G2（状态根唯一写方）/G3（skip 上限棘轮）/G4（settle 派发者↔表）共用
+# tools/boundary-gates.mjs，判据与白名单（含每项理由）都在那个文件里；
+# G3 依赖 --tests 的结果，所以只在 --tests 模式跑。
 # 各腿入口说明见 scripts/README.md、边界不变量与 owner 矩阵见 docs/ownership.md。
 #
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 同口径）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
@@ -81,6 +82,7 @@ fi
 
 run "G1（工具名唯一）" node tools/boundary-gates.mjs g1
 run "G2（状态根唯一写方）" node tools/boundary-gates.mjs g2
+run "G4（settle 派发者↔表）" node tools/boundary-gates.mjs g4
 run "contract（跨仓契约 C1-C26）" node pi-mailbox/bin/contract-check.mjs
 run "release-face（registry↔package.json）" bash scripts/check-release-face.sh --offline
 run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs

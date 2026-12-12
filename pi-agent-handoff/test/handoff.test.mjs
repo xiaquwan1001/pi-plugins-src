@@ -134,6 +134,26 @@ test("records the brief, ends the run, and dispatches the command once settled",
 	}
 });
 
+test("same settle cycle already claimed（比如 /reload-later 先拿到仲裁）⇒ 不派发、pending 不丢，下一个周期重派", async () => {
+	const { agent, host } = await setup();
+	try {
+		const result = await host.tool({ brief: BRIEF });
+		assert.equal(result.terminate, true);
+		const { claimSettleDispatch } = await import("pi-plugin-kit");
+		// 宿主对同一次 settle 的所有 handler 传的是同一个 event 引用
+		const cycle = {};
+		assert.equal(claimSettleDispatch(cycle, "reload-queue").ok, true, "模拟 reload-queue 抢先");
+		await host.emit("agent_settled", cycle);
+		assert.deepEqual(host.sent, [], "拿不到仲裁就不许派发（两个命令撞一条 deferred 队列）");
+		// 下一个 settle 周期（新 event 对象）：pending 还在盘上 ⇒ 照常派发
+		await host.emit("agent_settled", {});
+		assert.deepEqual(host.sent, [{ text: "/handoff-new", opts: { deliverAs: "followUp", expandPromptTemplates: true } }]);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
 test("one handoff per run; a new user turn re-arms the per-run budget (debounce still applies)", async () => {
 	const { agent, host } = await setup();
 	try {

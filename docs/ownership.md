@@ -31,11 +31,23 @@
 | `session_info_changed` | `pi-mailbox/index.ts:384` | 在线名册换名 |
 | `session_compact` | `pi-session-integrity/src/guard.mjs:389`、`pi-file-write-guard/extensions/write-guard.ts:197` | 压缩后重建状态 |
 
-**`agent_settled` 是 FOUR-WAY 事件，没有顺序契约（已知债）**：pi-auto（轻推）、pi-agent-handoff（派 `/handoff-new`）、
-pi-reload-queue（派 `/reload-later`）、pi-session-integrity（心跳收尾）四方共管，前三个都会在 settle 后
-`sendUserMessage`，顺序取决于宿主注册顺序、无测试（2026-12-10「35.4% 只闪在 footer」就是这类时序事故）。
-在此之前的纪律：**settle 之后最多一个主动派发者**；要再加派发，先把它并入 pi-auto 的 `afterSettleDispatch`
-队列（reload-queue 已有队列可复用），不要新起一个 handler。
+**`agent_settled` 是 FOUR-WAY 事件，派发权由 kit 仲裁（2026-12-12 起有机制，不再只是纪律）**：
+pi-auto（轻推）、pi-agent-handoff（派 `/handoff-new`）、pi-reload-queue（派 `/reload-later`）、
+pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMessage` 的 handler，都必须在派发前调
+`pi-plugin-kit` 的 `claimSettleDispatch(event, owner)`：
+
+<!-- settle-dispatch:begin -->
+| 派发方（文件） | 派发内容 | 抢不到仲裁时怎么做 |
+|---|---|---|
+| `pi-agent-handoff/extensions/pi-agent-handoff.ts` | `/handoff-new`（`deliverAs: followUp`） | 不清 pending、不发；落一条 `deferred` 审计（`reason: settle-claimed:<winner>`），下一个 settle 周期重试 |
+| `pi-reload-queue/extensions/pi-reload-queue.ts` | `/reload-later` | 不 `takeOnSettle`，排期留在原地；落 `dispatch-deferred` 审计，下一个 settle 周期重试 |
+<!-- settle-dispatch:end -->
+
+周期判据是**宿主事件对象的引用**（`pi-coding-agent` 的 `extensionRunner.emit()` 对同一次 settle 的所有 handler
+传同一个 `event` 对象），所以不需要时间窗、也不受注册顺序影响。仲裁槽挂 `globalThis[Symbol.for("pi.settleDispatch.v1")]`：
+从 npm 装的各插件各带一份 kit 副本，模块级变量不共享。
+**纪律（机器检查 `G4`）：新增 settle 派发者先加到上面这张表**，否则 `tools/verify.sh` 的 G4 腿变红。
+要加第二个派发者之前先想清楚「它凭什么在本周期优先」——仲裁是**先到先得**，不是优先级。
 `session_tree` 是双 owner（write-guard 重建读状态 / pi-auto 作废轻推，都不写状态文件）：重叠面小，
 但回滚时要加动作同样先改这张表。
 

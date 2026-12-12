@@ -446,3 +446,30 @@ test("tagMessage：幂等（已带标签不套娃），未带标签才加", asyn
 	assert.equal(tagMessage("【pi:batch】同一批到达", "mailbox"), "【pi:batch】同一批到达");
 	assert.equal(tagMessage("", "mailbox"), "【pi:mailbox】 ", "空文本也留标签（调用方应避免投空件）");
 });
+
+test("claimSettleDispatch：同一 settle 周期（同一 event 引用）只放行一个，下一个周期再放行", async () => {
+	const { claimSettleDispatch } = await import("../index.mjs");
+	const cycle1 = { type: "agent_settled", aborted: false };
+	assert.deepEqual(claimSettleDispatch(cycle1, "handoff"), { ok: true, owner: "handoff" });
+	assert.deepEqual(
+		claimSettleDispatch(cycle1, "reload-queue"),
+		{ ok: false, owner: "reload-queue", winner: "handoff" },
+		"同一周期第二个派发者必须被拒，并知道谁赢了",
+	);
+	// 另一个周期（宿主下一次 settle 给的仍是同一个字段结构，但是新对象）
+	const cycle2 = { type: "agent_settled", aborted: false };
+	assert.deepEqual(claimSettleDispatch(cycle2, "reload-queue"), { ok: true, owner: "reload-queue" });
+	// 同一个 owner 在同一周期重复调也不许放行（防重复派发）
+	assert.equal(claimSettleDispatch(cycle2, "reload-queue").ok, false);
+});
+
+test("claimSettleDispatch：仲裁槽在 globalThis 上（跨模块副本共享），参数非法直接抛（编程错误不静默）", async () => {
+	const { claimSettleDispatch } = await import("../index.mjs");
+	const cycle = { type: "agent_settled", aborted: false };
+	claimSettleDispatch(cycle, "handoff");
+	const slot = globalThis[Symbol.for("pi.settleDispatch.v1")];
+	assert.equal(slot?.cycle, cycle, "槽必须挂在 globalThis 的 symbol 键上：从 npm 装的各插件各带一份 kit，模块级变量不共享");
+	assert.throws(() => claimSettleDispatch(cycle, "  "), /owner 不能为空/);
+	assert.throws(() => claimSettleDispatch(null, "handoff"), /cycle 必须是宿主事件对象/);
+	assert.throws(() => claimSettleDispatch("agent_settled", "handoff"), /cycle 必须是宿主事件对象/);
+});
