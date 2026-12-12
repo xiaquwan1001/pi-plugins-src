@@ -40,8 +40,11 @@ If it does not fit, write the long form to a file and pass the path. Limits: `mi
 ## After the handoff
 
 The replacement session gets one kickoff message that ends with a reminder: schedule your own
-continuation (e.g. `grow_loop`) if more autonomous rounds are needed — the previous session's timers
-died with it. Do not write to the old session again.
+continuation if more autonomous rounds are needed — the previous session's timers died with it (timers
+are bound to the `sessionId` that created them, so a new session inherits none of them). Pick the
+channel that matches the wait: `auto_timer({after:"25m", note:"…"})` from `pi-auto` for "come back in
+25 minutes", `auto_bg({command:"…"})` when you are waiting for a command to finish, and this package's
+own `session_handoff` again when the new context fills up. Do not write to the old session again.
 
 ## The `pi-subagents` deadlock (important)
 
