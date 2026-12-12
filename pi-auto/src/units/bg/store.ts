@@ -39,10 +39,10 @@ export type BgJob = {
 	notifiedAt?: string;
 };
 
-/** 盘上的条目：v1 老索引没有归属字段。 */
+/** 盘上的条目：`sessionId`/`origin` 可选只是为**读完就退休**的 v1 老索引留一个读形状（见 `retireLegacyBgJobs`）。 */
 export type StoredBgJob = Omit<BgJob, "sessionId" | "origin"> & { sessionId?: string; origin?: WaitOrigin };
 
-/** 索引信封（v2）；读侧兼容 v1 裸数组。 */
+/** 索引信封（v2）；读侧仍认 v1 裸数组（只为认出并退休它们，见 `retireLegacyBgJobs`）。 */
 export type BgIndexFile = {
 	v: 1 | 2;
 	pid: number;
@@ -124,28 +124,18 @@ export function readJobs(pid: number = process.pid): StoredBgJob[] {
 	return readRawJobs(pid).filter((job) => job.pid > 1);
 }
 
-/** 认不出归属的旧条目用的 sessionId 占位：休眠（不删、不 wake、不轮询叫醒），可被 `cancel` 看见。 */
-export const LEGACY_BG_SESSION_ID = "legacy-unknown";
-
 /**
- * v1 老条目（没有 `sessionId`）的归属判定：与计时器同一口径 —— 排在本会话开始之后 ⇒ 本会话的，更早/认不出 ⇒ 休眠。
+ * 这条命令会不会叫醒本会话：自己的 + 显式共享。
  *
- * 以前这里「没有 `sessionId` 就恒真」，于是 `/new` 之后新会话会被上一进程的作业叫醒，而且那条永远不会拿到归属。
+ * v1 老条目（没有 `sessionId`）**一律不算自己的**：归属只能靠时间窗猜，猜错就会在 `/new` 之后被上一进程的
+ * 作业叫醒（2026-12-10 的 bug）。它们由 `retireLegacyBgJobs()` 退休，不参与归属判定。
  */
-function legacyClaimVerdict(job: StoredBgJob, scope: WaitScope): "claimed" | "dormant" {
-	const started = Date.parse(String(job.startedAt ?? ""));
-	const sessionStart = Date.parse(String(scope.startedAt ?? ""));
-	return Number.isFinite(started) && Number.isFinite(sessionStart) && started >= sessionStart ? "claimed" : "dormant";
-}
-
-/** 这条命令会不会叫醒本会话：自己的（或本会话认领的旧条目）+ 显式共享。 */
 export function isOwnJob(job: StoredBgJob, scope: WaitScope): boolean {
 	if (job.origin === "shared") return true;
-	if (job.sessionId) return job.sessionId === scope.sessionId;
-	return legacyClaimVerdict(job, scope) === "claimed";
+	return Boolean(job.sessionId) && job.sessionId === scope.sessionId;
 }
 
-/** 老索引迁移的审计去重：按**批指纹**（kind + 这批 id），同一批不重复刷，不同批各记一次。 */
+/** 老条目退休的审计去重：按**批指纹**（kind + 这批 id），同一批不重复刷，不同批各记一次。 */
 const legacyAudited = new Set<string>();
 
 function auditLegacyOnce(pid: number, kind: string, ids: string[], detail: Record<string, unknown>): void {
@@ -156,30 +146,29 @@ function auditLegacyOnce(pid: number, kind: string, ids: string[], detail: Recor
 }
 
 /**
- * 惰性迁移 v1 老索引（`session_start` 的 prune 之前跑一次）：没有归属字段的条目按时间窗认领或标休眠，
- * 写回 v2 信封。认领/休眠都不删条目 —— 休眠的现场（out.log/rc）还在，等归属会话回来或进程死时再收。
+ * **退休 v1 老索引里的条目**（没有 `sessionId` 的那些）：从索引移除并落一条 `bg-legacy-retired` 审计。
+ *
+ * 为什么是退休而不是「迁移/认领」（2026-12-12 决定）：
+ *   - 2.0 起写口一律 v2 信封 + 每条带 `sessionId`，v1 只可能来自 ≤3.2.x，用户已经升了一整个发布周期；
+ *   - 「按时间窗猜归属」是这套机制里唯一会**猜错**的地方（猜错就跨会话叫醒），而它的收益只剩给早已不存在的
+ *     会话补一次通知；
+ *   - 条目移除后，`bg/<id>/` 现场按 `pruneDeadBgDirs()` 的年龄口径自然回收（out.log/rc 还能被人看到一天），
+ *     审计里留着 id，事后能查「哪几条被退休了」。
+ *
+ * 读侧仍认 v1 裸数组（这一版只为认出它们；下一版连同裸数组读兼容一起删）。
  */
-export function claimLegacyBgJobs(scope: WaitScope, pid: number = process.pid): { claimed: number; dormant: number } {
-	const out = { claimed: 0, dormant: 0 };
+export function retireLegacyBgJobs(pid: number = process.pid): { retired: number } {
 	const jobs = readBgIndex(pid)?.entries ?? [];
-	if (!jobs.some((job) => !job.sessionId)) return out;
-	const claimedIds: string[] = [];
-	const dormantIds: string[] = [];
-	const migrated = jobs.map((job) => {
-		if (job.sessionId) return job;
-		if (legacyClaimVerdict(job, scope) === "claimed") {
-			claimedIds.push(job.id);
-			return { ...job, sessionId: scope.sessionId, origin: job.origin ?? "session" };
-		}
-		dormantIds.push(job.id);
-		return { ...job, sessionId: LEGACY_BG_SESSION_ID, origin: "session" as const };
+	const legacy = jobs.filter((job) => !job.sessionId);
+	if (!legacy.length) return { retired: 0 };
+	const keep = jobs.filter((job) => job.sessionId);
+	auditLegacyOnce(pid, "bg-legacy-retired", legacy.map((job) => job.id), {
+		since: "v2-only",
+		pid,
+		firstStartedAt: legacy.map((job) => job.startedAt).sort()[0] ?? null,
 	});
-	out.claimed = claimedIds.length;
-	out.dormant = dormantIds.length;
-	writeJobs(migrated, pid);
-	if (claimedIds.length) auditLegacyOnce(pid, "bg-legacy-claimed", claimedIds, { sessionId: scope.sessionId });
-	if (dormantIds.length) auditLegacyOnce(pid, "bg-legacy-dormant", dormantIds, { sessionId: LEGACY_BG_SESSION_ID, current: scope.sessionId });
-	return out;
+	writeJobs(keep, pid);
+	return { retired: legacy.length };
 }
 
 export function writeJobs(list: StoredBgJob[], pid: number = process.pid): void {

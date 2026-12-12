@@ -20,13 +20,12 @@ import {
 	bgDeadlineAt,
 	bgRoot,
 	bgTimeoutMs,
-	claimLegacyBgJobs,
 	DEFAULT_BG_TIMEOUT_MS,
-	LEGACY_BG_SESSION_ID,
 	isOwnJob,
 	pruneDeadBgDirs,
 	pruneDeadBgJobs,
 	readJobs,
+	retireLegacyBgJobs,
 	writeJobs,
 } from "./store.ts";
 import type { StoredBgJob } from "./store.ts";
@@ -107,9 +106,6 @@ export function createBgUnit(
 	/** 本会话现在能不能被这条命令叫醒。 */
 	const own = (job: BgJob): boolean => isOwnJob(job, selfScope());
 
-	/** v1 老条目认不出归属 ⇒ 休眠：不 wake、不写 `settledAt`、不删；也不值得为它挂轮询（回收归 pruner）。 */
-	const dormantLegacy = (job: BgJob): boolean => job.sessionId === LEGACY_BG_SESSION_ID && job.origin !== "shared";
-
 	/** 别人的命令到了终态：结单留档（`settledAt`/`rc`），**不叫醒**本会话。 */
 	const settleForeign = (job: BgJob, patch: { rc?: string } = {}): BgJob => ({
 		...job,
@@ -137,8 +133,8 @@ export function createBgUnit(
 		}
 		// off = 本会话不再被任何等待件叫醒：不挂轮询（条目/现场留在盘上，等 on 或下一个会话）。
 		if (!receiving()) return;
-		// 结单留档的（别的会话的终态）与休眠的老条目都不需要再轮询；只有还在跑的才值得挂钟。
-		if (!readJobs().some((job) => !job.settledAt && !dormantLegacy(job))) return;
+		// 结单留档的（别的会话的终态）不需要再轮询；只有还在跑的才值得挂钟。
+		if (!readJobs().some((job) => !job.settledAt)) return;
 		const pollMs = Number(process.env.PI_AUTO_BG_POLL_MS ?? "");
 		const interval = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 5_000;
 		poller = every(interval, () => {
@@ -151,7 +147,7 @@ export function createBgUnit(
 				return;
 			}
 			const jobs = readJobs();
-			if (!jobs.some((job) => !job.settledAt && !dormantLegacy(job))) {
+			if (!jobs.some((job) => !job.settledAt)) {
 				refresh();
 				return;
 			}
@@ -160,11 +156,6 @@ export function createBgUnit(
 			for (const job of jobs) {
 				// 终态留档：归属会话不在了，条目留在索引里等它回来收货（不 wake、不重复结单）。
 				if (job.settledAt) {
-					keep.push(job);
-					continue;
-				}
-				// 休眠的 v1 老条目：不 wake、不写 settledAt、不删（回收归 pruner：进程死时按 pid 判废）。
-				if (dormantLegacy(job)) {
 					keep.push(job);
 					continue;
 				}
@@ -275,7 +266,7 @@ export function createBgUnit(
 
 	/** `off`：立即撤轮询句柄（不等下一个 5s 窗口）；进程、索引、out.log/rc 一概不动。 */
 	const dropWaiting = (): { stopped: boolean; jobs: number } => {
-		const jobs = readJobs().filter((job) => own(job) && !job.settledAt && !dormantLegacy(job)).length;
+		const jobs = readJobs().filter((job) => own(job) && !job.settledAt).length;
 		const stopped = poller !== undefined;
 		if (poller) {
 			clearInterval(poller);
@@ -469,9 +460,9 @@ export function createBgUnit(
 		prune() {
 			// `off` 的会话不收货：索引与现场一律保留（含已结束未报告的），等 on 或下一个会话装载。
 			if (!receiving()) return { jobs: 0, dirs: 0 };
-			// 先迁移 v1 老索引（无归属字段 ⇒ 按时间窗认领/休眠），再清条目、再清目录：
+			// 先退休 v1 老索引里没有归属字段的条目（不猜归属），再清条目、再清目录：
 			// 条目没删的话，目录还会被当成「有人认领」。
-			claimLegacyBgJobs(selfScope());
+			retireLegacyBgJobs();
 			// 删掉的死条目在本会话 wake 一次（A3-P1-2；以前只在轮询路径发 bg-lost，启动清理静默丢）。
 			// 别的会话的死条目静默回收（`bg-lost foreign:true` 审计，不 wake）：换会话不该被上一会话的尸检打扰。
 			const jobs = pruneDeadBgJobs(pidAlive, process.pid, (lost) => {

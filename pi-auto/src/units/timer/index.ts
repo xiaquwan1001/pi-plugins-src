@@ -14,13 +14,12 @@ import { once } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import type { WaitScope } from "../../kit/state.ts";
 import {
-	claimLegacyTimers,
 	isOwnTimer,
-	LEGACY_SESSION_ID,
 	MAX_TIMER_MS,
 	pruneDeadTimerFiles,
 	readTimers,
 	readTimersFor,
+	retireLegacyTimers,
 	supersedePendingTimers,
 	writeTimers,
 } from "./store.ts";
@@ -117,13 +116,14 @@ export function createTimerUnit(
 	/**
 	 * 以磁盘为准对齐句柄：只 arm/fire **本会话 + 显式共享**的条目。
 	 *
-	 * 别的会话的条目（`/new` 之前的 checkpoint、旧版本遗留）属于「休眠」：不 arm、不 fire、**不删**
+	 * 别的会话的条目（`/new` 之前的 checkpoint、交棒前那个会话的）属于「休眠」：不 arm、不 fire、**不删**
 	 * —— 删掉就等于把上一会话的等待静默吃掉，而它可能是那个会话还需要的线索。休眠只在
 	 * `auto_timer list` / `off` 文案 / `timer-dormant` 审计里可见。
 	 */
 	const reconcile = (): void => {
 		const scope = selfScope();
-		claimLegacyTimers(scope);
+		// v1 老条目（无 `sessionId`）与「整份是别的进程写的」都不猜归属：退休掉（见 store.ts）。
+		retireLegacyTimers();
 		const disk = readTimers();
 		const own = disk.filter((t) => isOwnTimer(t, scope.sessionId));
 		const dormant = disk.filter((t) => !isOwnTimer(t, scope.sessionId));
@@ -184,13 +184,7 @@ export function createTimerUnit(
 	const adoptWaiting = (by: string): number => {
 		const scope = selfScope();
 		const all = readTimers();
-		const targets = all.filter(
-			(t) =>
-				t.origin !== "shared" &&
-				Boolean(t.sessionId) &&
-				t.sessionId !== scope.sessionId &&
-				t.sessionId !== LEGACY_SESSION_ID,
-		);
+		const targets = all.filter((t) => t.origin !== "shared" && Boolean(t.sessionId) && t.sessionId !== scope.sessionId);
 		if (!targets.length) return 0;
 		const ids = new Set(targets.map((t) => t.id));
 		writeTimers(all.map((t) => (ids.has(t.id) ? { ...t, sessionId: scope.sessionId } : t)));
@@ -264,7 +258,7 @@ export function createTimerUnit(
 				const list = readTimersFor(scope.sessionId);
 				const dormant = readTimers().filter((t) => !isOwnTimer(t, scope.sessionId));
 				const dormantNote = dormant.length
-					? `\n另休眠 ${dormant.length} 条（其他会话或旧版本遗留，不会叫醒本会话；auto_timer cancel <id> 可清）`
+					? `\n另休眠 ${dormant.length} 条（其他会话的，不会叫醒本会话；auto_timer cancel <id> 可清）`
 					: "";
 				return {
 					content: [

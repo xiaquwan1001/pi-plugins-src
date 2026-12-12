@@ -23,5 +23,5 @@ export {
 	idleNudgeMs,
 	nudgeDelay,
 } from "./units/session/idle.ts";
-export { MAX_TIMER_MS, readTimers, timersPath } from "./units/timer/store.ts";
-export { bgDeadlineAt, bgIndexPath, bgRoot, bgTimeoutMs, DEFAULT_BG_TIMEOUT_MS, readJobs, writeJobs } from "./units/bg/store.ts";
+export { MAX_TIMER_MS, readTimers, retireLegacyTimers, timersPath } from "./units/timer/store.ts";
+export { bgDeadlineAt, bgIndexPath, bgRoot, bgTimeoutMs, DEFAULT_BG_TIMEOUT_MS, readJobs, retireLegacyBgJobs, writeJobs } from "./units/bg/store.ts";

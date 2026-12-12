@@ -1117,6 +1117,9 @@ test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost）�
 				log: join(dir, "out.log"),
 				rcFile: join(dir, "rc"),
 				startedAt: new Date().toISOString(),
+				// v2 起每条必带归属（v1 条目现在会被 retireLegacyBgJobs 退休，不再参与叫醒判定）。
+				sessionId: "s1",
+				origin: "session",
 			},
 		]);
 		unit.refresh();

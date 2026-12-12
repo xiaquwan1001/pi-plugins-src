@@ -99,11 +99,15 @@ src/
 | `new`（无血缘） | **休眠**（不删、不 arm、不 fire，`timer-dormant` 审计 + `auto_timer list` 可见） | 归零，开关回默认 |
 
 `/handoff-new` 在宿主里报的是 `reason:"new"`，与人类 `/new` 的唯一区别是会话头的 `parentSession` —— 判据看它，
-不看交接文件。旧版本写下的裸数组条目惰性迁移：本会话开始之后排的认领（`timer-legacy-claimed`）、更早的用户
-`/timer` 标 `legacy-unknown` + `shared` 照常叫醒（`timer-legacy-adopted-user`）、更早的 agent checkpoint 休眠
-（`timer-legacy-dormant`，只有超 7 天才回收并先审计）；信封 `procStart` 对不上当前进程（pid 复用）整份按死件
-处理（`timers-legacy-pruned`，用户 `/timer` 条目改休眠不删）。`session_shutdown` 只在 `reason="quit"` 时删状态
-文件 —— 否则 `off` 之后 `/reload` 会因为文件没了而静默变回 on。
+不看交接文件。`session_shutdown` 只在 `reason="quit"` 时删状态文件 —— 否则 `off` 之后 `/reload` 会因为文件
+没了而静默变回 on。
+
+**v1 老条目（裸数组 / 条目没有 `sessionId`）已退休（2026-12-12）**：读完就摘掉 + 一条批审计
+（`timer-legacy-retired` / `bg-legacy-retired`），**不再按时间窗猜归属**。理由：2.0 起写口一律带 `sessionId`，
+v1 只可能来自 ≤3.2.x，而「猜归属」恰好是这套机制里唯一会猜错（跨会话叫醒）的地方，唯一收益是给已经不存在的
+会话补一次唤醒 —— 会话内等待件本来就没有这个能力。`procStart` 对不上当前进程（pid 复用）的整份索引也整份
+退休（`timers-foreign-process-retired`，带 ids 审计）。读侧仍认 v1 裸数组，**这一版只为认出它们**；下一版连同
+裸数组读兼容一起删。
 另外，`auto_switch on` 在空闲会话里本身就等于**立即接上**（`wake` kind=idle、`deliverAs=steer`，
 回合中则只置位）；工具返回文本会写明走的是哪一支，agent 不必猜「到底醒没醒」。
 

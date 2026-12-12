@@ -8,19 +8,17 @@
  * 而每条有自己的 `sessionId` + `origin`。`/new`、`/fork` 只 reload 扩展实例、pid 不变，所以「谁该被这条
  * 叫醒」只能看条目字段，不能看文件名。`/reload`、`/resume` 的 sessionId 不变 ⇒ 天然继承，零特判。
  *
- * v1 老文件（裸数组、条目没有 `sessionId`）在 `claimLegacyTimers()` 里惰性迁移，见 §「老文件迁移」。
+ * v1 老文件（裸数组、条目没有 `sessionId`）**读完就退休**：`retireLegacyTimers()` 把它们从盘上摘掉并落一条审计，
+ * 不做「按时间窗猜归属」的迁移（2026-12-12 起；那条路唯一的价值是给已经不存在的会话补一次唤醒，代价是猜错就跨会话叫醒）。
  */
 import fs from "node:fs";
 import path from "node:path";
 
 import { audit, autoRoot, pidAlive, procStartTime, writeJsonAtomic } from "../../kit/paths.ts";
-import type { WaitOrigin, WaitScope } from "../../kit/state.ts";
+import type { WaitOrigin } from "../../kit/state.ts";
 
 /** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
 export const MAX_TIMER_MS = 7 * 86_400_000;
-
-/** 认不出归属的旧条目用的 sessionId 占位：休眠（不删、不 arm），可被 `cancel` / `off` 文案看见。 */
-export const LEGACY_SESSION_ID = "legacy-unknown";
 
 export type TimerEntry = {
 	id: string;
@@ -37,10 +35,10 @@ export type TimerEntry = {
 	origin?: WaitOrigin;
 };
 
-/** 盘上的条目：v1 老文件没有归属字段，由 `claimLegacyTimers()` 补齐。 */
+/** 盘上的条目：`sessionId`/`origin` 可选只是为**读完就退休**的 v1 老文件留一个读形状（见 `retireLegacyTimers`）。 */
 export type StoredTimerEntry = Omit<TimerEntry, "sessionId" | "origin"> & { sessionId?: string; origin?: WaitOrigin };
 
-/** 文件信封（v2）；读侧兼容 v1 裸数组（归一成 `v:1`）。 */
+/** 文件信封（v2）；读侧仍认 v1 裸数组（只为认出并退休它们，见 `retireLegacyTimers`）。 */
 export type TimerFile = {
 	v: 1 | 2;
 	pid: number;
@@ -83,8 +81,16 @@ export function isOwnTimer(entry: StoredTimerEntry, sessionId: string): boolean 
  */
 const salvageWarned = new Set<string>();
 
-/** 老件迁移的审计去重（同一次启动里 `reconcile()` 可能被调多次，迁移本身是幂等的）。 */
+/** 老件退休的审计去重（同一次启动里 `reconcile()` 可能被调多次；退休本身幂等，但审计按批只记一次）。 */
 const legacyAudited = new Set<string>();
+
+/** 同一条退休批只落一次审计：键是**批指纹**（kind + 这批 id），不是 `${pid}:${kind}`。 */
+function auditLegacyOnce(pid: number, kind: string, ids: string[], detail: Record<string, unknown>): void {
+	const key = `${pid}:${kind}:${[...ids].sort().join(",")}`;
+	if (legacyAudited.has(key)) return;
+	legacyAudited.add(key);
+	audit({ kind, ids, ...detail });
+}
 
 /**
  * 坏件处理：把解析不了的列表挪到 `<pid>.json.bad` 并落一条审计，再按「没有计时器」返回。
@@ -128,7 +134,7 @@ export function readTimerFile(pid: number = process.pid): TimerFile | null {
 		return null;
 	}
 	if (Array.isArray(raw)) {
-		// v1：裸数组，条目没有 sessionId/origin/procStart（交给 claimLegacyTimers 判归属）。
+		// v1：裸数组，条目没有 sessionId/origin/procStart（交给 retireLegacyTimers 退休）。
 		return { v: 1, pid, procStart: null, entries: raw.filter(isTimerShaped) as StoredTimerEntry[] };
 	}
 	const envelope = raw as { entries?: unknown; procStart?: unknown } | null;
@@ -168,122 +174,62 @@ export function writeTimers(list: StoredTimerEntry[], pid: number = process.pid)
 	return writeJsonAtomic(file, { v: 2, pid, procStart: procStartTime() ?? null, entries: list } satisfies TimerFile);
 }
 
-/** 一条老条目该变成什么（纯函数，四个分支见下）。`null` = 这条本来就有归属，不用迁移。 */
-export type LegacyVerdict = "claimed" | "adopted-user" | "dormant" | "expired";
-
-export interface LegacyDecision {
-	verdict: LegacyVerdict;
-	/** 迁移后的条目；`null` = 回收（超过上限的休眠件）。 */
-	entry: StoredTimerEntry | null;
-	reason?: "no-timestamp" | "expired";
-}
-
 /**
- * v1 老条目的归属判定（不猜内容，只用时间窗 + `source`）：
- *   - 本会话开始之后排的 ⇒ 认领（`source:"tui"` 仍是用户显式共享）；
- *   - 更早的 `source:"tui"` ⇒ 用户显式 `/timer`，标 `legacy-unknown` + `shared`，**照常 arm**（不许静默丢用户意图）；
- *   - 更早的非 tui（agent 的 checkpoint）⇒ `legacy-unknown` + `session`，**休眠**（不 arm、不删）；
- *   - `createdAt` 解析不出来 ⇒ 同上休眠（`reason:"no-timestamp"`）。
- * 休眠件只有 `dueAt` 早过 `MAX_TIMER_MS` 才回收（先审计）。
- */
-export function classifyLegacyEntry(entry: StoredTimerEntry, scope: WaitScope, now: number = Date.now()): LegacyDecision | null {
-	if (entry.sessionId) return null;
-	const created = Date.parse(String(entry.createdAt ?? ""));
-	const started = Date.parse(String(scope.startedAt ?? ""));
-	const isTui = entry.source === "tui";
-	if (Number.isFinite(created) && Number.isFinite(started) && created >= started) {
-		return { verdict: "claimed", entry: { ...entry, sessionId: scope.sessionId, origin: isTui ? "shared" : "session" } };
-	}
-	if (Number.isFinite(created) && isTui) {
-		return { verdict: "adopted-user", entry: { ...entry, sessionId: LEGACY_SESSION_ID, origin: "shared" } };
-	}
-	if (entry.dueAt < now - MAX_TIMER_MS) return { verdict: "expired", entry: null, reason: "expired" };
-	return {
-		verdict: "dormant",
-		entry: { ...entry, sessionId: LEGACY_SESSION_ID, origin: "session" },
-		reason: Number.isFinite(created) ? undefined : "no-timestamp",
-	};
-}
-
-/**
- * 一次迁移最多记一条：去重键是**批指纹**（kind + 这批 id），不是 `${pid}:${kind}`。
+ * **退休 v1 老条目**（没有 `sessionId` 的那些）与「整份文件不是本进程写的」两种情况。
  *
- * 用 `${pid}:${kind}` 时，同一进程里第二批不同的 dormant 条目（`/new` 换了会话又来一份老文件）
- * 会因为「第一批已经记过 dormant」而整批不落审计。同一批重复调用仍然只记一次（迁移是幂等的）。
- */
-function auditLegacyOnce(pid: number, kind: string, ids: string[], detail: Record<string, unknown>): void {
-	const key = `${pid}:${kind}:${[...ids].sort().join(",")}`;
-	if (legacyAudited.has(key)) return;
-	legacyAudited.add(key);
-	audit({ kind, ids, ...detail });
-}
-
-export interface LegacyMigration {
-	claimed: number;
-	adoptedUser: number;
-	dormant: number;
-	expired: number;
-	/** pid 复用：整份索引是上一个进程的现场，回收掉的非 tui 条目数。 */
-	prunedForeignProcess: number;
-}
-
-/**
- * 惰性迁移 v1 老文件（`reconcile()` 前跑一次；不写一次性迁移脚本、不批量改写）。
+ * 为什么不再「按时间窗猜归属」（2026-12-12 决定）：
+ *   - 2.0 起写口一律 v2 信封 + 每条带 `sessionId`，v1 只可能来自 ≤3.2.x；
+ *   - 猜测口径（`createdAt >= sessionStartedAt` 认领、`source:"tui"` 收养）是这套机制里唯一会**猜错**的地方，
+ *     猜错的后果是把别的会话的等待当成本会话的（或反过来静默吃掉用户意图）；而它唯一的收益是给已经不存在的
+ *     会话补一次唤醒 —— 会话内计时器本来就没这能力（进程一死唤醒就不存在了）；
+ *   - 留着「休眠 + legacy-unknown」的旧条目只会让索引单调增长，且每次 `reconcile` 都要重新判一遍。
  *
- * 写失败就**保持旧形状继续跑**（`writeJsonAtomic` 失败不抛）：条目仍然没有 `sessionId` ⇒ 读侧过滤后
- * 等于休眠，绝不会叫醒错的会话。`pid` 复用（信封 `procStart` 与当前进程不同）先按死进程处理：
- * 非 tui 条目回收，用户 `/timer` 条目改休眠不删。
+ * 退休口径：从盘上移除 + 一条审计（`timer-legacy-retired`，按批去重），`auto_timer list` 不再看见它们。
+ * 「整份文件是别的进程写的」（信封 `procStart` 与当前进程不同 = pid 复用）整份退休：那些会话已经不在了，
+ * 保留只会在下一次同 pid 起来时被误判成自己的。
+ *
+ * 读侧仍认 v1 裸数组（这一版只为认出它们；下一版连同裸数组读兼容一起删）。
  */
-export function claimLegacyTimers(scope: WaitScope, pid: number = process.pid, now: number = Date.now()): LegacyMigration {
-	const out: LegacyMigration = { claimed: 0, adoptedUser: 0, dormant: 0, expired: 0, prunedForeignProcess: 0 };
+export interface LegacyRetirement {
+	entries: number;
+	foreignProcess: boolean;
+	/** 两条审计的批次 id 快照（排障用）。 */
+	ids: string[];
+}
+
+export function retireLegacyTimers(pid: number = process.pid): LegacyRetirement {
+	const out: LegacyRetirement = { entries: 0, foreignProcess: false, ids: [] };
 	const file = readTimerFile(pid);
 	if (!file) return out;
 	const ownProcStart = procStartTime();
-	const legacy = file.entries.filter((t) => !t.sessionId);
 	const foreignProcess = Boolean(file.procStart && ownProcStart && file.procStart !== ownProcStart);
-	if (!legacy.length && !foreignProcess) return out;
+	const legacy = file.entries.filter((entry) => !entry.sessionId);
+	if (!foreignProcess && !legacy.length) return out;
 
 	if (foreignProcess) {
-		// 这份文件是**上一个进程**写的（pid 复用）：条目一律休眠/回收，一条都不 arm。
-		const keep: StoredTimerEntry[] = [];
-		for (const entry of file.entries) {
-			if (entry.source === "tui") keep.push({ ...entry, sessionId: LEGACY_SESSION_ID, origin: "session" });
-			else out.prunedForeignProcess += 1;
-		}
-		audit({
-			kind: "timers-legacy-pruned",
+		// 整份文件属于上一个进程（pid 复用）：一条都不留，先审计再删。
+		const ids = file.entries.map((entry) => entry.id);
+		auditLegacyOnce(pid, "timers-foreign-process-retired", ids, {
 			pid,
 			file: timersPath(pid),
 			procStart: file.procStart,
 			own: ownProcStart ?? null,
-			kept: keep.length,
-			pruned: out.prunedForeignProcess,
 		});
-		writeTimers(keep, pid);
+		out.foreignProcess = true;
+		out.entries = file.entries.length;
+		out.ids = ids;
+		writeTimers([], pid);
 		return out;
 	}
 
-	const keep: StoredTimerEntry[] = [];
-	const ids: Record<LegacyVerdict, string[]> = { claimed: [], "adopted-user": [], dormant: [], expired: [] };
-	for (const entry of file.entries) {
-		const decision = classifyLegacyEntry(entry, scope, now);
-		if (!decision) {
-			keep.push(entry);
-			continue;
-		}
-		ids[decision.verdict].push(entry.id);
-		if (decision.verdict === "claimed") out.claimed += 1;
-		else if (decision.verdict === "adopted-user") out.adoptedUser += 1;
-		else if (decision.verdict === "dormant") out.dormant += 1;
-		else out.expired += 1;
-		if (decision.entry) keep.push(decision.entry);
-	}
-	// 顺序与旧实现一致：不静默丢，先审计再写。
-	if (out.claimed) auditLegacyOnce(pid, "timer-legacy-claimed", ids["claimed"], { sessionId: scope.sessionId });
-	if (out.adoptedUser) auditLegacyOnce(pid, "timer-legacy-adopted-user", ids["adopted-user"], { sessionId: scope.sessionId });
-	if (out.dormant) auditLegacyOnce(pid, "timer-legacy-dormant", ids["dormant"], { sessionId: LEGACY_SESSION_ID, current: scope.sessionId });
-	if (out.expired) auditLegacyOnce(pid, "timer-legacy-expired", ids["expired"], { maxMs: MAX_TIMER_MS });
-	writeTimers(keep, pid);
+	const ids = legacy.map((entry) => entry.id);
+	auditLegacyOnce(pid, "timer-legacy-retired", ids, { since: "v2-only", pid });
+	writeTimers(
+		file.entries.filter((entry) => entry.sessionId),
+		pid,
+	);
+	out.entries = legacy.length;
+	out.ids = ids;
 	return out;
 }
 

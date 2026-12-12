@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 未发布 — v1 老等待件（计时器 / 后台命令）开始退役
+
+**不再按时间窗猜归属：读到 v1 条目就退休（移除 + 批审计），不做迁移/认领**
+
+- 删掉 `claimLegacyTimers()` / `classifyLegacyEntry()`（四个分支：认领 / 用户 tui 收养 / 休眠 / 超龄回收）
+  与 `claimLegacyBgJobs()`（bg 的时间窗认领 + `legacy-unknown` 休眠占位）。
+  它们唯一的价值是给「已经不存在的会话」补一次唤醒，而猜错就会跨会话叫醒（2026-12-10 那个 bug 的来源）。
+- 新增 `retireLegacyTimers()` / `retireLegacyBgJobs()`：v1 条目（没有 `sessionId`）从盘上移除，各落一条
+  批审计 `timer-legacy-retired` / `bg-legacy-retired`（按批指纹去重，带 ids）；`bg/<id>/` 现场目录保留一天
+  （按原有年龄口径回收），审计里能查哪几条被退休。
+- pid 复用（信封 `procStart` 与当前进程不同）整份退休：`timers-foreign-process-retired`（旧口径只回收非 tui、
+  把用户 `/timer` 改成休眠 —— 那些会话早就不在了，留着只会在下次同 pid 起来时被误判）。
+- 读侧仍认 v1 裸数组（这一版只为认出它们）；**下一版连同裸数组读兼容一起删**，届时 `StoredTimerEntry` /
+  `StoredBgJob` 的 `sessionId` 改为必填。
+- 用例 161 → 162：⑦/⑧/⑨ 改为退休行为、⑮/⑰ 改为 bg 退休与批审计去重、`retireLegacyTimers` 两条
+  （v1 不分 source 一律退休 + 幂等；pid 复用整份退休）。
+
 ## 未发布 — 注入正文精简
 
 **每条唤醒只写「标签 + 事实 + 一个下一步」，≤2 行**

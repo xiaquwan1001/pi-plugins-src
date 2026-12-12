@@ -186,9 +186,30 @@ skipped = [("/home/xuqianhui/pi-plugins","quota_cost")]
   （`web/*.js` 生成物 13 处 stale、`docs/PROTOCOL.md`/`protocol/endpoints.json`/`src/server.mjs` 已改、
   android `versionName` 0.25.1 vs 0.25.2 不一致），属并行工作，未动。
 
+## C6. v1 老等待件退休（2026-12-12，用户拍板「可以开始退役」）
+
+**结论：不再按时间窗猜归属 —— 读到 v1 条目就退休（移除 + 批审计），不做迁移/认领。**
+
+| 项 | 前 | 后 |
+|---|---|---|
+| 计时器 v1 | `claimLegacyTimers()` + `classifyLegacyEntry()` 四分支（本会话后认领 / 用户 tui 收养为 shared / 更早的休眠 `legacy-unknown` / 超 7 天回收） | `retireLegacyTimers()`：v1 条目一律退休（审计 `timer-legacy-retired`，按批指纹去重，带 ids）；pid 复用整份退休（`timers-foreign-process-retired`） |
+| 后台命令 v1 | `claimLegacyBgJobs()`（时间窗认领 + `LEGACY_BG_SESSION_ID` 休眠占位）+ `dormantLegacy()` 轮询/计数分支 | `retireLegacyBgJobs()`：v1 条目退休（`bg-legacy-retired`），`isOwnJob()` 只认 `sessionId` 命中或 `origin:"shared"`；`bg/<id>/` 现场按原有年龄口径留一天 |
+| 读侧 | 认 v2 信封 + v1 裸数组 | 仍认（**这一版只为认出并退休它们**）；下一版连裸数组读兼容一起删，`sessionId` 改必填 |
+
+为什么现在退：
+1. 2.0（2026-12-10）起写口一律 v2 信封 + 每条带 `sessionId`，v1 只可能来自 ≤3.2.x，已过一个发布周期；
+2. 本机实测：`~/.pi/agent/state/auto/{timers,bg}/*.json` 里 `缺 sessionId = 0`（就一份 v2 计时器索引），
+   也就是说这次退休在本机**不会丢任何在跑的东西**；
+3. 猜归属是这套机制里唯一会**猜错**的地方（猜错 = 跨会话叫醒，2026-12-10 那个 bug 的来源），而它的收益只剩
+   给「已经不存在的会话」补一次唤醒 —— 会话内等待件本来就没这个能力（进程一死唤醒就不存在）；
+4. 留着「休眠 + legacy-unknown」的条目只会让索引单调增长，且每次 `reconcile()` 都要重新判一遍。
+
+判据：`pi-auto/test/session-scope.test.mjs` 的 ⑦/⑧/⑨/⑮/⑰ 全部改为退休行为（不叫醒、落审计、盘上消失），
+外加 `retireLegacyTimers` 两条（v1 不分 source 一律退休 + 幂等；pid 复用整份退休）；用例 161 → 162。
+
 ## D. 未做（有意留白）
 
 1. `pi-hub` 的配额只在 hub 侧（`boot` tick）；桌面 TUI 手工开同一项目不计数 —— 口径是「自动拉起」而不是「今天开了几个会话」，
    若要覆盖手工，得在 `pi-hub` 的 `POST /v1/sessions` 里也记 `days`，属另一个契约面。
-2. B 表三个拆模块动作**已落地**（§B.3）；`pi-auto` 的 `units/bg/legacy.ts` 抽离仍未做（纯整理，不急）。
+2. B 表三个拆模块动作**已落地**（§B.3）。`pi-auto` 的 `units/bg/legacy.ts` 抽离**因 v1 退休而取消**（没有 legacy 段可抽了，见 §C6）。
 3. 注入正文没有留「详细版」开关：冗余本来就不该存在，需要时改注入文案 + 同步预算数字即可。
