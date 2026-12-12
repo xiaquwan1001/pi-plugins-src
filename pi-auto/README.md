@@ -166,6 +166,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
+| `PI_AUTO_SLEEP_PROBE` | `off` | 轮内 `sleep` 探针（可选收紧，**默认关 = 完全旧的旧行为**）：`notify` = 同一会话提醒一次独立成句的 `sleep ≥60 s`；`block` = 再有 `auto_timer`/`auto_bg` 在等时直接拒掉这次白等（没有等待件则同 `notify`）。`echo sleep 300`、函数体里的、<60 s 的轮询不拦；关掉 = 不设或置 `off` |
 | `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认允许 idle 轻推（`0` = 默认关，用 `/auto on` 打开） |
 | `PI_AUTO_IDLE_NUDGE` / `_MAX` | `5m` / `3` | idle 轻推起点与当天次数上限（间隔 ×3 退避） |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `3` / `0` | 上游错误结束后的重推次数；`aborted`（人按 Esc）默认不推 |

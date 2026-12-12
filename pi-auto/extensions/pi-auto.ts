@@ -23,7 +23,7 @@ import { cancel } from "../src/kit/schedule.ts";
 import { pruneDeadSessionStates, readState, removeState } from "../src/kit/state.ts";
 import { createWaker } from "../src/kit/wake.ts";
 import { lastAssistantError } from "../src/policy/error-class.ts";
-import { sleepVerdict } from "../src/policy/wait-discipline.ts";
+import { sleepProbeMode, sleepVerdict } from "../src/policy/wait-discipline.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
 import { createBootBriefUnit } from "../src/units/boot/index.ts";
 import { createNightUnit } from "../src/units/night.ts";
@@ -104,7 +104,8 @@ export default function (pi: ExtensionAPI) {
 		if (event?.toolName !== "bash") return;
 		const command = (event.input as { command?: unknown } | undefined)?.command;
 		const waiting = { timers: timer.count(), jobs: bg.count() };
-		const verdict = sleepVerdict(command, waiting.timers + waiting.jobs > 0);
+		const mode = sleepProbeMode();
+		const verdict = sleepVerdict(command, waiting.timers + waiting.jobs > 0, mode);
 		if (!verdict) return;
 		if (verdict.block) {
 			audit({ kind: "wait-discipline", blocked: true, seconds: verdict.seconds, ...waiting, cwd: ctx.cwd });
