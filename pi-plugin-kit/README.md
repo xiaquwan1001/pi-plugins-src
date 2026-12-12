@@ -9,6 +9,26 @@ pi 插件共用的叶子工具：`agentDir` / `expandHome` / `readJson` / `write
 - **零状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
 - **失败不抛**：读/写/轮转/判活失败只返回 `undefined` / `false`；环境变量读不懂一律当没写。
 
+## 安装
+
+**本包不单独启用**：它没有 bin、没有 pi 安装面、没有扩展入口，只是给别的插件/CLI `import` 的库 ——
+装成你自己的包的依赖就能用：
+
+```bash
+npm i pi-plugin-kit
+```
+
+```js
+import { agentDir, rotateLogUnique } from "pi-plugin-kit";
+
+const dir = agentDir(); // PI_CODING_AGENT_DIR 或 ~/.pi/agent
+const file = `${dir}/state/my-plugin/audit.log`;
+rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单代的 rotateLog
+```
+
+所有函数都是纯的：`env` / `ctx` / `now` 都当参数传（不传才用 `process.env`），所以测试不用碰真环境；
+每个函数的具体契约在下面的段落里。
+
 ## 进程身份 / 托管口径（跨包唯一一份）
 
 这四件此前在消费包里各手抄一份且已漂移（名单不一致、`cwd`/`sessionId` 三种空值兜底、`deliverAs` 两个默认来源），
@@ -74,5 +94,30 @@ pi 插件共用的叶子工具：`agentDir` / `expandHome` / `readJson` / `write
   而留在自己包里；两处口径要一起改。
 - `expandHome(p, env?)`：`~` / `~/x` ⇒ `<home>/x`（`HOME` trim 后优先，否则 `os.homedir()`）。`~user/x`、
   非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。
+
+## 环境变量
+
+本包**自己没有开关**：下表这些变量都是宿主的（pi 本体、subagent 层、pi-hub），本包只在调用方没传 `env`
+时读 `process.env` 把它们翻译成布尔值/字符串，**从不修改、也从不要求它们存在**。在你自己机器上要做的
+通常就是「不设」；要验证时按「关掉 / 改法」一列临时设一下再删。
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `PI_CODING_AGENT_DIR` | 未设置（`agentDir()` 回落 `~/.pi/agent`） | 宿主定的 agent 目录；本包只读。想在自己进程里指别处就传 `agentDir({ …env })` 或设这个变量 |
+| `PI_MAILBOX_DELIVER` | 未设置（`deliverAsOf()` 默认 `steer`） | `steer` / `followUp`（写法归一）；非法值当没写，删掉即回默认 |
+| `PI_SUBAGENT_CHILD` | 未设置 | `"1"` 表示子进程；删掉即不再按子进程算 |
+| `PI_SUBAGENT_DEPTH` | 未设置 | `>=1` 即子进程；删掉 |
+| `PI_SUBAGENT_PARENT_SESSION` | 未设置 | 非空即子进程（空白串也算非空）；删掉 |
+| `PI_FABRIC_DEPTH` | 未设置 | `>=1` 即子进程；删掉 |
+| `PI_FABRIC_AGENT_NAME` | 未设置 | 非空即子进程；删掉 |
+| `PI_ASYNC_NATIVE_RUNNER` | 未设置 | `"1"` 即子进程/async runner；删掉 |
+| `PI_HUB_BOOT` | 未设置 | 只认 `"1"`；删掉 = 不算 hub 拉起 |
+| `PI_AUTO_SESSION_ID` | 未设置 | 非空即算「被自动化拉起」（boot）；删掉 |
+| `PI_BOOT_SESSION_ID` | 未设置 | 非空 = `bootSession` 用这个名字；删掉 |
+| `PI_RUN_DIR` | 未设置 | 非空即算 boot；删掉 |
+| `PI_GUARD_DIR` | 未设置 | 非空即算 boot；删掉 |
+
+要“关掉”这一整类推断，正确做法是**传 `env`**（`inChildProcess({})`、`bootMarker({})`），
+而不是去改环境的 global 状态。
 
 发布口径：只做加法；删/改导出或改语义要 bump major。
