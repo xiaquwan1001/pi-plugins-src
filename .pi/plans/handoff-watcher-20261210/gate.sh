@@ -61,6 +61,17 @@ for lane in A B C; do
 done
 [ "$skip" -eq 0 ] && ok "A4 三条 lane 报告齐" || true
 
+# A5 工作区白名单闸门在（2026-12-12「默认关」）：脚本有允许层 + CLI + 默认值字面量
+if have "$WATCH"; then
+  grep -q "ALLOW_FILE" "$WATCH" || bad "A5 缺 ALLOW_FILE（工作区白名单）"
+  grep -q "defaultEnabled" "$WATCH" || bad "A5 allow.json 没有 defaultEnabled（默认关的载体）"
+  grep -q '"workspace-off"' "$WATCH" || bad "A5 缺 skip reason workspace-off"
+  for f in --enable --disable --list --default; do
+    grep -q -- "$f" "$WATCH" 2>/dev/null || bad "A5 handoff-watch 缺 $f"
+  done
+  ok "A5 白名单闸门/CLI 就位（$(grep -c 'workspace-off' "$WATCH") 处 workspace-off）"
+else na "A5 无 watcher"; fi
+
 echo
 echo "== S 命令面（真跑）"
 
@@ -180,8 +191,46 @@ if timeout -k 20 600 "$AGENT_DIR/bin/docs-health" --brief >/tmp/docs-health.log 
   grep -q "0 FAIL" /tmp/docs-health.log && ok "S5 docs-health 0 FAIL" || bad "S5 docs-health 有 FAIL"
 else bad "S5 docs-health 跑不起来"; fi
 
+
+# S6 默认关端到端（2026-12-12）：夹具状态目录 + 一个合法 marker，两个极性都必须按预期给出口。
+# 极性①：没有 allow.json ⇒ skip workspace-off（marker 保留）；极性②：PI_TAKEOVER_WORKSPACES 点名 ⇒ 计划 handoff。
+# 只用 --dry（零写、不联网、不需要真 hub）。
+if have "$WATCH"; then
+  FIX=$(mktemp -d /tmp/hgw-gate-XXXXXX)
+  mkdir -p "$FIX/state/auto/next" "$FIX/state/auto/takeover" "$FIX/ws"
+  python3 - "$FIX" <<'PYEOF'
+import json, pathlib, sys, time
+fix = pathlib.Path(sys.argv[1])
+now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+(pathlib.Path(fix) / "ws").mkdir(parents=True, exist_ok=True)
+rec = {"version": 1, "at": now, "pid": 999999, "procStart": "1", "sessionId": "sess-gate-s6",
+       "cwd": str(fix / "ws"), "next": "下一批：跑 S6", "todo": "", "human": ""}
+(fix / "state/auto/next/gate-s6.json").write_text(json.dumps(rec, ensure_ascii=False))
+PYEOF
+  off_plan=$(PI_CODING_AGENT_DIR="$FIX" PI_AUTO_AGENT_STATE="$FIX/state/auto" PI_TAKEOVER_ARMED=1 \
+             timeout -k 10 120 "$WATCH" --dry 2>/dev/null)
+  on_plan=$(PI_CODING_AGENT_DIR="$FIX" PI_AUTO_AGENT_STATE="$FIX/state/auto" PI_TAKEOVER_ARMED=1 \
+            PI_TAKEOVER_WORKSPACES="$FIX/ws" timeout -k 10 120 "$WATCH" --dry 2>/dev/null)
+  verdict=$(python3 - "$off_plan" "$on_plan" <<'PYEOF'
+import json, sys
+try:
+    off = json.loads(sys.argv[1])["plans"][0]
+    on = json.loads(sys.argv[2])["plans"][0]
+except Exception as err:
+    print(f"bad-json:{err}")
+    raise SystemExit(0)
+print(f"{off['reason']}|{on['action']}")
+PYEOF
+)
+  [ "$verdict" = "workspace-off|handoff" ] \
+    && ok "S6 默认关端到端（无白名单=workspace-off；点名后=handoff）" \
+    || bad "S6 默认关闸门判据不成立（读到 '$verdict'，期望 workspace-off|handoff）"
+  [ -f "$FIX/state/auto/next/gate-s6.json" ] \
+    && ok "S6b workspace-off 不删 marker（开回来还能兑）" || bad "S6b workspace-off 把 marker 删了"
+  rm -rf "$FIX"
+else na "S6 无 watcher 可测默认关"; fi
+
 echo
-echo "== 汇总：PASS=$pass FAIL=$fail SKIP=$skip"
-[ "$fail" -gt 0 ] && exit 1
+echo "== 汇总：PASS=$pass FAIL=$fail SKIP=$skip"[ "$fail" -gt 0 ] && exit 1
 [ "$skip" -gt 0 ] && exit 77
 exit 0

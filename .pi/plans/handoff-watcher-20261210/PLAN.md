@@ -115,3 +115,43 @@ claim 文件 `O_EXCL` 写入成功；同 cwd 30 min 冷却。任一不成立 ⇒
 - **`next` 字段名与形状**：`{next: "<一句话/指针>"}` vs `{next, todo, human}` 三段（对齐 `auto_switch handoff` 的参数）。
 - **hub 自身不稳**：`pi-hub.service` 881 次重启、真身是手起 pid。watcher 依赖 hub ⇒ 建议同批把 hub 的启动归属理顺
   （另立项，不在本批）。
+
+## 1.4 修订（2026-12-12，用户裁定）：kickoff **默认关**，只有点名开启的工作区才接手
+
+**口径变更**：此前是「全局武装（`PI_TAKEOVER_ARMED=1`）⇒ 任何 cwd 有 marker 就 kickoff」。用户要求
+改成**默认关**，只有**被用户点名开启的工作区**才会被接手。全局武装这层保留（进程能不能动），
+新增**工作区白名单**这层（这个目录该不该接手）。
+
+**白名单文件**（`$PI_AUTO_AGENT_STATE/takeover/allow.json`，缺省 `~/.pi/agent/state/auto/takeover/allow.json`，0600）：
+
+```json
+{ "version": 1, "defaultEnabled": false, "workspaces": [ {"path": "/abs/dir", "enabled": true} ] }
+```
+
+- **默认关**：文件不存在 / 读不了 / JSON 坏 / `version≠1` / `defaultEnabled` 非布尔 / 条目缺 `path` 或
+  `enabled` 非布尔 ⇒ 一律 `(defaultEnabled=false, {})` = 全关（**fail-closed**：坏文件不许变成全开）。
+- 判定 = `canon_path(cwd)` 在 `workspaces` 里（取该条的 `enabled`），否则用 `defaultEnabled`。
+  `canon_path` = `realpath`（与 hub 的 live-owner 判定同口径）；**精确匹配，不做前缀匹配**（子目录是另一个工作区）。
+- 闸门位置：`plan_for()` 里 `marker_problem()` 之后、`pid_alive()`/presence/hub 查询**之前**（不联网、不建 claim）。
+- skip reason = `workspace-off`，marker **不删**（24 h TTL 自然过期；开回来还能兑），
+  审计按「同一 marker 同一 reason 每小时最多一行」节流。
+- 差路：环境变量 `PI_TAKEOVER_WORKSPACES`（`os.pathsep` 分隔的绝对路径表）**优先于**文件，只给门禁/临时验证用，仍是默认关。
+
+**命令行（点名 = 写白名单，不需要手改 JSON）**：
+
+```
+handoff-watch --enable /abs/dir     # 点名开启（条目写入 enabled:true）
+handoff-watch --disable /abs/dir    # 关掉（条目保留 enabled:false）
+handoff-watch --default on|off      # 改默认值（缺省 off）
+handoff-watch --list                # 白名单 + 当前待接手 marker 队列（哪条会 kickoff / 哪条被工作区关掉）
+```
+
+**验收（`--selftest`，21 条）**：新增 8 条 —— 无 allow.json ⇒ `workspace-off` 且 marker 保留；
+`workspace-off` 真跑不建 claim/不发 HTTP；只开点名那个（另一个仍关）；三种坏文件 fail-closed；
+realpath 归一（`/x/../y` 同键）；`PI_TAKEOVER_WORKSPACES` 差路。
+**阴性控制实测**：把 `workspace_enabled()` 改成 `return True` 后再跑 ⇒ 4 条转红（17/21），说明这组判据不是只会 PASS。
+
+**同批改的文件**：`~/.pi/agent/bin/handoff-watch`（+ 白名单层/CLI/用例）、
+`~/.config/systemd/user/pi-handoff-watch.service`（注释写清两层闸门）、
+`~/.pi/agent/rules/session-loop.md`、`~/.pi/agent/skills/software-development/pi-autonomous-loop/SKILL.md`（默认关口径）、
+本目录 `gate.sh`（A5 静态 + S6 默认关端到端/阴性控制）。
