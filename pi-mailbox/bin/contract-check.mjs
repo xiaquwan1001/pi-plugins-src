@@ -998,7 +998,10 @@ function checkPresenceRequired() {
 		return;
 	}
 	const doc = read("pi-mailbox/contract.md") ?? "";
-	const start = doc.indexOf("## 1. `presence/");
+	// 2026-12-12 修：原判据把标题钉成字面量 `## 1. \`presence/`，contract.md 把路径锚成
+	// `<root>/presence/…`（docs 门 C 腿要求锚点）后整段解析不到 ⇒ C20 变成恒红。
+	// 改成结构性匹配：`## 1.` 段标题里出现 `presence/` 即可，段尾仍是下一个 `## `。
+	const start = /^## 1\.[^\n]*presence\//m.exec(doc)?.index ?? -1;
 	const end = start >= 0 ? doc.indexOf("\n## ", start + 1) : -1;
 	const section = start >= 0 ? doc.slice(start, end >= 0 ? end : undefined) : "";
 	const documented = [...section.matchAll(/^\|\s*`([^`]+)`\s*\|\s*✅/gm)].map((m) => m[1]);

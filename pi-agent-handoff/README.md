@@ -129,7 +129,7 @@ snippet described below (`switchPolicy` is dropped — upstream has no such key,
 | `PI_AUTO_HANDOFF` | 未设置 | `auto` = 无人值守（启用 session_start 的 pi-subagents 提示）；删键即当「有 TUI」 |
 | `PI_HUB` | 未设置 | `1` = hub 代管会话（改走 hub provider）；删键即本地 TUI 判定 |
 | `PI_HUB_BOOT` | 未设置 | `1` = 自动化拉起的 boot 会话（**只认字面量 `1`**）；删键即关。历史兼容名 `PI_AUTO_SESSION_ID` / `PI_BOOT_SESSION_ID` / `PI_RUN_DIR` / `PI_GUARD_DIR` 非空即真 |
-| `PI_HUB_URL` | 未设置 ⇒ `~/.config/pi-hub/listen.json` 的 host/port ⇒ `http://127.0.0.1:6768` | 写死 `http://host:port`；删键即走文件/回环默认 |
+| `PI_HUB_URL` | 未设置 ⇒ `~/.config/pi-hub/listen.json` 的 host/port ⇒ 回环 `http://127.0.0.1:<port>`（pi-hub 默认端口 6768，以 `listen.json` 为准） | 写死 `http://host:port`；删键即走文件/回环默认 |
 | `PI_HUB_TOKEN` | 未设置 ⇒ `<hub config dir>/token` | 会话窄令牌（hub spawn 时注入）；删键即读配置文件 |
 | `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | 指向别处的 hub 配置目录（`listen.json` / `token` 都从这儿读） |
 
