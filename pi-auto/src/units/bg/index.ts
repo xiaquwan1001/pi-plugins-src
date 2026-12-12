@@ -307,7 +307,7 @@ export function createBgUnit(
 		promptSnippet: "后台命令（pi-auto）：auto_bg({command:\"…\"}) 立即返回，命令结束时叫醒本会话",
 		promptGuidelines: [
 			"等一条长命令（真机批/全量测试/大编译，>5 min）⇒ `auto_bg({command:\"timeout -k 60 9600 bash tools/… \\| tee logs/…\"})`，然后本轮结束，**不要**守着 `sleep`。",
-			"命令里必须自带 `timeout -k`（硬规则 14）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
+			"命令里自带 `timeout -k`（给命令自己一条先 TERM 后 KILL 的硬上限）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
 			`超时保底：缺省 ${DEFAULT_BG_TIMEOUT_MS / 3_600_000} h（\`PI_AUTO_BG_TIMEOUT_MS\` 可改）；真会跑更久的批用 \`auto_bg({command:…, timeout:\"12h\"})\` 放大——保底到点会 SIGTERM/SIGKILL 进程组并按「超时结单」叫醒，不是无限等。`,
 			"会话被 kill / 进程退出 ⇒ 唤醒丢失（命令照样跑完）；那种场景下次开会话先 `auto_bg({action:\"list\"})` 收货。",
 		],

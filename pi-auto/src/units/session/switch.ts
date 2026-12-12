@@ -194,7 +194,7 @@ export function registerSwitch(rt: SessionRuntime): void {
 				const threshold = handoffThreshold();
 				const earlyExitHint =
 					action === "off" && !marker && pct !== null && pct < threshold - 10
-						? `\n  注意：上下文实测只 ${pct.toFixed(1)}%（交接线 ${threshold}%）：若只是「怕上下文超」而收尾，规则 23 要求到线才交接；还有非人工待办就继续做，或 off 带 next 留下接手意图。`
+						? `\n  注意：上下文实测只 ${pct.toFixed(1)}%（交接线 ${threshold}%）：若只是「怕上下文超」而收尾，到线才需要交接（没到线就继续做）；还有非人工待办就继续做，或 off 带 next 留下接手意图。`
 						: "";
 				return {
 					content: [
