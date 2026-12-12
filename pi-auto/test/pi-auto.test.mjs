@@ -136,7 +136,7 @@ test("waker：单条原样投递；多条合并成「汇总 N 条」；任一条
 	assert.ok(await waitFor(() => sent.length === 1));
 	assert.equal(sent.length, 1, "同一窗口只注入一次");
 	assert.match(sent[0].text, /^【pi:batch】/);
-	assert.match(sent[0].text, /共 2 条/);
+	assert.match(sent[0].text, /同批 2 条/);
 	assert.match(sent[0].opts.deliverAs, /followUp/);
 	w.dispose();
 });

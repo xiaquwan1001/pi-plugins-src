@@ -283,7 +283,7 @@ test("同批 3 条 pi-auto 消息合成一条（只起一轮），原文按序�
 	assert.ok(plan.merged);
 	assert.equal(plan.merged.files.length, 3);
 	assert.match(plan.merged.text, /^【pi:batch】/);
-	assert.match(plan.merged.text, /共 3 条/);
+	assert.match(plan.merged.text, /同批 3 条/);
 	assert.match(plan.merged.text, /1\) 到点事项 1[\s\S]*2\) 到点事项 2[\s\S]*3\) 到点事项 3/);
 });
 

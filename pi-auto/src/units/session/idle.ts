@@ -48,12 +48,11 @@ export function idleNudgeDelay(attempt: number, baseMs: number, max: number): nu
 	return baseMs * IDLE_NUDGE_BACKOFF ** attempt;
 }
 
+// 注入正文口径（pi-auto 全体一致）：**标签 + 事实 + 一个下一步**，≤2 行。
+// 常驻规矩（不轮内 sleep / 不问不确认 / 收工 off / 交接线）在 AGENTS.md 与技能里，注入里不重复 ——
+// 每一条唤醒都把这些抄一遍，等于每轮白烧几百字符的上下文。
 export function idleNudgeText(attempt: number, max: number, waitedMin: number): string {
-	return (
-		`${notifyTag("auto", "idle")} idle 轻推 ${attempt}/${max}：本会话已经 idle ${waitedMin} 分钟，开关仍开。` +
-		"还有自己能推进的活就接着做（不问、不等确认）；要等批次/CI 用 `auto_timer` / `auto_bg`，不要轮内 `sleep`；" +
-		'确实做完或只剩人工/审批/环境门就 `auto_switch({action:"off", note:"…"})` 收工。'
-	);
+	return `${notifyTag("auto", "idle")} idle 轻推 ${attempt}/${max}（idle ${waitedMin} 分钟）：接着推进，或 \`auto_switch({action:"off"})\` 收工。`;
 }
 
 /** aborted 是否也轻推：默认**不推**（aborted 恒由某方主动 abort 触发，最常见就是人按 Esc）。 */
@@ -77,16 +76,15 @@ export function errorNudgeText(
 	errorText?: string,
 ): string {
 	if (kind === "gateway") {
-		const tail = errorText ? `（${errorText.slice(0, 200)}）` : "";
+		const tail = errorText ? `，${errorText.slice(0, 120)}` : "";
 		return (
-			`${notifyTag("auto", "nudge")} 轻推·网关断流（第 ${attempt} 次）：上一轮因连接/网关错误结束${tail}。` +
-			"这类失败发生在服务端返回途中，**工具调用尚未执行** ⇒ 直接重发上一步（同一命令/同一次编辑）就是幂等的，不要重新规划、不要改方案。" +
-			"若连续两次仍断，先确认模型网关是否整池不可用，再决定等还是收工（`auto_switch({action:\"off\"})`）。"
+			`${notifyTag("auto", "nudge")} 轻推·网关断流（第 ${attempt} 次${tail}）：工具调用没执行 ⇒ 直接重发上一步（幂等），别重新规划。` +
+			"连续两次仍断就先查网关整池。"
 		);
 	}
 	return (
 		`${notifyTag("auto", "nudge")} 轻推：上一轮${reason === "aborted" ? "被中断" : "因上游/工具错误结束"}（第 ${attempt} 次）。` +
-		"开关仍开：先看现状（git status / 日志 / 子代理），再继续推进；确实收工才 `auto_switch({action:\"off\"})`。"
+		"先看现状再继续，或 `auto_switch({action:\"off\"})` 收工。"
 	);
 }
 

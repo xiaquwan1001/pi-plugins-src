@@ -54,12 +54,11 @@ export function handoffStage(percent: number | null, threshold: number, reminded
 export function handoffNudgeText(percent: number, threshold: number, stage: number): string {
 	const head =
 		stage >= 2
-			? `${notifyTag("auto", "handoff-escalate")} 交接线·升级：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%，上一轮提醒过交接但还没交接。`
+			? `${notifyTag("auto", "handoff-escalate")} 交接线·升级：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%（上次已提醒过，仍未交接）。`
 			: `${notifyTag("auto", "handoff")} 交接线：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%。`;
 	return (
-		`${head}本会话不要再开新活：写自包含 brief（背景与已定决策、绝对路径、待办、验收判据）后调 ` +
-		'`session_handoff({brief, goal})`；确实全部收口、只剩人工门才 `auto_switch({action:"off"})`。' +
-		"\n  这条提醒由 pi-auto 按实测上下文自动注入：没收到就说明没到线，不要凭自估提前收尾（自估百分比不作数，读数只看 context_usage）。"
+		`${head}别再开新活：写 brief 后调 \`session_handoff({brief, goal})\`；只剩人工门才 \`auto_switch({action:"off"})\`。` +
+		"（读数以 context_usage 为准，自估不作数。）"
 	);
 }
 
@@ -70,8 +69,7 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 export function handoffUnavailableText(capability: { mode?: string; reason?: string; message?: string }): string {
 	const reason = capability.reason ?? "unknown";
 	return (
-		`${notifyTag("auto", "handoff-unavailable")} 交接实现报「不可用」（reason=${reason}，mode=${capability.mode ?? "unknown"}），本会话交棒发不出去。\n` +
-		`  收口：有 session_handoff 就用它交；确实交不出去就写一份自包含 brief 存进项目，然后 auto_switch({action:"off", note:"交棒通道不可用：${reason}"})。`
+		`${notifyTag("auto", "handoff-unavailable")} 交接不可用（reason=${reason}，mode=${capability.mode ?? "unknown"}），交棒发不出去：再试一次 session_handoff；不行就写 brief 存项目 + auto_switch({action:"off"})。`
 	);
 }
 

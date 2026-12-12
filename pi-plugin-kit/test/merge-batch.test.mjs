@@ -9,7 +9,7 @@ import test from "node:test";
 import { mergeBatch } from "../index.mjs";
 
 /** 合并抬头（kit 层来源标签 `【pi:batch】` + 人话里一遍条数）。 */
-const header = (n) => `【pi:batch】同一批到达（共 ${n} 条，多半是同一轮里排的几个到点唤起），按顺序处理：`;
+const header = (n) => `【pi:batch】同批 ${n} 条（同一轮到点的几条），按序处理：`;
 
 /** 信箱口径的取字段（与 `planDelivery()` 喂给 `mergeBatch()` 的一致）。 */
 const mailboxOpts = {
@@ -253,4 +253,15 @@ test("纯函数：不改入参、不读 env、同一输入两次同结论", () =
 	} finally {
 		delete process.env.PI_MAILBOX_DELIVER;
 	}
+});
+
+test("合并抬头预算：≤45 字符（注入固定开销，别再写成一句解释）", () => {
+	const merged = mergeBatch(
+		[item("100-a.json", { text: "A", from: "pi-auto" }), item("200-b.json", { text: "B", from: "pi-auto" })],
+		mailboxOpts,
+	).merged;
+	assert.ok(merged, "两条同来源必须合并");
+	const head = merged.text.split("\n")[0];
+	assert.ok(head.length <= 45, `抬头现 ${head.length} 字符：${head}`);
+	assert.match(head, /^【pi:batch】同批 2 条/);
 });

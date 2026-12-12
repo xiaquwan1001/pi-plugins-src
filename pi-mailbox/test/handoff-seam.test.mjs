@@ -182,7 +182,7 @@ test("seam：auto_switch handoff → settle → /handoff-new 被另一扩展消�
 		const kickoff = host.calls.replacementMessages[0];
 		assert.match(kickoff, /SEAM-DONE-标记/, "新会话首条消息必须带 brief 的「已完成」内容");
 		assert.match(kickoff, /SEAM-TODO-标记/, "新会话首条消息必须带 brief 的待办指针");
-		assert.match(kickoff, /Disk-backed timers/i, "kickoff 要带 LOOP_HINT 口径（盘上计时器存活）");
+		assert.match(kickoff, /后台计时器\/后台命令随本进程存活/, "kickoff 要带 LOOP_HINT 口径（盘上计时器存活）");
 
 		await host.emit("session_shutdown", { reason: "quit" });
 	} finally {

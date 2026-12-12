@@ -208,9 +208,9 @@ export function createBgUnit(
 						wake({
 							text:
 								`${notifyTag("auto", "bg-timeout")} 后台命令超时：${job.command}\n` +
-								`  超过 ${Math.round(timeoutMs / 60_000)} 分钟仍未结束（pid=${job.pid}，已发 SIGTERM，10s 后仍在则 SIGKILL）。日志：${job.log}\n` +
+								`  超 ${Math.round(timeoutMs / 60_000)} 分钟未结束（pid=${job.pid}，已 SIGTERM，10s 后仍在则 SIGKILL）；日志：${job.log}\n` +
 								(tail ? `  日志尾：\n${tail}\n` : "") +
-								"按「超时结单」处理：看日志判断是卡住还是本来就慢；下次给命令自带 `timeout -k`，或用 `auto_bg({timeout:\"12h\"})` 放大本条的保底。开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
+								"按超时结单：看日志判卡住还是本来就慢；下次自带 `timeout -k`，或用 `auto_bg({timeout:\"12h\"})` 放大。",
 							cwd: job.cwd,
 							kind: "bg",
 						});
@@ -232,9 +232,9 @@ export function createBgUnit(
 					wake({
 						text:
 							`${notifyTag("auto", "bg-lost")} 后台命令消失：${job.command}\n` +
-							`  没有落 rc（pid=${job.pid} 已不在），命令可能被 kill 或随宿主退出。日志：${job.log}\n` +
+							`  没落 rc（pid=${job.pid} 已不在，可能被 kill 或随宿主退出）；日志：${job.log}\n` +
 							(tail ? `  日志尾：\n${tail}\n` : "") +
-							"按「命令已消失」结单：看日志决定重跑还是继续。开关仍开就接着推进；做完才 `auto_switch({action:\"off\"})`。",
+							"看日志决定重跑还是继续，或 `auto_switch({action:\"off\"})` 结单。",
 						cwd: job.cwd,
 						kind: "bg",
 					});
@@ -259,7 +259,7 @@ export function createBgUnit(
 						`${notifyTag("auto", "bg-done")} 后台命令结束：${job.command}\n` +
 						`  rc=${rc}  日志：${job.log}\n` +
 						(tail ? `  日志尾：\n${tail}\n` : "") +
-						"开关仍开就接着收这单（读数/收口/提交）；做完才 `auto_switch({action:\"off\"})`。",
+						"接着收这单（读数/收口/提交），或 `auto_switch({action:\"off\"})`。",
 					cwd: job.cwd,
 					kind: "bg",
 				});
@@ -479,7 +479,7 @@ export function createBgUnit(
 				wake({
 					text:
 						`${notifyTag("auto", "bg-lost")} 后台命令消失：上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
-						"看目录里的 out.log 决定重跑还是丢弃；开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
+						"看目录里的 out.log 决定重跑还是丢弃。",
 					cwd: lost[0]?.cwd,
 					kind: "bg",
 					dedupeKey: "bg-lost-prune",
@@ -492,7 +492,7 @@ export function createBgUnit(
 					wake({
 						text:
 							`${notifyTag("auto", "bg")} 后台命令收货：本会话不在时已经结束的 ${received.length} 条命令：\n${lines}\n` +
-							"看 rc/日志决定是否重跑；开关仍开就接着推进，做完才 `auto_switch({action:\"off\"})`。",
+							"看 rc/日志决定是否重跑。",
 						cwd: received[0]?.cwd,
 						kind: "bg",
 						dedupeKey: "bg-receive",

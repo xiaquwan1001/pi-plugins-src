@@ -455,7 +455,7 @@ export function deliverAsOf(message, env = process.env) {
  * @returns {string}
  */
 function mergeBatchHeader(count) {
-	return `【pi:batch】同一批到达（共 ${count} 条，多半是同一轮里排的几个到点唤起），按顺序处理：`;
+	return `【pi:batch】同批 ${count} 条（同一轮到点的几条），按序处理：`;
 }
 
 /**

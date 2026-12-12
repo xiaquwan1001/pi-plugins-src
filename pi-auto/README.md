@@ -151,13 +151,38 @@ provider（hub 的交接服务）才算有通道；没有 provider 时如实报�
 
 lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装交棒成功。
 
+## 注入正文口径（2026-12-12）
+
+所有唤醒/提醒**只写「标签 + 事实 + 一个下一步」，≤2 行**：`【pi:auto:<kind>】` 让模型机械分清「这不是人敲的」，
+事实带读数（到点时刻 / 上下文百分比 / rc / pid），下一步只给**这一条**该做的事。
+
+常驻规矩（不轮内 `sleep`、不问不等确认、收工 `off`、交接线 35–40%、brief 怎么写）**不写进注入**：
+它们在 `AGENTS.md` 与技能里已经常驻，每条唤醒再抄一遍等于每轮多烧 100–300 字符。
+改文案前先问「这句话是不是已经在 AGENTS.md 里」，是就别写。
+
+| 注入 | 精简前 | 精简后 |
+|---|---|---|
+| idle 轻推 | 180 | 78 |
+| 网关断流轻推 | 188 | 84 |
+| 普通错误轻推 | 115 | 83 |
+| `on` 立刻唤醒 | 71 | 61 |
+| 夜间提醒 | 140 | 109 |
+| 交接提醒 / 升级 | 237 / 263 | 154 / 179 |
+| 交接不可用 | 171 | 126 |
+| 开机简报抬头+收尾 | 165 | 108 |
+| 合并抬头（kit） | 55 | 42 |
+
+（夹具固定为「ECONNRESET / 40 / 35% / 一个词的 INBOX」，动态位 —— 错误原文、note、日志路径 —— 会浮动。
+机器判据是 `test/inject-budget.test.mjs`，不再靠这张表；交接 kickoff 的固定尾巴在 `pi-agent-handoff`，
+从 ~500 降到 97，判据是那边的 `test/kickoff-budget.test.mjs`。）
+
 ## 叫醒语义（2.0 变更）
 
 | | 1.x | 2.0 |
 |---|---|---|
 | 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendUserMessage` 直投（`steer`；`handoff` 用 `followUp`） |
 | 延迟 | ≤4s | 合并窗口 50ms（`PI_AUTO_WAKE_MS` 可调，0 = 每 tick 立即） |
-| 合并 | pi-mailbox 同批合并 | waker 合并：`【pi-auto 汇总 N 条】`；`dedupeKey` 相同只留最新 |
+| 合并 | pi-mailbox 同批合并 | waker 合并：`【pi:batch】同批 N 条（按序处理）`；`dedupeKey` 相同只留最新 |
 | 过期 | `expiresAt`（20min / 1h） | 不需要（进程内排队最长 50ms） |
 | `off` 清场 | 删收件箱里 pi-auto 件 | 撤本会话的待响计时器 + 清空 waker 队列（同 cwd）；`origin:"shared"` 保留 |
 | 缺 pi-mailbox | 所有唤醒静默丢失 | 无影响 |

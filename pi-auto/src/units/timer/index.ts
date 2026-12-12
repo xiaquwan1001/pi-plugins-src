@@ -64,8 +64,7 @@ function timerText(entry: StoredTimerEntry): string {
 	const lateMin = Math.max(0, Math.round((Date.now() - entry.dueAt) / 60_000));
 	return (
 		`${notifyTag("auto", "timer")} 计时器到点（${at}）${lateMin >= 2 ? `，迟到 ${lateMin} 分钟` : ""}：${entry.note}\n` +
-		"先核实状态：这单若已完成，只回一句确认 + `auto_timer cancel all` + `auto_switch off`，别重做一遍。" +
-		"开关仍开且活没完就接着推进；等的东西还没好就再 `auto_timer` 排下一次（默认会替换掉本 cwd 的旧计时器）。"
+		"先核实：已完成就 `auto_timer cancel all` + `auto_switch off`，别重做；没完就接着推进（等还没好就再 auto_timer）。"
 	);
 }
 

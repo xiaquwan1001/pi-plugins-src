@@ -28,15 +28,13 @@ export function assertBriefLength(brief: string, config: { minBriefChars: number
 export const MAX_BRIEF_BYTES = 32 * 1024;
 
 /**
- * 交接开场消息的尾巴：告诉新会话它是被交接出来的，说明哪些东西跟着换了会话、哪些还在。
- * 这段是 `pi-auto` 的 `auto_switch` 与后台命令跨会话存活口径的**唯一**说明点，别删。
+ * 交接开场消息的尾巴：只说**这个新会话会遇到的事实**（哪些东西跟着换了会话、哪些还在）。
+ * 常驻规矩（brief 怎么写、收工口径）在 AGENTS.md/技能里，注入正文只留标签+事实+下一步，
+ * 不在这里重复抄一遍 —— 每一条交接开场都背 500 字符的英文说明是白烧上下文。
  */
 const LOOP_HINT =
-	"\n\n---\n(This session was created by a handoff from the previous session; the brief above is the task. " +
-	"If you need more autonomous rounds, keep the auto switch on yourself (`auto_switch`). Disk-backed timers " +
-	"and background commands (pi-auto `auto_timer` / `auto_bg`) live in the process under the same pid, so they " +
-	"survive the swap and can still wake you; foreground commands and subagent bindings ended with the previous " +
-	"session.)";
+	"\n\n---\n(handoff：上面的 brief 就是任务。后台计时器/后台命令随本进程存活，换会话仍能叫醒你；" +
+	"前台命令与子代理绑定已随上一会话结束。)";
 
 /**
  * 新会话的第一条消息：来源标签 + `# goal` 标题（有 goal 时）+ brief + 交接说明。

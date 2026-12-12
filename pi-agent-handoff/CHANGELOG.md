@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布 — kickoff 尾巴精简
+
+- `buildKickoff()` 的固定尾巴从 500 字符英文说明压到 ~75 字符中文：只讲**这个新会话新遇到的事实**
+  （后台计时器/后台命令随本进程存活、前台命令与子代理绑定已结束），brief 怎么写/收工口径归 `AGENTS.md`。
+- 新增判据 `test/kickoff-budget.test.mjs`（2 条）：固定开销 ≤110 字符 + 阴性对照（旧英文尾巴必超预算）。
+- 用例 124 → 126。
+
 ## 0.10.3 — 2026-12-12
 
 - **settle 派发权改为显式仲裁**：`agent_settled` 里派 `/handoff-new` 之前调 `pi-plugin-kit.claimSettleDispatch(event, "handoff")`。

@@ -30,8 +30,7 @@ function statusLine(now: AutoState, pending: { timers: number; jobs: number; nex
  * `on` 在**空闲**会话里立刻接上一轮时的文案（这就是 agent 收到的那条消息）。
  * `auto_switch` 工具与 `/auto on` 命令共用这一条路径，否则两条入口的「醒没醒」会不一致。
  */
-export const IDLE_RESUME_TEXT =
-	`${notifyTag("auto", "resume")} 开关已开（agent 自唤）：接着上一条线索继续；只做编排 + 复核，收工 auto_switch off。`;
+export const IDLE_RESUME_TEXT = `${notifyTag("auto", "resume")} 开关已开（agent 自唤）：接着上一条线索继续；收工 auto_switch off。`;
 
 /**
  * `on` 的两支语义：

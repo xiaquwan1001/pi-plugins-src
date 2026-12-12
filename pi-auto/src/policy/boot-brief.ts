@@ -78,7 +78,7 @@ export function assembleBootBrief({ inbox, pointers }: BootBriefInput): string |
 	const usable = pointers.filter((p) => (p.text ?? "").trim().length > 0);
 	if (!inboxText && usable.length === 0) return null;
 
-	const parts = [`${notifyTag("auto", "boot")} 开机简报：开机拉起的会话，先按下面的内容继续，不需要再问「做什么」。`];
+	const parts = [`${notifyTag("auto", "boot")} 开机简报：直接按下面的内容继续（不用再问「做什么」）。`];
 	if (inboxText) {
 		parts.push(`\n[一次性指令] .pi/boot/INBOX.md（读完已被认领，不会重发）\n${inboxText}`);
 	}
@@ -86,8 +86,6 @@ export function assembleBootBrief({ inbox, pointers }: BootBriefInput): string |
 		const sections = usable.map((p) => `--- ${p.path}（前 ${p.lines} 行）---\n${(p.text ?? "").trim()}`);
 		parts.push(`\n[工作面指针] 只读，按项目自己的时间权重规则判断新旧\n${sections.join("\n\n")}`);
 	}
-	parts.push(
-		"\n收口：指针只是入口，工作面以项目文档为准；要无人值守续轮就 auto_switch on，做完/只剩人工项就 auto_switch off。",
-	);
+	parts.push("\n收口：指针只是入口，工作面以项目文档为准。");
 	return parts.join("\n");
 }

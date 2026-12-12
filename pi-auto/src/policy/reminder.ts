@@ -128,9 +128,7 @@ export function nextNightAt(now: Date, minutes: number): Date {
 /** 夜间提醒正文（纯函数，便于离线自测）。 */
 export function nightText(now = new Date()): string {
 	return (
-		`${notifyTag("auto", "nightly")} 夜间提醒 ${formatLocal(now)}：到收盘时间了。` +
-		"有进展就先落盘（提交/写 TODO 指针），只剩人工门就 `auto_switch({action:\"off\", note:\"夜间收盘\"})`；" +
-		"还有可自主推进的活就继续，别为了提醒硬停。"
+		`${notifyTag("auto", "nightly")} 夜间提醒 ${formatLocal(now)}：有进展先落盘；还有能自主推进的就继续，只剩人工门就 \`auto_switch({action:"off", note:"夜间收盘"})\`。`
 	);
 }
 

@@ -134,9 +134,9 @@ test("早收工提示：裸 off 且上下文远低于交接线时说一句；到
 	}
 });
 
-test("交接提醒文案显式说明「自动注入、别自估」（机器读口径）", async () => {
+test("交接提醒文案显式钉住「读数看 context_usage、自估不作数」（机器读口径）", async () => {
 	const { handoffNudgeText } = await import("../src/policy/handoff-policy.ts");
 	const text = handoffNudgeText(40, 35, 1);
-	assert.match(text, /自动注入/);
-	assert.match(text, /自估百分比不作数/);
+	assert.match(text, /context_usage/);
+	assert.match(text, /自估不作数/);
 });

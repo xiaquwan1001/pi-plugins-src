@@ -127,7 +127,7 @@ test("records the brief, ends the run, and dispatches the command once settled",
 		const kickoff = host.calls.sendUserMessage[0].text;
 		assert.ok(kickoff.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "kickoff 带来源标签 + goal 标题");
 		assert.ok(kickoff.includes(BRIEF));
-		assert.match(kickoff, /handoff from the previous session/);
+		assert.match(kickoff, /上面的 brief 就是任务/);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
