@@ -58,7 +58,8 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 			: `${notifyTag("auto", "handoff")} 交接线：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%。`;
 	return (
 		`${head}本会话不要再开新活：写自包含 brief（背景与已定决策、绝对路径、待办、验收判据）后调 ` +
-		'`session_handoff({brief, goal})`；确实全部收口、只剩人工门才 `auto_switch({action:"off"})`。'
+		'`session_handoff({brief, goal})`；确实全部收口、只剩人工门才 `auto_switch({action:"off"})`。' +
+		"\n  这条提醒由 pi-auto 按实测上下文自动注入：没收到就说明没到线，不要凭自估提前收尾（自估百分比不作数，读数只看 context_usage）。"
 	);
 }
 

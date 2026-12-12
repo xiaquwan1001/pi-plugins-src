@@ -9,7 +9,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, nextMarkerPath, statePath } from "../../kit/paths.ts";
 import { notifyTag } from "pi-plugin-kit";
-import { handoffUnavailableText } from "../../policy/handoff-policy.ts";
+import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "../../kit/state.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { clearNextMarker, writeNextMarker } from "./marker.ts";
@@ -188,6 +188,14 @@ export function registerSwitch(rt: SessionRuntime): void {
 						: null;
 				// off 分支短路（off 绝不唤醒）；on 且空闲才真的叫醒
 				const resumed = now.keepAlive && wakeIdleNow(rt, ctx);
+				// 早收工提示（2026-12-12 观察）：会话在上下文 ~10% 就写「收尾」，理由是「怕超」——
+				// 但交接提醒本来就是插件按实测自动注入的，没收到就是没到线。只在「裸 off + 远不到线」时说一句。
+				const pct = rt.contextPercent(ctx);
+				const threshold = handoffThreshold();
+				const earlyExitHint =
+					action === "off" && !marker && pct !== null && pct < threshold - 10
+						? `\n  注意：上下文实测只 ${pct.toFixed(1)}%（交接线 ${threshold}%）：若只是「怕上下文超」而收尾，规则 23 要求到线才交接；还有非人工待办就继续做，或 off 带 next 留下接手意图。`
+						: "";
 				return {
 					content: [
 						{
@@ -210,7 +218,8 @@ export function registerSwitch(rt: SessionRuntime): void {
 											: "") +
 										(cleared?.keptShared
 											? `\n  保留 ${cleared.keptShared} 条显式共享等待件（/timer 或 shared 计时器/后台命令）：本会话已收工，它们只会在本 pid 的下一个会话里叫醒（要一起撤就 /timer cancel 或 auto_timer cancel）。`
-											: "")),
+											: "")) +
+								earlyExitHint,
 						},
 					],
 					details: { state: now, cleared, resumed, marker },

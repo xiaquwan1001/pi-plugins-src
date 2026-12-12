@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 3.3.0 — 2026-12-12
+
+### 等待纪律探针 + 早收工提示（两条「AI 不知道插件已经在管」的实测偏差）
+
+- **轮内 `sleep` 探针**：`tool_call` 拦 `bash` 命令里独立成句的 `sleep ≥60 s`（`src/policy/wait-discipline.ts`）。
+  本会话**已经有** `auto_timer`/`auto_bg` 在等 ⇒ 直接拒掉这次调用（那条等待件会在结束时叫醒，睡着不会更快）；
+  没有等待件 ⇒ 只 `ui.notify` 提醒一次（同会话不重复刷），脚本内部的短轮询（<60 s）一律放行。
+  背景：2026-12-12 netease-mini-player 会话已用 `auto_bg` 起长命令仍排 `sleep 240; tail …`（白占 2 m 43 s）；
+  2026-12-05 limbus 那轮 113 min 里 110 min 是 `bash sleep 1500`。审计 `wait-discipline`。
+- **早收工提示**：`auto_switch off`（裸 off、无 next marker）且实测上下文 `< 交接线 − 10%` 时，工具结果追加一句
+  「若只是怕上下文超而收尾，规则 23 是到线才交接」。背景：会话在 ~10% 就自估「怕超」写收尾，
+  而交接提醒本来就是插件按 `context_usage` 实测自动注入的。
+- **交接提醒文案**：`handoffNudgeText` 显式写明「这条提醒由插件按实测上下文自动注入，没收到就是没到线，
+  不要凭自估提前收尾（自估百分比不作数，读数只看 context_usage）」。
+- 用例 146（新增 6 条：判据/只提醒一次/有等待件必拦/不误伤/早收工三态/文案口径）。
+  阴性对照 2 条：去掉「有等待件就拦」⇒「已有等待件…必须拒」变红；正则不再要求独立成句 ⇒「判据…」变红。
+
 ## 3.2.2 — 2026-12-11
 
 - **Fixed：`auto_bg` 的 `timeout` 短时长会少 1 ms**。`parseAfter(timeoutRaw).getTime() - Date.now()` 读了两次
