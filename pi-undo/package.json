@@ -1,6 +1,6 @@
 {
   "name": "pi-undo-stack",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Stack-style undo for the Pi coding agent: /undo steps back one user turn per press (file side-effects untouched, /tree can recover undone branches)",
   "keywords": [
     "pi-package",

@@ -1,6 +1,6 @@
 {
   "name": "pi-context-readout",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Real context-usage readings for the Pi coding agent: a context_usage tool, a /context command, and a footer threshold marker — measurement only, no injected notices.",
   "keywords": [
     "pi-package",

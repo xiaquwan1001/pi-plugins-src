@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.5.7 — 2026-12-12
+
+- 纯重发（判据与状态机无变化）：依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；`src/proc.mjs` 的判活改走 kit
+  `pidAlive`/`procStart`（输出与退化口径逐条不变），README 的版本号与平台前提表 / env 表随之进包。
+
 ## 0.5.6 — 2026-12-11
 
 - `src/core-loader.mjs` 的 agent 目录判据改走 `pi-plugin-kit` 的 `agentDir()`（原来手抄 env 且**不 trim**）：

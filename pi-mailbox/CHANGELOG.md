@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.2 — 2026-12-12
 
-- **Fixed：名册写侧的 `boot` / `bootSession` 判据回到单源**：`pi-mailbox/index.ts` 不再手抄四个 env 名，改调
+- 依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；`contract.md` 的路径锚改成 `<root>/…`（§0 定义默认值），
+  `bin/contract-check.mjs` 的 C20 改成结构性匹配，README 补 env 表与状态根说明。
+- 名册写侧的 `boot` / `bootSession` 判据回到单源：`pi-mailbox/index.ts` 不再手抄四个 env 名，改调
   `pi-plugin-kit.bootMarker(process.env)`。两个可见变化：`PI_AUTO_SESSION_ID` 现在也算自动化托管（此前漏认
   这一个，于是 pi-auto 拉起的会话会被人当普通会话广播打扰）；`PI_BOOT_SESSION_ID` 去空白后为空（`""` / `"  "`）
   当没写（此前写成 `boot:false` + `bootSession:""` / 带空白的 id 这种自相矛盾名册）。用例 119 → 124

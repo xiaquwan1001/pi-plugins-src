@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.5 — 2026-12-12
+
+- 依赖 pin：`pi-plugin-kit` 0.5.0 → 0.6.0、`mcp-stdio-server` 0.2.2 → 0.2.3。
+- `src/slug.ts` 改成 gateway 自有语义（删掉「与 pi-auto 同一份算法」的旧注释与动态对拍用例 —— pi-auto 2.0
+  已无 `slugFor`，那条对拍长期恒 skip）；`src/state-file.ts` 的原子写委托 kit `writeJsonAtomic`。
+- 文档：入站标签口径对齐、`now`/`urgent` 语义修正、SKILL 补前置、版本号与已发布包对齐。
+
 ## 未发布（文档）
 
 - README 去本机化：`mcp.json` 片段的 `PI_WECHAT_STATE` 示例改成 `~/.pi/wechat`；「首次落地 / 切流」

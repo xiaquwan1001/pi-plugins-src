@@ -1,27 +1,27 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-12 15:36（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-12 17:17（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 763 | 2026-12-12 |
-| pi-wechat-gateway | 141 | 2026-12-12 |
+| pi-agent-handoff | 769 | 2026-12-12 |
+| pi-wechat-gateway | 143 | 2026-12-12 |
 | pi-context-readout | 65 | 2026-12-12 |
-| pi-file-write-guard | 115 | 2026-12-12 |
-| pi-web-search-local | 154 | 2026-12-12 |
+| pi-file-write-guard | 117 | 2026-12-12 |
+| pi-web-search-local | 157 | 2026-12-12 |
 | pi-mailbox | 228 | 2026-12-12 |
-| pi-session-integrity | 85 | 2026-12-12 |
-| pi-auto | 326 | 2026-12-12 |
+| pi-session-integrity | 86 | 2026-12-12 |
+| pi-auto | 327 | 2026-12-12 |
 | pi-reload-queue | 38 | 2026-12-12 |
 | pi-plugin-kit | 53 | 2026-12-12 |
-| mcp-stdio-server | 17 | 2026-12-12 |
+| mcp-stdio-server | 18 | 2026-12-12 |
 | pi-undo-stack | 33 | 2026-12-12 |
 | pi-hub-status | 12 | 2026-12-12 |
 
-## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句（kickoff 带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 123（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过）
+## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句（kickoff 带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 124（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -125,7 +125,7 @@
 | 2026-12-05 01:28 | 137 | 修复一个bug：pi-auto-y700-elden | `2026-12-05T01-28-59-641Z_01a243d1-99f8-7603-b61b-b5ae3592027e.jsonl` |
 | 2026-12-05 12:53 | 128 | Task: 你是 lane L2（pi-auto-state）的 lane lead。工作目录 /home/xuqianhui/pi-plu | `session.jsonl` ⤬未收藏 |
 
-## pi-reload-queue — 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime；空闲立即 ctx.reload()，忙时只登记一次并在 agent_settled 后派发命令兑现（去重 + 底栏 reload queued）。内置 /reload 在 busy 时只 warn 且命令文本已被吃掉，扩展抢不到同名命令；用例 19
+## pi-reload-queue — 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime；空闲立即 ctx.reload()，忙时只登记一次并在 agent_settled 后派发命令兑现（去重 + 底栏 reload queued）。内置 /reload 在 busy 时只 warn 且命令文本已被吃掉，扩展抢不到同名命令；用例 20
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -138,7 +138,7 @@
 |  | 12 | (无标题) | `3550b63c-8ce8-4ea6-ac48-949ed08382e9_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-09 03:07 | 9 | Task: 你是 pi-plugins 仓（/home/xuqianhui/pi-plugins）P2 收口批的 lane w3。先通读 / | `session.jsonl` ⤬未收藏 |
 
-## pi-plugin-kit — 零宿主依赖、零状态的叶子工具包：agentDir/expandHome/readJson/writeJsonAtomic/rotateLog/rotateLogUnique/procStart/pidAlive/shellQuote/once/localDate/inChildProcess/bootMarker/sessionIdentity/deliverAsOf。`/proc` stat 解析与原子 JSON 写（`writeJsonAtomic`，支持 `mode`）都只在这里出现，gate（`.pi/plans/plugin-audit-20261208/gate.sh --lane kit`）按「同文件 writeFileSync+renameSync 成对形状」机检防回流；唯一白名单是 `pi-mailbox/src/contract.mjs`（对外契约出口，被外部仓直接 import 的纯 .mjs，不能加 kit 依赖 ⇒ 第二真源而非重复）。pi-auto 两处 store 与 `pi-session-integrity/src/paths.mjs` 已于 2026-12-08 迁入。各包只留薄层；用例 41
+## pi-plugin-kit — 零宿主依赖、零状态的叶子工具包：agentDir/expandHome/readJson/writeJsonAtomic/rotateLog/rotateLogUnique/procStart/pidAlive/shellQuote/once/localDate/inChildProcess/bootMarker/sessionIdentity/deliverAsOf/claimSettleDispatch。`/proc` stat 解析与原子 JSON 写（`writeJsonAtomic`，支持 `mode`）都只在这里出现，gate（`.pi/plans/plugin-audit-20261208/gate.sh --lane kit`）按「同文件 writeFileSync+renameSync 成对形状」机检防回流；唯一白名单是 `pi-mailbox/src/contract.mjs`（对外契约出口，被外部仓直接 import 的纯 .mjs，不能加 kit 依赖 ⇒ 第二真源而非重复）。pi-auto 两处 store 与 `pi-session-integrity/src/paths.mjs` 已于 2026-12-08 迁入。各包只留薄层；用例 43
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

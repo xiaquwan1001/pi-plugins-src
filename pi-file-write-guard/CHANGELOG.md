@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3 — 2026-12-12
+
+- 纯重发（门禁判据与 hook 无变化）：依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；0.4.2 之后改的
+  `description`（明写「默认 block、可用 `codes` 降为 warn/off」）与中英 README 的 env 表随本版进入 npm 包。
+
 ## 0.4.2 — 2026-12-11
 
 - 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；0.5.0 新增 `rotateLogUnique`/`expandHome`，本包不用，

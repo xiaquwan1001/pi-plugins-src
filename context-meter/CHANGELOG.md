@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8 — 2026-12-12
+
+- 纯重发（读数口径与工具/命令无变化）：0.1.7 之后改的 README（工具自带提示面只说「要数字就调 `context_usage`」，
+  不含阈值百分比；补 `PI_CONTEXT_METER_THRESHOLDS` 的 env 行）随本版进入 npm 包。
+
 ## 0.1.7 — 2026-12-09
 
 - `files` 补 `docs` 与 `LICENSE`（README 首行引 `docs/demo.png`，此前不在 tarball 里 ⇒ npm 页面图裂）。

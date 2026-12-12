@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.3 — 2026-12-12
+
+- 纯重发（代码无变化）：0.2.2 之后补的 README（「本包不单独启用」+ 排障段）随本版进入 npm 包。
+
 ## 0.2.2 — 2026-12-09
 
 - 补 `LICENSE`（MIT，与本仓其它 11 包同文）并加进 `files`：此前 `package.json` 写 `license: MIT` 但 tarball 里没有许可正文。
