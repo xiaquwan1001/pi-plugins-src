@@ -23,8 +23,8 @@ import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf, submit as submitOf } from "./handoff-api.ts";
 import type { HandoffCapability, HandoffRefusalReason } from "./handoff-api.ts";
-import { hubCapability, hubManaged, hubSubmit, resolveHubEndpoint } from "./hub-provider.ts";
-import type { HubCapability, HubEndpoint } from "./hub-provider.ts";
+import { hubCapability, hubManaged, hubSubmit, resolveHubEndpoint } from "./providers/hub.ts";
+import type { HubCapability, HubEndpoint } from "./providers/hub.ts";
 import type { LastHandoffStore } from "./last-handoff.ts";
 
 /** 全局注册键：`Symbol.for` 保证跨模块实例（同一进程里各方 import 路径不同也算同一个键）。 */

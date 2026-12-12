@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布 — hub 客户端收进 `src/providers/`
+
+- `src/hub-provider.ts` → `src/providers/hub.ts`（纯移动 + 注释写明分工）：本文件是包内**唯一**读 hub HTTP
+  契约的地方（endpoint 解析 / 窄令牌 / 错误码映射），`src/provider.ts` 只留「用哪个来源」的选择逻辑。
+  hub 契约变更（或换 transport）的影响面从 3 个文件收到 1 个。不拆成独立包：拆出去主包仍必须依赖它。
+- 用例数不变（126）；`test/hub-provider.test.mjs`、`test/hub-live.test.mjs`、`test/harness.mjs` 的 import 路径同改。
+
 ## 未发布 — kickoff 尾巴精简
 
 - `buildKickoff()` 的固定尾巴从 500 字符英文说明压到 ~75 字符中文：只讲**这个新会话新遇到的事实**

@@ -36,7 +36,8 @@ const envInt = (name: string, fallback: number): number => {
 const envStr = (name: string, fallback: string): string => process.env[name]?.trim() || fallback;
 
 /**
- * 名册根（契约 D1，与 pi-mailbox 的 `mailboxRoot()` 同式）：
+ * 名册根（契约 D1，与 pi-mailbox 的 `mailboxRoot()` 同式；读方单一入口是 `pi-mailbox/addressing`）。
+ * **故意独立实现**（不装 pi-mailbox 也能用），行为由 `bin/contract-check.mjs` C1 对拍：
  *   `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。
  * `PI_WECHAT_MAILBOX` 降级为只读别名 —— 它曾经是本仓独有的名字，读方不认。
  * 入站不再写信箱（2026-12-07），这里只用来定位 `presence/`。

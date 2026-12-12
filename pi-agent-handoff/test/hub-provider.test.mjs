@@ -17,7 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { auditPath } from "../src/audit-log.ts";
-import { hubCapability, hubSubmit, resolveHubEndpoint } from "../src/hub-provider.ts";
+import { hubCapability, hubSubmit, resolveHubEndpoint } from "../src/providers/hub.ts";
 import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =

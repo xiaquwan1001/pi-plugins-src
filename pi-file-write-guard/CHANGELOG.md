@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布 — bash 面独立成可选面（独立开关）
+
+- 新增 `src/bashface.ts`：把「绕过 write/edit 门」的那一面从扩展里抽出来（判据、档位、理由都在这里），
+  扩展只剩「拿 verdict → `releaseOrBlock`」。与另外三个门是**两个 threat model**，现在能整块关：
+  - 进程级 `PI_WRITE_GUARD_BASH=off|warn|block`（优先于配置，属「这次运行」）；
+  - 配置级 `codes.bash_mutation`（原有键，`off` = 连检测都不跑）。
+- 行为不变：默认仍是 `block`；同一命令第三次放行的逃生门仍在 `releaseOrBlock`，未复制。
+- 用例 78 → 87（新增 `test/bashface.test.ts`：env/配置两级开关、env 优先、非法值当没写、
+  非变异/空命令不制造噪音、`enabled:false` 连本面一起关、env 只影响本面且配置解析不读 env）。
+
 ## 0.4.3 — 2026-12-12
 
 - 纯重发（门禁判据与 hook 无变化）：依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；0.4.2 之后改的

@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { hubCapability, hubSubmit, resolveHubEndpoint } from "../src/hub-provider.ts";
+import { hubCapability, hubSubmit, resolveHubEndpoint } from "../src/providers/hub.ts";
 
 const LIVE = process.env.PI_HUB_LIVE === "1";
 const endpoint = LIVE ? resolveHubEndpoint({ ...process.env, PI_HUB_TOKEN: process.env.PI_HUB_LIVE_TOKEN }) : undefined;

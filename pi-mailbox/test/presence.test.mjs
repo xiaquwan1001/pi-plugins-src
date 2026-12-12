@@ -594,3 +594,40 @@ test("boot 标记：PI_HUB_BOOT=1 ⇒ boot:true + bootSession='hub-boot'；PI_BO
 		restore();
 	}
 });
+
+// ── 读方名册扫描（`pi-mailbox/addressing` 的 listPresence）：契约面，wechat 有一份独立实现（C27 对拍） ──
+test("listPresence：只收 pid+cwd 齐、心跳未过期的条目；坏件与非 json 静默跳过", async () => {
+	const { listPresence } = await import("../src/addressing.mjs");
+	const dir = mkdtempSync(join(tmpdir(), "pi-mailbox-list-"));
+	try {
+		const now = Date.now();
+		const write = (name, value) =>
+			writeFileSync(join(dir, name), typeof value === "string" ? value : JSON.stringify(value));
+		write("201.json", { pid: 201, cwd: "/p/a", heartbeatAt: new Date(now - 1_000).toISOString() });
+		write("202.json", { pid: 202, cwd: "/p/b", heartbeatAt: new Date(now - 10 * 60_000).toISOString() }); // 过期
+		write("203.json", { pid: 203, cwd: "/p/c" }); // 没心跳：ts=0 不算过期
+		write("204.json", { cwd: "/p/d" }); // 缺 pid
+		write("205.json", "{坏"); // 坏件
+		write("notes.txt", "ignored");
+		const pids = listPresence(dir).map((entry) => entry.pid).sort((a, b) => a - b);
+		assert.deepEqual(pids, [201, 203]);
+		assert.deepEqual(listPresence(join(dir, "nope")), [], "目录读不了 ⇒ 空数组（fail-open）");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("listPresence：staleMs 可调（判据不吃死 90s），目录由 presenceDir() 算", async () => {
+	const { listPresence, presenceDir } = await import("../src/addressing.mjs");
+	const dir = mkdtempSync(join(tmpdir(), "pi-mailbox-list2-"));
+	try {
+		writeFileSync(join(dir, "301.json"), JSON.stringify({ pid: 301, cwd: "/p", heartbeatAt: new Date(Date.now() - 120_000).toISOString() }));
+		assert.deepEqual(listPresence(dir).map((e) => e.pid), [], "默认 90s：120s 前的心跳算过期");
+		assert.deepEqual(listPresence(dir, { staleMs: 600_000 }).map((e) => e.pid), [301], "放宽到 10min 就能看到");
+		process.env.PI_MAILBOX_DIR = dir;
+		assert.equal(presenceDir(), join(dir, "presence"), "根换掉，子目录跟着换（同一口径）");
+	} finally {
+		delete process.env.PI_MAILBOX_DIR;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

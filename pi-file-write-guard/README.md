@@ -102,6 +102,7 @@ editing them takes effect without `/reload`; `session_start`, `/tree` and compac
 | `enabled` | `true` | turn the extension off entirely |
 | `mode` | `"block"` | **deprecated since 0.3.4**: `"warn"` downgrades every gate to a notification. Use `codes` |
 | `codes` | all `"block"` (including `bash_mutation` since 0.4.0) | per-gate severity: `block`, `warn`, or `off` (off skips the gate *and* its work) |
+| `codes.bash_mutation` | `"block"` | **the separate bash face** (see below): `off` disables it entirely — the other three gates are unaffected |
 | `readGateTools` | `["write"]` | tools the read-state gates apply to; add `"edit"` for the strict behaviour |
 | `keepRatio` | `0.5` | survival ratio above which an unread overwrite counts as self-evidencing |
 | `requireRead` | `true` | **deprecated since 0.3.4**: legacy alias for `codes.not_read` |
@@ -118,6 +119,21 @@ key that replaces it (`mode` → `codes`, `requireRead` → `codes.not_read`, `c
 Globs are matched by this package (`src/glob.ts`), not by `node:path.matchesGlob`: that matcher refuses
 to let `**` cross a dot-prefixed segment, so `**/generated/**` silently fails under `~/.cache`.
 
+## The bash face is a separate, independently switchable surface
+
+`not_read` / `modified_since_read` / `truncated_write` all answer one question: *did the model see what it
+is overwriting?* The bash face answers a different one: *is the model routing around these gates at all*
+(heredoc, `sed -i`, `tee`, `>`). It lives in its own module (`src/bashface.ts` + `src/bashgate.ts`),
+carries its own switch, and can be turned off without touching the other three gates:
+
+| Switch | Where | Notes |
+| --- | --- | --- |
+| `PI_WRITE_GUARD_BASH=off\|warn\|block` | environment | wins over the config file (it is "this run", not "this repo"); unset/empty/invalid = no opinion |
+| `codes.bash_mutation` | `write-guard.json` | per-machine/per-repo default; `off` = skip the face entirely (no detection at all) |
+
+Why it is not a sandbox: arbitrary shell is Turing-complete, so false negatives are expected — this is a
+tripwire for the common accidental shapes (and the block message always offers the re-run escape).
+
 ## Output surfaces (no stray stderr)
 
 Everything the user is meant to read goes through `ctx.ui.notify`, which pi renders in the chat stream.
@@ -129,6 +145,7 @@ Diagnostics never write to stderr by default: pi's TUI does not capture `console
 | --- | --- | --- |
 | `PI_WRITE_GUARD_LOG` | unset = **no log file is written at all** (nothing reaches the disk) | set it to a writable path to append one line per gate decision, e.g. `PI_WRITE_GUARD_LOG=<agentDir>/state/write-guard/guard.log` (`<agentDir>` default `~/.pi/agent`, the directory must already exist); unset or empty to stop logging |
 | `PI_WRITE_GUARD_DEBUG` | unset = off (no stderr output at all) | `1` sends diagnostics to stderr, but only while `PI_WRITE_GUARD_LOG` is unset; delete the variable to turn it off |
+| `PI_WRITE_GUARD_BASH` | unset = 跟配置 `codes.bash_mutation` | `off` / `warn` / `block` 只压 bash 面，其它三个门不受影响；非法值当没写（不报错） |
 
 Both are read once at process start, so changing either needs `/reload`.
 

@@ -1146,6 +1146,103 @@ function checkMergeBatchSingle() {
 	else bad(id, problems.join(" | "));
 }
 
+/**
+ * C27：名册扫描（"谁在线"）两份实现行为同式 —— `pi-mailbox/src/presence.mjs#listPresence`
+ * 与 `pi-wechat-gateway/src/presence.ts#listPresence`。
+ *
+ * 为什么允许两份：wechat 的卖点是「不装 pi-mailbox 也能用」（见 `src/contract.mjs` 头部），
+ * 所以根解析与名册扫描是**刻意的双实现**；这条门是那份双实现的对拍，不是重构欠账。
+ * 判据：同一份临时名册目录（好件 / 过期 / 缺字段 / 坏 JSON / 非 .json）两边给出的 pid 集合一致，
+ * 且过期口径同式（默认 90s）。
+ */
+async function checkPresenceListSame() {
+	const id = "C27 名册扫描两份实现行为同式（mailbox listPresence ↔ wechat listPresence）";
+	const problems = [];
+	let mailbox;
+	let wechat;
+	try {
+		mailbox = await import(pathToFileURL(path.join(ROOT, "pi-mailbox/src/presence.mjs")).href);
+	} catch (error) {
+		problems.push(`pi-mailbox/src/presence.mjs import 失败: ${short(error)}`);
+	}
+	try {
+		wechat = await importTs("pi-wechat-gateway/src/presence.ts");
+	} catch (error) {
+		problems.push(`pi-wechat-gateway/src/presence.ts import 失败: ${short(error)}`);
+	}
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+	if (typeof mailbox.listPresence !== "function") problems.push("pi-mailbox 未导出 listPresence（读方口径应挂在契约出口）");
+	if (typeof wechat.listPresence !== "function") problems.push("wechat 未导出 listPresence");
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-presence-"));
+	try {
+		const now = Date.now();
+		const write = (name, value) => fs.writeFileSync(path.join(dir, name), typeof value === "string" ? value : JSON.stringify(value));
+		write("101.json", { pid: 101, cwd: "/p/a", heartbeatAt: new Date(now - 1_000).toISOString() });
+		write("102.json", { pid: 102, cwd: "/p/b", heartbeatAt: new Date(now - 10 * 60_000).toISOString() }); // 过期
+		write("103.json", { pid: 103, cwd: "/p/c" }); // 无心跳：两边都收（ts=0 不算过期）
+		write("104.json", { cwd: "/p/d", heartbeatAt: new Date(now).toISOString() }); // 缺 pid
+		write("105.json", "{坏"); // 坏件
+		write("notes.txt", "ignore me");
+		const readPids = (list) => [...new Set(list.map((entry) => Number(entry?.pid)))].sort((a, b) => a - b);
+		const gotMailbox = readPids(mailbox.listPresence(dir));
+		const gotWechat = readPids(wechat.listPresence(dir));
+		if (JSON.stringify(gotMailbox) !== JSON.stringify(gotWechat)) {
+			problems.push(`pid 集合漂移 mailbox=${JSON.stringify(gotMailbox)} wechat=${JSON.stringify(gotWechat)}`);
+		}
+		const want = [101, 103];
+		if (JSON.stringify(gotMailbox) !== JSON.stringify(want)) {
+			problems.push(`口径漂移（应只收未过期且字段齐的 [101,103]）: ${JSON.stringify(gotMailbox)}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+	if (problems.length === 0) ok(id, "同一份夹具（好/过期/缺字段/坏件/非 json）两边 pid 集合一致");
+	else bad(id, problems.join(" | "));
+}
+
+/** C28：读方名册入口唯一 —— 不许再出现第二个 `presence/<pid>.json` 拼路径的地方（除契约出口与 wechat 独立实现）。 */
+function checkPresenceEntryUnique() {
+	const id = "C28 名册读取入口唯一（pi-mailbox/addressing）";
+	const allowed = new Set([
+		"pi-mailbox/src/paths.mjs",
+		"pi-mailbox/src/presence.mjs",
+		"pi-mailbox/src/contract.mjs",
+		"pi-mailbox/src/addressing.mjs",
+		"pi-mailbox/index.ts",
+		"pi-wechat-gateway/src/presence.ts", // 刻意的独立实现，C27 对拍
+		"pi-mailbox/bin/contract-check.mjs", // 本门自己的判据文本
+	]);
+	const problems = [];
+	const walk = (dir) => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			if (entry.name === "node_modules" || entry.name === "test" || entry.name === ".git" || entry.name === "archive") continue;
+			const full = path.join(dir, entry.name);
+			if (entry.isDirectory()) {
+				walk(full);
+				continue;
+			}
+			if (!/\.(?:ts|mjs|js)$/.test(entry.name)) continue;
+			const rel = path.relative(ROOT, full).split(path.sep).join("/");
+			if (allowed.has(rel)) continue;
+			const src = fs.readFileSync(full, "utf8");
+			if (new RegExp(`${"presence"}[/\\\\][^\`"']*\\.json`).test(src)) problems.push(rel);
+		}
+	};
+	for (const dir of ["pi-mailbox", "pi-agent-handoff", "pi-auto", "pi-wechat-gateway", "pi-session-integrity", "pi-hub-status", "context-meter"]) {
+		const abs = path.join(ROOT, dir);
+		if (fs.existsSync(abs)) walk(abs);
+	}
+	if (problems.length === 0) ok(id, "名册路径只在契约出口（+ wechat 独立实现）出现");
+	else bad(id, `这些文件自己拼 presence/<pid>.json：${problems.join(", ")}（读方请 import "pi-mailbox/addressing"）`);
+}
+
 // ───────────────────────────── C25–C26：发布面 / CI 对齐（第 7 轮审计） ─────────────────────────────
 
 /**
@@ -1264,6 +1361,8 @@ const checks = [
 	["C24", checkMergeBatchSingle],
 	["C25", checkRegistryNpmVersions],
 	["C26", checkCiMatrixWorkspaces],
+	["C27", checkPresenceListSame],
+	["C28", checkPresenceEntryUnique],
 ];
 for (const [id, check] of checks) {
 	try {

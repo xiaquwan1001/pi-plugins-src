@@ -28,7 +28,8 @@
   },
   "exports": {
     ".": "./index.ts",
-    "./contract": "./src/contract.mjs"
+    "./contract": "./src/contract.mjs",
+    "./addressing": "./src/addressing.mjs"
   },
   "pi": {
     "extensions": [

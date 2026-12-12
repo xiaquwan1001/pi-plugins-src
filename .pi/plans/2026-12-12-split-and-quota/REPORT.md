@@ -8,7 +8,7 @@
 | # | 问题 | 结论 |
 |---|---|---|
 | A | 注入内容能否再精简 | 能。所有注入改为「标签 + 事实 + 一个下一步」，固定开销降 **60–78%**；常驻规矩从注入里移出（本来就在 `AGENTS.md` / 技能里），并用**字符预算门禁**钉住 |
-| B | 还有没有职责该拆的插件 | **有 3 个真该拆的面，但都不该拆成新插件**（拆模块/拆可选面）：pi-mailbox 的「寻址+名册」、pi-agent-handoff 的 hub 客户端、pi-file-write-guard 的 bash 变异面；其余 8 个包职责单一，**不要动**（拆包成本 > 收益，见表 2） |
+| B | 还有没有职责该拆的插件 | **有 3 个真该拆的面，但都不该拆成新插件**（拆模块/拆可选面），**三条已落地并过门**：pi-mailbox 的「寻址+名册」→ `pi-mailbox/addressing` + C27/C28 对拍、pi-agent-handoff 的 hub 客户端 → `src/providers/hub.ts`、pi-file-write-guard 的 bash 变异面 → `src/bashface.ts` + `PI_WRITE_GUARD_BASH`；其余包职责单一，**不要动**，pi-auto 逐条判据见 §B.4 |
 | C | kickoff 统计/配额 | 已加。`boot-sessions.json` 的 `limits`/`quota` 两个维度（今日 kickoff 次数、今日成本 USD），默认不配 = 老行为；本机已开 `kickoffsPerDay: 5` |
 
 ## A. 注入正文精简（已完成）
@@ -85,6 +85,43 @@ pi-mailbox / wechat 的注入本来就只加一个来源标签（+ 积压年龄�
 不建议做的事（写在此以防下轮又提）：把 pi-auto 拆成「计时器包 / 后台包」、把 pi-mailbox 拆成「投递包 + 名册包」、
 把 pi-plugin-kit 提前拆 —— 三者都会让 `settings.json` 的 packages 变长、`OWNERSHIP` 表翻倍，而消费方全是本机同一套。
 
+### B.3 落地记录（2026-12-12，按上表 1→2→3 执行完毕）
+
+| # | 做了什么 | 证据 |
+|---|---|---|
+| 1 | **pi-mailbox 读方面单一入口**：新增发布出口 `pi-mailbox/addressing`（`src/addressing.mjs` + 手写 `addressing.d.mts`，纯 `.mjs`，零 kit 依赖），`presence.mjs` 增 `listPresence()`（谁在线的扫描判据）。**wechat 不加依赖**——它「不装 pi-mailbox 也能用」是硬约束（`src/contract.mjs` 头部写明），所以那份独立实现保留，改由契约门对拍：新增 **C27**（同夹具下两份 `listPresence` 的 pid 集合一致）与 **C28**（除契约出口与 wechat 独立实现外，任何文件自己拼 `presence/<pid>.json` 即红，已用造违规文件做过阴性控制） | `pi-mailbox/src/addressing.mjs`、`src/presence.mjs`、`bin/contract-check.mjs`（C27/C28）、`docs/ownership.md` §2 措辞由「债」改「刻意双实现 + 机检」 |
+| 2 | **pi-agent-handoff hub 客户端收进 adapter 层**：`src/hub-provider.ts` → `src/providers/hub.ts`（纯移动 + 头部写清分工），`provider.ts` 只留来源选择；3 处 import 同改 | `pi-agent-handoff/src/providers/hub.ts`、`src/provider.ts:26`、`test/hub-provider.test.mjs`、`test/hub-live.test.mjs` |
+| 3 | **pi-file-write-guard bash 面独立成可选面**：新增 `src/bashface.ts`（判据 + 档位 + 理由），扩展只剩「拿 verdict → `releaseOrBlock`」；新增进程级开关 `PI_WRITE_GUARD_BASH=off\|warn\|block`（优先于配置 `codes.bash_mutation`），两级 `off` 都连检测都不跑 | `pi-file-write-guard/src/bashface.ts`、`extensions/write-guard.ts`、`test/bashface.test.ts`（9 条：两级开关/env 优先/非法值当没写/enabled:false 连本面一起关/env 不影响其它三个门）、README「The bash face is a separate…」节 |
+
+回归：`tools/verify.sh --tests` = **11 PASS / 0 FAIL / 0 SKIP**（契约门 30 项，含 C27/C28；用例数 pi-mailbox 124→126、
+pi-file-write-guard 78→87，pi-agent-handoff 126 不变）；`registry.tsv` 与生成的 README 已同步。
+
+### B.4 为什么 pi-auto **不**拆（逐条对判据）
+
+先重申拆包的三条件：① 有第二个消费方 ② 生命周期不同（可独立安装/发版）③ 边界可机检。pi-auto 三条全不成立，
+而且它已经在 2.0 做过一次「拆」，只是拆在**模块层**而不是包层：
+
+1. **已经拆过一次，且拆在正确的层**：`pi-auto/` 现在是 `kit/`（进程内唤醒、状态、路径）+ `policy/`（纯策略，
+   不认识宿主）+ `units/`（session / timer / bg / boot / night），单元之间**零交叉 import**，并有结构用例机检
+   （`test/pi-auto.test.mjs` 的「units 之间零 import；policy 只 import kit；kit 不 import 宿主 pi / units」）。
+   再拆包只是把同一进程里的模块搬到不同 npm 包，模块边界不会更清楚。
+2. **运行时强耦合在一份进程态上**：一个 `waker`（合并窗口 50ms 的投递队列）、一份 `state/auto/<pid>.json`
+   （开关/轮次/交接阶段/日预算）、一次 `agent_before_settle` 的派发权。拆成多包后这三样要么再造一个共享包
+   （等于把 `pi-plugin-kit` 升级成 `pi-auto-core`，四五个包同时依赖它），要么靠 `globalThis` 符号做跨包单例 ——
+   比现在更容易在「从 npm 装的两个副本」下静默失效（`claimSettleDispatch` 就是为这个坑才把槽挂到 globalThis）。
+3. **生命周期完全一致**：计时器、后台命令、idle 轻推、交接提醒都**只能依附一个开着的会话进程**存在；
+   没有任何场景是「只要计时器不要后台命令」。独立安装面不存在 ⇒ 拆包没有收益，只有依赖管理成本。
+4. **真边界在「事件 owner」不在「包」**：`agent_before_settle` 单点归 pi-auto、`agent_settled` 四方共管由
+   `claimSettleDispatch` 仲裁、注册名全仓唯一（G1）、settle 派发者 ↔ 表（G4）。这些机检都是**按仓**做的；
+   拆包只会让 G1/G2/G4/注册矩阵跨包、判定更难，而 owner 矩阵一行都不变。
+5. **成本是实打实的**：`settings.json` 的 packages 变长、`registry.tsv` 加行、发布面（先 kit 再各消费包逐一
+   repin）翻倍，而消费方还是本机这一套。拆包只在「别人要**只装其中一块**」时才划算 —— pi-auto 没有这种用户。
+6. **唯一真该治理的是文件体积，不是包边界**：`units/bg/index.ts` 513 行里「v1 老条目迁移/认领」一段可以再抽
+   `legacy.ts`（纯整理、判据不变），已记在本轮余量里；这与「拆包」是两件事。
+
+反过来说：如果哪天出现「**别的程序**要在没有 pi 会话的进程里排一个定时唤醒」，那时才轮到把 waker/timer 抽成
+独立包 —— 判据是**第二消费方出现**，不是「包看起来大」。
+
 ## C. 开机拉起的统计与配额（已完成）
 
 ### C.1 落点
@@ -153,5 +190,5 @@ skipped = [("/home/xuqianhui/pi-plugins","quota_cost")]
 
 1. `pi-hub` 的配额只在 hub 侧（`boot` tick）；桌面 TUI 手工开同一项目不计数 —— 口径是「自动拉起」而不是「今天开了几个会话」，
    若要覆盖手工，得在 `pi-hub` 的 `POST /v1/sessions` 里也记 `days`，属另一个契约面。
-2. B 表里的三个拆模块动作未实施（本批只出结论），落地时保持 `OWNERSHIP` 与 `registry.tsv` 同步。
+2. B 表三个拆模块动作**已落地**（§B.3）；`pi-auto` 的 `units/bg/legacy.ts` 抽离仍未做（纯整理，不急）。
 3. 注入正文没有留「详细版」开关：冗余本来就不该存在，需要时改注入文案 + 同步预算数字即可。

@@ -1,5 +1,17 @@
 # Changelog
 
+## 未发布 — 读方面单一入口 `pi-mailbox/addressing`
+
+- 新增发布出口 `pi-mailbox/addressing`（`src/addressing.mjs` + 手写 `addressing.d.mts`，纯 `.mjs`）：
+  `mailboxRoot()` / `presenceDir()` / `inboxRoot()` / `logsDir()` / `readPresence()` / `listPresence()` / `pidAlive()`。
+  **读方只记这一个 import**；`pi-mailbox/contract` 仍是写方契约（根解析 + 原子写 + 投递件 + 名册写）。
+- `src/presence.mjs` 新增 `listPresence(dir, {staleMs, now})`：「谁在线」的扫描判据（`pid`+`cwd` 齐、心跳未过期、
+  坏件/非 json 静默跳过），与 `pi-wechat-gateway/src/presence.ts` 的独立实现同式。
+- 契约门加两条：**C27** 名册扫描两份实现行为同式（同一夹具对拍 pid 集合）、**C28** 名册读取入口唯一
+  （除契约出口与 wechat 独立实现外，任何文件再自己拼 `presence/<pid>.json` 即红；已用「造一个违规文件」做过阴性控制）。
+- wechat 保持独立实现不变（它的硬约束是「不装 pi-mailbox 也能用」），只是注释指明 SSOT 与对拍门。
+- 用例 124 → 126（`listPresence` 的过滤口径与 `staleMs` 可调）。
+
 ## 0.10.2 — 2026-12-12
 
 - 依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；`contract.md` 的路径锚改成 `<root>/…`（§0 定义默认值），

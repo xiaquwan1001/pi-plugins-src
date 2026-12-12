@@ -83,7 +83,7 @@ fi
 run "G1（工具名唯一）" node tools/boundary-gates.mjs g1
 run "G2（状态根唯一写方）" node tools/boundary-gates.mjs g2
 run "G4（settle 派发者↔表）" node tools/boundary-gates.mjs g4
-run "contract（跨仓契约 C1-C26）" node pi-mailbox/bin/contract-check.mjs
+run "contract（跨仓契约 C1-C28）" node pi-mailbox/bin/contract-check.mjs
 run "release-face（registry↔package.json）" bash scripts/check-release-face.sh --offline
 run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs
 run "docs-gate（随包 docs A/B/C）" bash scripts/gate-docs.sh

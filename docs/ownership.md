@@ -64,8 +64,9 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 边界补充：
 - pi-auto 2.0 起**不再当信箱写方**（自唤醒走 pi 原生 `sendUserMessage`）⇒ mailbox 根只有 pi-mailbox 一个写者。
 - pi-wechat-gateway 只**读** mailbox 的 presence（`status` / `wechat_send pid=`），并且自带第二份
-  `mailboxRoot()` resolver（`pi-wechat-gateway/src/config.ts:46`）—— REPORT §2「存活判据三套」记的债；
-  本表只保证它没有第二个**写方**。
+  `mailboxRoot()` resolver（`pi-wechat-gateway/src/config.ts:46`）与名册扫描（`src/presence.ts`）。
+  这**不是**待还的债，而是它的硬约束（「不装 pi-mailbox 也能用」），由 `bin/contract-check.mjs`
+  C1（根解析同式）+ C27（名册扫描同式）机检；读方的单一入口是 `pi-mailbox/addressing`（C28 禁止第三份拼路径）。
 - `state/reload-queue` 的轮转用 `rotateLogUnique`（唯一名 + 保留期 prune），kit 同时提供单代 `rotateLog`；
   选错的后果是多会话时静默丢日志（见 REPORT §2「audit 轮转口径两份」）。
 

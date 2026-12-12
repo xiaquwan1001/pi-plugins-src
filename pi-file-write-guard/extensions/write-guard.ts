@@ -44,7 +44,7 @@ import {
 } from "../src/readstate.ts";
 import { replayReadState, type SessionEntryLike } from "../src/replay.ts";
 import { analyzeShrink, analyzeSurvival, buildTruncationReason } from "../src/shape.ts";
-import { bashMutationReason, detectBashMutation } from "../src/bashgate.ts";
+import { evaluateBashFace } from "../src/bashface.ts";
 
 /** Do not pull multi-megabyte binaries/logs into the guard. */
 const MAX_INSPECT_BYTES = 32 * 1024 * 1024;
@@ -197,24 +197,23 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_compact", async (_event, ctx) => rebuild(ctx));
 
 	pi.on("tool_call", async (event, ctx) => {
-		// 0. Bash file-mutation marker: the bypass path around every gate below. Warn-only by default.
+		// 0. bash 变异面（可选面，`src/bashface.ts`）：守门之外唯一还能写同样字节的路径。
+		//    档位 = env `PI_WRITE_GUARD_BASH` > `codes.bash_mutation`；`off` 时连检测都不跑。
 		if (event.toolName === "bash") {
-			const cfgEarly = configOf(ctx);
-			if (cfgEarly.enabled && codeModeOf("bash_mutation", cfgEarly) !== "off") {
-				const command = (event.input as { command?: unknown } | undefined)?.command;
-				if (typeof command === "string") {
-					const mutation = detectBashMutation(command, { cwd: ctx?.cwd ?? process.cwd() });
-					if (mutation) {
-						const blocked = releaseOrBlock({
-							id: `bash_mutation|${hashText(command)}`,
-							code: "bash_mutation",
-							reason: bashMutationReason(command, mutation),
-							informed: false,
-							ctx,
-						});
-						if (blocked) return blocked;
-					}
-				}
+			const verdict = evaluateBashFace({
+				command: (event.input as { command?: unknown } | undefined)?.command,
+				config: configOf(ctx),
+				cwd: ctx?.cwd ?? process.cwd(),
+			});
+			if (verdict) {
+				const blocked = releaseOrBlock({
+					id: `bash_mutation|${hashText(String((event.input as { command?: unknown } | undefined)?.command ?? ""))}`,
+					code: "bash_mutation",
+					reason: verdict.reason,
+					informed: false,
+					ctx,
+				});
+				if (blocked) return blocked;
 			}
 		}
 

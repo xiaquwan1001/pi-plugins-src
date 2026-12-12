@@ -1,6 +1,10 @@
 /**
  * hub provider：`pi-hub` 的交接服务（`GET/POST /v1/handoff`）作为交接实现的**第二个来源**。
  *
+ * 位置（2026-12-12 职责收敛）：本文件是包内**唯一**读 hub HTTP 契约的地方（endpoint 解析 / 窄令牌 /
+ * 错误码映射都在这），`src/provider.ts` 只留「用哪个来源」的选择逻辑。hub 契约要变时改动面就是这一个
+ * 文件；想换 transport（socket/unix）也只在这换。不是独立包：拆出去后主包仍必须装它，安装面只增不减。
+ *
  * 为什么需要：hub 固定 `pi --mode rpc`（`pi-hub/src/pi-args.mjs`），rpc 会话里没有 TUI 换会话，
  * 所以「开机/手机拉起的会话」以前根本没有交棒通道（2026-12-10 早上那次静默失败就是这个）。
  * hub 侧的等价服务已经按本包 `capability`/`submit` 的语义定稿（`pi-hub/src/handoff.mjs`），

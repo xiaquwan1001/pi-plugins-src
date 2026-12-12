@@ -22,7 +22,7 @@ const HOST_ENV = [
 
 /**
  * Ambient hub-session env. When this suite itself runs inside a hub-spawned session, hub injects
- * `PI_HUB=1` + `PI_HUB_URL`/`PI_HUB_TOKEN`/`PI_HUB_HOST`/... — and `src/hub-provider.ts` then flips
+ * `PI_HUB=1` + `PI_HUB_URL`/`PI_HUB_TOKEN`/`PI_HUB_HOST`/... — and `src/providers/hub.ts` then flips
  * capability/submit onto the hub channel (rpc 会话不再报 not-tui), i.e. the same tests pass in a plain
  * terminal and fail under hub. Strip them at load; hub 接线用例自己显式设值（`hub-provider.test.mjs`），
  * 联调用例的开关 `PI_HUB_LIVE*` 不在此列。
