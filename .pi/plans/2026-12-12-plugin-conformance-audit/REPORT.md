@@ -152,3 +152,35 @@ bash tools/verify.sh --tests
 | R6 | `web-search` 的 `pi-plugin-kit` pin 0.4.0 → 0.5.0（纯对齐，无行为变化） | 1 个包 | 随 R1 一起 |
 
 R1/R2/R3 是「一致性的真正修法」；不做的话，第 ④ 条会一直是红，且下一个人 `npm i` 到的东西与仓库不符。
+
+---
+
+## 7. 收尾（同日晚，债务清理 + 发版）
+
+用户裁定：**先清债、再推送发版**。以下全部实测读数。
+
+### 7.1 债务清理（代码 + 门）
+
+| 债 | 处理 | 读数 |
+|---|---|---|
+| `agent_settled` 四方共管无顺序契约（② 的债 1） | kit 0.6.0 新增 `claimSettleDispatch(cycle, owner)`；handoff 0.10.3 / reload-queue 0.1.6 派发前拿仲裁，被抢则**不发、不清 pending**、落 `deferred` 审计、下周期重试。周期 ID = 宿主事件对象引用（`extensionRunner.emit()` 对同一次 settle 的所有 handler 传同一个 event），仲裁槽挂 `globalThis[Symbol.for("pi.settleDispatch.v1")]`（npm 装的各 plugin 各带一份 kit 副本，模块级变量不共享） | kit 用例 41→43、reload-queue 19→20、handoff 123→124；三包全绿 |
+| 同一事件「无门」（② 的债 1 后半） | 新门 **G4**：`agent_settled` 里 `sendUserMessage` 的文件集合 ↔ `docs/ownership.md` 派发表**双向差集**，且每个派发者必须调过 `claimSettleDispatch` | `G4 dispatchers=2 listed=2 violations=0`；阴性控制三条（未登记 / 已过期 / 没调 claim）实测全红：`FAIL G4:unlisted|stale|no-claim` |
+| kit pin 漂移（② 的债 2） | web-search 0.4.0 → 0.6.0 对齐；`mcp-stdio-server` 消费方 pin 0.2.1 → 0.2.3；registry 文案同步（原写「精确 pin 0.2.1」已过期） | `grep pi-plugin-kit */package.json` = 8 包全 0.6.0 |
+| 快照门自身 4 缺陷 | 前一批已修（raw 快路径 + 浅克隆真值 + 404 判缺包 + 单包失败不连坐） | 本轮 `--verify-snapshot` **PASS 14 / FAIL 0** |
+| 公共面残留本机知识 | scripts/README.md、docs-manifest.sh、gate-docs.sh、tools/verify.sh、docs/ownership.md 里的 `.pi/plans/...` 引用与 `~/pi-plugins` 注释改成自含说明；pi-hub-status 测试夹具私网 IP/端口改 RFC 5737 文档地址（`192.0.2.5` / `198.51.100.2`），`private-patterns` 只放行产品默认端口 `127.0.0.1:6768` 并加自测「邻居 6769 仍红」 | 快照导出扫描 `scan-dir files=299 block=0` |
+
+### 7.2 发版（13 包）
+
+- 版本：kit 0.6.0、pi-auto-unattended 3.3.0（首发）、其余 11 包 patch（handoff 0.10.3 / reload-queue 0.1.6 / wechat 0.8.5 / mailbox 0.10.2 / integrity 0.5.7 / guard 0.4.3 / web-search 0.3.6 / mcp-stdio 0.2.3 / context-meter 0.1.8 / undo 0.1.6 / hub-status 0.1.1）。
+- npm：`npm-pub publish` 13/13 成功；`npm view` 逐个核对 **13/13 版本一致**。
+- **内容一致性（上一批的红线）**：逐包 `npm pack <name>@<ver>`（已发布）↔ 本地 `npm pack` 解包 `diff -rq` ⇒ **13/13 files=0**（上一批是 12 个里 11 个有差异）。
+- 干净安装冒烟：`/tmp/inst` 里 `npm i pi-agent-handoff@0.10.3 pi-reload-queue@0.1.6 pi-wechat-gateway@0.8.5` ⇒ 依赖解出 kit 0.6.0 / mcp-stdio-server 0.2.3，无缺失。
+- 公开快照仓 `pi-plugins-src`：`2e74f8c → eeccb45`（4.1 MB / 299 文件，扫描 block=0），**13/13 版本与本地一致**，pi-hub-status 首次进快照。
+- git：`origin/main`、`ustc/main` 均与 HEAD 一致（`0 0`）；13 个包 tag 两端都存在。
+- 门：`bash tools/verify.sh --tests` → **SUMMARY pass=11 skip=0 fail=0**（新增 G4 后由 10 腿变 11 腿）。
+
+### 7.3 明确没做
+
+- `agent_settled` 的**派发顺序**仍是「先到先得」，不是优先级仲裁：按优先级就需要把派发推迟到所有 handler 之后，
+  而宿主的 deferred 队列在 emit 结束时就 `splice(0)` 执行，跨出这个窗口发消息会变成「新起一轮」，风险大于收益。
+  当前契约（同周期 ≤1 个派发者 + 被抢者下周期重试）已由 G4 与两包用例守住。
