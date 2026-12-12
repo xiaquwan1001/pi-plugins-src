@@ -23,10 +23,16 @@
 | 触发源 | 时间（沉默即触发） | 事件（失败即触发） | 不同，但共享 waker |
 | 预算 | `idleNudges`（每天有界） | `nudgeAttempts`（有界，成功即清零） | 已各自独立 |
 | 文案 | 现状检视 | 按错误分类（gateway/quota/generic） | 已各自独立 |
-| 状态 | `session-<pid>.json` | 同文件两个字段 | **共享一份写方 = 不拆的理由** |
+| 状态 | `idleNudges` / `idleDate` 落盘 `<agentDir>/state/auto/session-<pid>.json` | `nudgeAttempts` **只在进程内存**（`SessionRuntime`），`reload`/重启归 0，不落盘 | 不同 —— 不拆的理由不是「同一份状态」 |
 
-真实的依赖不是「代码混在一个包」，而是**同一份会话状态文件、同一个 `pi.sendUserMessage` 出口、
-同一次 `agent_settled` 分发**。物理拆包会：
+> **注（按代码更正，2026-12-12）**：`session-<pid>.json` 的字段表里**没有** `nudgeAttempts`
+> （`src/kit/state.ts:38` 只有 `idleNudges`；`nudgeAttempts` 在 `src/units/session/runtime.ts:70,216`，
+> `settle.ts:165,240` 只做清零）。所以下文「`off` 清场是一次原子动作」这个论据**只对 `idleNudges` 成立**：
+> 错误轻推的预算本来就是「这个进程活着的这段时间里推了几次」，跨 `reload` 不存活，也就没有「清场」问题。
+> 真要给错误轻推加持久预算，才是「双写 or 跨文件清场」第一次真正成立的时候。
+
+真实的依赖不是「代码混在一个包」，而是**同一个 `pi.sendUserMessage` 出口、同一次 `agent_settled` 分发、
+同一个 waker**（状态各管各的，见上表）。物理拆包会：
 
 - 多一个进程内 waker（`deliverAs` 必填这条硬约束要在两处同时成立，仓级 gate 需覆盖两处）；
 - 拆状态：要么双写 `session-<pid>.json`（引入并发写），要么各写一份（`off` 清场要跨文件做，
