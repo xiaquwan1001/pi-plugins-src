@@ -6,7 +6,12 @@ description: 用微信当 pi 的移动通道（一条通道多会话）：发消
 # pi-wechat-gateway（微信通道）
 
 一句话：**网关是唯一发送者，也是唯一入站排队者**；pi 这一侧只通过 MCP 工具收发，
-不直接读 `outbox/`，也不直接改 `inbox-queue/`。
+不直接读 `<stateDir>/outbox/`，也不直接改 `<stateDir>/inbox-queue/`。
+
+`<stateDir>` = 网关的落盘根，由 `PI_WECHAT_STATE` 指定，默认 `~/.pi/wechat`；`<stateDir>/outbox/`（待发）、
+`<stateDir>/inbox-queue/`（入站）、`<stateDir>/inbox-queue-read/`（已读）、凭据与日志都在它下面。
+它**不是**信箱根：`pi-mailbox` 的 presence 名册另在 `PI_MAILBOX_DIR`（默认 `~/.pi/agent/mailbox`）下，
+**只用** `wechat_status.online` 与 `wechat_send pid=` 选人，不改投递行为——入站只有 `<stateDir>/inbox-queue` 一条路。
 
 ## 前置（这两步没做，下面三个工具一个都不存在）
 
@@ -24,10 +29,11 @@ description: 用微信当 pi 的移动通道（一条通道多会话）：发消
 | 工具 | 参数 | 关键点 |
 |---|---|---|
 | `wechat_send` | `text` + `slug`/`pid` 二选一，`priority`，`reply` | `priority` 默认 **`digest`**（多条合并成一条发）；**`urgent` 是唯一绕过免打扰的**（永远发）；`now` 只是「不合并、自己单独一条」，免打扰窗口（默认 23:40–07:30）内与 `digest` 一样排队——所以**别用 `now` 表达「立刻」**，它不报错也不发回执，只是被压到窗口结束；`reply=true`（或 `urgent`）把该会话记为「最近提问」 |
-| `wechat_pull` | 可选 `slug`、`limit`（默认 20） | **拉走即已读**（原子 rename 到 `inbox-queue-read/`，不会重复投递）；拉了就得处理，别只当探针 |
+| `wechat_pull` | 可选 `slug`、`limit`（默认 20） | **拉走即已读**（原子 rename 到 `<stateDir>/inbox-queue-read/`，不会重复投递）；拉了就得处理，别只当探针 |
 | `wechat_status` | 无 | 服务/心跳/凭据/队列深度/在线会话（JSON）；`heartbeatFresh=true` 才算真的活着 |
 
-`slug` 只允许 `[A-Za-z0-9_.@-]`、≤64；用 `pid` 时网关靠 pi-mailbox 的 presence 名册换算成 slug，名册里没有会直接报错、不猜。
+`slug` 只允许 `[A-Za-z0-9_.@-]`、≤64；用 `pid` 时网关靠 pi-mailbox 的 presence 名册（`PI_MAILBOX_DIR`，
+默认 `~/.pi/agent/mailbox`，与开头说的 `<stateDir>` 不是一个根）换算成 slug，名册里没有会直接报错、不猜。
 
 ## 判据与排障
 
