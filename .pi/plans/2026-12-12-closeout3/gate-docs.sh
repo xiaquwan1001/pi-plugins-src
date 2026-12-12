@@ -157,6 +157,22 @@ check_file() {
 		while IFS= read -r l; do notes+=("     $l"); done <<<"$hits"
 	fi
 
+	# C-锚：用到锚名（<root>/<stateDir>/<agentDir>/…）就必须在同一文件里有定义行（含默认值或「相对」口径）。
+	# 2026-12-12 事故形态：锚名写错（<root> 默认 ~/.pi/agent/mailbox，而 outbox 其实挂在 <stateDir> 下）
+	# 判据只看「有没有锚」时照样绿灯——这里补一道「锚名必须被定义」。
+	local anchors anchor undef=()
+	# 只认「被当路径前缀用」的锚（`<root>/…`），JSON 模板占位符（`<file>`、`<key>`…）不算
+	anchors=$(grep -oE '<[A-Za-z][A-Za-z0-9]*>/' "$f" 2>/dev/null | tr -d '/' | sort -u)
+	while IFS= read -r anchor; do
+		[[ -z $anchor ]] && continue
+		grep -F "$anchor" "$f" | grep -qE '默认|相对|= *[`~<]' || undef+=("$anchor")
+	done <<<"$anchors"
+	if ((${#undef[@]})); then
+		c=FAIL
+		c_hits=$((c_hits + 1))
+		notes+=("C-锚：用了锚名但同文件里找不到带默认值/口径的定义行：${undef[*]}（例：\`<root>\` = 信箱根，默认 ~/.pi/agent/mailbox）")
+	fi
+
 	[[ $a == FAIL || $b == FAIL || $c == FAIL ]] && own_fail=1
 	if ((own_fail)); then
 		fails=$((fails + 1))
