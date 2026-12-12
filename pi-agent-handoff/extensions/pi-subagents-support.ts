@@ -60,11 +60,8 @@ const require = createRequire(import.meta.url);
  * hand-copying them here is how this file and pi-auto drifted apart. `configured === "~"` still resolves to
  * the home dir itself (not `<home>/.pi/agent`), which is what pi-subagents means by it.
  */
-export function agentDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
-	const configured = env.PI_CODING_AGENT_DIR?.trim();
-	if (configured) return configured === "~" ? (expandHome("~", env) as string) : configured;
-	return agentDir(env);
-}
+export const agentDirFromEnv = (env: NodeJS.ProcessEnv = process.env): string =>
+	env.PI_CODING_AGENT_DIR?.trim() === "~" ? (expandHome("~", env) as string) : agentDir(env);
 
 export function subagentsConfigPath(agentDir: string = agentDirFromEnv()): string {
 	return path.join(agentDir, ...CONFIG_SUFFIX);

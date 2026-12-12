@@ -1,22 +1,22 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-12 15:00（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-12 15:36（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 759 | 2026-12-12 |
-| pi-wechat-gateway | 134 | 2026-12-12 |
+| pi-agent-handoff | 763 | 2026-12-12 |
+| pi-wechat-gateway | 141 | 2026-12-12 |
 | pi-context-readout | 65 | 2026-12-12 |
-| pi-file-write-guard | 114 | 2026-12-12 |
-| pi-web-search-local | 151 | 2026-12-12 |
+| pi-file-write-guard | 115 | 2026-12-12 |
+| pi-web-search-local | 154 | 2026-12-12 |
 | pi-mailbox | 228 | 2026-12-12 |
-| pi-session-integrity | 83 | 2026-12-12 |
+| pi-session-integrity | 85 | 2026-12-12 |
 | pi-auto | 326 | 2026-12-12 |
 | pi-reload-queue | 38 | 2026-12-12 |
-| pi-plugin-kit | 51 | 2026-12-12 |
+| pi-plugin-kit | 53 | 2026-12-12 |
 | mcp-stdio-server | 17 | 2026-12-12 |
 | pi-undo-stack | 33 | 2026-12-12 |
 | pi-hub-status | 12 | 2026-12-12 |
@@ -34,7 +34,7 @@
 | 2026-12-08 05:26 | 50 | Task: 仓库 /home/xuqianhui/pi-plugins。先读 .pi/plans/plugin-audit-20261208 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 04:17 | 50 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 
-## pi-wechat-gateway — **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；入站只有 stateDir/inbox-queue 一条路（0.5.0 删掉 PI_WECHAT_DELIVER=mailbox 投递与 pending 补投，不依赖 pi-mailbox）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站 `【pi:wechat:in】` 前缀（人的话走通道，kind=in）+ 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78；用例 88（+2 条 pi-auto 跨包对拍用例按环境 skip）
+## pi-wechat-gateway — **独立 npm CLI + 服务，不是 pi 插件**：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）；入站只有 stateDir/inbox-queue 一条路（0.5.0 删掉 PI_WECHAT_DELIVER=mailbox 投递与 pending 补投，不依赖 pi-mailbox）；`pi-wechat-gateway mcp` 提供 wechat_send/wechat_pull/wechat_status；入站 `【pi:wechat:in】` 前缀（人的话走通道，kind=in）+ 积压年龄 + 免打扰/合并/重试；bin 为 .mjs 包装器（Node 拒绝剥离 node_modules 下 .ts）；单元按本机 node/包根渲染（不再带本机路径），首装自检 ExecStart + linger 引导，退出码 0/2/3/4/78；用例 88（+1 条 live 联调用例按环境 skip）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

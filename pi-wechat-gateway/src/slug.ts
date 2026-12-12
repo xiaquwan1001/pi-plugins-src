@@ -1,10 +1,8 @@
-// slug 口径与 pi-auto（extensions/pi-auto.ts:slugFor）同一份算法：
-// 会话目录 →「相对 $HOME 的路径，非 [A-Za-z0-9_-] 一律压成 -」，$HOME 本身是 "home"。
-// 为什么必须同源：pi-auto 用它命名 tmux 会话与 retired/<slug>.json，用户看到的 slug 也来自它；
-// 网关用它把 presence.cwd 映射回 slug，才能把微信消息投到正确的在线会话。
-// 2026-12-05 审计：此前这里是 path.basename() 版本（多层目录与 pi-auto 不一致），且对拍测试
-// 指向已退役的 boot-agents/extensions/nightly.ts、import 失败被 catch 吞掉 ⇒ 契约从未真正校验。
-// 现在由 test/router.test.mjs 直接 import pi-auto 的实现逐字对拍（拿不到就显式 skip，不假装通过）。
+// slug 是 gateway 自有语义：把 presence 上报的 cwd 映射成投递目录名。
+// 口径：会话目录 →「相对 $HOME 的路径，非 [A-Za-z0-9_-] 一律压成 -」，$HOME 本身是 "home"。
+// 网关靠它把 presence.cwd 映射回 slug，才能把微信消息投到正确的在线会话。
+// 不是跨包契约：pi-auto 2.0 已删 slugFor，只剩 src/kit/paths.ts 里 boot 消费的私有 slug
+// （算法不同），逐字对拍没有对象；这里由 test/router.test.mjs 的固定向量单独断言。
 import os from "node:os";
 import path from "node:path";
 

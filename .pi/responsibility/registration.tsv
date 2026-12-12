@@ -65,6 +65,7 @@ pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_end	pi-auto/extensions
 pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_settled	pi-auto/extensions/pi-auto.ts:81	ok
 pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_shutdown	pi-auto/extensions/pi-auto.ts:177	ok
 pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_start	pi-auto/extensions/pi-auto.ts:124	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_tree	pi-auto/extensions/pi-auto.ts:99	ok
 pi-auto	pi.extensions:./extensions/pi-auto.ts	event	tool_call	pi-auto/extensions/pi-auto.ts:103	ok
 pi-auto	pi.extensions:./extensions/pi-auto.ts	event	tool_execution_start	pi-auto/extensions/pi-auto.ts:97	ok
 pi-auto	pi.extensions:./extensions/pi-auto.ts	event	turn_end	pi-auto/extensions/pi-auto.ts:88	ok
