@@ -19,10 +19,12 @@
 投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, id?, expiresAt?, deliverAs? }
                  │ 每 4s 扫描 → 先改名认领（x.json.<pid>.delivering）再注入，失败放回，不重复投递
                  │ 认领后进程被杀（认领 pid 已死）由卫生放回；活着的慢投递只在超 3× stale 时放回
-                 │ 幂等键 id / pi-auto dedupeKey 命中 state/delivered-ids.json ⇒ 扣下，不投第二遍
+                 │ 幂等键 id / pi-auto dedupeKey 命中 <root>/state/delivered-ids.json ⇒ 扣下，不投第二遍
                  ▼
             该会话上下文（steer：下一个窗口；跟 followUp 才等收尾）
 ```
+
+`<root>` = 信箱根，默认 `~/.pi/agent/mailbox`（`PI_MAILBOX_DIR` 可改，`~` / `~/x` 会展开）。
 
 - **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` /
   `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。
@@ -36,6 +38,24 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
   `delivered.log` 每行带 `file`（消费了哪个 inbox 文件）/ `claimedPid`（谁认领的）/ `sha12`（正文指纹）——
   同一段内容投两遍时，一眼能分出「同一文件重投」还是「两份文件各投一次」（字段表见 `contract.md` §6）。
   `requeued.log` 每次「放回」一行（`file` / `claimedPid` / `ageMs` / `staleMs` / `dead`），否则消息默默晚投查不出来。
+
+## 环境变量
+
+| 变量 | 默认 | 关掉 / 改法 |
+|---|---|---|
+| `PI_MAILBOX_DIR` | 未设置 ⇒ `~/.pi/agent/mailbox` | 指向别的根（两侧都认 `~` 前缀）；删键即回默认 |
+| `PI_AUTO_MAILBOX_DIR` | 未设置 | 旧名（pi-auto ≤1.x 时代的写方设的），只读别名、优先级次于 `PI_MAILBOX_DIR`；想只用新名就删掉它 |
+| `PI_WECHAT_MAILBOX` | 未设置 | 旧名（旧版微信网关写方设的），只读别名、优先级最低；删键即回默认根 |
+| `PI_MAILBOX_DELIVER` | `steer`（下一个窗口就插） | `followUp` = 等本轮收尾再插（旧口径）；写错的值当没写，不吞消息 |
+| `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。最多 4 条、每条 ≤64 字符，非法条目逐条丢弃 |
+| `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open） |
+| `PI_MAILBOX_EMPTY_DIR_TTL_MS` | `300000`（5 min） | 非负毫秒数（诊断/测试用）；空/非法回落默认，没有「关掉」——它只是「空死目录」的早删阈值 |
+| `PI_WECHAT_INBOX_TTL_MS` | 未设置（停用） | 历史写方（旧版微信网关 mailbox 模式）自己读的入站有效期（当时默认 12 小时、`0` = 不过期）；本包不读它——过期只看件里的 `expiresAt`，不设即可 |
+
+另会读取下列宿主/兼容位（**不改变本包行为**，只有装了对应包才出现）：`PI_CODING_AGENT_DIR`（只用于附件根，
+**不影响信箱根**）、`PI_HUB_UPLOAD_DIR`、`PI_HUB_BOOT`、`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`、
+`PI_FABRIC_*`、`PI_AUTO_STATE_DIR` / `PI_AUTO_AGENT_STATE` / `PI_AUTO_SESSION_ID` / `PI_AUTO_SKIP_DAEMON_CHECK`、
+`PI_AGENT_HANDOFF_CONFIG` —— 它们归宿主/兄弟包，本包只读不设。
 
 ## 同批合并：一次只起一轮（0.2.0 起；**legacy-only**）
 
