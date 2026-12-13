@@ -4,8 +4,7 @@ name: ci
 #   - 契约 gate 需要「兄弟目录同时在」⇒ 单仓 checkout 的旧布局只能在 CI 里 SKIP；这里 checkout 整仓即可真检。
 #   - matrix 必须与根 package.json 的 `workspaces` 完全一致（双向差集为空）：留一个已删包，那条 job 只会 `No workspaces found`。
 #
-# 分钟数（私有仓 Actions 按 job 计费，进一取整到分钟，实测 30 天 2583 min，见
-# ~/.pi/plans/gh-actions-minutes-20261213/REPORT.md）：
+# 分钟数（私有仓 Actions 按 job 计费，进一取整到分钟，实测 30 天 2583 min）：
 #   - tags-ignore 挡的是「release tag 重跑整条 CI」：tag 指向的 commit 早就在 main push 时跑过一次
 #     （29 次 tag push = 456 min/30d，纯重复）。**必须同时写 branches**——只写 tags/tags-ignore 时
 #     GitHub 不会为分支 push 触发这个 workflow（workflow-syntax「on.push.<branches|tags>」原文）。
