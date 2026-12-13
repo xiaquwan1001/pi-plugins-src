@@ -28,6 +28,7 @@
   - 第二次（`before` 可用）⇒ **只跑 3 个 job**：变更面 / 跨仓契约 gate / pi-hub-status
   - （该 job 红是我故意塞了 `#` 开头的坏行到 `.mjs`，随后整支删除，未进 main）
 - `main` 上 `4d6689a` 的 run 49092600993：**16/16 job 全绿**。
+- `paths-ignore` 实测：`4b91138`（只改 `.pi/plans/**`）push 后 **CI 连一个 run 都没建**（0 分钟）。
 - 公开快照：`scripts/export-public-snapshot.sh` → `block=0 / 341 文件 / 4.5M`，快照内 `npm install` rc=0、
   `npm run typecheck` rc=0、选择器自测 19 例全绿 ⇒ 该批不破坏「转公开」那条路。
 
