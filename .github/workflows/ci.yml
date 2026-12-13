@@ -45,6 +45,8 @@ jobs:
     outputs:
       pkgs: ${{ steps.sel.outputs.pkgs }}
       all: ${{ steps.sel.outputs.all }}
+      any: ${{ steps.sel.outputs.any }}
+      matrix: ${{ steps.sel.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -101,29 +103,21 @@ jobs:
   packages:
     name: ${{ matrix.pkg }}
     needs: changed
-    # 跑不跑：改了不该被忽略的根面（依赖图/CI 自身/未知目录）⇒ all=true 全量；否则只看 matrix.pkg 在不在 pkgs 里。
-    # 两侧补空格再做 contains，否则 `pi-auto` 会被 `pi-auto-x` 之子串匹配到（假跑）。
-    if: ${{ needs.changed.outputs.all == 'true' || contains(format(' {0} ', needs.changed.outputs.pkgs), format(' {0} ', matrix.pkg)) }}
+    # 跑不跑：只有「这次改的包里包含 matrix.pkg」才有条目。注意 **job 级 if 里不能引用 matrix 上下文**
+    # （官方文档：if 在 strategy.matrix 展开之前求值）——第一版就是拿 matrix.pkg 写 if，GitHub 直接判
+    # 「workflow file issue」、连 job 都不建。现在改成：改动的包由 changed job 切好整张矩阵，
+    # 这里只判断「有没有要跑的」（any），空矩阵不会真的展开（if=false 先跳过）。
+    if: ${{ needs.changed.outputs.any == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { pkg: pi-agent-handoff,     cmd: validate, apt: "" }
-          - { pkg: context-meter,        cmd: validate, apt: "" }
-          - { pkg: pi-file-write-guard,  cmd: check,    apt: "" }
-          - { pkg: pi-session-integrity, cmd: validate, apt: "" }
-          - { pkg: pi-mailbox,           cmd: test,     apt: "" }
-          - { pkg: pi-auto,              cmd: validate, apt: "" }
-          - { pkg: pi-undo,              cmd: validate, apt: "" }
-          - { pkg: web-search,           cmd: test,     apt: "" }
-          - { pkg: pi-wechat-gateway,    cmd: validate, apt: "" }
-          - { pkg: pi-reload-queue,      cmd: validate, apt: "" }
-          - { pkg: pi-hub-status,       cmd: validate, apt: "" }
-          - { pkg: pi-session-spawn,     cmd: validate, apt: "" }
-          - { pkg: pi-plugin-kit,        cmd: validate, apt: "" }
-          - { pkg: mcp-stdio-server,     cmd: validate, apt: "" }
+      # 矩阵不在这里写死：`changed` job 按改动面从 scripts/ci-matrix.json 切一张表出来。
+      # 唯一真源 = scripts/ci-matrix.json（pkg→cmd→apt），由契约门 C26 与
+      # .pi/plans/gh-actions-minute-cuts-20261213/gate.sh 双向校验 ↔ 根 workspaces。
+      # 2026-12-13 之前这里是 14 行 `- { pkg: …, cmd: … }` 静态 include，job 级 if 又不能用 matrix
+      # 上下文（if 在矩阵展开前求值）⇒ 只能整表动态化，代价是「matrix ↔ workspaces」判据的数据源跟着搬。
+      matrix: ${{ fromJson(needs.changed.outputs.matrix) }}
     env:
       TZ: Asia/Shanghai
     steps:

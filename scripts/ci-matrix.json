@@ -1,0 +1,16 @@
+[
+  { "pkg": "pi-agent-handoff", "cmd": "validate", "apt": "" },
+  { "pkg": "context-meter", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-file-write-guard", "cmd": "check", "apt": "" },
+  { "pkg": "pi-session-integrity", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-mailbox", "cmd": "test", "apt": "" },
+  { "pkg": "pi-auto", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-undo", "cmd": "validate", "apt": "" },
+  { "pkg": "web-search", "cmd": "test", "apt": "" },
+  { "pkg": "pi-wechat-gateway", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-reload-queue", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-hub-status", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-session-spawn", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-plugin-kit", "cmd": "validate", "apt": "" },
+  { "pkg": "mcp-stdio-server", "cmd": "validate", "apt": "" }
+]

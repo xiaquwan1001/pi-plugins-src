@@ -38,11 +38,15 @@ lane_ci_infra() {
   sec A "CI matrix ↔ workspaces（P1-1）"
   # 为什么这样判：matrix 里留一个已删包，那条 job 直接 `No workspaces found` 必红，
   # 而「其它 job 绿」会让人以为 CI 是绿的；所以判据必须是双向差集为空，不是「包含若干包」。
+  # 2026-12-13（gh-actions-minute-cuts 批）：矩阵真源从 ci.yml 的静态 include 行搬到
+  # `scripts/ci-matrix.json`（job 级 if 拿不到 matrix 上下文 ⇒ 整表改成动态矩阵）。
+  # **不变量没改**（包名集合 ↔ workspaces 双向），只改数据源；副判据「ci.yml 不许再写死第二份」在
+  # 契约门 C26 里（每次都跑），所以这里不重复。
   GATE_LOG="/tmp/$GATE_LOG_PREFIX-ws.out"
-  if python3 - "$CI" "$ROOT/package.json" >"$GATE_LOG" 2>&1 <<'PY'
-import json,re,sys
-ci=open(sys.argv[1]).read(); ws=set(json.load(open(sys.argv[2]))["workspaces"])
-pkgs={m for m in re.findall(r'pkg:\s*([A-Za-z0-9_.-]+)', ci)}
+  if python3 - "$ROOT/scripts/ci-matrix.json" "$ROOT/package.json" >"$GATE_LOG" 2>&1 <<'PY'
+import json,sys
+rows=json.load(open(sys.argv[1])); ws=set(json.load(open(sys.argv[2]))["workspaces"])
+pkgs={r["pkg"] for r in rows if isinstance(r,dict) and "pkg" in r}
 print("matrix-only:", sorted(pkgs-ws)); print("workspaces-only:", sorted(ws-pkgs))
 print("diff-empty" if pkgs==ws else "DIFF")
 PY

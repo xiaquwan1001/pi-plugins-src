@@ -35,10 +35,11 @@ chk "A2 根 package.json ⇒ 全量" \
 chk "A2b 未知新目录 ⇒ 全量" \
   "out=\$(node scripts/ci-changed.mjs --files pkg-brandnew/x.ts); echo \"\$out\" | grep -q 'all=true'"
 chk "A2c 单包 ⇒ 只那一包" \
-  "out=\$(node scripts/ci-changed.mjs --files pi-mailbox/src/a.ts); echo \"\$out\" | grep -qE 'all=false pkgs=\[pi-mailbox\]'"
+  "out=\$(node scripts/ci-changed.mjs --files pi-mailbox/src/a.ts); echo \"\$out\" | grep -qE 'all=false any=true pkgs=\\[pi-mailbox\\]' && echo \"\$out\" | grep -qE 'jobs=\\[pi-mailbox\\]'"
 
 sec A "workflow 接线"
-# A3 job 形状：changed job 有 pkgs/all 两个 output；packages 依赖它。
+# A3 job 形状：changed job 输出四样；packages 靠 any 决定跑不跑，矩阵来自 changed（job 级 if 里
+# **不能**引用 matrix 上下文 —— 第一版就是这么写，GitHub 直接判 workflow file issue、一个 job 都不建）。
 GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-wf.out"
 if py "$CI" >"$GATE_LOG" 2>&1 <<'PY'
 import sys, yaml
@@ -46,26 +47,27 @@ d = yaml.safe_load(open(sys.argv[1]))
 j = d["jobs"]
 assert "changed" in j, "缺 changed job"
 o = j["changed"].get("outputs") or {}
-assert set(o) == {"pkgs", "all"}, f"outputs 不对：{o}"
+assert set(o) == {"pkgs", "all", "any", "matrix"}, f"outputs 不对：{o}"
 p = j["packages"]
 assert p.get("needs") == "changed", f"packages.needs={p.get('needs')}"
 cond = p.get("if") or ""
-assert "needs.changed.outputs.all" in cond and "matrix.pkg" in cond, f"if 条件不完整：{cond}"
-assert "format(' {0} ', matrix.pkg)" in cond, "if 没有做空格补边（子串会假匹配 pi-auto ↔ pi-auto-x）"
+assert "needs.changed.outputs.any" in cond, f"if 没判 any：{cond}"
+assert "matrix." not in cond, f"job 级 if 里不许引用 matrix 上下文（求值早于展开）：{cond}"
+mx = (p.get("strategy") or {}).get("matrix")
+assert isinstance(mx, str) and "fromJson(needs.changed.outputs.matrix)" in mx, f"matrix 不是动态切表：{mx}"
 print("ok")
 PY
-then ok "A3 changed job + packages.needs/if" "$(tail -1 "$GATE_LOG")"
-else bad "A3 changed job + packages.needs/if" "$(tail -1 "$GATE_LOG")"; fi
+then ok "A3 changed job + packages.needs/if/动态 matrix" "$(tail -1 "$GATE_LOG")"
+else bad "A3 changed job + packages.needs/if/动态 matrix" "$(tail -1 "$GATE_LOG")"; fi
 
 # A4 阴性控制：把 if 摘掉后 A3 的断言必须红（证明 A3 不是照着现状写的假绿）。
 GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-neg.out"
 if py "$CI" >"$GATE_LOG" 2>&1 <<'PY'
 import sys, yaml, copy
-d = yaml.safe_load(open(sys.argv[1]))
-d = copy.deepcopy(d)
+d = copy.deepcopy(yaml.safe_load(open(sys.argv[1])))
 d["jobs"]["packages"].pop("if", None)
 cond = d["jobs"]["packages"].get("if") or ""
-ok = "needs.changed.outputs.all" in cond
+ok = "needs.changed.outputs.any" in cond
 print("BAD：摘掉 if 后仍被判为有跳过判据" if ok else "GOOD：摘掉 if 后 A3 会红")
 sys.exit(0 if not ok else 1)
 PY
@@ -93,26 +95,29 @@ PY
 then ok "A5 触发器面（tags 挡 + branches 在 + paths-ignore 对齐）" "$(tail -1 "$GATE_LOG")"
 else bad "A5 触发器面" "$(tail -1 "$GATE_LOG")"; fi
 
-sec A "matrix 与 workspaces（沿用第 7 轮口径，双向差集）"
-# A6 为什么仍然查字面量：`pkg:` 清单是本批**故意保留**的静态面——跳过靠 job 级 `if`，不靠动态 matrix，
-# 因此「matrix ↔ workspaces 双向差集为空」这条老判据继续成立，不需要改历史门。
+sec A "matrix 真源与 workspaces"
+# A6 为什么不再查 ci.yml 字面量：job 级 if 不能引用 matrix ⇒ 矩阵整表动态化，真源搬到
+# scripts/ci-matrix.json（契约门 C26 与历史门 A:ci 已同步改读这个 SSOT）。
+# A6 查「SSOT ↔ workspaces 双向」+「ci.yml 不许再写死第二份 include」——两条缺一就会双真源漂移。
 GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-ws.out"
-if py "$CI" "$ROOT/package.json" >"$GATE_LOG" 2>&1 <<'PY'
+if py scripts/ci-matrix.json "$ROOT/package.json" >>"$GATE_LOG" 2>&1 <<'PY'
 import json, re, sys
-ci = open(sys.argv[1]).read()
+rows = json.load(open(sys.argv[1]))
 ws = set(json.load(open(sys.argv[2]))["workspaces"])
-pk = set(re.findall(r"pkg:\s*([A-Za-z0-9_.-]+)", ci))
-print("matrix-only:", sorted(pk - ws), "workspaces-only:", sorted(ws - pk))
+pk = {r["pkg"] for r in rows}
+print("matrix-only:", sorted(pk - ws), "workspaces-only:", sorted(ws - pk), file=sys.stderr)
 sys.exit(0 if pk == ws else 1)
 PY
-then ok "A6 matrix ↔ workspaces 无差集" "$(tail -1 "$GATE_LOG")"
-else bad "A6 matrix ↔ workspaces 无差集" "$(tail -1 "$GATE_LOG")"; fi
+then ok "A6 SSOT ↔ workspaces 无差集" "$(tail -1 "$GATE_LOG")"
+else bad "A6 SSOT ↔ workspaces 无差集" "$(tail -1 "$GATE_LOG")"; fi
+chk "A6b ci.yml 无静态 include（单一真源）" \
+  "! grep -qE '^[[:space:]]*-[[:space:]]*\{[[:space:]]*pkg:' '$CI'"
 
 sec A "公开快照面"
 # A7 新文件必须能被公开快照导出（不带本机路径 / 内部计划引用）：导出脚本自己会跑 prepublish-scan，
 # 这里只查本批新增的两个文件，避免每次 gate 都做一次 4.5 M 的全树导出。
 notgrep "A7 新增文件无本机路径" '/home/[a-z]+|~/.pi/|pi-hub-suite|127\.0\.0\.1' \
-  scripts/ci-changed.mjs "$CI"
+  scripts/ci-changed.mjs scripts/ci-matrix.json "$CI"
 
 if [ "$FAST" = 0 ]; then
   sec S "回归"

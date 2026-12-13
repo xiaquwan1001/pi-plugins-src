@@ -1299,29 +1299,62 @@ function checkRegistryNpmVersions() {
 	else ok(id, `${inspected} 个 npm 段与 package.json 一致（其中 ${unpublished} 条「本地 X 未发布」；不联网）`);
 }
 
-/** C26：CI 的 packages matrix 的 `pkg:` 集合 ↔ 根 package.json 的 `workspaces` 集合（双向差集为空）。 */
+/** C26：CI 的 packages matrix 的 `pkg:` 集合 ↔ 根 package.json 的 `workspaces` 集合（双向差集为空）。
+ *
+ * 2026-12-13 起数据源从 ci.yml 的静态 `include:` 行搬到 `scripts/ci-matrix.json`：
+ * 唯一的 job 级 `if` 是「按包跳过」判据，而 `jobs.<id>.if` 在 `strategy.matrix` 展开**之前**求值、
+ * 拿不到 matrix 上下文 ⇒ 只能把整张矩阵改成 `changed` job 切好的动态矩阵。
+ * 不变量没变（包名集合 ↔ workspaces 双向差集为空），所以 C26 保留原 id；另外新增一条副判据：
+ * ci.yml 里**不许**再写死第二份 `- { pkg: … }` 静态 include（两份真源就会漂）。
+ */
 function checkCiMatrixWorkspaces() {
 	const id = "C26 CI packages matrix ↔ workspaces（双向差集为空）";
-	const yml = read(".github/workflows/ci.yml");
-	if (yml === undefined) {
-		bad(id, ".github/workflows/ci.yml 不存在");
+	const raw = read("scripts/ci-matrix.json");
+	if (raw === undefined) {
+		bad(id, "scripts/ci-matrix.json 不存在（CI 包矩阵的唯一真源）");
 		return;
 	}
-	const matrix = new Set([...yml.matchAll(/^\s*-\s*\{\s*pkg:\s*([A-Za-z0-9_./-]+)/gm)].map((m) => m[1]));
+	let entries;
+	try {
+		entries = JSON.parse(raw);
+	} catch (e) {
+		bad(id, `scripts/ci-matrix.json 不是合法 JSON：${e.message}`);
+		return;
+	}
+	if (!Array.isArray(entries) || entries.length === 0) {
+		bad(id, "scripts/ci-matrix.json 是空表或不是数组");
+		return;
+	}
+	const matrix = new Set(entries.map((e) => e && e.pkg).filter((p) => typeof p === "string"));
 	const rootPkg = json("package.json");
 	const workspaces = new Set(Array.isArray(rootPkg?.workspaces) ? rootPkg.workspaces : []);
 	if (matrix.size === 0) {
-		bad(id, "ci.yml 未解析出 packages matrix 的 pkg 项");
+		bad(id, "scripts/ci-matrix.json 未解析出 pkg 项");
 		return;
 	}
 	if (workspaces.size === 0) {
 		bad(id, "根 package.json 的 workspaces 为空或不可解析");
 		return;
 	}
+	// 副判据：ci.yml 不能又长出一份静态 include（注释里的行不算：以 `#` 开头的会被下面的正则排除）。
+	const yml = read(".github/workflows/ci.yml");
+	if (yml === undefined) {
+		bad(id, ".github/workflows/ci.yml 不存在");
+		return;
+	}
+	const dupe = [...yml.matchAll(/^\s*-\s*\{\s*pkg:\s*([A-Za-z0-9_./-]+)/gm)].map((m) => m[1]);
+	if (dupe.length > 0) {
+		bad(id, `ci.yml 又写死了 ${dupe.length} 行静态 matrix include（唯一真源应为 scripts/ci-matrix.json）`);
+		return;
+	}
+	if (!/matrix:\s*\$\{\{\s*fromJson\(needs\.changed\.outputs\.matrix\)\s*\}\}/.test(yml)) {
+		bad(id, "ci.yml 的 packages matrix 不是 fromJson(changed.outputs.matrix)");
+		return;
+	}
 	const matrixOnly = [...matrix].filter((pkg) => !workspaces.has(pkg)).sort();
 	const workspacesOnly = [...workspaces].filter((pkg) => !matrix.has(pkg)).sort();
 	if (matrixOnly.length === 0 && workspacesOnly.length === 0) {
-		ok(id, `matrix ${matrix.size} 项 == workspaces ${workspaces.size} 项`);
+		ok(id, `matrix ${matrix.size} 项 == workspaces ${workspaces.size} 项（SSOT: scripts/ci-matrix.json）`);
 		return;
 	}
 	bad(
