@@ -167,6 +167,35 @@ export function saveState(p: ReturnType<typeof gwPaths>, state: GatewayState): v
 	saveJson(path.join(path.dirname(p.sync), "pending-reply.json"), state.pending ?? {});
 }
 
+// ---------------------------------------------------------------- 发送失败的归因
+
+/**
+ * iLink 的 `ret=-2 prepare failed` **不是账号凭据失效**（长轮询一直 ok 就说明 token 活着），
+ * 而是**会话级 `context_token` 过期**：它只随入站消息下发，静默太久（实测 6 天）就寄了，
+ * 之后每一条出站都会被拒，直到收到新的一条入站消息刷新它。
+ *
+ * 分开归因是为了可诊断：报 `send-failed` 只会让人去查凭据（方向错），要直接告诉人「发一条微信即可」。
+ */
+export function classifySendError(error: unknown): { reason: "context-stale" | "send-failed"; hint?: string } {
+	const text = String((error as Error)?.message ?? error);
+	if (/ret=-2\b/.test(text) || /prepare failed/i.test(text)) {
+		return {
+			reason: "context-stale",
+			hint: "context_token 过期（不是凭据失效）：给 bot 发一条微信刷新，或等下一次入站后自动重试",
+		};
+	}
+	return { reason: "send-failed" };
+}
+
+/** `context-tokens.json` 的年龄（秒）：给 `status` 看「上一次入站是多久以前」。无文件/读不到 = null。 */
+export function contextTokenAgeSec(p: ReturnType<typeof gwPaths>, now = Date.now()): number | null {
+	try {
+		return Math.max(0, Math.round((now - fs.statSync(p.context).mtimeMs) / 1000));
+	} catch {
+		return null;
+	}
+}
+
 // ---------------------------------------------------------------- 入站
 
 export function handleInbound(cfg: GatewayConfig, msg: WeixinMsg, state: GatewayState, deps: GatewayDeps): { slug: string; file: string } | null {
@@ -244,7 +273,7 @@ export async function drainOutbox(cfg: GatewayConfig, state: GatewayState, deps:
 			deps.log("sent", { merged: digests.length });
 		} catch (error) {
 			for (const d of digests) requeueOrFail(p, d.working, error);
-			deps.log("send-failed", { merged: digests.length, error: String(error) });
+			logSendFailure(deps, p, null, error);
 		}
 	}
 	return sent;
@@ -273,11 +302,36 @@ async function sendOne(cfg: GatewayConfig, state: GatewayState, deps: GatewayDep
 		await deps.sendText({ to: cfg.userId, text, opts: { baseUrl: cfg.baseUrl, token: cfg.token, contextToken: state.contextTokens[cfg.userId] ?? "", timeoutMs: 30_000 } });
 		finish(working, p.sent, { sentAt: new Date().toISOString() });
 		if (item.requiresReply) state.pending = { slug: item.slug, at: deps.now().getTime() };
+		clearContextStale(p);
 		deps.log("sent", { slug: item.slug, priority: priorityOf(item.priority), chars: text.length });
 		await deps.sleep(cfg.throttleMs);
 	} catch (error) {
 		requeueOrFail(p, working, error);
-		deps.log("send-failed", { slug: item.slug, error: String(error) });
+		logSendFailure(deps, p, item.slug, error);
+	}
+}
+
+/** 发送失败：归因 + 落盘「context 过期」标记（供 `status` 读）+ 带 hint 的审计日志。 */
+function logSendFailure(deps: GatewayDeps, p: ReturnType<typeof gwPaths>, slug: string | null, error: unknown): void {
+	const cls = classifySendError(error);
+	if (cls.reason === "context-stale") {
+		saveJson(p.contextStale, { at: new Date().toISOString(), slug, error: String(error), hint: cls.hint });
+	} else {
+		// 其它失败不拿旧标记骗人：这次不是 context 问题，状态以本次为准
+		try {
+			fs.rmSync(p.contextStale, { force: true });
+		} catch {
+			/* ignore */
+		}
+	}
+	deps.log("send-failed", { ...(slug ? { slug } : {}), reason: cls.reason, error: String(error), ...(cls.hint ? { hint: cls.hint } : {}) });
+}
+
+function clearContextStale(p: ReturnType<typeof gwPaths>): void {
+	try {
+		fs.rmSync(p.contextStale, { force: true });
+	} catch {
+		/* ignore */
 	}
 }
 
@@ -410,6 +464,7 @@ export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?:
 			sent,
 			pendingOutbox: listOutbox(p.outbox).length,
 			pendingReply: state.pending ?? null,
+			contextStale: fs.existsSync(p.contextStale),
 		});
 		await deps.sleep(300);
 	}

@@ -5,6 +5,12 @@
 **纯文件队列** `inbox-queue/`，由消费方（MCP `wechat_pull`，或任何读文件的程序）自己拉走。
 网关**不依赖 pi-mailbox**：跨进程注入到交互会话是 pi-mailbox 的事，网关只管把消息按 slug 排好队。
 
+**归属（2026-12-13 定）：本仓 = 唯一真源。** 代码、协议适配、测试门禁、双远端（GitHub + USTC）与 npm
+发布都在 `~/pi-plugins/pi-wechat-gateway`。别的仓（`pi-hub`、`pi-auto`、任何会话脚本）都是**消费者**：
+只用本包发布的 CLI（`pi-wechat-gateway send …`）或 README 冻结的 `outbox/` 文件面，**不 import `src/`、
+不复制 vendor 适配**。理由是它是机器级基础设施：一条通道、一个长轮询、一份凭据（`~/.pi/wechat`）、
+一个 systemd 单元，换 iLink 协议或修 `ret=-2` 这类问题只该在一个仓发生一次。
+
 **也是一个 pi 包（`pi install npm:pi-wechat-gateway`，0.8.1 起）**：包内 `skills/wechat-gateway` 是给模型的
 用法与判据（三个 MCP 工具、`digest`/`now`/`urgent`、拉走即已读、心跳排障）。装成 pi 包只是把这套说明
 交给模型；服务本体仍然是你自己 `npm i -g` + `pi-wechat-gateway install` 起的 systemd 单元（pi 不代管）。
@@ -259,6 +265,26 @@ pi-wechat-gateway install | uninstall
 网关**只读**凭据：不要把凭据写进仓库、提交历史或长期记忆里。
 
 ## 已踩的坑（改代码前先看）
+
+### 2026-12-13：静默太久 ⇒ `ret=-2 prepare failed`，失活的是 **context_token** 不是凭据
+
+- 现象：开机自动会话干完后往 outbox 落件，网关每次 `send-failed … ret=-2 errmsg=prepare failed`；
+  而 `status` 里 `credentials.ok=true`、`heartbeatFresh=true`、`pollFailStreak=0`（长轮询一直好着）。
+- 根因：iLink 的 `sendmessage` 需要**会话级 `context_token`**（只能从入站消息拿到，存
+  `<stateDir>/context-tokens.json`）。上次入站是 6 天前，token 过期 ⇒ 所有出站被拒；
+  实测收到一条入站后同样的发送立刻 `sent`。所以 `credentials.ok` 绿并不代表发得出去。
+- 现在怎么看出问题（`status` 新增读数）：
+
+  ```json
+  "context": { "tokenAgeSec": 540000, "stale": { "at": "…", "slug": "boot-pi-auto", "hint": "context_token 过期…" } }
+  ```
+
+  `tokenAgeSec` = `context-tokens.json` 的 mtime 年龄（越大越可能过期）；`stale` 非空 = 最近一次发送
+  就是被 `ret=-2` 拒的。`gateway.log` 的 `send-failed` 也带 `reason: "context-stale"` + `hint`。
+- **修复动作只有一个：给 bot 发一条微信**（刷新 token），outbox 里的件仍在（`attempts` 计数，
+  3 次才进 `failed/`），下一轮自动重发；下次发送成功会清掉 `context-stale.json`。
+- 归因函数 `classifySendError()`：只有 `ret=-2` / `prepare failed` 才算 `context-stale`，
+  其它失败一律 `send-failed`（不把网络抖动说成 token 过期）。用例 `test/context-stale.test.mjs`。
 
 ### 2026-12-05：积压消息被当「刚收到」投给同目录新会话
 

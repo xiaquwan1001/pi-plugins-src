@@ -147,6 +147,8 @@ export function gwPaths(stateDir: string) {
 		sync: path.join(stateDir, "sync.json"),
 		context: path.join(stateDir, "context-tokens.json"),
 		heartbeat: path.join(stateDir, "heartbeat.json"),
+		/** `ret=-2 prepare failed` 的落盘标记（context_token 过期的证据，成功发送后清掉）。 */
+		contextStale: path.join(stateDir, "context-stale.json"),
 		log: path.join(stateDir, "gateway.log"),
 	};
 }

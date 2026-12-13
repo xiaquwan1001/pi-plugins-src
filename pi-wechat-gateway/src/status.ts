@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { gwPaths, type GatewayConfig } from "./config.ts";
 import { queueDepth } from "./deliver.ts";
+import { contextTokenAgeSec } from "./gateway.ts";
 import { readLogin } from "./login.ts";
 import { listPresence } from "./presence.ts";
 import { heartbeatFresh, readClearedMarker, unitActive, unitInstalled, UNIT } from "./ops.ts";
@@ -54,6 +55,12 @@ export function buildStatus(cfg: GatewayConfig): Record<string, unknown> {
 			baseUrl: cfg.baseUrl,
 			cleared: readClearedMarker(cfg.stateDir),
 			ok: Boolean(cfg.token),
+		},
+		// 出站能不能发，看的是**会话级 context_token**（随入站消息下发），不是账号凭据：
+		// `tokenAgeSec` 大 + `stale` 非空 = 静默太久，发一条微信即可恢复。
+		context: {
+			tokenAgeSec: contextTokenAgeSec(p),
+			stale: readJson(p.contextStale),
 		},
 		login: readLogin(cfg.stateDir),
 		// 入站只有队列一条路：深度 = 还没被 wechat_pull 拉走的条数（不需要 presence）

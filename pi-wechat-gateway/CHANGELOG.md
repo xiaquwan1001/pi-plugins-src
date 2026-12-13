@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.6 — 2026-12-13
+
+- **出站失败归因（`context_token` 过期不再是黑箱）**：`ret=-2 prepare failed` 实际是**会话级 context_token**
+  过期（只能从入站消息刷新），而不是账号凭据失效——实测 `status` 里凭据/心跳全绿时所有出站都被拒。
+  - `classifySendError()`：只把 `ret=-2` / `prepare failed` 认成 `context-stale`，其它失败仍是 `send-failed`；
+  - 失败落盘 `<stateDir>/context-stale.json`（带 slug/error/hint），发送成功自动清掉；
+    `gateway.log` 的 `send-failed` 带 `reason` + `hint`，heartbeat 带 `contextStale`；
+  - `status`（与 MCP `wechat_status`）新增 `context: { tokenAgeSec, stale }`：年龄 = `context-tokens.json`
+    的 mtime，`stale` 非空 = 最近一次发送就是被 `ret=-2` 拒的。
+  - outbox 件照旧保留重试（`attempts` 计数，3 次才进 `failed/`），收到一条入站后自动恢复。
+- 文档：README 顶部加「归属 = 本仓唯一真源」，新增这条踩坑记录；SKILL 排障加 `context.stale` 判据；
+  hub 侧 README 写明「只经 CLI / outbox 消费」。用例 88 → 93（`test/context-stale.test.mjs` 5 条，含阴性控制）。
+
 ## 0.8.5 — 2026-12-12
 
 - 依赖 pin：`pi-plugin-kit` 0.5.0 → 0.6.0、`mcp-stdio-server` 0.2.2 → 0.2.3。
