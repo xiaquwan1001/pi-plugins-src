@@ -12,6 +12,10 @@
  * ⇒ 允许首写者接管（换新 token + `mode:"owner"`），原 viewer 下一拍刷不上心跳就降成 follower。
  * 活着的 `mode:"owner"` 永不被抢（只能当 follower）——写者之间仍只有一个，escape 语义不变。
  *
+ * 指针的每一次变更（首次认领 / 接管 / 刷新已有指针）都在 `owners/<key>.lock/` 临界区（`mkdir` 原子建）
+ * 内完成 read → 判定 → write → 回读 ⇒ 互斥，不是「read→rename 写完再回读」的假 CAS。锁只等 2 s
+ * 就放弃（退 follower，不阻塞心跳）；残留锁按 mtime + holder pid 判死锁（5 s）强夺并记审计。
+ *
  * 为什么不是「从 claim 里挑最早的那个」：claim 是**一进程一文件**（后来的进程不能覆盖前一个），
  * 天然排不出「谁是第一个」；同一毫秒双启只能靠 pid 兜底，而且依赖「双方都已写下 claim」的时间窗。
  * 指针是原子的：两个进程同时抢，只有一家建得出来，另一家读到同一份。
@@ -38,6 +42,127 @@ export function ownersDir(opts = {}) {
 
 export function ownerPath(file, opts = {}) {
   return path.join(ownersDir(opts), `${sessionKey(file)}.owner.json`);
+}
+
+// ---------------------------------------------------------------- 指针临界区锁
+
+/**
+ * 指针的临界区锁：`owners/<key>.lock/` **目录**（`mkdir` 在 POSIX/NTFS 上都是原子的：同一时刻
+ * 只有一个进程建得出来，失败方拿 `EEXIST`）。锁内完成 read → 判定 → write → 回读，
+ * 把「首次认领 / 接管活 viewer / 刷新已有指针」变成**真互斥**。
+ *
+ * 为什么需要：`writeJson` 是 tmp+rename（原子替换，不是 CAS）。两个进程几乎同时首写时，
+ * 各自的 read 都可能落在对方 rename 之前 ⇒ 双方都判定「可以接管」并各自返回 ok（各自 token），
+ * 一拍内才靠回读收敛，期间双方都可能写同一份 jsonl。加一把锁把这个窗口收成 0。
+ *
+ * 持有上限：等待方最多等 `OWNER_LOCK_TIMEOUT_MS`（2 s）—— 临界区只有几次 fs 调用，够用；
+ * 等不到就**放弃**并返回 `{ok:false, reason:"owner-lock-busy"}`，调用方按现有规则退成 follower，
+ * 下一拍心跳再判（绝不把心跳卡在锁上）。
+ *
+ * 残骸（进程被 kill -9）：锁目录会留下，但**不会永久阻塞**。判死锁用「目录 mtime + holder.json 的
+ * pid/starttime」：持有者 pid 已不在 ⇒ 立即强夺；pid 还活着但锁龄超过 `OWNER_LOCK_STALE_MS`(5 s)
+ * ⇒ 也强夺（临界区远短于 5 s，只可能是进程被挂起/在锁内崩溃的残骸）。强夺先 `rename` 到唯一墓地
+ * 再删（rename 原子 ⇒ 多个抢锁者只有一个成功），并往 `owners/lock-steals.log` 追加一行审计。
+ */
+const OWNER_LOCK_TIMEOUT_MS = 2000;
+const OWNER_LOCK_STALE_MS = 5000;
+
+/** 锁目录路径（与 `ownerPath` 同目录、同 key，后缀 `.lock`）。 */
+function ownerLockPath(file, opts = {}) {
+  return path.join(ownersDir(opts), `${sessionKey(file)}.lock`);
+}
+
+/** 同步小睡：锁只等几毫秒，不值得把整条同步调用链改成 async。 */
+function lockPause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function lockHolder(lockDir) {
+  return readJson(path.join(lockDir, "holder.json"));
+}
+
+/** 锁残骸判定：返回 `{holder, ageMs, why}` 表示可强夺，`null` 表示锁还新鲜/持有者还活着。 */
+function staleLock(lockDir, opts = {}) {
+  let ageMs;
+  try {
+    ageMs = Date.now() - fs.statSync(lockDir).mtimeMs;
+  } catch {
+    return null; // 已经不在了（别人释放/强夺）：回去重试 mkdir 即可
+  }
+  const staleMs = Number(opts.lockStaleMs ?? OWNER_LOCK_STALE_MS);
+  const holder = lockHolder(lockDir);
+  if (ageMs > staleMs) return { holder, ageMs, why: "age" };
+  if (holder && typeof holder.pid === "number" && !pidAlive(holder.pid, holder.startTime)) {
+    return { holder, ageMs, why: "dead-pid" };
+  }
+  return null;
+}
+
+/** 强夺残留锁（rename 到唯一墓地再删；失败方只会看到 ENOENT 然后回去抢 mkdir）。 */
+function stealStaleLock(lockDir, stale, opts = {}) {
+  const grave = `${lockDir}.stale-${process.pid}-${Date.now()}`;
+  try {
+    fs.renameSync(lockDir, grave);
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+  fs.rmSync(grave, { recursive: true, force: true });
+  try {
+    fs.appendFileSync(
+      path.join(ownersDir(opts), "lock-steals.log"),
+      `${JSON.stringify({
+        at: nowIso(),
+        lockDir,
+        why: stale.why,
+        ageMs: Math.round(stale.ageMs),
+        holder: stale.holder,
+        selfPid: process.pid,
+      })}\n`,
+    );
+  } catch {
+    /* 审计写不进去不阻塞主流程 */
+  }
+  return true;
+}
+
+/**
+ * 进临界区：拿到返回 `{release}`，等满超时返回 `null`（调用方退 follower，不阻塞心跳）。
+ */
+function acquireOwnerLock(file, opts = {}) {
+  const lockDir = ownerLockPath(file, opts);
+  const timeoutMs = Number(opts.lockTimeoutMs ?? OWNER_LOCK_TIMEOUT_MS);
+  const startedAt = Date.now();
+  const holder = { pid: process.pid, startTime: procStartTime(process.pid), at: nowIso() };
+  for (;;) {
+    try {
+      fs.mkdirSync(lockDir, { mode: 0o700 });
+      try {
+        writeJson(path.join(lockDir, "holder.json"), holder);
+      } catch {
+        /* holder.json 只服务死锁判定：写不进去就退化成「按锁龄判」 */
+      }
+      return {
+        lockDir,
+        release() {
+          const current = lockHolder(lockDir);
+          // 自己持锁超过 5 s 被强夺时，锁目录已经属于新持有者：别替别人解锁
+          if (current && current.pid !== process.pid) return;
+          try {
+            fs.rmSync(lockDir, { recursive: true, force: true });
+          } catch {
+            /* 已不在 */
+          }
+        },
+      };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    const stale = staleLock(lockDir, opts);
+    if (stale && stealStaleLock(lockDir, stale, opts)) continue;
+    if (Date.now() - startedAt >= timeoutMs) return null;
+    lockPause(5);
+  }
 }
 
 /**
@@ -96,44 +221,51 @@ export function tryClaimOwner(file, info = {}, opts = {}) {
   };
   fs.mkdirSync(ownersDir(opts), { recursive: true });
   const target_file = ownerPath(target, opts);
-  const attempts = opts.attempts ?? 3;
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      fs.writeFileSync(target_file, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-      return { ok: true, owner: record, adopted: i > 0 };
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      const current = readJson(target_file);
-      // 自己的指针（token 对得上）= viewer → owner 的升级：原子重写同一份文件，不换路径、不留空窗
-      if (ownerVersionOk(current) && info.token && current.token === info.token) {
-        const upgraded = { ...record, token: current.token, claimedAt: current.claimedAt ?? record.claimedAt };
-        writeJson(target_file, upgraded);
-        return { ok: true, owner: upgraded, adopted: false, upgraded: current.mode !== "owner" };
-      }
-      // 另一活进程只是以一个 viewer 指针占位（打开会话、还没写）：允许本进程首写接管。
-      // 为什么必须可抢：它没在写；本进程若退成 follower 仍会写同一份 jsonl ⇒ 双写（D2 要防的正是这个）。
-      // 抢完换新 token ⇒ 原 viewer 下次 refreshOwner 失败，按「已不是持针者」降 follower。
-      if (ownerVersionOk(current) && current.mode === "viewer" && ownerAlive(current, opts)) {
-        writeJson(target_file, record);
-        // 两个写者同时接管同一个 viewer 时，rename 只留最后一份：回读确认自己是不是那份，不是就下一轮读成
-        // 活 owner ⇒ follower。这不能把 read→write 变成 CAS（极小窗口仍在，见 README 诚实边界），只是不自欺。
-        const landed = readJson(target_file);
-        if (ownerVersionOk(landed) && landed.token === record.token) {
-          return { ok: true, owner: record, adopted: true, tookOverViewer: true };
-        }
-        continue; // 被同时接管者盖掉了：下一轮读到的就是活 owner ⇒ follower
-      }
-      // 活 owner：仍不许接管（两个写者只能一个真写 + 一个 follower，escape 语义不变）
-      if (ownerAlive(current, opts)) return { ok: false, owner: current, reason: "owned-by-live-process" };
-      // 死主：先摘掉指针再抢；抢输的一方下一轮 EEXIST → 读到新主人。
+  // 真互斥：read → 判定 → write → 回读全在 `owners/<key>.lock` 临界区内（见 acquireOwnerLock 注释）。
+  // 等锁超时 = 退 follower（`owner-lock-busy`），下一拍心跳再判；绝不把心跳卡在锁上。
+  const lock = acquireOwnerLock(target, opts);
+  if (!lock) return { ok: false, owner: readJson(target_file), reason: "owner-lock-busy" };
+  try {
+    const attempts = opts.attempts ?? 3;
+    for (let i = 0; i < attempts; i += 1) {
       try {
-        fs.unlinkSync(target_file);
-      } catch {
-        /* 别人已经摘了 */
+        fs.writeFileSync(target_file, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+        return { ok: true, owner: record, adopted: i > 0 };
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+        const current = readJson(target_file);
+        // 自己的指针（token 对得上）= viewer → owner 的升级：原子重写同一份文件，不换路径、不留空窗
+        if (ownerVersionOk(current) && info.token && current.token === info.token) {
+          const upgraded = { ...record, token: current.token, claimedAt: current.claimedAt ?? record.claimedAt };
+          writeJson(target_file, upgraded);
+          return { ok: true, owner: upgraded, adopted: false, upgraded: current.mode !== "owner" };
+        }
+        // 另一活进程只是以一个 viewer 指针占位（打开会话、还没写）：允许本进程首写接管。
+        // 为什么必须可抢：它没在写；本进程若退成 follower 仍会写同一份 jsonl ⇒ 双写（D2 要防的正是这个）。
+        // 抢完换新 token ⇒ 原 viewer 下次 refreshOwner 失败，按「已不是持针者」降 follower。
+        // 锁保证了「判定可抢 → 写」之间没有第二个写者插进来；回读仍留着当断言（拿不到自己那份才重试）。
+        if (ownerVersionOk(current) && current.mode === "viewer" && ownerAlive(current, opts)) {
+          writeJson(target_file, record);
+          const landed = readJson(target_file);
+          if (ownerVersionOk(landed) && landed.token === record.token) {
+            return { ok: true, owner: record, adopted: true, tookOverViewer: true };
+          }
+          continue;
+        }
+        // 活 owner：仍不许接管（两个写者只能一个真写 + 一个 follower，escape 语义不变）
+        if (ownerAlive(current, opts)) return { ok: false, owner: current, reason: "owned-by-live-process" };
+        // 死主：先摘掉指针再抢；抢输的一方下一轮 EEXIST → 读到新主人。
+        try {
+          fs.unlinkSync(target_file);
+        } catch {
+          /* 别人已经摘了 */
+        }
       }
     }
+    return { ok: false, owner: readJson(target_file), reason: "claim-race-retried-out" };
+  } finally {
+    lock.release();
   }
-  return { ok: false, owner: readJson(target_file), reason: "claim-race-retried-out" };
 }
 
 /**
@@ -167,35 +299,43 @@ export function ensureViewerPointer(file, info = {}, opts = {}) {
   };
   fs.mkdirSync(ownersDir(opts), { recursive: true });
   const target_file = ownerPath(target, opts);
-  const attempts = opts.attempts ?? 3;
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      fs.writeFileSync(target_file, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-      return { ok: true, owner: record, refreshed: false };
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      const current = readJson(target_file);
-      if (ownerVersionOk(current) && current.pid === selfPid) {
-        // 自己的指针（本进程另一次 session_start 留下的）：刷新心跳，mode/token 保持不变
-        const mine = {
-          ...record,
-          token: current.token,
-          mode: current.mode === "owner" ? "owner" : "viewer",
-          claimedAt: current.claimedAt ?? record.claimedAt,
-        };
-        writeJson(target_file, mine);
-        return { ok: true, owner: mine, refreshed: true };
-      }
-      if (ownerAlive(current, opts)) return { ok: false, owner: current, reason: "owned-by-live-process" };
-      // 死主 / 不认识的旧指针：摘掉再占位（viewer 也允许接管死指针，不必等人工删文件）
+  // 与 tryClaimOwner 同一把锁：这里也有「读到旧指针 → 写」两步（刷自己的心跳 / 取死主指针），
+  // 不加锁就可能与同时发生的接管互相覆盖。等锁超时 = 本拍不写指针（返回 owner-lock-busy）。
+  const lock = acquireOwnerLock(target, opts);
+  if (!lock) return { ok: false, owner: readJson(target_file), reason: "owner-lock-busy" };
+  try {
+    const attempts = opts.attempts ?? 3;
+    for (let i = 0; i < attempts; i += 1) {
       try {
-        fs.unlinkSync(target_file);
-      } catch {
-        /* 别人已经摘了 */
+        fs.writeFileSync(target_file, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+        return { ok: true, owner: record, refreshed: false };
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+        const current = readJson(target_file);
+        if (ownerVersionOk(current) && current.pid === selfPid) {
+          // 自己的指针（本进程另一次 session_start 留下的）：刷新心跳，mode/token 保持不变
+          const mine = {
+            ...record,
+            token: current.token,
+            mode: current.mode === "owner" ? "owner" : "viewer",
+            claimedAt: current.claimedAt ?? record.claimedAt,
+          };
+          writeJson(target_file, mine);
+          return { ok: true, owner: mine, refreshed: true };
+        }
+        if (ownerAlive(current, opts)) return { ok: false, owner: current, reason: "owned-by-live-process" };
+        // 死主 / 不认识的旧指针：摘掉再占位（viewer 也允许接管死指针，不必等人工删文件）
+        try {
+          fs.unlinkSync(target_file);
+        } catch {
+          /* 别人已经摘了 */
+        }
       }
     }
+    return { ok: false, owner: readJson(target_file), reason: "claim-race-retried-out" };
+  } finally {
+    lock.release();
   }
-  return { ok: false, owner: readJson(target_file), reason: "claim-race-retried-out" };
 }
 
 /** 刷自己那份指针（token 不符不动）。心跳过期 = 别人可以接手，所以指针持有者必须定期刷（viewer 也刷）。 */

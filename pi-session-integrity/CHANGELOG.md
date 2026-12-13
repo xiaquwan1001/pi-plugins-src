@@ -28,6 +28,24 @@
 - 用例 48 → 56（+4：活 viewer 首写接管 / 原 viewer 重新裁定 / 活 owner 阴性 / 只有 owner 才写入；
   +2：指针被删后心跳重建 viewer 与 owner / 被 takeover 后降 follower 只提示一次；另 +2 为 `owner.test.mjs`
   的 `tryClaimOwner` 接管正/负单测；所有原用例保持绿）。
+- **指针变更改成 lock 互斥（收掉「2 个 syscall 窗口」）**：首次认领 / 接管活 viewer /
+  `ensureViewerPointer` 对已存在指针的写路径，全部在 `owners/<key>.lock/` 目录临界区（`mkdir` 原子建）内
+  完成 read → 判定 → write → 回读 —— 之前是 read → `writeJson`(tmp+rename) → 回读，**不是 CAS**，两个
+  进程几乎同时首写时双方都可能返回 ok（各自 token）并各写一份 jsonl。现在同一份会话同时只有一个进程能进
+  临界区，输家读到的就是活 owner ⇒ `owned-by-live-process`/follower。只用 Node 内置 `fs`（零新依赖），
+  `CORE_API_VERSION` 保持 3，`claim.mjs` 的写者判据不变。
+  - 等待上限 2 s：等不到返回 `{ok:false, reason:"owner-lock-busy"}` ⇒ 调用方退 follower，下一拍心跳再判
+    （心跳不被锁卡住）。
+  - 死锁残骸不永久阻塞：按目录 mtime + `holder.json` 的 pid/starttime 判死锁 —— 死 pid 立即强夺；
+    pid 活着但锁龄 > 5 s 也强夺；强夺先 rename 到唯一墓地再删，并往 `owners/lock-steals.log` 记审计
+    （`why: dead-pid|age`、锁龄、原持有者、执行者）。
+  - 残留口径：锁只覆盖同一 `agentDir` 下本机进程的**指针仲裁**；`refreshOwner`/`releaseOwner` 仍是 token
+    校验的 read→write/unlink，不在锁内（毫秒窗口内可能写回/删掉新指针，下一拍按角色重建、一拍内收敛，
+    不会产生第二个写者）。锁原子性依赖底层 `mkdir`（本地 FS 与主流 NFS；其它共享 FS 未验）。
+- 用例 59 → 62：新增 `test/takeover-concurrent.test.mjs` —— **真子进程**（`node --input-type=module -e`，
+  两个进程按绝对时间戳自旋对齐）对同一 viewer 指针并发首写 **20 轮**，每轮断言恰好一家拿到
+  `mode:"owner"`、输家 `refreshOwner` 失败、最终指针只有赢家一个 pid；另 +2 为锁自身行为（活持有者占锁
+  ⇒ 2 s 超时退 follower 且不写指针；死 pid / 锁龄超 5 s 的残留锁强夺并各记一条审计）。
 
 ## 0.5.7 — 2026-12-12
 

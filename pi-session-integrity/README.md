@@ -36,9 +36,29 @@ pi install npm:pi-session-integrity    # 本仓 0.6.0（未发布；npm latest =
 写同一份 jsonl ⇒ 两个进程同时追加（正是本包要防的双写）。抢完原 viewer 下一拍 `refreshOwner` 失败 ⇒
 它按原角色重建失败（指针已被活 owner 持有）⇒ 降 follower 并只提示一次，**不再自称持针者**；它要写只能
 重新裁定（抢不到就是「正在写的跟随者」+ 告警）。**活 `mode:"owner"` 永不被接管**（只能 follower），
-`escape` 语义不变。接管与「同 token 升级」同形：read → `writeJson`（tmp+rename）**不是 CAS**，两个写者同时
-接管同一个 viewer 时有极小覆盖窗口（本版用「写完回读、token 不是自己就下一轮读成活 owner ⇒ follower」把窗口
-压到一拍内；要彻底收需 rename 前复核 token 或加锁，留待下一版）。
+`escape` 语义不变。
+
+**指针变更是 lock 互斥，不是「写完回读」的假 CAS**：首次认领 / 接管活 viewer / 刷新已有指针（含
+`ensureViewerPointer` 对已存在指针的写路径）都在 **`owners/<key>.lock/` 目录**里做 —— `mkdir` 是原子的，
+同一时刻只有一个进程建得出来；锁内完成 read → 判定 → write → 回读。因此两个进程**几乎同时**首写同一个
+viewer 时，只有一个返回 `{ok:true}` 并写成 owner，另一个拿到 `{ok:false, reason:"owned-by-live-process"}`
+（退 follower）。
+
+- **路径**：`<stateRoot>/owners/<sessionKey>.lock/`（与 `owners/<key>.owner.json` 同目录，内含
+  `holder.json` 记 pid/starttime）。只用 Node 内置 `fs`，零新依赖；`CORE_API_VERSION` 与 `claim.mjs`
+  的写者判据都不动。
+- **持有上限**：等待方最多等 **2 s**（`OWNER_LOCK_TIMEOUT_MS`）。等不到就**放弃**，返回
+  `{ok:false, reason:"owner-lock-busy"}` ⇒ 调用方按既有规则退 follower，下一拍心跳再判；**不阻塞心跳**
+  （心跳线程永不在锁上停超过 2 s）。临界区本身只有几次 fs 调用，正常在毫秒级。
+- **死锁残骸不会永久阻塞**：判死锁 = 目录 mtime + `holder.json` 的 pid/starttime。持有者 pid 已不在 ⇒
+  立即强夺；pid 还活着但锁龄超过 **5 s**（`OWNER_LOCK_STALE_MS`，只可能是进程被挂起/在锁内崩溃的残骸）
+  ⇒ 也强夺。强夺先 `rename` 锁目录到唯一墓地再删（rename 原子 ⇒ 多个抢锁者只有一个成功，不会误删别人刚建的新锁），
+  并往 **`owners/lock-steals.log`** 追加一行审计（时间、锁路径、强夺原因 `dead-pid`/`age`、锁龄、原持有者 pid、
+  执行强夺的 pid）。
+- **残留口径（诚实说清）**：锁只覆盖**同一 `agentDir` 下本机进程**的指针仲裁；`refreshOwner`（只刷自己那份的
+  心跳）与 `releaseOwner` 仍是 token 校验的 read→write/unlink，不在锁内 —— 它们在毫秒级窗口里被接管可能写回/
+  删掉新指针，下一拍按角色重建、一拍内收敛（期间旧指针持有者只是 viewer 或已丢针，不会造成两个写者）。
+  锁的原子性依赖底层 `mkdir`（本地 FS 与主流 NFS 语义；其它共享 FS 未验）。
 
 **心跳也负责重建**：自己以为持针（`amOwner`/`amViewer`）但心跳发现指针不存在/不是自己 ⇒ 按原角色重试一次
 （viewer 重建 `mode:"viewer"`；owner 重试 `tryClaimOwner`，死指针可拿回）。重建失败才降 follower，
