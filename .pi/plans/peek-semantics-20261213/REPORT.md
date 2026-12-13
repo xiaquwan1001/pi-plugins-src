@@ -14,6 +14,7 @@ hub 仓本轮**零改动**（改动 15 项全是对方在 agreed 之后的实现
 | pi-auto / pi-mailbox 用例 | 170 / 132，均 fail=0 | 同上 |
 | docs 行号对拍 | `checked=53 ok=53 fail=0 skipped=6` | `node .pi/plans/.../check-doc-lines.mjs` |
 | 协商 | `status: agreed`；三轮 mailbox（q1 → contract → landed），hub 回信 1 封 | `NEGOTIATION.md` |
+| npm | `pi-session-integrity@0.6.0` 已发布（2026-12-13 14:28 +0800，`dist-tags.latest=0.6.0`） | `npm-pub view pi-session-integrity version` |
 
 ## 1. lane 结果
 
@@ -44,7 +45,7 @@ hub 仓本轮**零改动**（改动 15 项全是对方在 agreed 之后的实现
 1. 接管路径非 CAS（read→原子写→回读），两进程几乎同时首写有约 2 个 syscall 的窗口，一拍内收敛，期间双方都可能写 jsonl（README/CHANGELOG 已写）。
 2. 真双 pi 进程并发首写的 e2e 未跑（用例用 `process.ppid` 扮演另一进程）。
 3. hub 侧「viewer ⇒ 不 spawn / 发送即接管 / `claimed:true`」由对方实现，本仓未验。
-4. `pi-session-integrity@0.6.0` **未发布**（本机 settings 按路径装，不影响本机生效）。
+4. ~~`pi-session-integrity@0.6.0` 未发布~~ → **已发布** 2026-12-13 14:28（+0800，registry `time[0.6.0]=2026-12-13T06:28:53Z`），`npm view pi-session-integrity version` = `0.6.0`、`dist-tags.latest` = `0.6.0`（发布前实测仍是 0.5.7）。本机 settings 仍按路径装。
 
 ## 4.1 协商闭环（第 4 轮）
 
@@ -56,4 +57,4 @@ pin 先留 0.5.7/0.10.2，等 0.6.0 发布后再升；两处 owner 判据统一�
 ## 5. 待用户决定
 
 - 是否提交（建议按路径分两批：`pi-session-integrity/**` + 台账；`tools/` + `pi-mailbox/bin/` + `docs/ownership.md` + 生成物）。
-- 是否发布 `pi-session-integrity@0.6.0`（发布后需给 hub 补一封带版本号的确认，并把 hub 的 `^0.5.6` 收到精确版）。
+- ~~是否发布 `pi-session-integrity@0.6.0`~~ → **已发布**（2026-12-13 14:28，tag `pi-session-integrity@0.6.0` 已推 origin+ustc）；已给 hub 发 `peek-semantics-20261213-published` 确认信，请对方把 `^0.5.6` 收到精确 `0.6.0`。
