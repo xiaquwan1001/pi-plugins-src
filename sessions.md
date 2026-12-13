@@ -1,19 +1,19 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-13 14:05（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-13 14:24（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 811 | 2026-12-13 |
+| pi-agent-handoff | 810 | 2026-12-13 |
 | pi-wechat-gateway | 142 | 2026-12-13 |
 | pi-context-readout | 68 | 2026-12-12 |
 | pi-file-write-guard | 116 | 2026-12-12 |
 | pi-web-search-local | 155 | 2026-12-12 |
-| pi-mailbox | 243 | 2026-12-13 |
-| pi-session-integrity | 109 | 2026-12-13 |
+| pi-mailbox | 245 | 2026-12-13 |
+| pi-session-integrity | 113 | 2026-12-13 |
 | pi-auto | 330 | 2026-12-13 |
 | pi-reload-queue | 41 | 2026-12-12 |
 | pi-plugin-kit | 58 | 2026-12-12 |
@@ -100,7 +100,7 @@
 | 2026-12-11 04:30 | 55 | Task: 实现 L1「信箱可寻址身份」，按草案施工。 必读（先读再改）： - /home/xuqianhui/pi-plugins/.pi | `session.jsonl` ⤬未收藏 |
 |  | 54 | (无标题) | `4996c1a7-6d08-4cdc-9c48-a193e5f85a6f_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-session-integrity — 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警）；0.6.0 起打开会话=viewer（指针 mode 两态：viewer→首写升 owner），viewer 不算写者、只有 viewer 的会话不算冲突（fail-open），`readOwner` 带 mode、新增 `readOwnerMode`，CORE_API_VERSION 仍为 3，CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`；0.6.0 另有活 viewer 首写接管（发送即接管）与心跳指针重建（删/被接管后重建，失败降 follower 只提示一次，避免 hub 见 no-pointer 再 spawn）；降 follower 后每 4 拍退避重试（接管者让位后自行回 viewer）；同进程 `/resume` 同一文件不再把已升 owner 的指针降回 viewer；用例 59
+## pi-session-integrity — 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管），抢不到的进程登记为 follower（算不上写者、不触发告警）；0.6.0 起打开会话=viewer（指针 mode 两态：viewer→首写升 owner），viewer 不算写者、只有 viewer 的会话不算冲突（fail-open），`readOwner` 带 mode、新增 `readOwnerMode`，CORE_API_VERSION 仍为 3，CLI `owner <session> --json` 给 hub 用；claim 心跳 + /proc 写 fd 检测；硬信号时一条告警 + 分歧点快照 + 拒绝切进「别人正在写」的会话；命令 `/session-integrity` `-check` `-fork` `-conflicts` `-legacy` `-audit`；0.6.0 另有活 viewer 首写接管（发送即接管）与心跳指针重建（删/被接管后重建，失败降 follower 只提示一次，避免 hub 见 no-pointer 再 spawn）；降 follower 后每 4 拍退避重试（接管者让位后自行回 viewer）；同进程 `/resume` 同一文件不再把已升 owner 的指针降回 viewer；用例 62
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -110,8 +110,8 @@
 | 2026-12-07 13:16 | 81 | 我们本地经历了几轮插件的重构和增删以后现在留下了哪些能力？今天我需要了解的是关于多个pi进程试图操作同一个会话。我想知道，如果我在主机终端上 | `2026-12-07T13-16-04-676Z_52fde301-4bcc-4463-bbcf-92cf5f44e59a.jsonl` |
 |  | 69 | (无标题) | `9fa9909d-6a62-466c-843a-34d8341b313b_worker_transcript.jsonl` ⤬未收藏 |
 |  | 57 | (无标题) | `f5b5a4d3-f0d0-4aed-b154-38acd9bee53c_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-13 06:13 | 49 | Task: 收尾两项遗留（CAS 互斥 + 真双进程并发 e2e）。仓：/home/xuqianhui/pi-plugins（已提交到 15 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 08:15 | 47 | Task: 你是 lane `followups`（session-guard 拆分）的唯一写者。仓库 /home/xuqianhui/pi | `session.jsonl` ⤬未收藏 |
-| 2026-12-13 05:43 | 44 | Task: 修 L4 reviewer 提的两条真缺口 + 台账漂移（P1/P2 里的功能项）。仓：/home/xuqianhui/pi-p | `session.jsonl` ⤬未收藏 |
 
 ## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；**2026-12-11**：交接入口唯一化（`auto_switch` 去 `handoff`，保留一个发布周期 deprecated alias；交棒只走 `session_handoff`）+ 等待件按会话归属（`TimerEntry/BgJob` 加 `sessionId/origin`、v2 信封带 `procStart`；`/new` 无血缘不继承、`new(parentSession)`/`fork` 收养、`reload`/`resume` 继承；`off` 清本会话保留 shared；`shutdown` 仅 quit 删 state）；用例 170
 
@@ -186,7 +186,7 @@
 | 2026-12-13 03:13 | 64 | Task: 实现新包 pi-session-spawn（唯一写者：pi-session-spawn/** + 根 package.json  | `session.jsonl` ⤬未收藏 |
 |  | 49 | (无标题) | `aab51bd0-eb10-4394-a149-aba23a5adff0_worker_transcript.jsonl` ⤬未收藏 |
 |  | 35 | (无标题) | `56d8bc2e-93d8-4984-ba90-f07443fb6e19_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-13 03:01 | 34 | 加一个插件功能？有时候我希望的不是子代理，而是拉起一个项目内部平级的会话。用于分担原来主会话的调度压力和具体事务。subagent在这里不合 | `2026-12-13T03-01-00-015Z_0ad21390-fc40-4f73-b3e7-53e6c3634870.jsonl` ⤬未收藏 |
+| 2026-12-13 03:01 | 34 | 加一个插件功能？有时候我希望的不是子代理，而是拉起一个项目内部平级的会话。用于分担原来主会话的调度压力和具体事务。subagent在这里不合 | `2026-12-13T03-01-00-015Z_0ad21390-fc40-4f73-b3e7-53e6c3634870.jsonl` |
 
 ## pi-hub-status — pi-hub（~/pi-hub-suite，独立项目）的**薄配套**：一个 `/hub` 命令摊开本机 hub 状态——地址解析与 hub 的 `src/listen.mjs` 同优先级（`PI_HUB_HOST`/`PI_HUB_PORT` > `~/.config/pi-hub/listen.json` > `127.0.0.1:6768`），在线时优先显示 `/v1/health.listen`（真实绑定值，`listen.json` 可能是旧的），3 s 超时，hub 没起/非 200/坏 JSON/坏端口都只出一条可执行提示；**无状态文件、无缓存、无事件钩子、无工具**，配对/重启/会话列表仍归 hub CLI（不复制第二份语义）。包内 skill `skills/pi-hub` 只留入口与判据，部署细节指回 hub 仓库；用例 15
 
