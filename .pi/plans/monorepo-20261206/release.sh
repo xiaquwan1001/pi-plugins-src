@@ -51,7 +51,9 @@ branch="$(git branch --show-current)"
 
 if [ "$MODE" = "publish" ]; then
   # 只查 PATH 会漏：本机 ~/.local/bin 在某些非登录壳里不在 PATH（2026-12-13 实测 `npm whoami` 收到
-  # 401 就是因为落到了 else 分支），所以候选路径显式补上再判。
+  # 401 就是因为落到了 else 分支）。而且 `~/bin/npm-pub` 自己又 `exec npm-kr`（委托），所以光把
+  # 绝对路径判到还不够 —— 必须把这两个目录补进 PATH，子进程里的委托才解得开。
+  export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
   find_pub() {
     local p
     for p in npm-pub "$HOME/.local/bin/npm-pub" "$HOME/bin/npm-pub"; do
