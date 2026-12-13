@@ -50,19 +50,35 @@ branch="$(git branch --show-current)"
 [ "$branch" = "main" ] || { note FAIL "当前分支 $branch（发布只允许在 main）"; exit 1; }
 
 if [ "$MODE" = "publish" ]; then
-  if command -v npm-pub >/dev/null 2>&1; then
-    if ! who="$(timeout -k 5 60 npm-pub whoami 2>&1 | tail -1)"; then
+  # 只查 PATH 会漏：本机 ~/.local/bin 在某些非登录壳里不在 PATH（2026-12-13 实测 `npm whoami` 收到
+  # 401 就是因为落到了 else 分支），所以候选路径显式补上再判。
+  find_pub() {
+    local p
+    for p in npm-pub "$HOME/.local/bin/npm-pub" "$HOME/bin/npm-pub"; do
+      command -v "$p" >/dev/null 2>&1 && { command -v "$p"; return 0; }
+    done
+    return 1
+  }
+  find_kr() {
+    local p
+    for p in npm-kr "$HOME/.local/bin/npm-kr" "$HOME/bin/npm-kr"; do
+      command -v "$p" >/dev/null 2>&1 && { command -v "$p"; return 0; }
+    done
+    return 1
+  }
+  if PUBBIN="$(find_pub)"; then
+    if ! who="$(timeout -k 5 60 "$PUBBIN" whoami 2>&1 | tail -1)"; then
       note FAIL "npm-pub whoami 失败：$who"; exit 1
     fi
     note OK "npm 身份：$who（npm-pub/keyring）"
-    PUB=(npm-pub publish)
-  elif command -v npm-kr >/dev/null 2>&1; then
+    PUB=("$PUBBIN" publish)
+  elif KRBIN="$(find_kr)"; then
     # keyring 注入式的通用包装（keyring 条目 service=npm account=$USER）：`npm-pub` 退役后的本机入口。
-    if ! who="$(timeout -k 5 90 npm-kr npm whoami 2>&1 | tail -1)"; then
+    if ! who="$(timeout -k 5 90 "$KRBIN" npm whoami 2>&1 | tail -1)"; then
       note FAIL "npm-kr npm whoami 失败：$who（keyring 锁了/令牌过期？）"; exit 1
     fi
     note OK "npm 身份：$who（npm-kr/keyring）"
-    PUB=(npm-kr npm publish)
+    PUB=("$KRBIN" npm publish)
   else
     if ! who="$(timeout -k 5 60 npm whoami 2>&1 | tail -1)"; then
       note FAIL "npm whoami 失败：$who"; exit 1
