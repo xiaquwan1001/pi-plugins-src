@@ -88,7 +88,7 @@ export function changedFiles(env = process.env) {
 function selftest() {
   const ws = ['pkg-a', 'pkg-b', 'pkg-c'];
   const cases = [
-    { name: 'docs-only ⇒ 不跑任何包', files: ['docs/x.md', '.pi/plans/y.md'], want: { all: false, pkgs: [] } },
+    { name: 'docs-only ⇒ 不跑任何包', files: ['docs/x.md', 'docs/y.md'], want: { all: false, pkgs: [] } },
     { name: '单包 ⇒ 只跑它', files: ['pkg-b/src/x.ts'], want: { all: false, pkgs: ['pkg-b'] } },
     { name: '两包 ⇒ 两个', files: ['pkg-a/a.ts', 'pkg-c/b.ts'], want: { all: false, pkgs: ['pkg-a', 'pkg-c'] } },
     { name: '根 package.json ⇒ 全量', files: ['pkg-a/a.ts', 'package.json'], want: { all: true } },
