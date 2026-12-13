@@ -176,3 +176,41 @@ bash tools/verify.sh --content
 这就是阴性控制：门在「该红的地方红」，而基础 9 腿仍绿 —— 不是门坏了。
 建议 2（5 包发 patch；kit 最后、8 个消费者同步 repin）与建议 3（presence 0600，需连契约与 wechat 读侧一起改）
 留给发版批次，需先定「kit 0.6.1 还是收缩 pin 到 ^」这一条路线。
+
+## 9. 发版落地（2026-12-13 晚，建议 2 已执行）
+
+路线裁定：**kit 0.6.1 + 8 个消费者同步 repin**（保持精确 pin 纪律：收缩到 `^` 会让「同版本内容一致」
+这件事重新变成不可判）。
+
+| 包 | 发出 | 内容 |
+|---|---|---|
+| pi-plugin-kit | 0.6.1 | mergeBatchHeader 抬头精简（0.6.0 发后又改的那条） |
+| pi-agent-handoff | 0.10.4 | `src/providers/` 重构 + kickoff 尾巴精简 |
+| pi-file-write-guard | 0.4.4 | `src/bashface.ts`（bash 面） |
+| pi-mailbox | 0.10.4 | 弃用登记表 + `pi-mailbox/addressing` |
+| pi-auto / web-search / pi-session-integrity / pi-reload-queue / pi-session-spawn | 3.4.1 / 0.3.7 / 0.6.1 / 0.1.7 / 0.1.1 | repin（spawn 是首次补发：`release.sh` 的 ALL_PKGS 漏了它） |
+| pi-wechat-gateway | 0.8.7 | README 随包 |
+
+读数：
+
+```
+bash scripts/check-release-face.sh --content
+→ PASS 14 / FAIL 0（发版前 9/14）
+bash scripts/check-release-face.sh --verify-snapshot
+→ PASS 14/14（公开快照仓 af6ada1 → 1b01fe5，340 文件，block=0）
+bash tools/verify.sh --tests --content
+→ SUMMARY pass=12 skip=0 fail=0
+npm view <pkg> version  ×14 → 与本地一致
+```
+
+踩到的三处（都已修，见 commit `9597e6a` / `0982d0f` / `00f82bf`）：
+
+1. `release.sh` 只 `command -v npm-kr`：非登录壳 PATH 无 `~/.local/bin` ⇒ 退回裸 `npm` ⇒ 401。
+2. `~/bin/npm-pub` 是 `exec npm-kr` 的委托壳 ⇒ 光判绝对路径不够，必须把两个目录补进 PATH。
+3. `pi-mailbox@0.10.3` 发布后 registry 长期没有该版本、重发报 409 `previously staged`、`npm stage list` 又为空
+   ⇒ stage 残留删不掉。处理：换号发 **0.10.4**（内容不变；弃用登记 `since` 与 README/contract/registry/lock 同步），
+   随后 0.10.3 又异步生效（两个号内容等价，`latest` = 0.10.4）。
+4. `release.sh` 的 `ALL_PKGS` 是手抄清单 ⇒ `pi-session-spawn` 自 0.1.0 起从没被发布过。已补进清单。
+5. 旧 tag `pi-plugin-kit@0.5.0` 本地/远端指向不同 commit（历史改写残留）⇒ 整批 tag 推送被拒绝，已删本地重取远端。
+
+遗留（不属于本批）：`presence` 0644→0600 仍需连 wechat 读侧一起改；`pi-session-spawn` 仍缺随包 docs。
