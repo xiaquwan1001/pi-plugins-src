@@ -132,10 +132,20 @@ switch (cmd) {
         JSON.stringify(
           {
             sessionFile: path.resolve(file),
-            owner: roles.owner ? { pid: roles.owner.pid, alive: true, cwd: roles.owner.cwd, updatedAt: roles.owner.updatedAt } : null,
+            owner: roles.owner
+              ? {
+                  pid: roles.owner.pid,
+                  alive: true,
+                  // 0.6.0：viewer = 只是打开会话、还没写；hub 读到 viewer 不应 spawn 第二个 pi
+                  mode: roles.owner.mode === "viewer" ? "viewer" : "owner",
+                  cwd: roles.owner.cwd,
+                  updatedAt: roles.owner.updatedAt,
+                }
+              : null,
             stalePointer: roles.pointer && !roles.owner ? { pid: roles.pointer.pid, updatedAt: roles.pointer.updatedAt } : null,
             writers: roles.writers.map((row) => ({ pid: row.claim.pid, mode: row.claim.mode ?? "session", cwd: row.claim.cwd ?? null })),
             followers: roles.followers.map((row) => ({ pid: row.claim.pid, cwd: row.claim.cwd ?? null })),
+            viewers: roles.viewers.map((row) => ({ pid: row.claim.pid, cwd: row.claim.cwd ?? null })),
           },
           null,
           2,
@@ -145,7 +155,7 @@ switch (cmd) {
       break;
     }
     console.log(`文件：    ${path.resolve(file)}`);
-    console.log(`主人：    ${roles.owner ? `pid ${roles.owner.pid}（活，心跳 ${Math.max(0, Math.round((Date.now() - Date.parse(roles.owner.updatedAt)) / 1000))}s 前）` : "无"}`);
+    console.log(`主人：    ${roles.owner ? `pid ${roles.owner.pid}（${roles.owner.mode === "viewer" ? "viewer：只是打开看了一眼，还没写" : "活"}，心跳 ${Math.max(0, Math.round((Date.now() - Date.parse(roles.owner.updatedAt)) / 1000))}s 前）` : "无"}`);
     if (roles.pointer && !roles.owner) {
       console.log(`死指针：  pid ${roles.pointer.pid}（心跳 ${roles.pointer.updatedAt ?? "?"}）—— 下一个进程可接管`);
     }

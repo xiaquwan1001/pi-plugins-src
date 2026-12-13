@@ -13,9 +13,11 @@ import {
   electOwner,
   ownerAlive,
   ownerPath,
+  ensureViewerPointer,
   procStartTime,
   readClaim,
   readOwner,
+  readOwnerMode,
   refreshOwner,
   releaseOwner,
   tryClaimOwner,
@@ -105,6 +107,37 @@ test("死主可接管：心跳过期后新进程直接拿指针（adopted=true�
   assert.equal(takeover.ok, true);
   assert.equal(takeover.adopted, true);
   assert.equal(readOwner(file, { agentDir }).token, "alive");
+});
+
+test("活 viewer 指针可被另一进程首写接管：mode 升 owner、换新 token（Q2 发送即接管）", () => {
+  // 为什么必须可抢：A 只是打开看了一眼（viewer，没在写）；新来的写者若退成 follower 仍会写同一份 jsonl
+  // ⇒ 两个进程同时追加（D2 要防的双写）。接管换 token ⇒ A 下一拍刷不上心跳，自己降成 follower。
+  const { agentDir, file } = makeSession();
+  const viewer = ensureViewerPointer(file, { pid: process.ppid, token: "viewer-a" }, { agentDir });
+  assert.equal(viewer.ok, true);
+  assert.equal(readOwnerMode(file, { agentDir }), "viewer");
+
+  const taken = tryClaimOwner(file, { token: "writer-b" }, { agentDir });
+  assert.equal(taken.ok, true);
+  assert.equal(taken.tookOverViewer, true, "可审计：这次是接管活 viewer，不是接手死主");
+  assert.equal(taken.adopted, true);
+  assert.equal(readOwnerMode(file, { agentDir }), "owner", "接管后同一份指针就是 owner");
+  assert.equal(readOwner(file, { agentDir }).token, "writer-b");
+  assert.equal(readOwner(file, { agentDir }).pid, process.pid);
+  assert.equal(refreshOwner(file, { agentDir, token: "viewer-a" }), null, "原 viewer 已不是持针者");
+  assert.equal(tryClaimOwner(file, { token: "viewer-a", pid: process.ppid }, { agentDir }).ok, false, "它要写只能重新裁定");
+});
+
+test("阴性：活 owner 指针不可被接管（只能 follower，escape 语义不变）", () => {
+  const { agentDir, file } = makeSession();
+  assert.equal(tryClaimOwner(file, { pid: process.ppid, token: "owner-a" }, { agentDir }).ok, true);
+  assert.equal(readOwnerMode(file, { agentDir }), "owner");
+
+  const loser = tryClaimOwner(file, { token: "writer-b" }, { agentDir });
+  assert.equal(loser.ok, false);
+  assert.equal(loser.reason, "owned-by-live-process");
+  assert.equal(readOwner(file, { agentDir }).token, "owner-a", "活写者的指针一个字节都不许动");
+  assert.equal(readOwnerMode(file, { agentDir }), "owner");
 });
 
 test("指针版本不符 = 死主：旧版 `v` 不算主人，也不挡接管", () => {

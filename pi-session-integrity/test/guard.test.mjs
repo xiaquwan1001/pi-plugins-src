@@ -66,18 +66,19 @@ test("丢主瞬间：本轮在跑 ⇒ mode 仍是写者（session）", () => {
     assert.equal(guard.state().amOwner, true, "开会话时抢到了主人指针");
     assert.equal(guard.state().inTurn, true, "回合进行中要能从 state() 看到");
 
-    // 模拟「心跳过期被别人接手」：磁盘上的主人换成另一个**活** pid + 过期心跳（pid 活，指针已判死）
+    // 模拟「被另一活进程接管」：磁盘上的主人换成另一个**活** pid + 新鲜心跳（指针活着，刷不上）
     const mine = core.readOwner(file);
     const taken = {
       ...mine,
       token: "other-owner",
       pid: process.ppid,
       startTime: core.procStartTime(process.ppid),
-      updatedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+      mode: "owner",
+      updatedAt: new Date().toISOString(),
     };
     fs.writeFileSync(core.ownerPath(file), `${JSON.stringify(taken, null, 2)}\n`);
     assert.equal(core.pidAlive(taken.pid, taken.startTime), true, "前提：新主人 pid 还活着");
-    assert.equal(core.ownerAlive(taken), false, "前提：心跳过期 ⇒ 指针判死");
+    assert.equal(core.ownerAlive(taken), true, "前提：指针是活的 ⇒ 本进程要不回来");
 
     guard.scan(ctx, "test"); // 下一拍：refreshOwner 返 null
 
@@ -86,7 +87,7 @@ test("丢主瞬间：本轮在跑 ⇒ mode 仍是写者（session）", () => {
   });
 });
 
-test("丢主瞬间：空闲（没在跑回合）⇒ mode 仍是 follower（阴性方向）", () => {
+test("丢主瞬间：空闲（没在跑回合）⇒ mode 是 viewer（0.6.0：没写就只是打开看）", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-guard-"));
   const agentDir = path.join(root, "agent");
   const file = path.join(root, "sessions", "proj", "s.jsonl");
@@ -101,19 +102,79 @@ test("丢主瞬间：空闲（没在跑回合）⇒ mode 仍是 follower（阴�
     const pi = fakePi();
     const guard = createGuard(pi, { core });
     pi.registered.get("session_start")({ reason: "startup" }, ctx);
-    const mine = core.readOwner(file);
-    fs.writeFileSync(
-      core.ownerPath(file),
-      `${JSON.stringify(
-        { ...mine, token: "other-owner", pid: process.ppid, startTime: core.procStartTime(process.ppid), updatedAt: new Date(Date.now() - 10 * 60_000).toISOString() },
-        null,
-        2,
-      )}\n`,
-    );
+    // 会话开着但没跑回合：指针是 viewer 态，不当写者（0.6.0 延迟升级）
+    assert.equal(core.readOwnerMode(file), "viewer", "打开会话只建 viewer 指针");
+    const mine = {
+      v: 1,
+      token: "other-owner",
+      pid: process.ppid,
+      startTime: core.procStartTime(process.ppid),
+      sessionFile: file,
+      mode: "owner",
+      updatedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+    };
+    fs.mkdirSync(path.dirname(core.ownerPath(file)), { recursive: true });
+    fs.writeFileSync(core.ownerPath(file), `${JSON.stringify(mine, null, 2)}\n`);
 
     guard.scan(ctx, "test");
 
     assert.equal(guard.state().inTurn, false, "会话开着但没跑回合");
-    assert.equal(core.readClaim(file)?.mode, "follower", "空闲丢主仍是跟随者（别把 follower 全变成 session）");
+    assert.equal(guard.state().viewer, true, "既不是主人也没在写 ⇒ viewer");
+    assert.equal(core.readClaim(file)?.mode, "viewer", "空闲未写就是 viewer，不是写者");
+    assert.equal(core.claimIsWriter(core.readClaim(file), { selfPid: -1 }), false, "viewer 不算写者");
+  });
+});
+
+// ---- reviewer finding 4：guard 级「另一活 pid 持针 + 心跳过期（stale 死主）⇒ 死亡主人可被重拿」无用例
+test("stale 死主：另一活 pid 持针但心跳过期 ⇒ scan 一拍后 amOwner===true（死亡主人可被重拿）", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-guard-"));
+  const agentDir = path.join(root, "agent");
+  const file = path.join(root, "sessions", "proj", "s.jsonl");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    `${JSON.stringify({ type: "session", version: 3, id: "sess-1", timestamp: new Date().toISOString(), cwd: root })}\n`,
+  );
+  const ctx = { sessionManager: { getSessionFile: () => file }, ui: { notify() {} } };
+  /** 另一活 pid（ppid 一定活着）留下的 owner 指针，心跳已过期 = 死主。 */
+  const stalePointer = (token) => ({
+    v: 1,
+    token,
+    pid: process.ppid,
+    startTime: core.procStartTime(process.ppid),
+    sessionFile: file,
+    mode: "owner",
+    updatedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+  });
+
+  withEnv("PI_CODING_AGENT_DIR", agentDir, () => {
+    fs.mkdirSync(path.dirname(core.ownerPath(file)), { recursive: true });
+    fs.writeFileSync(core.ownerPath(file), `${JSON.stringify(stalePointer("dead-a"))}\n`);
+    assert.equal(core.pidAlive(process.ppid, core.procStartTime(process.ppid)), true, "前提：持针进程还活着");
+    assert.equal(core.ownerAlive(core.readOwner(file), { selfPid: -1 }), false, "前提：心跳过期 = 死主");
+
+    const pi = fakePi();
+    const guard = createGuard(pi, { core });
+    // ① 冷启动：打开会话时就把死主指针摘掉，不必等人工删文件（此刻仍是 viewer：打开 ≠ 写者）
+    pi.registered.get("session_start")({ reason: "startup" }, ctx);
+    assert.equal(core.readOwner(file)?.pid, process.pid, "死主指针被摘掉，指针归本进程");
+    assert.equal(core.readOwnerMode(file), "viewer");
+    assert.equal(core.readOwner(file)?.token === "dead-a", false);
+
+    // ② 真要写 ⇒ 升 owner；随后指针被换成另一个 stale 死主指针（另一活 pid + 过期心跳）
+    pi.registered.get("agent_start")({}, ctx);
+    assert.equal(guard.state().amOwner, true);
+    const myToken = core.readOwner(file)?.token;
+    fs.writeFileSync(core.ownerPath(file), `${JSON.stringify(stalePointer("dead-b"))}\n`);
+
+    guard.scan(ctx, "test"); // 一拍：refreshOwner 刷不上 ⇒ 按 owner 角色重裁 ⇒ 死主可拿回
+
+    assert.equal(guard.state().amOwner, true, "死亡主人的指针可被重拿：一拍 scan 后仍是/回到 owner");
+    assert.equal(core.readOwnerMode(file), "owner");
+    assert.equal(core.readOwner(file)?.pid, process.pid);
+    assert.equal(core.readOwner(file)?.token, myToken, "重拿沿用本进程的 token");
+    assert.equal(core.readOwner(file)?.token === "dead-b", false);
+
+    pi.registered.get("session_shutdown")({}, ctx);
   });
 });

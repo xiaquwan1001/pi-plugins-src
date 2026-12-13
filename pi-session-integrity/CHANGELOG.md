@@ -1,5 +1,34 @@
 # CHANGELOG
 
+## 0.6.0 — 2026-12-13
+
+- **语义变化：打开会话 ≠ 写者**。主人指针 `owners/<key>.owner.json` 加了 `mode` 字段：
+  `"viewer"`（打开会话、还没写）| `"owner"`（真写者）；其余字段（pid / starttime / token / cwd /
+  心跳时间）与 TTL（45 s）/ 心跳（15 s）都不变。
+- `session_start` 不再抢 owner：以 `mode:"viewer"` 建/刷**同一份指针**（外部 hub 靠它看见「有人在看」
+  而**不** spawn 第二个 pi），首次真的写（`agent_start` / 显式写命令 / `/session-integrity-fork` / 修尾）
+  才把同一文件升为 `mode:"owner"`（token 校验 + 原子写；升级抢不到 ⇒ follower，走现有告警/让位语义）。
+  硬约束不变：同一份会话同时最多 1 个真写者。
+- `session_shutdown`：指针是自己的且 `mode=viewer` ⇒ 删指针（没占写者位）；`mode=owner` ⇒ `releaseOwner`
+  让位语义不变。
+- `claimIsWriter()` 不把 viewer 算写者（写者只有 `session` / `follower-writing`）；`session_before_switch`
+  不得把「只有 viewer 的会话」当冲突（fail-open：宁可多放行一次，也不把「看一眼」误拦成「写保护」）。
+- 导出面（只增不改）：新增 `ensureViewerPointer` / `readOwnerMode`；`readOwner` 仍返回指针
+  对象（带 `mode`，老指针无 `mode` 按 `owner` 读）。**`CORE_API_VERSION` 保持 3**（升 4 会让外部 hub 的
+  `REQUIRED_CORE_API=3` fail-open 到 spawn，比现状更糟）——语义变化靠协商通知。
+- 兼容：老读方（只校验 pid 是正整数、忽略未知字段）会把 viewer 指针当活 owner ⇒ attach 只读跟随，不 spawn。
+- **首写可接管活 viewer（Q2「发送即接管」）**：`tryClaimOwner` 遇到「别的活进程的 `mode:"viewer"` 指针」
+  时允许接管（同一份指针、换新 token、升 `mode:"owner"`，返回 `{ok:true, adopted:true, tookOverViewer:true}`）。
+  否则新来的写者只能当 writing-follower 而继续写 ⇒ 两个进程同时追加同一份 jsonl（本包要防的双写）。
+  活 `mode:"owner"` 仍然不可抢（只能 follower），`escape` 语义不变；被接管的 viewer 下一拍刷不上心跳，
+  按角色重建失败后降 follower 并只提示一次。
+- **心跳也负责重建指针**：`claimNow` 发现「自己以为持针（owner/viewer）但指针不存在/不是自己」时按角色
+  重试一次（viewer ⇒ `ensureViewerPointer`；owner ⇒ `tryClaimOwner`，死指针可拿回），重建失败才降 follower
+  且只提示一次。为 D2 兜底：指针被外部删掉后本进程不重建，hub 看到 no-pointer 会再 spawn 一个 pi。
+- 用例 48 → 56（+4：活 viewer 首写接管 / 原 viewer 重新裁定 / 活 owner 阴性 / 只有 owner 才写入；
+  +2：指针被删后心跳重建 viewer 与 owner / 被 takeover 后降 follower 只提示一次；另 +2 为 `owner.test.mjs`
+  的 `tryClaimOwner` 接管正/负单测；所有原用例保持绿）。
+
 ## 0.5.7 — 2026-12-12
 
 - 纯重发（判据与状态机无变化）：依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；`src/proc.mjs` 的判活改走 kit

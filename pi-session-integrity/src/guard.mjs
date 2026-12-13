@@ -52,6 +52,12 @@ export function createGuard(pi, { core }) {
   const DEBUG_LOG = core.envValue("DEBUG_LOG", "/tmp/pi-session-integrity-debug.log");
   /** 软信号（空闲期增长/截短）要连续观察到几次才报（防 pi 自己的零散追加误报）。 */
   const SOFT_STREAK = Number(core.envValue("SOFT_STREAK", 2));
+  /**
+   * follower 多久重试一次「指针还在不在」（拍数）。为什么是 4 拍：拍宽就是 `BEAT_MS`（默认 15 s），
+   * 4 拍 ≈ 1 min —— 指针 TTL/心跳是 45 s/15 s，接管者至少有一次心跳机会；再密会在活主人持针期间
+   * 无用功，太稀则「接管者让位后」本进程空窗过久，hub 看到 no-pointer 就会再 spawn 一个 pi。
+   */
+  const FOLLOWER_RETRY_BEATS = 4;
 
   let sessionFile = null;
   let lastCtx = null;
@@ -72,10 +78,16 @@ export function createGuard(pi, { core }) {
   // ---- 0.5.0 主人指针：同一份会话只许一个 owner；抢不到的登记为 follower（不拦输入）
   let ownerToken = null;
   let amOwner = false;
+  /** 0.6.0：只持有 `mode:"viewer"` 的指针（打开会话、还没写），不是写者。 */
+  let amViewer = false;
   /** 已经就「谁是主人」提示过谁（只用于去重，避免每个心跳都弹一次）。 */
   let followerNotifiedFor = null;
   /** 最近一次选举结果（状态面板用）：false = 主人，true = follower。 */
   let lastRoleFollow = false;
+  /**
+   * follower 退避重试计数（见 `FOLLOWER_RETRY_BEATS`）。只数「排不上队」的拍，成功持针就归零。
+   */
+  let followerBeats = 0;
   /**
    * follower 正在跑回合：这时它**真的会写**会话文件，claim 必须改登记成写者，
    * 否则主人那边会因为「跟随者不算写者」而漏掉告警（0.5.0 的诚实口径就靠这一条）。
@@ -107,14 +119,29 @@ export function createGuard(pi, { core }) {
 
   const claimNow = () => {
     if (!sessionFile || !token) return null;
-    // 指针刷在 claim 之前：先确认「我还是主人」，claim 才敢报 owner
-    if (amOwner && ownerToken) {
+    // 指针刷在 claim 之前：先确认「我还是指针持有者（owner 或 viewer）」，claim 才敢报对应角色
+    if ((amOwner || amViewer) && ownerToken) {
       const refreshed = core.refreshOwner(sessionFile, { token: ownerToken });
       if (!refreshed) {
-        dbg("owner_lost", `token=${ownerToken}`);
+        const wasOwner = amOwner;
+        dbg("owner_lost", `token=${ownerToken} mode=${wasOwner ? "owner" : "viewer"}`);
         amOwner = false;
-        // 丢主但仍在写：指针被别人接手了，本轮的写入不会因此停下 ⇒ 不能谎报 follower
-        if (inTurn) writingAsFollower = true;
+        amViewer = false;
+        // 指针被外部删掉 / 被另一进程接管：按原角色重建一次，别让 hub 看到 no-pointer 又 spawn 一个 pi。
+        // 重建失败（有别的活进程持有）⇒ 降 follower 并只提示一次；本进程不再自称持针者。
+        rebuildPointer(lastCtx, wasOwner, `lost:${wasOwner ? "owner" : "viewer"}`);
+        // 丢指针但仍在写：本轮的写入不会因此停下 ⇒ 不能谎报 viewer/follower
+        if (inTurn && !amOwner) writingAsFollower = true;
+      }
+    } else if (lastRoleFollow) {
+      // 降 follower 后不能一辈子不重建：接管者可能只是短暂持针（它 `releaseOwner` 删掉指针），
+      // 而 hub 见 no-pointer 会再 spawn 一个 pi 写同一份 jsonl。每 FOLLOWER_RETRY_BEATS 拍试一次
+      // `openAsViewer`（成功回 viewer，失败继续退避 —— 活主人持针期间连提示都不再弹）。
+      followerBeats += 1;
+      if (followerBeats >= FOLLOWER_RETRY_BEATS && !core.readOwner(sessionFile)) {
+        dbg("follower_retry", `beats=${followerBeats} no-pointer`);
+        followerBeats = 0;
+        openAsViewer(lastCtx, "follower_retry:no-pointer");
       }
     }
     try {
@@ -123,8 +150,9 @@ export function createGuard(pi, { core }) {
         startedAt: startedAt ?? undefined,
         cwd: process.cwd(),
         beatMs: BEAT_MS,
-        // 只「挂着」= follower；一旦跑回合（或丢主时还在跑）就是真写者，不许用 follower 标签压掉主人的告警
-        mode: amOwner || writingAsFollower || inTurn ? "session" : "follower",
+        // 只「挂着」= viewer（0.6.0：打开会话 ≠ 写者，不占 owner）；
+        // 一旦跑回合（或丢主时还在跑）就是真写者，不许用 viewer/follower 标签压掉主人的告警
+        mode: amOwner || writingAsFollower || inTurn ? "session" : "viewer",
       });
       return result.claim;
     } catch (error) {
@@ -132,6 +160,15 @@ export function createGuard(pi, { core }) {
       return null;
     }
   };
+
+  /**
+   * 心跳发现指针不在了/不是自己时的重建（0.6.0 缺口：以前只 refresh，指针被删或被接管后既不重建也不提示
+   * ⇒ hub 看到 no-pointer 会再 spawn 一个 pi 写同一份 jsonl）。按原角色重试一次：
+   * viewer ⇒ `ensureViewerPointer` 重建 viewer 指针；owner ⇒ `tryClaimOwner`（死指针可拿回、活 owner 拿不回）。
+   * 重建失败（有别的活进程持有）⇒ follower + 提示一次（`announceFollower` 按 pid 去重）。
+   */
+  const rebuildPointer = (ctx, wasOwner, origin) =>
+    wasOwner ? ensureRole(ctx, origin) : openAsViewer(ctx, origin);
 
   /**
    * 选举一次：抢到指针 = owner；抢不到 = follower（登记一笔，让主人看得见谁在看）。
@@ -154,29 +191,82 @@ export function createGuard(pi, { core }) {
     if (result.ok) {
       ownerToken = result.owner.token;
       amOwner = true;
+      amViewer = false;
       lastRoleFollow = false;
+      followerBeats = 0;
       followerNotifiedFor = null;
-      dbg("owner_claim", `${origin} pid=${process.pid} adopted=${Boolean(result.adopted)}`);
+      dbg(
+        "owner_claim",
+        `${origin} pid=${process.pid} adopted=${Boolean(result.adopted)} upgraded=${Boolean(result.upgraded)}`,
+      );
       if (result.adopted) {
-        notify(ctx, "🛟 已接手这份会话（原主人心跳过期或已退出）：从现在起只有你在写它。", "info");
+        // 接管活 viewer（Q2「发送即接管」）与接手死主是两种事：说清原持有者只是「在看」，不是死了
+        notify(
+          ctx,
+          result.tookOverViewer
+            ? "🛟 已接管这份会话的写权（另一处只是打开查看、还没写；它下一拍会变成只读跟随）。从现在起只有你在写它。"
+            : "🛟 已接手这份会话（原主人心跳过期或已退出）：从现在起只有你在写它。",
+          "info",
+        );
       }
       return "owner";
     }
     const heldBy = result.owner;
     amOwner = false;
+    amViewer = false;
     lastRoleFollow = true;
     dbg("follower", `${origin} ownedBy=${heldBy?.pid ?? "?"} reason=${result.reason}`);
-    if (heldBy?.pid && heldBy.pid !== followerNotifiedFor) {
-      followerNotifiedFor = heldBy.pid;
-      const age = heldBy.updatedAt ? Math.max(0, Math.round((Date.now() - Date.parse(heldBy.updatedAt)) / 1000)) : null;
-      notify(
-        ctx,
-        `🛟 跟随者登记：这份会话的主人是指标 pid ${heldBy.pid}${age === null ? "" : `（心跳 ${age}s 前）`}。\n` +
-          `本插件只登记、**不拦输入** —— 你在这里发的消息仍会写进同一个文件并与主人分叉。\n` +
-          `把话交给主人（pi-mailbox / 只读跟随），或用 /session-integrity-fork 让位，才不会多出一条支。`,
-        "warning",
+    announceFollower(ctx, heldBy);
+    return "follower";
+  };
+
+  /** 已经有人持有指针 ⇒ 提示一次「你只是跟随者」（心跳里不重复弹）。 */
+  const announceFollower = (ctx, heldBy) => {
+    if (!heldBy?.pid || heldBy.pid === followerNotifiedFor) return;
+    followerNotifiedFor = heldBy.pid;
+    const age = heldBy.updatedAt ? Math.max(0, Math.round((Date.now() - Date.parse(heldBy.updatedAt)) / 1000)) : null;
+    notify(
+      ctx,
+      `🛟 跟随者登记：这份会话的主人是指针 pid ${heldBy.pid}${age === null ? "" : `（心跳 ${age}s 前）`}。\n` +
+        `本插件只登记、**不拦输入** —— 你在这里发的消息仍会写进同一个文件并与主人分叉。\n` +
+        `把话交给主人（pi-mailbox / 只读跟随），或用 /session-integrity-fork 让位，才不会多出一条支。`,
+      "warning",
+    );
+  };
+
+  /**
+   * 打开会话（0.6.0）：以 `mode:"viewer"` 建或刷新主人指针（外部 hub 靠它看见「有人在看」，不 spawn）。
+   * 这不是写者；抢不到（已有別的活进程持有指针）就只登记 follower claim。
+   */
+  const openAsViewer = (ctx, origin) => {
+    if (!sessionFile || !token) return null;
+    let result;
+    try {
+      result = core.ensureViewerPointer(
+        sessionFile,
+        { token: ownerToken ?? undefined, cwd: process.cwd(), pid: process.pid },
+        { attempts: 3 },
       );
+    } catch (error) {
+      dbg("viewer_error", String(error));
+      return null;
     }
+    if (result.ok) {
+      ownerToken = result.owner.token;
+      // 指针本来就是本进程的 `mode:"owner"`（同一进程又一次 session_start，例如 /resume 同文件、
+      // reload 后再 start）= 本进程还在写这份文件：照旧当 owner，不许自认 viewer。
+      amOwner = result.owner.mode === "owner";
+      amViewer = !amOwner;
+      lastRoleFollow = false;
+      followerBeats = 0;
+      followerNotifiedFor = null;
+      dbg("viewer_pointer", `${origin} pid=${process.pid} refreshed=${Boolean(result.refreshed)}`);
+      return "viewer";
+    }
+    amViewer = false;
+    lastRoleFollow = true;
+    dbg("viewer_blocked", `${origin} ownedBy=${result.owner?.pid ?? "?"} reason=${result.reason}`);
+    announceFollower(ctx, result.owner);
     return "follower";
   };
 
@@ -230,8 +320,7 @@ export function createGuard(pi, { core }) {
    */
   const scan = (ctx, origin, opts = {}) => {
     if (!sessionFile || !core.enabled()) return null;
-    // 每个心跳都先确认角色：主人刷指针；follower 发现指针过期就顺手接手（崩溃后的自动接管）
-    ensureRole(ctx, origin);
+    // 心跳只刷自己的 claim / 主人指针：**不在这里抢 owner**（0.6.0 延迟认领，见 session_start）
     claimNow();
     if (!fs.existsSync(sessionFile)) return null;
     const now = Date.now();
@@ -318,6 +407,8 @@ export function createGuard(pi, { core }) {
     // 尾半行（上次进程被杀留下的）：先落证再截掉，阻止「半行 + 新 JSON 粘成垃圾行」。
     const info = core.inspect(sessionFile, { maxScanBytes: SCAN_MB * 1024 * 1024 });
     if (!info.missing && info.tailPartial && !info.tailFresh) {
+      // 修尾是本插件唯一会改写会话文件的操作：它是真的写，抢主人指针要发生在这里（不是打开会话时）。
+      ensureRole(ctx, `repair:${origin}`);
       try {
         const repaired = core.repairTail(sessionFile);
         if (repaired.repaired) {
@@ -350,7 +441,9 @@ export function createGuard(pi, { core }) {
     // 新会话 = 重新选一次（旧指针可能还落在上一个会话文件上）
     ownerToken = null;
     amOwner = false;
+    amViewer = false;
     lastRoleFollow = false;
+    followerBeats = 0;
     writingAsFollower = false;
     inTurn = false;
     followerNotifiedFor = null;
@@ -360,20 +453,23 @@ export function createGuard(pi, { core }) {
       dbg("start", `reason=${event.reason} no-file`);
       return;
     }
-    // 先选主人（抢指针），再登记 claim + 检测：后来者从第一秒就知道自己是 follower。
-    ensureRole(ctx, `start:${event.reason}`);
+    // 0.6.0：打开会话 ≠ 写者。以 `mode:"viewer"` 建/刷主人指针（外部 hub 能看见人、不 spawn），
+    // 但**不在这里抢 owner**；首次真的写（agent_start / 显式写命令 / 修尾）才把同一文件升为 owner。
+    // 心跳那一拍若发现指针被删/被接管，会按角色重建一次（见 claimNow / rebuildPointer）。
+    openAsViewer(ctx, `start:${event.reason}`);
     selfCheck(ctx, `start:${event.reason}`);
     startTimer();
   });
 
-  pi.on("agent_start", () => {
+  pi.on("agent_start", (event, ctx) => {
+    if (ctx) lastCtx = ctx;
     oursDirty = true;
     inTurn = true;
-    if (!amOwner && sessionFile) {
-      // 跟随者开跑了：立刻把自己改登记成写者（主人下一拍就会看到多写风险）
-      writingAsFollower = true;
-      claimNow();
-    }
+    if (!sessionFile) return;
+    // 首次要写：先抢主人指针，再登记成写者（抢不到就是「正在写的跟随者」，主人下一拍会看到多写风险）
+    if (!amOwner) ensureRole(ctx, "turn:agent_start");
+    if (!amOwner && !writingAsFollower) writingAsFollower = true;
+    claimNow();
   });
 
   pi.on("agent_settled", (_event, ctx) => {
@@ -406,6 +502,9 @@ export function createGuard(pi, { core }) {
       return;
     }
     if (!detection.risk) {
+      // 目标会话只有 viewer（0.6.0：别人只是打开看了一眼、还没写）时不算冲突：
+      // claimIsWriter 把 viewer 排除在写者之外 ⇒ 这里 risk=false ⇒ 放行。宁可多放行一次也不误拦
+      // （fail-open 方向：误拦会把「看一眼」变成「写保护」）。
       // 顺手清掉目标会话的失效 claim（进程已退出但文件还在），别让下次误判。
       try {
         const stale = core.readClaim(target);
@@ -426,8 +525,10 @@ export function createGuard(pi, { core }) {
 
   pi.on("session_shutdown", (_event, _ctx) => {
     stopTimer();
-    // 先让主人位置（否则死指针要等 TTL 才能被接手），再撤自己的 claim
-    if (sessionFile && ownerToken) {
+    // 先让指针位置（否则死指针要等 TTL 才能被接手），再撤自己的 claim。
+    // 自己只是 viewer（打开到退出都没写过）⇒ 删掉 viewer 指针（没占写者位）；
+    // mode=owner ⇒ 现有 releaseOwner 让位语义不变（只删 token 对得上的那份）。
+    if (sessionFile && ownerToken && (amOwner || amViewer)) {
       try {
         core.releaseOwner(sessionFile, { token: ownerToken });
       } catch (error) {
@@ -439,14 +540,38 @@ export function createGuard(pi, { core }) {
     token = null;
     ownerToken = null;
     amOwner = false;
+    amViewer = false;
     writingAsFollower = false;
     inTurn = false;
     followerNotifiedFor = null;
   });
 
+  /**
+   * 显式写路径（`/session-integrity-fork` 等）在动会话文件之前调它：先抢主人指针，再登记成写者。
+   * 与 `agent_start` 同一条延迟认领口径：打开会话时不抢，真要写时才抢。
+   */
+  const claimForWrite = (ctx, origin) => {
+    if (!sessionFile || !token) return null;
+    if (!amOwner) ensureRole(ctx, `write:${origin}`);
+    if (!amOwner && !writingAsFollower) writingAsFollower = true;
+    return claimNow();
+  };
+
   return {
     scan,
-    state: () => ({ amOwner, lastRoleFollow, episode, checkpoint, writingAsFollower, inTurn, lastScanAt }),
+    claimForWrite,
+    state: () => ({
+      amOwner,
+      amViewer,
+      lastRoleFollow,
+      // viewer = 进程开着会话、但既不是主人也没在写（0.6.0 的默认状态）
+      viewer: !amOwner && !inTurn && !writingAsFollower,
+      episode,
+      checkpoint,
+      writingAsFollower,
+      inTurn,
+      lastScanAt,
+    }),
     config: { beatMs: BEAT_MS, scanMs: SCAN_MS, scanMb: SCAN_MB, softStreak: SOFT_STREAK },
   };
 }

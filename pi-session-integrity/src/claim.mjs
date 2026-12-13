@@ -2,7 +2,8 @@
  * src/claim.mjs —— claim 心跳（0.4 起的「谁在写这份会话」登记，一进程一文件）。
  *
  * claim 是**观测面**：心跳/展示/pid 复用校验靠它；「谁是主人」的权威指针在 src/owner.mjs。
- * 判断冲突只看写者（`mode:"follower"` 的登记不算）。
+ * 判断冲突只看写者：`session` / `follower-writing` 是写者；`follower` 与 `viewer` 都不算
+ * （`viewer` 是 0.6.0 的「打开会话但还没写」态：进程活着、看得见冲突，但不占 owner、不参与风险判定）。
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -96,9 +97,12 @@ export function claimAlive(claim, opts = {}) {
   return age <= claimTtlMs(opts);
 }
 
-/** 一条 claim 是不是「写者」：活着且不是 follower。检测只看写者，跟随者不该触发告警。 */
+/**
+ * 一条 claim 是不是「写者」：活着且不是 follower / viewer。检测只看写者，
+ * 跟随者与旁观者（`viewer`：打开会话、尚未写）都不该触发告警。
+ */
 export function claimIsWriter(claim, opts = {}) {
-  if (!claim || claim.mode === "follower") return false;
+  if (!claim || claim.mode === "follower" || claim.mode === "viewer") return false;
   return claimAlive(claim, opts);
 }
 

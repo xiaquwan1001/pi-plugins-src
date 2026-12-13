@@ -4,8 +4,59 @@
 可能被两个进程同时追加时**，才告警一次、留一份分歧点快照，并拒绝「切进别人正在写的会话」。
 
 ```bash
-pi install npm:pi-session-integrity    # 本仓 0.5.6（npm 已发布 0.5.6）；不走 npm 的本地检出也可以从 ~/.pi/agent/settings.json 的 packages 加载
+pi install npm:pi-session-integrity    # 本仓 0.6.0（未发布；npm latest = 0.5.7，`npm view pi-session-integrity version` 实测）；不走 npm 的本地检出也可以从 ~/.pi/agent/settings.json 的 packages 加载
 ```
+
+## 0.6.0：打开 ≠ 写者（指针 `mode` 两态 + 何时从 viewer 升 owner）
+
+**打开会话不是写者**。0.6.0 给主人指针 `owners/<key>.owner.json` 加了 `mode` 字段：
+`"viewer"`（打开会话、还没写）| `"owner"`（真写者）；其余字段（pid / starttime / token / cwd /
+心跳时间）与 TTL（45 s）/ 心跳（15 s）**完全不变**。
+
+| 时刻 | 指针变成什么 |
+|---|---|
+| `session_start`（打开 / `/resume` / 切会话） | 以 `mode:"viewer"` **建或刷新**同一份指针（已有活主不是自己 ⇒ 不覆盖，只登记 follower claim；指针是本进程自己的 ⇒ 只刷心跳，`mode`/`token` 照旧 —— 已升 owner 的**不降回** viewer，否则同进程 `/resume` 同文件会出现「进程在写、指针说 viewer」） |
+| 首次 `agent_start`（用户真的发了话，回合开始） | 才把**同一文件、同一路径**升为 `mode:"owner"`（token 校验 + 原子写）；指针是**别的活进程的 viewer**（它只是打开看了一眼）⇒ 直接接管（换新 token + 升 owner）；指针是活 `owner` ⇒ 抢不到，退「正在写的跟随者」 |
+| 首次显式写命令（`/session-integrity-fork`） | 同样先升为 owner 再动手 |
+| 修尾（唯一会改写会话文件的后台操作） | 需要截掉上次进程留下的半行时，先升为 owner 再截 |
+| `session_shutdown` | 指针是自己的且 `mode=viewer` ⇒ 删掉指针（没占写者位）；`mode=owner` ⇒ 现有 `releaseOwner` 让位语义不变 |
+
+**为什么 viewer 也写指针（而不是只写 claim）**：外部 hub 读 `owners/<key>` 判断「这个会话有没有活进程」。
+看到 no-pointer 会再 spawn 一个 pi 写同一份 jsonl（双写）；viewer 指针让 hub 看得见人 —— 新版 hub 读到
+`mode=viewer` 就不 spawn（走 peek），老 hub 只校验 pid 是正整数、会把 viewer 当活 owner ⇒ attach 只读跟随，
+**也不会 spawn**（可接受的退化）。
+
+**写者判据以指针 `mode` 为准**：`claimIsWriter()` 不把 viewer 算写者（写者只有 `session` /
+`follower-writing`；guard 的 claim `mode` 跟指针态一致）。`readOwner()` 返回带 `mode` 的对象（向后兼容），
+`readOwnerMode()` 只返回 `"owner"` | `"viewer"` | `null`。
+
+**活 viewer 可被首写接管（Q2「发送即接管」）**：另一个进程只是打开看了会话（活 `mode:"viewer"` 指针）、
+而你这边真的要写时，`tryClaimOwner` 允许接管：**同一份指针、换成新 token、升为 `mode:"owner"`**，返回
+`{ok:true, adopted:true, tookOverViewer:true}`（可审计）。为什么必须能抢：它没在写；你若退成 follower 仍会
+写同一份 jsonl ⇒ 两个进程同时追加（正是本包要防的双写）。抢完原 viewer 下一拍 `refreshOwner` 失败 ⇒
+它按原角色重建失败（指针已被活 owner 持有）⇒ 降 follower 并只提示一次，**不再自称持针者**；它要写只能
+重新裁定（抢不到就是「正在写的跟随者」+ 告警）。**活 `mode:"owner"` 永不被接管**（只能 follower），
+`escape` 语义不变。接管与「同 token 升级」同形：read → `writeJson`（tmp+rename）**不是 CAS**，两个写者同时
+接管同一个 viewer 时有极小覆盖窗口（本版用「写完回读、token 不是自己就下一轮读成活 owner ⇒ follower」把窗口
+压到一拍内；要彻底收需 rename 前复核 token 或加锁，留待下一版）。
+
+**心跳也负责重建**：自己以为持针（`amOwner`/`amViewer`）但心跳发现指针不存在/不是自己 ⇒ 按原角色重试一次
+（viewer 重建 `mode:"viewer"`；owner 重试 `tryClaimOwner`，死指针可拿回）。重建失败才降 follower，
+且提示只弹一次。这条是为 D2 兜底：指针被外部删掉后若本进程不重建，hub 会看到 no-pointer 再 spawn 一个 pi。
+
+**降 follower 后不永久放弃**：接管者可能只是短暂持针（它收工时 `releaseOwner` 把指针删掉）。已降 follower
+的进程**每 4 拍心跳**（默认 15 s/拍 ⇒ 约 1 min）看一眼指针：不存在就重试一次 `openAsViewer`（成功回 viewer，
+失败继续退避 —— 活主人持针期间既不打日志也不提示）。没有这条，接管者让位后本进程永不重建 ⇒ hub 见到
+no-pointer 仍会 spawn 一个 pi 写同一份 jsonl。
+
+**语义边界（fail-open 方向）**：`session_before_switch` 的判据不变（目标会话有**活写者** ⇒ 拒绝切进），
+但「目标会话只有 viewer」**不算**冲突 —— 宁可多放行一次，也不把「别人看了一眼」误拦成「写保护」。
+硬约束不变：同一份会话同时最多只有一个指针持有者（`O_CREAT|O_EXCL` 原子建 / 升级走 token 校验）⇒
+「同时最多 1 个真写者」不变；后到者要写时按现有规则（死主可接管、活主则登记为正在写的跟随者并触发告警）
+处理；`escape`/`adopted` 语义没有变。
+
+> `CORE_API_VERSION` 保持 **3**：这是**外部可观察的语义变化**，靠消费方协商通知，不是靠版本号升级
+> （升版会让外部 hub 的 `REQUIRED_CORE_API=3` 判不可用 ⇒ fail-open 到 spawn，比现在更糟）。
 
 ## 0.5.0：主人指针（谁是「第一个认领者」）
 
@@ -13,8 +64,9 @@ pi install npm:pi-session-integrity    # 本仓 0.5.6（npm 已发布 0.5.6）�
 
 | 角色 | 怎么来 | 意味着什么 |
 |---|---|---|
-| **owner** | 启动时用 `O_CREAT\|O_EXCL` 抢到 `session-integrity/owners/<key>.owner.json`（pid + starttime + 心跳 TTL） | 这份会话的写者；每拍刷指针，shutdown 主动让位 |
-| **follower** | 抢不到，且指针指向一个活进程 | 只写一笔 `mode:"follower"` 的 claim 并提示一次；**不拦输入**，你发的消息照样会写文件；**一旦开跑回合就自动改登记成写者**（主人才会看到告警） |
+| **owner** | 首次真的要写时将指针升为 `mode:"owner"`（0.6.0 起；0.5.x 是 `session_start` 就抢）—— `session-integrity/owners/<key>.owner.json`（pid + starttime + 心跳 TTL，`O_CREAT\|O_EXCL` 建） | 这份会话的写者；每拍刷指针，shutdown 主动让位 |
+| **viewer** | 0.6.0 起打开会话的默认态：以 `mode:"viewer"` 建/刷同一份指针 | 只是在看（TUI 里点开 / hub 打开会话）；**不算写者、不算冲突**，首次写时才升级为 owner |
+| **follower** | 首写抢不到，且指针被另一个活进程持有（活 `owner`，或刚被它接管的 viewer） | 只登记 `mode:"viewer"` 的 claim + 提示一次（0.6.0 起 guard 不再产出 `mode:"follower"` 的 claim；`followers` 视图只认 0.5.x 遗留的 follower 登记）；**不拦输入**，你发的消息照样会写文件；**一旦开跑回合 claim 就改登记成写者 `mode:"session"`**（持针者才会看到告警） |
 | 死指针 | 进程不在 / starttime 不符 / 心跳过期 | 下一个进程可接管（`adopted=true`），不需要 `kill` 或删文件 |
 
 **为什么不是「从 claim 里挑最早的那个」**：claim 是*一进程一文件*（否则后来者会覆盖前者、冲突就看不见了），
@@ -91,12 +143,12 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
 
 | 时机 | 动作 |
 |---|---|
-| `session_start` | 写 claim 心跳；尾半行（上次进程没写完）先落证再截掉；立刻检测（含一次 /proc 扫描） |
-| `agent_start` / `agent_settled` | 标记「我在写」/ 结束标记 + 重设基线大小 + 检测 |
+| `session_start` | 以 `mode:"viewer"` 建/刷主人指针 + 登记 viewer claim + 开始心跳（**不升 owner**）；尾半行（上次进程没写完）先落证再截掉（这一步要写，先升 owner）；立刻检测（含一次 /proc 扫描） |
+| `agent_start` / `agent_settled` | 首次 `agent_start` 先 `tryClaimOwner` 再登记写者；标记「我在写」/ 结束标记 + 重设基线大小 + 检测 |
 | `session_compact` | 重设基线（压缩会追加条目，避免误判成外来增长） |
-| 每 15 s（可调） | 刷心跳 + 检测；/proc 扫描默认每 60 s 一次；每 5 min 清一次「登记者进程已不在」的 claim 残骸 |
-| `session_before_switch` | 目标会话有活 writer ⇒ 告警并 `cancel` 这次切换（可关） |
-| `session_shutdown` | 删掉自己的 claim（只删 token 对得上的那份） |
+| 每 15 s（可调） | 刷心跳 + 检测；自己以为持针（owner/viewer）但指针被外部删掉/被接管 ⇒ 按原角色重建一次（viewer 重建 `mode:"viewer"`，owner 重试 `tryClaimOwner`），重建失败（有别的活进程持有）⇒ 降 follower 且只提示一次；/proc 扫描默认每 60 s 一次；每 5 min 清一次「登记者进程已不在」的 claim 残骸 |
+| `session_before_switch` | 目标会话有活 writer ⇒ 告警并 `cancel` 这次切换（可关）；只有 viewer 不算冲突（fail-open） |
+| `session_shutdown` | 删掉自己的 claim（只删 token 对得上的那份）；指针是自己的且 `mode=viewer` ⇒ 删指针（没占写者位），`mode=owner` ⇒ 照旧让位 |
 
 **唯一会改会话文件的操作**：尾半行修复（`repairTail`）——只截掉「最后一条没写完的行」，
 原始字节先存 `repairs/<ts>-<key>-tail-orphan.bin`。文件刚被写过（mtime < 5 s）一律不动。
@@ -194,7 +246,8 @@ pi-session-integrity repair <session>
 |---|---|
 | `CORE_API_VERSION` | 当前 **3**；删/改名/改语义必须 +1（2 → 3：`detectConflicts` 只把写者算硬信号，新增 owner/followers） |
 | `writeClaim/readClaim/clearClaim/listClaims/claimAlive/pruneStaleClaims` | claim 心跳（一进程一文件，token 只删自己） |
-| `tryClaimOwner/readOwner/refreshOwner/releaseOwner/ownerAlive/ownerPath/electOwner/claimIsWriter` | **主人指针**（0.5.0）：`owners/<key>.owner.json` 用 `O_EXCL` 建；follower 只登记、不算写者 |
+| `tryClaimOwner/readOwner/refreshOwner/releaseOwner/ownerAlive/ownerPath/electOwner/claimIsWriter` | **主人指针**（0.5.0）：`owners/<key>.owner.json` 用 `O_EXCL` 建；follower 只登记、不算写者。0.6.0 只增：同 token ⇒ viewer 升 owner；活 viewer 可被首写接管（返回 `tookOverViewer:true`）；活 owner 不可抢 |
+| `ensureViewerPointer/readOwnerMode` | **0.6.0 新增**（只增不改）：`ensureViewerPointer` 是 `session_start` 以 `mode:"viewer"` 建/刷指针（不抢 owner；指针是本进程自己的则 `mode`/`token` 照旧，已升 owner 的不会被再打开降回 viewer）；`readOwnerMode` 返回 `"owner"`\|`"viewer"`\|`null`；`readOwner` 返回带 `mode` 的对象（老指针无 `mode` 按 `owner` 读）。指针 TTL/心跳/字段口径不变 |
 | `openWriters(file, opts)` | `/proc` 里以写方式打开该文件的活进程（不含自己；只读者不算） |
 | `detectConflicts(file, opts)` | `{risk, reasons, others, claim, size, foreignGrowth, truncated}`；`risk` 只认硬信号 |
 | `checkpointConflict(file, detection, opts)` | 一次性分歧点快照（同 episode 幂等） |
@@ -210,8 +263,10 @@ pi-session-integrity repair <session>
 ## 测试
 
 ```bash
-npm test          # node --test：27 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
-                  #  修尾只落证不留副本 / 旧影子库清理 / 旧版进程活动判定 / reload 穿透 core 缓存（含 jiti 缓存实测）+ 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
+npm test          # node --test：56 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
+                  #  修尾只落证不留副本 / 旧影子库清理 / 旧版进程活动判定 / 打开=viewer（指针 mode 两态、首写才升 owner） /
+                  #  活 viewer 首写接管（Q2 发送即接管）+ 活 owner 阴性 / 指针被删或被接管后心跳重建、失败降 follower 只提示一次 /
+                  #  reload 穿透 core 缓存（含 jiti 缓存实测）+ 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
 npm run validate  # test + import check + typecheck
 ```
 

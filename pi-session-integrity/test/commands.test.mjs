@@ -46,7 +46,7 @@ function forkHarness({ waitForIdle }) {
     detectConflicts: () => ({ risk: true, others: [{ pid: 4242 }] }),
     describeOthers: () => "pid 4242（写者）",
   };
-  registerCommands(pi, { core, guard: { config: { beatMs: 1, scanMs: 2, scanMb: 3, softStreak: 2 } } });
+  registerCommands(pi, { core, guard: { config: { beatMs: 1, scanMs: 2, scanMb: 3, softStreak: 2 }, claimForWrite() {} } });
   const ctx = {
     sessionManager: { getSessionFile: () => "/tmp/session.jsonl", getLeafId: () => "leaf-1", getSessionId: () => "s" },
     waitForIdle,

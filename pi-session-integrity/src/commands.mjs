@@ -50,16 +50,20 @@ export function registerCommands(pi, { core, guard }) {
     const ownerRec = roles.owner ?? roles.pointer;
     const role = state.amOwner
       ? "owner（写者：持有本会话）"
-      : state.lastRoleFollow
-        ? "follower（只登记；本插件不拦输入）"
-        : "未选主";
+      : state.viewer
+        ? "viewer（只是打开看的；首次输入才抢 owner，不占写者位）"
+        : state.lastRoleFollow
+          ? "follower（只登记；本插件不拦输入）"
+          : "未选主";
     const parts = [
       `🛟 会话写者守卫（不复制历史，只查「谁在写」）`,
       `文件：${file}`,
       `我的角色：${role}`,
       `会话主人：${
         ownerRec
-          ? `pid ${ownerRec.pid}${roles.owner ? "（活）" : "（指针已过期，下一个进程可接管）"}`
+          ? `pid ${ownerRec.pid}${
+              roles.owner ? (roles.owner.mode === "viewer" ? "（viewer：只是打开看了一眼，还没写）" : "（活）") : "（指针已过期，下一个进程可接管）"
+            }`
           : "无（可接管）"
       }`,
       `跟随者：${roles.followers.length ? roles.followers.map((row) => `pid ${row.claim.pid}`).join("、") : "无"}`,
@@ -100,6 +104,8 @@ export function registerCommands(pi, { core, guard }) {
         "warning",
       );
     }
+    // fork 会写会话文件：显式写命令同样要延迟认领 owner（打开会话时不抢，真要写时才抢）。
+    guard.claimForWrite(ctx, "fork");
     const legacyWho = detection.legacy?.active ? "还有一个仍在跑 0.3.0 的 pi 进程" : "";
     const who = [detection.risk ? core.describeOthers(detection.others) : "", legacyWho].filter(Boolean).join("；") || "（--force）";
     notify(ctx, `🛟 让位：fork 到新会话文件继续，当前文件留给 ${who}。`, "info");
