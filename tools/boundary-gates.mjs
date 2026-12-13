@@ -90,6 +90,8 @@ function g1(root) {
  * 怎么弄红：在非 owner 包的一行代码里构造该根路径即可，例如往 `pi-undo/extensions/undo.ts` 加一行
  * `const dir = path.join(agentDir(), "state", "reload-queue");` ⇒ 命中 `state/reload-queue` 的 marker
  * 而 pi-undo 既不是写方也不是读者 ⇒ `FAIL G2:root:state/reload-queue 出现白名单外的包：pi-undo/...`，exit 1。
+ * 同一手法对第 7 根（session-integrity）也成立：往 `pi-undo/extensions/undo.ts` 加一行
+ * `const owners = path.join(agentDir(), "owners");`（或 `"claims"`）⇒ `FAIL G2:root:session-integrity 根 ...`，exit 1。
  * 反向（让门变绿）只有三条路：把写方并入 owner 包、把真实读者登记进 readers 并写理由、或删掉该写入点。
  */
 const STATE_ROOTS = [
@@ -137,6 +139,14 @@ const STATE_ROOTS = [
 		markers: [/PI_WECHAT_STATE/, /inbox-queue/],
 		writers: ["pi-wechat-gateway"], // 唯一写方：src/deliver.ts（2026-12-07 起入站只有这一条路）
 		readers: [], // wechat_pull 也在这个包内（src/mcp.ts），跨包没有读者
+	},
+	{
+		id: "session-integrity 根",
+		markers: [/["']owners["']/, /["']claims["']/, /session-integrity/],
+		writers: ["pi-session-integrity"], // 唯一写方：src/owner.mjs（owners/，O_EXCL 抢指针）+ src/claim.mjs（claims/ 心跳）
+		// readers 空：hub 在**仓外**经 `pi-session-integrity/core.mjs` 只读 claim/owner 视图，不是本仓读方。
+		// 本仓跨包读者一旦出现（import core.mjs 读真实状态根）必须登记到这里并写理由，不能靠 readers 空混过去。
+		readers: [],
 	},
 ];
 

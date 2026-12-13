@@ -24,6 +24,7 @@ describeOthers
 detectConflicts
 electOwner
 enabled
+ensureViewerPointer
 envValue
 escapeMode
 inspect
@@ -45,6 +46,7 @@ pruneStaleClaims
 purgeLegacyHistory
 readClaim
 readOwner
+readOwnerMode
 refreshOwner
 releaseOwner
 repairRoot

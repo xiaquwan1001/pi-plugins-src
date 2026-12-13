@@ -35,6 +35,8 @@
 //   MCP 错误码对拍 / pi-auto 状态 schema / 批合并单点。C21 快照用 `--update-snapshot` 显式重生。
 // 2026-12-09 第 7 轮审计新增（C25–C26）：registry `npm:` 段 ↔ package.json（离线，含「本地 X 未发布」）/
 //   CI packages matrix ↔ 根 workspaces（双向差集为空）。两条件只解析仓内文件，无网也能跑。
+// 2026-12-13 门禁补齐批新增 C29：pi-auto `next/<cwdTag>.json` marker 形状 ↔ 仓外 `handoff-watch` 契约
+//   （真源 PLAN `handoff-watcher-20261210` §1.1）。快照与纯函数在 `bin/contract-c29.mjs`。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -1333,6 +1335,57 @@ function checkCiMatrixWorkspaces() {
 	);
 }
 
+/**
+ * C29：pi-auto `next/<cwdTag>.json` marker 形状快照。消费方是**仓外**进程 `~/.pi/agent/bin/handoff-watch`
+ * （它只 glob `next/*.json`、以文件内的 `cwd` 为准），所以字段增删不能只靠包内用例兜——契约冻结在
+ * PLAN `handoff-watcher-20261210` §1.1。
+ *
+ * 本函数只负责「去哪读形状」，快照与对拍在 `bin/contract-c29.mjs` 的 `EXPECTED_KEYS`/`compareShape`
+ * （gate.sh 的 D2 阴性控制直接 import 那两个纯导出，所以那边不读盘）。
+ * 读顺序：① pi-auto 自己的用例里 `Object.keys(m).sort(), [...]` 断言（写方对外的自我声明）；
+ * ② 退回写点 `pi-auto/src/units/session/marker.ts` 的 `NextMarker` 接口字段（`src/kit/paths.ts` 只造路径、
+ * 不造形状，它不是形状真源）。两边都读不到 ⇒ FAIL，不许 SKIP。
+ */
+async function checkNextMarkerShape() {
+	const id = "C29 pi-auto next/*.json marker 形状 ↔ handoff-watch 契约（PLAN handoff-watcher §1.1）";
+	const { EXPECTED_KEYS, compareShape } = await import(pathToFileURL(path.join(HERE, "contract-c29.mjs")).href);
+	let keys;
+	let source;
+	const literal = /Object\.keys\(m\)\.sort\(\),\s*(\[[^\]\n]*\])/.exec(read("pi-auto/test/next-marker.test.mjs") ?? "")?.[1];
+	if (literal) {
+		try {
+			keys = JSON.parse(literal);
+			source = "pi-auto/test/next-marker.test.mjs 的 Object.keys 断言";
+		} catch {
+			keys = undefined;
+		}
+	}
+	if (!Array.isArray(keys)) {
+		const block = /export interface NextMarker\s*\{([\s\S]*?)\n\}/.exec(read("pi-auto/src/units/session/marker.ts") ?? "")?.[1];
+		if (!block) {
+			bad(id, "读不到 pi-auto 的 marker 形状（next-marker.test.mjs 断言与 src/units/session/marker.ts 接口都没有）");
+			return;
+		}
+		keys = [...block.matchAll(/^\s*([A-Za-z_$][\w$]*)\??:/gm)].map((m) => m[1]);
+		source = "pi-auto/src/units/session/marker.ts 的 NextMarker 接口";
+	}
+	const { ok: same, added, missing } = compareShape(keys);
+	if (same) {
+		ok(id, `${keys.length} 个字段与快照一致（${source}）`);
+		return;
+	}
+	bad(
+		id,
+		[
+			added.length ? `新增 ${added.join(",")}` : "",
+			missing.length ? `删除 ${missing.join(",")}` : "",
+			`契约真源 PLAN handoff-watcher-20261210 §1.1；快照名单在 pi-mailbox/bin/contract-c29.mjs EXPECTED_KEYS（${EXPECTED_KEYS.length} 个字段，读自${source}）`,
+		]
+			.filter(Boolean)
+			.join(" | "),
+	);
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -1363,6 +1416,7 @@ const checks = [
 	["C26", checkCiMatrixWorkspaces],
 	["C27", checkPresenceListSame],
 	["C28", checkPresenceEntryUnique],
+	["C29", checkNextMarkerShape],
 ];
 for (const [id, check] of checks) {
 	try {
