@@ -12,6 +12,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { warnDeprecated } from "./deprecations.mjs";
+
 /**
  * `~` / `~/x` 展开成 `<home>/x`（与 `bin/mailbox-send` 的 `os.homedir()` 同式；`~user` 不支持，原样返回）。
  * 不展开的话 `PI_MAILBOX_DIR=~/mbox` 在两侧是字面量目录 `<cwd>/~/mbox`，与另一个写方算的不是一个地方。
@@ -27,19 +29,27 @@ export function expandHomeTilde(p) {
 /**
  * 信箱根 —— 唯一的解析口径（契约 D1）：
  *   `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`
- * 两个旧名只作**只读别名**（写方历史上各设一个，读方不认它们 ⇒「发了没反应」）。
+ * 两个旧名只作**只读别名**（写方历史上各设一个，读方不认它们 ⇒「发了没反应」）；它们已登记为弃用
+ * （`src/deprecations.mjs`，0.10.3 起、1.0.0 移除），命中时同进程警告一次。
  * 默认**不跟** `PI_CODING_AGENT_DIR`：保持现状，不迁移任何已有数据。
  * `~` 前缀两侧都展开，否则同一个变量两边落点不同。
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
  * @returns {string}
  */
 export function mailboxRoot(env = process.env) {
-	return expandHomeTilde(
-		env.PI_MAILBOX_DIR?.trim() ||
-			env.PI_AUTO_MAILBOX_DIR?.trim() ||
-			env.PI_WECHAT_MAILBOX?.trim() ||
-			path.join(os.homedir(), ".pi", "agent", "mailbox"),
-	);
+	const own = env.PI_MAILBOX_DIR?.trim();
+	if (own) return expandHomeTilde(own);
+	const legacyAuto = env.PI_AUTO_MAILBOX_DIR?.trim();
+	if (legacyAuto) {
+		warnDeprecated("env:PI_AUTO_MAILBOX_DIR");
+		return expandHomeTilde(legacyAuto);
+	}
+	const legacyWechat = env.PI_WECHAT_MAILBOX?.trim();
+	if (legacyWechat) {
+		warnDeprecated("env:PI_WECHAT_MAILBOX");
+		return expandHomeTilde(legacyWechat);
+	}
+	return path.join(os.homedir(), ".pi", "agent", "mailbox");
 }
 
 /**

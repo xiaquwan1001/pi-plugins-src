@@ -1,6 +1,12 @@
 # Changelog
 
-## 未发布 — bash 面独立成可选面（独立开关）
+## 0.4.4 — 2026-12-13
+
+- 发布本版把「未发布」的 bash 面带进 npm：新增 `src/bashface.ts`（把「绕过 write/edit 门」的那一面从扩展里
+  抽出来：判据、档位、理由都在这里，扩展只剩「拿 verdict → releaseOrBlock」），可用 `PI_WRITE_GUARD_BASH=off` 整块关。
+- 依赖 `pi-plugin-kit` 0.6.1。
+
+### bash 面独立成可选面（独立开关）（随本版发布）
 
 - 新增 `src/bashface.ts`：把「绕过 write/edit 门」的那一面从扩展里抽出来（判据、档位、理由都在这里），
   扩展只剩「拿 verdict → `releaseOrBlock`」。与另外三个门是**两个 threat model**，现在能整块关：

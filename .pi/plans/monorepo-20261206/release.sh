@@ -56,6 +56,13 @@ if [ "$MODE" = "publish" ]; then
     fi
     note OK "npm 身份：$who（npm-pub/keyring）"
     PUB=(npm-pub publish)
+  elif command -v npm-kr >/dev/null 2>&1; then
+    # keyring 注入式的通用包装（keyring 条目 service=npm account=$USER）：`npm-pub` 退役后的本机入口。
+    if ! who="$(timeout -k 5 90 npm-kr npm whoami 2>&1 | tail -1)"; then
+      note FAIL "npm-kr npm whoami 失败：$who（keyring 锁了/令牌过期？）"; exit 1
+    fi
+    note OK "npm 身份：$who（npm-kr/keyring）"
+    PUB=(npm-kr npm publish)
   else
     if ! who="$(timeout -k 5 60 npm whoami 2>&1 | tail -1)"; then
       note FAIL "npm whoami 失败：$who"; exit 1

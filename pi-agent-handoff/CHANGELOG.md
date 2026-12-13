@@ -1,13 +1,20 @@
 # Changelog
 
-## 未发布 — hub 客户端收进 `src/providers/`
+## 0.10.4 — 2026-12-13
+
+- 发布本版把 0.10.3 之后「未发布」的重构带上 npm：hub 客户端收进 `src/providers/`
+  （`src/hub-provider.ts` → `src/providers/hub.ts`，包内唯一读 hub HTTP 契约的地方），`src/brief.ts` 随附；
+  同时带上 kickoff 尾巴精简（`buildKickoff()` 固定开销 ≤110 字符）。用例 124 → 126。
+- 依赖 `pi-plugin-kit` 0.6.1。
+
+### hub 客户端收进 `src/providers/`（随本版发布）
 
 - `src/hub-provider.ts` → `src/providers/hub.ts`（纯移动 + 注释写明分工）：本文件是包内**唯一**读 hub HTTP
   契约的地方（endpoint 解析 / 窄令牌 / 错误码映射），`src/provider.ts` 只留「用哪个来源」的选择逻辑。
   hub 契约变更（或换 transport）的影响面从 3 个文件收到 1 个。不拆成独立包：拆出去主包仍必须依赖它。
 - 用例数不变（126）；`test/hub-provider.test.mjs`、`test/hub-live.test.mjs`、`test/harness.mjs` 的 import 路径同改。
 
-## 未发布 — kickoff 尾巴精简
+### kickoff 尾巴精简（随本版发布）
 
 - `buildKickoff()` 的固定尾巴从 500 字符英文说明压到 ~75 字符中文：只讲**这个新会话新遇到的事实**
   （后台计时器/后台命令随本进程存活、前台命令与子代理绑定已结束），brief 怎么写/收工口径归 `AGENTS.md`。

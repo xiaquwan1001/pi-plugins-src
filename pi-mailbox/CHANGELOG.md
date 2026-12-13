@@ -1,8 +1,25 @@
 # Changelog
 
-## 未发布 — 读方面单一入口 `pi-mailbox/addressing`
+## 0.10.3 — 2026-12-13（**开始淘汰 legacy 面**）
 
-- 新增发布出口 `pi-mailbox/addressing`（`src/addressing.mjs` + 手写 `addressing.d.mts`，纯 `.mjs`）：
+**不兼容预告（本轮只警告、不移除；移除目标 1.0.0）**：新增 `src/deprecations.mjs` 作为「清理 legacy」的唯一真源，
+每条登记都写成对 npm 用户的告知（`since` / `removeIn` / 替代写法 / **移除后具体会怎样坏**），README 新增
+「弃用与不兼容预告」表，`contract.md` 新增 §9 时间表。本版登记的 6 条：
+
+- `env:PI_AUTO_MAILBOX_DIR` / `env:PI_WECHAT_MAILBOX`：信箱根的旧 env 别名，改用 `PI_MAILBOX_DIR`；
+- `env:PI_MAILBOX_INSTANCE_GUARD=0`：关掉收件实例校验的 kill switch；
+- `cli:--no-pin`：`mailbox-send` 不盖收件实例指纹的逃生口；
+- `format:delivering-without-pid`：兼容读旧认领名 `x.json.delivering`；
+- `export:pi-mailbox-index-legacy-names`：`index.ts` 对 0.6.x 老导出名的 re-export（JSDoc `@deprecated`）。
+
+运行时：命中旧 env 别名 / `--no-pin` / 旧认领名时**同进程同 id 只向 stderr 警告一次**（不进 agent 上下文：
+那是它处理不了的噪声）；`warnDeprecated()` 对未登记的 id 也照出（不静默吞掉没走登记表的 legacy 面）。
+判据在 `test/deprecations.test.mjs`：登记行自洽、每条 id 在 README/CHANGELOG 逐字出现、每条 id 的触发点
+真的调了 `warnDeprecated()`、运行时一次性语义、旧 env 别名与旧 `.delivering` 名两条线的接线实测。
+
+**同时带上本版早已写好但未发布的内容**（0.10.2 之后积压）：
+
+- 读方面单一入口 `pi-mailbox/addressing`（`src/addressing.mjs` + 手写 `addressing.d.mts`，纯 `.mjs`）：
   `mailboxRoot()` / `presenceDir()` / `inboxRoot()` / `logsDir()` / `readPresence()` / `listPresence()` / `pidAlive()`。
   **读方只记这一个 import**；`pi-mailbox/contract` 仍是写方契约（根解析 + 原子写 + 投递件 + 名册写）。
 - `src/presence.mjs` 新增 `listPresence(dir, {staleMs, now})`：「谁在线」的扫描判据（`pid`+`cwd` 齐、心跳未过期、
@@ -10,7 +27,7 @@
 - 契约门加两条：**C27** 名册扫描两份实现行为同式（同一夹具对拍 pid 集合）、**C28** 名册读取入口唯一
   （除契约出口与 wechat 独立实现外，任何文件再自己拼 `presence/<pid>.json` 即红；已用「造一个违规文件」做过阴性控制）。
 - wechat 保持独立实现不变（它的硬约束是「不装 pi-mailbox 也能用」），只是注释指明 SSOT 与对拍门。
-- 用例 124 → 126（`listPresence` 的过滤口径与 `staleMs` 可调）。
+- 依赖 `pi-plugin-kit` 0.6.1；用例 132 → 138（新增 `deprecations.test.mjs` 6 条）。
 
 ## 0.10.2 — 2026-12-12
 

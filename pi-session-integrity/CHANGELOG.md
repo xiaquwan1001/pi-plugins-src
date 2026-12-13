@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.1 — 2026-12-13
+
+- 依赖 `pi-plugin-kit` 0.6.1（纯 repin：`pidAlive` / `procStart` / `agentDir` 三处口径不变，代码无行为变化）。
+
 ## 0.6.0 — 2026-12-13
 
 - **语义变化：打开会话 ≠ 写者**。主人指针 `owners/<key>.owner.json` 加了 `mode` 字段：

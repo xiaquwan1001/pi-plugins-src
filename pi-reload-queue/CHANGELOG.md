@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.7 — 2026-12-13
+
+- 依赖 `pi-plugin-kit` 0.6.1（纯 repin，代码与行为无变化）。
+
 ## 0.1.6 — 2026-12-12
 
 - **settle 派发权显式仲裁**：兑现排队前先调 `pi-plugin-kit.claimSettleDispatch(event, "reload-queue")`；

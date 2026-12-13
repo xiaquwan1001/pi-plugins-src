@@ -1,6 +1,6 @@
 {
   "name": "pi-session-spawn",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pull one peer Pi session in a project: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, with a policy chain (depth / allowlist / reuse / quota) and the hub's POST /v1/handoff as the only v1 transport.",
   "keywords": [
     "pi",
@@ -62,6 +62,6 @@
     "typebox": "^1.4.7"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.6.0"
+    "pi-plugin-kit": "0.6.1"
   }
 }

@@ -340,6 +340,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 2026-12-11 | 2 | **L1 信箱可寻址身份（升版）**：presence 加可选 `labels` / `labelSource` / `procStart`（来源 `PI_MAILBOX_LABELS` > `<cwd>/.pi/mailbox-target`）；inbox 加可选 `toPid` / `toSessionId` / `toLabel`（`mailbox-send` 默认 `--pin`，`--no-pin` 退回旧写方形）；读方语义 10 收件实例校验 + 证据后缀 `.wrong-recipient` + `dropped.log` 三个新 reason；`mailbox-send` 加 `--to` / `--to-role` / `--session-id`，`-C` 降级为范围过滤（歧义门改判**自投过滤之前**的命中数），两个身份选择器同时给 = 用法错（exit 2） |
 | 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |
 | 2026-12-13 | 2 | 新增 §8 spawn-on-miss（兼容变更，版本不变）：`mailbox-send -C <dir> --spawn-if-missing` 在「范围下没有可投会话」的 exit 3 路上先调一次 `pi-session-spawn`，成功即视为投递（**不写 inbox**，避免同一段正文进两次上下文）；失败保持 exit 3 + stderr `spawn: <reason>`；协议/字段/写方清单不变 |
+| 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.3 弃用、1.0.0 移除；真源 `src/deprecations.mjs`，判据 `test/deprecations.test.mjs` |
 ## 8. spawn-on-miss（`mailbox-send -C <dir> --spawn-if-missing`）
 
 `mailbox-send` 在「范围 `-C` 下没有可投的在线会话」这条 **exit 3** 的路上可以改为先调一次
@@ -359,3 +360,29 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「inbox 里没有新件」。要看 spawn 的结果去看
 `pi-session-spawn` 自己的 ledger/audit（`<agentDir>/state/session-spawn/**`，本包不写、只读不涉及）。
+
+## 9. 弃用与移除时间表（Deprecations）
+
+本节的用途只有一个：**让「清理 legacy」不可悄悄进行**。每一项都是对 npm 下载者的**不兼容预告**：
+现在仍能用，到 `removeIn` 版本按「移除后会发生什么」的方式坏（多数是静默坏）。
+真源是代码里的 `src/deprecations.mjs` `DEPRECATIONS`（本表与它双向一致，由 `test/deprecations.test.mjs` 守）；
+本节只写协议/行为面的判词，不抄它的实现细节。
+
+| id | 类别 | 自 | 移除于 | 改成 |
+|---|---|---|---|---|
+| `env:PI_AUTO_MAILBOX_DIR` | 旧根 env 别名（§0） | 0.10.3 | 1.0.0 | `PI_MAILBOX_DIR` |
+| `env:PI_WECHAT_MAILBOX` | 旧根 env 别名（§0） | 0.10.3 | 1.0.0 | `PI_MAILBOX_DIR` |
+| `env:PI_MAILBOX_INSTANCE_GUARD=0` | 读方语义 10 的 kill switch | 0.10.3 | 1.0.0 | 不设（默认校验） |
+| `cli:--no-pin` | §2 写方实例指纹的逃生口 | 0.10.3 | 1.0.0 | 不给（默认 `--pin`） |
+| `format:delivering-without-pid` | §2/§6 旧认领名兼容读 | 0.10.3 | 1.0.0 | `x.json.<pid>.delivering` |
+| `export:pi-mailbox-index-legacy-names` | `index.ts` 老导出名 re-export | 0.10.3 | 1.0.0 | `pi-mailbox/contract` |
+
+口径（三条，缺一条就不算登记）：
+
+1. **不移除尚未公告的东西**：新 legacy 面要先在这张表 + README 表 + CHANGELOG 里出现，下一个不兼容版本才允许删；
+2. **移除只能发生在 `x.0.0`**：`removeIn` 写成 `major.0.0` 是故意的 —— 在 patch/minor 里删会打断滚动升级的旧写方，
+   而这类坏法是静默的（读方 fail-open/扣件，不报错）；
+3. **两处读者都要覆盖**：`pi-mailbox` 扩展（装包的人）与直接 `import` 本包的外部脚本；只改一处的告知不算告知。
+
+`contractVersion` 不因弃用升版：弃用不新增字段、不改现有字段语义；真正移除时按 §5 的口径升版（并在这张表
+删掉对应行）。

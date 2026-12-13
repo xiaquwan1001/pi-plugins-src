@@ -13,6 +13,7 @@ import path from "node:path";
 import { inboxRoot, presenceDir } from "./paths.mjs";
 import { pidAlive } from "./presence.mjs";
 import { logLine } from "./log.mjs";
+import { warnDeprecated } from "./deprecations.mjs";
 
 /** 已认领（`.delivering`）但这么久没投出去 = 认领它的进程死了，放回收件箱重投。 */
 export const DELIVERING_STALE_MS = 10 * 60_000;
@@ -25,6 +26,8 @@ export const DELIVERING_ALIVE_MAX_MS = 3 * DELIVERING_STALE_MS;
 /**
  * 认领名：新格式 `x.json.<pid>.delivering`（带认领 pid）/ 旧格式 `x.json.delivering`（兼容读）。
  * 两种都必须认（滚动升级期旧进程会写旧名），命中后目标名都是 `x.json`。
+ * **旧格式兼容读已弃用**（`src/deprecations.mjs` 的 `format:delivering-without-pid`，0.10.3 起、1.0.0 移除）：
+ * 命中一次就警告一次（同进程），让「还在跟旧版写方混跑」这件事在日志/stderr 里可观测。
  */
 export const DELIVERING_NAME = /\.json(?:\.(\d+))?\.delivering$/;
 /**
@@ -108,6 +111,8 @@ export function collectInboxGarbage(
 			if (delivering) {
 				const claimPid = delivering[1] ? Number(delivering[1]) : null;
 				const ageMs = now - mtimeOf(full);
+				// 旧格式（无认领 pid）= 兼容读，已登记弃用；只在这里警告，别在判别分支里再警告一次。
+				if (claimPid === null) warnDeprecated("format:delivering-without-pid");
 				const dead = !isAlive(claimPid ?? pid);
 				const staleMs = claimPid === null ? DELIVERING_STALE_MS : DELIVERING_ALIVE_MAX_MS;
 				// 旧格式没有认领 pid，只能按年龄判（兼容读）；新格式先看认领者死活，再看「慢得离谱」。

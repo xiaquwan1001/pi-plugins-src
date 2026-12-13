@@ -67,6 +67,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, presenceDir, writeMessage } from "../src/contract.mjs";
+import { warnDeprecated } from "../src/deprecations.mjs";
 
 const EXIT = { ok: 0, usage: 2, precondition: 3, environment: 4 };
 const DEFAULT_STALE_SECONDS = 90;
@@ -205,7 +206,12 @@ function parse(argv) {
 			opts.to.push(...parseLabels(`role:${value}`));
 			opts.all = false;
 		} else if (a === "--pin") opts.pin = true;
-		else if (a === "--no-pin") opts.pin = false;
+		else if (a === "--no-pin") {
+			opts.pin = false;
+			// 逃生口已登记弃用（`src/deprecations.mjs`）：不给提示的话，靠它广播的脚本会静默退化成
+			// 「只发给发件时名册里那个实例」；件被扣下时也只能从 `.wrong-recipient` 事后反推。
+			warnDeprecated("cli:--no-pin");
+		}
 		else if (a === "--stale") {
 			i += 1;
 			opts.stale = Number(argv[i]);

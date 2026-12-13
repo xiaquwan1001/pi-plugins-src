@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.7 — 2026-12-13
+
+- 发布本版把 0.8.6 之后改的 README 带上 npm（文档与源码一致，代码无行为变化）。
+- 依赖 `pi-plugin-kit` 0.6.1。
+
 ## 0.8.6 — 2026-12-13
 
 - **出站失败归因（`context_token` 过期不再是黑箱）**：`ret=-2 prepare failed` 实际是**会话级 context_token**

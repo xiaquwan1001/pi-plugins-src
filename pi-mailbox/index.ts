@@ -46,11 +46,17 @@ import { buildUserContent } from "./src/attachments.ts";
 import { CONTRACT_VERSION, readPresence, selfCheckMailbox, writePresenceFile } from "./src/contract.mjs";
 import { drainInbox, isStaleCtx } from "./src/delivery.ts";
 import type { InstanceIdentity } from "./src/delivery.ts";
+import { warnDeprecated } from "./src/deprecations.mjs";
 import { dropStaleHandoffs, SESSION_REPLACEMENT_REASONS } from "./src/gc.ts";
 import { logLine } from "./src/log.mjs";
 import { ensureDirs, inboxRoot, logsDir, presenceDir } from "./src/paths.mjs";
 
 // ── 兼容旧名：0.6.x 及以前这些都从 index.ts 导出（跨包用例 / 外部脚本按老名 import）。
+//
+// @deprecated 弃用 export:pi-mailbox-index-legacy-names
+//   自 0.10.3 起弃用，计划 1.0.0 移除。改从 `pi-mailbox/contract` 导入（纯 Node 出口，邻居包本来就用它）。
+//   为什么不能在这里运行时探测：ESM 导出是静态的，挂 getter/Proxy 会改变导出语义；所以告知靠
+//   @deprecated（编辑器划波浪线）+ README 的「弃用与不兼容预告」表 + `src/deprecations.mjs` 的登记行。
 export {
 	CONTRACT_VERSION,
 	atomicWriteJson,
@@ -282,7 +288,10 @@ function writePresence(pi: ExtensionAPI): void {
  * `PI_MAILBOX_INSTANCE_GUARD=0` 是运行期 kill switch：返回 undefined ⇒ drainInbox 完全不校验（退化为旧口径）。
  */
 function currentSelfIdentity(): InstanceIdentity | undefined {
-	if (String(process.env.PI_MAILBOX_INSTANCE_GUARD ?? "").trim() === "0") return undefined;
+	if (String(process.env.PI_MAILBOX_INSTANCE_GUARD ?? "").trim() === "0") {
+		warnDeprecated("env:PI_MAILBOX_INSTANCE_GUARD=0");
+		return undefined;
+	}
 	const ctx = state.ctx;
 	if (!ctx) return undefined;
 	let labels: string[] | undefined;
