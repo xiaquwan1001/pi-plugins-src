@@ -308,3 +308,23 @@ pi-auto 消费方结论：
 收口读数：`pi-plugins` 仓 `c32c203`（GitHub + USTC 双远端已推）；`~/.pi/agent` 仓 `4486820`（handoff-watch +
 settings.packages，已推）；复核发现 P0=0 / P1=2 / P2=5 已全部处理（见 `REVIEW.md`「处理记录」）；
 `bash tools/verify.sh --tests` = pass 11 / skip 0 / fail 0。
+
+## 13. 真机 smoke + 发布（2026-12-13，用户当场授权）
+
+### 13.1 真机 smoke（真 hub，三个场景，读数均为当场输出）
+
+| 场景 | 命令 | 读数 |
+|---|---|---|
+| A CLI 拉起 | `pi-session-spawn --cwd /tmp/spawn-smoke-A --source cli --goal … --kickoff … --json` | `{"ok":true,"sessionId":"45589e52-…","transport":"hub","reused":false,"dedupe":false,"kickoff":"posted","depth":1,"persisted":true}`，rc=0，耗时 585 ms；hub `?live=1` 看到该会话 `status=idle`，`firstUserText` 以**冻结前缀** `【pi:handoff:kickoff】 # spawn smoke A` 开头；ledger + audit 各一条；平级会话自己回了 `smoke-ok` 并 `auto_switch off`（证据：其会话文末 `smoke-ok 已收工`） |
+| B mailbox 拉起 | `mailbox-send -C /tmp/spawn-smoke-B --spawn-if-missing "…"` | 未给 `--spawn-allow` ⇒ `spawn: cwd_not_allowed` + exit 3（**fail-closed 真机成立**）；加 `--spawn-allow` ⇒ `spawned 28260d8a-… (kickoff=delivered)`，rc=0；ledger `source:"mailbox"`；平级会话回 `smoke-b-ok` 并 off |
+| C 复用不建会话 | 伪造一份活 presence（真 sleep pid + 正确 procStart）+ `mailbox-send -C /tmp/spawn-smoke-C --spawn-if-missing` 与 `pi-session-spawn --reuse-live --json` | mailbox 直接投给该 pid（rc=0）；CLI 返回 `{"ok":true,"sessionId":"smoke-reuse-fake","reused":true,"kickoff":"delivered","pid":256456}`；hub 该 cwd 新会话数 **0**；`inbox/<pid>/` 落的 2 条均被 `mailbox-send` 写（本包未自写） |
+
+清理：A/B 两个 hub 会话 `DELETE /v1/sessions/:id` 均 **200**，`?live=1` 筛 `/tmp/spawn-smoke*` = **0**；伪造 presence 与 inbox 已删；本机 `~/.pi/agent/bin/pi-session-spawn` 软链已建（smoke B 第一次报 `spawnSync pi-session-spawn ENOENT` 就是缺这个入口，已补并有 registry 记录）。
+
+### 13.2 npm 发布
+
+- `npm-pub whoami` = `xuqianhui`；`~/.npmrc` 是 `_authToken=${NPM_TOKEN}` 模板（无字面 token）。
+- `npm-pub publish -w pi-session-spawn --access public` ⇒ `+ pi-session-spawn@0.1.0`（回显 `being processed`）。
+- registry 实测：`04:36:55` 只有 `0.0.0-stage` 占位 → `04:38:11` `0.1.0` 生效，`dist-tags.latest = 0.1.0`（**无需** `npm stage approve`，也没有 EOTP）。
+- 公开源码快照：`scripts/export-public-snapshot.sh`（新增 pi-session-spawn 到 PKGS）导出 334 文件 4.4M，scan-dir `block=0`；同步到 `pi-plugins-src` 仓 commit `af6ada1` 已推；`check-release-face --verify-snapshot` = **14/14 一致**。
+- 顺手修了一个 scanner 误报（`private-patterns.mjs` 的 email 规则吃掉 `git:git@github.com:…` 这类 SSH 端点）：加 `(?!git@)(?<!g)(?<!gi)(?<!git)`，`--self-test` 49 例仍 0 fail，全仓 scan block=0。

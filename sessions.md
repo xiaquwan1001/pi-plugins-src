@@ -1,13 +1,13 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-13 12:18（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-13 12:42（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 802 | 2026-12-13 |
+| pi-agent-handoff | 806 | 2026-12-13 |
 | pi-wechat-gateway | 142 | 2026-12-13 |
 | pi-context-readout | 68 | 2026-12-12 |
 | pi-file-write-guard | 116 | 2026-12-12 |
@@ -19,7 +19,7 @@
 | pi-plugin-kit | 58 | 2026-12-12 |
 | mcp-stdio-server | 20 | 2026-12-12 |
 | pi-undo-stack | 34 | 2026-12-12 |
-| pi-session-spawn | 4 | 2026-12-13 |
+| pi-session-spawn | 6 | 2026-12-13 |
 | pi-hub-status | 14 | 2026-12-12 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句（kickoff 带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 127（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过；另 2 条 kickoff 固定开销预算）
@@ -178,7 +178,7 @@
 |  | 9 | (无标题) | `7eb8ef9f-e75d-4aa3-b776-73d81780fdba_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 8 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
 
-## pi-session-spawn — 把「在一个项目里拉起一个平级 pi 会话（另一个 pi 进程，不是 subagent）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn`。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2，不复活已退役的 tmux 托管）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`（目标项目没会话时拉起再投递）、`handoff-watch`（收工接手优先调 CLI、失败回退旧 hub）；pi-auto 明确不在会话内 spawn（抢同一 marker；用例 42（+0 skip）
+## pi-session-spawn — 把「在一个项目里拉起一个平级 pi 会话（另一个 pi 进程，不是 subagent）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn`。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2，不复活已退役的 tmux 托管）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`（目标项目没会话时拉起再投递）、`handoff-watch`（收工接手优先调 CLI、失败回退旧 hub）；pi-auto 明确不在会话内 spawn（抢同一 marker；用例 45（+0 skip）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

@@ -161,7 +161,9 @@ export const CONTENT_RULES = [
   { id: 'token-aws', severity: 'block', re: /\bAKIA[0-9A-Z]{16}\b/, note: 'AWS access key id', sample: 'AKIA0123456789ABCDEF' },
   { id: 'private-key', severity: 'block', re: /-----BEGIN [A-Z ]*PRIVATE KEY/, note: '私钥块', sample: '-----BEGIN OPENSSH PRIVATE KEY-----' },
   { id: 'phone', severity: 'block', re: /(?<![0-9])1[3-9][0-9]{9}(?![0-9])/, note: '硬编码手机号', allow: ALLOW_SYNTHETIC_PHONE, sample: '手机 13812345678' },
-  { id: 'email', severity: 'block', re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/, note: '硬编码邮箱', allow: ALLOW_CHAT_ADDRESS, sample: 'mail alice@mail.example.org' },
+  // SSH 端点（`git@github.com:…`、`ssh://git@host/…`）不是邮箱：本地部分恰为 `git` 时整段跳过，
+  // 三个定长 lookbehind 阻止引擎从 `git` 中间（`i`/`t`）起算。2026-12-13 快照扫描实测的误报。
+  { id: 'email', severity: 'block', re: /(?!git@)(?<!g)(?<!gi)(?<!git)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/, note: '硬编码邮箱（SSH 的 git@host 不算）', allow: ALLOW_CHAT_ADDRESS, sample: 'mail alice@mail.example.org / git@github.com:owner/repo' },
   // G-09：`~/.cache/<私有名>` 判 block；占位符（`<x>`、单字母 `x`、`...`）不算私有名。
   // `~/.cache/pi-hub/uploads` 是 hub 已确认的**契约根**（PLAN 2026-12-09 裁定：双根之一）⇒ 显式白名单。
   {
