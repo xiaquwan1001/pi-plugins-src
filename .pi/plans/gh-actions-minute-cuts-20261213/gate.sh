@@ -54,7 +54,9 @@ cond = p.get("if") or ""
 assert "needs.changed.outputs.any" in cond, f"if 没判 any：{cond}"
 assert "matrix." not in cond, f"job 级 if 里不许引用 matrix 上下文（求值早于展开）：{cond}"
 mx = (p.get("strategy") or {}).get("matrix")
-assert isinstance(mx, str) and "fromJson(needs.changed.outputs.matrix)" in mx, f"matrix 不是动态切表：{mx}"
+# 必须是 mapping（include 键）而不是裸数组：裸数组让 job 在展开期失败且不出现在 job 列表里
+assert isinstance(mx, dict) and list(mx) == ["include"], f"matrix 必须是 {{include: …}} 形状：{mx}"
+assert "fromJson(needs.changed.outputs.matrix)" in str(mx["include"]), f"matrix 不是动态切表：{mx}"
 print("ok")
 PY
 then ok "A3 changed job + packages.needs/if/动态 matrix" "$(tail -1 "$GATE_LOG")"

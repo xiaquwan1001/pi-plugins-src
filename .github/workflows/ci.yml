@@ -117,7 +117,10 @@ jobs:
       # .pi/plans/gh-actions-minute-cuts-20261213/gate.sh 双向校验 ↔ 根 workspaces。
       # 2026-12-13 之前这里是 14 行 `- { pkg: …, cmd: … }` 静态 include，job 级 if 又不能用 matrix
       # 上下文（if 在矩阵展开前求值）⇒ 只能整表动态化，代价是「matrix ↔ workspaces」判据的数据源跟着搬。
-      matrix: ${{ fromJson(needs.changed.outputs.matrix) }}
+      # `matrix:` 必须是 mapping（`include:` 是它的键）；直接给数组会让这个 job 在展开期就失败，
+      # 而且**不会出现在 run 的 job 列表里**——表现是「另两个 job 绿、整条 run 红」。
+      matrix:
+        include: ${{ fromJson(needs.changed.outputs.matrix) }}
     env:
       TZ: Asia/Shanghai
     steps:

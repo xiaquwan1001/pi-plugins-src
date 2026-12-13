@@ -1347,8 +1347,8 @@ function checkCiMatrixWorkspaces() {
 		bad(id, `ci.yml 又写死了 ${dupe.length} 行静态 matrix include（唯一真源应为 scripts/ci-matrix.json）`);
 		return;
 	}
-	if (!/matrix:\s*\$\{\{\s*fromJson\(needs\.changed\.outputs\.matrix\)\s*\}\}/.test(yml)) {
-		bad(id, "ci.yml 的 packages matrix 不是 fromJson(changed.outputs.matrix)");
+	if (!/include:\s*\$\{\{\s*fromJson\(needs\.changed\.outputs\.matrix\)\s*\}\}/.test(yml)) {
+		bad(id, "ci.yml 的 packages matrix 不是 include: fromJson(changed.outputs.matrix)");
 		return;
 	}
 	const matrixOnly = [...matrix].filter((pkg) => !workspaces.has(pkg)).sort();
