@@ -78,6 +78,7 @@ pi-hub-status	仅参考	~/pi-plugins/pi-hub-status	-	github.com/xiaquwan1001/pi-
 # ~/archive/agents-cron-eval-20261205  agents-cron 评估舱退役归档（含 ~/pi-orch-lab 与 ~/.agents/cron 的 3 条任务记录）；2026-12-05 并入 pi-auto 结论见其 ARCHIVED.md
 # ~/work/pi-upstream            上游 pi 源码参考副本（origin=earendil-works/pi），只读对照
 # ~/pi-hub-suite                活跃独立项目（pi-hub 服务端 + pi-hub-android 客户端，两个 git 仓；2026-12-05 确认非插件形式，不登记、不搬）
+#   2026-12-13 起容器根也是仓：github.com/xiaquwan1001/pi-hub-suite + USTC xqh/pi-hub-suite（只收跨子仓 .pi/AGENTS/README/截图；子仓与 worktrees 在 .gitignore）
 #   2026-12-11：其插件侧配套另立 `pi-hub-status`（本仓，只读 `/hub` + skill），hub 服务端本身仍不登记、不搬
 # ~/work/pi-subagents         上游 nicobailon/pi-subagents 自用 fork clone（origin=upstream，fork=xiaquwan1001）：
 #                            OPEN PR 分支本地可切 #3417 fix/folded-async-count、#3434 fix/widget-lane-workspace-noise、#3436 fix/widget-lane-tree
