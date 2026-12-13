@@ -29,6 +29,7 @@ G3 skip 上限棘轮 / G4 settle 派发者↔表，判据与白名单在 `tools/
 | `before_agent_start` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:426`、`pi-undo/extensions/undo.ts:151` | 一轮一次预算复位 / 哨兵处理 |
 | `session_info_changed` | `pi-mailbox/index.ts:384` | 在线名册换名 |
 | `session_compact` | `pi-session-integrity/src/guard.mjs:389`、`pi-file-write-guard/extensions/write-guard.ts:197` | 压缩后重建状态 |
+| `session_shutdown` | `pi-session-integrity/src/guard.mjs:427`、`pi-mailbox/index.ts:391`、`pi-session-spawn/extensions/pi-session-spawn.ts:249` | 写者心跳收尾 / 名册清理 / 注销本进程注册的 provider（`pi.session.spawn.provider`） |
 
 **`agent_settled` 是 FOUR-WAY 事件，派发权由 kit 仲裁（2026-12-12 起有机制，不再只是纪律）**：
 pi-auto（轻推）、pi-agent-handoff（派 `/handoff-new`）、pi-reload-queue（派 `/reload-later`）、
@@ -57,9 +58,10 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `<agentDir>/state/auto/**` | **pi-auto** | pi-auto | `pi-auto/src/kit/paths.ts:48`（`autoRoot()`，env `PI_AUTO_AGENT_STATE` 优先） | 单 owner |
 | `<agentDir>/state/agent-handoff/**` | **pi-agent-handoff** | pi-agent-handoff | `pi-agent-handoff/src/handoff-api.ts`、`src/switch-bridge.ts:70` | 单 owner（好边界） |
 | `<agentDir>/state/reload-queue/audit.log` | **pi-reload-queue** | 人 | `pi-reload-queue/extensions/pi-reload-queue.ts:37,43` | 单 owner（轮转口径另有第二份，见下） |
-| mailbox 根 `presence/<pid>.json`、`inbox/<pid>/`、`logs/` | **pi-mailbox** | pi-mailbox；pi-wechat-gateway（只读 presence 名册，`pi-wechat-gateway/src/presence.ts`） | `pi-mailbox/src/paths.mjs`（`mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`） | 单写者，多读者 |
+| mailbox 根 `presence/<pid>.json`、`inbox/<pid>/`、`logs/` | **pi-mailbox** | pi-mailbox；pi-wechat-gateway（只读 presence 名册，`pi-wechat-gateway/src/presence.ts`）；pi-session-spawn（只读 presence 找同 cwd 活会话，投递归 `mailbox-send` CLI） | `pi-mailbox/src/paths.mjs`（`mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`） | 单写者，多读者 |
 | `~/.pi/wechat/inbox-queue`（env `PI_WECHAT_STATE`） | **pi-wechat-gateway** | `wechat_pull`（MCP，同包 `src/mcp.ts`） | `pi-wechat-gateway/src/deliver.ts`（`:30`；2026-12-07 删掉 mailbox 直投后入站只剩这一条路） | 单 owner（好边界） |
 | session-integrity `owners/<key>.owner.json` + `claims/` | **pi-session-integrity** | hub CLI、它自己 | `pi-session-integrity/src/claim.mjs` | 单 owner |
+| `<agentDir>/state/session-spawn/**`（`spawns/<sessionId>.json` + `audit.log`） | **pi-session-spawn** | 人（`pi-session-spawn --list`） | `pi-session-spawn/src/state.mjs`（`agentDir(PI_CODING_AGENT_DIR)` 拼 `state/session-spawn`；没有 `PI_SESSION_SPAWN_STATE` 这个 env） | 单 owner（成功才写；失败路径零写盘；落账失败会在结果里带 `persisted:false`，不静默） |
 
 边界补充：
 - pi-auto 2.0 起**不再当信箱写方**（自唤醒走 pi 原生 `sendUserMessage`）⇒ mailbox 根只有 pi-mailbox 一个写者。
@@ -67,6 +69,9 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
   `mailboxRoot()` resolver（`pi-wechat-gateway/src/config.ts:46`）与名册扫描（`src/presence.ts`）。
   这**不是**待还的债，而是它的硬约束（「不装 pi-mailbox 也能用」），由 `bin/contract-check.mjs`
   C1（根解析同式）+ C27（名册扫描同式）机检；读方的单一入口是 `pi-mailbox/addressing`（C28 禁止第三份拼路径）。
+- `state/session-spawn/**` 是「拉起平级会话」的唯一账本：只有真 spawn 成功（或复用投递成功）才写；
+  失败（hub 不可达/白名单/配额/深度）**零写盘**，这是阴性控制。它读 `state/auto/takeover/allow.json`
+  （无值守白名单唯一真源）与 mailbox presence，两者都只读。
 - `state/reload-queue` 的轮转用 `rotateLogUnique`（唯一名 + 保留期 prune），kit 同时提供单代 `rotateLog`；
   选错的后果是多会话时静默丢日志（见 REPORT §2「audit 轮转口径两份」）。
 
@@ -95,6 +100,8 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `reload-later` / `rl` | command | pi-reload-queue | `pi-reload-queue/extensions/pi-reload-queue.ts:108,112` |
 | `undo` | command | pi-undo | `pi-undo/extensions/undo.ts:127` |
 | `hub` | command | pi-hub-status | `pi-hub-status/extensions/pi-hub-status.ts:46` |
+| `spawn_peer_session` | tool | pi-session-spawn | `pi-session-spawn/extensions/pi-session-spawn.ts:135` |
+| `spawn` | command | pi-session-spawn | `pi-session-spawn/extensions/pi-session-spawn.ts:194` |
 | `websearch` | command | web-search | `web-search/index.ts:130` |
 | `wechat_send` / `wechat_pull` / `wechat_status` | MCP tool（仓外 `mcp.json` 挂载） | pi-wechat-gateway | `pi-wechat-gateway/src/mcp.ts` |
 

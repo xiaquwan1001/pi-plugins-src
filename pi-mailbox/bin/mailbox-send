@@ -33,6 +33,12 @@
  * 读方据此扣下不属于本实例的件；`--no-pin` 退回旧写方形，逃生口）、
  * --attach PATH（可重复；只写路径引用，不传二进制）、--attach-mime MIME（配合最后一个 --attach）。
  *
+ * spawn-on-miss（2026-12-13）：`-C <dir> --spawn-if-missing` 在「该目录下没有在线会话」这条 exit 3 的路上
+ * 先调一次 `pi-session-spawn --cwd <dir realpath> --source mailbox --kickoff <正文> --json` 拉一个平级会话；
+ * CLI 成功即视为 kickoff 已作为新会话的首条用户消息投出（**不再写 inbox**，避免同一段正文进两次上下文），
+ * stdout 打 `spawned <sessionId> (kickoff=delivered)` 并 exit 0。CLI 不存在/失败/超时 ⇒ 保持 exit 3，
+ * stderr 第一行是 `spawn: <reason>`。与 --pid/--session-id/--to 同给 = 用法错 2（显式身份优先，不猜）。
+ *
  * 回执（receipt）：每投成一条在 stdout 打一行，带 `file=` 落盘路径与 `id=`（给了 --id 时）——
  * 调用方可以拿它对账/重放，而不是只看「有没有报错」。
  *
@@ -58,10 +64,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { spawnSync } from "node:child_process";
+
 import { expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, presenceDir, writeMessage } from "../src/contract.mjs";
 
 const EXIT = { ok: 0, usage: 2, precondition: 3, environment: 4 };
 const DEFAULT_STALE_SECONDS = 90;
+/** spawn-on-miss 调 CLI 的上限；超时按 `spawn: timeout` 失败（不伪成功）。 */
+const SPAWN_TIMEOUT_MS = 60_000;
 
 const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消息」（配合 pi-mailbox 插件）。
 
@@ -87,6 +97,8 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --pin / --no-pin（默认 --pin：盖收件实例指纹 toPid/toSessionId/toLabel，读方据此扣下不属于本实例的件）
       --include-self（连本会话自己也投；身份选择器指向自己时也必须显式给）
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
+      --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-session-spawn 拉一个平级会话，再视为已投递）
+      --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
 退出码：0 成功 / 2 用法（含两个身份选择器同时给、--to 的值里没有非空标签）/ 3 前置不满足（没有匹配的在线会话·身份选择器命中 0
         或 >1·范围命中多个会话而没显式 --all·只命中本会话自己）/ 4 环境不可用（写不进去）`;
 
@@ -118,6 +130,15 @@ function parse(argv) {
 		id: null,
 		/** 附件路径引用（契约 §2）：只写 {path,mimeType?,name?}，不传二进制。 */
 		attachments: [],
+		/** spawn-on-miss：无匹配会话时先拉一个平级会话（只配 `-C`；见 main 里的 spawnOnMiss）。 */
+		spawnIfMissing: false,
+		spawnGoal: null,
+		/** 逗号分隔的标签串，原样透传给 CLI（不在这里解析名册文法）。 */
+		spawnAllow: false,
+		/** CLI 路径覆盖（默认 PATH 里的 `pi-session-spawn`）；测试用。 */
+		spawnBin: null,
+		/** 给过任一 `--spawn-*` 配置项（用于“给了 spawn 参数却没开 --spawn-if-missing”的用法错）。 */
+		spawnConfigured: false,
 		text: [],
 		error: null,
 	};
@@ -225,7 +246,29 @@ function parse(argv) {
 			opts.attachments[opts.attachments.length - 1].mimeType = value;
 		} else if (a === "--follow-up" || a === "--followup") opts.deliver = "followUp";
 		else if (a === "--steer") opts.deliver = "steer";
-		else if (a === "--") {
+		else if (a === "--spawn-if-missing") opts.spawnIfMissing = true;
+		else if (a === "--spawn-goal") {
+			i += 1;
+			const value = (argv[i] ?? "").trim();
+			if (!value) {
+				opts.error = "mailbox-send: --spawn-goal 需要目标描述";
+				return opts;
+			}
+			opts.spawnGoal = value;
+			opts.spawnConfigured = true;
+		} else if (a === "--spawn-allow") {
+			opts.spawnAllow = true;
+			opts.spawnConfigured = true;
+		} else if (a === "--spawn-bin") {
+			i += 1;
+			const value = (argv[i] ?? "").trim();
+			if (!value) {
+				opts.error = "mailbox-send: --spawn-bin 需要可执行路径";
+				return opts;
+			}
+			opts.spawnBin = value;
+			opts.spawnConfigured = true;
+		} else if (a === "--") {
 			opts.text.push(...argv.slice(i + 1));
 			break;
 		} else if (a.startsWith("-") && a !== "-") {
@@ -241,6 +284,25 @@ function parse(argv) {
 	const kinds = identitySelectorKinds(opts);
 	if (kinds.length > 1) {
 		opts.error = `mailbox-send: 身份选择器只能给一个（收到 ${kinds.join(" + ")}）：--pid / --session-id / --to 三选一；-C 是范围过滤，可以叠加`;
+		return opts;
+	}
+	/**
+	 * spawn-on-miss 的用法门（显式身份优先，不猜）：
+	 * ① 与 `--pid` / `--session-id` / `--to` 同给：调用方已指名，静默改成“没命中就拉一个”就是改变意图；
+	 * ② 没给 `-C`：没范围就不知道去哪个项目拉会话，绝不用本进程 cwd 猜；
+	 * ③ 给了 `--spawn-*` 却没开 `--spawn-if-missing`：参数被默默丢弃比报错更坑。
+	 */
+	if (opts.spawnIfMissing && kinds.length) {
+		opts.error = `mailbox-send: --spawn-if-missing 不能与身份选择器同时给（收到 ${kinds.join(" + ")}）：显式身份优先，“没命中就拉一个”只在没有指名目标时生效`;
+		return opts;
+	}
+	if (opts.spawnIfMissing && !opts.dir) {
+		opts.error = "mailbox-send: --spawn-if-missing 必须配 -C/--dir <项目目录>（拉在哪个项目不能猜）";
+		return opts;
+	}
+	if (opts.spawnConfigured && !opts.spawnIfMissing) {
+		opts.error = "mailbox-send: --spawn-goal/--spawn-allow/--spawn-bin 只在给了 --spawn-if-missing 时生效";
+		return opts;
 	}
 	return opts;
 }
@@ -457,6 +519,76 @@ function deliver(entry, text, o) {
 	return true;
 }
 
+/** 命令行的可读回显（dry-run 用；仅引用含空白/引号的参数，不追求 shell 完全可执行）。 */
+function quoteArg(value) {
+	const text = String(value);
+	return /^[\w./:=@%+-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`;
+}
+
+/** CLI `--json` 的一行 SpawnResult：取 stdout 最后一个非空行解析；解析不了返回 null（不猜）。 */
+function parseSpawnResult(stdout) {
+	const lines = String(stdout ?? "")
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+	for (let i = lines.length - 1; i >= 0; i -= 1) {
+		try {
+			return JSON.parse(lines[i]);
+		} catch {
+			/* 试上一行 */
+		}
+	}
+	return null;
+}
+
+/**
+ * spawn-on-miss：该范围（`-C`）下**没有在线会话**时拉一个平级会话（PLAN §5 的 mailbox 那行）。
+ *
+ * 投递选择：**不写 inbox**。`pi-session-spawn` 的 kickoff 已经是新会话的首条用户消息（`kickoff:"posted"`），
+ * 再按 sessionId 写一份 inbox 就是同一段正文进两次上下文（且新会话的 presence 要等它启动后才可读，
+ * 本进程不该在这里等）。所以成功即视为已投递，失败原样返回 exit 3 并带上 CLI 的 reason。
+ *
+ * @returns {number} 退出码
+ */
+function spawnOnMiss(o, text) {
+	const cwd = realpathOrSelf(expandHomeTilde(o.dir));
+	const bin = o.spawnBin || "pi-session-spawn";
+	const args = ["--cwd", cwd, "--source", "mailbox", "--kickoff", text];
+	if (o.spawnGoal) args.push("--goal", o.spawnGoal);
+	if (o.spawnAllow) args.push("--allow");
+	args.push("--json");
+	if (o.dry) {
+		console.log(`[dry-run] 没有匹配的在线会话，会 spawn: ${bin} ${args.map(quoteArg).join(" ")}`);
+		return EXIT.ok;
+	}
+	const res = spawnSync(bin, args, {
+		encoding: "utf8",
+		timeout: SPAWN_TIMEOUT_MS,
+		killSignal: "SIGKILL",
+		env: process.env,
+		maxBuffer: 1024 * 1024,
+	});
+	const result = parseSpawnResult(res.stdout);
+	/** 失败口径：reason 来自 CLI 的 JSON（有就用），否则用退出码/信号/超时。 */
+	const fail = (reason, hint) => {
+		console.error(`spawn: ${reason}`);
+		console.error(`mailbox-send: 没有匹配的在线会话，--spawn-if-missing 拉起失败 ⇒ 一条不投${hint ? `（${hint}）` : ""}`);
+		return EXIT.precondition;
+	};
+	if (res.error) {
+		const code = res.error.code === "ETIMEDOUT" ? "timeout" : (res.error.code ?? "spawn_error");
+		return fail(code, String(res.error.message ?? "").split("\n")[0]);
+	}
+	const sessionId = typeof result?.sessionId === "string" ? result.sessionId.trim() : (typeof result?.id === "string" ? result.id.trim() : "");
+	if (result?.ok === false) return fail(result.reason || `exit_${res.status ?? "signal"}`);
+	if (res.status !== 0 || res.signal) {
+		return fail(result?.reason || (res.signal ? `signal_${res.signal}` : `exit_${res.status}`));
+	}
+	if (!sessionId) return fail("no_session_id", "CLI 成功但 JSON 里没有 sessionId");
+	console.log(`spawned ${sessionId} (kickoff=delivered)`);
+	return EXIT.ok;
+}
+
 function printList(entries, o, selfPid = null) {
 	if (o.json) {
 		// `self` 是读本名册时**现算**的派生字段（不落盘）：脚本据此过滤「自己」，不用手抄 pid
@@ -563,6 +695,7 @@ function main(argv) {
 			console.error("mailbox-send: 只命中本会话自己（已跳过）—— 目标应是别的会话；确实要自投加 --include-self。");
 			return EXIT.precondition;
 		}
+		if (opts.spawnIfMissing) return spawnOnMiss(opts, text);
 		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走它们自己的通道）");
 		return EXIT.precondition;
 	}

@@ -1,0 +1,279 @@
+// hub 传输面（PLAN §4 / §7 A1）：假 hub 在 127.0.0.1:0 上记录请求，不碰真 hub。
+//
+// v1 是**单次** `POST /v1/handoff {cwd, brief, goal?, kind, stopOld:false, from?}`：
+// 没有 `/v1/spawn`、没有两步回退、没有回滚 DELETE。这里逐条钉住请求形状与错误映射。
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+
+import { spawn } from "../src/spawn-api.mjs";
+import { longBrief, ledgerFiles, makeIsolation, readAudit, startFakeHub } from "./helpers.mjs";
+
+/** 建一个真实存在的目录（realpath 是判定链的 cwd 口径）。 */
+function makeCwd(root) {
+	const dir = path.join(root, "project");
+	fs.mkdirSync(dir, { recursive: true });
+	return fs.realpathSync(dir);
+}
+
+test("A1 正路：一次 POST /v1/handoff（201）⇒ ok/transport/kickoff + ledger/audit", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub();
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_HUB_TOKEN: "narrow-token" };
+		const cwd = makeCwd(iso.root);
+		const brief = longBrief("the refactor");
+		const result = await spawn(
+			{ cwd, kickoff: brief, source: "cli", goal: "ship it" },
+			{ env, now: Date.parse("2026-12-13T10:00:00Z") },
+		);
+
+		assert.equal(result.ok, true);
+		assert.equal(result.transport, "hub");
+		assert.equal(result.kickoff, "posted");
+		assert.equal(result.sessionId, "sess-1");
+		assert.equal(result.reused, false);
+		assert.equal(result.dedupe, false);
+		assert.equal(result.depth, 1);
+
+		// 顺序：探活 → 一次 handoff。没有第三、第四个请求（没有两步回退）。
+		assert.deepEqual(
+			hub.requests.map((request) => `${request.method} ${request.path}`),
+			["GET /v1/handoff", "POST /v1/handoff"],
+		);
+		const posted = hub.requests.at(-1);
+		assert.equal(posted.body.cwd, cwd);
+		assert.equal(posted.body.brief, brief, "brief 是调用方原文（头由 hub 拼）");
+		assert.equal(posted.body.goal, "ship it");
+		assert.equal(posted.body.kind, "tool", "cli ⇒ kind=tool");
+		assert.equal(posted.body.stopOld, false, "v1 从不 abort 别的会话");
+		assert.equal("from" in posted.body, false, "没显式给就不带 from");
+		// 窄令牌确实带上了（每个请求都是 Bearer）。
+		assert.equal(hub.requests.every((request) => request.auth === "Bearer narrow-token"), true);
+
+		assert.deepEqual(ledgerFiles(env), ["sess-1.json"]);
+		const ledger = JSON.parse(
+			fs.readFileSync(path.join(env.PI_CODING_AGENT_DIR, "state", "session-spawn", "spawns", "sess-1.json"), "utf8"),
+		);
+		assert.equal(ledger.cwd, cwd);
+		assert.equal(ledger.source, "cli");
+		assert.equal(ledger.kickoff, "posted");
+		const audit = readAudit(env);
+		assert.equal(audit.length, 1);
+		assert.equal(audit[0].sessionId, "sess-1");
+		assert.equal(audit[0].rc, 0);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A1b kind 映射：auto/handoff ⇒ auto，tool/cli/mailbox ⇒ tool", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub();
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		await spawn({ cwd, kickoff: longBrief("a"), source: "auto", allow: true }, { env });
+		await spawn({ cwd, kickoff: longBrief("b"), source: "handoff", allow: true }, { env });
+		await spawn({ cwd, kickoff: longBrief("c"), source: "mailbox", allow: true }, { env });
+		await spawn({ cwd, kickoff: longBrief("d"), source: "tool" }, { env });
+		const kinds = hub.requests.filter((request) => request.method === "POST").map((request) => request.body.kind);
+		assert.deepEqual(kinds, ["auto", "auto", "tool", "tool"]);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A1c from：显式给才带；404 from_not_found ⇒ 不带 from 重试一次", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: (body) =>
+			body.from
+				? { status: 404, body: { error: { code: "from_not_found", message: "no such session" } } }
+				: { status: 201, body: { id: "sess-unattached" } },
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn(
+			{ cwd, kickoff: longBrief("with from"), source: "cli", from: "parent-abc" },
+			{ env },
+		);
+		assert.equal(result.ok, true);
+		assert.equal(result.sessionId, "sess-unattached");
+		const posts = hub.requests.filter((request) => request.method === "POST");
+		assert.equal(posts.length, 2, "from_not_found 只重试一次");
+		assert.equal(posts[0].body.from, "parent-abc");
+		assert.equal("from" in posts[1].body, false);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A9a 200 命中 hub 幂等 ⇒ dedupe:true 且回同一个 id", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: () => ({ status: 200, body: { id: "sess-same", dedupe: true } }),
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("again"), source: "cli" }, { env });
+		assert.equal(result.ok, true);
+		assert.equal(result.sessionId, "sess-same");
+		assert.equal(result.dedupe, true);
+		assert.equal(result.kickoff, "posted");
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A9b 429 too_many_live ⇒ reason + retryable:true", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: () => ({ status: 429, body: { error: { code: "too_many_live", message: "hub is full" } } }),
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("full"), source: "cli" }, { env });
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, "too_many_live");
+		assert.equal(result.retryable, true);
+		assert.deepEqual(ledgerFiles(env), []);
+		assert.deepEqual(readAudit(env), []);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A9c 409 session_locked ⇒ retryable:false（「别抢」）", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: () => ({ status: 409, body: { error: { code: "session_locked", message: "owned by another session" } } }),
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("locked"), source: "cli" }, { env });
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, "session_locked");
+		assert.equal(result.retryable, false);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A9d 409 prompt_rejected ⇒ 原码保留且 retryable:true", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: () => ({ status: 409, body: { error: { code: "prompt_rejected", message: "busy" } } }),
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("busy"), source: "cli" }, { env });
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, "prompt_rejected");
+		assert.equal(result.retryable, true);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A9e 400 brief_too_short ⇒ invalid_input（不是环境不可用）", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: () => ({ status: 400, body: { error: { code: "brief_too_short", message: "brief must be at least 40 chars" } } }),
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("short"), source: "cli" }, { env });
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, "invalid_input");
+		assert.equal(result.retryable, false);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A9f hub 没有 /v1/handoff（404 端点）⇒ hub_too_old", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: () => ({ status: 404, body: { error: { code: "not_found", message: "no route /v1/handoff" } } }),
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("old hub"), source: "cli" }, { env });
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, "hub_too_old");
+		assert.deepEqual(ledgerFiles(env), []);
+		assert.deepEqual(readAudit(env), []);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A9g 401 / 坏 JSON ⇒ hub_unreachable", async () => {
+	const iso = makeIsolation();
+	const unauthorized = await startFakeHub({
+		handoff: () => ({ status: 401, body: { error: { code: "unauthorized", message: "bad token" } } }),
+	});
+	const brokenJson = await startFakeHub({
+		nonJson: ({ method, path: p }) => (method === "POST" && p === "/v1/handoff" ? { status: 201, text: "<html>login</html>" } : null),
+	});
+	try {
+		const cwd = makeCwd(iso.root);
+		const denied = await spawn(
+			{ cwd, kickoff: longBrief("denied"), source: "cli" },
+			{ env: { ...iso.env, PI_HUB_URL: unauthorized.url } },
+		);
+		assert.equal(denied.ok, false);
+		assert.equal(denied.reason, "hub_unreachable");
+
+		const garbled = await spawn(
+			{ cwd, kickoff: longBrief("garbled"), source: "cli" },
+			{ env: { ...iso.env, PI_HUB_URL: brokenJson.url } },
+		);
+		assert.equal(garbled.ok, false);
+		assert.equal(garbled.reason, "hub_unreachable");
+	} finally {
+		await unauthorized.close();
+		await brokenJson.close();
+		iso.cleanup();
+	}
+});
+
+test("brief 短于 hub 的 40 字符下限 ⇒ invalid_input 且不 POST", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub();
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: "too short", source: "cli" }, { env });
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, "invalid_input");
+		assert.match(result.message, /40/);
+		assert.deepEqual(
+			hub.requests.map((request) => `${request.method} ${request.path}`),
+			["GET /v1/handoff"],
+			"探活照发，但绝不 POST 一条 hub 一定会 400 的 brief",
+		);
+		assert.deepEqual(ledgerFiles(env), []);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});

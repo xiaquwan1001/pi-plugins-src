@@ -339,3 +339,23 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 2026-12-09 | 1 | 加可选字段 `id`（兼容变更，版本不变）+ 读方语义 9（投递台账 `<root>/state/delivered-ids.json`：`id` 24h / `pi-auto:<dedupeKey>` 10 分钟，各自环形 1000 条）+ 新增 `dropped.log` 的 `duplicate-id` / `duplicate-key`；`.delivering` 加认领 pid（`x.json.<pid>.delivering`，兼容读旧格式），gc 只在认领 pid 已死或年龄 > 3× stale 时放回；§6 新增「日志字段」把所有 `<root>/logs/*.log` 的字段与 reason 取值写实（`delivered.log` 加 `file` / `claimedPid` / `sha12`，`teardown.log` 透传 `event.reason`） |
 | 2026-12-11 | 2 | **L1 信箱可寻址身份（升版）**：presence 加可选 `labels` / `labelSource` / `procStart`（来源 `PI_MAILBOX_LABELS` > `<cwd>/.pi/mailbox-target`）；inbox 加可选 `toPid` / `toSessionId` / `toLabel`（`mailbox-send` 默认 `--pin`，`--no-pin` 退回旧写方形）；读方语义 10 收件实例校验 + 证据后缀 `.wrong-recipient` + `dropped.log` 三个新 reason；`mailbox-send` 加 `--to` / `--to-role` / `--session-id`，`-C` 降级为范围过滤（歧义门改判**自投过滤之前**的命中数），两个身份选择器同时给 = 用法错（exit 2） |
 | 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |
+| 2026-12-13 | 2 | 新增 §8 spawn-on-miss（兼容变更，版本不变）：`mailbox-send -C <dir> --spawn-if-missing` 在「范围下没有可投会话」的 exit 3 路上先调一次 `pi-session-spawn`，成功即视为投递（**不写 inbox**，避免同一段正文进两次上下文）；失败保持 exit 3 + stderr `spawn: <reason>`；协议/字段/写方清单不变 |
+## 8. spawn-on-miss（`mailbox-send -C <dir> --spawn-if-missing`）
+
+`mailbox-send` 在「范围 `-C` 下没有可投的在线会话」这条 **exit 3** 的路上可以改为先调一次
+`pi-session-spawn`（PLAN §5 的 mailbox 那行），拉一个平级会话并把消息正文当它的首条用户消息。
+
+**协议面不变**：这条路**不写 inbox、不改 presence**，`contractVersion` 仍是 2（没有新增字段、没有新增写方）。
+它只是把一个「投不出去」的终点换成了「换个终点投」：
+
+| 项 | 口径 |
+|---|---|
+| 触发点 | 仅「范围下没有可投会话」的 exit 3。有匹配会话 ⇒ 走 §2 的原 inbox 投递且**不调** spawn；歧义门、只命中自己、身份选择器命中 0 等其它 exit 3 也不调 |
+| 用法 | 必须配 `-C/--dir`；与 `--pid` / `--session-id` / `--to` 同给 = 用法错（exit 2，显式身份优先）；`--spawn-goal/--spawn-allow/--spawn-bin` 不给 `--spawn-if-missing` = 用法错 |
+| CLI 调用 | `pi-session-spawn --cwd <dir realpath> --source mailbox --kickoff <正文> [--goal] [--allow] --json`，一次，60s 超时 |
+| 成功 | **不写 inbox**（kickoff 已作为新会话首条用户消息投出，写第二份就是同一段正文进两次上下文）⇒ stdout `spawned <sessionId> (kickoff=delivered)`，exit 0 |
+| 失败 | 保持 exit 3；stderr 第一行 `spawn: <reason>`（CLI JSON 的 `reason`，或 `timeout` / `exit_<rc>` / `signal_<sig>` / `cli 不存在` 的 errno），不伪成功 |
+| `--dry-run` | 只打印会执行的 argv，不调 CLI |
+
+read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「inbox 里没有新件」。要看 spawn 的结果去看
+`pi-session-spawn` 自己的 ledger/audit（`<agentDir>/state/session-spawn/**`，本包不写、只读不涉及）。

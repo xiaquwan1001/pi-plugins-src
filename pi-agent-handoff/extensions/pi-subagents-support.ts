@@ -114,7 +114,7 @@ function packageJsonFromSettings(agentDir: string): string | undefined {
 	for (const entry of entries) {
 		if (typeof entry !== "string") continue;
 		// Three entry shapes Pi resolves differently; `git:` used to fall through to `path.resolve(agentDir, entry)`,
-		// which turns `git:git@github.com:owner/repo` into a literal `agentDir/git:git@…` that never exists (so an
+		// which turns `git:git@<host>:owner/repo` into a literal `agentDir/git:git@…` that never exists (so an
 		// installed-and-configured checkout was reported as `found: false` and nagged on every `session_start`).
 		const dir = entry.startsWith("npm:")
 			? path.join(agentDir, "npm", "node_modules", entry.slice("npm:".length).replace(/@[^@/]*$/, ""))

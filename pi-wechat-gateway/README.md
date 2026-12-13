@@ -6,7 +6,7 @@
 网关**不依赖 pi-mailbox**：跨进程注入到交互会话是 pi-mailbox 的事，网关只管把消息按 slug 排好队。
 
 **归属（2026-12-13 定）：本仓 = 唯一真源。** 代码、协议适配、测试门禁、双远端（GitHub + USTC）与 npm
-发布都在 `~/pi-plugins/pi-wechat-gateway`。别的仓（`pi-hub`、`pi-auto`、任何会话脚本）都是**消费者**：
+发布都在本机 monorepo 的 `pi-wechat-gateway/` 目录（`<repo>/pi-wechat-gateway`）。别的仓（`pi-hub`、`pi-auto`、任何会话脚本）都是**消费者**：
 只用本包发布的 CLI（`pi-wechat-gateway send …`）或 README 冻结的 `outbox/` 文件面，**不 import `src/`、
 不复制 vendor 适配**。理由是它是机器级基础设施：一条通道、一个长轮询、一份凭据（`~/.pi/wechat`）、
 一个 systemd 单元，换 iLink 协议或修 `ret=-2` 这类问题只该在一个仓发生一次。

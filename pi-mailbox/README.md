@@ -167,6 +167,31 @@ switch）。缺 `to*` 字段的旧写方照投（fail-open，零回归）。
 也可以自己写文件（协议就是这个目录约定），例如微信网关的 `src/mailbox.ts`：
 `inbox/<pid>/<ts>-<seq>-<rand>.json` —— 文件名即投递顺序（插件按文件名排序投放）。
 
+## spawn-on-miss：`-C <dir> --spawn-if-missing`
+
+跨项目协调原来要先人工拉一个会话（目标目录没有名册条目就是 exit 3）。`--spawn-if-missing` 把「拉平级会话」
+接在这条失败路径上：
+
+```bash
+mailbox-send -C <repo> --spawn-if-missing --spawn-goal "lane B 的交接简报" \
+  "<自包含的 kickoff 简报>"
+```
+
+- **只在「该范围下没有可投会话」时动作**（就是今天 exit 3 的那条路）；有匹配会话时走原 inbox 投递，
+  **绝不**调 spawn（不会因为加了 flag 就多拉一个会话）。歧义/只命中自己等其它 exit 3 不走 spawn。
+- **必须有 `-C/--dir`**：拉在哪个项目不猜。与 `--pid` / `--session-id` / `--to` 同给是用法错（exit 2）：
+  显式身份优先。
+- **动作**：`pi-session-spawn --cwd <dir realpath> --source mailbox --kickoff <正文> --json`（+ `--goal` /
+  `--spawn-goal` / `--spawn-allow`，CLI 路径可用 `--spawn-bin` 覆盖，测试用）。
+- **成功后不写 inbox**：kickoff 已经是新会话的首条用户消息（`--source mailbox`），再按 sessionId 写一份
+  inbox 就是同一段正文进两次上下文。stdout 打 `spawned <sessionId> (kickoff=delivered)`，exit 0。
+- **失败保持 exit 3**（CLI 不存在 / 非 0 / 60s 超时）：stderr 第一行 `spawn: <reason>`（取自 CLI 的 JSON
+  `reason`，没有就用退出码/`timeout`），不伪成功。
+- `--dry-run` 只打印会执行什么，不调 CLI。
+
+CLI 的 `reason` 词表与退出码见 `pi-session-spawn` 的 PLAN §2（`cwd_not_allowed` / `quota` / `hub_unreachable` …）；
+本包不按 reason 分支，只把它透到 stderr。
+
 ## 安装
 
 ```bash

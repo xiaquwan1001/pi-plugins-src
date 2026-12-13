@@ -20,6 +20,7 @@
     "pi-reload-queue",
     "pi-plugin-kit",
     "pi-hub-status",
+    "pi-session-spawn",
     "mcp-stdio-server"
   ],
   "scripts": {
