@@ -63,3 +63,27 @@ viewer **必须写进同一份 owner 指针**：新增 `mode:"owner"|"viewer"`�
 只要求下面这行存在，不判谁改的（git 记不到人）。
 
 hub-wip: 15（2026-12-13T 实测；计数随对方实现推进而变，只作记录，不参与判定）
+
+## 闭环（第 5 轮：对方验收读数，2026-12-13 晜）
+
+hub 回复 `pi-session-integrity@0.6.0` 已 **精确 pin**（`pi-mailbox: "0.10.2"` / `pi-session-integrity: "0.6.0"`，无 `^~`，`npm ls` 精确命中；`node -e` 读 core `CORE_API_VERSION === 3`）。
+
+对方验收（`node test/peek-mode.mjs` = 40 条断言全绿，真服务端 + 假 pi，spawn 计数来自假 pi 日志）：
+
+| 项 | 读数 |
+|---|---|
+| **viewer 活 ⇒ 零 spawn** | `/sessions/:id`、`/events`、`/thinking`、`/state`、`/history`、`/marks`、`/entries` 七个请求前后 spawn 计数不变（2→2），registry 里也没有它；`/events`/`/thinking` 回 `404 not_live`，`/history` `source=file` |
+| 发送即接管 | `POST /prompt` ⇒ 200 + spawn +1 + `claimed:true`，detail `live=true`；指针换成本 hub 子进程后不再给 `viewer` |
+| 接管后 pid 现读 | 指针换另一个真活 pid ⇒ `viewer.pid` 跟着变；再升活 `mode:owner` ⇒ 写路径 409 `session_locked` 且不 spawn |
+| 活 owner 不可接管 | 显式 `mode:"owner"` 与**无 `mode` 字段**（0.5.x 指针）都走 attach、不 spawn |
+| 判据同源 | `ownerConflict`（409 来源）与 `registry.open` 的 attach/viewer 判定都只调 `livePlan(readOwner(...))` |
+| `mode` 缺省 = owner | 未知值（如 `"VIEWER"`）按 owner 处理并写 `bad-mode(X)`，不静默变只读 |
+
+我们 0.6.0 的 mkdir 锁对方也接了：`ownerLockHeld()` / `waitOwnerLockFree(2000ms)`，**spawn 前查锁**，等不到回可重试 `409 session_locked`（关住「认领窗口里读到无指针 ⇒ 又 spawn 一个写者」）；
+测试 3f：锁在期间 spawn 0、2019ms 后 409、锁释放后立刻恢复正常 spawn。
+
+对方顺带修了 hub 门禁一个真 bug：`scripts/gate.sh` 探**包根** `import('pi-mailbox')` 而 0.10.2 的 `exports["."]` 是 `index.ts`（node ESM 不能 import）⇒ 整条 `--fast` 变 SKIP 77，像没装依赖；已改成探 `pi-mailbox/contract`、`pi-session-integrity/core`。
+
+对方落点：`~/pi-hub-suite/pi-hub/.pi/plans/peek-mode-r1/PLAN.md`，测试 `test/peek-mode.mjs`(40) / `session-owner.mjs`(21) / `plugin-core-api.mjs`(21)，`scripts/gate.sh --fast` FAIL=0 SKIP=0；下一版 hub `v0.38.0` 写进 CHANGELOG。
+
+**本批闭环。** 后续只在对方发 `v0.38.0` 与安卓侧「不 live 不连 SSE + 只读提示」时跟进（同契约，客户端独立升）。

@@ -44,7 +44,7 @@ hub 仓本轮**零改动**（改动 15 项全是对方在 agreed 之后的实现
 
 1. 接管路径非 CAS（read→原子写→回读），两进程几乎同时首写有约 2 个 syscall 的窗口，一拍内收敛，期间双方都可能写 jsonl（README/CHANGELOG 已写）。
 2. 真双 pi 进程并发首写的 e2e 未跑（用例用 `process.ppid` 扮演另一进程）。
-3. hub 侧「viewer ⇒ 不 spawn / 发送即接管 / `claimed:true`」由对方实现，本仓未验。
+3. ~~hub 侧「viewer ⇒ 不 spawn / 发送即接管 / `claimed:true`」由对方实现，本仓未验~~ → **对方已验收**（2026-12-13）：`test/peek-mode.mjs` 40 条全绿，七个读接口 spawn 计数 2→2（零 spawn）、`/prompt` spawn+1 且 `claimed:true`、活 owner 与 0.5.x 无 `mode` 指针都走 attach；精确 pin `0.6.0`/`0.10.2`；并把我们的 mkdir 锁接在 spawn 之前（锁在则限时等，等不到回可重试 409）。`NEGOTIATION.md` §闭环（第 5 轮）有逐条读数。
 4. ~~`pi-session-integrity@0.6.0` 未发布~~ → **已发布** 2026-12-13 14:28（+0800，registry `time[0.6.0]=2026-12-13T06:28:53Z`），`npm view pi-session-integrity version` = `0.6.0`、`dist-tags.latest` = `0.6.0`（发布前实测仍是 0.5.7）。本机 settings 仍按路径装。
 
 ## 4.1 协商闭环（第 4 轮）
