@@ -6,6 +6,7 @@
 #   bash scripts/check-release-face.sh --offline          # 同上（显式写出来）
 #   bash scripts/check-release-face.sh --tests            # 逐个跑包测试，用例数与 registry 的「用例 N」对账
 #   bash scripts/check-release-face.sh --verify-snapshot  # 公开快照仓 raw package.json 的 version ↔ 本地
+#   bash scripts/check-release-face.sh --content        # 联网：`npm pack <name>@<ver>`（已发布）↔ 本地 pack，逐字节对拍
 #   bash scripts/check-release-face.sh --machine          # 强制按「本机外 checkout」判（跳过 legacy/systemd 向量）
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 一致）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
 #
@@ -31,9 +32,10 @@ for a in "$@"; do
     --offline | "") MODE="offline" ;;
     --tests) MODE="tests" ;;
     --verify-snapshot) MODE="snapshot" ;;
+    --content) MODE="content" ;;
     --machine) MACHINE=1 ;;
-    -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
-    *) echo "unknown arg: $a（--offline | --tests | --verify-snapshot | --machine）" >&2; exit 1 ;;
+    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+    *) echo "unknown arg: $a（--offline | --tests | --verify-snapshot | --content | --machine）" >&2; exit 1 ;;
   esac
 done
 [ "${PI_RELEASE_FACE_MACHINE:-0}" = 1 ] && MACHINE=1
@@ -344,9 +346,62 @@ lane_snapshot() {
   fi
 }
 
+# ───────────────────────────── --content ─────────────────────────────
+# 同一个版本号，npm 上的 tarball 必须与本地 pack 逐字节一致。
+# 为什么需要这条（2026-12-13 实测）：14 个 workspace 版本号 14/14 与 npm 一致，但 5 个包的**内容**不同
+# （kit 文案、guard 的 bash 面、mailbox 的 ./addressing 导出、handoff 的 providers/ 重构、wechat 的 README）
+# —— 版本号对账只能证明「发过版」，证明不了「发的是这份源码」。
+# 口径：本地 `npm pack`（按 files 字段）↔ `npm pack <name>@<ver>`（registry 上的真包），各自解包后 diff -rq；
+# 差异数 >0 即 FAIL。无网 / 取不到已发布包 ⇒ 该包 SKIP（不 FAIL），整段无网 ⇒ 段级 SKIP。
+lane_content() {
+  sec C "npm 同版本 tarball ↔ 本地 pack（发版后改源码没 bump = 内容漂移）"
+  if [ ! -f "$REG" ]; then
+    skip "C:content" "缺 $REG（公开快照/非开发仓形态）⇒ 无对账对象"
+    return
+  fi
+  GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-content-probe.out"
+  if ! run_boxed 60 npm view pi-plugin-kit version; then
+    skip "C:content" "npm 不可达 ⇒ 取不到已发布 tarball（无网不 FAIL）"
+    return
+  fi
+  work="$GATE_TMP/$GATE_LOG_PREFIX-content-$GATE_RUN"; rm -rf "$work"; mkdir -p "$work"
+  ok_n=0; bad_n=0; skip_n=0
+  for p in $PKGS; do
+    [ -f "$p/package.json" ] || { bad "C:content:$p" "本地缺 package.json"; bad_n=$((bad_n + 1)); continue; }
+    name="$(node -e 'process.stdout.write(require("./"+process.argv[1]+"/package.json").name)' "$p" 2>/dev/null)"
+    ver="$(node -e 'process.stdout.write(require("./"+process.argv[1]+"/package.json").version)' "$p" 2>/dev/null)"
+    d="$work/$p"; mkdir -p "$d/local" "$d/npm"
+    GATE_LOG="$d/pack-local.log"
+    ( cd "$p" && run_boxed 300 npm pack --silent --pack-destination "$d/local" ) || {
+      bad "C:content:$p" "本地 npm pack 失败"; bad_n=$((bad_n + 1)); continue; }
+    GATE_LOG="$d/pack-npm.log"
+    if ! run_boxed 300 npm pack --silent --pack-destination "$d/npm" "$name@$ver"; then
+      skip "C:content:$p" "取不到 $name@$ver 的 tarball（未发布/无网）"; skip_n=$((skip_n + 1)); continue
+    fi
+    if ! ls "$d/npm"/*.tgz >/dev/null 2>&1 || ! ls "$d/local"/*.tgz >/dev/null 2>&1; then
+      skip "C:content:$p" "两次 pack 没留下 tgz（npm 版本不支持 --pack-destination？）"; skip_n=$((skip_n + 1)); continue
+    fi
+    tar -xzf "$d/local"/*.tgz -C "$d/local" 2>/dev/null || { bad "C:content:$p" "本地 tgz 解不开"; bad_n=$((bad_n + 1)); continue; }
+    tar -xzf "$d/npm"/*.tgz -C "$d/npm" 2>/dev/null || { bad "C:content:$p" "npm tgz 解不开"; bad_n=$((bad_n + 1)); continue; }
+    GATE_LOG="$d/diff.log"
+    diff -rq "$d/local/package" "$d/npm/package" >"$GATE_LOG" 2>&1
+    n_diff="$(grep -c . "$GATE_LOG")"
+    if [ "$n_diff" -eq 0 ]; then
+      ok "C:content:$p" "$name@$ver 内容一致"
+      ok_n=$((ok_n + 1))
+    else
+      bad "C:content:$p" "$name@$ver 有 $n_diff 处差异：$(head -2 "$GATE_LOG" | sed 's|.*/package/||' | tr '\n' ' ')"
+      bad_n=$((bad_n + 1))
+    fi
+  done
+  ok "C:content" "一致 $ok_n / 漂移 $bad_n / 跳过 $skip_n（共 $(echo $PKGS | wc -w) 包）"
+  rm -rf "$work"
+}
+
 case "$MODE" in
   offline) lane_offline ;;
   tests) lane_tests ;;
   snapshot) lane_snapshot ;;
+  content) lane_content ;;
 esac
 finish "mode=$MODE"

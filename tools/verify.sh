@@ -3,6 +3,7 @@
 #
 #   bash tools/verify.sh            # 默认 9 腿：G1+G2+G4 + 契约 + 发布面 + 发布扫描 + 随包 docs + 注册面↔台账 + 类型（约 1 分钟）
 #   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账 + G3 skip 上限（最慢，约 3-5 分钟；11 腿）
+#   bash tools/verify.sh --content  # 再加一条联网腿：npm 同版本 tarball ↔ 本地 pack 逐字节对拍（12 腿）
 #   bash tools/verify.sh --only-g1 [--root <dir>]   # 只跑 G1（阴性控制/临时目录对拍用；根默认本仓）
 #
 # 注册面那条腿的入口是 scripts/check-registration-matrix.mjs（真源 .pi/responsibility/registration.tsv；
@@ -24,11 +25,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 RUN_TESTS=0
+RUN_CONTENT=0
 ONLY_G1=0
 SCAN_ROOT="$ROOT"
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--tests) RUN_TESTS=1 ;;
+		--content) RUN_CONTENT=1 ;;
 		--only-g1) ONLY_G1=1 ;;
 		--root)
 			[ -n "${2:-}" ] || { echo "--root 需要一个目录" >&2; exit 2; }
@@ -36,7 +39,7 @@ while [ $# -gt 0 ]; do
 			shift
 			;;
 		-h | --help) sed -n '2,15p' "$0"; exit 0 ;;
-		*) echo "unknown arg: $1（--tests | --only-g1 | --root <dir> | -h）" >&2; exit 2 ;;
+		*) echo "unknown arg: $1（--tests | --content | --only-g1 | --root <dir> | -h）" >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -93,6 +96,10 @@ if [ "$RUN_TESTS" = 1 ]; then
 	run "release-face --tests（用例数↔registry）" bash scripts/check-release-face.sh --tests
 	# G3 复用上一条腿的日志（跑两遍逐包测试没意义）；单跑 `node tools/boundary-gates.mjs g3` 时它自己会拉起 --tests。
 	run "G3（skip 上限↔实测，棘轮）" node tools/boundary-gates.mjs g3 --from-log "$TMP/$n.log"
+fi
+# 内容一致性要联网（取已发布 tarball），所以默认不跑：无网时它自己诚实 SKIP，不会把仓判红。
+if [ "$RUN_CONTENT" = 1 ]; then
+	run "release-face --content（同版本内容↔npm tarball）" bash scripts/check-release-face.sh --content
 fi
 
 printf 'SUMMARY pass=%d skip=%d fail=%d mode=%s\n' "$pass" "$skip" "$fail" "$([ "$RUN_TESTS" = 1 ] && echo full || echo fast)"
