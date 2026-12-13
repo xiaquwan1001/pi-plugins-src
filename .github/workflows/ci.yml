@@ -113,8 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       # 矩阵不在这里写死：`changed` job 按改动面从 scripts/ci-matrix.json 切一张表出来。
-      # 唯一真源 = scripts/ci-matrix.json（pkg→cmd→apt），由契约门 C26 与
-      # .pi/plans/gh-actions-minute-cuts-20261213/gate.sh 双向校验 ↔ 根 workspaces。
+      # 唯一真源 = scripts/ci-matrix.json（pkg→cmd→apt），由契约门 C26 与本地 gate 双向校验 ↔ 根 workspaces。
       # 2026-12-13 之前这里是 14 行 `- { pkg: …, cmd: … }` 静态 include，job 级 if 又不能用 matrix
       # 上下文（if 在矩阵展开前求值）⇒ 只能整表动态化，代价是「matrix ↔ workspaces」判据的数据源跟着搬。
       # `matrix:` 必须是 mapping（`include:` 是它的键）；直接给数组会让这个 job 在展开期就失败，
