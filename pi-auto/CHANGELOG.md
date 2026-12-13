@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 未发布 — 开机会话干完播报接微信通道
+
+**`PI_HUB_BOOT=1` 的会话 `auto_switch off` 时往微信发一条结论；不动 `off` 的语义**
+
+- 背景（2026-12-13）：早上 5 条自动化会话真跑完并各自落了 commit，但人 10:10 看桌面时「完全没看到工作」——
+  拉起的是新会话 id、收工后 `live=false`、也没有任何通道播报。这条把「干完了」送到微信 bot 通道。
+- 新增 `src/units/session/boot-done.ts`：`bootDoneText()`（纯函数，≤5 行/≤400 字符：
+  `【完成】<目录> · <HH:MM> · 用时 <Nm>` / `note:` / `next:` / `session <前 8 位>`）+
+  `createBootDoneUnit()`（spawn `pi-wechat-gateway send boot-<目录> <text> --priority=now`，detached + 15 s 硬超时）。
+  只 import node 内置模块，不 import 网关内部模块、不加依赖。
+- 触发点选 `off` 而不是 `session_end`/settle 末轮：`off` 是本机唯一「已决定收工」信号，还能拿到 `note`/`next`；
+  `session_end` 会在 `/reload`、`/new`、被 reap、被 kill 时同样响（被杀会话没有结论可播报）。
+- 幂等：`<state>/boot-done/<sessionId>-<sha8>.json` 排他创建（`wx`），连调两次 `off`、`/reload` 后再 `off` 都只发一条；
+  发失败（no-gateway / send-failed）释放认领，后来的 `off` 可重试。
+- 硬边界：网关不可用、spawn 失败、超时都**不改 `off` 的返回值与语义**，只落审计
+  （`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed|claim-failed`）。
+  免打扰时段（23:40–07:30）归网关按 `priority=now` 自己排队，pi-auto 不判时段。
+- 用例 162 → 170（`test/boot-done-broadcast.test.mjs`）：正文/slug 纯函数、boot 会话 off 发一次、
+  非 boot 阴性控制、两次 off 只发一次、CLI 非 0 退出时 off 仍成功且审计 `send-failed`、
+  sender 抛错后释放认领可重试、CLI 不存在时 `no-gateway`。
+
 ## 未发布 — v1 老等待件（计时器 / 后台命令）开始退役
 
 **不再按时间窗猜归属：读到 v1 条目就退休（移除 + 批审计），不做迁移/认领**

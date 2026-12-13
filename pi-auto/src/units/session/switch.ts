@@ -11,6 +11,7 @@ import { audit, nextMarkerPath, statePath } from "../../kit/paths.ts";
 import { notifyTag } from "pi-plugin-kit";
 import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "../../kit/state.ts";
+import type { BootDoneUnit } from "./boot-done.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { clearNextMarker, writeNextMarker } from "./marker.ts";
 import type { ClearedPending, SessionRuntime } from "./runtime.ts";
@@ -55,7 +56,17 @@ function wakeIdleNow(rt: SessionRuntime, ctx: ExtensionContext): boolean {
 	return true;
 }
 
-export function registerSwitch(rt: SessionRuntime): void {
+export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): void {
+	/**
+	 * 开机会话收工播报（`PI_HUB_BOOT=1` 才发；顶层的 `bootDone` 自己判位、自己幂等、永不抛）。
+	 * 只挂在 off 上：`on`/`status` 不是「干完了」，settle/session_end 会把 `/reload`、被杀也算成收工。
+	 */
+	const announceDone = (state: AutoState, note?: string, next?: string): void => {
+		if (!bootDone) return;
+		void bootDone
+			.broadcast({ cwd: state.cwd, sessionId: state.sessionId, startedAt: state.startedAt, note, next })
+			.catch(() => undefined);
+	};
 	rt.pi.registerTool({
 		name: "auto_switch",
 		label: "无人值守会话开关",
@@ -187,6 +198,8 @@ export function registerSwitch(rt: SessionRuntime): void {
 						: null;
 				// off 分支短路（off 绝不唤醒）；on 且空闲才真的叫醒
 				const resumed = now.keepAlive && wakeIdleNow(rt, ctx);
+				// 收工播报：只有真 off 才发（不 await；网关慢/挂了都不拖住 off）
+				if (action === "off") announceDone(now, note, String(p.next ?? ""));
 				// 早收工提示（2026-12-12 观察）：会话在上下文 ~10% 就写「收尾」，理由是「怕超」——
 				// 但交接提醒本来就是插件按实测自动注入的，没收到就是没到线。只在「裸 off + 远不到线」时说一句。
 				const pct = rt.contextPercent(ctx);
@@ -241,6 +254,8 @@ export function registerSwitch(rt: SessionRuntime): void {
 				// 与工具分支同一口径（否则 `/auto on` 只是置位、人却以为会话已经在跑下一轮）：
 				// off 短路；on 且会话空闲才真的叫醒，回合中只置位。
 				const resumed = next.keepAlive && wakeIdleNow(rt, ctx);
+				// 与工具分支同一口径：`/auto off` 也是收工，开机会话同样播报一次（无 note/next）
+				if (action === "off") announceDone(next);
 				ctx.ui?.notify?.(
 					`pi-auto：keepAlive=${next.keepAlive}` +
 						(next.keepAlive

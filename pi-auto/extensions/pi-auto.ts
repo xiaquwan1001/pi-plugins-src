@@ -25,6 +25,7 @@ import { createWaker } from "../src/kit/wake.ts";
 import { lastAssistantError } from "../src/policy/error-class.ts";
 import { sleepProbeMode, sleepVerdict } from "../src/policy/wait-discipline.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
+import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createBootBriefUnit } from "../src/units/boot/index.ts";
 import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
@@ -75,7 +76,11 @@ export default function (pi: ExtensionAPI) {
 	});
 	rtRef = rt;
 
-	registerSwitch(rt);
+	// 干完播报（`PI_HUB_BOOT=1` 的会话在 auto_switch off 时发一条微信）：网关 CLI 只当发送口，
+	// 不可用/超时/失败都不改 off 语义，只落审计（单元内部判位与幂等）。
+	const bootDone = createBootDoneUnit();
+
+	registerSwitch(rt, bootDone);
 
 	pi.on("agent_before_settle", async (event, ctx) => beforeSettle(rt, event, ctx));
 	pi.on("agent_settled", async (event, ctx) => afterSettled(rt, event, ctx));

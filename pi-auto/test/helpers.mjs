@@ -38,6 +38,10 @@ const OWN_ENVS = [
 	"PI_AUTO_HANDOFF_COOLDOWN_MS",
 	"PI_AUTO_NIGHT_REMIND",
 	"PI_AUTO_WAKE_MS",
+	// 开机会话干完播报的发送口（用例用假 CLI 脚本，不真起网关）
+	"PI_AUTO_WECHAT_CLI",
+	"FAKE_GW_LOG",
+	"FAKE_GW_TEXT",
 	// 开机简报的位（由 hub 注入；用例自己设，cleanup 统一删）
 	"PI_HUB",
 	"PI_HUB_BOOT",
