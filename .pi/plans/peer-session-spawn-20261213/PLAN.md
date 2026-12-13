@@ -304,3 +304,7 @@ pi-auto 消费方结论：
 
 未做（按 §10）：本地传输、reuseLive 上 hub、boot-sessions labels/role、pi-auto 侧 spawn 面、真机 smoke
 （会烧一轮额度，需人工点头；`--capability`/`--list` 已对真 hub 跑过）。
+
+收口读数：`pi-plugins` 仓 `c32c203`（GitHub + USTC 双远端已推）；`~/.pi/agent` 仓 `4486820`（handoff-watch +
+settings.packages，已推）；复核发现 P0=0 / P1=2 / P2=5 已全部处理（见 `REVIEW.md`「处理记录」）；
+`bash tools/verify.sh --tests` = pass 11 / skip 0 / fail 0。
