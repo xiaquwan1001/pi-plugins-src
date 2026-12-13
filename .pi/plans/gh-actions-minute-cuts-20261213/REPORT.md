@@ -54,3 +54,27 @@
 `pi-mailbox@0.10.4`，README 仍是 `0.10.3` ⇒ 发 0.10.4 的那次没跑 `python3 build.py --write`。
 另外 5 条 `A:blob:*` pkgjson 基线漂移是第 7 轮以来就有的存量红。两者都不在批内，未改动别人的
 README/sessions 生成物（只在本批 REPORT 里记录）。
+
+## 5. 2026-12-13 追加：按「推荐」处理的两项
+
+### 5.1 公开形态 = 已存在的 `xiaquwan1001/pi-plugins-src`（不是新建仓）
+查证：公开快照仓早在 `archive-and-design-remediation-20261208` 批就按用户裁定建好了（本批 REPORT 记过
+「用户裁定：公开仓用推荐名 `xiaquwan1001/pi-plugins-src`」），由发版流程用 `scripts/export-public-snapshot.sh`
+重建、用 `check-release-face --verify-snapshot` 验版本面，12 个包的 `package.json` 的 `repository`/`homepage` 已指向它。
+**本批犯的错**：我先按旧报告的「推荐 B」新建了一个 `xiaquwan1001/pi-plugins-public`，是重复仓 —— 已改回 private
+（`delete_repo` scope 未授权 ⇒ 删不掉，需人工删或 `gh auth refresh -h github.com -s delete_repo`）。
+正确动作是刷新 `pi-plugins-src`：
+- 快照 `a89afbf`（noreply 身份）：带上了本批的 ci.yml / ci-changed.mjs / ci-matrix.json / contract-check.mjs；
+- `bash scripts/check-release-face.sh --verify-snapshot` → **14/14 个包 version 一致，pass=15 fail=0**。
+- 6 张 `*/docs/demo.png` 逐张目检过（`/tmp/pi-demo*` 演示 HOME，无真实路径/密钥/账号）⇒ 可以公开，保持现状。
+
+### 5.2 存量漂移清零
+| commit | 内容 | 判据 |
+|---|---|---|
+| `a5beff5` | `python3 build.py --write` 回填 pi-mailbox 0.10.4 与会话条目 | `monorepo gate` → `B:registry` PASS |
+| `e858618` | 回填 5 个包的 `package.json` 基线 + 新增 `pkgjson-expected/REASONS.md` 逐条写理由 | `A:blob:*` 5 条转 PASS（fast 门 `pass=26 fail=0 skip=5`） |
+
+### 5.3 仍留给人工
+1. 删除遗留的 `xiaquwan1001/pi-plugins-public`（当前 private；需 `delete_repo` scope）。
+2. 公开仓没有 LICENSE（等同「保留所有权利」，别人可读不可合法复用）—— 要不要加许可证是你的选择，本批没动。
+3. limbus-auto（123 min/月）同款 paths-ignore 未做：额度已降到可控区间，收益 < 一次改动风险。
