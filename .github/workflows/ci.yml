@@ -33,6 +33,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changed:
+    # 变更面：算「这次 push/PR 改了哪些 workspace」，给下面的 packages job 当跳过判据。
+    # 为什么要这个 job：私有仓按 job 计费且进一取整到分钟 —— 14 个 validate job 哪怕只跑 30s 也要算 14 分钟，
+    # 而 30 天实测 503 个提交里有 342 个根本没碰任何 workspace；**被跳过的 job 不占 runner、不计费**。
+    # 判据只有一条 fail-open：看不懂的路径（根 package.json/scripts/未知目录）一律 all=true 跑全量，宁可多花钱不漏跑。
+    # 选择器本体在 scripts/ci-changed.mjs，自带 --selftest（含阴性控制），由 contract job 每次跑一遍。
+    name: 变更面
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pkgs: ${{ steps.sel.outputs.pkgs }}
+      all: ${{ steps.sel.outputs.all }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0        # 要 `event.before..head` 两点才能取 diff；浅克隆只剩 head。
+      - id: sel
+        run: node scripts/ci-changed.mjs
+
   contract:
     name: 跨仓契约 gate
     runs-on: ubuntu-latest
@@ -43,6 +62,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+      # 变更面选择器的自测（含阴性控制：去掉 fail-open 兜底后未知目录会被静默忽略，证明跳过判据有判别力）。
+      # 放在 always-on 的 contract job 里，就不会出现「选择器坏了但没人发现」的假绿。
+      - name: 变更面选择器自测
+        run: node scripts/ci-changed.mjs --selftest
       - run: npm install --no-audit --no-fund --no-package-lock
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         run: node pi-mailbox/bin/contract-check.mjs
@@ -77,6 +100,10 @@ jobs:
 
   packages:
     name: ${{ matrix.pkg }}
+    needs: changed
+    # 跑不跑：改了不该被忽略的根面（依赖图/CI 自身/未知目录）⇒ all=true 全量；否则只看 matrix.pkg 在不在 pkgs 里。
+    # 两侧补空格再做 contains，否则 `pi-auto` 会被 `pi-auto-x` 之子串匹配到（假跑）。
+    if: ${{ needs.changed.outputs.all == 'true' || contains(format(' {0} ', needs.changed.outputs.pkgs), format(' {0} ', matrix.pkg)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
