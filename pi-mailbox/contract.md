@@ -340,7 +340,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 2026-12-11 | 2 | **L1 信箱可寻址身份（升版）**：presence 加可选 `labels` / `labelSource` / `procStart`（来源 `PI_MAILBOX_LABELS` > `<cwd>/.pi/mailbox-target`）；inbox 加可选 `toPid` / `toSessionId` / `toLabel`（`mailbox-send` 默认 `--pin`，`--no-pin` 退回旧写方形）；读方语义 10 收件实例校验 + 证据后缀 `.wrong-recipient` + `dropped.log` 三个新 reason；`mailbox-send` 加 `--to` / `--to-role` / `--session-id`，`-C` 降级为范围过滤（歧义门改判**自投过滤之前**的命中数），两个身份选择器同时给 = 用法错（exit 2） |
 | 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |
 | 2026-12-13 | 2 | 新增 §8 spawn-on-miss（兼容变更，版本不变）：`mailbox-send -C <dir> --spawn-if-missing` 在「范围下没有可投会话」的 exit 3 路上先调一次 `pi-session-spawn`，成功即视为投递（**不写 inbox**，避免同一段正文进两次上下文）；失败保持 exit 3 + stderr `spawn: <reason>`；协议/字段/写方清单不变 |
-| 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.3 弃用、1.0.0 移除；真源 `src/deprecations.mjs`，判据 `test/deprecations.test.mjs` |
+| 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.4 弃用、1.0.0 移除；真源 `src/deprecations.mjs`，判据 `test/deprecations.test.mjs` |
 ## 8. spawn-on-miss（`mailbox-send -C <dir> --spawn-if-missing`）
 
 `mailbox-send` 在「范围 `-C` 下没有可投的在线会话」这条 **exit 3** 的路上可以改为先调一次
@@ -370,12 +370,12 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 
 | id | 类别 | 自 | 移除于 | 改成 |
 |---|---|---|---|---|
-| `env:PI_AUTO_MAILBOX_DIR` | 旧根 env 别名（§0） | 0.10.3 | 1.0.0 | `PI_MAILBOX_DIR` |
-| `env:PI_WECHAT_MAILBOX` | 旧根 env 别名（§0） | 0.10.3 | 1.0.0 | `PI_MAILBOX_DIR` |
-| `env:PI_MAILBOX_INSTANCE_GUARD=0` | 读方语义 10 的 kill switch | 0.10.3 | 1.0.0 | 不设（默认校验） |
-| `cli:--no-pin` | §2 写方实例指纹的逃生口 | 0.10.3 | 1.0.0 | 不给（默认 `--pin`） |
-| `format:delivering-without-pid` | §2/§6 旧认领名兼容读 | 0.10.3 | 1.0.0 | `x.json.<pid>.delivering` |
-| `export:pi-mailbox-index-legacy-names` | `index.ts` 老导出名 re-export | 0.10.3 | 1.0.0 | `pi-mailbox/contract` |
+| `env:PI_AUTO_MAILBOX_DIR` | 旧根 env 别名（§0） | 0.10.4 | 1.0.0 | `PI_MAILBOX_DIR` |
+| `env:PI_WECHAT_MAILBOX` | 旧根 env 别名（§0） | 0.10.4 | 1.0.0 | `PI_MAILBOX_DIR` |
+| `env:PI_MAILBOX_INSTANCE_GUARD=0` | 读方语义 10 的 kill switch | 0.10.4 | 1.0.0 | 不设（默认校验） |
+| `cli:--no-pin` | §2 写方实例指纹的逃生口 | 0.10.4 | 1.0.0 | 不给（默认 `--pin`） |
+| `format:delivering-without-pid` | §2/§6 旧认领名兼容读 | 0.10.4 | 1.0.0 | `x.json.<pid>.delivering` |
+| `export:pi-mailbox-index-legacy-names` | `index.ts` 老导出名 re-export | 0.10.4 | 1.0.0 | `pi-mailbox/contract` |
 
 口径（三条，缺一条就不算登记）：
 

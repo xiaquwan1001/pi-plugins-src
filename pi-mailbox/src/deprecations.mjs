@@ -25,7 +25,7 @@ export const DEPRECATIONS = [
 	{
 		id: "env:PI_AUTO_MAILBOX_DIR",
 		kind: "env-alias",
-		since: "0.10.3",
+		since: "0.10.4",
 		removeIn: "1.0.0",
 		replace: "PI_MAILBOX_DIR",
 		impact:
@@ -35,7 +35,7 @@ export const DEPRECATIONS = [
 	{
 		id: "env:PI_WECHAT_MAILBOX",
 		kind: "env-alias",
-		since: "0.10.3",
+		since: "0.10.4",
 		removeIn: "1.0.0",
 		replace: "PI_MAILBOX_DIR",
 		impact:
@@ -45,7 +45,7 @@ export const DEPRECATIONS = [
 	{
 		id: "env:PI_MAILBOX_INSTANCE_GUARD=0",
 		kind: "kill-switch",
-		since: "0.10.3",
+		since: "0.10.4",
 		removeIn: "1.0.0",
 		replace: "不用设（默认就校验实例）；要绕过请给发件方 --no-pin（同样已弃用）",
 		impact:
@@ -55,7 +55,7 @@ export const DEPRECATIONS = [
 	{
 		id: "cli:--no-pin",
 		kind: "cli-flag",
-		since: "0.10.3",
+		since: "0.10.4",
 		removeIn: "1.0.0",
 		replace: "不给（默认 --pin）",
 		impact:
@@ -65,7 +65,7 @@ export const DEPRECATIONS = [
 	{
 		id: "format:delivering-without-pid",
 		kind: "file-format",
-		since: "0.10.3",
+		since: "0.10.4",
 		removeIn: "1.0.0",
 		replace: "新认领名 <file>.json.<pid>.delivering（0.10 起写方默认就这样写）",
 		impact:
@@ -75,7 +75,7 @@ export const DEPRECATIONS = [
 	{
 		id: "export:pi-mailbox-index-legacy-names",
 		kind: "export",
-		since: "0.10.3",
+		since: "0.10.4",
 		removeIn: "1.0.0",
 		replace: 'pi-mailbox/contract（纯 Node 出口：CONTRACT_VERSION / planDelivery / collectInboxGarbage 等都在那儿）',
 		impact:

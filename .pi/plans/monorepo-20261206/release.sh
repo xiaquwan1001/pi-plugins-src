@@ -30,7 +30,7 @@ done
 
 # 顺序是语义：`pi-plugin-kit` 是其它包的叶子依赖，`mcp-stdio-server` 是两个 MCP server 的骨架 ⇒ 都排在消费者前，
 # 发布日志里「底先上」才可读（npm 安装时并不看发布顺序，这是给人看的）。
-ALL_PKGS=(pi-plugin-kit pi-agent-handoff context-meter pi-file-write-guard pi-session-integrity pi-mailbox pi-auto pi-undo pi-reload-queue pi-hub-status mcp-stdio-server web-search pi-wechat-gateway)
+ALL_PKGS=(pi-plugin-kit pi-agent-handoff context-meter pi-file-write-guard pi-session-integrity pi-mailbox pi-auto pi-undo pi-reload-queue pi-hub-status mcp-stdio-server web-search pi-wechat-gateway pi-session-spawn)
 [ "${#PKGS[@]}" -eq 0 ] && PKGS=("${ALL_PKGS[@]}")
 
 fail=0
