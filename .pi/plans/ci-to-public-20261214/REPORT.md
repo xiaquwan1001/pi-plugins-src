@@ -92,11 +92,14 @@
 整目录忽略会让「只改证据」的 push 跳过唯一验它的那条判据。
 `mpv-repro`（35 min）本来就只看 `workflow_dispatch`，无需改；它那 35 min 是过去手点的历史量。
 
-## 10. 存量红（本批未修，别误读成本批引入）
-1. `.pi/plans/plugin-audit-round7-20261209/gate.sh` 的 `A:w6 docs-health`：`~/.pi/agent/AGENTS.md` 10 KB 超限（**全局**规则文件，不在本仓）。
-2. `~/limbus-auto` 的 `tools/gate.py --arch-only` = 25 项里 3 FAIL，全是**文档生成块漂移**
-   （A3 `docs/env-flags.md` 差 `LIMBUS_STATS_ARCHIVE_DIR`、A6 附录 A、A8 规模清单 86362 vs 86364 行），
-   与本次只改 `.github/` 的触发面无因果（gate 不读 `.github/`）；修法是跑那三个 `gen-*.py`，属另一个仓的批次。
+## 10. 存量红（本批未修；2026-12-14 15:3x 已由同批派出的 peer 会话清掉前两条，第 3 条仍在）
+1. ~~`.pi/plans/plugin-audit-round7-20261209/gate.sh` 的 `A:w6 docs-health`：`~/.pi/agent/AGENTS.md` 10 KB 超限~~
+   ⇒ **已修**（home 层 peer `88091907`）：AGENTS.md **10489 → 9594 字节**，机制搬进
+   `rules/{memory,subagents,ci-infra}.md`、37 条编号与顺序一条不删；实测 `docs-health: 0 FAIL / 1 WARN`、
+   round7 门 `pass=70 fail=0`（之前 `pass=69 fail=1`）。
+2. ~~`~/limbus-auto` 的 `tools/gate.py --arch-only` = 25 项里 3 FAIL（文档生成块漂移）~~
+   ⇒ **已修**（limbus-auto peer `8199fa31`，提交 `bc3295e`）：重生成三处生成块；
+   实测 `GATE OK：25 项（FAIL 0 / WARN 0）`。
 3. **`pi-auto` 的 `test/boot-done-broadcast.test.mjs:70` 是 flaky**（实测 2026-12-14）：公开镜像
    run 49230915315 第一次 attempt 在该用例上红，签名是
    `Error: ENOENT … /tmp/pi-auto-XXXX/gw-text.txt`（测试在读假 CLI 子进程写出来的文件，
