@@ -95,6 +95,13 @@
 2. `~/limbus-auto` 的 `tools/gate.py --arch-only` = 25 项里 3 FAIL，全是**文档生成块漂移**
    （A3 `docs/env-flags.md` 差 `LIMBUS_STATS_ARCHIVE_DIR`、A6 附录 A、A8 规模清单 86362 vs 86364 行），
    与本次只改 `.github/` 的触发面无因果（gate 不读 `.github/`）；修法是跑那三个 `gen-*.py`，属另一个仓的批次。
+3. **`pi-auto` 的 `test/boot-done-broadcast.test.mjs:70` 是 flaky**（实测 2026-12-14）：公开镜像
+   run 49230915315 第一次 attempt 在该用例上红，签名是
+   `Error: ENOENT … /tmp/pi-auto-XXXX/gw-text.txt`（测试在读假 CLI 子进程写出来的文件，
+   子进程没来得及写）。**`gh run rerun --failed` 后 attempt 2 全绿**，本地 `npm test -w pi-auto` 也是
+   172/172 绿 ⇒ 不是回归，是子进程写盘与断言之间的竞态。
+   为什么值得单列：现在公开镜像**是唯一的 CI**，一条 flaky 用例会每次都把红色甩给下游会话；
+   修法（改成轮询等文件 / 在断言前等子进程 close）落在 `pi-auto/test/**`，属 API 收敛那批的文件域，本批没动。
 
 ## 11. 2026-12-14 追加：让「额度回退」变红 + 可判的预算口
 
