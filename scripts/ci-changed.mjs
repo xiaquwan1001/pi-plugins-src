@@ -202,7 +202,14 @@ function selftest() {
     `${narrowOk && narrowOk2 ? 'PASS' : 'FAIL'} 切表：按包切 / 全量 / 包名不在 workspaces ⇒ 前二正确、第三必须 null`,
   );
   if (!(narrowOk && narrowOk2)) bad++;
-  console.log(`SUMMARY selftest cases=${cases.length + 1 + bads.length + 1} fail=${bad}`);
+  // `workflow_dispatch` 是私有仓**唯一**能跑全量的入口（push 只跑 contract，见 ci.yml 文件头）：
+  // 它必须落回 fail-open ⇒ `changedFiles()` 返回 null ⇒ all=true。这条错成「空表」就是「手点全量但一个包都没跑」。
+  const dispatchNull = changedFiles({ GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: 'deadbeef' }) === null;
+  console.log(
+    `${dispatchNull ? 'PASS' : 'FAIL'} workflow_dispatch ⇒ changedFiles=null（全量）—— 手点全量不会退化成空表`,
+  );
+  if (!dispatchNull) bad++;
+  console.log(`SUMMARY selftest cases=${cases.length + 1 + bads.length + 2} fail=${bad}`);
   return bad === 0 ? 0 : 1;
 }
 
