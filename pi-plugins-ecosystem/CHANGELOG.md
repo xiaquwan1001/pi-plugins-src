@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.2 - 2026-12-14
+
+- `catalog.json` versions refreshed for pi-auto-unattended 4.0.1. Data-plane only.
 ## 0.2.1 - 2026-12-14
 
 - Rename follow-up: `pi-session-spawn` → `pi-peer-agent` in `catalog.json` / README, versions refreshed
