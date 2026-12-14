@@ -27,6 +27,10 @@ PI_VERSION="${PI_VERSION:-1.10.0}"
 NAME="${CLEANROOM_CONTAINER:-pi-cleanroom}"
 # 代理从调用者环境继承（CLEANROOM_PROXY 优先）：不写死回环端口字面量（发布面扫描会把 127.0.0.1:<port> 判红）
 PROXY="${CLEANROOM_PROXY:-${https_proxy:-${http_proxy:-}}}"
+# 用户无关性：CLEANROOM_UID=1000 时用非 root、家目录在 /home/u 跑（证明包不依赖 root 或作者的家目录布局）
+CLEANROOM_UID="${CLEANROOM_UID:-0}"
+CLEANROOM_HOME="${CLEANROOM_HOME:-/tmp/u}"
+NPM_CACHE="${CLEANROOM_NPM_CACHE:-}"
 PER_PKG_TIMEOUT="${PER_PKG_TIMEOUT:-180}"
 
 # 包名 版本 种类（plugin = pi.extensions；skills = 只有 pi.skills；library = 非插件库）
@@ -106,9 +110,9 @@ cat > "$TMP/pkgcheck.sh" <<'PKGCHECK'
 #!/usr/bin/env bash
 # 容器内单包检查（由 check-clean-install.sh 注入）。每行判据：CRIT<n> ok|fail <detail>
 set -uo pipefail
-export npm_config_cache=/npmcache
+export npm_config_cache="${npm_config_cache:-/tmp/npmcache}"
 PKG="${PKG:?}" VER="${VER:?}" KIND="${KIND:-plugin}"
-D="/work/$PKG"
+D="${WORK_DIR:-/work}/$PKG"
 rm -rf "$D"; mkdir -p "$D/app" "$D/agent"
 oneline() { tr '\n' ' ' | tr -s ' ' | cut -c1-800; }
 
@@ -212,7 +216,19 @@ chmod +x "$TMP/pkgcheck.sh"
 
 printf '== 启动干净容器 %s（image=%s, network=host, proxy=%s）\n' "$NAME" "$IMG" "$PROXY"
 podman rm -f "$NAME" >/dev/null 2>&1 || true
+USER_ARGS=()
+if [ "$CLEANROOM_UID" != "0" ]; then
+  USER_ARGS=(-u "$CLEANROOM_UID:$CLEANROOM_UID" -e "HOME=$CLEANROOM_HOME")
+  NPM_CACHE="${NPM_CACHE:-/tmp/npmcache}"
+  # 非 root 装不了全局前缀：装进家目录 prefix（普通用户的真实做法），并让所有 exec 都看到它
+  GLOBAL_PREFIX="${CLEANROOM_PREFIX:-$CLEANROOM_HOME/.npm-global}"
+fi
+NPM_CACHE="${NPM_CACHE:-/npmcache}"
+GLOBAL_PREFIX="${GLOBAL_PREFIX:-}"
+EXEC_ENV=(-e npm_config_cache="$NPM_CACHE" -e "WORK_DIR=${CLEANROOM_WORKDIR:-/work}")
+[ -n "$GLOBAL_PREFIX" ] && EXEC_ENV+=(-e npm_config_prefix="$GLOBAL_PREFIX" -e "PATH=$GLOBAL_PREFIX/bin:/usr/local/bin:/usr/bin:/bin")
 if ! timeout -k 10 300 podman run -d --name "$NAME" --network host \
+      "${USER_ARGS[@]}" \
       -e http_proxy="$PROXY" -e https_proxy="$PROXY" -e HTTP_PROXY="$PROXY" -e HTTPS_PROXY="$PROXY" \
       -e no_proxy=localhost,127.0.0.1 -e NO_PROXY=localhost,127.0.0.1 \
       "$IMG" sleep infinity >/dev/null 2>>"$LOGDIR/_run.log"; then
@@ -223,12 +239,12 @@ podman cp "$TMP/pkgcheck.sh" "$NAME:/pkgcheck.sh" || die_env "podman cp pkgcheck
 
 first_pkg="$(printf '%s' "$SELECTED" | head -1 | awk '{print $1"@"$2}')"
 printf '== 容器网络自检（npm view %s）\n' "$first_pkg"
-if ! timeout -k 10 120 podman exec -e npm_config_cache=/npmcache "$NAME" npm view "$first_pkg" version >/dev/null 2>>"$LOGDIR/_run.log"; then
+if ! timeout -k 10 120 podman exec "${EXEC_ENV[@]}" "$NAME" npm view "$first_pkg" version >/dev/null 2>>"$LOGDIR/_run.log"; then
   die_env "容器内 npm registry 不可达（检查 --network host / proxy）"
 fi
 
 printf '== 容器内装宿主包 @earendil-works/pi-coding-agent@%s\n' "$PI_VERSION"
-if ! timeout -k 15 600 podman exec -e npm_config_cache=/npmcache "$NAME" \
+if ! timeout -k 15 600 podman exec "${EXEC_ENV[@]}" "$NAME" \
       npm i -g "@earendil-works/pi-coding-agent@$PI_VERSION" --no-audit --no-fund >>"$LOGDIR/_run.log" 2>&1; then
   die_env "宿主包装不上（npm i -g 失败，见 $LOGDIR/_run.log）"
 fi
@@ -242,7 +258,7 @@ while read -r p v k; do
   total=$((total + 1))
   log="$LOGDIR/$p.log"
   t0=$SECONDS
-  timeout -k 10 "$PER_PKG_TIMEOUT" podman exec "$NAME" env PKG="$p" VER="$v" KIND="$k" bash /pkgcheck.sh >"$log" 2>&1
+  timeout -k 10 "$PER_PKG_TIMEOUT" podman exec "${EXEC_ENV[@]}" "$NAME" env PKG="$p" VER="$v" KIND="$k" bash /pkgcheck.sh >"$log" 2>&1
   rc=$?
   failed=""
   for i in 1 2 3 4; do

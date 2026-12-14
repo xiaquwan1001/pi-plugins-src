@@ -53,7 +53,7 @@
 
 ## 5. 残留 / 未做
 
-1. **公开快照仓 CI 未排程**：force push 后 `gh run list` 无新 run（`actions/permissions` enabled、workflow active、`pushed_at` 已更新、head=本提交）。已用空提交再触发一次仍无 run ⇒ 记为待查；本地以 `--verify-snapshot` + 同源 12 腿代偿。
+1. **公开快照仓 CI 未排程（已复查）**：force push（`fd8ad41`）后 40 分钟仍无新 run；`actions/permissions`=enabled、workflow `state=active`、`pushed_at` 已更新、`gh api …/actions/runs?head_sha=fd8ad41` total=0、空提交再推一次也无 run；同一时刻私有仓 CI 正常 success ⇒ 不是全账号故障，也不是 YAML 问题（`yaml.safe_load` 读得出 `on.push`/三个 job）。成因未知，本地以 `--verify-snapshot`（15/15）+ 同源 11 腿代偿。复查命令：`gh run list -R xiaquwan1001/pi-plugins-src --limit 3`。
 2. 各包的 **npm README 没有交叉链接**到入口包：要覆盖「从 npm 搜到单个包」的人，得给 14 个包各加一行并逐包补发版；本批未做（一次性 14 次发版 + 传播等待，收益/风险待定）。
 3. `doctor` 不验证运行期行为（只验路径/版本/依赖），运行期由各包自己的用例覆盖。
 4. `docs-health` 现存 1 FAIL：`~/.pi/agent/AGENTS.md` 10 KB > 10 KB（另一个会话 12-14 08:43 在改，本批未动，避免并发冲突）。

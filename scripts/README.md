@@ -7,6 +7,9 @@
 |---|---|---|
 | `check-registration-matrix.mjs` | 各包「谁注册了什么」（tool/command/event/provider/skill/cli）↔ 台账 `.pi/responsibility/registration.tsv` 的**双向**差集 | `node scripts/check-registration-matrix.mjs --check`（默认；漂移 exit 1，细节走 stderr 带 `file:line`）/ `--write` 重生成台账数据行 / `--help` |
 | `check-registration-matrix-selftest.sh` | 上面那个脚本的**阴性控制**：临时副本上「台账删一行」与「源码多一个 tool」都必须红，台账缺失必须 77 | `bash scripts/check-registration-matrix-selftest.sh`（末行 `negative control ok`） |
+| `check-catalog.mjs` | `pi-plugins-ecosystem/catalog.json`（随包发布的数据）↔ 根 `workspaces` ↔ 各包 `package.json` 的**三边**对拍：双向全集、npm 名、版本、家族内依赖双向、summary 非空 | `node scripts/check-catalog.mjs`（verify 腿）/ `--write` 按 `package.json` 回填 npm+版本（summary/requires 仍由人裁定） |
+| `check-portability.mjs` | 「别人的机器拿到这个包能不能跑」：P1 清单入口都在 tarball / P2 裸 import 都有声明（宿主包不许进 dependencies）/ P3 相对 import 不逃出包根 / P4 两次 `npm pack` 同 sha256 + tarball 无 node_modules·越界路径 / P5 每个 bin 在 `env -i` 下启动不崩；P6 只报 `/proc`、`process.platform` 的 caveat | `node scripts/check-portability.mjs`（verify 腿；`--json` 机读，`--only <dir>` 单包，`--root <dir>` 阴性控制用 fixture） |
+| `check-portability-selftest.sh` | 上面那条门的**阴性控制**：好样本必须绿；未声明 import / 入口不在 tarball / 宿主包进 dependencies / bin 启动即崩 / 相对 import 逃出包根 五类坏值必须各自红在对应判据 | `bash scripts/check-portability-selftest.sh`（末行 `SUMMARY pass=6`） |
 | `check-release-face.sh` | `registry.tsv` 声称的发布面在这台机器/这份源码上成不成立（legacy 软链、systemd 单元、npm 段 ↔ `package.json`）；`--content` 另证「同版本号内容 = npm tarball」 | `bash scripts/check-release-face.sh --offline`（verify 腿）/ `--tests` 再加用例数对账 / `--content` 联网对拍 tarball（verify `--content`） |
 | `prepublish-scan.mjs` | 发布面隐私/本机路径扫描（tarball 清单、`--scan-dir` 整树、`--self-test` 规则自测） | `node scripts/prepublish-scan.mjs [--strict] [--json]` |
 | `private-patterns.mjs` | 上面那条扫描的**规则单一真源**（被 `prepublish-scan.mjs` 与导出脚本共用） | 不直接跑；`private-patterns.local.example.mjs` 是未跟踪的本机覆盖样例（复制成 `private-patterns.local.mjs`，已 gitignore，真实人名/私活名只许写这里） |
