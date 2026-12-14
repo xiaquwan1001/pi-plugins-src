@@ -43,7 +43,6 @@ on:
       - 'docs/**'
       - 'sessions.md'
       - 'registry.tsv'
-  # 手点一次「私有检出上的全量」：packages matrix 只由这个事件驱动（见文件头 2026-12-14 的说明）。
   workflow_dispatch:
 
 concurrency:
