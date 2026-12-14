@@ -303,4 +303,17 @@ npm run validate  # test + import check + typecheck
 - fork 让位会**把当前会话历史复制成新会话文件**（pi 自己的 fork 语义），这是冲突时唯一的一次性副本，
   不是常驻镜像；不想让位就只用告警，别执行该命令。
 - 不读 pi 内部状态、不调用未公开 API（只 `stat`/读/截断会话文件 + 公开扩展钩子）。
+- **进程内子会话不在保护面上（实测，2026-12-14）**：宿主用 `createAgentSession()` 在**自己进程里**开的子会话
+  （pi-subagents 前台子代理就是这种）**不会**触发本包的 `session_start` ⇒ 它们**不写 claim、不占指针**
+  （盘上反查：三个 `run-0/session.jsonl` 的 claim=0、owner=0；同刻的后台 runner 子会话各自独立进程、都有 claim）。
+  所以本包的判据**不是**「进程内多会话安全」的证明：
+  - 今天的事实：这类子会话既不在保护面上，也谈不上漏检；
+  - 一旦有人让这类子会话装载本扩展，`pid` 粒度的自识别会立刻失效（`ownerAlive()` 同 pid ⇒ 活主、
+    `ensureViewerPointer()` 同 pid ⇒ 沿用 token 且不降 viewer、`detectConflicts()` 自排除 pid），
+    结果是「假跟随 · 真双写」；扩展状态机又是**单槽**（模块级 `sessionFile`/`token`/`ownerToken`，
+    `session_start` 直接覆盖），同进程第二个会话会把前一个的心跳顶掉。
+  - 因此**先在 README 写死这条边界**，装载前必须先做 `pid → pid + 进程内实例令牌` 那个改动（未实现，见下）。
+- **未实现（已排序，别当能力宣传）**：把持针/写者身份从 `pid` 升到 `pid + 进程内实例令牌` —— claim 文件名后缀
+  加实例、指针记录加 `instance`、`ownerAlive`/`ensureViewerPointer`/`detectConflicts` 三处自我判定改比 instance，
+  并把 guard 的单槽状态改成 per-session 映射。没做完之前，本包对「一宿主 N 会话」**不提供保证**。
 - 单写者锁（`pi-session-lock`）与只读跟随（`pi-session-follow`）仍是退役状态：本包不接管输入。

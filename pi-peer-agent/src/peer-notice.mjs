@@ -23,13 +23,38 @@ import path from "node:path";
 
 import { readJson, writeJsonAtomic } from "pi-plugin-kit";
 
-import { listLivePresence, peersInCwd, stateRoot } from "./state.mjs";
+import { listLivePresence, peerSessionPresence, peersInCwd, stateRoot } from "./state.mjs";
 
 /** 自定义消息的 `customType`（TUI 上按它分组/渲染；别的插件按它忽略）。 */
 export const PEER_NOTICE_CUSTOM_TYPE = "pi-peer-agent:peer";
 
 /** 点名件的存活窗口：超过它的件当陈旧件清掉（写方/读方时钟漂移、进程重启后 pid 复用都不该补报）。 */
 export const PEER_NOTICE_MAX_AGE_MS = 10 * 60 * 1000;
+
+/**
+ * 「这条通报还值得投吗」的窗口（缺省 2 min，`PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS` 可改）。
+ *
+ * 为什么要单独一条：0.6.0 忙时把件交给 pi 的 `deliverAs:"nextTurn"` 队列 —— 那个队列**没有保质期**，
+ * 2026-12-14 事故里一条 12:07 的「有人来了」在 12:19 才随用户 /tree 回退重发被冲出来，语义上等于
+ * 「提醒了自己」（当时的对端其实是自己拉起的子代理 runner）。现在忙时不再进宿主队列，只留在本进程的
+ * `pending` 里，超过这条窗口就直接丢（迟到的「某人上線了」没有价值，还会误导）。
+ */
+export const PEER_NOTICE_DELIVER_MAX_AGE_MS = 2 * 60 * 1000;
+
+/**
+ * 通报投递窗口（`PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS`，缺省 2 min；越界/坏值回落缺省）。
+ * @param {Record<string,string|undefined>} [env]
+ * @returns {number}
+ */
+export function peerNoticeDeliverMaxAgeMs(env = process.env) {
+	const raw = typeof env?.PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS === "string" ? env.PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS.trim() : "";
+	if (!raw) return PEER_NOTICE_DELIVER_MAX_AGE_MS;
+	const value = Number(raw);
+	if (!Number.isFinite(value) || !Number.isInteger(value) || value < PEER_POLL_MIN_MS || value > PEER_NOTICE_MAX_AGE_MS) {
+		return PEER_NOTICE_DELIVER_MAX_AGE_MS;
+	}
+	return value;
+}
 
 /** 扫描间隔缺省值（presence 心跳是 15 s，5 s 足够快且成本可忽略：一个目录 readdir + 十几个小 JSON）。 */
 export const PEER_POLL_DEFAULT_MS = 5_000;
@@ -185,11 +210,12 @@ export function joinedAtOf(entry, now = Date.now()) {
 /**
  * 创建一个会话内的「后来者通报」观察器（宿主适配只做装配，逻辑全在这里，便于单测）。
  *
- * 交付面只有 `pi.sendMessage({customType, display:true})`，按对端忙闲分两档：
- *   - **空闲**：不传 `deliverAs`（默认 `steer`）⇒ 消息**当场落进会话/当场显示**，但**不带 `triggerTurn`**，
+ * 交付面只有 `pi.sendMessage({customType, display:true})`，但**忙时不把它交给宿主的队列**：
+ *   - **空闲**：不传 `deliverAs`（默认 `steer`）⇒ 消息当场落进会话/当场显示，但**不带 `triggerTurn`**，
  *     所以不主动起一轮（那会替你烧 token、打断人）。下一轮 LLM 调用自然带着它。
- *   - **忙**：`deliverAs:"nextTurn"` ⇒ 排在**下一次真实用户输入**，不插进当前这轮的工具链
- *     （不许拿一条「有人来了」去改别人正在做的事）。
+ *   - **忙**：不插进当前这轮（不拿一条「有人来了」去改别人正在做的事），也**不用** `deliverAs:"nextTurn"`
+ *     —— 那个队列没有保质期，2026-12-14 事故里一条 12 分钟前的通报被 /tree 回退重发冲了出来（等于提醒自己）。
+ *     忙时只记在本进程的 `pending` 里，等自己空闲的下一拍再发；过了 `peerNoticeDeliverMaxAgeMs()` 就丢。
  *   - 两种情况都**不用** `sendUserMessage`：那是「用户说的话」，会起一轮、会被 input 钩子/命令派发看到，
  *     语义也变成「用户在要求我做事」。
  *
@@ -197,9 +223,10 @@ export function joinedAtOf(entry, now = Date.now()) {
  *   sendMessage: (message: Record<string, any>, options?: Record<string, any>) => unknown,
  *   cwd: string, env?: Record<string,string|undefined>, pid?: number,
  *   now?: () => number, presence?: (opts: {env: any, now: number}) => Array<Record<string, any>>,
- *   isIdle?: () => boolean,
+ *   isIdle?: () => boolean, selfPid?: number,
  * }} host
- * @returns {{tick:()=>number, start:()=>void, stop:()=>void, known:()=>number[], baselined:()=>boolean}}
+ * @returns {{tick:()=>number, start:()=>void, stop:()=>void, known:()=>number[], baselined:()=>boolean,
+ *   pending:()=>Array<{pid:number, joinedAt:string}>, dropped:()=>number}}
  */
 export function createPeerWatcher(host) {
 	const env = host.env ?? process.env;
@@ -209,6 +236,10 @@ export function createPeerWatcher(host) {
 	const cwdReal = typeof host.cwd === "string" ? host.cwd : "";
 	const isIdle = typeof host.isIdle === "function" ? host.isIdle : () => true;
 	const knownPids = new Set();
+	/** 忙时攒下的通报（pid 去重；过了投递窗口就丢，见 `peerNoticeDeliverMaxAgeMs`）。 */
+	/** @type {Array<{pid:number, joinedAt:string}>} */
+	const pending = [];
+	let dropped = 0;
 	let baselined = false;
 	let timer;
 
@@ -222,13 +253,34 @@ export function createPeerWatcher(host) {
 					display: true,
 					details: { pid: notice.pid, joinedAt: notice.joinedAt },
 				},
-				// 空闲：当场落进会话（不带 triggerTurn ⇒ 不起一轮）；忙：排队等下一条真实用户输入。
-				isIdle() ? {} : { deliverAs: "nextTurn" },
+				// 空闲就当场落进会话（不带 triggerTurn ⇒ 不起一轮）；忙时不进宿主队列（那条队列没保质期）。
+				{},
 			);
 			return true;
 		} catch {
 			return false; // 交付失败不记账：下一 tick 还能再看到同一件（点名件已删，名册仍在）
 		}
+	}
+
+	/** 把 `pending` 里还新鲜的抖出去（空闲才发；过期的直接丢并计数）。返回本拍发出几条。 */
+	function flushPending(nowMs) {
+		if (!pending.length) return 0;
+		const maxAge = peerNoticeDeliverMaxAgeMs(env);
+		let sent = 0;
+		for (let i = pending.length - 1; i >= 0; i -= 1) {
+			const notice = pending[i];
+			const joinedMs = Date.parse(notice.joinedAt);
+			const fresh = Number.isFinite(joinedMs) && nowMs - joinedMs <= maxAge;
+			if (!fresh) {
+				pending.splice(i, 1);
+				dropped += 1;
+				continue;
+			}
+			if (!isIdle()) continue; // 忙：留着，下一拍再看（过期就在下一拍被丢）
+			pending.splice(i, 1);
+			if (deliver(notice)) sent += 1;
+		}
+		return sent;
 	}
 
 	/**
@@ -239,13 +291,25 @@ export function createPeerWatcher(host) {
 	function tick() {
 		if (!peerNoticeEnabled(env)) return 0;
 		const nowMs = now();
-		let sent = 0;
+		// 先把上一拍攒下的抖出去（空闲才发，过期就丢）
+		let sent = flushPending(nowMs);
 		const announce = (pid, joinedAt) => {
 			if (!Number.isInteger(pid) || pid <= 0 || pid === selfPid) return false;
 			if (knownPids.has(pid)) return false;
 			knownPids.add(pid);
-			if (!deliver({ pid, joinedAt })) return false;
-			sent += 1;
+			const joinedMs = Date.parse(joinedAt);
+			const fresh = Number.isFinite(joinedMs) && nowMs - joinedMs <= peerNoticeDeliverMaxAgeMs(env);
+			if (!fresh) {
+				dropped += 1;
+				return false;
+			}
+			// 空闲当场发；忙就攒在本地（不进宿主那条没保质期的 nextTurn 队列）
+			if (isIdle()) {
+				if (!deliver({ pid, joinedAt })) return false;
+				sent += 1;
+				return true;
+			}
+			pending.push({ pid, joinedAt });
 			return true;
 		};
 
@@ -262,7 +326,7 @@ export function createPeerWatcher(host) {
 				const pid = Number(entry.pid);
 				if (Number.isInteger(pid) && pid > 0) knownPids.add(pid);
 			}
-			return 0;
+			return sent;
 		}
 
 		// 路径 1：点名件（写方直接给了后来者的 pid + 时间）。
@@ -271,9 +335,11 @@ export function createPeerWatcher(host) {
 		}
 
 		// 路径 2：名册里同 cwd 的新条目（人手开的会话走这条）。
+		// **只认真·平级会话**：自己拉起的子代理 runner / 临时 pi 探针（同 cwd、独立 pid、后代进程）
+		// 与子代理 run 归档会话都排除 —— 否则就是「提醒自己」（2026-12-14 事故）。
 		let peers = [];
 		try {
-			peers = peersInCwd(presenceOf({ env, now: nowMs }), cwdReal);
+			peers = peersInCwd(peerSessionPresence(presenceOf({ env, now: nowMs }), { selfPid }), cwdReal);
 		} catch {
 			peers = [];
 		}
@@ -301,8 +367,12 @@ export function createPeerWatcher(host) {
 		stop() {
 			if (timer) clearInterval(timer);
 			timer = undefined;
+			// 攒着没发的通报不再跨 stop 存活（下一轮 start 会重新基线，不该补报旧事）
+			pending.length = 0;
 		},
 		known: () => [...knownPids],
 		baselined: () => baselined,
+		pending: () => pending.map((notice) => ({ ...notice })),
+		dropped: () => dropped,
 	};
 }

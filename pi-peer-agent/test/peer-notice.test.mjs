@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn as spawnProcess } from "node:child_process";
+import { execFileSync, spawn as spawnProcess } from "node:child_process";
 import test from "node:test";
 
 import {
@@ -16,6 +16,7 @@ import {
 	peerNoticeText,
 	writePeerNotice,
 } from "../src/peer-notice.mjs";
+import { isSubagentRunSessionFile, peerSessionPresence } from "../src/state.mjs";
 import { spawn } from "../src/spawn-api.mjs";
 import { longBrief, makeIsolation, startFakeHub } from "./helpers.mjs";
 
@@ -23,6 +24,34 @@ import { longBrief, makeIsolation, startFakeHub } from "./helpers.mjs";
 function liveProc() {
 	const child = spawnProcess(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
 	return child;
+}
+
+/**
+ * 起一个**已 reparent** 的活进程，模拟真实的平级会话（终端/hub 拉起的另一个 pi）。
+ *
+ * 为什么不能直接用 `liveProc()`：本包的判据把「本进程的后代」排除成非平级会话
+ * （子代理 runner / 临时探针就是这种），而用例里直接 spawn 的进程恰好都是后代。
+ * 这里让中间进程 detach 出孙进程后退出，孙进程被 init 收养 ⇒ 真·平级。
+ * @returns {{pid:number, kill:()=>void}}
+ */
+function orphanLiveProc() {
+	const script =
+		"const{spawn}=require('node:child_process');" +
+		"const c=spawn(process.execPath,['-e','setTimeout(()=>{},120000)'],{stdio:'ignore',detached:true});" +
+		"console.log(c.pid);c.unref();";
+	const pid = Number(execFileSync(process.execPath, ["-e", script], { encoding: "utf8" }).trim());
+	const deadline = Date.now() + 3000;
+	while (Date.now() < deadline) {
+		try {
+			const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+			const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/);
+			if (Number(fields[1]) !== process.pid) break;
+		} catch {
+			break;
+		}
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+	}
+	return { pid, kill: () => { try { process.kill(pid, "SIGKILL"); } catch { /* 已退出 */ } } };
 }
 
 /** 往名册里写一条 presence（口径同 pi-mailbox：pid / cwd / heartbeatAt / startedAt / sessionId）。 */
@@ -124,15 +153,95 @@ test("观察器：基线里的老邻居不报，之后起来的才报（正文�
 		assert.deepEqual(message.details, { pid: 3000, joinedAt: started3 });
 		assert.deepEqual(options, {}, "空闲：当场落进会话，不传 deliverAs、没有 triggerTurn（不起一轮）");
 
-		// 忙：排到下一条真实用户输入，不插进当前这轮的工具链。
+		// 忙：**不进宿主的 nextTurn 队列**（那条队列没保质期：2026-12-14 事故里一条 12 分钟前的通报
+		// 被 /tree 回退重发冲了出来）。先攒在本地，等自己空闲的下一拍发。
 		host.state.idle = false;
 		entries = [...entries, { pid: 3002, cwd, startedAt: started3 }];
-		assert.equal(watcher.tick(), 1);
-		assert.deepEqual(host.messages.at(-1).options, { deliverAs: "nextTurn" });
+		assert.equal(watcher.tick(), 0, "忙时不发");
+		assert.equal(host.messages.length, 1, "忙时一条都不进会话");
+		assert.deepEqual(watcher.pending(), [{ pid: 3002, joinedAt: started3 }], "忙时攒在本进程的 pending 里");
+		host.state.idle = true;
+		assert.equal(watcher.tick(), 1, "空闲的下一拍抖出去");
+		assert.deepEqual(host.messages.at(-1).options, {}, "投递一律不进 deliverAs 队列");
+		assert.equal(watcher.pending().length, 0);
 
 		// 去重：同一 pid 再扫一次不重复通报。
 		assert.equal(watcher.tick(), 0);
 		assert.equal(host.messages.length, 2);
+		watcher.stop();
+	} finally {
+		iso.cleanup();
+	}
+});
+
+test("提醒自己的阴性控制：后代进程 / 子代理 run 归档会话都不算「后来者」", () => {
+	const iso = makeIsolation();
+	try {
+		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
+		const selfPid = 1000;
+		const joinedAt = "2026-12-14T12:07:52.719Z";
+		// 自己拉起的子进程（真的活人 pid）：它是本会话的后代，不是平级会话。
+		const child = spawnProcess(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
+		/** @type {Array<Record<string, any>>} */
+		let entries = [];
+		const host = fakeHost({ cwd, env: iso.env, pid: process.pid, entries: () => entries, now: () => Date.parse(joinedAt) });
+		const watcher = createPeerWatcher(host);
+		watcher.tick(); // 基线
+
+		entries = [
+			// ① 进程内后代进程（子代理 runner / 临时 pi 探针）：同 cwd、独立 pid、进 presence
+			{ pid: child.pid, cwd, startedAt: joinedAt, mode: "rpc" },
+			// ② 子代理 run 归档会话（即使它是别的进程）
+			{
+				pid: 3001,
+				cwd,
+				startedAt: joinedAt,
+				sessionFile: path.join(cwd, "subagent-artifacts", "run-42", "run-0", "session.jsonl"),
+			},
+			// ③ 旧式 `<会话目录>/<uuid>/run-0/session.jsonl`
+			{ pid: 3002, cwd, startedAt: joinedAt, sessionFile: path.join(cwd, "sess", "abc", "run-0", "session.jsonl") },
+		];
+		assert.equal(watcher.tick(), 0, "这三类都不许通报");
+		assert.equal(host.messages.length, 0);
+
+		// 阳性对照：真的平级会话（另一个进程、普通会话文件）照旧报
+		entries = [...entries, { pid: 3003, cwd, startedAt: joinedAt, sessionFile: path.join(cwd, "2026-12-14T12-19-46.jsonl") }];
+		assert.equal(watcher.tick(), 1);
+		assert.equal(host.messages.length, 1);
+		assert.equal(host.messages[0].message.details.pid, 3003);
+		watcher.stop();
+		child.kill("SIGKILL");
+	} finally {
+		iso.cleanup();
+	}
+});
+
+test("投递时效：攒下的通报过期就丢（不许 12 分钟后再提醒）", () => {
+	const iso = makeIsolation();
+	try {
+		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
+		const joinedAt = "2026-12-14T12:07:52.719Z";
+		const joinedMs = Date.parse(joinedAt);
+		let clock = joinedMs;
+		/** @type {Array<Record<string, any>>} */
+		let entries = [];
+		const host = fakeHost({ cwd, env: iso.env, pid: 1000, entries: () => entries, now: () => clock });
+		const watcher = createPeerWatcher(host);
+		watcher.tick(); // 基线
+
+		// 忙：攒下一条
+		host.state.idle = false;
+		entries = [{ pid: 4000, cwd, startedAt: joinedAt }];
+		assert.equal(watcher.tick(), 0);
+		assert.equal(watcher.pending().length, 1);
+
+		// 12 分钟后（/tree 回退重发那一幕）：空闲了也不发 —— 迟到 12 分钟的「有人来了」没有价值
+		clock = joinedMs + 12 * 60 * 1000;
+		host.state.idle = true;
+		assert.equal(watcher.tick(), 0);
+		assert.equal(host.messages.length, 0, "过期通报不投递");
+		assert.equal(watcher.dropped(), 1);
+		assert.equal(watcher.pending().length, 0);
 		watcher.stop();
 	} finally {
 		iso.cleanup();
@@ -175,7 +284,7 @@ test("两条发现路径按 pid 去重：点名件与名册同时命中只报一
 test("spawn 成功：给同 cwd 的先起会话落点名件（后来者的 pid + 时间），不给自己落", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();
-	const procs = [liveProc(), liveProc()];
+	const procs = [orphanLiveProc(), orphanLiveProc()];
 	try {
 		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
 		for (const proc of procs) writePresence(iso.env, { pid: proc.pid, cwd, sessionId: `peer-${proc.pid}` });
@@ -194,7 +303,7 @@ test("spawn 成功：给同 cwd 的先起会话落点名件（后来者的 pid +
 		}
 		assert.equal(consumePeerNotices(process.pid, { env, now: Date.now() }).length, 0, "发起方自己不收");
 	} finally {
-		for (const proc of procs) proc.kill("SIGKILL");
+		for (const proc of procs) proc.kill();
 		await hub.close();
 		iso.cleanup();
 	}
@@ -204,7 +313,7 @@ test("阴性控制：hub dedupe（没有新进程）与开关关掉都不落点�
 	const iso = makeIsolation();
 	const dedupeHub = await startFakeHub({ handoff: () => ({ status: 200, body: { id: "sess-dup", pid: 4242, dedupe: true } }) });
 	const plainHub = await startFakeHub();
-	const proc = liveProc();
+	const proc = orphanLiveProc();
 	try {
 		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
 		writePresence(iso.env, { pid: proc.pid, cwd, sessionId: `peer-${proc.pid}` });
@@ -224,9 +333,27 @@ test("阴性控制：hub dedupe（没有新进程）与开关关掉都不落点�
 		assert.equal(off.peersNotified, undefined);
 		assert.equal(consumePeerNotices(proc.pid, { env: base, now: Date.now() }).length, 0);
 	} finally {
-		proc.kill("SIGKILL");
+		proc.kill();
 		await dedupeHub.close();
 		await plainHub.close();
 		iso.cleanup();
 	}
+});
+
+test("判据自证：run 归档识别遇坏必红、后代理链读不到 /proc 时按平级处理（不猜）", () => {
+	// 阳性：真的 run 归档路径（两种形状）必须判成「不是平级会话」
+	assert.equal(isSubagentRunSessionFile("/p/subagent-artifacts/abc/run-0/session.jsonl"), true);
+	assert.equal(isSubagentRunSessionFile("/p/sessions/x/abc/run-3/session.jsonl"), true);
+	// 阴性：正常会话文件 / 空值 / 非字符串不许误判（误判 = 真人开的第二个会话被吞）
+	assert.equal(isSubagentRunSessionFile("/p/sessions/--home--/2026-12-14T12-19-46.jsonl"), false);
+	assert.equal(isSubagentRunSessionFile(""), false);
+	assert.equal(isSubagentRunSessionFile(undefined), false);
+	assert.equal(isSubagentRunSessionFile("/p/runs-not-a-run-dir/session.jsonl"), false);
+
+	// 后代判据：不存在的 pid 读不到 /proc ⇒ false（宁可按平级处理，也不漏掉真人会话）
+	assert.deepEqual(peerSessionPresence([{ pid: 9_999_999, cwd: "/x" }], { selfPid: process.pid }).length, 1);
+	// 自己一律排除
+	assert.deepEqual(peerSessionPresence([{ pid: process.pid, cwd: "/x" }], { selfPid: process.pid }).length, 0);
+	// 坏条目（pid 非正整数）排除
+	assert.deepEqual(peerSessionPresence([{ pid: 0 }, { pid: -1 }, { pid: 1.5 }, null], { selfPid: 1 }).length, 0);
 });

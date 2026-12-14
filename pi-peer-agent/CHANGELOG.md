@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 0.4.0 — 2026-12-14
+
+**修「提醒了自己」+ 通报不再迟到（不兼容：忙时不再进宿主的 `nextTurn` 队列）**
+
+事故（2026-12-14，21:07 复现记录）：用户 `/tree` 回退同一会话再发消息时，会话里冒出一条
+`【pi:peer-agent:peer】 peer joined 2026-12-14T12:07:52.719Z pid 3770643` —— 一个 12 分钟前、早就不是
+「后来者」的进程（同 cwd 的辅助 pi 进程），看起来像它提醒了自己。两个根因：
+
+- **误把「自己这边」当平级会话**：名册扫描只要同 cwd + 新 pid 就报，于是本会话自己拉起的子代理 runner
+  （`node … subagent-runner-bootstrap.ts`，同 cwd、独立 pid）和子代理 run 归档会话都会被当成「后来者」。
+  新增 `src/state.mjs:peerSessionPresence()`：排除自己、**自己拉起的后代进程**（`/proc/<pid>/stat` ppid 链，
+  读不到就按平级处理，不猜）、以及 `…/subagent-artifacts/<runId>/run-0/session.jsonl` /
+  `…/<uuid>/run-<n>/session.jsonl` 这类 run 归档会话。写侧（`spawn()` 的 `peers` / 复用目标 / `capability`
+  的 `live.cwdPeers`）用同一份判据。
+- **迟到的通报被回退动作冲出来**：忙时原本交给 pi 的 `deliverAs:"nextTurn"`，那条队列**没有保质期**；
+  `/tree` 回退后重发一条用户消息，积压的 tidings 才落地，于是「12 分钟前的加入」变成「刚发生的事」。
+  现在忙时只攒在本进程的 `pending`，等空闲的下一拍再发；超过 `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS`
+  （默认 2 min）直接丢并计数（`watcher.dropped()`）。`stop()` 会清空 `pending`（不跨会话补报）。
+- 用例 53 → 58：观察器忙/闲两档改成「本地攒 + 过期丢」，新增「提醒自己」的阴性控制（真实后代进程 +
+  两种 run 归档路径）与「12 分钟后不许再投」的时效用例；`spawn` 用例改用**已 reparent 的活进程**当平级
+  会话（直接 spawn 的进程按新判据算后代，正是这条判据要排除的东西）。
+
 ## 0.3.0 — 2026-12-14
 
 **改名强调「对等」+ 后来者加入的轻量通报（不兼容：包名/CLI 名 `pi-session-spawn` → `pi-peer-agent`）**
