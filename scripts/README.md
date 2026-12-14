@@ -15,6 +15,7 @@
 | `private-patterns.mjs` | 上面那条扫描的**规则单一真源**（被 `prepublish-scan.mjs` 与导出脚本共用） | 不直接跑；`private-patterns.local.example.mjs` 是未跟踪的本机覆盖样例（复制成 `private-patterns.local.mjs`，已 gitignore，真实人名/私活名只许写这里） |
 | `gate-lib.sh` | 各批 `gate.sh` 共用的三态断言原语（`ok`/`bad`/`skip`/`run_boxed`/`finish`） | `source` 用，不直接跑 |
 | `export-public-snapshot.sh` | 把 HEAD 导出成可公开的干净快照（无历史、无本机路径、无内部计划/归档） | `bash scripts/export-public-snapshot.sh <输出目录>` |
+| `push-public-snapshot.sh` | 导出快照 → 幂等判树 → 以 fast-forward 提交推到公开仓 `pi-plugins-src`（**免费 CI 的落点**：私有仓 Actions 额度到顶后 private/公开的重活分工见 `.github/workflows/ci.yml` 文件头） | `bash scripts/push-public-snapshot.sh [--dry-run]`；由 `.githooks/pre-push` 在推 `main` 到 `origin` 前自动调用（逃生：`PI_SNAPSHOT_SKIP=1`） |
 | `npm-retire-deps-chain.sh` | 依赖边清链（撤掉「声明过退役包」的依赖方版本，退役包才撤得掉） | 见脚本头注释；一次性运维，不在 verify 里 |
 
 ## 注册面台账（`.pi/responsibility/registration.tsv`）
