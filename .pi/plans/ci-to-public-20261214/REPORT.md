@@ -92,7 +92,7 @@
 整目录忽略会让「只改证据」的 push 跳过唯一验它的那条判据。
 `mpv-repro`（35 min）本来就只看 `workflow_dispatch`，无需改；它那 35 min 是过去手点的历史量。
 
-## 10. 存量红（本批未修；2026-12-14 15:3x 已由同批派出的 peer 会话清掉前两条，第 3 条仍在）
+## 10. 存量红（三条全部清零：前两条由同批派出的 peer 会话清掉，第 3 条本批修）
 1. ~~`.pi/plans/plugin-audit-round7-20261209/gate.sh` 的 `A:w6 docs-health`：`~/.pi/agent/AGENTS.md` 10 KB 超限~~
    ⇒ **已修**（home 层 peer `88091907`）：AGENTS.md **10489 → 9594 字节**，机制搬进
    `rules/{memory,subagents,ci-infra}.md`、37 条编号与顺序一条不删；实测 `docs-health: 0 FAIL / 1 WARN`、
@@ -100,13 +100,14 @@
 2. ~~`~/limbus-auto` 的 `tools/gate.py --arch-only` = 25 项里 3 FAIL（文档生成块漂移）~~
    ⇒ **已修**（limbus-auto peer `8199fa31`，提交 `bc3295e`）：重生成三处生成块；
    实测 `GATE OK：25 项（FAIL 0 / WARN 0）`。
-3. **`pi-auto` 的 `test/boot-done-broadcast.test.mjs:70` 是 flaky**（实测 2026-12-14）：公开镜像
-   run 49230915315 第一次 attempt 在该用例上红，签名是
-   `Error: ENOENT … /tmp/pi-auto-XXXX/gw-text.txt`（测试在读假 CLI 子进程写出来的文件，
-   子进程没来得及写）。**`gh run rerun --failed` 后 attempt 2 全绿**，本地 `npm test -w pi-auto` 也是
-   172/172 绿 ⇒ 不是回归，是子进程写盘与断言之间的竞态。
-   为什么值得单列：现在公开镜像**是唯一的 CI**，一条 flaky 用例会每次都把红色甩给下游会话；
-   修法（改成轮询等文件 / 在断言前等子进程 close）落在 `pi-auto/test/**`，属 API 收敛那批的文件域，本批没动。
+3. ~~**`pi-auto` 的 `test/boot-done-broadcast.test.mjs:70` 是 flaky**~~ ⇒ **已修**（本批，提交 `b52552f`）：
+   现象是公开镜像 run 49230915315 attempt 1 红 `Error: ENOENT … /tmp/pi-auto-XXXX/gw-text.txt`，rerun 即绿。
+   根因不是「CI 慢」而是**假网关 CLI 的写盘顺序**：它先 `>> FAKE_GW_LOG` 再 `> FAKE_GW_TEXT`，而用例是拿
+   「调用日志里出现 1 条」当「子进程已跑完」的判据 ⇒ 两个 write 之间的窗口里读正文就 ENOENT。
+   修法：调换顺序（正文先写），断言前再加一道 `waitFor(正文存在)`；**并加一条结构不变量用例**
+   锁住顺序（把两行 printf 换回去 ⇒ 用例必红，已用临时副本实测阴性控制）。
+   `registry` 用例基线 172→173、`build.py --write` 回填 README/sessions；
+   随后的公开镜像 run（`b52552f`）**attempt 1 即 3/3 绿**（变更面只切到 pi-auto + always-on 两个 job）。
 
 ## 11. 2026-12-14 追加：让「额度回退」变红 + 可判的预算口
 
