@@ -53,6 +53,20 @@ if p.exists():
     p.write_text("\n".join(out))
 PY
 
+echo "== 4b/5 packages matrix 在公开仓恢复成 push 触发（私有仓只在 workflow_dispatch 上跑它）"
+python3 - "$OUT/.github/workflows/ci.yml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+if p.exists():
+    src = p.read_text()
+    before = "needs.changed.outputs.any == 'true' && github.event_name == 'workflow_dispatch'"
+    after = "needs.changed.outputs.any == 'true'"
+    if before in src:
+        p.write_text(src.replace(before, after))
+    elif after not in src:
+        sys.exit("FAIL: 公开 ci.yml 里既没有私有形态的 if 也没有公开形态的 if —— 判据漂了，先对齐 export 再发")
+PY
+
 echo "== 5/5 生成公开 README（不沿用本机生成的 README）"
 REG_GENERIC="$(mktemp "${TMPDIR:-/tmp}/snapshot-registry-XXXXXX")"
 trap 'rm -f "$REG_GENERIC"' EXIT
