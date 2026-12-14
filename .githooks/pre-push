@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# git pre-push：把要推到 `origin` 的 `main` 同步成公开快照（`scripts/push-public-snapshot.sh`）。
+#
+# 为什么挂在 pre-push 而不是 CI 里（2026-12-14）：
+#   - 私有仓 Actions 额度已到顶（job 被拒），公开仓 Actions 免费 ⇒ 日常验证面在公开镜像上跑。
+#     「每次要推上去的提交都有对应公开快照」是这条路的**前置**，否则公开 CI 跑的是上一个提交（假绿）。
+#   - 在 CI 里做需要给私有仓塞一个能写公开仓的 PAT（新凭据，规则 2 不许），本机钩子用现有 SSH key 即可。
+#
+# 硬边界：
+#   - 只对 **origin + refs/heads/main** 生效；标签推送、其它远端（ustc）、功能分支一律直接放行。
+#   - 快照失败（脱敏扫描命中 / 推送失败）⇒ **拦住这次推送**（exit 1）：宁可推不上去，也不让「无 CI 的提交」落地。
+#     逃生：`PI_SNAPSHOT_SKIP=1 git push ...`（会打印一行醒目提示，且下次 push 会补推快照）。
+#   - 幂等：树没变就不推（脚本自己判），所以连续 push 不会白起 run。
+set -uo pipefail
+
+REMOTE_NAME="${1:-}"
+REMOTE_URL="${2:-}"
+
+[ "$REMOTE_NAME" = "origin" ] || exit 0
+
+want_main=0
+while read -r local_ref _local_sha remote_ref _remote_sha; do
+  [ "$remote_ref" = "refs/heads/main" ] && want_main=1
+done
+
+[ "$want_main" = 1 ] || exit 0
+
+if [ "${PI_SNAPSHOT_SKIP:-0}" = "1" ]; then
+  echo "⚠ PI_SNAPSHOT_SKIP=1：跳过公开快照同步 —— 公开仓停在上一版，免费 CI 这次**不会**覆盖本次提交。" >&2
+  exit 0
+fi
+
+TOP="$(git rev-parse --show-toplevel)"
+echo "— 公开快照同步（免费 CI 落点）：$REMOTE_URL" >&2
+if ! timeout -k 15 900 bash "$TOP/scripts/push-public-snapshot.sh"; then
+  cat >&2 <<'EOF'
+✗ 公开快照同步失败 ⇒ **这次推送被拦下**（不是 hook 坏了，是公开面没跟上）。
+  排查：bash scripts/export-public-snapshot.sh /tmp/snap-debug 看是哪条 HIT/FAIL。
+  确实要先推（例如公开仓临时不可达）：PI_SNAPSHOT_SKIP=1 git push origin main
+EOF
+  exit 1
+fi
+exit 0

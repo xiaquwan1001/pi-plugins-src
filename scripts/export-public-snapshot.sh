@@ -26,8 +26,9 @@ mkdir -p "$OUT"
 git -C "$ROOT" archive HEAD | tar -x -C "$OUT"
 
 echo "== 2/5 剔除本机专用件（计划/会话库/归档/生成器/注册表/入口脚本/持有本机模式串的工具）"
-rm -rf "$OUT"/{.pi,archive,__pycache__,sessions.md,.no-backlinks,bin,build.py,registry.tsv,node_modules}
-rm -f "$OUT"/scripts/export-public-snapshot.sh "$OUT"/scripts/npm-retire-deps-chain.sh
+rm -rf "$OUT"/{.pi,archive,__pycache__,sessions.md,.no-backlinks,.githooks,bin,build.py,registry.tsv,node_modules}
+rm -f "$OUT"/scripts/export-public-snapshot.sh "$OUT"/scripts/npm-retire-deps-chain.sh \
+      "$OUT"/scripts/push-public-snapshot.sh
 
 echo "== 3/5 通用化引用（规则模块的替换表：家目录 / 缓存 / work 检出 / 外部项目目录）"
 node "$ROOT/scripts/private-patterns.mjs" --generalize-dir "$OUT" || { echo "FAIL：通用化失败" >&2; exit 1; }

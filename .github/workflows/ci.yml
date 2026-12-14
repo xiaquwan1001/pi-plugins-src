@@ -4,11 +4,22 @@ name: ci
 #   - 契约 gate 需要「兄弟目录同时在」⇒ 单仓 checkout 的旧布局只能在 CI 里 SKIP；这里 checkout 整仓即可真检。
 #   - matrix 必须与根 package.json 的 `workspaces` 完全一致（双向差集为空）：留一个已删包，那条 job 只会 `No workspaces found`。
 #
-# 分钟数（私有仓 Actions 按 job 计费，进一取整到分钟，实测 30 天 2583 min）：
-#   - tags-ignore 挡的是「release tag 重跑整条 CI」：tag 指向的 commit 早就在 main push 时跑过一次
+# 分钟数（私有仓 Actions 按 job 计费，进一取整到分钟）：
+#   **2026-12-14 起「重活」不在私有仓跑了**——私有池是 Pro 的 3000 min/月共享池，本仓 12 月实测
+#   2805/2984 min（93%），到顶后 job 直接不被启动（annotation：recent account payments have failed…），
+#   而**公开仓的 Actions 100% 免费**（同一账单 public 6263 min、discount==gross、net $0；私有池被封后
+#   公开镜像仍 17/17 job 全绿，实测 2026-12-14 `ci-probe-freepath`）。所以：
+#     - 日常验证面 = 公开镜像 `xiaquwan1001/pi-plugins-src`，由本机 `.githooks/pre-push` →
+#       `scripts/push-public-snapshot.sh` 在**每次推 main 之前**同步快照，同一个 workflow 在那边免费跑全量。
+#     - 私有仓只留「换到公开检出就跑不了」的东西：contract job 里的三个内部计划门（monorepo 收敛 /
+#       第 6 轮 / 第 7 轮审计整改，脚本只存在于私有检出，`export-public-snapshot.sh` 会把它们从
+#       公开快照里按块删掉）与契约/发布面扫描。
+#     - 因此 `packages` matrix 改成 **workflow_dispatch only**：需要一次「在私有检出上」的全量时手点。
+#       单次 push 成本从 17 job 降到 2 job（约 2 min）。★ 别把它改回 push 触发：那正是 12 月把额度烧光的形状。
+#   tags-ignore 挡的是「release tag 重跑整条 CI」：tag 指向的 commit 早就在 main push 时跑过一次
 #     （29 次 tag push = 456 min/30d，纯重复）。**必须同时写 branches**——只写 tags/tags-ignore 时
 #     GitHub 不会为分支 push 触发这个 workflow（workflow-syntax「on.push.<branches|tags>」原文）。
-#   - paths-ignore 只挡「永不会被发出去的文件」：`.pi/`（内部计划/门禁）、`docs/`、`sessions.md`、
+#   paths-ignore 只挡「永不会被发出去的文件」：`.pi/`（内部计划/门禁）、`docs/`、`sessions.md`、
 #     `registry.tsv` 都不在任何 workspace 的 npm pack 清单里（`scripts/prepublish-scan.mjs` 扫的就是 pack 清单）。
 #     故意**不**忽略 `**.md`：README/CHANGELOG 是 tarball 内容，改了就得跑发布面扫描。
 
@@ -27,6 +38,8 @@ on:
       - 'docs/**'
       - 'sessions.md'
       - 'registry.tsv'
+  # 手点一次「私有检出上的全量」：packages matrix 只由这个事件驱动（见文件头 2026-12-14 的说明）。
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -103,11 +116,12 @@ jobs:
   packages:
     name: ${{ matrix.pkg }}
     needs: changed
-    # 跑不跑：只有「这次改的包里包含 matrix.pkg」才有条目。注意 **job 级 if 里不能引用 matrix 上下文**
-    # （官方文档：if 在 strategy.matrix 展开之前求值）——第一版就是拿 matrix.pkg 写 if，GitHub 直接判
-    # 「workflow file issue」、连 job 都不建。现在改成：改动的包由 changed job 切好整张矩阵，
-    # 这里只判断「有没有要跑的」（any），空矩阵不会真的展开（if=false 先跳过）。
-    if: ${{ needs.changed.outputs.any == 'true' }}
+    # 跑不跑：**push/PR 一律不跑**（2026-12-14 起日常验证面在公开镜像上免费跑，见文件头）；
+    # 只有 workflow_dispatch 手点时才展开矩阵。
+    # 注意 **job 级 if 里不能引用 matrix 上下文**（官方文档：if 在 strategy.matrix 展开之前求值）——
+    # 第一版就是拿 matrix.pkg 写 if，GitHub 直接判「workflow file issue」、连 job 都不建。
+    # 现在拆成两段：`any` 决定「有没有要跑」，`event_name` 决定「这次事件该不该跑」。
+    if: ${{ needs.changed.outputs.any == 'true' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
