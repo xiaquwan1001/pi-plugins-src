@@ -12,11 +12,14 @@ import {
   DEFAULT_BEAT_MS,
   DEFAULT_TTL_MS,
   canonicalSessionPath,
+  claimInstance,
   claimPath,
   claimsDir,
   envValue,
   nowIso,
   readJson,
+  sameInstance,
+  sessionKey,
   writeJson,
 } from "./paths.mjs";
 import { pidAlive, procStartTime } from "./proc.mjs";
@@ -29,15 +32,18 @@ export function claimTtlMs(opts = {}) {
   return Math.max(DEFAULT_TTL_MS, safe * 3);
 }
 
-/** 为一个会话文件登记「我（这个 pid）正在写」。心跳原子覆盖；token 用于只删自己的登记。 */
+/** 为一个会话文件登记「我（这个 pid + 实例）正在写」。心跳原子覆盖；token 用于只删自己的登记。 */
 export function writeClaim(file, opts = {}) {
   const sessionFile = canonicalSessionPath(file);
   const target = claimPath(sessionFile, opts);
   const pid = opts.pid ?? process.pid;
+  const instance = claimInstance(opts);
   const claim = {
     v: CLAIM_VERSION,
     token: opts.token ?? crypto.randomBytes(8).toString("hex"),
     pid,
+    // 同进程多实例（一个 node 宿主托管 N 个会话）靠这一维区分；老调用方不传就没有这个字段。
+    ...(instance ? { instance } : {}),
     startTime: procStartTime(pid),
     sessionFile,
     cwd: opts.cwd ?? process.cwd(),
@@ -49,23 +55,53 @@ export function writeClaim(file, opts = {}) {
   return { file: target, claim };
 }
 
+/** 同一份会话在本进程下的全部 claim 文件（带实例后缀的新名 + 旧名），按心跳从新到旧。 */
+function selfClaimFiles(sessionFile, opts = {}) {
+  const pid = opts.pid ?? process.pid;
+  const key = sessionKey(sessionFile);
+  let names = [];
+  try {
+    names = fs.readdirSync(claimsDir(opts));
+  } catch {
+    return [];
+  }
+  const mine = names.filter((name) => name.startsWith(`${key}-${pid}`) && name.endsWith(".json"));
+  return mine
+    .map((name) => ({ file: path.join(claimsDir(opts), name), claim: readJson(path.join(claimsDir(opts), name)) }))
+    .filter((row) => row.claim)
+    .sort((a, b) => Date.parse(b.claim.updatedAt ?? 0) - Date.parse(a.claim.updatedAt ?? 0));
+}
+
+/**
+ * 读 claim。给了实例就精确读那一个；没给实例（CLI / 状态命令）时先读旧名，再退回「本 pid 下心跳最新的那份」
+ * —— 否则 0.8 之后守卫写的是 `key-pid-instance.json`，状态面板会显示「未登记」。
+ */
 export function readClaim(file, opts = {}) {
-  return readJson(claimPath(file, opts));
+  const sessionFile = canonicalSessionPath(file);
+  const direct = readJson(claimPath(sessionFile, opts));
+  if (direct || claimInstance(opts)) return direct;
+  const [newest] = selfClaimFiles(sessionFile, opts);
+  return newest?.claim ?? null;
 }
 
 /** 只删「token 对得上」的那份登记；别人的 claim 一律不动。 */
 export function clearClaim(file, opts = {}) {
-  const target = claimPath(file, opts);
-  const claim = readJson(target);
-  if (!claim) return false;
+  const sessionFile = canonicalSessionPath(file);
   const selfPid = opts.pid ?? process.pid;
-  if (opts.token ? claim.token !== opts.token : claim.pid !== selfPid) return false;
-  try {
-    fs.unlinkSync(target);
+  const candidates = [claimPath(sessionFile, opts)];
+  if (!claimInstance(opts)) candidates.push(...selfClaimFiles(sessionFile, opts).map((row) => row.file));
+  for (const target of candidates) {
+    const claim = readJson(target);
+    if (!claim) continue;
+    if (opts.token ? claim.token !== opts.token : claim.pid !== selfPid) continue;
+    try {
+      fs.unlinkSync(target);
+    } catch {
+      continue;
+    }
     return true;
-  } catch {
-    return false;
   }
+  return false;
 }
 
 /** 列出所有 claim 文件（含已失效的；用 `claimAlive` 判定）。 */
@@ -82,15 +118,22 @@ export function listClaims(opts = {}) {
     const file = path.join(claimsDir(opts), name);
     const claim = readJson(file);
     if (!claim) continue;
-    out.push({ file, key: name.slice(0, -5).replace(/-\d+$/, ""), claim, alive: claimAlive(claim, opts) });
+    out.push({ file, key: name.slice(0, -5).replace(/-\d+(-[0-9A-Za-z_.-]+)?$/, ""), claim, alive: claimAlive(claim, opts) });
   }
   return out;
 }
 
-/** claim 是否属于一个还活着的进程（pid 在 + starttime 对得上 + 心跳没过期）。 */
+/**
+ * claim 是否属于一个还活着的进程（pid 在 + starttime 对得上 + 心跳没过期）。
+ *
+ * 0.8.0：同 pid 不再一律当「自己」。给了 `selfInstance` 且 claim 带 `instance` 时，同 pid 的其他实例
+ * 按**心跳**判活（它可能真在写同一份文件 ⇒ 必须能被看见）；两个旧口径（调用方没给实例 / claim 没 instance）
+ * 退回旧语义：同 pid = 自己 = 不算别人。
+ */
 export function claimAlive(claim, opts = {}) {
   if (!claim || typeof claim.pid !== "number") return false;
-  if (claim.pid === (opts.selfPid ?? process.pid)) return false;
+  const selfPid = opts.selfPid ?? process.pid;
+  if (claim.pid === selfPid && sameInstance(claim, opts)) return false;
   if (!pidAlive(claim.pid, claim.startTime)) return false;
   const age = Date.now() - Date.parse(claim.updatedAt ?? "");
   if (!Number.isFinite(age)) return false;
@@ -115,7 +158,7 @@ export function pruneStaleClaims(opts = {}) {
   let removed = 0;
   for (const row of listClaims(opts)) {
     const claim = row.claim;
-    if (claim.pid === (opts.selfPid ?? process.pid)) continue;
+    if (claim.pid === (opts.selfPid ?? process.pid) && sameInstance(claim, opts)) continue;
     if (pidAlive(claim.pid, claim.startTime)) continue;
     try {
       fs.unlinkSync(row.file);

@@ -11,6 +11,7 @@
  * `core` 由装配层注入（`deps.core`），本模块不自己 import core：活的是哪份 core 只由 core-loader 决定。
  */
 import fs from "node:fs";
+import crypto from "node:crypto";
 
 export const fmtBytes = (bytes) => {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -45,6 +46,21 @@ function statSize(file) {
  * @returns `scan` 立即扫一轮 / `state` 命令面要显示的角色与冲突批次 / `config` 本次生效的 env 口径
  */
 export function createGuard(pi, { core }) {
+  /**
+   * 本守卫的实例标识（0.8.0）：一个 node 进程托管多个会话时，它是「哪个会话在写」的那一维。
+   * 顺序：`PI_SESSION_INTEGRITY_INSTANCE` / 旧名 `PI_SESSION_GUARD_INSTANCE`（宿主/测试显式声明）→
+   * `PI_SESSION_INSTANCE`（宿主通用变量）→ 本进程随机 `p<pid>-<8hex>`。一次 createGuard 一个值，
+   * 同一守卫整个生命周期不变（心跳/重建/收工都用它）。
+   */
+  const INSTANCE =
+    core
+      .envValue("INSTANCE", "")
+      .replace(/[^A-Za-z0-9_.-]/g, "")
+      .slice(0, 32) ||
+    String(process.env.PI_SESSION_INSTANCE ?? "")
+      .replace(/[^A-Za-z0-9_.-]/g, "")
+      .slice(0, 32) ||
+    `p${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   const BEAT_MS = Number(core.envValue("BEAT_MS", 15_000));
   const SCAN_MS = Number(core.envValue("SCAN_MS", 60_000));
   const SCAN_MB = Number(core.envValue("SCAN_MB", 32));
@@ -147,6 +163,7 @@ export function createGuard(pi, { core }) {
     try {
       const result = core.writeClaim(sessionFile, {
         token,
+        instance: INSTANCE,
         startedAt: startedAt ?? undefined,
         cwd: process.cwd(),
         beatMs: BEAT_MS,
@@ -181,8 +198,8 @@ export function createGuard(pi, { core }) {
     try {
       result = core.tryClaimOwner(
         sessionFile,
-        { token: ownerToken ?? undefined, cwd: process.cwd(), pid: process.pid },
-        { attempts: 3 },
+        { token: ownerToken ?? undefined, cwd: process.cwd(), pid: process.pid, instance: INSTANCE },
+        { attempts: 3, selfInstance: INSTANCE },
       );
     } catch (error) {
       dbg("owner_error", String(error));
@@ -244,8 +261,8 @@ export function createGuard(pi, { core }) {
     try {
       result = core.ensureViewerPointer(
         sessionFile,
-        { token: ownerToken ?? undefined, cwd: process.cwd(), pid: process.pid },
-        { attempts: 3 },
+        { token: ownerToken ?? undefined, cwd: process.cwd(), pid: process.pid, instance: INSTANCE },
+        { attempts: 3, selfInstance: INSTANCE },
       );
     } catch (error) {
       dbg("viewer_error", String(error));
@@ -273,7 +290,7 @@ export function createGuard(pi, { core }) {
   const dropClaim = () => {
     if (!sessionFile || !token) return;
     try {
-      core.clearClaim(sessionFile, { token });
+      core.clearClaim(sessionFile, { token, instance: INSTANCE });
     } catch (error) {
       dbg("claim_clear_error", String(error));
     }
@@ -361,7 +378,7 @@ export function createGuard(pi, { core }) {
     if (now - lastClaimPrune >= 5 * 60_000) {
       lastClaimPrune = now;
       try {
-        const pruned = core.pruneStaleClaims({ selfPid: process.pid });
+        const pruned = core.pruneStaleClaims({ selfPid: process.pid, selfInstance: INSTANCE });
         if (pruned.removed) dbg("claim_prune", `removed=${pruned.removed}`);
       } catch (error) {
         dbg("claim_prune_error", String(error));
@@ -372,6 +389,7 @@ export function createGuard(pi, { core }) {
       scanProc: wantProc,
       legacyShadow: true,
       selfPid: process.pid,
+      selfInstance: INSTANCE,
     });
     if (wantProc) lastProcScan = now;
     lastScanAt = now;
@@ -496,7 +514,7 @@ export function createGuard(pi, { core }) {
     if (!fs.existsSync(target)) return;
     let detection;
     try {
-      detection = core.detectConflicts(target, { scanProc: true, legacyShadow: true, selfPid: process.pid });
+      detection = core.detectConflicts(target, { scanProc: true, legacyShadow: true, selfPid: process.pid, selfInstance: INSTANCE });
     } catch (error) {
       dbg("before_switch_error", String(error));
       return;
@@ -507,8 +525,9 @@ export function createGuard(pi, { core }) {
       // （fail-open 方向：误拦会把「看一眼」变成「写保护」）。
       // 顺手清掉目标会话的失效 claim（进程已退出但文件还在），别让下次误判。
       try {
-        const stale = core.readClaim(target);
-        if (stale && !core.claimAlive(stale)) fs.rmSync(core.claimPath(target), { force: true });
+        const stale = core.readClaim(target, { instance: INSTANCE, selfInstance: INSTANCE });
+        if (stale && !core.claimAlive(stale, { selfInstance: INSTANCE }))
+          fs.rmSync(core.claimPath(target, { instance: stale.instance ?? INSTANCE }), { force: true });
       } catch {
         /* 清理不是关键路径 */
       }
@@ -563,6 +582,7 @@ export function createGuard(pi, { core }) {
     state: () => ({
       amOwner,
       amViewer,
+      instance: INSTANCE,
       lastRoleFollow,
       // viewer = 进程开着会话、但既不是主人也没在写（0.6.0 的默认状态）
       viewer: !amOwner && !inTurn && !writingAsFollower,
