@@ -28,7 +28,8 @@
 
 - **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` /
   `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`。默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。
-  字段表、3 个写方清单、时间戳口径见 [`contract.md`](contract.md)（`contractVersion: 2`）。
+  字段表、3 个写方清单、时间戳口径见 [`contract.md`](contract.md)（`contractVersion: 2`，导出常量
+  `MAILBOX_API_VERSION`；旧名 `CONTRACT_VERSION` 是同值 alias）。
 - **读方只记一个入口**：`pi-mailbox/addressing`（2026-12-12）—— `mailboxRoot()` / `presenceDir()` /
   `readPresence()` / `listPresence()` 都在这里；`pi-mailbox/contract` 是**写方**面（根解析 + 原子写 + 投递件 + 名册写），
   读方不必为「谁在线」去拿一份含写函数的契约。两个出口都是纯 `.mjs`（`node_modules` 里纯 Node 可直接 import）。

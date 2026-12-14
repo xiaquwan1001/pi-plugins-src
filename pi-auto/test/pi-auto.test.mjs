@@ -816,6 +816,41 @@ test("没装交接插件（没有 provider）⇒ 显式交棒当轮失败并说�
 	}
 });
 
+test("provider 版本不认识 ⇒ 报 version-mismatch（不是「没加载」）", async () => {
+	// 阴性控制：把 provider 的 version 改成 2，必须走 version-mismatch 分支；退回 no-provider 或静默降级都要红。
+	const h = createHost({ provider: {} });
+	try {
+		await h.boot();
+		globalThis[Symbol.for("pi.handoff.provider")].version = 2;
+		const r = await h.callTool("auto_switch", { action: "handoff", done: "做完 A" });
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /version-mismatch:2:1/);
+		assert.doesNotMatch(r.content[0].text, /没有加载/, "装了但版本不认，不许说成没装");
+		assert.match(r.content[0].text, /升级两侧其一/);
+		assert.match(h.audit(), /"kind":"renew-refused","reason":"version-mismatch:2:1"/);
+		assert.equal(h.providerCalls.submit.length, 0, "版本不认就不提交");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("到线 + 版本失配 ⇒ handoff-skip 带 version-mismatch，文案指向升级", async () => {
+	const h = createHost({ provider: {} });
+	try {
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		await h.boot();
+		globalThis[Symbol.for("pi.handoff.provider")].version = 2;
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().some((m) => /version-mismatch:2:1/.test(m.text))), "文案要带版本失配");
+		assert.ok(!h.woken().some((m) => /没有加载/.test(m.text)), "别说成没装");
+		assert.match(h.audit(), /"kind":"handoff-skip","reason":"version-mismatch:2:1"/);
+		assert.equal(h.providerCalls.submit.length, 0);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("交棒降级：缺 done 直接拒；provider 收下时清场撤计时器并落 renew-requested", async () => {
 	const h = createHost({ provider: {} });
 	try {

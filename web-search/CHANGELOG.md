@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 — 2026-12-14
+
+- **`./tools` 从 `package.json` 的 `exports` 摘掉**（`tools.ts` 保留：扩展与 MCP 都在包内相对 import）：
+  全仓 + 三个外部仓零 import 命中。不兼容变更，抬 minor；工具/命令行为无变化。
+
 ## 0.3.7 — 2026-12-13
 
 - 依赖 `pi-plugin-kit` 0.6.1（纯 repin，代码与行为无变化）。

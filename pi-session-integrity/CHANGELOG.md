@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 0.7.0 — 2026-12-14
+
+**版本常量统一口径（加法，旧名保留 alias）**
+
+- 新增导出 `SESSION_INTEGRITY_API_VERSION = 3`（`core.mjs`）——跨包契约面版本统一为 `<面>_API_VERSION`。
+  旧名 `CORE_API_VERSION` 保留为同值 alias（兼容窗一个 minor）：C4 门与 `test/reload-cache.test.mjs`
+  按它的**字面量**读/改写 `core.mjs`，形状不能变。`test/core.test.mjs` 兜底两者相等。
+- `pi-mailbox/bin/core-exports.snapshot.txt` 随新增导出名重生（C21）。
+- 无行为变化（导出名只增不减）。
+
 ## 0.6.1 — 2026-12-13
 
 - 依赖 `pi-plugin-kit` 0.6.1（纯 repin：`pidAlive` / `procStart` / `agentDir` 三处口径不变，代码无行为变化）。

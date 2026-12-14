@@ -26,6 +26,13 @@
  * `CORE_API_VERSION` 的声明留在本文件而不是 src/：它是这个面的锚点，外部工具
  * （`pi-mailbox/bin/contract-check.mjs` 的 C4、`test/reload-cache.test.mjs`）按本文件文本读它。
  */
+export const SESSION_INTEGRITY_API_VERSION = 3;
+
+/**
+ * 旧名 alias（兼容窗：一个 minor）。`contract-check.mjs` 的 C4 门与 `test/reload-cache.test.mjs`
+ * 都按这个**字面量**读/改写本文件，所以它必须保持 `export const CORE_API_VERSION = <数字>;` 的形状；
+ * 值必须与 `SESSION_INTEGRITY_API_VERSION` 相同（`test/core.test.mjs` 兜底）。
+ */
 export const CORE_API_VERSION = 3;
 
 export {

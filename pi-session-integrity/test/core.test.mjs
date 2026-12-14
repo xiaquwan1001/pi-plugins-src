@@ -9,6 +9,7 @@ import { sessionKey as sessionKeyOf } from "../core.mjs";
 import zlib from "node:zlib";
 import {
   CORE_API_VERSION,
+  SESSION_INTEGRITY_API_VERSION,
   auditSessions,
   claimAlive,
   claimPath,
@@ -85,6 +86,8 @@ process.stdin.on("close", () => process.exit(0));
 
 test("核心契约：版本号、不再有影子同步导出", () => {
   assert.equal(CORE_API_VERSION, 3);
+  assert.equal(SESSION_INTEGRITY_API_VERSION, 3, "规范名（统一口径 <面>_API_VERSION）");
+  assert.equal(SESSION_INTEGRITY_API_VERSION, CORE_API_VERSION, "旧名 alias 必须与新名同值");
   const mod = fs.readFileSync(new URL("../core.mjs", import.meta.url), "utf8");
   assert.ok(!/export function sync\s*\(/.test(mod), "不应再有 sync()：本版本不给每个会话留副本");
   assert.ok(!/export function restore\s*\(/.test(mod), "不应再有 restore()：没有副本可恢复");

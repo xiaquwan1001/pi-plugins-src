@@ -14,14 +14,27 @@ import { audit } from "../../kit/paths.ts";
 /** 与 `pi-agent-handoff` 的 `HANDOFF_PROVIDER_KEY` 同键（`Symbol.for` 保证跨模块实例相同）。 */
 export const HANDOFF_PROVIDER_KEY = Symbol.for("pi.handoff.provider");
 
+/**
+ * 本包认得（并只认）的 provider 契约版本。
+ * **镜像常量**：`pi-auto` 刻意不 import `pi-agent-handoff`（没装它的时候收工/提醒也得能跑），
+ * 所以两边的值靠失配诊断兜底 —— 对不上时报 `version-mismatch:<got>:<want>`，不再静默降级成「没装」。
+ * 注册侧的真源是 `pi-agent-handoff/src/provider.ts` 的 `HANDOFF_API_VERSION`。
+ */
+export const HANDOFF_PROVIDER_API_VERSION = 1;
+
 const NO_PROVIDER = "pi-agent-handoff 没有加载（当前会话里没有交接服务）";
+
+/** provider 查找结果：没装与「装了但版本不认」分开报（版本失配以前被说成没装，诊断方向是错的）。 */
+export type HandoffProviderLookup =
+	| { ok: true; provider: HandoffProviderLike }
+	| { ok: false; reason: string; message: string };
 
 /** provider 的 capability：结构性不可用（`child-process` / `not-tui` / 没装）与时间窗分开报。 */
 export interface HandoffCapabilityLike {
 	available: boolean;
 	mode?: string;
 	provider?: string;
-	/** 不可用原因：`not-tui` / `child-process` / `debounce` / `same-session` / `no-provider`。 */
+	/** 不可用原因：`not-tui` / `child-process` / `debounce` / `same-session` / `no-provider` / `version-mismatch:<got>:<want>`。 */
 	reason?: string;
 	message?: string;
 	retryAt?: number;
@@ -50,15 +63,34 @@ export interface HandoffProviderLike {
 	): HandoffSubmitLike | Promise<HandoffSubmitLike>;
 }
 
-export function handoffProvider(): HandoffProviderLike | undefined {
+/**
+ * 解析交接 provider：`{ok:true, provider}` 或 `{ok:false, reason, message}`。
+ * `reason` 只有两种前缀：`no-provider`（没装/已注销）与 `version-mismatch:<got>:<want>`（装了但版本不认）。
+ */
+export function resolveHandoffProvider(): HandoffProviderLookup {
 	const found = (globalThis as Record<symbol, unknown>)[HANDOFF_PROVIDER_KEY] as HandoffProviderLike | undefined;
-	return found && found.version === 1 ? found : undefined;
+	if (!found) return { ok: false, reason: "no-provider", message: NO_PROVIDER };
+	if (found.version !== HANDOFF_PROVIDER_API_VERSION) {
+		return {
+			ok: false,
+			reason: `version-mismatch:${String(found.version)}:${HANDOFF_PROVIDER_API_VERSION}`,
+			message: `交接服务版本不认识（pi.handoff.provider v${String(found.version)}，pi-auto 只认 v${HANDOFF_PROVIDER_API_VERSION}）：升级 pi-agent-handoff 或 pi-auto 其一`,
+		};
+	}
+	return { ok: true, provider: found };
+}
+
+/** 兼容封装：只返回 provider（没装/版本不认都是 `undefined`）；需要区分原因用 `resolveHandoffProvider()`。 */
+export function handoffProvider(): HandoffProviderLike | undefined {
+	const found = resolveHandoffProvider();
+	return found.ok ? found.provider : undefined;
 }
 
 /** 能力查询：没有 provider 时如实报「没有交接实现」，不猜、不退回命令表探测。 */
 export async function handoffCapability(ctx: ExtensionContext): Promise<HandoffCapabilityLike> {
-	const provider = handoffProvider();
-	if (!provider) return { available: false, mode: ctx.mode, reason: "no-provider", message: NO_PROVIDER };
+	const found = resolveHandoffProvider();
+	if (!found.ok) return { available: false, mode: ctx.mode, reason: found.reason, message: found.message };
+	const provider = found.provider;
 	try {
 		return await provider.capability(ctx);
 	} catch (error) {
@@ -72,11 +104,12 @@ export async function handoffSubmit(
 	ctx: ExtensionContext,
 	input: { kind: "renew" | "auto"; done?: string; todo?: string; human?: string; percent?: number; threshold?: number },
 ): Promise<HandoffSubmitLike> {
-	const provider = handoffProvider();
-	if (!provider) {
+	const found = resolveHandoffProvider();
+	if (!found.ok) {
 		// 能力已经不可用还来提交：同一个失败只在调用方记一次（`handoff-skip` / 显式失败文案），这里不重复落账。
-		return { ok: false, reason: "no-provider", message: NO_PROVIDER };
+		return { ok: false, reason: found.reason, message: found.message };
 	}
+	const provider = found.provider;
 	try {
 		const result = await provider.submit(ctx, input);
 		if (result.ok) audit({ kind: "handoff-submitted", cwd: ctx.cwd, kindWanted: input.kind, briefBytes: result.briefBytes ?? null });

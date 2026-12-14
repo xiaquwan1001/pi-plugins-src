@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-status",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Read-only /hub command for the Pi coding agent: resolve this machine's pi-hub listen address (env > listen.json > default) and print a one-shot GET /v1/health summary. No state, no writes, no hooks.",
   "keywords": [
     "pi-package",
@@ -27,7 +27,6 @@
   },
   "exports": {
     ".": "./extensions/pi-hub-status.ts",
-    "./status": "./src/status.ts",
     "./package.json": "./package.json"
   },
   "pi": {

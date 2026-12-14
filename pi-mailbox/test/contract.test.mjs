@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import {
 	CONTRACT_VERSION,
+	MAILBOX_API_VERSION,
 	inboxRoot,
 	isExpired,
 	logsDir,
@@ -92,7 +93,8 @@ test("信箱根：PI_MAILBOX_DIR > 旧名 > 默认（读方与写方同一口径
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~" }), os.homedir());
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox" }), path.join(os.homedir(), "mbox"));
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~someone/mbox" }), "~someone/mbox", "~user 形式不支持，原样返回");
-	assert.equal(CONTRACT_VERSION, 2);
+	assert.equal(MAILBOX_API_VERSION, 2, "规范名（统一口径 <面>_API_VERSION）");
+	assert.equal(CONTRACT_VERSION, MAILBOX_API_VERSION, "旧名 alias 必须与新名同值");
 });
 
 // 路径口径是函数、调用点现取（2026-12-07 审计 §2.4）：`const MAILBOX = mailboxRoot()` 那种模块级常量

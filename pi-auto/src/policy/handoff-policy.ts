@@ -68,8 +68,14 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
  */
 export function handoffUnavailableText(capability: { mode?: string; reason?: string; message?: string }): string {
 	const reason = capability.reason ?? "unknown";
+	// 版本失配 ≠ 没装：把「装了但不是这个版本」说清楚，否则人会去查 `settings.packages` 里有没有装（错方向）。
+	const mismatch = /^version-mismatch:([^:]+):([^:]+)/.exec(reason);
+	// 只在版本失配时加一句定向提示（否则预算用例与「一个下一步」口径都不答应）：正文长度受
+	// `test/inject-budget.test.mjs` 的 `auto.handoff-unavailable ≤ 135` 约束。
+	const hint = mismatch ? `provider v${mismatch[1]}≠本包认的 v${mismatch[2]}，升级两侧其一、别当成没装；` : "";
 	return (
-		`${notifyTag("auto", "handoff-unavailable")} 交接不可用（reason=${reason}，mode=${capability.mode ?? "unknown"}），交棒发不出去：再试一次 session_handoff；不行就写 brief 存项目 + auto_switch({action:"off"})。`
+		`${notifyTag("auto", "handoff-unavailable")} 交接不可用（reason=${reason}，mode=${capability.mode ?? "unknown"}），交棒发不出去：${hint}` +
+		`再试一次 session_handoff；不行就写 brief 存项目 + auto_switch({action:"off"})。`
 	);
 }
 

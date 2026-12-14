@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-14
+
+- **`./queue` 从 `package.json` 的 `exports` 摘掉**（`src/queue.ts` 保留给包内 import）：全仓 + 三个外部仓
+  零 import 命中。不兼容变更，抬 minor；扩展/命令行为无变化。
+
 ## 0.1.7 — 2026-12-13
 
 - 依赖 `pi-plugin-kit` 0.6.1（纯 repin，代码与行为无变化）。

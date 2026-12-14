@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import extension from "../extensions/pi-session-spawn.ts";
-import { SPAWN_PROVIDER_KEY, lookupSpawnProvider } from "../src/spawn-api.mjs";
+import { SPAWN_API_VERSION, SPAWN_PROVIDER_KEY, SPAWN_PROVIDER_VERSION, lookupSpawnProvider, resolveSpawnProvider } from "../src/spawn-api.mjs";
 import { makeIsolation } from "./helpers.mjs";
 
 const ENV_KEYS = [
@@ -49,6 +49,27 @@ function createHost() {
 	};
 	return { api, tools, commands, events, notes };
 }
+
+test("provider 查不到 vs 版本不认：reason 分开报（阴性控制：version=2 必须是 version-mismatch）", () => {
+	const target = {};
+	const missing = resolveSpawnProvider(target);
+	assert.equal(missing.ok, false);
+	assert.equal(missing.reason, "no-provider");
+	assert.equal(lookupSpawnProvider(target), undefined);
+
+	target[SPAWN_PROVIDER_KEY] = { version: 2 };
+	const mismatched = resolveSpawnProvider(target);
+	assert.equal(mismatched.ok, false, "版本 2 不能被当成可用的 provider");
+	assert.equal(mismatched.reason, `version-mismatch:2:${SPAWN_API_VERSION}`, "别退化成 no-provider");
+	assert.match(mismatched.message, /provider v2/);
+	assert.match(mismatched.message, new RegExp(`v${SPAWN_API_VERSION}`));
+	assert.equal(lookupSpawnProvider(target), undefined, "兼容封装仍返回 undefined");
+
+	target[SPAWN_PROVIDER_KEY] = { version: SPAWN_API_VERSION };
+	assert.equal(resolveSpawnProvider(target).ok, true);
+	assert.equal(lookupSpawnProvider(target)?.version, SPAWN_API_VERSION);
+	assert.equal(SPAWN_PROVIDER_VERSION, SPAWN_API_VERSION, "旧名 alias 必须与新名同值");
+});
 
 test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spawn", async () => {
 	const iso = makeIsolation();

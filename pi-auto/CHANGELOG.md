@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 4.0.0 — 2026-12-14
+
+**发布面收窄 + provider 版本失配可诊断（不兼容：`pi-auto/contract` 出口移除）**
+
+- **`./contract` 从 `package.json` 的 `exports` 摘掉**（`src/contract.ts` 保留给包内 import）：它是 `export *`
+  把 units 内部实现发布成公共面（2026-12-09 审计已点名），外部零消费。
+- `pi-auto` 对 `pi.handoff.provider` 的版本判断改成可诊断（`src/units/session/handoff-bridge.ts`）：
+  - 新增 `HANDOFF_PROVIDER_API_VERSION = 1`（消费方镜像常量：本包刻意不依赖 `pi-agent-handoff`，没装它也要能跑）
+    与 `resolveHandoffProvider()`，返回 `{ok:true, provider}` 或 `{ok:false, reason, message}`；
+  - `reason` 区分 `no-provider`（没装/已注销）与 `version-mismatch:<got>:<want>`（装了但版本不认）。
+    旧行为是本文件与调用方都把「版本不认」说成「pi-agent-handoff 没有加载」，诊断方向是错的；
+  - 审计行（`handoff-skip` / `renew-refused` / `handoff-refused`）原样带 reason；`handoffUnavailableText()`
+    对版本失配给「升级两侧其一，别当成没装」的文案。
+- `handoffProvider()` 保留为兼容封装（返回 provider|undefined）。新增两条用例（tool 路径 + 到线路径），
+  阴性控制 = provider `version` 改成 2 必须报 `version-mismatch:2:1` 且文案不出现「没有加载」。
+
 ## 3.4.1 — 2026-12-13
 
 - 依赖 `pi-plugin-kit` 0.6.1（纯 repin，代码与行为无变化）。

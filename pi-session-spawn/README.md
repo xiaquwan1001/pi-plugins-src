@@ -130,7 +130,13 @@ interface SpawnProvider {
 `capability()` **不产生副作用**（不 spawn、不写盘；只允许探 hub），返回
 `{available, transport, envInjection, transports:[{id,available,reason?}], reasons, limits, live:{cwdPeers,hubsessions}}`。
 `envInjection:false` 是 v1 的实话：hub 拉起的子进程不接受调用方 env。
-没装本包时查找失败 = 没有这个能力，调用方退化成自己的路径。
+`version` 的常量是 `SPAWN_API_VERSION`（旧名 `SPAWN_PROVIDER_VERSION` 是同值 alias）。
+查找失败分两种：`no-provider`（没装/已注销）与 `version-mismatch:<got>:<want>`（装了但版本不认）——
+`resolveSpawnProvider()` 返回结构化原因，`lookupSpawnProvider()` 只是兼容封装（都返回 `undefined`）。
+没装本包 = 没有这个能力，调用方退化成自己的路径。
+
+本包的 `exports` 只有 `"."`（0.2.0 起 `./api` 已摘掉：外部零 import 命中）。跨进程消费方走 provider
+符号或 CLI（`pi-session-spawn --json`），不需要 import 本包源码。
 
 ## 输入 / 输出
 

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { auditPath } from "../src/audit-log.ts";
-import { HANDOFF_PROVIDER_KEY, lookupHandoffProvider } from "../src/provider.ts";
+import { HANDOFF_API_VERSION, HANDOFF_PROVIDER_KEY, lookupHandoffProvider } from "../src/provider.ts";
 import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 async function setup(options = {}) {
@@ -37,7 +37,8 @@ const TODO = "做 B：审计 lib/pages 与 lib/http，产出 FINDINGS.tsv ≥10 
 test("入口注册 provider；子进程不注册（子 agent 不许换父会话）", async () => {
 	const only = await setup();
 	try {
-		assert.equal(only.provider?.version, 1);
+		assert.equal(HANDOFF_API_VERSION, 1, "版本常量的规范名（统一口径 <面>_API_VERSION）");
+		assert.equal(only.provider?.version, HANDOFF_API_VERSION, "注册处必须指这个常量，不许再写内联字面量");
 		assert.equal((await only.provider.capability(only.host.ctx)).available, true);
 	} finally {
 		only.agent.cleanup();

@@ -28,7 +28,9 @@ src/
 分层是机检的（`npm test` 的结构用例 + 跨仓 `contract-check` C8）：`kit` 不 import 单元，
 `policy` 只 import `kit`，**单元之间零 import** —— 交叉需求由入口注入 port（投递、等待件计数、清场、
 底栏附加段）。交接能力**不走 port**：由 `units/session/handoff-bridge.ts` 在运行时查进程内的 provider
-（`globalThis[Symbol.for("pi.handoff.provider")]`），没装就是没能力。
+（`globalThis[Symbol.for("pi.handoff.provider")]`），没装就是没能力。provider 的版本必须等于
+`HANDOFF_PROVIDER_API_VERSION`（本包镜像常量，不能 import 对方包）：对不上时报
+`version-mismatch:<got>:<want>`，**不再**降级成「没装」。
 
 ### 条件触发提醒只有两层（不做「服务」层）
 

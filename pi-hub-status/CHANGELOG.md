@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0 — 2026-12-14
+
+- **`./status` 从 `package.json` 的 `exports` 摘掉**（`src/status.ts` 保留给 `/hub` 命令 import）：零消费方
+  （本机按需 `pi -e`，只用命令面）。不兼容变更，抬 minor；命令行为无变化。
+
 ## 0.1.1 — 2026-12-12
 
 - 纯重发（只读 `/hub` 的行为与 `PI_HUB_*` 层叠无变化）：0.1.0 之后改的 README（`env` 三件套成表、
