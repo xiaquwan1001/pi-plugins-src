@@ -53,12 +53,14 @@
   `A:w6 docs-health`——`.pi/agent/AGENTS.md` 10 KB > 10 KB 上限（**存量**，本批未碰该文件）。
 
 ## 5. 留给人工（本批不做）
-1. `xiaquwan1001/pi-plugins-public`（遗留私有仓，12 月已花 21 min）：删除需 `delete_repo` scope，
-   `gh auth refresh -h github.com -s delete_repo` 后 `gh repo delete xiaquwan1001/pi-plugins-public`。
-2. **spending limit**：现在是 $0 硬墙（所以是"拒跑"而不是"扣钱"）。要不要留一点额度给
-   「公开镜像不可用时的兜底全量」是你的决定（Linux $0.006/min，一次全量 17 min ≈ $0.10）。
-3. limbus-auto（123 min/月）与 mpv-repro（35 min/月）同款 `paths-ignore`/`tags-ignore` 未做：
-   两个仓都不在本次范围内，收益合计 < 一次改动的风险预算。
+1. ~~`xiaquwan1001/pi-plugins-public`~~ —— **已删（2026-12-14，用户执行）**，`gh api /repos/xiaquwan1001/pi-plugins-public` 现 404。
+2. **spending limit：已裁定 —— 不留兜底额度（2026-12-14，用户原话「我们不留兜底额度」）**。
+   做法：保持 $0 硬墙不变。因此下面三条是**设计行为**、不是故障：
+   - 私有池到顶后私有仓 job **直接不被启动**（0 step / 0 runner，annotation 就是那句 payments / spending limit）；
+   - 公开镜像不可达时不许让无 CI 的提交落地 ⇒ pre-push 钩子 fail-closed 拦下推送；
+   - 确实要先推就 `PI_SNAPSHOT_SKIP=1 git push origin main`（stderr 会打印醒目提示，公开面停在上一版）。
+   ⚠ 后续会话**不要**再把「临时提一下 spending limit」当成修 CI 的手段 —— 那会直接产生真钱支出（Linux $0.006/min）。
+3. ~~limbus-auto 触发面~~ —— **已做**（提交 `f405fb1`，见 §9）；mpv-repro 只看 `workflow_dispatch`，无需改。
 
 ## 6. 下次怎么做（操作面）
 - 正常干活：`git push origin main` 即可 —— hook 自动同步快照，公开仓跑全量；私有仓只跑内部计划门。
