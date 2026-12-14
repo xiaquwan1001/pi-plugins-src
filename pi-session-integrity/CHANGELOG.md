@@ -1,5 +1,29 @@
 # CHANGELOG
 
+## 0.8.0 — 2026-12-14
+
+**写者身份从 `pid` 升到 `(pid, 实例令牌)`：同进程多会话不再是盲区**
+
+- `claimPath` 加实例后缀：`claims/<key>-<pid>-<instance>.json`（不传实例时仍是旧名 `…-<pid>.json`）。
+  0.7.x 下同一 pid 的两个写者对**同一份**会话文件会撞同名并互相覆盖；实测（`probes/collide.mjs`）
+  `detectConflicts` 返回 `risk=false` —— 这就是这次改动的阴性对照。
+- claim 与主人指针都加 `instance` 字段；`ownerAlive` / `ensureViewerPointer` / `detectConflicts` /
+  `claimAlive` / `pruneStaleClaims` 的自我识别改成 `(pid, instance)`：同 pid 的**另一个实例**按心跳判活，
+  能被看见、能挡住接管；同实例仍是「自己」（`/resume` 同文件不降 viewer）。
+- 实例值来源（`createGuard` 一次生成、整个守卫生命周期不变）：`PI_SESSION_INTEGRITY_INSTANCE`
+  （旧名 `PI_SESSION_GUARD_INSTANCE`）→ `PI_SESSION_INSTANCE` → 随机 `p<pid>-<8hex>`。
+  **一宿主 N 会话的宿主必须给每个会话不同的值（或干脆不设，让守卫自己生成）**：设成进程级常量
+  会让同进程两个会话又退化成一个身份。
+- 兼容窗（fail-open 方向）：调用方没给实例（CLI/状态命令）或落盘记录没有 `instance`（0.7.x 写的）⇒
+  退回只看 `pid` 的旧语义 ⇒ 升级瞬间不会把自己的旧指针误判成别人。`readClaim`/`clearClaim` 在没给实例时
+  退回「本 pid 心跳最新的那份」，状态面板不会出现「未登记」。
+- **`CORE_API_VERSION` 保持 3**：`instance` 是增量字段，旧读者只校验 `pid`/`startTime`/`updatedAt`，语义不变；
+  升版会让 hub 的 `REQUIRED_CORE_API=3` 判不可用而 fail-open 到 spawn，比现在更糟。
+- 已知边界（写进 README）：`/proc` 写 fd 扫描按 pid 跳过自己，同 pid 异实例只能靠 claim 发现；
+  本包仍不证明「一宿主多会话安全」—— 它现在只是**能**看见同 pid 的第二个写者。
+- 测试：新增 `test/instance.test.mjs`（8 例；同 pid 双写者同文件的用例在 0.7.1 代码上 4/8 红）。
+  套件 70/70、`npm run check`、`npm run typecheck`、`pi-mailbox` contract-check 31/31 全绿。
+
 ## 0.7.1 — 2026-12-14
 
 **写死一条边界：进程内子会话不在写保护面上（无行为变化）**

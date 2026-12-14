@@ -92,7 +92,37 @@ export function sessionKey(file) {
 export function claimPath(file, opts = {}) {
   const pid = opts.pid ?? process.pid;
   // 一进程一个文件：**不能按会话归一个文件** —— 后来的进程会把前一个的登记覆盖掉，冲突就看不见了。
-  return path.join(claimsDir(opts), `${sessionKey(file)}-${pid}.json`);
+  // 同 pid 多实例（同一 node 进程托管多个会话）再加一段后缀：两个实例各写各的文件，谁也覆盖不了谁。
+  const instance = claimInstance(opts);
+  return path.join(claimsDir(opts), `${sessionKey(file)}-${pid}${instance ? `-${instance}` : ""}.json`);
+}
+
+/**
+ * 实例标识的规范化：只留 `[A-Za-z0-9_.-]`（它会进文件名）、最长 32 字符；空串 = 老口径（只有 pid）。
+ * `opts.instance` 优先，其次 `opts.selfInstance`（同一批 API 里两个名字混用时的兜底）。
+ */
+export function claimInstance(opts = {}) {
+  const raw = opts.instance ?? opts.selfInstance;
+  if (raw === undefined || raw === null) return "";
+  return String(raw)
+    .replace(/[^A-Za-z0-9_.-]/g, "")
+    .slice(0, 32);
+}
+
+/**
+ * 「这条登记/指针是不是我自己写的」：`(pid, instance)` 两维都要对。
+ *
+ * 兼容两个旧口径（fail-open 方向，与 README 的边界写法一致）：
+ * - 调用方没给实例（`mine` 为空，如 CLI/状态命令）⇒ 退回「只看 pid」的旧语义；
+ * - 落盘记录没有 `instance`（0.7.x 及更早写的指针/claim）⇒ 也退回只看 pid。
+ * ⇒ 升级瞬间不会把自己的旧指针误判成「别的实例」，新语义只在双方都带实例时生效。
+ */
+export function sameInstance(record, opts = {}) {
+  const mine = claimInstance(opts);
+  if (!mine) return true;
+  const theirs = record?.instance;
+  if (theirs === undefined || theirs === null || theirs === "") return true;
+  return String(theirs) === mine;
 }
 
 export function conflictDir(file, opts = {}) {
