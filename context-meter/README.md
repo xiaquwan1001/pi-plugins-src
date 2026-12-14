@@ -10,7 +10,7 @@
 
 模型会凭感觉报告「我上下文快满了 / 只剩 1%」——实测样本里出现过**自称超支、实际只用了一成**（也有自称 1%、实际两三成的例子）。写进 prompt 的阈值会被复述成焦虑性结论，进而让 agent 无谓缩减工作范围。所以这里的口径是：
 
-- **prompt 里不写数字**：工具自带的那点提示面（`description` / `promptSnippet` / 一条 guideline）只说「要数字就调 `context_usage`」，不含任何阈值百分比；也不要求你在 `AGENTS.md` 里登记；要数字就调 `context_usage`（或 `/context`）；
+- **prompt 里不写数字、也不写训话**：工具自带的那点提示面（`description` / `promptSnippet` / 一条 guideline）只说「要看余量就调 `context_usage`」，不含任何阈值百分比，也不含「别自估 / 不许凭感觉」这类反向禁令（正向、一句话）；也不要求你在 `AGENTS.md` 里登记；要数字就调 `context_usage`（或 `/context`）；
 - 数字只从 `ctx.getContextUsage()` 现取（与 footer 同一个来源：最近一次 assistant usage + 尾部消息估算）；
 - **只测不催**：本包不往上下文注入任何消息，也不定义「该收工了」的时间点。
 

@@ -87,13 +87,13 @@ export function crossed(percent: number | null, thresholds: readonly number[] = 
  */
 export function verdict(s: Snapshot, thresholds: readonly number[] = THRESHOLDS): string {
   if (!s.known) {
-    return "读数未知（刚压缩完、或还没拿到本轮 assistant 响应）——等下一轮再查，不要据此猜余量。";
+    return "读数未知（刚压缩完、或还没拿到本轮 assistant 响应）：下一轮再查一次。";
   }
   const hit = crossed(s.percent, thresholds);
   if (hit === null) return `未到 ${thresholds[0]}%：余量充足，按原计划做整块工作即可。`;
   const above = thresholds.length - 1 - thresholds.indexOf(hit);
   if (above === 0) return `已过 ${hit}%：立即收口或交接。`;
-  if (above === 1) return `已过 ${hit}%：优先收口当前这条线，别再开新支线。`;
+  if (above === 1) return `已过 ${hit}%：优先收口当前这条线。`;
   return `已过 ${hit}%：可以继续做，但开始准备交接（把手上的活做到可交接）。`;
 }
 
@@ -102,7 +102,7 @@ export function report(s: Snapshot, thresholds: readonly number[] = THRESHOLDS):
   if (!s.known) {
     return [
       `上下文占用：未知（模型 ${s.model}，窗口 ${fmt(s.contextWindow)} tokens）`,
-      "原因：刚压缩完或还没有本轮 assistant 响应回报 usage。下一轮再查；**不要**自行估算替代。",
+      "原因：刚压缩完或还没有本轮 assistant 响应回报 usage；下一轮再查一次即可。",
     ].join("\n");
   }
   const marks = thresholds.map((t) => `${t}%${(s.percent as number) >= t ? " 已到" : " 未到"}`).join(" / ");
@@ -111,7 +111,7 @@ export function report(s: Snapshot, thresholds: readonly number[] = THRESHOLDS):
     `剩余 ${fmt(s.remainingTokens as number)} tokens（${s.remainingPercent}% 可用）；模型 ${s.model}`,
     `阈值：${marks}`,
     `判读：${verdict(s, thresholds)}`,
-    "口径：pi 内置 getContextUsage（最近一次 assistant usage + 尾部估算），与 footer 同一个数。任何「我只剩 x%」的自估都不作数。",
+    "口径：pi 内置 getContextUsage（最近一次 assistant usage + 尾部估算），与 footer 同源。",
   ].join("\n");
 }
 
@@ -150,11 +150,10 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     name: "context_usage",
     label: "上下文占用",
     description:
-      "当前会话的真实上下文占用：已用 tokens / 窗口 / 百分比 / 剩余。" +
-      "任何关于「上下文快满了 / 只剩 x%」的判断都必须先调这个，不要靠估算或凭感觉。",
-    promptSnippet: "查真实上下文占用（tokens/百分比/剩余）",
+      "当前会话的上下文占用实测：已用 tokens / 窗口 / 百分比 / 剩余。",
+    promptSnippet: "查上下文占用（tokens/百分比/剩余）",
     promptGuidelines: [
-      "需要判断上下文余量（是否该交接、还能不能继续）时调 `context_usage` 取实测数字；不要自行估算百分比。",
+      "要看余量（是否该交接、还能不能继续）时调 `context_usage` 取实测读数。",
     ],
     // 无参数：给一个合法的空 JSON-Schema（TypeBox schema 就是普通对象，不引依赖）
     parameters: EMPTY_PARAMS,

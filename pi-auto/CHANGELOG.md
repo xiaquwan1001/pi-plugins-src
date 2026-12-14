@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 4.1.3 — 2026-12-14
+
+**注入文案去训话：只留正向事实 + 一个下一步（无行为变化）**
+
+- 交接提醒（`src/policy/handoff-policy.ts:handoffNudgeText`）去掉「别再开新活」与「（读数以 context_usage 为准，
+  自估不作数。）」，正文变成「`【pi:auto:handoff】 交接线：上下文 40.0% ≥ 35%。` + `现在写 brief 并调 session_handoff(...)`；
+  只剩人工门才 auto_switch off」。
+- 收工读数（`src/units/session/switch.ts`）把「若只是「怕上下文超」而收尾，到线才需要交接」换成纯事实：
+  「上下文实测 10.0% 已用（交接线 35%）：还有非人工待办就继续做；要留给下个会话就 off 带 next。」
+  （原意是劝「别提前收尾」，但反向措辞本身就在提醒「上下文可能不够」，是 2026-12-12 早收工事故的半个成因。）
+- 用例：`test/wait-discipline.test.mjs` 两条按新文案改（含一条负向控制 `assert.doesNotMatch(/不作数|别怕|不要靠|别再开/)`）。
+
 ## 4.0.0 — 2026-12-14
 
 **发布面收窄 + provider 版本失配可诊断（不兼容：`pi-auto/contract` 出口移除）**

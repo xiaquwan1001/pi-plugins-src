@@ -56,10 +56,7 @@ export function handoffNudgeText(percent: number, threshold: number, stage: numb
 		stage >= 2
 			? `${notifyTag("auto", "handoff-escalate")} 交接线·升级：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%（上次已提醒过，仍未交接）。`
 			: `${notifyTag("auto", "handoff")} 交接线：上下文 ${percent.toFixed(1)}% ≥ ${threshold}%。`;
-	return (
-		`${head}别再开新活：写 brief 后调 \`session_handoff({brief, goal})\`；只剩人工门才 \`auto_switch({action:"off"})\`。` +
-		"（读数以 context_usage 为准，自估不作数。）"
-	);
+	return `${head}现在写 brief 并调 \`session_handoff({brief, goal})\`；只剩人工门才 \`auto_switch({action:"off"})\`。`;
 }
 
 /**
