@@ -95,3 +95,23 @@
 2. `~/limbus-auto` 的 `tools/gate.py --arch-only` = 25 项里 3 FAIL，全是**文档生成块漂移**
    （A3 `docs/env-flags.md` 差 `LIMBUS_STATS_ARCHIVE_DIR`、A6 附录 A、A8 规模清单 86362 vs 86364 行），
    与本次只改 `.github/` 的触发面无因果（gate 不读 `.github/`）；修法是跑那三个 `gen-*.py`，属另一个仓的批次。
+
+## 11. 2026-12-14 追加：让「额度回退」变红 + 可判的预算口
+
+`.pi/plans/gh-actions-minute-cuts-20261213/gate.sh` 从 10 条腿加到 **15 条**（`--fast` 13 条）：
+
+| 腿 | 判什么 |
+|---|---|
+| `A8 私有 push 只跑 1 个计费 job` | 私有 ci.yml：有 `workflow_dispatch` 入口；`changed` 与 `packages` 的 `if` **都**带 `event_name == 'workflow_dispatch'`；`packages.if` 保留 `needs.changed.outputs.any` |
+| `A8b export 4b 段` | 导出脚本里那段「拆两道 if + 收口断言」还在（静态：三个关键串） |
+| `A9 阴性控制` | 把 `changed` 的 dispatch 条件摘掉 ⇒ A8 **必红**（实测 `GOOD：摘掉后 A8 会红`） |
+| `S2 真导出（非 --fast）` | 真跑一次 `export-public-snapshot.sh`，断言公开快照的 ci.yml **没有任何** dispatch 条件、`changed` 无 if、`packages` 仍判 any |
+
+为什么它必要：把 `packages.if` 改回 push 触发**不会让任何其它门变红**，只会让额度再烧光一次
+（12 月 2805 min 就是这个形状），所以只能专门写一条腿盯它。
+
+预算口：`bash .pi/bin/ci-minutes.sh --check 80` —— 私有额度占用 ≥ 80% 就 exit 1（可挂 cron/timer）。
+双向实测：`--check 30` ⇒ rc=1（`CHECK FAIL：私有 2983.2 min ≥ 900`）；`--check 120` ⇒ rc=0（`CHECK OK`）。
+
+**下一步预测**：下次额度重置后，本仓每次 push ≈ **1 min**（contract 一个 job）、13 次/天 ⇒ 约 390 min/月；
+limbus-auto 挡掉 tag 与台账类变动后再降一点，mpv-repro 只看手点。合计远低于 3000。

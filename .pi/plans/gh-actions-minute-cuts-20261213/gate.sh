@@ -121,6 +121,46 @@ sec A "公开快照面"
 notgrep "A7 新增文件无本机路径" '/home/[a-z]+|~/.pi/|pi-hub-suite|127\.0\.0\.1' \
   scripts/ci-changed.mjs scripts/ci-matrix.json "$CI"
 
+sec A "额度回退面（2026-12-14 追加）"
+# A8 私有形态：push 时真正计费的 job ≤ 1（changed/packages 都只在 dispatch 上跑）⇒ 单次 push ≤ ~1 min。
+# 为什么它必须被机检：改回去不会让任何门变红，只会让额度再烧光一次（12 月实测 2805 min 就是这么来的）。
+GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-budget.out"
+if py "$CI" >"$GATE_LOG" 2>&1 <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+on = d.get(True, d.get("on"))
+j = d["jobs"]
+assert "workflow_dispatch" in on, "缺 workflow_dispatch 入口 ⇒ 私有检出再也跑不了全量"
+for job in ("changed", "packages"):
+    cond = j[job].get("if") or ""
+    assert "workflow_dispatch" in cond, f"{job} 在 push 上会跑（if={cond!r}）⇒ 白花额度"
+pk = j["packages"].get("if") or ""
+assert "needs.changed.outputs.any" in pk, f"packages.if 丢了 any 判据：{pk!r}"
+print("ok")
+PY
+then ok "A8 私有 push 只跑 1 个计费 job" "$(tail -1 "$GATE_LOG")"
+else bad "A8 私有 push 只跑 1 个计费 job" "$(tail -1 "$GATE_LOG")"; fi
+
+# A8b 公开面必须反向：export 的 4b 段把两道 dispatch 条件拆掉，并收口断言公开面不许残留。
+# 只查「有这一段、含两个关键串」——真行为在 S2 里跑（--fast 时诚实 SKIP）。
+EXPORT="scripts/export-public-snapshot.sh"
+chk "A8b export 4b 段（公开面拆 if + 收口断言）" \
+  "grep -q \"event_name == 'workflow_dispatch'\" '$EXPORT' && grep -q 'needs.changed.outputs.any == .true. && github.event_name' '$EXPORT' && grep -q '还残留 dispatch 条件' '$EXPORT'"
+
+# A9 阴性控制：把 changed 的 dispatch 条件摘掉（= 回到『每次 push 都算变更面』）⇒ A8 的断言必须红。
+GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-budget-neg.out"
+if py "$CI" >"$GATE_LOG" 2>&1 <<'PY'
+import sys, yaml, copy
+d = copy.deepcopy(yaml.safe_load(open(sys.argv[1])))
+d["jobs"]["changed"].pop("if", None)
+cond = d["jobs"]["changed"].get("if") or ""
+ok = "workflow_dispatch" in cond
+print("BAD：摘掉 changed 的 dispatch 条件后 A8 仍绿" if ok else "GOOD：摘掉后 A8 会红")
+sys.exit(0 if not ok else 1)
+PY
+then ok "A9 阴性控制：dispatch 条件摘掉 ⇒ A8 红" "$(tail -1 "$GATE_LOG")"
+else bad "A9 阴性控制" "$(tail -1 "$GATE_LOG")"; fi
+
 if [ "$FAST" = 0 ]; then
   sec S "回归"
   GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-aar.out"
@@ -129,6 +169,28 @@ if [ "$FAST" = 0 ]; then
   else
     bad "S1 第 7 轮 ci-infra lane（--fast）" "$(grep -E '^FAIL' "$GATE_LOG" | head -2 | tr '\n' ' ')"
   fi
+
+  # S2 真行为：真跑一次导出（4.5 M、2-4 s），断言公开快照的 ci.yml 里**没有**任何 dispatch 条件。
+  # 只查私有文件看不出 export 会不会漏改，这条是 4b 段的唯一真证据。
+  TMP_SNAP="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-snap"
+  GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-export.out"
+  rm -rf "$TMP_SNAP"
+  if run_boxed 300 bash scripts/export-public-snapshot.sh "$TMP_SNAP"; then
+    if py "$TMP_SNAP/.github/workflows/ci.yml" >>"$GATE_LOG" 2>&1 <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+bad = [(k, (v.get("if") or "")) for k, v in d["jobs"].items() if "workflow_dispatch" in (v.get("if") or "")]
+assert not bad, f"公开 ci.yml 仍带 dispatch 条件：{bad}"
+assert "changed" in d["jobs"] and not (d["jobs"]["changed"].get("if")), "公开面 changed 被 if 掉了"
+assert "needs.changed.outputs.any" in (d["jobs"]["packages"].get("if") or ""), "公开面 packages 没有 any 判据"
+print("ok")
+PY
+    then ok "S2 真导出：公开 ci.yml 无 dispatch 条件" "$(tail -1 "$GATE_LOG")"
+    else bad "S2 真导出：公开 ci.yml 无 dispatch 条件" "$(tail -1 "$GATE_LOG")"; fi
+  else
+    bad "S2 真导出：公开 ci.yml 无 dispatch 条件" "导出失败：$(tail -2 "$GATE_LOG" | tr '\n' ' ')"
+  fi
+  rm -rf "$TMP_SNAP"
 fi
 
 finish "fast=$FAST"
