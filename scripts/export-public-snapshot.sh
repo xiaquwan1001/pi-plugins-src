@@ -78,6 +78,54 @@ if p.exists():
     p.write_text("\n".join(lines))
 PY
 
+echo "== 4c/5 公开仓把私有仓关掉的 push/PR 触发恢复回来（公开侧免费，日常验证面靠它）"
+# 私有仓 2026-12-14 起 `on:` 只剩 workflow_dispatch（额度到顶，自动跑只会出红叉）。公开快照必须仍是
+# push/PR 触发，否则「公开镜像 = 日常验证面」整条路断掉（推上去没有任何 CI 跑）。
+python3 - "$OUT/.github/workflows/ci.yml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+if not p.exists():
+    sys.exit(0)
+src = p.read_text()
+marker = "  workflow_dispatch:  # 【export-4c:私有 on 块】"
+public_on = """  push:
+    branches: ['**']
+    tags-ignore: ['**']
+    paths-ignore:
+      - '.pi/**'
+      - 'docs/**'
+      - 'sessions.md'
+      - 'registry.tsv'
+  pull_request:
+    paths-ignore:
+      - '.pi/**'
+      - 'docs/**'
+      - 'sessions.md'
+      - 'registry.tsv'
+  workflow_dispatch:"""
+if marker in src:
+    # 连同「私有仓省额度」那段注释一起换成公开口径（公开面不该看到私有额度叙事）。
+    out, skipping = [], False
+    for line in src.split("\n"):
+        if line.startswith("  # 【私有仓省额度】"):
+            skipping = True
+            out.append(public_on)
+            continue
+        if skipping:
+            if line.strip() == marker.strip():
+                skipping = False
+            continue
+        out.append(line)
+    src = "\n".join(out)
+elif "  push:" not in src:
+    sys.exit("FAIL: 公开 ci.yml 既没有【export-4c】标记块也没有 on.push —— 判据漂了，先对齐 export 再发")
+# 收口：公开面必须同时有 push 与 pull_request 触发（只恢复一半 = 静默少跑一半）
+for need in ("  push:", "  pull_request:", "  workflow_dispatch:"):
+    if need not in src:
+        sys.exit(f"FAIL: 公开 ci.yml 缺 {need.strip()} 触发")
+p.write_text(src)
+PY
+
 echo "== 5/5 生成公开 README（不沿用本机生成的 README）"
 REG_GENERIC="$(mktemp "${TMPDIR:-/tmp}/snapshot-registry-XXXXXX")"
 trap 'rm -f "$REG_GENERIC"' EXIT

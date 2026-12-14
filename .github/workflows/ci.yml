@@ -29,22 +29,12 @@ name: ci
 #     故意**不**忽略 `**.md`：README/CHANGELOG 是 tarball 内容，改了就得跑发布面扫描。
 
 on:
-  push:
-    branches: ['**']
-    tags-ignore: ['**']
-    paths-ignore:
-      - '.pi/**'
-      - 'docs/**'
-      - 'sessions.md'
-      - 'registry.tsv'
-  pull_request:
-    paths-ignore:
-      - '.pi/**'
-      - 'docs/**'
-      - 'sessions.md'
-      - 'registry.tsv'
-  # 手点一次「私有检出上的全量」：packages matrix 只由这个事件驱动（见文件头 2026-12-14 的说明）。
-  workflow_dispatch:
+  # 【私有仓省额度】push / PR **不再触发**（2026-12-14 用户指令：私有仓的自动 CI 全部关掉）。
+  # 私有池额度到顶后这些 job 根本不被启动，红叉只是噪声，真正的验证面是免费公开镜像。
+  #   - 公开镜像 `xiaquwan1001/pi-plugins-src` 的推送触发出 `scripts/export-public-snapshot.sh` 的 4c 段
+  #     从下面这个标记块**恢复**（那边免费，必须跑全量）；改这里必须同步改 4c 的判据字面量。
+  #   - 私有仓仍可手点（workflow_dispatch）：需要「在私有检出上」跑那三个内部计划门时用。
+  workflow_dispatch:  # 【export-4c:私有 on 块】
 
 concurrency:
   group: ci-${{ github.ref }}
