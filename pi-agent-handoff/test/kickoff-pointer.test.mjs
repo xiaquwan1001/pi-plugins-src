@@ -79,7 +79,8 @@ test("isLocalEndpoint：只有本机端点能用「文件路径」这种指针",
 	for (const url of ["http://127.0.0.1:6768", "http://localhost:6768", "http://[::1]:6768", "http://0.0.0.0:1"]) {
 		assert.equal(isLocalEndpoint(url), true, url);
 	}
-	for (const url of ["http://10.0.0.5:6768", "http://hub.example.test:9000", "not a url"]) {
+	// 用 TEST-NET-2（198.51.100.0/24，RFC 5737 文档地址）而不是私网 IP：判据是「非本机端点」，不该在公开快照里留私网字面量
+	for (const url of ["http://198.51.100.5:6768", "http://hub.example.test:9000", "not a url"]) {
 		assert.equal(isLocalEndpoint(url), false, url);
 	}
 });

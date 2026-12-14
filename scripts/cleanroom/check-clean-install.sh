@@ -25,7 +25,8 @@ LOGDIR="$EVID/logs"
 IMG="${CLEANROOM_IMAGE:-docker.io/library/node:22-bookworm-slim}"
 PI_VERSION="${PI_VERSION:-1.10.0}"
 NAME="${CLEANROOM_CONTAINER:-pi-cleanroom}"
-PROXY="${CLEANROOM_PROXY:-http://127.0.0.1:7890}"
+# 代理从调用者环境继承（CLEANROOM_PROXY 优先）：不写死回环端口字面量（发布面扫描会把 127.0.0.1:<port> 判红）
+PROXY="${CLEANROOM_PROXY:-${https_proxy:-${http_proxy:-}}}"
 PER_PKG_TIMEOUT="${PER_PKG_TIMEOUT:-180}"
 
 # 包名 版本 种类（plugin = pi.extensions；skills = 只有 pi.skills；library = 非插件库）
