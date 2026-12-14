@@ -7,6 +7,10 @@
 平级会话是**另一个 pi 进程**，不是 subagent：它自己跑、自己收工，可被 `pi --resume` / hub attach 找到，
 也不把「need a decision」推回调用方。本包只负责「谁、在哪、什么时候、怎么拉」。
 
+**跨仓派活用它，别用 `subagent` 带外部 `cwd`**：子代理的会话永远归档在**父项目**的会话目录下
+（`sessions/<父项目>/<父会话>/<runId>/run-0/session.jsonl`，带 `parentSession` 链接），`cwd` 只改子进程
+工作目录、不改归档位置 —— 目标项目拿不到可 resume 的 agent（2026-12-13 P40pro → kirin-tool 就是这么丢的）。
+
 ```bash
 pi-session-spawn --cwd ~/some/project --kickoff-file brief.md --goal "一句话目标" --json
 pi-session-spawn --capability --json

@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.1.3 — 2026-12-14
+
+- **派活面口径写进代码与 README**：跨仓/跨项目的活一律走 `spawn_peer_session`，不要退化成
+  `subagent` + 外部 `cwd`。子代理会话永远归档在父项目的 `sessions/<父项目>/<父会话>/<runId>/run-0/session.jsonl`
+  （带 `parentSession` 链接），`cwd` 只改子进程工作目录 —— 目标项目拿不到可 resume 的 agent。
+  新增 `promptGuidelines` 一条 + README 首段一段；无行为变更。
+
 ## 0.1.2 — 2026-12-14
 
 - **修 `409 old_busy` 把「平级 spawn」堵死**：hub 的 `from` 同时是「要被换手的旧会话」，而工具是在
