@@ -55,6 +55,9 @@ jobs:
     # 判据只有一条 fail-open：看不懂的路径（根 package.json/scripts/未知目录）一律 all=true 跑全量，宁可多花钱不漏跑。
     # 选择器本体在 scripts/ci-changed.mjs，自带 --selftest（含阴性控制），由 contract job 每次跑一遍。
     name: 变更面
+    # 私有仓 **push 时不需要它**：矩阵只在 workflow_dispatch 展开（见文件头），选择器的自测在 contract job 里
+    # 每次 push 都会跑，跳过判据不会因此失守。公开快照里这一行会被 `export-public-snapshot.sh` 的 4b 段删掉。
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

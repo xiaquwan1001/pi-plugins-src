@@ -53,18 +53,29 @@ if p.exists():
     p.write_text("\n".join(out))
 PY
 
-echo "== 4b/5 packages matrix 在公开仓恢复成 push 触发（私有仓只在 workflow_dispatch 上跑它）"
+echo "== 4b/5 公开仓把「私有仓省额度」的那几道 if 拆掉（公开侧免费，必须跑全量）"
 python3 - "$OUT/.github/workflows/ci.yml" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 if p.exists():
     src = p.read_text()
+    # ① packages：私有形态 = 改动面 AND dispatch；公开形态 = 只看改动面
     before = "needs.changed.outputs.any == 'true' && github.event_name == 'workflow_dispatch'"
     after = "needs.changed.outputs.any == 'true'"
     if before in src:
-        p.write_text(src.replace(before, after))
+        src = src.replace(before, after)
     elif after not in src:
-        sys.exit("FAIL: 公开 ci.yml 里既没有私有形态的 if 也没有公开形态的 if —— 判据漂了，先对齐 export 再发")
+        sys.exit("FAIL: 公开 ci.yml 里既没有私有形态的 packages.if 也没有公开形态的 if —— 判据漂了，先对齐 export 再发")
+    # ② changed：私有形态 = 只在 dispatch 时算变更面；公开形态 = 无条件（push 的矩阵靠它）
+    bare = "    if: ${{ github.event_name == 'workflow_dispatch' }}\n"
+    if bare in src:
+        src = src.replace(bare, "")
+    lines = src.split("\n")
+    # ③ 收口断言：公开面不许再有任何 dispatch 条件（on: 里的 workflow_dispatch: 是触发器，不是 if）
+    bad = [ln for ln in lines if ln.strip().startswith("if:") and "event_name == 'workflow_dispatch'" in ln]
+    if bad:
+        sys.exit("FAIL: 公开 ci.yml 还残留 dispatch 条件：" + " | ".join(bad))
+    p.write_text("\n".join(lines))
 PY
 
 echo "== 5/5 生成公开 README（不沿用本机生成的 README）"
