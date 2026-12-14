@@ -177,8 +177,8 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
 
 ```
 <agentDir>/session-integrity/
-  owners/<sha256(realpath(session))[:32]>.owner.json         主人指针：**liveness 的唯一真源**
-  claims/<sha256(realpath(session))[:32]>-<pid>.json        claim 心跳（几行 JSON，退出即删）
+  owners/<sha256(realpath(session))[:32]>.owner.json         主人指针：**liveness 的唯一真源**（0.8.0 起带 `instance`）
+  claims/<sha256(realpath(session))[:32]>-<pid>-<inst>.json  claim 心跳（几行 JSON，退出即删；不传实例时仍是 `…-<pid>.json`）
   conflicts/<key>/<iso>-divergence.jsonl.gz                分歧点快照（只在冲突那一刻写一份）
   conflicts/<key>/episode.json                             那一批 writer 是谁、为什么
   repairs/<iso>-<key>-tail-orphan.bin                      修尾摘下来的孤儿字节（原样留证）
@@ -303,17 +303,32 @@ npm run validate  # test + import check + typecheck
 - fork 让位会**把当前会话历史复制成新会话文件**（pi 自己的 fork 语义），这是冲突时唯一的一次性副本，
   不是常驻镜像；不想让位就只用告警，别执行该命令。
 - 不读 pi 内部状态、不调用未公开 API（只 `stat`/读/截断会话文件 + 公开扩展钩子）。
-- **进程内子会话不在保护面上（实测，2026-12-14）**：宿主用 `createAgentSession()` 在**自己进程里**开的子会话
-  （pi-subagents 前台子代理就是这种）**不会**触发本包的 `session_start` ⇒ 它们**不写 claim、不占指针**
-  （盘上反查：三个 `run-0/session.jsonl` 的 claim=0、owner=0；同刻的后台 runner 子会话各自独立进程、都有 claim）。
-  所以本包的判据**不是**「进程内多会话安全」的证明：
-  - 今天的事实：这类子会话既不在保护面上，也谈不上漏检；
-  - 一旦有人让这类子会话装载本扩展，`pid` 粒度的自识别会立刻失效（`ownerAlive()` 同 pid ⇒ 活主、
-    `ensureViewerPointer()` 同 pid ⇒ 沿用 token 且不降 viewer、`detectConflicts()` 自排除 pid），
-    结果是「假跟随 · 真双写」；扩展状态机又是**单槽**（模块级 `sessionFile`/`token`/`ownerToken`，
-    `session_start` 直接覆盖），同进程第二个会话会把前一个的心跳顶掉。
-  - 因此**先在 README 写死这条边界**，装载前必须先做 `pid → pid + 进程内实例令牌` 那个改动（未实现，见下）。
-- **未实现（已排序，别当能力宣传）**：把持针/写者身份从 `pid` 升到 `pid + 进程内实例令牌` —— claim 文件名后缀
-  加实例、指针记录加 `instance`、`ownerAlive`/`ensureViewerPointer`/`detectConflicts` 三处自我判定改比 instance，
-  并把 guard 的单槽状态改成 per-session 映射。没做完之前，本包对「一宿主 N 会话」**不提供保证**。
+- **进程内子会话**：0.7.1 以前它们不触发 `session_start` ⇒ 不写 claim、不占指针（盘上反查 claim=0/owner=0）。
+  0.8.0 起，若宿主让这类子会话装载本扩展，身份已是 `(pid, instance)`：**同 pid 的第二个写者能被看见、能挡住接管**
+  （`test/instance.test.mjs` 的阴性对照在 0.7.1 上 4/8 红）。但仍有三条限制，别当保证卖：
+  - 宿主必须**给每个会话不同的实例值**（`PI_SESSION_INTEGRITY_INSTANCE` 或让守卫自己生成）；设成进程级常量 =
+    两个会话又共用一个身份。
+  - `/proc` 写 fd 扫描按 pid 跳过自己 ⇒ 同 pid 异实例只能靠 claim（跟着本插件走的写者）发现；不带本插件的
+    同进程 writer 仍然看不见。
+  - 扩展状态仍是「一工厂实例一份」，所以一宿主 N 会话必须**每会话一个 `ResourceLoader`**（复用同一个 loader 时
+    扩展示例只实例化一次，两个会话共用一个 `sessionFile`/`token` ⇒ 心跳互相顶掉）。实测边际 ≈3 MB/会话。
 - 单写者锁（`pi-session-lock`）与只读跟随（`pi-session-follow`）仍是退役状态：本包不接管输入。
+
+## 0.8.0：`(pid, instance)` 身份（同进程多会话）
+
+一个 node 进程托管多个会话时，`pid` 不再足以区分「谁在写」：两个会话同 pid，`ownerAlive()` 同 pid ⇒ 活主、
+`detectConflicts()` 自排除 pid、claim 文件名撞车互相覆盖 ⇒ 「假跟随 · 真双写」。0.8.0 把这些判据升成两维：
+
+| 落点 | 0.7.x | 0.8.0 |
+|---|---|---|
+| claim 文件名 | `…-<pid>.json` | `…-<pid>-<instance>.json`（无实例时旧名） |
+| claim / 指针 | 无实例字段 | 加 `instance` |
+| `ownerAlive` | 同 pid ⇒ 活（自己） | 同 pid **同实例** ⇒ 自己；同 pid 异实例按心跳 TTL 判活 |
+| `ensureViewerPointer` | 同 pid ⇒ 自己的指针（沿用 token、不降 viewer） | 同实例才沿用 |
+| `detectConflicts` / `claimAlive` / `pruneStaleClaims` | 按 pid 自排除 | 按 `(pid, instance)` 自排除 |
+
+实例值来源：`PI_SESSION_INTEGRITY_INSTANCE`（旧名 `PI_SESSION_GUARD_INSTANCE`）→ `PI_SESSION_INSTANCE` → 随机
+`p<pid>-<8hex>`；`createGuard()` 生成一次，整个守卫生命周期不变。
+
+**兼容窗**：调用方不给实例（CLI/状态命令）或记录里没有 `instance`（0.7.x 写的）⇒ 退回只看 pid 的旧语义。
+`CORE_API_VERSION` **保持 3**：增量字段，旧读者不受影响。
