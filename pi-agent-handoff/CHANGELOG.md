@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0 — 2026-12-14
+
+**发布面收窄 + 版本常量统一（不兼容：`pi-agent-handoff/handoff-api` 出口移除）**
+
+- **`./handoff-api` 从 `package.json` 的 `exports` 摘掉**（`src/handoff-api.ts` 文件保留，`src/provider.ts` 仍按
+  相对路径 import）：全仓 + 三个外部仓（hub 套件与安卓侧）`grep` 零 import 命中。
+  外部调用方的正式面是进程内 provider 符号 + 下面这个版本常量；README「Programmatic API」同步改写。
+- 新增导出常量 `HANDOFF_API_VERSION = 1`（`src/provider.ts`）：注册处（`createHandoffProvider()`）与
+  `lookupHandoffProvider()` 都指它，不再写内联 `version: 1`。命名统一为 `<面>_API_VERSION`。
+- 消费方（`pi-auto`）对不认识的版本不再静默当成「没装」：报 `version-mismatch:<got>:<want>`。
+
 ## 0.11.0 — 2026-12-14
 
 **简洁模式：新会话拿到的是「交接进度文件在这里」，不是一整篇待办清单**

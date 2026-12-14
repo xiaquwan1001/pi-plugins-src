@@ -212,18 +212,19 @@ patcher created, and it is gone).
 
 ## Programmatic API (for other packages)
 
-Two layers, both without touching a session themselves:
+One layer, without touching a session itself:
 
-- `pi-agent-handoff/handoff-api` — pure validation: `capability(facts)` (structural gates
-  `child-process` / `not-tui` carry no `retryAt`; time windows `debounce` / `same-session` do) and
-  `submit(facts, {brief})` (`no-brief` / `brief-too-short` / `brief-too-large` / `child-process` /
-  `not-tui` / `used-this-run` / `debounce` / `same-session`). The reason words are the ones the audit
-  log uses, so a caller can read `audit.log` without translating.
 - **the process-local service** registered at `globalThis[Symbol.for("pi.handoff.provider")]`
-  (`src/provider.ts`): `{ version: 1, capability(ctx), submit(ctx, input) }`. `submit` takes
-  `kind: "tool" | "renew" | "auto"`; for `renew`/`auto` it composes the brief here
-  (`src/brief-compose.ts`), archives it, stamps the debounce clock and queues the pending dispatch that
-  this extension performs on `agent_settled`. Callers only learn "accepted / refused (reason)".
+  (`src/provider.ts`): `{ version: HANDOFF_API_VERSION, capability(ctx), submit(ctx, input) }`.
+  `version` is the exported constant `HANDOFF_API_VERSION` (currently `1`, `src/provider.ts`) — never
+  compare against a literal copied from this README. `submit` takes `kind: "tool" | "renew" | "auto"`;
+  for `renew`/`auto` it composes the brief here (`src/brief-compose.ts`), archives it, stamps the
+  debounce clock and queues the pending dispatch that this extension performs on `agent_settled`.
+  Callers only learn "accepted / refused (reason)".
+
+> The pure validation functions live in `src/handoff-api.ts` and are **not** a published subpath
+> (the `./handoff-api` export was removed in 0.12.0: zero consumers). They stay internal to this
+> package on purpose — a caller that wants "can I hand off?" asks the provider's `capability(ctx)`.
 
 Why it exists: `pi-auto` used to infer capability from "is `/handoff-new` in the command table" (true in
 `rpc` sessions that cannot swap at all — hub / pi-web always spawn `pi --mode rpc`, the 2026-12-10

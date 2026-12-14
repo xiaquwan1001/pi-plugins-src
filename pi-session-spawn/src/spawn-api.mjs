@@ -45,7 +45,13 @@ import { localTransport } from "./transports/local.mjs";
 /** provider 的全局注册键（与 `pi.handoff.provider` 同形，PLAN §2.1）。 */
 export const SPAWN_PROVIDER_KEY = Symbol.for("pi.session.spawn.provider");
 
-/** provider 契约版本（改了它就要改 PLAN §2 + 用例）。 */
+/**
+ * provider 契约版本（规范名，2026-12-14 统一口径 `<面>_API_VERSION`）。
+ * 改了它就要改 PLAN §2 + 用例；失配时 `resolveSpawnProvider()` 报 `version-mismatch:<got>:<want>`。
+ */
+export const SPAWN_API_VERSION = 1;
+
+/** 旧名 alias（兼容窗：一个 minor）。值必须与 `SPAWN_API_VERSION` 相同（用例兜底）。 */
 export const SPAWN_PROVIDER_VERSION = 1;
 
 /**
@@ -490,7 +496,7 @@ export async function listSpawned(deps = {}) {
 export function createSpawnProvider(deps = {}) {
 	const now = typeof deps.now === "function" ? deps.now : () => Date.now();
 	return {
-		version: SPAWN_PROVIDER_VERSION,
+		version: SPAWN_API_VERSION,
 		/**
 		 * @param {{cwd?:string, source?:string}} [input]
 		 */
@@ -518,13 +524,38 @@ export function registerSpawnProvider(provider, target = globalThis) {
 }
 
 /**
- * 查找 provider：没装/版本不认识 ⇒ `undefined`（调用方退化成自己的路径）。
+ * 解析 provider，把「没装」与「装了但版本不认」分开（2026-12-14）：
+ * 旧实现两种都返回 `undefined`，调用方只能报「没有这个能力」——版本失配被说成没装，诊断方向是错的。
+ *
+ * @param {Record<symbol, unknown>} [target]
+ * @returns {{ok:true, provider:ReturnType<typeof createSpawnProvider>}
+ *   | {ok:false, reason:string, message:string}}
+ *   `reason`: `no-provider`（没装/已注销）或 `version-mismatch:<got>:<want>`（装了但不是本包认的版本）。
+ */
+export function resolveSpawnProvider(target = globalThis) {
+	const found = /** @type {any} */ (target[SPAWN_PROVIDER_KEY]);
+	if (!found) {
+		return { ok: false, reason: "no-provider", message: "没有 pi-session-spawn provider（本包没装或已注销）" };
+	}
+	if (found.version !== SPAWN_API_VERSION) {
+		return {
+			ok: false,
+			reason: `version-mismatch:${String(found.version)}:${SPAWN_API_VERSION}`,
+			message: `pi-session-spawn provider 版本不认识（provider v${String(found.version)}，本包只认 v${SPAWN_API_VERSION}）：升级两侧其一`,
+		};
+	}
+	return { ok: true, provider: found };
+}
+
+/**
+ * 兼容封装：只返回 provider（没装/版本不认都是 `undefined`，调用方退化成自己的路径）。
+ * 需要区分原因用 `resolveSpawnProvider()`。
  * @param {Record<symbol, unknown>} [target]
  * @returns {ReturnType<typeof createSpawnProvider>|undefined}
  */
 export function lookupSpawnProvider(target = globalThis) {
-	const found = target[SPAWN_PROVIDER_KEY];
-	return found && /** @type {any} */ (found).version === SPAWN_PROVIDER_VERSION ? /** @type {any} */ (found) : undefined;
+	const found = resolveSpawnProvider(target);
+	return found.ok ? found.provider : undefined;
 }
 
 export { kickoffText, allowWorkspace, exitCodeForReason } from "./policy.mjs";

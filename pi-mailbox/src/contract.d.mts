@@ -9,7 +9,10 @@ export { rotateLog, LOG_MAX_BYTES } from "./log.mjs";
 export { pidAlive, readPresence, PRESENCE_REQUIRED } from "./presence.mjs";
 export type { PresenceEntry } from "./presence.mjs";
 
-/** 契约版本（真源是 `contract.md`）。 */
+/** 契约版本（规范名，2026-12-14 统一口径 `<面>_API_VERSION`；真源是 `contract.md`）。 */
+export const MAILBOX_API_VERSION: number;
+
+/** 旧名 alias（兼容窗一个 minor）：与 `MAILBOX_API_VERSION` 同值。 */
 export const CONTRACT_VERSION: number;
 
 /** 原子写一份 JSON：`<file>.tmp.<pid>.<rand>` → `rename` → fsync 目录。 */

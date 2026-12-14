@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-14
+
+**发布面收窄 + provider 版本失配可诊断（不兼容：`pi-session-spawn/api` 出口移除）**
+
+- **`./api` 从 `package.json` 的 `exports` 摘掉**（`src/spawn-api.mjs` 保留，extension/CLI 走相对路径）：
+  外部零 import 命中；跨进程消费方本来就走 `globalThis[Symbol.for("pi.session.spawn.provider")]` 或 CLI。
+- 新增 `SPAWN_API_VERSION = 1`（规范名，统一口径 `<面>_API_VERSION`）；`SPAWN_PROVIDER_VERSION` 保留为
+  同值 alias（兼容窗一个 minor）。
+- 新增 `resolveSpawnProvider()`：返回 `{ok:true, provider}` 或 `{ok:false, reason:"no-provider"|
+  "version-mismatch:<got>:<want>", message}`。旧 `lookupSpawnProvider()` 保留（返回 provider|undefined）。
+  阴性控制：registry 里放 `version: 2` 必须报 `version-mismatch:2:1`，不许退化成 `no-provider`。
+
 ## 0.1.3 — 2026-12-14
 
 - **派活面口径写进代码与 README**：跨仓/跨项目的活一律走 `spawn_peer_session`，不要退化成

@@ -111,3 +111,28 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 
 注册面另有台账真源 `.pi/responsibility/registration.tsv`（`scripts/check-registration-matrix.mjs --check` 双向差集）；
 本表是**人读的 owner 视图**，两处漂移都要同改。
+
+## 4. 对外契约面（import 出口 / `globalThis` provider / 版本常量）
+
+**这里是「发布出去、别人会 import 或读全局符号」的面。加一条出口或加一个 provider 符号先改这张表**
+（判据：`grep` 全仓 + 外部仓有真消费，或明确写清「仅对外」的理由）。版本常量的规范名统一为
+`<面>_API_VERSION`（2026-12-14）；旧名保留为同值 alias 一个 minor。
+
+| 契约面 | 入口（`path:line`） | 版本常量（规范名 / 旧名 alias） | 消费方（真消费，不是「可能有」） |
+|---|---|---|---|
+| 叶子库 `pi-plugin-kit` | `pi-plugin-kit/index.mjs` | 无（纯函数导出，破坏性变更由 semver 表达） | 11 个本仓包（`pi-auto` / `pi-agent-handoff` / `pi-mailbox` / `pi-reload-queue` / `pi-file-write-guard` / `pi-session-integrity` / `pi-wechat-gateway` / `web-search` / `pi-session-spawn` …） |
+| 信箱写方面 | `pi-mailbox/src/contract.mjs`（出口 `pi-mailbox/contract`） | `MAILBOX_API_VERSION` / `CONTRACT_VERSION`（2） | 外部 14 文件（`pi-hub` 的 `session-owner.mjs` 等）+ `pi-mailbox/bin/mailbox-send` |
+| 信箱读方面 | `pi-mailbox/src/addressing.mjs`（出口 `pi-mailbox/addressing`） | 同上（同一份契约） | **保留的「仅对外」出口**：`contract-check.mjs` C28 明令读方只 import 它；本仓用例 `pi-mailbox/test/presence.test.mjs:600,621` 是机检；外部读方（hub 侧只读名册）按 C28 用它而不是自己拼 `presence/<pid>.json` |
+| 会话完整性面 | `pi-session-integrity/core.mjs`（出口 `pi-session-integrity/core`） | `SESSION_INTEGRITY_API_VERSION` / `CORE_API_VERSION`（3） | 外部 29 文件（`pi-hub` 经 `core.mjs` 只读 claim/owner 视图） |
+| 生态台账（数据） | `pi-plugins-ecosystem/src/catalog.mjs`（出口 `pi-plugins-ecosystem/catalog`） | 无（数据面，形状由 `scripts/check-catalog.mjs` 对拍） | `scripts/check-catalog.mjs` |
+| 交接 provider | `pi-agent-handoff/src/provider.ts`（注册处 `createHandoffProvider()`） | `HANDOFF_API_VERSION`（1） | `pi-auto/src/units/session/handoff-bridge.ts`（镜像常量 `HANDOFF_PROVIDER_API_VERSION`；允许出现在 `globalThis[Symbol.for("pi.handoff.provider")]` 的**任何**实现，含仓外 hub provider） |
+| 拉起平级会话 provider | `pi-session-spawn/src/spawn-api.mjs`（注册/注销见 `pi-session-spawn/extensions/pi-session-spawn.ts:249`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | **仅对外**：仓内无消费者（只有本包用例）；消费方是仓外 CLI（`handoff-watch` / `mailbox-send`）。改形状/版本 = 改对外契约 |
+
+**失配口径（两个 provider 一致）**：查找失败必须分 `no-provider`（没装/已注销）与
+`version-mismatch:<got>:<want>`（装了但版本不认）。把后者说成「没加载」等于把诊断指向
+`settings.packages`，方向是错的；`pi-auto` 的审计行与提醒文案按 reason 分支。
+
+**2026-12-14 摘掉的出口（零消费方；源码文件保留，只收窄发布面）**：`pi-agent-handoff/handoff-api`、
+`pi-auto/contract`、`pi-session-spawn/api`、`pi-reload-queue/queue`、`pi-hub-status/status`、
+`pi-web-search-local/tools`、`pi-plugins-ecosystem/status`。要再加回来，先在本表登记消费方，
+再在 `package.json` 加 `exports` 并抬 minor。

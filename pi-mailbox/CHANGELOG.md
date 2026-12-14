@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0 — 2026-12-14
+
+**版本常量统一口径（加法，旧名保留 alias）**
+
+- 新增导出 `MAILBOX_API_VERSION = 2`（`src/contract.mjs`；`index.ts` 与 `src/contract.d.mts` 同步）——
+  跨包契约面版本统一为 `<面>_API_VERSION`。旧名 `CONTRACT_VERSION` 保留为同值 alias（兼容窗一个 minor，
+  `contract-check.mjs` 的 C2 与既有用例继续用它）。用例兜底两者相等。
+- `pi-mailbox/addressing` 出口**保留**：它是读方唯一入口（`contract-check.mjs` C28 的判据文本 + ownership §2），
+  不是死出口；已登记进 `docs/ownership.md` 的对外契约段。
+- 无行为变化。
+
 ## 0.10.5 — 2026-12-14
 
 - `bin/contract-check.mjs` 的 C26 判据换数据源：CI 的 packages 矩阵从 `.github/workflows/ci.yml` 的静态

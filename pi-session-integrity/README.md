@@ -254,11 +254,13 @@ pi-session-integrity repair <session>
 所以副本是**整张图**：`core.mjs` + `src/*.mjs`，hash 覆盖全图内容 —— 改 `src/` 也会换路径。
 契约版本不符时宁可报错（「先重启 pi」），不会半新半旧地跑。
 
-## 冻结面（外部消费者契约，`CORE_API_VERSION = 3`）
+## 冻结面（外部消费者契约，`CORE_API_VERSION = 3`；规范名 `SESSION_INTEGRITY_API_VERSION`）
 
 `exports["./core"]` → `core.mjs`，它**只做 re-export**，实现在 `src/`（按职责拆开：`paths` 路径/开关 ·
 `proc` `/proc` 取证 · `claim` claim 心跳 · `owner` 主人指针+检测 · `inspect` 只读体检 · `salvage` 快照/抢救）。
-导出名与 `CORE_API_VERSION` 是契约（一个不少、一个不多）；`src/` 里的模块路径不属契约。
+导出名与版本常量是契约（一个不少、一个不多）；`src/` 里的模块路径不属契约。
+版本常量的规范名是 `SESSION_INTEGRITY_API_VERSION`（2026-12-14 统一口径 `<面>_API_VERSION`），
+`CORE_API_VERSION` 保留为同值 alias（兼容窗一个 minor，C4 门与 reload 自检按它读）。
 
 扩展、CLI 与外部脚本共用一份实现：
 

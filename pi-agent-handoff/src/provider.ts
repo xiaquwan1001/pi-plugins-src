@@ -31,6 +31,14 @@ import { kickoffFor, pointerBody } from "./brief.ts";
 /** 全局注册键：`Symbol.for` 保证跨模块实例（同一进程里各方 import 路径不同也算同一个键）。 */
 export const HANDOFF_PROVIDER_KEY = Symbol.for("pi.handoff.provider");
 
+/**
+ * 交接 provider 契约版本（规范名，2026-12-14 统一口径 `<面>_API_VERSION`）。
+ * 注册（本文件 `createHandoffProvider()`）与消费方（`pi-auto` 的 handoff-bridge，镜像常量
+ * `HANDOFF_PROVIDER_API_VERSION`）都必须指它：改版本 = 改对外契约，失配时消费方报
+ * `version-mismatch:<got>:<want>`（升级前是静默降级成「没装」）。
+ */
+export const HANDOFF_API_VERSION = 1;
+
 /** 待派发的交棒。`seq` 是代际号：旧兜底回调只处理自己那一代。 */
 export interface PendingHandoff {
 	brief: string;
@@ -243,7 +251,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 	};
 
 	return {
-		version: 1,
+		version: HANDOFF_API_VERSION,
 
 		async capability(ctx): Promise<HandoffCapability> {
 			const cap = capabilityOf(facts(ctx));
@@ -434,7 +442,7 @@ export function registerHandoffProvider(provider: HandoffProvider | undefined, t
 /** 查找 provider：没装/版本不认识 ⇒ `undefined`（调用方退化成「写 brief + off」）。 */
 export function lookupHandoffProvider(target: ProviderRegistry = globalThis as ProviderRegistry): HandoffProvider | undefined {
 	const found = target[HANDOFF_PROVIDER_KEY];
-	return found && found.version === 1 ? found : undefined;
+	return found && found.version === HANDOFF_API_VERSION ? found : undefined;
 }
 
 export { MAX_BRIEF_BYTES };

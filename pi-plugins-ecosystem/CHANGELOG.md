@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 - 2026-12-14
+
+- **`./status` removed from `package.json` `exports`** (`src/status.mjs` kept for the CLI's relative
+  import): zero consumers in this repo and the three external repos. Breaking (minor bump).
+  `./catalog` and `./catalog.json` are kept (`scripts/check-catalog.mjs` consumes the catalog).
+- `catalog.json` versions refreshed for the 2026-12-14 API-surface release.
+
 ## 0.1.1 - 2026-12-14
 
 - README: state the measured verdict precisely. pi never loads a dependency's resources

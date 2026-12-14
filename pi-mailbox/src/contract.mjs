@@ -26,13 +26,20 @@ export { rotateLog, LOG_MAX_BYTES } from "./log.mjs";
 export { pidAlive, readPresence, PRESENCE_REQUIRED } from "./presence.mjs";
 
 /**
- * 契约版本（真源是 `contract.md`）。读方在 session_start 拿它与磁盘上的 presence 比对：
+ * 契约版本（规范名，2026-12-14 统一口径 `<面>_API_VERSION`；真源仍是 `contract.md` 的 contractVersion）。
+ * 读方在 session_start 拿它与磁盘上的 presence 比对：
  * 真失败（见 `SelfCheckResult.problems`）只 notify 一次 + 记日志，版本漂移只记提示，绝不抛异常。
  *
  * v2（2026-12-11，L1 信箱可寻址身份）：presence 加 `labels` / `procStart`，inbox 加 `toPid` /
  * `toSessionId` / `toLabel`，读方开始按收件实例身份扣件（`.wrong-recipient`）。字段本身是**加法**
  * （旧写方零回归），但读方从「只按 pid 分箱」变成「校验实例身份」是行为变化 —— 按 C2（`contract.md`
  * 的 `contractVersion` 必须与读方常量一致）显式升版记录。
+ */
+export const MAILBOX_API_VERSION = 2;
+
+/**
+ * 旧名 alias（兼容窗：一个 minor）。C2 门（`contract-check.mjs`）与用例按 `CONTRACT_VERSION` 读，
+ * 值必须与 `MAILBOX_API_VERSION` 相同（用例兜底）。
  */
 export const CONTRACT_VERSION = 2;
 

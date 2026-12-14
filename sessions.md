@@ -1,14 +1,14 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-14 12:17（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-14 14:47（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 825 | 2026-12-14 |
-| pi-wechat-gateway | 137 | 2026-12-13 |
+| pi-agent-handoff | 833 | 2026-12-14 |
+| pi-wechat-gateway | 138 | 2026-12-13 |
 | pi-context-readout | 71 | 2026-12-13 |
 | pi-file-write-guard | 112 | 2026-12-12 |
 | pi-web-search-local | 151 | 2026-12-13 |
@@ -18,10 +18,10 @@
 | pi-reload-queue | 42 | 2026-12-13 |
 | pi-plugin-kit | 58 | 2026-12-12 |
 | mcp-stdio-server | 20 | 2026-12-12 |
-| pi-plugins-ecosystem | 0 | — |
+| pi-plugins-ecosystem | 1 | 2026-12-14 |
 | pi-undo-stack | 35 | 2026-12-13 |
 | pi-session-spawn | 9 | 2026-12-14 |
-| pi-hub-status | 17 | 2026-12-13 |
+| pi-hub-status | 18 | 2026-12-13 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针（`kickoffMode:"pointer"`；带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 136（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过；另 2 条 kickoff 固定开销预算）
 
@@ -114,7 +114,7 @@
 |  | 57 | (无标题) | `f5b5a4d3-f0d0-4aed-b154-38acd9bee53c_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-13 06:13 | 49 | Task: 收尾两项遗留（CAS 互斥 + 真双进程并发 e2e）。仓：/home/xuqianhui/pi-plugins（已提交到 15 | `session.jsonl` ⤬未收藏 |
 
-## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；**2026-12-11**：交接入口唯一化（`auto_switch` 去 `handoff`，保留一个发布周期 deprecated alias；交棒只走 `session_handoff`）+ 等待件按会话归属（`TimerEntry/BgJob` 加 `sessionId/origin`、v2 信封带 `procStart`；`/new` 无血缘不继承、`new(parentSession)`/`fork` 收养、`reload`/`resume` 继承；`off` 清本会话保留 shared；`shutdown` 仅 quit 删 state）；用例 170
+## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；**2026-12-11**：交接入口唯一化（`auto_switch` 去 `handoff`，保留一个发布周期 deprecated alias；交棒只走 `session_handoff`）+ 等待件按会话归属（`TimerEntry/BgJob` 加 `sessionId/origin`、v2 信封带 `procStart`；`/new` 无血缘不继承、`new(parentSession)`/`fork` 收养、`reload`/`resume` 继承；`off` 清本会话保留 shared；`shutdown` 仅 quit 删 state）；用例 172
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -168,7 +168,9 @@
 
 ## pi-plugins-ecosystem — **生态入口（不是功能插件）**：让「只装了部分包」的机器看见全貌并补齐——`catalog.json` 是随包发布的数据（版本/种类 entry|plugin|tool|lib/tier core|optional|lib/依赖关系），`pi-ecosystem status` 按 `settings.json` 的 packages 对包名比对出已装/未装，`add --tier core` 打印 `pi install` 行（`--run` 才执行），`doctor` 查死路径/版本落后/依赖不在（有 fail 时 exit 1）；会话内 `/ecosystem` 只读。零运行时依赖（引导件不能依赖尚未安装的 kit）。用例 21
 
-（正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-plugins-ecosystem && sessfind --all <关键词>` 查）
+| 时间 | 提及 | 会话标题 | 会话文件 |
+|---|---|---|---|
+| 2026-12-14 03:31 | 69 | 调查一下pi agent的插件生态是否接受一个元包声明依赖自动拉取多个插件包的形态。或者我们至少要一个入口，让首次安装了仅部分包的用户知道我 | `2026-12-14T03-31-40-037Z_a5ca9c40-6527-457a-a39c-a83e94d958d9.jsonl` ⤬未收藏 |
 
 ## pi-undo-stack — **`/tree` 的快捷入口**（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）；被撤轮次仍在会话树里用 /tree 找回；不做 redo、不回滚文件副作用；用例 14
 
@@ -183,7 +185,7 @@
 |  | 9 | (无标题) | `7eb8ef9f-e75d-4aa3-b776-73d81780fdba_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 8 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
 
-## pi-session-spawn — 把「在一个项目里拉起一个平级 pi 会话（另一个 pi 进程，不是 subagent）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn`。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2，不复活已退役的 tmux 托管）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`（目标项目没会话时拉起再投递）、`handoff-watch`（收工接手优先调 CLI、失败回退旧 hub）；pi-auto 明确不在会话内 spawn（抢同一 marker；用例 47（+0 skip）
+## pi-session-spawn — 把「在一个项目里拉起一个平级 pi 会话（另一个 pi 进程，不是 subagent）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn`。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2，不复活已退役的 tmux 托管）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`（目标项目没会话时拉起再投递）、`handoff-watch`（收工接手优先调 CLI、失败回退旧 hub）；pi-auto 明确不在会话内 spawn（抢同一 marker；用例 48（+0 skip）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

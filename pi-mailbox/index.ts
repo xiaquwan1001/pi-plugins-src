@@ -59,6 +59,7 @@ import { ensureDirs, inboxRoot, logsDir, presenceDir } from "./src/paths.mjs";
 //   @deprecated（编辑器划波浪线）+ README 的「弃用与不兼容预告」表 + `src/deprecations.mjs` 的登记行。
 export {
 	CONTRACT_VERSION,
+	MAILBOX_API_VERSION,
 	atomicWriteJson,
 	ensureDirs,
 	expandHomeTilde,
