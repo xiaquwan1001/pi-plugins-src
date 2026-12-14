@@ -65,3 +65,33 @@
 - 想在私有检出上跑一次全量：`gh workflow run ci.yml -R xiaquwan1001/pi-plugins --ref main`（会花 ~17 min 额度）。
 - 只想验快照干不干净：`bash scripts/push-public-snapshot.sh --dry-run`。
 - 公开仓因为网络/凭据推不上去但确实要推：`PI_SNAPSHOT_SKIP=1 git push origin main`（会在 stderr 打印醒目提示）。
+
+## 7. 2026-12-14 追加：私有仓 push 从 2 job 再压到 1 job
+
+`changed` job 也移进 `workflow_dispatch`（push 时它算出来的矩阵没人用）：
+- 私有 ci.yml：`changed` 加 `if: ${{ github.event_name == 'workflow_dispatch' }}`；
+- `export-public-snapshot.sh` 的 **4b** 段扩成「拆掉两处 if + 收口断言」（公开面不许残留任何 `event_name == 'workflow_dispatch'` 的 `if`，残留即 exit 1）。
+- 实测：私有 push run 49228569817 = `跨仓契约 gate`（被额度拒）+ `变更面 skipped` + `matrix.pkg skipped` ⇒ **真正计费的 job 从 2 降到 1**；
+  同一提交公开镜像 run 49227985735 = **17/17 success**（`changed` 在公开面无条件运行，矩阵照旧全量）。
+
+## 8. 2026-12-14 追加：可复算的读数工具
+
+`bash .pi/bin/ci-minutes.sh [年 月] [--json]` —— 直接读账单并按**真实 visibility**拆成私有/公开两栏
+（原 JSON 里没有可见性，按仓库名猜会把 netease-mini-player / pi-hub / Median 这些**公开**仓算进私有）。
+当前读数：私有 **2983.2 / 3000（99.4%）**、公开 **6358 min（$0）**、`netAmount` 合计 **$0.00**。
+可见性缓存 `~/.cache/pi-ci-minutes/`（同一个仓一天只查一次）；查不到的仓归到「未知」栏（已删/改名仓，如
+`pi-plugins-public` 的 21 min 历史用量、`paseo` 改名前的 56 min）。
+
+## 9. limbus-auto（另一个私有仓）：只挡两端，不动判据
+
+`~/limbus-auto/.github/workflows/gate.yml`（提交 `f405fb1`）：
+`tags-ignore: ['**']` + `paths-ignore: ['.pi/reports/**', '.pi/boot/**', '.pi/tmp/**']`。
+**故意没有**整目录忽略 `.pi/**`：`tools/gate.py` 的 A11「真帧语料完备」读 `.pi/evidence/`，
+整目录忽略会让「只改证据」的 push 跳过唯一验它的那条判据。
+`mpv-repro`（35 min）本来就只看 `workflow_dispatch`，无需改；它那 35 min 是过去手点的历史量。
+
+## 10. 存量红（本批未修，别误读成本批引入）
+1. `.pi/plans/plugin-audit-round7-20261209/gate.sh` 的 `A:w6 docs-health`：`~/.pi/agent/AGENTS.md` 10 KB 超限（**全局**规则文件，不在本仓）。
+2. `~/limbus-auto` 的 `tools/gate.py --arch-only` = 25 项里 3 FAIL，全是**文档生成块漂移**
+   （A3 `docs/env-flags.md` 差 `LIMBUS_STATS_ARCHIVE_DIR`、A6 附录 A、A8 规模清单 86362 vs 86364 行），
+   与本次只改 `.github/` 的触发面无因果（gate 不读 `.github/`）；修法是跑那三个 `gen-*.py`，属另一个仓的批次。
