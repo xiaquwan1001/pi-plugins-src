@@ -1,16 +1,16 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-14 18:40（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-14 18:46（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 839 | 2026-12-14 |
+| pi-agent-handoff | 838 | 2026-12-14 |
 | pi-wechat-gateway | 138 | 2026-12-13 |
 | pi-context-readout | 71 | 2026-12-13 |
-| pi-file-write-guard | 111 | 2026-12-12 |
+| pi-file-write-guard | 112 | 2026-12-12 |
 | pi-web-search-local | 151 | 2026-12-13 |
 | pi-mailbox | 241 | 2026-12-13 |
 | pi-session-integrity | 118 | 2026-12-13 |
@@ -186,7 +186,7 @@
 |  | 9 | (无标题) | `7eb8ef9f-e75d-4aa3-b776-73d81780fdba_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 8 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
 
-## pi-peer-agent — 把「在一个项目里拉起一个**完全对等**的平级 pi 会话（另一个 pi 进程，不是 subagent、不是子会话）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn` + 同 cwd 后来者通报。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`、`handoff-watch`；pi-auto 明确不在会话内 spawn；用例 53（+0 skip）
+## pi-peer-agent — 把「在一个项目里拉起一个**完全对等**的平级 pi 会话（另一个 pi 进程，不是 subagent、不是子会话）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn` + 同 cwd 后来者通报。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`、`handoff-watch`；pi-auto 明确不在会话内 spawn；用例 53（+0 skip）；**0.3.0 未发布**（2026-12-14 npm 身份 401，待凭据）；旧名 `pi-session-spawn@0.2.0` 已在 npm 上，待 deprecate 指向本包
 
 （正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-peer-agent && sessfind --all <关键词>` 查）
 
