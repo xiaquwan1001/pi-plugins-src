@@ -53,46 +53,47 @@ if ! bash "$ROOT/scripts/export-public-snapshot.sh" "$OUT"; then
   exit 1
 fi
 
-echo "== 2/3 幂等检查（本地快照树 vs 远端 $BRANCH 的树）"
+echo "== 2/3 取公开仓当前树（fast-forward 的父提交）"
 CLONE="$WORK/remote"
+FIRST=0
 if timeout -k 10 120 git ls-remote --exit-code "$REMOTE" "refs/heads/$BRANCH" >/dev/null 2>&1; then
   if ! timeout -k 10 240 git clone -q --depth 1 --branch "$BRANCH" "$REMOTE" "$CLONE"; then
     echo "FAIL：拉公开仓失败（$REMOTE $BRANCH）" >&2
     exit 1
   fi
   REMOTE_TREE="$(git -C "$CLONE" rev-parse 'HEAD^{tree}')"
-  LOCAL_TREE="$(
-    cd "$OUT" && git init -q -b "$BRANCH" . && git add -A \
-      && git -c user.name="$SNAP_ID_NAME" -c user.email="$SNAP_ID_MAIL" commit -q -m "tree-only" \
-      && git rev-parse 'HEAD^{tree}'
-  )"
-  if [ "$REMOTE_TREE" = "$LOCAL_TREE" ]; then
-    echo "SKIP：远端 $BRANCH 已是同一棵树（tree=$LOCAL_TREE）—— 无内容变化，不推送（也就不会白起一条 CI）"
-    exit 0
-  fi
 else
-  echo "（远端还没有 $BRANCH：这次是首次发布，会建一个初始提交）"
-  git clone -q "$REMOTE" "$CLONE" 2>/dev/null || { mkdir -p "$CLONE" && git -C "$CLONE" init -q -b "$BRANCH"; }
+  # 首次发布：空仓 + 初始提交（这次没有父提交，GitHub 不会建 run —— 只有第一次）
+  mkdir -p "$CLONE" && git -C "$CLONE" init -q -b "$BRANCH"
+  REMOTE_TREE=""
+  FIRST=1
 fi
 
-if [ "$DRY" = 1 ]; then
-  echo "DRY：跳过推送（HEAD=$HEAD_SHA）"
-  exit 0
-fi
-
-echo "== 3/3 提交并推到公开仓（fast-forward，只追加一个 snapshot 提交）"
-# 工作树整体替换成快照（保留 .git）：公开仓的每个 commit 都是「某次发布时的完整源码」
+echo "== 3/3 用快照整体替换工作树，算树 / 幂等 / 提交推送"
+# 注意：快照目录必须**没有** .git（有的话下面这行会把父提交一起覆盖掉，曾经因此静默 SKIP 过一次）
+[ ! -e "$OUT/.git" ] || { echo "FAIL：快照目录里出现了 .git" >&2; exit 1; }
 find "$CLONE" -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} + 2>/dev/null
 cp -a "$OUT"/. "$CLONE"/
 cd "$CLONE" || exit 1
 git add -A
-if git diff --cached --quiet; then
-  echo "SKIP：暂存区无变化（与远端树相同）"
+NEW_TREE="$(git write-tree)"
+if [ -n "$REMOTE_TREE" ] && [ "$REMOTE_TREE" = "$NEW_TREE" ]; then
+  echo "SKIP：远端 $BRANCH 已是同一棵树（tree=$NEW_TREE）—— 无内容变化，不推送（也就不会白起一条 CI）"
   exit 0
 fi
+
+if [ "$DRY" = 1 ]; then
+  echo "DRY：跳过推送（HEAD=$HEAD_SHA，tree=$NEW_TREE）"
+  exit 0
+fi
+
 git -c user.name="$SNAP_ID_NAME" -c user.email="$SNAP_ID_MAIL" commit -q -m "snapshot: $HEAD_SHA"
 if ! timeout -k 10 300 git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"; then
   echo "FAIL：公开仓推送失败（公开仓未更新，CI 面上还是上一版）" >&2
   exit 1
 fi
-echo "OK：公开仓 $BRANCH 已更新（HEAD=$HEAD_SHA，$(git rev-parse --short HEAD)）；免费 CI 会在这次 push 上跑全量矩阵"
+if [ "$FIRST" = 1 ]; then
+  echo "OK：公开仓 $BRANCH 首次发布（HEAD=$HEAD_SHA）—— 初始提交不触发 run，下次推送起生效"
+else
+  echo "OK：公开仓 $BRANCH 已更新（HEAD=$HEAD_SHA，$(git rev-parse --short HEAD)）；免费 CI 会在这次 push 上跑全量矩阵"
+fi
