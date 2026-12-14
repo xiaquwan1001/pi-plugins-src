@@ -353,6 +353,7 @@ export async function spawn(input, deps = {}) {
 			kickoff: outcome.kickoff,
 			reused: false,
 			dedupe: outcome.dedupe === true,
+			...(outcome.lineage ? { lineage: outcome.lineage } : {}),
 			kickoffBytes: facts.kickoffBytes,
 			...(outcome.pid ? { pid: outcome.pid } : {}),
 			...(outcome.url ? { url: outcome.url } : {}),
@@ -389,6 +390,7 @@ export async function spawn(input, deps = {}) {
 		kickoff: outcome.kickoff,
 		...(outcome.pid ? { pid: outcome.pid } : {}),
 		...(outcome.url ? { url: outcome.url } : {}),
+		...(outcome.lineage ? { lineage: outcome.lineage } : {}),
 		depth: facts.depth,
 		persisted: ledgerOk === true && auditOk === true,
 		...(ledgerOk === true && auditOk === true

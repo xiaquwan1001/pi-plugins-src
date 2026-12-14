@@ -17,6 +17,9 @@
  * `409 session_locked` ⇒ `session_locked`（**不重试**，「别抢」）；`409 old_busy|prompt_rejected` ⇒ 原码保留
  * （都属「对端暂时不可用」，可重试）；`400 brief_too_short|brief_too_large` ⇒ `invalid_input`、
  * `400 cwd_missing` ⇒ `cwd_missing`；`404 from_not_found` ⇒ 不带 `from` 重试一次。
+ * `409 old_busy` 且带了 `from` ⇒ 不带 `from` 再试一次（`old_busy` 说的那个「旧会话」就是调用方自己：
+ * 工具是在本会话的这一轮里调的，hub 认为它在忙。平级 spawn 不换手，所以这里丢掉 `from`，
+ * 代价是 `handoffs.json` 少一条 `parentId` 血缘 —— 用 `lineage:"dropped:old_busy"` 显式报出来）。
  * 绝不在 hub 掉线时假装拉起成功（PLAN §1）。
  */
 import fs from "node:fs";
@@ -241,8 +244,11 @@ export async function hubSpawn(endpoint, input) {
 	const kind = typeof input.kind === "string" && input.kind ? input.kind : kindForSource(String(input.source ?? ""));
 
 	let from = typeof input.from === "string" ? input.from : "";
-	// `from_not_found` ⇒ 去掉 `from` 再试一次（hub 用 `unattached` 当键）。
-	for (let attempt = 0; attempt < 2; attempt += 1) {
+	/** 去掉 `from` 重试过一次时记下原因，成功结果里显式带出来（不静默丢血缘）。 */
+	let droppedFrom = "";
+	// 两条「去掉 `from` 再试一次」：`from_not_found`（hub 用 `unattached` 当键）与
+	// `old_busy`（hub 的 `from` 同时是「旧会话」，而调用方自己正在这一轮里）。
+	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const payload = JSON.stringify({
 			cwd: input.cwd,
 			brief,
@@ -276,6 +282,7 @@ export async function hubSpawn(endpoint, input) {
 				ok: true,
 				sessionId,
 				kickoff: "posted",
+				...(droppedFrom ? { lineage: `dropped:${droppedFrom}` } : {}),
 				// 201 = 新建；200 = hub 幂等命中（回同一个 id）。
 				dedupe: res.status === 200 || envelope.dedupe === true,
 				...(Number.isInteger(envelope.pid) ? { pid: envelope.pid } : {}),
@@ -299,6 +306,13 @@ export async function hubSpawn(endpoint, input) {
 		}
 		if (res.status === 404 && code === "from_not_found" && from) {
 			from = "";
+			droppedFrom = "from_not_found";
+			continue;
+		}
+		if (res.status === 409 && code === "old_busy" && from) {
+			// 「旧会话忙」= 调用方自己正在这一轮里：平级 spawn 不换手，去掉 `from` 重新投一次。
+			from = "";
+			droppedFrom = "old_busy";
 			continue;
 		}
 		if (res.status === 404 || res.status === 405) {
@@ -323,6 +337,6 @@ export async function hubSpawn(endpoint, input) {
 		}
 		return { ok: false, reason: reasonOf(code), message, retryable: res.status >= 500 };
 	}
-	// 只有 `from_not_found` 会走到这里：第二次仍 404 已经在循环里返回，兜底当内部错误。
+	// 只有「去掉 `from` 重试」那两条会走到这里：再试一次仍然一样时兜底当内部错误。
 	return { ok: false, reason: "internal", message: "POST /v1/handoff retry exhausted" };
 }

@@ -23,6 +23,9 @@ hub 自己建会话、投 brief、做 10 min 幂等、可选停旧会话；本�
 - `stopOld` 恒 `false`：**本包不 abort 别人的会话**，hub 会话归 hub 删。
 - `from`：只在调用方显式给时带（扩展在 `PI_HUB=1` 时传本会话 id；CLI 用 `--from`）。
   桌面 TUI 会话没在 hub 注册，给了只会让 hub 回 `404 from_not_found`（本包会自动去掉 `from` 重试一次）。
+  hub 把 `from` 同时当成「要被换手的旧会话」：本会话正在这一轮里调工具 ⇒ `409 old_busy`，本包同样会
+  去掉 `from` 重投一次（平级 spawn 不换手；代价是 `handoffs.json` 少一条 `parentId` 血缘，结果里
+  `lineage:"dropped:old_busy"` 明说）。
 - **幂等完全归 hub**（`(from, sha256(brief))` 10 min，进程内表，重启失效）。本包**不建第二张表**：
   本地 ledger 只给 `--list` 与配额读数用，命中它不能当成功凭证。
 - **brief 至少 40 字符**、至多 32 KiB（hub 契约）。短于 40 字符 ⇒ `invalid_input`，不偷偷 padding。
@@ -66,7 +69,8 @@ hub 自己建会话、投 brief、做 10 min 幂等、可选停旧会话；本�
 |---|---|---|
 | `429 too_many_live`（`MAX_LIVE` 满额） | `too_many_live` | `true` |
 | `409 session_locked` | `session_locked` | `false`（「别抢」） |
-| `409 old_busy` / `409 prompt_rejected` | 原码保留 | `true`（对端暂时忙） |
+| `409 old_busy`（带了 `from`） | 不带 `from` 重试一次（成功时结果带 `lineage:"dropped:old_busy"`） | — |
+| `409 old_busy`（没带 `from`）/ `409 prompt_rejected` | 原码保留 | `true`（对端暂时忙） |
 | `400 brief_too_short` / `brief_too_large` | `invalid_input` | `false` |
 | `400 cwd_missing` | `cwd_missing` | `false` |
 | `404 from_not_found` | 不带 `from` 重试一次 | — |

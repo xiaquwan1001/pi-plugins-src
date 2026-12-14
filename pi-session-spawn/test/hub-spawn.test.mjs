@@ -114,6 +114,52 @@ test("A1c from：显式给才带；404 from_not_found ⇒ 不带 from 重试一�
 	}
 });
 
+test("A1d old_busy（from 是本会话、正忙）⇒ 不带 from 重试一次，结果显式报 lineage 丢失", async () => {
+	// 半实真场景：hub 代管的会话在轮内调 spawn_peer_session ⇒ hub 把 from 当「旧会话」，
+	// 而它正在这一轮里 ⇒ 409 old_busy。丢掉 from 才能拉起平级会话（不换手）。
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: (body) =>
+			body.from
+				? { status: 409, body: { error: { code: "old_busy", message: "old session parent-abc is busy" } } }
+				: { status: 201, body: { id: "sess-peer" } },
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("peer spawn"), source: "tool", from: "parent-abc" }, { env });
+		assert.equal(result.ok, true, JSON.stringify(result));
+		assert.equal(result.sessionId, "sess-peer");
+		assert.equal(result.lineage, "dropped:old_busy");
+		const posts = hub.requests.filter((request) => request.method === "POST");
+		assert.equal(posts.length, 2, "old_busy 只重试一次");
+		assert.equal(posts[0].body.from, "parent-abc");
+		assert.equal("from" in posts[1].body, false);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A1e old_busy 持续（对端真忙）⇒ 不无限重试，原码保留且可重试", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({
+		handoff: () => ({ status: 409, body: { error: { code: "old_busy", message: "still busy" } } }),
+	});
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url };
+		const cwd = makeCwd(iso.root);
+		const result = await spawn({ cwd, kickoff: longBrief("busy peer"), source: "tool", from: "parent-abc" }, { env });
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, "old_busy");
+		assert.equal(result.retryable, true);
+		assert.equal(hub.requests.filter((request) => request.method === "POST").length, 2, "去掉 from 后只再试一次");
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
 test("A9a 200 命中 hub 幂等 ⇒ dedupe:true 且回同一个 id", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub({

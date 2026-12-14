@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 0.1.2 — 2026-12-14
+
+- **修 `409 old_busy` 把「平级 spawn」堵死**：hub 的 `from` 同时是「要被换手的旧会话」，而工具是在
+  本会话**这一轮里**调的 ⇒ 调用方自己正忙 ⇒ hub 回 `409 old_busy`，v1 又恒 `stopOld:false`，导致
+  hub 代管会话永远拉不起平级会话（实测 P40pro 会话 @ 2026-12-13 因此回退到 `subagent`，产物落在
+  父项目的会话目录下）。现在带 `from` 遇到 `old_busy` 会**不带 `from` 重投一次**（与 `from_not_found`
+  同一处理），成功时结果带 `lineage:"dropped:old_busy"` 明说血缘丢失（`handoffs.json` 少一条 `parentId`），
+  不静默。重试上限 2 次，`old_busy` 持续时仍是可重试的 `old_busy`，不无限重试。
+- 用例：`test/hub-spawn.test.mjs` A1d（重试成功 + `lineage` 字段）、A1e（对端真忙 ⇒ 不循环）。
+
 ## 0.1.1 — 2026-12-13
 
 - 依赖 `pi-plugin-kit` 0.6.1（纯 repin，代码与行为无变化）。
