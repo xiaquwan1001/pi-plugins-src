@@ -107,6 +107,21 @@ export function resolveHubEndpoint(env: NodeJS.ProcessEnv = process.env): HubEnd
 	return { url, token, tokenSource: token ? "config-file" : "none" };
 }
 
+/**
+ * 端点是否在**本机**：指针式 kickoff（`kickoffMode:"pointer"`）只给一个本地文件路径，
+ * 而新会话是 hub 那台机器上的 pi 进程 —— 端点不在回环/本机地址时那个文件它读不到，
+ * 调用方必须退回全文 kickoff（见 `src/provider.ts` 与 `src/brief.ts` 的 `kickoffFor`）。
+ */
+export function isLocalEndpoint(url: string): boolean {
+	let host: string;
+	try {
+		host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	} catch {
+		return false;
+	}
+	return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host === "::" || host.endsWith(".localhost");
+}
+
 /** 是否处于 hub 代管会话（`PI_HUB=1` 由 hub spawn 时注入）。 */
 export function hubManaged(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env.PI_HUB?.trim() === "1";

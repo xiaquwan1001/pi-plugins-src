@@ -1,0 +1,180 @@
+// `kickoffMode`（简洁模式）：新会话的第一条消息发什么。
+//
+// 问题（2026-12-13 现场）：交接 brief 写得越具体，新会话越容易把「待办清单」当成任务直接开工，
+// 跳过「要不要派子代理 / 分几条 lane / 先核实前提」这一步 —— 只靠 prompt 约束改不了这个习惯。
+//
+// 现在的口径：
+//   - `pointer`（默认）：brief 全文落盘，kickoff 只给「文件在哪 + 先自己规划、动手前读一遍」；
+//   - `full`：brief 全文注入（0.10.x 的行为，保留作逃生门）；
+//   - 指针只在**文件真的在盘上**时成立（写不进去 ⇒ 退回全文），hub 端点不在本机时也退回全文
+//     （那个路径对 hub 那台机器上的 pi 进程没意义）。
+// 这组用例钉的就是这三条边界 + 「正文不得漏进 kickoff」这条阴性判据。
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import { buildPointerKickoff, kickoffFor, pointerBody } from "../src/brief.ts";
+import { lookupHandoffProvider } from "../src/provider.ts";
+import { isLocalEndpoint } from "../src/providers/hub.ts";
+import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
+
+const BRIEF =
+	"Ship the release notes for pi-agent-handoff 0.11.0: read /home/me/pi-agent-handoff/CHANGELOG.md, " +
+	"add the 0.11.0 section, then verify with `npm run validate`.";
+
+/** brief 里一定不会被指针抄进去的那一行（阴性判据用的标记）。 */
+const SECRET_LINE = "TODO-SECRET: 先跑 lane-3 的 dsf2 复核，再改 pi-auto/src/units/session/switch.ts";
+
+async function setup({ config, ...options } = {}) {
+	const agent = makeAgentDir();
+	if (config) agent.writeConfig(config);
+	const mod = await loadExtension(agent.dir);
+	const host = createHost((pi) => mod.default(pi), options);
+	const provider = lookupHandoffProvider();
+	const audit = () => {
+		const file = join(agent.dir, "state", "agent-handoff", "audit.log");
+		if (!existsSync(file)) return [];
+		return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	};
+	return { agent, mod, host, provider, audit };
+}
+
+// ---------------------------------------------------------------- 纯函数边界
+
+test("pointerBody：只给路径与读法，brief 正文一个字都不进（阴性判据）", () => {
+	const brief = `${BRIEF}\n${SECRET_LINE}\n`;
+	const body = pointerBody("/home/me/.pi/agent/state/agent-handoff/briefs/x.md", Buffer.byteLength(brief, "utf8"));
+	assert.match(body, /\/home\/me\/\.pi\/agent\/state\/agent-handoff\/briefs\/x\.md/, "必须给出绝对路径");
+	assert.equal(body.includes("TODO-SECRET"), false, "具体待办不许抄进 kickoff");
+	assert.equal(body.includes("CHANGELOG"), false, "brief 里的文件名/目标也不抄");
+	assert.match(body, /这是资料，不是任务清单/);
+	assert.match(body, /先按你自己的判断规划/);
+	assert.match(body, /卡人的项.*不要重试/);
+	assert.ok(body.length < 500, `指针正文不该自己变成一篇 brief（现 ${body.length} 字符）`);
+});
+
+test("buildPointerKickoff：标签 + goal + 指针 + 尾巴（尾巴只讲跨会话事实）", () => {
+	const text = buildPointerKickoff("BODY", "ship 0.11.0");
+	assert.match(text, /^【pi:handoff:kickoff】 # ship 0\.11\.0\n\nBODY/);
+	assert.match(text, /后台计时器\/后台命令随本进程存活/);
+	assert.equal(text.includes("上面的 brief 就是任务"), false, "指针模式不许再说「文件就是任务」");
+});
+
+test("kickoffFor：pointer 需要文件真的在盘上；没有文件就退回全文", () => {
+	const pointer = kickoffFor({ mode: "pointer", brief: BRIEF, goal: "g", briefFile: "/tmp/x.md" });
+	assert.equal(pointer.mode, "pointer");
+	assert.ok(pointer.text.includes("/tmp/x.md"));
+
+	const noFile = kickoffFor({ mode: "pointer", brief: BRIEF, goal: "g" });
+	assert.equal(noFile.mode, "full", "读不到文件的指针等于丢交接 ⇒ 退回全文");
+	assert.ok(noFile.text.includes(BRIEF));
+
+	const full = kickoffFor({ mode: "full", brief: BRIEF, goal: "g", briefFile: "/tmp/x.md" });
+	assert.equal(full.mode, "full");
+	assert.ok(full.text.includes(BRIEF), "`full` 是逃生门：文件在也照样全文注入");
+});
+
+test("isLocalEndpoint：只有本机端点能用「文件路径」这种指针", () => {
+	for (const url of ["http://127.0.0.1:6768", "http://localhost:6768", "http://[::1]:6768", "http://0.0.0.0:1"]) {
+		assert.equal(isLocalEndpoint(url), true, url);
+	}
+	for (const url of ["http://10.0.0.5:6768", "http://hub.example.test:9000", "not a url"]) {
+		assert.equal(isLocalEndpoint(url), false, url);
+	}
+});
+
+// ---------------------------------------------------------------- provider / 通道
+
+test("默认 pointer：pending.kickoff 只带指针，全文在 archive 里；换手后送的就是这一条", async () => {
+	const { agent, host, mod, provider } = await setup({ sessionId: "session-old-1" });
+	try {
+		assert.equal(mod.readConfig().kickoffMode, "pointer", "简洁模式是默认");
+		// 真实场景里的 brief 是这种「写得很详细」的形状：待办一条条列出来 —— 正是它压住新会话的规划。
+		const detailed = `${BRIEF}\n${SECRET_LINE}\n${"- 详细的坑与验收步骤（这条不该出现在 kickoff 里）\n".repeat(60)}`;
+		const submitted = await provider.submit(host.ctx, { kind: "tool", brief: detailed, goal: "ship 0.11.0" });
+		assert.equal(submitted.ok, true);
+		const pending = provider.pending();
+		assert.ok(pending.kickoff, "pending 里必须已经有算好的 kickoff");
+		assert.ok(pending.kickoff.includes(submitted.briefFile), "指针指向 archive");
+		assert.equal(pending.kickoff.includes("TODO-SECRET"), false, "待办不进 kickoff");
+		assert.equal(pending.kickoff.includes(BRIEF), false, "brief 全文不进 kickoff");
+		const saved = readFileSync(submitted.briefFile, "utf8");
+		assert.ok(saved.includes(BRIEF) && saved.includes("TODO-SECRET"), "全文一个字不少地落在盘上");
+
+		await host.emit("agent_settled", {});
+		await host.command("");
+		assert.equal(host.calls.sendUserMessage.length, 1);
+		assert.equal(host.calls.sendUserMessage[0].text, pending.kickoff, "命令通道送的就是 pending 里那一条");
+
+		const dispatch = auditOf(agent).filter((e) => e.event === "dispatch").at(-1);
+		assert.equal(dispatch.kickoffMode, "pointer");
+		assert.equal(dispatch.briefFile, submitted.briefFile);
+		assert.ok(dispatch.kickoffBytes * 2 < dispatch.briefBytes, `kickoff（${dispatch.kickoffBytes}B）必须远小于 brief（${dispatch.briefBytes}B）`);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("`kickoffMode:\"full\"` 是逃生门：brief 全文照样一次性注入", async () => {
+	const { agent, host, provider } = await setup({ config: { kickoffMode: "full" } });
+	try {
+		const submitted = await provider.submit(host.ctx, { kind: "tool", brief: `${BRIEF}\n${SECRET_LINE}` });
+		assert.equal(submitted.ok, true);
+		await host.emit("agent_settled", {});
+		await host.command("");
+		const kickoff = host.calls.sendUserMessage[0].text;
+		assert.ok(kickoff.includes(BRIEF) && kickoff.includes("TODO-SECRET"), "full 模式与 0.10.x 一致");
+		assert.match(kickoff, /上面的 brief 就是任务/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("归档写不进去 ⇒ 退回全文注入（指针指向不存在的文件比啰嗦更糟）", async () => {
+	const { agent, host, provider, audit } = await setup();
+	try {
+		// 把 `briefs/` 占成一个普通文件：`mkdirSync(recursive)` 与 `writeFileSync` 都会失败。
+		const stateDir = join(agent.dir, "state", "agent-handoff");
+		const blocks = join(stateDir, "briefs");
+		mkdirSync(stateDir, { recursive: true });
+		writeFileSync(blocks, "not a directory");
+		const submitted = await provider.submit(host.ctx, { kind: "tool", brief: `${BRIEF}\n${SECRET_LINE}` });
+		assert.equal(submitted.ok, true);
+		assert.equal(submitted.briefFile, undefined, "写不进去就没有路径（best-effort 归档）");
+		await host.emit("agent_settled", {});
+		await host.command("");
+		const kickoff = host.calls.sendUserMessage[0].text;
+		assert.ok(kickoff.includes("TODO-SECRET"), "没有文件就必须退回全文，不能发一个读不到的指针");
+		const dispatch = audit().filter((e) => e.event === "dispatch").at(-1);
+		assert.equal(dispatch.kickoffMode, "full");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("手敲 /handoff-new <text>（没有 pending）：指针模式也会先把 text 落盘再给指针", async () => {
+	const { agent, host } = await setup({ sessionId: "session-typed-1" });
+	try {
+		await host.command(`${BRIEF}\n${SECRET_LINE}`);
+		assert.equal(host.calls.sendUserMessage.length, 1);
+		const kickoff = host.calls.sendUserMessage[0].text;
+		const target = kickoff.match(/^  (.+)$/m)?.[1];
+		assert.ok(target && existsSync(target), "指针必须指向一个真的文件");
+		const saved = readFileSync(target, "utf8");
+		assert.ok(saved.includes(SECRET_LINE), "手敲的 brief 也全文落盘");
+		assert.equal(kickoff.includes("TODO-SECRET"), false, "kickoff 里只有指针");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+function auditOf(agent) {
+	const file = join(agent.dir, "state", "agent-handoff", "audit.log");
+	if (!existsSync(file)) return [];
+	return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}

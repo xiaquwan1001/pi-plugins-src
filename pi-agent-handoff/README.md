@@ -5,13 +5,14 @@
 [![license](https://img.shields.io/npm/l/pi-agent-handoff)](LICENSE)
 
 Agent-initiated session handoff for the [Pi coding agent](https://github.com/earendil-works/pi): the
-agent writes a self-contained brief, a `/new`-equivalent session swap happens by itself, and the brief
-kicks off the replacement session.
+agent writes a self-contained brief, a `/new`-equivalent session swap happens by itself, and the
+replacement session starts from that brief — by default as a **pointer to the file it was written to**
+(`kickoffMode:"pointer"`), not as a wall of pre-chewed to-dos in its first message.
 
 ![handoff](docs/demo.png)
 
-*实机截图：交接完成后新会话的第一条消息就是上一个会话写的 brief（带 header 与「本会话由交接创建」提示），
-模型直接接着干。*
+*实机截图：交接完成后新会话的第一条消息是上一个会话发来的 kickoff（0.10.x 的形状 —— brief 全文）。
+0.11.0 起默认只给 brief 的落盘路径，让新会话先自己规划（`kickoffMode:"full"` 恢复这个形状）。*
 
 ```bash
 pi install npm:pi-agent-handoff
@@ -65,9 +66,24 @@ distinguishable afterwards.
 3. On `agent_settled` the extension dispatches its own `/handoff-new` command with
    `pi.sendUserMessage(..., { expandPromptTemplates: true })`.
 4. The command calls `ctx.newSession({ parentSession, withSession })`; inside `withSession` it sends the
-   brief to the **replacement** context, so the new session immediately runs one turn with the brief as
-   its first user message.
+   kickoff to the **replacement** context, so the new session immediately runs one turn.
 5. Lineage lands in the new session header (`parentSession`), so `--resume` can walk back.
+
+### Kickoff: pointer (default) vs full
+
+A handoff is a **situation report**, not a work order. The longer the brief, the more likely the next
+session treats it as a checklist and starts executing — skipping "should I fan out subagents / split
+lanes / verify the premises first?", which is exactly what a fresh context is for. So:
+
+- `kickoffMode:"pointer"` (default) — the brief is persisted in full, and the kickoff message carries
+  its absolute path plus "this is material, not a to-do list: plan first, read the file before acting".
+  The audit row records `kickoffMode`, `briefFile`, `kickoffBytes` vs `briefBytes`: "how much was held
+  back from the planning step" is a measurement, not a claim.
+- `kickoffMode:"full"` — the whole brief is injected as the first message (the 0.10.x behaviour).
+
+The pointer is only used when the file actually exists (a failed archive write falls back to the full
+brief) and, on the hub path, only when the endpoint is local (a file path is meaningless to a pi process
+on another machine).
 
 **Command `/handoff-new [brief text]`** — human entry point; no argument reuses the brief the model
 just wrote. It is also pi-auto's orchestration entry (`pi-auto` settles and dispatches the same command),
@@ -102,13 +118,15 @@ to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and ne
 
 ```json
 {
-  "minBriefChars": 40
+  "minBriefChars": 40,
+  "kickoffMode": "pointer"
 }
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
 | `minBriefChars` | `40` | Lower bound for a brief; the upper bound is 32 KiB. |
+| `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path + "plan first, read before acting"; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
 
 The `switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer` fields of older config files are
 **deprecated and have no effect on switching**: that answer belongs to `pi-subagents` now. They are still
@@ -216,7 +234,15 @@ When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the 
 (probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and posts
 `POST /v1/handoff {from, cwd, brief, goal, kind, stopOld: true}` — the hub creates the replacement session,
 posts the kickoff and aborts the old one (idle, not killed). That is the whole handoff; this process keeps
-no pending state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`.
+no pending state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`,
+`kickoffMode`.
+
+Kickoff mode on this path: `brief` stays the full brief in `kickoffMode:"full"`. In `pointer` mode the body
+sent to the hub is the same short pointer text the TUI path uses (the package still archives the full brief
+here); the hub prepends its own `【pi:handoff:kickoff】 # <goal>` header, so the goal stays visible in the web
+UI. The hub contract is unchanged — no new field. If the endpoint is not local (`PI_HUB_URL` pointing at
+another machine), the package sends the full brief instead: a path in this machine's `~/.pi/agent` state
+directory is not readable by a pi process running over there.
 
 Endpoint: `PI_HUB_URL` (injected by hub ≥ v0.23.1 for every spawned session) >
 `~/.config/pi-hub/listen.json` > the loopback default port. The file fallback only matters for older hubs,

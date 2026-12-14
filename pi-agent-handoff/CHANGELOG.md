@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.0 — 2026-12-14
+
+**简洁模式：新会话拿到的是「交接进度文件在这里」，不是一整篇待办清单**
+
+- 新增 `agent-handoff.json` 的 `kickoffMode`：`pointer`（默认）| `full`。
+  - `pointer`：brief 全文照旧落盘（`<agentDir>/state/agent-handoff/briefs/`），kickoff 只发
+    「文件绝对路径 + 这是资料不是任务清单 + 先按自己判断规划（子代理/lane/核实前提/批次）、动手前读一遍」。
+    brief 正文一个字都不抄进 kickoff（`test/kickoff-pointer.test.mjs` 的阴性判据）。
+  - `full`：0.10.x 的行为（brief 全文当第一条消息），保留作逃生门。
+- 动机：brief 写得越具体，新会话越容易把交接当成任务清单直接开工，跳过「要不要派子代理 / 分几条 lane /
+  先核实哪些前提」——而这正是换一个干净上下文的全部意义。只加 prompt 约束改不了这个习惯，所以把
+  「读不读、什么时候读」的时机交还给新会话。
+- 判定只在一处（`src/brief.ts` 的 `kickoffFor`）：`pointer` 只在文件**真的在盘上**时成立，归档写失败 ⇒
+  退回全文（发一个读不到的指针比啰嗦糟得多）。hub 路径同理：端点不在本机时（`PI_HUB_URL` 指向别的机器）
+  那个路径对它没用 ⇒ 全文；本机端点则把同一段指针正文当 `brief` 发给 hub（契约不变，不再加字段），
+  hub 自己的 `【pi:handoff:kickoff】 # <goal>` 前缀让目标在 web UI 里仍然可见。
+- 审计新增 `kickoffMode` / `kickoffBytes` / `briefFile`（`dispatch` 与 `swapped` 两行都写）：
+  「这次交接有多少内容被挡在规划之外」是可量的数，不是说法。
+- 手敲 `/handoff-new <text>` 也走同一份口径：没有 pending 时现场落盘再给指针。
+- tool 的 `description` / `promptGuidelines` 同步：brief 该写多细就写多细（它不再一次性注入）。
+- 用例 127 → 135（+8：指针/全文/落盘失败退回/本机端点/hub 指针/手敲路径）。
+
 ## 0.10.4 — 2026-12-13
 
 - 发布本版把 0.10.3 之后「未发布」的重构带上 npm：hub 客户端收进 `src/providers/`

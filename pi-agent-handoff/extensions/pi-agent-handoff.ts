@@ -50,7 +50,7 @@ import { Type } from "typebox";
 
 import { appendHandoffAudit, clampGoal } from "../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../src/audit-log.ts";
-import { MAX_BRIEF_BYTES, assertBriefLength, buildKickoff, saveBrief as saveBriefTo } from "../src/brief.ts";
+import { MAX_BRIEF_BYTES, assertBriefLength, buildKickoff, kickoffFor, saveBrief as saveBriefTo } from "../src/brief.ts";
 import {
 	inChildProcess,
 	isBootSession,
@@ -174,9 +174,10 @@ export default function (pi: ExtensionAPI) {
 		label: "Session Handoff",
 		description:
 			"Hand the work to a brand-new session: pass a self-contained brief (or the batch facts done/todo/human), " +
-			"this run ends, a /new-equivalent session starts, and the brief is sent there as its first message so work " +
-			"continues without a human. Use when the context is nearly full or the remaining work is scattered enough " +
-			"to want a clean context (e.g. to fan out subagents). Irreversible: the current session is not resumed automatically.",
+			"this run ends and a /new-equivalent session starts from it, so work continues without a human. The brief is " +
+			"persisted in full; by default the new session's first message is a pointer to that file (plan first, read it " +
+			"before acting), not the text itself. Use when the context is nearly full or the remaining work is scattered " +
+			"enough to want a clean context (e.g. to fan out subagents). Irreversible: the current session is not resumed automatically.",
 		parameters: Type.Object({
 			brief: Type.Optional(
 				Type.String({
@@ -197,6 +198,7 @@ export default function (pi: ExtensionAPI) {
 		promptGuidelines: [
 			"Use session_handoff when the context is nearly full or the remaining work is scattered enough that a clean context (and fresh subagent fan-out) beats continuing here; the brief must be self-contained (background, absolute paths, to-dos, acceptance checks) because the new session cannot see this conversation.",
 			"Finishing a batch while the project still has non-human work: session_handoff({done, todo, human}) composes that brief for you (a written `brief` still wins over these three). With all of them empty the call is refused (no-brief).",
+			"`agent-handoff.json` `kickoffMode` defaults to `pointer`: the replacement session gets the brief's file path plus \"this is material, not a to-do list — plan first, read before acting\", so write the detail into the brief anyway; it is not injected and therefore cannot preempt the new session's own planning. `kickoffMode:\"full\"` injects the brief verbatim instead.",
 			"session_handoff ends this run and drops process-local scheduled continuations and foreground subagent bindings; background async subagents follow the work when pi-subagents allows it. Do not use it for work that this run can finish.",
 		],
 		async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -284,7 +286,16 @@ export default function (pi: ExtensionAPI) {
 				refuse("brief-too-short", tooShort, { briefBytes });
 				return;
 			}
-			log({ event: "dispatch", briefBytes, goal: goalOfAttempt });
+			// `kickoffMode` 只有「brief 来自 pending」时此刻才已知（手敲的 brief 要等落盘后才知道形态），
+			// 那一路由下面的 `swapped` 补全；两种入口最终都会在审计里留下同一个口径。
+			log({
+				event: "dispatch",
+				briefBytes,
+				goal: goalOfAttempt,
+				briefFile: attempt?.briefFile,
+				kickoffMode: attempt?.kickoffMode,
+				kickoffBytes: attempt?.kickoff ? Buffer.byteLength(attempt.kickoff, "utf8") : undefined,
+			});
 			if (briefBytes > MAX_BRIEF_BYTES) {
 				refuse(
 					"brief-too-large",
@@ -345,7 +356,20 @@ export default function (pi: ExtensionAPI) {
 			const parentSession = ctx.sessionManager.getSessionFile();
 			provider.take();
 			lastHandoff.stamp(Date.now(), sessionId, cwd);
-			const kickoff = buildKickoff(text, goal);
+			/**
+			 * kickoff 的形态在 provider 置 pending 时已经算好（`attempt.kickoff`）——重放（`replay`）就直接用它，
+			 * 指针模式与全文模式在这里不再各判一次。
+			 *
+			 * 手敲 `/handoff-new <text>`（`replay=false`）没有 pending：按同一份 `kickoffMode` 现场合成，
+			 * 指针模式要先把这段 text 落盘（写不进去 ⇒ `kickoffFor` 自己退回全文）。
+			 */
+			const typedBriefFile = replay ? attempt?.briefFile : saveBriefTo(BRIEF_DIR, text, { sessionId, sessionFile: parentSession, cwd, goal });
+			const planned =
+				replay && attempt?.kickoff
+					? { text: attempt.kickoff, mode: attempt.kickoffMode ?? ("full" as const) }
+					: kickoffFor({ mode: readConfig().kickoffMode, brief: text, goal, briefFile: typedBriefFile });
+			const kickoff = planned.text;
+			const kickoffBytes = Buffer.byteLength(kickoff, "utf8");
 
 			let replacementSessionId: string | null = null;
 			/** `withSession` 是否真的跑过：这是「换会话已经发生」的唯一局部证据（不依赖宿主提供 sessionManager）。 */
@@ -408,7 +432,15 @@ export default function (pi: ExtensionAPI) {
 					{ briefBytes },
 				);
 			} else {
-				log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal) });
+				log({
+					event: "swapped",
+					briefBytes,
+					replacementSessionId,
+					goal: clampGoal(goal),
+					briefFile: typedBriefFile,
+					kickoffMode: planned.mode,
+					kickoffBytes,
+				});
 			}
 		},
 	});

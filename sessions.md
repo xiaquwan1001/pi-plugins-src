@@ -1,28 +1,28 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-13 17:38（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-14 08:39（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 821 | 2026-12-13 |
-| pi-wechat-gateway | 143 | 2026-12-13 |
-| pi-context-readout | 68 | 2026-12-12 |
-| pi-file-write-guard | 117 | 2026-12-12 |
-| pi-web-search-local | 156 | 2026-12-12 |
-| pi-mailbox | 249 | 2026-12-13 |
-| pi-session-integrity | 116 | 2026-12-13 |
-| pi-auto | 329 | 2026-12-13 |
-| pi-reload-queue | 41 | 2026-12-12 |
+| pi-agent-handoff | 825 | 2026-12-13 |
+| pi-wechat-gateway | 144 | 2026-12-13 |
+| pi-context-readout | 71 | 2026-12-13 |
+| pi-file-write-guard | 118 | 2026-12-12 |
+| pi-web-search-local | 159 | 2026-12-13 |
+| pi-mailbox | 254 | 2026-12-13 |
+| pi-session-integrity | 118 | 2026-12-13 |
+| pi-auto | 324 | 2026-12-13 |
+| pi-reload-queue | 42 | 2026-12-13 |
 | pi-plugin-kit | 58 | 2026-12-12 |
 | mcp-stdio-server | 20 | 2026-12-12 |
-| pi-undo-stack | 34 | 2026-12-12 |
-| pi-session-spawn | 7 | 2026-12-13 |
+| pi-undo-stack | 35 | 2026-12-13 |
+| pi-session-spawn | 8 | 2026-12-13 |
 | pi-hub-status | 17 | 2026-12-13 |
 
-## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 当新会话首句（kickoff 带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 127（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过；另 2 条 kickoff 固定开销预算）
+## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针（`kickoffMode:"pointer"`；带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 135（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过；另 2 条 kickoff 固定开销预算）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -108,10 +108,10 @@
 | 2026-12-13 05:19 | 137 | Task: 执行 PLAN 的 L2 lane（pi-session-integrity：打开 ≠ 写者，owner 延迟认领）。先读 /h | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 04:17 | 122 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 | 2026-12-07 13:16 | 81 | 我们本地经历了几轮插件的重构和增删以后现在留下了哪些能力？今天我需要了解的是关于多个pi进程试图操作同一个会话。我想知道，如果我在主机终端上 | `2026-12-07T13-16-04-676Z_52fde301-4bcc-4463-bbcf-92cf5f44e59a.jsonl` |
+| 2026-12-13 09:47 | 72 | Task: lane WD（pi-hub web）：切会话后**文字草稿丢**，但附件留着。上一次同工单派发因网关故障在「刚读完文件」的时候 | `session.jsonl` ⤬未收藏 |
 |  | 69 | (无标题) | `9fa9909d-6a62-466c-843a-34d8341b313b_worker_transcript.jsonl` ⤬未收藏 |
 |  | 57 | (无标题) | `f5b5a4d3-f0d0-4aed-b154-38acd9bee53c_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-13 06:13 | 49 | Task: 收尾两项遗留（CAS 互斥 + 真双进程并发 e2e）。仓：/home/xuqianhui/pi-plugins（已提交到 15 | `session.jsonl` ⤬未收藏 |
-| 2026-12-08 08:15 | 47 | Task: 你是 lane `followups`（session-guard 拆分）的唯一写者。仓库 /home/xuqianhui/pi | `session.jsonl` ⤬未收藏 |
 
 ## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；**2026-12-11**：交接入口唯一化（`auto_switch` 去 `handoff`，保留一个发布周期 deprecated alias；交棒只走 `session_handoff`）+ 等待件按会话归属（`TimerEntry/BgJob` 加 `sessionId/origin`、v2 信封带 `procStart`；`/new` 无血缘不继承、`new(parentSession)`/`fork` 收养、`reload`/`resume` 继承；`off` 清本会话保留 shared；`shutdown` 仅 quit 删 state）；用例 170
 
@@ -136,8 +136,8 @@
 | 2026-12-08 03:52 | 26 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19， | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 05:26 | 18 | Task: 仓库 /home/xuqianhui/pi-plugins。先读 .pi/plans/plugin-audit-20261208 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 16 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
+| 2026-12-13 09:47 | 12 | Task: lane WD（pi-hub web）：切会话后**文字草稿丢**，但附件留着。上一次同工单派发因网关故障在「刚读完文件」的时候 | `session.jsonl` ⤬未收藏 |
 | 2026-12-12 08:08 | 12 | 检查我们自研的插件，是否满足：1.内容自描述，不依赖任何本机的知识或路径，装上就能用；2.尽可能复用pi原生功能和api，最小化侵入；3.功 | `2026-12-12T08-08-54-469Z_01a2694c-3fc5-730a-8bf6-ef4604b7b0bf.jsonl` |
-|  | 12 | (无标题) | `3550b63c-8ce8-4ea6-ac48-949ed08382e9_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-plugin-kit — 零宿主依赖、零状态的叶子工具包：agentDir/expandHome/readJson/writeJsonAtomic/rotateLog/rotateLogUnique/procStart/pidAlive/shellQuote/once/localDate/inChildProcess/bootMarker/sessionIdentity/deliverAsOf/claimSettleDispatch。`/proc` stat 解析与原子 JSON 写（`writeJsonAtomic`，支持 `mode`）都只在这里出现，gate（`.pi/plans/plugin-audit-20261208/gate.sh --lane kit`）按「同文件 writeFileSync+renameSync 成对形状」机检防回流；唯一白名单是 `pi-mailbox/src/contract.mjs`（对外契约出口，被外部仓直接 import 的纯 .mjs，不能加 kit 依赖 ⇒ 第二真源而非重复）。pi-auto 两处 store 与 `pi-session-integrity/src/paths.mjs` 已于 2026-12-08 迁入。各包只留薄层；用例 44
 

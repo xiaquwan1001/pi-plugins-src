@@ -26,6 +26,15 @@ export interface HandoffAuditEvent {
 	cwd?: string;
 	sessionId?: string | null;
 	briefBytes?: number;
+	/** brief 落盘路径（`<state>/agent-handoff/briefs/…`）：指针模式的 kickoff 指的就是它，事后对账用。 */
+	briefFile?: string;
+	/**
+	 * 这次 kickoff 发的是什么：`pointer`（只给 brief 的路径 + 「先自己规划」，`kickoffMode:"pointer"`）|
+	 * `full`（brief 全文注入，旧行为）。换手后「新会话看没看到待办」取决于这个值。
+	 */
+	kickoffMode?: "pointer" | "full";
+	/** kickoff 消息的字节数（`pointer` 时应当远小于 `briefBytes`；两者差 = 被挡在规划之外的内容量）。 */
+	kickoffBytes?: number;
 	/**
 	 * brief 从哪来：`written`（调用方写好）| `renew`（按 done/todo/human 机械合成）| `mechanical`（到线自动交接）。
 	 * 同一个 `via:"tool"` 里也要分得清「模型写的」与「按三段事实合成的」。

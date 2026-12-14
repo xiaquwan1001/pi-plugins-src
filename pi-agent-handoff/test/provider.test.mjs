@@ -88,10 +88,15 @@ test("submit(kind:renew)：合成 brief + 归档 + 落 dispatch 审计；settle 
 		assert.deepEqual(host.sent, [{ text: "/handoff-new", opts: { deliverAs: "followUp", expandPromptTemplates: true } }]);
 		await host.command("");
 		assert.equal(host.calls.newSession.length, 1);
+		// 默认 `kickoffMode:"pointer"`：kickoff 只带指针，「已完成/剩余/卡人」三段在落盘文件里，
+		// 不会一次性压到新会话的规划之前。
 		const kickoff = host.calls.sendUserMessage[0].text;
-		assert.ok(kickoff.includes(DONE), "已完成清单进 kickoff");
-		assert.ok(kickoff.includes(TODO), "剩余待办进 kickoff");
-		assert.ok(kickoff.includes("等 CI 凭据"), "卡人项进 kickoff");
+		assert.ok(kickoff.includes(submitted.briefFile), "kickoff 指向归档的 brief");
+		assert.equal(kickoff.includes(TODO), false, "待办不直接进 kickoff");
+		const saved = readFileSync(submitted.briefFile, "utf8");
+		assert.ok(saved.includes(DONE), "已完成清单在文件里");
+		assert.ok(saved.includes(TODO), "剩余待办在文件里");
+		assert.ok(saved.includes("等 CI 凭据"), "卡人项在文件里");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();

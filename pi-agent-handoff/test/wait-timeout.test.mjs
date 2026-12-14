@@ -52,7 +52,7 @@ test("waitForIdle 永不返回 ⇒ 上界到点后 handler 返回、审计 timeo
 	const { agent, host, read, lastHandoffFile } = await setup();
 	process.env.PI_AGENT_HANDOFF_WAIT_MS = String(WAIT_MS);
 	try {
-		await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
+		const recorded = await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
 		await host.emit("agent_settled", {});
 		assert.ok(existsSync(lastHandoffFile), "tool 记下 brief 时已盖上去抖时钟");
 
@@ -93,7 +93,7 @@ test("newSession 永不返回 ⇒ 同型收口，挂掉的那次 attempt 回滚�
 	const { agent, host, read, lastHandoffFile } = await setup();
 	process.env.PI_AGENT_HANDOFF_WAIT_MS = String(WAIT_MS);
 	try {
-		await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
+		const recorded = await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
 		await host.emit("agent_settled", {});
 
 		const healthy = host.ctx.newSession;
@@ -122,8 +122,8 @@ test("newSession 永不返回 ⇒ 同型收口，挂掉的那次 attempt 回滚�
 		host.ctx.newSession = healthy;
 		await host.command("");
 		assert.equal(host.calls.newSession.length, 1, "重放真的换了会话");
-		assert.equal(host.calls.sendUserMessage.length, 1, "重放把 brief 送进新会话");
-		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
+		assert.equal(host.calls.sendUserMessage.length, 1, "重放把 brief 的指针送进新会话");
+		assert.ok(host.calls.sendUserMessage[0].text.includes(recorded.details.briefFile));
 		assert.ok(host.calls.sendUserMessage[0].text.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "goal 也在回滚范围内");
 	} finally {
 		agent.cleanup();
@@ -138,7 +138,7 @@ test("newSession 跑完 withSession 才不返回 ⇒ 换手已发生：记 swapp
 	const { agent, host, read } = await setup();
 	process.env.PI_AGENT_HANDOFF_WAIT_MS = String(WAIT_MS);
 	try {
-		await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
+		const recorded = await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
 		await host.emit("agent_settled", {});
 
 		const healthy = host.ctx.newSession;
@@ -181,7 +181,7 @@ test("kickoff 那一轮跑很久（sendUserMessage 不返回）⇒ 不拖住换�
 	const { agent, host, read } = await setup();
 	process.env.PI_AGENT_HANDOFF_WAIT_MS = String(WAIT_MS);
 	try {
-		await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
+		const recorded = await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
 		await host.emit("agent_settled", {});
 
 		const healthy = host.ctx.newSession;

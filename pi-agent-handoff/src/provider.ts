@@ -23,9 +23,10 @@ import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf, submit as submitOf } from "./handoff-api.ts";
 import type { HandoffCapability, HandoffRefusalReason } from "./handoff-api.ts";
-import { hubCapability, hubManaged, hubSubmit, resolveHubEndpoint } from "./providers/hub.ts";
+import { hubCapability, hubManaged, hubSubmit, isLocalEndpoint, resolveHubEndpoint } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint } from "./providers/hub.ts";
 import type { LastHandoffStore } from "./last-handoff.ts";
+import { kickoffFor, pointerBody } from "./brief.ts";
 
 /** 全局注册键：`Symbol.for` 保证跨模块实例（同一进程里各方 import 路径不同也算同一个键）。 */
 export const HANDOFF_PROVIDER_KEY = Symbol.for("pi.handoff.provider");
@@ -38,6 +39,14 @@ export interface PendingHandoff {
 	seq: number;
 	cwd: string;
 	briefFile?: string;
+	/**
+	 * 这一份交接**已经算好的 kickoff 消息**（指针模式 = 短指针，全文模式 = 全文）：
+	 * pending 是「brief 已经定型」的时刻，kickoff 的形态不该到命令通道再判一次（两条通道各判一次必漂）。
+	 * `undefined` = 命令通道按自己的入口（手敲的 brief）现场合成。
+	 */
+	kickoff?: string;
+	/** 与 `kickoff` 配套的形态（只进审计：`pointer` = 只发了路径，`full` = 全文注入）。 */
+	kickoffMode?: "pointer" | "full";
 	/** 置位前的 `last-handoff.json` 快照：换手被取消/超时要连去抖时钟一起回滚（见 `rollback`）。 */
 	debounceBefore: { at: number; fromSessionId?: string };
 }
@@ -300,15 +309,27 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				{ sessionId, sessionFile: ctx.sessionManager?.getSessionFile?.(), cwd: ctx.cwd, goal: input.goal },
 				new Date(now()),
 			);
+			// kickoff 形态在这里一次定死（两条通道 + hub 共用）：`pointer` 需要 brief 真的在盘上；
+			// hub 端点不在本机时，路径对它那边的 pi 进程没意义 ⇒ 退回全文（`isLocalEndpoint`）。
+			const pointerUsable = deps.config().kickoffMode === "pointer" && Boolean(briefFile) && (!hub || isLocalEndpoint(hub.endpoint.url));
+			const kickoff = kickoffFor({
+				mode: pointerUsable ? "pointer" : "full",
+				brief: result.brief,
+				goal: input.goal,
+				briefFile,
+			});
 			const debounceBefore = deps.store.snapshot(ctx.cwd);
 			// 去掉抖时钟：交接从这一刻开始（命令通道真正换手时会再盖一次，那次才是权威时刻）
 			deps.store.stamp(now(), sessionId, ctx.cwd);
 			if (hub) {
 				// 原子路径：建新会话 + 投 kickoff +（stopOld）abort 旧会话，全在 hub 侧完成，本进程没有 pending。
+				// hub 自己会加前缀（`【pi:handoff:kickoff】 # goal` + 来路），所以这里只发**正文**：
+				// 指针模式下正文 `指针`（全文在盘上），否则仍是 brief 全文。
+				const hubBrief = kickoff.mode === "pointer" && briefFile ? pointerBody(briefFile, result.briefBytes) : result.brief;
 				const posted = await hubSubmit(hub.endpoint, {
 					from: sessionId,
 					cwd: ctx.cwd,
-					brief: result.brief,
+					brief: hubBrief,
 					goal: input.goal,
 					kind: input.kind,
 					stopOld: true,
@@ -320,6 +341,9 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					sessionId,
 					briefBytes: result.briefBytes,
 					briefSource: composed.source,
+					briefFile,
+					kickoffMode: kickoff.mode,
+					kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
 					// 成功/拒收都带 goal：混合链下「这次想干什么」与「被哪条判据挡下」一样重要
 					goal: clampGoal(input.goal),
 					...(posted.ok
@@ -329,7 +353,17 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				if (!posted.ok) return { ok: false, reason: posted.reason, message: posted.message, briefFile };
 				return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true, provider: "hub" };
 			}
-			pending = { brief: result.brief, goal: input.goal, kind: input.kind, seq: ++seq, cwd: ctx.cwd, briefFile, debounceBefore };
+			pending = {
+				brief: result.brief,
+				goal: input.goal,
+				kind: input.kind,
+				seq: ++seq,
+				cwd: ctx.cwd,
+				briefFile,
+				kickoff: kickoff.text,
+				kickoffMode: kickoff.mode,
+				debounceBefore,
+			};
 			arm(ctx.cwd);
 			appendHandoffAudit(deps.stateDir, {
 				event: "dispatch",
@@ -338,6 +372,9 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				sessionId,
 				briefBytes: result.briefBytes,
 				briefSource: composed.source,
+				briefFile,
+				kickoffMode: kickoff.mode,
+				kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
 				goal: clampGoal(input.goal),
 			});
 			return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true };

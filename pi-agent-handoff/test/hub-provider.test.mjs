@@ -233,7 +233,12 @@ test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；sub
 			assert.ok(posted, "必须真的发 POST /v1/handoff");
 			assert.equal(posted.body.from, "old-id");
 			assert.equal(posted.body.stopOld, true);
-			assert.match(posted.body.brief, /40\.0%.*≥ 35%/, "auto brief 由本包合成");
+			// 默认指针模式：hub 只收到指针正文（全文由本包落盘），hub 侧 kickoff 前缀仍带 goal。
+			assert.match(posted.body.brief, /【交接进度文件】/, "auto brief 由本包合成后落盘，hub 收到的是指针");
+			assert.equal(posted.body.brief.includes("40.0%"), false, "读数不进 kickoff（在文件里）");
+			const pointerTarget = posted.body.brief.match(/^  (.+)$/m)?.[1];
+			assert.ok(pointerTarget, "指针里必须给出 brief 的绝对路径");
+			assert.match(fs.readFileSync(pointerTarget, "utf8"), /40\.0%.*≥ 35%/, "被指向的文件里才是全文");
 
 			const events = fs.readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8")
 				.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));

@@ -37,6 +37,56 @@ const LOOP_HINT =
 	"前台命令与子代理绑定已随上一会话结束。)";
 
 /**
+ * 指针模式的尾巴：同样的**只有这个新会话会遇到的事实**，但不把「文件就是任务」说成命令 ——
+ * 否则又回到「照着清单开工」。
+ */
+const POINTER_HINT =
+	"\n\n---\n(handoff：后台计时器/后台命令随本进程存活，换会话仍能叫醒你；前台命令与子代理绑定已随上一会话结束。)";
+
+/**
+ * 指针模式的正文（**不带**来源标签与尾巴）：给 TUI 的 `buildPointerKickoff` 与 hub 的 `POST /v1/handoff`
+ * 的 `brief` 字段共用一份，两边措辞不会漂。
+ *
+ * 刻意不抄 brief 里的具体待办：这份文字的唯一职责是「告诉新会话文件在哪、什么时候读」，
+ * 一旦把目标也列出来，新会话就会跳过规划直接照着干（`kickoffMode:"pointer"` 要解决的正是这个）。
+ */
+export function pointerBody(briefFile: string, briefBytes?: number): string {
+	const size = briefBytes && briefBytes > 0 ? `（约 ${(briefBytes / 1024).toFixed(1)} KiB）` : "";
+	return [
+		`【交接进度文件】上一个会话把这次的背景、已定方案、待办、坑与验收写在这里${size}：`,
+		`  ${briefFile}`,
+		"",
+		"这是资料，不是任务清单：先按你自己的判断规划（要不要派子代理、分几条 lane、先核实哪些前提、要不要排批次/计时器），",
+		"再决定做哪一条；规划完、动手前读一遍该文件——它是唯一的交接记录，不读就会重做已完成的部分。",
+		"文件里「卡人的项」不要重试。",
+	].join("\n");
+}
+
+/** 指针模式的 kickoff 消息：来源标签 + `# goal` 标题 + `pointerBody` + 尾巴。 */
+export function buildPointerKickoff(body: string, goal?: string): string {
+	return `${notifyTag("handoff", "kickoff")} ` + (goal ? `# ${goal}\n\n${body}` : body) + POINTER_HINT;
+}
+
+/**
+ * 两条通道（provider 的 pending 与 `/handoff-new` 命令）共用的一次「kickoff 怎么发」判定。
+ *
+ * `pointer` 只有在**文件真的在盘上**时才成立：写不进去就退回全文注入 —— 宁可啰嗦，也不能让新会话
+ * 拿到一个读不到文件的指针（那才是丢交接）。
+ */
+export function kickoffFor(input: {
+	mode: "pointer" | "full";
+	brief: string;
+	goal?: string;
+	briefFile?: string;
+}): { text: string; mode: "pointer" | "full" } {
+	if (input.mode === "pointer" && input.briefFile) {
+		const body = pointerBody(input.briefFile, Buffer.byteLength(input.brief, "utf8"));
+		return { text: buildPointerKickoff(body, input.goal), mode: "pointer" };
+	}
+	return { text: buildKickoff(input.brief, input.goal), mode: "full" };
+}
+
+/**
  * 新会话的第一条消息：来源标签 + `# goal` 标题（有 goal 时）+ brief + 交接说明。
  *
  * 标签（`【pi:handoff:kickoff】`）是**机械区分**用的：这条不是人敲的，是上一个会话交接过来的。

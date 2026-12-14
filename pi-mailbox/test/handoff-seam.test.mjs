@@ -130,7 +130,7 @@ function seedAgentDir(agentDir) {
 	writeFileSync(join(bundleDir, "guard.js"), "export const createSessionSwitchGuard = () => {}; // pi-switch-policy patch\n");
 }
 
-test("seam：auto_switch handoff → settle → /handoff-new 被另一扩展消费，newSession 恰好 1 次且新会话首条消息含 brief", async () => {
+test("seam：auto_switch handoff → settle → /handoff-new 被另一扩展消费，newSession 恰好 1 次且新会话拿得到 brief（指针或全文）", async () => {
 	const saved = saveEnv(SEAM_ENV);
 	const tmp = mkdtempSync(join(tmpdir(), "pi-mailbox-seam-"));
 	try {
@@ -180,8 +180,13 @@ test("seam：auto_switch handoff → settle → /handoff-new 被另一扩展消�
 		assert.equal(host.calls.newSession, 1, "两个扩展都监听 agent_settled，换会话只许发生一次");
 		assert.equal(host.calls.replacementMessages.length, 1, "新会话只该收到一条 kickoff");
 		const kickoff = host.calls.replacementMessages[0];
-		assert.match(kickoff, /SEAM-DONE-标记/, "新会话首条消息必须带 brief 的「已完成」内容");
-		assert.match(kickoff, /SEAM-TODO-标记/, "新会话首条消息必须带 brief 的待办指针");
+		// pi-agent-handoff 0.11.0 起 kickoff 默认是**指针**（`kickoffMode:"pointer"`）：正文在落盘文件里。
+		// seam 判据是「事实真的到了新会话手里」，所以两种形态都接受 —— 指针时必须能在被指向的文件里读到。
+		const pointer = kickoff.match(/^  (\/.+)$/m)?.[1];
+		const delivered = pointer && fs.existsSync(pointer) ? kickoff + readFileSync(pointer, "utf8") : kickoff;
+		if (pointer) assert.ok(fs.existsSync(pointer), `指针必须指向真实文件：${pointer}`);
+		assert.match(delivered, /SEAM-DONE-标记/, "新会话必须拿到 brief 的「已完成」内容（kickoff 或它指向的文件）");
+		assert.match(delivered, /SEAM-TODO-标记/, "新会话必须拿到 brief 的待办指针（kickoff 或它指向的文件）");
 		assert.match(kickoff, /后台计时器\/后台命令随本进程存活/, "kickoff 要带 LOOP_HINT 口径（盘上计时器存活）");
 
 		await host.emit("session_shutdown", { reason: "quit" });

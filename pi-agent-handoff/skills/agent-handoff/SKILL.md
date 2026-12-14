@@ -6,8 +6,9 @@ description: Hand work to a fresh Pi session with a self-contained brief when co
 # Agent handoff（把活交给一个全新会话）
 
 Tool: `session_handoff(brief, goal?)`. It ends the current run, opens a brand-new session
-(`/new` equivalent, lineage recorded in the session header as `parentSession`), and sends `brief`
-there as the first message — the replacement session starts working on its own. Human entry point:
+(`/new` equivalent, lineage recorded in the session header as `parentSession`), and kicks it off from
+`brief` — by default with a pointer to the brief's file (see "What the replacement session actually
+receives" below). Human entry point:
 `/handoff-new [brief text]`.
 
 ## When to use it
@@ -36,6 +37,21 @@ The new session cannot see this conversation, so the brief must be self-containe
 If it does not fit, write the long form to a file and pass the path. Limits: `minBriefChars`
 (default 40) up to 32 KiB; every brief is also persisted under
 `$PI_CODING_AGENT_DIR/state/agent-handoff/briefs/` for audit.
+
+## What the replacement session actually receives
+
+`agent-handoff.json` `kickoffMode` decides the first message:
+
+- `"pointer"` (default): the brief's absolute path plus "this is material, not a to-do list — plan
+  first (subagents? lanes? which premises to verify?), read the file before acting". Nothing from the
+  brief body is copied into it.
+- `"full"`: the brief verbatim as the first message (the 0.10.x behaviour).
+
+So do **not** compress the brief to keep the kickoff short — the kickoff is short by construction.
+Write the background, decisions, paths, to-dos, pitfalls and acceptance checks in full; the next session
+reads them when *it* decides to (which is the point: a detailed to-do list in the first message makes the
+new session start executing instead of planning). The pointer is only sent if the file really exists; a
+failed write falls back to the full brief.
 
 ## After the handoff
 

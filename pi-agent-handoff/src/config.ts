@@ -13,6 +13,7 @@ import { bootMarker, inChildProcess, readJson } from "pi-plugin-kit";
 
 const SWITCH_ANSWERS = ["take", "leave", "stay"] as const;
 const SWITCH_POLICIES = ["ask", "take", "leave", "stay"] as const;
+const KICKOFF_MODES = ["pointer", "full"] as const;
 
 /** `minBriefChars` 的默认值（太短的 brief 不可能是自包含的）。 */
 const DEFAULT_MIN_BRIEF = 40;
@@ -30,6 +31,16 @@ export type HandoffConfig = {
 	/** @deprecated suggestion only: `sessionSwitch.timeoutAnswer`. */
 	switchTimeoutAnswer: (typeof SWITCH_ANSWERS)[number];
 	minBriefChars: number;
+	/**
+	 * 新会话的第一条消息怎么发：
+	 *   - `pointer`（默认，简洁模式）：brief 全文落盘，kickoff 只给路径 + 「先自己规划，动手前读一遍」；
+	 *   - `full`：brief 全文原样注入 kickoff（0.10.x 及以前的行为）。
+	 *
+	 * 为什么默认 `pointer`：brief 里写得越具体（待办一条条列出来），新会话越容易把交接当成任务清单直接开工，
+	 * 跳过「要不要派子代理 / 分 lane / 核实前提」这一步。指针把「读不读、怎么读」的时机还给新会话，
+	 * 而全文仍在盘上（`briefFile`），一份不少。
+	 */
+	kickoffMode: (typeof KICKOFF_MODES)[number];
 };
 
 const DEFAULTS: HandoffConfig = {
@@ -37,6 +48,7 @@ const DEFAULTS: HandoffConfig = {
 	switchPromptTimeoutMs: 180_000,
 	switchTimeoutAnswer: "take",
 	minBriefChars: DEFAULT_MIN_BRIEF,
+	kickoffMode: "pointer",
 };
 
 function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -55,6 +67,7 @@ export function readConfig(file: string): HandoffConfig {
 		switchPromptTimeoutMs: Number.isFinite(timeout) && timeout >= 0 ? timeout : DEFAULTS.switchPromptTimeoutMs,
 		switchTimeoutAnswer: pick(raw.switchTimeoutAnswer, SWITCH_ANSWERS, DEFAULTS.switchTimeoutAnswer),
 		minBriefChars: Number.isFinite(minBrief) && minBrief > 0 ? minBrief : DEFAULTS.minBriefChars,
+		kickoffMode: pick(raw.kickoffMode, KICKOFF_MODES, DEFAULTS.kickoffMode),
 	};
 }
 

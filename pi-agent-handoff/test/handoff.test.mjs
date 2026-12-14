@@ -126,8 +126,10 @@ test("records the brief, ends the run, and dispatches the command once settled",
 		assert.equal(host.calls.sendUserMessage.length, 1);
 		const kickoff = host.calls.sendUserMessage[0].text;
 		assert.ok(kickoff.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "kickoff 带来源标签 + goal 标题");
-		assert.ok(kickoff.includes(BRIEF));
-		assert.match(kickoff, /上面的 brief 就是任务/);
+		// 默认 `kickoffMode:"pointer"`：新会话拿到的是落盘文件的路径，不是 brief 正文（正文会压住它自己的规划）。
+		assert.ok(kickoff.includes(briefFile), "指针指向落盘的 brief");
+		assert.equal(kickoff.includes(BRIEF), false, "brief 正文不再一次性注入 kickoff");
+		assert.match(kickoff, /这是资料，不是任务清单/);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -255,7 +257,7 @@ test("the /handoff-new channel debounces: two dispatches 15 s apart are one hand
 test("a typed /handoff-new cannot swap while the tool's recorded attempt is pending (dual dispatch)", async () => {
 	const { agent, host } = await setup();
 	try {
-		await host.tool({ brief: BRIEF });
+		const recorded = await host.tool({ brief: BRIEF });
 		assert.equal(host.calls.newSession.length, 0);
 
 		await host.command("a different brief typed by someone else, long enough to be accepted");
@@ -265,7 +267,7 @@ test("a typed /handoff-new cannot swap while the tool's recorded attempt is pend
 		// The dispatch of the recorded attempt itself is that same handoff, so it still goes through once.
 		await host.command("");
 		assert.equal(host.calls.newSession.length, 1);
-		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
+		assert.ok(host.calls.sendUserMessage[0].text.includes(recorded.details.briefFile), "指针指向 tool 落盘的 brief");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -302,7 +304,7 @@ test("a cancelled switch keeps the brief (goal included), so /handoff-new can re
 		assert.equal(host.calls.sendUserMessage.length, 1, "the retry reaches the replacement session");
 		const kickoff = host.calls.sendUserMessage[0].text;
 		assert.ok(kickoff.startsWith("【pi:handoff:kickoff】 # ship 0.1.0\n\n"), "the restored snapshot keeps the goal too");
-		assert.ok(kickoff.includes(BRIEF), "the restored snapshot keeps the brief");
+		assert.ok(kickoff.includes(first.details.briefFile), "the restored snapshot keeps the pointer to the brief");
 
 		// The brief file written by the tool is untouched, so a later retry (or /handoff-new <brief>) can replay it.
 		assert.ok(first.details.briefFile && existsSync(first.details.briefFile));
@@ -333,7 +335,7 @@ test("a cancelled switch also rolls the debounce clock back: the tool retry is a
 		await host.command("");
 		assert.equal(host.calls.newSession.length, 2);
 		assert.equal(host.calls.sendUserMessage.length, 1, "the immediate retry reaches the replacement session");
-		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
+		assert.ok(host.calls.sendUserMessage[0].text.includes(retry.details.briefFile));
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -357,8 +359,8 @@ test("a failing swap keeps the brief too (the error is re-thrown, not swallowed)
 		const retry = await host.tool({ brief: BRIEF });
 		assert.equal(retry.isError, undefined, "a failed attempt must not consume the budget or the debounce clock");
 		await host.command("");
-		assert.equal(host.calls.sendUserMessage.length, 1, "the retry still carries the brief");
-		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
+		assert.equal(host.calls.sendUserMessage.length, 1, "the retry still points at the brief");
+		assert.ok(host.calls.sendUserMessage[0].text.includes(retry.details.briefFile));
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -420,22 +422,37 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 			switchPromptTimeoutMs: 180_000,
 			switchTimeoutAnswer: "take",
 			minBriefChars: 40,
+			kickoffMode: "pointer",
 		});
 
-		agent.writeConfig({ switchPolicy: "TAKE", switchPromptTimeoutMs: 0, switchTimeoutAnswer: "leave", minBriefChars: 12 });
+		agent.writeConfig({
+			switchPolicy: "TAKE",
+			switchPromptTimeoutMs: 0,
+			switchTimeoutAnswer: "leave",
+			minBriefChars: 12,
+			kickoffMode: "FULL",
+		});
 		assert.deepEqual(mod.readConfig(), {
 			switchPolicy: "take",
 			switchPromptTimeoutMs: 0,
 			switchTimeoutAnswer: "leave",
 			minBriefChars: 12,
+			kickoffMode: "full",
 		});
 
-		agent.writeConfig({ switchPolicy: "nonsense", switchPromptTimeoutMs: -5, switchTimeoutAnswer: "wait", minBriefChars: 0 });
+		agent.writeConfig({
+			switchPolicy: "nonsense",
+			switchPromptTimeoutMs: -5,
+			switchTimeoutAnswer: "wait",
+			minBriefChars: 0,
+			kickoffMode: "chatty",
+		});
 		assert.deepEqual(mod.readConfig(), {
 			switchPolicy: "ask",
 			switchPromptTimeoutMs: 180_000,
 			switchTimeoutAnswer: "take",
 			minBriefChars: 40,
+			kickoffMode: "pointer",
 		});
 	} finally {
 		agent.cleanup();
@@ -997,7 +1014,7 @@ test("replay（tool 自己派发的裸 /handoff-new）不被同一会话窗拦�
 		await host.command("");
 		assert.equal(host.calls.newSession.length, 1, "tool 记下 brief 之后的那次派发就是这次交接");
 		assert.equal(host.calls.sendUserMessage.length, 1);
-		assert.ok(host.calls.sendUserMessage[0].text.includes(BRIEF));
+		assert.ok(host.calls.sendUserMessage[0].text.includes(recorded.details.briefFile));
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
