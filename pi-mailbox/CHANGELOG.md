@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.5 — 2026-12-14
+
+- `bin/contract-check.mjs` 的 C26 判据换数据源：CI 的 packages 矩阵从 `.github/workflows/ci.yml` 的静态
+  `- { pkg: … }` include 行搬到 `scripts/ci-matrix.json`（唯一真源），并新增副判据「ci.yml 里不许再写死
+  第二份静态 include」。不变量不变（包名集合 ↔ 根 `workspaces` 双向差集为空），C26 的 id 保留。
+- 为什么补发：这段改动 2026-12-13 就进了仓，但 0.10.4 的 tarball 里还是旧实现 ⇒
+  `verify.sh --content`（同版本内容 ↔ npm tarball）长期红，1 处差异 = 这个文件。代码无行为变化（门禁脚本）。
 ## 0.10.4 — 2026-12-13（**开始淘汰 legacy 面**；0.10.3 号被 npm 占用未生效）
 
 **不兼容预告（本轮只警告、不移除；移除目标 1.0.0）**：新增 `src/deprecations.mjs` 作为「清理 legacy」的唯一真源，
