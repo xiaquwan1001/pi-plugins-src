@@ -84,6 +84,23 @@ test("isLocalEndpoint：只有本机端点能用「文件路径」这种指针",
 	}
 });
 
+test("归档文件名是内容寻址：同一份 brief ⇒ 同一个文件（hub 幂等键 `(from, sha256(brief))` 才命中）", async () => {
+	const { agent, mod } = await setup();
+	try {
+		const meta = { sessionId: "session-old-1", cwd: "/tmp/work", goal: "g" };
+		const first = mod.saveBrief(BRIEF, meta);
+		const again = mod.saveBrief(BRIEF, meta);
+		const other = mod.saveBrief(`${BRIEF} (v2)`, meta);
+		assert.ok(first && again && other);
+		assert.equal(again, first, "同一份 brief 的第二次提交必须落到同一个文件（指针正文才稳定 ⇒ hub 幂等生效）");
+		assert.notEqual(other, first, "不同内容必须分开归档");
+		assert.match(first, /\/[0-9a-f]{12}-session-\.md$/, "文件名 = sha256(brief) 前 12 位 + 会话前 8 位");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
 // ---------------------------------------------------------------- provider / 通道
 
 test("默认 pointer：pending.kickoff 只带指针，全文在 archive 里；换手后送的就是这一条", async () => {

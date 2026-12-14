@@ -85,6 +85,11 @@ The pointer is only used when the file actually exists (a failed archive write f
 brief) and, on the hub path, only when the endpoint is local (a file path is meaningless to a pi process
 on another machine).
 
+Archive file names are content-addressed (`<sha256(brief)[0:12]>-<sessionId[0:8]>.md`), not timestamped:
+the pointer puts that path into the kickoff, so a stable name makes "same handoff retried" produce the
+same message — which is what the hub's `(from, sha256(brief))` dedupe keys on. The dispatch time lives in
+the file header and in the audit rows.
+
 **Command `/handoff-new [brief text]`** — human entry point; no argument reuses the brief the model
 just wrote. It is also pi-auto's orchestration entry (`pi-auto` settles and dispatches the same command),
 so both channels sit behind the same gates: TUI-only, the 32 KiB brief ceiling and the 15 s debounce.

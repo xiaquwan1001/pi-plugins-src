@@ -1,20 +1,20 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-14 08:39（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-14 08:52（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 825 | 2026-12-13 |
+| pi-agent-handoff | 826 | 2026-12-13 |
 | pi-wechat-gateway | 144 | 2026-12-13 |
 | pi-context-readout | 71 | 2026-12-13 |
 | pi-file-write-guard | 118 | 2026-12-12 |
 | pi-web-search-local | 159 | 2026-12-13 |
 | pi-mailbox | 254 | 2026-12-13 |
 | pi-session-integrity | 118 | 2026-12-13 |
-| pi-auto | 324 | 2026-12-13 |
+| pi-auto | 325 | 2026-12-14 |
 | pi-reload-queue | 42 | 2026-12-13 |
 | pi-plugin-kit | 58 | 2026-12-12 |
 | mcp-stdio-server | 20 | 2026-12-12 |
@@ -22,7 +22,7 @@
 | pi-session-spawn | 8 | 2026-12-13 |
 | pi-hub-status | 17 | 2026-12-13 |
 
-## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针（`kickoffMode:"pointer"`；带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 135（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过；另 2 条 kickoff 固定开销预算）
+## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针（`kickoffMode:"pointer"`；带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 136（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过；另 2 条 kickoff 固定开销预算）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

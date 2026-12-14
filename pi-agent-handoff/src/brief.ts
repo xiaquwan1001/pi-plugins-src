@@ -7,6 +7,7 @@
  * 归档只是**审计/复现**用的：交接真正依赖的是内存里的 brief（`Pending`），所以这里写不进去只返回
  * `undefined`，不阻断交接。
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -97,8 +98,13 @@ export function buildKickoff(brief: string, goal?: string): string {
 }
 
 /**
- * 把 brief 归档到 `<briefDir>/<ISO 时间戳>-<sessionId 前 8 位>.md`（写在文件头里的是这次交接的来源）。
+ * 把 brief 归档到 `<briefDir>/<sha256(brief) 前 12 位>-<sessionId 前 8 位>.md`（文件头里是这次交接的来源与时刻）。
  * 返回路径，失败返回 `undefined`（best-effort：交接本身不依赖这个文件）。
+ *
+ * 文件名为什么是**内容寻址**而不是时间戳（2026-12-14）：指针模式的 kickoff 就是把路径交给新会话，
+ * 而 hub 侧的幂等键是 `(from, sha256(brief))` —— 名字里带时间戳会让「同一份 brief 的第二次 POST」
+ * 变成另一段正文，幂等表再也命不中（网络重试 = 多开一个会话）。内容寻址让「同一份 brief ⇒ 同一个
+ * 文件 ⇒ 同一段指针正文」，幂等恢复，顺带让归档本身幂等（内容相同的重交只覆盖同名文件）。
  */
 export function saveBrief(
 	briefDir: string,
@@ -108,8 +114,8 @@ export function saveBrief(
 ): string | undefined {
 	try {
 		fs.mkdirSync(briefDir, { recursive: true });
-		const stamp = now.toISOString().replace(/[:.]/g, "-");
-		const file = path.join(briefDir, `${stamp}-${meta.sessionId.slice(0, 8)}.md`);
+		const digest = createHash("sha256").update(brief, "utf8").digest("hex").slice(0, 12);
+		const file = path.join(briefDir, `${digest}-${meta.sessionId.slice(0, 8)}.md`);
 		const header = [
 			`<!-- handoff ${now.toISOString()} -->`,
 			`from-session: ${meta.sessionId}`,
