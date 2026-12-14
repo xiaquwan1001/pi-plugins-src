@@ -10,12 +10,17 @@ import test from "node:test";
 import { bootDoneMarkerPath, bootDoneSlug, bootDoneText, createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createHost, waitFor } from "./helpers.mjs";
 
-/** 假网关 CLI：把 argv 与正文分别落盘，按 `FAKE_GW_EXIT` 决定退出码。 */
+/** 假网关 CLI：把 argv 与正文分别落盘，按 `FAKE_GW_EXIT` 决定退出码。
+ *
+ * **写盘顺序要紧**：正文先写、调用日志后写。用例是靠「调用日志里出现 1 条」判断子进程已经跑完的，
+ * 反过来的顺序（日志先、正文后）会在两者之间留一个窗口 —— 断言读到日志就去读正文会 ENOENT。
+ * 2026-12-14 公开镜像 CI 上真踩到过（attempt 1 红 `ENOENT … gw-text.txt`，rerun 就绿）：
+ * 本地空闲机窗口几乎撞不上，CI 负载下就会。 */
 function fakeCli(dir, exitCode = 0) {
 	const file = join(dir, `gw-${exitCode}.sh`);
 	writeFileSync(
 		file,
-		`#!/bin/sh\nprintf '%s %s %s\\n' "$1" "$2" "$4" >> "$FAKE_GW_LOG"\nprintf '%s' "$3" > "$FAKE_GW_TEXT"\nexit ${exitCode}\n`,
+		`#!/bin/sh\nprintf '%s' "$3" > "$FAKE_GW_TEXT"\nprintf '%s %s %s\\n' "$1" "$2" "$4" >> "$FAKE_GW_LOG"\nexit ${exitCode}\n`,
 		{ mode: 0o755 },
 	);
 	chmodSync(file, 0o755);
@@ -38,6 +43,20 @@ function auditLines(host) {
 		.filter(Boolean)
 		.map((line) => JSON.parse(line));
 }
+
+test("假网关 CLI 先写正文后写调用日志（日志出现 ⇒ 正文已落盘，断言不会撞 ENOENT）", () => {
+	const d = mkdtempSync(join(tmpdir(), "pi-auto-gworder-"));
+	try {
+		const src = readFileSync(fakeCli(d), "utf8");
+		const textAt = src.indexOf("$FAKE_GW_TEXT");
+		const logAt = src.indexOf("$FAKE_GW_LOG");
+		assert.ok(textAt > -1 && logAt > -1, "脚本里两个落盘点都得在");
+		// 阴性控制：把顺序反过来（日志先写）就必红 —— 这正是 2026-12-14 CI 上 ENOENT 的形状。
+		assert.ok(textAt < logAt, `正文必须先落盘（textAt=${textAt} 应 < logAt=${logAt}），否则日志出现时正文还不存在`);
+	} finally {
+		rmSync(d, { recursive: true, force: true });
+	}
+});
 
 test("bootDoneText：有摘要 = 头/note/next/session 四行；无摘要 = 一行；都 ≤400 字符", () => {
 	const at = new Date(2026, 11, 13, 6, 5, 0).getTime();
@@ -79,6 +98,8 @@ test("正面：boot 会话 off 播报一次（假 CLI 起真子进程，正文/�
 
 		const [call] = gw.calls();
 		assert.equal(call, "send boot-proj-boot --priority=now", "参数：slug + priority=now（正文单独落盘）");
+		// 双保险：日志出现 ≠ 正文已落盘（假 CLI 的历史版本是先写日志）；等正文存在再读，避免 CI 上 ENOENT。
+		await waitFor(() => existsSync(gw.text));
 		assert.match(readFileSync(gw.text, "utf8"), /^【完成】proj-boot · \d\d:\d\d · 用时 \d+m\nnote: 批次做完\nnext: 接着看 §7\nsession sess-boo$/);
 		assert.ok(
 			await waitFor(() => auditLines(host).some((l) => l.kind === "boot-done-broadcast" && l.slug === "boot-proj-boot")),
