@@ -21,12 +21,14 @@ loaded. Measured on pi 1.10.0:
 | shape | what happens |
 |---|---|
 | meta package with only `dependencies` | dependencies are installed, **nothing of them loads**; with no resources of its own pi falls back to loading the package root as an extension and reports `Cannot find module` |
-| meta package that re-paths `./node_modules/<pkg>/extensions/*.ts` in its own `pi` manifest | resources load, **but** the same package installed separately loads a second copy (pi de-duplicates by resolved path): commands register twice and state roots split |
+| meta package that re-paths `node_modules/<pkg>/extensions/*.ts` in its own `pi` manifest | resources load — `docs/packages.md` explicitly asks for this, and a registry sample of 500 `pi-package` hits shows 3 publishers doing it (`@herbertgao/pi-extensions` 25 paths, `pi-dent-agent` 5, `@oisin-ee/oisinpi` 3). But every path is hand-copied from the dependency's internals, and the same package installed separately loads a second copy (pi de-duplicates by resolved path): commands register twice and state roots split |
 | this package: catalog + installer | nothing is loaded twice, nothing is silently pinned by proxy; the user always sees and owns the real `pi install` lines |
 
-So the honest entry is a **catalog plus an installer**, not a bundle. `npm` publishes the
-family as independent packages on purpose: each one is versioned, released and can be
-skipped on its own.
+There is no official bundle/umbrella concept (no such section in `docs/packages.md`, no
+facet on pi.dev/packages, no upstream issue proposing it), and the two real shapes are
+"one package with many resources" or "many packages installed one by one". We keep the
+latter and make the entry **a catalog plus an installer** instead of a bundle: each plugin
+stays versioned and released on its own, and a partial install stays a valid state.
 
 ## Tiers
 

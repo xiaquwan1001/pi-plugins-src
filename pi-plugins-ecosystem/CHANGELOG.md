@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 - 2026-12-14
+
+- README: state the measured verdict precisely. pi never loads a dependency's resources
+  automatically; `docs/packages.md` asks for hand-written `node_modules/...` paths and 3 of
+  500 sampled `pi-package` entries do that, but each path is copied from a dependency's
+  internals and that shape double-loads against a separate install of the same package.
+- No code change.
+
 ## 0.1.0 - 2026-12-14
 
 - First release: the entry point to the pi-plugins family.

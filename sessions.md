@@ -1,13 +1,13 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-14 11:57（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-14 12:17（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 821 | 2026-12-14 |
+| pi-agent-handoff | 825 | 2026-12-14 |
 | pi-wechat-gateway | 137 | 2026-12-13 |
 | pi-context-readout | 71 | 2026-12-13 |
 | pi-file-write-guard | 112 | 2026-12-12 |
@@ -183,13 +183,13 @@
 |  | 9 | (无标题) | `7eb8ef9f-e75d-4aa3-b776-73d81780fdba_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 8 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
 
-## pi-session-spawn — 把「在一个项目里拉起一个平级 pi 会话（另一个 pi 进程，不是 subagent）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn`。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2，不复活已退役的 tmux 托管）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`（目标项目没会话时拉起再投递）、`handoff-watch`（收工接手优先调 CLI、失败回退旧 hub）；pi-auto 明确不在会话内 spawn（抢同一 marker；用例 45（+0 skip）
+## pi-session-spawn — 把「在一个项目里拉起一个平级 pi 会话（另一个 pi 进程，不是 subagent）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn`。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2，不复活已退役的 tmux 托管）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`（目标项目没会话时拉起再投递）、`handoff-watch`（收工接手优先调 CLI、失败回退旧 hub）；pi-auto 明确不在会话内 spawn（抢同一 marker；用例 47（+0 skip）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 | 2026-12-13 04:01 | 73 | Task: 把刚写好的 pi-session-spawn 收敛到「hub 已定稿的传输面」（唯一写者：pi-session-spawn/** | `session.jsonl` ⤬未收藏 |
 | 2026-12-13 03:13 | 64 | Task: 实现新包 pi-session-spawn（唯一写者：pi-session-spawn/** + 根 package.json  | `session.jsonl` ⤬未收藏 |
-| 2026-12-14 02:13 | 63 | 我们的拉起一个peer agent是怎么处理的？我看到的P40pro在喊代理修kirlin tool的bug时候，依然是用的子代理；这会让会 | `2026-12-14T02-13-25-378Z_26855465-71c0-4472-b938-608a12e63a45.jsonl` ⤬未收藏 |
+| 2026-12-14 02:13 | 63 | 我们的拉起一个peer agent是怎么处理的？我看到的P40pro在喊代理修kirlin tool的bug时候，依然是用的子代理；这会让会 | `2026-12-14T02-13-25-378Z_26855465-71c0-4472-b938-608a12e63a45.jsonl` |
 |  | 49 | (无标题) | `aab51bd0-eb10-4394-a149-aba23a5adff0_worker_transcript.jsonl` ⤬未收藏 |
 |  | 35 | (无标题) | `56d8bc2e-93d8-4984-ba90-f07443fb6e19_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-13 03:01 | 34 | 加一个插件功能？有时候我希望的不是子代理，而是拉起一个项目内部平级的会话。用于分担原来主会话的调度压力和具体事务。subagent在这里不合 | `2026-12-13T03-01-00-015Z_0ad21390-fc40-4f73-b3e7-53e6c3634870.jsonl` |
