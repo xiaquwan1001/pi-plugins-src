@@ -200,13 +200,13 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 				const resumed = now.keepAlive && wakeIdleNow(rt, ctx);
 				// 收工播报：只有真 off 才发（不 await；网关慢/挂了都不拖住 off）
 				if (action === "off") announceDone(now, note, String(p.next ?? ""));
-				// 早收工提示（2026-12-12 观察）：会话在上下文 ~10% 就写「收尾」，理由是「怕超」——
-				// 但交接提醒本来就是插件按实测自动注入的，没收到就是没到线。只在「裸 off + 远不到线」时说一句。
+				// 收工读数（2026-12-12 观察后改成纯事实）：只在「裸 off」时附一行实测余量，
+				// 让「还有非人工待办就继续做 / 要交棒就 off 带 next」变成看得见的选项，不训人。
 				const pct = rt.contextPercent(ctx);
 				const threshold = handoffThreshold();
 				const earlyExitHint =
 					action === "off" && !marker && pct !== null && pct < threshold - 10
-						? `\n  注意：上下文实测只 ${pct.toFixed(1)}%（交接线 ${threshold}%）：若只是「怕上下文超」而收尾，到线才需要交接（没到线就继续做）；还有非人工待办就继续做，或 off 带 next 留下接手意图。`
+						? `\n  上下文实测 ${pct.toFixed(1)}% 已用（交接线 ${threshold}%）：还有非人工待办就继续做；要留给下个会话就 off 带 next。`
 						: "";
 				return {
 					content: [

@@ -120,23 +120,24 @@ test("早收工提示：裸 off 且上下文远低于交接线时说一句；到
 		await h.boot({ reason: "startup" });
 		h.setPercent(10);
 		const early = await h.callTool("auto_switch", { action: "off" });
-		assert.match(early.content[0].text, /上下文实测只 10\.0%（交接线 35%）/);
+		assert.match(early.content[0].text, /上下文实测 10\.0% 已用（交接线 35%）/);
 
 		h.setPercent(36);
 		const atLine = await h.callTool("auto_switch", { action: "off" });
-		assert.doesNotMatch(atLine.content[0].text, /上下文实测只/, "到线才交接，不该再劝继续做");
+		assert.doesNotMatch(atLine.content[0].text, /上下文实测/, "到线才交接，不该再附读数");
 
 		h.setPercent(10);
 		const withNext = await h.callTool("auto_switch", { action: "off", next: "下一批：跑 CI", todo: "REPORT.md §3" });
-		assert.doesNotMatch(withNext.content[0].text, /上下文实测只/, "off 带 next = 合法的提前收工");
+		assert.doesNotMatch(withNext.content[0].text, /上下文实测/, "off 带 next = 合法的提前收工");
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("交接提醒文案显式钉住「读数看 context_usage、自估不作数」（机器读口径）", async () => {
+test("交接提醒文案：正向两段（事实 + 下一步），不带训人口吻", async () => {
 	const { handoffNudgeText } = await import("../src/policy/handoff-policy.ts");
 	const text = handoffNudgeText(40, 35, 1);
-	assert.match(text, /context_usage/);
-	assert.match(text, /自估不作数/);
+	assert.match(text, /40\.0% ≥ 35%/);
+	assert.match(text, /session_handoff/);
+	assert.doesNotMatch(text, /不作数|别怕|不要靠|别再开/, "只留正向陈述与一个下一步");
 });
