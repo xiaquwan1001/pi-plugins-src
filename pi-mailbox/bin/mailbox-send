@@ -34,7 +34,7 @@
  * --attach PATH（可重复；只写路径引用，不传二进制）、--attach-mime MIME（配合最后一个 --attach）。
  *
  * spawn-on-miss（2026-12-13）：`-C <dir> --spawn-if-missing` 在「该目录下没有在线会话」这条 exit 3 的路上
- * 先调一次 `pi-session-spawn --cwd <dir realpath> --source mailbox --kickoff <正文> --json` 拉一个平级会话；
+ * 先调一次 `pi-peer-agent --cwd <dir realpath> --source mailbox --kickoff <正文> --json` 拉一个平级会话；
  * CLI 成功即视为 kickoff 已作为新会话的首条用户消息投出（**不再写 inbox**，避免同一段正文进两次上下文），
  * stdout 打 `spawned <sessionId> (kickoff=delivered)` 并 exit 0。CLI 不存在/失败/超时 ⇒ 保持 exit 3，
  * stderr 第一行是 `spawn: <reason>`。与 --pid/--session-id/--to 同给 = 用法错 2（显式身份优先，不猜）。
@@ -98,7 +98,7 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --pin / --no-pin（默认 --pin：盖收件实例指纹 toPid/toSessionId/toLabel，读方据此扣下不属于本实例的件）
       --include-self（连本会话自己也投；身份选择器指向自己时也必须显式给）
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
-      --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-session-spawn 拉一个平级会话，再视为已投递）
+      --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-peer-agent 拉一个平级会话，再视为已投递）
       --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
 退出码：0 成功 / 2 用法（含两个身份选择器同时给、--to 的值里没有非空标签）/ 3 前置不满足（没有匹配的在线会话·身份选择器命中 0
         或 >1·范围命中多个会话而没显式 --all·只命中本会话自己）/ 4 环境不可用（写不进去）`;
@@ -136,7 +136,7 @@ function parse(argv) {
 		spawnGoal: null,
 		/** 逗号分隔的标签串，原样透传给 CLI（不在这里解析名册文法）。 */
 		spawnAllow: false,
-		/** CLI 路径覆盖（默认 PATH 里的 `pi-session-spawn`）；测试用。 */
+		/** CLI 路径覆盖（默认 PATH 里的 `pi-peer-agent`）；测试用。 */
 		spawnBin: null,
 		/** 给过任一 `--spawn-*` 配置项（用于“给了 spawn 参数却没开 --spawn-if-missing”的用法错）。 */
 		spawnConfigured: false,
@@ -550,7 +550,7 @@ function parseSpawnResult(stdout) {
 /**
  * spawn-on-miss：该范围（`-C`）下**没有在线会话**时拉一个平级会话（PLAN §5 的 mailbox 那行）。
  *
- * 投递选择：**不写 inbox**。`pi-session-spawn` 的 kickoff 已经是新会话的首条用户消息（`kickoff:"posted"`），
+ * 投递选择：**不写 inbox**。`pi-peer-agent` 的 kickoff 已经是新会话的首条用户消息（`kickoff:"posted"`），
  * 再按 sessionId 写一份 inbox 就是同一段正文进两次上下文（且新会话的 presence 要等它启动后才可读，
  * 本进程不该在这里等）。所以成功即视为已投递，失败原样返回 exit 3 并带上 CLI 的 reason。
  *
@@ -558,7 +558,7 @@ function parseSpawnResult(stdout) {
  */
 function spawnOnMiss(o, text) {
 	const cwd = realpathOrSelf(expandHomeTilde(o.dir));
-	const bin = o.spawnBin || "pi-session-spawn";
+	const bin = o.spawnBin || "pi-peer-agent";
 	const args = ["--cwd", cwd, "--source", "mailbox", "--kickoff", text];
 	if (o.spawnGoal) args.push("--goal", o.spawnGoal);
 	if (o.spawnAllow) args.push("--allow");

@@ -1,7 +1,7 @@
 {
-  "name": "pi-session-spawn",
-  "version": "0.2.0",
-  "description": "Pull one peer Pi session in a project: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, with a policy chain (depth / allowlist / reuse / quota) and the hub's POST /v1/handoff as the only v1 transport.",
+  "name": "pi-peer-agent",
+  "version": "0.3.0",
+  "description": "Pull one peer Pi session in a project — a fully equal sibling process, not a subagent: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, a policy chain (depth / allowlist / reuse / quota), the hub's POST /v1/handoff as the only v1 transport, and a minimal join notice (custom message, no user-input injection) to the sessions that were already in the same cwd.",
   "keywords": [
     "pi",
     "pi-package",
@@ -10,7 +10,9 @@
     "session",
     "spawn",
     "peer-session",
-    "hub"
+    "hub",
+    "peer-agent",
+    "peer"
   ],
   "type": "module",
   "license": "MIT",
@@ -18,9 +20,9 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
-    "directory": "pi-session-spawn"
+    "directory": "pi-peer-agent"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-session-spawn#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-peer-agent#readme",
   "bugs": {
     "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
@@ -28,16 +30,16 @@
     "node": ">=22.19.0"
   },
   "exports": {
-    ".": "./extensions/pi-session-spawn.ts",
+    ".": "./extensions/pi-peer-agent.ts",
     "./package.json": "./package.json"
   },
   "pi": {
     "extensions": [
-      "./extensions/pi-session-spawn.ts"
+      "./extensions/pi-peer-agent.ts"
     ]
   },
   "bin": {
-    "pi-session-spawn": "./bin/pi-session-spawn.mjs"
+    "pi-peer-agent": "./bin/pi-peer-agent.mjs"
   },
   "files": [
     "src",

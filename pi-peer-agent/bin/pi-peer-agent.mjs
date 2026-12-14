@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * pi-session-spawn —— 进程外入口（纯 node，无 TS strip loader；PLAN §2.2）。
+ * pi-peer-agent —— 进程外入口（纯 node，无 TS strip loader；PLAN §2.2）。
  *
- *   pi-session-spawn --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
+ *   pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
  *                    [--source tool|cli|mailbox|auto|handoff] [--reuse-live] [--allow]
  *                    [--depth N] [--parent-goal G] [--parent-session ID] [--from ID]
  *                    [--dry-run] [--json]
- *   pi-session-spawn --capability [--cwd DIR] [--json]
- *   pi-session-spawn --list [--json]
+ *   pi-peer-agent --capability [--cwd DIR] [--json]
+ *   pi-peer-agent --list [--json]
  *
  * 为什么必须是纯 node：仓外调用方（`handoff-watch` 是 python、`mailbox-send` 是纯 Node bin、systemd）
  * 不该 import 本包的 TS；`node_modules` 里的 `.ts` 也不能被 Node 直接加载。
@@ -149,15 +149,15 @@ function buildSpawnInput(flags) {
 	};
 }
 
-const HELP = `pi-session-spawn —— 在一个项目里拉起一个平级 pi 会话（v1 只经 hub 的 POST /v1/handoff）。
+const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会话（v1 只经 hub 的 POST /v1/handoff）。
 
 用法：
-  pi-session-spawn --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
+  pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
                    [--source tool|cli|mailbox|auto|handoff] [--reuse-live] [--allow]
                    [--depth N] [--parent-goal G] [--parent-session ID] [--from ID]
                    [--dry-run] [--json]
-  pi-session-spawn --capability [--cwd DIR] [--json]
-  pi-session-spawn --list [--json]
+  pi-peer-agent --capability [--cwd DIR] [--json]
+  pi-peer-agent --list [--json]
 退出码：0 成功 / 2 用法 / 3 前置不满足（白名单·配额·深度）/ 4 环境不可用（hub 不可达·hub 太老·internal）
 注：brief 至少 40 字符（hub 契约）；幂等归 hub（10 min）；--name/--model/--boot/--role/--labels/--work-scope
     是 v1 不支持（hub handoff 无此通道），见 PLAN §10 P2；停止/清理会话不归本命令。`;
@@ -252,6 +252,6 @@ try {
 	process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
 	// 未预期异常：按「环境不可用」退出，并把原因写 stderr（`--json` 时 stdout 仍保持空/单行）。
-	process.stderr.write(`pi-session-spawn: internal error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+	process.stderr.write(`pi-peer-agent: internal error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
 	process.exitCode = EXIT.environment;
 }

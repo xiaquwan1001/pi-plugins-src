@@ -99,8 +99,8 @@ const STATE_ROOTS = [
 		id: "state/auto",
 		markers: [/PI_AUTO_AGENT_STATE/, /["']state["']\s*,\s*["']auto["']/, /state\/auto/],
 		writers: ["pi-auto"], // 唯一写方：`pi-auto/src/kit/paths.ts` 的 autoRoot()
-		// 只读：pi-session-spawn 读 `takeover/allow.json`（无值守来源的白名单唯一真源，PLAN §3-2），不写。
-		readers: ["pi-session-spawn"],
+		// 只读：pi-peer-agent 读 `takeover/allow.json`（无值守来源的白名单唯一真源，PLAN §3-2），不写。
+		readers: ["pi-peer-agent"],
 	},
 	{
 		id: "state/agent-handoff",
@@ -125,14 +125,14 @@ const STATE_ROOTS = [
 		writers: ["pi-mailbox"], // 唯一写方：presence/<pid>.json、inbox/<pid>/
 		// 只读：wechat 用 presence 名册展示 status / 解析 `wechat_send pid=`（src/config.ts 自带一份
 		// mailboxRoot resolver —— REPORT §2「存活判据三套」记的债，本门只保证不出现第二个**写方**）。
-		// 只读：pi-session-spawn 读 presence 找同 cwd 活会话（复用闸），投递一律经 `mailbox-send` CLI。
-		readers: ["pi-wechat-gateway", "pi-session-spawn"],
+		// 只读：pi-peer-agent 读 presence 找同 cwd 活会话（复用闸），投递一律经 `mailbox-send` CLI。
+		readers: ["pi-wechat-gateway", "pi-peer-agent"],
 	},
 	{
 		id: "state/session-spawn",
 		markers: [/["']state["']\s*,\s*["']session-spawn["']/, /state\/session-spawn/],
-		writers: ["pi-session-spawn"], // 唯一写方：src/state.mjs 的 ledger/audit（成功才写）
-		readers: [], // 人用 `pi-session-spawn --list` 读；没有跨包读者
+		writers: ["pi-peer-agent"], // 唯一写方：src/state.mjs 的 ledger/audit（成功才写）
+		readers: [], // 人用 `pi-peer-agent --list` 读；没有跨包读者
 	},
 	{
 		id: "wechat inbox-queue",

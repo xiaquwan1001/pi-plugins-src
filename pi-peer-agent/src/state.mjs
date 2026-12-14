@@ -225,7 +225,7 @@ export function deliverViaMailboxSend(input) {
 	const bin = (env.PI_SESSION_SPAWN_MAILBOX_BIN ?? "").trim() || "mailbox-send";
 	const timeout = Number(input.timeoutMs) > 0 ? Number(input.timeoutMs) : 20_000;
 	try {
-		execFileSync(bin, ["--pid", String(pid), "--from", "pi-session-spawn", input.text], {
+		execFileSync(bin, ["--pid", String(pid), "--from", "pi-peer-agent", input.text], {
 			env,
 			timeout,
 			killSignal: "SIGKILL",

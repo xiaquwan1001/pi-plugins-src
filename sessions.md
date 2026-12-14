@@ -1,26 +1,26 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-14 15:42（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-14 18:40（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 836 | 2026-12-14 |
+| pi-agent-handoff | 839 | 2026-12-14 |
 | pi-wechat-gateway | 138 | 2026-12-13 |
 | pi-context-readout | 71 | 2026-12-13 |
-| pi-file-write-guard | 112 | 2026-12-12 |
+| pi-file-write-guard | 111 | 2026-12-12 |
 | pi-web-search-local | 151 | 2026-12-13 |
 | pi-mailbox | 241 | 2026-12-13 |
 | pi-session-integrity | 118 | 2026-12-13 |
-| pi-auto | 308 | 2026-12-14 |
+| pi-auto | 309 | 2026-12-14 |
 | pi-reload-queue | 42 | 2026-12-13 |
 | pi-plugin-kit | 58 | 2026-12-12 |
 | mcp-stdio-server | 20 | 2026-12-12 |
 | pi-plugins-ecosystem | 2 | 2026-12-14 |
 | pi-undo-stack | 35 | 2026-12-13 |
-| pi-session-spawn | 9 | 2026-12-14 |
+| pi-peer-agent | 0 | — |
 | pi-hub-status | 18 | 2026-12-13 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针（`kickoffMode:"pointer"`；带 `【pi:handoff:kickoff】` 标签；audit.log 写 `goal`（≤200 字符，与 hub `links[<id>].goal` 对账））。pi-subagents 换会话提示由**上游 sessionSwitch** 决定，不再打补丁：本机 settings.packages 暂时钉 `~/work/pi-subagents-7db673d4`（含 #3383；上游发版后切回 `npm:pi-subagents`），`extensions/subagent/config.json` 的 `sessionSwitch.timeoutAnswer=take` + `promptTimeoutMs=5000`；上游不支持时只读探测+提示，不写别人的安装/env；用例 136（+6 skip：live hub 联调 / 无 pi 宿主等按环境跳过；另 2 条 kickoff 固定开销预算）
@@ -186,16 +186,9 @@
 |  | 9 | (无标题) | `7eb8ef9f-e75d-4aa3-b776-73d81780fdba_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 05:01 | 8 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo）。先读 .pi/pla | `session.jsonl` ⤬未收藏 |
 
-## pi-session-spawn — 把「在一个项目里拉起一个平级 pi 会话（另一个 pi 进程，不是 subagent）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn`。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2，不复活已退役的 tmux 托管）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`（目标项目没会话时拉起再投递）、`handoff-watch`（收工接手优先调 CLI、失败回退旧 hub）；pi-auto 明确不在会话内 spawn（抢同一 marker；用例 48（+0 skip）
+## pi-peer-agent — 把「在一个项目里拉起一个**完全对等**的平级 pi 会话（另一个 pi 进程，不是 subagent、不是子会话）」做成多个插件共用的调用点：进程内 provider + 纯 node JSON CLI + 工具 `spawn_peer_session` + 命令 `/spawn` + 同 cwd 后来者通报。只做「拉」，不做调度/投递/名单；不新造白名单（只读 `takeover/allow.json`）；v1 传输只走 hub 的 `POST /v1/handoff`，hub 不可达就是明确失败（local/tmux 是 P2）；不参与 settle 派发。消费方：`mailbox-send --spawn-if-missing`、`handoff-watch`；pi-auto 明确不在会话内 spawn；用例 53（+0 skip）
 
-| 时间 | 提及 | 会话标题 | 会话文件 |
-|---|---|---|---|
-| 2026-12-13 04:01 | 73 | Task: 把刚写好的 pi-session-spawn 收敛到「hub 已定稿的传输面」（唯一写者：pi-session-spawn/** | `session.jsonl` ⤬未收藏 |
-| 2026-12-13 03:13 | 64 | Task: 实现新包 pi-session-spawn（唯一写者：pi-session-spawn/** + 根 package.json  | `session.jsonl` ⤬未收藏 |
-| 2026-12-14 02:13 | 63 | 我们的拉起一个peer agent是怎么处理的？我看到的P40pro在喊代理修kirlin tool的bug时候，依然是用的子代理；这会让会 | `2026-12-14T02-13-25-378Z_26855465-71c0-4472-b938-608a12e63a45.jsonl` |
-|  | 49 | (无标题) | `aab51bd0-eb10-4394-a149-aba23a5adff0_worker_transcript.jsonl` ⤬未收藏 |
-|  | 35 | (无标题) | `56d8bc2e-93d8-4984-ba90-f07443fb6e19_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-13 03:01 | 34 | 加一个插件功能？有时候我希望的不是子代理，而是拉起一个项目内部平级的会话。用于分担原来主会话的调度压力和具体事务。subagent在这里不合 | `2026-12-13T03-01-00-015Z_0ad21390-fc40-4f73-b3e7-53e6c3634870.jsonl` |
+（正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-peer-agent && sessfind --all <关键词>` 查）
 
 ## pi-hub-status — pi-hub（~/pi-hub-suite，独立项目）的**薄配套**：一个 `/hub` 命令摊开本机 hub 状态——地址解析与 hub 的 `src/listen.mjs` 同优先级（`PI_HUB_HOST`/`PI_HUB_PORT` > `~/.config/pi-hub/listen.json` > `127.0.0.1:6768`），在线时优先显示 `/v1/health.listen`（真实绑定值，`listen.json` 可能是旧的），3 s 超时，hub 没起/非 200/坏 JSON/坏端口都只出一条可执行提示；**无状态文件、无缓存、无事件钩子、无工具**，配对/重启/会话列表仍归 hub CLI（不复制第二份语义）。包内 skill `skills/pi-hub` 只留入口与判据，部署细节指回 hub 仓库；用例 15
 
@@ -212,10 +205,12 @@
 
 ## 已收藏、但本期不在任何项目 top-8 的会话
 
-（实体在入口会话库、原 slug 目录留软链；共 103 条，按时间倒序）
+（实体在入口会话库、原 slug 目录留软链；共 105 条，按时间倒序）
 
 | 时间 | 会话标题 | 会话文件 |
 |---|---|---|
+| 2026-12-14 02:13 | 我们的拉起一个peer agent是怎么处理的？我看到的P40pro在喊代理修kirlin tool的bug时候，依然是用的子代理；这会让会 | `2026-12-14T02-13-25-378Z_26855465-71c0-4472-b938-608a12e63a45.jsonl` |
+| 2026-12-13 03:01 | 加一个插件功能？有时候我希望的不是子代理，而是拉起一个项目内部平级的会话。用于分担原来主会话的调度压力和具体事务。subagent在这里不合 | `2026-12-13T03-01-00-015Z_0ad21390-fc40-4f73-b3e7-53e6c3634870.jsonl` |
 | 2026-12-11 07:56 | 【pi:handoff:kickoff】 # R4 两条 P2 + L4 剩余去重 + alias 退役评估（均为小项，见 REVIEW.m | `2026-12-11T07-56-29-012Z_1fba6de5-459c-452e-a4c8-00aca9b6d885.jsonl` |
 | 2026-12-09 01:54 | 最近两天有ai通过auto调handoff没生效的情况： auto_switch action="handoff" done="R485 已 | `2026-12-09T01-54-07-524Z_01a25882-0c24-71f4-9732-d64ccc803e74.jsonl` |
 | 2026-12-08 09:10 | 查一下npm上我们自己做的插件的曝光量 | `2026-12-08T09-10-38-595Z_01a254eb-5502-7638-88ed-6b549f1fe196.jsonl` |

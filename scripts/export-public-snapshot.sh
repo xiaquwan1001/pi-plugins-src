@@ -19,7 +19,7 @@ OUT="${1:-}"
 OUT="$(mkdir -p "$(dirname "$OUT")" && cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 [ ! -e "$OUT" ] || { echo "输出目录已存在：$OUT" >&2; exit 2; }
 
-PKGS="pi-agent-handoff pi-auto pi-file-write-guard pi-mailbox pi-plugin-kit pi-reload-queue pi-hub-status pi-session-integrity pi-session-spawn pi-undo pi-wechat-gateway context-meter web-search mcp-stdio-server pi-plugins-ecosystem"
+PKGS="pi-agent-handoff pi-auto pi-file-write-guard pi-mailbox pi-plugin-kit pi-reload-queue pi-hub-status pi-session-integrity pi-peer-agent pi-undo pi-wechat-gateway context-meter web-search mcp-stdio-server pi-plugins-ecosystem"
 
 echo "== 1/5 导出 HEAD（无历史）"
 mkdir -p "$OUT"
@@ -166,7 +166,7 @@ print("- **自包含**：tarball 里带全部运行代码；运行时依赖只�
       "宿主提供包（`@earendil-works/*`、`typebox`）只写 `peerDependencies`，绝不带副本（带副本会造出第二份类/注册表）。")
 print("- **环境无关**：不硬编码作者路径；配置只从 `PI_CODING_AGENT_DIR`/`HOME`/项目 `.pi/` 与各包自己的环境变量读，"
       "缺省就走默认值。")
-print("- **零配置**：装完即用，不需要写额外配置。需要外部服务的三个包（`pi-session-spawn`、`pi-hub-status` 要 pi-hub，"
+print("- **零配置**：装完即用，不需要写额外配置。需要外部服务的三个包（`pi-peer-agent`、`pi-hub-status` 要 pi-hub，"
       "`pi-wechat-gateway` 要微信登录 + systemd `--user`）在各自 README 顶部写明前置，缺前置时只给一条可执行提示、不崩。")
 print("- **幂等发布**：同一份源码 `npm pack` 两次逐字节相同（tarball sha256 一致），拿到包的人行为一致。")
 print("- **平台差异（如实写）**：Linux 专有读取只有两处 —— `/proc/<pid>/stat` 用于排除 pid 复用、`/proc/<pid>/fd` 用于"
