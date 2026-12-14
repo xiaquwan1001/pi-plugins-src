@@ -44,7 +44,7 @@ pi-mailbox 0.10.5 plugin
 pi-plugin-kit 0.6.1 library
 pi-reload-queue 0.1.7 plugin
 pi-session-integrity 0.6.1 plugin
-pi-peer-agent 0.1.3 plugin
+pi-peer-agent 0.3.0 plugin
 pi-undo-stack 0.1.6 plugin
 pi-wechat-gateway 0.8.7 skills
 pi-web-search-local 0.3.7 plugin

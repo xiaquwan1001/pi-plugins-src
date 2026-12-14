@@ -39,12 +39,17 @@ function writePresence(env, entry) {
 /** 假宿主：只记 `sendMessage`；`sendUserMessage` 被调用即失败（证明没走用户输入通道）。 */
 function fakeHost({ cwd, env, pid, entries, now }) {
 	const messages = [];
+	// 忙闲可切换：空闲当场落进会话，忙时排到下一条真实用户输入。
+	// 用闭包而不是 `this`（观察器把 `host.isIdle` 摘下来裸调）。
+	const state = { idle: true };
 	return {
 		messages,
 		cwd,
 		env,
 		pid,
 		now,
+		state,
+		isIdle: () => state.idle,
 		presence: () => entries(),
 		sendMessage(message, options) {
 			messages.push({ message, options });
@@ -117,11 +122,17 @@ test("观察器：基线里的老邻居不报，之后起来的才报（正文�
 		assert.equal(message.display, true);
 		assert.equal(message.content, peerNoticeText({ pid: 3000, joinedAt: started3 }));
 		assert.deepEqual(message.details, { pid: 3000, joinedAt: started3 });
-		assert.deepEqual(options, { deliverAs: "nextTurn" }, "不自起一轮：没有 triggerTurn，走 nextTurn");
+		assert.deepEqual(options, {}, "空闲：当场落进会话，不传 deliverAs、没有 triggerTurn（不起一轮）");
+
+		// 忙：排到下一条真实用户输入，不插进当前这轮的工具链。
+		host.state.idle = false;
+		entries = [...entries, { pid: 3002, cwd, startedAt: started3 }];
+		assert.equal(watcher.tick(), 1);
+		assert.deepEqual(host.messages.at(-1).options, { deliverAs: "nextTurn" });
 
 		// 去重：同一 pid 再扫一次不重复通报。
 		assert.equal(watcher.tick(), 0);
-		assert.equal(host.messages.length, 1);
+		assert.equal(host.messages.length, 2);
 		watcher.stop();
 	} finally {
 		iso.cleanup();

@@ -250,9 +250,11 @@ export default function (pi: ExtensionAPI) {
 	// 后来者通报（`src/peer-notice.mjs`）：同 cwd 又有平级会话起来时，**先起的那个**收到一条
 	// `customType:"pi-peer-agent:peer"` 的自定义消息（只用加入时间 + pid）。走 `pi.sendMessage`
 	// 而不是 `pi.sendUserMessage`：后者等同「用户敲了一句话」（会起一轮、会被 input 钩子看到），
-	// 语义也变成「用户在要求我做事」。`deliverAs:"nextTurn"` + 不带 `triggerTurn` ⇒ 不自起一轮。
-	// 只给长命、有 UI 的会话装观察器（与 pi-mailbox 留名册同一类会话）。
+	// 语义也变成「用户在要求我做事」。空闲时当场落进会话（不带 triggerTurn ⇒ 不自起一轮），
+	// 忙时排到下一条真实用户输入。只给长命、有 UI 的会话装观察器（与 pi-mailbox 留名册同一类会话）。
 	let watcher: ReturnType<typeof createPeerWatcher> | undefined;
+	/** 最近一次 session_start 的 ctx：观察器每次交付现取忙闲，不缓存 `isIdle()` 的结果。 */
+	let liveCtx: { isIdle?: () => boolean } | undefined;
 	const stopWatcher = () => {
 		watcher?.stop();
 		watcher = undefined;
@@ -261,8 +263,10 @@ export default function (pi: ExtensionAPI) {
 		stopWatcher();
 		if (ctx.mode !== "tui" && ctx.mode !== "rpc") return;
 		const identity = sessionIdentity(ctx);
+		liveCtx = ctx as unknown as { isIdle?: () => boolean };
 		watcher = createPeerWatcher({
-			// 形状由 `src/peer-notice.mjs` 定（customType/content/display/details + deliverAs:"nextTurn"），
+			isIdle: () => liveCtx?.isIdle?.() !== false,
+			// 形状由 `src/peer-notice.mjs` 定（customType/content/display/details + 忙闲分档的 deliverAs），
 			// 这里只做一次宿主类型收口，别在两边各写一份。
 			sendMessage: (message, options) =>
 				pi.sendMessage(

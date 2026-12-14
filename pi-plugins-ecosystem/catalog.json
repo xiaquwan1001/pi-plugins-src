@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -20,7 +20,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
