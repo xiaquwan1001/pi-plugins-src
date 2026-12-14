@@ -1,21 +1,45 @@
-# pi-session-spawn
+# pi-peer-agent
 
 **把「在一个项目里拉起一个平级 pi 会话」做成一个共享调用点**：一个进程内 provider
 （`globalThis[Symbol.for("pi.session.spawn.provider")]`，version 1）、一个 JSON CLI
-（`pi-session-spawn`）、一个 agent 工具（`spawn_peer_session`）和一个命令（`/spawn`）。
+（`pi-peer-agent`）、一个 agent 工具（`spawn_peer_session`）和一个命令（`/spawn`）。
 
 平级会话是**另一个 pi 进程**，不是 subagent：它自己跑、自己收工，可被 `pi --resume` / hub attach 找到，
-也不把「need a decision」推回调用方。本包只负责「谁、在哪、什么时候、怎么拉」。
+也不把「need a decision」推回调用方。它是**完全对等**的会话，不是本会话的「子会话」——包名
+（`pi-session-spawn` → `pi-peer-agent`，0.3.0）就是为强调这点改的。本包只管「谁、在哪、什么时候、怎么拉」。
+运行期契约名（provider 符号、`PI_SESSION_SPAWN_*` / `PI_SPAWN_*`、状态目录、工具名 `spawn_peer_session`、
+命令 `/spawn`）**不跟包名走**：外部消费方与已有配额账本都按它们走路。
 
 **跨仓派活用它，别用 `subagent` 带外部 `cwd`**：子代理的会话永远归档在**父项目**的会话目录下
 （`sessions/<父项目>/<父会话>/<runId>/run-0/session.jsonl`，带 `parentSession` 链接），`cwd` 只改子进程
 工作目录、不改归档位置 —— 目标项目拿不到可 resume 的 agent（2026-12-13 P40pro → kirin-tool 就是这么丢的）。
 
 ```bash
-pi-session-spawn --cwd ~/some/project --kickoff-file brief.md --goal "一句话目标" --json
-pi-session-spawn --capability --json
-pi-session-spawn --list --json
+pi-peer-agent --cwd ~/some/project --kickoff-file brief.md --goal "一句话目标" --json
+pi-peer-agent --capability --json
+pi-peer-agent --list --json
 ```
+
+## 后来者通报（同 cwd 又多了一个平级会话）
+
+同一个 cwd 里起来第二个/第三个会话时，**先起的那个**应当知道「有人来了」，但**不该被打断**。
+所以本包只在会话里装一个观察器（`src/peer-notice.mjs:createPeerWatcher()`，只给 `tui`/`rpc` 会话）：
+
+- 交付面是 pi 的**自定义消息** `pi.sendMessage({customType:"pi-peer-agent:peer", display:true}, {deliverAs:"nextTurn"})`：
+  不自起一轮（没有 `triggerTurn`）、忙时排到下一次用户输入前、**不走 `pi.sendUserMessage`**
+  （那是「用户敲了一句话」：会起一轮、会被 input 钩子/命令派发看到，语义也不对）。
+- 正文只有两样事实：后来者的**加入时间** + **进程 pid**：`【pi:peer-agent:peer】 peer joined <ISO> pid <pid>`。
+- 两条发现路径，按 **pid** 去重：
+  1. **点名件**：`spawn()` 成功后，写方直接给该 cwd 的先起会话落一件
+     `<agentDir>/state/session-spawn/peer-notices/<目标 pid>/<ts>-<pid>-<rand>.json`
+     （hub 回的 pid/时间比等名册刷新快；`pi -p`/`json` 模式的会话根本不留名册）；
+  2. **名册扫描**：`<mailboxRoot>/presence/*.json` 里同 cwd 的新条目（人手开的第二个 TUI 走这条），
+     加入时间取 `startedAt`，老名册没有就退回 `heartbeatAt`。
+- 基线：会话启动的第一次扫描只把「当时已在场」的邻居记成已知（**不报**），只有之后出现的 pid 才算后来者。
+- 阴性控制：自己不报、别的 cwd（`realpath` 精确匹配，不做前缀）不报、hub dedupe（重放同一个会话）不报、
+  `PI_SESSION_SPAWN_PEER_NOTICE=off`（写方与读方一起关）不报。
+- 点名件是一次性的（读完即删）、存活窗口 10 min（进程重启后不会把老邻居补报一遍）。
+- 结果里成功路径会带可选的 `peersNotified`（给几个先起会话落了通报）。
 
 ## v1 的传输面（一句话：hub 的 `POST /v1/handoff`）
 
@@ -84,12 +108,12 @@ hub 自己建会话、投 brief、做 10 min 幂等、可选停旧会话；本�
 ## CLI
 
 ```
-pi-session-spawn --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
+pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
                  [--source tool|cli|mailbox|auto|handoff] [--reuse-live] [--allow]
                  [--depth N] [--parent-goal G] [--parent-session ID] [--from ID]
                  [--dry-run] [--json]
-pi-session-spawn --capability [--cwd DIR] [--json]
-pi-session-spawn --list [--json]
+pi-peer-agent --capability [--cwd DIR] [--json]
+pi-peer-agent --list [--json]
 ```
 
 - `--json` 时 stdout **只有一行** `JSON.stringify(result)`，其余日志进 stderr。
@@ -106,7 +130,8 @@ pi-session-spawn --list [--json]
 
 ```jsonc
 { "ok": true, "sessionId": "…", "transport": "hub", "reused": false, "dedupe": false,
-  "kickoff": "posted", "pid": 1234, "url": "…", "depth": 1 }
+  "kickoff": "posted", "pid": 1234, "url": "…", "depth": 1, "peersNotified": 1 }
+// peersNotified 只在 >0 时出现（给几个同 cwd 的先起会话落了加入通报）
 // 失败
 { "ok": false, "reason": "hub_unreachable", "message": "…", "retryable": true }
 ```
@@ -136,7 +161,7 @@ interface SpawnProvider {
 没装本包 = 没有这个能力，调用方退化成自己的路径。
 
 本包的 `exports` 只有 `"."`（0.2.0 起 `./api` 已摘掉：外部零 import 命中）。跨进程消费方走 provider
-符号或 CLI（`pi-session-spawn --json`），不需要 import 本包源码。
+符号或 CLI（`pi-peer-agent --json`），不需要 import 本包源码。
 
 ## 输入 / 输出
 
@@ -158,6 +183,8 @@ interface SpawnProvider {
 | `PI_HUB` | — | `=1` 表示本会话由 hub 代管 ⇒ 工具面才会带 `from` |
 | `PI_MAILBOX_DIR` | `<home>/.pi/agent/mailbox` | presence 只读（与 pi-mailbox 契约 D1 同口径）；投递不直接写根 |
 | `PI_SESSION_SPAWN_MAILBOX_BIN` | `mailbox-send`（PATH） | 复用路径投递用的 CLI（测试/换路径） |
+| `PI_SESSION_SPAWN_PEER_NOTICE` | 开 | `off`/`0`/`false` 关掉后来者通报（写方读方一起关） |
+| `PI_SESSION_SPAWN_PEER_POLL_MS` | `5000` | 通报观察器的扫描间隔（夹在 500–60000；坏值回落默认） |
 
 ## 状态与所有权
 
@@ -167,6 +194,7 @@ interface SpawnProvider {
 state/session-spawn/
   spawns/<sessionId>.json   # ledger：cwd/at/source/goal/depth/parentGoal/parentSession/transport/kickoff
   audit.log                 # JSONL：ts source cwd goal depth parentGoal parentSession transport sessionId reused dedupe kickoff ms rc reason
+  peer-notices/<pid>/*.json # 后来者通报：一次性件（读方读完即删，存活窗口 10 min）
 ```
 
 ledger 只服务 `--list` 与配额读数，**不参与幂等判定**（幂等归 hub）。
@@ -185,8 +213,8 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
 ## 安装
 
 ```bash
-pi install npm:pi-session-spawn
-# 或本地检出：settings.json 的 packages 指向本仓库的 pi-session-spawn
+pi install npm:pi-peer-agent
+# 或本地检出：settings.json 的 packages 指向本仓库的 pi-peer-agent
 ```
 
 依赖 `pi-plugin-kit@0.6.0`；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。

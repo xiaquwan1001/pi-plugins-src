@@ -44,7 +44,7 @@ const ENV_KEYS = [
  * @returns {{root:string, env:Record<string,string>, cleanup:()=>void}}
  */
 export function makeIsolation() {
-	const root = mkdtempSync(join(tmpdir(), "pi-session-spawn-test-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-peer-agent-test-"));
 	const home = join(root, "home");
 	for (const dir of ["home", "agent", "mailbox", "hubcfg", "auto"]) fs.mkdirSync(join(root, dir), { recursive: true });
 	const env = {

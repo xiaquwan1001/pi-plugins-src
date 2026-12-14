@@ -20,7 +20,7 @@
     "pi-reload-queue",
     "pi-plugin-kit",
     "pi-hub-status",
-    "pi-session-spawn",
+    "pi-peer-agent",
     "mcp-stdio-server",
     "pi-plugins-ecosystem"
   ],

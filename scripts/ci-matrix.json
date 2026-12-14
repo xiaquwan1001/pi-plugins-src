@@ -10,7 +10,7 @@
   { "pkg": "pi-wechat-gateway", "cmd": "validate", "apt": "" },
   { "pkg": "pi-reload-queue", "cmd": "validate", "apt": "" },
   { "pkg": "pi-hub-status", "cmd": "validate", "apt": "" },
-  { "pkg": "pi-session-spawn", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-peer-agent", "cmd": "validate", "apt": "" },
   { "pkg": "pi-plugin-kit", "cmd": "validate", "apt": "" },
   { "pkg": "mcp-stdio-server", "cmd": "validate", "apt": "" },
   { "pkg": "pi-plugins-ecosystem", "cmd": "validate", "apt": "" }

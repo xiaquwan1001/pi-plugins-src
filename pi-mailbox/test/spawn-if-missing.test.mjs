@@ -24,7 +24,7 @@ function sandbox() {
 	const repo = join(root, "repo");
 	mkdirSync(repo, { recursive: true });
 	// stub：把 argv 一行一个 append 到文件，按 env 打 stdout/stderr 并退出指定码（argv 用 >> 便于数调用次数）。
-	const stub = join(root, "fake-pi-session-spawn.sh");
+	const stub = join(root, "fake-pi-peer-agent.sh");
 	writeFileSync(
 		stub,
 		[

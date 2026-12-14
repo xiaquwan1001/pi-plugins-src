@@ -201,7 +201,7 @@ mailbox-send -C <repo> --spawn-if-missing --spawn-goal "lane B 的交接简报" 
   **绝不**调 spawn（不会因为加了 flag 就多拉一个会话）。歧义/只命中自己等其它 exit 3 不走 spawn。
 - **必须有 `-C/--dir`**：拉在哪个项目不猜。与 `--pid` / `--session-id` / `--to` 同给是用法错（exit 2）：
   显式身份优先。
-- **动作**：`pi-session-spawn --cwd <dir realpath> --source mailbox --kickoff <正文> --json`（+ `--goal` /
+- **动作**：`pi-peer-agent --cwd <dir realpath> --source mailbox --kickoff <正文> --json`（+ `--goal` /
   `--spawn-goal` / `--spawn-allow`，CLI 路径可用 `--spawn-bin` 覆盖，测试用）。
 - **成功后不写 inbox**：kickoff 已经是新会话的首条用户消息（`--source mailbox`），再按 sessionId 写一份
   inbox 就是同一段正文进两次上下文。stdout 打 `spawned <sessionId> (kickoff=delivered)`，exit 0。
@@ -209,7 +209,7 @@ mailbox-send -C <repo> --spawn-if-missing --spawn-goal "lane B 的交接简报" 
   `reason`，没有就用退出码/`timeout`），不伪成功。
 - `--dry-run` 只打印会执行什么，不调 CLI。
 
-CLI 的 `reason` 词表与退出码见 `pi-session-spawn` 的 PLAN §2（`cwd_not_allowed` / `quota` / `hub_unreachable` …）；
+CLI 的 `reason` 词表与退出码见 `pi-peer-agent` 的 PLAN §2（`cwd_not_allowed` / `quota` / `hub_unreachable` …）；
 本包不按 reason 分支，只把它透到 stderr。
 
 ## 安装

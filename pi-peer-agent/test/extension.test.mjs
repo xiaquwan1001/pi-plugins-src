@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import extension from "../extensions/pi-session-spawn.ts";
+import extension from "../extensions/pi-peer-agent.ts";
 import { SPAWN_API_VERSION, SPAWN_PROVIDER_KEY, SPAWN_PROVIDER_VERSION, lookupSpawnProvider, resolveSpawnProvider } from "../src/spawn-api.mjs";
 import { makeIsolation } from "./helpers.mjs";
 

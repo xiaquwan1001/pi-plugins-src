@@ -1,10 +1,10 @@
 /**
- * spawn-api.mjs —— 本包的纯 Node 服务面（`pi-session-spawn/api`）：判定链装配 + 传输 + 落账。
+ * spawn-api.mjs —— 本包的纯 Node 服务面（`pi-peer-agent/api`）：判定链装配 + 传输 + 落账。
  *
  * 调用方有三类，都走这里：
- *   - 扩展的 tool `spawn_peer_session` / 命令 `/spawn`（`extensions/pi-session-spawn.ts`）；
+ *   - 扩展的 tool `spawn_peer_session` / 命令 `/spawn`（`extensions/pi-peer-agent.ts`）；
  *   - 进程内 provider（`globalThis[Symbol.for("pi.session.spawn.provider")]`，见 `createSpawnProvider()`）；
- *   - 进程外 CLI（`bin/pi-session-spawn.mjs`，`--json` 输出的就是 `SpawnResult`）。
+ *   - 进程外 CLI（`bin/pi-peer-agent.mjs`，`--json` 输出的就是 `SpawnResult`）。
  *
  * 零宿主 import（PLAN §1/§6 lane A）：只 import `pi-plugin-kit` 与 node 内置模块。
  * 判定顺序严格按 PLAN §3；**副作用只在最后一步**（成功建会话/复用投递之后才写 ledger 与 audit）。
@@ -19,6 +19,7 @@ import path from "node:path";
 import { agentDir, expandHome, readJson } from "pi-plugin-kit";
 
 import { clampGoal, nextDepth, thresholds } from "./env.mjs";
+import { peerNoticeEnabled, writePeerNotice } from "./peer-notice.mjs";
 import {
 	UNATTENDED_SOURCES,
 	V1_UNSUPPORTED_MESSAGE,
@@ -342,6 +343,21 @@ export async function spawn(input, deps = {}) {
 	const sessionId = String(outcome.sessionId ?? "");
 	if (!sessionId) return { ok: false, reason: "internal", message: "transport returned no session id", retryable: false };
 
+	// 后来者通报（`src/peer-notice.mjs`）：**已经拉起来了**才写，一条失败不影响结果。
+	// 目标是这个 cwd 里已经活着的平级会话（`facts.peers` 已排除调用方自己与父会话）：
+	// 它们是「先起的那个」，该被告知后来者的加入时间 + pid。dedupe 命中 = hub 重放同一个会话，
+	// 没有新进程，不通报（否则每次重投都会给邻居多报一条）。
+	const peersNotified = notifyPeers({
+		peers: facts.peers,
+		pid: outcome.pid,
+		joinedAt: new Date(resolved.now).toISOString(),
+		sessionId,
+		cwd: facts.cwdReal,
+		env: resolved.env,
+		now: resolved.now,
+		skip: outcome.dedupe === true,
+	});
+
 	// 落账（PLAN §3-7）：ledger 一条 + audit 一行。写失败不掩盖成功（会话已经拉起来了），
 	// 但必须**可见**：结果带 `persisted:false`，否则小时配额会静默漏账（fail-open，复核 P1-1）。
 	const ledgerOk = recordSpawn(
@@ -362,6 +378,7 @@ export async function spawn(input, deps = {}) {
 			...(outcome.lineage ? { lineage: outcome.lineage } : {}),
 			kickoffBytes: facts.kickoffBytes,
 			...(outcome.pid ? { pid: outcome.pid } : {}),
+			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
 			...(outcome.url ? { url: outcome.url } : {}),
 		},
 		resolved.env,
@@ -379,6 +396,7 @@ export async function spawn(input, deps = {}) {
 			sessionId,
 			reused: false,
 			dedupe: outcome.dedupe === true,
+			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
 			kickoff: outcome.kickoff,
 			ms: Date.now() - startedAt,
 			rc: 0,
@@ -395,6 +413,7 @@ export async function spawn(input, deps = {}) {
 		dedupe: outcome.dedupe === true,
 		kickoff: outcome.kickoff,
 		...(outcome.pid ? { pid: outcome.pid } : {}),
+		...(peersNotified > 0 ? { peersNotified } : {}),
 		...(outcome.url ? { url: outcome.url } : {}),
 		...(outcome.lineage ? { lineage: outcome.lineage } : {}),
 		depth: facts.depth,
@@ -403,6 +422,41 @@ export async function spawn(input, deps = {}) {
 			? {}
 			: { warning: "state write failed: quota/ledger may miss this spawn (the session was created)" }),
 	};
+}
+
+/**
+ * 往同 cwd 的每个「先起的」平级会话落一件点名件（`<stateRoot>/peer-notices/<pid>/`）。
+ *
+ * 为什么由写方点名而不是只靠名册扫描：hub 拉起的会话在名册里出现有延迟，`pi -p`/`json` 模式的
+ * 会话根本不留名册；而 spawn 的返回值里已经有**确切的 pid 与时间**（用户口径：只要这两样）。
+ * 失败一律 fail-soft：返回写成功的条数，通报坏了不改 spawn 的结果。
+ *
+ * @param {{peers:Array<Record<string, any>>, pid?:number, joinedAt:string, sessionId?:string,
+ *   cwd?:string, env:Record<string,string|undefined>, now?:number, skip?:boolean}} input
+ * @returns {number}
+ */
+export function notifyPeers(input) {
+	if (input.skip === true) return 0;
+	if (!peerNoticeEnabled(input.env)) return 0;
+	const pid = Number(input.pid);
+	if (!Number.isInteger(pid) || pid <= 0) return 0;
+	let written = 0;
+	for (const peer of input.peers ?? []) {
+		const targetPid = Number(peer?.pid);
+		if (!Number.isInteger(targetPid) || targetPid <= 0 || targetPid === pid) continue;
+		const ok = writePeerNotice(
+			{
+				targetPid,
+				pid,
+				joinedAt: input.joinedAt,
+				...(input.sessionId ? { sessionId: input.sessionId } : {}),
+				...(input.cwd ? { cwd: input.cwd } : {}),
+			},
+			{ env: input.env, now: input.now },
+		);
+		if (ok) written += 1;
+	}
+	return written;
 }
 
 /**
@@ -535,13 +589,13 @@ export function registerSpawnProvider(provider, target = globalThis) {
 export function resolveSpawnProvider(target = globalThis) {
 	const found = /** @type {any} */ (target[SPAWN_PROVIDER_KEY]);
 	if (!found) {
-		return { ok: false, reason: "no-provider", message: "没有 pi-session-spawn provider（本包没装或已注销）" };
+		return { ok: false, reason: "no-provider", message: "没有 pi-peer-agent provider（本包没装或已注销）" };
 	}
 	if (found.version !== SPAWN_API_VERSION) {
 		return {
 			ok: false,
 			reason: `version-mismatch:${String(found.version)}:${SPAWN_API_VERSION}`,
-			message: `pi-session-spawn provider 版本不认识（provider v${String(found.version)}，本包只认 v${SPAWN_API_VERSION}）：升级两侧其一`,
+			message: `pi-peer-agent provider 版本不认识（provider v${String(found.version)}，本包只认 v${SPAWN_API_VERSION}）：升级两侧其一`,
 		};
 	}
 	return { ok: true, provider: found };

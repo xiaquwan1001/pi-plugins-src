@@ -34,7 +34,7 @@ stays versioned and released on its own, and a partial install stays a valid sta
 
 - **core** (9): work with no external service — mailbox, auto, handoff, context readout,
   write guard, session integrity, reload queue, undo, web search.
-- **optional** (3): only meaningful with something else running — `pi-session-spawn` and
+- **optional** (3): only meaningful with something else running — `pi-peer-agent` and
   `pi-hub-status` need a reachable pi-hub; `pi-wechat-gateway` needs a WeChat iLink login
   and a systemd `--user` unit (it is a CLI service, not an extension).
 - **lib** (2): `pi-plugin-kit` and `mcp-stdio-server` arrive as dependencies. Installing

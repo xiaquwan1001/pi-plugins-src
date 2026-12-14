@@ -8,7 +8,7 @@ import test from "node:test";
 
 import { closedHubUrl, longBrief, makeIsolation, startFakeHub } from "./helpers.mjs";
 
-const BIN = path.join(import.meta.dirname, "..", "bin", "pi-session-spawn.mjs");
+const BIN = path.join(import.meta.dirname, "..", "bin", "pi-peer-agent.mjs");
 
 /**
  * @param {string[]} args

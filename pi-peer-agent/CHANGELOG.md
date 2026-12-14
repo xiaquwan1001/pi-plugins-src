@@ -1,8 +1,34 @@
 # CHANGELOG
 
+## 0.3.0 — 2026-12-14
+
+**改名强调「对等」+ 后来者加入的轻量通报（不兼容：包名/CLI 名 `pi-session-spawn` → `pi-peer-agent`）**
+
+- **改名**：`pi-session-spawn` → **`pi-peer-agent`**（包名、目录、CLI `pi-peer-agent`、bin 文件名、扩展入口
+  `extensions/pi-peer-agent.ts`）。理由：本包拉起的会话是**完全对等**的另一个 pi 进程（自己跑、自己收工、
+  可 `pi --resume` / hub attach），不是调用方的子会话；`session-spawn` 这个名字把重点放在了「生」上。
+  **运行期契约名不改**（改名不改契约，别跟着改）：provider 符号 `pi.session.spawn.provider`、env
+  `PI_SESSION_SPAWN_*` / `PI_SPAWN_*`、状态目录 `<agentDir>/state/session-spawn/**`、工具名
+  `spawn_peer_session`、命令 `/spawn`、`SPAWN_API_VERSION=1` —— 外部消费方（`mailbox-send
+  --spawn-if-missing`、handoff-watch、别的插件）与已有配额账本都按这些名字走路。
+- **新增「后来者通报」**（`src/peer-notice.mjs` + `createPeerWatcher()`）：同一个 cwd 里又有平级会话起来时，
+  **先起的那个会话**收到一条 pi **自定义消息**（`customType:"pi-peer-agent:peer"`，
+  `deliverAs:"nextTurn"`、不带 `triggerTurn`），正文只有两样事实：后来者的**加入时间**与**进程 pid**。
+  两条发现路径按 pid 去重：spawn 成功时写方直接给该 cwd 的先起会话落一件点名件（hub 回的 pid + 时间，
+  比等名册刷新快），以及 `presence` 名册里同 cwd 的新条目（人手开的第二个 TUI 也走这条）。
+  **不走 `pi.sendUserMessage`**：那是「用户敲了一句话」（会起一轮、会被 input 钩子/命令派发看到），语义也不对。
+  阴性控制：会话启动时的基线邻居不报、自己不报、别的 cwd 不报、hub dedupe（重放同一会话）不报。
+  开关 `PI_SESSION_SPAWN_PEER_NOTICE=off`；扫描间隔 `PI_SESSION_SPAWN_PEER_POLL_MS`（默认 5 s，
+  夹在 0.5–60 s）。状态根新增 `state/session-spawn/peer-notices/<pid>/`（一次性件，读完即删；
+  存活窗口 10 min）。
+- `SpawnResult` 成功时另带可选的 `peersNotified`（本包给几个先起会话落了通报）；
+  ledger / audit 同样记 `peerNotices`（只在 >0 时出现）。
+- 用例 48 → 53（新增 `test/peer-notice.test.mjs` 5 条：点名件生命周期、基线/去重/阴性控制、
+  两条路径按 pid 去重、spawn 成功落点名件、dedupe 与开关关闭时不落）。
+
 ## 0.2.0 — 2026-12-14
 
-**发布面收窄 + provider 版本失配可诊断（不兼容：`pi-session-spawn/api` 出口移除）**
+**发布面收窄 + provider 版本失配可诊断（不兼容：`pi-peer-agent/api` 出口移除）**
 
 - **`./api` 从 `package.json` 的 `exports` 摘掉**（`src/spawn-api.mjs` 保留，extension/CLI 走相对路径）：
   外部零 import 命中；跨进程消费方本来就走 `globalThis[Symbol.for("pi.session.spawn.provider")]` 或 CLI。
@@ -40,7 +66,7 @@
 - **进程内 provider** `globalThis[Symbol.for("pi.session.spawn.provider")]`（version 1）：
   `capability()`（无副作用、含 `envInjection:false`）与 `spawn()`；与 `pi.handoff.provider` 同形，
   调用方不需要硬依赖本包。
-- **CLI** `pi-session-spawn`（纯 node，无 TS strip loader）：`--json` 时 stdout 只有一行 `SpawnResult`；
+- **CLI** `pi-peer-agent`（纯 node，无 TS strip loader）：`--json` 时 stdout 只有一行 `SpawnResult`；
   退出码 0/2/3/4 沿用 `mailbox-send` 的分层；`--capability` / `--list` / `--dry-run` 只读。
   provenance 参数 `--depth` / `--parent-goal` / `--parent-session` / `--from` 给进程外调用方用。
 - **扩展**：tool `spawn_peer_session`、命令 `/spawn`；子进程里只注册 provider、不注册 tool。
