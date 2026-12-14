@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 - 2026-12-14
+
+- Rename follow-up: `pi-session-spawn` → `pi-peer-agent` in `catalog.json` / README, versions refreshed
+  (peer agent 0.3.0). Data-plane only; no CLI/behaviour change.
 ## 0.2.0 - 2026-12-14
 
 - **`./status` removed from `package.json` `exports`** (`src/status.mjs` kept for the CLI's relative

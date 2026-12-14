@@ -25,8 +25,10 @@ pi-peer-agent --list --json
 同一个 cwd 里起来第二个/第三个会话时，**先起的那个**应当知道「有人来了」，但**不该被打断**。
 所以本包只在会话里装一个观察器（`src/peer-notice.mjs:createPeerWatcher()`，只给 `tui`/`rpc` 会话）：
 
-- 交付面是 pi 的**自定义消息** `pi.sendMessage({customType:"pi-peer-agent:peer", display:true}, {deliverAs:"nextTurn"})`：
-  不自起一轮（没有 `triggerTurn`）、忙时排到下一次用户输入前、**不走 `pi.sendUserMessage`**
+- 交付面是 pi 的**自定义消息** `pi.sendMessage({customType:"pi-peer-agent:peer", display:true})`：**不自起一轮**
+  （没有 `triggerTurn`）。按对端忙闲分两档：**空闲**时不传 `deliverAs`（默认 `steer`）⇒ 消息当场落进会话、
+  当场显示，下一轮 LLM 调用自然带上它；**忙**时 `deliverAs:"nextTurn"` ⇒ 排到下一次真实用户输入，
+  不插进当前这轮的工具链。两种情况都**不走 `pi.sendUserMessage`**
   （那是「用户敲了一句话」：会起一轮、会被 input 钩子/命令派发看到，语义也不对）。
 - 正文只有两样事实：后来者的**加入时间** + **进程 pid**：`【pi:peer-agent:peer】 peer joined <ISO> pid <pid>`。
 - 两条发现路径，按 **pid** 去重：

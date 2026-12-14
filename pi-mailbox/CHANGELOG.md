@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.1 — 2026-12-14
+
+**跟随 `pi-session-spawn` → `pi-peer-agent` 改名（docs/CLI 调用面）**
+
+- `bin/mailbox-send` 的 `--spawn-if-missing` 默认调用的 CLI 名改为 `pi-peer-agent`（旧名已退役并从
+  `~/.pi/agent/bin` 摘掉；不跟着改，装已发布 `mailbox-send` 的机器会调到一个不存在的命令）。
+- `contract.md` §5/§8 与 README 的同名引用同步（协议、字段、`contractVersion` **不变**，只是消费方名字）。
 ## 0.11.0 — 2026-12-14
 
 **版本常量统一口径（加法，旧名保留 alias）**

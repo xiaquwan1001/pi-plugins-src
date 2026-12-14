@@ -185,15 +185,19 @@ export function joinedAtOf(entry, now = Date.now()) {
 /**
  * 创建一个会话内的「后来者通报」观察器（宿主适配只做装配，逻辑全在这里，便于单测）。
  *
- * 交付面只有 `pi.sendMessage({customType, display:true}, {deliverAs:"nextTurn"})`：
- *   - 不用 `triggerTurn`：空闲时**不主动起一轮**（那会替你烧 token、打断人）；
- *   - `deliverAs:"nextTurn"`：忙时排在下一次用户输入，不插进当前这轮的工具链；
- *   - 不用 `sendUserMessage`：那是「用户说的话」，会被 input 钩子/命令派发看到，语义也不对。
+ * 交付面只有 `pi.sendMessage({customType, display:true})`，按对端忙闲分两档：
+ *   - **空闲**：不传 `deliverAs`（默认 `steer`）⇒ 消息**当场落进会话/当场显示**，但**不带 `triggerTurn`**，
+ *     所以不主动起一轮（那会替你烧 token、打断人）。下一轮 LLM 调用自然带着它。
+ *   - **忙**：`deliverAs:"nextTurn"` ⇒ 排在**下一次真实用户输入**，不插进当前这轮的工具链
+ *     （不许拿一条「有人来了」去改别人正在做的事）。
+ *   - 两种情况都**不用** `sendUserMessage`：那是「用户说的话」，会起一轮、会被 input 钩子/命令派发看到，
+ *     语义也变成「用户在要求我做事」。
  *
  * @param {{
  *   sendMessage: (message: Record<string, any>, options?: Record<string, any>) => unknown,
  *   cwd: string, env?: Record<string,string|undefined>, pid?: number,
  *   now?: () => number, presence?: (opts: {env: any, now: number}) => Array<Record<string, any>>,
+ *   isIdle?: () => boolean,
  * }} host
  * @returns {{tick:()=>number, start:()=>void, stop:()=>void, known:()=>number[], baselined:()=>boolean}}
  */
@@ -203,6 +207,7 @@ export function createPeerWatcher(host) {
 	const now = typeof host.now === "function" ? host.now : () => Date.now();
 	const presenceOf = typeof host.presence === "function" ? host.presence : (opts) => listLivePresence(opts);
 	const cwdReal = typeof host.cwd === "string" ? host.cwd : "";
+	const isIdle = typeof host.isIdle === "function" ? host.isIdle : () => true;
 	const knownPids = new Set();
 	let baselined = false;
 	let timer;
@@ -217,7 +222,8 @@ export function createPeerWatcher(host) {
 					display: true,
 					details: { pid: notice.pid, joinedAt: notice.joinedAt },
 				},
-				{ deliverAs: "nextTurn" },
+				// 空闲：当场落进会话（不带 triggerTurn ⇒ 不起一轮）；忙：排队等下一条真实用户输入。
+				isIdle() ? {} : { deliverAs: "nextTurn" },
 			);
 			return true;
 		} catch {

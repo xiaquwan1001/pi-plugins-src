@@ -12,8 +12,11 @@
   `spawn_peer_session`、命令 `/spawn`、`SPAWN_API_VERSION=1` —— 外部消费方（`mailbox-send
   --spawn-if-missing`、handoff-watch、别的插件）与已有配额账本都按这些名字走路。
 - **新增「后来者通报」**（`src/peer-notice.mjs` + `createPeerWatcher()`）：同一个 cwd 里又有平级会话起来时，
-  **先起的那个会话**收到一条 pi **自定义消息**（`customType:"pi-peer-agent:peer"`，
-  `deliverAs:"nextTurn"`、不带 `triggerTurn`），正文只有两样事实：后来者的**加入时间**与**进程 pid**。
+  **先起的那个会话**收到一条 pi **自定义消息**（`customType:"pi-peer-agent:peer"`、不带 `triggerTurn`），
+  正文只有两样事实：后来者的**加入时间**与**进程 pid**。按对端忙闲分两档：空闲 ⇒ 不传 `deliverAs`
+  （默认 `steer`，当场落进会话/当场显示，不起一轮）；忙 ⇒ `deliverAs:"nextTurn"`（排到下一条真实用户输入，
+  不插进当前这轮的工具链）。真机冒烟（`pi --mode rpc`，2026-12-14）：A 空闲时收到 `role:"custom"` 的
+  `message_start/message_end`，`agent_start`=0、`role:user`=0 —— 既没起一轮，也没冒充用户输入。
   两条发现路径按 pid 去重：spawn 成功时写方直接给该 cwd 的先起会话落一件点名件（hub 回的 pid + 时间，
   比等名册刷新快），以及 `presence` 名册里同 cwd 的新条目（人手开的第二个 TUI 也走这条）。
   **不走 `pi.sendUserMessage`**：那是「用户敲了一句话」（会起一轮、会被 input 钩子/命令派发看到），语义也不对。
