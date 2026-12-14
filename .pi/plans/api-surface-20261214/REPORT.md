@@ -46,6 +46,8 @@ slug: `api-surface-20261214`；PLAN 同目录。范围与判据见 PLAN §1–§
 - 9 包版本抬升：handoff 0.11.0→0.12.0、auto 3.4.1→4.0.0、mailbox 0.10.5→0.11.0、SI 0.6.1→0.7.0、
   spawn 0.1.3→0.2.0、reload-queue 0.1.7→0.2.0、hub-status 0.1.1→0.2.0、web-search 0.3.7→0.4.0、
   ecosystem 0.1.1→0.2.0；`catalog.json` 用 `check-catalog.mjs --write` 回填，registry 用「本地 X 未发布」形态。
-- 发布动作：`npm-pub publish`（`PATH="$HOME/bin:$HOME/.local/bin:$PATH"`），发版后把 registry 的
-  「（本地 X 未发布）」摘掉并回填 npm latest。
-- **留给人工**：若 npm 凭据/2FA 在发布时缺口，只记录不反复试；发布后需 `npm-pub view` 复核 latest 到位。
+- 发布动作：`npm-pub publish -w <pkg>` × 9（`PATH="$HOME/bin:$HOME/.local/bin:$PATH"`，凭据在 keyring，
+  无 2FA 缺口），9/9 返回 `+ <pkg>@<new>`；轮询 `npm-pub view <pkg> version` 到 **9/9 latest 到位**后，
+  把 registry 的「（本地 X 未发布）」摘掉并回填 `npm:<pkg>@<new>`（C25 + release-face 仍 31/19 全过）。
+- 公开镜像：pre-push 钩子已同步（`OK：公开仓 main 已更新（HEAD=ba7edd0）`），全量矩阵在公开仓跑。
+- **无遗留人工项**。

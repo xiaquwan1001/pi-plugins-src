@@ -125,10 +125,11 @@ for name in MAILBOX_API_VERSION SESSION_INTEGRITY_API_VERSION SPAWN_API_VERSION 
   hasgrep "A4 ownership 列出 $name" "$name" docs/ownership.md
 done
 hasgrep "A4 ownership 记了摘掉的出口" "pi-agent-handoff/handoff-api" docs/ownership.md
-# 逐行锚定：同一行必须既有该包的 npm 段又有「本地 X 未发布」——否则任一包命中就能让九条都假绿。
+# 逐行锚定：该包的 registry 行里必须出现 `npm:<pkg>@<package.json version>`（发布前用
+# 「（本地 X 未发布）」形态，发布后只剩 npm:pkg@X —— 两种都合法，C25 管语义）。
 for triple in "pi-agent-handoff pi-agent-handoff 0.12.0" "pi-auto pi-auto-unattended 4.0.0" "pi-mailbox pi-mailbox 0.11.0" "pi-session-integrity pi-session-integrity 0.7.0" "pi-session-spawn pi-session-spawn 0.2.0" "pi-reload-queue pi-reload-queue 0.2.0" "pi-hub-status pi-hub-status 0.2.0" "pi-web-search-local pi-web-search-local 0.4.0" "pi-plugins-ecosystem pi-plugins-ecosystem 0.2.0"; do
   set -- $triple
-  chk "A4 registry $2 标记本地 $3" "awk -F'\t' '\$1==\"$1\"' registry.tsv | grep -q 'npm:$2@[0-9]' && awk -F'\t' '\$1==\"$1\"' registry.tsv | grep -qF '（本地 $3 未发布）'"
+  chk "A4 registry $2 版本 $3" "awk -F'\t' '\$1==\"$1\"' registry.tsv | grep -qF 'npm:$2@$3'"
 done
 
 # ───────────────────────────── S 分层自测
