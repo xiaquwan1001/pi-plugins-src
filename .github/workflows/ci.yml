@@ -16,6 +16,8 @@ name: ci
 #       公开快照里按块删掉）与契约/发布面扫描。
 #     - 因此 `packages` matrix 改成 **workflow_dispatch only**：需要一次「在私有检出上」的全量时手点。
 #       单次 push 成本从 17 job 降到 2 job（约 2 min）。★ 别把它改回 push 触发：那正是 12 月把额度烧光的形状。
+#       ⚠ 公开快照里的这一行会被 `export-public-snapshot.sh` 的 4b 段改回 `any == 'true'`（那边免费，必须跑全量）。
+#       两边靠**同一行字面量**对拍：改这里的 if 会同时改掉公开面的判据，先看 export 的 4b 注释。
 #   tags-ignore 挡的是「release tag 重跑整条 CI」：tag 指向的 commit 早就在 main push 时跑过一次
 #     （29 次 tag push = 456 min/30d，纯重复）。**必须同时写 branches**——只写 tags/tags-ignore 时
 #     GitHub 不会为分支 push 触发这个 workflow（workflow-syntax「on.push.<branches|tags>」原文）。
@@ -108,7 +110,7 @@ jobs:
     # 注意 **job 级 if 里不能引用 matrix 上下文**（官方文档：if 在 strategy.matrix 展开之前求值）——
     # 第一版就是拿 matrix.pkg 写 if，GitHub 直接判「workflow file issue」、连 job 都不建。
     # 现在拆成两段：`any` 决定「有没有要跑」，`event_name` 决定「这次事件该不该跑」。
-    if: ${{ needs.changed.outputs.any == 'true' && github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changed.outputs.any == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
