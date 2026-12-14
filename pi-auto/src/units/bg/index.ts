@@ -24,6 +24,7 @@ import {
 	isOwnJob,
 	pruneDeadBgDirs,
 	pruneDeadBgJobs,
+	readJobRc,
 	readJobs,
 	retireLegacyBgJobs,
 	writeJobs,
@@ -159,12 +160,8 @@ export function createBgUnit(
 					keep.push(job);
 					continue;
 				}
-				let rc: string | undefined;
-				try {
-					rc = fs.readFileSync(job.rcFile, "utf8").trim();
-				} catch {
-					rc = undefined;
-				}
+				// 空文件 = 写方「先截断后写」的窗口（见 `store.ts:readJobRc`），不当成 rc=""。
+				const rc = readJobRc(job);
 				if (rc === undefined) {
 					// 命令在写 rc 前被杀（kill -9 / OOM / 宿主退出）：只读 rc 会永远 running ⇒ settle 永远
 					// timer-wait、不 armIdle。BgJob 没有 procStart，单靠 pid 只能尽力：pid 复用可能把死命令

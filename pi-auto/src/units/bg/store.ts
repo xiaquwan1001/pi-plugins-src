@@ -105,13 +105,23 @@ export function readBgIndex(pid: number = process.pid): BgIndexFile | null {
 	return null;
 }
 
-/** 条目已落盘的退出码；rc 还没写（命令被杀/随宿主退出）返回 `undefined`。 */
-function readRc(job: StoredBgJob): string | undefined {
+/**
+ * 条目已落盘的退出码；rc 还没写（命令被杀/随宿主退出）返回 `undefined`。
+ *
+ * **空文件也算「还没写」**（2026-12-14 CI flake 定位）：写方是
+ * `printf '%s' "$?" > rc`，shell 先截断再写 —— 读方恰好落在两步之间就会读到空串。
+ * 把空串当成 `rc=""` 会让「settledAt 已留档、rc 却空」的条目出现（公开镜像 CI 实测
+ * `pi-auto` 用例 ⑫ `'' !== '3'`），而且空串不是合法退出码，只可能是这个窗口。
+ */
+export function readJobRc(job: StoredBgJob): string | undefined {
+	let raw: string;
 	try {
-		return fs.readFileSync(job.rcFile, "utf8").trim();
+		raw = fs.readFileSync(job.rcFile, "utf8");
 	} catch {
 		return undefined;
 	}
+	const rc = raw.trim();
+	return rc === "" ? undefined : rc;
 }
 
 /** 索引里的原始条目（**不过滤** `pid ≤ 1`）：清孤儿时要看到脏条目才能删掉它们。 */
@@ -235,7 +245,7 @@ export function pruneDeadBgJobs(
 		if (isOwn(job)) {
 			// pid 已死但 rc 已落盘 = 命令真的结束（例如 off 期间收工）：按完成收货，而不是按「命令消失」报。
 			// 归属会话不在时轮询被撤，这里就是补发那一次完成通知的唯一入口。
-			const rc = readRc(job);
+			const rc = readJobRc(job);
 			if (rc !== undefined) {
 				const now = new Date().toISOString();
 				received.push({ ...job, rc, settledAt: now, notifiedAt: now });
