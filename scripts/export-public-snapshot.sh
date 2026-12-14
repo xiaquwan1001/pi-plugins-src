@@ -90,6 +90,36 @@ print()
 print("自研 [pi](https://pi.dev) 插件 / 扩展的源码（monorepo，每个子目录一个独立 npm 包）。")
 print("本仓是**干净快照**：不含本机计划、会话库与生成器；权威开发仓保持私有。")
 print()
+# 生态全貌：数据取随包发布的 catalog.json（本仓内的真源，不在这里抄第二份版本/清单）
+try:
+    catalog = json.load(open("pi-plugins-ecosystem/catalog.json", encoding="utf-8"))
+except OSError:
+    catalog = {"packages": []}
+entry = catalog.get("entryPackage") or "pi-plugins-ecosystem"
+print(f"## 生态全貌：先装 `{entry}`")
+print()
+print(f"本仓一共 **{len(catalog.get('packages', []))} 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：")
+print()
+print("```bash")
+print(f"pi install npm:{entry}")
+print(f"pi-ecosystem list     # 全部包：版本 / 分层 / 装没装 / 一句话")
+print(f"pi-ecosystem status   # 本机装了哪些、还缺哪些（会话内 = /ecosystem）")
+print(f"pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装")
+print("```")
+print()
+tier_titles = {"core": "核心（无外部服务依赖，装完即用）", "optional": "可选（要先有外部服务）", "lib": "依赖库（不要手装，随消费包带下来）"}
+for tier in ("core", "optional", "lib"):
+    members = [p for p in catalog.get("packages", []) if p.get("tier") == tier]
+    if not members:
+        continue
+    print(f"- **{tier_titles[tier]}**：" + "、".join(f"`{p['npm']}`" for p in members))
+print()
+print("为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；"
+      "要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。"
+      "所以入口做成「目录 + 安装器」，每个包保持独立发版。")
+print()
+print("## 全部包")
+print()
 print("| 目录 | npm 包 | 一句话 |")
 print("|---|---|---|")
 for d in sys.argv[2].split():

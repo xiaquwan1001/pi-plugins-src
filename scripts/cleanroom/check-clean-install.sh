@@ -14,7 +14,7 @@
 # 只从 registry 取，不挂载宿主 install 目录。
 #
 # 用法：bash scripts/cleanroom/check-clean-install.sh [pkg...]
-#   不带参数 = 全部 14 个包；带参数 = 只查这些 npm 名（如 pi-mailbox pi-plugin-kit）。
+#   不带参数 = 全部 15 个包；带参数 = 只查这些 npm 名（如 pi-mailbox pi-plugin-kit）。
 # 退出码：0 全 PASS / 1 有 FAIL / 2 环境不成立（缺 podman、容器网络不通、宿主包装不上）
 # 环境变量：CLEANROOM_IMAGE、CLEANROOM_PROXY、PI_VERSION、PER_PKG_TIMEOUT、KEEP_CLEANROOM=1（保留容器排障）
 set -uo pipefail
@@ -45,6 +45,7 @@ pi-undo-stack 0.1.6 plugin
 pi-wechat-gateway 0.8.7 skills
 pi-web-search-local 0.3.7 plugin
 mcp-stdio-server 0.2.3 library
+pi-plugins-ecosystem 0.1.1 plugin
 "
 
 die_env() { printf 'ENV %s\n' "$*" >&2; exit 2; }
