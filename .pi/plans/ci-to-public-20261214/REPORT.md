@@ -1,0 +1,67 @@
+# REPORT — 私有 Actions 额度到顶后的「重活搬去公开镜像」（2026-12-14）
+
+## 0. 一句话
+私有池（Pro 3000 min/月共享池）已经**用尽且开始拒跑**，pi-plugins 占 93%；公开仓 Actions **100% 免费**。
+本批把日常验证面搬到公开镜像（`.githooks/pre-push` → `scripts/push-public-snapshot.sh`），私有仓 push 只留
+内部计划门。端到端实测：同一个提交，公开仓 **17/17 job 全绿**（免费），私有仓 2 job 因额度被拒。
+
+## 1. 实测读数（可复算）
+`gh api "/users/xiaquwan1001/settings/billing/usage?year=2026&month=12"`（只取 `unitType=Minutes`）：
+
+| 池 | 12 月已用 | 计费 |
+|---|---|---|
+| **私有**：pi-plugins 2805.2 / limbus-auto 123 / mpv-repro 35 / pi-plugins-public 21 | **2984.2 min**（额度 3000） | 到顶 |
+| 公开：netease-mini-player 2323 / PiliPlusPlus 1688 / pi-hub 880 / pi-hub-android 522 / Median 258 / **pi-plugins-src 256** … | **6263 min** | `discountAmount == grossAmount`，**net $0** |
+
+- 私有仓 180 次 run ⇒ **15.6 min/run**（17 job × 进一取整 1 min），13 次/天 ⇒ ~200 min/天。
+- **拒跑证据**（不是"快用完"）：run 49214852616 / 49214960697 的 annotation 原文
+  `The job was not started because recent account payments have failed or your spending limit needs to be increased`（0 step、0 runner）。
+- 同一时刻公开镜像 `pi-plugins-src` 的 run 仍 **17/17 绿** ⇒ 公开免费这条已由数据证明。
+
+## 2. 本批落地
+| 文件 | 内容 |
+|---|---|
+| `scripts/push-public-snapshot.sh`（新） | 导出 HEAD（复用 `export-public-snapshot.sh` 的出口闸门：prepublish-scan / LICENSE / README）→ clone 公开仓 → 整体替换工作树 → **判树幂等** → fast-forward 提交 `snapshot: <sha>` → push |
+| `.githooks/pre-push`（新）+ `git config core.hooksPath .githooks` | 推 `main` 到 `origin` 前同步快照；**失败即拦下推送**（`PI_SNAPSHOT_SKIP=1` 逃生）。其它远端/标签/功能分支放行 |
+| `.github/workflows/ci.yml` | `packages` matrix 改 **workflow_dispatch only**（push 17 job → 2 job）；加 `workflow_dispatch` 入口；文件头写清分工与「别改回去」的理由 |
+| `scripts/export-public-snapshot.sh` | 公开面剔除 `.githooks` 与发布脚本；新增 **4b 段**：公开快照里的 `packages.if` 被改回 `any == 'true'`（公开侧必须跑全量） |
+| `scripts/README.md` | 索引补一行 |
+
+## 3. 判据 / 阴性控制（都实跑过，不是推断）
+1. **公开仓 push 会起 run**：临时分支 `ci-probe-freepath`（带一个文件改动）⇒ run 49220317418 **17/17 success**；跑完已删分支。
+2. **force-push 的 root commit 不会起 run**（关键坑，实测两次）：
+   - `0f1ea68`（生产脚本第一版：单 root commit force-push main）⇒ **0 条 run**；
+   - `b4298d1`（root commit force-push 到非默认分支 `ci`）⇒ **0 条 run**；
+   - `e4c8b03`（parent 固定指向旧 base 的 force-push）⇒ **0 条 run**；
+   - 同一分支的**普通 fast-forward 提交** `snapshot: a0b0ce9` ⇒ run 49223004647 **success**。
+   ⇒ 快照必须是「接在远端 main 之上的 fast-forward 提交链」，脚本注释已写死原因。
+3. **导出脚本的 4b 段**：`bash scripts/export-public-snapshot.sh /tmp/snapchk` 后
+   `grep "if: \${{" /tmp/snapchk/.github/workflows/ci.yml` ⇒ `needs.changed.outputs.any == 'true'`（私有形态的
+   `&& github.event_name == 'workflow_dispatch'` 已消失，YAML 可解析）。反向：私有仓那份 grep 仍带 dispatch 条件。
+4. **hook 失败即拦**：一次网络断流（`Connection to ssh.github.com closed by remote host`）时 hook 打印
+   「本次推送被拦下」并 exit 1，`git log` 与远端都停在旧 sha —— 失败形态是"推不上去"，不是"静默无 CI"。
+5. **私有仓本次 push 的实际成本**：run 49223008075 = 3 job（契约 gate / 变更面 / matrix.pkg skipped），
+   job 被额度拒绝 ⇒ 0 min 计费。
+
+## 4. 收口状态
+- `bash tools/verify.sh` = **pass=11 skip=0 fail=0**。
+- `.pi/plans/gh-actions-minute-cuts-20261213/gate.sh --fast` = pass=10 fail=0（A3/A4/A5 仍绿：`if` 里
+  保留了 `needs.changed.outputs.any == 'true'` 子串，判据没被绕过）。
+- `.pi/plans/monorepo-20261206/gate.sh --fast`：只差 `D:clean`（当时未提交），提交后已干净；
+  存量红 `B:registry` 已在上一批修过。
+- `.pi/plans/plugin-audit-round7-20261209/gate.sh --lane all --fast` = pass=69 fail=1，唯一红是
+  `A:w6 docs-health`——`.pi/agent/AGENTS.md` 10 KB > 10 KB 上限（**存量**，本批未碰该文件）。
+
+## 5. 留给人工（本批不做）
+1. `xiaquwan1001/pi-plugins-public`（遗留私有仓，12 月已花 21 min）：删除需 `delete_repo` scope，
+   `gh auth refresh -h github.com -s delete_repo` 后 `gh repo delete xiaquwan1001/pi-plugins-public`。
+2. **spending limit**：现在是 $0 硬墙（所以是"拒跑"而不是"扣钱"）。要不要留一点额度给
+   「公开镜像不可用时的兜底全量」是你的决定（Linux $0.006/min，一次全量 17 min ≈ $0.10）。
+3. limbus-auto（123 min/月）与 mpv-repro（35 min/月）同款 `paths-ignore`/`tags-ignore` 未做：
+   两个仓都不在本次范围内，收益合计 < 一次改动的风险预算。
+
+## 6. 下次怎么做（操作面）
+- 正常干活：`git push origin main` 即可 —— hook 自动同步快照，公开仓跑全量；私有仓只跑内部计划门。
+- 想在私有检出上跑一次全量：`gh workflow run ci.yml -R xiaquwan1001/pi-plugins --ref main`（会花 ~17 min 额度）。
+- 只想验快照干不干净：`bash scripts/push-public-snapshot.sh --dry-run`。
+- 公开仓因为网络/凭据推不上去但确实要推：`PI_SNAPSHOT_SKIP=1 git push origin main`（会在 stderr 打印醒目提示）。
