@@ -133,6 +133,20 @@ for d in sys.argv[2].split():
     print(f"| `{d}` | `{npm_name}` | {one_liner(summary)} |")
 print()
 print("装任意一个：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。")
+print()
+print("## 包的可移植性契约（别人机器上应该怎么表现）")
+print()
+print("- **自包含**：tarball 里带全部运行代码；运行时依赖只有 `dependencies` 里声明过的 npm 包。"
+      "宿主提供包（`@earendil-works/*`、`typebox`）只写 `peerDependencies`，绝不带副本（带副本会造出第二份类/注册表）。")
+print("- **环境无关**：不硬编码作者路径；配置只从 `PI_CODING_AGENT_DIR`/`HOME`/项目 `.pi/` 与各包自己的环境变量读，"
+      "缺省就走默认值。")
+print("- **零配置**：装完即用，不需要写额外配置。需要外部服务的三个包（`pi-session-spawn`、`pi-hub-status` 要 pi-hub，"
+      "`pi-wechat-gateway` 要微信登录 + systemd `--user`）在各自 README 顶部写明前置，缺前置时只给一条可执行提示、不崩。")
+print("- **幂等发布**：同一份源码 `npm pack` 两次逐字节相同（tarball sha256 一致），拿到包的人行为一致。")
+print("- **平台差异（如实写）**：Linux 专有读取只有两处 —— `/proc/<pid>/stat` 用于排除 pid 复用、`/proc/<pid>/fd` 用于"
+      "找「以写方式打开着会话文件的进程」。非 Linux 上它们**降级**：pid 判活退回 `kill(pid, 0)`（证明不了 starttime，"
+      "宁可不接管活进程），写 fd 检测返回空（不假装检测过）。")
+print()
 print("安装面与 API 见各子目录的 `README.md`；许可证见各包的 `LICENSE`。")
 PYEOF
 # 生成器自己出错时 python 可能已经返回 0 并留下空文件（实际踩过：少一个右括号 ⇒ 0 字节 README）
