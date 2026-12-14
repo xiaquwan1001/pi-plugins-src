@@ -1,0 +1,15 @@
+package	version	kind	status	failed	criterion2	criterion3	seconds
+pi-agent-handoff	0.11.0	plugin	PASS		ok loader ext=1 skills=1 EXT /work/pi-agent-handoff/agent/npm/node_modules/pi-agent-handoff/extensions/pi-agent-handoff.ts tools= session_handoff cmds= handoff-new 	ok deps=pi-plugin-kit (pi 落盘副本)	3
+pi-auto-unattended	3.4.1	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-auto-unattended/agent/npm/node_modules/pi-auto-unattended/extensions/pi-auto.ts tools= auto_timer,auto_bg,auto_switch cmds= timer,auto 	ok deps=pi-plugin-kit (pi 落盘副本)	3
+pi-context-readout	0.1.8	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-context-readout/agent/npm/node_modules/pi-context-readout/extensions/pi-context-readout.ts tools= context_usage cmds= context 	ok deps= (pi 落盘副本)	2
+pi-file-write-guard	0.4.4	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-file-write-guard/agent/npm/node_modules/pi-file-write-guard/extensions/write-guard.ts tools= cmds= 	ok deps=pi-plugin-kit (pi 落盘副本)	2
+pi-hub-status	0.1.1	plugin	PASS		ok loader ext=1 skills=1 EXT /work/pi-hub-status/agent/npm/node_modules/pi-hub-status/extensions/pi-hub-status.ts tools= cmds= hub 	ok deps= (pi 落盘副本)	2
+pi-mailbox	0.10.5	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-mailbox/agent/npm/node_modules/pi-mailbox/index.ts tools= cmds= mailbox 	ok deps=pi-plugin-kit (pi 落盘副本)	2
+pi-plugin-kit	0.6.1	library	PASS		ok import IMPORT_OK exports=22 	ok deps= (pi 落盘副本)	1
+pi-reload-queue	0.1.7	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-reload-queue/agent/npm/node_modules/pi-reload-queue/extensions/pi-reload-queue.ts tools= reload_runtime cmds= reload-later,rl 	ok deps=pi-plugin-kit (pi 落盘副本)	2
+pi-session-integrity	0.6.1	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-session-integrity/agent/npm/node_modules/pi-session-integrity/extensions/session-guard.ts tools= cmds= session-integrity,session-guard,session-integrity-check,session-guard-check,session-integrity-fork,session-guard-fork,session-integrity-conflicts,session-guard-conflicts,session-integrity-legacy,session-guard-legacy,session-integrity-audit,session-guard-audit 	ok deps=pi-plugin-kit (pi 落盘副本)	3
+pi-session-spawn	0.1.3	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-session-spawn/agent/npm/node_modules/pi-session-spawn/extensions/pi-session-spawn.ts tools= spawn_peer_session cmds= spawn 	ok deps=pi-plugin-kit (pi 落盘副本)	2
+pi-undo-stack	0.1.6	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-undo-stack/agent/npm/node_modules/pi-undo-stack/extensions/undo.ts tools= cmds= undo 	ok deps= (pi 落盘副本)	2
+pi-wechat-gateway	0.8.7	skills	PASS		ok loader skills=1 ext=0	ok deps=@tencent-weixin/openclaw-weixin mcp-stdio-server pi-plugin-kit qrcode-terminal (pi 落盘副本)	5
+pi-web-search-local	0.3.7	plugin	PASS		ok loader ext=1 skills=0 EXT /work/pi-web-search-local/agent/npm/node_modules/pi-web-search-local/index.ts tools= web_search,web_fetch,web_providers cmds= websearch 	ok deps=jiti mcp-stdio-server pi-plugin-kit (pi 落盘副本)	2
+mcp-stdio-server	0.2.3	library	PASS		ok import IMPORT_OK exports=3 	ok deps= (pi 落盘副本)	1
