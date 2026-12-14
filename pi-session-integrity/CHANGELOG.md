@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 0.7.1 — 2026-12-14
+
+**写死一条边界：进程内子会话不在写保护面上（无行为变化）**
+
+- 实测（方法：`pi -p` 由父会话用 `createAgentSession()` 起前台子代理，跑动中每秒轮询 `claims/`，事后按
+  `sha256(realpath(sessionFile))[:32]` 反查）：三个进程内 `run-0/session.jsonl` **claim=0、owner=0** ——
+  这类子会话根本不触发本包的 `session_start`，因此既不记账也谈不上漏检。阳性对照（同刻的后台 runner
+  子会话，各自独立进程）都有 claim；父会话本体也有 claim。
+- 结论写进 README「边界（诚实说明）」：本包**不证明**「一宿主多会话安全」；如果将来让这类子会话装载本扩展，
+  `pid` 粒度的三处自识别（`ownerAlive` / `ensureViewerPointer` / `detectConflicts` 自排除）与 guard 的
+  单槽状态会同时失效 ⇒ 「假跟随 · 真双写」。
+- 待办（已排序，未实现）：`pid → pid + 进程内实例令牌`（claim 后缀、指针 `instance`、三处判据改比 instance、
+  guard 改 per-session 映射）。在这之前对「一宿主 N 会话」不提供保证。
+
 ## 0.7.0 — 2026-12-14
 
 **版本常量统一口径（加法，旧名保留 alias）**

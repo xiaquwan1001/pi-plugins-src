@@ -26,10 +26,12 @@ pi-peer-agent --list --json
 所以本包只在会话里装一个观察器（`src/peer-notice.mjs:createPeerWatcher()`，只给 `tui`/`rpc` 会话）：
 
 - 交付面是 pi 的**自定义消息** `pi.sendMessage({customType:"pi-peer-agent:peer", display:true})`：**不自起一轮**
-  （没有 `triggerTurn`）。按对端忙闲分两档：**空闲**时不传 `deliverAs`（默认 `steer`）⇒ 消息当场落进会话、
-  当场显示，下一轮 LLM 调用自然带上它；**忙**时 `deliverAs:"nextTurn"` ⇒ 排到下一次真实用户输入，
-  不插进当前这轮的工具链。两种情况都**不走 `pi.sendUserMessage`**
-  （那是「用户敲了一句话」：会起一轮、会被 input 钩子/命令派发看到，语义也不对）。
+  （没有 `triggerTurn`），也**不走 `pi.sendUserMessage`**（那是「用户敲了一句话」：会起一轮、会被 input 钩子/
+  命令派发看到，语义也不对）。**空闲**时不传 `deliverAs`（默认 `steer`）⇒ 当场落进会话、当场显示，下一轮
+  LLM 调用自然带上它。**忙时不进宿主的 `deliverAs:"nextTurn"` 队列**：那条队列没有保质期 —— 2026-12-14 事故
+  就是这么来的（一条 12:07 的通报在 12:19 才随用户 `/tree` 回退重发被冲出来，用户看到的是「它提醒了自己」）。
+  现在忙时只攒在本进程的 `pending` 里，等自己空闲的下一拍再发；超过 `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS`
+  （默认 2 min）就**丢**（迟到的「某人上线了」没有价值，还会误导）。
 - 正文只有两样事实：后来者的**加入时间** + **进程 pid**：`【pi:peer-agent:peer】 peer joined <ISO> pid <pid>`。
 - 两条发现路径，按 **pid** 去重：
   1. **点名件**：`spawn()` 成功后，写方直接给该 cwd 的先起会话落一件
@@ -37,6 +39,10 @@ pi-peer-agent --list --json
      （hub 回的 pid/时间比等名册刷新快；`pi -p`/`json` 模式的会话根本不留名册）；
   2. **名册扫描**：`<mailboxRoot>/presence/*.json` 里同 cwd 的新条目（人手开的第二个 TUI 走这条），
      加入时间取 `startedAt`，老名册没有就退回 `heartbeatAt`。
+     只认**真·平级会话**（`src/state.mjs:peerSessionPresence`）：排除自己、**自己拉起的后代进程**
+     （子代理 runner、临时 `pi --mode rpc` 探针 —— 它们同 cwd、独立 pid、也会进名册）、以及
+     **子代理 run 归档会话**（`…/subagent-artifacts/<runId>/run-0/session.jsonl` 或 `…/<uuid>/run-<n>/session.jsonl`）。
+     判据同样用在写侧：`spawn()` 的 `peers`（谁收通报、谁是复用目标）走同一份过滤，避免「提醒自己」。
 - 基线：会话启动的第一次扫描只把「当时已在场」的邻居记成已知（**不报**），只有之后出现的 pid 才算后来者。
 - 阴性控制：自己不报、别的 cwd（`realpath` 精确匹配，不做前缀）不报、hub dedupe（重放同一个会话）不报、
   `PI_SESSION_SPAWN_PEER_NOTICE=off`（写方与读方一起关）不报。
@@ -187,6 +193,7 @@ interface SpawnProvider {
 | `PI_SESSION_SPAWN_MAILBOX_BIN` | `mailbox-send`（PATH） | 复用路径投递用的 CLI（测试/换路径） |
 | `PI_SESSION_SPAWN_PEER_NOTICE` | 开 | `off`/`0`/`false` 关掉后来者通报（写方读方一起关） |
 | `PI_SESSION_SPAWN_PEER_POLL_MS` | `5000` | 通报观察器的扫描间隔（夹在 500–60000；坏值回落默认） |
+| `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS` | `120000` | 通报的**投递时效**：攒下的通报超过它就丢（夹在 500–600000） |
 
 ## 状态与所有权
 

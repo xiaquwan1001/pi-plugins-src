@@ -184,6 +184,81 @@ export function canonPath(p) {
 }
 
 /**
+ * 这份 presence 的 sessionFile 是不是**子代理 run 归档**（不是平级会话）。
+ *
+ * 形如 `<parent>/subagent-artifacts/<runId>/run-0/session.jsonl`，或 `<sessionFile 同名目录>/<runId>/run-<n>/session.jsonl`。
+ * pi-subagents 的子代理跑在自己的进程里（`node ... subagent-runner-bootstrap.ts`），cwd 常常与本会话相同，
+ * 也会进 presence —— 它不是「同一工作区里另一个平级会话」，报它等于**提醒自己**
+ * （2026-12-14：/tree 回退重发时冲出来的那条积压通报就是这么来的）。
+ * @param {unknown} file
+ * @returns {boolean}
+ */
+export function isSubagentRunSessionFile(file) {
+	const text = typeof file === "string" ? file : "";
+	if (!text) return false;
+	return text.split(path.sep).some((part) => part === "subagent-artifacts" || /^run-\d+$/.test(part));
+}
+
+/**
+ * `pid` 是不是 `ancestorPid` 的后代（Linux `/proc/<pid>/stat` 的 ppid 链，最多爬 `depth` 层）。
+ *
+ * 用「后代」判据的原因：本会话自己拉起的辅助进程（子代理 runner、临时 `pi --mode rpc` 探针）
+ * 同 cwd、独立 pid、也会进 presence，但它们不是平级会话。读不到 `/proc` / 非 Linux / 爬不到顶
+ * 一律 `false`（**不猜**：宁可按平级处理，也不要漏掉真人开的第二个会话）。
+ * @param {number} pid
+ * @param {number} ancestorPid
+ * @param {number} [depth]
+ * @returns {boolean}
+ */
+export function isDescendantProcess(pid, ancestorPid, depth = 16) {
+	let current = Number(pid);
+	const target = Number(ancestorPid);
+	if (!Number.isInteger(current) || current <= 0) return false;
+	if (!Number.isInteger(target) || target <= 0) return false;
+	if (current === target) return false;
+	for (let hop = 0; hop < depth; hop += 1) {
+		let stat;
+		try {
+			stat = fs.readFileSync(`/proc/${current}/stat`, "utf8");
+		} catch {
+			return false;
+		}
+		// comm 可能带空格/括号：ppid 是**最后一个** `)` 之后的第 2 个字段。
+		const close = stat.lastIndexOf(")");
+		if (close < 0) return false;
+		const fields = stat.slice(close + 1).trim().split(/\s+/);
+		const ppid = Number(fields[1]);
+		if (!Number.isInteger(ppid) || ppid <= 0) return false;
+		if (ppid === target) return true;
+		if (ppid === current || ppid === 1) return false;
+		current = ppid;
+	}
+	return false;
+}
+
+/**
+ * 只留**真·平级会话**的 presence 条目：排除自己、自己拉起的后代进程、子代理 run 归档。
+ *
+ * 读侧（通报观察器）与写侧（`spawn()` 的 peers / 复用目标）共用这一份判据，避免两处各写一遍
+ * 然后漂。`excludeDescendants:false` 只给「如实盘点进程」的排障面用。
+ * @param {Array<Record<string, any>>} entries
+ * @param {{selfPid?:number, excludeDescendants?:boolean}} [opts]
+ * @returns {Array<Record<string, any>>}
+ */
+export function peerSessionPresence(entries, opts = {}) {
+	const selfPid = Number(opts.selfPid ?? process.pid);
+	const excludeDescendants = opts.excludeDescendants !== false;
+	return (Array.isArray(entries) ? entries : []).filter((entry) => {
+		const pid = Number(entry?.pid);
+		if (!Number.isInteger(pid) || pid <= 0) return false;
+		if (pid === selfPid) return false;
+		if (isSubagentRunSessionFile(entry?.sessionFile)) return false;
+		if (excludeDescendants && isDescendantProcess(pid, selfPid)) return false;
+		return true;
+	});
+}
+
+/**
  * 同一 cwd 里活着的 presence 条目（按 realpath 精确匹配，不做前缀匹配）。
  * @param {Array<Record<string, any>>} entries
  * @param {string} cwdReal

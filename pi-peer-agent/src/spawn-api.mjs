@@ -35,6 +35,7 @@ import {
 	countSpawnsThisHour,
 	deliverViaMailboxSend,
 	listLivePresence,
+	peerSessionPresence,
 	peersInCwd,
 	pickReusablePeer,
 	readLedger,
@@ -158,7 +159,9 @@ function gatherFacts(input, deps) {
 	const records = readLedger(env);
 	const presence = deps.presence ?? listLivePresence({ env, now });
 	const selfPid = Number.isInteger(input.parentPid) && input.parentPid > 0 ? input.parentPid : process.pid;
-	const peers = peersInCwd(presence, cwdReal).filter((entry) => {
+	// 只认真·平级会话（`peerSessionPresence`）：自己拉起的子代理 runner / 临时 pi 探针（同 cwd、独立 pid、
+	// 后代进程）与子代理 run 归档会话既不该收「有人来了」通报，也不该当复用目标。
+	const peers = peersInCwd(peerSessionPresence(presence, { selfPid }), cwdReal).filter((entry) => {
 		if (Number(entry.pid) === selfPid) return false;
 		if (parentSession && entry.sessionId === parentSession) return false;
 		return true;
@@ -503,7 +506,7 @@ export async function capability(input = {}, deps = {}) {
 			minBriefChars: HUB_MIN_BRIEF_CHARS,
 		},
 		live: {
-			cwdPeers: cwdReal ? peersInCwd(presence, cwdReal).length : 0,
+			cwdPeers: cwdReal ? peersInCwd(peerSessionPresence(presence, { selfPid: process.pid }), cwdReal).length : 0,
 			hubsessions: hubSessions,
 		},
 	};
