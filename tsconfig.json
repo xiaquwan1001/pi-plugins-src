@@ -34,7 +34,9 @@
     "web-search/**/*.ts",
     "pi-wechat-gateway/**/*.ts",
     "pi-session-integrity/extensions/**/*.ts",
-    "pi-session-spawn/extensions/**/*.ts"
+    "pi-session-spawn/extensions/**/*.ts",
+    "pi-plugins-ecosystem/extensions/**/*.ts",
+    "pi-plugins-ecosystem/src/**/*.ts"
   ],
   "exclude": ["node_modules", "archive"]
 }

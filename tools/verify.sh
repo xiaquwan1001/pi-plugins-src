@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 仓根单入口：一条命令回答「这个仓库现在能不能发 / 能不能收尾」。
 #
-#   bash tools/verify.sh            # 默认 9 腿：G1+G2+G4 + 契约 + 发布面 + 发布扫描 + 随包 docs + 注册面↔台账 + 类型（约 1 分钟）
-#   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账 + G3 skip 上限（最慢，约 3-5 分钟；11 腿）
-#   bash tools/verify.sh --content  # 再加一条联网腿：npm 同版本 tarball ↔ 本地 pack 逐字节对拍（12 腿）
+#   bash tools/verify.sh            # 默认 10 腿：G1+G2+G4 + 契约 + 发布面 + 发布扫描 + 随包 docs + 注册面↔台账 + catalog↔包 + 类型（约 1 分钟）
+#   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账 + G3 skip 上限（最慢，约 3-5 分钟；12 腿）
+#   bash tools/verify.sh --content  # 再加一条联网腿：npm 同版本 tarball ↔ 本地 pack 逐字节对拍（13 腿）
 #   bash tools/verify.sh --only-g1 [--root <dir>]   # 只跑 G1（阴性控制/临时目录对拍用；根默认本仓）
 #
 # 注册面那条腿的入口是 scripts/check-registration-matrix.mjs（真源 .pi/responsibility/registration.tsv；
@@ -91,6 +91,7 @@ run "release-face（registry↔package.json）" bash scripts/check-release-face.
 run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs
 run "docs-gate（随包 docs A/B/C）" bash scripts/gate-docs.sh
 run "registration-matrix（注册面↔台账）" node scripts/check-registration-matrix.mjs --check
+run "catalog（catalog↔workspace/package.json）" node scripts/check-catalog.mjs
 run "typecheck（根 tsconfig 覆盖全部 .ts）" npm run typecheck --silent
 if [ "$RUN_TESTS" = 1 ]; then
 	run "release-face --tests（用例数↔registry）" bash scripts/check-release-face.sh --tests

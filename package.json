@@ -21,7 +21,8 @@
     "pi-plugin-kit",
     "pi-hub-status",
     "pi-session-spawn",
-    "mcp-stdio-server"
+    "mcp-stdio-server",
+    "pi-plugins-ecosystem"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

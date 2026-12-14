@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "entryPackage": "pi-plugins-ecosystem",
+  "updated": "2026-12-14",
+  "note": "SSOT of this file is registry.tsv in the monorepo; scripts/gen-catalog.mjs regenerates it and --check fails when they drift.",
+  "packages": [
+    {
+      "dir": "pi-plugins-ecosystem",
+      "npm": "pi-plugins-ecosystem",
+      "version": "0.1.0",
+      "kind": "entry",
+      "tier": "entry",
+      "loadsAs": ["command", "skill"],
+      "summary": "Entry point for the whole family: one catalog, a status/doctor CLI and a skill so a partial install can see everything that exists.",
+      "requires": []
+    },
+    {
+      "dir": "pi-mailbox",
+      "npm": "pi-mailbox",
+      "version": "0.10.5",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "cli"],
+      "summary": "File mailbox into running sessions: presence roster plus addressable delivery (pid, cwd, label, session id).",
+      "requires": ["pi-plugin-kit"]
+    },
+    {
+      "dir": "pi-auto",
+      "npm": "pi-auto-unattended",
+      "version": "3.4.1",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "tools"],
+      "summary": "Unattended session loop: auto_switch on/off, auto_timer and auto_bg wake the same session instead of sleeping.",
+      "requires": ["pi-plugin-kit"]
+    },
+    {
+      "dir": "pi-agent-handoff",
+      "npm": "pi-agent-handoff",
+      "version": "0.11.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "tools"],
+      "summary": "session_handoff: write a self-contained brief, start a fresh session and hand the work over without a human.",
+      "requires": ["pi-plugin-kit"]
+    },
+    {
+      "dir": "context-meter",
+      "npm": "pi-context-readout",
+      "version": "0.1.8",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "tools", "command"],
+      "summary": "Measured context usage only: context_usage tool, /context command and footer threshold marks; it never nags.",
+      "requires": []
+    },
+    {
+      "dir": "pi-file-write-guard",
+      "npm": "pi-file-write-guard",
+      "version": "0.4.4",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension"],
+      "summary": "Blocks overwriting a file after a truncated read, writing before reading, and bash-side mutations.",
+      "requires": ["pi-plugin-kit"]
+    },
+    {
+      "dir": "pi-session-integrity",
+      "npm": "pi-session-integrity",
+      "version": "0.6.1",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "cli"],
+      "summary": "One writer per session file: owner pointer with heartbeat, viewers, takeover rules and conflict reports.",
+      "requires": ["pi-plugin-kit"]
+    },
+    {
+      "dir": "pi-reload-queue",
+      "npm": "pi-reload-queue",
+      "version": "0.1.7",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "command", "tools"],
+      "summary": "Queue /reload while a run is busy and dispatch it once the run settles (it registers /reload-later and ctrl+shift+r).",
+      "requires": ["pi-plugin-kit"]
+    },
+    {
+      "dir": "pi-undo",
+      "npm": "pi-undo-stack",
+      "version": "0.1.6",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "command"],
+      "summary": "/undo: pop the last user message back into the editor through the native tree navigation, repeatably.",
+      "requires": []
+    },
+    {
+      "dir": "web-search",
+      "npm": "pi-web-search-local",
+      "version": "0.3.7",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": ["extension", "tools", "mcp"],
+      "summary": "Web search and fetch over several backends with a local Firefox fallback; the same code also serves an MCP server.",
+      "requires": ["pi-plugin-kit", "mcp-stdio-server"]
+    },
+    {
+      "dir": "pi-session-spawn",
+      "npm": "pi-session-spawn",
+      "version": "0.1.3",
+      "kind": "plugin",
+      "tier": "optional",
+      "loadsAs": ["extension", "tools", "command", "cli"],
+      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub instead of a subagent.",
+      "requires": ["pi-plugin-kit"],
+      "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
+    },
+    {
+      "dir": "pi-wechat-gateway",
+      "npm": "pi-wechat-gateway",
+      "version": "0.8.7",
+      "kind": "tool",
+      "tier": "optional",
+      "loadsAs": ["cli", "mcp", "systemd"],
+      "summary": "WeChat as one channel for many sessions: standalone CLI plus user service, with an MCP surface for send/pull/status.",
+      "requires": ["pi-plugin-kit", "mcp-stdio-server"],
+      "needs": "a WeChat iLink login and a systemd --user unit (it is not a pi extension)"
+    },
+    {
+      "dir": "pi-hub-status",
+      "npm": "pi-hub-status",
+      "version": "0.1.1",
+      "kind": "plugin",
+      "tier": "optional",
+      "loadsAs": ["extension", "command", "skill"],
+      "summary": "Read-only /hub command: resolve the local pi-hub address and print a one-shot health summary.",
+      "requires": [],
+      "needs": "a local pi-hub (without it the command only prints one actionable line)"
+    },
+    {
+      "dir": "pi-plugin-kit",
+      "npm": "pi-plugin-kit",
+      "version": "0.6.1",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": ["module"],
+      "summary": "Zero-dependency leaf helpers these plugins share (agent dir, atomic JSON, log rotation, liveness, settle arbitration).",
+      "requires": []
+    },
+    {
+      "dir": "mcp-stdio-server",
+      "npm": "mcp-stdio-server",
+      "version": "0.2.3",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": ["module"],
+      "summary": "Stdio MCP server skeleton with newline framing and JSON-RPC dispatch; used by web-search and the WeChat gateway.",
+      "requires": []
+    }
+  ]
+}
