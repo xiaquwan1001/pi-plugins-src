@@ -1,0 +1,82 @@
+{
+  "name": "pi-web-search-local",
+  "version": "0.3.7",
+  "description": "Thin multi-provider web search and content extraction for pi (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl, with a local Firefox renderer as the blocked-page fallback. Credentials come from the keyring (or a 0600 .env); the same implementation backs the extension, the websearch CLI and the MCP server.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "websearch": "bin/websearch.mjs",
+    "pi-web-search-mcp": "mcp-server.mjs"
+  },
+  "files": [
+    "index.ts",
+    "config.ts",
+    "providers.ts",
+    "client.ts",
+    "tools.ts",
+    "mcp-server.mjs",
+    "bin",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "dependencies": {
+    "jiti": "^2.4.2",
+    "mcp-stdio-server": "0.2.3",
+    "pi-plugin-kit": "0.6.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "typebox": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "typebox": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "web-search"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/web-search#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
+    "validate": "npm test"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./tools": "./tools.ts"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "web-search",
+    "search",
+    "firecrawl",
+    "brave",
+    "exa",
+    "tavily",
+    "brightdata",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "author": "Qianhui Xu"
+}

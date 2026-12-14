@@ -1,0 +1,11 @@
+{
+	// 本包比根更严：额外开 noUncheckedIndexedAccess / noImplicitOverride / verbatimModuleSyntax
+	// （write-guard 的路径/索引逻辑靠它兜住），其余选项继承根 tsconfig.json。
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"noUncheckedIndexedAccess": true,
+		"noImplicitOverride": true,
+		"verbatimModuleSyntax": true
+	},
+	"include": ["extensions/**/*.ts", "src/**/*.ts", "test/**/*.ts"]
+}

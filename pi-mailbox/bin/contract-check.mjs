@@ -1,0 +1,1462 @@
+#!/usr/bin/env node
+// 跨仓契约 gate（唯一机检真源，不含产品逻辑）——「同一条判据下次自动红」。
+//
+// 用法：node pi-mailbox/bin/contract-check.mjs
+// 输出：PASS|FAIL <id> <证据>，末行 `SUMMARY pass=N fail=N`
+// 退出码：0 全过 / 1 有 FAIL / 77 诚实 SKIP（脚本自身位置向上找不到 pi-plugins 根，如 CI 单仓 checkout）
+// 注意：公开快照仓是「完整 monorepo 但无 registry.tsv」，根判定成立、只有 C25 诚实 SKIP ⇒ 退出码仍是 0。
+//
+// 纪律：
+//   - 每条检查只读源码或 import 模块做**行为**断言，不改任何产品代码；
+//   - 不联网、不依赖本机历史数据，临时目录一律 mkdtemp 并在 finally 里删；
+//   - 拿不到前提（文件/函数不存在）一律 FAIL，不许 SKIP 冒充通过；唯一 SKIP 是「不在 pi-plugins 检出里」。
+//
+// 检查项以 2026-12-05 的 C1–C13 契约为底，
+// 删掉 4 个退役插件（sub-view / sessions-index / undo / review-chain）的 7 条：
+//   C1 4 份 mailboxRoot 行为同式 · C2 contract.md 与读方版本一致 · C3 读方无多处硬编码信箱根
+//   C4 core.mjs CORE_API_VERSION 冻结面 · C5 autoRoot() 行为
+//   C6 pi-auto 路径口径（state/timers/bg 同根）· C7 pi-auto 不再当信箱写方 · C8 pi-auto 单元分层
+//   C9 wechat 依赖精确版本
+//   C10 wechat vendor 探针 · C11 handoff 无补丁 + 只读探测 · C12 handoff validate 三步
+//   C13 write-guard 缺 truncation 按截断
+// 2026-12-06 衔接整改批新增（handoff × pi-auto × mailbox 的这条链路本身进 gate）：
+//   C14 /handoff-new 命令名同源 · C15 brief 32 KiB 上限同源 + 命令通道拒绝
+//   C16 pi-auto 会话状态回灌不变量 · C17 pi-auto 无 tmux/守护进程残留
+// 2026-12-07 pi-auto 2.0（单元化 + 自唤醒改走 pi.sendUserMessage）：
+//   C1 去 pi-auto 写方；C6 bash↔TS 对拍（lib.sh 1.0 已删）改为同根路径口径；
+//   C7/C8 plan.json 两条（plan.json 1.0 已删）改为「不自写信箱」「单元分层」；C17 CLI 停滞支改为残留检查。
+// 2026-12-07 信箱契约收敛（审计 §2.2/§2.4）：C1 改为「pi-mailbox/contract 本体 + wechat 独立实现」同式；
+//   C3 判定面随拆文件扩到 index.ts + src/。
+// 2026-12-07b：pi-session-lock / pi-session-follow 整体退役（改为 pi-session-integrity，不再收发信箱），
+//   C1 去掉两个转出出口、C4 冻结面改指 pi-session-integrity/core.mjs。
+// 2026-12-08 第 6 轮审计（§4 缺失项）新增：C19 systemd 单元模板可渲染（假 node/假包根调 renderUnit，
+//   不 spawn systemd）；C 编号 C1–C19 连续。
+// 2026-12-09 P2 收口批新增（C20–C24）：presence 必填集 doc⊇code / core.mjs 导出名快照 /
+//   MCP 错误码对拍 / pi-auto 状态 schema / 批合并单点。C21 快照用 `--update-snapshot` 显式重生。
+// 2026-12-09 第 7 轮审计新增（C25–C26）：registry `npm:` 段 ↔ package.json（离线，含「本地 X 未发布」）/
+//   CI packages matrix ↔ 根 workspaces（双向差集为空）。两条件只解析仓内文件，无网也能跑。
+// 2026-12-13 门禁补齐批新增 C29：pi-auto `next/<cwdTag>.json` marker 形状 ↔ 仓外 `handoff-watch` 契约
+//   （真源 PLAN `handoff-watcher-20261210` §1.1）。快照与纯函数在 `bin/contract-c29.mjs`。
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const home = os.homedir();
+const AGENT_DIR = path.join(home, ".pi", "agent");
+
+/**
+ * pi-plugins 根 = 从脚本自身位置向上第一个含 `pi-agent-handoff/` 且能证明自己是这个 monorepo 的目录：
+ * ① 私有开发仓形态：有 `registry.tsv`；② 公开快照形态：没有 registry.tsv，但 `package.json` 的
+ * `workspaces` 里有 `pi-agent-handoff`。两种形态都跑得动整套契约，只有依赖 SSOT 的 C25 在快照里诚实 SKIP。
+ * 单仓 CI checkout（既没 registry 也没 monorepo workspaces）⇒ 返回 undefined，调用方走 77 诚实 SKIP（不是假 PASS）。
+ */
+function findPluginsRoot(start) {
+	const looksMonorepo = (dir) => {
+		try {
+			const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+			return Array.isArray(manifest.workspaces) && manifest.workspaces.includes("pi-agent-handoff");
+		} catch {
+			return false;
+		}
+	};
+	let dir = path.resolve(start);
+	for (;;) {
+		if (fs.existsSync(path.join(dir, "pi-agent-handoff"))) {
+			if (fs.existsSync(path.join(dir, "registry.tsv")) || looksMonorepo(dir)) return dir;
+		}
+		const parent = path.dirname(dir);
+		if (parent === dir) return undefined;
+		dir = parent;
+	}
+}
+
+const ROOT = findPluginsRoot(HERE);
+if (!ROOT) {
+	console.log(`SKIP contract-check 从 ${HERE} 向上找不到 pi-plugins 根（需含 pi-agent-handoff/ 且带 registry.tsv 或 monorepo workspaces）`);
+	console.log("SUMMARY pass=0 fail=0");
+	process.exit(77);
+}
+
+/** C21 快照重生：唯一允许写仓内文件的显式路径；其余检查一律只读。 */
+if (process.argv.includes("--update-snapshot")) {
+	const coreFile = path.join(ROOT, "pi-session-integrity/core.mjs");
+	const keys = Object.keys(await import(pathToFileURL(coreFile).href)).sort();
+	const target = path.join(ROOT, "pi-mailbox/bin/core-exports.snapshot.txt");
+	fs.writeFileSync(target, `${keys.join("\n")}\n`);
+	console.log(`WROTE ${path.relative(ROOT, target)}（${keys.length} 个导出名）`);
+	process.exit(0);
+}
+
+let pass = 0;
+let fail = 0;
+const ok = (id, evidence = "") => {
+	pass += 1;
+	console.log(`PASS ${id} ${evidence}`.trimEnd());
+};
+const bad = (id, evidence = "") => {
+	fail += 1;
+	console.log(`FAIL ${id} ${evidence}`.trimEnd());
+};
+const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 140);
+const read = (rel) => {
+	try {
+		return fs.readFileSync(path.join(ROOT, rel), "utf8");
+	} catch {
+		return undefined;
+	}
+};
+const importTs = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
+const json = (rel) => {
+	try {
+		return JSON.parse(read(rel));
+	} catch {
+		return undefined;
+	}
+};
+
+/** 临时改 process.env 跑一段，跑完恢复。 */
+function withEnv(patch, fn) {
+	const saved = new Map();
+	for (const [k, v] of Object.entries(patch)) {
+		saved.set(k, process.env[k]);
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+	try {
+		return fn();
+	} finally {
+		for (const [k, v] of saved) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
+}
+
+/** 同 withEnv，但等 async fn 跑完才恢复（finally 不能只等同步返回）。 */
+async function withEnvAsync(patch, fn) {
+	const saved = new Map();
+	for (const [k, v] of Object.entries(patch)) {
+		saved.set(k, process.env[k]);
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+	try {
+		return await fn();
+	} finally {
+		for (const [k, v] of saved) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
+}
+
+/** 扩展在子代理进程里**故意不注册**（inChildProcess()）；契约 gate 自身可能就跑在子代理里，先清掉这些判据。 */
+const CHILD_ENV = [
+	"PI_SUBAGENT_CHILD",
+	"PI_SUBAGENT_DEPTH",
+	"PI_SUBAGENT_PARENT_SESSION",
+	"PI_SUBAGENT_RUN_ID",
+	"PI_SUBAGENT_INDEX",
+	"PI_ASYNC_NATIVE_RUNNER",
+	"PI_FABRIC_DEPTH",
+	"PI_FABRIC_AGENT_NAME",
+];
+const childEnvCleared = Object.fromEntries(CHILD_ENV.map((name) => [name, undefined]));
+
+/** 带 cache-busting 查询串重新 import 一份模块（模块级的目录常量按当时的 env 求值）。 */
+function freshImport(rel, tag) {
+	return import(`${pathToFileURL(path.join(ROOT, rel)).href}?contract-${tag}-${Date.now()}-${Math.random()}`);
+}
+
+/** 跑一节 bash（source pi-auto/lib.sh）拿路径口径；undefined 的环境变量真的不传。 */
+function bashProbe(script, env) {
+	const merged = Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([, v]) => v !== undefined));
+	return execFileSync("bash", ["-c", `source ./lib.sh\n${script}`], {
+		cwd: path.join(ROOT, "pi-auto"),
+		env: merged,
+		encoding: "utf8",
+		timeout: 20_000,
+	}).trim();
+}
+
+// ───────────────────────────── C1–C4：信箱根单一真源 ─────────────────────────────
+
+/** 信箱根的 4 个**出口**必须同式：同一组 env 下算出同一个绝对路径。
+ * 2026-12-07b 起只有骨架 2 份：pi-mailbox 的 `contract` 本体 + 故意独立的 wechat 实现。
+ * （pi-session-lock / pi-session-follow 同日整体退役，不再有转出出口。）
+ * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），见 C7。 */
+const MAILBOX_IMPLS = [
+	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
+	["pi-wechat-gateway/src/config.ts", "独立实现 wechat（只用于 presence 名册根）"],
+];
+
+/** 转出出口：当前没有（历史 lock/follow 已退役）。留空数组表达「谁都不许自带实现」。 */
+const MAILBOX_REEXPORTS = [];
+
+async function checkMailboxRoots() {
+	const id = "C1 本体 + wechat 独立实现行为同式";
+	const loaded = [];
+	const failed = [];
+	for (const rel of MAILBOX_REEXPORTS) {
+		const src = read(rel);
+		if (src === undefined) failed.push(`${rel} 不存在`);
+		else if (!/from\s+"pi-mailbox\/contract"/.test(src)) failed.push(`${rel} 未从 "pi-mailbox/contract" import（别再抄一份实现）`);
+	}
+	for (const [rel, label] of MAILBOX_IMPLS) {
+		try {
+			const mod = await importTs(rel);
+			if (typeof mod.mailboxRoot !== "function") failed.push(`${label} 未导出 mailboxRoot`);
+			else loaded.push([label, mod.mailboxRoot]);
+		} catch (error) {
+			failed.push(`${label} import 失败: ${short(error)}`);
+		}
+	}
+	if (failed.length > 0) {
+		bad(id, failed.join(" | "));
+		return;
+	}
+	const cases = [
+		[{ PI_MAILBOX_DIR: "/tmp/mbx-main" }, "/tmp/mbx-main", "PI_MAILBOX_DIR"],
+		[{ PI_AUTO_MAILBOX_DIR: "/tmp/mbx-auto" }, "/tmp/mbx-auto", "旧名 PI_AUTO_MAILBOX_DIR"],
+		[{ PI_WECHAT_MAILBOX: "/tmp/mbx-wechat" }, "/tmp/mbx-wechat", "旧名 PI_WECHAT_MAILBOX"],
+		[
+			{ PI_MAILBOX_DIR: "/tmp/mbx-1", PI_AUTO_MAILBOX_DIR: "/tmp/mbx-2", PI_WECHAT_MAILBOX: "/tmp/mbx-3" },
+			"/tmp/mbx-1",
+			"PI_MAILBOX_DIR 优先级最高",
+		],
+		[{ PI_MAILBOX_DIR: "   ", PI_AUTO_MAILBOX_DIR: "/tmp/mbx-blank" }, "/tmp/mbx-blank", "空白按未设"],
+		[{ PI_MAILBOX_DIR: "~/mbox" }, path.join(home, "mbox"), "~ 前缀两侧都展开"],
+		[{ PI_CODING_AGENT_DIR: "/tmp/agent-elsewhere" }, path.join(AGENT_DIR, "mailbox"), "默认不跟 PI_CODING_AGENT_DIR"],
+		[{}, path.join(AGENT_DIR, "mailbox"), "默认 <home>/.pi/agent/mailbox"],
+	];
+	const drift = [];
+	for (const [env, want, label] of cases) {
+		for (const [impl, fn] of loaded) {
+			let got;
+			try {
+				got = fn({ ...env });
+			} catch (error) {
+				drift.push(`${impl} ${label} 抛异常: ${short(error)}`);
+				continue;
+			}
+			if (path.resolve(got) !== path.resolve(want)) drift.push(`${impl} ${label}: got=${got} want=${want}`);
+		}
+	}
+	if (drift.length === 0) ok(id, `${loaded.length} 份 × ${cases.length} 例（含 ~ 展开/空值/优先级/默认根）`);
+	else bad(id, drift.slice(0, 4).join(" | "));
+}
+
+async function checkContractDoc() {
+	const id = "C2 contract.md 与读方版本一致";
+	const doc = read("pi-mailbox/contract.md");
+	if (!doc) {
+		bad(id, "pi-mailbox/contract.md 不存在");
+		return;
+	}
+	let readerVersion;
+	try {
+		readerVersion = (await importTs("pi-mailbox/index.ts")).CONTRACT_VERSION;
+	} catch (error) {
+		bad(id, `import pi-mailbox/index.ts 失败: ${short(error)}`);
+		return;
+	}
+	const declared = Number(/contractVersion\s*[:：]\s*(\d+)/.exec(doc)?.[1]);
+	const missingDirs = ["presence", "inbox", "logs"].filter((d) => !doc.includes(`${d}/`));
+	const problems = [];
+	if (!Number.isInteger(declared)) problems.push("contract.md 缺 contractVersion 数字");
+	else if (declared !== readerVersion) problems.push(`contract.md=v${declared} 读方 CONTRACT_VERSION=${readerVersion}`);
+	if (!/mailboxRoot/.test(doc)) problems.push("contract.md 未提 mailboxRoot");
+	if (missingDirs.length > 0) problems.push(`缺子目录: ${missingDirs.join(",")}`);
+	if (problems.length === 0) ok(id, `contractVersion=${readerVersion} + presence/inbox/logs + mailboxRoot`);
+	else bad(id, problems.join(" | "));
+}
+
+/** C3：默认根字面量只许有一处（`src/paths.mjs:mailboxRoot()` 的兜底分支），且不许再有模块级目录常量。
+ * 2026-12-07 拆文件后判定面从 `index.ts` 一个文件扩到 `index.ts + src/`：常量一回来（import 时固化 env）
+ * 与字面量抄第二份，两条都红。扫 `.ts` 与 `.mjs`（paths/presence/log/contract 是发布面的纯 JS）。 */
+function checkNoHardcodedRoot() {
+	const id = "C3 读方不再多处硬编码信箱根";
+	const dir = path.join(ROOT, "pi-mailbox");
+	const files = [path.join(dir, "index.ts")];
+	const walk = (target) => {
+		let names;
+		try {
+			names = fs.readdirSync(target);
+		} catch {
+			return;
+		}
+		for (const name of names) {
+			const full = path.join(target, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else if (/\.(ts|mjs)$/.test(name)) files.push(full);
+		}
+	};
+	walk(path.join(dir, "src"));
+	const rel = (file) => path.relative(ROOT, file).split(path.sep).join("/");
+	const sources = files.map((file) => [rel(file), fs.readFileSync(file, "utf8")]);
+	const problems = [];
+	const hardcoded = sources
+		.filter(([, text]) => /path\.join\(os\.homedir\(\),\s*"\.pi",\s*"agent",\s*"mailbox"\)/.test(text))
+		.map(([name]) => name);
+	// 模块级目录常量（`const MAILBOX = mailboxRoot()`）同理：import 时就把 env 固化了。
+	const captured = sources.filter(([, text]) => /^const (MAILBOX|PRESENCE_DIR|INBOX_DIR|LOG_DIR)\s*=/m.test(text)).map(([name]) => name);
+	const pathsSrc = sources.find(([name]) => name === "pi-mailbox/src/paths.mjs")?.[1] ?? "";
+	if (hardcoded.length !== 1) problems.push(`默认根字面量出现在 ${hardcoded.length} 个文件（只应在 src/paths.mjs）: ${hardcoded.join(",") || "none"}`);
+	else if (hardcoded[0] !== "pi-mailbox/src/paths.mjs") problems.push(`默认根字面量在 ${hardcoded[0]}（应只在 src/paths.mjs）`);
+	if (captured.length) problems.push(`仍有模块级目录常量（import 时固化 env）: ${captured.join(",")}`);
+	if (!/PI_MAILBOX_DIR/.test(pathsSrc)) problems.push("src/paths.mjs 未见 PI_MAILBOX_DIR");
+	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/）：默认根字面量 1 处、无模块级目录常量、PI_MAILBOX_DIR 在 paths.mjs`);
+	else bad(id, problems.join(" | "));
+}
+
+function checkCoreApiVersion() {
+	const id = "C4 guard core.mjs CORE_API_VERSION 冻结面";
+	const core = read("pi-session-integrity/core.mjs") ?? "";
+	const version = /export const CORE_API_VERSION\s*=\s*(\d+)/.exec(core);
+	const readme = read("pi-session-integrity/README.md") ?? "";
+	const problems = [];
+	if (!core) problems.push("pi-session-integrity/core.mjs 不存在");
+	if (!version) problems.push("core.mjs 未见 export const CORE_API_VERSION");
+	if (!/CORE_API_VERSION/.test(readme)) problems.push("pi-session-integrity/README.md 未列冻结面");
+	if (problems.length === 0) ok(id, `CORE_API_VERSION=${version[1]} + README 已列`);
+	else bad(id, problems.join(" | "));
+}
+
+// ───────────────────────────── C5–C8：pi-auto 状态根与 plan ─────────────────────────────
+
+async function checkAutoRoot() {
+	const id = "C5 autoRoot() 行为";
+	let mod;
+	try {
+		mod = await importTs("pi-auto/src/contract.ts");
+	} catch (error) {
+		bad(id, `import 失败: ${short(error)}`);
+		return;
+	}
+	if (typeof mod.autoRoot !== "function") {
+		bad(id, "pi-auto/src/contract.ts 未导出 autoRoot()");
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-autoroot-"));
+	try {
+		const defaultRoot = path.join(AGENT_DIR, "state", "auto");
+		const cases = [
+			[{ PI_AUTO_STATE_DIR: path.join(tmp, "xdg") }, defaultRoot, "PI_AUTO_STATE_DIR 不影响 autoRoot"],
+			[{ PI_AUTO_AGENT_STATE: path.join(tmp, "agent-state") }, path.join(tmp, "agent-state"), "PI_AUTO_AGENT_STATE 生效"],
+			[{}, defaultRoot, "默认 <agentDir>/state/auto"],
+		];
+		const drift = [];
+		for (const [env, want, label] of cases) {
+			const clean = { PI_AUTO_AGENT_STATE: undefined, PI_AUTO_STATE_DIR: undefined, PI_CODING_AGENT_DIR: undefined, ...env };
+			const got = withEnv(clean, () => mod.autoRoot());
+			if (path.resolve(got) !== path.resolve(want)) drift.push(`${label}: got=${got} want=${want}`);
+		}
+		if (drift.length === 0) ok(id, `${cases.length} 例`);
+		else bad(id, drift.join(" | "));
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/** C6：pi-auto 的三类落盘路径必须同根（`autoRoot()` 一个口径，不许各算一份）。 */
+async function checkAutoPaths() {
+	const id = "C6 pi-auto 路径口径（state/timers/bg 同根）";
+	let mod;
+	try {
+		mod = await importTs("pi-auto/src/contract.ts");
+	} catch (error) {
+		bad(id, `import 失败: ${short(error)}`);
+		return;
+	}
+	const missing = ["statePath", "timersPath", "bgIndexPath", "autoRoot"].filter((k) => typeof mod[k] !== "function");
+	if (missing.length) {
+		bad(id, `contract.ts 未导出 ${missing.join("/")}`);
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-paths-"));
+	try {
+		const env = { PI_AUTO_AGENT_STATE: tmp, PI_AUTO_STATE_DIR: undefined, PI_CODING_AGENT_DIR: undefined };
+		const drift = [];
+		withEnv(env, () => {
+			const root = path.resolve(mod.autoRoot());
+			for (const [label, file, want] of [
+				["state", mod.statePath(7), path.join(root, "session-7.json")],
+				["timers", mod.timersPath(7), path.join(root, "timers", "7.json")],
+				["bg", mod.bgIndexPath(7), path.join(root, "bg", "7.json")],
+			]) {
+				if (path.resolve(file) !== path.resolve(want)) drift.push(`${label} got=${file} want=${want}`);
+			}
+		});
+		if (drift.length === 0) ok(id, "session/timers/bg 三路径同根（PI_AUTO_AGENT_STATE 已设）");
+		else bad(id, drift.join(" | "));
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/** C7：pi-auto 自唤醒不再写文件信箱（`pi.sendUserMessage` 直投）；写方清单与源码双向对拍。 */
+function checkAutoNoMailboxWriter() {
+	const id = "C7 pi-auto 不再是信箱写方";
+	const contract = read("pi-mailbox/contract.md") ?? "";
+	const inDoc = /\|\s*\d+\s*\|[^\n]*pi-auto[^\n]*enqueueMailbox/.test(contract);
+	/** 去注释后的源码（注释里写「以前绕信箱」不算写方）。 */
+	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	const files = [];
+	const walk = (dir) => {
+		let names;
+		try {
+			names = fs.readdirSync(dir);
+		} catch {
+			return;
+		}
+		for (const name of names) {
+			const full = path.join(dir, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else if (/\.tsx?$/.test(name)) files.push(full);
+		}
+	};
+	walk(path.join(ROOT, "pi-auto", "src"));
+	walk(path.join(ROOT, "pi-auto", "extensions"));
+	const codeHits = files.filter((f) => /enqueueMailbox\s*\(|mailboxRoot\s*\(/.test(stripComments(fs.readFileSync(f, "utf8"))));
+	const problems = [];
+	if (inDoc) problems.push("contract.md 写方清单仍列 pi-auto/enqueueMailbox");
+	if (codeHits.length) problems.push(`源码仍有信箱写方：${codeHits.map((f) => path.relative(ROOT, f)).slice(0, 3).join("/")}`);
+	if (problems.length === 0) ok(id, `${files.length} 个源码文件无信箱写方；contract.md 已去 pi-auto`);
+	else bad(id, problems.join(" | "));
+}
+
+/** C8：单元分层可机检（kit ← policy ← units ← 唯一入口；units 之间零 import）。 */
+function checkAutoUnits() {
+	const id = "C8 pi-auto 单元分层";
+	const src = path.join(ROOT, "pi-auto", "src");
+	const files = [];
+	const walk = (dir) => {
+		for (const name of fs.readdirSync(dir)) {
+			const full = path.join(dir, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else if (/\.ts$/.test(name)) files.push(full);
+		}
+	};
+	walk(src);
+	const unitOf = (rel) => /^units\/([^/]+)\//.exec(rel)?.[1] ?? null;
+	const problems = [];
+	for (const file of files) {
+		const rel = path.relative(src, file).split(path.sep).join("/");
+		const text = fs.readFileSync(file, "utf8");
+		for (const spec of [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1])) {
+			if (!spec.startsWith(".")) {
+				if (/tmux|mailbox/i.test(spec)) problems.push(`${rel} import ${spec}`);
+				continue;
+			}
+			const target = path.relative(src, path.resolve(path.dirname(file), spec)).split(path.sep).join("/");
+			const from = unitOf(rel);
+			const to = unitOf(target);
+			if (from && to && from !== to) problems.push(`${rel} → ${target}（跨单元）`);
+			if (rel.startsWith("kit/") && to !== null) problems.push(`${rel} → ${target}（kit 不许 import units）`);
+			if (rel.startsWith("policy/") && to !== null) problems.push(`${rel} → ${target}（policy 只许 import kit）`);
+		}
+	}
+	const entries = json("pi-auto/package.json")?.pi?.extensions;
+	if (!Array.isArray(entries) || entries.length !== 1) problems.push(`pi.extensions=${JSON.stringify(entries)}（需唯一入口）`);
+	if (problems.length === 0) ok(id, `${files.length} 个源文件依赖方向成立；入口 ${entries?.[0]}`);
+	else bad(id, problems.slice(0, 3).join(" | "));
+}
+
+// ───────────────────────────── C9–C12：wechat / handoff ─────────────────────────────
+
+function checkWechatVendorVersion() {
+	const id = "C9 wechat 第三方依赖精确版本";
+	const version = json("pi-wechat-gateway/package.json")?.dependencies?.["@tencent-weixin/openclaw-weixin"];
+	if (typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)) ok(id, version);
+	else bad(id, `当前=${version}（需去掉 ^/~）`);
+}
+
+function checkWechatVendorProbe() {
+	const id = "C10 wechat vendor 启动探针存在";
+	const probe = read("pi-wechat-gateway/src/vendor-probe.ts");
+	if (probe && /getUpdates/.test(probe) && /sendMessageWeixin/.test(probe)) ok(id, "vendor-probe.ts 检查 getUpdates+sendMessageWeixin");
+	else bad(id, probe ? "缺 getUpdates/sendMessageWeixin 检查" : "src/vendor-probe.ts 不存在");
+}
+
+/** C11：Python 补丁已删（上游 #3383 已合入）；探测器存在、能分辨支持/不支持，且探测前后一个文件都不写。 */
+async function checkHandoffReadiness() {
+	const id = "C11 handoff 无补丁 + 只读 sessionSwitch 探测";
+	if (fs.existsSync(path.join(ROOT, "pi-agent-handoff", "bin", "pi-agent-handoff-patch"))) {
+		bad(id, "bin/pi-agent-handoff-patch 仍存在（补丁已删，别再回流）");
+		return;
+	}
+	const validate = json("pi-agent-handoff/package.json")?.scripts?.validate ?? "";
+	if (/pi-agent-handoff-patch/.test(validate)) {
+		bad(id, `validate 仍依赖补丁: ${validate}`);
+		return;
+	}
+	let mod;
+	try {
+		mod = await importTs("pi-agent-handoff/extensions/pi-subagents-support.ts");
+	} catch (error) {
+		bad(id, `探测器 import 失败: ${short(error)}`);
+		return;
+	}
+	if (typeof mod.detectSubagentsSupport !== "function" || typeof mod.resetSubagentsSupportCache !== "function") {
+		bad(id, "未导出 detectSubagentsSupport()/resetSubagentsSupportCache()");
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-handoff-probe-"));
+	try {
+		const pkg = path.join(tmp, "pi-subagents");
+		const configSource = path.join(pkg, "src", "extension", "config.ts");
+		const agentDir = path.join(tmp, "agent");
+		fs.mkdirSync(path.join(pkg, "src", "extension"), { recursive: true });
+		fs.mkdirSync(agentDir, { recursive: true });
+		fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "pi-subagents", version: "0.91.0" }));
+		fs.writeFileSync(configSource, "export function createSessionSwitchGuard(deps) { return deps; }\n");
+		const snapshot = () => {
+			const files = [];
+			const walk = (dir) => {
+				for (const name of fs.readdirSync(dir).sort()) {
+					const full = path.join(dir, name);
+					if (fs.statSync(full).isDirectory()) walk(full);
+					else files.push(`${path.relative(tmp, full)}:${fs.readFileSync(full, "utf8")}`);
+				}
+			};
+			walk(pkg);
+			walk(agentDir);
+			return files.join("\n");
+		};
+		const probe = () => mod.detectSubagentsSupport({ agentDir, packageJsonPath: path.join(pkg, "package.json") });
+		const before = snapshot();
+		const older = probe();
+		const firstProbeQuiet = snapshot() === before;
+		fs.writeFileSync(
+			configSource,
+			'export const DEFAULTS = { sessionSwitch: { policy: "ask", promptTimeoutMs: 0, timeoutAnswer: "take" } };\n',
+		);
+		const rewritten = snapshot();
+		mod.resetSubagentsSupportCache();
+		const newer = probe();
+		const readOnly = firstProbeQuiet && snapshot() === rewritten;
+		const configPathOk = older.configPath === path.join(agentDir, "extensions", "subagent", "config.json");
+		const olderOk = older.found === true && older.version === "0.91.0" && older.supportsSessionSwitch === false;
+		const newerOk = newer.supportsSessionSwitch === true;
+		if (olderOk && newerOk && readOnly && configPathOk) {
+			ok(id, `无补丁；只有 sessionSwitchGuard →不支持、有 sessionSwitch 键 →支持；探测前后文件集与内容不变；configPath=${path.relative(tmp, older.configPath)}`);
+		} else {
+			bad(
+				id,
+				`older=${JSON.stringify(older)} newer.supports=${newer.supportsSessionSwitch} readOnly=${readOnly} configPathOk=${configPathOk}`,
+			);
+		}
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/** C12：validate 就是 test + check + pack:dry（补丁 --check 已随补丁删掉）。 */
+function checkHandoffValidate() {
+	const id = "C12 handoff validate = test + check + pack:dry";
+	const validate = json("pi-agent-handoff/package.json")?.scripts?.validate ?? "";
+	const steps = [/npm run test\b/, /npm run check\b/, /npm run pack:dry\b/].every((re) => re.test(validate));
+	if (steps && !/--check|pi-agent-handoff-patch/.test(validate)) ok(id, validate);
+	else bad(id, `validate=${validate}`);
+}
+
+// ───────────────────────────── C13：write-guard fail-closed ─────────────────────────────
+
+async function checkWriteGuardTruncation() {
+	const id = "C13 write-guard 缺 truncation 按截断处理";
+	let mod;
+	try {
+		mod = await importTs("pi-file-write-guard/src/readkind.ts");
+	} catch (error) {
+		bad(id, `import 失败: ${short(error)}`);
+		return;
+	}
+	if (typeof mod.readKindOf !== "function") {
+		bad(id, "src/readkind.ts 未导出 readKindOf(arguments, details)");
+		return;
+	}
+	const cases = [
+		[{}, {}, "truncated", "details 缺失（未知）⇒ 保守按截断"],
+		[{}, { truncation: { truncated: true } }, "truncated", "truncation.truncated=true"],
+		[{}, { truncation: { truncated: false } }, "full", "truncation.truncated=false"],
+		[{ offset: 10 }, { truncation: { truncated: false } }, "ranged", "ranged read（无 content hash）"],
+		[{}, { truncation: { truncated: "yes" } }, "truncated", "非布尔 truncated ⇒ 保守按截断"],
+	];
+	const broken = cases
+		.map(([args, details, want, label]) => ({ got: mod.readKindOf(args, details), want, label }))
+		.filter(({ got, want }) => got !== want)
+		.map(({ got, want, label }) => `${label}: got=${got} want=${want}`);
+	if (broken.length === 0) ok(id, `${cases.length} 例行为断言`);
+	else bad(id, broken.slice(0, 2).join(" | "));
+}
+
+// ───────────────────────────── C14–C17：handoff × pi-auto × mailbox 衔接 ─────────────────────────────
+
+/**
+ * C14：交接的两条跨包同源字面量。
+ *
+ * 2026-12-10 P2 起 pi-auto 不再派发 `/handoff-new`（交接状态机全部移进 pi-agent-handoff），
+ * 所以换成「谁还真的在用这个字符串 + 两侧的 provider 键必须逐字相同」：
+ *   ① pi-agent-handoff 自己派发并注册的命令名一致（内部自洽，改名不会漏改）；
+ *   ② `Symbol.for("pi.handoff.provider")` 在两侧源码里逐字相同（跨包服务定位键，改名会静默失效）。
+ */
+function checkHandoffCommandName() {
+	const id = "C14 /handoff-new 命令名 + provider 键同源";
+	const dispatchSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
+	const dispatch = /sendUserMessage\(\s*"\/([\w-]+)"/.exec(dispatchSrc)?.[1];
+	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(dispatchSrc)?.[1];
+	const keyProvider = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-agent-handoff/src/provider.ts") ?? "")?.[1];
+	const keyCaller = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-auto/src/units/session/handoff-bridge.ts") ?? "")?.[1];
+	if (!dispatch) bad(id, "pi-agent-handoff 未见 sendUserMessage(\"/<name>\" …) 派发字面量");
+	else if (!registered) bad(id, "pi-agent-handoff 未见 registerCommand(\"<name>\")");
+	else if (dispatch !== registered) bad(id, `handoff 派发=${dispatch} ≠ 注册=${registered}`);
+	else if (!keyProvider) bad(id, "pi-agent-handoff/src/provider.ts 未见 Symbol.for(\"<key>\")");
+	else if (!keyCaller) bad(id, "pi-auto/src/units/session/handoff-bridge.ts 未见 Symbol.for(\"<key>\")");
+	else if (keyProvider !== keyCaller) bad(id, `provider 键 ${keyProvider} ≠ ${keyCaller}（跨包服务会静默找不到）`);
+	else ok(id, `handoff 命令 ${dispatch} == 注册 ${registered}；provider 键 ${keyProvider} 两侧一致`);
+}
+
+/** C15：brief 上限同源（解析常量）+ 命令通道行为（>32 KiB 拒绝且不换会话）。 */
+async function checkBriefLimit() {
+	const id = "C15 brief 32 KiB 上限同源 + 命令通道拒绝";
+	// spec 常量已随 handoff 拆分迁到 `src/brief.ts`；判据要跟着常量走，两处都读、取第一个命中的声明。
+	// 不许放宽成「任一文件出现 32768 就算过」：仍要求是 `const MAX_BRIEF_BYTES = <数字表达式>` 且解析值 = 32768。
+	const src = ["pi-agent-handoff/src/brief.ts", "pi-agent-handoff/extensions/pi-agent-handoff.ts"]
+		.map((f) => read(f) ?? "")
+		.join("\n");
+	const expr = /const MAX_BRIEF_BYTES\s*=\s*([0-9\s*+()\-/]+);/.exec(src)?.[1]?.trim();
+	if (!expr) {
+		bad(id, "pi-agent-handoff 未见 const MAX_BRIEF_BYTES = <数字表达式>");
+		return;
+	}
+	let constant;
+	try {
+		if (!/^[0-9\s*+()\-/]+$/.test(expr)) throw new Error(`不安全表达式: ${expr}`);
+		constant = new Function(`return (${expr});`)();
+	} catch (error) {
+		bad(id, `MAX_BRIEF_BYTES 解析失败: ${short(error)}`);
+		return;
+	}
+	if (constant !== 32768) {
+		bad(id, `MAX_BRIEF_BYTES=${expr} → ${constant}（需 32768）`);
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-brief-"));
+	try {
+		const notes = [];
+		const calls = { newSession: 0 };
+		const commands = {};
+		const api = {
+			registerTool: () => undefined,
+			registerCommand: (name, def) => (commands[name] = def),
+			on: () => undefined,
+			sendUserMessage: () => undefined,
+		};
+		await withEnvAsync({ ...childEnvCleared, PI_CODING_AGENT_DIR: tmp, PI_AGENT_HANDOFF_CONFIG: undefined }, async () => {
+			const mod = await freshImport("pi-agent-handoff/extensions/pi-agent-handoff.ts", "brief");
+			mod.default(api);
+		});
+		const handler = commands["handoff-new"]?.handler;
+		if (typeof handler !== "function") {
+			bad(id, "pi-agent-handoff 未注册 handoff-new 命令");
+			return;
+		}
+		const ctx = {
+			mode: "tui",
+			cwd: tmp,
+			sessionManager: { getSessionId: () => "sid-brief", getSessionFile: () => path.join(tmp, "s.jsonl") },
+			ui: { notify: (message, kind) => notes.push({ message: String(message), kind }) },
+			waitForIdle: async () => true,
+			newSession: async () => {
+				calls.newSession += 1;
+				return { cancelled: false };
+			},
+		};
+		await handler("x".repeat(32 * 1024 + 1), ctx);
+		const rejected = notes.some((n) => n.kind === "error" && /too large/i.test(n.message));
+		if (rejected && calls.newSession === 0) ok(id, `MAX_BRIEF_BYTES=${expr} → 32768；32769 字节 brief 被拒（notify error）且 newSession=0`);
+		else bad(id, `MAX_BRIEF_BYTES=${expr} → 32768；32769 字节 rejected=${rejected} newSession=${calls.newSession}`);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/**
+ * C16：pi-auto 的 session_start 是「先回灌再 touch」——不变式是**按会话归属**，不是「一律保留」：
+ *   - 同一个 sessionId 换实例（`/reload`、`/resume`）⇒ 会话内的账（handoffStage/handoffPercent/
+ *     handoffReminders/idle 当天预算）原样接上，轮次归零；
+ *   - 换了会话（`/new`、交棒 fork）⇒ 上面这些预算归零，开关回到新会话的默认值（不沿用上一会话的 off）。
+ * 2026-12-11（plugin-responsibility-r12 / L3）：旧断言在 `sessionId` 不同的夹具上也要求保留 handoffStage，
+ * 那正是 L3 要修的串味（新会话基线带着上一会话的交接 stage，第一轮就超线乒乓）⇒ 改成上面两条正/负不变式。
+ */
+async function checkAutoRehydrate() {
+	const id = "C16 pi-auto 会话状态回灌不变量";
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-rehydrate-"));
+	try {
+		const agentDir = path.join(tmp, "agent");
+		const stateDir = path.join(tmp, "state", "auto");
+		const proj = path.join(tmp, "proj");
+		for (const dir of [agentDir, stateDir, proj]) fs.mkdirSync(dir, { recursive: true });
+		const file = path.join(stateDir, `session-${process.pid}.json`);
+		const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+		const env = {
+			...childEnvCleared,
+			PI_CODING_AGENT_DIR: agentDir,
+			PI_AUTO_AGENT_STATE: stateDir,
+			PI_AUTO_STATE_DIR: path.join(tmp, "xdg"),
+			PI_MAILBOX_DIR: path.join(tmp, "mailbox"),
+			PI_AUTO_SKIP_DAEMON_CHECK: "1",
+			PI_AUTO_SESSION_ID: "contract-rehydrate",
+		};
+		const auditEvents = () => {
+			try {
+				return fs
+					.readFileSync(path.join(stateDir, "audit.log"), "utf8")
+					.trim()
+					.split("\n")
+					.filter(Boolean)
+					.map((line) => JSON.parse(line));
+			} catch {
+				/* 没有审计文件就当缺证据 */
+				return [];
+			}
+		};
+		/**
+		 * 预写状态 → 重载实例 → 发一次 `session_start(reason)` + `session_shutdown`，返回磁盘上的状态与审计 kind。
+		 * 每个用例用自己的实例（`freshImport` 后缀不同）、自己的状态文件与 audit.log，读数不互相污染。
+		 * `opts.diskSessionId` / `opts.ctxSessionId` 决定「是同一个会话换实例」还是「换了会话」。
+		 */
+		const runStart = async (reason, opts = {}) => {
+			const diskSessionId = opts.diskSessionId ?? "old-session";
+			const ctxSessionId = opts.ctxSessionId ?? diskSessionId;
+			fs.writeFileSync(
+				file,
+				JSON.stringify({
+					pid: process.pid,
+					cwd: proj,
+					slug: "proj",
+					sessionId: diskSessionId,
+					boot: true,
+					keepAlive: opts.keepAlive ?? true,
+					rounds: 7,
+					outcome: "completed",
+					phase: "renew",
+					updatedAt: new Date().toISOString(),
+					renewCount: 3,
+					renewDate: today,
+					renewDone: ["batch-a"],
+					handoffStage: 1,
+					handoffPercent: 88,
+					handoffReminders: 2,
+					idleNudges: 2,
+					idleDate: today,
+				}),
+			);
+			fs.rmSync(path.join(stateDir, "audit.log"), { force: true });
+			const handlers = {};
+			const api = {
+				registerTool: () => undefined,
+				registerCommand: () => undefined,
+				on: (event, handler) => ((handlers[event] ??= []).push(handler), undefined),
+				sendUserMessage: () => undefined,
+			};
+			const ctx = {
+				cwd: proj,
+				mode: "tui",
+				sessionManager: {
+					getSessionId: () => ctxSessionId,
+					getSessionFile: () => path.join(tmp, "s.jsonl"),
+					getCwd: () => proj,
+					// 宿主 `SessionHeader`：`/fork`、交棒 `newSession({parentSession})` 才有值。
+					getHeader: () => ({ type: "session", version: 3, id: ctxSessionId, cwd: proj }),
+				},
+				ui: { notify: () => undefined, setStatus: () => undefined },
+				isIdle: () => true,
+				getContextUsage: () => ({ tokens: null, contextWindow: 200_000, percent: null }),
+			};
+			return withEnvAsync(env, async () => {
+				const mod = await freshImport("pi-auto/extensions/pi-auto.ts", `rehydrate-${reason}-${diskSessionId}-${ctxSessionId}-${opts.keepAlive}`);
+				mod.default(api);
+				for (const handler of handlers.session_start ?? []) await handler({ reason }, ctx);
+				for (const handler of handlers.session_shutdown ?? []) await handler({ reason: "shutdown" }, ctx);
+				// 读回磁盘：文件被删也算一处漂移（`off` 的会话换个实例之后不许 removeState —— 那会把 off 静默打成 on）。
+				let state;
+				try {
+					state = JSON.parse(fs.readFileSync(file, "utf8"));
+				} catch {
+					state = { __missing: true };
+				}
+				return { state, events: auditEvents() };
+			});
+		};
+		const keep = ["keepAlive", "renewCount", "renewDone", "handoffStage", "handoffPercent", "handoffReminders"];
+		/** 同一个会话换实例：预写的会话内账全在、轮次归零。 */
+		const rehydrateDrift = (state) => {
+			const drift = [];
+			if (state.keepAlive !== true) drift.push(`keepAlive=${state.keepAlive}`);
+			if (state.renewCount !== 3) drift.push(`renewCount=${state.renewCount}`);
+			if (JSON.stringify(state.renewDone) !== JSON.stringify(["batch-a"])) drift.push(`renewDone=${JSON.stringify(state.renewDone)}`);
+			if (state.handoffStage !== 1) drift.push(`handoffStage=${state.handoffStage}`);
+			if (state.handoffPercent !== 88) drift.push(`handoffPercent=${state.handoffPercent}`);
+			if (state.handoffReminders !== 2) drift.push(`handoffReminders=${state.handoffReminders}`);
+			if (state.idleNudges !== 2) drift.push(`idleNudges=${state.idleNudges}`);
+			if (state.rounds !== 0) drift.push(`rounds=${state.rounds}`);
+			return drift;
+		};
+
+		// ① 正例：`resume` 打开的是**同一份会话**（sessionId 相同）⇒ 会话内的账原样接上。
+		// 2026-12-08 起 `session_start` 必须重新排程（修「on+reload 后不动」）⇒ 本夹具（keepAlive=true、
+		// 无等待件）的**正确结果是 phase=idle-wait**。判据跟着语义走：不许放宽成 `phase !== "start"` ——
+		// 去掉那次 armIdle 时必须变红。
+		const resumed = await runStart("resume");
+		const resumeDrift = resumed.state.__missing ? ["状态文件被删（同会话换实例必须留盘）"] : rehydrateDrift(resumed.state);
+		if (resumed.state.phase !== "idle-wait") resumeDrift.push(`phase=${resumed.state.phase}（keepAlive 且无等待件时必须重排 idle）`);
+		if (resumed.state.sessionId !== "old-session") resumeDrift.push(`sessionId=${resumed.state.sessionId}（同会话换实例，id 不该变）`);
+		// `idleDueAt` 不能当证据：`clearIdle()` 在 session_shutdown 会把它抹成 null（释放句柄才是对的）。
+		// 真正只有 `armIdle()` 才会写的是审计行 `idle-armed`；`rearmAfterStart()` 自己写 `idle-rearm-after-start`。
+		// 两条都要在 ⇒ 拆掉 armIdle（只剩审计）或拆掉整段重排，都会红。
+		for (const need of ["idle-armed", "idle-rearm-after-start"]) {
+			if (!resumed.events.some((e) => e.kind === need)) resumeDrift.push(`缺审计 ${need}`);
+		}
+		if (resumeDrift.length === 0)
+			ok(
+				id,
+				`预写 renewCount=3/renewDone/handoffStage=1/handoffPercent=88/handoffReminders=2/idleNudges=2 + keepAlive=true → 同 sessionId 重载后仍在；resume 后 rounds=0 phase=idle-wait + 审计 idle-armed/idle-rearm-after-start（保留 ${keep.join("/")}）`,
+			);
+		else bad(id, `回灌丢字段: ${resumeDrift.join(" | ")}`);
+
+		// ② 负例（旧实现会红）：换了会话（disk="old-session"、ctx="new-session"）⇒ 会话内的预算**归零**，
+		// 开关回到新会话默认（盘上写着 off 也不许沿用）。跨会话累计的账（renewCount/renewDone）仍保留。
+		const reset = await runStart("new", { diskSessionId: "old-session", ctxSessionId: "new-session", keepAlive: false });
+		const resetDrift = [];
+		if (reset.state.__missing) resetDrift.push("状态文件被删（off 的会话换实例后不许 removeState）");
+		if (reset.state.sessionId !== "new-session") resetDrift.push(`sessionId=${reset.state.sessionId}`);
+		if (reset.state.keepAlive !== true) resetDrift.push(`keepAlive=${reset.state.keepAlive}（新会话回默认开关，不许沿用上一会话的 off）`);
+		// `idleDate` 不在此列：新会话自己 armIdle 会重新盖当天的戳（那是它自己的账，不是继承来的）。
+		for (const field of ["handoffStage", "handoffPercent", "handoffReminders", "idleNudges", "lastHandoffAt"]) {
+			if (reset.state[field] !== undefined) resetDrift.push(`${field}=${JSON.stringify(reset.state[field])}（换了会话必须归零）`);
+		}
+		if (reset.state.renewCount !== 3) resetDrift.push(`renewCount=${reset.state.renewCount}（跨会话累计的账不该被一并清掉）`);
+		if (reset.state.rounds !== 0) resetDrift.push(`rounds=${reset.state.rounds}`);
+		if (reset.state.phase !== "idle-wait") resetDrift.push(`phase=${reset.state.phase}（新会话 keepAlive=true 且无等待件 ⇒ 重排 idle）`);
+		if (resetDrift.length === 0)
+			ok(`${id}（换会话归零）`, "disk=old-session → ctx=new-session：handoffStage/handoffPercent/handoffReminders/idleNudges 全归零、keepAlive 回默认 true，renewCount 仍在、rounds=0");
+		else bad(`${id}（换会话归零）`, resetDrift.join(" | "));
+
+		// ③ `startup`（人刚开的空会话）**只审计不排程**：谁也没在等接续，默认 keepAlive=true，但 5 分钟后
+		// 被投一条 steer 是惊吓不是帮忙。phase 必须停在 start，且不许有 `idle-armed`。
+		const started = await runStart("startup");
+		const startupDrift = [];
+		if (started.state.keepAlive !== true) startupDrift.push(`keepAlive=${started.state.keepAlive}`);
+		if (started.state.rounds !== 0) startupDrift.push(`rounds=${started.state.rounds}`);
+		if (started.state.phase !== "start") startupDrift.push(`phase=${started.state.phase}（startup 不该排 idle）`);
+		if (!started.events.some((e) => e.kind === "skip" && e.reason === "startup-rearm-skip")) startupDrift.push("缺审计 skip/startup-rearm-skip");
+		if (started.events.some((e) => e.kind === "idle-armed")) startupDrift.push("startup 不该 armIdle（默认 5 分钟后无端 steer 一轮）");
+		if (startupDrift.length === 0)
+			ok(`${id}（startup 不排程）`, "startup 回灌后 phase=start + 审计 startup-rearm-skip、无 idle-armed（人刚开的会话不许 5 分钟后被叫醒）");
+		else bad(`${id}（startup 不排程）`, startupDrift.join(" | "));
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/** C17：pi-auto 2.0 无 tmux / 无守护进程残留（1.0 删掉服务侧后不许回流）。 */
+function checkAutoNoLegacyRuntime() {
+	const id = "C17 pi-auto 无 tmux/守护进程残留";
+	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	const files = [];
+	const walk = (dir) => {
+		for (const name of fs.readdirSync(dir)) {
+			const full = path.join(dir, name);
+			if (fs.statSync(full).isDirectory()) walk(full);
+			else files.push(full);
+		}
+	};
+	for (const sub of ["src", "extensions", "docs"]) walk(path.join(ROOT, "pi-auto", sub));
+	const hits = [];
+	for (const file of files) {
+		if (!/\.(ts|md)$/.test(file)) continue;
+		const rel = path.relative(path.join(ROOT, "pi-auto"), file);
+		const text = stripComments(fs.readFileSync(file, "utf8"));
+		if (rel.startsWith("extensions/") || rel.startsWith("src/")) {
+			if (/tmux/.test(text)) hits.push(`${rel}: tmux`);
+			if (/spawn\(\s*["'](?:pi-auto-daemon|tmux)["']/.test(text)) hits.push(`${rel}: spawn 守护进程/tmux`);
+		}
+	}
+	if (!fs.existsSync(path.join(ROOT, "pi-auto", "pi-auto"))) {
+		if (hits.length === 0) ok(id, `${files.length} 个文件：无 tmux/守护进程；CLI 入口已删`);
+		else bad(id, hits.slice(0, 3).join(" | "));
+	} else {
+		bad(id, "pi-auto/pi-auto CLI 仍存在（1.0 起已删，别回流）");
+	}
+}
+
+
+// ───────────────────────────── C18：MCP 协议版本与 pi-mcp 同源 ─────────────────────────────
+
+/** 两处 stdio MCP server 各自硬编码了 pi-mcp 的协议版本表（wechat / web-search）；这里与已装 pi-mcp 逐字对拍。 */
+async function checkMcpProtocolVersions() {
+	const id = "C18 MCP 协议版本与 pi-mcp 同源";
+	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/types.js");
+	if (!fs.existsSync(upstreamFile)) {
+		bad(id, `pi-mcp 未安装：${path.relative(ROOT, upstreamFile)}（先 npm install）`);
+		return;
+	}
+	let upstream;
+	try {
+		upstream = (await import(pathToFileURL(upstreamFile).href)).SUPPORTED_PROTOCOL_VERSIONS;
+	} catch (error) {
+		bad(id, `import pi-mcp 失败: ${short(error)}`);
+		return;
+	}
+	if (!Array.isArray(upstream) || !upstream.length) {
+		bad(id, "pi-mcp 未导出 SUPPORTED_PROTOCOL_VERSIONS 数组");
+		return;
+	}
+	const parse = (rel, re) => {
+		const src = read(rel) ?? "";
+		const m = re.exec(src);
+		if (!m) return undefined;
+		return [...m[1].matchAll(/"(\d{4}-\d{2}-\d{2})"/g)].map((x) => x[1]);
+	};
+	const sides = [
+		["pi-wechat-gateway/src/mcp.ts", /export const SUPPORTED_PROTOCOL_VERSIONS = \[([^\]]+)\]/, "wechat"],
+		["web-search/mcp-server.mjs", /const PROTOCOL_VERSIONS = \[([^\]]+)\]/, "web-search"],
+	];
+	const drift = [];
+	for (const [rel, re, label] of sides) {
+		const got = parse(rel, re);
+		if (!got) drift.push(`${label}: ${rel} 未找到协议版本常量`);
+		else if (JSON.stringify(got) !== JSON.stringify(upstream)) drift.push(`${label}: ${got.join(",")} ≠ pi-mcp ${upstream.join(",")}`);
+	}
+	if (drift.length === 0) ok(id, `${sides.length} 处与 pi-mcp [${upstream.join(", ")}] 逐字一致`);
+	else bad(id, drift.join(" | "));
+}
+
+// ───────────────────────────── C19：systemd 单元模板可渲染 ─────────────────────────────
+
+/**
+ * 仓库里唯一的 systemd 面是 wechat 的单元：仓库只放占位符模板，真实单元由 `install` 按运行态渲染。
+ * 模板漂移上一轮真的发生过（已装单元与本仓模板不一致，只能人肉发现）⇒ 这里机检四条，不 spawn systemd：
+ *  ① `renderUnit()` 用假 node 路径 + 假包根渲染后不得有 `@…@` 残留；
+ *  ② ExecStart 必须是 `<node> <包根>/bin/*.mjs run`（不能是 src/main.ts：node 拒绝剥 node_modules 下的 .ts）；
+ *  ③ `RestartPreventExitStatus` 必须同时含 3（前置不满足）与 78（配置错）——这两类重启不会自愈；
+ *  ④ 仓库里的模板本身只含占位符：不许出现本机家目录字面量或代理端口。
+ */
+async function checkSystemdUnitRendering() {
+	const id = "C19 systemd 单元模板可渲染";
+	const templateRel = "pi-wechat-gateway/systemd/pi-wechat-gateway.service";
+	const template = read(templateRel);
+	if (template === undefined) {
+		bad(id, `缺模板 ${templateRel}`);
+		return;
+	}
+	let mod;
+	try {
+		mod = await importTs("pi-wechat-gateway/src/main.ts");
+	} catch (error) {
+		bad(id, `import renderUnit 失败: ${short(error)}`);
+		return;
+	}
+	if (typeof mod.renderUnit !== "function" || typeof mod.parseExecStart !== "function") {
+		bad(id, "src/main.ts 未导出 renderUnit / parseExecStart");
+		return;
+	}
+	const fakeNode = "/nonexistent-node/bin/node";
+	const fakeRoot = "/nonexistent-pkg-root/pi-wechat-gateway";
+	const rendered = mod.renderUnit(template, { execPath: fakeNode, packageRoot: fakeRoot });
+	const problems = [];
+	const leftover = /@[A-Z_]+@/.exec(rendered);
+	if (leftover) problems.push(`渲染后仍有占位符 ${leftover[0]}`);
+	const args = mod.parseExecStart(rendered);
+	const bin = `${fakeRoot}/bin/pi-wechat-gateway.mjs`;
+	if (args[0] !== fakeNode) problems.push(`ExecStart 的 node=${args[0]}`);
+	if (args[1] !== bin || !args[1].endsWith(".mjs")) problems.push(`ExecStart 的可执行文件=${args[1]}（要 ${bin}）`);
+	if (args[2] !== "run") problems.push(`ExecStart 的子命令=${args[2]}（要 run）`);
+	const prevent = (/^RestartPreventExitStatus=(.*)$/m.exec(rendered)?.[1] ?? "").trim().split(/\s+/);
+	if (!prevent.includes("3") || !prevent.includes("78")) problems.push(`RestartPreventExitStatus=${prevent.join(" ")}（要含 3 与 78）`);
+	if (/\/home\/|7890/.test(template)) problems.push("模板含本机家目录或代理端口（只能留占位符）");
+	for (const ph of ["@NODE@", "@PKG_ROOT@", "@BIN@"]) if (!template.includes(ph)) problems.push(`模板缺占位符 ${ph}`);
+	if (problems.length === 0) ok(id, `假根 ${fakeRoot}：无 @…@ 残留、ExecStart=<node> bin/*.mjs run、排除 3/78；模板仅占位符`);
+	else bad(id, problems.slice(0, 3).join(" | "));
+}
+
+// ───────────────────────────── C20–C24：P2 收口批契约门 ─────────────────────────────
+
+/** C20：presence 必填集以代码为准，contract.md 的 ✅ 字段必须 ⊇ 代码必填集（doc 更严不算错，漏标算错）。 */
+function checkPresenceRequired() {
+	const id = "C20 presence 必填集 doc⊇code";
+	const src = read("pi-mailbox/src/presence.mjs");
+	if (src === undefined) {
+		bad(id, "pi-mailbox/src/presence.mjs 不存在");
+		return;
+	}
+	const required = [...(/export const PRESENCE_REQUIRED\s*=\s*\[([^\]]+)\]/.exec(src)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+	if (required.length === 0) {
+		bad(id, "presence.mjs 未解析出 PRESENCE_REQUIRED");
+		return;
+	}
+	const doc = read("pi-mailbox/contract.md") ?? "";
+	// 2026-12-12 修：原判据把标题钉成字面量 `## 1. \`presence/`，contract.md 把路径锚成
+	// `<root>/presence/…`（docs 门 C 腿要求锚点）后整段解析不到 ⇒ C20 变成恒红。
+	// 改成结构性匹配：`## 1.` 段标题里出现 `presence/` 即可，段尾仍是下一个 `## `。
+	const start = /^## 1\.[^\n]*presence\//m.exec(doc)?.index ?? -1;
+	const end = start >= 0 ? doc.indexOf("\n## ", start + 1) : -1;
+	const section = start >= 0 ? doc.slice(start, end >= 0 ? end : undefined) : "";
+	const documented = [...section.matchAll(/^\|\s*`([^`]+)`\s*\|\s*✅/gm)].map((m) => m[1]);
+	const missing = required.filter((name) => !documented.includes(name));
+	if (documented.length === 0) bad(id, "contract.md presence 表未解析出任何 ✅ 字段");
+	else if (missing.length > 0) bad(id, `code 必填 [${required.join(",")}] 中 doc 漏标: ${missing.join(",")}`);
+	else ok(id, `code [${required.join(",")}] ⊆ doc ✅ [${documented.join(",")}]`);
+}
+
+/** C21：pi-session-integrity/core.mjs 的导出名冻结面（Object.keys 排序后逐行）；快照文件是唯一真源。 */
+async function checkCoreExportSnapshot() {
+	const id = "C21 core.mjs 导出名快照";
+	const snapshotRel = "pi-mailbox/bin/core-exports.snapshot.txt";
+	const snapshot = read(snapshotRel);
+	if (snapshot === undefined) {
+		bad(id, `缺 ${snapshotRel}（用 node pi-mailbox/bin/contract-check.mjs --update-snapshot 重生）`);
+		return;
+	}
+	let keys;
+	try {
+		keys = Object.keys(await importTs("pi-session-integrity/core.mjs")).sort();
+	} catch (error) {
+		bad(id, `import core.mjs 失败: ${short(error)}`);
+		return;
+	}
+	const pinned = snapshot.split("\n").map((line) => line.trim()).filter(Boolean);
+	const added = keys.filter((name) => !pinned.includes(name));
+	const missing = pinned.filter((name) => !keys.includes(name));
+	if (added.length === 0 && missing.length === 0) ok(id, `${keys.length} 个导出名与快照一致`);
+	else
+		bad(
+			id,
+			[added.length ? `新增: ${added.join(",")}` : "", missing.length ? `缺失: ${missing.join(",")}` : ""]
+				.filter(Boolean)
+				.join(" | ") + "（确认后 --update-snapshot）",
+		);
+}
+
+/** C22：stdio MCP 骨架的 errorCode 表与已装 @earendil-works/pi-mcp 同名同值。 */
+async function checkMcpErrorCodes() {
+	const id = "C22 MCP 错误码与 pi-mcp 同源";
+	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/jsonrpc.js");
+	if (!fs.existsSync(upstreamFile)) {
+		console.log(`SKIP ${id} pi-mcp 未安装（${path.relative(ROOT, upstreamFile)}），无法对拍`);
+		return;
+	}
+	let upstream;
+	try {
+		upstream = (await import(pathToFileURL(upstreamFile).href)).JSON_RPC_ERROR_CODES;
+	} catch (error) {
+		bad(id, `import pi-mcp jsonrpc 失败: ${short(error)}`);
+		return;
+	}
+	let local;
+	try {
+		local = (await importTs("mcp-stdio-server/index.mjs")).JSON_RPC_ERROR_CODES;
+	} catch (error) {
+		bad(id, `import mcp-stdio-server 失败: ${short(error)}`);
+		return;
+	}
+	if (!upstream || !local) {
+		bad(id, `未导出 JSON_RPC_ERROR_CODES（upstream=${Boolean(upstream)} local=${Boolean(local)}）`);
+		return;
+	}
+	const keysOf = (table) => Object.keys(table).sort();
+	const drift = [];
+	const upKeys = keysOf(upstream);
+	const localKeys = keysOf(local);
+	if (JSON.stringify(upKeys) !== JSON.stringify(localKeys)) drift.push(`键不同: local=[${localKeys.join(",")}] upstream=[${upKeys.join(",")}]`);
+	for (const name of upKeys) {
+		if (local[name] !== upstream[name]) drift.push(`${name}: local=${local[name]} upstream=${upstream[name]}`);
+	}
+	if (drift.length === 0) ok(id, `${upKeys.length} 个码同名同值（parseError/invalidRequest/methodNotFound/invalidParams/internalError）`);
+	else bad(id, drift.join(" | "));
+}
+
+/** C23：pi-auto 状态 schema 快照（增删字段都必须显式过一遍契约门）。 */
+async function checkAutoStateSchema() {
+	const id = "C23 pi-auto AutoState schema 快照";
+	const AUTO_STATE_FIELDS = [
+		"pid",
+		"cwd",
+		"sessionId",
+		"keepAlive",
+		"rounds",
+		"outcome",
+		"phase",
+		"startedAt",
+		"updatedAt",
+		"procStart",
+		"handoffStage",
+		"handoffPercent",
+		"handoffReminders",
+		"contextPercentMax",
+		"lastHandoffAt",
+		"idleNudges",
+		"idleDate",
+		"idleDueAt",
+	];
+	const src = read("pi-auto/src/kit/state.ts");
+	if (src === undefined) {
+		bad(id, "pi-auto/src/kit/state.ts 不存在");
+		return;
+	}
+	const block = /export interface AutoState\s*\{([\s\S]*?)\n\}/.exec(src)?.[1];
+	if (!block) {
+		bad(id, "未见 export interface AutoState");
+		return;
+	}
+	const fields = [...block.matchAll(/^\s*([A-Za-z_$][\w$]*)\??:/gm)].map((m) => m[1]);
+	const added = fields.filter((name) => !AUTO_STATE_FIELDS.includes(name));
+	const missing = AUTO_STATE_FIELDS.filter((name) => !fields.includes(name));
+	if (added.length === 0 && missing.length === 0) ok(id, `${fields.length} 个字段与快照一致`);
+	else {
+		const hints = [
+			...added.map((name) => `新增 ${name}（先确认是否该进契约门）`),
+			...missing.map((name) => `删除 ${name}（先确认消费方与回灌兼容）`),
+		];
+		bad(id, `${hints.join(" | ")}；快照名单在 contract-check.mjs 的 AUTO_STATE_FIELDS`);
+	}
+}
+
+/** C24：批合并只有 kit.mergeBatch 一份实现，两个消费方都 import 并调用；出现第二段 dedupeKey 过滤即红。 */
+function checkMergeBatchSingle() {
+	const id = "C24 批合并单点（mailbox/wake 同调 kit.mergeBatch）";
+	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	const consumers = ["pi-mailbox/src/delivery.ts", "pi-auto/src/kit/wake.ts"];
+	const problems = [];
+	for (const rel of consumers) {
+		const src = read(rel);
+		if (src === undefined) {
+			problems.push(`${rel} 不存在`);
+			continue;
+		}
+		const code = stripComments(src);
+		if (!/import\s*\{[^}]*\bmergeBatch\b[^}]*\}\s*from\s*"pi-plugin-kit"/.test(code)) problems.push(`${rel} 未从 pi-plugin-kit import mergeBatch`);
+		else if (!/mergeBatch\s*\(/.test(code)) problems.push(`${rel} 未调用 mergeBatch()`);
+		const second = /\.(?:filter|reduce)\s*\([^)]*dedupeKey|for\s*\([^)]*\)\s*\{[^}]{0,400}?dedupeKey/.exec(code);
+		if (second) problems.push(`${rel} 出现第二份合并实现: ${second[0].replace(/\s+/g, " ").slice(0, 60)}`);
+	}
+	if (problems.length === 0) ok(id, `${consumers.length} 个消费方只 import/调 kit.mergeBatch；无 dedupeKey 过滤环`);
+	else bad(id, problems.join(" | "));
+}
+
+/**
+ * C27：名册扫描（"谁在线"）两份实现行为同式 —— `pi-mailbox/src/presence.mjs#listPresence`
+ * 与 `pi-wechat-gateway/src/presence.ts#listPresence`。
+ *
+ * 为什么允许两份：wechat 的卖点是「不装 pi-mailbox 也能用」（见 `src/contract.mjs` 头部），
+ * 所以根解析与名册扫描是**刻意的双实现**；这条门是那份双实现的对拍，不是重构欠账。
+ * 判据：同一份临时名册目录（好件 / 过期 / 缺字段 / 坏 JSON / 非 .json）两边给出的 pid 集合一致，
+ * 且过期口径同式（默认 90s）。
+ */
+async function checkPresenceListSame() {
+	const id = "C27 名册扫描两份实现行为同式（mailbox listPresence ↔ wechat listPresence）";
+	const problems = [];
+	let mailbox;
+	let wechat;
+	try {
+		mailbox = await import(pathToFileURL(path.join(ROOT, "pi-mailbox/src/presence.mjs")).href);
+	} catch (error) {
+		problems.push(`pi-mailbox/src/presence.mjs import 失败: ${short(error)}`);
+	}
+	try {
+		wechat = await importTs("pi-wechat-gateway/src/presence.ts");
+	} catch (error) {
+		problems.push(`pi-wechat-gateway/src/presence.ts import 失败: ${short(error)}`);
+	}
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+	if (typeof mailbox.listPresence !== "function") problems.push("pi-mailbox 未导出 listPresence（读方口径应挂在契约出口）");
+	if (typeof wechat.listPresence !== "function") problems.push("wechat 未导出 listPresence");
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-presence-"));
+	try {
+		const now = Date.now();
+		const write = (name, value) => fs.writeFileSync(path.join(dir, name), typeof value === "string" ? value : JSON.stringify(value));
+		write("101.json", { pid: 101, cwd: "/p/a", heartbeatAt: new Date(now - 1_000).toISOString() });
+		write("102.json", { pid: 102, cwd: "/p/b", heartbeatAt: new Date(now - 10 * 60_000).toISOString() }); // 过期
+		write("103.json", { pid: 103, cwd: "/p/c" }); // 无心跳：两边都收（ts=0 不算过期）
+		write("104.json", { cwd: "/p/d", heartbeatAt: new Date(now).toISOString() }); // 缺 pid
+		write("105.json", "{坏"); // 坏件
+		write("notes.txt", "ignore me");
+		const readPids = (list) => [...new Set(list.map((entry) => Number(entry?.pid)))].sort((a, b) => a - b);
+		const gotMailbox = readPids(mailbox.listPresence(dir));
+		const gotWechat = readPids(wechat.listPresence(dir));
+		if (JSON.stringify(gotMailbox) !== JSON.stringify(gotWechat)) {
+			problems.push(`pid 集合漂移 mailbox=${JSON.stringify(gotMailbox)} wechat=${JSON.stringify(gotWechat)}`);
+		}
+		const want = [101, 103];
+		if (JSON.stringify(gotMailbox) !== JSON.stringify(want)) {
+			problems.push(`口径漂移（应只收未过期且字段齐的 [101,103]）: ${JSON.stringify(gotMailbox)}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+	if (problems.length === 0) ok(id, "同一份夹具（好/过期/缺字段/坏件/非 json）两边 pid 集合一致");
+	else bad(id, problems.join(" | "));
+}
+
+/** C28：读方名册入口唯一 —— 不许再出现第二个 `presence/<pid>.json` 拼路径的地方（除契约出口与 wechat 独立实现）。 */
+function checkPresenceEntryUnique() {
+	const id = "C28 名册读取入口唯一（pi-mailbox/addressing）";
+	const allowed = new Set([
+		"pi-mailbox/src/paths.mjs",
+		"pi-mailbox/src/presence.mjs",
+		"pi-mailbox/src/contract.mjs",
+		"pi-mailbox/src/addressing.mjs",
+		"pi-mailbox/index.ts",
+		"pi-wechat-gateway/src/presence.ts", // 刻意的独立实现，C27 对拍
+		"pi-mailbox/bin/contract-check.mjs", // 本门自己的判据文本
+	]);
+	const problems = [];
+	const walk = (dir) => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			if (entry.name === "node_modules" || entry.name === "test" || entry.name === ".git" || entry.name === "archive") continue;
+			const full = path.join(dir, entry.name);
+			if (entry.isDirectory()) {
+				walk(full);
+				continue;
+			}
+			if (!/\.(?:ts|mjs|js)$/.test(entry.name)) continue;
+			const rel = path.relative(ROOT, full).split(path.sep).join("/");
+			if (allowed.has(rel)) continue;
+			const src = fs.readFileSync(full, "utf8");
+			if (new RegExp(`${"presence"}[/\\\\][^\`"']*\\.json`).test(src)) problems.push(rel);
+		}
+	};
+	for (const dir of ["pi-mailbox", "pi-agent-handoff", "pi-auto", "pi-wechat-gateway", "pi-session-integrity", "pi-hub-status", "context-meter"]) {
+		const abs = path.join(ROOT, dir);
+		if (fs.existsSync(abs)) walk(abs);
+	}
+	if (problems.length === 0) ok(id, "名册路径只在契约出口（+ wechat 独立实现）出现");
+	else bad(id, `这些文件自己拼 presence/<pid>.json：${problems.join(", ")}（读方请 import "pi-mailbox/addressing"）`);
+}
+
+// ───────────────────────────── C25–C26：发布面 / CI 对齐（第 7 轮审计） ─────────────────────────────
+
+/**
+ * C25：registry.tsv 第 6 列 install 的 `npm:<pkg>@<ver>` 段 ↔ 对应包的 package.json。
+ *
+ * 三种合法形态：
+ *   - `npm:pkg@ver` ⇒ `ver` 就是**已发布**版本，必须 == package.json 的 version；
+ *   - `npm:pkg@ver（本地 X 未发布）` ⇒ 段里 `ver` 是已发布版本，括号内 `X` 才是本地版本（必须 ==
+ *     package.json，且两版本确实不同）；这条把「照抄 registry 装不上」变成机器判据；
+ *   - 没有 npm 段（未发布 / 只装 settings）⇒ 该行跳过（不报错也不假绿）。
+ * 不联网：`ver` 当已发布版本**记录**，不向 npm 求证（CI 离线；网络闸由 `scripts/check-release-face.sh` 管）。
+ */
+function checkRegistryNpmVersions() {
+	const id = "C25 registry npm 段 ↔ package.json（含「本地 X 未发布」）";
+	const tsv = read("registry.tsv");
+	if (tsv === undefined) {
+		// 公开快照仓刻意不带 registry.tsv（内部 SSOT）。没有 SSOT 就没有可比对象 ⇒ 诚实 SKIP，不假红也不假绿。
+		console.log(`SKIP ${id} registry.tsv 不存在（公开快照/非开发仓形态）`);
+		return;
+	}
+	const problems = [];
+	let inspected = 0;
+	let unpublished = 0;
+	for (const line of tsv.split("\n")) {
+		if (!line.trim() || line.startsWith("#")) continue;
+		const cols = line.split("\t");
+		if (cols.length < 6) continue;
+		const dir = cols[2].trim().replace(/^~\/pi-plugins\//, "");
+		for (const segment of cols[5].split(";").map((part) => part.trim())) {
+			const m = /^npm:([^@\s]+)@([0-9][0-9A-Za-z.\-]*)/.exec(segment);
+			if (!m) continue; // 没有 npm 段：该行跳过
+			inspected += 1;
+			const [, pkgName, published] = m;
+			const manifest = json(`${dir}/package.json`);
+			if (!manifest) {
+				problems.push(`${cols[0]}: 缺 ${dir}/package.json`);
+				continue;
+			}
+			if (manifest.name !== pkgName) problems.push(`${cols[0]}: npm 包名 ${pkgName} ≠ package.json name ${manifest.name}`);
+			const local = /（本地\s*([0-9][0-9A-Za-z.\-]*)\s*未发布）/.exec(segment);
+			if (local) {
+				unpublished += 1;
+				if (local[1] !== manifest.version) problems.push(`${cols[0]}: 括号内本地 ${local[1]} ≠ package.json ${manifest.version}`);
+				if (published === manifest.version) problems.push(`${cols[0]}: 标了「本地 ${local[1]} 未发布」，npm 段却与 package.json 同版本`);
+			} else if (published !== manifest.version) {
+				problems.push(`${cols[0]}: registry npm ${pkgName}@${published} ≠ package.json ${manifest.version}`);
+			}
+		}
+	}
+	if (inspected === 0) bad(id, "registry.tsv 未解析出任何 npm:<pkg>@<ver> 段");
+	else if (problems.length > 0) bad(id, problems.slice(0, 3).join(" | "));
+	else ok(id, `${inspected} 个 npm 段与 package.json 一致（其中 ${unpublished} 条「本地 X 未发布」；不联网）`);
+}
+
+/** C26：CI 的 packages matrix 的 `pkg:` 集合 ↔ 根 package.json 的 `workspaces` 集合（双向差集为空）。
+ *
+ * 2026-12-13 起数据源从 ci.yml 的静态 `include:` 行搬到 `scripts/ci-matrix.json`：
+ * 唯一的 job 级 `if` 是「按包跳过」判据，而 `jobs.<id>.if` 在 `strategy.matrix` 展开**之前**求值、
+ * 拿不到 matrix 上下文 ⇒ 只能把整张矩阵改成 `changed` job 切好的动态矩阵。
+ * 不变量没变（包名集合 ↔ workspaces 双向差集为空），所以 C26 保留原 id；另外新增一条副判据：
+ * ci.yml 里**不许**再写死第二份 `- { pkg: … }` 静态 include（两份真源就会漂）。
+ */
+function checkCiMatrixWorkspaces() {
+	const id = "C26 CI packages matrix ↔ workspaces（双向差集为空）";
+	const raw = read("scripts/ci-matrix.json");
+	if (raw === undefined) {
+		bad(id, "scripts/ci-matrix.json 不存在（CI 包矩阵的唯一真源）");
+		return;
+	}
+	let entries;
+	try {
+		entries = JSON.parse(raw);
+	} catch (e) {
+		bad(id, `scripts/ci-matrix.json 不是合法 JSON：${e.message}`);
+		return;
+	}
+	if (!Array.isArray(entries) || entries.length === 0) {
+		bad(id, "scripts/ci-matrix.json 是空表或不是数组");
+		return;
+	}
+	const matrix = new Set(entries.map((e) => e && e.pkg).filter((p) => typeof p === "string"));
+	const rootPkg = json("package.json");
+	const workspaces = new Set(Array.isArray(rootPkg?.workspaces) ? rootPkg.workspaces : []);
+	if (matrix.size === 0) {
+		bad(id, "scripts/ci-matrix.json 未解析出 pkg 项");
+		return;
+	}
+	if (workspaces.size === 0) {
+		bad(id, "根 package.json 的 workspaces 为空或不可解析");
+		return;
+	}
+	// 副判据：ci.yml 不能又长出一份静态 include（注释里的行不算：以 `#` 开头的会被下面的正则排除）。
+	const yml = read(".github/workflows/ci.yml");
+	if (yml === undefined) {
+		bad(id, ".github/workflows/ci.yml 不存在");
+		return;
+	}
+	const dupe = [...yml.matchAll(/^\s*-\s*\{\s*pkg:\s*([A-Za-z0-9_./-]+)/gm)].map((m) => m[1]);
+	if (dupe.length > 0) {
+		bad(id, `ci.yml 又写死了 ${dupe.length} 行静态 matrix include（唯一真源应为 scripts/ci-matrix.json）`);
+		return;
+	}
+	if (!/include:\s*\$\{\{\s*fromJson\(needs\.changed\.outputs\.matrix\)\s*\}\}/.test(yml)) {
+		bad(id, "ci.yml 的 packages matrix 不是 include: fromJson(changed.outputs.matrix)");
+		return;
+	}
+	const matrixOnly = [...matrix].filter((pkg) => !workspaces.has(pkg)).sort();
+	const workspacesOnly = [...workspaces].filter((pkg) => !matrix.has(pkg)).sort();
+	if (matrixOnly.length === 0 && workspacesOnly.length === 0) {
+		ok(id, `matrix ${matrix.size} 项 == workspaces ${workspaces.size} 项（SSOT: scripts/ci-matrix.json）`);
+		return;
+	}
+	bad(
+		id,
+		[
+			matrixOnly.length ? `matrix 多出: ${matrixOnly.join(",")}` : "",
+			workspacesOnly.length ? `workspaces 多出: ${workspacesOnly.join(",")}` : "",
+		]
+			.filter(Boolean)
+			.join(" | "),
+	);
+}
+
+/**
+ * C29：pi-auto `next/<cwdTag>.json` marker 形状快照。消费方是**仓外**进程 `<agent dir>/bin/handoff-watch`
+ * （它只 glob `next/*.json`、以文件内的 `cwd` 为准），所以字段增删不能只靠包内用例兜——契约冻结在
+ * PLAN `handoff-watcher-20261210` §1.1。
+ *
+ * 本函数只负责「去哪读形状」，快照与对拍在 `bin/contract-c29.mjs` 的 `EXPECTED_KEYS`/`compareShape`
+ * （gate.sh 的 D2 阴性控制直接 import 那两个纯导出，所以那边不读盘）。
+ * 读顺序：① pi-auto 自己的用例里 `Object.keys(m).sort(), [...]` 断言（写方对外的自我声明）；
+ * ② 退回写点 `pi-auto/src/units/session/marker.ts` 的 `NextMarker` 接口字段（`src/kit/paths.ts` 只造路径、
+ * 不造形状，它不是形状真源）。两边都读不到 ⇒ FAIL，不许 SKIP。
+ */
+async function checkNextMarkerShape() {
+	const id = "C29 pi-auto next/*.json marker 形状 ↔ handoff-watch 契约（PLAN handoff-watcher §1.1）";
+	const { EXPECTED_KEYS, compareShape } = await import(pathToFileURL(path.join(HERE, "contract-c29.mjs")).href);
+	let keys;
+	let source;
+	const literal = /Object\.keys\(m\)\.sort\(\),\s*(\[[^\]\n]*\])/.exec(read("pi-auto/test/next-marker.test.mjs") ?? "")?.[1];
+	if (literal) {
+		try {
+			keys = JSON.parse(literal);
+			source = "pi-auto/test/next-marker.test.mjs 的 Object.keys 断言";
+		} catch {
+			keys = undefined;
+		}
+	}
+	if (!Array.isArray(keys)) {
+		const block = /export interface NextMarker\s*\{([\s\S]*?)\n\}/.exec(read("pi-auto/src/units/session/marker.ts") ?? "")?.[1];
+		if (!block) {
+			bad(id, "读不到 pi-auto 的 marker 形状（next-marker.test.mjs 断言与 src/units/session/marker.ts 接口都没有）");
+			return;
+		}
+		keys = [...block.matchAll(/^\s*([A-Za-z_$][\w$]*)\??:/gm)].map((m) => m[1]);
+		source = "pi-auto/src/units/session/marker.ts 的 NextMarker 接口";
+	}
+	const { ok: same, added, missing } = compareShape(keys);
+	if (same) {
+		ok(id, `${keys.length} 个字段与快照一致（${source}）`);
+		return;
+	}
+	bad(
+		id,
+		[
+			added.length ? `新增 ${added.join(",")}` : "",
+			missing.length ? `删除 ${missing.join(",")}` : "",
+			`契约真源 PLAN handoff-watcher-20261210 §1.1；快照名单在 pi-mailbox/bin/contract-c29.mjs EXPECTED_KEYS（${EXPECTED_KEYS.length} 个字段，读自${source}）`,
+		]
+			.filter(Boolean)
+			.join(" | "),
+	);
+}
+
+// ───────────────────────────── 跑 ─────────────────────────────
+const checks = [
+	["C1", checkMailboxRoots],
+	["C2", checkContractDoc],
+	["C3", checkNoHardcodedRoot],
+	["C4", checkCoreApiVersion],
+	["C5", checkAutoRoot],
+	["C6", checkAutoPaths],
+	["C7", checkAutoNoMailboxWriter],
+	["C8", checkAutoUnits],
+	["C9", checkWechatVendorVersion],
+	["C10", checkWechatVendorProbe],
+	["C11", checkHandoffReadiness],
+	["C12", checkHandoffValidate],
+	["C13", checkWriteGuardTruncation],
+	["C14", checkHandoffCommandName],
+	["C15", checkBriefLimit],
+	["C16", checkAutoRehydrate],
+	["C17", checkAutoNoLegacyRuntime],
+	["C18", checkMcpProtocolVersions],
+	["C19", checkSystemdUnitRendering],
+	["C20", checkPresenceRequired],
+	["C21", checkCoreExportSnapshot],
+	["C22", checkMcpErrorCodes],
+	["C23", checkAutoStateSchema],
+	["C24", checkMergeBatchSingle],
+	["C25", checkRegistryNpmVersions],
+	["C26", checkCiMatrixWorkspaces],
+	["C27", checkPresenceListSame],
+	["C28", checkPresenceEntryUnique],
+	["C29", checkNextMarkerShape],
+];
+for (const [id, check] of checks) {
+	try {
+		await check();
+	} catch (error) {
+		bad(`${id}-crashed`, short(error));
+	}
+}
+console.log(`SUMMARY pass=${pass} fail=${fail}`);
+process.exit(fail === 0 ? 0 : 1);

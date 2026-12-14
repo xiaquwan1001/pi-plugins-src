@@ -1,0 +1,7 @@
+{
+  // 本包 TS 面：选项全部继承根 tsconfig.json，这里只声明自己的 include（`npm run typecheck -w <pkg>`）。
+  "extends": "../tsconfig.json",
+  "include": [
+    "src/**/*.ts"
+  ]
+}

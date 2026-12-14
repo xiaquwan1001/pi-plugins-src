@@ -1,0 +1,181 @@
+# Changelog
+
+## 0.4.4 — 2026-12-13
+
+- 发布本版把「未发布」的 bash 面带进 npm：新增 `src/bashface.ts`（把「绕过 write/edit 门」的那一面从扩展里
+  抽出来：判据、档位、理由都在这里，扩展只剩「拿 verdict → releaseOrBlock」），可用 `PI_WRITE_GUARD_BASH=off` 整块关。
+- 依赖 `pi-plugin-kit` 0.6.1。
+
+### bash 面独立成可选面（独立开关）（随本版发布）
+
+- 新增 `src/bashface.ts`：把「绕过 write/edit 门」的那一面从扩展里抽出来（判据、档位、理由都在这里），
+  扩展只剩「拿 verdict → `releaseOrBlock`」。与另外三个门是**两个 threat model**，现在能整块关：
+  - 进程级 `PI_WRITE_GUARD_BASH=off|warn|block`（优先于配置，属「这次运行」）；
+  - 配置级 `codes.bash_mutation`（原有键，`off` = 连检测都不跑）。
+- 行为不变：默认仍是 `block`；同一命令第三次放行的逃生门仍在 `releaseOrBlock`，未复制。
+- 用例 78 → 87（新增 `test/bashface.test.ts`：env/配置两级开关、env 优先、非法值当没写、
+  非变异/空命令不制造噪音、`enabled:false` 连本面一起关、env 只影响本面且配置解析不读 env）。
+
+## 0.4.3 — 2026-12-12
+
+- 纯重发（门禁判据与 hook 无变化）：依赖 `pi-plugin-kit` 0.5.0 → 0.6.0；0.4.2 之后改的
+  `description`（明写「默认 block、可用 `codes` 降为 warn/off」）与中英 README 的 env 表随本版进入 npm 包。
+
+## 0.4.2 — 2026-12-11
+
+- 依赖 repin：`pi-plugin-kit` 0.4.0 → 0.5.0（代码无变化；0.5.0 新增 `rotateLogUnique`/`expandHome`，本包不用，
+  但 kit 只有一份，避免 npm 树里同时出现 0.4.0 与 0.5.0 两份）。
+
+## 0.4.1 — 2026-12-10
+
+**修复：图片读被当成「截断读」**（`read /tmp/vivo-install-bottom.png` 触发那条 fail-closed 提示）
+
+- 现象：`read` 一张图（720×712 PNG）后弹「这次 read 的结果没带截断信息，按「截断」处理」。宿主对图片读只返回
+  image block + note，`details` 里根本没有 `truncation`（模型不支持图像时最多带 `imageUnsupportedByModel`），
+  于是 0.3.5 的 fail-closed 规则把「压根没有文本可截断的读」判成了截断。
+- 修：`src/readkind.ts` 新增 `isImageRead(content, details)`，只看结构化字段（内容里的 `type: "image"` 或
+  `details.imageUnsupportedByModel`），**不认** 「Read image file [image/png]」这类文案（措辞会变）。命中就不记录
+  读态、也不发那条提示；`src/replay.ts` 同口径（会话恢复时不把图片读回放成 `truncated`）。文本读的 fail-closed
+  规则一格未动。
+- 测试 +5（73 → 78）：`isImageRead` 三例（含阴性对照：文本读、字符串形态的文案都不算图片）、
+  `test/guard.test.ts` 新增「图片读零通知」——**排在**缺 `details` 那例之前，所以它一旦误占掉那条一次性提示，
+  后一例就红；`test/replay.test.ts` 新增图片读不回放成读态。
+
+## 0.4.0 — 2026-12-10
+
+**Changed：`codes.bash_mutation` 默认由 `warn` 翻 `block`**（先修临时目录口径，见下）
+
+- 普查实测（236k 条历史 bash 命令回放，`TMPDIR` 被指到 `~/.cache/<私有目录>`）：只把临时根当 `os.tmpdir()` 时，
+  `/tmp/**` 的既有文件会被当成「非临时目标」⇒ 命中 14,040 条；其中字面落点在 `/tmp`、`/var/tmp` 的
+  有 8,022 条（57%）。直接翻 block 就是这批量的误杀。
+- 修：临时根缺省改为 `[$TMPDIR, /tmp, /var/tmp]`（`defaultTmpDirs()`，每次现算、不缓存）；
+  字面前缀已在临时根下且无 glob/`..` 的展开写法（`> /tmp/$b.log`）也放行；`..` 一律 fail-closed；
+  `dd of=/dev/**` 即使不存在也必须拦（覆盖设备节点）。`dd of=` 与重定向共用一套豁免（`isExemptTarget()`）。
+- 回放读数：命中 14,040 → **6,018**（flipped 8,022 条**全部**是 `/tmp`、`/var/tmp` 目标；
+  残余里字面 `/tmp` 目标的只剩 4 条，2 条是 `~/tmp/**`（家目录，不是临时区）、2 条带 glob，按设计 fail-closed）。
+- 用例 +1（73）：`TMPDIR` 指到别处时 `/tmp`、`/var/tmp` 仍是临时根；`/tmp/*.log`、`/tmp/../etc`
+  与 `dd of=/dev/sdb` 的阴性对照仍在拦。
+
+## 0.3.7 — 2026-12-09
+
+- **LICENSE 署名统一为 `Qianhui Xu`**（原写的是本机 unix 账户名那种拼法，与其它 11 包不一致）。
+- 元数据补齐：`package.json` 补 `author`（12 包里唯一缺的一个）；`peerDependencies["@earendil-works/pi-coding-agent"]`
+  `"*"` → `">=1.8.0"`（按实测最低可用版本收紧）；删 `/.gitlab-ci.yml`（仓内无引用，CI matrix 已覆盖同一 job）。
+
+## 0.3.6 — 2026-12-09
+
+- `src/glob.ts` 的注释示例改为 `~/.cache/...`（原示例带本机风格绝对路径）；README 的 `~` / `$HOME` 说明不变。
+- `description` 补上 bash 变异告警（`bash_mutation`）这半个产品面。
+- **发布面（无代码变化）**：`homepage` / `bugs` 改指公开源码快照 `xiaquwan1001/pi-plugins-src`（此前指向私有开发仓，npm 页面上的链接对读者是 404）。
+- 依赖 pin：`pi-plugin-kit` 0.2.1。
+
+## 0.3.5 — 2026-12-09
+
+- **`readGateTools: ["edit"]` 现在真的启用 `not_read`（2026-12-07 审计 P1-4）**：`not_read` 的判据是
+  `cfg.requireRead && isWrite`，而 `modified_since_read` 用的是 `readGatesApply` ⇒ README 承诺的 strict 模式
+  只严了一半：把 `edit` 加进 `readGateTools` 挡不住「未读就全量覆盖」。现在两道读闸同口径。
+  `test/guard.test.ts` 补一例：`readGateTools:["write","edit"]` 下未读就 `edit` 覆盖整份文件被 `not_read`
+  拦住、读过即放行（71 → 72）。
+- 内部：`rebuild()` 的 `getBranch() as unknown as …` 双重断言删掉。`src/replay.ts` 的 `SessionEntryLike`
+  去掉 `[key: string]: unknown`（只声明回放真正读的字段）后，宿主 `SessionEntry[]` 直接可赋 —— 与 `pi-undo`
+  的「形参只声明用到的形状」同法。行为不变。
+- 内部：工具函数（agent 目录 / JSON 原子写 / 日志轮转 / `/proc` starttime 等）改由 `pi-plugin-kit` 提供（行为不变）。
+- **测试框架统一到 `node:test`（§2.11a）**：8 个 vitest 文件 1:1 迁到 `node:test`（`vi.spyOn` →
+  `mock.method`、`vi.useFakeTimers("Date")` → `mock.timers.enable/setTime`、`expect` → `assert`），
+  用例数不变（68 → 71，新增的全是 §3.4 的）。删 `vitest.config.ts` 与 `vitest` devDependency，
+  `npm run check` = `tsc --noEmit` + `node --test 'test/*.test.ts'`（Node 22.19 直接剥离类型，无需编译）。
+  为让「剥离类型」跑得动，`ConfigCache` / `ReadStateTable` 的参数属性改成显式字段（行为不变）。
+- **legacy 配置键标注 deprecated（§3.4）**：`mode` / `requireRead` / `checkStaleness` 三个键加 `@deprecated
+  since 0.3.4`（0.4 删除），行为不变。第一次读到含这三个键的配置时，发一条 `info` 通知说明替代键
+  （`mode` → `codes`、`requireRead` → `codes.not_read`、`checkStaleness` → `codes.modified_since_read`），
+  每个进程最多一次；没有 UI 时只写 diag。新增 `readRawConfig` / `deprecatedConfigKeysIn` / `DEPRECATED_CONFIG_KEYS`。
+- `repository` 改指 monorepo（`https://github.com/xiaquwan1001/pi-plugins` + `directory: "pi-file-write-guard"`）
+  并补 `exports`；`homepage`/`bugs` 同步；README 配置表标出 deprecated 键。
+
+- `dependencies["pi-plugin-kit"]` 0.1.0 → **0.2.0**（本机同批发布）：kit 0.2.0 新增 `mergeBatch()`，精确 pin 旧版会在同一 install 里并存两份 kit；本包只用到旧叶子函数，行为不变。
+
+## 0.3.4 — 2026-12-06
+
+- **改配置不用再 `/reload`**：配置的进程级缓存加了 mtime 判据——距上次检查满 1 秒才重新比对两份配置文件的
+  mtime，变了才重读；`session_start`/换树/压缩仍立即重读（跳过那 1 秒窗口）。此前改了 `.pi/write-guard.json`
+  不 `/reload` 不生效，看着像「配置没写对」。
+- **路径键走 realpath**：`normalizeKey` 在路径存在时先归一到真实路径（取不到再退回原样，win32 仍小写化），
+  软链、`./`、以及大小写不敏感文件系统上的 `Foo.ts`/`foo.ts` 现在是同一个键。此前只有 win32 小写化，
+  「读 `Foo.ts`、写 `foo.ts`」能绕过 `not_read`。
+- **bash 重定向只拦「可能覆盖别人」的写入**：目标落在 `os.tmpdir()`/`$TMPDIR` 下、或目标本来就不存在
+  （新建文件）都放行，与 `not_read`「新文件不可能覆盖别人」同口径；非临时目录里的既有文件照旧检出。
+  配 `bash_mutation: block` 时 `cmd > /tmp/x.log`、`node bench.mjs > out.txt` 不再被拦三次。
+- **上面两条放行要求目标能静态解析（复核修正）**：`~`、`$VAR`、反引号、glob 目标要由 shell 展开，静态拼出的
+  `<cwd>/~/…` 不是真正落点、`exists()` 必为假 ⇒ `echo hi > ~/.bashrc` 曾被整条放过。现在命中这些元字符即按
+  变异处理（fail-closed），再走临时目录/新文件豁免；可静态解析的新文件与临时文件照旧放行。
+- 测试 56 → 68 条：config 热重载 3、路径键 1、重定向 12（含「需 shell 展开的目标」与「静态可解析的新文件/临时
+  文件」两条正反用例）、guard 端到端 3（不 `/reload` 生效、软链别名、bash 放行）。
+
+## 0.3.3 — 2026-12-05
+
+- **诊断不再往 stderr 裸写**（实机反馈：「warning 跑到输入框那一栏」）。pi 的 TUI 不接管
+  `console`/`stderr`，所以 `console.error` 会直接把文字盖在 Working 状态行/输入区上；截图上那行
+  `[write-guard] read result carries no details.truncation …` 就是这么来的。
+  现在统一走 `diag()`：`PI_WRITE_GUARD_LOG=<file>` 落文件、或 `PI_WRITE_GUARD_DEBUG=1`（且没设文件）
+  才走 stderr；用户可见的提示一律 `ctx.ui.notify`（pi 渲染在聊天流里）。
+  `read` 结果缺 `details.truncation` 的那条一次性提示改成了 `info` 通知。
+- 测试：`test/guard.test.ts` 新增一格（通知走 `ui.notify`、`console.error` 零调用）。
+
+## 0.3.2 — 2026-12-05
+
+- **响亮失败（fail-closed）**：`read` 结果没带 `details.truncation` 时按「截断」而不是「看过全文」处理。
+  谁会看到：只有「`read` 之后文件又被改过、然后再 `write`」这一种情形——现在会被 `modified_since_read` 拦下来
+  （此前放行，可能悄悄回退别人的修改）；首次发生时另报一行 stderr 说明原因。同一规则现在只有 `src/readkind.ts` 一份。
+
+## 0.3.1 — 2026-12-05
+
+- **bash_mutation 不再对引号里的 `>` 误报**：匹配前先把单/双引号正文与 heredoc 正文抹成等长空格
+  （`maskQuoted`），所以 `git commit -m "fix: a > b"`、`rg "foo>bar" src/`、
+  `echo "SELECT * FROM x > 3"` 不再被判成文件变异（默认 warn 也不该有这噪声；设成 block 时会拦正常命令）。
+  真正的重定向照旧命中（包括紧跟在引号段后面的 `> real.txt`、以及 heredoc 自己的 `> conf.ini`），
+  snippet 仍从原文切片，可读。
+- `BashMutation.kind` 联合类型里重复的 `"tee"` 去掉。
+- 测试 4 → 7 条（引号误报的阴性/阳性各一组）。
+
+## 0.3.0 (2026-11-23)
+
+- `bash_mutation` gate: recognise file-mutating bash shapes (`>`, `>>`, heredoc redirect, `sed -i`,
+  `perl -i`, `tee`, `dd of=`, `truncate`) and mark them. This is the bypass path that made the write/
+  edit gates movable: the same bytes via bash got neither the reviewable diff nor any gate. Defaults
+  to `warn` (notify and run); set `codes.bash_mutation: "block"` to stop them, with the usual
+  third-identical-attempt release so nothing deadlocks. Read-only forms (`sed -n`, `2>&1`,
+  `/dev/null`) are not flagged. Detection lives in the pure module `src/bashgate.ts`.
+
+## 0.2.0 (2026-11-23)
+
+Fixes the "only wanted to change three lines, got blocked anyway" friction. Three of the four changes
+are behaviour defaults; the old behaviour is still reachable through config.
+
+- `edit` is no longer gated by `not_read` / `modified_since_read`. pi's `edit` re-reads the file and
+  requires a unique `oldText` match, so the gate protected nothing and cost a round trip; the block
+  message used to advertise `edit` as the escape hatch while blocking it too. Restore with
+  `readGateTools: ["write", "edit"]`.
+- `not_read` is now self-evidencing: an unread overwrite that keeps at least `keepRatio` (default 0.5)
+  of the file's distinct non-blank lines is allowed, because reproducing those lines proves the model
+  knew them. A blind clobber and a path typo still block. Tune with `keepRatio`.
+- Per-gate severity via `codes: { not_read | modified_since_read | truncated_write } = block | warn | off`;
+  `off` skips the gate's file I/O and hashing too. `requireRead` / `checkStaleness` remain as aliases
+  and an explicit `codes` key wins over them.
+- Block messages rewritten: the `not_read` text no longer points at a gate that blocks `edit`, and it
+  reports the measured survival ratio.
+
+## 0.1.0 (2026-11-15)
+
+- Published as `pi-file-write-guard` (`pi-write-guard` is blocked by an unrelated unpublished
+  package on the registry).
+
+- `truncated_write`: block writing back a truncated read (content-shape detection, no session state,
+  survives resume/compaction).
+- `not_read`: block overwriting an existing file that was never read in this session.
+- `modified_since_read`: block writing a stale copy (mtime watermark + content hash, pure touch allowed).
+- Read-state replay from the session branch on `session_start` / `session_tree` / `session_compact`.
+- Escapes: third identical attempt released; tail read releases the first truncation block; re-read
+  unlocks the other two. Blind identical retries stay blocked.
+- Config via `<agent-dir>/extensions/write-guard.json` + project `.pi/write-guard.json`
+  (`enabled`, `mode`, `requireRead`, `checkStaleness`, `exempt`).
+- Own glob matcher whose `**` crosses dot-prefixed segments.

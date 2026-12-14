@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+	catalogChecks,
+	findEntry,
+	installSpec,
+	installable,
+	loadCatalog,
+	npmNameFromSource,
+} from "../src/catalog.mjs";
+
+const catalog = loadCatalog();
+
+test("catalog is structurally valid and names this package as its entry", () => {
+	assert.deepEqual(catalogChecks(catalog), []);
+	assert.equal(catalog.entryPackage, "pi-plugins-ecosystem");
+	const entry = findEntry(catalog, "pi-plugins-ecosystem");
+	assert.equal(entry?.kind, "entry");
+});
+
+test("catalog lists the dependency-only packages as libs and never as install targets", () => {
+	const libs = catalog.packages.filter((p) => p.kind === "lib").map((p) => p.npm);
+	assert.deepEqual(libs.sort(), ["mcp-stdio-server", "pi-plugin-kit"]);
+	for (const p of installable(catalog)) {
+		assert.notEqual(p.kind, "lib", `${p.npm} must not be an install target`);
+	}
+});
+
+test("every installable package is either core or optional and has a unique npm name", () => {
+	const names = new Set();
+	for (const p of catalog.packages) {
+		assert.ok(!names.has(p.npm), `duplicate npm name ${p.npm}`);
+		names.add(p.npm);
+		if (p.kind === "lib") continue;
+		if (p.kind === "entry") continue;
+		assert.ok(["core", "optional"].includes(p.tier), `${p.npm} tier ${p.tier}`);
+		assert.match(p.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+	}
+});
+
+test("catalogChecks rejects bad shapes instead of passing them", () => {
+	const bad = structuredClone(catalog);
+	bad.packages[0].kind = "bundle";
+	bad.packages[1].npm = bad.packages[0].npm;
+	bad.packages[2].requires = ["does-not-exist"];
+	const problems = catalogChecks(bad).join("\n");
+	assert.match(problems, /kind must be one of/);
+	assert.match(problems, /npm duplicated/);
+	assert.match(problems, /unknown package/);
+});
+
+test("findEntry resolves npm names, directory names and unique fragments", () => {
+	assert.equal(findEntry(catalog, "pi-undo-stack")?.dir, "pi-undo");
+	assert.equal(findEntry(catalog, "pi-undo")?.npm, "pi-undo-stack");
+	assert.equal(findEntry(catalog, "context-meter")?.npm, "pi-context-readout");
+	assert.equal(findEntry(catalog, "mailbox")?.npm, "pi-mailbox");
+	assert.equal(findEntry(catalog, "no-such-package"), null);
+});
+
+test("installSpec pins the catalog version; npmNameFromSource handles scopes and pins", () => {
+	assert.equal(installSpec(findEntry(catalog, "pi-mailbox")), "npm:pi-mailbox@0.10.5");
+	assert.equal(npmNameFromSource("npm:pi-mailbox@0.10.5"), "pi-mailbox");
+	assert.equal(npmNameFromSource("npm:pi-mailbox"), "pi-mailbox");
+	assert.equal(npmNameFromSource("npm:@scope/pkg@1.2.3"), "@scope/pkg");
+	assert.equal(npmNameFromSource("<home>/local-pkg"), null);
+	assert.equal(npmNameFromSource("git:github.com/x/y@v1"), null);
+});

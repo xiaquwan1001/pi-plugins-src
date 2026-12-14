@@ -1,0 +1,102 @@
+/**
+ * settings —— read what is actually installed, without writing anything.
+ *
+ * Sources: `<agent dir>/settings.json` (personal; `packages`) and `<cwd>/.pi/settings.json`
+ * (project, only trusted projects count for pi, but this tool only reports). Each entry is
+ * either a plain string or an object with `source` plus resource filters; both are read.
+ *
+ * Identity is resolved the way pi resolves it: an npm source means the npm package name,
+ * a local source means the `name` inside that directory's package.json.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { npmNameFromSource } from "./catalog.mjs";
+
+export function agentDir(env = process.env, override) {
+	const raw = String(override ?? env.PI_CODING_AGENT_DIR ?? "").trim();
+	if (raw) return raw === "~" || raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(1)) : raw;
+	return path.join(os.homedir(), ".pi", "agent");
+}
+
+/** Package sources declared in one settings file; `[]` when the file is absent or unreadable. */
+export function readSettings(file) {
+	let parsed;
+	try {
+		parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+	} catch {
+		return { file, exists: false, packages: [] };
+	}
+	const packages = Array.isArray(parsed?.packages) ? parsed.packages : [];
+	return {
+		file,
+		exists: true,
+		packages: packages
+			.map((decl) => {
+				const source = typeof decl === "string" ? decl : typeof decl?.source === "string" ? decl.source : null;
+				if (!source) return null;
+				const filter = typeof decl === "object" && decl ? decl : null;
+				return { source: source.trim(), filter };
+			})
+			.filter(Boolean),
+	};
+}
+
+/** Read the package name of a local package directory, or null. */
+function localPackageName(dir) {
+	try {
+		const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+		return typeof manifest?.name === "string" ? { name: manifest.name, version: manifest.version ?? null } : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Expand one source declaration into `{ source, kind, name, version, path }`. */
+export function resolveSource(source, baseDir, exists = fs.existsSync) {
+	const npm = npmNameFromSource(source);
+	if (npm) return { source, kind: "npm", name: npm, version: null, path: null };
+	const isGit = /^(git:|https?:\/\/|git@)/.test(source);
+	if (isGit) {
+		const tail = source
+			.replace(/^git:/, "")
+			.replace(/[#?].*$/, "")
+			.replace(/@[^/@]*$/, "")
+			.replace(/\.git$/, "")
+			.split(/[/:]/)
+			.pop();
+		return { source, kind: "git", name: tail || source, version: null, path: null };
+	}
+	const abs = path.isAbsolute(source)
+		? source
+		: path.resolve(baseDir, source.startsWith("~") ? path.join(os.homedir(), source.slice(1)) : source);
+	const found = localPackageName(abs);
+	return { source, kind: "local", name: found?.name ?? path.basename(abs), version: found?.version ?? null, path: abs, exists: exists(abs) };
+}
+
+/**
+ * Everything declared in the personal and (optionally) project settings.
+ * Later declarations win on identity collisions, matching pi's project-overrides-personal rule.
+ */
+export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), env = process.env } = {}) {
+	const dir = dirOverride ?? agentDir(env);
+	const personal = readSettings(path.join(dir, "settings.json"));
+	const project = readSettings(path.join(cwd, ".pi", "settings.json"));
+	const out = new Map();
+	for (const [scope, settings] of [
+		["personal", personal],
+		["project", project],
+	]) {
+		const baseDir = path.dirname(settings.file);
+		for (const decl of settings.packages) {
+			const resolved = resolveSource(decl.source, baseDir);
+			out.set(`${resolved.kind}:${resolved.name}`, { ...resolved, scope, filter: decl.filter });
+		}
+	}
+	return {
+		agentDir: dir ?? agentDir(env),
+		settingsFiles: [personal, project].filter((s) => s.exists).map((s) => s.file),
+		packages: [...out.values()],
+	};
+}

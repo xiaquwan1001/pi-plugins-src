@@ -1,0 +1,253 @@
+/**
+ * pi-session-spawn — 「在一个项目里拉起一个平级会话」的共享调用点（PLAN §2）。
+ *
+ * 本文件只是**薄宿主适配**：判定链、传输、落账全在 `src/*.mjs`（纯 Node、零宿主 import），
+ * 装配面只有三件事：
+ *   1. 注册进程内 provider `globalThis[Symbol.for("pi.session.spawn.provider")]`（version 1）；
+ *   2. 注册 tool `spawn_peer_session`（agent 面）与命令 `/spawn`（人/编排面）；
+ *   3. 把宿主 ctx 的 sessionId/cwd 带进 `SpawnInput`（depth 由服务自己按 env 继承 + 参数取大者，命令行不可伪造）。
+ *
+ * 边界：
+ *   - 只做「拉」，不做调度/投递/名单：白名单是 handoff-watch 的 `takeover/allow.json`（只读），
+ *     v1 传输只有 hub（`POST /v1/handoff`），不复活 tmux/自养 rpc supervisor；
+ *   - v1 不接受 `name`/`model`/`boot`/`role`/`labels`/`workScope`（hub handoff 没有这些通道，PLAN §10 P2），
+ *     tool 参数里干脆不出现，别让模型误以为它们生效；
+ *   - `from` 只在**本会话由 hub 代管时**（`PI_HUB=1`）给：桌面 TUI 会话没在 hub 注册，
+ *     给了只会让 hub 回 `404 from_not_found`（PLAN §4）；
+ *   - 不挂 `agent_settled` / `tool_call`：本包不参与 settle 派发，也不改别的会话；
+ *   - 子进程（subagent）里**仍注册 provider**（别的会话可能需要本进程里的这个实例），
+ *     但**不注册 tool**（与 pi-agent-handoff 一致：子 agent 不该再拉起平级会话）。
+ */
+import fs from "node:fs";
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { inChildProcess, sessionIdentity } from "pi-plugin-kit";
+import { Type } from "typebox";
+
+import { V1_UNSUPPORTED_MESSAGE } from "../src/policy.mjs";
+import {
+	createSpawnProvider,
+	lookupSpawnProvider,
+	registerSpawnProvider,
+	spawn as spawnSession,
+} from "../src/spawn-api.mjs";
+
+/** hub 侧 brief 下限（与 `src/transports/hub.mjs` 的 `HUB_MIN_BRIEF_CHARS` 同值；文案用）。 */
+const MIN_BRIEF_CHARS = 40;
+
+/** 一条结果的人类可读摘要（tool / 命令共用；JSON 面在 CLI）。 */
+function summarize(result: Record<string, any>): string {
+	if (result.ok === true) {
+		if (result.dryRun === true) {
+			const target = result.sessionId ? ` -> ${result.sessionId}` : "";
+			return `spawn_peer_session dry-run: plan=${result.plan}${target} depth=${result.depth} (nothing was spawned)`;
+		}
+		if (result.reused === true) {
+			return `reused the live peer session ${result.sessionId} in this cwd (kickoff delivered, pid ${result.pid ?? "?"})`;
+		}
+		return (
+			`spawned peer session ${result.sessionId} via hub (kickoff=${result.kickoff}` +
+			`${result.dedupe ? ", hub dedupe replay" : ""}, depth=${result.depth})`
+		);
+	}
+	return `spawn rejected (${result.reason}): ${result.message}`;
+}
+
+/** 效果：成功/失败都回一条 `content`；失败标记 `isError`，让模型能看见原因而不是静默。 */
+function toolResult(result: Record<string, any>) {
+	const text = summarize(result);
+	return {
+		content: [{ type: "text" as const, text }],
+		details: result,
+		...(result.ok === true ? {} : { isError: true }),
+	};
+}
+
+/**
+ * v1 兑现不了的输入：tool 参数与命令 flag 共用同一份（与 `policy.mjs` 的 `V1_UNSUPPORTED_INPUTS` 同源）。
+ * 给了就以用法错回一条明确文案，**不静默忽略**。
+ */
+const UNSUPPORTED_KEYS = ["name", "model", "boot", "role", "labels", "workScope"];
+const UNSUPPORTED_FLAGS = new Set([
+	"name",
+	"model",
+	"boot",
+	"role",
+	"labels",
+	"work-scope",
+	// 本地幂等闸已删（幂等归 hub）：这两个 flag 不再存在。
+	"dedupe-key",
+	"accept-dedupe",
+]);
+
+/**
+ * `/spawn` 的参数解析：与 CLI 的主要形状一致（`--flag value` / `--flag=value` / 布尔 flag）。
+ * 命令面只收一行的 notify 结果，详细字段留给 CLI `--json`。
+ * @param {string} args
+ * @returns {{flags: Record<string, string|boolean>, error?: string}}
+ */
+function parseCommandArgs(args: string): { flags: Record<string, string | boolean>; error?: string } {
+	const tokens: string[] = [];
+	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(args))) tokens.push(match[1] ?? match[2] ?? match[3] ?? "");
+	const flags: Record<string, string | boolean> = {};
+	const valueFlags = new Set(["cwd", "kickoff", "kickoff-file", "goal", "source", "depth", "parent-goal", "parent-session", "from"]);
+	const boolFlags = new Set(["reuse-live", "allow", "dry-run"]);
+	for (let i = 0; i < tokens.length; i += 1) {
+		const token = tokens[i]!;
+		if (!token.startsWith("--")) continue;
+		const eq = token.indexOf("=");
+		const name = eq >= 0 ? token.slice(2, eq) : token.slice(2);
+		if (UNSUPPORTED_FLAGS.has(name)) return { flags, error: `--${name} ${V1_UNSUPPORTED_MESSAGE}` };
+		if (valueFlags.has(name)) {
+			if (eq >= 0) flags[name] = token.slice(eq + 1);
+			else if (tokens[i + 1] !== undefined && !tokens[i + 1]!.startsWith("--")) {
+				flags[name] = tokens[i + 1]!;
+				i += 1;
+			}
+			continue;
+		}
+		if (boolFlags.has(name)) flags[name] = true;
+	}
+	return { flags };
+}
+
+/**
+ * `--depth` 边值：命令面同 CLI 口径（非负整数），坏值当用法错。
+ * @param {string|boolean|undefined} raw
+ * @returns {{depth?:number, error?:string}}
+ */
+function depthOf(raw: string | boolean | undefined): { depth?: number; error?: string } {
+	if (raw === undefined) return {};
+	if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) return { error: "--depth must be a non-negative integer" };
+	return { depth: Number(raw.trim()) };
+}
+
+export default function (pi: ExtensionAPI) {
+	// provider 在子进程里也注册：它只是「本进程能拉起会话」这个能力，不会动当前会话。
+	const provider = createSpawnProvider();
+	registerSpawnProvider(provider);
+
+	// 子 agent 不再拉起平级会话（否则一手 `spawn_peer_session` 就能绕过 subagent 深度语义）。
+	if (inChildProcess()) return;
+
+	pi.registerTool({
+		name: "spawn_peer_session",
+		label: "Spawn Peer Session",
+		description:
+			"Pull one peer Pi session (a separate process in a project, visible to `pi --resume` / hub attach) and post " +
+			"the brief as its first user message. Use it when a project has no agent to receive a mailbox message, or when " +
+			"the work should continue in its own session instead of this one. v1 transport is the hub's `POST /v1/handoff`: " +
+			"if the hub is not reachable this fails explicitly (no local fallback). The brief is self-contained, at least " +
+			`${MIN_BRIEF_CHARS} chars and at most 32 KiB; the new session cannot see this conversation and cannot be named, ` +
+			"given a model, env or mailbox labels in v1.",
+		parameters: Type.Object({
+			cwd: Type.Optional(
+				Type.String({ description: "Target project root (absolute or `~`). Defaults to this session's cwd." }),
+			),
+			kickoff: Type.String({
+				description:
+					"First user message for the new session: self-contained background, absolute paths, the concrete task, " +
+					`and how it is verified (${MIN_BRIEF_CHARS} chars minimum, ≤32 KiB).`,
+			}),
+			goal: Type.Optional(Type.String({ description: "One-line goal (≤200 chars); the hub writes it into the kickoff header and we keep it in the audit." })),
+			source: Type.Optional(
+				Type.String({ description: "Why it is being spawned: tool|cli|mailbox|auto|handoff (default tool; unattended sources need an allowlisted workspace)." }),
+			),
+			reuseLive: Type.Optional(
+				Type.Boolean({ description: "When this cwd already has an idle live session, deliver the brief there instead of creating a new one." }),
+			),
+			dryRun: Type.Optional(Type.Boolean({ description: "Only evaluate the policy chain: report the plan, spawn nothing, write nothing." })),
+		}),
+		promptSnippet: "Pull one peer session in a project and hand it a self-contained brief (hub transport only).",
+		promptGuidelines: [
+			"Use spawn_peer_session when a project needs its own agent (e.g. a cross-project mailbox delivery has no live session to receive it) or when the remaining work belongs in a separate session; this session keeps running.",
+			"The brief is the new session's only context: include background, absolute paths, the task, and acceptance checks. Use dryRun first if you only want to know whether the policy chain (allowlist / depth / quota) would let it through.",
+			"For work that belongs to another repo/project this is the right tool — do not fall back to `subagent` with a `cwd` outside this project: a subagent's session is always archived under THIS project's session directory (parentSession link), so the target project never gets its own resumable agent.",
+		],
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const unsupported = UNSUPPORTED_KEYS.find((key) => (params as Record<string, unknown>)[key] !== undefined);
+			if (unsupported) {
+				return toolResult({
+					ok: false,
+					reason: "invalid_input",
+					message: `${unsupported} ${V1_UNSUPPORTED_MESSAGE}`,
+				});
+			}
+			const identity = sessionIdentity(ctx);
+			const result = await spawnSession({
+				cwd: typeof params.cwd === "string" && params.cwd.trim() ? params.cwd : (identity.cwd ?? ctx.cwd),
+				kickoff: String(params.kickoff ?? ""),
+				goal: typeof params.goal === "string" ? params.goal : undefined,
+				source: typeof params.source === "string" && params.source.trim() ? params.source : "tool",
+				reuseLive: params.reuseLive === true,
+				dryRun: params.dryRun === true,
+				parentSessionId: identity.sessionId ?? undefined,
+				// 只有 hub 代管会话才给 `from`（PLAN §4）：否则 hub 回 404 from_not_found。
+				from: process.env.PI_HUB === "1" ? identity.sessionId ?? undefined : undefined,
+				parentPid: identity.pid,
+			});
+			return toolResult(result);
+		},
+	});
+
+	pi.registerCommand("spawn", {
+		description:
+			"Pull a peer session in a project: /spawn --cwd DIR --kickoff TEXT [--goal G] [--source S] [--reuse-live] [--dry-run]",
+		handler: async (args, ctx) => {
+			const identity = sessionIdentity(ctx);
+			const parsed = parseCommandArgs(args);
+			if (parsed.error) {
+				ctx.ui.notify(`/spawn: ${parsed.error}`, "error");
+				return;
+			}
+			const flags = parsed.flags;
+			const cwd = typeof flags.cwd === "string" && flags.cwd.trim() ? flags.cwd : (identity.cwd ?? ctx.cwd);
+			let kickoff = typeof flags.kickoff === "string" ? flags.kickoff : "";
+			if (!kickoff && typeof flags["kickoff-file"] === "string") {
+				try {
+					kickoff = fs.readFileSync(String(flags["kickoff-file"]), "utf8");
+				} catch (error) {
+					ctx.ui.notify(`/spawn: cannot read --kickoff-file (${String(error)})`, "error");
+					return;
+				}
+			}
+			if (!kickoff.trim()) {
+				ctx.ui.notify("/spawn: --kickoff TEXT or --kickoff-file PATH is required", "error");
+				return;
+			}
+			const parsedDepth = depthOf(flags.depth);
+			if (parsedDepth.error) {
+				ctx.ui.notify(`/spawn: ${parsedDepth.error}`, "error");
+				return;
+			}
+			const result = await spawnSession({
+				cwd,
+				kickoff,
+				goal: typeof flags.goal === "string" ? flags.goal : undefined,
+				source: typeof flags.source === "string" ? flags.source : "cli",
+				reuseLive: flags["reuse-live"] === true,
+				allow: flags.allow === true,
+				dryRun: flags["dry-run"] === true,
+				depth: parsedDepth.depth,
+				parentGoal: typeof flags["parent-goal"] === "string" ? flags["parent-goal"] : undefined,
+				parentSessionId: typeof flags["parent-session"] === "string" ? flags["parent-session"] : identity.sessionId ?? undefined,
+				from:
+					typeof flags.from === "string"
+						? flags.from
+						: process.env.PI_HUB === "1"
+							? identity.sessionId ?? undefined
+							: undefined,
+				parentPid: identity.pid,
+			});
+			// 一条 notify；成功路径的审计由 `spawn-api` 落账（state/session-spawn/audit.log）。
+			ctx.ui.notify(summarize(result), result.ok === true ? "info" : "error");
+		},
+	});
+
+	// 会话结束：摘掉指向本实例 provider 的全局引用（下一个实例/测试不该拿到死实例）。
+	pi.on("session_shutdown", () => {
+		if (lookupSpawnProvider() === provider) registerSpawnProvider(undefined);
+	});
+}

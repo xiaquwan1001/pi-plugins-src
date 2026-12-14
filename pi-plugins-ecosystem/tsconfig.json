@@ -1,0 +1,8 @@
+{
+  // 本包 TS 面：继承根 tsconfig.json，只声明自己的 include（`npm run typecheck` 在本目录跑）。
+  "extends": "../tsconfig.json",
+  "include": [
+    "extensions/**/*.ts",
+    "src/**/*.ts"
+  ]
+}

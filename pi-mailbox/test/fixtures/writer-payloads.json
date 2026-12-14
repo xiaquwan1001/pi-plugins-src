@@ -1,0 +1,34 @@
+{
+  "note": "冻结的写方 payload 形状（contract.md §2/§3/§4）。2026-12-09 审计 A4-F9：pi-wechat-gateway/src/mailbox.ts 与 pi-session-follow/lib/mailbox.js 已删/退役，跨仓动态对拍只能永久 SKIP ⇒ 改成这份 fixture。字段名或 ts 口径要改，先改 contract.md 再改这里（mailbox-send 仍在本仓，真跑 CLI 对拍字段集）。",
+  "payloads": [
+    {
+      "writer": "pi-mailbox/bin/mailbox-send",
+      "file": "1764946800123-mailbox-send.json",
+      "message": {
+        "text": "收尾：今晚的活干完了吗？",
+        "from": "wrapup.sh",
+        "ts": "2026-12-05T15:00:00.123Z"
+      }
+    },
+    {
+      "writer": "pi-wechat-gateway/src/mailbox.ts:deliverInbox（2026-12-07 已删，形状按退役时落盘）",
+      "file": "1764946805456-wechat.json",
+      "message": {
+        "text": "微信：帮我看下这个报错",
+        "from": "wechat:repo",
+        "ts": "2026-12-05T15:00:05.456Z",
+        "expiresAt": "2026-12-06T03:00:05.456Z"
+      }
+    },
+    {
+      "writer": "pi-session-follow/lib/mailbox.js:sendToMailbox（2026-12-07 随 pi-session-lock/follow 一并退役）",
+      "file": "1764946810789-session-follow.json",
+      "message": {
+        "text": "/follow 转发：停下来，先解释一下",
+        "from": "session-follow",
+        "ts": "2026-12-05T15:00:10.789Z",
+        "expiresAt": "2026-12-05T16:00:10.789Z"
+      }
+    }
+  ]
+}
