@@ -170,6 +170,24 @@
       "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
     },
     {
+      "dir": "pi-orchestrator",
+      "npm": "pi-orchestrator",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "optional",
+      "loadsAs": [
+        "extension",
+        "tools",
+        "command",
+        "cli"
+      ],
+      "summary": "Thin task orchestration: goal packet, file ledger, budgeted fan-out over subagent/peer channels, <=12-line digests.",
+      "requires": [
+        "pi-plugin-kit"
+      ],
+      "needs": "pi-subagents for same-repo dispatch and mailbox-send/pi-peer-agent for delivery"
+    },
+    {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
       "version": "0.8.7",
