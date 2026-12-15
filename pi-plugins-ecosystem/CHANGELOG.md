@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.7 - 2026-12-15
+
+- `catalog.json` refreshed: add pi-orchestrator-plugin 0.1.0 and fix the self version (0.2.6 was published before catalog self-version sync). Data-plane only.
+## 0.2.6 - 2026-12-15
+
+- `catalog.json` refreshed: add pi-orchestrator-plugin 0.1.0. Data-plane only.
 ## 0.2.5 - 2026-12-15
 
 - `catalog.json` refreshed: pi-auto-unattended 4.1.4 (lease heartbeat). Data-plane only.
