@@ -15,7 +15,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 ```
 
 - **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`
-- **可选（要先有外部服务）**：`pi-peer-agent`、`pi-orchestrator`、`pi-wechat-gateway`、`pi-hub-status`
+- **可选（要先有外部服务）**：`pi-peer-agent`、`pi-orchestrator-plugin`、`pi-wechat-gateway`、`pi-hub-status`
 - **依赖库（不要手装，随消费包带下来）**：`pi-plugin-kit`、`mcp-stdio-server`
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
@@ -33,7 +33,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-hub-status` | `pi-hub-status` | pi-hub（the hub project，独立项目）的薄配套：一个 `/hub` 命令摊开本机 hub 状态——地址解析与 hub 的 `src/listen.mjs` 同优先级（`PI_HUB_HOST`/`PI_HUB_PORT` … |
 | `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管）… |
 | `pi-peer-agent` | `pi-peer-agent` | 把「在一个项目里拉起一个完全对等的平级 pi 会话（另一个 pi 进程，不是 subagent… |
-| `pi-orchestrator` | `pi-orchestrator` | 薄编排插件：主会话只下发 goal 包保留指针；编排 peer 用 orch_plan 落任务 DAG（brief 落盘）、orch_tick 按预算批量派发（同仓 subagent tasks[]… |
+| `pi-orchestrator` | `pi-orchestrator-plugin` | 薄编排插件：主会话只下发 goal 包保留指针；编排 peer 用 orch_plan 落任务 DAG（brief 落盘）、orch_tick 按预算批量派发（同仓 subagent tasks[]… |
 | `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
 | `pi-wechat-gateway` | `pi-wechat-gateway` | 独立 npm CLI + 服务，不是 pi 插件：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用）… |
 | `context-meter` | `pi-context-readout` | 纯测量、不催办：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。 |
