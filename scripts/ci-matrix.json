@@ -13,5 +13,6 @@
   { "pkg": "pi-peer-agent", "cmd": "validate", "apt": "" },
   { "pkg": "pi-plugin-kit", "cmd": "validate", "apt": "" },
   { "pkg": "mcp-stdio-server", "cmd": "validate", "apt": "" },
-  { "pkg": "pi-plugins-ecosystem", "cmd": "validate", "apt": "" }
+  { "pkg": "pi-plugins-ecosystem", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-orchestrator", "cmd": "validate", "apt": "" }
 ]

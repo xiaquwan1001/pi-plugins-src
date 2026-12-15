@@ -22,7 +22,8 @@
     "pi-hub-status",
     "pi-peer-agent",
     "mcp-stdio-server",
-    "pi-plugins-ecosystem"
+    "pi-plugins-ecosystem",
+    "pi-orchestrator"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
