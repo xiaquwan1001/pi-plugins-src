@@ -1,7 +1,8 @@
 # Issue question draft — pi-subagents: ambient extensions for in-process foreground children
 
-Target: `nicobailon/pi-subagents`. Intent: **question/issue only, no PR** (upstream has no context
-for our local plugins, so ask whether they want to adapt this at all).
+Target: `nicobailon/pi-subagents`. Intent: **question/issue only, no PR**.
+
+**已发布（2026-12-15）：https://github.com/nicobailon/pi-subagents/issues/3512**
 
 ## Title
 

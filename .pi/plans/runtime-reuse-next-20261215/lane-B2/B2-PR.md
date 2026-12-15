@@ -1,7 +1,7 @@
 # PR draft — pi-subagents: load heavy startup modules on demand
 
-Repo: `/home/xuqianhui/work/pi-subagents` (commits `03c47295` + `3eb83035`, based on `06c5c6c6`;
-not pushed).
+**已发布（2026-12-15）：https://github.com/nicobailon/pi-subagents/pull/3513**
+分支 `perf/lazy-load-startup-modules`（fork `xiaquwan1001/pi-subagents`，cherry-pick 自本地 `03c47295` + `3eb83035` 到上游 `28279088` 之上）。
 
 ## Title
 
