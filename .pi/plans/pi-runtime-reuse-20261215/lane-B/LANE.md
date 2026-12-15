@@ -72,3 +72,22 @@ for p in .pi/agent/npm/node_modules/@pi-archimedes/sudo/src/index.ts .pi/agent/g
 - B1 的开关实现与测试：**未做**（worker 因网关超时失败）；`work/pi-subagents` 工作区仍干净。
 - 5 s 的构成：只知在 `bindExtensions` 的 `session_start` 阶段（5042 ms），**未**按扩展拆解。
 - `on` 模式下扩展副作用（mailbox 名册/pi-auto 标记）是否会与父会话抢资源：**未验证**。
+
+---
+
+## B1 已落地（父会话接手完成，2026-12-14）：本地 commit `06c5c6c6`
+
+Worker 因网关超时失败，父会话按 §3 的诉求把**最小 opt-in 开关**做了（仍**不 push**）：
+
+| 文件 | 改动 |
+|---|---|
+| `src/runs/shared/child-launch.ts` | `ambientExtensions = (input.host === "runner" \|\| foregroundAmbientOptIn) && !toolPlan.disableAmbientExtensions`；`foregroundAmbientOptIn` 读 `PI_SUBAGENTS_FOREGROUND_AMBIENT_EXTENSIONS`（`1`/`true`/`on`，逐次 launch 现读） |
+| `test/unit/child-tool-plan.test.ts` | 新增 describe「foreground ambient extensions opt-in」：默认 off、`1`/`true` 开、`0` 关、runner 不变、显式 `extensions` 与 `denyExtensions` 仍然赢 |
+| `docs/configuration.md` | 新增该环境变量条目（含实测代价：同工作区 ≤1 MB / 20–70 ms；未缓存工作区首个 ≈+10 MB / ≈5 s） |
+
+门：`lane-B/gate-b.sh` → **SUMMARY pass=9 fail=0**（rc=0）；阴性对照：旧代码（`28279088`）上 1 个用例红。
+整仓 `npm run test:unit`：**4586 tests / 4566 pass / 4 fail**，这 4 个在**未改的 base** 上也同样失败
+（两例是 git 输出被中文本地化、两例是 package-agent 夹具）⇒ 本改动引入 0 个新失败。`tsc --noEmit` 绿。
+
+仍未做（留给下一批）：B2 的 `pi-subagents` 懒加载**实现**（本 lane 只给了 21.5 MB 的剔除实验读数与目标判据）；
+`on` 模式下 12 个扩展的 `session_start` 副作用（mailbox 名册/pi-auto 标记）与父会话并发时的行为**未验证**。
