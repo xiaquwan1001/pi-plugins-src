@@ -84,13 +84,27 @@ export function readClaim(file, opts = {}) {
   return newest?.claim ?? null;
 }
 
-/** 只删「token 对得上」的那份登记；别人的 claim 一律不动。 */
+/**
+ * 只删「token 对得上」的那份登记；别人的 claim 一律不动。
+ *
+ * 0.8.1：无 token 且未给实例时，若本 pid 下有多于一份 claim 候选（同 pid 多实例）⇒ 返回 false
+ * （不删、不猜：老的「删本 pid 心跳最新那份」可能删到别的实例）。单候选保持旧行为。
+ */
 export function clearClaim(file, opts = {}) {
   const sessionFile = canonicalSessionPath(file);
   const selfPid = opts.pid ?? process.pid;
+  const hasInstance = Boolean(claimInstance(opts));
   const candidates = [claimPath(sessionFile, opts)];
-  if (!claimInstance(opts)) candidates.push(...selfClaimFiles(sessionFile, opts).map((row) => row.file));
-  for (const target of candidates) {
+  if (!hasInstance) candidates.push(...selfClaimFiles(sessionFile, opts).map((row) => row.file));
+  const targets = [...new Set(candidates)];
+  if (!opts.token && !hasInstance) {
+    const mine = targets.filter((target) => {
+      const claim = readJson(target);
+      return claim && claim.pid === selfPid;
+    });
+    if (mine.length > 1) return false;
+  }
+  for (const target of targets) {
     const claim = readJson(target);
     if (!claim) continue;
     if (opts.token ? claim.token !== opts.token : claim.pid !== selfPid) continue;

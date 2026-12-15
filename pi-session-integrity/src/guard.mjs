@@ -38,6 +38,22 @@ function statSize(file) {
   }
 }
 
+/** 实例值规范化折叠的一次性告警（与 `src/paths.mjs:warnInstanceFold` 同一口径；只提示，不改判定）。 */
+let guardInstanceFoldWarned = false;
+function normalizeGuardInstance(raw) {
+  const text = String(raw ?? "");
+  if (text === "") return "";
+  const normalized = text.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 32);
+  if (normalized !== text && !guardInstanceFoldWarned) {
+    guardInstanceFoldWarned = true;
+    console.warn(
+      `🛟 实例值 ${JSON.stringify(text)} 被规范化折叠成 ${JSON.stringify(normalized)}（只留 [A-Za-z0-9_.-]、最长 32 字符）；` +
+        "不同原始值可能落到同一身份，宿主要给每个会话唯一且合规的实例值。",
+    );
+  }
+  return normalized;
+}
+
 /**
  * 装配一份守卫：注册 6 个钩子，返回命令面需要的三个接缝。
  *
@@ -53,13 +69,8 @@ export function createGuard(pi, { core }) {
    * 同一守卫整个生命周期不变（心跳/重建/收工都用它）。
    */
   const INSTANCE =
-    core
-      .envValue("INSTANCE", "")
-      .replace(/[^A-Za-z0-9_.-]/g, "")
-      .slice(0, 32) ||
-    String(process.env.PI_SESSION_INSTANCE ?? "")
-      .replace(/[^A-Za-z0-9_.-]/g, "")
-      .slice(0, 32) ||
+    normalizeGuardInstance(core.envValue("INSTANCE", "")) ||
+    normalizeGuardInstance(process.env.PI_SESSION_INSTANCE ?? "") ||
     `p${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   const BEAT_MS = Number(core.envValue("BEAT_MS", 15_000));
   const SCAN_MS = Number(core.envValue("SCAN_MS", 60_000));
