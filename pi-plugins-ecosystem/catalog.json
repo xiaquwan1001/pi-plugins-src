@@ -35,7 +35,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "4.1.3",
+      "version": "4.1.4",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
