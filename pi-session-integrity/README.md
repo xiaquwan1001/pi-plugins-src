@@ -332,3 +332,12 @@ npm run validate  # test + import check + typecheck
 
 **兼容窗**：调用方不给实例（CLI/状态命令）或记录里没有 `instance`（0.7.x 写的）⇒ 退回只看 pid 的旧语义。
 `CORE_API_VERSION` **保持 3**：增量字段，旧读者不受影响。
+
+**兼容窗的降级（诚实说明）**：
+- `readClaim(file)` 不给实例时，先读旧名 `…-<pid>.json`，读不到再取「本 pid 下心跳最新的那份」——
+  同 pid 多会话时这是**启发式**（可能读到另一个会话的 claim），只影响展示，不影响判据面。
+- `clearClaim(file, { token })` 带 token 时只删 token 对得上的那份；**不带 token** 时按 pid 选候选（先旧名，
+  再同 pid 心跳最新那份）⇒ 同 pid 多实例下会删到「最新那份」而不一定是调用者以为的那份（公开 API 层的行为，
+  仓内调用方 `guard.mjs` 总是带 token + instance）。不要用无 token 的 `clearClaim` 做多实例清理。
+- 实例值的规范化是 strip 到 `[A-Za-z0-9_.-]` + 最长 32 字符：`rev1` 与 `rev1!`、或前 32 位相同的两个长值会
+  得到同一身份且**无告警**（空值/全非法字符会落到下一来源或随机值）。宿主给定值时要自己保证唯一且合规。
