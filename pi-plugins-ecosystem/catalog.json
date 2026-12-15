@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.4 - 2026-12-15
+
+- `catalog.json` refreshed: pi-session-integrity 0.8.1 (and current workspace versions). Data-plane only.
 ## 0.2.2 - 2026-12-14
 
 - `catalog.json` versions refreshed for pi-auto-unattended 4.0.1. Data-plane only.
