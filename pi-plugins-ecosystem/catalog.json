@@ -35,7 +35,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "4.0.1",
+      "version": "4.1.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -65,7 +65,7 @@
     {
       "dir": "context-meter",
       "npm": "pi-context-readout",
-      "version": "0.1.8",
+      "version": "0.6.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -93,7 +93,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -154,7 +154,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.3.0",
+      "version": "0.4.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
