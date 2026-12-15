@@ -97,16 +97,30 @@ export function claimPath(file, opts = {}) {
   return path.join(claimsDir(opts), `${sessionKey(file)}-${pid}${instance ? `-${instance}` : ""}.json`);
 }
 
+/** 一次性告警：实例值被规范化折叠时只提示一次（不改变判定结果，避免心跳每拍刷屏）。 */
+let instanceFoldWarned = false;
+
+export function warnInstanceFold(raw, normalized) {
+  if (instanceFoldWarned) return;
+  instanceFoldWarned = true;
+  console.warn(
+    `🛟 实例值 ${JSON.stringify(String(raw))} 被规范化折叠成 ${JSON.stringify(String(normalized))}（只留 [A-Za-z0-9_.-]、最长 32 字符）；` +
+      "不同原始值可能落到同一身份，宿主要给每个会话唯一且合规的实例值。",
+  );
+}
+
 /**
  * 实例标识的规范化：只留 `[A-Za-z0-9_.-]`（它会进文件名）、最长 32 字符；空串 = 老口径（只有 pid）。
  * `opts.instance` 优先，其次 `opts.selfInstance`（同一批 API 里两个名字混用时的兜底）。
+ * 规范化折叠（原始值 ≠ 规范化结果）时走 `warnInstanceFold()` 一次性告警，判定口径不变。
  */
 export function claimInstance(opts = {}) {
   const raw = opts.instance ?? opts.selfInstance;
   if (raw === undefined || raw === null) return "";
-  return String(raw)
-    .replace(/[^A-Za-z0-9_.-]/g, "")
-    .slice(0, 32);
+  const text = String(raw);
+  const normalized = text.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 32);
+  if (text !== "" && text !== normalized) warnInstanceFold(text, normalized);
+  return normalized;
 }
 
 /**

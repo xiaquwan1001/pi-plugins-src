@@ -267,7 +267,7 @@ pi-session-integrity repair <session>
 | 导出 | 契约 |
 |---|---|
 | `CORE_API_VERSION` | 当前 **3**；删/改名/改语义必须 +1（2 → 3：`detectConflicts` 只把写者算硬信号，新增 owner/followers） |
-| `writeClaim/readClaim/clearClaim/listClaims/claimAlive/pruneStaleClaims` | claim 心跳（一进程一文件，token 只删自己） |
+| `writeClaim/readClaim/clearClaim/listClaims/claimAlive/pruneStaleClaims` | claim 心跳（一进程一文件，token 只删自己；0.8.1 起无 token 且同 pid 多候选时 `clearClaim` 返回 `false` 不删） |
 | `tryClaimOwner/readOwner/refreshOwner/releaseOwner/ownerAlive/ownerPath/electOwner/claimIsWriter` | **主人指针**（0.5.0）：`owners/<key>.owner.json` 用 `O_EXCL` 建；follower 只登记、不算写者。0.6.0 只增：同 token ⇒ viewer 升 owner；活 viewer 可被首写接管（返回 `tookOverViewer:true`）；活 owner 不可抢 |
 | `ensureViewerPointer/readOwnerMode` | **0.6.0 新增**（只增不改）：`ensureViewerPointer` 是 `session_start` 以 `mode:"viewer"` 建/刷指针（不抢 owner；指针是本进程自己的则 `mode`/`token` 照旧，已升 owner 的不会被再打开降回 viewer）；`readOwnerMode` 返回 `"owner"`\|`"viewer"`\|`null`；`readOwner` 返回带 `mode` 的对象（老指针无 `mode` 按 `owner` 读）。指针 TTL/心跳/字段口径不变 |
 | `openWriters(file, opts)` | `/proc` 里以写方式打开该文件的活进程（不含自己；只读者不算） |
@@ -285,7 +285,7 @@ pi-session-integrity repair <session>
 ## 测试
 
 ```bash
-npm test          # node --test：56 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
+npm test          # node --test：72 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
                   #  修尾只落证不留副本 / 旧影子库清理 / 旧版进程活动判定 / 打开=viewer（指针 mode 两态、首写才升 owner） /
                   #  活 viewer 首写接管（Q2 发送即接管）+ 活 owner 阴性 / 指针被删或被接管后心跳重建、失败降 follower 只提示一次 /
                   #  reload 穿透 core 缓存（含 jiti 缓存实测）+ 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）
@@ -336,8 +336,10 @@ npm run validate  # test + import check + typecheck
 **兼容窗的降级（诚实说明）**：
 - `readClaim(file)` 不给实例时，先读旧名 `…-<pid>.json`，读不到再取「本 pid 下心跳最新的那份」——
   同 pid 多会话时这是**启发式**（可能读到另一个会话的 claim），只影响展示，不影响判据面。
-- `clearClaim(file, { token })` 带 token 时只删 token 对得上的那份；**不带 token** 时按 pid 选候选（先旧名，
-  再同 pid 心跳最新那份）⇒ 同 pid 多实例下会删到「最新那份」而不一定是调用者以为的那份（公开 API 层的行为，
-  仓内调用方 `guard.mjs` 总是带 token + instance）。不要用无 token 的 `clearClaim` 做多实例清理。
+- `clearClaim(file, { token })` 带 token 时只删 token 对得上的那份；**不带 token 且未给实例**时：本 pid 只有
+  单候选按旧行为删，**同 pid 有多于一条候选（多实例）⇒ 返回 `false`，不删、不猜**（0.8.1 起；之前会删
+  「本 pid 心跳最新那份」而不一定是调用者以为的那份）。多实例清理请带 token 或 instance；仓内调用方
+  `guard.mjs` 总是带 token + instance。
 - 实例值的规范化是 strip 到 `[A-Za-z0-9_.-]` + 最长 32 字符：`rev1` 与 `rev1!`、或前 32 位相同的两个长值会
-  得到同一身份且**无告警**（空值/全非法字符会落到下一来源或随机值）。宿主给定值时要自己保证唯一且合规。
+  得到同一身份（空值/全非法字符会落到下一来源或随机值）。**0.8.1 起折叠时给一次性 `console.warn` 告警**
+  （每进程只弹一次，判定结果与身份口径不变）；宿主给定值时要自己保证唯一且合规。

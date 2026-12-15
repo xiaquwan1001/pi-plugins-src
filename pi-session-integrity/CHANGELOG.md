@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 0.8.1 — 2026-12-15
+
+**复核遗留两项：`clearClaim` 多候选歧义 + 实例值折叠告警（`CORE_API_VERSION` 保持 3）**
+
+- `clearClaim(file, {})`（无 token）在同 pid 下有多于一条 claim 候选（同 pid 多实例）时返回 `false`：
+  **不删、不猜**。之前会删「本 pid 心跳最新那份」，可能删到别的实例；单候选保持旧行为。
+  仓内 `guard.mjs` 总是带 token + instance，不受影响；多实例清理请带 token 或 instance。
+- 实例值规范化折叠（原始值 ≠ `[A-Za-z0-9_.-]` strip + 最长 32 字符的结果，如 `rev1!`→`rev1`、前 32 位相同的长值）
+  时给一次性 `console.warn` 告警（每进程只弹一次，`src/paths.mjs` 与 `src/guard.mjs` 同口径）；
+  **不改变身份/判定结果**。
+- `CORE_API_VERSION` 保持 3（视为 0.8.x 补丁：只收紧无 token 歧义分支与加告警，不改协议字段/判定口径）。
+- 用例 70 → 72（`test/instance.test.mjs` +2：无 token 多候选返回 `false`/单候选旧行为；折叠告警一次且不改判定）。
+  `CORE_API_VERSION` 仍为 3，导出面不变。
+
 ## 0.8.0 — 2026-12-14
 
 **写者身份从 `pid` 升到 `(pid, 实例令牌)`：同进程多会话不再是盲区**

@@ -93,7 +93,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [

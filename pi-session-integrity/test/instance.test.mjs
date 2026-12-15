@@ -152,3 +152,49 @@ test("带实例的 claim 能被不带实例的读路径看见（状态面板/CLI
   assert.equal(clearClaim(file, { token: "ta", agentDir }), true, "clearClaim 也要能删掉带实例后缀的那份");
   assert.equal(readClaim(file, { agentDir }), null);
 });
+
+test("clearClaim 无 token 且同 pid 多候选 ⇒ false（不删不猜）；单候选保持旧行为", () => {
+  const { file, agentDir } = makeSession();
+  const a = writeClaim(file, { token: "ta", instance: A, mode: "session", agentDir });
+  const b = writeClaim(file, { token: "tb", instance: B, mode: "session", agentDir });
+  assert.notEqual(a.file, b.file);
+
+  assert.equal(clearClaim(file, { agentDir }), false, "同 pid 两条候选且无 token ⇒ 不删、不猜");
+  assert.equal(fs.existsSync(a.file), true, "A 的 claim 仍在");
+  assert.equal(fs.existsSync(b.file), true, "B 的 claim 仍在");
+
+  // 带 token 仍能精确删自己那一份
+  assert.equal(clearClaim(file, { token: "tb", agentDir }), true);
+  // 只剩单候选 ⇒ 无 token 也能删（旧行为）
+  assert.equal(clearClaim(file, { agentDir }), true, "单候选按旧行为删掉");
+  assert.equal(fs.existsSync(a.file), false);
+});
+
+test("实例值规范化折叠：一次性告警，但不改变身份/判定结果", () => {
+  const { file, agentDir } = makeSession();
+  const warnings = [];
+  const orig = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    // 合规值不告警
+    writeClaim(file, { token: "plain", instance: "rev-plain", agentDir });
+    assert.equal(warnings.length, 0);
+
+    // rev1! 与 rev1 折叠成同一身份（判定口径不变）
+    assert.equal(
+      claimPath(file, { instance: "rev1!", agentDir }),
+      claimPath(file, { instance: "rev1", agentDir }),
+      "规范化折叠后落到同一个 claim 文件",
+    );
+    writeClaim(file, { token: "t-fold", instance: "rev1!", agentDir });
+    assert.equal(warnings.length, 1, "折叠时告警一次");
+
+    // 再折叠（前 32 位相同的长值）不再重复告警
+    const long = `${"x".repeat(32)}-tail`;
+    writeClaim(file, { token: "t-long", instance: long, agentDir });
+    assert.equal(warnings.length, 1, "一次性：不重复刷屏");
+    assert.equal(readClaim(file, { instance: long, agentDir })?.instance, "x".repeat(32));
+  } finally {
+    console.warn = orig;
+  }
+});
