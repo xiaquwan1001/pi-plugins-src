@@ -124,3 +124,41 @@ The addendum commit also narrows `DefaultResourceLoader.reload()` (`src/core/res
 workspace's compiled extension modules. Post the problem statement as an issue (cross-workspace
 cache thrash: 4 cwds = 219 MB, reload cycles 147→235 MB + listener warning), attach the patch as a
 proposed fix, and only open a PR once a maintainer says go.
+
+## Addendum: 4-cwd PSS with the real 12-extension set (2026-12-15)
+
+Re-measured both trees with the real workspace extension set (12 extensions loaded from
+`~/.pi/agent/settings.json`, `agentDir=~/.pi/agent`) and 4 distinct cwds
+(`pi-plugins`, `pi-hub-suite`, `host-budget`, `Median`), one `DefaultResourceLoader` + one
+in-memory `AgentSession` per cwd, in a single node process. Probe:
+`/home/xuqianhui/pi-plugins/.pi/plans/runtime-reuse-next-20261215/lane-A2/probe-4cwd.mjs <package-root>`
+(prints per-step PSS and a final summary JSON; `err` is the sum of extension loader errors;
+`finalPss` is the minimum of 5 samples after forced GC).
+
+Note: the probe scrubs subagent-child env markers (`PI_SUBAGENT_CHILD` etc.) before loading;
+inside a subagent process those markers make extensions drop their tool surface and measure a
+spurious ~137 MB instead of the real ~219 MB.
+
+```
+# control: installed 1.10.0
+node probe-4cwd.mjs /home/xuqianhui/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent
+... "extensionsTotal":48,"err":0,"finalPss":219.1 ...
+
+# patched: work/pi-upstream (commit 3c8a2cc, dist rebuilt with npm run build:unbundled)
+node probe-4cwd.mjs /home/xuqianhui/work/pi-upstream/packages/coding-agent
+... "extensionsTotal":48,"err":0,"finalPss":221.5 ...
+```
+
+| reading | control (installed 1.10.0) | patched (3c8a2cc) |
+|---|---|---|
+| extensions loaded per cwd | 12, err=0 | 12, err=0 |
+| extensionsTotal (4 cwds) | 48 | 48 |
+| finalPss | **219.1 MB** | **221.5 MB** |
+
+Both groups load all 12 extensions with `err=0`; the earlier 219 MB figure **is reproduced**.
+The patch does not lower first-visit PSS for 4 distinct cwds: the cache is keyed by
+`(cwd, resolvedPath)`, so both trees compile 48 extension modules (12 per cwd), and the patched
+loader additionally retains 4 factory buckets (~+2 MB). The benefit is on cross-cwd revisit /
+reload (modules are not recompiled), which is what the `moduleLoads` unit test and `gate-a.sh`
+assert. The original 4-cwd `≤150 MB` target is therefore not met on first visit; acceptance falls
+back to the `moduleLoads` leg.
