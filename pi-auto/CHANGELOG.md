@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 4.1.4 — 2026-12-15（等待件心跳：hub 会话续 lease + 间隔下限 1s）
+
+**hub 代管会话里有活跃等待件时周期 `POST /v1/sessions/:id/lease`，免被 hub 空闲回收停掉（唤醒依附本进程）**
+
+- 新增 `src/units/lease/index.ts`（`createLeaseUnit` / `resolveLeaseEndpoint` / `leaseIntervalMs` / `leaseUrl`）：
+  - 触发口径：本会话 `keepAlive` 且 `timer.count() + bg.count() > 0`，且 `PI_HUB=1`、`PI_HUB_URL`、`PI_HUB_TOKEN` 三者齐全；
+    Authorization 按 hub 约定 `Bearer <PI_HUB_TOKEN>`。
+  - 间隔默认 `10_000 ms`（`PI_AUTO_LEASE_MS` 覆盖，坏值回落默认），句柄 `unref()`；请求超时 3 s；
+    失败/超时/拒连**静默**（不抛、不落审计、不影响唤醒）；只发 http(s)。
+  - 停止：无等待件 / `auto_switch off` / `session_shutdown`（dispose）；非 hub 会话不建句柄、不发请求（行为零变化）。
+- 装配在 `extensions/pi-auto.ts`（唯一装配点）：等待件变化（`bump` / `dropWaiting` / `reconcileWaiting` / `session_start`）调 `lease.refresh()`。
+- 不改 `auto_bg` / `auto_timer` / `auto_switch` 既有状态机与审计字段；不加依赖（用内置 `fetch`）；不 bump 版本。
+- 用例：`test/lease-heartbeat.test.mjs`（本地 fake HTTP server，不打网络；含阴性控制：等待件结束 / off 后不再发、
+  缺 `PI_HUB_TOKEN` / 缺 `PI_HUB` / 无等待件 ⇒ 0 请求、hub 500 / 拒连不抛不阻断唤醒）。
+
 ## 4.1.3 — 2026-12-14
 
 **注入文案去训话：只留正向事实 + 一个下一步（无行为变化）**

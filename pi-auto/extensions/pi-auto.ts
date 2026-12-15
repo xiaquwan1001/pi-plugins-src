@@ -15,6 +15,7 @@
  *   units/bg       auto_bg（bg/<pid>.json + rc 轮询）
  *   units/night    夜间提醒（读状态文件判开关）
  *   units/boot     开机简报（hub 开机会话的首轮消息；rename 认领，只投一次）
+ *   units/lease    等待件心跳（hub 会话里周期 `POST /v1/sessions/:id/lease`，免被空闲回收停掉）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -27,6 +28,8 @@ import { sleepProbeMode, sleepVerdict } from "../src/policy/wait-discipline.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
 import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createBootBriefUnit } from "../src/units/boot/index.ts";
+import { createLeaseUnit } from "../src/units/lease/index.ts";
+import type { LeaseUnit } from "../src/units/lease/index.ts";
 import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
 import type { SessionRuntime } from "../src/units/session/runtime.ts";
@@ -45,7 +48,13 @@ export default function (pi: ExtensionAPI) {
 	const waker = createWaker((text, options) => pi.sendUserMessage(text, { deliverAs: options.deliverAs }));
 	// 等待件变化时刷底栏（rt 在本段之后才建好，先留一个引用）
 	let rtRef: SessionRuntime | undefined;
-	const bump = () => rtRef?.paintStatus();
+	// hub 等待件心跳（suite-triage-r1 D lane）：有等待件时续 hub lease，免得空闲回收把会话停掉（唤醒依附进程）。
+	// 非 hub 会话（无 PI_HUB 或环境不全）不建句柄、不发请求 ⇒ 行为零变化。
+	let lease: LeaseUnit | undefined;
+	const bump = () => {
+		rtRef?.paintStatus();
+		lease?.refresh();
+	};
 	// 等待件的归属判据：一律按**运行时状态里的 sessionId** 取（`/new`、`/fork` 换实例后 rt 会重写它），
 	// 所以这两个单元不需要自己认识 ctx，也就不会踩到「旧 ctx 一碰就抛」。
 	const waitScope = () => ({ sessionId: rtRef?.state?.sessionId ?? "unknown", startedAt: rtRef?.state?.startedAt ?? "" });
@@ -53,6 +62,11 @@ export default function (pi: ExtensionAPI) {
 	const receiving = () => rtRef?.state?.keepAlive === true;
 	const timer = createTimerUnit(pi, waker.wake, bump, waitScope, receiving);
 	const bg = createBgUnit(pi, waker.wake, bump, waitScope, receiving);
+	// 心跳只看「本会话会不会被等待件叫醒」：off 之后 timer 条目 / bg 索引还留在盘上，但不再叫醒 ⇒ 不续。
+	lease = createLeaseUnit({
+		sessionId: () => rtRef?.state?.sessionId ?? "unknown",
+		hasWaiting: () => rtRef?.state?.keepAlive === true && timer.count() + bg.count() > 0,
+	});
 	const night = createNightUnit(waker.wake);
 	// 开机简报：只在启动方开机拉起（PI_HUB_BOOT=1）且本进程第一次 session_start 时投一条。
 	// 注入复用同一个 waker（不另写投递路径）；消费（认领 rename）在单元内，失败只审计不影响会话。
@@ -63,12 +77,21 @@ export default function (pi: ExtensionAPI) {
 	const rt: SessionRuntime = createSessionRuntime(pi, {
 		wake: waker,
 		pending: () => ({ timers: timer.count(), jobs: bg.count(), nextDue: timer.nextDue() }),
-		dropWaiting: (scope) => timer.dropWaiting(scope),
-		dropWaitingJobs: () => bg.dropWaiting(),
+		dropWaiting: (scope) => {
+			const dropped = timer.dropWaiting(scope);
+			lease?.refresh();
+			return dropped;
+		},
+		dropWaitingJobs: () => {
+			const stopped = bg.dropWaiting();
+			lease?.refresh();
+			return stopped;
+		},
 		// 重新 on = 重新授权：计时器重新武装 + 后台命令重新装载（off 期间结束的下一跳就会补发完成通知）。
 		reconcileWaiting: () => {
 			timer.reconcile();
 			bg.refresh();
+			lease?.refresh();
 		},
 		// 交接能力不再由本包探测：`units/session/handoff-bridge.ts` 调交接实现注册的 provider
 		// （`globalThis[Symbol.for("pi.handoff.provider")]`），没装就是没能力。
@@ -190,6 +213,8 @@ export default function (pi: ExtensionAPI) {
 		const statePruned = pruneDeadSessionStates();
 		if (statePruned.removed) audit({ kind: "state-prune", removed: statePruned.removed, cwd: ctx.cwd });
 		bg.refresh();
+		// 等待件与开关已对齐：是 hub 会话且还有等待件就把心跳挂上（否则不建句柄）。
+		lease?.refresh();
 		// 到这里等待件与句柄都和磁盘对齐了（reload_runtime 是 terminate:true ⇒ 这一轮不会有 settle），
 		// 由 rearmAfterStart 补一次「开关还开着就重新排程」，否则 on + /reload 之后会话再也不会被叫醒。
 		rearmAfterStart(rt, event, ctx);
@@ -209,6 +234,8 @@ export default function (pi: ExtensionAPI) {
 		// 交接状态机（pending/换手确认）已移出，本包只剩 settle 兜底句柄要撤。
 		cancel(rt.settleTimer);
 		rt.settleTimer = undefined;
+		lease?.dispose();
+		lease = undefined;
 		night.dispose();
 		bg.dispose();
 		timer.dispose(event);

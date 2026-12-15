@@ -204,6 +204,19 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `off` 清场 | 删收件箱里 pi-auto 件 | 撤本会话的待响计时器 + 清空 waker 队列（同 cwd）；`origin:"shared"` 保留 |
 | 缺 pi-mailbox | 所有唤醒静默丢失 | 无影响 |
 
+## 等待件心跳（hub 会话续 lease）的边界
+
+- **只给 hub 代管会话**：`PI_HUB=1`、`PI_HUB_URL`、`PI_HUB_TOKEN` 三者齐全才建句柄（hub spawn 时注入，见 hub 的
+  `liveSessionEnv`）；其余会话（终端 / 非 hub 启动器）**行为零变化**（不建定时器、不发请求）。
+- **什么时候续**：本会话开关开着（`keepAlive`）且**有会叫醒本会话的等待件**（own `auto_bg` 命令未结单 / 本会话待响 `auto_timer`）。
+  `POST ${PI_HUB_URL}/v1/sessions/${sessionId}/lease`（`Authorization: Bearer <PI_HUB_TOKEN>`）：该端点只刷新 hub 的
+  `lastActivity`，不 spawn、不产生消息；作用是让 hub 的空闲回收（缺省 10 min / 驱逐 30 s）不把这条会话停掉——
+  `auto_bg` 的唤醒是**进程内**轮询，会话被停唤醒就丢了。
+- **什么时候停**：等待件结单 / `auto_switch off` / 扩展卸载（`session_shutdown`）。
+- **安静**：间隔缺省 `10 s`（`PI_AUTO_LEASE_MS` 改，下限 `1 s`、过小值按下限算，必须远小于 hub 的回收阈值），句柄 `unref()`；单次超时 3 s；
+  hub 不在 / 401 / 500 / 拒连一律**静默**（不抛、不落审计、不阻断唤醒）。只认 `http(s)` 的 `PI_HUB_URL`。
+- **不替代**：会话被 kill / 进程退出时等待件照样丢（心跳拦不住 kill）；那种场景仍用 `auto_bg list` 收货。
+
 ## 常用环境变量
 
 | 变量 | 默认 | 含义 |
@@ -223,6 +236,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `PI_AUTO_NIGHT_REMIND` | `23:30` | 夜间提醒时刻；`off` 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
 | `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
+| `PI_AUTO_LEASE_MS` | `10000` | hub 会话等待件心跳（`POST /v1/sessions/:id/lease`）的间隔；只在 `PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 齐全且有等待件时生效；空/非法/≤0 回落默认，过小值（<1000ms）按安全下限 1000ms 算 |
 | `PI_AUTO_BG_TIMEOUT_MS` | `21600000`（6 h） | 后台命令的超时保底；单条可用 `auto_bg({…, timeout:"2h"})` 覆盖。空/非法/≤0 回落默认（保底不能被关掉） |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`audit.log`）。`audit.log` 超过 2 MiB 轮转成 `audit.log.1` |
 
