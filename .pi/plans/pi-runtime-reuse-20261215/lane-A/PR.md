@@ -3,6 +3,10 @@
 Status: draft, local commit only. `CONTRIBUTING.md` requires a maintainer `lgtm` before a PR
 may be opened, so this file is the text to post once that happens.
 
+2026-12-15 correction: the direct PR #13177 was auto-closed (unapproved contributor) and the
+fork branch was deleted. The proper first step is now open as contribution proposal issue
+#13179 (auto-closed pending maintainer triage); wait for reopen/`lgtm` before using this file.
+
 ## Title
 
 ```

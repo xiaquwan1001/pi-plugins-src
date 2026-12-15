@@ -1,12 +1,12 @@
 # Issue draft — earendil-works/pi: cross-workspace extension cache thrash
 
-**状态（2026-12-15 更新）：按所有者决定直接发 PR（不是 issue）→ https://github.com/earendil-works/pi/pull/13177**
-（fork `xiaquwan1001/pi`，分支 `fix/extension-cache-per-cwd`；本文件保留为问题陈述/issue 备用稿。）
+**状态（2026-12-15 更正流程）：已按 `CONTRIBUTING.md` 重新上报为 Contribution Proposal issue →
+https://github.com/earendil-works/pi/issues/13179**（自动关闭待维护者 triage；等 `lgtm`/重开后才能开 PR）。
 
-Per `CONTRIBUTING.md` (`lgtm` gate; PRs from unapproved contributors are auto-closed) this should
-be posted as an **issue** first, with the patch attached/proposed. Only open a PR after a
-maintainer gives `lgtm`. Local patch: `0001-fix-coding-agent-cache-extension-factories-per-cwd-w.patch`
-(in this directory), commit `3c8a2cc` in `work/pi-upstream` (not pushed, no fork yet).
+此前误按所有者指令直接开的 PR https://github.com/earendil-works/pi/pull/13177 已被 bot 自动关闭
+（unapproved contributor），fork `xiaquwan1001/pi` 上的分支 `fix/extension-cache-per-cwd` 已删除；
+本地 commit `3c8a2cc` 与 patch 保留在 `work/pi-upstream` / 本目录。issue 正文已写入 #13179，
+下面保留原始长稿备查。
 
 ## Title
 

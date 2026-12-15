@@ -158,6 +158,8 @@ Readings after the addendum (`lane-A/gate-a.sh`, run by the parent):
 GATE A: PASS   (rc=0)
 ```
 
-Patch regenerated: `0001-*.patch` (3 files, +213/−28, commit `3c8a2cc`). Still **not pushed**;
-per `ACCESS.md`, upstream auto-closes PRs from unapproved contributors, so the first outbound step
-must be an issue (draft in `PR.md`, swap the PR framing for an issue) — parent decides.
+Patch regenerated: `0001-*.patch` (3 files, +213/−28, commit `3c8a2cc`). 2026-12-15: direct PR
+#13177 was auto-closed (unapproved contributor) and its fork branch deleted; the process-correct
+first step is now issue #13179 (contribution proposal, auto-closed pending maintainer triage).
+Next action: wait for maintainer reopen/`lgtm`, then re-push the branch and open the PR from
+`PR.md`.
