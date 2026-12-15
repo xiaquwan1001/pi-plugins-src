@@ -43,7 +43,11 @@ fi
 # 不能靠 `git stash`（本 lane 的改动已经提交，stash 会拿不到任何东西——第一版门就是这么假绿的）。
 # 做法：把**上一次提交**（还没这个改动的 0.7.x）用 `git archive` 抽到临时目录，
 # 链上真 node_modules（依赖 pi-plugin-kit），再把**新测试**放进去跑 ⇒ 必须红。
-base="$(git -C "$ROOT" rev-parse HEAD~1 2>/dev/null)"
+# 基线不能用 HEAD~1：文档/台账提交会在它上面，HEAD~1 会猜到已经改了代码的那个提交（reviewer 抳到的 P1 假绿）。
+# 钉法：最后一次改动 pi-session-integrity/src 的提交的**父提交**。
+code_commit="$(git -C "$ROOT" log -1 --format=%H -- pi-session-integrity/src 2>/dev/null)"
+base=""
+[ -n "$code_commit" ] && base="$(git -C "$ROOT" rev-parse "${code_commit}^" 2>/dev/null)"
 if [ -n "$base" ]; then
   ctlroot="$(mktemp -d)"
   if git -C "$ROOT" archive "$base" pi-session-integrity | tar -x -C "$ctlroot" 2>/dev/null && [ -d "$ctlroot/pi-session-integrity/src" ]; then
