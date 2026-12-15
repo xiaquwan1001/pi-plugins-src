@@ -63,7 +63,7 @@ fi
 changed_files="$(git -C "$PI_UPSTREAM" apply --numstat --reverse "$PATCH" 2>/dev/null | awk '{print $3}')"
 while IFS= read -r file; do
 	case "$file" in
-	packages/coding-agent/src/core/extensions/*|packages/coding-agent/test/*) ;;
+	packages/coding-agent/src/core/extensions/*|packages/coding-agent/src/core/resource-loader.ts|packages/coding-agent/test/*) ;;
 	*) red "patch touches a file outside the lane domain: $file" ;;
 	esac
 done <<<"$changed_files"
@@ -72,7 +72,12 @@ done <<<"$changed_files"
 echo "== A. patched tree: $PKG"
 run_test "$PKG" >/tmp/gate-a-new.summary || true
 cat /tmp/gate-a-new.summary
-grep -qE "^ *Tests +4 passed \(4\)" /tmp/gate-a-new.summary || red "expected 4 passing tests in the patched tree"
+grep -qE "^ *Tests +5 passed \(5\)" /tmp/gate-a-new.summary || red "expected 5 passing tests in the patched tree"
+# reload() must use the narrow per-cwd clear, not the global one.
+grep -q "clearExtensionCacheForCwd(this.cwd)" "$PKG/src/core/resource-loader.ts" || red "reload() does not call clearExtensionCacheForCwd(this.cwd)"
+grep -q "export function clearExtensionCacheForCwd" "$PKG/$SRC_REL" || red "loader.ts does not export clearExtensionCacheForCwd"
+# the global clear must still exist for explicit callers
+grep -q "export function clearExtensionCache()" "$PKG/$SRC_REL" || red "clearExtensionCache() was removed"
 echo "GREEN: patched tree passes"
 
 # ---- B. negative control ---------------------------------------------------
@@ -100,12 +105,16 @@ grep -q "extensionCacheCwd" "$WORKTREE/packages/coding-agent/$SRC_REL" || skip "
 
 echo "== B. negative control: $WORKTREE/packages/coding-agent (pre-patch source)"
 (cd "$WORKTREE/packages/coding-agent" && node "$VITEST_CLI" --run "$TEST_REL") >/tmp/gate-a-old.log 2>&1
+old_rc=$?
 old_summary="$(grep -E "^ *Tests +" /tmp/gate-a-old.log | tail -1)"
-echo "${old_summary:-no test summary}"
-if grep -qE "^ *Tests +4 passed \(4\)" <<<"$old_summary"; then
+echo "${old_summary:-no test summary} (rc=$old_rc)"
+if [ "$old_rc" -eq 0 ]; then
 	red "pre-patch source passes too: the test does not discriminate"
 fi
-grep -qE "^ *Tests +[1-4] failed" <<<"$old_summary" || skip "pre-patch run failed for another reason, see /tmp/gate-a-old.log"
+# 旧代码上红的方式可以是：断言失败，或新导出的 clearExtensionCacheForCwd 不存在导致用例文件装载失败。
+if ! grep -qE "^ *Tests +[1-5] failed" <<<"$old_summary"; then
+	grep -qE "clearExtensionCacheForCwd|Failed to load|is not a function" /tmp/gate-a-old.log || skip "pre-patch run failed for another reason, see /tmp/gate-a-old.log"
+fi
 echo "GREEN: pre-patch source is red"
 
 echo "GATE A: PASS"

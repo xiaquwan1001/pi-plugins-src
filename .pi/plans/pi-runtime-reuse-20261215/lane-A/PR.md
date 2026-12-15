@@ -114,3 +114,13 @@ Pre-patch source, same test: `Tests 2 failed | 2 passed (4)`.
   failing package tests, 98 `tsc` errors, all in tests that reference model ids missing from the
   hydrated model data). The failure sets are identical before and after; the patch adds no new
   error.
+
+
+## Addendum: this should open as an ISSUE first
+
+Per `ACCESS.md`, `earendil-works/pi` auto-closes PRs from contributors without a maintainer `lgtm`.
+The addendum commit also narrows `DefaultResourceLoader.reload()` (`src/core/resource-loader.ts:553`) to
+`clearExtensionCacheForCwd(this.cwd)`, so reloading in one workspace no longer drops another
+workspace's compiled extension modules. Post the problem statement as an issue (cross-workspace
+cache thrash: 4 cwds = 219 MB, reload cycles 147→235 MB + listener warning), attach the patch as a
+proposed fix, and only open a PR once a maintainer says go.

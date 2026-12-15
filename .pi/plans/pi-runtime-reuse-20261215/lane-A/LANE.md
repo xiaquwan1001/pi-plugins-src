@@ -126,3 +126,38 @@ Last gate run: exit 0, 4.3 s (`Tests 4 passed (4)` / `Tests 2 failed | 2 passed 
    pass before a PR; they cannot be satisfied here without fixing unrelated model-data drift.
 4. The hub-side effect (one host, several workspaces) is not verified end-to-end; only the loader
    behaviour is.
+
+---
+
+## Addendum (2026-12-14, parent): reload() now uses a per-cwd clear — the (b) leg is met in the corrected form
+
+A's first round stopped at the lane boundary and reported the reload leg as unmet
+(`DefaultResourceLoader.reload()` called the global `clearExtensionCache()` at
+`src/core/resource-loader.ts:553`). The parent lifted the file-domain restriction (the reload call
+site is the whole point of the leak) and implemented it in the same commit:
+
+- `packages/coding-agent/src/core/extensions/loader.ts`: new export
+  `clearExtensionCacheForCwd(cwd)` — deletes exactly one cwd bucket; full `clearExtensionCache()`
+  keeps clearing everything and bumping the generation.
+- `packages/coding-agent/src/core/resource-loader.ts:553`: `reload()` now calls
+  `clearExtensionCacheForCwd(this.cwd)` (2 lines changed, import updated).
+- `test/extensions-cache-cwd.test.ts`: 5th test — `clearExtensionCacheForCwd` drops one workspace,
+  **leaves the other cached**, and full clear still drops both. Suite now 5/5 (was 4/4).
+
+**Acceptance (b) restated**: the original wording "moduleLoads does not grow across reloads" was
+wrong for the reloading workspace itself — a reload *must* recompile its own cwd (that is how code
+changes are picked up). The property that matters is **cross-workspace**: `reload()` in workspace A
+must not invalidate workspace B's compiled modules. That is what the 5th test asserts, and it is
+red on the pre-patch tree (gate step B: 3 failed / 2 passed).
+
+Readings after the addendum (`lane-A/gate-a.sh`, run by the parent):
+
+```
+== A. patched tree           Tests  5 passed (5)
+== B. negative control       Tests  3 failed | 2 passed (5)   (pre-patch, HEAD~1 tree)
+GATE A: PASS   (rc=0)
+```
+
+Patch regenerated: `0001-*.patch` (3 files, +213/−28, commit `3c8a2cc`). Still **not pushed**;
+per `ACCESS.md`, upstream auto-closes PRs from unapproved contributors, so the first outbound step
+must be an issue (draft in `PR.md`, swap the PR framing for an issue) — parent decides.

@@ -29,14 +29,15 @@
   d) 阴性对照：在未打补丁的版本上同一测试必须红。
 - **不许**：改 `~/.pi/agent/install/**` 已安装产物；改 rpc/print 行为；把缓存改成无界。
 
-## lane B — 外部插件：子会话写保护缺口 + `sudo` 体积
+## lane B — 外部插件：子会话写保护缺口 + 扩展体积（剔除实验：真大头是 pi-subagents）
 
 - **B1（pi-subagents，fork 可推）**：进程内子会话默认 `noExtensions: !launch.ambientExtensions`
   （`src/runs/shared/child-session.ts:576`）⇒ `pi-session-integrity` 不装载 ⇒ 子会话 claim=0/owner=0（上一轮实测）。
   做：量化「开 ambient extensions」的代价（每 child 一个 loader 的边际内存、启动耗时），给一个**默认关、opt-in 开**的
   开关设计 + 实现 + 测试（不改变默认行为）。
-- **B2（`@pi-archimedes/sudo`，只读）**：17.4 MB/进程（占基线 12%），给出体积构成（依赖树/是否可在 `registerTool` 里
-  延迟 `import`）+ 上游 issue 草稿（或本地 wrapper 方案）。**不许**改 `~/.pi/agent/npm/**` 里的包。
+- **B2（只读量体，目标已订正）**：顺序累计口径已推翻（`probes/ablate.mjs` 剔除实验）——`sudo` 仅 ≈1.4 MB，
+  **`pi-subagents` ≈21.5 MB** 才是大头（占扩展总量 41%）。产出：懒加载可行性（哪几条 import 可后置）+ issue/PR 草稿。
+  **不许**改 `~/.pi/agent/npm/**` 里的包。
 - **交付物**：`LANE.md`（读数为准）+ 分支/commit（B1）+ `gate-b.sh` + issue 草稿（B2）。**不碰 pi-plugins / pi-hub**。
 - **验收**：B1 的改动有测试且默认行为不变（贴「默认 vs opt-in」两组读数）；B2 的 17.4 MB 能拆到具体 import 链
   （每条给 file:line），且给出「不做上游改动也能省」的最小方案是否存在的明确结论。

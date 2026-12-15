@@ -1,4 +1,4 @@
-From 60d7bf42ba8a3cbce097151c33931492b9a5c016 Mon Sep 17 00:00:00 2001
+From 3c8a2ccd5e7029d61438a8c37a3ada6e6201982d Mon Sep 17 00:00:00 2001
 From: Qianhui Xu <xiaqinghuan@mail.ustc.edu.cn>
 Date: Mon, 14 Dec 2026 23:13:32 +0800
 Subject: [PATCH] fix(coding-agent): cache extension factories per cwd with a
@@ -27,13 +27,14 @@ reloads one session 3 times (module evaluations of the same extension file):
 Reloads still recompile because DefaultResourceLoader.reload() clears the whole
 cache; that is unchanged here.
 ---
- .../src/core/extensions/loader.ts             |  72 ++++++----
- .../test/extensions-cache-cwd.test.ts         | 135 ++++++++++++++++++
- 2 files changed, 181 insertions(+), 26 deletions(-)
+ .../src/core/extensions/loader.ts             |  81 ++++++---
+ .../coding-agent/src/core/resource-loader.ts  |   5 +-
+ .../test/extensions-cache-cwd.test.ts         | 155 ++++++++++++++++++
+ 3 files changed, 213 insertions(+), 28 deletions(-)
  create mode 100644 packages/coding-agent/test/extensions-cache-cwd.test.ts
 
 diff --git a/packages/coding-agent/src/core/extensions/loader.ts b/packages/coding-agent/src/core/extensions/loader.ts
-index 5e0aee1..9f5dd98 100644
+index 5e0aee1..53ac68e 100644
 --- a/packages/coding-agent/src/core/extensions/loader.ts
 +++ b/packages/coding-agent/src/core/extensions/loader.ts
 @@ -12,7 +12,7 @@ import { mcpNamespace } from "@earendil-works/pi-mcp";
@@ -64,7 +65,7 @@ index 5e0aee1..9f5dd98 100644
  
  interface ExtensionCacheToken {
  	cwd: string;
-@@ -144,17 +151,39 @@ interface ExtensionCacheToken {
+@@ -144,17 +151,48 @@ interface ExtensionCacheToken {
  
  export function clearExtensionCache(): void {
  	extensionCache.clear();
@@ -76,6 +77,15 @@ index 5e0aee1..9f5dd98 100644
 -	const resolvedCwd = resolvePath(cwd);
 -	if (extensionCacheCwd !== undefined && !pathsEqual(extensionCacheCwd, resolvedCwd)) {
 -		clearExtensionCache();
++/**
++ * Drop cached factories for ONE workspace only. `DefaultResourceLoader.reload()` uses this so that
++ * reloading in workspace A does not throw away the compiled modules of workspace B (a host process
++ * can serve several workspaces). Full `clearExtensionCache()` still drops everything.
++ */
++export function clearExtensionCacheForCwd(cwd: string): void {
++	extensionCache.delete(resolvePath(cwd));
++}
++
 +/**
 + * Factories cached for the token's cwd, or undefined when clearExtensionCache() ran after the
 + * token was issued. A bucket evicted by the LRU bound is recreated: eviction only bounds memory
@@ -90,16 +100,16 @@ index 5e0aee1..9f5dd98 100644
 +		extensionCache.delete(cacheToken.cwd);
 +		extensionCache.set(cacheToken.cwd, existing);
 +		return existing;
- 	}
--	extensionCacheCwd = resolvedCwd;
--	return { cwd: resolvedCwd, generation: extensionCacheGeneration };
++	}
 +	const bucket = new Map<string, ExtensionFactory>();
 +	extensionCache.set(cacheToken.cwd, bucket);
 +	while (extensionCache.size > EXTENSION_CACHE_MAX_CWDS) {
 +		const oldestCwd = extensionCache.keys().next().value;
 +		if (oldestCwd === undefined) break;
 +		extensionCache.delete(oldestCwd);
-+	}
+ 	}
+-	extensionCacheCwd = resolvedCwd;
+-	return { cwd: resolvedCwd, generation: extensionCacheGeneration };
 +	return bucket;
 +}
 +
@@ -111,7 +121,7 @@ index 5e0aee1..9f5dd98 100644
  }
  
  /**
-@@ -576,20 +605,13 @@ function createExtensionAPI(
+@@ -576,20 +614,13 @@ function createExtensionAPI(
  	};
  }
  
@@ -138,7 +148,7 @@ index 5e0aee1..9f5dd98 100644
  	}
  
  	const createJitiImpl = await getCreateJiti();
-@@ -611,9 +633,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
+@@ -611,9 +642,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
  	if (typeof factory !== "function") {
  		return undefined;
  	}
@@ -149,12 +159,35 @@ index 5e0aee1..9f5dd98 100644
  	return factory;
  }
  
+diff --git a/packages/coding-agent/src/core/resource-loader.ts b/packages/coding-agent/src/core/resource-loader.ts
+index 632ceee..1e30bb2 100644
+--- a/packages/coding-agent/src/core/resource-loader.ts
++++ b/packages/coding-agent/src/core/resource-loader.ts
+@@ -12,7 +12,7 @@ import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath }
+ import { stripBom } from "../utils/text.ts";
+ import { createEventBus, type EventBus } from "./event-bus.ts";
+ import {
+-	clearExtensionCache,
++	clearExtensionCacheForCwd,
+ 	createExtensionRuntime,
+ 	loadExtensionFromFactory,
+ 	loadExtensionsCached,
+@@ -550,7 +550,8 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		resetTimings("extensions");
+ 
+ 		if (this.loaded) {
+-			clearExtensionCache();
++			// Only this workspace's factories: another workspace's compiled modules stay cached.
++			clearExtensionCacheForCwd(this.cwd);
+ 		}
+ 
+ 		let preTrustExtensions: LoadExtensionsResult | undefined;
 diff --git a/packages/coding-agent/test/extensions-cache-cwd.test.ts b/packages/coding-agent/test/extensions-cache-cwd.test.ts
 new file mode 100644
-index 0000000..d36e309
+index 0000000..543723e
 --- /dev/null
 +++ b/packages/coding-agent/test/extensions-cache-cwd.test.ts
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,155 @@
 +/**
 + * Tests for the extension module cache: factories are cached per (cwd, resolved path), the
 + * number of cwds is bounded, and only clearExtensionCache() invalidates entries.
@@ -165,7 +198,7 @@ index 0000000..d36e309
 +import * as path from "node:path";
 +import { afterEach, beforeEach, describe, expect, it } from "vitest";
 +import type { EventBus } from "../src/core/event-bus.ts";
-+import { clearExtensionCache, loadExtensionsCached } from "../src/core/extensions/loader.ts";
++import { clearExtensionCache, clearExtensionCacheForCwd, loadExtensionsCached } from "../src/core/extensions/loader.ts";
 +
 +interface ProbeCounters {
 +	moduleLoads: number;
@@ -288,6 +321,26 @@ index 0000000..d36e309
 +		await loadExtensionsCached([extensionPath], cwdFor("a"));
 +		await loadExtensionsCached([extensionPath], cwdFor("b"));
 +		expect(counters().moduleLoads).toBe(4);
++	});
++
++	it("clearExtensionCacheForCwd drops one workspace and keeps the others (reload path)", async () => {
++		await loadExtensionsCached([extensionPath], cwdFor("a"));
++		await loadExtensionsCached([extensionPath], cwdFor("b"));
++		expect(counters().moduleLoads).toBe(2);
++
++		// What DefaultResourceLoader.reload() does: drop only its own workspace.
++		clearExtensionCacheForCwd(cwdFor("a"));
++
++		await loadExtensionsCached([extensionPath], cwdFor("a"));
++		expect(counters().moduleLoads).toBe(3); // a recompiles after its own reload
++		await loadExtensionsCached([extensionPath], cwdFor("b"));
++		expect(counters().moduleLoads).toBe(3); // b is still cached: reload(A) did not invalidate it
++
++		// Full clear still drops everything.
++		clearExtensionCache();
++		await loadExtensionsCached([extensionPath], cwdFor("a"));
++		await loadExtensionsCached([extensionPath], cwdFor("b"));
++		expect(counters().moduleLoads).toBe(5);
 +	});
 +});
 -- 

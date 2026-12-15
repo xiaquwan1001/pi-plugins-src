@@ -74,17 +74,24 @@ agent 全家      PSS 2665 MB   占 MemTotal 8.5%（宿主可用 18475 MB）
 
 ⇒ 经验式：**≈2.5× jsonl 字节数**（条目小则 ~4 KB/条，条目大则 ~33 KB/条）。这条解释了 fleet 里那个 1033 MB 的会话。
 
-**扩展逐个的体量**（顺序加载累计口径，`node probes/extcost.mjs`，和约 53 MB）：
+**扩展逐个的体量**（`node probes/extcost.mjs`，顺序加载累计口径）**已被剔除实验推翻，看下面的 abl​ation**：
 
-| 扩展 | MB | 扩展 | MB |
-|---|---|---|---|
-| `@pi-archimedes/sudo` | **17.4** | `pi-agent-handoff` | 5.1 |
-| `pi-subagents` | 7.1 | `context-meter` | 4.7 |
-| `pi-auto` | 7.1 | `pi-session-integrity` | 2.7 |
-| `pi-undo` | 6.5 | `pi-peer-agent` | 2.5 |
-| mailbox / web-search / write-guard / reload-queue | 0.0–0.2 | | |
+> **订正（2026-12-14 二轮）**：上面那张顺序累计表把「共享 jiti/Babel 激活成本」算给了当时先触发的那一个（sudo 17.4 MB），
+> 不能相加、也不能单看。正确的口径是**剔除实验**（`probes/ablate.mjs`：一份新进程加载全 12 个扩展，然后一次去掉一个）：
+>
+> | 去掉谁 | 剩下 11 个的边际 | 该扩展的实际份额 |
+> |---|---|---|
+> | 不去（基准） | 52.2 MB | — |
+> | `sudo` | 50.8 MB | **≈1.4 MB** |
+> | `pi-subagents` | 30.7 MB | **≈21.5 MB（占扩展总量 41%）** |
+> | `pi-auto` | 52.4 MB | ≈0（噪声内） |
+> | `pi-session-integrity` | 52.8 MB | ≈0（噪声内） |
+> | `web-search` | 52.9 MB | ≈0（噪声内） |
+>
+> 单扩展单独测（`node probes/oneext.mjs <rel>`，新进程只加载它）：sudo 23.3 / pi-subagents 50.5 / pi-auto 11.0 /
+> session-guard 6.9 / web-search 7.1 MB —— 这些数字包含一次性共享成本，**不能相加**（五个相加 98.8 > 十二个一起 52.2）。
+> ⇒ 「扩展瘦身」的目标应是 **`pi-subagents`（≈21.5 MB）**，不是 `sudo`（≈1.4 MB）。
 
-⇒ **`sudo` 一个人吃掉 12% 的进程基线**（17.4/140）。它是 npm 包且不是每个会话都用 —— 这条是「不改架构也能省」的第一刀。
 
 ---
 
@@ -155,7 +162,7 @@ detectConflicts risk=false others=0 reasons=[]            ← 两个真写者，
 | # | 方案 | 省多少（本例） | 代价 | 结论 |
 |---|---|---|---|---|
 | **A** | 降并行度 / 收紧 hub 空闲回收（`IDLE_MS` 10 min → 2–3 min，客户端用现有 `POST /lease` 保活） | 关掉 4 个闲置会话 = **−540 MB** | 0 行代码（配置）；冷启动回到秒级 | **先做** |
-| **B** | 扩展瘦身：`sudo` 改懒加载（或 hub 会话不装）、其余按需 | **−17 MB/进程**（15 进程 ⇒ −250 MB） | 1–2 人日；懒加载要 pi 支持「扩展内延迟 import」 | **值得，独立于架构** |
+| **B** | 扩展瘦身：**`pi-subagents` 懒加载**（剔除实验 ≈21.5 MB/进程，不是 sudo 的 1.4 MB） | ≈**−21 MB/进程**（15 进程 ⇒ −300 MB） | 2–3 人日；改外部插件，要上游收 | **值得，独立于架构** |
 | **C** | **按工作区分片宿主**（一个 workspace 一 node 宿主，N 会话 in-process） | 5 个同工作区会话 **700 → 155 MB**；不同工作区每个 ≈ +3 MB | ≈6–8 人日（RPC 适配 + registry 后端抽象 + 崩溃兜底）；崩溃域 = 一个工作区 | **推荐主路线** |
 | **D** | 一个全局宿主（hub 全进程内） | 略好于 C | R2 估 **≈16 人日**；H1 崩溃隔离 / H2 owner 身份两道门 | 暂不做 |
 | E | 修 pi 上游扩展缓存（按 cwd 键） | 让 C 能跨工作区合并（每个工作区从 +30 MB 降到 +2.5 MB） | 0.5–1 人日 + 上游评审（外部，不可控） | 有余力就提 PR |
@@ -168,9 +175,9 @@ detectConflicts risk=false others=0 reasons=[]            ← 两个真写者，
 **阶段 0（今天，0 代码）**：hub `IDLE_MS` 收紧到 2–3 min + 客户端 lease 节奏核对；量 `agent-mem-probe` 前后 PSS。
 判据：整机 agent 全家 PSS 下降 ≥ 400 MB，且手机端「点开会话」首字延迟 ≤ 现网 +1 s。
 
-**阶段 1（独立，1–2 人日）**：`sudo` 懒加载（先量 `pi -p` 基线从 140 → ~123 MB 是不是稳）；顺手确认 `pi-session-integrity`
-在**桌面 TUI** 这种单会话进程里不因为懒加载改变语义。
-判据：`probes/extcost.mjs` 口径下 sudo 不再计入常规基线；阴性对照（关掉懒加载）读数回到 17.4 MB。
+**阶段 1（独立，2–3 人日，外部插件）**：`pi-subagents` 懒加载（剔除实验：去掉它 52.2 → 30.7 MB）；
+判据：`probes/ablate.mjs` 口径下 `skip=pi-subagents` 与基准的差从 21.5 MB 降到 ≤5 MB，
+阴性对照：不懒加载时读数回到 +21.5 MB；且 `subagent` 工具 / workflow / inspector 三条路径冒烟都通。
 
 **阶段 2（主路线，6–8 人日）**：分片宿主 `pi-shard`（新包，不进 hub 核心）：
 - 输入：workspace 路径、要托管的会话文件列表、一条 JSONL/HTTP 多路通道；
@@ -225,7 +232,9 @@ pi 自己的等价实现是 `dist/modes/rpc/rpc-mode.js:315-560`，676 行）、
 3. **`PI_HUB_TOKEN` / `PI_HUB_BOOT` 的注入面**：进程内没有「给这个会话的 env」；只能换通道（扩展 context 自定义字段 / 信箱）。**未验证**。
 4. **`cwd` 字段失真**（§3.3）在现实里影响谁：`owner.cwd` / `claim.cwd` 的消费方（hub 状态面板、`describeOthers`）可能显示错工作区。
 5. 本轮探针都跑在本机 30.6 GB 机器上；`PSS` 只算物理页，**swap 未计**（fleet 里 nesting 的 hub 树有 317 MB swap）。
-6. R1（SDK 同进程共享/私有状态清单）的原始子代理因网关 `APIConnectionError` 失败两次；§3.1–3.2 的结论由我本人实测补上，
+6. **量体口径的坑**：同进程顺序加载 12 个扩展的「累计增量」会把共享的 jiti/Babel 一次性成本记到当时那个扩展头上（sudo 17.4 MB 就是假象，真份额 1.4 MB）。
+   任何「某扩展占 X MB」的数必须用**剔除实验**（`probes/ablate.mjs`）或独立进程对照（`probes/oneext.mjs`）复核。
+7. R1（SDK 同进程共享/私有状态清单）的原始子代理因网关 `APIConnectionError` 失败两次；§3.1–3.2 的结论由我本人实测补上，
    **没有**做完整的「模块级单例」静态清查（`grep process.env =`/`process.chdir` 的结论来自 R2 的未验证项 #2，仍属未验证）。
 
 ---
