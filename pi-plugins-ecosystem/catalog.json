@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-14",
+  "updated": "2026-12-15",
   "note": "SSOT of this file is registry.tsv in the monorepo; scripts/gen-catalog.mjs regenerates it and --check fails when they drift.",
   "packages": [
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.2.5",
+      "version": "0.2.7",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
