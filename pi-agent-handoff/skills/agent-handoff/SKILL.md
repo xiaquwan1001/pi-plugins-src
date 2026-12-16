@@ -1,6 +1,6 @@
 ---
 name: agent-handoff
-description: Hand work to a fresh Pi session with a self-contained brief when context is full or work is scattered.
+description: Hand work to a fresh Pi session with a self-contained brief when context is full, work is scattered, or a batch is done with next work (don't leave the session idle).
 ---
 
 # Agent handoff（把活交给一个全新会话）
@@ -19,11 +19,31 @@ receives" below). Human entry point:
    fan out subagents.
 3. **The thread already converged**: conclusions and files are written down, and continuing here only
    adds noise.
+4. **A batch is finished and the project still has non-human work** that should continue now: hand
+   off with `{done, todo, human}` instead of just ending the turn. A bare stop leaves the session
+   idle until hub reaping/watcher runs (minutes of idle time) and, when the watcher workspace is not
+   enabled, can bury the work entirely. If you can keep working in this same session, keep
+   going; if you are ending it with work left, hand off now.
 
 Do **not** use it when this run can finish the job, when a continuation is already scheduled in this
 process, or while foreground subagents are bound to this session — a session swap drops those
 scheduled continuations and foreground bindings. Background async subagents follow the work when
 `pi-subagents` allows it (see below).
+
+## Ending a turn/batch: three exits (do not mix them)
+
+| Situation | Call | Effect |
+|---|---|---|
+| Fresh session should continue **now** (context near full, work scattered, batch done + non-human work left) | `session_handoff({done, todo, human})` | New session starts immediately from the brief; current run ends |
+| Intentionally leave intent only, no replacement now (process exits, `handoff-watch` may pick it up when the workspace is enabled) | `auto_switch({action:"off", next, todo, human})` | Writes a next-batch marker; does **not** swap sessions |
+| Truly done, or only a human/approval/environment gate is left | `auto_switch({action:"off", note:"…"})` | Ends this session's autonomous loop; no replacement |
+
+In hub-managed sessions (`PI_HUB=1`, `pi --mode rpc`) the hub's `GET/POST /v1/handoff` is the handoff
+channel, so `session_handoff` works there too. The "TUI-only / not-tui" refusal means neither a TUI nor
+a reachable hub provider is available; then write the brief into the project and `off`.
+
+Before ending any turn while the project still has work: continue in this session, or pick one of
+the three exits above. Do not return a bare "done" while the next batch is still waiting.
 
 ## Writing the brief
 
@@ -61,6 +81,10 @@ are bound to the `sessionId` that created them, so a new session inherits none o
 channel that matches the wait: `auto_timer({after:"25m", note:"…"})` from `pi-auto` for "come back in
 25 minutes", `auto_bg({command:"…"})` when you are waiting for a command to finish, and this package's
 own `session_handoff` again when the new context fills up. Do not write to the old session again.
+
+Never silently stop with work left. At the end of each turn read `auto_switch`'s promptGuidelines and
+the `agent-handoff` skill's exit table: continue, `session_handoff({done,todo,human})`, or
+`auto_switch({action:"off", next, todo, human})` / bare `off` only when truly done.
 
 ## The `pi-subagents` deadlock (important)
 

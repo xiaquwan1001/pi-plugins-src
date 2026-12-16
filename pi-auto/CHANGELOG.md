@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 5.2.0 — 2026-12-16（判活契约 v2：细粒度 pendingWork/inactive/nextWakeAt，additive）
+
+- `AUTO_API_VERSION` 1→2（`CONTRACT_VERSION` 同值 2）：**additive**，v1 字段（found/parked/keepAlive/phase/idleDueAt/
+  pendingTimers/pendingBg/reasons/problem）全部保留且语义不变；消费方可同时接受 v1 与 v2（v1 无新字段时按旧字段派生）。
+- `describeSession()` 只增三个字段：
+  - `pendingWork:boolean` = `pendingTimers>0 || pendingBg>0`（有等待件，不管 keepAlive）；
+  - `inactive:boolean` = `!keepAlive && !pendingWork`（auto 侧已收工且无待办；fail-open 时也为 true）；
+  - `nextWakeAt:string|null` = `idleDueAt` / 最早 pending timer 的 `dueAt` / 最早未结单 bg 的 deadline 三者最早（ISO；无则 null）。
+    bg deadline 口径与 `units/bg/store.ts` 的 `bgDeadlineAt` 同式（`deadlineAt` > `startedAt + (timeoutMs || 6h)`），
+    新增常量 `DEFAULT_BG_TIMEOUT_MS`（= 6h，与 store 同值）。
+- `parked` 仍 = `keepAlive || pendingWork`（保持 v1 语义）。用途：hub 侧 `liveness`（active/parked/inactive）按运行时
+  状态优先判 active，再消费 `parked`/`inactive`，修「干活中被误判待唤醒」；`nextWakeAt` 供 UI 显示下次唤醒时刻。
+- 测试 `test/contract-liveness.test.mjs` 10→13 例（v2 字段全保留断言 + pendingWork/inactive 真值表 +
+  nextWakeAt 三源最早/无候选 null/ISO 与毫秒混比 + 阴控：去掉 idleDueAt 候选或把 settledAt 计入即红）。
+
 ## 5.1.0 — 2026-12-16（判活契约出口 `pi-auto-unattended/contract`：给 pi-hub 的回收/活跃判定）
 
 - 新增只读子路径出口 `pi-auto-unattended/contract`（`src/contract.mjs` + `contract.d.mts`，纯 Node 零副作用、

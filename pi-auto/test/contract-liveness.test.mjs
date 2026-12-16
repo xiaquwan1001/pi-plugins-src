@@ -54,14 +54,14 @@ const PID = process.pid;
 const PS = procStartOf(PID);
 const baseState = { cwd: "/w", sessionId: "s1", keepAlive: false, phase: "idle", updatedAt: new Date().toISOString(), procStart: PS };
 
-test("契约出口与版本：AUTO_API_VERSION=1，可被 CJS require() 加载", () => {
-	assert.equal(contract.AUTO_API_VERSION, 1);
+test("契约出口与版本：AUTO_API_VERSION=2，可被 CJS require() 加载", () => {
+	assert.equal(contract.AUTO_API_VERSION, 2);
 	assert.equal(contract.CONTRACT_VERSION, contract.AUTO_API_VERSION);
 	for (const name of ["autoRoot", "statePath", "timersPath", "bgIndexPath", "readAutoState", "describeSession", "sessionParked"]) {
 		assert.equal(typeof contract[name], "function", `缺出口 ${name}`);
 	}
 	const cjs = require("../src/contract.mjs");
-	assert.equal(cjs.AUTO_API_VERSION, 1);
+	assert.equal(cjs.AUTO_API_VERSION, 2);
 	assert.equal(typeof cjs.describeSession, "function");
 });
 
@@ -187,6 +187,83 @@ test("只读：describeSession 前后目录里不长新文件、不改 mtime", (
 		contract.describeSession({ pid: PID, sessionId: "s1" });
 		contract.sessionParked({ pid: PID, sessionId: "s1" });
 		assert.deepEqual(fs.readdirSync(root).sort(), before);
+	});
+});
+
+
+test("v2 additive：v1 字段全保留 + 新字段三枚都在（形状断言）", () => {
+	withRoot((root) => {
+		writeState(root, PID, { ...baseState, keepAlive: true });
+		const got = contract.describeSession({ pid: PID, sessionId: "s1" });
+		for (const key of [
+			"found", "parked", "keepAlive", "phase", "idleDueAt", "pendingTimers", "pendingBg", "reasons", "problem",
+			"pendingWork", "inactive", "nextWakeAt",
+		]) {
+			assert.ok(key in got, `缺字段 ${key}`);
+		}
+		assert.equal(got.pendingWork, false);
+		assert.equal(got.inactive, false);
+		assert.equal(got.nextWakeAt, null);
+		// fail-open 形状同样带 v2 字段：inactive=true（keepAlive=false && pendingWork=false）
+		const failed = contract.describeSession({ pid: null });
+		assert.equal(failed.pendingWork, false);
+		assert.equal(failed.inactive, true);
+		assert.equal(failed.nextWakeAt, null);
+		assert.equal(failed.problem, "no-pid");
+	});
+});
+
+test("v2 真值表：pendingWork = timers||bg；inactive = !keepAlive && !pendingWork；parked 仍 = keepAlive||pendingWork", () => {
+	withRoot((root) => {
+		const now = Date.now();
+		const cases = [
+			{ label: "off 且无等待件", keepAlive: false, timer: false, bg: false, parked: false, pendingWork: false, inactive: true },
+			{ label: "off 有 timer", keepAlive: false, timer: true, bg: false, parked: true, pendingWork: true, inactive: false },
+			{ label: "off 有 bg", keepAlive: false, timer: false, bg: true, parked: true, pendingWork: true, inactive: false },
+			{ label: "on 无等待件", keepAlive: true, timer: false, bg: false, parked: true, pendingWork: false, inactive: false },
+			{ label: "on 有等待件", keepAlive: true, timer: true, bg: true, parked: true, pendingWork: true, inactive: false },
+		];
+		for (const c of cases) {
+			writeState(root, PID, { ...baseState, keepAlive: c.keepAlive });
+			fs.rmSync(path.join(root, "timers"), { recursive: true, force: true });
+			fs.rmSync(path.join(root, "bg"), { recursive: true, force: true });
+			if (c.timer) writeTimers(root, PID, [{ id: "t1", dueAt: now + 60_000, sessionId: "s1" }]);
+			if (c.bg) writeBg(root, PID, [{ id: "b1", pid: 4321, sessionId: "s1", startedAt: new Date(now).toISOString() }]);
+			const got = contract.describeSession({ pid: PID, sessionId: "s1", now });
+			assert.equal(got.parked, c.parked, `${c.label}: parked`);
+			assert.equal(got.pendingWork, c.pendingWork, `${c.label}: pendingWork`);
+			assert.equal(got.inactive, c.inactive, `${c.label}: inactive`);
+		}
+	});
+});
+
+test("v2 nextWakeAt：idleDueAt / 最早 pending timer dueAt / 最早未结单 bg deadline 三者最早（ISO）；无候选 null", () => {
+	withRoot((root) => {
+		const now = Date.now();
+		// 1) 只有 idleDueAt
+		writeState(root, PID, { ...baseState, idleDueAt: new Date(now + 900_000).toISOString() });
+		assert.equal(contract.describeSession({ pid: PID, sessionId: "s1" }).nextWakeAt, new Date(now + 900_000).toISOString());
+
+		// 2) 三源并存：timer 最早（+120s）< idleDueAt(+900s) < bg deadline(+3600s)
+		writeTimers(root, PID, [{ id: "t1", dueAt: now + 120_000, sessionId: "s1" }]);
+		writeBg(root, PID, [{ id: "b1", pid: 4321, sessionId: "s1", startedAt: new Date(now).toISOString() }]); // 默认 6h
+		assert.equal(contract.describeSession({ pid: PID, sessionId: "s1", now }).nextWakeAt, new Date(now + 120_000).toISOString());
+
+		// 3) timer 换成更晚（+1800s）⇒ bg 的 deadline（explicit +60s）最前
+		writeTimers(root, PID, [{ id: "t1", dueAt: now + 1_800_000, sessionId: "s1" }]);
+		writeBg(root, PID, [{ id: "b1", pid: 4321, sessionId: "s1", deadlineAt: new Date(now + 60_000).toISOString() }]);
+		assert.equal(contract.describeSession({ pid: PID, sessionId: "s1", now }).nextWakeAt, new Date(now + 60_000).toISOString());
+
+		// 4) 阴控：settledAt 的 bg、别的会话的 timer 都不参与 nextWakeAt
+		writeTimers(root, PID, [{ id: "t-other", dueAt: now + 1_000, sessionId: "s2" }]);
+		writeBg(root, PID, [{ id: "b-settled", pid: 4322, sessionId: "s1", deadlineAt: new Date(now + 500).toISOString(), settledAt: new Date(now).toISOString() }]);
+		writeState(root, PID, { ...baseState, idleDueAt: null });
+		assert.equal(contract.describeSession({ pid: PID, sessionId: "s1", now }).nextWakeAt, null);
+
+		// 5) bg 只有 startedAt+timeoutMs（无 deadlineAt）⇒ 同 bgDeadlineAt 式
+		writeTimers(root, PID, []);
+		writeBg(root, PID, [{ id: "b2", pid: 4323, sessionId: "s1", startedAt: new Date(now).toISOString(), timeoutMs: 30_000 }]);
+		assert.equal(contract.describeSession({ pid: PID, sessionId: "s1", now }).nextWakeAt, new Date(now + 30_000).toISOString());
 	});
 });
 

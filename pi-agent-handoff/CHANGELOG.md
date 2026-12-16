@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.1 — 2026-12-16（prompt 与 skill 衔接：收工前别裸停、三出口对齐）
+
+- `session_handoff` 的 description / `promptSnippet` / `promptGuidelines` 与 `agent-handoff` SKILL 对齐：
+  「这一批做完、项目还有非人工待办且要立刻继续」也是交棒触发条件（`{done, todo, human}`），
+  不再说成「只有上下文到线/工作分散才交棒」；把 `session_handoff` / `auto_switch off+next` / 裸 `off`
+  三出口的选择写成同一张表（brief-compose 的「口径」同步）。
+- 失败文案不再误称 hub / pi-web 会话「没有 handoff 通道」：hub 代管 rpc 会话经 `GET/POST /v1/handoff`
+  的 provider 通道可用；仅当 TUI 与 hub provider 都不可用时才落「写 brief 到项目 + off」。README 同步。
+- 行为零变化；用例 136（+6 skip，未变）。
+
 ## 0.13.0 — 2026-12-16（包根具名导出收窄，破坏性）
 
 - 包根只留插件 `default`（对外只有 `globalThis` handoff provider 符号）；去掉 `readConfig/saveBrief/isBootSession/

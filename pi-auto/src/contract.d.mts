@@ -1,5 +1,6 @@
-export declare const AUTO_API_VERSION: 1;
-export declare const CONTRACT_VERSION: 1;
+export declare const AUTO_API_VERSION: 2;
+export declare const CONTRACT_VERSION: 2;
+export declare const DEFAULT_BG_TIMEOUT_MS: number;
 
 export interface SessionLiveness {
 	found: boolean;
@@ -11,6 +12,9 @@ export interface SessionLiveness {
 	pendingBg: number;
 	reasons: string[];
 	problem: string;
+	pendingWork: boolean;
+	inactive: boolean;
+	nextWakeAt: string | null;
 }
 
 export interface ContractOpts {

@@ -94,8 +94,9 @@ the file header and in the audit rows.
 just wrote. It is also pi-auto's orchestration entry (`pi-auto` settles and dispatches the same command),
 so both channels sit behind the same gates: TUI-only, the 32 KiB brief ceiling and the 15 s debounce.
 
-**Skill `agent-handoff`** — when to hand off, how to write a brief that survives the swap, and what the
-swap drops.
+**Skill `agent-handoff`** — when to hand off, the three exits at the end of a turn/batch
+(`session_handoff` / `auto_switch off+next` / bare `off`), how to write a brief that survives the swap,
+and what the swap drops.
 
 Model-visible discovery: the tool carries a `promptSnippet` and guidelines, and the package ships the
 skill, so agents in any project find it without being told.
@@ -265,11 +266,12 @@ an archived brief, never a fake success.
 
 ## Security and limits
 
-- Session replacement only happens in interactive (TUI) sessions; print and RPC modes get a clear error.
-  The refusal is not silent and does not cost the brief: the tool archives it under
-  `<agentDir>/state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui` audit line. This matters
-  because hub / pi-web sessions always run `pi --mode rpc`, so unattended sessions have no handoff channel
-  at all — `pi-auto` 2.2.3 refuses `auto_switch handoff` up front in those modes instead of dispatching.
+- Session replacement in interactive (TUI) sessions uses `ctx.newSession()`; print and RPC modes without a
+  hub provider get a clear `not-tui` error. The refusal is not silent and does not cost the brief: the tool
+  archives it under `<agentDir>/state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui`
+  audit line. Hub / pi-web sessions run `pi --mode rpc` but use the hub provider below (`GET/POST /v1/handoff`)
+  when reachable, so `session_handoff` works there too; only when neither TUI nor hub provider is available is
+  the unattended fallback "write the brief into the project and `auto_switch off`".
 - Subagent child processes never register the tool: a child must never replace its parent's session.
 - Briefs are written to disk — treat `<agentDir>/state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).

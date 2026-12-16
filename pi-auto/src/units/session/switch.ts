@@ -74,14 +74,14 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被轻推；" +
 			"会话当时空闲的话 on 等于立即叫醒（直接接上一轮，不用再敲一句）；回合进行中则只置位，由这一轮的 settle 排程。" +
 			"off = 本会话收工（撤掉待响计时器、扣下未投递消息；以后需要这个目录再干活由你/外部启动器重新开）；" +
-			"收工但项目还有下一批 → off 带 next（会在盘上留下接手意图，进程退出后由 pi 的接手服务认领）；裸 off = 真做完了；" +
+			"结束前项目还有下一批：要立刻换新会话接手 → session_handoff；只留接手意图不换会话 → off 带 next（进程退出后由接手服务认领）；裸 off = 真做完了；" +
 			"status = 看开关/轮次/计时器/后台命令。",
-		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off（不换会话；要换新会话才用 session_handoff）",
+		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on；收工前看剩余——下一批要立刻接手就 session_handoff，只留接手意图才 off+next，真做完才裸 off。",
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；不要用轮内 sleep 等，要等就用计时器。",
 			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：关的是**本会话**。",
-			"**不换会话、收工但项目还有下一批** → `auto_switch({action:\"off\", next:\"下一批要干什么\", todo:\"文件+章节\", human:\"卡人的项\"})`：在盘上留接手意图，进程退出后由接手服务认领；**真做完了才裸 `off`**（裸 off 不写 marker）。",
-			"**只有在上下文到交接线 / 剩余工作分散需要干净上下文（要换成新会话）时**才 `session_handoff({done:\"…\", todo:\"…\"})`；项目还有下一批≠要交接（那是上一行的 off+next）。",
+			"**结束一轮/收工前先看项目是否还有非人工待办**：能继续就继续；这一批结束且下一批要立刻接手 → `session_handoff({done, todo, human})`（不空等 idle，brief 写法见 skill `agent-handoff`）；只留接手意图不换会话、进程退出后由 watcher 认领 → `auto_switch({action:\"off\", next, todo, human})`；**真做完了才裸 `off`**（裸 off 不写 marker）。",
+			"上下文到交接线、或剩余工作分散需要干净上下文 → 同样用 `session_handoff({done:\"…\", todo:\"…\"})`；结束本轮时别让会话停在 idle 空等回收。",
 			"等 CI/子代理/分钟级 ⇒ `auto_timer({after:\"25m\"})`；等一条长命令 ⇒ `auto_bg({command:…})`（都是调完就结束本轮，不要 `bash sleep`）；",
 		],
 		parameters: {
@@ -206,7 +206,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 				const threshold = handoffThreshold();
 				const earlyExitHint =
 					action === "off" && !marker && pct !== null && pct < threshold - 10
-						? `\n  上下文实测 ${pct.toFixed(1)}% 已用（交接线 ${threshold}%）：还有非人工待办就继续做；要留给下个会话就 off 带 next。`
+						? `\n  上下文实测 ${pct.toFixed(1)}% 已用（交接线 ${threshold}%）：还有非人工待办就继续做；要留给下个会话就 session_handoff 或 off 带 next。`
 						: "";
 				return {
 					content: [
