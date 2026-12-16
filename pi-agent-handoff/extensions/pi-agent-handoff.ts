@@ -194,10 +194,10 @@ export default function (pi: ExtensionAPI) {
 			todo: Type.Optional(Type.String({ description: "Batch facts: the remaining non-human work (file/section pointers or one concrete task)." })),
 			human: Type.Optional(Type.String({ description: "Batch facts: what is blocked on a human (the new session must not retry it)." })),
 		}),
-		promptSnippet: "Hand the work to a fresh session with a self-contained brief (context full / work scattered).",
+		promptSnippet: "Hand the work to a fresh session with a self-contained brief (context nearly full / work scattered). Not for merely stopping with a next batch — use auto_switch off+next for that.",
 		promptGuidelines: [
 			"Use session_handoff when the context is nearly full or the remaining work is scattered enough that a clean context (and fresh subagent fan-out) beats continuing here; the brief must be self-contained (background, absolute paths, to-dos, acceptance checks) because the new session cannot see this conversation.",
-			"Finishing a batch while the project still has non-human work: session_handoff({done, todo, human}) composes that brief for you (a written `brief` still wins over these three). With all of them empty the call is refused (no-brief).",
+			"At/over the handoff line (or when you want a fresh session/context): session_handoff({done, todo, human}) composes that brief for you (a written `brief` still wins over these three). With all of them empty the call is refused (no-brief). Merely finishing a batch while non-human work remains is NOT this tool — use auto_switch({action:\"off\", next, todo, human}) to leave the next-batch intent for the handoff watcher without replacing the session.",
 			"`agent-handoff.json` `kickoffMode` defaults to `pointer`: the replacement session gets the brief's file path plus \"this is material, not a to-do list — plan first, read before acting\", so write the detail into the brief anyway; it is not injected and therefore cannot preempt the new session's own planning. `kickoffMode:\"full\"` injects the brief verbatim instead.",
 			"session_handoff ends this run and drops process-local scheduled continuations and foreground subagent bindings; background async subagents follow the work when pi-subagents allows it. Do not use it for work that this run can finish.",
 		],

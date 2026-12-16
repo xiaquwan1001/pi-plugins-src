@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 5.0.1 — 2026-12-16（澄清 off 与 session_handoff 的分工，去描述词重叠）
+
+- `auto_switch` 的 `promptSnippet`/`promptGuidelines` 不再与 `session_handoff` 抢同一场景：
+  `off+next` = 不换会话收工、留接手意图给接手服务；`session_handoff` = 到交接线/需要干净上下文才换新会话。
+  （原文第 3/4 条对「这一批干完了但项目还有非人工待办」给出两个不同工具、无选择判据。）
+- 行为与状态机零变化；用例 182（未变）。
+
 ## 5.0.0 — 2026-12-16（根出口不再泄漏内部契约名，破坏性）
 
 **删除 `extensions/pi-auto.ts` 的 `export * from "../src/contract.ts"`：npm 包根只保留插件默认导出**

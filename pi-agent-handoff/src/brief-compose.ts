@@ -92,7 +92,7 @@ export function renewBrief(cwd: string, sessionId: string, facts: RenewFacts, ex
 		"## 口径",
 		"- 你是无人值守会话：不问问题、不等确认；按仓内 AGENTS.md 与项目约定推进，自己只做编排 + 复核。",
 		"- **第一件事**：核实上面「项目剩余」是否仍然成立（git log / 文件 / gate.sh）。已无活 ⇒ `auto_switch({action:\"off\", note:\"已无剩余\"})` 收工，**不要**再交棒。",
-		"- 做完这一批同理：`auto_switch({action:\"handoff\", done:\"…\", todo:\"…\"})` 交棒给下一个会话；只剩人工门就 `off`。",
+		"- 做完这一批：不换会话、项目还有下一批 → `auto_switch({action:\"off\", next:\"…\", todo:\"…\"})` 留给接手服务；到交接线/需要干净上下文 → `session_handoff({done:\"…\", todo:\"…\"})`；只剩人工门就 `off`。",
 		"- 要等（批次/CI/长命令）用 `auto_timer` / `auto_bg`，不要轮内 `sleep`。",
 	].join("\n");
 }
