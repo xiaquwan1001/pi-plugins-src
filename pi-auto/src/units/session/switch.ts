@@ -76,12 +76,12 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 			"off = 本会话收工（撤掉待响计时器、扣下未投递消息；以后需要这个目录再干活由你/外部启动器重新开）；" +
 			"收工但项目还有下一批 → off 带 next（会在盘上留下接手意图，进程退出后由 pi 的接手服务认领）；裸 off = 真做完了；" +
 			"status = 看开关/轮次/计时器/后台命令。",
-		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off（交棒用 session_handoff，不在这里）",
+		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on，收工就 off（不换会话；要换新会话才用 session_handoff）",
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；不要用轮内 sleep 等，要等就用计时器。",
 			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：关的是**本会话**。",
-			"**收工但有下一批** → `auto_switch({action:\"off\", next:\"下一批要干什么\", todo:\"文件+章节\", human:\"卡人的项\"})`：进程退出后有人接手；**真做完了才裸 `off`**（裸 off 不写 marker，没人会接手）。",
-			"**本会话这一批干完了、但项目还有不依赖人的待办** → `session_handoff({done:\"…\", todo:\"…\"})`：交棒给新会话（交接实现提供的入口，不是本工具）；别硬撑同一个会话找活，也别把项目收掉。",
+			"**不换会话、收工但项目还有下一批** → `auto_switch({action:\"off\", next:\"下一批要干什么\", todo:\"文件+章节\", human:\"卡人的项\"})`：在盘上留接手意图，进程退出后由接手服务认领；**真做完了才裸 `off`**（裸 off 不写 marker）。",
+			"**只有在上下文到交接线 / 剩余工作分散需要干净上下文（要换成新会话）时**才 `session_handoff({done:\"…\", todo:\"…\"})`；项目还有下一批≠要交接（那是上一行的 off+next）。",
 			"等 CI/子代理/分钟级 ⇒ `auto_timer({after:\"25m\"})`；等一条长命令 ⇒ `auto_bg({command:…})`（都是调完就结束本轮，不要 `bash sleep`）；",
 		],
 		parameters: {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.1 — 2026-12-16
+
+- `session_handoff` 的 `promptSnippet`/`promptGuidelines` 明确分工：仅在上下文近满/剩余工作分散需要干净上下文时换新会话；
+  仅收工但项目还有下一批 → 用 `auto_switch({action:"off", next, todo, human})`（不换会话）。不再把泛化的
+  「Finishing a batch while non-human work remains」说成 session_handoff。
+- `brief-compose` 的「口径」不再引导已废弃的 `auto_switch({action:"handoff"})`，改为 off+next / session_handoff / off 三分支。
+- 用例 136（+6 skip，未变）。
+
 ## 0.12.0 — 2026-12-14
 
 **发布面收窄 + 版本常量统一（不兼容：`pi-agent-handoff/handoff-api` 出口移除）**

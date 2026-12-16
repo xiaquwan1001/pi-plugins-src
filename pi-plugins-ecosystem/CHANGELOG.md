@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.9 - 2026-12-16
+
+- `catalog.json` refreshed: pi-auto-unattended 5.0.1, pi-agent-handoff 0.12.1, self 0.2.9. Data-plane only.
 ## 0.2.8 - 2026-12-16
 
 - `catalog.json` refreshed: pi-auto-unattended 5.0.0, pi-mailbox 0.11.2, pi-orchestrator-plugin 0.1.1, self 0.2.8. Data-plane only.

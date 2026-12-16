@@ -1,6 +1,6 @@
 {
   "name": "pi-plugins-ecosystem",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Entry point for the pi-plugins family: one catalog plus a read-only list/status/doctor CLI and a /ecosystem command, so a machine that installed only some packages can see the whole ecosystem and add the rest. It does not bundle the plugins (pi loads a package's dependencies but not their resources).",
   "keywords": [
     "pi",
