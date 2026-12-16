@@ -84,7 +84,7 @@ process.stdin.on("close", () => process.exit(0));
   return { child, ready, stop: () => child.kill("SIGKILL") };
 }
 
-test("核心契约：版本号、不再有影子同步导出", () => {
+test("核心契约：版本号、不再有影子同步导出", async () => {
   assert.equal(CORE_API_VERSION, 3);
   assert.equal(SESSION_INTEGRITY_API_VERSION, 3, "规范名（统一口径 <面>_API_VERSION）");
   assert.equal(SESSION_INTEGRITY_API_VERSION, CORE_API_VERSION, "旧名 alias 必须与新名同值");
@@ -92,6 +92,18 @@ test("核心契约：版本号、不再有影子同步导出", () => {
   assert.ok(!/export function sync\s*\(/.test(mod), "不应再有 sync()：本版本不给每个会话留副本");
   assert.ok(!/export function restore\s*\(/.test(mod), "不应再有 restore()：没有副本可恢复");
   assert.ok(!/export function syncAll\s*\(/.test(mod), "不应再有 baseline 全库铺开");
+
+  // 2026-12-16：exports["."] 与 "./core" 指向同一文件的冗余 alias 退役；pi 加载靠 pi.extensions（不是 exports）。
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.deepEqual(Object.keys(pkg.exports), ["./core"], "唯一发布出口是 ./core（`. ` alias 已退役）");
+  assert.deepEqual(pkg.pi.extensions, ["./extensions/session-guard.ts"], "pi 扩展加载字段不变（不走 exports）");
+  const coreMod = await import("pi-session-integrity/core");
+  assert.equal(coreMod.CORE_API_VERSION, 3, "内部/外部读方仍可用 pi-session-integrity/core");
+  await assert.rejects(
+    () => import("pi-session-integrity"),
+    (error) => error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED",
+    "裸包名 pi-session-integrity 不再可 import（冗余 alias 已退役）",
+  );
 });
 
 test("claim：写入/读回/只删自己的 token", () => {

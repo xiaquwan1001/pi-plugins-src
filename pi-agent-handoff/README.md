@@ -226,6 +226,12 @@ One layer, without touching a session itself:
 > (the `./handoff-api` export was removed in 0.12.0: zero consumers). They stay internal to this
 > package on purpose — a caller that wants "can I hand off?" asks the provider's `capability(ctx)`.
 
+> **2026-12-16 入口收窄**：包根（`exports["."]` = `extensions/pi-agent-handoff.ts`）只保留插件 `default`。
+> 之前顺带导出的 `readConfig` / `saveBrief` / `isBootSession` / `notifySwitchBridge` / `buildKickoff` /
+> `switchBridgeHint` 都不是对外契约（`docs/ownership.md` §4 登记的对外面只有 `globalThis` provider 符号），
+> 现已从包根移除；实现仍在 `src/config.ts` / `src/brief.ts` / `src/switch-bridge.ts`，本仓用例直接 import 内部模块。
+> 要再对外先登记消费方并抬 minor。
+
 Why it exists: `pi-auto` used to infer capability from "is `/handoff-new` in the command table" (true in
 `rpc` sessions that cannot swap at all — hub / pi-web always spawn `pi --mode rpc`, the 2026-12-10
 silent-failure shape) and to keep its own pending/confirm state machine next to this one. Capability,

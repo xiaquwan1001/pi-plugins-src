@@ -1,6 +1,6 @@
 {
   "name": "pi-orchestrator-plugin",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Thin task orchestration for pi sessions: goal packet -> file ledger (SSOT) -> budgeted fan-out over subagent/peer channels -> <=N-line digest back to the main session. Owns <agentDir>/state/orchestrator/** only.",
   "keywords": ["pi", "pi-package", "pi-extension", "pi-coding-agent", "orchestrator", "ledger", "dispatch"],
   "type": "module",

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { ownSource } from "../src/budget.mjs";
 import {
 	buildSubagentArgs,
 	classifySpawnReason,
@@ -70,25 +71,28 @@ test("spawnPeerFromProvider：provider 优先、无 provider 退 CLI（单行 JS
 		const provider = {
 			version: 1,
 			async spawn(input) {
-				assert.equal(input.source, "tool");
+				assert.equal(input.source, "tool", "无 spawn ledger ⇒ ownSource 回落 tool");
 				assert.equal(input.reuseLive, undefined);
 				return { ok: true, sessionId: "sess-1", pid: 4321 };
 			},
 		};
-		const viaProvider = await spawnPeerFromProvider({ cwd, kickoff: "x".repeat(60), goal: "g" }, { provider, env: iso.env });
+		const viaProvider = await spawnPeerFromProvider(
+			{ cwd, kickoff: "x".repeat(60), goal: "g", source: ownSource({ sessionId: "sess-no-ledger", env: iso.env }) },
+			{ provider, env: iso.env },
+		);
 		assert.equal(viaProvider.ok, true);
 		assert.equal(viaProvider.sessionId, "sess-1");
 		assert.equal(viaProvider.source, "provider");
 
 		const rejected = await spawnPeerFromProvider(
-			{ cwd, kickoff: "x".repeat(60), goal: "g" },
+			{ cwd, kickoff: "x".repeat(60), goal: "g", source: "tool" },
 			{ provider: { version: 1, async spawn() { return { ok: false, reason: "too_many_live", message: "full" }; } }, env: iso.env },
 		);
 		assert.equal(rejected.ok, false);
 		assert.equal(rejected.reason, "too_many_live");
 
 		const mismatch = await spawnPeerFromProvider(
-			{ cwd, kickoff: "x".repeat(60), goal: "g" },
+			{ cwd, kickoff: "x".repeat(60), goal: "g", source: "tool" },
 			{ provider: { version: 2, async spawn() { throw new Error("must not be called"); } }, env: iso.env },
 		);
 		assert.equal(mismatch.ok, false);
@@ -96,7 +100,7 @@ test("spawnPeerFromProvider：provider 优先、无 provider 退 CLI（单行 JS
 		assert.equal(mismatch.source, "provider");
 
 		const cli = await spawnPeerFromProvider(
-			{ cwd, kickoff: "x".repeat(60), goal: "g", parentSessionId: "p1" },
+			{ cwd, kickoff: "x".repeat(60), goal: "g", source: "tool", parentSessionId: "p1" },
 			{
 				provider: null,
 				env: iso.env,

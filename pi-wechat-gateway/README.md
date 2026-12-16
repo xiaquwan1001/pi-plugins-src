@@ -59,8 +59,10 @@ systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，�
 `import ../src/main.ts`。之所以不能直接 `bin: src/main.ts`：Node 的类型剥离拒绝 node_modules 下的 `.ts`
 （`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），`npm i -g` 后 CLI 会直接崩（`test/npm-install.test.mjs`
 把 `npm pack → npm install → status` 做成了门禁），systemd 单元也因此走同一个包装器。
-`exports` 只给 `"."`（= `./src/main.ts`，CLI 包没有多出口：程序化入口就是这份 CLI 模块，`src/` 下其余文件
-不是公开 API）。
+`exports` 只给 `"."`（= `./src/main.ts`）。**2026-12-16 入口收窄**：CLI 内部 helper 不再从包根暴露 ——
+systemd 单元纯函数在 `src/unit.ts`、崩溃兜底在 `src/crash.ts`、退出码在 `src/exit-codes.ts`
+（CLI 与用例直接 import 内部模块）；`src/main.ts` 只留 CLI 执行入口与 C19 契约门读的 `renderUnit`/`parseExecStart`
+两个锚点，`src/` 下其余文件不是公开 API。
 pi-mailbox **不是**依赖：入站只写自己的队列，读写名册只影响 `status.online` 与 `wechat_send pid=`。
 
 ## 命令

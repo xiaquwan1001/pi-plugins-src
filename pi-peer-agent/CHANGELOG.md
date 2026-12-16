@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.4.2 — 2026-12-16
+
+- 文档：README provenance 段明确 `--source` **参与来源闸**（`tool`/`cli` 放行；`mailbox`/`auto`/`handoff` 无 `--allow`/
+  allow.json 默认 `cwd_not_allowed`，fail-closed），并提示调用方按真实来源传（orchestrator 现从 spawn ledger 反查）。
+  代码无变化；用例 56（未变）。
+
 ## 0.4.0 — 2026-12-14
 
 **修「提醒了自己」+ 通报不再迟到（不兼容：忙时不再进宿主的 `nextTurn` 队列）**

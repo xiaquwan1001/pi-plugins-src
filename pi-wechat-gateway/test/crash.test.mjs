@@ -9,16 +9,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { installCrashHandlers } from "../src/main.ts";
+import { installCrashHandlers } from "../src/crash.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const main = join(here, "..", "src", "main.ts");
+const crash = join(here, "..", "src", "crash.ts");
 const unitFile = join(here, "..", "systemd", "pi-wechat-gateway.service");
 
 /** 跑一段触发崩溃的脚本，返回退出码与 stderr 里带 `"kind"` 的那几行（journal 行）。 */
 async function crashSmoke(trigger, { install }) {
 	const script = `
-${install ? `const { installCrashHandlers } = await import(${JSON.stringify(main)});\ninstallCrashHandlers();` : `await import(${JSON.stringify(main)});`}
+${install ? `const { installCrashHandlers } = await import(${JSON.stringify(crash)});\ninstallCrashHandlers();` : `await import(${JSON.stringify(main)});`}
 ${trigger}
 `;
 	return new Promise((resolve) => {

@@ -20,7 +20,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { installCrashHandlers } from "./crash.ts";
 import { gwPaths, legacyPluginDir, loadConfig, retiredDeliveryNotice } from "./config.ts";
+import { EXIT_CONFIG, EXIT_ENV, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION, EXIT_USAGE } from "./exit-codes.ts";
 import { ensureDirs, writeOutbox } from "./queue.ts";
 import { readLogin, sendVerifyCode, startLogin } from "./login.ts";
 import { drainOutbox, realDeps, runGateway, type GatewayDeps } from "./gateway.ts";
@@ -42,22 +44,17 @@ import {
 	waitHealthy,
 	type LoginStage,
 } from "./ops.ts";
+import {
+	installNextSteps,
+	missingExecStartTargets,
+	packageRoot,
+	parseExecStart,
+	renderUnit,
+} from "./unit.ts";
 
-/**
- * 统一退出码口径（审计 §2.10）：0 成功 / 1 操作失败 / 2 用法 / 3 前置不满足 / 4 环境不可用 / 78 配置错。
- * 只在本文件用命名常量，别再写字面量 —— `run` 的 3/78 与 systemd 单元的 RestartPreventExitStatus 是同一套契约。
- */
-export const EXIT_OK = 0;
-/** 命令本身失败（systemctl 报错、配对进程失败…）：可能自愈，不算配置错。 */
-export const EXIT_FAILURE = 1;
-/** 用法错：参数不对、非交互终端缺 `--yes`。 */
-export const EXIT_USAGE = 2;
-/** 前置不满足：没凭据、单元没装 —— 人跑一条命令就能解决。 */
-export const EXIT_PRECONDITION = 3;
-/** 环境不可用：没有 systemd user 会话 / systemd 操作失败。 */
-export const EXIT_ENV = 4;
-/** 配置错：vendor 探针缺符号、当前 node 没有内置 TypeScript 支持、生成的单元自检失败。 */
-export const EXIT_CONFIG = 78;
+// C19 契约门（pi-mailbox/bin/contract-check.mjs）按 src/main.ts 读这两个函数；其余 CLI 内部 helper 已移入
+// src/{unit,crash,exit-codes}.ts，用例与 CLI 直接 import 内部模块（2026-12-16 收窄）。
+export { parseExecStart, renderUnit };
 
 const readJson = (file: string): unknown => {
 	try {
@@ -161,99 +158,6 @@ function unitPath(): string {
 /** 模板文件（随包发布）：放在包的 `systemd/` 下，不含任何本机路径。 */
 function unitTemplatePath(): string {
 	return fileURLToPath(new URL("../systemd/" + UNIT, import.meta.url));
-}
-
-/** 包根（本文件的上一级）：install 生成的 WorkingDirectory / ExecStart 都以它为准（path.resolve 去掉尾斜杠）。 */
-export function packageRoot(): string {
-	return path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-}
-
-/** 单元模板里的占位符。模板自己只写占位符，本机路径只出现在 install 生成的那份里。 */
-export const UNIT_PLACEHOLDER = { node: "@NODE@", packageRoot: "@PKG_ROOT@", bin: "@BIN@" } as const;
-
-/**
- * systemd 的一个执行参数：含空白/引号才加双引号（否则会被拆成两个参数），`%` 要写成 `%%`
- * （否则 systemd 当 specifier 展开，装在家目录带 `%` 的机器上会直接报错），引号内 `"` 用 `\"` 转义。
- */
-function systemdArg(value: string): string {
-	const escaped = value.replaceAll("%", "%%");
-	return /[\s"'\\]/.test(value) ? `"${escaped.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"` : escaped;
-}
-
-/** `ExecStart=` 的参数拆分（只认双引号分组 + `%%` 反转义），给 install 自检与单测用。 */
-export function parseExecStart(unit: string): string[] {
-	const line = unit.split("\n").find((l) => l.startsWith("ExecStart="));
-	if (!line) return [];
-	const body = line.slice("ExecStart=".length);
-	const args: string[] = [];
-	let current = "";
-	let quoted = false;
-	let started = false;
-	for (let i = 0; i < body.length; i++) {
-		const ch = body[i];
-		if (quoted && ch === "\\" && i + 1 < body.length) {
-			current += body[++i];
-			continue;
-		}
-		if (ch === '"') {
-			quoted = !quoted;
-			started = true;
-			continue;
-		}
-		if (!quoted && /\s/.test(ch)) {
-			if (started || current) args.push(current);
-			current = "";
-			started = false;
-			continue;
-		}
-		current += ch;
-		started = true;
-	}
-	if (started || current) args.push(current);
-	return args.map((a) => a.replaceAll("%%", "%"));
-}
-
-/** ExecStart 里「应该是现有文件」的参数（跳过 argv[0] 以外的非路径参数，如 `run`）。 */
-export function execStartTargets(unit: string): string[] {
-	return parseExecStart(unit).filter((arg) => arg.startsWith("/"));
-}
-
-/**
- * 把 systemd 模板渲染成本机可用的单元（**纯函数**：不做 I/O、不读 env，测试直接传假包根）。
- * `install` 只负责读模板 + 写文件 + 拿运行态（`process.execPath` / 包根）。
- */
-export function renderUnit(template: string, input: { execPath: string; packageRoot: string }): string {
-	const bin = path.join(input.packageRoot, "bin", "pi-wechat-gateway.mjs");
-	return template
-		.replaceAll(UNIT_PLACEHOLDER.node, systemdArg(input.execPath))
-		.replaceAll(UNIT_PLACEHOLDER.bin, systemdArg(bin))
-		.replaceAll(UNIT_PLACEHOLDER.packageRoot, systemdArg(input.packageRoot));
-}
-
-/** install 自检：渲染后 ExecStart 指向的文件必须真的存在，否则写下去只会让单元反复 failed。 */
-export function missingExecStartTargets(unit: string, exists: (file: string) => boolean = fs.existsSync): string[] {
-	return execStartTargets(unit).filter((file) => !exists(file));
-}
-
-/**
- * 首装引导（纯函数，单测能查顺序与 linger）：顺序是 **login → start → status**，
- * 并说清 linger —— systemd --user 默认随登录会话存活，退出登录停 = 全仓收不到微信。
- */
-export function installNextSteps(paths: { link: string; unitPath: string }): string[] {
-	return [
-		`命令行：${paths.link}`,
-		`系统单元：${paths.unitPath}（enabled，ExecStart 已自检）`,
-		"",
-		"下一步（按顺序）：",
-		"  1. pi-wechat-gateway login    # 没配对过先扫码（会停网关 → 二维码 → 成功后自动 start）",
-		"  2. pi-wechat-gateway start    # login 已拉起就跳过",
-		"  3. pi-wechat-gateway status   # 看 heartbeatFresh=true 才算真的好",
-		"",
-		"重要：systemd --user 默认只随登录会话存活，退出登录即停 ——",
-		"      网关是单通道，停 = 全仓收不到微信。要它常驻（推荐）：",
-		"      loginctl enable-linger $USER",
-		"排障：systemctl --user status pi-wechat-gateway / journalctl --user -u pi-wechat-gateway -n 50",
-	];
 }
 
 function install(): number {
@@ -545,38 +449,6 @@ const invokedDirectly = (() => {
 	const argv1 = resolveReal(process.argv[1]);
 	return argv1 === selfPath || argv1 === binPath;
 })();
-/**
- * 进程级兜底：未捕获异常 / 未处理的 rejection **记一行 journal 后 exit(1)**。
- *
- * 不吞：吞了主循环就带着坏状态继续跑（长轮询看着活着、实际收不到）；也不静默：systemd 的
- * `StandardError=journal` 收的就是这一行，人能从 `journalctl --user -u pi-wechat-gateway` 看到原因，
- * 再由 `Restart=` 拉起来（unit 注释里写了为什么必须是 always）。
- * 用 `fs.writeSync(2, …)` 而不是 console.error：走向管道时 stderr 是异步的，紧接的 process.exit 会把最后一行丢掉。
- */
-function crashLine(kind: string, error: unknown): string {
-	const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
-	return JSON.stringify({ ts: new Date().toISOString(), kind, error: text });
-}
-
-export type CrashHandlerDeps = { log?: (line: string) => void; exit?: (code: number) => void };
-
-export function installCrashHandlers(deps: CrashHandlerDeps = {}): void {
-	const log =
-		deps.log ??
-		((line: string): void => {
-			fs.writeSync(2, `${line}\n`);
-		});
-	const exit = deps.exit ?? ((code: number): never => process.exit(code));
-	process.on("uncaughtException", (error) => {
-		log(crashLine("uncaught-exception", error));
-		exit(EXIT_FAILURE);
-	});
-	process.on("unhandledRejection", (reason) => {
-		log(crashLine("unhandled-rejection", reason));
-		exit(EXIT_FAILURE);
-	});
-}
-
 if (invokedDirectly) {
 	installCrashHandlers();
 	main()
@@ -586,6 +458,3 @@ if (invokedDirectly) {
 			process.exit(EXIT_FAILURE);
 		});
 }
-
-// 供脚本 import（避免 `pi-wechat-gateway send` 之外的重复实现）
-export { gwPaths, path };

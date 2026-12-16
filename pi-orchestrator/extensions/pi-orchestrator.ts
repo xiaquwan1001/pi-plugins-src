@@ -13,7 +13,7 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { expandHome, inChildProcess, sessionIdentity } from "pi-plugin-kit";
 import { Type } from "typebox";
 
-import { readPresence } from "../src/budget.mjs";
+import { ownSource, readPresence } from "../src/budget.mjs";
 import { mailboxSendArgv, notifyResult as notifyResultRaw, sendViaMailbox, spawnPeerFromProvider } from "../src/dispatch.mjs";
 import { appendAudit, readGoal, readOrchestrators, readResult, readTask, upsertOrchestrator, writeGoal, writeResultCas } from "../src/ledger.mjs";
 import { planGoal as planGoalRaw, statusReport as statusReportRaw, submitResult as submitResultRaw, tickGoal as tickGoalRaw } from "../src/ops.mjs";
@@ -142,7 +142,7 @@ async function ensureOrchestrator(goal: any, identity: any) {
 			cwd: goal.main.cwd,
 			kickoff,
 			goal: goal.goalId,
-			source: "tool",
+			source: ownSource({ sessionId: identity.sessionId, env }),
 			parentSessionId: identity.sessionId ?? undefined,
 			from: env.PI_HUB === "1" ? identity.sessionId ?? undefined : undefined,
 			parentPid: identity.pid ?? process.pid,

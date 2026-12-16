@@ -5,6 +5,7 @@ import test from "node:test";
 import { join } from "node:path";
 
 import { auditPath } from "../src/audit-log.ts";
+import { isBootSession, readConfig as readConfigFile } from "../src/config.ts";
 import { BOOT_ENV, clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
@@ -21,8 +22,14 @@ async function setup({ config, subagents, ...options } = {}) {
 }
 
 test("registers the tool, the command and the session hooks", async () => {
-	const { agent, host } = await setup();
+	const { agent, host, mod } = await setup();
 	try {
+		// 阴性控制：发布入口只留插件 default；下面这些名字已收进 src/ 内部模块（用例直接 import）。
+		for (const name of ["readConfig", "saveBrief", "isBootSession", "notifySwitchBridge", "buildKickoff", "switchBridgeHint"]) {
+			assert.equal(name in mod, false, `发布入口不得再暴露 ${name}（改 import 内部模块）`);
+		}
+		assert.equal(typeof readConfigFile, "function", "内部模块 src/config.ts 仍可 import readConfig");
+		assert.equal(typeof isBootSession, "function", "内部模块 src/config.ts 仍可 import isBootSession");
 		assert.deepEqual(Object.keys(host.registrations.tools), ["session_handoff"]);
 		assert.ok(host.registrations.commands["handoff-new"]);
 		for (const event of ["agent_settled", "before_agent_start", "session_start"]) {
@@ -417,7 +424,9 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 	const agent = makeAgentDir();
 	try {
 		const mod = await loadExtension(agent.dir);
-		assert.deepEqual(mod.readConfig(), {
+		assert.equal("readConfig" in mod, false, "readConfig 不再从入口导出");
+		const configFile = join(agent.dir, "agent-handoff.json");
+		assert.deepEqual(readConfigFile(configFile), {
 			switchPolicy: "ask",
 			switchPromptTimeoutMs: 180_000,
 			switchTimeoutAnswer: "take",
@@ -432,7 +441,7 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 			minBriefChars: 12,
 			kickoffMode: "FULL",
 		});
-		assert.deepEqual(mod.readConfig(), {
+		assert.deepEqual(readConfigFile(configFile), {
 			switchPolicy: "take",
 			switchPromptTimeoutMs: 0,
 			switchTimeoutAnswer: "leave",
@@ -447,7 +456,7 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 			minBriefChars: 0,
 			kickoffMode: "chatty",
 		});
-		assert.deepEqual(mod.readConfig(), {
+		assert.deepEqual(readConfigFile(configFile), {
 			switchPolicy: "ask",
 			switchPromptTimeoutMs: 180_000,
 			switchTimeoutAnswer: "take",
@@ -708,15 +717,16 @@ test("isBootSession: 五个 boot 标记都算无人值守（PI_HUB_BOOT 只认 1
 	const agent = makeAgentDir();
 	try {
 		const mod = await loadExtension(agent.dir);
+		assert.equal("isBootSession" in mod, false, "isBootSession 不再从入口导出");
 		for (const name of BOOT_ENV) {
 			const marker = name === "PI_HUB_BOOT" ? "1" : "/run/1";
-			assert.equal(mod.isBootSession({ [name]: marker }), true, name);
-			assert.equal(mod.isBootSession({ [name]: "   " }), false, `${name} blank is not a marker`);
+			assert.equal(isBootSession({ [name]: marker }), true, name);
+			assert.equal(isBootSession({ [name]: "   " }), false, `${name} blank is not a marker`);
 		}
 		// `PI_HUB_BOOT` 是开关位：`0` / 任意其它值都不是标记（旧四个历史名不看取值）
-		assert.equal(mod.isBootSession({ PI_HUB_BOOT: "0" }), false);
-		assert.equal(mod.isBootSession({ PI_HUB_BOOT: "yes" }), false);
-		assert.equal(mod.isBootSession({}), false);
+		assert.equal(isBootSession({ PI_HUB_BOOT: "0" }), false);
+		assert.equal(isBootSession({ PI_HUB_BOOT: "yes" }), false);
+		assert.equal(isBootSession({}), false);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -728,7 +738,7 @@ test("boot session without PI_AUTO_HANDOFF: the tool swaps, and the hint still f
 	process.env.PI_AUTO_SESSION_ID = "boot-session-1";
 	try {
 		assert.equal(process.env.PI_AUTO_HANDOFF, undefined, "the boot marker alone must be enough");
-		assert.equal(mod.isBootSession(), true);
+		assert.equal(isBootSession(), true);
 		await host.emit("session_start", {}, host.newCtx());
 		assert.equal(host.notes.at(-1)?.kind, "warning");
 		assert.match(host.notes.at(-1).message, /unattended handoff .* waits until someone answers/i);

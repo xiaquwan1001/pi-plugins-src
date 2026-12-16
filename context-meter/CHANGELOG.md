@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 — 2026-12-16（包根具名导出收窄，破坏性）
+
+- 包根不再导出 `THRESHOLDS/crossed/verdict/report`，只留插件 `default`；实现收进 `src/readout.ts`（随包 `files`/tsconfig 同步），
+  测试改内部导入。对外契约面见 `docs/ownership.md` §4；行为与读数口径零变化。
+- 用例 15（未变）。
+
 ## 0.1.8 — 2026-12-12
 
 - 纯重发（读数口径与工具/命令无变化）：0.1.7 之后改的 README（工具自带提示面只说「要数字就调 `context_usage`」，

@@ -51,10 +51,19 @@ CLI / 文件状态只读 / `globalThis` provider，不新增包间 npm 依赖。
   workspace 且识别 `path.join(..., "presence")`，白名单逐文件写理由（optional 插件不能强依赖 pi-mailbox）。
 
 **仍然存在的设计性耦合（已登记，不在本轮改）**
-- `pi-orchestrator` 的跨仓派发固定传 `source:"tool"`：在无人值守编排会话里会绕过
-  `pi-peer-agent` 的 `UNATTENDED_SOURCES` allowlist；需要产品裁定「orchestrator 是否继承会话来源」。
 - 各插件仍保留独立 `mailboxRoot()`（wechat / peer-agent / orchestrator）与 hub endpoint 解析
   （handoff / peer-agent）：有意独立发布 + 机检对拍，属已知取舍。
+
+**补记：orchestrator 来源继承裁定（A-lite，2026-12-16）**
+- `pi-orchestrator` 原在 3 处固定传 `source:"tool"`（`ops.mjs` / `extensions/pi-orchestrator.ts` / `dispatch.mjs` 默认值），
+  会在无人值守入口下绕过 `pi-peer-agent` 的 `UNATTENDED_SOURCES` allowlist。裁定采用 **A-lite 继承**：
+  `budget.mjs#ownSource({sessionId, env})` 只读反查 peer-agent 已写的 `state/session-spawn/spawns/<sessionId>.json` 的 `source`
+  （缺失/坏 JSON/未知值回落 `env.PI_SESSION_SPAWN_SOURCE`，仍无回落 `"tool"`，不抛），解析值贯穿三处 spawn 调用；
+  `spawnPeerFromProvider` 取消内置 `"tool"` 默认值（漏传 ⇒ `invalid_input`，避免再漏）。
+- **不新增 `UNATTENDED_SOURCES` 词**：两包独立发布，不改冻结词表可避免版本偏斜；行为对拍用例证明
+  `source:"auto"` + 无 allow.json ⇒ peer-agent `cwd_not_allowed` 且 orchestrator 归类不可重试。
+- 残余风险：`source` 仍是调用方自报串；未经 peer-agent 拉起的会话没有 spawn ledger，只能回落 `tool`。
+- 文档：`pi-peer-agent/README.md` provenance 段已明确 `--source` 参与来源闸；本裁定未动版本/CHANGELOG/registry/catalog。
 
 ### ③ 职责按语义分摊
 
@@ -97,4 +106,5 @@ CLI / 文件状态只读 / `globalThis` provider，不新增包间 npm 依赖。
   发布批需同步 `catalog.json`（`check-catalog --write`）与 registry 的 `npm:` 段。
 - 入口 named exports 收窄（handoff/context-meter/wechat）与 `pi-session-integrity` `.` alias 退役：
   需更新测试 import 与对外兼容说明，留待下一批。
-- orchestrator `source:"tool"` 与无人值守 allowlist 的语义裁定（产品问题，不在本轮自行改策略）。
+- orchestrator `source:"tool"` 与无人值守 allowlist 的语义已裁定为 **A-lite 继承**（见 §1②「补记」），
+  修复已落地；未动版本/registry/catalog，随下一发布批一并处理。

@@ -132,7 +132,10 @@ pi-peer-agent --list [--json]
 
 **provenance 参数**（进程外调用方是 python，拿不到被拉起会话的 env）：`--depth` 传的是**调用链当前深度**
 （本次 spawn 再 +1，与 env `PI_SESSION_SPAWN_DEPTH` 取较大者）；`--parent-goal` / `--parent-session`
-只进审计与 ledger，不参与判据；`--source` 按**本服务被谁调用**报。depth 只在真的 spawn 一次时 +1。
+只进审计与 ledger，不参与判据；`--source` 按**本服务被谁调用**报，且**参与来源闸**：`tool`/`cli` 直接放行，
+`mailbox`/`auto`/`handoff` 无值守来源必须 `--allow` 或命中 allow.json（默认无文件 ⇒ `cwd_not_allowed`，fail-closed）。
+调用方若能继承被拉起会话的 provenance，请按真实来源传 `--source`（例如 `pi-orchestrator` 从 spawn ledger 反查自身会话 source）。
+depth 只在真的 spawn 一次时 +1。
 
 `SpawnResult`：
 

@@ -1,6 +1,6 @@
 {
 	"name": "pi-peer-agent",
-	"version": "0.4.1",
+	"version": "0.4.2",
 	"description": "Pull one peer Pi session in a project — a fully equal sibling process, not a subagent: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, a policy chain (depth / allowlist / reuse / quota), the hub's POST /v1/handoff as the only v1 transport, and a minimal join notice (custom message, no user-input injection) to the sessions that were already in the same cwd.",
 	"keywords": [
 		"pi",

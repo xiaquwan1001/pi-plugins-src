@@ -8,6 +8,9 @@ import { agentDir, expandHome, pidAlive, readJson } from "pi-plugin-kit";
 
 import { scopesOverlap } from "./protocol.mjs";
 
+/** 来源词表（与 pi-peer-agent/src/policy.mjs#SOURCES 同式；两包独立发布，靠用例守住同径）。 */
+export const SPAWN_SOURCES = ["tool", "cli", "mailbox", "auto", "handoff"];
+
 export const QUEUE_REASONS = [
 	"deps",
 	"budget:subagent_conc",
@@ -92,6 +95,30 @@ export function livePeersInCwd(cwd, presence, { selfPid = process.pid, now = Dat
 		if (realpathOrSelf(e.cwd ?? "") === target) count += 1;
 	}
 	return count;
+}
+
+/**
+ * 会话自身来源（只读事实）：peer-agent 每次 spawn 都把 source 落进 `<agentDir>/state/session-spawn/spawns/<sessionId>.json`，
+ * 编排者按自身 sessionId 反查它，从而在无人值守入口下继承真实来源而不是固定自报 `"tool"`。
+ * 缺失 / 坏 JSON / 未知值 ⇒ 退回 `env.PI_SESSION_SPAWN_SOURCE`；仍无（或未知）⇒ `"tool"`。不写盘、不抛。
+ * @param {{sessionId?: string|null, env?: Record<string, string|undefined>}} [input]
+ * @returns {string}
+ */
+export function ownSource({ sessionId, env = process.env } = {}) {
+	const pick = (value) => {
+		if (typeof value !== "string") return null;
+		const trimmed = value.trim();
+		return SPAWN_SOURCES.includes(trimmed) ? trimmed : null;
+	};
+	const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+	if (sid) {
+		const rec = readJson(path.join(agentDir(env), "state", "session-spawn", "spawns", `${sid}.json`));
+		if (rec && typeof rec === "object" && !Array.isArray(rec)) {
+			const fromLedger = pick(rec.source);
+			if (fromLedger) return fromLedger;
+		}
+	}
+	return pick(env?.PI_SESSION_SPAWN_SOURCE) ?? "tool";
 }
 
 export function readPeerAgentFacts({ env = process.env, now = Date.now() } = {}) {

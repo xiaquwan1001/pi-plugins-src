@@ -258,6 +258,9 @@ pi-session-integrity repair <session>
 
 `exports["./core"]` → `core.mjs`，它**只做 re-export**，实现在 `src/`（按职责拆开：`paths` 路径/开关 ·
 `proc` `/proc` 取证 · `claim` claim 心跳 · `owner` 主人指针+检测 · `inspect` 只读体检 · `salvage` 快照/抢救）。
+**2026-12-16 兼容说明**：`exports` 只保留 `"./core"`；与它指向同一文件的 `exports["."]` 冗余 alias 退役
+（裸包名 `pi-session-integrity` 不再可 import，外部读方一律 `import … from "pi-session-integrity/core"`）。
+pi 加载扩展靠 `pi.extensions: "./extensions/session-guard.ts"`，不走 `exports`，加载形态不变。
 导出名与版本常量是契约（一个不少、一个不多）；`src/` 里的模块路径不属契约。
 版本常量的规范名是 `SESSION_INTEGRITY_API_VERSION`（2026-12-14 统一口径 `<面>_API_VERSION`），
 `CORE_API_VERSION` 保留为同值 alias（兼容窗一个 minor，C4 门与 reload 自检按它读）。
