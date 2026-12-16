@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 5.1.0 — 2026-12-16（判活契约出口 `pi-auto-unattended/contract`：给 pi-hub 的回收/活跃判定）
+
+- 新增只读子路径出口 `pi-auto-unattended/contract`（`src/contract.mjs` + `contract.d.mts`，纯 Node 零副作用、
+  可 `require()`）：`AUTO_API_VERSION`（1，alias `CONTRACT_VERSION`）、`describeSession({pid,sessionId,cwd,now})`、
+  `sessionParked()`、`readAutoState/readTimerEntries/readBgEntries`、`autoRoot/statePath/timersPath/bgIndexPath/agentDirOf`。
+  判据 `parked = keepAlive || pendingTimers>0 || pendingBg>0`；身份核对 pid+procStart **与 sessionId**（同 pid 的
+  `/new`/`/handoff` 旧状态不算新会话）；overdue-but-pending timer / deadline 已过的未结单 bg 仍算 pending；
+  读不到/坏 JSON/身份不符一律 fail-open `found:false, parked:false`。供 `pi-hub` 的 registry 空闲回收判定
+  （`reap` / `evictIdle`）免回收 parked 会话，并在 live 行/帧 additive 报 `parked`。
+- 原有行为/状态文件形状零变化；测试 `test/contract-liveness.test.mjs`（10 例）。
+
 ## 5.0.1 — 2026-12-16（澄清 off 与 session_handoff 的分工，去描述词重叠）
 
 - `auto_switch` 的 `promptSnippet`/`promptGuidelines` 不再与 `session_handoff` 抢同一场景：

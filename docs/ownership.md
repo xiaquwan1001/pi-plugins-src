@@ -135,6 +135,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 信箱读方面 | `pi-mailbox/src/addressing.mjs`（出口 `pi-mailbox/addressing`） | 同上（同一份契约） | **保留的「仅对外」出口**：`contract-check.mjs` C28 明令读方只 import 它；本仓用例 `pi-mailbox/test/presence.test.mjs:600,621` 是机检；外部读方（hub 侧只读名册）按 C28 用它而不是自己拼 `presence/<pid>.json` |
 | 会话完整性面 | `pi-session-integrity/core.mjs`（唯一出口 `pi-session-integrity/core`；`exports["."]` 同文件冗余 alias 于 2026-12-16 退役，pi 扩展加载走 `pi.extensions: ./extensions/session-guard.ts`） | `SESSION_INTEGRITY_API_VERSION` / `CORE_API_VERSION`（3） | 外部 29 文件（`pi-hub` 经 `core.mjs` 只读 claim/owner 视图） |
 | 生态台账（数据） | `pi-plugins-ecosystem/src/catalog.mjs`（出口 `pi-plugins-ecosystem/catalog`） | 无（数据面，形状由 `scripts/check-catalog.mjs` 对拍） | `scripts/check-catalog.mjs` |
+| 判活视图（只读） | `pi-auto/src/contract.mjs`（出口 `pi-auto-unattended/contract`） | `AUTO_API_VERSION` / `CONTRACT_VERSION`（1） | 仓外 `pi-hub`（`pi-hub-server/src/registry.mjs` 的空闲回收判定 `#isEvictableIdle` 经 `describeSession`/`sessionParked` 取 `parked`；fail-open 到 `parked=false`）。只读视图：不写 autoRoot、不参与 attach owner 判活 |
 | 交接 provider | `pi-agent-handoff/src/provider.ts`（注册处 `createHandoffProvider()`） | `HANDOFF_API_VERSION`（1） | `pi-auto/src/units/session/handoff-bridge.ts`（镜像常量 `HANDOFF_PROVIDER_API_VERSION`；允许出现在 `globalThis[Symbol.for("pi.handoff.provider")]` 的**任何**实现，含仓外 hub provider） |
 | 拉起平级会话 provider | `pi-peer-agent/src/spawn-api.mjs`（注册/注销见 `pi-peer-agent/extensions/pi-peer-agent.ts:283`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | 仓内：`pi-orchestrator/src/dispatch.mjs`（镜像常量 `SPAWN_PROVIDER_VERSION=1`，失配报 `version-mismatch:<got>:<want>`；key/版本口径由 C30 机检）；仓外：`handoff-watch` / `mailbox-send`。改形状/版本 = 改对外契约 |
 
@@ -142,8 +143,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 `version-mismatch:<got>:<want>`（装了但版本不认）。把后者说成「没加载」等于把诊断指向
 `settings.packages`，方向是错的；`pi-auto` 的审计行/提醒文案与 `pi-orchestrator` 的派发失败都按 reason 分支（两个 provider 的兼容面由 C30 机检）。
 
-**2026-12-14 摘掉的出口（零消费方；源码文件保留，只收窄发布面）**：`pi-agent-handoff/handoff-api`、
-`pi-auto/contract`、`pi-peer-agent/api`、`pi-reload-queue/queue`、`pi-hub-status/status`、
+**2026-12-14 摘掉的出口（零消费方；源码文件保留，只收窄发布面）**：`pi-agent-handoff/handoff-api`、`pi-peer-agent/api`、`pi-reload-queue/queue`、`pi-hub-status/status`、
 `pi-web-search-local/tools`、`pi-plugins-ecosystem/status`。要再加回来，先在本表登记消费方，
 再在 `package.json` 加 `exports` 并抬 minor。
 
@@ -154,3 +154,6 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 `pi-wechat-gateway` 包根去掉 CLI 内部 helper（`src/unit.ts` / `src/crash.ts` / `src/exit-codes.ts`，
 仅 `renderUnit`/`parseExecStart` 留在 `src/main.ts` 供 contract-check C19 读）；`pi-session-integrity` 的
 `exports["."]`（与 `./core` 同指 `core.mjs`）退役。要对外先在本表登记消费方、在 `package.json` 写出口并抬 minor。
+
+**2026-12-16 加回 `pi-auto/contract`**：`pi-hub` 的判活/回收需要 pi-auto 的 parked 视图（见上表「判活视图」行），
+源码为纯 Node 的 `pi-auto/src/contract.mjs`（与 12-14 摘掉的 TS 面 `src/contract.ts` 不同文件），抬 minor 5.1.0。
