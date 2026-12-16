@@ -52,7 +52,7 @@ export function idleNudgeDelay(attempt: number, baseMs: number, max: number): nu
 // 常驻规矩（不轮内 sleep / 不问不确认 / 收工 off / 交接线）在 AGENTS.md 与技能里，注入里不重复 ——
 // 每一条唤醒都把这些抄一遍，等于每轮白烧几百字符的上下文。
 export function idleNudgeText(attempt: number, max: number, waitedMin: number): string {
-	return `${notifyTag("auto", "idle")} idle 轻推 ${attempt}/${max}（idle ${waitedMin} 分钟）：接着推进，或 \`auto_switch({action:"off"})\` 收工。`;
+	return `${notifyTag("auto", "idle")} idle 轻推 ${attempt}/${max}（idle ${waitedMin} 分钟）：接着推进；还有下一批就 session_handoff，只剩人工门才 off。`;
 }
 
 /** aborted 是否也轻推：默认**不推**（aborted 恒由某方主动 abort 触发，最常见就是人按 Esc）。 */

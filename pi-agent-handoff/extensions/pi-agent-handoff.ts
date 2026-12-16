@@ -160,8 +160,10 @@ export default function (pi: ExtensionAPI) {
 			"Hand the work to a brand-new session: pass a self-contained brief (or the batch facts done/todo/human), " +
 			"this run ends and a /new-equivalent session starts from it, so work continues without a human. The brief is " +
 			"persisted in full; by default the new session's first message is a pointer to that file (plan first, read it " +
-			"before acting), not the text itself. Use when the context is nearly full or the remaining work is scattered " +
-			"enough to want a clean context (e.g. to fan out subagents). Irreversible: the current session is not resumed automatically.",
+			"before acting), not the text itself. Use when the context is nearly full, the remaining work is scattered " +
+			"enough to want a clean context (e.g. to fan out subagents), or a batch is finished and the next batch should " +
+			"continue now in a fresh session. Do not just end the turn idle with non-human work left. " +
+			"Irreversible: the current session is not resumed automatically.",
 		parameters: Type.Object({
 			brief: Type.Optional(
 				Type.String({
@@ -178,10 +180,10 @@ export default function (pi: ExtensionAPI) {
 			todo: Type.Optional(Type.String({ description: "Batch facts: the remaining non-human work (file/section pointers or one concrete task)." })),
 			human: Type.Optional(Type.String({ description: "Batch facts: what is blocked on a human (the new session must not retry it)." })),
 		}),
-		promptSnippet: "Hand the work to a fresh session with a self-contained brief (context nearly full / work scattered). Not for merely stopping with a next batch — use auto_switch off+next for that.",
+		promptSnippet: "Hand work to a fresh session with a self-contained brief (context nearly full / work scattered / batch done with next work). Don't just stop idle.",
 		promptGuidelines: [
-			"Use session_handoff when the context is nearly full or the remaining work is scattered enough that a clean context (and fresh subagent fan-out) beats continuing here; the brief must be self-contained (background, absolute paths, to-dos, acceptance checks) because the new session cannot see this conversation.",
-			"At/over the handoff line (or when you want a fresh session/context): session_handoff({done, todo, human}) composes that brief for you (a written `brief` still wins over these three). With all of them empty the call is refused (no-brief). Merely finishing a batch while non-human work remains is NOT this tool — use auto_switch({action:\"off\", next, todo, human}) to leave the next-batch intent for the handoff watcher without replacing the session.",
+			"Use session_handoff when the context is nearly full, the remaining work is scattered enough that a clean context (and fresh subagent fan-out) beats continuing here, or a batch is finished and the next batch should continue now. Details in the `agent-handoff` skill; the brief must be self-contained (background, absolute paths, to-dos, acceptance checks) because the new session cannot see this conversation.",
+			"At/over the handoff line, or ending a turn/batch while non-human work remains and you are not continuing here: session_handoff({done, todo, human}) composes the brief for you (a written `brief` still wins over these three; all empty is refused no-brief). A silent stop leaves the session idle until hub reap/watcher (or buries work when the watcher workspace is off). Use auto_switch({action:\"off\", next, todo, human}) only when you intentionally want no replacement session now (leave the next-batch marker for the watcher); bare off only when truly done / human gate.",
 			"`agent-handoff.json` `kickoffMode` defaults to `pointer`: the replacement session gets the brief's file path plus \"this is material, not a to-do list — plan first, read before acting\", so write the detail into the brief anyway; it is not injected and therefore cannot preempt the new session's own planning. `kickoffMode:\"full\"` injects the brief verbatim instead.",
 			"session_handoff ends this run and drops process-local scheduled continuations and foreground subagent bindings; background async subagents follow the work when pi-subagents allows it. Do not use it for work that this run can finish.",
 		],
@@ -204,7 +206,8 @@ export default function (pi: ExtensionAPI) {
 				const hint =
 					result.reason === "not-tui" || result.reason === "child-process"
 						? "\nWrite the brief into the project (e.g. `<project>/.pi/handoff-<date>.md`) and stop with `auto_switch({action:\"off\"})`; " +
-							"pick it up in a TUI session. hub / pi-web sessions always run `--mode rpc`, so they have no handoff channel."
+							"pick it up in a TUI session. hub-managed rpc sessions get the handoff channel from the hub provider " +
+							"(GET/POST /v1/handoff) when it is reachable; only when neither TUI nor the hub provider is available is this left for pickup."
 						: "";
 				const noBrief =
 					result.reason === "no-brief"

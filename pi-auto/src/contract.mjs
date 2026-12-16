@@ -19,14 +19,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-/** 判活契约的版本：消费方必须校验；不匹配 = 当拿不到（fail-open）。规范名 `AUTO_API_VERSION`。 */
-export const AUTO_API_VERSION = 1;
+/**
+ * 判活契约的版本：消费方必须校验；不匹配 = 当拿不到（fail-open）。规范名 `AUTO_API_VERSION`。
+ * v2 = additive：只增 pendingWork / inactive / nextWakeAt 三个字段（v1 字段全保留、语义不变）；
+ * 消费方可同时接受 v1 与 v2（v1 无新字段时按旧字段自行派生）。
+ */
+export const AUTO_API_VERSION = 2;
 /** 旧名 alias（同值），与 mailbox 的 `MAILBOX_API_VERSION`/`CONTRACT_VERSION` 同例。 */
 export const CONTRACT_VERSION = AUTO_API_VERSION;
 
 /**
  * 一个 pi 会话的「判活」结果。
- * `parked = keepAlive || pendingTimers > 0 || pendingBg > 0`。
+ * `parked = keepAlive || pendingWork`；`inactive = !keepAlive && !pendingWork`（`pendingWork = pendingTimers>0 || pendingBg>0`）。
  * @typedef {object} SessionLiveness
  * @property {boolean} found 状态文件存在且身份核对通过
  * @property {boolean} parked 还有活要干 / 会自己醒（消费方据此免回收）
@@ -37,6 +41,9 @@ export const CONTRACT_VERSION = AUTO_API_VERSION;
  * @property {number} pendingBg 本会话未结单的后台命令条数（deadline 过了也算）
  * @property {string[]} reasons `["keepAlive"|"timer"|"bg"]`
  * @property {string} problem 非空 = 为什么 fail-open（诊断用；`no-pid`/`no-state`/`session-mismatch`/`cwd-mismatch`）
+ * @property {boolean} pendingWork v2：`pendingTimers>0 || pendingBg>0`（有等待件，不管 keepAlive）
+ * @property {boolean} inactive v2：`!keepAlive && !pendingWork`（auto 侧已收工且无待办）
+ * @property {string|null} nextWakeAt v2：`idleDueAt` / 最早 pending timer 的 `dueAt` / 最早未结单 bg 的 deadline 三者最早（ISO；无则 null）
  */
 
 function homeDir(env) {
@@ -145,6 +152,34 @@ export function readBgEntries(pid, opts = {}) {
 const isOwnTimer = (entry, sessionId) => entry.origin === "shared" || (Boolean(entry.sessionId) && entry.sessionId === sessionId);
 const isOwnBg = (job, sessionId) => job.origin === "shared" || (Boolean(job.sessionId) && job.sessionId === sessionId);
 
+/** 后台命令的默认超时保底（与 src/units/bg/store.ts `DEFAULT_BG_TIMEOUT_MS` 同值）。 */
+export const DEFAULT_BG_TIMEOUT_MS = 6 * 3_600_000;
+
+/**
+ * 一条 bg 条目的超时线（毫秒时间戳）——与 `src/units/bg/store.ts` 的 `bgDeadlineAt` 同式：
+ * 有 `deadlineAt` 用它；否则 `startedAt + (timeoutMs || 默认)`；都没有返回 undefined（不猜）。
+ * @param {Record<string, any>} job
+ * @returns {number|undefined}
+ */
+function bgDeadlineOf(job) {
+	const explicit = typeof job.deadlineAt === "string" && job.deadlineAt !== "" ? Date.parse(job.deadlineAt) : Number.NaN;
+	if (Number.isFinite(explicit)) return explicit;
+	const started = typeof job.startedAt === "string" && job.startedAt !== "" ? Date.parse(job.startedAt) : Number.NaN;
+	const timeout = Number(job.timeoutMs);
+	const base = timeout > 0 ? timeout : DEFAULT_BG_TIMEOUT_MS;
+	return Number.isFinite(started) ? started + base : undefined;
+}
+
+/** 把候选时刻（毫秒数字或 ISO 字符串）取最小并转 ISO；无合法候选 ⇒ null。 */
+function earliestIso(candidates) {
+	let best = Number.POSITIVE_INFINITY;
+	for (const raw of candidates) {
+		const ms = typeof raw === "number" ? raw : typeof raw === "string" && raw !== "" ? Date.parse(raw) : Number.NaN;
+		if (Number.isFinite(ms) && ms < best) best = ms;
+	}
+	return Number.isFinite(best) ? new Date(best).toISOString() : null;
+}
+
 /**
  * 判断这个 pi 会话是不是「parked」。
  *
@@ -170,6 +205,9 @@ export function describeSession(input = {}) {
 		pendingBg: 0,
 		reasons: [],
 		problem: "",
+		pendingWork: false,
+		inactive: true, // fail-open：keepAlive=false && pendingWork=false ⇒ 消费方按「不活跃（可回收）」处理
+		nextWakeAt: null,
 	};
 	if (!Number.isInteger(pid) || pid <= 0) return { ...empty, problem: "no-pid" };
 	const opts = { env, agentDir };
@@ -182,9 +220,13 @@ export function describeSession(input = {}) {
 	const sid = sessionId || state.sessionId || "";
 
 	let pendingTimers = 0;
+	/** @type {Array<number|string>} */
+	const wakeCandidates = [];
 	if (sid) {
 		for (const t of readTimerEntries(pid, opts)) {
-			if (isOwnTimer(t, sid)) pendingTimers += 1;
+			if (!isOwnTimer(t, sid)) continue;
+			pendingTimers += 1;
+			wakeCandidates.push(t.dueAt);
 		}
 	}
 	let pendingBg = 0;
@@ -193,24 +235,33 @@ export function describeSession(input = {}) {
 			if (!isOwnBg(job, sid)) continue;
 			if (job.settledAt) continue; // 已结单留档（等归属会话回来收货）不算等待
 			pendingBg += 1;
+			const deadline = bgDeadlineOf(job);
+			if (deadline !== undefined) wakeCandidates.push(deadline);
 		}
 	}
+
+	const idleDueAt = typeof state.idleDueAt === "string" ? state.idleDueAt : null;
+	if (idleDueAt) wakeCandidates.push(idleDueAt);
 
 	const reasons = [];
 	if (keepAlive) reasons.push("keepAlive");
 	if (pendingTimers > 0) reasons.push("timer");
 	if (pendingBg > 0) reasons.push("bg");
 
+	const pendingWork = pendingTimers > 0 || pendingBg > 0;
 	return {
 		found: true,
 		parked: reasons.length > 0,
 		keepAlive,
 		phase: typeof state.phase === "string" ? state.phase : null,
-		idleDueAt: typeof state.idleDueAt === "string" ? state.idleDueAt : null,
+		idleDueAt,
 		pendingTimers,
 		pendingBg,
 		reasons,
 		problem: "",
+		pendingWork,
+		inactive: !keepAlive && !pendingWork,
+		nextWakeAt: earliestIso(wakeCandidates),
 	};
 }
 
