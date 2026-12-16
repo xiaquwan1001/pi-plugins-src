@@ -31,7 +31,7 @@ import {
 	writeResultCas,
 	writeTask,
 } from "./ledger.mjs";
-import { pickDispatchable, slot } from "./budget.mjs";
+import { ownSource, pickDispatchable, slot } from "./budget.mjs";
 import {
 	buildSubagentArgs,
 	classifySpawnReason,
@@ -428,6 +428,7 @@ export async function tickGoal({
 				}
 			}
 			// peer: one by one
+			const peerSource = ownSource({ sessionId: actorSessionId, env });
 			for (const t of peerCandidates) {
 				const attempt = t.dispatch.attempt;
 				const kickoff = buildTaskPromptFor(t, currentGoal);
@@ -436,7 +437,7 @@ export async function tickGoal({
 						cwd: t.target.cwd,
 						kickoff,
 						goal: `${gid} ${t.title}`.slice(0, 200),
-						source: "tool",
+						source: peerSource,
 						parentSessionId: actorSessionId,
 						from: env.PI_HUB === "1" ? actorSessionId : undefined,
 						parentPid: process.pid,

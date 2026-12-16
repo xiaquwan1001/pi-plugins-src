@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import contextReadout, { crossed, report, verdict } from "../extensions/pi-context-readout.ts";
+import contextReadout, * as entry from "../extensions/pi-context-readout.ts";
+import { THRESHOLDS, crossed, report, verdict } from "../src/readout.ts";
 import { createHost } from "./harness.mjs";
 
 // ---------------------------------------------------------------- 判定单元
 
 test("crossed: 阈值边界", () => {
+  // 阴性控制：发布入口只保留插件 default；纯判据必须从内部模块 import。
+  assert.deepEqual(Object.keys(entry).sort(), ["default"], "入口不得再暴露 THRESHOLDS/crossed/verdict/report");
+  assert.deepEqual([...THRESHOLDS], [40, 60, 80]);
   assert.equal(crossed(0), null);
   assert.equal(crossed(39.9), null);
   assert.equal(crossed(40), 40);

@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.2.9",
+      "version": "0.3.0",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -20,7 +20,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.11.2",
+      "version": "0.11.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -50,7 +50,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.12.1",
+      "version": "0.13.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -65,7 +65,7 @@
     {
       "dir": "context-meter",
       "npm": "pi-context-readout",
-      "version": "0.6.1",
+      "version": "0.7.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -93,7 +93,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.8.1",
+      "version": "0.9.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -154,7 +154,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -172,7 +172,7 @@
     {
       "dir": "pi-orchestrator",
       "npm": "pi-orchestrator-plugin",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -190,7 +190,7 @@
     {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
-      "version": "0.8.7",
+      "version": "0.9.0",
       "kind": "tool",
       "tier": "optional",
       "loadsAs": [

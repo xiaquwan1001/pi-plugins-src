@@ -1461,7 +1461,7 @@ async function checkSpawnProviderConsumerContract() {
 	}
 	if (dispatch && typeof dispatch.spawnPeerFromProvider === "function") {
 		const mismatch = await dispatch.spawnPeerFromProvider(
-			{ cwd: "/tmp", kickoff: "x".repeat(40), goal: "g" },
+			{ cwd: "/tmp", kickoff: "x".repeat(40), goal: "g", source: "tool" },
 			{ provider: { version: 2, spawn() { throw new Error("must not be called"); } }, env: {} },
 		);
 		if (!mismatch || mismatch.ok !== false || mismatch.reason !== "version-mismatch:2:1") {

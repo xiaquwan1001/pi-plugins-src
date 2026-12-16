@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 - 2026-12-16
+
+- `catalog.json` refreshed: pi-context-readout 0.7.0, pi-wechat-gateway 0.9.0, pi-session-integrity 0.9.0,
+  pi-peer-agent 0.4.2, pi-agent-handoff 0.13.0, pi-orchestrator-plugin 0.2.0, pi-mailbox 0.11.3, self 0.3.0. Data-plane only.
 ## 0.2.9 - 2026-12-16
 
 - `catalog.json` refreshed: pi-auto-unattended 5.0.1, pi-agent-handoff 0.12.1, self 0.2.9. Data-plane only.

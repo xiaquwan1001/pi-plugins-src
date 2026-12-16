@@ -169,7 +169,7 @@ test("the sessionSwitch snippet the hint prints loads in pi-subagents' own confi
 	if (!SOURCE) return t.skip("no pi-subagents install to validate the snippet against");
 	const configFile = installFile(SOURCE.root, "src", "extension", "config");
 	if (!configFile) return t.skip(`${SOURCE.root} ships no src/extension/config`);
-	const { switchBridgeHint } = await import("../extensions/pi-agent-handoff.ts");
+	const { switchBridgeHint } = await import("../src/switch-bridge.ts");
 	const hint = switchBridgeHint(
 		{
 			found: true,

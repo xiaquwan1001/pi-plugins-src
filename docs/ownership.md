@@ -133,7 +133,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 叶子库 `pi-plugin-kit` | `pi-plugin-kit/index.mjs` | 无（纯函数导出，破坏性变更由 semver 表达） | 11 个本仓包（`pi-auto` / `pi-agent-handoff` / `pi-mailbox` / `pi-reload-queue` / `pi-file-write-guard` / `pi-session-integrity` / `pi-wechat-gateway` / `web-search` / `pi-peer-agent` …） |
 | 信箱写方面 | `pi-mailbox/src/contract.mjs`（出口 `pi-mailbox/contract`） | `MAILBOX_API_VERSION` / `CONTRACT_VERSION`（2） | 外部 14 文件（`pi-hub` 的 `session-owner.mjs` 等）+ `pi-mailbox/bin/mailbox-send` |
 | 信箱读方面 | `pi-mailbox/src/addressing.mjs`（出口 `pi-mailbox/addressing`） | 同上（同一份契约） | **保留的「仅对外」出口**：`contract-check.mjs` C28 明令读方只 import 它；本仓用例 `pi-mailbox/test/presence.test.mjs:600,621` 是机检；外部读方（hub 侧只读名册）按 C28 用它而不是自己拼 `presence/<pid>.json` |
-| 会话完整性面 | `pi-session-integrity/core.mjs`（出口 `pi-session-integrity/core`） | `SESSION_INTEGRITY_API_VERSION` / `CORE_API_VERSION`（3） | 外部 29 文件（`pi-hub` 经 `core.mjs` 只读 claim/owner 视图） |
+| 会话完整性面 | `pi-session-integrity/core.mjs`（唯一出口 `pi-session-integrity/core`；`exports["."]` 同文件冗余 alias 于 2026-12-16 退役，pi 扩展加载走 `pi.extensions: ./extensions/session-guard.ts`） | `SESSION_INTEGRITY_API_VERSION` / `CORE_API_VERSION`（3） | 外部 29 文件（`pi-hub` 经 `core.mjs` 只读 claim/owner 视图） |
 | 生态台账（数据） | `pi-plugins-ecosystem/src/catalog.mjs`（出口 `pi-plugins-ecosystem/catalog`） | 无（数据面，形状由 `scripts/check-catalog.mjs` 对拍） | `scripts/check-catalog.mjs` |
 | 交接 provider | `pi-agent-handoff/src/provider.ts`（注册处 `createHandoffProvider()`） | `HANDOFF_API_VERSION`（1） | `pi-auto/src/units/session/handoff-bridge.ts`（镜像常量 `HANDOFF_PROVIDER_API_VERSION`；允许出现在 `globalThis[Symbol.for("pi.handoff.provider")]` 的**任何**实现，含仓外 hub provider） |
 | 拉起平级会话 provider | `pi-peer-agent/src/spawn-api.mjs`（注册/注销见 `pi-peer-agent/extensions/pi-peer-agent.ts:283`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | 仓内：`pi-orchestrator/src/dispatch.mjs`（镜像常量 `SPAWN_PROVIDER_VERSION=1`，失配报 `version-mismatch:<got>:<want>`；key/版本口径由 C30 机检）；仓外：`handoff-watch` / `mailbox-send`。改形状/版本 = 改对外契约 |
@@ -146,3 +146,11 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 `pi-auto/contract`、`pi-peer-agent/api`、`pi-reload-queue/queue`、`pi-hub-status/status`、
 `pi-web-search-local/tools`、`pi-plugins-ecosystem/status`。要再加回来，先在本表登记消费方，
 再在 `package.json` 加 `exports` 并抬 minor。
+
+**2026-12-16 包根具名导出收窄 / alias 退役（零仓外消费方；均未登记在本表，源码文件保留）**：
+`pi-agent-handoff` 包根去掉 `readConfig/saveBrief/isBootSession/notifySwitchBridge/buildKickoff/switchBridgeHint`
+（只留插件 `default`；实现仍在 `src/config.ts` / `src/brief.ts` / `src/switch-bridge.ts`，对外面只有上面的 provider 符号）；
+`context-meter` 包根去掉 `THRESHOLDS/crossed/verdict/report`（只留插件 `default`，实现收进 `src/readout.ts`）；
+`pi-wechat-gateway` 包根去掉 CLI 内部 helper（`src/unit.ts` / `src/crash.ts` / `src/exit-codes.ts`，
+仅 `renderUnit`/`parseExecStart` 留在 `src/main.ts` 供 contract-check C19 读）；`pi-session-integrity` 的
+`exports["."]`（与 `./core` 同指 `core.mjs`）退役。要对外先在本表登记消费方、在 `package.json` 写出口并抬 minor。

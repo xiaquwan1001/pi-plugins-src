@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.9.0 — 2026-12-16（`exports["."]` 冗余 alias 退役，破坏性）
+
+- `package.json` 的 `exports` 只剩 `./core`（原 `"."` 与 `./core` 同指 `core.mjs`）；pi 扩展加载走
+  `pi.extensions: ./extensions/session-guard.ts`，不受影响。外部读方（`pi-hub`）本来就只 import `pi-session-integrity/core`。
+- 裸名 `import "pi-session-integrity"` 现在报 `ERR_PACKAGE_PATH_NOT_EXPORTED`（用例含阴性控制 + 正对照 `./core`）。
+
 ## 0.8.1 — 2026-12-15
 
 **复核遗留两项：`clearClaim` 多候选歧义 + 实例值折叠告警（`CORE_API_VERSION` 保持 3）**

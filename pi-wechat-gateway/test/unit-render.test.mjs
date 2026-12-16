@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { execStartTargets, installNextSteps, missingExecStartTargets, parseExecStart, renderUnit } from "../src/main.ts";
+import * as entryModule from "../src/main.ts";
+import { execStartTargets, installNextSteps, missingExecStartTargets, parseExecStart, renderUnit } from "../src/unit.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..");
@@ -29,6 +30,12 @@ function fakePackageRoot(tag, { withBin = true } = {}) {
 }
 
 test("renderUnit：临时 HOME + 假包根 ⇒ 无 pi-plugins/7890//home/，ExecStart 指向的文件真实存在", () => {
+	// 阴性控制：CLI 内部 helper 改从 src/unit.ts 直取；包根入口不再暴露它们（C19 锚点除外）。
+	for (const name of ["execStartTargets", "installNextSteps", "missingExecStartTargets", "packageRoot", "UNIT_PLACEHOLDER", "installCrashHandlers", "EXIT_OK", "EXIT_CONFIG", "gwPaths"]) {
+		assert.equal(name in entryModule, false, `包根入口不得再暴露 ${name}`);
+	}
+	assert.equal(typeof entryModule.renderUnit, "function", "C19 契约门按 src/main.ts 读 renderUnit");
+	assert.equal(typeof entryModule.parseExecStart, "function", "C19 契约门按 src/main.ts 读 parseExecStart");
 	const root = fakePackageRoot("unit-render");
 	const pkg = join(root, "pkg");
 	mkdirSync(join(pkg, "bin"), { recursive: true });

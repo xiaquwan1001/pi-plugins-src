@@ -103,13 +103,23 @@ function lookupProvider(provider) {
 }
 
 export async function spawnPeerFromProvider(input, { provider, env = process.env, runCli, timeoutMs = 60_000 } = {}) {
-	const { cwd, kickoff, goal, source = "tool", parentSessionId, from, parentPid } = input ?? {};
+	const { cwd, kickoff, goal, source, parentSessionId, from, parentPid } = input ?? {};
 	const lookup = lookupProvider(provider);
 	if (!lookup.ok && lookup.reason !== "no-provider") {
 		// 装了但版本不认/形状坏：报失配，不静默退回 CLI（否则诊断会指向「没装」）。
 		return { ok: false, reason: lookup.reason, message: lookup.message, source: "provider", retryable: false };
 	}
 	const found = lookup.ok ? lookup.provider : null;
+	// 不内置 "tool" 默认值：来源必须由调用方按会话事实传入（漏传会绕过 peer-agent 的来源闸）。
+	if (typeof source !== "string" || !source.trim()) {
+		return {
+			ok: false,
+			reason: "invalid_input",
+			message: "spawnPeerFromProvider requires an explicit source",
+			retryable: false,
+			source: found ? "provider" : "cli",
+		};
+	}
 	if (found) {
 		try {
 			const r = await found.spawn({

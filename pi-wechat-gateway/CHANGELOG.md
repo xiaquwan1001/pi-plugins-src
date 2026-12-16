@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 — 2026-12-16（包根具名导出收窄，破坏性）
+
+- 包根只保留 `renderUnit` / `parseExecStart`（contract-check C19 锚点）与插件/CLI 入口；其余 CLI 内部 helper
+  移到 `src/unit.ts` / `src/crash.ts` / `src/exit-codes.ts`（或退为模块内），测试改内部导入；
+  同时退掉 `gwPaths`/`path` 两个零消费方 re-export。行为不变。
+
 ## 0.8.7 — 2026-12-13
 
 - 发布本版把 0.8.6 之后改的 README 带上 npm（文档与源码一致，代码无行为变化）。

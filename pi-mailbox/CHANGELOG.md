@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.3 — 2026-12-16
+
+- `contract-check` C30 的 provider 失配夹具显式传 `source:"tool"`（配合 orchestrator 0.2.0 的 source 必填；版本失配判据不变）。
+
 ## 0.11.2 — 2026-12-16
 
 **契约机检扩展：C30–C32 与 C1/C28 放宽到全 16 workspace**

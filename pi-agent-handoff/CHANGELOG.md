@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0 — 2026-12-16（包根具名导出收窄，破坏性）
+
+- 包根只留插件 `default`（对外只有 `globalThis` handoff provider 符号）；去掉 `readConfig/saveBrief/isBootSession/
+  notifySwitchBridge/buildKickoff/switchBridgeHint`（含 type `HandoffConfig`）——实现仍在 src，测试改内部导入。
+- 同时保留上一版 `session_handoff` 文案分工澄清；用例 136（+6 skip，未变）。
+
 ## 0.12.1 — 2026-12-16
 
 - `session_handoff` 的 `promptSnippet`/`promptGuidelines` 明确分工：仅在上下文近满/剩余工作分散需要干净上下文时换新会话；

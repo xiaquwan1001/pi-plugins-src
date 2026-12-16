@@ -50,10 +50,9 @@ import { Type } from "typebox";
 
 import { appendHandoffAudit, clampGoal } from "../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../src/audit-log.ts";
-import { MAX_BRIEF_BYTES, assertBriefLength, buildKickoff, kickoffFor, saveBrief as saveBriefTo } from "../src/brief.ts";
+import { MAX_BRIEF_BYTES, assertBriefLength, kickoffFor, saveBrief as saveBriefTo } from "../src/brief.ts";
 import {
 	inChildProcess,
-	isBootSession,
 	readConfig as readConfigFile,
 	unattended,
 	type HandoffConfig,
@@ -65,10 +64,6 @@ import type { HandoffProvider, PendingHandoff } from "../src/provider.ts";
 import { notifySwitchBridge as notifyBridge } from "../src/switch-bridge.ts";
 import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../src/wait.ts";
 import { agentDirFromEnv, detectSubagentsSupport, type SubagentsSupport } from "./pi-subagents-support.ts";
-
-export { buildKickoff } from "../src/brief.ts";
-export { isBootSession } from "../src/config.ts";
-export type { HandoffConfig } from "../src/config.ts";
 
 // 判据只走 `agentDirFromEnv()`（env 变量 trim 后优先、`~` 走 kit 的 `expandHome`、否则 `<home>/.pi/agent`）：
 // 这里再手抄一遍 trim 会让 `"~"` 在本文件里解析成字面量目录、在 `agentDirFromEnv` 里解析成家目录
@@ -123,20 +118,9 @@ const SAME_SESSION_REFUSAL =
 	"本会话已经交接过（sessionId 相同），换会话不解决任何问题；确实要再交一次就 /reload 或开新会话";
 
 /** Reads `agent-handoff.json` (defaults for unknown/invalid fields, see `src/config.ts`). */
-export function readConfig(): HandoffConfig {
+function readConfig(): HandoffConfig {
 	return readConfigFile(CONFIG_FILE);
 }
-
-/** 归档到本进程的 `<state>/agent-handoff/briefs/`（导出面与拆分前一致）。 */
-export function saveBrief(
-	brief: string,
-	meta: { sessionId: string; sessionFile?: string; cwd: string; goal?: string },
-	now: Date = new Date(),
-): string | undefined {
-	return saveBriefTo(BRIEF_DIR, brief, meta, now);
-}
-
-export { switchBridgeHint } from "../src/switch-bridge.ts";
 
 /**
  * Session-start advice: only for sessions where a handoff is actually unattended (pi-auto's auto mode,
@@ -146,7 +130,7 @@ export { switchBridgeHint } from "../src/switch-bridge.ts";
 /** One hint per process: `/reload` re-instantiates this module, which is the user asking for it. */
 let bridgeHintShown = false;
 
-export function notifySwitchBridge(
+function notifySwitchBridge(
 	ctx: { cwd: string; ui: { notify: (message: string, kind?: "warning" | "info" | "error") => void } },
 	support: SubagentsSupport = detectSubagentsSupport({ agentDir: AGENT_DIR }),
 	config: HandoffConfig = readConfig(),

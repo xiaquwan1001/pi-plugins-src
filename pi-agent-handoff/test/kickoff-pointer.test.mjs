@@ -14,7 +14,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { buildPointerKickoff, kickoffFor, pointerBody } from "../src/brief.ts";
+import { buildPointerKickoff, kickoffFor, pointerBody, saveBrief } from "../src/brief.ts";
+import { readConfig as readConfigFile } from "../src/config.ts";
 import { lookupHandoffProvider } from "../src/provider.ts";
 import { isLocalEndpoint } from "../src/providers/hub.ts";
 import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
@@ -88,10 +89,12 @@ test("isLocalEndpoint：只有本机端点能用「文件路径」这种指针",
 test("归档文件名是内容寻址：同一份 brief ⇒ 同一个文件（hub 幂等键 `(from, sha256(brief))` 才命中）", async () => {
 	const { agent, mod } = await setup();
 	try {
+		assert.equal("saveBrief" in mod, false, "saveBrief 不再从入口导出");
+		const briefDir = join(agent.dir, "state", "agent-handoff", "briefs");
 		const meta = { sessionId: "session-old-1", cwd: "/tmp/work", goal: "g" };
-		const first = mod.saveBrief(BRIEF, meta);
-		const again = mod.saveBrief(BRIEF, meta);
-		const other = mod.saveBrief(`${BRIEF} (v2)`, meta);
+		const first = saveBrief(briefDir, BRIEF, meta);
+		const again = saveBrief(briefDir, BRIEF, meta);
+		const other = saveBrief(briefDir, `${BRIEF} (v2)`, meta);
 		assert.ok(first && again && other);
 		assert.equal(again, first, "同一份 brief 的第二次提交必须落到同一个文件（指针正文才稳定 ⇒ hub 幂等生效）");
 		assert.notEqual(other, first, "不同内容必须分开归档");
@@ -107,7 +110,8 @@ test("归档文件名是内容寻址：同一份 brief ⇒ 同一个文件（hub
 test("默认 pointer：pending.kickoff 只带指针，全文在 archive 里；换手后送的就是这一条", async () => {
 	const { agent, host, mod, provider } = await setup({ sessionId: "session-old-1" });
 	try {
-		assert.equal(mod.readConfig().kickoffMode, "pointer", "简洁模式是默认");
+		assert.equal("readConfig" in mod, false, "readConfig 不再从入口导出");
+		assert.equal(readConfigFile(join(agent.dir, "agent-handoff.json")).kickoffMode, "pointer", "简洁模式是默认");
 		// 真实场景里的 brief 是这种「写得很详细」的形状：待办一条条列出来 —— 正是它压住新会话的规划。
 		const detailed = `${BRIEF}\n${SECRET_LINE}\n${"- 详细的坑与验收步骤（这条不该出现在 kickoff 里）\n".repeat(60)}`;
 		const submitted = await provider.submit(host.ctx, { kind: "tool", brief: detailed, goal: "ship 0.11.0" });
