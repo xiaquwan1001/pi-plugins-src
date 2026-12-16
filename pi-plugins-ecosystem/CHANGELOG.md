@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 - 2026-12-16
+
+- `catalog.json` refreshed: pi-auto-unattended 5.1.0, self 0.3.1. Data-plane only.
+
 ## 0.3.0 - 2026-12-16
 
 - `catalog.json` refreshed: pi-context-readout 0.7.0, pi-wechat-gateway 0.9.0, pi-session-integrity 0.9.0,
