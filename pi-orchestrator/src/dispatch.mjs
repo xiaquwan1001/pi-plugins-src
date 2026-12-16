@@ -82,17 +82,35 @@ export function sendViaMailbox(args, { env = process.env, runCli, timeoutMs = 20
 	};
 }
 
+const SPAWN_PROVIDER_VERSION = 1;
+
+/** 与 pi-peer-agent `resolveSpawnProvider()` 同口径：区分没装与版本不认（`provider === null` 仅用于测试强制走 CLI）。 */
 function lookupProvider(provider) {
-	if (provider === null) return undefined;
-	if (provider !== undefined) return provider;
-	const found = globalThis[Symbol.for("pi.session.spawn.provider")];
-	return found;
+	if (provider === null) return { ok: false, reason: "no-provider", message: "spawn provider disabled" };
+	const found = provider !== undefined ? provider : globalThis[Symbol.for("pi.session.spawn.provider")];
+	if (!found) return { ok: false, reason: "no-provider", message: "pi-peer-agent provider not registered" };
+	if (found.version !== SPAWN_PROVIDER_VERSION) {
+		return {
+			ok: false,
+			reason: `version-mismatch:${String(found.version)}:${SPAWN_PROVIDER_VERSION}`,
+			message: `pi-peer-agent provider version mismatch (got v${String(found.version)}, want v${SPAWN_PROVIDER_VERSION})`,
+		};
+	}
+	if (typeof found.spawn !== "function") {
+		return { ok: false, reason: "invalid-provider", message: "spawn provider has no spawn()" };
+	}
+	return { ok: true, provider: found };
 }
 
 export async function spawnPeerFromProvider(input, { provider, env = process.env, runCli, timeoutMs = 60_000 } = {}) {
 	const { cwd, kickoff, goal, source = "tool", parentSessionId, from, parentPid } = input ?? {};
-	const found = lookupProvider(provider);
-	if (found && found.version === 1 && typeof found.spawn === "function") {
+	const lookup = lookupProvider(provider);
+	if (!lookup.ok && lookup.reason !== "no-provider") {
+		// 装了但版本不认/形状坏：报失配，不静默退回 CLI（否则诊断会指向「没装」）。
+		return { ok: false, reason: lookup.reason, message: lookup.message, source: "provider", retryable: false };
+	}
+	const found = lookup.ok ? lookup.provider : null;
+	if (found) {
 		try {
 			const r = await found.spawn({
 				cwd,

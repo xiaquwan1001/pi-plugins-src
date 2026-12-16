@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.8 - 2026-12-16
+
+- `catalog.json` refreshed: pi-auto-unattended 5.0.0, pi-mailbox 0.11.2, pi-orchestrator-plugin 0.1.1, self 0.2.8. Data-plane only.
 ## 0.2.7 - 2026-12-15
 
 - `catalog.json` refreshed: add pi-orchestrator-plugin 0.1.0 and fix the self version (0.2.6 was published before catalog self-version sync). Data-plane only.

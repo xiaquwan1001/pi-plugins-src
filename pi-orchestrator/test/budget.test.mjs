@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { pickDispatchable, slot } from "../src/budget.mjs";
+import { livePeersInCwd, pickDispatchable, readPresence, slot } from "../src/budget.mjs";
 import { makeIsolation } from "./helpers.mjs";
 
 function mkTask(over = {}) {
@@ -134,6 +134,47 @@ test("readPeerAgentFacts 只读 state/session-spawn/spawns 且按 1h 窗口计�
 		fs.writeFileSync(path.join(dir, "b.json"), JSON.stringify({ at: now - 2000, reused: true }));
 		fs.writeFileSync(path.join(dir, "c.json"), JSON.stringify({ at: now - 7_200_000, reused: false }));
 		assert.equal(readPeerAgentFacts({ env: iso.env, now }).spawnsLastHour, 1);
+	} finally {
+		iso.cleanup();
+	}
+});
+
+test("readPresence：死 pid 不算 fresh；缺字段/坏件跳过", () => {
+	const iso = makeIsolation();
+	try {
+		const now = Date.parse("2026-12-16T00:00:00.000Z");
+		const dir = path.join(iso.env.PI_MAILBOX_DIR, "presence");
+		fs.mkdirSync(dir, { recursive: true });
+		const beat = new Date(now - 1000).toISOString();
+		fs.writeFileSync(path.join(dir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, cwd: "/repo", heartbeatAt: beat }));
+		fs.writeFileSync(path.join(dir, "dead.json"), JSON.stringify({ pid: 2147483647, cwd: "/repo", heartbeatAt: beat }));
+		fs.writeFileSync(path.join(dir, "nocwd.json"), JSON.stringify({ pid: process.pid, heartbeatAt: beat }));
+		fs.writeFileSync(path.join(dir, "bad.json"), "{坏");
+		const entries = readPresence({ env: iso.env, now });
+		assert.equal(entries.length, 2, "只留字段齐的 alive + dead");
+		const alive = entries.find((e) => Number(e.pid) === process.pid);
+		const dead = entries.find((e) => Number(e.pid) === 2147483647);
+		assert.equal(alive.fresh, true);
+		assert.equal(dead.fresh, false, "心跳新但进程不在 ⇒ 不是活会话");
+	} finally {
+		iso.cleanup();
+	}
+});
+
+test("livePeersInCwd：排除自己、死 pid 与子代理 run 归档会话", () => {
+	const iso = makeIsolation();
+	try {
+		const now = Date.parse("2026-12-16T00:00:00.000Z");
+		const beat = new Date(now - 1000).toISOString();
+		const base = { cwd: "/repo", heartbeatAt: beat, fresh: true };
+		const peerPid = process.ppid;
+		const presence = [
+			{ ...base, pid: process.pid },
+			{ ...base, pid: 2147483647 },
+			{ ...base, pid: peerPid, sessionFile: "/tmp/subagent-artifacts/run-1/run-0/session.jsonl" },
+			{ ...base, pid: peerPid },
+		];
+		assert.equal(livePeersInCwd("/repo", presence, { now }), 1, "只计活着的普通 peer");
 	} finally {
 		iso.cleanup();
 	}

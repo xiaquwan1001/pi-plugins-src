@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { agentDir, expandHome, readJson } from "pi-plugin-kit";
+import { agentDir, expandHome, pidAlive, readJson } from "pi-plugin-kit";
 
 import { scopesOverlap } from "./protocol.mjs";
 
@@ -48,9 +48,13 @@ export function readPresence({ env = process.env, now = Date.now() } = {}) {
 	const out = [];
 	for (const name of names) {
 		const e = readJson(path.join(dir, name));
-		if (!e || typeof e !== "object") continue;
+		if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+		const pid = Number(e.pid);
+		if (!Number.isInteger(pid) || pid <= 0) continue;
+		if (typeof e.cwd !== "string" || !e.cwd.trim()) continue;
 		const hb = e.heartbeatAt ? Date.parse(e.heartbeatAt) : NaN;
-		const fresh = Number.isFinite(hb) ? now - hb < 90_000 : false;
+		// 心跳新 ≠ 进程还活着：死进程留下的名册件在 90s 内仍会被当成预算占用/编排者在位。
+		const fresh = Number.isFinite(hb) && now - hb < 90_000 && pidAlive(pid);
 		out.push({ ...e, fresh });
 	}
 	return out;
@@ -64,12 +68,25 @@ function realpathOrSelf(p) {
 	}
 }
 
+/**
+ * 子代理 run 归档会话（`subagent-artifacts/<runId>/run-0/session.jsonl`）不是平级 peer：
+ * 判据与 `pi-peer-agent/src/state.mjs#isSubagentRunSessionFile` 同式（两包独立发布，靠用例守住同径）。
+ * 否则编排者自己派出的 subagent 会占满同 cwd 的 peer 配额。
+ */
+function isSubagentRunSessionFile(file) {
+	const text = typeof file === "string" ? file : "";
+	if (!text) return false;
+	return text.split(path.sep).some((part) => part === "subagent-artifacts" || /^run-\d+$/.test(part));
+}
+
 export function livePeersInCwd(cwd, presence, { selfPid = process.pid, now = Date.now() } = {}) {
 	const target = realpathOrSelf(cwd);
 	let count = 0;
 	for (const e of presence ?? []) {
 		if (!e || Number(e.pid) === selfPid) continue;
 		if (e.fresh === false) continue;
+		if (!pidAlive(Number(e.pid))) continue;
+		if (isSubagentRunSessionFile(e.sessionFile)) continue;
 		const hb = e.heartbeatAt ? Date.parse(e.heartbeatAt) : NaN;
 		if (!Number.isFinite(hb) || now - hb >= 90_000) continue;
 		if (realpathOrSelf(e.cwd ?? "") === target) count += 1;

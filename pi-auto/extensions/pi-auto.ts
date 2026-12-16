@@ -39,7 +39,6 @@ import { inheritPolicyFor, parentSessionOf, rearmAfterStart } from "../src/units
 import { registerSwitch } from "../src/units/session/switch.ts";
 import { createTimerUnit } from "../src/units/timer/index.ts";
 
-export * from "../src/contract.ts";
 
 export default function (pi: ExtensionAPI) {
 	// 子代理 / async runner：无人值守语义不归它，直接不参与（也不留状态文件）
