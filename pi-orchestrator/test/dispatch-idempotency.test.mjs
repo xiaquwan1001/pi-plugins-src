@@ -87,6 +87,14 @@ test("spawnPeerFromProvider：provider 优先、无 provider 退 CLI（单行 JS
 		assert.equal(rejected.ok, false);
 		assert.equal(rejected.reason, "too_many_live");
 
+		const mismatch = await spawnPeerFromProvider(
+			{ cwd, kickoff: "x".repeat(60), goal: "g" },
+			{ provider: { version: 2, async spawn() { throw new Error("must not be called"); } }, env: iso.env },
+		);
+		assert.equal(mismatch.ok, false);
+		assert.equal(mismatch.reason, "version-mismatch:2:1", "版本失配必须显式报出，不静默退 CLI");
+		assert.equal(mismatch.source, "provider");
+
 		const cli = await spawnPeerFromProvider(
 			{ cwd, kickoff: "x".repeat(60), goal: "g", parentSessionId: "p1" },
 			{

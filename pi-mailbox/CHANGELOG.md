@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.2 — 2026-12-16
+
+**契约机检扩展：C30–C32 与 C1/C28 放宽到全 16 workspace**
+
+- 新增 C30（spawn provider key/版本对拍，version=2 失配可诊断）、C31（orchestrator 配额读数 ↔ peer-agent ledger 同式）、
+  C32（发布面运行时代码禁止 `export *` 整片泄漏）；C1 扩 4 份 `mailboxRoot()` 行为对拍，C28 扫描全部 16 个 workspace
+  且独立读方逐文件白名单写理由。
+- `node pi-mailbox/bin/contract-check.mjs` → `SUMMARY pass=34 fail=0`。
+
 ## 0.11.1 — 2026-12-14
 
 **跟随 `pi-session-spawn` → `pi-peer-agent` 改名（docs/CLI 调用面）**

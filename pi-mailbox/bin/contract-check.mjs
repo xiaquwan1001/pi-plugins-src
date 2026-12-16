@@ -37,6 +37,9 @@
 //   CI packages matrix ↔ 根 workspaces（双向差集为空）。两条件只解析仓内文件，无网也能跑。
 // 2026-12-13 门禁补齐批新增 C29：pi-auto `next/<cwdTag>.json` marker 形状 ↔ 仓外 `handoff-watch` 契约
 //   （真源 PLAN `handoff-watcher-20261210` §1.1）。快照与纯函数在 `bin/contract-c29.mjs`。
+// 2026-12-16 跨插件协作/兼容审计新增 C30–C32：spawn provider key/版本失配（peer-agent ↔ orchestrator）/
+//   orchestrator 配额读数与 peer-agent ledger 阈值、计数同式 / 发布面无 `export *` 内部泄漏。
+//   C1/C28 扩到独立读方（peer-agent / orchestrator）。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -191,13 +194,15 @@ function bashProbe(script, env) {
 const MAILBOX_IMPLS = [
 	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
 	["pi-wechat-gateway/src/config.ts", "独立实现 wechat（只用于 presence 名册根）"],
+	["pi-peer-agent/src/state.mjs", "独立读方 peer-agent（可选插件必须不装 mailbox 也能用）"],
+	["pi-orchestrator/src/budget.mjs", "独立读方 orchestrator（可选插件必须不装 mailbox 也能用）"],
 ];
 
 /** 转出出口：当前没有（历史 lock/follow 已退役）。留空数组表达「谁都不许自带实现」。 */
 const MAILBOX_REEXPORTS = [];
 
 async function checkMailboxRoots() {
-	const id = "C1 本体 + wechat 独立实现行为同式";
+	const id = "C1 本体 + 独立读方（wechat/peer-agent/orchestrator）行为同式";
 	const loaded = [];
 	const failed = [];
 	for (const rel of MAILBOX_REEXPORTS) {
@@ -1209,18 +1214,29 @@ async function checkPresenceListSame() {
 	else bad(id, problems.join(" | "));
 }
 
-/** C28：读方名册入口唯一 —— 不许再出现第二个 `presence/<pid>.json` 拼路径的地方（除契约出口与 wechat 独立实现）。 */
+/**
+ * C28：读方名册入口唯一 —— 不许再出现第二个自己拼 `presence` 目录路径的地方。
+ * 例外是**登记在案**的独立读方（wechat / pi-peer-agent / pi-orchestrator）：它们是可选插件，
+ * 必须「不装 pi-mailbox 也能用」；根解析由 C1 对拍、配额读数由 C31 对拍。新增独立读方必须在此登记并写理由。
+ */
 function checkPresenceEntryUnique() {
-	const id = "C28 名册读取入口唯一（pi-mailbox/addressing）";
+	const id = "C28 名册读取入口唯一（pi-mailbox/addressing；独立读方白名单）";
 	const allowed = new Set([
 		"pi-mailbox/src/paths.mjs",
 		"pi-mailbox/src/presence.mjs",
 		"pi-mailbox/src/contract.mjs",
 		"pi-mailbox/src/addressing.mjs",
 		"pi-mailbox/index.ts",
+		"pi-wechat-gateway/src/config.ts", // 独立实现 wechat 的根解析（C1 对拍）
 		"pi-wechat-gateway/src/presence.ts", // 刻意的独立实现，C27 对拍
+		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
+		"pi-orchestrator/src/budget.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能算槽位）
 		"pi-mailbox/bin/contract-check.mjs", // 本门自己的判据文本
 	]);
+	const patterns = [
+		new RegExp(`${"presence"}[/\\\\][^\`"']*\\.json`),
+		/path\.join\([^)\n]*["']presence["']/,
+	];
 	const problems = [];
 	const walk = (dir) => {
 		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -1233,16 +1249,18 @@ function checkPresenceEntryUnique() {
 			if (!/\.(?:ts|mjs|js)$/.test(entry.name)) continue;
 			const rel = path.relative(ROOT, full).split(path.sep).join("/");
 			if (allowed.has(rel)) continue;
-			const src = fs.readFileSync(full, "utf8");
-			if (new RegExp(`${"presence"}[/\\\\][^\`"']*\\.json`).test(src)) problems.push(rel);
+			const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+			const src = stripComments(fs.readFileSync(full, "utf8"));
+			if (patterns.some((re) => re.test(src))) problems.push(rel);
 		}
 	};
-	for (const dir of ["pi-mailbox", "pi-agent-handoff", "pi-auto", "pi-wechat-gateway", "pi-session-integrity", "pi-hub-status", "context-meter"]) {
-		const abs = path.join(ROOT, dir);
+	const workspaces = json("package.json")?.workspaces ?? [];
+	for (const pkg of workspaces) {
+		const abs = path.join(ROOT, pkg);
 		if (fs.existsSync(abs)) walk(abs);
 	}
-	if (problems.length === 0) ok(id, "名册路径只在契约出口（+ wechat 独立实现）出现");
-	else bad(id, `这些文件自己拼 presence/<pid>.json：${problems.join(", ")}（读方请 import "pi-mailbox/addressing"）`);
+	if (problems.length === 0) ok(id, `扫描 ${workspaces.length} 个 workspace：名册路径只在契约出口 + 登记独立读方`);
+	else bad(id, `这些文件自己拼 presence 路径：${problems.join(", ")}（读方请 import "pi-mailbox/addressing"，或登记独立读方并加对拍）`);
 }
 
 // ───────────────────────────── C25–C26：发布面 / CI 对齐（第 7 轮审计） ─────────────────────────────
@@ -1419,6 +1437,125 @@ async function checkNextMarkerShape() {
 	);
 }
 
+/**
+ * C30：spawn provider 的第二个仓内消费方 `pi-orchestrator` 必须与注册方同 key / 同版本口径。
+ * 判据：① 两侧源码的 Symbol.for 键逐字相同；② 注册侧版本常量仍是 1；③ 行为上给 version:2 的 provider
+ * 必须报 `version-mismatch:2:1`（不静默退回 CLI、不报成「没装」）。
+ */
+async function checkSpawnProviderConsumerContract() {
+	const id = "C30 spawn provider 契约（pi-peer-agent ↔ pi-orchestrator：同 key/版本失配可诊断）";
+	const problems = [];
+	const peerSrc = read("pi-peer-agent/src/spawn-api.mjs") ?? "";
+	const orchSrc = read("pi-orchestrator/src/dispatch.mjs") ?? "";
+	const keyOf = (src) => /Symbol\.for\(\s*["'](pi\.session\.spawn\.provider)["']\s*\)/.exec(src)?.[1];
+	const peerKey = keyOf(peerSrc);
+	const orchKey = keyOf(orchSrc);
+	if (!peerKey) problems.push("pi-peer-agent 未见 Symbol.for(\"pi.session.spawn.provider\")");
+	if (orchKey !== peerKey) problems.push(`Symbol.for 键不一致 peer=${peerKey ?? "missing"} orchestrator=${orchKey ?? "missing"}`);
+	if (!/export const SPAWN_API_VERSION\s*=\s*1/.test(peerSrc)) problems.push("pi-peer-agent SPAWN_API_VERSION 不是 1");
+	let dispatch;
+	try {
+		dispatch = await importTs("pi-orchestrator/src/dispatch.mjs");
+	} catch (error) {
+		problems.push(`pi-orchestrator/src/dispatch.mjs import 失败: ${short(error)}`);
+	}
+	if (dispatch && typeof dispatch.spawnPeerFromProvider === "function") {
+		const mismatch = await dispatch.spawnPeerFromProvider(
+			{ cwd: "/tmp", kickoff: "x".repeat(40), goal: "g" },
+			{ provider: { version: 2, spawn() { throw new Error("must not be called"); } }, env: {} },
+		);
+		if (!mismatch || mismatch.ok !== false || mismatch.reason !== "version-mismatch:2:1") {
+			problems.push(`version=2 的 provider 未报 version-mismatch:2:1：${JSON.stringify(mismatch)?.slice(0, 120)}`);
+		}
+	} else if (dispatch) problems.push("pi-orchestrator/src/dispatch.mjs 未导出 spawnPeerFromProvider");
+	if (problems.length === 0) ok(id, "同 key + 版本 1 + 行为断言（version=2 ⇒ version-mismatch:2:1）");
+	else bad(id, problems.join(" | "));
+}
+
+/**
+ * C31：`pi-orchestrator` 现算的 peer 配额读数必须与 `pi-peer-agent` 的阈值/ledger 计数同式
+ * （两包独立发布，所以不做共享 import，改由本门对拍默认值、env 覆盖与 1h 计数）。
+ */
+async function checkOrchestratorQuotaParity() {
+	const id = "C31 orchestrator 配额读数 ↔ peer-agent ledger（阈值/计数同式）";
+	const problems = [];
+	let envMod;
+	let stateMod;
+	let budgetMod;
+	try {
+		envMod = await importTs("pi-peer-agent/src/env.mjs");
+		stateMod = await importTs("pi-peer-agent/src/state.mjs");
+		budgetMod = await importTs("pi-orchestrator/src/budget.mjs");
+	} catch (error) {
+		bad(id, `import 失败: ${short(error)}`);
+		return;
+	}
+	if (typeof envMod.thresholds !== "function") problems.push("peer-agent/env 未导出 thresholds");
+	if (typeof stateMod.countSpawnsThisHour !== "function" || typeof stateMod.readLedger !== "function") {
+		problems.push("peer-agent/state 未导出 readLedger/countSpawnsThisHour");
+	}
+	if (typeof budgetMod.readPeerAgentFacts !== "function") problems.push("orchestrator/budget 未导出 readPeerAgentFacts");
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-orch-quota-"));
+	try {
+		const now = 10_000_000;
+		const dir = path.join(tmp, "state", "session-spawn", "spawns");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "a.json"), JSON.stringify({ sessionId: "a", at: now - 1000, reused: false }));
+		fs.writeFileSync(path.join(dir, "b.json"), JSON.stringify({ sessionId: "b", at: now - 2000, reused: true }));
+		fs.writeFileSync(path.join(dir, "c.json"), JSON.stringify({ sessionId: "c", at: now - 7_200_000, reused: false }));
+		const envs = [
+			{ PI_CODING_AGENT_DIR: tmp },
+			{ PI_CODING_AGENT_DIR: tmp, PI_SPAWN_MAX_PER_HOUR: "9", PI_SPAWN_MAX_PEERS_PER_CWD: "5", PI_SPAWN_MAX_DEPTH: "0" },
+		];
+		for (const env of envs) {
+			const th = envMod.thresholds(env);
+			const facts = budgetMod.readPeerAgentFacts({ env, now });
+			if (facts.maxPerHour !== th.maxPerHour) problems.push(`maxPerHour drift: orch=${facts.maxPerHour} peer=${th.maxPerHour}`);
+			if (facts.maxPeersPerCwd !== th.maxPeersPerCwd) problems.push(`maxPeersPerCwd drift: orch=${facts.maxPeersPerCwd} peer=${th.maxPeersPerCwd}`);
+			if (facts.maxDepth !== th.maxDepth) problems.push(`maxDepth drift: orch=${facts.maxDepth} peer=${th.maxDepth}`);
+			const peerCount = stateMod.countSpawnsThisHour(stateMod.readLedger(env), now);
+			if (facts.spawnsLastHour !== peerCount) problems.push(`spawnsLastHour drift: orch=${facts.spawnsLastHour} peer=${peerCount}`);
+		}
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+	if (problems.length === 0) ok(id, "默认/env 覆盖阈值一致 + 同一 ledger 夹具 1h 计数一致");
+	else bad(id, problems.join(" | "));
+}
+
+/**
+ * C32：发布面不收内部实现 —— 运行时代码里不许用 `export * from ...` 把内部模块整片 re-export
+ * （pi-auto 的 extension 曾在 2026-12-16 前仍 `export * from "../src/contract.ts"`，把 48 个内部名漏到
+ * `pi-auto-unattended` 根出口；子路径 `./contract` 收窄了但根出口没收）。要暴露纯函数请显式列名并进 ownership §4。
+ */
+function checkNoWildcardExports() {
+	const id = "C32 发布面无 export * 内部泄漏";
+	const workspaces = json("package.json")?.workspaces ?? [];
+	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	const problems = [];
+	const walk = (dir) => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			if (entry.name === "node_modules" || entry.name === "test" || entry.name === "tests" || entry.name === ".git" || entry.name === "archive") continue;
+			const full = path.join(dir, entry.name);
+			if (entry.isDirectory()) walk(full);
+			else if (/\.(?:ts|mts|cts|tsx|mjs|cjs|js)$/.test(entry.name)) {
+				const src = stripComments(fs.readFileSync(full, "utf8"));
+				if (/^\s*export\s+\*\s+from/m.test(src)) problems.push(path.relative(ROOT, full).split(path.sep).join("/"));
+			}
+		}
+	};
+	for (const pkg of workspaces) {
+		const abs = path.join(ROOT, pkg);
+		if (fs.existsSync(abs)) walk(abs);
+	}
+	if (problems.length === 0) ok(id, `扫描 ${workspaces.length} 个 workspace：无 export * 整片泄漏`);
+	else bad(id, `这些文件仍 export *：${problems.join(", ")}（改成显式导出并登记 ownership §4）`);
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -1450,6 +1587,9 @@ const checks = [
 	["C27", checkPresenceListSame],
 	["C28", checkPresenceEntryUnique],
 	["C29", checkNextMarkerShape],
+	["C30", checkSpawnProviderConsumerContract],
+	["C31", checkOrchestratorQuotaParity],
+	["C32", checkNoWildcardExports],
 ];
 for (const [id, check] of checks) {
 	try {

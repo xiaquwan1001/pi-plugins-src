@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 5.0.0 — 2026-12-16（根出口不再泄漏内部契约名，破坏性）
+
+**删除 `extensions/pi-auto.ts` 的 `export * from "../src/contract.ts"`：npm 包根只保留插件默认导出**
+
+- 12-14 已摘掉 `./contract` 子路径，但根出口仍把 `src/contract.ts` 的 48 个内部名字（policy/units 常量与 helper）
+  漏到发布面；本轮删该行，发布面 named exports 收敛为包根契约（`docs/ownership.md` §4）。
+- 迁移：需要内部契约常量的测试/内部模块改用相对路径或 `src/contract.ts` 导入（本仓用例已是内部导入）。
+- 行为零变化；用例 182（未变）。
+
 ## 4.1.4 — 2026-12-15（等待件心跳：hub 会话续 lease + 间隔下限 1s）
 
 **hub 代管会话里有活跃等待件时周期 `POST /v1/sessions/:id/lease`，免被 hub 空闲回收停掉（唤醒依附本进程）**

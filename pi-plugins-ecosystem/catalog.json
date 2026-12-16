@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.2.7",
+      "version": "0.2.8",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -20,7 +20,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.11.1",
+      "version": "0.11.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -35,7 +35,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "4.1.4",
+      "version": "5.0.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -172,7 +172,7 @@
     {
       "dir": "pi-orchestrator",
       "npm": "pi-orchestrator-plugin",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
