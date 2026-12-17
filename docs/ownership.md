@@ -159,3 +159,38 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 
 **2026-12-16 加回 `pi-auto/contract`**：`pi-hub` 的判活/回收需要 pi-auto 的 parked 视图（见上表「判活视图」行），
 源码为纯 Node 的 `pi-auto/src/contract.mjs`（与 12-14 摘掉的 TS 面 `src/contract.ts` 不同文件），抬 minor 5.1.0。
+
+## 5. 协作链与 kickoff 三层（2026-12-18）
+
+**kickoff 不是可独立成包的概念**：它是三层同名物，各自 owner 不同；共享的只有 `pi-plugin-kit` 的 `notifyTag`。
+
+| 层 | 定义 | owner | 位置 |
+|---|---|---|---|
+| 信封（`【pi:handoff:kickoff】 # goal` + 尾巴） | 投递面，机械区分来源 | 投递方：TUI 路径 pi-agent-handoff；hub 路径 pi-hub（仓外，2026-12-18 确认维持） | `pi-agent-handoff/src/brief.ts`（`buildKickoff`/`buildPointerKickoff`/`POINTER_HINT`）；hub 侧 `pi-hub-server@0.59.0 src/handoff.mjs:52 kickoffText`（首行 tag、次行 `[交接] 来自会话 <from\|unattached>（cwd: …）`、有 goal 时第三行 `目标：<goal>`、空行后 brief 原样） |
+| 正文（brief） | 自包含任务正文；长度/归档归它 | 各触发源自己 | handoff `src/brief.ts`+`src/brief-compose.ts`；taskboard `src/pump.mjs:157 buildBrief`；mailbox `bin/mailbox-send` 原文 |
+| 传输字段 `kickoff` | 纯字符串，校验+透传，**不拼标签** | pi-peer-agent | `src/policy.mjs:77 kickoffText`；`src/spawn-api.mjs` |
+
+长度口径分属三层：hub 下限 40 字符（peer-agent `src/transports/hub.mjs HUB_MIN_BRIEF_CHARS`）；
+brief 32 KiB（handoff，contract-check C15）；`maxKickoffBytes`（peer-agent env）。
+hub 侧 `GET /v1/handoff` 能力面固定 `{available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`
+（2026-12-18 依 `pi-hub-server@0.59.0 src/handoff.mjs handoffCapability` 核实）；`POST /v1/handoff` 契约
+「信封由 hub 拼、brief 原文透传」由 hub 侧确认，改头/改尾会先通知本仓。
+
+协作链：`pi-auto（到线提醒）/ 手工 / handoff-new → pi-agent-handoff（产 brief+换会话）`；
+`pi-taskboard pump / mailbox-send / handoff-watch（仓外）→ pi-peer-agent（拉平级会话）→ POST /v1/handoff（pi-hub，仓外）`；
+`pi-taskboard pump → mailbox-send → pi-mailbox inbox → 同 cwd 空闲活会话（复用路径）`；
+`pi-auto off+next → state/auto/next/<sha8>.json → handoff-watch（仓外）`。
+
+**端点解析三份，只一份是重复待对拍**：`pi-agent-handoff/src/providers/hub.ts:87` 与
+`pi-peer-agent/src/transports/hub.mjs resolveHubEndpoint` 同式独立实现（`PI_HUB_URL` > `listen.json` > 回环；
+token `PI_HUB_TOKEN` > `token` 文件）——保持两包独立实现（PLAN §10），对拍门禁列入待办（`.pi/plans/plugin-boundaries-20261218/PLAN.md` §3.2）；
+`pi-hub-status/src/status.ts:53 resolveHubTarget` 口径不同（`PI_HUB_HOST`/`PI_HUB_PORT`，对齐 hub 监听面，只读展示），不合并、不算重复。
+2026-12-18 hub 侧确认：hub 监听面优先级 = serve flag > `PI_HUB_HOST`/`PI_HUB_PORT` > `listen.json` > 默认；
+`PI_HUB_URL` / `PI_HUB_TOKEN` 是 hub **spawn 时注入子进程**的（`pi-hub-server@0.59.0 src/pi-session.mjs:116-121`，
+真实绑定地址通配归一回环 + 会话窄令牌），所以客户端 `PI_HUB_URL` > `listen.json`、`PI_HUB_TOKEN` > token 文件的优先级与 hub 语义一致
+（`listen.json` 在装 systemd/写 hub.env 后可能不反映实际监听，子进程内应优先信 `PI_HUB_URL`；attach 会话不注入窄令牌，回退主 token 文件）。
+contract-check 新增 resolver 行为对拍时覆盖这两条（客户端优先级 + attach 回退），以及 `minBriefChars/maxBriefBytes` 与 hub capability 一致。
+
+**复用空闲会话判据两份且分叉（待裁定，见 PLAN §3.1）**：peer-agent `src/state.mjs:277 pickReusablePeer` 只排除
+`busy===true`（字段缺失算可用），taskboard `src/mailbox.mjs:187 reusableSessionFor` 要求 `busy===false` 并排除子代理会话、
+投递带 `--session-id` + 幂等 `--id`；裁定前不做语义改动。
