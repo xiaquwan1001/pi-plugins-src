@@ -137,6 +137,93 @@ test("pump allow parser is fail-closed and matches peer-agent precedence", (t) =
 	assert.equal(task.state, "todo");
 });
 
+test("pump too_many_peer failure cools down: no 15s retry/event spam, other tasks still dispatch, retry after 60s", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	writeAllow(g.env, g.cwd, true);
+	const t0 = 100_000;
+	const task = createTask({ title: "peer full", cwd: g.cwd }, { env: g.env, now: 1000 }).task;
+	let failCalls = 0;
+	const failPeer = () => {
+		failCalls += 1;
+		return {
+			status: 3,
+			stdout: JSON.stringify({ ok: false, reason: "too_many_peer", message: "2 live peer session(s) in this cwd", retryable: false }),
+			stderr: "",
+		};
+	};
+	const first = pumpOnce({ env: g.env, now: t0, spawnFn: failPeer });
+	assert.equal(first.dispatched[0].action, "requeued");
+	assert.equal(first.dispatched[0].cooldownUntil, new Date(t0 + 60_000).toISOString());
+	let after = showTask(task.id, { env: g.env }).task;
+	assert.equal(after.state, "todo");
+	assert.equal(after.queue_reason, `spawn:too_many_peer@${t0 + 60_000}`);
+	const db = openDb({ env: g.env });
+	const eventCount = (event) => Number(db.prepare("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND event = ?").get(task.id, event).n);
+	assert.equal(eventCount("pump.spawn_failed"), 1);
+	assert.equal(eventCount("pump.reserved"), 1);
+	db.close();
+
+	// 阴性控制 1：另一条 ready 任务在冷却期内仍可派发（冷却只跳过这一条，不堵队列）
+	const task2 = createTask({ title: "other work", cwd: g.cwd }, { env: g.env, now: t0 + 1 }).task;
+	const mid = pumpOnce({ env: g.env, now: t0 + 15_000, spawnFn: okSpawn() });
+	assert.deepEqual(mid.dispatched.map((d) => d.taskId), [task2.id]);
+	assert.equal(showTask(task2.id, { env: g.env }).task.state, "reserved");
+
+	// 阴性控制 2：冷却期内不重派、不新增 spawn_failed/reserved event，dry-run 明确给出冷却原因
+	const dry = pumpOnce({ env: g.env, now: t0 + 16_000, dryRun: true });
+	assert.equal(dry.planned.length, 1);
+	assert.equal(dry.planned[0].taskId, task.id);
+	assert.equal(dry.planned[0].action, "skip");
+	assert.equal(dry.planned[0].queueReason, "budget:spawn_cooldown");
+	assert.equal(pumpOnce({ env: g.env, now: t0 + 59_999, spawnFn: okSpawn() }).dispatched.length, 0);
+	assert.equal(failCalls, 1);
+	after = showTask(task.id, { env: g.env }).task;
+	assert.equal(after.state, "todo");
+	assert.equal(after.queue_reason, `spawn:too_many_peer@${t0 + 60_000}`);
+	const db2 = openDb({ env: g.env });
+	assert.equal(Number(db2.prepare("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND event = 'pump.spawn_failed'").get(task.id).n), 1);
+	assert.equal(Number(db2.prepare("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND event = 'pump.reserved'").get(task.id).n), 1);
+	db2.close();
+
+	// 冷却到期后可重派
+	const retry = pumpOnce({ env: g.env, now: t0 + 60_000, spawnFn: okSpawn() });
+	assert.equal(retry.dispatched[0].taskId, task.id);
+	assert.equal(retry.dispatched[0].action, "reserved");
+	assert.equal(showTask(task.id, { env: g.env }).task.state, "reserved");
+});
+
+test("pump retryable too_many_live failure backs off; no spawn during cooldown, redispatches after", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	writeAllow(g.env, g.cwd, true);
+	const t0 = 200_000;
+	const task = createTask({ title: "hub full", cwd: g.cwd }, { env: g.env, now: 1000 }).task;
+	let calls = 0;
+	const failHub = () => {
+		calls += 1;
+		return {
+			status: 3,
+			stdout: JSON.stringify({ ok: false, reason: "too_many_live", message: "hub at MAX_LIVE", retryable: true }),
+			stderr: "",
+		};
+	};
+	const first = pumpOnce({ env: g.env, now: t0, spawnFn: failHub });
+	assert.equal(first.dispatched[0].action, "requeued");
+	assert.equal(first.dispatched[0].retryable, true);
+	assert.equal(first.dispatched[0].cooldownUntil, new Date(t0 + 60_000).toISOString());
+	assert.equal(showTask(task.id, { env: g.env }).task.queue_reason, `spawn:too_many_live@${t0 + 60_000}`);
+
+	const quiet = pumpOnce({ env: g.env, now: t0 + 15_000, spawnFn: failHub });
+	assert.equal(quiet.dispatched.length, 0);
+	assert.equal(calls, 1);
+	assert.equal(showTask(task.id, { env: g.env }).task.state, "todo");
+
+	const after = pumpOnce({ env: g.env, now: t0 + 60_000, spawnFn: okSpawn() });
+	assert.equal(after.dispatched[0].action, "reserved");
+	assert.equal(showTask(task.id, { env: g.env }).task.state, "reserved");
+});
+
 test("pump spawn quota counts ledger at-window and excludes reused (matches peer-agent)", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());

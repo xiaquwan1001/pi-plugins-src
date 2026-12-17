@@ -33,6 +33,12 @@ export function writeAllow(env, cwd, enabled = true) {
 	fs.writeFileSync(file, JSON.stringify({ version: 1, defaultEnabled: false, workspaces: [{ path: real, enabled }] }));
 }
 
+export function deadPid() {
+	const r = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+	if (!r.pid) throw new Error("failed to spawn short-lived child for dead pid");
+	return r.pid;
+}
+
 export function cli(env, args, opts = {}) {
 	const r = spawnSync(process.execPath, [BIN, ...args], {
 		env,

@@ -511,8 +511,15 @@ export function claimTask(input = {}, opts = {}) {
 			reapInTx(db, { now, host });
 			const ttlSec = parseTtlSec(input.ttl, DEFAULT_TTL_SEC);
 			const reserveToken = input.reserve ? String(input.reserve) : null;
-			const pid = Number.isInteger(Number(input.pid)) ? Number(input.pid) : process.pid;
-			const proc = input.procStart ?? (pid === process.pid ? procStart(process.pid) : undefined);
+			// pid===null 表示不记录 pid（独立 CLI 短命进程：只按 TTL 回收）；未提供时保持 process.pid 默认。
+			let pid;
+			if (input.pid === null) {
+				pid = null;
+			} else {
+				const candidate = Number(input.pid ?? process.pid);
+				pid = Number.isInteger(candidate) ? candidate : process.pid;
+			}
+			const proc = pid === null ? undefined : (input.procStart ?? (pid === process.pid ? procStart(process.pid) : undefined));
 
 			let task;
 			let reservation = null;
@@ -569,7 +576,7 @@ export function claimTask(input = {}, opts = {}) {
 			// pump 派出的 worker 走 CLI 时拿不到 hub 会话 env：reservation 上已有 spawn 返回的 worker_session_id，
 			// 用它补 lease.session_id，后续同会话调用 taskboard 工具时 touchSessionLeases 才能命中续租。
 			const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? reservation?.worker_session_id ?? null;
-			const owner = input.owner ?? sessionId ?? `pid:${pid}`;
+			const owner = input.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
 			const actor = owner;
 			if (task.state !== "todo" && task.state !== "reserved") {
 				return stateError("invalid-state", `task ${task.id} is ${task.state}, not claimable`);
@@ -1045,10 +1052,6 @@ export function listResources(opts = {}) {
 	} finally {
 		if (own) db.close();
 	}
-}
-
-export function setTaskQueueReason(db, taskId, reason, now) {
-	db.prepare("UPDATE tasks SET queue_reason = ?, updated_at = ? WHERE id = ?").run(reason, iso(now), taskId);
 }
 
 export function reapForPump(db, ctx) {
