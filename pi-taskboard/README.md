@@ -9,7 +9,7 @@
 
 | 入口 | 说明 |
 |---|---|
-| 工具 `taskboard` | 一个多动作工具：`create / list / show / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / brief / reap` |
+| 工具 `taskboard` | 一个多动作工具：`create / list / show / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / brief / reap` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
 | CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出，退出码 `0` 成功 / `2` 输入非法 / `3` 前置不满足（无 ready/锁被占/token 失效/deps 未满足）/ `4` 存储或环境不可用 |
 | `taskboard pump --once` | 无状态机械派发器（systemd user timer 每 15s 调一次，见 `systemd/`）；把 ready 任务预留给 `pi-peer-agent` 拉起的目标项目 worker |
