@@ -100,7 +100,7 @@ const STATE_ROOTS = [
 		markers: [/PI_AUTO_AGENT_STATE/, /["']state["']\s*,\s*["']auto["']/, /state\/auto/],
 		writers: ["pi-auto"], // 唯一写方：`pi-auto/src/kit/paths.ts` 的 autoRoot()
 		// 只读：pi-peer-agent 读 `takeover/allow.json`（无值守来源的白名单唯一真源，PLAN §3-2），不写。
-		readers: ["pi-peer-agent"],
+		readers: ["pi-peer-agent", "pi-taskboard"],
 	},
 	{
 		id: "state/orchestrator",
@@ -139,7 +139,13 @@ const STATE_ROOTS = [
 		markers: [/["']state["']\s*,\s*["']session-spawn["']/, /state\/session-spawn/],
 		writers: ["pi-peer-agent"], // 唯一写方：src/state.mjs 的 ledger/audit（成功才写）
 		// 只读：pi-orchestrator 现算每小时 spawn 配额（budget.mjs readPeerAgentFacts），不写。
-		readers: ["pi-orchestrator"],
+		readers: ["pi-orchestrator", "pi-taskboard"],
+	},
+	{
+		id: "state/taskboard",
+		markers: [/["']state["']\s*,\s*["']taskboard["']/, /state\/taskboard/],
+		writers: ["pi-taskboard"], // 唯一写方：src/paths.mjs 的 stateRoot()
+		readers: [],
 	},
 	{
 		id: "wechat inbox-queue",

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-15",
+  "updated": "2026-12-17",
   "note": "SSOT of this file is registry.tsv in the monorepo; scripts/gen-catalog.mjs regenerates it and --check fails when they drift.",
   "packages": [
     {
@@ -243,6 +243,23 @@
       ],
       "summary": "Stdio MCP server skeleton with newline framing and JSON-RPC dispatch; used by web-search and the WeChat gateway.",
       "requires": []
+    },
+    {
+      "dir": "pi-taskboard",
+      "npm": "pi-taskboard",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "optional",
+      "loadsAs": [
+        "extension",
+        "tools",
+        "command",
+        "cli"
+      ],
+      "summary": "Mechanical task claim board: SQLite queue, atomic leases/token fencing, dependency gates, named resource mutexes and a stateless pump for peer dispatch.",
+      "requires": [
+        "pi-plugin-kit"
+      ]
     }
   ]
 }
