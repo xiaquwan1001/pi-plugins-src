@@ -23,7 +23,6 @@
     "pi-peer-agent",
     "mcp-stdio-server",
     "pi-plugins-ecosystem",
-    "pi-orchestrator",
     "pi-taskboard"
   ],
   "scripts": {

@@ -98,5 +98,5 @@ test("addCommands selects by tier and never returns a lib", () => {
 	assert.ok(core.every((c) => c.command[0] === "pi" && c.command[1] === "install" && c.command[2].startsWith("npm:")));
 	assert.ok(core.every((c) => c.command[2].includes("@")));
 	const optional = addCommands(catalog, { tier: "optional" }).map((c) => c.npm).sort();
-	assert.deepEqual(optional, ["pi-hub-status", "pi-orchestrator-plugin", "pi-peer-agent", "pi-taskboard", "pi-wechat-gateway"]);
+	assert.deepEqual(optional, ["pi-hub-status", "pi-peer-agent", "pi-taskboard", "pi-wechat-gateway"]);
 });

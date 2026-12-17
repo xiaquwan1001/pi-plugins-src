@@ -40,6 +40,8 @@
 // 2026-12-16 跨插件协作/兼容审计新增 C30–C32：spawn provider key/版本失配（peer-agent ↔ orchestrator）/
 //   orchestrator 配额读数与 peer-agent ledger 阈值、计数同式 / 发布面无 `export *` 内部泄漏。
 //   C1/C28 扩到独立读方（peer-agent / orchestrator）。
+// 2026-12-17 pi-orchestrator 退役：目录保留为只读源码归档，不再进 workspace/catalog/ci-matrix/注册面；
+//   C1/C28/C30/C31 对其归档源码的只读对拍保留（不复活活跃面，仅防归档代码与现役契约静默漂移）。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -195,14 +197,14 @@ const MAILBOX_IMPLS = [
 	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
 	["pi-wechat-gateway/src/config.ts", "独立实现 wechat（只用于 presence 名册根）"],
 	["pi-peer-agent/src/state.mjs", "独立读方 peer-agent（可选插件必须不装 mailbox 也能用）"],
-	["pi-orchestrator/src/budget.mjs", "独立读方 orchestrator（可选插件必须不装 mailbox 也能用）"],
+	["pi-orchestrator/src/budget.mjs", "独立读方 orchestrator（已退役只读归档；不装 mailbox 也能算槽位的兼容对拍）"],
 ];
 
 /** 转出出口：当前没有（历史 lock/follow 已退役）。留空数组表达「谁都不许自带实现」。 */
 const MAILBOX_REEXPORTS = [];
 
 async function checkMailboxRoots() {
-	const id = "C1 本体 + 独立读方（wechat/peer-agent/orchestrator）行为同式";
+	const id = "C1 本体 + 独立读方（wechat/peer-agent/orchestrator 只读归档）行为同式";
 	const loaded = [];
 	const failed = [];
 	for (const rel of MAILBOX_REEXPORTS) {
@@ -1230,7 +1232,7 @@ function checkPresenceEntryUnique() {
 		"pi-wechat-gateway/src/config.ts", // 独立实现 wechat 的根解析（C1 对拍）
 		"pi-wechat-gateway/src/presence.ts", // 刻意的独立实现，C27 对拍
 		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
-		"pi-orchestrator/src/budget.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能算槽位）
+		"pi-orchestrator/src/budget.mjs", // 已退役只读归档（C1 对拍根解析；不装 mailbox 也要能算槽位的兼容对拍）
 		"pi-mailbox/bin/contract-check.mjs", // 本门自己的判据文本
 	]);
 	const patterns = [
@@ -1438,12 +1440,13 @@ async function checkNextMarkerShape() {
 }
 
 /**
- * C30：spawn provider 的第二个仓内消费方 `pi-orchestrator` 必须与注册方同 key / 同版本口径。
+ * C30：spawn provider 的仓内消费者 `pi-orchestrator` 必须与注册方同 key / 同版本口径。
  * 判据：① 两侧源码的 Symbol.for 键逐字相同；② 注册侧版本常量仍是 1；③ 行为上给 version:2 的 provider
  * 必须报 `version-mismatch:2:1`（不静默退回 CLI、不报成「没装」）。
+ * 2026-12-17：`pi-orchestrator` 已退役，源码目录只读归档；本判据保留为归档代码的只读兼容对拍。
  */
 async function checkSpawnProviderConsumerContract() {
-	const id = "C30 spawn provider 契约（pi-peer-agent ↔ pi-orchestrator：同 key/版本失配可诊断）";
+	const id = "C30 spawn provider 契约（pi-peer-agent ↔ pi-orchestrator 只读归档：同 key/版本失配可诊断）";
 	const problems = [];
 	const peerSrc = read("pi-peer-agent/src/spawn-api.mjs") ?? "";
 	const orchSrc = read("pi-orchestrator/src/dispatch.mjs") ?? "";
@@ -1475,9 +1478,10 @@ async function checkSpawnProviderConsumerContract() {
 /**
  * C31：`pi-orchestrator` 现算的 peer 配额读数必须与 `pi-peer-agent` 的阈值/ledger 计数同式
  * （两包独立发布，所以不做共享 import，改由本门对拍默认值、env 覆盖与 1h 计数）。
+ * 2026-12-17：`pi-orchestrator` 已退役，源码目录只读归档；本判据保留为归档代码的只读兼容对拍。
  */
 async function checkOrchestratorQuotaParity() {
-	const id = "C31 orchestrator 配额读数 ↔ peer-agent ledger（阈值/计数同式）";
+	const id = "C31 orchestrator 只读归档配额读数 ↔ peer-agent ledger（阈值/计数同式）";
 	const problems = [];
 	let envMod;
 	let stateMod;
