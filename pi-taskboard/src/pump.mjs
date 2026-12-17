@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { agentDir } from "pi-plugin-kit";
 
 import { openDb, withRead, withTx } from "./db.mjs";
-import { iso, boardEnabled, boardMaxParallel, flushNotifications } from "./core.mjs";
+import { iso, boardEnabled, boardMaxParallel, flushNotifications, rotateTasks } from "./core.mjs";
+import { syncPointers } from "./pointer.mjs";
 import { listMailboxPeers, reusableSessionFor, sendReuseDispatch } from "./mailbox.mjs";
 import { briefsDir } from "./paths.mjs";
 import { envError } from "./errors.mjs";
@@ -288,6 +289,14 @@ export function pumpOnce(opts = {}) {
 			if (reapNotifications.length > 0) {
 				flushNotifications(db, { env, now }, reapNotifications);
 			}
+			// 轮回：把超出保留窗口的终态任务移出活跃面（只置 archived_at；默认 keep=10/older=3d，无候选则零写盘）。
+			let rotated = 0;
+			try {
+				const rot = rotateTasks({ env, now, actor: "pump" }, { env, now, db });
+				if (rot?.ok) rotated = rot.count;
+			} catch {
+				/* 轮转为旁路，不阻塞派发 */
+			}
 			let peersCache = null;
 			const usedReuseSessions = new Set();
 			const mailboxTimeoutMs = opts.mailboxTimeoutMs;
@@ -445,7 +454,12 @@ export function pumpOnce(opts = {}) {
 					});
 				}
 			}
-			return { ok: true, dryRun: false, dispatched: results };
+			try {
+				syncPointers(db, { env, now });
+			} catch {
+				/* best-effort pointer refresh */
+			}
+			return { ok: true, dryRun: false, dispatched: results, ...(rotated > 0 ? { rotated } : {}) };
 		}
 	} catch (error) {
 		return envError("pump-failed", String(error?.message ?? error));

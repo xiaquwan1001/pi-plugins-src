@@ -49,7 +49,8 @@ export default function (pi: ExtensionAPI) {
 		label: "Taskboard",
 		description:
 			"Mechanical task claim board (SQLite-backed shared queue). Any session can create/claim/update tasks; claims are atomic leases with fencing tokens, dependency gates and named resource mutexes. " +
-			"Actions: create/draft, list, show, claim, heartbeat, progress/note, done/fail/block/release, promote, unblock/retry/cancel, dep, resource, config, brief, reap. " +
+			"Actions: create/draft, list, show, update, claim, heartbeat, progress/note, done/fail/block/release, promote, unblock/retry/cancel, dep, resource, config, rotate, index, brief, reap. " +
+			"Tasks carry level p0..p3, optional dueAt/expiresAt (stale tasks are not claimable), progressNote; terminal tasks rotate (archive) out of the hot view and a generated pointer file can be auto-refreshed. " +
 			"No orchestrator role and no up-front DAG: create one task, or chain with deps; workers call claim themselves.",
 		parameters: Type.Object({
 			action: Type.Union([
@@ -73,6 +74,9 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("config"),
 				Type.Literal("brief"),
 				Type.Literal("reap"),
+				Type.Literal("update"),
+				Type.Literal("rotate"),
+				Type.Literal("index"),
 			]),
 			id: Type.Optional(Type.String({ description: "Task id (t-YYYYMMDD-xxxxxx); prefix accepted where unambiguous" })),
 			title: Type.Optional(Type.String({ description: "create: task title (≤160 chars)" })),
@@ -84,6 +88,20 @@ export default function (pi: ExtensionAPI) {
 			deps: Type.Optional(Type.Array(Type.String(), { description: "create: task ids this task waits for" })),
 			locks: Type.Optional(Type.Array(Type.String(), { description: "create: resource locks key[:amount]" })),
 			priority: Type.Optional(Type.Number()),
+			level: Type.Optional(Type.String({ description: "Task level: p0 | p1 | p2 | p3 (default p2)" })),
+			dueAt: Type.Optional(Type.String({ description: "create/update: due time ISO 8601 or YYYY-MM-DD (or 'none' to clear)" })),
+			expiresAt: Type.Optional(
+				Type.String({ description: "create/update: stale-after time ISO 8601 or YYYY-MM-DD (expired/stale tasks are skipped by claim; 'none' clears)" }),
+			),
+			archived: Type.Optional(Type.Boolean({ description: "list: include rotated/archived tasks" })),
+			due: Type.Optional(Type.Boolean({ description: "list: only overdue (due_at <= now) non-terminal tasks" })),
+			stale: Type.Optional(Type.Boolean({ description: "list: only stale (expires_at <= now) non-terminal tasks" })),
+			file: Type.Optional(Type.String({ description: "index: pointer markdown file (default: board config pointer_file / env / POINTER.md)" })),
+			recent: Type.Optional(Type.Number({ description: "index: number of recent done tasks to list (default 10)" })),
+			mode: Type.Optional(Type.String({ description: "index: write (default) | check | dry-run" })),
+			keep: Type.Optional(Type.Number({ description: "rotate: keep newest N terminal tasks per board" })),
+			olderThan: Type.Optional(Type.Number({ description: "rotate: only rotate terminal tasks finished more than DAYS ago" })),
+			pointerFile: Type.Optional(Type.String({ description: "config: markdown file to auto-refresh as task pointer (or 'none' to clear)" })),
 			draft: Type.Optional(Type.Boolean({ description: "create: start in state new (unrefined) instead of todo" })),
 			key: Type.Optional(Type.String({ description: "create: idempotency key" })),
 			maxAttempts: Type.Optional(Type.Number()),
@@ -143,6 +161,9 @@ export default function (pi: ExtensionAPI) {
 								deps: params.deps,
 								locks: params.locks,
 								priority: params.priority,
+								level: params.level,
+								dueAt: params.dueAt,
+								expiresAt: params.expiresAt,
 								draft: params.draft === true,
 								key: params.key,
 								maxAttempts: params.maxAttempts,
@@ -162,14 +183,48 @@ export default function (pi: ExtensionAPI) {
 								cwd: params.board ? undefined : (params.cwd ?? identity.cwd),
 								state: params.state,
 								role: params.role,
+								level: params.level,
 								ready: params.ready === true,
 								all: params.all === true,
+								due: params.due === true,
+								stale: params.stale === true,
+								archived: params.archived === true,
 							},
 							{ env, now },
 						);
 						break;
 					case "show":
 						result = core.showTask(params.id, { env, now });
+						break;
+					case "update":
+						result = core.updateTask(
+							params.id,
+							{
+								level: params.level,
+								priority: params.priority,
+								dueAt: params.dueAt,
+								expiresAt: params.expiresAt,
+								title: params.title,
+								actor: identity.owner,
+							},
+							{ env, now },
+						);
+						break;
+					case "rotate":
+						result = core.rotateTasks(
+							{ board: params.board, cwd: params.cwd ?? identity.cwd, keep: params.keep, olderThan: params.olderThan, actor: identity.owner },
+							{ env, now },
+						);
+						break;
+					case "index":
+						result = (await import("../src/pointer.mjs")).pointerCommand({
+							env,
+							now,
+							board: params.board ?? (params.cwd ? core.boardForCwd(params.cwd) : core.boardForCwd(identity.cwd)),
+							file: params.file,
+							recent: params.recent ?? 10,
+							mode: params.mode === "check" ? "check" : params.mode === "dry-run" ? "dry-run" : "write",
+						});
 						break;
 					case "claim": {
 						const deadline = Date.now() + Math.max(0, Math.min(3600, Number(params.wait ?? 0))) * 1000;
@@ -274,13 +329,14 @@ export default function (pi: ExtensionAPI) {
 							{
 								maxParallel: params.maxParallel,
 								enabled: params.enabled === undefined ? undefined : params.enabled === true,
+								pointerFile: params.pointerFile,
 							},
 							{ env, now },
 						);
 						break;
 					}
 					case "brief":
-						result = core.brief({ env, now });
+						result = core.brief({ env, now, board: params.board, cwd: params.board ? undefined : (params.cwd ?? identity.cwd) });
 						break;
 					case "reap":
 						result = core.reapExpired({ env, now });
@@ -304,6 +360,8 @@ export default function (pi: ExtensionAPI) {
 				else if (params.action === "create") text = `created ${result.task.id} state=${result.task.state} board=${result.task.board}`;
 				else if (["heartbeat"].includes(params.action)) text = `heartbeat ${result.id} attempt=${result.attempt} expires=${result.expiresAt}`;
 				else if (params.action === "config") text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}`;
+				else if (params.action === "rotate") text = `rotated ${result.count}${result.count ? `: ${result.rotated.join(", ")}` : ""}`;
+				else if (params.action === "index") text = `pointer ${result.file} ${result.changed ? "updated" : "unchanged"}`;
 				else if (result.task) text = `task ${result.task.id} state=${result.task.state}${result.task.progress !== undefined ? ` progress=${result.task.progress}%` : ""}`;
 				else if (result.reaped) text = `reaped ${result.reaped.length}`;
 				else text = JSON.stringify(result);

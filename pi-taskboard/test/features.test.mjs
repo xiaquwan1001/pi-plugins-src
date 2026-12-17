@@ -1,0 +1,332 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { openDb } from "../src/db.mjs";
+
+import { cli, tempBoard } from "./helpers.mjs";
+import {
+	blockTask,
+	claimTask,
+	completeTask,
+	createTask,
+	listTasks,
+	progressTask,
+	rotateTasks,
+	setBoardConfig,
+	showTask,
+	updateTask,
+	brief,
+} from "../src/core.mjs";
+import { POINTER_BEGIN, POINTER_END, pointerCommand, renderPointerBlock } from "../src/pointer.mjs";
+
+function ctx(t) {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	return g;
+}
+
+test("level: p0..p3 validation, ordering (priority then level), filter", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = 1000;
+	const low = createTask({ title: "low", cwd, level: "p3" }, { env, now });
+	assert.equal(low.ok, true);
+	assert.equal(low.task.level, "p3");
+	const high = createTask({ title: "high", cwd, level: "P1" }, { env, now });
+	assert.equal(high.task.level, "p1");
+	const p0 = createTask({ title: "crit", cwd, level: "p0" }, { env, now });
+	const prio = createTask({ title: "prio", cwd, priority: 5, level: "p3" }, { env, now });
+	const bad = createTask({ title: "bad", cwd, level: "urgent" }, { env, now });
+	assert.equal(bad.ok, false);
+	assert.equal(bad.reason, "invalid-level");
+
+	const listed = listTasks({ cwd }, { env, now });
+	assert.deepEqual(
+		listed.tasks.map((x) => x.id),
+		[prio.task.id, p0.task.id, high.task.id, low.task.id],
+	);
+	const onlyP0 = listTasks({ cwd, level: "p0" }, { env, now });
+	assert.deepEqual(onlyP0.tasks.map((x) => x.id), [p0.task.id]);
+	const invalidFilter = listTasks({ cwd, level: "nope" }, { env, now });
+	assert.equal(invalidFilter.ok, false);
+	assert.equal(invalidFilter.reason, "invalid-level");
+});
+
+test("timeliness: due/expires parse, overdue/stale flags, stale claim skip and update renew", (t) => {
+	const { env, cwd } = ctx(t);
+	const t0 = Date.parse("2026-12-17T00:00:00.000Z");
+	const created = createTask(
+		{ title: "due soon", cwd, level: "p1", dueAt: "2026-12-18", expiresAt: "2026-12-19T00:00:00Z" },
+		{ env, now: t0 },
+	);
+	assert.equal(created.ok, true);
+	assert.equal(created.task.due_at, "2026-12-18T00:00:00.000Z");
+	assert.equal(created.task.expires_at, "2026-12-19T00:00:00.000Z");
+	assert.equal(created.task.overdue, false);
+	assert.equal(created.task.stale, false);
+
+	const badDue = createTask({ title: "bad", cwd, dueAt: "tomorrow" }, { env, now: t0 });
+	assert.equal(badDue.ok, false);
+	assert.equal(badDue.reason, "invalid-due-at");
+	const badExp = createTask({ title: "bad", cwd, expiresAt: "not-a-date" }, { env, now: t0 });
+	assert.equal(badExp.ok, false);
+	assert.equal(badExp.reason, "invalid-expires-at");
+
+	const tAfterDue = Date.parse("2026-12-18T12:00:00Z");
+	const listed = listTasks({ cwd }, { env, now: tAfterDue });
+	const cur = listed.tasks.find((x) => x.id === created.task.id);
+	assert.equal(cur.overdue, true);
+	assert.equal(cur.stale, false);
+	assert.equal(cur.ready, true);
+	assert.equal(listTasks({ cwd, due: true }, { env, now: tAfterDue }).tasks.length, 1);
+	assert.equal(listTasks({ cwd, due: true }, { env, now: t0 }).tasks.length, 0);
+
+	const tStale = Date.parse("2026-12-19T00:00:01Z");
+	const staleList = listTasks({ cwd, stale: true }, { env, now: tStale });
+	assert.deepEqual(staleList.tasks.map((x) => x.id), [created.task.id]);
+	const auto = claimTask({ cwd }, { env, now: tStale });
+	assert.equal(auto.ok, false);
+	assert.equal(auto.reason, "no-ready");
+	const byId = claimTask({ id: created.task.id }, { env, now: tStale });
+	assert.equal(byId.ok, false);
+	assert.equal(byId.reason, "task-stale");
+
+	const renewed = updateTask(created.task.id, { expiresAt: "2026-12-20T00:00:00Z" }, { env, now: tStale, actor: "tester" });
+	assert.equal(renewed.ok, true);
+	assert.equal(renewed.task.expires_at, "2026-12-20T00:00:00.000Z");
+	const claimed = claimTask({ cwd }, { env, now: tStale });
+	assert.equal(claimed.ok, true);
+	assert.equal(claimed.task.id, created.task.id);
+});
+
+test("progress/note persists progress_note; update metadata fields and clearing", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = 5000;
+	const created = createTask({ title: "work", cwd, dueAt: "2026-12-18" }, { env, now });
+	const claimed = claimTask({ id: created.task.id }, { env, now });
+	const p = progressTask(created.task.id, claimed.token, { percent: 40, note: "跑了一半" }, { env, now: now + 1 });
+	assert.equal(p.ok, true);
+	assert.equal(p.task.progress, 40);
+	assert.equal(p.task.progress_note, "跑了一半");
+	const noteOnly = progressTask(created.task.id, claimed.token, { note: "卡在编译" }, { env, now: now + 2 });
+	assert.equal(noteOnly.task.progress_note, "卡在编译");
+	assert.equal(noteOnly.task.progress, 40);
+	const shown = showTask(created.task.id, { env, now: now + 2 });
+	assert.equal(shown.task.progress_note, "卡在编译");
+
+	const upd = updateTask(created.task.id, { level: "p0", priority: 9, title: "renamed", dueAt: "none" }, { env, now: now + 3, actor: "x" });
+	assert.equal(upd.ok, true);
+	assert.equal(upd.task.level, "p0");
+	assert.equal(upd.task.priority, 9);
+	assert.equal(upd.task.title, "renamed");
+	assert.equal(upd.task.due_at, null);
+	const events = showTask(created.task.id, { env, now: now + 3 }).events.map((e) => e.event);
+	assert.ok(events.includes("update"));
+	const none = updateTask(created.task.id, {}, { env, now });
+	assert.equal(none.ok, false);
+	assert.equal(none.reason, "invalid-input");
+});
+
+test("rotate: archives old terminal tasks beyond keep window; list hides, show/list --archived still read; idempotent", (t) => {
+	const { env, cwd } = ctx(t);
+	const day = 86400 * 1000;
+	const base = Date.parse("2026-12-01T00:00:00Z");
+	const ids = [];
+	for (let i = 0; i < 4; i += 1) {
+		const at = base + i * day;
+		const created = createTask({ title: `done-${i}`, cwd }, { env, now: at });
+		const claimed = claimTask({ id: created.task.id }, { env, now: at + 1000 });
+		const done = completeTask(created.task.id, claimed.token, { summary: `ok ${i}` }, { env, now: at + 2000 });
+		assert.equal(done.ok, true);
+		ids.push(created.task.id);
+	}
+	const now = base + 20 * day;
+	// keep=2 only: newest 2 kept, oldest 2 archived
+	const r1 = rotateTasks({ cwd, keep: 2 }, { env, now });
+	assert.equal(r1.ok, true);
+	assert.equal(r1.count, 2);
+	assert.deepEqual(r1.rotated.sort(), [ids[0], ids[1]].sort());
+	const listed = listTasks({ cwd, all: true }, { env, now });
+	assert.deepEqual(listed.tasks.map((x) => x.id).sort(), [ids[2], ids[3]].sort());
+	const archivedList = listTasks({ cwd, all: true, archived: true }, { env, now });
+	assert.equal(archivedList.tasks.length, 4);
+	const shown = showTask(ids[0], { env, now });
+	assert.equal(shown.ok, true);
+	assert.equal(shown.task.archived, true);
+	const r2 = rotateTasks({ cwd, keep: 2 }, { env, now });
+	assert.equal(r2.count, 0);
+	// archived task cannot be updated/reopened
+	const retry = updateTask(ids[0], { level: "p0" }, { env, now });
+	assert.equal(retry.ok, false);
+	assert.equal(retry.reason, "task-archived");
+	const reopen = cli(env, ["retry", ids[0], "--json"]);
+	assert.equal(reopen.json.ok, false);
+	assert.equal(reopen.json.reason, "task-archived");
+	assert.equal(reopen.code, 3);
+
+	// older-than only: with keep default 0, a fresh done stays untouched
+	const c2 = createTask({ title: "fresh", cwd }, { env, now });
+	const cl2 = claimTask({ id: c2.task.id }, { env, now });
+	completeTask(c2.task.id, cl2.token, { summary: "ok" }, { env, now: now + 1000 });
+	const r3 = rotateTasks({ cwd, olderThan: 1 }, { env, now: now + 2000 });
+	assert.equal(r3.count, 2); // the two kept from before are older than 1 day; fresh stays
+	const stillThere = listTasks({ cwd, all: true, archived: true }, { env, now: now + 2000 });
+	assert.ok(stillThere.tasks.some((x) => x.id === c2.task.id && !x.archived));
+});
+
+test("pointer: generated block preserves outside text, --check detects drift, dry-run no write, auto-refresh on mutations", (t) => {
+	const { env, cwd, dir } = ctx(t);
+	const file = path.join(dir, "POINTER.md");
+	fs.writeFileSync(file, "# 手写头\n\n外部内容逐字保留。\n\n<!-- BEGIN generated:taskboard-pointer -->\n旧内容\n<!-- END generated:taskboard-pointer -->\n\n尾注保留\n");
+
+	const now = 10_000;
+	const created = createTask({ title: "指针任务", cwd, level: "p1", dueAt: "2026-12-18" }, { env, now });
+	const claimed = claimTask({ id: created.task.id }, { env, now: now + 1 });
+	progressTask(created.task.id, claimed.token, { percent: 30, note: "进度描述ABC" }, { env, now: now + 2 });
+
+	const dry = pointerCommand({ env, now: now + 3, file, mode: "dry-run" });
+	assert.equal(dry.ok, true);
+	assert.equal(dry.changed, true);
+	assert.match(dry.diff, /指针任务/);
+	assert.match(fs.readFileSync(file, "utf8"), /旧内容/);
+
+	const wr = pointerCommand({ env, now: now + 3, file, mode: "write" });
+	assert.equal(wr.ok, true);
+	assert.equal(wr.changed, true);
+	const text = fs.readFileSync(file, "utf8");
+	assert.ok(text.startsWith("# 手写头\n\n外部内容逐字保留。\n\n"));
+	assert.ok(text.includes(POINTER_BEGIN) && text.includes(POINTER_END));
+	assert.ok(text.includes("进度描述ABC"));
+	assert.ok(text.includes("p1"));
+	assert.ok(text.includes("2026-12-18T00:00:00.000Z"));
+	assert.ok(text.endsWith("\n尾注保留\n"));
+	assert.equal(text.includes("旧内容"), false);
+
+	// same DB state => byte-idempotent
+	const checkOk = pointerCommand({ env, now: now + 99, file, mode: "check" });
+	assert.equal(checkOk.ok, true);
+	const wr2 = pointerCommand({ env, now: now + 99, file, mode: "write" });
+	assert.equal(wr2.changed, false);
+
+	// drift detection
+	fs.writeFileSync(file, text.replace("进度描述ABC", "被手改"));
+	const checkBad = pointerCommand({ env, now: now + 100, file, mode: "check" });
+	assert.equal(checkBad.ok, false);
+	assert.equal(checkBad.exitCode, 1);
+	assert.equal(checkBad.reason, "pointer-drift");
+	// missing file is also drift (not a silent pass)
+	const missing = pointerCommand({ env, now: now + 100, file: path.join(dir, "MISSING.md"), mode: "check" });
+	assert.equal(missing.ok, false);
+	assert.equal(missing.code, undefined);
+	assert.equal(missing.exitCode, 1);
+
+	// auto-refresh: configure board pointer_file; next mutation updates the block
+	const board = created.task.board;
+	const cfg = setBoardConfig(board, { pointerFile: file }, { env, now: now + 101 });
+	assert.equal(cfg.ok, true);
+	assert.equal(cfg.config.pointer_file, file);
+	completeTask(created.task.id, claimed.token, { summary: "完成落账" }, { env, now: now + 102 });
+	const afterDone = fs.readFileSync(file, "utf8");
+	assert.ok(afterDone.includes("完成落账"));
+	assert.ok(afterDone.includes("最近完成"));
+	assert.equal(afterDone.includes("被手改"), false);
+	const checkAfter = pointerCommand({ env, now: now + 103, file, mode: "check" });
+	assert.equal(checkAfter.ok, true);
+
+	// malformed markers are surfaced (exit 1), not silently appended
+	const badFile = path.join(dir, "BAD.md");
+	fs.writeFileSync(badFile, `# X\n\n${POINTER_BEGIN}\norphan\n`);
+	const malformed = pointerCommand({ env, now: now + 104, file: badFile, mode: "write" });
+	assert.equal(malformed.ok, false);
+	assert.equal(malformed.reason, "pointer-malformed");
+	assert.equal(malformed.exitCode, 1);
+
+	// CLI surface: index --check exit 0 / 1, rotate, update
+	const cliCheck = cli(env, ["index", "--file", file, "--check", "--json"]);
+	assert.equal(cliCheck.code, 0);
+	const cliShow = cli(env, ["show", created.task.id, "--json"]);
+	assert.equal(cliShow.json.task.archived, false);
+	const cliRotate = cli(env, ["rotate", "--cwd", cwd, "--keep", "0", "--json"], { cwd });
+	assert.equal(cliRotate.code, 0);
+	assert.equal(cliRotate.json.count, 1);
+	const cliUpd = cli(env, ["update", created.task.id, "--level", "p3", "--json"]);
+	assert.equal(cliUpd.json.ok, false);
+	assert.equal(cliUpd.json.reason, "task-archived");
+	assert.equal(cliUpd.code, 3);
+});
+
+test("brief: reports overdue/stale/blocked/archived counts; CLI text includes counters", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = Date.parse("2026-12-17T12:00:00Z");
+	const a = createTask({ title: "overdue", cwd, dueAt: "2026-12-16" }, { env, now });
+	const b = createTask({ title: "stale", cwd, expiresAt: "2026-12-16" }, { env, now });
+	const c = createTask({ title: "blocked", cwd }, { env, now });
+	const cc = claimTask({ id: c.task.id }, { env, now });
+	assert.equal(blockTask(c.task.id, cc.token, { needs: "等人批" }, { env, now }).ok, true);
+	const d = createTask({ title: "done-one", cwd }, { env, now });
+	const dc = claimTask({ id: d.task.id }, { env, now });
+	completeTask(d.task.id, dc.token, { summary: "ok" }, { env, now });
+	rotateTasks({ cwd, keep: 0, olderThan: 0 }, { env, now });
+
+	const res = brief({ env, now });
+	assert.equal(res.ok, true);
+	assert.equal(res.overdue.length, 1);
+	assert.equal(res.stale.length, 1);
+	assert.equal(res.blocked.length, 1);
+	assert.equal(res.stale[0].id, b.task.id);
+	assert.equal(res.archived, 1);
+	const text = cli(env, ["brief"]).stdout;
+	assert.match(text, /overdue=1/);
+	assert.match(text, /stale=1/);
+	assert.match(text, /blocked=1/);
+	assert.match(text, /archived=1/);
+});
+
+test("schema migration v1 -> v2 adds columns and defaults level=p2", (t) => {
+	const { env, dir } = ctx(t);
+	const stateDir = env.PI_TASKBOARD_STATE;
+	fs.mkdirSync(stateDir, { recursive: true });
+	const dbFile = path.join(stateDir, "board.db");
+	const db = new DatabaseSync(dbFile);
+	db.exec(`
+		CREATE TABLE tasks (
+			id TEXT PRIMARY KEY, board TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '',
+			spec_path TEXT, role TEXT NOT NULL DEFAULT 'worker', state TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,
+			seq INTEGER NOT NULL, progress INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
+			attempt INTEGER NOT NULL DEFAULT 0, last_token TEXT, version INTEGER NOT NULL DEFAULT 0, idem_key TEXT UNIQUE,
+			created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT, result_summary TEXT,
+			result_json TEXT, last_error TEXT, needs TEXT, queue_reason TEXT, locks_json TEXT NOT NULL DEFAULT '[]'
+		);
+		CREATE TABLE board_config (board TEXT PRIMARY KEY, max_parallel INTEGER NOT NULL DEFAULT 2, enabled INTEGER NOT NULL DEFAULT 1);
+	`);
+	db.prepare(
+		"INSERT INTO tasks(id, board, cwd, title, state, seq, created_at, updated_at) VALUES ('t-old','b','/tmp','old task','todo',1,'2026-12-01T00:00:00.000Z','2026-12-01T00:00:00.000Z')",
+	).run();
+	db.exec("PRAGMA user_version = 1");
+	db.close();
+
+	const listed = listTasks({ board: "b" }, { env, now: 1 });
+	assert.equal(listed.ok, true);
+	assert.equal(listed.tasks.length, 1);
+	assert.equal(listed.tasks[0].level, "p2");
+	const check = new DatabaseSync(dbFile);
+	const cols = new Set(check.prepare("PRAGMA table_info(tasks)").all().map((c) => c.name));
+	assert.ok(cols.has("level") && cols.has("due_at") && cols.has("expires_at") && cols.has("progress_note") && cols.has("archived_at"));
+	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 2);
+	check.close();
+});
+
+test("renderPointerBlock deterministic and contains timeliness/ready/recent windows", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = Date.parse("2026-12-17T12:00:00Z");
+	createTask({ title: "r1", cwd, level: "p0" }, { env, now });
+	const db = openDb({ env });
+	const block1 = renderPointerBlock(db, { now, recent: 5 });
+	const block2 = renderPointerBlock(db, { now: now + 5000, recent: 5 });
+	db.close();
+	assert.equal(block1, block2);
+	assert.match(block1, /待领取/);
+	assert.match(block1, /最近完成/);
+	assert.match(block1, /p0/);
+});
