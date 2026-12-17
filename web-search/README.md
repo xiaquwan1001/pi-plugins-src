@@ -67,7 +67,7 @@ MCP 客户端配置（`command` 只用 `node`，`args` 指向解包后的 `mcp-s
 Keyword search across the configured backends.
 - `query` (string, required)
 - `provider` (`auto` | `firecrawl` | `brave` | `exa` | `tavily` | `brightdata` | `anysearch` | `browser`, default `auto`)
-- `limit` (number, default 5)
+- `limit` (number, default: no client cap; provider caps apply)
 - `includeContent` (boolean, default true — also return extracted main-content text)
 
 `auto` tries each configured provider in priority order until one returns results, and reports the attempts that failed. If every backend fails, the error lists each provider's reason (HTTP code + vendor message + a human hint).
@@ -211,7 +211,7 @@ keyring / env / global JSON to an endpoint of its own choosing.
 | `WEBSEARCH_KEYRING` | 未设置 = 启用系统 keyring | `0` / `false` / `off` / `no` 关掉全部 keyring 访问（只剩 `.env` / `process.env` / JSON） |
 | `WEBSEARCH_DEFAULT_PROVIDER` | `auto` | 设成任一后端 id 覆盖默认；删掉回 `auto` |
 | `WEBSEARCH_TIMEOUT_MS` | `60000` | 单次请求超时；空 / 非法 / 非正数回落 60000 |
-| `WEBSEARCH_MAX_CONTENT_CHARS` | `20000` | 回给模型的正文字符上限；空 / 非法 / 非正数回落 20000 |
+| `WEBSEARCH_MAX_CONTENT_CHARS` | `0`（不限制） | 回给模型的正文字符上限；设正数才截断 |
 | `BROWSERFETCH_SEARCH_URL` | `https://cn.bing.com/search?q=` | Firefox 后端的搜索入口，换成别的引擎地址；删掉回 cn.bing |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | 未设置 = 直连 | 同时被 `curl` 与注入的 Firefox profile 采纳；清空即直连 |
 
@@ -230,7 +230,7 @@ keyring / env / global JSON to an endpoint of its own choosing.
 | —（`browser` 后端） | 无需凭据 | JSON `{"providers": {"browser": {"enabled": false}}}` 彻底禁用 Firefox 后端 |
 
 还有三个只走 JSON、没有环境变量的：`timeoutMs`（默认 `60000`）、`maxTotalMs`（默认 `120000`）与
-`maxContentChars`（默认 `20000`）。
+`maxContentChars`（默认不限制，设正数才截断）；`maxOutputChars` / `PI_WEBSEARCH_MAX_OUTPUT_CHARS` 同理。
 
 ---
 

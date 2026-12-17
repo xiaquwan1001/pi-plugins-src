@@ -160,7 +160,10 @@ export function evaluateSpawn(facts) {
 		return reject("invalid_input", `kickoff is too large (${bytes} > ${facts.maxKickoffBytes} bytes)`);
 	}
 	const depth = typeof facts.depth === "number" ? facts.depth : 0;
-	if (!Number.isInteger(depth) || depth < 1 || depth > facts.maxDepth) {
+	if (!Number.isInteger(depth) || depth < 1) {
+		return reject("depth_exceeded", `invalid spawn depth ${depth}`);
+	}
+	if (facts.maxDepth > 0 && depth > facts.maxDepth) {
 		return reject("depth_exceeded", `spawn depth ${depth} exceeds PI_SPAWN_MAX_DEPTH=${facts.maxDepth}`);
 	}
 
@@ -174,11 +177,11 @@ export function evaluateSpawn(facts) {
 
 	// 4. 配额闸（两个独立闸，先同 cwd，再全局）
 	const peers = typeof facts.peersInCwd === "number" ? facts.peersInCwd : 0;
-	if (peers >= facts.maxPeersPerCwd) {
+	if (facts.maxPeersPerCwd > 0 && peers >= facts.maxPeersPerCwd) {
 		return reject("too_many_peer", `${peers} live peer session(s) in this cwd (max ${facts.maxPeersPerCwd})`);
 	}
 	const hour = typeof facts.spawnsThisHour === "number" ? facts.spawnsThisHour : 0;
-	if (hour >= facts.maxPerHour) {
+	if (facts.maxPerHour > 0 && hour >= facts.maxPerHour) {
 		return reject("quota", `${hour} spawn(s) in the last hour (max ${facts.maxPerHour})`);
 	}
 

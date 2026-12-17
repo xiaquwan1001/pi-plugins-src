@@ -137,9 +137,11 @@ test("出站：多条 digest 合并成一条；requiresReply 记成 pendingReply
 	}
 });
 
-test("出站：发送失败重试 3 次后落 failed", async () => {
+test("出站：发送失败默认无限重试；设 PI_WECHAT_MAX_ATTEMPTS 才落 failed", async () => {
 	const env = makeEnv();
+	const prevCap = process.env.PI_WECHAT_MAX_ATTEMPTS;
 	try {
+		process.env.PI_WECHAT_MAX_ATTEMPTS = "3";
 		env.deps.sendText = async () => {
 			throw new Error("boom");
 		};
@@ -149,6 +151,8 @@ test("出站：发送失败重试 3 次后落 failed", async () => {
 		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 0);
 		assert.equal(readdirSync(join(env.stateDir, "failed")).length, 1);
 	} finally {
+		if (prevCap === undefined) delete process.env.PI_WECHAT_MAX_ATTEMPTS;
+		else process.env.PI_WECHAT_MAX_ATTEMPTS = prevCap;
 		env.cleanup();
 	}
 });

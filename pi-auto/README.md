@@ -250,7 +250,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `quota` | `out of budget`、`insufficient_quota`、`usage limit`、`ExceededBudget` | **不推**（终态，重推只会再撞一次），audit 记 `nudge-skip reason=quota` |
 | `generic` | 其它（工具报错、模型输出坏、未知） | 原 15s→30s→1m→2m→5m 退避 + 通用话术 |
 
-按 `PI_AUTO_NUDGE_MAX`（默认 3 次）有界；`aborted`（人按 Esc）默认不推。错误文本来自
+按 `PI_AUTO_NUDGE_MAX`（默认不限制，设正数才封顶）有界；`aborted`（人按 Esc）默认不推。错误文本来自
 `agent_end.messages` 里最后一条 `assistant + stopReason=error` 的 `errorMessage`，分类结果写进
 `audit.log` 的 `errorClass` 字段，事后可核查「推了没、按哪档推的」。
 

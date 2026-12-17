@@ -79,7 +79,10 @@ export interface WebSearchConfig {
 	timeoutMs?: number;
 	/** Ceiling for one `web_search` call across every fallback candidate (default 120 s). */
 	maxTotalMs?: number;
+	/** Max chars of extracted content per hit (0/unset = no limit). */
 	maxContentChars?: number;
+	/** Max chars of the rendered tool output (0/unset = no limit). */
+	maxOutputChars?: number;
 	providers?: Record<string, ProviderConfig>;
 	/** Internal: merged env-file + JSON flat keys + process.env. */
 	env?: Record<string, string>;

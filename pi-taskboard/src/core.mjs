@@ -30,7 +30,8 @@ export const LIMITS = {
 const DEFAULT_TTL_SEC = 30 * 60;
 const RESERVATION_TTL_SEC = 5 * 60;
 const DEAD_PID_GRACE_MS = 5000;
-const DEFAULT_MAX_PARALLEL = 3;
+// 0 = 不限制（默认）；正数才启用全局并发上限。
+const DEFAULT_MAX_PARALLEL = 0;
 
 export const iso = (now = Date.now()) => new Date(now).toISOString();
 
@@ -442,7 +443,7 @@ function locksAvailable(db, locks) {
 
 export function boardMaxParallel(db, board) {
 	const row = db.prepare("SELECT max_parallel FROM board_config WHERE board = ?").get(board);
-	return row ? Number(row.max_parallel) : 2;
+	return row ? Number(row.max_parallel) : 0;
 }
 
 export function boardEnabled(db, board) {
@@ -452,8 +453,9 @@ export function boardEnabled(db, board) {
 
 function globalMaxParallel(env) {
 	const raw = env?.PI_TASKBOARD_MAX_PARALLEL;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_MAX_PARALLEL;
 	const n = Number(raw);
-	return Number.isInteger(n) && n >= 1 ? Math.min(n, 64) : DEFAULT_MAX_PARALLEL;
+	return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_PARALLEL;
 }
 
 function activeCounts(db, board, excludeTaskId = null) {
@@ -472,10 +474,10 @@ function capacityCheck(db, env, board, excludeTaskId, force) {
 	const counts = activeCounts(db, board, excludeTaskId);
 	const boardMax = boardMaxParallel(db, board);
 	const globalMax = globalMaxParallel(env);
-	if (counts.board >= boardMax) {
+	if (boardMax > 0 && counts.board >= boardMax) {
 		return stateError("max_parallel", `board ${board} at max_parallel ${boardMax} (active=${counts.board})`);
 	}
-	if (counts.global >= globalMax) {
+	if (globalMax > 0 && counts.global >= globalMax) {
 		return stateError("max_parallel", `global max_parallel ${globalMax} reached (active=${counts.global})`);
 	}
 	return null;
@@ -1397,7 +1399,7 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 		const result = withTx(db, () => {
 			if (input.maxParallel !== undefined) {
 				const n = Number(input.maxParallel);
-				if (!Number.isInteger(n) || n < 1 || n > 64) return inputError("invalid-max-parallel", "maxParallel must be 1..64");
+				if (!Number.isInteger(n) || n < 0) return inputError("invalid-max-parallel", "maxParallel must be >= 0 (0 = unlimited)");
 				db.prepare(
 					"INSERT INTO board_config(board, max_parallel) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET max_parallel = excluded.max_parallel",
 				).run(board, n);
@@ -1415,7 +1417,7 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 				).run(board, file);
 			}
 			const row = db.prepare("SELECT * FROM board_config WHERE board = ?").get(board);
-			return { ok: true, board, config: row ? { ...row } : { board, max_parallel: 2, enabled: 1, pointer_file: null } };
+			return { ok: true, board, config: row ? { ...row } : { board, max_parallel: 0, enabled: 1, pointer_file: null } };
 		});
 		if (result && result.ok !== false) refreshPointers(db, env, now);
 		return result;

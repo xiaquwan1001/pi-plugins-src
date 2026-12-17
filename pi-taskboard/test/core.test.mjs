@@ -180,17 +180,18 @@ test("named resource locks: mutex, rollback, capacity", (t) => {
 	assert.equal(lease3.task.lease !== undefined, true);
 });
 
-test("max_parallel blocks extra claims unless forced", (t) => {
+test("max_parallel 默认不限制；显式设上限才拦，force 可越过", (t) => {
 	const { env, cwd } = ctx(t);
 	const tasks = [1, 2, 3].map((n) => createTask({ title: `t${n}`, cwd }, { env }).task);
-	const c1 = claimTask({ id: tasks[0].id }, { env });
-	assert.equal(c1.ok, true);
-	// board default max_parallel=2
-	const c2 = claimTask({ id: tasks[1].id }, { env });
-	assert.equal(c2.ok, true);
-	const c3 = claimTask({ id: tasks[2].id }, { env });
-	assert.equal(c3.ok, false);
-	assert.equal(c3.reason, "max_parallel");
-	const forced = claimTask({ id: tasks[2].id, force: true }, { env });
-	assert.equal(forced.ok, true);
+	// 默认 board max_parallel=0（不限制）
+	assert.equal(claimTask({ id: tasks[0].id }, { env }).ok, true);
+	assert.equal(claimTask({ id: tasks[1].id }, { env }).ok, true);
+	assert.equal(claimTask({ id: tasks[2].id }, { env }).ok, true);
+	// 显式设上限 2：已有 3 个 active ⇒ 第四个被拦，force 可越过
+	setBoardConfig(tasks[0].board, { maxParallel: 2 }, { env });
+	const t4 = createTask({ title: "t4", cwd }, { env }).task;
+	const c4 = claimTask({ id: t4.id }, { env });
+	assert.equal(c4.ok, false);
+	assert.equal(c4.reason, "max_parallel");
+	assert.equal(claimTask({ id: t4.id, force: true }, { env }).ok, true);
 });

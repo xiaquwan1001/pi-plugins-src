@@ -1,8 +1,9 @@
 /**
  * idle 轻推 + 错误轻推（**不做 loop**）：settle 时排一个到点的唤醒，当天有界。
  *
- * 口径（2026-12-05）：`auto_switch on` 只表示「允许本会话被 idle 超时轻推叫醒」，settle 时不再 continue；
- * idle 到点才递一条消息。当天有界（默认 5 分钟起、×3 退避、最多 3 次），所以「一直 on」不会变成无限续轮。
+ * 口径：`auto_switch on` 只表示「允许本会话被 idle 超时轻推叫醒」，settle 时不再 continue；
+ * idle 到点才递一条消息（默认 5 分钟起、×3 退避）。默认**不限次数**；设 `PI_AUTO_IDLE_NUDGE_MAX`
+ * 才启用每日上限（0 = 关）。
  */
 import { audit, localDate } from "../../kit/paths.ts";
 import { notifyTag } from "pi-plugin-kit";
@@ -15,12 +16,12 @@ import type { WakeMessage } from "../../kit/wake.ts";
 import type { AutoState } from "../../kit/state.ts";
 
 export const IDLE_NUDGE_DEFAULT_MS = 5 * 60_000;
-export const IDLE_NUDGE_MAX_DEFAULT = 3;
+export const IDLE_NUDGE_MAX_DEFAULT = Number.POSITIVE_INFINITY;
 export const IDLE_NUDGE_BACKOFF = 3;
 
 /** 上游/工具错误结束后的唤醒间隔（ms）：15s → 30s → 1m → 2m → 5m，之后固定 5m。 */
 export const NUDGE_DELAYS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
-const NUDGE_MAX_DEFAULT = 3;
+const NUDGE_MAX_DEFAULT = Number.POSITIVE_INFINITY;
 
 /** `PI_AUTO_IDLE_NUDGE`：首次 idle 等待（5m / 90s / 25m；0/off = 关）。 */
 export function idleNudgeMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -34,12 +35,13 @@ export function idleNudgeMs(env: NodeJS.ProcessEnv = process.env): number {
 	}
 }
 
-/** `PI_AUTO_IDLE_NUDGE_MAX`：每个会话每天最多推几次（0 = 关）。 */
+/** `PI_AUTO_IDLE_NUDGE_MAX`：每个会话每天最多推几次（0 = 关；未设 = 不限制）。 */
 export function idleNudgeMax(env: NodeJS.ProcessEnv = process.env): number {
 	const raw = String(env.PI_AUTO_IDLE_NUDGE_MAX ?? "").trim();
 	if (raw === "") return IDLE_NUDGE_MAX_DEFAULT;
 	const n = Number(raw);
-	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : IDLE_NUDGE_MAX_DEFAULT;
+	if (!Number.isFinite(n) || n < 0) return IDLE_NUDGE_MAX_DEFAULT;
+	return Math.floor(n);
 }
 
 /** 第 attempt 次（0 起）要等多久；null = 当天用尽/关闭（不再推）。 */
@@ -52,7 +54,8 @@ export function idleNudgeDelay(attempt: number, baseMs: number, max: number): nu
 // 常驻规矩（不轮内 sleep / 不问不确认 / 收工 off / 交接线）在 AGENTS.md 与技能里，注入里不重复 ——
 // 每一条唤醒都把这些抄一遍，等于每轮白烧几百字符的上下文。
 export function idleNudgeText(attempt: number, max: number, waitedMin: number): string {
-	return `${notifyTag("auto", "idle")} idle 轻推 ${attempt}/${max}（idle ${waitedMin} 分钟）：接着推进；还有下一批就 session_handoff，只剩人工门才 off。`;
+	const cap = Number.isFinite(max) ? String(max) : "∞";
+	return `${notifyTag("auto", "idle")} idle 轻推 ${attempt}/${cap}（idle ${waitedMin} 分钟）：接着推进；还有下一批就 session_handoff，只剩人工门才 off。`;
 }
 
 /** aborted 是否也轻推：默认**不推**（aborted 恒由某方主动 abort 触发，最常见就是人按 Esc）。 */

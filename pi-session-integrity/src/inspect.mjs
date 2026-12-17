@@ -35,7 +35,7 @@ export function inspect(file, opts = {}) {
     return { missing: true };
   }
   const scanCap = opts.maxScanBytes ?? DEFAULT_SCAN_CAP;
-  const scanned = Math.min(stat.size, Math.max(0, scanCap));
+  const scanned = scanCap > 0 ? Math.min(stat.size, scanCap) : stat.size;
   const head = scanned > 0 ? readRange(file, 0, scanned) : Buffer.alloc(0);
 
   const nulOffsets = [];

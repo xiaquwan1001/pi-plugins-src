@@ -240,7 +240,7 @@ pi-session-integrity repair <session>
 | `PI_SESSION_INTEGRITY_CANCEL_SWITCH` | `on` | 拒绝切进「正被别人写」的会话；`off` = 只告警、照旧切 |
 | `PI_SESSION_INTEGRITY_SOFT_STREAK` | `2` | 软信号连续观察到几次才报告；调大 = 更少报告 |
 | `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 尾半行「太新就别动」的阈值；`0` = 不再按新鲜度放过（风险自负） |
-| `PI_SESSION_INTEGRITY_SCAN_MB` | `32` | 启动体检的读取上限（MB） |
+| `PI_SESSION_INTEGRITY_SCAN_MB` | `0`（不限制） | 启动体检的读取上限（MB） |
 | `PI_SESSION_INTEGRITY_WAIT_MS` | `90000` | `/session-integrity-fork` 等 `waitForIdle()` 的上界；空串/非法/≤0 回落默认 |
 | `PI_SESSION_INTEGRITY_DEBUG` | 未设置 | `1` 开事件流水（写到下面 `DEBUG_LOG`） |
 | `PI_SESSION_INTEGRITY_DEBUG_LOG` | `/tmp/pi-session-integrity-debug.log` | 调试流水文件路径；删掉变量即回默认 |

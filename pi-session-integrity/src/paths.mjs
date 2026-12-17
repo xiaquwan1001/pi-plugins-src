@@ -18,8 +18,8 @@ export const DEFAULT_BEAT_MS = 15_000;
 export const DEFAULT_TTL_MS = 45_000;
 /** 尾行判定读的窗口（inspect / repairTail / lastNewlineOffset 共用）。 */
 export const TAIL_WINDOW = 1024 * 1024;
-/** inspect 默认扫描上限（超过只扫前段 + 报告未全扫）。 */
-export const DEFAULT_SCAN_CAP = 32 * 1024 * 1024;
+/** inspect 默认扫描上限：0 = 不限制（默认，全扫）；`PI_SESSION_INTEGRITY_SCAN_MB` / opts.maxScanBytes 设正数才截断。 */
+export const DEFAULT_SCAN_CAP = 0;
 /** 尾行「新鲜度」阈值：mtime 比这更近 ⇒ 可能有活进程正在写，绝不动它。 */
 export const FRESH_TAIL_MS = Number(
   process.env.PI_SESSION_INTEGRITY_FRESH_MS ?? process.env.PI_SESSION_GUARD_FRESH_MS ?? 5000,

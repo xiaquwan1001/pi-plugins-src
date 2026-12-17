@@ -72,7 +72,7 @@ export function collapse(text: string): string {
 }
 
 export function truncate(text: string, max: number): string {
-	if (text.length <= max) return text;
+	if (!(max > 0) || text.length <= max) return text;
 	return `${text.slice(0, max)}… [truncated, ${text.length - max} chars omitted]`;
 }
 
@@ -182,7 +182,7 @@ export async function searchOnce(
 		const parsed = provider.parseSearch(raw, outcome.body);
 		return {
 			...parsed,
-			hits: parsed.hits.slice(0, limit),
+			hits: limit > 0 ? parsed.hits.slice(0, limit) : parsed.hits,
 			note: parsed.note ? scrub(parsed.note, spec.redact) : undefined,
 			provider: provider.id,
 			label: provider.label,
@@ -339,7 +339,7 @@ export function formatHits(hits: SearchHit[], maxContentChars: number): string {
 	const blocks = hits.map((hit, index) => {
 		const lines = [`${index + 1}. ${hit.title || hit.url}`, `   ${hit.url}`];
 		if (hit.publishedAt) lines.push(`   published: ${hit.publishedAt}`);
-		if (hit.snippet) lines.push(`   ${truncate(collapse(hit.snippet), 600)}`);
+		if (hit.snippet) lines.push(`   ${truncate(collapse(hit.snippet), maxContentChars)}`);
 		if (hit.content) lines.push(`   content:\n${truncate(collapse(hit.content), maxContentChars)}`);
 		return lines.join("\n");
 	});

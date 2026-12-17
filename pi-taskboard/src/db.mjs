@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE TABLE IF NOT EXISTS board_config (
 	board TEXT PRIMARY KEY,
-	max_parallel INTEGER NOT NULL DEFAULT 2,
+	max_parallel INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	pointer_file TEXT
 );

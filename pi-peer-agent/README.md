@@ -85,14 +85,14 @@ hub 自己建会话、投 brief、做 10 min 幂等、可选停旧会话；本�
 ## 判定链（一次 `spawn` 的固定顺序，纯函数）
 
 1. **入参闸**：`cwd` realpath 存在（否则 `cwd_missing`）、brief 非空且 ≤32 KiB、
-   depth = `max(env 继承, 显式 --depth) + 1` ≤ `PI_SPAWN_MAX_DEPTH`（默认 2）。
+   depth = `max(env 继承, 显式 --depth) + 1` ≤ `PI_SPAWN_MAX_DEPTH`（默认 0 = 不限制）。
 2. **来源闸**：无值守来源（`mailbox`/`auto`/`handoff`）要 `--allow` 或该 realpath 在 handoff-watch 的
    `allow.json` 里 `enabled`（缺文件 = 全关，fail-closed）；`tool`/`cli` 默认放行。
 3. **复用闸**：`reuseLive:true` 且该 cwd 有**不忙**的活会话 ⇒ 经 `mailbox-send --pid <pid>` 把 brief
    **原文**投给它（mailbox 根的唯一写者是 pi-mailbox，本包不写 inbox），返回 `reused:true,
    kickoff:"delivered"`（不建会话）。CLI 缺失/失败 ⇒ `mailbox_missing`/`mailbox_failed`，**不**退化成新建。
-4. **配额闸**：同 cwd 活 peer ≥ `PI_SPAWN_MAX_PEERS_PER_CWD`（默认 2）⇒ `too_many_peer`；
-   本小时全局 spawn ≥ `PI_SPAWN_MAX_PER_HOUR`（默认 4）⇒ `quota`。
+4. **配额闸**：同 cwd 活 peer ≥ `PI_SPAWN_MAX_PEERS_PER_CWD`（默认 0 = 不限制）⇒ `too_many_peer`；
+   本小时全局 spawn ≥ `PI_SPAWN_MAX_PER_HOUR`（默认 0 = 不限制）⇒ `quota`。
 5. **传输闸**：hub 可达 ⇒ 一次 `POST /v1/handoff`；不可达 ⇒ `hub_unreachable` / `hub_too_old`。
 6. **落账**：成功才写 `state/session-spawn/spawns/<sessionId>.json` + `audit.log` 一行。
    **失败路径零写盘**（阴性控制：hub 不可达时连状态目录都不出现）。
@@ -185,9 +185,9 @@ interface SpawnProvider {
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `PI_SESSION_SPAWN_DEPTH` | `0` | 调用链当前深度（服务 +1 后判上限；坏值当 0） |
-| `PI_SPAWN_MAX_DEPTH` | `2` | 递归拉起上限 |
-| `PI_SPAWN_MAX_PEERS_PER_CWD` | `2` | 同 cwd 活平级会话上限（不含调用方） |
-| `PI_SPAWN_MAX_PER_HOUR` | `4` | 全局每小时 spawn 次数上限（读 ledger） |
+| `PI_SPAWN_MAX_DEPTH` | `0`（不限制） | 递归拉起上限 |
+| `PI_SPAWN_MAX_PEERS_PER_CWD` | `0`（不限制） | 同 cwd 活平级会话上限（不含调用方） |
+| `PI_SPAWN_MAX_PER_HOUR` | `0`（不限制） | 全局每小时 spawn 次数上限（读 ledger） |
 | `PI_SPAWN_ALLOW_FILE` | — | 差路：直接指定 `allow.json` |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | allow.json 的根（与 handoff-watch 同口径） |
 | `PI_HUB_URL` / `PI_HUB_TOKEN` / `PI_HUB_CONFIG_DIR` | — | 与 `pi-agent-handoff` 的 hub provider 同口径 |

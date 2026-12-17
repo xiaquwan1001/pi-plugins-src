@@ -275,11 +275,13 @@ test("idle 纯函数：默认 5m、上限 3、退避 ×3；可 env 覆盖", () =
 	assert.equal(idleNudgeMs({}), 5 * 60_000);
 	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
 	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "off" }), 0);
-	assert.equal(idleNudgeMax({}), 3);
+	assert.equal(idleNudgeMax({}), Number.POSITIVE_INFINITY);
+	assert.equal(idleNudgeMax({ PI_AUTO_IDLE_NUDGE_MAX: "3" }), 3);
 	assert.equal(idleNudgeDelay(0, 60_000, 3), 60_000);
 	assert.equal(idleNudgeDelay(1, 60_000, 3), 180_000);
 	assert.equal(idleNudgeDelay(2, 60_000, 3), 540_000);
 	assert.equal(idleNudgeDelay(3, 60_000, 3), null);
+	assert.equal(idleNudgeDelay(99, 60_000, Number.POSITIVE_INFINITY) > 0, true);
 });
 
 // ---------------------------------------------------------------- 错误/中断轻推
@@ -298,10 +300,11 @@ test("aborted 不轻推；已排的错误轻推被作废", async () => {
 	}
 });
 
-test("错误轻推有上限（默认 3），用尽即闭嘴", async () => {
+test("错误轻推默认不限次数；设 PI_AUTO_NUDGE_MAX 才封顶", async () => {
 	const h = createHost();
 	try {
 		process.env.PI_AUTO_NUDGE_DELAY_MS = "5";
+		process.env.PI_AUTO_NUDGE_MAX = "3";
 		await h.boot();
 		for (let i = 0; i < 4; i++) {
 			await h.settle("error");

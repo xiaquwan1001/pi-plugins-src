@@ -50,16 +50,15 @@ test("P1-1 正路：落账成功时 persisted:true 且没有 warning", async () 
 	}
 });
 
-test("复核 P2-3：PI_SPAWN_MAX_DEPTH=0 是合法「关掉」取值", async () => {
+test("复核 P2-3：PI_SPAWN_MAX_DEPTH=0 表示不限制（默认口径），显式正数才封顶", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();
 	try {
 		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_SPAWN_MAX_DEPTH: "0" };
 		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
 		const result = await spawn({ cwd, kickoff: longBrief("depth zero"), source: "cli" }, { env });
-		assert.equal(result.ok, false);
-		assert.equal(result.reason, "depth_exceeded");
-		assert.equal(hub.requests.length, 0, "深度闸在传输之前");
+		assert.equal(result.ok, true, "0 = 不限制，不是关掉 spawn");
+		assert.ok(hub.requests.length >= 1);
 	} finally {
 		await hub.close();
 		iso.cleanup();

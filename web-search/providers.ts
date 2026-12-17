@@ -154,7 +154,8 @@ const firecrawl: Provider = {
 	configured: (rt) => !!rt.apiKey,
 	requirement: (rt) => (rt.apiKey ? undefined : "FIRECRAWL_API_KEY (or providers.firecrawl.apiKey)"),
 	search(rt, query, limit, includeContent) {
-		const body: Record<string, unknown> = { query, limit, sources: ["web"] };
+		const body: Record<string, unknown> = { query, sources: ["web"] };
+		if (limit > 0) body.limit = limit;
 		if (includeContent) body.scrapeOptions = { formats: ["markdown"], onlyMainContent: true };
 		return curlPost(rt.baseUrl ?? "https://api.firecrawl.dev/v2/search", [`Authorization: Bearer ${rt.apiKey}`], body, [rt.apiKey ?? ""]);
 	},
@@ -196,7 +197,7 @@ const brave: Provider = {
 	search(rt, query, limit) {
 		const params = new URLSearchParams({
 			q: query,
-			count: String(Math.max(1, Math.min(limit, 20))),
+			count: String(limit > 0 ? Math.min(limit, 20) : 20),
 			safesearch: "moderate",
 			extra_snippets: "true",
 		});
@@ -235,7 +236,7 @@ const exa: Provider = {
 	configured: (rt) => !!rt.apiKey,
 	requirement: (rt) => (rt.apiKey ? undefined : "EXA_API_KEY (or providers.exa.apiKey)"),
 	search(rt, query, limit, includeContent) {
-		const body: Record<string, unknown> = { query, type: "auto", numResults: Math.max(1, Math.min(limit, 100)) };
+		const body: Record<string, unknown> = { query, type: "auto", numResults: limit > 0 ? Math.min(limit, 100) : 100 };
 		body.contents = includeContent ? { text: { maxCharacters: 5000 }, highlights: true } : { highlights: true };
 		return curlPost(rt.baseUrl ?? "https://api.exa.ai/search", [`x-api-key: ${rt.apiKey}`], body, [rt.apiKey ?? ""]);
 	},
@@ -286,7 +287,7 @@ const tavily: Provider = {
 			query,
 			topic: "general",
 			search_depth: "basic",
-			max_results: Math.max(1, Math.min(limit, 20)),
+			max_results: limit > 0 ? Math.min(limit, 20) : 20,
 			include_answer: false,
 			include_raw_content: includeContent,
 		};
@@ -406,7 +407,7 @@ const anysearch: Provider = {
 	configured: () => true,
 	requirement: () => undefined,
 	search(rt, query, limit, includeContent) {
-		const body: Record<string, unknown> = { query, max_results: Math.max(1, Math.min(limit, 10)) };
+		const body: Record<string, unknown> = { query, max_results: limit > 0 ? Math.min(limit, 10) : 10 };
 		if (includeContent) body.format = "markdown";
 		const headers = [`Authorization: Bearer ${rt.apiKey}`].filter(() => !!rt.apiKey);
 		return curlPost(rt.baseUrl ?? "https://api.anysearch.com/v1/search", headers, body, [rt.apiKey ?? ""]);
@@ -482,7 +483,8 @@ const browser: Provider = {
 	},
 	search(rt, query, limit) {
 		void rt;
-		return { command: process.execPath, args: [HELPER_PATH, "search", query, "--limit", String(limit)], redact: [] };
+		const args = [HELPER_PATH, "search", query, ...(limit > 0 ? ["--limit", String(limit)] : [])];
+		return { command: process.execPath, args, redact: [] };
 	},
 	parseSearch(raw) {
 		const r = asRecord(raw);

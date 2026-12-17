@@ -51,7 +51,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `PI_AUTO_MAILBOX_DIR` | 未设置 | **已弃用**（0.10.4 起，1.0.0 移除）：pi-auto ≤1.x 时代的写方设的旧名，只作只读别名、优先级次于 `PI_MAILBOX_DIR`；**命中时同进程警告一次**。想只用新名就删掉它 |
 | `PI_WECHAT_MAILBOX` | 未设置 | **已弃用**（0.10.4 起，1.0.0 移除）：旧版微信网关写方设的旧名，只作只读别名、优先级最低；**命中时警告一次** |
 | `PI_MAILBOX_DELIVER` | `steer`（下一个窗口就插） | `followUp` = 等本轮收尾再插（旧口径）；写错的值当没写，不吞消息 |
-| `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。最多 4 条、每条 ≤64 字符，非法条目逐条丢弃 |
+| `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃 |
 | `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open）；**已弃用**（0.10.4 起，1.0.0 移除），命中时警告一次 |
 | `PI_MAILBOX_EMPTY_DIR_TTL_MS` | `300000`（5 min） | 非负毫秒数（诊断/测试用）；空/非法回落默认，没有「关掉」——它只是「空死目录」的早删阈值 |
 | `PI_WECHAT_INBOX_TTL_MS` | 未设置（停用） | 历史写方（旧版微信网关 mailbox 模式）自己读的入站有效期（当时默认 12 小时、`0` = 不过期）；本包不读它——过期只看件里的 `expiresAt`，不设即可 |
@@ -165,8 +165,8 @@ mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳�
 
 **可寻址名字（`labels`）**：名册里的 `labels` 来自 `PI_MAILBOX_LABELS`（逗号分隔，启动器注入，**覆盖**下面的文件）
 > `<cwd>/.pi/mailbox-target`（一行一条，`#` 注释）。形状 `<ns>:<value>`（`repo:` / `lane:` / `role:` / `boot:` 是
-惯用名，未知 ns 照样匹配），最多 4 条、每条 ≤64 字符，非法条目逐条丢弃并记 `logs/error.log`（`where:"labels"`）。
-标签文件只读前 64KiB（超限截断并记一次 error.log）：心跳每 15s 现读一次，不设上限就变成周期性重复解析。
+惯用名，未知 ns 照样匹配），条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃并记 `logs/error.log`（`where:"labels"`）。
+标签文件默认全读；设 `PI_MAILBOX_LABELS_FILE_MAX_BYTES` 才截断并记一次 error.log。
 
 **收件实例指纹**：写方默认 `--pin` 给件盖 `toPid` / `toSessionId` / `toLabel`，读方在**过期判断之前**校验，
 不属于本实例的件改名 `.wrong-recipient` 并记 `logs/dropped.log`（`reason: wrong-pid | wrong-instance | not-for-me`）。
