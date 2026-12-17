@@ -1,0 +1,66 @@
+{
+  "name": "pi-taskboard",
+  "version": "0.1.0",
+  "description": "Mechanical task claim board for Pi sessions: SQLite-backed queue with dependency gates, lease/token fencing, named resource mutexes, progress tracking and a stateless pump that dispatches ready tasks to peer sessions. Replaces agent-driven orchestration.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "taskboard",
+    "queue",
+    "lease",
+    "claim"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-taskboard"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-taskboard#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./extensions/pi-taskboard.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-taskboard.ts"
+    ]
+  },
+  "bin": {
+    "taskboard": "./bin/taskboard.mjs"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "bin",
+    "systemd",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-taskboard.ts'); console.log('import smoke ok')\"",
+    "validate": "npm run test && npm run check"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "typebox": "^1.4.7"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.6.1"
+  }
+}

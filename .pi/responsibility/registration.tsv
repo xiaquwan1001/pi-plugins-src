@@ -14,18 +14,18 @@
 # pi-hub-status / pi-wechat-gateway / mcp-stdio-server / pi-plugin-kit 未登记（pi-hub-status 是「本机不吃这一口」，
 # 见 registry.tsv:74；另三个走 systemd / MCP mcp.json / workspace 内部依赖，见 DRAFT.md §1.1）。
 
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	tool	session_handoff	pi-agent-handoff/extensions/pi-agent-handoff.ts:172	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	command	handoff-new	pi-agent-handoff/extensions/pi-agent-handoff.ts:245	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	agent_settled	pi-agent-handoff/extensions/pi-agent-handoff.ts:453	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	before_agent_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:476	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_shutdown	pi-agent-handoff/extensions/pi-agent-handoff.ts:483	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:488	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	tool	session_handoff	pi-agent-handoff/extensions/pi-agent-handoff.ts:156	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	command	handoff-new	pi-agent-handoff/extensions/pi-agent-handoff.ts:232	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	agent_settled	pi-agent-handoff/extensions/pi-agent-handoff.ts:440	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	before_agent_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:463	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_shutdown	pi-agent-handoff/extensions/pi-agent-handoff.ts:470	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:475	ok
 pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	provider	pi.handoff.provider	pi-agent-handoff/src/provider.ts:32	ok
 pi-agent-handoff	pi.skills:./skills	skill	agent-handoff	pi-agent-handoff/skills/agent-handoff/SKILL.md:1	ok
-context-meter	pi.extensions:./extensions/pi-context-readout.ts	tool	context_usage	context-meter/extensions/pi-context-readout.ts:149	ok
-context-meter	pi.extensions:./extensions/pi-context-readout.ts	command	context	context-meter/extensions/pi-context-readout.ts:170	ok
-context-meter	pi.extensions:./extensions/pi-context-readout.ts	event	agent_end	context-meter/extensions/pi-context-readout.ts:180	ok
-context-meter	pi.extensions:./extensions/pi-context-readout.ts	event	session_start	context-meter/extensions/pi-context-readout.ts:184	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	tool	context_usage	context-meter/extensions/pi-context-readout.ts:89	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	command	context	context-meter/extensions/pi-context-readout.ts:110	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	event	agent_end	context-meter/extensions/pi-context-readout.ts:120	ok
+context-meter	pi.extensions:./extensions/pi-context-readout.ts	event	session_start	context-meter/extensions/pi-context-readout.ts:124	ok
 pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	session_compact	pi-file-write-guard/extensions/write-guard.ts:197	ok
 pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	session_start	pi-file-write-guard/extensions/write-guard.ts:195	ok
 pi-file-write-guard	pi.extensions:./extensions/write-guard.ts	event	session_tree	pi-file-write-guard/extensions/write-guard.ts:196	ok
@@ -111,3 +111,6 @@ pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	event	agent_end	pi
 pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	event	session_shutdown	pi-orchestrator/extensions/pi-orchestrator.ts:507	ok
 pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	event	session_start	pi-orchestrator/extensions/pi-orchestrator.ts:498	ok
 pi-orchestrator	bin:pi-orch	cli	pi-orch	pi-orchestrator/bin/pi-orch.mjs:1	ok
+pi-taskboard	pi.extensions:./extensions/pi-taskboard.ts	tool	taskboard	pi-taskboard/extensions/pi-taskboard.ts:47	ok
+pi-taskboard	pi.extensions:./extensions/pi-taskboard.ts	command	board	pi-taskboard/extensions/pi-taskboard.ts:278	ok
+pi-taskboard	bin:taskboard	cli	taskboard	pi-taskboard/bin/taskboard.mjs:1	ok

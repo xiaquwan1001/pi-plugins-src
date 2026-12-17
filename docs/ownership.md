@@ -61,14 +61,15 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 
 | 状态根 | 唯一写者 | 读者 | 解析入口 | 判定 |
 |---|---|---|---|---|
-| `<agentDir>/state/auto/**` | **pi-auto** | pi-auto | `pi-auto/src/kit/paths.ts:48`（`autoRoot()`，env `PI_AUTO_AGENT_STATE` 优先） | 单 owner |
+| `<agentDir>/state/auto/**` | **pi-auto** | pi-auto；pi-peer-agent、pi-taskboard（只读 `takeover/allow.json` 无值守白名单） | `pi-auto/src/kit/paths.ts:48`（`autoRoot()`，env `PI_AUTO_AGENT_STATE` 优先） | 单 owner |
 | `<agentDir>/state/orchestrator/**`（`goals/`、`tasks/`、`briefs/`、`digests/`、`orchestrators.json`、`audit.log`） | **pi-orchestrator** | pi-orchestrator（同包 CLI/工具）；人（`pi-orch` CLI） | `pi-orchestrator/src/paths.mjs`（`orchRoot()`：`PI_ORCH_STATE` > `<agentDir>/state/orchestrator`） | 单 owner（成功才写；失败路径零写盘；非法迁移/校验失败不改账本） |
 | `<agentDir>/state/agent-handoff/**` | **pi-agent-handoff** | pi-agent-handoff | `pi-agent-handoff/src/handoff-api.ts`、`pi-agent-handoff/src/switch-bridge.ts:79` | 单 owner（好边界） |
 | `<agentDir>/state/reload-queue/audit.log` | **pi-reload-queue** | 人 | `pi-reload-queue/extensions/pi-reload-queue.ts:37,43` | 单 owner（轮转口径另有第二份，见下） |
 | mailbox 根 `presence/<pid>.json`、`inbox/<pid>/`、`logs/` | **pi-mailbox** | pi-mailbox；pi-wechat-gateway（只读 presence 名册，`pi-wechat-gateway/src/presence.ts`）；pi-peer-agent（只读 presence 找同 cwd 活会话，投递归 `mailbox-send` CLI）；pi-orchestrator（只读 presence 判编排 peer 存活/槽位，投递归 `mailbox-send` CLI） | `pi-mailbox/src/paths.mjs`（`mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`） | 单写者，多读者 |
-| `<agentDir>/state/session-spawn/**`（`spawns/<sessionId>.json` + `audit.log` + `peer-notices/<pid>/*.json`） | **pi-peer-agent** | 人（`pi-peer-agent --list`）；同包的其它会话进程只读自己的 `peer-notices/<本 pid>/`（读到即删，跨进程但不跨包）；pi-orchestrator（只读 `spawns/*.json` 现算每小时配额） | `pi-peer-agent/src/state.mjs`（`agentDir(PI_CODING_AGENT_DIR)` 拼 `state/session-spawn`；没有 `PI_SESSION_SPAWN_STATE` 这个 env） | 单 owner（成功才写；失败路径零写盘；落账失败会在结果里带 `persisted:false`，不静默） |
+| `<agentDir>/state/session-spawn/**`（`spawns/<sessionId>.json` + `audit.log` + `peer-notices/<pid>/*.json`） | **pi-peer-agent** | 人（`pi-peer-agent --list`）；同包的其它会话进程只读自己的 `peer-notices/<本 pid>/`（读到即删，跨进程但不跨包）；pi-orchestrator、pi-taskboard（只读 `spawns/*.json` 现算每小时配额） | `pi-peer-agent/src/state.mjs`（`agentDir(PI_CODING_AGENT_DIR)` 拼 `state/session-spawn`；没有 `PI_SESSION_SPAWN_STATE` 这个 env） | 单 owner（成功才写；失败路径零写盘；落账失败会在结果里带 `persisted:false`，不静默） |
 | `~/.pi/wechat/inbox-queue`（env `PI_WECHAT_STATE`） | **pi-wechat-gateway** | `wechat_pull`（MCP，同包 `src/mcp.ts`） | `pi-wechat-gateway/src/deliver.ts`（`:30`；2026-12-07 删掉 mailbox 直投后入站只剩这一条路） | 单 owner（好边界） |
 | session-integrity 根 `owners/<key>.owner.json` + `owners/<key>.lock/`（临界区）+ `claims/` | **pi-session-integrity** | **无仓内读者**（hub 在仓外经 `core.mjs` 只读 claim/owner 视图，不算本仓读方） | `pi-session-integrity/src/owner.mjs:39`（`ownersDir()`）、`pi-session-integrity/src/paths.mjs:63`（`claimsDir()`） | 单 owner（`readers` 空是 **有意**的：仓内跨包读者一旦出现必须登记进 `STATE_ROOTS` 并写理由） |
+| `<agentDir>/state/taskboard/**`（`board.db` WAL + `briefs/`） | **pi-taskboard** | pi-taskboard（同包 CLI/工具/pump）；人（`taskboard` CLI） | `pi-taskboard/src/paths.mjs`（`stateRoot()`：`PI_TASKBOARD_STATE` > `<agentDir>/state/taskboard`） | 单 owner（SQLite 事务；失败路径零写盘） |
 
 边界补充：
 - pi-auto 2.0 起**不再当信箱写方**（自唤醒走 pi 原生 `sendUserMessage`）⇒ mailbox 根只有 pi-mailbox 一个写者。
@@ -105,6 +106,8 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `web_providers` | tool | web-search | `web-search/index.ts:113` |
 | `spawn_peer_session` | tool | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:136` |
 | `delegate_goal` / `orch_plan` / `orch_tick` / `orch_submit_result` / `orch_status` | tool | pi-orchestrator | `pi-orchestrator/extensions/pi-orchestrator.ts:171,275,339,385,428` |
+| `taskboard` | tool | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:47` |
+| `board` | command | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:278` |
 | `mailbox` | command | pi-mailbox | `pi-mailbox/index.ts:404` |
 | `context` | command | context-meter | `context-meter/extensions/pi-context-readout.ts:170` |
 | `auto` / `timer` | command | pi-auto | `pi-auto/src/units/session/switch.ts:246`、`pi-auto/src/units/timer/index.ts:355` |

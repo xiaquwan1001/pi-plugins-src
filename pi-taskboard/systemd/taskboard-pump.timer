@@ -1,0 +1,12 @@
+[Unit]
+Description=pi-taskboard pump every 15s
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+RandomizedDelaySec=5
+AccuracySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

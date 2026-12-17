@@ -23,7 +23,8 @@
     "pi-peer-agent",
     "mcp-stdio-server",
     "pi-plugins-ecosystem",
-    "pi-orchestrator"
+    "pi-orchestrator",
+    "pi-taskboard"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

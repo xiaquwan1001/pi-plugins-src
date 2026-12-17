@@ -1,0 +1,10 @@
+[Unit]
+Description=pi-taskboard mechanical pump (once)
+Documentation=file://%h/pi-plugins/pi-taskboard/README.md
+
+[Service]
+Type=oneshot
+# 单实例闸：拿不到锁就退出 0，下一拍再来。%t = user runtime dir。
+ExecStart=/bin/sh -c 'exec 9>%t/taskboard-pump.lock; flock -n 9 || exit 0; exec %h/.pi/agent/bin/taskboard pump --once'
+Nice=19
+TimeoutStartSec=120

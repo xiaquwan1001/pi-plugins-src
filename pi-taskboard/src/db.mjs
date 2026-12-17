@@ -1,0 +1,172 @@
+// db.mjs —— SQLite 连接、schema 与事务（全部写操作走 BEGIN IMMEDIATE 串行化）。
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { ensureStateRoot, dbFile } from "./paths.mjs";
+
+export const SCHEMA_VERSION = 1;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS tasks (
+	id TEXT PRIMARY KEY,
+	board TEXT NOT NULL,
+	cwd TEXT NOT NULL,
+	title TEXT NOT NULL,
+	spec TEXT NOT NULL DEFAULT '',
+	spec_path TEXT,
+	role TEXT NOT NULL DEFAULT 'worker',
+	state TEXT NOT NULL,
+	priority INTEGER NOT NULL DEFAULT 0,
+	seq INTEGER NOT NULL,
+	progress INTEGER NOT NULL DEFAULT 0,
+	max_attempts INTEGER NOT NULL DEFAULT 3,
+	attempt INTEGER NOT NULL DEFAULT 0,
+	last_token TEXT,
+	version INTEGER NOT NULL DEFAULT 0,
+	idem_key TEXT UNIQUE,
+	created_by TEXT,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	finished_at TEXT,
+	result_summary TEXT,
+	result_json TEXT,
+	last_error TEXT,
+	needs TEXT,
+	queue_reason TEXT,
+	locks_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_board_state ON tasks(board, state);
+CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);
+
+CREATE TABLE IF NOT EXISTS task_deps (
+	task_id TEXT NOT NULL,
+	depends_on TEXT NOT NULL,
+	PRIMARY KEY (task_id, depends_on)
+);
+
+CREATE TABLE IF NOT EXISTS leases (
+	task_id TEXT PRIMARY KEY,
+	attempt INTEGER NOT NULL,
+	token TEXT NOT NULL UNIQUE,
+	owner TEXT,
+	session_id TEXT,
+	pid INTEGER,
+	proc_start TEXT,
+	host TEXT,
+	claimed_at TEXT NOT NULL,
+	heartbeat_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL,
+	ttl_sec INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reservations (
+	task_id TEXT PRIMARY KEY,
+	token TEXT NOT NULL UNIQUE,
+	attempt INTEGER NOT NULL,
+	worker_session_id TEXT,
+	worker_pid INTEGER,
+	reserved_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL,
+	brief TEXT
+);
+
+CREATE TABLE IF NOT EXISTS resource_caps (
+	resource TEXT PRIMARY KEY,
+	capacity INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS resource_locks (
+	resource TEXT NOT NULL,
+	task_id TEXT NOT NULL,
+	token TEXT NOT NULL,
+	amount INTEGER NOT NULL DEFAULT 1,
+	PRIMARY KEY (resource, task_id)
+);
+
+CREATE TABLE IF NOT EXISTS events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts TEXT NOT NULL,
+	board TEXT,
+	task_id TEXT,
+	attempt INTEGER,
+	event TEXT NOT NULL,
+	actor TEXT,
+	detail TEXT
+);
+
+CREATE TABLE IF NOT EXISTS board_config (
+	board TEXT PRIMARY KEY,
+	max_parallel INTEGER NOT NULL DEFAULT 2,
+	enabled INTEGER NOT NULL DEFAULT 1
+);
+`;
+
+export function openDb({ env = process.env, dbPath } = {}) {
+	if (!dbPath) {
+		ensureStateRoot(env);
+		fs.mkdirSync(path.dirname(dbFile(env)), { recursive: true, mode: 0o700 });
+	}
+	const file = dbPath ?? dbFile(env);
+	const db = new DatabaseSync(file);
+	db.exec("PRAGMA busy_timeout=5000");
+	db.exec("PRAGMA journal_mode=WAL");
+	db.exec("PRAGMA synchronous=NORMAL");
+	db.exec("PRAGMA foreign_keys=ON");
+	const version = db.prepare("PRAGMA user_version").get()?.user_version ?? 0;
+	if (version !== 0 && version !== SCHEMA_VERSION) {
+		db.close();
+		throw new Error(`unsupported schema version ${version} (want ${SCHEMA_VERSION})`);
+	}
+	db.exec(SCHEMA);
+	if (version === 0) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+	return db;
+}
+
+export function closeDb(db) {
+	try {
+		db?.close();
+	} catch {
+		/* ignore */
+	}
+}
+
+/**
+ * BEGIN IMMEDIATE 事务。fn 返回 {ok:false} 时也回滚（只保留成功路径的写盘）。
+ * 抛出的异常回滚后原样上抛，由调用方转成 envError。
+ */
+export function withTx(db, fn) {
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		const result = fn();
+		if (result && result.ok === false) {
+			db.exec("ROLLBACK");
+			return result;
+		}
+		db.exec("COMMIT");
+		return result;
+	} catch (error) {
+		try {
+			db.exec("ROLLBACK");
+		} catch {
+			/* ignore */
+		}
+		throw error;
+	}
+}
+
+export function withRead(db, fn) {
+	db.exec("BEGIN");
+	try {
+		const result = fn();
+		db.exec("COMMIT");
+		return result;
+	} catch (error) {
+		try {
+			db.exec("ROLLBACK");
+		} catch {
+			/* ignore */
+		}
+		throw error;
+	}
+}

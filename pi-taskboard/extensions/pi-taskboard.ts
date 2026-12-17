@@ -1,0 +1,293 @@
+/**
+ * pi-taskboard —— 薄宿主适配：只注册一个 `taskboard` 工具 + `/board` 命令，业务全在 src/*.mjs。
+ * 没有角色闸门：任何会话（主会话/peer/subagent）都能立项、领取、更新进度、完成或释放任务。
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { inChildProcess, sessionIdentity } from "pi-plugin-kit";
+import { Type } from "typebox";
+
+import * as coreRaw from "../src/core.mjs";
+import * as cliRaw from "../src/cli.mjs";
+
+// .mjs 无手写 .d.mts：TS 对 .mjs 的推断按 any 收口，不复制协议类型。
+const core: any = coreRaw;
+const cli: any = cliRaw;
+
+function toolResult(text: string, details: Record<string, unknown>, isError = false) {
+	return {
+		content: [{ type: "text" as const, text }],
+		details,
+		...(isError ? { isError: true } : {}),
+	};
+}
+
+function identityOf(ctx: any) {
+	const id: any = sessionIdentity(ctx);
+	const pid = Number.isInteger(id?.pid) ? id.pid : process.pid;
+	return {
+		pid,
+		sessionId: id?.sessionId ?? process.env.PI_SESSION_ID ?? null,
+		owner: id?.sessionId ?? process.env.PI_SESSION_ID ?? `pid:${pid}`,
+		cwd: id?.cwd ?? ctx?.cwd ?? process.cwd(),
+	};
+}
+
+function parseCommandArgs(args: string): string[] {
+	const tokens: string[] = [];
+	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(args))) tokens.push(m[1] ?? m[2] ?? m[3] ?? "");
+	return tokens;
+}
+
+export default function (pi: ExtensionAPI) {
+	// 子代理进程：不注册工具/命令（子代理要用就调 CLI，避免工具面膨胀）。
+	if (inChildProcess()) return;
+
+	pi.registerTool({
+		name: "taskboard",
+		label: "Taskboard",
+		description:
+			"Mechanical task claim board (SQLite-backed shared queue). Any session can create/claim/update tasks; claims are atomic leases with fencing tokens, dependency gates and named resource mutexes. " +
+			"Actions: create/draft, list, show, claim, heartbeat, progress/note, done/fail/block/release, promote, unblock/retry/cancel, dep, resource, brief, reap. " +
+			"No orchestrator role and no up-front DAG: create one task, or chain with deps; workers call claim themselves.",
+		parameters: Type.Object({
+			action: Type.Union([
+				Type.Literal("create"),
+				Type.Literal("list"),
+				Type.Literal("show"),
+				Type.Literal("claim"),
+				Type.Literal("heartbeat"),
+				Type.Literal("progress"),
+				Type.Literal("note"),
+				Type.Literal("done"),
+				Type.Literal("fail"),
+				Type.Literal("block"),
+				Type.Literal("release"),
+				Type.Literal("promote"),
+				Type.Literal("unblock"),
+				Type.Literal("retry"),
+				Type.Literal("cancel"),
+				Type.Literal("dep"),
+				Type.Literal("resource"),
+				Type.Literal("brief"),
+				Type.Literal("reap"),
+			]),
+			id: Type.Optional(Type.String({ description: "Task id (t-YYYYMMDD-xxxxxx); prefix accepted where unambiguous" })),
+			title: Type.Optional(Type.String({ description: "create: task title (≤160 chars)" })),
+			cwd: Type.Optional(Type.String({ description: "Target project directory; defaults to this session cwd" })),
+			board: Type.Optional(Type.String({ description: "Board key; default derived from cwd" })),
+			spec: Type.Optional(Type.String({ description: "create: task brief/spec text (≤12KiB)" })),
+			specFile: Type.Optional(Type.String({ description: "create: read spec from file" })),
+			role: Type.Optional(Type.String({ description: "worker | researcher | reviewer" })),
+			deps: Type.Optional(Type.Array(Type.String(), { description: "create: task ids this task waits for" })),
+			locks: Type.Optional(Type.Array(Type.String(), { description: "create: resource locks key[:amount]" })),
+			priority: Type.Optional(Type.Number()),
+			draft: Type.Optional(Type.Boolean({ description: "create: start in state new (unrefined) instead of todo" })),
+			key: Type.Optional(Type.String({ description: "create: idempotency key" })),
+			maxAttempts: Type.Optional(Type.Number()),
+			ttl: Type.Optional(Type.String({ description: "claim/heartbeat: lease ttl like 30m / 2h / 90s" })),
+			token: Type.Optional(Type.String({ description: "Lease token returned by claim" })),
+			reserve: Type.Optional(Type.String({ description: "claim: reservation token handed by pump" })),
+			force: Type.Optional(Type.Boolean()),
+			gate: Type.Optional(Type.String({ description: "done: pass | fail" })),
+			summary: Type.Optional(Type.String()),
+			evidence: Type.Optional(Type.Array(Type.String())),
+			artifacts: Type.Optional(Type.Array(Type.String())),
+			error: Type.Optional(Type.String()),
+			needs: Type.Optional(Type.String()),
+			percent: Type.Optional(Type.Number()),
+			note: Type.Optional(Type.String()),
+			state: Type.Optional(Type.String()),
+			ready: Type.Optional(Type.Boolean()),
+			all: Type.Optional(Type.Boolean()),
+			depAction: Type.Optional(Type.String({ description: "dep: add | rm" })),
+			depId: Type.Optional(Type.String({ description: "dep: other task id" })),
+			resource: Type.Optional(Type.String()),
+			capacity: Type.Optional(Type.Number()),
+			resourceAction: Type.Optional(Type.String({ description: "resource: set | list" })),
+			maxParallel: Type.Optional(Type.Number()),
+			enabled: Type.Optional(Type.Boolean()),
+			wait: Type.Optional(Type.Number({ description: "claim: poll seconds when no ready task" })),
+		}),
+		async execute(_id, params: any, _signal, _onUpdate, ctx) {
+			const env = process.env;
+			const now = Date.now();
+			const identity = identityOf(ctx);
+			if (identity.sessionId) {
+				try {
+					core.touchSessionLeases(identity.sessionId, { env, now });
+				} catch {
+					/* best effort */
+				}
+			}
+			try {
+				let result: any;
+				switch (params.action) {
+					case "create":
+						result = core.createTask(
+							{
+								title: params.title,
+								cwd: params.cwd ?? identity.cwd,
+								board: params.board,
+								spec: params.spec,
+								specFile: params.specFile,
+								role: params.role,
+								deps: params.deps,
+								locks: params.locks,
+								priority: params.priority,
+								draft: params.draft === true,
+								key: params.key,
+								maxAttempts: params.maxAttempts,
+								pid: identity.pid,
+								sessionId: identity.sessionId,
+								owner: identity.owner,
+							},
+							{ env, now },
+						);
+						break;
+					case "list":
+						result = core.listTasks(
+							{
+								board: params.board,
+								cwd: params.board ? undefined : (params.cwd ?? identity.cwd),
+								state: params.state,
+								role: params.role,
+								ready: params.ready === true,
+								all: params.all === true,
+							},
+							{ env, now },
+						);
+						break;
+					case "show":
+						result = core.showTask(params.id, { env, now });
+						break;
+					case "claim": {
+						const deadline = Date.now() + Math.max(0, Math.min(3600, Number(params.wait ?? 0))) * 1000;
+						for (;;) {
+							result = core.claimTask(
+								{
+									id: params.id,
+									board: params.board,
+									cwd: params.cwd ?? (params.board ? undefined : identity.cwd),
+									role: params.role,
+									ttl: params.ttl,
+									reserve: params.reserve,
+									force: params.force === true,
+									pid: identity.pid,
+									sessionId: identity.sessionId,
+									owner: identity.owner,
+								},
+								{ env, now: Date.now() },
+							);
+							if (result.ok || result.reason !== "no-ready" || Date.now() >= deadline) break;
+							await new Promise((r) => setTimeout(r, 500));
+						}
+						break;
+					}
+					case "heartbeat":
+						result = core.heartbeatTask(params.id, params.token, { env, now, ttl: params.ttl });
+						break;
+					case "progress":
+					case "note":
+						result = core.progressTask(params.id, params.token, { percent: params.percent, note: params.note }, { env, now });
+						break;
+					case "done":
+						result = core.completeTask(
+							params.id,
+							params.token,
+							{
+								gate: params.gate,
+								summary: params.summary,
+								evidence: params.evidence,
+								artifacts: params.artifacts,
+							},
+							{ env, now },
+						);
+						break;
+					case "fail":
+						result = core.failTask(params.id, params.token, { error: params.error ?? params.summary }, { env, now });
+						break;
+					case "block":
+						result = core.blockTask(params.id, params.token, { needs: params.needs }, { env, now });
+						break;
+					case "release":
+						result = core.releaseTask(params.id, params.token, { env, now });
+						break;
+					case "promote":
+						result = core.promoteTask(params.id, { env, now, actor: identity.owner });
+						break;
+					case "unblock":
+						result = core.reopenTask(params.id, "unblock", { env, now, actor: identity.owner });
+						break;
+					case "retry":
+						result = core.reopenTask(params.id, "retry", { env, now, actor: identity.owner });
+						break;
+					case "cancel":
+						result = core.cancelTask(
+							params.id,
+							{ token: params.token, owner: identity.owner, force: params.force === true },
+							{ env, now },
+						);
+						break;
+					case "dep":
+						result = core.depTask(params.id, params.depId, params.depAction ?? "add", { env, now, actor: identity.owner });
+						break;
+					case "resource":
+						if (params.resourceAction === "set" || params.resource) {
+							result = core.setResourceCapacity(params.resource, params.capacity, { env, now });
+						} else {
+							result = core.listResources({ env, now });
+						}
+						break;
+					case "brief":
+						result = core.brief({ env, now });
+						break;
+					case "reap":
+						result = core.reapExpired({ env, now });
+						break;
+					default:
+						result = { ok: false, reason: "invalid-action", message: `unknown action: ${params.action}`, exitCode: 2 };
+				}
+				if (!result.ok) {
+					return toolResult(`${params.action} failed (${result.reason}): ${result.message}`, result, true);
+				}
+				let text: string;
+				if (params.action === "claim") text = core.formatClaimText(result);
+				else if (params.action === "list") text = core.formatListText(result);
+				else if (params.action === "show") text = core.formatShowText(result);
+				else if (["done", "fail"].includes(params.action)) text = core.formatResultText(result);
+				else if (params.action === "brief") text = result.line;
+				else if (params.action === "resource")
+					text = result.resources
+						? result.resources.map((r: any) => `${r.resource} used=${r.used}/${r.capacity}`).join("\n") || "(no resources)"
+						: `resource ${result.resource} capacity=${result.capacity}`;
+				else if (params.action === "create") text = `created ${result.task.id} state=${result.task.state} board=${result.task.board}`;
+				else if (["heartbeat"].includes(params.action)) text = `heartbeat ${result.id} attempt=${result.attempt} expires=${result.expiresAt}`;
+				else if (result.task) text = `task ${result.task.id} state=${result.task.state}${result.task.progress !== undefined ? ` progress=${result.task.progress}%` : ""}`;
+				else if (result.reaped) text = `reaped ${result.reaped.length}`;
+				else text = JSON.stringify(result);
+				return toolResult(text, result);
+			} catch (error: any) {
+				const result = { ok: false, reason: "internal-error", message: String(error?.message ?? error) };
+				return toolResult(`taskboard error: ${result.message}`, result, true);
+			}
+		},
+	});
+
+	pi.registerCommand("board", {
+		description: "Taskboard CLI: /board [list|show ID|claim|brief|...] (same verbs as `taskboard`)",
+		handler: async (args, ctx) => {
+			const identity = identityOf(ctx);
+			const tokens = parseCommandArgs(String(args ?? ""));
+			const argv = tokens.length ? tokens : ["list"];
+			const result = await cli.main(argv, { env: process.env, cwdDefault: identity.cwd });
+			const text = [result.stdout, result.stderr].filter(Boolean).join("").trim() || "(no output)";
+			try {
+				ctx.ui.notify(text, result.code === 0 ? "info" : "warning");
+			} catch {
+				/* ignore */
+			}
+		},
+	});
+}
