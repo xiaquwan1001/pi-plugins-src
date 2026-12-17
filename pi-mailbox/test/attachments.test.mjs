@@ -242,14 +242,14 @@ test("白名单外 / ../ 穿越 / 符号链接：降级为正文引用，不读�
 	}
 });
 
-test("单个附件超过 32MB：降级为正文引用，不进 content 数组", async () => {
+test("单个附件超过上限（PI_MAILBOX_MAX_ATTACHMENT_BYTES）：降级为正文引用，不进 content 数组", async () => {
 	const saved = saveEnv();
+	process.env.PI_MAILBOX_MAX_ATTACHMENT_BYTES = "1024";
 	const app = await boot();
 	try {
-		const { MAX_ATTACHMENT_BYTES } = await import("../src/attachments.ts");
 		const big = join(app.uploads, "big.png");
 		const fd = fs.openSync(big, "w");
-		fs.ftruncateSync(fd, MAX_ATTACHMENT_BYTES + 1);
+		fs.ftruncateSync(fd, 1025);
 		fs.closeSync(fd);
 		app.write({ text: "大图", attachments: [{ path: big, mimeType: "image/png" }] });
 		await app.start();

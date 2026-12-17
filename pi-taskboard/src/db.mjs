@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -18,8 +18,13 @@ CREATE TABLE IF NOT EXISTS tasks (
 	role TEXT NOT NULL DEFAULT 'worker',
 	state TEXT NOT NULL,
 	priority INTEGER NOT NULL DEFAULT 0,
-	seq INTEGER NOT NULL,
+	level TEXT NOT NULL DEFAULT 'p2',
+	due_at TEXT,
+	expires_at TEXT,
 	progress INTEGER NOT NULL DEFAULT 0,
+	progress_note TEXT,
+	archived_at TEXT,
+	seq INTEGER NOT NULL,
 	max_attempts INTEGER NOT NULL DEFAULT 3,
 	attempt INTEGER NOT NULL DEFAULT 0,
 	last_token TEXT,
@@ -97,8 +102,9 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE TABLE IF NOT EXISTS board_config (
 	board TEXT PRIMARY KEY,
-	max_parallel INTEGER NOT NULL DEFAULT 2,
-	enabled INTEGER NOT NULL DEFAULT 1
+	max_parallel INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	pointer_file TEXT
 );
 
 CREATE TABLE IF NOT EXISTS task_notify (
@@ -120,13 +126,34 @@ export function openDb({ env = process.env, dbPath } = {}) {
 	db.exec("PRAGMA synchronous=NORMAL");
 	db.exec("PRAGMA foreign_keys=ON");
 	const version = db.prepare("PRAGMA user_version").get()?.user_version ?? 0;
-	if (version !== 0 && version !== SCHEMA_VERSION) {
+	if (version > SCHEMA_VERSION) {
 		db.close();
-		throw new Error(`unsupported schema version ${version} (want ${SCHEMA_VERSION})`);
+		throw new Error(`unsupported schema version ${version} (want <= ${SCHEMA_VERSION})`);
 	}
 	db.exec(SCHEMA);
-	if (version === 0) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+	migrateSchema(db);
+	db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(board, archived_at)");
+	if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 	return db;
+}
+
+function tableColumns(db, table) {
+	return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+}
+
+function addColumnIfMissing(db, table, column, definition) {
+	const cols = tableColumns(db, table);
+	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+/** v1 -> v2 增量迁移：只加列（level/due_at/expires_at/progress_note/archived_at + board_config.pointer_file），旧行保持可读。 */
+function migrateSchema(db) {
+	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");
+	addColumnIfMissing(db, "tasks", "due_at", "TEXT");
+	addColumnIfMissing(db, "tasks", "expires_at", "TEXT");
+	addColumnIfMissing(db, "tasks", "progress_note", "TEXT");
+	addColumnIfMissing(db, "tasks", "archived_at", "TEXT");
+	addColumnIfMissing(db, "board_config", "pointer_file", "TEXT");
 }
 
 export function closeDb(db) {

@@ -1,4 +1,4 @@
-// A12 空/坏 env 阈值回落默认（PLAN §3 末 / §7 A12）：坏值不许 fail-open 到无限，也不许静默变 0。
+// 默认不限制（0 = 无限）；坏 env 回落默认；显式 env 才启用上限。
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -13,8 +13,9 @@ test("A12 坏 env 回落默认", () => {
 	assert.equal(bad.maxDepth, DEFAULTS.maxDepth);
 	assert.equal(bad.maxPeersPerCwd, DEFAULTS.maxPeersPerCwd);
 	assert.equal(bad.maxPerHour, DEFAULTS.maxPerHour);
-	assert.equal(thresholds({ PI_SPAWN_MAX_PER_HOUR: "abc" }).maxPerHour, 4);
-	assert.equal(thresholds({ PI_SPAWN_MAX_PER_HOUR: "0" }).maxPerHour, 4, "0 不是「无限」，是坏值");
+	assert.equal(thresholds({ PI_SPAWN_MAX_PER_HOUR: "abc" }).maxPerHour, 0);
+	assert.equal(thresholds({ PI_SPAWN_MAX_PER_HOUR: "0" }).maxPerHour, 0, "0 = 不限制（默认口径）");
+	assert.equal(thresholds({}).maxPerHour, 0);
 });
 
 test("A12 合法 env 覆盖生效；幂等窗口不再是本包的旋钮（归 hub）", () => {

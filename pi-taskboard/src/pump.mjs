@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { agentDir } from "pi-plugin-kit";
 
 import { openDb, withRead, withTx } from "./db.mjs";
-import { iso, boardEnabled, boardMaxParallel, flushNotifications } from "./core.mjs";
+import { iso, boardEnabled, boardMaxParallel, flushNotifications, rotateTasks } from "./core.mjs";
+import { syncPointers } from "./pointer.mjs";
 import { listMailboxPeers, reusableSessionFor, sendReuseDispatch } from "./mailbox.mjs";
 import { briefsDir } from "./paths.mjs";
 import { envError } from "./errors.mjs";
@@ -109,14 +110,26 @@ export function countSpawnsThisHour(env, now) {
 
 const spawnsThisHour = countSpawnsThisHour;
 
+// 0 = 不限制（默认）；正数才启用上限。
 function globalMax(env) {
-	const n = Number(env?.PI_TASKBOARD_MAX_PARALLEL);
-	return Number.isInteger(n) && n >= 1 ? Math.min(n, 64) : 3;
+	const raw = env?.PI_TASKBOARD_MAX_PARALLEL;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return 0;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 0 ? n : 0;
 }
 
 function spawnQuota(env) {
-	const n = Number(env?.PI_SPAWN_MAX_PER_HOUR);
-	return Number.isInteger(n) && n >= 1 ? Math.min(n, 200) : 4;
+	const raw = env?.PI_SPAWN_MAX_PER_HOUR;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return 0;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 0 ? n : 0;
+}
+
+function pumpBatchMax(env) {
+	const raw = env?.PI_TASKBOARD_PUMP_BATCH;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return 0;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 0 ? n : 0;
 }
 
 function activeCounts(db, board) {
@@ -248,9 +261,9 @@ export function pumpOnce(opts = {}) {
 					let reason = null;
 					if (!workspaceAllowed(allow, task.cwd)) reason = "cwd_not_allowed";
 					else if (spawnCooldownActive(task, now)) reason = "budget:spawn_cooldown";
-					else if (counts.board >= boardMaxParallel(db, task.board)) reason = "budget:board_parallel";
-					else if (counts.global >= globalMax(env)) reason = "budget:global_parallel";
-					else if (quota.count >= quota.limit) reason = "budget:peer_hour";
+					else if (boardMaxParallel(db, task.board) > 0 && counts.board >= boardMaxParallel(db, task.board)) reason = "budget:board_parallel";
+					else if (globalMax(env) > 0 && counts.global >= globalMax(env)) reason = "budget:global_parallel";
+					else if (quota.limit > 0 && quota.count >= quota.limit) reason = "budget:peer_hour";
 					if (!reason) quota.count += 1;
 					planned.push({ taskId: task.id, title: task.title, cwd: task.cwd, action: reason ? "skip" : "would-spawn", queueReason: reason });
 				}
@@ -274,19 +287,29 @@ export function pumpOnce(opts = {}) {
 					const used = usedBoards.get(task.board) ?? 0;
 					if (!workspaceAllowed(allow, task.cwd)) continue;
 					if (spawnCooldownActive(task, now)) continue;
-					if (counts.board + used >= boardCap) continue;
-					if (counts.global + chosen.length >= globalMax(env)) continue;
-					if (quota.count >= quota.limit) break;
+					if (boardCap > 0 && counts.board + used >= boardCap) continue;
+					const gmax = globalMax(env);
+					if (gmax > 0 && counts.global + chosen.length >= gmax) continue;
+					if (quota.limit > 0 && quota.count >= quota.limit) break;
 					const reservation = reserveOne(db, env, task, now);
 					chosen.push({ task: { ...task }, reservation });
 					usedBoards.set(task.board, used + 1);
 					quota.count += 1;
-					if (chosen.length >= 4) break;
+					const bmax = pumpBatchMax(env);
+					if (bmax > 0 && chosen.length >= bmax) break;
 				}
 				return chosen;
 			});
 			if (reapNotifications.length > 0) {
 				flushNotifications(db, { env, now }, reapNotifications);
+			}
+			// 轮回：把超出保留窗口的终态任务移出活跃面（只置 archived_at；默认 keep=10/older=3d，无候选则零写盘）。
+			let rotated = 0;
+			try {
+				const rot = rotateTasks({ env, now, actor: "pump" }, { env, now, db });
+				if (rot?.ok) rotated = rot.count;
+			} catch {
+				/* 轮转为旁路，不阻塞派发 */
 			}
 			let peersCache = null;
 			const usedReuseSessions = new Set();
@@ -445,7 +468,12 @@ export function pumpOnce(opts = {}) {
 					});
 				}
 			}
-			return { ok: true, dryRun: false, dispatched: results };
+			try {
+				syncPointers(db, { env, now });
+			} catch {
+				/* best-effort pointer refresh */
+			}
+			return { ok: true, dryRun: false, dispatched: results, ...(rotated > 0 ? { rotated } : {}) };
 		}
 	} catch (error) {
 		return envError("pump-failed", String(error?.message ?? error));

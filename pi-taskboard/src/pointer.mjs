@@ -1,0 +1,276 @@
+// pointer.mjs —— 自动更新的任务指针文件（生成块 + 幂等 --check/--write/--dry-run）。
+//
+// 参照 lobcorp runs_index_regen.py 的「显式标记块 + 块外逐字节不动 + 幂等校验」与
+// y700 INDEX/STATUS 的「当前真相唯一入口 + 最近窗口」口径：
+//   * 只重写 <!-- BEGIN generated:taskboard-pointer --> ... <!-- END generated:taskboard-pointer --> 块；
+//   * 内容全部由 board.db 现算（不含生成时间等易变字段），重复 --write 幂等、--check 可做门禁；
+//   * 任务终态在有 board_config.pointer_file 时自动刷新（core.runWrite / pump 收口），
+//     也可手工 `taskboard index --write|--check|--dry-run`。
+import fs from "node:fs";
+import path from "node:path";
+
+import { openDb } from "./db.mjs";
+import { ensureStateRoot } from "./paths.mjs";
+
+export const POINTER_BEGIN = "<!-- BEGIN generated:taskboard-pointer -->";
+export const POINTER_END = "<!-- END generated:taskboard-pointer -->";
+const TERMINAL = new Set(["done", "failed", "cancelled"]);
+const LEVEL_ORDER = { p0: 0, p1: 1, p2: 2, p3: 3 };
+
+const iso = (now = Date.now()) => new Date(now).toISOString();
+
+function levelRank(level) {
+	return LEVEL_ORDER[level] ?? 9;
+}
+
+function oneLine(text, max = 160) {
+	const s = String(text ?? "").replace(/\s+/g, " ").trim();
+	if (!s) return "";
+	return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+function loadTaskRows(db, board) {
+	const args = [];
+	let sql = "SELECT * FROM tasks";
+	if (board) {
+		sql += " WHERE board = ?";
+		args.push(board);
+	}
+	return db.prepare(sql).all(...args);
+}
+
+function loadAllStates(db) {
+	return new Map(db.prepare("SELECT id, state FROM tasks").all().map((r) => [r.id, r.state]));
+}
+
+function waitingOn(db, taskId, stateById) {
+	const deps = db
+		.prepare("SELECT depends_on FROM task_deps WHERE task_id = ? ORDER BY depends_on")
+		.all(taskId)
+		.map((r) => r.depends_on);
+	return deps.filter((d) => stateById.get(d) !== "done");
+}
+
+/**
+ * 渲染生成块正文（含 BEGIN/END 标记）。内容仅由 DB 现算：相同 DB 状态 ⇒ 逐字节相同。
+ */
+export function renderPointerBlock(db, { now = Date.now(), board = null, recent = 10, dbFile = null } = {}) {
+	const nowIso = iso(now);
+	const rows = loadTaskRows(db, board);
+	const stateById = loadAllStates(db); // 依赖可能跨 board，状态表用全库（与 listTasks/brief 同口径）
+	const active = rows.filter((r) => !r.archived_at);
+	const archived = rows.filter((r) => r.archived_at);
+	const terminal = (r) => TERMINAL.has(r.state);
+	const staleOf = (r) => !terminal(r) && r.expires_at && r.expires_at <= nowIso;
+	const overdueOf = (r) => !terminal(r) && r.due_at && r.due_at <= nowIso;
+	const readyOf = (r) =>
+		r.state === "todo" && !r.archived_at && waitingOn(db, r.id, stateById).length === 0 && !staleOf(r);
+	const sortKey = (a, b) =>
+		Number(b.priority) - Number(a.priority) ||
+		levelRank(a.level) - levelRank(b.level) ||
+		Number(a.seq) - Number(b.seq);
+
+	const doing = active.filter((r) => ["reserved", "doing", "blocked"].includes(r.state)).sort(sortKey);
+	const ready = active.filter(readyOf).sort(sortKey);
+	const blocked = active.filter((r) => r.state === "blocked");
+	const overdue = active.filter(overdueOf).sort(sortKey);
+	const stale = active.filter(staleOf).sort(sortKey);
+	const recentDone = active
+		.filter((r) => r.state === "done")
+		.sort((a, b) => String(b.finished_at ?? b.updated_at).localeCompare(String(a.finished_at ?? a.updated_at)) || Number(b.seq) - Number(a.seq))
+		.slice(0, Math.max(0, Number(recent) || 0));
+
+	const stateCounts = {};
+	for (const r of active) stateCounts[r.state] = (stateCounts[r.state] ?? 0) + 1;
+	const levelCounts = {};
+	for (const r of active.filter((x) => !terminal(x))) levelCounts[r.level ?? "p2"] = (levelCounts[r.level ?? "p2"] ?? 0) + 1;
+
+	const lines = [];
+	lines.push(POINTER_BEGIN);
+	lines.push(
+		`> 本段由 \`taskboard index --write\` 生成，勿手改（\`taskboard index --check\` 校验漂移）；数据源：${dbFile ? path.basename(dbFile) : "board.db"}${board ? ` · board=${board}` : ""}。`,
+	);
+	lines.push("> 时间口径：UTC（到期/过期按当前时刻现算；块内不含生成时间，重复生成幂等）。");
+	lines.push("");
+	lines.push("## 总览");
+	const stateText = Object.keys(stateCounts)
+		.sort()
+		.map((s) => `${s}=${stateCounts[s]}`)
+		.join(" ");
+	const levelText = ["p0", "p1", "p2", "p3"]
+		.filter((l) => levelCounts[l])
+		.map((l) => `${l}=${levelCounts[l]}`)
+		.join(" ");
+	lines.push(
+		`- active=${active.length} archived=${archived.length} ready=${ready.length} doing=${active.filter((r) => r.state === "doing").length} blocked=${blocked.length} overdue=${overdue.length} stale=${stale.length}`,
+	);
+	if (stateText) lines.push(`- 状态：${stateText}`);
+	if (levelText) lines.push(`- 等级（未终态）：${levelText}`);
+	lines.push("");
+
+	lines.push("## 待领取（ready，按 priority/level/seq）");
+	if (!ready.length) lines.push("- （无）");
+	for (const r of ready) {
+		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
+		lines.push(
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${note}`,
+		);
+	}
+	lines.push("");
+
+	lines.push("## 进行中 / 阻塞");
+	if (!doing.length) lines.push("- （无）");
+	for (const r of doing) {
+		const needs = r.state === "blocked" && r.needs ? ` · needs=${oneLine(r.needs, 80)}` : "";
+		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
+		lines.push(
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${r.state} ${Number(r.progress ?? 0)}% ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${needs}${note}`,
+		);
+	}
+	lines.push("");
+
+	lines.push("## 到期 / 过期（时效性）");
+	if (!overdue.length && !stale.length) lines.push("- （无）");
+	for (const r of overdue) lines.push(`- overdue ${r.id} due=${r.due_at} [${r.level ?? "p2"}] ${oneLine(r.title, 100)}`);
+	for (const r of stale) lines.push(`- stale ${r.id} expires=${r.expires_at} [${r.level ?? "p2"}] ${oneLine(r.title, 100)}（陈旧即失效，claim 跳过；需 update --expires-at 续期）`);
+	lines.push("");
+
+	lines.push(`## 最近完成（最近 ${Math.max(0, Number(recent) || 0)} 条，轮回窗口外已归档）`);
+	if (!recentDone.length) lines.push("- （无）");
+	for (const r of recentDone) {
+		const summary = r.result_summary ? ` — ${oneLine(r.result_summary, 100)}` : "";
+		lines.push(`- ${r.id} [${r.level ?? "p2"}] done${r.finished_at ? ` ${r.finished_at}` : ""} ${oneLine(r.title, 100)}${summary}`);
+	}
+	lines.push(POINTER_END);
+	return lines.join("\n");
+}
+
+/** 只替换 BEGIN/END 标记块；块外内容逐字节不动。文件缺失则新建（带标题头）。 */
+export function upsertPointerContent(existing, block, { file } = {}) {
+	const begin = existing?.indexOf(POINTER_BEGIN) ?? -1;
+	const end = existing?.indexOf(POINTER_END) ?? -1;
+	if (existing !== null && existing !== undefined && begin >= 0 && end > begin) {
+		const afterEnd = end + POINTER_END.length;
+		return `${existing.slice(0, begin)}${block}${existing.slice(afterEnd)}`;
+	}
+	if (existing === null || existing === undefined || existing === "") {
+		return `# Taskboard 任务指针\n\n${block}\n`;
+	}
+	const sep = existing.endsWith("\n") ? "\n" : "\n\n";
+	return `${existing}${sep}${block}\n`;
+}
+
+function unifiedDiff(before, after, file) {
+	const a = String(before ?? "").split("\n");
+	const b = String(after ?? "").split("\n");
+	const out = [`--- ${file}`, `+++ ${file}`];
+	const max = Math.max(a.length, b.length);
+	for (let i = 0; i < max; i += 1) {
+		if (a[i] === b[i]) continue;
+		if (a[i] !== undefined) out.push(`-${a[i]}`);
+		if (b[i] !== undefined) out.push(`+${b[i]}`);
+	}
+	return `${out.join("\n")}\n`;
+}
+
+export function resolvePointerFile(db, { board = null, file = null, env = process.env } = {}) {
+	if (file) return path.resolve(String(file));
+	if (board) {
+		const row = db.prepare("SELECT pointer_file FROM board_config WHERE board = ?").get(board);
+		if (row?.pointer_file) return path.resolve(String(row.pointer_file));
+	}
+	if (env?.PI_TASKBOARD_POINTER_FILE?.trim()) return path.resolve(env.PI_TASKBOARD_POINTER_FILE.trim());
+	const root = env?.PI_TASKBOARD_STATE?.trim() || path.join(env?.PI_CODING_AGENT_DIR || path.join(process.env.HOME || "/", ".pi", "agent"), "state", "taskboard");
+	return path.join(root, "POINTER.md");
+}
+
+function readText(file) {
+	try {
+		return fs.readFileSync(file, "utf8");
+	} catch (error) {
+		if (error?.code === "ENOENT") return null;
+		throw error;
+	}
+}
+
+function writeAtomic(file, content) {
+	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+	const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+	fs.writeFileSync(tmp, content, { encoding: "utf8", mode: 0o644 });
+	fs.renameSync(tmp, file);
+}
+
+/**
+ * `taskboard index`：mode = write（默认）| check | dry-run。
+ * check 与磁盘逐字节比对（文件缺失/未生成也算漂移），ok:false + exitCode:1。
+ */
+export function pointerCommand({ env = process.env, now = Date.now(), board = null, file = null, recent = 10, mode = "write", db: dbOpt = null } = {}) {
+	const db = dbOpt ?? openDb({ env });
+	const own = !dbOpt;
+	try {
+		const target = resolvePointerFile(db, { board, file, env });
+		// 文件路径能唯一反查到某个 board 的 pointer_file 时，检查/写盘沿用该 board 范围（与自动刷新同口径）。
+		let scopeBoard = board;
+		if (!scopeBoard) {
+			try {
+				const owners = db.prepare("SELECT board FROM board_config WHERE pointer_file = ?").all(target);
+				if (owners.length === 1) scopeBoard = owners[0].board;
+			} catch {
+				/* ignore */
+			}
+		}
+		const block = renderPointerBlock(db, { now, board: scopeBoard, recent, dbFile: env?.PI_TASKBOARD_STATE ? path.join(env.PI_TASKBOARD_STATE, "board.db") : null });
+		const before = readText(target);
+		if (before !== null && ((before.includes(POINTER_BEGIN) && !before.includes(POINTER_END)) || (before.includes(POINTER_END) && !before.includes(POINTER_BEGIN)) || (before.includes(POINTER_BEGIN) && before.indexOf(POINTER_END) < before.indexOf(POINTER_BEGIN)))) {
+			return { ok: false, reason: "pointer-malformed", exitCode: 1, message: `${target} has malformed taskboard-pointer markers (BEGIN/END mismatch); fix markers manually`, file: target };
+		}
+		const after = upsertPointerContent(before, block, { file: target });
+		const changed = before !== after;
+		if (mode === "check") {
+			if (!changed) return { ok: true, file: target, board: scopeBoard, changed: false, bytes: Buffer.byteLength(after, "utf8") };
+			return {
+				ok: false,
+				reason: "pointer-drift",
+				exitCode: 1,
+				message: `${target} ${before === null ? "missing" : "out of date"} (run taskboard index --write)`,
+				file: target,
+				changed: true,
+			};
+		}
+		if (mode === "dry-run") {
+			return { ok: true, dryRun: true, file: target, board: scopeBoard, changed, diff: changed ? unifiedDiff(before ?? "", after, target) : "" };
+		}
+		if (!changed) return { ok: true, file: target, board: scopeBoard, changed: false, bytes: Buffer.byteLength(after, "utf8") };
+		writeAtomic(target, after);
+		return { ok: true, file: target, board: scopeBoard, changed: true, bytes: Buffer.byteLength(after, "utf8") };
+	} finally {
+		if (own) db.close();
+	}
+}
+
+/**
+ * 自动刷新：board_config.pointer_file 已配置的每个 board 各写各的；都没有时若 env 显式给了
+ * PI_TASKBOARD_POINTER_FILE 则刷新全局指针。失败只吞掉（旁路，不影响板状态/退出码）。
+ */
+export function syncPointers(db, { env = process.env, now = Date.now(), recent = 10 } = {}) {
+	const targets = [];
+	try {
+		const rows = db.prepare("SELECT board, pointer_file FROM board_config WHERE pointer_file IS NOT NULL AND pointer_file != ''").all();
+		for (const row of rows) targets.push({ board: row.board, file: row.pointer_file });
+		if (targets.length === 0 && env?.PI_TASKBOARD_POINTER_FILE?.trim()) targets.push({ board: null, file: env.PI_TASKBOARD_POINTER_FILE.trim() });
+	} catch {
+		return { ok: true, updated: [] };
+	}
+	const updated = [];
+	for (const item of targets) {
+		try {
+			const res = pointerCommand({ env, now, board: item.board, file: item.file, recent, mode: "write", db });
+			if (res.ok && res.changed) updated.push(res.file);
+		} catch {
+			/* best-effort side channel */
+		}
+	}
+	return { ok: true, updated };
+}
+
+export { ensureStateRoot };

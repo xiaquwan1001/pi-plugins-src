@@ -18,7 +18,11 @@ import { cursorBelongsToBot, importContextTokens, importCursor, type LegacyCurso
 import { formatOutbound, mergeDigest, priorityOf, routeInbound, shouldSend, trustedSentAt, type Priority } from "./router.ts";
 import { writeStateJson } from "./state-file.ts";
 
-const MAX_ATTEMPTS = 3;
+// 默认不限制重试次数（0 = 无限）；`PI_WECHAT_MAX_ATTEMPTS` 设正数才把消息移进 failed/。
+function maxAttempts(): number {
+	const n = Number(process.env.PI_WECHAT_MAX_ATTEMPTS ?? "");
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
 
 export type WeixinMsg = {
 	from_user_id?: string;
@@ -282,7 +286,8 @@ export async function drainOutbox(cfg: GatewayConfig, state: GatewayState, deps:
 function requeueOrFail(p: ReturnType<typeof gwPaths>, working: string, error: unknown): void {
 	const item = readItem(working);
 	const attempts = Number((item as unknown as { attempts?: number })?.attempts ?? 0) + 1;
-	if (attempts >= MAX_ATTEMPTS) {
+	const cap = maxAttempts();
+	if (cap > 0 && attempts >= cap) {
 		finish(working, p.failed, { error: String(error), attempts });
 		return;
 	}
@@ -388,7 +393,11 @@ export function realDeps(logFile: string, cfg?: GatewayConfig): GatewayDeps {
  * `TypeError: fetch failed`（实测 Dec 06/07/08 每天启动各 3 条，之后自愈）。所以「还没成功轮询过」
  * 时的失败按 1s/2s/4s 退避并单独记 `poll-retry`；3 次之后交回通用退避（行为不变，只是可观测）。
  */
-const STARTUP_POLL_RETRIES = 3;
+// 默认不限制（0 = 无限）：还没成功轮询过时一直用启动退避（设 `PI_WECHAT_STARTUP_POLL_RETRIES` 才封顶）。
+function startupPollRetries(): number {
+	const n = Number(process.env.PI_WECHAT_STARTUP_POLL_RETRIES ?? "");
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
 const STARTUP_POLL_BASE_MS = 1000;
 
 export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?: AbortSignal): Promise<void> {
@@ -435,7 +444,8 @@ export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?:
 				saveJson(p.heartbeat, { at: new Date().toISOString(), state: "session-expired" });
 				return;
 			}
-			const startupRetry = lastPollOk === 0 && pollFailStreak <= STARTUP_POLL_RETRIES;
+			const startupCap = startupPollRetries();
+			const startupRetry = lastPollOk === 0 && (startupCap <= 0 || pollFailStreak <= startupCap);
 			const waitMs = startupRetry ? STARTUP_POLL_BASE_MS * 2 ** (pollFailStreak - 1) : backoff;
 			if (startupRetry) deps.log("poll-retry", { attempt: pollFailStreak, backoffMs: waitMs });
 			if (lastPollOk) {

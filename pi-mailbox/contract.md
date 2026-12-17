@@ -54,7 +54,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `busy` | 可选（写方总是写） | boolean | 是否正在跑一轮（会话锁据此判「在线且正在跑」）；缺 = 按「未知」处理 |
 | `boot` | 可选（写方总是写） | boolean | 是否自动化托管（被启动器拉起的 `boot-*` 会话）；`mailbox-send` 默认跳过；缺 = 按「未知」处理 |
 | `sessionId` | 可选 | string | 会话实例 id（UUID）；`mailbox-send --session-id` 按它钉住实例，读方按它判「件是不是给本实例的」 |
-| `labels` | 可选 | `string[]`（≤4 条，每条 `<ns>:<value>`，≤64 字符，全小写） | **可寻址名字**（2026-12-11）：`mailbox-send --to <label>` 按它选人。缺失 = 只能按 pid / sessionId / cwd 找它。来源见下「labels 来源」 |
+| `labels` | 可选 | `string[]`（条数默认不限，`PI_MAILBOX_LABELS_MAX` 可设；每条 `<ns>:<value>`，≤64 字符，全小写） | **可寻址名字**（2026-12-11）：`mailbox-send --to <label>` 按它选人。缺失 = 只能按 pid / sessionId / cwd 找它。来源见下「labels 来源」 |
 | `labelSource` | 可选 | `"env"` \| `"file"` \| `"none"` | 排障用：本进程的 `labels` 从哪来（`none` = 没有标签，此时不写 `labels` 字段） |
 | `procStart` | 可选 | string（`/proc/<pid>/stat` 第 22 字段，十进制） | 进程 starttime，与 `pi-plugin-kit.procStart()` 同口径，**写时现取**（2026-12-11 起写）。给 pid 复用判据用（L4 预留）；非 Linux / 读不到就不写，读侧缺省不影响任何判据 |
 | `sessionFile` | 可选 | string \| null | |
@@ -79,7 +79,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 
 规范化：`trim` + 全小写；形状 `^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$`（总长 ≤64）。`ns` **不强制枚举**
 （`repo` / `lane` / `role` / `boot` 是惯用名，未知 ns 照样匹配）。非法条目**逐条丢弃**并记一行
-`<root>/logs/error.log`（`where:"labels"`，带 `source` / `dropped` / `kept`）—— 不阻断写名册；超过 4 条时截断、
+`<root>/logs/error.log`（`where:"labels"`，带 `source` / `dropped` / `kept`）—— 不阻断写名册；设了条数上限时截断、
 多出来的同样记进 `dropped`。同一份坏标签的日志只在解析结果变化时记一次（`writePresence()` 每 15s 跑）。
 `<cwd>/.pi/mailbox-target` 只读前 **64KiB**（超限截断到最后一整行，并记一次 `where:"labels"` 的
 `error.log`，带 `truncated:true` / `maxBytes`）：心跳 15s 现读一次，不设上限就是周期性重复解析大文件。
@@ -182,7 +182,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
      读方 `fs.realpathSync` 解析后**比前缀**
      （挡 `../` 穿越与符号链接绕过）；相对路径一律拒绝。`mimeType` 缺省按扩展名猜
      （`.png` / `.jpg` / `.jpeg` / `.gif` / `.webp` / `.bmp` / `.heic`）。
-   - **失败只降级、不整条丢**：不在白名单 / 不存在 / 不是普通文件 / 单附件超过 32MB（与写方的落盘上限同口径）/ 读失败 ⇒ 该条降级为正文引用 `[附件] <path>`，并记一行
+   - **失败只降级、不整条丢**：不在白名单 / 不存在 / 不是普通文件 / 单附件超过上限（默认不限制，`PI_MAILBOX_MAX_ATTACHMENT_BYTES` 可设）/ 读失败 ⇒ 该条降级为正文引用 `[附件] <path>`，并记一行
      `<root>/logs/error.log`（`where:"attachment"` + `reason`）；**不让整条消息 `.bad`**，其余附件与正文照常投递。
    - **读方不复制字节**：图片只在本次注入的 content 数组里持有一份 base64（pi 原生 `ImageContent`）；
      非图片不进 content（pi 没有通用文件附件输入），只在正文尾部追加 `[附件] <path>`；无 `attachments`

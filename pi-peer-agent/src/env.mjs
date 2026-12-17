@@ -2,25 +2,25 @@
  * env.mjs —— 阈值解析、深度口径与（P2 用的）子进程 env 形状（纯函数，无 IO）。
  *
  * 为什么单独一层：判定链（`policy.mjs`）必须是纯函数，而阈值来自 env。读取/回落规则集中在这里，
- * 判定链只收**已经解析好的数字**。所有阈值都遵守同一条：读不到 / 非数字 / 不在允许区间 ⇒ 回落默认，
- * **绝不 fail-open 到无限**（一次坏 env 不能把深度闸/配额闸变成没有）。
+ * 判定链只收**已经解析好的数字**。默认**不限制**（阈值 0 = 无限）；只有显式设置 env 才启用上限。
+ * 坏 env（非数字/负数）仍回落默认（0 = 无限），不会因为坏值变成「一律拒收」。
  */
 import path from "node:path";
 
 /** 默认阈值（与 PLAN §3 一致；坏 env 回落到这里）。 */
 export const DEFAULTS = {
-	/** 递归拉起深度上限：本次 spawn 的 depth（调用方 depth + 1）> 这个值 ⇒ depth_exceeded。 */
-	maxDepth: 2,
-	/** 同一 cwd 的活平级会话上限（不含调用方自己）。 */
-	maxPeersPerCwd: 2,
-	/** 全局每小时 spawn 次数上限（读 ledger）。 */
-	maxPerHour: 4,
+	/** 递归拉起深度上限：0 = 不限制；正数时本次 spawn 的 depth > 这个值 ⇒ depth_exceeded。 */
+	maxDepth: 0,
+	/** 同一 cwd 的活平级会话上限（不含调用方自己）：0 = 不限制。 */
+	maxPeersPerCwd: 0,
+	/** 全局每小时 spawn 次数上限（读 ledger）：0 = 不限制。 */
+	maxPerHour: 0,
 	/** kickoff 的 UTF-8 字节上限（PLAN §2.1/§2.4）。 */
 	maxKickoffBytes: 32 * 1024,
 	/** goal 的字符上限（进审计与 hub 的 kickoff 头）。 */
 	maxGoalChars: 200,
-	/** `PI_MAILBOX_LABELS` 的标签条数上限（P2；见 `buildChildEnv`）。 */
-	maxLabels: 4,
+	/** `PI_MAILBOX_LABELS` 的标签条数上限：0 = 不限制（见 `buildChildEnv`）。 */
+	maxLabels: 0,
 };
 
 /**
@@ -54,11 +54,11 @@ export function thresholds(env = process.env) {
 	return {
 		// min:0 让「关掉 spawn」是合法取值（0 ⇒ 任何 spawn 都 depth_exceeded），而不是静默回落默认。
 		maxDepth: intFromEnv(env, "PI_SPAWN_MAX_DEPTH", DEFAULTS.maxDepth, { min: 0 }),
-		maxPeersPerCwd: intFromEnv(env, "PI_SPAWN_MAX_PEERS_PER_CWD", DEFAULTS.maxPeersPerCwd),
-		maxPerHour: intFromEnv(env, "PI_SPAWN_MAX_PER_HOUR", DEFAULTS.maxPerHour),
-		maxKickoffBytes: DEFAULTS.maxKickoffBytes,
-		maxGoalChars: DEFAULTS.maxGoalChars,
-		maxLabels: DEFAULTS.maxLabels,
+		maxPeersPerCwd: intFromEnv(env, "PI_SPAWN_MAX_PEERS_PER_CWD", DEFAULTS.maxPeersPerCwd, { min: 0 }),
+		maxPerHour: intFromEnv(env, "PI_SPAWN_MAX_PER_HOUR", DEFAULTS.maxPerHour, { min: 0 }),
+		maxKickoffBytes: intFromEnv(env, "PI_SPAWN_MAX_KICKOFF_BYTES", DEFAULTS.maxKickoffBytes),
+		maxGoalChars: intFromEnv(env, "PI_SPAWN_MAX_GOAL_CHARS", DEFAULTS.maxGoalChars),
+		maxLabels: intFromEnv(env, "PI_MAILBOX_LABELS_MAX", DEFAULTS.maxLabels, { min: 0 }),
 	};
 }
 
@@ -123,7 +123,7 @@ export function buildLabels(input) {
 	if (parent && parent !== "cli") push(`spawned-by:${parent.slice(0, 8)}`);
 	if (Array.isArray(input.labels)) for (const label of input.labels) push(label);
 	const max = typeof input.maxLabels === "number" ? input.maxLabels : DEFAULTS.maxLabels;
-	return out.slice(0, Math.max(0, max));
+	return max > 0 ? out.slice(0, max) : out;
 }
 
 /**

@@ -5,7 +5,7 @@
  *
  * 安全边界（硬要求）：路径必须是绝对路径，且 realpath 后落在 `mailboxRoot()` 或上传目录白名单
  * （`uploadsDirs()`，见 contract.md §2）的子树内 —— 比前缀而不是比字符串，挡 `../` 穿越
- * 与符号链接绕过；不存在 / 非普通文件 / 超过 `MAX_ATTACHMENT_BYTES` / 读失败 ⇒ 该条降级为正文引用，
+ * 与符号链接绕过；不存在 / 非普通文件 / 超过上限 / 读失败 ⇒ 该条降级为正文引用，
  * 记一行 `logs/error.log`，**不让整条消息失败**。
  *
  * 纯 TS 模块（index.ts 装配、Node 直接剥类型运行；不 import pi 的运行时，只用结构化类型）。
@@ -20,8 +20,11 @@ import type { InboxAttachment } from "./delivery.ts";
 import { logLine } from "./log.mjs";
 import { expandHomeTilde, mailboxRoot } from "./paths.mjs";
 
-/** 单附件上限（32MB），与写方的落盘上限同口径。 */
-export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+/** 单附件上限：默认不限制（0 = 无限）；`PI_MAILBOX_MAX_ATTACHMENT_BYTES` 设正数才启用。 */
+export function maxAttachmentBytes(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): number {
+	const n = Number(env.PI_MAILBOX_MAX_ATTACHMENT_BYTES ?? "");
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
 
 /** pi 原生 content 数组的元素（形状与 `TextContent` / `ImageContent` 一致，不依赖 pi-ai 的类型包）。 */
 export type UserContentPart =
@@ -100,7 +103,8 @@ function resolveAttachment(rawPath: unknown, declaredMime: unknown): ResolvedAtt
 		return { ok: false, reason: "not-found" };
 	}
 	if (!stat.isFile()) return { ok: false, reason: "not-regular-file" };
-	if (stat.size > MAX_ATTACHMENT_BYTES) return { ok: false, reason: "too-large" };
+	const cap = maxAttachmentBytes();
+	if (cap > 0 && stat.size > cap) return { ok: false, reason: "too-large" };
 	const mimeType =
 		(typeof declaredMime === "string" && declaredMime.trim() ? declaredMime.trim() : guessImageMimeType(realPath)) ?? "";
 	if (!mimeType) return { ok: false, reason: "unknown-mime" };

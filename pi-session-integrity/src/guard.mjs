@@ -74,7 +74,7 @@ export function createGuard(pi, { core }) {
     `p${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   const BEAT_MS = Number(core.envValue("BEAT_MS", 15_000));
   const SCAN_MS = Number(core.envValue("SCAN_MS", 60_000));
-  const SCAN_MB = Number(core.envValue("SCAN_MB", 32));
+  const SCAN_MB = Number(core.envValue("SCAN_MB", 0)); // 0 = 不限制
   const DEBUG = core.envValue("DEBUG", "0") === "1";
   const DEBUG_LOG = core.envValue("DEBUG_LOG", "/tmp/pi-session-integrity-debug.log");
   /** 软信号（空闲期增长/截短）要连续观察到几次才报（防 pi 自己的零散追加误报）。 */
@@ -434,7 +434,7 @@ export function createGuard(pi, { core }) {
       return;
     }
     // 尾半行（上次进程被杀留下的）：先落证再截掉，阻止「半行 + 新 JSON 粘成垃圾行」。
-    const info = core.inspect(sessionFile, { maxScanBytes: SCAN_MB * 1024 * 1024 });
+    const info = core.inspect(sessionFile, { maxScanBytes: SCAN_MB > 0 ? SCAN_MB * 1024 * 1024 : 0 });
     if (!info.missing && info.tailPartial && !info.tailFresh) {
       // 修尾是本插件唯一会改写会话文件的操作：它是真的写，抢主人指针要发生在这里（不是打开会话时）。
       ensureRole(ctx, `repair:${origin}`);

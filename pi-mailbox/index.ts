@@ -97,15 +97,21 @@ export type { SelfCheckResult } from "./src/contract.mjs";
 
 const POLL_MS = 4000;
 const HEARTBEAT_MS = 15000;
-/** 名册里 `labels` 的上限（契约 §1）：名册不是无界数组，多的截断后记一行 error。 */
-const LABELS_MAX = 4;
+/** 名册里 `labels` 的上限：默认不限制（0 = 无限）；`PI_MAILBOX_LABELS_MAX` 设正数才启用。 */
+function labelsMax(): number {
+	const n = Number(process.env.PI_MAILBOX_LABELS_MAX ?? "");
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
 /** 一条标签的规范化形状（契约 §1）：`<ns>:<value>`，全小写；ns 不强制枚举（未知 ns 照样匹配）。
  *  总长 ≤ 64 = ns 最长 16 + `:` + value 最长 47（`{0,46}` 是 value 的**剩余**字符数：首字符另外算）。 */
 const LABEL_PATTERN = /^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$/;
 /** 项目默认标签文件（相对会话 cwd）：一行一条，`#` 注释。 */
 const LABELS_FILE = path.join(".pi", "mailbox-target");
-/** 标签文件的读取上限：`writePresence()` 每 15s 跑一次，无上限的大文件会变成周期性的重复解析/耗时。 */
-const LABELS_FILE_MAX_BYTES = 64 * 1024;
+/** 标签文件读取上限：默认不限制（0 = 无限）；`PI_MAILBOX_LABELS_FILE_MAX_BYTES` 设正数才启用。 */
+function labelsFileMaxBytes(): number {
+	const n = Number(process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES ?? "");
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
 
 /** 当前交互会话的运行时状态；ticker 与事件共用这一份。 */
 type MailboxState = {
@@ -169,9 +175,10 @@ function resolveLabels(cwd: string): ResolvedLabels {
 		let text: string | null = null;
 		const file = path.join(cwd, LABELS_FILE);
 		try {
-			// 先看大小：超过上限只读前 64KiB，并一刀切掉截断处的半行（半行标签本来就非法）。
-			if (fs.statSync(file).size > LABELS_FILE_MAX_BYTES) {
-				const buffer = Buffer.alloc(LABELS_FILE_MAX_BYTES);
+			// 先看大小：设了上限且超过时只读前半段，并一刀切掉截断处的半行（半行标签本来就非法）。
+			const fileCap = labelsFileMaxBytes();
+			if (fileCap > 0 && fs.statSync(file).size > fileCap) {
+				const buffer = Buffer.alloc(fileCap);
 				const fd = fs.openSync(file, "r");
 				let read = 0;
 				try {
@@ -194,6 +201,7 @@ function resolveLabels(cwd: string): ResolvedLabels {
 	}
 	const labels: string[] = [];
 	const dropped: string[] = [];
+	const labelCap = labelsMax();
 	for (const line of raw) {
 		const value = line.trim().toLowerCase();
 		if (!value || value.startsWith("#")) continue; // env 里顺手写的注释同样当噪声跳过
@@ -203,7 +211,7 @@ function resolveLabels(cwd: string): ResolvedLabels {
 		}
 		if (!labels.includes(value)) labels.push(value);
 	}
-	if (labels.length > LABELS_MAX) dropped.push(...labels.splice(LABELS_MAX));
+	if (labelCap > 0 && labels.length > labelCap) dropped.push(...labels.splice(labelCap));
 	return { labels, source, dropped, truncated };
 }
 
@@ -222,7 +230,7 @@ function labelsFor(cwd: string): ResolvedLabels {
 			dropped: resolved.dropped,
 			kept: resolved.labels,
 			truncated: resolved.truncated,
-			maxBytes: LABELS_FILE_MAX_BYTES,
+			maxBytes: labelsFileMaxBytes(),
 		});
 	}
 	lastLabelsSignature = signature;

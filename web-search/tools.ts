@@ -27,8 +27,8 @@ import { GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH, loadConfig, resolveRuntime } from 
 export const PROVIDER_IDS = ["auto", "firecrawl", "brave", "exa", "tavily", "brightdata", "anysearch", "browser"] as const;
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_TOTAL_MS = 120_000;
-export const DEFAULT_MAX_CONTENT_CHARS = 20_000;
-export const MAX_OUTPUT_CHARS = 40_000;
+export const DEFAULT_MAX_CONTENT_CHARS = 0; // 0 = 不限制（默认）；config.maxContentChars / WEBSEARCH_MAX_CONTENT_CHARS 可设
+export const MAX_OUTPUT_CHARS = 0; // 0 = 不限制（默认）；PI_WEBSEARCH_MAX_OUTPUT_CHARS / config.maxOutputChars 可设
 
 /* ------------------------------------------------------------------ schemas */
 
@@ -42,7 +42,7 @@ export const WEB_SEARCH_PARAMETERS = {
 			description:
 				"'auto' (default) tries every configured provider in priority order until one succeeds. Use 'browser' to force the local headless Firefox renderer (no API credits; may not pass Cloudflare; set PI_FIREFOX_HEADED=1 env for headed rendering).",
 		},
-		limit: { type: "number", description: "Max results (default 5, provider caps apply)." },
+		limit: { type: "number", description: "Max results (default: no client cap; provider caps apply)." },
 		includeContent: {
 			type: "boolean",
 			description: "Also return extracted article text for each hit (default true; costs more credits/time).",
@@ -144,7 +144,9 @@ export async function runWebSearch(session: ToolSession, params: WebSearchParams
 	const config = loadConfig(cwd);
 	const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	const maxContentChars = config.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS;
-	const limit = Math.max(1, Math.min(Math.floor(params.limit ?? 5), 25));
+	const outCap = Number(process.env.PI_WEBSEARCH_MAX_OUTPUT_CHARS ?? config.maxOutputChars ?? MAX_OUTPUT_CHARS);
+	const maxOutputChars = Number.isFinite(outCap) && outCap > 0 ? Math.floor(outCap) : 0;
+	const limit = params.limit === undefined || params.limit === null ? 0 : Math.max(1, Math.floor(params.limit));
 	const includeContent = params.includeContent !== false;
 	const requested = (params.provider ?? config.defaultProvider ?? "auto").toLowerCase();
 
@@ -198,7 +200,7 @@ export async function runWebSearch(session: ToolSession, params: WebSearchParams
 			const failed = attempts.filter((a) => !a.ok);
 			const footer = failed.length ? `\n\n(fallback attempts: ${failed.map((a) => `${a.provider}✗ ${a.error}`).join(" | ")})` : "";
 			return {
-				text: truncate(`${header}${note}\n\n${body}${footer}`, MAX_OUTPUT_CHARS),
+				text: truncate(`${header}${note}\n\n${body}${footer}`, maxOutputChars),
 				details: { provider: parsed.provider, query: params.query, results: parsed.hits, attempts },
 			};
 		} catch (error) {

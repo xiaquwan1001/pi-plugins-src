@@ -10,10 +10,15 @@ import { openDb, withRead, withTx } from "./db.mjs";
 import { inputError, stateError } from "./errors.mjs";
 import { parseNotifyInput, sendTaskNotification } from "./mailbox.mjs";
 import { realCwd } from "./paths.mjs";
+import { syncPointers } from "./pointer.mjs";
 
 export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
 export const TERMINAL = new Set(["done", "failed", "cancelled"]);
 export const ROLES = ["worker", "researcher", "reviewer"];
+export const LEVELS = ["p0", "p1", "p2", "p3"];
+export const DEFAULT_LEVEL = "p2";
+const LEVEL_ORDER_SQL = "CASE level WHEN 'p0' THEN 0 WHEN 'p1' THEN 1 WHEN 'p2' THEN 2 WHEN 'p3' THEN 3 ELSE 9 END";
+const ORDER_SQL = `priority DESC, ${LEVEL_ORDER_SQL} ASC, seq ASC`;
 export const LIMITS = {
 	titleChars: 160,
 	specBytes: 12 * 1024,
@@ -25,7 +30,8 @@ export const LIMITS = {
 const DEFAULT_TTL_SEC = 30 * 60;
 const RESERVATION_TTL_SEC = 5 * 60;
 const DEAD_PID_GRACE_MS = 5000;
-const DEFAULT_MAX_PARALLEL = 3;
+// 0 = 不限制（默认）；正数才启用全局并发上限。
+const DEFAULT_MAX_PARALLEL = 0;
 
 export const iso = (now = Date.now()) => new Date(now).toISOString();
 
@@ -61,6 +67,41 @@ export function parseTtlSec(raw, fallback = DEFAULT_TTL_SEC) {
 	const unit = (m[2] ?? "s").toLowerCase();
 	const sec = n * (unit === "h" ? 3600 : unit === "m" ? 60 : 1);
 	return Math.max(1, Math.min(86400, sec));
+}
+
+export function parseLevel(raw) {
+	if (raw === undefined || raw === null || raw === "") return { level: DEFAULT_LEVEL };
+	const text = String(raw).trim().toLowerCase();
+	if (!LEVELS.includes(text)) return { error: `level must be one of ${LEVELS.join("|")}` };
+	return { level: text };
+}
+
+/**
+ * 时效时间解析：ISO 8601 或日期 YYYY-MM-DD（按 UTC 00:00 归一）；"none"/"-"/空串 表示清空（null）。
+ * undefined 表示本次不改（调用方决定默认值）。
+ */
+export function parseWhen(raw, field = "due-at") {
+	if (raw === undefined) return { value: undefined };
+	if (raw === null || raw === "" || String(raw).trim() === "" || ["none", "-", "null"].includes(String(raw).trim().toLowerCase())) {
+		return { value: null };
+	}
+	const text = String(raw).trim();
+	if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(text)) {
+		return { error: `invalid ${field}: expected ISO 8601 or YYYY-MM-DD, got ${text}` };
+	}
+	const ms = Date.parse(text.length === 10 ? `${text}T00:00:00.000Z` : text);
+	if (!Number.isFinite(ms)) return { error: `invalid ${field}: ${text}` };
+	return { value: iso(ms) };
+}
+
+function timelinessOf(row, now) {
+	const terminal = TERMINAL.has(row.state) || Boolean(row.archived_at);
+	const due = row.due_at ? Date.parse(row.due_at) : null;
+	const exp = row.expires_at ? Date.parse(row.expires_at) : null;
+	return {
+		overdue: !terminal && due !== null && now > due,
+		stale: !terminal && exp !== null && now > exp,
+	};
 }
 
 export function clampSummary(text) {
@@ -201,7 +242,17 @@ function runWrite(db, env, now, fn) {
 		const outcomes = flushNotifications(db, { env, now }, pending);
 		if (outcomes.length > 0) result.notifications = outcomes;
 	}
+	if (result && result.ok !== false) refreshPointers(db, env, now);
 	return result;
+}
+
+/** 写路径收口后的指针自动刷新（旁路：失败不影响板结果）。 */
+function refreshPointers(db, env, now) {
+	try {
+		syncPointers(db, { env, now });
+	} catch {
+		/* ignore */
+	}
 }
 
 function depsOf(db, taskId) {
@@ -241,9 +292,14 @@ function notifyOfTask(db, taskId) {
 	return { session: row?.session ?? null, label: row?.label ?? null };
 }
 
-function decorate(db, row, { withToken = false } = {}) {
+function decorate(db, row, { withToken = false, now = Date.now() } = {}) {
 	if (!row) return undefined;
 	const t = { ...row };
+	const flags = timelinessOf(row, now);
+	t.level = t.level ?? DEFAULT_LEVEL;
+	t.archived = Boolean(row.archived_at);
+	t.overdue = flags.overdue;
+	t.stale = flags.stale;
 	t.locks = parseLocksJson(t.locks_json);
 	delete t.locks_json;
 	t.notify_session = null;
@@ -256,7 +312,7 @@ function decorate(db, row, { withToken = false } = {}) {
 	t.deps = depsOf(db, t.id);
 	const waiting = waitingOn(db, t.id);
 	t.waiting_on = waiting;
-	t.ready = t.state === "todo" && waiting.length === 0;
+	t.ready = t.state === "todo" && waiting.length === 0 && !t.stale && !t.archived;
 	const lease = leaseOf(db, t.id);
 	if (lease) {
 		const { token, ...withoutToken } = lease;
@@ -387,7 +443,7 @@ function locksAvailable(db, locks) {
 
 export function boardMaxParallel(db, board) {
 	const row = db.prepare("SELECT max_parallel FROM board_config WHERE board = ?").get(board);
-	return row ? Number(row.max_parallel) : 2;
+	return row ? Number(row.max_parallel) : 0;
 }
 
 export function boardEnabled(db, board) {
@@ -397,8 +453,9 @@ export function boardEnabled(db, board) {
 
 function globalMaxParallel(env) {
 	const raw = env?.PI_TASKBOARD_MAX_PARALLEL;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_MAX_PARALLEL;
 	const n = Number(raw);
-	return Number.isInteger(n) && n >= 1 ? Math.min(n, 64) : DEFAULT_MAX_PARALLEL;
+	return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_PARALLEL;
 }
 
 function activeCounts(db, board, excludeTaskId = null) {
@@ -417,10 +474,10 @@ function capacityCheck(db, env, board, excludeTaskId, force) {
 	const counts = activeCounts(db, board, excludeTaskId);
 	const boardMax = boardMaxParallel(db, board);
 	const globalMax = globalMaxParallel(env);
-	if (counts.board >= boardMax) {
+	if (boardMax > 0 && counts.board >= boardMax) {
 		return stateError("max_parallel", `board ${board} at max_parallel ${boardMax} (active=${counts.board})`);
 	}
-	if (counts.global >= globalMax) {
+	if (globalMax > 0 && counts.global >= globalMax) {
 		return stateError("max_parallel", `global max_parallel ${globalMax} reached (active=${counts.global})`);
 	}
 	return null;
@@ -472,7 +529,17 @@ function createTaskInner(db, input, ctx) {
 		const exists = db.prepare("SELECT id FROM tasks WHERE id = ?").get(d);
 		if (!exists) return inputError("invalid-deps", `dependency not found: ${d}`);
 	}
-	const priority = Number.isInteger(Number(input.priority)) ? Number(input.priority) : 0;
+	const priority = input.priority === undefined || input.priority === null || input.priority === "" ? 0 : Number(input.priority);
+	if (!Number.isInteger(priority)) return inputError("invalid-priority", "priority must be an integer");
+	const levelParsed = parseLevel(input.level);
+	if (levelParsed.error) return inputError("invalid-level", levelParsed.error);
+	const level = levelParsed.level;
+	const dueParsed = parseWhen(input.dueAt ?? input.due_at, "due-at");
+	if (dueParsed.error) return inputError("invalid-due-at", dueParsed.error);
+	const dueAt = dueParsed.value ?? null;
+	const expiresParsed = parseWhen(input.expiresAt ?? input.expires_at, "expires-at");
+	if (expiresParsed.error) return inputError("invalid-expires-at", expiresParsed.error);
+	const expiresAt = expiresParsed.value ?? null;
 	const maxAttemptsRaw = input.maxAttempts === undefined ? 3 : Number(input.maxAttempts);
 	if (!Number.isInteger(maxAttemptsRaw) || maxAttemptsRaw < 1 || maxAttemptsRaw > 20) {
 		return inputError("invalid-max-attempts", "maxAttempts must be 1..20");
@@ -486,7 +553,17 @@ function createTaskInner(db, input, ctx) {
 			const sameDeps = JSON.stringify(depsOf(db, existing.id)) === JSON.stringify([...deps].sort());
 			const existingNotify = notifyOfTask(db, existing.id);
 			const sameNotify = existingNotify.session === notify.session && existingNotify.label === notify.label;
-			const same = existing.title === title && existing.cwd === cwd && existing.spec === spec && existing.board === board && sameLocks && sameDeps && sameNotify;
+			const same =
+				existing.title === title &&
+				existing.cwd === cwd &&
+				existing.spec === spec &&
+				existing.board === board &&
+				(existing.level ?? DEFAULT_LEVEL) === level &&
+				(existing.due_at ?? null) === dueAt &&
+				(existing.expires_at ?? null) === expiresAt &&
+				sameLocks &&
+				sameDeps &&
+				sameNotify;
 			if (!same) return stateError("idem-conflict", `idempotency key ${idemKey} already used with different payload`, { taskId: existing.id });
 			return { ok: true, idempotent_replay: true, task: decorate(db, existing) };
 		}
@@ -497,8 +574,8 @@ function createTaskInner(db, input, ctx) {
 	while (db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(id)) id = newTaskId(now);
 	const createdBy = input.createdBy ?? input.owner ?? input.sessionId ?? null;
 	db.prepare(
-		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, role, state, priority, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	).run(
 		id,
 		board,
@@ -509,6 +586,9 @@ function createTaskInner(db, input, ctx) {
 		role,
 		state,
 		priority,
+		level,
+		dueAt,
+		expiresAt,
 		seq,
 		maxAttemptsRaw,
 		idemKey,
@@ -527,7 +607,15 @@ function createTaskInner(db, input, ctx) {
 		taskId: id,
 		event: "create",
 		actor: createdBy,
-		detail: { state, deps, locks: locksParsed.locks, ...(notify.session || notify.label ? { notify: { session: notify.session, label: notify.label } } : {}) },
+		detail: {
+			state,
+			deps,
+			locks: locksParsed.locks,
+			level,
+			...(dueAt ? { dueAt } : {}),
+			...(expiresAt ? { expiresAt } : {}),
+			...(notify.session || notify.label ? { notify: { session: notify.session, label: notify.label } } : {}),
+		},
 	});
 	const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	return { ok: true, idempotent_replay: false, task: decorate(db, row) };
@@ -540,6 +628,7 @@ export function createTask(input, opts = {}) {
 	const own = !opts.db;
 	try {
 		const result = withTx(db, () => createTaskInner(db, input, defaults({ env, now })));
+		if (result && result.ok !== false) refreshPointers(db, env, now);
 		return result;
 	} finally {
 		if (own) db.close();
@@ -575,14 +664,31 @@ export function listTasks(filter = {}, opts = {}) {
 				where.push("role = ?");
 				args.push(filter.role);
 			}
+			if (filter.level) {
+				const parsed = parseLevel(filter.level);
+				if (parsed.error) return inputError("invalid-level", parsed.error);
+				where.push("level = ?");
+				args.push(parsed.level);
+			}
+			if (filter.archived !== true) {
+				where.push("archived_at IS NULL");
+			}
 			if (filter.all !== true && !filter.state) {
 				where.push("state NOT IN ('done','failed','cancelled')");
 			}
+			if (filter.due === true || filter.overdue === true) {
+				where.push("due_at IS NOT NULL AND due_at <= ? AND state NOT IN ('done','failed','cancelled')");
+				args.push(iso(now));
+			}
+			if (filter.stale === true) {
+				where.push("expires_at IS NOT NULL AND expires_at <= ? AND state NOT IN ('done','failed','cancelled')");
+				args.push(iso(now));
+			}
 			let sql = "SELECT * FROM tasks";
 			if (where.length) sql += ` WHERE ${where.join(" AND ")}`;
-			sql += " ORDER BY priority DESC, seq ASC";
+			sql += ` ORDER BY ${ORDER_SQL}`;
 			const rows = db.prepare(sql).all(...args);
-			let tasks = rows.map((r) => decorate(db, r));
+			let tasks = rows.map((r) => decorate(db, r, { now }));
 			if (filter.ready === true) tasks = tasks.filter((t) => t.ready && boardEnabled(db, t.board));
 			if (filter.new === true) tasks = tasks.filter((t) => t.state === "new");
 			return { ok: true, tasks, now };
@@ -594,13 +700,14 @@ export function listTasks(filter = {}, opts = {}) {
 
 export function showTask(id, opts = {}) {
 	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
 		return withRead(db, () => {
 			const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			if (!row) return stateError("task-not-found", `task not found: ${id}`);
-			const task = decorate(db, row);
+			const task = decorate(db, row, { now });
 			const events = db
 				.prepare("SELECT id, ts, attempt, event, actor, detail FROM events WHERE task_id = ? ORDER BY id DESC LIMIT 20")
 				.all(id)
@@ -679,12 +786,14 @@ export function claimTask(input = {}, opts = {}) {
 					args.push(String(input.role));
 				}
 				const rows = db
-					.prepare(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY priority DESC, seq ASC`)
+					.prepare(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY ${ORDER_SQL}`)
 					.all(...args);
 				const capErr = capacityCheck(db, env, board ?? rows[0]?.board ?? "", null, input.force === true);
 				if (capErr && rows.length > 0) return capErr;
 				for (const row of rows) {
 					if (!boardEnabled(db, row.board)) continue;
+					if (row.archived_at) continue;
+					if (row.expires_at && Date.parse(row.expires_at) <= now && input.force !== true) continue;
 					if (waitingOn(db, row.id).length > 0) continue;
 					const locks = parseLocksJson(row.locks_json);
 					if (!locksAvailable(db, locks).ok) continue;
@@ -703,6 +812,10 @@ export function claimTask(input = {}, opts = {}) {
 				return stateError("invalid-state", `task ${task.id} is ${task.state}, not claimable`);
 			}
 			if (!boardEnabled(db, task.board)) return stateError("board-disabled", `board ${task.board} is disabled`);
+			if (task.archived_at) return stateError("task-archived", `task ${task.id} is archived (rotated); not claimable`);
+			if (task.expires_at && Date.parse(task.expires_at) <= now && input.force !== true) {
+				return stateError("task-stale", `task ${task.id} expired at ${task.expires_at} (stale; renew with taskboard update ${task.id} --expires-at <when>)`);
+			}
 			const waiting = waitingOn(db, task.id);
 			if (waiting.length > 0) {
 				return stateError("deps-unmet", `dependencies not done: ${waiting.map((w) => w.id).join(",")}`, { waiting });
@@ -761,7 +874,7 @@ export function claimTask(input = {}, opts = {}) {
 			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
 			const lease = leaseOf(db, task.id);
-			const decorated = decorate(db, fresh);
+			const decorated = decorate(db, fresh, { now });
 			decorated.token = token;
 			decorated.lease = lease;
 			return { ok: true, task: decorated, token, attempt: nextAttempt, ttlSec };
@@ -807,7 +920,12 @@ function progressInner(db, id, token, input, ctx) {
 		percent = Math.round(p);
 	}
 	const note = typeof input.note === "string" ? input.note.slice(0, 1000) : null;
-	db.prepare("UPDATE tasks SET progress = ?, updated_at = ?, version = version + 1 WHERE id = ?").run(percent, iso(now), id);
+	db.prepare("UPDATE tasks SET progress = ?, progress_note = COALESCE(?, progress_note), updated_at = ?, version = version + 1 WHERE id = ?").run(
+		percent,
+		note,
+		iso(now),
+		id,
+	);
 	appendEvent(db, {
 		now,
 		board: found.task.board,
@@ -818,7 +936,7 @@ function progressInner(db, id, token, input, ctx) {
 		detail: { percent, note },
 	});
 	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-	return { ok: true, task: decorate(db, fresh) };
+	return { ok: true, task: decorate(db, fresh, { now }) };
 }
 
 export function progressTask(id, token, input = {}, opts = {}) {
@@ -888,7 +1006,7 @@ function finishInner(db, id, token, input, ctx, mode, pending = []) {
 	});
 	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	pending.push({ task: fresh, attempt: fresh.attempt, event: status, summary, input });
-	return { ok: true, task: decorate(db, fresh), result };
+	return { ok: true, task: decorate(db, fresh, { now }), result };
 }
 
 export function completeTask(id, token, input = {}, opts = {}) {
@@ -952,7 +1070,7 @@ export function blockTask(id, token, input = {}, opts = {}) {
 			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			pending.push({ task: fresh, attempt: fresh.attempt, event: "blocked", summary: needs, input });
-			return { ok: true, task: decorate(db, fresh) };
+			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
 	} finally {
 		if (own) db.close();
@@ -984,7 +1102,7 @@ export function releaseTask(id, token, opts = {}) {
 				detail: null,
 			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-			return { ok: true, task: decorate(db, fresh) };
+			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
 	} finally {
 		if (own) db.close();
@@ -997,15 +1115,17 @@ export function promoteTask(id, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
+		const result = withTx(db, () => {
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			if (found.task.state !== "new") return stateError("invalid-state", `task ${id} is ${found.task.state}, not new`);
 			db.prepare("UPDATE tasks SET state = 'todo', updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), id);
 			appendEvent(db, { now, board: found.task.board, taskId: id, event: "promote", actor: opts.actor ?? null });
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-			return { ok: true, task: decorate(db, fresh) };
+			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
+		if (result && result.ok !== false) refreshPointers(db, env, now);
+		return result;
 	} finally {
 		if (own) db.close();
 	}
@@ -1021,6 +1141,7 @@ export function reopenTask(id, mode, opts = {}) {
 			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
+			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot reopen`);
 			const state = found.task.state;
 			if (mode === "unblock" && state !== "blocked") return stateError("invalid-state", `task ${id} is ${state}, not blocked`);
 			if (mode === "retry" && !(state === "failed" || state === "blocked" || state === "cancelled")) {
@@ -1037,7 +1158,7 @@ export function reopenTask(id, mode, opts = {}) {
 			).run(iso(now), id);
 			appendEvent(db, { now, board: found.task.board, taskId: id, event: mode, actor: opts.actor ?? null });
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-			return { ok: true, task: decorate(db, fresh) };
+			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
 	} finally {
 		if (own) db.close();
@@ -1075,8 +1196,152 @@ export function cancelTask(id, input = {}, opts = {}) {
 			appendEvent(db, { now, board: task.board, taskId: id, attempt: task.attempt, event: "cancelled", actor: input.owner ?? null });
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			pending.push({ task: fresh, attempt: fresh.attempt, event: "cancelled", summary: "(cancelled)", input });
-			return { ok: true, task: decorate(db, fresh) };
+			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
+	} finally {
+		if (own) db.close();
+	}
+}
+
+/** 元数据更新（无需 token，recorded as `update` event）：等级/优先级/到期/失效/标题。 */
+export function updateTask(id, input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		const result = withTx(db, () => {
+			const found = requireTask(db, id);
+			if (found.error) return found.error;
+			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot update`);
+			const sets = [];
+			const args = [];
+			const changed = {};
+			if (input.level !== undefined) {
+				const parsed = parseLevel(input.level);
+				if (parsed.error) return inputError("invalid-level", parsed.error);
+				sets.push("level = ?");
+				args.push(parsed.level);
+				changed.level = parsed.level;
+			}
+			if (input.priority !== undefined) {
+				const p = Number(input.priority);
+				if (!Number.isInteger(p)) return inputError("invalid-priority", "priority must be an integer");
+				sets.push("priority = ?");
+				args.push(p);
+				changed.priority = p;
+			}
+			if (input.title !== undefined) {
+				const title = String(input.title).trim();
+				if (!title || title.length > LIMITS.titleChars) return inputError("invalid-title", `title must be 1..${LIMITS.titleChars} chars`);
+				sets.push("title = ?");
+				args.push(title);
+				changed.title = title;
+			}
+			if (input.dueAt !== undefined || input.expiresAt !== undefined) {
+				if (input.dueAt !== undefined) {
+					const parsed = parseWhen(input.dueAt, "due-at");
+					if (parsed.error) return inputError("invalid-due-at", parsed.error);
+					sets.push("due_at = ?");
+					args.push(parsed.value);
+					changed.dueAt = parsed.value;
+				}
+				if (input.expiresAt !== undefined) {
+					const parsed = parseWhen(input.expiresAt, "expires-at");
+					if (parsed.error) return inputError("invalid-expires-at", parsed.error);
+					sets.push("expires_at = ?");
+					args.push(parsed.value);
+					changed.expiresAt = parsed.value;
+				}
+			}
+			if (sets.length === 0) return inputError("invalid-input", "update requires at least one of: level, priority, dueAt, expiresAt, title");
+			sets.push("updated_at = ?", "version = version + 1");
+			args.push(iso(now));
+			db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
+			appendEvent(db, { now, board: found.task.board, taskId: id, event: "update", actor: input.actor ?? input.owner ?? null, detail: changed });
+			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+			return { ok: true, task: decorate(db, fresh, { now }) };
+		});
+		if (result && result.ok !== false) refreshPointers(db, env, now);
+		return result;
+	} finally {
+		if (own) db.close();
+	}
+}
+
+/**
+ * 轮回已完成任务：把终态任务按保留策略移出活跃面（只置 archived_at，不删行、不删 events）。
+ * 默认策略：每 board 保留最近 10 条已完成，且完成超过 3 天才归档（两者同时满足才归档）。
+ * 只给 --keep 或只给 --older-than 时，另一条件退化为 0（即只按该条判）。
+ */
+export function rotateTasks(input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	const hasKeep = input.keep !== undefined && input.keep !== null && input.keep !== "";
+	const hasOlder = (input.olderThan !== undefined && input.olderThan !== null && input.olderThan !== "") || (input.olderThanDays !== undefined && input.olderThanDays !== null && input.olderThanDays !== "");
+	let keep = hasKeep ? Number(input.keep) : 10;
+	let olderDays = hasOlder ? Number(input.olderThan ?? input.olderThanDays) : 3;
+	if (!hasKeep && !hasOlder) {
+		keep = 10;
+		olderDays = 3;
+	} else if (hasKeep && !hasOlder) olderDays = 0;
+	else if (!hasKeep && hasOlder) keep = 0;
+	if (!Number.isInteger(keep) || keep < 0) return inputError("invalid-keep", "keep must be a non-negative integer");
+	if (!Number.isFinite(olderDays) || olderDays < 0) return inputError("invalid-older-than", "older-than must be a non-negative number of days");
+	try {
+		const result = withTx(db, () => {
+			let board = input.board;
+			if (!board && input.cwd) {
+				try {
+					board = boardForCwd(input.cwd);
+				} catch (error) {
+					return inputError("invalid-cwd", String(error?.message ?? error));
+				}
+			}
+			const args = [];
+			let sql = "SELECT * FROM tasks WHERE archived_at IS NULL AND state IN ('done','failed','cancelled')";
+			if (board) {
+				sql += " AND board = ?";
+				args.push(board);
+			}
+			const rows = db.prepare(sql).all(...args);
+			const byBoard = new Map();
+			for (const row of rows) {
+				if (!byBoard.has(row.board)) byBoard.set(row.board, []);
+				byBoard.get(row.board).push(row);
+			}
+			const cutoff = now - olderDays * 86400 * 1000;
+			const rotated = [];
+			for (const list of byBoard.values()) {
+				list.sort((a, b) => {
+					const ta = Date.parse(a.finished_at ?? a.updated_at ?? a.created_at ?? 0) || 0;
+					const tb = Date.parse(b.finished_at ?? b.updated_at ?? b.created_at ?? 0) || 0;
+					return tb - ta || Number(b.seq) - Number(a.seq);
+				});
+				for (let i = 0; i < list.length; i += 1) {
+					const row = list[i];
+					if (i < keep) continue;
+					const finished = Date.parse(row.finished_at ?? row.updated_at ?? row.created_at ?? 0) || 0;
+					if (olderDays > 0 && finished > cutoff) continue;
+					db.prepare("UPDATE tasks SET archived_at = ?, updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), iso(now), row.id);
+					appendEvent(db, {
+						now,
+						board: row.board,
+						taskId: row.id,
+						attempt: null,
+						event: "rotate",
+						actor: input.actor ?? null,
+						detail: { archivedAt: iso(now), finishedAt: row.finished_at ?? null, keep, olderDays },
+					});
+					rotated.push(row.id);
+				}
+			}
+			return { ok: true, rotated, count: rotated.length, policy: { keep, olderDays } };
+		});
+		if (result && result.ok !== false) refreshPointers(db, env, now);
+		return result;
 	} finally {
 		if (own) db.close();
 	}
@@ -1102,7 +1367,7 @@ export function depTask(id, depId, action, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
+		const result = withTx(db, () => {
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			if (action === "add") {
@@ -1116,8 +1381,10 @@ export function depTask(id, depId, action, opts = {}) {
 			db.prepare("UPDATE tasks SET updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), id);
 			appendEvent(db, { now, board: found.task.board, taskId: id, event: `dep.${action}`, actor: opts.actor ?? null, detail: { dep: depId } });
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-			return { ok: true, task: decorate(db, fresh) };
+			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
+		if (result && result.ok !== false) refreshPointers(db, env, now);
+		return result;
 	} finally {
 		if (own) db.close();
 	}
@@ -1125,13 +1392,14 @@ export function depTask(id, depId, action, opts = {}) {
 
 export function setBoardConfig(board, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
+		const result = withTx(db, () => {
 			if (input.maxParallel !== undefined) {
 				const n = Number(input.maxParallel);
-				if (!Number.isInteger(n) || n < 1 || n > 64) return inputError("invalid-max-parallel", "maxParallel must be 1..64");
+				if (!Number.isInteger(n) || n < 0) return inputError("invalid-max-parallel", "maxParallel must be >= 0 (0 = unlimited)");
 				db.prepare(
 					"INSERT INTO board_config(board, max_parallel) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET max_parallel = excluded.max_parallel",
 				).run(board, n);
@@ -1141,9 +1409,18 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 					"INSERT INTO board_config(board, enabled) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET enabled = excluded.enabled",
 				).run(board, input.enabled ? 1 : 0);
 			}
+			if (input.pointerFile !== undefined || input.pointer_file !== undefined) {
+				const raw = input.pointerFile ?? input.pointer_file;
+				const file = raw === null || raw === "" || String(raw).trim().toLowerCase() === "none" ? null : path.resolve(String(raw));
+				db.prepare(
+					"INSERT INTO board_config(board, pointer_file) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET pointer_file = excluded.pointer_file",
+				).run(board, file);
+			}
 			const row = db.prepare("SELECT * FROM board_config WHERE board = ?").get(board);
-			return { ok: true, board, config: row ? { ...row } : { board, max_parallel: 2, enabled: 1 } };
+			return { ok: true, board, config: row ? { ...row } : { board, max_parallel: 0, enabled: 1, pointer_file: null } };
 		});
+		if (result && result.ok !== false) refreshPointers(db, env, now);
+		return result;
 	} finally {
 		if (own) db.close();
 	}
@@ -1212,20 +1489,45 @@ export function reapExpired(opts = {}) {
 
 export function brief(opts = {}) {
 	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
 		return withRead(db, () => {
-			const rows = db.prepare("SELECT state, COUNT(*) AS n FROM tasks GROUP BY state").all();
-			const counts = Object.fromEntries(rows.map((r) => [r.state, Number(r.n)]));
-			const readyRows = db
-				.prepare("SELECT id, title FROM tasks WHERE state = 'todo' ORDER BY priority DESC, seq ASC")
-				.all()
-				.filter((r) => waitingOn(db, r.id).length === 0);
+			let board = opts.board;
+			if (!board && opts.cwd) board = boardForCwd(opts.cwd);
+			const all = db.prepare("SELECT * FROM tasks").all();
+			const rows = board ? all.filter((r) => r.board === board) : all;
+			const active = rows.filter((r) => !r.archived_at);
+			const counts = {};
+			for (const r of active) counts[r.state] = (counts[r.state] ?? 0) + 1;
+			const stateById = new Map(rows.map((r) => [r.id, r.state]));
+			const nowIso = iso(now);
+			const notTerminal = (r) => !TERMINAL.has(r.state);
+			const readyRows = active
+				.filter((r) => r.state === "todo" && waitingOn(db, r.id).length === 0 && !(r.expires_at && r.expires_at <= nowIso))
+				.sort((a, b) => Number(b.priority) - Number(a.priority) || (LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level)) || Number(a.seq) - Number(b.seq));
+			const overdue = active.filter((r) => notTerminal(r) && r.due_at && r.due_at <= nowIso);
+			const stale = active.filter((r) => notTerminal(r) && r.expires_at && r.expires_at <= nowIso);
+			const blockedRows = active.filter((r) => r.state === "blocked");
+			const archived = rows.length - active.length;
 			const parts = STATES.filter((s) => counts[s]).map((s) => `${s}=${counts[s]}`);
-			const total = Object.values(counts).reduce((a, b) => a + b, 0);
-			const line = `taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyRows.length}${readyRows[0] ? ` next=${readyRows[0].id}` : ""}`;
-			return { ok: true, line, counts, ready: readyRows.length };
+			const total = active.length;
+			const line =
+				`taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyRows.length}` +
+				`${readyRows[0] ? ` next=${readyRows[0].id}` : ""}` +
+				` overdue=${overdue.length} stale=${stale.length} blocked=${blockedRows.length} archived=${archived}`;
+			return {
+				ok: true,
+				line,
+				counts,
+				ready: readyRows.length,
+				next: readyRows[0] ? { id: readyRows[0].id, title: readyRows[0].title, level: readyRows[0].level, priority: readyRows[0].priority } : null,
+				overdue: overdue.map((r) => ({ id: r.id, due_at: r.due_at, level: r.level, title: r.title })),
+				stale: stale.map((r) => ({ id: r.id, expires_at: r.expires_at, level: r.level, title: r.title })),
+				blocked: blockedRows.map((r) => ({ id: r.id, needs: r.needs, title: r.title })),
+				archived,
+			};
 		});
 	} finally {
 		if (own) db.close();
@@ -1253,10 +1555,11 @@ export function formatClaimText(result) {
 export function formatListText(result) {
 	if (!result.ok) return `${result.reason}: ${result.message}`;
 	if (!result.tasks.length) return "(no tasks)";
-	const lines = ["ID                 STATE      PRI ATT  PROG  BOARD                TITLE"];
+	const lines = ["ID                 STATE      LVL PRI ATT  PROG  BOARD                TITLE"];
 	for (const t of result.tasks) {
+		const flags = [t.overdue ? "OVERDUE" : null, t.stale ? "STALE" : null, t.archived ? "ARCHIVED" : null].filter(Boolean).join(",");
 		lines.push(
-			`${t.id.padEnd(18)} ${t.state.padEnd(10)} ${String(t.priority).padStart(3)} ${String(t.attempt).padStart(2)}/${String(t.max_attempts).padEnd(2)} ${String(t.progress).padStart(3)}%  ${t.board.slice(0, 20).padEnd(20)} ${t.title}`,
+			`${t.id.padEnd(18)} ${t.state.padEnd(10)} ${String(t.level ?? "p2").padEnd(3)} ${String(t.priority).padStart(3)} ${String(t.attempt).padStart(2)}/${String(t.max_attempts).padEnd(2)} ${String(t.progress).padStart(3)}%  ${t.board.slice(0, 20).padEnd(20)} ${t.title}${flags ? ` [${flags}]` : ""}`,
 		);
 	}
 	return lines.join("\n");
@@ -1268,10 +1571,14 @@ export function formatShowText(result) {
 	const lines = [
 		`id: ${t.id}  state: ${t.state}  board: ${t.board}  cwd: ${t.cwd}`,
 		`title: ${t.title}`,
-		`role: ${t.role}  priority: ${t.priority}  attempt: ${t.attempt}/${t.max_attempts}  progress: ${t.progress}%`,
+		`role: ${t.role}  level: ${t.level ?? "p2"}  priority: ${t.priority}  attempt: ${t.attempt}/${t.max_attempts}  progress: ${t.progress}%`,
 		`deps: ${t.deps.length ? t.deps.join(",") : "-"}  waiting_on: ${t.waiting_on.length ? t.waiting_on.map((w) => `${w.id}(${w.state})`).join(",") : "-"}`,
 		`locks: ${t.locks.length ? t.locks.map((l) => `${l.resource}:${l.amount}`).join(",") : "-"}`,
 	];
+	if (t.due_at) lines.push(`due_at: ${t.due_at}${t.overdue ? " (OVERDUE)" : ""}`);
+	if (t.expires_at) lines.push(`expires_at: ${t.expires_at}${t.stale ? " (STALE)" : ""}`);
+	if (t.archived_at) lines.push(`archived_at: ${t.archived_at} (rotated)`);
+	if (t.progress_note) lines.push(`progress_note: ${t.progress_note.replace(/\n/g, " ⏎ ")}`);
 	if (t.lease) lines.push(`lease: ${t.lease.owner ?? "?"} session=${t.lease.session_id ?? "-"} pid=${t.lease.pid ?? "-"} expires=${t.lease.expires_at}`);
 	if (t.reservation) lines.push(`reservation: worker_session=${t.reservation.worker_session_id ?? "-"} expires=${t.reservation.expires_at}`);
 	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);

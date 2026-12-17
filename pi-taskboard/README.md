@@ -11,7 +11,7 @@
 |---|---|
 | 工具 `taskboard` | 一个多动作工具：`create / list / show / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / brief / reap` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
-| CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出，退出码 `0` 成功 / `2` 输入非法 / `3` 前置不满足（无 ready/锁被占/token 失效/deps 未满足）/ `4` 存储或环境不可用 |
+| CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出，退出码 `0` 成功 / `1` 指针漂移（仅 `index --check`）/ `2` 输入非法 / `3` 前置不满足（无 ready/锁被占/token 失效/deps 未满足/任务陈旧）/ `4` 存储或环境不可用 |
 | `taskboard pump --once` | 无状态机械派发器（systemd user timer 每 15s 调一次，见 `systemd/`）；把 ready 任务预留给 `pi-peer-agent` 拉起的目标项目 worker |
 
 ## 核心语义
@@ -28,14 +28,24 @@
 - **资源互斥**：`create --lock key[:amount]`（缺省 capacity=1 即互斥锁；如 `repo:write`、`adb:P40Pro`、`port:8080`、`mem:1024`）。
   `resource set <key> <capacity>` 设容量；claim 事务内校验并加锁，release/终态/回收时随 lease 一起删除（锁无独立 TTL）。
   **不双写** `build-slot` / `mem-slot` / `dev-lease`：硬件额度仍由 worker 自己调 slots，板只管命名互斥与板级并发。
-- **并发上限**：板级 `max_parallel`（缺省 2，`taskboard config <board> --max-parallel N`）、全局缺省 3；约束 pump 与 claim，`--force` 可越权并留 event。
+- **并发上限**：板级 `max_parallel`（缺省 0 = 不限制，`taskboard config <board> --max-parallel N`）、全局 `PI_TASKBOARD_MAX_PARALLEL`（缺省 0 = 不限制）；约束 pump 与 claim，`--force` 可越权并留 event。
+- **任务等级（`level`）**：`p0 > p1 > p2(默认) > p3`，与数值 `priority` 正交；可领取排序 = `priority DESC, level ASC, seq ASC`；`list --level pN` 过滤。
+- **时效性（`due_at` / `expires_at`）**：创建/更新可给 ISO 8601 或 `YYYY-MM-DD`（按 UTC 00:00 归一；`none` 清空）。
+  `due_at <= now` ⇒ `overdue`（只标记、仍可领取）；`expires_at <= now` ⇒ `stale`（**陈旧即失效**：`ready=false`，自动 claim 跳过、按 id claim 报 `task-stale`，`--force` 可越权；`update <id> --expires-at <when>` 续期）。
+- **进度描述（`progress_note`）**：`progress --note` / `note` 把最新描述落到任务行（不只事件日志），`list`/`show`/指针文件都能读到。
+- **轮回已完成任务（`rotate` / archived）**：终态任务按保留策略移出活跃面 —— 只置 `archived_at`（不删行、不删 events）。默认每 board 保留最近 10 条且完成 >3 天才归档；`rotate --keep N` / `--older-than DAYS` 显式覆盖；`pump --once` 每拍按默认策略自动轮转（无候选零写盘）。默认 `list`/`brief`/`claim` 不含 archived；`show <id>` 仍可读，`list --archived` 才包含。
+- **自动更新任务指针（`index` + `board_config.pointer_file`）**：生成块（`<!-- BEGIN generated:taskboard-pointer -->` … `END`）只由 `board.db` 现算（不含生成时间 ⇒ 重复 `--write` 幂等），块外逐字节不动；`index --check` 漂移/文件缺失 exit 1（门禁可用）。`config <board> --pointer-file F` 后，该 board 的每次状态变更（create/claim/progress/done/update/rotate/pump…）都在事务提交后自动刷新该文件（旁路，失败不影响板状态）。`index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]`。
 
 ## CLI 速查
 
 ```bash
 taskboard create "修 X" --cwd . --spec-file brief.md [--dep t-...] [--lock repo:write] [--draft] [--key K] \
+       [--level p0|p1|p2|p3] [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] \
        [--notify-session SID | --notify-label lane:L1]
-taskboard list [--cwd .] [--ready] [--state S] [--all] [--json]
+taskboard list [--cwd .] [--ready] [--state S] [--all] [--level pN] [--due|--overdue] [--stale] [--archived] [--json]
+taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T]
+taskboard rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]
+taskboard index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]
 taskboard show <id> [--json]
 taskboard claim [--cwd .] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]
 taskboard heartbeat <id> --token T [--ttl 30m]
@@ -45,6 +55,7 @@ taskboard done <id> --token T --gate pass --summary "..." --evidence "..."     #
 taskboard fail <id> --token T --error "..."      # 或 block --needs "..." / release
 taskboard dep add <id> <depId>                   # 增量加依赖（查环） / dep rm
 taskboard resource set <key> <capacity> ; taskboard resource list
+taskboard config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none
 taskboard run --cwd . -- <cmd...>                # claim→注入 TASK_ID/TASK_ATTEMPT/TASK_TOKEN→跑→done/fail
 taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 ```
@@ -89,9 +100,10 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 | `PI_TASKBOARD_MAX_PARALLEL` | `3` | 全局并发上限（含 reserved/doing） |
 | `PI_SPAWN_ALLOW_FILE` / `PI_TASKBOARD_ALLOW_FILE` | `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json` | pump 的 `--source auto` 允许列表（解析与真实路径比较与 pi-peer-agent 同式、fail-closed；`PI_TASKBOARD_ALLOW_FILE` 仅作本包测试覆盖） |
 | `PI_TASKBOARD_PEER_BIN` | `pi-peer-agent` | pump 调用的 spawn CLI |
-| `PI_SPAWN_MAX_PER_HOUR` | `4` | pump 预检与 pi-peer-agent 共用的每小时 spawn 上限（read ledger；真实瓶颈，需显式调高） |
+| `PI_SPAWN_MAX_PER_HOUR` | `0`（不限制） | pump 预检与 pi-peer-agent 共用的每小时 spawn 上限（read ledger） |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知与 pump 复用路径调用的 mailbox CLI（测试/覆盖用） |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时（超时按未知/失败软处理） |
+| `PI_TASKBOARD_POINTER_FILE` | 无 | 全局指针文件覆盖：没有任何 board 配 `pointer_file` 时用它做自动刷新；`index` 未给 `--file` 时的兜底 |
 
 `pi-taskboard` 还只读 `<agentDir>/state/session-spawn/spawns/` 统计近 1 小时 spawn 次数（与 `pi-peer-agent` 同口径：ledger 记录 `at` 落在 `[now-1h, now]` 且 `reused !== true`；坏文件跳过）。
 `pump` 的允许列表（`allow.json`）不存在或目标 cwd 未启用 ⇒ 不派发（`queueReason=cwd_not_allowed`），但 agent 仍可手动 `claim`。
@@ -106,7 +118,7 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 51 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）与 pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义）
+npm test -w pi-taskboard     # 59 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移
 npm run typecheck -w pi-taskboard
 ```
 

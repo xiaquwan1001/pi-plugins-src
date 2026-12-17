@@ -416,6 +416,8 @@ test("L1 写方：PI_MAILBOX_LABELS 规范化（小写、去重）并整体覆�
 });
 
 test("L2 写方：<cwd>/.pi/mailbox-target 一行一条（# 注释/空行忽略），非法条目逐条丢弃并记 error.log，超过 4 条截断", async () => {
+	const prevCap = process.env.PI_MAILBOX_LABELS_MAX;
+	process.env.PI_MAILBOX_LABELS_MAX = "4";
 	const cwd = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-cwd-"));
 	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	writeFileSync(
@@ -434,6 +436,8 @@ test("L2 写方：<cwd>/.pi/mailbox-target 一行一条（# 注释/空行忽略�
 		assert.equal(labelErrors[0].source, "file");
 	} finally {
 		writer.close();
+		if (prevCap === undefined) delete process.env.PI_MAILBOX_LABELS_MAX;
+		else process.env.PI_MAILBOX_LABELS_MAX = prevCap;
 		rmSync(cwd, { recursive: true, force: true });
 	}
 });
@@ -460,6 +464,8 @@ test("L3 写方：标签总长 64/65 边界与文档一致（ns 16 + `:` + value
 });
 
 test("L4 写方：<cwd>/.pi/mailbox-target 超 64KiB 只读上限内内容（半行切掉）、记一次 error.log、不抛", async () => {
+	const prevCap = process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES;
+	process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES = String(64 * 1024);
 	const cwd = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-cwd-"));
 	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	const labelsFile = join(cwd, ".pi", "mailbox-target");
@@ -485,6 +491,8 @@ test("L4 写方：<cwd>/.pi/mailbox-target 超 64KiB 只读上限内内容（半
 		assert.deepEqual(writer.read().labels, ["repo:pi-plugins"], "重复解析不抛、结果稳定");
 	} finally {
 		writer.close();
+		if (prevCap === undefined) delete process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES;
+		else process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES = prevCap;
 		rmSync(cwd, { recursive: true, force: true });
 	}
 });

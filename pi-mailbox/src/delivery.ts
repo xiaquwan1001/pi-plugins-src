@@ -174,8 +174,11 @@ export const DELIVERED_ID_TTL_MS = 24 * 60 * 60_000;
  * 要压的是「同一条逻辑消息落在两次 4s 轮询之间」的重复件，不是长期业务的重复语义。
  */
 export const DELIVERED_KEY_TTL_MS = 10 * 60_000;
-/** 台账环形上限（`id` 与 `pi-auto:<dedupeKey>:<sha12>` 各自独立计数）。 */
-export const DELIVERED_LEDGER_MAX = 1000;
+/** 台账环形上限：默认不限制（0 = 无限）；`PI_MAILBOX_DELIVERED_LEDGER_MAX` 设正数才启用。 */
+export function deliveredLedgerMax(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): number {
+	const n = Number(env.PI_MAILBOX_DELIVERED_LEDGER_MAX ?? "");
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
 
 /** 一条消息的幂等键；缺失/写错（非字符串、空、超过 `MESSAGE_ID_MAX`）一律当没写 —— 不去重，但也不丢件。 */
 export function messageIdOf(message: InboxMessage | undefined): string | undefined {
@@ -232,11 +235,12 @@ function loadDeliveredLedger(now: number = Date.now(), root: string = mailboxRoo
 	return ledger;
 }
 
-/** 过期剔除 + 环形截断（留最新的 `DELIVERED_LEDGER_MAX` 条）。 */
+/** 过期剔除 + 可选环形截断（设了上限才截断，默认不限制）。 */
 function pruneLedger(map: Map<string, number>, now: number, ttlMs: number): void {
 	for (const [key, ts] of map) if (now - ts >= ttlMs) map.delete(key);
-	if (map.size <= DELIVERED_LEDGER_MAX) return;
-	const keep = [...map.entries()].sort((a, b) => a[1] - b[1]).slice(-DELIVERED_LEDGER_MAX);
+	const cap = deliveredLedgerMax();
+	if (cap <= 0 || map.size <= cap) return;
+	const keep = [...map.entries()].sort((a, b) => a[1] - b[1]).slice(-cap);
 	map.clear();
 	for (const [key, ts] of keep) map.set(key, ts);
 }

@@ -26,3 +26,12 @@
   投递 `mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8>（<token8>=本次 reservation token 前 8 位：同 reservation 幂等、新 reservation 换 id） --pin --follow-up <brief>`；成功则 reservation 只填 `worker_session_id`（`worker_pid=NULL`，仅按 TTL 回收），同拍一个空闲会话只复用一条；
   `busy` 缺失按未知不当空闲；投递超时按未知保留 reservation（不回落 spawn）；投递失败记 `pump.reuse_failed` 后回落 `pi-peer-agent` spawn；`--dry-run` 不读名册、零副作用。
 - 测试增至 51 用例：新增 `notify.test.mjs`（fake `mailbox-send` 的成功/失败/缺失/无目标/200 字截断/重放不重发/回收阻塞/覆盖参数与非法 label/同 attempt 新 version 换 id 阴性控制）与 `reuse.test.mjs`（fake `mailbox-send --list/--session-id`：优先复用、busy 缺失或 true/self/异 cwd/子代理/missing-sessionId 阴性控制、失败回落、超时未知、每拍单会话、复用失败会话同拍去重、幂等 dispatch id 去歧义、claim 回填 session 且 pid=NULL）。
+- **任务等级/时效/进度描述/轮回/自动指针（59 用例）**：
+  - 新列 `level`（`p0..p3`，默认 `p2`）、`due_at`、`expires_at`、`progress_note`、`archived_at` 与 `board_config.pointer_file`；schema v1→v2 增量迁移（只加列，旧行 `level=p2`）。
+  - 排序/过滤：`priority DESC, level ASC, seq ASC`；`list --level --due/--overdue --stale --archived`；`update <id> --level --priority --due-at --expires-at --title`（无 token，记 `update` event，`none` 清空）。
+  - 时效性：`due_at<=now` ⇒ `overdue`（仅标记）；`expires_at<=now` ⇒ `stale`/陈旧即失效（`ready=false`，自动 claim 跳过、按 id claim 报 `task-stale`，`--force` 可越权；`update --expires-at` 续期；pointer/brief 均出 stale 清单）。
+  - 进度描述：`progress --note`/`note` 落 `progress_note`（不只在事件流），`show`/`list`/指针块可读。
+  - 轮回已完成任务：`rotate [--keep N] [--older-than DAYS]` 给终态任务置 `archived_at`（不删行/事件；默认 keep=10 + older=3d 同时满足），`pump --once` 每拍自动轮转（无候选零写盘）；默认视图隐藏 archived，`show` 仍可读，`list --archived` 包含。
+  - 自动更新任务指针：新 `src/pointer.mjs` 生成 `<!-- BEGIN/END generated:taskboard-pointer -->` 标记块（纯 DB 现算、无时间戳 ⇒ 幂等），块外逐字节不动；`index`（default write / `--check` 漂移或缺失 exit 1 / `--dry-run` diff）；`config <board> --pointer-file F` 后任意写路径/pump 收口自动刷新（旁路失败不影响板状态）；文件可反查 board 归属。
+  - 工具 `taskboard` 新增 action `update`/`rotate`/`index` 与参数 `level`/`dueAt`/`expiresAt`/`archived`/`due`/`stale`/`file`/`recent`/`mode`/`keep`/`olderThan`/`pointerFile`；CLI 同步（`update`/`rotate`/`index` 与 create/list/brief/config 新参数）。
+  - 测试 51→59：`test/features.test.mjs` 覆盖 level 排序/校验与过滤、due/expires 解析与 stale 拒领/续期、progress_note、update 清空、rotate（keep/older-than/幂等/archived 不可改）、pointer（块外保留/漂移与缺文件 exit 1/dry-run 零写/自动刷新/块幂等）、brief 计数、v1→v2 迁移。

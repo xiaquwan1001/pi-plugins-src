@@ -27,12 +27,17 @@ import {
 	reapExpired,
 	releaseTask,
 	reopenTask,
+	rotateTasks,
 	setBoardConfig,
 	setResourceCapacity,
 	showTask,
+	updateTask,
+	boardForCwd,
+	LEVELS,
 	ROLES,
 	STATES,
 } from "./core.mjs";
+import { pointerCommand } from "./pointer.mjs";
 import { pumpOnce } from "./pump.mjs";
 import { envError, inputError } from "./errors.mjs";
 
@@ -48,6 +53,12 @@ const BOOLEAN_FLAGS = new Set([
 	"help",
 	"disabled",
 	"enabled",
+	"due",
+	"overdue",
+	"stale",
+	"archived",
+	"write",
+	"check",
 ]);
 const REPEAT_FLAGS = new Set(["evidence", "artifact", "lock", "dep"]);
 
@@ -127,9 +138,13 @@ function usage() {
 	return [
 		"taskboard <command> [args] [--json]",
 		"  create <title> --cwd DIR [--board B] [--spec TEXT] [--spec-file F] [--role worker|researcher|reviewer]",
-		"                 [--dep ID]... [--lock key[:n]]... [--priority N] [--max-attempts N] [--draft] [--key K]",
+		"                 [--dep ID]... [--lock key[:n]]... [--priority N] [--level p0|p1|p2|p3]",
+		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--draft] [--key K]",
 		"                 [--notify-session SID] [--notify-label LABEL]",
-		"  list [--board B|--cwd DIR] [--state S] [--ready] [--new] [--all]",
+		"  list [--board B|--cwd DIR] [--state S] [--ready] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
+		"  update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T]",
+		"  rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]",
+		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--reserve TOKEN] [--force] [--wait SEC] [--pid N]",
@@ -145,8 +160,8 @@ function usage() {
 		"  cancel <id> [--token T] [--owner O] [--force] [--notify-session SID] [--notify-label LABEL]",
 		"  dep add|rm <id> <depId>",
 		"  resource set <key> <capacity> | resource list",
-		"  config <board> --max-parallel N | --enabled|--disabled",
-		"  reap | brief | pump --once [--dry-run]",
+		"  config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none",
+		"  reap | brief [--board B] | pump --once [--dry-run]",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
 	].join("\n");
 }
@@ -253,6 +268,9 @@ export async function main(argv, opts = {}) {
 						deps,
 						locks: flags.lock,
 						priority: flags.priority,
+						level: flags.level,
+						dueAt: flags["due-at"],
+						expiresAt: flags["expires-at"],
 						draft: flags.draft === true,
 						key: flags.key,
 						maxAttempts: flags["max-attempts"],
@@ -271,9 +289,13 @@ export async function main(argv, opts = {}) {
 						cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
 						state: flags.state,
 						role: flags.role,
+						level: flags.level,
 						ready: flags.ready === true,
 						new: flags.new === true,
 						all: flags.all === true,
+						due: flags.due === true || flags.overdue === true,
+						stale: flags.stale === true,
+						archived: flags.archived === true,
 					},
 					{ env, now },
 				);
@@ -282,6 +304,43 @@ export async function main(argv, opts = {}) {
 			case "show": {
 				if (!id) return { code: 2, stdout: "", stderr: "show requires <id>\n" };
 				result = showTask(id, { env, now });
+				break;
+			}
+			case "update": {
+				if (!id) return { code: 2, stdout: "", stderr: "update requires <id>\n" };
+				const input = {};
+				if (flags.level !== undefined) input.level = flags.level;
+				if (flags.priority !== undefined) input.priority = flags.priority;
+				if (flags.title !== undefined) input.title = flags.title;
+				if (flags["due-at"] !== undefined) input.dueAt = flags["due-at"];
+				if (flags["expires-at"] !== undefined) input.expiresAt = flags["expires-at"];
+				input.actor = identity.owner;
+				result = updateTask(id, input, { env, now });
+				break;
+			}
+			case "rotate": {
+				result = rotateTasks(
+					{
+						board: flags.board,
+						cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
+						keep: flags.keep,
+						olderThan: flags["older-than"],
+						actor: identity.owner,
+					},
+					{ env, now },
+				);
+				break;
+			}
+			case "index": {
+				const mode = flags.check === true ? "check" : flags["dry-run"] === true ? "dry-run" : "write";
+				result = pointerCommand({
+					env,
+					now,
+					board: flags.board ?? (flags.cwd ? boardForCwd(flags.cwd) : null),
+					file: flags.file,
+					recent: flags.recent !== undefined ? Number(flags.recent) : 10,
+					mode,
+				});
 				break;
 			}
 			case "promote": {
@@ -424,6 +483,7 @@ export async function main(argv, opts = {}) {
 					{
 						maxParallel: flags["max-parallel"],
 						enabled: flags.enabled === true ? true : flags.disabled === true ? false : undefined,
+						pointerFile: flags["pointer-file"],
 					},
 					{ env, now },
 				);
@@ -433,7 +493,12 @@ export async function main(argv, opts = {}) {
 				result = reapExpired({ env, now });
 				break;
 			case "brief":
-				result = brief({ env, now });
+				result = brief({
+					env,
+					now,
+					board: flags.board,
+					cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
+				});
 				break;
 			case "pump": {
 				if (flags.once !== true && flags["dry-run"] !== true) {
@@ -491,7 +556,20 @@ export async function main(argv, opts = {}) {
 			case "retry":
 			case "cancel":
 			case "dep":
+			case "update":
 				text = `task ${result.task.id} state=${result.task.state}`;
+				break;
+			case "rotate":
+				text = `rotated ${result.count}${result.count ? `: ${result.rotated.join(", ")}` : ""} (keep=${result.policy.keep} older-than=${result.policy.olderDays}d)`;
+				break;
+			case "index":
+				text = result.dryRun
+					? result.changed
+						? result.diff.trimEnd()
+						: `(no change) ${result.file}`
+					: result.changed
+						? `updated ${result.file} (${result.bytes} bytes)`
+						: `(no change) ${result.file}`;
 				break;
 			case "resource":
 				text = result.resources
@@ -499,7 +577,7 @@ export async function main(argv, opts = {}) {
 					: `resource ${result.resource} capacity=${result.capacity}`;
 				break;
 			case "config":
-				text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}`;
+				text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}${result.config.pointer_file ? ` pointer_file=${result.config.pointer_file}` : ""}`;
 				break;
 			case "reap":
 				text = `reaped ${result.reaped.length}${result.reaped.length ? `: ${result.reaped.map((r) => `${r.task_id}(${r.reason})`).join(", ")}` : ""}`;
