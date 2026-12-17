@@ -33,13 +33,15 @@
 ## CLI 速查
 
 ```bash
-taskboard create "修 X" --cwd . --spec-file brief.md [--dep t-...] [--lock repo:write] [--draft] [--key K]
+taskboard create "修 X" --cwd . --spec-file brief.md [--dep t-...] [--lock repo:write] [--draft] [--key K] \
+       [--notify-session SID | --notify-label lane:L1]
 taskboard list [--cwd .] [--ready] [--state S] [--all] [--json]
 taskboard show <id> [--json]
 taskboard claim [--cwd .] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]
 taskboard heartbeat <id> --token T [--ttl 30m]
 taskboard progress <id> --token T --percent 40 --note "跑了一半"
 taskboard done <id> --token T --gate pass --summary "..." --evidence "..."     # gate fail ⇒ 任务 failed
+       [--notify-session SID | --notify-label lane:L1]   # 可覆盖任务上的订阅目标
 taskboard fail <id> --token T --error "..."      # 或 block --needs "..." / release
 taskboard dep add <id> <depId>                   # 增量加依赖（查环） / dep rm
 taskboard resource set <key> <capacity> ; taskboard resource list
@@ -59,8 +61,25 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
   其中可重试/容量类失败写 `queue_reason=spawn:<reason>@<epochMs>`（60s 冷却窗内 pump 跳过且零写盘/零 event，到期后重派；手工 `claim` 不受冷却影响）；
   调用超时按未知处理、保留 reservation 到 TTL，不立刻重投。
 - brief 固定包含 `taskId + attempt + reservation token + 心跳截止时间`，并写明**「claim 返回 exit 3 ⇒ 立即停手，不做任何文件修改」**（fencing 只护 DB 写盘，不护工作区副作用）。
-- 复用同 cwd 空闲会话 / 邮件通知是可选旁路；板状态永远以 DB 为准。跨项目看图：任务上的 `--cwd` 指目标项目，pump 去那里拉 peer。
+- **复用同 cwd 空闲真·平级会话（优先于新建）**：pump 先经 `mailbox-send --list --json` 看名册；同 cwd 且有 `sessionId`、非 `self`、非子代理 run 归档、
+  且 **`busy === false`（缺失/未知不当作空闲）** 的会话优先投递 `mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8> --pin --follow-up <brief>`。
+  成功则 reservation 只填 `worker_session_id`（`worker_pid=NULL`，回收只靠 TTL），同拍一个空闲会话只接一条任务（复用投递失败也会标记该会话本拍不再重试）；投递超时按未知保留 reservation、不回落 spawn；
+  投递失败记 `pump.reuse_failed` 并回落到 `pi-peer-agent` spawn。`--dry-run` 不读名册、零副作用。
+  幂等 id 的 `<token8>` 是本次 reservation token 前 8 位：同一 reservation 重放幂等不变，新 reservation 换新 id，避免读方 24h duplicate-id 静默扣件。
+  独立会话判据只覆盖 `self` 与子代理 run 归档 `sessionFile`，不依赖进程后代探测（不可移植）。
+- 复用/通知都是可丢旁路；板状态永远以 DB 为准。跨项目看图：任务上的 `--cwd` 指目标项目，pump 去那里拉 peer。
 - 跨机不支持（DB 本机真源、`cwd` 必须本机存在）；跨机只按 TTL 的局限同样适用。
+
+## 通知（可丢旁路）
+
+- 订阅目标：`create --notify-session SID`（`mailbox-send --session-id`）或 `--notify-label lane:L1`（`--to`，形状按小写 `<ns>:<value>` 校验、原样透传）；
+  二者都存进 `task_notify` 表（SQLite）；同时给时 session 优先。终态/blocked 动作（`done`/`fail`/`block`/`cancel`/`done --gate fail`/超 `max_attempts` 的租约回收）
+  也接受同名 `--notify-session`/`--notify-label` 覆盖。
+- 发送：`mailbox-send --session-id|--to <target> --from taskboard --id taskboard:<task>:<attempt>:<event>:v<version> --pin --follow-up <≤200 字摘要>`，
+  事件名取 `done`/`failed`/`blocked`/`cancelled`；`<version>` 是写盘后任务的 `version`（retry/unblock 等会递增，避免同一 attempt 重复命中读方 24h duplicate-id 去重）。
+  幂等 id 由读方去重，不重试。通知是同步调用：单次超时默认 `PI_TASKBOARD_MAILBOX_TIMEOUT_MS=15000`，最坏阻塞 = 该值（不累计重试）。
+- **失败不影响板状态与退出码**：只记 `notify.failed` event（带 reason/exitCode/message）；成功记 `notify.sent`；无订阅目标则不调用 `mailbox-send`、不记 event。
+- 边界：只经 `mailbox-send` CLI，不自己解析 mailbox 根 / 不读 presence（不新增 mailbox 根读方，`docs/ownership.md` 读者表不变）。
 
 ## 环境变量与默认值
 
@@ -71,6 +90,8 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 | `PI_SPAWN_ALLOW_FILE` / `PI_TASKBOARD_ALLOW_FILE` | `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json` | pump 的 `--source auto` 允许列表（解析与真实路径比较与 pi-peer-agent 同式、fail-closed；`PI_TASKBOARD_ALLOW_FILE` 仅作本包测试覆盖） |
 | `PI_TASKBOARD_PEER_BIN` | `pi-peer-agent` | pump 调用的 spawn CLI |
 | `PI_SPAWN_MAX_PER_HOUR` | `4` | pump 预检与 pi-peer-agent 共用的每小时 spawn 上限（read ledger；真实瓶颈，需显式调高） |
+| `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知与 pump 复用路径调用的 mailbox CLI（测试/覆盖用） |
+| `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时（超时按未知/失败软处理） |
 
 `pi-taskboard` 还只读 `<agentDir>/state/session-spawn/spawns/` 统计近 1 小时 spawn 次数（与 `pi-peer-agent` 同口径：ledger 记录 `at` 落在 `[now-1h, now]` 且 `reused !== true`；坏文件跳过）。
 `pump` 的允许列表（`allow.json`）不存在或目标 cwd 未启用 ⇒ 不派发（`queueReason=cwd_not_allowed`），但 agent 仍可手动 `claim`。
@@ -85,7 +106,7 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 28 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run
+npm test -w pi-taskboard     # 51 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）与 pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义）
 npm run typecheck -w pi-taskboard
 ```
 
@@ -94,4 +115,6 @@ npm run typecheck -w pi-taskboard
 - 跨机共享 DB / NFS 上的 SQLite 锁不可靠 ⇒ 仅单机。
 - 数据库 token 是协作式 fencing，不是访问控制；本机同用户任意进程可读 `board.db`。
 - `cancel` 的创建者校验属提示性（`--owner` 可被调用方声明），单用户协作环境够用。
-- `pump` 复用已有会话/发 mailbox 通知尚未内置为自动分支（当前只走 `pi-peer-agent` spawn）；需要通知可另调 `mailbox-send`。
+- `pump` 复用空闲会话只认名册里 `busy === false` 的会话（`busy` 缺失按未知，不当作空闲）；名册/投递均经 `mailbox-send` CLI，不自己读 presence 目录。
+- 通知是可丢旁路：`mailbox-send` 失败/缺失/目标已换实例只记 event，不重试；最坏同步阻塞为 `PI_TASKBOARD_MAILBOX_TIMEOUT_MS`；需要投递保证请以 `taskboard show`/DB 为准。
+- 平级会话判据不可移植：不探测进程后代关系，靠名册 `self` 标记 + 子代理 run 归档 `sessionFile` 覆盖。

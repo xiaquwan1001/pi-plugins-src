@@ -19,7 +19,68 @@ export function tempBoard(prefix = "tb-") {
 	env.PI_TASKBOARD_ALLOW_FILE = path.join(dir, "allow.json");
 	env.PI_TASKBOARD_MAX_PARALLEL = "10";
 	env.PI_SPAWN_MAX_PER_HOUR = "100";
+	// mailbox 根隔离到临时目录：pump 的复用路径会调 mailbox-send --list，不能碰真实名册
+	env.PI_MAILBOX_DIR = path.join(dir, "mailbox");
 	return { dir, cwd, env, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+/**
+ * 假 mailbox-send（供通知/pump 复用测试）：把所有调用记录成 JSONL，按 cfg 返回 --list 名册与退出码。
+ * 通过 env.PI_TASKBOARD_MAILBOX_BIN 注入；`sendExit` 控制非 --list 调用的退出码，`sleepMs` 模拟超时。
+ */
+export function writeFakeMailbox(g, cfg = {}) {
+	const bin = path.join(g.dir, "fake-mailbox-send.mjs");
+	const log = path.join(g.dir, "mailbox-calls.jsonl");
+	const cfgFile = path.join(g.dir, "fake-mailbox-cfg.json");
+	const state = { list: cfg.list ?? [], sendExit: cfg.sendExit ?? 0, sendStderr: cfg.sendStderr ?? "", sleepMs: cfg.sleepMs ?? 0 };
+	fs.writeFileSync(cfgFile, JSON.stringify(state));
+	const script = `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+const log = process.env.FAKE_MAILBOX_LOG;
+if (log) fs.appendFileSync(log, JSON.stringify({ args }) + "\\n");
+const cfg = JSON.parse(fs.readFileSync(process.env.FAKE_MAILBOX_CFG, "utf8"));
+if (args.includes("--list")) {
+  process.stdout.write(JSON.stringify(cfg.list ?? []));
+  process.exit(0);
+}
+if (cfg.sleepMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, cfg.sleepMs);
+if (cfg.sendStderr) process.stderr.write(cfg.sendStderr);
+process.exit(cfg.sendExit ?? 0);
+`;
+	fs.writeFileSync(bin, script, { mode: 0o755 });
+	g.env.PI_TASKBOARD_MAILBOX_BIN = bin;
+	g.env.FAKE_MAILBOX_LOG = log;
+	g.env.FAKE_MAILBOX_CFG = cfgFile;
+	const update = (patch) => {
+		Object.assign(state, patch);
+		fs.writeFileSync(cfgFile, JSON.stringify(state));
+	};
+	const calls = () => {
+		if (!fs.existsSync(log)) return [];
+		return fs
+			.readFileSync(log, "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line).args);
+	};
+	return {
+		bin,
+		log,
+		cfgFile,
+		calls,
+		sends: () => calls().filter((args) => !args.includes("--list")),
+		lists: () => calls().filter((args) => args.includes("--list")),
+		clear: () => fs.rmSync(log, { force: true }),
+		setList: (list) => update({ list }),
+		setSendExit: (sendExit, sendStderr = "") => update({ sendExit, sendStderr }),
+		setSleepMs: (sleepMs) => update({ sleepMs }),
+	};
+}
+
+export function argValue(args, flag) {
+	const i = args.indexOf(flag);
+	return i >= 0 ? args[i + 1] : undefined;
 }
 
 export function writeAllow(env, cwd, enabled = true) {

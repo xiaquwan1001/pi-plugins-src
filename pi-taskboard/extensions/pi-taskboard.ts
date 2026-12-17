@@ -87,6 +87,12 @@ export default function (pi: ExtensionAPI) {
 			draft: Type.Optional(Type.Boolean({ description: "create: start in state new (unrefined) instead of todo" })),
 			key: Type.Optional(Type.String({ description: "create: idempotency key" })),
 			maxAttempts: Type.Optional(Type.Number()),
+			notifySession: Type.Optional(
+				Type.String({ description: "create/done/fail/block/cancel: mailbox sessionId to notify on terminal/blocked (mailbox-send --session-id)" }),
+			),
+			notifyLabel: Type.Optional(
+				Type.String({ description: "create/done/fail/block/cancel: mailbox label to notify on terminal/blocked (mailbox-send --to)" }),
+			),
 			ttl: Type.Optional(Type.String({ description: "claim/heartbeat: lease ttl like 30m / 2h / 90s" })),
 			token: Type.Optional(Type.String({ description: "Lease token returned by claim" })),
 			reserve: Type.Optional(Type.String({ description: "claim: reservation token handed by pump" })),
@@ -140,6 +146,8 @@ export default function (pi: ExtensionAPI) {
 								draft: params.draft === true,
 								key: params.key,
 								maxAttempts: params.maxAttempts,
+								notifySession: params.notifySession,
+								notifyLabel: params.notifyLabel,
 								pid: identity.pid,
 								sessionId: identity.sessionId,
 								owner: identity.owner,
@@ -202,15 +210,27 @@ export default function (pi: ExtensionAPI) {
 								summary: params.summary,
 								evidence: params.evidence,
 								artifacts: params.artifacts,
+								notifySession: params.notifySession,
+								notifyLabel: params.notifyLabel,
 							},
 							{ env, now },
 						);
 						break;
 					case "fail":
-						result = core.failTask(params.id, params.token, { error: params.error ?? params.summary }, { env, now });
+						result = core.failTask(
+							params.id,
+							params.token,
+							{ error: params.error ?? params.summary, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
+							{ env, now },
+						);
 						break;
 					case "block":
-						result = core.blockTask(params.id, params.token, { needs: params.needs }, { env, now });
+						result = core.blockTask(
+							params.id,
+							params.token,
+							{ needs: params.needs, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
+							{ env, now },
+						);
 						break;
 					case "release":
 						result = core.releaseTask(params.id, params.token, { env, now });
@@ -227,7 +247,13 @@ export default function (pi: ExtensionAPI) {
 					case "cancel":
 						result = core.cancelTask(
 							params.id,
-							{ token: params.token, owner: identity.owner, force: params.force === true },
+							{
+								token: params.token,
+								owner: identity.owner,
+								force: params.force === true,
+								notifySession: params.notifySession,
+								notifyLabel: params.notifyLabel,
+							},
 							{ env, now },
 						);
 						break;
