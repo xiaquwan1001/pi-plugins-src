@@ -58,7 +58,7 @@
 | **pi-orchestrator**（退役） | 已从 `settings.packages` 摘除 | 仓内 `package.json`/`tsconfig.json`/`scripts/ci-matrix.json` 仍编入它；`docs/ownership.md` 仍把 `state/orchestrator` 列为 8 个状态根之一、把 pi-orchestrator 写成 mailbox/spawn 读者，且**未登记 pi-taskboard 的独立配额读方对拍**（contract-check C31 现只对拍 orchestrator ↔ peer-agent）。 | **P1**（门禁/文档债） |
 | **host-budget / slots** | 边界=不双写；DESIGN §2 明确 | 无单向适配器：板内 `max_parallel` 不读 `slots` 活跃会话数；`--lock` 与 `dev-lease` 同名易混。 | **P2** |
 
-补充：工具 `taskboard` 的动作枚举没有 `config`（只能 CLI `taskboard config`）；`import-orch` 未实现（本机无旧账本，不阻塞）；`pump --once` 未传 `--reuse-live` / mailbox 通道。
+补充：`import-orch` 未实现（本机无旧账本，不阻塞）；`pump --once` 未传 `--reuse-live` / mailbox 通道。
 
 ---
 
@@ -131,5 +131,6 @@
 - `core.mjs`：`claim --reserve` 在调用方未带 sessionId 时，用 `reservation.worker_session_id` 回填 `lease.session_id`，
   修复 pump 拉起的 CLI worker 后续调用 `taskboard` 工具时 `touchSessionLeases` 命中不了的问题。
 - 新增 2 条 pump 测试（allow 解析/优先级/fail-closed/尾斜杠；ledger 配额窗口与 reused 排除）；测试 20→22。
+- 工具 `taskboard` 补 `config` action（此前只有 CLI 能改 board `max_parallel/enabled`）。
 - 仍未做：pump 预检同 cwd 活 peer / hub `MAX_LIVE`；mailbox 通知/复用空闲会话；ownership/CI 里退役 orchestrator 的活跃引用与独立读方对拍；
   pi-auto 判活契约纳入板租约（现依赖 `keepAlive`，worker 若 `off` 仍有被回收风险）。

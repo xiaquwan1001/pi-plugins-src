@@ -49,7 +49,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Taskboard",
 		description:
 			"Mechanical task claim board (SQLite-backed shared queue). Any session can create/claim/update tasks; claims are atomic leases with fencing tokens, dependency gates and named resource mutexes. " +
-			"Actions: create/draft, list, show, claim, heartbeat, progress/note, done/fail/block/release, promote, unblock/retry/cancel, dep, resource, brief, reap. " +
+			"Actions: create/draft, list, show, claim, heartbeat, progress/note, done/fail/block/release, promote, unblock/retry/cancel, dep, resource, config, brief, reap. " +
 			"No orchestrator role and no up-front DAG: create one task, or chain with deps; workers call claim themselves.",
 		parameters: Type.Object({
 			action: Type.Union([
@@ -70,6 +70,7 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("cancel"),
 				Type.Literal("dep"),
 				Type.Literal("resource"),
+				Type.Literal("config"),
 				Type.Literal("brief"),
 				Type.Literal("reap"),
 			]),
@@ -240,6 +241,18 @@ export default function (pi: ExtensionAPI) {
 							result = core.listResources({ env, now });
 						}
 						break;
+					case "config": {
+						const board = params.board || core.boardForCwd(identity.cwd);
+						result = core.setBoardConfig(
+							board,
+							{
+								maxParallel: params.maxParallel,
+								enabled: params.enabled === undefined ? undefined : params.enabled === true,
+							},
+							{ env, now },
+						);
+						break;
+					}
 					case "brief":
 						result = core.brief({ env, now });
 						break;
@@ -264,6 +277,7 @@ export default function (pi: ExtensionAPI) {
 						: `resource ${result.resource} capacity=${result.capacity}`;
 				else if (params.action === "create") text = `created ${result.task.id} state=${result.task.state} board=${result.task.board}`;
 				else if (["heartbeat"].includes(params.action)) text = `heartbeat ${result.id} attempt=${result.attempt} expires=${result.expiresAt}`;
+				else if (params.action === "config") text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}`;
 				else if (result.task) text = `task ${result.task.id} state=${result.task.state}${result.task.progress !== undefined ? ` progress=${result.task.progress}%` : ""}`;
 				else if (result.reaped) text = `reaped ${result.reaped.length}`;
 				else text = JSON.stringify(result);
