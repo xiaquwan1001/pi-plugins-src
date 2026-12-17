@@ -15,6 +15,10 @@ import { envError } from "./errors.mjs";
 
 const RESERVATION_TTL_SEC = 5 * 60;
 const SPAWN_TIMEOUT_MS = 60_000;
+// 瞬时容量/传输失败后的冷却窗：pump timer 每 15s 一拍，没有冷却会每拍重复 reserve + spawn_failed 写 event。
+const SPAWN_COOLDOWN_MS = 60_000;
+// peer-agent 把同 cwd 满额标成 retryable:false（policy 闸），但对 pump 仍是暂时背压，同样进冷却。
+const CAPACITY_REASONS = new Set(["too_many_peer", "too_many_live"]);
 
 function expandHomePath(p, env) {
 	const home = env?.HOME?.trim() || os.homedir();
@@ -157,8 +161,23 @@ function buildBrief(task, reservation, now) {
 	].join("\n");
 }
 
-function markQueueReason(db, taskId, reason, now) {
-	db.prepare("UPDATE tasks SET queue_reason = ?, updated_at = ? WHERE id = ?").run(reason, iso(now), taskId);
+/**
+ * 冷却截止时间编码在 queue_reason：`spawn:<reason>@<untilEpochMs>`。
+ * 用现有列，不增 schema；截止前 pump 跳过该任务且零写盘/零 event。
+ */
+function spawnCooldownUntil(task) {
+	const m = /^spawn:[^@]+@(\d+)$/.exec(String(task.queue_reason ?? ""));
+	if (!m) return 0;
+	const until = Number(m[1]);
+	return Number.isFinite(until) ? until : 0;
+}
+
+function spawnCooldownActive(task, now) {
+	return now < spawnCooldownUntil(task);
+}
+
+function failureNeedsCooldown(reason, retryable) {
+	return retryable === true || CAPACITY_REASONS.has(reason);
 }
 
 function reserveOne(db, env, task, now) {
@@ -227,6 +246,7 @@ export function pumpOnce(opts = {}) {
 					const counts = activeCounts(db, task.board);
 					let reason = null;
 					if (!workspaceAllowed(allow, task.cwd)) reason = "cwd_not_allowed";
+					else if (spawnCooldownActive(task, now)) reason = "budget:spawn_cooldown";
 					else if (counts.board >= boardMaxParallel(db, task.board)) reason = "budget:board_parallel";
 					else if (counts.global >= globalMax(env)) reason = "budget:global_parallel";
 					else if (quota.count >= quota.limit) reason = "budget:peer_hour";
@@ -251,6 +271,7 @@ export function pumpOnce(opts = {}) {
 					const boardCap = boardMaxParallel(db, task.board);
 					const used = usedBoards.get(task.board) ?? 0;
 					if (!workspaceAllowed(allow, task.cwd)) continue;
+					if (spawnCooldownActive(task, now)) continue;
 					if (counts.board + used >= boardCap) continue;
 					if (counts.global + chosen.length >= globalMax(env)) continue;
 					if (quota.count >= quota.limit) break;
@@ -316,10 +337,12 @@ export function pumpOnce(opts = {}) {
 				} else {
 					const reason = parsed?.reason ?? (r.error?.code === "ENOENT" ? "spawn-bin-missing" : "spawn-failed");
 					const retryable = parsed?.retryable === true;
+					const cooldownUntil = failureNeedsCooldown(reason, retryable) ? now + SPAWN_COOLDOWN_MS : null;
+					const queueReason = cooldownUntil === null ? `spawn:${reason}` : `spawn:${reason}@${cooldownUntil}`;
 					withTx(db, () => {
 						db.prepare("DELETE FROM reservations WHERE task_id = ?").run(task.id);
 						db.prepare("UPDATE tasks SET state = 'todo', queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = 'reserved'").run(
-							`spawn:${reason}`,
+							queueReason,
 							iso(now),
 							task.id,
 						);
@@ -329,11 +352,22 @@ export function pumpOnce(opts = {}) {
 							taskId: task.id,
 							attempt: reservation.attempt,
 							event: "pump.spawn_failed",
-							detail: { reason, retryable, message: String(parsed?.message ?? stderr).slice(0, 200) },
+							detail: {
+								reason,
+								retryable,
+								...(cooldownUntil === null ? {} : { cooldownUntil: iso(cooldownUntil) }),
+								message: String(parsed?.message ?? stderr).slice(0, 200),
+							},
 						});
 						return { ok: true };
 					});
-					results.push({ taskId: task.id, action: "requeued", reason, retryable });
+					results.push({
+						taskId: task.id,
+						action: "requeued",
+						reason,
+						retryable,
+						...(cooldownUntil === null ? {} : { cooldownUntil: iso(cooldownUntil) }),
+					});
 				}
 			}
 			return { ok: true, dryRun: false, dispatched: results };

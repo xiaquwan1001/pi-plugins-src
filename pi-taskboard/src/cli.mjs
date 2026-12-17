@@ -91,15 +91,25 @@ export function parseArgv(argv) {
 	return { positionals, flags };
 }
 
-function actorIdentity(flags, env) {
-	const pid = flags.pid !== undefined ? Number(flags.pid) : process.pid;
+// 独立 CLI 进程是短命的：默认不记录 pid（pid=null，租约只按 TTL 回收）；显式 --pid 才记录并探活该 pid。
+// runWrapped 是长驻到子命令结束的包装器，通过 pidOverride 显式传入自身 process.pid。
+function actorIdentity(flags, env, { pidOverride } = {}) {
+	let pid;
+	if (flags.pid !== undefined) {
+		const parsedPid = Number(flags.pid);
+		// 非整数 --pid 不能回落到短命 CLI 的 process.pid：仅 run 包装器有 pidOverride。
+		pid = Number.isInteger(parsedPid) ? parsedPid : pidOverride ?? null;
+	} else {
+		pid = pidOverride ?? null;
+	}
 	const sessionId = flags["session-id"] ?? env.PI_SESSION_ID ?? null;
-	const owner = flags.owner ?? sessionId ?? `pid:${pid}`;
+	// CLI 默认 pid=null 时 owner 仍需非空（created_by / 事件 actor / lease owner 均依赖它）。
+	const owner = flags.owner || sessionId || (pid === null ? "cli" : `pid:${pid}`);
 	return {
-		pid: Number.isInteger(pid) ? pid : process.pid,
+		pid,
 		sessionId,
 		owner,
-		procStart: pid === process.pid ? procStart(process.pid) : undefined,
+		procStart: pid !== null && pid === process.pid ? procStart(process.pid) : undefined,
 	};
 }
 
@@ -121,7 +131,7 @@ function usage() {
 		"  list [--board B|--cwd DIR] [--state S] [--ready] [--new] [--all]",
 		"  show <id>",
 		"  promote <id>",
-		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--reserve TOKEN] [--force] [--wait SEC]",
+		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--reserve TOKEN] [--force] [--wait SEC] [--pid N]",
 		"  heartbeat <id> --token T [--ttl 30m]",
 		"  progress <id> --token T [--percent N] [--note TEXT]",
 		"  note <id> --token T <text>",
@@ -153,7 +163,7 @@ async function runWrapped(positionals, flags, env, opts = {}) {
 	// parseArgv 在 `--` 处把之后的全部放进 positionals（`--` 本身不保留），所以命令从 positionals[1] 开始。
 	const cmd = positionals.slice(1);
 	if (!cmd.length) return inputError("invalid-input", "run requires a command after --");
-	const identity = actorIdentity(flags, env);
+	const identity = actorIdentity(flags, env, { pidOverride: process.pid });
 	const claimed = claimTask(
 		{
 			id: flags.task,

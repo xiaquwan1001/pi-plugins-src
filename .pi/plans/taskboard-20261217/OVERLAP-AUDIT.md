@@ -134,3 +134,10 @@
 - 工具 `taskboard` 补 `config` action（此前只有 CLI 能改 board `max_parallel/enabled`）。
 - 仍未做：pump 预检同 cwd 活 peer / hub `MAX_LIVE`；mailbox 通知/复用空闲会话；ownership/CI 里退役 orchestrator 的活跃引用与独立读方对拍；
   pi-auto 判活契约纳入板租约（现依赖 `keepAlive`，worker 若 `off` 仍有被回收风险）。
+
+
+## 续修（2026-12-17 第二批，28/28 用例）
+
+- pump 瞬时/容量失败（`too_many_peer`/`too_many_live`/retryable）写 `queue_reason=spawn:<reason>@<epochMs>` 冷却 60s，冷却内零写盘/零 event；到期重派，手工 claim 不受影响（不再每 15s 刷失败事件）。
+- CLI claim 默认 `lease.pid=NULL`（只按 TTL 回收，避免短命 CLI 退出 5s 后被 `pid-gone` 误回收）；显式 `--pid` 仍探活（非整数不回落 CLI pid）；`taskboard run` 显式绑定长驻包装 pid+procStart 并自心跳；`core.claimTask` 区分 `pid=null` 与未提供；CLI owner 在 pid=null 时回落 `"cli"` 以保 `created_by`/`cancel --owner`。
+- pump 预检同 cwd 活 peer / hub MAX_LIVE 仍以 peer-agent 失败+60s 冷却兜底，未新增 mailbox presence 独立读方；mailbox 通知/复用空闲会话仍未做。
