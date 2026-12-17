@@ -65,11 +65,11 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 |---|---|---|
 | `PI_TASKBOARD_STATE` | `<agentDir>/state/taskboard` | 状态根（`board.db`、`briefs/`） |
 | `PI_TASKBOARD_MAX_PARALLEL` | `3` | 全局并发上限（含 reserved/doing） |
-| `PI_TASKBOARD_ALLOW_FILE` | `<agentDir>/state/auto/takeover/allow.json` | pump 的 `--source auto` 允许列表（与 pi-peer-agent 同源，只读） |
+| `PI_SPAWN_ALLOW_FILE` / `PI_TASKBOARD_ALLOW_FILE` | `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json` | pump 的 `--source auto` 允许列表（解析与真实路径比较与 pi-peer-agent 同式、fail-closed；`PI_TASKBOARD_ALLOW_FILE` 仅作本包测试覆盖） |
 | `PI_TASKBOARD_PEER_BIN` | `pi-peer-agent` | pump 调用的 spawn CLI |
 | `PI_SPAWN_MAX_PER_HOUR` | `4` | pump 预检与 pi-peer-agent 共用的每小时 spawn 上限（read ledger；真实瓶颈，需显式调高） |
 
-`pi-taskboard` 还只读 `<agentDir>/state/session-spawn/spawns/` 统计近 1 小时 spawn 次数（与 `pi-peer-agent` 同口径）。
+`pi-taskboard` 还只读 `<agentDir>/state/session-spawn/spawns/` 统计近 1 小时 spawn 次数（与 `pi-peer-agent` 同口径：ledger 记录 `at` 落在 `[now-1h, now]` 且 `reused !== true`；坏文件跳过）。
 `pump` 的允许列表（`allow.json`）不存在或目标 cwd 未启用 ⇒ 不派发（`queueReason=cwd_not_allowed`），但 agent 仍可手动 `claim`。
 
 ## 前置与安装
@@ -82,7 +82,7 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 20 用例：并发 claim 唯一赢家、token fencing、租约回收、deps、资源锁、pump 三分支、CLI/run
+npm test -w pi-taskboard     # 22 用例：并发 claim 唯一赢家、token fencing、租约回收、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run
 npm run typecheck -w pi-taskboard
 ```
 

@@ -16,27 +16,68 @@ import { envError } from "./errors.mjs";
 const RESERVATION_TTL_SEC = 5 * 60;
 const SPAWN_TIMEOUT_MS = 60_000;
 
+function expandHomePath(p, env) {
+	const home = env?.HOME?.trim() || os.homedir();
+	if (p === "~") return home;
+	if (p.startsWith("~/")) return path.join(home, p.slice(2));
+	return p;
+}
+
+/**
+ * allow.json 路径：与 pi-peer-agent `resolveAllowFile` 同序
+ * `PI_SPAWN_ALLOW_FILE` > `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json`；
+ * 额外保留 `PI_TASKBOARD_ALLOW_FILE` 作为本包测试/本机覆盖（放在 PI_SPAWN_ALLOW_FILE 之后）。
+ */
+function resolveAllowFile(env) {
+	const explicit = env?.PI_SPAWN_ALLOW_FILE?.trim() || env?.PI_TASKBOARD_ALLOW_FILE?.trim();
+	if (explicit) return expandHomePath(explicit, env);
+	const autoRoot = env?.PI_AUTO_AGENT_STATE?.trim() || path.join(agentDir(env), "state", "auto");
+	return path.join(autoRoot, "takeover", "allow.json");
+}
+
+function closedAllow() {
+	return { defaultEnabled: false, workspaces: {} };
+}
+
+/** 与 pi-peer-agent `parseAllowDocument` 同式：坏文件/坏条目一律 fail-closed。 */
+export function parseAllowDocument(doc) {
+	if (!doc || typeof doc !== "object" || Array.isArray(doc)) return closedAllow();
+	if (doc.version !== 1) return closedAllow();
+	if (typeof doc.defaultEnabled !== "boolean") return closedAllow();
+	const list = doc.workspaces === undefined ? [] : doc.workspaces;
+	if (!Array.isArray(list)) return closedAllow();
+	const workspaces = {};
+	for (const item of list) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return closedAllow();
+		if (typeof item.path !== "string" || !item.path.trim()) return closedAllow();
+		const enabled = item.enabled === undefined ? true : item.enabled;
+		if (typeof enabled !== "boolean") return closedAllow();
+		workspaces[item.path] = enabled;
+	}
+	return { defaultEnabled: doc.defaultEnabled, workspaces };
+}
+
 function readAllowFile(env) {
-	const override = typeof env?.PI_TASKBOARD_ALLOW_FILE === "string" ? env.PI_TASKBOARD_ALLOW_FILE.trim() : "";
-	const file = override || path.join(agentDir(env), "state", "auto", "takeover", "allow.json");
 	try {
-		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-		return { defaultEnabled: parsed?.defaultEnabled === true, workspaces: parsed?.workspaces ?? [] };
+		return parseAllowDocument(JSON.parse(fs.readFileSync(resolveAllowFile(env), "utf8")));
 	} catch {
-		return { defaultEnabled: false, workspaces: [] };
+		return closedAllow();
 	}
 }
 
 function workspaceAllowed(allow, cwd) {
-	for (const entry of allow.workspaces ?? []) {
-		if (typeof entry?.path !== "string") continue;
-		if (entry.path !== cwd) continue;
-		return entry.enabled === undefined ? true : entry.enabled === true;
+	let cwdReal = String(cwd ?? "");
+	try {
+		cwdReal = fs.realpathSync(cwdReal);
+	} catch {
+		/* cwd 不可解析时保持原样比较（与 peer-agent 的 cwdExists 失败路径一致：不允许） */
 	}
+	if (Object.prototype.hasOwnProperty.call(allow.workspaces ?? {}, cwdReal)) return allow.workspaces[cwdReal] === true;
 	return allow.defaultEnabled === true;
 }
 
-function spawnsThisHour(env, now) {
+/** 与 pi-peer-agent `countSpawnsThisHour` 同口径：ledger `at` 落在 [now-1h, now] 且 `reused !== true`。 */
+export function countSpawnsThisHour(env, now) {
 	const dir = path.join(agentDir(env), "state", "session-spawn", "spawns");
 	let names = [];
 	try {
@@ -45,17 +86,23 @@ function spawnsThisHour(env, now) {
 		return 0;
 	}
 	let count = 0;
-	const cutoff = now - 3600 * 1000;
+	const from = now - 60 * 60 * 1000;
 	for (const name of names) {
+		let record;
 		try {
-			const stat = fs.statSync(path.join(dir, name));
-			if (stat.mtimeMs >= cutoff) count += 1;
+			record = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
 		} catch {
-			/* ignore */
+			continue;
 		}
+		if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+		if (record.reused === true) continue;
+		const at = Number(record.at ?? 0);
+		if (at >= from && at <= now) count += 1;
 	}
 	return count;
 }
+
+const spawnsThisHour = countSpawnsThisHour;
 
 function globalMax(env) {
 	const n = Number(env?.PI_TASKBOARD_MAX_PARALLEL);

@@ -513,9 +513,6 @@ export function claimTask(input = {}, opts = {}) {
 			const reserveToken = input.reserve ? String(input.reserve) : null;
 			const pid = Number.isInteger(Number(input.pid)) ? Number(input.pid) : process.pid;
 			const proc = input.procStart ?? (pid === process.pid ? procStart(process.pid) : undefined);
-			const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? null;
-			const owner = input.owner ?? sessionId ?? `pid:${pid}`;
-			const actor = owner;
 
 			let task;
 			let reservation = null;
@@ -569,6 +566,11 @@ export function claimTask(input = {}, opts = {}) {
 				if (!task) return stateError("no-ready", "no claimable task ready");
 			}
 			if (!task) return stateError("no-ready", "no claimable task ready");
+			// pump 派出的 worker 走 CLI 时拿不到 hub 会话 env：reservation 上已有 spawn 返回的 worker_session_id，
+			// 用它补 lease.session_id，后续同会话调用 taskboard 工具时 touchSessionLeases 才能命中续租。
+			const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? reservation?.worker_session_id ?? null;
+			const owner = input.owner ?? sessionId ?? `pid:${pid}`;
+			const actor = owner;
 			if (task.state !== "todo" && task.state !== "reserved") {
 				return stateError("invalid-state", `task ${task.id} is ${task.state}, not claimable`);
 			}
