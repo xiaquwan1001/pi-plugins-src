@@ -19,7 +19,7 @@ OUT="${1:-}"
 OUT="$(mkdir -p "$(dirname "$OUT")" && cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 [ ! -e "$OUT" ] || { echo "输出目录已存在：$OUT" >&2; exit 2; }
 
-PKGS="pi-agent-handoff pi-auto pi-file-write-guard pi-mailbox pi-plugin-kit pi-reload-queue pi-hub-status pi-session-integrity pi-peer-agent pi-orchestrator pi-undo pi-wechat-gateway context-meter web-search mcp-stdio-server pi-plugins-ecosystem"
+PKGS="pi-agent-handoff pi-auto pi-file-write-guard pi-mailbox pi-plugin-kit pi-reload-queue pi-hub-status pi-session-integrity pi-peer-agent pi-undo pi-wechat-gateway context-meter web-search mcp-stdio-server pi-plugins-ecosystem"
 
 echo "== 1/5 导出 HEAD（无历史）"
 mkdir -p "$OUT"

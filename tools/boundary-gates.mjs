@@ -103,12 +103,6 @@ const STATE_ROOTS = [
 		readers: ["pi-peer-agent", "pi-taskboard"],
 	},
 	{
-		id: "state/orchestrator",
-		markers: [/["']state["']\s*,\s*["']orchestrator["']/, /state\/orchestrator/],
-		writers: ["pi-orchestrator"], // 唯一写方：src/ledger.mjs（原子写经 kit）
-		readers: [], // 同包 CLI/工具读；仓内无其他读者
-	},
-	{
 		id: "state/agent-handoff",
 		markers: [/["']state["']\s*,\s*["']agent-handoff["']/, /state\/agent-handoff/, /["']agent-handoff["']/],
 		writers: ["pi-agent-handoff"], // 唯一写方：handoff-api / audit-log / last-handoff
@@ -132,14 +126,14 @@ const STATE_ROOTS = [
 		// 只读：wechat 用 presence 名册展示 status / 解析 `wechat_send pid=`（src/config.ts 自带一份
 		// mailboxRoot resolver —— REPORT §2「存活判据三套」记的债，本门只保证不出现第二个**写方**）。
 		// 只读：pi-peer-agent 读 presence 找同 cwd 活会话（复用闸），投递一律经 `mailbox-send` CLI。
-		readers: ["pi-wechat-gateway", "pi-peer-agent", "pi-orchestrator"],
+		readers: ["pi-wechat-gateway", "pi-peer-agent"],
 	},
 	{
 		id: "state/session-spawn",
 		markers: [/["']state["']\s*,\s*["']session-spawn["']/, /state\/session-spawn/],
 		writers: ["pi-peer-agent"], // 唯一写方：src/state.mjs 的 ledger/audit（成功才写）
-		// 只读：pi-orchestrator 现算每小时 spawn 配额（budget.mjs readPeerAgentFacts），不写。
-		readers: ["pi-orchestrator", "pi-taskboard"],
+		// 只读：pi-taskboard 现算每小时 spawn 配额（budget 同式），不写。
+		readers: ["pi-taskboard"],
 	},
 	{
 		id: "state/taskboard",

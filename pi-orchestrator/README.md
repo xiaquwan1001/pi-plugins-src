@@ -1,5 +1,7 @@
 # pi-orchestrator
 
+> **已退役（2026-12-17）**：由 `pi-taskboard` 替代，本目录仅保留为只读源码归档（不参与 workspace / catalog / CI / 活跃注册面 / 状态根登记，勿再安装）。
+
 薄编排插件：主会话只下发 goal 包并保留指针；编排 peer 把目标拆成任务 DAG、按预算并行派发（同仓 `subagent`、跨仓 `spawn_peer_session`/mailbox）、校验结果并把 ≤12 行 digest 回传主会话。
 
 - 状态根：`<agentDir>/state/orchestrator/**`（本包唯一写者）。

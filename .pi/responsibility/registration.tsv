@@ -101,16 +101,6 @@ mcp-stdio-server	exports["."]:./index.mjs	none	-	mcp-stdio-server/index.mjs:1	no
 pi-plugins-ecosystem	pi.extensions:./extensions/pi-plugins-ecosystem.ts	command	ecosystem	pi-plugins-ecosystem/extensions/pi-plugins-ecosystem.ts:13	ok
 pi-plugins-ecosystem	pi.skills:./skills	skill	pi-plugins-catalog	pi-plugins-ecosystem/skills/pi-plugins-catalog/SKILL.md:1	ok
 pi-plugins-ecosystem	bin:pi-ecosystem	cli	pi-ecosystem	pi-plugins-ecosystem/bin/pi-ecosystem.mjs:1	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	tool	delegate_goal	pi-orchestrator/extensions/pi-orchestrator.ts:171	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	tool	orch_plan	pi-orchestrator/extensions/pi-orchestrator.ts:275	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	tool	orch_status	pi-orchestrator/extensions/pi-orchestrator.ts:428	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	tool	orch_submit_result	pi-orchestrator/extensions/pi-orchestrator.ts:385	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	tool	orch_tick	pi-orchestrator/extensions/pi-orchestrator.ts:339	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	command	orch	pi-orchestrator/extensions/pi-orchestrator.ts:447	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	event	agent_end	pi-orchestrator/extensions/pi-orchestrator.ts:512	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	event	session_shutdown	pi-orchestrator/extensions/pi-orchestrator.ts:507	ok
-pi-orchestrator	pi.extensions:./extensions/pi-orchestrator.ts	event	session_start	pi-orchestrator/extensions/pi-orchestrator.ts:498	ok
-pi-orchestrator	bin:pi-orch	cli	pi-orch	pi-orchestrator/bin/pi-orch.mjs:1	ok
 pi-taskboard	pi.extensions:./extensions/pi-taskboard.ts	tool	taskboard	pi-taskboard/extensions/pi-taskboard.ts:47	ok
 pi-taskboard	pi.extensions:./extensions/pi-taskboard.ts	command	board	pi-taskboard/extensions/pi-taskboard.ts:278	ok
 pi-taskboard	bin:taskboard	cli	taskboard	pi-taskboard/bin/taskboard.mjs:1	ok

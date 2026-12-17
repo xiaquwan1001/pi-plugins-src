@@ -37,7 +37,6 @@
     "pi-peer-agent/extensions/**/*.ts",
     "pi-plugins-ecosystem/extensions/**/*.ts",
     "pi-plugins-ecosystem/src/**/*.ts",
-    "pi-orchestrator/extensions/**/*.ts",
     "pi-taskboard/extensions/**/*.ts"
   ],
   "exclude": ["node_modules", "archive"]

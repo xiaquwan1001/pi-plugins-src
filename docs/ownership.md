@@ -18,21 +18,21 @@ G3 skip 上限棘轮 / G4 settle 派发者↔表，判据与白名单在 `tools/
 | `agent_settled` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:453` | pending brief ⇒ `sendUserMessage("/handoff-new")` |
 | `agent_settled` | `pi-reload-queue/extensions/pi-reload-queue.ts:165` | 兑现排队的 `/reload-later` |
 | `agent_settled` | `pi-session-integrity/src/guard.mjs:504` | 写者心跳 / 告警收尾 |
-| `agent_end` | `pi-auto/extensions/pi-auto.ts:111`、`context-meter/extensions/pi-context-readout.ts:180`、`pi-orchestrator/extensions/pi-orchestrator.ts:512` | 错误文本采集 / 底栏读数刷新 / worker 结果兜底捕获（只读账本 + mailbox 通知） |
+| `agent_end` | `pi-auto/extensions/pi-auto.ts:111`、`context-meter/extensions/pi-context-readout.ts:180` | 错误文本采集 / 底栏读数刷新 |
 | `agent_start` | `pi-session-integrity/src/guard.mjs:493` | 首次写入升 owner、写者心跳/claim |
 | `turn_end` | `pi-auto/extensions/pi-auto.ts:115` | 轮次计数、错误计数清零 |
 | `tool_execution_start` | `pi-auto/extensions/pi-auto.ts:148` | 活动时间戳刷新（节流） |
 | `tool_call` | `pi-auto/extensions/pi-auto.ts:154` | 轮内 `sleep` 探针（可 block） |
 | `tool_call` | `pi-file-write-guard/extensions/write-guard.ts:199` | bash 变异面 / 未读先写 / 截断覆盖（可 block） |
 | `tool_result` | `pi-file-write-guard/extensions/write-guard.ts:311` | 记录读状态（readstate） |
-| `session_start` | `pi-auto/extensions/pi-auto.ts:175`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:488`、`pi-undo/extensions/undo.ts:155`、`pi-reload-queue/extensions/pi-reload-queue.ts:222`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:337`、`pi-peer-agent/extensions/pi-peer-agent.ts:262`、`pi-orchestrator/extensions/pi-orchestrator.ts:498`、`pi-file-write-guard/extensions/write-guard.ts:195`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:184` | 各包自恢复（会话归属/名册/provider/角色判定等） |
+| `session_start` | `pi-auto/extensions/pi-auto.ts:175`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:488`、`pi-undo/extensions/undo.ts:155`、`pi-reload-queue/extensions/pi-reload-queue.ts:222`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:337`、`pi-peer-agent/extensions/pi-peer-agent.ts:262`、`pi-file-write-guard/extensions/write-guard.ts:195`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:184` | 各包自恢复（会话归属/名册/provider/角色判定等） |
 | `session_tree` | `pi-file-write-guard/extensions/write-guard.ts:196`、`pi-auto/extensions/pi-auto.ts:126` | 重建读状态 / 回滚后作废轻推 |
 | `session_before_switch` | `pi-session-integrity/src/guard.mjs:521` | 拒绝切进别人在写的会话 |
 | `before_agent_start` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:476`、`pi-undo/extensions/undo.ts:151` | 一轮一次预算复位 / 哨兵处理 |
 | `session_info_changed` | `pi-mailbox/index.ts:394` | 在线名册换名 |
 | `session_compact` | `pi-session-integrity/src/guard.mjs:514`、`pi-file-write-guard/extensions/write-guard.ts:197` | 压缩后重建状态 |
-| `session_shutdown` | `pi-session-integrity/src/guard.mjs:556`、`pi-mailbox/index.ts:401`、`pi-peer-agent/extensions/pi-peer-agent.ts:283`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:483`、`pi-auto/extensions/pi-auto.ts:230`、`pi-reload-queue/extensions/pi-reload-queue.ts:223`、`pi-undo/extensions/undo.ts:165`、`pi-orchestrator/extensions/pi-orchestrator.ts:507` | 写者心跳收尾 / 名册清理 / 注销本进程注册的 provider / 角色复位 |
-| `pi.session.spawn.provider`（`globalThis` 符号， **不是** pi 事件） | `pi-peer-agent/extensions/pi-peer-agent.ts`（注册/注销口径在 `pi-peer-agent/src/spawn-api.mjs:48`） | 进程内「拉起平级会话」的能力出口；**仓内消费者 = `pi-orchestrator/src/dispatch.mjs`**（派发跨仓 peer 先走 provider，版本失配报 `version-mismatch:<got>:<want>`、不静默退 CLI；同 key/版本口径由 contract-check C30 机检），仓外还有 CLI（`handoff-watch` / `mailbox-send`） |
+| `session_shutdown` | `pi-session-integrity/src/guard.mjs:556`、`pi-mailbox/index.ts:401`、`pi-peer-agent/extensions/pi-peer-agent.ts:283`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:483`、`pi-auto/extensions/pi-auto.ts:230`、`pi-reload-queue/extensions/pi-reload-queue.ts:223`、`pi-undo/extensions/undo.ts:165` | 写者心跳收尾 / 名册清理 / 注销本进程注册的 provider / 角色复位 |
+| `pi.session.spawn.provider`（`globalThis` 符号， **不是** pi 事件） | `pi-peer-agent/extensions/pi-peer-agent.ts`（注册/注销口径在 `pi-peer-agent/src/spawn-api.mjs:48`） | 进程内「拉起平级会话」的能力出口；仓内活跃消费者已随 `pi-orchestrator` 退役清零（归档源码仍由 contract-check C30 只读对拍同 key/版本口径），仓外有 CLI（`handoff-watch` / `mailbox-send`） |
 
 **`agent_settled` 是 FOUR-WAY 事件，派发权由 kit 仲裁（2026-12-12 起有机制，不再只是纪律）**：
 pi-auto（轻推）、pi-agent-handoff（派 `/handoff-new`）、pi-reload-queue（派 `/reload-later`）、
@@ -62,11 +62,10 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 状态根 | 唯一写者 | 读者 | 解析入口 | 判定 |
 |---|---|---|---|---|
 | `<agentDir>/state/auto/**` | **pi-auto** | pi-auto；pi-peer-agent、pi-taskboard（只读 `takeover/allow.json` 无值守白名单） | `pi-auto/src/kit/paths.ts:48`（`autoRoot()`，env `PI_AUTO_AGENT_STATE` 优先） | 单 owner |
-| `<agentDir>/state/orchestrator/**`（`goals/`、`tasks/`、`briefs/`、`digests/`、`orchestrators.json`、`audit.log`） | **pi-orchestrator** | pi-orchestrator（同包 CLI/工具）；人（`pi-orch` CLI） | `pi-orchestrator/src/paths.mjs`（`orchRoot()`：`PI_ORCH_STATE` > `<agentDir>/state/orchestrator`） | 单 owner（成功才写；失败路径零写盘；非法迁移/校验失败不改账本） |
 | `<agentDir>/state/agent-handoff/**` | **pi-agent-handoff** | pi-agent-handoff | `pi-agent-handoff/src/handoff-api.ts`、`pi-agent-handoff/src/switch-bridge.ts:79` | 单 owner（好边界） |
 | `<agentDir>/state/reload-queue/audit.log` | **pi-reload-queue** | 人 | `pi-reload-queue/extensions/pi-reload-queue.ts:37,43` | 单 owner（轮转口径另有第二份，见下） |
-| mailbox 根 `presence/<pid>.json`、`inbox/<pid>/`、`logs/` | **pi-mailbox** | pi-mailbox；pi-wechat-gateway（只读 presence 名册，`pi-wechat-gateway/src/presence.ts`）；pi-peer-agent（只读 presence 找同 cwd 活会话，投递归 `mailbox-send` CLI）；pi-orchestrator（只读 presence 判编排 peer 存活/槽位，投递归 `mailbox-send` CLI） | `pi-mailbox/src/paths.mjs`（`mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`） | 单写者，多读者 |
-| `<agentDir>/state/session-spawn/**`（`spawns/<sessionId>.json` + `audit.log` + `peer-notices/<pid>/*.json`） | **pi-peer-agent** | 人（`pi-peer-agent --list`）；同包的其它会话进程只读自己的 `peer-notices/<本 pid>/`（读到即删，跨进程但不跨包）；pi-orchestrator、pi-taskboard（只读 `spawns/*.json` 现算每小时配额） | `pi-peer-agent/src/state.mjs`（`agentDir(PI_CODING_AGENT_DIR)` 拼 `state/session-spawn`；没有 `PI_SESSION_SPAWN_STATE` 这个 env） | 单 owner（成功才写；失败路径零写盘；落账失败会在结果里带 `persisted:false`，不静默） |
+| mailbox 根 `presence/<pid>.json`、`inbox/<pid>/`、`logs/` | **pi-mailbox** | pi-mailbox；pi-wechat-gateway（只读 presence 名册，`pi-wechat-gateway/src/presence.ts`）；pi-peer-agent（只读 presence 找同 cwd 活会话，投递归 `mailbox-send` CLI） | `pi-mailbox/src/paths.mjs`（`mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`） | 单写者，多读者 |
+| `<agentDir>/state/session-spawn/**`（`spawns/<sessionId>.json` + `audit.log` + `peer-notices/<pid>/*.json`） | **pi-peer-agent** | 人（`pi-peer-agent --list`）；同包的其它会话进程只读自己的 `peer-notices/<本 pid>/`（读到即删，跨进程但不跨包）；pi-taskboard（只读 `spawns/*.json` 现算每小时配额） | `pi-peer-agent/src/state.mjs`（`agentDir(PI_CODING_AGENT_DIR)` 拼 `state/session-spawn`；没有 `PI_SESSION_SPAWN_STATE` 这个 env） | 单 owner（成功才写；失败路径零写盘；落账失败会在结果里带 `persisted:false`，不静默） |
 | `~/.pi/wechat/inbox-queue`（env `PI_WECHAT_STATE`） | **pi-wechat-gateway** | `wechat_pull`（MCP，同包 `src/mcp.ts`） | `pi-wechat-gateway/src/deliver.ts`（`:30`；2026-12-07 删掉 mailbox 直投后入站只剩这一条路） | 单 owner（好边界） |
 | session-integrity 根 `owners/<key>.owner.json` + `owners/<key>.lock/`（临界区）+ `claims/` | **pi-session-integrity** | **无仓内读者**（hub 在仓外经 `core.mjs` 只读 claim/owner 视图，不算本仓读方） | `pi-session-integrity/src/owner.mjs:39`（`ownersDir()`）、`pi-session-integrity/src/paths.mjs:63`（`claimsDir()`） | 单 owner（`readers` 空是 **有意**的：仓内跨包读者一旦出现必须登记进 `STATE_ROOTS` 并写理由） |
 | `<agentDir>/state/taskboard/**`（`board.db` WAL + `briefs/`） | **pi-taskboard** | pi-taskboard（同包 CLI/工具/pump）；人（`taskboard` CLI） | `pi-taskboard/src/paths.mjs`（`stateRoot()`：`PI_TASKBOARD_STATE` > `<agentDir>/state/taskboard`） | 单 owner（SQLite 事务；失败路径零写盘） |
@@ -77,10 +76,12 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
   `mailboxRoot()` resolver（`pi-wechat-gateway/src/config.ts:118` 附近）与名册扫描（`src/presence.ts`）。
   这**不是**待还的债，而是它的硬约束（「不装 pi-mailbox 也能用」），由 `bin/contract-check.mjs`
   C1（根解析同式）+ C27（名册扫描同式）机检。
-- `pi-peer-agent`（`src/state.mjs`）与 `pi-orchestrator`（`src/budget.mjs`）也各自保留只读的 presence/配额
-  读取实现，理由相同：两者都是可选插件，不能因为没装 `pi-mailbox` 就加载失败。它们是**登记在案的独立读方**
-  （C28 白名单逐文件列出；新增独立读方必须同时加进白名单与对拍），根解析由 C1 对拍，orchestrator 配额阈值/
-  1h 计数由 C31 与 peer-agent ledger 对拍。读方优先 `import "pi-mailbox/addressing"`，不要再加第四份。
+- `pi-peer-agent`（`src/state.mjs`）也保留只读的 presence/配额读取实现，理由相同：它是可选插件，不能因为没装
+  `pi-mailbox` 就加载失败；它是**登记在案的独立读方**（C28 白名单逐文件列出；新增独立读方必须同时加进白名单
+  与对拍），根解析由 C1 对拍。读方优先 `import "pi-mailbox/addressing"`，不要再加第四份。
+- `pi-orchestrator` 已于 2026-12-17 退役（由 `pi-taskboard` 替代），`pi-orchestrator/` 目录仅作**只读源码归档**：
+  不再是 workspace / catalog / ci-matrix / 活跃注册面的一部分，`state/orchestrator` 也不再登记为活跃状态根
+  （`STATE_ROOTS` 已同步移除）。contract-check 的 C1/C28/C30/C31 对归档源码的最小兼容对拍保留，明确只读、不复活活跃面。
 - `state/session-spawn/**` 是「拉起平级会话」的唯一账本：只有真 spawn 成功（或复用投递成功）才写；
   失败（hub 不可达/白名单/配额/深度）**零写盘**，这是阴性控制。它读 `state/auto/takeover/allow.json`
   （无值守白名单唯一真源）与 mailbox presence，两者都只读。
@@ -105,7 +106,6 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `web_fetch` | tool | web-search | `web-search/index.ts:96` |
 | `web_providers` | tool | web-search | `web-search/index.ts:113` |
 | `spawn_peer_session` | tool | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:136` |
-| `delegate_goal` / `orch_plan` / `orch_tick` / `orch_submit_result` / `orch_status` | tool | pi-orchestrator | `pi-orchestrator/extensions/pi-orchestrator.ts:171,275,339,385,428` |
 | `taskboard` | tool | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:47` |
 | `board` | command | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:278` |
 | `mailbox` | command | pi-mailbox | `pi-mailbox/index.ts:404` |
@@ -117,7 +117,6 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `undo` | command | pi-undo | `pi-undo/extensions/undo.ts:127` |
 | `hub` | command | pi-hub-status | `pi-hub-status/extensions/pi-hub-status.ts:46` |
 | `spawn` | command | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:196` |
-| `orch` | command | pi-orchestrator | `pi-orchestrator/extensions/pi-orchestrator.ts:447` |
 | `websearch` | command | web-search | `web-search/index.ts:130` |
 | `ecosystem` | command | pi-plugins-ecosystem | `pi-plugins-ecosystem/extensions/pi-plugins-ecosystem.ts:13` |
 | `wechat_send` / `wechat_pull` / `wechat_status` | MCP tool（仓外 `mcp.json` 挂载） | pi-wechat-gateway | `pi-wechat-gateway/src/mcp.ts` |
@@ -140,11 +139,11 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 生态台账（数据） | `pi-plugins-ecosystem/src/catalog.mjs`（出口 `pi-plugins-ecosystem/catalog`） | 无（数据面，形状由 `scripts/check-catalog.mjs` 对拍） | `scripts/check-catalog.mjs` |
 | 判活视图（只读） | `pi-auto/src/contract.mjs`（出口 `pi-auto-unattended/contract`） | `AUTO_API_VERSION` / `CONTRACT_VERSION`（2，additive：v1 字段保留 + `pendingWork`/`inactive`/`nextWakeAt`） | 仓外 `pi-hub`（`pi-auto-status.mjs`/`registry.mjs` 的判活与空闲回收：`describeSession`/`sessionParked` 取 `parked`/`inactive`/`nextWakeAt`，消费方同时接受 v1 与 v2；fail-open 到 `parked=false`/`inactive`）。只读视图：不写 autoRoot、不参与 attach owner 判活 |
 | 交接 provider | `pi-agent-handoff/src/provider.ts`（注册处 `createHandoffProvider()`） | `HANDOFF_API_VERSION`（1） | `pi-auto/src/units/session/handoff-bridge.ts`（镜像常量 `HANDOFF_PROVIDER_API_VERSION`；允许出现在 `globalThis[Symbol.for("pi.handoff.provider")]` 的**任何**实现，含仓外 hub provider） |
-| 拉起平级会话 provider | `pi-peer-agent/src/spawn-api.mjs`（注册/注销见 `pi-peer-agent/extensions/pi-peer-agent.ts:283`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | 仓内：`pi-orchestrator/src/dispatch.mjs`（镜像常量 `SPAWN_PROVIDER_VERSION=1`，失配报 `version-mismatch:<got>:<want>`；key/版本口径由 C30 机检）；仓外：`handoff-watch` / `mailbox-send`。改形状/版本 = 改对外契约 |
+| 拉起平级会话 provider | `pi-peer-agent/src/spawn-api.mjs`（注册/注销见 `pi-peer-agent/extensions/pi-peer-agent.ts:283`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | 仓外：`handoff-watch` / `mailbox-send`。仓内活跃消费者已随 `pi-orchestrator` 退役清零（其归档源码 `src/dispatch.mjs` 仍由 C30 只读对拍，失配报 `version-mismatch:<got>:<want>`）。改形状/版本 = 改对外契约 |
 
 **失配口径（两个 provider 一致）**：查找失败必须分 `no-provider`（没装/已注销）与
 `version-mismatch:<got>:<want>`（装了但版本不认）。把后者说成「没加载」等于把诊断指向
-`settings.packages`，方向是错的；`pi-auto` 的审计行/提醒文案与 `pi-orchestrator` 的派发失败都按 reason 分支（两个 provider 的兼容面由 C30 机检）。
+`settings.packages`，方向是错的；`pi-auto` 的审计行/提醒文案按 reason 分支（已退役归档的 `pi-orchestrator` 派发失败分支仍由 C30 只读对拍兼容面）。
 
 **2026-12-14 摘掉的出口（零消费方；源码文件保留，只收窄发布面）**：`pi-agent-handoff/handoff-api`、`pi-peer-agent/api`、`pi-reload-queue/queue`、`pi-hub-status/status`、
 `pi-web-search-local/tools`、`pi-plugins-ecosystem/status`。要再加回来，先在本表登记消费方，
