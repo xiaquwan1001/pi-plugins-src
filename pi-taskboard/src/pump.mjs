@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { agentDir } from "pi-plugin-kit";
 
 import { openDb, withRead, withTx } from "./db.mjs";
-import { iso, boardEnabled, boardMaxParallel } from "./core.mjs";
+import { iso, boardEnabled, boardMaxParallel, flushNotifications } from "./core.mjs";
+import { listMailboxPeers, reusableSessionFor, sendReuseDispatch } from "./mailbox.mjs";
 import { briefsDir } from "./paths.mjs";
 import { envError } from "./errors.mjs";
 
@@ -258,10 +259,11 @@ export function pumpOnce(opts = {}) {
 		}
 		{
 			// 1. 先 reap + 选候选 + 写 reservation（事务内原子占位）。
+			const reapNotifications = [];
 			const picks = withTx(db, () => {
 				const { reapInTxHook } = moduleHooks;
 				if (!reapInTxHook) throw new Error("reap hook unavailable");
-				reapInTxHook(db, { now, host: opts.host ?? os.hostname() });
+				reapInTxHook(db, { now, host: opts.host ?? os.hostname(), notifications: reapNotifications });
 				const quota = { count: spawnsThisHour(env, now), limit: spawnQuota(env) };
 				const allow = readAllowFile(env);
 				const chosen = [];
@@ -283,6 +285,19 @@ export function pumpOnce(opts = {}) {
 				}
 				return chosen;
 			});
+			if (reapNotifications.length > 0) {
+				flushNotifications(db, { env, now }, reapNotifications);
+			}
+			let peersCache = null;
+			const usedReuseSessions = new Set();
+			const mailboxTimeoutMs = opts.mailboxTimeoutMs;
+			const getPeers = () => {
+				if (peersCache === null) {
+					const listed = listMailboxPeers(env, { runFn: opts.mailboxRunFn, timeoutMs: mailboxTimeoutMs });
+					peersCache = listed.ok ? listed.peers : [];
+				}
+				return peersCache;
+			};
 			const results = [];
 			for (const { task, reservation } of picks) {
 				const brief = buildBrief(task, reservation, now);
@@ -291,6 +306,66 @@ export function pumpOnce(opts = {}) {
 				const briefFile = path.join(dir, `${task.id}-a${reservation.attempt}.md`);
 				fs.writeFileSync(briefFile, brief, { encoding: "utf8", mode: 0o600 });
 				db.prepare("UPDATE reservations SET brief = ? WHERE task_id = ?").run(brief, task.id);
+				// 优先复用同 cwd 的空闲真·平级会话（`busy` 严格为 false 才算空闲；缺失/未知不当空闲）。
+				const reusable = opts.reuse === false ? null : reusableSessionFor(getPeers(), task.cwd, usedReuseSessions);
+				if (reusable) {
+					const reuse = sendReuseDispatch({
+						env,
+						sessionId: reusable.sessionId,
+						taskId: task.id,
+						attempt: reservation.attempt,
+						reservationToken: reservation.token,
+						brief,
+						runFn: opts.mailboxRunFn,
+						timeoutMs: mailboxTimeoutMs,
+					});
+					if (reuse.ok) {
+						withTx(db, () => {
+							db.prepare("UPDATE reservations SET worker_session_id = ?, worker_pid = NULL WHERE task_id = ?").run(reusable.sessionId, task.id);
+							recordEvent(db, {
+								now,
+								board: task.board,
+								taskId: task.id,
+								attempt: reservation.attempt,
+								event: "pump.reused",
+								detail: { sessionId: reusable.sessionId, id: reuse.id, pid: reusable.pid },
+							});
+							return { ok: true };
+						});
+						usedReuseSessions.add(reusable.sessionId);
+						results.push({ taskId: task.id, action: "reserved", sessionId: reusable.sessionId, reused: true });
+						continue;
+					}
+					if (reuse.timedOut) {
+						// 与 spawn 超时同口径：投递结果未知，保留 reservation 到 TTL，不立即重投。
+						recordEvent(db, {
+							now,
+							board: task.board,
+							taskId: task.id,
+							attempt: reservation.attempt,
+							event: "pump.reuse_unknown",
+							detail: { timeout: true, sessionId: reusable.sessionId, id: reuse.id },
+						});
+						results.push({ taskId: task.id, action: "spawn-unknown", reservation: reservation.token, reused: true });
+						continue;
+					}
+					recordEvent(db, {
+						now,
+						board: task.board,
+						taskId: task.id,
+						attempt: reservation.attempt,
+						event: "pump.reuse_failed",
+						detail: {
+							sessionId: reusable.sessionId,
+							id: reuse.id,
+							reason: reuse.reason,
+							...(reuse.exitCode !== undefined ? { exitCode: reuse.exitCode } : {}),
+							message: reuse.message,
+						},
+					});
+					usedReuseSessions.add(reusable.sessionId);
+					// 复用投递失败（会话已退/已换实例等）⇒ 本拍不再重复打该会话，回落到 pi-peer-agent 新建会话路径。
+				}
 				const goal = `taskboard ${task.id}: ${task.title}`.slice(0, 200);
 				const r = (opts.spawnFn ?? ((a) => spawnSync(spawnBin, a, { encoding: "utf8", env, timeout: opts.timeoutMs ?? SPAWN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] })))([
 					"--cwd",

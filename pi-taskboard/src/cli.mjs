@@ -128,6 +128,7 @@ function usage() {
 		"taskboard <command> [args] [--json]",
 		"  create <title> --cwd DIR [--board B] [--spec TEXT] [--spec-file F] [--role worker|researcher|reviewer]",
 		"                 [--dep ID]... [--lock key[:n]]... [--priority N] [--max-attempts N] [--draft] [--key K]",
+		"                 [--notify-session SID] [--notify-label LABEL]",
 		"  list [--board B|--cwd DIR] [--state S] [--ready] [--new] [--all]",
 		"  show <id>",
 		"  promote <id>",
@@ -136,10 +137,12 @@ function usage() {
 		"  progress <id> --token T [--percent N] [--note TEXT]",
 		"  note <id> --token T <text>",
 		"  done <id> --token T [--gate pass|fail] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
-		"  fail <id> --token T --error TEXT",
-		"  block <id> --token T --needs TEXT",
+		"           [--notify-session SID] [--notify-label LABEL]",
+		"  fail <id> --token T --error TEXT [--notify-session SID] [--notify-label LABEL]",
+		"  block <id> --token T --needs TEXT [--notify-session SID] [--notify-label LABEL]",
 		"  release <id> --token T",
-		"  unblock <id> | retry <id> | cancel <id> [--token T] [--owner O] [--force]",
+		"  unblock <id> | retry <id>",
+		"  cancel <id> [--token T] [--owner O] [--force] [--notify-session SID] [--notify-label LABEL]",
 		"  dep add|rm <id> <depId>",
 		"  resource set <key> <capacity> | resource list",
 		"  config <board> --max-parallel N | --enabled|--disabled",
@@ -253,6 +256,8 @@ export async function main(argv, opts = {}) {
 						draft: flags.draft === true,
 						key: flags.key,
 						maxAttempts: flags["max-attempts"],
+						notifySession: flags["notify-session"],
+						notifyLabel: flags["notify-label"],
 						...identity,
 					},
 					{ env, now },
@@ -333,6 +338,8 @@ export async function main(argv, opts = {}) {
 						evidence: flags.evidence,
 						artifacts: flags.artifact,
 						result: readResultFile(flags["result-file"]),
+						notifySession: flags["notify-session"],
+						notifyLabel: flags["notify-label"],
 					},
 					{ env, now },
 				);
@@ -340,12 +347,22 @@ export async function main(argv, opts = {}) {
 			}
 			case "fail": {
 				if (!id || !flags.token) return { code: 2, stdout: "", stderr: "fail requires <id> --token T\n" };
-				result = failTask(id, flags.token, { error: flags.error ?? flags.summary }, { env, now });
+				result = failTask(
+					id,
+					flags.token,
+					{ error: flags.error ?? flags.summary, notifySession: flags["notify-session"], notifyLabel: flags["notify-label"] },
+					{ env, now },
+				);
 				break;
 			}
 			case "block": {
 				if (!id || !flags.token) return { code: 2, stdout: "", stderr: "block requires <id> --token T\n" };
-				result = blockTask(id, flags.token, { needs: flags.needs }, { env, now });
+				result = blockTask(
+					id,
+					flags.token,
+					{ needs: flags.needs, notifySession: flags["notify-session"], notifyLabel: flags["notify-label"] },
+					{ env, now },
+				);
 				break;
 			}
 			case "release": {
@@ -365,7 +382,17 @@ export async function main(argv, opts = {}) {
 			}
 			case "cancel": {
 				if (!id) return { code: 2, stdout: "", stderr: "cancel requires <id>\n" };
-				result = cancelTask(id, { token: flags.token, owner: identity.owner, force: flags.force === true }, { env, now });
+				result = cancelTask(
+					id,
+					{
+						token: flags.token,
+						owner: identity.owner,
+						force: flags.force === true,
+						notifySession: flags["notify-session"],
+						notifyLabel: flags["notify-label"],
+					},
+					{ env, now },
+				);
 				break;
 			}
 			case "dep": {

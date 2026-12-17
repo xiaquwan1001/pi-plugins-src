@@ -100,6 +100,12 @@ CREATE TABLE IF NOT EXISTS board_config (
 	max_parallel INTEGER NOT NULL DEFAULT 2,
 	enabled INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS task_notify (
+	task_id TEXT PRIMARY KEY,
+	session TEXT,
+	label TEXT
+);
 `;
 
 export function openDb({ env = process.env, dbPath } = {}) {

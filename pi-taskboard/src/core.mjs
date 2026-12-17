@@ -8,6 +8,7 @@ import { pidAlive, procStart } from "pi-plugin-kit";
 
 import { openDb, withRead, withTx } from "./db.mjs";
 import { inputError, stateError } from "./errors.mjs";
+import { parseNotifyInput, sendTaskNotification } from "./mailbox.mjs";
 import { realCwd } from "./paths.mjs";
 
 export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
@@ -119,6 +120,90 @@ function appendEvent(db, { now, board, taskId, attempt, event, actor, detail }) 
 	);
 }
 
+function notifyTargetFor(db, task, input = {}) {
+	const override = parseNotifyInput(input ?? {});
+	if (!override.error) {
+		if (override.session) return { session: override.session, label: null };
+		if (override.label) return { session: null, label: override.label };
+	}
+	const stored = notifyOfTask(db, task.id);
+	if (stored.session) return { session: stored.session, label: null };
+	if (stored.label) return { session: null, label: stored.label };
+	return null;
+}
+
+function validateNotifyOverride(input) {
+	if (!input) return null;
+	if (
+		input.notifySession === undefined &&
+		input.notifyLabel === undefined &&
+		input.notify_session === undefined &&
+		input.notify_label === undefined
+	) {
+		return null;
+	}
+	const parsed = parseNotifyInput(input);
+	return parsed.error ? inputError("invalid-notify", parsed.error) : null;
+}
+
+/**
+ * 可丢旁路：终态/blocked 后按任务目标（或本次覆盖）调 mailbox-send。
+ * 在事务提交后执行外部副作用，失败只记 `notify.failed` event（不重试、不影响板状态与结果 ok）。
+ */
+export function flushNotifications(db, { env, now }, notifications = []) {
+	const outcomes = [];
+	for (const item of notifications) {
+		const target = notifyTargetFor(db, item.task, item.input);
+		if (!target) continue;
+		const attempt = item.attempt ?? item.task.attempt;
+		const outcome = sendTaskNotification({
+			env,
+			taskId: item.task.id,
+			attempt,
+			event: item.event,
+			version: item.task.version,
+			summary: item.summary,
+			session: target.session,
+			label: target.label,
+		});
+		try {
+			withTx(db, () => {
+				appendEvent(db, {
+					now,
+					board: item.task.board ?? null,
+					taskId: item.task.id,
+					attempt,
+					event: outcome.ok ? "notify.sent" : "notify.failed",
+					actor: "taskboard",
+					detail: {
+						id: outcome.id,
+						event: item.event,
+						target: `${outcome.target.kind}:${outcome.target.value}`,
+						...(outcome.ok
+							? {}
+							: { reason: outcome.reason, ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}), message: outcome.message }),
+					},
+				});
+				return { ok: true };
+			});
+		} catch {
+			/* 记 event 失败也不能反过来影响板结果 */
+		}
+		outcomes.push(outcome);
+	}
+	return outcomes;
+}
+
+function runWrite(db, env, now, fn) {
+	const pending = [];
+	const result = withTx(db, () => fn(pending));
+	if (result && result.ok !== false && pending.length > 0) {
+		const outcomes = flushNotifications(db, { env, now }, pending);
+		if (outcomes.length > 0) result.notifications = outcomes;
+	}
+	return result;
+}
+
 function depsOf(db, taskId) {
 	return db
 		.prepare("SELECT depends_on FROM task_deps WHERE task_id = ? ORDER BY depends_on")
@@ -151,11 +236,23 @@ function locksOfTask(db, taskId) {
 		.map((r) => ({ resource: r.resource, amount: r.amount }));
 }
 
+function notifyOfTask(db, taskId) {
+	const row = db.prepare("SELECT session, label FROM task_notify WHERE task_id = ?").get(taskId);
+	return { session: row?.session ?? null, label: row?.label ?? null };
+}
+
 function decorate(db, row, { withToken = false } = {}) {
 	if (!row) return undefined;
 	const t = { ...row };
 	t.locks = parseLocksJson(t.locks_json);
 	delete t.locks_json;
+	t.notify_session = null;
+	t.notify_label = null;
+	if (row.id) {
+		const notify = notifyOfTask(db, row.id);
+		t.notify_session = notify.session;
+		t.notify_label = notify.label;
+	}
 	t.deps = depsOf(db, t.id);
 	const waiting = waitingOn(db, t.id);
 	t.waiting_on = waiting;
@@ -174,7 +271,7 @@ function decorate(db, row, { withToken = false } = {}) {
 }
 
 /** 租约回收：TTL 到期 / 本机 pid 已死（超 5s 宽限，pidAlive 核 procStart）/ 跨 host 只按 TTL。 */
-function reapInTx(db, { now, host, actor = "reap" }) {
+function reapInTx(db, { now, host, actor = "reap", notifications }) {
 	const reaped = [];
 	const leases = db.prepare("SELECT * FROM leases").all();
 	for (const lease of leases) {
@@ -214,6 +311,16 @@ function reapInTx(db, { now, host, actor = "reap" }) {
 			actor,
 			detail: { reason, attempt: lease.attempt },
 		});
+		if (exhausted && Array.isArray(notifications)) {
+			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+			notifications.push({
+				task: fresh ?? { ...task, state: nextState, version: task.version + 1 },
+				attempt: lease.attempt,
+				event: "blocked",
+				summary: `max-attempts:${task.attempt}`,
+				input: null,
+			});
+		}
 		reaped.push({ task_id: task.id, reason, state: nextState });
 	}
 	const reservations = db.prepare("SELECT * FROM reservations").all();
@@ -353,6 +460,8 @@ function createTaskInner(db, input, ctx) {
 	}
 	const locksParsed = parseLockSpecs(input.locks);
 	if (locksParsed.error) return inputError("invalid-lock", locksParsed.error);
+	const notify = parseNotifyInput(input);
+	if (notify.error) return inputError("invalid-notify", notify.error);
 	const deps = Array.isArray(input.deps)
 		? [...new Set(input.deps.map((d) => String(d)).filter(Boolean))]
 		: input.deps
@@ -375,7 +484,9 @@ function createTaskInner(db, input, ctx) {
 		if (existing) {
 			const sameLocks = JSON.stringify(parseLocksJson(existing.locks_json)) === JSON.stringify(locksParsed.locks);
 			const sameDeps = JSON.stringify(depsOf(db, existing.id)) === JSON.stringify([...deps].sort());
-			const same = existing.title === title && existing.cwd === cwd && existing.spec === spec && existing.board === board && sameLocks && sameDeps;
+			const existingNotify = notifyOfTask(db, existing.id);
+			const sameNotify = existingNotify.session === notify.session && existingNotify.label === notify.label;
+			const same = existing.title === title && existing.cwd === cwd && existing.spec === spec && existing.board === board && sameLocks && sameDeps && sameNotify;
 			if (!same) return stateError("idem-conflict", `idempotency key ${idemKey} already used with different payload`, { taskId: existing.id });
 			return { ok: true, idempotent_replay: true, task: decorate(db, existing) };
 		}
@@ -407,7 +518,17 @@ function createTaskInner(db, input, ctx) {
 		JSON.stringify(locksParsed.locks),
 	);
 	for (const d of deps) db.prepare("INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES (?,?)").run(id, d);
-	appendEvent(db, { now, board, taskId: id, event: "create", actor: createdBy, detail: { state, deps, locks: locksParsed.locks } });
+	if (notify.session || notify.label) {
+		db.prepare("INSERT INTO task_notify(task_id, session, label) VALUES (?,?,?)").run(id, notify.session ?? null, notify.label ?? null);
+	}
+	appendEvent(db, {
+		now,
+		board,
+		taskId: id,
+		event: "create",
+		actor: createdBy,
+		detail: { state, deps, locks: locksParsed.locks, ...(notify.session || notify.label ? { notify: { session: notify.session, label: notify.label } } : {}) },
+	});
 	const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	return { ok: true, idempotent_replay: false, task: decorate(db, row) };
 }
@@ -507,8 +628,8 @@ export function claimTask(input = {}, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			reapInTx(db, { now, host });
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host, notifications: pending });
 			const ttlSec = parseTtlSec(input.ttl, DEFAULT_TTL_SEC);
 			const reserveToken = input.reserve ? String(input.reserve) : null;
 			// pid===null 表示不记录 pid（独立 CLI 短命进程：只按 TTL 回收）；未提供时保持 process.pid 默认。
@@ -657,8 +778,8 @@ export function heartbeatTask(id, token, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			reapInTx(db, { now, host });
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host, notifications: pending });
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const leaseAns = requireLease(db, found.task, token);
@@ -706,8 +827,8 @@ export function progressTask(id, token, input = {}, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			reapInTx(db, { now, host: opts.host ?? hostName() });
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
 			return progressInner(db, id, token, input, defaults({ env, now }));
 		});
 	} finally {
@@ -715,9 +836,9 @@ export function progressTask(id, token, input = {}, opts = {}) {
 	}
 }
 
-function finishInner(db, id, token, input, ctx, mode) {
+function finishInner(db, id, token, input, ctx, mode, pending = []) {
 	const { now, host } = ctx;
-	reapInTx(db, { now, host });
+	reapInTx(db, { now, host, notifications: pending });
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
 	const task = found.task;
@@ -766,16 +887,21 @@ function finishInner(db, id, token, input, ctx, mode) {
 		detail: { gate, summary },
 	});
 	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+	pending.push({ task: fresh, attempt: fresh.attempt, event: status, summary, input });
 	return { ok: true, task: decorate(db, fresh), result };
 }
 
 export function completeTask(id, token, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
+	const invalidNotify = validateNotifyOverride(input);
+	if (invalidNotify) return invalidNotify;
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => finishInner(db, id, token, input, defaults({ env, now, host: opts.host ?? hostName() }), "done"));
+		return runWrite(db, env, now, (pending) =>
+			finishInner(db, id, token, input, defaults({ env, now, host: opts.host ?? hostName() }), "done", pending),
+		);
 	} finally {
 		if (own) db.close();
 	}
@@ -784,10 +910,14 @@ export function completeTask(id, token, input = {}, opts = {}) {
 export function failTask(id, token, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
+	const invalidNotify = validateNotifyOverride(input);
+	if (invalidNotify) return invalidNotify;
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => finishInner(db, id, token, input, defaults({ env, now, host: opts.host ?? hostName() }), "fail"));
+		return runWrite(db, env, now, (pending) =>
+			finishInner(db, id, token, input, defaults({ env, now, host: opts.host ?? hostName() }), "fail", pending),
+		);
 	} finally {
 		if (own) db.close();
 	}
@@ -796,11 +926,13 @@ export function failTask(id, token, input = {}, opts = {}) {
 export function blockTask(id, token, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
+	const invalidNotify = validateNotifyOverride(input);
+	if (invalidNotify) return invalidNotify;
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			reapInTx(db, { now, host: opts.host ?? hostName() });
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const leaseAns = requireLease(db, found.task, token);
@@ -819,6 +951,7 @@ export function blockTask(id, token, input = {}, opts = {}) {
 				detail: { needs },
 			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+			pending.push({ task: fresh, attempt: fresh.attempt, event: "blocked", summary: needs, input });
 			return { ok: true, task: decorate(db, fresh) };
 		});
 	} finally {
@@ -832,8 +965,8 @@ export function releaseTask(id, token, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			reapInTx(db, { now, host: opts.host ?? hostName() });
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const leaseAns = requireLease(db, found.task, token);
@@ -884,8 +1017,8 @@ export function reopenTask(id, mode, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			reapInTx(db, { now, host: opts.host ?? hostName() });
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const state = found.task.state;
@@ -914,11 +1047,13 @@ export function reopenTask(id, mode, opts = {}) {
 export function cancelTask(id, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
+	const invalidNotify = validateNotifyOverride(input);
+	if (invalidNotify) return invalidNotify;
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			reapInTx(db, { now, host: opts.host ?? hostName() });
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const task = found.task;
@@ -939,6 +1074,7 @@ export function cancelTask(id, input = {}, opts = {}) {
 			);
 			appendEvent(db, { now, board: task.board, taskId: id, attempt: task.attempt, event: "cancelled", actor: input.owner ?? null });
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+			pending.push({ task: fresh, attempt: fresh.attempt, event: "cancelled", summary: "(cancelled)", input });
 			return { ok: true, task: decorate(db, fresh) };
 		});
 	} finally {
@@ -1065,8 +1201,8 @@ export function reapExpired(opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withTx(db, () => {
-			const reaped = reapInTx(db, { now, host });
+		return runWrite(db, env, now, (pending) => {
+			const reaped = reapInTx(db, { now, host, notifications: pending });
 			return { ok: true, reaped };
 		});
 	} finally {
@@ -1138,6 +1274,7 @@ export function formatShowText(result) {
 	];
 	if (t.lease) lines.push(`lease: ${t.lease.owner ?? "?"} session=${t.lease.session_id ?? "-"} pid=${t.lease.pid ?? "-"} expires=${t.lease.expires_at}`);
 	if (t.reservation) lines.push(`reservation: worker_session=${t.reservation.worker_session_id ?? "-"} expires=${t.reservation.expires_at}`);
+	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);
 	if (t.queue_reason) lines.push(`queue_reason: ${t.queue_reason}`);
 	if (t.needs) lines.push(`needs: ${t.needs}`);
 	if (t.last_error) lines.push(`last_error: ${t.last_error}`);

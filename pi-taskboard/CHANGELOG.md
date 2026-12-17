@@ -19,3 +19,10 @@
   保留显式 `--pid` 覆盖（按该 pid 探活，`procStart` 仅 `pid=当前进程` 时取）；`taskboard run` 包装器显式传自身 pid(+`procStart`) 保持 pid 探活与自心跳；
   `core.claimTask` 区分 `pid===null`（不写 pid）与未提供（保持 `process.pid` 默认）；CLI `pid=null` 时 owner 回落非空 `"cli"`（`created_by`/事件 actor/`cancel --owner` 不再失效），非整数 `--pid` 不回落短命 pid。
 - 测试增至 28 用例：新增 CLI `claim` 默认 `pid=NULL` 跨 5s 宽限不被 reap 且原 token 可 `done`、显式死 `--pid` 阴性控制仍被 reap、`run` 包装器记录存活 pid 且不被宽限回收、`run` 自心跳（ttl 3s 观察到 heartbeat_at > claimed_at）、`claimTask` pid 默认/`null` 语义、pump `too_many_peer`/`too_many_live` 冷却与零写盘零 event、`cancel --owner` 与坏 `--pid` 阴性控制。
+- **终态/blocked 的 mailbox 通知（可丢旁路）**：`create`/终态动作支持 `--notify-session <sid>` / `--notify-label <label>`（存 `task_notify` 表，label 按小写 `<ns>:<value>` 形状校验并原样透传，session 优先；`done`/`fail`/`block`/`cancel` 可用同名参数覆盖）。
+  终态/blocked（含 `done --gate fail` 与超 `max_attempts` 的租约回收）后调 `mailbox-send --session-id|--to <target> --from taskboard --id taskboard:<id>:<attempt>:<event>:v<version> --pin --follow-up <≤200 字摘要>`；
+  成功/失败只记 `notify.sent`/`notify.failed` event，失败不影响板状态/退出码、不重试；无订阅目标零调用零 event；`done` 幂等重放不重发。工具 `taskboard` 同步新增 `notifySession`/`notifyLabel` 参数。
+- **pump 优先复用同 cwd 空闲真·平级会话**：先经 `mailbox-send --list --json`（不自己解析 mailbox 根/不读 presence，不新增 mailbox 根读方）找 `busy === false` 且同 realpath cwd、有 `sessionId`、非 `self`/子代理归档的会话，
+  投递 `mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8>（<token8>=本次 reservation token 前 8 位：同 reservation 幂等、新 reservation 换 id） --pin --follow-up <brief>`；成功则 reservation 只填 `worker_session_id`（`worker_pid=NULL`，仅按 TTL 回收），同拍一个空闲会话只复用一条；
+  `busy` 缺失按未知不当空闲；投递超时按未知保留 reservation（不回落 spawn）；投递失败记 `pump.reuse_failed` 后回落 `pi-peer-agent` spawn；`--dry-run` 不读名册、零副作用。
+- 测试增至 51 用例：新增 `notify.test.mjs`（fake `mailbox-send` 的成功/失败/缺失/无目标/200 字截断/重放不重发/回收阻塞/覆盖参数与非法 label/同 attempt 新 version 换 id 阴性控制）与 `reuse.test.mjs`（fake `mailbox-send --list/--session-id`：优先复用、busy 缺失或 true/self/异 cwd/子代理/missing-sessionId 阴性控制、失败回落、超时未知、每拍单会话、复用失败会话同拍去重、幂等 dispatch id 去歧义、claim 回填 session 且 pid=NULL）。
