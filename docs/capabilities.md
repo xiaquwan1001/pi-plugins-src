@@ -112,7 +112,7 @@
 
 | 待办 | 现状 | 规划/记录 |
 |---|---|---|
-| **hub HTTP 层**（handoff `hubSubmit` / peer `hubSpawn` / taskboard `hubRequest` 3 份独立 HTTP 实现；另 hub 服务端协议仍在变动） | 本批不动，`hub-endpoint` legacy 仅保留 `pi-auto/src/units/lease/index.ts` 严格门槛安全阀；HTTP 层 3 份**不**列入 G5 legacy | 见 `HUB-HTTP.md`（capability-converge3 计划记录）（触发条件：hub `/v1/*` 协议冻结或用户显式点名合并） |
+| **hub HTTP 层**（handoff `hubSubmit` / peer `hubSpawn` / taskboard `hubRequest` 3 份独立 HTTP 实现） | lane H 触发门已开（2026-12-18 用户点名，旧 hub 实例收尾）；协议商议结论：可收敛传输机制（`hubFetchJson`/`hubErrorOf`/路径常量），失败语义与字段校验留调用方；`hub-endpoint` legacy 仅保留 lease 严格门槛安全阀，HTTP 层 3 份**不**列入 G5 legacy | 见 `HUB-HTTP.md`（capability-converge3 计划记录，lane H 待实施） |
 
 注：`pi-hub-status/src/status.ts#resolveHubTarget`（监听面只读展示）与 `pi-auto/src/units/lease/index.ts#resolveLeaseEndpoint`
 （严格门槛安全阀）按 `HUB-HTTP.md` 明确不并入 hub HTTP 合并。
