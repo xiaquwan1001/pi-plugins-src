@@ -136,4 +136,30 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 要“关掉”这一整类推断，正确做法是**传 `env`**（`inChildProcess({})`、`bootMarker({})`），
 而不是去改环境的 global 状态。
 
+## 限制（不做的事）
+
+- **不是可装载的插件**：没有 bin、没有 pi 安装面、没有扩展入口（见上文「安装」），只能被别包/CLI `import`。
+- **不落日志、不弹通知、不主动告知失败**：读/写/轮转/判活失败只返回 `undefined` / `false`；只有参数类型错
+  （如 `notifyTag` 的非小写 ASCII、`claimSettleDispatch` 的空 `owner` / 非对象 `cycle`）才抛，那是给调用方抓的编程错误。
+- **不做跨进程仲裁**：`claimSettleDispatch` 的仲裁槽在 `globalThis`（`Symbol.for("pi.settleDispatch.v1")`，只存一个事件引用），
+  只管同一进程内的一个 settle 周期；跨进程互斥归文件系统/宿主，本包不提供。
+- **不带单代轮转的多进程安全**：`rotateLog` 只有一代（`<file>.1`，旧的一代被覆盖），多进程同写必须用 `rotateLogUnique`。
+- **无 `/proc` 时判活不完整**：`pidAlive` 退回 `kill(pid, 0)`，证不了 `starttime`，给了 `start` 也按活处理
+  （`EACCES` / `EPERM` 同样按活）。
+- **不读/不校验宿主配置**：只把 env 翻成布尔值/字符串（不写 env、不读 `settings.json`）；消息路由/排队也不在这层，
+  `mergeBatch` 只是纯函数合并，投递归调用方。
+
+## 排障（失败看哪里）
+
+- **本包不写日志文件**：没有任何 `*.log` / 状态目录可查；唯一进程内痕迹是上面说的 `claimSettleDispatch` 仲裁槽
+  （进程退出即消失）。证据要靠调用方自己落盘（如各包的 `audit.log`）。
+- **返回 `undefined` / `false` 就是失败信号**（不抛）：`readJson`／`writeJsonAtomic` 失败、`rotateLog*` 没超阈值或
+  rename 失败、`pidAlive` 判「不在」均为这类，调用方应把它当阴性结果而不是异常继续。
+- **env 读不懂一律当没写**（空白串、非法值都不生效）：想确认翻译结果就直接把 `env` 传进去调
+  （`inChildProcess({})`、`bootMarker({})`、`deliverAsOf(msg, {})`），不用改环境的 global 状态。
+- **`claimSettleDispatch` 返回 `ok:false` 不是错误**：说明本周期已有赢家（看返回的 `owner` / `winner`），
+  调用方应本次不派发、下个周期重试。
+- **自检**：`npm test` 跑 `test/*.test.mjs`；`npm run validate` 含 `npm test` + import 冒烟 + `npm pack --dry-run`。
+- 已知限制见上一节「限制（不做的事）」。
+
 发布口径：只做加法；删/改导出或改语义要 bump major。

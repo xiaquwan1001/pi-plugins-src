@@ -47,7 +47,7 @@ const SESSIONS_DIR = process.env.PI_PLUGIN_REVIEW_SESSIONS || path.join(AGENT_DI
 const STATE_DIR_DEFAULT = path.join(HOME, ".local", "state", "plugin-review");
 const DAY_MS = 86400_000;
 const WINDOWS = [7, 30];
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const DAY_FMT = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 
 // ───────────────────────────── 基础工具 ─────────────────────────────
@@ -286,14 +286,19 @@ function parseSessionText(text, ctx) {
 		if (hasBlock && raw.includes('"role":"toolResult"')) {
 			// 只认 toolResult 正文以拦截文案**开头**的（避免把引用/模板/代码搜索结果算成拦截）
 			let text = "";
+			let toolName = "";
 			try {
 				const o = JSON.parse(raw);
 				const msg = o.message || o;
 				if (msg.role === "toolResult") {
+					toolName = msg.toolName || "";
 					text = (msg.content || []).map((b) => (typeof b === "string" ? b : b?.text || "")).join("");
 				}
 			} catch {}
-			if (text.startsWith("write blocked by write-guard") || text.startsWith("write-guard: this bash command")) {
+			// 只认对应工具面的拦截：write 门只挂在 write/edit，bash 面只挂在 bash（避免 bash 输出/grep 结果被当拦截）
+			const isWriteBlock = text.startsWith("write blocked by write-guard") && (toolName === "write" || toolName === "edit");
+			const isBashBlock = text.startsWith("write-guard: this bash command") && toolName === "bash";
+			if (isWriteBlock || isBashBlock) {
 				const code = classifyGuardBlock(text);
 				if (code) addDay(days, day, "b", code);
 			}
@@ -663,7 +668,15 @@ const HOST_PROVIDED = new Set([
 ]);
 const NODE_BUILTINS = new Set(["assert","buffer","child_process","cluster","console","constants","crypto","dgram","diagnostics_channel","dns","domain","events","fs","http","http2","https","inspector","module","net","os","path","perf_hooks","process","punycode","querystring","readline","repl","stream","string_decoder","timers","tls","trace_events","tty","url","util","v8","vm","wasi","worker_threads","zlib","node:test","node:sqlite"]);
 
-function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null } = {}) {
+function portabilityErrorSummary(e) {
+	const lines = (text) => String(text ?? "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+	const pickLine = (ls) => ls.find((l) => /^(?:Error|TypeError|SyntaxError|RangeError|ReferenceError):|Cannot find module|\b(?:ENOENT|EACCES|ETIMEDOUT)\b/.test(l)) || ls[0];
+	const detail = pickLine(lines(e?.stderr)) || pickLine(lines(e?.message ?? e)) || "unknown error";
+	const tag = e?.status != null ? `status=${e.status}` : e?.code ? `code=${e.code}` : "error";
+	return `${tag}: ${detail}`.slice(0, 200);
+}
+
+function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null, portabilityScript = null } = {}) {
 	const repoRoot = repo.repoRoot;
 	const dirNames = [...repo.pkgs.keys()];
 	// 1) 全仓 import 扫描（包源码，排除 test）
@@ -772,17 +785,22 @@ function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null } 
 	// 4) portability 机检（复用既有判据，不重写）
 	let portability = null;
 	if (!skipPortability) {
+		const script =
+			portabilityScript ||
+			process.env.PI_PLUGIN_REVIEW_PORTABILITY_SCRIPT?.trim() ||
+			path.join(repoRoot, "scripts", "check-portability.mjs");
 		try {
 			portability = JSON.parse(
-				execFileSync(process.execPath, [path.join(repoRoot, "scripts", "check-portability.mjs"), "--json"], {
+				execFileSync(process.execPath, [script, "--json"], {
 					encoding: "utf8",
-					timeout: 180_000,
+					timeout: 600_000,
 					maxBuffer: 32 * 1024 * 1024,
 					cwd: repoRoot,
+					stdio: ["ignore", "pipe", "pipe"],
 				}),
 			);
 		} catch (e) {
-			portability = { error: String(e.message || e).slice(0, 200), results: [] };
+			portability = { error: portabilityErrorSummary(e), results: [] };
 		}
 	}
 	const portByDir = new Map(((portability && portability.results) || []).map((r) => [r.dir, r]));
@@ -901,7 +919,7 @@ function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null } 
 				skill: [...(s?.skill || [])],
 			},
 			selfContained: {
-				portability: p ? { files: p.files, codeFiles: p.codeFiles, problems: p.problems || [], caveats: p.caveats || [], tarballBytes: p.tarball?.bytes } : portability?.error ? { error: portability.error } : null,
+				portability: p ? { files: p.files, codeFiles: p.codeFiles, problems: p.problems || [], caveats: p.caveats || [], tarballBytes: p.tarball?.bytes } : null,
 				wasmDep: null,
 				wsDeps: wsDepVersions.map((x) => `${x.name}@${x.spec}${x.spec === x.actual ? "" : `(实际 ${x.actual})`}`),
 				unpinnedWsDeps: wsDepVersions.filter((x) => !/^\d/.test(x.spec)).map((x) => x.name),
@@ -940,10 +958,10 @@ function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null } 
 	}
 	// 跨包 findings 汇总
 	const findings = [];
+	if (portability?.error) findings.push({ sev: "P2", pkg: "(repo)", dim: "自包含/portability 门", msg: `check-portability 执行失败（跳过本维度）：${portability.error}` });
 	for (const r of results) {
 		const sc = r.selfContained;
 		if (sc.portability?.problems?.length) findings.push({ sev: "P1", pkg: r.dir, dim: "自包含", msg: `portability 机检问题 ${sc.portability.problems.length} 条：${sc.portability.problems.slice(0, 2).join("; ")}` });
-		if (sc.portability?.error) findings.push({ sev: "P2", pkg: r.dir, dim: "自包含", msg: `portability 机检失败：${sc.portability.error}` });
 		if (!sc.hasReadme) findings.push({ sev: "P1", pkg: r.dir, dim: "自包含/文档", msg: "缺 README.md" });
 		else if (sc.missingTopics.length) findings.push({ sev: "P2", pkg: r.dir, dim: "自包含/文档", msg: `README 未覆盖主题：${sc.missingTopics.join(", ")}` });
 		if (sc.filesMissing.length) findings.push({ sev: "P2", pkg: r.dir, dim: "自包含/发布面", msg: `package.json files 缺：${sc.filesMissing.join(", ")}` });
@@ -1060,7 +1078,7 @@ function renderReport(repo, usage, structure, usageFindings, meta) {
 	L.push("## 0. 一页结论");
 	L.push(`- 包数：${pkgs.length}；近 30d 有信号：${active30.length}（${active30.join(", ") || "无"}）；零信号：${dormant.length}（${dormant.join(", ") || "无"}）。`);
 	L.push(`- 待处理建议：P1 ${p1.length} 条 / P2 ${p2.length} 条 / P3(提示与盲区) ${p3.length} 条（详见 §2/§4）。`);
-	L.push(`- 结构门（复用 check-portability）：${structure.portability?.error ? `失败（${structure.portability.error}）` : `${structure.results.filter((r) => !r.selfContained.portability?.problems?.length).length}/${structure.results.length} 包 0 problem`}。`);
+	L.push(`- 结构门（复用 check-portability）：${structure.portability?.error ? `执行失败已跳过本维度（${structure.portability.error}）` : `${structure.results.filter((r) => !r.selfContained.portability?.problems?.length).length}/${structure.results.length} 包 0 problem`}。`);
 	L.push("");
 	// 用量总表
 	L.push("## 1. 用量统计（7d / 30d）");
@@ -1169,6 +1187,12 @@ function selftest() {
 	ok(days[day]?.t?.auto_timer === 1 && days[day]?.t?.taskboard === undefined, "selftest: toolCall 只归插件工具");
 	ok(days[day]?.cli?.["pi-mailbox:mailbox-send"] === 1, "selftest: bash CLI 命中");
 	ok(days[day]?.b?.not_read === 1 && days[day]?.b?.["bash_mutation:sed_inplace"] === 1, "selftest: write-guard 拦截分类");
+	// 阴性：bash toolResult 的正文长得像写门拦截文案（如 grep 输出）不算拦截
+	const fakeBlock = parseSessionText(
+		JSON.stringify({ type: "message", timestamp: ts, message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "write blocked by write-guard: quoted sample" }] } }),
+		ctx,
+	);
+	ok(Object.keys(fakeBlock).length === 0, "selftest: bash 输出含写门文案不误计拦截");
 	ok(days[day]?.tag?.["pi-auto"] === 1, "selftest: 注入标签归属");
 	// 阴性：没有标记的行不产生任何桶
 	const empty = parseSessionText(JSON.stringify({ type: "message", timestamp: ts, message: { role: "user", content: "hello" } }), ctx);
@@ -1203,6 +1227,15 @@ function selftest() {
 		ok(fa.some((f) => /README 未覆盖主题/.test(f.msg)) === false && st.findings.some((f) => f.pkg === "pkg-b" && /README 未覆盖主题/.test(f.msg)), "selftest: README 主题阴/阳性");
 		// 干净样本：pkg-b 无未声明 import / 零消费 / 重复候选（阴性控制）
 		ok(!st.findings.some((f) => f.pkg === "pkg-b" && /未声明|零消费|重复实现/.test(f.msg)), "selftest: 干净包无假阳");
+		// 失败注入：portability 脚本必败时只产出一条全局 finding，且不给每包各刷一条
+		mk("fail-portability.mjs", 'process.stderr.write("injected failure: boom\\n"); process.exit(2);\n');
+		const stFail = analyzeStructure(miniRepo, { portabilityScript: path.join(tmp, "fail-portability.mjs") });
+		const portFindings = stFail.findings.filter((f) => /portability/i.test(`${f.dim} ${f.msg}`));
+		ok(portFindings.length === 1 && portFindings[0].pkg === "(repo)", "selftest: portability 失败恰好一条全局 finding");
+		ok(/check-portability 执行失败（跳过本维度）/.test(portFindings[0]?.msg || "") && /status=2/.test(portFindings[0]?.msg || ""), "selftest: 全局 finding 含失败摘要与跳过提示");
+		ok(stFail.portability?.error && !/\n/.test(stFail.portability.error) && stFail.portability.error.length <= 200 && !stFail.portability.results.length, "selftest: portability 失败摘要单行且结果为空");
+		ok(stFail.results.every((r) => r.selfContained.portability === null), "selftest: 失败时每包 portability 为 null");
+		ok(!stFail.findings.some((f) => /portability 机检失败/.test(f.msg)), "selftest: 无 per-pkg portability 失败 finding");
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
@@ -1210,7 +1243,7 @@ function selftest() {
 		console.error("SELFTEST FAIL:\n  - " + fails.join("\n  - "));
 		process.exit(1);
 	}
-	console.log("plugin-review selftest: PASS（会话抽取 6 例 + 结构夹具 6 例，含阴性对照）");
+	console.log("plugin-review selftest: PASS（会话抽取 6 例 + 结构夹具 6 例 + portability 失败注入 5 断言，含阴性对照）");
 }
 
 // ───────────────────────────── main ─────────────────────────────
@@ -1256,7 +1289,7 @@ function main() {
 		sessionScan: usage.stats,
 		usage: [...usage.perPkg.values()].map((m) => ({ ...m, sessions: undefined })),
 		usageFindings,
-		structure: { results: structure.results, findings: structure.findings, symbols: structure.symbols },
+		structure: { results: structure.results, findings: structure.findings, symbols: structure.symbols, portability: structure.portability },
 	};
 	if (jsonOnly) {
 		console.log(JSON.stringify(json, null, 2));

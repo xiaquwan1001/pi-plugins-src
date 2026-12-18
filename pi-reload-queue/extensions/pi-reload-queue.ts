@@ -34,11 +34,12 @@ import {
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
- * 丢弃事件 / 派发失败的审计落盘（`<agent dir>/state/reload-queue/audit.log`，一行一条 JSON，`kind` 固定字符串）。
+ * 运行事件审计落盘（`<agent dir>/state/reload-queue/audit.log`，一行一条 JSON，`kind` 固定字符串）。
  *
- * 为什么写盘：`session_start` 会把上一个实例排的队归零，而那条提示只在 TUI 一闪；事后问「我排的
- * reload 怎么没发生」时只能有据可查。`agentDir()` 与 `rotateLogUnique()` 都来自 `pi-plugin-kit`（与
- * pi-auto 的 audit.log 同一套 agent 目录解析与轮转口径），本包只管追加。写不进去只放弃这一条，绝不阻断事件。
+ * 为什么写盘：正常路径也要可统计（工具调用、排队、settled 派发、空闲立即 reload），异常路径
+ * （丢弃 / 派发失败 / 仲裁让位）同样要有据可查；事后问「我排的 reload 怎么没发生」时只能靠它。
+ * `agentDir()` 与 `rotateLogUnique()` 都来自 `pi-plugin-kit`（与 pi-auto 的 audit.log 同一套 agent
+ * 目录解析与轮转口径），本包只管追加。写不进去只放弃这一条，绝不阻断事件。
  *
  * 为什么不是单代轮转（`.1`）：这份 `audit.log` 落在**所有会话共用**的 `<agent dir>/state/reload-queue/`，
  * 两个 pi 进程同时写时，单代 rename 会让后轮转的那个把前一个刚搬出的 `.1` 直接覆盖（丢掉一半现场）。
@@ -54,7 +55,20 @@ function appendAudit(event: Record<string, unknown>): void {
 	} catch {}
 }
 
-/** 审计里的 `kind` 只有这两个值：排期被新实例丢掉 / settled 派发同步抛错。 */
+/**
+ * 审计里的 `kind`（固定字符串，插件评审按它统计事件分布）：
+ * - `tool`：`reload_runtime` 工具被调用
+ * - `queued`：忙时 / reload 抛错后降级，登记排队
+ * - `dispatched`：settled 后成功派发 `/reload-later`
+ * - `immediate`：空闲时直接 reload 成功
+ * - `pending-dropped`：排期被新实例丢掉
+ * - `dispatch-failed`：settled 派发同步抛错
+ * - `dispatch-deferred`：同一 settle 周期仲裁让位（排期保留到下一周期）
+ */
+const TOOL_KIND = "tool";
+const QUEUED_KIND = "queued";
+const DISPATCHED_KIND = "dispatched";
+const IMMEDIATE_KIND = "immediate";
 const DROPPED_KIND = "pending-dropped";
 const DISPATCH_FAILED_KIND = "dispatch-failed";
 const DISPATCH_DEFERRED_KIND = "dispatch-deferred";
@@ -86,16 +100,20 @@ export default function (pi: ExtensionAPI) {
 	 * 忙、或 reload 撞上刚起的一轮而抛错 ⇒ 登记排队，handler 正常返回（不抛给 pi 报错）。
 	 */
 	const requestReloadNow = async (ctx: ExtensionCommandContext): Promise<void> => {
+		let queuedReason: "busy" | "reload-failed" = "busy";
 		if (ctx.isIdle()) {
 			try {
 				await ctx.reload();
+				appendAudit({ kind: IMMEDIATE_KIND, command: RELOAD_COMMAND });
 				return;
 			} catch {
 				// reload 与新一轮撞车（settled 后又被别的 settled handler 唤醒 / 正在压缩）⇒ 降级为排队
+				queuedReason = "reload-failed";
 			}
 		}
 		const next = enqueue(state);
 		state = next.state;
+		appendAudit({ kind: QUEUED_KIND, command: RELOAD_COMMAND, reason: queuedReason, outcome: next.outcome });
 		if (next.outcome === "queued") {
 			paint(ctx, state);
 			notify(ctx, QUEUED_NOTICE, "info");
@@ -132,7 +150,9 @@ export default function (pi: ExtensionAPI) {
 			"You do not need to wake the session up again yourself: when auto_switch is on, pi-auto re-arms its idle timer on session_start after the reload, so the session is nudged again once the idle delay passes (5 minutes by default, a few times a day at most) - not immediately. For an immediate continuation ask for `auto_switch on`, which wakes an idle session right away.",
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx: ExtensionToolContext) {
-			state = enqueue(state).state;
+			const next = enqueue(state);
+			state = next.state;
+			appendAudit({ kind: TOOL_KIND, tool: "reload_runtime", outcome: next.outcome });
 			paint(ctx, state);
 			return {
 				content: [
@@ -178,6 +198,7 @@ export default function (pi: ExtensionAPI) {
 		paint(ctx, state);
 		try {
 			pi.sendUserMessage(RELOAD_COMMAND, { expandPromptTemplates: true });
+			appendAudit({ kind: DISPATCHED_KIND, command: RELOAD_COMMAND, aborted: event.aborted === true });
 		} catch (e) {
 			appendAudit({ kind: DISPATCH_FAILED_KIND, command: RELOAD_COMMAND, error: errText(e) });
 		}

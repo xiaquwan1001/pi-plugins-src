@@ -30,8 +30,12 @@ docs/
   rpc-commands-check.mjs  端到端脚本：真 pi 进程里 get_commands 看注册面
 ```
 
-审计（`<agent dir>/state/reload-queue/audit.log`）走 `pi-plugin-kit` 的 `agentDir()` + `rotateLog()`：
-与 pi-auto 的 `audit.log` 同一套目录解析与单代轮转（超 2 MiB 转 `.1`），本包只负责追加。
+审计（`<agent dir>/state/reload-queue/audit.log`，`<agent dir>` 由 kit `agentDir()` 解析）走
+`pi-plugin-kit` 的 `agentDir()` + `rotateLogUnique()`：与 pi-auto 的 `audit.log` 同一套目录解析与多进程
+唯一名轮转（超 2 MiB 转 `audit.log.<pid>`、顺手清旧覆盖式 `.1`、按 7 天保留期 prune `.<pid>`）。JSONL
+一行一条，正常路径（`tool` / `queued` / `dispatched` / `immediate`）与异常路径
+（`pending-dropped` / `dispatch-failed` / `dispatch-deferred`）都落在同一份文件里；写失败只丢这一条、
+不阻断调用。事件 kinds 明细见「排障（失败看哪里）」。
 
 ## 为什么不能直接接管内置 `/reload`
 
@@ -122,12 +126,57 @@ docs/
   本来就没有「被吃掉」的问题。
 - **不保证 reload 后还能看到本次提示**：`ctx.reload()` 会 `resetExtensionUI()`，底栏状态在 reload 前已清。
 
+## 环境变量
+
+**本包没有自己的环境变量**（没有开关、没有配置文件、也没有关闭审计的 env）：插件行为由源码常量决定，
+只间接读取宿主 / `pi-plugin-kit` 的两个变量：
+
+| 变量 | 默认值 | 作用 |
+|---|---|---|
+| `PI_CODING_AGENT_DIR`（经 kit `agentDir()`） | 未设置 ⇒ `~/.pi/agent` | agent 根目录；`state/reload-queue/audit.log` 跟着它走。空串/纯空白按未设置回落默认。本包只读、不修改 |
+| `HOME`（经 kit `homeDir()`） | 未设置 ⇒ `os.homedir()` | 仅决定未设 `PI_CODING_AGENT_DIR` 时 `~` 指向哪里 |
+
+**可调点都在源码里**（不是环境变量）：快捷键 `SHORTCUT`、状态 key / 文案、命令名在 `src/queue.ts`；
+审计轮转阈值（2 MiB）与保留期（7 天）用 `pi-plugin-kit` 的 `rotateLogUnique` 默认值；要改审计位置就设
+`PI_CODING_AGENT_DIR`（状态根不变，仍是 `<agent dir>/state/reload-queue/`）。
+
+## 排障（失败看哪里）
+
+先看审计：**`<agent dir>/state/reload-queue/audit.log`**（`<agent dir>` 由 kit `agentDir()` 解析；
+被轮转过看同目录 `audit.log.<pid>`）。每行一条 JSON：公共字段 `ts`（ISO-8601 时间）与 `kind`（固定字符串），
+其余字段按 `kind` 附带：
+
+| `kind` | 何时写 | 附带字段 |
+|---|---|---|
+| `tool` | 模型调 `reload_runtime` 工具 | `tool:"reload_runtime"`、`outcome:"queued"\|"already-queued"` |
+| `queued` | 忙时 `/reload-later`(/`/rl`，含经命令管道委托的快捷键)；或空闲但 `ctx.reload()` 抛错降级排队 | `command:"/reload-later"`、`reason:"busy"\|"reload-failed"`、`outcome:"queued"\|"already-queued"` |
+| `dispatched` | `agent_settled` 里成功发出 `/reload-later` | `command:"/reload-later"`、`aborted:boolean` |
+| `immediate` | 空闲时 `ctx.reload()` 直接成功 | `command:"/reload-later"` |
+| `pending-dropped` | `session_start`/`session_shutdown` 丢掉了未兑现排期 | `event`、`reason`（可能为 `null`） |
+| `dispatch-failed` | settled 派发时 `sendUserMessage` 同步抛错 | `command`、`error` |
+| `dispatch-deferred` | 同一 settle 周期仲裁被别人抢走（排期保留到下一周期） | `command`、`winner` |
+
+常见问题对照：
+
+- **敲了 `/reload-later` 没反应**：看底栏是否 `reload queued`；看审计最后一条。`queued` 后没有
+  `dispatched` ⇒ 本轮还没 settle，或期间发生了 `pending-dropped`（看 `event`/`reason`，例如 reload/换会话
+  换了扩展实例）；`dispatch-deferred` ⇒ 同周期被别的包抢先（如 `pi-agent-handoff`），再看下一条
+  `dispatched` 是否在下一个周期出现。
+- **派发失败**：只有同步抛错能留下 `dispatch-failed` + `error`；异步失败宿主自己记日志，本包接不到。
+  要确认 reload 真的发生，看会话里新的 `session_start(reason=reload)`。
+- **快捷键没反应**：注册失败会在 `session_start` 用 `notify(warning)` 提示一次；终端可能吞掉
+  `ctrl+shift+r`，改用 `/reload-later` 或 `/rl`。
+- **审计缺行**：写盘失败（权限/磁盘）被静默吞掉以不阻断事件；检查 `<agent dir>/state/reload-queue/`
+  是否可写、以及当前 `PI_CODING_AGENT_DIR` 指到哪。
+- **审计轮转**：超 2 MiB 转成 `audit.log.<pid>`（同 pid 只留最近一代），顺手清旧 `.1`，7 天后 prune；
+  这是多会话共用目录的防覆盖口径，不是丢日志。
+
 ## 如何验证
 
 ```bash
 cd pi-reload-queue
 npm run typecheck     # tsc --noEmit（需要仓根 node_modules 里的 typescript）
-npm run test          # node --test，18 条：纯状态机 5 + 装配 13
+npm run test          # node --test，24 条：纯状态机 5 + 装配 19（含正常路径审计落盘断言）
 npm run check         # 直接 import 扩展入口做 smoke（无 node_modules 也能过：只 type-import SDK）
 npm run validate      # test + check
 ```

@@ -272,6 +272,25 @@ pi install npm:pi-auto-unattended
 # 或（本地检出）"packages": ["<本包绝对路径>"]
 ```
 
+## 排障（失败看哪里）
+
+- **审计流水是唯一账本**：状态根 = `PI_AUTO_AGENT_STATE`（默认 `<agentDir>/state/auto`），
+  `audit.log` 一行一条 JSON（超 2 MiB 轮转成带 pid 的唯一名，**所有会话共用**），同根下还有
+  `session-<pid>.json`、`timers/`、`bg/`、`next/<cwd 短哈希>.json`、`boot-done/<sessionId>.json`。
+- **当前读数**：`/auto status`（或 `auto_switch({action:"status"})`）；计时器看 `auto_timer list`
+  （会单独列一行「另休眠 N 条」），后台命令看 `auto_bg list`（带剩余时间）/ `auto_bg tail`。
+- **交接线到了但没动静**：看 `PI_AUTO_HANDOFF`（默认 `remind`：开关关着的会话只 `ui.notify`，agent 看不到）；
+  交接实现不可用/未派发时审计落 `handoff-skip`；provider 版本对不上报 `version-mismatch:<got>:<want>`
+  （不再降级成「没装」）。`auto_switch({action:"handoff"})` 落 `handoff-deprecated-alias`。
+- **干完播报没发出去**：`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed`
+  （`not-boot` = 没有 `PI_HUB_BOOT=1`，`already-sent` = 本会话已发过一条）。
+- **后台命令被结单**：`bg-timeout`（超时保底默认 6 h，`PI_AUTO_BG_TIMEOUT_MS` 或单条 `timeout` 覆盖，**关不掉**）；
+  会话重开自清孤儿条目落 `bg-lost`，回收旧索引落 `bg-index-pruned`；别的会话的命令不给本会话叫醒，
+  终态落 `bg-done-foreign` / `bg-lost foreign:true`。
+- **已知限制**：本包不拉会话、不跨进程唤醒、不用 tmux/守护进程/文件信箱（见文首与
+  「跳天 / 会话没开时的到点提醒」）；`off` 抵的是**本会话**的待响计时器与后台轮询，
+  后台进程/索引/out.log 一概不动（`off-cleared.keptShared` = 保留了 N 条显式共享等待件）。
+
 ## 验证
 
 ```bash

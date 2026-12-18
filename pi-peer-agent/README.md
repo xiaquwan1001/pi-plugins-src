@@ -222,6 +222,24 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
 4. **子进程 env 注入**（`PI_SESSION_SPAWN_*` / `PI_HUB_BOOT` / `PI_MAILBOX_LABELS`）——
    `src/env.mjs` 的 `buildChildEnv()` 已写好形状，v1 **不调用**它。
 
+## 排障（失败看哪里）
+
+- **失败长什么样**：只返回 `{ok:false, reason, message, retryable}`（provider）或一行 JSON（CLI `--json`）；
+  CLI 退出码 `0` 成功 / `2` 用法 / `3` 前置不满足 / `4` 环境不可用。`reason` 词表冻结（见上文）。
+- **先诊断（都不产生副作用）**：`pi-peer-agent --capability --json`（只探 hub，给 `available` / `transport` / `reasons` / `limits` / `live`）；
+  `--dry-run`（只跑判定链、不探测传输、不写盘）；`--list --json`（账本 + `live` 只读读数）。
+- **零写盘是阴性控制**：失败路径连状态目录都不出现；成功才写 `<agentDir>/state/session-spawn/`
+  （`spawns/<sessionId>.json` 账本、`audit.log` 一行/次、`peer-notices/<pid>/*.json`）。
+- **常见 reason 对应关系**：`hub_unreachable` / `hub_too_old` = hub 不可达或没有 `/v1/handoff`（404/405）；
+  `cwd_not_allowed` = 无值守来源没 `--allow` 且 `allow.json` 缺文件（fail-closed 全关）；
+  `too_many_peer` / `quota` / `depth_exceeded` = 配额与递归闸；`invalid_input` 含 brief < 40 字符或 > 32 KiB；
+  `mailbox_missing` / `mailbox_failed` = 复用路径投递失败（不退化成一个新会话）；
+  `too_many_live` 可重试，`session_locked` 不可重试（别抢）。
+- **后来者通报没出现**：观察器只装给 `tui` / `rpc` 会话；`PI_SESSION_SPAWN_PEER_NOTICE=off` 写方读方一起关；
+  忙时攒在本进程 `pending`，超过 `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS`（默认 2 min）就丢；点名件一次性、存活 10 min；
+  启动的第一次扫描只把当时已在场的邻居记成已知（不报）；自己 / 别的 cwd / 自己拉起的后代 / hub dedupe 都不报。
+- **已知限制**：见上文「v1 明确没有的能力」表与「P2（本轮不做…）」。
+
 ## 安装
 
 ```bash

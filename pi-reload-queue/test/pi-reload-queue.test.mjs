@@ -311,3 +311,67 @@ test("同一 settle 周期被别人抢先（pi-agent-handoff 已占仲裁）⇒ 
 	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
 	assert.deepEqual(host.sent, [{ text: "/reload-later", options: { expandPromptTemplates: true } }]);
 });
+
+// —— 正常路径遥测：同一份 audit.log 上按 kind 落盘，评审可统计（不只是异常事件） ——
+
+const readAuditLines = () =>
+	existsSync(auditPath())
+		? readFileSync(auditPath(), "utf8")
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line))
+		: [];
+
+test("正常路径遥测：空闲立即 reload 落 kind=immediate 且带 ts/command", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: true });
+	assert.equal(host.calls.reloads, 1);
+	const last = readAuditLines().at(-1);
+	assert.equal(last.kind, "immediate");
+	assert.equal(last.command, "/reload-later");
+	assert.match(last.ts, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test("正常路径遥测：忙时 /reload-later 与 /rl 都落 kind=queued，去重结果带 outcome", async () => {
+	const host = createHost();
+	const before = readAuditLines().length;
+	await host.command("reload-later", { idle: false });
+	await host.command("rl", { idle: false });
+	const added = readAuditLines().slice(before);
+	assert.equal(added.length, 2);
+	assert.deepEqual(
+		added.map((line) => ({ kind: line.kind, reason: line.reason, outcome: line.outcome, command: line.command })),
+		[
+			{ kind: "queued", reason: "busy", outcome: "queued", command: "/reload-later" },
+			{ kind: "queued", reason: "busy", outcome: "already-queued", command: "/reload-later" },
+		],
+	);
+});
+
+test("正常路径遥测：settled 成功派发落 kind=dispatched（保留 aborted 口径）", async () => {
+	const host = createHost();
+	await host.command("reload-later", { idle: false });
+	await host.emit("agent_settled", { type: "agent_settled", aborted: true }, { idle: true });
+	assert.equal(host.sent.length, 1);
+	const last = readAuditLines().at(-1);
+	assert.equal(last.kind, "dispatched");
+	assert.equal(last.command, "/reload-later");
+	assert.equal(last.aborted, true);
+});
+
+test("正常路径遥测：reload_runtime 工具调用落 kind=tool，重复调用记 already-queued", async () => {
+	const host = createHost();
+	const before = readAuditLines().length;
+	const ctx = host.createCtx({ idle: false });
+	await host.tool("reload_runtime").execute("call-1", {}, undefined, undefined, ctx);
+	await host.tool("reload_runtime").execute("call-2", {}, undefined, undefined, ctx);
+	const added = readAuditLines().slice(before);
+	assert.deepEqual(
+		added.map((line) => ({ kind: line.kind, tool: line.tool, outcome: line.outcome })),
+		[
+			{ kind: "tool", tool: "reload_runtime", outcome: "queued" },
+			{ kind: "tool", tool: "reload_runtime", outcome: "already-queued" },
+		],
+	);
+});

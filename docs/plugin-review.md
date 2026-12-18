@@ -55,6 +55,7 @@ node scripts/plugin-review.mjs --json --no-write
 node scripts/plugin-review.mjs --selftest      # 阴性控制：会话抽取 6 例 + 结构夹具 6 例
 ```
 
-- `--selftest` 证明判据非空：工具/CLI/拦截/标签各有阳性样本；无标记消息零事件；结构夹具上未声明 import、零消费出口、未登记重复实现、`export *`、README 主题缺失各自命中，干净包不误报。
+- `--selftest` 证明判据非空：工具/CLI/拦截/标签各有阳性样本；无标记消息零事件；结构夹具上未声明 import、零消费出口、未登记重复实现、`export *`、README 主题缺失各自命中，干净包不误报；失败注入（portability 脚本必败）只产出一条 `(repo)` 全局 finding、每包 `selfContained.portability=null`，不逐包刷失败。
+- 环境变量 `PI_PLUGIN_REVIEW_PORTABILITY_SCRIPT`：覆盖结构侧调用的 portability 脚本路径（缺省为仓内 `scripts/check-portability.mjs`；`analyzeStructure` 的 `portabilityScript` 参数优先）。脚本执行失败/超时（600s）时 `structure.portability = { error, results: [] }`，报告表逐包显示 `portability n/a`，仅一条全局 P2 finding 并跳过该维度。
 - 定期单元：`plugin-review.timer`（Mon 10:00，Persistent=true，RandomizedDelaySec=900）→ `plugin-review.service`；`automation --check` 可看到该单元且无死指针。
 - 机制不自带 gate（它给建议不阻断）；结构侧已有硬门仍归 `tools/verify.sh`（G1/G2/G4 + contract + portability + registration-matrix 等）。

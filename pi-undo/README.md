@@ -55,6 +55,13 @@ npm run check   # 入口可 import
 pi -ne -e .                       # 在本包目录里跑：屏蔽已安装扩展，只加载本插件
 ```
 
+## 环境变量
+
+本包**无环境变量**：源码里不读 `process.env`（`src/undo.ts` / `extensions/undo.ts` 都没有 env 分支），也没有开关项。
+相关配置只有一个来源：**装载面** —— `~/.pi/agent/settings.json` 的 `packages` 指向本目录，或用
+`pi install npm:pi-undo-stack` 安装；不装载就不生效（见上文「安装」）。运行期行为固定，无阈值可调；
+行为边界（不做 redo、不回滚文件副作用）见文首，不属于配置。
+
 ## 排障（失败看哪里）
 
 **无状态文件**：本包不写任何独立的日志/状态文件/目录。唯一持久化的痕迹是 `pi-undo-pin` 哨兵，

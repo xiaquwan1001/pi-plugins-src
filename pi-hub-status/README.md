@@ -47,6 +47,17 @@ PI_HUB_HOST / PI_HUB_PORT（env） > ~/.config/pi-hub/listen.json > 回环地址
 - **不做**配对、开关服务、重启 hub、拉会话列表 —— 那些是 hub CLI（`pi-hub status|start|restart`）的事，
   插件侧重复实现就是两份语义。
 
+## 排障（失败看哪里）
+
+- **唯一输出面是 `/hub` 的那两行**（`ctx.ui.notify`）：本包不写任何日志/状态文件，所以没有别的证据面。
+- **hub 没应答**：文案直接带「试过的 URL + 地址来源（`env` / `listen.json` / `default`）+ 实测错误」，
+  并给出下一步：`systemctl --user status pi-hub` / `pi-hub status`；没装就 `npm i -g pi-hub-server`。
+- **地址对不对**：按上文「地址怎么定」三层回退（env > `listen.json` > 默认）。`listen.json` 读坏了按
+  「这一层不提供」处理（不报错，退下一层）；在线时以 `/v1/health` 自报的 `listen` 为准
+  （systemd 的 `PI_HUB_HOST` 会盖掉 `listen.json`，所以文件可能是旧的）。
+- **挂了很久才出结果**：`fetch` 带 `AbortSignal.timeout(3000)` 三秒超时，超时也是一条「没应答」提示，不会卡住会话。
+- 已知限制：见上一节「边界（刻意做薄）」。
+
 ## 开发
 
 ```bash
