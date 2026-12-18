@@ -103,6 +103,15 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 判定链、去重/配额状态、桌面闸门都在本包；hub 只留薄 HTTP 接口（`/v1/health`、`/v1/sessions`、
 `/v1/workspaces`、`/v1/usage`、`POST /v1/sessions`）。
 
+- **名单（boot-minimal，可选）**：`boot-list.txt`（默认与 `boot-sessions.json` 同目录；`PI_TASKBOARD_BOOT_LIST` 或 `--list-file FILE` 覆盖，`--no-list` 关闭）——日常只写项目别名：
+  ```
+  @at 2026-12-19T09:00          # 可选；缺省 = 下一个本地 09:00
+  lob y700 pi-hub plugin cross-gate
+  ```
+  别名表 `boot-aliases.tsv`（同目录；`PI_TASKBOARD_BOOT_ALIASES` / `--aliases-file FILE` 覆盖）：每行 `<alias> <绝对路径>`；未在别名表时回退 `~/<name>`（须含 `.pi/boot/pointers` 或 `INBOX.md`）。
+  名单是**运行期叠加**（不写回 `boot-sessions.json`）：`parseBootList` 展开成 `at` 项（带 `source:"list"`/`alias`，`maxAgeHours` 默认 720、`limits.kickoffsPerDay` 默认 20），与常驻条目合并后走同一判定链；
+  同一 cwd 已有常驻 schedule 项时名单项标 `coveredBy:"permanent"` 并 `skip reason=covered`；同一 cwd 重复出现只留第一条（warn `list_duplicate`）。未知别名/坏时间/坏别名行/重复 `@at` ⇒ 退 2 并报 `boot-list.txt line N: …`（fail-closed，不静默跳过）。
+  名单文件不存在 = 空（向后兼容）。`--dry-run` 输出 `list` 信息与每项 `source`；对无可读 `pointers`/`INBOX.md` 的待拉起项打 `BOOT warn no-brief cwd=…`。
 - 配置（与 hub `boot-sessions.json` v1 完全兼容）：
   `{version:1, limits:{kickoffsPerDay?, costPerDayUsd?}, sessions:[{cwd, name?, model?, enabled?, maxAgeHours?, at?, every?, windowMinutes?, quota?/limits?}]}`。
   `prompt` 字段 **deprecated**：仍可被解析（不报错），归一化为 `prompt:null` 并收集 `warnings:[{code:"prompt_deprecated", index, cwd, field:"prompt", message}]`，忽略不执行。
@@ -112,7 +121,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
   `{version:2, runs:{"<realCwd>|<tick>":ISO}, days:{"YYYY-MM-DD":{realCwd:{kickoffs:N}}}}`，只留最近 7 天。
   路径 `--state` >（`--config` 时同目录的 `boot-state.json`）> `PI_TASKBOARD_BOOT_STATE` > `<agentDir>/state/taskboard/boot-state.json`。
 - tick 分工：`--tick boot` 只跑无 `at/every` 条目（带桌面闸门）；`--tick schedule` 只跑有 `at/every` 的条目（不过闸门）；`--tick all`（默认）都跑。
-- 判定顺序与 skip reason（与 hub 一致）：schedule（`not_due` / `ran_recently` / `expired_at`）→ `disabled` → `inactive`
+- 判定顺序与 skip reason（与 hub 一致）：schedule（`not_due` / `ran_recently` / `expired_at`）→ `covered`（名单项被常驻 schedule 覆盖）→ `disabled` → `inactive`
   → `missing_dir` → `live` → `expired`（`maxAgeHours`，默认 24h）→ `quota_kickoffs` / `quota_cost` → `too_many_live`。
   `at` 补跑上界 23h（闭区间），`windowMinutes` 默认 10（范围 1–120）；`every` 为 5 段 cron（本地时区）。
 - 桌面闸门：只对 `boot` tick 生效；`--desktop-grace 5m` 时若 `systemctl --user is-active graphical-session.target` 在 boot+grace 前变为
@@ -125,7 +134,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 - 状态只在成功 `BOOT ok` 后写（dry-run / skip 不写）；写失败只 warn 不改退出码。
 - 输出：非 JSON 一行一条 `BOOT ok id=... cwd=...` / `BOOT skip cwd=... reason=...` / `BOOT quota ...` / `BOOT warn ...`
   （含 `BOOT warn prompt_deprecated cwd=... index=... field=prompt ...`）；
-  `--json` stdout 只有一个 JSON（含 `file/missing/dryRun/warnings/gate/liveBefore/willOpen/liveAfter/quota/opened/skipped`，`opened` 项 `prompt:null`），warn 走 stderr。
+  `--json` stdout 只有一个 JSON（含 `file/missing/dryRun/warnings/list/sessionsTotal/gate/liveBefore/willOpen/liveAfter/quota/opened/skipped`，`opened` 项 `prompt:null`，名单项带 `source:"list"`/`alias`），warn 走 stderr。
 - 退出码：配置读不了 / JSON 坏 / 字段非法 / 用法错 = 2；其余（含全 skip）= 0。
 - systemd user 单元模板：`systemd/taskboard-boot.{service,timer}`（`OnBootSec=90s`、`Persistent=false`、带 `--desktop-grace 5m`）与
   `systemd/taskboard-boot-schedule.{service,timer}`（`OnCalendar=*:0/5`、`Persistent=true`），替代旧的 `pi-hub-boot*.{service,timer}`。
@@ -147,6 +156,8 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时（超时按未知/失败软处理） |
 | `PI_TASKBOARD_BOOT_CONFIG` | 无 | boot 配置覆盖（否则 `PI_HUB_CONFIG_DIR/boot-sessions.json` 或 `~/.config/pi-hub/boot-sessions.json`） |
 | `PI_TASKBOARD_BOOT_STATE` | `<agentDir>/state/taskboard/boot-state.json` | boot 去重/日计数状态覆盖（`--state` 优先；`--config` 时默认跟随配置目录） |
+| `PI_TASKBOARD_BOOT_LIST` | `<config 同目录>/boot-list.txt` | 名单文件覆盖（`--list-file` 同；`--no-list` 关闭） |
+| `PI_TASKBOARD_BOOT_ALIASES` | `<config 同目录>/boot-aliases.tsv` | 名单别名表覆盖（`--aliases-file` 同） |
 | `PI_HUB_CONFIG_DIR` / `PI_HUB_URL` / `PI_HUB_TOKEN` | `~/.config/pi-hub` / — | boot 读取 hub 端点与 token（`PI_HUB_URL` 优先于 `listen.json`；token 优先 `PI_HUB_TOKEN` 否则 `token` 文件） |
 | `PI_HUB_MAX_LIVE` | `0`（不限制） | boot 的 `too_many_live` 上限（`<configDir>/settings.json` 的 `maxLive` 优先） |
 | `PI_TASKBOARD_POINTER_FILE` | 无 | 全局指针文件覆盖：没有任何 board 配 `pointer_file` 时用它做自动刷新；`index` 未给 `--file` 时的兜底 |

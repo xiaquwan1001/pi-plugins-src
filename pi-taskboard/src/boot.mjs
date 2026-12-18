@@ -27,6 +27,12 @@ import {
 } from "pi-hub-client";
 
 import { expandHome } from "./paths.mjs";
+import {
+	BOOT_ALIASES_FILE,
+	BOOT_LIST_FILE,
+	parseAliases,
+	parseBootList,
+} from "./boot-list.mjs";
 
 export { DEFAULT_HUB_PORT, hubConfigDir, normalizeHubHost };
 
@@ -407,6 +413,50 @@ export function writeBootState(file, runs = new Map(), { writeFile = fs.writeFil
 
 // ---------- 配置读取 ----------
 
+export function normalizeBootSession(item, index = 0, globalLimits = { kickoffsPerDay: null, costPerDayUsd: null }, warnings = null) {
+	if (!item || typeof item !== "object" || Array.isArray(item)) {
+		throw new BootConfigError(`sessions[${index}] 必须是对象`);
+	}
+	const cwd = item.cwd;
+	if (typeof cwd !== "string" || !cwd.trim()) throw new BootConfigError(`sessions[${index}].cwd 必填`);
+	if (!path.isAbsolute(cwd)) throw new BootConfigError(`sessions[${index}].cwd 必须是绝对路径（读到 ${cwd}）`);
+	const enabled = item.enabled ?? true;
+	if (typeof enabled !== "boolean") throw new BootConfigError(`sessions[${index}].enabled 必须是布尔`);
+	const maxAgeHours = item.maxAgeHours ?? DEFAULT_MAX_AGE_HOURS;
+	if (typeof maxAgeHours !== "number" || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0) {
+		throw new BootConfigError(`sessions[${index}].maxAgeHours 必须是正数`);
+	}
+	const schedule = normalizeSchedule(item, `sessions[${index}]`);
+	// `prompt` 已废弃：不再作为首轮正文（单通道 boot-brief），只收一条 warning 并归一化为 null。
+	if (Array.isArray(warnings) && item.prompt !== undefined && item.prompt !== null) {
+		warnings.push({
+			code: "prompt_deprecated",
+			index,
+			cwd,
+			field: "prompt",
+			message: `sessions[${index}].prompt 已废弃（首轮由 pi-auto boot-brief 从项目 .pi/boot/INBOX.md / pointers 注入），已忽略`,
+		});
+	}
+	// 兼容条目级 `quota`（hub 现有字段）与 `limits`（别名）。
+	const itemLimits = item.quota !== undefined && item.quota !== null ? item.quota : item.limits;
+	const normalized = {
+		cwd,
+		name: optionalString(item.name, "name", index),
+		model: optionalString(item.model, "model", index),
+		prompt: null,
+		enabled,
+		maxAgeHours,
+		at: schedule.atMs === null ? null : String(item.at).trim(),
+		every: schedule.every === null ? null : schedule.every.spec,
+		windowMinutes: schedule.windowMinutes,
+		limits: effectiveLimits(globalLimits, itemLimits, `sessions[${index}].quota`),
+	};
+	if (item.source !== undefined && item.source !== null) normalized.source = String(item.source);
+	if (item.alias !== undefined && item.alias !== null) normalized.alias = String(item.alias);
+	if (item.coveredBy !== undefined && item.coveredBy !== null) normalized.coveredBy = String(item.coveredBy);
+	return normalized;
+}
+
 export function parseBootConfig(raw) {
 	let data;
 	try {
@@ -425,45 +475,7 @@ export function parseBootConfig(raw) {
 	if (!Array.isArray(list)) throw new BootConfigError("sessions 必须是数组");
 	const globalLimits = normalizeLimits(data.limits, "limits");
 	const warnings = [];
-	const sessions = list.map((item, index) => {
-		if (!item || typeof item !== "object" || Array.isArray(item)) {
-			throw new BootConfigError(`sessions[${index}] 必须是对象`);
-		}
-		const cwd = item.cwd;
-		if (typeof cwd !== "string" || !cwd.trim()) throw new BootConfigError(`sessions[${index}].cwd 必填`);
-		if (!path.isAbsolute(cwd)) throw new BootConfigError(`sessions[${index}].cwd 必须是绝对路径（读到 ${cwd}）`);
-		const enabled = item.enabled ?? true;
-		if (typeof enabled !== "boolean") throw new BootConfigError(`sessions[${index}].enabled 必须是布尔`);
-		const maxAgeHours = item.maxAgeHours ?? DEFAULT_MAX_AGE_HOURS;
-		if (typeof maxAgeHours !== "number" || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0) {
-			throw new BootConfigError(`sessions[${index}].maxAgeHours 必须是正数`);
-		}
-		const schedule = normalizeSchedule(item, `sessions[${index}]`);
-		// `prompt` 已废弃：不再作为首轮正文（单通道 boot-brief），只收一条 warning 并归一化为 null。
-		if (item.prompt !== undefined && item.prompt !== null) {
-			warnings.push({
-				code: "prompt_deprecated",
-				index,
-				cwd,
-				field: "prompt",
-				message: `sessions[${index}].prompt 已废弃（首轮由 pi-auto boot-brief 从项目 .pi/boot/INBOX.md / pointers 注入），已忽略`,
-			});
-		}
-		// 兼容条目级 `quota`（hub 现有字段）与 `limits`（别名）。
-		const itemLimits = item.quota !== undefined && item.quota !== null ? item.quota : item.limits;
-		return {
-			cwd,
-			name: optionalString(item.name, "name", index),
-			model: optionalString(item.model, "model", index),
-			prompt: null,
-			enabled,
-			maxAgeHours,
-			at: schedule.atMs === null ? null : String(item.at).trim(),
-			every: schedule.every === null ? null : schedule.every.spec,
-			windowMinutes: schedule.windowMinutes,
-			limits: effectiveLimits(globalLimits, itemLimits, `sessions[${index}].quota`),
-		};
-	});
+	const sessions = list.map((item, index) => normalizeBootSession(item, index, globalLimits, warnings));
 	return { version, sessions, limits: globalLimits, warnings };
 }
 
@@ -541,6 +553,9 @@ export function planBootSessions({
 			prompt: item.prompt || null,
 			action: "open",
 			reason: null,
+			...(item.source ? { source: item.source } : {}),
+			...(item.alias ? { alias: item.alias } : {}),
+			...(item.coveredBy ? { coveredBy: item.coveredBy } : {}),
 		};
 		const skip = (reason) => {
 			counts.skip += 1;
@@ -549,6 +564,10 @@ export function planBootSessions({
 		const schedule = scheduleDecision(item, nowMs, lastRun.get(bootStateKey(item, realCwd)) ?? null);
 		if (!schedule.run) {
 			skip(schedule.reason);
+			continue;
+		}
+		if (item.coveredBy) {
+			skip("covered");
 			continue;
 		}
 		if (!item.enabled) {
@@ -612,6 +631,46 @@ function openFailureReason(err) {
 	return "open_failed";
 }
 
+/** 合并常驻配置项与名单项：同一 cwd 已有常驻 schedule 项时，名单项标 `coveredBy: "permanent"`（不重复拉起）。 */
+export function mergeBootSessions(permanent = [], list = [], { realpath = realpathSafe } = {}) {
+	const covered = new Set();
+	for (const item of permanent) {
+		if (bootTickOf(item) === "schedule" && item.enabled !== false) covered.add(realpath(item.cwd));
+	}
+	const seen = new Set();
+	const merged = [...permanent];
+	for (const item of list) {
+		const rc = realpath(item.cwd);
+		if (covered.has(rc)) {
+			merged.push({ ...item, coveredBy: "permanent" });
+			continue;
+		}
+		if (seen.has(rc)) continue;
+		seen.add(rc);
+		merged.push(item);
+	}
+	return merged;
+}
+
+/** 与 pi-auto boot-brief 同口径的「可投出首轮简报」判据：INBOX 非空，或 pointers 至少一条有效指向非空文件。 */
+export function bootBriefUsable(cwd, { readText = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } } } = {}) {
+	const inbox = readText(path.join(cwd, ".pi", "boot", "INBOX.md"));
+	if (inbox && inbox.trim()) return true;
+	const pointers = readText(path.join(cwd, ".pi", "boot", "pointers"));
+	if (!pointers) return false;
+	for (const raw of pointers.split("\n")) {
+		const line = raw.trim();
+		if (!line || line.startsWith("#")) continue;
+		const m = /^(.*?)(?::(\d+))?$/.exec(line);
+		const file = (m?.[1] ?? "").trim();
+		const n = m?.[2] === undefined ? 20 : Number(m[2]);
+		if (!file || file.startsWith("/") || file.split("/").includes("..") || !Number.isInteger(n) || n <= 0) continue;
+		const text = readText(path.join(cwd, file));
+		if (text && text.trim()) return true;
+	}
+	return false;
+}
+
 export async function executeBoot({
 	decisions = [],
 	openSession,
@@ -623,12 +682,14 @@ export async function executeBoot({
 	for (const decision of decisions) {
 		if (decision.action !== "open") {
 			skipped.push(decision);
-			log(`BOOT skip cwd=${decision.realCwd} reason=${decision.reason}`);
+			const skipTag = decision.source === "list" ? ` source=list alias=${decision.alias ?? "-"}` : "";
+			log(`BOOT skip cwd=${decision.realCwd} reason=${decision.reason}${skipTag}`);
 			continue;
 		}
+		const sourceTag = decision.source === "list" ? ` source=list alias=${decision.alias ?? "-"}` : "";
 		if (dryRun) {
 			opened.push({ ...decision, prompt: null, id: null });
-			log(`BOOT dry-run cwd=${decision.realCwd}`);
+			log(`BOOT dry-run cwd=${decision.realCwd}${sourceTag}`);
 			continue;
 		}
 		let session;
@@ -642,7 +703,7 @@ export async function executeBoot({
 		}
 		const id = session?.id ?? session?.session?.id ?? null;
 		opened.push({ ...decision, prompt: null, id });
-		log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd}`);
+		log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd}${sourceTag}`);
 	}
 	return { opened, skipped };
 }
@@ -775,6 +836,9 @@ export function bootUsage() {
 		"  --tick all       都跑（默认）",
 		"  --dry-run        只判定并打印将拉起的会话，不建会话、不写状态",
 		"  --json           stdout 只输出一个 JSON（warn 走 stderr）",
+		"  --list-file F    名单文件（默认与 boot-sessions.json 同目录的 boot-list.txt；PI_TASKBOARD_BOOT_LIST 可覆盖）",
+		"  --aliases-file F 别名表（默认同目录 boot-aliases.tsv；PI_TASKBOARD_BOOT_ALIASES 可覆盖）",
+		"  --no-list        不读名单（只用 boot-sessions.json）",
 	].join("\n");
 }
 
@@ -797,6 +861,9 @@ export async function runBoot({
 	waitReady = null,
 	desktopGrace = null,
 	port = null,
+	listFile = null,
+	aliasesFile = null,
+	noList = false,
 	env = process.env,
 	fetchImpl = fetch,
 	now = Date.now,
@@ -848,6 +915,73 @@ export async function runBoot({
 		warn(`BOOT warn ${w.code} cwd=${w.cwd} index=${w.index} field=${w.field} ${w.message}`);
 	}
 
+	// ---- 名单（boot-list.txt + boot-aliases.tsv）：运行期叠加，不写回 boot-sessions.json ----
+	const configDirPath = path.dirname(configFile);
+	const listFlag = listFile === null || listFile === undefined || listFile === "" ? null : String(listFile);
+	const listDisabled = noList === true;
+	const listEnv = env?.PI_TASKBOARD_BOOT_LIST?.trim() || null;
+	const listPath = listDisabled
+		? null
+		: listFlag
+			? path.resolve(expandHome(listFlag, env))
+			: listEnv
+				? path.resolve(expandHome(listEnv, env))
+				: path.join(configDirPath, BOOT_LIST_FILE);
+	const aliasesFlag = aliasesFile === null || aliasesFile === undefined || aliasesFile === "" ? null : String(aliasesFile);
+	const aliasesEnv = env?.PI_TASKBOARD_BOOT_ALIASES?.trim() || null;
+	const aliasesPath = aliasesFlag
+		? path.resolve(expandHome(aliasesFlag, env))
+		: aliasesEnv
+			? path.resolve(expandHome(aliasesEnv, env))
+			: path.join(configDirPath, BOOT_ALIASES_FILE);
+	let listInfo = { file: listPath, missing: true, disabled: listDisabled, aliasesFile: aliasesPath, aliases: 0, errors: [], warnings: [] };
+	let listSessions = [];
+	if (listPath) {
+		let aliasMap = new Map();
+		let aliasesText = null;
+		try {
+			aliasesText = fs.readFileSync(aliasesPath, "utf8");
+		} catch (e) {
+			if (e?.code !== "ENOENT") {
+				appendErr(`taskboard boot: 读不了别名表 ${aliasesPath}：${e?.code ?? e?.message ?? e}`);
+				return finish(BOOT_EXIT_CONFIG);
+			}
+		}
+		if (aliasesText !== null) {
+			const parsedAliases = parseAliases(aliasesText);
+			if (parsedAliases.errors.length) {
+				for (const e of parsedAliases.errors) appendErr(`taskboard boot: ${BOOT_ALIASES_FILE} line ${e.line}: ${e.message}`);
+				return finish(BOOT_EXIT_CONFIG);
+			}
+			aliasMap = parsedAliases.map;
+		}
+		let listText = null;
+		try {
+			listText = fs.readFileSync(listPath, "utf8");
+		} catch (e) {
+			if (e?.code !== "ENOENT") {
+				appendErr(`taskboard boot: 读不了名单 ${listPath}：${e?.code ?? e?.message ?? e}`);
+				return finish(BOOT_EXIT_CONFIG);
+			}
+		}
+		if (listText !== null) {
+			const parsedList = parseBootList(listText, {
+				aliases: aliasMap,
+				nowMs: now(),
+				homeDir: expandHome("~", env),
+				parseAt: parseAtLocal,
+			});
+			if (parsedList.errors.length) {
+				for (const e of parsedList.errors) appendErr(`taskboard boot: ${BOOT_LIST_FILE} line ${e.line}: ${e.message}`);
+				return finish(BOOT_EXIT_CONFIG);
+			}
+			for (const w of parsedList.warnings) warn(`BOOT warn list_duplicate line=${w.line} alias=${w.alias ?? "-"} ${w.message}`);
+			listSessions = parsedList.sessions.map((item, index) => normalizeBootSession(item, index, cfg.limits));
+			listInfo = { file: listPath, missing: false, disabled: false, aliasesFile: aliasesPath, aliases: aliasMap.size, errors: [], warnings: parsedList.warnings };
+		}
+	}
+	const sessions = mergeBootSessions(cfg.sessions, listSessions, { realpath });
+
 	// ---- 图形桌面闸门（只对 boot tick 生效） ----
 	let gate = null;
 	const graceRaw = desktopGrace === null || desktopGrace === undefined || desktopGrace === "" ? null : String(desktopGrace);
@@ -867,7 +1001,7 @@ export async function runBoot({
 			const probe = probeDesktop ?? (() => isDesktopActive({ execFileImpl: execFileImpl ?? execFile }));
 			gate = await awaitDesktopGate({ graceMs, bootMs: bt.bootMs, probe, now, sleep, log: emit });
 			if (gate.skipped) {
-				const skipped = cfg.sessions
+				const skipped = sessions
 					.map((item, index) => ({ item, index }))
 					.filter(({ item }) => bootTickOf(item) === "boot")
 					.map(({ item, index }) => ({
@@ -975,7 +1109,7 @@ export async function runBoot({
 
 	const ledger = readBootLedger(stateFile);
 	const lastRun = ledger.runs;
-	if (!ledger.ok && !ledger.missing && Boolean(cfg.sessions.length)) {
+	if (!ledger.ok && !ledger.missing && Boolean(sessions.length)) {
 		warn(`BOOT warn state_unreadable file=${stateFile} version=${ledger.version ?? "none"}（今日 kickoff 计数按 0 起算）`);
 	}
 	const tally = new Map();
@@ -984,7 +1118,7 @@ export async function runBoot({
 	}
 
 	// ---- 成本读数（仅当有条目配了 costPerDayUsd 才调 /v1/usage） ----
-	const needsCost = cfg.sessions.some((item) => item.limits?.costPerDayUsd != null);
+	const needsCost = sessions.some((item) => item.limits?.costPerDayUsd != null);
 	let costByCwd = new Map();
 	let costInfo = null;
 	if (needsCost) {
@@ -1022,7 +1156,7 @@ export async function runBoot({
 
 	const effectiveMaxLive = maxLive !== null && maxLive !== undefined ? Number(maxLive) || 0 : resolveMaxLive({ env, configDir: hubCfgDir });
 	const plan = planBootSessions({
-		sessions: cfg.sessions,
+		sessions,
 		live,
 		maxLive: effectiveMaxLive,
 		latestActivity,
@@ -1038,6 +1172,11 @@ export async function runBoot({
 
 	let opened = [];
 	let skipped = [];
+	for (const decision of plan.decisions) {
+		if (decision.action === "open" && !bootBriefUsable(decision.cwd)) {
+			warn(`BOOT warn no-brief cwd=${decision.realCwd}（缺可用的 .pi/boot/pointers 与 INBOX.md：拉起的会话无首轮简报）`);
+		}
+	}
 	if (skipAllReason) {
 		for (const decision of plan.decisions) {
 			const entry = { ...decision, action: "skip", reason: skipAllReason };
@@ -1095,7 +1234,7 @@ export async function runBoot({
 		const stamp = now();
 		let days = ledger.days;
 		for (const entry of opened) {
-			runs.set(bootStateKey(cfg.sessions[entry.index] ?? {}, entry.realCwd), stamp);
+			runs.set(bootStateKey(sessions[entry.index] ?? {}, entry.realCwd), stamp);
 			days = recordKickoff(days, entry.realCwd, new Date(stamp));
 		}
 		try {
@@ -1113,6 +1252,8 @@ export async function runBoot({
 					missing: Boolean(cfg.missing),
 					dryRun,
 					warnings: configWarnings,
+					list: listInfo,
+					sessionsTotal: sessions.length,
 					gate: gate ? { skipped: false, waitedMs: gate.waitedMs, polls: gate.polls } : null,
 					liveBefore: plan.liveBefore,
 					willOpen: plan.willOpen,
