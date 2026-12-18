@@ -1,6 +1,6 @@
 {
   "name": "pi-taskboard",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Mechanical task claim board for Pi sessions: SQLite-backed queue with dependency gates, lease/token fencing, named resource mutexes, progress tracking and a stateless pump that dispatches ready tasks to peer sessions. Replaces agent-driven orchestration.",
   "keywords": [
     "pi-package",
@@ -61,8 +61,8 @@
     "typebox": "^1.4.7"
   },
   "dependencies": {
-    "pi-hub-client": "0.1.1",
-    "pi-plugin-kit": "0.6.5",
-    "pi-source-gate": "0.1.1"
+    "pi-hub-client": "0.1.2",
+    "pi-plugin-kit": "0.6.6",
+    "pi-source-gate": "0.1.2"
   }
 }

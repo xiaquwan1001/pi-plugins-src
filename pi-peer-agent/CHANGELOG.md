@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.4 — 2026-12-18（capability-converge3 收口）
+
+- repin kit 0.6.6 / hub-client 0.1.2 / registry 0.1.2 / source-gate 0.1.2（无代码/行为变化）；用例 61 未变。
+
 ## 0.6.3 — 2026-12-18（repin）
 
 - 依赖 pin 同步：`pi-plugin-kit` 0.6.3→0.6.5、`pi-hub-client` 0.1.0→0.1.1、`pi-source-gate` 0.1.0→0.1.1、`pi-session-registry` 0.1.0→0.1.1（无代码/行为变化）。

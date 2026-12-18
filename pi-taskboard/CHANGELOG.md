@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.3 — 2026-12-18（capability-converge3 收口）
+
+- capability-converge3 lane I + mailbox API 收敛：pointer resolvePointerFile 走 kit agentDir(env)，reusableSessionFor env 透传并用 kit canonPath；kit pin 0.6.6 / hub-client 0.1.2 / source-gate 0.1.2；用例 103→106。
+
 ## 0.3.2 — 2026-12-18（capability-converge2）
 
 - `src/paths.mjs#expandHome` 改转出 `pi-plugin-kit` 0.6.5。

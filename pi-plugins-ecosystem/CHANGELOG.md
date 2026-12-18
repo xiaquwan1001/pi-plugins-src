@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.12 — 2026-12-18（capability-converge3 收口）
+
+- capability-converge3 lane I：resolveSource ~ 展开走 kit expandHome(source, env)（~user 对齐 kit）；catalog 刷新；kit pin 0.6.6；用例 21→23。
+
 ## 0.3.11 — 2026-12-18
 
 - `catalog.json` refreshed：版本刷新 pi-plugin-kit 0.6.5、pi-session-registry 0.1.1、pi-mailbox 0.12.4、pi-hub-client 0.1.1、pi-source-gate 0.1.1、pi-auto-unattended 6.1.2、pi-taskboard 0.3.2、pi-wechat-gateway 0.10.3、pi-web-search-local 0.5.1、pi-agent-handoff 0.13.5、pi-peer-agent 0.6.3、pi-file-write-guard 0.5.1、pi-session-integrity 0.10.2、pi-reload-queue 0.3.2、self 0.3.11；requires 补 pi-plugin-kit（ecosystem 现依赖零依赖 kit）；`src/settings.mjs#agentDir` 委托 kit。
