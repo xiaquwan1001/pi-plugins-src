@@ -229,6 +229,25 @@ ln -s /path/to/pi-plugins/pi-mailbox <agent dir>/extensions/pi-mailbox
 - 本包正在**逐步淘汰 legacy 面**（见上文「弃用与不兼容预告」）：0.10.4 起新增的每一项都会先警告、再在下一个
   不兼容版本移除；`1.0.0` 之前不会有别的语义突变（`contractVersion` 升版规则见 `contract.md` §5/§9）。
 
+## 排障（失败看哪里）
+
+证据全在 `<root>/logs/`（`<root>` = 信箱根，默认 `<agent dir>/mailbox`），一行一条 JSON，超阈值轮转成
+`<kind>.log.<pid>`：
+
+- **消息没送到**：先看 `requeued.log`（每次「放回」一行：`file` / `claimedPid` / `ageMs` / `staleMs` / `dead`），
+  再看 `expired.log`（过期件扣下不注入，只看件里的 `expiresAt`）与 `dropped.log`。
+- **投给了错的人 / 投了两遍**：`delivered.log` 的 `file` / `claimedPid` / `sha12` 能分出「同一文件重投」还是
+  「两份文件各投一次」；幂等键 `id` / `dedupeKey` 命中 `<root>/state/delivered-ids.json` 就扣下；
+  收件实例不符的件改名 `.wrong-recipient` 扣下（运行期 kill switch `PI_MAILBOX_INSTANCE_GUARD=0`，已弃用）。
+- **件压在 inbox 不动**：`.delivering` 是认领中的件（`<file>.json.<pid>.delivering`）；认领 pid 已死由名册卫生立即放回，
+  活着的慢投递只在超 3× stale 时放回。
+- **名册里看不到目标会话**：只在有 UI 的会话（`tui` / `rpc`）留名册，`pi -p` / `json` 不留；
+  子代理进程默认不加载 ambient 扩展。`mailbox-send --list`（`--json`）看在线、busy、cwd、labels。
+- **内部异常**：`error.log`（`where` 字段标位置，如 `tick` / `session_start` / `writePresence`）、`teardown.log`、
+  `presence.log` —— 异常一律吞掉，不影响会话本身。
+- **跨仓契约自检**：`node pi-mailbox/bin/contract-check.mjs`（0 PASS / 1 FAIL / 77 SKIP，必须在 pi-plugins 检出里跑）。
+- 已知限制：见上一节「边界」。
+
 ## 测试
 
 ```bash

@@ -53,6 +53,43 @@ by `doctor` as a failure — never guessed.
 
 `0` ok · `1` `doctor` found a dead declared path (or a failure) · `2` usage error.
 
+## Environment variables
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `PI_CODING_AGENT_DIR` | `<agent dir>/` | agent dir whose `settings.json` is read; `--agent-dir <dir>` overrides it for one CLI run |
+
+That is the only variable this package reads. The project layer `<cwd>/.pi/settings.json` depends on
+the process cwd (`--cwd <dir>` picks another). There is no on/off switch and nothing else is
+configurable: the catalog is shipped in `catalog.json`, and the only external process this package
+ever runs is `pi install` itself, further narrowed to `pi-ecosystem add --run`.
+
+## Limits (what it is not)
+
+- **Not a bundle**: dependencies are installed by pi but their resources are not loaded
+  (see "Why this is not a bundle").
+- **Read-only by contract**: `list` / `status` / `doctor` / `json` write nothing and change no
+  settings; only `add --run` executes `pi install`.
+- **No upgrade, removal or auto-repair**: `doctor` only reports.
+- **`lib` tier is refused by `add`** (`pi-plugin-kit`, `mcp-stdio-server`): installing one by
+  hand creates a second copy.
+- **Identity is never guessed**: an unreadable local directory is reported as missing, and an
+  unknown installed version is `skip`, never `ok`.
+
+## Troubleshooting
+
+- `pi-ecosystem doctor` is the first stop: it names a declared local path that no longer exists
+  (`fail`), a version that drifted from the catalog (`warn`), a `requires` lib that is neither
+  declared nor resolvable next to the package (`warn`), and a core package that is not installed
+  (`warn`); anything unknown is `skip`.
+- Exit codes: `0` ok · `1` `doctor` counted at least one fail · `2` usage error (also unknown
+  package names and unknown options).
+- "I installed it but nothing shows up": `status` prints the settings files it actually read
+  (`read: <file>`) or `no settings.json found — nothing of this family is declared yet`; the
+  personal file is `<agentDir>/settings.json`, the project one is `<cwd>/.pi/settings.json`.
+- Package identity: npm sources compare by npm package name, local sources by the `name` inside
+  that directory's `package.json`.
+
 ## Layout
 
 | path | what |

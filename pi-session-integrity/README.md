@@ -346,3 +346,17 @@ npm run validate  # test + import check + typecheck
 - 实例值的规范化是 strip 到 `[A-Za-z0-9_.-]` + 最长 32 字符：`rev1` 与 `rev1!`、或前 32 位相同的两个长值会
   得到同一身份（空值/全非法字符会落到下一来源或随机值）。**0.8.1 起折叠时给一次性 `console.warn` 告警**
   （每进程只弹一次，判定结果与身份口径不变）；宿主给定值时要自己保证唯一且合规。
+
+## 排障（失败看哪里）
+
+- **调试流水**：`PI_SESSION_INTEGRITY_DEBUG=1` 开事件流水，默认写 `/tmp/pi-session-integrity-debug.log`
+  （`PI_SESSION_INTEGRITY_DEBUG_LOG` 改路径）。这是第一站，默认关。
+- **证据目录**：`<agentDir>/session-integrity/`（布局见上文「落盘布局」）——`owners/` 是 liveness 唯一真源，
+  `claims/` 只作展示，`conflicts/` 存分歧点快照（`episode.json` 记那一批 writer），`repairs/` 原样留尾半行字节。
+- **只读盘点（不需要 pi 在跑）**：`pi-session-integrity status [session]` / `claims` / `owner <session>` /
+  `inspect <session>` / `audit [--json]`，公共参数 `--agent-dir <dir>`；会话内用 `/session-integrity` 与
+  `/session-integrity-check`。
+- **退出码**：`scan` 命中硬信号 `2`；`owner` 无主 `0`、死指针 `3`；`audit` 发现坏行 `2`；缺子命令 `1`。
+- **全关**：`PI_SESSION_INTEGRITY_OFF=off`（不登记 claim、不扫描、不拦切换）。
+- **契约版本不符**：宁可报错「先重启 pi」，不会半新半旧地跑（见上文「配置」末尾）。
+- **已知限制**：见上文「边界（诚实说明）」与「兼容窗的降级（诚实说明）」。

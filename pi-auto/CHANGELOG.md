@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 5.3.1 — 2026-12-18
+
+- README 补「排障（失败看哪里）」章节：审计流水与状态根、`/auto status` / `auto_timer list` / `auto_bg list|tail` 读数、交接线（`PI_AUTO_HANDOFF` / `handoff-skip` / `version-mismatch`）、boot 播报 skip 原因、后台命令结单（`bg-timeout` / `bg-lost`）与已知限制。无代码/行为变化，用例数未变（195）。
+
 ## 5.3.0 — 2026-12-18
 
 - **默认不限轻推次数**：idle 轻推 `IDLE_NUDGE_MAX_DEFAULT` 与错误轻推 `NUDGE_MAX_DEFAULT` 由 3 改为无限；

@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.2.1 — 2026-12-18
+
+- **正常路径审计事件**：`<agent dir>/state/reload-queue/audit.log` 在既有异常事件（`pending-dropped` / `dispatch-failed` / `dispatch-deferred`，语义不变）之外，追加 `tool`（`reload_runtime` 调用，带 `outcome`）、`queued`（忙时或 reload 抛错降级，带 `reason` / `outcome`）、`dispatched`（settled 派发成功，带 `aborted`）、`immediate`（空闲直接 reload 成功）四种事件；轮转仍走 `pi-plugin-kit` 的 `rotateLogUnique`，写失败只丢该条、不阻断事件。
+- 测试新增 4 条落盘断言用例（正常路径 `immediate` / `queued` / `dispatched` / `tool`），用例 20 → 24；README 补「环境变量」与「排障（失败看哪里）」两节及审计事件明细表。
+
 ## 0.2.0 — 2026-12-14
 
 - **`./queue` 从 `package.json` 的 `exports` 摘掉**（`src/queue.ts` 保留给包内 import）：全仓 + 三个外部仓

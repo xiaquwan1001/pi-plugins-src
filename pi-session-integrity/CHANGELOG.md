@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.10.1 — 2026-12-18
+
+- README 补「排障（失败看哪里）」章节：调试流水开关（`PI_SESSION_INTEGRITY_DEBUG` / `PI_SESSION_INTEGRITY_DEBUG_LOG`）、证据目录（`owners/` / `claims/` / `conflicts/` / `repairs/`）、只读盘点 CLI 与命令、退出码、全关开关、契约版本不符与已知限制。无代码/行为变化，用例数未变（72）。
+
 ## 0.10.0 — 2026-12-18
 
 - **默认不限制体检扫描范围**：`DEFAULT_SCAN_CAP` 32MB → `0`（0 = 不限制，全扫）；`PI_SESSION_INTEGRITY_SCAN_MB`

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5 — 2026-12-18
+
+- README 补 Environment variables / Limits (what it is not) / Troubleshooting 三节（doc-only，无代码/行为变化，用例 21 未变）。
+- `catalog.json` refreshed: pi-session-integrity 0.10.1, pi-mailbox 0.12.1, pi-auto-unattended 5.3.1, pi-undo-stack 0.1.7, pi-plugin-kit 0.6.2, pi-hub-status 0.2.1, pi-peer-agent 0.5.1, pi-reload-queue 0.2.1, self 0.3.5. Data-plane only.
+
 ## 0.3.4 - 2026-12-18
 
 - `catalog.json` refreshed: pi-session-integrity 0.10.0, pi-mailbox 0.12.0, pi-auto-unattended 5.3.0,

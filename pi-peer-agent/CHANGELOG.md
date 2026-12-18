@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.5.1 — 2026-12-18
+
+- README 补「排障（失败看哪里）」章节：失败返回形状与 CLI 退出码、先诊断命令（`--capability` / `--dry-run` / `--list`）、零写盘阴性控制与成功落盘位置、常见 `reason` 对应关系、后来者通报观察器条件与已知限制。无代码/行为变化，用例数未变（59）。
+
 ## 0.5.0 — 2026-12-18
 
 - **默认不限制配额/深度**：`PI_SPAWN_MAX_DEPTH` / `PI_SPAWN_MAX_PEERS_PER_CWD` / `PI_SPAWN_MAX_PER_HOUR` 默认

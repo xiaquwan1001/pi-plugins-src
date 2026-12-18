@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-12-18
+
+- README 补「排障（失败看哪里）」章节：唯一输出面 `/hub` 两行、hub 没应答时的可执行提示、地址三层回退与 `listen.json` 损坏/`/v1/health.listen` 行为、3 秒超时与已知限制。无代码/行为变化，用例数未变（15）。
+
 ## 0.2.0 — 2026-12-14
 
 - **`./status` 从 `package.json` 的 `exports` 摘掉**（`src/status.ts` 保留给 `/hub` 命令 import）：零消费方
