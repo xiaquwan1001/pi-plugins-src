@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.3 — 2026-12-18（描述/README 刷新）
+
+- kit pin 0.6.7（无代码/行为变化）；用例 25 未变。
+
 ## 0.1.2 — 2026-12-18（capability-converge3 收口）
 
 - canonPath 改薄委托 kit canonPath(p, env?)；kit pin 0.6.6；用例 25 未变。

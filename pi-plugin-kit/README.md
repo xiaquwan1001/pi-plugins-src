@@ -1,8 +1,8 @@
 # pi-plugin-kit
 
-pi 插件共用的叶子工具：`agentDir` / `expandHome` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` /
-`rotateLog` / `rotateLogUnique` / `appendAuditLine` / `procStart` / `pidAlive` / `shellQuote` / `once` /
-`every` / `cancel` / `unref` / `guard` / `parseAfter` / `localDate`，外加批处理纯函数
+pi 插件共用的叶子工具：`agentDir` / `expandHome` / `canonPath` / `readJson` / `writeJsonAtomic` / `writeFileAtomic` /
+`DEFAULT_LOG_MAX_BYTES` / `rotateLog` / `rotateLogUnique` / `appendAuditLine` / `procStart` / `pidAlive` / `shellQuote` / `once` /
+`every` / `cancel` / `unref` / `guard` / `parseAfter` / `parseDurationMs` / `localDate`，外加批处理纯函数
 `mergeBatch`、消息来源标签 `notifyTag`、进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
 `sessionIdentity` / `deliverAsOf`，以及 settle 派发仲裁 `claimSettleDispatch`（定位见下）。
 
@@ -120,10 +120,16 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
   `.<pid>` 历史。`state/auto/audit.log`、`state/reload-queue/audit.log` 这类**所有会话共用**的旁路只能用它：
   单代 `.1` 会让两个会话的轮转互相覆盖（同一批证据丢一半）。失败口径同 `rotateLog`：文件不存在 / 没超阈值 /
   rename 失败都 `false`，不抛。`now` 是参数（保留期可注入测试），生产调用点不传。
-  **与 `pi-mailbox/src/log.mjs:rotateLog` 同语义**：那一份因「契约出口必须零 `pi-plugin-kit` 运行时依赖」
-  而留在自己包里；两处口径要一起改。
+  `pi-mailbox/src/log.mjs#rotateLog` 已改薄包装委托本包 `rotateLogUnique`（保留旧参数位次与 void 返回）。
 - `expandHome(p, env?)`：`~` / `~/x` ⇒ `<home>/x`（`HOME` trim 后优先，否则 `os.homedir()`）。`~user/x`、
-  非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。
+  非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。string 入参在 TS 侧通过 JSDoc
+  `@overload` 推导为 `string`，调用方不需要 `as string`。
+- `canonPath(p, env?)`：先按 `expandHome(p, env)` 展开 `~`，再 `fs.realpathSync`；路径不存在/读不到则退回
+  `path.resolve`。空串/非字符串返回 `""`，不抛。是 registry `canonPath` 与 taskboard `reusableSessionFor`
+  的唯一实现（薄委托不重复实现）。
+- `parseDurationMs(text)`：严格时长解析（数字 + 单位），解析不了返回 `undefined`；与宽松的 `parseAfter` 分开口径。
+- `writeFileAtomic(file, text, opts?)`：文本原子写（tmp + rename；`mode`/`dirMode` 可选，失败清 tmp 返回 `false`）；
+  `writeJsonAtomic` 的 JSON 文本写法与它同式。
 
 ## 环境变量
 

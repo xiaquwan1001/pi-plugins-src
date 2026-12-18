@@ -1,6 +1,6 @@
 {
   "name": "pi-source-gate",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Source gate: a Node library depending only on the zero-dependency pi-plugin-kit for the takeover/allow.json policy surface (fail-closed document parsing with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
   "keywords": [
     "pi",
@@ -43,6 +43,6 @@
     "validate": "npm test && npm run check && npm run typecheck"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.6.6"
+    "pi-plugin-kit": "0.6.7"
   }
 }

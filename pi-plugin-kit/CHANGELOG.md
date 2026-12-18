@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.7 — 2026-12-18（描述/README 刷新）
+
+- 描述/README 同步（canonPath / parseDurationMs / writeFileAtomic / expandHome 重载）+ repin 基线；用例 64 未变。
+
 ## 0.6.6 — 2026-12-18（capability-converge3 收口）
 
 - capability-converge3 + API 收敛：expandHome 加 JSDoc 字符串重载；新增 canonPath(p, env?) 下沉 registry/taskboard 的 realpath+expandHome 归一；用例 63→64。

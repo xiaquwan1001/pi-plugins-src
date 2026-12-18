@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.3 — 2026-12-18（描述/README 刷新）
+
+- 描述/README 刷新（消费者补 hub-status）+ kit pin 0.6.7；用例 17 未变。
+
 ## 0.1.2 — 2026-12-18（capability-converge3 收口）
 
 - repin kit 0.6.6；hubConfigDir 被 pi-hub-status 消费；用例 17 未变。

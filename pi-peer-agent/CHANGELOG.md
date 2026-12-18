@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.5 — 2026-12-18（描述/README 刷新）
+
+- kit pin 0.6.7 / hub-client 0.1.3 / registry 0.1.3 / source-gate 0.1.3（无代码/行为变化）；用例 61 未变。
+
 ## 0.6.4 — 2026-12-18（capability-converge3 收口）
 
 - repin kit 0.6.6 / hub-client 0.1.2 / registry 0.1.2 / source-gate 0.1.2（无代码/行为变化）；用例 61 未变。

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.7 — 2026-12-18（描述/README 刷新）
+
+- kit pin 0.6.7 / hub-client pin 0.1.3（无代码/行为变化）；用例 139（+6 skip）未变。
+
 ## 0.13.6 — 2026-12-18（capability-converge3 收口）
 
 - repin kit 0.6.6 / hub-client 0.1.2（清 expandHome cast，无行为变化）；用例 139（+6 skip）未变。

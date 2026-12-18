@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 — 2026-12-18（描述/README 刷新）
+
+- 描述/README 刷新（hubConfigDir 口径与依赖）+ hub-client pin 0.1.3；用例 17 未变。
+
 ## 0.2.2 — 2026-12-18（capability-converge3 收口）
 
 - configDir 合并到 pi-hub-client#hubConfigDir（新增依赖 pi-hub-client 0.1.2，catalog requires 同步，G5 legacy 清空）；用例 15→17。

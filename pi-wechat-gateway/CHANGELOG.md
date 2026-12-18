@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.5 — 2026-12-18（描述/README 刷新）
+
+- kit pin 0.6.7 / registry pin 0.1.3（无代码/行为变化）；用例 94 未变。
+
 ## 0.10.4 — 2026-12-18（capability-converge3 收口）
 
 - repin kit 0.6.6 / registry 0.1.2（无代码/行为变化）；用例 94 未变。

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.6 — 2026-12-18（描述/README 刷新）
+
+- 描述刷新（可寻址名册/附件白名单）+ kit pin 0.6.7；用例 144 未变。
+
 ## 0.12.5 — 2026-12-18（capability-converge3 收口）
 
 - capability-converge3 lane I + mailbox API 收敛：attachments uploadsDirs 走 kit expandHome("~", env)，expandHomeTilde(p, env?) 透传 env；kit pin 0.6.6；用例 141→144。
