@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布
+
+- **修复 pump 复用目标仍可能误指派专门拉起的会话（planner/peer）**：复用排除集合再并入 spawn ledger（`<agentDir>/state/session-spawn/spawns/*.json` 的 `sessionId`）记录的全部会话——这些会话都带特定 goal 被专门拉起（`spawn_peer_session` 拉起的常驻 planner/peer、交接、其他 worker），不是可复用空闲 worker 池；R610/R611 常驻并行度 planner（source=tool、只读未碰任务板）两次被 `pump.reused` 错派新任务 reservation 即此缺口。坏 JSON/坏条目跳过、不影响其它排除源；测试增至 95 用例（ledger 命中跳过 + 坏记录/无关 sessionId 阴控）。
+
 ## 0.2.0 — 2026-12-18
 
 - **默认不限制并发/配额/批次**：板级 `max_parallel` 缺省 2→0、全局 `PI_TASKBOARD_MAX_PARALLEL` 3→0、

@@ -77,7 +77,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
   其中可重试/容量类失败写 `queue_reason=spawn:<reason>@<epochMs>`（60s 冷却窗内 pump 跳过且零写盘/零 event，到期后重派；手工 `claim` 不受冷却影响）；
   调用超时按未知处理、保留 reservation 到 TTL，不立刻重投。
 - brief 固定包含 `taskId + attempt + reservation token + 心跳截止时间`，并写明**「claim 返回 exit 3 ⇒ 立即停手，不做任何文件修改」**（fencing 只护 DB 写盘，不护工作区副作用）。
-- **复用同 cwd 空闲真·平级会话（优先于新建）**：pump 先经 `mailbox-send --list --json` 看名册；同 cwd 且有 `sessionId`、非 `self`、非子代理 run 归档、**非自动化托管会话**（`boot:true` / `bootSession` 非空）、**未在 taskboard 历史里出现过**（不曾创建任务、不曾被派发/claim/占用租约，即“已发过一次的不活跃会话/专门调度的 agent”一律不复用）、
+- **复用同 cwd 空闲真·平级会话（优先于新建）**：pump 先经 `mailbox-send --list --json` 看名册；同 cwd 且有 `sessionId`、非 `self`、非子代理 run 归档、**非自动化托管会话**（`boot:true` / `bootSession` 非空）、**未在 taskboard 历史里出现过**（不曾创建任务、不曾被派发/claim/占用租约，即“已发过一次的不活跃会话/专门调度的 agent”一律不复用）、**未在 spawn ledger 记录里**（`<agentDir>/state/session-spawn/spawns/` 的 `sessionId`：`spawn_peer_session` 拉起的常驻 planner/peer、交接与其他专门拉起的会话一律不复用）、
   且 **`busy === false`（缺失/未知不当作空闲）** 的会话优先投递 `mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8> --pin --follow-up <brief>`。
   成功则 reservation 只填 `worker_session_id`（`worker_pid=NULL`，回收只靠 TTL），同拍一个空闲会话只接一条任务（复用投递失败也会标记该会话本拍不再重试）；投递超时按未知保留 reservation、不回落 spawn；
   投递失败记 `pump.reuse_failed` 并回落到 `pi-peer-agent` spawn。`--dry-run` 不读名册、零副作用。
@@ -174,6 +174,6 @@ npm run typecheck -w pi-taskboard
 - 跨机共享 DB / NFS 上的 SQLite 锁不可靠 ⇒ 仅单机。
 - 数据库 token 是协作式 fencing，不是访问控制；本机同用户任意进程可读 `board.db`。
 - `cancel` 的创建者校验属提示性（`--owner` 可被调用方声明），单用户协作环境够用。
-- `pump` 复用空闲会话只认名册里 `busy === false` 的会话（`busy` 缺失按未知，不当作空闲），并排除自动化 boot 会话以及 taskboard 历史里已参与过（创建/派发/claim/租约）的会话（“已发过一次的不活跃会话/专门调度的 agent”永不复用）；名册/投递均经 `mailbox-send` CLI，不自己读 presence 目录。
+- `pump` 复用空闲会话只认名册里 `busy === false` 的会话（`busy` 缺失按未知，不当作空闲），并排除自动化 boot 会话、taskboard 历史里已参与过（创建/派发/claim/租约）的会话与 spawn ledger 记录的专门拉起会话（`spawn_peer_session` 的 planner/peer 等永不复用）；名册/投递均经 `mailbox-send` CLI，不自己读 presence 目录。
 - 通知是可丢旁路：`mailbox-send` 失败/缺失/目标已换实例只记 event，不重试；最坏同步阻塞为 `PI_TASKBOARD_MAILBOX_TIMEOUT_MS`；需要投递保证请以 `taskboard show`/DB 为准。
 - 平级会话判据不可移植：不探测进程后代关系，靠名册 `self` 标记 + 子代理 run 归档 `sessionFile` 覆盖。
