@@ -25,7 +25,7 @@ export interface WakeMessage {
 	cwd?: string;
 	/** 同一 key 的待投递消息就地替换：一次工作只叫一次。 */
 	dedupeKey?: string;
-	/** 投递时机；只有「必须等这轮干完」的类别（handoff）才写 followUp。 */
+	/** 投递时机：一律 steer（插入当前循环）。followUp 会排在长活儿后面，持续工作的会话会一直收不到。 */
 	deliverAs?: DeliverAs;
 }
 

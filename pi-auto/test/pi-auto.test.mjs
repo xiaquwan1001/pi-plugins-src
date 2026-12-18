@@ -668,7 +668,7 @@ test("`manual` 模式在 off 会话里真的投递 wake，且会话仍是 off、
 		await h.settle("completed");
 		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))), "wake 通道：agent 真的收到这一句");
 		const msg = h.woken().find((m) => /交接线/.test(m.text));
-		assert.equal(msg.opts.deliverAs, "followUp");
+		assert.equal(msg.opts.deliverAs, "steer");
 		const st = h.state();
 		assert.equal(st.keepAlive, false, "不改开关：交不交接仍由人/agent 自己定");
 		assert.ok(!st.idleDueAt, "off 会话不排 idle 轻推");
@@ -677,8 +677,8 @@ test("`manual` 模式在 off 会话里真的投递 wake，且会话仍是 off、
 	}
 });
 
-test("到线提醒经 waker 投递（followUp），settle 后不续轮", async () => {
-	// 有 provider（remind 模式）：到线递的是「交接线」提醒，等这一轮干完才插（followUp）。
+test("到线提醒经 waker 投递（steer），settle 后不续轮", async () => {
+	// 有 provider（remind 模式）：到线递的是「交接线」提醒，steer 插入当前循环（不等这一轮干完）。
 	const h = createHost({ provider: {} });
 	try {
 		process.env.PI_AUTO_HANDOFF_AT = "20";
@@ -687,7 +687,7 @@ test("到线提醒经 waker 投递（followUp），settle 后不续轮", async (
 		await h.settle("completed");
 		assert.ok(await waitFor(() => h.woken().some((m) => /交接线/.test(m.text))));
 		const msg = h.woken().find((m) => /交接线/.test(m.text));
-		assert.equal(msg.opts.deliverAs, "followUp");
+		assert.equal(msg.opts.deliverAs, "steer");
 		assert.ok(!h.state().idleDueAt, "到线后不再排 idle");
 		// N3：一次 settle 只递一条交接唤醒（双提醒的现场长这样：同一次 settle 两条 followUp）
 		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 1);

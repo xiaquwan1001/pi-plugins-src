@@ -134,7 +134,7 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 				}
 			}
 			if (out.hit?.hint === "wake") {
-				rt.wake({ text: out.hit.text, cwd: now.cwd, kind: "handoff", deliverAs: "followUp" });
+				rt.wake({ text: out.hit.text, cwd: now.cwd, kind: "handoff", deliverAs: "steer" });
 			}
 			audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 			return;
@@ -169,7 +169,7 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 				if (!rt.channelWarned) {
 					rt.channelWarned = true;
 					audit({ kind: "handoff-skip", ...skip });
-					rt.wake({ text: handoffUnavailableText(capability), cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
+					rt.wake({ text: handoffUnavailableText(capability), cwd: cur.cwd, kind: "handoff", deliverAs: "steer" });
 					return;
 				}
 				audit({ kind: "handoff-skip", ...skip, repeat: true });
@@ -194,11 +194,11 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 					return;
 				}
 				// 交接实现拒收（同一会话/去抖/hub 4xx…）：本包不再重试，退化成提醒让 agent 自己收口。
-				rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
+				rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "steer" });
 				return;
 			}
 			// handoff 要等这一轮干完才交接：steer 会在下一窗口插进来，等于让 agent 半途扔下手上的活去写 brief。
-			rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "followUp" });
+			rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "steer" });
 			return;
 		}
 		// 有排着的计时器/后台命令 ⇒ 它们到点会叫醒，不再叠一次 idle 轻推
