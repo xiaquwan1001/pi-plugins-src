@@ -19,12 +19,12 @@ import {
 	procStart,
 	readJson as readJsonLeaf,
 	shellQuote,
-	writeJsonAtomic as writeJsonAtomicLeaf,
+	writeJsonAtomic,
 } from "pi-plugin-kit";
 
 /** `pidAlive` 的口径全在 kit（`ESRCH` 才算死；`EPERM`/`EACCES` 与无 `/proc` 的平台都按活处理）；
  *  `inChildProcess`（六个 env 的子进程判据）同理只在 kit 实现，这里保留本包的 public 名字给调用点。 */
-export { agentDir, inChildProcess, localDate, pidAlive, shellQuote };
+export { agentDir, inChildProcess, localDate, pidAlive, shellQuote, writeJsonAtomic };
 
 /** 本进程启动时刻（开机以来的 clock tick 数）；读不到一律 undefined（解析在 pi-plugin-kit 的 `procStart`）。 */
 export const procStartTime = procStart;
@@ -35,11 +35,6 @@ export const procStartTime = procStart;
  */
 export function readJson<T>(file: string): T | null {
 	return (readJsonLeaf(file) as T | undefined) ?? null;
-}
-
-/** 原子写一份 JSON（临时文件 + rename；失败不抛，调用方按「少一次动作」处理）。 */
-export function writeJsonAtomic(file: string, value: unknown): boolean {
-	return writeJsonAtomicLeaf(file, value);
 }
 
 /** 共享状态根（session/timers/bg/audit）。 */
