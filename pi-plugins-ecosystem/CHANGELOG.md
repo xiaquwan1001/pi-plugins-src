@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.6 — 2026-12-18
+
+- `catalog.json` refreshed: pi-mailbox 0.12.2, pi-auto-unattended 6.0.0, self 0.3.6. Data-plane only.
+  (pi-auto 6.0.0 = idle 轻推标记过时废弃、默认关闭；pi-mailbox 0.12.2 = contract-check C16 夹具配合显式设 `PI_AUTO_IDLE_NUDGE=5m`.)
+
 ## 0.3.5 — 2026-12-18
 
 - README 补 Environment variables / Limits (what it is not) / Troubleshooting 三节（doc-only，无代码/行为变化，用例 21 未变）。
