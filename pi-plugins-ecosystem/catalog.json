@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -79,7 +79,7 @@
     {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.4.4",
+      "version": "0.4.5",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
