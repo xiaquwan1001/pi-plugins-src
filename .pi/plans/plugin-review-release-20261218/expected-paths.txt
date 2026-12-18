@@ -1,0 +1,10 @@
+scripts/plugin-review.mjs
+pi-*/package.json
+pi-*/CHANGELOG.md
+pi-plugins-ecosystem/catalog.json
+pi-plugins-ecosystem/test/*.mjs
+registry.tsv
+README.md
+sessions.md
+.pi/plans/plugin-review-fixes-20261218/**
+.pi/plans/plugin-review-release-20261218/**

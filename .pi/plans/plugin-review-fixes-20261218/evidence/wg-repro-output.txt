@@ -1,0 +1,9 @@
+30d@report: 1331 { 'bash_mutation:sed_inplace': 382, not_read: 280, 'bash_mutation:redirect': 243, 'bash_mutation:append_redirect': 199, 'bash_mutation:tee': 144, modified_since_read: 80, 'bash_mutation:perl_inplace': 2, 'bash_mutation:dd_of': 1 }
+30d: 1334 { 'bash_mutation:sed_inplace': 384, not_read: 280, 'bash_mutation:redirect': 244, 'bash_mutation:append_redirect': 199, 'bash_mutation:tee': 144, modified_since_read: 80, 'bash_mutation:perl_inplace': 2, 'bash_mutation:dd_of': 1 }
+7d: 842 { 'bash_mutation:sed_inplace': 277, 'bash_mutation:redirect': 206, 'bash_mutation:append_redirect': 140, 'bash_mutation:tee': 113, not_read: 90, modified_since_read: 13, 'bash_mutation:perl_inplace': 2, 'bash_mutation:dd_of': 1 }
+pre-0.4.5: 1314 { 'bash_mutation:sed_inplace': 381, not_read: 277, 'bash_mutation:redirect': 237, 'bash_mutation:append_redirect': 198, 'bash_mutation:tee': 138, modified_since_read: 80, 'bash_mutation:perl_inplace': 2, 'bash_mutation:dd_of': 1 }
+post-0.4.5: 20 { 'bash_mutation:redirect': 7, 'bash_mutation:tee': 6, not_read: 3, 'bash_mutation:sed_inplace': 3, 'bash_mutation:append_redirect': 1 }
+sed_inplace 30d: 384 still-true: 243 gone-fp: 141 fp-trigger: { '-i': 99, '-iE': 28, '-iname': 8, '-iv': 3, '-in': 2, '-interaction=nonstopmode': 1 }
+post sed_inplace: 3
+not_read toolName: { write: 182, edit: 97, bash: 1 } templates: { neverRead: 175, hasNotBeenRead: 105 }
+redirect: 244 append: 199 tee: 144

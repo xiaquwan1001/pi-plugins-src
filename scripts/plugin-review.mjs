@@ -1236,6 +1236,11 @@ function selftest() {
 		ok(stFail.portability?.error && !/\n/.test(stFail.portability.error) && stFail.portability.error.length <= 200 && !stFail.portability.results.length, "selftest: portability 失败摘要单行且结果为空");
 		ok(stFail.results.every((r) => r.selfContained.portability === null), "selftest: 失败时每包 portability 为 null");
 		ok(!stFail.findings.some((f) => /portability 机检失败/.test(f.msg)), "selftest: 无 per-pkg portability 失败 finding");
+		// 成功样本：portability 返回合法空 results ⇒ 不产 portability finding、error 为空
+		mk("ok-portability.mjs", 'console.log(JSON.stringify({ results: [], caveats: [] }))\n');
+		const stOk = analyzeStructure(miniRepo, { portabilityScript: path.join(tmp, "ok-portability.mjs") });
+		ok(!stOk.portability?.error, "selftest: portability 成功样本 error 为空");
+		ok(!stOk.findings.some((f) => /portability/i.test(`${f.dim} ${f.msg}`)), "selftest: portability 成功样本不产 finding");
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
@@ -1243,7 +1248,7 @@ function selftest() {
 		console.error("SELFTEST FAIL:\n  - " + fails.join("\n  - "));
 		process.exit(1);
 	}
-	console.log("plugin-review selftest: PASS（会话抽取 6 例 + 结构夹具 6 例 + portability 失败注入 5 断言，含阴性对照）");
+	console.log("plugin-review selftest: PASS（会话抽取 6 例 + 结构夹具 6 例 + portability 失败注入 5 断言 + 成功样本 2 断言，含阴性对照）");
 }
 
 // ───────────────────────────── main ─────────────────────────────
