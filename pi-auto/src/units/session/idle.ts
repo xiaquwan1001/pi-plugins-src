@@ -1,9 +1,12 @@
 /**
- * idle 轻推 + 错误轻推（**不做 loop**）：settle 时排一个到点的唤醒，当天有界。
+ * idle 轻推（**已废弃**，2026-12-18 / 6.0.0）+ 错误轻推（保留）。
  *
- * 口径：`auto_switch on` 只表示「允许本会话被 idle 超时轻推叫醒」，settle 时不再 continue；
- * idle 到点才递一条消息（默认 5 分钟起、×3 退避）。默认**不限次数**；设 `PI_AUTO_IDLE_NUDGE_MAX`
- * 才启用每日上限（0 = 关）。
+ * idle 轻推默认关闭（`IDLE_NUDGE_DEFAULT_MS = 0`）：不设 `PI_AUTO_IDLE_NUDGE` 时 settle 只落
+ * `idle-wait` 相位，不再排定时唤醒。旧行为仍可显式启用（`PI_AUTO_IDLE_NUDGE=5m` 等），但视为
+ * deprecated opt-in，下个 major 移除；废弃理由与统计见 CHANGELOG 6.0.0 与 README「已废弃：idle 轻推」。
+ *
+ * 口径（仅显式启用时）：settle 时排一个到点的唤醒；首推间隔默认 5 分钟起、×3 退避；
+ * 默认**不限次数**，设 `PI_AUTO_IDLE_NUDGE_MAX` 才启用每日上限（0 = 关）。
  */
 import { audit, localDate } from "../../kit/paths.ts";
 import { notifyTag } from "pi-plugin-kit";
@@ -15,7 +18,10 @@ import type { ErrorClass } from "../../policy/error-class.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import type { AutoState } from "../../kit/state.ts";
 
-export const IDLE_NUDGE_DEFAULT_MS = 5 * 60_000;
+/** @deprecated idle 轻推已废弃（6.0.0）：默认 0 = 不排程。显式 `PI_AUTO_IDLE_NUDGE=<时长>` 才启用旧路径。 */
+export const IDLE_NUDGE_DEFAULT_MS = 0;
+/** 旧版 idle 轻推默认首推间隔（5m），仅作文档/legacy 参考，不再作为默认值。 */
+export const IDLE_NUDGE_LEGACY_DEFAULT_MS = 5 * 60_000;
 export const IDLE_NUDGE_MAX_DEFAULT = Number.POSITIVE_INFINITY;
 export const IDLE_NUDGE_BACKOFF = 3;
 
@@ -23,7 +29,10 @@ export const IDLE_NUDGE_BACKOFF = 3;
 export const NUDGE_DELAYS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
 const NUDGE_MAX_DEFAULT = Number.POSITIVE_INFINITY;
 
-/** `PI_AUTO_IDLE_NUDGE`：首次 idle 等待（5m / 90s / 25m；0/off = 关）。 */
+/**
+ * `PI_AUTO_IDLE_NUDGE`：首次 idle 等待（90s / 5m / 25m）。**已废弃，默认 0（关）**；
+ * 只有显式设了正时长才启用旧 idle 轻推路径，`0` / `off` / 空 / 非法值都返回 0。
+ */
 export function idleNudgeMs(env: NodeJS.ProcessEnv = process.env): number {
 	const raw = String(env.PI_AUTO_IDLE_NUDGE ?? "").trim().toLowerCase();
 	if (!raw) return IDLE_NUDGE_DEFAULT_MS;
@@ -186,8 +195,10 @@ export function armIdle(host: IdleHost, cur: AutoState): void {
 	const used = cur.idleDate === day ? (cur.idleNudges ?? 0) : 0;
 	const delay = idleNudgeDelay(used, base, max);
 	if (delay === null) {
+		// 默认废弃关闭：只有「从已排程变成不排」才记一条 idle-off，避免每轮 settle 都刷审计。
+		const wasArmed = Boolean(host.idleTimer || cur.idleDueAt);
 		clearIdle(host);
-		audit({ kind: "idle-off", used, max, cwd: cur.cwd });
+		if (wasArmed) audit({ kind: "idle-off", used, max, cwd: cur.cwd });
 		return;
 	}
 	if (host.idleTimer) clearTimeout(host.idleTimer);

@@ -221,7 +221,21 @@ test("不做 loop：settle 不续轮，只排一次 idle 轻推（默认 5m）",
 		assert.equal(settleResult, undefined);
 		assert.ok(h.state().idleDueAt, "应排上下一次 idle");
 		const delay = Date.parse(h.state().idleDueAt) - Date.now();
-		assert.ok(Math.abs(delay - IDLE_NUDGE_DEFAULT_MS) < 5_000, `idle 默认 5m，实际 ${delay}ms`);
+		assert.ok(Math.abs(delay - 5 * 60_000) < 5_000, `显式启用时 idle 首推 5m，实际 ${delay}ms`);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("idle 轻推已废弃：未显式设 PI_AUTO_IDLE_NUDGE 时 settle 不排程、不投递", async () => {
+	const h = createHost({ idleNudge: null });
+	try {
+		await h.boot();
+		const [settleResult] = await h.settle("completed");
+		assert.equal(settleResult, undefined);
+		assert.equal(h.state().idleDueAt ?? null, null, "废弃默认关闭：不能排 idleDueAt");
+		await sleep(60);
+		assert.equal(h.woken().filter((m) => /idle 轻推/.test(m.text)).length, 0, "默认不能再有 idle 轻推");
 	} finally {
 		h.cleanup();
 	}
@@ -271,10 +285,13 @@ test("idle 可关；有等待件（计时器/后台命令）时不叠推；重�
 	}
 });
 
-test("idle 纯函数：默认 5m、上限 3、退避 ×3；可 env 覆盖", () => {
-	assert.equal(idleNudgeMs({}), 5 * 60_000);
+test("idle 纯函数：默认已废弃关闭（0），显式 env 才启用；上限/退避不变", () => {
+	assert.equal(IDLE_NUDGE_DEFAULT_MS, 0);
+	assert.equal(idleNudgeMs({}), 0, "未设 PI_AUTO_IDLE_NUDGE 默认不排 idle（已废弃）");
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "5m" }), 5 * 60_000);
 	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
 	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "off" }), 0);
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "bogus" }), 0, "非法值也回落废弃默认 0");
 	assert.equal(idleNudgeMax({}), Number.POSITIVE_INFINITY);
 	assert.equal(idleNudgeMax({ PI_AUTO_IDLE_NUDGE_MAX: "3" }), 3);
 	assert.equal(idleNudgeDelay(0, 60_000, 3), 60_000);

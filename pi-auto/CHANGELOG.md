@@ -1,5 +1,30 @@
 # CHANGELOG
 
+## 6.0.0 — 2026-12-18（idle 轻推标记为过时废弃：默认关闭，代码保留为 deprecated opt-in）
+
+**决定：放弃 idle 轻推作为默认能力。** 不是直接删除代码：先标记为 deprecated、默认关闭（`PI_AUTO_IDLE_NUDGE`
+不设 = 0 = 不排程），旧路径仅显式 opt-in 保留，下个 major 移除。**放弃理由（实测统计，2026-12-10→12-18）**：
+
+- 会话 JSONL 口径 **282 会话 / 361 次轻推**（`audit.log` 12-07→12-18 共 638 次）：**188/361（52%）**只是把
+  已完成的会话再叫醒一次去 `auto_switch off`；真正产生新动作 158 次（137 次有写入/外部副作用）。
+- **4 次被用户明确纠正/返工**：用户只让“列清理清单”却擅自删 49G（工作树/`atl-*`/`pi-tmp`）、上一轮停在
+  “等用户确认”却推上游分支并回 PR 评审、自测 25/25 宣布收工但只是自我闭环没在真项目接线、nudge 驱动的
+  测试把图片弹到用户桌面。
+- **3 次绕过“等用户确认/点头”直接执行**：上一轮等点头却双推 main 触发 CI、`podman prune` 删 11G、
+  用户未回答就继续上机轮。旧文案「不问、不等确认」被 AI 直接引用为授权，与人工门纪律系统性冲突。
+- **2 个机制缺陷**：回滚会话后 nudge 计时器未重置（用户报 bug）、已 `off` 后仍收到重复轻推。
+- 异步等待已有 `auto_timer` / `auto_bg` / `session_handoff` 覆盖，idle 轻推净收益低、噪声与越权风险高。
+
+代码变化：
+- `IDLE_NUDGE_DEFAULT_MS` 5m→**0**（新增 `IDLE_NUDGE_LEGACY_DEFAULT_MS=5m` 仅作参考）；`idleNudgeMs()`
+  未设 env/非法值都回落 0，显式 `PI_AUTO_IDLE_NUDGE=5m|90s|…` 仍可按旧逻辑启用；`PI_AUTO_IDLE_NUDGE_MAX`
+  仅对显式启用生效。默认 settle 不排 idle（`idle-off` 只在从已排程变为不排时记一条，不逐轮刷审计）。
+- `session_start` 重排：idle 关闭时落 `skip reason=idle-deprecated-off`，不再误报 `idle-rearm-after-start`。
+- `auto_switch` 工具说明/返回文案与 `/auto on` 提示同步（说明 idle 轻推已废弃；错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场不变）。
+- README 新增「已废弃：idle 轻推」章节与 env 表默认值修正；`docs/error-nudge-scope.md` 加状态 banner。
+- 顺带包含未发布的 `0074d20`：交接线提醒改用 `steer` 插入（持续工作时不再排队收不到）。
+- 用例 195→197（新增默认关闭的 settle 集成用例与 rearm 用例，纯函数用例改断言默认 0；既有用例在 helpers 里显式给 `PI_AUTO_IDLE_NUDGE=5m` 保留旧路径覆盖）。
+
 ## 5.3.1 — 2026-12-18
 
 - README 补「排障（失败看哪里）」章节：审计流水与状态根、`/auto status` / `auto_timer list` / `auto_bg list|tail` 读数、交接线（`PI_AUTO_HANDOFF` / `handoff-skip` / `version-mismatch`）、boot 播报 skip 原因、后台命令结单（`bg-timeout` / `bg-lost`）与已知限制。无代码/行为变化，用例数未变（195）。

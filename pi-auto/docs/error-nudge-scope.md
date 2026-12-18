@@ -1,5 +1,8 @@
 # 错误轻推：为什么先「逻辑拆」而不「物理拆」
 
+> 状态（2026-12-18，6.0.0）：**idle 轻推已废弃，默认关闭**（显式 `PI_AUTO_IDLE_NUDGE` 才启用旧路径）。
+> 本文是拆分错误轻推时的历史设计论证；结论「错误轻推独立于 idle 轻推」仍有效。
+>
 2026-12-07 定的口径。讨论对象：`agent_settled` 之后那条「上一轮因上游/工具错误结束，接着干」的注入
 （`src/units/session/settle.ts` + `src/units/session/idle.ts` 的 `scheduleNudge`）。
 问题：它该不该从 pi-auto 里拆成独立插件？

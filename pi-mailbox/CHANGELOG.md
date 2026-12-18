@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.2 — 2026-12-18
+
+- `bin/contract-check.mjs` C16（pi-auto 会话状态回灌不变量）夹具显式设 `PI_AUTO_IDLE_NUDGE=5m`，配合
+  pi-auto 6.0.0「idle 轻推标记过时废弃、默认关闭」：该用例仍覆盖 `armIdle`/`rearmAfterStart` 旧路径；
+  判据与其它用例不变（用例 141 未变）。
+
 ## 0.12.1 — 2026-12-18
 
 - README 补「排障（失败看哪里）」章节：`<root>/logs/` 各类证据日志（requeued/expired/dropped/delivered/error/teardown/presence）、`.delivering` 认领件与名册可见性、跨仓契约自检、已知限制。无代码/行为变化，用例数未变（141）。
