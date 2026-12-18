@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — 2026-12-18
+
+- **默认不设内容/输出/结果数上限**：`maxContentChars` 20000 → 0（不限制）、`MAX_OUTPUT_CHARS` 40000 → 0
+  （新增 `PI_WEBSEARCH_MAX_OUTPUT_CHARS` / `config.maxOutputChars` 可设）、`limit` 未传时不再客户端截 5
+  （各 provider 上限仍在；limit=0 时各 provider 取自身最大）；snippet 截断改按 `maxContentChars` 口径。README 同步；用例 49（未变）。
+
 ## 0.4.0 — 2026-12-14
 
 - **`./tools` 从 `package.json` 的 `exports` 摘掉**（`tools.ts` 保留：扩展与 MCP 都在包内相对 import）：

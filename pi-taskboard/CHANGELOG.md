@@ -1,7 +1,10 @@
 # CHANGELOG
 
-## 未发布
+## 0.2.0 — 2026-12-18
 
+- **默认不限制并发/配额/批次**：板级 `max_parallel` 缺省 2→0、全局 `PI_TASKBOARD_MAX_PARALLEL` 3→0、
+  pump 预检配额 `PI_SPAWN_MAX_PER_HOUR` 4→0、单拍批次上限 4→`PI_TASKBOARD_PUMP_BATCH`（默认 0 = 不限制）；
+  全部在阈值 >0 时才拦，`taskboard config --max-parallel` 接受 0。README 同步。
 - **新增 `taskboard boot`（boot 调度下发到 pi-taskboard）**：`--tick boot|schedule|all`、`--dry-run`、`--json`、`--config`、`--state`、`--wait-ready`、`--desktop-grace`、`--port`；判定链/skip reason 与 hub boot 对齐（schedule→disabled→inactive→missing_dir→live→expired→quota_kickoffs/quota_cost→too_many_live；at 23h 闭区间补跑、window 1–120、cron 5 段），v1 `boot-sessions.json` 与 v2 `boot-state.json` 兼容（可读 v1、只留 7 天），桌面闸门只对 boot tick 生效，hub 只走薄 HTTP（`/v1/health`、`/v1/sessions?live=1`、`/v1/workspaces?limit=2000`、`/v1/usage`、`POST /prompt`、`DELETE /v1/sessions/:id`），无 prompt 才带 `boot:true`；新增 `systemd/taskboard-boot{,-schedule}.{service,timer}` 替代 `pi-hub-boot*`；新增 `test/boot.test.mjs` 23 例（纯函数 + 假 fetch/假时钟，不联网不 sleep）。**follow-up（单通道注入）**：`prompt` 字段 deprecated——解析不报错、归一化 `prompt:null`、收 `warnings:[{code:"prompt_deprecated",index,cwd,field:"prompt",message}]` 并打 `BOOT warn prompt_deprecated cwd=... index=... ...`；执行路径不再发任何 prompt（无 `POST /prompt`、无 `DELETE` stop、无重试/promptFailed 分支），`POST /v1/sessions` 一律带 `boot:true`（首轮由 pi-auto boot-brief 从 `.pi/boot/INBOX.md`/pointers 单通道注入）；`--json` 顶层新增 `warnings`，`opened` 项 `prompt:null`，`BOOT ok`/`BOOT dry-run` 行不再带 prompt 后缀。
 - 测试增至 91 用例：新增 `test/boot.test.mjs` 23 例（cron/at/23h 补跑边界、坏配置字段、配额与「量不到不拦」阴控、state v1/v2 跨天/7 天 prune、tick 分工与判定链每个 skip reason、桌面闸门假时钟、dry-run 零写盘、prompt 废弃警告阳/阴用例、无条件 `boot:true` 源码阴控、boot 回显 warn 不 skip、live!==true→hub_too_old、inactive/usage 降级、CLI 接线退出码）。
 - **修复 pump 同拍并发双计**：事务内 `reserveOne` 已把任务置 `reserved`，旧 picks 循环又叠加 `usedBoards`/`chosen.length`，导致板/全局 `max_parallel=N` 实际同拍只派 N-1 个；现改为只读当前 `activeCounts`（dry-run 单独模拟 planned 占用，与真实一致）。板级 `max_parallel=N`（`taskboard config <board> --max-parallel N`）或全局 `PI_TASKBOARD_MAX_PARALLEL=N` 现在真能同拍自动拉起/复用最多 N 个 peer 各负责一条任务。

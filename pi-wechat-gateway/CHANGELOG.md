@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 — 2026-12-18
+
+- **默认不限重试次数**：出站最大尝试 3 → 不限制（`PI_WECHAT_MAX_ATTEMPTS` 设正数才把消息移进 `failed/`）；
+  启动期（尚未成功轮询过）轮询重试上限改由 `PI_WECHAT_STARTUP_POLL_RETRIES`（默认不限制）控制。用例 93（未变）。
+
 ## 0.9.0 — 2026-12-16（包根具名导出收窄，破坏性）
 
 - 包根只保留 `renderUnit` / `parseExecStart`（contract-check C19 锚点）与插件/CLI 入口；其余 CLI 内部 helper

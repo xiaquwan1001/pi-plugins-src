@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 5.3.0 — 2026-12-18
+
+- **默认不限轻推次数**：idle 轻推 `IDLE_NUDGE_MAX_DEFAULT` 与错误轻推 `NUDGE_MAX_DEFAULT` 由 3 改为无限；
+  `PI_AUTO_IDLE_NUDGE_MAX` / `PI_AUTO_NUDGE_MAX` 设正数才启用封顶（0 = 关）；idle 轻推文案计数无限时显示 `∞`。
+  README 同步；用例 195（未变）。
+
 ## 5.2.0 — 2026-12-16（判活契约 v2：细粒度 pendingWork/inactive/nextWakeAt，additive）
 
 - `AUTO_API_VERSION` 1→2（`CONTRACT_VERSION` 同值 2）：**additive**，v1 字段（found/parked/keepAlive/phase/idleDueAt/
