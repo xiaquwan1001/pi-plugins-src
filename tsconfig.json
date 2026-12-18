@@ -26,6 +26,8 @@
     "pi-session-registry/extensions/**/*.ts",
     "pi-session-registry/src/**/*.mts",
     "pi-session-inject/src/**/*.mts",
+    "pi-hub-client/index.d.mts",
+    "pi-source-gate/index.d.mts",
     "pi-auto/extensions/**/*.ts",
     "pi-auto/src/**/*.ts",
     "pi-hub-status/extensions/**/*.ts",

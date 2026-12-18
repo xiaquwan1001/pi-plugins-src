@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { assertSendResult, handleInbound, drainOutbox, runGateway, bodyOf, quoteOf, sentAtOf } from "../src/gateway.ts";
+import { assertSendResult, handleInbound, drainOutbox, realDeps, runGateway, bodyOf, quoteOf, sentAtOf } from "../src/gateway.ts";
 import { listPresence } from "../src/presence.ts";
 import { listOutbox, writeOutbox } from "../src/queue.ts";
 
@@ -316,4 +316,35 @@ test("sendMessageWeixin 返回体形状校验：缺 messageId 当失败，不当
 	assert.throws(() => assertSendResult({}), /缺 messageId/);
 	assert.throws(() => assertSendResult(null), /缺 messageId/);
 	assert.throws(() => assertSendResult({ messageId: 42 }), /缺 messageId/);
+});
+
+test("realDeps.log → kit appendAuditLine：JSONL 字段序 {ts, kind, ...fields}、建目录、不轮转、失败吞错", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-wx-log-"));
+	try {
+		const logFile = join(root, "deep", "gateway.log");
+		const deps = realDeps(logFile);
+		deps.log("sent", { slug: "s", chars: 3 });
+		const lines = readFileSync(logFile, "utf8").trimEnd().split("\n");
+		assert.equal(lines.length, 1);
+		const obj = JSON.parse(lines[0]);
+		assert.equal(typeof obj.ts, "string");
+		assert.equal(Number.isNaN(Date.parse(obj.ts)), false, "ts 必须是 ISO 时间");
+		assert.deepEqual(Object.keys(obj), ["ts", "kind", "slug", "chars"], "字段顺序必须是 ts 首、kind 次之、其余按传入序");
+		assert.equal(obj.kind, "sent");
+		assert.equal(obj.slug, "s");
+		assert.equal(obj.chars, 3);
+
+		// 现状「不轮转」：超过 kit 默认 2 MiB 阈值也不轮转（maxBytes=MAX_SAFE_INTEGER）
+		appendFileSync(logFile, "x".repeat(2 * 1024 * 1024 + 1));
+		deps.log("stopped", {});
+		assert.deepEqual(readdirSync(join(root, "deep")), ["gateway.log"], "不得不出现 .1 或 .<pid> 轮转历史");
+		assert.equal(readFileSync(logFile, "utf8").includes("\"kind\":\"stopped\""), true);
+
+		// 写失败（父路径是文件）静默吞错，不抛
+		const blocker = join(root, "blocker");
+		writeFileSync(blocker, "not a dir");
+		assert.doesNotThrow(() => realDeps(join(blocker, "gateway.log")).log("sent", {}));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

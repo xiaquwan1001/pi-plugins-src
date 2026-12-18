@@ -1,0 +1,18 @@
+# CHANGELOG
+
+## 0.1.0 — 2026-12-18
+
+- 首发：把 `takeover/allow.json` 来源闸判据收口成零依赖纯库 `pi-source-gate`（无扩展、无 `pi.extensions`、
+  不进 `settings.packages`）。
+- 导出面（`SOURCE_GATE_API_VERSION = 1`）：
+  - 常量 `SOURCE_GATE_API_VERSION`、`UNATTENDED_SOURCES`（`mailbox`/`auto`/`handoff`）；
+  - `parseAllowDocument(doc)`：fail-closed 并带 `problem` 码；成功时无 `problem` 键（精确
+    `{defaultEnabled, workspaces}`）；`workspaces` 缺省 = 空表、条目 `enabled` 缺省 = `true`；
+  - `allowWorkspace(allow, cwdReal)`：条目优先否则 `defaultEnabled`；调用方负责 realpath；
+  - `resolveAllowFile(env, opts?)`：`PI_SPAWN_ALLOW_FILE` > `PI_TASKBOARD_ALLOW_FILE`
+    （`opts.taskboardEnv === false` 关闭）> 默认 `state/auto/takeover/allow.json`；`~` 展开与 agentDir 口径同 kit；
+  - `sourceAllowed(input)`：非无值守来源默认放行；无值守要 `explicitAllow` 或 allow 白名单。
+- 迁移：`pi-peer-agent/src/policy.mjs`（实现改转出，保留既有导出名与类型）、
+  `pi-taskboard/src/pump.mjs`（保留薄适配：剥 `problem`、内部 realpath、保留 `PI_TASKBOARD_ALLOW_FILE` 优先级）。
+- 保留（有意不动）：`pi-peer-agent/src/spawn-api.mjs` 的 `resolveAllowFile`（不在本轮写面）。
+- 用例 17 例（覆盖三处行为差异 + schema 非法/未知版本/空文档/缺省值/相对路径/家目录展开/来源闸）。

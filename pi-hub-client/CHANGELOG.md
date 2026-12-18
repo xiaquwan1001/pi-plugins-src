@@ -1,0 +1,23 @@
+# CHANGELOG
+
+## 0.1.0 — 2026-12-18
+
+- 首发：把 `pi-hub` 客户端端点解析收口成零依赖纯库 `pi-hub-client`（无扩展、无 `pi.extensions`、不进
+  `settings.packages`）；只搬 resolver 家族，**不搬 HTTP 层**（handoff/peer 的失败语义不同，留在原包）。
+- 导出面（`HUB_CLIENT_API_VERSION = 1`）：
+  - 常量 `HUB_CLIENT_API_VERSION`、`DEFAULT_HUB_PORT`（6768）；
+  - `hubConfigDir(env)`：`PI_HUB_CONFIG_DIR` > `env.HOME || os.homedir()` 下 `.config/pi-hub`；
+  - `normalizeHubHost(host)`：`0.0.0.0` / `::` / 空 ⇒ `127.0.0.1`，IPv6 加括号；
+  - `resolveHubEndpoint(env, opts?)`：`PI_HUB_URL` > `listen.json` > 回环默认；token `PI_HUB_TOKEN`（trim 后非空）
+    > token 文件 > `none`；支持 `opts.port`（taskboard 端口覆盖）与 `opts.configDir`，返回
+    `{ url, token, tokenSource, port }`；非法 listen 端口（无覆盖时）⇒ `undefined`；
+  - `authHeaders(endpoint)`：`{ authorization: "Bearer <token>" }` 或 `{}`；
+  - `isLocalEndpoint(url)`：handoff pointer kickoff 的本机判据；
+  - `hubManaged(env)`：`PI_HUB=1`。
+- 迁移：`pi-agent-handoff/src/providers/hub.ts`、`pi-peer-agent/src/transports/hub.mjs`（resolver 改薄包装，
+  保留 `{url, token, tokenSource}` 形状）、`pi-taskboard/src/boot.mjs`（resolver 走 opts `{port, configDir}`，
+  保留 `port` 字段与 `hubConfigDir`/`normalizeHubHost`/`DEFAULT_HUB_PORT` 导出）三处接入并加依赖。
+- 保留（有意不迁）：`pi-auto/src/units/lease/index.ts` 的 `resolveLeaseEndpoint` 严格门槛（安全阀）、
+  handoff/peer 的 HTTP 层、`pi-hub-status` 的监听面 `resolveHubTarget`。
+- 用例 17 例（覆盖 C33 12 组夹具行为 + port 覆盖 + configDir/HOME + tokenSource + 非法 listen.json +
+  authHeaders/isLocalEndpoint/hubManaged）。

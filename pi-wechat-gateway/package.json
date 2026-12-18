@@ -45,7 +45,7 @@
   "dependencies": {
     "@tencent-weixin/openclaw-weixin": "2.4.10",
     "mcp-stdio-server": "0.2.3",
-    "pi-plugin-kit": "0.6.1",
+    "pi-plugin-kit": "0.6.3",
     "pi-session-registry": "0.1.0",
     "qrcode-terminal": "0.12.0"
   },

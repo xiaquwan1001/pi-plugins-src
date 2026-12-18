@@ -63,7 +63,9 @@
 		"typebox": "^1.4.7"
 	},
 	"dependencies": {
+		"pi-hub-client": "0.1.0",
 		"pi-plugin-kit": "0.6.3",
-		"pi-session-registry": "0.1.0"
+		"pi-session-registry": "0.1.0",
+		"pi-source-gate": "0.1.0"
 	}
 }

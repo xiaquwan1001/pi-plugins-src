@@ -10,6 +10,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { appendAuditLine } from "pi-plugin-kit";
+
 import type { GatewayConfig } from "./config.ts";
 import { gwPaths, legacyPluginDir } from "./config.ts";
 import { deliverInbound } from "./deliver.ts";
@@ -355,13 +357,10 @@ export function assertSendResult(result: unknown): void {
 export function realDeps(logFile: string, cfg?: GatewayConfig): GatewayDeps {
 	const cfgBaseUrl = () => cfg?.baseUrl ?? "";
 	const cfgToken = () => cfg?.token ?? "";
+	// 审计落盘走 kit 的 appendAuditLine（建目录 + 追加 JSONL + 失败返回 false 不抛）；
+	// maxBytes 取安全整数上界，明确保持现状「不轮转」行为，字段序仍为 { ts, kind, ...fields }。
 	const log = (kind: string, fields: Record<string, unknown> = {}): void => {
-		try {
-			fs.mkdirSync(path.dirname(logFile), { recursive: true });
-			fs.appendFileSync(logFile, `${JSON.stringify({ ts: new Date().toISOString(), kind, ...fields })}\n`);
-		} catch {
-			/* ignore */
-		}
+		appendAuditLine(logFile, { kind, ...fields }, { maxBytes: Number.MAX_SAFE_INTEGER });
 	};
 	return {
 		async notifyStart() {

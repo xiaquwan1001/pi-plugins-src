@@ -8,11 +8,15 @@
  * 本包不建第二张表、也不拿本地 ledger 判「会不会建出第二个会话」（PLAN §2.4/§4/§8）。
  *
  * 冻结词表（PLAN §2.1）：调用方只写日志，不按字符串分支。
+ *
+ * allow.json 判据（无值守来源白名单）已收口到 L1 零依赖库 `pi-source-gate`；
+ * 这里转出保留既有导出名（`UNATTENDED_SOURCES` / `parseAllowDocument` / `allowWorkspace` / `sourceAllowed`）。
  */
-export const SOURCES = ["tool", "cli", "mailbox", "auto", "handoff"];
+import { UNATTENDED_SOURCES, allowWorkspace, parseAllowDocument, sourceAllowed } from "pi-source-gate";
 
-/** 无值守来源：必须显式放行（`--allow`）或该 realpath 在 handoff-watch 的 allow.json 里开启。 */
-export const UNATTENDED_SOURCES = ["mailbox", "auto", "handoff"];
+export { UNATTENDED_SOURCES, allowWorkspace, parseAllowDocument, sourceAllowed };
+
+export const SOURCES = ["tool", "cli", "mailbox", "auto", "handoff"];
 
 /** SpawnReason 词表（`invalid_input` 之外的都原样进结果与审计）。 */
 export const REASONS = [
@@ -76,56 +80,6 @@ export function unsupportedInput(input) {
  */
 export function kickoffText(input) {
 	return typeof input.kickoff === "string" ? input.kickoff : "";
-}
-
-/**
- * allow.json 的形状（handoff-watch 的唯一真源，本包只读）：`{version:1, defaultEnabled, workspaces:[{path, enabled}]}`。
- * 任何不确定形态 ⇒ `(defaultEnabled:false, {})`，**fail-closed**：坏文件不许变成全开。
- * @param {unknown} doc
- * @returns {{defaultEnabled:boolean, workspaces:Record<string,boolean>, problem?:string}}
- */
-export function parseAllowDocument(doc) {
-	const closed = { defaultEnabled: false, workspaces: {} };
-	if (!doc || typeof doc !== "object" || Array.isArray(doc)) return { ...closed, problem: "allow-not-object" };
-	const record = /** @type {Record<string, unknown>} */ (doc);
-	if (record.version !== 1) return { ...closed, problem: "allow-version" };
-	if (typeof record.defaultEnabled !== "boolean") return { ...closed, problem: "allow-default-not-bool" };
-	const list = record.workspaces === undefined ? [] : record.workspaces;
-	if (!Array.isArray(list)) return { ...closed, problem: "allow-workspaces-not-list" };
-	/** @type {Record<string,boolean>} */
-	const workspaces = {};
-	for (const item of list) {
-		if (!item || typeof item !== "object" || Array.isArray(item)) return { ...closed, problem: "allow-entry-not-object" };
-		const entry = /** @type {Record<string, unknown>} */ (item);
-		if (typeof entry.path !== "string" || !entry.path.trim()) return { ...closed, problem: "allow-entry-path" };
-		const enabled = entry.enabled === undefined ? true : entry.enabled;
-		if (typeof enabled !== "boolean") return { ...closed, problem: "allow-entry-enabled" };
-		workspaces[entry.path] = enabled;
-	}
-	return { defaultEnabled: record.defaultEnabled, workspaces };
-}
-
-/**
- * 这个 realpath 在 allow.json 里开不开：条目优先，否则 `defaultEnabled`（与 handoff-watch 的 `workspace_enabled()` 同式）。
- * @param {{defaultEnabled:boolean, workspaces:Record<string,boolean>}} allow
- * @param {string} cwdReal
- * @returns {boolean}
- */
-export function allowWorkspace(allow, cwdReal) {
-	if (!cwdReal) return false;
-	if (Object.prototype.hasOwnProperty.call(allow.workspaces, cwdReal)) return allow.workspaces[cwdReal] === true;
-	return allow.defaultEnabled === true;
-}
-
-/**
- * 来源闸（PLAN §3-2）：`tool`/`cli` 默认放行；无值守来源要 `--allow` 或 allow.json 开启。
- * @param {{source:string, explicitAllow?:boolean, allow?:{defaultEnabled:boolean, workspaces:Record<string,boolean>}, cwdReal?:string}} input
- * @returns {boolean}
- */
-export function sourceAllowed(input) {
-	if (!UNATTENDED_SOURCES.includes(input.source)) return true;
-	if (input.explicitAllow === true) return true;
-	return allowWorkspace(input.allow ?? { defaultEnabled: false, workspaces: {} }, input.cwdReal ?? "");
 }
 
 /**

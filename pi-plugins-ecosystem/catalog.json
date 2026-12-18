@@ -47,6 +47,30 @@
       "requires": []
     },
     {
+      "dir": "pi-hub-client",
+      "npm": "pi-hub-client",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Hub endpoint resolution: zero-dependency lib for config dir, host normalization, endpoint/token resolution (with port override), auth headers, local-endpoint and managed-session predicates. No HTTP client.",
+      "requires": []
+    },
+    {
+      "dir": "pi-source-gate",
+      "npm": "pi-source-gate",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Source gate: zero-dependency lib for takeover/allow.json (fail-closed parse with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
+      "requires": []
+    },
+    {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
       "version": "6.1.1",
@@ -74,6 +98,7 @@
       ],
       "summary": "session_handoff: write a self-contained brief, start a fresh session and hand the work over without a human.",
       "requires": [
+        "pi-hub-client",
         "pi-plugin-kit",
         "pi-session-inject"
       ]
@@ -199,8 +224,10 @@
       ],
       "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in).",
       "requires": [
+        "pi-hub-client",
         "pi-plugin-kit",
-        "pi-session-registry"
+        "pi-session-registry",
+        "pi-source-gate"
       ],
       "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
     },
@@ -276,7 +303,9 @@
       ],
       "summary": "Mechanical task claim board: SQLite queue, atomic leases, deps/resource gates; tool is deferred (codemode/tool_search) and pump kickoff is a pointer to the brief file.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-hub-client",
+        "pi-plugin-kit",
+        "pi-source-gate"
       ]
     }
   ]

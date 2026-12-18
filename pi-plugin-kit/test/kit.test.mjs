@@ -1,6 +1,6 @@
 // pi-plugin-kit 自测：每个导出一个正例 + 一个失败口径（不抛）。零宿主、零状态，只在临时目录里动盘。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -21,6 +21,7 @@ import {
 	rotateLogUnique,
 	sessionIdentity,
 	shellQuote,
+	writeFileAtomic,
 	writeJsonAtomic,
 } from "../index.mjs";
 
@@ -98,6 +99,50 @@ test("writeJsonAtomic：失败返回 false 且不留下 .tmp", () => {
 	const file = join(blocker, "a.json");
 	assert.equal(writeJsonAtomic(file, { ok: true }), false);
 	assert.equal(existsSync(`${file}.tmp`), false);
+});
+
+test("writeFileAtomic：文本逐字写入（不做 JSON 包裹），不留下 .tmp", () => {
+	const file = join(dir, "text", "POINTER.md");
+	const text = "# 手写头\n\n<!-- BEGIN -->\n正文\t带制表符\n<!-- END -->\n尾注\n";
+	assert.equal(writeFileAtomic(file, text), true);
+	assert.equal(readFileSync(file, "utf8"), text, "逐字节一致，不加 JSON 引号/换行");
+	assert.equal(readFileSync(file, "utf8").startsWith('"'), false);
+	assert.deepEqual(readdirSync(dirname(file)), ["POINTER.md"], "成功路径没有 .tmp 残留");
+});
+
+test("writeFileAtomic：mode 与 dirMode 分别落到文件与新建目录（0644 / 0700）", () => {
+	const root = join(dir, "fperm");
+	const file = join(root, "sub", "POINTER.md");
+	assert.equal(writeFileAtomic(file, "x", { mode: 0o644, dirMode: 0o700 }), true);
+	assert.equal(statSync(file).mode & 0o777, 0o644);
+	assert.equal(statSync(join(root, "sub")).mode & 0o777, 0o700);
+});
+
+test("writeFileAtomic：tmp 名带 pid+随机后缀 —— 不碰别人在写的 tmp", () => {
+	const file = join(dir, "text-shared", "POINTER.md");
+	mkdirSync(dirname(file), { recursive: true });
+	const foreign = `${file}.${process.pid + 1}.tmp`;
+	const legacyTmp = `${file}.tmp-${process.pid}-1`;
+	writeFileSync(foreign, "half-written by another process");
+	writeFileSync(legacyTmp, "half-written under the old naming");
+	assert.equal(writeFileAtomic(file, "mine"), true);
+	assert.equal(readFileSync(file, "utf8"), "mine");
+	assert.equal(readFileSync(foreign, "utf8"), "half-written by another process");
+	assert.equal(readFileSync(legacyTmp, "utf8"), "half-written under the old naming");
+});
+
+test("writeFileAtomic：失败返回 false 且不留下 .tmp", () => {
+	// 目标是一个目录 ⇒ renameSync 必失败，tmp 已经写出来，验证失败路径真清掉它。
+	const root = join(dir, "ffail");
+	mkdirSync(root);
+	const target = join(root, "target-dir");
+	mkdirSync(target);
+	assert.equal(writeFileAtomic(target, "text"), false);
+	assert.deepEqual(readdirSync(root), ["target-dir"], "失败路径零 .tmp 残留");
+	// 父路径是普通文件 ⇒ mkdirSync 失败，同样返回 false 不抛。
+	const blocker = join(dir, "fblocker");
+	writeFileSync(blocker, "x");
+	assert.equal(writeFileAtomic(join(blocker, "a.md"), "text"), false);
 });
 
 test("rotateLog：超阈值只留 .1，未超不动", () => {
