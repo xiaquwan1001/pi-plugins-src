@@ -55,14 +55,15 @@ test("level: p0..p3 validation, ordering (priority then level), filter", (t) => 
 
 test("timeliness: due/expires parse, overdue/stale flags, stale claim skip and update renew", (t) => {
 	const { env, cwd } = ctx(t);
-	const t0 = Date.parse("2026-12-17T00:00:00.000Z");
+	// 夹具日期用明确未来（2030），避免临近真实当天的 dueAt 把「创建时未过期」断言变成时间炸弹。
+	const t0 = Date.parse("2030-01-01T00:00:00.000Z");
 	const created = createTask(
-		{ title: "due soon", cwd, level: "p1", dueAt: "2026-12-18", expiresAt: "2026-12-19T00:00:00Z" },
+		{ title: "due soon", cwd, level: "p1", dueAt: "2030-01-02", expiresAt: "2030-01-03T00:00:00Z" },
 		{ env, now: t0 },
 	);
 	assert.equal(created.ok, true);
-	assert.equal(created.task.due_at, "2026-12-18T00:00:00.000Z");
-	assert.equal(created.task.expires_at, "2026-12-19T00:00:00.000Z");
+	assert.equal(created.task.due_at, "2030-01-02T00:00:00.000Z");
+	assert.equal(created.task.expires_at, "2030-01-03T00:00:00.000Z");
 	assert.equal(created.task.overdue, false);
 	assert.equal(created.task.stale, false);
 
@@ -73,7 +74,7 @@ test("timeliness: due/expires parse, overdue/stale flags, stale claim skip and u
 	assert.equal(badExp.ok, false);
 	assert.equal(badExp.reason, "invalid-expires-at");
 
-	const tAfterDue = Date.parse("2026-12-18T12:00:00Z");
+	const tAfterDue = Date.parse("2030-01-02T12:00:00Z");
 	const listed = listTasks({ cwd }, { env, now: tAfterDue });
 	const cur = listed.tasks.find((x) => x.id === created.task.id);
 	assert.equal(cur.overdue, true);
@@ -82,7 +83,7 @@ test("timeliness: due/expires parse, overdue/stale flags, stale claim skip and u
 	assert.equal(listTasks({ cwd, due: true }, { env, now: tAfterDue }).tasks.length, 1);
 	assert.equal(listTasks({ cwd, due: true }, { env, now: t0 }).tasks.length, 0);
 
-	const tStale = Date.parse("2026-12-19T00:00:01Z");
+	const tStale = Date.parse("2030-01-03T00:00:01Z");
 	const staleList = listTasks({ cwd, stale: true }, { env, now: tStale });
 	assert.deepEqual(staleList.tasks.map((x) => x.id), [created.task.id]);
 	const auto = claimTask({ cwd }, { env, now: tStale });
@@ -92,9 +93,9 @@ test("timeliness: due/expires parse, overdue/stale flags, stale claim skip and u
 	assert.equal(byId.ok, false);
 	assert.equal(byId.reason, "task-stale");
 
-	const renewed = updateTask(created.task.id, { expiresAt: "2026-12-20T00:00:00Z" }, { env, now: tStale, actor: "tester" });
+	const renewed = updateTask(created.task.id, { expiresAt: "2030-01-04T00:00:00Z" }, { env, now: tStale, actor: "tester" });
 	assert.equal(renewed.ok, true);
-	assert.equal(renewed.task.expires_at, "2026-12-20T00:00:00.000Z");
+	assert.equal(renewed.task.expires_at, "2030-01-04T00:00:00.000Z");
 	const claimed = claimTask({ cwd }, { env, now: tStale });
 	assert.equal(claimed.ok, true);
 	assert.equal(claimed.task.id, created.task.id);
