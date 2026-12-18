@@ -16,6 +16,7 @@ import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harne
 
 async function setup(options = {}) {
 	const agent = makeAgentDir();
+	if (options.config) agent.writeConfig(options.config);
 	const mod = await loadExtension(agent.dir, { asChild: Boolean(options.asChild) });
 	const host = createHost((pi) => mod.default(pi), options);
 	const provider = lookupHandoffProvider();
@@ -221,5 +222,61 @@ test("审计写 goal：tool 通道 ≤200 字符截断；hub 通道在 dispatch 
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
+	}
+});
+
+test("brief 自动附带验收标准 + taskboard 快照 + 未收尾项；acceptance 参数落盘", async () => {
+	const { agent, host, provider } = await setup({ sessionId: "session-accept-1" });
+	try {
+		const brief = `Ship the release notes: read ${DONE}, then verify with npm run validate.`;
+		const out = await provider.submit(host.ctx, {
+			kind: "tool",
+			brief,
+			acceptance: "npm run validate rc=0",
+		});
+		assert.equal(out.ok, true);
+		const saved = readFileSync(out.briefFile, "utf8");
+		assert.ok(saved.includes(brief));
+		assert.match(saved, /## 验收标准（acceptance）/);
+		assert.ok(saved.includes("npm run validate rc=0"));
+		assert.match(saved, /## 任务板快照/);
+		assert.match(saved, /## 未收尾项（自动采集，不许静默丢）/);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("closingGate:block 遇到脏工作区拒收（unclosed-work）；warn 只写进 brief", async () => {
+	const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { execFileSync } = await import("node:child_process");
+	const cwd = mkdtempSync(join(tmpdir(), "handoff-gate-"));
+	try {
+		execFileSync("git", ["init", "-q"], { cwd });
+		writeFileSync(join(cwd, "dirty.txt"), "uncommitted\n");
+		const brief = `Ship the release notes: read ${DONE}, then verify with npm run validate.`;
+		const blocked = await setup({ cwd, config: { closingGate: "block" }, sessionId: "sess-gate-1" });
+		try {
+			const r = await blocked.provider.submit(blocked.host.ctx, { kind: "tool", brief });
+			assert.equal(r.ok, false);
+			assert.equal(r.reason, "unclosed-work");
+			assert.match(r.message, /脏工作区/);
+		} finally {
+			blocked.agent.cleanup();
+			clearSwitchEnv();
+		}
+		const warn = await setup({ cwd, config: { closingGate: "warn" } });
+		try {
+			const r = await warn.provider.submit(warn.host.ctx, { kind: "tool", brief });
+			assert.equal(r.ok, true);
+			const saved = readFileSync(r.briefFile, "utf8");
+			assert.match(saved, /脏工作区/);
+		} finally {
+			warn.agent.cleanup();
+			clearSwitchEnv();
+		}
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
 	}
 });

@@ -32,6 +32,10 @@
 - **任务等级（`level`）**：`p0 > p1 > p2(默认) > p3`，与数值 `priority` 正交；可领取排序 = `priority DESC, level ASC, seq ASC`；`list --level pN` 过滤。
 - **时效性（`due_at` / `expires_at`）**：创建/更新可给 ISO 8601 或 `YYYY-MM-DD`（按 UTC 00:00 归一；`none` 清空）。
   `due_at <= now` ⇒ `overdue`（只标记、仍可领取）；`expires_at <= now` ⇒ `stale`（**陈旧即失效**：`ready=false`，自动 claim 跳过、按 id claim 报 `task-stale`，`--force` 可越权；`update <id> --expires-at <when>` 续期）。
+- **验收判据（`acceptance`）与完成门**：`create`/`update --acceptance TEXT` 写可执行验收判据（命令 + 期望，或可核实指针；≤4KiB）。
+  `done` 的 `gate` 取值 `pass | fail | unverified`，**缺省 `unverified`**（未核实完成，`list`/`show`/指针/`brief` 都显式标记）；
+  `--gate pass` 必须同时满足：任务有非空 `acceptance`、`--evidence` 非空、`--summary` 非空，否则 exit 3 `verification-required`；
+  `done --gate fail` 仍把任务置 `failed`。`taskboard run` 在任务有 acceptance 时用 exit 0 作 evidence 记 `pass`，否则记 `unverified`。
 - **进度描述（`progress_note`）**：`progress --note` / `note` 把最新描述落到任务行（不只事件日志），`list`/`show`/指针文件都能读到。
 - **轮回已完成任务（`rotate` / archived）**：终态任务按保留策略移出活跃面 —— 只置 `archived_at`（不删行、不删 events）。默认每 board 保留最近 10 条且完成 >3 天才归档；`rotate --keep N` / `--older-than DAYS` 显式覆盖；`pump --once` 每拍按默认策略自动轮转（无候选零写盘）。默认 `list`/`brief`/`claim` 不含 archived；`show <id>` 仍可读，`list --archived` 才包含。
 - **自动更新任务指针（`index` + `board_config.pointer_file`）**：生成块（`<!-- BEGIN generated:taskboard-pointer -->` … `END`）只由 `board.db` 现算（不含生成时间 ⇒ 重复 `--write` 幂等），块外逐字节不动；`index --check` 漂移/文件缺失 exit 1（门禁可用）。`config <board> --pointer-file F` 后，该 board 的每次状态变更（create/claim/progress/done/update/rotate/pump…）都在事务提交后自动刷新该文件（旁路，失败不影响板状态）。`index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]`。
@@ -39,18 +43,18 @@
 ## CLI 速查
 
 ```bash
-taskboard create "修 X" --cwd . --spec-file brief.md [--dep t-...] [--lock repo:write] [--draft] [--key K] \
+taskboard create "修 X" --cwd . --acceptance "npm test rc=0" --spec-file brief.md [--dep t-...] [--lock repo:write] [--draft] [--key K] \
        [--level p0|p1|p2|p3] [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] \
        [--notify-session SID | --notify-label lane:L1]
 taskboard list [--cwd .] [--ready] [--state S] [--all] [--level pN] [--due|--overdue] [--stale] [--archived] [--json]
-taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T]
+taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT]
 taskboard rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]
 taskboard index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]
 taskboard show <id> [--json]
 taskboard claim [--cwd .] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]
 taskboard heartbeat <id> --token T [--ttl 30m]
 taskboard progress <id> --token T --percent 40 --note "跑了一半"
-taskboard done <id> --token T --gate pass --summary "..." --evidence "..."     # gate fail ⇒ 任务 failed
+taskboard done <id> --token T --gate pass --summary "..." --evidence "..."     # 缺 acceptance/evidence/summary ⇒ 拒收；gate fail ⇒ 任务 failed；缺省 gate=unverified
        [--notify-session SID | --notify-label lane:L1]   # 可覆盖任务上的订阅目标
 taskboard fail <id> --token T --error "..."      # 或 block --needs "..." / release
 taskboard dep add <id> <depId>                   # 增量加依赖（查环） / dep rm
@@ -161,7 +165,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 91 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、假 hub fetch 与 CLI 接线）
+npm test -w pi-taskboard     # 93 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、假 hub fetch 与 CLI 接线）
 npm run typecheck -w pi-taskboard
 ```
 

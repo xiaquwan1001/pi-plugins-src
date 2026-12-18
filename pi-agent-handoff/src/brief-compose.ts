@@ -51,6 +51,94 @@ export function repoFacts(cwd: string, exec: FactsExec = defaultFactsExec(cwd)):
 	return { commits, dirty: dirtyLine, pointers };
 }
 
+export interface TaskboardBriefFacts {
+	line: string;
+	active: Array<{ id: string; state: string; title: string; level?: string; acceptance?: string }>;
+	unaccepted: number;
+	nextMarker: { next?: string; todo?: string; human?: string; at?: string } | null;
+}
+
+/** 只读采集本 cwd 的 taskboard 快照（经公开 CLI `taskboard brief --cwd ... --json`；不可用返回 null）。 */
+export function taskboardBriefFacts(cwd: string, exec: FactsExec = defaultFactsExec(cwd)): TaskboardBriefFacts | null {
+	try {
+		const raw = exec("taskboard", ["brief", "--cwd", cwd, "--json"]).trim();
+		if (!raw) return null;
+		const parsed = JSON.parse(raw.split("\n").at(-1) ?? raw);
+		if (!parsed || parsed.ok !== true) return null;
+		return {
+			line: String(parsed.line ?? ""),
+			active: Array.isArray(parsed.active) ? parsed.active : [],
+			unaccepted: Number(parsed.unaccepted ?? 0),
+			nextMarker: parsed.nextMarker && typeof parsed.nextMarker === "object" ? parsed.nextMarker : null,
+		};
+	} catch {
+		return null;
+	}
+}
+
+/** 收尾闸会报出来的未收尾项（脏工作区 / 缺 acceptance 的活跃任务 / 仍挂着的 next marker）。 */
+export function unclosedItems(cwd: string, exec: FactsExec = defaultFactsExec(cwd)): string[] {
+	const items: string[] = [];
+	let dirty = "";
+	try {
+		dirty = exec("git", ["status", "--short"]).trim();
+	} catch {
+		/* 非 git / git 不可用 */
+	}
+	if (dirty) items.push(`脏工作区（${dirty.split("\n").filter(Boolean).length} 项未提交）`);
+	const tb = taskboardBriefFacts(cwd, exec);
+	if (tb) {
+		const missing = tb.active.filter((t) => !String(t.acceptance ?? "").trim());
+		if (missing.length) items.push(`${missing.length} 条活跃任务缺 acceptance（${missing.map((t) => t.id).join(",")}）`);
+		if (tb.nextMarker?.next) items.push(`pi-auto next marker 仍挂着：${tb.nextMarker.next}`);
+	}
+	return items;
+}
+
+/** 交接 brief 的自动收尾段：验收标准（如有）+ taskboard 快照 + 未收尾项（与手工 brief 一起落盘）。 */
+export function closingSection(cwd: string, exec: FactsExec = defaultFactsExec(cwd), acceptance?: string): string {
+	const acc = String(acceptance ?? "").trim();
+	const lines: string[] = [];
+	if (acc) lines.push("## 验收标准（acceptance）", acc, "");
+	const tb = taskboardBriefFacts(cwd, exec);
+	lines.push(`## 任务板快照（taskboard brief --cwd ${cwd}）`);
+	if (!tb) {
+		lines.push("（未取到 taskboard brief：确认本 cwd 的工作是否已入板，勿静默丢待办）");
+	} else {
+		lines.push(tb.line);
+		for (const t of tb.active) {
+			const taskAcc = String(t.acceptance ?? "").trim() || "【缺 acceptance】";
+			lines.push(`- ${t.id} [${t.state}] ${t.title} · 验收: ${taskAcc}`);
+		}
+		if (tb.nextMarker?.next) {
+			const m = tb.nextMarker;
+			lines.push(
+				`- pi-auto next marker：${m.next}${m.todo ? ` | todo: ${m.todo}` : ""}${m.human ? ` | human: ${m.human}` : ""}`,
+			);
+		}
+	}
+	lines.push("", "## 未收尾项（自动采集，不许静默丢）");
+	let dirty = "";
+	try {
+		dirty = exec("git", ["status", "--short"]).trim();
+	} catch {
+		/* ignore */
+	}
+	const dirtyLines = dirty ? dirty.split("\n").filter(Boolean) : [];
+	const missing = tb ? tb.active.filter((t) => !String(t.acceptance ?? "").trim()) : [];
+	if (!acc) lines.push("- 未显式给出 acceptance（新会话不得在无验收判据下宣布完成；或在 taskboard 用 --acceptance 补齐）");
+	if (!dirtyLines.length && !missing.length && !(tb?.nextMarker?.next)) {
+		lines.push("- （无脏工作区 / 无缺 acceptance 活跃任务 / 无 next marker）");
+	}
+	if (dirtyLines.length) {
+		lines.push(`- 脏工作区（${dirtyLines.length} 项未提交；收尾前 commit 或写明未提交原因）：`);
+		for (const line of dirtyLines.slice(0, 10)) lines.push(`  ${line}`);
+	}
+	for (const t of missing) lines.push(`- 任务 ${t.id} 缺 acceptance：${t.title}`);
+	if (tb?.nextMarker?.next) lines.push(`- next marker 仍挂着：${tb.nextMarker.next}（watcher 可能再开一个会话；确认它不是重复接手）`);
+	return lines.join("\n");
+}
+
 export type RenewFacts = {
 	/** 本会话这批做完了什么（agent 写的 1-3 行）= 新会话的「不要重做」清单。 */
 	done: string;

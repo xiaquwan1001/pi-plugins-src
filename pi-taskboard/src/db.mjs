@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 	title TEXT NOT NULL,
 	spec TEXT NOT NULL DEFAULT '',
 	spec_path TEXT,
+	acceptance TEXT NOT NULL DEFAULT '',
 	role TEXT NOT NULL DEFAULT 'worker',
 	state TEXT NOT NULL,
 	priority INTEGER NOT NULL DEFAULT 0,
@@ -146,8 +147,9 @@ function addColumnIfMissing(db, table, column, definition) {
 	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-/** v1 -> v2 增量迁移：只加列（level/due_at/expires_at/progress_note/archived_at + board_config.pointer_file），旧行保持可读。 */
+/** v1 -> v3 增量迁移：只加列（level/due_at/expires_at/progress_note/archived_at/acceptance + board_config.pointer_file），旧行保持可读。 */
 function migrateSchema(db) {
+	addColumnIfMissing(db, "tasks", "acceptance", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");
 	addColumnIfMissing(db, "tasks", "due_at", "TEXT");
 	addColumnIfMissing(db, "tasks", "expires_at", "TEXT");

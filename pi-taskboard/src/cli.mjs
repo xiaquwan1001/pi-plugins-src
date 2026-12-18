@@ -138,12 +138,12 @@ function readResultFile(file) {
 function usage() {
 	return [
 		"taskboard <command> [args] [--json]",
-		"  create <title> --cwd DIR [--board B] [--spec TEXT] [--spec-file F] [--role worker|researcher|reviewer]",
+		"  create <title> --cwd DIR [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer]",
 		"                 [--dep ID]... [--lock key[:n]]... [--priority N] [--level p0|p1|p2|p3]",
 		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--draft] [--key K]",
 		"                 [--notify-session SID] [--notify-label LABEL]",
 		"  list [--board B|--cwd DIR] [--state S] [--ready] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
-		"  update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T]",
+		"  update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT]",
 		"  rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]",
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
@@ -152,7 +152,7 @@ function usage() {
 		"  heartbeat <id> --token T [--ttl 30m]",
 		"  progress <id> --token T [--percent N] [--note TEXT]",
 		"  note <id> --token T <text>",
-		"  done <id> --token T [--gate pass|fail] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
+		"  done <id> --token T [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
 		"           [--notify-session SID] [--notify-label LABEL]",
 		"  fail <id> --token T --error TEXT [--notify-session SID] [--notify-label LABEL]",
 		"  block <id> --token T --needs TEXT [--notify-session SID] [--notify-label LABEL]",
@@ -219,10 +219,15 @@ async function runWrapped(positionals, flags, env, opts = {}) {
 	});
 	clearInterval(timer);
 	if (code === 0) {
+		const evidence = [`taskboard run exit 0: ${cmd.join(" ")}`];
 		const done = completeTask(
 			t.id,
 			claimed.token,
-			{ gate: "pass", summary: flags.summary ?? `run exit 0: ${cmd.join(" ")}` },
+			{
+				gate: String(t.acceptance ?? "").trim() ? "pass" : "unverified",
+				summary: flags.summary ?? `run exit 0: ${cmd.join(" ")}`,
+				evidence,
+			},
 			{ env },
 		);
 		return done;
@@ -270,6 +275,7 @@ export async function main(argv, opts = {}) {
 						board: flags.board,
 						spec: flags.spec,
 						specFile: flags["spec-file"],
+						acceptance: flags.acceptance,
 						role: flags.role,
 						deps,
 						locks: flags.lock,
@@ -320,6 +326,7 @@ export async function main(argv, opts = {}) {
 				if (flags.title !== undefined) input.title = flags.title;
 				if (flags["due-at"] !== undefined) input.dueAt = flags["due-at"];
 				if (flags["expires-at"] !== undefined) input.expiresAt = flags["expires-at"];
+				if (flags.acceptance !== undefined) input.acceptance = flags.acceptance;
 				input.actor = identity.owner;
 				result = updateTask(id, input, { env, now });
 				break;

@@ -193,13 +193,15 @@ function buildBrief(task, reservation, now) {
 		"",
 		task.spec ? task.spec : "（无补充说明，标题即任务。）",
 		"",
+		`验收判据（acceptance）：${task.acceptance ? task.acceptance : "（未设置——done --gate pass 会被拒；先 taskboard update " + task.id + " --acceptance \"命令/期望\"）"}`,
+		"",
 		"执行约定（必须遵守）：",
 		`1. 先领取：运行 taskboard claim ${task.id} --reserve ${reservation.token} --json`,
 		`   - 若返回 exit 3（reservation 已过期/被替换/任务不可领取），立即停手，不做任何文件修改，直接退出。`,
 		`2. 领取成功后，环境/输出中有 TASK_ID / TASK_ATTEMPT / TASK_TOKEN（JSON 里的 token）。`,
 		`   - 租约默认 30 分钟；长任务请每 10 分钟左右运行 taskboard heartbeat ${task.id} --token <token>（心跳截止约 ${heartbeatAt}）。`,
 		`   - 进度：taskboard progress ${task.id} --token <token> --percent <0-100> --note "..."`,
-		`3. 完成：taskboard done ${task.id} --token <token> --gate pass --summary "..." --evidence "..."`,
+		`3. 完成：taskboard done ${task.id} --token <token> --gate pass --summary "..." --evidence "实际命令与输出/文件指针"（缺 acceptance/evidence/summary 会被拒；未核实只能 --gate unverified）`,
 		`   失败：taskboard fail ${task.id} --token <token> --error "..."；缺少外部条件：taskboard block ${task.id} --token <token> --needs "..."`,
 	].join("\n");
 }

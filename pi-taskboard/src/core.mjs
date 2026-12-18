@@ -9,7 +9,7 @@ import { pidAlive, procStart } from "pi-plugin-kit";
 import { openDb, withRead, withTx } from "./db.mjs";
 import { inputError, stateError } from "./errors.mjs";
 import { parseNotifyInput, sendTaskNotification } from "./mailbox.mjs";
-import { realCwd } from "./paths.mjs";
+import { nextMarkerDir, realCwd } from "./paths.mjs";
 import { syncPointers } from "./pointer.mjs";
 
 export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
@@ -22,6 +22,7 @@ const ORDER_SQL = `priority DESC, ${LEVEL_ORDER_SQL} ASC, seq ASC`;
 export const LIMITS = {
 	titleChars: 160,
 	specBytes: 12 * 1024,
+	acceptanceBytes: 4 * 1024,
 	summaryChars: 600,
 	summaryLines: 6,
 	roleChars: 32,
@@ -102,6 +103,12 @@ function timelinessOf(row, now) {
 		overdue: !terminal && due !== null && now > due,
 		stale: !terminal && exp !== null && now > exp,
 	};
+}
+
+export function normalizeEvidence(value) {
+	if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+	const text = String(value ?? "").trim();
+	return text ? [text] : [];
 }
 
 export function clampSummary(text) {
@@ -313,6 +320,18 @@ function decorate(db, row, { withToken = false, now = Date.now() } = {}) {
 	const waiting = waitingOn(db, t.id);
 	t.waiting_on = waiting;
 	t.ready = t.state === "todo" && waiting.length === 0 && !t.stale && !t.archived;
+	if (row.result_json) {
+		try {
+			const parsed = JSON.parse(row.result_json);
+			if (parsed && typeof parsed === "object") {
+				t.gate = parsed.gate ?? null;
+				t.evidence = Array.isArray(parsed.evidence) ? parsed.evidence : [];
+				t.artifacts = Array.isArray(parsed.artifacts) ? parsed.artifacts : [];
+			}
+		} catch {
+			/* 坏 result_json 不影响读任务 */
+		}
+	}
 	const lease = leaseOf(db, t.id);
 	if (lease) {
 		const { token, ...withoutToken } = lease;
@@ -509,6 +528,10 @@ function createTaskInner(db, input, ctx) {
 	if (Buffer.byteLength(spec, "utf8") > LIMITS.specBytes) {
 		return inputError("invalid-spec", `spec must be ≤${LIMITS.specBytes} bytes`);
 	}
+	const acceptance = typeof input.acceptance === "string" ? input.acceptance.trim() : "";
+	if (Buffer.byteLength(acceptance, "utf8") > LIMITS.acceptanceBytes) {
+		return inputError("invalid-acceptance", `acceptance must be ≤${LIMITS.acceptanceBytes} bytes`);
+	}
 	const role = input.role === undefined || input.role === null || input.role === "" ? "worker" : String(input.role);
 	if (!ROLES.includes(role)) return inputError("invalid-role", `role must be one of ${ROLES.join("|")}`);
 	const board = input.board ? String(input.board).trim() : boardForCwd(cwd);
@@ -557,6 +580,7 @@ function createTaskInner(db, input, ctx) {
 				existing.title === title &&
 				existing.cwd === cwd &&
 				existing.spec === spec &&
+				(existing.acceptance ?? "") === acceptance &&
 				existing.board === board &&
 				(existing.level ?? DEFAULT_LEVEL) === level &&
 				(existing.due_at ?? null) === dueAt &&
@@ -574,8 +598,8 @@ function createTaskInner(db, input, ctx) {
 	while (db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(id)) id = newTaskId(now);
 	const createdBy = input.createdBy ?? input.owner ?? input.sessionId ?? null;
 	db.prepare(
-		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, acceptance, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	).run(
 		id,
 		board,
@@ -583,6 +607,7 @@ function createTaskInner(db, input, ctx) {
 		title,
 		spec,
 		specPath,
+		acceptance,
 		role,
 		state,
 		priority,
@@ -612,6 +637,7 @@ function createTaskInner(db, input, ctx) {
 			deps,
 			locks: locksParsed.locks,
 			level,
+			...(acceptance ? { hasAcceptance: true } : {}),
 			...(dueAt ? { dueAt } : {}),
 			...(expiresAt ? { expiresAt } : {}),
 			...(notify.session || notify.label ? { notify: { session: notify.session, label: notify.label } } : {}),
@@ -718,6 +744,33 @@ export function showTask(id, opts = {}) {
 	} finally {
 		if (own) db.close();
 	}
+}
+
+/** 只读 pi-auto 的 next marker：返回与本 cwd 匹配的那条（没有/坏 JSON 返回 null）。 */
+function nextMarkerFor(cwd, env) {
+	try {
+		const dir = nextMarkerDir(env);
+		const files = fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
+		for (const name of files) {
+			try {
+				const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+				if (rec && typeof rec === "object" && path.resolve(String(rec.cwd ?? "")) === path.resolve(cwd)) {
+					return {
+						next: String(rec.next ?? ""),
+						todo: String(rec.todo ?? ""),
+						human: String(rec.human ?? ""),
+						at: String(rec.at ?? ""),
+						sessionId: String(rec.sessionId ?? ""),
+					};
+				}
+			} catch {
+				/* 坏 marker 跳过 */
+			}
+		}
+	} catch {
+		/* 目录不存在 = 没有 marker */
+	}
+	return null;
 }
 
 function safeJson(text) {
@@ -968,14 +1021,42 @@ function finishInner(db, id, token, input, ctx, mode, pending = []) {
 	}
 	const leaseAns = requireLease(db, task, token);
 	if (leaseAns.error) return leaseAns.error;
-	const gate = input.gate === "fail" ? "fail" : "pass";
+	let gate;
+	if (mode === "done") {
+		const rawGate = input.gate === undefined || input.gate === null || input.gate === "" ? "unverified" : String(input.gate).trim().toLowerCase();
+		if (!["pass", "fail", "unverified"].includes(rawGate)) {
+			return inputError("invalid-gate", "gate must be one of pass|fail|unverified");
+		}
+		gate = rawGate;
+		if (gate === "pass") {
+			const acceptance = String(task.acceptance ?? "").trim();
+			const evidence = normalizeEvidence(input.evidence);
+			const summaryText = String(input.summary ?? "").trim();
+			if (!acceptance) {
+				return stateError(
+					"verification-required",
+					`task ${id} has no acceptance criteria; set it with taskboard update ${id} --acceptance "..." before done --gate pass`,
+				);
+			}
+			if (!evidence.length) {
+				return stateError("verification-required", "done --gate pass requires --evidence (command/result output or file pointer)");
+			}
+			if (!summaryText) {
+				return stateError("verification-required", "done --gate pass requires --summary");
+			}
+		} else if (gate === "unverified" && !String(input.summary ?? "").trim()) {
+			return inputError("invalid-summary", "done requires --summary");
+		}
+	} else {
+		gate = input.gate === "fail" ? "fail" : "pass";
+	}
 	const status = mode === "done" ? (gate === "fail" ? "failed" : "done") : "failed";
-	const summary = clampSummary(input.summary ?? input.error ?? (mode === "done" ? "(no summary)" : "(no error)"));
+	const summary = clampSummary(input.summary ?? input.error ?? "(no error)");
 	const result = {
 		status,
 		gate,
 		summary,
-		evidence: Array.isArray(input.evidence) ? input.evidence : input.evidence ? [String(input.evidence)] : [],
+		evidence: normalizeEvidence(input.evidence),
 		artifacts: Array.isArray(input.artifacts) ? input.artifacts : input.artifacts ? [String(input.artifacts)] : [],
 		...(input.result !== undefined ? { result: input.result } : {}),
 	};
@@ -1238,6 +1319,15 @@ export function updateTask(id, input = {}, opts = {}) {
 				args.push(title);
 				changed.title = title;
 			}
+			if (input.acceptance !== undefined) {
+				const acceptance = String(input.acceptance ?? "").trim();
+				if (Buffer.byteLength(acceptance, "utf8") > LIMITS.acceptanceBytes) {
+					return inputError("invalid-acceptance", `acceptance must be ≤${LIMITS.acceptanceBytes} bytes`);
+				}
+				sets.push("acceptance = ?");
+				args.push(acceptance);
+				changed.acceptance = acceptance;
+			}
 			if (input.dueAt !== undefined || input.expiresAt !== undefined) {
 				if (input.dueAt !== undefined) {
 					const parsed = parseWhen(input.dueAt, "due-at");
@@ -1254,7 +1344,7 @@ export function updateTask(id, input = {}, opts = {}) {
 					changed.expiresAt = parsed.value;
 				}
 			}
-			if (sets.length === 0) return inputError("invalid-input", "update requires at least one of: level, priority, dueAt, expiresAt, title");
+			if (sets.length === 0) return inputError("invalid-input", "update requires at least one of: level, priority, dueAt, expiresAt, title, acceptance");
 			sets.push("updated_at = ?", "version = version + 1");
 			args.push(iso(now));
 			db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
@@ -1517,15 +1607,43 @@ export function brief(opts = {}) {
 				`taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyRows.length}` +
 				`${readyRows[0] ? ` next=${readyRows[0].id}` : ""}` +
 				` overdue=${overdue.length} stale=${stale.length} blocked=${blockedRows.length} archived=${archived}`;
-			return {
+			const focus = opts.cwd ? (() => {
+		try {
+			return realCwd(opts.cwd);
+		} catch {
+			return opts.cwd;
+		}
+	})() : null;
+	return {
 				ok: true,
 				line,
 				counts,
+				nextMarker: focus ? nextMarkerFor(focus, env) : null,
 				ready: readyRows.length,
-				next: readyRows[0] ? { id: readyRows[0].id, title: readyRows[0].title, level: readyRows[0].level, priority: readyRows[0].priority } : null,
+				next: readyRows[0]
+					? {
+							id: readyRows[0].id,
+							title: readyRows[0].title,
+							level: readyRows[0].level,
+							priority: readyRows[0].priority,
+							acceptance: readyRows[0].acceptance ?? "",
+						}
+					: null,
 				overdue: overdue.map((r) => ({ id: r.id, due_at: r.due_at, level: r.level, title: r.title })),
 				stale: stale.map((r) => ({ id: r.id, expires_at: r.expires_at, level: r.level, title: r.title })),
 				blocked: blockedRows.map((r) => ({ id: r.id, needs: r.needs, title: r.title })),
+				active: active
+					.filter(notTerminal)
+					.sort((a, b) => Number(b.priority) - Number(a.priority) || LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) || Number(a.seq) - Number(b.seq))
+					.map((r) => ({
+						id: r.id,
+						state: r.state,
+						title: r.title,
+						level: r.level ?? DEFAULT_LEVEL,
+						priority: r.priority,
+						acceptance: r.acceptance ?? "",
+					})),
+				unaccepted: active.filter((r) => notTerminal(r) && !String(r.acceptance ?? "").trim()).length,
 				archived,
 			};
 		});
@@ -1546,6 +1664,7 @@ export function formatClaimText(result) {
 		`board: ${t.board}  cwd: ${t.cwd}  role: ${t.role}`,
 		`title: ${t.title}`,
 	];
+	if (t.acceptance) lines.push(`acceptance: ${t.acceptance}`);
 	if (t.spec) lines.push("spec:", t.spec);
 	if (Array.isArray(t.locks) && t.locks.length) lines.push(`locks: ${t.locks.map((l) => `${l.resource}:${l.amount}`).join(", ")}`);
 	lines.push(`next: taskboard progress/done/heartbeat ${t.id} --token ${result.token}`);
@@ -1557,7 +1676,15 @@ export function formatListText(result) {
 	if (!result.tasks.length) return "(no tasks)";
 	const lines = ["ID                 STATE      LVL PRI ATT  PROG  BOARD                TITLE"];
 	for (const t of result.tasks) {
-		const flags = [t.overdue ? "OVERDUE" : null, t.stale ? "STALE" : null, t.archived ? "ARCHIVED" : null].filter(Boolean).join(",");
+		const flags = [
+			t.overdue ? "OVERDUE" : null,
+			t.stale ? "STALE" : null,
+			t.archived ? "ARCHIVED" : null,
+			t.state === "done" && t.gate === "unverified" ? "UNVERIFIED" : null,
+			!TERMINAL.has(t.state) && !String(t.acceptance ?? "").trim() ? "NO_ACCEPTANCE" : null,
+		]
+			.filter(Boolean)
+			.join(",");
 		lines.push(
 			`${t.id.padEnd(18)} ${t.state.padEnd(10)} ${String(t.level ?? "p2").padEnd(3)} ${String(t.priority).padStart(3)} ${String(t.attempt).padStart(2)}/${String(t.max_attempts).padEnd(2)} ${String(t.progress).padStart(3)}%  ${t.board.slice(0, 20).padEnd(20)} ${t.title}${flags ? ` [${flags}]` : ""}`,
 		);
@@ -1585,7 +1712,11 @@ export function formatShowText(result) {
 	if (t.queue_reason) lines.push(`queue_reason: ${t.queue_reason}`);
 	if (t.needs) lines.push(`needs: ${t.needs}`);
 	if (t.last_error) lines.push(`last_error: ${t.last_error}`);
+	if (t.acceptance) lines.push(`acceptance: ${t.acceptance.replace(/\n/g, " ⏎ ")}`);
 	if (t.result_summary) lines.push(`result: ${t.result_summary.replace(/\n/g, " ⏎ ")}`);
+	if (t.gate) lines.push(`gate: ${t.gate}`);
+	if (Array.isArray(t.evidence) && t.evidence.length) lines.push(`evidence: ${t.evidence.join(" ; ")}`);
+	if (Array.isArray(t.artifacts) && t.artifacts.length) lines.push(`artifacts: ${t.artifacts.join(" ; ")}`);
 	if (t.spec) lines.push("spec:", t.spec);
 	if (result.events?.length) {
 		lines.push("events:");

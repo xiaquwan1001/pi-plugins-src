@@ -14,6 +14,7 @@ import { bootMarker, inChildProcess, readJson } from "pi-plugin-kit";
 const SWITCH_ANSWERS = ["take", "leave", "stay"] as const;
 const SWITCH_POLICIES = ["ask", "take", "leave", "stay"] as const;
 const KICKOFF_MODES = ["pointer", "full"] as const;
+const CLOSING_GATES = ["warn", "block"] as const;
 
 /** `minBriefChars` 的默认值（太短的 brief 不可能是自包含的）。 */
 const DEFAULT_MIN_BRIEF = 40;
@@ -41,6 +42,8 @@ export type HandoffConfig = {
 	 * 而全文仍在盘上（`briefFile`），一份不少。
 	 */
 	kickoffMode: (typeof KICKOFF_MODES)[number];
+	/** 收尾闸：`warn`（默认）= 自动采集的未收尾项写进 brief 不阻断；`block` = 有脏工作区/缺 acceptance 活跃任务/next marker 时拒收交接。 */
+	closingGate: (typeof CLOSING_GATES)[number];
 };
 
 const DEFAULTS: HandoffConfig = {
@@ -49,6 +52,7 @@ const DEFAULTS: HandoffConfig = {
 	switchTimeoutAnswer: "take",
 	minBriefChars: DEFAULT_MIN_BRIEF,
 	kickoffMode: "pointer",
+	closingGate: "warn",
 };
 
 function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -68,6 +72,7 @@ export function readConfig(file: string): HandoffConfig {
 		switchTimeoutAnswer: pick(raw.switchTimeoutAnswer, SWITCH_ANSWERS, DEFAULTS.switchTimeoutAnswer),
 		minBriefChars: Number.isFinite(minBrief) && minBrief > 0 ? minBrief : DEFAULTS.minBriefChars,
 		kickoffMode: pick(raw.kickoffMode, KICKOFF_MODES, DEFAULTS.kickoffMode),
+		closingGate: pick(raw.closingGate, CLOSING_GATES, DEFAULTS.closingGate),
 	};
 }
 
