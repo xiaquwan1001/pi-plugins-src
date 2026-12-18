@@ -1,9 +1,10 @@
 /**
  * hub provider：`pi-hub` 的交接服务（`GET/POST /v1/handoff`）作为交接实现的**第二个来源**。
  *
- * 位置（2026-12-12 职责收敛）：本文件是包内**唯一**读 hub HTTP 契约的地方（endpoint 解析 / 窄令牌 /
- * 错误码映射都在这），`src/provider.ts` 只留「用哪个来源」的选择逻辑。hub 契约要变时改动面就是这一个
- * 文件；想换 transport（socket/unix）也只在这换。不是独立包：拆出去后主包仍必须装它，安装面只增不减。
+ * 位置（2026-12-12 职责收敛 / 2026-12-18 lane B）：本文件是包内**唯一**读 hub HTTP 契约的地方
+ * （能力探活 / 提交 / 错误码映射都在这），`src/provider.ts` 只留「用哪个来源」的选择逻辑。端点解析
+ * （`resolveHubEndpoint` / `isLocalEndpoint` / `hubManaged` / 鉴权头）已委托 L1 `pi-hub-client`，
+ * HTTP 层仍留本文件（handoff 与 peer-agent 失败语义不同，有意不合并）。
  *
  * 为什么需要：hub 固定 `pi --mode rpc`（`pi-hub/src/pi-args.mjs`），rpc 会话里没有 TUI 换会话，
  * 所以「开机/手机拉起的会话」以前根本没有交棒通道（2026-12-10 早上那次静默失败就是这个）。
@@ -25,11 +26,12 @@
  * 失败口径：端点不存在（老 hub / 未 tag）、连不上、401、坏 JSON ⇒ **当没有这个 provider**
  * （调用方退回 `not-tui` 的明确失败），绝不假装交棒成功。
  */
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-
-import { readJson } from "pi-plugin-kit";
+import {
+	authHeaders,
+	hubManaged,
+	isLocalEndpoint,
+	resolveHubEndpoint as resolveHubEndpointInClient,
+} from "pi-hub-client";
 
 /** 交接端点的解析结果。`url` 不带尾斜杠。 */
 export interface HubEndpoint {
@@ -68,68 +70,17 @@ type FetchLike = (url: string, init?: Record<string, unknown>) => Promise<{
 	text?: () => Promise<string>;
 }>;
 
-function configDir(env: NodeJS.ProcessEnv): string {
-	return env.PI_HUB_CONFIG_DIR?.trim() || path.join(os.homedir(), ".config", "pi-hub");
-}
-
-function normalizeHost(host: string | undefined): string {
-	const text = String(host ?? "").trim();
-	// `0.0.0.0` / `::` 是监听地址，不是可连地址；本机会话一律走回环。
-	if (!text || text === "0.0.0.0" || text === "::") return "127.0.0.1";
-	if (text.includes(":") && !text.startsWith("[")) return `[${text}]`;
-	return text;
-}
-
 /**
- * 端点解析：`PI_HUB_URL` > `listen.json`（host/port）> 回环默认端口。
- * 没有 token 也返回（`tokenSource:"none"`）：让调用方按 401 处理，而不是猜「没装 hub」。
+ * 端点解析：委托 L1 `pi-hub-client`（`PI_HUB_URL` > `listen.json` > 回环默认端口；token 窄令牌 > 文件）。
+ * 本文件保留导出名与既有返回形状 `{url, token, tokenSource}`（不把库里的 `port` 字段泄漏给调用方/契约对拍）。
  */
-export function resolveHubEndpoint(env: NodeJS.ProcessEnv = process.env): HubEndpoint | undefined {
-	const dir = configDir(env);
-	const explicit = env.PI_HUB_URL?.trim();
-	let url = explicit ? explicit.replace(/\/+$/, "") : "";
-	if (!url) {
-		const listen = readJson<Record<string, unknown>>(path.join(dir, "listen.json"));
-		const port = Number(listen?.port ?? 6768);
-		const host = normalizeHost(typeof listen?.host === "string" ? listen.host : undefined);
-		if (!Number.isFinite(port) || port <= 0) return undefined;
-		url = `http://${host}:${port}`;
-	}
-	const narrow = env.PI_HUB_TOKEN?.trim();
-	if (narrow) return { url, token: narrow, tokenSource: "PI_HUB_TOKEN" };
-	// 主令牌是纯文本文件（`pi-hub` 的约定）；读不到就退回「没有 token」，由 401 走明确失败。
-	let token = "";
-	try {
-		token = fs.readFileSync(path.join(dir, "token"), "utf8").trim();
-	} catch {
-		token = "";
-	}
-	return { url, token, tokenSource: token ? "config-file" : "none" };
-}
+export const resolveHubEndpoint = (env: NodeJS.ProcessEnv = process.env): HubEndpoint | undefined => {
+	const endpoint = resolveHubEndpointInClient(env);
+	return endpoint ? { url: endpoint.url, token: endpoint.token, tokenSource: endpoint.tokenSource } : undefined;
+};
 
-/**
- * 端点是否在**本机**：指针式 kickoff（`kickoffMode:"pointer"`）只给一个本地文件路径，
- * 而新会话是 hub 那台机器上的 pi 进程 —— 端点不在回环/本机地址时那个文件它读不到，
- * 调用方必须退回全文 kickoff（见 `src/provider.ts` 与 `src/brief.ts` 的 `kickoffFor`）。
- */
-export function isLocalEndpoint(url: string): boolean {
-	let host: string;
-	try {
-		host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
-	} catch {
-		return false;
-	}
-	return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host === "::" || host.endsWith(".localhost");
-}
-
-/** 是否处于 hub 代管会话（`PI_HUB=1` 由 hub spawn 时注入）。 */
-export function hubManaged(env: NodeJS.ProcessEnv = process.env): boolean {
-	return env.PI_HUB?.trim() === "1";
-}
-
-function authHeaders(endpoint: HubEndpoint): Record<string, string> {
-	return endpoint.token ? { authorization: `Bearer ${endpoint.token}` } : {};
-}
+/** 是否处于 hub 代管会话（`PI_HUB=1` 由 hub spawn 时注入）—— 转出 `pi-hub-client`。 */
+export { hubManaged, isLocalEndpoint };
 
 /** 网络/解析类失败一律当「没有这个能力」（返回 `undefined`），让调用方退回明确的 not-tui。 */
 export async function hubCapability(

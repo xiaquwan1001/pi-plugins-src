@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.3.1 — 2026-12-18
+
+- 能力归属收口：hub 端点解析迁 L1 `pi-hub-client` 0.1.0（boot 保留 options 薄适配与 `port` 字段，HTTP 层留原包）；allow 判据迁 L1 `pi-source-gate` 0.1.0（pump 保留剥 `problem` / 内部 realpath / `PI_TASKBOARD_ALLOW_FILE` 优先级 3 处差异）；`parseDurationMs` 与 `pointer` 原子写迁 `pi-plugin-kit` 0.6.4（显式 0644/0700，失败 throw 行为不变）；新增依赖 `pi-hub-client` / `pi-source-gate`，`pi-plugin-kit` pin 0.6.3 → 0.6.4。
+- 已知边界：显式 `PI_HUB_URL` 原样去尾斜杠保留（不再经 URL 重写/补默认端口）；畸形 `listen.json` 端口且无 `--port` 时端点未解析（fail-closed，不再回退 6768，boot 的 `--wait-ready` 文案已守卫）。
+- 用例 103（未变）。
+
 ## 0.3.0 — 2026-12-18
 
 - **工具降载（按需暴露）**：`taskboard` 工具改为 `exposure:"deferred"` + `namespace`（一行 `机械任务领取栏` 描述，完整动词见 `taskboard --help` / `/board`），不再每会话常驻申明 5,807 字符 schema；`session_start` 在宿主注册了 `tool_search` 且未激活时激活它（由 `tool_search` 按需加载完整 schema），没有 `tool_search` 时直接激活 `taskboard` 本身兜底；`inChildProcess()` 早退不变、`session_start` 只激活不重复注册；description 686→418 字符（action enum 与 51 个参数契约完整保留）；CLI/bin/`/board` 能力零变化。

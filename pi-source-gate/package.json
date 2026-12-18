@@ -1,0 +1,45 @@
+{
+  "name": "pi-source-gate",
+  "version": "0.1.0",
+  "description": "Source gate: a zero-dependency Node library for the takeover/allow.json policy surface (fail-closed document parsing with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-coding-agent",
+    "allow",
+    "source-gate",
+    "library"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-source-gate"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-source-gate",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.mts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./index.mjs').then(m=>console.log('pi-source-gate: import ok, exports =', Object.keys(m).length))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  }
+}

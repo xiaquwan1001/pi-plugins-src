@@ -13,13 +13,20 @@
 //   - tick 分工：boot=无 at/every + 桌面闸门；schedule=有 at/every（不过闸门）；all=都跑。
 //   - 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（含全 skip）= 0；用法错 = 2。
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 
-import { agentDir, readJson } from "pi-plugin-kit";
+import { agentDir, parseDurationMs, readJson } from "pi-plugin-kit";
+import {
+	DEFAULT_HUB_PORT,
+	hubConfigDir,
+	normalizeHubHost,
+	resolveHubEndpoint as resolveHubEndpointInClient,
+} from "pi-hub-client";
 
 import { expandHome } from "./paths.mjs";
+
+export { DEFAULT_HUB_PORT, hubConfigDir, normalizeHubHost };
 
 export const BOOT_CONFIG_VERSION = 1;
 export const BOOT_CONFIG_FILE = "boot-sessions.json";
@@ -43,7 +50,6 @@ export const AT_CATCH_UP_MS = 23 * 3_600_000;
 
 /** `POST /v1/sessions` 的超时（服务端要真 spawn pi 并等 ready，实测 5–6 s）。 */
 export const BOOT_OPEN_TIMEOUT_MS = 60_000;
-export const DEFAULT_HUB_PORT = 6768;
 
 /** 桌面闸门：轮询间隔与判据 unit。 */
 export const DEFAULT_POLL_MS = 5000;
@@ -58,13 +64,6 @@ export class BootConfigError extends Error {
 }
 
 // ---------- 路径解析 ----------
-
-export function hubConfigDir(env = process.env) {
-	const explicit = env?.PI_HUB_CONFIG_DIR?.trim();
-	if (explicit) return explicit;
-	const home = env?.HOME?.trim() || os.homedir();
-	return path.join(home, ".config", "pi-hub");
-}
 
 export function bootConfigPath(configDir) {
 	return path.join(configDir, BOOT_CONFIG_FILE);
@@ -703,13 +702,8 @@ export async function awaitDesktopGate({
 
 // ---------- 时长解析 ----------
 
-export function parseDurationMs(text) {
-	const match = /^(\d+)(s|m|h|d)$/i.exec(String(text ?? "").trim());
-	if (!match) return null;
-	const unit = { s: 1000, m: 60 * 1000, h: 60 * 60 * 1000, d: 24 * 60 * 60 * 1000 }[match[2].toLowerCase()];
-	const value = Number(match[1]) * unit;
-	return Number.isSafeInteger(value) ? value : null;
-}
+// 严格时长解析唯一实现在 pi-plugin-kit（2026-12-18 lane D）；这里只转出，保持既有导出名。
+export { parseDurationMs };
 
 export function describeDuration(ms) {
 	if (ms % 86400000 === 0) return `${ms / 86400000}d`;
@@ -720,55 +714,12 @@ export function describeDuration(ms) {
 
 // ---------- hub 薄 HTTP 客户端 ----------
 
-export function normalizeHubHost(host) {
-	const text = String(host ?? "").trim();
-	if (!text || text === "0.0.0.0" || text === "::") return "127.0.0.1";
-	if (text.includes(":") && !text.startsWith("[")) return `[${text}]`;
-	return text;
-}
-
-export function resolveHubEndpoint({ env = process.env, port = null, configDir = null } = {}) {
-	const dir = configDir || hubConfigDir(env);
-	const explicit = env?.PI_HUB_URL?.trim();
-	const portOverride = port === null || port === undefined || port === "" ? null : Number(port);
-	const listen = readJson(path.join(dir, "listen.json"));
-	let url;
-	let resolvedPort = DEFAULT_HUB_PORT;
-	if (explicit) {
-		try {
-			const u = new URL(explicit);
-			if (portOverride !== null && Number.isFinite(portOverride) && portOverride > 0) u.port = String(portOverride);
-			const p = u.port ? Number(u.port) : u.protocol === "https:" ? 443 : 80;
-			resolvedPort = Number.isFinite(p) ? p : DEFAULT_HUB_PORT;
-			const pathPart = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "";
-			url = `${u.protocol}//${u.host}${pathPart}`;
-		} catch {
-			url = explicit.replace(/\/+$/, "");
-			if (portOverride !== null && Number.isFinite(portOverride) && portOverride > 0) resolvedPort = portOverride;
-		}
-	} else {
-		const listenPort = Number(listen?.port ?? 0);
-		const p = portOverride !== null && Number.isFinite(portOverride) && portOverride > 0 ? portOverride : Number.isFinite(listenPort) && listenPort > 0 ? listenPort : DEFAULT_HUB_PORT;
-		const host = normalizeHubHost(typeof listen?.host === "string" ? listen.host : undefined);
-		resolvedPort = p;
-		url = `http://${host}:${p}`;
-	}
-	const narrow = env?.PI_HUB_TOKEN?.trim();
-	let token = "";
-	let tokenSource = "none";
-	if (narrow) {
-		token = narrow;
-		tokenSource = "PI_HUB_TOKEN";
-	} else {
-		try {
-			token = fs.readFileSync(path.join(dir, "token"), "utf8").trim();
-		} catch {
-			token = "";
-		}
-		if (token) tokenSource = "config-file";
-	}
-	return { url, token, tokenSource, port: resolvedPort };
-}
+/**
+ * 端点解析：委托 L1 `pi-hub-client`（2026-12-18 lane B）。本文件保留既有调用形状（options 对象）
+ * 与返回的 `port` 字段（`--wait-ready` 超时提示文案用）；HTTP 层 `hubRequest` 仍留本文件。
+ */
+export const resolveHubEndpoint = ({ env = process.env, port = null, configDir = null } = {}) =>
+	resolveHubEndpointInClient(env, { port, configDir });
 
 export async function hubRequest({
 	endpoint,
@@ -783,14 +734,14 @@ export async function hubRequest({
 	if (body !== undefined) headers["content-type"] = "application/json";
 	let res;
 	try {
-		res = await fetchImpl(`${endpoint.url}${apiPath}`, {
+		res = await fetchImpl(`${endpoint?.url ?? "<unresolved>"}${apiPath}`, {
 			method,
 			headers,
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 			signal: AbortSignal.timeout(timeoutMs),
 		});
 	} catch (error) {
-		const err = new Error(`hub unreachable at ${endpoint.url}${apiPath}: ${error?.message ?? error}`);
+		const err = new Error(`hub unreachable at ${endpoint?.url ?? "<unresolved>"}${apiPath}: ${error?.message ?? error}`);
 		err.code = "hub_unreachable";
 		err.cause = error;
 		throw err;
@@ -995,7 +946,7 @@ export async function runBoot({
 			}
 			if (healthy) break;
 			if (now() >= deadline) {
-				appendErr(`taskboard boot: hub 在 ${describeDuration(waitMs)} 内没有就绪（端口 ${endpoint.port}）`);
+				appendErr(`taskboard boot: hub 在 ${describeDuration(waitMs)} 内没有就绪（端口 ${endpoint?.port ?? "?"}）`);
 				break;
 			}
 			await sleep(500);

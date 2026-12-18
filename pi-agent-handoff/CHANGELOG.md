@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.4 — 2026-12-18
+
+- hub 端点解析（config dir / host 归一 / 端点与 token / 鉴权头 / 本机判定）迁 L1 `pi-hub-client` 0.1.0（HTTP 层与失败语义留原包；新增依赖 `pi-hub-client`）。
+- 已知行为边界：`hubConfigDir` 统一读传入 `env.HOME`（旧实现只用 `os.homedir()`；正常进程等价，自定义 env 时属已记录变化）。
+- 用例 139（+6 skip，未变）。
+
 ## 0.13.3 — 2026-12-18（注入入口迁移 + kit 0.6.3 repin）
 
 - 消息注入改走 `pi-session-inject`：`/handoff-new` 派发用 `injectCommand(pi, "/handoff-new", { deliverAs: "followUp" })`，replacement kickoff 用 `injectUserMessage(replacementCtx, kickoff, { deliverAs: "steer" })`（thenable 与 `.catch` 行为保持）；新增依赖 `pi-session-inject` 0.1.0。

@@ -9,6 +9,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { writeFileAtomic } from "pi-plugin-kit";
+
 import { openDb } from "./db.mjs";
 import { ensureStateRoot } from "./paths.mjs";
 
@@ -202,11 +204,12 @@ function readText(file) {
 	}
 }
 
+// 原子文本写委托 kit `writeFileAtomic`（2026-12-18 lane D）：文件 0644 / 新建目录 0700 由这里显式传，
+// 保持 pointer 既有权限语义；kit 失败返回 false，这里转回抛错（原实现即抛，调用方不需改）。
 function writeAtomic(file, content) {
-	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-	const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-	fs.writeFileSync(tmp, content, { encoding: "utf8", mode: 0o644 });
-	fs.renameSync(tmp, file);
+	if (!writeFileAtomic(file, content, { mode: 0o644, dirMode: 0o700 })) {
+		throw new Error(`taskboard pointer: failed to write ${file}`);
+	}
 }
 
 /**

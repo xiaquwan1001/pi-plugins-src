@@ -100,6 +100,38 @@ export function writeJsonAtomic(file, value, opts = {}) {
 	}
 }
 
+/**
+ * 原子写一份**文本**：先写同目录 tmp 再 rename（同目录内 rename 是原子的）。
+ *
+ * 与 `writeJsonAtomic` 的区别：内容按原样写入（不做 JSON 序列化/包裹），并可为文件与新建目录分别指定 mode。
+ * 失败口径同 kit：任一步失败返回 `false` 且尽力清掉 tmp，不抛（成功返回 `true`）。
+ *
+ * tmp 名带 pid + 时间 + 随机后缀：同进程/跨进程并发写同一目标时互不覆盖，失败清理只删自己那一份。
+ * `opts.mode` 落到文件（如 `0o644`）；`opts.dirMode` 落到新建目录（如 `0o700`）；不传均沿用进程 umask。
+ *
+ * @param {string} file
+ * @param {string} text
+ * @param {{mode?: number, dirMode?: number}} [opts]
+ * @returns {boolean}
+ */
+export function writeFileAtomic(file, text, opts = {}) {
+	const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+	const writeOpts = typeof opts.mode === "number" ? { encoding: "utf8", mode: opts.mode } : { encoding: "utf8" };
+	try {
+		fs.mkdirSync(path.dirname(file), typeof opts.dirMode === "number" ? { recursive: true, mode: opts.dirMode } : { recursive: true });
+		fs.writeFileSync(tmp, text, writeOpts);
+		fs.renameSync(tmp, file);
+		return true;
+	} catch {
+		try {
+			fs.rmSync(tmp, { force: true });
+		} catch {
+			/* 清理也失败：保持原样，不抛 */
+		}
+		return false;
+	}
+}
+
 /** 审计/日志轮转的默认阈值（2 MiB，与 pi-mailbox 的 `LOG_MAX_BYTES` 同值）。 */
 export const DEFAULT_LOG_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -352,6 +384,24 @@ export function parseAfter(raw, now = new Date()) {
 					? 3_600_000
 					: 86_400_000;
 	return new Date(now.getTime() + n * ms);
+}
+
+/**
+ * 严格时长解析：`<正整数><单位>` → 毫秒；认不出返回 `null`（不抛）。
+ *
+ * 口径（与 taskboard `boot.mjs` 迁入前逐字一致，是窄口径，不是 `parseAfter` 的宽松口径）：
+ * 只吃 `^(\d+)(s|m|h|d)$`（大小写不敏感，允许首尾空白因 `trim()`，**不**吃内部空格/中文/全角/前导 `+`/`min` 这类长单位）；
+ * `0s` → `0`；乘出来不是安全整数的（溢出）→ `null`。
+ *
+ * @param {unknown} text
+ * @returns {number | null}
+ */
+export function parseDurationMs(text) {
+	const match = /^(\d+)(s|m|h|d)$/i.exec(String(text ?? "").trim());
+	if (!match) return null;
+	const unit = { s: 1000, m: 60 * 1000, h: 60 * 60 * 1000, d: 24 * 60 * 60 * 1000 }[match[2].toLowerCase()];
+	const value = Number(match[1]) * unit;
+	return Number.isSafeInteger(value) ? value : null;
 }
 
 /**

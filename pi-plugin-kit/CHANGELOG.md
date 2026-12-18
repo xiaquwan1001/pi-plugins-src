@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.6.4 — 2026-12-18
+
+- 新增并导出两个 L0 基元（能力归属 lane D，此前随 0.6.3 之后提交但未 bump 版本，本版补发到 npm）：
+  `parseDurationMs(text)`（严格时长解析：trim + `/^(\d+)(s|m|h|d)$/i`，失败返回 null，isSafeInteger 守卫；自 pi-taskboard 迁入）、
+  `writeFileAtomic(file, text, {mode, dirMode})`（文本原子写：原样文本、失败清理 tmp、返回 boolean；自 pi-taskboard pointer 迁入）。
+- 用例 53 → 59（`test/kit.test.mjs` 补 writeFileAtomic 阴/阳性样本与 parseDurationMs 边界）。
+- 消费方：pi-taskboard 迁入并同步 pin 0.6.4；其余消费方维持既有 pin（0.6.3 / 0.6.1，0.6.4 为 additive 无需 repin）。
+
 ## 0.6.3 — 2026-12-18
 
 - 能力归属收敛第一批：新增并导出 6 个 L0 基元——

@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.9",
+      "version": "0.3.10",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -47,6 +47,30 @@
       "requires": []
     },
     {
+      "dir": "pi-hub-client",
+      "npm": "pi-hub-client",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Hub endpoint resolution: zero-dependency lib for config dir, host normalization, endpoint/token resolution (with port override), auth headers, local-endpoint and managed-session predicates. No HTTP client.",
+      "requires": []
+    },
+    {
+      "dir": "pi-source-gate",
+      "npm": "pi-source-gate",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Source gate: zero-dependency lib for takeover/allow.json (fail-closed parse with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
+      "requires": []
+    },
+    {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
       "version": "6.1.1",
@@ -65,7 +89,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.3",
+      "version": "0.13.4",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -74,6 +98,7 @@
       ],
       "summary": "session_handoff: write a self-contained brief, start a fresh session and hand the work over without a human.",
       "requires": [
+        "pi-hub-client",
         "pi-plugin-kit",
         "pi-session-inject"
       ]
@@ -188,7 +213,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -199,15 +224,17 @@
       ],
       "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in).",
       "requires": [
+        "pi-hub-client",
         "pi-plugin-kit",
-        "pi-session-registry"
+        "pi-session-registry",
+        "pi-source-gate"
       ],
       "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
     },
     {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
-      "version": "0.10.1",
+      "version": "0.10.2",
       "kind": "tool",
       "tier": "optional",
       "loadsAs": [
@@ -241,7 +268,7 @@
     {
       "dir": "pi-plugin-kit",
       "npm": "pi-plugin-kit",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -265,7 +292,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -276,7 +303,9 @@
       ],
       "summary": "Mechanical task claim board: SQLite queue, atomic leases, deps/resource gates; tool is deferred (codemode/tool_search) and pump kickoff is a pointer to the brief file.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-hub-client",
+        "pi-plugin-kit",
+        "pi-source-gate"
       ]
     }
   ]

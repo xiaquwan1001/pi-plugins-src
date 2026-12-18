@@ -25,7 +25,9 @@
     "mcp-stdio-server",
     "pi-plugins-ecosystem",
     "pi-taskboard",
-    "pi-session-inject"
+    "pi-session-inject",
+    "pi-hub-client",
+    "pi-source-gate"
   ],
   "scripts": {
     "verify": "bash tools/verify.sh",

@@ -6,6 +6,8 @@
   { "pkg": "pi-mailbox", "cmd": "test", "apt": "" },
   { "pkg": "pi-session-registry", "cmd": "validate", "apt": "" },
   { "pkg": "pi-session-inject", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-hub-client", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-source-gate", "cmd": "validate", "apt": "" },
   { "pkg": "pi-auto", "cmd": "validate", "apt": "" },
   { "pkg": "pi-undo", "cmd": "validate", "apt": "" },
   { "pkg": "web-search", "cmd": "test", "apt": "" },

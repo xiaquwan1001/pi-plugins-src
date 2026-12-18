@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { appendAuditLine, cancel, every, guard, parseAfter, unref } from "../index.mjs";
+import { appendAuditLine, cancel, every, guard, parseAfter, parseDurationMs, unref } from "../index.mjs";
 
 let dir;
 before(() => {
@@ -48,6 +48,41 @@ test("parseAfter：非法输入抛同文案错误（裸数字 / 空 / 未知单�
 	assert.throws(() => parseAfter("soon", new Date(0)), /认不出时长：soon/);
 	assert.throws(() => parseAfter("5weeks", new Date(0)), /认不出时长：5weeks/);
 	assert.throws(() => parseAfter(undefined, new Date(0)), /认不出时长：undefined/);
+});
+
+// ---------------------------------------------------------------- parseDurationMs
+test("parseDurationMs：只吃 <数字><s|m|h|d>（大小写不敏感），返回毫秒；0s 是 0", () => {
+	const cases = [
+		["60s", 60_000],
+		["5m", 300_000],
+		["2h", 2 * 3_600_000],
+		["1d", 86_400_000],
+		["5M", 300_000],
+		[" 5m ", 300_000],
+		["0s", 0],
+	];
+	for (const [raw, ms] of cases) assert.equal(parseDurationMs(raw), ms, `${JSON.stringify(raw)} ⇒ ${ms}ms`);
+});
+
+test("parseDurationMs：阴性样本返回 null（空白/全角/+5m/150min/非法单位/溢出）不抛", () => {
+	const bad = [
+		"",
+		"   ",
+		"5 m",
+		"５ｍ",
+		"+5m",
+		"-5m",
+		"150min",
+		"5weeks",
+		"1.5h",
+		"5",
+		"nope",
+		"9007199254740992s",
+		"999999999999999999999d",
+		undefined,
+		null,
+	];
+	for (const raw of bad) assert.equal(parseDurationMs(raw), null, `${JSON.stringify(raw)} ⇒ null`);
 });
 
 // ---------------------------------------------------------------- every / cancel / unref

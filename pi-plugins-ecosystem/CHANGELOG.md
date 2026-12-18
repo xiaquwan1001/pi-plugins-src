@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.10 — 2026-12-18
+
+- `catalog.json` refreshed: 新增 pi-hub-client 0.1.0 与 pi-source-gate 0.1.0（两个零依赖 L1 库）；版本刷新 pi-plugin-kit 0.6.4、pi-taskboard 0.3.1、pi-wechat-gateway 0.10.2、pi-agent-handoff 0.13.4、pi-peer-agent 0.6.2、self 0.3.10；requires 同步。Data-plane only（用例 21 未变）。
+
 ## 0.3.9 — 2026-12-18
 
 - `catalog.json` refreshed: 新增 pi-session-inject 0.1.0（lib 条目）与 pi-session-registry 0.1.0；requires 同步（pi-auto / pi-agent-handoff / pi-mailbox / pi-reload-queue / pi-undo 加 `pi-session-inject`；pi-mailbox / pi-peer-agent / pi-wechat-gateway 加 `pi-session-registry`）；版本刷新 pi-plugin-kit 0.6.3、pi-auto-unattended 6.1.1、pi-agent-handoff 0.13.3、pi-mailbox 0.12.3、pi-reload-queue 0.3.1、pi-undo-stack 0.1.8、pi-peer-agent 0.6.1、pi-wechat-gateway 0.10.1、self 0.3.9。Data-plane only（用例 21 未变）。

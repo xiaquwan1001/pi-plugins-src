@@ -61,7 +61,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 
 | 状态根 | 唯一写者 | 读者 | 解析入口 | 判定 |
 |---|---|---|---|---|
-| `<agentDir>/state/auto/**` | **pi-auto** | pi-auto；pi-peer-agent、pi-taskboard（只读 `takeover/allow.json` 无值守白名单） | `pi-auto/src/kit/paths.ts:48`（`autoRoot()`，env `PI_AUTO_AGENT_STATE` 优先） | 单 owner |
+| `<agentDir>/state/auto/**` | **pi-auto** | pi-auto；pi-peer-agent、pi-taskboard、pi-source-gate（只读 `takeover/allow.json` 无值守白名单） | `pi-auto/src/kit/paths.ts:48`（`autoRoot()`，env `PI_AUTO_AGENT_STATE` 优先） | 单 owner |
 | `<agentDir>/state/agent-handoff/**` | **pi-agent-handoff** | pi-agent-handoff | `pi-agent-handoff/src/handoff-api.ts`、`pi-agent-handoff/src/switch-bridge.ts:79` | 单 owner（好边界） |
 | `<agentDir>/state/reload-queue/audit.log` | **pi-reload-queue** | 人 | `pi-reload-queue/extensions/pi-reload-queue.ts:37,43` | 单 owner（轮转口径另有第二份，见下） |
 | mailbox 根 `presence/<pid>.json`、`inbox/<pid>/`、`logs/` | **pi-mailbox**（`inbox/<pid>/`、`logs/`）+ **pi-session-registry**（只写 `presence/<pid>.json`） | pi-mailbox；pi-wechat-gateway（只读 presence 名册，`pi-wechat-gateway/src/presence.ts`）；pi-peer-agent（只读 presence 找同 cwd 活会话，投递归 `mailbox-send` CLI） | `pi-mailbox/src/paths.mjs`（`mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`）；`pi-session-registry/src/registry.mjs#registryRoot()` 同优先级 | 按子目录分工的两个写方（G2 `allowMultipleWriters` 显式登记），多读者 |

@@ -5,9 +5,9 @@
  * 「建平级会话 + 投 kickoff + 10 min 幂等 + 可选停旧会话」，且已在 hub 的窄令牌路由表里。
  * 所以这里只有一次调用，没有两步回退、没有回滚 `DELETE`。
  *
- * 端点口径与 `pi-agent-handoff/src/providers/hub.ts` **同式但独立实现**（PLAN §10：两包独立发布，
- * 不做合并）：`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按回环算）；
- * token `PI_HUB_TOKEN` > `~/.config/pi-hub/token`。hub 契约要变时改动面就是本文件。
+ * 端点解析（`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按回环算）；token
+ * `PI_HUB_TOKEN` > `~/.config/pi-hub/token`）已委托 L1 `pi-hub-client`（2026-12-18 lane B）；本包
+ * 保留自己的 HTTP 层（超时 / AbortSignal / 掉 `from` 重试 / 401 词表与 handoff 不同，有意不合并）。
  *
  * 幂等：**完全交给 hub**（`(from, sha256(brief))` 10 min，进程内表）。`200` 表示命中 hub 幂等，
  * 回同一个 `id`；本包不建第二张表（PLAN §2.4/§8）。
@@ -22,11 +22,7 @@
  * 代价是 `handoffs.json` 少一条 `parentId` 血缘 —— 用 `lineage:"dropped:old_busy"` 显式报出来）。
  * 绝不在 hub 掉线时假装拉起成功（PLAN §1）。
  */
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-
-import { readJson } from "pi-plugin-kit";
+import { authHeaders, resolveHubEndpoint as resolveHubEndpointInClient } from "pi-hub-client";
 
 /**
  * @typedef {{
@@ -56,63 +52,15 @@ export function kindForSource(source) {
 }
 
 /**
- * @param {Record<string, string | undefined>} [env]
- * @returns {string}
- */
-function configDir(env = process.env) {
-	const explicit = env.PI_HUB_CONFIG_DIR?.trim();
-	if (explicit) return explicit;
-	const home = typeof env.HOME === "string" && env.HOME.trim() ? env.HOME.trim() : os.homedir();
-	return path.join(home, ".config", "pi-hub");
-}
-
-/**
- * @param {string | undefined} host
- * @returns {string}
- */
-function normalizeHost(host) {
-	const text = String(host ?? "").trim();
-	// `0.0.0.0` / `::` 是监听地址，不是可连地址；本机会话一律走回环。
-	if (!text || text === "0.0.0.0" || text === "::") return "127.0.0.1";
-	if (text.includes(":") && !text.startsWith("[")) return `[${text}]`;
-	return text;
-}
-
-/**
- * 端点解析：`PI_HUB_URL` > `listen.json`（默认端口 6768）> 回环默认。没有 token 也返回
- * （`tokenSource:"none"`），让调用方按 401 明确失败，而不是猜「没装 hub」。
+ * 端点解析：委托 L1 `pi-hub-client`。本文件保留导出名与既有返回形状 `{url, token, tokenSource}`
+ * （不把库里的 `port` 字段泄漏给调用方/契约对拍）。
  * @param {Record<string, string | undefined>} [env]
  * @returns {HubEndpoint|undefined}
  */
-export function resolveHubEndpoint(env = process.env) {
-	const dir = configDir(env);
-	const explicit = env.PI_HUB_URL?.trim();
-	let url = explicit ? explicit.replace(/\/+$/, "") : "";
-	if (!url) {
-		const listen = readJson(path.join(dir, "listen.json"));
-		const port = Number(listen?.port ?? 6768);
-		if (!Number.isFinite(port) || port <= 0) return undefined;
-		const host = normalizeHost(typeof listen?.host === "string" ? listen.host : undefined);
-		url = `http://${host}:${port}`;
-	}
-	const narrow = env.PI_HUB_TOKEN?.trim();
-	if (narrow) return { url, token: narrow, tokenSource: "PI_HUB_TOKEN" };
-	let token = "";
-	try {
-		token = fs.readFileSync(path.join(dir, "token"), "utf8").trim();
-	} catch {
-		token = "";
-	}
-	return { url, token, tokenSource: token ? "config-file" : "none" };
-}
-
-/**
- * @param {HubEndpoint} endpoint
- * @returns {Record<string,string>}
- */
-function authHeaders(endpoint) {
-	return endpoint.token ? { authorization: `Bearer ${endpoint.token}` } : {};
-}
+export const resolveHubEndpoint = (env = process.env) => {
+	const endpoint = resolveHubEndpointInClient(env);
+	return endpoint ? { url: endpoint.url, token: endpoint.token, tokenSource: endpoint.tokenSource } : undefined;
+};
 
 /**
  * 读 JSON 体：解析失败时如实报 `parsed:false`（调用方据此判 `hub_unreachable`；

@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.6.2 — 2026-12-18
+
+- hub 端点解析迁 L1 `pi-hub-client` 0.1.0（保留本包超时/重试/401 词表，HTTP 层留原包；新增依赖 `pi-hub-client`）。
+- allow.json 判据（`policy.mjs` 转出 + `spawn-api.mjs` 的 `resolveAllowFile` 委托）迁 L1 `pi-source-gate` 0.1.0（`taskboardEnv:false` 保持 peer 旧口径；新增依赖 `pi-source-gate`）。
+- 用例 61（未变）。
+
 ## 0.6.1 — 2026-12-18（名册读面转出 registry + kit 0.6.3 repin）
 
 - 名册读写判据（`listPresence` / `listLivePresence` / `peerSessionPresence` / `peersInCwd` 等）统一来自 `pi-session-registry/lib`，`src/state.mjs` 不再自带第二份实现；新增依赖 `pi-session-registry` 0.1.0。

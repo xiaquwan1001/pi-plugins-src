@@ -7,6 +7,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { agentDir } from "pi-plugin-kit";
+import {
+	allowWorkspace,
+	parseAllowDocument as parseAllowDocumentCore,
+	resolveAllowFile as resolveAllowFileCore,
+} from "pi-source-gate";
 
 import { openDb, withRead, withTx } from "./db.mjs";
 import { iso, boardEnabled, boardMaxParallel, flushNotifications, rotateTasks } from "./core.mjs";
@@ -22,45 +27,26 @@ const SPAWN_COOLDOWN_MS = 60_000;
 // peer-agent 把同 cwd 满额标成 retryable:false（policy 闸），但对 pump 仍是暂时背压，同样进冷却。
 const CAPACITY_REASONS = new Set(["too_many_peer", "too_many_live"]);
 
-function expandHomePath(p, env) {
-	const home = env?.HOME?.trim() || os.homedir();
-	if (p === "~") return home;
-	if (p.startsWith("~/")) return path.join(home, p.slice(2));
-	return p;
-}
-
 /**
- * allow.json 路径：与 pi-peer-agent `resolveAllowFile` 同序
- * `PI_SPAWN_ALLOW_FILE` > `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json`；
- * 额外保留 `PI_TASKBOARD_ALLOW_FILE` 作为本包测试/本机覆盖（放在 PI_SPAWN_ALLOW_FILE 之后）。
+ * allow.json 路径：统一走 `pi-source-gate` `resolveAllowFile`；
+ * 薄适配显式打开 `taskboardEnv`（保留 `PI_TASKBOARD_ALLOW_FILE` 作为本包测试/本机覆盖，
+ * 放在 `PI_SPAWN_ALLOW_FILE` 之后，优先级口径不变）。
  */
 function resolveAllowFile(env) {
-	const explicit = env?.PI_SPAWN_ALLOW_FILE?.trim() || env?.PI_TASKBOARD_ALLOW_FILE?.trim();
-	if (explicit) return expandHomePath(explicit, env);
-	const autoRoot = env?.PI_AUTO_AGENT_STATE?.trim() || path.join(agentDir(env), "state", "auto");
-	return path.join(autoRoot, "takeover", "allow.json");
+	return resolveAllowFileCore(env, { taskboardEnv: true });
 }
 
 function closedAllow() {
 	return { defaultEnabled: false, workspaces: {} };
 }
 
-/** 与 pi-peer-agent `parseAllowDocument` 同式：坏文件/坏条目一律 fail-closed。 */
+/**
+ * 薄适配：pi-source-gate `parseAllowDocument` 失败时带 `problem` 码；本包既有导出形状是精确
+ * `{defaultEnabled, workspaces}`（pump 用例 deepEqual 锁定），这里剥掉 `problem`，fail-closed 语义不变。
+ */
 export function parseAllowDocument(doc) {
-	if (!doc || typeof doc !== "object" || Array.isArray(doc)) return closedAllow();
-	if (doc.version !== 1) return closedAllow();
-	if (typeof doc.defaultEnabled !== "boolean") return closedAllow();
-	const list = doc.workspaces === undefined ? [] : doc.workspaces;
-	if (!Array.isArray(list)) return closedAllow();
-	const workspaces = {};
-	for (const item of list) {
-		if (!item || typeof item !== "object" || Array.isArray(item)) return closedAllow();
-		if (typeof item.path !== "string" || !item.path.trim()) return closedAllow();
-		const enabled = item.enabled === undefined ? true : item.enabled;
-		if (typeof enabled !== "boolean") return closedAllow();
-		workspaces[item.path] = enabled;
-	}
-	return { defaultEnabled: doc.defaultEnabled, workspaces };
+	const { defaultEnabled, workspaces } = parseAllowDocumentCore(doc);
+	return { defaultEnabled, workspaces };
 }
 
 function readAllowFile(env) {
@@ -71,6 +57,7 @@ function readAllowFile(env) {
 	}
 }
 
+/** 薄适配：本包 `workspaceAllowed(allow, cwd)` 内部做 realpath（失败保留原串）后再走共享 `allowWorkspace`。 */
 function workspaceAllowed(allow, cwd) {
 	let cwdReal = String(cwd ?? "");
 	try {
@@ -78,8 +65,7 @@ function workspaceAllowed(allow, cwd) {
 	} catch {
 		/* cwd 不可解析时保持原样比较（与 peer-agent 的 cwdExists 失败路径一致：不允许） */
 	}
-	if (Object.prototype.hasOwnProperty.call(allow.workspaces ?? {}, cwdReal)) return allow.workspaces[cwdReal] === true;
-	return allow.defaultEnabled === true;
+	return allowWorkspace({ defaultEnabled: allow?.defaultEnabled === true, workspaces: allow?.workspaces ?? {} }, cwdReal);
 }
 
 /** 与 pi-peer-agent `countSpawnsThisHour` 同口径：ledger `at` 落在 [now-1h, now] 且 `reused !== true`。 */

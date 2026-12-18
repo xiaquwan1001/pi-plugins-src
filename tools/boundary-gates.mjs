@@ -101,7 +101,8 @@ const STATE_ROOTS = [
 		markers: [/PI_AUTO_AGENT_STATE/, /["']state["']\s*,\s*["']auto["']/, /state\/auto/],
 		writers: ["pi-auto"], // 唯一写方：`pi-auto/src/kit/paths.ts` 的 autoRoot()
 		// 只读：pi-peer-agent 读 `takeover/allow.json`（无值守来源的白名单唯一真源，PLAN §3-2），不写。
-		readers: ["pi-peer-agent", "pi-taskboard"],
+		// pi-source-gate 读同一份 `takeover/allow.json`（L1 共享库，默认路径构造在 resolveAllowFile），不写。
+		readers: ["pi-peer-agent", "pi-taskboard", "pi-source-gate"],
 	},
 	{
 		id: "state/agent-handoff",
@@ -447,12 +448,12 @@ const CAPABILITIES = [
 			/function\s+appendHandoffAudit\s*\([^)]*\)[^{]*\{[\s\S]{0,700}?appendFileSync\s*\(/,
 			/fs\.appendFileSync\s*\([^;]{0,260}?JSON\.stringify\s*\(\s*\{\s*ts\s*:/,
 		],
-		// 本轮 B 批次已把 4 个审计包装改走 kit 的 appendAuditLine（对外签名/JSONL 字段不变）。
+		// 本轮 B 批次已把 4 个审计包装改走 kit 的 appendAuditLine（对外签名/JSONL 字段不变）；
+		// 2026-12-18 lane A 又把 wechat realDeps.log 改走 appendAuditLine（maxBytes=MAX_SAFE_INTEGER 保持不轮转）。
 		owners: ["pi-plugin-kit/index.mjs"],
 		legacy: [
-			// 后续批次：收进 kit appendAuditLine（mailbox 契约出口零依赖例外待评估；wechat 的 log 带 kind）。
+			// 后续批次：收进 kit appendAuditLine（mailbox 契约出口零依赖例外待评估）。
 			"pi-mailbox/src/log.mjs",
-			"pi-wechat-gateway/src/gateway.ts",
 		],
 	},
 	{
@@ -471,26 +472,23 @@ const CAPABILITIES = [
 		// pid/proc 判活（含 /proc starttime 与无 /proc 回退）。
 		patterns: [/function\s+pidAlive\s*\(/],
 		owners: ["pi-plugin-kit/index.mjs"],
+		// 2026-12-18 lane A 收紧：mailbox presence 已纯转出 registry，不再含实现体，已从 legacy 移出。
 		legacy: [
-			// 契约出口零 kit 依赖（2026-12-11 L4 裁定，presence.mjs 在 contract 模块图里）；口径同步改 kit 那份。
-			"pi-mailbox/src/presence.mjs",
 			// 名册库 pi-session-registry/lib 是零 runtime 依赖发布面（纯 Node 可 import），自带同口径 pidAlive。
 			"pi-session-registry/src/registry.mjs",
 		],
 	},
 	{
 		id: "duration-parse",
-		// 相对时长解析（parseAfter；taskboard 的 parseDurationMs 是另一份独立口径）。
+		// 相对时长解析（parseAfter 宽松口径；parseDurationMs 严格窄口径），两份都归 kit。
 		patterns: [
 			/function\s+parseAfter\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?(?:毫秒|秒钟|分钟|钟头)/,
 			/function\s+parseDurationMs\s*\(/,
 		],
 		// 本轮 B 批次已把 parseAfter 收进 kit，pi-auto/src/kit/duration.ts 只剩转出。
+		// 2026-12-18 lane D 把 taskboard boot.mjs 的 parseDurationMs 也收进 kit（boot.mjs 只剩转出）。
 		owners: ["pi-plugin-kit/index.mjs"],
-		legacy: [
-			// 后续批次：taskboard boot 的时长解析统一到 kit parseAfter（先统一返回形状/失败口径）。
-			"pi-taskboard/src/boot.mjs",
-		],
+		legacy: [], // 已收口
 	},
 	{
 		id: "schedule-handles",
@@ -518,8 +516,8 @@ const CAPABILITIES = [
 		legacy: [
 			// 契约出口零 kit 依赖（pi-mailbox/src/contract.mjs 的 atomicWriteJson），永久例外待评估。
 			"pi-mailbox/src/contract.mjs",
-			// 后续批次：taskboard pointer 的 writeAtomic 迁 kit writeJsonAtomic（保留 0644/0700 语义由调用方补）。
-			"pi-taskboard/src/pointer.mjs",
+			// 2026-12-18 lane D：taskboard pointer 的 writeAtomic 已迁 kit writeFileAtomic（文本写 + 显式
+			// 0644/0700 由 pointer 传），不再列 legacy。
 		],
 	},
 	{
@@ -531,14 +529,12 @@ const CAPABILITIES = [
 			/function\s+resolveHubEndpoint\s*\(/,
 			/function\s+resolveLeaseEndpoint\s*\(/,
 		],
-		// 目标 L1 包 pi-hub-client（本轮只定义不实现）。
-		owners: ["pi-hub-client/index.ts"],
+		// L1 库 pi-hub-client（2026-12-18 lane B 已建：只搬 resolver 家族，HTTP 层留原包）。
+		owners: ["pi-hub-client/index.mjs"],
 		legacy: [
-			// 后续批次：四份独立实现收进 L1 pi-hub-client，行为以 contract-check C33 对拍为准。
-			"pi-agent-handoff/src/providers/hub.ts",
+			// pi-auto lease 的严格门槛（PI_HUB=1 + URL + TOKEN + http(s)，不读 listen.json/不回退 token 文件）
+			// 是安全阀，留在原处（唯一 legacy）；handoff/peer/taskboard 已改薄委托 pi-hub-client。
 			"pi-auto/src/units/lease/index.ts",
-			"pi-peer-agent/src/transports/hub.mjs",
-			"pi-taskboard/src/boot.mjs",
 		],
 	},
 	{
@@ -554,20 +550,20 @@ const CAPABILITIES = [
 	},
 	{
 		id: "source-gate",
-		// `takeover/allow.json` 判据（无值守来源白名单）。
+		// `takeover/allow.json` 判据（无值守来源白名单）。按实现体判（problem 码 / 白名单判断 /
+		// hasOwnProperty 条目匹配），peer 的转出与 taskboard pump 的薄适配（剥 problem / realpath）不命中。
 		patterns: [
-			/function\s+parseAllowDocument\s*\(/,
-			/function\s+sourceAllowed\s*\(/,
-			/function\s+allowWorkspace\s*\(/,
-			/function\s+workspaceAllowed\s*\(/,
+			/function\s+parseAllowDocument\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?allow-version/,
+			// 兜底：另一种写法的 parseAllowDocument 实现体（逐条校验并写 workspaces[路径] = enabled）；
+			// 薄转出/薄适配（pump 剥 problem、policy re-export）体内没有这个写表循环，不误伤。
+			/function\s+parseAllowDocument\s*\([^)]*\)[^{]*\{[\s\S]{0,600}?workspaces\s*\[[^\]]+\]\s*=\s*enabled/,
+			/function\s+sourceAllowed\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?UNATTENDED_SOURCES\.includes\s*\(/,
+			/function\s+allowWorkspace\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?hasOwnProperty\.call\s*\(/,
+			/function\s+workspaceAllowed\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?hasOwnProperty\.call\s*\(/,
 		],
-		// 目标 L1 包 pi-source-gate（本轮只定义不实现）。
-		owners: ["pi-source-gate/index.ts"],
-		legacy: [
-			// 后续批次：收进 L1 pi-source-gate（peer 来源闸 / taskboard pump 闸同式两处）。
-			"pi-peer-agent/src/policy.mjs",
-			"pi-taskboard/src/pump.mjs",
-		],
+		// L1 库 pi-source-gate（2026-12-18 lane C 已建：allow 判据唯一实现）。
+		owners: ["pi-source-gate/index.mjs"],
+		legacy: [], // 已收口：peer policy 只转出；taskboard pump 只留薄适配（剥 problem / realpath / env 优先级）
 	},
 	{
 		id: "settle-dispatch",

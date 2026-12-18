@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.2 — 2026-12-18
+
+- 审计 JSONL 追加改走 `pi-plugin-kit` 的 `appendAuditLine`（`maxBytes: Number.MAX_SAFE_INTEGER` 保持既有「不轮转」、`{ts, kind, ...fields}` 字段顺序与失败静默）；`pi-plugin-kit` pin 0.6.1 → 0.6.3。
+- 用例 93 → 94（新增 `realDeps.log → appendAuditLine` 用例）。
+
 ## 0.10.1 — 2026-12-18（名册读面转出 registry）
 
 - 在线名册判据收敛到 `pi-session-registry/lib`：`src/presence.ts` 改为薄包装调用 registry，`src/config.ts` 的 `mailboxRoot` 转出 `registryRoot()`（旧导出名保留）；新增依赖 `pi-session-registry` 0.1.0；`pi-plugin-kit` pin 不变（0.6.1）。

@@ -39,7 +39,7 @@ test("statusReport separates installed, missing, dependency-only and foreign pac
 	assert.ok(report.missing.some((m) => m.entry.npm === "pi-agent-handoff"));
 	assert.deepEqual(
 		report.libs.map((l) => l.entry.npm).sort(),
-		["mcp-stdio-server", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject"],
+		["mcp-stdio-server", "pi-hub-client", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject", "pi-source-gate"],
 	);
 	assert.deepEqual(
 		report.others.map((o) => o.name),
