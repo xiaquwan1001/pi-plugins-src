@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.11 — 2026-12-18
+
+- `catalog.json` refreshed：版本刷新 pi-plugin-kit 0.6.5、pi-session-registry 0.1.1、pi-mailbox 0.12.4、pi-hub-client 0.1.1、pi-source-gate 0.1.1、pi-auto-unattended 6.1.2、pi-taskboard 0.3.2、pi-wechat-gateway 0.10.3、pi-web-search-local 0.5.1、pi-agent-handoff 0.13.5、pi-peer-agent 0.6.3、pi-file-write-guard 0.5.1、pi-session-integrity 0.10.2、pi-reload-queue 0.3.2、self 0.3.11；requires 补 pi-plugin-kit（ecosystem 现依赖零依赖 kit）；`src/settings.mjs#agentDir` 委托 kit。
+- Data-plane only（用例 21 未变）。
+
 ## 0.3.10 — 2026-12-18
 
 - `catalog.json` refreshed: 新增 pi-hub-client 0.1.0 与 pi-source-gate 0.1.0（两个零依赖 L1 库）；版本刷新 pi-plugin-kit 0.6.4、pi-taskboard 0.3.1、pi-wechat-gateway 0.10.2、pi-agent-handoff 0.13.4、pi-peer-agent 0.6.2、self 0.3.10；requires 同步。Data-plane only（用例 21 未变）。

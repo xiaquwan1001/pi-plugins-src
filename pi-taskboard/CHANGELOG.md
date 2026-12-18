@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.3.2 — 2026-12-18（capability-converge2）
+
+- `src/paths.mjs#expandHome` 改转出 `pi-plugin-kit` 0.6.5。
+- 依赖 pin 同步：`pi-plugin-kit` 0.6.4→0.6.5、`pi-hub-client` 0.1.0→0.1.1、`pi-source-gate` 0.1.0→0.1.1。
+- 用例 103（未变）。
+
 ## 0.3.1 — 2026-12-18
 
 - 能力归属收口：hub 端点解析迁 L1 `pi-hub-client` 0.1.0（boot 保留 options 薄适配与 `port` 字段，HTTP 层留原包）；allow 判据迁 L1 `pi-source-gate` 0.1.0（pump 保留剥 `problem` / 内部 realpath / `PI_TASKBOARD_ALLOW_FILE` 优先级 3 处差异）；`parseDurationMs` 与 `pointer` 原子写迁 `pi-plugin-kit` 0.6.4（显式 0644/0700，失败 throw 行为不变）；新增依赖 `pi-hub-client` / `pi-source-gate`，`pi-plugin-kit` pin 0.6.3 → 0.6.4。

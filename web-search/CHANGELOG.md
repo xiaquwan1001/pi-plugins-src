@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — 2026-12-18（capability-converge2）
+
+- `config.ts` 的内联原子写（tmp+rename）改为委托 `pi-plugin-kit` `writeFileAtomic`（保留 0600 权限/失败清理/抛错语义）。
+- `pi-plugin-kit` pin 0.6.1 → 0.6.5。
+- 用例 49（未变）。
+
 ## 0.5.0 — 2026-12-18
 
 - **默认不设内容/输出/结果数上限**：`maxContentChars` 20000 → 0（不限制）、`MAX_OUTPUT_CHARS` 40000 → 0

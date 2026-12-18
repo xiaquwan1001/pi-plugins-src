@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.4 — 2026-12-18（capability-converge2：去本地副本）
+
+- `src/paths.mjs#mailboxRoot` 改薄包装转出 `pi-session-registry/lib` 的 `registryRoot`（保留旧 env 别名 `warnDeprecated` 副作用）；`expandHomeTilde` 委托 kit。
+- `src/log.mjs#rotateLog` / `logLine` 委托 kit `rotateLogUnique` / `appendAuditLine`（保持签名/void/字段序 `ts,pid,...fields`/保留期/失败静默）；`src/contract.mjs#atomicWriteJson` 委托 kit `writeJsonAtomic`（compact + fsyncDir + mode 0600 + 失败抛错/清 tmp 语义保持）。
+- `pi-plugin-kit` pin 0.6.1 → 0.6.5；`contract-check` C3 随根 owner 更新（保持强度）；README/contract 口径同步。
+- 用例 141（未变）。
+
 ## 0.12.3 — 2026-12-18（名册读写收敛到 registry + 注入入口迁移）
 
 - 在线名册（presence）读写收敛到 `pi-session-registry`：本包不再是名册写方（不再写 presence / 心跳 / labels / presence GC），presence 读取与 GC 判据转出 `pi-session-registry/lib`（`presence.mjs` / `contract.writePresenceFile` / `gc.ts` 改薄）；新增依赖 `pi-session-registry` 0.1.0。
