@@ -70,7 +70,7 @@ export function resolveSource(source, baseDir, exists = fs.existsSync, env = pro
 			.pop();
 		return { source, kind: "git", name: tail || source, version: null, path: null };
 	}
-	const expanded = /** @type {string} */ (expandHome(source, env));
+	const expanded = expandHome(source, env);
 	const abs = path.isAbsolute(expanded) ? expanded : path.resolve(baseDir, expanded);
 	const found = localPackageName(abs);
 	return { source, kind: "local", name: found?.name ?? path.basename(abs), version: found?.version ?? null, path: abs, exists: exists(abs) };

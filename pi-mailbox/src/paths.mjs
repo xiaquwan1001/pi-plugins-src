@@ -20,10 +20,11 @@ import { warnDeprecated } from "./deprecations.mjs";
  * `~` / `~/x` 展开成 `<home>/x`（薄包装 kit `expandHome`；`~user` 不支持，原样返回）。
  * 不展开的话 `PI_MAILBOX_DIR=~/mbox` 在两侧是字面量目录 `<cwd>/~/mbox`，与另一个写方算的不是一个地方。
  * @param {string} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
  * @returns {string}
  */
-export function expandHomeTilde(p) {
-	return /** @type {string} */ (expandHome(p));
+export function expandHomeTilde(p, env = process.env) {
+	return expandHome(p, env);
 }
 
 /**

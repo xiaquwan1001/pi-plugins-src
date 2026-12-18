@@ -326,3 +326,8 @@ test("uploadsDirs：HOME 空白串按未设，回退 os.homedir()", () => {
 		join(homedir(), ".cache", "pi-hub", "uploads"),
 	]);
 });
+
+test("uploadsDirs：PI_HUB_UPLOAD_DIR 的 ~ 展开也认传入 env（与双根分支同口径）", () => {
+	const env = { HOME: "  /tmp/pi-upload-env-home  ", PI_HUB_UPLOAD_DIR: "~/uploads" };
+	assert.deepEqual(uploadsDirs(env), [join("/tmp/pi-upload-env-home", "uploads")]);
+});

@@ -61,7 +61,7 @@ const require = createRequire(import.meta.url);
  * the home dir itself (not `<home>/.pi/agent`), which is what pi-subagents means by it.
  */
 export const agentDirFromEnv = (env: NodeJS.ProcessEnv = process.env): string =>
-	env.PI_CODING_AGENT_DIR?.trim() === "~" ? (expandHome("~", env) as string) : agentDir(env);
+	env.PI_CODING_AGENT_DIR?.trim() === "~" ? (expandHome("~", env)) : agentDir(env);
 
 export function subagentsConfigPath(agentDir: string = agentDirFromEnv()): string {
 	return path.join(agentDir, ...CONFIG_SUFFIX);

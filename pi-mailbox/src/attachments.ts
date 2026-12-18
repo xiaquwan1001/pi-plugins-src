@@ -51,10 +51,10 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
  */
 export function uploadsDirs(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string[] {
 	const raw = env.PI_HUB_UPLOAD_DIR?.trim();
-	if (raw) return [path.resolve(expandHomeTilde(raw))];
+	if (raw) return [path.resolve(expandHomeTilde(raw, env))];
 	// `HOME` 优先（与 `agentDir()` 同口径）：单元能在一份临时家目录里同时造出两个根。
 	// kit 的 `homeDir(env)` 未导出；`expandHome("~", env)` 与它共用同一实现（env.HOME trim 后优先，否则系统家目录）。
-	const home = expandHome("~", env) as string;
+	const home = expandHome("~", env);
 	return [path.join(agentDir(env), "uploads"), path.join(home, ".cache", "pi-hub", "uploads")].map((root) =>
 		path.resolve(root),
 	);

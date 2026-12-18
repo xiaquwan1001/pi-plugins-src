@@ -403,7 +403,7 @@ export function pumpOnce(opts = {}) {
 				fs.writeFileSync(kickoffFile, kickoff, { encoding: "utf8", mode: 0o600 });
 				db.prepare("UPDATE reservations SET brief = ? WHERE task_id = ?").run(brief, task.id);
 				// 优先复用同 cwd 的空闲真·平级会话（`busy` 严格为 false 才算空闲；缺失/未知不当空闲）。
-				const reusable = opts.reuse === false ? null : reusableSessionFor(getPeers(), task.cwd, usedReuseSessions);
+				const reusable = opts.reuse === false ? null : reusableSessionFor(getPeers(), task.cwd, usedReuseSessions, env);
 				if (reusable) {
 					const reuse = sendReuseDispatch({
 						env,
