@@ -944,6 +944,9 @@ test("runBoot: non-json emits BOOT lines; JSON stdout is one parseable document 
 	const dir = tempDir(t);
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
+	fs.mkdirSync(path.join(a, ".pi", "boot"), { recursive: true });
+	fs.writeFileSync(path.join(a, "AGENTS.md"), "# a\n");
+	fs.writeFileSync(path.join(a, ".pi", "boot", "pointers"), "AGENTS.md:5\n");
 	const cfgFile = path.join(dir, "boot-sessions.json");
 	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a }] }));
 	const { fetchImpl } = fakeHub({ "GET /v1/sessions": { sessions: [], total: 0, live: true } });

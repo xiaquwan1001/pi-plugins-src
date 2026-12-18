@@ -35,14 +35,14 @@
 | 维度 | 判据 | 来源 |
 |---|---|---|
 | **自包含性** | `check-portability --json`（tarball 清单 P1 / 裸 import 声明 P2 / 相对 import 不逃包根 P3 / pack 幂等 P4 / bin 启动 P5 / 平台 caveat P6）；README 主题覆盖（安装/用法/环境变量/限制/排障）+ CHANGELOG/LICENSE 存在；`package.json files` 是否含 README/CHANGELOG/LICENSE；未声明裸 import（宿主提供包 `HOST_PROVIDED` 豁免，与 check-portability 同表） | `scripts/check-portability.mjs` + 本脚本 |
-| **耦合** | workspace 依赖声明 ↔ 实际 import 双向差（声明未用 / 用了未声明 / 未精确 pin）；入向消费者数；重复实现候选（kit 叶子函数 + 已登记双实现之外的 `function writeJsonAtomic|expandHome|rotateLog|pidAlive|procStart|resolveHubEndpoint|mailboxRoot|resolveHubTarget` 定义；薄包装委托 kit 与 `.d.mts` 不算）；`globalThis[Symbol.for(...)]` 符号涉及包数 | 源码静态扫描 + `docs/ownership.md` §4/§5 登记口径 |
+| **耦合** | workspace 依赖声明 ↔ 实际 import 双向差（声明未用 / 用了未声明 / 未用 caret 范围 `^x.y.z`）；入向消费者数；重复实现候选（kit 叶子函数 + 已登记双实现之外的 `function writeJsonAtomic|expandHome|rotateLog|pidAlive|procStart|resolveHubEndpoint|mailboxRoot|resolveHubTarget` 定义；薄包装委托 kit 与 `.d.mts` 不算）；`globalThis[Symbol.for(...)]` 符号涉及包数 | 源码静态扫描 + `docs/ownership.md` §4/§5 登记口径 |
 | **职责分工** | `registration.tsv` 注册面计数（tool/command/event/provider/cli/skill）；`docs/ownership.md` §2 状态根 writer 数；§1 事件共管：已登记全部 handler 包的不报，只报**未登记共管**；§3 注册名覆盖（含前缀+后缀别名简写） | `.pi/responsibility/registration.tsv` + `docs/ownership.md` |
 | **API 边界** | `exports` 子路径 ↔ 全仓消费者（包间 import + scripts/tools/tests 引用）；零消费子路径候选（排除 `.`/`.json`/ownership §4 已登记外部面）；`export *` 泄漏；`*_API_VERSION` 常量；provider 符号；exports 子路径是否在 ownership §4 登记 | `package.json exports` + 源码扫描 + `docs/ownership.md` §4 |
 
 ## 4. 建议生成（启发式，逐条附数字）
 
 - 用量侧：拦截热点（30d blocks ≥10，比例 >25% 升 P1）、零信号（无任何可达面且无账本 → P3 盲区；有工具/CLI 可达面但 30d 0 → P2 候选退役）、近 7 天静默、使用集中（单项目 ≥80%）、遥测缺口（有工具调用但无账本可统计）、热点工具（多工具包中单一工具 ≥90%）。
-- 结构侧：portability problem（P1）、缺 README/README 主题缺（P2）、files 漏件（P2）、未声明裸 import / 相对 import 逃逸 / 未声明 workspace import / 未登记重复实现（P1）、workspace 依赖未 pin / 声明未用（P2）、注册名未进 ownership §3 / 未登记事件共管（P2）、零消费出口 / `export *` / 未登记 exports 子路径（P2）。
+- 结构侧：portability problem（P1）、缺 README/README 主题缺（P2）、files 漏件（P2）、未声明裸 import / 相对 import 逃逸 / 未声明 workspace import / 未登记重复实现（P1）、workspace 依赖未用 caret 范围 / 声明未用（P2）、注册名未进 ownership §3 / 未登记事件共管（P2）、零消费出口 / `export *` / 未登记 exports 子路径（P2）。
 - 严重度只是分流建议，不代表已经裁定；报告本身是输入，落地仍走「改代码 + `tools/verify.sh` + 复核」。
 
 ## 5. 命令与验收

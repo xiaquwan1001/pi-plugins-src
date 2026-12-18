@@ -7,7 +7,7 @@
 ## 1. 分层口径（本轮锁定）
 
 - **裁定 D1（2026-12-18）**：L0 唯一库 = `pi-plugin-kit`（本仓零 runtime 依赖、纯 `.mjs` 叶子库，不是 pi 扩展装载面、
-  不进 `settings.packages`）；**L1 领域库与契约出口允许依赖 `pi-plugin-kit`**（各自 `package.json` 精确 pin），
+  不进 `settings.packages`）；**L1 领域库与契约出口允许依赖 `pi-plugin-kit`**（各自 `package.json` 用 caret 范围 `^x.y.z`，只在内部 API 不兼容变更时抬下限，不再精确 pin），
   不再自称「zero-dependency / 零依赖」，口径统一为「仅依赖零依赖的 `pi-plugin-kit`」。
 - **L0 基元（函数，归 `pi-plugin-kit`）**：原子写/状态 IO、日志轮转、审计落盘、路径解析、pid/proc 判活、
   时长解析、定时句柄、来源标签/合批、settle 派发仲裁。

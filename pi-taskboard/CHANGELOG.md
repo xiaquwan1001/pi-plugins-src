@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.3.5 — 2026-12-18（capability-converge3 lane H + 依赖改 caret 范围）
+
+- capability-converge3 lane H：`hubRequest` 的 HTTP 搬运改走 `pi-hub-client#hubFetchJson`（`{ok,status,data}`、调用方 5s/1.5s/60s 超时、未解析端点守卫保持）。
+- 内部依赖改 caret 范围（`pi-hub-client ^0.1.4` 等；仅内部 API 不兼容变更时抬下限，不再精确 pin）；用例 106→107。
+
 ## 0.3.4 — 2026-12-18（描述/README 刷新）
 
 - 描述刷新（POINTER 索引）+ kit pin 0.6.7 / hub-client 0.1.3 / source-gate 0.1.3；用例 106 未变。

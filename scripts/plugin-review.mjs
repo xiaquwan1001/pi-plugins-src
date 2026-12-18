@@ -940,8 +940,8 @@ function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null, p
 			selfContained: {
 				portability: p ? { files: p.files, codeFiles: p.codeFiles, problems: p.problems || [], caveats: p.caveats || [], tarballBytes: p.tarball?.bytes } : null,
 				wasmDep: null,
-				wsDeps: wsDepVersions.map((x) => `${x.name}@${x.spec}${x.spec === x.actual ? "" : `(实际 ${x.actual})`}`),
-				unpinnedWsDeps: wsDepVersions.filter((x) => !/^\d/.test(x.spec)).map((x) => x.name),
+				wsDeps: wsDepVersions.map((x) => `${x.name}@${x.spec}${x.spec.replace(/^\^/, "") === x.actual ? "" : `(实际 ${x.actual})`}`),
+				badWsDepRanges: wsDepVersions.filter((x) => !/^\^\d+\.\d+\.\d+$/.test(x.spec)).map((x) => x.name),
 				hasReadme,
 				readmeChars: readme.length,
 				missingTopics,
@@ -986,7 +986,7 @@ function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null, p
 		if (sc.filesMissing.length) findings.push({ sev: "P2", pkg: r.dir, dim: "自包含/发布面", msg: `package.json files 缺：${sc.filesMissing.join(", ")}` });
 		if (sc.bareUndeclared.length) findings.push({ sev: "P1", pkg: r.dir, dim: "自包含/依赖", msg: `未声明的裸 import：${sc.bareUndeclared.slice(0, 3).join(", ")}` });
 		if (sc.relEscape.length) findings.push({ sev: "P1", pkg: r.dir, dim: "自包含/边界", msg: `相对 import 逃出包根 ${sc.relEscape.length} 处` });
-		if (sc.unpinnedWsDeps.length) findings.push({ sev: "P2", pkg: r.dir, dim: "耦合/版本", msg: `workspace 依赖未精确 pin：${sc.unpinnedWsDeps.join(", ")}` });
+		if (sc.badWsDepRanges.length) findings.push({ sev: "P2", pkg: r.dir, dim: "耦合/版本", msg: `workspace 依赖未用 caret 范围（^x.y.z）：${sc.badWsDepRanges.join(", ")}` });
 		if (r.coupling.wsImportedUndeclared.length) findings.push({ sev: "P1", pkg: r.dir, dim: "耦合", msg: `import 了未声明的 workspace 包：${r.coupling.wsImportedUndeclared.join(", ")}` });
 		if (r.coupling.wsDepUnused.length) findings.push({ sev: "P2", pkg: r.dir, dim: "耦合", msg: `声明了但源码未 import 的 workspace 依赖：${r.coupling.wsDepUnused.join(", ")}` });
 		if (r.coupling.dupCandidates.length) findings.push({ sev: "P1", pkg: r.dir, dim: "耦合/重复实现", msg: `未登记的重复实现候选：${r.coupling.dupCandidates.join(", ")}` });
@@ -1236,8 +1236,8 @@ function selftest() {
 			fs.mkdirSync(path.dirname(p), { recursive: true });
 			fs.writeFileSync(p, content);
 		};
-		mk("package.json", JSON.stringify({ name: "fixture", private: true, workspaces: ["pkg-a", "pkg-b"] }));
-		mk("pkg-a/package.json", JSON.stringify({ name: "pkg-a", version: "1.0.0", files: ["README.md"], exports: { ".": "./index.mjs", "./unused": "./unused.mjs" }, dependencies: {} }));
+		mk("package.json", JSON.stringify({ name: "fixture", private: true, workspaces: ["pkg-a", "pkg-b", "pkg-c"] }));
+		mk("pkg-a/package.json", JSON.stringify({ name: "pkg-a", version: "1.0.0", files: ["README.md"], exports: { ".": "./index.mjs", "./unused": "./unused.mjs" }, dependencies: { "pkg-c": "1.0.0" } }));
 		mk("pkg-a/README.md", "# pkg-a\n## 安装\n## 用法\n## 环境变量\n## 限制\n## 排障\n");
 		mk("pkg-a/index.mjs", 'import { x } from "pkg-b";\nexport const a = x;\nexport * from "./unused.mjs";\n');
 		mk("pkg-a/unused.mjs", "export const u = 1;\n");
@@ -1245,6 +1245,9 @@ function selftest() {
 		mk("pkg-b/package.json", JSON.stringify({ name: "pkg-b", version: "1.0.0", files: [], exports: { ".": "./index.mjs" }, dependencies: {} }));
 		mk("pkg-b/README.md", "# pkg-b\n");
 		mk("pkg-b/index.mjs", "export const x = 1;\n");
+		mk("pkg-c/package.json", JSON.stringify({ name: "pkg-c", version: "1.0.0", files: [], exports: { ".": "./index.mjs" }, dependencies: {} }));
+		mk("pkg-c/README.md", "# pkg-c\n## 安装\n## 用法\n## 环境变量\n## 限制\n## 排障\n");
+		mk("pkg-c/index.mjs", "export const c = 1;\n");
 		mk("registry.tsv", "pkg-a\t自研插件\t./pkg-a\t-\t-\tsettings.json: /x\t活跃\t-\tsun\n");
 		mk(".pi/responsibility/registration.tsv", "");
 		mk("docs/ownership.md", "## 1. 事件\n## 2. 状态\n## 3. 名\n## 4. 契约\n");
@@ -1255,6 +1258,7 @@ function selftest() {
 		ok(fa.some((f) => /零消费方/.test(f.msg) && /\.\/unused/.test(f.msg)), "selftest: 捕获零消费导出");
 		ok(fa.some((f) => /重复实现候选/.test(f.msg) && /writeJsonAtomic/.test(f.msg)), "selftest: 捕获未登记重复实现");
 		ok(fa.some((f) => /export \*/.test(f.msg)), "selftest: 捕获 export * 泄漏");
+		ok(fa.some((f) => /未用 caret 范围/.test(f.msg) && /pkg-c/.test(f.msg)), "selftest: 捕获未用 caret 范围的 workspace 依赖");
 		ok(fa.some((f) => /README 未覆盖主题/.test(f.msg)) === false && st.findings.some((f) => f.pkg === "pkg-b" && /README 未覆盖主题/.test(f.msg)), "selftest: README 主题阴/阳性");
 		// 干净样本：pkg-b 无未声明 import / 零消费 / 重复候选（阴性控制）
 		ok(!st.findings.some((f) => f.pkg === "pkg-b" && /未声明|零消费|重复实现/.test(f.msg)), "selftest: 干净包无假阳");

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.8 — 2026-12-18（capability-converge3 lane H + 依赖改 caret 范围）
+
+- capability-converge3 lane H：hub HTTP 改走 `pi-hub-client#hubFetchJson`（无超时/401/非 JSON/重试语义保持；2 处边界加固：成功态 `null` JSON 体 → `hub-bad-response`、错误体空 `code` → `http-<status>`）。
+- 内部依赖改 caret 范围（`pi-hub-client ^0.1.4` / `pi-plugin-kit ^0.6.7` / `pi-session-inject ^0.1.0`；仅内部 API 不兼容变更时抬下限，不再精确 pin）；用例 139→140（+6 skip）。
+
 ## 0.13.7 — 2026-12-18（描述/README 刷新）
 
 - kit pin 0.6.7 / hub-client pin 0.1.3（无代码/行为变化）；用例 139（+6 skip）未变。

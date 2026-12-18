@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.6.6 — 2026-12-18（capability-converge3 lane H + 依赖改 caret 范围）
+
+- capability-converge3 lane H：`hubProbe`/`hubSpawn` 的 HTTP 搬运改走 `pi-hub-client#hubFetchJson`（`HUB_TIMEOUT_MS`、掉 `from` 重试、401/404/405 词表、`kindForSource` 保持）。
+- 内部依赖改 caret 范围（`pi-hub-client ^0.1.4` 等；仅内部 API 不兼容变更时抬下限，不再精确 pin）；用例 61→62。
+
 ## 0.6.5 — 2026-12-18（描述/README 刷新）
 
 - kit pin 0.6.7 / hub-client 0.1.3 / registry 0.1.3 / source-gate 0.1.3（无代码/行为变化）；用例 61 未变。

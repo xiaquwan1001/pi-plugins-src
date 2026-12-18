@@ -1,6 +1,6 @@
 {
   "name": "pi-session-registry",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Session presence registry: a pure Node library that only depends on the zero-dependency pi-plugin-kit (root resolution, presence scan/liveness, labels, atomic write, GC, same-cwd peer helpers) plus a tiny writer extension that maintains <mailboxRoot>/presence/<pid>.json for interactive pi sessions (15s heartbeat, token-checked delete, startup self-heal).",
   "keywords": [
     "pi",
@@ -59,6 +59,6 @@
     }
   },
   "dependencies": {
-    "pi-plugin-kit": "0.6.7"
+    "pi-plugin-kit": "^0.6.7"
   }
 }
