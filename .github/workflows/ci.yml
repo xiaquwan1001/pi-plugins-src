@@ -11,9 +11,8 @@ name: ci
 #   公开镜像仍 17/17 job 全绿，实测 2026-12-14 `ci-probe-freepath`）。所以：
 #     - 日常验证面 = 公开镜像 `xiaquwan1001/pi-plugins-src`，由本机 `.githooks/pre-push` →
 #       `scripts/push-public-snapshot.sh` 在**每次推 main 之前**同步快照，同一个 workflow 在那边免费跑全量。
-#     - 私有仓只留「换到公开检出就跑不了」的东西：contract job 里的三个内部计划门（monorepo 收敛 /
-#       第 6 轮 / 第 7 轮审计整改，脚本只存在于私有检出，`export-public-snapshot.sh` 会把它们从
-#       公开快照里按块删掉）与契约/发布面扫描。
+#     - 私有仓只留「换到公开检出就跑不了」的东西：契约/发布面扫描（旧的三道内部计划门
+#       已于 2026-12-18 归档，不再进 CI）。
 #     - 因此 `packages` matrix 改成 **workflow_dispatch only**：需要一次「在私有检出上」的全量时手点。
 #       单次 push 成本从 17 job 降到 2 job（约 2 min），2026-12-14 再压到 **1 job**（`changed` 也移进 dispatch）。
 #       ★ 别把它改回 push 触发：那正是 12 月把额度烧光的形状。
@@ -86,19 +85,6 @@ jobs:
       # 这条是「干净发包」的唯一机检点，必须在 push 时跑，而不是只在发版前手工跑一次。
       - name: 发布面洁净扫描（tarball 清单 × 12 workspace）
         run: node scripts/prepublish-scan.mjs
-      # 第 6 轮审计门的 A 段（monorepo 基线漂移 + C19 单元模板渲染）：选 lane 门而不是裸 monorepo 门，
-      # 因为它把本批的静态不变量聚在一处（含 C19）；--fast 跳掉逐包测试/pack —— 那些由下面的 packages
-      # matrix 各自跑一遍，这里重复没有新信息，只多花 10 分钟。
-      - name: 审计整改门（lane gates，--fast = 只跑 A 段不变量）
-        run: bash .pi/plans/plugin-audit-20261208/gate.sh --lane gates --fast
-      # 收敛门：无本机备份快照时 A 段诚实 SKIP（不 FAIL），CI 只证「路径/pack/registry/仓库面」仍成立。
-      - name: monorepo 收敛门（--fast：跳过本机快照与逐包 pack）
-        run: bash .pi/plans/monorepo-20261206/gate.sh --fast
-      # 第 7 轮审计整改门的 A 段（w1–w6 的静态不变量）：--fast 跳逐包测试，那部分由下面的 packages matrix 跑。
-      # 顺序要紧：两处 .pi/plans 门必须连着排在 monorepo 门后面 —— export-public-snapshot.sh 的「去掉内部
-      # 计划步骤」是按块删除的，中间插一个非 .pi/plans 的 step 会让后面的 .pi/plans 步骤漏进公开快照。
-      - name: 第 7 轮审计整改门（w1–w6 的 A 段，--fast）
-        run: bash .pi/plans/plugin-audit-round7-20261209/gate.sh --lane all --fast
       # 发布面门离线段（第 7 轮 A4-F3）：registry 的 legacy 软链 / systemd 单元 / npm 段 ↔ package.json。
       # 无 systemd 的 runner 与无 registry.tsv 的快照仓都诚实 SKIP，所以这一步在 public 快照里也不会假红。
       - name: 发布面门（离线：registry ↔ 真机/package.json）

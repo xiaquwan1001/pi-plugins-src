@@ -71,3 +71,10 @@
 
 - 删除依据：`.pi/plans/plugin-native-remediation-20261206/SUMMARY.md`；gate 对已删目录改判 SKIP。
 - 明确不留 tar/git 备份（实验性质）；唯一保留的代码副本是搬迁后的 skill 资产与仍在用的 `pi-session-lock/lib/fork.mjs`。
+
+## 2026-12-18 归档旧计划门禁与文档
+
+- 归档位置：`archive/plans/<slug>/`（原 `.pi/plans/<slug>/`，76 个已完成/旧轮次计划目录 + 顶层散文件），git mv 保留历史。
+- 留在 `.pi/plans/` 的活跃项：`capability-converge3-20261218`（lane H 进行中）、`project-rules-20261218`（设计稿未实现）。
+- 连带改动：`.github/workflows/ci.yml` 删掉三道已失效的旧计划门步骤（plugin-audit-20261208 / monorepo-20261206 / plugin-audit-round7-20261209）；`README.md`/`build.py` 里 `release.sh` 路径改指 `archive/plans/monorepo-20261206/release.sh`（仍在用，`--dry-run` 发布面自检）。
+- 关联：`gateplan check` 的 4 条 evidence WARN 与 pi-plugins 的 123 条 LEGACY 随旧计划移出 `.pi/plans` 而消失。

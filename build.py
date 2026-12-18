@@ -537,7 +537,7 @@ def build_readme(rows):
     L.append("npm install                                  # 一次装全部 workspace（含 workspace 互相链接）")
     L.append("npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）")
     L.append("node pi-mailbox/bin/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）")
-    L.append("bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真发用 --publish）")
+    L.append("bash archive/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真发用 --publish）")
     L.append("```")
     L.append("```")
     L.append("")

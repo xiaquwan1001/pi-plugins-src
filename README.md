@@ -17,7 +17,7 @@ bash tools/verify.sh                         # 仓根单入口：契约 + 发布
 npm install                                  # 一次装全部 workspace（含 workspace 互相链接）
 npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）
 node pi-mailbox/bin/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）
-bash .pi/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真发用 --publish）
+bash archive/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真发用 --publish）
 ```
 ```
 
