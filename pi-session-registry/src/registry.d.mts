@@ -83,8 +83,8 @@ export function listLivePresence(opts?: {
 	staleMs?: number;
 }): PresenceEntry[];
 
-/** `~`/相对路径归一成 realpath；失败退回 `path.resolve`。 */
-export function canonPath(p: string): string;
+/** `~`/相对路径归一成 realpath；失败退回 `path.resolve`（薄委托 kit `canonPath`）。 */
+export function canonPath(p: string, env?: Record<string, string | undefined>): string;
 
 /** 只留同 cwd（realpath 精确匹配）的条目。 */
 export function peersInCwd(entries: Array<Record<string, any>>, cwdReal: string): Array<Record<string, any>>;

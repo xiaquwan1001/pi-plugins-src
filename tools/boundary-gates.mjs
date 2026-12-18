@@ -545,19 +545,17 @@ const CAPABILITIES = [
 			// 委托 kit readJson 的薄包装体内没有 JSON.parse。
 			/function\s+readJson\w*\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?JSON\.parse\s*\(/,
 			/(?:const|let|var)\s+readJson\w*\s*=\s*\([^)]*\)[^=]*=>[\s\S]{0,300}?JSON\.parse\s*\(/,
+			// 内联 canonPath/canonCwd（2026-12-18 mailbox 评估）：自拼 realpathSync + expandHome；薄委托 kit canonPath 不命中。
+			/function\s+(?:canonPath|canonCwd)\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?fs\.realpathSync\s*\([\s\S]{0,160}?expandHome\s*\(/,
 		],
 		// L0 owner：pi-plugin-kit/index.mjs（agentDir / homeDir / expandHome / readJson）。
 		// 注：D2 名册根 owner registry.mjs#registryRoot 必须用 kit expandHome 拼默认根，不要自己拼 os.homedir 字面量（否则命中本 pattern）。
 		// 2026-12-18 capability-converge2 lane A/B1/B2 已把 taskboard/wechat/ecosystem/registry/mailbox/hub-client/source-gate/auto 的本地副本去清。
 		// 2026-12-18 capability-converge3 lane I 把 5 处内联存量收口：pointer/attachments/settings/web-search 迁 kit 或薄包装，
-		// pattern 扩到内联 agentDir/homeDir/`~` 展开/readJson* 写法；仅 pi-hub-status（仅参考包、不装、无 kit/L1 依赖）
-		// 的 configDir 登记为 legacy 例外（理由见 docs/capabilities.md §5）。
+		// pattern 扩到内联 agentDir/homeDir/`~` 展开/readJson* 写法；pi-hub-status configDir 后改走 pi-hub-client#hubConfigDir（legacy 清空）；
+		// 2026-12-18 mailbox 评估后 canonPath/canonCwd 下沉 kit 并纳入 pattern（薄委托不命中）。
 		owners: ["pi-plugin-kit/index.mjs"],
-		legacy: [
-			// 仅参考包（本机不装、不进 settings.packages），不引入 pi-plugin-kit/pi-hub-client 依赖；
-			// 内联 configDir 与 pi-hub-client#hubConfigDir 同形，保留为已登记的单一例外。
-			"pi-hub-status/extensions/pi-hub-status.ts",
-		],
+		legacy: [], // 已收口（hub-status configDir 已改走 pi-hub-client#hubConfigDir）
 	},
 	{
 		id: "hub-endpoint",

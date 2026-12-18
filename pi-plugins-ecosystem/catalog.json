@@ -268,7 +268,9 @@
         "skill"
       ],
       "summary": "Read-only /hub command: resolve the local pi-hub address and print a one-shot health summary.",
-      "requires": [],
+      "requires": [
+        "pi-hub-client"
+      ],
       "needs": "a local pi-hub (without it the command only prints one actionable line)"
     },
     {

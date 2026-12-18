@@ -67,6 +67,37 @@ export function expandHome(p, env = process.env) {
 }
 
 /**
+ * 把路径归一成 realpath：`~`/`~/…` 先按 `env.HOME`（否则 `os.homedir()`）展开，
+ * 再 `fs.realpathSync`；路径不存在/读不到则退回 `path.resolve`。空串/非字符串返回 `""`。不抛。
+ *
+ * @overload
+ * @param {string} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+/**
+ * @overload
+ * @param {unknown} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+/**
+ * @param {unknown} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
+ * @returns {string}
+ */
+export function canonPath(p, env = process.env) {
+	const text = typeof p === "string" ? p : "";
+	if (!text) return "";
+	const expanded = /** @type {string} */ (expandHome(text, env));
+	try {
+		return fs.realpathSync(expanded);
+	} catch {
+		return path.resolve(expanded);
+	}
+}
+
+/**
  * 读一份 JSON。文件不存在 / 解析失败 / 读失败都返回 `undefined`（不抛）。
  *
  * @template T
