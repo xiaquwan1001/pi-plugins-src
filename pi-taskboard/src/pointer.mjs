@@ -112,8 +112,9 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 	if (!ready.length) lines.push("- （无）");
 	for (const r of ready) {
 		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
+		const acc = String(r.acceptance ?? "").trim() ? ` · 验收=${oneLine(r.acceptance, 80)}` : " · 验收=【缺】";
 		lines.push(
-			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${note}`,
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${note}`,
 		);
 	}
 	lines.push("");
@@ -123,8 +124,9 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 	for (const r of doing) {
 		const needs = r.state === "blocked" && r.needs ? ` · needs=${oneLine(r.needs, 80)}` : "";
 		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
+		const acc = String(r.acceptance ?? "").trim() ? ` · 验收=${oneLine(r.acceptance, 80)}` : " · 验收=【缺】";
 		lines.push(
-			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${r.state} ${Number(r.progress ?? 0)}% ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${needs}${note}`,
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${r.state} ${Number(r.progress ?? 0)}% ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${needs}${note}`,
 		);
 	}
 	lines.push("");
@@ -139,7 +141,14 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 	if (!recentDone.length) lines.push("- （无）");
 	for (const r of recentDone) {
 		const summary = r.result_summary ? ` — ${oneLine(r.result_summary, 100)}` : "";
-		lines.push(`- ${r.id} [${r.level ?? "p2"}] done${r.finished_at ? ` ${r.finished_at}` : ""} ${oneLine(r.title, 100)}${summary}`);
+		let gate = "";
+		try {
+			const parsed = JSON.parse(r.result_json ?? "{}");
+			if (parsed?.gate === "unverified") gate = " · UNVERIFIED";
+		} catch {
+			/* ignore */
+		}
+		lines.push(`- ${r.id} [${r.level ?? "p2"}] done${gate}${r.finished_at ? ` ${r.finished_at}` : ""} ${oneLine(r.title, 100)}${summary}`);
 	}
 	lines.push(POINTER_END);
 	return lines.join("\n");

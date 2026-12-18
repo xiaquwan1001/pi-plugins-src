@@ -7,7 +7,9 @@ description: Hand work to a fresh Pi session with a self-contained brief when co
 
 Tool: `session_handoff(brief, goal?)`. It ends the current run, opens a brand-new session
 (`/new` equivalent, lineage recorded in the session header as `parentSession`), and kicks it off from
-`brief` — by default with a pointer to the brief's file (see "What the replacement session actually
+`brief` — plus optional `acceptance` (executable verification criteria); every brief automatically carries
+a closing section with the taskboard snapshot, acceptance criteria and auto-collected unclosed items
+(dirty worktree / tasks missing acceptance / next marker), or a pointer to the brief's file (see "What the replacement session actually
 receives" below). Human entry point:
 `/handoff-new [brief text]`.
 

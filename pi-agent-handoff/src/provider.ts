@@ -18,7 +18,7 @@
  */
 import { appendHandoffAudit, clampGoal } from "./audit-log.ts";
 import { MAX_BRIEF_BYTES, saveBrief } from "./brief.ts";
-import { mechanicalBrief, renewBrief } from "./brief-compose.ts";
+import { closingSection, mechanicalBrief, renewBrief, unclosedItems } from "./brief-compose.ts";
 import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf, submit as submitOf } from "./handoff-api.ts";
@@ -85,6 +85,8 @@ export type HandoffSubmitInput = {
 	 * 因为它是「同一轮不许交两次」这条门的一部分，两边各判一次必然漂移。
 	 */
 	usedThisRun?: boolean;
+	/** 显式验收标准（可执行命令/期望/可核实指针），写进 brief 的验收章节。 */
+	acceptance?: string;
 };
 
 export type HandoffSubmitResult =
@@ -231,21 +233,27 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 
 	/** brief 从哪来（进审计 `briefSource`）：写好的 / 按 done·todo·human 合成 / 到线机械。 */
 	const compose = (ctx: HandoffCallerContext, input: HandoffSubmitInput): { brief: string; source: "written" | "renew" | "mechanical" } => {
-		if (input.brief && input.brief.trim()) return { brief: input.brief.trim(), source: "written" };
 		const exec = deps.factsExec;
 		const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
+		// 自动收尾段（验收标准 + taskboard 快照 + 未收尾项）附在 brief 末尾；短 brief 仍先按原长撞最小长度门，
+		// 否则自动附加的模板文字会把一段空话「凑够」40 字符。
+		const withClosing = (base: string): string => {
+			if (!base || base.length < deps.config().minBriefChars) return base;
+			return `${base}\n\n${closingSection(ctx.cwd, exec, input.acceptance)}`;
+		};
+		if (input.brief && input.brief.trim()) return { brief: withClosing(input.brief.trim()), source: "written" };
 		if (input.kind === "renew") {
 			const renewal: RenewFacts = {
 				done: String(input.done ?? "").trim() || "（调用方没写：按下面的单一出处自己核实）",
 				todo: input.todo,
 				human: input.human,
 			};
-			return { brief: renewBrief(ctx.cwd, sessionId, renewal, exec), source: "renew" };
+			return { brief: withClosing(renewBrief(ctx.cwd, sessionId, renewal, exec)), source: "renew" };
 		}
 		// `kind:"tool"` 没给 brief ⇒ 原样交空串：让 submit 报 `no-brief`（工具三个参数都空时就是这个形状）。
 		if (input.kind === "tool") return { brief: "", source: "written" };
 		return {
-			brief: mechanicalBrief(ctx.cwd, sessionId, Number(input.percent ?? 0), Number(input.threshold ?? 0), exec),
+			brief: withClosing(mechanicalBrief(ctx.cwd, sessionId, Number(input.percent ?? 0), Number(input.threshold ?? 0), exec)),
 			source: "mechanical",
 		};
 	};
@@ -291,7 +299,28 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					briefBytes: Buffer.byteLength(pending.brief, "utf8"),
 				});
 			}
-			// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再是否决），brief/去抖/同会话窗仍按本包口径先判。
+			// 可选收尾闸（`closingGate:"block"`）：未收尾项非空就拒收，逼收尾或显式改配置；默认 `warn` 只写进 brief。
+			if (deps.config().closingGate === "block" && input.kind !== "auto") {
+				const unclosed = unclosedItems(ctx.cwd, deps.factsExec);
+				if (unclosed.length) {
+					appendHandoffAudit(deps.stateDir, {
+						event: "refuse",
+						via,
+						reason: "unclosed-work",
+						cwd: ctx.cwd,
+						sessionId,
+						briefBytes: Buffer.byteLength(brief, "utf8"),
+						briefSource: composed.source,
+						error: unclosed.join("; "),
+					});
+					return {
+						ok: false,
+						reason: "unclosed-work",
+						message: `Closing gate blocked handoff: ${unclosed.join("; ")}. 收尾后再交，或把 agent-handoff.json 的 closingGate 设为 "warn"。`,
+					};
+				}
+			}
+			// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再否决），brief/去抖/同会话窗仍按本包口径先判。
 			const result = submitOf(hub ? { ...baseFacts, mode: "tui" } : baseFacts, { brief });
 			if (!result.ok) {
 				// 结构性不可用（子进程 / 非 TUI）：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。

@@ -20,6 +20,10 @@ import {
 	setResourceCapacity,
 	setBoardConfig,
 	showTask,
+	updateTask,
+	brief,
+	formatShowText,
+	formatListText,
 } from "../src/core.mjs";
 
 function ctx(t) {
@@ -65,7 +69,7 @@ test("create rejects bad input (empty title, missing cwd, bad lock, bad role)", 
 
 test("claim is exclusive and fences mutations by token/attempt", (t) => {
 	const { env, cwd } = ctx(t);
-	const created = createTask({ title: "one", cwd }, { env, now: 1000 });
+	const created = createTask({ title: "one", cwd, acceptance: "test exits 0" }, { env, now: 1000 });
 	const id = created.task.id;
 	const first = claimTask({ cwd }, { env, now: 2000, ttl: "10m" });
 	assert.equal(first.ok, true);
@@ -194,4 +198,54 @@ test("max_parallel 默认不限制；显式设上限才拦，force 可越过", (
 	assert.equal(c4.ok, false);
 	assert.equal(c4.reason, "max_parallel");
 	assert.equal(claimTask({ id: t4.id, force: true }, { env }).ok, true);
+});
+
+test("acceptance: done --gate pass requires acceptance + evidence + summary; default is unverified", (t) => {
+	const { env, cwd } = ctx(t);
+	const a = createTask({ title: "no-acc", cwd }, { env }).task;
+	const ca = claimTask({ id: a.id }, { env });
+	const rejected = completeTask(a.id, ca.token, { gate: "pass", summary: "done", evidence: ["ran"] }, { env });
+	assert.equal(rejected.ok, false);
+	assert.equal(rejected.reason, "verification-required");
+	assert.equal(rejected.exitCode, 3);
+
+	const defaulted = completeTask(a.id, ca.token, { summary: "ran but unverified", evidence: ["log"] }, { env });
+	assert.equal(defaulted.ok, true);
+	assert.equal(defaulted.task.state, "done");
+	assert.equal(JSON.parse(defaulted.task.result_json).gate, "unverified");
+	assert.equal(defaulted.task.gate, "unverified");
+
+	const b = createTask({ title: "with-acc", cwd, acceptance: "npm test rc=0" }, { env }).task;
+	const cb = claimTask({ id: b.id }, { env });
+	const noEvidence = completeTask(b.id, cb.token, { gate: "pass", summary: "done" }, { env });
+	assert.equal(noEvidence.ok, false);
+	assert.equal(noEvidence.reason, "verification-required");
+	const noSummary = completeTask(b.id, cb.token, { gate: "pass", evidence: ["npm test rc=0"] }, { env });
+	assert.equal(noSummary.ok, false);
+	assert.equal(noSummary.reason, "verification-required");
+	const passed = completeTask(b.id, cb.token, { gate: "pass", summary: "tests green", evidence: ["npm test rc=0"] }, { env });
+	assert.equal(passed.ok, true);
+	assert.equal(passed.task.gate, "pass");
+	assert.deepEqual(passed.task.evidence, ["npm test rc=0"]);
+
+	const c = createTask({ title: "upd", cwd }, { env }).task;
+	const upd = updateTask(c.id, { acceptance: "check-doctor FAIL=0" }, { env });
+	assert.equal(upd.ok, true);
+	assert.equal(upd.task.acceptance, "check-doctor FAIL=0");
+	const badGate = claimTask({ id: c.id }, { env });
+	assert.equal(completeTask(c.id, badGate.token, { gate: "maybe", summary: "x" }, { env }).reason, "invalid-gate");
+});
+
+test("brief/pointer/show expose acceptance, unaccepted count and next marker", (t) => {
+	const { env, cwd } = ctx(t);
+	const a = createTask({ title: "with-acc", cwd, acceptance: "cmd expected" }, { env }).task;
+	createTask({ title: "no-acc", cwd }, { env });
+	const b = brief({ env, cwd });
+	assert.equal(b.ok, true);
+	assert.equal(b.unaccepted, 1);
+	assert.equal(b.active.find((x) => x.id === a.id).acceptance, "cmd expected");
+	const show = formatShowText(showTask(a.id, { env }));
+	assert.match(show, /acceptance: cmd expected/);
+	const list = formatListText(listTasks({ cwd }, { env }));
+	assert.match(list, /NO_ACCEPTANCE/);
 });

@@ -46,7 +46,7 @@ working immediately.
 
 ## What it does
 
-**Tool `session_handoff({ brief?, goal?, done?, todo?, human? })`** — the single handoff entry point
+**Tool `session_handoff({ brief?, goal?, done?, todo?, human?, acceptance? })`** — the single handoff entry point
 (`pi-auto` no longer offers one of its own; its `auto_switch handoff` is a deprecated alias).
 
 Brief source, in order:
@@ -55,6 +55,10 @@ Brief source, in order:
 - `done` + optional `todo` / `human` — the batch facts for a finished batch whose project still has
   non-human work: the brief is composed here (`renewBrief`: what not to redo, what remains, what is
   blocked on a human, plus git log/status and file pointers). `done` alone is enough.
+- `acceptance` — 可执行验收标准（命令 + 期望结果，或可核实指针）：写进 brief 的验收章节。
+- every composed/written brief (once it passes the minimum length) automatically appends a closing section:
+  taskboard snapshot (`taskboard brief --cwd <cwd> --json`: active tasks + acceptance + pi-auto next marker),
+  explicit `acceptance` if given, and 「未收尾项（自动采集）」 (dirty worktree / active tasks missing acceptance / dangling next marker).
 - all empty ⇒ the call is refused (`no-brief`) and nothing is archived or dispatched.
 
 The audit log records both `via:"tool"` and `briefSource:"written" | "renew"`, so a composed brief is
@@ -133,6 +137,7 @@ to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and ne
 |---|---|---|
 | `minBriefChars` | `40` | Lower bound for a brief; the upper bound is 32 KiB. |
 | `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path + "plan first, read before acting"; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
+| `closingGate` | `"warn"` | `warn` = include auto-collected unclosed items in the brief; `block` = refuse the handoff (`unclosed-work`) when the worktree is dirty, an active task has no `acceptance`, or a pi-auto next marker is still present. |
 
 The `switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer` fields of older config files are
 **deprecated and have no effect on switching**: that answer belongs to `pi-subagents` now. They are still

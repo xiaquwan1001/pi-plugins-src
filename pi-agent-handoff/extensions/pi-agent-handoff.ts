@@ -179,6 +179,12 @@ export default function (pi: ExtensionAPI) {
 			),
 			todo: Type.Optional(Type.String({ description: "Batch facts: the remaining non-human work (file/section pointers or one concrete task)." })),
 			human: Type.Optional(Type.String({ description: "Batch facts: what is blocked on a human (the new session must not retry it)." })),
+			acceptance: Type.Optional(
+				Type.String({
+					description:
+						"验收标准（可执行命令 + 期望结果，或可核实的文件/任务板指针）；写进 brief 的验收章节，并与 taskboard 快照/未收尾项一起自动附带。",
+				}),
+			),
 		}),
 		promptSnippet: "Hand work to a fresh session with a self-contained brief (context nearly full / work scattered / batch done with next work). Don't just stop idle.",
 		promptGuidelines: [
@@ -193,13 +199,14 @@ export default function (pi: ExtensionAPI) {
 			const todo = String(params.todo ?? "").trim();
 			const human = String(params.human ?? "").trim();
 			const goal = params.goal ? String(params.goal).trim() : undefined;
+			const acceptance = params.acceptance ? String(params.acceptance).trim() : undefined;
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
 			// 门槛、brief 上限、能力、去抖、同会话窗与「本轮已交过」都是 `src/provider.ts` 的判据（两条通道共用一份）。
 			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
 			// brief 优先；只有 done/todo/human 时走 kind:"renew"（brief 由本包按三段事实合成）；全空 ⇒ provider 报 no-brief。
 			const kind = brief ? "tool" : done || todo || human ? "renew" : "tool";
-			const result = await provider.submit(ctx, { kind, brief, goal, done, todo, human, usedThisRun, via: "tool" });
+			const result = await provider.submit(ctx, { kind, brief, goal, done, todo, human, acceptance, usedThisRun, via: "tool" });
 			if (!result.ok) {
 				const archived = result.briefFile ? `\nThe brief was archived at ${result.briefFile} (recoverable by hand).` : "";
 				// 「结构性不可用」只有入口知道该给什么收口路径（api 层不认识 pi-auto，也不该假设它装着）

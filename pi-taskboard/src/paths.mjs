@@ -23,6 +23,11 @@ export function dbFile(env = process.env) {
 	return path.join(stateRoot(env), "board.db");
 }
 
+/** 只读：pi-auto 的「收工但留下下一批」marker 目录（写方只有 pi-auto，本包只做快照展示）。 */
+export function nextMarkerDir(env = process.env) {
+	return path.join(agentDir(env), "state", "auto", "next");
+}
+
 export function briefsDir(env = process.env) {
 	return path.join(stateRoot(env), "briefs");
 }

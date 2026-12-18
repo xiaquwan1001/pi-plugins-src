@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { auditPath } from "../src/audit-log.ts";
 import { isBootSession, readConfig as readConfigFile } from "../src/config.ts";
 import { BOOT_ENV, clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
+import { closingSection, taskboardBriefFacts, unclosedItems } from "../src/brief-compose.ts";
 
 const BRIEF =
 	"Ship the release notes for pi-agent-handoff 0.1.0: read /home/me/pi-agent-handoff/CHANGELOG.md, " +
@@ -95,7 +96,8 @@ test("refuses non-interactive modes (session replacement is TUI-only)", async ()
 		assert.equal(events[0].event, "refuse");
 		assert.equal(events[0].reason, "not-tui");
 		assert.equal(events[0].via, "tool");
-		assert.equal(events[0].briefBytes, Buffer.byteLength(BRIEF, "utf8"));
+		assert.ok(events[0].briefBytes >= Buffer.byteLength(BRIEF, "utf8"), "brief 里含原文 + 自动采集的收尾段");
+		assert.ok(readFileSync(join(agent.dir, "state", "agent-handoff", "briefs", briefs[0]), "utf8").includes("未收尾项"));
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -432,6 +434,7 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 			switchTimeoutAnswer: "take",
 			minBriefChars: 40,
 			kickoffMode: "pointer",
+			closingGate: "warn",
 		});
 
 		agent.writeConfig({
@@ -447,6 +450,7 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 			switchTimeoutAnswer: "leave",
 			minBriefChars: 12,
 			kickoffMode: "full",
+			closingGate: "warn",
 		});
 
 		agent.writeConfig({
@@ -462,6 +466,7 @@ test("readConfig: defaults, overrides, and invalid values", async () => {
 			switchTimeoutAnswer: "take",
 			minBriefChars: 40,
 			kickoffMode: "pointer",
+			closingGate: "warn",
 		});
 	} finally {
 		agent.cleanup();
@@ -1158,4 +1163,36 @@ test("N4 gate：交接实现不许自己判上下文阈值（src/ 与 extensions
 		}
 	}
 	assert.deepEqual(hits, [], `交接实现自己判阈值了（回滚到「时机归 pi-auto」）：\n${hits.join("\n")}`);
+});
+
+test("closingSection：taskboard 快照带 acceptance、next marker 与缺 acceptance 计数（只读采集）", () => {
+	const exec = (file) => {
+		if (file === "taskboard") {
+			return JSON.stringify({
+				ok: true,
+				line: "taskboard total=2 todo=1 done=1 ready=1 next=t-1 overdue=0 stale=0 blocked=0 archived=0",
+				active: [
+					{ id: "t-1", state: "todo", title: "a 槽恢复", acceptance: "scripts/check-doctor.sh FAIL=0" },
+					{ id: "t-2", state: "doing", title: "没写验收", acceptance: "" },
+				],
+				unaccepted: 1,
+				nextMarker: { next: "继续下一批", todo: "T57.md", human: "" },
+			});
+		}
+		if (file === "git") return " M src/a.js\n";
+		return "";
+	};
+	const tb = taskboardBriefFacts("/tmp/proj", exec);
+	assert.equal(tb.unaccepted, 1);
+	assert.equal(tb.active.length, 2);
+	const section = closingSection("/tmp/proj", exec, "npm test rc=0");
+	assert.match(section, /## 验收标准（acceptance）/);
+	assert.match(section, /npm test rc=0/);
+	assert.match(section, /t-1 \[todo\] a 槽恢复 · 验收: scripts\/check-doctor\.sh FAIL=0/);
+	assert.match(section, /t-2 \[doing\] 没写验收 · 验收: 【缺 acceptance】/);
+	assert.match(section, /pi-auto next marker：继续下一批/);
+	assert.match(section, /脏工作区（1 项未提交/);
+	assert.match(section, /任务 t-2 缺 acceptance/);
+	const items = unclosedItems("/tmp/proj", exec);
+	assert.equal(items.length, 3);
 });

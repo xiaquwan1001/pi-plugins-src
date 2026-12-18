@@ -284,7 +284,7 @@ test("brief: reports overdue/stale/blocked/archived counts; CLI text includes co
 	assert.match(text, /archived=1/);
 });
 
-test("schema migration v1 -> v2 adds columns and defaults level=p2", (t) => {
+test("schema migration v1 -> v3 adds columns and defaults level=p2", (t) => {
 	const { env, dir } = ctx(t);
 	const stateDir = env.PI_TASKBOARD_STATE;
 	fs.mkdirSync(stateDir, { recursive: true });
@@ -313,8 +313,8 @@ test("schema migration v1 -> v2 adds columns and defaults level=p2", (t) => {
 	assert.equal(listed.tasks[0].level, "p2");
 	const check = new DatabaseSync(dbFile);
 	const cols = new Set(check.prepare("PRAGMA table_info(tasks)").all().map((c) => c.name));
-	assert.ok(cols.has("level") && cols.has("due_at") && cols.has("expires_at") && cols.has("progress_note") && cols.has("archived_at"));
-	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 2);
+	assert.ok(cols.has("level") && cols.has("due_at") && cols.has("expires_at") && cols.has("progress_note") && cols.has("archived_at") && cols.has("acceptance"));
+	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3);
 	check.close();
 });
 

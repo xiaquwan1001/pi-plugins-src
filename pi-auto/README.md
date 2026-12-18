@@ -197,7 +197,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 
 | | 1.x | 2.0 |
 |---|---|---|
-| 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendUserMessage` 直投（`steer`；`handoff` 用 `followUp`） |
+| 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendUserMessage` 直投（一律 `steer`；handoff 也一样，避免持续工作时排不到队尾） |
 | 延迟 | ≤4s | 合并窗口 50ms（`PI_AUTO_WAKE_MS` 可调，0 = 每 tick 立即） |
 | 合并 | pi-mailbox 同批合并 | waker 合并：`【pi:batch】同批 N 条（按序处理）`；`dedupeKey` 相同只留最新 |
 | 过期 | `expiresAt`（20min / 1h） | 不需要（进程内排队最长 50ms） |
