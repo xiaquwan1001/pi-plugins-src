@@ -25,6 +25,26 @@ done
 
 [ "$want_main" = 1 ] || exit 0
 
+# 跨项目通用门禁：推 origin/main 前先跑仓根 verify（默认 11 腿，约 15–120s）。
+# 独立逃生：PI_VERIFY_SKIP=1 或 CPG_VERIFY_SKIP=1（只跳 verify，不影响下面的公开快照同步）。
+if [ "${PI_VERIFY_SKIP:-0}" = "1" ] || [ "${CPG_VERIFY_SKIP:-0}" = "1" ]; then
+  echo "⚠ PI_VERIFY_SKIP/CPG_VERIFY_SKIP=1：跳过 tools/verify.sh（留痕）" >&2
+  mkdir -p "$HOME/.pi/agent/state/cross-project-gate"
+  printf '%s\t%s\tverify-skip\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${REMOTE_NAME:-}" \
+    >> "$HOME/.pi/agent/state/cross-project-gate/skips.tsv"
+else
+  VERIFY_TOP="$(git rev-parse --show-toplevel)"
+  if ! git -C "$VERIFY_TOP" diff --quiet || ! git -C "$VERIFY_TOP" diff --cached --quiet; then
+    echo "✗ 工作树有未提交改动：tools/verify.sh 验的是工作树，不代表本次要推的提交 ⇒ 先提交或暂存后再推（要绕过用 PI_VERIFY_SKIP=1）" >&2
+    exit 1
+  fi
+  echo "— 跨项目门禁验证：bash tools/verify.sh（失败即拦推；PI_VERIFY_SKIP=1 可单独跳过本步）" >&2
+  if ! timeout -k 15 900 bash "$VERIFY_TOP/tools/verify.sh"; then
+    echo "✗ tools/verify.sh 未过 ⇒ 本次 push 被拦下（不是 hook 坏了；要单独跳过验证用 PI_VERIFY_SKIP=1）" >&2
+    exit 1
+  fi
+fi
+
 if [ "${PI_SNAPSHOT_SKIP:-0}" = "1" ]; then
   echo "⚠ PI_SNAPSHOT_SKIP=1：跳过公开快照同步 —— 公开仓停在上一版，免费 CI 这次**不会**覆盖本次提交。" >&2
   exit 0
