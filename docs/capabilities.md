@@ -1,6 +1,6 @@
 # CAPABILITIES —— 能力归属口径与现状清单（2026-12-18）
 
-**状态**：active｜**对应计划**：`.pi/plans/capability-ownership-20261218/PLAN.md`
+**状态**：active｜**对应计划**：capability-ownership（2026-12-18，内部记录）
 **机器检查**：`node tools/boundary-gates.mjs g5`（已接入 `tools/verify.sh`），判据与白名单真源在同文件 `CAPABILITIES` 常量；
 本文是**人读视图**，两边 id 必须一一对应，改实现/迁文件时同改。
 
