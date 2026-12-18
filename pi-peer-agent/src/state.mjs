@@ -10,6 +10,7 @@
  * `pi-mailbox/contract` 的 `mailboxRoot()` 口径已写在契约里（D1），这里照同一优先级读，
  * 唯一写动作是「复用活会话时投一条 mailbox 件」——与 `mailbox-send` 同形，不是新的名单。
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
@@ -270,16 +271,41 @@ export function peersInCwd(entries, cwdReal) {
 }
 
 /**
- * 复用目标：同 cwd 且 `busy !== true` 的第一个活会话（PLAN §3-4）。
+ * 复用目标：与 `pi-taskboard/src/mailbox.mjs:reusableSessionFor` 同一判据 ——
+ * `busy === false` 严格空闲（缺失/`undefined` 不算）+ 排除子代理 run 归档 +
+ * 同 cwd realpath（给了 `opts.cwd` 才比，没给则由调用方先筛好）。
  * @param {Array<Record<string, any>>} peers
+ * @param {{cwd?:string, excludeSessionIds?:Set<string>}} [opts]
  * @returns {Record<string, any>|null}
  */
-export function pickReusablePeer(peers) {
-	for (const peer of peers) {
-		if (peer.busy === true) continue;
+export function pickReusablePeer(peers, opts = {}) {
+	const cwdReal = typeof opts.cwd === "string" && opts.cwd ? canonPath(opts.cwd) : "";
+	const exclude = opts.excludeSessionIds instanceof Set ? opts.excludeSessionIds : new Set();
+	for (const peer of Array.isArray(peers) ? peers : []) {
+		if (!peer || typeof peer !== "object" || Array.isArray(peer)) continue;
+		if (peer.self === true) continue;
+		if (peer.busy !== false) continue;
+		const pid = Number(peer.pid);
+		if (!Number.isInteger(pid) || pid <= 0) continue;
+		if (isSubagentRunSessionFile(peer.sessionFile)) continue;
+		const sessionId = typeof peer.sessionId === "string" ? peer.sessionId.trim() : "";
+		if (sessionId && exclude.has(sessionId)) continue;
+		if (cwdReal && canonPath(peer.cwd) !== cwdReal) continue;
 		return peer;
 	}
 	return null;
+}
+
+/**
+ * 复用投递的幂等键（`mailbox-send --id`）：同一目标 + 同一正文 ⇒ 同一个 id，重试/双投只投一次；
+ * 正文或目标变了就是新 id。目标写进 id 是因为读方台账按 id 去重，不给不同收件人共用一把键。
+ * @param {{sessionId?:string, pid?:number, text:string}} input
+ * @returns {string}
+ */
+export function reuseDeliveryId(input) {
+	const target = input.sessionId ? `sid:${input.sessionId}` : `pid:${Number(input.pid)}`;
+	const digest = crypto.createHash("sha256").update(String(input.text ?? ""), "utf8").digest("hex").slice(0, 16);
+	return `peer-agent:reuse:${target}:${digest}`;
 }
 
 /**
@@ -296,11 +322,18 @@ export function pickReusablePeer(peers) {
 export function deliverViaMailboxSend(input) {
 	const env = input.env ?? process.env;
 	const pid = Number(input.pid);
-	if (!Number.isInteger(pid) || pid <= 0) return { ok: false, reason: "mailbox_failed", message: "no target pid" };
+	const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+	if (!sessionId && (!Number.isInteger(pid) || pid <= 0)) {
+		return { ok: false, reason: "mailbox_failed", message: "no target pid" };
+	}
 	const bin = (env.PI_SESSION_SPAWN_MAILBOX_BIN ?? "").trim() || "mailbox-send";
 	const timeout = Number(input.timeoutMs) > 0 ? Number(input.timeoutMs) : 20_000;
+	// mailbox-send 的身份选择器互斥（`--pid` / `--session-id` / `--to` 三选一）：有 sessionId 时用
+	// `--session-id` 钉实例（跨 /new 不认错人），否则回退 `--pid`；`--id` 是同一次逻辑投递的幂等键。
+	const targetArgs = sessionId ? ["--session-id", sessionId] : ["--pid", String(pid)];
+	const id = reuseDeliveryId({ sessionId: sessionId || undefined, pid, text: input.text });
 	try {
-		execFileSync(bin, ["--pid", String(pid), "--from", "pi-peer-agent", input.text], {
+		execFileSync(bin, [...targetArgs, "--from", "pi-peer-agent", "--id", id, input.text], {
 			env,
 			timeout,
 			killSignal: "SIGKILL",

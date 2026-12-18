@@ -9,6 +9,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { spawn } from "../src/spawn-api.mjs";
+import { deliverViaMailboxSend, pickReusablePeer, reuseDeliveryId } from "../src/state.mjs";
 import { longBrief, makeIsolation, readAudit, startFakeHub } from "./helpers.mjs";
 
 /** 在隔离根里放一个 stub `mailbox-send`：把 argv 逐行写进 calls.txt，退出码由 STUB_RC 控制。 */
@@ -68,8 +69,13 @@ test("A7 reuseLive：经 mailbox-send 投给活会话，不发建会话请求", 
 
 		const calls = readCalls(stub.calls);
 		assert.equal(calls.length, 1, "mailbox-send 只该被调一次");
-		assert.deepEqual(calls[0].slice(0, 2), ["--pid", "987654"]);
+		assert.deepEqual(calls[0].slice(0, 2), ["--session-id", "live-peer-1"], "有 sessionId 时钉实例");
+		assert.ok(!calls[0].includes("--pid"), "--pid/--session-id 互斥，不许同时传");
 		assert.ok(calls[0].includes("--from"));
+		const idAt = calls[0].indexOf("--id");
+		assert.ok(idAt > 0, "复用投递必须带幂等 id");
+		assert.equal(calls[0][idAt + 1], reuseDeliveryId({ sessionId: "live-peer-1", pid: 987654, text: brief }));
+		assert.ok(calls[0][idAt + 1].startsWith("peer-agent:reuse:sid:live-peer-1:"));
 		assert.equal(calls[0].at(-1), brief, "复用投递也是原文，不加本地标签");
 		assert.equal(readAudit(env)[0].reused, true);
 
@@ -84,6 +90,112 @@ test("A7 reuseLive：经 mailbox-send 投给活会话，不发建会话请求", 
 		assert.equal(readCalls(stub.calls).length, 1, "建会话路径不该再调 mailbox-send");
 	} finally {
 		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A7 复用判据对齐 taskboard：busy===false 必中；busy=true/缺失/子代理/异 cwd/self 必不中", () => {
+	const iso = makeIsolation();
+	try {
+		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
+		const alias = path.join(path.dirname(cwd), ".", path.basename(cwd));
+		const base = { pid: 987654, cwd, sessionId: "peer-1", sessionFile: path.join(cwd, "session.jsonl") };
+		const pick = (peer, opts = { cwd }) => pickReusablePeer([peer], opts);
+		assert.equal(pick({ ...base, busy: false })?.sessionId, "peer-1", "busy===false 是唯一空闲判据");
+		assert.equal(pick({ ...base, cwd: alias, busy: false })?.sessionId, "peer-1", "同 cwd 按 realpath 比较");
+		assert.equal(pick({ ...base, busy: true }), null, "busy:true 不算空闲");
+		assert.equal(pick({ ...base, busy: undefined }), null, "busy:undefined 不算空闲");
+		assert.equal(pick({ ...base }), null, "busy 字段缺失不算空闲");
+		assert.equal(
+			pick({ ...base, busy: false, sessionFile: "/x/subagent-artifacts/run-1/run-0/session.jsonl" }),
+			null,
+			"子代理 run 归档不是平级会话",
+		);
+		assert.equal(pick({ ...base, busy: false, cwd: path.join(iso.root, "other") }), null, "异 cwd 不命中");
+		assert.equal(pick({ ...base, busy: false, self: true }), null, "本会话自己不命中");
+		assert.equal(pick({ ...base, busy: false, pid: 0 }), null, "缺有效 pid 不命中");
+		assert.equal(
+			pickReusablePeer([{ ...base, busy: false }], { cwd, excludeSessionIds: new Set(["peer-1"]) }),
+			null,
+			"已排除的 sessionId 不命中",
+		);
+	} finally {
+		iso.cleanup();
+	}
+});
+
+test("A7 spawn 复用：异名同 realpath 命中；busy 缺失与子代理不命中（走正常建会话）", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub();
+	const stub = stubMailboxSend(iso.root);
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_SESSION_SPAWN_MAILBOX_BIN: stub.bin };
+		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
+		const alias = path.join(path.dirname(cwd), ".", path.basename(cwd));
+		const now = Date.parse("2026-12-13T10:00:00Z");
+		const heartbeatAt = new Date(now).toISOString();
+		const reused = await spawn(
+			{ cwd, kickoff: longBrief("alias cwd reuse"), source: "cli", reuseLive: true },
+			{ env, now, presence: [{ pid: 987657, cwd: alias, heartbeatAt, busy: false, sessionId: "peer-alias" }] },
+		);
+		assert.equal(reused.ok, true);
+		assert.equal(reused.reused, true);
+		assert.equal(reused.sessionId, "peer-alias");
+		assert.equal(hub.requests.length, 0);
+		const calls = readCalls(stub.calls);
+		assert.deepEqual(calls[0].slice(0, 2), ["--session-id", "peer-alias"]);
+
+		for (const [label, peer] of [
+			["busy 缺失", { pid: 987658, cwd, heartbeatAt, sessionId: "peer-nobusy" }],
+			[
+				"子代理归档",
+				{
+					pid: 987659,
+					cwd,
+					heartbeatAt,
+					busy: false,
+					sessionId: "peer-sub",
+					sessionFile: path.join(cwd, "subagent-artifacts", "run-1", "run-0", "session.jsonl"),
+				},
+			],
+		]) {
+			const before = hub.requests.length;
+			const result = await spawn(
+				{ cwd, kickoff: longBrief(`not reusable: ${label}`), source: "cli", reuseLive: true },
+				{ env, now, presence: [peer] },
+			);
+			assert.equal(result.ok, true, label);
+			assert.equal(result.reused, false, `${label} 不命中复用，走建会话`);
+			assert.ok(hub.requests.length > before, `${label} 应发建会话请求`);
+		}
+		assert.equal(readCalls(stub.calls).length, 1, "只有命中 aliased cwd 的那次调了 mailbox-send");
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("A7 deliverViaMailboxSend：无 sessionId 回退 --pid；同目标同正文幂等 id 稳定", () => {
+	const iso = makeIsolation();
+	const stub = stubMailboxSend(iso.root);
+	try {
+		const env = { ...iso.env, PI_SESSION_SPAWN_MAILBOX_BIN: stub.bin };
+		const text = "same brief body ".repeat(4);
+		const first = deliverViaMailboxSend({ text, pid: 4242, env });
+		const second = deliverViaMailboxSend({ text, pid: 4242, env });
+		assert.deepEqual(first, { ok: true });
+		assert.deepEqual(second, { ok: true });
+		const calls = readCalls(stub.calls);
+		assert.equal(calls.length, 2);
+		assert.deepEqual(calls[0].slice(0, 2), ["--pid", "4242"]);
+		assert.deepEqual(calls[1], calls[0], "同目标同正文重试必须复用同一个幂等 id");
+		const idAt = calls[0].indexOf("--id");
+		assert.ok(idAt > 0 && calls[0][idAt + 1] === reuseDeliveryId({ pid: 4242, text }));
+		const other = deliverViaMailboxSend({ text: `${text}!`, pid: 4242, env });
+		assert.equal(other.ok, true);
+		const third = readCalls(stub.calls)[2];
+		assert.notEqual(third[third.indexOf("--id") + 1], calls[1][calls[1].indexOf("--id") + 1], "正文变了换 id");
+	} finally {
 		iso.cleanup();
 	}
 });

@@ -166,7 +166,10 @@ function gatherFacts(input, deps) {
 		if (parentSession && entry.sessionId === parentSession) return false;
 		return true;
 	});
-	const livePeer = pickReusablePeer(peers);
+	const livePeer = pickReusablePeer(peers, {
+		cwd: cwdReal,
+		excludeSessionIds: new Set(parentSession ? [parentSession] : []),
+	});
 	const spawnsThisHour = countSpawnsThisHour(records, now);
 
 	return {

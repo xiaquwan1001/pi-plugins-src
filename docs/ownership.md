@@ -15,23 +15,23 @@ G3 skip 上限棘轮 / G4 settle 派发者↔表，判据与白名单在 `tools/
 |---|---|---|
 | `agent_before_settle` | `pi-auto/extensions/pi-auto.ts:107` | 收工判定：idle 排程 / 交接提醒 / 自动交棒；**唯一 owner** |
 | `agent_settled` | `pi-auto/extensions/pi-auto.ts:108` | 错误/abort 轻推、交接工具派发后置处理 |
-| `agent_settled` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:453` | pending brief ⇒ `sendUserMessage("/handoff-new")` |
+| `agent_settled` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:440` | pending brief ⇒ `sendUserMessage("/handoff-new")` |
 | `agent_settled` | `pi-reload-queue/extensions/pi-reload-queue.ts:165` | 兑现排队的 `/reload-later` |
 | `agent_settled` | `pi-session-integrity/src/guard.mjs:504` | 写者心跳 / 告警收尾 |
-| `agent_end` | `pi-auto/extensions/pi-auto.ts:111`、`context-meter/extensions/pi-context-readout.ts:180` | 错误文本采集 / 底栏读数刷新 |
+| `agent_end` | `pi-auto/extensions/pi-auto.ts:111`、`context-meter/extensions/pi-context-readout.ts:120` | 错误文本采集 / 底栏读数刷新 |
 | `agent_start` | `pi-session-integrity/src/guard.mjs:493` | 首次写入升 owner、写者心跳/claim |
 | `turn_end` | `pi-auto/extensions/pi-auto.ts:115` | 轮次计数、错误计数清零 |
 | `tool_execution_start` | `pi-auto/extensions/pi-auto.ts:148` | 活动时间戳刷新（节流） |
 | `tool_call` | `pi-auto/extensions/pi-auto.ts:154` | 轮内 `sleep` 探针（可 block） |
 | `tool_call` | `pi-file-write-guard/extensions/write-guard.ts:199` | bash 变异面 / 未读先写 / 截断覆盖（可 block） |
 | `tool_result` | `pi-file-write-guard/extensions/write-guard.ts:311` | 记录读状态（readstate） |
-| `session_start` | `pi-auto/extensions/pi-auto.ts:175`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:488`、`pi-undo/extensions/undo.ts:155`、`pi-reload-queue/extensions/pi-reload-queue.ts:222`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:337`、`pi-peer-agent/extensions/pi-peer-agent.ts:262`、`pi-file-write-guard/extensions/write-guard.ts:195`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:184` | 各包自恢复（会话归属/名册/provider/角色判定等） |
+| `session_start` | `pi-auto/extensions/pi-auto.ts:175`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:475`、`pi-undo/extensions/undo.ts:155`、`pi-reload-queue/extensions/pi-reload-queue.ts:222`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:345`、`pi-peer-agent/extensions/pi-peer-agent.ts:262`、`pi-file-write-guard/extensions/write-guard.ts:195`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:124` | 各包自恢复（会话归属/名册/provider/角色判定等） |
 | `session_tree` | `pi-file-write-guard/extensions/write-guard.ts:196`、`pi-auto/extensions/pi-auto.ts:126` | 重建读状态 / 回滚后作废轻推 |
 | `session_before_switch` | `pi-session-integrity/src/guard.mjs:521` | 拒绝切进别人在写的会话 |
-| `before_agent_start` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:476`、`pi-undo/extensions/undo.ts:151` | 一轮一次预算复位 / 哨兵处理 |
-| `session_info_changed` | `pi-mailbox/index.ts:394` | 在线名册换名 |
+| `before_agent_start` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:463`、`pi-undo/extensions/undo.ts:151` | 一轮一次预算复位 / 哨兵处理 |
+| `session_info_changed` | `pi-mailbox/index.ts:402` | 在线名册换名 |
 | `session_compact` | `pi-session-integrity/src/guard.mjs:514`、`pi-file-write-guard/extensions/write-guard.ts:197` | 压缩后重建状态 |
-| `session_shutdown` | `pi-session-integrity/src/guard.mjs:556`、`pi-mailbox/index.ts:401`、`pi-peer-agent/extensions/pi-peer-agent.ts:283`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:483`、`pi-auto/extensions/pi-auto.ts:230`、`pi-reload-queue/extensions/pi-reload-queue.ts:223`、`pi-undo/extensions/undo.ts:165` | 写者心跳收尾 / 名册清理 / 注销本进程注册的 provider / 角色复位 |
+| `session_shutdown` | `pi-session-integrity/src/guard.mjs:556`、`pi-mailbox/index.ts:409`、`pi-peer-agent/extensions/pi-peer-agent.ts:283`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:470`、`pi-auto/extensions/pi-auto.ts:230`、`pi-reload-queue/extensions/pi-reload-queue.ts:223`、`pi-undo/extensions/undo.ts:165` | 写者心跳收尾 / 名册清理 / 注销本进程注册的 provider / 角色复位 |
 | `pi.session.spawn.provider`（`globalThis` 符号， **不是** pi 事件） | `pi-peer-agent/extensions/pi-peer-agent.ts`（注册/注销口径在 `pi-peer-agent/src/spawn-api.mjs:48`） | 进程内「拉起平级会话」的能力出口；仓内消费者已随 `pi-orchestrator` 删除清零，仓外有 CLI（`handoff-watch` / `mailbox-send`） |
 
 **`agent_settled` 是 FOUR-WAY 事件，派发权由 kit 仲裁（2026-12-12 起有机制，不再只是纪律）**：
@@ -96,8 +96,8 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 
 | 注册名 | 类型 | 包 | 注册点 |
 |---|---|---|---|
-| `context_usage` | tool | context-meter | `context-meter/extensions/pi-context-readout.ts:149` |
-| `session_handoff` | tool | pi-agent-handoff | `pi-agent-handoff/extensions/pi-agent-handoff.ts:172` |
+| `context_usage` | tool | context-meter | `context-meter/extensions/pi-context-readout.ts:89` |
+| `session_handoff` | tool | pi-agent-handoff | `pi-agent-handoff/extensions/pi-agent-handoff.ts:156` |
 | `auto_bg` | tool | pi-auto | `pi-auto/src/units/bg/index.ts:287` |
 | `auto_switch` | tool | pi-auto | `pi-auto/src/units/session/switch.ts:70` |
 | `auto_timer` | tool | pi-auto | `pi-auto/src/units/timer/index.ts:221` |
@@ -107,12 +107,12 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `web_providers` | tool | web-search | `web-search/index.ts:113` |
 | `spawn_peer_session` | tool | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:136` |
 | `taskboard` | tool | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:47` |
-| `board` | command | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:278` |
-| `mailbox` | command | pi-mailbox | `pi-mailbox/index.ts:404` |
-| `context` | command | context-meter | `context-meter/extensions/pi-context-readout.ts:170` |
+| `board` | command | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:376` |
+| `mailbox` | command | pi-mailbox | `pi-mailbox/index.ts:412` |
+| `context` | command | context-meter | `context-meter/extensions/pi-context-readout.ts:110` |
 | `auto` / `timer` | command | pi-auto | `pi-auto/src/units/session/switch.ts:246`、`pi-auto/src/units/timer/index.ts:355` |
 | `session-integrity` / `session-guard`（+ `-check` `-fork` `-conflicts` `-legacy` `-audit` 两组别名） | command | pi-session-integrity | `pi-session-integrity/src/commands.mjs:220,244` |
-| `handoff-new` | command | pi-agent-handoff | `pi-agent-handoff/extensions/pi-agent-handoff.ts:245` |
+| `handoff-new` | command | pi-agent-handoff | `pi-agent-handoff/extensions/pi-agent-handoff.ts:232` |
 | `reload-later` / `rl` | command | pi-reload-queue | `pi-reload-queue/extensions/pi-reload-queue.ts:109,113` |
 | `undo` | command | pi-undo | `pi-undo/extensions/undo.ts:127` |
 | `hub` | command | pi-hub-status | `pi-hub-status/extensions/pi-hub-status.ts:46` |
@@ -139,7 +139,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 生态台账（数据） | `pi-plugins-ecosystem/src/catalog.mjs`（出口 `pi-plugins-ecosystem/catalog`） | 无（数据面，形状由 `scripts/check-catalog.mjs` 对拍） | `scripts/check-catalog.mjs` |
 | 判活视图（只读） | `pi-auto/src/contract.mjs`（出口 `pi-auto-unattended/contract`） | `AUTO_API_VERSION` / `CONTRACT_VERSION`（2，additive：v1 字段保留 + `pendingWork`/`inactive`/`nextWakeAt`） | 仓外 `pi-hub`（`pi-auto-status.mjs`/`registry.mjs` 的判活与空闲回收：`describeSession`/`sessionParked` 取 `parked`/`inactive`/`nextWakeAt`，消费方同时接受 v1 与 v2；fail-open 到 `parked=false`/`inactive`）。只读视图：不写 autoRoot、不参与 attach owner 判活 |
 | 交接 provider | `pi-agent-handoff/src/provider.ts`（注册处 `createHandoffProvider()`） | `HANDOFF_API_VERSION`（1） | `pi-auto/src/units/session/handoff-bridge.ts`（镜像常量 `HANDOFF_PROVIDER_API_VERSION`；允许出现在 `globalThis[Symbol.for("pi.handoff.provider")]` 的**任何**实现，含仓外 hub provider） |
-| 拉起平级会话 provider | `pi-peer-agent/src/spawn-api.mjs`（注册/注销见 `pi-peer-agent/extensions/pi-peer-agent.ts:283`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | 仓外：`handoff-watch` / `mailbox-send`。仓内消费者已随 `pi-orchestrator` 删除清零。改形状/版本 = 改对外契约 |
+| 拉起平级会话 provider | `pi-peer-agent/src/spawn-api.mjs`（注册见 `pi-peer-agent/extensions/pi-peer-agent.ts:131`，注销见同文件 `:285`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | 仓外：`handoff-watch` / `mailbox-send`。仓内消费者已随 `pi-orchestrator` 删除清零。改形状/版本 = 改对外契约 |
 
 **失配口径（两个 provider 一致）**：查找失败必须分 `no-provider`（没装/已注销）与
 `version-mismatch:<got>:<want>`（装了但版本不认）。把后者说成「没加载」等于把诊断指向
@@ -170,7 +170,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 正文（brief） | 自包含任务正文；长度/归档归它 | 各触发源自己 | handoff `src/brief.ts`+`src/brief-compose.ts`；taskboard `src/pump.mjs:157 buildBrief`；mailbox `bin/mailbox-send` 原文 |
 | 传输字段 `kickoff` | 纯字符串，校验+透传，**不拼标签** | pi-peer-agent | `src/policy.mjs:77 kickoffText`；`src/spawn-api.mjs` |
 
-长度口径分属三层：hub 下限 40 字符（peer-agent `src/transports/hub.mjs HUB_MIN_BRIEF_CHARS`）；
+长度口径分属三层：hub 下限 40 字符（peer-agent `src/transports/hub.mjs:47 HUB_MIN_BRIEF_CHARS`，handoff `src/config.ts` 默认 `minBriefChars:40`）；
 brief 32 KiB（handoff，contract-check C15）；`maxKickoffBytes`（peer-agent env）。
 hub 侧 `GET /v1/handoff` 能力面固定 `{available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`
 （2026-12-18 依 `pi-hub-server@0.59.0 src/handoff.mjs handoffCapability` 核实）；`POST /v1/handoff` 契约
@@ -181,16 +181,19 @@ hub 侧 `GET /v1/handoff` 能力面固定 `{available:true, provider:"hub", mode
 `pi-taskboard pump → mailbox-send → pi-mailbox inbox → 同 cwd 空闲活会话（复用路径）`；
 `pi-auto off+next → state/auto/next/<sha8>.json → handoff-watch（仓外）`。
 
-**端点解析三份，只一份是重复待对拍**：`pi-agent-handoff/src/providers/hub.ts:87` 与
-`pi-peer-agent/src/transports/hub.mjs resolveHubEndpoint` 同式独立实现（`PI_HUB_URL` > `listen.json` > 回环；
-token `PI_HUB_TOKEN` > `token` 文件）——保持两包独立实现（PLAN §10），对拍门禁列入待办（`.pi/plans/plugin-boundaries-20261218/PLAN.md` §3.2）；
+**端点解析三份，只有前两份是同式重复（已对拍）**：`pi-agent-handoff/src/providers/hub.ts:87 resolveHubEndpoint` 与
+`pi-peer-agent/src/transports/hub.mjs:87 resolveHubEndpoint` 同式独立实现（`PI_HUB_URL` > `listen.json` > 回环；
+token `PI_HUB_TOKEN` > `token` 文件）——保持两包独立实现（PLAN §10），行为对拍由 contract-check C33 机检；
 `pi-hub-status/src/status.ts:53 resolveHubTarget` 口径不同（`PI_HUB_HOST`/`PI_HUB_PORT`，对齐 hub 监听面，只读展示），不合并、不算重复。
 2026-12-18 hub 侧确认：hub 监听面优先级 = serve flag > `PI_HUB_HOST`/`PI_HUB_PORT` > `listen.json` > 默认；
 `PI_HUB_URL` / `PI_HUB_TOKEN` 是 hub **spawn 时注入子进程**的（`pi-hub-server@0.59.0 src/pi-session.mjs:116-121`，
 真实绑定地址通配归一回环 + 会话窄令牌），所以客户端 `PI_HUB_URL` > `listen.json`、`PI_HUB_TOKEN` > token 文件的优先级与 hub 语义一致
 （`listen.json` 在装 systemd/写 hub.env 后可能不反映实际监听，子进程内应优先信 `PI_HUB_URL`；attach 会话不注入窄令牌，回退主 token 文件）。
-contract-check 新增 resolver 行为对拍时覆盖这两条（客户端优先级 + attach 回退），以及 `minBriefChars/maxBriefBytes` 与 hub capability 一致。
+contract-check C33 已覆盖这两条（客户端优先级 + attach 回退），并核对 `minBriefChars/maxBriefBytes` 常量 40/32768 与 hub capability 一致。
 
-**复用空闲会话判据两份且分叉（待裁定，见 PLAN §3.1）**：peer-agent `src/state.mjs:277 pickReusablePeer` 只排除
-`busy===true`（字段缺失算可用），taskboard `src/mailbox.mjs:187 reusableSessionFor` 要求 `busy===false` 并排除子代理会话、
-投递带 `--session-id` + 幂等 `--id`；裁定前不做语义改动。
+**复用空闲会话判据唯一（2026-12-18 已裁定落地）**：唯一可复用判据 = `busy === false` 严格空闲（缺失/`undefined` 不算）+
+排除子代理 run 归档会话 + 同 cwd realpath。pi-peer-agent `src/state.mjs:281 pickReusablePeer` 已对齐该判据
+（另排除 `self:true` 与无效 pid）；taskboard `src/mailbox.mjs:187 reusableSessionFor` 同口径。
+复用投递 `src/state.mjs:322 deliverViaMailboxSend`：有 `sessionId` 走 `mailbox-send --session-id`（无则回退 `--pid`，
+身份选择器互斥），并带幂等 `--id`（`src/state.mjs:305 reuseDeliveryId`：同目标同正文同键，防重试重复投递）；
+taskboard 自己的复用投递仍走 `src/mailbox.mjs:216 sendReuseDispatch`。
