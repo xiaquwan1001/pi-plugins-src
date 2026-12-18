@@ -106,6 +106,7 @@
   - `pi-plugins-ecosystem/src/settings.mjs#resolveSource`：内联 `~` 展开改走 kit `expandHome(source, env)` 并把 `env` 从 `installedPackages` 透传下来。**行为变更（显式登记）**：旧 `startsWith("~")` 会把 `~user` 当作 `~` 展开到当前家目录；现遵循 kit `expandHome` 只认裸 `~` 与 `~/…`，`~user/pkg` 原样按相对 `baseDir` 解析；`~`/`~/…` 现也遵循 `env.HOME` 优先。`settings.test.mjs` 新用例锁定。
   - `web-search/config.ts#loadConfig`：删内联 `readJsonFile`，改走 kit `readJson`；语义等价（文件缺失/空文件/坏 JSON 均返回 `undefined`），`invalidConfigFiles` 与 CLI 坏 JSON 报 78 的判据保留。`project-config-trust.test.mjs` 新用例锁定坏配置不崩 + 坏文件上报。
   - `pi-hub-status/extensions/pi-hub-status.ts#configDir`：**保留内联，登记例外**。理由：本包是仅参考包（本机不装、不进 `settings.packages`），形态上不携带 `pi-plugin-kit`/`pi-hub-client` 依赖；为一行配置目录改包依赖与包形态不划算。G5 `path-json-io` 的 `legacy` 唯一登记该文件（与本文/`boundary-gates.mjs` 同口径），行为由 `pi-hub-status/test/command.test.mjs` 用例锁定。
+  - **同批 API 收敛（mailbox 评估）**：kit `expandHome` 加 JSDoc `@overload`（string 入参返回 string，零行为变化，清掉 TS 侧 4 处 `as string`/JSDoc cast）；`pi-mailbox/src/paths.mjs#expandHomeTilde(p, env?)` 透传 env，`attachments.ts#uploadsDirs` 的 `PI_HUB_UPLOAD_DIR` 分支与双根分支配对（此前临时 HOME 下两分支口径不一致）；`pi-taskboard/src/mailbox.mjs#canonCwd`/`reusableSessionFor` 接 env 并由 `pump.mjs` 透传。均有用例锁定（mailbox 143→144、taskboard 105→106）。
 
 ### 延后项（本批只记录，不做）
 

@@ -160,13 +160,13 @@ export function listMailboxPeers(env = process.env, opts = {}) {
 	return { ok: true, peers: parsed };
 }
 
-function canonCwd(p) {
+function canonCwd(p, env = process.env) {
 	const text = typeof p === "string" ? p : "";
 	if (!text) return "";
 	try {
-		return fs.realpathSync(expandHome(text));
+		return fs.realpathSync(expandHome(text, env));
 	} catch {
-		return path.resolve(String(expandHome(text)));
+		return path.resolve(String(expandHome(text, env)));
 	}
 }
 
@@ -187,8 +187,8 @@ export function isSubagentRunSessionFile(file) {
  * - 必须有 `sessionId`（按 `--session-id` 钉实例投递）；
  * - cwd 按 realpath 精确匹配。
  */
-export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set()) {
-	const target = canonCwd(cwd);
+export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set(), env = process.env) {
+	const target = canonCwd(cwd, env);
 	if (!target) return null;
 	for (const entry of Array.isArray(peers) ? peers : []) {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
@@ -202,7 +202,7 @@ export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set()) {
 		if (!sessionId) continue;
 		if (excludeSessionIds.has(sessionId)) continue;
 		if (isSubagentRunSessionFile(entry.sessionFile)) continue;
-		if (canonCwd(entry.cwd) !== target) continue;
+		if (canonCwd(entry.cwd, env) !== target) continue;
 		return {
 			pid,
 			sessionId,

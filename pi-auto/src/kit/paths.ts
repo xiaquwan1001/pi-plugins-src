@@ -121,7 +121,7 @@ export function audit(fields: Record<string, unknown>): void {
 	try {
 		const file = path.join(autoRoot(), "audit.log");
 		// 家目录口径也在 kit（`HOME` trim 后优先，没设就退回系统家目录）：本包不再自己读 HOME / homedir。
-		const home = expandHome("~") as string;
+		const home = expandHome("~");
 		const redacted = tildeHome(fields, home) as Record<string, unknown>;
 		// kit 的 `appendAuditLine` 包了建目录 + `rotateLogUnique`（唯一名 + 清旧 `.1` + 按保留期 prune，
 		// 与 `pi-mailbox/src/log.mjs` 同口径）+ 追加 `ts` 在前的 JSONL；失败返回 false、不抛。

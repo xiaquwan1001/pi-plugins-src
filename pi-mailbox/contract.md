@@ -24,7 +24,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 ```
 
 优先级严格自上而下。默认根**不跟** `PI_CODING_AGENT_DIR`（保持现状，不迁移任何已有数据）。
-取值里的 `~` / `~/…` 前缀**都展开成 home**（`src/paths.mjs:expandHomeTilde()` = `os.homedir()`）；`~user` 形式不支持，原样返回。
+取值里的 `~` / `~/…` 前缀**都展开成 home**（`src/paths.mjs:expandHomeTilde(p, env?)` 委托 kit `expandHome`；`env.HOME` trim 后优先，否则 `os.homedir()`）；`~user` 形式不支持，原样返回。
 
 各语言的实现（必须同式）：
 

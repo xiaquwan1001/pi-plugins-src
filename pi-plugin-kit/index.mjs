@@ -43,6 +43,18 @@ function homeDir(env = process.env) {
  * 只认裸 `~` 与 `~/…`：`~user/x` 是另一个用户的家目录，本机不知道 ⇒ **原样返回**；非字符串 / 空串也原样返回
  * （`undefined` 进来就是 `undefined`，调用方按「没写」处理）。不抛。
  *
+ * @overload
+ * @param {string} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+/**
+ * @overload
+ * @param {unknown} p
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
+ * @returns {unknown}
+ */
+/**
  * @param {unknown} p
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
  * @returns {unknown} 入参本身（不需要展开或不是字符串时），否则展开后的绝对路径
