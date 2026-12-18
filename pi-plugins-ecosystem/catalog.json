@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.9",
+      "version": "0.3.10",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -89,7 +89,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.3",
+      "version": "0.13.4",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -213,7 +213,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -234,7 +234,7 @@
     {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
-      "version": "0.10.1",
+      "version": "0.10.2",
       "kind": "tool",
       "tier": "optional",
       "loadsAs": [
@@ -268,7 +268,7 @@
     {
       "dir": "pi-plugin-kit",
       "npm": "pi-plugin-kit",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -292,7 +292,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
