@@ -1,6 +1,6 @@
 # LANE —— capability-converge3-20261218
 
-- 阶段：**lane I 已完成复核（PASS，待收口）**；lane H 继续等触发门。
+- 阶段：**lane I 已完成复核（PASS，待收口）**；lane H 触发门已于 2026-12-18 由用户打开（旧 hub 实例收尾），已拉协议商议 peer（session `2a50bf43-5ca8-474d-a768-294b3156e684`，cwd `~/pi-hub`，报告落 `~/pi-hub/.pi/plans/hub-protocol-discuss-20261218/REPORT.md`），待其协议结论后再实现 lane H。
 - lane：H = hub HTTP 合并（**等触发门**，见 `HUB-HTTP.md`）；I = 5 处内联存量（可随时启动）。
 - 允许面：见 `expected-paths.txt`（各 lane 子集）；启动时再按实际写面收紧。
 - 收口判据：`bash .pi/plans/capability-converge3-20261218/gate.sh --lane I`（或 H，触发后）rc=0；`gateplan check` 无 FAIL；`g5 violations=0`；各包测试 + `verify.sh` 绿；reviewer 独立复核 PASS。
