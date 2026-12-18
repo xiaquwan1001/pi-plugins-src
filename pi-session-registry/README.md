@@ -1,0 +1,137 @@
+# pi-session-registry
+
+**在线会话名册（presence）的唯一运行时实现**：一个零依赖的纯 Node 库 + 一个极小的 writer 扩展。
+每个交互式 pi 会话（`tui` / `rpc`）在 `session_start` 写一份 `<root>/presence/<pid>.json`，每 15s 心跳刷新，
+退出时删掉；读方拿它回答「谁在线、在哪个 cwd、忙不忙、叫什么名字」。
+
+磁盘布局与 pi-mailbox **完全兼容**：根仍是 `<root>` = 信箱根（默认 `~/.pi/agent/mailbox`），
+路径仍是 `<root>/presence/<pid>.json`、`contractVersion: 2`。外部脚本（`mailbox-send` 等）不用改。
+
+## 用法
+
+### 作为扩展（writer）
+
+扩展由 pi 按 `pi.extensions` 自动加载；不需要手动调用，也不注册 tool / command。只在有 UI 的会话生效：
+
+- `ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc")` 才写名册；`print` / `json` 模式不写。
+- `session_start`：写名册并顺手做一次死件 GC 自愈。
+- 心跳：每 15s（`DEFAULT_HEARTBEAT_MS = 15000`）刷新 `heartbeatAt` 与 `busy`，定时器 `.unref()`。
+- `session_info_changed` / `agent_start` / `agent_settled`：刷新字段（`busy` / `heartbeatAt` / `sessionId` / 名字 / cwd），
+  **不发送任何消息**。
+- `session_shutdown`：清定时器；读盘上 JSON，**只有 `token === 本实例 token`** 才删除自己的文件。
+- 启动自愈 + 运行期 60s 节流（`PRESENCE_GC_INTERVAL_MS`）清理死 pid 残留。
+
+### 作为库（`pi-session-registry/lib`）
+
+```js
+import {
+  registryRoot,
+  presenceDir,
+  listPresence,
+  listLivePresence,
+  readPresence,
+  writePresenceFile,
+  resolveLabels,
+  collectPresenceGarbage,
+  peerSessionPresence,
+  peersInCwd,
+  canonPath,
+} from "pi-session-registry/lib";
+
+const root = registryRoot();
+const live = listLivePresence({ root }); // 必填字段齐 + 心跳未过期 + pidAlive + procStart 一致
+const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), canonPath(process.cwd()));
+```
+
+导出面（`REGISTRY_API_VERSION = 1`，零 runtime 依赖，纯 `.mjs` + 手写 `registry.d.mts`）：
+
+- 常量：`REGISTRY_API_VERSION`、`PRESENCE_REQUIRED`、`PRESENCE_CONTRACT_VERSION`、`DEFAULT_HEARTBEAT_MS`、
+  `DEFAULT_STALE_MS`、`DEAD_PRESENCE_AGE_MS`、`PRESENCE_GC_INTERVAL_MS`。
+- 路径：`registryRoot(env)`（优先级 `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` >
+  `~/.pi/agent/mailbox`；空白按未设，`~` / `~/x` 展开）、`presenceDir(root)`。
+- 判活：`pidAlive(pid)`（EPERM 算活）、`readProcStart(pid)`（`/proc/<pid>/stat` 第 22 字段，读不到 `undefined`）。
+- 读面：`readPresence(pid, root)`、`listPresence(dir, {staleMs, now})`、`listLivePresence({env, root, now, staleMs})`。
+- 同项目会话：`canonPath(p)`、`peersInCwd(entries, cwdReal)`、`isSubagentRunSessionFile(file)`、
+  `isDescendantProcess(pid, ancestorPid, depth)`、`peerSessionPresence(entries, {selfPid, excludeDescendants})`。
+- 写/配置/清扫：`writePresenceFile(pid, payload, root)`（tmp+rename 原子写，返回落盘路径）、
+  `resolveLabels(cwd, env)`（返回 `{labels, source, dropped, truncated}`）、
+  `collectPresenceGarbage(dir, now, isAlive, ownPid)`（返回 `{removed, inspected}`）。
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PI_MAILBOX_DIR` | 未设置 ⇒ `~/.pi/agent/mailbox` | 名册根（`<root>`）；设了就用它（`~` 前缀展开） |
+| `PI_AUTO_MAILBOX_DIR` | 未设置 | 旧名只读别名，优先级次于 `PI_MAILBOX_DIR`（本库不发弃用警告） |
+| `PI_WECHAT_MAILBOX` | 未设置 | 旧名只读别名，优先级最低 |
+| `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔；给了就**整体覆盖**标签文件；规范化小写、去重、非法逐条丢弃 |
+| `PI_MAILBOX_LABELS_MAX` | 未设置（不限制，0 = 无限） | 设正数才给标签条数封顶；多出来的进 `dropped` |
+| `PI_MAILBOX_LABELS_FILE_MAX_BYTES` | 未设置（不限制，0 = 无限） | 设正数才截断标签文件；只读整行，半行丢掉并标 `truncated:true` |
+
+`resolveLabels()` 单条标签形状：`^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$`（总长 ≤64，全小写）。
+标签路径只读文件、不改文件；丢弃/截断只在结果变化时记一行 `<root>/logs/error.log`（`where:"labels"`），
+15s 心跳不会重复刷日志。
+
+## presence 字段表（`<root>/presence/<pid>.json`，`contractVersion: 2`）
+
+| 字段 | 必填 | 类型 | 说明 |
+|---|---|---|---|
+| `pid` | ✅ | number | 写名册的进程 pid（也是文件名） |
+| `cwd` | ✅ | string | 会话工作目录 |
+| `heartbeatAt` | ✅ | ISO-8601 | 心跳时间；超过 90s（`DEFAULT_STALE_MS`）读方视为过期 |
+| `contractVersion` | 写方总是写 | `2` | 与 pi-mailbox `contract.md` 同值 |
+| `sessionId` / `sessionFile` | 可选 | string / null | 会话实例身份 |
+| `name` | 可选 | string / null | 会话名 |
+| `mode` | 可选 | `"tui"` \| `"rpc"` | 留名册的模式 |
+| `boot` / `bootSession` | 写方总是写 | boolean / string \| null | 自动化托管判据，口径在 `pi-plugin-kit#bootMarker` |
+| `tmux` / `busy` | 写方总是写 | boolean | 是否 tmux、是否正在跑一轮 |
+| `startedAt` | 写方总是写 | ISO-8601 | 本会话开始时间 |
+| `labels` / `labelSource` | 可选 | string[] / `"env"` \| `"file"` \| `"none"` | 可寻址名字；没有标签时不写字段 |
+| `procStart` | 可选 | string | `/proc/<pid>/stat` 第 22 字段；非 Linux/读不到不写 |
+| `token` | 写方总是写 | string | 本实例随机串，用于安全删除（读方可忽略） |
+| `delivered` | **不写** | — | 旧 pi-mailbox 字段；本扩展不再统计投递条数，读方按可选字段容忍 |
+
+## 边界与限制
+
+- 本扩展只写 `<root>/presence/<pid>.json` 与 `<root>/logs/*.log`（best-effort 排障日志）；**不写 inbox**、
+  不消费消息、不注册 tool/command、不发送任何消息。
+- 读面是 fail-open：坏件/半截 JSON/缺字段/目录读不了都返回空或跳过，不抛异常。
+- `listLivePresence` 对 `procStart` 的比对只在能读到现 starttime 时生效（Linux）；非 Linux/权限不足按未知处理，不误杀。
+- `collectPresenceGarbage` 只按「pid 死活 + 5 分钟 mtime 宽限」清理；活 pid（哪怕心跳很旧）与自己的 pid 永不删。
+- `token` 校验防误删：`session_shutdown` / stale ctx teardown 读盘上 JSON，token 不匹配（例如新实例已覆盖）
+  时**不删**文件；写失败只记 `error.log`，绝不阻断会话。
+- 不负责投递、路由、调度；这些归 pi-mailbox / pi-peer-agent / 其他编排包。
+
+## 排障
+
+- 名册没出现：确认会话是 `tui` 或 `rpc` 且 `hasUI` 为真（`print`/`json` 模式不写）；查 `<root>/logs/error.log`
+  是否有 `where:"session_start"` 或 `where:"writePresence"`。
+- 心跳不刷新：15s 定时器被 `.unref()`；会话退出时清掉。stale ctx 只写 `<root>/logs/teardown.log`
+  （`reason` 带 `stale-ctx:*`），**不会**写 `error.log`（避免每拍刷屏）。
+- 标签没生效或日志有 `where:"labels"`：核对 `PI_MAILBOX_LABELS` 是否覆盖了 `<cwd>/.pi/mailbox-target`；
+  `dropped` 是被丢弃的非法条目（含超上限被截掉的），`truncated:true` 是文件超过字节上限只读了前半段。
+- 幽灵会话/死件：启动自愈会清掉死 pid 且 mtime 超过 5 分钟的 `<pid>.json`；运行期每 60s 节流清扫一次。
+  坏名文件（不是正整数 pid）同样按 mtime 过期清掉。
+- 退出后文件还在：先看它是不是**别的实例**写的（`token` 不同）—— 本实例遵守 token 校验，不会误删新实例名册。
+- 日志位置：`<root>/logs/error.log`、`<root>/logs/teardown.log`、`<root>/logs/presence.log`、`<root>/logs/presence-gc.log`；
+  轮转走 `pi-plugin-kit#appendAuditLine`（唯一名轮转，多会话不互相覆盖）。
+
+## 安装
+
+作为 pi 包安装（扩展入口为 `./extensions/pi-session-registry.ts`）：
+
+```bash
+pi install npm:pi-session-registry
+```
+
+库面也可以被本仓其他包按 `pi-session-registry/lib` import。
+
+## 测试
+
+```bash
+npm test -w pi-session-registry
+```
+
+覆盖：库判据（根优先级/`~` 展开、listPresence/listLivePresence TTL 与坏件、labels 覆盖/规范化/丢弃/上限/64KiB 截断、
+原子写、GC、same-cwd peer 判据）与扩展生命周期（tui/rpc 写、print 不写、退出删、boot 标记、stale ctx 不刷屏、
+labels 告警只记一次、异常退出样本：死 pid、过期心跳、procStart 不符、半截 JSON、token 不符不删）。

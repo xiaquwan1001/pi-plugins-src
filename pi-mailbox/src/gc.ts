@@ -4,13 +4,11 @@
  * 三类垃圾都是**无界增长**的实测问题：
  *   1. 认领后进程被杀 ⇒ `<name>.json.delivering` 永远不会被重新看到；
  *   2. `.bad/.expired/.dropped/.stale/.rejected` 证据文件与死 pid 的收件箱目录（只增不减）；
- *   3. **死 pid 的 presence 名册文件**（实测绝大多数是死 pid，还夹着 0 字节半截文件）——
- *      读方按 `readdirSync(presence)` 遍历，幽灵会话会让 `mailbox-send --list` 说谎。
  */
 import fs from "node:fs";
 import path from "node:path";
 
-import { inboxRoot, presenceDir } from "./paths.mjs";
+import { inboxRoot } from "./paths.mjs";
 import { pidAlive } from "./presence.mjs";
 import { logLine } from "./log.mjs";
 import { warnDeprecated } from "./deprecations.mjs";
@@ -50,14 +48,6 @@ function emptyDirAgeMs(env: NodeJS.ProcessEnv | Record<string, string | undefine
 	const ms = text === "" ? Number.NaN : Number(text);
 	return Number.isFinite(ms) && ms >= 0 ? ms : EMPTY_INBOX_DIR_AGE_MS;
 }
-/**
- * 死 pid 名册文件的宽限期：心跳间隔 15s，5 分钟足够区分「刚退出」与「文件是尸块」。
- * 只按 **pid 死活** 判，不按心跳新旧 —— pid 被复用给别的进程时文件还在，误删会抹掉活会话的名册。
- */
-export const DEAD_PRESENCE_AGE_MS = 5 * 60_000;
-/** 名册清扫的节流间隔：`drainInbox()` 每 4s 跑一次，没必要每次都 stat 一遍整个名册目录。 */
-export const PRESENCE_GC_INTERVAL_MS = 60_000;
-
 /** `session_start` 里「换了会话实例」的 reason（`/new`、`/fork`；`resume`/`reload`/`startup` 不算）。 */
 export const SESSION_REPLACEMENT_REASONS = new Set(["new", "fork"]);
 
@@ -166,64 +156,6 @@ export function collectInboxGarbage(
 		}
 	}
 	return result;
-}
-
-/**
- * 名册卫生：删掉**死 pid** 的 `<presenceDir>/<pid>.json`，返回删掉的 pid 列表。
- *
- * 判据只有一条：`isAlive(pid)` 为假 **且** 文件 mtime 早于 `DEAD_PRESENCE_AGE_MS`。
- *   - 活着的 pid 一律不动（哪怕心跳很旧：macOS 休眠/长阻塞都会让心跳停，但会话还在）——
- *     pid 复用场景下误删等于「活会话从名册里消失」；
- *   - 文件名不是正整数 pid 的垃圾文件（如 0 字节的半截 tmp）同样按 mtime 过期清掉；
- *   - **自己的 pid 永不删**（`ownPid`），防止 `pidAlive` 在某些容器/权限场景下误判。
- */
-export function collectPresenceGarbage(
-	dir: string = presenceDir(),
-	now: number = Date.now(),
-	isAlive: (pid: number) => boolean = pidAlive,
-	ownPid: number = process.pid,
-): { removed: number[]; inspected: number } {
-	const result: { removed: number[]; inspected: number } = { removed: [], inspected: 0 };
-	let names: string[];
-	try {
-		names = fs.readdirSync(dir);
-	} catch {
-		return result;
-	}
-	for (const name of names) {
-		if (!name.endsWith(".json")) continue;
-		const pid = Number(name.slice(0, -".json".length));
-		result.inspected += 1;
-		const full = path.join(dir, name);
-		if (Number.isInteger(pid) && pid > 0) {
-			if (pid === ownPid || isAlive(pid)) continue;
-		}
-		if (now - mtimeOf(full) < DEAD_PRESENCE_AGE_MS) continue;
-		try {
-			fs.rmSync(full, { force: true });
-			if (Number.isInteger(pid) && pid > 0) result.removed.push(pid);
-		} catch {
-			/* 别的进程刚好在写/删：下一轮再说 */
-		}
-	}
-	if (result.removed.length) logLine("presence-gc", { pid: process.pid, removed: result.removed, inspected: result.inspected });
-	return result;
-}
-
-let lastPresenceGc = 0;
-
-/**
- * 节流版名册清扫：`drainInbox()` 每轮调用，实际最多 `PRESENCE_GC_INTERVAL_MS` 跑一次。
- * `force` 给测试与 `/mailbox` 手工清理用。
- */
-export function maybeCollectPresenceGarbage(now: number = Date.now(), force = false): number {
-	if (!force && now - lastPresenceGc < PRESENCE_GC_INTERVAL_MS) return 0;
-	lastPresenceGc = now;
-	try {
-		return collectPresenceGarbage(presenceDir(), now).removed.length;
-	} catch {
-		return 0; // 卫生动作失败不影响投递
-	}
 }
 
 /** 投递件的最小形状（扣件判据只看 from/kind/ts）。 */

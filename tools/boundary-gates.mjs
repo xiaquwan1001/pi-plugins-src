@@ -123,9 +123,15 @@ const STATE_ROOTS = [
 			/mailboxRoot\s*\(/,
 			/\.pi["']?\s*,\s*["']agent["']\s*,\s*["']mailbox/,
 		],
-		writers: ["pi-mailbox"], // 唯一写方：presence/<pid>.json、inbox/<pid>/
+		// 两个写方按子目录分工（同根不同子目录，2026-12-18 名册独立）：
+		//   pi-mailbox           → inbox/<pid>/ 与 logs/（收件箱与日志）
+		//   pi-session-registry  → presence/<pid>.json（名册写方/writer 扩展与库）
+		// 根解析口径仍只有一份（registryRoot = mailboxRoot 优先级）；allowMultipleWriters 显式标注这种子目录分工，
+		// 其余状态根仍要求恰好一个写方。
+		writers: ["pi-mailbox", "pi-session-registry"],
+		allowMultipleWriters: true,
 		// 只读：wechat 用 presence 名册展示 status / 解析 `wechat_send pid=`（src/config.ts 自带一份
-		// mailboxRoot resolver —— REPORT §2「存活判据三套」记的债，本门只保证不出现第二个**写方**）。
+		// mailboxRoot resolver —— REPORT §2「存活判据三套」记的债，本门只保证不出现第二个无登记写方）。
 		// 只读：pi-peer-agent 读 presence 找同 cwd 活会话（复用闸），投递一律经 `mailbox-send` CLI。
 		readers: ["pi-wechat-gateway", "pi-peer-agent"],
 	},
@@ -165,8 +171,10 @@ function g2() {
 	let violations = 0;
 	let roots = 0;
 	for (const root of STATE_ROOTS) {
-		if (root.writers.length !== 1) {
-			console.log(`FAIL G2:config:${root.id} writers 必须恰好一个，现在是 ${root.writers.length}`);
+		if (root.writers.length === 0 || (!root.allowMultipleWriters && root.writers.length !== 1)) {
+			console.log(
+				`FAIL G2:config:${root.id} writers 必须恰好一个（或显式 allowMultipleWriters 的子目录分工），现在是 ${root.writers.length}`,
+			);
 			violations++;
 			continue;
 		}
@@ -470,6 +478,8 @@ const CAPABILITIES = [
 		legacy: [
 			// 契约出口零 kit 依赖（2026-12-11 L4 裁定，presence.mjs 在 contract 模块图里）；口径同步改 kit 那份。
 			"pi-mailbox/src/presence.mjs",
+			// 名册库 pi-session-registry/lib 是零 runtime 依赖发布面（纯 Node 可 import），自带同口径 pidAlive。
+			"pi-session-registry/src/registry.mjs",
 		],
 	},
 	{
@@ -537,16 +547,14 @@ const CAPABILITIES = [
 	},
 	{
 		id: "presence-scan",
-		// 在线名册扫描（谁在线）。
-		patterns: [/function\s+listPresence\s*\(/, /function\s+listLivePresence\s*\(/],
-		// 目标 L1 包 pi-session-registry（本轮只定义不实现；presence 写方归属待定）。
-		owners: ["pi-session-registry/index.ts"],
-		legacy: [
-			// 后续批次：收进 L1 pi-session-registry（mailbox 契约读方面 / wechat 独立读方 C27 对拍 / peer 只读实现）。
-			"pi-mailbox/src/presence.mjs",
-			"pi-peer-agent/src/state.mjs",
-			"pi-wechat-gateway/src/presence.ts",
+		// 在线名册扫描（谁在线）：按实现体判（函数体内有 readdirSync），薄包装/转出不命中。
+		patterns: [
+			/function\s+listPresence\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?readdirSync\s*\(/,
+			/function\s+listLivePresence\s*\([^)]*\)[^{]*\{[\s\S]{0,900}?readdirSync\s*\(/,
 		],
+		// 已收敛到 L1 pi-session-registry 的零依赖库（2026-12-18：A 建包，B 迁三消费方）。
+		owners: ["pi-session-registry/src/registry.mjs"],
+		legacy: [], // 已收口：mailbox/peer/wechat 均只转出/薄包装，不再含实现体
 	},
 	{
 		id: "source-gate",

@@ -48,36 +48,38 @@ async function boot({ mode, hasUI, throwStale = false, send, seedPresence }) {
 	await handlers.session_start?.({}, ctx);
 	const presenceDir = join(home, ".pi", "agent", "mailbox", "presence");
 	const presence = join(presenceDir, `${process.pid}.json`);
-	return { home, handlers, presence, presenceDir, sent, sentOptions, notified };
+	return { home, handlers, ctx, presence, presenceDir, sent, sentOptions, notified };
 }
 
-test("rpc 会话（pi-web）必须进名册：网关的 presence 路由依赖它", async () => {
-	const { home, presence, handlers } = await boot({ mode: "rpc", hasUI: true });
-	assert.equal(existsSync(presence), true, "rpc 会话应写入 presence");
-	const p = JSON.parse(readFileSync(presence, "utf8"));
-	assert.equal(p.mode, "rpc");
-	assert.equal(p.cwd, "/tmp/project");
+// 2026-12-18 名册写方迁到 pi-session-registry：mailbox 只读名册/投递，下面钉住"不再是写方"的边界。
+test("rpc 会话（pi-web）参与信箱投递；名册归 pi-session-registry（mailbox 不再写 presence）", async () => {
+	const { home, presence, handlers, ctx, sent } = await boot({ mode: "rpc", hasUI: true });
+	assert.equal(existsSync(presence), false, "mailbox 不再是 presence 写方（不写也不建名册文件）");
+	const inboxDir = join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid));
+	mkdirSync(inboxDir, { recursive: true });
+	writeFileSync(join(inboxDir, "1.json"), JSON.stringify({ text: "rpc 收件", from: "wechat:x", ts: new Date().toISOString() }));
+	await handlers.session_start?.({}, ctx);
+	assert.deepEqual(sent, [M("rpc 收件")], "rpc 会话照常消费收件箱");
 	handlers.session_shutdown();
-	assert.equal(existsSync(presence), false, "退出时要删名册");
 	rmSync(home, { recursive: true, force: true });
 });
 
-test("无 UI 的会话（print/json）不进名册", async () => {
+test("无 UI 的会话（print/json）不参与信箱：不建收件箱、不写名册", async () => {
 	const { home, presence } = await boot({ mode: "print", hasUI: false });
 	assert.equal(existsSync(presence), false);
+	assert.equal(existsSync(join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid))), false, "无 UI 不注册收件箱");
 	rmSync(home, { recursive: true, force: true });
 });
 
-test("旧 ctx 失效：不得每 tick 刷错误日志，且立刻摘掉名册", async () => {
-	const { home, presence, presenceDir } = await boot({ mode: "tui", hasUI: true, throwStale: true });
-	// session_start 时 writePresence 已经踩到 stale → 应已 teardown（无名册、无 timer 刷屏）
-	assert.equal(existsSync(presence), false, "stale ctx 不能留下名册");
+test("旧 ctx 失效：不刷 error.log；mailbox 不删/不改外部写方留下的名册", async () => {
+	const seed = { pid: process.pid, cwd: "/tmp/project", heartbeatAt: new Date().toISOString(), contractVersion: CONTRACT_VERSION };
+	const { home, presence, handlers } = await boot({ mode: "tui", hasUI: true, throwStale: true, seedPresence: seed });
+	assert.equal(existsSync(presence), true, "名册文件是 registry writer 的，mailbox 不能删");
+	handlers.session_shutdown();
+	assert.equal(existsSync(presence), true, "shutdown 也不删名册（token 校验删除归 registry）");
 	const logDir = join(home, ".pi", "agent", "mailbox", "logs");
-	const errorLog = join(logDir, "error.log");
-	const teardown = join(logDir, "teardown.log");
-	assert.equal(existsSync(errorLog), false, "stale 不应写成 error（否则 2.5s 一条，日志能涨到百 MB）");
-	assert.equal(existsSync(teardown), true, "应留下 teardown 记录");
-	rmSync(presenceDir, { recursive: true, force: true });
+	assert.equal(existsSync(join(logDir, "error.log")), false, "不应写 error.log");
+	assert.equal(existsSync(join(logDir, "teardown.log")), true, "应留下 teardown 记录");
 	rmSync(home, { recursive: true, force: true });
 });
 
@@ -366,7 +368,7 @@ test("契约自检：presence 版本漂移（更新版本）⇒ 不弹窗、只�
 	const logs = join(home, ".pi", "agent", "mailbox", "logs");
 	assert.match(readFileSync(join(logs, "contract-selfcheck-note.log"), "utf8"), /更新版本的插件/, "提示要留档");
 	assert.equal(existsSync(join(logs, "error.log")), false, "版本漂移不得写 error.log");
-	assert.equal(JSON.parse(readFileSync(presence, "utf8")).contractVersion, CONTRACT_VERSION, "本进程名册用当前版本覆盖");
+	assert.equal(JSON.parse(readFileSync(presence, "utf8")).contractVersion, CONTRACT_VERSION + 1, "mailbox 只读不写：预置名册不被覆盖（版本由写方 registry 维护）");
 	assert.ok(handlers.session_shutdown, "session_start 没有抛（否则连处理器都注册不上）");
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
@@ -503,95 +505,50 @@ test("(d) 单条消息的时机不受合并口径影响", async () => {
 	}
 });
 
-// ---------------------------------------------------------------- 名册卫生（2026-12-07 审计 §presence 泄漏）
-// 实测：~/.pi/agent/mailbox/presence 138 份文件里只有 8 个 pid 活着（含 0 字节半截文件）。
-// 判据：死 pid + 过宽限期 ⇒ 删；活 pid（哪怕心跳很旧）与自己的 pid 一律不动。
-const { collectPresenceGarbage, maybeCollectPresenceGarbage, DEAD_PRESENCE_AGE_MS } = await import(`../index.ts?t=${Math.random()}`);
-
-test("名册清扫：死 pid 文件按宽限期清理，活 pid 与自己的名字永不动", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-mailbox-presence-gc-"));
+// ---------------------------------------------------------------- 名册卫生归 registry（2026-12-18）
+// 名册 GC / 节流实现已迁到 pi-session-registry；mailbox 的 drain 不得再动 presence 目录。
+test("名册卫生归 registry：mailbox drain 不删死 pid 的名册文件（只清自己的收件箱）", async () => {
+	const { home, handlers, presenceDir, ctx } = await boot({ mode: "tui", hasUI: true });
 	try {
-		const now = Date.now();
-		const past = (Date.now() - DEAD_PRESENCE_AGE_MS - 1000) / 1000;
-		const write = (name, body = "{}") => writeFileSync(join(dir, name), body);
-		write("111111.json", JSON.stringify({ pid: 111111, cwd: "/tmp/a", heartbeatAt: new Date(now).toISOString() }));
-		write("222222.json", ""); // 0 字节半截文件（实测存在）
-		write("333333.json", JSON.stringify({ pid: 333333, cwd: "/tmp/c", heartbeatAt: new Date(now).toISOString() }));
-		write("444444.json", JSON.stringify({ pid: 444444, cwd: "/tmp/d", heartbeatAt: new Date(now).toISOString() }));
-		write("555555.json", JSON.stringify({ pid: 555555, cwd: "/tmp/e", heartbeatAt: new Date(now).toISOString() }));
-		for (const f of ["111111.json", "222222.json", "444444.json", "555555.json"]) fs.utimesSync(join(dir, f), past, past);
-		// 444444 = 自己（哪怕 isAlive 说不活也不许删）；555555 = pid 活着但心跳旧（休眠/长阻塞）
-		const r = collectPresenceGarbage(dir, now, (pid) => pid === 555555, 444444);
-		assert.deepEqual(r.removed, [111111, 222222], "只删死 pid 且过了宽限期的");
-		assert.equal(r.inspected, 5);
-		assert.deepEqual(fs.readdirSync(dir).sort(), ["333333.json", "444444.json", "555555.json"], "333333 是新鲜死件，宽限期内不删");
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("名册清扫：60s 节流（每 4s 的 tick 不会每次都扫目录），force 可绕过", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-mailbox-presence-throttle-"));
-	const saved = process.env.PI_MAILBOX_DIR;
-	try {
-		const now = Date.now();
-		process.env.PI_MAILBOX_DIR = dir;
-		mkdirSync(join(dir, "presence"), { recursive: true });
-		const dead = join(dir, "presence", "999999.json");
-		writeFileSync(dead, "{}");
-		const past = (now - DEAD_PRESENCE_AGE_MS - 1000) / 1000;
+		mkdirSync(presenceDir, { recursive: true });
+		const dead = join(presenceDir, "999991.json");
+		writeFileSync(dead, JSON.stringify({ pid: 999991, cwd: "/tmp/dead", heartbeatAt: new Date().toISOString() }));
+		const past = (Date.now() - 3_600_000) / 1000;
 		fs.utimesSync(dead, past, past);
-		// 用未来的钟：同一模块实例在这一条之前已经被别的用例的 tick 摸过，节流窗口要绕开
-		const later = now + 3_600_000;
-		assert.equal(maybeCollectPresenceGarbage(later), 1, "第一次跑：删掉死件");
-		writeFileSync(join(dir, "presence", "999998.json"), "{}");
-		fs.utimesSync(join(dir, "presence", "999998.json"), past, past);
-		assert.equal(maybeCollectPresenceGarbage(later + 1000), 0, "60s 内第二次调用直接返回（节流）");
-		assert.equal(existsSync(join(dir, "presence", "999998.json")), true);
-		assert.equal(maybeCollectPresenceGarbage(later + 2000, true), 1, "force 绕过节流");
+		await handlers.session_start?.({}, ctx);
+		assert.equal(existsSync(dead), true, "mailbox 不再清扫名册（死件由 registry 的 collectPresenceGarbage 清）");
 	} finally {
-		if (saved === undefined) delete process.env.PI_MAILBOX_DIR;
-		else process.env.PI_MAILBOX_DIR = saved;
-		rmSync(dir, { recursive: true, force: true });
+		handlers.session_shutdown();
+		rmSync(home, { recursive: true, force: true });
 	}
 });
 
-// boot 标记（contract.md §2 presence 表）：`PI_HUB_BOOT=1` 是唯一有生产者的 boot 标记，
-// `bootSession` 落固定名 `hub-boot`；显式 `PI_BOOT_SESSION_ID`（历史读侧兼容名）优先于它。
-test("boot 标记：PI_HUB_BOOT=1 ⇒ boot:true + bootSession='hub-boot'；PI_BOOT_SESSION_ID 优先；都没有 ⇒ false/null", async () => {
-	const saved = { hub: process.env.PI_HUB_BOOT, sid: process.env.PI_BOOT_SESSION_ID };
-	const restore = () => {
-		if (saved.hub === undefined) delete process.env.PI_HUB_BOOT;
-		else process.env.PI_HUB_BOOT = saved.hub;
-		if (saved.sid === undefined) delete process.env.PI_BOOT_SESSION_ID;
-		else process.env.PI_BOOT_SESSION_ID = saved.sid;
+test("mailbox 不再导出 presence 清扫/节流符号（已迁 pi-session-registry）", async () => {
+	const mod = await import(`../index.ts?t=${Math.random()}`);
+	for (const name of ["collectPresenceGarbage", "maybeCollectPresenceGarbage", "DEAD_PRESENCE_AGE_MS", "PRESENCE_GC_INTERVAL_MS"]) {
+		assert.equal(name in mod, false, `${name} 不该再从 pi-mailbox/index.ts 导出（真源已迁 registry）`);
+	}
+});
+
+// boot 标记（contract.md §1 presence 表）：写方判据归 pi-session-registry；mailbox 读侧原样容忍这些字段。
+test("boot 标记（读侧）：名册里的 boot/bootSession 原样保留，契约自检不因它报错", async () => {
+	const seed = {
+		pid: process.pid,
+		cwd: "/tmp/project",
+		heartbeatAt: new Date().toISOString(),
+		contractVersion: CONTRACT_VERSION,
+		boot: true,
+		bootSession: "hub-boot",
 	};
-	delete process.env.PI_HUB_BOOT;
-	delete process.env.PI_BOOT_SESSION_ID;
+	const { home, handlers, presence, notified } = await boot({ mode: "tui", hasUI: true, seedPresence: seed });
 	try {
-		const plain = await boot({ mode: "tui", hasUI: true });
-		const entry = JSON.parse(readFileSync(plain.presence, "utf8"));
-		assert.equal(entry.boot, false, "没有 boot 标记 ⇒ boot:false");
-		assert.equal(entry.bootSession, null, "没有 boot 标记 ⇒ bootSession:null");
-		plain.handlers.session_shutdown();
-		rmSync(plain.home, { recursive: true, force: true });
-
-		process.env.PI_HUB_BOOT = "1";
-		const hub = await boot({ mode: "tui", hasUI: true });
-		const hubEntry = JSON.parse(readFileSync(hub.presence, "utf8"));
-		assert.equal(hubEntry.boot, true, "PI_HUB_BOOT=1 ⇒ boot:true");
-		assert.equal(hubEntry.bootSession, "hub-boot", "PI_HUB_BOOT=1 没有 id ⇒ 固定名 hub-boot");
-		hub.handlers.session_shutdown();
-		rmSync(hub.home, { recursive: true, force: true });
-
-		process.env.PI_BOOT_SESSION_ID = "sess-explicit-1";
-		const explicit = await boot({ mode: "tui", hasUI: true });
-		const explicitEntry = JSON.parse(readFileSync(explicit.presence, "utf8"));
-		assert.equal(explicitEntry.bootSession, "sess-explicit-1", "显式 id 优先于 hub-boot");
-		explicit.handlers.session_shutdown();
-		rmSync(explicit.home, { recursive: true, force: true });
+		const entry = JSON.parse(readFileSync(presence, "utf8"));
+		assert.equal(entry.boot, true);
+		assert.equal(entry.bootSession, "hub-boot");
+		assert.deepEqual(notified, [], "boot 字段是合法可选字段，不弹窗");
 	} finally {
-		restore();
+		handlers.session_shutdown();
+		rmSync(home, { recursive: true, force: true });
 	}
 });
 

@@ -29,7 +29,8 @@
       ],
       "summary": "File mailbox into running sessions: presence roster plus addressable delivery (pid, cwd, label, session id).",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-registry"
       ]
     },
     {
@@ -106,6 +107,21 @@
       ]
     },
     {
+      "dir": "pi-session-registry",
+      "npm": "pi-session-registry",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "lib"
+      ],
+      "summary": "Presence registry: zero-dependency lib for root/scan/liveness/labels/GC plus a writer extension maintaining <mailboxRoot>/presence/<pid>.json (15s heartbeat, token-checked delete).",
+      "requires": [
+        "pi-plugin-kit"
+      ]
+    },
+    {
       "dir": "pi-reload-queue",
       "npm": "pi-reload-queue",
       "version": "0.3.0",
@@ -165,7 +181,8 @@
       ],
       "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in).",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-registry"
       ],
       "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
     },
@@ -183,6 +200,7 @@
       "summary": "WeChat as one channel for many sessions: standalone CLI plus user service, with an MCP surface for send/pull/status.",
       "requires": [
         "pi-plugin-kit",
+        "pi-session-registry",
         "mcp-stdio-server"
       ],
       "needs": "a WeChat iLink login and a systemd --user unit (it is not a pi extension)"

@@ -23,6 +23,8 @@
     "pi-mailbox/index.ts",
     "pi-mailbox/src/**/*.ts",
     "pi-mailbox/src/**/*.mts",
+    "pi-session-registry/extensions/**/*.ts",
+    "pi-session-registry/src/**/*.mts",
     "pi-auto/extensions/**/*.ts",
     "pi-auto/src/**/*.ts",
     "pi-hub-status/extensions/**/*.ts",
