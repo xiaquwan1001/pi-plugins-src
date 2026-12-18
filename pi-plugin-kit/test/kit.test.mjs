@@ -10,6 +10,7 @@ import {
 	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
 	bootMarker,
+	canonPath,
 	deliverAsOf,
 	expandHome,
 	inChildProcess,
@@ -560,4 +561,15 @@ test("claimSettleDispatch：仲裁槽在 globalThis 上（跨模块副本共享�
 	assert.throws(() => claimSettleDispatch(cycle, "  "), /owner 不能为空/);
 	assert.throws(() => claimSettleDispatch(null, "handoff"), /cycle 必须是宿主事件对象/);
 	assert.throws(() => claimSettleDispatch("agent_settled", "handoff"), /cycle 必须是宿主事件对象/);
+});
+
+test("canonPath：~ 按 env.HOME 展开后 realpath；缺失退回 path.resolve；空/非字符串返回空串", () => {
+	const home = join(dir, "home");
+	const proj = join(home, "proj");
+	mkdirSync(proj, { recursive: true });
+	assert.equal(canonPath("~/proj", { HOME: home }), fs.realpathSync(proj));
+	const missing = join(dir, "does-not-exist");
+	assert.equal(canonPath(missing), missing);
+	assert.equal(canonPath(""), "");
+	assert.equal(canonPath(42), "");
 });

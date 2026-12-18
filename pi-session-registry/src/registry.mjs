@@ -21,7 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { expandHome, pidAlive as kitPidAlive, procStart, writeJsonAtomic } from "pi-plugin-kit";
+import { canonPath as kitCanonPath, expandHome, pidAlive as kitPidAlive, procStart, writeJsonAtomic } from "pi-plugin-kit";
 
 /** 名册库对外接口版本（规范名 `<面>_API_VERSION`）。破坏性变更必须抬这个常量。 */
 export const REGISTRY_API_VERSION = 1;
@@ -177,18 +177,13 @@ export function listLivePresence(opts = {}) {
 }
 
 /**
- * 把一个 cwd 归一成 realpath（不存在/读不到则 `path.resolve`）。
+ * 把一个 cwd 归一成 realpath（薄委托 kit `canonPath`，保留既有导出名；不存在/读不到则 `path.resolve`）。
  * @param {string} p
+ * @param {Record<string, string | undefined>} [env]
  * @returns {string}
  */
-export function canonPath(p) {
-	const text = typeof p === "string" ? p : "";
-	if (!text) return "";
-	try {
-		return fs.realpathSync(String(expandHome(text)));
-	} catch {
-		return path.resolve(String(expandHome(text)));
-	}
+export function canonPath(p, env = process.env) {
+	return kitCanonPath(p, env);
 }
 
 /**

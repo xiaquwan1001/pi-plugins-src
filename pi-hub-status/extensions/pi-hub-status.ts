@@ -10,15 +10,11 @@
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { formatHealth, formatUnreachable, resolveHubTarget, type HealthPayload } from "../src/status.ts";
+import { hubConfigDir } from "pi-hub-client";
 
-/** 与 hub 的 `src/listen.mjs` 同源：`PI_HUB_CONFIG_DIR` 覆盖，默认 `~/.config/pi-hub`。 */
-function configDir(env: NodeJS.ProcessEnv): string {
-	return env.PI_HUB_CONFIG_DIR?.trim() || path.join(os.homedir(), ".config", "pi-hub");
-}
+import { formatHealth, formatUnreachable, resolveHubTarget, type HealthPayload } from "../src/status.ts";
 
 function readListenFile(dir: string): unknown {
 	try {
@@ -47,7 +43,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Show this machine's pi-hub status (read-only: listen address + /v1/health)",
 		handler: async (_args: string, ctx: ExtensionCommandContext): Promise<void> => {
 			const env = process.env;
-			const target = resolveHubTarget({ env, listen: readListenFile(configDir(env)) });
+			const target = resolveHubTarget({ env, listen: readListenFile(hubConfigDir(env)) });
 			const got = await probe(`${target.baseUrl}/v1/health`);
 			ctx.ui.notify(got.ok ? formatHealth(got.health, target).join("\n") : formatUnreachable(got.error, target), got.ok ? "info" : "warning");
 		},

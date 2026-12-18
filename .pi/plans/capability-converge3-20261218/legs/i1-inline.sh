@@ -51,10 +51,11 @@ else
 	bad "I1:websearch" "web-search/config.ts 仍有内联 readJsonFile 或丢了 invalidConfigFiles"
 fi
 
-if grep -q 'pi-hub-status/extensions/pi-hub-status.ts' tools/boundary-gates.mjs && grep -q 'pi-hub-status' docs/capabilities.md; then
-	ok "I1:hubstatus" "pi-hub-status 内联 configDir 已在 G5 legacy 与 docs/capabilities.md 登记例外"
+if grep -q 'hubConfigDir' pi-hub-status/extensions/pi-hub-status.ts && ! grep -q 'os\.homedir' pi-hub-status/extensions/pi-hub-status.ts \
+	&& grep -q '"pi-hub-client"' pi-hub-status/package.json; then
+	ok "I1:hubstatus" "pi-hub-status configDir 已合并到 pi-hub-client#hubConfigDir（G5 legacy 清空）"
 else
-	bad "I1:hubstatus" "pi-hub-status 例外未在 boundary-gates legacy 与 docs 同步登记"
+	bad "I1:hubstatus" "pi-hub-status 未走 pi-hub-client#hubConfigDir 或仍内联 configDir"
 fi
 
 if ! grep -q '\.pi/plans/' docs/capabilities.md; then
@@ -67,8 +68,8 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 BAD="$TMP/bad"
-mkdir -p "$BAD/pi-taskboard/src" "$BAD/pi-mailbox/src" "$BAD/pi-plugins-ecosystem/src" "$BAD/web-search" "$BAD/pi-hub-status/extensions"
-printf '{"name":"tmp-bad","private":true,"workspaces":["pi-taskboard","pi-mailbox","pi-plugins-ecosystem","web-search","pi-hub-status"]}\n' >"$BAD/package.json"
+mkdir -p "$BAD/pi-taskboard/src" "$BAD/pi-mailbox/src" "$BAD/pi-plugins-ecosystem/src" "$BAD/web-search" "$BAD/pi-hub-status/extensions" "$BAD/pi-session-registry/src"
+printf '{"name":"tmp-bad","private":true,"workspaces":["pi-taskboard","pi-mailbox","pi-plugins-ecosystem","web-search","pi-hub-status","pi-session-registry"]}\n' >"$BAD/package.json"
 cat >"$BAD/pi-taskboard/src/pointer.mjs" <<'JS'
 export function resolvePointerFile(db, { env = process.env } = {}) {
 	const root = env?.PI_TASKBOARD_STATE?.trim() || path.join(env?.PI_CODING_AGENT_DIR || path.join(process.env.HOME || "/", ".pi", "agent"), "state", "taskboard");
@@ -104,16 +105,27 @@ export function configDir(env: NodeJS.ProcessEnv): string {
 	return env.PI_HUB_CONFIG_DIR?.trim() || path.join(os.homedir(), ".config", "pi-hub");
 }
 JS
+cat >"$BAD/pi-session-registry/src/canon-inline.mjs" <<'JS'
+export function canonPath(p, env = process.env) {
+	const text = typeof p === "string" ? p : "";
+	if (!text) return "";
+	try {
+		return fs.realpathSync(String(expandHome(text, env)));
+	} catch {
+		return path.resolve(String(expandHome(text, env)));
+	}
+}
+JS
 GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-i1-neg.out"
 if run_boxed 120 node tools/boundary-gates.mjs g5 --root "$BAD"; then
-	bad "I1:g5-negative" "注入 5 种旧内联写法后 G5 仍绿（阴性控制失效）"
+	bad "I1:g5-negative" "注入 6 种旧内联写法后 G5 仍绿（阴性控制失效）"
 else
 	missing=""
-	for f in pi-taskboard/src/pointer.mjs pi-mailbox/src/attachments.ts pi-plugins-ecosystem/src/settings.mjs web-search/config.ts pi-taskboard/src/config-dir-inline.ts; do
+	for f in pi-taskboard/src/pointer.mjs pi-mailbox/src/attachments.ts pi-plugins-ecosystem/src/settings.mjs web-search/config.ts pi-taskboard/src/config-dir-inline.ts pi-session-registry/src/canon-inline.mjs; do
 		grep -q "FAIL G5:path-json-io $f " "$GATE_LOG" || missing="$missing $f"
 	done
 	if [ -z "$missing" ]; then
-		ok "I1:g5-negative" "5 种旧内联写法全被 path-json-io 判红"
+		ok "I1:g5-negative" "6 种旧内联写法全被 path-json-io 判红"
 	else
 		bad "I1:g5-negative" "阴性控制漏报：$missing"
 	fi
@@ -131,13 +143,16 @@ cp web-search/config.ts "$GOOD/web-search/config.ts"
 cp pi-hub-status/extensions/pi-hub-status.ts "$GOOD/pi-hub-status/extensions/pi-hub-status.ts"
 cp pi-plugin-kit/index.mjs "$GOOD/pi-plugin-kit/index.mjs"
 cat >"$GOOD/pi-taskboard/src/thin-wrapper.mjs" <<'JS'
-import { agentDir, expandHome, readJson } from "pi-plugin-kit";
+import { agentDir, canonPath as kitCanonPath, expandHome, readJson } from "pi-plugin-kit";
 export { agentDir, expandHome, readJson };
 export function localAgentDir(env = process.env) {
 	return agentDir(env);
 }
 export function localReadJson(file) {
 	return readJson(file);
+}
+export function canonPath(p, env = process.env) {
+	return kitCanonPath(p, env);
 }
 JS
 GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-i1-pos.out"

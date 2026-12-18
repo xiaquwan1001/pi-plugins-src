@@ -1,7 +1,7 @@
 // 装配层门禁：把扩展装到一份假 pi API 上，验证 `/hub` 的实际行为 ——
 // 读哪个 listen.json、打哪个 URL、hub 挂掉时说什么、以及「只读」这条边界（不写盘、不建会话）。
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -149,7 +149,7 @@ test("listen.json 是坏 JSON：不崩，按默认地址继续", async (t) => {
 	assert.equal(ctx.notes[0].level, "info");
 });
 
-test("PI_HUB_CONFIG_DIR 去空白后优先（内联 configDir 的已登记语义锁定）", async (t) => {
+test("PI_HUB_CONFIG_DIR 去空白后优先（走 pi-hub-client hubConfigDir）", async (t) => {
 	const dir = withConfigDir(t, { host: "192.0.2.10", port: 7012 });
 	process.env.PI_HUB_CONFIG_DIR = `  ${dir}  `;
 	const calls = [];
@@ -162,4 +162,33 @@ test("PI_HUB_CONFIG_DIR 去空白后优先（内联 configDir 的已登记语义
 	const ctx = fakeCtx();
 	await commands.hub.handler("", ctx);
 	assert.deepEqual(calls, ["http://192.0.2.10:7012/v1/health"]);
+});
+
+test("未设 PI_HUB_CONFIG_DIR 时读 env.HOME 下的 .config/pi-hub/listen.json", async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "pi-hub-status-home-"));
+	const dir = join(home, ".config", "pi-hub");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "listen.json"), JSON.stringify({ host: "192.0.2.11", port: 7013 }));
+	const savedHome = process.env.HOME;
+	const saved = new Map(HOST_ENV.map((name) => [name, process.env[name]]));
+	for (const name of HOST_ENV) delete process.env[name];
+	process.env.HOME = home;
+	t.after(() => {
+		if (savedHome === undefined) delete process.env.HOME;
+		else process.env.HOME = savedHome;
+		for (const [name, value] of saved) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+		rmSync(home, { recursive: true, force: true });
+	});
+	const calls = [];
+	stubFetch(t, async (url) => {
+		calls.push(String(url));
+		return new Response(JSON.stringify({ ok: true, version: "1.0.0" }), { status: 200 });
+	});
+	const { commands } = fakePi();
+	const ctx = fakeCtx();
+	await commands.hub.handler("", ctx);
+	assert.deepEqual(calls, ["http://192.0.2.11:7013/v1/health"]);
 });

@@ -1,11 +1,10 @@
 // mailbox.mjs —— mailbox-send 旁路出口（任务终态通知 + pump 复用空闲会话）。
 // 不自己解析 mailbox 根、不读 presence：一律经 `mailbox-send` CLI（契约出口）。
 // 这样既不引入第二套 mailboxRoot，也不新增 mailbox 根读方（docs/ownership.md 的读者表不变）。
-import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-import { expandHome } from "./paths.mjs";
+import { canonPath } from "pi-plugin-kit";
 
 export const FOLLOW_UP_MAX_CHARS = 200;
 export const MAILBOX_TIMEOUT_MS = 15_000;
@@ -160,16 +159,6 @@ export function listMailboxPeers(env = process.env, opts = {}) {
 	return { ok: true, peers: parsed };
 }
 
-function canonCwd(p, env = process.env) {
-	const text = typeof p === "string" ? p : "";
-	if (!text) return "";
-	try {
-		return fs.realpathSync(expandHome(text, env));
-	} catch {
-		return path.resolve(String(expandHome(text, env)));
-	}
-}
-
 /** 与 pi-peer-agent 同判据：子代理 run 归档不是平级会话。 */
 export function isSubagentRunSessionFile(file) {
 	const text = typeof file === "string" ? file : "";
@@ -188,7 +177,7 @@ export function isSubagentRunSessionFile(file) {
  * - cwd 按 realpath 精确匹配。
  */
 export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set(), env = process.env) {
-	const target = canonCwd(cwd, env);
+	const target = canonPath(cwd, env);
 	if (!target) return null;
 	for (const entry of Array.isArray(peers) ? peers : []) {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
@@ -202,7 +191,7 @@ export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set(), en
 		if (!sessionId) continue;
 		if (excludeSessionIds.has(sessionId)) continue;
 		if (isSubagentRunSessionFile(entry.sessionFile)) continue;
-		if (canonCwd(entry.cwd, env) !== target) continue;
+		if (canonPath(entry.cwd, env) !== target) continue;
 		return {
 			pid,
 			sessionId,
