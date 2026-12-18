@@ -117,7 +117,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
   `at` 补跑上界 23h（闭区间），`windowMinutes` 默认 10（范围 1–120）；`every` 为 5 段 cron（本地时区）。
 - 桌面闸门：只对 `boot` tick 生效；`--desktop-grace 5m` 时若 `systemctl --user is-active graphical-session.target` 在 boot+grace 前变为
   active ⇒ 整批 skip `desktop_present`；读不到 `/proc/stat btime` 只 warn（grace 从此刻起算）；`schedule/all` 带该参数只 warn 忽略；`--dry-run` 不等待。
-- hub 端点：`PI_HUB_URL` 优先；否则 `PI_HUB_CONFIG_DIR/listen.json`（`0.0.0.0`/`::` 归一回环）或 `http://127.0.0.1:6768`；`--port N` 覆盖端口。
+- hub 端点：`PI_HUB_URL` 优先（原样去尾斜杠保留，不再经 URL 重写/补默认端口）；否则 `PI_HUB_CONFIG_DIR/listen.json`（`0.0.0.0`/`::` 归一回环）或 `http://127.0.0.1:6768`；`--port N` 覆盖端口；畸形 `listen.json` 端口且无覆盖时端点解析为未解析（fail-closed，不再回退 6768）。
   token：`PI_HUB_TOKEN` > `<configDir>/token`，请求带 `Authorization: Bearer <token>`。`--wait-ready 60s` 轮询 `/v1/health` 到超时。
 - 建会话（单通道注入）：`POST /v1/sessions` **一律带 `boot:true`**，首轮由 pi-auto boot-brief 从项目 `.pi/boot/INBOX.md`/pointers 注入；
   不再调 `POST /prompt`、不 `DELETE` 会话、无 prompt 重试/promptFailed 分支（`prompt` 字段已废弃，只 warn+忽略）；

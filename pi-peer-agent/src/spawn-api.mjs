@@ -14,9 +14,9 @@
  * 本包不拼 kickoff 标签、不注入子进程 env、不建第二张幂等表 —— 这三件事都是 P2（PLAN §10）。
  */
 import fs from "node:fs";
-import path from "node:path";
 
-import { agentDir, expandHome, readJson } from "pi-plugin-kit";
+import { expandHome, readJson } from "pi-plugin-kit";
+import { resolveAllowFile as resolveAllowFileCore } from "pi-source-gate";
 
 import { clampGoal, nextDepth, thresholds } from "./env.mjs";
 import { peerNoticeEnabled, writePeerNotice } from "./peer-notice.mjs";
@@ -65,19 +65,13 @@ export const SPAWN_PROVIDER_VERSION = 1;
  */
 
 /**
- * allow.json（handoff-watch 的唯一真源，只读）：`PI_SPAWN_ALLOW_FILE` 差路 >
- * `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json`。
+ * allow.json（handoff-watch 的唯一真源，只读）：委托 L1 `pi-source-gate`，按 peer 旧口径关掉
+ * `PI_TASKBOARD_ALLOW_FILE` 覆盖层（`PI_SPAWN_ALLOW_FILE` > `PI_AUTO_AGENT_STATE` > 默认路径）。
  * @param {Record<string, string | undefined>} [env]
  * @returns {string}
  */
 export function resolveAllowFile(env = process.env) {
-	const explicit = env.PI_SPAWN_ALLOW_FILE?.trim();
-	if (explicit) {
-		const expanded = expandHome(explicit, env);
-		return typeof expanded === "string" ? expanded : explicit;
-	}
-	const autoRoot = env.PI_AUTO_AGENT_STATE?.trim() || path.join(agentDir(env), "state", "auto");
-	return path.join(autoRoot, "takeover", "allow.json");
+	return resolveAllowFileCore(env, { taskboardEnv: false });
 }
 
 /**

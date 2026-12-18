@@ -40,7 +40,8 @@ function readJson(file) {
 
 /**
  * hub 配置目录：`PI_HUB_CONFIG_DIR`（trim 后非空）> `env.HOME || os.homedir()` 下 `.config/pi-hub`。
- * 传 env 的语义与三个旧实现一致：`HOME` 只认传入的 env，不混用进程真实 HOME。
+ * 传 env 的语义：`HOME` 只认传入的 env，不混用进程真实 HOME（peer/taskboard 旧口径；handoff 旧实现只用
+ * `os.homedir()`，迁移后统一读 `env.HOME`——正常进程两者相同，自定义 env 时属已记录的行为变化）。
  * @param {Record<string, string | undefined>} [env]
  * @returns {string}
  */

@@ -554,6 +554,9 @@ const CAPABILITIES = [
 		// hasOwnProperty 条目匹配），peer 的转出与 taskboard pump 的薄适配（剥 problem / realpath）不命中。
 		patterns: [
 			/function\s+parseAllowDocument\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?allow-version/,
+			// 兜底：另一种写法的 parseAllowDocument 实现体（逐条校验并写 workspaces[路径] = enabled）；
+			// 薄转出/薄适配（pump 剥 problem、policy re-export）体内没有这个写表循环，不误伤。
+			/function\s+parseAllowDocument\s*\([^)]*\)[^{]*\{[\s\S]{0,600}?workspaces\s*\[[^\]]+\]\s*=\s*enabled/,
 			/function\s+sourceAllowed\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?UNATTENDED_SOURCES\.includes\s*\(/,
 			/function\s+allowWorkspace\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?hasOwnProperty\.call\s*\(/,
 			/function\s+workspaceAllowed\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?hasOwnProperty\.call\s*\(/,

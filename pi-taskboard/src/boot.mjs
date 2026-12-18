@@ -734,14 +734,14 @@ export async function hubRequest({
 	if (body !== undefined) headers["content-type"] = "application/json";
 	let res;
 	try {
-		res = await fetchImpl(`${endpoint.url}${apiPath}`, {
+		res = await fetchImpl(`${endpoint?.url ?? "<unresolved>"}${apiPath}`, {
 			method,
 			headers,
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 			signal: AbortSignal.timeout(timeoutMs),
 		});
 	} catch (error) {
-		const err = new Error(`hub unreachable at ${endpoint.url}${apiPath}: ${error?.message ?? error}`);
+		const err = new Error(`hub unreachable at ${endpoint?.url ?? "<unresolved>"}${apiPath}: ${error?.message ?? error}`);
 		err.code = "hub_unreachable";
 		err.cause = error;
 		throw err;
