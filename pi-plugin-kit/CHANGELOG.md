@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.6.5 — 2026-12-18
+
+- `writeJsonAtomic(file, value, opts?)` 新增两个可选选项（默认行为不变：pretty + 不 fsync 目录 + 返回 boolean + 失败清 tmp）：
+  `compact`（`true` 写单行 JSON，仍带结尾换行）、`fsyncDir`（`true` 时 rename 后 fsync 父目录，失败静默跳过）。
+- `pidAlive`：`/proc/<pid>` 条目 `ENOENT` 时统一回退 `killProbe`（与无 `/proc` 平台同式；ESRCH 仍判死，EPERM/EACCES 算活）——供 `pi-session-registry` 薄包装保持旧口径。
+- 用例 59 → 62（`test/kit.test.mjs` 补 compact 单行/默认 pretty、fsyncDir 调用与不调用、失败不残留 tmp 样本）。
+
 ## 0.6.4 — 2026-12-18
 
 - 新增并导出两个 L0 基元（能力归属 lane D，此前随 0.6.3 之后提交但未 bump 版本，本版补发到 npm）：

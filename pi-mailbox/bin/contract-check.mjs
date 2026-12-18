@@ -283,9 +283,10 @@ async function checkContractDoc() {
 	else bad(id, problems.join(" | "));
 }
 
-/** C3：默认根字面量只许有一处（`src/paths.mjs:mailboxRoot()` 的兜底分支），且不许再有模块级目录常量。
- * 2026-12-07 拆文件后判定面从 `index.ts` 一个文件扩到 `index.ts + src/`：常量一回来（import 时固化 env）
- * 与字面量抄第二份，两条都红。扫 `.ts` 与 `.mjs`（paths/presence/log/contract 是发布面的纯 JS）。 */
+/** C3：默认根字面量唯一 owner 是 `pi-session-registry/src/registry.mjs:registryRoot()`（契约 D2）；
+ * `pi-mailbox` 侧（`index.ts + src/`）不得再出现默认根字面量、不得有模块级目录常量（import 时固化 env），
+ * 且 `src/paths.mjs` 必须转出/调用 `registryRoot` 并保留 `PI_MAILBOX_DIR` 别名处理。
+ * 扫 `.ts` 与 `.mjs`（paths/presence/log/contract 是发布面的纯 JS）。 */
 function checkNoHardcodedRoot() {
 	const id = "C3 读方不再多处硬编码信箱根";
 	const dir = path.join(ROOT, "pi-mailbox");
@@ -307,17 +308,23 @@ function checkNoHardcodedRoot() {
 	const rel = (file) => path.relative(ROOT, file).split(path.sep).join("/");
 	const sources = files.map((file) => [rel(file), fs.readFileSync(file, "utf8")]);
 	const problems = [];
-	const hardcoded = sources
-		.filter(([, text]) => /path\.join\(os\.homedir\(\),\s*"\.pi",\s*"agent",\s*"mailbox"\)/.test(text))
-		.map(([name]) => name);
+	const defaultRootRe = /path\.join\([\s\S]{0,160}?["']\.pi["'],\s*["']agent["'],\s*["']mailbox["']\)/;
+	const defaultRootReAll = /path\.join\([\s\S]{0,160}?["']\.pi["'],\s*["']agent["'],\s*["']mailbox["']\)/g;
+	const hardcoded = sources.filter(([, text]) => defaultRootRe.test(text)).map(([name]) => name);
+	const registrySrc = read("pi-session-registry/src/registry.mjs");
+	if (registrySrc === undefined) problems.push("pi-session-registry/src/registry.mjs 不存在（默认根唯一 owner 丢失）");
+	else {
+		const ownerMatches = registrySrc.match(defaultRootReAll) ?? [];
+		if (ownerMatches.length !== 1) problems.push(`默认根字面量在 registry.mjs 出现 ${ownerMatches.length} 处（应恰好 1 处）`);
+	}
 	// 模块级目录常量（`const MAILBOX = mailboxRoot()`）同理：import 时就把 env 固化了。
 	const captured = sources.filter(([, text]) => /^const (MAILBOX|PRESENCE_DIR|INBOX_DIR|LOG_DIR)\s*=/m.test(text)).map(([name]) => name);
 	const pathsSrc = sources.find(([name]) => name === "pi-mailbox/src/paths.mjs")?.[1] ?? "";
-	if (hardcoded.length !== 1) problems.push(`默认根字面量出现在 ${hardcoded.length} 个文件（只应在 src/paths.mjs）: ${hardcoded.join(",") || "none"}`);
-	else if (hardcoded[0] !== "pi-mailbox/src/paths.mjs") problems.push(`默认根字面量在 ${hardcoded[0]}（应只在 src/paths.mjs）`);
+	if (hardcoded.length !== 0) problems.push(`mailbox 侧仍有默认根字面量（只应在 registry.mjs）: ${hardcoded.join(",")}`);
 	if (captured.length) problems.push(`仍有模块级目录常量（import 时固化 env）: ${captured.join(",")}`);
 	if (!/PI_MAILBOX_DIR/.test(pathsSrc)) problems.push("src/paths.mjs 未见 PI_MAILBOX_DIR");
-	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/）：默认根字面量 1 处、无模块级目录常量、PI_MAILBOX_DIR 在 paths.mjs`);
+	if (!/registryRoot/.test(pathsSrc)) problems.push("src/paths.mjs 未转出/调用 registryRoot");
+	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/）：默认根字面量只在 registry.mjs（1 处）、无模块级目录常量、PI_MAILBOX_DIR 与 registryRoot 在 paths.mjs`);
 	else bad(id, problems.join(" | "));
 }
 

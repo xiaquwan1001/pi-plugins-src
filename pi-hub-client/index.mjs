@@ -1,8 +1,8 @@
 /**
- * pi-hub-client —— hub 客户端端点解析的唯一零依赖实现面（L1 库）。
+ * pi-hub-client —— hub 客户端端点解析的唯一实现面（L1 库）。
  *
  * 本文件是纯 JS（`.mjs`）+ 手写 `index.d.mts`：发布出口 `pi-hub-client` 要从 node_modules
- * 被纯 Node 直接 import，所以不 import `pi-plugin-kit`、不 import 宿主 pi，也不 import 其他
+ * 被纯 Node 直接 import，所以只依赖零 runtime 依赖的 `pi-plugin-kit`、不 import 宿主 pi，也不 import 其他
  * workspace 包。类型真源是 `index.d.mts`，改签名两侧一起改。
  *
  * 边界：本库只管「端点在哪、带什么 token、鉴权头长什么样、是不是本机、是否 hub 代管会话」——
@@ -22,21 +22,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readJson } from "pi-plugin-kit";
 
 /** 本库对外接口版本（破坏性变更必须抬这个常量）。 */
 export const HUB_CLIENT_API_VERSION = 1;
 
 /** hub 默认端口（与 hub 的 listen.json 缺省值、三个消费方旧实现口径一致）。 */
 export const DEFAULT_HUB_PORT = 6768;
-
-/** 读 JSON；读不到/坏 JSON 一律返回 `undefined`（与 kit `readJson` 同口径，但本包零依赖）。 */
-function readJson(file) {
-	try {
-		return JSON.parse(fs.readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
-	}
-}
 
 /**
  * hub 配置目录：`PI_HUB_CONFIG_DIR`（trim 后非空）> `env.HOME || os.homedir()` 下 `.config/pi-hub`。

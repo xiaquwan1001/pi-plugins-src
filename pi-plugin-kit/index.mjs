@@ -76,19 +76,24 @@ export function readJson(file) {
  * 任一步失败都返回 `false`，并且不留下 `.tmp`（失败路径会尽力清理）。成功返回 `true`。
  *
  * `mode` 可选：调用方要 0600 这类权限时传 `{ mode: 0o600 }`（不传就沿用进程 umask，别在这里硬编码）。
+ * `compact` 可选：`true` 写单行 JSON（仍带结尾换行）；不传按 pretty（2 空格缩进）。默认行为与旧版一致。
+ * `fsyncDir` 可选：`true` 时 rename 后 fsync 父目录（掉电后目录项不丢；文件系统不支持时静默跳过）。
  *
  * @param {string} file
  * @param {unknown} value
- * @param {{mode?: number}} [opts]
+ * @param {{mode?: number, compact?: boolean, fsyncDir?: boolean}} [opts]
  * @returns {boolean}
  */
 export function writeJsonAtomic(file, value, opts = {}) {
 	const tmp = `${file}.${process.pid}.tmp`;
 	const writeOpts = typeof opts.mode === "number" ? { mode: opts.mode } : undefined;
 	try {
-		fs.mkdirSync(path.dirname(file), { recursive: true });
-		fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, writeOpts);
+		const dir = path.dirname(file);
+		fs.mkdirSync(dir, { recursive: true });
+		const text = opts.compact ? `${JSON.stringify(value)}\n` : `${JSON.stringify(value, null, 2)}\n`;
+		fs.writeFileSync(tmp, text, writeOpts);
 		fs.renameSync(tmp, file);
+		if (opts.fsyncDir) fsyncDir(dir);
 		return true;
 	} catch {
 		try {
@@ -97,6 +102,31 @@ export function writeJsonAtomic(file, value, opts = {}) {
 			/* 清理也失败：保持原样，不抛 */
 		}
 		return false;
+	}
+}
+
+/**
+ * fsync 一个目录（rename 是元数据操作，不 fsync 目录则掉电后目录项可能没落盘）。
+ * 有的文件系统（/proc、部分 overlay）不支持 fsync 目录：失败不是致命错误，静默跳过。
+ *
+ * @param {string} dir
+ * @returns {void}
+ */
+function fsyncDir(dir) {
+	let fd;
+	try {
+		fd = fs.openSync(dir, "r");
+		fs.fsyncSync(fd);
+	} catch {
+		/* ignore */
+	} finally {
+		if (fd !== undefined) {
+			try {
+				fs.closeSync(fd);
+			} catch {
+				/* ignore */
+			}
+		}
 	}
 }
 
@@ -285,18 +315,6 @@ function startTimeOfStat(raw) {
 }
 
 /**
- * 这台机器有没有 `/proc`：starttime 判据只在 Linux 上有，其它平台只能退回 `kill(pid, 0)` 探测。
- * @returns {boolean}
- */
-function hasProcFs() {
-	try {
-		return fs.statSync("/proc/self/stat").isFile();
-	} catch {
-		return false;
-	}
-}
-
-/**
  * 无 `/proc` 平台的判活：`kill(pid, 0)` 只探测存在性，`EPERM`/`EACCES` 也算活。
  * @param {number} pid
  * @returns {boolean}
@@ -314,11 +332,11 @@ function killProbe(pid) {
  * pid 是否还活着（且不是 pid 复用）：读得到 starttime，并且给了 `start` 时与之一致。
  *
  * 失败口径（判死会让人去抢活主人、删活会话的等待件，所以只认「真的不在」）：
- *   - `ESRCH` / `/proc/<pid>` 条目不在 ⇒ `false`；
+ *   - `ESRCH` / `/proc/<pid>` 条目不在且 `kill(pid, 0)` 也确认不在 ⇒ `false`；
  *   - `EACCES` / `EPERM`（进程在，只是本 uid 读不到它的 `/proc` 项）⇒ `true`：存在性已被内核确认，
  *     starttime 证明不了 ⇒ 给了 `start` 也按活处理；
- *   - 没有 `/proc`（非 Linux）⇒ 退回 `kill(pid, 0)`：活着就 `true`，但**证明不了 starttime**，
- *     所以给了 `start` 也只能按活处理。
+ *   - `/proc/<pid>` 条目不在但 `kill(pid, 0)` 能确认存在（例如没有 `/proc` 的平台）⇒ `true`：
+ *     同样**证明不了 starttime**，给了 `start` 也只能按活处理。
  *
  * @param {number} pid
  * @param {string} [start] 期望的 starttime；不给就只判进程存在
@@ -332,7 +350,7 @@ export function pidAlive(pid, start) {
 	} catch (error) {
 		const code = error?.code;
 		if (code === "EACCES" || code === "EPERM") return true;
-		if (code === "ENOENT" && !hasProcFs()) return killProbe(pid);
+		if (code === "ENOENT") return killProbe(pid);
 		return false;
 	}
 	const actual = startTimeOfStat(raw);

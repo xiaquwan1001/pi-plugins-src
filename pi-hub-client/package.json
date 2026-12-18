@@ -1,7 +1,7 @@
 {
   "name": "pi-hub-client",
   "version": "0.1.0",
-  "description": "Hub endpoint resolution: a zero-dependency Node library for pi-hub endpoint/config-dir/host normalization, token sources, auth headers, local-endpoint and managed-session predicates. No HTTP client.",
+  "description": "Hub endpoint resolution: a Node library depending only on the zero-dependency pi-plugin-kit, for pi-hub endpoint/config-dir/host normalization, token sources, auth headers, local-endpoint and managed-session predicates. No HTTP client.",
   "keywords": [
     "pi",
     "pi-package",
@@ -41,5 +41,8 @@
     "check": "node -e \"import('./index.mjs').then(m=>console.log('pi-hub-client: import ok, exports =', Object.keys(m).length))\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.6.5"
   }
 }

@@ -12,13 +12,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { agentDir as kitAgentDir, expandHome } from "pi-plugin-kit";
+
 import { npmNameFromSource } from "./catalog.mjs";
 
-export function agentDir(env = process.env, override) {
+// 默认目录与 `~` 展开的唯一实现都在 pi-plugin-kit；这里保留 override 与 env 的优先级口径
+// （2026-12-18 起遵循 kit 的 env.HOME 优先口径，此前忽略 env.HOME）。
+export const agentDir = (env = process.env, override) => {
 	const raw = String(override ?? env.PI_CODING_AGENT_DIR ?? "").trim();
-	if (raw) return raw === "~" || raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(1)) : raw;
-	return path.join(os.homedir(), ".pi", "agent");
-}
+	return raw ? expandHome(raw, env) : kitAgentDir(env);
+};
 
 /** Package sources declared in one settings file; `[]` when the file is absent or unreadable. */
 export function readSettings(file) {

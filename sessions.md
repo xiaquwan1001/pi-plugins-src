@@ -1,26 +1,26 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-18 21:48（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-18 22:19（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 1077 | 2026-12-18 |
-| pi-wechat-gateway | 177 | 2026-12-18 |
+| pi-agent-handoff | 1080 | 2026-12-18 |
+| pi-wechat-gateway | 178 | 2026-12-18 |
 | pi-context-readout | 73 | 2026-12-18 |
 | pi-file-write-guard | 133 | 2026-12-18 |
-| pi-web-search-local | 161 | 2026-12-18 |
-| pi-mailbox | 247 | 2026-12-18 |
+| pi-web-search-local | 163 | 2026-12-18 |
+| pi-mailbox | 250 | 2026-12-18 |
 | pi-session-integrity | 114 | 2026-12-18 |
-| pi-session-registry | 4 | 2026-12-18 |
+| pi-session-registry | 6 | 2026-12-18 |
 | pi-session-inject | 5 | 2026-12-18 |
-| pi-hub-client | 5 | 2026-12-18 |
-| pi-source-gate | 6 | 2026-12-18 |
-| pi-auto | 336 | 2026-12-18 |
+| pi-hub-client | 7 | 2026-12-18 |
+| pi-source-gate | 8 | 2026-12-18 |
+| pi-auto | 337 | 2026-12-18 |
 | pi-reload-queue | 53 | 2026-12-18 |
-| pi-plugin-kit | 73 | 2026-12-18 |
+| pi-plugin-kit | 78 | 2026-12-18 |
 | mcp-stdio-server | 22 | 2026-12-17 |
 | pi-plugins-ecosystem | 32 | 2026-12-18 |
 | pi-undo-stack | 35 | 2026-12-18 |
@@ -119,13 +119,14 @@
 | 2026-12-13 06:13 | 49 | Task: 收尾两项遗留（CAS 互斥 + 真双进程并发 e2e）。仓：/home/xuqianhui/pi-plugins（已提交到 15 | `session.jsonl` ⤬未收藏 |
 | 2026-12-08 08:15 | 47 | Task: 你是 lane `followups`（session-guard 拆分）的唯一写者。仓库 /home/xuqianhui/pi | `session.jsonl` ⤬未收藏 |
 
-## pi-session-registry — 在线名册（presence）唯一运行时实现：零依赖库（registryRoot / listPresence / listLivePresence / resolveLabels / writePresenceFile / collectPresenceGarbage / peers 系列）+ writer 扩展（tui/rpc 写名册、15s 心跳、token 归属校验、GC 自愈；不注册 tool/command）；磁盘路径保持 <mailboxRoot>/presence/<pid>.json 兼容，供 pi-mailbox / pi-peer-agent / pi-wechat-gateway 消费；用例 25
+## pi-session-registry — 在线名册（presence）唯一运行时实现：仅依赖零依赖 pi-plugin-kit 的库（registryRoot / listPresence / listLivePresence / resolveLabels / writePresenceFile / collectPresenceGarbage / peers 系列）+ writer 扩展（tui/rpc 写名册、15s 心跳、token 归属校验、GC 自愈；不注册 tool/command）；磁盘路径保持 <mailboxRoot>/presence/<pid>.json 兼容，供 pi-mailbox / pi-peer-agent / pi-wechat-gateway 消费；用例 25
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 | 2026-12-18 12:08 | 50 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19） | `session.jsonl` ⤬未收藏 |
 |  | 15 | (无标题) | `d8cfea04-c175-471c-80e9-2e84f46ba637_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-18 11:00 | 8 | 给我列举一下我们现在有哪些插件？插件各自提供哪些功能？体积是多少？使用频率是多少？改动次数 | `2026-12-18T11-00-44-346Z_24d226bc-6a73-4343-8222-378022b01af7.jsonl` |
+| 2026-12-18 14:01 | 4 | Task: 仓库 /home/xuqianhui/pi-plugins（BASE 1112981，主树直接改，不 commit/push/发 | `session.jsonl` ⤬未收藏 |
 
 ## pi-session-inject — 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStaleContextError；零 runtime 依赖、纯 .mjs + 手写 .d.mts；不做排程/合批/会话选择/写盘；供 pi-auto / pi-agent-handoff / pi-mailbox / pi-reload-queue / pi-undo 消费；用例 18
 
@@ -141,14 +142,18 @@
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 | 2026-12-18 13:12 | 24 | Task: 在 /home/xuqianhui/pi-plugins 执行 `capability-extract-20261218` la | `session.jsonl` ⤬未收藏 |
+| 2026-12-18 14:01 | 12 | Task: 仓库 /home/xuqianhui/pi-plugins（BASE 1112981，主树直接改，不 commit/push/发 | `session.jsonl` ⤬未收藏 |
 |  | 10 | (无标题) | `f00aff47-0c08-4509-8a92-b913610d3265_worker_transcript.jsonl` ⤬未收藏 |
+|  | 3 | (无标题) | `1b831c27-d413-4cb7-b30c-460ca88bae85_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-source-gate — takeover/allow.json 来源闸（G5 source-gate）唯一库实现：SOURCE_GATE_API_VERSION / parseAllowDocument / allowWorkspace / resolveAllowFile / sourceAllowed + UNATTENDED_SOURCES；零 runtime 依赖、纯 .mjs + 手写 .d.mts；供 pi-peer-agent / pi-taskboard 消费；保留三处行为差异（problem 字段、realpath 归调用方、PI_TASKBOARD_ALLOW_FILE 优先级）；用例 17
+## pi-source-gate — takeover/allow.json 来源闸（G5 source-gate）唯一库实现：SOURCE_GATE_API_VERSION / parseAllowDocument / allowWorkspace / resolveAllowFile / sourceAllowed + UNATTENDED_SOURCES；仅依赖零依赖 pi-plugin-kit、纯 .mjs + 手写 .d.mts；供 pi-peer-agent / pi-taskboard 消费；保留三处行为差异（problem 字段、realpath 归调用方、PI_TASKBOARD_ALLOW_FILE 优先级）；用例 17
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 | 2026-12-18 13:15 | 16 | Task: 在 /home/xuqianhui/pi-plugins 执行 `capability-extract-20261218` la | `session.jsonl` ⤬未收藏 |
+| 2026-12-18 14:01 | 12 | Task: 仓库 /home/xuqianhui/pi-plugins（BASE 1112981，主树直接改，不 commit/push/发 | `session.jsonl` ⤬未收藏 |
 |  | 8 | (无标题) | `0a89c33c-bb85-49a5-a3dd-5169c2722a24_worker_transcript.jsonl` ⤬未收藏 |
+|  | 3 | (无标题) | `1b831c27-d413-4cb7-b30c-460ca88bae85_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-auto — **启动面 = `pi-hub boot`**（外部项目 `~/pi-hub-suite`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。只做会话内无人值守：auto_switch 开关/idle 轻推（已废弃默认关）/交接线提醒/夜间提醒 + auto_timer/auto_bg（`auto_bg` 带超时保底）。2.0：kit+policy+units 单元化（units 间零 import、分层机检），自唤醒用 pi 原生 sendUserMessage（不再当信箱写方，不装 pi-mailbox 也能被叫醒）；1.0 已删服务侧（CLI/daemon/lib.sh/tmux/plan.json/retired），跨天到点提醒用 systemd timer + mailbox-send；**boot-brief**：`PI_HUB_BOOT=1` 的开机会话由本包消费首轮简报（`.pi/boot/INBOX.md` 认领-rename + `.pi/boot/pointers` 指针，不拉会话、不解析项目文法）；**2026-12-11**：交接入口唯一化（`auto_switch` 去 `handoff`，保留一个发布周期 deprecated alias；交棒只走 `session_handoff`）+ 等待件按会话归属（`TimerEntry/BgJob` 加 `sessionId/origin`、v2 信封带 `procStart`；`/new` 无血缘不继承、`new(parentSession)`/`fork` 收养、`reload`/`resume` 继承；`off` 清本会话保留 shared；`shutdown` 仅 quit 删 state）；用例 194
 
@@ -176,7 +181,7 @@
 | 2026-12-18 06:01 | 14 | Task: 仓：/home/xuqianhui/pi-plugins。任务：补 pi-reload-queue 正常路径遥测（审计 P2 遥 | `session.jsonl` ⤬未收藏 |
 | 2026-12-12 08:08 | 12 | 检查我们自研的插件，是否满足：1.内容自描述，不依赖任何本机的知识或路径，装上就能用；2.尽可能复用pi原生功能和api，最小化侵入；3.功 | `2026-12-12T08-08-54-469Z_01a2694c-3fc5-730a-8bf6-ef4604b7b0bf.jsonl` |
 
-## pi-plugin-kit — 零宿主依赖、零状态的叶子工具包：agentDir/expandHome/readJson/writeJsonAtomic/rotateLog/rotateLogUnique/procStart/pidAlive/shellQuote/once/localDate/inChildProcess/bootMarker/sessionIdentity/deliverAsOf/claimSettleDispatch。`/proc` stat 解析与原子 JSON 写（`writeJsonAtomic`，支持 `mode`）都只在这里出现，gate（`.pi/plans/plugin-audit-20261208/gate.sh --lane kit`）按「同文件 writeFileSync+renameSync 成对形状」机检防回流；唯一白名单是 `pi-mailbox/src/contract.mjs`（对外契约出口，被外部仓直接 import 的纯 .mjs，不能加 kit 依赖 ⇒ 第二真源而非重复）。pi-auto 两处 store 与 `pi-session-integrity/src/paths.mjs` 已于 2026-12-08 迁入。各包只留薄层；2026-12-18 lane D 加严格 parseDurationMs 与文本 writeFileAtomic（taskboard boot/pointer 迁入）；用例 59
+## pi-plugin-kit — 零宿主依赖、零状态的叶子工具包（L0）：agentDir/homeDir/expandHome/readJson/writeJsonAtomic/writeFileAtomic/rotateLog/rotateLogUnique/appendAuditLine/procStart/pidAlive/parseAfter/parseDurationMs/every/cancel/unref/guard/shellQuote/localDate/inChildProcess/bootMarker/sessionIdentity/deliverAsOf/claimSettleDispatch。D1 裁定 L1 与契约出口允许依赖本包（精确 pin）；path-json-io/atomic-rename/log-rotate/audit-log/pid-alive 的 G5 legacy 已全部清空（2026-12-18 capability-converge2）。2026-12-18 lane D 加严格 parseDurationMs 与文本 writeFileAtomic（taskboard boot/pointer 迁入）；0.6.5 本地加 writeJsonAtomic compact/fsyncDir 与 pidAlive 回退口径；用例 63
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -202,7 +207,7 @@
 | 2026-12-09 04:39 | 4 | Task: 你是 worker，做插件审计第 7 轮整改 w4 lane（context-meter + pi-reload-queue + | `session.jsonl` ⤬未收藏 |
 | 2026-12-16 09:57 | 3 | 开始审计旧的skill，文档，规则约束等，淘汰早期prompt中可以被现在插件以及公共脚本代替的部分，减轻ai的决策规划和实施压力 | `2026-12-16T09-57-00-122Z_601c94f3-fafa-4b4c-b594-1bd229e96bac.jsonl` |
 
-## pi-plugins-ecosystem — **生态入口（不是功能插件）**：让「只装了部分包」的机器看见全貌并补齐——`catalog.json` 是随包发布的数据（版本/种类 entry|plugin|tool|lib/tier core|optional|lib/依赖关系），`pi-ecosystem status` 按 `settings.json` 的 packages 对包名比对出已装/未装，`add --tier core` 打印 `pi install` 行（`--run` 才执行），`doctor` 查死路径/版本落后/依赖不在（有 fail 时 exit 1）；会话内 `/ecosystem` 只读。零运行时依赖（引导件不能依赖尚未安装的 kit）。用例 21
+## pi-plugins-ecosystem — **生态入口（不是功能插件）**：让「只装了部分包」的机器看见全貌并补齐——`catalog.json` 是随包发布的数据（版本/种类 entry|plugin|tool|lib/tier core|optional|lib/依赖关系），`pi-ecosystem status` 按 `settings.json` 的 packages 对包名比对出已装/未装，`add --tier core` 打印 `pi install` 行（`--run` 才执行），`doctor` 查死路径/版本落后/依赖不在（有 fail 时 exit 1）；会话内 `/ecosystem` 只读。仅依赖零依赖 pi-plugin-kit（安装时随依赖落地）。用例 21
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

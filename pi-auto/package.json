@@ -55,7 +55,7 @@
 		"@earendil-works/pi-coding-agent": ">=1.0.0"
 	},
 	"dependencies": {
-		"pi-plugin-kit": "0.6.3",
+		"pi-plugin-kit": "0.6.5",
 		"pi-session-inject": "0.1.0"
 	}
 }

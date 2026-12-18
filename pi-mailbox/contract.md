@@ -42,7 +42,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 
 ## 1. `<root>/presence/<pid>.json` —— 在线名册（一个会话一份，每 15s 刷新，退出删除）
 
-唯一写方：`pi-session-registry`（writer 扩展 `extensions/pi-session-registry.ts` + 零依赖库
+唯一写方：`pi-session-registry`（writer 扩展 `extensions/pi-session-registry.ts` + 仅依赖零依赖 pi-plugin-kit 的库
 `pi-session-registry/src/registry.mjs`；2026-12-18 起名册从 pi-mailbox 独立为运行时状态服务）。
 它同时是唯一清扫方：死 pid 的 `<pid>.json` 由库的 `collectPresenceGarbage()` 删掉
 （判据 = pid 已不在 且 mtime 超过 5 分钟宽限期；活 pid 与其名册一律不动）。
@@ -390,3 +390,6 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 
 `contractVersion` 不因弃用升版：弃用不新增字段、不改现有字段语义；真正移除时按 §5 的口径升版（并在这张表
 删掉对应行）。
+
+
+> 根解析注：`mailboxRoot` 的 `~`/`~/x` 展开遵循 `env.HOME` trim 优先、否则 `os.homedir()`（与 `pi-session-registry#registryRoot` 同口径；2026-12-18 capability-converge2 起）。

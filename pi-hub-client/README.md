@@ -1,10 +1,10 @@
 # pi-hub-client
 
-**pi-hub 客户端端点解析的唯一零依赖实现面（L1 库）**：把「hub 在哪、用哪个 token、鉴权头长什么样、
+**pi-hub 客户端端点解析的唯一实现面（L1 库）**：把「hub 在哪、用哪个 token、鉴权头长什么样、
 是不是本机端点、是否 hub 代管会话」收口成一个纯函数库。
 
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不进 `settings.packages`。
-零 runtime 依赖、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
+仅依赖零 runtime 依赖的 `pi-plugin-kit`、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
 
 **不搬 HTTP 层**：`hubCapability` / `hubSubmit` / `hubProbe` / `hubSpawn` / `hubRequest` 留在各原包
 （handoff 与 peer-agent 的超时/重试/401 词表/掉 `from` 重试是两套失败语义，有意不合并）。

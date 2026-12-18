@@ -5,6 +5,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { readJson } from "pi-plugin-kit";
+
 import { gwPaths, type GatewayConfig } from "./config.ts";
 import { queueDepth } from "./deliver.ts";
 import { contextTokenAgeSec } from "./gateway.ts";
@@ -12,14 +14,6 @@ import { readLogin } from "./login.ts";
 import { listPresence } from "./presence.ts";
 import { heartbeatFresh, readClearedMarker, unitActive, unitInstalled, UNIT } from "./ops.ts";
 import { listOutbox } from "./queue.ts";
-
-const readJson = (file: string): unknown => {
-	try {
-		return JSON.parse(fs.readFileSync(file, "utf8"));
-	} catch {
-		return null;
-	}
-};
 
 /** 历史遗留的 `pending/` 条目（2026-12-07 起不再写入）：只列出来，便于人看见并清掉。 */
 function legacyPendingOf(pendingDir: string): Array<Record<string, unknown>> {
@@ -46,7 +40,7 @@ export function buildStatus(cfg: GatewayConfig): Record<string, unknown> {
 	const hb = heartbeatFresh(p.heartbeat);
 	return {
 		service: { unit: UNIT, installed, active: installed && unitActive() },
-		heartbeat: readJson(p.heartbeat),
+		heartbeat: readJson(p.heartbeat) ?? null,
 		heartbeatFresh: hb.fresh,
 		heartbeatAgeSec: hb.ageMs === null ? null : Math.round(hb.ageMs / 1000),
 		credentials: {
@@ -60,7 +54,7 @@ export function buildStatus(cfg: GatewayConfig): Record<string, unknown> {
 		// `tokenAgeSec` 大 + `stale` 非空 = 静默太久，发一条微信即可恢复。
 		context: {
 			tokenAgeSec: contextTokenAgeSec(p),
-			stale: readJson(p.contextStale),
+			stale: readJson(p.contextStale) ?? null,
 		},
 		login: readLogin(cfg.stateDir),
 		// 入站只有队列一条路：深度 = 还没被 wechat_pull 拉走的条数（不需要 presence）

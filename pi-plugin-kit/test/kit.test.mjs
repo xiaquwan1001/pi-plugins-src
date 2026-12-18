@@ -1,5 +1,6 @@
 // pi-plugin-kit 自测：每个导出一个正例 + 一个失败口径（不抛）。零宿主、零状态，只在临时目录里动盘。
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -92,6 +93,12 @@ test("writeJsonAtomic：mode 选项真的落到文件上（0600），不传就�
 	assert.equal(statSync(plain).mode & 0o777, statSync(ref).mode & 0o777);
 });
 
+test("writeJsonAtomic：非法入参（非字符串 file）也返回 false、不抛", () => {
+	assert.equal(writeJsonAtomic(undefined, { ok: true }), false);
+	assert.equal(writeJsonAtomic(null, { ok: true }), false);
+	assert.equal(writeJsonAtomic(123, { ok: true }), false);
+});
+
 test("writeJsonAtomic：失败返回 false 且不留下 .tmp", () => {
 	// 让 tmp 路径的父目录是一个普通文件 ⇒ mkdirSync 必失败。
 	const blocker = join(dir, "blocker");
@@ -99,6 +106,42 @@ test("writeJsonAtomic：失败返回 false 且不留下 .tmp", () => {
 	const file = join(blocker, "a.json");
 	assert.equal(writeJsonAtomic(file, { ok: true }), false);
 	assert.equal(existsSync(`${file}.tmp`), false);
+});
+
+test("writeJsonAtomic：compact 写单行 JSON（带结尾换行），不传仍 pretty", () => {
+	const compact = join(dir, "compact", "a.json");
+	assert.equal(writeJsonAtomic(compact, { a: 1, b: [2] }, { compact: true }), true);
+	assert.equal(readFileSync(compact, "utf8"), '{"a":1,"b":[2]}\n', "单行 + 结尾换行");
+	const pretty = join(dir, "pretty", "a.json");
+	assert.equal(writeJsonAtomic(pretty, { a: 1, b: [2] }), true);
+	assert.match(readFileSync(pretty, "utf8"), /\n  "a": 1/, "不传 compact 仍 pretty");
+});
+
+test("writeJsonAtomic：fsyncDir 真的 fsync 父目录，不传则不调用", () => {
+	const original = fs.fsyncSync;
+	let calls = 0;
+	fs.fsyncSync = (...args) => {
+		calls += 1;
+		return original.apply(fs, args);
+	};
+	try {
+		const withFsync = join(dir, "fsync", "a.json");
+		assert.equal(writeJsonAtomic(withFsync, { x: 1 }, { fsyncDir: true }), true);
+		assert.equal(calls, 1, "fsyncDir:true 调用一次目录 fsync");
+		const without = join(dir, "no-fsync", "b.json");
+		assert.equal(writeJsonAtomic(without, { x: 1 }), true);
+		assert.equal(calls, 1, "不传 fsyncDir 不做目录 fsync");
+	} finally {
+		fs.fsyncSync = original;
+	}
+});
+
+test("writeJsonAtomic：compact+fsyncDir 失败仍返回 false 且不残留 tmp", () => {
+	const blocker = join(dir, "blocker-compact");
+	writeFileSync(blocker, "x");
+	const file = join(blocker, "a.json");
+	assert.equal(writeJsonAtomic(file, { ok: true }, { compact: true, fsyncDir: true }), false);
+	assert.equal(existsSync(`${file}.${process.pid}.tmp`), false, "失败路径清理自己那份 tmp");
 });
 
 test("writeFileAtomic：文本逐字写入（不做 JSON 包裹），不留下 .tmp", () => {

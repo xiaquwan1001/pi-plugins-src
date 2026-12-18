@@ -59,6 +59,9 @@
     "check": "node bin/pi-ecosystem.mjs list >/dev/null && node bin/pi-ecosystem.mjs doctor >/dev/null; test $? -le 1",
     "validate": "npm test && npm run check"
   },
+  "dependencies": {
+    "pi-plugin-kit": "0.6.5"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.8.0"
   },

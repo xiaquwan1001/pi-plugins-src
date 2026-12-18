@@ -6,18 +6,17 @@
  * 口径与落点真源都在本包（与 `pi-mailbox/contract`、`pi-session-integrity/core` 同一先例）：
  * 消费方 import 本模块，**不要**自己拼 `<agentDir>/state/auto/...` 的路径或按私有字段判活——形状一变两边就漂。
  *
- * 本文件是纯 Node 叶子（只 import `node:` 内置）：零副作用（从不写盘）、无顶层 await、可被 CJS `require()`
- * 直接加载。读不到 / 坏 JSON / 身份对不上 ⇒ 一律 **fail-open** 成 `found:false, parked:false`
- * （不误判成「有活」，回到消费方现状）。
+ * 本文件是纯 Node 叶子（只 import `node:` 内置与零依赖的 `pi-plugin-kit`）：零副作用（从不写盘）、
+ * 无顶层 await、可被 CJS `require()` 直接加载。读不到 / 坏 JSON / 身份对不上 ⇒ 一律 **fail-open**
+ * 成 `found:false, parked:false`（不误判成「有活」，回到消费方现状）。
  *
  * 状态落点（与 src/kit/paths.ts、units/timer/store.ts、units/bg/store.ts 同式）：
  *   autoRoot  = env.PI_AUTO_AGENT_STATE || <agentDir>/state/auto
  *   agentDir  = env.PI_CODING_AGENT_DIR  || $HOME/.pi/agent
  *   session-<pid>.json / timers/<pid>.json / bg/<pid>.json（都按 pi 进程 pid 一份，身份在内容里）
  */
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { agentDir, readJson, procStart } from "pi-plugin-kit";
 
 /**
  * 判活契约的版本：消费方必须校验；不匹配 = 当拿不到（fail-open）。规范名 `AUTO_API_VERSION`。
@@ -46,17 +45,9 @@ export const CONTRACT_VERSION = AUTO_API_VERSION;
  * @property {string|null} nextWakeAt v2：`idleDueAt` / 最早 pending timer 的 `dueAt` / 最早未结单 bg 的 deadline 三者最早（ISO；无则 null）
  */
 
-function homeDir(env) {
-	const fromEnv = typeof env?.HOME === "string" ? env.HOME.trim() : "";
-	if (fromEnv) return fromEnv;
-	return os.homedir();
-}
-
-/** 与 pi-plugin-kit `agentDir()` 同式（默认只读 env）。 */
+/** 委托 pi-plugin-kit `agentDir()`（默认只读 env）。 */
 export function agentDirOf(env = process.env) {
-	const fromEnv = typeof env?.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
-	if (fromEnv) return fromEnv;
-	return path.join(homeDir(env), ".pi", "agent");
+	return agentDir(env);
 }
 
 /** `PI_AUTO_AGENT_STATE` 优先，否则 `<agentDir>/state/auto`（与 kit 的 `autoRoot()` 同式）。 */
@@ -81,39 +72,16 @@ export function bgIndexPath(pid, opts = {}) {
 	return path.join(autoRoot(opts), "bg", `${pid}.json`);
 }
 
-function readJson(file) {
-	try {
-		return JSON.parse(fs.readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
-	}
-}
-
-/** `/proc/<pid>/stat` 的 starttime（第 22 字段）；读不出/解析不出返回 undefined。与 kit `procStart` 同式。 */
-function procStartOf(pid) {
-	if (!Number.isInteger(pid) || pid <= 0) return undefined;
-	try {
-		const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-		const close = raw.lastIndexOf(")");
-		if (close < 0) return undefined;
-		const fields = raw.slice(close + 2).split(" ");
-		const starttime = fields[19];
-		return typeof starttime === "string" && starttime !== "" ? starttime : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
 /**
- * 这份状态文件的持有进程是不是 pid 现在这个进程（防 pid 复用）：只比 procStart。
+ * 这份状态文件的持有进程是不是 pid 现在这个进程（防 pid 复用）：只比 kit `procStart`。
  * 缺 procStart（旧版写下的文件）⇒ 只按 pid 还在处理，返回 true（不推翻）。
  */
-function holderMatches(pid, recordedProcStart) {
-	const actual = procStartOf(pid);
+const holderMatches = (pid, recordedProcStart) => {
+	const actual = procStart(pid);
 	if (actual === undefined) return false; // 进程不在（或没有 /proc）⇒ 不认这份状态
 	if (typeof recordedProcStart !== "string" || recordedProcStart === "") return true;
 	return recordedProcStart === actual;
-}
+};
 
 /**
  * `session-<pid>.json`（AutoState 形状，原样返回盘上内容）；身份不符/坏件返 null。

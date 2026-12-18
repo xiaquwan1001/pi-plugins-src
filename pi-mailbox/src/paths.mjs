@@ -3,34 +3,34 @@
  *
  * 全部是**函数**而不是模块级常量（2026-12-07 审计 §2.4）：模块级常量在 import 时求值，于是 import
  * 之后再改 `PI_MAILBOX_DIR` 一律不生效 —— 测试要 cache-busting 重新 import、诊断/单元换根也做不到。
- * 调用点现取，只多一次 `os.homedir()`。
+ * 调用点现取（家目录展开走 kit `expandHome`）。
  *
  * 本文件是纯 JS（`.mjs`）+ 手写 `paths.d.mts`（2026-12-07 审计 L0 追加待办）：`pi-mailbox/contract`
  * 要从 `node_modules` 里被纯 Node 直接 import，那儿 Node 不剥离 `.ts`（ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+import { expandHome } from "pi-plugin-kit";
+import { registryRoot } from "pi-session-registry/lib";
 
 import { warnDeprecated } from "./deprecations.mjs";
 
 /**
- * `~` / `~/x` 展开成 `<home>/x`（与 `bin/mailbox-send` 的 `os.homedir()` 同式；`~user` 不支持，原样返回）。
+ * `~` / `~/x` 展开成 `<home>/x`（薄包装 kit `expandHome`；`~user` 不支持，原样返回）。
  * 不展开的话 `PI_MAILBOX_DIR=~/mbox` 在两侧是字面量目录 `<cwd>/~/mbox`，与另一个写方算的不是一个地方。
  * @param {string} p
  * @returns {string}
  */
 export function expandHomeTilde(p) {
-	if (p === "~") return os.homedir();
-	if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
-	return p;
+	return /** @type {string} */ (expandHome(p));
 }
 
 /**
- * 信箱根 —— 唯一的解析口径（契约 D1）：
+ * 信箱根 —— 薄包装转出 `pi-session-registry/lib` 的 `registryRoot()`（唯一 owner，契约 D2）：
  *   `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`
  * 两个旧名只作**只读别名**（写方历史上各设一个，读方不认它们 ⇒「发了没反应」）；它们已登记为弃用
- * （`src/deprecations.mjs`，0.10.3 起、1.0.0 移除），命中时同进程警告一次。
+ * （`src/deprecations.mjs`，0.10.3 起、1.0.0 移除），命中时同进程警告一次（警告副作用只属于本兼容层）。
  * 默认**不跟** `PI_CODING_AGENT_DIR`：保持现状，不迁移任何已有数据。
  * `~` 前缀两侧都展开，否则同一个变量两边落点不同。
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
@@ -38,18 +38,18 @@ export function expandHomeTilde(p) {
  */
 export function mailboxRoot(env = process.env) {
 	const own = env.PI_MAILBOX_DIR?.trim();
-	if (own) return expandHomeTilde(own);
+	if (own) return registryRoot(env);
 	const legacyAuto = env.PI_AUTO_MAILBOX_DIR?.trim();
 	if (legacyAuto) {
 		warnDeprecated("env:PI_AUTO_MAILBOX_DIR");
-		return expandHomeTilde(legacyAuto);
+		return registryRoot(env);
 	}
 	const legacyWechat = env.PI_WECHAT_MAILBOX?.trim();
 	if (legacyWechat) {
 		warnDeprecated("env:PI_WECHAT_MAILBOX");
-		return expandHomeTilde(legacyWechat);
+		return registryRoot(env);
 	}
-	return path.join(os.homedir(), ".pi", "agent", "mailbox");
+	return registryRoot(env);
 }
 
 /**

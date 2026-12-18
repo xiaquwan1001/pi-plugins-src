@@ -1,10 +1,10 @@
 # pi-source-gate
 
-**`takeover/allow.json` 来源闸判据的唯一零依赖实现面（L1 库）**：把「allow.json 文档解析、工作区白名单匹配、
+**`takeover/allow.json` 来源闸判据的唯一实现面（L1 库）**：把「allow.json 文档解析、工作区白名单匹配、
 allow 文件路径解析、无值守来源放行」收口成一个纯函数库。
 
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不进 `settings.packages`。
-零 runtime 依赖、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
+仅依赖零 runtime 依赖的 `pi-plugin-kit`、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
 
 ## 用法
 

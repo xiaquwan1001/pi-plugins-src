@@ -1,7 +1,7 @@
 {
   "name": "pi-source-gate",
   "version": "0.1.0",
-  "description": "Source gate: a zero-dependency Node library for the takeover/allow.json policy surface (fail-closed document parsing with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
+  "description": "Source gate: a Node library depending only on the zero-dependency pi-plugin-kit for the takeover/allow.json policy surface (fail-closed document parsing with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
   "keywords": [
     "pi",
     "pi-package",
@@ -41,5 +41,8 @@
     "check": "node -e \"import('./index.mjs').then(m=>console.log('pi-source-gate: import ok, exports =', Object.keys(m).length))\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.6.5"
   }
 }

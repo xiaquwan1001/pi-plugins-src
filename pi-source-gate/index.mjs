@@ -1,8 +1,8 @@
 /**
- * pi-source-gate —— `takeover/allow.json` 来源闸判据的唯一零依赖实现面（L1 库）。
+ * pi-source-gate —— `takeover/allow.json` 来源闸判据的唯一实现面（L1 库）。
  *
  * 本文件是纯 JS（`.mjs`）+ 手写 `index.d.mts`：发布出口 `pi-source-gate` 要从 node_modules
- * 被纯 Node 直接 import，所以不 import `pi-plugin-kit`、不 import 宿主 pi，也不 import 其他
+ * 被纯 Node 直接 import，所以只依赖零 runtime 依赖的 `pi-plugin-kit`、不 import 宿主 pi，也不 import 其他
  * workspace 包。类型真源是 `index.d.mts`，改签名两侧一起改。
  *
  * 行为基线（迁移前两边实现的 3 处差异，均以显式契约保留）：
@@ -14,35 +14,14 @@
  *      > `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json`；
  *      `opts.taskboardEnv === false` 可关掉 `PI_TASKBOARD_ALLOW_FILE` 这一层（peer 旧口径）。
  */
-import os from "node:os";
 import path from "node:path";
+import { agentDir, expandHome } from "pi-plugin-kit";
 
 /** 本库对外接口版本（破坏性变更必须抬这个常量）。 */
 export const SOURCE_GATE_API_VERSION = 1;
 
 /** 无值守来源：必须显式放行（`--allow`）或该 realpath 在 takeover/allow.json 里开启。 */
 export const UNATTENDED_SOURCES = ["mailbox", "auto", "handoff"];
-
-/** 家目录：`env.HOME` trim 后非空就用它，否则 `os.homedir()`（与 kit `homeDir` 同口径）。 */
-function homeDir(env = process.env) {
-	const fromEnv = typeof env?.HOME === "string" ? env.HOME.trim() : "";
-	return fromEnv || os.homedir();
-}
-
-/** agent 目录：`PI_CODING_AGENT_DIR`（trim 后非空）> `<home>/.pi/agent`。 */
-function agentDir(env = process.env) {
-	const fromEnv = typeof env?.PI_CODING_AGENT_DIR === "string" ? env.PI_CODING_AGENT_DIR.trim() : "";
-	if (fromEnv) return fromEnv;
-	return path.join(homeDir(env), ".pi", "agent");
-}
-
-/** `~` / `~/x` 展开；`~user`、相对路径、空串原样返回（与 kit `expandHome` 同口径）。 */
-function expandHome(p, env = process.env) {
-	if (typeof p !== "string" || p === "") return p;
-	if (p !== "~" && !p.startsWith("~/")) return p;
-	const home = homeDir(env);
-	return p === "~" ? home : `${home}${p.slice(1)}`;
-}
 
 /**
  * allow.json 的形状（handoff-watch 的唯一真源，本库只读）：`{version:1, defaultEnabled, workspaces:[{path, enabled}]}`。

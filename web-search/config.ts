@@ -53,9 +53,9 @@
  * AnySearch) cannot leak a secret either, so its project endpoint is harmless.
  */
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agentDir } from "pi-plugin-kit";
+import { agentDir, writeFileAtomic } from "pi-plugin-kit";
 
 export interface ProviderConfig {
 	apiKey?: string;
@@ -550,15 +550,11 @@ export function setEnvValue(name: string, value: string): string {
 	}
 	if (!found) lines.push(`${name}=${value}`);
 
-	// 原子写：同目录 tmp（带 pid，两个进程并发写时各删各的）→ rename。直接 writeFileSync 会让
+	// 原子写交给 pi-plugin-kit 的 writeFileAtomic（同目录 tmp → rename；失败自清 tmp）。直接 writeFileSync 会让
 	// 扩展与 CLI 同时写这个共享 .env 时留下半截文件，下次全部凭据一起失效。
-	const tmp = `${path}.${process.pid}.tmp`;
-	try {
-		writeFileSync(tmp, `${lines.join("\n")}\n`, { mode: 0o600 });
-		renameSync(tmp, path);
-	} catch (error) {
-		rmSync(tmp, { force: true });
-		throw error;
+	// kit 失败返回 false 不抛；这里必须让调用方知道没写成，所以还原成抛错。
+	if (!writeFileAtomic(path, `${lines.join("\n")}\n`, { mode: 0o600 })) {
+		throw new Error(`Failed to write ${path}`);
 	}
 	try {
 		chmodSync(path, 0o600);

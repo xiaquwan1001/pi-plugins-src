@@ -1,17 +1,11 @@
 // paths.mjs —— 任务板状态根与路径解析（唯一实现；G2 状态根 owner = pi-taskboard）。
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { agentDir } from "pi-plugin-kit";
+import { agentDir, expandHome } from "pi-plugin-kit";
 
-export function expandHome(p, env = process.env) {
-	if (typeof p !== "string") return p;
-	const home = env?.HOME?.trim() || os.homedir();
-	if (p === "~") return home;
-	if (p.startsWith("~/")) return path.join(home, p.slice(2));
-	return p;
-}
+// `~` 展开的唯一实现在 pi-plugin-kit；这里只转出，保持既有导出名。
+export { expandHome };
 
 /** `<agentDir>/state/taskboard`；`PI_TASKBOARD_STATE` 可覆盖。 */
 export function stateRoot(env = process.env) {
