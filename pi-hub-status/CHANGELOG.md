@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2 — 2026-12-18（capability-converge3 收口）
+
+- configDir 合并到 pi-hub-client#hubConfigDir（新增依赖 pi-hub-client 0.1.2，catalog requires 同步，G5 legacy 清空）；用例 15→17。
+
 ## 0.2.1 — 2026-12-18
 
 - README 补「排障（失败看哪里）」章节：唯一输出面 `/hub` 两行、hub 没应答时的可执行提示、地址三层回退与 `listen.json` 损坏/`/v1/health.listen` 行为、3 秒超时与已知限制。无代码/行为变化，用例数未变（15）。

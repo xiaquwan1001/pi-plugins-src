@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.5 — 2026-12-18（capability-converge3 收口）
+
+- capability-converge3 lane I + mailbox API 收敛：attachments uploadsDirs 走 kit expandHome("~", env)，expandHomeTilde(p, env?) 透传 env；kit pin 0.6.6；用例 141→144。
+
 ## 0.12.4 — 2026-12-18（capability-converge2：去本地副本）
 
 - `src/paths.mjs#mailboxRoot` 改薄包装转出 `pi-session-registry/lib` 的 `registryRoot`（保留旧 env 别名 `warnDeprecated` 副作用）；`expandHomeTilde` 委托 kit。

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2 — 2026-12-18（capability-converge3 收口）
+
+- capability-converge3 lane I：config.ts 删内联 readJsonFile 改走 kit readJson（invalidConfigFiles/坏 JSON 报 78 保留）；kit pin 0.6.6；用例 49→50。
+
 ## 0.5.1 — 2026-12-18（capability-converge2）
 
 - `config.ts` 的内联原子写（tmp+rename）改为委托 `pi-plugin-kit` `writeFileAtomic`（保留 0600 权限/失败清理/抛错语义）。

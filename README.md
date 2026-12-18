@@ -28,7 +28,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-auto` | `pi-auto-unattended` | 启动面 = `pi-hub boot`（外部项目 `the hub project`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。 |
 | `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（bash 默认按 kind：dd/truncate 硬拦，sed/redirect/tee warn_after_block… |
 | `pi-mailbox` | `pi-mailbox` | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件… |
-| `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零状态的叶子工具包（L0）：agentDir/homeDir/expandHome/readJson/writeJsonAtomic/writeFileAtomic/rotateLog/rotateLogUnique/appen… |
+| `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零状态的叶子工具包（L0）：agentDir/homeDir/expandHome/canonPath/readJson/writeJsonAtomic/writeFileAtomic/rotateLog/rotateLogUn… |
 | `pi-reload-queue` | `pi-reload-queue` | 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime（deferred，tool_search 可发现）… |
 | `pi-hub-status` | `pi-hub-status` | pi-hub（the hub project，独立项目）的薄配套：一个 `/hub` 命令摊开本机 hub 状态——地址解析与 hub 的 `src/listen.mjs` 同优先级（`PI_HUB_HOST`/`PI_HUB_PORT` … |
 | `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：0.5.0 加主人指针 `session-integrity/owners/<key>.owner.json`（O_EXCL 建，pid+starttime+45s 心跳，死主可接管）… |

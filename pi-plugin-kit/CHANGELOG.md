@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.6 — 2026-12-18（capability-converge3 收口）
+
+- capability-converge3 + API 收敛：expandHome 加 JSDoc 字符串重载；新增 canonPath(p, env?) 下沉 registry/taskboard 的 realpath+expandHome 归一；用例 63→64。
+
 ## 0.6.5 — 2026-12-18
 
 - `writeJsonAtomic(file, value, opts?)` 新增两个可选选项（默认行为不变：pretty + 不 fsync 目录 + 返回 boolean + 失败清 tmp）：

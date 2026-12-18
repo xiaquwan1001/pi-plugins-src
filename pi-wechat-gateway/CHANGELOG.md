@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.4 — 2026-12-18（capability-converge3 收口）
+
+- repin kit 0.6.6 / registry 0.1.2（无代码/行为变化）；用例 94 未变。
+
 ## 0.10.3 — 2026-12-18（capability-converge2）
 
 - `src/status.ts` 与 `src/main.ts` 的本地 `readJson` 删除，统一走 `pi-plugin-kit` `readJson`（status 侧保持失败返回 null、main 侧保持 `?? {}`）。

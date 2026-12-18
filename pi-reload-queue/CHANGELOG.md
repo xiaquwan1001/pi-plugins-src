@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.3 — 2026-12-18（capability-converge3 收口）
+
+- repin kit 0.6.6（无代码/行为变化）；用例 25 未变。
+
 ## 0.3.2 — 2026-12-18（repin）
 
 - 依赖 pin 同步：`pi-plugin-kit` 0.6.3→0.6.5（无代码/行为变化）。

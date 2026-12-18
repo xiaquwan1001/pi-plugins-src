@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-status",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Read-only /hub command for the Pi coding agent: resolve this machine's pi-hub listen address (env > listen.json > default) and print a one-shot GET /v1/health summary. No state, no writes, no hooks.",
   "keywords": [
     "pi-package",
@@ -52,7 +52,7 @@
     "validate": "npm run test && npm run check"
   },
   "dependencies": {
-    "pi-hub-client": "0.1.1"
+    "pi-hub-client": "0.1.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.8.0"

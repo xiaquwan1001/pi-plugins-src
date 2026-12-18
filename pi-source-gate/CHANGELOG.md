@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.2 — 2026-12-18（capability-converge3 收口）
+
+- repin kit 0.6.6（无代码/行为变化）；用例 17 未变。
+
 ## 0.1.1 — 2026-12-18（capability-converge2：去本地副本）
 
 - 删除本地 `homeDir` / `agentDir` / `expandHome`，改从 `pi-plugin-kit` 0.6.5 import；README/描述口径改为「仅依赖零依赖 pi-plugin-kit」。

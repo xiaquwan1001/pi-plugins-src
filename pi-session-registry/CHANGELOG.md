@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.2 — 2026-12-18（capability-converge3 收口）
+
+- canonPath 改薄委托 kit canonPath(p, env?)；kit pin 0.6.6；用例 25 未变。
+
 ## 0.1.1 — 2026-12-18（capability-converge2：去本地副本）
 
 - 去本地副本：`pidAlive` / `readProcStart` / `expandHomeTilde` / `writePresenceJsonAtomic` 改委托 `pi-plugin-kit` 0.6.5（薄包装保持签名与旧口径；`registryRoot` 仍是 D2 `mailboxRoot` 唯一 owner）。

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.6 — 2026-12-18（capability-converge3 收口）
+
+- repin kit 0.6.6 / hub-client 0.1.2（清 expandHome cast，无行为变化）；用例 139（+6 skip）未变。
+
 ## 0.13.5 — 2026-12-18（repin）
 
 - 依赖 pin 同步：`pi-plugin-kit` 0.6.3→0.6.5、`pi-hub-client` 0.1.0→0.1.1（无代码/行为变化）。

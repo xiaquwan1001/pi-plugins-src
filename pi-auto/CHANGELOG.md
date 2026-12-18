@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 6.1.3 — 2026-12-18（capability-converge3 收口）
+
+- writeJsonAtomic 纯透传改直接 re-export kit；kit pin 0.6.6；用例 194 未变。
+
 ## 6.1.2 — 2026-12-18（capability-converge2：contract 去本地副本）
 
 - `src/contract.mjs`（契约出口 `pi-auto-unattended/contract`）的 `homeDir` / `agentDirOf` / `autoRoot` / `readJson` / `procStartOf` 去本地副本，委托 `pi-plugin-kit` 0.6.5（导出名/纯 Node 可用性/零副作用口径不变）。
