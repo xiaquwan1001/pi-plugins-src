@@ -10,7 +10,7 @@
  *   1. 在线名册 `<mailboxRoot()>/presence/<pid>.json` 由 `pi-session-registry` 维护（2026-12-18 起
  *      本包不再是 presence 写方，只读名册做收件实例校验与 `/mailbox` 展示）。
  *   2. 外部脚本 `bin/mailbox-send`（Node）往 `<mailboxRoot()>/inbox/<pid>/` 落一个 JSON 文件。
- *   3. 本插件每 4s 扫自己的收件箱，读到就用 `pi.sendUserMessage(content, { deliverAs })` 注入 ——
+ *   3. 本插件每 4s 扫自己的收件箱，读到就经 `injectUserMessage(pi, content, { deliverAs })` 注入 ——
  *      等同于用户自己敲这句话（会真正起一轮）。`content` 默认是正文纯字符串；消息带 `attachments[]`
  *      且其中有图片时变成 pi 原生 content 数组（`ImageContent`，不复制字节；见 `src/attachments.ts`）。
  *      `deliverAs` 默认 `"steer"`：忙时在**下一个窗口**
@@ -39,6 +39,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { injectUserMessage } from "pi-session-inject";
 
 import { buildUserContent } from "./src/attachments.ts";
 import { CONTRACT_VERSION, readPresence, selfCheckMailbox } from "./src/contract.mjs";
@@ -155,7 +156,8 @@ function drain(pi: ExtensionAPI): number {
 		// 无附件时 `buildUserContent()` 原样返回字符串（与改动前一字不差）；有图片才变成 pi 原生
 		// content 数组（`[{type:"text"}, {type:"image",data,mimeType}]`），非图片只追加 `[附件] <path>`。
 		// 返回值要交出去（不是丢弃语句）：宿主若改成返回 promise，`drainInbox()` 靠它判「投递未定论」。
-		send: (text, attachments, deliverAs) => pi.sendUserMessage(buildUserContent(text, attachments), { deliverAs }),
+		send: (text, attachments, deliverAs) =>
+			injectUserMessage(pi, buildUserContent(text, attachments), { deliverAs }) as void | Promise<void>,
 		onDelivered: () => {
 			state.delivered += 1;
 		},

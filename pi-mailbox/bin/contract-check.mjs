@@ -615,11 +615,11 @@ async function checkWriteGuardTruncation() {
 function checkHandoffCommandName() {
 	const id = "C14 /handoff-new 命令名 + provider 键同源";
 	const dispatchSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
-	const dispatch = /sendUserMessage\(\s*"\/([\w-]+)"/.exec(dispatchSrc)?.[1];
+	const dispatch = /injectCommand\(\s*[A-Za-z_$][\w$]*\s*,\s*"\/([\w-]+)"/.exec(dispatchSrc)?.[1];
 	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(dispatchSrc)?.[1];
 	const keyProvider = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-agent-handoff/src/provider.ts") ?? "")?.[1];
 	const keyCaller = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-auto/src/units/session/handoff-bridge.ts") ?? "")?.[1];
-	if (!dispatch) bad(id, "pi-agent-handoff 未见 sendUserMessage(\"/<name>\" …) 派发字面量");
+	if (!dispatch) bad(id, "pi-agent-handoff 未见 injectCommand(pi, \"/<name>\" …) 派发字面量");
 	else if (!registered) bad(id, "pi-agent-handoff 未见 registerCommand(\"<name>\")");
 	else if (dispatch !== registered) bad(id, `handoff 派发=${dispatch} ≠ 注册=${registered}`);
 	else if (!keyProvider) bad(id, "pi-agent-handoff/src/provider.ts 未见 Symbol.for(\"<key>\")");

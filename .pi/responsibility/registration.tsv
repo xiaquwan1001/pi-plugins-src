@@ -110,3 +110,4 @@ pi-taskboard	pi.extensions:./extensions/pi-taskboard.ts	tool	taskboard	pi-taskbo
 pi-taskboard	pi.extensions:./extensions/pi-taskboard.ts	command	board	pi-taskboard/extensions/pi-taskboard.ts:400	ok
 pi-taskboard	pi.extensions:./extensions/pi-taskboard.ts	event	session_start	pi-taskboard/extensions/pi-taskboard.ts:391	ok
 pi-taskboard	bin:taskboard	cli	taskboard	pi-taskboard/bin/taskboard.mjs:1	ok
+pi-session-inject	exports["."]:./src/inject.mjs	none	-	pi-session-inject/src/inject.mjs:1	no-surface

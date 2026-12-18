@@ -326,12 +326,12 @@ function g3(fromLog) {
  * `session_tree` + `agent_settled`），按文件判既能指出该改哪个文件，又不会被分隔符/嵌套括号的雨林正则骗到。
  *
  * 怎么弄红：
- *   - 新写一个 `pi.on("agent_settled", …)` 并在里调 `pi.sendUserMessage(…)`，不往 ownership.md 的表里加行 ⇒
+ *   - 新写一个 `pi.on("agent_settled", …)` 并在里调 `pi.sendUserMessage(…)` / `injectCommand(…)` / `injectUserMessage(…)`，不往 ownership.md 的表里加行 ⇒
  *     `FAIL G4:unlisted <path>`（新增派发者必须先改表）；
  *   - 表里删掉一行、代码还在派发 ⇒ 同上；表里留着行、代码已不派发 ⇒ `FAIL G4:stale <path>`；
  *   - 派发者忘了调 `claimSettleDispatch(` ⇒ `FAIL G4:no-claim <path>`。
  * 反向（让门变绿）：要么把派发点改成不派发（并入别人的队列），要么登记进表 + 用 claim 拿仲裁。
- * 已知局限：只看字面量 `pi.sendUserMessage(`（别名/间接调用靠 registration-matrix 与用例兜底）。
+ * 已知局限：只看字面量 `sendUserMessage(` / `injectCommand(` / `injectUserMessage(` 三形态（别名/间接调用靠 registration-matrix 与用例兜底）。
  */
 const SETTLE_TABLE_BEGIN = "<!-- settle-dispatch:begin -->";
 const SETTLE_TABLE_END = "<!-- settle-dispatch:end -->";
@@ -351,8 +351,11 @@ function g4(root) {
 			const src = stripComments(fs.readFileSync(file, "utf8"));
 			const settled = src.indexOf("agent_settled");
 			if (settled < 0) continue;
-			const dispatchAt = src.indexOf("sendUserMessage(", settled);
-			if (dispatchAt < 0) continue;
+			// 注入出口三形态：宿主直调 sendUserMessage(，或经 L1 pi-session-inject 的 injectCommand(/injectUserMessage(。
+			const dispatchAt = ["sendUserMessage(", "injectCommand(", "injectUserMessage("]
+				.map((t) => src.indexOf(t, settled))
+				.find((i) => i >= 0);
+			if (dispatchAt === undefined) continue;
 			code.set(rel(root, file), { claimed: /claimSettleDispatch\s*\(/.test(src) });
 		}
 	}
@@ -379,7 +382,7 @@ function g4(root) {
 	let violations = 0;
 	for (const [file, info] of code) {
 		if (!listed.has(file)) {
-			console.log(`FAIL G4:unlisted ${file} 在 agent_settled 里 sendUserMessage，但 docs/ownership.md 的 settle 派发表没有它`);
+			console.log(`FAIL G4:unlisted ${file} 在 agent_settled 里派发（sendUserMessage/injectCommand/injectUserMessage），但 docs/ownership.md 的 settle 派发表没有它`);
 			violations++;
 			continue;
 		}
@@ -390,7 +393,7 @@ function g4(root) {
 	}
 	for (const file of listed) {
 		if (!code.has(file)) {
-			console.log(`FAIL G4:stale ${file} 登记在 settle 派发表里，但代码不再在 agent_settled 里 sendUserMessage`);
+			console.log(`FAIL G4:stale ${file} 登记在 settle 派发表里，但代码不再在 agent_settled 里派发（sendUserMessage/injectCommand/injectUserMessage）`);
 			violations++;
 		}
 	}
@@ -418,8 +421,8 @@ function g4(root) {
  * 就应该从 legacy 删掉；新增第二份实现必须先改本表与 docs/capabilities.md，否则直接红。
  * 说明：patterns 按「实现体」而非「函数名/调用点」写（如 `appendFileSync` 同在函数体内、`setInterval` 在
  * `every()` 内），这样 B 批次把旧文件改薄成 `export { ... } from "pi-plugin-kit"` 后不会继续命中。
- * `message-inject` 的 L1 owner（pi-session-inject）本轮只定义不实现 ⇒ owners 为空：存量文件全部在 legacy，
- * 任何新文件（甚至 kit）再写 `sendUserMessage` 都会红，迁到 L1 时再把 owner 填上。
+ * `message-inject` 的 L1 owner = `pi-session-inject/src/inject.mjs`；2026-12-18 lane B 迁完 5 个消费点后
+ * legacy 已清空，其它任何文件（甚至 kit）再写 `sendUserMessage` 都会红。
  */
 const G5_EXCLUDE_FILES = new Set(["pi-mailbox/bin/contract-check.mjs"]);
 const G5_DECL_RE = /\.d\.[cm]?ts$/;
@@ -429,16 +432,9 @@ const CAPABILITIES = [
 		id: "message-inject",
 		// 向会话注入消息的唯一实现面：直接调用宿主 pi.sendUserMessage 的地方。
 		patterns: [/\bsendUserMessage\s*\(/],
-		// 目标 L1 包 pi-session-inject（本轮只定义不实现 ⇒ 无 owner，存量全在 legacy，新文件即红）。
-		owners: [],
-		legacy: [
-			// 后续批次：迁 L1 pi-session-inject（插件只留「何时、对谁、做什么」编排）
-			"pi-auto/extensions/pi-auto.ts",
-			"pi-agent-handoff/extensions/pi-agent-handoff.ts",
-			"pi-mailbox/index.ts",
-			"pi-reload-queue/extensions/pi-reload-queue.ts",
-			"pi-undo/extensions/undo.ts",
-		],
+		// L1 owner：pi-session-inject 库（2026-12-18 lane B 迁完 5 个消费点，legacy 已清空）。
+		owners: ["pi-session-inject/src/inject.mjs"],
+		legacy: [],
 	},
 	{
 		id: "audit-log",

@@ -18,6 +18,7 @@
  *   units/lease    等待件心跳（hub 会话里周期 `POST /v1/sessions/:id/lease`，免被空闲回收停掉）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { injectUserMessage } from "pi-session-inject";
 
 import { audit, inChildProcess } from "../src/kit/paths.ts";
 import { cancel } from "../src/kit/schedule.ts";
@@ -43,7 +44,7 @@ export default function (pi: ExtensionAPI) {
 	// 子代理 / async runner：无人值守语义不归它，直接不参与（也不留状态文件）
 	if (inChildProcess()) return;
 
-	const waker = createWaker((text, options) => pi.sendUserMessage(text, { deliverAs: options.deliverAs }));
+	const waker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
 	// 等待件变化时刷底栏（rt 在本段之后才建好，先留一个引用）
 	let rtRef: SessionRuntime | undefined;
 	// hub 等待件心跳（suite-triage-r1 D lane）：有等待件时续 hub lease，免得空闲回收把会话停掉（唤醒依附进程）。

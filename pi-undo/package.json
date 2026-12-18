@@ -46,6 +46,9 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0"
   },
+  "dependencies": {
+    "pi-session-inject": "0.1.0"
+  },
   "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-undo#readme",
   "bugs": {
     "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"

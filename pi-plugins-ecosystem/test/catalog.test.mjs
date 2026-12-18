@@ -21,7 +21,7 @@ test("catalog is structurally valid and names this package as its entry", () => 
 
 test("catalog lists the dependency-only packages as libs and never as install targets", () => {
 	const libs = catalog.packages.filter((p) => p.kind === "lib").map((p) => p.npm);
-	assert.deepEqual(libs.sort(), ["mcp-stdio-server", "pi-plugin-kit"]);
+	assert.deepEqual(libs.sort(), ["mcp-stdio-server", "pi-plugin-kit", "pi-session-inject"]);
 	for (const p of installable(catalog)) {
 		assert.notEqual(p.kind, "lib", `${p.npm} must not be an install target`);
 	}

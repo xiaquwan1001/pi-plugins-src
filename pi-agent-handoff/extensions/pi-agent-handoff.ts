@@ -10,10 +10,10 @@
  * Mechanism (the only safe path documented by Pi):
  *   1. Tool `session_handoff(brief | done/todo/human, goal?)` — persists the brief (written, or
  *      composed from the batch facts), records `pending`, returns `terminate: true` (this run ends).
- *   2. On `agent_settled` (agent idle) the extension posts `/handoff-new` to itself with
- *      `pi.sendUserMessage(text, { expandPromptTemplates: true })`, so it dispatches as a command.
+ *   2. On `agent_settled` (agent idle) the extension posts `/handoff-new` to itself via
+ *      `injectCommand(pi, "/handoff-new", { deliverAs: "followUp" })`, so it dispatches as a command.
  *   3. The command has `ExtensionCommandContext`, so it can `ctx.newSession({ parentSession,
- *      withSession })`; inside `withSession` it calls `sendUserMessage(brief)` on the *replacement*
+ *      withSession })`; inside `withSession` it injects the kickoff on the *replacement*
  *      context, which starts one turn in the new session with the brief as its first message.
  *   4. Lineage is recorded in the new session header (`parentSession`), so `--resume` can walk back.
  *
@@ -46,6 +46,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { claimSettleDispatch } from "pi-plugin-kit";
+import { injectCommand, injectUserMessage } from "pi-session-inject";
 import { Type } from "typebox";
 
 import { appendHandoffAudit, clampGoal } from "../src/audit-log.ts";
@@ -383,7 +384,7 @@ export default function (pi: ExtensionAPI) {
 						// 到 90 s 上界被判成超时并回滚（2026-12-10 y700-elden 现场：5 s 就 swapped，
 						// 90 s 后还报 Handoff aborted，且回滚把去抖时钟改回旧值）。投递是同步入队的，
 						// 失败在异步路径上报给自己，不阻塞换会话事务。
-						void replacementCtx.sendUserMessage(kickoff, { deliverAs: "steer" }).catch((error: unknown) => {
+						void (injectUserMessage(replacementCtx, kickoff, { deliverAs: "steer" }) as Promise<void>).catch((error: unknown) => {
 							try {
 								replacementCtx.ui.notify(
 									`Handoff kickoff was not delivered (${error instanceof Error ? error.message : String(error)}); the new session has the brief path on disk`,
@@ -462,7 +463,7 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		// `expandPromptTemplates` makes this dispatch as a command instead of reaching the model.
-		pi.sendUserMessage("/handoff-new", { deliverAs: "followUp", expandPromptTemplates: true });
+		injectCommand(pi, "/handoff-new", { deliverAs: "followUp" });
 	});
 
 	// A new user turn re-arms the one-handoff-per-run budget; a handoff queued in a previous run

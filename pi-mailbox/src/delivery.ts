@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { deliverAsOf, mergeBatch, tagMessage } from "pi-plugin-kit";
+import { isStaleContextError } from "pi-session-inject";
 
 import { atomicWriteJson, MESSAGE_ID_MAX } from "./contract.mjs";
 import { collectInboxGarbage, isHandoffFromBeforeReplacement } from "./gc.ts";
@@ -336,7 +337,7 @@ export type DrainDeps = {
 };
 
 export function isStaleCtx(error: unknown): boolean {
-	return /stale after session replacement or reload/i.test(String(error));
+	return isStaleContextError(error);
 }
 
 /**

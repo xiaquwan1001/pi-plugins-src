@@ -13,6 +13,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { injectCommand } from "pi-session-inject";
 import { findLastUserEntry, resolveUndoStep, type BranchEntryLike } from "../src/undo.ts";
 
 /** 硬撤销后追加的哨兵条目：不进 LLM 上下文、不渲染，只把分支终点钉进磁盘（resume 按文件末条重建 leaf） */
@@ -140,7 +141,7 @@ export default function (pi: ExtensionAPI) {
       handler: async () => {
         // 快捷键注入的 ctx 缺 navigateTree 等 session-control 能力，委托命令管道保证与手敲 /undo 同一条路径。
         // expandPromptTemplates 必须显式 true，否则 /undo 不会被当成扩展命令派发。
-        await pi.sendUserMessage(SHORTCUT_DELEGATE, { expandPromptTemplates: true });
+        await injectCommand(pi, SHORTCUT_DELEGATE);
       },
     });
   } catch (e) {

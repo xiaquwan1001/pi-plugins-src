@@ -11,7 +11,9 @@
   `pi-plugin-kit` 只导出纯函数/纯数据，零宿主 import，几乎零状态（唯一例外是 `claimSettleDispatch` 的
   `globalThis` 仲裁槽，理由见 kit 源码注释）。
 - **L1 toolkit（库，目标包）**：
-  - `pi-session-inject`：向会话注入消息的唯一实现（`sendUserMessage` 的唯一调用面）；本轮只定义不实现。
+  - `pi-session-inject`：向会话注入消息的唯一实现（`sendUserMessage` 的唯一调用面）；**本轮已建库（零依赖纯库，L1）**：
+    `src/inject.mjs`（`normalizeInjectOptions` / `injectUserMessage` / `tryInjectUserMessage` / `injectCommand` /
+    `isStaleContextError`；G5 `message-inject` owner）+ 手写 `src/inject.d.mts`；无扩展、不进 `settings.packages`。
   - `pi-session-registry`：判活/名册/项目会话枚举的唯一实现；**本轮已实现（库 + writer 扩展）**：
     `src/registry.mjs`（零依赖库，G5 `presence-scan` owner）+ `extensions/pi-session-registry.ts`（每实例写名册/心跳/
     token 校验删除/GC 自愈；写方已从 pi-mailbox 收敛到这里，磁盘布局 `<mailboxRoot>/presence/<pid>.json` 保持兼容）。
@@ -39,7 +41,7 @@
 
 | 能力 | 现状实现（实测 file 列表） | 目标唯一 owner | 本轮动作/后续批次 | G5 capability id |
 |---|---|---|---|---|
-| 消息注入 | `pi-auto/extensions/pi-auto.ts`、`pi-agent-handoff/extensions/pi-agent-handoff.ts`、`pi-mailbox/index.ts`、`pi-reload-queue/extensions/pi-reload-queue.ts`、`pi-undo/extensions/undo.ts`（直接 `sendUserMessage` 调用点；`pi-mailbox/bin/contract-check.mjs` 仅是契约字符串断言，G5 排除） | `pi-session-inject`（L1；本轮只定义不实现 ⇒ G5 owners 为空，存量全在 legacy，任何新文件即红） | 本轮只登记/加 G5；后续批次迁 L1，插件只留编排 | `message-inject` |
+| 消息注入 | **L1 owner：`pi-session-inject/src/inject.mjs`**（零依赖库：`normalizeInjectOptions` / `injectUserMessage` / `tryInjectUserMessage` / `injectCommand` / `isStaleContextError`）；5 处薄调用点：`pi-auto/extensions/pi-auto.ts`、`pi-agent-handoff/extensions/pi-agent-handoff.ts`、`pi-mailbox/index.ts`（`src/delivery.ts` 的 `isStaleCtx` 转出调用 `isStaleContextError`）、`pi-reload-queue/extensions/pi-reload-queue.ts`、`pi-undo/extensions/undo.ts`（G5 legacy 已清空；`pi-mailbox/bin/contract-check.mjs` 仅是契约字符串断言，G5 排除） | `pi-session-inject`（L1，已建库；G5 owner = `pi-session-inject/src/inject.mjs`） | 本轮 A 建库 + B 迁 5 处薄调用点（legacy 已清空）；S 收口 | `message-inject` |
 | 审计落盘 | 实现：`pi-plugin-kit/index.mjs`（`appendAuditLine`，本轮 B 批次已迁入）；薄包装/调用方：`pi-auto/src/kit/paths.ts`、`pi-agent-handoff/src/audit-log.ts`、`pi-peer-agent/src/state.mjs`、`pi-reload-queue/extensions/pi-reload-queue.ts`（对外签名/JSONL 字段不变）；存量同形实现（G5 legacy）：`pi-mailbox/src/log.mjs`、`pi-wechat-gateway/src/gateway.ts` | `pi-plugin-kit`（L0） | 本轮 B 收敛 4 处包装；mailbox/wechat 两份登记 legacy 待后续批次 | `audit-log` |
 | 日志轮转 | `pi-plugin-kit/index.mjs`（`rotateLog` / `rotateLogUnique`）；`pi-mailbox/src/log.mjs`（独立 `rotateLog`，契约出口零 kit 依赖，C27 同口径对拍） | `pi-plugin-kit`（L0） | 本轮加 G5；mailbox 契约出口零依赖为永久例外（待后续评估） | `log-rotate` |
 | pid/proc 判活 | `pi-plugin-kit/index.mjs`（`pidAlive` / `procStart`）；存量独立实现（G5 legacy）：`pi-mailbox/src/presence.mjs`（契约出口零 kit 依赖，2026-12-11 L4 裁定）、`pi-session-registry/src/registry.mjs`（名册零依赖库自带 `pidAlive`/`readProcStart`，2026-12-18） | `pi-plugin-kit`（L0） | 本轮加 G5；两份独立实现口径与 kit 同步并登记 legacy | `pid-alive` |
@@ -66,6 +68,7 @@
   `G5 capabilities=<n> violations=<m> root=<...>`，退出码 0/1；根缺 `package.json` 时诚实 SKIP（77）。
 - **阴性控制**：`legs/a2-g5-negative.sh`（临时 root 注入 `pi-auto/x.ts` 的 `sendUserMessage` 必红；`settle-dispatch` 的 owner
   `pi-plugin-kit/index.mjs` 命中必绿）。
-- **待裁定**：`message-inject` 的 L1 owner（`pi-session-inject`）本轮未建 ⇒ owners 为空、存量只靠 legacy 放行。
+- **`message-inject`（2026-12-18 session-inject lane A/B）**：L1 owner = `pi-session-inject/src/inject.mjs`；
+  B 批次已把 5 个消费点迁成薄调用点，G5 legacy 已清空。
   `pi-session-registry` 的 presence 写方归属已裁定并落地：写方（writer 扩展）与名册库同归 `pi-session-registry`；
   `presence-scan` 的 G5 owner = `pi-session-registry/src/registry.mjs`，legacy 已清空（2026-12-18 收口）。

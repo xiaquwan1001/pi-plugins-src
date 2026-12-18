@@ -61,6 +61,7 @@
     "typebox": "^1.4.7"
   },
   "dependencies": {
-    "pi-plugin-kit": "0.6.1"
+    "pi-plugin-kit": "0.6.1",
+    "pi-session-inject": "0.1.0"
   }
 }

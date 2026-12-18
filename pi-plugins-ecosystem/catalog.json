@@ -30,8 +30,21 @@
       "summary": "File mailbox into running sessions: presence roster plus addressable delivery (pid, cwd, label, session id).",
       "requires": [
         "pi-plugin-kit",
+        "pi-session-inject",
         "pi-session-registry"
       ]
+    },
+    {
+      "dir": "pi-session-inject",
+      "npm": "pi-session-inject",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Message injection: zero-dependency lib for the single sendUserMessage call surface (option normalization, command channel, sync-throw wrapper, stale-context predicate).",
+      "requires": []
     },
     {
       "dir": "pi-auto",
@@ -45,7 +58,8 @@
       ],
       "summary": "Unattended session helpers: auto_switch/timer/bg wake the same session; boot brief is pointer-only; threshold handoff nudge fires once.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-inject"
       ]
     },
     {
@@ -60,7 +74,8 @@
       ],
       "summary": "session_handoff: write a self-contained brief, start a fresh session and hand the work over without a human.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-inject"
       ]
     },
     {
@@ -134,7 +149,8 @@
       ],
       "summary": "Queue /reload while a run is busy (uses /reload-later, ctrl+shift+r, deferred reload_runtime tool); no stale idle nudge after reload.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-inject"
       ]
     },
     {
@@ -148,7 +164,9 @@
         "command"
       ],
       "summary": "/undo: pop the last user message back into the editor through the native tree navigation, repeatably.",
-      "requires": []
+      "requires": [
+        "pi-session-inject"
+      ]
     },
     {
       "dir": "web-search",

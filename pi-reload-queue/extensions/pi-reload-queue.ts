@@ -15,6 +15,7 @@ import type {
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { agentDir, appendAuditLine, claimSettleDispatch } from "pi-plugin-kit";
+import { injectCommand } from "pi-session-inject";
 import path from "node:path";
 
 import {
@@ -196,7 +197,7 @@ export default function (pi: ExtensionAPI) {
 		state = next.state;
 		paint(ctx, state);
 		try {
-			pi.sendUserMessage(RELOAD_COMMAND, { expandPromptTemplates: true });
+			injectCommand(pi, RELOAD_COMMAND);
 			appendAudit({ kind: DISPATCHED_KIND, command: RELOAD_COMMAND, aborted: event.aborted === true });
 		} catch (e) {
 			appendAudit({ kind: DISPATCH_FAILED_KIND, command: RELOAD_COMMAND, error: errText(e) });
@@ -210,7 +211,7 @@ export default function (pi: ExtensionAPI) {
 		pi.registerShortcut(SHORTCUT, {
 			description: "Queue a runtime reload for when the current response finishes",
 			handler: async () => {
-				pi.sendUserMessage(RELOAD_COMMAND, { expandPromptTemplates: true });
+				injectCommand(pi, RELOAD_COMMAND);
 			},
 		});
 	} catch (e) {
