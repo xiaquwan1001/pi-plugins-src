@@ -201,6 +201,31 @@ function pruneRotatedLogs(file, keepMs, now) {
 }
 
 /**
+ * 追加一行审计（JSONL：`ts` 在最前，其余字段按 `fields` 原序）：建目录（递归）→
+ * `rotateLogUnique(file, maxBytes)` → 追加 `JSON.stringify({ ts, ...fields }) + "\n"`。
+ * 任何一步失败都返回 `false`，不抛（审计失败绝不影响调用方）。
+ *
+ * `now` 由参数注入（默认当前时刻）：保留期/时间戳要能被测试固定。
+ *
+ * @param {string} file
+ * @param {Record<string, any>} [fields]
+ * @param {{ maxBytes?: number, now?: Date | number | string }} [opts]
+ * @returns {boolean}
+ */
+export function appendAuditLine(file, fields = {}, opts = {}) {
+	const maxBytes = opts.maxBytes ?? DEFAULT_LOG_MAX_BYTES;
+	try {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		rotateLogUnique(file, maxBytes);
+		const now = opts.now === undefined ? new Date() : new Date(opts.now);
+		fs.appendFileSync(file, `${JSON.stringify({ ts: now.toISOString(), ...fields })}\n`);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
  * 进程的 starttime（`/proc/<pid>/stat` 第 22 字段，开机以来的 clock tick 数）。
  * `comm` 可能含空格/括号，所以取**最后一个** `)` 之后的字段：那里第 1 个是 state（第 3 字段），
  * starttime 是第 22 字段 ⇒ index 19。非 Linux / pid 非法 / 读失败一律 `undefined`。
@@ -295,6 +320,41 @@ export function shellQuote(value) {
 }
 
 /**
+ * 「多久之后」相对时长解析（`auto_timer` 与 `PI_AUTO_IDLE_NUDGE` 共用一份口径）。
+ *
+ * 只吃相对时长；绝对时点请用 systemd timer + `mailbox-send`（不要在会话里挂一个跨进程的钟）。
+ * 中文/英文单位都收，全角字符先归一化、开头的 `+` 去掉、大小写不敏感；认不出来直接抛（编程错误，不静默）。
+ *
+ * @param {string} raw
+ * @param {Date} [now] 默认现在
+ * @returns {Date}
+ */
+export function parseAfter(raw, now = new Date()) {
+	const s = String(raw ?? "")
+		.trim()
+		.replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+		.replace(/^\+/, "")
+		.toLowerCase();
+	const m =
+		/^(\d+)\s*(毫秒|秒钟|秒|分钟|分|小时|钟头|天|ms|s|sec|secs|second|seconds|min|mins|minute|minutes|m|h|hr|hrs|hour|hours|d|day|days)$/.exec(
+			s,
+		);
+	if (!m) throw new Error(`认不出时长：${raw}（例：25m / 90s / 2h / 150min）`);
+	const n = Number(m[1]);
+	const u = m[2];
+	const ms = /^(ms|毫秒)/.test(u)
+		? 1
+		: /^(s|sec|second)/.test(u) || /秒/.test(u)
+			? 1_000
+			: /^(m|min|minute)/.test(u) || /分/.test(u)
+				? 60_000
+				: /^(h|hr|hour)/.test(u) || /小时|钟头/.test(u)
+					? 3_600_000
+					: 86_400_000;
+	return new Date(now.getTime() + n * ms);
+}
+
+/**
  * 一次性定时器：`ms < 0` 视为 0，句柄 `unref()`（后台提醒不拖住进程退出）。
  * 返回 `setTimeout` 句柄，取消用 `clearTimeout`。
  *
@@ -306,6 +366,61 @@ export function once(ms, fn) {
 	const handle = setTimeout(fn, Math.max(0, Number(ms) || 0));
 	handle.unref?.();
 	return handle;
+}
+
+/**
+ * 不拖住进程退出（`setTimeout` / `setInterval` 句柄都认；空值安全）。
+ *
+ * @param {{ unref?: () => void } | undefined | null} [handle]
+ * @returns {void}
+ */
+export function unref(handle) {
+	handle?.unref?.();
+}
+
+/**
+ * 周期轮询（`intervalMs` 下限 1ms，句柄一律 `unref()`）。取消用 `cancel(handle)`。
+ *
+ * @param {number} intervalMs
+ * @param {() => void} fn
+ * @returns {ReturnType<typeof setTimeout>}
+ */
+export function every(intervalMs, fn) {
+	const handle = setInterval(fn, Math.max(1, intervalMs));
+	unref(handle);
+	return handle;
+}
+
+/**
+ * 取消句柄（`setTimeout` / `setInterval` 都认，Node 里 `clearTimeout` 对两者等价；空值安全）。
+ *
+ * @param {ReturnType<typeof setTimeout> | undefined | null} [handle]
+ * @returns {void}
+ */
+export function cancel(handle) {
+	if (handle) clearTimeout(handle);
+}
+
+/**
+ * 定时器回调的兜底闸（2026-12-09 事故：pi 会话被残留句柄带崩）。
+ *
+ * 捕获 `fn` 抛出的任何异常并交给 `onError(error)`（缺省空操作）；`onError` 自己再抛也吞掉，
+ * 保证异常绝不抛回定时器回调（宿主会把「旧 ctx 被访问」当致命错误直接杀进程）。
+ *
+ * @param {() => void} fn
+ * @param {(error: unknown) => void} [onError]
+ * @returns {void}
+ */
+export function guard(fn, onError) {
+	try {
+		fn();
+	} catch (error) {
+		try {
+			onError?.(error);
+		} catch {
+			/* 兜底回调自己抛错也不许外泄 */
+		}
+	}
 }
 
 /**

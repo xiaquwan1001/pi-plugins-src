@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 边界不变量机检（G1/G2/G3）—— `tools/verify.sh` 唯一入口调用的三条腿。
+ * 边界不变量机检（G1/G2/G3/G4/G5）—— `tools/verify.sh` 唯一入口调用的五条腿。
  *
  * 为什么单独一个脚本而不是写进 verify.sh：verify.sh 只做顺序/超时/三态收口（见它自己的头注释），
  * 判据要能被单跑（阴性控制、临时目录对拍），所以判据放这里，入口仍只有 verify.sh。
@@ -9,6 +9,7 @@
  *   node tools/boundary-gates.mjs g2                  # 状态根唯一写方（白名单 + grep）
  *   node tools/boundary-gates.mjs g3 [--from-log <f>] # skip 上限 ↔ 实测（棘轮，容忍环境相关用例）
  *   node tools/boundary-gates.mjs g4 [--root <dir>]   # settle 派发者 ↔ docs/ownership.md 的表（双向差集）
+ *   node tools/boundary-gates.mjs g5 [--root <dir>]   # 能力单一实现棘轮（CAPABILITIES 白名单外第二份实现即红）
  *
  * 退出码与 scripts/gate-lib.sh 同口径：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
  */
@@ -389,23 +390,255 @@ function g4(root) {
 	return violations === 0 ? 0 : 1;
 }
 
-// ───────────────────────────── 入口 ─────────────────────────────
-const [cmd, ...rest] = process.argv.slice(2);
-if (cmd === "-h" || cmd === "--help" || !cmd) {
-	console.log("usage: boundary-gates.mjs g1 [--root <dir>] | g2 | g3 [--from-log <file>] | g4 [--root <dir>]");
-	process.exit(cmd ? 0 : 2);
-}
-let root = REPO;
-let fromLog = "";
-for (let i = 0; i < rest.length; i++) {
-	const arg = rest[i];
-	if (arg === "--root" && rest[i + 1]) root = path.resolve(rest[++i]);
-	else if (arg === "--from-log" && rest[i + 1]) fromLog = path.resolve(rest[++i]);
-	else {
-		console.log(`unknown arg: ${arg}（--root <dir> | --from-log <file>）`);
-		process.exit(2);
+// ───────────────────────────── G5 能力单一实现棘轮 ─────────────────────────────
+/**
+ * 每个能力（行为）在仓内只允许有一份实现文件（owners）+ 已登记的存量待迁文件（legacy）。
+ * 能力口径与现状清单见 `docs/capabilities.md`（两处同改）。
+ *
+ * 扫描只覆盖 package.json 的 workspaces 目录，沿用 G4 的 walk()/stripComments()/SKIP_DIRS 口径：
+ *   - `test/`、`node_modules/`、`.pi/`、`archive/` 不是运行时代码（walk 已跳过）；
+ *   - `*.d.ts` / `*.d.mts` / `*.d.cts` 是类型声明，不是实现（G5 显式跳过）；
+ *   - `pi-mailbox/bin/contract-check.mjs` 是跨仓契约验证器，命中来自它源码里的字符串/断言，不是第二份实现，
+ *     所以放进 G5_EXCLUDE_FILES（与 G2 的同名排除同一理由：它只操作临时目录、只做对拍）。
+ *
+ * 怎么弄红：在 owners∪legacy 之外的文件里写出同一个实现体即可。例如往 `pi-auto/x.ts` 写
+ * `export function x(){ pi.sendUserMessage("hi"); }` ⇒ `FAIL G5:message-inject pi-auto/x.ts ...`，exit 1
+ * （`node tools/boundary-gates.mjs g5 --root <临时 root>` 的阴性控制见 legs/a2-g5-negative.sh）。
+ * 反过来把同一内容放进 owner 文件（如 `pi-plugin-kit/index.mjs` 里的 `claimSettleDispatch`）⇒ 合法（exit 0）。
+ *
+ * 棘轮语义：legacy 只许缩不许涨；新批次迁移完成（实现改为薄包装/委托）后，对应文件不再命中实现体模式，
+ * 就应该从 legacy 删掉；新增第二份实现必须先改本表与 docs/capabilities.md，否则直接红。
+ * 说明：patterns 按「实现体」而非「函数名/调用点」写（如 `appendFileSync` 同在函数体内、`setInterval` 在
+ * `every()` 内），这样 B 批次把旧文件改薄成 `export { ... } from "pi-plugin-kit"` 后不会继续命中。
+ * `message-inject` 的 L1 owner（pi-session-inject）本轮只定义不实现 ⇒ owners 为空：存量文件全部在 legacy，
+ * 任何新文件（甚至 kit）再写 `sendUserMessage` 都会红，迁到 L1 时再把 owner 填上。
+ */
+const G5_EXCLUDE_FILES = new Set(["pi-mailbox/bin/contract-check.mjs"]);
+const G5_DECL_RE = /\.d\.[cm]?ts$/;
+
+const CAPABILITIES = [
+	{
+		id: "message-inject",
+		// 向会话注入消息的唯一实现面：直接调用宿主 pi.sendUserMessage 的地方。
+		patterns: [/\bsendUserMessage\s*\(/],
+		// 目标 L1 包 pi-session-inject（本轮只定义不实现 ⇒ 无 owner，存量全在 legacy，新文件即红）。
+		owners: [],
+		legacy: [
+			// 后续批次：迁 L1 pi-session-inject（插件只留「何时、对谁、做什么」编排）
+			"pi-auto/extensions/pi-auto.ts",
+			"pi-agent-handoff/extensions/pi-agent-handoff.ts",
+			"pi-mailbox/index.ts",
+			"pi-reload-queue/extensions/pi-reload-queue.ts",
+			"pi-undo/extensions/undo.ts",
+		],
+	},
+	{
+		id: "audit-log",
+		// 审计落盘（建目录 + 轮转 + 追加 JSONL + ts）：按实现体判（函数体内有 appendFileSync）。
+		// 末条是通用形状：任何文件里 `appendFileSync(... JSON.stringify({ ts: ...` 都算同形实现（含箭头函数/变量名无关）。
+		patterns: [
+			/function\s+audit\s*\([^)]*\)[^{]*\{[\s\S]{0,700}?appendFileSync\s*\(/,
+			/function\s+appendAudit\s*\([^)]*\)[^{]*\{[\s\S]{0,700}?appendFileSync\s*\(/,
+			/function\s+appendAuditLine\s*\([^)]*\)[^{]*\{[\s\S]{0,700}?appendFileSync\s*\(/,
+			/function\s+appendHandoffAudit\s*\([^)]*\)[^{]*\{[\s\S]{0,700}?appendFileSync\s*\(/,
+			/fs\.appendFileSync\s*\([^;]{0,260}?JSON\.stringify\s*\(\s*\{\s*ts\s*:/,
+		],
+		// 本轮 B 批次已把 4 个审计包装改走 kit 的 appendAuditLine（对外签名/JSONL 字段不变）。
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [
+			// 后续批次：收进 kit appendAuditLine（mailbox 契约出口零依赖例外待评估；wechat 的 log 带 kind）。
+			"pi-mailbox/src/log.mjs",
+			"pi-wechat-gateway/src/gateway.ts",
+		],
+	},
+	{
+		id: "log-rotate",
+		// 日志轮转（单代 rotateLog / 多进程唯一名 rotateLogUnique）。
+		patterns: [/function\s+rotateLog(?:Unique)?\s*\(/],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [
+			// 契约出口 pi-mailbox/contract 零 pi-plugin-kit 运行时依赖（2026-12-07/11 裁定），
+			// 保留独立实现并与 kit rotateLogUnique 同口径对拍；永久例外待评估。
+			"pi-mailbox/src/log.mjs",
+		],
+	},
+	{
+		id: "pid-alive",
+		// pid/proc 判活（含 /proc starttime 与无 /proc 回退）。
+		patterns: [/function\s+pidAlive\s*\(/],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [
+			// 契约出口零 kit 依赖（2026-12-11 L4 裁定，presence.mjs 在 contract 模块图里）；口径同步改 kit 那份。
+			"pi-mailbox/src/presence.mjs",
+		],
+	},
+	{
+		id: "duration-parse",
+		// 相对时长解析（parseAfter；taskboard 的 parseDurationMs 是另一份独立口径）。
+		patterns: [
+			/function\s+parseAfter\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?(?:毫秒|秒钟|分钟|钟头)/,
+			/function\s+parseDurationMs\s*\(/,
+		],
+		// 本轮 B 批次已把 parseAfter 收进 kit，pi-auto/src/kit/duration.ts 只剩转出。
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [
+			// 后续批次：taskboard boot 的时长解析统一到 kit parseAfter（先统一返回形状/失败口径）。
+			"pi-taskboard/src/boot.mjs",
+		],
+	},
+	{
+		id: "schedule-handles",
+		// 定时句柄（every/cancel/unref/guard），按实现体判，薄转出不命中。
+		patterns: [
+			/function\s+every\s*\([^)]*\)[^{]*\{[\s\S]{0,200}?setInterval\s*\(/,
+			/function\s+cancel\s*\([^)]*\)[^{]*\{[\s\S]{0,120}?clearTimeout\s*\(/,
+			/function\s+unref\s*\([^)]*\)[^{]*\{[\s\S]{0,120}?\.unref\?\./,
+			/function\s+guard\s*\([^)]*\)[^{]*\{[\s\S]{0,80}?try\s*\{/,
+		],
+		// 本轮 B 批次已收进 kit；pi-auto/src/kit/schedule.ts 只剩转出 + guard 注入审计回调。
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口
+	},
+	{
+		id: "atomic-rename",
+		// 原子写（tmp + rename）的唯一实现。
+		patterns: [
+			/function\s+writeJsonAtomic\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?renameSync\s*\(/,
+			/function\s+atomicWriteJson\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?renameSync\s*\(/,
+			/function\s+writeAtomic\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?renameSync\s*\(/,
+			/function\s+writeJson\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?renameSync\s*\(/,
+		],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [
+			// 契约出口零 kit 依赖（pi-mailbox/src/contract.mjs 的 atomicWriteJson），永久例外待评估。
+			"pi-mailbox/src/contract.mjs",
+			// 后续批次：taskboard pointer 的 writeAtomic 迁 kit writeJsonAtomic（保留 0644/0700 语义由调用方补）。
+			"pi-taskboard/src/pointer.mjs",
+		],
+	},
+	{
+		id: "hub-endpoint",
+		// hub 端点解析 + HTTP 客户端（PI_HUB_URL > listen.json > 回环；token 窄令牌 > 文件）。
+		// 注：pi-hub-status/src/status.ts 的 resolveHubTarget 口径不同（PI_HUB_HOST/PORT 监听面只读展示，
+		// 见 docs/ownership.md §5），有意不合并、不算第二份实现，故不列入 pattern。
+		patterns: [
+			/function\s+resolveHubEndpoint\s*\(/,
+			/function\s+resolveLeaseEndpoint\s*\(/,
+		],
+		// 目标 L1 包 pi-hub-client（本轮只定义不实现）。
+		owners: ["pi-hub-client/index.ts"],
+		legacy: [
+			// 后续批次：四份独立实现收进 L1 pi-hub-client，行为以 contract-check C33 对拍为准。
+			"pi-agent-handoff/src/providers/hub.ts",
+			"pi-auto/src/units/lease/index.ts",
+			"pi-peer-agent/src/transports/hub.mjs",
+			"pi-taskboard/src/boot.mjs",
+		],
+	},
+	{
+		id: "presence-scan",
+		// 在线名册扫描（谁在线）。
+		patterns: [/function\s+listPresence\s*\(/, /function\s+listLivePresence\s*\(/],
+		// 目标 L1 包 pi-session-registry（本轮只定义不实现；presence 写方归属待定）。
+		owners: ["pi-session-registry/index.ts"],
+		legacy: [
+			// 后续批次：收进 L1 pi-session-registry（mailbox 契约读方面 / wechat 独立读方 C27 对拍 / peer 只读实现）。
+			"pi-mailbox/src/presence.mjs",
+			"pi-peer-agent/src/state.mjs",
+			"pi-wechat-gateway/src/presence.ts",
+		],
+	},
+	{
+		id: "source-gate",
+		// `takeover/allow.json` 判据（无值守来源白名单）。
+		patterns: [
+			/function\s+parseAllowDocument\s*\(/,
+			/function\s+sourceAllowed\s*\(/,
+			/function\s+allowWorkspace\s*\(/,
+			/function\s+workspaceAllowed\s*\(/,
+		],
+		// 目标 L1 包 pi-source-gate（本轮只定义不实现）。
+		owners: ["pi-source-gate/index.ts"],
+		legacy: [
+			// 后续批次：收进 L1 pi-source-gate（peer 来源闸 / taskboard pump 闸同式两处）。
+			"pi-peer-agent/src/policy.mjs",
+			"pi-taskboard/src/pump.mjs",
+		],
+	},
+	{
+		id: "settle-dispatch",
+		// settle 派发仲裁（同周期只许一个派发者）。
+		patterns: [/function\s+claimSettleDispatch\s*\(/],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：调用方（handoff / reload-queue）经 G4 表登记，不是实现
+	},
+];
+
+function g5(root) {
+	const pkgFile = path.join(root, "package.json");
+	if (!fs.existsSync(pkgFile)) {
+		console.log(`SKIP G5 根目录没有 package.json：${root}`);
+		return 77;
 	}
+	const pkgs = JSON.parse(fs.readFileSync(pkgFile, "utf8")).workspaces ?? [];
+	const files = [];
+	for (const pkg of pkgs) {
+		const dir = path.join(root, pkg);
+		if (!fs.existsSync(dir)) continue;
+		files.push(...walk(dir));
+	}
+	let violations = 0;
+	for (const cap of CAPABILITIES) {
+		const allowed = new Set([...cap.owners, ...cap.legacy]);
+		for (const file of files) {
+			const relPath = rel(root, file);
+			if (G5_EXCLUDE_FILES.has(relPath) || G5_DECL_RE.test(path.basename(file))) continue;
+			const src = stripComments(fs.readFileSync(file, "utf8"));
+			if (!cap.patterns.some((re) => re.test(src))) continue;
+			if (allowed.has(relPath)) continue;
+			console.log(
+				`FAIL G5:${cap.id} ${relPath} 命中该能力实现但不在 owners/legacy（owner=${cap.owners.join(",") || "-"} legacy=${cap.legacy.length}）`,
+			);
+			violations++;
+		}
+	}
+	console.log(`G5 capabilities=${CAPABILITIES.length} violations=${violations} root=${root}`);
+	return violations === 0 ? 0 : 1;
 }
-const code =
-	cmd === "g1" ? g1(root) : cmd === "g2" ? g2() : cmd === "g3" ? g3(fromLog) : cmd === "g4" ? g4(root) : (console.log(`unknown gate: ${cmd}`), 2);
-process.exit(code);
+
+// ───────────────────────────── 入口 ─────────────────────────────
+// 只在被直接执行时跑 CLI；被 `import()` 进来时无副作用（legs/a3-doc.sh 用 import 探测后 grep id 表）。
+const isDirectRun = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+	const [cmd, ...rest] = process.argv.slice(2);
+	if (cmd === "-h" || cmd === "--help" || !cmd) {
+		console.log(
+			"usage: boundary-gates.mjs g1 [--root <dir>] | g2 | g3 [--from-log <file>] | g4 [--root <dir>] | g5 [--root <dir>]",
+		);
+		process.exit(cmd ? 0 : 2);
+	}
+	let root = REPO;
+	let fromLog = "";
+	for (let i = 0; i < rest.length; i++) {
+		const arg = rest[i];
+		if (arg === "--root" && rest[i + 1]) root = path.resolve(rest[++i]);
+		else if (arg === "--from-log" && rest[i + 1]) fromLog = path.resolve(rest[++i]);
+		else {
+			console.log(`unknown arg: ${arg}（--root <dir> | --from-log <file>）`);
+			process.exit(2);
+		}
+	}
+	const code =
+		cmd === "g1"
+			? g1(root)
+			: cmd === "g2"
+				? g2()
+				: cmd === "g3"
+					? g3(fromLog)
+					: cmd === "g4"
+						? g4(root)
+						: cmd === "g5"
+							? g5(root)
+							: (console.log(`unknown gate: ${cmd}`), 2);
+	process.exit(code);
+}

@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-18
+
+- 能力归属收敛第一批：新增并导出 6 个 L0 基元——
+  `parseAfter`（相对时长解析，自 pi-auto 迁入）、`every` / `cancel` / `unref` / `guard(fn, onError?)`（定时句柄，自 pi-auto 迁入；`guard` 捕获异常转给 `onError`、缺省空操作）、`appendAuditLine(file, fields, opts?)`（建目录 + `rotateLogUnique` + 追加 `ts` 在前的 JSONL，失败返回 `false` 不抛）。
+- 消费方迁移：pi-auto `src/kit/{duration,schedule,paths}.ts` 改薄转出/委托；pi-agent-handoff / pi-peer-agent / pi-reload-queue 的审计包装改走 `appendAuditLine`（对外签名与 JSONL 字段不变）。
+- 用例 44 → 53（`test/primitives.test.mjs`：时长正反例、句柄 unref/cancel、guard 回调与默认 onError、appendAuditLine 字段序/轮转/写失败）。**版本号未 bump，待下一版发布带入；消费方仍 pin 0.6.1。**
+
 ## 0.6.2 — 2026-12-18
 
 - README 补「限制（不做的事）」与「排障（失败看哪里）」两节：非可装载插件、不落日志/不抛（除参数类型错）、不跨进程仲裁、单代轮转与无 `/proc` 判活限制、不读宿主配置；失败信号（`undefined`/`false`）、env 读不懂按没写、`claimSettleDispatch` 的 `ok:false` 与自检入口。无代码/行为变化，用例数未变（44）；消费方仍精确 pin 0.6.1，无需 repin。

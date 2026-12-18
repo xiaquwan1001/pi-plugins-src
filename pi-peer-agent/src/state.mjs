@@ -16,7 +16,7 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
-import { agentDir, expandHome, pidAlive, readJson, rotateLogUnique, writeJsonAtomic } from "pi-plugin-kit";
+import { agentDir, appendAuditLine, expandHome, pidAlive, readJson, writeJsonAtomic } from "pi-plugin-kit";
 
 /** 审计/日志轮转阈值（与 pi-auto / pi-agent-handoff 的旁路日志同值）。 */
 export const LOG_MAX_BYTES = 2 * 1024 * 1024;
@@ -125,16 +125,7 @@ export function recordSpawn(record, env = process.env) {
 export function appendAudit(event, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = typeof opts.now === "number" ? opts.now : Date.now();
-	const file = auditFile(env);
-	const line = JSON.stringify({ ts: new Date(now).toISOString(), ...event });
-	try {
-		fs.mkdirSync(path.dirname(file), { recursive: true });
-		rotateLogUnique(file, LOG_MAX_BYTES);
-		fs.appendFileSync(file, `${line}\n`);
-		return true;
-	} catch {
-		return false;
-	}
+	return appendAuditLine(auditFile(env), event, { maxBytes: LOG_MAX_BYTES, now });
 }
 
 /**

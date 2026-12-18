@@ -1,0 +1,13 @@
+# 本 lane 的写面（仓根相对路径，一行一条）
+docs/capabilities.md
+tools/boundary-gates.mjs
+tools/verify.sh
+pi-plugin-kit/**
+pi-auto/src/kit/duration.ts
+pi-auto/src/kit/schedule.ts
+pi-auto/src/kit/paths.ts
+pi-agent-handoff/src/audit-log.ts
+pi-peer-agent/src/state.mjs
+pi-reload-queue/extensions/pi-reload-queue.ts
+registry.tsv
+.pi/plans/capability-ownership-20261218/
