@@ -15,7 +15,9 @@
         "skill"
       ],
       "summary": "Entry point for the whole family: one catalog, a status/doctor CLI and a skill so a partial install can see everything that exists.",
-      "requires": []
+      "requires": [
+        "pi-plugin-kit"
+      ]
     },
     {
       "dir": "pi-mailbox",
@@ -55,8 +57,10 @@
       "loadsAs": [
         "lib"
       ],
-      "summary": "Hub endpoint resolution: zero-dependency lib for config dir, host normalization, endpoint/token resolution (with port override), auth headers, local-endpoint and managed-session predicates. No HTTP client.",
-      "requires": []
+      "summary": "Hub endpoint resolution: lib depending only on zero-dependency pi-plugin-kit for config dir, host normalization, endpoint/token resolution (port override), auth headers, local-endpoint and managed-session predicates. No HTTP client.",
+      "requires": [
+        "pi-plugin-kit"
+      ]
     },
     {
       "dir": "pi-source-gate",
@@ -67,8 +71,10 @@
       "loadsAs": [
         "lib"
       ],
-      "summary": "Source gate: zero-dependency lib for takeover/allow.json (fail-closed parse with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
-      "requires": []
+      "summary": "Source gate: lib depending only on the zero-dependency pi-plugin-kit for takeover/allow.json (fail-closed parse with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
+      "requires": [
+        "pi-plugin-kit"
+      ]
     },
     {
       "dir": "pi-auto",
@@ -156,7 +162,7 @@
         "extension",
         "lib"
       ],
-      "summary": "Presence registry: zero-dependency lib for root/scan/liveness/labels/GC plus a writer extension maintaining <mailboxRoot>/presence/<pid>.json (15s heartbeat, token-checked delete).",
+      "summary": "Presence registry: lib depending only on the zero-dependency pi-plugin-kit for root/scan/liveness/labels/GC plus a writer extension maintaining <mailboxRoot>/presence/<pid>.json (15s heartbeat, token-checked delete).",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -268,7 +274,7 @@
     {
       "dir": "pi-plugin-kit",
       "npm": "pi-plugin-kit",
-      "version": "0.6.4",
+      "version": "0.6.5",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [

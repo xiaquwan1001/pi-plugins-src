@@ -1,6 +1,6 @@
 # pi-session-registry
 
-**在线会话名册（presence）的唯一运行时实现**：一个零依赖的纯 Node 库 + 一个极小的 writer 扩展。
+**在线会话名册（presence）的唯一运行时实现**：一个纯 Node 库（仅依赖零 runtime 依赖的 `pi-plugin-kit`）+ 一个极小的 writer 扩展。
 每个交互式 pi 会话（`tui` / `rpc`）在 `session_start` 写一份 `<root>/presence/<pid>.json`，每 15s 心跳刷新，
 退出时删掉；读方拿它回答「谁在线、在哪个 cwd、忙不忙、叫什么名字」。
 
@@ -43,7 +43,7 @@ const live = listLivePresence({ root }); // 必填字段齐 + 心跳未过期 + 
 const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), canonPath(process.cwd()));
 ```
 
-导出面（`REGISTRY_API_VERSION = 1`，零 runtime 依赖，纯 `.mjs` + 手写 `registry.d.mts`）：
+导出面（`REGISTRY_API_VERSION = 1`，仅依赖零 runtime 依赖的 `pi-plugin-kit`，纯 `.mjs` + 手写 `registry.d.mts`）：
 
 - 常量：`REGISTRY_API_VERSION`、`PRESENCE_REQUIRED`、`PRESENCE_CONTRACT_VERSION`、`DEFAULT_HEARTBEAT_MS`、
   `DEFAULT_STALE_MS`、`DEAD_PRESENCE_AGE_MS`、`PRESENCE_GC_INTERVAL_MS`。

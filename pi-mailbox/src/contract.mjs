@@ -18,6 +18,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { writeJsonAtomic } from "pi-plugin-kit";
+
 import { inboxRoot, logsDir, mailboxRoot } from "./paths.mjs";
 import { pidAlive, PRESENCE_REQUIRED, readPresence } from "./presence.mjs";
 
@@ -46,54 +48,20 @@ export const MAILBOX_API_VERSION = 2;
 export const CONTRACT_VERSION = 2;
 
 /**
- * 原子写一份 JSON：`<file>.tmp.<pid>.<rand>` → `rename` → fsync 目录。
+ * 原子写一份 JSON（薄包装 kit `writeJsonAtomic`）：单行 JSON + 结尾换行 → rename → fsync 目录。
  *
  * 为什么不是「写一半的正式文件」：读方（`drainInbox()`）按 `*.json` 扫目录，半截文件会被当成
- * 坏件扣成 `.bad`（消息丢失）。tmp 名带 pid+随机数，多进程同写同一目录互不踩。
- * `rename` 之后 fsync 目录：否则掉电后目录项可能没落盘（rename 是元数据操作，数据已 fsync 不到）。
+ * 坏件扣成 `.bad`（消息丢失）。kit 原子写 tmp 名带 pid，多进程同写互不踩，失败清理自己那份 tmp。
+ * 保持旧写方语义：mode 默认 0600、fsync 目录、失败 throw。
  * @param {string} file
  * @param {unknown} value
  * @param {{ mode?: number }} [options]
  * @returns {void}
  */
+// 注：失败抛通用 Error（kit 叶子只返回 boolean，旧 errno code 不再携带；仓内无调用方检查 .code）。
 export function atomicWriteJson(file, value, options = {}) {
-	const dir = path.dirname(file);
-	fs.mkdirSync(dir, { recursive: true });
-	const tmp = `${file}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
-	try {
-		fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`, { mode: options.mode ?? 0o600 });
-		fs.renameSync(tmp, file);
-	} catch (error) {
-		try {
-			fs.rmSync(tmp, { force: true });
-		} catch {
-			/* ignore */
-		}
-		throw error;
-	}
-	fsyncDir(dir);
-}
-
-/**
- * @param {string} dir
- * @returns {void}
- */
-function fsyncDir(dir) {
-	let fd;
-	try {
-		fd = fs.openSync(dir, "r");
-		fs.fsyncSync(fd);
-	} catch {
-		/* 有的文件系统（/proc、部分 overlay）不支持 fsync 目录：不是致命错误 */
-	} finally {
-		if (fd !== undefined) {
-			try {
-				fs.closeSync(fd);
-			} catch {
-				/* ignore */
-			}
-		}
-	}
+	const ok = writeJsonAtomic(file, value, { compact: true, mode: options.mode ?? 0o600, fsyncDir: true });
+	if (!ok) throw new Error(`atomicWriteJson: 写入失败 ${file}`);
 }
 
 /** 投递件幂等键 `id` 的长度上限（读方按同一口径判，见 `pi-mailbox/src/delivery.ts` 的 `MESSAGE_ID_MAX`）。 */

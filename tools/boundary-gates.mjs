@@ -450,22 +450,18 @@ const CAPABILITIES = [
 		],
 		// 本轮 B 批次已把 4 个审计包装改走 kit 的 appendAuditLine（对外签名/JSONL 字段不变）；
 		// 2026-12-18 lane A 又把 wechat realDeps.log 改走 appendAuditLine（maxBytes=MAX_SAFE_INTEGER 保持不轮转）。
+		// 2026-12-18 capability-converge2 lane B1 把 pi-mailbox/src/log.mjs#logLine 也改走 kit appendAuditLine，legacy 清空。
 		owners: ["pi-plugin-kit/index.mjs"],
-		legacy: [
-			// 后续批次：收进 kit appendAuditLine（mailbox 契约出口零依赖例外待评估）。
-			"pi-mailbox/src/log.mjs",
-		],
+		legacy: [], // 已收口
 	},
 	{
 		id: "log-rotate",
 		// 日志轮转（单代 rotateLog / 多进程唯一名 rotateLogUnique）。
-		patterns: [/function\s+rotateLog(?:Unique)?\s*\(/],
+		// 按实现体判（函数体内有 statSync/renameSync）；薄包装（mailbox log.mjs 调 kit rotateLogUnique）不命中。
+		patterns: [/function\s+rotateLog(?:Unique)?\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?(?:statSync\s*\(|renameSync\s*\()/],
 		owners: ["pi-plugin-kit/index.mjs"],
-		legacy: [
-			// 契约出口 pi-mailbox/contract 零 pi-plugin-kit 运行时依赖（2026-12-07/11 裁定），
-			// 保留独立实现并与 kit rotateLogUnique 同口径对拍；永久例外待评估。
-			"pi-mailbox/src/log.mjs",
-		],
+		// 2026-12-18 capability-converge2 lane B1：mailbox log.mjs#rotateLog 改为委托 kit rotateLogUnique，legacy 清空。
+		legacy: [], // 已收口
 	},
 	{
 		id: "pid-alive",
@@ -473,10 +469,8 @@ const CAPABILITIES = [
 		patterns: [/function\s+pidAlive\s*\(/],
 		owners: ["pi-plugin-kit/index.mjs"],
 		// 2026-12-18 lane A 收紧：mailbox presence 已纯转出 registry，不再含实现体，已从 legacy 移出。
-		legacy: [
-			// 名册库 pi-session-registry/lib 是零 runtime 依赖发布面（纯 Node 可 import），自带同口径 pidAlive。
-			"pi-session-registry/src/registry.mjs",
-		],
+		// 2026-12-18 capability-converge2 lane B1：registry.mjs 的 pidAlive/readProcStart 改为薄包装 kit，legacy 清空。
+		legacy: [], // 已收口
 	},
 	{
 		id: "duration-parse",
@@ -513,12 +507,35 @@ const CAPABILITIES = [
 			/function\s+writeJson\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?renameSync\s*\(/,
 		],
 		owners: ["pi-plugin-kit/index.mjs"],
-		legacy: [
-			// 契约出口零 kit 依赖（pi-mailbox/src/contract.mjs 的 atomicWriteJson），永久例外待评估。
-			"pi-mailbox/src/contract.mjs",
-			// 2026-12-18 lane D：taskboard pointer 的 writeAtomic 已迁 kit writeFileAtomic（文本写 + 显式
-			// 0644/0700 由 pointer 传），不再列 legacy。
+		// 2026-12-18 lane D：taskboard pointer 的 writeAtomic 已迁 kit writeFileAtomic（文本写 + 显式
+		// 0644/0700 由 pointer 传），不再列 legacy。
+		// 2026-12-18 capability-converge2 lane B1：mailbox contract.mjs#atomicWriteJson 委托 kit writeJsonAtomic（compact/mode/fsyncDir），legacy 清空。
+		legacy: [], // 已收口
+	},
+	{
+		id: "path-json-io",
+		// 路径/家目录/JSON 读取基元（expandHome / agentDir / homeDir / readJson / 名册根）的唯一实现。
+		// 按实现体判：函数体内出现对应动作才算；薄转出/薄包装（如 mailbox paths.mjs、auto contract.mjs、
+		// session-integrity paths.mjs 的委托）不命中。
+		patterns: [
+			// expandHome / expandHomeTilde：函数体内做 `~` / `~/` 展开
+			/function\s+expandHome\w*\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?(?:startsWith\(\s*["']~\/["']\s*\)|===\s*["']~["'])/,
+			// agentDir / agentDirOf：函数体内读 PI_CODING_AGENT_DIR
+			/function\s+agentDir(?:Of)?\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?PI_CODING_AGENT_DIR/,
+			// homeDir：函数体内读 HOME 或 os.homedir()
+			/function\s+homeDir\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?(?:HOME|os\.homedir\s*\()/,
+			// readJson：函数体内 JSON.parse(fs.readFileSync(...))
+			/function\s+readJson\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?JSON\.parse\s*\(/,
+			// 同上箭头函数写法（const readJson = (file) => { ... JSON.parse ... }）；薄包装委托 kit 不命中。
+			/(?:const|let|var)\s+readJson\s*=\s*\([^)]*\)[^=]*=>[\s\S]{0,200}?JSON\.parse\s*\(/,
+			// 名册根旧实现：函数体内自己拼 <agent dir>/mailbox（薄包装只转出 registryRoot，不命中）
+			/function\s+(?:mailboxRoot|registryRoot)\s*\([^)]*\)[^{]*\{[\s\S]{0,700}?os\.homedir\s*\(/,
 		],
+		// L0 owner：pi-plugin-kit/index.mjs（agentDir / homeDir / expandHome / readJson）。
+		// 注：D2 名册根 owner registry.mjs#registryRoot 必须用 kit expandHome 拼默认根，不要自己拼 os.homedir 字面量（否则命中本 pattern）。
+		// 2026-12-18 capability-converge2 lane A/B1/B2 已把 taskboard/wechat/ecosystem/registry/mailbox/hub-client/source-gate/auto 的本地副本去清。
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口
 	},
 	{
 		id: "hub-endpoint",

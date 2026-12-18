@@ -20,6 +20,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readJson } from "pi-plugin-kit";
+
 import { installCrashHandlers } from "./crash.ts";
 import { gwPaths, legacyPluginDir, loadConfig, retiredDeliveryNotice } from "./config.ts";
 import { EXIT_CONFIG, EXIT_ENV, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION, EXIT_USAGE } from "./exit-codes.ts";
@@ -55,14 +57,6 @@ import {
 // C19 契约门（pi-mailbox/bin/contract-check.mjs）按 src/main.ts 读这两个函数；其余 CLI 内部 helper 已移入
 // src/{unit,crash,exit-codes}.ts，用例与 CLI 直接 import 内部模块（2026-12-16 收窄）。
 export { parseExecStart, renderUnit };
-
-const readJson = (file: string): unknown => {
-	try {
-		return JSON.parse(fs.readFileSync(file, "utf8"));
-	} catch {
-		return null;
-	}
-};
 
 const flagNum = (rest: string[], name: string, fallback: number): number => {
 	const hit = rest.find((x) => x.startsWith(`--${name}=`));

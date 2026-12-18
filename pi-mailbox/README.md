@@ -32,7 +32,7 @@
   `MAILBOX_API_VERSION`；旧名 `CONTRACT_VERSION` 是同值 alias）。
 - **读方只记一个入口**：`pi-mailbox/addressing`（2026-12-12）—— `mailboxRoot()` / `presenceDir()` /
   `readPresence()` / `listPresence()` 都在这里；`pi-mailbox/contract` 是**写方**面（根解析 + 原子写 + 投递件 + 名册写），
-  读方不必为「谁在线」去拿一份含写函数的契约。两个出口都是纯 `.mjs`（`node_modules` 里纯 Node 可直接 import）。
+  读方不必为「谁在线」去拿一份含写函数的契约。两个出口都是纯 `.mjs`（`node_modules` 里纯 Node 可直接 import；允许依赖零 runtime 依赖的 `pi-plugin-kit`，不需要 TS 剥离）。
 pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUserMessage`）；下文 `from: "pi-auto"` 的
 合并/去重/换会话扣件语义只对旧版 pi-auto（≤1.x）生效，读侧代码保留兼容。
 - 只在**有 UI** 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。

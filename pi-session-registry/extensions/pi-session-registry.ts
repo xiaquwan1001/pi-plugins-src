@@ -2,7 +2,7 @@
  * pi-session-registry writer 扩展 —— 每个交互式 pi 会话（`tui` / `rpc`）的在线名册写方。
  *
  * 职责只有一件：把本会话的身份写进 `<mailboxRoot>/presence/<pid>.json`（磁盘布局与 pi-mailbox 完全兼容），
- * 15s 心跳刷新、退出删除、启动/运行期清理死件。读面与判据都在 `src/registry.mjs`（零依赖库），
+ * 15s 心跳刷新、退出删除、启动/运行期清理死件。读面与判据都在 `src/registry.mjs`（仅依赖零依赖 pi-plugin-kit 的库），
  * 本文件只是薄宿主适配，**不注册任何 tool / command，也不发送任何消息**。
  *
  * 安全删除（token 归属校验）：每实例生成随机 `token` 写进名册；`session_shutdown`（以及 stale ctx 的

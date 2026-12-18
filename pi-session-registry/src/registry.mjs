@@ -1,14 +1,14 @@
 /**
- * pi-session-registry —— 在线名册（presence）的唯一零依赖实现面。
+ * pi-session-registry —— 在线名册（presence）的唯一实现面（仅依赖零依赖 pi-plugin-kit）。
  *
  * 本文件是纯 JS（`.mjs`）+ 手写 `registry.d.mts`：发布出口 `pi-session-registry/lib` 要从
- * `node_modules` 被纯 Node 直接 import，所以不 import `pi-plugin-kit`、不 import 宿主 pi。
+ * `node_modules` 被纯 Node 直接 import，只依赖零 runtime 依赖的 `pi-plugin-kit`，不 import 宿主 pi。
  * 类型真源是 `registry.d.mts`；改签名两侧一起改。
  *
  * 磁盘布局保持与 pi-mailbox 完全兼容：`<mailboxRoot>/presence/<pid>.json`。根解析优先级照搬
  * `pi-mailbox/src/paths.mjs#mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX`
  * > `<agent dir>/mailbox`；取值里的 `~` / `~/x` 展开成 home、空白按未设。注意这里不发出弃用警告
- * （库面零依赖，警告只属于 pi-mailbox 的兼容层）。
+ * （库面仅依赖零依赖 pi-plugin-kit，警告只属于 pi-mailbox 的兼容层）。
  *
  * 判活/扫描/写盘判据逐条对照旧实现（迁移时不许改行为）：
  *   - `readPresence` / `listPresence` ← `pi-mailbox/src/presence.mjs`（坏件 fail-open，90s 过期默认）；
@@ -19,8 +19,9 @@
  *     （`listLivePresence` 另加 `procStart` 与现读比对：有值且不符即剔除，防 pid 复用）。
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+import { expandHome, pidAlive as kitPidAlive, procStart, writeJsonAtomic } from "pi-plugin-kit";
 
 /** 名册库对外接口版本（规范名 `<面>_API_VERSION`）。破坏性变更必须抬这个常量。 */
 export const REGISTRY_API_VERSION = 1;
@@ -44,35 +45,20 @@ export const DEAD_PRESENCE_AGE_MS = 300000;
 export const PRESENCE_GC_INTERVAL_MS = 60000;
 
 /**
- * `~` / `~/x` 展开成 `<home>/x`（与 pi-mailbox/src/paths.mjs 同式；`~user` 不支持，原样返回）。
- * home 优先取传入 env 的 `HOME`（trim 后非空），否则回落 `os.homedir()` —— 函数式传 env 的语义与 kit `expandHome(p, env)` 一致。
- * @param {string} p
- * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
- * @returns {string}
- */
-function expandHomeTilde(p, env = process.env) {
-	const home = (typeof env?.HOME === "string" && env.HOME.trim()) || os.homedir();
-	if (p === "~") return home;
-	if (p.startsWith("~/")) return path.join(home, p.slice(2));
-	return p;
-}
-
-/**
- * 名册根 —— 与 `pi-mailbox/src/paths.mjs#mailboxRoot()` 完全一致的解析口径：
+ * 名册根 —— 唯一 owner（mailbox 侧只转出本函数）。解析口径：
  * `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`。
- * 空白串按未设；`~` / `~/x` 展开成 home；默认不跟 `PI_CODING_AGENT_DIR`。
+ * 空白串按未设；`~` / `~/x` 走 kit `expandHome`（env.HOME 优先，否则 os.homedir）；默认不跟 `PI_CODING_AGENT_DIR`。
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
  * @returns {string}
  */
 export function registryRoot(env = process.env) {
-	const home = (typeof env?.HOME === "string" && env.HOME.trim()) || os.homedir();
 	const own = env?.PI_MAILBOX_DIR?.trim();
-	if (own) return expandHomeTilde(own, env);
+	if (own) return String(expandHome(own, env));
 	const legacyAuto = env?.PI_AUTO_MAILBOX_DIR?.trim();
-	if (legacyAuto) return expandHomeTilde(legacyAuto, env);
+	if (legacyAuto) return String(expandHome(legacyAuto, env));
 	const legacyWechat = env?.PI_WECHAT_MAILBOX?.trim();
-	if (legacyWechat) return expandHomeTilde(legacyWechat, env);
-	return path.join(home, ".pi", "agent", "mailbox");
+	if (legacyWechat) return String(expandHome(legacyWechat, env));
+	return path.join(String(expandHome("~", env)), ".pi", "agent", "mailbox");
 }
 
 /**
@@ -85,36 +71,20 @@ export function presenceDir(root = registryRoot()) {
 }
 
 /**
- * pid 还活着吗？EPERM 也算活着（别人的进程）。
+ * pid 还活着吗？薄包装 kit `pidAlive(pid)`（/proc 读不到 start 时按 kit 口径 EPERM/EACCES 算活，
+ * 无 /proc 平台退回 killProbe；与旧实现「EPERM 算活」同式）。
  * @param {number} pid
  * @returns {boolean}
  */
-export function pidAlive(pid) {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return /** @type {NodeJS.ErrnoException} */ (error).code === "EPERM";
-	}
-}
+export const pidAlive = (pid) => kitPidAlive(pid);
 
 /**
  * `/proc/<pid>/stat` 第 22 字段（进程 starttime）；非 Linux / 读不到返回 undefined。
- * comm 可能带空格/括号：取最后一个 `)` 之后的字段，那里第 1 个是 state，starttime 是 index 19。
+ * 薄包装 kit `procStart(pid)`。
  * @param {number} pid
  * @returns {string | undefined}
  */
-export function readProcStart(pid) {
-	if (!Number.isInteger(pid) || pid <= 0) return undefined;
-	try {
-		const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-		const rest = raw.slice(raw.lastIndexOf(")") + 1).trim().split(/\s+/);
-		return rest[19] || undefined;
-	} catch {
-		return undefined;
-	}
-}
+export const readProcStart = (pid) => procStart(pid);
 
 /**
  * 读 `<root>/presence/<pid>.json`；没有/坏掉返回 null（读方一律 fail-open）。
@@ -215,9 +185,9 @@ export function canonPath(p) {
 	const text = typeof p === "string" ? p : "";
 	if (!text) return "";
 	try {
-		return fs.realpathSync(expandHomeTilde(text));
+		return fs.realpathSync(String(expandHome(text)));
 	} catch {
-		return path.resolve(String(expandHomeTilde(text)));
+		return path.resolve(String(expandHome(text)));
 	}
 }
 
@@ -298,52 +268,17 @@ export function peersInCwd(entries, cwdReal) {
 }
 
 /**
- * 原子写一份 JSON：`<file>.tmp.<pid>.<rand>` → `rename` → fsync 目录。
- * 与 `pi-mailbox/src/contract.mjs#atomicWriteJson` 同形（这里保留零依赖独立副本，不 import kit）。
+ * 原子写一份 JSON（薄包装 kit `writeJsonAtomic`）：单行 JSON、mode 默认 0600、rename 后 fsync 目录。
+ * kit 失败返回 false，这里保持旧写方语义：失败仍 throw（含 mkdir/写/rename 失败）。
  * @param {string} file
  * @param {unknown} value
  * @param {{ mode?: number }} [options]
  * @returns {void}
  */
-function writePresenceJsonAtomic(file, value, options = {}) {
-	const dir = path.dirname(file);
-	fs.mkdirSync(dir, { recursive: true });
-	const tmp = `${file}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
-	try {
-		fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`, { mode: options.mode ?? 0o600 });
-		fs.renameSync(tmp, file);
-	} catch (error) {
-		try {
-			fs.rmSync(tmp, { force: true });
-		} catch {
-			/* ignore */
-		}
-		throw error;
-	}
-	fsyncDir(dir);
-}
-
-/**
- * @param {string} dir
- * @returns {void}
- */
-function fsyncDir(dir) {
-	let fd;
-	try {
-		fd = fs.openSync(dir, "r");
-		fs.fsyncSync(fd);
-	} catch {
-		/* 有的文件系统（/proc、部分 overlay）不支持 fsync 目录：不是致命错误 */
-	} finally {
-		if (fd !== undefined) {
-			try {
-				fs.closeSync(fd);
-			} catch {
-				/* ignore */
-			}
-		}
-	}
-}
+const writePresenceJsonAtomic = (file, value, options = {}) => {
+	const ok = writeJsonAtomic(file, value, { compact: true, mode: options.mode ?? 0o600, fsyncDir: true });
+	if (!ok) throw new Error(`writePresenceJsonAtomic: 写入失败 ${file}`);
+};
 
 /**
  * 写名册条目（原子写）；返回落盘路径。payload 由调用方按 presence 字段表拼。
