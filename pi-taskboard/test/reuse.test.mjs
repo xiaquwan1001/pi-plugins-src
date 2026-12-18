@@ -1,12 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 
 import { argValue, tempBoard, writeAllow, writeFakeMailbox } from "./helpers.mjs";
 import { claimTask, createTask, setBoardConfig, showTask } from "../src/core.mjs";
 import { sendReuseDispatch } from "../src/mailbox.mjs";
 import { pumpOnce } from "../src/pump.mjs";
 import { openDb } from "../src/db.mjs";
+
+function writeSpawnLedgerRecord(g, name, record) {
+	const dir = path.join(g.env.PI_CODING_AGENT_DIR, "state", "session-spawn", "spawns");
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, `${name}.json`), typeof record === "string" ? record : JSON.stringify(record));
+}
 
 function okSpawn(output = { ok: true, sessionId: "spawned-sess", pid: 4242 }) {
 	return () => ({ status: 0, stdout: JSON.stringify(output), stderr: "" });
@@ -122,6 +129,71 @@ test("pump reuse negative controls: busy missing/true, self, other cwd, subagent
 	for (const [label, entryFn] of variants) {
 		t.test(`pump reuse skips ${label}`, (st) => realVariant(label, entryFn)(st));
 	}
+});
+
+test("pump reuse skips sessions recorded in the spawn ledger (spawn_peer_session planner/peer, source=tool)", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	const real = fs.realpathSync(g.cwd);
+	const mb = writeFakeMailbox(g, {
+		list: [{ pid: 9001, cwd: real, sessionId: "sess-planner", busy: false }],
+	});
+	writeAllow(g.env, g.cwd, true);
+	writeSpawnLedgerRecord(g, "sess-planner", {
+		sessionId: "sess-planner",
+		cwd: real,
+		at: 1000,
+		source: "tool",
+		goal: "R611 常驻并行度规划 peer",
+		transport: "hub",
+		reused: false,
+	});
+	const task = createTask({ title: "must not hijack planner", cwd: g.cwd }, { env: g.env, now: 1000 }).task;
+	let spawnCalls = 0;
+	const r = pumpOnce({
+		env: g.env,
+		now: 2000,
+		spawnFn: () => {
+			spawnCalls += 1;
+			return okSpawn()();
+		},
+	});
+	assert.equal(r.ok, true);
+	assert.equal(spawnCalls, 1, "ledger-recorded planner session must not be reused");
+	assert.equal(r.dispatched[0].action, "reserved");
+	assert.equal(r.dispatched[0].reused, undefined);
+	assert.equal(mb.sends().length, 0);
+	const shown = showTask(task.id, { env: g.env }).task;
+	assert.equal(shown.reservation.worker_session_id, "spawned-sess");
+	assert.equal(eventsOf(g.env, task.id).filter((e) => e.event === "pump.reused").length, 0);
+});
+
+test("pump reuse ledger read tolerates bad records and unrelated sessionIds", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	const real = fs.realpathSync(g.cwd);
+	const mb = writeFakeMailbox(g, {
+		list: [{ pid: 9001, cwd: real, sessionId: "sess-idle", busy: false }],
+	});
+	writeAllow(g.env, g.cwd, true);
+	writeSpawnLedgerRecord(g, "bad-json", "{not json");
+	writeSpawnLedgerRecord(g, "array", []);
+	writeSpawnLedgerRecord(g, "other-session", { sessionId: "someone-else", source: "tool", goal: "x" });
+	const task = createTask({ title: "still reuse idle manual session", cwd: g.cwd }, { env: g.env, now: 1000 }).task;
+	let spawnCalls = 0;
+	const r = pumpOnce({
+		env: g.env,
+		now: 2000,
+		spawnFn: () => {
+			spawnCalls += 1;
+			return okSpawn()();
+		},
+	});
+	assert.equal(r.ok, true);
+	assert.equal(spawnCalls, 0, "ledger records for other sessions / malformed files must not block a clean idle peer");
+	assert.equal(r.dispatched[0].reused, true);
+	assert.equal(mb.sends().length, 1);
+	assert.equal(showTask(task.id, { env: g.env }).task.reservation.worker_session_id, "sess-idle");
 });
 
 test("pump reuse failure records pump.reuse_failed and falls back to spawn", (t) => {

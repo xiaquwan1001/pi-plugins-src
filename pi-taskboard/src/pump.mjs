@@ -110,6 +110,36 @@ export function countSpawnsThisHour(env, now) {
 
 const spawnsThisHour = countSpawnsThisHour;
 
+/**
+ * spawn ledger 记录的会话集合：`<agentDir>/state/session-spawn/spawns/*.json` 的 sessionId。
+ * 这些会话都是被带特定 goal 专门拉起的（planner / peer / 交接 / worker），不是可复用的空闲 worker 池。
+ * 反例：R610/R611 常驻并行度 planner 由 spawn_peer_session（source=tool）拉起、只读未碰任务板，
+ * 旧逻辑只按 taskboard 历史排除 ⇒ 新任务的 reservation 被 pump.reused 错派给 planner。
+ * 坏 JSON / 坏条目跳过（只影响本集合，其它排除源不变）。
+ */
+export function spawnLedgerSessionIds(env) {
+	const dir = path.join(agentDir(env), "state", "session-spawn", "spawns");
+	let names = [];
+	try {
+		names = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
+	} catch {
+		return new Set();
+	}
+	const out = new Set();
+	for (const name of names) {
+		let record;
+		try {
+			record = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+		} catch {
+			continue;
+		}
+		if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+		const sid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
+		if (sid) out.add(sid);
+	}
+	return out;
+}
+
 // 0 = 不限制（默认）；正数才启用上限。
 function globalMax(env) {
 	const raw = env?.PI_TASKBOARD_MAX_PARALLEL;
@@ -353,6 +383,7 @@ export function pumpOnce(opts = {}) {
 			}
 			let peersCache = null;
 			const usedReuseSessions = new Set(exclusionSessionIds(db));
+			for (const sid of spawnLedgerSessionIds(env)) usedReuseSessions.add(sid);
 			const mailboxTimeoutMs = opts.mailboxTimeoutMs;
 			const getPeers = () => {
 				if (peersCache === null) {
