@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { spawn } from "../src/spawn-api.mjs";
+import { hubSpawn } from "../src/transports/hub.mjs";
 import { longBrief, ledgerFiles, makeIsolation, readAudit, startFakeHub } from "./helpers.mjs";
 
 /** 建一个真实存在的目录（realpath 是判定链的 cwd 口径）。 */
@@ -300,6 +301,42 @@ test("A9g 401 / 坏 JSON ⇒ hub_unreachable", async () => {
 		await brokenJson.close();
 		iso.cleanup();
 	}
+});
+
+test("hubSpawn 传输收敛：沿用超时信号；成功非 JSON / 401 ⇒ hub_unreachable（可重试）", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "narrow", tokenSource: "PI_HUB_TOKEN" };
+	const seen = [];
+	const garbled = await hubSpawn(endpoint, {
+		cwd: "/p",
+		brief: longBrief("garbled"),
+		source: "cli",
+		fetchImpl: async (url, init) => {
+			seen.push({ url, init });
+			return { ok: true, status: 201, text: async () => "<html>login</html>" };
+		},
+	});
+	assert.equal(garbled.ok, false);
+	assert.equal(garbled.reason, "hub_unreachable");
+	assert.equal(garbled.retryable, true);
+	assert.equal(seen.length, 1, "非 JSON 成功响应不重试");
+	assert.equal(seen[0].url, "http://hub.example.test:6768/v1/handoff");
+	assert.equal(seen[0].init.headers.authorization, "Bearer narrow");
+	assert.equal(seen[0].init.headers["content-type"], "application/json");
+	assert.equal(seen[0].init.signal instanceof AbortSignal, true, "HUB_TIMEOUT_MS 必须继续挂 AbortSignal");
+
+	const denied = await hubSpawn(endpoint, {
+		cwd: "/p",
+		brief: longBrief("denied"),
+		source: "cli",
+		fetchImpl: async () => ({
+			ok: false,
+			status: 401,
+			text: async () => JSON.stringify({ error: { code: "unauthorized", message: "bad token" } }),
+		}),
+	});
+	assert.equal(denied.ok, false);
+	assert.equal(denied.reason, "hub_unreachable");
+	assert.equal(denied.retryable, true);
 });
 
 test("brief 短于 hub 的 40 字符下限 ⇒ invalid_input 且不 POST", async () => {

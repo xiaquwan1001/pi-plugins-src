@@ -6,8 +6,9 @@
  * 所以这里只有一次调用，没有两步回退、没有回滚 `DELETE`。
  *
  * 端点解析（`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按回环算）；token
- * `PI_HUB_TOKEN` > `~/.config/pi-hub/token`）已委托 L1 `pi-hub-client`（2026-12-18 lane B）；本包
- * 保留自己的 HTTP 层（超时 / AbortSignal / 掉 `from` 重试 / 401 词表与 handoff 不同，有意不合并）。
+ * `PI_HUB_TOKEN` > `~/.config/pi-hub/token`）与 HTTP 机械搬运（`hubFetchJson` / `hubErrorOf` /
+ * `HUB_PATHS`）已委托 L1 `pi-hub-client`（2026-12-18 lane B / lane H）；本包保留自己的失败语义
+ * （`HUB_TIMEOUT_MS` / 掉 `from` 重试 / 401·404·405 词表与 handoff 不同，不在库层合并）。
  *
  * 幂等：**完全交给 hub**（`(from, sha256(brief))` 10 min，进程内表）。`200` 表示命中 hub 幂等，
  * 回同一个 `id`；本包不建第二张表（PLAN §2.4/§8）。
@@ -22,7 +23,12 @@
  * 代价是 `handoffs.json` 少一条 `parentId` 血缘 —— 用 `lineage:"dropped:old_busy"` 显式报出来）。
  * 绝不在 hub 掉线时假装拉起成功（PLAN §1）。
  */
-import { authHeaders, resolveHubEndpoint as resolveHubEndpointInClient } from "pi-hub-client";
+import {
+	hubErrorOf,
+	hubFetchJson,
+	HUB_PATHS,
+	resolveHubEndpoint as resolveHubEndpointInClient,
+} from "pi-hub-client";
 
 /**
  * @typedef {{
@@ -61,36 +67,6 @@ export const resolveHubEndpoint = (env = process.env) => {
 	const endpoint = resolveHubEndpointInClient(env);
 	return endpoint ? { url: endpoint.url, token: endpoint.token, tokenSource: endpoint.tokenSource } : undefined;
 };
-
-/**
- * 读 JSON 体：解析失败时如实报 `parsed:false`（调用方据此判 `hub_unreachable`；
- * 旧实现把坏 JSON 吞成 `{}`，会让「网关返回登录页」看起来像成功）。
- * @param {FetchResponse} res
- * @returns {Promise<{parsed:boolean, body:Record<string, any>}>}
- */
-async function readBody(res) {
-	try {
-		const body = await res.json();
-		if (!body || typeof body !== "object" || Array.isArray(body)) return { parsed: false, body: {} };
-		return { parsed: true, body };
-	} catch {
-		return { parsed: false, body: {} };
-	}
-}
-
-/**
- * hub 的错误体是嵌套信封 `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）；
- * 早期契约/测试夹具用过扁平 `{code,message}`，两种都认。
- * @param {Record<string, any>} body
- * @param {number} status
- * @returns {{code:string, message:string}}
- */
-function errorOf(body, status) {
-	const envelope = body.error && typeof body.error === "object" ? body.error : body;
-	const code = typeof envelope.code === "string" ? envelope.code : "";
-	const message = typeof envelope.message === "string" ? envelope.message : `hub returned ${status}`;
-	return { code, message };
-}
 
 /**
  * hub code → 本包的 SpawnReason 词表（冻结；调用方不按字符串分支）。
@@ -142,7 +118,12 @@ function unreachableMessage(error, endpoint) {
 export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (fetch)) {
 	let res;
 	try {
-		res = await fetchImpl(`${endpoint.url}/v1/handoff`, { method: "GET", headers: authHeaders(endpoint), signal: AbortSignal.timeout(HUB_TIMEOUT_MS) });
+		res = await hubFetchJson(endpoint, {
+			method: "GET",
+			apiPath: HUB_PATHS.handoff,
+			timeoutMs: HUB_TIMEOUT_MS,
+			fetchImpl,
+		});
 	} catch (error) {
 		return { available: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint) };
 	}
@@ -188,7 +169,6 @@ export async function hubSpawn(endpoint, input) {
 			retryable: false,
 		};
 	}
-	const headers = { ...authHeaders(endpoint), "content-type": "application/json" };
 	const kind = typeof input.kind === "string" && input.kind ? input.kind : kindForSource(String(input.source ?? ""));
 
 	let from = typeof input.from === "string" ? input.from : "";
@@ -197,22 +177,29 @@ export async function hubSpawn(endpoint, input) {
 	// 两条「去掉 `from` 再试一次」：`from_not_found`（hub 用 `unattached` 当键）与
 	// `old_busy`（hub 的 `from` 同时是「旧会话」，而调用方自己正在这一轮里）。
 	for (let attempt = 0; attempt < 3; attempt += 1) {
-		const payload = JSON.stringify({
+		const payload = {
 			cwd: input.cwd,
 			brief,
 			...(input.goal ? { goal: input.goal } : {}),
 			kind,
 			stopOld: false,
 			...(from ? { from } : {}),
-		});
+		};
 		let res;
 		try {
-			res = await fetchImpl(`${endpoint.url}/v1/handoff`, { method: "POST", headers, body: payload, signal: AbortSignal.timeout(HUB_TIMEOUT_MS) });
+			res = await hubFetchJson(endpoint, {
+				method: "POST",
+				apiPath: HUB_PATHS.handoff,
+				body: payload,
+				timeoutMs: HUB_TIMEOUT_MS,
+				fetchImpl,
+			});
 		} catch (error) {
 			return { ok: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint), retryable: true };
 		}
-		const { parsed, body: envelope } = await readBody(res);
-		const { code, message } = errorOf(envelope, res.status);
+		const parsed = Boolean(res.parsed && res.body && typeof res.body === "object" && !Array.isArray(res.body));
+		const envelope = parsed ? res.body : {};
+		const { code, message } = hubErrorOf(envelope, res.status);
 
 		if (res.ok) {
 			if (!parsed) {

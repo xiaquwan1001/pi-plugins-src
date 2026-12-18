@@ -44,6 +44,8 @@
 // 2026-12-17 二轮：pi-orchestrator 目录从本机彻底删除，C30/C31 与其只读对拍一并移除。
 // 2026-12-18 插件协作边界裁定新增 C33：handoff ↔ peer-agent 两份 hub 端点解析行为对拍
 //   （env 优先级/回环归一/token 来源/attach 回退主 token 文件）+ minBriefChars/maxBriefBytes 常量对齐。
+// 2026-12-18 capability-converge3 lane H 新增 C34：hub HTTP 传输层单一面（pi-hub-client#hubFetchJson/
+//   hubErrorOf/HUB_PATHS）对拍 timeout/非 JSON/401/掉 from 重试分支 + 三消费方失败语义保持。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -1651,6 +1653,216 @@ async function checkHubEndpointResolvers() {
 	}
 }
 
+/**
+ * C34：hub HTTP 传输层收敛对拍（2026-12-18 lane H）——`pi-hub-client#hubFetchJson/hubErrorOf/HUB_PATHS`
+ * 已作为唯一传输实现，三消费方只保留各自失败语义；本条用注入 fetchImpl 覆盖 timeout/非 JSON/401/
+ * 重试分支与「不得静默改超时」的边界（不联网、不碰真 hub）。
+ */
+async function checkHubHttpTransport() {
+	const id = "C34 hub HTTP 传输层单一面（timeout/非 JSON/401/重试分支；三消费方失败语义不变）";
+	const problems = [];
+	const fail = (msg) => problems.push(msg);
+	const load = async (rel, label) => {
+		try {
+			return await importTs(rel);
+		} catch (error) {
+			fail(`${label} import 失败: ${short(error)}`);
+			return undefined;
+		}
+	};
+	const [client, handoff, peer, taskboard] = await Promise.all([
+		load("pi-hub-client/index.mjs", "pi-hub-client"),
+		load("pi-agent-handoff/src/providers/hub.ts", "handoff hub.ts"),
+		load("pi-peer-agent/src/transports/hub.mjs", "peer-agent hub.mjs"),
+		load("pi-taskboard/src/boot.mjs", "taskboard boot.mjs"),
+	]);
+	if (!client || !handoff || !peer || !taskboard) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+	for (const name of ["hubFetchJson", "hubErrorOf"]) {
+		if (typeof client[name] !== "function") fail(`pi-hub-client 未导出 ${name}`);
+	}
+	for (const name of ["handoff", "health", "sessions", "workspaces", "usage"]) {
+		if (typeof client.HUB_PATHS?.[name] !== "string") fail(`HUB_PATHS.${name} 缺失`);
+	}
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+
+	const LOOPBACK = ["127", "0", "0", "1"].join(".");
+	const BASE = `http://${LOOPBACK}:6768`;
+	const textResponse = (status, text) => ({ ok: status >= 200 && status < 300, status, text: async () => text });
+	const jsonResponse = (status, value) => textResponse(status, JSON.stringify(value));
+
+	try {
+		// 1. hubFetchJson：URL/鉴权头/content-type/body/显式 timeout/一次 text 解析。
+		const seen = [];
+		const res = await client.hubFetchJson({ url: BASE, token: "tok" }, {
+			method: "POST",
+			apiPath: `${client.HUB_PATHS.handoff}?x=1`,
+			body: { a: 1 },
+			timeoutMs: 2500,
+			fetchImpl: async (url, init) => {
+				seen.push({ url, init });
+				return jsonResponse(201, { id: "s1" });
+			},
+		});
+		if (seen.length !== 1) fail(`hubFetchJson 应调用 fetchImpl 一次，实际 ${seen.length}`);
+		if (seen[0]?.url !== `${BASE}/v1/handoff?x=1`) fail(`URL 拼接漂移: ${seen[0]?.url}`);
+		if (seen[0]?.init?.headers?.authorization !== "Bearer tok") fail("authorization 头不是小写 Bearer");
+		if (seen[0]?.init?.headers?.["content-type"] !== "application/json") fail("有 body 时缺 content-type");
+		if (seen[0]?.init?.body !== JSON.stringify({ a: 1 })) fail("body 未 JSON 序列化");
+		if (!(seen[0]?.init?.signal instanceof AbortSignal)) fail("显式 timeoutMs 未挂 AbortSignal");
+		if (res.parsed !== true || res.body?.id !== "s1" || res.status !== 201 || res.ok !== true) fail("JSON 成功响应形状漂移");
+
+		const noTimeoutCalls = [];
+		await client.hubFetchJson({ url: BASE, token: "" }, {
+			apiPath: client.HUB_PATHS.health,
+			fetchImpl: async (url, init) => {
+				noTimeoutCalls.push({ url, init });
+				return jsonResponse(200, { ok: true });
+			},
+		});
+		if (noTimeoutCalls[0]?.init?.signal !== undefined) fail("未传 timeoutMs 时不得默认加超时 signal");
+		if (Object.keys(noTimeoutCalls[0]?.init?.headers ?? {}).length !== 0) fail("空 token / 无 body 时不应有额外头");
+
+		const nonJson = await client.hubFetchJson({ url: BASE, token: "" }, {
+			apiPath: client.HUB_PATHS.handoff,
+			fetchImpl: async () => textResponse(200, "<html>login</html>"),
+		});
+		if (nonJson.parsed !== false || nonJson.body !== null || nonJson.rawText !== "<html>login</html>") {
+			fail("非 JSON 响应未如实交出 parsed:false/rawText");
+		}
+		const empty = await client.hubFetchJson({ url: BASE, token: "" }, {
+			apiPath: client.HUB_PATHS.health,
+			fetchImpl: async () => textResponse(200, ""),
+		});
+		if (empty.parsed !== false || empty.body !== null || empty.rawText !== "") fail("空响应未按 parsed:false/rawText:'' 交出");
+
+		const unauthorized = await client.hubFetchJson({ url: BASE, token: "bad" }, {
+			apiPath: client.HUB_PATHS.handoff,
+			fetchImpl: async () => jsonResponse(401, { error: { code: "unauthorized", message: "bad token" } }),
+		});
+		const nestedErr = client.hubErrorOf(unauthorized.body, unauthorized.status);
+		if (unauthorized.status !== 401 || nestedErr.code !== "unauthorized" || nestedErr.message !== "bad token") {
+			fail("401 嵌套错误信封解包漂移");
+		}
+		const flatErr = client.hubErrorOf({ code: "brief_too_short", message: "legacy flat" }, 400);
+		const missingErr = client.hubErrorOf({}, 500);
+		if (flatErr.code !== "brief_too_short" || flatErr.message !== "legacy flat") fail("扁平错误信封解包漂移");
+		if (missingErr.code !== "" || missingErr.message !== "hub returned 500") fail("错误信封缺字段兜底漂移");
+
+		// 2. handoff hubSubmit：不静默加超时；成功非 JSON → hub-bad-response；401 → unauthorized。
+		const handoffSeen = [];
+		const handoffGarbled = await handoff.hubSubmit({ url: BASE, token: "t", tokenSource: "PI_HUB_TOKEN" }, { from: "old", cwd: "/p", brief: "x".repeat(60) }, async (url, init) => {
+			handoffSeen.push({ url, init });
+			return textResponse(201, "<html>login</html>");
+		});
+		if (handoffGarbled.ok !== false || handoffGarbled.reason !== "hub-bad-response") fail("handoff 成功非 JSON 应 hub-bad-response");
+		if (handoffSeen[0]?.init?.signal !== undefined) fail("handoff hubSubmit 现无超时，不得静默加 signal");
+		if (handoffSeen[0]?.url !== `${BASE}/v1/handoff`) fail("handoff URL 漂移");
+		const handoffDenied = await handoff.hubSubmit({ url: BASE, token: "t", tokenSource: "PI_HUB_TOKEN" }, { from: "old", cwd: "/p", brief: "x".repeat(60) }, async () =>
+			jsonResponse(401, { error: { code: "unauthorized", message: "bad token" } }),
+		);
+		if (handoffDenied.ok !== false || handoffDenied.reason !== "unauthorized" || handoffDenied.retryable !== false) {
+			fail("handoff 401 词表漂移");
+		}
+
+		// 3. peer hubSpawn：from_not_found 掉 from 重试一次 + 超时信号 + 401/坏 JSON 词表。
+		const postBodies = [];
+		const peerRetry = await peer.hubSpawn(
+			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
+			{
+				cwd: "/p",
+				brief: "x".repeat(60),
+				source: "cli",
+				from: "parent-abc",
+				fetchImpl: async (url, init) => {
+					const body = JSON.parse(init.body);
+					postBodies.push(body);
+					if (!(init.signal instanceof AbortSignal)) fail("peer hubSpawn 必须继续挂 AbortSignal");
+					return body.from
+						? jsonResponse(404, { error: { code: "from_not_found", message: "no such session" } })
+						: jsonResponse(201, { id: "sess-c34" });
+				},
+			},
+		);
+		if (peerRetry.ok !== true || peerRetry.sessionId !== "sess-c34" || peerRetry.lineage !== "dropped:from_not_found") {
+			fail("peer from_not_found 掉 from 重试分支漂移");
+		}
+		if (postBodies.length !== 2 || postBodies[0].from !== "parent-abc" || "from" in postBodies[1]) {
+			fail("peer 掉 from 重试请求体漂移");
+		}
+		const peerDenied = await peer.hubSpawn(
+			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
+			{ cwd: "/p", brief: "x".repeat(60), source: "cli", fetchImpl: async () => jsonResponse(401, { error: { code: "unauthorized", message: "bad token" } }) },
+		);
+		if (peerDenied.ok !== false || peerDenied.reason !== "hub_unreachable" || peerDenied.retryable !== true) {
+			fail("peer 401 词表漂移");
+		}
+		const peerGarbled = await peer.hubSpawn(
+			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
+			{ cwd: "/p", brief: "x".repeat(60), source: "cli", fetchImpl: async () => textResponse(201, "<html>login</html>") },
+		);
+		if (peerGarbled.ok !== false || peerGarbled.reason !== "hub_unreachable" || peerGarbled.retryable !== true) {
+			fail("peer 成功非 JSON 应 hub_unreachable 可重试");
+		}
+
+		// 4. taskboard hubRequest：{ok,status,data} + 调用方超时信号 + 非 JSON/空/未解析端点守卫。
+		const tbSeen = [];
+		const tbOk = await taskboard.hubRequest({
+			endpoint: { url: BASE, token: "tok" },
+			fetchImpl: async (url, init) => {
+				tbSeen.push({ url, init });
+				return jsonResponse(200, { ok: true });
+			},
+			method: "POST",
+			apiPath: client.HUB_PATHS.sessions,
+			body: { cwd: "/a" },
+			timeoutMs: 1500,
+		});
+		if (tbOk.ok !== true || tbOk.status !== 200 || tbOk.data?.ok !== true) fail("taskboard hubRequest 成功形状漂移");
+		if (tbSeen[0]?.url !== `${BASE}/v1/sessions`) fail("taskboard hubRequest URL 漂移");
+		if (tbSeen[0]?.init?.headers?.authorization !== "Bearer tok") fail("taskboard hubRequest 鉴权头漂移");
+		if (!(tbSeen[0]?.init?.signal instanceof AbortSignal)) fail("taskboard hubRequest 调用方 timeoutMs 未挂 AbortSignal");
+		const tbRaw = await taskboard.hubRequest({
+			endpoint: { url: BASE, token: "" },
+			fetchImpl: async () => textResponse(200, "<html>login</html>"),
+			apiPath: client.HUB_PATHS.health,
+		});
+		if (tbRaw.data?.raw !== "<html>login</html>") fail("taskboard 非 JSON 响应应保留 {raw:text}");
+		const tbEmpty = await taskboard.hubRequest({
+			endpoint: { url: BASE, token: "" },
+			fetchImpl: async () => textResponse(204, ""),
+			apiPath: client.HUB_PATHS.health,
+		});
+		if (tbEmpty.data !== null) fail("taskboard 空响应应 data=null");
+		let tbErr;
+		try {
+			await taskboard.hubRequest({
+				endpoint: undefined,
+				fetchImpl: async () => Promise.reject(new Error("ECONNREFUSED")),
+				apiPath: client.HUB_PATHS.health,
+			});
+		} catch (error) {
+			tbErr = error;
+		}
+		if (tbErr?.code !== "hub_unreachable" || !/<unresolved>\/v1\/health/.test(tbErr?.message ?? "") || !tbErr?.cause) {
+			fail("taskboard 未解析端点守卫/抛错口径漂移");
+		}
+	} catch (error) {
+		fail(`行为断言抛出: ${short(error)}`);
+	}
+
+	if (problems.length === 0) {
+		ok(id, "hubFetchJson/hubErrorOf/HUB_PATHS + handoff（无超时/401/非 JSON）+ peer（掉 from 重试/超时信号/401）+ taskboard（{ok,status,data}/未解析守卫）全过");
+	} else {
+		bad(id, problems.slice(0, 4).join(" | "));
+	}
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -1684,6 +1896,7 @@ const checks = [
 	["C29", checkNextMarkerShape],
 	["C32", checkNoWildcardExports],
 	["C33", checkHubEndpointResolvers],
+	["C34", checkHubHttpTransport],
 ];
 for (const [id, check] of checks) {
 	try {

@@ -17,7 +17,10 @@ import {
 	DEFAULT_HUB_PORT,
 	HUB_CLIENT_API_VERSION,
 	hubConfigDir,
+	hubErrorOf,
+	hubFetchJson,
 	hubManaged,
+	HUB_PATHS,
 	isLocalEndpoint,
 	normalizeHubHost,
 	resolveHubEndpoint,
@@ -45,9 +48,25 @@ function writeToken(dir, value) {
 test("导出面与常量锁定：HUB_CLIENT_API_VERSION=1、DEFAULT_HUB_PORT=6768", () => {
 	assert.equal(HUB_CLIENT_API_VERSION, 1);
 	assert.equal(DEFAULT_HUB_PORT, 6768);
-	for (const fn of [hubConfigDir, normalizeHubHost, resolveHubEndpoint, authHeaders, isLocalEndpoint, hubManaged]) {
+	for (const fn of [
+		hubConfigDir,
+		normalizeHubHost,
+		resolveHubEndpoint,
+		authHeaders,
+		isLocalEndpoint,
+		hubManaged,
+		hubFetchJson,
+		hubErrorOf,
+	]) {
 		assert.equal(typeof fn, "function");
 	}
+	assert.deepEqual(HUB_PATHS, {
+		handoff: "/v1/handoff",
+		health: "/v1/health",
+		sessions: "/v1/sessions",
+		workspaces: "/v1/workspaces",
+		usage: "/v1/usage",
+	});
 });
 
 test("hubConfigDir：PI_HUB_CONFIG_DIR > env.HOME > os.homedir（trim + 空白按未设）", (t) => {
@@ -261,4 +280,109 @@ test("hubManaged：仅 PI_HUB trim 后等于 \"1\" 才为 true", () => {
 	for (const env of [{}, { PI_HUB: "" }, { PI_HUB: "   " }, { PI_HUB: "0" }, { PI_HUB: "true" }, { PI_HUB: "10" }]) {
 		assert.equal(hubManaged(env), false, JSON.stringify(env));
 	}
+});
+
+test("hubFetchJson：URL 拼接 + 鉴权头/content-type + body 序列化 + fetchImpl 注入 + 一次 text() 解析", async () => {
+	const calls = [];
+	const fetchImpl = async (url, init) => {
+		calls.push({ url, init });
+		return {
+			ok: true,
+			status: 201,
+			text: async () => '{"id":"sess-1","dedupe":false}',
+			json: async () => {
+				throw new Error("不应调用 json()（有 text() 时只走一次 text()）");
+			},
+		};
+	};
+	const endpoint = { url: at(7000), token: "secret" };
+	const res = await hubFetchJson(endpoint, {
+		method: "POST",
+		apiPath: `${HUB_PATHS.handoff}?x=1`,
+		body: { a: 1 },
+		timeoutMs: 1234,
+		headers: { "x-trace": "t1" },
+		fetchImpl,
+	});
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].url, `${at(7000)}/v1/handoff?x=1`);
+	assert.equal(calls[0].init.method, "POST");
+	assert.deepEqual(calls[0].init.headers, {
+		authorization: "Bearer secret",
+		"content-type": "application/json",
+		"x-trace": "t1",
+	});
+	assert.equal(calls[0].init.body, '{"a":1}');
+	assert.equal(calls[0].init.signal instanceof AbortSignal, true, "显式 timeoutMs 才挂 AbortSignal.timeout");
+	assert.deepEqual(res, {
+		ok: true,
+		status: 201,
+		parsed: true,
+		body: { id: "sess-1", dedupe: false },
+		rawText: '{"id":"sess-1","dedupe":false}',
+	});
+});
+
+test("hubFetchJson：不设默认超时；无 token 不加 authorization；无 body 不加 content-type；空串/非 JSON 如实交出", async () => {
+	const calls = [];
+	const makeFetch = (text) => async (url, init) => {
+		calls.push({ url, init });
+		return { ok: true, status: 200, text: async () => text };
+	};
+	const endpoint = { url: at(7001), token: "" };
+
+	const empty = await hubFetchJson(endpoint, { apiPath: HUB_PATHS.health, fetchImpl: makeFetch("") });
+	assert.deepEqual(empty, { ok: true, status: 200, parsed: false, body: null, rawText: "" });
+	assert.equal(calls[0].init.signal, undefined, "未传 timeoutMs 不得默认加超时");
+	assert.deepEqual(calls[0].init.headers, {});
+	assert.equal("body" in calls[0].init, false);
+
+	const html = await hubFetchJson(endpoint, {
+		apiPath: HUB_PATHS.handoff,
+		method: "POST",
+		body: { x: 1 },
+		fetchImpl: makeFetch("<html>login</html>"),
+	});
+	assert.equal(html.ok, true);
+	assert.equal(html.parsed, false, "非法 JSON 不吞成 {}，parsed=false");
+	assert.equal(html.body, null);
+	assert.equal(html.rawText, "<html>login</html>");
+	assert.equal(calls[1].init.headers["content-type"], "application/json");
+	assert.equal("authorization" in calls[1].init.headers, false, "空 token 不加 authorization");
+});
+
+test("hubFetchJson：401/错误信封原样交出（不分类），fetch 抛错原样抛出", async () => {
+	const bodyText = '{"error":{"code":"unauthorized","message":"bad token"}}';
+	const res = await hubFetchJson({ url: at(7002), token: "bad" }, {
+		apiPath: HUB_PATHS.handoff,
+		fetchImpl: async () => ({ ok: false, status: 401, text: async () => bodyText }),
+	});
+	assert.equal(res.ok, false);
+	assert.equal(res.status, 401);
+	assert.equal(res.parsed, true);
+	assert.deepEqual(res.body, { error: { code: "unauthorized", message: "bad token" } });
+	assert.equal(res.rawText, bodyText);
+	assert.deepEqual(hubErrorOf(res.body, res.status), { code: "unauthorized", message: "bad token" });
+
+	const boom = new Error("fetch failed");
+	await assert.rejects(
+		hubFetchJson({ url: at(7002), token: "" }, { apiPath: HUB_PATHS.handoff, fetchImpl: async () => Promise.reject(boom) }),
+		(error) => error === boom,
+		"传输层不抛业务分类，原样抛出调用方 fetch 错误",
+	);
+});
+
+test("hubErrorOf：嵌套/扁平错误信封都认；缺字段安全兜底；非对象不抛", () => {
+	assert.deepEqual(hubErrorOf({ error: { code: "old_busy", message: "busy" } }, 409), {
+		code: "old_busy",
+		message: "busy",
+	});
+	assert.deepEqual(hubErrorOf({ code: "brief_too_short", message: "legacy flat" }, 400), {
+		code: "brief_too_short",
+		message: "legacy flat",
+	});
+	assert.deepEqual(hubErrorOf({}, 500), { code: "", message: "hub returned 500" });
+	assert.deepEqual(hubErrorOf({ error: { code: "x" } }, 429), { code: "x", message: "hub returned 429" });
+	assert.deepEqual(hubErrorOf(null, 401), { code: "", message: "hub returned 401" });
+	assert.deepEqual(hubErrorOf("not-json", 404), { code: "", message: "hub returned 404" });
 });

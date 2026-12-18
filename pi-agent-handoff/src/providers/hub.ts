@@ -1,10 +1,11 @@
 /**
  * hub provider：`pi-hub` 的交接服务（`GET/POST /v1/handoff`）作为交接实现的**第二个来源**。
  *
- * 位置（2026-12-12 职责收敛 / 2026-12-18 lane B）：本文件是包内**唯一**读 hub HTTP 契约的地方
+ * 位置（2026-12-12 职责收敛 / 2026-12-18 lane B / lane H）：本文件是包内**唯一**读 hub HTTP 契约的地方
  * （能力探活 / 提交 / 错误码映射都在这），`src/provider.ts` 只留「用哪个来源」的选择逻辑。端点解析
- * （`resolveHubEndpoint` / `isLocalEndpoint` / `hubManaged` / 鉴权头）已委托 L1 `pi-hub-client`，
- * HTTP 层仍留本文件（handoff 与 peer-agent 失败语义不同，有意不合并）。
+ * （`resolveHubEndpoint` / `isLocalEndpoint` / `hubManaged` / 鉴权头）与 HTTP 机械搬运
+ * （`hubFetchJson` / `hubErrorOf` / `HUB_PATHS`）已委托 L1 `pi-hub-client`；失败语义/词表/字段校验
+ * 仍留本文件（handoff 与 peer-agent 失败语义不同，不在库层合并）。
  *
  * 为什么需要：hub 固定 `pi --mode rpc`（`pi-hub/src/pi-args.mjs`），rpc 会话里没有 TUI 换会话，
  * 所以「开机/手机拉起的会话」以前根本没有交棒通道（2026-12-10 早上那次静默失败就是这个）。
@@ -27,8 +28,10 @@
  * （调用方退回 `not-tui` 的明确失败），绝不假装交棒成功。
  */
 import {
-	authHeaders,
+	hubErrorOf,
+	hubFetchJson,
 	hubManaged,
+	HUB_PATHS,
 	isLocalEndpoint,
 	resolveHubEndpoint as resolveHubEndpointInClient,
 } from "pi-hub-client";
@@ -88,9 +91,9 @@ export async function hubCapability(
 	fetchImpl: FetchLike = fetch as unknown as FetchLike,
 ): Promise<HubCapability | undefined> {
 	try {
-		const res = await fetchImpl(`${endpoint.url}/v1/handoff`, { headers: authHeaders(endpoint), method: "GET" });
-		if (!res.ok) return undefined;
-		const body = (await res.json()) as Record<string, unknown>;
+		const res = await hubFetchJson(endpoint, { method: "GET", apiPath: HUB_PATHS.handoff, fetchImpl });
+		if (!res.ok || !res.parsed) return undefined;
+		const body = res.body as Record<string, unknown> | null;
 		if (!body || typeof body !== "object" || body.available !== true) return undefined;
 		return {
 			available: true,
@@ -133,22 +136,14 @@ export async function hubSubmit(
 		...(input.kind ? { kind: input.kind } : {}),
 		stopOld: input.stopOld !== false,
 	};
-	let res: Awaited<ReturnType<FetchLike>>;
+	let res: Awaited<ReturnType<typeof hubFetchJson>>;
 	try {
-		res = await fetchImpl(`${endpoint.url}/v1/handoff`, {
-			method: "POST",
-			headers: { ...authHeaders(endpoint), "content-type": "application/json" },
-			body: JSON.stringify(payload),
-		});
+		res = await hubFetchJson(endpoint, { method: "POST", apiPath: HUB_PATHS.handoff, body: payload, fetchImpl });
 	} catch (error) {
 		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true };
 	}
-	let body: Record<string, unknown> = {};
-	try {
-		body = (await res.json()) as Record<string, unknown>;
-	} catch {
-		body = {};
-	}
+	const body: Record<string, unknown> =
+		res.parsed && res.body && typeof res.body === "object" ? (res.body as Record<string, unknown>) : {};
 	if (res.ok) {
 		const id = typeof body.id === "string" ? body.id : "";
 		if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false };
@@ -163,9 +158,8 @@ export async function hubSubmit(
 	}
 	// 真实 hub 的错误体是嵌套信封 `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）；
 	// 早期契约/测试夹具用过扁平 `{code,message}`，两种都认，否则错误码永远映射不到词表（只剩 `http-4xx`）。
-	const envelope = body.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : body;
-	const code = typeof envelope.code === "string" ? envelope.code : `http-${res.status}`;
-	const message = typeof envelope.message === "string" ? envelope.message : `hub returned ${res.status}`;
+	const { code: rawCode, message } = hubErrorOf(body, res.status);
+	const code = rawCode || `http-${res.status}`;
 	return {
 		ok: false,
 		reason: HUB_REASON[code] ?? code,

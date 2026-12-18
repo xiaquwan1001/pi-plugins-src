@@ -57,7 +57,7 @@
       "loadsAs": [
         "lib"
       ],
-      "summary": "Hub endpoint resolution: lib depending only on zero-dependency pi-plugin-kit for config dir, host normalization, endpoint/token resolution (port override), auth headers, local-endpoint and managed-session predicates. No HTTP client.",
+      "summary": "Hub endpoint resolution plus optional HTTP transport (hubFetchJson/hubErrorOf/HUB_PATHS) for pi-hub config dir, host normalization, endpoint/token, auth headers and local/managed predicates; failure semantics stay in callers.",
       "requires": [
         "pi-plugin-kit"
       ]

@@ -575,6 +575,21 @@ const CAPABILITIES = [
 		],
 	},
 	{
+		id: "hub-http",
+		// hub HTTP 机械搬运（URL 拼接/鉴权头/fetch/超时信号/文本→JSON/错误信封解包）的唯一实现。
+		// 按实现体判：只命中三消费方旧的「裸 fetch + authHeaders/authorization 搭配 text→JSON.parse」写法；
+		// 改走 pi-hub-client#hubFetchJson 的薄调用不含这些动作；path-json-io 等无 hub 上下文的通用文本解析不命中。
+		patterns: [
+			/fetchImpl\s*\(\s*`[^`]*\/v1\/handoff`[\s\S]{0,260}?authHeaders\s*\(/,
+			/\.\.\.authHeaders\s*\([\s\S]{0,1200}?fetchImpl\s*\(/,
+			/headers\.authorization\s*=[\s\S]{0,1200}?fetchImpl\s*\(/,
+			/(?:authHeaders|authorization|fetchImpl)[\s\S]{0,1500}?res\.text\s*\(\)[\s\S]{0,300}?JSON\.parse\s*\(\s*text\s*\)/,
+		],
+		// L1 owner：pi-hub-client 的可选 HTTP 传输面（2026-12-18 lane H 三消费方已改走 hubFetchJson）。
+		owners: ["pi-hub-client/index.mjs"],
+		legacy: [],
+	},
+	{
 		id: "presence-scan",
 		// 在线名册扫描（谁在线）：按实现体判（函数体内有 readdirSync），薄包装/转出不命中。
 		patterns: [
