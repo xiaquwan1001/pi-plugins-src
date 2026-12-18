@@ -1,7 +1,10 @@
 # CHANGELOG
 
-## 未发布
+## 0.3.0 — 2026-12-18
 
+- **工具降载（按需暴露）**：`taskboard` 工具改为 `exposure:"deferred"` + `namespace`（一行 `机械任务领取栏` 描述，完整动词见 `taskboard --help` / `/board`），不再每会话常驻申明 5,807 字符 schema；`session_start` 在宿主注册了 `tool_search` 且未激活时激活它（由 `tool_search` 按需加载完整 schema），没有 `tool_search` 时直接激活 `taskboard` 本身兜底；`inChildProcess()` 早退不变、`session_start` 只激活不重复注册；description 686→418 字符（action enum 与 51 个参数契约完整保留）；CLI/bin/`/board` 能力零变化。
+- **pump kickoff 改短指针（C-1）**：完整 brief 仍落盘 `briefs/<task>-a<attempt>.md`（含 spec/acceptance/执行约定），派发 kickoff（spawn `--kickoff-file briefs/<task>-a<attempt>.kickoff.md` 与复用 `--follow-up`）只保留 `【pi:taskboard:task】` 头 + `先读 <briefFile>（或 taskboard show <id>）` + `claim <id> --reserve <token>` + exit 3 停手指令，不再内联 task.spec/acceptance 全文（单条约 3,600 → 约 500 字符）。
+- 测试增至 103 用例：新增 `test/extension.test.mjs` 7 例（deferred/namespace/非 direct、action/参数契约与 CLI 动词对齐、子进程早退、session_start 激活/已激活不重复设置/无 tool_search 兜底/无工具列表 stand-in），`test/pump.test.mjs` 新增 kickoff 短指针 + 完整 brief 落盘可读断言，`test/reuse.test.mjs` 同步新增长度上限与 briefFile 可读断言。
 - **修复 pump 复用目标仍可能误指派专门拉起的会话（planner/peer）**：复用排除集合再并入 spawn ledger（`<agentDir>/state/session-spawn/spawns/*.json` 的 `sessionId`）记录的全部会话——这些会话都带特定 goal 被专门拉起（`spawn_peer_session` 拉起的常驻 planner/peer、交接、其他 worker），不是可复用空闲 worker 池；R610/R611 常驻并行度 planner（source=tool、只读未碰任务板）两次被 `pump.reused` 错派新任务 reservation 即此缺口。坏 JSON/坏条目跳过、不影响其它排除源；测试增至 95 用例（ledger 命中跳过 + 坏记录/无关 sessionId 阴控）。
 
 ## 0.2.0 — 2026-12-18

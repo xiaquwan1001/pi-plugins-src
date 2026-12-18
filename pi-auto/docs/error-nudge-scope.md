@@ -3,6 +3,9 @@
 > 状态（2026-12-18，6.0.0）：**idle 轻推已废弃，默认关闭**（显式 `PI_AUTO_IDLE_NUDGE` 才启用旧路径）。
 > 本文是拆分错误轻推时的历史设计论证；结论「错误轻推独立于 idle 轻推」仍有效。
 >
+> 6.1.0 口径变更（降载）：**错误轻推只对 `gateway` 类错误推**（默认最多 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖）；
+> `generic` / `quota` 一律不推并落 `audit nudge-skip`（`reason=generic|quota`）；`aborted` 默认仍不推。
+>
 2026-12-07 定的口径。讨论对象：`agent_settled` 之后那条「上一轮因上游/工具错误结束，接着干」的注入
 （`src/units/session/settle.ts` + `src/units/session/idle.ts` 的 `scheduleNudge`）。
 问题：它该不该从 pi-auto 里拆成独立插件？

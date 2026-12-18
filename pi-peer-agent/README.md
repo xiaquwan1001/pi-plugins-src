@@ -2,13 +2,13 @@
 
 **把「在一个项目里拉起一个平级 pi 会话」做成一个共享调用点**：一个进程内 provider
 （`globalThis[Symbol.for("pi.session.spawn.provider")]`，version 1）、一个 JSON CLI
-（`pi-peer-agent`）、一个 agent 工具（`spawn_peer_session`）和一个命令（`/spawn`）。
+（`pi-peer-agent`）、一个 agent 工具（`spawn_peer_session`）、两个命令（`/spawn` 与只读查询 `/peers`）。
 
 平级会话是**另一个 pi 进程**，不是 subagent：它自己跑、自己收工，可被 `pi --resume` / hub attach 找到，
 也不把「need a decision」推回调用方。它是**完全对等**的会话，不是本会话的「子会话」——包名
 （`pi-session-spawn` → `pi-peer-agent`，0.3.0）就是为强调这点改的。本包只管「谁、在哪、什么时候、怎么拉」。
 运行期契约名（provider 符号、`PI_SESSION_SPAWN_*` / `PI_SPAWN_*`、状态目录、工具名 `spawn_peer_session`、
-命令 `/spawn`）**不跟包名走**：外部消费方与已有配额账本都按它们走路。
+命令 `/spawn`、`/peers`）**不跟包名走**：外部消费方与已有配额账本都按它们走路。
 
 **跨仓派活用它，别用 `subagent` 带外部 `cwd`**：子代理的会话永远归档在**父项目**的会话目录下
 （`sessions/<父项目>/<父会话>/<runId>/run-0/session.jsonl`，带 `parentSession` 链接），`cwd` 只改子进程
@@ -20,10 +20,14 @@ pi-peer-agent --capability --json
 pi-peer-agent --list --json
 ```
 
-## 后来者通报（同 cwd 又多了一个平级会话）
+## 后来者通报（默认关闭，opt-in）与 `/peers` 查询
 
-同一个 cwd 里起来第二个/第三个会话时，**先起的那个**应当知道「有人来了」，但**不该被打断**。
-所以本包只在会话里装一个观察器（`src/peer-notice.mjs:createPeerWatcher()`，只给 `tui`/`rpc` 会话）：
+同一个 cwd 里起来第二个/第三个会话时，可以给**先起的那个**发一条「有人来了」的通报，且**不打断**它。
+该功能**默认关闭**：不设 `PI_SESSION_SPAWN_PEER_NOTICE` 时既不写点名件，也不在会话里装观察器
+（因此默认没有 5 s 轮询 timer）。需要时显式设 `PI_SESSION_SPAWN_PEER_NOTICE=on`（`1`/`true` 等价），
+开关同时守写侧（点名件）与读侧（观察器 / `tick()`）。
+
+开启后，本包只在 `tui`/`rpc` 会话里装一个观察器（`src/peer-notice.mjs:createPeerWatcher()`）：
 
 - 交付面是 pi 的**自定义消息** `pi.sendMessage({customType:"pi-peer-agent:peer", display:true})`：**不自起一轮**
   （没有 `triggerTurn`），也**不走 `pi.sendUserMessage`**（那是「用户敲了一句话」：会起一轮、会被 input 钩子/
@@ -45,9 +49,18 @@ pi-peer-agent --list --json
      判据同样用在写侧：`spawn()` 的 `peers`（谁收通报、谁是复用目标）走同一份过滤，避免「提醒自己」。
 - 基线：会话启动的第一次扫描只把「当时已在场」的邻居记成已知（**不报**），只有之后出现的 pid 才算后来者。
 - 阴性控制：自己不报、别的 cwd（`realpath` 精确匹配，不做前缀）不报、hub dedupe（重放同一个会话）不报、
-  `PI_SESSION_SPAWN_PEER_NOTICE=off`（写方与读方一起关）不报。
+  `PI_SESSION_SPAWN_PEER_NOTICE` 未显式开启（缺省/`off`/`0`/`false`，写方与读方一起关）不报。
 - 点名件是一次性的（读完即删）、存活窗口 10 min（进程重启后不会把老邻居补报一遍）。
-- 结果里成功路径会带可选的 `peersNotified`（给几个先起会话落了通报）。
+- 结果里成功路径会带可选的 `peersNotified`（仅在通报开启且给至少一个先起会话落了通报时出现）。
+
+### `/peers`：只读查看同 cwd 活 peer
+
+默认关闭通报后，想看「这个 cwd 里还有谁」用 `/peers` 命令（在 `inChildProcess()` 早退之后注册；
+子进程里没有）。它只读列出当前 cwd 里活着的平级会话：每行 `pid / 忙闲 / sessionId / startedAt / cwd`，
+`sessionId` 命中 spawn ledger 时再附 `spawned <source> <at> goal=<goal>`；没有则明确报 0。
+数据面复用 `state.mjs` 的 `listLivePresence` → `peerSessionPresence` → `peersInCwd`（与 spawn 同一份判据，
+排除自己 / 后代进程 / 子代理归档会话）+ `readLedger`；**纯文件只读**，不写盘、不装观察器、不消费点名件。
+等价查询面还有 `pi-peer-agent --list --json`、`pi-peer-agent --capability --json` 与 `/mailbox`。
 
 ## v1 的传输面（一句话：hub 的 `POST /v1/handoff`）
 
@@ -142,7 +155,7 @@ depth 只在真的 spawn 一次时 +1。
 ```jsonc
 { "ok": true, "sessionId": "…", "transport": "hub", "reused": false, "dedupe": false,
   "kickoff": "posted", "pid": 1234, "url": "…", "depth": 1, "peersNotified": 1 }
-// peersNotified 只在 >0 时出现（给几个同 cwd 的先起会话落了加入通报）
+// peersNotified 只在 >0 时出现（需显式 PI_SESSION_SPAWN_PEER_NOTICE=on；给几个同 cwd 的先起会话落了加入通报）
 // 失败
 { "ok": false, "reason": "hub_unreachable", "message": "…", "retryable": true }
 ```
@@ -194,7 +207,7 @@ interface SpawnProvider {
 | `PI_HUB` | — | `=1` 表示本会话由 hub 代管 ⇒ 工具面才会带 `from` |
 | `PI_MAILBOX_DIR` | `<home>/.pi/agent/mailbox` | presence 只读（与 pi-mailbox 契约 D1 同口径）；投递不直接写根 |
 | `PI_SESSION_SPAWN_MAILBOX_BIN` | `mailbox-send`（PATH） | 复用路径投递用的 CLI（测试/换路径） |
-| `PI_SESSION_SPAWN_PEER_NOTICE` | 开 | `off`/`0`/`false` 关掉后来者通报（写方读方一起关） |
+| `PI_SESSION_SPAWN_PEER_NOTICE` | 关 | 后来者通报开关：显式 `on`/`1`/`true` 才开（写方读方一起）；缺省/`off`/`0`/`false` 关 |
 | `PI_SESSION_SPAWN_PEER_POLL_MS` | `5000` | 通报观察器的扫描间隔（夹在 500–60000；坏值回落默认） |
 | `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS` | `120000` | 通报的**投递时效**：攒下的通报超过它就丢（夹在 500–600000） |
 
@@ -206,7 +219,7 @@ interface SpawnProvider {
 state/session-spawn/
   spawns/<sessionId>.json   # ledger：cwd/at/source/goal/depth/parentGoal/parentSession/transport/kickoff
   audit.log                 # JSONL：ts source cwd goal depth parentGoal parentSession transport sessionId reused dedupe kickoff ms rc reason
-  peer-notices/<pid>/*.json # 后来者通报：一次性件（读方读完即删，存活窗口 10 min）
+  peer-notices/<pid>/*.json # 后来者通报（仅 PI_SESSION_SPAWN_PEER_NOTICE 开启时写）：一次性件（读完即删，存活 10 min）
 ```
 
 ledger 只服务 `--list` 与配额读数，**不参与幂等判定**（幂等归 hub）。
@@ -229,15 +242,16 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
 - **先诊断（都不产生副作用）**：`pi-peer-agent --capability --json`（只探 hub，给 `available` / `transport` / `reasons` / `limits` / `live`）；
   `--dry-run`（只跑判定链、不探测传输、不写盘）；`--list --json`（账本 + `live` 只读读数）。
 - **零写盘是阴性控制**：失败路径连状态目录都不出现；成功才写 `<agentDir>/state/session-spawn/`
-  （`spawns/<sessionId>.json` 账本、`audit.log` 一行/次、`peer-notices/<pid>/*.json`）。
+  （`spawns/<sessionId>.json` 账本、`audit.log` 一行/次；`peer-notices/<pid>/*.json` 仅在通报开关开启时写）。
 - **常见 reason 对应关系**：`hub_unreachable` / `hub_too_old` = hub 不可达或没有 `/v1/handoff`（404/405）；
   `cwd_not_allowed` = 无值守来源没 `--allow` 且 `allow.json` 缺文件（fail-closed 全关）；
   `too_many_peer` / `quota` / `depth_exceeded` = 配额与递归闸；`invalid_input` 含 brief < 40 字符或 > 32 KiB；
   `mailbox_missing` / `mailbox_failed` = 复用路径投递失败（不退化成一个新会话）；
   `too_many_live` 可重试，`session_locked` 不可重试（别抢）。
-- **后来者通报没出现**：观察器只装给 `tui` / `rpc` 会话；`PI_SESSION_SPAWN_PEER_NOTICE=off` 写方读方一起关；
-  忙时攒在本进程 `pending`，超过 `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS`（默认 2 min）就丢；点名件一次性、存活 10 min；
-  启动的第一次扫描只把当时已在场的邻居记成已知（不报）；自己 / 别的 cwd / 自己拉起的后代 / hub dedupe 都不报。
+- **后来者通报没出现**：默认关闭，需显式 `PI_SESSION_SPAWN_PEER_NOTICE=on`（`1`/`true` 等价）；开启后观察器只装给
+  `tui` / `rpc` 会话；忙时攒在本进程 `pending`，超过 `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS`（默认 2 min）就丢；
+  点名件一次性、存活 10 min；启动的第一次扫描只把当时已在场的邻居记成已知（不报）；自己 / 别的 cwd /
+  自己拉起的后代 / hub dedupe 都不报。想看同 cwd 活 peer 而不用通报，用 `/peers`（只读）。
 - **已知限制**：见上文「v1 明确没有的能力」表与「P2（本轮不做…）」。
 
 ## 安装

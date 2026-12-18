@@ -62,6 +62,35 @@ describe("config", () => {
 		assert.equal(DEFAULT_GUARD_CONFIG.codes.not_read, "block");
 	});
 
+	it("defaults the bash face to per-kind severity, with codes.bash_mutation as fallback", () => {
+		const config = parseGuardConfig(null);
+		assert.deepEqual(config.bashKinds, {
+			sed_inplace: "warn_after_block",
+			perl_inplace: "warn_after_block",
+			redirect: "warn_after_block",
+			append_redirect: "warn_after_block",
+			tee: "warn_after_block",
+		});
+		assert.equal(config.codes.bash_mutation, "block");
+		config.bashKinds.tee = "off";
+		assert.equal(DEFAULT_GUARD_CONFIG.bashKinds.tee, "warn_after_block", "默认档位表不可被调用方改坏");
+	});
+
+	it("parses bashKinds; an explicit codes.bash_mutation clears the default kind profile", () => {
+		assert.deepEqual(parseGuardConfig({ codes: { bash_mutation: "warn" } }).bashKinds, {});
+		assert.deepEqual(parseGuardConfig({ bashKinds: { tee: "block", bogus: "warn" } }).bashKinds, {
+			sed_inplace: "warn_after_block",
+			perl_inplace: "warn_after_block",
+			redirect: "warn_after_block",
+			append_redirect: "warn_after_block",
+			tee: "block",
+		});
+		const both = parseGuardConfig({ codes: { bash_mutation: "warn" }, bashKinds: { dd_of: "block" } });
+		assert.deepEqual(both.bashKinds, { dd_of: "block" });
+		// 非法值当没写（与 parseCodeMode 的既有口径一致），不清默认表。
+		assert.equal(parseGuardConfig({ codes: { bash_mutation: "nope" } }).bashKinds.redirect, "warn_after_block");
+	});
+
 	it("falls back to defaults on a broken file", () => {
 		const config = loadConfig("/proj", { agentDir: "/agent", readText: () => "{not json" });
 		assert.deepEqual(config, DEFAULT_GUARD_CONFIG);

@@ -27,6 +27,7 @@
  *   cli        = bash toolCall 的 command 文本命中该包 bin 名（**估计**：grep/echo 里的提及也会计入）
  *   tags       = 会话 user/custom 消息里 `【pi:<source>(:<kind>)?】` 出现（按源码 notifyTag/字面量反查归属）
  *   blocks     = toolResult 文本命中 write-guard 拦截（not_read / modified_since_read / bash_mutation:* / truncated_write）
+ *   warns      = write-guard 模型可见警告（toolResult 里 `[write-guard warn: <code>]` 块；warn / warn_after_block 档）
  *   ledger     = 各插件自己账本窗口内事件数（JSONL 行按 ts；taskboard 查 sqlite tasks/events）
  *   无信号 ≠ 未使用：有些面（/undo、/context 等斜杠命令、无账本插件）落在 jsonl 之外，本脚本诚实标 no-signal。
  */
@@ -47,7 +48,7 @@ const SESSIONS_DIR = process.env.PI_PLUGIN_REVIEW_SESSIONS || path.join(AGENT_DI
 const STATE_DIR_DEFAULT = path.join(HOME, ".local", "state", "plugin-review");
 const DAY_MS = 86400_000;
 const WINDOWS = [7, 30];
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const DAY_FMT = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 
 // ───────────────────────────── 基础工具 ─────────────────────────────
@@ -258,8 +259,9 @@ function parseSessionText(text, ctx) {
 		if (!raw || raw.length < 20) continue;
 		const hasToolCall = raw.includes('"type":"toolCall"');
 		const hasBlock = raw.includes("write blocked by write-guard") || raw.includes("write-guard: this bash command");
+		const hasWarn = raw.includes("[write-guard warn:");
 		const hasTag = raw.includes("【pi:");
-		if (!hasToolCall && !hasBlock && !hasTag) continue;
+		if (!hasToolCall && !hasBlock && !hasWarn && !hasTag) continue;
 		const tm = raw.match(/"timestamp":"([^"]+)"/);
 		const day = tm ? dayOf(tm[1]) : null;
 		if (!day) continue;
@@ -283,16 +285,22 @@ function parseSessionText(text, ctx) {
 				}
 			}
 		}
-		if (hasBlock && raw.includes('"role":"toolResult"')) {
+		if ((hasBlock || hasWarn) && raw.includes('"role":"toolResult"')) {
 			// 只认 toolResult 正文以拦截文案**开头**的（避免把引用/模板/代码搜索结果算成拦截）
 			let text = "";
 			let toolName = "";
+			let blocks = [];
 			try {
 				const o = JSON.parse(raw);
 				const msg = o.message || o;
 				if (msg.role === "toolResult") {
 					toolName = msg.toolName || "";
-					text = (msg.content || []).map((b) => (typeof b === "string" ? b : b?.text || "")).join("");
+					blocks = Array.isArray(msg.content)
+						? msg.content
+						: typeof msg.content === "string"
+							? [{ type: "text", text: msg.content }]
+							: [];
+					text = blocks.map((b) => (typeof b === "string" ? b : b?.text || "")).join("");
 				}
 			} catch {}
 			// 只认对应工具面的拦截：write 门只挂在 write/edit，bash 面只挂在 bash（避免 bash 输出/grep 结果被当拦截）
@@ -301,6 +309,15 @@ function parseSessionText(text, ctx) {
 			if (isWriteBlock || isBashBlock) {
 				const code = classifyGuardBlock(text);
 				if (code) addDay(days, day, "b", code);
+			}
+			// warn 是**追加在工具输出尾部**的独立 text block（`[write-guard warn: <code>] ...`），
+			// 所以按块首/行首匹配而不是 startsWith 整段正文；只在 write/edit/bash 三个面认。
+			if (hasWarn && (toolName === "write" || toolName === "edit" || toolName === "bash")) {
+				for (const b of blocks) {
+					const t = typeof b === "string" ? b : b?.text || "";
+					const m = t.match(/(?:^|\n)\[write-guard warn: ([a-z_]+(?::[a-z_]+)?)\]/);
+					if (m) addDay(days, day, "w", m[1]);
+				}
 			}
 		}
 		if (hasTag && (raw.includes('"role":"user"') || raw.includes('"type":"custom_message"'))) {
@@ -588,7 +605,7 @@ function aggregateUsage(repo, ctx, { cachePath, days, verbose }) {
 		perPkg.set(d, {
 			dir: d,
 			display: repo.registry.get(d)?.project || repo.pkgs.get(d).name,
-			tools: {}, tags: {}, cli: {}, blocks: {},
+			tools: {}, tags: {}, cli: {}, blocks: {}, warns: {},
 			w: Object.fromEntries(WINDOWS.map((w) => [w, 0])),
 			sessions: Object.fromEntries(WINDOWS.map((w) => [w, new Set()])),
 			projects: Object.fromEntries(WINDOWS.map((w) => [w, new Map()])),
@@ -605,7 +622,8 @@ function aggregateUsage(repo, ctx, { cachePath, days, verbose }) {
 			const touch = (pkg, bucket, key, n = 1) => {
 				const m = perPkg.get(pkg);
 				if (!m) return;
-				const all = bucket === "t" ? m.tools : bucket === "tag" ? m.tags : bucket === "cli" ? m.cli : m.blocks;
+				const all =
+					bucket === "t" ? m.tools : bucket === "tag" ? m.tags : bucket === "cli" ? m.cli : bucket === "b" ? m.blocks : m.warns;
 				bump(all, key, n);
 				if (inW[30]) m.daysSeen.add(day);
 				for (const w of WINDOWS) if (inW[w]) m.w[w] += n;
@@ -620,6 +638,7 @@ function aggregateUsage(repo, ctx, { cachePath, days, verbose }) {
 				touch(pkg, "cli", bin, n);
 			}
 			for (const [code, n] of Object.entries(buckets.b || {})) touch("pi-file-write-guard", "b", code, n);
+			for (const [code, n] of Object.entries(buckets.w || {})) touch("pi-file-write-guard", "w", code, n);
 		}
 	}
 	// 项目分布（复用 per-file 事件是否存在，另起一遍轻量计算）
@@ -634,7 +653,7 @@ function aggregateUsage(repo, ctx, { cachePath, days, verbose }) {
 			}
 			for (const p of Object.keys(buckets.tag || {})) pkgsToday.add(p);
 			for (const p of Object.keys(buckets.cli || {})) pkgsToday.add(p.split(":")[0]);
-			if (Object.keys(buckets.b || {}).length) pkgsToday.add("pi-file-write-guard");
+			if (Object.keys(buckets.b || {}).length || Object.keys(buckets.w || {}).length) pkgsToday.add("pi-file-write-guard");
 			for (const p of pkgsToday) {
 				const m = perPkg.get(p);
 				if (!m) continue;
@@ -1094,10 +1113,11 @@ function renderReport(repo, usage, structure, usageFindings, meta) {
 		if (Object.keys(m.cli).length) surfaces.push(`cli ${topKinds(m.cli, 2)}`);
 		if (Object.keys(m.tags).length) surfaces.push(`tags ${topKinds(m.tags, 2)}`);
 		if (Object.keys(m.blocks).length) surfaces.push(`blocks ${topKinds(m.blocks, 2)}`);
+		if (Object.keys(m.warns).length) surfaces.push(`warns ${topKinds(m.warns, 2)}`);
 		L.push(`| ${m.display}（${d}） | ${m.w[7]} | ${m.w[30]} | ${m.sessionCount[7]}/${m.sessionCount[30]} | ${m.projectCount} | ${surfaces.join("；") || "—"} | ${l7}/${l30} | ${m.daysSeenCount} |`);
 	}
 	L.push("");
-	L.push("口径：tools=会话 toolCall 命中注册工具名；cli=bash 命令在**命令位置**命中该包 bin 名（**估计**：字符串/回显里以命令形态出现的仍会算）；tags=`【pi:<source>】` 注入消息；blocks=write-guard 拦截（只认 toolResult 正文以拦截文案开头，旧/新文案都归）；账本=各包自己落的 audit/log/board.db 窗口事件。斜杠命令（/undo /context 等）与无账本插件落在 jsonl 之外 ⇒ 标 no-signal 不等于未使用。");
+	L.push("口径：tools=会话 toolCall 命中注册工具名；cli=bash 命令在**命令位置**命中该包 bin 名（**估计**：字符串/回显里以命令形态出现的仍会算）；tags=`【pi:<source>】` 注入消息；blocks=write-guard 拦截（只认 toolResult 正文以拦截文案开头，旧/新文案都归）；warns=write-guard 模型可见警告（toolResult 里以 `[write-guard warn: <code>]` 开头的追加块，只在 write/edit/bash 面认）；账本=各包自己落的 audit/log/board.db 窗口事件。斜杠命令（/undo /context 等）与无账本插件落在 jsonl 之外 ⇒ 标 no-signal 不等于未使用。");
 	L.push("");
 	if (usageFindings.length) {
 		L.push("## 2. 用量侧优化建议");
@@ -1178,6 +1198,7 @@ function selftest() {
 		JSON.stringify({ type: "message", timestamp: ts, message: { role: "assistant", content: [{ type: "toolCall", id: "c2", name: "bash", arguments: { command: "~/.pi/agent/bin/mailbox-send --pid 1 hi" } }] } }),
 		JSON.stringify({ type: "message", timestamp: ts, message: { role: "toolResult", toolName: "write", content: [{ type: "text", text: "write blocked by write-guard: /a was never read in this session" }] } }),
 		JSON.stringify({ type: "message", timestamp: ts, message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "write-guard: this bash command mutates a file outside the gated tools (sed_inplace: `sed -i`)." }] } }),
+		JSON.stringify({ type: "message", timestamp: ts, message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "ok\n" }, { type: "text", text: "[write-guard warn: bash_mutation:redirect] echo x > out.txt — allowed this time" }] } }),
 		JSON.stringify({ type: "message", timestamp: ts, message: { role: "user", content: [{ type: "text", text: "【pi:auto:idle】 idle 轻推" }] } }),
 		"garbage line not json but no markers",
 	].join("\n");
@@ -1187,12 +1208,22 @@ function selftest() {
 	ok(days[day]?.t?.auto_timer === 1 && days[day]?.t?.taskboard === undefined, "selftest: toolCall 只归插件工具");
 	ok(days[day]?.cli?.["pi-mailbox:mailbox-send"] === 1, "selftest: bash CLI 命中");
 	ok(days[day]?.b?.not_read === 1 && days[day]?.b?.["bash_mutation:sed_inplace"] === 1, "selftest: write-guard 拦截分类");
+	ok(days[day]?.w?.["bash_mutation:redirect"] === 1, "selftest: write-guard 模型可见警告分类");
 	// 阴性：bash toolResult 的正文长得像写门拦截文案（如 grep 输出）不算拦截
 	const fakeBlock = parseSessionText(
 		JSON.stringify({ type: "message", timestamp: ts, message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "write blocked by write-guard: quoted sample" }] } }),
 		ctx,
 	);
 	ok(Object.keys(fakeBlock).length === 0, "selftest: bash 输出含写门文案不误计拦截");
+	// 阴性：warn 文案不是独立块/行首（例如被工具输出原样打印）不算警告；非 write/edit/bash 面也不算
+	const fakeWarn = parseSessionText(
+		[
+			JSON.stringify({ type: "message", timestamp: ts, message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "echoed: [write-guard warn: bash_mutation:redirect] tail" }] } }),
+			JSON.stringify({ type: "message", timestamp: ts, message: { role: "toolResult", toolName: "read", content: [{ type: "text", text: "[write-guard warn: not_read] sample" }] } }),
+		].join("\n"),
+		ctx,
+	);
+	ok(Object.keys(fakeWarn).length === 0, "selftest: 仅独立 warn 块且 write/edit/bash 面才计警告");
 	ok(days[day]?.tag?.["pi-auto"] === 1, "selftest: 注入标签归属");
 	// 阴性：没有标记的行不产生任何桶
 	const empty = parseSessionText(JSON.stringify({ type: "message", timestamp: ts, message: { role: "user", content: "hello" } }), ctx);
@@ -1275,7 +1306,7 @@ function main() {
 	}
 	const tagSources = deriveTagSources(repo);
 	const ctx = makeSessionCtx(repo, tagSources);
-	const usage = mode === "structure" ? { perPkg: new Map([...repo.pkgs.keys()].map((d) => [d, { dir: d, display: repo.registry.get(d)?.project || repo.pkgs.get(d).name, tools: {}, tags: {}, cli: {}, blocks: {}, w: { 7: 0, 30: 0 }, sessionCount: { 7: 0, 30: 0 }, projectCount: 0, topProjects: [], daysSeenCount: 0, ledger: [] }])), stats: { totalFiles: 0, parsed: 0, reused: 0, parsedMB: 0 } } : aggregateUsage(repo, ctx, { cachePath: path.join(reportDir, "usage-cache.json"), days, verbose });
+	const usage = mode === "structure" ? { perPkg: new Map([...repo.pkgs.keys()].map((d) => [d, { dir: d, display: repo.registry.get(d)?.project || repo.pkgs.get(d).name, tools: {}, tags: {}, cli: {}, blocks: {}, warns: {}, w: { 7: 0, 30: 0 }, sessionCount: { 7: 0, 30: 0 }, projectCount: 0, topProjects: [], daysSeenCount: 0, ledger: [] }])), stats: { totalFiles: 0, parsed: 0, reused: 0, parsedMB: 0 } } : aggregateUsage(repo, ctx, { cachePath: path.join(reportDir, "usage-cache.json"), days, verbose });
 	const structure =
 		mode === "usage"
 			? { results: [], findings: [], symbols: [], portability: null }

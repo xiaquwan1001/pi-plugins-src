@@ -75,8 +75,6 @@ export interface SessionRuntime {
 	ctxRef: ExtensionContext | undefined;
 	/** 已经就「交接不可用」提醒过一次（本包的提醒文案纪律：同一会话不重复刷同一条消息）。 */
 	channelWarned: boolean;
-	/** 已经就「轮内 sleep」提醒过一次（同上：只提醒，不重复刷屏）。 */
-	sleepWarned: boolean;
 	lastCleared: ClearedPending | null;
 	contextPercent(ctx: ExtensionContext): number | null;
 	clearIdle(): void;
@@ -219,7 +217,6 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		settleTimer: undefined,
 		ctxRef: undefined,
 		channelWarned: false,
-		sleepWarned: false,
 		lastCleared: null,
 		contextPercent,
 			clearIdle: () => idle.clearIdle(rt),

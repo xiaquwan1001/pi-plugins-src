@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import extension from "../extensions/pi-peer-agent.ts";
@@ -21,6 +22,7 @@ const ENV_KEYS = [
 	"PI_ASYNC_NATIVE_RUNNER",
 	"PI_FABRIC_DEPTH",
 	"PI_FABRIC_AGENT_NAME",
+	"PI_SESSION_SPAWN_PEER_NOTICE",
 ];
 
 async function withEnv(overrides, fn) {
@@ -48,6 +50,30 @@ function createHost() {
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
 	};
 	return { api, tools, commands, events, notes };
+}
+
+/**
+ * 起一个**已 reparent** 的活进程，模拟真实的平级会话（`/peers` 的过滤判据排除本进程后代，
+ * 直接 spawn 的子进程会被当成子代理 runner；这里让中间进程 detach 出孙进程后退出）。
+ */
+function orphanLiveProc() {
+	const script =
+		"const{spawn}=require('node:child_process');" +
+		"const c=spawn(process.execPath,['-e','setTimeout(()=>{},120000)'],{stdio:'ignore',detached:true});" +
+		"console.log(c.pid);c.unref();";
+	const pid = Number(execFileSync(process.execPath, ["-e", script], { encoding: "utf8" }).trim());
+	const deadline = Date.now() + 3000;
+	while (Date.now() < deadline) {
+		try {
+			const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+			const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/);
+			if (Number(fields[1]) !== process.pid) break;
+		} catch {
+			break;
+		}
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+	}
+	return { pid, kill: () => { try { process.kill(pid, "SIGKILL"); } catch { /* 已退出 */ } } };
 }
 
 test("provider 查不到 vs 版本不认：reason 分开报（阴性控制：version=2 必须是 version-mismatch）", () => {
@@ -84,6 +110,7 @@ test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spa
 				assert.equal(lookupSpawnProvider()?.version, 1);
 				assert.ok(host.tools.spawn_peer_session);
 				assert.ok(host.commands.spawn);
+				assert.ok(host.commands.peers, "/peers 只读查询命令应注册（非子进程）");
 
 				const ctx = {
 					cwd,
@@ -135,6 +162,140 @@ test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spa
 				assert.equal(lookupSpawnProvider(), undefined);
 			},
 		);
+	} finally {
+		iso.cleanup();
+	}
+});
+
+test("/peers：只读列出同 cwd 活平级会话（pid/sessionId/busy/cwd/startedAt + 可选 spawn ledger）", async () => {
+	const iso = makeIsolation();
+	const peer = orphanLiveProc();
+	const other = orphanLiveProc();
+	try {
+		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
+		const otherCwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "other-")));
+		const startedAt = "2026-12-18T10:00:00.000Z";
+		const presenceDir = path.join(iso.env.PI_MAILBOX_DIR, "presence");
+		fs.mkdirSync(presenceDir, { recursive: true });
+		const writePresence = (entry) => {
+			const payload = { heartbeatAt: new Date().toISOString(), startedAt, ...entry };
+			fs.writeFileSync(path.join(presenceDir, `${entry.pid}.json`), `${JSON.stringify(payload)}\n`);
+		};
+		writePresence({ pid: peer.pid, cwd, sessionId: "sess-peer", busy: false });
+		writePresence({ pid: other.pid, cwd: otherCwd, sessionId: "sess-other", busy: true });
+		writePresence({ pid: process.pid, cwd, sessionId: "sess-self", busy: true });
+
+		// 可选 spawn ledger：同 sessionId 的 peer 会带上 spawned 信息。
+		const spawnsDir = path.join(iso.env.PI_CODING_AGENT_DIR, "state", "session-spawn", "spawns");
+		fs.mkdirSync(spawnsDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(spawnsDir, "sess-peer.json"),
+			`${JSON.stringify({ sessionId: "sess-peer", cwd, at: Date.parse(startedAt), source: "tool", goal: "ship it", depth: 1, transport: "hub", kickoff: "posted" })}\n`,
+		);
+
+		await withEnv(
+			{ HOME: iso.env.HOME, PI_CODING_AGENT_DIR: iso.env.PI_CODING_AGENT_DIR, PI_MAILBOX_DIR: iso.env.PI_MAILBOX_DIR, PI_AUTO_AGENT_STATE: iso.env.PI_AUTO_AGENT_STATE },
+			async () => {
+				const host = createHost();
+				extension(host.api);
+				const ctx = {
+					cwd,
+					mode: "tui",
+					sessionManager: { getSessionId: () => "sess-self", getCwd: () => cwd },
+					ui: { notify: (message, kind) => host.notes.push({ message, kind }) },
+				};
+				const listing = () => {
+					const out = [];
+					const walk = (dir) => {
+						if (!fs.existsSync(dir)) return;
+						for (const name of fs.readdirSync(dir, { withFileTypes: true })) {
+							const entry = path.join(dir, name.name);
+							if (name.isDirectory()) walk(entry);
+							else out.push(path.relative(iso.root, entry));
+						}
+					};
+					walk(path.join(iso.env.PI_CODING_AGENT_DIR, "state"));
+					walk(path.join(iso.env.PI_MAILBOX_DIR, "presence"));
+					return out.sort();
+				};
+				const before = listing();
+
+				await host.commands.peers.handler("", ctx);
+				assert.equal(host.notes.length, 1);
+				assert.equal(host.notes[0].kind, "info");
+				const text = host.notes[0].message;
+				assert.match(text, /peers in .*: 1/, "只数同 cwd 活平级会话（自己 / 别的 cwd 不算）");
+				assert.ok(text.includes(`pid ${peer.pid}`), "列出生 peer 的 pid");
+				assert.ok(text.includes("sess-peer"), "带 sessionId");
+				assert.ok(text.includes("闲"), "带 busy=false 的读数");
+				assert.ok(text.includes("2026-12-18T10:00:00.000Z"), "带 startedAt");
+				assert.ok(text.includes(cwd), "带 cwd");
+				assert.ok(text.includes("spawned tool"), "同 sessionId 的 spawn ledger 记录被附上");
+				assert.ok(text.includes("goal=ship it"));
+				assert.ok(!text.includes(`pid ${other.pid}`), "别的 cwd 的会话不列");
+				assert.ok(!text.includes(`pid ${process.pid}`), "自己不列");
+				assert.deepEqual(listing(), before, "/peers 纯只读：不写任何文件");
+
+				// 没有 live peer 的 cwd 也有明确读数（0 条）。
+				const emptyCwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "empty-")));
+				const emptyHost = createHost();
+				extension(emptyHost.api);
+				const emptyCtx = {
+					cwd: emptyCwd,
+					mode: "tui",
+					sessionManager: { getSessionId: () => "sess-self", getCwd: () => emptyCwd },
+					ui: { notify: (message, kind) => emptyHost.notes.push({ message, kind }) },
+				};
+				await emptyHost.commands.peers.handler("", emptyCtx);
+				assert.match(emptyHost.notes[0].message, /peers in .*: 0 \(no live peer session/, "空 cwd 明确报 0");
+			},
+		);
+	} finally {
+		peer.kill();
+		other.kill();
+		iso.cleanup();
+	}
+});
+
+test("session_start 观察器默认关：不起 5s timer；显式 PI_SESSION_SPAWN_PEER_NOTICE=on 才装", async () => {
+	const iso = makeIsolation();
+	try {
+		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
+		const originalSetInterval = globalThis.setInterval;
+		const intervals = [];
+		globalThis.setInterval = (...args) => {
+			const handle = originalSetInterval(...args);
+			intervals.push(handle);
+			return handle;
+		};
+		try {
+			await withEnv(
+				{ HOME: iso.env.HOME, PI_CODING_AGENT_DIR: iso.env.PI_CODING_AGENT_DIR, PI_MAILBOX_DIR: iso.env.PI_MAILBOX_DIR, PI_AUTO_AGENT_STATE: iso.env.PI_AUTO_AGENT_STATE },
+				async () => {
+					const host = createHost();
+					host.api.sendMessage = () => {};
+					extension(host.api);
+					const ctx = {
+						cwd,
+						mode: "tui",
+						sessionManager: { getSessionId: () => "sess-1", getCwd: () => cwd },
+						ui: { notify: () => {} },
+						isIdle: () => true,
+					};
+					for (const handler of host.events.session_start ?? []) await handler({}, ctx);
+					assert.equal(intervals.length, 0, "默认关：session_start 不装观察器、不起 timer");
+					for (const handler of host.events.session_shutdown ?? []) await handler({}, ctx);
+
+					process.env.PI_SESSION_SPAWN_PEER_NOTICE = "on";
+					for (const handler of host.events.session_start ?? []) await handler({}, ctx);
+					assert.equal(intervals.length, 1, "显式开启才装观察器并起 timer");
+					for (const handler of host.events.session_shutdown ?? []) await handler({}, ctx);
+				},
+			);
+		} finally {
+			for (const handle of intervals) clearInterval(handle);
+			globalThis.setInterval = originalSetInterval;
+		}
 	} finally {
 		iso.cleanup();
 	}

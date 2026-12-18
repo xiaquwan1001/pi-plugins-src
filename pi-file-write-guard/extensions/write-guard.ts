@@ -45,6 +45,7 @@ import {
 import { replayReadState, type SessionEntryLike } from "../src/replay.ts";
 import { analyzeShrink, analyzeSurvival, buildTruncationReason } from "../src/shape.ts";
 import { evaluateBashFace } from "../src/bashface.ts";
+import type { BashMutationKind } from "../src/bashgate.ts";
 
 /** Do not pull multi-megabyte binaries/logs into the guard. */
 const MAX_INSPECT_BYTES = 32 * 1024 * 1024;
@@ -52,8 +53,13 @@ const MAX_INSPECT_BYTES = 32 * 1024 * 1024;
 const MAX_HASH_BYTES = 1024 * 1024;
 
 const table = new ReadStateTable();
-/** `code|key|contentHash` -> attempts blocked so far, so the third identical attempt is released. */
+/** `code|key|contentHash` -> attempts blocked so far, so the third identical attempt is released (under `warn_after_block` the second attempt is released with a warning instead). */
 const attempts = new Map<string, number>();
+/**
+ * toolCallId -> 1-line `[write-guard warn: ...]` note registered in `tool_call` and appended to the
+ * tool result's `content` in `tool_result` (the only model-visible channel; `tool_call` can only block).
+ */
+const pendingWarns = new Map<string, string>();
 /** Config is cached per process but re-read when either config file's mtime moves (at most 1/s). */
 const configCache = new ConfigCache();
 /** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
@@ -112,12 +118,29 @@ function clearAttempt(id: string): void {
 }
 
 /**
- * Shared escape/loop-breaker: the third identical attempt is released, and callers may pass an
- * additional "the model has already looked at what it is overwriting" signal.
+ * Shared escape/loop-breaker: under `block` the third identical attempt is released; under
+ * `warn_after_block` the first is blocked and later ones are released with a warning (callers may
+ * pass an additional "the model has already looked at what it is overwriting" signal).
  */
 function codeModeOf(code: GateCodeName, cfg: GuardConfig): CodeMode {
 	if (cfg.mode === "warn") return "warn";
 	return cfg.codes[code] ?? "block";
+}
+
+/** 1-line model-visible warning note: `[write-guard warn: <code>] <summary> — ...`. */
+function warnNoteOf(codeLabel: string, reason: string): string {
+	const first = (reason.split("\n")[0] ?? "").trim();
+	const summary = first.replace(/^write blocked by write-guard: /, "").replace(/^write-guard: /, "");
+	return `[write-guard warn: ${codeLabel}] ${summary} — allowed this time; prefer edit/write for a reviewable diff.`;
+}
+
+function rememberWarn(toolCallId: string | undefined, note: string): void {
+	if (typeof toolCallId !== "string" || toolCallId.length === 0) return;
+	pendingWarns.set(toolCallId, note);
+	if (pendingWarns.size > 500) {
+		const oldest = pendingWarns.keys().next().value;
+		if (oldest !== undefined) pendingWarns.delete(oldest);
+	}
 }
 
 function releaseOrBlock(options: {
@@ -126,24 +149,44 @@ function releaseOrBlock(options: {
 	reason: string;
 	informed: boolean;
 	ctx: ExtensionContext | undefined;
+	/** Explicit mode (bash face resolves per kind + env); omitted = look up from config. */
+	mode?: CodeMode;
+	/** Code label used in the warn note (bash face appends the matched kind). */
+	warnCode?: string;
+	/** The tool call this verdict belongs to; the warn note is attached on its `tool_result`. */
+	toolCallId?: string;
 }): { block: true; reason: string } | undefined {
 	const cfg = configOf(options.ctx);
-	const mode = codeModeOf(options.code, cfg);
+	const mode = options.mode ?? codeModeOf(options.code, cfg);
 	if (mode === "off") return undefined;
 
+	// `informed` only unlocks the block escape (and `warn_after_block` still warns/blocks per its own
+	// ladder; releasing silently for every mode would bypass the warning).
 	const previous = attemptCount(options.id);
-	if (previous >= 2 || options.informed) {
+	if (mode === "block" && (options.informed || previous >= 2)) {
 		clearAttempt(options.id);
 		diag(`released ${options.code} after ${previous} block(s) (informed=${options.informed})`);
 		return undefined;
 	}
-	countAttempt(options.id);
 
-	if (mode === "warn") {
-		options.ctx?.ui.notify(`write-guard（warn）：${options.reason.split("\n")[0]}`, "warning");
-		diag(`warn-only ${options.code}: ${options.reason.split("\n")[0]}`);
+	const warn = (kind: "warn-only" | "warned"): undefined => {
+		const note = warnNoteOf(options.warnCode ?? options.code, options.reason);
+		rememberWarn(options.toolCallId, note);
+		try {
+			options.ctx?.ui.notify(`write-guard（warn）：${options.reason.split("\n")[0]}`, "warning");
+		} catch {
+			/* notify 不是关键路径 */
+		}
+		diag(`${kind} ${options.warnCode ?? options.code}: ${options.reason.split("\n")[0]}`);
 		return undefined;
-	}
+	};
+
+	// `warn`: allow right away, warn the model + user.
+	if (mode === "warn") return warn("warn-only");
+	// `warn_after_block`: first identical attempt blocks (below), later ones only warn.
+	if (mode === "warn_after_block" && previous >= 1) return warn("warned");
+
+	countAttempt(options.id);
 	diag(`blocked ${options.code}`);
 	return { block: true, reason: options.reason };
 }
@@ -179,6 +222,10 @@ function rebuild(ctx: ExtensionContext): void {
 	warnDeprecatedConfig(ctx);
 	table.resetOffsets();
 	table.replaceAll([]);
+	// Attempt counters and pending warn notes belong to the session that produced them; a resumed or
+	// forked branch must not inherit "already warned / already blocked twice" from an earlier session.
+	attempts.clear();
+	pendingWarns.clear();
 	try {
 		// The host's entry type is wider than the replay needs; `SessionEntryLike` states only what is read.
 		const branch: readonly SessionEntryLike[] = ctx.sessionManager.getBranch();
@@ -212,6 +259,9 @@ export default function (pi: ExtensionAPI) {
 					reason: verdict.reason,
 					informed: false,
 					ctx,
+					mode: verdict.mode,
+					warnCode: `bash_mutation:${verdict.mutation.kind satisfies BashMutationKind}`,
+					toolCallId: event.toolCallId,
 				});
 				if (blocked) return blocked;
 			}
@@ -266,6 +316,7 @@ export default function (pi: ExtensionAPI) {
 					// already seen the region it is about to drop.
 					informed: table.readOffsetOf(key) >= shape.nextLines,
 					ctx,
+					toolCallId: event.toolCallId,
 				});
 				if (blocked) return blocked;
 			}
@@ -301,6 +352,7 @@ export default function (pi: ExtensionAPI) {
 					reason: gate.reason,
 					informed: false,
 					ctx,
+					toolCallId: event.toolCallId,
 				});
 				if (blocked) return blocked;
 			}
@@ -309,13 +361,28 @@ export default function (pi: ExtensionAPI) {
 
 	// Record what the model has actually seen / written, so the gates above stay honest.
 	pi.on("tool_result", async (event, ctx) => {
-		if (event.isError) return;
+		// Model-visible warnings are appended BEFORE the `isError` early return: a tool that itself
+		// failed still has to carry the note. Only `content` changes; `details` / `structuredContent`
+		// are passed back untouched (replacing `content` alone would drop them).
+		const warnNote = typeof event.toolCallId === "string" ? pendingWarns.get(event.toolCallId) : undefined;
+		const warnResult = warnNote
+			? (() => {
+					pendingWarns.delete(event.toolCallId);
+					const content = Array.isArray(event.content)
+						? [...event.content, { type: "text" as const, text: warnNote }]
+						: [{ type: "text" as const, text: warnNote }];
+					diag(`warn note delivered on tool_result toolCallId=${event.toolCallId}`);
+					return { content, details: event.details, structuredContent: event.structuredContent };
+				})()
+			: undefined;
+
+		if (event.isError) return warnResult;
 		const cfg = configOf(ctx);
-		if (!cfg.enabled) return;
+		if (!cfg.enabled) return warnResult;
 		const input = event.input as { path?: unknown; content?: unknown; offset?: unknown };
-		if (typeof input?.path !== "string") return;
+		if (typeof input?.path !== "string") return warnResult;
 		const name = event.toolName;
-		if (name !== "read" && name !== "write" && name !== "edit") return;
+		if (name !== "read" && name !== "write" && name !== "edit") return warnResult;
 
 		const cwd = ctx?.cwd ?? process.cwd();
 		const absolutePath = absolutePathOf(input.path, cwd);
@@ -324,7 +391,7 @@ export default function (pi: ExtensionAPI) {
 
 		// An image read shows the model no text, so there is no truncation to report and nothing to gate:
 		// recording it as "truncated" only prints the missing-details notice for a read that has no text.
-		if (name === "read" && isImageRead(event.content, details)) return;
+		if (name === "read" && isImageRead(event.content, details)) return warnResult;
 
 		if (name === "read" && typeof input.offset === "number" && input.offset >= 2) {
 			table.noteReadOffset(key, input.offset);
@@ -334,9 +401,9 @@ export default function (pi: ExtensionAPI) {
 		try {
 			info = await stat(absolutePath);
 		} catch {
-			return;
+			return warnResult;
 		}
-		if (!info.isFile()) return;
+		if (!info.isFile()) return warnResult;
 
 		let kind: ReadKind = "full";
 		if (name === "read") {
@@ -364,5 +431,6 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		table.set(key, { kind, mtimeMs: Math.floor(info.mtimeMs), sizeBytes: info.size, ...(contentHash ? { contentHash } : {}) });
+		return warnResult;
 	});
 }

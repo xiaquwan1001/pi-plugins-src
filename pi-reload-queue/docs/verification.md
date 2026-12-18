@@ -13,10 +13,10 @@ npm run typecheck && npm run test && npm run check
   需要仓根 `node_modules` 里的 `typescript` 与 `@earendil-works/pi-coding-agent`（只用于类型）。
 - `test`：`node --test 'test/*.test.mjs'`，Node 原生 TS type-stripping 直接 import 包内 `.ts`，不引入任何依赖。
   - `test/queue.test.mjs`（5 条）：忙时登记、重复请求去重、settled 只 fire 一次、fire 后可重新登记。
-  - `test/pi-reload-queue.test.mjs`（12 条）：把 `extensions/pi-reload-queue.ts` 装到假 pi API 上，
-    断言命令/别名/快捷键/工具注册面、空闲立即 reload、忙时只提示一次、settled 恰好派发一条命令、
-    `aborted` 照旧兑现、两种 reload 抛错降级、`session_start`/`session_shutdown` 归零、快捷键委托、
-    ctx 失效时不死。
+  - `test/pi-reload-queue.test.mjs`（20 条）：把 `extensions/pi-reload-queue.ts` 装到假 pi API 上，
+    断言命令/别名/快捷键/工具注册面（含 `exposure === "deferred"`）、空闲立即 reload、忙时只提示一次、
+    settled 恰好派发一条命令、`aborted` 照旧兑现、两种 reload 抛错降级、`session_start`/`session_shutdown`
+    归零与 `tool_search` 兜底激活、快捷键委托、ctx 失效时不死、正常路径审计落盘。
 - `check`：`node --input-type=module -e "await import('./extensions/pi-reload-queue.ts')"`。
   扩展对 SDK 只有 `import type`（运行时被剥掉），所以**没有 node_modules 也能过**。
 

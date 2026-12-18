@@ -48,10 +48,16 @@ export default function (pi: ExtensionAPI) {
 		name: "taskboard",
 		label: "Taskboard",
 		description:
-			"Mechanical task claim board (SQLite-backed shared queue). Any session can create/claim/update tasks; claims are atomic leases with fencing tokens, dependency gates and named resource mutexes. " +
-			"Actions: create/draft, list, show, update, claim, heartbeat, progress/note, done/fail/block/release, promote, unblock/retry/cancel, dep, resource, config, rotate, index, brief, reap. " +
-			"Tasks carry level p0..p3, optional dueAt/expiresAt (stale tasks are not claimable), progressNote; terminal tasks rotate (archive) out of the hot view and a generated pointer file can be auto-refreshed. " +
-			"No orchestrator role and no up-front DAG: create one task, or chain with deps; workers call claim themselves.",
+			"Mechanical task claim board (SQLite queue): atomic lease claims with fencing tokens, dependency gates, resource mutexes, levels/expiry/archive and pointer files. " +
+			"Any session can create/claim; no orchestrator role. " +
+			"Actions: create/list/show/update/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/config/rotate/index/brief/reap. " +
+			"Full usage: `taskboard --help` or `/board`.",
+		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
+		exposure: "deferred",
+		namespace: {
+			name: "taskboard",
+			description: "机械任务领取栏：create/list/claim/progress/done 等，完整动词见 taskboard --help / /board",
+		},
 		parameters: Type.Object({
 			action: Type.Union([
 				Type.Literal("create"),
@@ -378,6 +384,17 @@ export default function (pi: ExtensionAPI) {
 				return toolResult(`taskboard error: ${result.message}`, result, true);
 			}
 		},
+	});
+
+	// deferred 工具注册时不申明给模型：宿主有 tool_search 就激活它（由它按需加载本工具）；
+	// 没有 tool_search（如 --no-extensions）则直接激活本工具，避免完全不可见。只激活、不重复注册。
+	pi.on("session_start", () => {
+		const registered = pi.getAllTools?.();
+		const active = pi.getActiveTools?.();
+		if (!registered || !active) return;
+		const wanted = registered.some((tool) => tool.name === "tool_search") ? ["tool_search"] : ["taskboard"];
+		const missing = wanted.filter((name) => !active.includes(name));
+		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
 	});
 
 	pi.registerCommand("board", {

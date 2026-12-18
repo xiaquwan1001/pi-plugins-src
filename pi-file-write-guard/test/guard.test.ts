@@ -22,7 +22,8 @@ const { fire } = mount(register);
 let dir = "";
 
 const bootstrap = (cwd: string, branch: unknown[] = []) => fire("session_start", { reason: "startup" }, ctxFor(cwd, branch));
-const call = (name: string, input: unknown) => fire("tool_call", { toolName: name, input }, ctxFor(dir));
+const call = (name: string, input: unknown, extra: Record<string, unknown> = {}) =>
+	fire("tool_call", { toolName: name, input, ...extra }, ctxFor(dir));
 const result = (name: string, input: unknown, extra: Record<string, unknown> = {}) =>
 	fire("tool_result", { toolName: name, input, isError: false, details: undefined, ...extra }, ctxFor(dir));
 
@@ -147,6 +148,31 @@ describe("truncation write-back", () => {
 		await result("read", { path: file, offset: 2001 });
 
 		assert.equal(await call("write", { path: file, content: HEAD2000 }), undefined);
+	});
+
+	it("informed + warn_after_block does not silently release: first blocks, next warns", async () => {
+		const file = join(dir, "big-warn-after-block.txt");
+		writeFileSync(file, ALL);
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		writeFileSync(
+			join(dir, ".pi", "write-guard.json"),
+			JSON.stringify({ codes: { truncated_write: "warn_after_block" } }),
+		);
+		await bootstrap(dir);
+		await result("read", { path: file });
+		await result("read", { path: file, offset: 2001 });
+
+		const first = blocked(await call("write", { path: file, content: HEAD2000 }, { toolCallId: "tw1" }));
+		assert.match(first.reason, /truncated_write/);
+
+		assert.equal(await call("write", { path: file, content: HEAD2000 }, { toolCallId: "tw2" }), undefined);
+		const res = (await result(
+			"write",
+			{ path: file, content: HEAD2000 },
+			{ toolCallId: "tw2", content: [{ type: "text", text: "wrote" }] },
+		)) as { content?: Array<{ type: string; text?: string }> } | undefined;
+		const text = (res?.content ?? []).map((b) => b.text ?? "").join("\n");
+		assert.match(text, /\[write-guard warn: truncated_write\]/);
 	});
 
 	it("does not flag a genuine rewrite after a truncated read", async () => {
@@ -423,6 +449,121 @@ describe("scope and escapes", () => {
 });
 
 // 2026-12-06 审计 §2.4–2.6：三条边界的行为面（单元层在 config/readstate/bashgate 的用例里）。
+// 2026-12-18 档位 B：warn 必须模型可见（tool_result.content 追加 `[write-guard warn: <code>] ...`），
+// 且 `warn_after_block` = 同一命令/内容第一次硬拦、之后只警告。
+describe("model-visible warnings", () => {
+	it("blocks the first bash mutation, then appends a warn note while keeping details/structuredContent", async () => {
+		const previousTmpdir = process.env.TMPDIR;
+		const fakeTmp = join(dir, "scratch");
+		process.env.TMPDIR = fakeTmp;
+		mkdirSync(fakeTmp, { recursive: true });
+		try {
+			const file = join(dir, "out.txt");
+			writeFileSync(file, "keep\n");
+			await bootstrap(dir);
+			const command = `echo x > ${file}`;
+
+			const first = blocked(await call("bash", { command }, { toolCallId: "b1" }));
+			assert.match(first.reason, /bash_mutation/);
+			// 默认 redirect 档是 warn_after_block：理由必须说明下次重发会带警告放行，而不是第三次放行。
+			assert.match(first.reason, /next identical attempt is released with a warning/);
+			assert.doesNotMatch(first.reason, /third identical attempt is released/);
+
+			// 同一命令第二次：不拦，但在 tool_result 里给模型一行可执行提示。
+			assert.equal(await call("bash", { command }, { toolCallId: "b2" }), undefined);
+			const details = { exitCode: 0, stdout: "x\n" };
+			const res = (await result("bash", { command }, {
+				toolCallId: "b2",
+				content: [{ type: "text", text: "x\n" }],
+				details,
+				structuredContent: { ok: true },
+			})) as
+				| { content?: Array<{ type: string; text?: string }>; details?: unknown; structuredContent?: unknown }
+				| undefined;
+			assert.ok(res, "tool_result 应返回注入 warn 的结果");
+			const text = (res.content ?? []).map((b) => b.text ?? "").join("\n");
+			assert.match(text, /^x\s*$/m, "原有工具输出不能被替换掉");
+			assert.match(text, /\[write-guard warn: bash_mutation:redirect\]/);
+			assert.doesNotMatch(text, /^write blocked by write-guard/);
+			assert.doesNotMatch(text, /^write-guard: this bash command/);
+			assert.deepEqual(res.details, details, "details 必须原样回传");
+			assert.deepEqual(res.structuredContent, { ok: true }, "structuredContent 必须原样回传");
+		} finally {
+			if (previousTmpdir === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previousTmpdir;
+		}
+	});
+
+	it("plain warn mode appends the note on the first call without blocking", async () => {
+		const file = join(dir, "warned.txt");
+		writeFileSync(file, "alpha\nbeta\n");
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		writeFileSync(join(dir, ".pi", "write-guard.json"), JSON.stringify({ codes: { not_read: "warn" } }));
+		await bootstrap(dir);
+
+		assert.equal(await call("write", { path: file, content: "gamma\ndelta\n" }, { toolCallId: "w1" }), undefined);
+		const res = (await result(
+			"write",
+			{ path: file, content: "gamma\ndelta\n" },
+			{ toolCallId: "w1", content: [{ type: "text", text: "wrote" }] },
+		)) as { content?: Array<{ type: string; text?: string }> } | undefined;
+		const text = (res?.content ?? []).map((b) => b.text ?? "").join("\n");
+		assert.match(text, /wrote/);
+		assert.match(text, /\[write-guard warn: not_read\]/);
+	});
+
+	it("still injects the note when the tool result is an error", async () => {
+		const file = join(dir, "errored.txt");
+		writeFileSync(file, "alpha\nbeta\n");
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		writeFileSync(join(dir, ".pi", "write-guard.json"), JSON.stringify({ codes: { not_read: "warn" } }));
+		await bootstrap(dir);
+
+		await call("write", { path: file, content: "gamma\ndelta\n" }, { toolCallId: "e1" });
+		const res = (await fire(
+			"tool_result",
+			{
+				toolName: "write",
+				input: { path: file, content: "gamma\ndelta\n" },
+				toolCallId: "e1",
+				isError: true,
+				content: [{ type: "text", text: "EACCES: permission denied" }],
+				details: { note: "kept" },
+			},
+			ctxFor(dir),
+		)) as { content?: Array<{ type: string; text?: string }>; details?: unknown } | undefined;
+		const text = (res?.content ?? []).map((b) => b.text ?? "").join("\n");
+		assert.match(text, /\[write-guard warn: not_read\]/);
+		assert.match(text, /EACCES/);
+		assert.deepEqual(res?.details, { note: "kept" });
+	});
+
+	it("rebuild clears attempts and pending warnings, so a new session blocks the same bash command again", async () => {
+		const previousTmpdir = process.env.TMPDIR;
+		const fakeTmp = join(dir, "scratch");
+		process.env.TMPDIR = fakeTmp;
+		mkdirSync(fakeTmp, { recursive: true });
+		try {
+			const file = join(dir, "again.txt");
+			writeFileSync(file, "keep\n");
+			await bootstrap(dir);
+			const command = `echo x > ${file}`;
+
+			blocked(await call("bash", { command }, { toolCallId: "a1" }));
+			assert.equal(await call("bash", { command }, { toolCallId: "a2" }), undefined, "同一命令第二次只警告");
+
+			// 新会话（session_start）重建：attempts 与待送达的警告都必须清掉。
+			await bootstrap(dir);
+			const stale = await result("bash", { command }, { toolCallId: "a2", content: [{ type: "text", text: "old" }] });
+			assert.equal(stale, undefined, "上一会话登记的 pending 警告不得跨会话注入");
+			blocked(await call("bash", { command }, { toolCallId: "a3" }));
+		} finally {
+			if (previousTmpdir === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previousTmpdir;
+		}
+	});
+});
+
 describe("edges", () => {
 	it("hot-reloads the project config on mtime change, at most once per second", async () => {
 		const file = join(dir, "hot.txt");

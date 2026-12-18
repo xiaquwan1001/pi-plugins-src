@@ -222,15 +222,13 @@ export function createTimerUnit(
 		name: "auto_timer",
 		label: "会话内计时器",
 		description:
-			"给自己排一个到点唤醒（不阻塞、不烧 token）：调完就结束这一轮，到点把会话叫起来。" +
-			"等几分钟到几小时都用它，代替 `bash sleep 600`（那个会把整轮堵死、被 abort 就白等）。" +
-			"只吃相对时长（25m/90s/2h/150min）；跨进程/跨天用 systemd timer + `mailbox-send`（见 README）。" +
-			"action=set（需 after）| list | cancel（id 或 all）。用户侧等价入口：TUI `/timer 25m 备注`。",
-		promptSnippet: "会话内计时器（pi-auto）：auto_timer({after:\"25m\", note:\"继续看批\"})，然后直接结束这一轮",
+			"排一个到点唤醒（不阻塞、不烧 token）：调完结束本轮，到点叫醒本会话。" +
+			"只吃相对时长（25m/90s/2h/150min，最长 7 天）；跨天用 systemd timer + mailbox-send。" +
+			"action=set（需 after）| list | cancel（id 或 all）；用户侧 `/timer 25m 备注`。",
+		promptSnippet: "会话内计时器（pi-auto）：auto_timer({after:\"25m\", note:\"接着看什么\"})，然后直接结束这一轮",
 		promptGuidelines: [
-			"等批次/CI/外部作业几分钟以上 ⇒ `auto_timer({after:\"25m\", note:\"要接着看什么\"})` 然后本轮结束，**不要** `bash sleep 1500`。",
-			"到点被叫起来后：先看读数再决定继续等还是收口；要再等就再排一次。",
-			"等的是「命令真的结束」⇒ 用 `auto_bg`（按完成叫醒），不要拿固定时长去赌。",
+			"等批次/CI 几分钟以上 ⇒ `auto_timer({after:\"25m\", note:\"接着看什么\"})` 然后结束本轮，不要 `bash sleep`；到点先看读数。",
+			"等命令真的结束 ⇒ 用 `auto_bg`，不要拿固定时长赌。",
 		],
 		parameters: {
 			type: "object",

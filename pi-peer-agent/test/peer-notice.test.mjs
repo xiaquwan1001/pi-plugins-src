@@ -1,4 +1,5 @@
 // 后来者通报（`src/peer-notice.mjs` + `spawn-api` 的点名写入）：
+//   - 默认关闭（opt-in）：显式 `PI_SESSION_SPAWN_PEER_NOTICE=on|1|true` 才落点名件/装观察器；
 //   - 交付面必须是 pi 的**自定义消息**（`sendMessage({customType})`），不是 `sendUserMessage`
 //     （后者等同「用户敲了一句话」，会起一轮、也会被别的插件的 input 钩子看到）；
 //   - 正文只有两样事实：后来者的加入时间 + 进程 pid；
@@ -13,6 +14,7 @@ import {
 	PEER_NOTICE_CUSTOM_TYPE,
 	consumePeerNotices,
 	createPeerWatcher,
+	peerNoticeEnabled,
 	peerNoticeText,
 	writePeerNotice,
 } from "../src/peer-notice.mjs";
@@ -94,23 +96,34 @@ test("点名件：写一件读一次就删；陈旧件/坏字段不写也不补�
 	try {
 		const now = Date.now();
 		const joinedAt = new Date(now).toISOString();
-		assert.equal(writePeerNotice({ targetPid: 4242, pid: 5151, joinedAt }, { env: iso.env, now }), true);
+		// 开关默认关闭：未显式开启（缺省/off/0/false/其他值）一律不写点名件；显式 on|1|true 才开。
+		assert.equal(peerNoticeEnabled(iso.env), false, "缺省关");
+		for (const value of ["off", "0", "false", "", "yes"]) {
+			assert.equal(peerNoticeEnabled({ ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: value }), false, `值 ${JSON.stringify(value)} 应关`);
+		}
+		for (const value of ["on", "1", "true", "ON", " true "]) {
+			assert.equal(peerNoticeEnabled({ ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: value }), true, `值 ${JSON.stringify(value)} 应开`);
+		}
+		assert.equal(writePeerNotice({ targetPid: 4242, pid: 5151, joinedAt }, { env: iso.env, now }), false, "默认关：不写点名件");
 
-		const first = consumePeerNotices(4242, { env: iso.env, now });
+		const env = { ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "on" };
+		assert.equal(writePeerNotice({ targetPid: 4242, pid: 5151, joinedAt }, { env, now }), true);
+
+		const first = consumePeerNotices(4242, { env, now });
 		assert.equal(first.length, 1);
 		assert.equal(first[0].pid, 5151);
 		assert.equal(first[0].joinedAt, joinedAt);
-		assert.equal(consumePeerNotices(4242, { env: iso.env, now }).length, 0, "读完即删，不再补报");
+		assert.equal(consumePeerNotices(4242, { env, now }).length, 0, "读完即删，不再补报");
 
 		// 陈旧件（超过存活窗口）：读走但不当成新鲜通报（否则进程重启后会把老邻居全报一遍）。
 		const staleAt = new Date(now - 2 * 60 * 60 * 1000).toISOString();
-		assert.equal(writePeerNotice({ targetPid: 4242, pid: 6161, joinedAt: staleAt }, { env: iso.env, now: now - 2 * 60 * 60 * 1000 }), true);
-		assert.equal(consumePeerNotices(4242, { env: iso.env, now }).length, 0);
+		assert.equal(writePeerNotice({ targetPid: 4242, pid: 6161, joinedAt: staleAt }, { env, now: now - 2 * 60 * 60 * 1000 }), true);
+		assert.equal(consumePeerNotices(4242, { env, now }).length, 0);
 
 		// 坏字段：pid 非正整数 / 时间解析不了 / 目标 pid 不合法。
-		assert.equal(writePeerNotice({ targetPid: 4242, pid: 0, joinedAt }, { env: iso.env, now }), false);
-		assert.equal(writePeerNotice({ targetPid: 4242, pid: 7, joinedAt: "not-a-time" }, { env: iso.env, now }), false);
-		assert.equal(writePeerNotice({ targetPid: 0, pid: 7, joinedAt }, { env: iso.env, now }), false);
+		assert.equal(writePeerNotice({ targetPid: 4242, pid: 0, joinedAt }, { env, now }), false);
+		assert.equal(writePeerNotice({ targetPid: 4242, pid: 7, joinedAt: "not-a-time" }, { env, now }), false);
+		assert.equal(writePeerNotice({ targetPid: 0, pid: 7, joinedAt }, { env, now }), false);
 
 		// 开关：写方与读方一起关。
 		const offEnv = { ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "off" };
@@ -129,7 +142,13 @@ test("观察器：基线里的老邻居不报，之后起来的才报（正文�
 		const started3 = "2026-12-14T10:05:00.000Z";
 		/** @type {Array<Record<string, any>>} */
 		let entries = [{ pid: 2000, cwd, startedAt: started2, sessionId: "sess-2" }];
-		const host = fakeHost({ cwd, env: iso.env, pid: selfPid, entries: () => entries, now: () => Date.parse(started3) });
+		const host = fakeHost({
+			cwd,
+			env: { ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "on" },
+			pid: selfPid,
+			entries: () => entries,
+			now: () => Date.parse(started3),
+		});
 		const watcher = createPeerWatcher(host);
 
 		assert.equal(watcher.tick(), 0, "第一次 tick 是基线：老邻居只记不报");
@@ -184,7 +203,13 @@ test("提醒自己的阴性控制：后代进程 / 子代理 run 归档会话都
 		const child = spawnProcess(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
 		/** @type {Array<Record<string, any>>} */
 		let entries = [];
-		const host = fakeHost({ cwd, env: iso.env, pid: process.pid, entries: () => entries, now: () => Date.parse(joinedAt) });
+		const host = fakeHost({
+			cwd,
+			env: { ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "on" },
+			pid: process.pid,
+			entries: () => entries,
+			now: () => Date.parse(joinedAt),
+		});
 		const watcher = createPeerWatcher(host);
 		watcher.tick(); // 基线
 
@@ -225,7 +250,13 @@ test("投递时效：攒下的通报过期就丢（不许 12 分钟后再提醒�
 		let clock = joinedMs;
 		/** @type {Array<Record<string, any>>} */
 		let entries = [];
-		const host = fakeHost({ cwd, env: iso.env, pid: 1000, entries: () => entries, now: () => clock });
+		const host = fakeHost({
+			cwd,
+			env: { ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "on" },
+			pid: 1000,
+			entries: () => entries,
+			now: () => clock,
+		});
 		const watcher = createPeerWatcher(host);
 		watcher.tick(); // 基线
 
@@ -256,26 +287,29 @@ test("两条发现路径按 pid 去重：点名件与名册同时命中只报一
 		const joinedAt = "2026-12-14T11:00:00.000Z";
 		/** @type {Array<Record<string, any>>} */
 		let entries = [];
-		const host = fakeHost({ cwd, env: iso.env, pid: selfPid, entries: () => entries, now: () => Date.parse(joinedAt) });
+		const onEnv = { ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "on" };
+		const host = fakeHost({ cwd, env: onEnv, pid: selfPid, entries: () => entries, now: () => Date.parse(joinedAt) });
 		const watcher = createPeerWatcher(host);
 		watcher.tick(); // 基线（空）
 
 		// 写方点名 + 名册也出现同一个 pid。
-		assert.equal(writePeerNotice({ targetPid: selfPid, pid: 4000, joinedAt }, { env: iso.env, now: Date.parse(joinedAt) }), true);
+		assert.equal(writePeerNotice({ targetPid: selfPid, pid: 4000, joinedAt }, { env: onEnv, now: Date.parse(joinedAt) }), true);
 		entries = [{ pid: 4000, cwd, startedAt: joinedAt, sessionId: "sess-4" }];
 		assert.equal(watcher.tick(), 1);
 		assert.equal(watcher.tick(), 0);
 		assert.equal(host.messages.length, 1);
 		watcher.stop();
 
-		// 开关关掉 ⇒ 一条都不发，也不写点名件。
-		const offEnv = { ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "off" };
-		const offHost = fakeHost({ cwd, env: offEnv, pid: selfPid, entries: () => entries, now: () => Date.parse(joinedAt) });
-		const offWatcher = createPeerWatcher(offHost);
-		assert.equal(offWatcher.tick(), 0);
-		assert.equal(offWatcher.tick(), 0);
-		assert.equal(offHost.messages.length, 0);
-		offWatcher.stop();
+		// 开关关掉（off 与缺省）⇒ 一条都不发，也不写点名件。
+		for (const env of [{ ...iso.env, PI_SESSION_SPAWN_PEER_NOTICE: "off" }, iso.env]) {
+			const offHost = fakeHost({ cwd, env, pid: selfPid, entries: () => entries, now: () => Date.parse(joinedAt) });
+			const offWatcher = createPeerWatcher(offHost);
+			assert.equal(offWatcher.tick(), 0);
+			assert.equal(offWatcher.tick(), 0);
+			assert.equal(offHost.messages.length, 0);
+			assert.equal(writePeerNotice({ targetPid: selfPid, pid: 4000, joinedAt }, { env, now: Date.parse(joinedAt) }), false);
+			offWatcher.stop();
+		}
 	} finally {
 		iso.cleanup();
 	}
@@ -288,7 +322,7 @@ test("spawn 成功：给同 cwd 的先起会话落点名件（后来者的 pid +
 	try {
 		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
 		for (const proc of procs) writePresence(iso.env, { pid: proc.pid, cwd, sessionId: `peer-${proc.pid}` });
-		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_SPAWN_MAX_PEERS_PER_CWD: "5" };
+		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_SPAWN_MAX_PEERS_PER_CWD: "5", PI_SESSION_SPAWN_PEER_NOTICE: "on" };
 
 		const result = await spawn({ cwd, kickoff: longBrief("notify the earlier peers"), source: "cli" }, { env });
 		assert.equal(result.ok, true);
@@ -318,7 +352,7 @@ test("阴性控制：hub dedupe（没有新进程）与开关关掉都不落点�
 		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "proj-")));
 		writePresence(iso.env, { pid: proc.pid, cwd, sessionId: `peer-${proc.pid}` });
 
-		const base = { ...iso.env, PI_SPAWN_MAX_PEERS_PER_CWD: "5" };
+		const base = { ...iso.env, PI_SPAWN_MAX_PEERS_PER_CWD: "5", PI_SESSION_SPAWN_PEER_NOTICE: "on" };
 		const deduped = await spawn({ cwd, kickoff: longBrief("dedupe replay"), source: "cli" }, { env: { ...base, PI_HUB_URL: dedupeHub.url } });
 		assert.equal(deduped.ok, true);
 		assert.equal(deduped.dedupe, true);
@@ -331,6 +365,16 @@ test("阴性控制：hub dedupe（没有新进程）与开关关掉都不落点�
 		);
 		assert.equal(off.ok, true);
 		assert.equal(off.peersNotified, undefined);
+		assert.equal(consumePeerNotices(proc.pid, { env: base, now: Date.now() }).length, 0);
+
+		// 缺省（未设开关）同样不发通报：默认关，不再需要显式 off。
+		const { PI_SESSION_SPAWN_PEER_NOTICE: _unused, ...unsetEnv } = base;
+		const unset = await spawn(
+			{ cwd, kickoff: longBrief("notice default off"), source: "cli" },
+			{ env: { ...unsetEnv, PI_HUB_URL: plainHub.url } },
+		);
+		assert.equal(unset.ok, true);
+		assert.equal(unset.peersNotified, undefined, "默认关：成功结果不带 peersNotified");
 		assert.equal(consumePeerNotices(proc.pid, { env: base, now: Date.now() }).length, 0);
 	} finally {
 		proc.kill();

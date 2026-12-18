@@ -244,12 +244,14 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 		audit({ kind: "nudge-skip", reason: "aborted", cwd: now.cwd });
 		return;
 	}
-	// 分类：quota/billing 是终态，重推只会再撞一次（与 pi 的 NON_RETRYABLE 列表对齐）
+	// 分类：只有 gateway（连接层断流/5xx/429）值得轻推一次；
+	// quota 是终态，generic（工具报错、模型输出坏、未知）不预注入、不重推。
+	// aborted 归显式 opt-in（PI_AUTO_NUDGE_ON_ABORT=1），不受 gateway 闸门限制，仍按 generic 档推。
 	const kind = event.aborted ? "generic" : classifyError(rt.lastError);
-	if (kind === "quota") {
+	if (!event.aborted && kind !== "gateway") {
 		audit({
 			kind: "nudge-skip",
-			reason: "quota",
+			reason: kind,
 			cwd: now.cwd,
 			error: (rt.lastError ?? "").slice(0, 200),
 		});

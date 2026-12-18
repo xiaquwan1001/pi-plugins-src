@@ -20,6 +20,7 @@
 | `cli` | 同上，`bash` toolCall 的 `command` | **命令位置**命中该包 bin 名（允许 sudo/timeout/env 前缀；grep/echo 里的提及已不算；仍是估计口径） |
 | `tags` | 会话 `role=user` / `custom_message` | `【pi:<source>(:<kind>)?】`，来源→包由源码 `notifyTag(...)`/字面量自动反查 |
 | `blocks` | toolResult 正文**以** write-guard 拦截文案开头 | `not_read` / `modified_since_read` / `bash_mutation:<kind>` / `truncated_write`（旧/新文案都归） |
+| `warns` | toolResult 里独立的 text block **以** `[write-guard warn: <code>]` 开头（只认 write/edit/bash 面） | warn / warn_after_block 档产生的模型可见警告，按与 blocks 相同的码表归桶（`bash_mutation:<kind>` 等）；与 blocks 分开计数，互不误算 |
 | `ledger` | `~/.pi/agent/state/auto/audit.log*`、`agent-handoff/audit.log`、`session-spawn/audit.log`、`reload-queue/audit.log`、`~/.pi/agent/mailbox/logs/*`、`~/.pi/wechat/gateway.log`、`state/taskboard/board.db`（events + tasks.created_at）、`session-integrity` 存量快照 | 窗口内事件数；缺文件=该包无此账本 |
 
 扫描范围：`~/.pi/agent/sessions` 下全部 `.jsonl`（排除 `subagent-artifacts/` 重复导出与 `.jsonl.gz` 历史压缩件，只扫 mtime 在窗口内改过的文件）。

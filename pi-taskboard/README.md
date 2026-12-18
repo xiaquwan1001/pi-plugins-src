@@ -9,7 +9,7 @@
 
 | 入口 | 说明 |
 |---|---|
-| 工具 `taskboard` | 一个多动作工具：`create / list / show / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / brief / reap` |
+| 工具 `taskboard` | 一个多动作工具（`exposure:"deferred"` + namespace：不常驻申明完整 schema；宿主有 `tool_search` 时 `session_start` 激活它按需加载，无 `tool_search` 则直接激活；codemode 也可按需调用）：`create / list / show / update / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap`；完整动词/选项见 `taskboard --help` / `/board` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
 | CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出，退出码 `0` 成功 / `1` 指针漂移（仅 `index --check`）/ `2` 输入非法 / `3` 前置不满足（无 ready/锁被占/token 失效/deps 未满足/任务陈旧）/ `4` 存储或环境不可用 |
 | `taskboard pump --once` | 无状态机械派发器（systemd user timer 每 15s 调一次，见 `systemd/`）；把 ready 任务预留给 `pi-peer-agent` 拉起的目标项目 worker |
@@ -76,7 +76,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 - **失败三分支**：成功保留 `reserved` 等 worker 携带 token `claim --reserve <token>`；可重试/不可重试失败都删 reservation 回 `todo` 并写 `queue_reason`（不丢任务）；
   其中可重试/容量类失败写 `queue_reason=spawn:<reason>@<epochMs>`（60s 冷却窗内 pump 跳过且零写盘/零 event，到期后重派；手工 `claim` 不受冷却影响）；
   调用超时按未知处理、保留 reservation 到 TTL，不立刻重投。
-- brief 固定包含 `taskId + attempt + reservation token + 心跳截止时间`，并写明**「claim 返回 exit 3 ⇒ 立即停手，不做任何文件修改」**（fencing 只护 DB 写盘，不护工作区副作用）。
+- 完整 brief 落盘 `briefs/<task>-a<attempt>.md`（含任务说明/验收判据/执行约定/心跳截止时间）；派发给 worker 的 kickoff 只发短指针（`【pi:taskboard:task】 id/attempt/reservation` + `先读 <briefFile>（或 taskboard show <id>）` + `claim <id> --reserve <token>` 等必要指令，保留 **「claim 返回 exit 3 ⇒ 立即停手，不做任何文件修改」**；fencing 只护 DB 写盘，不护工作区副作用）。spawn 走 `--kickoff-file briefs/<task>-a<attempt>.kickoff.md`，复用走 `--follow-up` 同一个 kickoff 文本。
 - **复用同 cwd 空闲真·平级会话（优先于新建）**：pump 先经 `mailbox-send --list --json` 看名册；同 cwd 且有 `sessionId`、非 `self`、非子代理 run 归档、**非自动化托管会话**（`boot:true` / `bootSession` 非空）、**未在 taskboard 历史里出现过**（不曾创建任务、不曾被派发/claim/占用租约，即“已发过一次的不活跃会话/专门调度的 agent”一律不复用）、**未在 spawn ledger 记录里**（`<agentDir>/state/session-spawn/spawns/` 的 `sessionId`：`spawn_peer_session` 拉起的常驻 planner/peer、交接与其他专门拉起的会话一律不复用）、
   且 **`busy === false`（缺失/未知不当作空闲）** 的会话优先投递 `mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8> --pin --follow-up <brief>`。
   成功则 reservation 只填 `worker_session_id`（`worker_pid=NULL`，回收只靠 TTL），同拍一个空闲会话只接一条任务（复用投递失败也会标记该会话本拍不再重试）；投递超时按未知保留 reservation、不回落 spawn；
@@ -165,12 +165,17 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 93 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、假 hub fetch 与 CLI 接线）
+npm test -w pi-taskboard     # 103 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、假 hub fetch 与 CLI 接线）；扩展暴露契约（deferred/namespace、非 direct、action/参数集与 CLI 动词对齐、子进程早退、session_start 激活 tool_search / 无 tool_search 兜底）与 pump kickoff 短指针 + 完整 brief 落盘可读
 npm run typecheck -w pi-taskboard
 ```
 
 ## 已知限制
 
+- **`session_start` 会把 `tool_search`（或退回 `taskboard`）加进 active**：`taskboard` 工具是
+  `exposure:"deferred"`，宿主默认不激活 `tool_search`，所以本包在 `session_start` 兜底：注册表里有
+  `tool_search` 且不在 active 就把它加进 active——**即使你曾用 `--tools` 显式排除** `tool_search` 也会被加回去；
+  宿主没有 `tool_search`（如 `--no-extensions` 或移除了内建扩展）时退回直接激活 `taskboard` 本体，同样会盖过
+  `--tools` 对该工具的收窄。装了本包就别指望 `--tools` 能收窄掉它，要排除请用 `--no-extensions` 或别加载本包。
 - 跨机共享 DB / NFS 上的 SQLite 锁不可靠 ⇒ 仅单机。
 - 数据库 token 是协作式 fencing，不是访问控制；本机同用户任意进程可读 `board.db`。
 - `cancel` 的创建者校验属提示性（`--owner` 可被调用方声明），单用户协作环境够用。

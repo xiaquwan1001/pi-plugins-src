@@ -24,8 +24,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { inChildProcess, sessionIdentity } from "pi-plugin-kit";
 import { Type } from "typebox";
 
-import { createPeerWatcher } from "../src/peer-notice.mjs";
+import { createPeerWatcher, peerNoticeEnabled } from "../src/peer-notice.mjs";
 import { V1_UNSUPPORTED_MESSAGE } from "../src/policy.mjs";
+import { peerSessionsInCwd } from "../src/state.mjs";
 import {
 	createSpawnProvider,
 	lookupSpawnProvider,
@@ -137,12 +138,11 @@ export default function (pi: ExtensionAPI) {
 		name: "spawn_peer_session",
 		label: "Spawn Peer Session",
 		description:
-			"Pull one peer Pi session (a separate process in a project, visible to `pi --resume` / hub attach) and post " +
-			"the brief as its first user message. Use it when a project has no agent to receive a mailbox message, or when " +
-			"the work should continue in its own session instead of this one. v1 transport is the hub's `POST /v1/handoff`: " +
-			"if the hub is not reachable this fails explicitly (no local fallback). The brief is self-contained, at least " +
-			`${MIN_BRIEF_CHARS} chars and at most 32 KiB; the new session cannot see this conversation and cannot be named, ` +
-			"given a model, env or mailbox labels in v1.",
+			"Pull one peer Pi session (a separate process, visible to `pi --resume` / hub attach) and post the brief as " +
+			"its first user message. Use it when a project has no agent to receive a mailbox message, or the work should " +
+			"continue in its own session. Transport is the hub's `POST /v1/handoff` only (fails explicitly if unreachable). " +
+			`The brief is self-contained (${MIN_BRIEF_CHARS} chars min, ≤32 KiB); the new session cannot see this ` +
+			"conversation and cannot be named or given a model, env or mailbox labels in v1.",
 		parameters: Type.Object({
 			cwd: Type.Optional(
 				Type.String({ description: "Target project root (absolute or `~`). Defaults to this session's cwd." }),
@@ -247,7 +247,35 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// 后来者通报（`src/peer-notice.mjs`）：同 cwd 又有平级会话起来时，**先起的那个**收到一条
+	// `/peers`：只读查询同 cwd 活着的平级会话（名册 + spawn ledger，不写盘、不装观察器）。
+	// 通报默认关闭后，人和模型想看「这个 cwd 里还有谁」就走这里（或 `/mailbox`、`pi-peer-agent --list`）。
+	pi.registerCommand("peers", {
+		description:
+			"List live peer sessions in this cwd (read-only: pid / sessionId / busy / cwd / startedAt, plus spawn ledger)",
+		handler: async (_args, ctx) => {
+			const identity = sessionIdentity(ctx);
+			const cwd = identity.cwd ?? ctx.cwd;
+			const rows = peerSessionsInCwd({ cwd });
+			if (!rows.length) {
+				ctx.ui.notify(`peers in ${cwd}: 0 (no live peer session in this cwd)`, "info");
+				return;
+			}
+			const lines = [
+				`peers in ${cwd}: ${rows.length}`,
+				...rows.map((row) => {
+					const started = row.startedAt ?? "?";
+					const spawned = row.spawned
+						? `  spawned ${row.spawned.source ?? "?"} ${row.spawned.at}${row.spawned.goal ? ` goal=${row.spawned.goal}` : ""}`
+						: "";
+					return `  pid ${row.pid}  ${row.busy ? "忙" : "闲"}  ${row.sessionId ?? "-"}  started ${started}  ${row.cwd}${spawned}`;
+				}),
+			];
+			ctx.ui.notify(lines.join("\n"), "info");
+		},
+	});
+
+	// 后来者通报（`src/peer-notice.mjs`，默认关闭，需显式 `PI_SESSION_SPAWN_PEER_NOTICE=on|1|true`）：
+	// 同 cwd 又有平级会话起来时，**先起的那个**收到一条
 	// `customType:"pi-peer-agent:peer"` 的自定义消息（只用加入时间 + pid）。走 `pi.sendMessage`
 	// 而不是 `pi.sendUserMessage`：后者等同「用户敲了一句话」（会起一轮、会被 input 钩子看到），
 	// 语义也变成「用户在要求我做事」。空闲时当场落进会话（不带 triggerTurn ⇒ 不自起一轮），
@@ -261,6 +289,8 @@ export default function (pi: ExtensionAPI) {
 	};
 	pi.on("session_start", (_event, ctx) => {
 		stopWatcher();
+		// 通报默认关闭（opt-in `PI_SESSION_SPAWN_PEER_NOTICE=on|1|true`）：不开就完全不装观察器、不起 timer。
+		if (!peerNoticeEnabled()) return;
 		if (ctx.mode !== "tui" && ctx.mode !== "rpc") return;
 		const identity = sessionIdentity(ctx);
 		liveCtx = ctx as unknown as { isIdle?: () => boolean };

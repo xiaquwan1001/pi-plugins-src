@@ -170,6 +170,10 @@ export function evaluateHandoff(input: ReminderInput): ReminderOutcome {
 		};
 	}
 
+	// 每条阈值线只提醒一次：提醒过（stage>0 / reminders>0）后不再升级重复提醒，
+	// 只有掉回「阈值 − 5」重新武装（上面那支）后才可再次触发。
+	if (stage0 !== 0 || reminded > 0) return {};
+
 	const stage = handoffStage(pct, at, reminded);
 	if (stage === 0) return {};
 
@@ -177,7 +181,6 @@ export function evaluateHandoff(input: ReminderInput): ReminderOutcome {
 	// `manual` 模式例外：默认那一条只有 UI 能看见，agent 永远不知道该交接（2026-12-10 现场：35.4% 提醒只上了 footer）——
 	// 这里改成递进本会话（wake，steer 插入），但仍然**不**排 idle、**不**改开关：交不交接还是人/agent 自己定。
 	if (!input.keepAlive) {
-		if (stage0 !== 0) return {};
 		const manual = input.handoffMode === "manual";
 		return {
 			patch: { handoffStage: 1, handoffReminders: 1 },

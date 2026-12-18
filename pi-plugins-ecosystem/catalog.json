@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.6",
+      "version": "0.3.7",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -35,14 +35,14 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "6.0.0",
+      "version": "6.1.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
         "extension",
         "tools"
       ],
-      "summary": "Unattended session loop: auto_switch on/off, auto_timer and auto_bg wake the same session instead of sleeping.",
+      "summary": "Unattended session helpers: auto_switch/timer/bg wake the same session; boot brief is pointer-only; threshold handoff nudge fires once.",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -79,13 +79,13 @@
     {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.4.5",
+      "version": "0.5.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
         "extension"
       ],
-      "summary": "Blocks overwriting a file after a truncated read, writing before reading, and bash-side mutations.",
+      "summary": "Blocks truncating overwrites, write-before-read, and bash mutations; bash writes are tiered by kind (dd/truncate block, sed/redirect/tee first block then model-visible warn).",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -108,7 +108,7 @@
     {
       "dir": "pi-reload-queue",
       "npm": "pi-reload-queue",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -116,7 +116,7 @@
         "command",
         "tools"
       ],
-      "summary": "Queue /reload while a run is busy and dispatch it once the run settles (it registers /reload-later and ctrl+shift+r).",
+      "summary": "Queue /reload while a run is busy (uses /reload-later, ctrl+shift+r, deferred reload_runtime tool); no stale idle nudge after reload.",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -154,7 +154,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -163,7 +163,7 @@
         "command",
         "cli"
       ],
-      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub instead of a subagent.",
+      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in).",
       "requires": [
         "pi-plugin-kit"
       ],
@@ -229,7 +229,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -238,7 +238,7 @@
         "command",
         "cli"
       ],
-      "summary": "Mechanical task claim board: SQLite queue, atomic leases/token fencing, dependency gates, named resource mutexes and a stateless pump for peer dispatch.",
+      "summary": "Mechanical task claim board: SQLite queue, atomic leases, deps/resource gates; tool is deferred (codemode/tool_search) and pump kickoff is a pointer to the brief file.",
       "requires": [
         "pi-plugin-kit"
       ]

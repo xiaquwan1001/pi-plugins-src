@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.0 — 2026-12-18
+
+**Changed：bash 面档位 B——按 kind 分档、warn 模型可见、首拦后警告**
+
+- `src/config.ts`：新增 `bashKinds: Partial<Record<BashMutationKind, CodeMode>>`（`block` / `warn` /
+  `warn_after_block` / `off`），`codes.bash_mutation` 作兜底；默认 `dd_of` / `truncate` 保持 `block`，
+  `sed_inplace` / `perl_inplace` / `redirect` / `append_redirect` / `tee` 默认 `warn_after_block`。
+  显式写 `codes.bash_mutation` 仍可一键覆盖整个 bash 面（清掉默认 kind 表），旧配置
+  `{"codes":{"bash_mutation":"warn"|"off"}}` 行为不变；旧 deprecated `mode:"warn"` 现在也覆盖 bash 面
+  （`bashface.ts` 里 `config.mode==="warn"` 直接返回 `warn`，与 write/edit 面行为对齐）。
+- `src/bashgate.ts`：`detectBashMutations` 收齐全部命中并按危险度排序（`dd_of` 先于 `sed_inplace`，
+  `dd of=/dev/sdb; sed -i x f` 不再漏检 dd）；`detectBashMutation` 保留为取首个命中的兼容包装；
+  `tee` 的文件参数套用与重定向相同的 `isExemptTarget` 口径（临时根/新文件放行），`truncate` 仍不豁免。
+- `extensions/write-guard.ts`：`warn` 改为**模型可见**——`tool_call` 按 `toolCallId` 登记 pending
+  提示，`tool_result` 在 `isError` 早退之前把一行 `[write-guard warn: <code>] ...` 作为独立 text
+  block 追加到 `content`，原样回传 `details` / `structuredContent`；`warn_after_block` = 同一命令/
+  内容第一次硬拦、之后只警告；`rebuild()` 清空 `attempts` 与 pending 警告（不再跨会话残留）。
+  block 文案与两个前缀保持不变，现有拦截口径不会把 warn 误算成 block。
+- `scripts/plugin-review.mjs` + `docs/plugin-review.md`：新增 `warns` 计数桶（toolResult 独立 text
+  block 以 `[write-guard warn: <code>]` 开头、只认 write/edit/bash 面），`CACHE_VERSION` 3 → 4，
+  selftest 夹具与断言同步。
+- 文档：两个 README 更新默认档位 / 配置表 / 逃逸口 / 边界（补「不拦 `rm`/`cp`/`mv`/任意程序写」、
+  「没有系统目录规则」、「`/dev/*` 重定向豁免而 `dd of=/dev/*` 仍拦」），并修正
+  `PI_WRITE_GUARD_BASH` 的生效时机（每次 bash `tool_call` 都从 env 读，不用 `/reload`；只有
+  `PI_WRITE_GUARD_LOG` / `PI_WRITE_GUARD_DEBUG` 是进程启动读一次）。
+- 用例 88 → 99（config +2、bashgate +2、bashface +3、guard +4：warn 模型可见 / details 与
+  structuredContent 保留 / isError 仍注入 / 首拦后警告 / 重建清 attempts 与 pending）。
+- 复核修补：`bashMutationReason` 的逃生口文案按实际档位生成（`block` 保留「第三次放行」原句，
+  `warn_after_block` 改为「下一次重发会以警告放行」）；`informed` 放行收窄到 `mode === "block"`，
+  `warn_after_block` 不再静默放行；用例 99 → 100（新增 informed + warn_after_block 边界 1 例）。
+
 ## 0.4.5 — 2026-12-18
 
 - 修 `sed -i` / `perl -i` 误报（`src/bashgate.ts`）：旧实现在**整条命令**的 token 列表里找 `-i*`，
