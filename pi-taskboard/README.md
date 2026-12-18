@@ -28,7 +28,7 @@
 - **资源互斥**：`create --lock key[:amount]`（缺省 capacity=1 即互斥锁；如 `repo:write`、`adb:P40Pro`、`port:8080`、`mem:1024`）。
   `resource set <key> <capacity>` 设容量；claim 事务内校验并加锁，release/终态/回收时随 lease 一起删除（锁无独立 TTL）。
   **不双写** `build-slot` / `mem-slot` / `dev-lease`：硬件额度仍由 worker 自己调 slots，板只管命名互斥与板级并发。
-- **并发上限**：板级 `max_parallel`（缺省 0 = 不限制，`taskboard config <board> --max-parallel N`）、全局 `PI_TASKBOARD_MAX_PARALLEL`（缺省 0 = 不限制）；约束 pump 与 claim，`--force` 可越权并留 event。
+- **并发上限（可设，决定同时跑几个 peer）**：板级 `max_parallel`（缺省 0 = 不限制，`taskboard config <board> --max-parallel N`，存 DB 下一拍即生效）、全局 `PI_TASKBOARD_MAX_PARALLEL`（缺省 0 = 不限制）、单拍批量 `PI_TASKBOARD_PUMP_BATCH`；pump 每拍对每条 ready 任务各拉起/复用一个 peer，同一拍最多派 `max_parallel` 个（`PI_TASKBOARD_MAX_PARALLEL` 为全局跨板上限）；约束 pump 与 claim，`--force` 可越权并留 event。
 - **任务等级（`level`）**：`p0 > p1 > p2(默认) > p3`，与数值 `priority` 正交；可领取排序 = `priority DESC, level ASC, seq ASC`；`list --level pN` 过滤。
 - **时效性（`due_at` / `expires_at`）**：创建/更新可给 ISO 8601 或 `YYYY-MM-DD`（按 UTC 00:00 归一；`none` 清空）。
   `due_at <= now` ⇒ `overdue`（只标记、仍可领取）；`expires_at <= now` ⇒ `stale`（**陈旧即失效**：`ready=false`，自动 claim 跳过、按 id claim 报 `task-stale`，`--force` 可越权；`update <id> --expires-at <when>` 续期）。
@@ -97,7 +97,8 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_TASKBOARD_STATE` | `<agentDir>/state/taskboard` | 状态根（`board.db`、`briefs/`） |
-| `PI_TASKBOARD_MAX_PARALLEL` | `3` | 全局并发上限（含 reserved/doing） |
+| `PI_TASKBOARD_MAX_PARALLEL` | `0`（不限制） | 全局并发上限（含 reserved/doing；跨板，pump 与 claim 共用） |
+| `PI_TASKBOARD_PUMP_BATCH` | `0`（不限制） | 单拍 pump 最多派发条数 |
 | `PI_SPAWN_ALLOW_FILE` / `PI_TASKBOARD_ALLOW_FILE` | `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json` | pump 的 `--source auto` 允许列表（解析与真实路径比较与 pi-peer-agent 同式、fail-closed；`PI_TASKBOARD_ALLOW_FILE` 仅作本包测试覆盖） |
 | `PI_TASKBOARD_PEER_BIN` | `pi-peer-agent` | pump 调用的 spawn CLI |
 | `PI_SPAWN_MAX_PER_HOUR` | `0`（不限制） | pump 预检与 pi-peer-agent 共用的每小时 spawn 上限（read ledger） |
@@ -118,7 +119,7 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 59 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移
+npm test -w pi-taskboard     # 68 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移
 npm run typecheck -w pi-taskboard
 ```
 

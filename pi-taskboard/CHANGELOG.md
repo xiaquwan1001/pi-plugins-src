@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- **修复 pump 同拍并发双计**：事务内 `reserveOne` 已把任务置 `reserved`，旧 picks 循环又叠加 `usedBoards`/`chosen.length`，导致板/全局 `max_parallel=N` 实际同拍只派 N-1 个；现改为只读当前 `activeCounts`（dry-run 单独模拟 planned 占用，与真实一致）。板级 `max_parallel=N`（`taskboard config <board> --max-parallel N`）或全局 `PI_TASKBOARD_MAX_PARALLEL=N` 现在真能同拍自动拉起/复用最多 N 个 peer 各负责一条任务。
+- 测试增至 68 用例：新增 board max_parallel=3 同拍 3 peer + dry-run 同口径、global cap=2 跨板/单板同拍封顶阴性控制。
 - **修复 pump 复用目标误派**：`reusableSessionFor` 增加排除自动化托管会话（`boot:true` / `bootSession` 非空，专门调度的 boot/值班会话）与 taskboard 历史会话（`tasks.created_by`、`reservations.worker_session_id`、`leases.session_id`、events 的 actor 与 `detail.sessionId`，涵盖已派发但未 claim / 已 claim 过 / 创建过任务的调度会话）——不再把任务派给“已经发过一次的不活跃 agent”或“专门调度的 agent”，回落 `pi-peer-agent` 新建 worker；`createTask`/幂等重放返回的任务改用注入的 `now` 计算 overdue/stale（测试时钟确定性）。
 - 测试增至 66 用例：新增 boot/bootSession、任务创建者、历史已派发（未 claim）、历史已 claim worker、跨拍不再复用同会话等阴性控制。
 
