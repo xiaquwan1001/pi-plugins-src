@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.6.3 — 2026-12-18（repin）
+
+- 依赖 pin 同步：`pi-plugin-kit` 0.6.3→0.6.5、`pi-hub-client` 0.1.0→0.1.1、`pi-source-gate` 0.1.0→0.1.1、`pi-session-registry` 0.1.0→0.1.1（无代码/行为变化）。
+- 用例 61（未变）。
+
 ## 0.6.2 — 2026-12-18
 
 - hub 端点解析迁 L1 `pi-hub-client` 0.1.0（保留本包超时/重试/401 词表，HTTP 层留原包；新增依赖 `pi-hub-client`）。

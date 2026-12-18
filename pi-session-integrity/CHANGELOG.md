@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.10.2 — 2026-12-18（repin）
+
+- 依赖 pin 同步：`pi-plugin-kit` 0.6.1→0.6.5（无代码/行为变化）。
+- 用例 72（未变）。
+
 ## 0.10.1 — 2026-12-18
 
 - README 补「排障（失败看哪里）」章节：调试流水开关（`PI_SESSION_INTEGRITY_DEBUG` / `PI_SESSION_INTEGRITY_DEBUG_LOG`）、证据目录（`owners/` / `claims/` / `conflicts/` / `repairs/`）、只读盘点 CLI 与命令、退出码、全关开关、契约版本不符与已知限制。无代码/行为变化，用例数未变（72）。

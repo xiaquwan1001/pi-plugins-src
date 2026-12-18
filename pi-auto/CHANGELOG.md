@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 6.1.2 — 2026-12-18（capability-converge2：contract 去本地副本）
+
+- `src/contract.mjs`（契约出口 `pi-auto-unattended/contract`）的 `homeDir` / `agentDirOf` / `autoRoot` / `readJson` / `procStartOf` 去本地副本，委托 `pi-plugin-kit` 0.6.5（导出名/纯 Node 可用性/零副作用口径不变）。
+- `pi-plugin-kit` pin 0.6.3 → 0.6.5。
+- 用例 194（未变）。
+
 ## 6.1.1 — 2026-12-18（注入入口迁移 + kit 0.6.3 repin）
 
 - 消息注入改走 `pi-session-inject` 的 `injectUserMessage(pi, text, { deliverAs })`（替换直接的 `pi.sendUserMessage` 调用；行为/文案/审计不变），新增依赖 `pi-session-inject` 0.1.0。

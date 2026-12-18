@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.1.1 — 2026-12-18（capability-converge2：去本地副本）
+
+- 去本地副本：`pidAlive` / `readProcStart` / `expandHomeTilde` / `writePresenceJsonAtomic` 改委托 `pi-plugin-kit` 0.6.5（薄包装保持签名与旧口径；`registryRoot` 仍是 D2 `mailboxRoot` 唯一 owner）。
+- 新增依赖 `pi-plugin-kit` 0.6.5；README 口径改为「仅依赖零依赖 pi-plugin-kit」。
+- 用例 25（未变）。
+
 ## 0.1.0 — 2026-12-18
 
 - 首发：把在线名册（presence）独立成运行时状态服务。

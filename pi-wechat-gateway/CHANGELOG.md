@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.3 — 2026-12-18（capability-converge2）
+
+- `src/status.ts` 与 `src/main.ts` 的本地 `readJson` 删除，统一走 `pi-plugin-kit` `readJson`（status 侧保持失败返回 null、main 侧保持 `?? {}`）。
+- 依赖 pin 同步：`pi-plugin-kit` 0.6.3→0.6.5、`pi-session-registry` 0.1.0→0.1.1。
+- 用例 94（未变）。
+
 ## 0.10.2 — 2026-12-18
 
 - 审计 JSONL 追加改走 `pi-plugin-kit` 的 `appendAuditLine`（`maxBytes: Number.MAX_SAFE_INTEGER` 保持既有「不轮转」、`{ts, kind, ...fields}` 字段顺序与失败静默）；`pi-plugin-kit` pin 0.6.1 → 0.6.3。

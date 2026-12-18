@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-client",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hub endpoint resolution: a Node library depending only on the zero-dependency pi-plugin-kit, for pi-hub endpoint/config-dir/host normalization, token sources, auth headers, local-endpoint and managed-session predicates. No HTTP client.",
   "keywords": [
     "pi",

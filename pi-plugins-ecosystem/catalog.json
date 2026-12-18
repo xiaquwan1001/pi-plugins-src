@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -22,7 +22,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.12.3",
+      "version": "0.12.4",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -51,7 +51,7 @@
     {
       "dir": "pi-hub-client",
       "npm": "pi-hub-client",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -65,7 +65,7 @@
     {
       "dir": "pi-source-gate",
       "npm": "pi-source-gate",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -79,7 +79,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "6.1.1",
+      "version": "6.1.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -95,7 +95,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.4",
+      "version": "0.13.5",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -126,7 +126,7 @@
     {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -140,7 +140,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.10.1",
+      "version": "0.10.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -155,7 +155,7 @@
     {
       "dir": "pi-session-registry",
       "npm": "pi-session-registry",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -170,7 +170,7 @@
     {
       "dir": "pi-reload-queue",
       "npm": "pi-reload-queue",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -202,7 +202,7 @@
     {
       "dir": "web-search",
       "npm": "pi-web-search-local",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -219,7 +219,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.2",
+      "version": "0.6.3",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -240,7 +240,7 @@
     {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
-      "version": "0.10.2",
+      "version": "0.10.3",
       "kind": "tool",
       "tier": "optional",
       "loadsAs": [
@@ -298,7 +298,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
