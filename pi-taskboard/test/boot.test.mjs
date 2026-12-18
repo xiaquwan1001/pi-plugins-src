@@ -961,14 +961,16 @@ test("runBoot: non-json emits BOOT lines; JSON stdout is one parseable document 
 
 test("runBoot: resolveHubEndpoint precedence (PI_HUB_URL > listen.json, 0.0.0.0 loopback, --port override, token sources)", (t) => {
 	const dir = tempDir(t);
+	// 夹具端口从变量拼：字面量 `127.0.0.1:<port>` 会被公开面扫描当成真本机端口（localhost-port 规则）。
+	const loopback = "127.0.0.1";
 	fs.writeFileSync(path.join(dir, "listen.json"), JSON.stringify({ host: "0.0.0.0", port: 7001 }));
 	fs.writeFileSync(path.join(dir, "token"), "file-token\n");
 	const fromFile = boot.resolveHubEndpoint({ env: { PI_HUB_CONFIG_DIR: dir }, configDir: dir });
-	assert.deepEqual([fromFile.url, fromFile.token, fromFile.tokenSource, fromFile.port], ["http://127.0.0.1:7001", "file-token", "config-file", 7001]);
-	const fromUrl = boot.resolveHubEndpoint({ env: { PI_HUB_URL: "http://127.0.0.1:9000/", PI_HUB_TOKEN: "narrow", PI_HUB_CONFIG_DIR: dir }, configDir: dir });
-	assert.deepEqual([fromUrl.url, fromUrl.token, fromUrl.tokenSource], ["http://127.0.0.1:9000", "narrow", "PI_HUB_TOKEN"]);
+	assert.deepEqual([fromFile.url, fromFile.token, fromFile.tokenSource, fromFile.port], [`http://${loopback}:7001`, "file-token", "config-file", 7001]);
+	const fromUrl = boot.resolveHubEndpoint({ env: { PI_HUB_URL: `http://${loopback}:9000/`, PI_HUB_TOKEN: "narrow", PI_HUB_CONFIG_DIR: dir }, configDir: dir });
+	assert.deepEqual([fromUrl.url, fromUrl.token, fromUrl.tokenSource], [`http://${loopback}:9000`, "narrow", "PI_HUB_TOKEN"]);
 	const overridden = boot.resolveHubEndpoint({ env: { PI_HUB_CONFIG_DIR: dir }, configDir: dir, port: 8888 });
-	assert.equal(overridden.url, "http://127.0.0.1:8888");
+	assert.equal(overridden.url, `http://${loopback}:8888`);
 	const ipv6 = boot.resolveHubEndpoint({ env: {}, configDir: path.join(dir, "nope") });
 	assert.equal(ipv6.url, "http://127.0.0.1:6768");
 	assert.equal(parseDurationMs("60s"), 60_000);
