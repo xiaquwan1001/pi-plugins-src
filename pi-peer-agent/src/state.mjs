@@ -272,8 +272,9 @@ export function peersInCwd(entries, cwdReal) {
 
 /**
  * 复用目标：与 `pi-taskboard/src/mailbox.mjs:reusableSessionFor` 同一判据 ——
- * `busy === false` 严格空闲（缺失/`undefined` 不算）+ 排除子代理 run 归档 +
- * 同 cwd realpath（给了 `opts.cwd` 才比，没给则由调用方先筛好）。
+ * `busy === false` 严格空闲（缺失/`undefined` 不算）+ 排除子代理 run 归档 + 排除自动化托管会话
+ * （`boot === true` / `bootSession` 非空；值班/调度启动器不是 worker 复用目标）+ 同 cwd realpath
+ * （给了 `opts.cwd` 才比，没给则由调用方先筛好）。
  * @param {Array<Record<string, any>>} peers
  * @param {{cwd?:string, excludeSessionIds?:Set<string>}} [opts]
  * @returns {Record<string, any>|null}
@@ -285,6 +286,8 @@ export function pickReusablePeer(peers, opts = {}) {
 		if (!peer || typeof peer !== "object" || Array.isArray(peer)) continue;
 		if (peer.self === true) continue;
 		if (peer.busy !== false) continue;
+		if (peer.boot === true) continue;
+		if (typeof peer.bootSession === "string" && peer.bootSession.trim() !== "") continue;
 		const pid = Number(peer.pid);
 		if (!Number.isInteger(pid) || pid <= 0) continue;
 		if (isSubagentRunSessionFile(peer.sessionFile)) continue;
