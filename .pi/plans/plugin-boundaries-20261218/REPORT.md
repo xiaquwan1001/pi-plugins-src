@@ -62,3 +62,10 @@
 - `pi-taskboard/test/features.test.mjs` 初次 gate 运行曾失败于 `created.task.overdue`（`true !== false`），疑似真实日期跨过 2026-12-18 暴露夹具与真实时钟耦合；按父会话授权改为明确未来日期并连着两次实测 66/66 通过。该失败与 B1–B3 改动无依赖关系。
 - `tools/verify.sh` 的标签仍写 `contract（跨仓契约 C1-C32）`（未在本 lane 允许边界内改标签；实际跑 C1–C33）。
 - 未改其它包产品码；未 push；未发布 npm；未重启生产 hub。
+
+## 5. 独立复核 P2 收口（2026-12-18，父会话）
+
+- 复核报告：`/home/xuqianhui/pi-hub/.pi/plans/dispatch-r16/REVIEW-plug-bound.md`（PASS-WITH-NOTES，0 P0 / 0 P1 / 4 P2）。
+- P2-1 已修：`pickReusablePeer` 补齐排除自动化托管会话（`boot === true` / `bootSession` 非空），与 taskboard `reusableSessionFor`（commit `a3cf569` 新增）真正同口径；`reuse.test.mjs` 增 2 条阴性断言。
+- P2-2 归属登记：`a3cf569 fix(taskboard): pump 复用目标排除已派发/调度会话与 boot 自动化会话`（2026-12-18 09:55，追加到本批范围提交，含 `pi-taskboard/src/{core,mailbox,pump}.mjs` + 测试 + 文档）；目的即是为 B1「同口径」提供 taskboard 侧支撑，非越界修改。
+- P2-3 已修：`docs/ownership.md` 三处锚点对齐实际行号（`mailbox.mjs:190/:221`、`pump.mjs:186`）并同步本批新增行偏移（`state.mjs:282/:308/:325`）。

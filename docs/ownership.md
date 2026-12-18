@@ -167,7 +167,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 层 | 定义 | owner | 位置 |
 |---|---|---|---|
 | 信封（`【pi:handoff:kickoff】 # goal` + 尾巴） | 投递面，机械区分来源 | 投递方：TUI 路径 pi-agent-handoff；hub 路径 pi-hub（仓外，2026-12-18 确认维持） | `pi-agent-handoff/src/brief.ts`（`buildKickoff`/`buildPointerKickoff`/`POINTER_HINT`）；hub 侧 `pi-hub-server@0.59.0 src/handoff.mjs:52 kickoffText`（首行 tag、次行 `[交接] 来自会话 <from\|unattached>（cwd: …）`、有 goal 时第三行 `目标：<goal>`、空行后 brief 原样） |
-| 正文（brief） | 自包含任务正文；长度/归档归它 | 各触发源自己 | handoff `src/brief.ts`+`src/brief-compose.ts`；taskboard `src/pump.mjs:157 buildBrief`；mailbox `bin/mailbox-send` 原文 |
+| 正文（brief） | 自包含任务正文；长度/归档归它 | 各触发源自己 | handoff `src/brief.ts`+`src/brief-compose.ts`；taskboard `src/pump.mjs:186 buildBrief`；mailbox `bin/mailbox-send` 原文 |
 | 传输字段 `kickoff` | 纯字符串，校验+透传，**不拼标签** | pi-peer-agent | `src/policy.mjs:77 kickoffText`；`src/spawn-api.mjs` |
 
 长度口径分属三层：hub 下限 40 字符（peer-agent `src/transports/hub.mjs:47 HUB_MIN_BRIEF_CHARS`，handoff `src/config.ts` 默认 `minBriefChars:40`）；
@@ -192,8 +192,9 @@ token `PI_HUB_TOKEN` > `token` 文件）——保持两包独立实现（PLAN §
 contract-check C33 已覆盖这两条（客户端优先级 + attach 回退），并核对 `minBriefChars/maxBriefBytes` 常量 40/32768 与 hub capability 一致。
 
 **复用空闲会话判据唯一（2026-12-18 已裁定落地）**：唯一可复用判据 = `busy === false` 严格空闲（缺失/`undefined` 不算）+
-排除子代理 run 归档会话 + 同 cwd realpath。pi-peer-agent `src/state.mjs:281 pickReusablePeer` 已对齐该判据
-（另排除 `self:true` 与无效 pid）；taskboard `src/mailbox.mjs:187 reusableSessionFor` 同口径。
-复用投递 `src/state.mjs:322 deliverViaMailboxSend`：有 `sessionId` 走 `mailbox-send --session-id`（无则回退 `--pid`，
-身份选择器互斥），并带幂等 `--id`（`src/state.mjs:305 reuseDeliveryId`：同目标同正文同键，防重试重复投递）；
-taskboard 自己的复用投递仍走 `src/mailbox.mjs:216 sendReuseDispatch`。
+排除子代理 run 归档会话 + 排除自动化托管会话（`boot:true` / `bootSession` 非空）+ 同 cwd realpath。
+pi-peer-agent `src/state.mjs:282 pickReusablePeer` 已对齐该判据（另排除 `self:true` 与无效 pid）；
+taskboard `src/mailbox.mjs:190 reusableSessionFor` 同口径。
+复用投递 `src/state.mjs:325 deliverViaMailboxSend`：有 `sessionId` 走 `mailbox-send --session-id`（无则回退 `--pid`，
+身份选择器互斥），并带幂等 `--id`（`src/state.mjs:308 reuseDeliveryId`：同目标同正文同键，防重试重复投递）；
+taskboard 自己的复用投递仍走 `src/mailbox.mjs:221 sendReuseDispatch`。

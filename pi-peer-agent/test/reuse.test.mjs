@@ -113,6 +113,8 @@ test("A7 复用判据对齐 taskboard：busy===false 必中；busy=true/缺失/�
 		);
 		assert.equal(pick({ ...base, busy: false, cwd: path.join(iso.root, "other") }), null, "异 cwd 不命中");
 		assert.equal(pick({ ...base, busy: false, self: true }), null, "本会话自己不命中");
+		assert.equal(pick({ ...base, busy: false, boot: true }), null, "boot 自动化会话不命中");
+		assert.equal(pick({ ...base, busy: false, bootSession: "boot-1" }), null, "bootSession 非空不命中");
 		assert.equal(pick({ ...base, busy: false, pid: 0 }), null, "缺有效 pid 不命中");
 		assert.equal(
 			pickReusablePeer([{ ...base, busy: false }], { cwd, excludeSessionIds: new Set(["peer-1"]) }),
