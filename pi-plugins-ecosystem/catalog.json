@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.7",
+      "version": "0.3.8",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -50,7 +50,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.1",
+      "version": "0.13.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
