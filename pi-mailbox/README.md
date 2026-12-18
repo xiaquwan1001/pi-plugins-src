@@ -130,8 +130,8 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 
 | 谁 | 怎么写 |
 |---|---|
-| 默认（微信、`mailbox-send`、pi-auto 的 timer/nudge/bg-done） | 不写，用 `steer` |
-| 必须等这一轮干完（pi-auto 的 `handoff`） | 消息里 `"deliverAs": "followUp"`（或 `mailbox-send --follow-up`） |
+| 插队（默认；微信、`mailbox-send`、pi-auto 的 timer/nudge/bg-done） | 不写（`steer`），或 `mailbox-send --steer` / `--deliver-as steer` |
+| 排队（必须等这一轮干完；pi-auto 的 `handoff`） | 消息里 `"deliverAs": "followUp"`（或 `mailbox-send --follow-up` / `--deliver-as followUp`） |
 | 整个进程回退旧口径 | `PI_MAILBOX_DELIVER=followUp` |
 
 同一批合并的 pi-auto 消息取**保守**口径：批里只要有一条是 `followUp`，整批 `followUp`；全是 `steer` 才 `steer`
@@ -150,7 +150,9 @@ mailbox-send -C ~/some/repo "消息"    # 该目录下**恰好一个**会话时�
 mailbox-send --all "消息…"           # 显式广播：所有在线的手开会话（默认跳过自动化托管会话；按 pid 去重）
 mailbox-send --all --to role:reviewer "…" # 显式 --all 优先：广播给**所有**满足 --to 的会话（与 `--to … --all` 换序同义）
 mailbox-send --id req-42 "消息…"      # 幂等键：同一个 id 重复投递（重试/双击）读方只投一次
-mailbox-send --follow-up "消息…"      # 等这一轮收尾再插（默认下一个窗口就插）
+mailbox-send --steer "消息…"          # 插队：下一个窗口就插（默认）
+mailbox-send --follow-up "消息…"      # 排队：等这一轮收尾再插
+mailbox-send --deliver-as steer|followUp "消息…"  # 同一口径的显式写法
 mailbox-send --no-pin "消息…"         # 不盖收件实例指纹（旧写方形，逃生口）
 mailbox-send -n …                   # 干跑，只打印会投给谁
 mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳过自己，见下）

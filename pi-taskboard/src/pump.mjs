@@ -285,15 +285,25 @@ export function pumpOnce(opts = {}) {
 				const planned = [];
 				const quota = { count: spawnsThisHour(env, now), limit: spawnQuota(env) };
 				const allow = readAllowFile(env);
+				// dryRun 不写 reservation ⇒ 自己维护“已计划占用”的板/全局并发，才能和真实 picks 对上。
+				const plannedBoards = new Map();
+				let plannedTotal = 0;
 				for (const task of readyTasks(db)) {
 					const counts = activeCounts(db, task.board);
+					const boardCap = boardMaxParallel(db, task.board);
+					const used = plannedBoards.get(task.board) ?? 0;
+					const gmax = globalMax(env);
 					let reason = null;
 					if (!workspaceAllowed(allow, task.cwd)) reason = "cwd_not_allowed";
 					else if (spawnCooldownActive(task, now)) reason = "budget:spawn_cooldown";
-					else if (boardMaxParallel(db, task.board) > 0 && counts.board >= boardMaxParallel(db, task.board)) reason = "budget:board_parallel";
-					else if (globalMax(env) > 0 && counts.global >= globalMax(env)) reason = "budget:global_parallel";
+					else if (boardCap > 0 && counts.board + used >= boardCap) reason = "budget:board_parallel";
+					else if (gmax > 0 && counts.global + plannedTotal >= gmax) reason = "budget:global_parallel";
 					else if (quota.limit > 0 && quota.count >= quota.limit) reason = "budget:peer_hour";
-					if (!reason) quota.count += 1;
+					if (!reason) {
+						quota.count += 1;
+						plannedTotal += 1;
+						plannedBoards.set(task.board, used + 1);
+					}
 					planned.push({ taskId: task.id, title: task.title, cwd: task.cwd, action: reason ? "skip" : "would-spawn", queueReason: reason });
 				}
 				return { ok: true, dryRun: true, planned };
@@ -309,20 +319,19 @@ export function pumpOnce(opts = {}) {
 				const quota = { count: spawnsThisHour(env, now), limit: spawnQuota(env) };
 				const allow = readAllowFile(env);
 				const chosen = [];
-				const usedBoards = new Map();
 				for (const task of readyTasks(db)) {
 					const counts = activeCounts(db, task.board);
 					const boardCap = boardMaxParallel(db, task.board);
-					const used = usedBoards.get(task.board) ?? 0;
 					if (!workspaceAllowed(allow, task.cwd)) continue;
 					if (spawnCooldownActive(task, now)) continue;
-					if (boardCap > 0 && counts.board + used >= boardCap) continue;
+					// reserveOne 立刻把任务置 reserved，下一轮的 counts 已含本次已选任务；
+					// 不能再叠加 chosen.length/usedBoards（旧实现双计，导致 cap=N 实际只派 N-1 个）。
+					if (boardCap > 0 && counts.board >= boardCap) continue;
 					const gmax = globalMax(env);
-					if (gmax > 0 && counts.global + chosen.length >= gmax) continue;
+					if (gmax > 0 && counts.global >= gmax) continue;
 					if (quota.limit > 0 && quota.count >= quota.limit) break;
 					const reservation = reserveOne(db, env, task, now);
 					chosen.push({ task: { ...task }, reservation });
-					usedBoards.set(task.board, used + 1);
 					quota.count += 1;
 					const bmax = pumpBatchMax(env);
 					if (bmax > 0 && chosen.length >= bmax) break;

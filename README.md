@@ -26,7 +26,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 |---|---|---|
 | `pi-agent-handoff` | `pi-agent-handoff` | session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针（`kickoffMode:"pointer"`；带 `【pi:handoff:kickoff】` 标签… |
 | `pi-auto` | `pi-auto-unattended` | 启动面 = `pi-hub boot`（外部项目 `the hub project`，按 boot-sessions.json 开会话；本包只驱动自己所在会话）。 |
-| `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（0.4.0 起默认 block；临时根 = $TMPDIR + /tmp + /var/tmp）；图片读不按截断处理（0.4.1）；用例 87 |
+| `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（0.4.0 起默认 block；临时根 = $TMPDIR + /tmp + /var/tmp）；图片读不按截断处理（0.4.1）；用例 88 |
 | `pi-mailbox` | `pi-mailbox` | 外部脚本（收尾/watchdog/只读跟随）给正在跑的交互会话递一句话，文件信箱 + presence 名册（0.6.2 起清死 pid 名册文件）；支持 expiresAt 拦截过期件… |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零状态的叶子工具包：agentDir/expandHome/readJson/writeJsonAtomic/rotateLog/rotateLogUnique/procStart/pidAlive/shellQuote/onc… |
 | `pi-reload-queue` | `pi-reload-queue` | 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime；空闲立即 ctx.reload()… |

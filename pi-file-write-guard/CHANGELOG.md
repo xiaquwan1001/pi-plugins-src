@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.5 — 2026-12-18
+
+- 修 `sed -i` / `perl -i` 误报（`src/bashgate.ts`）：旧实现在**整条命令**的 token 列表里找 `-i*`，
+  `sed -n … | grep -iE`、`find … -iname`、`xelatex -interaction=…`、`git rebase -i` 都被判成
+  `sed_inplace`。2026-12-18 全量回放（近 30 天 951 条 bash_mutation 拦截）实测：380 条 `sed_inplace`
+  里 141 条是误报（近 7 天 273 条里 112 条，占全部拦截 14%）。
+  - 现在只在同一个 simple-command 段、且只看 sed/perl **自己的 option 段**（遇第一个非 `-` 参数即停，
+    `-e`/`-f` 的值跳过）；`-i` 只认 `-i`、`--in-place`、`-i.bak`（点后缀）、`-iE`/`-ni`/`-pi` 短簇，
+    不认 `-iname`/`-interaction`。
+  - 行为不变：真正的 `sed -i`、`perl -i`、`xargs sed -i`、`find -exec sed -i` 照旧拦。
+- 用例 87 → 88（新增「`-i` 只在 sed/perl 自己的 option 段里」分组：5 条误报必放 + 5 条真 in-place 必拦）。
+
 ## 0.4.4 — 2026-12-13
 
 - 发布本版把「未发布」的 bash 面带进 npm：新增 `src/bashface.ts`（把「绕过 write/edit 门」的那一面从扩展里

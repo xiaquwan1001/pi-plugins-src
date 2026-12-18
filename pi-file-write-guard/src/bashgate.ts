@@ -200,11 +200,31 @@ function tokens(command: string): string[] {
 	return command.split(/\s+/).filter((t) => t.length > 0);
 }
 
-function hasFlag(toks: string[], flagExact: string, flagPrefix: string, longFlag: string): string | undefined {
-	for (const t of toks) {
-		if (t === flagExact || t === longFlag || (flagPrefix && t.startsWith(flagPrefix) && t.length > flagPrefix.length)) {
-			return t;
+/**
+ * 在「sed/perl 自己的 option 段」里找 in-place 开关。
+ *
+ * 只看同一个 simple-command 段、且 **遇第一个非 `-` 参数即停**（那是 sed 的 script / perl 的脚本名）。
+ * 2026-12-18 修：旧实现在整条命令的全部 token 里找 `-i*`，于是
+ * `sed -n 1,80p f | grep -iE x`、`find . -iname '*.rs'`、`xelatex -interaction=nonstopmode` 都被
+ * 判成 `sed -i`（近 30 天 141/380 次 sed_inplace 是误报；近 7 天占全部拦截 14%）。
+ *
+ * `-i` 前缀只认 in-place 的合法写法：`-i`、`--in-place`、`-i.bak`（GNU 后缀）、`-iE`/`-ni`（短簇），
+ * 不认 `-iname`/`-interaction` 这类长选项。
+ */
+function inPlaceFlag(toks: string[], toolIdx: number): string | undefined {
+	for (let i = toolIdx + 1; i < toks.length; i += 1) {
+		const t = toks[i] as string;
+		if (!t.startsWith("-") || t === "-" || t.startsWith("--")) {
+			if (t === "--in-place") return t;
+			if (!t.startsWith("-") || t === "-") break; // script / 文件名：option 段结束
+			continue;
 		}
+		if (t === "-i") return t;
+		if (/^-i\.[^\s]+$/.test(t)) return t; // -i.bak
+		if (/^-i[A-Za-z0-9]{1,2}$/.test(t)) return t; // -iE / -ibk
+		if (/^-[A-Za-z]{1,4}$/.test(t) && t.includes("i")) return t; // -ni / -pi / -Ei
+		// 带参数的选项：下一个 token 是它的值，不是新的 option。
+		if (t === "-e" || t === "-f" || t === "--expression" || t === "--file") i += 1;
 	}
 	return undefined;
 }
@@ -215,12 +235,17 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 	const toks = tokens(masked);
 
 	// In-place editors: `sed -i`, `sed -i.bak`, `perl -i`, `perl -i.bak`, `--in-place`.
-	const toolMatch = masked.match(/(?:^|[;\s|&])(sed|perl)\b/);
-	if (toolMatch) {
-		const flag = hasFlag(toks, "-i", "-i", "--in-place");
-		if (flag) {
-			const tool = toolMatch[1];
-			return { kind: tool === "perl" ? "perl_inplace" : "sed_inplace", snippet: `${tool} ${flag}` };
+	// 按 simple-command 段逐个看：`sed -n … | grep -i` 里的 `-i` 不属于 sed（见 inPlaceFlag）。
+	for (const segment of masked.split(/[;|&\n]+/)) {
+		const segToks = tokens(segment);
+		for (let i = 0; i < segToks.length; i += 1) {
+			const base = (segToks[i] as string).split("/").pop();
+			if (base !== "sed" && base !== "perl") continue;
+			const flag = inPlaceFlag(segToks, i);
+			if (flag) {
+				return { kind: base === "perl" ? "perl_inplace" : "sed_inplace", snippet: `${base} ${flag}` };
+			}
+			break; // 同一个 sed 只判一次
 		}
 	}
 

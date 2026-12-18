@@ -1,6 +1,6 @@
 {
   "name": "pi-file-write-guard",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools: every gate blocks by default and each rule can be downgraded to warn or off via codes, plus a tripwire for bash commands that mutate a file behind the agent's back.",
   "license": "MIT",
   "author": "Qianhui Xu",

@@ -1,0 +1,13 @@
+[Unit]
+Description=pi-taskboard 预约会话调度（每 5 分钟判一次 at/every 条目；替代 pi-hub-boot-schedule.timer）
+
+[Timer]
+# 每 5 分钟一拍：`at` 的落点误差因此 <= 5 分钟。
+OnCalendar=*:0/5
+# 关机跨过 at 窗口后开机补跑一次：判定是纯函数 + boot-state.json 去重（补跑上界 23h），
+# 重放不会重复拉起，所以 Persistent=true 是安全且必要的。
+Persistent=true
+Unit=taskboard-boot-schedule.service
+
+[Install]
+WantedBy=timers.target

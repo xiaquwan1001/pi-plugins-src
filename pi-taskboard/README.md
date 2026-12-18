@@ -28,7 +28,7 @@
 - **资源互斥**：`create --lock key[:amount]`（缺省 capacity=1 即互斥锁；如 `repo:write`、`adb:P40Pro`、`port:8080`、`mem:1024`）。
   `resource set <key> <capacity>` 设容量；claim 事务内校验并加锁，release/终态/回收时随 lease 一起删除（锁无独立 TTL）。
   **不双写** `build-slot` / `mem-slot` / `dev-lease`：硬件额度仍由 worker 自己调 slots，板只管命名互斥与板级并发。
-- **并发上限**：板级 `max_parallel`（缺省 0 = 不限制，`taskboard config <board> --max-parallel N`）、全局 `PI_TASKBOARD_MAX_PARALLEL`（缺省 0 = 不限制）；约束 pump 与 claim，`--force` 可越权并留 event。
+- **并发上限（可设，决定同时跑几个 peer）**：板级 `max_parallel`（缺省 0 = 不限制，`taskboard config <board> --max-parallel N`，存 DB 下一拍即生效）、全局 `PI_TASKBOARD_MAX_PARALLEL`（缺省 0 = 不限制）、单拍批量 `PI_TASKBOARD_PUMP_BATCH`；pump 每拍对每条 ready 任务各拉起/复用一个 peer，同一拍最多派 `max_parallel` 个（`PI_TASKBOARD_MAX_PARALLEL` 为全局跨板上限）；约束 pump 与 claim，`--force` 可越权并留 event。
 - **任务等级（`level`）**：`p0 > p1 > p2(默认) > p3`，与数值 `priority` 正交；可领取排序 = `priority DESC, level ASC, seq ASC`；`list --level pN` 过滤。
 - **时效性（`due_at` / `expires_at`）**：创建/更新可给 ISO 8601 或 `YYYY-MM-DD`（按 UTC 00:00 归一；`none` 清空）。
   `due_at <= now` ⇒ `overdue`（只标记、仍可领取）；`expires_at <= now` ⇒ `stale`（**陈旧即失效**：`ready=false`，自动 claim 跳过、按 id claim 报 `task-stale`，`--force` 可越权；`update <id> --expires-at <when>` 续期）。
@@ -58,6 +58,7 @@ taskboard resource set <key> <capacity> ; taskboard resource list
 taskboard config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none
 taskboard run --cwd . -- <cmd...>                # claim→注入 TASK_ID/TASK_ATTEMPT/TASK_TOKEN→跑→done/fail
 taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
+taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--state F] [--wait-ready 60s] [--desktop-grace 5m] [--port N]
 ```
 
 `--json` 成功 `{ok:true,...}`，失败 `{ok:false,reason,message,exitCode}`；人类输出带标签头
@@ -92,17 +93,58 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 - **失败不影响板状态与退出码**：只记 `notify.failed` event（带 reason/exitCode/message）；成功记 `notify.sent`；无订阅目标则不调用 `mailbox-send`、不记 event。
 - 边界：只经 `mailbox-send` CLI，不自己解析 mailbox 根 / 不读 presence（不新增 mailbox 根读方，`docs/ownership.md` 读者表不变）。
 
+## boot（开机/预约拉起会话；调度判定归本包）
+
+`taskboard boot` 把「开机/预约按白名单拉起 hub 会话」的调度/判定从 hub 侧下沉到 pi-taskboard：
+判定链、去重/配额状态、桌面闸门都在本包；hub 只留薄 HTTP 接口（`/v1/health`、`/v1/sessions`、
+`/v1/workspaces`、`/v1/usage`、`POST /v1/sessions`）。
+
+- 配置（与 hub `boot-sessions.json` v1 完全兼容）：
+  `{version:1, limits:{kickoffsPerDay?, costPerDayUsd?}, sessions:[{cwd, name?, model?, enabled?, maxAgeHours?, at?, every?, windowMinutes?, quota?/limits?}]}`。
+  `prompt` 字段 **deprecated**：仍可被解析（不报错），归一化为 `prompt:null` 并收集 `warnings:[{code:"prompt_deprecated", index, cwd, field:"prompt", message}]`，忽略不执行。
+  路径：`PI_TASKBOARD_BOOT_CONFIG` > `PI_HUB_CONFIG_DIR/boot-sessions.json` > `~/.config/pi-hub/boot-sessions.json`；
+  `--config FILE` 覆盖；坏配置/字段非法退出码 2 并报字段名。
+- 状态（与 hub `boot-state.json` v2 完全兼容，可读 v1）：
+  `{version:2, runs:{"<realCwd>|<tick>":ISO}, days:{"YYYY-MM-DD":{realCwd:{kickoffs:N}}}}`，只留最近 7 天。
+  路径 `--state` >（`--config` 时同目录的 `boot-state.json`）> `PI_TASKBOARD_BOOT_STATE` > `<agentDir>/state/taskboard/boot-state.json`。
+- tick 分工：`--tick boot` 只跑无 `at/every` 条目（带桌面闸门）；`--tick schedule` 只跑有 `at/every` 的条目（不过闸门）；`--tick all`（默认）都跑。
+- 判定顺序与 skip reason（与 hub 一致）：schedule（`not_due` / `ran_recently` / `expired_at`）→ `disabled` → `inactive`
+  → `missing_dir` → `live` → `expired`（`maxAgeHours`，默认 24h）→ `quota_kickoffs` / `quota_cost` → `too_many_live`。
+  `at` 补跑上界 23h（闭区间），`windowMinutes` 默认 10（范围 1–120）；`every` 为 5 段 cron（本地时区）。
+- 桌面闸门：只对 `boot` tick 生效；`--desktop-grace 5m` 时若 `systemctl --user is-active graphical-session.target` 在 boot+grace 前变为
+  active ⇒ 整批 skip `desktop_present`；读不到 `/proc/stat btime` 只 warn（grace 从此刻起算）；`schedule/all` 带该参数只 warn 忽略；`--dry-run` 不等待。
+- hub 端点：`PI_HUB_URL` 优先；否则 `PI_HUB_CONFIG_DIR/listen.json`（`0.0.0.0`/`::` 归一回环）或 `http://127.0.0.1:6768`；`--port N` 覆盖端口。
+  token：`PI_HUB_TOKEN` > `<configDir>/token`，请求带 `Authorization: Bearer <token>`。`--wait-ready 60s` 轮询 `/v1/health` 到超时。
+- 建会话（单通道注入）：`POST /v1/sessions` **一律带 `boot:true`**，首轮由 pi-auto boot-brief 从项目 `.pi/boot/INBOX.md`/pointers 注入；
+  不再调 `POST /prompt`、不 `DELETE` 会话、无 prompt 重试/promptFailed 分支（`prompt` 字段已废弃，只 warn+忽略）；
+  响应 `boot` 回显缺失/`false` 只 warn（`boot_env=unsupported` / `boot_env=attached`）不 skip。
+- 状态只在成功 `BOOT ok` 后写（dry-run / skip 不写）；写失败只 warn 不改退出码。
+- 输出：非 JSON 一行一条 `BOOT ok id=... cwd=...` / `BOOT skip cwd=... reason=...` / `BOOT quota ...` / `BOOT warn ...`
+  （含 `BOOT warn prompt_deprecated cwd=... index=... field=prompt ...`）；
+  `--json` stdout 只有一个 JSON（含 `file/missing/dryRun/warnings/gate/liveBefore/willOpen/liveAfter/quota/opened/skipped`，`opened` 项 `prompt:null`），warn 走 stderr。
+- 退出码：配置读不了 / JSON 坏 / 字段非法 / 用法错 = 2；其余（含全 skip）= 0。
+- systemd user 单元模板：`systemd/taskboard-boot.{service,timer}`（`OnBootSec=90s`、`Persistent=false`、带 `--desktop-grace 5m`）与
+  `systemd/taskboard-boot-schedule.{service,timer}`（`OnCalendar=*:0/5`、`Persistent=true`），替代旧的 `pi-hub-boot*.{service,timer}`。
+  安装（本包不自动装/不停服务）：
+  `cp systemd/taskboard-boot*.{service,timer} ~/.config/systemd/user/` → `systemctl --user daemon-reload` →
+  `systemctl --user enable --now taskboard-boot.timer taskboard-boot-schedule.timer`。两单元 `Requires=pi-hub.service` / `After=pi-hub.service`。
+
 ## 环境变量与默认值
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_TASKBOARD_STATE` | `<agentDir>/state/taskboard` | 状态根（`board.db`、`briefs/`） |
-| `PI_TASKBOARD_MAX_PARALLEL` | `3` | 全局并发上限（含 reserved/doing） |
+| `PI_TASKBOARD_MAX_PARALLEL` | `0`（不限制） | 全局并发上限（含 reserved/doing；跨板，pump 与 claim 共用） |
+| `PI_TASKBOARD_PUMP_BATCH` | `0`（不限制） | 单拍 pump 最多派发条数 |
 | `PI_SPAWN_ALLOW_FILE` / `PI_TASKBOARD_ALLOW_FILE` | `PI_AUTO_AGENT_STATE/takeover/allow.json` > `<agentDir>/state/auto/takeover/allow.json` | pump 的 `--source auto` 允许列表（解析与真实路径比较与 pi-peer-agent 同式、fail-closed；`PI_TASKBOARD_ALLOW_FILE` 仅作本包测试覆盖） |
 | `PI_TASKBOARD_PEER_BIN` | `pi-peer-agent` | pump 调用的 spawn CLI |
 | `PI_SPAWN_MAX_PER_HOUR` | `0`（不限制） | pump 预检与 pi-peer-agent 共用的每小时 spawn 上限（read ledger） |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知与 pump 复用路径调用的 mailbox CLI（测试/覆盖用） |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时（超时按未知/失败软处理） |
+| `PI_TASKBOARD_BOOT_CONFIG` | 无 | boot 配置覆盖（否则 `PI_HUB_CONFIG_DIR/boot-sessions.json` 或 `~/.config/pi-hub/boot-sessions.json`） |
+| `PI_TASKBOARD_BOOT_STATE` | `<agentDir>/state/taskboard/boot-state.json` | boot 去重/日计数状态覆盖（`--state` 优先；`--config` 时默认跟随配置目录） |
+| `PI_HUB_CONFIG_DIR` / `PI_HUB_URL` / `PI_HUB_TOKEN` | `~/.config/pi-hub` / — | boot 读取 hub 端点与 token（`PI_HUB_URL` 优先于 `listen.json`；token 优先 `PI_HUB_TOKEN` 否则 `token` 文件） |
+| `PI_HUB_MAX_LIVE` | `0`（不限制） | boot 的 `too_many_live` 上限（`<configDir>/settings.json` 的 `maxLive` 优先） |
 | `PI_TASKBOARD_POINTER_FILE` | 无 | 全局指针文件覆盖：没有任何 board 配 `pointer_file` 时用它做自动刷新；`index` 未给 `--file` 时的兜底 |
 
 `pi-taskboard` 还只读 `<agentDir>/state/session-spawn/spawns/` 统计近 1 小时 spawn 次数（与 `pi-peer-agent` 同口径：ledger 记录 `at` 落在 `[now-1h, now]` 且 `reused !== true`；坏文件跳过）。
@@ -113,12 +155,13 @@ taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 - 需要 Node ≥22.19（`node:sqlite` 在 Node 24 已实测；WAL 模式）。
 - `pump` 需要可用的 `pi-peer-agent`（hub 可达、目标 cwd 在 `allow.json` 启用）；工具/CLI 本身不需要 hub。
 - systemd user timer 单元模板在 `systemd/taskboard-pump.{service,timer}`；装到 `~/.config/systemd/user/` 后 `systemctl --user daemon-reload && systemctl --user enable --now taskboard-pump.timer`。
+- boot systemd user 单元模板：`systemd/taskboard-boot.{service,timer}` 与 `systemd/taskboard-boot-schedule.{service,timer}`（需 hub 在跑；替代 `pi-hub-boot*.{service,timer}`；安装方式同上，`enable --now taskboard-boot.timer taskboard-boot-schedule.timer`）。
 - 不依赖 `pi-orchestrator`；与旧插件并存时两者各自独立状态根，建议退役旧包后再启用 pump。
 
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 59 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移
+npm test -w pi-taskboard     # 91 用例：并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、假 hub fetch 与 CLI 接线）
 npm run typecheck -w pi-taskboard
 ```
 

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { cli, tempBoard, writeAllow } from "./helpers.mjs";
-import { claimTask, createTask, showTask } from "../src/core.mjs";
+import { claimTask, createTask, setBoardConfig, showTask } from "../src/core.mjs";
 import { pumpOnce, parseAllowDocument, countSpawnsThisHour } from "../src/pump.mjs";
 import { openDb } from "../src/db.mjs";
 
@@ -245,4 +245,66 @@ test("pump spawn quota counts ledger at-window and excludes reused (matches peer
 	assert.equal(result.dispatched.length, 1);
 	assert.equal(showTask(t1.id, { env: g.env }).task.state, "reserved");
 	assert.equal(showTask(t2.id, { env: g.env }).task.state, "todo");
+});
+
+
+test("pump parallel: board max_parallel=N dispatches N peers in one tick (no double counting); dry-run matches", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	writeAllow(g.env, g.cwd, true);
+	const tasks = [];
+	for (let i = 0; i < 4; i++) {
+		tasks.push(createTask({ title: `parallel-${i}`, cwd: g.cwd }, { env: g.env, now: 1000 + i }).task);
+	}
+	setBoardConfig(tasks[0].board, { maxParallel: 3 }, { env: g.env, now: 1100 });
+
+	// dry-run 必须和真实 picks 同口径：3 个 would-spawn，第 4 个 budget:board_parallel
+	const dry = pumpOnce({ env: g.env, now: 2000, dryRun: true });
+	assert.equal(dry.planned.filter((p) => p.action === "would-spawn").length, 3);
+	assert.equal(dry.planned.filter((p) => p.queueReason === "budget:board_parallel").length, 1);
+
+	const seen = [];
+	const spawnFn = (_bin, args) => {
+		seen.push(args);
+		const id = `sess-par-${seen.length}`;
+		return { status: 0, stdout: JSON.stringify({ ok: true, sessionId: id, pid: 5000 + seen.length }), stderr: "" };
+	};
+	// spawnFn 由 pump 按 (args) 调用；用包装把当前调用序号映射成唯一 sessionId
+	const wrapped = (args) => spawnFn(null, args);
+	const r1 = pumpOnce({ env: g.env, now: 2000, spawnFn: wrapped });
+	assert.equal(r1.ok, true);
+	assert.equal(seen.length, 3, "board cap=3 must spawn 3 peers in the same tick");
+	const states1 = tasks.map((task) => showTask(task.id, { env: g.env }).task.state);
+	assert.deepEqual(states1.filter((x) => x === "reserved").length, 3);
+	assert.deepEqual(states1.filter((x) => x === "todo").length, 1);
+	// 已满员时下一拍不再派发
+	const r2 = pumpOnce({ env: g.env, now: 2500, spawnFn: wrapped });
+	assert.equal(r2.dispatched.length, 0);
+	assert.equal(seen.length, 3);
+});
+
+test("pump parallel: global PI_TASKBOARD_MAX_PARALLEL caps peers across boards in one tick", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	writeAllow(g.env, g.cwd, true);
+	g.env.PI_TASKBOARD_MAX_PARALLEL = "2";
+	const tasks = [];
+	for (let i = 0; i < 3; i++) {
+		tasks.push(createTask({ title: `global-${i}`, cwd: g.cwd }, { env: g.env, now: 1000 + i }).task);
+	}
+	setBoardConfig(tasks[0].board, { maxParallel: 0 }, { env: g.env, now: 1100 });
+	const dry = pumpOnce({ env: g.env, now: 2000, dryRun: true });
+	assert.equal(dry.planned.filter((p) => p.action === "would-spawn").length, 2);
+	assert.equal(dry.planned.filter((p) => p.queueReason === "budget:global_parallel").length, 1);
+	let calls = 0;
+	const r = pumpOnce({
+		env: g.env,
+		now: 2000,
+		spawnFn: () => {
+			calls += 1;
+			return { status: 0, stdout: JSON.stringify({ ok: true, sessionId: `sess-g-${calls}`, pid: 6000 + calls }), stderr: "" };
+		},
+	});
+	assert.equal(calls, 2, "global max_parallel=2 must cap concurrent dispatches at 2");
+	assert.equal(r.dispatched.length, 2);
 });

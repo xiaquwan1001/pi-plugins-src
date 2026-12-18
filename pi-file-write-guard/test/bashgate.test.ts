@@ -59,6 +59,23 @@ describe("bash mutation detection", () => {
 		assert.equal(detect("echo hi | sed 's/h/H/'"), undefined);
 	});
 
+	// 2026-12-18：`-i` 只在 sed/perl 自己的 option 段里找。旧实现对整条命令的 token 找 `-i*`，
+	// 把 `grep -iE`、`find -iname`、`xelatex -interaction=…` 全判成 `sed -i`
+	// （近 30 天 141/380 次 sed_inplace 误报，占近 7 天全部拦截的 14%）。
+	it("scopes the -i flag to sed/perl's own option list", () => {
+		assert.equal(detect("sed -n '1,80p' a.md | grep -iE 'xvfb|gdk'"), undefined);
+		assert.equal(detect("find . -maxdepth 4 -iname 'UPDATE.APP'"), undefined);
+		assert.equal(detect("xelatex -interaction=nonstopmode hw8.tex"), undefined);
+		assert.equal(detect("sed -n '810,830p' pubspec.lock; find ~/.pub-cache -iname '*get*'"), undefined);
+		assert.equal(detect("cd /tmp && sed -n '1,118p' cloth.md | grep -i -E 'Noto Serif'"), undefined);
+		// 真正的 in-place 写法（含短簇 / 后缀）仍然拦
+		assert.equal(detect("sed -iE 's/a/b/' f.txt")?.kind, "sed_inplace");
+		assert.equal(detect("sed -ni 's/a/b/p' f.txt")?.kind, "sed_inplace");
+		assert.equal(detect("sed -i -e 's/a/b/' f.txt")?.kind, "sed_inplace");
+		assert.equal(detect("find . -name '*.rs' -exec sed -i 's/a/b/' {} +")?.kind, "sed_inplace");
+		assert.equal(detect("perl -pi -e 's/a/b/' f.txt")?.kind, "perl_inplace");
+	});
+
 	// 2026-12-05 审计：`>` 出现在引号里不是重定向，但旧实现按整串正则匹配，把它们全判成文件变异。
 	it("ignores redirection-looking text inside quotes", () => {
 		assert.equal(detect('git commit -m "fix: a > b"'), undefined);
