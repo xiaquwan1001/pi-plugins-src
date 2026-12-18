@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.6.1 — 2026-12-18（名册读面转出 registry + kit 0.6.3 repin）
+
+- 名册读写判据（`listPresence` / `listLivePresence` / `peerSessionPresence` / `peersInCwd` 等）统一来自 `pi-session-registry/lib`，`src/state.mjs` 不再自带第二份实现；新增依赖 `pi-session-registry` 0.1.0。
+- 审计追加改走 `pi-plugin-kit` 的 `appendAuditLine`（对外字段不变）；`pi-plugin-kit` pin 0.6.1 → 0.6.3。
+- 用例 61（未变）。
+
 ## 0.6.0 — 2026-12-18
 
 **后来者通报默认关闭（opt-in）+ 新增只读 `/peers` 查询 + 压缩 `spawn_peer_session` 描述**

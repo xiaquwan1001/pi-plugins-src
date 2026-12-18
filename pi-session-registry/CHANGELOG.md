@@ -14,4 +14,5 @@
   启动自愈 + 60s 节流 GC；stale ctx 只 teardown 不刷屏；labels 丢弃/截断告警落 `<root>/logs/error.log`；
   不注册任何 tool / command。
 - 磁盘路径/字段保持 `<mailboxRoot>/presence/<pid>.json` 兼容（`contractVersion: 2`）；`delivered` 不再计算（省略，读方按可选）。
+- 依赖 pin `pi-plugin-kit` 0.6.3（writer 扩展的审计落盘走其 `appendAuditLine`）。
 - 用例：库判据 + 扩展生命周期 + 异常退出样本（死 pid / 过期心跳 / procStart 不符 / 半截 JSON / token 不符不删）。

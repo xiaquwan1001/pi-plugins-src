@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.3.1 — 2026-12-18（注入入口迁移 + kit 0.6.3 repin）
+
+- 命令注入改走 `pi-session-inject` 的 `injectCommand(pi, RELOAD_COMMAND)`（settled 派发与快捷键两处；try/catch 与审计不变），新增依赖 `pi-session-inject` 0.1.0。
+- 审计追加改走 `pi-plugin-kit` 的 `appendAuditLine`（对外字段/追加语义不变）；`pi-plugin-kit` pin 0.6.1 → 0.6.3。
+- 用例 25（未变）。
+
 ## 0.3.0 — 2026-12-18
 
 **`reload_runtime` 改为延迟暴露（`exposure:"deferred"`）+ 清掉陈旧 idle 文案**

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.3 — 2026-12-18（名册读写收敛到 registry + 注入入口迁移）
+
+- 在线名册（presence）读写收敛到 `pi-session-registry`：本包不再是名册写方（不再写 presence / 心跳 / labels / presence GC），presence 读取与 GC 判据转出 `pi-session-registry/lib`（`presence.mjs` / `contract.writePresenceFile` / `gc.ts` 改薄）；新增依赖 `pi-session-registry` 0.1.0。
+- 消息注入改走 `pi-session-inject` 的 `injectUserMessage(pi, buildUserContent(...), { deliverAs })`（thenable 返回值保留）；`src/delivery.ts` 的 `isStaleCtx` 保留旧导出名、委托 `isStaleContextError`；新增依赖 `pi-session-inject` 0.1.0。
+- `bin/contract-check.mjs` 与 `contract.md` 同步（C1/C20/C28 等读方/写方判据更新，契约版本不变）；用例 141（未变）。
+
 ## 0.12.2 — 2026-12-18
 
 - `bin/contract-check.mjs` C16（pi-auto 会话状态回灌不变量）夹具显式设 `PI_AUTO_IDLE_NUDGE=5m`，配合

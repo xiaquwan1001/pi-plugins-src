@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.3 — 2026-12-18（注入入口迁移 + kit 0.6.3 repin）
+
+- 消息注入改走 `pi-session-inject`：`/handoff-new` 派发用 `injectCommand(pi, "/handoff-new", { deliverAs: "followUp" })`，replacement kickoff 用 `injectUserMessage(replacementCtx, kickoff, { deliverAs: "steer" })`（thenable 与 `.catch` 行为保持）；新增依赖 `pi-session-inject` 0.1.0。
+- 审计追加改走 `pi-plugin-kit` 的 `appendAuditLine`（对外的 `appendHandoffAudit` 签名与 JSONL 字段不变）；`pi-plugin-kit` pin 0.6.1 → 0.6.3。
+- 用例 139（+6 skip，未变）。
+
 ## 0.13.2 — 2026-12-18（补发 0.13.1 之后的 acceptance 衔接改动）
 
 - 补发提交 6b6a635 已落盘的改动（此前未 bump 版本导致 npm 同版本 tarball 与本地内容漂移）：`session_handoff` 新增 `acceptance` 字段、brief 合成追加 taskboard 快照/未收尾项、provider 校验与失败文案、README/SKILL 同步；行为以该提交为准，用例 139（+6 skip）。

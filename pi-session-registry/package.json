@@ -59,6 +59,6 @@
     }
   },
   "dependencies": {
-    "pi-plugin-kit": "0.6.1"
+    "pi-plugin-kit": "0.6.3"
   }
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8 — 2026-12-18（注入入口迁移）
+
+- `alt+u` 的 `/undo` 委托注入改走 `pi-session-inject` 的 `injectCommand(pi, SHORTCUT_DELEGATE)`（命令通道仍强制 `expandPromptTemplates`，行为不变）；新增依赖 `pi-session-inject` 0.1.0。
+- 用例 14（未变）。
+
 ## 0.1.7 — 2026-12-18
 
 - README 补「环境变量」章节：本包无环境变量/开关，配置只有装载面（`settings.json` 的 `packages` 或 `pi install npm:pi-undo-stack`）；行为边界见文首。无代码/行为变化，用例数未变（14）。
