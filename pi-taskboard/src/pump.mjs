@@ -154,6 +154,35 @@ function readyTasks(db) {
 	return out;
 }
 
+/**
+ * 复用目标排除集合：taskboard 已经「碰过」的会话不再当 worker 目标。
+ * 证据三源：任务创建者（专门调度的 agent）、reservation/lease 记录的 worker、events 里的 actor 与
+ * detail.sessionId（含未 claim 的 pump.spawned/pump.reused）。`pump` / `cli` 这类非会话 actor 不算。
+ */
+function exclusionSessionIds(db) {
+	const out = new Set();
+	const add = (value) => {
+		if (typeof value !== "string") return;
+		const sid = value.trim();
+		if (!sid || sid === "pump" || sid === "cli") return;
+		out.add(sid);
+	};
+	for (const row of db.prepare("SELECT created_by FROM tasks WHERE created_by IS NOT NULL").all()) add(row.created_by);
+	for (const row of db.prepare("SELECT worker_session_id FROM reservations WHERE worker_session_id IS NOT NULL").all()) add(row.worker_session_id);
+	for (const row of db.prepare("SELECT session_id FROM leases WHERE session_id IS NOT NULL").all()) add(row.session_id);
+	for (const row of db.prepare("SELECT actor, detail FROM events").all()) {
+		add(row.actor);
+		if (!row.detail) continue;
+		try {
+			const d = JSON.parse(row.detail);
+			if (d && typeof d === "object") add(d.sessionId);
+		} catch {
+			/* 坏 detail 不影响排除集合的其它来源 */
+		}
+	}
+	return out;
+}
+
 function buildBrief(task, reservation, now) {
 	const heartbeatAt = iso(now + 30 * 60 * 1000);
 	return [
@@ -312,7 +341,7 @@ export function pumpOnce(opts = {}) {
 				/* 轮转为旁路，不阻塞派发 */
 			}
 			let peersCache = null;
-			const usedReuseSessions = new Set();
+			const usedReuseSessions = new Set(exclusionSessionIds(db));
 			const mailboxTimeoutMs = opts.mailboxTimeoutMs;
 			const getPeers = () => {
 				if (peersCache === null) {

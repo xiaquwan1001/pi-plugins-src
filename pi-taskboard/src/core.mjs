@@ -565,7 +565,7 @@ function createTaskInner(db, input, ctx) {
 				sameDeps &&
 				sameNotify;
 			if (!same) return stateError("idem-conflict", `idempotency key ${idemKey} already used with different payload`, { taskId: existing.id });
-			return { ok: true, idempotent_replay: true, task: decorate(db, existing) };
+			return { ok: true, idempotent_replay: true, task: decorate(db, existing, { now }) };
 		}
 	}
 	const seqRow = db.prepare("SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM tasks").get();
@@ -618,7 +618,7 @@ function createTaskInner(db, input, ctx) {
 		},
 	});
 	const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-	return { ok: true, idempotent_replay: false, task: decorate(db, row) };
+	return { ok: true, idempotent_replay: false, task: decorate(db, row, { now }) };
 }
 
 export function createTask(input, opts = {}) {

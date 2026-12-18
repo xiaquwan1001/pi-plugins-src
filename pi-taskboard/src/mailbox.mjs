@@ -180,7 +180,10 @@ export function isSubagentRunSessionFile(file) {
 /**
  * 选同 cwd 的空闲真·平级会话：
  * - `busy` 必须**严格等于 false**（缺失/未知不当作空闲，`busy:true` 跳过）；
- * - 排除本会话（`self:true`）与子代理 run 归档；
+ * - 排除本会话（`self:true`）、子代理 run 归档、自动化托管会话（`boot:true` / `bootSession` 非空——
+ *   值班/专门调度的启动器会话不是 worker，mailbox 默认发送面也跳过它们）；
+ * - 排除 `excludeSessionIds`（调用方传入：本拍已用，以及 taskboard 已派发/参与过/创建过任务的会话——
+ *   不允许把任务再派给已经发过一次的不活跃会话或调度者会话）；
  * - 必须有 `sessionId`（按 `--session-id` 钉实例投递）；
  * - cwd 按 realpath 精确匹配。
  */
@@ -191,6 +194,8 @@ export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set()) {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
 		if (entry.self === true) continue;
 		if (entry.busy !== false) continue;
+		if (entry.boot === true) continue;
+		if (typeof entry.bootSession === "string" && entry.bootSession.trim() !== "") continue;
 		const pid = Number(entry.pid);
 		if (!Number.isInteger(pid) || pid <= 0) continue;
 		const sessionId = typeof entry.sessionId === "string" ? entry.sessionId.trim() : "";

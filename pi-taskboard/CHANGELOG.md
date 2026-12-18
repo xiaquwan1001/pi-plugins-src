@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 未发布
+
+- **修复 pump 复用目标误派**：`reusableSessionFor` 增加排除自动化托管会话（`boot:true` / `bootSession` 非空，专门调度的 boot/值班会话）与 taskboard 历史会话（`tasks.created_by`、`reservations.worker_session_id`、`leases.session_id`、events 的 actor 与 `detail.sessionId`，涵盖已派发但未 claim / 已 claim 过 / 创建过任务的调度会话）——不再把任务派给“已经发过一次的不活跃 agent”或“专门调度的 agent”，回落 `pi-peer-agent` 新建 worker；`createTask`/幂等重放返回的任务改用注入的 `now` 计算 overdue/stale（测试时钟确定性）。
+- 测试增至 66 用例：新增 boot/bootSession、任务创建者、历史已派发（未 claim）、历史已 claim worker、跨拍不再复用同会话等阴性控制。
+
 ## 0.1.0 — 2026-12-17
 
 - 首个版本（M0/M1）：SQLite 任务板（`<agentDir>/state/taskboard/board.db`），状态机
