@@ -21,7 +21,6 @@ const {
 	DESKTOP_UNIT,
 	MAX_WINDOW_MINUTES,
 	MIN_WINDOW_MINUTES,
-	PROMPT_RETRY_DELAYS,
 	awaitDesktopGate,
 	bootStateContent,
 	bootStateKey,
@@ -113,7 +112,6 @@ test("boot constants: version/window/catch-up/tick/state schema", () => {
 	assert.equal(AT_CATCH_UP_MS, 23 * 3_600_000);
 	assert.equal(BOOT_DAY_KEEP, 7);
 	assert.equal(BOOT_EXIT_CONFIG, 2);
-	assert.deepEqual(PROMPT_RETRY_DELAYS, [500, 1000, 2000]);
 	assert.equal(DEFAULT_POLL_MS, 5000);
 	assert.equal(DESKTOP_UNIT, "graphical-session.target");
 	assert.equal(boot.bootConfigPath("/c"), path.join("/c", "boot-sessions.json"));
@@ -189,6 +187,12 @@ test("parseBootConfig: defaults, missing optional fields, bad values report fiel
 	assert.equal(cfg.version, 1);
 	assert.deepEqual(cfg.sessions.map((s) => [s.enabled, s.maxAgeHours]), [[true, 24], [false, 2], [true, 1], [true, 24]]);
 	assert.deepEqual([cfg.sessions[0].name, cfg.sessions[0].model, cfg.sessions[2].prompt], [null, null, null]);
+	assert.deepEqual(cfg.sessions.map((s) => s.prompt), [null, null, null, null]);
+	assert.equal(cfg.warnings.length, 2);
+	assert.deepEqual(
+		cfg.warnings.map((w) => [w.code, w.index, w.cwd, w.field]),
+		[["prompt_deprecated", 0, "/abs/one", "prompt"], ["prompt_deprecated", 2, "/abs/three", "prompt"]],
+	);
 	assert.deepEqual([cfg.sessions[2].at, cfg.sessions[2].windowMinutes, cfg.sessions[3].every], ["2026-12-11T09:00", 30, "0 9 * * 1-5"]);
 	assert.deepEqual(cfg.sessions[0].limits, { kickoffsPerDay: 5, costPerDayUsd: 1.5 });
 	assert.deepEqual(cfg.sessions[3].limits, { kickoffsPerDay: 2, costPerDayUsd: 1.5 });
@@ -204,7 +208,6 @@ test("parseBootConfig: defaults, missing optional fields, bad values report fiel
 		['{"version":1,"sessions":[{"cwd":"rel"}]}', "sessions[0].cwd"],
 		['{"version":1,"sessions":[{"cwd":"/a","enabled":"yes"}]}', "sessions[0].enabled"],
 		['{"version":1,"sessions":[{"cwd":"/a","maxAgeHours":0}]}', "sessions[0].maxAgeHours"],
-		['{"version":1,"sessions":[{"cwd":"/a","prompt":1}]}', "sessions[0].prompt"],
 		['{"version":1,"sessions":[{"cwd":"/a","at":"2026-12-11T09:00","every":"0 9 * * *"}]}', "at"],
 		['{"version":1,"sessions":[{"cwd":"/a","at":"2026-12-11T09:00","windowMinutes":0}]}', "windowMinutes"],
 		['{"version":1,"sessions":[{"cwd":"/a","at":"2026-12-11T09:00","windowMinutes":121}]}', "windowMinutes"],
@@ -529,7 +532,25 @@ test("systemd unit templates: flags, timers, dependency and timeout budget invar
 
 // ---------- 6. runBoot：HTTP 薄客户端与判定/写盘口径 ----------
 
-test("runBoot: no prompt sends boot:true, prompt omits it (source-level negative control too)", async (t) => {
+test("parseBootConfig: prompt deprecated warns+normalizes to null; absent/null prompt no warning", () => {
+	const cfg = parseBootConfig(
+		JSON.stringify({ version: 1, sessions: [{ cwd: "/abs/a", prompt: "干活" }, { cwd: "/abs/b" }, { cwd: "/abs/c", prompt: null }] }),
+	);
+	assert.deepEqual(cfg.sessions.map((s) => s.prompt), [null, null, null]);
+	assert.deepEqual(
+		cfg.warnings.map((w) => [w.code, w.index, w.cwd, w.field]),
+		[["prompt_deprecated", 0, "/abs/a", "prompt"]],
+	);
+	assert.match(cfg.warnings[0].message, /boot-brief/);
+	const noPrompt = parseBootConfig(JSON.stringify({ version: 1, sessions: [{ cwd: "/abs/b" }] }));
+	assert.deepEqual(noPrompt.warnings, []);
+	// prompt 任意类型都不再是配置错误（只 warn 并忽略）
+	const weird = parseBootConfig(JSON.stringify({ version: 1, sessions: [{ cwd: "/abs/d", prompt: 1 }] }));
+	assert.equal(weird.sessions[0].prompt, null);
+	assert.equal(weird.warnings[0].code, "prompt_deprecated");
+});
+
+test("runBoot: prompt deprecated is warn+ignored, all opens always send boot:true (unconditional guard)", async (t) => {
 	const dir = tempDir(t);
 	const a = path.join(dir, "a");
 	const b = path.join(dir, "b");
@@ -551,15 +572,14 @@ test("runBoot: no prompt sends boot:true, prompt omits it (source-level negative
 	assert.equal(result.code, 0, result.stderr);
 	const data = JSON.parse(result.stdout.trim());
 	assert.equal(data.opened.length, 2);
+	assert.deepEqual(data.warnings.map((w) => [w.code, w.index, w.cwd]), [["prompt_deprecated", 0, a]]);
+	assert.match(result.stderr, /BOOT warn prompt_deprecated cwd=.* index=0 field=prompt/);
 	const openReqs = requests.filter((r) => r.method === "POST" && r.path === "/v1/sessions");
-	const promptOpen = openReqs.find((r) => r.body.cwd === a);
-	const nopromptOpen = openReqs.find((r) => r.body.cwd === b);
-	assert.ok(promptOpen);
-	assert.equal(Object.hasOwn(promptOpen.body, "boot"), false, "有 prompt 的条目不得带 boot 位");
-	assert.equal(nopromptOpen.body.boot, true, "无 prompt 的条目必须带 boot:true");
-	const promptReqs = requests.filter((r) => r.method === "POST" && /\/prompt$/.test(r.path));
-	assert.equal(promptReqs.length, 1);
-	assert.deepEqual(promptReqs[0].body, { text: "干活" });
+	assert.equal(openReqs.length, 2);
+	for (const req of openReqs) assert.equal(req.body.boot, true, `所有 open 一律 boot:true（含带 prompt 的条目）：${JSON.stringify(req.body)}`);
+	assert.equal(requests.filter((r) => r.method === "POST" && /\/prompt$/.test(r.path)).length, 0);
+	assert.equal(requests.filter((r) => r.method === "DELETE").length, 0);
+	assert.ok(data.opened.every((o) => o.prompt === null));
 	// 状态随 --config 目录，runs 两条 + days 各 +1
 	const stateFile = path.join(dir, "boot-state.json");
 	const ledger = readBootLedger(stateFile);
@@ -568,17 +588,15 @@ test("runBoot: no prompt sends boot:true, prompt omits it (source-level negative
 	assert.equal(ledger.runs.has(`${realpathSafe(b)}|boot`), true);
 	assert.equal(ledger.days[localDateKey(new Date(1_700_000_000_000))]?.[realpathSafe(a)]?.kickoffs, 1);
 
-	// 阴控：源码里只允许条件式 boot:true，改无条件必红。
+	// 阴控：源码必须无条件 `boot: true`；把该行去掉（模拟旧条件式/缺失）判据必红。
 	const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "src", "boot.mjs"), "utf8");
-	const hasConditional = (s) => /\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/.test(s);
-	const hasStray = (s) =>
-		/\bboot:\s*true\b/.test(s.replace(/\/\/[^\n]*/g, "").replace(/\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/g, ""));
-	assert.equal(hasConditional(src), true);
-	assert.equal(hasStray(src), false);
-	assert.equal(hasConditional(src.replace(/\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/, "boot: true,")), false);
+	const hasAlwaysBoot = (s) =>
+		/body:\s*\{[\s\S]{0,300}?boot:\s*true,\s*\}/.test(s.replace(/\/\/[^\n]*/g, "")) && !/\.\.\.\(prompt\s*\?/.test(s);
+	assert.equal(hasAlwaysBoot(src), true, "POST /v1/sessions body 必须无条件 boot:true");
+	assert.equal(hasAlwaysBoot(src.replace(/boot:\s*true,/g, "")), false, "阴性控制：缺 boot:true 必红");
 });
 
-test("runBoot: dry-run performs zero writes and sends no open/prompt; JSON still reports wouldPrompt", async (t) => {
+test("runBoot: dry-run performs zero writes and sends no open/prompt; opened has prompt:null", async (t) => {
 	const dir = tempDir(t);
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
@@ -596,12 +614,14 @@ test("runBoot: dry-run performs zero writes and sends no open/prompt; JSON still
 	assert.equal(result.code, 0);
 	const data = JSON.parse(result.stdout.trim());
 	assert.equal(data.dryRun, true);
-	assert.equal(data.opened[0].wouldPrompt, true);
+	assert.equal(data.opened[0].prompt, null);
+	assert.equal("wouldPrompt" in data.opened[0], false);
+	assert.equal(data.warnings.length, 1);
 	assert.equal(requests.some((r) => r.method === "POST"), false);
 	assert.equal(fs.existsSync(path.join(dir, "boot-state.json")), false);
 });
 
-test("runBoot: boot echo unsupported/attached only warns (never skips); missing id for prompt counts open_failed", async (t) => {
+test("runBoot: boot echo unsupported/attached only warns (never skips); null session id still opens without prompt", async (t) => {
 	const dir = tempDir(t);
 	const a = path.join(dir, "a");
 	const b = path.join(dir, "b");
@@ -621,68 +641,15 @@ test("runBoot: boot echo unsupported/attached only warns (never skips); missing 
 	assert.equal(result.code, 0);
 	const data = JSON.parse(result.stdout.trim());
 	const openedCwds = data.opened.map((o) => o.cwd).sort();
-	assert.deepEqual(openedCwds, [a, b].sort());
+	assert.deepEqual(openedCwds, [a, b, c].sort());
 	assert.equal(result.stderr.includes("boot_env=unsupported"), true);
 	assert.equal(result.stderr.includes("boot_env=attached"), true);
 	assert.equal(result.stderr.includes(`cwd=${b}`), true);
-	assert.equal(data.skipped.some((s) => s.reason === "open_failed" && s.cwd === c), true);
+	assert.equal(result.stderr.includes("BOOT warn prompt_deprecated"), true);
+	assert.equal(data.skipped.length, 0);
 	assert.equal(requests.filter((r) => /\/prompt$/.test(r.path)).length, 0);
-});
-
-test("runBoot: prompt failure retries 4x, stops session; at writes runs only; every writes neither", async (t) => {
-	const dir = tempDir(t);
-	const atDir = path.join(dir, "at");
-	const everyDir = path.join(dir, "every");
-	fs.mkdirSync(atDir);
-	fs.mkdirSync(everyDir);
-	const now = new Date();
-	const pad = (n) => String(n).padStart(2, "0");
-	const at = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
-	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(
-		cfgFile,
-		JSON.stringify({ version: 1, sessions: [{ cwd: atDir, at, prompt: "x" }, { cwd: everyDir, every: "* * * * *", prompt: "y" }] }),
-	);
-	const { fetchImpl, requests } = fakeHub({
-		"GET /v1/sessions": { sessions: [], total: 0, live: true },
-		"POST /v1/sessions": (req) => ({ status: 201, body: { session: { id: req.body.cwd === atDir ? "id-at" : "id-every" }, boot: true } }),
-		"POST /v1/sessions/id-at/prompt": { status: 409, body: { error: { code: "prompt_rejected", message: "busy" } } },
-		"POST /v1/sessions/id-every/prompt": { status: 409, body: { error: { code: "prompt_rejected", message: "busy" } } },
-	});
-	const atMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes()).getTime();
-	const clock = makeClock(atMs + 60_000);
-	const result = await runBoot({
-		tick: "schedule",
-		config: cfgFile,
-		json: true,
-		env: baseEnv(),
-		fetchImpl,
-		now: () => clock.now(),
-		sleep: clock.sleep,
-	});
-	assert.equal(result.code, 0);
-	const data = JSON.parse(result.stdout.trim());
-	assert.equal(data.opened.length, 0);
-	assert.equal(data.skipped.filter((s) => s.reason === "prompt_rejected" && s.promptFailed).length, 2);
-	const promptAt = requests.filter((r) => r.path === "/v1/sessions/id-at/prompt");
-	const promptEvery = requests.filter((r) => r.path === "/v1/sessions/id-every/prompt");
-	assert.equal(promptAt.length, 4);
-	assert.equal(promptEvery.length, 4);
-	assert.equal(clock.sleeps.length, 6, "每次失败重试 3 次，共 2 条 × 3 = 6 次退避");
-	const delAt = requests.filter((r) => r.method === "DELETE" && r.path === "/v1/sessions/id-at");
-	const delEvery = requests.filter((r) => r.method === "DELETE" && r.path === "/v1/sessions/id-every");
-	assert.equal(delAt.length, 1);
-	assert.equal(delEvery.length, 1);
-	const ledger = readBootLedger(path.join(dir, "boot-state.json"));
-	assert.equal(ledger.runs.has(`${realpathSafe(atDir)}|schedule`), true);
-	assert.equal(ledger.runs.has(`${realpathSafe(everyDir)}|schedule`), false);
-	assert.equal(Object.values(ledger.days).every((row) => !row[realpathSafe(atDir)] && !row[realpathSafe(everyDir)]), true);
-	// 下一个 5 分钟 tick：at 条目 ran_recently（不重复 spawn）
-	const last = ledger.runs.get(`${realpathSafe(atDir)}|schedule`);
-	assert.deepEqual(scheduleDecision({ cwd: atDir, at, windowMinutes: 10 }, last + 5 * 60_000, last), {
-		run: false,
-		reason: "ran_recently",
-	});
+	assert.equal(requests.filter((r) => r.method === "DELETE").length, 0);
+	assert.ok(requests.filter((r) => r.method === "POST" && r.path === "/v1/sessions").every((r) => r.body.boot === true));
 });
 
 test("runBoot: live!==true => hub_too_old; unreachable => hub_unreachable; no state written", async (t) => {
@@ -982,7 +949,8 @@ test("runBoot: non-json emits BOOT lines; JSON stdout is one parseable document 
 	const { fetchImpl } = fakeHub({ "GET /v1/sessions": { sessions: [], total: 0, live: true } });
 	const human = await runBoot({ config: cfgFile, env: baseEnv(), fetchImpl, now: () => 1_700_000_000_000 });
 	assert.equal(human.code, 0);
-	assert.match(human.stdout, /BOOT ok id=sid-1 cwd=.* prompt=none/);
+	assert.match(human.stdout, /BOOT ok id=sid-1 cwd=/);
+	assert.equal(/BOOT ok .*prompt=/.test(human.stdout), false, "BOOT ok 行不再带 prompt=...");
 	const jsonRes = await runBoot({ config: cfgFile, json: true, env: baseEnv(), fetchImpl, now: () => 1_700_000_000_000 });
 	assert.equal(jsonRes.stderr, "");
 	const parsed = JSON.parse(jsonRes.stdout.trim());

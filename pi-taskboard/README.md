@@ -97,10 +97,11 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 
 `taskboard boot` 把「开机/预约按白名单拉起 hub 会话」的调度/判定从 hub 侧下沉到 pi-taskboard：
 判定链、去重/配额状态、桌面闸门都在本包；hub 只留薄 HTTP 接口（`/v1/health`、`/v1/sessions`、
-`/v1/workspaces`、`/v1/usage`、`POST /prompt`、`DELETE /v1/sessions/:id`）。
+`/v1/workspaces`、`/v1/usage`、`POST /v1/sessions`）。
 
 - 配置（与 hub `boot-sessions.json` v1 完全兼容）：
-  `{version:1, limits:{kickoffsPerDay?, costPerDayUsd?}, sessions:[{cwd, name?, model?, prompt?, enabled?, maxAgeHours?, at?, every?, windowMinutes?, quota?/limits?}]}`。
+  `{version:1, limits:{kickoffsPerDay?, costPerDayUsd?}, sessions:[{cwd, name?, model?, enabled?, maxAgeHours?, at?, every?, windowMinutes?, quota?/limits?}]}`。
+  `prompt` 字段 **deprecated**：仍可被解析（不报错），归一化为 `prompt:null` 并收集 `warnings:[{code:"prompt_deprecated", index, cwd, field:"prompt", message}]`，忽略不执行。
   路径：`PI_TASKBOARD_BOOT_CONFIG` > `PI_HUB_CONFIG_DIR/boot-sessions.json` > `~/.config/pi-hub/boot-sessions.json`；
   `--config FILE` 覆盖；坏配置/字段非法退出码 2 并报字段名。
 - 状态（与 hub `boot-state.json` v2 完全兼容，可读 v1）：
@@ -114,12 +115,13 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
   active ⇒ 整批 skip `desktop_present`；读不到 `/proc/stat btime` 只 warn（grace 从此刻起算）；`schedule/all` 带该参数只 warn 忽略；`--dry-run` 不等待。
 - hub 端点：`PI_HUB_URL` 优先；否则 `PI_HUB_CONFIG_DIR/listen.json`（`0.0.0.0`/`::` 归一回环）或 `http://127.0.0.1:6768`；`--port N` 覆盖端口。
   token：`PI_HUB_TOKEN` > `<configDir>/token`，请求带 `Authorization: Bearer <token>`。`--wait-ready 60s` 轮询 `/v1/health` 到超时。
-- 建会话：`POST /v1/sessions`，**只有无 prompt 的条目带 `boot:true`**（有 prompt 带 boot 会与 pi-auto boot-brief 双投）；响应 `boot` 回显缺失/`false` 只 warn（`boot_env=unsupported` / `boot_env=attached`）不 skip。
-  有 prompt 时再 `POST /v1/sessions/:id/prompt`（失败重试 3 次，仍失败则 `DELETE /v1/sessions/:id` 停掉刚开会话）；
-  one-shot `at` 条目 prompt 失败只写 runs 去重（不计 kickoff），`every` 条目下次可再试。
+- 建会话（单通道注入）：`POST /v1/sessions` **一律带 `boot:true`**，首轮由 pi-auto boot-brief 从项目 `.pi/boot/INBOX.md`/pointers 注入；
+  不再调 `POST /prompt`、不 `DELETE` 会话、无 prompt 重试/promptFailed 分支（`prompt` 字段已废弃，只 warn+忽略）；
+  响应 `boot` 回显缺失/`false` 只 warn（`boot_env=unsupported` / `boot_env=attached`）不 skip。
 - 状态只在成功 `BOOT ok` 后写（dry-run / skip 不写）；写失败只 warn 不改退出码。
-- 输出：非 JSON 一行一条 `BOOT ok id=... cwd=... prompt=sent|none` / `BOOT skip cwd=... reason=...` / `BOOT quota ...` / `BOOT warn ...`；
-  `--json` stdout 只有一个 JSON（含 `file/missing/dryRun/gate/liveBefore/willOpen/liveAfter/quota/opened/skipped`），warn 走 stderr。
+- 输出：非 JSON 一行一条 `BOOT ok id=... cwd=...` / `BOOT skip cwd=... reason=...` / `BOOT quota ...` / `BOOT warn ...`
+  （含 `BOOT warn prompt_deprecated cwd=... index=... field=prompt ...`）；
+  `--json` stdout 只有一个 JSON（含 `file/missing/dryRun/warnings/gate/liveBefore/willOpen/liveAfter/quota/opened/skipped`，`opened` 项 `prompt:null`），warn 走 stderr。
 - 退出码：配置读不了 / JSON 坏 / 字段非法 / 用法错 = 2；其余（含全 skip）= 0。
 - systemd user 单元模板：`systemd/taskboard-boot.{service,timer}`（`OnBootSec=90s`、`Persistent=false`、带 `--desktop-grace 5m`）与
   `systemd/taskboard-boot-schedule.{service,timer}`（`OnCalendar=*:0/5`、`Persistent=true`），替代旧的 `pi-hub-boot*.{service,timer}`。

@@ -1,9 +1,11 @@
 // boot.mjs —— `taskboard boot`：开机/预约按白名单拉起会话（调度判定归 pi-taskboard）。
 //
 // 语义逐条对齐 pi-hub 的 boot 判定链与 CLI 行为（只做 HTTP 薄客户端，不引 hub 源码、不 shell 调 hub）：
-//   - 配置 v1：`{version:1, limits?, sessions:[{cwd,name?,model?,prompt?,enabled?,maxAgeHours?,
+//   - 配置 v1：`{version:1, limits?, sessions:[{cwd,name?,model?,enabled?,maxAgeHours?,
 //     at?,every?,windowMinutes?,quota?/limits?}]}`，默认 `~/.config/pi-hub/boot-sessions.json`
 //     （`PI_TASKBOARD_BOOT_CONFIG` > `PI_HUB_CONFIG_DIR/boot-sessions.json` > 默认）。
+//     `prompt` 字段已废弃：解析不报错、归一化 `prompt:null` 并收 warnings（prompt_deprecated），首轮由
+//     pi-auto boot-brief 从项目 `.pi/boot/INBOX.md`/pointers 单通道注入；`POST /v1/sessions` 一律带 `boot:true`。
 //   - 状态 v2：`{version:2, runs:{<realCwd>|<tick>:ISO}, days:{<YYYY-MM-DD>:{<realCwd>:{kickoffs:N}}}}`，
 //     与 hub 的 boot-state.json 完全兼容（可读 v1，只留最近 7 天）。
 //   - 判定顺序：schedule → disabled → inactive → missing_dir → live → expired →
@@ -42,9 +44,6 @@ export const AT_CATCH_UP_MS = 23 * 3_600_000;
 /** `POST /v1/sessions` 的超时（服务端要真 spawn pi 并等 ready，实测 5–6 s）。 */
 export const BOOT_OPEN_TIMEOUT_MS = 60_000;
 export const DEFAULT_HUB_PORT = 6768;
-
-/** prompt 失败时的重试退避（最多重试 3 次，总等待 3.5 s）；sleep 可注入。 */
-export const PROMPT_RETRY_DELAYS = [500, 1000, 2000];
 
 /** 桌面闸门：轮询间隔与判据 unit。 */
 export const DEFAULT_POLL_MS = 5000;
@@ -424,6 +423,7 @@ export function parseBootConfig(raw) {
 	const list = data.sessions ?? [];
 	if (!Array.isArray(list)) throw new BootConfigError("sessions 必须是数组");
 	const globalLimits = normalizeLimits(data.limits, "limits");
+	const warnings = [];
 	const sessions = list.map((item, index) => {
 		if (!item || typeof item !== "object" || Array.isArray(item)) {
 			throw new BootConfigError(`sessions[${index}] 必须是对象`);
@@ -438,13 +438,23 @@ export function parseBootConfig(raw) {
 			throw new BootConfigError(`sessions[${index}].maxAgeHours 必须是正数`);
 		}
 		const schedule = normalizeSchedule(item, `sessions[${index}]`);
+		// `prompt` 已废弃：不再作为首轮正文（单通道 boot-brief），只收一条 warning 并归一化为 null。
+		if (item.prompt !== undefined && item.prompt !== null) {
+			warnings.push({
+				code: "prompt_deprecated",
+				index,
+				cwd,
+				field: "prompt",
+				message: `sessions[${index}].prompt 已废弃（首轮由 pi-auto boot-brief 从项目 .pi/boot/INBOX.md / pointers 注入），已忽略`,
+			});
+		}
 		// 兼容条目级 `quota`（hub 现有字段）与 `limits`（别名）。
 		const itemLimits = item.quota !== undefined && item.quota !== null ? item.quota : item.limits;
 		return {
 			cwd,
 			name: optionalString(item.name, "name", index),
 			model: optionalString(item.model, "model", index),
-			prompt: optionalString(item.prompt, "prompt", index),
+			prompt: null,
 			enabled,
 			maxAgeHours,
 			at: schedule.atMs === null ? null : String(item.at).trim(),
@@ -453,7 +463,7 @@ export function parseBootConfig(raw) {
 			limits: effectiveLimits(globalLimits, itemLimits, `sessions[${index}].quota`),
 		};
 	});
-	return { version, sessions, limits: globalLimits };
+	return { version, sessions, limits: globalLimits, warnings };
 }
 
 export function readBootConfig(configDir, { readFile = fs.readFileSync } = {}) {
@@ -466,7 +476,7 @@ export function readBootFile(file, { readFile = fs.readFileSync } = {}) {
 		raw = readFile(file, "utf8");
 	} catch (err) {
 		if (err?.code === "ENOENT") {
-			return { version: BOOT_CONFIG_VERSION, sessions: [], file, missing: true };
+			return { version: BOOT_CONFIG_VERSION, sessions: [], warnings: [], file, missing: true };
 		}
 		throw new BootConfigError(`读不了 ${file}：${err?.code ?? err?.message ?? err}`);
 	}
@@ -601,19 +611,9 @@ function openFailureReason(err) {
 	return "open_failed";
 }
 
-function promptFailureReason(err) {
-	const code = err?.code;
-	if (code === "session_locked") return "session_locked";
-	if (code === "prompt_rejected") return "prompt_rejected";
-	return openFailureReason(err);
-}
-
 export async function executeBoot({
 	decisions = [],
 	openSession,
-	promptSession,
-	stopSession = async () => {},
-	sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	log = () => {},
 	dryRun = false,
 } = {}) {
@@ -626,14 +626,13 @@ export async function executeBoot({
 			continue;
 		}
 		if (dryRun) {
-			const wouldPrompt = Boolean(decision.prompt);
-			opened.push({ ...decision, id: null, wouldPrompt });
-			log(`BOOT dry-run cwd=${decision.realCwd} would_prompt=${wouldPrompt ? "yes" : "no"}`);
+			opened.push({ ...decision, prompt: null, id: null });
+			log(`BOOT dry-run cwd=${decision.realCwd}`);
 			continue;
 		}
 		let session;
 		try {
-			session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model, prompt: decision.prompt });
+			session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model });
 		} catch (err) {
 			const reason = openFailureReason(err);
 			skipped.push({ ...decision, action: "skip", reason });
@@ -641,38 +640,8 @@ export async function executeBoot({
 			continue;
 		}
 		const id = session?.id ?? session?.session?.id ?? null;
-		let promptSent = false;
-		if (decision.prompt) {
-			if (!id) {
-				skipped.push({ ...decision, action: "skip", reason: "open_failed", id });
-				log(`BOOT skip cwd=${decision.realCwd} reason=open_failed`);
-				continue;
-			}
-			let lastErr = null;
-			for (let attempt = 0; attempt <= PROMPT_RETRY_DELAYS.length; attempt++) {
-				try {
-					await promptSession(id, decision.prompt);
-					promptSent = true;
-					break;
-				} catch (err) {
-					lastErr = err;
-					if (attempt < PROMPT_RETRY_DELAYS.length) await sleep(PROMPT_RETRY_DELAYS[attempt]);
-				}
-			}
-			if (!promptSent) {
-				const reason = promptFailureReason(lastErr);
-				try {
-					await stopSession(id);
-				} catch (err) {
-					log(`BOOT warn stop_failed id=${id} err=${err?.message ?? err}`);
-				}
-				skipped.push({ ...decision, action: "skip", reason, id, openedId: id, promptFailed: true });
-				log(`BOOT skip cwd=${decision.realCwd} reason=${reason}`);
-				continue;
-			}
-		}
-		opened.push({ ...decision, id, promptSent });
-		log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd} prompt=${promptSent ? "sent" : "none"}`);
+		opened.push({ ...decision, prompt: null, id });
+		log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd}`);
 	}
 	return { opened, skipped };
 }
@@ -869,7 +838,7 @@ export function bootUsage() {
 		"  --tick boot      只跑无 at/every 条目（带桌面闸门）",
 		"  --tick schedule  只跑有 at/every 条目（不过桌面闸门）",
 		"  --tick all       都跑（默认）",
-		"  --dry-run        只判定并打印 would_prompt，不建会话、不写状态",
+		"  --dry-run        只判定并打印将拉起的会话，不建会话、不写状态",
 		"  --json           stdout 只输出一个 JSON（warn 走 stderr）",
 	].join("\n");
 }
@@ -939,6 +908,10 @@ export async function runBoot({
 		}
 		throw e;
 	}
+	const configWarnings = Array.isArray(cfg.warnings) ? cfg.warnings : [];
+	for (const w of configWarnings) {
+		warn(`BOOT warn ${w.code} cwd=${w.cwd} index=${w.index} field=${w.field} ${w.message}`);
+	}
 
 	// ---- 图形桌面闸门（只对 boot tick 生效） ----
 	let gate = null;
@@ -980,6 +953,7 @@ export async function runBoot({
 								file: cfg.file,
 								missing: Boolean(cfg.missing),
 								dryRun,
+								warnings: configWarnings,
 								gate: { skipped: true, waitedMs: gate.waitedMs, polls: gate.polls },
 								opened: [],
 								skipped,
@@ -1140,8 +1114,7 @@ export async function runBoot({
 			decisions: plan.decisions,
 			dryRun,
 			log: (line) => (String(line).startsWith("BOOT warn") ? warn(line) : emit(line)),
-			sleep,
-			openSession: async ({ cwd, name, model, prompt }) => {
+			openSession: async ({ cwd, name, model }) => {
 				const res = await hubRequest({
 					endpoint,
 					fetchImpl,
@@ -1151,8 +1124,8 @@ export async function runBoot({
 						cwd,
 						...(name ? { name } : {}),
 						...(model ? { model } : {}),
-						// 只有无 prompt 的条目带 boot:true（有 prompt 带 boot 会与 pi-auto boot-brief 双投）。
-						...(prompt ? {} : { boot: true }),
+						// 单通道注入：所有条目一律带 boot:true（首轮由 pi-auto boot-brief 注入，不再发 prompt）。
+						boot: true,
 					},
 					timeoutMs: BOOT_OPEN_TIMEOUT_MS,
 				});
@@ -1163,27 +1136,6 @@ export async function runBoot({
 					warn(`BOOT warn boot_env=attached cwd=${cwd}（会话被别的 pi 持有，不 spawn，简报不会注入）`);
 				}
 				return res.data?.session ?? null;
-			},
-			promptSession: async (id, text) => {
-				const res = await hubRequest({
-					endpoint,
-					fetchImpl,
-					method: "POST",
-					apiPath: `/v1/sessions/${encodeURIComponent(id)}/prompt`,
-					body: { text },
-					timeoutMs: 5000,
-				});
-				if (!res.ok) throw apiError(res.data, res.status);
-			},
-			stopSession: async (id) => {
-				const res = await hubRequest({
-					endpoint,
-					fetchImpl,
-					method: "DELETE",
-					apiPath: `/v1/sessions/${encodeURIComponent(id)}`,
-					timeoutMs: 5000,
-				});
-				if (!res.ok) throw apiError(res.data, res.status);
 			},
 		});
 		opened = result.opened;
@@ -1202,22 +1154,14 @@ export async function runBoot({
 		);
 	}
 
-	// 去重状态：只在真的 BOOT ok 后写（dry-run / skip 不写）；one-shot at 的 prompt 失败写 runs 不记 days。
-	const promptFailedAtEntries = skipped.filter((entry) => {
-		if (!entry.promptFailed || !entry.openedId) return false;
-		const item = cfg.sessions[entry.index] ?? {};
-		return Boolean(item.at);
-	});
-	if (!dryRun && (opened.length || promptFailedAtEntries.length)) {
+	// 去重状态：只在真的 BOOT ok 后写（dry-run / skip 不写）；prompt 已废弃，无 prompt 失败分支。
+	if (!dryRun && opened.length) {
 		const runs = new Map(lastRun);
 		const stamp = now();
 		let days = ledger.days;
 		for (const entry of opened) {
 			runs.set(bootStateKey(cfg.sessions[entry.index] ?? {}, entry.realCwd), stamp);
 			days = recordKickoff(days, entry.realCwd, new Date(stamp));
-		}
-		for (const entry of promptFailedAtEntries) {
-			runs.set(bootStateKey(cfg.sessions[entry.index] ?? {}, entry.realCwd), stamp);
 		}
 		try {
 			writeBootState(stateFile, runs, { days });
@@ -1233,6 +1177,7 @@ export async function runBoot({
 					file: cfg.file,
 					missing: Boolean(cfg.missing),
 					dryRun,
+					warnings: configWarnings,
 					gate: gate ? { skipped: false, waitedMs: gate.waitedMs, polls: gate.polls } : null,
 					liveBefore: plan.liveBefore,
 					willOpen: plan.willOpen,
