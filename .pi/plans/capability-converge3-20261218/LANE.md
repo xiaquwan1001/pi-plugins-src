@@ -1,6 +1,8 @@
 # LANE —— capability-converge3-20261218
 
-- 阶段：**lane I 已完成复核（PASS，待收口）**；lane H 触发门已于 2026-12-18 由用户打开（旧 hub 实例收尾），已拉协议商议 peer（session `2a50bf43-5ca8-474d-a768-294b3156e684`，cwd `~/pi-hub`，报告 `~/pi-hub/.pi/plans/hub-protocol-discuss-20261218/REPORT.md` 已出）；**协议结论：可收敛传输机制，失败语义/响应校验留调用方**；待按该契约实施 lane H。
+- 阶段：**lane I 已收口；lane H 已实施并通过 reviewer 复核（PASS，P0=0/P1=0/P2=8，待收口提交）**。
+- lane H：worker 实现（`hubFetchJson`/`hubErrorOf`/`HUB_PATHS` + 三消费方改薄 + G5 `hub-http` legacy=[] + C34 + 测试 21/140(+6skip)/62/107）；独立 reviewer 复核见 `REVIEW-H.md`（差分矩阵 738 例 → 2 类边界加固已登记；P2 文档/注记已收口）。验收：`gate.sh --lane H` rc=0、`g5 capabilities=13 violations=0`、`contract-check pass=34 fail=0`、`verify.sh --tests pass=14 fail=0`。
+- 写面注记：`expected-paths.txt` 新增 `pi-agent-handoff/test/**`、`pi-peer-agent/test/**` 两条由父会话在派单前补入（非施工方自扩）。
 - lane：H = hub HTTP 合并（**等触发门**，见 `HUB-HTTP.md`）；I = 5 处内联存量（可随时启动）。
 - 允许面：见 `expected-paths.txt`（各 lane 子集）；启动时再按实际写面收紧。
 - 收口判据：`bash .pi/plans/capability-converge3-20261218/gate.sh --lane I`（或 H，触发后）rc=0；`gateplan check` 无 FAIL；`g5 violations=0`；各包测试 + `verify.sh` 绿；reviewer 独立复核 PASS。

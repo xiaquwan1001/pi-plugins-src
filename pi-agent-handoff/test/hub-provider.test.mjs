@@ -286,3 +286,30 @@ test("provider 接线：hub 端点不存在（老 hub/未 tag）⇒ capability �
 		await hub.close();
 	}
 });
+
+test("hubSubmit 传输收敛：不得静默加超时；成功非 JSON → hub-bad-response；401 → unauthorized", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const seen = [];
+	const fetchImpl = async (url, init) => {
+		seen.push({ url, init });
+		return { ok: true, status: 201, text: async () => "<html>login</html>" };
+	};
+	const garbled = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, fetchImpl);
+	assert.equal(garbled.ok, false);
+	assert.equal(garbled.reason, "hub-bad-response");
+	assert.equal(seen.length, 1);
+	assert.equal(seen[0].url, "http://hub.example.test:6768/v1/handoff");
+	assert.equal(seen[0].init.method, "POST");
+	assert.equal(seen[0].init.headers.authorization, "Bearer t");
+	assert.equal(seen[0].init.headers["content-type"], "application/json");
+	assert.equal(seen[0].init.signal, undefined, "hubSubmit 现无超时，收敛后不得静默加 signal");
+
+	const denied = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, async () => ({
+		ok: false,
+		status: 401,
+		text: async () => JSON.stringify({ error: { code: "unauthorized", message: "bad token" } }),
+	}));
+	assert.equal(denied.ok, false);
+	assert.equal(denied.reason, "unauthorized");
+	assert.equal(denied.retryable, false);
+});

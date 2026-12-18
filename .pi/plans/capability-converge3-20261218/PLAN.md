@@ -1,7 +1,7 @@
 # PLAN —— capability-converge3-20261218（下一轮：hub HTTP 合并 + 5 处内联存量）
 
-**最后核实**：2026-12-18｜**状态**：立项（未派发；等下一轮启动）
-**BASE** = `33e29d8`（capability-converge2 收口 + 发版后）｜**扁平**：2 条互斥 lane（H 等触发门；I 可随时启动）
+**最后核实**：2026-12-18｜**状态**：lane I 已收口；lane H 已实施并通过 reviewer 复核（待最终收口提交）
+**BASE** = `33e29d8`（capability-converge2 收口 + 发版后）｜**扁平**：2 条互斥 lane（H 触发门已开并实施；I 已收口）
 
 ## 背景
 
@@ -22,7 +22,7 @@ capability-converge2 已把非 hub 的具名 helper / 转出点收口到 `pi-plu
 
 | lane | 文件边界（只许改这些） | 做什么 | gate 命令 | 依赖 | 资源槽 |
 |---|---|---|---|---|---|
-| **H** | `pi-hub-client/**`、`pi-agent-handoff/src/providers/hub.ts`、`pi-peer-agent/src/transports/hub.mjs`、`pi-taskboard/src/boot.mjs`、`pi-hub-status/**`、`pi-mailbox/bin/contract-check.mjs`、`tools/boundary-gates.mjs` | 按 `HUB-HTTP.md`：在 `pi-hub-client` 增可选 HTTP 传输面（只抽同形搬运：URL/鉴权头/fetch/超时/文本→JSON/通用错误分类），失败语义（timeout/重试谓词/401 词表/响应解析器）由调用方注入；3 份实现收为 1；G5 新增 `hub-http` capability 清零 legacy（`pi-auto/lease` 仍在 `hub-endpoint` legacy）；contract-check C33 扩对拍夹具 | `bash .pi/plans/capability-converge3-20261218/gate.sh --lane H` | **触发门未满足前不启动** | 无 |
+| **H** | `pi-hub-client/**`、`pi-agent-handoff/src/providers/hub.ts`、`pi-peer-agent/src/transports/hub.mjs`、`pi-taskboard/src/boot.mjs`、`pi-hub-status/**`、`pi-mailbox/bin/contract-check.mjs`、`tools/boundary-gates.mjs` | 按 `HUB-HTTP.md`：在 `pi-hub-client` 增可选 HTTP 传输面（只抽同形搬运：URL/鉴权头/fetch/超时/文本→JSON/通用错误分类），失败语义（timeout/重试谓词/401 词表/响应解析器）由调用方注入；3 份实现收为 1；G5 新增 `hub-http` capability 清零 legacy（`pi-auto/lease` 仍在 `hub-endpoint` legacy）；contract-check C33/C34 对拍夹具；三包 test/** 补阴控 | `bash .pi/plans/capability-converge3-20261218/gate.sh --lane H` | 已触发（2026-12-18 用户点名；协议商议 peer 结论） | 无 |
 | **I** | `pi-taskboard/src/pointer.mjs`、`pi-taskboard/test/**`、`pi-mailbox/src/attachments.ts`、`pi-mailbox/test/**`、`pi-plugins-ecosystem/src/settings.mjs`、`pi-plugins-ecosystem/test/**`、`pi-hub-status/extensions/pi-hub-status.ts`、`pi-hub-status/test/**`、`web-search/config.ts`、`web-search/test/**`、`tools/boundary-gates.mjs`、`docs/capabilities.md`、`registry.tsv`、`package-lock.json`、`pi-plugins-ecosystem/catalog.json` | 逐项把 5 处内联迁 kit / L1 owner，或对确实不等价且不宜改的（如 hub-status 仅参考包）在 `docs/capabilities.md §5` 写清理由登记例外；G5 `path-json-io` 扩 pattern 覆盖内联写法（`const X = env.PI_CODING_AGENT_DIR ...` / `.startsWith("~")` 字面等），薄包装不误伤，做阴/阳性控制；行为保持（既有用例数不减）；同步 lock/catalog/registry 用例数与文档 | `bash .pi/plans/capability-converge3-20261218/gate.sh --lane I` | 无 | 无 |
 
 ## 硬约束

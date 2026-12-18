@@ -1,7 +1,9 @@
 # 下一轮写面（仓根相对路径，一行一条；启动时按 lane 子集收紧）
 pi-hub-client/**
 pi-agent-handoff/src/providers/hub.ts
+pi-agent-handoff/test/**
 pi-peer-agent/src/transports/hub.mjs
+pi-peer-agent/test/**
 pi-taskboard/src/boot.mjs
 pi-hub-status/**
 pi-mailbox/bin/contract-check.mjs

@@ -5,11 +5,13 @@
  * 被纯 Node 直接 import，所以只依赖零 runtime 依赖的 `pi-plugin-kit`、不 import 宿主 pi，也不 import 其他
  * workspace 包。类型真源是 `index.d.mts`，改签名两侧一起改。
  *
- * 边界：本库只管「端点在哪、带什么 token、鉴权头长什么样、是不是本机、是否 hub 代管会话」——
- * 即 resolver 家族。HTTP 客户端（`hubCapability` / `hubSubmit` / `hubProbe` / `hubSpawn` /
- * `hubRequest`）**不在这里**：handoff 与 peer 的超时/重试/401 词表/掉 `from` 重试语义不同，
- * 是两套失败语义，不是重复实现（见 ASSESSMENT §4）。`pi-auto/src/units/lease` 的严格门槛
- * （`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN`，不读 listen.json）也是独立安全阀，不并入。
+ * 边界：本库负责「端点在哪、带什么 token、鉴权头长什么样、是不是本机、是否 hub 代管会话」，
+ * 以及 2026-12-18 lane H 收敛的**可选 HTTP 传输面**（`hubFetchJson` / `hubErrorOf` / `HUB_PATHS`）：
+ * 只做同形搬运（URL 拼接、鉴权头、fetch 注入、调用方显式超时、text→JSON 解析、错误信封解包），
+ * **不含业务语义**——超时值、重试谓词、401/404/405 reason 词表、响应字段校验、非 JSON 判定
+ * 仍由各消费方（`hubCapability` / `hubSubmit` / `hubProbe` / `hubSpawn` / `hubRequest`）自己决定。
+ * `pi-auto/src/units/lease` 的严格门槛（`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN`，不读 listen.json）
+ * 仍是独立安全阀，不并入。
  *
  * 行为基线（迁移时逐一对齐，contract-check C33 对拍 12 组夹具）：
  *   - `PI_HUB_CONFIG_DIR` > `env.HOME || os.homedir()` 下 `.config/pi-hub`；
@@ -187,4 +189,89 @@ export function isLocalEndpoint(url) {
  */
 export function hubManaged(env = process.env) {
 	return env?.PI_HUB?.trim() === "1";
+}
+
+/**
+ * hub API 路径常量（三消费方实际用到的端点；query 串由调用方拼）。
+ * 只给路径字面量，不封装业务参数。
+ */
+export const HUB_PATHS = Object.freeze({
+	handoff: "/v1/handoff",
+	health: "/v1/health",
+	sessions: "/v1/sessions",
+	workspaces: "/v1/workspaces",
+	usage: "/v1/usage",
+});
+
+/**
+ * 通用 hub HTTP 传输面（零业务语义）：
+ *   - URL = `endpoint.url + apiPath`（端点已去尾斜杠，apiPath 保留 query）；
+ *   - 复用 `authHeaders(endpoint)`（小写 `authorization`，token 空则不加）；`body !== undefined`
+ *     时加 `content-type: application/json` 并把 body 序列化成 JSON；`headers` 是调用方追加/覆盖头；
+ *   - 只在调用方显式传 `timeoutMs` 时挂 `AbortSignal.timeout(timeoutMs)`（不设默认超时、不内置重试）；
+ *   - fetch 抛错原样抛出（不做业务分类，由调用方按自身词表映射）；
+ *   - 一次 `res.text()` 后解析：空串/非法 JSON 不吞错，用 `parsed:false` + `body:null` + `rawText`
+ *     如实交出；合法 JSON（含 `null`）`parsed:true` + `body` 为解析值；`rawText` 恒为原文。
+ *     Response-like 只有 `json()` 没有 `text()` 时回退 `res.json()`（兼容单测假响应）。
+ * 返回：`{ ok, status, parsed, body, rawText }`。
+ * @param {{url?: string, token?: string} | undefined} endpoint
+ * @param {{method?: string, apiPath?: string, body?: unknown, timeoutMs?: number | null,
+ *   headers?: Record<string, string>, fetchImpl?: Function}} [options]
+ * @returns {Promise<{ok: boolean, status: number, parsed: boolean, body: unknown, rawText: string}>}
+ */
+export async function hubFetchJson(endpoint, options = {}) {
+	const { method = "GET", apiPath = "", body, timeoutMs, headers, fetchImpl = fetch } = options ?? {};
+	const url = `${endpoint?.url ?? ""}${apiPath}`;
+	const finalHeaders = { ...authHeaders(endpoint) };
+	if (body !== undefined) finalHeaders["content-type"] = "application/json";
+	if (headers && typeof headers === "object") Object.assign(finalHeaders, headers);
+	const init = { method, headers: finalHeaders };
+	if (body !== undefined) init.body = JSON.stringify(body);
+	if (timeoutMs !== undefined && timeoutMs !== null) init.signal = AbortSignal.timeout(timeoutMs);
+	const res = await fetchImpl(url, init);
+	let rawText = "";
+	let parsed = false;
+	let value = null;
+	if (typeof res?.text === "function") {
+		try {
+			const text = await res.text();
+			rawText = typeof text === "string" ? text : String(text ?? "");
+		} catch {
+			rawText = "";
+		}
+		if (rawText.trim() !== "") {
+			try {
+				value = JSON.parse(rawText);
+				parsed = true;
+			} catch {
+				parsed = false;
+				value = null;
+			}
+		}
+	} else if (typeof res?.json === "function") {
+		try {
+			value = await res.json();
+			parsed = true;
+		} catch {
+			parsed = false;
+			value = null;
+		}
+	}
+	return { ok: res?.ok === true, status: res?.status, parsed, body: parsed ? value : null, rawText };
+}
+
+/**
+ * 通用错误信封解包：同时认嵌套 `{error:{code,message}}`（`pi-hub/src/server.mjs` 统一出口）
+ * 与旧扁平 `{code,message}`。缺 `code` 给 `""`、缺 `message` 给 `hub returned <status>`，
+ * 不改写/不分类错误码（词表映射留调用方）。
+ * @param {unknown} body
+ * @param {number} status
+ * @returns {{code: string, message: string}}
+ */
+export function hubErrorOf(body, status) {
+	const record = body && typeof body === "object" ? body : null;
+	const envelope = record && record.error && typeof record.error === "object" ? record.error : (record ?? {});
+	const code = typeof envelope.code === "string" ? envelope.code : "";
+	const message = typeof envelope.message === "string" ? envelope.message : `hub returned ${status}`;
+	return { code, message };
 }

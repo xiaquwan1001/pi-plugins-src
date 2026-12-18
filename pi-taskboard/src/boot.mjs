@@ -20,6 +20,8 @@ import { agentDir, parseDurationMs, readJson } from "pi-plugin-kit";
 import {
 	DEFAULT_HUB_PORT,
 	hubConfigDir,
+	hubFetchJson,
+	HUB_PATHS,
 	normalizeHubHost,
 	resolveHubEndpoint as resolveHubEndpointInClient,
 } from "pi-hub-client";
@@ -716,7 +718,9 @@ export function describeDuration(ms) {
 
 /**
  * 端点解析：委托 L1 `pi-hub-client`（2026-12-18 lane B）。本文件保留既有调用形状（options 对象）
- * 与返回的 `port` 字段（`--wait-ready` 超时提示文案用）；HTTP 层 `hubRequest` 仍留本文件。
+ * 与返回的 `port` 字段（`--wait-ready` 超时提示文案用）。
+ * 传输面（URL/鉴权头/超时信号/文本→JSON）已委托 `pi-hub-client#hubFetchJson`（lane H）；
+ * `hubRequest` 只保留本包的 `{ok,status,data}` 形状、`hub_unreachable` 抛错口径与未解析端点守卫。
  */
 export const resolveHubEndpoint = ({ env = process.env, port = null, configDir = null } = {}) =>
 	resolveHubEndpointInClient(env, { port, configDir });
@@ -729,38 +733,18 @@ export async function hubRequest({
 	body,
 	timeoutMs = 5000,
 } = {}) {
-	const headers = {};
-	if (endpoint?.token) headers.authorization = `Bearer ${endpoint.token}`;
-	if (body !== undefined) headers["content-type"] = "application/json";
+	const target = { url: endpoint?.url ?? "<unresolved>", token: endpoint?.token ?? "" };
 	let res;
 	try {
-		res = await fetchImpl(`${endpoint?.url ?? "<unresolved>"}${apiPath}`, {
-			method,
-			headers,
-			body: body !== undefined ? JSON.stringify(body) : undefined,
-			signal: AbortSignal.timeout(timeoutMs),
-		});
+		res = await hubFetchJson(target, { method, apiPath, body, timeoutMs, fetchImpl });
 	} catch (error) {
-		const err = new Error(`hub unreachable at ${endpoint?.url ?? "<unresolved>"}${apiPath}: ${error?.message ?? error}`);
+		const err = new Error(`hub unreachable at ${target.url}${apiPath}: ${error?.message ?? error}`);
 		err.code = "hub_unreachable";
 		err.cause = error;
 		throw err;
 	}
-	let data = null;
-	if (typeof res.text === "function") {
-		const text = await res.text().catch(() => "");
-		try {
-			data = text ? JSON.parse(text) : null;
-		} catch {
-			data = { raw: text };
-		}
-	} else if (typeof res.json === "function") {
-		try {
-			data = await res.json();
-		} catch {
-			data = null;
-		}
-	}
+	// 本包口径：非 JSON 非空响应交 {raw:text}；空响应/空 JSON 交 null；合法 JSON 交解析值。
+	const data = res.parsed ? res.body : res.rawText ? { raw: res.rawText } : null;
 	return { ok: res.ok === true, status: res.status, data };
 }
 
@@ -939,7 +923,7 @@ export async function runBoot({
 		for (;;) {
 			let healthy = false;
 			try {
-				const health = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: "/v1/health", timeoutMs: 1500 });
+				const health = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: HUB_PATHS.health, timeoutMs: 1500 });
 				healthy = health.ok && health.data?.ok === true;
 			} catch {
 				healthy = false;
@@ -957,7 +941,7 @@ export async function runBoot({
 	let live = [];
 	let skipAllReason = null;
 	try {
-		const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: "/v1/sessions?live=1", timeoutMs: 5000 });
+		const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: `${HUB_PATHS.sessions}?live=1`, timeoutMs: 5000 });
 		if (!res.ok) skipAllReason = "hub_unreachable";
 		else if (res.data?.live !== true) skipAllReason = "hub_too_old";
 		else if (Array.isArray(res.data?.sessions)) live = res.data.sessions;
@@ -969,7 +953,7 @@ export async function runBoot({
 	let inactive = new Set();
 	let latestActivity = new Map();
 	try {
-		const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: "/v1/workspaces?limit=2000", timeoutMs: 5000 });
+		const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: `${HUB_PATHS.workspaces}?limit=2000`, timeoutMs: 5000 });
 		if (!res.ok) {
 			warn(`BOOT warn workspaces_unreadable status=${res.status}（inactive 标记与最近活动按空集合处理）`);
 		} else if (Array.isArray(res.data?.workspaces)) {
@@ -1011,7 +995,7 @@ export async function runBoot({
 				endpoint,
 				fetchImpl,
 				method: "GET",
-				apiPath: `/v1/usage?since=${encodeURIComponent(sinceIso)}`,
+				apiPath: `${HUB_PATHS.usage}?since=${encodeURIComponent(sinceIso)}`,
 				timeoutMs: 5000,
 			});
 			if (!res.ok) {
@@ -1070,7 +1054,7 @@ export async function runBoot({
 					endpoint,
 					fetchImpl,
 					method: "POST",
-					apiPath: "/v1/sessions",
+					apiPath: HUB_PATHS.sessions,
 					body: {
 						cwd,
 						...(name ? { name } : {}),

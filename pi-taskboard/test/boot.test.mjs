@@ -1021,3 +1021,53 @@ test("CLI taskboard boot: wired into bin/cli (json stdout, exit 2 for bad config
 	assert.equal(help.code, 0);
 	assert.match(help.stdout, /taskboard boot/);
 });
+
+test("hubRequest: {ok,status,data} 形状、鉴权头、调用方超时信号、非 JSON/空响应/未解析端点守卫", async () => {
+	const calls = [];
+	const endpoint = { url: "http://hub.test:6768", token: "tok" };
+	const ok = await boot.hubRequest({
+		endpoint,
+		fetchImpl: async (url, init) => {
+			calls.push({ url, init });
+			return { ok: true, status: 200, text: async () => '{"ok":true}' };
+		},
+		method: "POST",
+		apiPath: "/v1/sessions",
+		body: { cwd: "/a" },
+		timeoutMs: 1500,
+	});
+	assert.deepEqual(ok, { ok: true, status: 200, data: { ok: true } });
+	assert.equal(calls[0].url, "http://hub.test:6768/v1/sessions");
+	assert.equal(calls[0].init.method, "POST");
+	assert.equal(calls[0].init.headers.authorization, "Bearer tok");
+	assert.equal(calls[0].init.headers["content-type"], "application/json");
+	assert.equal(calls[0].init.body, '{"cwd":"/a"}');
+	assert.equal(calls[0].init.signal instanceof AbortSignal, true, "调用方 timeoutMs 必须挂 AbortSignal.timeout");
+
+	const raw = await boot.hubRequest({
+		endpoint: { url: "http://hub.test:6768", token: "" },
+		fetchImpl: async () => ({ ok: true, status: 200, text: async () => "<html>login</html>" }),
+		apiPath: "/v1/health",
+	});
+	assert.deepEqual(raw, { ok: true, status: 200, data: { raw: "<html>login</html>" } });
+
+	const empty = await boot.hubRequest({
+		endpoint: { url: "http://hub.test:6768", token: "" },
+		fetchImpl: async () => ({ ok: true, status: 204, text: async () => "" }),
+		apiPath: "/v1/health",
+	});
+	assert.deepEqual(empty, { ok: true, status: 204, data: null });
+
+	const jsonOnly = await boot.hubRequest({
+		endpoint: { url: "http://hub.test:6768", token: "" },
+		fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ x: 1 }) }),
+		apiPath: "/v1/health",
+	});
+	assert.deepEqual(jsonOnly, { ok: true, status: 200, data: { x: 1 } }, "只有 json() 的 Response-like 仍可解析");
+
+	const boom = new Error("ECONNREFUSED");
+	await assert.rejects(
+		boot.hubRequest({ endpoint: undefined, fetchImpl: async () => Promise.reject(boom), apiPath: "/v1/health" }),
+		(err) => err.code === "hub_unreachable" && err.cause === boom && /<unresolved>\/v1\/health/.test(err.message),
+	);
+});
