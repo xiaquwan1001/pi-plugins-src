@@ -148,3 +148,18 @@ test("listen.json 是坏 JSON：不崩，按默认地址继续", async (t) => {
 	assert.deepEqual(calls, ["http://127.0.0.1:6768/v1/health"]);
 	assert.equal(ctx.notes[0].level, "info");
 });
+
+test("PI_HUB_CONFIG_DIR 去空白后优先（内联 configDir 的已登记语义锁定）", async (t) => {
+	const dir = withConfigDir(t, { host: "192.0.2.10", port: 7012 });
+	process.env.PI_HUB_CONFIG_DIR = `  ${dir}  `;
+	const calls = [];
+	stubFetch(t, async (url) => {
+		calls.push(String(url));
+		return new Response(JSON.stringify({ ok: true, version: "1.0.0" }), { status: 200 });
+	});
+
+	const { commands } = fakePi();
+	const ctx = fakeCtx();
+	await commands.hub.handler("", ctx);
+	assert.deepEqual(calls, ["http://192.0.2.10:7012/v1/health"]);
+});

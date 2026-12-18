@@ -55,7 +55,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agentDir, writeFileAtomic } from "pi-plugin-kit";
+import { agentDir, readJson, writeFileAtomic } from "pi-plugin-kit";
 
 export interface ProviderConfig {
 	apiKey?: string;
@@ -285,17 +285,6 @@ export async function keyringStore(providerId: string, kind: "key" | "zone", val
 	return true;
 }
 
-function readJsonFile(path: string): WebSearchConfig | undefined {
-	try {
-		if (!existsSync(path)) return undefined;
-		const text = readFileSync(path, "utf8");
-		if (!text.trim()) return undefined;
-		return JSON.parse(text) as WebSearchConfig;
-	} catch {
-		return undefined;
-	}
-}
-
 /**
  * JSON config files that exist but are not valid JSON. `loadConfig` ignores them (a broken config
  * must not break the extension); the CLI reports them and exits with `EXIT_CONFIG` (78).
@@ -415,8 +404,8 @@ function mergeProviders(global: WebSearchConfig, project: WebSearchConfig): Reco
 
 /** Load merged config (JSON + env files + process.env). */
 export function loadConfig(cwd: string): WebSearchConfig {
-	const global = readJsonFile(GLOBAL_CONFIG_PATH) ?? {};
-	const project = readJsonFile(join(cwd, ".pi", "web-search.json")) ?? {};
+	const global = readJson<WebSearchConfig>(GLOBAL_CONFIG_PATH) ?? {};
+	const project = readJson<WebSearchConfig>(join(cwd, ".pi", "web-search.json")) ?? {};
 	const json: WebSearchConfig = {
 		...global,
 		...project,

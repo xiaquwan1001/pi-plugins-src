@@ -6,10 +6,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { uploadsDirs } from "../src/attachments.ts";
 
 const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
 const ENV_NAMES = [
@@ -307,4 +309,20 @@ test("mailbox-send --attach / --attach-mime 把路径写进 attachments（不写
 		rmSync(root, { recursive: true, force: true });
 		restoreEnv(saved);
 	}
+});
+
+test("uploadsDirs：HOME trim 后优先（与 kit homeDir/agentDir 同口径）", () => {
+	const env = { HOME: "  /tmp/pi-uploads-home  " };
+	assert.deepEqual(uploadsDirs(env), [
+		join("/tmp/pi-uploads-home", ".pi", "agent", "uploads"),
+		join("/tmp/pi-uploads-home", ".cache", "pi-hub", "uploads"),
+	]);
+});
+
+test("uploadsDirs：HOME 空白串按未设，回退 os.homedir()", () => {
+	const env = { HOME: "   " };
+	assert.deepEqual(uploadsDirs(env), [
+		join(homedir(), ".pi", "agent", "uploads"),
+		join(homedir(), ".cache", "pi-hub", "uploads"),
+	]);
 });

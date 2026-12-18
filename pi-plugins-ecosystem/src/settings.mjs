@@ -9,7 +9,6 @@
  * a local source means the `name` inside that directory's package.json.
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 import { agentDir as kitAgentDir, expandHome } from "pi-plugin-kit";
@@ -57,7 +56,7 @@ function localPackageName(dir) {
 }
 
 /** Expand one source declaration into `{ source, kind, name, version, path }`. */
-export function resolveSource(source, baseDir, exists = fs.existsSync) {
+export function resolveSource(source, baseDir, exists = fs.existsSync, env = process.env) {
 	const npm = npmNameFromSource(source);
 	if (npm) return { source, kind: "npm", name: npm, version: null, path: null };
 	const isGit = /^(git:|https?:\/\/|git@)/.test(source);
@@ -71,9 +70,8 @@ export function resolveSource(source, baseDir, exists = fs.existsSync) {
 			.pop();
 		return { source, kind: "git", name: tail || source, version: null, path: null };
 	}
-	const abs = path.isAbsolute(source)
-		? source
-		: path.resolve(baseDir, source.startsWith("~") ? path.join(os.homedir(), source.slice(1)) : source);
+	const expanded = /** @type {string} */ (expandHome(source, env));
+	const abs = path.isAbsolute(expanded) ? expanded : path.resolve(baseDir, expanded);
 	const found = localPackageName(abs);
 	return { source, kind: "local", name: found?.name ?? path.basename(abs), version: found?.version ?? null, path: abs, exists: exists(abs) };
 }
@@ -93,7 +91,7 @@ export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), 
 	]) {
 		const baseDir = path.dirname(settings.file);
 		for (const decl of settings.packages) {
-			const resolved = resolveSource(decl.source, baseDir);
+			const resolved = resolveSource(decl.source, baseDir, fs.existsSync, env);
 			out.set(`${resolved.kind}:${resolved.name}`, { ...resolved, scope, filter: decl.filter });
 		}
 	}

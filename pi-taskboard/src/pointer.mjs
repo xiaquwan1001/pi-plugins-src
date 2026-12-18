@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { writeFileAtomic } from "pi-plugin-kit";
+import { agentDir, writeFileAtomic } from "pi-plugin-kit";
 
 import { openDb } from "./db.mjs";
 import { ensureStateRoot } from "./paths.mjs";
@@ -191,7 +191,7 @@ export function resolvePointerFile(db, { board = null, file = null, env = proces
 		if (row?.pointer_file) return path.resolve(String(row.pointer_file));
 	}
 	if (env?.PI_TASKBOARD_POINTER_FILE?.trim()) return path.resolve(env.PI_TASKBOARD_POINTER_FILE.trim());
-	const root = env?.PI_TASKBOARD_STATE?.trim() || path.join(env?.PI_CODING_AGENT_DIR || path.join(process.env.HOME || "/", ".pi", "agent"), "state", "taskboard");
+	const root = env?.PI_TASKBOARD_STATE?.trim() || path.join(agentDir(env), "state", "taskboard");
 	return path.join(root, "POINTER.md");
 }
 
