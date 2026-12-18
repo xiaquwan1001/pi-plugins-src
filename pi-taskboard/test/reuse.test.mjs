@@ -116,6 +116,8 @@ test("pump reuse negative controls: busy missing/true, self, other cwd, subagent
 			}),
 		],
 		["missing-session-id", (g, real) => ({ pid: 9001, cwd: real, busy: false })],
+		["boot-automation", (g, real) => ({ pid: 9001, cwd: real, sessionId: "peer-1", busy: false, boot: true })],
+		["boot-session", (g, real) => ({ pid: 9001, cwd: real, sessionId: "peer-1", busy: false, bootSession: "hub-boot" })],
 	];
 	for (const [label, entryFn] of variants) {
 		t.test(`pump reuse skips ${label}`, (st) => realVariant(label, entryFn)(st));
@@ -268,5 +270,94 @@ test("pump reuse failure marks the dead session used for the rest of the tick", 
 	assert.equal(eventsOf(g.env, t1.id).filter((e) => e.event === "pump.reuse_failed").length, 1);
 	assert.equal(eventsOf(g.env, t2.id).filter((e) => e.event === "pump.reuse_failed").length, 0);
 	assert.equal(showTask(t1.id, { env: g.env }).task.reservation.worker_session_id, "spawned-sess");
+	assert.equal(showTask(t2.id, { env: g.env }).task.reservation.worker_session_id, "spawned-sess");
+});
+
+
+test("pump reuse negative controls: sessions that created tasks or were already dispatched/used are never reuse targets", (t) => {
+	const cases = [
+		["task-creator-scheduler", (g, real) => ({ pid: 9001, cwd: real, sessionId: "sess-scheduler", busy: false }), (g) => {
+			createTask({ title: "scheduler-owned task", cwd: g.cwd, sessionId: "sess-scheduler", draft: true }, { env: g.env, now: 500 });
+		}],
+		["previously-dispatched-no-claim", (g, real) => ({ pid: 9001, cwd: real, sessionId: "sess-dispatched", busy: false }), (g) => {
+			const db = openDb({ env: g.env });
+			db.prepare("INSERT INTO events(ts,board,task_id,attempt,event,actor,detail) VALUES (?,?,?,?,?,?,?)").run(
+				"2026-12-17T00:00:00.000Z",
+				"other-board",
+				"t-prev",
+				1,
+				"pump.spawned",
+				"pump",
+				JSON.stringify({ sessionId: "sess-dispatched", pid: 9001 }),
+			);
+			db.close();
+		}],
+		["previously-claimed-worker", (g, real) => ({ pid: 9001, cwd: real, sessionId: "sess-worker", busy: false }), (g) => {
+			const db = openDb({ env: g.env });
+			db.prepare("INSERT INTO events(ts,board,task_id,attempt,event,actor,detail) VALUES (?,?,?,?,?,?,?)").run(
+				"2026-12-17T00:00:00.000Z",
+				"other-board",
+				"t-prev2",
+				1,
+				"claim",
+				"sess-worker",
+				"{}",
+			);
+			db.close();
+		}],
+	];
+	for (const [label, entryFn, seedFn] of cases) {
+		t.test(`pump reuse skips ${label}`, (st) => {
+			const g = tempBoard();
+			st.after(() => g.cleanup());
+			const real = fs.realpathSync(g.cwd);
+			seedFn(g);
+			const mb = writeFakeMailbox(g, { list: [entryFn(g, real)] });
+			writeAllow(g.env, g.cwd, true);
+			const task = createTask({ title: label, cwd: g.cwd }, { env: g.env, now: 1000 }).task;
+			let spawnCalls = 0;
+			const r = pumpOnce({
+				env: g.env,
+				now: 2000,
+				spawnFn: () => {
+					spawnCalls += 1;
+					return okSpawn()();
+				},
+			});
+			assert.equal(spawnCalls, 1, `${label}: must fall back to pi-peer-agent spawn`);
+			assert.equal(r.dispatched[0].action, "reserved");
+			assert.equal(r.dispatched[0].reused, undefined, `${label}: must not mark reused`);
+			assert.equal(mb.sends().length, 0, `${label}: must not mailbox-send reuse`);
+			assert.equal(showTask(task.id, { env: g.env }).task.reservation.worker_session_id, "spawned-sess");
+		});
+	}
+});
+
+test("pump reuse does not reuse a session after it received one dispatch in a previous tick", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	const real = fs.realpathSync(g.cwd);
+	const mb = writeFakeMailbox(g, {
+		list: [{ pid: 9001, cwd: real, sessionId: "sess-once", busy: false }],
+	});
+	writeAllow(g.env, g.cwd, true);
+	let spawnCalls = 0;
+	const spawnFn = () => {
+		spawnCalls += 1;
+		return okSpawn()();
+	};
+	const t1 = createTask({ title: "first reuse", cwd: g.cwd }, { env: g.env, now: 1000 }).task;
+	const r1 = pumpOnce({ env: g.env, now: 2000, spawnFn });
+	assert.equal(r1.dispatched[0].reused, true);
+	assert.equal(mb.sends().length, 1);
+	// 模拟该会话空闲下来（上一轮任务已结束、busy 回到 false）；再次 pump 不得复用同一会话。
+	const db = openDb({ env: g.env });
+	db.prepare("DELETE FROM reservations WHERE task_id = ?").run(t1.id);
+	db.close();
+	const t2 = createTask({ title: "second must spawn fresh", cwd: g.cwd }, { env: g.env, now: 3000 }).task;
+	const r2 = pumpOnce({ env: g.env, now: 4000, spawnFn });
+	assert.equal(spawnCalls, 1, "second task must spawn a fresh worker, not reuse the previously dispatched session");
+	assert.equal(r2.dispatched.find((d) => d.taskId === t2.id).reused, undefined);
+	assert.equal(mb.sends().length, 1, "no second mailbox-send reuse");
 	assert.equal(showTask(t2.id, { env: g.env }).task.reservation.worker_session_id, "spawned-sess");
 });

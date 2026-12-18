@@ -42,6 +42,8 @@
 //   C1/C28 扩到独立读方（peer-agent / orchestrator）。
 // 2026-12-17 pi-orchestrator 退役：目录保留为只读源码归档，不再进 workspace/catalog/ci-matrix/注册面；
 // 2026-12-17 二轮：pi-orchestrator 目录从本机彻底删除，C30/C31 与其只读对拍一并移除。
+// 2026-12-18 插件协作边界裁定新增 C33：handoff ↔ peer-agent 两份 hub 端点解析行为对拍
+//   （env 优先级/回环归一/token 来源/attach 回退主 token 文件）+ minBriefChars/maxBriefBytes 常量对齐。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -1466,6 +1468,176 @@ function checkNoWildcardExports() {
 	else bad(id, `这些文件仍 export *：${problems.join(", ")}（改成显式导出并登记 ownership §4）`);
 }
 
+/**
+ * C33：hub 端点解析两份同式独立实现的对拍 —— `pi-agent-handoff/src/providers/hub.ts#resolveHubEndpoint`
+ * 与 `pi-peer-agent/src/transports/hub.mjs#resolveHubEndpoint`。
+ *
+ * 为什么允许两份：两包独立发布、不做合并；对外契约（`PI_HUB_URL` > `listen.json` > 回环，
+ * token `PI_HUB_TOKEN` > token 文件，`0.0.0.0`/`::` 归一 127.0.0.1）必须同一行为。
+ * 判据：同一组 env/配置文件夹具下两个 resolver 输出 `{url, token, tokenSource}` 完全一致，
+ * 且等于手写期望；另核对客户端 brief 常量 40/32768 与 hub capability 一致。
+ */
+async function checkHubEndpointResolvers() {
+	const id = "C33 hub 端点解析两份实现行为同式（handoff ↔ peer-agent；含 attach 回退 + capability 常量）";
+	const problems = [];
+	const load = async (rel, label) => {
+		try {
+			return await importTs(rel);
+		} catch (error) {
+			problems.push(`${label} import 失败: ${short(error)}`);
+			return undefined;
+		}
+	};
+	const [handoffHub, peerHub, peerEnv, handoffConfig, handoffBrief] = await Promise.all([
+		load("pi-agent-handoff/src/providers/hub.ts", "handoff hub.ts"),
+		load("pi-peer-agent/src/transports/hub.mjs", "peer-agent hub.mjs"),
+		load("pi-peer-agent/src/env.mjs", "peer-agent env.mjs"),
+		load("pi-agent-handoff/src/config.ts", "handoff config.ts"),
+		load("pi-agent-handoff/src/brief.ts", "handoff brief.ts"),
+	]);
+	if (typeof handoffHub?.resolveHubEndpoint !== "function") problems.push("handoff hub.ts 未导出 resolveHubEndpoint");
+	if (typeof peerHub?.resolveHubEndpoint !== "function") problems.push("peer-agent hub.mjs 未导出 resolveHubEndpoint");
+	if (typeof peerHub?.HUB_MIN_BRIEF_CHARS !== "number") problems.push("peer-agent hub.mjs 未导出 HUB_MIN_BRIEF_CHARS");
+	if (typeof peerEnv?.thresholds !== "function") problems.push("peer-agent env.mjs 未导出 thresholds");
+	if (typeof handoffConfig?.readConfig !== "function") problems.push("handoff config.ts 未导出 readConfig");
+	if (typeof handoffBrief?.MAX_BRIEF_BYTES !== "number") problems.push("handoff brief.ts 未导出 MAX_BRIEF_BYTES");
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-hub-endpoint-"));
+	const listenFile = path.join(dir, "listen.json");
+	const tokenFile = path.join(dir, "token");
+	const clear = () => {
+		fs.rmSync(listenFile, { force: true });
+		fs.rmSync(tokenFile, { force: true });
+	};
+	const listen = (value) => fs.writeFileSync(listenFile, JSON.stringify(value));
+	const token = (value) => fs.writeFileSync(tokenFile, value);
+	const env = (patch = {}) => ({ PI_HUB_CONFIG_DIR: dir, ...patch });
+	const LOOPBACK = ["127","0","0","1"].join(".");
+	const at = (port) => `http://${LOOPBACK}:${port}`;
+	// [标签, setup, env, 期望（undefined = 无端点）]
+	const cases = [
+		["默认回环 6768", () => {}, env(), { url: at(6768), token: "", tokenSource: "none" }],
+		[
+			"listen.json host/port + attach 回退主 token 文件（不注入窄令牌）",
+			() => {
+				listen({ host: "127.0.0.1", port: 7001 });
+				token("main-token\n");
+			},
+			env(),
+			{ url: at(7001), token: "main-token", tokenSource: "config-file" },
+		],
+		[
+			"listen.json 0.0.0.0 归一回环",
+			() => {
+				listen({ host: "0.0.0.0", port: 7002 });
+				token("main-token");
+			},
+			env(),
+			{ url: at(7002), token: "main-token", tokenSource: "config-file" },
+		],
+		[
+			"listen.json :: 归一回环",
+			() => listen({ host: "::", port: 7003 }),
+			env(),
+			{ url: at(7003), token: "", tokenSource: "none" },
+		],
+		[
+			"listen.json IPv6 加括号",
+			() => listen({ host: "::1", port: 7004 }),
+			env(),
+			{ url: "http://[::1]:7004", token: "", tokenSource: "none" },
+		],
+		[
+			"listen.json 缺 host ⇒ 回环",
+			() => listen({ port: 7005 }),
+			env(),
+			{ url: at(7005), token: "", tokenSource: "none" },
+		],
+		[
+			"listen.json 空对象 ⇒ 回环 6768",
+			() => listen({}),
+			env(),
+			{ url: at(6768), token: "", tokenSource: "none" },
+		],
+		[
+			"PI_HUB_URL 优先于 listen.json（去尾斜杠）",
+			() => {
+				listen({ host: "0.0.0.0", port: 7002 });
+				token("main-token");
+			},
+			env({ PI_HUB_URL: "http://hub.example.test:8080///" }),
+			{ url: "http://hub.example.test:8080", token: "main-token", tokenSource: "config-file" },
+		],
+		[
+			"PI_HUB_TOKEN（窄令牌）优先于 token 文件",
+			() => {
+				listen({ port: 7006 });
+				token("main-token");
+			},
+			env({ PI_HUB_TOKEN: "narrow-tok" }),
+			{ url: at(7006), token: "narrow-tok", tokenSource: "PI_HUB_TOKEN" },
+		],
+		[
+			"空白 PI_HUB_TOKEN 按未设 ⇒ attach 回退 token 文件",
+			() => {
+				listen({ port: 7007 });
+				token("main-token");
+			},
+			env({ PI_HUB_TOKEN: "   " }),
+			{ url: at(7007), token: "main-token", tokenSource: "config-file" },
+		],
+		[
+			"只有 PI_HUB_URL、无任何 token",
+			() => {},
+			env({ PI_HUB_URL: at(7099) }),
+			{ url: at(7099), token: "", tokenSource: "none" },
+		],
+		[
+			"listen.json 端口非法（<=0）⇒ 无端点",
+			() => listen({ port: 0 }),
+			env(),
+			undefined,
+		],
+	];
+	try {
+		for (const [label, setup, caseEnv, want] of cases) {
+			clear();
+			setup();
+			const gotHandoff = handoffHub.resolveHubEndpoint(caseEnv);
+			const gotPeer = peerHub.resolveHubEndpoint(caseEnv);
+			const key = (value) => (value === undefined ? "undefined" : JSON.stringify(value));
+			if (key(gotHandoff) !== key(gotPeer)) {
+				problems.push(`${label}: 两份不一致 handoff=${key(gotHandoff)} peer=${key(gotPeer)}`);
+			} else if (key(gotHandoff) !== key(want)) {
+				problems.push(`${label}: got=${key(gotHandoff)} want=${key(want)}`);
+			}
+		}
+		clear();
+		// 客户端 brief 常量与 hub capability（40/32768）一致。
+		const minBrief = peerHub.HUB_MIN_BRIEF_CHARS;
+		const maxKickoffBytes = peerEnv.thresholds({}).maxKickoffBytes;
+		const handoffMinBrief = handoffConfig.readConfig(path.join(dir, "agent-handoff-absent.json")).minBriefChars;
+		const handoffMaxBrief = handoffBrief.MAX_BRIEF_BYTES;
+		if (minBrief !== 40 || handoffMinBrief !== 40) {
+			problems.push(`minBriefChars 漂移 peer=${minBrief} handoff=${handoffMinBrief}（hub capability=40）`);
+		}
+		if (maxKickoffBytes !== 32768 || handoffMaxBrief !== 32768) {
+			problems.push(`maxBriefBytes 漂移 peer=${maxKickoffBytes} handoff=${handoffMaxBrief}（hub capability=32768）`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+	if (problems.length === 0) {
+		ok(id, `${cases.length} 组 env/夹具两份输出一致（含 0.0.0.0/:: 归一、attach 回退 token 文件）；brief 常量 40/32768`);
+	} else {
+		bad(id, problems.slice(0, 4).join(" | "));
+	}
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -1498,6 +1670,7 @@ const checks = [
 	["C28", checkPresenceEntryUnique],
 	["C29", checkNextMarkerShape],
 	["C32", checkNoWildcardExports],
+	["C33", checkHubEndpointResolvers],
 ];
 for (const [id, check] of checks) {
 	try {
