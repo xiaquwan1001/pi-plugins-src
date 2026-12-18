@@ -71,7 +71,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 		name: "auto_switch",
 		label: "无人值守会话开关",
 		description:
-			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话在 idle 超时（默认 5m，当天有界）后被轻推；" +
+			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话被自动唤醒（错误轻推/交接提醒；idle 轻推已废弃默认关闭，仅显式设 PI_AUTO_IDLE_NUDGE 才启用）；" +
 			"会话当时空闲的话 on 等于立即叫醒（直接接上一轮，不用再敲一句）；回合进行中则只置位，由这一轮的 settle 排程。" +
 			"off = 本会话收工（撤掉待响计时器、扣下未投递消息；以后需要这个目录再干活由你/外部启动器重新开）；" +
 			"结束前项目还有下一批：要立刻换新会话接手 → session_handoff；只留接手意图不换会话 → off 带 next（进程退出后由接手服务认领）；裸 off = 真做完了；" +
@@ -217,7 +217,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 								(now.keepAlive
 									? resumed
 										? "本会话当时空闲 ⇒ **已经叫醒了**：上面那条「开关已开（agent 自唤）」就是新一轮，接着干；收工记得 off。"
-										: "本会话当时在回合中 ⇒ 只置了开关、没有额外唤醒：这一轮 settle 时才排 idle 轻推（默认 5m，当天有界）。等东西用 auto_timer/auto_bg，收工记得 off。"
+										: "本会话当时在回合中 ⇒ 只置了开关、没有额外唤醒：这一轮 settle 时按等待件排程（idle 轻推已废弃默认关闭）。等东西用 auto_timer/auto_bg，收工记得 off。"
 									: "本会话已收工：不再被轻推。" +
 										(marker
 											? `\n  已留下下一批的接手意图：${nextMarkerPath(marker.cwd)}（进程退出后由接手服务认领；同一 cwd 再 on 或交棒成功会销掉。）`
@@ -261,7 +261,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 						(next.keepAlive
 							? resumed
 								? "（会话空闲 ⇒ 已叫醒：上面那条「开关已开（agent 自唤）」就是新一轮）"
-								: "（回合进行中 ⇒ 只置位，这一轮 settle 时才排 idle 轻推）"
+								: "（回合进行中 ⇒ 只置位；idle 轻推已废弃默认关闭，等东西用 auto_timer/auto_bg）"
 							: cleared && (cleared.timers || cleared.files || cleared.keptShared || cleared.jobs)
 								? `（清场：撤 ${cleared.timers} 个计时器 / 扣 ${cleared.files} 条消息` +
 									(cleared.keptShared ? ` / 保留 ${cleared.keptShared} 条显式共享等待件` : "") +

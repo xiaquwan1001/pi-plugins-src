@@ -57,6 +57,8 @@ export function createHost({
 	/** 新会话头里的血缘字段（`/fork`、交棒 `newSession({parentSession})`）；人类 `/new` 是空。 */
 	parentSession = null,
 	on = true,
+	/** 旧 idle 轻推仍是显式 opt-in：既有用例默认给 5m 保持旧行为；新默认关闭用例传 null。 */
+	idleNudge = "5m",
 	dir: reuseDir = null,
 	nudgeDelayMs = "5",
 	wakeMs = "0",
@@ -86,6 +88,7 @@ export function createHost({
 	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
 	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
 	process.env.PI_AUTO_WAKE_MS = wakeMs;
+	if (idleNudge !== null) process.env.PI_AUTO_IDLE_NUDGE = idleNudge;
 	if (!on) process.env.PI_AUTO_DEFAULT_ON = "0";
 
 	const events = {};

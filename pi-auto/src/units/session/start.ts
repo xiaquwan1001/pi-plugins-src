@@ -11,7 +11,7 @@
  * 口径与 settle 完全一致（别在这里另立一套）：
  *   - 开关关着 ⇒ 只留审计（`skip reason=off-after-start`）；
  *   - 还有等待件（计时器 / 后台命令）⇒ 它们到点会叫醒，不叠一次 idle（`timer-wait`）；
- *   - 否则排一次 idle 轻推（`idle-rearm-after-start`）。
+ *   - 否则排一次 idle 轻推（`idle-rearm-after-start`；idle 轻推已废弃默认关闭 ⇒ 默认落 `idle-deprecated-off`）。
  * 子代理进程不参与：入口已经在 `inChildProcess()` 早退。
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -86,6 +86,11 @@ export function rearmAfterStart(rt: SessionRuntime, event: StartEvent, ctx: Exte
 		return;
 	}
 	rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
-	// `attempt: 0` 是「这次是启动后的重新武装，不是一次轻推」
-	audit({ kind: "idle-rearm-after-start", reason: event.reason, attempt: 0, cwd: now.cwd });
+	if (rt.state?.idleDueAt) {
+		// `attempt: 0` 是「这次是启动后的重新武装，不是一次轻推」
+		audit({ kind: "idle-rearm-after-start", reason: event.reason, attempt: 0, cwd: now.cwd });
+	} else {
+		// idle 轻推已废弃且默认关闭：不再假装排上了（显式 PI_AUTO_IDLE_NUDGE 才会走到上面那支）
+		audit({ kind: "skip", reason: "idle-deprecated-off", cwd: now.cwd, rounds: now.rounds });
+	}
 }

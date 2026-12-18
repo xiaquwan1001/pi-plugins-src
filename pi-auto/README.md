@@ -1,8 +1,9 @@
 # pi-auto：会话内的无人值守助手（2.0 单元化版）
 
 **不做 loop、不拉起会话、不用 tmux、没有守护进程、也不绕文件信箱。** 会话由你自己开（终端 / 任何启动器），
-这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
-后台命令完成唤醒、夜间收盘提醒。叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
+这个包只驱动**它所在的那个会话**：上下文到线提醒交接、会话内计时器、
+后台命令完成唤醒、夜间收盘提醒；idle 到点轻推**已废弃**（6.0.0 起默认关闭，见下文「已废弃：idle 轻推」）。
+叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
 **「拉起会话」不在本包**：那是**启动方**的事（例如外部 hub 项目的 `pi-hub boot`，会话清单与定时器
 由启动方自己配置，本包不假设它们的文件名与位置）。
@@ -19,7 +20,7 @@ extensions/
 src/
   kit/                纯 Node 公共件：路径/状态契约/投递(wake)/时长解析/句柄(schedule)
   policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder)
-  units/session/      开关(auto_switch//auto) + idle/错误轻推 + settle 编排（settle driver）
+  units/session/      开关(auto_switch//auto) + idle（已废弃）/错误轻推 + settle 编排（settle driver）
   units/timer/        auto_timer(/timer)
   units/bg/           auto_bg
   units/night.ts      夜间提醒（clock driver：只排不定判据）
@@ -47,7 +48,7 @@ src/
 
 | 工具 / 命令 | 作用 |
 |---|---|
-| `auto_switch on\|off\|status`、`/auto on\|off\|status` | 本会话开关；`off` = 收工（撤**本会话**的待响计时器与后台命令轮询 + 扣下未投递唤醒；后台命令进程/索引/out.log 一概不动，`on` 或下一个会话重载；`origin:"shared"` 的显式共享件保留，并在文案 `保留 N 条显式共享等待件` 与 `off-cleared.keptShared` 审计里点名）；`off` 带 `next`（+ 可选 `todo`/`human`）= **收工但留下下一批**：在 `<state>/next/<cwd 短哈希>.json` 写一份接手意图 marker（进程退出后才有人接手，裸 `off` 不写；同 cwd 的 `on`、或 `session_start(new/fork)` 且开关开着时销掉）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程。**交棒不在这个工具里**（入口唯一 = `session_handoff`）；`action:"handoff"` 只剩一个 deprecated alias，落 `handoff-deprecated-alias` 审计并在文案里指向新入口 |
+| `auto_switch on\|off\|status`、`/auto on\|off\|status` | 本会话开关（idle 轻推已废弃默认关闭；开关仍管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场）；`off` = 收工（撤**本会话**的待响计时器与后台命令轮询 + 扣下未投递唤醒；后台命令进程/索引/out.log 一概不动，`on` 或下一个会话重载；`origin:"shared"` 的显式共享件保留，并在文案 `保留 N 条显式共享等待件` 与 `off-cleared.keptShared` 审计里点名）；`off` 带 `next`（+ 可选 `todo`/`human`）= **收工但留下下一批**：在 `<state>/next/<cwd 短哈希>.json` 写一份接手意图 marker（进程退出后才有人接手，裸 `off` 不写；同 cwd 的 `on`、或 `session_start(new/fork)` 且开关开着时销掉）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程。**交棒不在这个工具里**（入口唯一 = `session_handoff`）；`action:"handoff"` 只剩一个 deprecated alias，落 `handoff-deprecated-alias` 审计并在文案里指向新入口 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒**排它的那个会话**；同一 cwd 默认只留一个（`stack:true` 才并存）。条目自带归属（`sessionId` + `origin`）：`auto_timer` 默认 `origin:"session"`（换会话即休眠），`/timer 与 auto_timer({shared:true})` 是显式跨会话的 `"shared"`。`list` 会单独列一行「另休眠 N 条（其他会话或旧版本遗留）」 |
 | `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒**排它的会话**（`auto_bg({shared:true})` 才跨会话）。别的会话的命令照样轮询/超时保底，但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
@@ -93,7 +94,7 @@ src/
 | `reason=startup`（进程第一次启动，还没有任何一轮） | 不排程，只审计 `skip reason=startup-rearm-skip`（否则空会话 5 分钟后会收到一条 steer） |
 | `keepAlive=false` | 不排程，只审计 `skip reason=off-after-start` |
 | 还有计时器 / 后台命令 | 不排 idle（它们到点会叫醒），审计 `timer-wait`（口径同 settle） |
-| 否则 | 重新排一次 idle 轻推，审计 `idle-rearm-after-start` |
+| 否则 | 重新排一次 idle 轻推，审计 `idle-rearm-after-start`（idle 轻推已废弃默认关闭 ⇒ 默认落 `skip reason=idle-deprecated-off`） |
 
 即：**`/reload` 与 `/new`（以及 resume / fork、交棒）之后会自动重排**，不需要人再敲一句。
 
@@ -179,7 +180,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 
 | 注入 | 精简前 | 精简后 |
 |---|---|---|
-| idle 轻推 | 180 | 77 |
+| idle 轻推（已废弃，默认关） | 180 | 77 |
 | 网关断流轻推 | 188 | 84 |
 | 普通错误轻推 | 115 | 83 |
 | `on` 立刻唤醒 | 71 | 61 |
@@ -217,14 +218,30 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
   hub 不在 / 401 / 500 / 拒连一律**静默**（不抛、不落审计、不阻断唤醒）。只认 `http(s)` 的 `PI_HUB_URL`。
 - **不替代**：会话被 kill / 进程退出时等待件照样丢（心跳拦不住 kill）；那种场景仍用 `auto_bg list` 收货。
 
+## 已废弃：idle 轻推（6.0.0，2026-12-18）
+
+**结论：idle 轻推不再默认启用（代码保留为 deprecated opt-in，下个 major 移除）。** 依据 2026-12-10→12-18
+会话日志与 `audit.log` 的实测统计（`audit.log` 共 638 次轻推；会话 JSONL 口径 282 会话 / 361 次）：
+
+- **52%（188/361）只是把已完成的会话再叫醒一次执行 `auto_switch off`**；真正产生新动作的 158 次里，137 次有写入/外部副作用。
+- **4 次造成用户明确纠正或返工**：用户只让“列清理清单”却擅自删 49G、上一轮在等用户确认却推上游分支并回 PR、
+  “自测 25/25”收工但被指出只是自我闭环没在真项目接线、nudge 驱动的测试把图片弹到用户桌面。
+- **3 次绕过“等用户确认/点头”直接执行**：双推 main 触发 CI、`podman prune` 删 11G、用户未答就继续上机轮。
+  旧版注入文案写着「不问、不等确认」，被 AI 在思考里直接引用为授权，属于系统性冲突。
+- **2 个机制缺陷**：回滚会话后 nudge 计时器未重置（用户报 bug）、已 `off` 后仍收到重复轻推。
+- 即使不出错，异步等待场景已有 `auto_timer` / `auto_bg` / `session_handoff` 覆盖，idle 轻推的净收益很低。
+
+仍想用旧行为的会话可显式设 `PI_AUTO_IDLE_NUDGE=5m`（或 `90s`/`25m`）重新启用；不设或 `off` 即默认不排程。
+错误轻推（网关断流重发）不在废弃范围。
+
 ## 常用环境变量
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
 | `PI_AUTO_SLEEP_PROBE` | `off` | 轮内 `sleep` 探针（可选收紧，**默认关 = 完全旧的旧行为**）：`notify` = 同一会话提醒一次独立成句的 `sleep ≥60 s`；`block` = 再有 `auto_timer`/`auto_bg` 在等时直接拒掉这次白等（没有等待件则同 `notify`）。`echo sleep 300`、函数体里的、<60 s 的轮询不拦；关掉 = 不设或置 `off` |
-| `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认允许 idle 轻推（`0` = 默认关，用 `/auto on` 打开） |
-| `PI_AUTO_IDLE_NUDGE` | `5m` | 首次 idle 轻推的等待时长（`90s` / `25m` 这类相对时长都行；间隔 ×3 退避）；`0` / `off` = 关掉 idle 轻推 |
-| `PI_AUTO_IDLE_NUDGE_MAX` | `3` | idle 轻推的当天次数上限；`0` = 关掉 idle 轻推（效果同上一行置 `off`），空/非法回落默认 |
+| `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认开开关（`0` = 默认关，用 `/auto on` 打开）；开关管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场（idle 轻推已废弃） |
+| `PI_AUTO_IDLE_NUDGE` | `0`（已废弃） | **idle 轻推默认关闭**：不设/`0`/`off`/非法值都 = 不排程；只有显式设正时长（如 `5m` / `90s`，间隔 ×3 退避）才启用旧路径（deprecated opt-in，下个 major 移除） |
+| `PI_AUTO_IDLE_NUDGE_MAX` | `∞`（已废弃） | 仅显式启用 idle 轻推时生效的当天次数上限；`0` = 关；空/非法回落默认 |
 | `PI_AUTO_ACTIVITY_TOUCH_MS` | `30000` | 「活动时间刷新」的节流：两次 `tool_execution_start` 间隔小于它就跳过这次 `touch`；`0` = 每次工具调用都刷新（别设负数，非法值回落默认） |
 | `PI_AUTO_HANDOFF_COOLDOWN_MS` | `600000`（10 min） | 交接冷却窗：上次交接后这段时间内不重复提醒/交接（防「阈值比新会话基线还低」时来回换会话）；`0` = 不冷却，空/非法回落默认 |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `3` / `0` | 上游错误结束后的重推次数；`aborted`（人按 Esc）默认不推 |
@@ -294,7 +311,7 @@ pi install npm:pi-auto-unattended
 ## 验证
 
 ```bash
-npm test          # node --test：140 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/会话归属/结构不变量）
+npm test          # node --test：197 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/会话归属/结构不变量）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```
