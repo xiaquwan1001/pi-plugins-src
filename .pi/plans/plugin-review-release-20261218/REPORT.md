@@ -38,3 +38,7 @@
 ## 4. 回填与残项
 - 已回填 `~/.pi/agent/settings.json` 的 `extensionChangelogVersions`（6 个已加载包：pi-auto 5.3.1 / pi-mailbox 0.12.1 / pi-session-integrity 0.10.1 / pi-undo 0.1.7 / pi-reload-queue 0.2.1 / pi-peer-agent 0.5.1）。
 - 残余：`reload-queue` 新遥测事件需生产会话 `/reload` 后产生；下一轮 plugin-review 复读确认账本读数 >0。
+
+## 5. 机制部署复核（不推后）
+
+- 首次用 systemd 跑新 `plugin-review.service` 时 `check-portability` 报 `spawnSync npm ENOENT`（systemd 默认 PATH 无 pi 自带 node/npm）：已把 unit 改为 `Environment="PATH=/home/xuqianhui/.local/share/pi-node/current/bin:..."` + 用该 node（v26）执行；重跑 `systemctl --user start plugin-review.service` → `Result=success`、`portabilityError=null`、结构 findings=0；报告建议降为 P1=1（write-guard 历史拦截，已研判真命中）/ P2=1（reload-queue 遥测待上线）/ P3=2（盲区）。
