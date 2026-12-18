@@ -7,18 +7,17 @@
  * 根只有一个：`PI_AUTO_AGENT_STATE` || `<agentDir>/state/auto`（与 1.0 同口径，老状态文件可直接回灌）。
  */
 import { createHash } from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import {
 	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
+	appendAuditLine,
 	expandHome,
 	inChildProcess,
 	localDate,
 	pidAlive,
 	procStart,
 	readJson as readJsonLeaf,
-	rotateLogUnique,
 	shellQuote,
 	writeJsonAtomic as writeJsonAtomicLeaf,
 } from "pi-plugin-kit";
@@ -120,16 +119,13 @@ function tildeHome(value: unknown, home: string): unknown {
 /** 只追加的审计旁路：任何读者都不依赖它，写失败也绝不影响会话。 */
 export function audit(fields: Record<string, unknown>): void {
 	try {
-		fs.mkdirSync(autoRoot(), { recursive: true });
 		const file = path.join(autoRoot(), "audit.log");
-		// 超 2 MiB 先 rename 到带 pid 的唯一名再追加。这份 `audit.log` 是**所有会话共用**的旁路：
-		// 单代 `.1` 会让两个会话的轮转互相覆盖（= 2026-12-07 mailbox 修过的同一事故形态），
-		// 所以用 `rotateLogUnique`（唯一名 + 清旧 `.1` + 按保留期 prune），与 `pi-mailbox/src/log.mjs` 同口径。
-		rotateLogUnique(file, AUDIT_MAX_BYTES);
 		// 家目录口径也在 kit（`HOME` trim 后优先，没设就退回系统家目录）：本包不再自己读 HOME / homedir。
 		const home = expandHome("~") as string;
 		const redacted = tildeHome(fields, home) as Record<string, unknown>;
-		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...redacted })}\n`);
+		// kit 的 `appendAuditLine` 包了建目录 + `rotateLogUnique`（唯一名 + 清旧 `.1` + 按保留期 prune，
+		// 与 `pi-mailbox/src/log.mjs` 同口径）+ 追加 `ts` 在前的 JSONL；失败返回 false、不抛。
+		appendAuditLine(file, redacted, { maxBytes: AUDIT_MAX_BYTES });
 	} catch {
 		/* 审计失败不影响会话 */
 	}

@@ -14,8 +14,8 @@ import type {
 	ExtensionContext,
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { agentDir, claimSettleDispatch, rotateLogUnique } from "pi-plugin-kit";
-import fs from "node:fs";
+import { agentDir, appendAuditLine, claimSettleDispatch } from "pi-plugin-kit";
+import { injectCommand } from "pi-session-inject";
 import path from "node:path";
 
 import {
@@ -46,13 +46,10 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
  * 唯一名（`<file>.<pid>`）+ 清旧 `.1` + 按保留期 prune 才是能同时活下来的口径（= `pi-mailbox/src/log.mjs`）。
  */
 function appendAudit(event: Record<string, unknown>): void {
-	const dir = path.join(agentDir(), "state", "reload-queue");
-	const file = path.join(dir, "audit.log");
-	try {
-		fs.mkdirSync(dir, { recursive: true });
-		rotateLogUnique(file);
-		fs.appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
-	} catch {}
+	const file = path.join(agentDir(), "state", "reload-queue", "audit.log");
+	// kit 的 `appendAuditLine` 包了建目录 + `rotateLogUnique`（唯一名轮转）+ 追加 `ts` 在前的 JSONL；
+	// 失败返回 false、不抛，绝不阻断事件。
+	appendAuditLine(file, event);
 }
 
 /**
@@ -200,7 +197,7 @@ export default function (pi: ExtensionAPI) {
 		state = next.state;
 		paint(ctx, state);
 		try {
-			pi.sendUserMessage(RELOAD_COMMAND, { expandPromptTemplates: true });
+			injectCommand(pi, RELOAD_COMMAND);
 			appendAudit({ kind: DISPATCHED_KIND, command: RELOAD_COMMAND, aborted: event.aborted === true });
 		} catch (e) {
 			appendAudit({ kind: DISPATCH_FAILED_KIND, command: RELOAD_COMMAND, error: errText(e) });
@@ -214,7 +211,7 @@ export default function (pi: ExtensionAPI) {
 		pi.registerShortcut(SHORTCUT, {
 			description: "Queue a runtime reload for when the current response finishes",
 			handler: async () => {
-				pi.sendUserMessage(RELOAD_COMMAND, { expandPromptTemplates: true });
+				injectCommand(pi, RELOAD_COMMAND);
 			},
 		});
 	} catch (e) {

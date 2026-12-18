@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.8",
+      "version": "0.3.9",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -20,7 +20,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.12.2",
+      "version": "0.12.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -29,13 +29,27 @@
       ],
       "summary": "File mailbox into running sessions: presence roster plus addressable delivery (pid, cwd, label, session id).",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-inject",
+        "pi-session-registry"
       ]
+    },
+    {
+      "dir": "pi-session-inject",
+      "npm": "pi-session-inject",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Message injection: zero-dependency lib for the single sendUserMessage call surface (option normalization, command channel, sync-throw wrapper, stale-context predicate).",
+      "requires": []
     },
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "6.1.0",
+      "version": "6.1.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -44,13 +58,14 @@
       ],
       "summary": "Unattended session helpers: auto_switch/timer/bg wake the same session; boot brief is pointer-only; threshold handoff nudge fires once.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-inject"
       ]
     },
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.2",
+      "version": "0.13.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -59,7 +74,8 @@
       ],
       "summary": "session_handoff: write a self-contained brief, start a fresh session and hand the work over without a human.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-inject"
       ]
     },
     {
@@ -106,9 +122,24 @@
       ]
     },
     {
+      "dir": "pi-session-registry",
+      "npm": "pi-session-registry",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "lib"
+      ],
+      "summary": "Presence registry: zero-dependency lib for root/scan/liveness/labels/GC plus a writer extension maintaining <mailboxRoot>/presence/<pid>.json (15s heartbeat, token-checked delete).",
+      "requires": [
+        "pi-plugin-kit"
+      ]
+    },
+    {
       "dir": "pi-reload-queue",
       "npm": "pi-reload-queue",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -118,13 +149,14 @@
       ],
       "summary": "Queue /reload while a run is busy (uses /reload-later, ctrl+shift+r, deferred reload_runtime tool); no stale idle nudge after reload.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-inject"
       ]
     },
     {
       "dir": "pi-undo",
       "npm": "pi-undo-stack",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -132,7 +164,9 @@
         "command"
       ],
       "summary": "/undo: pop the last user message back into the editor through the native tree navigation, repeatably.",
-      "requires": []
+      "requires": [
+        "pi-session-inject"
+      ]
     },
     {
       "dir": "web-search",
@@ -154,7 +188,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -165,14 +199,15 @@
       ],
       "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in).",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-registry"
       ],
       "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
     },
     {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
-      "version": "0.10.0",
+      "version": "0.10.1",
       "kind": "tool",
       "tier": "optional",
       "loadsAs": [
@@ -183,6 +218,7 @@
       "summary": "WeChat as one channel for many sessions: standalone CLI plus user service, with an MCP surface for send/pull/status.",
       "requires": [
         "pi-plugin-kit",
+        "pi-session-registry",
         "mcp-stdio-server"
       ],
       "needs": "a WeChat iLink login and a systemd --user unit (it is not a pi extension)"
@@ -205,7 +241,7 @@
     {
       "dir": "pi-plugin-kit",
       "npm": "pi-plugin-kit",
-      "version": "0.6.2",
+      "version": "0.6.3",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [

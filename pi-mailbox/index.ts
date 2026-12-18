@@ -7,10 +7,10 @@
  * 需求是「直接注入一条会话消息到那个 agent 窗口」。
  *
  * 机制（进程内插件 + 文件信箱，不依赖 tmux/tty/输入法）：
- *   1. 每个 TUI 会话写一份在线名册 `<mailboxRoot()>/presence/<pid>.json`
- *      （pid / sessionId / sessionFile / cwd / 是否自动化托管 / labels / 心跳时间），每 15s 刷新，退出时删除。
+ *   1. 在线名册 `<mailboxRoot()>/presence/<pid>.json` 由 `pi-session-registry` 维护（2026-12-18 起
+ *      本包不再是 presence 写方，只读名册做收件实例校验与 `/mailbox` 展示）。
  *   2. 外部脚本 `bin/mailbox-send`（Node）往 `<mailboxRoot()>/inbox/<pid>/` 落一个 JSON 文件。
- *   3. 本插件每 4s 扫自己的收件箱，读到就用 `pi.sendUserMessage(content, { deliverAs })` 注入 ——
+ *   3. 本插件每 4s 扫自己的收件箱，读到就经 `injectUserMessage(pi, content, { deliverAs })` 注入 ——
  *      等同于用户自己敲这句话（会真正起一轮）。`content` 默认是正文纯字符串；消息带 `attachments[]`
  *      且其中有图片时变成 pi 原生 content 数组（`ImageContent`，不复制字节；见 `src/attachments.ts`）。
  *      `deliverAs` 默认 `"steer"`：忙时在**下一个窗口**
@@ -39,11 +39,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-
-import { bootMarker, procStart } from "pi-plugin-kit";
+import { injectUserMessage } from "pi-session-inject";
 
 import { buildUserContent } from "./src/attachments.ts";
-import { CONTRACT_VERSION, readPresence, selfCheckMailbox, writePresenceFile } from "./src/contract.mjs";
+import { CONTRACT_VERSION, readPresence, selfCheckMailbox } from "./src/contract.mjs";
 import { drainInbox, isStaleCtx } from "./src/delivery.ts";
 import type { InstanceIdentity } from "./src/delivery.ts";
 import { warnDeprecated } from "./src/deprecations.mjs";
@@ -75,12 +74,8 @@ export {
 } from "./src/contract.mjs";
 export {
 	collectInboxGarbage,
-	collectPresenceGarbage,
-	DEAD_PRESENCE_AGE_MS,
 	dropStaleHandoffs,
 	isHandoffFromBeforeReplacement,
-	maybeCollectPresenceGarbage,
-	PRESENCE_GC_INTERVAL_MS,
 } from "./src/gc.ts";
 export { isExpired, planDelivery, resolveDeliverAs } from "./src/delivery.ts";
 export type {
@@ -96,22 +91,6 @@ export { WRONG_RECIPIENT_REASONS, wrongRecipientReason } from "./src/delivery.ts
 export type { SelfCheckResult } from "./src/contract.mjs";
 
 const POLL_MS = 4000;
-const HEARTBEAT_MS = 15000;
-/** 名册里 `labels` 的上限：默认不限制（0 = 无限）；`PI_MAILBOX_LABELS_MAX` 设正数才启用。 */
-function labelsMax(): number {
-	const n = Number(process.env.PI_MAILBOX_LABELS_MAX ?? "");
-	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-}
-/** 一条标签的规范化形状（契约 §1）：`<ns>:<value>`，全小写；ns 不强制枚举（未知 ns 照样匹配）。
- *  总长 ≤ 64 = ns 最长 16 + `:` + value 最长 47（`{0,46}` 是 value 的**剩余**字符数：首字符另外算）。 */
-const LABEL_PATTERN = /^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$/;
-/** 项目默认标签文件（相对会话 cwd）：一行一条，`#` 注释。 */
-const LABELS_FILE = path.join(".pi", "mailbox-target");
-/** 标签文件读取上限：默认不限制（0 = 无限）；`PI_MAILBOX_LABELS_FILE_MAX_BYTES` 设正数才启用。 */
-function labelsFileMaxBytes(): number {
-	const n = Number(process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES ?? "");
-	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-}
 
 /** 当前交互会话的运行时状态；ticker 与事件共用这一份。 */
 type MailboxState = {
@@ -122,169 +101,22 @@ type MailboxState = {
 	 * 只有内容级守卫用：`kind:"handoff"` 件的 `ts` 早于它 ⇒ 那是上一会话的交接件。
 	 */
 	replacedAt?: string;
-	presenceFile?: string;
 	inboxDir?: string;
 	timer?: NodeJS.Timeout;
-	heartbeat?: NodeJS.Timeout;
 	delivered: number;
 };
 
 const state: MailboxState = { startedAt: new Date().toISOString(), delivered: 0 };
 
-/** 会话被替换/重载后旧 ctx 会失效：立刻摘掉 timer 与名册，别每 2.5s 写一条错误。 */
+/** 会话被替换/重载后旧 ctx 会失效：立刻摘掉 timer 与收件箱引用，别每 2.5s 写一条错误。 */
 function teardown(reason: string): void {
 	if (state.timer) {
 		clearInterval(state.timer);
 		state.timer = undefined;
 	}
-	if (state.heartbeat) {
-		clearInterval(state.heartbeat);
-		state.heartbeat = undefined;
-	}
-	if (state.presenceFile) {
-		try {
-			fs.rmSync(state.presenceFile, { force: true });
-		} catch {
-			/* ignore */
-		}
-		state.presenceFile = undefined;
-	}
 	state.inboxDir = undefined;
 	state.ctx = undefined;
 	logLine("teardown", { reason });
-}
-
-/** `labels` 的来源与解析结果（契约 §1）。`dropped` = 被丢弃的非法条目（逐条记 error.log）。
- *  `truncated` = 文件超过 `LABELS_FILE_MAX_BYTES`，只解析了前半段（记一次 error.log，不阻断）。 */
-type ResolvedLabels = { labels: string[]; source: "env" | "file" | "none"; dropped: string[]; truncated: boolean };
-
-/**
- * 读本会话的可寻址名字：`PI_MAILBOX_LABELS`（逗号分隔，**整体覆盖**文件）> `<cwd>/.pi/mailbox-target`
- * （一行一条，`#` 注释、空行忽略）。都没有 = `[]`（不写字段）；非法条目**逐条丢弃**，不阻断写名册。
- */
-function resolveLabels(cwd: string): ResolvedLabels {
-	const fromEnv = String(process.env.PI_MAILBOX_LABELS ?? "");
-	let raw: string[];
-	let source: ResolvedLabels["source"] = "none";
-	let truncated = false;
-	if (fromEnv.trim()) {
-		// 确定性优先：给了 env 就只看 env（不合并），否则同一个会话在两种来源下会有两种身份。
-		source = "env";
-		raw = fromEnv.split(",");
-	} else {
-		let text: string | null = null;
-		const file = path.join(cwd, LABELS_FILE);
-		try {
-			// 先看大小：设了上限且超过时只读前半段，并一刀切掉截断处的半行（半行标签本来就非法）。
-			const fileCap = labelsFileMaxBytes();
-			if (fileCap > 0 && fs.statSync(file).size > fileCap) {
-				const buffer = Buffer.alloc(fileCap);
-				const fd = fs.openSync(file, "r");
-				let read = 0;
-				try {
-					read = fs.readSync(fd, buffer, 0, buffer.length, 0);
-				} finally {
-					fs.closeSync(fd);
-				}
-				text = buffer.subarray(0, read).toString("utf8");
-				const lastNewline = text.lastIndexOf("\n");
-				if (lastNewline >= 0) text = text.slice(0, lastNewline);
-				truncated = true;
-			} else {
-				text = fs.readFileSync(file, "utf8");
-			}
-		} catch {
-			text = null; // 没有这个文件 = 该来源不存在（不是失败，也不记日志）
-		}
-		raw = text ? text.split("\n") : [];
-		if (text !== null) source = "file";
-	}
-	const labels: string[] = [];
-	const dropped: string[] = [];
-	const labelCap = labelsMax();
-	for (const line of raw) {
-		const value = line.trim().toLowerCase();
-		if (!value || value.startsWith("#")) continue; // env 里顺手写的注释同样当噪声跳过
-		if (!LABEL_PATTERN.test(value)) {
-			dropped.push(line.trim());
-			continue;
-		}
-		if (!labels.includes(value)) labels.push(value);
-	}
-	if (labelCap > 0 && labels.length > labelCap) dropped.push(...labels.splice(labelCap));
-	return { labels, source, dropped, truncated };
-}
-
-/** 上一次标签解析结果的签名：`writePresence()` 每 15s 跑一次，同样的坏标签不能每 15s 刷一行日志。 */
-let lastLabelsSignature: string | null = null;
-
-/** 解析 + 只在结果变化时给非法条目/超限截断记日志；返回给 `writePresence()` 用。 */
-function labelsFor(cwd: string): ResolvedLabels {
-	const resolved = resolveLabels(cwd);
-	const signature = JSON.stringify([resolved.source, resolved.labels, resolved.dropped, resolved.truncated]);
-	if ((resolved.dropped.length || resolved.truncated) && signature !== lastLabelsSignature) {
-		logLine("error", {
-			where: "labels",
-			source: resolved.source,
-			cwd,
-			dropped: resolved.dropped,
-			kept: resolved.labels,
-			truncated: resolved.truncated,
-			maxBytes: labelsFileMaxBytes(),
-		});
-	}
-	lastLabelsSignature = signature;
-	return resolved;
-}
-
-/** 写本进程的名册（原子写走 `contract.writePresenceFile`）；根每次现取，不再有 import 时固化的常量。 */
-function writePresence(pi: ExtensionAPI): void {
-	const ctx = state.ctx;
-	if (!ctx || !state.presenceFile) return;
-	try {
-		ensureDirs();
-		const cwd = ctx.sessionManager.getCwd() || ctx.cwd;
-		// 自动化托管的判据（`boot` / `bootSession`）**口径在 kit**：`bootMarker()` 认五个 `BOOT_ENV` 名字，
-		// `PI_HUB_BOOT` 只认字面量 `"1"`，其余四个 trim 后非空即真；空串/空白串当没写（否则会写出
-		// 「`boot:false` 却有 bootSession」的自相矛盾记录）。这里不自己拼名字，也不自己判真假。
-		const marker = bootMarker(process.env);
-		/** @type {Record<string, unknown>} */
-		const payload: Record<string, unknown> = {
-			pid: process.pid,
-			// 写方标自己的契约版本：读方拿它自检，对不上就报一次（契约.md 的「未知字段策略」）
-			contractVersion: CONTRACT_VERSION,
-			sessionId: ctx.sessionManager.getSessionId(),
-			sessionFile: ctx.sessionManager.getSessionFile() ?? null,
-			cwd,
-			name: pi.getSessionName() ?? null,
-			mode: ctx.mode,
-			// `boot` 是「要不要跳过它」，`bootSession` 是「它叫什么」：两个都由 kit 的 `bootMarker()` 一次给出
-			boot: marker.boot,
-			bootSession: marker.bootSession,
-			tmux: Boolean(process.env.TMUX),
-			busy: !ctx.isIdle(),
-			delivered: state.delivered,
-			startedAt: state.startedAt,
-			heartbeatAt: new Date().toISOString(),
-		};
-		// 可寻址名字（2026-12-11 L1）：发送方的 `--to <label>` 就是按它选人；没有标签就不写字段。
-		const { labels, source } = labelsFor(cwd);
-		if (labels.length) {
-			payload.labels = labels;
-			payload.labelSource = source;
-		}
-		// 进程 starttime（L4 的 pid 复用判据预留）：与 `pi-plugin-kit.procStart()` 同口径，写时现取；
-		// 非 Linux / 读不到就不写字段（读侧缺省不影响任何判据）。
-		const startTicks = procStart();
-		if (startTicks) payload.procStart = startTicks;
-		state.presenceFile = writePresenceFile(process.pid, payload);
-	} catch (error) {
-		if (isStaleCtx(error)) {
-			teardown("stale-ctx:writePresence");
-			return;
-		}
-		logLine("error", { where: "writePresence", error: String(error) });
-	}
 }
 
 /**
@@ -324,7 +156,8 @@ function drain(pi: ExtensionAPI): number {
 		// 无附件时 `buildUserContent()` 原样返回字符串（与改动前一字不差）；有图片才变成 pi 原生
 		// content 数组（`[{type:"text"}, {type:"image",data,mimeType}]`），非图片只追加 `[附件] <path>`。
 		// 返回值要交出去（不是丢弃语句）：宿主若改成返回 promise，`drainInbox()` 靠它判「投递未定论」。
-		send: (text, attachments, deliverAs) => pi.sendUserMessage(buildUserContent(text, attachments), { deliverAs }),
+		send: (text, attachments, deliverAs) =>
+			injectUserMessage(pi, buildUserContent(text, attachments), { deliverAs }) as void | Promise<void>,
 		onDelivered: () => {
 			state.delivered += 1;
 		},
@@ -370,26 +203,20 @@ export default function (pi: ExtensionAPI) {
 			// 上一会话留下的」。`startup`/`reload`/`resume` 不是换会话，不设（也不清：同一进程里
 			// 之前那次换会话的时刻仍是有效的分界）。
 			if (SESSION_REPLACEMENT_REASONS.has(String(event?.reason ?? ""))) state.replacedAt = state.startedAt;
-			state.presenceFile = path.join(presenceDir(), `${process.pid}.json`);
 			state.inboxDir = path.join(inboxRoot(), String(process.pid));
 			fs.mkdirSync(state.inboxDir, { recursive: true });
 			// 读方语义 7：换会话（/new、fork）时先扣下上一会话残留的 pi-auto 交接件 ——
 			// 必须在下面的 drain() 之前，否则同一次 session_start 就把它投出去了。
 			dropStaleHandoffs(state.inboxDir, event?.reason);
-			writePresence(pi);
 
 			state.timer ??= setInterval(() => {
 				try {
-					writePresence(pi);
 					drain(pi);
 				} catch (error) {
 					logLine("error", { where: "tick", error: String(error) });
 				}
 			}, POLL_MS);
 			state.timer.unref?.();
-
-			state.heartbeat ??= setInterval(() => writePresence(pi), HEARTBEAT_MS);
-			state.heartbeat.unref?.();
 
 			drain(pi); // 启动前落在信箱里的消息也要投递
 			logLine("presence", { pid: process.pid, cwd: ctx.cwd, mode: ctx.mode });
@@ -398,10 +225,9 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	// sessionId/sessionFile 变了（/resume、改名、切目录）就换 ctx 引用并刷新名册
+	// sessionId/sessionFile 变了（/resume、改名、切目录）就换 ctx 引用（收件实例校验按新 ctx 现取）
 	pi.on("session_info_changed", (_event, ctx) => {
 		state.ctx = ctx;
-		writePresence(pi);
 	});
 
 	// 透传宿主给的原因（`reload` / `quit` / `new` / `fork`…）：恒写 "shutdown" 会让 teardown.log

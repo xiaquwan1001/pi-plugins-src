@@ -1,0 +1,64 @@
+{
+  "name": "pi-session-registry",
+  "version": "0.1.0",
+  "description": "Session presence registry: a zero-dependency Node library (root resolution, presence scan/liveness, labels, atomic write, GC, same-cwd peer helpers) plus a tiny writer extension that maintains <mailboxRoot>/presence/<pid>.json for interactive pi sessions (15s heartbeat, token-checked delete, startup self-heal).",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "session",
+    "presence",
+    "registry",
+    "roster"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-session-registry"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-session-registry#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./extensions/pi-session-registry.ts",
+    "./lib": "./src/registry.mjs",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-session-registry.ts"
+    ]
+  },
+  "files": [
+    "src",
+    "extensions",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./src/registry.mjs').then(m=>console.log('pi-session-registry: import ok, exports =', Object.keys(m).length))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "pi-plugin-kit": "0.6.3"
+  }
+}

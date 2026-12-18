@@ -5,7 +5,7 @@
 
 ## 生态全貌：先装 `pi-plugins-ecosystem`
 
-本仓一共 **16 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
+本仓一共 **18 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
 
 ```bash
 pi install npm:pi-plugins-ecosystem
@@ -14,9 +14,9 @@ pi-ecosystem status   # 本机装了哪些、还缺哪些（会话内 = /ecosyst
 pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 ```
 
-- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`
+- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-session-registry`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`
 - **可选（要先有外部服务）**：`pi-peer-agent`、`pi-wechat-gateway`、`pi-hub-status`、`pi-taskboard`
-- **依赖库（不要手装，随消费包带下来）**：`pi-plugin-kit`、`mcp-stdio-server`
+- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-plugin-kit`、`mcp-stdio-server`
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
 

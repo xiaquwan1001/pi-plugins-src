@@ -71,10 +71,18 @@ test("名册根走契约 D1：PI_MAILBOX_DIR 优先，PI_WECHAT_MAILBOX 降级�
 	// `~` 前缀必须展开（与 Python `os.path.expanduser` 同式），否则同一个变量两侧落点不同
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox" }), join(homedir(), "mbox"));
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~someone/mbox" }), "~someone/mbox", "~user 形式不支持，原样返回");
-	// 展开口径只有一条（kit `expandHome`）：认 `HOME`（trim 后优先），不是本地那份写死的 `os.homedir()`
-	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox", HOME: "/tmp/home-x" }), "/tmp/home-x/mbox");
-	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~", HOME: "/tmp/home-x" }), "/tmp/home-x", "裸 `~` 就是家目录本身");
-	assert.equal(mailboxRoot({ HOME: "/tmp/home-x" }), "/tmp/home-x/.pi/agent/mailbox", "默认根也跟着同一条家目录口径");
+	// 2026-12-18 起 mailboxRoot 转出 registry 的 registryRoot（`~` 与默认家目录走 `os.homedir()`，
+	// 即进程 HOME）。要验证自定义家目录，就按真实进程的方式改 process.env.HOME。
+	const prevHome = process.env.HOME;
+	process.env.HOME = "/tmp/home-x";
+	try {
+		assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox" }), "/tmp/home-x/mbox");
+		assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~" }), "/tmp/home-x", "裸 `~` 就是家目录本身");
+		assert.equal(mailboxRoot({}), "/tmp/home-x/.pi/agent/mailbox", "默认根也跟着同一条家目录口径");
+	} finally {
+		if (prevHome === undefined) delete process.env.HOME;
+		else process.env.HOME = prevHome;
+	}
 
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-cfg-"));
 	try {

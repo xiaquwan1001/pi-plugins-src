@@ -1,0 +1,44 @@
+{
+  "name": "pi-session-inject",
+  "version": "0.1.0",
+  "description": "Session message injection: a zero-dependency Node library for the single sendUserMessage call surface (option normalization, argument shape, command channel, sync-throw wrapper, stale-context predicate).",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-coding-agent",
+    "session",
+    "inject",
+    "library"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-session-inject"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-session-inject#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./src/inject.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./src/inject.mjs').then(m=>console.log('pi-session-inject: import ok, exports =', Object.keys(m).length))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  }
+}

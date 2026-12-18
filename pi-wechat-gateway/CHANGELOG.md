@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1 — 2026-12-18（名册读面转出 registry）
+
+- 在线名册判据收敛到 `pi-session-registry/lib`：`src/presence.ts` 改为薄包装调用 registry，`src/config.ts` 的 `mailboxRoot` 转出 `registryRoot()`（旧导出名保留）；新增依赖 `pi-session-registry` 0.1.0；`pi-plugin-kit` pin 不变（0.6.1）。
+- 用例 93（未变）。
+
 ## 0.10.0 — 2026-12-18
 
 - **默认不限重试次数**：出站最大尝试 3 → 不限制（`PI_WECHAT_MAX_ATTEMPTS` 设正数才把消息移进 `failed/`）；

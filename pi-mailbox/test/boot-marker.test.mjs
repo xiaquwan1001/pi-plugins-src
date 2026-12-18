@@ -1,6 +1,7 @@
 // 名册写侧的自动化托管判据（`boot` / `bootSession`）单源门禁：口径在 `pi-plugin-kit.bootMarker()`。
 // 手抄过的那两行漂移过：漏 `PI_AUTO_SESSION_ID`、不 trim（`PI_BOOT_SESSION_ID=""` 被当成有值 ⇒
-// 「`boot:false` 却有 bootSession」）。这里真驱动 `index.ts` 的 `session_start` 写名册，再从名册读回来断言。
+// 「`boot:false` 却有 bootSession」）。2026-12-18 写方迁到 pi-session-registry：这里真驱动其 writer 扩展的
+// `session_start` 写名册，再从名册读回来断言（覆盖仍属同一条写方判据）。
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,10 +15,12 @@ const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI
 async function presenceBootMarker(env) {
 	for (const name of BOOT_ENV) delete process.env[name];
 	Object.assign(process.env, env);
+	const savedDir = process.env.PI_MAILBOX_DIR;
+	delete process.env.PI_MAILBOX_DIR;
 	const home = mkdtempSync(join(tmpdir(), "pi-mailbox-boot-"));
 	process.env.HOME = home;
 	try {
-		const mod = await import(`../index.ts?t=${Math.random()}`); // 全新模块实例（每次一条用例）
+		const mod = await import(`../../pi-session-registry/extensions/pi-session-registry.ts?t=${Math.random()}`); // 全新模块实例
 		const handlers = {};
 		const pi = {
 			on: (event, cb) => ((handlers[event] = cb), undefined),
@@ -47,6 +50,8 @@ async function presenceBootMarker(env) {
 	} finally {
 		rmSync(home, { recursive: true, force: true });
 		for (const name of BOOT_ENV) delete process.env[name];
+		if (savedDir === undefined) delete process.env.PI_MAILBOX_DIR;
+		else process.env.PI_MAILBOX_DIR = savedDir;
 	}
 }
 

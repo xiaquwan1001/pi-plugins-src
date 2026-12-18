@@ -13,6 +13,7 @@
     "pi-file-write-guard",
     "pi-session-integrity",
     "pi-mailbox",
+    "pi-session-registry",
     "pi-auto",
     "pi-undo",
     "web-search",
@@ -23,7 +24,8 @@
     "pi-peer-agent",
     "mcp-stdio-server",
     "pi-plugins-ecosystem",
-    "pi-taskboard"
+    "pi-taskboard",
+    "pi-session-inject"
   ],
   "scripts": {
     "verify": "bash tools/verify.sh",

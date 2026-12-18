@@ -4,6 +4,8 @@
   { "pkg": "pi-file-write-guard", "cmd": "check", "apt": "" },
   { "pkg": "pi-session-integrity", "cmd": "validate", "apt": "" },
   { "pkg": "pi-mailbox", "cmd": "test", "apt": "" },
+  { "pkg": "pi-session-registry", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-session-inject", "cmd": "validate", "apt": "" },
   { "pkg": "pi-auto", "cmd": "validate", "apt": "" },
   { "pkg": "pi-undo", "cmd": "validate", "apt": "" },
   { "pkg": "web-search", "cmd": "test", "apt": "" },

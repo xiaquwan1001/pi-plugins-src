@@ -60,8 +60,8 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 		const workspaceDeps = declared.filter((name) => existsSync(join(dirname(repo), name, "package.json")));
 		assert.deepEqual(
 			workspaceDeps,
-			["mcp-stdio-server", "pi-plugin-kit"],
-			"工作区内部依赖目前是 mcp-stdio-server + pi-plugin-kit；声明变了这里要跟着改（否则链接逻辑会默默漏包）",
+			["mcp-stdio-server", "pi-plugin-kit", "pi-session-registry"],
+			"工作区内部依赖目前是 mcp-stdio-server + pi-plugin-kit + pi-session-registry（presence 读面转出它）；声明变了这里要跟着改",
 		);
 		for (const name of workspaceDeps) {
 			if (existsSync(join(prefix, "node_modules", name, "package.json"))) continue; // npm 已经装到

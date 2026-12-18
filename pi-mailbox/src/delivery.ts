@@ -6,9 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { deliverAsOf, mergeBatch, tagMessage } from "pi-plugin-kit";
+import { isStaleContextError } from "pi-session-inject";
 
 import { atomicWriteJson, MESSAGE_ID_MAX } from "./contract.mjs";
-import { collectInboxGarbage, isHandoffFromBeforeReplacement, maybeCollectPresenceGarbage } from "./gc.ts";
+import { collectInboxGarbage, isHandoffFromBeforeReplacement } from "./gc.ts";
 import { logLine } from "./log.mjs";
 import { mailboxRoot } from "./paths.mjs";
 
@@ -336,7 +337,7 @@ export type DrainDeps = {
 };
 
 export function isStaleCtx(error: unknown): boolean {
-	return /stale after session replacement or reload/i.test(String(error));
+	return isStaleContextError(error);
 }
 
 /**
@@ -397,8 +398,6 @@ export function drainInbox(deps: DrainDeps): number {
 	const root = deps.root ?? mailboxRoot();
 	try {
 		collectInboxGarbage();
-		// 名册卫生（死 pid 文件）：内部按 60s 节流，每 4s 的 tick 不会每次都扫目录
-		maybeCollectPresenceGarbage();
 	} catch {
 		/* 卫生动作失败不影响投递 */
 	}

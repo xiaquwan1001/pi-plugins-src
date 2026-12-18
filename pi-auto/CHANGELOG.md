@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 6.1.1 — 2026-12-18（注入入口迁移 + kit 0.6.3 repin）
+
+- 消息注入改走 `pi-session-inject` 的 `injectUserMessage(pi, text, { deliverAs })`（替换直接的 `pi.sendUserMessage` 调用；行为/文案/审计不变），新增依赖 `pi-session-inject` 0.1.0。
+- `src/kit/{duration,schedule,paths}.ts` 的能力归属收敛到 `pi-plugin-kit`：相对时长解析 / 定时句柄 / 审计追加改走 kit 的薄转出（`parseAfter` / `every` / `cancel` / `unref` / `guard` / `appendAuditLine`），对外签名不变；`pi-plugin-kit` pin 0.6.1 → 0.6.3。
+- 用例 194（未变）。
+
 ## 6.1.0 — 2026-12-18（降载：boot 指针化 / 交接单次提醒 / 错误轻推收敛 / 删 wait-discipline / schema 压缩）
 
 - **boot 开机简报正文指针化**：`assembleBootBrief` 不再内联指针文件正文，只输出 `--- <path>（前 N 行）---` +

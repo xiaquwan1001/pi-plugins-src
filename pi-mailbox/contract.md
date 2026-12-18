@@ -42,8 +42,11 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 
 ## 1. `<root>/presence/<pid>.json` —— 在线名册（一个会话一份，每 15s 刷新，退出删除）
 
-唯一写方：`pi-mailbox/index.ts`（`writePresence()`）。它同时是唯一清扫方：死 pid 的 `<pid>.json`
-由 `collectPresenceGarbage()` 删掉（判据 = pid 已不在 且 mtime 超过 5 分钟宽限期；活 pid 与其名册一律不动）。
+唯一写方：`pi-session-registry`（writer 扩展 `extensions/pi-session-registry.ts` + 零依赖库
+`pi-session-registry/src/registry.mjs`；2026-12-18 起名册从 pi-mailbox 独立为运行时状态服务）。
+它同时是唯一清扫方：死 pid 的 `<pid>.json` 由库的 `collectPresenceGarbage()` 删掉
+（判据 = pid 已不在 且 mtime 超过 5 分钟宽限期；活 pid 与其名册一律不动）。
+`pi-mailbox/index.ts` 只读名册（收件实例校验、`/mailbox` 展示），不再写/删/清扫名册。
 
 | 字段 | 必填 | 类型 / 取值 | 说明 |
 |---|---|---|---|
@@ -57,6 +60,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `labels` | 可选 | `string[]`（条数默认不限，`PI_MAILBOX_LABELS_MAX` 可设；每条 `<ns>:<value>`，≤64 字符，全小写） | **可寻址名字**（2026-12-11）：`mailbox-send --to <label>` 按它选人。缺失 = 只能按 pid / sessionId / cwd 找它。来源见下「labels 来源」 |
 | `labelSource` | 可选 | `"env"` \| `"file"` \| `"none"` | 排障用：本进程的 `labels` 从哪来（`none` = 没有标签，此时不写 `labels` 字段） |
 | `procStart` | 可选 | string（`/proc/<pid>/stat` 第 22 字段，十进制） | 进程 starttime，与 `pi-plugin-kit.procStart()` 同口径，**写时现取**（2026-12-11 起写）。给 pid 复用判据用（L4 预留）；非 Linux / 读不到就不写，读侧缺省不影响任何判据 |
+| `token` | 可选 | string | 写方本实例随机串（2026-12-18）：`session_shutdown`/teardown 先读盘上 JSON，只有 `token` 相符才删自己的 `<pid>.json`（防 `/reload`、`/new` 乱序误删新实例名册）；读方忽略 |
 | `sessionFile` | 可选 | string \| null | |
 | `name` | 可选 | string \| null | 会话名 |
 | `mode` | 可选 | `"tui"` \| `"rpc"` | 留名册的模式 |
@@ -80,7 +84,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 规范化：`trim` + 全小写；形状 `^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$`（总长 ≤64）。`ns` **不强制枚举**
 （`repo` / `lane` / `role` / `boot` 是惯用名，未知 ns 照样匹配）。非法条目**逐条丢弃**并记一行
 `<root>/logs/error.log`（`where:"labels"`，带 `source` / `dropped` / `kept`）—— 不阻断写名册；设了条数上限时截断、
-多出来的同样记进 `dropped`。同一份坏标签的日志只在解析结果变化时记一次（`writePresence()` 每 15s 跑）。
+多出来的同样记进 `dropped`。同一份坏标签的日志只在解析结果变化时记一次（writer 扩展的 15s 心跳每拍都会重跑）。
 `<cwd>/.pi/mailbox-target` 只读前 **64KiB**（超限截断到最后一整行，并记一次 `where:"labels"` 的
 `error.log`，带 `truncated:true` / `maxBytes`）：心跳 15s 现读一次，不设上限就是周期性重复解析大文件。
 
@@ -88,14 +92,14 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 启动器给它注入 `PI_MAILBOX_LABELS=boot:hub-boot,role:hub` 之后，`--to boot:hub-boot` / `--to-role hub`
 才有名字可寻址。
 
-**代码判据就是这三个**：`PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"]`（`pi-mailbox/src/presence.mjs`，
-`contract.mjs` 的自检按它判「缺字段」⇒ 这一条才是 `problems` 口径）。本表的**必填**列只表示「缺失会不会
-让读方把它当失败」，`busy` / `boot` 标「可选（写方总是写）」：写方（`pi-mailbox/index.ts`）每次都写，
+**代码判据就是这三个**：`PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"]`（真源 `pi-session-registry/src/registry.mjs`，
+`pi-mailbox/src/presence.mjs` 与 `contract.mjs` 转出；`selfCheckMailbox()` 的自检按它判「缺字段」⇒ 这一条才是 `problems` 口径）。本表的**必填**列只表示「缺失会不会
+让读方把它当失败」，`busy` / `boot` 标「可选（写方总是写）」：写方（`pi-session-registry` writer 扩展）每次都写，
 但读方**不许**因为缺这两个字段丢弃名册或判契约失败。
 
 ### boot 标记表（`boot` / `bootSession` 的判据）
 
-写方（`pi-mailbox/index.ts`）按环境变量现算，读方不得自己猜。**判据由 `pi-plugin-kit.bootMarker(env)` 给出**
+写方（`pi-session-registry` writer 扩展）按环境变量现算，读方不得自己猜。**判据由 `pi-plugin-kit.bootMarker(env)` 给出**
 （写方只调它、不自己拼 env 名字；名单与 trim 规则以 kit 为准），下表是它的口径：
 
 | env | 生产者 | `boot` | `bootSession` |
@@ -237,7 +241,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 3 | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js:sendToMailbox` | — | — |
 | 4 | 外部脚本（托管会话的启动器、watchdog、手工 nudge） | `<root>/inbox/<pid>/*.json` 或读 `<root>/presence/` | 自行按 §0 解析 |
 
-唯一写 presence 的是 `pi-mailbox/index.ts`（走 `contract.writePresenceFile()`）；其余写方只写 inbox（+ 读 presence）。
+唯一写 presence 的是 `pi-session-registry`（writer 扩展经库 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方只写 inbox（+ 读 presence）。
 
 ## 5. 未知字段与版本策略
 

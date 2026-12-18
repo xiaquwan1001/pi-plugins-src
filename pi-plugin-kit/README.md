@@ -1,7 +1,8 @@
 # pi-plugin-kit
 
 pi 插件共用的叶子工具：`agentDir` / `expandHome` / `readJson` / `writeJsonAtomic` / `DEFAULT_LOG_MAX_BYTES` /
-`rotateLog` / `rotateLogUnique` / `procStart` / `pidAlive` / `shellQuote` / `once` / `localDate`，外加批处理纯函数
+`rotateLog` / `rotateLogUnique` / `appendAuditLine` / `procStart` / `pidAlive` / `shellQuote` / `once` /
+`every` / `cancel` / `unref` / `guard` / `parseAfter` / `localDate`，外加批处理纯函数
 `mergeBatch`、消息来源标签 `notifyTag`、进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
 `sessionIdentity` / `deliverAsOf`，以及 settle 派发仲裁 `claimSettleDispatch`（定位见下）。
 
@@ -53,6 +54,19 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - `deliverAsOf(message, env = process.env) → "steer" | "followUp"`：消息字段 `deliverAs` >
   `PI_MAILBOX_DELIVER` > 默认 `"steer"`；写法归一（大小写、`followup`/`follow-up`/`follow_up`），
   非法值**当没写**、逐级回退，不抛也不吞消息。与 `pi-mailbox/src/delivery.ts:resolveDeliverAs` 逐条一致。
+
+## 时间/调度与审计落盘（第一批 L0 基元）
+
+- `parseAfter(raw, now = new Date()) → Date`：相对时长解析（中文/英文单位，全角字符先归一化、开头的 `+` 去掉、
+  大小写不敏感），在 `now` 上累加；认不出来直接抛（文案与 pi-auto 历史实现一致）。
+- `every(intervalMs, fn) → handle`：`setInterval`，间隔下限 1ms，句柄一律 `unref()`。
+- `cancel(handle)`：取消句柄（`setTimeout` / `setInterval` 都认，空值安全）。
+- `unref(handle)`：`handle.unref?.()`，不拖住进程退出（空值安全）。
+- `guard(fn, onError?)`：调 `fn()`，捕获其异常交给 `onError(error)`（缺省空操作）；`onError` 自己抛错也吞掉，
+  保证不再把异常抛回定时器回调。
+- `appendAuditLine(file, fields = {}, opts = {}) → boolean`：建目录（递归）→ `rotateLogUnique(file, opts.maxBytes ?? DEFAULT_LOG_MAX_BYTES)`
+  → 追加 `JSON.stringify({ ts: new Date(opts.now ?? Date.now()).toISOString(), ...fields }) + "\n"`；`ts` 在最前、
+  其余字段按 `fields` 原序，失败返回 `false`、不抛。`now` 是可注入参数（测试固定时间戳）。
 
 ## 两个非工具函数导出
 

@@ -191,14 +191,15 @@ function bashProbe(script, env) {
 
 // ───────────────────────────── C1–C4：信箱根单一真源 ─────────────────────────────
 
-/** 信箱根的 4 个**出口**必须同式：同一组 env 下算出同一个绝对路径。
- * 2026-12-07b 起只有骨架 2 份：pi-mailbox 的 `contract` 本体 + 故意独立的 wechat 实现。
- * （pi-session-lock / pi-session-follow 同日整体退役，不再有转出出口。）
+/** 信箱根的 3 个**出口**必须同式：同一组 env 下算出同一个绝对路径。
+ * 2026-12-18 名册库独立后：pi-mailbox 的 `contract` 本体 + wechat/peer-agent 转出 `pi-session-registry/lib`
+ * 的 `registryRoot`（各自保留导出名 `mailboxRoot`）；本条仍按行为对拍，任一侧漂移就红。
+ * 注：三侧已共享同一实现 ⇒ 本条的「交叉对拍」降级为出口连通性校验（根解析优先级/展开口径仍校验）。
  * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），见 C7。 */
 const MAILBOX_IMPLS = [
 	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
-	["pi-wechat-gateway/src/config.ts", "独立实现 wechat（只用于 presence 名册根）"],
-	["pi-peer-agent/src/state.mjs", "独立读方 peer-agent（可选插件必须不装 mailbox 也能用）"],
+	["pi-wechat-gateway/src/config.ts", "wechat（保留 mailboxRoot 导出名，转出 registryRoot）"],
+	["pi-peer-agent/src/state.mjs", "peer-agent（保留 mailboxRoot 导出名，转出 registryRoot）"],
 ];
 
 /** 转出出口：当前没有（历史 lock/follow 已退役）。留空数组表达「谁都不许自带实现」。 */
@@ -614,11 +615,11 @@ async function checkWriteGuardTruncation() {
 function checkHandoffCommandName() {
 	const id = "C14 /handoff-new 命令名 + provider 键同源";
 	const dispatchSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
-	const dispatch = /sendUserMessage\(\s*"\/([\w-]+)"/.exec(dispatchSrc)?.[1];
+	const dispatch = /injectCommand\(\s*[A-Za-z_$][\w$]*\s*,\s*"\/([\w-]+)"/.exec(dispatchSrc)?.[1];
 	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(dispatchSrc)?.[1];
 	const keyProvider = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-agent-handoff/src/provider.ts") ?? "")?.[1];
 	const keyCaller = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-auto/src/units/session/handoff-bridge.ts") ?? "")?.[1];
-	if (!dispatch) bad(id, "pi-agent-handoff 未见 sendUserMessage(\"/<name>\" …) 派发字面量");
+	if (!dispatch) bad(id, "pi-agent-handoff 未见 injectCommand(pi, \"/<name>\" …) 派发字面量");
 	else if (!registered) bad(id, "pi-agent-handoff 未见 registerCommand(\"<name>\")");
 	else if (dispatch !== registered) bad(id, `handoff 派发=${dispatch} ≠ 注册=${registered}`);
 	else if (!keyProvider) bad(id, "pi-agent-handoff/src/provider.ts 未见 Symbol.for(\"<key>\")");
@@ -999,14 +1000,15 @@ async function checkSystemdUnitRendering() {
 /** C20：presence 必填集以代码为准，contract.md 的 ✅ 字段必须 ⊇ 代码必填集（doc 更严不算错，漏标算错）。 */
 function checkPresenceRequired() {
 	const id = "C20 presence 必填集 doc⊇code";
-	const src = read("pi-mailbox/src/presence.mjs");
+	// 2026-12-18 名册库独立：PRESENCE_REQUIRED 真源迁到 pi-session-registry；pi-mailbox/src/presence.mjs 只转出。
+	const src = read("pi-session-registry/src/registry.mjs");
 	if (src === undefined) {
-		bad(id, "pi-mailbox/src/presence.mjs 不存在");
+		bad(id, "pi-session-registry/src/registry.mjs 不存在");
 		return;
 	}
 	const required = [...(/export const PRESENCE_REQUIRED\s*=\s*\[([^\]]+)\]/.exec(src)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 	if (required.length === 0) {
-		bad(id, "presence.mjs 未解析出 PRESENCE_REQUIRED");
+		bad(id, "pi-session-registry/src/registry.mjs 未解析出 PRESENCE_REQUIRED");
 		return;
 	}
 	const doc = read("pi-mailbox/contract.md") ?? "";
@@ -1159,13 +1161,13 @@ function checkMergeBatchSingle() {
 }
 
 /**
- * C27：名册扫描（"谁在线"）两份实现行为同式 —— `pi-mailbox/src/presence.mjs#listPresence`
+ * C27：名册扫描（"谁在线"）两份读面行为同式 —— `pi-mailbox/src/presence.mjs#listPresence`
  * 与 `pi-wechat-gateway/src/presence.ts#listPresence`。
  *
- * 为什么允许两份：wechat 的卖点是「不装 pi-mailbox 也能用」（见 `src/contract.mjs` 头部），
- * 所以根解析与名册扫描是**刻意的双实现**；这条门是那份双实现的对拍，不是重构欠账。
- * 判据：同一份临时名册目录（好件 / 过期 / 缺字段 / 坏 JSON / 非 .json）两边给出的 pid 集合一致，
+ * 2026-12-18 名册库独立后：两边都转出 `pi-session-registry/lib` 的 `listPresence`（wechat 保留
+ * `(dir, staleMs)` 形参包装以兼容既有调用方），所以本条仍按行为对拍：同一份夹具两边 pid 集合一致，
  * 且过期口径同式（默认 90s）。
+ * 注：两边已共享同一实现 ⇒ 本条的「交叉对拍」降级为出口连通性/夹具一致性校验（防薄包装改坏形参适配）。
  */
 async function checkPresenceListSame() {
 	const id = "C27 名册扫描两份实现行为同式（mailbox listPresence ↔ wechat listPresence）";
@@ -1235,6 +1237,8 @@ function checkPresenceEntryUnique() {
 		"pi-wechat-gateway/src/config.ts", // 独立实现 wechat 的根解析（C1 对拍）
 		"pi-wechat-gateway/src/presence.ts", // 刻意的独立实现，C27 对拍
 		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
+		"pi-session-registry/src/registry.mjs", // 名册零依赖库（2026-12-18 lane A：presence 路径/读写/GC 的唯一实现）
+		"pi-session-registry/extensions/pi-session-registry.ts", // 名册 writer 扩展（经库的 presenceDir() 算路径并原子写，不另造口径）
 		"pi-mailbox/bin/contract-check.mjs", // 本门自己的判据文本
 	]);
 	const patterns = [

@@ -7,8 +7,8 @@
  * 事故事后无法归因（2026-12-08/09 两次，只能靠排除法猜）。写盘口径与 pi-auto 的 `audit.log` 一致：
  * 一条一行 JSON、`ts` 在前，任何事件都不抛（审计失败不许阻断交接）。
  */
-import fs from "node:fs";
 import path from "node:path";
+import { appendAuditLine } from "pi-plugin-kit";
 
 export interface HandoffAuditEvent {
 	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）。 */
@@ -78,12 +78,7 @@ export function auditPath(stateDir: string): string {
 
 /** 追加一条审计。目录不存在就建；写不进去只放弃这一条（返回值只为测试）。 */
 export function appendHandoffAudit(stateDir: string, event: HandoffAuditEvent, now: Date = new Date()): boolean {
-	const line = JSON.stringify({ ts: now.toISOString(), ...event });
-	try {
-		fs.mkdirSync(stateDir, { recursive: true });
-		fs.appendFileSync(auditPath(stateDir), `${line}\n`);
-		return true;
-	} catch {
-		return false;
-	}
+	// 建目录 + 轮转 + 追加 `ts` 在前的 JSONL 归 kit 的 `appendAuditLine`（失败 false、不抛）；
+	// `now` 走 opts 注入，保持既有签名与时间戳口径不变。
+	return appendAuditLine(auditPath(stateDir), event, { now });
 }

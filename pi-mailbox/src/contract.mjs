@@ -18,8 +18,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { inboxRoot, logsDir, mailboxRoot, presenceDir } from "./paths.mjs";
+import { inboxRoot, logsDir, mailboxRoot } from "./paths.mjs";
 import { pidAlive, PRESENCE_REQUIRED, readPresence } from "./presence.mjs";
+
+export { writePresenceFile } from "pi-session-registry/lib";
 
 export { ensureDirs, expandHomeTilde, inboxRoot, logsDir, mailboxRoot, presenceDir } from "./paths.mjs";
 export { rotateLog, LOG_MAX_BYTES } from "./log.mjs";
@@ -92,19 +94,6 @@ function fsyncDir(dir) {
 			}
 		}
 	}
-}
-
-/**
- * 写本进程/别人的名册条目；返回落盘路径。payload 由调用方按 `contract.md` 的 presence 表拼。
- * @param {number} pid
- * @param {Record<string, unknown>} payload
- * @param {string} [root]
- * @returns {string}
- */
-export function writePresenceFile(pid, payload, root = mailboxRoot()) {
-	const file = path.join(presenceDir(root), `${pid}.json`);
-	atomicWriteJson(file, payload, { mode: 0o644 });
-	return file;
 }
 
 /** 投递件幂等键 `id` 的长度上限（读方按同一口径判，见 `pi-mailbox/src/delivery.ts` 的 `MESSAGE_ID_MAX`）。 */

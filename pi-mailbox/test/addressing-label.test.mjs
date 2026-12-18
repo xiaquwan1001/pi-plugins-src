@@ -19,6 +19,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { readProcStart, resolveLabels, writePresenceFile } from "pi-session-registry/lib";
+
 const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
 const ISO_UTC_MS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
@@ -358,141 +360,113 @@ test("T15 显式 --all 与 --to 并给：两序同义（广播面 = 所有满足
 	});
 });
 
-// ── 写方：presence.labels 来源 + procStart（契约 §1）──────────────────────────────────────
-/** 装一份全新模块实例（`state` 是模块级的）+ 假宿主，名册落到临时根。 */
-async function bootWriter({ cwd, labelsEnv }) {
-	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-"));
-	const prevRoot = process.env.PI_MAILBOX_DIR;
-	const prevLabels = process.env.PI_MAILBOX_LABELS;
-	process.env.PI_MAILBOX_DIR = root;
-	if (labelsEnv === undefined) delete process.env.PI_MAILBOX_LABELS;
-	else process.env.PI_MAILBOX_LABELS = labelsEnv;
-	const mod = await import(`../index.ts?t=${Math.random()}`);
-	const handlers = {};
-	mod.default({
-		on: (event, cb) => ((handlers[event] = cb), undefined),
-		getSessionName: () => null,
-		sendUserMessage: () => undefined,
-		registerCommand: () => undefined,
-	});
-	const ctx = {
-		mode: "tui",
-		hasUI: true,
-		cwd,
-		sessionManager: { getSessionId: () => "sid-labels", getSessionFile: () => null, getCwd: () => cwd },
-		isIdle: () => true,
-		ui: { notify: () => undefined },
-	};
-	await handlers.session_start({ reason: "startup" }, ctx);
-	const presenceFile = join(root, "presence", `${process.pid}.json`);
-	const read = () => JSON.parse(readFileSync(presenceFile, "utf8"));
-	/** 再跑一次 `session_start`（= 再写一次名册；心跳每 15s 走的就是 `writePresence()` 这条路）。 */
-	const start = () => handlers.session_start({ reason: "reload" }, ctx);
-	const close = () => {
-		handlers.session_shutdown?.({ reason: "test-close" });
-		if (prevRoot === undefined) delete process.env.PI_MAILBOX_DIR;
-		else process.env.PI_MAILBOX_DIR = prevRoot;
-		if (prevLabels === undefined) delete process.env.PI_MAILBOX_LABELS;
-		else process.env.PI_MAILBOX_LABELS = prevLabels;
-		rmSync(root, { recursive: true, force: true });
-	};
-	return { root, read, start, close };
+// ── 名册 labels 来源 + procStart（契约 §1）：2026-12-18 写方迁到 pi-session-registry ──────────────
+// 写侧（env 覆盖文件、小写规范化、逐条丢弃、64KiB 截断、procStart 现取）的真源是 registry 的
+// resolveLabels()/writePresenceFile()；这里验证 mailbox 读侧拿到的是同一形状（不再由 mailbox 写名册）。
+function readOwnPresence(root) {
+	// 直接走 mailbox 的读面（../src/presence.mjs 已转出 pi-session-registry/lib 的 readPresence）
+	return JSON.parse(readFileSync(join(root, "presence", `${process.pid}.json`), "utf8"));
 }
 
-test("L1 写方：PI_MAILBOX_LABELS 规范化（小写、去重）并整体覆盖项目标签文件；procStart 写时现取", async () => {
+function seedFromLabels(root, cwd, resolved) {
+	writePresenceFile(
+		process.pid,
+		{
+			pid: process.pid,
+			contractVersion: 2,
+			cwd,
+			heartbeatAt: new Date().toISOString(),
+			mode: "tui",
+			boot: false,
+			labels: resolved.labels,
+			labelSource: resolved.source,
+			...(readProcStart(process.pid) ? { procStart: readProcStart(process.pid) } : {}),
+		},
+		root,
+	);
+}
+
+test("L1 读侧/库：PI_MAILBOX_LABELS 规范化（小写、去重）并整体覆盖项目标签文件；procStart 可读", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-cwd-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-root-"));
 	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	writeFileSync(join(cwd, ".pi", "mailbox-target"), "repo:from-file\n");
-	const writer = await bootWriter({ cwd, labelsEnv: " Lane:L1 , repo:PI-Plugins, lane:L1 " });
 	try {
-		const presence = writer.read();
-		assert.deepEqual(presence.labels, ["lane:l1", "repo:pi-plugins"], "给了 env 就只看 env（不合并文件）+ 规范化小写 + 去重");
-		assert.equal(presence.labelSource, "env");
-		assert.equal(typeof presence.procStart, "string", "procStart 与 pi-plugin-kit.procStart() 同口径（Linux 上必有）");
+		const resolved = resolveLabels(cwd, { PI_MAILBOX_LABELS: " Lane:L1 , repo:PI-Plugins, lane:L1 " });
+		assert.deepEqual(resolved.labels, ["lane:l1", "repo:pi-plugins"], "给了 env 就只看 env（不合并文件）+ 规范化小写 + 去重");
+		assert.equal(resolved.source, "env");
+		seedFromLabels(root, cwd, resolved);
+		const entry = readOwnPresence(root);
+		assert.deepEqual(entry.labels, ["lane:l1", "repo:pi-plugins"], "名册里落的就是写方解析结果");
+		assert.equal(entry.labelSource, "env");
+		assert.equal(typeof entry.procStart, "string", "procStart 与 pi-plugin-kit.procStart() 同口径（Linux 上必有）");
 	} finally {
-		writer.close();
 		rmSync(cwd, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
 	}
 });
 
-test("L2 写方：<cwd>/.pi/mailbox-target 一行一条（# 注释/空行忽略），非法条目逐条丢弃并记 error.log，超过 4 条截断", async () => {
-	const prevCap = process.env.PI_MAILBOX_LABELS_MAX;
-	process.env.PI_MAILBOX_LABELS_MAX = "4";
+test("L2 读侧/库：<cwd>/.pi/mailbox-target 一行一条（# 注释/空行忽略），非法条目逐条丢弃，超过 4 条截断", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-cwd-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-root-"));
 	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	writeFileSync(
 		join(cwd, ".pi", "mailbox-target"),
 		["# 项目默认标签", "", "repo:pi-plugins", "lane:L1", "not a label", "role:reviewer", "boot:hub-boot", "lane:L2"].join("\n"),
 	);
-	const writer = await bootWriter({ cwd, labelsEnv: undefined });
 	try {
-		const presence = writer.read();
-		assert.deepEqual(presence.labels, ["repo:pi-plugins", "lane:l1", "role:reviewer", "boot:hub-boot"], "最多 4 条，多的截断");
-		assert.equal(presence.labelSource, "file");
-		const errors = readFileSync(join(writer.root, "logs", "error.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-		const labelErrors = errors.filter((line) => line.where === "labels");
-		assert.equal(labelErrors.length, 1, "非法条目要留痕（一条汇总行，不是每 15s 刷一次）");
-		assert.deepEqual(labelErrors[0].dropped, ["not a label", "lane:l2"], "非法的那条 + 截断掉的那条都记进 dropped");
-		assert.equal(labelErrors[0].source, "file");
+		const resolved = resolveLabels(cwd, { PI_MAILBOX_LABELS_MAX: "4" });
+		assert.deepEqual(resolved.labels, ["repo:pi-plugins", "lane:l1", "role:reviewer", "boot:hub-boot"], "最多 4 条，多的截断");
+		assert.equal(resolved.source, "file");
+		assert.deepEqual(resolved.dropped, ["not a label", "lane:l2"], "非法的那条 + 截断掉的那条都进 dropped");
+		assert.equal(resolved.truncated, false);
+		seedFromLabels(root, cwd, resolved);
+		assert.deepEqual(readOwnPresence(root).labels, resolved.labels, "名册读侧标签与解析结果一致");
 	} finally {
-		writer.close();
-		if (prevCap === undefined) delete process.env.PI_MAILBOX_LABELS_MAX;
-		else process.env.PI_MAILBOX_LABELS_MAX = prevCap;
 		rmSync(cwd, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
 	}
 });
 
-test("L3 写方：标签总长 64/65 边界与文档一致（ns 16 + `:` + value 47 接受、value 48 拒绝）", async () => {
+test("L3 读侧/库：标签总长 64/65 边界与文档一致（ns 16 + `:` + value 47 接受、value 48 拒绝）", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-cwd-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-root-"));
 	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	const okLabel = `${"a".repeat(16)}:${"b".repeat(47)}`; // 16 + 1 + 47 = 64
 	const tooLong = `${"a".repeat(16)}:${"b".repeat(48)}`; // 65：文档说超限，必须拒绝
 	assert.equal(okLabel.length, 64);
 	assert.equal(tooLong.length, 65);
 	writeFileSync(join(cwd, ".pi", "mailbox-target"), `${okLabel}\n${tooLong}\n`);
-	const writer = await bootWriter({ cwd, labelsEnv: undefined });
 	try {
-		assert.deepEqual(writer.read().labels, [okLabel], "恰好 64 接受；65 必须丢弃（不是 65 也收）");
-		const errors = readFileSync(join(writer.root, "logs", "error.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-		const labelErrors = errors.filter((line) => line.where === "labels");
-		assert.equal(labelErrors.length, 1);
-		assert.deepEqual(labelErrors[0].dropped, [tooLong], "被拒的那条要能对账");
+		const resolved = resolveLabels(cwd, {});
+		assert.deepEqual(resolved.labels, [okLabel], "恰好 64 接受；65 必须丢弃（不是 65 也收）");
+		assert.deepEqual(resolved.dropped, [tooLong], "被拒的那条要能对账");
+		seedFromLabels(root, cwd, resolved);
+		assert.deepEqual(readOwnPresence(root).labels, [okLabel], "读侧拿到的只有合法边界内那条");
 	} finally {
-		writer.close();
 		rmSync(cwd, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
 	}
 });
 
-test("L4 写方：<cwd>/.pi/mailbox-target 超 64KiB 只读上限内内容（半行切掉）、记一次 error.log、不抛", async () => {
-	const prevCap = process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES;
-	process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES = String(64 * 1024);
+test("L4 读侧/库：<cwd>/.pi/mailbox-target 超 64KiB 只读上限内内容（半行切掉）、truncated:true、不抛", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-cwd-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-labels-root-"));
 	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	const labelsFile = join(cwd, ".pi", "mailbox-target");
 	// 前 64KiB = 一条合法标签 + 一个被截断成半行的超长 value：半行必须整条丢掉，而不是变成一条恒定的
-	// `dropped` 噪声（否则每 15s 心跳都会重新解析这个未设上限的大文件）。
+	// `dropped` 噪声（否则每 15s 心跳都会重新解析大文件）。
 	writeFileSync(labelsFile, `repo:pi-plugins\nlane:${"z".repeat(70 * 1024)}\n`);
-	const writer = await bootWriter({ cwd, labelsEnv: undefined });
 	try {
 		assert.ok(fs.statSync(labelsFile).size > 64 * 1024, "夹具确实是超限文件");
-		assert.deepEqual(writer.read().labels, ["repo:pi-plugins"], "只解析上限内的整行；半行不当作标签");
-		const labelErrors = () =>
-			readFileSync(join(writer.root, "logs", "error.log"), "utf8")
-				.trim()
-				.split("\n")
-				.filter(Boolean)
-				.map((line) => JSON.parse(line))
-				.filter((line) => line.where === "labels");
-		assert.equal(labelErrors().length, 1, "超限截断要留痕一次");
-		assert.equal(labelErrors()[0].truncated, true, "日志能看出是「文件超限」而不是「标签写错」");
-		assert.deepEqual(labelErrors()[0].dropped, [], "截断处的半行不算 dropped");
-		await writer.start(); // 再跑一次心跳路径（= writePresence）：同样的截断不得再刷一行
-		assert.equal(labelErrors().length, 1, "同一份超限文件只记一次（心跳每 15s 不许刷日志）");
-		assert.deepEqual(writer.read().labels, ["repo:pi-plugins"], "重复解析不抛、结果稳定");
+		const resolved = resolveLabels(cwd, { PI_MAILBOX_LABELS_FILE_MAX_BYTES: String(64 * 1024) });
+		assert.deepEqual(resolved.labels, ["repo:pi-plugins"], "只解析上限内的整行；半行不当作标签");
+		assert.equal(resolved.truncated, true, "截断标记对账");
+		assert.deepEqual(resolved.dropped, [], "截断处的半行不算 dropped");
+		seedFromLabels(root, cwd, resolved);
+		assert.deepEqual(readOwnPresence(root).labels, ["repo:pi-plugins"], "读侧结果稳定、不抛");
 	} finally {
-		writer.close();
-		if (prevCap === undefined) delete process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES;
-		else process.env.PI_MAILBOX_LABELS_FILE_MAX_BYTES = prevCap;
 		rmSync(cwd, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
 	}
 });
