@@ -1,5 +1,8 @@
 # Changelog
 
+## 未发布
+
+- **投递语义显式二选一（仍走 pi 原版 `pi.sendUserMessage(content, { deliverAs })`）**：`mailbox-send` 新增 `--deliver-as steer|followUp`（以及已有 `--steer` / `--follow-up` 补进 `--help`）：`steer` = 插队发送（忙时下一个窗口就注入，默认），`followUp` = 排队发送（等本轮收尾再注入）；消息字段 `deliverAs` 与读方 `PI_MAILBOX_DELIVER` 回退口径不变（`contractVersion` 不变）。
 ## 0.11.3 — 2026-12-16
 
 - `contract-check` C30 的 provider 失配夹具显式传 `source:"tool"`（配合 orchestrator 0.2.0 的 source 必填；版本失配判据不变）。

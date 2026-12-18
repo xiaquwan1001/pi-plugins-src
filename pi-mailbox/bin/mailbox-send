@@ -93,7 +93,8 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
 本会话自己那行在 --list 里标「← 本会话」；--all/-C 默认跳过自己，--pid 指向自己直接拒绝（防自投：
 消息绕一圈回到本上下文、被当成「别人发来的协调」）。确实要投给自己加 --include-self。
 
-选项：--from NAME · --stale SEC（默认 90）· --json（配合 --list）· --follow-up（等本轮收尾再插）
+选项：--from NAME · --stale SEC（默认 90）· --json（配合 --list）
+      --steer（插队：下一个窗口就注入，默认）· --follow-up（排队：等本轮收尾再插）· --deliver-as steer|followUp（同一口径的显式写法）
       --id ID（幂等键，≤128；给同一个 id 重投，读方只投一次）
       --pin / --no-pin（默认 --pin：盖收件实例指纹 toPid/toSessionId/toLabel，读方据此扣下不属于本实例的件）
       --include-self（连本会话自己也投；身份选择器指向自己时也必须显式给）
@@ -252,6 +253,16 @@ function parse(argv) {
 			opts.attachments[opts.attachments.length - 1].mimeType = value;
 		} else if (a === "--follow-up" || a === "--followup") opts.deliver = "followUp";
 		else if (a === "--steer") opts.deliver = "steer";
+		else if (a === "--deliver-as") {
+			i += 1;
+			const raw = String(argv[i] ?? "").trim().toLowerCase();
+			if (raw === "steer") opts.deliver = "steer";
+			else if (raw === "followup" || raw === "follow-up" || raw === "follow_up") opts.deliver = "followUp";
+			else {
+				opts.error = "mailbox-send: --deliver-as 需要 steer 或 followUp";
+				return opts;
+			}
+		}
 		else if (a === "--spawn-if-missing") opts.spawnIfMissing = true;
 		else if (a === "--spawn-goal") {
 			i += 1;
