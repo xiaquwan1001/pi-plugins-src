@@ -65,3 +65,28 @@ test("installedPackages merges personal and project settings, project wins on id
 	assert.equal(state.packages[0].scope, "project");
 	assert.equal(state.settingsFiles.length, 2);
 });
+
+test("resolveSource 的 ~ 展开走 kit expandHome（env.HOME 优先；~user 不再当 ~ 展开）", () => {
+	const dir = tmpdir();
+	const env = { HOME: "/home/user" };
+	assert.equal(resolveSource("~", dir, () => true, env).path, "/home/user");
+	assert.equal(resolveSource("~/pkg", dir, () => true, env).path, path.resolve("/home/user/pkg"));
+	// 行为变更（显式登记于 docs/capabilities.md §5）：kit expandHome 只认裸 ~ 与 ~/…，~user 原样按相对 baseDir 解析。
+	assert.equal(resolveSource("~other/pkg", dir, () => true, env).path, path.resolve(dir, "~other/pkg"));
+});
+
+test("installedPackages 把 env 传给 resolveSource：项目里 ~/pkg 按 env.HOME 展开", () => {
+	const root = tmpdir();
+	const home = path.join(root, "home");
+	const agent = path.join(root, "agent");
+	const cwd = path.join(root, "proj");
+	fs.mkdirSync(path.join(home, "pkg"), { recursive: true });
+	fs.mkdirSync(agent, { recursive: true });
+	fs.mkdirSync(path.join(cwd, ".pi"), { recursive: true });
+	fs.writeFileSync(path.join(home, "pkg", "package.json"), JSON.stringify({ name: "tilde-pkg", version: "1.2.3" }));
+	fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ packages: ["~/pkg"] }));
+	const state = installedPackages({ agentDir: agent, cwd, env: { HOME: home } });
+	assert.equal(state.packages.length, 1);
+	assert.equal(state.packages[0].name, "tilde-pkg");
+	assert.equal(state.packages[0].path, path.join(home, "pkg"));
+});

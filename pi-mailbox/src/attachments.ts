@@ -11,10 +11,9 @@
  * 纯 TS 模块（index.ts 装配、Node 直接剥类型运行；不 import pi 的运行时，只用结构化类型）。
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { agentDir } from "pi-plugin-kit";
+import { agentDir, expandHome } from "pi-plugin-kit";
 
 import type { InboxAttachment } from "./delivery.ts";
 import { logLine } from "./log.mjs";
@@ -54,7 +53,8 @@ export function uploadsDirs(env: NodeJS.ProcessEnv | Record<string, string | und
 	const raw = env.PI_HUB_UPLOAD_DIR?.trim();
 	if (raw) return [path.resolve(expandHomeTilde(raw))];
 	// `HOME` 优先（与 `agentDir()` 同口径）：单元能在一份临时家目录里同时造出两个根。
-	const home = env.HOME?.trim() || os.homedir();
+	// kit 的 `homeDir(env)` 未导出；`expandHome("~", env)` 与它共用同一实现（env.HOME trim 后优先，否则系统家目录）。
+	const home = expandHome("~", env) as string;
 	return [path.join(agentDir(env), "uploads"), path.join(home, ".cache", "pi-hub", "uploads")].map((root) =>
 		path.resolve(root),
 	);

@@ -29,7 +29,7 @@ writeFileSync(
 	}),
 );
 
-const { loadConfig, resolveRuntime } = await import("../config.ts");
+const { invalidConfigFiles, loadConfig, resolveRuntime } = await import("../config.ts");
 const { providerSummary } = await import("../client.ts");
 const { getProvider } = await import("../providers.ts");
 
@@ -158,4 +158,19 @@ test("被忽略的端点解析不出来时脱敏为 <invalid>", async () => {
 	const line = providerSummary(getProvider("firecrawl"), await resolveRuntime("firecrawl", config));
 
 	assert.match(line, /endpoint from project ignored \(<invalid> → provider default\)/);
+});
+
+test("JSON 配置缺失/空文件/坏 JSON：loadConfig 忽略坏配置，invalidConfigFiles 只报坏文件（exit 78 判据）", () => {
+	const empty = mkdtempSync(join(tmpdir(), "ws-trust-empty-"));
+	mkdirSync(join(empty, ".pi"), { recursive: true });
+	writeFileSync(join(empty, ".pi", "web-search.json"), "   \n");
+	assert.equal(invalidConfigFiles(empty).length, 0, "空文件不算坏配置");
+	assert.equal(loadConfig(empty).providers?.firecrawl, undefined, "空文件按没有项目配置处理");
+
+	const broken = mkdtempSync(join(tmpdir(), "ws-trust-broken-"));
+	mkdirSync(join(broken, ".pi"), { recursive: true });
+	const brokenFile = join(broken, ".pi", "web-search.json");
+	writeFileSync(brokenFile, "{ not json");
+	assert.deepEqual(invalidConfigFiles(broken), [brokenFile], "坏 JSON 要报给 CLI（exit 78 的判据）");
+	assert.doesNotThrow(() => loadConfig(broken), "坏配置不能让扩展加载崩");
 });
