@@ -42,12 +42,12 @@
 | 能力 | 现状实现（实测 file 列表） | 目标唯一 owner | 本轮动作/后续批次 | G5 capability id |
 |---|---|---|---|---|
 | 消息注入 | **L1 owner：`pi-session-inject/src/inject.mjs`**（零依赖库：`normalizeInjectOptions` / `injectUserMessage` / `tryInjectUserMessage` / `injectCommand` / `isStaleContextError`）；5 处薄调用点：`pi-auto/extensions/pi-auto.ts`、`pi-agent-handoff/extensions/pi-agent-handoff.ts`、`pi-mailbox/index.ts`（`src/delivery.ts` 的 `isStaleCtx` 转出调用 `isStaleContextError`）、`pi-reload-queue/extensions/pi-reload-queue.ts`、`pi-undo/extensions/undo.ts`（G5 legacy 已清空；`pi-mailbox/bin/contract-check.mjs` 仅是契约字符串断言，G5 排除） | `pi-session-inject`（L1，已建库；G5 owner = `pi-session-inject/src/inject.mjs`） | 本轮 A 建库 + B 迁 5 处薄调用点（legacy 已清空）；S 收口 | `message-inject` |
-| 审计落盘 | 实现：`pi-plugin-kit/index.mjs`（`appendAuditLine`，本轮 B 批次已迁入）；薄包装/调用方：`pi-auto/src/kit/paths.ts`、`pi-agent-handoff/src/audit-log.ts`、`pi-peer-agent/src/state.mjs`、`pi-reload-queue/extensions/pi-reload-queue.ts`（对外签名/JSONL 字段不变）；存量同形实现（G5 legacy）：`pi-mailbox/src/log.mjs`、`pi-wechat-gateway/src/gateway.ts` | `pi-plugin-kit`（L0） | 本轮 B 收敛 4 处包装；mailbox/wechat 两份登记 legacy 待后续批次 | `audit-log` |
-| 日志轮转 | `pi-plugin-kit/index.mjs`（`rotateLog` / `rotateLogUnique`）；`pi-mailbox/src/log.mjs`（独立 `rotateLog`，契约出口零 kit 依赖，C27 同口径对拍） | `pi-plugin-kit`（L0） | 本轮加 G5；mailbox 契约出口零依赖为永久例外（待后续评估） | `log-rotate` |
-| pid/proc 判活 | `pi-plugin-kit/index.mjs`（`pidAlive` / `procStart`）；存量独立实现（G5 legacy）：`pi-mailbox/src/presence.mjs`（契约出口零 kit 依赖，2026-12-11 L4 裁定）、`pi-session-registry/src/registry.mjs`（名册零依赖库自带 `pidAlive`/`readProcStart`，2026-12-18） | `pi-plugin-kit`（L0） | 本轮加 G5；两份独立实现口径与 kit 同步并登记 legacy | `pid-alive` |
+| 审计落盘 | 实现：`pi-plugin-kit/index.mjs`（`appendAuditLine`，本轮 B 批次已迁入）；薄包装/调用方：`pi-auto/src/kit/paths.ts`、`pi-agent-handoff/src/audit-log.ts`、`pi-peer-agent/src/state.mjs`、`pi-reload-queue/extensions/pi-reload-queue.ts`（对外签名/JSONL 字段不变）；存量同形实现（G5 legacy）：`pi-mailbox/src/log.mjs`、`pi-wechat-gateway/src/gateway.ts` | `pi-plugin-kit`（L0） | 本轮 B 收敛 4 处包装；mailbox/wechat 两份登记 legacy（wechat 待迁，mailbox 见「稳健性待办」） | `audit-log` |
+| 日志轮转 | `pi-plugin-kit/index.mjs`（`rotateLog` / `rotateLogUnique`）；`pi-mailbox/src/log.mjs`（独立 `rotateLog`，参数位次与 kit 不同） | `pi-plugin-kit`（L0） | 本轮加 G5；mailbox 契约出口重叠诚实记入「稳健性待办」（不再宣称为永久例外） | `log-rotate` |
+| pid/proc 判活 | `pi-plugin-kit/index.mjs`（`pidAlive` / `procStart`）；存量独立实现（G5 legacy）：`pi-session-registry/src/registry.mjs`（名册零依赖库自带 `pidAlive`/`readProcStart`，2026-12-18）；`pi-mailbox/src/presence.mjs` 已纯转出 registry（legacy 待收紧） | `pi-plugin-kit`（L0） | 本轮加 G5；registry 保持 `./lib` 零 kit（传递面），口径记入「稳健性待办」 | `pid-alive` |
 | 时长解析 | 实现：`pi-plugin-kit/index.mjs`（`parseAfter`，本轮 B 迁入）；`pi-auto/src/kit/duration.ts`（已改薄转出）；`pi-taskboard/src/boot.mjs`（`parseDurationMs` 独立口径） | `pi-plugin-kit`（L0） | 本轮 B 收敛 parseAfter；taskboard 后续批次统一到 kit | `duration-parse` |
 | 定时句柄 | 实现：`pi-plugin-kit/index.mjs`（`once` / `every` / `cancel` / `unref` / `guard`，本轮 B 迁入）；`pi-auto/src/kit/schedule.ts`（已改薄转出，`guard` 只注入审计 onError） | `pi-plugin-kit`（L0） | 本轮 B 收敛；G5 legacy 已清空 | `schedule-handles` |
-| 原子写（原子替换） | `pi-plugin-kit/index.mjs`（`writeJsonAtomic`）；`pi-mailbox/src/contract.mjs`（`atomicWriteJson`，契约出口零 kit 依赖）；`pi-taskboard/src/pointer.mjs`（`writeAtomic`）；`pi-session-integrity/src/paths.mjs`（`writeJson` 已是薄包装调 kit） | `pi-plugin-kit`（L0） | 本轮加 G5；mailbox 永久例外待评估，taskboard 后续批次迁 kit | `atomic-rename` |
+| 原子写（原子替换） | `pi-plugin-kit/index.mjs`（`writeJsonAtomic`）；`pi-mailbox/src/contract.mjs`（`atomicWriteJson`）；`pi-taskboard/src/pointer.mjs`（`writeAtomic`）；`pi-session-integrity/src/paths.mjs`（`writeJson` 已是薄包装调 kit）；另有未入 G5 pattern 的 `pi-session-registry/src/registry.mjs#writePresenceJsonAtomic`、`web-search/config.ts` 内联原子写 | `pi-plugin-kit`（L0） | 本轮加 G5；mailbox/registry/web-search 重叠诚实记入「稳健性待办」，taskboard 后续批次迁 kit | `atomic-rename` |
 | hub 端点解析 + HTTP | `pi-agent-handoff/src/providers/hub.ts`（`resolveHubEndpoint`）、`pi-peer-agent/src/transports/hub.mjs`（`resolveHubEndpoint`）、`pi-taskboard/src/boot.mjs`（`resolveHubEndpoint`）、`pi-auto/src/units/lease/index.ts`（`resolveLeaseEndpoint`）；注：`pi-hub-status/src/status.ts` 的 `resolveHubTarget` 口径不同（监听面只读展示），有意不合并、不算第二份实现 | `pi-hub-client`（L1；本轮只定义不实现） | 本轮只登记/加 G5；后续批次迁 L1（行为以 contract-check C33 对拍为准） | `hub-endpoint` |
 | 在线名册扫描 | **已收敛到 `pi-session-registry/src/registry.mjs`**（`listPresence` / `listLivePresence` 唯一实现 + `readPresence` / 写方扩展；G5 owner）；三消费方（`pi-mailbox/src/presence.mjs` 转出、`pi-wechat-gateway/src/presence.ts` 薄包装调 registry、`pi-peer-agent/src/state.mjs` 转出）均已改接 registry 库；`pi-mailbox/index.ts` 的 `/mailbox` 命令仍直接读 presenceDir 做展示（白名单 C28 已登记） | `pi-session-registry`（L1，已建：库 + writer 扩展） | 本轮已收口（A 建包 + B 迁三消费方；G5 legacy 已清空） | `presence-scan` |
 | 来源闸（`takeover/allow.json` 判据） | `pi-peer-agent/src/policy.mjs`（`parseAllowDocument` / `allowWorkspace` / `sourceAllowed`）；`pi-taskboard/src/pump.mjs`（`parseAllowDocument` / `workspaceAllowed` / `resolveAllowFile`） | `pi-source-gate`（L1；本轮只定义不实现） | 本轮只登记/加 G5；后续批次迁 L1 | `source-gate` |
@@ -72,3 +72,16 @@
   B 批次已把 5 个消费点迁成薄调用点，G5 legacy 已清空。
   `pi-session-registry` 的 presence 写方归属已裁定并落地：写方（writer 扩展）与名册库同归 `pi-session-registry`；
   `presence-scan` 的 G5 owner = `pi-session-registry/src/registry.mjs`，legacy 已清空（2026-12-18 收口）。
+
+## 5. 稳健性待办（2026-12-18 用户口径）
+
+以下重叠**不**定为「永久例外」，也**不**用对拍门兜底；诚实标记为待办，优先做功能服务重构（新 L1/服务包），
+旧实现暂留但在日后设计新接口/新包时留出可替换的实现接口（如可注入的 atomic write / log rotate），
+待机会收口：
+
+| 待办 | 重叠人 | 备注 |
+|---|---|---|
+| 原子写语义差异（单行/0o600/fsync/throw vs pretty/umask/无 fsync/返回 boolean） | `pi-mailbox/src/contract.mjs#atomicWriteJson`、`pi-session-registry/src/registry.mjs#writePresenceJsonAtomic`、`web-search/config.ts` 内联 | 不宣称为例外；待日后接口化再分场景收口 |
+| 日志轮转参数位次/保留期差异 | `pi-mailbox/src/log.mjs#rotateLog`（第 3 参 `now`）vs kit `rotateLogUnique`（第 3 参 `keepMs`） | 同日实现；不做「改名转出」 |
+| pid/proc 判活口径差异（EACCES / 无 /proc 回退 / start 参数） | `pi-session-registry/src/registry.mjs#pidAlive`/`readProcStart` vs kit | registry `./lib` 保持零 kit（传递纯 Node 出口），待接口化 |
+| G5 未覆盖的第三/第四份原子写 | `writePresenceJsonAtomic`、`web-search/config.ts` | 补 pattern 前不得偷偷加进 legacy（会扩大棘轮） |
