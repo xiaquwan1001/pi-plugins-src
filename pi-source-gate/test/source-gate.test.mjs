@@ -207,10 +207,10 @@ test("resolveAllowFile 默认路径：PI_CODING_AGENT_DIR/state/auto/takeover/al
 	);
 	// PI_CODING_AGENT_DIR 空白按未设 ⇒ <HOME>/.pi/agent
 	assert.equal(
-		resolveAllowFile({ PI_CODING_AGENT_DIR: "   ", HOME: "/home/tester" }),
-		path.join("/home/tester", ".pi", "agent", "state", "auto", "takeover", "allow.json"),
+		resolveAllowFile({ PI_CODING_AGENT_DIR: "   ", HOME: "/home/user" }),
+		"/home/user/.pi/agent/state/auto/takeover/allow.json",
 	);
-	assert.equal(resolveAllowFile({}), path.join(os.homedir(), ".pi", "agent", "state", "auto", "takeover", "allow.json"));
+	assert.equal(resolveAllowFile({}), `${os.homedir()}/.pi/agent/state/auto/takeover/allow.json`);
 });
 
 test("resolveAllowFile：PI_AUTO_AGENT_STATE 覆盖默认 auto 根（trim 后非空）", () => {
@@ -260,9 +260,9 @@ test("差异 3：PI_SPAWN_ALLOW_FILE > PI_TASKBOARD_ALLOW_FILE > 默认路径", 
 });
 
 test("resolveAllowFile 显式路径展开：~ / ~/x / ~user / 相对路径原样保留", () => {
-	const env = { HOME: "/home/tester" };
-	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "~" }), "/home/tester");
-	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "~/allow.json" }), "/home/tester/allow.json");
+	const env = { HOME: "/home/user" };
+	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "~" }), "/home/user");
+	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "~/allow.json" }), "/home/user/allow.json");
 	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "~other/x.json" }), "~other/x.json");
 	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "rel/allow.json" }), "rel/allow.json");
 	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "./a/allow.json" }), "./a/allow.json");
