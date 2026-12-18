@@ -5,6 +5,7 @@
 
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不进 `settings.packages`。
 仅依赖零 runtime 依赖的 `pi-plugin-kit`、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
+消费方：`pi-agent-handoff` / `pi-peer-agent` / `pi-taskboard`（端点解析）与 `pi-hub-status`（`hubConfigDir` 配置目录）。
 
 **不搬 HTTP 层**：`hubCapability` / `hubSubmit` / `hubProbe` / `hubSpawn` / `hubRequest` 留在各原包
 （handoff 与 peer-agent 的超时/重试/401 词表/掉 `from` 重试是两套失败语义，有意不合并）。

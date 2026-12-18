@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3 — 2026-12-18（描述/README 刷新）
+
+- kit pin 0.6.7（无代码/行为变化）；用例 50 未变。
+
 ## 0.5.2 — 2026-12-18（capability-converge3 收口）
 
 - capability-converge3 lane I：config.ts 删内联 readJsonFile 改走 kit readJson（invalidConfigFiles/坏 JSON 报 78 保留）；kit pin 0.6.6；用例 49→50。

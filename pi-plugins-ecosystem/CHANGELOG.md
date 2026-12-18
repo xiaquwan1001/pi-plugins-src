@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.13 — 2026-12-18（描述/README 刷新）
+
+- 描述刷新（catalog 数据面）+ kit pin 0.6.7 / catalog 版本同步；用例 23 未变。
+
 ## 0.3.12 — 2026-12-18（capability-converge3 收口）
 
 - capability-converge3 lane I：resolveSource ~ 展开走 kit expandHome(source, env)（~user 对齐 kit）；catalog 刷新；kit pin 0.6.6；用例 21→23。
