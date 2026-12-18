@@ -4,7 +4,7 @@
  *
  * 为什么有它：插件用量散在会话 jsonl / 各插件账本里，结构体检（自包含性 / 耦合 / 职责 /
  * API 边界）此前每次都要人工翻 docs/ownership.md、registration.tsv、package.json 与源码；
- * 一次性报告（reports/2026-12-18-guard-usage-stats、.pi/plans/plugin-assessment-20261213）不可复跑。
+ * 一次性报告（如 2026-12-18 的 guard-usage-stats 统计）不可复跑。
  * 这里把两条腿固化成一个可重跑脚本：
  *   A. 用量统计：扫 ~/.pi/agent/sessions 下全部会话 jsonl（工具调用 / CLI 命令文本 / 注入来源标签 /
  *      write-guard 拦截）+ 各插件自己落的账本（audit.log、mailbox logs、wechat gateway.log、
@@ -419,7 +419,7 @@ function scanSessions(ctx, { days, cachePath, verbose }) {
 function projectOfSessionFile(p) {
 	const parent = path.basename(path.dirname(p));
 	let name = parent.replace(/^--+/, "").replace(/--+$/, "");
-	name = name.replace(/-/g, "/").replace(/^home\/xuqianhui\//, "~/");
+	name = name.replace(/-/g, "/").replace(/^home\/[^/]+\//, "~/");
 	if (name === "" || !name.includes("/")) return name || "(unknown)";
 	return name;
 }
