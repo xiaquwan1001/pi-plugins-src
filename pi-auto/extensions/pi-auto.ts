@@ -24,7 +24,6 @@ import { cancel } from "../src/kit/schedule.ts";
 import { pruneDeadSessionStates, readState, removeState } from "../src/kit/state.ts";
 import { createWaker } from "../src/kit/wake.ts";
 import { lastAssistantError } from "../src/policy/error-class.ts";
-import { sleepProbeMode, sleepVerdict } from "../src/policy/wait-discipline.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
 import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createBootBriefUnit } from "../src/units/boot/index.ts";
@@ -147,29 +146,6 @@ export default function (pi: ExtensionAPI) {
 	// 一次工具调用开始 = 一次活动刷新（节流；长命令期间也留「会话还活着」的时间戳）。
 	pi.on("tool_execution_start", async (_event, ctx) => {
 		rt.touchActivity(ctx);
-	});
-
-	// 轮内 `sleep` 探针（2026-12-12 实测：已经用 auto_bg 起了长命令，同轮又 `sleep 240; tail …`）。
-	// 本会话已有等待件 ⇒ 直接拒掉这次白等（那条等待件会在结束时叫醒）；没有等待件 ⇒ 只提醒一次。
-	pi.on("tool_call", async (event, ctx) => {
-		if (event?.toolName !== "bash") return;
-		const command = (event.input as { command?: unknown } | undefined)?.command;
-		const waiting = { timers: timer.count(), jobs: bg.count() };
-		const mode = sleepProbeMode();
-		const verdict = sleepVerdict(command, waiting.timers + waiting.jobs > 0, mode);
-		if (!verdict) return;
-		if (verdict.block) {
-			audit({ kind: "wait-discipline", blocked: true, seconds: verdict.seconds, ...waiting, cwd: ctx.cwd });
-			return { block: true, reason: verdict.text };
-		}
-		if (rt.sleepWarned) return;
-		rt.sleepWarned = true;
-		audit({ kind: "wait-discipline", blocked: false, seconds: verdict.seconds, ...waiting, cwd: ctx.cwd });
-		try {
-			ctx.ui?.notify?.(verdict.text, "warning");
-		} catch {
-			// rpc / 子进程里没有 UI：审计已经落了，不额外刷
-		}
 	});
 
 	pi.on("session_start", async (event, ctx) => {

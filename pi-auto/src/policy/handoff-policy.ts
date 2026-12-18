@@ -43,14 +43,19 @@ export function handoffCoolingDown(
 	return now - at < cooldownMs;
 }
 
-/** 本轮要不要发交接提醒：0 = 不用，1 = 首次提醒，2 = 提醒过仍未交接（升级）。 */
+/**
+ * 本轮要不要发交接提醒：0 = 不用，1 = 首次提醒，2 = 提醒过仍未交接（升级）。
+ *
+ * 保留仅为契约兼容（`contract` 导出了它）；stage 2 保留仅为契约兼容，`evaluateHandoff` 不再产出
+ * （每条阈值线只提醒一次，见 `reminder.ts`）。
+ */
 export function handoffStage(percent: number | null, threshold: number, reminded: number): 0 | 1 | 2 {
 	if (percent === null || !Number.isFinite(percent)) return 0;
 	if (percent < threshold) return 0;
 	return reminded >= 1 ? 2 : 1;
 }
 
-/** 交接提醒正文：stage 2 = 提醒过还没交接，口径升级。 */
+/** 交接提醒正文：stage 2 = 提醒过还没交接，口径升级（保留仅为契约兼容，`evaluateHandoff` 不再产出 stage 2）。 */
 export function handoffNudgeText(percent: number, threshold: number, stage: number): string {
 	const head =
 		stage >= 2

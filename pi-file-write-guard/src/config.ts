@@ -7,10 +7,19 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { agentDir } from "pi-plugin-kit";
+import { BASH_MUTATION_KINDS, type BashMutationKind } from "./bashgate.ts";
 
 export type GuardMode = "block" | "warn";
-/** Per-gate severity: `warn` notifies and allows, `off` skips the gate (and its work) entirely. */
-export type CodeMode = "block" | "warn" | "off";
+/**
+ * Per-gate severity.
+ *   - `block`: refuse the call;
+ *   - `warn`: allow, and append a model-visible `[write-guard warn: ...]` note to the tool result
+ *     (plus a user notification);
+ *   - `warn_after_block`: the first identical attempt is blocked, later identical attempts are allowed
+ *     with the same model-visible warning;
+ *   - `off`: skip the gate (and its work) entirely.
+ */
+export type CodeMode = "block" | "warn" | "off" | "warn_after_block";
 export type GateCodeName = "not_read" | "modified_since_read" | "truncated_write" | "bash_mutation";
 
 export interface GuardConfig {
@@ -36,6 +45,13 @@ export interface GuardConfig {
 	/** Per-gate severity; an explicit key here wins over the legacy aliases. */
 	codes: Record<GateCodeName, CodeMode>;
 	/**
+	 * Per-kind severity for the bash face (`src/bashgate.ts` kinds); a kind absent here falls back to
+	 * `codes.bash_mutation`. Explicit keys win over the default kind profile (and over an explicit
+	 * `codes.bash_mutation` set in the same file: the latter clears the default profile, see
+	 * `parseGuardConfig`).
+	 */
+	bashKinds: Partial<Record<BashMutationKind, CodeMode>>;
+	/**
 	 * Tools the read-state gates apply to. `edit` is deliberately absent: pi's edit reads the file and
 	 * requires every oldText to match a unique region, so a successful edit is its own proof that
 	 * the model saw the content (and a stale copy fails harmlessly).
@@ -51,19 +67,29 @@ export interface GuardConfig {
 	exempt: string[];
 }
 
+/** 档位 B（0.5.0）：bash 面里高频低危的 kind 默认「首次阻断、之后警告」；dd/truncate 保持硬拦。 */
+export const DEFAULT_BASH_KINDS: Partial<Record<BashMutationKind, CodeMode>> = {
+	sed_inplace: "warn_after_block",
+	perl_inplace: "warn_after_block",
+	redirect: "warn_after_block",
+	append_redirect: "warn_after_block",
+	tee: "warn_after_block",
+};
+
 export const DEFAULT_GUARD_CONFIG: GuardConfig = {
 	enabled: true,
 	mode: "block",
 	requireRead: true,
 	checkStaleness: true,
 	codes: { not_read: "block", modified_since_read: "block", truncated_write: "block", bash_mutation: "block" },
+	bashKinds: DEFAULT_BASH_KINDS,
 	readGateTools: ["write"],
 	keepRatio: 0.5,
 	exempt: [],
 };
 
 function parseCodeMode(value: unknown): CodeMode | undefined {
-	return value === "block" || value === "warn" || value === "off" ? value : undefined;
+	return value === "block" || value === "warn" || value === "off" || value === "warn_after_block" ? value : undefined;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -102,6 +128,7 @@ function freshDefaultConfig(): GuardConfig {
 	return {
 		...DEFAULT_GUARD_CONFIG,
 		codes: { ...DEFAULT_GUARD_CONFIG.codes },
+		bashKinds: { ...DEFAULT_GUARD_CONFIG.bashKinds },
 		readGateTools: [...DEFAULT_GUARD_CONFIG.readGateTools],
 		exempt: [...DEFAULT_GUARD_CONFIG.exempt],
 	};
@@ -126,13 +153,29 @@ export function parseGuardConfig(raw: unknown): GuardConfig {
 		truncated_write: config.codes.truncated_write,
 		bash_mutation: config.codes.bash_mutation,
 	};
+	let explicitBashMutation = false;
 	if (isPlainObject(raw.codes)) {
 		for (const key of ["not_read", "modified_since_read", "truncated_write", "bash_mutation"] as const) {
 			const parsed = parseCodeMode(raw.codes[key]);
-			if (parsed) codes[key] = parsed;
+			if (parsed) {
+				codes[key] = parsed;
+				if (key === "bash_mutation") explicitBashMutation = true;
+			}
 		}
 	}
 	config.codes = codes;
+
+	// 显式写的 `codes.bash_mutation` 覆盖默认的按 kind 档位（旧配置「一键 off/warn/block 整个 bash 面」
+	// 继续生效），此时只有显式写的 `bashKinds` 才逐 kind 覆盖它；没写 `codes.bash_mutation` 时，
+	// `bashKinds` 在默认档位表上逐项覆盖。
+	const bashKinds: Partial<Record<BashMutationKind, CodeMode>> = explicitBashMutation ? {} : { ...config.bashKinds };
+	if (isPlainObject(raw.bashKinds)) {
+		for (const kind of BASH_MUTATION_KINDS) {
+			const parsed = parseCodeMode(raw.bashKinds[kind]);
+			if (parsed) bashKinds[kind] = parsed;
+		}
+	}
+	config.bashKinds = bashKinds;
 	if (Array.isArray(raw.exempt)) {
 		config.exempt = raw.exempt.filter((value): value is string => typeof value === "string");
 	}

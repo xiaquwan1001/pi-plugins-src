@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 0.3.0 — 2026-12-18
+
+**`reload_runtime` 改为延迟暴露（`exposure:"deferred"`）+ 清掉陈旧 idle 文案**
+
+- **工具默认不进 tools 段**：`registerTool({ name:"reload_runtime", ... })` 加 `exposure: "deferred"`（宿主正式 API，
+  ≥1.8.0 已有）。模型需要时经宿主内置 `tool_search` 搜索并激活；命令/快捷键路径不变。
+- **`session_start` 兜底激活 `tool_search`**：宿主默认不激活内置 `tool_search`（此前本机靠 pi-subagents 的
+  rare-tools 顺手激活），所以本包在 `session_start` 检查 `pi.getAllTools()` 是否含 `tool_search` 且
+  `pi.getActiveTools()` 不含它，是则 `pi.setActiveTools([...active, "tool_search"])`；没有 `tool_search`
+  （如 `--no-extensions`）或宿主替身没有工具表 API 时什么都不做。
+- **删除 4 处陈旧 idle 文案**（pi-auto 6.0.0 起 idle 轻推默认废弃关闭）：`extensions/pi-reload-queue.ts` 的
+  注释 / `description` / 返回文本改为「重载后不会自动续轮，除非提前排了 `auto_timer`/`auto_bg`」；
+  README 的「reload 之后谁接着干」与「reload 结束之后」两段同步改写；不改变排队与派发行为。
+- 测试：注册面补 `exposure === "deferred"` 断言；`reload_runtime` 文案断言改为
+  `doesNotMatch(/idle|5 分钟后轻推|auto_switch/)` 回归断言；新增 `session_start` 兜底激活 `tool_search` 用例。
+  用例 24 → 25（纯状态机 5 + 装配 20）。
+
 ## 0.2.1 — 2026-12-18
 
 - **正常路径审计事件**：`<agent dir>/state/reload-queue/audit.log` 在既有异常事件（`pending-dropped` / `dispatch-failed` / `dispatch-deferred`，语义不变）之外，追加 `tool`（`reload_runtime` 调用，带 `outcome`）、`queued`（忙时或 reload 抛错降级，带 `reason` / `outcome`）、`dispatched`（settled 派发成功，带 `aborted`）、`immediate`（空闲直接 reload 成功）四种事件；轮转仍走 `pi-plugin-kit` 的 `rotateLogUnique`，写失败只丢该条、不阻断事件。

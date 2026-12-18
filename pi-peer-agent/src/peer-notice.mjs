@@ -17,6 +17,8 @@
  * 把「早就存在的邻居」全报一遍；只有基线之后出现的 pid 才算「后来者」。
  *
  * 本文件不写名册（名册唯一写者是 pi-mailbox），只写自己的点名件目录。
+ *
+ * 默认关闭（opt-in）：`PI_SESSION_SPAWN_PEER_NOTICE=on|1|true` 才开启；平时查同 cwd 活 peer 用 `/peers`。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -64,13 +66,14 @@ export const PEER_POLL_MIN_MS = 500;
 export const PEER_POLL_MAX_MS = 60_000;
 
 /**
- * 开关：`PI_SESSION_SPAWN_PEER_NOTICE=off|0|false` 关掉（写方与读方都关，缺省开）。
+ * 开关：**默认关闭**，显式 `PI_SESSION_SPAWN_PEER_NOTICE=on|1|true` 才开启（写方与读方同时生效）。
+ * 缺省/空值/`off`/`0`/`false`/其他值一律关：默认既不落点名件，也不装观察器轮询。
  * @param {Record<string,string|undefined>} [env]
  * @returns {boolean}
  */
 export function peerNoticeEnabled(env = process.env) {
 	const raw = typeof env?.PI_SESSION_SPAWN_PEER_NOTICE === "string" ? env.PI_SESSION_SPAWN_PEER_NOTICE.trim().toLowerCase() : "";
-	return !(raw === "off" || raw === "0" || raw === "false");
+	return raw === "on" || raw === "1" || raw === "true";
 }
 
 /**

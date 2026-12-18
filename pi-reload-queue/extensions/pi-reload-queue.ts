@@ -138,16 +138,20 @@ export default function (pi: ExtensionAPI) {
 	 * 所以只记录请求并终止本轮，真正的 reload 由下面的 `agent_settled` 派发命令完成
 	 * （官方 examples/extensions/reload-runtime.ts 的用法）。
 	 *
-	 * 文案＋返回文本都要把「reload 之后谁接着干」说清：`terminate: true` 意味着本轮回合到此结束、
-	 * 不会再有 settle，所以 pi-auto 的 idle 排程也不在 settle 里发生——它在 `session_start` 重新排
-	 * （`rearmAfterStart`）。以前没人说这一句，agent 只能靠人再敲一句才知道自己没被叫醒。
+	 * `exposure: "deferred"`：平时不进 tools 段（省常驻 schema），靠宿主的 `tool_search` 搜索命中后激活；
+	 * `session_start` 里兜底把 `tool_search` 加进 active（宿主默认不激活它，不能指望别的包）。
+	 *
+	 * 文案＋返回文本都要把「reload 之后没人自动叫醒」说清：`terminate: true` 意味着本轮回合到此结束、
+	 * 不会再有 settle；重载后不会自动续轮，除非提前排了 `auto_timer` / `auto_bg`（idle 轻推已废弃）。
 	 */
 	pi.registerTool({
 		name: "reload_runtime",
 		label: "Reload Runtime",
+		exposure: "deferred",
 		description:
-			"Request a runtime reload: extensions, skills, prompts, themes, and context files. This ends the current turn (nothing is dropped if the session is busy; Pi reloads right after it). " +
-			"You do not need to wake the session up again yourself: when auto_switch is on, pi-auto re-arms its idle timer on session_start after the reload, so the session is nudged again once the idle delay passes (5 minutes by default, a few times a day at most) - not immediately. For an immediate continuation ask for `auto_switch on`, which wakes an idle session right away.",
+			"Request a runtime reload (extensions, skills, prompts, themes, context files). Ends the current turn — " +
+			"Pi reloads right after it. Nothing wakes the session automatically after reload unless you scheduled it " +
+			"(auto_timer/auto_bg) before calling.",
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx: ExtensionToolContext) {
 			const next = enqueue(state);
@@ -160,8 +164,7 @@ export default function (pi: ExtensionAPI) {
 						type: "text" as const,
 						text:
 							"Reload requested. Pi reloads after this response." +
-							"\n本轮到此结束（terminate）；重载后若 auto_switch 是 on，pi-auto 会在 session_start 重排 idle" +
-							"（默认 5 分钟后轻推一次、当天有界，不是立刻续轮；要立刻接上就 `auto_switch on`）——不需要人再敲一句。",
+							"\n本轮到此结束（terminate）；重载后不会自动续轮，除非提前排了 auto_timer/auto_bg。",
 					},
 				],
 				details: {},
@@ -235,6 +238,23 @@ export default function (pi: ExtensionAPI) {
 		}
 		state = IDLE;
 		paint(ctx, state);
+		// `reload_runtime` 是 deferred：只有 `tool_search` 处于 active 才能被模型发现，而宿主内置的
+		// `tool_search` 默认不激活。这里自己在 session_start 兜底：注册表里有它且不在 active 就加进去
+		// （同 pi-subagents rare-tools 的判据）；没有 `tool_search`（如 `--no-extensions`）则什么都不做。
+		if (eventName === "session_start") {
+			try {
+				const registered = pi.getAllTools?.();
+				const active = pi.getActiveTools?.();
+				if (
+					Array.isArray(registered) &&
+					Array.isArray(active) &&
+					registered.some((tool) => tool.name === "tool_search") &&
+					!active.includes("tool_search")
+				) {
+					pi.setActiveTools([...active, "tool_search"]);
+				}
+			} catch {}
+		}
 		if (shortcutError) {
 			notify(ctx, `pi-reload-queue：快捷键 ${SHORTCUT} 注册失败（${shortcutError}）；/reload-later 仍可用。`, "warning");
 			shortcutError = undefined;

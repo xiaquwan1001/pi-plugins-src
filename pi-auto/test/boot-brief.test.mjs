@@ -106,8 +106,9 @@ test("assembleBootBrief：inbox 与指针都在 ⇒ 两段都在，且带「不�
 	assert.match(brief, /一次性指令/);
 	assert.match(brief, /不会重发/);
 	assert.match(brief, /今天先做 E-10 主题跟随/);
-	assert.match(brief, /docs\/STATUS\.md（前 5 行）/);
-	assert.match(brief, /r2 待办/);
+	assert.match(brief, /--- docs\/STATUS\.md（前 5 行）---/);
+	assert.match(brief, /先读 docs\/STATUS\.md 前 5 行/);
+	assert.doesNotMatch(brief, /r2 待办/, "指针只发路径+行数，不内联正文");
 });
 
 // ---------- G1 阴性控制 ----------
@@ -216,8 +217,8 @@ test("G3b 指针每次开机都重读（工作面指针不是一次性）", () =
 		u.call("startup");
 		u.call("startup");
 		assert.equal(u.sent.length, 2);
-		assert.match(u.sent[0].text, /第一行\n第二行/);
-		assert.doesNotMatch(u.sent[0].text, /第三行/);
+		assert.match(u.sent[0].text, /先读 docs\/STATUS\.md 前 2 行/);
+		assert.doesNotMatch(u.sent[0].text, /第一行|第二行|第三行/, "正文不进开机简报");
 	} finally {
 		u.restore();
 		rmSync(cwd, { recursive: true, force: true });
@@ -260,7 +261,8 @@ test("G5 INBOX 超龄（>24h）⇒ 归档陈旧指令，但照投指针（A1-F1�
 		utimesSync(file, old, old);
 		u.call("startup");
 		assert.equal(u.sent.length, 1, "陈旧 INBOX + 有效指针 ⇒ 必须仍投一条（指针不能陪衬）");
-		assert.match(u.sent[0].text, /r2 待办：先看这里/, "正文要含指针内容");
+		assert.match(u.sent[0].text, /先读 docs\/STATUS\.md 前 2 行/, "指针只发路径+行数");
+		assert.doesNotMatch(u.sent[0].text, /r2 待办/, "指针正文不内联");
 		assert.doesNotMatch(u.sent[0].text, /今天先做 A/, "陈旧指令不许当本轮任务投出去");
 		assert.match(u.audit(), /inbox-stale/);
 		assert.match(u.audit(), /"inbox":"stale-archived"/, "审计要能和「本来就没指令」区分开");
@@ -346,8 +348,8 @@ test("装配：hub 开机会话收到简报，走的是 waker（不是另写投�
 		assert.ok(await waitFor(() => h.woken().length > 0), "没有收到开机简报");
 		const text = h.woken()[0].text;
 		assert.match(text, /装配面指令/);
-		assert.match(text, /指针一行/);
-		assert.doesNotMatch(text, /第二行/);
+		assert.match(text, /先读 NOTES\.md 前 1 行/);
+		assert.doesNotMatch(text, /指针一行|第二行/);
 		assert.equal(h.woken()[0].opts.deliverAs, "steer");
 	} finally {
 		h.cleanup();

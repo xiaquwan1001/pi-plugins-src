@@ -213,6 +213,7 @@ function exclusionSessionIds(db) {
 	return out;
 }
 
+// 完整 brief 落盘到 briefs/<task>-a<attempt>.md；kickoff 只发短指针，不再内联 spec/acceptance 全文。
 function buildBrief(task, reservation, now) {
 	const heartbeatAt = iso(now + 30 * 60 * 1000);
 	return [
@@ -233,6 +234,18 @@ function buildBrief(task, reservation, now) {
 		`   - 进度：taskboard progress ${task.id} --token <token> --percent <0-100> --note "..."`,
 		`3. 完成：taskboard done ${task.id} --token <token> --gate pass --summary "..." --evidence "实际命令与输出/文件指针"（缺 acceptance/evidence/summary 会被拒；未核实只能 --gate unverified）`,
 		`   失败：taskboard fail ${task.id} --token <token> --error "..."；缺少外部条件：taskboard block ${task.id} --token <token> --needs "..."`,
+	].join("\n");
+}
+
+// 派发 kickoff（spawn 的 --kickoff-file 与复用会话的 --follow-up）：只保留头部、brief 文件指针与领取/停手指令。
+function buildKickoff(task, reservation, briefFile, now) {
+	const heartbeatAt = iso(now + 30 * 60 * 1000);
+	return [
+		`【pi:taskboard:task】 id=${task.id} attempt=${reservation.attempt} reservation=${reservation.token}`,
+		`先读 ${briefFile}（完整任务 brief：说明/验收判据/执行约定；也可 taskboard show ${task.id}），再领取：`,
+		`taskboard claim ${task.id} --reserve ${reservation.token} --json`,
+		`- 返回 exit 3（reservation 已过期/被替换/任务不可领取）⇒ 立即停手，不做任何文件修改，直接退出。`,
+		`- 领取后环境/输出有 TASK_ID / TASK_ATTEMPT / TASK_TOKEN；按 brief 执行，heartbeat（截止约 ${heartbeatAt}）/progress/done/fail/block 均带 --token。`,
 	].join("\n");
 }
 
@@ -399,6 +412,9 @@ export function pumpOnce(opts = {}) {
 				fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 				const briefFile = path.join(dir, `${task.id}-a${reservation.attempt}.md`);
 				fs.writeFileSync(briefFile, brief, { encoding: "utf8", mode: 0o600 });
+				const kickoff = buildKickoff(task, reservation, briefFile, now);
+				const kickoffFile = path.join(dir, `${task.id}-a${reservation.attempt}.kickoff.md`);
+				fs.writeFileSync(kickoffFile, kickoff, { encoding: "utf8", mode: 0o600 });
 				db.prepare("UPDATE reservations SET brief = ? WHERE task_id = ?").run(brief, task.id);
 				// 优先复用同 cwd 的空闲真·平级会话（`busy` 严格为 false 才算空闲；缺失/未知不当空闲）。
 				const reusable = opts.reuse === false ? null : reusableSessionFor(getPeers(), task.cwd, usedReuseSessions);
@@ -409,7 +425,7 @@ export function pumpOnce(opts = {}) {
 						taskId: task.id,
 						attempt: reservation.attempt,
 						reservationToken: reservation.token,
-						brief,
+						brief: kickoff,
 						runFn: opts.mailboxRunFn,
 						timeoutMs: mailboxTimeoutMs,
 					});
@@ -465,7 +481,7 @@ export function pumpOnce(opts = {}) {
 					"--cwd",
 					task.cwd,
 					"--kickoff-file",
-					briefFile,
+					kickoffFile,
 					"--goal",
 					goal,
 					"--source",

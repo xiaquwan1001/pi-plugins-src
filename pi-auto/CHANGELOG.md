@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 6.1.0 — 2026-12-18（降载：boot 指针化 / 交接单次提醒 / 错误轻推收敛 / 删 wait-discipline / schema 压缩）
+
+- **boot 开机简报正文指针化**：`assembleBootBrief` 不再内联指针文件正文，只输出 `--- <path>（前 N 行）---` +
+  `先读 <path> 前 N 行`、INBOX 原文、抬头/收口；`units/boot` 仍读文件校验可读非空（空/缺失不出该指针，空件仍不投）。
+  `PI_HUB_BOOT` 闸、rename 认领、年龄闸、审计均不动；消息仍非空。
+- **交接线提醒每条阈值线只触发一次**：去掉 stage2 升级重复提醒（`evaluateHandoff` 在 `handoffStage>0` /
+  `handoffReminders>0` 时不再 hit）；只有掉回 `threshold − 5` 重新武装后才可再次提醒；`session_start` / 打开会话 /
+  未超阈值时不预注入。`remind`/`manual` 语义与默认开启不变；`session_handoff` / kickoff / provider 通道保留。
+  `handoffStage` 导出仍保留、stage 2 仅为契约兼容，`evaluateHandoff` 不再产出。
+- **错误轻推只对 gateway 类错误**：`generic` / `quota` 一律不推并记 `nudge-skip`（`reason=generic|quota`）；
+  默认 `PI_AUTO_NUDGE_MAX=1`（`PI_AUTO_NUDGE_MAX` 可覆盖）；`aborted` 默认仍不推，但显式
+  `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推（不受 gateway 闸门影响，按 generic 档）。
+- **删除 wait-discipline 死代码**：删 `src/policy/wait-discipline.ts`、`extensions/pi-auto.ts` 的 `tool_call` sleep 探针
+  hook 与 import、`runtime.sleepWarned`、`test/wait-discipline.test.mjs`（早收工提示与交接文案两例迁移到
+  `test/pi-auto.test.mjs`）、README `PI_AUTO_SLEEP_PROBE` 条目。
+- **工具 schema 压缩**：`auto_switch` / `auto_timer` / `auto_bg` 的描述+提示面合计由约 2.3k 压到约 1,300 字符
+  （删 idle 废弃长句与重复规矩，保留 enum `on/off/status`、prompt 面必须指向 `session_handoff`、无 `action:"handoff"`；
+  执行分支与 deprecated alias 不动）。
+- 保留：kickoff、idle deprecated 代码与 contract 导出/状态字段、lease、boot-done、nightly、off+next marker、handoff bridge。
+- 用例 197→194（删 wait-discipline 8 例，迁入 2 例 + 新增 error generic skip / handoff 单次触发 / boot 指针预算 3 例）。
+
 ## 6.0.0 — 2026-12-18（idle 轻推标记为过时废弃：默认关闭，代码保留为 deprecated opt-in）
 
 **决定：放弃 idle 轻推作为默认能力。** 不是直接删除代码：先标记为 deprecated、默认关闭（`PI_AUTO_IDLE_NUDGE`

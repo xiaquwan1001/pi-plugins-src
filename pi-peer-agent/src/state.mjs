@@ -271,6 +271,56 @@ export function peersInCwd(entries, cwdReal) {
 }
 
 /**
+ * `/peers` 的只读数据面：同一 cwd 里活着的平级会话（pid / sessionId / busy / cwd / startedAt），
+ * 并附 spawn ledger 里同 sessionId 的记录（`spawned`：at / source / goal）。
+ *
+ * 纯文件只读（不写盘、不装定时器、不消费点名件）：名册走 `listLivePresence`，过滤口径与 spawn
+ * 共用 `peerSessionPresence` + `peersInCwd`，ledger 走 `readLedger`。
+ *
+ * @param {{cwd?:string, env?:Record<string,string|undefined>, now?:number, selfPid?:number,
+ *   presence?:Array<Record<string,any>>, ledger?:Array<Record<string,any>>}} [input]
+ * @returns {Array<{pid:number, sessionId:string|null, busy:boolean, cwd:string, startedAt:string|null,
+ *   spawned?:{at:string, source:string|null, goal:string|null}}>}
+ */
+export function peerSessionsInCwd(input = {}) {
+	const env = input.env ?? process.env;
+	const now = typeof input.now === "number" ? input.now : Date.now();
+	const selfPid = Number.isInteger(input.selfPid) && input.selfPid > 0 ? input.selfPid : process.pid;
+	const cwdReal = typeof input.cwd === "string" && input.cwd.trim() ? canonPath(input.cwd) : "";
+	if (!cwdReal) return [];
+	const presence = Array.isArray(input.presence) ? input.presence : listLivePresence({ env, now });
+	const ledger = Array.isArray(input.ledger) ? input.ledger : readLedger(env);
+	/** @type {Map<string, Record<string, any>>} */
+	const bySession = new Map();
+	for (const record of ledger) {
+		const id = typeof record?.sessionId === "string" ? record.sessionId : "";
+		if (id) bySession.set(id, record);
+	}
+	return peersInCwd(peerSessionPresence(presence, { selfPid }), cwdReal).map((entry) => {
+		const sessionId = typeof entry.sessionId === "string" && entry.sessionId.trim() ? entry.sessionId.trim() : null;
+		const startedAt =
+			[entry.startedAt, entry.heartbeatAt].find((raw) => typeof raw === "string" && Number.isFinite(Date.parse(raw))) ?? null;
+		const record = sessionId ? bySession.get(sessionId) : undefined;
+		return {
+			pid: Number(entry.pid),
+			sessionId,
+			busy: entry.busy === true,
+			cwd: entry.cwd,
+			startedAt,
+			...(record
+				? {
+						spawned: {
+							at: new Date(Number(record.at ?? 0)).toISOString(),
+							source: typeof record.source === "string" ? record.source : null,
+							goal: typeof record.goal === "string" ? record.goal : null,
+						},
+					}
+				: {}),
+		};
+	});
+}
+
+/**
  * 复用目标：与 `pi-taskboard/src/mailbox.mjs:reusableSessionFor` 同一判据 ——
  * `busy === false` 严格空闲（缺失/`undefined` 不算）+ 排除子代理 run 归档 + 排除自动化托管会话
  * （`boot === true` / `bootSession` 非空；值班/调度启动器不是 worker 复用目标）+ 同 cwd realpath

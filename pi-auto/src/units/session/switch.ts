@@ -71,18 +71,13 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 		name: "auto_switch",
 		label: "无人值守会话开关",
 		description:
-			"pi-auto 的会话开关（不做 loop：不会一轮结束就唤醒）：on = 允许本会话被自动唤醒（错误轻推/交接提醒；idle 轻推已废弃默认关闭，仅显式设 PI_AUTO_IDLE_NUDGE 才启用）；" +
-			"会话当时空闲的话 on 等于立即叫醒（直接接上一轮，不用再敲一句）；回合进行中则只置位，由这一轮的 settle 排程。" +
-			"off = 本会话收工（撤掉待响计时器、扣下未投递消息；以后需要这个目录再干活由你/外部启动器重新开）；" +
-			"结束前项目还有下一批：要立刻换新会话接手 → session_handoff；只留接手意图不换会话 → off 带 next（进程退出后由接手服务认领）；裸 off = 真做完了；" +
-			"status = 看开关/轮次/计时器/后台命令。",
-		promptSnippet: "无人值守会话开关（pi-auto）：要接着干就 on；收工前看剩余——下一批要立刻接手就 session_handoff，只留接手意图才 off+next，真做完才裸 off。",
+			"pi-auto 会话开关（不做 loop）：on=允许自动唤醒（错误轻推/交接提醒），空闲时立即接上一轮、回合中只置位；" +
+			"off=收工（撤本会话待响计时器/后台轮询/未投递唤醒，可带 next/todo/human）；status=读数。",
+		promptSnippet: "无人值守开关（pi-auto）：接着干 on；下一批立刻接手 session_handoff；只留接手意图 off+next；真做完才裸 off。",
 		promptGuidelines: [
-			"还有自己能做的活 → `auto_switch({action:\"on\"})`（无人值守会话默认已开）；不要用轮内 sleep 等，要等就用计时器。",
-			"收工或只剩人工/审批/环境门 → `auto_switch({action:\"off\", note:\"原因\"})`：关的是**本会话**。",
-			"**结束一轮/收工前先看项目是否还有非人工待办**：能继续就继续；这一批结束且下一批要立刻接手 → `session_handoff({done, todo, human})`（不空等 idle，brief 写法见 skill `agent-handoff`）；只留接手意图不换会话、进程退出后由 watcher 认领 → `auto_switch({action:\"off\", next, todo, human})`；**真做完了才裸 `off`**（裸 off 不写 marker）。",
-			"上下文到交接线、或剩余工作分散需要干净上下文 → 同样用 `session_handoff({done:\"…\", todo:\"…\"})`；结束本轮时别让会话停在 idle 空等回收。",
-			"等 CI/子代理/分钟级 ⇒ `auto_timer({after:\"25m\"})`；等一条长命令 ⇒ `auto_bg({command:…})`（都是调完就结束本轮，不要 `bash sleep`）；",
+			"还有自己能做的活 → `auto_switch({action:\"on\"})`；收工或只剩人工门 → `auto_switch({action:\"off\", note:\"原因\"})`。",
+			"到交接线或换会话 → `session_handoff({done, todo, human})`（唯一交棒入口）；只留接手意图 → `auto_switch({action:\"off\", next})`；真做完才裸 `off`。",
+			"等 CI/长命令 → `auto_timer`/`auto_bg`（调完即结束本轮，不要 `bash sleep`）。",
 		],
 		parameters: {
 			type: "object",

@@ -288,16 +288,13 @@ export function createBgUnit(
 		name: "auto_bg",
 		label: "后台命令（完成即唤醒）",
 		description:
-			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时叫醒本会话；不等进程数完就结束本轮。" +
-			"命令进程与 pi 脱离（pi 退出不影响它），输出写 $PI_CODING_AGENT_DIR/state/auto/bg/<id>/out.log。" +
-			"**超时保底**：每条命令有超时线（缺省 6h；run 时传 timeout:\"12h\" 或设 PI_AUTO_BG_TIMEOUT_MS），到点仍未结束就 SIGTERM/SIGKILL 进程组并按「超时结单」叫醒 —— 写漏 timeout 的命令不会把会话永久挂住。" +
+			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时叫醒本会话；进程与 pi 脱离，输出写 state/auto/bg/<id>/out.log。" +
+			"超时保底缺省 6h（timeout 或 PI_AUTO_BG_TIMEOUT_MS），到点 TERM/KILL 并按超时结单叫醒。" +
 			"action=run（需 command，可带 timeout）| list | tail（需 id）| cancel（id 或 all）。",
 		promptSnippet: "后台命令（pi-auto）：auto_bg({command:\"…\"}) 立即返回，命令结束时叫醒本会话",
 		promptGuidelines: [
-			"等一条长命令（真机批/全量测试/大编译，>5 min）⇒ `auto_bg({command:\"timeout -k 60 9600 bash tools/… \\| tee logs/…\"})`，然后本轮结束，**不要**守着 `sleep`。",
-			"命令里自带 `timeout -k`（给命令自己一条先 TERM 后 KILL 的硬上限）；被唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴再决定下一步。",
-			`超时保底：缺省 ${DEFAULT_BG_TIMEOUT_MS / 3_600_000} h（\`PI_AUTO_BG_TIMEOUT_MS\` 可改）；真会跑更久的批用 \`auto_bg({command:…, timeout:\"12h\"})\` 放大——保底到点会 SIGTERM/SIGKILL 进程组并按「超时结单」叫醒，不是无限等。`,
-			"会话被 kill / 进程退出 ⇒ 唤醒丢失（命令照样跑完）；那种场景下次开会话先 `auto_bg({action:\"list\"})` 收货。",
+			"等长命令（>5 min）⇒ `auto_bg({command:\"timeout -k 60 …\"})` 后结束本轮，不要守 `sleep`；唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴。",
+			`更久的批用 \`auto_bg({command:…, timeout:\"12h\"})\` 放大超时保底（缺省 ${DEFAULT_BG_TIMEOUT_MS / 3_600_000} h）；会话被 kill 会丢唤醒（命令照跑），重开先 \`auto_bg({action:\"list\"})\` 收货。`,
 		],
 		parameters: {
 			type: "object",

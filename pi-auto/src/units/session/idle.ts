@@ -27,7 +27,7 @@ export const IDLE_NUDGE_BACKOFF = 3;
 
 /** 上游/工具错误结束后的唤醒间隔（ms）：15s → 30s → 1m → 2m → 5m，之后固定 5m。 */
 export const NUDGE_DELAYS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
-const NUDGE_MAX_DEFAULT = Number.POSITIVE_INFINITY;
+const NUDGE_MAX_DEFAULT = 1;
 
 /**
  * `PI_AUTO_IDLE_NUDGE`：首次 idle 等待（90s / 5m / 25m）。**已废弃，默认 0（关）**；
@@ -210,7 +210,7 @@ export function armIdle(host: IdleHost, cur: AutoState): void {
 
 // ---- 错误/中断轻推（有界，不 loop）-----------------------------------
 export interface NudgeOptions {
-	/** 错误分类（`classifyError`）：`gateway` 首推走 3s 快档，`quota` 根本不排（调用方已过滤）。 */
+	/** 错误分类（`classifyError`）：只有 `gateway` 会排（`quota`/`generic` 由调用方记 `nudge-skip`）；首推走 3s 快档。 */
 	kind?: ErrorClass;
 	/** 原始错误文本：只用于给轻推文案补一句「哪条错误」（截断 200 字）。 */
 	errorText?: string;

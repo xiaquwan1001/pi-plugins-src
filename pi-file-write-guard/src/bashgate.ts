@@ -28,12 +28,38 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
+export const BASH_MUTATION_KINDS = [
+	"redirect",
+	"append_redirect",
+	"sed_inplace",
+	"perl_inplace",
+	"tee",
+	"dd_of",
+	"truncate",
+] as const;
+
+export type BashMutationKind = (typeof BASH_MUTATION_KINDS)[number];
+
 export interface BashMutation {
 	/** Short machine-ish tag for the matched shape. */
-	kind: "redirect" | "append_redirect" | "sed_inplace" | "perl_inplace" | "tee" | "dd_of" | "truncate";
+	kind: BashMutationKind;
 	/** The fragment of the command that triggered the verdict. */
 	snippet: string;
 }
+
+/**
+ * 多个形状同时命中时的取用顺序：越靠前越危险（`dd of=/dev/sdb; sed -i x f` 必须先报 dd_of，
+ * 否则按 kind 配档时 dd 的硬拦会被 sed 的降档盖掉）。
+ */
+const DANGER_ORDER: readonly BashMutationKind[] = [
+	"dd_of",
+	"truncate",
+	"redirect",
+	"append_redirect",
+	"tee",
+	"sed_inplace",
+	"perl_inplace",
+];
 
 const REDIRECT_RE = /(?:>>?|&>>?)\s*([^\s;&|<>]+)/g;
 /** Targets that are conventionally not file mutations. */
@@ -229,10 +255,19 @@ function inPlaceFlag(toks: string[], toolIdx: number): string | undefined {
 	return undefined;
 }
 
-/** First mutating shape in the command, or undefined when nothing recognised matches. */
-export function detectBashMutation(command: string, options: RedirectTargetOptions = {}): BashMutation | undefined {
+/**
+ * All recognised mutating shapes in the command, most dangerous first.
+ *
+ * 2026-12-18 档位 B：`detectBashMutation` 以前只返回第一个命中且 sed 优先于 dd，
+ * `dd of=/dev/sdb; sed -i x f` 会因 sed 被降档而漏掉 dd 的硬拦；现在收齐全部命中再按危险度排序。
+ */
+export function detectBashMutations(command: string, options: RedirectTargetOptions = {}): BashMutation[] {
 	const masked = maskQuoted(command);
 	const toks = tokens(masked);
+	const hits = new Map<BashMutationKind, BashMutation>();
+	const add = (kind: BashMutationKind, snippet: string): void => {
+		if (!hits.has(kind)) hits.set(kind, { kind, snippet });
+	};
 
 	// In-place editors: `sed -i`, `sed -i.bak`, `perl -i`, `perl -i.bak`, `--in-place`.
 	// 按 simple-command 段逐个看：`sed -n … | grep -i` 里的 `-i` 不属于 sed（见 inPlaceFlag）。
@@ -243,7 +278,7 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 			if (base !== "sed" && base !== "perl") continue;
 			const flag = inPlaceFlag(segToks, i);
 			if (flag) {
-				return { kind: base === "perl" ? "perl_inplace" : "sed_inplace", snippet: `${base} ${flag}` };
+				add(base === "perl" ? "perl_inplace" : "sed_inplace", `${base} ${flag}`);
 			}
 			break; // 同一个 sed 只判一次
 		}
@@ -255,22 +290,39 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 	if (ddIdx !== -1) {
 		const of = toks.find((t) => /^of=\S+/.test(t));
 		if (of) {
-			const target = of.slice(3);
+			// token 里可能粘着命令分隔符（`of=out.bin;`），先剥掉再判豁免。
+			const target = of.slice(3).replace(/[;|&]+$/, "");
 			// `/dev/*` 对 dd 是**优先**命中的危险目标（覆盖块设备），不吃「不存在/临时区」豁免
 			if (target.startsWith("/dev/") || !isExemptTarget(target, options, { allowDev: false })) {
-				return { kind: "dd_of", snippet: of };
+				add("dd_of", of);
 			}
 		}
 	}
 
 	// truncate -s …
 	if (toks.some((t) => /(^|[;/|&])truncate$/.test(t))) {
-		return { kind: "truncate", snippet: "truncate" };
+		add("truncate", "truncate");
 	}
 
-	// tee [file…] — writes its file arguments.
-	const tee = toks.find((t) => /(^|[;/|&])tee$/.test(t));
-	if (tee) return { kind: "tee", snippet: "tee" };
+	// tee [file…] — writes its file arguments. 2026-12-18：文件参数与重定向同一套豁免口径
+	// （临时根 / 尚不存在的新文件放行；判不了落点的展开写法 fail-closed），`tee /tmp/*.log` 不再误伤。
+	for (const segment of masked.split(/[;|&\n]+/)) {
+		const segToks = tokens(segment);
+		for (let i = 0; i < segToks.length; i += 1) {
+			const base = (segToks[i] as string).split("/").pop();
+			if (base !== "tee") continue;
+			for (let j = i + 1; j < segToks.length; j += 1) {
+				const arg = segToks[j] as string;
+				if (arg.startsWith("-")) continue;
+				if (arg.includes(">") || arg.includes("<")) break; // 后面的重定向交给重定向判据
+				if (!isExemptTarget(arg, options)) {
+					add("tee", `tee ${arg}`);
+					break;
+				}
+			}
+			break;
+		}
+	}
 
 	// Output redirection: `> file`, `>> file`, `>file`, `&> file`. 豁免口径见 `isExemptTarget()`
 	// （fd dup、/dev/*、临时区、尚不存在的新文件；判不了落点的展开写法 fail-closed）。
@@ -280,20 +332,37 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 		const start = match.index ?? 0;
 		const snippet = command.slice(start, start + match[0].length).trim();
 		const kind = match[0].startsWith(">>") ? "append_redirect" : "redirect";
-		return { kind, snippet };
+		add(kind, snippet);
 	}
 
-	return undefined;
+	return [...hits.values()].sort((a, b) => DANGER_ORDER.indexOf(a.kind) - DANGER_ORDER.indexOf(b.kind));
 }
 
-export function bashMutationReason(command: string, mutation: BashMutation): string {
+/** First (most dangerous) mutating shape in the command, or undefined when nothing recognised matches. */
+export function detectBashMutation(command: string, options: RedirectTargetOptions = {}): BashMutation | undefined {
+	return detectBashMutations(command, options)[0];
+}
+
+export function bashMutationReason(
+	command: string,
+	mutation: BashMutation,
+	mode: "block" | "warn" | "warn_after_block" | "off" = "block",
+): string {
+	// The escape hint must match the resolved severity: `warn_after_block` releases the next identical
+	// attempt with a warning, while `block` keeps the third-identical-attempt escape.
+	const escape =
+		mode === "block"
+			? "a third identical attempt is released."
+			: mode === "warn_after_block"
+				? "the next identical attempt is released with a warning."
+				: "re-running it is allowed with a warning.";
 	return [
 		`write-guard: this bash command mutates a file outside the gated tools (${mutation.kind}: \`${mutation.snippet}\`).`,
 		"File changes through bash bypass the reviewable diff and the write/edit gates, and the model's copy is never checked against what was on disk.",
 		"Prefer:",
 		"  1. targeted change: edit (oldText/newText);",
 		"  2. create/replace a file: write;",
-		"  3. the bash form is genuinely the right tool (piping, permissions, huge files): re-run the same command; a third identical attempt is released.",
+		`  3. the bash form is genuinely the right tool (piping, permissions, huge files): re-run the same command; ${escape}`,
 		`(write-guard: bash_mutation)`,
 	].join("\n");
 }

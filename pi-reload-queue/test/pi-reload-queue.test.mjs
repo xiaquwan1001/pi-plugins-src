@@ -97,6 +97,7 @@ test("注册面：/reload-later 与 /rl 指向同一 handler，快捷键与工�
 	assert.equal(host.shortcuts[0].key, "ctrl+shift+r");
 	assert.equal(SHORTCUT, "ctrl+shift+r", "快捷键字符串只在 src/queue.ts 定义一份（入口只引用）");
 	assert.equal(host.tool("reload_runtime").label, "Reload Runtime");
+	assert.equal(host.tool("reload_runtime").exposure, "deferred", "默认不进 tools 段，靠 tool_search 搜索激活");
 });
 
 test("空闲时 /reload-later 立即 reload，不排队也不提示", async () => {
@@ -181,18 +182,15 @@ test("reload_runtime 工具：登记待办、terminate 本轮、不自己 reload
 
 	assert.equal(result.terminate, true);
 	assert.match(result.content[0].text, /Reload requested/);
-	// 契约：说清「本轮到此结束；重载后 pi-auto 会重新排 idle」——而且不能再说「立刻续一轮」：
-	// 排的是默认 5 分钟的 idle 延迟（当天有界），立即接上要显式 `auto_switch on`（复核 P2-a）。
+	// 契约：本轮到此结束；重载后不会自动续轮（除非提前排了 auto_timer/auto_bg）。
+	// 回归断言：idle 轻推自 pi-auto 6.0.0 废弃关闭，陈旧文案（idle / 5 分钟后轻推 / auto_switch）不许回来。
 	assert.match(result.content[0].text, /本轮到此结束/);
-	assert.match(result.content[0].text, /auto_switch 是 on/);
-	assert.match(result.content[0].text, /5 分钟后轻推/);
-	assert.match(result.content[0].text, /auto_switch on/);
-	assert.doesNotMatch(result.content[0].text, /直接续一轮/, "5 分钟的延迟不许写成立即续轮");
+	assert.match(result.content[0].text, /auto_timer\/auto_bg/);
+	assert.doesNotMatch(result.content[0].text, /idle|5 分钟后轻推|auto_switch|直接续一轮/);
 	const description = host.tool("reload_runtime").description;
-	assert.match(description, /re-arms its idle timer on session_start/);
-	assert.match(description, /5 minutes by default/);
-	assert.match(description, /auto_switch on/, "immediate continuation has to be asked for");
-	assert.doesNotMatch(description, /continues immediately/, "the old, false claim must stay gone");
+	assert.match(description, /Nothing wakes the session automatically after reload/);
+	assert.match(description, /auto_timer\/auto_bg/);
+	assert.doesNotMatch(description, /idle|5 minutes by default|auto_switch|continues immediately/, "陈旧 idle / 旧假承诺不许回来");
 	assert.equal(host.calls.reloads, 0);
 	assert.deepEqual(host.statuses, [{ key: "reload-queue", text: "reload queued" }]);
 
@@ -218,6 +216,39 @@ test("session_start 也归零（reload 后是新实例，别继承旧状态）",
 	await host.emit("session_start", { type: "session_start", reason: "reload" }, { idle: true });
 	await host.emit("agent_settled", { type: "agent_settled", aborted: false }, { idle: true });
 	assert.deepEqual(host.sent, []);
+});
+
+test("session_start 兜底：tool_search 已注册但未激活时激活它；已激活 / 无 tool_search 都不动", async () => {
+	const host = createHost();
+	let active = ["read", "bash"];
+	const calls = [];
+	host.pi.getAllTools = () => [{ name: "tool_search" }, { name: "reload_runtime" }];
+	host.pi.getActiveTools = () => active;
+	host.pi.setActiveTools = (names) => {
+		calls.push(names);
+		active = names;
+	};
+	await host.emit("session_start", { type: "session_start", reason: "startup" }, { idle: true });
+	assert.deepEqual(active, ["read", "bash", "tool_search"], "deferred reload_runtime 需要 tool_search 才能被发现");
+	assert.equal(calls.length, 1);
+
+	await host.emit("session_start", { type: "session_start", reason: "reload" }, { idle: true });
+	assert.equal(calls.length, 1, "已在 active 时不重复 setActiveTools");
+
+	// 注册表里没有 tool_search（如 --no-extensions）：不假装能激活，也不报错。
+	const bare = createHost();
+	let bareCalls = 0;
+	bare.pi.getAllTools = () => [{ name: "reload_runtime" }];
+	bare.pi.getActiveTools = () => ["read"];
+	bare.pi.setActiveTools = () => {
+		bareCalls += 1;
+	};
+	await bare.emit("session_start", { type: "session_start", reason: "startup" }, { idle: true });
+	assert.equal(bareCalls, 0);
+
+	// 宿主替身没有工具表 API：session_start 照常走完，不炸。
+	const plain = createHost();
+	await plain.emit("session_start", { type: "session_start", reason: "startup" }, { idle: true });
 });
 
 test("丢弃排期不再静默：notify(warning) + 审计 kind=pending-dropped（只真丢才提示）", async () => {

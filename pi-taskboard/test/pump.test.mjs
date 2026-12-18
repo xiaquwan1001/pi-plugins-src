@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { cli, tempBoard, writeAllow } from "./helpers.mjs";
+import { argValue, cli, tempBoard, writeAllow } from "./helpers.mjs";
 import { claimTask, createTask, setBoardConfig, showTask } from "../src/core.mjs";
 import { pumpOnce, parseAllowDocument, countSpawnsThisHour } from "../src/pump.mjs";
 import { openDb } from "../src/db.mjs";
@@ -54,6 +54,40 @@ test("pump reserves and spawns; worker claims with reservation; reuse/expired re
 	assert.equal(claimed.task.lease.session_id, "sess-1");
 	const replayReserve = claimTask({ id: task.id, reserve: row.token }, { env: g.env, now: 2300 });
 	assert.equal(replayReserve.ok, false);
+});
+
+test("pump spawn kickoff is a short pointer to the on-disk full brief (no spec/acceptance inlined)", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	writeAllow(g.env, g.cwd, true);
+	const task = createTask(
+		{ title: "compact kickoff", cwd: g.cwd, spec: `SPEC-BODY-${Array.from({ length: 400 }, () => "x").join("")}`, acceptance: "npm test rc=0" },
+		{ env: g.env, now: 1000 },
+	).task;
+	let spawnArgs = null;
+	const result = pumpOnce({
+		env: g.env,
+		now: 2000,
+		spawnFn: (args) => {
+			spawnArgs = args;
+			return okSpawn()();
+		},
+	});
+	assert.equal(result.ok, true);
+	assert.ok(Array.isArray(spawnArgs), "spawn must receive argv");
+	const kickoffFile = argValue(spawnArgs, "--kickoff-file");
+	assert.ok(kickoffFile, "spawn must pass --kickoff-file");
+	const kickoff = fs.readFileSync(kickoffFile, "utf8");
+	assert.match(kickoff, /【pi:taskboard:task】/);
+	assert.match(kickoff, /claim .* --reserve /);
+	assert.ok(kickoff.length < 700, `kickoff must stay short, got ${kickoff.length} chars`);
+	assert.doesNotMatch(kickoff, /SPEC-BODY/, "kickoff must not inline the task spec body");
+	const briefFile = /先读 ([^\s（]+)（/.exec(kickoff)?.[1];
+	assert.ok(briefFile, "kickoff must point at the on-disk brief file");
+	const fullBrief = fs.readFileSync(briefFile, "utf8");
+	assert.match(fullBrief, /SPEC-BODY/);
+	assert.match(fullBrief, /npm test rc=0/);
+	assert.match(fullBrief, /你是任务板派出的 worker/);
 });
 
 test("pump spawn failure requeues task with queue_reason and no reservation leak", (t) => {

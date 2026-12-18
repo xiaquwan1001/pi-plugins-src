@@ -13,25 +13,24 @@ G3 skip 上限棘轮 / G4 settle 派发者↔表，判据与白名单在 `tools/
 
 | 事件 | handler（path:line） | 该 handler 的职责 |
 |---|---|---|
-| `agent_before_settle` | `pi-auto/extensions/pi-auto.ts:107` | 收工判定：idle 排程 / 交接提醒 / 自动交棒；**唯一 owner** |
-| `agent_settled` | `pi-auto/extensions/pi-auto.ts:108` | 错误/abort 轻推、交接工具派发后置处理 |
-| `agent_settled` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:440` | pending brief ⇒ `sendUserMessage("/handoff-new")` |
-| `agent_settled` | `pi-reload-queue/extensions/pi-reload-queue.ts:165` | 兑现排队的 `/reload-later` |
+| `agent_before_settle` | `pi-auto/extensions/pi-auto.ts:106` | 收工判定：idle 排程 / 交接提醒（阈值单次）/ 自动交棒；**唯一 owner** |
+| `agent_settled` | `pi-auto/extensions/pi-auto.ts:107` | 错误轻推（仅 gateway，默认一次）、交接工具派发后置处理 |
+| `agent_settled` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:447` | pending brief ⇒ `sendUserMessage("/handoff-new")` |
+| `agent_settled` | `pi-reload-queue/extensions/pi-reload-queue.ts:188` | 兑现排队的 `/reload-later` |
 | `agent_settled` | `pi-session-integrity/src/guard.mjs:504` | 写者心跳 / 告警收尾 |
-| `agent_end` | `pi-auto/extensions/pi-auto.ts:111`、`context-meter/extensions/pi-context-readout.ts:120` | 错误文本采集 / 底栏读数刷新 |
+| `agent_end` | `pi-auto/extensions/pi-auto.ts:110`、`context-meter/extensions/pi-context-readout.ts:120` | 错误文本采集 / 底栏读数刷新 |
 | `agent_start` | `pi-session-integrity/src/guard.mjs:493` | 首次写入升 owner、写者心跳/claim |
-| `turn_end` | `pi-auto/extensions/pi-auto.ts:115` | 轮次计数、错误计数清零 |
-| `tool_execution_start` | `pi-auto/extensions/pi-auto.ts:148` | 活动时间戳刷新（节流） |
-| `tool_call` | `pi-auto/extensions/pi-auto.ts:154` | 轮内 `sleep` 探针（可 block） |
-| `tool_call` | `pi-file-write-guard/extensions/write-guard.ts:199` | bash 变异面 / 未读先写 / 截断覆盖（可 block） |
-| `tool_result` | `pi-file-write-guard/extensions/write-guard.ts:311` | 记录读状态（readstate） |
-| `session_start` | `pi-auto/extensions/pi-auto.ts:175`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:475`、`pi-undo/extensions/undo.ts:155`、`pi-reload-queue/extensions/pi-reload-queue.ts:222`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:345`、`pi-peer-agent/extensions/pi-peer-agent.ts:262`、`pi-file-write-guard/extensions/write-guard.ts:195`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:124` | 各包自恢复（会话归属/名册/provider/角色判定等） |
-| `session_tree` | `pi-file-write-guard/extensions/write-guard.ts:196`、`pi-auto/extensions/pi-auto.ts:126` | 重建读状态 / 回滚后作废轻推 |
+| `turn_end` | `pi-auto/extensions/pi-auto.ts:114` | 轮次计数、错误计数清零 |
+| `tool_execution_start` | `pi-auto/extensions/pi-auto.ts:147` | 活动时间戳刷新（节流） |
+| `tool_call` | `pi-file-write-guard/extensions/write-guard.ts:243` | bash 变异面（按 kind 分档；warn 模型可见）/ 未读先写 / 截断覆盖（可 block） |
+| `tool_result` | `pi-file-write-guard/extensions/write-guard.ts:360` | 记录读状态（readstate）+ 追加 warn 提示 |
+| `session_start` | `pi-auto/extensions/pi-auto.ts:151`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:482`、`pi-undo/extensions/undo.ts:155`、`pi-reload-queue/extensions/pi-reload-queue.ts:263`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:345`、`pi-peer-agent/extensions/pi-peer-agent.ts:290`、`pi-file-write-guard/extensions/write-guard.ts:239`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:124`、`pi-taskboard/extensions/pi-taskboard.ts:391` | 各包自恢复（会话归属/名册/provider/角色判定等） |
+| `session_tree` | `pi-file-write-guard/extensions/write-guard.ts:240`、`pi-auto/extensions/pi-auto.ts:125` | 重建读状态 / 回滚后作废轻推 |
 | `session_before_switch` | `pi-session-integrity/src/guard.mjs:521` | 拒绝切进别人在写的会话 |
-| `before_agent_start` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:463`、`pi-undo/extensions/undo.ts:151` | 一轮一次预算复位 / 哨兵处理 |
+| `before_agent_start` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:470`、`pi-undo/extensions/undo.ts:151` | 一轮一次预算复位 / 哨兵处理 |
 | `session_info_changed` | `pi-mailbox/index.ts:402` | 在线名册换名 |
-| `session_compact` | `pi-session-integrity/src/guard.mjs:514`、`pi-file-write-guard/extensions/write-guard.ts:197` | 压缩后重建状态 |
-| `session_shutdown` | `pi-session-integrity/src/guard.mjs:556`、`pi-mailbox/index.ts:409`、`pi-peer-agent/extensions/pi-peer-agent.ts:283`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:470`、`pi-auto/extensions/pi-auto.ts:230`、`pi-reload-queue/extensions/pi-reload-queue.ts:223`、`pi-undo/extensions/undo.ts:165` | 写者心跳收尾 / 名册清理 / 注销本进程注册的 provider / 角色复位 |
+| `session_compact` | `pi-session-integrity/src/guard.mjs:514`、`pi-file-write-guard/extensions/write-guard.ts:241` | 压缩后重建状态 |
+| `session_shutdown` | `pi-session-integrity/src/guard.mjs:556`、`pi-mailbox/index.ts:409`、`pi-peer-agent/extensions/pi-peer-agent.ts:313`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:477`、`pi-auto/extensions/pi-auto.ts:206`、`pi-reload-queue/extensions/pi-reload-queue.ts:264`、`pi-undo/extensions/undo.ts:165` | 写者心跳收尾 / 名册清理 / 注销本进程注册的 provider / 角色复位 |
 | `pi.session.spawn.provider`（`globalThis` 符号， **不是** pi 事件） | `pi-peer-agent/extensions/pi-peer-agent.ts`（注册/注销口径在 `pi-peer-agent/src/spawn-api.mjs:48`） | 进程内「拉起平级会话」的能力出口；仓内消费者已随 `pi-orchestrator` 删除清零，仓外有 CLI（`handoff-watch` / `mailbox-send`） |
 
 **`agent_settled` 是 FOUR-WAY 事件，派发权由 kit 仲裁（2026-12-12 起有机制，不再只是纪律）**：
@@ -65,7 +64,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `<agentDir>/state/agent-handoff/**` | **pi-agent-handoff** | pi-agent-handoff | `pi-agent-handoff/src/handoff-api.ts`、`pi-agent-handoff/src/switch-bridge.ts:79` | 单 owner（好边界） |
 | `<agentDir>/state/reload-queue/audit.log` | **pi-reload-queue** | 人 | `pi-reload-queue/extensions/pi-reload-queue.ts:37,43` | 单 owner（轮转口径另有第二份，见下） |
 | mailbox 根 `presence/<pid>.json`、`inbox/<pid>/`、`logs/` | **pi-mailbox** | pi-mailbox；pi-wechat-gateway（只读 presence 名册，`pi-wechat-gateway/src/presence.ts`）；pi-peer-agent（只读 presence 找同 cwd 活会话，投递归 `mailbox-send` CLI） | `pi-mailbox/src/paths.mjs`（`mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`） | 单写者，多读者 |
-| `<agentDir>/state/session-spawn/**`（`spawns/<sessionId>.json` + `audit.log` + `peer-notices/<pid>/*.json`） | **pi-peer-agent** | 人（`pi-peer-agent --list`）；同包的其它会话进程只读自己的 `peer-notices/<本 pid>/`（读到即删，跨进程但不跨包）；pi-taskboard（只读 `spawns/*.json` 现算每小时配额） | `pi-peer-agent/src/state.mjs`（`agentDir(PI_CODING_AGENT_DIR)` 拼 `state/session-spawn`；没有 `PI_SESSION_SPAWN_STATE` 这个 env） | 单 owner（成功才写；失败路径零写盘；落账失败会在结果里带 `persisted:false`，不静默） |
+| `<agentDir>/state/session-spawn/**`（`spawns/<sessionId>.json` + `audit.log` + `peer-notices/<pid>/*.json`，默认关 opt-in） | **pi-peer-agent** | 人（`pi-peer-agent --list`）；同包的其它会话进程只读自己的 `peer-notices/<本 pid>/`（读到即删，跨进程但不跨包）；pi-taskboard（只读 `spawns/*.json` 现算每小时配额） | `pi-peer-agent/src/state.mjs`（`agentDir(PI_CODING_AGENT_DIR)` 拼 `state/session-spawn`；没有 `PI_SESSION_SPAWN_STATE` 这个 env） | 单 owner（成功才写；失败路径零写盘；落账失败会在结果里带 `persisted:false`，不静默） |
 | `~/.pi/wechat/inbox-queue`（env `PI_WECHAT_STATE`） | **pi-wechat-gateway** | `wechat_pull`（MCP，同包 `src/mcp.ts`） | `pi-wechat-gateway/src/deliver.ts`（`:30`；2026-12-07 删掉 mailbox 直投后入站只剩这一条路） | 单 owner（好边界） |
 | session-integrity 根 `owners/<key>.owner.json` + `owners/<key>.lock/`（临界区）+ `claims/` | **pi-session-integrity** | **无仓内读者**（hub 在仓外经 `core.mjs` 只读 claim/owner 视图，不算本仓读方） | `pi-session-integrity/src/owner.mjs:39`（`ownersDir()`）、`pi-session-integrity/src/paths.mjs:63`（`claimsDir()`） | 单 owner（`readers` 空是 **有意**的：仓内跨包读者一旦出现必须登记进 `STATE_ROOTS` 并写理由） |
 | `<agentDir>/state/taskboard/**`（`board.db` WAL + `briefs/`） | **pi-taskboard** | pi-taskboard（同包 CLI/工具/pump）；人（`taskboard` CLI） | `pi-taskboard/src/paths.mjs`（`stateRoot()`：`PI_TASKBOARD_STATE` > `<agentDir>/state/taskboard`） | 单 owner（SQLite 事务；失败路径零写盘） |
@@ -102,22 +101,23 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `auto_bg` | tool | pi-auto | `pi-auto/src/units/bg/index.ts:287` |
 | `auto_switch` | tool | pi-auto | `pi-auto/src/units/session/switch.ts:70` |
 | `auto_timer` | tool | pi-auto | `pi-auto/src/units/timer/index.ts:221` |
-| `reload_runtime` | tool | pi-reload-queue | `pi-reload-queue/extensions/pi-reload-queue.ts:127` |
+| `reload_runtime` | tool | pi-reload-queue | `pi-reload-queue/extensions/pi-reload-queue.ts:147` |
 | `web_search` | tool | web-search | `web-search/index.ts:73` |
 | `web_fetch` | tool | web-search | `web-search/index.ts:96` |
 | `web_providers` | tool | web-search | `web-search/index.ts:113` |
-| `spawn_peer_session` | tool | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:136` |
+| `spawn_peer_session` | tool | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:137` |
 | `taskboard` | tool | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:47` |
-| `board` | command | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:376` |
+| `board` | command | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:400` |
 | `mailbox` | command | pi-mailbox | `pi-mailbox/index.ts:412` |
 | `context` | command | context-meter | `context-meter/extensions/pi-context-readout.ts:110` |
-| `auto` / `timer` | command | pi-auto | `pi-auto/src/units/session/switch.ts:246`、`pi-auto/src/units/timer/index.ts:355` |
+| `auto` / `timer` | command | pi-auto | `pi-auto/src/units/session/switch.ts:241`、`pi-auto/src/units/timer/index.ts:353` |
 | `session-integrity` / `session-guard`（+ `-check` `-fork` `-conflicts` `-legacy` `-audit` 两组别名） | command | pi-session-integrity | `pi-session-integrity/src/commands.mjs:220,244` |
 | `handoff-new` | command | pi-agent-handoff | `pi-agent-handoff/extensions/pi-agent-handoff.ts:232` |
 | `reload-later` / `rl` | command | pi-reload-queue | `pi-reload-queue/extensions/pi-reload-queue.ts:109,113` |
 | `undo` | command | pi-undo | `pi-undo/extensions/undo.ts:127` |
 | `hub` | command | pi-hub-status | `pi-hub-status/extensions/pi-hub-status.ts:46` |
 | `spawn` | command | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:196` |
+| `peers` | command | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:252` |
 | `websearch` | command | web-search | `web-search/index.ts:130` |
 | `ecosystem` | command | pi-plugins-ecosystem | `pi-plugins-ecosystem/extensions/pi-plugins-ecosystem.ts:13` |
 | `wechat_send` / `wechat_pull` / `wechat_status` | MCP tool（仓外 `mcp.json` 挂载） | pi-wechat-gateway | `pi-wechat-gateway/src/mcp.ts` |

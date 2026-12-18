@@ -23,10 +23,11 @@ const BUDGETS = {
 	"auto.resume": 65,
 	"auto.nightly": 115,
 	"auto.handoff": 160,
-	"auto.handoff-escalate": 185,
+	// auto.handoff-escalate 的预算条目已删：stage 2 保留仅为契约兼容，evaluateHandoff 不再产出。
 	"auto.handoff-unavailable": 135,
 	"auto.handoff-notify(UI 一行)": 110,
 	"auto.boot-brief(含 INBOX)": 130,
+	"auto.boot-brief(INBOX+指针)": 220,
 };
 
 const CASES = {
@@ -36,10 +37,15 @@ const CASES = {
 	"auto.resume": () => IDLE_RESUME_TEXT,
 	"auto.nightly": () => nightText(new Date(2026, 11, 12, 23, 30)),
 	"auto.handoff": () => handoffNudgeText(52.3, 40, 1),
-	"auto.handoff-escalate": () => handoffNudgeText(52.3, 40, 2),
+	// stage 2 不可达（evaluateHandoff 不再产出），不占注入预算条目。
 	"auto.handoff-unavailable": () => handoffUnavailableText({ mode: "rpc", reason: "not-tui" }),
 	"auto.handoff-notify(UI 一行)": () => handoffNotifyText(52.3, 40),
 	"auto.boot-brief(含 INBOX)": () => assembleBootBrief({ inbox: "干活", pointers: [] }) ?? "",
+	"auto.boot-brief(INBOX+指针)": () =>
+		assembleBootBrief({
+			inbox: "干活",
+			pointers: [{ path: "docs/STATUS.md", lines: 20, text: "正文不内联".repeat(500) }],
+		}) ?? "",
 };
 
 for (const [name, make] of Object.entries(CASES)) {

@@ -310,30 +310,65 @@ test("aborted 不轻推；已排的错误轻推被作废", async () => {
 		await h.settle("error");
 		await h.settled(true);
 		await sleep(40);
-		assert.equal(h.woken().length, 0, "人按 Esc 后不该再响");
+		assert.equal(h.woken().length, 0, "人按 Esc 后不该再响（未开 opt-in）");
 		assert.match(h.audit(), /nudge-skip/);
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("错误轻推默认不限次数；设 PI_AUTO_NUDGE_MAX 才封顶", async () => {
+test("aborted + PI_AUTO_NUDGE_ON_ABORT=1：显式 opt-in 仍推 1 次", async () => {
+	const h = createHost();
+	try {
+		process.env.PI_AUTO_NUDGE_ON_ABORT = "1";
+		await h.boot();
+		await h.settle("error");
+		await h.settled(true);
+		await sleep(40);
+		const nudges = h.woken().filter((m) => /^【pi:auto:nudge】/.test(m.text));
+		assert.equal(nudges.length, 1, "显式 opt-in 时 aborted 仍推 1 次");
+		assert.match(nudges[0].text, /被中断/);
+		assert.match(h.audit(), /"kind":"nudge-scheduled","reason":"aborted"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("错误轻推默认只推 1 次；PI_AUTO_NUDGE_MAX 可覆盖", async () => {
+	const gatewayMessage = [{ role: "assistant", stopReason: "error", errorMessage: "litellm.APIConnectionError: Connection error." }];
 	const h = createHost();
 	try {
 		process.env.PI_AUTO_NUDGE_DELAY_MS = "5";
-		process.env.PI_AUTO_NUDGE_MAX = "3";
 		await h.boot();
-		for (let i = 0; i < 4; i++) {
+		for (let i = 0; i < 3; i++) {
+			await h.emit("agent_end", { messages: gatewayMessage });
 			await h.settle("error");
 			await h.settled(false);
 			await sleep(25);
 		}
 		const nudges = h.woken().filter((m) => /^【pi:auto:nudge】/.test(m.text));
-		assert.equal(nudges.length, 3);
+		assert.equal(nudges.length, 1, "默认 max=1：只推一次");
+		assert.match(nudges[0].text, /网关断流/);
 		assert.match(h.audit(), /nudge-exhausted/);
-		assert.match(errorNudgeText("error", 2), /第 2 次/);
 	} finally {
 		h.cleanup();
+	}
+	const h2 = createHost();
+	try {
+		process.env.PI_AUTO_NUDGE_DELAY_MS = "5";
+		process.env.PI_AUTO_NUDGE_MAX = "3";
+		await h2.boot();
+		for (let i = 0; i < 4; i++) {
+			await h2.emit("agent_end", { messages: gatewayMessage });
+			await h2.settle("error");
+			await h2.settled(false);
+			await sleep(25);
+		}
+		assert.equal(h2.woken().filter((m) => /^【pi:auto:nudge】/.test(m.text)).length, 3, "PI_AUTO_NUDGE_MAX 可调回");
+		assert.match(h2.audit(), /nudge-exhausted/);
+		assert.match(errorNudgeText("error", 2, "gateway"), /第 2 次/);
+	} finally {
+		h2.cleanup();
 	}
 });
 
@@ -455,10 +490,29 @@ test("集成：预算/额度类错误一律不推（nudge-skip reason=quota）",
 	}
 });
 
+test("集成：generic 类错误不推，audit 记 nudge-skip reason=generic", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "error", errorMessage: "TypeError: x is not a function" }],
+		});
+		await h.settle("error");
+		await h.settled(false);
+		await sleep(40);
+		assert.equal(h.woken().length, 0, "只有 gateway 类错误值得轻推");
+		assert.match(h.audit(), /"kind":"nudge-skip","reason":"generic"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("PI_ERROR_NUDGE=always：人工会话（off）也推；off 则一律不推", async () => {
+	const gatewayMessage = [{ role: "assistant", stopReason: "error", errorMessage: "litellm.APIConnectionError: Connection error." }];
 	const h = createHost({ on: false });
 	try {
 		await h.boot();
+		await h.emit("agent_end", { messages: gatewayMessage });
 		await h.settle("error");
 		await h.settled(false);
 		await sleep(40);
@@ -470,6 +524,7 @@ test("PI_ERROR_NUDGE=always：人工会话（off）也推；off 则一律不推"
 	try {
 		process.env.PI_ERROR_NUDGE = "always";
 		await h2.boot();
+		await h2.emit("agent_end", { messages: gatewayMessage });
 		await h2.settle("error");
 		await h2.settled(false);
 		await sleep(40);
@@ -481,6 +536,7 @@ test("PI_ERROR_NUDGE=always：人工会话（off）也推；off 则一律不推"
 	try {
 		process.env.PI_ERROR_NUDGE = "off";
 		await h3.boot();
+		await h3.emit("agent_end", { messages: gatewayMessage });
 		await h3.settle("error");
 		await h3.settled(false);
 		await sleep(40);
@@ -508,6 +564,26 @@ test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投�
 		assert.equal(h.woken().length, 0, "未投递的唤醒被扣下");
 		await h.shutdown("quit");
 		assert.equal(h.stateExists(), false, "收工后真退出删状态文件");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("早收工提示：裸 off 且上下文远低于交接线时说一句；到线/带 next 时不说", async () => {
+	const h = createHost();
+	try {
+		await h.boot();
+		h.setPercent(10);
+		const early = await h.callTool("auto_switch", { action: "off" });
+		assert.match(early.content[0].text, /上下文实测 10\.0% 已用（交接线 35%）/);
+
+		h.setPercent(36);
+		const atLine = await h.callTool("auto_switch", { action: "off" });
+		assert.doesNotMatch(atLine.content[0].text, /上下文实测/, "到线才交接，不该再附读数");
+
+		h.setPercent(10);
+		const withNext = await h.callTool("auto_switch", { action: "off", next: "下一批：跑 CI", todo: "REPORT.md §3" });
+		assert.doesNotMatch(withNext.content[0].text, /上下文实测/, "off 带 next = 合法的提前收工");
 	} finally {
 		h.cleanup();
 	}
@@ -625,7 +701,7 @@ test("夜间提醒判据：只对开着的会话；同一晚只响一次（阴�
 	assert.equal(again.hit, undefined);
 });
 
-test("交接提醒判据：到线才响、提醒过升级、冷却静默、掉线重新武装、读数缺失/off 不猜", () => {
+test("交接提醒判据：到线只响一次、冷却静默、掉线重新武装、读数缺失/off 不猜", () => {
 	const now = new Date();
 	const base = { now, keepAlive: true, cwd: "/p", percent: 40, handoffThreshold: 35, handoffMode: "remind" };
 	// 阴性对照：没到线
@@ -635,16 +711,20 @@ test("交接提醒判据：到线才响、提醒过升级、冷却静默、掉�
 	assert.equal(first.patch.handoffStage, 1);
 	assert.match(first.hit.text, /交接线/);
 	assert.equal(first.audit.kind, "handoff-nudge");
-	// 提醒过仍未交接 ⇒ 升级口径
-	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffReminders: 1 })).patch.handoffStage, 2);
+	// 提醒过仍未交接 ⇒ 不再重复提醒（没有 stage2 升级），也不改状态
+	const repeated = evaluateHandoff(reminderInput({ ...base, handoffStage: 1, handoffReminders: 1 }));
+	assert.equal(repeated.hit, undefined);
+	assert.equal(repeated.patch, undefined);
 	// 冷却：刚交接完不再响，只留审计
 	const cooled = evaluateHandoff(reminderInput({ ...base, lastHandoffAt: new Date().toISOString(), handoffCooldownMs: 600_000 }));
 	assert.equal(cooled.hit, undefined);
 	assert.equal(cooled.audit.kind, "handoff-cooldown");
-	// 掉回阈值 −5 以下：回写阶段变更，不发声
-	const rearm = evaluateHandoff(reminderInput({ ...base, percent: 29, handoffStage: 2 }));
+	// 掉回阈值 −5 以下：回写阶段变更，不发声；重新武装后可再次提醒
+	const rearm = evaluateHandoff(reminderInput({ ...base, percent: 29, handoffStage: 1, handoffReminders: 1 }));
 	assert.equal(rearm.hit, undefined);
 	assert.deepEqual(rearm.patch, { handoffStage: 0, handoffReminders: 0 });
+	const afterRearm = evaluateHandoff(reminderInput({ ...base, handoffStage: 0, handoffReminders: 0 }));
+	assert.equal(afterRearm.hit.hint, "wake");
 	// 读数拿不到 / 面板关掉：不猜、不参与
 	assert.equal(evaluateHandoff(reminderInput({ ...base, percent: null })).hit, undefined);
 	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffMode: "off" })).hit, undefined);
@@ -689,6 +769,46 @@ test("`manual` 模式在 off 会话里真的投递 wake，且会话仍是 off、
 		const st = h.state();
 		assert.equal(st.keepAlive, false, "不改开关：交不交接仍由人/agent 自己定");
 		assert.ok(!st.idleDueAt, "off 会话不排 idle 轻推");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("交接提醒文案：正向两段（事实 + 下一步），不带训人口吻", () => {
+	const text = handoffNudgeText(40, 35, 1);
+	assert.match(text, /40\.0% ≥ 35%/);
+	assert.match(text, /session_handoff/);
+	assert.doesNotMatch(text, /不作数|别怕|不要靠|别再开/, "只留正向陈述与一个下一步");
+});
+
+test("交接提醒只在阈值触发一次：持续超线不重复；未到线/启动时不预注入；掉回阈值−5 重新武装后可再提醒", async () => {
+	const h = createHost({ provider: {} });
+	try {
+		process.env.PI_AUTO_HANDOFF_AT = "20";
+		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "0";
+		await h.boot();
+		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 0, "session_start 不得预注入");
+
+		h.setPercent(10);
+		await h.settle("completed");
+		await sleep(20);
+		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 0, "未超阈值不注入");
+
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().filter((m) => /交接线/.test(m.text)).length === 1));
+		await h.settle("completed");
+		await sleep(40);
+		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 1, "持续超阈值不重复提醒");
+
+		h.setPercent(10);
+		await h.settle("completed");
+		assert.match(h.audit(), /handoff-rearm/);
+		assert.equal(h.state().handoffStage ?? 0, 0, "掉回阈值−5 以下重新武装");
+
+		h.setPercent(30);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().filter((m) => /交接线/.test(m.text)).length === 2), "重新武装后过线可再提醒一次");
 	} finally {
 		h.cleanup();
 	}
@@ -797,7 +917,7 @@ test("provider 报不可用（rpc/not-tui）⇒ 显式交棒当轮失败，不�
 	}
 });
 
-test("provider 报不可用 ⇒ 到线只提醒一次（repeat 审计），不重复刷、不静默停住", async () => {
+test("provider 报不可用 ⇒ 到线只提醒一次，不重复刷、不静默停住", async () => {
 	const h = createHost({
 		provider: { capability: () => ({ available: false, mode: "rpc", reason: "not-tui", message: "TUI-only" }) },
 	});
@@ -813,10 +933,9 @@ test("provider 报不可用 ⇒ 到线只提醒一次（repeat 审计），不�
 		assert.equal(h.providerCalls.submit.length, 0, "不可用就别提交");
 		const first = h.woken().filter((m) => /交棒发不出去/.test(m.text)).length;
 		assert.equal(first, 1);
-		// 第二轮到线：不重复叫醒，只排 idle（keepAlive 仍为 true）
+		// 第二轮到线：同一阈值线不重复提醒，也不重复叫醒，只排 idle（keepAlive 仍为 true）
 		await h.settle("completed");
-		assert.equal(h.woken().filter((m) => /交棒发不出去/.test(m.text)).length, first, "同一会话只刷一次");
-		assert.match(h.audit(), /"repeat":true/);
+		assert.equal(h.woken().filter((m) => /交棒发不出去/.test(m.text)).length, first, "同一阈值线只提醒一次");
 		assert.ok(h.state().idleDueAt, "不可用不能把会话停成静默死状态");
 	} finally {
 		h.cleanup();
@@ -1661,6 +1780,9 @@ test("审计出口覆盖：构造一次 nudge-cancelled ⇒ audit 落盘（A3-P3
 	try {
 		process.env.PI_AUTO_NUDGE_DELAY_MS = "5000";
 		await h.boot();
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "error", errorMessage: "litellm.APIConnectionError: Connection error." }],
+		});
 		await h.settle("error");
 		await h.settled(false); // 排上错误轻推（5s 后才响）
 		assert.match(h.audit(), /nudge-scheduled/);

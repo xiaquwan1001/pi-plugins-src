@@ -72,6 +72,8 @@ export function headLines(text: string, lines: number): string {
  * 拼一条开机简报；**没有任何可用内容时返回 `null`**（调用方据此记 skip，绝不投空消息）。
  *
  * 形态：抬头 → `[一次性指令]`（若 INBOX 非空）→ `[工作面指针]`（若至少一条非空）→ 结尾一行收口口径。
+ * 指针只输出「路径 + 行数」指针行，不内联正文（与 kickoff 同型：先读文件再动手）；
+ * `p.text` 仍参与「可读且非空」判定，避免投出指向空文件/不存在文件的指针。
  */
 export function assembleBootBrief({ inbox, pointers }: BootBriefInput): string | null {
 	const inboxText = inbox?.trim() ? inbox.trim() : null;
@@ -83,7 +85,7 @@ export function assembleBootBrief({ inbox, pointers }: BootBriefInput): string |
 		parts.push(`\n[一次性指令] .pi/boot/INBOX.md（读完已被认领，不会重发）\n${inboxText}`);
 	}
 	if (usable.length) {
-		const sections = usable.map((p) => `--- ${p.path}（前 ${p.lines} 行）---\n${(p.text ?? "").trim()}`);
+		const sections = usable.map((p) => `--- ${p.path}（前 ${p.lines} 行）---\n先读 ${p.path} 前 ${p.lines} 行`);
 		parts.push(`\n[工作面指针] 只读，按项目自己的时间权重规则判断新旧\n${sections.join("\n\n")}`);
 	}
 	parts.push("\n收口：指针只是入口，工作面以项目文档为准。");

@@ -11,7 +11,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, it } from "node:test";
 
-import { BASH_FACE_ENV, bashFaceModeFromEnv, evaluateBashFace, resolveBashFaceMode } from "../src/bashface.ts";
+import {
+	BASH_FACE_ENV,
+	bashFaceModeFromEnv,
+	evaluateBashFace,
+	resolveBashFaceMode,
+	resolveBashKindMode,
+} from "../src/bashface.ts";
 import { DEFAULT_GUARD_CONFIG, parseGuardConfig, type GuardConfig } from "../src/config.ts";
 
 let cwd = "";
@@ -29,7 +35,7 @@ function existingFile(name: string): string {
 	return name;
 }
 
-/** 本包默认配置（bash_mutation = block），并按需覆盖。 */
+/** 本包默认配置（bash 面按 kind 取档：dd_of/truncate=block，其余五类=warn_after_block），并按需覆盖。 */
 function config(over: Partial<GuardConfig> = {}, codes: Partial<GuardConfig["codes"]> = {}): GuardConfig {
 	return { ...DEFAULT_GUARD_CONFIG, codes: { ...DEFAULT_GUARD_CONFIG.codes, ...codes }, ...over };
 }
@@ -38,11 +44,14 @@ const MUTATING = () => `sed -i 's/x/y/' ${existingFile("target.txt")}`;
 const HARMLESS = () => `cat ${existingFile("target.txt")}`;
 
 describe("bash 面：开关", () => {
-	it("默认（env 未设、配置 block）：变异命令出 verdict，理由带提改法三条", () => {
+	it("默认（env 未设、默认按 kind 档位）：sed 命中并带 warn_after_block 档位与提改法三条", () => {
 		const verdict = evaluateBashFace({ command: MUTATING(), config: config(), cwd, env: {} });
 		assert.ok(verdict, "变异命令必须命中");
 		assert.equal(verdict.mutation.kind, "sed_inplace");
+		assert.equal(verdict.mode, "warn_after_block");
 		assert.match(verdict.reason, /edit \(oldText\/newText\)/);
+		assert.match(verdict.reason, /next identical attempt is released with a warning/);
+		assert.doesNotMatch(verdict.reason, /third identical attempt is released/);
 	});
 
 	it("env=off 压过配置 block：整块跳过（连 verdict 都不出）", () => {
@@ -56,12 +65,46 @@ describe("bash 面：开关", () => {
 	});
 
 	it("配置 off + env 未设 ⇒ 跳过（JSON 一层也能整块关）", () => {
-		assert.equal(evaluateBashFace({ command: MUTATING(), config: config({}, { bash_mutation: "off" }), cwd, env: {} }), null);
+		const off = parseGuardConfig({ codes: { bash_mutation: "off" } });
+		assert.equal(evaluateBashFace({ command: MUTATING(), config: off, cwd, env: {} }), null);
 	});
 
-	it("env=warn 只降档不关面：仍出 verdict（由 releaseOrBlock 决定不拦）", () => {
+	it("默认按 kind 取档：dd_of/truncate 硬拦，sed/redirect/append_redirect/tee 首拦后警告", () => {
+		const defaults = parseGuardConfig(null);
+		assert.equal(resolveBashKindMode(defaults, "dd_of", {}), "block");
+		assert.equal(resolveBashKindMode(defaults, "truncate", {}), "block");
+		for (const kind of ["sed_inplace", "perl_inplace", "redirect", "append_redirect", "tee"] as const) {
+			assert.equal(resolveBashKindMode(defaults, kind, {}), "warn_after_block", kind);
+		}
+		const dd = evaluateBashFace({ command: "dd if=img of=/dev/sdb", config: defaults, cwd, env: {} });
+		assert.equal(dd?.mutation.kind, "dd_of");
+		assert.equal(dd?.mode, "block");
+	});
+
+	it("bashKinds 可逐 kind 覆盖；codes.bash_mutation 是其兜底", () => {
+		const custom = parseGuardConfig({ bashKinds: { sed_inplace: "warn", dd_of: "off" } });
+		assert.equal(resolveBashKindMode(custom, "sed_inplace", {}), "warn");
+		assert.equal(resolveBashKindMode(custom, "dd_of", {}), "off");
+		assert.equal(resolveBashKindMode(custom, "tee", {}), "warn_after_block");
+		// 显式 codes.bash_mutation 清掉默认按 kind 档位，未显式配的 kind 全走兜底。
+		const fallback = parseGuardConfig({ codes: { bash_mutation: "warn" }, bashKinds: { dd_of: "block" } });
+		assert.equal(resolveBashKindMode(fallback, "sed_inplace", {}), "warn");
+		assert.equal(resolveBashKindMode(fallback, "tee", {}), "warn");
+		assert.equal(resolveBashKindMode(fallback, "dd_of", {}), "block");
+		const ddOff = evaluateBashFace({ command: "dd if=img of=/dev/sdb", config: custom, cwd, env: {} });
+		assert.equal(ddOff, null, "dd_of 设为 off 后该 kind 不再出 verdict");
+	});
+
+	it("env=warn 只降档不关面：仍出 verdict，且档位是 warn（由 releaseOrBlock 决定不拦）", () => {
 		const verdict = evaluateBashFace({ command: MUTATING(), config: config(), cwd, env: { [BASH_FACE_ENV]: "warn" } });
 		assert.ok(verdict);
+		assert.equal(verdict.mode, "warn");
+	});
+
+	it("env=block 覆盖默认按 kind 档位：sed 也变回 block（理由保留第三次放行原句）", () => {
+		const verdict = evaluateBashFace({ command: MUTATING(), config: config(), cwd, env: { [BASH_FACE_ENV]: "block" } });
+		assert.equal(verdict?.mode, "block");
+		assert.match(verdict?.reason ?? "", /third identical attempt is released/);
 	});
 
 	it("env 写错/为空不算数（不覆盖配置、也不报错）", () => {
@@ -71,9 +114,11 @@ describe("bash 面：开关", () => {
 		assert.equal(bashFaceModeFromEnv({}), undefined);
 	});
 
-	it("resolveBashFaceMode：env 优先，否则配置", () => {
+	it("resolveBashFaceMode：env 优先，否则配置；旧 deprecated mode:warn 也覆盖 bash 面", () => {
 		assert.equal(resolveBashFaceMode(config({}, { bash_mutation: "warn" }), {}), "warn");
 		assert.equal(resolveBashFaceMode(config({}, { bash_mutation: "warn" }), { [BASH_FACE_ENV]: "block" }), "block");
+		const legacyWarn = evaluateBashFace({ command: MUTATING(), config: config({ mode: "warn" }), cwd, env: {} });
+		assert.equal(legacyWarn?.mode, "warn", "legacy mode:warn 降档覆盖 bash 面，与 write/edit 面一致");
 	});
 });
 

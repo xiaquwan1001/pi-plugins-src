@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 0.6.0 — 2026-12-18
+
+**后来者通报默认关闭（opt-in）+ 新增只读 `/peers` 查询 + 压缩 `spawn_peer_session` 描述**
+
+- **`PI_SESSION_SPAWN_PEER_NOTICE` 改为默认关**：显式 `on`/`1`/`true` 才开启（写侧点名件与读侧观察器同时生效）；
+  缺省/`off`/`0`/`false`/其他值都是关。`extensions/pi-peer-agent.ts` 的 `session_start` 观察器先过该开关再装，
+  默认既不写 `state/session-spawn/peer-notices/`，也不建 5 s 轮询 timer。`/mailbox`、`--list`、`/spawn` 行为不变。
+- **新增 `/peers` 命令**（`inChildProcess()` 早退之后注册，子进程里不注册）：只读列出当前 cwd 的活平级会话，
+  每行 `pid / 忙闲 / sessionId / startedAt / cwd`，同 sessionId 命中 spawn ledger 时附 `spawned <source> <at> goal=<goal>`。
+  复用 `src/state.mjs` 的 `listLivePresence` / `peerSessionPresence` / `peersInCwd` + `readLedger`（新增
+  `peerSessionsInCwd()` 纯读数据面）；不写盘、不装观察器、不消费点名件。
+- **压缩 `spawn_peer_session` description**（约 620 → 约 480 字符）：不改成 `exposure:"deferred"`（保留
+  `promptSnippet` / `promptGuidelines` 的跨仓派活指引）；参数与执行行为不变。
+- 用例 59 → 61：`test/peer-notice.test.mjs` 8 条默认-on 用例改为显式 `PI_SESSION_SPAWN_PEER_NOTICE=on` 并补默认关断言；
+  `test/extension.test.mjs` 新增 `/peers` 只读查询输出断言与「默认关不装观察器、不起 timer」用例。
+- README 同步：通报章节（默认关闭 / opt-in 开关 / `/peers` 查询）、env 表、state 布局、排障与结果字段说明。
+
 ## 0.5.1 — 2026-12-18
 
 - README 补「排障（失败看哪里）」章节：失败返回形状与 CLI 退出码、先诊断命令（`--capability` / `--dry-run` / `--list`）、零写盘阴性控制与成功落盘位置、常见 `reason` 对应关系、后来者通报观察器条件与已知限制。无代码/行为变化，用例数未变（59）。

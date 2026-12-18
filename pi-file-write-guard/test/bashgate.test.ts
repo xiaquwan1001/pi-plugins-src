@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, it } from "node:test";
-import { defaultTmpDirs, detectBashMutation } from "../src/bashgate.ts";
+import { defaultTmpDirs, detectBashMutation, detectBashMutations } from "../src/bashgate.ts";
 
 // 重定向的放行判据要看真实路径（审计 §2.6：临时目录 / 新文件），所以每个用例在自己的临时 cwd 里跑。
 let cwd = "";
@@ -44,9 +44,40 @@ describe("bash mutation detection", () => {
 	});
 
 	it("flags tee, dd and truncate", () => {
-		assert.equal(detect("make | tee build.log")?.kind, "tee");
+		assert.equal(detect(`make | tee ${existing("build.log")}`)?.kind, "tee");
 		assert.equal(detect("dd if=img of=/dev/sdb")?.kind, "dd_of");
 		assert.equal(detect("truncate -s 0 huge.log")?.kind, "truncate");
+	});
+
+	// 2026-12-18（档位 B）：tee 的文件参数与重定向同一豁免口径（临时根 / 尚不存在的新文件放行）。
+	it("applies the redirect exemption to tee file arguments", () => {
+		const real = existing("build.log");
+		assert.equal(detect(`make | tee ${real}`)?.kind, "tee");
+		assert.equal(detect(`make | tee -a ${real}`)?.kind, "tee");
+		// 新文件：与 `>` 同口径，不构成覆盖既有文件。
+		assert.equal(detect("make | tee fresh.log"), undefined);
+		// 临时根下的既有文件同样放行。
+		const scratch = join(tmpdir(), "wg-tee-scratch.log");
+		writeFileSync(scratch, "seed\n");
+		assert.equal(detectWithDefaults(`make | tee ${scratch}`), undefined);
+		assert.equal(detectWithDefaults("make | tee /tmp/wg-tee-scratch.log"), undefined);
+		// fail-closed：要 shell 展开的目标照旧命中。
+		assert.equal(detectWithDefaults("make | tee ~/.bashrc")?.kind, "tee");
+	});
+
+	// 2026-12-18（档位 B）：多形状同时命中时按危险度排序，dd_of 先于 sed_inplace（否则按 kind 降档会漏掉 dd）。
+	it("returns every hit ordered by danger, so dd wins over sed in one command", () => {
+		const command = "dd if=/dev/zero of=/dev/sdb; sed -i 's/a/b/' existing.txt";
+		assert.equal(detect(command)?.kind, "dd_of");
+		const kinds = detectBashMutations(command, { cwd, tmpDirs: [NOT_TMP] }).map((m) => m.kind);
+		assert.equal(kinds[0], "dd_of");
+		assert.ok(kinds.includes("sed_inplace"), `应同时报出 sed_inplace，实际：${JSON.stringify(kinds)}`);
+		// 重定向 + sed 同现时两条都在，且 redirect 排在 sed 前面。
+		const both = detectBashMutations(`sed -i 's/a/b/' f.txt > ${existing("out.txt")}`, { cwd, tmpDirs: [NOT_TMP] });
+		assert.deepEqual(
+			both.map((m) => m.kind),
+			["redirect", "sed_inplace"],
+		);
 	});
 
 	it("leaves read-only and unrelated commands alone", () => {

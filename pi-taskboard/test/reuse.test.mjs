@@ -68,6 +68,15 @@ test("pump reuse: idle same-cwd peer is preferred via mailbox-send --session-id 
 	const brief = argValue(args, "--follow-up");
 	assert.match(brief, /【pi:taskboard:task】/);
 	assert.match(brief, /claim .* --reserve /);
+	// C-1：kickoff 只发短指针（不内联 spec/acceptance 全文），完整 brief 落盘可读。
+	assert.ok(brief.length < 700, `kickoff must stay short, got ${brief.length} chars`);
+	assert.doesNotMatch(brief, /do the work/, "kickoff must not inline the task spec body");
+	const briefFile = /先读 ([^\s（]+)（/.exec(brief)?.[1];
+	assert.ok(briefFile, "kickoff must point at the on-disk brief file");
+	const fullBrief = fs.readFileSync(briefFile, "utf8");
+	assert.match(fullBrief, /【pi:taskboard:task】/);
+	assert.match(fullBrief, /do the work/);
+	assert.match(fullBrief, /你是任务板派出的 worker/);
 	assert.equal(mb.lists().length, 1, "roster listed once per pump tick");
 
 	const events = eventsOf(g.env, task.id);
