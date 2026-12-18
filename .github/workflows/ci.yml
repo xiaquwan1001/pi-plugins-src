@@ -11,9 +11,8 @@ name: ci
 #   公开镜像仍 17/17 job 全绿，实测 2026-12-14 `ci-probe-freepath`）。所以：
 #     - 日常验证面 = 公开镜像 `xiaquwan1001/pi-plugins-src`，由本机 `.githooks/pre-push` →
 #       `scripts/push-public-snapshot.sh` 在**每次推 main 之前**同步快照，同一个 workflow 在那边免费跑全量。
-#     - 私有仓只留「换到公开检出就跑不了」的东西：contract job 里的三个内部计划门（monorepo 收敛 /
-#       第 6 轮 / 第 7 轮审计整改，脚本只存在于私有检出，`export-public-snapshot.sh` 会把它们从
-#       公开快照里按块删掉）与契约/发布面扫描。
+#     - 私有仓只留「换到公开检出就跑不了」的东西：契约/发布面扫描（旧的三道内部计划门
+#       已于 2026-12-18 归档，不再进 CI）。
 #     - 因此 `packages` matrix 改成 **workflow_dispatch only**：需要一次「在私有检出上」的全量时手点。
 #       单次 push 成本从 17 job 降到 2 job（约 2 min），2026-12-14 再压到 **1 job**（`changed` 也移进 dispatch）。
 #       ★ 别把它改回 push 触发：那正是 12 月把额度烧光的形状。
