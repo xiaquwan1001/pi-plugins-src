@@ -80,6 +80,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 - `pi-peer-agent`（`src/state.mjs`）也保留只读的 presence/配额读取实现，理由相同：它是可选插件，不能因为没装
   `pi-mailbox` 就加载失败；它是**登记在案的独立读方**（C28 白名单逐文件列出；新增独立读方必须同时加进白名单
   与对拍），根解析由 C1 对拍。读方优先 `import "pi-mailbox/addressing"`，不要再加第四份。
+- **boot 调度判定/状态归 pi-taskboard**（`taskboard boot` + `<agentDir>/state/taskboard/boot-state.json`，与 hub `boot-state.json` 兼容）；hub 只留 `/v1/sessions`、`/v1/workspaces`、`/v1/usage`、`/prompt` 等薄接口，不再承担白名单判定/去重/配额。
 - `pi-orchestrator` 已于 2026-12-17 退役（由 `pi-taskboard` 替代），并已从本机彻底删除目录/注册行/契约对拍
   （不再是 workspace / catalog / ci-matrix / 活跃注册面的一部分；`state/orchestrator` 也不再登记为活跃状态根）。
 - `state/session-spawn/**` 是「拉起平级会话」的唯一账本：只有真 spawn 成功（或复用投递成功）才写；

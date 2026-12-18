@@ -39,6 +39,7 @@ import {
 } from "./core.mjs";
 import { pointerCommand } from "./pointer.mjs";
 import { pumpOnce } from "./pump.mjs";
+import { bootUsage, runBoot } from "./boot.mjs";
 import { envError, inputError } from "./errors.mjs";
 
 const BOOLEAN_FLAGS = new Set([
@@ -162,6 +163,8 @@ function usage() {
 		"  resource set <key> <capacity> | resource list",
 		"  config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none",
 		"  reap | brief [--board B] | pump --once [--dry-run]",
+		"  boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--state F]",
+		"       [--wait-ready 60s] [--desktop-grace 5m] [--port N]",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
 	].join("\n");
 }
@@ -241,6 +244,9 @@ export async function main(argv, opts = {}) {
 	const { positionals, flags } = parsed;
 	const asJson = flags.json === true;
 	const cmd = positionals[0];
+	if (cmd === "boot" && flags.help === true) {
+		return { code: 0, stdout: `${bootUsage()}\n`, stderr: "" };
+	}
 	if (!cmd || cmd === "help" || flags.help === true) {
 		return { code: 0, stdout: `${usage()}\n`, stderr: "" };
 	}
@@ -510,6 +516,19 @@ export async function main(argv, opts = {}) {
 			case "run":
 				result = await runWrapped(positionals, flags, env, opts);
 				break;
+			case "boot":
+				return await runBoot({
+					tick: flags.tick ?? "all",
+					dryRun: flags["dry-run"] === true,
+					json: asJson,
+					config: flags.config ?? null,
+					state: flags.state ?? null,
+					waitReady: flags["wait-ready"] ?? null,
+					desktopGrace: flags["desktop-grace"] ?? null,
+					port: flags.port ?? null,
+					env,
+					now: () => (typeof opts.now === "function" ? opts.now() : opts.now ?? Date.now()),
+				});
 			default:
 				return { code: 2, stdout: "", stderr: `unknown command: ${cmd}\n${usage()}\n` };
 		}
