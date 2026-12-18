@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1 — 2026-12-18
+
+- README 补「排障（失败看哪里）」章节：`<root>/logs/` 各类证据日志（requeued/expired/dropped/delivered/error/teardown/presence）、`.delivering` 认领件与名册可见性、跨仓契约自检、已知限制。无代码/行为变化，用例数未变（141）。
+
 ## 0.12.0 — 2026-12-18
 
 - **默认不限制各上限（只留设置变量启用）**：`labels` 条数改由 `PI_MAILBOX_LABELS_MAX` 控制（原固定 4 条）、
