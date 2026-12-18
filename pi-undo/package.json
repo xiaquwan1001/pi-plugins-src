@@ -1,6 +1,6 @@
 {
   "name": "pi-undo-stack",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Stack-style undo for the Pi coding agent: /undo steps back one user turn per press (file side-effects untouched, /tree can recover undone branches)",
   "keywords": [
     "pi-package",
@@ -47,7 +47,7 @@
     "@earendil-works/pi-coding-agent": ">=1.0.0"
   },
   "dependencies": {
-    "pi-session-inject": "0.1.0"
+    "pi-session-inject": "^0.1.0"
   },
   "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-undo#readme",
   "bugs": {

@@ -283,7 +283,7 @@ node bin/websearch.mjs default auto
 （宿主的 `pi --agent-dir` 就是设这个变量），所以自定义 agent dir 的会话能看到同一个 key 库。
 
 **Publish order**: the MCP server's protocol skeleton comes from the workspace package `mcp-stdio-server`
-(pinned exactly in `dependencies`). Publish `mcp-stdio-server` **before** this package — publishing this one
+(declared with caret ranges in `dependencies`; raise the floor only on incompatible internal API changes). Publish `mcp-stdio-server` **before** this package — publishing this one
 first makes the installed `pi-web-search-mcp` bin fail with `Cannot find package 'mcp-stdio-server'`
 (`websearch` itself is unaffected). npm's `0.3.1` predates that dependency (0.3.2 added it); the same applies to the
 `pi-plugin-kit` dependency (agent-dir resolver), so the order stays the same.

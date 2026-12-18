@@ -1,6 +1,6 @@
 {
   "name": "pi-mailbox",
-  "version": "0.12.6",
+  "version": "0.12.7",
   "description": "File-mailbox channel into running interactive pi sessions: an addressable presence roster (pid/cwd/labels/session id), inbox/<pid>/*.json injected as user messages (steer by default, followUp opt-in), expiresAt filtering, and an attachment allowlist that turns image paths into native content without copying bytes.",
   "keywords": [
     "pi",
@@ -59,9 +59,9 @@
     }
   },
   "dependencies": {
-    "pi-plugin-kit": "0.6.7",
-    "pi-session-inject": "0.1.0",
-    "pi-session-registry": "0.1.3"
+    "pi-plugin-kit": "^0.6.7",
+    "pi-session-inject": "^0.1.0",
+    "pi-session-registry": "^0.1.4"
   },
   "bin": {
     "mailbox-send": "./bin/mailbox-send"

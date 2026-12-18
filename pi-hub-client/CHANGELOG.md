@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-18（capability-converge3 lane H）
+## 0.1.4 — 2026-12-18（capability-converge3 lane H）
 
 - 新增可选 HTTP 传输面（零业务语义）：`hubFetchJson`（URL 拼接 + `authHeaders`/`content-type` + fetch 注入 +
   仅显式 `timeoutMs` 的 `AbortSignal.timeout` + 一次 `res.text()` 后解析（读流异常按空串处理），返回 `{ok,status,parsed,body,rawText}`）、
@@ -8,7 +8,7 @@
 - 三消费方（`pi-agent-handoff/src/providers/hub.ts`、`pi-peer-agent/src/transports/hub.mjs`、
   `pi-taskboard/src/boot.mjs`）的 HTTP 机械搬运改走本库；各自失败语义/超时/重试/词表/`{ok,status,data}` 保持（2 处边界加固：handoff 成功态 `null` JSON 体 → `hub-bad-response`、错误体空 `code` → `http-<status>`）。
 - `pi-mailbox/bin/contract-check.mjs` 新增 C34 对拍（timeout/非 JSON/401/重试分支）；用例 17→21。
-- 版本/依赖未 bump（本地工作树待发布）。
+- 内部依赖改为 caret 范围（`^0.6.7`；仅内部 API 不兼容变更时抬下限，不再精确 pin）；用例 17→21。
 
 ## 0.1.3 — 2026-12-18（描述/README 刷新）
 

@@ -1,71 +1,71 @@
 {
-	"name": "pi-peer-agent",
-	"version": "0.6.5",
-	"description": "Pull one peer Pi session in a project — a fully equal sibling process, not a subagent: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, a policy chain (depth / allowlist / reuse / quota), the hub's POST /v1/handoff as the only v1 transport, and an opt-in minimal join notice (custom message, no user-input injection) plus a read-only /peers query for live sessions in the same cwd.",
-	"keywords": [
-		"pi",
-		"pi-package",
-		"pi-extension",
-		"pi-coding-agent",
-		"session",
-		"spawn",
-		"peer-session",
-		"hub",
-		"peer-agent",
-		"peer"
-	],
-	"type": "module",
-	"license": "MIT",
-	"author": "Qianhui Xu",
-	"repository": {
-		"type": "git",
-		"url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
-		"directory": "pi-peer-agent"
-	},
-	"homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-peer-agent#readme",
-	"bugs": {
-		"url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
-	},
-	"engines": {
-		"node": ">=22.19.0"
-	},
-	"exports": {
-		".": "./extensions/pi-peer-agent.ts",
-		"./package.json": "./package.json"
-	},
-	"pi": {
-		"extensions": [
-			"./extensions/pi-peer-agent.ts"
-		]
-	},
-	"bin": {
-		"pi-peer-agent": "./bin/pi-peer-agent.mjs"
-	},
-	"files": [
-		"src",
-		"bin",
-		"extensions",
-		"README.md",
-		"CHANGELOG.md",
-		"LICENSE"
-	],
-	"scripts": {
-		"test": "node --test 'test/*.test.mjs'",
-		"typecheck": "tsc --noEmit -p tsconfig.json",
-		"pack:dry": "npm pack --dry-run",
-		"validate": "npm test && npm run typecheck"
-	},
-	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": ">=1.8.0",
-		"typebox": "*"
-	},
-	"devDependencies": {
-		"typebox": "^1.4.7"
-	},
-	"dependencies": {
-		"pi-hub-client": "0.1.3",
-		"pi-plugin-kit": "0.6.7",
-		"pi-session-registry": "0.1.3",
-		"pi-source-gate": "0.1.3"
-	}
+  "name": "pi-peer-agent",
+  "version": "0.6.6",
+  "description": "Pull one peer Pi session in a project — a fully equal sibling process, not a subagent: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, a policy chain (depth / allowlist / reuse / quota), the hub's POST /v1/handoff as the only v1 transport, and an opt-in minimal join notice (custom message, no user-input injection) plus a read-only /peers query for live sessions in the same cwd.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "session",
+    "spawn",
+    "peer-session",
+    "hub",
+    "peer-agent",
+    "peer"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-peer-agent"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-peer-agent#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./extensions/pi-peer-agent.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-peer-agent.ts"
+    ]
+  },
+  "bin": {
+    "pi-peer-agent": "./bin/pi-peer-agent.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "extensions",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "pack:dry": "npm pack --dry-run",
+    "validate": "npm test && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "typebox": "^1.4.7"
+  },
+  "dependencies": {
+    "pi-hub-client": "^0.1.4",
+    "pi-plugin-kit": "^0.6.7",
+    "pi-session-registry": "^0.1.4",
+    "pi-source-gate": "^0.1.4"
+  }
 }

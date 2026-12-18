@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 — 2026-12-18（内部依赖改 caret 范围）
+
+- 内部依赖改为 caret 范围（`^x.y.z`；仅在内部 API 不兼容变更时抬下限，不再精确 pin）；无代码/行为变化；用例 14 未变。
+
 ## 0.1.8 — 2026-12-18（注入入口迁移）
 
 - `alt+u` 的 `/undo` 委托注入改走 `pi-session-inject` 的 `injectCommand(pi, SHORTCUT_DELEGATE)`（命令通道仍强制 `expandPromptTemplates`，行为不变）；新增依赖 `pi-session-inject` 0.1.0。
