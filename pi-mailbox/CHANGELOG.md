@@ -1,8 +1,16 @@
 # Changelog
 
-## 未发布
+## 0.12.0 — 2026-12-18
 
+- **默认不限制各上限（只留设置变量启用）**：`labels` 条数改由 `PI_MAILBOX_LABELS_MAX` 控制（原固定 4 条）、
+  标签文件读取上限改由 `PI_MAILBOX_LABELS_FILE_MAX_BYTES`（原 64KiB）、单附件上限改由 `PI_MAILBOX_MAX_ATTACHMENT_BYTES`
+  （原 32MB）、投递台账环形上限改由 `PI_MAILBOX_DELIVERED_LEDGER_MAX`（原 1000）；均设正数才启用，`contract.md`/README 同步
+  （`contractVersion` 不变）。
 - **投递语义显式二选一（仍走 pi 原版 `pi.sendUserMessage(content, { deliverAs })`）**：`mailbox-send` 新增 `--deliver-as steer|followUp`（以及已有 `--steer` / `--follow-up` 补进 `--help`）：`steer` = 插队发送（忙时下一个窗口就注入，默认），`followUp` = 排队发送（等本轮收尾再注入）；消息字段 `deliverAs` 与读方 `PI_MAILBOX_DELIVER` 回退口径不变（`contractVersion` 不变）。
+- `contract-check`：移除 C30/C31（pi-orchestrator 归档已删）、新增 C33（handoff ↔ peer-agent 两份 hub 端点解析实现行为对拍：
+  env 优先级/回环归一/token 来源/attach 回退 + brief 常量 40/32768 对齐）；C1/C28 独立读方白名单同步去掉 orchestrator。
+  用例 141（未变）。
+
 ## 0.11.3 — 2026-12-16
 
 - `contract-check` C30 的 provider 失配夹具显式传 `source:"tool"`（配合 orchestrator 0.2.0 的 source 必填；版本失配判据不变）。

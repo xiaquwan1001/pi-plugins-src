@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.10.0 — 2026-12-18
+
+- **默认不限制体检扫描范围**：`DEFAULT_SCAN_CAP` 32MB → `0`（0 = 不限制，全扫）；`PI_SESSION_INTEGRITY_SCAN_MB`
+  默认 `0`，设正数才截断（`src/guard.mjs` / `src/inspect.mjs` / `src/paths.mjs` 同口径）；README 环境表同步。
+  `CORE_API_VERSION` 仍为 3，导出面与判定口径不变；用例 72（未变）。
+
 ## 0.9.0 — 2026-12-16（`exports["."]` 冗余 alias 退役，破坏性）
 
 - `package.json` 的 `exports` 只剩 `./core`（原 `"."` 与 `./core` 同指 `core.mjs`）；pi 扩展加载走

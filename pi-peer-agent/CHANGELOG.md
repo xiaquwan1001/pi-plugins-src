@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.5.0 — 2026-12-18
+
+- **默认不限制配额/深度**：`PI_SPAWN_MAX_DEPTH` / `PI_SPAWN_MAX_PEERS_PER_CWD` / `PI_SPAWN_MAX_PER_HOUR` 默认
+  2/2/4 → 0（0 = 不限制，坏 env 仍回落 0）；`evaluateSpawn` 只在阈值 >0 时才拦。README 同步。
+- **复用判据对齐 taskboard `reusableSessionFor`**：`pickReusablePeer` 只认 `busy === false`（缺失/`undefined` 不算）
+  + 排除 `self`、无有效 pid、子代理 run 归档、`boot:true` / 非空 `bootSession` 的自动化托管会话 + 同 cwd realpath
+  + `excludeSessionIds`（父会话）；`spawn()` 传入 cwd 与父会话排除集。
+- **复用投递带幂等键**：`deliverViaMailboxSend` 优先 `--session-id`（回退 `--pid`）并带 `--id <reuseDeliveryId>`
+  （目标 + 正文 sha256 前 16 位），重试/双投只投一次。
+- 用例 59（未变）。
+
 ## 0.4.2 — 2026-12-16
 
 - 文档：README provenance 段明确 `--source` **参与来源闸**（`tool`/`cli` 放行；`mailbox`/`auto`/`handoff` 无 `--allow`/

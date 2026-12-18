@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.4 - 2026-12-18
+
+- `catalog.json` refreshed: pi-session-integrity 0.10.0, pi-mailbox 0.12.0, pi-auto-unattended 5.3.0,
+  pi-web-search-local 0.5.0, pi-wechat-gateway 0.10.0, pi-peer-agent 0.5.0, pi-taskboard 0.2.0, self 0.3.4. Data-plane only.
+
 ## 0.3.3 - 2026-12-18
 
 - `catalog.json` refreshed: pi-file-write-guard 0.4.5, self 0.3.3. Data-plane only.
