@@ -54,8 +54,8 @@
 | `node pi-mailbox/bin/contract-check.mjs` | PASS：SUMMARY pass=33 fail=0（含 C33） |
 | `bash tools/verify.sh` | PASS：11 腿全过（contract pass=33 fail=0；prepublish-scan block=0 advisory=136） |
 | `cd pi-taskboard && npm test` | PASS：tests 66 / pass 66 / fail 0 |
-| `rm -rf /tmp/r16-snap && bash scripts/export-public-snapshot.sh /tmp/r16-snap` | 提交前因 `git archive HEAD` 仍为旧 HEAD 而红（仅 `docs/ownership.md:186` 的 `.pi/plans` 引用）；本批本地 commit 后重跑应为无阻断（以 LANE.md / LANE-plug-bound.md 的 gate 读数为准） |
-| `bash ~/pi-hub/.pi/plans/dispatch-r16/gate.sh --lane plug-bound` | 见 LANE.md / LANE-plug-bound.md 最终读数（bounds / contract-check / verify / peer-agent tests / taskboard tests / public-snapshot） |
+| `rm -rf /tmp/r16-snap && bash scripts/export-public-snapshot.sh /tmp/r16-snap` | PASS：`SUMMARY scan-dir files=401 block=1 advisory=71 => FAIL` 已消除 → `block=0 advisory=71 => ok` / `OK：快照干净（5.3M，401 文件）`（本地 commit 后） |
+| `bash ~/pi-hub/.pi/plans/dispatch-r16/gate.sh --lane plug-bound` | PASS：退出码 0，`SUMMARY pass=6 fail=0 skip=0 lane=plug-bound`（bounds / contract-check / verify / peer-agent-tests / taskboard-tests / public-snapshot 全 PASS） |
 
 ## 4. 残余风险 / 备注
 
