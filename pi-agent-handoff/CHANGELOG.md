@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.2 — 2026-12-18（补发 0.13.1 之后的 acceptance 衔接改动）
+
+- 补发提交 6b6a635 已落盘的改动（此前未 bump 版本导致 npm 同版本 tarball 与本地内容漂移）：`session_handoff` 新增 `acceptance` 字段、brief 合成追加 taskboard 快照/未收尾项、provider 校验与失败文案、README/SKILL 同步；行为以该提交为准，用例 139（+6 skip）。
+
 ## 0.13.1 — 2026-12-16（prompt 与 skill 衔接：收工前别裸停、三出口对齐）
 
 - `session_handoff` 的 description / `promptSnippet` / `promptGuidelines` 与 `agent-handoff` SKILL 对齐：
