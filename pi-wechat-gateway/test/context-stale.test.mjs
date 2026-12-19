@@ -53,7 +53,8 @@ function makeEnv() {
 			createdAt: "2026-12-13T04:00:00.000Z",
 			...over,
 		});
-	return { root, stateDir, cfg, deps, logs, add, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+	const activeState = () => ({ syncBuf: "", contextTokens: {}, lastInboundAt: deps.now().getTime() });
+	return { root, stateDir, cfg, deps, logs, add, activeState, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("归因：ret=-2 / prepare failed ⇒ context-stale 且带「发一条微信」的 hint；其它错误不冒充", () => {
@@ -72,7 +73,7 @@ test("失败落标记 + 保留重试：outbox 件仍在（attempts=1），日志
 			throw PREPARE_FAILED;
 		};
 		env.add();
-		await drainOutbox(env.cfg, { syncBuf: "", contextTokens: {} }, env.deps);
+		await drainOutbox(env.cfg, env.activeState(), env.deps);
 		const p = gwPaths(env.stateDir);
 		assert.ok(existsSync(p.contextStale), "context-stale.json 必须落盘（status 靠它）");
 		const marker = JSON.parse(readFileSync(p.contextStale, "utf8"));
@@ -96,7 +97,7 @@ test("恢复：下一条发送成功 ⇒ 标记清掉（不留过期的「发不
 			throw PREPARE_FAILED;
 		};
 		env.add();
-		const st = { syncBuf: "", contextTokens: {} };
+		const st = env.activeState();
 		await drainOutbox(env.cfg, st, env.deps);
 		assert.ok(existsSync(gwPaths(env.stateDir).contextStale));
 		env.deps.sendText = async () => ({ messageId: "m1" });
@@ -115,11 +116,57 @@ test("阴性控制：普通失败不写 context-stale（不许把网络抖动说
 			throw new Error("fetch failed");
 		};
 		env.add();
-		await drainOutbox(env.cfg, { syncBuf: "", contextTokens: {} }, env.deps);
+		await drainOutbox(env.cfg, env.activeState(), env.deps);
 		assert.equal(existsSync(gwPaths(env.stateDir).contextStale), false);
 		const failure = env.logs.find((l) => l.kind === "send-failed");
 		assert.equal(failure.reason, "send-failed");
 		assert.equal(failure.hint, undefined);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("context-stale 默认有界尝试：连跑多轮不再无限重试/刷日志（3 次后落 failed）", async () => {
+	const env = makeEnv();
+	try {
+		let calls = 0;
+		env.deps.sendText = async () => {
+			calls += 1;
+			throw PREPARE_FAILED;
+		};
+		env.add();
+		const st = env.activeState();
+		for (let i = 0; i < 10; i += 1) await drainOutbox(env.cfg, st, env.deps);
+		const p = gwPaths(env.stateDir);
+		assert.equal(calls, 3, "默认最多试 3 次，不再无限重试");
+		assert.equal(env.logs.filter((l) => l.kind === "send-failed").length, 3, "日志随尝试次数有界，不风暴");
+		assert.equal(readdirSync(p.outbox).length, 0);
+		const failed = readdirSync(p.failed);
+		assert.equal(failed.length, 1);
+		const item = JSON.parse(readFileSync(join(p.failed, failed[0]), "utf8"));
+		assert.equal(item.attempts, 3);
+		assert.equal(item.reason, "context-stale");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("context-stale 同轮多件：撞到第一件后本轮停手，不逐件刷 send-failed", async () => {
+	const env = makeEnv();
+	try {
+		env.deps.sendText = async () => {
+			throw PREPARE_FAILED;
+		};
+		for (let i = 0; i < 4; i += 1) env.add();
+		const before = env.logs.filter((l) => l.kind === "send-failed").length;
+		await drainOutbox(env.cfg, env.activeState(), env.deps);
+		const added = env.logs.slice(before).filter((l) => l.kind === "send-failed");
+		assert.equal(added.length, 1, "一轮最多落一条 context-stale send-failed");
+		const outbox = gwPaths(env.stateDir).outbox;
+		const items = readdirSync(outbox).map((f) => JSON.parse(readFileSync(join(outbox, f), "utf8")));
+		assert.equal(items.length, 4, "失败那件放回队列，其余件原样留队");
+		assert.equal(items.filter((item) => item.attempts === 1).length, 1, "只有撞墙的第一件记了 attempts");
+		assert.equal(items.filter((item) => item.attempts === undefined).length, 3, "其余件本轮未被 claim");
 	} finally {
 		env.cleanup();
 	}

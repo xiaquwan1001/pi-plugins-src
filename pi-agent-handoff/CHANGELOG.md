@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布 — 剥离工具注册的预注入提示字段
+
+- `session_handoff` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；工具注册用例改为断言两字段不存在；README 与 `agent-handoff` SKILL 中指向该字段的说法同步。
+
 ## 0.13.12 — 2026-12-19（扩展入口拆 extensions/parts 子模块）
 
 - `extensions/pi-agent-handoff.ts`（470 行）只留路径常量/运行时创建/`export default` 装配；工具面/命令面/事件面/运行时拆到 `extensions/parts/{tools,commands,events,runtime}.ts`；注册顺序、行为与导出不变。

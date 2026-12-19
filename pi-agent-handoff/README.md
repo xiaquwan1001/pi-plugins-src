@@ -102,8 +102,9 @@ so both channels sit behind the same gates: TUI-only, the 32 KiB brief ceiling a
 (`session_handoff` / `auto_switch off+next` / bare `off`), how to write a brief that survives the swap,
 and what the swap drops.
 
-Model-visible discovery: the tool carries a `promptSnippet` and guidelines, and the package ships the
-skill, so agents in any project find it without being told.
+Model-visible discovery: the tool carries no pre-injected prompt fields (`promptSnippet` /
+`promptGuidelines` stripped), and the package ships the skill, so agents in any project find it without
+being told.
 
 ## Audit log and the handoff record
 

@@ -80,7 +80,8 @@ export function normalizeBootSession(item, index = 0, globalLimits = { kickoffsP
 	const cwd = item.cwd;
 	if (typeof cwd !== "string" || !cwd.trim()) throw new BootConfigError(`sessions[${index}].cwd 必填`);
 	if (!path.isAbsolute(cwd)) throw new BootConfigError(`sessions[${index}].cwd 必须是绝对路径（读到 ${cwd}）`);
-	const enabled = item.enabled ?? true;
+	// 默认关：只有显式 `enabled: true` 才允许 boot 拉起（避免配置漏写字段被默认启用）。
+	const enabled = item.enabled ?? false;
 	if (typeof enabled !== "boolean") throw new BootConfigError(`sessions[${index}].enabled 必须是布尔`);
 	const maxAgeHours = item.maxAgeHours ?? DEFAULT_MAX_AGE_HOURS;
 	if (typeof maxAgeHours !== "number" || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0) {

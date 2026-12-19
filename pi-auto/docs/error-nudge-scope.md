@@ -6,6 +6,8 @@
 > 6.1.0 口径变更（降载）：**错误轻推只对 `gateway` 类错误推**（默认最多 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖）；
 > `generic` / `quota` 一律不推并落 `audit nudge-skip`（`reason=generic|quota`）；`aborted` 默认仍不推。
 >
+> 2026-12-19 口径：**`PI_ERROR_NUDGE` 默认 `auto`**（仅 keepAlive 会话推，手开会话不插话）；显式 `always`（人工会话也推）或 `off`（一律不推）可覆盖。
+>
 2026-12-07 定的口径。讨论对象：`agent_settled` 之后那条「上一轮因上游/工具错误结束，接着干」的注入
 （`src/units/session/settle.ts` + `src/units/session/idle.ts` 的 `scheduleNudge`）。
 问题：它该不该从 pi-auto 里拆成独立插件？

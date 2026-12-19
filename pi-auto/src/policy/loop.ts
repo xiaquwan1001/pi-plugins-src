@@ -15,9 +15,8 @@ export function loopText(round: number): string {
 	);
 }
 
-/** `PI_AUTO_LOOP`：`0`/`off`/`false`/`no`（trim+lowercase）关；未设或其它值默认开。 */
+/** `PI_AUTO_LOOP`：默认关（最小侵入），显式 `1`/`on`/`true`/`yes` 才开；其它值一律关。 */
 export function loopEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	const raw = String(env.PI_AUTO_LOOP ?? "").trim().toLowerCase();
-	if (!raw) return true;
-	return !(raw === "0" || raw === "off" || raw === "false" || raw === "no");
+	return raw === "1" || raw === "on" || raw === "true" || raw === "yes";
 }

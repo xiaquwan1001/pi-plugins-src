@@ -58,6 +58,10 @@ export function createHost({
 	/** 新会话头里的血缘字段（`/fork`、交棒 `newSession({parentSession})`）；人类 `/new` 是空。 */
 	parentSession = null,
 	on = true,
+	/** 错误轻推口径；现有用例默认按旧的 auto 行为跑，默认关的用例传 null。 */
+	errorNudge = "auto",
+	/** 交接线提醒模式；现有用例默认按旧的 remind 行为跑，默认关的用例传 null。 */
+	handoff = "remind",
 	/** 旧 idle 轻推仍是显式 opt-in：既有用例默认给 5m 保持旧行为；新默认关闭用例传 null。 */
 	idleNudge = "5m",
 	dir: reuseDir = null,
@@ -90,7 +94,9 @@ export function createHost({
 	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
 	process.env.PI_AUTO_WAKE_MS = wakeMs;
 	if (idleNudge !== null) process.env.PI_AUTO_IDLE_NUDGE = idleNudge;
-	if (!on) process.env.PI_AUTO_DEFAULT_ON = "0";
+	process.env.PI_AUTO_DEFAULT_ON = on ? "1" : "0";
+	if (errorNudge !== null) process.env.PI_ERROR_NUDGE = errorNudge;
+	if (handoff !== null) process.env.PI_AUTO_HANDOFF = handoff;
 
 	const events = {};
 	const tools = {};

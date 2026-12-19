@@ -11,7 +11,7 @@ import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionCon
 import { agentDir, audit, formatLocal } from "pi-auto-core";
 import { cancel, every, guard, once } from "pi-auto-core";
 import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
-import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
+import { HANDOFF_COOLDOWN_MS, HANDOFF_DEFAULT_AT, handoffMode, handoffThresholds, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import { loopEnabled, loopText } from "../../policy/loop.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
 import type { ReminderOutcome } from "../../policy/reminder.ts";
@@ -71,13 +71,16 @@ function handoffCooldownMs(): number {
 
 /** 交接提醒求值：判据/文案在 `policy/reminder.ts`，这里只凑事实。 */
 function handoffInput(state: AutoState, percent: number | null, keepAlive: boolean) {
+	const thresholds = handoffThresholds();
 	return reminderInput({
 		now: new Date(),
 		keepAlive,
 		cwd: state.cwd,
 		percent,
 		handoffMode: handoffMode(),
-		handoffThreshold: handoffThreshold(),
+		handoffThreshold: thresholds[0] ?? HANDOFF_DEFAULT_AT,
+		handoffThresholds: thresholds,
+		handoffFired: state.handoffFired ?? [],
 		handoffStage: state.handoffStage ?? 0,
 		handoffReminders: state.handoffReminders ?? 0,
 		lastHandoffAt: state.lastHandoffAt ?? null,
@@ -116,7 +119,7 @@ export async function beforeSettle(
 		const now = rt.touch(ctx, { phase: "settle", outcome: event.outcome });
 		const pct = rt.contextPercent(ctx);
 		const hMode = handoffMode();
-		const hAt = handoffThreshold();
+		const hAt = handoffThresholds()[0] ?? HANDOFF_DEFAULT_AT;
 		if (pct !== null) {
 			rt.touch(ctx, { handoffPercent: pct, contextPercentMax: Math.max(pct, now.contextPercentMax ?? 0) });
 		}
@@ -161,12 +164,13 @@ export async function beforeSettle(
 		if (out.hit) {
 			// hit 只在 percent 非 null 时出现（policy 保证），这里取同一份 detail 避免再猜
 			const hitPct = Number(out.hit.detail?.percent ?? pct);
+			const hitThreshold = Number(out.hit.detail?.threshold ?? hAt);
 			const stage = Number(out.hit.detail?.stage ?? 1);
 			rt.clearIdle();
 			rt.nudgeAttempts = 0;
 			if (!capability.available) {
 				// 结构性不可用（没装 / 非 TUI / 子进程）：只说一次「写 brief + 收工」，之后不再刷。
-				const skip = { reason: capability.reason ?? "unknown", mode: capability.mode ?? ctx.mode, percent: hitPct, threshold: hAt, stage, cwd: cur.cwd };
+				const skip = { reason: capability.reason ?? "unknown", mode: capability.mode ?? ctx.mode, percent: hitPct, threshold: hitThreshold, stage, cwd: cur.cwd };
 				if (!rt.channelWarned) {
 					rt.channelWarned = true;
 					audit({ kind: "handoff-skip", ...skip });
@@ -180,13 +184,13 @@ export async function beforeSettle(
 			}
 			if (auto) {
 				// 直接自动化交接：brief 合成/归档/pending/派发全在交接包里，这里只要一句「收下了没」。
-				const submitted = await handoffSubmit(ctx, { kind: "auto", percent: hitPct, threshold: hAt });
+				const submitted = await handoffSubmit(ctx, { kind: "auto", percent: hitPct, threshold: hitThreshold });
 				audit({
 					kind: "handoff-auto-submitted",
 					ok: submitted.ok,
 					reason: submitted.reason ?? null,
 					percent: hitPct,
-					threshold: hAt,
+					threshold: hitThreshold,
 					stage,
 					briefBytes: submitted.briefBytes ?? null,
 				});

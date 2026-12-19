@@ -1,8 +1,9 @@
 /**
  * idle 轻推（**已废弃** 6.0.0，默认关闭：`IDLE_NUDGE_DEFAULT_MS = 0`）+ 错误轻推（保留）。
- * 不设 `PI_AUTO_IDLE_NUDGE` 时 settle 只落 `idle-wait` 相位、不排唤醒；显式启用属 deprecated opt-in，
- * 下个 major 移除（理由见 CHANGELOG 6.0.0 / README）。启用时：首推默认 5m 起、×3 退避，默认不限次数，
- * 设 `PI_AUTO_IDLE_NUDGE_MAX` 才有每日上限（0 = 关）。
+ * 不设 `PI_AUTO_IDLE_NUDGE` 时 settle 只落 `idle-wait` 相位、不排唤醒；且只有最简 loop 开着
+ * （`PI_AUTO_LOOP` 显式 on/1/true/yes）时才允许旧 idle 路径 —— loop 关时即使显式设了
+ * `PI_AUTO_IDLE_NUDGE` 也不排程。显式启用属 deprecated opt-in，下个 major 移除（理由见 CHANGELOG 6.0.0 / README）。
+ * 启用时：首推默认 5m 起、×3 退避，默认不限次数，设 `PI_AUTO_IDLE_NUDGE_MAX` 才有每日上限（0 = 关）。
  */
 import { audit, localDate } from "pi-auto-core";
 import { notifyTag } from "pi-plugin-kit";
@@ -11,6 +12,7 @@ import { once } from "pi-auto-core";
 import { parseAfter } from "pi-auto-core";
 import { gatewayNudgeDelayMs } from "../../policy/error-class.ts";
 import type { ErrorClass } from "../../policy/error-class.ts";
+import { loopEnabled } from "../../policy/loop.ts";
 import type { WakeMessage } from "pi-auto-core";
 import type { AutoState } from "pi-auto-core";
 
@@ -27,9 +29,11 @@ const NUDGE_MAX_DEFAULT = 1;
 
 /**
  * `PI_AUTO_IDLE_NUDGE`：首次 idle 等待（90s / 5m / 25m）。**已废弃，默认 0（关）**；
- * 只有显式设了正时长才启用旧 idle 轻推路径，`0` / `off` / 空 / 非法值都返回 0。
+ * 只有最简 loop 开着（`loopEnabled(env)`）且显式设了正时长才启用旧 idle 轻推路径。
+ * loop 关时一律返回 0（即使 `PI_AUTO_IDLE_NUDGE` 被显式设置）—— `armIdle` / `fireIdle` 同走这里。
  */
 export function idleNudgeMs(env: NodeJS.ProcessEnv = process.env): number {
+	if (!loopEnabled(env)) return 0;
 	const raw = String(env.PI_AUTO_IDLE_NUDGE ?? "").trim().toLowerCase();
 	if (!raw) return IDLE_NUDGE_DEFAULT_MS;
 	if (raw === "0" || raw === "off" || raw === "false" || raw === "no") return 0;

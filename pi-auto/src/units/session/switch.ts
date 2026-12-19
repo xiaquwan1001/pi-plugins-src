@@ -73,12 +73,6 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 		description:
 			"pi-auto 会话开关：on=允许自动唤醒（错误轻推/交接提醒）与 loop 续轮（settle 边界追加一条 custom_message 续轮草稿并 continue:true，不是 nudge/唤醒消息），空闲时立即接上一轮、回合中只置位；" +
 			"off=收工（关掉 loop 续轮，撤本会话待响计时器/后台轮询/未投递唤醒，可带 next/todo/human）；status=读数。",
-		promptSnippet: "无人值守开关（pi-auto）：接着干 on；下一批立刻接手 session_handoff；只留接手意图 off+next；真做完才裸 off。",
-		promptGuidelines: [
-			"还有自己能做的活 → `auto_switch({action:\"on\"})`；收工或只剩人工门 → `auto_switch({action:\"off\", note:\"原因\"})`。",
-			"到交接线或换会话 → `session_handoff({done, todo, human})`（唯一交棒入口）；只留接手意图 → `auto_switch({action:\"off\", next})`；真做完才裸 `off`。",
-			"等 CI/长命令 → `auto_timer`/`auto_bg`（调完即结束本轮，不要 `bash sleep`）。",
-		],
 		parameters: {
 			type: "object",
 			properties: {
@@ -239,7 +233,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 	});
 
 	rt.pi.registerCommand("auto", {
-		description: "pi-auto 开关：/auto on|off|status（默认 on；PI_AUTO_DEFAULT_ON=0 可改默认）",
+		description: "pi-auto 开关：/auto on|off|status（默认 off；显式 on 或 PI_AUTO_DEFAULT_ON=1 才开）",
 		handler: async (args, ctx) => {
 			const action = String(args ?? "").trim() || "status";
 			if (action === "on" || action === "off") {

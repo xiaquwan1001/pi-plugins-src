@@ -49,7 +49,9 @@ function makeEnv({ now = "2026-12-04T12:00:00+08:00", quietFrom = 23 * 60 + 40, 
 	return { root, stateDir, mailboxDir, presenceDir, cfg, deps, logs, sent, presence, cleanup };
 }
 
-const state = () => ({ syncBuf: "", contextTokens: {} });
+const state = (over = {}) => ({ syncBuf: "", contextTokens: {}, ...over });
+// 出站默认静音：当天收到过本人入站才发；测试用当前 deps.now() 落一个「今天」。
+const activeToday = (env) => state({ lastInboundAt: env.deps.now().getTime() });
 
 test("入站：带前缀 → 落进该 slug 的队列，并记录 context_token", () => {
 	const env = makeEnv();
@@ -110,7 +112,7 @@ test("出站：urgent 免打扰也发；digest 在免打扰里留在 outbox", as
 	try {
 		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "紧急", priority: "urgent", createdAt: "2026-12-04T15:50:00.000Z" });
 		writeOutbox(join(env.stateDir, "outbox"), { id: "2", slug: "b", text: "日报", priority: "digest", createdAt: "2026-12-04T15:50:01.000Z" });
-		const st = state();
+		const st = activeToday(env);
 		const sentCount = await drainOutbox(env.cfg, st, env.deps);
 		assert.equal(sentCount, 1);
 		assert.equal(env.sent.length, 1);
@@ -126,7 +128,7 @@ test("出站：多条 digest 合并成一条；requiresReply 记成 pendingReply
 	try {
 		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "第一件", priority: "digest", requiresReply: true, createdAt: "2026-12-04T04:00:00.000Z" });
 		writeOutbox(join(env.stateDir, "outbox"), { id: "2", slug: "b", text: "第二件", priority: "digest", createdAt: "2026-12-04T04:00:01.000Z" });
-		const st = state();
+		const st = activeToday(env);
 		await drainOutbox(env.cfg, st, env.deps);
 		assert.equal(env.sent.length, 1, "合并后只发一条");
 		assert.match(env.sent[0].text, /\[a\] 第一件/);
@@ -146,13 +148,71 @@ test("出站：发送失败默认无限重试；设 PI_WECHAT_MAX_ATTEMPTS 才�
 			throw new Error("boom");
 		};
 		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "x", priority: "now", createdAt: "2026-12-04T04:00:00.000Z" });
-		const st = state();
+		const st = activeToday(env);
 		for (let i = 0; i < 3; i += 1) await drainOutbox(env.cfg, st, env.deps);
 		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 0);
 		assert.equal(readdirSync(join(env.stateDir, "failed")).length, 1);
 	} finally {
 		if (prevCap === undefined) delete process.env.PI_WECHAT_MAX_ATTEMPTS;
 		else process.env.PI_WECHAT_MAX_ATTEMPTS = prevCap;
+		env.cleanup();
+	}
+});
+
+test("出站默认静音：当天没有本人入站 ⇒ 不 claim、不发送、不记 send-failed，outbox 留队", async () => {
+	const env = makeEnv();
+	try {
+		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "还没人说话", priority: "now", createdAt: "2026-12-04T04:00:00.000Z" });
+		const st = state();
+		const sentCount = await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(sentCount, 0);
+		assert.equal(env.sent.length, 0);
+		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 1, "保守留队，等当天有入站再发");
+		assert.equal(existsSync(join(env.stateDir, "working")) ? readdirSync(join(env.stateDir, "working")).length : 0, 0);
+		assert.equal(env.logs.some((l) => l.kind === "send-failed"), false, "静音期间不得产生 send-failed 日志");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("出站默认静音：当天 handleInbound（from 匹配）之后放行发送", async () => {
+	const env = makeEnv();
+	try {
+		const st = state();
+		handleInbound(env.cfg, { from_user_id: "me", context_token: "ctx-1", item_list: [{ type: 1, text_item: { text: "@proj-a 回来了" } }] }, st, env.deps);
+		assert.equal(st.lastInboundAt, env.deps.now().getTime(), "本人入站必须记 lastInboundAt");
+		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "回了", priority: "now", createdAt: "2026-12-04T04:00:00.000Z" });
+		const sentCount = await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(sentCount, 1);
+		assert.equal(env.sent.length, 1);
+		assert.match(env.sent[0].text, /^\[a\] 回了/);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("出站默认静音：本人入站在昨天（跨本地日历日）⇒ 不发送", async () => {
+	const env = makeEnv();
+	try {
+		const now = env.deps.now();
+		const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0).getTime();
+		writeOutbox(join(env.stateDir, "outbox"), { id: "1", slug: "a", text: "昨天说过今天不发", priority: "urgent", createdAt: "2026-12-04T04:00:00.000Z" });
+		const sentCount = await drainOutbox(env.cfg, state({ lastInboundAt: yesterday }), env.deps);
+		assert.equal(sentCount, 0);
+		assert.equal(env.sent.length, 0);
+		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 1);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("入站：from 不匹配时不得更新 lastInboundAt（不能替别人解锁出站）", () => {
+	const env = makeEnv();
+	try {
+		const st = state();
+		handleInbound(env.cfg, { from_user_id: "stranger", item_list: [{ type: 1, text_item: { text: "@proj-a hi" } }] }, st, env.deps);
+		assert.equal(st.lastInboundAt, undefined);
+	} finally {
 		env.cleanup();
 	}
 });

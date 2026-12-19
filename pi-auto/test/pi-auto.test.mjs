@@ -20,10 +20,12 @@ import {
 	formatLocal,
 	gatewayNudgeDelayMs,
 	HANDOFF_DEFAULT_AT,
+	HANDOFF_DEFAULT_THRESHOLDS,
 	handoffCoolingDown,
 	handoffMode,
 	handoffStage,
 	handoffThreshold,
+	handoffThresholds,
 	IDLE_NUDGE_DEFAULT_MS,
 	idleNudgeDelay,
 	idleNudgeMax,
@@ -63,11 +65,12 @@ test("子代理 / async runner 进程不参与", () => {
 	assert.equal(inChildProcess({}), false);
 });
 
-test("默认开关：默认开，`PI_AUTO_DEFAULT_ON=0|off|false|no` 关", () => {
-	assert.equal(initialKeepAlive({}), true);
+test("默认开关：默认关，`PI_AUTO_DEFAULT_ON=1|on|true|yes` 才开", () => {
+	assert.equal(initialKeepAlive({}), false);
 	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "0" }), false);
 	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "off" }), false);
 	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "1" }), true);
+	assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "on" }), true);
 });
 
 test("纯函数：本地时刻 / 日口径 / shell 转义 / 路径", () => {
@@ -183,26 +186,25 @@ test("契约：pi-auto 注入的每条消息都以 【pi:auto:<kind>】 开头�
 
 // ---------------------------------------------------------------- idle 轻推
 
-test("loop 关（夹具默认）：settle 不续轮，只排一次 idle 轻推（默认 5m）", async () => {
-	const h = createHost();
+test("loop 关（夹具默认）：settle 不续轮，也不排 idle（即使显式 PI_AUTO_IDLE_NUDGE=5m）", async () => {
+	const h = createHost({ loop: "off", idleNudge: "5m" });
 	try {
 		await h.boot();
 		const [settleResult] = await h.settle("completed");
 		assert.equal(settleResult, undefined);
-		assert.ok(h.state().idleDueAt, "应排上下一次 idle");
-		const delay = Date.parse(h.state().idleDueAt) - Date.now();
-		assert.ok(Math.abs(delay - 5 * 60_000) < 5_000, `显式启用时 idle 首推 5m，实际 ${delay}ms`);
+		assert.equal(h.state().idleDueAt ?? null, null, "loop 关时 idle 轻推被取缔：不能排 idleDueAt");
+		assert.doesNotMatch(h.audit(), /"kind":"idle-armed"/);
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("idle 轻推已废弃：未显式设 PI_AUTO_IDLE_NUDGE 时 settle 不排程、不投递", async () => {
-	const h = createHost({ idleNudge: null });
+test("idle 轻推已废弃：loop 开着但未显式设 PI_AUTO_IDLE_NUDGE 时也不排程、不投递（不新增默认间隔）", async () => {
+	const h = createHost({ idleNudge: null, loop: "on" });
 	try {
 		await h.boot();
 		const [settleResult] = await h.settle("completed");
-		assert.equal(settleResult, undefined);
+		assert.equal(settleResult?.continue, true, "loop 续轮语义不受影响");
 		assert.equal(h.state().idleDueAt ?? null, null, "废弃默认关闭：不能排 idleDueAt");
 		await sleep(60);
 		assert.equal(h.woken().filter((m) => /idle 轻推/.test(m.text)).length, 0, "默认不能再有 idle 轻推");
@@ -211,17 +213,16 @@ test("idle 轻推已废弃：未显式设 PI_AUTO_IDLE_NUDGE 时 settle 不排�
 	}
 });
 
-test("idle 到点投一次：×3 退避、当天最多 3 次后闭嘴", async () => {
-	const h = createHost();
+test("idle 到点投一次（loop on + 显式间隔）：×3 退避、当天最多 3 次后闭嘴", async () => {
+	const h = createHost({ loop: "on" });
 	try {
 		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
 		process.env.PI_AUTO_IDLE_NUDGE_MAX = "3";
 		await h.boot();
-		for (let i = 1; i <= 3; i++) {
-			await h.settle("completed");
-			assert.ok(await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= i), `第 ${i} 次 idle 应投递`);
-		}
-		await h.settle("completed");
+		// loop 开时 completed settle 走续轮；idle 旧路径由 rearm（session_start reload）武装，之后由 fireIdle 自行退避重排。
+		await h.emit("session_start", { reason: "reload" });
+		assert.ok(h.state().idleDueAt, "reload 后应排上 idle");
+		assert.ok(await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= 3, { timeoutMs: 3_000 }), "应投递 3 次 idle");
 		await sleep(80);
 		assert.equal(h.woken().filter((m) => /idle 轻推/.test(m.text)).length, 3, "用尽后不再推");
 		assert.match(h.audit(), /idle-exhausted/);
@@ -231,23 +232,23 @@ test("idle 到点投一次：×3 退避、当天最多 3 次后闭嘴", async ()
 });
 
 test("idle 可关；有等待件（计时器/后台命令）时不叠推；重新 on 重置当天次数", async () => {
-	const h = createHost();
+	const h = createHost({ loop: "on" });
 	try {
 		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
 		await h.boot();
 		await h.callTool("auto_switch", { action: "off" });
-		await h.settle("completed");
+		await h.emit("session_start", { reason: "reload" });
 		assert.equal(h.state().keepAlive, false);
 		assert.ok(!h.state().idleDueAt, "off 后不排 idle");
 
 		await h.callTool("auto_switch", { action: "on" });
 		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
-		await h.settle("completed");
+		await h.emit("session_start", { reason: "reload" });
 		assert.ok(!h.state().idleDueAt, "有计时器时不排 idle");
 		assert.match(h.audit(), /timer-wait/);
 
 		await h.callTool("auto_timer", { action: "cancel", id: "all" });
-		await h.settle("completed");
+		await h.emit("session_start", { reason: "reload" });
 		assert.ok(h.state().idleDueAt);
 		assert.match(h.audit(), /idle-reset/);
 	} finally {
@@ -255,13 +256,15 @@ test("idle 可关；有等待件（计时器/后台命令）时不叠推；重�
 	}
 });
 
-test("idle 纯函数：默认已废弃关闭（0），显式 env 才启用；上限/退避不变", () => {
+test("idle 纯函数：loop 关时一律 0（即使显式 PI_AUTO_IDLE_NUDGE）；loop 开且显式 env 才启用；上限/退避不变", () => {
 	assert.equal(IDLE_NUDGE_DEFAULT_MS, 0);
 	assert.equal(idleNudgeMs({}), 0, "未设 PI_AUTO_IDLE_NUDGE 默认不排 idle（已废弃）");
-	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "5m" }), 5 * 60_000);
-	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
-	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "off" }), 0);
-	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "bogus" }), 0, "非法值也回落废弃默认 0");
+	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "5m" }), 0, "loop 关时 idle 轻推被取缔：显式间隔也不发");
+	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "off", PI_AUTO_IDLE_NUDGE: "5m" }), 0);
+	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "5m" }), 5 * 60_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
+	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "off" }), 0);
+	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "bogus" }), 0, "非法值也回落废弃默认 0");
 	assert.equal(idleNudgeMax({}), Number.POSITIVE_INFINITY);
 	assert.equal(idleNudgeMax({ PI_AUTO_IDLE_NUDGE_MAX: "3" }), 3);
 	assert.equal(idleNudgeDelay(0, 60_000, 3), 60_000);
@@ -390,12 +393,16 @@ test("错误轻推节奏：gateway 首推走快档（默认 3s），之后回退
 	assert.equal(nudgeDelay(1, "gateway", { PI_AUTO_NUDGE_DELAY_MS: "7" }), 7);
 });
 
-test("errorNudgeMode：auto（默认）/ always / off（1/0 也认）", () => {
+test("errorNudgeMode：默认 auto；显式 auto / always / off（1/0/on/true/false 也认）", () => {
 	assert.equal(errorNudgeMode({}), "auto");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "auto" }), "auto");
 	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "always" }), "always");
 	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "1" }), "always");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "on" }), "always");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "true" }), "always");
 	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "off" }), "off");
 	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "0" }), "off");
+	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "false" }), "off");
 	assert.equal(errorNudgeMode({ PI_ERROR_NUDGE: "whatever" }), "auto");
 });
 
@@ -420,7 +427,7 @@ test("集成：连接类错误 ⇒ 轻推文案走「网关断流/直接重发�
 });
 
 test("集成：回滚（session_tree）撤掉待响轻推，并按回滚时刻重排 idle", async () => {
-	const h = createHost({ nudgeDelayMs: "null" });
+	const h = createHost({ nudgeDelayMs: "null", loop: "on" });
 	try {
 		process.env.PI_ERROR_NUDGE_GATEWAY_DELAY_MS = "40";
 		await h.boot();
@@ -627,11 +634,15 @@ test("/auto on 但回合进行中 ⇒ 只置位（通知写「只置位」，不
 
 // ---------------------------------------------------------------- 交接
 
-test("交接判据：阈值默认 35、可 env 覆盖；stage 只到线才提醒、提醒过就升级；有冷却", () => {
+test("交接判据：默认三档 35/45/60；PI_AUTO_HANDOFF_AT 兼容为自定义单阈值；stage 只到线才提醒、提醒过就升级；有冷却", () => {
 	assert.equal(HANDOFF_DEFAULT_AT, 35);
+	assert.deepEqual([...HANDOFF_DEFAULT_THRESHOLDS], [35, 45, 60]);
+	assert.deepEqual(handoffThresholds({}), [35, 45, 60]);
+	assert.deepEqual(handoffThresholds({ PI_AUTO_HANDOFF_AT: "50" }), [50], "显式 PI_AUTO_HANDOFF_AT 兼容为单阈值");
 	assert.equal(handoffThreshold({}), 35);
 	assert.equal(handoffThreshold({ PI_AUTO_HANDOFF_AT: "50" }), 50);
-	assert.equal(handoffMode({}), "remind");
+	assert.equal(handoffMode({}), "off");
+	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "remind" }), "remind");
 	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "auto" }), "auto");
 	assert.equal(handoffMode({ PI_AUTO_HANDOFF: "off" }), "off");
 	assert.equal(handoffStage(30, 35, 0), 0);
@@ -653,41 +664,58 @@ test("夜间提醒判据：只对开着的会话；同一晚只响一次（阴�
 	assert.equal(again.hit, undefined);
 });
 
-test("交接提醒判据：到线只响一次、冷却静默、掉线重新武装、读数缺失/off 不猜", () => {
+test("交接提醒判据：三档每个阈值只响一次（掉回再升不重复）、冷却静默、读数缺失/off 不猜", () => {
 	const now = new Date();
-	const base = { now, keepAlive: true, cwd: "/p", percent: 40, handoffThreshold: 35, handoffMode: "remind" };
+	const base = { now, keepAlive: true, cwd: "/p", percent: 40, handoffThresholds: [35, 45, 60], handoffMode: "remind" };
 	// 阴性对照：没到线
 	assert.equal(evaluateHandoff(reminderInput({ ...base, percent: 34 })).hit, undefined);
 	const first = evaluateHandoff(reminderInput(base));
 	assert.equal(first.hit.hint, "wake");
-	assert.equal(first.patch.handoffStage, 1);
+	assert.equal(first.hit.detail.threshold, 35);
 	assert.match(first.hit.text, /交接线/);
+	assert.match(first.hit.text, /≥ 35%/);
+	assert.equal(first.patch.handoffStage, 1);
+	assert.deepEqual(first.patch.handoffFired, [35]);
 	assert.equal(first.audit.kind, "handoff-nudge");
-	// 提醒过仍未交接 ⇒ 不再重复提醒（没有 stage2 升级），也不改状态
-	const repeated = evaluateHandoff(reminderInput({ ...base, handoffStage: 1, handoffReminders: 1 }));
+	// 提醒过同一阈值（且掉下去再升回来）⇒ 不再重复提醒，也不改状态
+	const repeated = evaluateHandoff(reminderInput({ ...base, handoffFired: [35], handoffStage: 1, handoffReminders: 1 }));
 	assert.equal(repeated.hit, undefined);
 	assert.equal(repeated.patch, undefined);
+	const dropped = evaluateHandoff(reminderInput({ ...base, percent: 20, handoffFired: [35], handoffStage: 1, handoffReminders: 1 }));
+	assert.equal(dropped.hit, undefined);
+	assert.equal(dropped.patch, undefined);
+	const risenAgain = evaluateHandoff(reminderInput({ ...base, percent: 40, handoffFired: [35], handoffStage: 1, handoffReminders: 1 }));
+	assert.equal(risenAgain.hit, undefined, "掉回低点再升也不重复发 35% 档");
+	// 下一档 45%、再下一档 60%：各自只发一次，文案体现当前阈值百分比
+	const tier2 = evaluateHandoff(reminderInput({ ...base, percent: 50, handoffFired: [35], handoffStage: 1 }));
+	assert.equal(tier2.hit.detail.threshold, 45);
+	assert.match(tier2.hit.text, /≥ 45%/);
+	assert.deepEqual(tier2.patch.handoffFired, [35, 45]);
+	const tier3 = evaluateHandoff(reminderInput({ ...base, percent: 65, handoffFired: [35, 45], handoffStage: 1 }));
+	assert.equal(tier3.hit.detail.threshold, 60);
+	assert.match(tier3.hit.text, /≥ 60%/);
+	assert.deepEqual(tier3.patch.handoffFired, [35, 45, 60]);
+	// 一次跨多档：只发最高一档，并把已越过的低档一并记为已发
+	const jump = evaluateHandoff(reminderInput({ ...base, percent: 65, handoffFired: [], handoffStage: 0 }));
+	assert.equal(jump.hit.detail.threshold, 60);
+	assert.deepEqual(jump.patch.handoffFired, [35, 45, 60]);
 	// 冷却：刚交接完不再响，只留审计
 	const cooled = evaluateHandoff(reminderInput({ ...base, lastHandoffAt: new Date().toISOString(), handoffCooldownMs: 600_000 }));
 	assert.equal(cooled.hit, undefined);
 	assert.equal(cooled.audit.kind, "handoff-cooldown");
-	// 掉回阈值 −5 以下：回写阶段变更，不发声；重新武装后可再次提醒
-	const rearm = evaluateHandoff(reminderInput({ ...base, percent: 29, handoffStage: 1, handoffReminders: 1 }));
-	assert.equal(rearm.hit, undefined);
-	assert.deepEqual(rearm.patch, { handoffStage: 0, handoffReminders: 0 });
-	const afterRearm = evaluateHandoff(reminderInput({ ...base, handoffStage: 0, handoffReminders: 0 }));
-	assert.equal(afterRearm.hit.hint, "wake");
 	// 读数拿不到 / 面板关掉：不猜、不参与
 	assert.equal(evaluateHandoff(reminderInput({ ...base, percent: null })).hit, undefined);
 	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffMode: "off" })).hit, undefined);
 });
 
-test("手开会话到线：默认只 notify 一次（不注入消息），已提示过就静默", () => {
+test("手开会话到线：remind 模式只 notify 一次（不注入消息），已提示过就静默；默认 off 不响", () => {
 	const now = new Date();
-	const first = evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35 }));
+	const base = { now, keepAlive: false, percent: 40, handoffThreshold: 35, handoffMode: "remind" };
+	const first = evaluateHandoff(reminderInput(base));
 	assert.equal(first.hit.hint, "notify");
 	assert.equal(first.audit.kind, "handoff-notify");
-	assert.equal(evaluateHandoff(reminderInput({ now, keepAlive: false, percent: 40, handoffThreshold: 35, handoffStage: 1 })).hit, undefined);
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffStage: 1 })).hit, undefined);
+	assert.equal(evaluateHandoff(reminderInput({ ...base, handoffMode: "off" })).hit, undefined, "默认 off 不响");
 });
 
 test("`PI_AUTO_HANDOFF=manual`：开关关着也把交接线递进本会话（wake），不 notify、不排 idle", () => {
@@ -733,7 +761,7 @@ test("交接提醒文案：正向两段（事实 + 下一步），不带训人�
 	assert.doesNotMatch(text, /不作数|别怕|不要靠|别再开/, "只留正向陈述与一个下一步");
 });
 
-test("交接提醒只在阈值触发一次：持续超线不重复；未到线/启动时不预注入；掉回阈值−5 重新武装后可再提醒", async () => {
+test("交接提醒每个阈值只触发一次：持续超线不重复；未到线/启动时不预注入；掉回低点再升也不重复（PI_AUTO_HANDOFF_AT 单阈值）", async () => {
 	const h = createHost({ provider: {} });
 	try {
 		process.env.PI_AUTO_HANDOFF_AT = "20";
@@ -749,18 +777,55 @@ test("交接提醒只在阈值触发一次：持续超线不重复；未到线/�
 		h.setPercent(30);
 		await h.settle("completed");
 		assert.ok(await waitFor(() => h.woken().filter((m) => /交接线/.test(m.text)).length === 1));
+		assert.deepEqual(h.state().handoffFired, [20]);
 		await h.settle("completed");
 		await sleep(40);
 		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 1, "持续超阈值不重复提醒");
 
 		h.setPercent(10);
 		await h.settle("completed");
-		assert.match(h.audit(), /handoff-rearm/);
-		assert.equal(h.state().handoffStage ?? 0, 0, "掉回阈值−5 以下重新武装");
-
 		h.setPercent(30);
 		await h.settle("completed");
-		assert.ok(await waitFor(() => h.woken().filter((m) => /交接线/.test(m.text)).length === 2), "重新武装后过线可再提醒一次");
+		await sleep(40);
+		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 1, "掉回低点再升也不重复发同一阈值");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("交接三档 35/45/60：逐档各发一次（文案带当前阈值百分比），已发阈值持久化且掉回再升不重复", async () => {
+	const h = createHost({ provider: {} });
+	try {
+		process.env.PI_AUTO_HANDOFF_COOLDOWN_MS = "0";
+		await h.boot();
+		// 默认三档：35 / 45 / 60
+		h.setPercent(40);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().filter((m) => /交接线/.test(m.text)).length === 1));
+		assert.match(h.woken().find((m) => /交接线/.test(m.text)).text, /≥ 35%/);
+		assert.deepEqual(h.state().handoffFired, [35]);
+
+		h.setPercent(50);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().filter((m) => /交接线/.test(m.text)).length === 2));
+		assert.match(h.woken().filter((m) => /交接线/.test(m.text)).at(-1).text, /≥ 45%/);
+		assert.deepEqual(h.state().handoffFired, [35, 45]);
+
+		h.setPercent(65);
+		await h.settle("completed");
+		assert.ok(await waitFor(() => h.woken().filter((m) => /交接线/.test(m.text)).length === 3));
+		assert.match(h.woken().filter((m) => /交接线/.test(m.text)).at(-1).text, /≥ 60%/);
+		assert.deepEqual(h.state().handoffFired, [35, 45, 60]);
+
+		// 持续超线 / 掉回低点再升：都不再重复
+		await h.settle("completed");
+		h.setPercent(36);
+		await h.settle("completed");
+		h.setPercent(66);
+		await h.settle("completed");
+		await sleep(40);
+		assert.equal(h.woken().filter((m) => /交接线/.test(m.text)).length, 3, "每个阈值只提醒一次");
+		assert.deepEqual(h.state().handoffFired, [35, 45, 60]);
 	} finally {
 		h.cleanup();
 	}
@@ -871,6 +936,7 @@ test("provider 报不可用（rpc/not-tui）⇒ 显式交棒当轮失败，不�
 
 test("provider 报不可用 ⇒ 到线只提醒一次，不重复刷、不静默停住", async () => {
 	const h = createHost({
+		loop: "on",
 		provider: { capability: () => ({ available: false, mode: "rpc", reason: "not-tui", message: "TUI-only" }) },
 	});
 	try {
@@ -885,10 +951,10 @@ test("provider 报不可用 ⇒ 到线只提醒一次，不重复刷、不静默
 		assert.equal(h.providerCalls.submit.length, 0, "不可用就别提交");
 		const first = h.woken().filter((m) => /交棒发不出去/.test(m.text)).length;
 		assert.equal(first, 1);
-		// 第二轮到线：同一阈值线不重复提醒，也不重复叫醒，只排 idle（keepAlive 仍为 true）
-		await h.settle("completed");
+		// 第二轮到线：同一阈值线不重复提醒，也不重复叫醒；loop 开着会继续下一轮（不把会话停成静默死状态）
+		const [res] = await h.settle("completed");
 		assert.equal(h.woken().filter((m) => /交棒发不出去/.test(m.text)).length, first, "同一阈值线只提醒一次");
-		assert.ok(h.state().idleDueAt, "不可用不能把会话停成静默死状态");
+		assert.equal(res?.continue, true, "不可用不能把会话停成静默死状态：loop 续轮仍在");
 	} finally {
 		h.cleanup();
 	}
@@ -968,15 +1034,15 @@ test("交棒降级：缺 done 直接拒；provider 收下时清场撤计时器�
 	}
 });
 
-test("N6 入口唯一：auto_switch 的 action 枚举/描述/guideline 里没有 handoff", async () => {
+test("N6 入口唯一：auto_switch 的 action 枚举/描述里没有 handoff，且不带预注入提示字段", async () => {
 	const h = createHost({ provider: {} });
 	try {
 		await h.boot();
 		const def = h.tools.auto_switch;
 		assert.deepEqual(def.parameters.properties.action.enum, ["on", "off", "status"], "enum 是模型能看到的唯一动作表");
-		const prompt = [def.description, def.promptSnippet, ...def.promptGuidelines].join("\n");
-		assert.doesNotMatch(prompt, /action:\s*"handoff"/, "prompt 面不再把 handoff 当动作");
-		assert.match(prompt, /session_handoff/, "交棒这件事要指到唯一入口");
+		assert.equal(def.promptSnippet, undefined, "不再注册 promptSnippet");
+		assert.equal(def.promptGuidelines, undefined, "不再注册 promptGuidelines");
+		assert.doesNotMatch(def.description, /action:\s*"handoff"/, "描述里不再把 handoff 当动作");
 	} finally {
 		h.cleanup();
 	}
@@ -1030,13 +1096,14 @@ test("P4 收口文案 ≤4 行：只报 reason + 两条出口，不再教 brief 
 // ---------------------------------------------------------------- 会话回灌 / 活动刷新
 
 test("换会话回灌：同 pid + 同 cwd 保留 idle 当天预算；procStart 不同不回灌", async () => {
-	const h = createHost();
+	const h = createHost({ loop: "on" });
 	let dir;
 	try {
 		dir = h.dir;
 		await h.boot();
 		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
-		await h.settle("completed");
+		// loop 开时由 rearm（session_start reload）武装 idle 旧路径
+		await h.emit("session_start", { reason: "reload" });
 		await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= 1);
 		const before = h.state();
 		assert.equal(before.idleNudges, 1);
@@ -1173,6 +1240,24 @@ test("夜间提醒：到点只对还开着的会话发；off 就闭嘴", async (
 	}
 });
 
+test("夜间提醒默认关：未设 PI_AUTO_NIGHT_REMIND 不武装，显式 HH:MM 才开", async () => {
+	const { nightReminderMinutes, createNightUnit } = await import("../src/units/night.ts");
+	assert.equal(nightReminderMinutes({}), null);
+	assert.equal(nightReminderMinutes({ PI_AUTO_NIGHT_REMIND: "" }), null);
+	assert.equal(nightReminderMinutes({ PI_AUTO_NIGHT_REMIND: "off" }), null);
+	assert.equal(nightReminderMinutes({ PI_AUTO_NIGHT_REMIND: "23:30" }), 23 * 60 + 30);
+	// 默认（env 未设）arm 不挂句柄：dispose 后无残留，也不产生 wake
+	const saved = process.env.PI_AUTO_NIGHT_REMIND;
+	delete process.env.PI_AUTO_NIGHT_REMIND;
+	const unit = createNightUnit(() => { throw new Error("默认关不该 wake"); });
+	try {
+		unit.arm();
+	} finally {
+		unit.dispose();
+		if (saved !== undefined) process.env.PI_AUTO_NIGHT_REMIND = saved;
+	}
+});
+
 // ---------------------------------------------------------------- 结构不变量
 
 function walk(dir) {
@@ -1262,7 +1347,7 @@ test("bootConsumedRoot：扁平名相同的 cwd 不再共用目录（短哈希�
 // A1-F2：`armPendingTimeout` 的句柄以前不保存、无代际号 ⇒ 早先挂的 60s `once()` 会清掉**之后**才置位的
 // pendingHandoff（实测：显式 `auto_switch handoff` 那一次的 `/handoff-new` 一次都没派出去）。
 test("aborted settle：审计 idle-cleared + 到点兜底重新武装 idle（A1-F3）", async () => {
-	const h = createHost();
+	const h = createHost({ loop: "on" });
 	try {
 		process.env.PI_AUTO_SETTLE_FALLBACK_MS = "30";
 		await h.boot();
@@ -1279,7 +1364,7 @@ test("aborted settle：审计 idle-cleared + 到点兜底重新武装 idle（A1-
 });
 
 test("settle 兜底：keepAlive 已关只留 idle-skip，不排 idle（A1-F3 阴性对照）", async () => {
-	const h = createHost();
+	const h = createHost({ loop: "on" });
 	try {
 		process.env.PI_AUTO_SETTLE_FALLBACK_MS = "30";
 		await h.boot();

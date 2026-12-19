@@ -94,7 +94,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.0.1",
+      "version": "7.1.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -111,7 +111,7 @@
     {
       "dir": "pi-auto-core",
       "npm": "pi-auto-core",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [

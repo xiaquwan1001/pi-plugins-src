@@ -22,13 +22,12 @@ import { formatLocal, localDate } from "pi-auto-core";
 import { notifyTag } from "pi-plugin-kit";
 import {
 	HANDOFF_COOLDOWN_MS,
-	HANDOFF_REARM_DROP,
+	HANDOFF_DEFAULT_AT,
 	handoffCoolingDown,
 	handoffMode,
 	handoffNudgeText,
 	handoffNotifyText,
-	handoffStage,
-	handoffThreshold,
+	handoffThresholds,
 } from "./handoff-policy.ts";
 import type { HandoffMode } from "./handoff-policy.ts";
 
@@ -44,7 +43,12 @@ export interface ReminderInput {
 	percent: number | null;
 	/** 交接模式：`off` 时 handoff 提醒整体不参与。 */
 	handoffMode: HandoffMode;
+	/** 主阈值（`handoffThreshold()` 的同值；无 `handoffThresholds` 时按它单档求值）。 */
 	handoffThreshold: number;
+	/** 阈值档位（默认 `[35, 45, 60]`；`PI_AUTO_HANDOFF_AT` 时是单元素自定义阈值）。 */
+	handoffThresholds: number[];
+	/** 已提醒过的阈值集合（持久化在 `AutoState.handoffFired`；同一会话每个阈值只提醒一次）。 */
+	handoffFired: number[];
 	/** 交接线状态（`AutoState` 字段，driver 负责读 + 用 `patch` 回写）。 */
 	handoffStage: number;
 	handoffReminders: number;
@@ -58,6 +62,7 @@ export interface ReminderInput {
 export interface ReminderPatch {
 	handoffStage?: number;
 	handoffReminders?: number;
+	handoffFired?: number[];
 	lastHandoffAt?: string | null;
 }
 
@@ -88,12 +93,17 @@ export interface ReminderOutcome {
 
 /** 补默认值：driver 只写自己知道的那几个字段。 */
 export function reminderInput(patch: Partial<ReminderInput> & { now: Date }): ReminderInput {
+	const thresholds =
+		patch.handoffThresholds ??
+		(patch.handoffThreshold !== undefined ? [patch.handoffThreshold] : handoffThresholds());
 	return {
 		keepAlive: false,
 		cwd: "",
 		percent: null,
 		handoffMode: handoffMode(),
-		handoffThreshold: handoffThreshold(),
+		handoffThreshold: patch.handoffThreshold ?? thresholds[0] ?? HANDOFF_DEFAULT_AT,
+		handoffThresholds: thresholds,
+		handoffFired: [],
 		handoffStage: 0,
 		handoffReminders: 0,
 		lastHandoffAt: null,
@@ -158,24 +168,25 @@ export function evaluateHandoff(input: ReminderInput): ReminderOutcome {
 	if (input.handoffMode === "off") return {};
 	const pct = input.percent;
 	if (pct === null || !Number.isFinite(pct)) return {};
-	const at = input.handoffThreshold;
+	const thresholds = (input.handoffThresholds?.length ? input.handoffThresholds : [input.handoffThreshold])
+		.filter((n) => Number.isFinite(n) && n > 0)
+		.slice()
+		.sort((a, b) => a - b);
+	if (thresholds.length === 0) return {};
 	const reminded = input.handoffReminders ?? 0;
 	const stage0 = input.handoffStage ?? 0;
 
-	// 掉回「阈值 − 5」以下：重新武装，这一轮不提醒（压缩后不该一直催交接）
-	if (pct < at - HANDOFF_REARM_DROP && stage0 > 0) {
-		return {
-			patch: { handoffStage: 0, handoffReminders: 0 },
-			audit: { kind: "handoff-rearm", detail: { percent: pct, threshold: at } },
-		};
-	}
+	// 已提醒集合：新状态用 `handoffFired`；旧状态（没有该字段但 stage/reminders > 0）按「第一档已发」迁移。
+	const persisted = Array.isArray(input.handoffFired) ? input.handoffFired.filter((n) => Number.isFinite(n)) : [];
+	const legacy = persisted.length === 0 && (stage0 > 0 || reminded > 0) ? [thresholds[0]] : [];
+	const fired = new Set([...persisted, ...legacy].map(Number));
+	const crossed = thresholds.filter((t) => pct >= t && !fired.has(t));
+	if (crossed.length === 0) return {};
 
-	// 每条阈值线只提醒一次：提醒过（stage>0 / reminders>0）后不再升级重复提醒，
-	// 只有掉回「阈值 − 5」重新武装（上面那支）后才可再次触发。
-	if (stage0 !== 0 || reminded > 0) return {};
-
-	const stage = handoffStage(pct, at, reminded);
-	if (stage === 0) return {};
+	// 一次跨过多档时只发最高那一档，并把所有已越过的档位一并记为已发（同一会话每个阈值只提醒一次）。
+	const at = crossed[crossed.length - 1];
+	const nextFired = [...new Set([...fired, ...thresholds.filter((t) => pct >= t)])].sort((a, b) => a - b);
+	const patch = { handoffFired: nextFired, handoffStage: 1, handoffReminders: reminded + 1 };
 
 	// 手开会话（开关关着）：默认只在首次到线时提一句，不注入消息、不起新一轮。
 	// `manual` 模式例外：默认那一条只有 UI 能看见，agent 永远不知道该交接（2026-12-10 现场：35.4% 提醒只上了 footer）——
@@ -183,7 +194,7 @@ export function evaluateHandoff(input: ReminderInput): ReminderOutcome {
 	if (!input.keepAlive) {
 		const manual = input.handoffMode === "manual";
 		return {
-			patch: { handoffStage: 1, handoffReminders: 1 },
+			patch,
 			hit: {
 				id: "handoff",
 				hint: manual ? "wake" : "notify",
@@ -205,13 +216,13 @@ export function evaluateHandoff(input: ReminderInput): ReminderOutcome {
 	}
 
 	return {
-		patch: { handoffStage: stage, handoffReminders: reminded + 1, lastHandoffAt: input.now.toISOString() },
+		patch: { ...patch, lastHandoffAt: input.now.toISOString() },
 		hit: {
 			id: "handoff",
 			hint: "wake",
-			text: handoffNudgeText(pct, at, stage),
-			detail: { percent: pct, threshold: at, stage },
+			text: handoffNudgeText(pct, at, 1),
+			detail: { percent: pct, threshold: at, stage: 1 },
 		},
-		audit: { kind: "handoff-nudge", detail: { percent: pct, threshold: at, stage, mode: input.handoffMode } },
+		audit: { kind: "handoff-nudge", detail: { percent: pct, threshold: at, stage: 1, mode: input.handoffMode } },
 	};
 }

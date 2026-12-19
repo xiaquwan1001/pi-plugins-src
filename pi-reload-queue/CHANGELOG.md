@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-19（弃用）
+
+- **DEPRECATED**：本包已弃用，默认不应被加载/启用（`package.json` description 与 README 顶部标注）；保持可 import、
+  既有命令/快捷键/工具符号不崩。
+- 关闭/删除 `session_start` 无条件 `setActiveTools` 逻辑（不再自动把 `tool_search` 加入 active 工具面，
+  `--tools` 不再被覆盖）；注释同步。测试相应更新（25 用例不变，原「session_start 兜底激活」用例改为
+  「不再改活跃工具面」断言）。
+
 ## 0.3.5 — 2026-12-18（内部依赖改 caret 范围）
 
 - 内部依赖改为 caret 范围（`^x.y.z`；仅在内部 API 不兼容变更时抬下限，不再精确 pin）；无代码/行为变化；用例 25 未变。

@@ -84,8 +84,8 @@ channel that matches the wait: `auto_timer({after:"25m", note:"…"})` from `pi-
 25 minutes", `auto_bg({command:"…"})` when you are waiting for a command to finish, and this package's
 own `session_handoff` again when the new context fills up. Do not write to the old session again.
 
-Never silently stop with work left. At the end of each turn read `auto_switch`'s promptGuidelines and
-the `agent-handoff` skill's exit table: continue, `session_handoff({done,todo,human})`, or
+Never silently stop with work left. At the end of each turn follow the `agent-handoff` skill's exit
+table: continue, `session_handoff({done,todo,human})`, or
 `auto_switch({action:"off", next, todo, human})` / bare `off` only when truly done.
 
 ## The `pi-subagents` deadlock (important)

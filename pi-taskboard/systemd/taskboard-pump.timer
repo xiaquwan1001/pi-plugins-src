@@ -9,4 +9,5 @@ AccuracySec=10s
 Persistent=false
 
 [Install]
+# 默认不启用：本包不自动 enable；确认需要自动调度后再 systemctl --user enable --now 本单元。
 WantedBy=timers.target

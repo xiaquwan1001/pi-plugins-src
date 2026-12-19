@@ -237,7 +237,7 @@ test("runBoot: permanent every covers list item; list item bypasses 24h expired 
 	const a = seedProject(dir, "a");
 	const b = seedProject(dir, "b");
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, every: "*/30 * * * *" }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true, every: "*/30 * * * *" }] }));
 	fs.writeFileSync(path.join(dir, "boot-aliases.tsv"), `pa\t${a}\npb\t${b}\n`);
 	fs.writeFileSync(path.join(dir, "boot-list.txt"), "@at 2026-12-19T09:00\npa pb\n");
 	const nowMs = new Date(2026, 11, 19, 9, 1, 0).getTime();

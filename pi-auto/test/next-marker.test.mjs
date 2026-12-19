@@ -1,7 +1,8 @@
 // 「收工但留下下一批」的显式意图 marker（PLAN `handoff-watcher-20261210` §1.1 冻结契约）：
 // 写/清/列三件事 + 形状逐字段 + 「裸 off 不写」「shutdown 不删」两条阴性对照。
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -208,6 +209,56 @@ test("阴性控制 N7：startup/reload 不动 marker；开关关着（keepAlive=
 		assert.ok(existsSync(markerFile()), "收工状态的会话不认领接手意图");
 	} finally {
 		off.cleanup();
+	}
+});
+
+test("session_shutdown 时存在 next marker ⇒ touch <state>/takeover/trigger（目录不存在则建，失败静默）", async () => {
+	const h = createHost({ cwd: CWD });
+	const trigger = join(autoRoot(), "takeover", "trigger");
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "off", next: "下一批：交给 watcher" });
+		assert.equal(existsSync(trigger), false, "写 marker 本身不 touch trigger");
+		await h.shutdown("quit");
+		assert.ok(existsSync(trigger), "shutdown 且存在 next marker ⇒ touch 事件触发文件");
+		assert.match(readFileSync(trigger, "utf8"), /^\d{4}-\d\d-\d\dT/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("没有 next marker 时 session_shutdown 不 touch trigger（开着/收工阴性对照）", async () => {
+	const off = createHost({ cwd: CWD, on: false });
+	try {
+		await off.boot();
+		await off.shutdown("quit");
+		assert.equal(existsSync(join(autoRoot(), "takeover", "trigger")), false, "收工（keepAlive=false）但没有 marker：不 touch");
+	} finally {
+		off.cleanup();
+	}
+	const on = createHost({ cwd: CWD });
+	try {
+		await on.boot();
+		await on.shutdown("quit");
+		assert.equal(existsSync(join(autoRoot(), "takeover", "trigger")), false, "开着且没有 marker：不 touch");
+	} finally {
+		on.cleanup();
+	}
+});
+
+test("marker 模块：touchTakeoverTrigger 失败静默（返回 false 不抛）", async () => {
+	const { touchTakeoverTrigger } = await import("../src/units/session/marker.ts");
+	// 把状态根设成不可建目录的位置（父路径是文件），必须静默返回 false。
+	const file = join(tmpdir(), `pi-auto-trigger-blocker-${process.pid}`);
+	writeFileSync(file, "x");
+	const saved = process.env.PI_AUTO_AGENT_STATE;
+	try {
+		process.env.PI_AUTO_AGENT_STATE = file;
+		assert.equal(touchTakeoverTrigger(), false, "写失败不抛、返回 false");
+	} finally {
+		if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+		else process.env.PI_AUTO_AGENT_STATE = saved;
+		rmSync(file, { force: true });
 	}
 });
 

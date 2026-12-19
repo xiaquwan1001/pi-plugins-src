@@ -174,6 +174,8 @@ export function parseBootList(
 				name: null,
 				source: "list",
 				alias: name,
+				// 名单是显式写的条目：按「显式启用」处理（boot-sessions.json 缺省 enabled 为 false）。
+				enabled: true,
 				maxAgeHours: LIST_MAX_AGE_HOURS,
 				limits: { kickoffsPerDay: LIST_KICKOFFS_PER_DAY },
 			});

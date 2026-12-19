@@ -31,6 +31,10 @@ import {
 	type QueueState,
 } from "../src/queue.ts";
 
+/**
+ * @deprecated 本包已弃用（DEPRECATED）：默认不应被加载/启用，仅为兼容保留且可正常 import。
+ * 不再在 `session_start` 自动激活 `tool_search`（不改活跃工具面）。
+ */
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -136,7 +140,7 @@ export default function (pi: ExtensionAPI) {
 	 * （官方 examples/extensions/reload-runtime.ts 的用法）。
 	 *
 	 * `exposure: "deferred"`：平时不进 tools 段（省常驻 schema），靠宿主的 `tool_search` 搜索命中后激活；
-	 * `session_start` 里兜底把 `tool_search` 加进 active（宿主默认不激活它，不能指望别的包）。
+	 * 不再在 `session_start` 自动改 active 工具面（本包已弃用，且工具面由用户/宿主决定）。
 	 *
 	 * 文案＋返回文本都要把「reload 之后没人自动叫醒」说清：`terminate: true` 意味着本轮回合到此结束、
 	 * 不会再有 settle；重载后不会自动续轮，除非提前排了 `auto_timer` / `auto_bg`（idle 轻推已废弃）。
@@ -235,23 +239,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		state = IDLE;
 		paint(ctx, state);
-		// `reload_runtime` 是 deferred：只有 `tool_search` 处于 active 才能被模型发现，而宿主内置的
-		// `tool_search` 默认不激活。这里自己在 session_start 兜底：注册表里有它且不在 active 就加进去
-		// （同 pi-subagents rare-tools 的判据）；没有 `tool_search`（如 `--no-extensions`）则什么都不做。
-		if (eventName === "session_start") {
-			try {
-				const registered = pi.getAllTools?.();
-				const active = pi.getActiveTools?.();
-				if (
-					Array.isArray(registered) &&
-					Array.isArray(active) &&
-					registered.some((tool) => tool.name === "tool_search") &&
-					!active.includes("tool_search")
-				) {
-					pi.setActiveTools([...active, "tool_search"]);
-				}
-			} catch {}
-		}
+		// 已弃用：不再在 session_start 无条件把 `tool_search` 加入 active（不改用户/宿主的活跃工具面）。
 		if (shortcutError) {
 			notify(ctx, `pi-reload-queue：快捷键 ${SHORTCUT} 注册失败（${shortcutError}）；/reload-later 仍可用。`, "warning");
 			shortcutError = undefined;

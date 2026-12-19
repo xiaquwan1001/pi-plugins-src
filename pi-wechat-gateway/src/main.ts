@@ -20,14 +20,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readJson } from "pi-plugin-kit";
-
 import { installCrashHandlers } from "./crash.ts";
 import { gwPaths, legacyPluginDir, loadConfig, retiredDeliveryNotice } from "./config.ts";
 import { EXIT_CONFIG, EXIT_ENV, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION, EXIT_USAGE } from "./exit-codes.ts";
 import { ensureDirs, writeOutbox } from "./queue.ts";
 import { readLogin, sendVerifyCode, startLogin } from "./login.ts";
-import { drainOutbox, realDeps, runGateway, type GatewayDeps } from "./gateway.ts";
+import { drainOutbox, realDeps, resolveState, runGateway, type GatewayDeps } from "./gateway.ts";
 import { priorityOf } from "./router.ts";
 import { renderQr } from "./qr.ts";
 import { serveMcp } from "./mcp.ts";
@@ -364,7 +362,7 @@ async function main(): Promise<number> {
 		if (!(await reportVendorProbe())) return EXIT_CONFIG;
 		ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });
 		const deps: GatewayDeps = realDeps(p.log, cfg);
-		const state = { syncBuf: "", contextTokens: (readJson(p.context) as Record<string, string>) ?? {} };
+		const { state } = resolveState(p, cfg.accountId);
 		const sent = await drainOutbox(cfg, state, deps);
 		console.log(`drained: ${sent} 条（看 ${p.sent} / ${p.failed}）`);
 		return EXIT_OK;

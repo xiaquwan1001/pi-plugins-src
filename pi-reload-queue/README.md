@@ -1,5 +1,8 @@
 # pi-reload-queue：忙时也能排上的热更新
 
+> **已弃用（DEPRECATED，2026-12-19）**：本包默认不应被加载/启用，仅为兼容保留（仍可正常 `import`、既有命令/工具不崩）。
+> 不再在 `session_start` 无条件把 `tool_search` 加入 active 工具面；新部署请不要再启用它。
+
 在**活跃会话**里敲内置 `/reload`，pi 只会弹一句
 `Wait for the current response to finish before reloading.`，
 然后**把这条命令吃掉**（编辑器已清空、命令没进队列）—— 用户只能等本轮结束见缝插针重打，
@@ -122,13 +125,10 @@ docs/
 - **RPC / `-p` 模式下语义相同但不弹 TUI**：`setStatus`/`notify` 走扩展 UI 记录，`/reload` 在非交互模式
   本来就没有「被吃掉」的问题。
 - **不保证 reload 后还能看到本次提示**：`ctx.reload()` 会 `resetExtensionUI()`，底栏状态在 reload 前已清。
-- **`reload_runtime` 默认 deferred 暴露，`session_start` 会把 `tool_search` 加进 active**：它用
-  `exposure:"deferred"`，平时不进 tools 段，模型靠宿主内置的 `tool_search` 搜索命中后激活。宿主默认不激活
-  `tool_search`，所以本包在 `session_start` 兜底：若 `pi.getAllTools()` 里有 `tool_search` 且不在 active 里
-  就把它加进 active（照抄 pi-subagents rare-tools 的判据）——**即使你曾用 `--tools` 显式排除**
-  `tool_search` 也会被本包加回去；装了本包就别指望 `--tools` 能收窄掉它，要排除请用 `--no-extensions`
-  或别加载本包。若宿主根本没有 `tool_search`（例如 `pi --no-extensions` 或设置里移除了内建扩展），
-  deferred 工具无法被发现；此时人仍可用 `/reload-later`、`/rl` 或 `ctrl+shift+r`。
+- **已弃用且不再自动激活工具面**：`reload_runtime` 仍是 `exposure:"deferred"`，但本包已移除
+  `session_start` 里把 `tool_search` 加入 active 的逻辑（不再调用 `setActiveTools`，`--tools` 的收窄不会被覆盖）。
+  宿主未启用 `tool_search` 时 deferred 工具可能无法被发现；人仍可用 `/reload-later`、`/rl` 或 `ctrl+shift+r`。
+  本包默认不应被加载/启用（见顶部 DEPRECATED 说明）。
 
 ## 环境变量
 
@@ -170,8 +170,8 @@ docs/
   要确认 reload 真的发生，看会话里新的 `session_start(reason=reload)`。
 - **快捷键没反应**：注册失败会在 `session_start` 用 `notify(warning)` 提示一次；终端可能吞掉
   `ctrl+shift+r`，改用 `/reload-later` 或 `/rl`。
-- **`--tools` 里排除了 `tool_search` 仍出现 `reload_runtime`**：本包 `session_start` 无条件把已注册的
-  `tool_search` 并入 active（deferred 工具发现的前提），会盖过 `--tools` 的显式收窄；见「已知限制」。
+- **`--tools` 里排除了 `tool_search`**：本包已弃用，不再在 `session_start` 把 `tool_search` 并入 active；
+  活跃工具面由用户/宿主决定（见「已知限制」）。
 - **审计缺行**：写盘失败（权限/磁盘）被静默吞掉以不阻断事件；检查 `<agent dir>/state/reload-queue/`
   是否可写、以及当前 `PI_CODING_AGENT_DIR` 指到哪。
 - **审计轮转**：超 2 MiB 转成 `audit.log.<pid>`（同 pid 只留最近一代），顺手清旧 `.1`，7 天后 prune；
@@ -182,7 +182,7 @@ docs/
 ```bash
 cd pi-reload-queue
 npm run typecheck     # tsc --noEmit（需要仓根 node_modules 里的 typescript）
-npm run test          # node --test，25 条：纯状态机 5 + 装配 20（含正常路径审计落盘、deferred 暴露与 tool_search 兜底）
+npm run test          # node --test，25 条：纯状态机 5 + 装配 20（含正常路径审计落盘、deferred 暴露、无 session_start 自动激活）
 npm run check         # 直接 import 扩展入口做 smoke（无 node_modules 也能过：只 type-import SDK）
 npm run validate      # test + check
 ```

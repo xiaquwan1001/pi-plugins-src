@@ -110,7 +110,7 @@ export function gatewayNudgeDelayMs(env: NodeJS.ProcessEnv = process.env): numbe
  *   `auto`（默认）—— 仅 `auto_switch on`（keepAlive）的会话推，人工会话不插话；
  *   `always`       —— 即使 `off` 也推（无人值守但开关忘了开 / 手动开的会话）；
  *   `off`          —— 一律不推。
- * 兼容 1/0/on/true/false 写法。
+ * 兼容 1/0/on/true/false 写法；未知值按 `auto` 处理。
  */
 export type ErrorNudgeMode = "auto" | "always" | "off";
 

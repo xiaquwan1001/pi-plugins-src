@@ -4,7 +4,7 @@
 # 清单来源：同目录 docs-manifest.sh（package.json.files ∩ 磁盘，不手抄）。
 # 位置：`scripts/gate-docs.sh`，由 `tools/verify.sh` 的一条腿执行（三态对齐 gate-lib：0/1/77）。
 # 判据口径：A/B/C 三腿原文在 `docs/` 与本脚本头注释里（对象 = 随包发布的非主 README 的 .md），
-#   B 的「文档默认值与 src 真值一致」与 E 的「description/README/promptGuidelines 三方一致」是人工判据，不在本门禁内。
+#   B 的「文档默认值与 src 真值一致」与 E 的「description/README 三方一致」是人工判据，不在本门禁内。
 #   A 前置条件明确：文件里提到需要外部命令/宿主配置文件（systemctl/journalctl/systemd-run/
 #     loginctl/mcp.json/@earendil-works/、本包之外的 mailbox-send）时，必须声明怎么装/需要什么
 #     （「前置/依赖/需要/要求/Prerequisite」行，或 `pi install` / `npm i -g` 之类安装命令）。
@@ -194,7 +194,7 @@ done <<<"$list_rows"
 
 printf '== 合计：PASS=%d FAIL=%d（清单 %d）\n' "$passes" "$fails" "$total"
 printf '== 机检抓到的缺口：A=%d B=%d C=%d\n' "$a_hits" "$b_hits" "$c_hits"
-printf '== 人工判据（不在本门禁）：B 的「文档默认值/行为与 src 真值一致」、E 的「package.json / README 首段 / promptGuidelines 三方一致」\n'
+printf '== 人工判据（不在本门禁）：B 的「文档默认值/行为与 src 真值一致」、E 的「package.json / README 首段 / 工具 description 三方一致」\n'
 
 if ((fails > 0)); then exit 1; fi
 exit 0
