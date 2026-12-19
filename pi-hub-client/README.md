@@ -89,4 +89,4 @@ const withOverride = resolveHubEndpoint(env, { port: 8888, configDir: "/tmp/pi-h
 - `pi-taskboard/src/boot.mjs`：resolver 改调 `resolveHubEndpoint(env, { port, configDir })`，传输面走 `hubFetchJson`；
   保留返回的 `port` 与 `hubConfigDir` / `normalizeHubHost` / `DEFAULT_HUB_PORT` 导出、`hubRequest` 的
   `{ok,status,data}` 形状与调用方超时/未解析端点守卫。
-- 行为以 `pi-mailbox/bin/contract-check.mjs` 的 C33（端点解析）与 C34（HTTP 传输面）对拍夹具为准。
+- 行为以 `tests/contracts/contract-check.mjs` 的 C33（端点解析）与 C34（HTTP 传输面）对拍夹具为准。

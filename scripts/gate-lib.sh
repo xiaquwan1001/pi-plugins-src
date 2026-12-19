@@ -106,14 +106,14 @@ typecheck(){
   else bad "$id" "$(tail -2 "$GATE_LOG" | tr '\n' ' ')"; fi
 }
 
-# contract [id]：pi-mailbox/bin/contract-check.mjs（monorepo 里能真跑，非 SKIP）。
+# contract [id]：tests/contracts/contract-check.mjs（monorepo 里能真跑，非 SKIP）。
 contract(){
   local id="${1:-${GATE_ID_PREFIX}contract}"
-  if [ ! -f pi-mailbox/bin/contract-check.mjs ]; then
-    bad "$id" "缺 pi-mailbox/bin/contract-check.mjs"; return
+  if [ ! -f tests/contracts/contract-check.mjs ]; then
+    bad "$id" "缺 tests/contracts/contract-check.mjs"; return
   fi
   GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-$GATE_RUN-contract.log"
-  if run_boxed "${GATE_CONTRACT_SECS:-300}" node pi-mailbox/bin/contract-check.mjs; then
+  if run_boxed "${GATE_CONTRACT_SECS:-300}" node tests/contracts/contract-check.mjs; then
     ok "$id" "$(tail -1 "$GATE_LOG")"
   else bad "$id" "$(tail -2 "$GATE_LOG" | tr '\n' ' ')"; fi
 }

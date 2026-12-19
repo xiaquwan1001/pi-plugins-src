@@ -85,7 +85,7 @@ function g1(root) {
  * writers/readers 里。行号不作判据（只用来定位）。改代码把根挪走 ⇒ 这里与 docs/ownership.md 一起改。
  *
  * 扫描只覆盖 package.json 的 workspaces 目录（scripts/、tools/、.pi/ 不是运行时代码），
- * 并显式跳过 `pi-mailbox/bin/contract-check.mjs`：跨仓契约验证器**有意**在临时目录里模拟别包的根，
+ * 并显式跳过 `tests/contracts/contract-check.mjs`：跨仓契约验证器**有意**在临时目录里模拟别包的根，
  * 它不写真实状态根（C6 就是拿 temp dir 验 pi-auto 的 state/auto 口径）。
  *
  * 怎么弄红：在非 owner 包的一行代码里构造该根路径即可，例如往 `pi-undo/extensions/undo.ts` 加一行
@@ -99,10 +99,16 @@ const STATE_ROOTS = [
 	{
 		id: "state/auto",
 		markers: [/PI_AUTO_AGENT_STATE/, /["']state["']\s*,\s*["']auto["']/, /state\/auto/],
-		writers: ["pi-auto"], // 唯一写方：`pi-auto/src/kit/paths.ts` 的 autoRoot()
+		// 三个写方按子目录分工（2026-12-19 lane B 拆 pi-auto）：
+		//   pi-auto       → session-<pid>.json / next/ / boot-consumed/ / boot-done/ / audit.log
+		//   pi-auto-timer → timers/<pid>.json（含 .bad）
+		//   pi-auto-bg    → bg/<pid>.json + bg/<id>/（out.log / rc）
+		// 根解析口径与状态 helpers 唯一 owner = pi-auto-core（共享运行时库，不是第四写方；源文件出现根字面量不算越权）。
 		// 只读：pi-peer-agent 读 `takeover/allow.json`（无值守来源的白名单唯一真源，PLAN §3-2），不写。
 		// pi-source-gate 读同一份 `takeover/allow.json`（L1 共享库，默认路径构造在 resolveAllowFile），不写。
-		readers: ["pi-peer-agent", "pi-taskboard", "pi-source-gate"],
+		writers: ["pi-auto", "pi-auto-timer", "pi-auto-bg"],
+		allowMultipleWriters: true,
+		readers: ["pi-auto-core", "pi-peer-agent", "pi-taskboard", "pi-source-gate"],
 	},
 	{
 		id: "state/agent-handoff",
@@ -171,7 +177,7 @@ const STATE_ROOTS = [
 	},
 ];
 
-const G2_EXCLUDE_FILES = new Set(["pi-mailbox/bin/contract-check.mjs"]); // 见上：跨仓验证器，只写 temp dir
+const G2_EXCLUDE_FILES = new Set(["tests/contracts/contract-check.mjs"]); // 见上：跨仓验证器，只写 temp dir
 
 function g2() {
 	const pkgs = JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8")).workspaces ?? [];
@@ -416,7 +422,7 @@ function g4(root) {
  * 扫描只覆盖 package.json 的 workspaces 目录，沿用 G4 的 walk()/stripComments()/SKIP_DIRS 口径：
  *   - `test/`、`node_modules/`、`.pi/`、`archive/` 不是运行时代码（walk 已跳过）；
  *   - `*.d.ts` / `*.d.mts` / `*.d.cts` 是类型声明，不是实现（G5 显式跳过）；
- *   - `pi-mailbox/bin/contract-check.mjs` 是跨仓契约验证器，命中来自它源码里的字符串/断言，不是第二份实现，
+ *   - `tests/contracts/contract-check.mjs` 是跨仓契约验证器，命中来自它源码里的字符串/断言，不是第二份实现，
  *     所以放进 G5_EXCLUDE_FILES（与 G2 的同名排除同一理由：它只操作临时目录、只做对拍）。
  *
  * 怎么弄红：在 owners∪legacy 之外的文件里写出同一个实现体即可。例如往 `pi-auto/x.ts` 写
@@ -431,7 +437,7 @@ function g4(root) {
  * `message-inject` 的 L1 owner = `pi-session-inject/src/inject.mjs`；2026-12-18 lane B 迁完 5 个消费点后
  * legacy 已清空，其它任何文件（甚至 kit）再写 `sendUserMessage` 都会红。
  */
-const G5_EXCLUDE_FILES = new Set(["pi-mailbox/bin/contract-check.mjs"]);
+const G5_EXCLUDE_FILES = new Set(["tests/contracts/contract-check.mjs"]);
 const G5_DECL_RE = /\.d\.[cm]?ts$/;
 
 const CAPABILITIES = [

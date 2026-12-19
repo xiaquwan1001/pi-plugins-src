@@ -1,4 +1,4 @@
-// 跨包契约用例（contract.md, contractVersion: 1）：3 个真实写方的 payload 形状
+// 跨包契约用例（docs/contract-mailbox.md, contractVersion: 1）：3 个真实写方的 payload 形状
 // 喂给读方已导出的纯函数 planDelivery() / isExpired()，断言三条投递语义：
 //   全额投递（非 pi-auto 来源原样逐条）/ 去重（同 dedupeKey 只留最新）/ 过期扣下。
 // payload 形状冻结在 test/fixtures/writer-payloads.json（2026-12-09 审计 A4-F9）：两个退役写方的模块已删
@@ -151,7 +151,7 @@ test("写方 payload 形状：fixture 3 条 + mailbox-send 真跑对拍 → plan
 		assert.deepEqual(
 			Object.keys(fromSend).sort(),
 			Object.keys(sendFixture.message).sort(),
-			"写方改字段名/增删字段 ⇒ 这里必红（先改 contract.md 再改 fixture）",
+			"写方改字段名/增删字段 ⇒ 这里必红（先改 docs/contract-mailbox.md 再改 fixture）",
 		);
 
 		// 三条 payload（1 条真实落盘 + 2 条冻结的退役写方）→ 读方纯函数：非 pi-auto 一律原样逐条

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import registerAuto from "../extensions/pi-auto.ts";
+import registerTimer from "../../pi-auto-timer/extensions/pi-auto-timer.ts";
+import registerBg from "../../pi-auto-bg/extensions/pi-auto-bg.ts";
 import { statePath } from "../src/contract.ts";
 
 /** 子代理宿主注入的 env 一律清掉（本仓扩展在子进程里故意不参与）。 */
@@ -162,6 +164,8 @@ export function createHost({
 		stale = true;
 	};
 	registerAuto(api);
+	registerTimer(api);
+	registerBg(api);
 
 	const emit = async (event, payload = {}) => {
 		const results = [];

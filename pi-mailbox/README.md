@@ -28,7 +28,7 @@
 
 - **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` /
   `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。
-  字段表、3 个写方清单、时间戳口径见 [`contract.md`](contract.md)（`contractVersion: 2`，导出常量
+  字段表、3 个写方清单、时间戳口径见 [`docs/contract-mailbox.md`](../docs/contract-mailbox.md)（`contractVersion: 2`，导出常量
   `MAILBOX_API_VERSION`；旧名 `CONTRACT_VERSION` 是同值 alias）。
 - **读方只记一个入口**：`pi-mailbox/addressing`（2026-12-12）—— `mailboxRoot()` / `presenceDir()` /
   `readPresence()` / `listPresence()` 都在这里；`pi-mailbox/contract` 是**写方**面（根解析 + 原子写 + 投递件 + 名册写），
@@ -40,7 +40,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 - 自动化托管会话（tmux 里的 `boot-*`）照样留名册（`boot: true`），但发送方默认跳过（它们走启动器自己的通道，避免重复投递）。
 - 任何异常都吞掉并写 `~/.pi/agent/mailbox/logs/{error,expired,teardown,delivered,dropped,requeued}.log`：绝不因为信箱坏了影响会话本身。
   `delivered.log` 每行带 `file`（消费了哪个 inbox 文件）/ `claimedPid`（谁认领的）/ `sha12`（正文指纹）——
-  同一段内容投两遍时，一眼能分出「同一文件重投」还是「两份文件各投一次」（字段表见 `contract.md` §6）。
+  同一段内容投两遍时，一眼能分出「同一文件重投」还是「两份文件各投一次」（字段表见 `docs/contract-mailbox.md` §6）。
   `requeued.log` 每次「放回」一行（`file` / `claimedPid` / `ageMs` / `staleMs` / `dead`），否则消息默默晚投查不出来。
 
 ## 环境变量
@@ -119,7 +119,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 上一会话排的那条 `from: "pi-auto"` + `kind: "handoff"`（「本会话别再开新活、去写 brief」）会投给新会话，
 诱发第二次交棒。所以读方在这两种情况下把它改名 `.stale` 并记 `logs/dropped.log`
 （`reason: stale-after-session-replacement`）；其余 `kind`（`timer`/`bg`/`idle`/`nudge`/`null`）与所有非 `pi-auto`
-来源**一律不动**（盘上计时器与进程同 pid 存活，它们是给新会话的合法唤醒），`resume` 也不扣。见 `contract.md` §2.7。
+来源**一律不动**（盘上计时器与进程同 pid 存活，它们是给新会话的合法唤醒），`resume` 也不扣。见 `docs/contract-mailbox.md` §2.7。
 
 ## 投递时机：默认「下一个窗口」（`steer`）
 
@@ -227,7 +227,7 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
 - 只在交互会话工作；一次投递等于一句「用户插话」，不会自动回滚、不会替代会话自己的续轮（那是 `grow_loop` 的事）。
 - 名册里的 `busy` 只是提示，投递不排队等待空闲（`steer`/`followUp` 本身就是排队语义）。
 - 本包正在**逐步淘汰 legacy 面**（见上文「弃用与不兼容预告」）：0.10.4 起新增的每一项都会先警告、再在下一个
-  不兼容版本移除；`1.0.0` 之前不会有别的语义突变（`contractVersion` 升版规则见 `contract.md` §5/§9）。
+  不兼容版本移除；`1.0.0` 之前不会有别的语义突变（`contractVersion` 升版规则见 `docs/contract-mailbox.md` §5/§9）。
 
 ## 排障（失败看哪里）
 
@@ -245,7 +245,7 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
   子代理进程默认不加载 ambient 扩展。`mailbox-send --list`（`--json`）看在线、busy、cwd、labels。
 - **内部异常**：`error.log`（`where` 字段标位置，如 `tick` / `session_start` / `writePresence`）、`teardown.log`、
   `presence.log` —— 异常一律吞掉，不影响会话本身。
-- **跨仓契约自检**：`node pi-mailbox/bin/contract-check.mjs`（0 PASS / 1 FAIL / 77 SKIP，必须在 pi-plugins 检出里跑）。
+- **跨仓契约自检**：`node tests/contracts/contract-check.mjs`（0 PASS / 1 FAIL / 77 SKIP，必须在 pi-plugins 检出里跑）。
 - 已知限制：见上一节「边界」。
 
 ## 测试
@@ -263,16 +263,16 @@ npm test   # node --test 'test/*.test.mjs'
 `--pin/--no-pin`、labels 来源与 `procStart`）与收件实例校验（`test/recipient-instance.test.mjs`：`wrong-instance`
 负控、`--id` 重投只投一次、`/new` 换实例、kill switch、`.wrong-recipient` 的 gc 保留期）。
 
-## 跨仓契约怎么跑（`bin/contract-check.mjs`）
+## 跨仓契约怎么跑（`tests/contracts/contract-check.mjs`）
 
-`contract.md` 里的 4 份 `mailboxRoot()`、`pi-auto` 路径口径/不自写信箱/单元分层、wechat vendor 版本/探针、
+`docs/contract-mailbox.md` 里的 4 份 `mailboxRoot()`、`pi-auto` 路径口径/不自写信箱/单元分层、wechat vendor 版本/探针、
 handoff auto 前置判据、write-guard 截断兜底、registry `npm:` 段 ↔ package.json（C25）、CI matrix ↔ workspaces（C26）、
 名册扫描双实现行为同式（C27）、名册读取入口唯一（C28）
 —— C1–C28 共 28 条跨仓不变量由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
 临时目录一律 `mkdtemp`）：
 
 ```bash
-node pi-mailbox/bin/contract-check.mjs     # 0 全 PASS / 1 有 FAIL / 77 诚实 SKIP
+node tests/contracts/contract-check.mjs     # 0 全 PASS / 1 有 FAIL / 77 诚实 SKIP
 ```
 
 - **必须在 pi-plugins 检出里跑**：脚本从自身位置向上找同时含 `registry.tsv` 与 `pi-agent-handoff/` 的目录当根，

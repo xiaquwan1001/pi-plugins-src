@@ -9,7 +9,7 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { audit } from "../../kit/paths.ts";
+import { audit } from "pi-auto-core";
 
 /** 与 `pi-agent-handoff` 的 `HANDOFF_PROVIDER_KEY` 同键（`Symbol.for` 保证跨模块实例相同）。 */
 export const HANDOFF_PROVIDER_KEY = Symbol.for("pi.handoff.provider");

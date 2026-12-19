@@ -1,0 +1,7 @@
+# CHANGELOG
+
+## 0.1.0 — 2026-12-19
+
+- 首发：从 pi-auto 拆出的会话内计时器独立 L2 插件包（`auto_timer` 工具 + `/timer` 命令；工具名/入参 schema/文案与拆分前一致）。
+- 状态根 `<agentDir>/state/auto/timers/**` 唯一写方；依赖 `pi-auto-core`（共享运行时/waiting port）、`pi-session-inject`、`pi-plugin-kit`。
+- 迁移：`pi-auto/src/units/timer/*` 的 store/tool 实现与 timer 相关用例。

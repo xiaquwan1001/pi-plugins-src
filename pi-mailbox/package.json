@@ -39,9 +39,8 @@
   "files": [
     "index.ts",
     "src",
-    "bin",
+    "bin/mailbox-send",
     "docs",
-    "contract.md",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

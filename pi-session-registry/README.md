@@ -79,7 +79,7 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 | `pid` | ✅ | number | 写名册的进程 pid（也是文件名） |
 | `cwd` | ✅ | string | 会话工作目录 |
 | `heartbeatAt` | ✅ | ISO-8601 | 心跳时间；超过 90s（`DEFAULT_STALE_MS`）读方视为过期 |
-| `contractVersion` | 写方总是写 | `2` | 与 pi-mailbox `contract.md` 同值 |
+| `contractVersion` | 写方总是写 | `2` | 与 `docs/contract-mailbox.md` 同值 |
 | `sessionId` / `sessionFile` | 可选 | string / null | 会话实例身份 |
 | `name` | 可选 | string / null | 会话名 |
 | `mode` | 可选 | `"tui"` \| `"rpc"` | 留名册的模式 |

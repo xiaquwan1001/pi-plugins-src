@@ -7,7 +7,7 @@
  *
  * 协议版本常量为什么仍在本文件：它是 MCP 客户端（`@earendil-works/pi-mcp@1.8.0`）的事实 —— 握手回的版本
  * 必须是客户端 `SUPPORTED_PROTOCOL_VERSIONS` 里的一员（`dist/protocol/types.js`），而
- * `pi-mailbox/bin/contract-check.mjs` 的 C18 用正则读本文件的 `export const SUPPORTED_PROTOCOL_VERSIONS`
+ * `tests/contracts/contract-check.mjs` 的 C18 用正则读本文件的 `export const SUPPORTED_PROTOCOL_VERSIONS`
  * 与已装 pi-mcp 逐字对拍。**不要改名/改序**；也不要搬进共享骨架（骨架零宿主依赖，standalone bin 里宿主
  * 包不可假定存在 —— 版本是调用方传进去的参数）。
  *
@@ -27,7 +27,7 @@ import { buildStatus } from "./status.ts";
 
 /**
  * 客户端（`@earendil-works/pi-mcp`）`SUPPORTED_PROTOCOL_VERSIONS` 的原样副本：答一个它不认的版本会让
- * 握手直接失败。**由 `pi-mailbox/bin/contract-check.mjs` 对拍 pi-mcp**（常量名与值逐字比较，pi 升级协议
+ * 握手直接失败。**由 `tests/contracts/contract-check.mjs` 对拍 pi-mcp**（常量名与值逐字比较，pi 升级协议
  * 版本时会红），所以这里保持可 import、值与本包行为不变，不要就地改名/改序。
  */
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;

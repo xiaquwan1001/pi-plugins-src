@@ -1,31 +1,41 @@
 /**
- * pi-auto —— 会话内的无人值守助手（2.0 单元化版）。
+ * pi-auto —— 会话内的无人值守助手（拆分后：只留 session / night / boot / lease）。
  *
  * **不做 loop、不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
- * 这个包只驱动**它所在的那个会话**：idle 到点轻推、上下文到线提醒交接、会话内计时器、
- * 后台命令完成唤醒、夜间收盘提醒。叫醒手段是 pi 自己的 `pi.sendUserMessage`（不绕文件信箱）。
+ * 这个包只驱动**它所在的那个会话**：idle 到点轻推（已废弃默认关）、上下文到线提醒交接、夜间收盘提醒、
+ * 开机简报、等待件心跳。叫醒手段是 pi 自己的 `pi.sendUserMessage`（不绕文件信箱）。
  *
- * 「拉起会话」不归本包（归启动方，例如外部 hub 项目的 `pi-hub boot`）；**拉起之后那一句**归 `units/boot`：
- * 只在子进程带 `PI_HUB_BOOT=1` 且本进程第一次 `session_start` 时投一条开机简报（认领即消费）。
+ * 计时器（`auto_timer` / `/timer`）与后台命令（`auto_bg`）已拆成两个独立 L2 包：
+ * `pi-auto-timer` / `pi-auto-bg`；共享运行时与只读判活契约在 `pi-auto-core`。
+ * 三个包在同一宿主进程里经 `pi-auto-core` 的进程内共享槽协作（共享 waker + waiting port + 变化回调）。
  *
- * 唯一装配点：kit（纯 Node）+ 六个互不 import 的单元，交叉需求由这里注入 port。
- *   units/handoff  交接线判据 + brief（纯函数，无状态）
- *   units/session  开关 / idle 轻推 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）
- *   units/timer    auto_timer + /timer（timers/<pid>.json 唯一写方）
- *   units/bg       auto_bg（bg/<pid>.json + rc 轮询）
- *   units/night    夜间提醒（读状态文件判开关）
- *   units/boot     开机简报（hub 开机会话的首轮消息；rename 认领，只投一次）
- *   units/lease    等待件心跳（hub 会话里周期 `POST /v1/sessions/:id/lease`，免被空闲回收停掉）
+ * 唯一装配点：kit（pi-auto-core）+ 单元，交叉需求由这里注入 port。
+ *   policy/           交接线判据 / brief / 错误分类 / 提醒判据（纯函数，无状态）
+ *   units/session     开关 / idle 轻推 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）
+ *   units/boot        开机简报（hub 开机会话的首轮消息；rename 认领，只投一次）
+ *   units/lease       等待件心跳（hub 会话里周期 `POST /v1/sessions/:id/lease`，免被空闲回收停掉）
+ *   units/night       夜间提醒（读状态文件判开关）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { injectUserMessage } from "pi-session-inject";
+import {
+	audit,
+	cancel,
+	clearSharedWaker,
+	clearWaitingChangeHandler,
+	createWaker,
+	getSharedWaker,
+	getWaitingUnit,
+	inChildProcess,
+	offerSharedWaker,
+	pruneDeadSessionStates,
+	readState,
+	removeState,
+	setWaitingChangeHandler,
+} from "pi-auto-core";
+import type { Waker, WaitScope } from "pi-auto-core";
 
-import { audit, inChildProcess } from "../src/kit/paths.ts";
-import { cancel } from "../src/kit/schedule.ts";
-import { pruneDeadSessionStates, readState, removeState } from "../src/kit/state.ts";
-import { createWaker } from "../src/kit/wake.ts";
 import { lastAssistantError } from "../src/policy/error-class.ts";
-import { createBgUnit } from "../src/units/bg/index.ts";
 import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createBootBriefUnit } from "../src/units/boot/index.ts";
 import { createLeaseUnit } from "../src/units/lease/index.ts";
@@ -37,14 +47,51 @@ import { afterSettled, beforeSettle } from "../src/units/session/settle.ts";
 import { clearNextMarker } from "../src/units/session/marker.ts";
 import { inheritPolicyFor, parentSessionOf, rearmAfterStart } from "../src/units/session/start.ts";
 import { registerSwitch } from "../src/units/session/switch.ts";
-import { createTimerUnit } from "../src/units/timer/index.ts";
 
+/** 等待件端口的最小结构面（由 pi-auto-timer / pi-auto-bg 在各自扩展里注册到 core 的 waiting port）。 */
+interface TimerPortLike {
+	statusSegments(): string[];
+	count(): number;
+	nextDue(): number | null;
+	dropWaiting(scope: WaitScope & { cwd: string }): { removed: number; keptShared: number };
+	adoptWaiting(by: string): number;
+	reconcile(): void;
+	prune(): number;
+	dispose(event: { reason?: string }): void;
+}
+
+interface BgPortLike {
+	statusSegments(): string[];
+	count(): number;
+	adoptWaiting(by: string): number;
+	refresh(): void;
+	dropWaiting(): { stopped: boolean; jobs: number };
+	prune(): { jobs: number; dirs: number };
+	dispose(): void;
+}
 
 export default function (pi: ExtensionAPI) {
 	// 子代理 / async runner：无人值守语义不归它，直接不参与（也不留状态文件）
 	if (inChildProcess()) return;
 
-	const waker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
+	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
+	offerSharedWaker(ownWaker);
+	const resolveWaker = (): Waker => getSharedWaker() ?? ownWaker;
+	// 共享 waker 门面：等待件扩展可能把同一队列的 waker 换到槽上；`off` 的 clear(cwd) 必须清同一份队列。
+	const waker: Waker = {
+		wake: (message) => resolveWaker().wake(message),
+		flush: () => resolveWaker().flush(),
+		clear: (cwd) => resolveWaker().clear(cwd),
+		pending: () => resolveWaker().pending(),
+		dispose: () => {
+			ownWaker.dispose();
+			clearSharedWaker(ownWaker);
+		},
+	};
+	// 等待件扩展在各自扩展实例里注册端口；这里按需取（加载顺序无关）。
+	const timerPort = (): TimerPortLike | undefined => getWaitingUnit("timer") as TimerPortLike | undefined;
+	const bgPort = (): BgPortLike | undefined => getWaitingUnit("bg") as BgPortLike | undefined;
+
 	// 等待件变化时刷底栏（rt 在本段之后才建好，先留一个引用）
 	let rtRef: SessionRuntime | undefined;
 	// hub 等待件心跳（suite-triage-r1 D lane）：有等待件时续 hub lease，免得空闲回收把会话停掉（唤醒依附进程）。
@@ -54,17 +101,18 @@ export default function (pi: ExtensionAPI) {
 		rtRef?.paintStatus();
 		lease?.refresh();
 	};
-	// 等待件的归属判据：一律按**运行时状态里的 sessionId** 取（`/new`、`/fork` 换实例后 rt 会重写它），
-	// 所以这两个单元不需要自己认识 ctx，也就不会踩到「旧 ctx 一碰就抛」。
-	const waitScope = () => ({ sessionId: rtRef?.state?.sessionId ?? "unknown", startedAt: rtRef?.state?.startedAt ?? "" });
-	// 收件状态：`off` 之后本会话不再被任何等待件叫醒（timer 靠撤句柄，bg 靠撤轮询）。
-	const receiving = () => rtRef?.state?.keepAlive === true;
-	const timer = createTimerUnit(pi, waker.wake, bump, waitScope, receiving);
-	const bg = createBgUnit(pi, waker.wake, bump, waitScope, receiving);
+	setWaitingChangeHandler(bump);
+	// 等待件的归属判据：一律按**运行时状态里的 sessionId** 取（`/new`、`/fork` 换实例后 rt 会重写它）。
+	const waitScope = (): WaitScope => ({
+		sessionId: rtRef?.state?.sessionId ?? "unknown",
+		startedAt: rtRef?.state?.startedAt ?? "",
+	});
+	const timerCount = () => timerPort()?.count() ?? 0;
+	const bgCount = () => bgPort()?.count() ?? 0;
 	// 心跳只看「本会话会不会被等待件叫醒」：off 之后 timer 条目 / bg 索引还留在盘上，但不再叫醒 ⇒ 不续。
 	lease = createLeaseUnit({
 		sessionId: () => rtRef?.state?.sessionId ?? "unknown",
-		hasWaiting: () => rtRef?.state?.keepAlive === true && timer.count() + bg.count() > 0,
+		hasWaiting: () => rtRef?.state?.keepAlive === true && timerCount() + bgCount() > 0,
 	});
 	const night = createNightUnit(waker.wake);
 	// 开机简报：只在启动方开机拉起（PI_HUB_BOOT=1）且本进程第一次 session_start 时投一条。
@@ -75,26 +123,26 @@ export default function (pi: ExtensionAPI) {
 
 	const rt: SessionRuntime = createSessionRuntime(pi, {
 		wake: waker,
-		pending: () => ({ timers: timer.count(), jobs: bg.count(), nextDue: timer.nextDue() }),
+		pending: () => ({ timers: timerCount(), jobs: bgCount(), nextDue: timerPort()?.nextDue() ?? null }),
 		dropWaiting: (scope) => {
-			const dropped = timer.dropWaiting(scope);
+			const dropped = timerPort()?.dropWaiting(scope) ?? { removed: 0, keptShared: 0 };
 			lease?.refresh();
 			return dropped;
 		},
 		dropWaitingJobs: () => {
-			const stopped = bg.dropWaiting();
+			const stopped = bgPort()?.dropWaiting() ?? { stopped: false, jobs: 0 };
 			lease?.refresh();
 			return stopped;
 		},
 		// 重新 on = 重新授权：计时器重新武装 + 后台命令重新装载（off 期间结束的下一跳就会补发完成通知）。
 		reconcileWaiting: () => {
-			timer.reconcile();
-			bg.refresh();
+			timerPort()?.reconcile();
+			bgPort()?.refresh();
 			lease?.refresh();
 		},
 		// 交接能力不再由本包探测：`units/session/handoff-bridge.ts` 调交接实现注册的 provider
 		// （`globalThis[Symbol.for("pi.handoff.provider")]`），没装就是没能力。
-		statusSegments: () => [...timer.statusSegments(), ...bg.statusSegments()],
+		statusSegments: () => [...(timerPort()?.statusSegments() ?? []), ...(bgPort()?.statusSegments() ?? [])],
 	});
 	rtRef = rt;
 
@@ -120,9 +168,7 @@ export default function (pi: ExtensionAPI) {
 		rt.touch(ctx, { outcome: event.outcome });
 	});
 
-	// 回滚（`/undo`、`/tree` 选回旧点）＝人已经回到键盘前：上一分支排的 idle / 错误轻推是按**旧 settle 时刻**
-	// 计的，到点会直接插进回滚后的新对话（2026-12-12 现场：网关错误后回滚，3s 那条轻推照样发出来）。
-	// 这里以回滚这一刻为新起点：撤掉待响轻推与 settle 兜底，清零计数，keepAlive 的会话重新起算 idle 倒计时。
+	// 回滚（`/undo`、`/tree` 选回旧点）＝人已经回到键盘前：以回滚这一刻为新起点。
 	pi.on("session_tree", async (event, ctx) => {
 		const cancelled = rt.cancelNudge("session-tree");
 		cancel(rt.settleTimer);
@@ -165,30 +211,29 @@ export default function (pi: ExtensionAPI) {
 			parentSession: parentSession ?? null,
 		});
 		// 同 cwd 换上了新会话（`/new`、`/fork`、交棒）且开关还开着 = 盘上那个「下一批」意图已经由这个会话
-		// 兑现 ⇒ 销 marker，否则进程外 watcher 会给同一目录再开一个（双开）。`startup`/`reload` 不动它：
-		// 前者是新进程（marker 正是为它写的，认领归 watcher），后者没换会话实例。
+		// 兑现 ⇒ 销 marker，否则进程外 watcher 会给同一目录再开一个（双开）。`startup`/`reload` 不动它。
 		if ((event.reason === "new" || event.reason === "fork") && now.keepAlive) clearNextMarker(now.cwd);
 		// 跨 /new / 交棒残留的 idle 句柄一律作废（下一轮 settle 重新排）
 		rt.clearIdle();
 		// fork / 交棒（new+parentSession）是同一段对话的分支：等待件改写成认领，才不会被当成「别人的」休眠。
 		if (policy === "adopt") {
-			const adoptedTimers = timer.adoptWaiting(event.reason);
-			const adoptedJobs = bg.adoptWaiting(event.reason);
+			const adoptedTimers = timerPort()?.adoptWaiting(event.reason) ?? 0;
+			const adoptedJobs = bgPort()?.adoptWaiting(event.reason) ?? 0;
 			if (adoptedTimers || adoptedJobs) {
 				audit({ kind: "wait-adopted", by: event.reason, timers: adoptedTimers, jobs: adoptedJobs, cwd: now.cwd });
 			}
 		}
 		// 恢复磁盘上的计时器（跨 /new、/resume 与崩溃重启）；死进程的残留件顺手清掉
-		const pruned = timer.prune();
+		const pruned = timerPort()?.prune() ?? 0;
 		if (pruned) audit({ kind: "timer-prune", removed: pruned, cwd: ctx.cwd });
-		timer.reconcile();
+		timerPort()?.reconcile();
 		// 上次会话被 kill / 重启：bg 索引里的死条目与过期的 bg/<id>/ 目录已经没人收货了
-		const bgPruned = bg.prune();
+		const bgPruned = bgPort()?.prune() ?? { jobs: 0, dirs: 0 };
 		if (bgPruned.jobs || bgPruned.dirs) audit({ kind: "bg-prune", jobs: bgPruned.jobs, dirs: bgPruned.dirs, cwd: ctx.cwd });
 		// 死进程留下的 session-<pid>.json 无人回收（实测样本里绝大多数是死件）：起始时扫一次，跳过本进程。
 		const statePruned = pruneDeadSessionStates();
 		if (statePruned.removed) audit({ kind: "state-prune", removed: statePruned.removed, cwd: ctx.cwd });
-		bg.refresh();
+		bgPort()?.refresh();
 		// 等待件与开关已对齐：是 hub 会话且还有等待件就把心跳挂上（否则不建句柄）。
 		lease?.refresh();
 		// 到这里等待件与句柄都和磁盘对齐了（reload_runtime 是 terminate:true ⇒ 这一轮不会有 settle），
@@ -213,14 +258,14 @@ export default function (pi: ExtensionAPI) {
 		lease?.dispose();
 		lease = undefined;
 		night.dispose();
-		bg.dispose();
-		timer.dispose(event);
+		bgPort()?.dispose();
+		timerPort()?.dispose(event);
+		clearWaitingChangeHandler(bump);
 		waker.dispose();
 		const state = rt.state;
 		if (!state) return;
 		audit({ kind: "session-end", cwd: state.cwd, rounds: state.rounds, keepAlive: state.keepAlive, reason: event.reason });
-		// 只有进程真退出（quit）才丢状态：`/reload`、`/new`、交棒、resume/fork 都是同一进程换实例，文件要留着
-		// 给新实例回灌。以前「off ⇒ 一律 removeState」把 `/reload` 的 off 静默打成 on（文件没了 ⇒ 默认开关）。
+		// 只有进程真退出（quit）才丢状态：`/reload`、`/new`、交棒、resume/fork 都是同一进程换实例，文件要留着给新实例回灌。
 		if (event.reason === "quit" && !state.keepAlive) removeState(state.pid);
 	});
 }

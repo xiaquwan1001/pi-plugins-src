@@ -1,0 +1,27 @@
+# 本轮写面（仓根相对路径/目录，一行一条）
+tests/contracts/
+docs/
+pi-mailbox/
+tools/verify.sh
+scripts/
+build.py
+package.json
+package-lock.json
+registry.tsv
+README.md
+sessions.md
+.pi/responsibility/registration.tsv
+pi-taskboard/src/
+pi-taskboard/test/
+web-search/src/
+web-search/test/
+pi-session-integrity/src/
+pi-session-integrity/test/
+pi-auto/
+pi-auto-core/
+pi-auto-timer/
+pi-auto-bg/
+tsconfig.json
+tools/boundary-gates.mjs
+pi-plugins-ecosystem/catalog.json
+scripts/ci-matrix.json

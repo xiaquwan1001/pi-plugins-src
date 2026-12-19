@@ -6,7 +6,7 @@
  * pi-session-follow、pi-session-lock、pi-wechat-gateway、Python 版 mailbox-send），邻居只能抄。
  * 现在 follow / lock / `bin/mailbox-send` 都 import 这里；`pi-wechat-gateway` **故意保持独立实现**
  * （它的卖点是「不装 pi-mailbox 也能用」；2026-12-07 起它不再写信箱，只用同一口径读 `presence/`），
- * 两份行为由 `bin/contract-check.mjs` 的 C1 对拍。
+ * 两份行为由 `tests/contracts/contract-check.mjs` 的 C1 对拍。
  *
  * 本文件不 import `@earendil-works/pi-coding-agent`：装得上 pi 与否都能用。
  *
@@ -30,19 +30,19 @@ export { rotateLog, LOG_MAX_BYTES } from "./log.mjs";
 export { pidAlive, readPresence, PRESENCE_REQUIRED } from "./presence.mjs";
 
 /**
- * 契约版本（规范名，2026-12-14 统一口径 `<面>_API_VERSION`；真源仍是 `contract.md` 的 contractVersion）。
+ * 契约版本（规范名，2026-12-14 统一口径 `<面>_API_VERSION`；真源仍是 `docs/contract-mailbox.md` 的 contractVersion）。
  * 读方在 session_start 拿它与磁盘上的 presence 比对：
  * 真失败（见 `SelfCheckResult.problems`）只 notify 一次 + 记日志，版本漂移只记提示，绝不抛异常。
  *
  * v2（2026-12-11，L1 信箱可寻址身份）：presence 加 `labels` / `procStart`，inbox 加 `toPid` /
  * `toSessionId` / `toLabel`，读方开始按收件实例身份扣件（`.wrong-recipient`）。字段本身是**加法**
- * （旧写方零回归），但读方从「只按 pid 分箱」变成「校验实例身份」是行为变化 —— 按 C2（`contract.md`
+ * （旧写方零回归），但读方从「只按 pid 分箱」变成「校验实例身份」是行为变化 —— 按 C2（`docs/contract-mailbox.md`
  * 的 `contractVersion` 必须与读方常量一致）显式升版记录。
  */
 export const MAILBOX_API_VERSION = 2;
 
 /**
- * 旧名 alias（兼容窗：一个 minor）。C2 门（`contract-check.mjs`）与用例按 `CONTRACT_VERSION` 读，
+ * 旧名 alias（兼容窗：一个 minor）。C2 门（`tests/contracts/contract-check.mjs`）与用例按 `CONTRACT_VERSION` 读，
  * 值必须与 `MAILBOX_API_VERSION` 相同（用例兜底）。
  */
 export const CONTRACT_VERSION = 2;
@@ -70,7 +70,7 @@ export const MESSAGE_ID_MAX = 128;
 /**
  * 写一条投递件到 `<root>/inbox/<pid>/<ms>-<rand>.json`；返回落盘路径。
  * 原子写：读方 4s 轮询按 `*.json` 扫，半截文件会被扣成 `.bad`。
- * 字段表（`contract.md` §3）见 `contract.d.mts` 的 `OutboxMessage`。
+ * 字段表（`docs/contract-mailbox.md` §3）见 `contract.d.mts` 的 `OutboxMessage`。
  * `id` 是**可选**的幂等键：给了读方就按它去重，不给就完全维持老行为（写方不升级也能用）。
  * 超长/非字符串/空白一律当没写（不阻断投递：去重能力丢了比消息投不出去轻）。
  * @param {import("./contract.d.mts").OutboxMessage & { pid: number, text: string }} message
@@ -105,11 +105,11 @@ export function writeMessage(message) {
 }
 
 /**
- * 契约自检（`session_start` 跑一次，见 `contract.md`）：目录可创建 + presence 可解析 + 版本一致。
+ * 契约自检（`session_start` 跑一次，见 `docs/contract-mailbox.md`）：目录可创建 + presence 可解析 + 版本一致。
  * 纯读 + mkdir，**不抛**；问题逐条返回，调用方负责 notify 与记日志。
  * 只看**活 pid** 的名册条目：死 pid 的残留文件是垃圾（`bin/mailbox-send` 会清），不算契约漂移。
  *
- * 版本判定（contract.md §5）：缺 `contractVersion`（兼容期/旧写方）与整数版本 ≠ 本读方都只是
+ * 版本判定（`docs/contract-mailbox.md` §5）：缺 `contractVersion`（兼容期/旧写方）与整数版本 ≠ 本读方都只是
  * **提示**；只有「有值但不是整数」算失败。root 默认现取（不再有模块级常量，审计 §2.4）。
  * 返回形状 `{ ok, problems, notes }` 见 `contract.d.mts` 的 `SelfCheckResult`。
  * @param {string} [root]

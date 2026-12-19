@@ -14,7 +14,7 @@
  *   - 请求短超时（≤3s），任何失败/超时**静默**：hub 不在、401、500、拒连都不影响会话与唤醒。
  *   - 只发 http(s)：其它 scheme 的 `PI_HUB_URL` 当「没配」处理（不发请求）。
  */
-import { every } from "../../kit/schedule.ts";
+import { every } from "pi-auto-core";
 
 /** 默认心跳间隔：远小于 hub `IDLE_MS=600s` 与 `EVICT_IDLE_MS=30s`。 */
 export const DEFAULT_LEASE_MS = 10_000;

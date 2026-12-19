@@ -101,8 +101,58 @@
         "extension",
         "tools"
       ],
-      "summary": "Unattended session helpers: auto_switch/timer/bg wake the same session; boot brief is pointer-only; threshold handoff nudge fires once.",
+      "summary": "Unattended session helpers: auto_switch/night/boot/lease; timer and bg tasks live in pi-auto-timer / pi-auto-bg; read-only liveness contract (AUTO_API_VERSION=2).",
       "requires": [
+        "pi-auto-core",
+        "pi-plugin-kit",
+        "pi-session-inject"
+      ]
+    },
+    {
+      "dir": "pi-auto-core",
+      "npm": "pi-auto-core",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=2), process-local ports.",
+      "requires": [
+        "pi-plugin-kit"
+      ]
+    },
+    {
+      "dir": "pi-auto-timer",
+      "npm": "pi-auto-timer",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "tools",
+        "command"
+      ],
+      "summary": "Session timer plugin split out of pi-auto: auto_timer tool and /timer command (relative durations up to 7 days, per-session ownership, shared opt-in, timers/<pid>.json sole writer).",
+      "requires": [
+        "pi-auto-core",
+        "pi-plugin-kit",
+        "pi-session-inject"
+      ]
+    },
+    {
+      "dir": "pi-auto-bg",
+      "npm": "pi-auto-bg",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "tools"
+      ],
+      "summary": "Background command plugin split out of pi-auto: auto_bg run/list/tail/cancel with timeout kill fallback; wakes the owning session when the detached command finishes (bg/<pid>.json sole writer).",
+      "requires": [
+        "pi-auto-core",
         "pi-plugin-kit",
         "pi-session-inject"
       ]

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { createHost } from "./helpers.mjs";
-import { autoRoot, bootConsumedRoot, nextMarkerPath, nextMarkerRoot, procStartTime } from "../src/kit/paths.ts";
+import { autoRoot, bootConsumedRoot, nextMarkerPath, nextMarkerRoot, procStartTime } from "pi-auto-core";
 import { clearNextMarker, listNextMarkers, writeNextMarker } from "../src/units/session/marker.ts";
 
 const CWD = "/tmp/proj-marker";

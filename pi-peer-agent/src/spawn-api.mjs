@@ -6,7 +6,7 @@
  *   - 进程内 provider（`globalThis[Symbol.for("pi.session.spawn.provider")]`，见 `createSpawnProvider()`）；
  *   - 进程外 CLI（`bin/pi-peer-agent.mjs`，`--json` 输出的就是 `SpawnResult`）。
  *
- * 零宿主 import（PLAN §1/§6 lane A）：只 import `pi-plugin-kit` 与 node 内置模块。
+ * 零宿主 import（PLAN §1/§6）：只 import `pi-plugin-kit` 与 node 内置模块。
  * 判定顺序严格按 PLAN §3；**副作用只在最后一步**（成功建会话/复用投递之后才写 ledger 与 audit）。
  * 这一点是阴性控制（hub 不可达 ⇒ 零写盘）的实现方式，别把审计提前到判定链里。
  *

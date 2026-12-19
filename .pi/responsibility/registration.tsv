@@ -14,12 +14,12 @@
 # pi-hub-status / pi-wechat-gateway / mcp-stdio-server / pi-plugin-kit 未登记（pi-hub-status 是「本机不吃这一口」，
 # 见 registry.tsv:74；另三个走 systemd / MCP mcp.json / workspace 内部依赖，见 DRAFT.md §1.1）。
 
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	tool	session_handoff	pi-agent-handoff/extensions/pi-agent-handoff.ts:157	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	command	handoff-new	pi-agent-handoff/extensions/pi-agent-handoff.ts:240	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	agent_settled	pi-agent-handoff/extensions/pi-agent-handoff.ts:448	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	before_agent_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:471	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_shutdown	pi-agent-handoff/extensions/pi-agent-handoff.ts:478	ok
-pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:483	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	tool	session_handoff	pi-agent-handoff/extensions/pi-agent-handoff.ts:137	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	command	handoff-new	pi-agent-handoff/extensions/pi-agent-handoff.ts:220	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	agent_settled	pi-agent-handoff/extensions/pi-agent-handoff.ts:428	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	before_agent_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:451	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_shutdown	pi-agent-handoff/extensions/pi-agent-handoff.ts:458	ok
+pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	event	session_start	pi-agent-handoff/extensions/pi-agent-handoff.ts:463	ok
 pi-agent-handoff	pi.extensions:./extensions/pi-agent-handoff.ts	provider	pi.handoff.provider	pi-agent-handoff/src/provider.ts:32	ok
 pi-agent-handoff	pi.skills:./skills	skill	agent-handoff	pi-agent-handoff/skills/agent-handoff/SKILL.md:1	ok
 context-meter	pi.extensions:./extensions/pi-context-readout.ts	tool	context_usage	context-meter/extensions/pi-context-readout.ts:89	ok
@@ -60,19 +60,24 @@ pi-session-registry	pi.extensions:./extensions/pi-session-registry.ts	event	agen
 pi-session-registry	pi.extensions:./extensions/pi-session-registry.ts	event	session_info_changed	pi-session-registry/extensions/pi-session-registry.ts:232	ok
 pi-session-registry	pi.extensions:./extensions/pi-session-registry.ts	event	session_shutdown	pi-session-registry/extensions/pi-session-registry.ts:251	ok
 pi-session-registry	pi.extensions:./extensions/pi-session-registry.ts	event	session_start	pi-session-registry/extensions/pi-session-registry.ts:195	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	tool	auto_bg	pi-auto/src/units/bg/index.ts:287	ok
 pi-auto	pi.extensions:./extensions/pi-auto.ts	tool	auto_switch	pi-auto/src/units/session/switch.ts:70	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	tool	auto_timer	pi-auto/src/units/timer/index.ts:221	ok
 pi-auto	pi.extensions:./extensions/pi-auto.ts	command	auto	pi-auto/src/units/session/switch.ts:241	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	command	timer	pi-auto/src/units/timer/index.ts:353	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_before_settle	pi-auto/extensions/pi-auto.ts:107	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_end	pi-auto/extensions/pi-auto.ts:111	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_settled	pi-auto/extensions/pi-auto.ts:108	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_shutdown	pi-auto/extensions/pi-auto.ts:207	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_start	pi-auto/extensions/pi-auto.ts:152	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_tree	pi-auto/extensions/pi-auto.ts:126	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	tool_execution_start	pi-auto/extensions/pi-auto.ts:148	ok
-pi-auto	pi.extensions:./extensions/pi-auto.ts	event	turn_end	pi-auto/extensions/pi-auto.ts:115	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_before_settle	pi-auto/extensions/pi-auto.ts:155	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_end	pi-auto/extensions/pi-auto.ts:159	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	agent_settled	pi-auto/extensions/pi-auto.ts:156	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_shutdown	pi-auto/extensions/pi-auto.ts:252	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_start	pi-auto/extensions/pi-auto.ts:198	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	session_tree	pi-auto/extensions/pi-auto.ts:172	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	tool_execution_start	pi-auto/extensions/pi-auto.ts:194	ok
+pi-auto	pi.extensions:./extensions/pi-auto.ts	event	turn_end	pi-auto/extensions/pi-auto.ts:163	ok
+pi-auto-bg	pi.extensions:./extensions/pi-auto-bg.ts	tool	auto_bg	pi-auto-bg/src/index.ts:276	ok
+pi-auto-bg	pi.extensions:./extensions/pi-auto-bg.ts	event	session_shutdown	pi-auto-bg/extensions/pi-auto-bg.ts:67	ok
+pi-auto-bg	pi.extensions:./extensions/pi-auto-bg.ts	event	session_start	pi-auto-bg/extensions/pi-auto-bg.ts:52	ok
+pi-auto-timer	pi.extensions:./extensions/pi-auto-timer.ts	tool	auto_timer	pi-auto-timer/src/index.ts:210	ok
+pi-auto-timer	pi.extensions:./extensions/pi-auto-timer.ts	command	timer	pi-auto-timer/src/index.ts:342	ok
+pi-auto-timer	pi.extensions:./extensions/pi-auto-timer.ts	event	session_shutdown	pi-auto-timer/extensions/pi-auto-timer.ts:68	ok
+pi-auto-timer	pi.extensions:./extensions/pi-auto-timer.ts	event	session_start	pi-auto-timer/extensions/pi-auto-timer.ts:53	ok
+pi-auto-core	exports["."]:./index.mjs	none	-	pi-auto-core/index.mjs:1	no-surface
 pi-undo	pi.extensions:./extensions/undo.ts	command	undo	pi-undo/extensions/undo.ts:128	ok
 pi-undo	pi.extensions:./extensions/undo.ts	event	before_agent_start	pi-undo/extensions/undo.ts:152	ok
 pi-undo	pi.extensions:./extensions/undo.ts	event	session_shutdown	pi-undo/extensions/undo.ts:166	ok

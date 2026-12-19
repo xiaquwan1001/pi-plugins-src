@@ -7,10 +7,10 @@
  * 只给**还开着**的会话提醒（keepAlive 从 `session-<pid>.json` 现读）：不写状态、不杀会话、不当门禁。
  * `PI_AUTO_NIGHT_REMIND`：`HH:MM`；空/`off`/`none`/`0` = 关。
  */
-import { audit, formatLocal } from "../kit/paths.ts";
-import { cancel, once } from "../kit/schedule.ts";
-import { readState } from "../kit/state.ts";
-import type { WakeMessage } from "../kit/wake.ts";
+import { audit, formatLocal } from "pi-auto-core";
+import { cancel, once } from "pi-auto-core";
+import { readState } from "pi-auto-core";
+import type { WakeMessage } from "pi-auto-core";
 import { evaluateNight, nightMinute, nextNightAt, reminderInput, todayKey } from "../policy/reminder.ts";
 
 export interface NightUnit {

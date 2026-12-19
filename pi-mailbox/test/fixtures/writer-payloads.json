@@ -1,5 +1,5 @@
 {
-  "note": "冻结的写方 payload 形状（contract.md §2/§3/§4）。2026-12-09 审计 A4-F9：pi-wechat-gateway/src/mailbox.ts 与 pi-session-follow/lib/mailbox.js 已删/退役，跨仓动态对拍只能永久 SKIP ⇒ 改成这份 fixture。字段名或 ts 口径要改，先改 contract.md 再改这里（mailbox-send 仍在本仓，真跑 CLI 对拍字段集）。",
+  "note": "冻结的写方 payload 形状（docs/contract-mailbox.md §2/§3/§4）。2026-12-09 审计 A4-F9：pi-wechat-gateway/src/mailbox.ts 与 pi-session-follow/lib/mailbox.js 已删/退役，跨仓动态对拍只能永久 SKIP ⇒ 改成这份 fixture。字段名或 ts 口径要改，先改 docs/contract-mailbox.md 再改这里（mailbox-send 仍在本仓，真跑 CLI 对拍字段集）。",
   "payloads": [
     {
       "writer": "pi-mailbox/bin/mailbox-send",

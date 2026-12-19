@@ -1,22 +1,18 @@
 /**
- * idle 轻推（**已废弃**，2026-12-18 / 6.0.0）+ 错误轻推（保留）。
- *
- * idle 轻推默认关闭（`IDLE_NUDGE_DEFAULT_MS = 0`）：不设 `PI_AUTO_IDLE_NUDGE` 时 settle 只落
- * `idle-wait` 相位，不再排定时唤醒。旧行为仍可显式启用（`PI_AUTO_IDLE_NUDGE=5m` 等），但视为
- * deprecated opt-in，下个 major 移除；废弃理由与统计见 CHANGELOG 6.0.0 与 README「已废弃：idle 轻推」。
- *
- * 口径（仅显式启用时）：settle 时排一个到点的唤醒；首推间隔默认 5 分钟起、×3 退避；
- * 默认**不限次数**，设 `PI_AUTO_IDLE_NUDGE_MAX` 才启用每日上限（0 = 关）。
+ * idle 轻推（**已废弃** 6.0.0，默认关闭：`IDLE_NUDGE_DEFAULT_MS = 0`）+ 错误轻推（保留）。
+ * 不设 `PI_AUTO_IDLE_NUDGE` 时 settle 只落 `idle-wait` 相位、不排唤醒；显式启用属 deprecated opt-in，
+ * 下个 major 移除（理由见 CHANGELOG 6.0.0 / README）。启用时：首推默认 5m 起、×3 退避，默认不限次数，
+ * 设 `PI_AUTO_IDLE_NUDGE_MAX` 才有每日上限（0 = 关）。
  */
-import { audit, localDate } from "../../kit/paths.ts";
+import { audit, localDate } from "pi-auto-core";
 import { notifyTag } from "pi-plugin-kit";
-import { guard } from "../../kit/schedule.ts";
-import { once } from "../../kit/schedule.ts";
-import { parseAfter } from "../../kit/duration.ts";
+import { guard } from "pi-auto-core";
+import { once } from "pi-auto-core";
+import { parseAfter } from "pi-auto-core";
 import { gatewayNudgeDelayMs } from "../../policy/error-class.ts";
 import type { ErrorClass } from "../../policy/error-class.ts";
-import type { WakeMessage } from "../../kit/wake.ts";
-import type { AutoState } from "../../kit/state.ts";
+import type { WakeMessage } from "pi-auto-core";
+import type { AutoState } from "pi-auto-core";
 
 /** @deprecated idle 轻推已废弃（6.0.0）：默认 0 = 不排程。显式 `PI_AUTO_IDLE_NUDGE=<时长>` 才启用旧路径。 */
 export const IDLE_NUDGE_DEFAULT_MS = 0;

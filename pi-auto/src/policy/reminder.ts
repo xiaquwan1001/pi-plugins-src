@@ -18,7 +18,7 @@
  * 不在这里的：交接的 `auto` 分支（拼 brief + 派 `/handoff-new`）。它本质是「换会话」而不是「提醒」，
  * 且要求 beforeSettle 排 → afterSettled 派的两阶段状态，留在 `units/session/settle.ts`。
  */
-import { formatLocal, localDate } from "../kit/paths.ts";
+import { formatLocal, localDate } from "pi-auto-core";
 import { notifyTag } from "pi-plugin-kit";
 import {
 	HANDOFF_COOLDOWN_MS,

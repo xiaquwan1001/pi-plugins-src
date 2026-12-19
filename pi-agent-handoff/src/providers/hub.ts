@@ -1,7 +1,7 @@
 /**
  * hub provider：`pi-hub` 的交接服务（`GET/POST /v1/handoff`）作为交接实现的**第二个来源**。
  *
- * 位置（2026-12-12 职责收敛 / 2026-12-18 lane B / lane H）：本文件是包内**唯一**读 hub HTTP 契约的地方
+ * 位置：本文件是包内**唯一**读 hub HTTP 契约的地方
  * （能力探活 / 提交 / 错误码映射都在这），`src/provider.ts` 只留「用哪个来源」的选择逻辑。端点解析
  * （`resolveHubEndpoint` / `isLocalEndpoint` / `hubManaged` / 鉴权头）与 HTTP 机械搬运
  * （`hubFetchJson` / `hubErrorOf` / `HUB_PATHS`）已委托 L1 `pi-hub-client`；失败语义/词表/字段校验
