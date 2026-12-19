@@ -77,6 +77,21 @@
       ]
     },
     {
+      "dir": "pi-project-rules",
+      "npm": "pi-project-rules",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "optional",
+      "loadsAs": [
+        "extension",
+        "cli"
+      ],
+      "summary": "Project-local rules registry: schema/doc-hash validation, tool matchers, read-the-runbook gate, single-use human confirm, rules-surface write guard, snapshot/diff drift gate.",
+      "requires": [
+        "pi-plugin-kit"
+      ]
+    },
+    {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
       "version": "6.1.5",

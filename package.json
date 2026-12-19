@@ -27,7 +27,8 @@
     "pi-taskboard",
     "pi-session-inject",
     "pi-hub-client",
-    "pi-source-gate"
+    "pi-source-gate",
+    "pi-project-rules"
   ],
   "scripts": {
     "verify": "bash tools/verify.sh",

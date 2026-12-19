@@ -1,0 +1,71 @@
+{
+  "name": "pi-project-rules",
+  "version": "0.1.0",
+  "description": "Project-local rules registry for pi: deterministic schema/doc-hash validation, tool-call matchers, read-the-runbook gate, single-use human confirm, rules-surface write protection, snapshot/diff drift gates and tamper detection.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "project-rules",
+    "guardrails",
+    "human-approval"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "project-rules": "./bin/project-rules.mjs"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/project-rules.ts"
+    ]
+  },
+  "exports": {
+    ".": "./src/engine.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "extensions",
+    "bin",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node ./bin/project-rules.mjs selftest",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.2",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "^0.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-project-rules"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-project-rules#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  }
+}
