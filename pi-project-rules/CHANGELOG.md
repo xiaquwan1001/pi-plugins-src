@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-19（包根 exports 对齐插件约定，破坏性）
+
+- **破坏性**：`exports["."]` 从 `./src/engine.mjs` 改为 `./extensions/project-rules.ts`（对齐 pi 插件包根约定）；engine 库面改为显式子路径 `exports["./engine"] = "./src/engine.mjs"`；仓内无包根 import 消费方，仓外原 `import "pi-project-rules"` 须改 `import "pi-project-rules/engine"`；用例 23 未变。
+
 ## 0.1.1 — 2026-12-19（glob/sha256/canonicalJson/sessionIdOf 下沉 pi-plugin-kit）
 
 - 本地 `globToRegExp` / `sha256` / `canonicalJson` / `sessionIdOf` 实现删除改 import kit；`**/` 统一为 `(?:[^/]+/)*` 并对反斜杠归一（`foo//bar` 空段不再匹配，登记为语义对齐）；kit 依赖下限抬到 `^0.6.8`；用例 23 未变。

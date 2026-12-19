@@ -1,33 +1,33 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-19 11:38（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-19 12:03（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 1132 | 2026-12-19 |
-| pi-wechat-gateway | 187 | 2026-12-19 |
+| pi-agent-handoff | 1144 | 2026-12-19 |
+| pi-wechat-gateway | 188 | 2026-12-19 |
 | pi-context-readout | 75 | 2026-12-18 |
-| pi-file-write-guard | 137 | 2026-12-18 |
-| pi-web-search-local | 165 | 2026-12-18 |
-| pi-mailbox | 257 | 2026-12-18 |
+| pi-file-write-guard | 139 | 2026-12-19 |
+| pi-web-search-local | 168 | 2026-12-19 |
+| pi-mailbox | 260 | 2026-12-19 |
 | pi-session-integrity | 117 | 2026-12-19 |
 | pi-session-registry | 10 | 2026-12-19 |
 | pi-session-inject | 8 | 2026-12-18 |
 | pi-hub-client | 11 | 2026-12-18 |
 | pi-source-gate | 11 | 2026-12-18 |
-| pi-auto | 328 | 2026-12-18 |
+| pi-auto | 329 | 2026-12-18 |
 | pi-reload-queue | 55 | 2026-12-18 |
 | pi-plugin-kit | 85 | 2026-12-19 |
 | mcp-stdio-server | 24 | 2026-12-18 |
-| pi-plugins-ecosystem | 37 | 2026-12-19 |
+| pi-plugins-ecosystem | 41 | 2026-12-19 |
 | pi-undo-stack | 37 | 2026-12-18 |
 | pi-peer-agent | 80 | 2026-12-19 |
 | pi-hub-status | 35 | 2026-12-18 |
-| pi-taskboard | 111 | 2026-12-19 |
-| pi-project-rules | 8 | 2026-12-19 |
+| pi-taskboard | 112 | 2026-12-19 |
+| pi-project-rules | 12 | 2026-12-19 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）；上游不支持时只读探测+提示。用例 140（+6 skip）
 
@@ -90,9 +90,9 @@
 | 2026-12-06 12:02 | 70 | Task: 你是 pi-plugins 审计整改批的修复 lane worker（不要派子代理）。这是**重试**：上一次同工单在开始前因网 | `session.jsonl` ⤬未收藏 |
 | 2026-12-06 11:25 | 61 | Task: 你是 pi-plugins 审计整改批的一个 lane worker（L1 角色，直接干活，不要再派子代理）。 开工先读两份文件 | `session.jsonl` ⤬未收藏 |
 | 2026-12-12 04:20 | 56 | Task: lane L-web（批次 2026-12-12-npm-selfdesc）。先读三份：`/home/xuqianhui/pi- | `session.jsonl` ⤬未收藏 |
+| 2026-12-19 03:52 | 55 | Task: 你在仓库 /home/xuqianhui/pi-plugins（git 仓，当前 branch main、工作树干净）落地审计后 | `session.jsonl` ⤬未收藏 |
 |  | 39 | (无标题) | `d5c7a2cb-5c28-4efa-bb95-620bbb80a2c9_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-17 04:52 | 30 | 继续清理和精简pi agent的各种运维、管理和经验内容，找出被插件脚本取代或者本身过时需淘汰的部分，或者重复需删掉的部分。单独提交以免干扰 | `2026-12-17T04-52-15-442Z_3c2cf98d-9310-40a6-b795-a568f2857865.jsonl` |
-| 2026-12-05 11:54 | 29 | 检查我们自己写的插件各个的质量，比如代码能否精简、职责是否和声称的匹配、是否有管理上的漏洞等 | `2026-12-05T11-54-40-128Z_01a2460e-6c7f-76d9-b3a2-3d2046a29d97.jsonl` |
 
 ## pi-mailbox — 给正在跑的交互会话递消息：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截；默认 steer 投递（可按件 followUp）；附件路径白名单把图片路径读成原生 content（不复制字节）；contract 出口为纯 .mjs；用例 144
 
@@ -289,12 +289,13 @@
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 | 2026-12-19 01:15 | 31 | 【pi:auto:boot】 开机简报：直接按下面的内容继续（不用再问「做什么」）。 [一次性指令] .pi/boot/INBOX.md（读 | `2026-12-19T01-15-10-370Z_4ed0d7df-baa5-4b96-8e82-d3c9533f66c9.jsonl` |
+| 2026-12-19 03:52 | 15 | Task: 你在仓库 /home/xuqianhui/pi-plugins（git 仓，当前 branch main、工作树干净）落地审计后 | `session.jsonl` ⤬未收藏 |
 |  | 15 | (无标题) | `bdceb76c-b645-4d4a-807a-73e8a512514c_reviewer_transcript.jsonl` ⤬未收藏 |
 | 2026-12-19 01:30 | 14 | Task: 二次只读复核（不要改文件）：/home/xuqianhui/pi-plugins/pi-project-rules 已按上一轮  | `session.jsonl` ⤬未收藏 |
 | 2026-12-19 01:33 | 13 | Task: 三次只读复核（不要改文件）：仅核验上一轮残余 4 项是否已修并实测：1) P1 自动基线未被未批准漂移覆写：会话1 init → | `session.jsonl` ⤬未收藏 |
 |  | 12 | (无标题) | `2700d49c-a849-4b99-8b1e-3b29419e729e_reviewer_transcript.jsonl` ⤬未收藏 |
+| 2026-12-19 01:44 | 11 | 介绍进度 | `2026-12-19T01-44-40-547Z_d80f572a-89d2-4f76-b68d-fa8e19ee25da.jsonl` ⤬未收藏 |
 | 2026-12-19 01:24 | 10 | Task: 独立只读复核（不要改文件）：/home/xuqianhui/pi-plugins 工作树新增 pi-project-rules  | `session.jsonl` ⤬未收藏 |
-|  | 9 | (无标题) | `b84873d2-e135-4ab8-9556-9884fc19ac22_reviewer_transcript.jsonl` ⤬未收藏 |
 
 ## 已收藏、但本期不在任何项目 top-8 的会话
 

@@ -1,6 +1,6 @@
 {
   "name": "pi-web-search-local",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "description": "Thin multi-provider web search and content extraction for pi (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl, with a local Firefox renderer as the blocked-page fallback. Credentials come from the keyring (or a 0600 .env); the same implementation backs the extension, the websearch CLI and the MCP server.",
   "type": "module",
   "license": "MIT",

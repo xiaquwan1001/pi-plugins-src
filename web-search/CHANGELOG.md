@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.5 — 2026-12-19（源码移入 src/ 形态收敛）
+
+- 包根 5 个 `.ts` 源码（index/config/providers/client/tools）移入 `src/`；同步相对 import（含 `providers.ts` 的 `../bin/browserfetch.mjs`、`bin/websearch.mjs`、`mcp-server.mjs` 与测试）；`package.json` 的 `pi.extensions` / `exports["."]` 改 `./src/index.ts`、`files` 用 `src` 替换根条目；无行为变化；用例 50 未变。
+
 ## 0.5.4 — 2026-12-18（内部依赖改 caret 范围）
 
 - 内部依赖改为 caret 范围（`^x.y.z`；仅在内部 API 不兼容变更时抬下限，不再精确 pin）；无代码/行为变化；用例 50 未变。

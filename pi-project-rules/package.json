@@ -1,6 +1,6 @@
 {
   "name": "pi-project-rules",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Project-local rules registry for pi: deterministic schema/doc-hash validation, tool-call matchers, read-the-runbook gate, single-use human confirm, rules-surface write protection, snapshot/diff drift gates and tamper detection.",
   "keywords": [
     "pi",
