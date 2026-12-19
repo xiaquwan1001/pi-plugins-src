@@ -1,0 +1,372 @@
+// core/state.mjs —— 生命周期常量、值解析、事件写入与任务读模型（不依赖事务/通知/回收）。
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { sha256Hex } from "pi-plugin-kit";
+
+import { inputError, stateError } from "../errors.mjs";
+import { parseNotifyInput } from "../mailbox.mjs";
+import { nextMarkerDir, realCwd } from "../paths.mjs";
+
+export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
+export const TERMINAL = new Set(["done", "failed", "cancelled"]);
+export const ROLES = ["worker", "researcher", "reviewer"];
+export const LEVELS = ["p0", "p1", "p2", "p3"];
+export const DEFAULT_LEVEL = "p2";
+const LEVEL_ORDER_SQL = "CASE level WHEN 'p0' THEN 0 WHEN 'p1' THEN 1 WHEN 'p2' THEN 2 WHEN 'p3' THEN 3 ELSE 9 END";
+export const ORDER_SQL = `priority DESC, ${LEVEL_ORDER_SQL} ASC, seq ASC`;
+export const LIMITS = {
+	titleChars: 160,
+	specBytes: 12 * 1024,
+	acceptanceBytes: 4 * 1024,
+	summaryChars: 600,
+	summaryLines: 6,
+	roleChars: 32,
+	lockKeyMax: 64,
+};
+export const DEFAULT_TTL_SEC = 30 * 60;
+const RESERVATION_TTL_SEC = 5 * 60;
+const DEAD_PID_GRACE_MS = 5000;
+// 0 = 不限制（默认）；正数才启用全局并发上限。
+const DEFAULT_MAX_PARALLEL = 0;
+
+export const iso = (now = Date.now()) => new Date(now).toISOString();
+
+export function hostName() {
+	return os.hostname();
+}
+
+export function newTaskId(now = Date.now()) {
+	const d = new Date(now);
+	const y = d.getUTCFullYear();
+	const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+	const day = String(d.getUTCDate()).padStart(2, "0");
+	return `t-${y}${m}${day}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+export function boardForCwd(cwd) {
+	const real = realCwd(cwd);
+	const base = path.basename(real).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "board";
+	return `${base}-${sha256Hex(real).slice(0, 8)}`;
+}
+
+export function parseTtlSec(raw, fallback = DEFAULT_TTL_SEC) {
+	if (raw === undefined || raw === null || raw === "") return fallback;
+	if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(1, Math.min(86400, Math.floor(raw)));
+	const text = String(raw).trim();
+	const m = /^(\d+)\s*(s|m|h)?$/i.exec(text);
+	if (!m) return fallback;
+	const n = Number(m[1]);
+	const unit = (m[2] ?? "s").toLowerCase();
+	const sec = n * (unit === "h" ? 3600 : unit === "m" ? 60 : 1);
+	return Math.max(1, Math.min(86400, sec));
+}
+
+export function parseLevel(raw) {
+	if (raw === undefined || raw === null || raw === "") return { level: DEFAULT_LEVEL };
+	const text = String(raw).trim().toLowerCase();
+	if (!LEVELS.includes(text)) return { error: `level must be one of ${LEVELS.join("|")}` };
+	return { level: text };
+}
+
+/**
+ * 时效时间解析：ISO 8601 或日期 YYYY-MM-DD（按 UTC 00:00 归一）；"none"/"-"/空串 表示清空（null）。
+ * undefined 表示本次不改（调用方决定默认值）。
+ */
+export function parseWhen(raw, field = "due-at") {
+	if (raw === undefined) return { value: undefined };
+	if (raw === null || raw === "" || String(raw).trim() === "" || ["none", "-", "null"].includes(String(raw).trim().toLowerCase())) {
+		return { value: null };
+	}
+	const text = String(raw).trim();
+	if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(text)) {
+		return { error: `invalid ${field}: expected ISO 8601 or YYYY-MM-DD, got ${text}` };
+	}
+	const ms = Date.parse(text.length === 10 ? `${text}T00:00:00.000Z` : text);
+	if (!Number.isFinite(ms)) return { error: `invalid ${field}: ${text}` };
+	return { value: iso(ms) };
+}
+
+function timelinessOf(row, now) {
+	const terminal = TERMINAL.has(row.state) || Boolean(row.archived_at);
+	const due = row.due_at ? Date.parse(row.due_at) : null;
+	const exp = row.expires_at ? Date.parse(row.expires_at) : null;
+	return {
+		overdue: !terminal && due !== null && now > due,
+		stale: !terminal && exp !== null && now > exp,
+	};
+}
+
+export function normalizeEvidence(value) {
+	if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+	const text = String(value ?? "").trim();
+	return text ? [text] : [];
+}
+
+export function clampSummary(text) {
+	let s = String(text ?? "").trim();
+	if (!s) s = "(empty summary)";
+	const lines = s.split(/\r?\n/).filter((line) => line.trim() !== "");
+	if (lines.length > LIMITS.summaryLines) s = lines.slice(0, LIMITS.summaryLines).join("\n");
+	if (s.length > LIMITS.summaryChars) s = `${s.slice(0, LIMITS.summaryChars - 1)}…`;
+	return s;
+}
+
+export function parseLocksJson(raw) {
+	try {
+		const p = JSON.parse(raw ?? "[]");
+		return Array.isArray(p) ? p : [];
+	} catch {
+		return [];
+	}
+}
+
+export function parseLockSpecs(list) {
+	if (!list) return { locks: [] };
+	const arr = Array.isArray(list) ? list : String(list).split(",");
+	const out = [];
+	for (const raw of arr) {
+		const item = String(raw ?? "").trim();
+		if (!item) continue;
+		const idx = item.lastIndexOf(":");
+		const hasAmount = idx > 0 && /^\d+$/.test(item.slice(idx + 1));
+		const key = hasAmount ? item.slice(0, idx) : item;
+		const amtRaw = hasAmount ? item.slice(idx + 1) : "1";
+		const amount = Number(amtRaw);
+		if (!/^[a-zA-Z0-9_.:/-]+$/.test(key) || key.length > LIMITS.lockKeyMax) {
+			return { error: `invalid lock key: ${key}` };
+		}
+		if (!Number.isInteger(amount) || amount < 1) return { error: `invalid lock amount for ${key}: ${amtRaw}` };
+		out.push({ resource: key, amount });
+	}
+	// 同一 resource 合并
+	const merged = new Map(out.map((l) => [l.resource, l]));
+	return { locks: [...merged.values()] };
+}
+
+export function appendEvent(db, { now, board, taskId, attempt, event, actor, detail }) {
+	db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail) VALUES (?,?,?,?,?,?,?)").run(
+		iso(now),
+		board ?? null,
+		taskId ?? null,
+		attempt ?? null,
+		event,
+		actor ?? null,
+		detail === undefined ? null : JSON.stringify(detail),
+	);
+}
+
+
+export function validateNotifyOverride(input) {
+	if (!input) return null;
+	if (
+		input.notifySession === undefined &&
+		input.notifyLabel === undefined &&
+		input.notify_session === undefined &&
+		input.notify_label === undefined
+	) {
+		return null;
+	}
+	const parsed = parseNotifyInput(input);
+	return parsed.error ? inputError("invalid-notify", parsed.error) : null;
+}
+
+export function depsOf(db, taskId) {
+	return db
+		.prepare("SELECT depends_on FROM task_deps WHERE task_id = ? ORDER BY depends_on")
+		.all(taskId)
+		.map((r) => r.depends_on);
+}
+
+export function waitingOn(db, taskId) {
+	const deps = depsOf(db, taskId);
+	if (deps.length === 0) return [];
+	const rows = db.prepare("SELECT id, state FROM tasks").all();
+	const byId = new Map(rows.map((r) => [r.id, r.state]));
+	return deps.filter((d) => byId.get(d) !== "done").map((d) => ({ id: d, state: byId.get(d) ?? "missing" }));
+}
+
+export function leaseOf(db, taskId) {
+	const row = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(taskId);
+	return row ? { ...row } : null;
+}
+
+function reservationOf(db, taskId) {
+	const row = db.prepare("SELECT * FROM reservations WHERE task_id = ?").get(taskId);
+	return row ? { ...row } : null;
+}
+
+function locksOfTask(db, taskId) {
+	return db
+		.prepare("SELECT resource, amount FROM resource_locks WHERE task_id = ? ORDER BY resource")
+		.all(taskId)
+		.map((r) => ({ resource: r.resource, amount: r.amount }));
+}
+
+export function notifyOfTask(db, taskId) {
+	const row = db.prepare("SELECT session, label FROM task_notify WHERE task_id = ?").get(taskId);
+	return { session: row?.session ?? null, label: row?.label ?? null };
+}
+
+export function decorate(db, row, { withToken = false, now = Date.now() } = {}) {
+	if (!row) return undefined;
+	const t = { ...row };
+	const flags = timelinessOf(row, now);
+	t.level = t.level ?? DEFAULT_LEVEL;
+	t.archived = Boolean(row.archived_at);
+	t.overdue = flags.overdue;
+	t.stale = flags.stale;
+	t.locks = parseLocksJson(t.locks_json);
+	delete t.locks_json;
+	t.notify_session = null;
+	t.notify_label = null;
+	if (row.id) {
+		const notify = notifyOfTask(db, row.id);
+		t.notify_session = notify.session;
+		t.notify_label = notify.label;
+	}
+	t.deps = depsOf(db, t.id);
+	const waiting = waitingOn(db, t.id);
+	t.waiting_on = waiting;
+	t.ready = t.state === "todo" && waiting.length === 0 && !t.stale && !t.archived;
+	if (row.result_json) {
+		try {
+			const parsed = JSON.parse(row.result_json);
+			if (parsed && typeof parsed === "object") {
+				t.gate = parsed.gate ?? null;
+				t.evidence = Array.isArray(parsed.evidence) ? parsed.evidence : [];
+				t.artifacts = Array.isArray(parsed.artifacts) ? parsed.artifacts : [];
+			}
+		} catch {
+			/* 坏 result_json 不影响读任务 */
+		}
+	}
+	const lease = leaseOf(db, t.id);
+	if (lease) {
+		const { token, ...withoutToken } = lease;
+		t.lease = withToken ? lease : withoutToken;
+	}
+	const res = reservationOf(db, t.id);
+	if (res) {
+		const { token, brief, ...withoutSecret } = res;
+		t.reservation = withToken ? res : withoutSecret;
+	}
+	return t;
+}
+
+
+export function requireTask(db, id) {
+	const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+	if (!task) return { error: stateError("task-not-found", `task not found: ${id}`) };
+	return { task };
+}
+
+export function requireLease(db, task, token) {
+	const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id);
+	if (!lease || !token || lease.token !== token) {
+		return { error: stateError("invalid-token", `invalid or stale token for task ${task.id}`) };
+	}
+	if (task.state !== "doing") return { error: stateError("invalid-state", `task ${task.id} is ${task.state}, not doing`) };
+	if (task.attempt !== lease.attempt) return { error: stateError("invalid-token", `stale attempt for task ${task.id}`) };
+	return { lease };
+}
+
+function resourceUsage(db, resource) {
+	const row = db.prepare("SELECT COALESCE(SUM(amount), 0) AS used FROM resource_locks WHERE resource = ?").get(resource);
+	return Number(row?.used ?? 0);
+}
+
+function lockCapacity(db, resource) {
+	const row = db.prepare("SELECT capacity FROM resource_caps WHERE resource = ?").get(resource);
+	return row ? Number(row.capacity) : 1;
+}
+
+export function locksAvailable(db, locks) {
+	for (const lock of locks ?? []) {
+		const used = resourceUsage(db, lock.resource);
+		const cap = lockCapacity(db, lock.resource);
+		if (used + lock.amount > cap) {
+			return { ok: false, resource: lock.resource, used, cap, need: lock.amount };
+		}
+	}
+	return { ok: true };
+}
+
+export function boardMaxParallel(db, board) {
+	const row = db.prepare("SELECT max_parallel FROM board_config WHERE board = ?").get(board);
+	return row ? Number(row.max_parallel) : 0;
+}
+
+export function boardEnabled(db, board) {
+	const row = db.prepare("SELECT enabled FROM board_config WHERE board = ?").get(board);
+	return row ? Number(row.enabled) === 1 : true;
+}
+
+function globalMaxParallel(env) {
+	const raw = env?.PI_TASKBOARD_MAX_PARALLEL;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_MAX_PARALLEL;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_PARALLEL;
+}
+
+function activeCounts(db, board, excludeTaskId = null) {
+	const exclude = excludeTaskId ?? "";
+	const boardRow = db
+		.prepare("SELECT COUNT(*) AS n FROM tasks WHERE board = ? AND state IN ('doing','reserved') AND id != ?")
+		.get(board, exclude);
+	const globalRow = db
+		.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state IN ('doing','reserved') AND id != ?")
+		.get(exclude);
+	return { board: Number(boardRow.n), global: Number(globalRow.n) };
+}
+
+export function capacityCheck(db, env, board, excludeTaskId, force) {
+	if (force) return null;
+	const counts = activeCounts(db, board, excludeTaskId);
+	const boardMax = boardMaxParallel(db, board);
+	const globalMax = globalMaxParallel(env);
+	if (boardMax > 0 && counts.board >= boardMax) {
+		return stateError("max_parallel", `board ${board} at max_parallel ${boardMax} (active=${counts.board})`);
+	}
+	if (globalMax > 0 && counts.global >= globalMax) {
+		return stateError("max_parallel", `global max_parallel ${globalMax} reached (active=${counts.global})`);
+	}
+	return null;
+}
+
+/** 只读 pi-auto 的 next marker：返回与本 cwd 匹配的那条（没有/坏 JSON 返回 null）。 */
+export function nextMarkerFor(cwd, env) {
+	try {
+		const dir = nextMarkerDir(env);
+		const files = fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
+		for (const name of files) {
+			try {
+				const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+				if (rec && typeof rec === "object" && path.resolve(String(rec.cwd ?? "")) === path.resolve(cwd)) {
+					return {
+						next: String(rec.next ?? ""),
+						todo: String(rec.todo ?? ""),
+						human: String(rec.human ?? ""),
+						at: String(rec.at ?? ""),
+						sessionId: String(rec.sessionId ?? ""),
+					};
+				}
+			} catch {
+				/* 坏 marker 跳过 */
+			}
+		}
+	} catch {
+		/* 目录不存在 = 没有 marker */
+	}
+	return null;
+}
+
+export function safeJson(text) {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return text;
+	}
+}

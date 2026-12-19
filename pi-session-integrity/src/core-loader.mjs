@@ -32,9 +32,10 @@ function resolveStateDir() {
 }
 
 /**
- * 运行时副本离开了包目录 ⇒ 裸 import（`pi-plugin-kit`）解析不到。把 kit 的两个文件复制成副本旁边的
- * `node_modules/pi-plugin-kit`，让 Node 解析从 runtime 目录就能找到它。解析/复制失败时不抛：让真正的
- * import 去报错（错误信息更贴近事实）。
+ * 运行时副本离开了包目录 ⇒ 裸 import（`pi-plugin-kit`）解析不到。把 kit 整张图（`index.mjs` + `package.json`
+ * + `src/` 递归）复制成副本旁边的 `node_modules/pi-plugin-kit`，让 Node 解析从 runtime 目录就能找到它：
+ * `index.mjs` 只是 barrel，漏掉 `src/` 会在 runtime 目录里解析不到 `pi-plugin-kit/src/*.mjs`。
+ * 解析/复制失败时不抛：让真正的 import 去报错（错误信息更贴近事实）。
  */
 function ensureKitRuntime(dir, corePath) {
   try {
@@ -43,6 +44,7 @@ function ensureKitRuntime(dir, corePath) {
     const dest = path.join(dir, "node_modules", "pi-plugin-kit");
     fs.mkdirSync(dest, { recursive: true });
     for (const name of ["index.mjs", "package.json"]) fs.copyFileSync(path.join(kitDir, name), path.join(dest, name));
+    fs.cpSync(path.join(kitDir, "src"), path.join(dest, "src"), { recursive: true });
   } catch {
     /* 让 import 自己失败，错误里有真实原因 */
   }

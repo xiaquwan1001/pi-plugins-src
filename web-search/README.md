@@ -447,7 +447,7 @@ web-search/
 ├── src/tools.ts        # the three tools' schemas + behaviour, shared by index.ts and the MCP server
 ├── mcp-server.mjs      # MCP stdio server (same tools; child_process ExecFn)
 ├── src/client.ts       # framework-agnostic core (curl execution, fallback, parsing, formatting)
-├── src/providers.ts    # the 6 provider adapters (request builder + response parser)
+├── src/providers/      # provider adapters split by backend (shared.ts + <provider>.ts + index.ts registry)
 ├── src/config.ts       # .env + JSON config resolution, credential storage
 ├── bin/websearch.mjs
 ├── bin/exec.mjs    # child_process ExecFn for both bins

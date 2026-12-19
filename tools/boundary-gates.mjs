@@ -428,7 +428,7 @@ function g4(root) {
  * 怎么弄红：在 owners∪legacy 之外的文件里写出同一个实现体即可。例如往 `pi-auto/x.ts` 写
  * `export function x(){ pi.sendUserMessage("hi"); }` ⇒ `FAIL G5:message-inject pi-auto/x.ts ...`，exit 1
  * （`node tools/boundary-gates.mjs g5 --root <临时 root>` 的阴性控制见 legs/a2-g5-negative.sh）。
- * 反过来把同一内容放进 owner 文件（如 `pi-plugin-kit/index.mjs` 里的 `claimSettleDispatch`）⇒ 合法（exit 0）。
+ * 反过来把同一内容放进 owner 文件（如 `pi-plugin-kit/src/dispatch.mjs` 里的 `claimSettleDispatch`）⇒ 合法（exit 0）。
  *
  * 棘轮语义：legacy 只许缩不许涨；新批次迁移完成（实现改为薄包装/委托）后，对应文件不再命中实现体模式，
  * 就应该从 legacy 删掉；新增第二份实现必须先改本表与 docs/capabilities.md，否则直接红。
@@ -463,7 +463,7 @@ const CAPABILITIES = [
 		// 本轮 B 批次已把 4 个审计包装改走 kit 的 appendAuditLine（对外签名/JSONL 字段不变）；
 		// 2026-12-18 lane A 又把 wechat realDeps.log 改走 appendAuditLine（maxBytes=MAX_SAFE_INTEGER 保持不轮转）。
 		// 2026-12-18 capability-converge2 lane B1 把 pi-mailbox/src/log.mjs#logLine 也改走 kit appendAuditLine，legacy 清空。
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/log.mjs"],
 		legacy: [], // 已收口
 	},
 	{
@@ -471,7 +471,7 @@ const CAPABILITIES = [
 		// 日志轮转（单代 rotateLog / 多进程唯一名 rotateLogUnique）。
 		// 按实现体判（函数体内有 statSync/renameSync）；薄包装（mailbox log.mjs 调 kit rotateLogUnique）不命中。
 		patterns: [/function\s+rotateLog(?:Unique)?\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?(?:statSync\s*\(|renameSync\s*\()/],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/log.mjs"],
 		// 2026-12-18 capability-converge2 lane B1：mailbox log.mjs#rotateLog 改为委托 kit rotateLogUnique，legacy 清空。
 		legacy: [], // 已收口
 	},
@@ -479,7 +479,7 @@ const CAPABILITIES = [
 		id: "pid-alive",
 		// pid/proc 判活（含 /proc starttime 与无 /proc 回退）。
 		patterns: [/function\s+pidAlive\s*\(/],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/proc.mjs"],
 		// 2026-12-18 lane A 收紧：mailbox presence 已纯转出 registry，不再含实现体，已从 legacy 移出。
 		// 2026-12-18 capability-converge2 lane B1：registry.mjs 的 pidAlive/readProcStart 改为薄包装 kit，legacy 清空。
 		legacy: [], // 已收口
@@ -493,7 +493,7 @@ const CAPABILITIES = [
 		],
 		// 本轮 B 批次已把 parseAfter 收进 kit，pi-auto/src/kit/duration.ts 只剩转出。
 		// 2026-12-18 lane D 把 taskboard boot.mjs 的 parseDurationMs 也收进 kit（boot.mjs 只剩转出）。
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/time.mjs"],
 		legacy: [], // 已收口
 	},
 	{
@@ -506,7 +506,7 @@ const CAPABILITIES = [
 			/function\s+guard\s*\([^)]*\)[^{]*\{[\s\S]{0,80}?try\s*\{/,
 		],
 		// 本轮 B 批次已收进 kit；pi-auto/src/kit/schedule.ts 只剩转出 + guard 注入审计回调。
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/time.mjs"],
 		legacy: [], // 已收口
 	},
 	{
@@ -518,7 +518,7 @@ const CAPABILITIES = [
 			/function\s+writeAtomic\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?renameSync\s*\(/,
 			/function\s+writeJson\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?renameSync\s*\(/,
 		],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/atomic.mjs"],
 		// 2026-12-18 lane D：taskboard pointer 的 writeAtomic 已迁 kit writeFileAtomic（文本写 + 显式
 		// 0644/0700 由 pointer 传），不再列 legacy。
 		// 2026-12-18 capability-converge2 lane B1：mailbox contract.mjs#atomicWriteJson 委托 kit writeJsonAtomic（compact/mode/fsyncDir），legacy 清空。
@@ -560,13 +560,13 @@ const CAPABILITIES = [
 			// 内联 canonPath/canonCwd（2026-12-18 mailbox 评估）：自拼 realpathSync + expandHome；薄委托 kit canonPath 不命中。
 			/function\s+(?:canonPath|canonCwd)\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?fs\.realpathSync\s*\([\s\S]{0,160}?expandHome\s*\(/,
 		],
-		// L0 owner：pi-plugin-kit/index.mjs（agentDir / homeDir / expandHome / readJson）。
+		// L0 owner：pi-plugin-kit/src/paths.mjs（agentDir / homeDir / expandHome / readJson）。
 		// 注：D2 名册根 owner registry.mjs#registryRoot 必须用 kit expandHome 拼默认根，不要自己拼 os.homedir 字面量（否则命中本 pattern）。
 		// 2026-12-18 capability-converge2 lane A/B1/B2 已把 taskboard/wechat/ecosystem/registry/mailbox/hub-client/source-gate/auto 的本地副本去清。
 		// 2026-12-18 capability-converge3 lane I 把 5 处内联存量收口：pointer/attachments/settings/web-search 迁 kit 或薄包装，
 		// pattern 扩到内联 agentDir/homeDir/`~` 展开/readJson* 写法；pi-hub-status configDir 后改走 pi-hub-client#hubConfigDir（legacy 清空）；
 		// 2026-12-18 mailbox 评估后 canonPath/canonCwd 下沉 kit 并纳入 pattern（薄委托不命中）。
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/paths.mjs"],
 		legacy: [], // 已收口（hub-status configDir 已改走 pi-hub-client#hubConfigDir）
 	},
 	{
@@ -633,7 +633,7 @@ const CAPABILITIES = [
 		id: "settle-dispatch",
 		// settle 派发仲裁（同周期只许一个派发者）。
 		patterns: [/function\s+claimSettleDispatch\s*\(/],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/dispatch.mjs"],
 		legacy: [], // 已收口：调用方（handoff / reload-queue）经 G4 表登记，不是实现
 	},
 	{
@@ -643,7 +643,7 @@ const CAPABILITIES = [
 		patterns: [
 			/function\s+globToRegExp\s*\([^)]*\)[^{]*\{[\s\S]{0,600}?(?:\(\?:\[\^\x2f\]\+\x2f\)\*|\(\?:\.\*\x2f\)\?)/,
 		],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：file-write-guard glob.ts 与 project-rules engine.mjs 均改 import kit
 	},
 	{
@@ -656,7 +656,7 @@ const CAPABILITIES = [
 			/function\s+cwdTag\s*\([^)]*\)[^{]*\{[\s\S]{0,200}?createHash\s*\(\s*["']sha256["']\s*\)/,
 			/function\s+canonicalJson\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?new WeakSet\s*\(/,
 		],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：taskboard core / project-rules engine / auto paths 均改 import kit
 	},
 	{
@@ -664,7 +664,7 @@ const CAPABILITIES = [
 		// 从 ctx 读会话 id 的唯一实现（try/catch，不可用返回 ""）。
 		// 按实现体判：function sessionIdOf 体内自己碰 sessionManager/getSessionId；薄转出/调用点兜底不命中。
 		patterns: [/function\s+sessionIdOf\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?getSessionId/],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：project-rules gate / pi-auto bg、timer 均改 import kit
 	},
 	{
@@ -674,7 +674,7 @@ const CAPABILITIES = [
 		patterns: [
 			/function\s+countSpawnsThisHour\s*\([^)]*\)[^{]*\{[\s\S]{0,1600}?reused\s*===\s*true[\s\S]{0,400}?at\s*>=\s*from[\s\S]{0,120}?at\s*<=\s*now/,
 		],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：peer-agent state 转出 kit；taskboard pump 保留读目录、计数委托 kit
 	},
 	{
@@ -696,7 +696,7 @@ const CAPABILITIES = [
 		patterns: [
 			/function\s+(?:parseCommandArgs|tokenizeCommandArgs)\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?\w+\[1\]\s*\?\?\s*\w+\[2\]\s*\?\?\s*\w+\[3\]/,
 		],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：taskboard/peer-agent extensions 只 import kit，flag 解析留原处
 	},
 	{
@@ -706,7 +706,7 @@ const CAPABILITIES = [
 		patterns: [
 			/function\s+clampGoal\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?\.slice\(\s*0\s*,\s*(?:max|AUDIT_GOAL_MAX_CHARS)/,
 		],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：handoff audit-log / peer-agent env 均改委托 kit clampText
 	},
 	{
@@ -716,7 +716,7 @@ const CAPABILITIES = [
 		patterns: [
 			/function\s+waitTimeoutMs\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?Number\.isFinite\s*\([^)]*\)\s*&&/,
 		],
-		owners: ["pi-plugin-kit/index.mjs"],
+		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：handoff wait / session-integrity commands 均改调 kit parseEnvPositiveMs
 	},
 ];

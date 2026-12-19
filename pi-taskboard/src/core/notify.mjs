@@ -1,7 +1,7 @@
 // core/notify.mjs —— 可丢旁路通知：终态/blocked 后调 mailbox-send，失败只记 event，不影响板状态。
 import { withTx } from "../db.mjs";
 import { parseNotifyInput, sendTaskNotification } from "../mailbox.mjs";
-import { appendEvent, notifyOfTask } from "./lifecycle.mjs";
+import { appendEvent, notifyOfTask } from "./state.mjs";
 
 function notifyTargetFor(db, task, input = {}) {
 	const override = parseNotifyInput(input ?? {});

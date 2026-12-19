@@ -29,6 +29,7 @@
   },
   "files": [
     "index.mjs",
+    "src",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
