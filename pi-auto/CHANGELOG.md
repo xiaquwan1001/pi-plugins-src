@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 6.1.6 — 2026-12-19（cwdTag 哈希与 sessionIdOf 下沉 pi-plugin-kit）
+
+- `cwdTag` 的 sha256 改用 kit `sha256Hex`（导出名保留）；bg/timer 的 `sessionIdOf` 改 import kit（调用点保留 `|| "unknown"` 兜底）；kit 依赖下限抬到 `^0.6.8`；用例 194 未变。
+
 ## 6.1.5 — 2026-12-18（内部依赖改 caret 范围）
 
 - 内部依赖改为 caret 范围（`^x.y.z`；仅在内部 API 不兼容变更时抬下限，不再精确 pin）；无代码/行为变化；用例 194 未变。

@@ -1,31 +1,31 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-19 10:00（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-19 11:15（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 1126 | 2026-12-18 |
-| pi-wechat-gateway | 188 | 2026-12-19 |
+| pi-agent-handoff | 1129 | 2026-12-18 |
+| pi-wechat-gateway | 187 | 2026-12-19 |
 | pi-context-readout | 75 | 2026-12-18 |
-| pi-file-write-guard | 135 | 2026-12-18 |
-| pi-web-search-local | 167 | 2026-12-18 |
-| pi-mailbox | 264 | 2026-12-18 |
-| pi-session-integrity | 116 | 2026-12-18 |
+| pi-file-write-guard | 137 | 2026-12-18 |
+| pi-web-search-local | 165 | 2026-12-18 |
+| pi-mailbox | 257 | 2026-12-18 |
+| pi-session-integrity | 114 | 2026-12-18 |
 | pi-session-registry | 8 | 2026-12-18 |
 | pi-session-inject | 8 | 2026-12-18 |
 | pi-hub-client | 11 | 2026-12-18 |
 | pi-source-gate | 11 | 2026-12-18 |
-| pi-auto | 343 | 2026-12-18 |
-| pi-reload-queue | 55 | 2026-12-18 |
+| pi-auto | 329 | 2026-12-18 |
+| pi-reload-queue | 54 | 2026-12-18 |
 | pi-plugin-kit | 83 | 2026-12-19 |
 | mcp-stdio-server | 24 | 2026-12-18 |
 | pi-plugins-ecosystem | 37 | 2026-12-19 |
 | pi-undo-stack | 37 | 2026-12-18 |
 | pi-peer-agent | 78 | 2026-12-18 |
-| pi-hub-status | 36 | 2026-12-18 |
+| pi-hub-status | 35 | 2026-12-18 |
 | pi-taskboard | 108 | 2026-12-19 |
 | pi-project-rules | 8 | 2026-12-19 |
 

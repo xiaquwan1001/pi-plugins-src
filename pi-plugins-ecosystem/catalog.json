@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.15",
+      "version": "0.3.16",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -79,7 +79,7 @@
     {
       "dir": "pi-project-rules",
       "npm": "pi-project-rules",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -94,7 +94,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "6.1.5",
+      "version": "6.1.6",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -141,7 +141,7 @@
     {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.5.4",
+      "version": "0.5.5",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -234,7 +234,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.6",
+      "version": "0.6.7",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -291,7 +291,7 @@
     {
       "dir": "pi-plugin-kit",
       "npm": "pi-plugin-kit",
-      "version": "0.6.7",
+      "version": "0.6.8",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -315,7 +315,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.3.6",
+      "version": "0.3.7",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [

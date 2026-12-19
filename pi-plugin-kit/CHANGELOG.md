@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.6.8 — 2026-12-19（L2 下沉 4 项：glob/sha256/canonicalJson/sessionIdOf/countSpawnsThisHour）
+
+- 新增导出：`globToRegExp`（统一 `**/` 语义与 `\` 归一）、`sha256Hex`、`canonicalJson`、`sessionIdOf(ctx)`（不抛，不可用返回空串）、`countSpawnsThisHour(records, now)`（跳过 reused、窗口 [now-1h, now]）。
+- 新用例 `test/sink-primitives.test.mjs`；用例 64→69。
+
 ## 0.6.7 — 2026-12-18（描述/README 刷新）
 
 - 描述/README 同步（canonPath / parseDurationMs / writeFileAtomic / expandHome 重载）+ repin 基线；用例 64 未变。

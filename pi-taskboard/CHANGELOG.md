@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.7 — 2026-12-19（sha256 与 spawn 计数判据下沉 pi-plugin-kit）
+
+- `sha256` 改 import kit `sha256Hex`；`countSpawnsThisHour` 保留读目录、计数委托 kit `countSpawnsThisHour(records, now)`（跳过 reused / 窗口 [now-1h, now]）；kit 依赖下限抬到 `^0.6.8`；用例 120 未变。
+
 ## 0.3.6 — 2026-12-19（boot-minimal：boot 名单）
 
 - `taskboard boot` 新增运行期名单叠加：`boot-list.txt`（`@at <ISO>` / `@always` 等）+ `boot-aliases.tsv`，与常驻 `boot-sessions.json` 合并（`covered`/`no-brief` 警告/`--list-file`/`--no-list`）；常驻项 `enabled:false` 不被名单同名吞掉。
