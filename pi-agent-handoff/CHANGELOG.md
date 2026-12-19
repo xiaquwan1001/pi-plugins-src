@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.10 — 2026-12-19（发布面补 docs）
+
+- `files` 补 `"docs"`（README 引用 `docs/demo.png`，此前 tarball 缺图）；无代码/行为变化；用例 140（+6 skip）未变。
+
 ## 0.13.9 — 2026-12-19（clampGoal 与 waitTimeoutMs 迁 kit）
 
 - `clampGoal` 委托 kit `clampText`（上限 200 保留）、`waitTimeoutMs` 调 kit `parseEnvPositiveMs`（默认值保留）；kit 下限 ^0.6.9；用例 140 未变（6 既有人工 skip）。

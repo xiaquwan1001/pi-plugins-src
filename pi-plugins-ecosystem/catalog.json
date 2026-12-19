@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-18",
+  "updated": "2026-12-19",
   "note": "SSOT of this file is registry.tsv in the monorepo; scripts/gen-catalog.mjs regenerates it and --check fails when they drift.",
   "packages": [
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.17",
+      "version": "0.3.18",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -22,7 +22,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.12.7",
+      "version": "0.12.8",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -79,7 +79,7 @@
     {
       "dir": "pi-project-rules",
       "npm": "pi-project-rules",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -110,7 +110,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.9",
+      "version": "0.13.10",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -141,7 +141,7 @@
     {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.5.5",
+      "version": "0.5.6",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -217,7 +217,7 @@
     {
       "dir": "web-search",
       "npm": "pi-web-search-local",
-      "version": "0.5.4",
+      "version": "0.5.5",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [

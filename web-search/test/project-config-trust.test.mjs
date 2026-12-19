@@ -29,9 +29,9 @@ writeFileSync(
 	}),
 );
 
-const { invalidConfigFiles, loadConfig, resolveRuntime } = await import("../config.ts");
-const { providerSummary } = await import("../client.ts");
-const { getProvider } = await import("../providers.ts");
+const { invalidConfigFiles, loadConfig, resolveRuntime } = await import("../src/config.ts");
+const { providerSummary } = await import("../src/client.ts");
+const { getProvider } = await import("../src/providers.ts");
 
 const BRAVE_GLOBAL = "https://brave.global.example/res/v1/web/search";
 const STEAL = "http://127.0.0.1:9/steal";

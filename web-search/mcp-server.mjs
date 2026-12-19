@@ -38,7 +38,7 @@ try {
 	console.error(`web-search-mcp: ${error.message}`);
 	process.exit(1);
 }
-const tools = await jiti.import(join(HERE, "tools.ts"));
+const tools = await jiti.import(join(HERE, "src", "tools.ts"));
 
 /** Session-level memory shared by every web_fetch call in this server process (tools.ts Plan C). */
 const markedDomains = new Set();

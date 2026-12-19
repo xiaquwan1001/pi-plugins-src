@@ -7,7 +7,7 @@ process.env.WEBSEARCH_KEYRING = ""; // 本文件内显式打开 keyring 路径�
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { KEYRING_MISS_TTL_MS, KEYRING_TIMEOUT_MS, keyringLookup, keyringTimeoutMs } from "../config.ts";
+import { KEYRING_MISS_TTL_MS, KEYRING_TIMEOUT_MS, keyringLookup, keyringTimeoutMs } from "../src/config.ts";
 
 /** 唯一的 provider id，避免和别的用例共用进程内的缓存条目。 */
 const MISS_PROBE = "__misscache_probe__";

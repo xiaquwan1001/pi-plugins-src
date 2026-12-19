@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.6 — 2026-12-19（发布面补 docs）
+
+- `files` 补 `"docs"`（README 引用 `docs/demo.png`，此前 tarball 缺图）；无代码/行为变化；用例 100 未变。
+
 ## 0.5.5 — 2026-12-19（`globToRegExp` 下沉 pi-plugin-kit）
 
 - 本地 `globToRegExp` 实现删除改 import kit（行为等价，`matchesAnyGlob` 保持）；kit 依赖下限抬到 `^0.6.8`；用例 100 未变。

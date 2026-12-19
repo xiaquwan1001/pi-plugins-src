@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.18 — 2026-12-19（catalog 刷新）
+
+- catalog 刷新：mailbox 0.12.8 / project-rules 0.2.0 / handoff 0.13.10 / file-write-guard 0.5.6 / web-search 0.5.5 + 自版本 0.3.18；同步测试夹具版本断言；用例 23 未变。
+
 ## 0.3.17 — 2026-12-19（catalog 版本刷新）
 
 - catalog 刷新：kit 0.6.9 / registry 0.1.5 / taskboard 0.3.8 / peer-agent 0.6.8 / handoff 0.13.9 / integrity 0.10.6 + 自版本 0.3.17；用例 23 未变。
