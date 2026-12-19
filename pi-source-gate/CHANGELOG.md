@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.5 — 2026-12-19（README 补 install/排障主题）
+
+- README 补 install/troubleshoot 主题（plugin-review 分层体检）；无代码/行为变化；用例 17 未变。
+
 ## 0.1.4 — 2026-12-18（内部依赖改 caret 范围）
 
 - 内部依赖改为 caret 范围（`^x.y.z`；仅在内部 API 不兼容变更时抬下限，不再精确 pin）；无代码/行为变化；用例 17 未变。

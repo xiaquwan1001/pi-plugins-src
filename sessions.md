@@ -1,24 +1,24 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-19 13:26（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-19 14:02（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 1162 | 2026-12-19 |
+| pi-agent-handoff | 1166 | 2026-12-19 |
 | pi-wechat-gateway | 191 | 2026-12-19 |
 | pi-context-readout | 75 | 2026-12-18 |
 | pi-file-write-guard | 141 | 2026-12-19 |
 | pi-web-search-local | 171 | 2026-12-19 |
-| pi-mailbox | 266 | 2026-12-19 |
+| pi-mailbox | 270 | 2026-12-19 |
 | pi-session-integrity | 119 | 2026-12-19 |
 | pi-session-registry | 12 | 2026-12-19 |
 | pi-session-inject | 8 | 2026-12-18 |
 | pi-hub-client | 13 | 2026-12-19 |
 | pi-source-gate | 11 | 2026-12-18 |
-| pi-auto | 333 | 2026-12-19 |
+| pi-auto | 341 | 2026-12-19 |
 | pi-auto-core | 0 | — |
 | pi-auto-timer | 0 | — |
 | pi-auto-bg | 1 | 2026-12-19 |
@@ -97,7 +97,7 @@
 |  | 39 | (无标题) | `d5c7a2cb-5c28-4efa-bb95-620bbb80a2c9_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-17 04:52 | 30 | 继续清理和精简pi agent的各种运维、管理和经验内容，找出被插件脚本取代或者本身过时需淘汰的部分，或者重复需删掉的部分。单独提交以免干扰 | `2026-12-17T04-52-15-442Z_3c2cf98d-9310-40a6-b795-a568f2857865.jsonl` |
 
-## pi-mailbox — 给正在跑的交互会话递消息：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截；默认 steer 投递（可按件 followUp）；附件路径白名单把图片路径读成原生 content（不复制字节）；contract 出口为纯 .mjs；用例 144
+## pi-mailbox — 给正在跑的交互会话递消息：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截；默认 steer 投递（可按件 followUp）；附件路径白名单把图片路径读成原生 content（不复制字节）；contract 出口为纯 .mjs；用例 145
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -171,7 +171,7 @@
 | 2026-12-18 15:29 | 2 | 明早需要自动化的项目：lob、y700、pi hub、plugin、cross gate | `2026-12-18T15-29-09-101Z_17a08a19-02ed-430f-9e34-24fad1e4a406.jsonl` |
 | 2026-12-18 13:35 | 2 | 请继续我们的自研插件的重构。我们已经做了什么？还有哪些没做 | `2026-12-18T13-35-49-019Z_4cdd1ff9-c73d-4372-b046-b9dc9ab7e840.jsonl` |
 
-## pi-auto — pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + 只读判活契约出口 pi-auto-unattended/contract（AUTO_API_VERSION=2；auto_timer/auto_bg 在 pi-auto-timer / pi-auto-bg）；自唤醒走 pi.sendUserMessage，跨进程投递归 pi-mailbox；用例 150
+## pi-auto — pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + 只读判活契约出口 pi-auto-unattended/contract（AUTO_API_VERSION=2；auto_timer/auto_bg 在 pi-auto-timer / pi-auto-bg）；自唤醒走 pi.sendUserMessage，跨进程投递归 pi-mailbox；用例 158
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|

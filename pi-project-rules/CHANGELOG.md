@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.1 — 2026-12-19（README 补 install/排障主题）
+
+- README 补 install/troubleshoot 主题（plugin-review 分层体检）；无代码/行为变化；用例 23 未变。
+
 ## 0.2.0 — 2026-12-19（包根 exports 对齐插件约定，破坏性）
 
 - **破坏性**：`exports["."]` 从 `./src/engine.mjs` 改为 `./extensions/project-rules.ts`（对齐 pi 插件包根约定）；engine 库面改为显式子路径 `exports["./engine"] = "./src/engine.mjs"`；仓内无包根 import 消费方，仓外原 `import "pi-project-rules"` 须改 `import "pi-project-rules/engine"`；用例 23 未变。

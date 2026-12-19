@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.12 — 2026-12-19（扩展入口拆 extensions/parts 子模块）
+
+- `extensions/pi-agent-handoff.ts`（470 行）只留路径常量/运行时创建/`export default` 装配；工具面/命令面/事件面/运行时拆到 `extensions/parts/{tools,commands,events,runtime}.ts`；注册顺序、行为与导出不变。
+- 依赖入口源码文本的用例与契约 C14/C15 同步读取 entry+parts（判据不放宽；parts 不可读显式失败）；用例 140（+6 skip）未变。
+
 ## 0.13.11 — 2026-12-19（注释与旧路径引用清理）
 
 - 清理 `extensions/pi-agent-handoff.ts` / `src/providers/hub.ts` 的臃肿注释与旧路径引用；无代码/行为变化；用例 140（+6 人工 skip）未变。

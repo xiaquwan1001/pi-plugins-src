@@ -1,6 +1,6 @@
 {
   "name": "pi-session-inject",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Session message injection: a zero-dependency Node library for the single sendUserMessage call surface (option normalization, argument shape, command channel, sync-throw wrapper, stale-context predicate).",
   "keywords": [
     "pi",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1 — 2026-12-19（delivery.ts 拆 plan/drain 子模块）
+
+- `src/delivery.ts`（730 行）拆为 `src/delivery/plan.ts`（纯决策：类型/常量/`planDelivery` 等）+ `src/delivery/drain.ts`（台账/`drainInbox` 等副作用）；`delivery.ts` 保留纯 re-export barrel，公开导出 13 值 + 8 类型不变，行为/文本/状态格式不变。
+- 用例 144 → 145（新增 barrel 导出面回归断言）。
+
 ## 0.13.0 — 2026-12-19（发布面收口：契约 gate/快照/契约文档外置）
 
 - 破坏性发布面：`bin/contract-check.mjs`、`bin/contract-c29.mjs`、`bin/core-exports.snapshot.txt`、`contract.md` 移出 tarball；契约门迁到仓级 `tests/contracts/`，契约文档迁 `docs/contract-mailbox.md`（仓外引用 `pi-mailbox/contract.md` 会断）。
