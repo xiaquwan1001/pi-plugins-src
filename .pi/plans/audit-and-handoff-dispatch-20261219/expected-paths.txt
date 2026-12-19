@@ -6,3 +6,5 @@ pi-auto/
 pi-auto-bg/
 pi-file-write-guard/
 pi-taskboard/
+package-lock.json
+pi-plugins-ecosystem/

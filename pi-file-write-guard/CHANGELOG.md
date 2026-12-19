@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布 — 过时 legacy 配置说明清理（无行为变化）
+## 0.5.9 — 2026-12-19（过时 legacy 配置说明清理）
 
 - 修正 `mode` / `requireRead` / `checkStaleness` 的过时文案：不再声称「0.4 删除」（当前 0.5.8 仍保留兼容），统一注明「兼容别名、仍然生效，移除按破坏性版本公告」；涉及 `src/config.ts` 类型注释、`extensions/write-guard.ts` 注释/通知、`README.md` / `README.zh-CN.md`。
 - README 配置示例移除 legacy `mode` 键（配置表仍保留说明）；解析与行为不变，测试不回归。

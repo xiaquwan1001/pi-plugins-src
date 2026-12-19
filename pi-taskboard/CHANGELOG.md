@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-19（schema v4 检查点 + brief 暴露进度事实）
+## 0.3.12 — 2026-12-19（schema v4 检查点 + brief 暴露进度事实）
 
 - `src/db.mjs`：`SCHEMA_VERSION` 3→4；`tasks` 新增 `checkpoints_json TEXT NOT NULL DEFAULT '[]'`，`migrateSchema` 增量加列（旧库/重复打开幂等，新库建表即含列）。
 - `taskboard progress <id> --token T` 新增可选 `--checkpoints '<JSON array>'`（替换式写 `checkpoints_json`）：校验 JSON 数组、元素为对象且至少含 `id`/`title`/`status`，`status ∈ pending|doing|done|failed|unverified`，`evidence/commit/verifiedBy/at` 仅接受字符串；坏输入 exit 2 `invalid-checkpoints`。原 `--percent`/`--note` 行为与事件审计保留，检查点写入记 `checkpoints` 事件（带完整检查点数组）。

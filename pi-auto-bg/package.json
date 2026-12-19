@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-bg",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Background command plugin extracted from pi-auto: registers auto_bg (run/list/tail/cancel) that wakes the owning session when a detached command finishes, with timeout kill fallback and bg/<pid>.json ownership. Depends on pi-auto-core / pi-session-inject / pi-plugin-kit.",
   "keywords": [
     "pi-package",

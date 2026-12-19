@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — next marker v2 增量字段 + 裸 off 清本会话旧 marker
+## 7.1.1 — 2026-12-19（next marker v2 增量字段 + 裸 off 清本会话旧 marker）
 
 - `NextMarker` 向后兼容增量：新增可选 `taskId?: string`、`attempt?: number`、`stage?: string`、`checkpoints?: Array<{id,title,status:"pending"|"doing"|"done"|"failed"|"unverified",evidence?,commit?,verifiedBy?,at?}>`；`writeNextMarker`/`WriteMarkerInput` 接受它们，**只在实际传入时写出**，不传时落盘 JSON 键集与旧 `version:1` 形状逐键一致（旧精确 keys 断言保留为阴性对照）。
 - `auto_switch({action:"off", ...})` 工具 schema/execute 增加可选 `taskId`、`checkpoints`（数组，含 status enum）；description 简短说明。
