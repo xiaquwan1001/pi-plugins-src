@@ -80,7 +80,7 @@ pi-wechat-gateway install | uninstall | run | help
 
 **退出码**（全包统一口径）：`0` 成功 ／ `1` 操作失败（systemctl/配对进程本身报错，可能自愈）／
 `2` 用法错（参数不对、非交互终端缺 `--yes`）／`3` 前置不满足（没凭据、单元没装 —— 跑一条命令就能解决）／
-`4` 环境不可用（没有 systemd user 会话、systemd 操作失败）／`78` 配置错（第三方微信 SDK 探针缺符号、
+`4` 环境不可用（没有 systemd user 会话、systemd 操作失败）／`78` 配置错（vendor 协议层探针缺符号、
 当前 node 没有内置 TypeScript 支持、生成的单元自检失败）。
 
 ## 入站投递：只有一条路
@@ -126,13 +126,32 @@ pi-wechat-gateway install | uninstall | run | help
 
 *实机截图：`pi-wechat-gateway` 的子命令（登录/发消息/路由/服务管理都在这一个入口）。*
 
-协议层取腾讯官方 `@tencent-weixin/openclaw-weixin`（MIT）的**纯协议模块**，不复用它的 OpenClaw 宿主层：
+## 协议层（vendored，0.11.0 起）
 
-| 用到的 | 不用（绑 OpenClaw） |
+协议层来自腾讯官方 `@tencent-weixin/openclaw-weixin` **2.4.10**（MIT）的**纯协议文件闭包**，已 vendor 到本包
+`src/vendor/openclaw-weixin/`：14 个 `dist/src/**/*.js` 文件（保留上游相对目录结构）+ 3 个本地 shim
+（`shims/account-id.js`、`shims/config-mutation.js`、`shims/temp-path.js`）+ `LICENSE` + `SOURCE.md`。
+本包**不再声明/安装** `@tencent-weixin/openclaw-weixin`（旧依赖会经 peerDependency 拖入 `openclaw` /
+`@openclaw/*` / `zod` 等数百 MB 的 OpenClaw 宿主包）；安装面只剩内部包与 `qrcode-terminal`。
+来源版本、完整文件清单、相对上游的本地改动与升级步骤见 `src/vendor/openclaw-weixin/SOURCE.md`。
+
+| 用到的本地 vendor 文件 | 说明 |
 |---|---|
-| `dist/src/api/api.js`（getUpdates / sendMessage / getUploadUrl…） | `channel.js` / `monitor.js` / `process-message.js` |
-| `dist/src/api/session-guard.js`（`-14` 会话失效语义） | `authorization.js` / `outbound-hooks.js` / `typing.js` |
-| `dist/src/messaging/send.js`（分片/媒体/markdown） | `index.js`（OpenClaw plugin 入口） |
+| `dist/src/api/api.js` + `api/types.js` | iLink 请求头（`iLink-App-Id: bot`、`iLink-App-ClientVersion` 由 vendor 版本 `2.4.10` 算出）、`getUpdates` / `notifyStart` / `notifyStop`、`parseWeixinApiJson`、`ret=-2` 语义 |
+| `dist/src/messaging/send.js`（及其闭包 inbox/quote/markdown 等） | `sendMessageWeixin` 文本发送与返回体 `{ messageId, serverMessageId? }` |
+| `dist/src/auth/login-qr.js`（及其闭包 accounts/pairing） | `startWeixinLoginWithQr` / `waitForWeixinLogin` 扫码配对 |
+| `dist/src/util/logger.js`、`storage/state-dir.js`、`random.js`、`redact.js` | 日志 / 状态目录 / ID / 脱敏 |
+
+本地适配（不改变线上 wire 行为）：
+
+- 3 个 `openclaw/plugin-sdk/*` 依赖由本地 shim 顶替：`normalizeAccountId` 等价实现；`mutateConfigFile` 为 no-op
+  （闭包里只有登录后的 `triggerWeixinChannelReload` 调它，独立网关没有 OpenClaw 宿主配置）；`resolvePreferredOpenClawTmpDir`
+  指向 `<stateDir>/openclaw-weixin/logs/`，不再写公共 `/tmp/openclaw`。
+- `storage/state-dir.js` 改读 `PI_WECHAT_STATE`（默认 `~/.pi/wechat`），不再读 `~/.openclaw`；可选配置
+  `channels["openclaw-weixin"].routeTag/botAgent` 只从显式 `OPENCLAW_CONFIG` 或 `<stateDir>/openclaw.json` 读，
+  缺省为空（不发 `SKRouteTag`，`bot_agent` 用上游默认 `OpenClaw`）；登录账号索引读 `<stateDir>/openclaw-weixin/accounts.json`，
+  缺文件返回 `[]`。
+- **Node 前提**：Node >= 22.19（无构建步骤；`.ts` 擦类型 + vendor `.js` 直接运行）。
 
 ## 数据流
 
@@ -246,7 +265,7 @@ pi-wechat-gateway install | uninstall
 - **`start`/`restart` 先 `systemctl --user reset-failed`**：短时间内反复重启会触发 systemd 启动限流，
   单元停在 `failed`，后续 `start` 只会打一行提示（网关静默停着，微信那边就是没反应）。
 - 退出码：`0` 成功 / `1` 操作失败 / `2` 用法错 / `3` 前置不满足（没凭据、单元没装）/ `4` 环境不可用（没有
-  systemd user 会话）/ `78` 配置错（SDK 探针缺符号等）。
+  systemd user 会话）/ `78` 配置错（vendor 探针缺符号等）。
 - 单测里 **`PI_WECHAT_SYSTEMD=off`**：systemd user manager 是按用户的，不受 `HOME` 隔离，测试真调
   `systemctl` 会停掉生产网关（2026-12-04 被 `ops.test` 的 clear 用例实锤过一次）。
 

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.11.0 — 2026-12-19（剥离 `@tencent-weixin/openclaw-weixin` 依赖：vendor 14 文件闭包 + 3 个本地 shim）
+
+- **安装面变化**：`dependencies` 删除 `@tencent-weixin/openclaw-weixin: 2.4.10`。此前它作为 peerDependency 拖入
+  `openclaw` / `@openclaw/*` / `zod`（本机实测 `node_modules/openclaw` 432M、`@openclaw` 92M、`zod` 8.2M）；
+  删除后网关安装/打包不再需要它们。`qrcode-terminal 0.12.0` 与内部依赖保留。
+- **vendored 协议层**：把上游 `@tencent-weixin/openclaw-weixin@2.4.10`（MIT）的 14 个 `dist/src/**/*.js` 纯协议文件
+  （从 `api/api.js`、`messaging/send.js`、`auth/login-qr.js` 三个入口按相对 import 复算的闭包，约 118.8 KB）
+  拷入 `src/vendor/openclaw-weixin/`，保留相对目录结构；附 `LICENSE` 与 `SOURCE.md`（来源版本、文件清单、本地改动、
+  升级步骤）。元数据 `package.json` 自持 `ilink_appid: "bot"` 与 `version: "2.4.10"`，线上 wire 行为不变
+  （`iLink-App-Id` / `iLink-App-ClientVersion` / `base_info.channel_version` / `parseWeixinApiJson` / `ret=-2`）。
+- **3 个本地 shim**（`src/vendor/openclaw-weixin/shims/`）：
+  - `account-id.js`：等价 `normalizeAccountId` / `normalizeOptionalAccountId`；
+  - `config-mutation.js`：`mutateConfigFile` no-op（闭包里仅登录后的 `triggerWeixinChannelReload` 调用，无宿主配置可改）；
+  - `temp-path.js`：`resolvePreferredOpenClawTmpDir` 指向 `<stateDir>/openclaw-weixin/logs/`，不再往 `/tmp/openclaw` 追加。
+- **`~/.openclaw` 读取/写入剥离**：`storage/state-dir.js` 改为 `PI_WECHAT_STATE`（默认 `~/.pi/wechat`），不再默认
+  读 `~/.openclaw`；登录账号索引读 `<stateDir>/openclaw-weixin/accounts.json`（缺文件返回 `[]`），可选
+  `routeTag` / `botAgent` 只从显式 `OPENCLAW_CONFIG` 或 `<stateDir>/openclaw.json` 读，缺省为空值。
+- **引用与探针**：`src/gateway.ts`、`src/login-worker.ts` 改相对 import 本地 vendor；`src/vendor-probe.ts` 改探本地
+  vendor（`VENDOR_PACKAGE = "src/vendor/openclaw-weixin"`、`PINNED_VENDOR_VERSION = "2.4.10"`、`VENDOR_SURFACE` 本地路径），
+  错误提示改为指向 `SOURCE.md` 升级步骤；`src/vendor-shims.d.ts` 去掉旧外部 ambient module 声明（本地 vendor `.js`
+  由 tsconfig `allowJs` 推断），`qrcode-terminal` 声明保留。
+- **契约/测试**：`tests/contracts/contract-check.mjs` C9 改为断言外部依赖不存在 + vendor 元数据 `version=2.4.10` /
+  `ilink_appid=bot`；C10 保留 `getUpdates`/`sendMessageWeixin` 检查并真正 import 本地 vendor 校验 4 个符号；
+  `test/fixtures/vendor-stub-hook.mjs` 与 `test/vendor-probe.test.mjs` 改本地 vendor 路径并补 wire 头/`buildBaseInfo`/
+  `parseWeixinApiJson` 断言；`test/npm-install.test.mjs` 断言 tarball 带 vendor 文件+LICENSE、安装树不含
+  `openclaw`/`@openclaw`/`@tencent-weixin`。用例数保持 101。
+- 文档：`README.md` 协议层章节改成 vendor 事实（来源/版本/文件面/3 个 shim/Node 前提/安装面变化）；
+  同步 `registry.tsv`、根 `README.md`、`pi-plugins-ecosystem/catalog.json`。
+
 ## 0.10.8 — 2026-12-19（默认静音 + context-stale 重试收敛 + homeDir 走 kit）
 
 - **出站默认静音**：`drainOutbox` 只有当本地日历日收到过本人入站消息（`handleInbound` 且 `from` 匹配

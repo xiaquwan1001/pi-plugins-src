@@ -1,5 +1,5 @@
-// 把深引的第三方 `@tencent-weixin/openclaw-weixin/dist/**` 换成只剩 getUpdates 的桩，
-// 用来证明「缺符号 ⇒ 网关不启动、非 0 退出」这条响亮的失败路径（真包在 CI 里可能没装/换版）。
+// 把本地 vendored `src/vendor/openclaw-weixin/dist/**` 换成只剩 getUpdates 的桩，
+// 用来证明「缺符号 ⇒ 网关不启动、非 0 退出」这条响亮的失败路径（不依赖真 vendor 内容）。
 // 用法：node --import ./test/fixtures/vendor-stub-hook.mjs src/main.ts run
 import { registerHooks } from "node:module";
 
@@ -12,7 +12,7 @@ export async function getUpdates() {
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
-		if (specifier.startsWith("@tencent-weixin/openclaw-weixin/dist/")) {
+		if (specifier.replaceAll("\\", "/").includes("vendor/openclaw-weixin/dist/")) {
 			return { url: STUB_URL, shortCircuit: true };
 		}
 		return nextResolve(specifier, context);

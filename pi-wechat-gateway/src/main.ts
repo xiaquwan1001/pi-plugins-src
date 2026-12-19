@@ -358,7 +358,7 @@ async function main(): Promise<number> {
 	}
 
 	if (cmd === "drain-once") {
-		// 深引第三方 dist/：发不出去就是静默失败，先确认 4 个符号还在（缺即非 0 退出）。
+		// 本地 vendored 协议层：发不出去就是静默失败，先确认 4 个符号还在（缺即非 0 退出）。
 		if (!(await reportVendorProbe())) return EXIT_CONFIG;
 		ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });
 		const deps: GatewayDeps = realDeps(p.log, cfg);
@@ -410,7 +410,7 @@ async function main(): Promise<number> {
 		console.error(`没有可用凭据（${cfg.credentialsFile}）。先跑：pi-wechat-gateway login`);
 		return EXIT_PRECONDITION;
 	}
-	// 启动前置：第三方 SDK 的 4 个符号（getUpdates / sendMessageWeixin / notifyStart / notifyStop）
+	// 启动前置：vendored 协议层的 4 个符号（getUpdates / sendMessageWeixin / notifyStart / notifyStop）
 	// 缺一个就不启动 —— 否则失败姿势是「日志里 poll-failed + 退避 + 收不到消息」。
 	if (!(await reportVendorProbe())) return EXIT_CONFIG;
 	ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });

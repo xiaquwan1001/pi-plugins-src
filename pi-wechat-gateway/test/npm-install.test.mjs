@@ -75,6 +75,19 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 		const pkg = JSON.parse(readFileSync(join(prefix, "node_modules", "pi-wechat-gateway", "package.json"), "utf8"));
 		assert.equal(pkg.bin["pi-wechat-gateway"], "bin/pi-wechat-gateway.mjs", "bin 必须指向包装器，不能是 .ts（Node 拒绝剥离 node_modules 下的 .ts）");
 		assert.equal(existsSync(join(prefix, "node_modules", "pi-wechat-gateway", "src", "main.ts")), true, "files 必须带上 src");
+		// vendored 协议层必须随包发布，且安装面不再有 openclaw 依赖
+		const vendorRoot = join(prefix, "node_modules", "pi-wechat-gateway", "src", "vendor", "openclaw-weixin");
+		assert.equal(existsSync(join(vendorRoot, "dist", "src", "api", "api.js")), true, "tarball 必须包含 vendor 闭包");
+		assert.equal(existsSync(join(vendorRoot, "LICENSE")), true, "tarball 必须包含 vendor LICENSE");
+		const vendorMeta = JSON.parse(readFileSync(join(vendorRoot, "package.json"), "utf8"));
+		assert.equal(vendorMeta.version, "2.4.10");
+		assert.equal(vendorMeta.ilink_appid, "bot");
+		assert.equal("@tencent-weixin/openclaw-weixin" in (pkg.dependencies ?? {}), false, "不再声明外部 openclaw-weixin 依赖");
+		assert.equal("openclaw" in (pkg.dependencies ?? {}), false, "不声明 openclaw 依赖");
+		const topLevel = new Set(readdirSync(join(prefix, "node_modules")));
+		for (const forbidden of ["openclaw", "@openclaw", "@tencent-weixin"]) {
+			assert.equal(topLevel.has(forbidden), false, `安装树不应出现 ${forbidden}`);
+		}
 
 		const env = { ...process.env, HOME: home, PI_WECHAT_STATE: join(root, "state"), PI_WECHAT_SYSTEMD: "off" };
 		const status = await run(bin, ["status"], { env, cwd: home });

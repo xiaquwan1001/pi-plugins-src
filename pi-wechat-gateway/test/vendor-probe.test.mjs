@@ -10,6 +10,7 @@ import test from "node:test";
 import {
 	PINNED_VENDOR_VERSION,
 	VENDOR_SURFACE,
+	installedVendorVersion,
 	probeVendor,
 	reportVendorProbe,
 	vendorHint,
@@ -32,26 +33,48 @@ const importerOf = (surface) => async (specifier) => surface[specifier] ?? {};
 test("4 个符号都在时探针通过", async () => {
 	const result = await probeVendor(
 		importerOf({
-			"@tencent-weixin/openclaw-weixin/dist/src/api/api.js": {
+			"./vendor/openclaw-weixin/dist/src/api/api.js": {
 				getUpdates: FULL.getUpdates,
 				notifyStart: FULL.notifyStart,
 				notifyStop: FULL.notifyStop,
 			},
-			"@tencent-weixin/openclaw-weixin/dist/src/messaging/send.js": { sendMessageWeixin: FULL.sendMessageWeixin },
+			"./vendor/openclaw-weixin/dist/src/messaging/send.js": { sendMessageWeixin: FULL.sendMessageWeixin },
 		}),
 	);
 	assert.equal(result.ok, true);
 	assert.deepEqual(result.warnings, [], "版本与锁定值相同时不提示");
+
+	// 真 vendor（本地 14 文件闭包）必须能被探针加载，且 wire 元数据不变
+	const real = await probeVendor();
+	assert.equal(real.ok, true, "本地 vendor 的 4 个符号必须都在");
+	assert.equal(installedVendorVersion(), PINNED_VENDOR_VERSION);
+	const api = await import("../src/vendor/openclaw-weixin/dist/src/api/api.js");
+	const calls = [];
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async (url, init) => {
+		calls.push({ url: String(url), init });
+		return new Response(JSON.stringify({ ret: 0, msgs: [] }), { status: 200, headers: { "content-type": "application/json" } });
+	};
+	try {
+		await api.notifyStart({ baseUrl: "https://example.invalid", token: "t" });
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].init.headers["iLink-App-Id"], "bot");
+	assert.equal(calls[0].init.headers["iLink-App-ClientVersion"], String((2 << 16) | (4 << 8) | 10));
+	assert.deepEqual(api.buildBaseInfo(), { channel_version: "2.4.10", bot_agent: "OpenClaw" });
+	assert.equal(api.parseWeixinApiJson('{"ret":-2,"message_id":1234567890123456789}').message_id, "1234567890123456789");
 });
 
 test("版本号与锁定值不同但符号齐全：只 warning，不阻断启动", async () => {
 	const all = importerOf({
-		"@tencent-weixin/openclaw-weixin/dist/src/api/api.js": {
+		"./vendor/openclaw-weixin/dist/src/api/api.js": {
 			getUpdates: FULL.getUpdates,
 			notifyStart: FULL.notifyStart,
 			notifyStop: FULL.notifyStop,
 		},
-		"@tencent-weixin/openclaw-weixin/dist/src/messaging/send.js": { sendMessageWeixin: FULL.sendMessageWeixin },
+		"./vendor/openclaw-weixin/dist/src/messaging/send.js": { sendMessageWeixin: FULL.sendMessageWeixin },
 	});
 	const result = await probeVendor(all, () => "9.9.9");
 	assert.equal(result.ok, true, "接口在就照常启动");
@@ -70,8 +93,8 @@ test("版本号与锁定值不同但符号齐全：只 warning，不阻断启动
 test("缺符号时探针点名缺的那几个，并给出可操作建议", async () => {
 	const result = await probeVendor(
 		importerOf({
-			"@tencent-weixin/openclaw-weixin/dist/src/api/api.js": { getUpdates: FULL.getUpdates },
-			"@tencent-weixin/openclaw-weixin/dist/src/messaging/send.js": {},
+			"./vendor/openclaw-weixin/dist/src/api/api.js": { getUpdates: FULL.getUpdates },
+			"./vendor/openclaw-weixin/dist/src/messaging/send.js": {},
 		}),
 		() => PINNED_VENDOR_VERSION,
 	);
@@ -89,7 +112,7 @@ test("模块解析失败（上游加了 exports / 换了目录）也算缺符号
 	assert.equal(result.ok, false);
 	assert.equal(result.problems.length, VENDOR_SURFACE.length);
 	assert.match(result.problems[0], /无法 import/);
-	assert.match(vendorHint("9.9.9"), /当前安装 9\.9\.9/);
+	assert.match(vendorHint("9.9.9"), /当前 vendor 版本是 9\.9\.9/);
 });
 
 test("reportVendorProbe 把清单与建议逐行打到日志里（非 0 退出的前一步）", async () => {
@@ -97,15 +120,15 @@ test("reportVendorProbe 把清单与建议逐行打到日志里（非 0 退出�
 	const ok = await reportVendorProbe(
 		(line) => lines.push(line),
 		importerOf({
-			"@tencent-weixin/openclaw-weixin/dist/src/api/api.js": { getUpdates: FULL.getUpdates },
-			"@tencent-weixin/openclaw-weixin/dist/src/messaging/send.js": {},
+			"./vendor/openclaw-weixin/dist/src/api/api.js": { getUpdates: FULL.getUpdates },
+			"./vendor/openclaw-weixin/dist/src/messaging/send.js": {},
 		}),
 	);
 	assert.equal(ok, false);
 	assert.match(lines[0], /启动失败/);
 	assert.ok(lines.some((line) => /缺符号：notifyStart, notifyStop/.test(line)), lines.join(" | "));
 	assert.ok(lines.some((line) => /sendMessageWeixin/.test(line)));
-	assert.ok(lines.some((line) => /npm install/.test(line)), "给出修复命令");
+	assert.ok(lines.some((line) => /SOURCE\.md/.test(line)), "给出修复命令");
 });
 
 test("run 子命令：第三方接口不匹配 ⇒ 退出码 78（配置错），且不起轮询/不写心跳", async () => {
