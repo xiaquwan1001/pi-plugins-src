@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 /**
  * MCP stdio server for the web-search provider registry.
  *
@@ -15,14 +15,13 @@
  *
  * Diagnostics go to stderr only — stdout carries the protocol.
  */
-import { createRequire } from "node:module";
+import { createRequire, register } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { serveStdio } from "mcp-stdio-server";
 
 import { spawnExec } from "./bin/exec.mjs";
-import { loadSourceJiti } from "./bin/jiti.mjs";
 
 const require = createRequire(import.meta.url);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -31,14 +30,23 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "web-search", version: require("./package.json").version };
 
-let jiti;
+// 本包源码是 .ts：注册「擦类型」loader（见 bin/ts-strip-loader.mjs），之后用原生 import() 载入。
 try {
-	jiti = loadSourceJiti(import.meta.url);
+	register("./bin/ts-strip-loader.mjs", import.meta.url);
 } catch (error) {
-	console.error(`web-search-mcp: ${error.message}`);
+	// 有的发行版 Node 编译时关掉了 TypeScript 支持（ERR_NO_TYPESCRIPT）；原因说清楚，不吞退出码。
+	if (error?.code === "ERR_NO_TYPESCRIPT" || /TypeScript support/.test(String(error?.message))) {
+		console.error(
+			"web-search-mcp: this Node build has no built-in TypeScript support (ERR_NO_TYPESCRIPT).\n" +
+				"Run it with an official Node build (nodejs.org / fnm / pi's bundled node), or point the command at one.\n" +
+				`current executable: ${process.execPath} (${process.version})`,
+		);
+		process.exit(1);
+	}
+	console.error(`web-search-mcp: ${error instanceof Error ? error.message : String(error)}`);
 	process.exit(1);
 }
-const tools = await jiti.import(join(HERE, "src", "tools.ts"));
+const tools = await import(pathToFileURL(join(HERE, "src", "tools.ts")).href);
 
 /** Session-level memory shared by every web_fetch call in this server process (tools.ts Plan C). */
 const markedDomains = new Set();

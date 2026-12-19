@@ -31,8 +31,9 @@ pi install npm:pi-web-search-local
 ```
 
 装上后扩展自动加载：`web_search` / `web_fetch` / `web_providers` 三个工具与 `/websearch` 命令直接可用，
-不需要改 `settings.json`。运行时要求 node >= 22.19（见 `package.json` 的 `engines`）；Firefox 只在
-`browser` 后端真正被用到时才需要。
+不需要改 `settings.json`。运行时要求 node >= 22.19（见 `package.json` 的 `engines`），且该 Node 构建要带
+内置 TypeScript 类型剥离（`node:module` 的 `stripTypeScriptTypes`：官方构建 / fnm / pi 自带 Node 都有；
+部分发行版构建禁用它，包装器会明确报 `ERR_NO_TYPESCRIPT` 并退出）；Firefox 只在 `browser` 后端真正被用到时才需要。
 
 同一个包也能单独当 CLI / MCP server 跑（不需要 pi）：
 
@@ -266,7 +267,7 @@ set `PI_FIREFOX_BIN`. `PI_FIREFOX_HEADED=1` shows a window.
 The same adapters are available without pi:
 
 ```bash
-npm install                 # installs jiti (the only runtime dep; it compiles the .ts sources)
+npm install                 # installs mcp-stdio-server + pi-plugin-kit (no build step: the bins strip the .ts types)
 node bin/websearch.mjs providers
 node bin/websearch.mjs test anysearch
 node bin/websearch.mjs search "Go 1.26 release notes" --limit 3
@@ -295,7 +296,7 @@ Exit codes are the same across this package's binaries:
 | `0` | success |
 | `2` | usage error (unknown command/provider, missing argument, non-http(s) URL) |
 | `3` | precondition missing (no usable provider configured, missing key/zone) |
-| `4` | environment unusable (network down, every backend failed, jiti missing) |
+| `4` | environment unusable (network down, every backend failed, Node without built-in TypeScript support) |
 | `78` | invalid configuration (a `web-search.json` that does not parse) |
 
 ### MCP stdio server
@@ -434,8 +435,10 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
 - **`<cwd>/.pi/web-search.json` 来自被克隆的仓库**，只认 `priority` / `enabled`；里面的 `baseUrl` 会被
   丢弃，除非同一文件也带该 provider 的 `apiKey`。
 - **没有缓存 / 索引**：每次调用都真发请求（付费后端按次计费），`auto` 的多后端回退会叠加延迟与额度。
-- **依赖**：node >= 22.19；`jiti` 是唯一运行时依赖（用来编译 `.ts` 源码），`mcp-stdio-server` 与
-  `pi-plugin-kit` 分别只有 MCP bin 与 agent-dir 解析会用到。
+- **依赖**：node >= 22.19，且需支持 `node:module` 的 `stripTypeScriptTypes`（内置类型剥离；
+  `websearch` / `pi-web-search-mcp` 两个 bin 自己注册擦类型 loader 后原生 `import()` 源码，
+  所以装在 `node_modules` 下也不依赖编译步骤）；`mcp-stdio-server` 与 `pi-plugin-kit` 分别只有 MCP bin
+  与 agent-dir 解析会用到。
 
 ---
 
@@ -451,7 +454,7 @@ web-search/
 ├── src/config.ts       # .env + JSON config resolution, credential storage
 ├── bin/websearch.mjs
 ├── bin/exec.mjs    # child_process ExecFn for both bins
-├── bin/jiti.mjs    # loads the TS sources through the declared jiti dependency
+├── bin/ts-strip-loader.mjs # strips TypeScript types in Node's load hook (bins import the TS sources)
 ├── package.json
 └── README.md
 ```

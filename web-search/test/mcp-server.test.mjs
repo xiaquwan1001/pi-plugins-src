@@ -8,14 +8,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { resolveJiti } from "../bin/jiti.mjs";
 
 const SERVER = fileURLToPath(new URL("../mcp-server.mjs", import.meta.url));
 const REPO = dirname(SERVER);
 process.env.WEBSEARCH_KEYRING = "0"; // 别在测试里碰 keyring（secret-tool 要会话总线）
-
-const JITI = resolveJiti();
-const SKIP = JITI ? false : "jiti is not installed here; the MCP server cannot load the TS sources";
 
 /** 起一个 MCP server 子进程；send() 按 id 等响应，notify() 不等。 */
 function startServer(t, env = {}) {
@@ -100,7 +96,7 @@ async function connected(t, env) {
 	return { server, init };
 }
 
-test("initialize 回 2025-11-25 握手，tools/list 列三个工具（同扩展 schema）", { skip: SKIP }, async (t) => {
+test("initialize 回 2025-11-25 握手，tools/list 列三个工具（同扩展 schema）", async (t) => {
 	const { server, init } = await connected(t);
 	assert.equal(init.jsonrpc, "2.0");
 	assert.equal(init.result.protocolVersion, "2025-11-25");
@@ -121,7 +117,7 @@ test("initialize 回 2025-11-25 握手，tools/list 列三个工具（同扩展 
 	assert.equal(search.inputSchema.properties.limit.type, "number");
 });
 
-test("tools/call web_providers list：不联网，列 7 个后端", { skip: SKIP }, async (t) => {
+test("tools/call web_providers list：不联网，列 7 个后端", async (t) => {
 	const { server } = await connected(t);
 	const call = await server.send("tools/call", { name: "web_providers", arguments: { action: "list" } });
 	assert.equal(call.result.isError, undefined);
@@ -131,14 +127,14 @@ test("tools/call web_providers list：不联网，列 7 个后端", { skip: SKIP
 	for (const provider of call.result.structuredContent.providers) assert.equal(typeof provider.configured, "boolean");
 });
 
-test("tools/call 参数错误回 isError 结果（不是协议错误）", { skip: SKIP }, async (t) => {
+test("tools/call 参数错误回 isError 结果（不是协议错误）", async (t) => {
 	const { server } = await connected(t);
 	const call = await server.send("tools/call", { name: "web_search", arguments: { query: "x", provider: "nope" } });
 	assert.equal(call.result.isError, true);
 	assert.match(call.result.content[0].text, /^Unknown provider "nope"\. Known: firecrawl, brave/);
 });
 
-test("tools/call web_search 走假 curl：解析出命中并回 structuredContent", { skip: SKIP }, async (t) => {
+test("tools/call web_search 走假 curl：解析出命中并回 structuredContent", async (t) => {
 	const bin = mkdtempSync(join(tmpdir(), "websearch-mcp-"));
 	const curl = join(bin, "curl");
 	writeFileSync(
@@ -168,7 +164,7 @@ test("tools/call web_search 走假 curl：解析出命中并回 structuredConten
 	assert.equal(call.result.structuredContent.attempts[0].ok, true);
 });
 
-test("握手与分发走共享骨架（mcp-stdio-server）：坏 JSON -32700、未知方法 -32601、未知工具是 isError", { skip: SKIP }, async (t) => {
+test("握手与分发走共享骨架（mcp-stdio-server）：坏 JSON -32700、未知方法 -32601、未知工具是 isError", async (t) => {
 	const { server } = await connected(t);
 
 	const unknownMethod = await server.send("resources/list");
@@ -186,7 +182,7 @@ test("握手与分发走共享骨架（mcp-stdio-server）：坏 JSON -32700、�
 	assert.match(badTool.result.content[0].text, /^Unknown tool: web_nope\./);
 });
 
-test("tools/call web_search 真网络（AnySearch 匿名）：失败则诚实跳过", { skip: SKIP }, async (t) => {
+test("tools/call web_search 真网络（AnySearch 匿名）：失败则诚实跳过", async (t) => {
 	const { server } = await connected(t, { WEBSEARCH_TIMEOUT_MS: "10000" });
 	const call = await server.send("tools/call", { name: "web_search", arguments: { query: "hello world", provider: "anysearch", limit: 1, includeContent: false } });
 	if (call.result.isError) {

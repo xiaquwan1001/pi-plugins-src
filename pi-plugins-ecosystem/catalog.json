@@ -268,7 +268,7 @@
     {
       "dir": "web-search",
       "npm": "pi-web-search-local",
-      "version": "0.5.8",
+      "version": "0.6.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
