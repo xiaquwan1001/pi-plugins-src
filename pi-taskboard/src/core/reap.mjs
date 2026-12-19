@@ -2,7 +2,8 @@
 import { pidAlive } from "pi-plugin-kit";
 
 import { openDb } from "../db.mjs";
-import { appendEvent, hostName, iso, runWrite } from "./lifecycle.mjs";
+import { appendEvent, hostName, iso } from "./state.mjs";
+import { runWrite } from "./tx.mjs";
 
 const DEAD_PID_GRACE_MS = 5000;
 

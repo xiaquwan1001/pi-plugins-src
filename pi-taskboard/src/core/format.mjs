@@ -1,5 +1,5 @@
 // core/format.mjs —— 任务板文本格式化（CLI/工具输出共用）。
-import { TERMINAL } from "./lifecycle.mjs";
+import { TERMINAL } from "./state.mjs";
 
 export function formatTaskTag({ task, token }) {
 	return `【pi:taskboard:task】 id=${task.id} attempt=${task.attempt} token=${token}`;

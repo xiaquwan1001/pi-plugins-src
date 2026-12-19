@@ -14,7 +14,7 @@ import {
 } from "pi-source-gate";
 
 import { openDb, withRead, withTx } from "./db.mjs";
-import { iso, boardEnabled, boardMaxParallel, flushNotifications, rotateTasks } from "./core.mjs";
+import { iso, boardEnabled, boardMaxParallel, flushNotifications, rotateTasks, reapForPump } from "./core.mjs";
 import { syncPointers } from "./pointer.mjs";
 import { listMailboxPeers, reusableSessionFor, sendReuseDispatch } from "./mailbox.mjs";
 import { briefsDir } from "./paths.mjs";
@@ -341,9 +341,7 @@ export function pumpOnce(opts = {}) {
 			// 1. 先 reap + 选候选 + 写 reservation（事务内原子占位）。
 			const reapNotifications = [];
 			const picks = withTx(db, () => {
-				const { reapInTxHook } = moduleHooks;
-				if (!reapInTxHook) throw new Error("reap hook unavailable");
-				reapInTxHook(db, { now, host: opts.host ?? os.hostname(), notifications: reapNotifications });
+				reapForPump(db, { now, host: opts.host ?? os.hostname(), notifications: reapNotifications });
 				const quota = { count: spawnsThisHour(env, now), limit: spawnQuota(env) };
 				const allow = readAllowFile(env);
 				const chosen = [];
@@ -550,11 +548,4 @@ export function pumpOnce(opts = {}) {
 	} finally {
 		if (own) db.close();
 	}
-}
-
-// core.mjs 的内部 reap 不导出；pump 通过同口径动态导入避免复制第二份回收逻辑。
-const moduleHooks = { reapInTxHook: null };
-{
-	const core = await import("./core.mjs");
-	if (typeof core.reapForPump === "function") moduleHooks.reapInTxHook = core.reapForPump;
 }

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.10 — 2026-12-19（core/lifecycle 拆子模块）
+
+- `src/core/lifecycle.mjs` 拆 `src/core/{state,tx,tasks,board}.mjs` + 41 导出 barrel（core 47 名不变），notify/reap/format import 改新模块消除循环依赖；`pump.mjs` 动态 import `reapForPump` 改静态；无行为变化；用例 120 未变。
+
 ## 0.3.9 — 2026-12-19（core/boot 拆子模块 barrel 兼容）
 
 - `src/core.mjs` → `src/core/{lifecycle,notify,reap,format}.mjs` + barrel；`src/boot.mjs` → `src/boot/{config,decide,hub,ledger,run,schedule}.mjs` + barrel；导出集逐名不变（core 47 / boot 64），无行为变化；用例 120 未变。

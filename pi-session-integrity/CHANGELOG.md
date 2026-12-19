@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.10.9 — 2026-12-19（core-loader 复制 kit 整张图（配合 kit barrel））
+
+- `core-loader` 的 `ensureKitRuntime()` 递归复制 kit 的 `src/` 整张图（配合 kit 0.6.10 的 barrel 形态；否则 runtime 副本解析不到 kit 子模块）；修 reload/e2e 3 例；用例 72 未变。
+
 ## 0.10.8 — 2026-12-19（README 版本漂移修正）
 
 - README 抬头版本对齐当前 package.json（删除陈旧的 0.6.0「未发布」叙述）；无代码/行为变化；用例 72 未变。

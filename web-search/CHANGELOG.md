@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.7 — 2026-12-19（providers.ts 按 provider 拆分）
+
+- `src/providers.ts` 拆 `src/providers/{shared,firecrawl,brave,exa,tavily,brightdata,anysearch,browser,index}.ts` + barrel（2 导出+5 类型不变）；browser 的 `HELPER_PATH` 改 `../../bin/browserfetch.mjs`；`tsconfig.json` include 改 `src/**/*.ts`；README 布局行同步；无行为变化；用例 50 未变。
+
 ## 0.5.6 — 2026-12-19（config 提 keyring 子模块）
 
 - `src/config.ts` 的 keyring 部分提到 `src/keyring.ts`，`config.ts` 保留原导出（20 个符号含 type-only 重导出）；同步 `mcp-server.mjs` 等路径引用与头注释压缩；无行为变化；用例 50 未变。

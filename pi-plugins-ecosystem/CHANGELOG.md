@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.21 — 2026-12-19（catalog 刷新）
+
+- catalog 刷新：pi-plugin-kit 0.6.10 / pi-session-integrity 0.10.9 / pi-taskboard 0.3.10 / pi-web-search-local 0.5.7 + 自版本 0.3.21；无代码变化；用例 23 未变。
+
 ## 0.3.20 — 2026-12-19（catalog 刷新）
 
 - catalog 刷新：pi-auto 7.0.1 / mailbox 0.13.1 / agent-handoff 0.13.12 / session-integrity 0.10.8 / session-inject 0.1.1 / hub-client 0.1.6 / source-gate 0.1.5 / project-rules 0.2.1 + 自版本 0.3.20；测试夹具版本断言同步；用例 23 未变。

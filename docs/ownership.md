@@ -143,7 +143,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 
 | 契约面 | 入口（`path:line`） | 版本常量（规范名 / 旧名 alias） | 消费方（真消费，不是「可能有」） |
 |---|---|---|---|
-| 叶子库 `pi-plugin-kit` | `pi-plugin-kit/index.mjs` | 无（纯函数导出，破坏性变更由 semver 表达） | 本仓 14 个消费包（另 kit 自身；`pi-auto` / `pi-agent-handoff` / `pi-mailbox` / `pi-reload-queue` / `pi-file-write-guard` / `pi-session-integrity` / `pi-wechat-gateway` / `web-search` / `pi-peer-agent` / `pi-taskboard` / `pi-session-registry` / `pi-hub-client` / `pi-source-gate` / `pi-plugins-ecosystem` 等） |
+| 叶子库 `pi-plugin-kit` | `pi-plugin-kit/index.mjs`（显式列名 barrel；实现分域 `pi-plugin-kit/src/`） | 无（纯函数导出，破坏性变更由 semver 表达） | 本仓 14 个消费包（另 kit 自身；`pi-auto` / `pi-agent-handoff` / `pi-mailbox` / `pi-reload-queue` / `pi-file-write-guard` / `pi-session-integrity` / `pi-wechat-gateway` / `web-search` / `pi-peer-agent` / `pi-taskboard` / `pi-session-registry` / `pi-hub-client` / `pi-source-gate` / `pi-plugins-ecosystem` 等） |
 | 信箱写方面 | `pi-mailbox/src/contract.mjs`（出口 `pi-mailbox/contract`） | `MAILBOX_API_VERSION` / `CONTRACT_VERSION`（2） | 外部 14 文件（`pi-hub` 的 `session-owner.mjs` 等）+ `pi-mailbox/bin/mailbox-send` |
 | 信箱读方面 | `pi-mailbox/src/addressing.mjs`（出口 `pi-mailbox/addressing`） | 同上（同一份契约） | **保留的「仅对外」出口**：`contract-check.mjs` C28 明令读方只 import 它；本仓用例 `pi-mailbox/test/presence.test.mjs:600,621` 是机检；外部读方（hub 侧只读名册）按 C28 用它而不是自己拼 `presence/<pid>.json` |
 | 在线名册面 | `pi-session-registry/src/registry.mjs`（出口 `pi-session-registry/lib`；writer 扩展 `extensions/pi-session-registry.ts` 经 `pi.extensions` 加载） | `REGISTRY_API_VERSION`（1，无旧名 alias） | 仓内消费方：`pi-mailbox` / `pi-peer-agent` / `pi-wechat-gateway`（三包 `dependencies` 用 caret 范围 `^0.1.3`；不再精确 pin） |
