@@ -7,7 +7,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { agentDir, canonPath, readJson, writeJsonAtomic } from "pi-plugin-kit";
+import { agentDir, canonPath, readJson, sessionIdOf, writeJsonAtomic } from "pi-plugin-kit";
 import {
 	appendApproval,
 	appendAudit,
@@ -54,16 +54,6 @@ function activeEntries(ctx) {
 
 function autoBaselineFileOf(stateDir, root) {
 	return path.join(stateDir, "baselines", `${sha256(root)}.json`);
-}
-
-function sessionIdOf(ctx) {
-	try {
-		const sm = ctx?.sessionManager;
-		if (sm && typeof sm.getSessionId === "function") return sm.getSessionId() || "";
-	} catch {
-		/* ignore */
-	}
-	return typeof ctx?.sessionId === "string" ? ctx.sessionId : "";
 }
 
 async function askConfirm(ctx, title, message, timeoutMs) {

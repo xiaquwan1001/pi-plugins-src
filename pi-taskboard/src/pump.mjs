@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { agentDir } from "pi-plugin-kit";
+import { agentDir, countSpawnsThisHour as countSpawnsInWindow } from "pi-plugin-kit";
 import {
 	allowWorkspace,
 	parseAllowDocument as parseAllowDocumentCore,
@@ -68,31 +68,28 @@ function workspaceAllowed(allow, cwd) {
 	return allowWorkspace({ defaultEnabled: allow?.defaultEnabled === true, workspaces: allow?.workspaces ?? {} }, cwdReal);
 }
 
-/** 与 pi-peer-agent `countSpawnsThisHour` 同口径：ledger `at` 落在 [now-1h, now] 且 `reused !== true`。 */
-export function countSpawnsThisHour(env, now) {
+/** 读 spawn ledger 目录（目录保留在本包：state/session-spawn 的只读方）；坏 JSON / 读失败跳过。 */
+function readSpawnRecords(env) {
 	const dir = path.join(agentDir(env), "state", "session-spawn", "spawns");
 	let names = [];
 	try {
 		names = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
 	} catch {
-		return 0;
+		return [];
 	}
-	let count = 0;
-	const from = now - 60 * 60 * 1000;
+	const records = [];
 	for (const name of names) {
-		let record;
 		try {
-			record = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+			records.push(JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")));
 		} catch {
 			continue;
 		}
-		if (!record || typeof record !== "object" || Array.isArray(record)) continue;
-		if (record.reused === true) continue;
-		const at = Number(record.at ?? 0);
-		if (at >= from && at <= now) count += 1;
 	}
-	return count;
+	return records;
 }
+
+/** 与 pi-peer-agent 同口径：计数判据委托 kit `countSpawnsThisHour`（`reused !== true` 且 `at ∈ [now-1h, now]`）。 */
+export const countSpawnsThisHour = (env, now) => countSpawnsInWindow(readSpawnRecords(env), now);
 
 const spawnsThisHour = countSpawnsThisHour;
 

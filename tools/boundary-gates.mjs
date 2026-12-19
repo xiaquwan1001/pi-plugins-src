@@ -630,6 +630,47 @@ const CAPABILITIES = [
 		owners: ["pi-plugin-kit/index.mjs"],
 		legacy: [], // 已收口：调用方（handoff / reload-queue）经 G4 表登记，不是实现
 	},
+	{
+		id: "glob-match",
+		// glob→RegExp 唯一实现（`**/` 展开成 `(?:[^/]+/)*` 或 `(?:.*/)?` 的旧两份都算）。
+		// 按实现体判：薄转出/薄包装（`import`/`export ... from "pi-plugin-kit"`）体内没有展开串，不命中。
+		patterns: [
+			/function\s+globToRegExp\s*\([^)]*\)[^{]*\{[\s\S]{0,600}?(?:\(\?:\[\^\x2f\]\+\x2f\)\*|\(\?:\.\*\x2f\)\?)/,
+		],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：file-write-guard glob.ts 与 project-rules engine.mjs 均改 import kit
+	},
+	{
+		id: "hash-canonical-json",
+		// sha256 摘要 + 规范化 JSON（键排序）的唯一实现。
+		// 按实现体判：sha256/sha256Hex 与 cwdTag 函数体内自己 createHash("sha256")、canonicalJson 函数体内
+		// 自建 WeakSet 去环；改走 kit import 的薄包装不含这些动作（别的领域哈希函数不叫这些名字，不误伤）。
+		patterns: [
+			/function\s+sha256(?:Hex)?\s*\([^)]*\)[^{]*\{[\s\S]{0,260}?createHash\s*\(\s*["']sha256["']\s*\)/,
+			/function\s+cwdTag\s*\([^)]*\)[^{]*\{[\s\S]{0,200}?createHash\s*\(\s*["']sha256["']\s*\)/,
+			/function\s+canonicalJson\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?new WeakSet\s*\(/,
+		],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：taskboard core / project-rules engine / auto paths 均改 import kit
+	},
+	{
+		id: "session-id",
+		// 从 ctx 读会话 id 的唯一实现（try/catch，不可用返回 ""）。
+		// 按实现体判：function sessionIdOf 体内自己碰 sessionManager/getSessionId；薄转出/调用点兜底不命中。
+		patterns: [/function\s+sessionIdOf\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?getSessionId/],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：project-rules gate / pi-auto bg、timer 均改 import kit
+	},
+	{
+		id: "spawn-count",
+		// 每小时 spawn 计数判据（跳过 reused===true，at ∈ [now-1h, now]）的唯一实现。
+		// 按实现体判：函数体内自己过滤 reused/at 窗口；taskboard pump 只读目录并委托 kit，不命中。
+		patterns: [
+			/function\s+countSpawnsThisHour\s*\([^)]*\)[^{]*\{[\s\S]{0,1600}?reused\s*===\s*true[\s\S]{0,400}?at\s*>=\s*from[\s\S]{0,120}?at\s*<=\s*now/,
+		],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：peer-agent state 转出 kit；taskboard pump 保留读目录、计数委托 kit
+	},
 ];
 
 function g5(root) {

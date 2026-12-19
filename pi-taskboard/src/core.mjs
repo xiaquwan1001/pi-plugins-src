@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { pidAlive, procStart } from "pi-plugin-kit";
+import { pidAlive, procStart, sha256Hex } from "pi-plugin-kit";
 
 import { openDb, withRead, withTx } from "./db.mjs";
 import { inputError, stateError } from "./errors.mjs";
@@ -48,14 +48,10 @@ function newTaskId(now = Date.now()) {
 	return `t-${y}${m}${day}-${crypto.randomBytes(3).toString("hex")}`;
 }
 
-function sha256(text) {
-	return crypto.createHash("sha256").update(String(text), "utf8").digest("hex");
-}
-
 export function boardForCwd(cwd) {
 	const real = realCwd(cwd);
 	const base = path.basename(real).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "board";
-	return `${base}-${sha256(real).slice(0, 8)}`;
+	return `${base}-${sha256Hex(real).slice(0, 8)}`;
 }
 
 export function parseTtlSec(raw, fallback = DEFAULT_TTL_SEC) {
