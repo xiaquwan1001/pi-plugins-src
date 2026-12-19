@@ -221,7 +221,7 @@ test("child-process sessions register no tool, command or hook (inChildProcess e
 	assert.deepEqual(Object.keys(mock.handlers), []);
 });
 
-test("session_start activates tool_search when it is registered but inactive", () => {
+test("extension registers no session_start hook and never auto-activates tool_search/taskboard", () => {
 	const mock = mockPi({
 		allTools: [
 			{ name: "tool_search", exposure: "model-only" },
@@ -230,37 +230,14 @@ test("session_start activates tool_search when it is registered but inactive", (
 		activeTools: ["read", "bash"],
 	});
 	load(mock.pi);
-	assert.equal(mock.handlers.session_start?.length, 1, "session_start hook must be registered once");
+	assert.equal(mock.handlers.session_start, undefined, "不得注册无条件 session_start 激活钩子");
 	mock.fire("session_start");
-	assert.deepEqual(mock.active(), ["read", "bash", "tool_search"]);
-	assert.equal(mock.tools.length, 1, "session_start must not re-register the tool");
+	assert.equal(mock.activeSetCalls(), 0, "session_start 不得调用 setActiveTools");
+	assert.deepEqual(mock.active(), ["read", "bash"], "活跃工具面保持用户/宿主原样");
+	assert.equal(mock.tools.length, 1, "工具仍正常注册（deferred，不自动激活）");
 });
 
-test("session_start leaves the active set alone when tool_search is already active", () => {
-	const mock = mockPi({
-		allTools: [
-			{ name: "tool_search", exposure: "model-only" },
-			{ name: "taskboard", exposure: "deferred" },
-		],
-		activeTools: ["read", "tool_search"],
-	});
-	load(mock.pi);
-	mock.fire("session_start");
-	assert.equal(mock.activeSetCalls(), 0);
-	assert.deepEqual(mock.active(), ["read", "tool_search"]);
-});
-
-test("session_start falls back to activating taskboard itself when tool_search is unavailable", () => {
-	const mock = mockPi({
-		allTools: [{ name: "taskboard", exposure: "deferred" }],
-		activeTools: ["read"],
-	});
-	load(mock.pi);
-	mock.fire("session_start");
-	assert.deepEqual(mock.active(), ["read", "taskboard"]);
-});
-
-test("session_start hook tolerates a stand-in ExtensionAPI without tool-list methods", () => {
+test("session_start with a stand-in ExtensionAPI without tool-list methods does not throw", () => {
 	const mock = mockPi({ exposeToolList: false });
 	load(mock.pi);
 	assert.doesNotThrow(() => mock.fire("session_start"));

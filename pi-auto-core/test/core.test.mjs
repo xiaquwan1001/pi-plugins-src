@@ -82,12 +82,16 @@ test("会话状态：read/write/pruneDeadSessionStates 与回灌身份闸", () =
       phase: "settle",
       startedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
+      handoffFired: [35, 45],
     };
     assert.equal(writeState(state), true);
     assert.equal(readState(process.pid).sessionId, "s1");
     assert.equal(rehydrateState(readState(process.pid), "/tmp/proj", "s1")?.rounds, 0, "同会话换实例：轮次归零");
-    assert.equal(rehydrateState(readState(process.pid), "/tmp/proj", "s2")?.keepAlive, true, "新会话回默认开关");
-    assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "0" }), false);
+    assert.deepEqual(rehydrateState(readState(process.pid), "/tmp/proj", "s1")?.handoffFired, [35, 45], "同会话保留已发阈值");
+    assert.equal(rehydrateState(readState(process.pid), "/tmp/proj", "s2")?.keepAlive, false, "新会话回默认开关（默认关）");
+    assert.equal(rehydrateState(readState(process.pid), "/tmp/proj", "s2")?.handoffFired, undefined, "换会话清空已发阈值");
+    assert.equal(initialKeepAlive({}), false);
+    assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "1" }), true);
     // 死 pid 的状态文件回收；本进程保留
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, "session-999999.json"), JSON.stringify({ pid: 999_999, cwd: "/tmp", procStart: "1" }));

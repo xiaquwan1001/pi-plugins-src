@@ -214,11 +214,6 @@ export function createTimerUnit(
 			"排一个到点唤醒（不阻塞、不烧 token）：调完结束本轮，到点叫醒本会话。" +
 			"只吃相对时长（25m/90s/2h/150min，最长 7 天）；跨天用 systemd timer + mailbox-send。" +
 			"action=set（需 after）| list | cancel（id 或 all）；用户侧 `/timer 25m 备注`。",
-		promptSnippet: "会话内计时器（pi-auto）：auto_timer({after:\"25m\", note:\"接着看什么\"})，然后直接结束这一轮",
-		promptGuidelines: [
-			"等批次/CI 几分钟以上 ⇒ `auto_timer({after:\"25m\", note:\"接着看什么\"})` 然后结束本轮，不要 `bash sleep`；到点先看读数。",
-			"等命令真的结束 ⇒ 用 `auto_bg`，不要拿固定时长赌。",
-		],
 		parameters: {
 			type: "object",
 			properties: {

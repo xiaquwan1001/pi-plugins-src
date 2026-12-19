@@ -45,7 +45,7 @@ import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
 import type { SessionRuntime } from "../src/units/session/runtime.ts";
 import { afterSettled, beforeSettle } from "../src/units/session/settle.ts";
-import { clearNextMarker } from "../src/units/session/marker.ts";
+import { clearNextMarker, listNextMarkers, touchTakeoverTrigger } from "../src/units/session/marker.ts";
 import { inheritPolicyFor, parentSessionOf, rearmAfterStart } from "../src/units/session/start.ts";
 import { registerSwitch } from "../src/units/session/switch.ts";
 
@@ -266,6 +266,9 @@ export default function (pi: ExtensionAPI) {
 		const state = rt.state;
 		if (!state) return;
 		audit({ kind: "session-end", cwd: state.cwd, rounds: state.rounds, keepAlive: state.keepAlive, reason: event.reason });
+		// 事件驱动 handoff-watch：存在 next marker 时 touch `<state>/takeover/trigger`（失败静默）。
+		// 无 marker 的普通退出不触发，避免 handoff-watch 空跑与审计噪音。
+		if (listNextMarkers().length > 0) touchTakeoverTrigger();
 		// 只有进程真退出（quit）才丢状态：`/reload`、`/new`、交棒、resume/fork 都是同一进程换实例，文件要留着给新实例回灌。
 		if (event.reason === "quit" && !state.keepAlive) removeState(state.pid);
 	});

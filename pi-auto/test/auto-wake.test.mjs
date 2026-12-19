@@ -10,7 +10,7 @@ import test from "node:test";
 import { createHost, sleep, waitFor } from "./helpers.mjs";
 
 test("session_start + on + 无等待件 ⇒ 重新排 idle（rearmAfterStart）", async () => {
-	const h = createHost();
+	const h = createHost({ loop: "on" });
 	try {
 		await h.emit("session_start", { reason: "reload" });
 		assert.ok(h.state().idleDueAt, "启动后必须重新排上 idle，否则 reload 之后就没人叫醒");
@@ -24,7 +24,7 @@ test("session_start + on + 无等待件 ⇒ 重新排 idle（rearmAfterStart）"
 });
 
 test("session_start + reload + 未显式启用 idle 轻推 ⇒ 不排程，落 idle-deprecated-off", async () => {
-	const h = createHost({ idleNudge: null });
+	const h = createHost({ idleNudge: null, loop: "on" });
 	try {
 		await h.emit("session_start", { reason: "reload" });
 		assert.equal(h.state().idleDueAt ?? null, null, "idle 轻推已废弃默认关闭：reload 后也不能排");
@@ -39,7 +39,7 @@ test("session_start + reload + 未显式启用 idle 轻推 ⇒ 不排程，落 i
 test("session_start + reason=new|fork ⇒ 同样重排 idle（换会话 / 交棒 fork 后上一条线索还在）", async () => {
 	// `reload` 只盖了一种换实例；`new`（/new）与 `fork`（交棒 fork）也是「新实例继续上一条线索」。
 	// 两个理由各一条读数：都得排上 idle，且审计里带对应的 reason。
-	const h = createHost();
+	const h = createHost({ loop: "on" });
 	try {
 		for (const reason of ["new", "fork"]) {
 			await h.emit("session_start", { reason });
@@ -47,6 +47,18 @@ test("session_start + reason=new|fork ⇒ 同样重排 idle（换会话 / 交棒
 			assert.match(h.audit(), new RegExp(`"kind":"idle-rearm-after-start","reason":"${reason}"`), reason);
 		}
 		assert.equal(h.woken().length, 0, "排程不等于立刻唤醒");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("session_start + reload + loop 关（默认）⇒ 即使显式 PI_AUTO_IDLE_NUDGE=5m 也不排 idle", async () => {
+	const h = createHost({ idleNudge: "5m", loop: "off" });
+	try {
+		await h.emit("session_start", { reason: "reload" });
+		assert.equal(h.state().idleDueAt ?? null, null, "loop 关时 idle 轻推被取缔：显式设了间隔也不排程");
+		assert.doesNotMatch(h.audit(), /idle-armed|idle-rearm-after-start/);
+		assert.equal(h.woken().length, 0);
 	} finally {
 		h.cleanup();
 	}

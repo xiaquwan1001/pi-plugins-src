@@ -158,12 +158,6 @@ export default function (pi: ExtensionAPI) {
 			),
 			dryRun: Type.Optional(Type.Boolean({ description: "Only evaluate the policy chain: report the plan, spawn nothing, write nothing." })),
 		}),
-		promptSnippet: "Pull one peer session in a project and hand it a self-contained brief (hub transport only).",
-		promptGuidelines: [
-			"Use spawn_peer_session when a project needs its own agent (e.g. a cross-project mailbox delivery has no live session to receive it) or when the remaining work belongs in a separate session; this session keeps running.",
-			"The brief is the new session's only context: include background, absolute paths, the task, and acceptance checks. Use dryRun first if you only want to know whether the policy chain (allowlist / depth / quota) would let it through.",
-			"For work that belongs to another repo/project this is the right tool — do not fall back to `subagent` with a `cwd` outside this project: a subagent's session is always archived under THIS project's session directory (parentSession link), so the target project never gets its own resumable agent.",
-		],
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const unsupported = UNSUPPORTED_KEYS.find((key) => (params as Record<string, unknown>)[key] !== undefined);
 			if (unsupported) {

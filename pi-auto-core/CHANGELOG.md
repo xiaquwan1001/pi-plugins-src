@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.1.1 — 2026-12-19（首会话开关默认关，最小侵入）
+
+- `initialKeepAlive(env)` 默认值 true → **false**：未设 `PI_AUTO_DEFAULT_ON` 时新会话不自动进入无人值守；仅显式 `1`/`on`/`true`/`yes` 开（兼容旧值：`0`/`off`/`false`/`no` 仍关，未知值也关）。
+- `rehydrateState` 换会话回灌的新会话开关同样回默认关；`pi-auto` / `pi-auto-timer` / `pi-auto-bg` 同步（消费方版本范围不变，`^0.1.0` 兼容）。
+- `AutoState` 新增可选字段 `handoffFired?: number[]`（交接线已发阈值集合）：同会话回灌保留，换会话归零。
+
 ## 0.1.0 — 2026-12-19
 
 - 首发：从 pi-auto 拆出的 L1 共享运行时（非扩展、无 `pi.extensions`；仅依赖零依赖 `pi-plugin-kit`，纯 `.mjs` + 手写 `.d.mts`）。

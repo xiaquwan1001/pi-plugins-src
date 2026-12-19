@@ -91,10 +91,6 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     label: "上下文占用",
     description:
       "当前会话的上下文占用实测：已用 tokens / 窗口 / 百分比 / 剩余。",
-    promptSnippet: "查上下文占用（tokens/百分比/剩余）",
-    promptGuidelines: [
-      "要看余量（是否该交接、还能不能继续）时调 `context_usage` 取实测读数。",
-    ],
     // 无参数：给一个合法的空 JSON-Schema（TypeBox schema 就是普通对象，不引依赖）
     parameters: EMPTY_PARAMS,
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {

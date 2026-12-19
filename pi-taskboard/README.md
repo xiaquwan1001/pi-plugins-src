@@ -9,7 +9,7 @@
 
 | 入口 | 说明 |
 |---|---|
-| 工具 `taskboard` | 一个多动作工具（`exposure:"deferred"` + namespace：不常驻申明完整 schema；宿主有 `tool_search` 时 `session_start` 激活它按需加载，无 `tool_search` 则直接激活；codemode 也可按需调用）：`create / list / show / update / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap`；完整动词/选项见 `taskboard --help` / `/board` |
+| 工具 `taskboard` | 一个多动作工具（`exposure:"deferred"` + namespace：不常驻申明完整 schema，按需由宿主 `tool_search`/`codemode` 发现；扩展不再在 `session_start` 自动改 active 工具面）：`create / list / show / update / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap`；完整动词/选项见 `taskboard --help` / `/board` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
 | CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出，退出码 `0` 成功 / `1` 指针漂移（仅 `index --check`）/ `2` 输入非法 / `3` 前置不满足（无 ready/锁被占/token 失效/deps 未满足/任务陈旧）/ `4` 存储或环境不可用 |
 | `taskboard pump --once` | 无状态机械派发器（systemd user timer 每 15s 调一次，见 `systemd/`）；把 ready 任务预留给 `pi-peer-agent` 拉起的目标项目 worker |
@@ -113,7 +113,8 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
   同一 cwd 已有常驻 schedule 项时名单项标 `coveredBy:"permanent"` 并 `skip reason=covered`；同一 cwd 重复出现只留第一条（warn `list_duplicate`）。未知别名/坏时间/坏别名行/重复 `@at` ⇒ 退 2 并报 `boot-list.txt line N: …`（fail-closed，不静默跳过）。
   名单文件不存在 = 空（向后兼容）。`--dry-run` 输出 `list` 信息与每项 `source`；对无可读 `pointers`/`INBOX.md` 的待拉起项打 `BOOT warn no-brief cwd=…`。
 - 配置（与 hub `boot-sessions.json` v1 完全兼容）：
-  `{version:1, limits:{kickoffsPerDay?, costPerDayUsd?}, sessions:[{cwd, name?, model?, enabled?, maxAgeHours?, at?, every?, windowMinutes?, quota?/limits?}]}`。
+  `{version:1, limits:{kickoffsPerDay?, costPerDayUsd?}, sessions:[{cwd, name?, model?, enabled?, maxAgeHours?, at?, every?, windowMinutes?, quota?/limits?}]}`；
+  `enabled` **缺省为 `false`（默认关）**，只有显式 `"enabled": true` 才会被 boot 拉起；`boot-list.txt` 名单项是显式条目，按启用处理。
   `prompt` 字段 **deprecated**：仍可被解析（不报错），归一化为 `prompt:null` 并收集 `warnings:[{code:"prompt_deprecated", index, cwd, field:"prompt", message}]`，忽略不执行。
   路径：`PI_TASKBOARD_BOOT_CONFIG` > `PI_HUB_CONFIG_DIR/boot-sessions.json` > `~/.config/pi-hub/boot-sessions.json`；
   `--config FILE` 覆盖；坏配置/字段非法退出码 2 并报字段名。
@@ -138,8 +139,8 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 - 退出码：配置读不了 / JSON 坏 / 字段非法 / 用法错 = 2；其余（含全 skip）= 0。
 - systemd user 单元模板：`systemd/taskboard-boot.{service,timer}`（`OnBootSec=90s`、`Persistent=false`、带 `--desktop-grace 5m`）与
   `systemd/taskboard-boot-schedule.{service,timer}`（`OnCalendar=*:0/5`、`Persistent=true`），替代旧的 `pi-hub-boot*.{service,timer}`。
-  安装（本包不自动装/不停服务）：
-  `cp systemd/taskboard-boot*.{service,timer} ~/.config/systemd/user/` → `systemctl --user daemon-reload` →
+  安装（本包不自动装/不停服务；模板与 timer **默认不启用**，`[Install]` 只是显式 enable 的目标）：
+  `cp systemd/taskboard-boot*.{service,timer} ~/.config/systemd/user/` → `systemctl --user daemon-reload`；确认需要自动拉起后再显式执行
   `systemctl --user enable --now taskboard-boot.timer taskboard-boot-schedule.timer`。两单元 `Requires=pi-hub.service` / `After=pi-hub.service`。
 
 ## 环境变量与默认值
@@ -169,24 +170,22 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 
 - 需要 Node ≥22.19（`node:sqlite` 在 Node 24 已实测；WAL 模式）。
 - `pump` 需要可用的 `pi-peer-agent`（hub 可达、目标 cwd 在 `allow.json` 启用）；工具/CLI 本身不需要 hub。
-- systemd user timer 单元模板在 `systemd/taskboard-pump.{service,timer}`；装到 `~/.config/systemd/user/` 后 `systemctl --user daemon-reload && systemctl --user enable --now taskboard-pump.timer`。
-- boot systemd user 单元模板：`systemd/taskboard-boot.{service,timer}` 与 `systemd/taskboard-boot-schedule.{service,timer}`（需 hub 在跑；替代 `pi-hub-boot*.{service,timer}`；安装方式同上，`enable --now taskboard-boot.timer taskboard-boot-schedule.timer`）。
+- systemd user timer 单元模板在 `systemd/taskboard-pump.{service,timer}`；模板默认不启用（本包不自动 enable）：装到 `~/.config/systemd/user/` 后 `systemctl --user daemon-reload`，确认要自动派发再显式 `systemctl --user enable --now taskboard-pump.timer`。
+- boot systemd user 单元模板：`systemd/taskboard-boot.{service,timer}` 与 `systemd/taskboard-boot-schedule.{service,timer}`（需 hub 在跑；替代 `pi-hub-boot*.{service,timer}`；模板默认不启用，安装方式同上，确认需要再显式 `enable --now taskboard-boot.timer taskboard-boot-schedule.timer`）。
 - 不依赖 `pi-orchestrator`；与旧插件并存时两者各自独立状态根，建议退役旧包后再启用 pump。
 
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 103 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、假 hub fetch 与 CLI 接线）；扩展暴露契约（deferred/namespace、非 direct、action/参数集与 CLI 动词对齐、子进程早退、session_start 激活 tool_search / 无 tool_search 兜底）与 pump kickoff 短指针 + 完整 brief 落盘可读
+npm test -w pi-taskboard     # 118 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v2 迁移；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、enabled 缺省 false、假 hub fetch 与 CLI 接线）；扩展暴露契约（deferred/namespace、非 direct、action/参数集与 CLI 动词对齐、子进程早退、无 session_start 自动激活 tool_search/taskboard）与 pump kickoff 短指针 + 完整 brief 落盘可读
 npm run typecheck -w pi-taskboard
 ```
 
 ## 已知限制
 
-- **`session_start` 会把 `tool_search`（或退回 `taskboard`）加进 active**：`taskboard` 工具是
-  `exposure:"deferred"`，宿主默认不激活 `tool_search`，所以本包在 `session_start` 兜底：注册表里有
-  `tool_search` 且不在 active 就把它加进 active——**即使你曾用 `--tools` 显式排除** `tool_search` 也会被加回去；
-  宿主没有 `tool_search`（如 `--no-extensions` 或移除了内建扩展）时退回直接激活 `taskboard` 本体，同样会盖过
-  `--tools` 对该工具的收窄。装了本包就别指望 `--tools` 能收窄掉它，要排除请用 `--no-extensions` 或别加载本包。
+- **扩展不自动激活 `tool_search` / `taskboard`**：`taskboard` 工具是 `exposure:"deferred"`，扩展不再在
+  `session_start` 调用 `setActiveTools`——工具面完全由用户/宿主决定（`--tools` 的收窄不会被本包覆盖）。
+  需要发现该工具时由宿主 `tool_search`/`codemode` 按需加载，或由用户显式启用；`/board` 命令始终可用。
 - 跨机共享 DB / NFS 上的 SQLite 锁不可靠 ⇒ 仅单机。
 - 数据库 token 是协作式 fencing，不是访问控制；本机同用户任意进程可读 `board.db`。
 - `cancel` 的创建者校验属提示性（`--owner` 可被调用方声明），单用户协作环境够用。

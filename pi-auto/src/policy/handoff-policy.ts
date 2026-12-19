@@ -6,25 +6,39 @@
  */
 
 import { notifyTag } from "pi-plugin-kit";
+/** 默认第一档阈值（`handoffThreshold()` 的默认值；契约兼容保留）。 */
 export const HANDOFF_DEFAULT_AT = 35;
+/** 默认三档交接线：35% / 45% / 60%。 */
+export const HANDOFF_DEFAULT_THRESHOLDS = [35, 45, 60] as const;
 export type HandoffMode = "off" | "remind" | "manual" | "auto";
 
-export function handoffThreshold(env: NodeJS.ProcessEnv = process.env): number {
+function customHandoffThreshold(env: NodeJS.ProcessEnv): number | null {
 	const raw = Number(env.PI_AUTO_HANDOFF_AT ?? "");
-	return Number.isFinite(raw) && raw > 0 && raw < 100 ? raw : HANDOFF_DEFAULT_AT;
+	return Number.isFinite(raw) && raw > 0 && raw < 100 ? raw : null;
 }
 
 /**
- * `remind`（默认：开关开着的会话递一句 wake，开关关着只 notify）/ `manual`（开关关着也递 wake，但不排 idle、不改开关）
- * / `auto`（按仓内事实拼 brief 后派 `/handoff-new`）/ `off`。
+ * 交接线阈值列表：默认三档 `[35, 45, 60]`；显式 `PI_AUTO_HANDOFF_AT` 时兼容为自定义单阈值。
+ */
+export function handoffThresholds(env: NodeJS.ProcessEnv = process.env): number[] {
+	const custom = customHandoffThreshold(env);
+	return custom === null ? [...HANDOFF_DEFAULT_THRESHOLDS] : [custom];
+}
+
+/** 单阈值兼容出口：默认返回第一档（35）；`PI_AUTO_HANDOFF_AT` 设置时返回该自定义值。 */
+export function handoffThreshold(env: NodeJS.ProcessEnv = process.env): number {
+	return handoffThresholds(env)[0] ?? HANDOFF_DEFAULT_AT;
+}
+
+/**
+ * `off`（默认，最小侵入）/ `remind`（开关开着的会话递一句 wake，开关关着只 notify）
+ * / `manual`（开关关着也递 wake，但不排 idle、不改开关）/ `auto`（按仓内事实拼 brief 后派 `/handoff-new`）。
+ * 默认关；要开启需显式 `PI_AUTO_HANDOFF=remind|manual|auto`。
  */
 export function handoffMode(env: NodeJS.ProcessEnv = process.env): HandoffMode {
 	const raw = String(env.PI_AUTO_HANDOFF ?? "").trim().toLowerCase();
-	return raw === "off" || raw === "auto" || raw === "remind" || raw === "manual" ? (raw as HandoffMode) : "remind";
+	return raw === "auto" || raw === "remind" || raw === "manual" ? (raw as HandoffMode) : "off";
 }
-
-/** 百分比掉回「阈值 − 5」以下才重新武装（压缩后不该一直催交接）。 */
-export const HANDOFF_REARM_DROP = 5;
 
 /**
  * 交接冷却：10 分钟内不重复交接。防的是「阈值配得比新会话基线还低」时的乒乓
@@ -47,7 +61,7 @@ export function handoffCoolingDown(
  * 本轮要不要发交接提醒：0 = 不用，1 = 首次提醒，2 = 提醒过仍未交接（升级）。
  *
  * 保留仅为契约兼容（`contract` 导出了它）；stage 2 保留仅为契约兼容，`evaluateHandoff` 不再产出
- * （每条阈值线只提醒一次，见 `reminder.ts`）。
+ * （每个阈值只提醒一次，见 `reminder.ts`）。
  */
 export function handoffStage(percent: number | null, threshold: number, reminded: number): 0 | 1 | 2 {
 	if (percent === null || !Number.isFinite(percent)) return 0;

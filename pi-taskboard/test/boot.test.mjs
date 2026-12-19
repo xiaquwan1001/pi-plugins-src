@@ -178,14 +178,15 @@ test("parseBootConfig: defaults, missing optional fields, bad values report fiel
 			sessions: [
 				{ cwd: "/abs/one", prompt: "继续这单" },
 				{ cwd: "/abs/two", enabled: false, name: "n", model: "m", maxAgeHours: 2 },
-				{ cwd: "/abs/three", prompt: "   ", maxAgeHours: 1, at: "2026-12-11T09:00", windowMinutes: 30 },
+				{ cwd: "/abs/three", enabled: true, prompt: "   ", maxAgeHours: 1, at: "2026-12-11T09:00", windowMinutes: 30 },
 				{ cwd: "/abs/four", every: "0 9 * * 1-5", quota: { kickoffsPerDay: 2 } },
 			],
 			limits: { kickoffsPerDay: 5, costPerDayUsd: 1.5 },
 		}),
 	);
 	assert.equal(cfg.version, 1);
-	assert.deepEqual(cfg.sessions.map((s) => [s.enabled, s.maxAgeHours]), [[true, 24], [false, 2], [true, 1], [true, 24]]);
+	// enabled 缺省为 false（只有显式 enabled:true 才开）：第 1/4 项省略字段 ⇒ false，第 3 项显式 true。
+	assert.deepEqual(cfg.sessions.map((s) => [s.enabled, s.maxAgeHours]), [[false, 24], [false, 2], [true, 1], [false, 24]]);
 	assert.deepEqual([cfg.sessions[0].name, cfg.sessions[0].model, cfg.sessions[2].prompt], [null, null, null]);
 	assert.deepEqual(cfg.sessions.map((s) => s.prompt), [null, null, null, null]);
 	assert.equal(cfg.warnings.length, 2);
@@ -557,7 +558,7 @@ test("runBoot: prompt deprecated is warn+ignored, all opens always send boot:tru
 	fs.mkdirSync(a);
 	fs.mkdirSync(b);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, prompt: "干活" }, { cwd: b }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true, prompt: "干活" }, { cwd: b, enabled: true }] }));
 	const { fetchImpl, requests } = fakeHub({
 		"GET /v1/sessions": { sessions: [], total: 0, live: true },
 	});
@@ -601,7 +602,7 @@ test("runBoot: dry-run performs zero writes and sends no open/prompt; opened has
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, prompt: "hi" }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true, prompt: "hi" }] }));
 	const { fetchImpl, requests } = fakeHub({ "GET /v1/sessions": { sessions: [], total: 0, live: true } });
 	const result = await runBoot({
 		dryRun: true,
@@ -628,7 +629,7 @@ test("runBoot: boot echo unsupported/attached only warns (never skips); null ses
 	const c = path.join(dir, "c");
 	for (const d of [a, b, c]) fs.mkdirSync(d);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a }, { cwd: b }, { cwd: c, prompt: "p" }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }, { cwd: b, enabled: true }, { cwd: c, enabled: true, prompt: "p" }] }));
 	const { fetchImpl, requests } = fakeHub({
 		"GET /v1/sessions": { sessions: [], total: 0, live: true },
 		"POST /v1/sessions": (req) => {
@@ -657,10 +658,10 @@ test("runBoot: live!==true => hub_too_old; unreachable => hub_unreachable; no st
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }] }));
 
 	{
-		const { fetchImpl } = fakeHub({ "GET /v1/sessions": { sessions: [{ cwd: a }], total: 1 } });
+		const { fetchImpl } = fakeHub({ "GET /v1/sessions": { sessions: [{ cwd: a, enabled: true }], total: 1 } });
 		const result = await runBoot({ config: cfgFile, json: true, env: baseEnv(), fetchImpl });
 		const data = JSON.parse(result.stdout.trim());
 		assert.equal(result.code, 0);
@@ -685,7 +686,7 @@ test("runBoot: inactive from /v1/workspaces; endpoint failure degrades to empty 
 	fs.mkdirSync(a);
 	fs.mkdirSync(b);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a }, { cwd: b }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }, { cwd: b, enabled: true }] }));
 	{
 		const { fetchImpl } = fakeHub({
 			"GET /v1/sessions": { sessions: [], total: 0, live: true },
@@ -714,7 +715,7 @@ test("runBoot: /v1/usage called only when cost limit configured; failure degrade
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, limits: { costPerDayUsd: 1 }, sessions: [{ cwd: a }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, limits: { costPerDayUsd: 1 }, sessions: [{ cwd: a, enabled: true }] }));
 	{
 		const { fetchImpl, requests } = fakeHub({
 			"GET /v1/sessions": { sessions: [], total: 0, live: true },
@@ -742,7 +743,7 @@ test("runBoot: /v1/usage called only when cost limit configured; failure degrade
 	{
 		// 没配成本上限 ⇒ 不调 /v1/usage
 		const cfgNoCost = path.join(dir, "no-cost.json");
-		fs.writeFileSync(cfgNoCost, JSON.stringify({ version: 1, sessions: [{ cwd: a }] }));
+		fs.writeFileSync(cfgNoCost, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }] }));
 		const { fetchImpl, requests } = fakeHub({ "GET /v1/sessions": { sessions: [], total: 0, live: true } });
 		await runBoot({ config: cfgNoCost, json: true, env: baseEnv(), fetchImpl });
 		assert.equal(requests.some((r) => r.path.startsWith("/v1/usage")), false);
@@ -754,7 +755,7 @@ test("runBoot: kickoff quota from state days blocks; quota line emitted; state_u
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, limits: { kickoffsPerDay: 1 }, sessions: [{ cwd: a }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, limits: { kickoffsPerDay: 1 }, sessions: [{ cwd: a, enabled: true }] }));
 	const nowMs = 1_700_000_000_000;
 	const dateKey = localDateKey(new Date(nowMs));
 	fs.writeFileSync(
@@ -787,7 +788,7 @@ test("runBoot: config errors / invalid flags exit 2; --state wins over --config 
 	const good = path.join(dir, "good.json");
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
-	fs.writeFileSync(good, JSON.stringify({ version: 1, sessions: [{ cwd: a }] }));
+	fs.writeFileSync(good, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }] }));
 	assert.equal((await runBoot({ config: good, desktopGrace: "nope", env: baseEnv(), fetchImpl })).code, 2);
 	assert.equal((await runBoot({ config: good, waitReady: "nope", env: baseEnv(), fetchImpl })).code, 2);
 	// --state 优先于 --config 目录
@@ -799,7 +800,7 @@ test("runBoot: config errors / invalid flags exit 2; --state wins over --config 
 	// PI_TASKBOARD_BOOT_STATE 在未给 --config/--state 时生效
 	const envState = path.join(dir, "env-state.json");
 	const cfgDefault = path.join(dir, "default-config.json");
-	fs.writeFileSync(cfgDefault, JSON.stringify({ version: 1, sessions: [{ cwd: a }] }));
+	fs.writeFileSync(cfgDefault, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }] }));
 	// 通过 --config 会盖过 env state（跟随配置目录）；直接用默认路径场景单独由 defaultBootStatePath 覆盖
 	assert.equal(boot.defaultBootStatePath({ PI_TASKBOARD_BOOT_STATE: envState, HOME: dir }), envState);
 	assert.equal(boot.defaultBootConfigPath({ PI_HUB_CONFIG_DIR: dir }), path.join(dir, "boot-sessions.json"));
@@ -812,7 +813,7 @@ test("runBoot: tick split, desktop grace semantics (boot only, dry-run bypass, b
 	fs.mkdirSync(a);
 	fs.mkdirSync(b);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a }, { cwd: b, every: "* * * * *" }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }, { cwd: b, enabled: true, every: "* * * * *" }] }));
 
 	// schedule + --desktop-grace ⇒ warn ignored，不等待
 	{
@@ -948,7 +949,7 @@ test("runBoot: non-json emits BOOT lines; JSON stdout is one parseable document 
 	fs.writeFileSync(path.join(a, "AGENTS.md"), "# a\n");
 	fs.writeFileSync(path.join(a, ".pi", "boot", "pointers"), "AGENTS.md:5\n");
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }] }));
 	const { fetchImpl } = fakeHub({ "GET /v1/sessions": { sessions: [], total: 0, live: true } });
 	const human = await runBoot({ config: cfgFile, env: baseEnv(), fetchImpl, now: () => 1_700_000_000_000 });
 	assert.equal(human.code, 0);
@@ -987,7 +988,7 @@ test("CLI taskboard boot: wired into bin/cli (json stdout, exit 2 for bad config
 	const a = path.join(dir, "a");
 	fs.mkdirSync(a);
 	const cfgFile = path.join(dir, "boot-sessions.json");
-	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a }] }));
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [{ cwd: a, enabled: true }] }));
 	const requests = [];
 	const server = http.createServer((req, res) => {
 		requests.push(`${req.method} ${req.url}`);

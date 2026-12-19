@@ -280,11 +280,6 @@ export function createBgUnit(
 			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时叫醒本会话；进程与 pi 脱离，输出写 state/auto/bg/<id>/out.log。" +
 			"超时保底缺省 6h（timeout 或 PI_AUTO_BG_TIMEOUT_MS），到点 TERM/KILL 并按超时结单叫醒。" +
 			"action=run（需 command，可带 timeout）| list | tail（需 id）| cancel（id 或 all）。",
-		promptSnippet: "后台命令（pi-auto）：auto_bg({command:\"…\"}) 立即返回，命令结束时叫醒本会话",
-		promptGuidelines: [
-			"等长命令（>5 min）⇒ `auto_bg({command:\"timeout -k 60 …\"})` 后结束本轮，不要守 `sleep`；唤醒后先 `auto_bg({action:\"tail\", id})` 看尾巴。",
-			`更久的批用 \`auto_bg({command:…, timeout:\"12h\"})\` 放大超时保底（缺省 ${DEFAULT_BG_TIMEOUT_MS / 3_600_000} h）；会话被 kill 会丢唤醒（命令照跑），重开先 \`auto_bg({action:\"list\"})\` 收货。`,
-		],
 		parameters: {
 			type: "object",
 			properties: {

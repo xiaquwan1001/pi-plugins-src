@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布 — 剥离工具注册的预注入提示字段
+
+- `spawn_peer_session` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变。
+
 ## 0.6.9 — 2026-12-19（注释与旧路径引用清理）
 
 - 清理 `src/spawn-api.mjs` / `src/state.mjs` / `src/transports/hub.mjs` 注释与旧路径引用；无代码/行为变化；用例 62 未变。

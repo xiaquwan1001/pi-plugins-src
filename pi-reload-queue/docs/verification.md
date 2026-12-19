@@ -16,7 +16,7 @@ npm run typecheck && npm run test && npm run check
   - `test/pi-reload-queue.test.mjs`（20 条）：把 `extensions/pi-reload-queue.ts` 装到假 pi API 上，
     断言命令/别名/快捷键/工具注册面（含 `exposure === "deferred"`）、空闲立即 reload、忙时只提示一次、
     settled 恰好派发一条命令、`aborted` 照旧兑现、两种 reload 抛错降级、`session_start`/`session_shutdown`
-    归零与 `tool_search` 兜底激活、快捷键委托、ctx 失效时不死、正常路径审计落盘。
+    归零与「不再自动改 active 工具面（无 session_start 自动激活）」、快捷键委托、ctx 失效时不死、正常路径审计落盘。
 - `check`：`node --input-type=module -e "await import('./extensions/pi-reload-queue.ts')"`。
   扩展对 SDK 只有 `import type`（运行时被剥掉），所以**没有 node_modules 也能过**。
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 未发布 — 2026-12-19（默认静音 + context-stale 重试收敛）
+
+- **出站默认静音**：`drainOutbox` 只有当本地日历日收到过本人入站消息（`handleInbound` 且 `from` 匹配
+  `cfg.userId`）才允许 claim/发送 outbox；否则静默保留队列（不 claim、不发送、不记 `send-failed`），
+  当天一旦有入站下一轮即可发。`lastInboundAt` 持久化在既有 `sync.json`（旧文件缺字段兼容；换绑丢游标时
+  一并作废）；`drain-once` 改走 `resolveState` 读取该状态。
+- **`context-stale` 重试收敛**：默认最多尝试 3 次后移入 `failed/`（`PI_WECHAT_MAX_ATTEMPTS` 正数覆盖）；
+  同一轮撞到 `context-stale` 后停止继续尝试 outbox 里其余件（已认领的 digest 原样放回队列），
+  避免每轮大量 `send-failed` 日志。普通失败默认不限重试的既有语义不变。
+- 测试：`gateway.test.mjs` 补默认静音/当日入站放行/跨日静音/非本人入站不解锁 4 例；
+  `context-stale.test.mjs` 补有界尝试与同轮不刷日志 2 例；`state.test.mjs` 补 `lastInboundAt`
+  持久化/旧文件兼容/换绑作废；README 环境变量表补 `PI_WECHAT_MAX_ATTEMPTS` 并说明默认静音。
+
 ## 0.10.7 — 2026-12-19（注释与旧路径引用清理）
 
 - 清理 `src/config.ts` / `src/main.ts` / `src/mcp.ts` 注释与旧路径引用；无代码/行为变化；用例 94 未变。

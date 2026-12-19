@@ -691,7 +691,7 @@ async function checkBriefLimit() {
  * C16：pi-auto 的 session_start 是「先回灌再 touch」——不变式是**按会话归属**，不是「一律保留」：
  *   - 同一个 sessionId 换实例（`/reload`、`/resume`）⇒ 会话内的账（handoffStage/handoffPercent/
  *     handoffReminders/idle 当天预算）原样接上，轮次归零；
- *   - 换了会话（`/new`、交棒 fork）⇒ 上面这些预算归零，开关回到新会话的默认值（不沿用上一会话的 off）。
+ *   - 换了会话（`/new`、交棒 fork）⇒ 上面这些预算归零，开关回到新会话的默认值（2026-12-19 起最小侵入默认 **off**，不沿用上一会话的 off）。
  * 2026-12-11（plugin-responsibility-r12 / L3）：旧断言在 `sessionId` 不同的夹具上也要求保留 handoffStage，
  * 那正是 L3 要修的串味（新会话基线带着上一会话的交接 stage，第一轮就超线乒乓）⇒ 改成上面两条正/负不变式。
  */
@@ -713,8 +713,10 @@ async function checkAutoRehydrate() {
 			PI_MAILBOX_DIR: path.join(tmp, "mailbox"),
 			PI_AUTO_SKIP_DAEMON_CHECK: "1",
 			PI_AUTO_SESSION_ID: "contract-rehydrate",
-			// idle 轻推 6.0.0 起默认废弃关闭（opt-in）；本夹具要验 armIdle/rearmAfterStart 路径仍在，显式启用旧路径
+			// idle 轻推 6.0.0 起默认废弃关闭（opt-in），且只在 loop 开着时允许旧路径；
+			// 本夹具要验 armIdle/rearmAfterStart 路径仍在，显式启用 loop + 旧 idle 路径。
 			PI_AUTO_IDLE_NUDGE: "5m",
+			PI_AUTO_LOOP: "on",
 		};
 		const auditEvents = () => {
 			try {
@@ -756,6 +758,7 @@ async function checkAutoRehydrate() {
 					handoffStage: 1,
 					handoffPercent: 88,
 					handoffReminders: 2,
+					handoffFired: [35],
 					idleNudges: 2,
 					idleDate: today,
 				}),
@@ -797,7 +800,7 @@ async function checkAutoRehydrate() {
 				return { state, events: auditEvents() };
 			});
 		};
-		const keep = ["keepAlive", "renewCount", "renewDone", "handoffStage", "handoffPercent", "handoffReminders"];
+		const keep = ["keepAlive", "renewCount", "renewDone", "handoffStage", "handoffPercent", "handoffReminders", "handoffFired"];
 		/** 同一个会话换实例：预写的会话内账全在、轮次归零。 */
 		const rehydrateDrift = (state) => {
 			const drift = [];
@@ -807,6 +810,7 @@ async function checkAutoRehydrate() {
 			if (state.handoffStage !== 1) drift.push(`handoffStage=${state.handoffStage}`);
 			if (state.handoffPercent !== 88) drift.push(`handoffPercent=${state.handoffPercent}`);
 			if (state.handoffReminders !== 2) drift.push(`handoffReminders=${state.handoffReminders}`);
+			if (JSON.stringify(state.handoffFired) !== JSON.stringify([35])) drift.push(`handoffFired=${JSON.stringify(state.handoffFired)}`);
 			if (state.idleNudges !== 2) drift.push(`idleNudges=${state.idleNudges}`);
 			if (state.rounds !== 0) drift.push(`rounds=${state.rounds}`);
 			return drift;
@@ -839,23 +843,23 @@ async function checkAutoRehydrate() {
 		const resetDrift = [];
 		if (reset.state.__missing) resetDrift.push("状态文件被删（off 的会话换实例后不许 removeState）");
 		if (reset.state.sessionId !== "new-session") resetDrift.push(`sessionId=${reset.state.sessionId}`);
-		if (reset.state.keepAlive !== true) resetDrift.push(`keepAlive=${reset.state.keepAlive}（新会话回默认开关，不许沿用上一会话的 off）`);
+		if (reset.state.keepAlive !== false) resetDrift.push(`keepAlive=${reset.state.keepAlive}（新会话回默认开关 off，不许沿用上一会话）`);
 		// `idleDate` 不在此列：新会话自己 armIdle 会重新盖当天的戳（那是它自己的账，不是继承来的）。
-		for (const field of ["handoffStage", "handoffPercent", "handoffReminders", "idleNudges", "lastHandoffAt"]) {
+		for (const field of ["handoffStage", "handoffPercent", "handoffReminders", "handoffFired", "idleNudges", "lastHandoffAt"]) {
 			if (reset.state[field] !== undefined) resetDrift.push(`${field}=${JSON.stringify(reset.state[field])}（换了会话必须归零）`);
 		}
 		if (reset.state.renewCount !== 3) resetDrift.push(`renewCount=${reset.state.renewCount}（跨会话累计的账不该被一并清掉）`);
 		if (reset.state.rounds !== 0) resetDrift.push(`rounds=${reset.state.rounds}`);
-		if (reset.state.phase !== "idle-wait") resetDrift.push(`phase=${reset.state.phase}（新会话 keepAlive=true 且无等待件 ⇒ 重排 idle）`);
+		if (reset.state.phase !== "start") resetDrift.push(`phase=${reset.state.phase}（新会话默认 off 且无等待件 ⇒ 不排 idle）`);
 		if (resetDrift.length === 0)
-			ok(`${id}（换会话归零）`, "disk=old-session → ctx=new-session：handoffStage/handoffPercent/handoffReminders/idleNudges 全归零、keepAlive 回默认 true，renewCount 仍在、rounds=0");
+			ok(`${id}（换会话归零）`, "disk=old-session → ctx=new-session：handoffStage/handoffPercent/handoffReminders/idleNudges 全归零、keepAlive 回默认 false（最小侵入），renewCount 仍在、rounds=0、phase=start");
 		else bad(`${id}（换会话归零）`, resetDrift.join(" | "));
 
-		// ③ `startup`（人刚开的空会话）**只审计不排程**：谁也没在等接续，默认 keepAlive=true，但 5 分钟后
-		// 被投一条 steer 是惊吓不是帮忙。phase 必须停在 start，且不许有 `idle-armed`。
-		const started = await runStart("startup");
+		// ③ `startup`（人刚开的空会话）**只审计不排程**：谁也没在等接续，默认 keepAlive=false（最小侵入），
+		// 5 分钟后被投一条 steer 是惊吓不是帮忙。phase 必须停在 start，且不许有 `idle-armed`。
+		const started = await runStart("startup", { diskSessionId: "old-session", ctxSessionId: "startup-session" });
 		const startupDrift = [];
-		if (started.state.keepAlive !== true) startupDrift.push(`keepAlive=${started.state.keepAlive}`);
+		if (started.state.keepAlive !== false) startupDrift.push(`keepAlive=${started.state.keepAlive}（默认关）`);
 		if (started.state.rounds !== 0) startupDrift.push(`rounds=${started.state.rounds}`);
 		if (started.state.phase !== "start") startupDrift.push(`phase=${started.state.phase}（startup 不该排 idle）`);
 		if (!started.events.some((e) => e.kind === "skip" && e.reason === "startup-rearm-skip")) startupDrift.push("缺审计 skip/startup-rearm-skip");
@@ -1103,6 +1107,7 @@ async function checkAutoStateSchema() {
 		"handoffStage",
 		"handoffPercent",
 		"handoffReminders",
+		"handoffFired",
 		"contextPercentMax",
 		"lastHandoffAt",
 		"idleNudges",
