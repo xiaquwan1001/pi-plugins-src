@@ -5,7 +5,7 @@
 //   2. `reason` 词表与 `audit.log` 的 `refuse.reason` 同名（跨包读审计不用翻译）；
 //   3. brief 的门（no-brief / too-short / too-large）先于能力判定报出来，调用方不用撞两次。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
 import { MAX_BRIEF_BYTES } from "../src/brief.ts";
@@ -100,11 +100,17 @@ test("reason 词表与 audit.log 的 refuse.reason 同名（跨包读审计不�
 	);
 });
 
-test("漂移闸：入口仍写同一批 reason 字面量（两边词表不许分叉）", () => {
+test("漂移闸：入口 + parts 仍写同一批 reason 字面量（两边词表不许分叉）", () => {
 	// P1 阶段入口还没改调 API（只加不改）。这条文本对拍保证：将来任何一侧改了词表，
 	// 另一侧不会静默漂移 —— 等 P2 把入口改成调 `submit()` 之后，这条用例自然失效再删。
-	const source = readFileSync(new URL("../extensions/pi-agent-handoff.ts", import.meta.url), "utf8");
+	// 入口已拆 parts（extensions/parts/*.ts），命令面在 parts/commands.ts：读取面 = 入口 + parts 拼接。
+	const partsDir = new URL("../extensions/parts/", import.meta.url);
+	const parts = readdirSync(partsDir)
+		.filter((name) => name.endsWith(".ts"))
+		.sort()
+		.map((name) => readFileSync(new URL(name, partsDir), "utf8"));
+	const source = [readFileSync(new URL("../extensions/pi-agent-handoff.ts", import.meta.url), "utf8"), ...parts].join("\n");
 	for (const reason of ["no-brief", "brief-too-short", "brief-too-large", "debounce", "same-session", "not-tui"]) {
-		assert.match(source, new RegExp(`"${reason}"`), `入口缺少 reason=${reason}（词表已分叉）`);
+		assert.match(source, new RegExp(`"${reason}"`), `入口/parts 缺少 reason=${reason}（词表已分叉）`);
 	}
 });

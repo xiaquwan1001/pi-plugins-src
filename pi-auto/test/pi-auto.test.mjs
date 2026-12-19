@@ -158,8 +158,10 @@ test("mergeWakes：单条不加抬头；多条按顺序编号", () => {
 });
 
 // ---------------------------------------------------------------- 消息来源标签（notify tag）
-// 口径：本包注入的每一条消息都必须以 `【pi:auto:<kind>】` 开头 —— 这是「用户自己敲的话 vs 插件叫醒」
+// 口径：本包经 wake/sendUserMessage 注入的每一条消息都必须以 `【pi:auto:<kind>】` 开头 —— 这是「用户自己敲的话 vs 插件叫醒」
 // 唯一机械可判的依据（标签语法在 `pi-plugin-kit`，机检正则同那里）。新增/改文案时这条表要一起改。
+// 例外：最简 loop 的 `pi-auto-continuation` 是 `agent_before_settle` 边界的 custom_message 续轮草稿（按产品口径
+// 刻意不带来源标签，见 `src/policy/loop.ts` / `test/loop.test.mjs`），不属于 wake 消息。
 test("契约：pi-auto 注入的每条消息都以 【pi:auto:<kind>】 开头（kind 可机读）", async () => {
 	const cases = [
 		["idle", () => idleNudgeText(1, 3, 5)],
@@ -181,7 +183,7 @@ test("契约：pi-auto 注入的每条消息都以 【pi:auto:<kind>】 开头�
 
 // ---------------------------------------------------------------- idle 轻推
 
-test("不做 loop：settle 不续轮，只排一次 idle 轻推（默认 5m）", async () => {
+test("loop 关（夹具默认）：settle 不续轮，只排一次 idle 轻推（默认 5m）", async () => {
 	const h = createHost();
 	try {
 		await h.boot();

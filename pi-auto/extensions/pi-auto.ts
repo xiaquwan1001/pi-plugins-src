@@ -1,9 +1,10 @@
 /**
  * pi-auto —— 会话内的无人值守助手（拆分后：只留 session / night / boot / lease）。
  *
- * **不做 loop、不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
- * 这个包只驱动**它所在的那个会话**：idle 到点轻推（已废弃默认关）、上下文到线提醒交接、夜间收盘提醒、
- * 开机简报、等待件心跳。叫醒手段是 pi 自己的 `pi.sendUserMessage`（不绕文件信箱）。
+ * **不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
+ * 这个包只驱动**它所在的那个会话**：最简 loop 续轮草稿（`agent_before_settle` 返回 `custom_message` +
+ * `continue:true`，不唤醒新会话）、idle 到点轻推（已废弃默认关）、上下文到线提醒交接、夜间收盘提醒、
+ * 开机简报、等待件心跳。需要主动唤醒时走 pi 自己的 `pi.sendUserMessage`（loop 不走 wake，走边界返回）。
  *
  * 计时器（`auto_timer` / `/timer`）与后台命令（`auto_bg`）已拆成两个独立 L2 包：
  * `pi-auto-timer` / `pi-auto-bg`；共享运行时与只读判活契约在 `pi-auto-core`。

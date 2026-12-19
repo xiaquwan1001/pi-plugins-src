@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.1 — 2026-12-19（README 补 env/排障主题）
+
+- README 补环境变量与排障主题（plugin-review 分层体检）；无代码/行为变化；用例 18 未变。
+
 ## 0.1.0 — 2026-12-18
 
 - 首发：把「向会话注入消息」收口成零依赖纯库 `pi-session-inject`（无扩展、无 `pi.extensions`、不进 `settings.packages`）。

@@ -11,6 +11,17 @@
 - 规则被删/禁用/放宽/改文档 ⇒ CLI `diff`/`audit` 判红，除非存在匹配当前 stateHash 的人类确认台账；扩展在会话内发现外部改写会进入 TAMPERED fail-closed。
 - CLI 与扩展共用 `src/engine.mjs`（同一份 schema/matcher/哈希/漂移判据）。
 
+## 安装
+
+扩展面（`pi.extensions: ./extensions/project-rules.ts`）按 pi 包安装，CLI `project-rules` 随包提供：
+
+```bash
+pi install npm:pi-project-rules
+```
+
+配置在 `<agentDir>/project-rules/config.json`（`<agentDir>` 由 `PI_CODING_AGENT_DIR` 决定，未设时默认 `<agent dir>/`）：
+`{ "enabled": true, "confirmTimeoutMs": 120000 }`（`confirmTimeoutMs` 夹在 1s–600s）；无其它环境变量。
+
 ## 用法
 
 ```bash
@@ -67,6 +78,14 @@ project-rules selftest
 - 仅依赖零 runtime 依赖的 `pi-plugin-kit`；宿主 `@earendil-works/pi-coding-agent` 为可选 peer（扩展面）。
 - 扩展只在 pi 原生项目信任成立（`ctx.isProjectTrusted() === true`）时生效；规则注册表/schema 校验失败时受保护动作 fail-closed。
 - `project-rules selftest` 与 `npm test` 不联网，使用临时夹具。
+
+## 排障
+
+- `project-rules` CLI 返回 `77`：无 `.pi/rules/registry.json`、`rules` 为空或无快照 —— 诚实 SKIP（不是 PASS），先 `project-rules snapshot`。
+- 校验失败：按 `FAIL [code] path: message` 修注册表或重新计算 `doc.sha256`（准则文档改 1 字节即视为规则变更）。
+- 工具调用被要求先读文档：命中 `read_doc` / `read_doc_then_confirm`；必须用 `read` 完整读准则（截断/offset 不算），压缩或重启后需重读。
+- 工具调用直接 block：`action:"block"` 规则、无 UI（`pi -p` / `json`）下的 confirm 类规则或规则面写入；确认需人类终端。
+- 会话内变成 TAMPERED fail-closed：外部改过注册表/文档；用 `project-rules audit` / `diff` 查漂移与人类确认台账，必要时重新 `snapshot`。
 
 ## 诚实边界（不防守的点）
 

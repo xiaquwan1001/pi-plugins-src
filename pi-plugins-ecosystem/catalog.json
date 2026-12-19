@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.19",
+      "version": "0.3.20",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -22,7 +22,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.13.0",
+      "version": "0.13.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -39,7 +39,7 @@
     {
       "dir": "pi-session-inject",
       "npm": "pi-session-inject",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -51,7 +51,7 @@
     {
       "dir": "pi-hub-client",
       "npm": "pi-hub-client",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -65,7 +65,7 @@
     {
       "dir": "pi-source-gate",
       "npm": "pi-source-gate",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -79,7 +79,7 @@
     {
       "dir": "pi-project-rules",
       "npm": "pi-project-rules",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -94,7 +94,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.0.0",
+      "version": "7.0.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -160,7 +160,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.11",
+      "version": "0.13.12",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -205,7 +205,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.10.7",
+      "version": "0.10.8",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [

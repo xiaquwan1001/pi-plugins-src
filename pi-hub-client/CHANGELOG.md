@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.6 — 2026-12-19（README 补 install/排障主题）
+
+- README 补 install/troubleshoot 主题；plugin-review 重复候选白名单把本包 `resolveHubEndpoint`（G5 唯一 owner）登记为合法实现；无代码/行为变化；用例 21 未变。
+
 ## 0.1.5 — 2026-12-19（注释与 README 引用清理）
 
 - 清理 `index.mjs` 注释与 README 旧引用；无代码/行为变化；用例 21 未变。

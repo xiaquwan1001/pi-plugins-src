@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.10.8 — 2026-12-19（README 版本漂移修正）
+
+- README 抬头版本对齐当前 package.json（删除陈旧的 0.6.0「未发布」叙述）；无代码/行为变化；用例 72 未变。
+
 ## 0.10.7 — 2026-12-19（guard 纯 helper 提 guard-utils）
 
 - `src/guard.mjs` 的纯 helper 提到 `src/guard-utils.mjs`；`core.mjs` 导出集（60 个名）与 `guard.mjs`（3 个名）不变；头注释压缩；无行为变化；用例 72 未变。

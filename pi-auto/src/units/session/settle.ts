@@ -1,16 +1,18 @@
 /**
  * settle 判据（交接线 + 交棒 + 收工）：`agent_before_settle` / `agent_settled` 的身体。
  *
- * 只决定「排不排 idle 轻推 / 发不发交接提醒 / 派不派交棒」；状态在 runtime 里，投递只经 runtime.wake，
- * 交接文案与 brief 在 `src/policy/`（纯函数，无状态，不 import 任何 unit）。
+ * 只决定「续不续一轮 loop / 排不排 idle 轻推 / 发不发交接提醒 / 派不派交棒」；状态在 runtime 里，唤醒经 runtime.wake，
+ * loop 走 `agent_before_settle` 边界返回（追加 `custom_message` 草稿 + `continue:true`，不是 wake 系统消息），
+ * 交接文案、loop 文案与 brief 在 `src/policy/`（纯函数，无状态，不 import 任何 unit）。
  */
 import path from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { agentDir, audit, formatLocal } from "pi-auto-core";
 import { cancel, every, guard, once } from "pi-auto-core";
 import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
 import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
+import { loopEnabled, loopText } from "../../policy/loop.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
 import type { ReminderOutcome } from "../../policy/reminder.ts";
 import { readState } from "pi-auto-core";
@@ -18,11 +20,6 @@ import type { AutoState } from "pi-auto-core";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { nudgeOnAbort } from "./idle.ts";
 import type { SessionRuntime } from "./runtime.ts";
-
-/** `agent_before_settle` 只看本轮结局（其余字段本插件不用）。 */
-export interface SettleEvent {
-	outcome: string;
-}
 
 /** `agent_settled` 只看是否被人按了 Esc / 被宿主 abort。 */
 export interface SettledEvent {
@@ -101,7 +98,11 @@ function applyHandoffOutcome(
 	if (out.audit) audit({ kind: out.audit.kind, ...(out.audit.detail ?? {}), ...extra, cwd });
 }
 
-export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: ExtensionContext): Promise<void> {
+export async function beforeSettle(
+	rt: SessionRuntime,
+	event: AgentBeforeSettleEvent,
+	ctx: ExtensionContext,
+): Promise<AgentBeforeSettleEventResult | void> {
 	if (rt.inflight) return;
 	rt.inflight = true;
 	try {
@@ -139,7 +140,7 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 			audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 			return;
 		}
-		// 不做 loop：settle 时不再 continue。下面只决定「排不排 idle 轻推 / 发不发交接提醒」。
+		// 下面只决定「续不续 loop / 排不排 idle 轻推 / 发不发交接提醒」；loop 也只在 completed 支才可能。
 		if (event.outcome !== "completed") {
 			// aborted/error：不改开关，交给 agent_settled 用 wake 轻推。但宿主在 abort/崩溃路径上可能只走
 			// beforeSettle ⇒ clearIdle 之后既无排程也无痕迹；补一条观测 + 一条兜底重排（A1-F3）。
@@ -214,7 +215,27 @@ export async function beforeSettle(rt: SessionRuntime, event: SettleEvent, ctx: 
 			});
 			return;
 		}
-		// 没有等待件：不续轮，排一次 idle 轻推（当天有界，到点才叫醒）
+		// 最简 loop（旧 loop 正形，非 nudge）：keepAlive + completed + 无等待件 + 未到交接线
+		// ⇒ 在 `agent_before_settle` 边界追加一条 `custom_message` 续轮草稿并 `continue:true`，不排 idle。
+		if (loopEnabled()) {
+			rt.clearIdle();
+			rt.nudgeAttempts = 0;
+			const next = rt.touch(ctx, { phase: "continue" });
+			audit({ kind: "continue", cwd: next.cwd, round });
+			return {
+				entries: [
+					...(event.entries ?? []),
+					{
+						type: "custom_message" as const,
+						customType: "pi-auto-continuation",
+						display: true,
+						content: loopText(round),
+					},
+				],
+				continue: true,
+			};
+		}
+		// loop 关：不续轮，排一次 idle 轻推（当天有界，到点才叫醒）
 		rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
 		return;
 	} finally {

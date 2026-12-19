@@ -1,6 +1,6 @@
 # pi-auto：会话内的无人值守助手（2.0 单元化版）
 
-**不做 loop、不拉起会话、不用 tmux、没有守护进程、也不绕文件信箱。** 会话由你自己开（终端 / 任何启动器），
+**不拉起会话、不用 tmux、没有守护进程、也不绕文件信箱。** 会话由你自己开（终端 / 任何启动器），
 这个包只驱动**它所在的那个会话**：上下文到线提醒交接、会话内计时器、
 后台命令完成唤醒、夜间收盘提醒；idle 到点轻推**已废弃**（6.0.0 起默认关闭，见下文「已废弃：idle 轻推」）。
 叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
@@ -19,7 +19,7 @@ pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbo
 extensions/
   pi-auto.ts          唯一入口：子进程闸 + 装配 + 事件转接
 src/
-  policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder)
+  policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder) + 最简 loop 文案/开关
   units/session/      开关(auto_switch//auto) + idle（已废弃）/错误轻推 + settle 编排（settle driver）
   units/boot/         开机简报（hub 开机会话的首轮消息）
   units/lease/        等待件心跳（hub 会话周期续 lease）
@@ -49,6 +49,19 @@ src/
 判据的状态（`stage` / 冷却 / rearm / 当天日期键）仍各自拥有：policy 只返回 `patch` 与 `audit` 事件名，
 回写状态与落审计归 driver。交接的 `auto` 不在这层——它本质是「换会话」：brief、pending 与换手确认都在
 交接实现里（`pi-agent-handoff` 的 provider），本包只负责在 settle 里问一句「到线了，交不交」。
+
+## 最简 loop（续轮）
+
+开关开着（`auto_switch on`，keepAlive）且这一轮正常干完（`completed`）、**没有等待件**（计时器/后台命令）、
+**未到交接线**时，`settle` 在 `agent_before_settle` 边界往 event.entries 追加一条 `custom_message` 续轮草稿
+（`customType:"pi-auto-continuation"`、`display:true`，文案 `loopText(round)`）并返回 `continue:true`，
+同时置 `phase:"continue"`、落 `continue` 审计，不排 idle。**不走** `rt.wake` / `sendUserMessage` / 任何 notifyTag 标签
+（不是 nudge/系统消息唤醒；旧 loop 正形）。触发点在 `units/session/settle.ts` 的 `beforeSettle`，文案与开关判据在 `policy/loop.ts`。
+
+- **关联 keepAlive**：`auto_switch off`（或 `/auto off`）即收工，不再 loop；`outcome!=completed` 走既有错误/中断轻推路径，不 loop。
+- **优先规则**：交接线命中仍优先交接提醒；有等待件（`auto_timer` / `auto_bg`）走 `timer-wait` 不 loop。
+- **开关**：`PI_AUTO_LOOP=off`（`0`/`false`/`no` 同）关闭 loop，回落到原 settle 路径（默认 idle 轻推仍不排）。
+- **不做**：倒计时、`loop` 工具、多轮计数上限、独立状态文件/定时器（无界续轮只靠 `off` 或等待件/交接线打断）。
 
 ## 能力
 
@@ -248,6 +261,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `PI_AUTO_DEFAULT_ON` | `1` | 新会话默认开开关（`0` = 默认关，用 `/auto on` 打开）；开关管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场（idle 轻推已废弃） |
 | `PI_AUTO_IDLE_NUDGE` | `0`（已废弃） | **idle 轻推默认关闭**：不设/`0`/`off`/非法值都 = 不排程；只有显式设正时长（如 `5m` / `90s`，间隔 ×3 退避）才启用旧路径（deprecated opt-in，下个 major 移除） |
 | `PI_AUTO_IDLE_NUDGE_MAX` | `∞`（已废弃） | 仅显式启用 idle 轻推时生效的当天次数上限；`0` = 关；空/非法回落默认 |
+| `PI_AUTO_LOOP` | `on` | 最简 loop 开关：`off`/`0`/`false`/`no` 关闭续轮（回落原 settle 路径），其余默认开；只在 `keepAlive` + `completed` + 无等待件 + 未到交接线时生效（在 `agent_before_settle` 边界追加 `custom_message` 续轮草稿并 `continue:true`，非 nudge/wake） |
 | `PI_AUTO_ACTIVITY_TOUCH_MS` | `30000` | 「活动时间刷新」的节流：两次 `tool_execution_start` 间隔小于它就跳过这次 `touch`；`0` = 每次工具调用都刷新（别设负数，非法值回落默认） |
 | `PI_AUTO_HANDOFF_COOLDOWN_MS` | `600000`（10 min） | 交接冷却窗：上次交接后这段时间内不重复提醒/交接（防「阈值比新会话基线还低」时来回换会话）；`0` = 不冷却，空/非法回落默认 |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `1` / `0` | 上游错误结束后的重推次数（只对 `gateway` 类错误推；默认 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖）；`aborted`（人按 Esc）默认不推，显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推 1 次（按 generic 档，不受 gateway 闸门限制） |

@@ -4,7 +4,7 @@
 可能被两个进程同时追加时**，才告警一次、留一份分歧点快照，并拒绝「切进别人正在写的会话」。
 
 ```bash
-pi install npm:pi-session-integrity    # 本仓 0.6.0（未发布；npm latest = 0.5.7，`npm view pi-session-integrity version` 实测）；不走 npm 的本地检出也可以从 <agent dir>/settings.json 的 packages 加载
+pi install npm:pi-session-integrity    # 本仓版本 0.10.8（见 package.json）；不走 npm 的本地检出也可以从 <agent dir>/settings.json 的 packages 加载
 ```
 
 ## 0.6.0：打开 ≠ 写者（指针 `mode` 两态 + 何时从 viewer 升 owner）

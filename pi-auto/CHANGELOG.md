@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 7.0.1 — 2026-12-19（最简 loop 回归：settle 边界补续轮草稿 + continue:true）
+
+- 最简 loop 回归（旧 loop 正形，**不是 nudge/wake 系统消息**）：`agent_before_settle` 在 `keepAlive` + `outcome=completed` + 未到交接线 + 无等待件时，返回 `{entries:[custom_message customType="pi-auto-continuation" display=true content=loopText(round)], continue:true}`，置 `phase:"continue"` 并落 `audit kind:"continue"`；不走 `rt.wake`/`sendUserMessage`/来源标签。`PI_AUTO_LOOP=off` 可关，loop 关时回落原 settle 路径。
+- 纯策略 `src/policy/loop.ts`（`loopText(round)` / `loopEnabled(env)`）+ `units/session/settle.ts` 驱动；工具描述/README 同步。
+- 参考旧 pi-auto 0.x `continuationText` + `continue:true`（`2d2af17^`）；不做倒计时/loop 工具/计数上限/独立状态机；等待件与交接线优先。
+- 用例 150 → 158（新增 loop 正/负向 + 默认开/aborted + 草稿预算）。
+
 ## 7.0.0 — 2026-12-19（拆出 pi-auto-timer / pi-auto-bg 独立包，共享运行时迁 pi-auto-core）
 
 - 破坏性：`auto_timer`/`auto_bg` 工具与 `/timer` 命令随包迁移到 `pi-auto-timer@0.1.0` / `pi-auto-bg@0.1.0`；`<agent dir>/settings.json` 的 `packages` 需新增 `./pi-auto-timer` 与 `./pi-auto-bg`（`pi-auto-core` 是 L1 库、不是扩展，不要加进 packages）。

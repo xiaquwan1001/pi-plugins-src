@@ -243,8 +243,15 @@ test("agentDirFromEnv honours PI_CODING_AGENT_DIR (pi-subagents' own resolution)
 // 单源纪律：扩展入口不能自己再拼一遍 `PI_CODING_AGENT_DIR`（手抄那份曾把 `"~"` 解析成字面量目录，
 // 同一次启动里 AGENT_DIR 与 detectSubagentsSupport 会对着两个家目录）。改回手抄 ⇒ 本用例必红。
 test("扩展入口的 agent 目录只走 agentDirFromEnv，不手抄 env 判据", () => {
+	// 入口已拆 parts（extensions/parts/*.ts）：AGENT_DIR 仍在入口定义；env 判据扫描面 = 入口 + parts。
 	const entry = readFileSync(new URL("../extensions/pi-agent-handoff.ts", import.meta.url), "utf8");
-	assert.ok(!/process\.env\.PI_CODING_AGENT_DIR/.test(entry), "`PI_CODING_AGENT_DIR` 的解析只在 agentDirFromEnv（kit agentDir/expandHome）一处");
+	const partsDir = new URL("../extensions/parts/", import.meta.url);
+	const parts = readdirSync(partsDir)
+		.filter((name) => name.endsWith(".ts"))
+		.sort()
+		.map((name) => readFileSync(new URL(name, partsDir), "utf8"));
+	const source = [entry, ...parts].join("\n");
+	assert.ok(!/process\.env\.PI_CODING_AGENT_DIR/.test(source), "`PI_CODING_AGENT_DIR` 的解析只在 agentDirFromEnv（kit agentDir/expandHome）一处");
 	assert.match(entry, /const AGENT_DIR = agentDirFromEnv\(\)/, "AGENT_DIR 必须由 agentDirFromEnv() 给出");
 });
 
