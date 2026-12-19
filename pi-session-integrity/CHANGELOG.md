@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.10.7 — 2026-12-19（guard 纯 helper 提 guard-utils）
+
+- `src/guard.mjs` 的纯 helper 提到 `src/guard-utils.mjs`；`core.mjs` 导出集（60 个名）与 `guard.mjs`（3 个名）不变；头注释压缩；无行为变化；用例 72 未变。
+
 ## 0.10.6 — 2026-12-19（waitTimeoutMs 迁 kit）
 
 - `waitTimeoutMs` 调 kit `parseEnvPositiveMs`（env key 与默认值保留）；kit 下限 ^0.6.9；用例 72 未变。

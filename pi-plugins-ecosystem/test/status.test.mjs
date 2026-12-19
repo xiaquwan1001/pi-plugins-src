@@ -30,7 +30,7 @@ function fixture(packages, cwdPackages = null) {
 }
 
 test("statusReport separates installed, missing, dependency-only and foreign packages", () => {
-	const { agent, cwd } = fixture(["npm:pi-mailbox@0.12.8", "npm:pi-subagents@0.90.0"]);
+	const { agent, cwd } = fixture(["npm:pi-mailbox@0.13.0", "npm:pi-subagents@0.90.0"]);
 	const report = statusReport(catalog, { agentDir: agent, cwd });
 	assert.deepEqual(
 		report.installed.map((i) => i.entry.npm),
@@ -39,7 +39,7 @@ test("statusReport separates installed, missing, dependency-only and foreign pac
 	assert.ok(report.missing.some((m) => m.entry.npm === "pi-agent-handoff"));
 	assert.deepEqual(
 		report.libs.map((l) => l.entry.npm).sort(),
-		["mcp-stdio-server", "pi-hub-client", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject", "pi-source-gate"],
+		["mcp-stdio-server", "pi-auto-core", "pi-hub-client", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject", "pi-source-gate"],
 	);
 	assert.deepEqual(
 		report.others.map((o) => o.name),
@@ -81,11 +81,11 @@ test("doctor fails a declared local path that does not exist and warns on versio
 	});
 	const doctor = doctorReport(report, { exists: () => false });
 	assert.equal(doctor.counts.fail, 1);
-	assert.ok(doctor.checks.some((c) => c.level === "warn" && /0\.9\.0.*!=.*0\.12\.8/.test(c.message)));
+	assert.ok(doctor.checks.some((c) => c.level === "warn" && /0\.9\.0.*!=.*0\.13\.0/.test(c.message)));
 });
 
 test("doctor reports unknown as skip, never as ok", () => {
-	const { agent, cwd } = fixture(["npm:pi-mailbox@0.12.8"]);
+	const { agent, cwd } = fixture(["npm:pi-mailbox@0.13.0"]);
 	const doctor = doctorReport(statusReport(catalog, { agentDir: agent, cwd }));
 	assert.ok(doctor.counts.skip >= 1);
 	assert.deepEqual(countLevels(doctor.checks).ok + countLevels(doctor.checks).warn + countLevels(doctor.checks).fail + countLevels(doctor.checks).skip, doctor.checks.length);

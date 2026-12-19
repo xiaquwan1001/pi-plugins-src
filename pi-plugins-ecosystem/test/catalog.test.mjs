@@ -21,7 +21,7 @@ test("catalog is structurally valid and names this package as its entry", () => 
 
 test("catalog lists the dependency-only packages as libs and never as install targets", () => {
 	const libs = catalog.packages.filter((p) => p.kind === "lib").map((p) => p.npm);
-	assert.deepEqual(libs.sort(), ["mcp-stdio-server", "pi-hub-client", "pi-plugin-kit", "pi-session-inject", "pi-source-gate"]);
+	assert.deepEqual(libs.sort(), ["mcp-stdio-server", "pi-auto-core", "pi-hub-client", "pi-plugin-kit", "pi-session-inject", "pi-source-gate"]);
 	for (const p of installable(catalog)) {
 		assert.notEqual(p.kind, "lib", `${p.npm} must not be an install target`);
 	}
@@ -59,7 +59,7 @@ test("findEntry resolves npm names, directory names and unique fragments", () =>
 });
 
 test("installSpec pins the catalog version; npmNameFromSource handles scopes and pins", () => {
-	assert.equal(installSpec(findEntry(catalog, "pi-mailbox")), "npm:pi-mailbox@0.12.8");
+	assert.equal(installSpec(findEntry(catalog, "pi-mailbox")), "npm:pi-mailbox@0.13.0");
 	assert.equal(npmNameFromSource("npm:pi-mailbox@0.12.7"), "pi-mailbox");
 	assert.equal(npmNameFromSource("npm:pi-mailbox"), "pi-mailbox");
 	assert.equal(npmNameFromSource("npm:@scope/pkg@1.2.3"), "@scope/pkg");

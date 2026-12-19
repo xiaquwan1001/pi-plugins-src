@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.6 — 2026-12-19（config 提 keyring 子模块）
+
+- `src/config.ts` 的 keyring 部分提到 `src/keyring.ts`，`config.ts` 保留原导出（20 个符号含 type-only 重导出）；同步 `mcp-server.mjs` 等路径引用与头注释压缩；无行为变化；用例 50 未变。
+
 ## 0.5.5 — 2026-12-19（源码移入 src/ 形态收敛）
 
 - 包根 5 个 `.ts` 源码（index/config/providers/client/tools）移入 `src/`；同步相对 import（含 `providers.ts` 的 `../bin/browserfetch.mjs`、`bin/websearch.mjs`、`mcp-server.mjs` 与测试）；`package.json` 的 `pi.extensions` / `exports["."]` 改 `./src/index.ts`、`files` 用 `src` 替换根条目；无行为变化；用例 50 未变。

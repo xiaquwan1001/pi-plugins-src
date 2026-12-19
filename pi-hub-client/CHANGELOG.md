@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.5 — 2026-12-19（注释与 README 引用清理）
+
+- 清理 `index.mjs` 注释与 README 旧引用；无代码/行为变化；用例 21 未变。
+
 ## 0.1.4 — 2026-12-18（capability-converge3 lane H）
 
 - 新增可选 HTTP 传输面（零业务语义）：`hubFetchJson`（URL 拼接 + `authHeaders`/`content-type` + fetch 注入 +

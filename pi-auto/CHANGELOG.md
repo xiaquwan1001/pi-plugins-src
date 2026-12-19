@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 7.0.0 — 2026-12-19（拆出 pi-auto-timer / pi-auto-bg 独立包，共享运行时迁 pi-auto-core）
+
+- 破坏性：`auto_timer`/`auto_bg` 工具与 `/timer` 命令随包迁移到 `pi-auto-timer@0.1.0` / `pi-auto-bg@0.1.0`；`~/.pi/agent/settings.json` 的 `packages` 需新增 `../../pi-plugins/pi-auto-timer` 与 `../../pi-plugins/pi-auto-bg`（`pi-auto-core` 是 L1 库、不是扩展，不要加进 packages）。
+- 共享运行时（状态根/审计、会话状态契约、唤醒合并、定时句柄、等待件归属策略、只读判活契约与跨扩展共享槽）提为 L1 `pi-auto-core@0.1.0`，新增依赖 `pi-auto-core ^0.1.0`；kit 下限统一 `^0.6.9`；`pi-auto` 只留 session/handoff/night/boot/lease/contract。
+- `pi-auto-unattended/contract` ABI 保持（`AUTO_API_VERSION=2`，13 个导出名逐名不变）。
+- 用例：旧套件 194 → 150；timer/bg 用例分别迁到 `pi-auto-timer`（27）与 `pi-auto-bg`（18）。
+
 ## 6.1.6 — 2026-12-19（cwdTag 哈希与 sessionIdOf 下沉 pi-plugin-kit）
 
 - `cwdTag` 的 sha256 改用 kit `sha256Hex`（导出名保留）；bg/timer 的 `sessionIdOf` 改 import kit（调用点保留 `|| "unknown"` 兜底）；kit 依赖下限抬到 `^0.6.8`；用例 194 未变。

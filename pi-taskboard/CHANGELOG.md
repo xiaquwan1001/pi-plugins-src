@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.9 — 2026-12-19（core/boot 拆子模块 barrel 兼容）
+
+- `src/core.mjs` → `src/core/{lifecycle,notify,reap,format}.mjs` + barrel；`src/boot.mjs` → `src/boot/{config,decide,hub,ledger,run,schedule}.mjs` + barrel；导出集逐名不变（core 47 / boot 64），无行为变化；用例 120 未变。
+
 ## 0.3.8 — 2026-12-19（可复用判据迁 pi-session-registry + 命令分词迁 kit）
 
 - 删本地 `isSubagentRunSessionFile` 与 `reusableSessionFor` 判据体，改调 `pi-session-registry#pickReusablePeer`（新增依赖 pi-session-registry ^0.1.5）；extension 命令分词改 kit `tokenizeCommandArgs`；kit 依赖下限 ^0.6.9；用例 120 未变。
