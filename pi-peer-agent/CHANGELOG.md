@@ -1,8 +1,9 @@
 # CHANGELOG
 
-## 未发布 — 剥离工具注册的预注入提示字段
+## 0.6.10 — 2026-12-19（剥离预注入提示字段 + spawn-api 拆子模块 + digest 走 kit）
 
 - `spawn_peer_session` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变。
+- `src/spawn-api.mjs` 拆 `src/{spawn,api-contract}.mjs`（导出集与行为不变）；`reuseDeliveryId` 摘要改走 kit `sha256Hex`；用例 62 未变。
 
 ## 0.6.9 — 2026-12-19（注释与旧路径引用清理）
 

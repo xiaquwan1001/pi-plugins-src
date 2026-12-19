@@ -1,18 +1,14 @@
 # CHANGELOG
 
-## 未发布 — 行为裁定：idle 随 loop / 错误轻推默认 auto / 交接三档阈值 / 收工触发 handoff-watch
+## 7.1.0 — 2026-12-19（最小侵入 + 行为裁定：默认关 / idle 随 loop / 三档交接线 / 收工触发 handoff-watch）
 
 - **idle 轻推只在 loop 开着时允许**：`loopEnabled(env)` 为 false（默认）时 `idleNudgeMs` 一律返回 0、`armIdle`/`fireIdle` 不排程不发送（即使显式设了 `PI_AUTO_IDLE_NUDGE`）；`PI_AUTO_LOOP=on` 时保留原 loop 续轮（`custom_message + continue:true`）与显式 idle 配置路径（不新增默认间隔）。
 - **错误轻推默认值改回 `auto`**：仅 `auto_switch on`（keepAlive）会话推；`always` / `off` 与 `1/0/on/true/false` 兼容保留；`gateway`/`generic` 分类与不推 `aborted` 不变。
 - **交接线改为三档 35% / 45% / 60%**：每个阈值只提醒一次（已发阈值集合持久化到 `AutoState.handoffFired`，同一会话掉回低点再升也不重复发；文案带当前阈值百分比）；`PI_AUTO_HANDOFF_AT` 设置时兼容为自定义单阈值；`handoffMode` 语义不变；`handoffThresholds`/契约导出同步。
 - **事件驱动 handoff-watch 触发**：`session_shutdown` 时若存在 `next` marker，尽力 touch `<state>/takeover/trigger`（目录不存在则建，失败静默）；无 marker 的普通退出不触发，避免空跑噪音。
-- 用例与文档同步（新增 idle gate / 错误默认 auto / 三档阈值 / trigger 用例）。
-
-## 未发布 — 剥离工具注册的预注入提示字段
-
 - `auto_switch` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；N6 用例改为断言两字段不存在。
-
-## 7.1.0 — 2026-12-19（最小侵入：所有 auto 自动默认值改为关）
+- boot brief / boot-done 摘要与家目录改走 kit `sha256Hex`/`homeDir`（无行为变化）；kit 下限 ^0.6.11。
+- 用例与文档同步（新增 idle gate / 错误默认 auto / 三档阈值 / trigger 用例）。
 
 - **默认值反转（全部 opt-in）**：
   - `initialKeepAlive` / `PI_AUTO_DEFAULT_ON` 默认 **false**（原先未设即 true）；仅 `1`/`on`/`true`/`yes` 开，或用 `/auto on` / `auto_switch on`。

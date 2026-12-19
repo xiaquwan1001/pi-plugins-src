@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.1.7 — 2026-12-19（轮询开关 + stale ctx 判据复用 pi-session-inject）
+
+- writer 扩展新增轮询关闭开关：`PI_SESSION_REGISTRY_OFF=off/0/false/no` 或统一静默键 `PI_RUNTIME_QUIET=1/on/true/yes` 时不装 15s 心跳/GC 定时器（事件写名册与启动自愈仍在）；默认不变。
+- stale ctx 判据改用 `pi-session-inject#isStaleContextError`（删本地正则副本；`dependencies.pi-session-inject` 保持 `^0.1.1`）；无行为变化；用例 26 未变。
+
+
 ## 0.1.6 — 2026-12-19（注释与 README 引用清理）
 
 - 清理 `src/registry.mjs` 注释与 README 旧引用；无代码/行为变化；用例 26 未变。

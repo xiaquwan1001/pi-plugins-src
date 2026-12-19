@@ -1,36 +1,36 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-19 15:52（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-19 17:08（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 1185 | 2026-12-19 |
-| pi-wechat-gateway | 192 | 2026-12-19 |
-| pi-context-readout | 75 | 2026-12-18 |
-| pi-file-write-guard | 142 | 2026-12-19 |
-| pi-web-search-local | 176 | 2026-12-19 |
-| pi-mailbox | 270 | 2026-12-19 |
-| pi-session-integrity | 126 | 2026-12-19 |
-| pi-session-registry | 12 | 2026-12-19 |
+| pi-agent-handoff | 1204 | 2026-12-19 |
+| pi-wechat-gateway | 206 | 2026-12-19 |
+| pi-context-readout | 79 | 2026-12-19 |
+| pi-file-write-guard | 143 | 2026-12-19 |
+| pi-web-search-local | 187 | 2026-12-19 |
+| pi-mailbox | 278 | 2026-12-19 |
+| pi-session-integrity | 131 | 2026-12-19 |
+| pi-session-registry | 14 | 2026-12-19 |
 | pi-session-inject | 8 | 2026-12-18 |
-| pi-hub-client | 13 | 2026-12-19 |
-| pi-source-gate | 11 | 2026-12-18 |
-| pi-auto | 339 | 2026-12-19 |
-| pi-auto-core | 0 | — |
-| pi-auto-timer | 0 | — |
-| pi-auto-bg | 1 | 2026-12-19 |
-| pi-reload-queue | 55 | 2026-12-18 |
-| pi-plugin-kit | 90 | 2026-12-19 |
+| pi-hub-client | 15 | 2026-12-19 |
+| pi-source-gate | 12 | 2026-12-19 |
+| pi-auto | 351 | 2026-12-19 |
+| pi-auto-core | 1 | 2026-12-19 |
+| pi-auto-timer | 2 | 2026-12-19 |
+| pi-auto-bg | 4 | 2026-12-19 |
+| pi-reload-queue | 58 | 2026-12-19 |
+| pi-plugin-kit | 94 | 2026-12-19 |
 | mcp-stdio-server | 27 | 2026-12-19 |
-| pi-plugins-ecosystem | 44 | 2026-12-19 |
+| pi-plugins-ecosystem | 45 | 2026-12-19 |
 | pi-undo-stack | 37 | 2026-12-18 |
-| pi-peer-agent | 82 | 2026-12-19 |
+| pi-peer-agent | 92 | 2026-12-19 |
 | pi-hub-status | 36 | 2026-12-18 |
-| pi-taskboard | 120 | 2026-12-19 |
-| pi-project-rules | 12 | 2026-12-19 |
+| pi-taskboard | 128 | 2026-12-19 |
+| pi-project-rules | 17 | 2026-12-19 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）；上游不支持时只读探测+提示。用例 140（+6 skip）
 
@@ -45,7 +45,7 @@
 | 2026-12-06 13:52 | 49 | Task: 你是 lane L1-handoff 的 lane lead（角色写在 task 里，不用新 agent）。仓根 /home/x | `session.jsonl` ⤬未收藏 |
 | 2026-12-06 12:00 | 48 | Task: 你是 pi-plugins 审计整改批的修复 lane worker（不要派子代理）。只读复核已经跑完，现在按复核结论修 bug | `session.jsonl` ⤬未收藏 |
 
-## pi-wechat-gateway — 独立 npm CLI + 服务（不是 pi 插件）：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用），入站只有 stateDir/inbox-queue 一条路，提供 wechat_send/wechat_pull/wechat_status MCP stdio；不依赖 pi-mailbox；用例 94（+1 条 live 联调按环境 skip）
+## pi-wechat-gateway — 独立 npm CLI + 服务（不是 pi 插件）：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用），入站只有 stateDir/inbox-queue 一条路，提供 wechat_send/wechat_pull/wechat_status MCP stdio；不依赖 pi-mailbox；用例 101（+1 条 live 联调按环境 skip）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -128,13 +128,13 @@
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 | 2026-12-18 12:08 | 50 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19） | `session.jsonl` ⤬未收藏 |
+| 2026-12-19 08:48 | 17 | Task: 修复 lane C（工具唯一/文档/账本/registry stale）。仓库 /home/xuqianhui/pi-plugi | `session.jsonl` ⤬未收藏 |
 | 2026-12-19 03:31 | 16 | Task: 仓库：/home/xuqianhui/pi-plugins。计划：.pi/plans/l2-sink2-20261219/PLA | `session.jsonl` ⤬未收藏 |
 |  | 15 | (无标题) | `d8cfea04-c175-471c-80e9-2e84f46ba637_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-18 11:00 | 8 | 给我列举一下我们现在有哪些插件？插件各自提供哪些功能？体积是多少？使用频率是多少？改动次数 | `2026-12-18T11-00-44-346Z_24d226bc-6a73-4343-8222-378022b01af7.jsonl` |
+|  | 5 | (无标题) | `293c7a42-182a-4081-a163-4e7a5216b3b4_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-19 05:13 | 4 | Task: 你在仓库 /home/xuqianhui/pi-plugins（monorepo。HEAD=0401a1d 已提交本轮拆分/外置 | `session.jsonl` ⤬未收藏 |
 | 2026-12-18 14:01 | 4 | Task: 仓库 /home/xuqianhui/pi-plugins（BASE 1112981，主树直接改，不 commit/push/发 | `session.jsonl` ⤬未收藏 |
-|  | 4 | (无标题) | `21350fdf-288d-4830-ab81-586feb74baf7_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-18 13:35 | 2 | 请继续我们的自研插件的重构。我们已经做了什么？还有哪些没做 | `2026-12-18T13-35-49-019Z_4cdd1ff9-c73d-4372-b046-b9dc9ab7e840.jsonl` |
 
 ## pi-session-inject — 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStaleContextError；零 runtime 依赖、纯 .mjs + 手写 .d.mts；不做排程/合批/会话选择/写盘；供 pi-auto / pi-agent-handoff / pi-mailbox / pi-reload-queue / pi-undo 消费；用例 18
 
@@ -154,11 +154,11 @@
 | 2026-12-18 13:12 | 24 | Task: 在 /home/xuqianhui/pi-plugins 执行 `capability-extract-20261218` la | `session.jsonl` ⤬未收藏 |
 | 2026-12-18 14:01 | 12 | Task: 仓库 /home/xuqianhui/pi-plugins（BASE 1112981，主树直接改，不 commit/push/发 | `session.jsonl` ⤬未收藏 |
 |  | 10 | (无标题) | `f00aff47-0c08-4509-8a92-b913610d3265_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-19 08:48 | 4 | Task: 修复 lane A（依赖库共享 P1）。仓库 /home/xuqianhui/pi-plugins。并发会话已有 76 个未提交 | `session.jsonl` ⤬未收藏 |
 | 2026-12-19 05:13 | 4 | Task: 你在仓库 /home/xuqianhui/pi-plugins（monorepo。HEAD=0401a1d 已提交本轮拆分/外置 | `session.jsonl` ⤬未收藏 |
 | 2026-12-18 15:30 | 3 | Task: 在 /home/xuqianhui/pi-plugins 实施 capability-converge3 lane H（hub  | `session.jsonl` ⤬未收藏 |
 | 2026-12-18 14:37 | 3 | 【pi:handoff:kickoff】 # 继续 pi-plugins 能力收敛：派发 capability-converge3 lane | `2026-12-18T14-37-06-794Z_72dffc76-fe56-4461-adeb-c0fe6df42162.jsonl` |
 |  | 3 | (无标题) | `1b831c27-d413-4cb7-b30c-460ca88bae85_worker_transcript.jsonl` ⤬未收藏 |
-|  | 3 | (无标题) | `7dc15151-24c7-4593-8ea3-1c1cf6411651_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-source-gate — takeover/allow.json 来源闸（G5 source-gate）唯一库实现：parseAllowDocument（失败带 problem 码）/ allowWorkspace / resolveAllowFile / sourceAllowed + UNATTENDED_SOURCES；仅依赖零依赖 pi-plugin-kit、纯 .mjs + 手写 .d.mts；供 pi-peer-agent / pi-taskboard 消费；用例 17
 
@@ -167,11 +167,12 @@
 | 2026-12-18 13:15 | 16 | Task: 在 /home/xuqianhui/pi-plugins 执行 `capability-extract-20261218` la | `session.jsonl` ⤬未收藏 |
 | 2026-12-18 14:01 | 12 | Task: 仓库 /home/xuqianhui/pi-plugins（BASE 1112981，主树直接改，不 commit/push/发 | `session.jsonl` ⤬未收藏 |
 |  | 8 | (无标题) | `0a89c33c-bb85-49a5-a3dd-5169c2722a24_worker_transcript.jsonl` ⤬未收藏 |
+| 2026-12-19 07:50 | 6 | 结论：预注入的 promptSnippet / promptGuidelines 并非由“插件要自包含（自解释/可移植性）”这一要求引入；它 | `2026-12-19T07-50-38-884Z_e8640614-3e7a-4d59-bd48-b3c6f03b0dfa.jsonl` ⤬未收藏 |
 |  | 3 | (无标题) | `1b831c27-d413-4cb7-b30c-460ca88bae85_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-18 15:29 | 2 | 明早需要自动化的项目：lob、y700、pi hub、plugin、cross gate | `2026-12-18T15-29-09-101Z_17a08a19-02ed-430f-9e34-24fad1e4a406.jsonl` |
 | 2026-12-18 13:35 | 2 | 请继续我们的自研插件的重构。我们已经做了什么？还有哪些没做 | `2026-12-18T13-35-49-019Z_4cdd1ff9-c73d-4372-b046-b9dc9ab7e840.jsonl` |
 
-## pi-auto — pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + 只读判活契约出口 pi-auto-unattended/contract（AUTO_API_VERSION=2；auto_timer/auto_bg 在 pi-auto-timer / pi-auto-bg）；自唤醒走 pi.sendUserMessage，跨进程投递归 pi-mailbox；用例 159
+## pi-auto — pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + 只读判活契约出口 pi-auto-unattended/contract（AUTO_API_VERSION=2；auto_timer/auto_bg 在 pi-auto-timer / pi-auto-bg）；自唤醒走 pi.sendUserMessage，跨进程投递归 pi-mailbox；用例 164
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -186,17 +187,25 @@
 
 ## pi-auto-core — pi-auto 家族共享运行时（L1 库，非扩展）：autoRoot/statePath/audit、AutoState/readState/writeState/pruneDeadSessionStates、createWaker/mergeWakes、once/every/cancel/guard、inheritPolicyFor/parentSessionOf、describeSession/sessionParked（AUTO_API_VERSION=2）与进程内共享槽（共享 waker / waiting port / 变化回调）；供 pi-auto / pi-auto-timer / pi-auto-bg 消费；用例 5
 
-（正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-auto-core && sessfind --all <关键词>` 查）
+| 时间 | 提及 | 会话标题 | 会话文件 |
+|---|---|---|---|
+| 2026-12-19 07:34 | 16 | 审计已有的插件，这一轮的主题是“最小侵入和干扰”，也就是禁止预注入一堆提示词（尤其禁止之前的handoff塞一堆提示词情况），对agent的 | `2026-12-19T07-34-30-128Z_d2a1f029-7dd2-484e-bb04-36db04dcb0f2.jsonl` ⤬未收藏 |
 
 ## pi-auto-timer — 会话内计时器（独立 L2 插件包）：auto_timer set/list/cancel + /timer；相对时长最长 7 天，按 sessionId/origin 归属，fork/交棒收养、reload/resume 继承、v1 老条目退休；pi-auto-core waiting port 协作 off/on 清场与重武装；用例 27
 
-（正文里没有 ≥2 次提及的会话：多半是在项目目录里直接开工，用 `cd ~/pi-plugins/pi-auto-timer && sessfind --all <关键词>` 查）
+| 时间 | 提及 | 会话标题 | 会话文件 |
+|---|---|---|---|
+| 2026-12-19 07:55 | 8 | Task: 仓库：/home/xuqianhui/pi-plugins 任务：把所有自研插件工具注册里的预注入提示字段 `promptSni | `session.jsonl` ⤬未收藏 |
+|  | 2 | (无标题) | `a72689c7-f0a3-4c67-888b-ead30265bb97_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-auto-bg — 后台命令（独立 L2 插件包）：auto_bg 起与 pi 脱离的长命令，rc 落盘即带日志尾叫醒归属会话；超时保底（默认 6h，procStart 身份核对后杀进程组）；按 sessionId/origin 归属与结单留档；pi-auto-core waiting port 协作 off/on；用例 18
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+| 2026-12-19 07:55 | 8 | Task: 仓库：/home/xuqianhui/pi-plugins 任务：把所有自研插件工具注册里的预注入提示字段 `promptSni | `session.jsonl` ⤬未收藏 |
+| 2026-12-19 07:34 | 6 | 审计已有的插件，这一轮的主题是“最小侵入和干扰”，也就是禁止预注入一堆提示词（尤其禁止之前的handoff塞一堆提示词情况），对agent的 | `2026-12-19T07-34-30-128Z_d2a1f029-7dd2-484e-bb04-36db04dcb0f2.jsonl` ⤬未收藏 |
 | 2026-12-19 04:53 | 4 | Task: 你在仓库 /home/xuqianhui/pi-plugins（monorepo，HEAD fc866de + 已有 wave1 | `session.jsonl` ⤬未收藏 |
+|  | 2 | (无标题) | `a72689c7-f0a3-4c67-888b-ead30265bb97_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-reload-queue — 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime（deferred，tool_search 可发现）；空闲立即 ctx.reload()，忙时只登记一次并在 agent_settled 后派发命令兑现（去重 + 底栏 reload queued）；用例 25
 
@@ -211,18 +220,18 @@
 | 2026-12-18 06:01 | 14 | Task: 仓：/home/xuqianhui/pi-plugins。任务：补 pi-reload-queue 正常路径遥测（审计 P2 遥 | `session.jsonl` ⤬未收藏 |
 | 2026-12-12 08:08 | 12 | 检查我们自研的插件，是否满足：1.内容自描述，不依赖任何本机的知识或路径，装上就能用；2.尽可能复用pi原生功能和api，最小化侵入；3.功 | `2026-12-12T08-08-54-469Z_01a2694c-3fc5-730a-8bf6-ef4604b7b0bf.jsonl` |
 
-## pi-plugin-kit — 零宿主依赖、零状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / writeJsonAtomic / writeFileAtomic / rotateLog / rotateLogUnique / appendAuditLine / procStart / pidAlive / parseAfter / parseDurationMs / every / cancel / unref / guard / shellQuote / localDate / inChildProcess / bootMarker / sessionIdentity / deliverAsOf / notifyTag / mergeBatch / claimSettleDispatch；D1 裁定 L1 与契约出口可依赖本包（精确 pin）；用例 72
+## pi-plugin-kit — 零宿主依赖、零状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / writeJsonAtomic / writeFileAtomic / rotateLog / rotateLogUnique / appendAuditLine / procStart / pidAlive / parseAfter / parseDurationMs / every / cancel / unref / guard / shellQuote / localDate / inChildProcess / bootMarker / sessionIdentity / deliverAsOf / notifyTag / mergeBatch / claimSettleDispatch；D1 裁定 L1 与契约出口可依赖本包（精确 pin）；用例 73
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
 | 2026-12-11 06:56 | 40 | Task: 先完整读你的 lane 派单（判据都在里面）：/home/xuqianhui/pi-plugins/.pi/plans/plug | `session.jsonl` ⤬未收藏 |
 | 2026-12-11 06:00 | 27 | Task: L4 加法第一批：给 `pi-plugin-kit` 新增四个纯叶子 + 用例，版本 0.3.0 → 0.4.0（additiv | `session.jsonl` ⤬未收藏 |
 | 2026-12-18 11:46 | 22 | Task: 仓库 /home/xuqianhui/pi-plugins（npm workspace monorepo，Node 22.19） | `session.jsonl` ⤬未收藏 |
+| 2026-12-19 08:48 | 19 | Task: 修复 lane A（依赖库共享 P1）。仓库 /home/xuqianhui/pi-plugins。并发会话已有 76 个未提交 | `session.jsonl` ⤬未收藏 |
 |  | 19 | (无标题) | `853615b4-d449-40a2-8adc-c79dfe88a71f_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-08 08:15 | 17 | Task: 你是 lane `followups`（IO 部分）的唯一写者。仓库 /home/xuqianhui/pi-plugins。今天 | `session.jsonl` ⤬未收藏 |
 | 2026-12-12 08:08 | 16 | 检查我们自研的插件，是否满足：1.内容自描述，不依赖任何本机的知识或路径，装上就能用；2.尽可能复用pi原生功能和api，最小化侵入；3.功 | `2026-12-12T08-08-54-469Z_01a2694c-3fc5-730a-8bf6-ef4604b7b0bf.jsonl` |
 | 2026-12-12 04:20 | 14 | Task: lane L-wechat（批次 2026-12-12-npm-selfdesc）。先读 `.pi/plans/2026-12- | `session.jsonl` ⤬未收藏 |
-| 2026-12-08 07:24 | 14 | Task: 你是 lane `code-fix` 的唯一写者。仓库 /home/xuqianhui/pi-plugins。今天 2026-1 | `session.jsonl` ⤬未收藏 |
 
 ## mcp-stdio-server — stdio MCP 骨架（零宿主 import）：换行分帧（容忍 \r、UTF-8 跨 chunk）、JSON_RPC_ERROR_CODES、initialize 版本协商 + ping/tools/list/tools/call 分发；两个 bin 只留各自工具表，协议版本仍由 contract-check C18 与已装 pi-mcp 对拍；用例 19
 
@@ -289,7 +298,7 @@
 | 2026-12-12 08:08 | 4 | 检查我们自研的插件，是否满足：1.内容自描述，不依赖任何本机的知识或路径，装上就能用；2.尽可能复用pi原生功能和api，最小化侵入；3.功 | `2026-12-12T08-08-54-469Z_01a2694c-3fc5-730a-8bf6-ef4604b7b0bf.jsonl` |
 |  | 4 | (无标题) | `1b50b6fc-e1a3-4016-b110-b4050e2c9701_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-taskboard — 机械任务领取栏：SQLite 单一真源 + 原子领取租约（attempt/last_token fencing）+ deps 门 + 命名资源互斥锁 + 进度/完成动作；单 agent 工具 taskboard + CLI；无状态 pump 用 reservation token 把 ready 任务派给 pi-peer-agent；生成 POINTER.md 索引（幂等 --check/--write）；用例 120
+## pi-taskboard — 机械任务领取栏：SQLite 单一真源 + 原子领取租约（attempt/last_token fencing）+ deps 门 + 命名资源互斥锁 + 进度/完成动作；单 agent 工具 taskboard + CLI；无状态 pump 用 reservation token 把 ready 任务派给 pi-peer-agent；生成 POINTER.md 索引（幂等 --check/--write）；用例 118
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -306,21 +315,22 @@
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+| 2026-12-19 08:17 | 65 | Task: 仓库/宿主：主要改宿主配置与 `~/.pi/agent/bin/handoff-watch`（不要改 /home/xuqianh | `session.jsonl` ⤬未收藏 |
 | 2026-12-19 01:15 | 31 | 【pi:auto:boot】 开机简报：直接按下面的内容继续（不用再问「做什么」）。 [一次性指令] .pi/boot/INBOX.md（读 | `2026-12-19T01-15-10-370Z_4ed0d7df-baa5-4b96-8e82-d3c9533f66c9.jsonl` |
 | 2026-12-19 03:52 | 15 | Task: 你在仓库 /home/xuqianhui/pi-plugins（git 仓，当前 branch main、工作树干净）落地审计后 | `session.jsonl` ⤬未收藏 |
 |  | 15 | (无标题) | `bdceb76c-b645-4d4a-807a-73e8a512514c_reviewer_transcript.jsonl` ⤬未收藏 |
 | 2026-12-19 01:30 | 14 | Task: 二次只读复核（不要改文件）：/home/xuqianhui/pi-plugins/pi-project-rules 已按上一轮  | `session.jsonl` ⤬未收藏 |
+| 2026-12-19 07:50 | 13 | 结论：预注入的 promptSnippet / promptGuidelines 并非由“插件要自包含（自解释/可移植性）”这一要求引入；它 | `2026-12-19T07-50-38-884Z_e8640614-3e7a-4d59-bd48-b3c6f03b0dfa.jsonl` ⤬未收藏 |
 | 2026-12-19 01:33 | 13 | Task: 三次只读复核（不要改文件）：仅核验上一轮残余 4 项是否已修并实测：1) P1 自动基线未被未批准漂移覆写：会话1 init → | `session.jsonl` ⤬未收藏 |
 |  | 12 | (无标题) | `2700d49c-a849-4b99-8b1e-3b29419e729e_reviewer_transcript.jsonl` ⤬未收藏 |
-| 2026-12-19 01:44 | 11 | 介绍进度 | `2026-12-19T01-44-40-547Z_d80f572a-89d2-4f76-b68d-fa8e19ee25da.jsonl` |
-| 2026-12-19 01:24 | 10 | Task: 独立只读复核（不要改文件）：/home/xuqianhui/pi-plugins 工作树新增 pi-project-rules  | `session.jsonl` ⤬未收藏 |
 
 ## 已收藏、但本期不在任何项目 top-8 的会话
 
-（实体在入口会话库、原 slug 目录留软链；共 137 条，按时间倒序）
+（实体在入口会话库、原 slug 目录留软链；共 138 条，按时间倒序）
 
 | 时间 | 会话标题 | 会话文件 |
 |---|---|---|
+| 2026-12-19 01:44 | 介绍进度 | `2026-12-19T01-44-40-547Z_d80f572a-89d2-4f76-b68d-fa8e19ee25da.jsonl` |
 | 2026-12-18 15:48 | 【pi:handoff:kickoff】 # 完成 boot-minimal 收尾：收集 reviewer 复核、修必要问题、跑 verif | `2026-12-18T15-48-58-159Z_da212ecf-5c6f-4e43-8eb6-f38cbbf7c35f.jsonl` |
 | 2026-12-18 15:17 | 检查项目的收敛程度 | `2026-12-18T15-17-57-554Z_3f1aa61c-7bd1-4f35-91a0-4976c1cf5652.jsonl` |
 | 2026-12-18 12:43 | 检查全局记忆里是否有这一项，那就是我希望所有会编译出。用于安装的软件包的项目默认要触发。GitHub，ci加发版。发版的定义是有一个feat | `2026-12-18T12-43-38-090Z_fe586ec3-7503-4f47-979c-880d98d3a50a.jsonl` |

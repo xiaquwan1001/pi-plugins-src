@@ -1,6 +1,6 @@
 {
   "name": "pi-reload-queue",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "DEPRECATED — 默认不应被加载/启用，仅为兼容保留。Queue /reload while a Pi session is busy: the request survives the current response and runs as Pi's own reload on agent_settled. Built-in /reload is swallowed while streaming, so this package gives you a command, a shortcut and a deferred LLM tool (exposure: deferred, found via tool_search) that never drop the intent.",
   "keywords": [
     "pi-package",

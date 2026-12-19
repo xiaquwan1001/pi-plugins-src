@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-19（弃用）
+## 0.3.6 — 2026-12-19（弃用）
 
 - **DEPRECATED**：本包已弃用，默认不应被加载/启用（`package.json` description 与 README 顶部标注）；保持可 import、
   既有命令/快捷键/工具符号不崩。

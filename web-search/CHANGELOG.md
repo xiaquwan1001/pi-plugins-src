@@ -1,8 +1,9 @@
 # Changelog
 
-## 未发布 — 剥离工具注册的预注入提示字段
+## 0.5.8 — 2026-12-19（剥离预注入提示字段 + 清理 24h 残留 profile）
 
 - `web_search` / `web_fetch` / `web_providers` 工具注册对象删除 3 处 `promptSnippet` 与 `web_search` 的 `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变。
+- `bin/browserfetch.mjs` 启动时清理 `browserfetch-*` 且 mtime 超 24h 的残留临时 profile（`PI_FIREFOX_PROFILE` 不动）；用例 50 未变。
 
 ## 0.5.7 — 2026-12-19（providers.ts 按 provider 拆分）
 

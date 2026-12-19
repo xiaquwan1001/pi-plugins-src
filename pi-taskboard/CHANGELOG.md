@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-19（boot enabled 默认关 + 扩展不再自动激活工具面）
+## 0.3.11 — 2026-12-19（boot enabled 默认关 + 扩展不再自动激活工具面 + tasks 拆子模块）
 
 - `src/boot/config.mjs`：`sessions[].enabled` 缺省 `true` → **`false`**（只有显式 `enabled: true` 才允许 boot 拉起）；
   `boot-list.txt` 名单项在解析时显式标 `enabled: true`（显式条目，不因缺省变更被误关）。测试/README 同步。

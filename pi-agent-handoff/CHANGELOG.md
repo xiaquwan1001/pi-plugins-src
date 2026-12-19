@@ -1,8 +1,9 @@
 # Changelog
 
-## 未发布 — 剥离工具注册的预注入提示字段
+## 0.13.13 — 2026-12-19（剥离预注入提示字段 + brief digest 走 kit）
 
 - `session_handoff` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；工具注册用例改为断言两字段不存在；README 与 `agent-handoff` SKILL 中指向该字段的说法同步。
+- `src/brief.ts` 的摘要改走 kit `sha256Hex`（去 `node:crypto` 本地实现；无行为变化）；用例 140 未变。
 
 ## 0.13.12 — 2026-12-19（扩展入口拆 extensions/parts 子模块）
 

@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — 剥离工具注册的预注入提示字段
+## 0.1.1 — 2026-12-19（剥离工具注册的预注入提示字段）
 
 - `auto_timer` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变。
 

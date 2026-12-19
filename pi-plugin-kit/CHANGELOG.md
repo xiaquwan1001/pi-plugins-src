@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.6.11 — 2026-12-19（`homeDir` 导出 + 用例 73）
+
+- `homeDir(env?)` 从 `src/paths.mjs` 正式导出（barrel 39 → 40 个导出名）；`agentDir`/`expandHome` 与 `pi-auto` / `pi-wechat-gateway` / `pi-hub-client` 共用同一家目录口径（env.HOME trim 后优先，否则 os.homedir()）。
+- 新增 homeDir 用例（`test/primitives.test.mjs`）；用例 72→73。
+
+
 ## 0.6.10 — 2026-12-19（包内分域拆分（L0 精简））
 
 - 包内分域拆分（L0 精简）：`index.mjs` 只留逐名 barrel，实现拆 `src/{paths,atomic,log,proc,time,identity,merge-tag,dispatch,helpers}.mjs`；导出集 39 名逐名不变、package files 增 `src`；同步 G5 owners/capabilities/ownership；无行为变化；用例 72 未变。

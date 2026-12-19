@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布 — 2026-12-19（默认静音 + context-stale 重试收敛）
+## 0.10.8 — 2026-12-19（默认静音 + context-stale 重试收敛 + homeDir 走 kit）
 
 - **出站默认静音**：`drainOutbox` 只有当本地日历日收到过本人入站消息（`handleInbound` 且 `from` 匹配
   `cfg.userId`）才允许 claim/发送 outbox；否则静默保留队列（不 claim、不发送、不记 `send-failed`），
