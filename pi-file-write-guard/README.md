@@ -109,7 +109,6 @@ editing them takes effect without `/reload`; `session_start`, `/tree` and compac
 ```json
 {
   "enabled": true,
-  "mode": "block",
   "codes": { "not_read": "block", "modified_since_read": "block", "truncated_write": "block", "bash_mutation": "block" },
   "bashKinds": {
     "sed_inplace": "warn_after_block",
@@ -127,14 +126,14 @@ editing them takes effect without `/reload`; `session_start`, `/tree` and compac
 | key | default | meaning |
 | --- | --- | --- |
 | `enabled` | `true` | turn the extension off entirely |
-| `mode` | `"block"` | **deprecated since 0.3.4**: `"warn"` downgrades every gate (including the bash face) to a model-visible warning. Use `codes` |
+| `mode` | `"block"` | **deprecated since 0.3.4** (compatibility alias, still active): `"warn"` downgrades every gate (including the bash face) to a model-visible warning. Use `codes` |
 | `codes` | all `"block"` (including `bash_mutation`) | per-gate severity: `block` (refuse), `warn` (allow + model-visible warning), `warn_after_block` (block first identical attempt, then allow + warning), or `off` (skip the gate *and* its work). `warn_after_block` is intended for `bashKinds`; on the other gates it also works but the rejection reason still says "third attempt" |
 | `codes.bash_mutation` | `"block"` | fallback for bash kinds not set in `bashKinds`. Writing it explicitly clears the default `bashKinds` profile, so `"warn"` / `"off"` still applies to the **whole** bash face — the other three gates are unaffected. Under config-level `off` the detector still runs once and every kind is then skipped (only env `off` skips detection entirely) |
 | `bashKinds` | `sed_inplace` / `perl_inplace` / `redirect` / `append_redirect` / `tee`: `"warn_after_block"`; `dd_of` / `truncate` fall back to `codes.bash_mutation` (`"block"`) | per-kind severity for the bash face (`block` / `warn` / `warn_after_block` / `off`). Keys you list override the default profile |
 | `readGateTools` | `["write"]` | tools the read-state gates apply to; add `"edit"` for the strict behaviour |
 | `keepRatio` | `0.5` | survival ratio above which an unread overwrite counts as self-evidencing |
-| `requireRead` | `true` | **deprecated since 0.3.4**: legacy alias for `codes.not_read` |
-| `checkStaleness` | `true` | **deprecated since 0.3.4**: legacy alias for `codes.modified_since_read` |
+| `requireRead` | `true` | **deprecated since 0.3.4** (compatibility alias, still active): legacy alias for `codes.not_read` |
+| `checkStaleness` | `true` | **deprecated since 0.3.4** (compatibility alias, still active): legacy alias for `codes.modified_since_read` |
 | `exempt` | `[]` | absolute-path globs; a relative pattern is anchored as `**/<pattern>` |
 
 An explicit `codes` key always wins over the legacy boolean.
@@ -142,7 +141,7 @@ An explicit `codes` key always wins over the legacy boolean.
 The three legacy keys (`mode`, `requireRead`, `checkStaleness`) still behave exactly as before, but the
 first time a config that uses one of them is read, the extension sends one `info` notification naming the
 key that replaces it (`mode` → `codes`, `requireRead` → `codes.not_read`, `checkStaleness` →
-`codes.modified_since_read`). They are removed in 0.4.
+`codes.modified_since_read`). They remain active compatibility aliases; removing them would be a breaking change announced in the CHANGELOG.
 
 Globs are matched by this package (`src/glob.ts`), not by `node:path.matchesGlob`: that matcher refuses
 to let `**` cross a dot-prefixed segment, so `**/generated/**` silently fails under `~/.cache`.

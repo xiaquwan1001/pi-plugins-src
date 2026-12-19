@@ -1,0 +1,8 @@
+# 本计划写面（仓根相对路径，一行一条；目录以 / 结尾表示前缀）
+# 注意：D/E/F 改 ~/.pi/agent 下仓外文件，不在此表，由 legs/d1、e1、f1 直接核验。
+.pi/plans/audit-and-handoff-dispatch-20261219/
+pi-agent-handoff/
+pi-auto/
+pi-auto-bg/
+pi-file-write-guard/
+pi-taskboard/

@@ -34,6 +34,17 @@ type BgJob = StoredBgJob;
 /** 超时保底：先 SIGTERM 整个进程组，宽限 10s 仍在就 SIGKILL（不宽限会漏掉挡住 TERM 的批）。 */
 const BG_KILL_GRACE_MS = 10_000;
 
+/** 唤醒正文只带命令摘要（≤80 字符）：完整命令与日志尾部在日志文件/工具 tail 里可查。 */
+function shortCommand(command: string): string {
+	const flat = command.replace(/\s+/g, " ").trim();
+	return flat.length > 80 ? `${flat.slice(0, 80)}…` : flat;
+}
+
+/** 唤醒正文的日志指针：只给路径 + 读尾部的办法，不把 800 字符日志尾塞进模型消息。 */
+function logPointer(job: StoredBgJob): string {
+	return `  日志：${job.log}（尾部：auto_bg({action:"tail", id:"${job.id}"})）`;
+}
+
 /**
  * 杀这条命令的进程组（超时保底）。
  *
@@ -163,12 +174,6 @@ export function createBgUnit(
 						}
 						// 超时保底：写漏 `timeout -k` 的命令可能永不返回，而唤醒只来自「命令结束」——
 						// 没有这条，会话会被一条死命令永久挂住。杀进程组后按「超时结单」叫醒。
-						let tail = "";
-						try {
-							tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
-						} catch {
-							tail = "（日志读不到）";
-						}
 						const timeoutMs = Math.max(0, deadline - Date.parse(job.startedAt));
 						killJobGroup(
 							job,
@@ -184,10 +189,10 @@ export function createBgUnit(
 						}
 						wake({
 							text:
-								`${notifyTag("auto", "bg-timeout")} 后台命令超时：${job.command}\n` +
-								`  超 ${Math.round(timeoutMs / 60_000)} 分钟未结束（pid=${job.pid}，已 SIGTERM，10s 后仍在则 SIGKILL）；日志：${job.log}\n` +
-								(tail ? `  日志尾：\n${tail}\n` : "") +
-								"按超时结单：看日志判卡住还是本来就慢；下次自带 `timeout -k`，或用 `auto_bg({timeout:\"12h\"})` 放大。",
+								`${notifyTag("auto", "bg-timeout")} 后台命令超时：${shortCommand(job.command)}\n` +
+								`  超 ${Math.round(timeoutMs / 60_000)} 分钟未结束（pid=${job.pid}，已 SIGTERM，10s 后 SIGKILL）。\n` +
+								`${logPointer(job)}\n` +
+								"按超时结单：看日志判卡住还是本来就慢；下次自带 `timeout -k` 或 `auto_bg({timeout:\"12h\"})` 放大。",
 							cwd: job.cwd,
 							kind: "bg",
 						});
@@ -200,18 +205,12 @@ export function createBgUnit(
 						audit({ kind: "bg-lost", id: job.id, pid: job.pid, foreign: true, log: job.log, command: job.command.slice(0, 120) });
 						continue;
 					}
-					let tail = "";
-					try {
-						tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
-					} catch {
-						tail = "（日志读不到）";
-					}
 					wake({
 						text:
-							`${notifyTag("auto", "bg-lost")} 后台命令消失：${job.command}\n` +
-							`  没落 rc（pid=${job.pid} 已不在，可能被 kill 或随宿主退出）；日志：${job.log}\n` +
-							(tail ? `  日志尾：\n${tail}\n` : "") +
-							"看日志决定重跑还是继续，或 `auto_switch({action:\"off\"})` 结单。",
+							`${notifyTag("auto", "bg-lost")} 后台命令消失：${shortCommand(job.command)}\n` +
+							`  没落 rc（pid=${job.pid} 已不在，可能被 kill 或随宿主退出）。\n` +
+							`${logPointer(job)}\n` +
+							"看日志决定重跑/继续，或 `auto_switch({action:\"off\"})` 结单。",
 						cwd: job.cwd,
 						kind: "bg",
 					});
@@ -225,18 +224,12 @@ export function createBgUnit(
 					audit({ kind: "bg-done-foreign", id: job.id, rc, sessionId: job.sessionId ?? null, log: job.log, command: job.command.slice(0, 120) });
 					continue;
 				}
-				let tail = "";
-				try {
-					tail = fs.readFileSync(job.log, "utf8").slice(-800).trim();
-				} catch {
-					tail = "（日志读不到）";
-				}
 				wake({
 					text:
-						`${notifyTag("auto", "bg-done")} 后台命令结束：${job.command}\n` +
-						`  rc=${rc}  日志：${job.log}\n` +
-						(tail ? `  日志尾：\n${tail}\n` : "") +
-						"接着收这单（读数/收口/提交），或 `auto_switch({action:\"off\"})`。",
+						`${notifyTag("auto", "bg-done")} 后台命令结束：${shortCommand(job.command)}\n` +
+						`  rc=${rc}\n` +
+						`${logPointer(job)}\n` +
+						"接着收这单，或 `auto_switch({action:\"off\"})`。",
 					cwd: job.cwd,
 					kind: "bg",
 				});
@@ -418,7 +411,7 @@ export function createBgUnit(
 							`后台命令已起：${id}（pid=${job.pid}，cwd=${job.cwd}）\n` +
 							`  日志：${job.log}\n` +
 							`  超时保底：${new Date(Date.parse(job.startedAt) + timeoutMs).toISOString().slice(11, 16)}Z（${Math.round(timeoutMs / 60_000)} 分钟；到点仍在跑会杀进程组并叫醒）\n` +
-							"  结束时会叫醒本会话（rc + 日志尾）；现在可以结束这一轮。",
+							"  结束时会叫醒本会话（rc + 日志路径指针，用 auto_bg tail 看尾部）；现在可以结束这一轮。",
 					},
 				],
 				details: { job },
@@ -448,14 +441,14 @@ export function createBgUnit(
 				wake({
 					text:
 						`${notifyTag("auto", "bg-lost")} 后台命令消失：上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
-						"看目录里的 out.log 决定重跑还是丢弃。",
+						"看目录里的 out.log 尾部决定重跑还是丢弃。",
 					cwd: lost[0]?.cwd,
 					kind: "bg",
 					dedupeKey: "bg-lost-prune",
 				});
 			},
 				own,
-				// 终态留档的归宿：归属会话回来了就收货（rc 与日志尾交给它），否则上面的 pruner 带审计回收。
+				// 终态留档的归宿：归属会话回来了就收货（rc 与日志路径指针交给它），否则上面的 pruner 带审计回收。
 				(received) => {
 					const lines = received.map((j) => `  ${j.id}  rc=${j.rc ?? "?"}  ${j.command.slice(0, 100)}\n      日志：${j.log}`).join("\n");
 					wake({

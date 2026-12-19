@@ -18,7 +18,7 @@
  */
 import { appendHandoffAudit, clampGoal } from "./audit-log.ts";
 import { MAX_BRIEF_BYTES, saveBrief } from "./brief.ts";
-import { closingSection, mechanicalBrief, renewBrief, unclosedItems } from "./brief-compose.ts";
+import { closingSection, mechanicalBrief, mergeHumanSection, renewBrief, unclosedItems } from "./brief-compose.ts";
 import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf, submit as submitOf } from "./handoff-api.ts";
@@ -239,9 +239,12 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 		// 否则自动附加的模板文字会把一段空话「凑够」40 字符。
 		const withClosing = (base: string): string => {
 			if (!base || base.length < deps.config().minBriefChars) return base;
-			return `${base}\n\n${closingSection(ctx.cwd, exec, input.acceptance)}`;
+			return `${base}\n\n${closingSection(ctx.cwd, exec, input.acceptance, base)}`;
 		};
-		if (input.brief && input.brief.trim()) return { brief: withClosing(input.brief.trim()), source: "written" };
+		if (input.brief && input.brief.trim()) {
+			// 手写 brief 与 human 同时给：human 并入 `## 卡人的项（不要再试，等用户）`（正文已有该节则不重复）。
+			return { brief: withClosing(mergeHumanSection(input.brief.trim(), input.human)), source: "written" };
+		}
 		if (input.kind === "renew") {
 			const renewal: RenewFacts = {
 				done: String(input.done ?? "").trim() || "（调用方没写：按下面的单一出处自己核实）",
@@ -284,6 +287,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 			// 入口来源独立于 kind：`session_handoff` 用 kind:"renew" 交棒时 via 仍是 tool。
 			const via = input.via ?? (input.kind === "tool" ? "tool" : "auto");
 			const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
+			const humanProvided = Boolean(String(input.human ?? "").trim());
+			const humanAudit = humanProvided ? { humanProvided: true } : {};
 			const baseFacts = facts(ctx, input.usedThisRun);
 			// hub 代管 + rpc：能力来自 `GET /v1/handoff`，提交走 `POST /v1/handoff`（原子）。
 			const hub = await hubReady(ctx);
@@ -311,6 +316,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 						sessionId,
 						briefBytes: Buffer.byteLength(brief, "utf8"),
 						briefSource: composed.source,
+						...humanAudit,
 						error: unclosed.join("; "),
 					});
 					return {
@@ -336,6 +342,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					sessionId,
 					briefBytes: result.briefBytes,
 					briefSource: composed.source,
+				...humanAudit,
 				});
 				return { ok: false, reason: result.reason, message: result.message, briefFile };
 			}
@@ -378,6 +385,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					sessionId,
 					briefBytes: result.briefBytes,
 					briefSource: composed.source,
+					...humanAudit,
 					briefFile,
 					kickoffMode: kickoff.mode,
 					kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
@@ -409,6 +417,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				sessionId,
 				briefBytes: result.briefBytes,
 				briefSource: composed.source,
+				...humanAudit,
 				briefFile,
 				kickoffMode: kickoff.mode,
 				kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),

@@ -55,6 +55,7 @@ export function formatShowText(result) {
 	if (t.expires_at) lines.push(`expires_at: ${t.expires_at}${t.stale ? " (STALE)" : ""}`);
 	if (t.archived_at) lines.push(`archived_at: ${t.archived_at} (rotated)`);
 	if (t.progress_note) lines.push(`progress_note: ${t.progress_note.replace(/\n/g, " ⏎ ")}`);
+	if (Array.isArray(t.checkpoints) && t.checkpoints.length) lines.push(`checkpoints: ${t.checkpoints.map((c) => `${c.id}=${c.status}`).join(", ")}`);
 	if (t.lease) lines.push(`lease: ${t.lease.owner ?? "?"} session=${t.lease.session_id ?? "-"} pid=${t.lease.pid ?? "-"} expires=${t.lease.expires_at}`);
 	if (t.reservation) lines.push(`reservation: worker_session=${t.reservation.worker_session_id ?? "-"} expires=${t.reservation.expires_at}`);
 	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);

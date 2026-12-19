@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 	expires_at TEXT,
 	progress INTEGER NOT NULL DEFAULT 0,
 	progress_note TEXT,
+	checkpoints_json TEXT NOT NULL DEFAULT '[]',
 	archived_at TEXT,
 	seq INTEGER NOT NULL,
 	max_attempts INTEGER NOT NULL DEFAULT 3,
@@ -147,13 +148,14 @@ function addColumnIfMissing(db, table, column, definition) {
 	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-/** v1 -> v3 增量迁移：只加列（level/due_at/expires_at/progress_note/archived_at/acceptance + board_config.pointer_file），旧行保持可读。 */
+/** v1 -> v4 增量迁移：只加列（level/due_at/expires_at/progress_note/checkpoints_json/archived_at/acceptance + board_config.pointer_file），旧行保持可读；重复执行幂等。 */
 function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "acceptance", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");
 	addColumnIfMissing(db, "tasks", "due_at", "TEXT");
 	addColumnIfMissing(db, "tasks", "expires_at", "TEXT");
 	addColumnIfMissing(db, "tasks", "progress_note", "TEXT");
+	addColumnIfMissing(db, "tasks", "checkpoints_json", "TEXT NOT NULL DEFAULT '[]'");
 	addColumnIfMissing(db, "tasks", "archived_at", "TEXT");
 	addColumnIfMissing(db, "board_config", "pointer_file", "TEXT");
 }

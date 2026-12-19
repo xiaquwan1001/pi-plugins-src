@@ -26,6 +26,7 @@ import {
 	parseWhen,
 	normalizeEvidence,
 	clampSummary,
+	parseCheckpointsInput,
 	parseLockSpecs,
 	parseLocksJson,
 	appendEvent,
@@ -394,20 +395,25 @@ function progressInner(db, id, token, input, ctx) {
 		percent = Math.round(p);
 	}
 	const note = typeof input.note === "string" ? input.note.slice(0, 1000) : null;
-	db.prepare("UPDATE tasks SET progress = ?, progress_note = COALESCE(?, progress_note), updated_at = ?, version = version + 1 WHERE id = ?").run(
-		percent,
-		note,
-		iso(now),
-		id,
-	);
+	let checkpoints = null;
+	if (input.checkpoints !== undefined) {
+		const parsed = parseCheckpointsInput(input.checkpoints);
+		if (parsed.error) return inputError("invalid-checkpoints", parsed.error);
+		checkpoints = parsed.checkpoints;
+	}
+	const checkpointsJson = checkpoints === null ? null : JSON.stringify(checkpoints);
+	db.prepare(
+		"UPDATE tasks SET progress = ?, progress_note = COALESCE(?, progress_note), checkpoints_json = COALESCE(?, checkpoints_json), updated_at = ?, version = version + 1 WHERE id = ?",
+	).run(percent, note, checkpointsJson, iso(now), id);
+	const event = input.percent !== undefined ? "progress" : input.checkpoints !== undefined ? "checkpoints" : "note";
 	appendEvent(db, {
 		now,
 		board: found.task.board,
 		taskId: id,
 		attempt: found.task.attempt,
-		event: input.percent !== undefined ? "progress" : "note",
+		event,
 		actor: leaseAns.lease.owner,
-		detail: { percent, note },
+		detail: { percent, note, ...(checkpoints === null ? {} : { checkpoints }) },
 	});
 	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	return { ok: true, task: decorate(db, fresh, { now }) };

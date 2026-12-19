@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-19（schema v4 检查点 + brief 暴露进度事实）
+
+- `src/db.mjs`：`SCHEMA_VERSION` 3→4；`tasks` 新增 `checkpoints_json TEXT NOT NULL DEFAULT '[]'`，`migrateSchema` 增量加列（旧库/重复打开幂等，新库建表即含列）。
+- `taskboard progress <id> --token T` 新增可选 `--checkpoints '<JSON array>'`（替换式写 `checkpoints_json`）：校验 JSON 数组、元素为对象且至少含 `id`/`title`/`status`，`status ∈ pending|doing|done|failed|unverified`，`evidence/commit/verifiedBy/at` 仅接受字符串；坏输入 exit 2 `invalid-checkpoints`。原 `--percent`/`--note` 行为与事件审计保留，检查点写入记 `checkpoints` 事件（带完整检查点数组）。
+- `brief()` 的 `active[]` 增量返回 `progress`、`progress_note`、`attempt`、`last_error`、`needs`、`checkpoints`（解析后数组；旧行/坏数据回退 `[]`）；`line`/计数与既有消费方保持兼容。`decorate`/`show` 同样解析 `checkpoints` 数组。
+- 测试 118→121：旧库 v1→v4 迁移与幂等重开、`progress --checkpoints` 正/负样例与替换/审计、`brief` 字段暴露（含坏 JSON 回退与 CLI `--cwd --json`）。
+
 ## 0.3.11 — 2026-12-19（boot enabled 默认关 + 扩展不再自动激活工具面 + tasks 拆子模块）
 
 - `src/boot/config.mjs`：`sessions[].enabled` 缺省 `true` → **`false`**（只有显式 `enabled: true` 才允许 boot 拉起）；

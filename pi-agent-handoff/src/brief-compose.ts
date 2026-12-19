@@ -51,11 +51,135 @@ export function repoFacts(cwd: string, exec: FactsExec = defaultFactsExec(cwd)):
 	return { commits, dirty: dirtyLine, pointers };
 }
 
+export interface CheckpointFact {
+	id?: string;
+	title?: string;
+	status?: string;
+	evidence?: string;
+	commit?: string;
+	verifiedBy?: string;
+	at?: string;
+}
+
+export interface TaskProgressFacts {
+	progress?: number;
+	progress_note?: string;
+	attempt?: number;
+	last_error?: string;
+	needs?: string;
+	checkpoints?: CheckpointFact[];
+}
+
 export interface TaskboardBriefFacts {
 	line: string;
-	active: Array<{ id: string; state: string; title: string; level?: string; acceptance?: string }>;
+	active: Array<{ id: string; state: string; title: string; level?: string; acceptance?: string } & TaskProgressFacts>;
 	unaccepted: number;
-	nextMarker: { next?: string; todo?: string; human?: string; at?: string } | null;
+	nextMarker: { next?: string; todo?: string; human?: string; at?: string; taskId?: string; attempt?: number; stage?: string; checkpoints?: CheckpointFact[] } | null;
+}
+
+/** 检查点摘要的默认行数上限：未验证/进行中优先，超出显式写「另有 N 项」。 */
+export const CHECKPOINT_COMPACT_MAX = 4;
+
+const checkpointRank = (status: string): number => {
+	switch (status.trim()) {
+		case "unverified":
+			return 0;
+		case "doing":
+			return 1;
+		case "pending":
+			return 2;
+		case "failed":
+			return 3;
+		case "done":
+			return 4;
+		default:
+			return 5;
+	}
+};
+
+/** 检查点列表归一：接受数组或 JSON 字符串（taskboard 旧/新字段都容错），坏条目丢弃。 */
+export function normalizeCheckpoints(raw: unknown): CheckpointFact[] {
+	let value = raw;
+	if (typeof value === "string") {
+		try {
+			value = JSON.parse(value);
+		} catch {
+			return [];
+		}
+	}
+	if (!Array.isArray(value)) return [];
+	return value.filter((c): c is CheckpointFact => Boolean(c) && typeof c === "object" && !Array.isArray(c));
+}
+
+const compactText = (raw: unknown, max = 80): string => {
+	const text = String(raw ?? "").trim().replace(/\s+/g, " ");
+	return text.length > max ? `${text.slice(0, max - 3)}...` : text;
+};
+
+/**
+ * 检查点紧凑摘要（每项一行）：未验证/进行中/pending 优先，含 id/title/status 与 evidence/commit 指针；
+ * 超过上限显式写出剩余数量，不静默截断。
+ */
+export function summarizeCheckpoints(raw: CheckpointFact[] | undefined, max = CHECKPOINT_COMPACT_MAX): string[] {
+	const checkpoints = normalizeCheckpoints(raw);
+	if (!checkpoints.length) return [];
+	const ranked = checkpoints
+		.map((c, index) => ({ c, index, rank: checkpointRank(String(c.status ?? "")) }))
+		.sort((a, b) => a.rank - b.rank || a.index - b.index);
+	const shown = ranked.slice(0, max);
+	const lines = shown.map(({ c }) => {
+		const id = String(c.id ?? "?").trim() || "?";
+		const status = String(c.status ?? "?").trim() || "?";
+		const title = String(c.title ?? "").trim();
+		const pointer = compactText(c.evidence ?? c.commit, 80);
+		return `  - ${id} [${status}]${title ? ` ${title}` : ""}${pointer ? ` — 证据: ${pointer}` : ""}`;
+	});
+	if (ranked.length > shown.length) lines.push(`  - ……另有 ${ranked.length - shown.length} 项检查点未列出`);
+	return lines;
+}
+
+/** active 任务的一行紧凑进度/状态摘要（没有这些字段时返回空串；progress 为 0 且无备注时不算进度，避免「进度 0%」噪声）。 */
+function progressSummary(task: TaskProgressFacts): string {
+	const parts: string[] = [];
+	if (typeof task.progress === "number" && Number.isFinite(task.progress) && task.progress > 0) parts.push(`进度 ${task.progress}%`);
+	const note = compactText(task.progress_note, 120);
+	if (note) parts.push(note);
+	if (typeof task.attempt === "number" && Number.isFinite(task.attempt) && task.attempt > 0) parts.push(`attempt ${task.attempt}`);
+	const needs = compactText(task.needs, 80);
+	if (needs) parts.push(`等: ${needs}`);
+	const lastError = compactText(task.last_error, 80);
+	if (lastError) parts.push(`上次失败: ${lastError}`);
+	return parts.join(" · ");
+}
+
+/**
+ * brief 正文是否已自带验收段：标题行以「验收 / acceptance」开头（`## 验收`、`## 验收标准（acceptance）`、
+ * `## acceptance`），或行首写 `验收（` / `验收：`。正文行文里提到的「验收（…）」或 `## 缺 acceptance` 不算。
+ */
+export function hasAcceptanceSection(text: string): boolean {
+	const body = String(text ?? "");
+	if (!body.trim()) return false;
+	return /^#{1,6}\s*(?:验收|acceptance)/im.test(body) || /^\s*验收[（(：:]/m.test(body);
+}
+
+/**
+ * 手写 brief 路径的 `human` 参数并入 `## 卡人的项（不要再试，等用户）`：正文已有该节时把新 human 作为
+ * `（补充）` 追加到该节内（已包含该文本则不重复）；没有该节时在末尾新建。
+ */
+export function mergeHumanSection(brief: string, human?: string): string {
+	const value = String(human ?? "").trim();
+	if (!value) return brief;
+	const body = String(brief ?? "");
+	if (body.includes(value)) return body;
+	const heading = /^(#{1,6})\s*卡人的项.*$/m.exec(body);
+	if (!heading) return `${body}\n\n## 卡人的项（不要再试，等用户）\n${value}`;
+	const headingEnd = heading.index + heading[0].length;
+	const rest = body.slice(headingEnd);
+	const nextHeading = /\n#{1,6}\s[^\n]*/.exec(rest);
+	const before = (nextHeading ? body.slice(0, headingEnd + nextHeading.index) : body).replace(/\n*$/, "");
+	const after = nextHeading ? rest.slice(nextHeading.index).replace(/^\n+/, "") : "";
+	const addition = `\n（补充）${value}`;
+	return after ? `${before}${addition}\n\n${after}` : `${before}${addition}\n`;
 }
 
 /** 只读采集本 cwd 的 taskboard 快照（经公开 CLI `taskboard brief --cwd ... --json`；不可用返回 null）。 */
@@ -90,14 +214,20 @@ export function unclosedItems(cwd: string, exec: FactsExec = defaultFactsExec(cw
 	if (tb) {
 		const missing = tb.active.filter((t) => !String(t.acceptance ?? "").trim());
 		if (missing.length) items.push(`${missing.length} 条活跃任务缺 acceptance（${missing.map((t) => t.id).join(",")}）`);
-		if (tb.nextMarker?.next) items.push(`pi-auto next marker 仍挂着：${tb.nextMarker.next}`);
+		if (tb.nextMarker?.next) items.push("pi-auto next marker 仍挂着（正文见 taskboard brief 快照；watcher 可能再开一个会话）");
 	}
 	return items;
 }
 
-/** 交接 brief 的自动收尾段：验收标准（如有）+ taskboard 快照 + 未收尾项（与手工 brief 一起落盘）。 */
-export function closingSection(cwd: string, exec: FactsExec = defaultFactsExec(cwd), acceptance?: string): string {
+/**
+ * 交接 brief 的自动收尾段：验收标准（如有）+ taskboard 快照 + 未收尾项（与手工 brief 一起落盘）。
+ *
+ * `briefBody` 是待附加的 brief 正文（手写 brief 或合成 brief）：给了就识别正文里的验收段，
+ * 免得正文已写「## 验收」时自动段还报「未显式给出 acceptance」的假阴。
+ */
+export function closingSection(cwd: string, exec: FactsExec = defaultFactsExec(cwd), acceptance?: string, briefBody?: string): string {
 	const acc = String(acceptance ?? "").trim();
+	const hasAcceptance = Boolean(acc) || hasAcceptanceSection(String(briefBody ?? ""));
 	const lines: string[] = [];
 	if (acc) lines.push("## 验收标准（acceptance）", acc, "");
 	const tb = taskboardBriefFacts(cwd, exec);
@@ -109,12 +239,19 @@ export function closingSection(cwd: string, exec: FactsExec = defaultFactsExec(c
 		for (const t of tb.active) {
 			const taskAcc = String(t.acceptance ?? "").trim() || "【缺 acceptance】";
 			lines.push(`- ${t.id} [${t.state}] ${t.title} · 验收: ${taskAcc}`);
+			const progress = progressSummary(t);
+			if (progress) lines.push(`  · ${progress}`);
+			const checkpoints = summarizeCheckpoints(t.checkpoints);
+			if (checkpoints.length) lines.push("  · 检查点（未验证优先）：", ...checkpoints);
 		}
 		if (tb.nextMarker?.next) {
 			const m = tb.nextMarker;
+			// next marker 全文只在这里出现一次；「未收尾项」只留指针（不再重复抄全文）。
 			lines.push(
 				`- pi-auto next marker：${m.next}${m.todo ? ` | todo: ${m.todo}` : ""}${m.human ? ` | human: ${m.human}` : ""}`,
 			);
+			const markerCheckpoints = summarizeCheckpoints(m.checkpoints);
+			if (markerCheckpoints.length) lines.push("  · next marker 检查点（未验证优先）：", ...markerCheckpoints);
 		}
 	}
 	lines.push("", "## 未收尾项（自动采集，不许静默丢）");
@@ -126,16 +263,21 @@ export function closingSection(cwd: string, exec: FactsExec = defaultFactsExec(c
 	}
 	const dirtyLines = dirty ? dirty.split("\n").filter(Boolean) : [];
 	const missing = tb ? tb.active.filter((t) => !String(t.acceptance ?? "").trim()) : [];
-	if (!acc) lines.push("- 未显式给出 acceptance（新会话不得在无验收判据下宣布完成；或在 taskboard 用 --acceptance 补齐）");
+	if (!hasAcceptance) lines.push("- 未显式给出 acceptance（新会话不得在无验收判据下宣布完成；或在 taskboard 用 --acceptance 补齐）");
 	if (!dirtyLines.length && !missing.length && !(tb?.nextMarker?.next)) {
 		lines.push("- （无脏工作区 / 无缺 acceptance 活跃任务 / 无 next marker）");
 	}
 	if (dirtyLines.length) {
-		lines.push(`- 脏工作区（${dirtyLines.length} 项未提交；收尾前 commit 或写明未提交原因）：`);
+		lines.push(`- 脏工作区（${dirtyLines.length} 项未提交；可能含历史遗留，先用 git log/status 核实；收尾前 commit 或写明未提交原因）：`);
 		for (const line of dirtyLines.slice(0, 10)) lines.push(`  ${line}`);
+		if (dirtyLines.length > 10) {
+			lines.push(`  ……另有 ${dirtyLines.length - 10} 项未列出（完整清单请跑 git status --short）`);
+		}
 	}
 	for (const t of missing) lines.push(`- 任务 ${t.id} 缺 acceptance：${t.title}`);
-	if (tb?.nextMarker?.next) lines.push(`- next marker 仍挂着：${tb.nextMarker.next}（watcher 可能再开一个会话；确认它不是重复接手）`);
+	if (tb?.nextMarker?.next) {
+		lines.push("- next marker 仍挂着（正文见上方任务板快照；watcher 可能再开一个会话；确认它不是重复接手）");
+	}
 	return lines.join("\n");
 }
 

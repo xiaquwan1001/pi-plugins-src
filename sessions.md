@@ -1,38 +1,38 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-19 17:08（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-19 19:42（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 1204 | 2026-12-19 |
-| pi-wechat-gateway | 206 | 2026-12-19 |
-| pi-context-readout | 79 | 2026-12-19 |
-| pi-file-write-guard | 143 | 2026-12-19 |
-| pi-web-search-local | 187 | 2026-12-19 |
-| pi-mailbox | 278 | 2026-12-19 |
-| pi-session-integrity | 131 | 2026-12-19 |
+| pi-agent-handoff | 1216 | 2026-12-19 |
+| pi-wechat-gateway | 210 | 2026-12-19 |
+| pi-context-readout | 81 | 2026-12-19 |
+| pi-file-write-guard | 149 | 2026-12-19 |
+| pi-web-search-local | 193 | 2026-12-19 |
+| pi-mailbox | 281 | 2026-12-19 |
+| pi-session-integrity | 132 | 2026-12-19 |
 | pi-session-registry | 14 | 2026-12-19 |
 | pi-session-inject | 8 | 2026-12-18 |
 | pi-hub-client | 15 | 2026-12-19 |
 | pi-source-gate | 12 | 2026-12-19 |
-| pi-auto | 351 | 2026-12-19 |
-| pi-auto-core | 1 | 2026-12-19 |
+| pi-auto | 358 | 2026-12-19 |
+| pi-auto-core | 2 | 2026-12-19 |
 | pi-auto-timer | 2 | 2026-12-19 |
-| pi-auto-bg | 4 | 2026-12-19 |
+| pi-auto-bg | 6 | 2026-12-19 |
 | pi-reload-queue | 58 | 2026-12-19 |
 | pi-plugin-kit | 94 | 2026-12-19 |
 | mcp-stdio-server | 27 | 2026-12-19 |
-| pi-plugins-ecosystem | 45 | 2026-12-19 |
+| pi-plugins-ecosystem | 46 | 2026-12-19 |
 | pi-undo-stack | 37 | 2026-12-18 |
-| pi-peer-agent | 92 | 2026-12-19 |
+| pi-peer-agent | 93 | 2026-12-19 |
 | pi-hub-status | 36 | 2026-12-18 |
-| pi-taskboard | 128 | 2026-12-19 |
-| pi-project-rules | 17 | 2026-12-19 |
+| pi-taskboard | 132 | 2026-12-19 |
+| pi-project-rules | 18 | 2026-12-19 |
 
-## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）；上游不支持时只读探测+提示。用例 140（+6 skip）
+## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）；上游不支持时只读探测+提示。用例 153（+6 skip）
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -167,12 +167,12 @@
 | 2026-12-18 13:15 | 16 | Task: 在 /home/xuqianhui/pi-plugins 执行 `capability-extract-20261218` la | `session.jsonl` ⤬未收藏 |
 | 2026-12-18 14:01 | 12 | Task: 仓库 /home/xuqianhui/pi-plugins（BASE 1112981，主树直接改，不 commit/push/发 | `session.jsonl` ⤬未收藏 |
 |  | 8 | (无标题) | `0a89c33c-bb85-49a5-a3dd-5169c2722a24_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-19 07:50 | 6 | 结论：预注入的 promptSnippet / promptGuidelines 并非由“插件要自包含（自解释/可移植性）”这一要求引入；它 | `2026-12-19T07-50-38-884Z_e8640614-3e7a-4d59-bd48-b3c6f03b0dfa.jsonl` ⤬未收藏 |
+| 2026-12-19 07:50 | 6 | 结论：预注入的 promptSnippet / promptGuidelines 并非由“插件要自包含（自解释/可移植性）”这一要求引入；它 | `2026-12-19T07-50-38-884Z_e8640614-3e7a-4d59-bd48-b3c6f03b0dfa.jsonl` |
 |  | 3 | (无标题) | `1b831c27-d413-4cb7-b30c-460ca88bae85_worker_transcript.jsonl` ⤬未收藏 |
 | 2026-12-18 15:29 | 2 | 明早需要自动化的项目：lob、y700、pi hub、plugin、cross gate | `2026-12-18T15-29-09-101Z_17a08a19-02ed-430f-9e34-24fad1e4a406.jsonl` |
 | 2026-12-18 13:35 | 2 | 请继续我们的自研插件的重构。我们已经做了什么？还有哪些没做 | `2026-12-18T13-35-49-019Z_4cdd1ff9-c73d-4372-b046-b9dc9ab7e840.jsonl` |
 
-## pi-auto — pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + 只读判活契约出口 pi-auto-unattended/contract（AUTO_API_VERSION=2；auto_timer/auto_bg 在 pi-auto-timer / pi-auto-bg）；自唤醒走 pi.sendUserMessage，跨进程投递归 pi-mailbox；用例 164
+## pi-auto — pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + 只读判活契约出口 pi-auto-unattended/contract（AUTO_API_VERSION=2；auto_timer/auto_bg 在 pi-auto-timer / pi-auto-bg）；自唤醒走 pi.sendUserMessage，跨进程投递归 pi-mailbox；用例 167
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -189,7 +189,7 @@
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
-| 2026-12-19 07:34 | 16 | 审计已有的插件，这一轮的主题是“最小侵入和干扰”，也就是禁止预注入一堆提示词（尤其禁止之前的handoff塞一堆提示词情况），对agent的 | `2026-12-19T07-34-30-128Z_d2a1f029-7dd2-484e-bb04-36db04dcb0f2.jsonl` ⤬未收藏 |
+| 2026-12-19 07:34 | 16 | 审计已有的插件，这一轮的主题是“最小侵入和干扰”，也就是禁止预注入一堆提示词（尤其禁止之前的handoff塞一堆提示词情况），对agent的 | `2026-12-19T07-34-30-128Z_d2a1f029-7dd2-484e-bb04-36db04dcb0f2.jsonl` |
 
 ## pi-auto-timer — 会话内计时器（独立 L2 插件包）：auto_timer set/list/cancel + /timer；相对时长最长 7 天，按 sessionId/origin 归属，fork/交棒收养、reload/resume 继承、v1 老条目退休；pi-auto-core waiting port 协作 off/on 清场与重武装；用例 27
 
@@ -202,9 +202,11 @@
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
+| 2026-12-19 11:00 | 15 | Task: 你在 /home/xuqianhui/pi-plugins 执行 PLAN `.pi/plans/audit-and-hando | `session.jsonl` ⤬未收藏 |
 | 2026-12-19 07:55 | 8 | Task: 仓库：/home/xuqianhui/pi-plugins 任务：把所有自研插件工具注册里的预注入提示字段 `promptSni | `session.jsonl` ⤬未收藏 |
-| 2026-12-19 07:34 | 6 | 审计已有的插件，这一轮的主题是“最小侵入和干扰”，也就是禁止预注入一堆提示词（尤其禁止之前的handoff塞一堆提示词情况），对agent的 | `2026-12-19T07-34-30-128Z_d2a1f029-7dd2-484e-bb04-36db04dcb0f2.jsonl` ⤬未收藏 |
+| 2026-12-19 07:34 | 6 | 审计已有的插件，这一轮的主题是“最小侵入和干扰”，也就是禁止预注入一堆提示词（尤其禁止之前的handoff塞一堆提示词情况），对agent的 | `2026-12-19T07-34-30-128Z_d2a1f029-7dd2-484e-bb04-36db04dcb0f2.jsonl` |
 | 2026-12-19 04:53 | 4 | Task: 你在仓库 /home/xuqianhui/pi-plugins（monorepo，HEAD fc866de + 已有 wave1 | `session.jsonl` ⤬未收藏 |
+|  | 4 | (无标题) | `269ea3a7-49b1-45d3-a584-b7b8de5c7c47_worker_transcript.jsonl` ⤬未收藏 |
 |  | 2 | (无标题) | `a72689c7-f0a3-4c67-888b-ead30265bb97_worker_transcript.jsonl` ⤬未收藏 |
 
 ## pi-reload-queue — 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime（deferred，tool_search 可发现）；空闲立即 ctx.reload()，忙时只登记一次并在 agent_settled 后派发命令兑现（去重 + 底栏 reload queued）；用例 25
@@ -298,7 +300,7 @@
 | 2026-12-12 08:08 | 4 | 检查我们自研的插件，是否满足：1.内容自描述，不依赖任何本机的知识或路径，装上就能用；2.尽可能复用pi原生功能和api，最小化侵入；3.功 | `2026-12-12T08-08-54-469Z_01a2694c-3fc5-730a-8bf6-ef4604b7b0bf.jsonl` |
 |  | 4 | (无标题) | `1b50b6fc-e1a3-4016-b110-b4050e2c9701_worker_transcript.jsonl` ⤬未收藏 |
 
-## pi-taskboard — 机械任务领取栏：SQLite 单一真源 + 原子领取租约（attempt/last_token fencing）+ deps 门 + 命名资源互斥锁 + 进度/完成动作；单 agent 工具 taskboard + CLI；无状态 pump 用 reservation token 把 ready 任务派给 pi-peer-agent；生成 POINTER.md 索引（幂等 --check/--write）；用例 118
+## pi-taskboard — 机械任务领取栏：SQLite 单一真源 + 原子领取租约（attempt/last_token fencing）+ deps 门 + 命名资源互斥锁 + 进度/完成动作；单 agent 工具 taskboard + CLI；无状态 pump 用 reservation token 把 ready 任务派给 pi-peer-agent；生成 POINTER.md 索引（幂等 --check/--write）；用例 121
 
 | 时间 | 提及 | 会话标题 | 会话文件 |
 |---|---|---|---|
@@ -320,7 +322,7 @@
 | 2026-12-19 03:52 | 15 | Task: 你在仓库 /home/xuqianhui/pi-plugins（git 仓，当前 branch main、工作树干净）落地审计后 | `session.jsonl` ⤬未收藏 |
 |  | 15 | (无标题) | `bdceb76c-b645-4d4a-807a-73e8a512514c_reviewer_transcript.jsonl` ⤬未收藏 |
 | 2026-12-19 01:30 | 14 | Task: 二次只读复核（不要改文件）：/home/xuqianhui/pi-plugins/pi-project-rules 已按上一轮  | `session.jsonl` ⤬未收藏 |
-| 2026-12-19 07:50 | 13 | 结论：预注入的 promptSnippet / promptGuidelines 并非由“插件要自包含（自解释/可移植性）”这一要求引入；它 | `2026-12-19T07-50-38-884Z_e8640614-3e7a-4d59-bd48-b3c6f03b0dfa.jsonl` ⤬未收藏 |
+| 2026-12-19 07:50 | 13 | 结论：预注入的 promptSnippet / promptGuidelines 并非由“插件要自包含（自解释/可移植性）”这一要求引入；它 | `2026-12-19T07-50-38-884Z_e8640614-3e7a-4d59-bd48-b3c6f03b0dfa.jsonl` |
 | 2026-12-19 01:33 | 13 | Task: 三次只读复核（不要改文件）：仅核验上一轮残余 4 项是否已修并实测：1) P1 自动基线未被未批准漂移覆写：会话1 init → | `session.jsonl` ⤬未收藏 |
 |  | 12 | (无标题) | `2700d49c-a849-4b99-8b1e-3b29419e729e_reviewer_transcript.jsonl` ⤬未收藏 |
 

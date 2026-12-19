@@ -284,7 +284,7 @@ test("brief: reports overdue/stale/blocked/archived counts; CLI text includes co
 	assert.match(text, /archived=1/);
 });
 
-test("schema migration v1 -> v3 adds columns and defaults level=p2", (t) => {
+test("schema migration v1 -> v4 adds checkpoints_json and defaults level=p2 (idempotent)", (t) => {
 	const { env, dir } = ctx(t);
 	const stateDir = env.PI_TASKBOARD_STATE;
 	fs.mkdirSync(stateDir, { recursive: true });
@@ -313,9 +313,26 @@ test("schema migration v1 -> v3 adds columns and defaults level=p2", (t) => {
 	assert.equal(listed.tasks[0].level, "p2");
 	const check = new DatabaseSync(dbFile);
 	const cols = new Set(check.prepare("PRAGMA table_info(tasks)").all().map((c) => c.name));
-	assert.ok(cols.has("level") && cols.has("due_at") && cols.has("expires_at") && cols.has("progress_note") && cols.has("archived_at") && cols.has("acceptance"));
-	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3);
+	assert.ok(
+		cols.has("level") &&
+			cols.has("due_at") &&
+			cols.has("expires_at") &&
+			cols.has("progress_note") &&
+			cols.has("checkpoints_json") &&
+			cols.has("archived_at") &&
+			cols.has("acceptance"),
+	);
+	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 4);
+	assert.equal(check.prepare("SELECT checkpoints_json FROM tasks WHERE id = 't-old'").get().checkpoints_json, "[]");
 	check.close();
+	// 再次打开旧库：迁移必须幂等（不重复 ADD COLUMN、不破坏旧数据）
+	const reopened = listTasks({ board: "b" }, { env, now: 2 });
+	assert.equal(reopened.ok, true);
+	assert.equal(reopened.tasks[0].checkpoints.length, 0);
+	assert.equal(reopened.tasks[0].level, "p2");
+	const check2 = new DatabaseSync(dbFile);
+	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 4);
+	check2.close();
 });
 
 test("renderPointerBlock deterministic and contains timeliness/ready/recent windows", (t) => {
@@ -330,4 +347,158 @@ test("renderPointerBlock deterministic and contains timeliness/ready/recent wind
 	assert.match(block1, /待领取/);
 	assert.match(block1, /最近完成/);
 	assert.match(block1, /p0/);
+});
+
+
+test("progress --checkpoints: CLI writes/replaces JSON checkpoints and audits; percent/note behavior preserved", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = Date.now();
+	const created = createTask({ title: "checkpointed", cwd, acceptance: "tests rc=0" }, { env, now });
+	const claimed = claimTask({ id: created.task.id }, { env, now });
+	assert.equal(claimed.ok, true);
+	const id = created.task.id;
+
+	const first = cli(env, [
+		"progress",
+		id,
+		"--token",
+		claimed.token,
+		"--percent",
+		"30",
+		"--note",
+		"stage 1",
+		"--checkpoints",
+		JSON.stringify([
+			{ id: "c1", title: "read spec", status: "done", evidence: "spec.md", verifiedBy: "worker", at: "2026-12-19T01:00:00Z" },
+			{ id: "c2", title: "port code", status: "doing", commit: "abc1234" },
+		]),
+		"--json",
+	]);
+	assert.equal(first.code, 0, first.stderr);
+	assert.equal(first.json.ok, true);
+	assert.equal(first.json.task.progress, 30);
+	assert.equal(first.json.task.progress_note, "stage 1");
+	assert.deepEqual(first.json.task.checkpoints, [
+		{ id: "c1", title: "read spec", status: "done", evidence: "spec.md", verifiedBy: "worker", at: "2026-12-19T01:00:00Z" },
+		{ id: "c2", title: "port code", status: "doing", commit: "abc1234" },
+	]);
+
+	// 替换式写入：只给 --checkpoints（无 percent/note）也覆盖 checkpoints，且保留原 progress/progress_note。
+	const replaced = cli(env, [
+		"progress",
+		id,
+		"--token",
+		claimed.token,
+		"--checkpoints",
+		JSON.stringify([{ id: "c2", title: "port code", status: "unverified" }]),
+		"--json",
+	]);
+	assert.equal(replaced.code, 0, replaced.stderr);
+	assert.equal(replaced.json.task.progress, 30);
+	assert.equal(replaced.json.task.progress_note, "stage 1");
+	assert.deepEqual(replaced.json.task.checkpoints, [{ id: "c2", title: "port code", status: "unverified" }]);
+
+	// 不传 --checkpoints 的旧 progress/note 行为：checkpoints 保持不变。
+	const oldStyle = cli(env, ["progress", id, "--token", claimed.token, "--percent", "55", "--note", "stage 2", "--json"]);
+	assert.equal(oldStyle.code, 0, oldStyle.stderr);
+	assert.equal(oldStyle.json.task.progress, 55);
+	assert.equal(oldStyle.json.task.progress_note, "stage 2");
+	assert.deepEqual(oldStyle.json.task.checkpoints, [{ id: "c2", title: "port code", status: "unverified" }]);
+
+	const shown = showTask(id, { env, now: Date.now() });
+	const auditEvents = shown.events.filter((e) => e.event === "checkpoints" || e.event === "progress" || e.event === "note");
+	assert.deepEqual(
+		auditEvents.map((e) => e.event),
+		["progress", "checkpoints", "progress"],
+	);
+	assert.equal(auditEvents[0].detail.checkpoints.length, 2);
+	assert.equal(auditEvents[1].detail.checkpoints.length, 1);
+});
+
+test("progress --checkpoints rejects malformed input with invalid-checkpoints and leaves row unchanged", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = Date.now();
+	const created = createTask({ title: "bad cp", cwd }, { env, now });
+	const claimed = claimTask({ id: created.task.id }, { env, now });
+	const id = created.task.id;
+	const examples = [
+		"not-json",
+		"{}",
+		JSON.stringify(["x"]),
+		JSON.stringify([{ id: "c1", status: "done" }]),
+		JSON.stringify([{ id: "c1", title: "t", status: "bogus" }]),
+		JSON.stringify([{ id: "c1", title: "t", status: "done", evidence: 42 }]),
+		JSON.stringify([{ id: "", title: "t", status: "pending" }]),
+	];
+	for (const raw of examples) {
+		const bad = cli(env, ["progress", id, "--token", claimed.token, "--checkpoints", raw, "--json"]);
+		assert.equal(bad.code, 2, `expected input error for ${raw}: ${bad.stdout}`);
+		assert.equal(bad.json.ok, false);
+		assert.equal(bad.json.reason, "invalid-checkpoints");
+	}
+	const shown = showTask(id, { env, now: Date.now() });
+	assert.deepEqual(shown.task.checkpoints, []);
+	assert.equal(shown.task.progress, 0);
+});
+
+test("brief: active[] exposes progress/progress_note/attempt/last_error/needs/checkpoints; corrupt JSON falls back []", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = Date.now();
+	const created = createTask({ title: "handoff facts", cwd, acceptance: "ok" }, { env, now });
+	const claimed = claimTask({ id: created.task.id }, { env, now });
+	const progress = progressTask(
+		created.task.id,
+		claimed.token,
+		{
+			percent: 60,
+			note: "halfway",
+			checkpoints: [
+				{ id: "k0", title: "K0", status: "done", evidence: "report.md" },
+				{ id: "k1", title: "K1", status: "doing" },
+			],
+		},
+		{ env, now: now + 1 },
+	);
+	assert.equal(progress.ok, true);
+
+	const blockedCreated = createTask({ title: "blocked work", cwd }, { env, now });
+	const blockedClaimed = claimTask({ id: blockedCreated.task.id }, { env, now });
+	blockTask(blockedCreated.task.id, blockedClaimed.token, { needs: "等人批" }, { env, now });
+
+	const res = brief({ env, now: now + 2 });
+	assert.equal(res.ok, true);
+	assert.match(res.line, /taskboard total=2/);
+	const active = res.active.find((x) => x.id === created.task.id);
+	assert.equal(active.progress, 60);
+	assert.equal(active.progress_note, "halfway");
+	assert.equal(active.attempt, 1);
+	assert.equal(active.last_error, null);
+	assert.equal(active.needs, null);
+	assert.deepEqual(active.checkpoints, [
+		{ id: "k0", title: "K0", status: "done", evidence: "report.md" },
+		{ id: "k1", title: "K1", status: "doing" },
+	]);
+	const blocked = res.active.find((x) => x.id === blockedCreated.task.id);
+	assert.equal(blocked.needs, "等人批");
+	assert.equal(blocked.progress_note, null);
+	assert.deepEqual(blocked.checkpoints, []);
+
+	// 旧库/坏数据回退 []，不抛出
+	const db = openDb({ env });
+	db.prepare("UPDATE tasks SET checkpoints_json = ? WHERE id = ?").run("{not-json", blockedCreated.task.id);
+	db.close();
+	const badRowBrief = brief({ env, now: now + 3 });
+	assert.equal(badRowBrief.active.find((x) => x.id === blockedCreated.task.id).checkpoints.length, 0);
+
+	// CLI --cwd --json 同样带出新字段，line/计数兼容
+	const cliBrief = cli(env, ["brief", "--cwd", cwd, "--json"]);
+	assert.equal(cliBrief.code, 0, cliBrief.stderr);
+	assert.match(cliBrief.json.line, /taskboard total=2/);
+	const cliActive = cliBrief.json.active.find((x) => x.id === created.task.id);
+	assert.equal(cliActive.progress, 60);
+	assert.equal(cliActive.progress_note, "halfway");
+	assert.equal(cliActive.attempt, 1);
+	assert.equal(cliActive.last_error, null);
+	assert.equal(cliActive.needs, null);
+	assert.equal(cliActive.checkpoints.length, 2);
 });

@@ -29,17 +29,24 @@ function pidAliveOf(pid) {
 	}
 }
 
-test("auto_bg：起进程、结束带回 rc 与日志尾，并从 list 里移除", async () => {
+test("auto_bg：起进程、结束带回 rc 与日志路径指针（不内联长日志尾），并从 list 里移除", async () => {
 	const h = createHost({ cwd: "/tmp" });
 	try {
 		process.env.PI_AUTO_BG_POLL_MS = "20";
 		await h.boot();
-		const r = await h.callTool("auto_bg", { action: "run", command: "sleep 0.05; echo hello-from-bg; exit 7" });
+		const r = await h.callTool("auto_bg", {
+			action: "run",
+			command: "sleep 0.05; for i in $(seq 1 40); do echo tail-line-$i; done; exit 7",
+		});
+		const job = r.details.job;
 		assert.match(r.content[0].text, /后台命令已起/);
 		assert.equal(readJobs().length, 1);
 		assert.ok(await waitFor(() => h.woken().some((m) => /rc=7/.test(m.text))), "应带回 rc=7");
 		const msg = h.woken().find((m) => /rc=7/.test(m.text));
-		assert.match(msg.text, /hello-from-bg/);
+		assert.ok(msg.text.includes(job.log), "唤醒消息必须包含日志路径");
+		assert.ok(msg.text.length < 300, `唤醒消息要短（实得 ${msg.text.length} 字符）`);
+		assert.doesNotMatch(msg.text, /tail-line-1\b/, "日志尾不内联进模型消息");
+		assert.match(readFileSync(job.log, "utf8"), /tail-line-40/, "日志文件本身仍有尾部现场");
 		assert.equal(readJobs().length, 0);
 	} finally {
 		h.cleanup();
@@ -94,7 +101,9 @@ test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost）�
 		assert.ok(await waitFor(() => wakes.some((m) => /后台命令消失/.test(m.text))), "死 pid 且无 rc 必须结单唤醒");
 		const msg = wakes.find((m) => /后台命令消失/.test(m.text));
 		assert.match(msg.text, /long-command --flag/);
-		assert.match(msg.text, /lost-tail-content/);
+		assert.ok(msg.text.includes(join(dir, "out.log")), "唤醒消息必须包含日志路径");
+		assert.ok(msg.text.length < 300, `唤醒消息要短（实得 ${msg.text.length} 字符）`);
+		assert.doesNotMatch(msg.text, /lost-tail-content/, "日志尾不内联进模型消息");
 		assert.equal(msg.kind, "bg");
 		assert.equal(readJobs().length, 0, "索引条目必须移除");
 		assert.equal(existsSync(bgIndexPath()), false, "空索引落盘即删");
@@ -117,6 +126,8 @@ test("auto_bg 超时保底：到点仍在跑 ⇒ SIGTERM 进程组、结单唤�
 		assert.ok(await waitFor(() => h.woken().some((m) => /后台命令超时/.test(m.text)), { timeoutMs: 5_000 }), "过线必须叫醒，不能无限等");
 		const msg = h.woken().find((m) => /后台命令超时/.test(m.text));
 		assert.match(msg.text, /sleep 30/, "消息要带命令");
+		assert.ok(msg.text.includes(job.log), "唤醒消息必须包含日志路径");
+		assert.ok(msg.text.length < 300, `唤醒消息要短（实得 ${msg.text.length} 字符）`);
 		assert.match(msg.text, /auto_bg\(\{timeout/, "消息要给出放大保底的办法");
 		assert.equal(readJobs().length, 0, "超时条目必须移除（否则每条轮询都再叫一次）");
 		assert.match(h.audit(), /"kind":"bg-timeout","id":"bg-/, "审计要落 bg-timeout");

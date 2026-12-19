@@ -95,7 +95,7 @@ def first_line(text, limit=160):
 
 # ---------------------------------------------------------------- doctor 机检
 # 远程条目（npm/git/url）不落本地目录，只有本地路径条目才可能有「反向孤儿」。
-REMOTE_PREFIXES = ("npm:", "http:", "https:", "git+", "file://")
+REMOTE_PREFIXES = ("npm:", "http:", "https:", "git:", "git+", "file://")
 # registry.tsv 备注区用来记退役/删除的名字；两种写法都收：注释掉的整行记录、备注段里的名字列表。
 RETIRED_KEYWORDS = ("退役", "删除")
 # 退役/删除行 = 「[日期] ……退役|删除……：<名单>」；名单用顿号/逗号分隔，可续行。
@@ -299,11 +299,11 @@ def install_segments(inst):
     """把 install 列的「安装来源」切成结构化段。
 
     约定（registry.tsv 表头也这么写）：各段用 `; ` 分隔，段形如
-      settings.json: <path>     pi settings.json 的 packages 条目
-      npm:<pkg>@<ver>           npm 上的发布版本
+      npm:<pkg>@<ver>           npm 上的发布版本（也是 settings.json 的安装来源）
       systemd user: <unit>      systemd --user 单元
       CLI: <path>               本机入口脚本/软链
     自由文本只允许写在段尾的括号里（会被这里剥掉），不再参与接线判定。
+    本地工作区路径（settings.json: ../../pi-plugins/...）已废弃，由 scripts/check-install-surface.mjs 拦。
     """
     out = []
     depth = 0
@@ -363,23 +363,30 @@ def cmd_doctor(rows):
         except Exception as e:
             print(f"  ? {os.path.basename(root):<28} {e}")
             bad += 1
-    print("\n" + c("安装接线（settings.json packages）", "1;36"))
+    print("\n" + c("安装接线（settings.json packages ↔ registry npm 段）", "1;36"))
     for r in rows:
         inst = r["install"]
         if "未直装" in inst:
             print(f"  – {r['name']:<28} {inst}（源码维护，运行时装 npm 版）")
             continue
-        segs = [s for s in install_segments(inst) if s.startswith("settings.json:")]
-        if not segs:
+        npm_segs = [s for s in install_segments(inst) if s.startswith("npm:")]
+        if not npm_segs:
             continue
-        for seg in segs:
-            src = seg[len("settings.json:"):].strip()
-            wired = src in pkg
-            print(f"  {'✓' if wired else '✗'} {r['name']:<28} {src}")
-            if not wired:
-                print(f"      应在 packages 里加：\"{src}\"")
-                bad += 1
-    print("\n" + c("settings.json ← 磁盘（反向孤儿）", "1;36"))
+        m = re.match(r"npm:(@?[^@\s]+)@([0-9][0-9A-Za-z.\-]*)", npm_segs[0])
+        if not m:
+            continue
+        want = npm_segs[0]
+        pkg_name, ver = m.group(1), m.group(2)
+        if want in pkg:
+            print(f"  ✓ {r['name']:<28} {pkg_name}@{ver}（settings.packages 命中 npm 版）")
+            continue
+        same_name = [e for e in pkg if re.match(r"npm:" + re.escape(pkg_name) + r"(@|$)", e)]
+        if same_name:
+            print(f"  ✗ {r['name']:<28} settings.packages 版本/形态不符：{same_name[0]} ≠ {want}")
+            bad += 1
+        else:
+            print(f"  – {r['name']:<28} {pkg_name}@{ver} 未在 settings.packages（按需安装）")
+    print("\n" + c("settings.json ← 磁盘（反向孤儿 / 本地工作区）", "1;36"))
     orphans = orphan_entries(pkg)
     if orphans:
         for e, p in orphans:
@@ -389,6 +396,17 @@ def cmd_doctor(rows):
     else:
         local_paths = [e for e in pkg if local_entry_path(e)]
         print(f"  ✓ {len(local_paths)} 条本地路径条目（共 {len(pkg)} 条 packages）都指向现存目录")
+    local_ws = []
+    for e in pkg:
+        lp = local_entry_path(e)
+        if lp and (os.path.realpath(lp) == os.path.realpath(ROOT) or os.path.realpath(lp).startswith(os.path.realpath(ROOT) + os.sep)):
+            local_ws.append(e)
+    if local_ws:
+        for e in local_ws:
+            print(f"  ✗ {e:<28} 指向本地工作区（生产必须走 npm:<pkg>@<ver>）")
+            bad += 1
+    else:
+        print("  ✓ settings.packages 无本地工作区路径条目")
     print("\n" + c("退役残留（registry.tsv 备注区 → settings.json）", "1;36"))
     leaks = retired_leaks()
     if leaks:

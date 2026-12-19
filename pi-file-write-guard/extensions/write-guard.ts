@@ -64,7 +64,7 @@ const pendingWarns = new Map<string, string>();
 const configCache = new ConfigCache();
 /** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
 let warnedMissingTruncation = false;
-/** One notice per process about the legacy config keys (0.3.4; removed in 0.4). */
+/** One notice per process about the legacy config keys (0.3.4; kept as compatibility aliases). */
 let warnedDeprecatedConfig = false;
 
 /**
@@ -210,7 +210,7 @@ function warnDeprecatedConfig(ctx: ExtensionContext | undefined): void {
 	diag(`deprecated config keys: ${keys.join(", ")}`);
 	const detail = keys.map((key) => `\`${key}\` → \`${DEPRECATED_CONFIG_KEYS[key]}\``).join("；");
 	try {
-		ctx?.ui?.notify(`write-guard：配置里的 ${detail} 自 0.3.4 起是 deprecated 的兼容键（仍然生效，0.4 删除）。`, "info");
+		ctx?.ui?.notify(`write-guard：配置里的 ${detail} 自 0.3.4 起是 deprecated 的兼容键（仍然生效；兼容保留，移除按破坏性版本公告）。`, "info");
 	} catch {
 		/* 没 UI 就只留 diag 一行 */
 	}

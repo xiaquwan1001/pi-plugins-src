@@ -4,7 +4,7 @@
 // 跳过「要不要派子代理 / 分几条 lane / 先核实前提」这一步 —— 只靠 prompt 约束改不了这个习惯。
 //
 // 现在的口径：
-//   - `pointer`（默认）：brief 全文落盘，kickoff 只给「文件在哪 + 先自己规划、动手前读一遍」；
+//   - `pointer`（默认）：brief 全文落盘，kickoff 只给「文件在哪 + 先读文件、再自己规划」；
 //   - `full`：brief 全文注入（0.10.x 的行为，保留作逃生门）；
 //   - 指针只在**文件真的在盘上**时成立（写不进去 ⇒ 退回全文），hub 端点不在本机时也退回全文
 //     （那个路径对 hub 那台机器上的 pi 进程没意义）。
@@ -50,9 +50,18 @@ test("pointerBody：只给路径与读法，brief 正文一个字都不进（阴
 	assert.equal(body.includes("TODO-SECRET"), false, "具体待办不许抄进 kickoff");
 	assert.equal(body.includes("CHANGELOG"), false, "brief 里的文件名/目标也不抄");
 	assert.match(body, /这是资料，不是任务清单/);
-	assert.match(body, /先按你自己的判断规划/);
+	assert.match(body, /先读一遍该文件/);
+	assert.match(body, /读完再按你自己的判断规划/);
+	assert.equal(body.includes("规划完、动手前"), false, "不再写「规划完、动手前」自相矛盾时序");
+	assert.ok(body.indexOf("先读一遍该文件") < body.indexOf("按你自己的判断规划"), "时序必须是先读文件、再规划");
 	assert.match(body, /卡人的项.*不要重试/);
 	assert.ok(body.length < 500, `指针正文不该自己变成一篇 brief（现 ${body.length} 字符）`);
+});
+
+test("tools.ts description 与 pointerBody 同步为 read-it-first（不得出现 plan first, read it）", () => {
+	const desc = readFileSync(new URL("../extensions/parts/tools.ts", import.meta.url), "utf8");
+	assert.match(desc, /read it first, then plan/i);
+	assert.equal(/plan first, read it/i.test(desc), false, "工具描述仍写 plan first, read it");
 });
 
 test("buildPointerKickoff：标签 + goal + 指针 + 尾巴（尾巴只讲跨会话事实）", () => {

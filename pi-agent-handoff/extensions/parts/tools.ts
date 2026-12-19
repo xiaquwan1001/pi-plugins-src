@@ -11,8 +11,8 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 		description:
 			"Hand the work to a brand-new session: pass a self-contained brief (or the batch facts done/todo/human), " +
 			"this run ends and a /new-equivalent session starts from it, so work continues without a human. The brief is " +
-			"persisted in full; by default the new session's first message is a pointer to that file (plan first, read it " +
-			"before acting), not the text itself. Use when the context is nearly full, the remaining work is scattered " +
+			"persisted in full; by default the new session's first message is a pointer to that file (read it first, then plan), " +
+			"not the text itself. Use when the context is nearly full, the remaining work is scattered " +
 			"enough to want a clean context (e.g. to fan out subagents), or a batch is finished and the next batch should " +
 			"continue now in a fresh session. Do not just end the turn idle with non-human work left. " +
 			"Irreversible: the current session is not resumed automatically.",
