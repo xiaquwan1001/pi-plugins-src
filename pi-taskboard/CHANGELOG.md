@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.3.6 — 2026-12-19（boot-minimal：boot 名单）
+
+- `taskboard boot` 新增运行期名单叠加：`boot-list.txt`（`@at <ISO>` / `@always` 等）+ `boot-aliases.tsv`，与常驻 `boot-sessions.json` 合并（`covered`/`no-brief` 警告/`--list-file`/`--no-list`）；常驻项 `enabled:false` 不被名单同名吞掉。
+- 名单缺失时既有常驻项原样保留；`--dry-run` 不落盘/不消费名单；用例 107→120。
+
 ## 0.3.5 — 2026-12-18（capability-converge3 lane H + 依赖改 caret 范围）
 
 - capability-converge3 lane H：`hubRequest` 的 HTTP 搬运改走 `pi-hub-client#hubFetchJson`（`{ok,status,data}`、调用方 5s/1.5s/60s 超时、未解析端点守卫保持）。

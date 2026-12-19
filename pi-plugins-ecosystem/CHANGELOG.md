@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.15 — 2026-12-19（catalog 刷新：新增 pi-project-rules 0.1.0 + pi-taskboard 0.3.6）
+
+- catalog 刷新：新增 `pi-project-rules@0.1.0`（plugin，extension+cli，requires pi-plugin-kit）+ `pi-taskboard@0.3.6`（boot-minimal boot 名单）+ 自版本 0.3.15；用例 23 未变。
+
 ## 0.3.14 — 2026-12-18（内部依赖改 caret 范围）
 
 - 内部依赖改为 caret 范围（`^x.y.z`；仅在内部 API 不兼容变更时抬下限，不再精确 pin）；无代码/行为变化；用例 23 未变。
