@@ -8,6 +8,7 @@
  *
  * 口径是「可重试的取消」而不是「失败」：超时后调用方回滚 brief 与去抖时钟再拒收，重试立刻有效。
  */
+import { parseEnvPositiveMs } from "pi-plugin-kit";
 
 /** 上界默认 90 s：远超任何一次正常的 run 收尾 / 换会话，又短到不会让无人值守交接白等一整夜。 */
 export const DEFAULT_WAIT_MS = 90_000;
@@ -16,15 +17,10 @@ export const DEFAULT_WAIT_MS = 90_000;
 export const WAIT_MS_ENV = "PI_AGENT_HANDOFF_WAIT_MS";
 
 /**
- * `Number("") === 0`：不先排除空串就会把「没配」读成「0 ms 超时」，交接当场全部超时。
- * 所以先 trim 出空串再 parse，`<= 0` 与 `NaN` 一起回落默认值。
+ * 空串/非法/≤0 一律回落 `DEFAULT_WAIT_MS`；判据唯一实现在 kit `parseEnvPositiveMs`
+ * （空串不先判空会把「没配」读成 0 ms 超时，交接当场全部超时）。
  */
-export function waitTimeoutMs(): number {
-	const raw = (process.env[WAIT_MS_ENV] ?? "").trim();
-	if (raw === "") return DEFAULT_WAIT_MS;
-	const ms = Number(raw);
-	return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_WAIT_MS;
-}
+export const waitTimeoutMs = (): number => parseEnvPositiveMs(process.env, WAIT_MS_ENV, DEFAULT_WAIT_MS);
 
 /** 超时专用错误：调用方按 `instanceof` 分支，超时走「回滚 + 拒收 + return」，别的错误照旧抛。 */
 export class WaitTimeoutError extends Error {

@@ -671,6 +671,48 @@ const CAPABILITIES = [
 		owners: ["pi-plugin-kit/index.mjs"],
 		legacy: [], // 已收口：peer-agent state 转出 kit；taskboard pump 保留读目录、计数委托 kit
 	},
+	{
+		id: "reusable-peer",
+		// 可复用会话判据（空闲/排除 self·boot·子代理·已用/excludeSessionIds/必须有 sessionId/cwd realpath）
+		// 的唯一实现。按实现体判：函数体内自己判 `busy !== false`；改薄转出/委托 registry 的包装不命中。
+		patterns: [
+			/function\s+pickReusablePeer\s*\([^)]*\)[^{]*\{[\s\S]{0,900}?busy\s*!==\s*false/,
+			/function\s+reusableSessionFor\s*\([^)]*\)[^{]*\{[\s\S]{0,900}?busy\s*!==\s*false/,
+		],
+		// L1 owner：pi-session-registry 库（2026-12-19 两消费方判据合并到这一份）。
+		owners: ["pi-session-registry/src/registry.mjs"],
+		legacy: [], // 已收口：peer-agent state 只转出；taskboard mailbox 只保留 cwd 归一化后调 registry
+	},
+	{
+		id: "cli-tokenize",
+		// 命令行参数分词（quote-aware 正则 `"([^"]*)"|'([^']*)'|(\S+)`）的唯一实现。
+		// 按实现体判：函数体内自己 `m[1] ?? m[2] ?? m[3]`；改走 kit import 的薄包装不含这个吐 token 体。
+		patterns: [
+			/function\s+(?:parseCommandArgs|tokenizeCommandArgs)\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?\w+\[1\]\s*\?\?\s*\w+\[2\]\s*\?\?\s*\w+\[3\]/,
+		],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：taskboard/peer-agent extensions 只 import kit，flag 解析留原处
+	},
+	{
+		id: "clamp-goal",
+		// goal 截断口径（trim 后非空截到 ≤max，否则 undefined）的唯一实现。
+		// 按实现体判：函数体内自己 `.slice(0, max)`；薄委托 kit `clampText` 的导出不命中。
+		patterns: [
+			/function\s+clampGoal\s*\([^)]*\)[^{]*\{[\s\S]{0,300}?\.slice\(\s*0\s*,\s*(?:max|AUDIT_GOAL_MAX_CHARS)/,
+		],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：handoff audit-log / peer-agent env 均改委托 kit clampText
+	},
+	{
+		id: "env-positive-ms",
+		// 正毫秒 env 解析（trim 后非空、Number 有限且 >0 才用，否则 fallback）的唯一实现。
+		// 按实现体判：函数体内自己 `Number.isFinite(...) &&`；薄委托 kit 的导出不命中。
+		patterns: [
+			/function\s+waitTimeoutMs\s*\([^)]*\)[^{]*\{[\s\S]{0,400}?Number\.isFinite\s*\([^)]*\)\s*&&/,
+		],
+		owners: ["pi-plugin-kit/index.mjs"],
+		legacy: [], // 已收口：handoff wait / session-integrity commands 均改调 kit parseEnvPositiveMs
+	},
 ];
 
 function g5(root) {

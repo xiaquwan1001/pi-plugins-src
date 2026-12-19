@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.9 — 2026-12-19（clampGoal 与 waitTimeoutMs 迁 kit）
+
+- `clampGoal` 委托 kit `clampText`（上限 200 保留）、`waitTimeoutMs` 调 kit `parseEnvPositiveMs`（默认值保留）；kit 下限 ^0.6.9；用例 140 未变（6 既有人工 skip）。
+
 ## 0.13.8 — 2026-12-18（capability-converge3 lane H + 依赖改 caret 范围）
 
 - capability-converge3 lane H：hub HTTP 改走 `pi-hub-client#hubFetchJson`（无超时/401/非 JSON/重试语义保持；2 处边界加固：成功态 `null` JSON 体 → `hub-bad-response`、错误体空 `code` → `http-<status>`）。

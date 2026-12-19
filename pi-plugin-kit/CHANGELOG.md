@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.9 — 2026-12-19（L2 剩余重复收口：tokenizeCommandArgs / clampText / parseEnvPositiveMs + registry pickReusablePeer）
+
+- 新增导出：`tokenizeCommandArgs(args)`（引号感知命令分词）、`clampText(value, max)`（trim 后非空截断）、`parseEnvPositiveMs(env, key, fallbackMs)`（env 正整数毫秒，坏值回落）；新用例 `test/helpers-sink.test.mjs`；用例 69→72。
+
 ## 0.6.8 — 2026-12-19（L2 下沉 4 项：glob/sha256/canonicalJson/sessionIdOf/countSpawnsThisHour）
 
 - 新增导出：`globToRegExp`（统一 `**/` 语义与 `\` 归一）、`sha256Hex`、`canonicalJson`、`sessionIdOf(ctx)`（不抛，不可用返回空串）、`countSpawnsThisHour(records, now)`（跳过 reused、窗口 [now-1h, now]）。

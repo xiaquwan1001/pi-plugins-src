@@ -7,6 +7,8 @@
  */
 import path from "node:path";
 
+import { clampText } from "pi-plugin-kit";
+
 /** 默认阈值（与 PLAN §3 一致；坏 env 回落到这里）。 */
 export const DEFAULTS = {
 	/** 递归拉起深度上限：0 = 不限制；正数时本次 spawn 的 depth > 这个值 ⇒ depth_exceeded。 */
@@ -90,15 +92,13 @@ export function nextDepth(env = process.env, explicitDepth) {
 }
 
 /**
- * `goal` 落库口径：trim 后 ≤200 字符；空串 ⇒ `undefined`（不写字段）。
+ * `goal` 落库口径：trim 后 ≤`max`（默认 200）字符；空串 ⇒ `undefined`（不写字段）。
+ * 截断唯一实现在 kit `clampText`，这里保留既有导出名与默认上限。
  * @param {unknown} goal
  * @param {number} [max]
  * @returns {string | undefined}
  */
-export function clampGoal(goal, max = DEFAULTS.maxGoalChars) {
-	const text = typeof goal === "string" ? goal.trim() : "";
-	return text ? text.slice(0, max) : undefined;
-}
+export const clampGoal = (goal, max = DEFAULTS.maxGoalChars) => clampText(goal, max);
 
 /**
  * 拼 `PI_MAILBOX_LABELS` 的值：`role:<role>`、调用方显式 labels、`project:<basename>`、

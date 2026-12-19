@@ -8,7 +8,7 @@
  * 一条一行 JSON、`ts` 在前，任何事件都不抛（审计失败不许阻断交接）。
  */
 import path from "node:path";
-import { appendAuditLine } from "pi-plugin-kit";
+import { appendAuditLine, clampText } from "pi-plugin-kit";
 
 export interface HandoffAuditEvent {
 	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）。 */
@@ -67,10 +67,7 @@ export interface HandoffAuditEvent {
 /** `goal` 的落库口径（与 hub 侧 `links[<id>].goal` 一致）：trim 后 ≤200 字符，空串 ⇒ 不写。 */
 export const AUDIT_GOAL_MAX_CHARS = 200;
 
-export function clampGoal(goal: unknown): string | undefined {
-	const text = typeof goal === "string" ? goal.trim() : "";
-	return text ? text.slice(0, AUDIT_GOAL_MAX_CHARS) : undefined;
-}
+export const clampGoal = (goal: unknown): string | undefined => clampText(goal, AUDIT_GOAL_MAX_CHARS);
 
 export function auditPath(stateDir: string): string {
 	return path.join(stateDir, "audit.log");

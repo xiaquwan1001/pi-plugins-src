@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.10.6 — 2026-12-19（waitTimeoutMs 迁 kit）
+
+- `waitTimeoutMs` 调 kit `parseEnvPositiveMs`（env key 与默认值保留）；kit 下限 ^0.6.9；用例 72 未变。
+
 ## 0.10.5 — 2026-12-18（内部依赖改 caret 范围）
 
 - 内部依赖改为 caret 范围（`^x.y.z`；仅在内部 API 不兼容变更时抬下限，不再精确 pin）；无代码/行为变化；用例 72 未变。

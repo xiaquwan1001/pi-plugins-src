@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.8 — 2026-12-19（可复用判据迁 pi-session-registry + 分词/clampGoal 迁 kit）
+
+- `pickReusablePeer` 改调 `pi-session-registry`（registry 下限 ^0.1.5）；extension 分词改 kit `tokenizeCommandArgs`；`clampGoal` 委托 kit `clampText`；kit 下限 ^0.6.9；用例 62 未变。
+
 ## 0.6.7 — 2026-12-19（spawn 每小时计数判据下沉 pi-plugin-kit）
 
 - `countSpawnsThisHour(records, now)` 改 thin 转出 kit（过滤判据只在 kit 一份）；kit 依赖下限抬到 `^0.6.8`；用例 62 未变。

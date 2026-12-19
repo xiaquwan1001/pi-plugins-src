@@ -21,7 +21,7 @@
 import fs from "node:fs";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { inChildProcess, sessionIdentity } from "pi-plugin-kit";
+import { inChildProcess, sessionIdentity, tokenizeCommandArgs } from "pi-plugin-kit";
 import { Type } from "typebox";
 
 import { createPeerWatcher, peerNoticeEnabled } from "../src/peer-notice.mjs";
@@ -89,10 +89,7 @@ const UNSUPPORTED_FLAGS = new Set([
  * @returns {{flags: Record<string, string|boolean>, error?: string}}
  */
 function parseCommandArgs(args: string): { flags: Record<string, string | boolean>; error?: string } {
-	const tokens: string[] = [];
-	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-	let match: RegExpExecArray | null;
-	while ((match = re.exec(args))) tokens.push(match[1] ?? match[2] ?? match[3] ?? "");
+	const tokens: string[] = tokenizeCommandArgs(args);
 	const flags: Record<string, string | boolean> = {};
 	const valueFlags = new Set(["cwd", "kickoff", "kickoff-file", "goal", "source", "depth", "parent-goal", "parent-session", "from"]);
 	const boolFlags = new Set(["reuse-live", "allow", "dry-run"]);

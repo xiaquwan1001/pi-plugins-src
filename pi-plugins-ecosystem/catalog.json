@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.16",
+      "version": "0.3.17",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -110,7 +110,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.8",
+      "version": "0.13.9",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -155,7 +155,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.10.5",
+      "version": "0.10.6",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -170,7 +170,7 @@
     {
       "dir": "pi-session-registry",
       "npm": "pi-session-registry",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -234,7 +234,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.7",
+      "version": "0.6.8",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -291,7 +291,7 @@
     {
       "dir": "pi-plugin-kit",
       "npm": "pi-plugin-kit",
-      "version": "0.6.8",
+      "version": "0.6.9",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -315,7 +315,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.3.7",
+      "version": "0.3.8",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -328,6 +328,7 @@
       "requires": [
         "pi-hub-client",
         "pi-plugin-kit",
+        "pi-session-registry",
         "pi-source-gate"
       ]
     }

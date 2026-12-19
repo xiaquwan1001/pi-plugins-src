@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.8 — 2026-12-19（可复用判据迁 pi-session-registry + 命令分词迁 kit）
+
+- 删本地 `isSubagentRunSessionFile` 与 `reusableSessionFor` 判据体，改调 `pi-session-registry#pickReusablePeer`（新增依赖 pi-session-registry ^0.1.5）；extension 命令分词改 kit `tokenizeCommandArgs`；kit 依赖下限 ^0.6.9；用例 120 未变。
+
 ## 0.3.7 — 2026-12-19（sha256 与 spawn 计数判据下沉 pi-plugin-kit）
 
 - `sha256` 改 import kit `sha256Hex`；`countSpawnsThisHour` 保留读目录、计数委托 kit `countSpawnsThisHour(records, now)`（跳过 reused / 窗口 [now-1h, now]）；kit 依赖下限抬到 `^0.6.8`；用例 120 未变。

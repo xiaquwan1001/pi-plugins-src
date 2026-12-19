@@ -1005,3 +1005,47 @@ export function countSpawnsThisHour(records, now) {
 	}
 	return count;
 }
+
+/**
+ * 命令行参数分词（quote-aware）：`"..."` / `'...'` 内的空白保留并去掉引号，其余按空白切。
+ * 正则与旧本地实现（pi-taskboard / pi-peer-agent 的 `parseCommandArgs`）逐字一致；非字符串按空串处理。
+ *
+ * @param {string} args
+ * @returns {string[]}
+ */
+export function tokenizeCommandArgs(args) {
+	const tokens = [];
+	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+	const text = typeof args === "string" ? args : "";
+	let match;
+	while ((match = re.exec(text))) tokens.push(match[1] ?? match[2] ?? match[3] ?? "");
+	return tokens;
+}
+
+/**
+ * 文本截断口径：trim 后非空就截到 ≤max 字符，否则 `undefined`（非字符串一律 `undefined`）。
+ *
+ * @param {unknown} value
+ * @param {number} max
+ * @returns {string | undefined}
+ */
+export function clampText(value, max) {
+	const text = typeof value === "string" ? value.trim() : "";
+	return text ? text.slice(0, max) : undefined;
+}
+
+/**
+ * 从 env 读一个正毫秒数：trim 后非空、`Number` 有限且 `> 0` 才用，否则回落 `fallbackMs`。
+ * 空串必须先判空：`Number("") === 0`，否则「没配」会被读成 0 ms 超时。
+ *
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined> | undefined} env
+ * @param {string} key
+ * @param {number} fallbackMs
+ * @returns {number}
+ */
+export function parseEnvPositiveMs(env, key, fallbackMs) {
+	const raw = String(env?.[key] ?? "").trim();
+	if (raw === "") return fallbackMs;
+	const ms = Number(raw);
+	return Number.isFinite(ms) && ms > 0 ? ms : fallbackMs;
+}
