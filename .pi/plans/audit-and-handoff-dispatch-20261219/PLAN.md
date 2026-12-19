@@ -1,6 +1,6 @@
 # audit-and-handoff-dispatch-20261219 PLAN —— handoff 检查点缺陷 + 前轮审计问题的子代理派发计划
 
-**最后核实**：2026-12-19｜**状态**：done（6 条 worker + reviewer PASS-WITH-NOTES；gate 9/9 pass；待并发脏工作树收口后 commit/release）
+**最后核实**：2026-12-19｜**状态**：done（6 条 worker + reviewer PASS-WITH-NOTES + P2 收尾；gate 9/9 pass；已合并脏树、发版 6 包并 dual-push）
 **BASE** = `463961a`｜工作树存在并发会话未提交改动，见 `baseline-dirty.txt`（S 腿放行，不得混入本轮修改）
 **扁平**：1 层（8 条 lane：A/B/C/D/E/F/R/S，文件互斥）
 

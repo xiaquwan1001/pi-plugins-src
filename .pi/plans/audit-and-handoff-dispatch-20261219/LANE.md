@@ -19,3 +19,8 @@
 **派发顺序建议**：A、B、C、D、E 五条可并行（写面互斥；F 只改 `~/.pi/agent/bin/handoff-watch`，也互斥）；全部完成 → R 复核 → 父会话按 gate + `rules/publish-ci.md` 收口发布。
 
 **收口状态（2026-12-19）**：完整 gate `bash gate.sh` = pass=9 fail=0 skip=0（rc=0）；`gateplan check` FAIL=0 WARN=0；reviewer verdict `PASS-WITH-NOTES`。父会话 shipcheck 报 `FAIL git-dirty`（43 项未提交，含并发会话对 `.github/workflows/ci.yml`、根 README/registry/scripts 的改动），**未 commit/tag/发版**（避免把并发脏改动混入并撞 registry/README 回填）；待并发工作树收口后再按 `rules/publish-ci.md` 做 5 包版本抬升与发布。
+
+**P2 收尾 + 合并脏树 + 发版（2026-12-19 晚）**：
+- P2：handoff brief-compose 收紧 acceptance 识别 / 已有节追补 human / 去 0% 进度噪声 / SKILL desc 166→59；handoff-watch 畸形 checkpoints selftest 37→44 用例；gate 复跑 9/9 PASS。
+- 合并脏树 + 发布：commit `66aabda`（功能+合并并发安装面门禁等）→ `19e6906`（6 包版本与回填）；tag 并 dual-push 到 GitHub + USTC：pi-agent-handoff@0.13.14、pi-auto-unattended@7.1.1、pi-auto-bg@0.1.2、pi-file-write-guard@0.5.9、pi-taskboard@0.3.12、pi-plugins-ecosystem@0.3.23。
+- npm 发布 6 包 rc=0 且 `npm-pub view` latest 全部确认；`~/.pi/agent/npm` 安装到新版本（removed pi-project-rules）；`bash tools/verify.sh --content` = pass=15 skip=0 fail=0；`install-surface` pass=9 skip=1；shipcheck FAIL=0（仅旧 __pycache__ WARN，已清）。
