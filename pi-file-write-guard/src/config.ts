@@ -27,19 +27,19 @@ export interface GuardConfig {
 	/**
 	 * Legacy global override: `warn` downgrades every gate at once.
 	 *
-	 * @deprecated since 0.3.4 — 用 `codes`（每个门单独设 `block` | `warn` | `off`）。0.4 删除。
+	 * @deprecated since 0.3.4 — 用 `codes`（每个门单独设 `block` | `warn` | `off`）。兼容保留、当前仍生效；移除按破坏性版本公告。
 	 */
 	mode: GuardMode;
 	/**
 	 * Legacy alias for `codes.not_read !== "off"`.
 	 *
-	 * @deprecated since 0.3.4 — 用 `codes.not_read`。0.4 删除。
+	 * @deprecated since 0.3.4 — 用 `codes.not_read`。兼容保留、当前仍生效；移除按破坏性版本公告。
 	 */
 	requireRead: boolean;
 	/**
 	 * Legacy alias for `codes.modified_since_read !== "off"`.
 	 *
-	 * @deprecated since 0.3.4 — 用 `codes.modified_since_read`。0.4 删除。
+	 * @deprecated since 0.3.4 — 用 `codes.modified_since_read`。兼容保留、当前仍生效；移除按破坏性版本公告。
 	 */
 	checkStaleness: boolean;
 	/** Per-gate severity; an explicit key here wins over the legacy aliases. */
@@ -97,7 +97,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * 0.3.4 起这三个键是 legacy（仍生效，0.4 删除）：值 → 替代键。
+ * 0.3.4 起这三个键是 legacy（兼容保留、仍生效）：值 → 替代键。
  * 表本身也是判据：扩展拿它给用户一句「改哪个键」。
  */
 export const DEPRECATED_CONFIG_KEYS = {

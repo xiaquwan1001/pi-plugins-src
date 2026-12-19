@@ -1,7 +1,7 @@
 # pi-auto-bg
 
 **`pi-auto` 拆出的后台长命令（独立 L2 插件包）**：注册 `auto_bg` 工具 —— 跑一条长命令（跑批/编译/长测试），
-命令**真的结束**（rc 落盘）时带日志尾叫醒排它的会话；支持超时保底杀进程组。
+命令**真的结束**（rc 落盘）时带 rc 与日志路径指针叫醒排它的会话；支持超时保底杀进程组。
 
 状态根 `<agentDir>/state/auto/bg/**`（`bg/<pid>.json` 索引 + `bg/<id>/out.log|rc`，本包是唯一写方；
 `PI_AUTO_AGENT_STATE` 可覆盖根）。共享运行时来自 `pi-auto-core`；消息注入走 `pi-session-inject`。
@@ -23,6 +23,9 @@ pi install npm:pi-auto-bg
 | `auto_bg({action:"list"})` | 看本会话后台命令（含 running 读数与剩余超时时间） |
 | `auto_bg({action:"tail", id:"bg-…"})` | 看该命令日志尾 4000 字符 |
 | `auto_bg({action:"cancel", id:"bg-…"\|"all"})` | 向进程组发 SIGTERM 并从索引移除 |
+
+唤醒正文只给 rc、短命令摘要与 `日志：<path>`（+ `auto_bg tail` 提示），**不内联日志尾**，保持消息短小；
+需要尾部时用 `auto_bg({action:"tail", id})` 或直接读 `out.log`。超时/丢失/完成三种唤醒同口径。
 
 条目自带归属（`sessionId` + `origin`）：默认 `origin:"session"`；`shared:true` 才跨会话。别的会话的命令照样轮询/超时保底，
 但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。

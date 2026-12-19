@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.14 — 2026-12-19（brief 收尾段去重 + 检查点摘要 + human 并入 + 验收识别 + pointer 先读 + P2 收紧）
+
+- `closingSection`：next marker 全文只在任务板快照出现一次，未收尾项改为指针；marker/active 任务带 `checkpoints`（及 `progress`/`progress_note`/`attempt`/`needs`/`last_error`）时显示紧凑摘要（unverified/doing/pending 优先，最多 4 行，含 id/title/status/evidence 指针，超出写「另有 N 项」）。
+- `acceptance` 假阴消除：参数为空但 brief 正文已有验收段（`## 验收` / `验收（` / `acceptance` 标题）时不再输出「未显式给出 acceptance」；无验收段时提示保留。
+- 手写 brief + `human`：并入 `## 卡人的项（不要再试，等用户）`（正文已有该节则不重复）；审计新增可选 `humanProvided: true`，其它字段语义不变。
+- 脏工作区 >10 行时显式写「另有 N 项未列出」，并注明可能含历史遗留、先用 git log/status 核实。
+- `pointerBody` 与 `session_handoff` description 改为「先读该文件，再规划」（去掉「规划完、动手前」/「plan first, read it」旧措辞）；README/SKILL 同步。
+- P2 收尾：`hasAcceptanceSection` 收紧为标题/行首验收段（行文「验收（…）」与 `## 缺 acceptance` 不再误抑制提示）；`mergeHumanSection` 已有节时新 human 以（补充）追加不再丢；`progress===0` 无备注不再输出「进度 0%」；package skill description 166→59 字符。
+
 ## 0.13.13 — 2026-12-19（剥离预注入提示字段 + brief digest 走 kit）
 
 - `session_handoff` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；工具注册用例改为断言两字段不存在；README 与 `agent-handoff` SKILL 中指向该字段的说法同步。

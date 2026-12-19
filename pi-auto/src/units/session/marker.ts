@@ -7,7 +7,8 @@
  *
  * 契约（对外冻结，消费方是 `<agent dir>/bin/handoff-watch`，只 glob `next/*.json`、以 JSON 里的 `cwd` 为准）：
  *   - 写：只有 `auto_switch({action:"off", next})`，且 `next` 非空才写；`session_shutdown` **不删**。
- *   - 删：本包只负责 ①同 cwd 的 `on` 成功 / `handoff` 成功；②TTL（24 h）与「消费后删除」归 watcher。
+ *   - 删：本包只负责 ①同 cwd 的 `on` 成功 / `handoff` 成功；②裸 `off`（next 空）且 marker 属于当前会话；
+ *     ③TTL（24 h）与「消费后删除」归 watcher。
  *   - `listNextMarkers()` 把 `next/*.json` **原样**交出去（不裁剪、不补默认值、不排序语义），
  *     便于外部消费方拿到自己关心的字段。
  */
@@ -15,6 +16,44 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { audit, autoRoot, nextMarkerPath, nextMarkerRoot, procStartTime, readJson, writeJsonAtomic } from "pi-auto-core";
+
+export type CheckpointStatus = "pending" | "doing" | "done" | "failed" | "unverified";
+
+/** 阶段检查点（marker v2 可选增量，见 PLAN `audit-and-handoff-dispatch-20261219` §1）。 */
+export interface NextMarkerCheckpoint {
+	id: string;
+	title: string;
+	status: CheckpointStatus;
+	evidence?: string;
+	commit?: string;
+	verifiedBy?: string;
+	at?: string;
+}
+
+const CHECKPOINT_STATUSES: readonly CheckpointStatus[] = ["pending", "doing", "done", "failed", "unverified"];
+
+function normalizeCheckpoints(input: unknown): NextMarkerCheckpoint[] | undefined {
+	if (!Array.isArray(input)) return undefined;
+	const out: NextMarkerCheckpoint[] = [];
+	for (const raw of input) {
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+		const record = raw as Record<string, unknown>;
+		const id = typeof record.id === "string" ? record.id.trim() : "";
+		const title = typeof record.title === "string" ? record.title.trim() : "";
+		const status =
+			typeof record.status === "string" && (CHECKPOINT_STATUSES as readonly string[]).includes(record.status)
+				? (record.status as CheckpointStatus)
+				: undefined;
+		if (!id || !title || !status) continue;
+		const checkpoint: NextMarkerCheckpoint = { id, title, status };
+		for (const key of ["evidence", "commit", "verifiedBy", "at"] as const) {
+			const value = record[key];
+			if (typeof value === "string" && value.trim()) checkpoint[key] = value.trim();
+		}
+		out.push(checkpoint);
+	}
+	return out;
+}
 
 /** marker 形状（`version:1`，字段名与语义冻结，见 PLAN §1.1）。 */
 export interface NextMarker {
@@ -33,6 +72,14 @@ export interface NextMarker {
 	todo: string;
 	/** 卡人的项（新会话不要再试），可空串。 */
 	human: string;
+	/** 可选增量：关联的 taskboard 任务 id。 */
+	taskId?: string;
+	/** 可选增量：第几次尝试/交接。 */
+	attempt?: number;
+	/** 可选增量：阶段名。 */
+	stage?: string;
+	/** 可选增量：阶段检查点（只在实际传入时写出）。 */
+	checkpoints?: NextMarkerCheckpoint[];
 }
 
 export interface WriteMarkerInput {
@@ -43,11 +90,17 @@ export interface WriteMarkerInput {
 	sessionId?: string;
 	pid?: number;
 	procStart?: string;
+	taskId?: string;
+	attempt?: number;
+	stage?: string;
+	checkpoints?: NextMarkerCheckpoint[];
 }
 
 /**
  * 写一份 marker。`next` 空白 ⇒ **不写**（返回 `null`）：裸 `off` 就是「真做完了、没人要接手」，
  * 不许因为顺手写了空串就留下一份会被 watcher 捡起来的假 intent。
+ *
+ * 可选的 v2 字段（taskId/attempt/stage/checkpoints）只在实际传入时出现：不传时落盘 JSON 与旧形状逐键一致。
  */
 export function writeNextMarker(input: WriteMarkerInput): NextMarker | null {
 	const next = String(input.next ?? "").trim();
@@ -63,6 +116,11 @@ export function writeNextMarker(input: WriteMarkerInput): NextMarker | null {
 		todo: String(input.todo ?? "").trim(),
 		human: String(input.human ?? "").trim(),
 	};
+	if (typeof input.taskId === "string" && input.taskId.trim()) marker.taskId = input.taskId.trim();
+	if (typeof input.attempt === "number" && Number.isFinite(input.attempt)) marker.attempt = input.attempt;
+	if (typeof input.stage === "string" && input.stage.trim()) marker.stage = input.stage.trim();
+	const checkpoints = normalizeCheckpoints(input.checkpoints);
+	if (checkpoints !== undefined) marker.checkpoints = checkpoints;
 	const ok = writeJsonAtomic(nextMarkerPath(marker.cwd), marker);
 	audit({ kind: "next-marker-write", cwd: marker.cwd, ok, next: marker.next.slice(0, 200) });
 	return ok ? marker : null;
@@ -85,6 +143,18 @@ export function clearNextMarker(cwd: string): boolean {
 	}
 	if (removed) audit({ kind: "next-marker-clear", cwd, file: path.basename(file) });
 	return removed;
+}
+
+/**
+ * 裸 `off`（next 空）清同 cwd 旧 marker：**仅当 marker.sessionId === 当前 sessionId**。
+ * 别的会话写的 marker 不动（阴性对照：同一 cwd 上一位会话的接手意图不能被后一位的收工顺手吞掉）。
+ * 清掉时由 `clearNextMarker` 落 `next-marker-clear` 审计。
+ */
+export function clearOwnNextMarker(cwd: string, sessionId: string): boolean {
+	const record = readJson<unknown>(nextMarkerPath(cwd));
+	if (!record || typeof record !== "object" || Array.isArray(record)) return false;
+	if ((record as { sessionId?: unknown }).sessionId !== sessionId) return false;
+	return clearNextMarker(cwd);
 }
 
 /**

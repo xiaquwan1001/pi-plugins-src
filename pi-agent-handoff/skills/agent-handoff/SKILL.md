@@ -1,6 +1,6 @@
 ---
 name: agent-handoff
-description: Hand work to a fresh Pi session with a self-contained brief when context is full, work is scattered, or a batch is done with next work (don't leave the session idle).
+description: 交接/新会话：上下文满、活散了或本批做完还有下一批时，把自包含 brief 交给全新 Pi 会话继续做，别让会话空等。
 ---
 
 # Agent handoff（把活交给一个全新会话）
@@ -8,9 +8,13 @@ description: Hand work to a fresh Pi session with a self-contained brief when co
 Tool: `session_handoff(brief, goal?)`. It ends the current run, opens a brand-new session
 (`/new` equivalent, lineage recorded in the session header as `parentSession`), and kicks it off from
 `brief` — plus optional `acceptance` (executable verification criteria); every brief automatically carries
-a closing section with the taskboard snapshot, acceptance criteria and auto-collected unclosed items
-(dirty worktree / tasks missing acceptance / next marker), or a pointer to the brief's file (see "What the replacement session actually
-receives" below). Human entry point:
+a closing section with the taskboard snapshot (active tasks + compact progress/checkpoint summary +
+next marker once, with checkpoint summary), acceptance criteria and auto-collected unclosed items
+(dirty worktree with an explicit 「另有 N 项未列出」 when >10 entries / tasks missing acceptance / next
+marker pointer only), or a pointer to the brief's file (see "What the replacement session actually
+receives" below). A written `brief` plus `human` merges `human` into `## 卡人的项（不要再试，等用户）`;
+an acceptance section already present in the brief body suppresses the 「未显式给出 acceptance」 prompt.
+Human entry point:
 `/handoff-new [brief text]`.
 
 ## When to use it
@@ -64,9 +68,9 @@ If it does not fit, write the long form to a file and pass the path. Limits: `mi
 
 `agent-handoff.json` `kickoffMode` decides the first message:
 
-- `"pointer"` (default): the brief's absolute path plus "this is material, not a to-do list — plan
-  first (subagents? lanes? which premises to verify?), read the file before acting". Nothing from the
-  brief body is copied into it.
+- `"pointer"` (default): the brief's absolute path plus "this is material, not a to-do list — read
+  the file first, then plan (subagents? lanes? which premises to verify?)". Nothing from the brief
+  body is copied into it.
 - `"full"`: the brief verbatim as the first message (the 0.10.x behaviour).
 
 So do **not** compress the brief to keep the kickoff short — the kickoff is short by construction.

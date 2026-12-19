@@ -40,6 +40,11 @@ export interface HandoffAuditEvent {
 	 * 同一个 `via:"tool"` 里也要分得清「模型写的」与「按三段事实合成的」。
 	 */
 	briefSource?: "written" | "renew" | "mechanical";
+	/**
+	 * 本次提交带了 `human` 参数（手写 brief 路径会并入 `## 卡人的项（不要再试，等用户）`）。
+	 * 只在提供时写 true；不改变其它审计字段的语义。
+	 */
+	humanProvided?: boolean;
 	/** 命令参数是否就是 tool 刚记下的那份 brief（`replay`）；为 false 说明是第二个派发者（pi-auto）。 */
 	replay?: boolean;
 	/** 换手成功后的新会话 id。 */

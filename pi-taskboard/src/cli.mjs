@@ -151,7 +151,7 @@ function usage() {
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--reserve TOKEN] [--force] [--wait SEC] [--pid N]",
 		"  heartbeat <id> --token T [--ttl 30m]",
-		"  progress <id> --token T [--percent N] [--note TEXT]",
+		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
 		"  note <id> --token T <text>",
 		"  done <id> --token T [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
 		"           [--notify-session SID] [--notify-label LABEL]",
@@ -391,7 +391,7 @@ export async function main(argv, opts = {}) {
 			}
 			case "progress": {
 				if (!id || !flags.token) return { code: 2, stdout: "", stderr: "progress requires <id> --token T\n" };
-				result = progressTask(id, flags.token, { percent: flags.percent, note: flags.note }, { env, now });
+				result = progressTask(id, flags.token, { percent: flags.percent, note: flags.note, checkpoints: flags.checkpoints }, { env, now });
 				break;
 			}
 			case "note": {

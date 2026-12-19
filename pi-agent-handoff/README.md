@@ -56,13 +56,20 @@ Brief source, in order:
   non-human work: the brief is composed here (`renewBrief`: what not to redo, what remains, what is
   blocked on a human, plus git log/status and file pointers). `done` alone is enough.
 - `acceptance` — 可执行验收标准（命令 + 期望结果，或可核实指针）：写进 brief 的验收章节。
+- written `brief` + `human` — `human` is merged into `## 卡人的项（不要再试，等用户）`
+  (skipped if the brief already has that section).
 - every composed/written brief (once it passes the minimum length) automatically appends a closing section:
-  taskboard snapshot (`taskboard brief --cwd <cwd> --json`: active tasks + acceptance + pi-auto next marker),
-  explicit `acceptance` if given, and 「未收尾项（自动采集）」 (dirty worktree / active tasks missing acceptance / dangling next marker).
+  taskboard snapshot (`taskboard brief --cwd <cwd> --json`: active tasks + acceptance + compact
+  progress/checkpoint summary + pi-auto next marker, whose full text appears exactly once and whose
+  `checkpoints` get a compact unverified-first summary), explicit `acceptance` if given, and
+  「未收尾项（自动采集）」 (dirty worktree with an explicit 「另有 N 项未列出」 when >10 entries, active
+  tasks missing acceptance, dangling next marker as a pointer only). If `acceptance` is empty but the
+  brief body already carries an acceptance section (`## 验收` / `验收（` / `acceptance` heading), the
+  「未显式给出 acceptance」 prompt is omitted.
 - all empty ⇒ the call is refused (`no-brief`) and nothing is archived or dispatched.
 
 The audit log records both `via:"tool"` and `briefSource:"written" | "renew"`, so a composed brief is
-distinguishable afterwards.
+distinguishable afterwards; `humanProvided: true` records that a `human` argument was supplied.
 
 1. Validates the brief (self-contained by size, TUI mode, one handoff per run, 15 s debounce) and
    persists it to `<agentDir>/state/agent-handoff/briefs/`.
@@ -80,7 +87,7 @@ session treats it as a checklist and starts executing — skipping "should I fan
 lanes / verify the premises first?", which is exactly what a fresh context is for. So:
 
 - `kickoffMode:"pointer"` (default) — the brief is persisted in full, and the kickoff message carries
-  its absolute path plus "this is material, not a to-do list: plan first, read the file before acting".
+  its absolute path plus "this is material, not a to-do list: read the file first, then plan".
   The audit row records `kickoffMode`, `briefFile`, `kickoffBytes` vs `briefBytes`: "how much was held
   back from the planning step" is a measurement, not a claim.
 - `kickoffMode:"full"` — the whole brief is injected as the first message (the 0.10.x behaviour).
@@ -137,7 +144,7 @@ to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and ne
 | Field | Default | Meaning |
 |---|---|---|
 | `minBriefChars` | `40` | Lower bound for a brief; the upper bound is 32 KiB. |
-| `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path + "plan first, read before acting"; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
+| `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path + "read the file first, then plan"; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
 | `closingGate` | `"warn"` | `warn` = include auto-collected unclosed items in the brief; `block` = refuse the handoff (`unclosed-work`) when the worktree is dirty, an active task has no `acceptance`, or a pi-auto next marker is still present. |
 
 The `switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer` fields of older config files are

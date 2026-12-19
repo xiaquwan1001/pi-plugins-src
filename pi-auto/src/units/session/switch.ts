@@ -13,7 +13,8 @@ import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-p
 import type { AutoState } from "pi-auto-core";
 import type { BootDoneUnit } from "./boot-done.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
-import { clearNextMarker, writeNextMarker } from "./marker.ts";
+import { clearNextMarker, clearOwnNextMarker, writeNextMarker } from "./marker.ts";
+import type { NextMarkerCheckpoint } from "./marker.ts";
 import type { ClearedPending, SessionRuntime } from "./runtime.ts";
 
 function statusLine(now: AutoState, pending: { timers: number; jobs: number; nextDue: number | null }): string {
@@ -72,7 +73,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 		label: "无人值守会话开关",
 		description:
 			"pi-auto 会话开关：on=允许自动唤醒（错误轻推/交接提醒）与 loop 续轮（settle 边界追加一条 custom_message 续轮草稿并 continue:true，不是 nudge/唤醒消息），空闲时立即接上一轮、回合中只置位；" +
-			"off=收工（关掉 loop 续轮，撤本会话待响计时器/后台轮询/未投递唤醒，可带 next/todo/human）；status=读数。",
+			"off=收工（关掉 loop 续轮，撤本会话待响计时器/后台轮询/未投递唤醒，可带 next/todo/human/taskId/checkpoints）；status=读数。",
 		parameters: {
 			type: "object",
 			properties: {
@@ -90,6 +91,25 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 				},
 				todo: { type: "string", description: "off+next 建议填：项目剩余的非人工待办（文件+章节指针，或一句具体任务）" },
 				human: { type: "string", description: "off+next 可选：卡人的项（新会话不要再试）" },
+				taskId: { type: "string", description: "off+next 可选：关联的 taskboard 任务 id" },
+				checkpoints: {
+					type: "array",
+					description: "off+next 可选：阶段检查点列表（进度/证据/提交）",
+					items: {
+						type: "object",
+						properties: {
+							id: { type: "string" },
+							title: { type: "string" },
+							status: { type: "string", enum: ["pending", "doing", "done", "failed", "unverified"] },
+							evidence: { type: "string" },
+							commit: { type: "string" },
+							verifiedBy: { type: "string" },
+							at: { type: "string" },
+						},
+						required: ["id", "title", "status"],
+						additionalProperties: false,
+					},
+				},
 			},
 			required: ["action"],
 			additionalProperties: false,
@@ -102,6 +122,8 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 				next?: string;
 				todo?: string;
 				human?: string;
+				taskId?: string;
+				checkpoints?: NextMarkerCheckpoint[];
 			};
 			const action = String(p.action ?? "status");
 			const note = String(p.note ?? "").trim();
@@ -171,7 +193,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 				rt.lastCleared = null;
 				const now = rt.setKeepAlive(ctx, action === "on", "agent", note);
 				const cleared = rt.lastCleared as ClearedPending | null;
-				// off + next：收工但留下下一批（`next` 空白 = 裸 off，一个字节都不写，行为零变化）。
+				// off + next：收工但留下下一批（`next` 空白 = 裸 off：不写新 marker，只清本会话之前留下的旧 marker）。
 				// 写盘不是为了自己用：本进程退出后只有盘上的意图能被别人认。
 				const marker =
 					action === "off"
@@ -180,11 +202,17 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 								next: String(p.next ?? ""),
 								todo: p.todo,
 								human: p.human,
+								taskId: p.taskId,
+								checkpoints: p.checkpoints,
 								sessionId: now.sessionId,
 								pid: now.pid,
 								procStart: now.procStart,
 							})
 						: null;
+				// 裸 off（next 空）：清掉本会话之前留下的同 cwd marker；别人的 marker 不动。
+				// 不走 `!marker`：next 非空但写盘失败时不能把旧 marker 当成裸 off 顺手清掉。
+				const ownMarkerCleared =
+					action === "off" && !String(p.next ?? "").trim() ? clearOwnNextMarker(now.cwd, now.sessionId) : false;
 				// off 分支短路（off 绝不唤醒）；on 且空闲才真的叫醒
 				const resumed = now.keepAlive && wakeIdleNow(rt, ctx);
 				// 收工播报：只有真 off 才发（不 await；网关慢/挂了都不拖住 off）
@@ -210,7 +238,9 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 									: "本会话已收工：不再被轻推。" +
 										(marker
 											? `\n  已留下下一批的接手意图：${nextMarkerPath(marker.cwd)}（进程退出后由接手服务认领；同一 cwd 再 on 或交棒成功会销掉。）`
-											: "") +
+											: ownMarkerCleared
+												? "\n  已销掉本会话之前留下的旧 marker（裸 off）。"
+												: "") +
 										(cleared && (cleared.timers || cleared.files)
 											? `\n  顺手清场：撤掉 ${cleared.timers} 个待响计时器、扣下 ${cleared.files} 条未投递消息（收工后不会再被旧指令叫醒）。`
 											: "") +
@@ -223,7 +253,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 								earlyExitHint,
 						},
 					],
-					details: { state: now, cleared, resumed, marker },
+					details: { state: now, cleared, resumed, marker, markerCleared: ownMarkerCleared },
 				};
 			}
 
@@ -240,6 +270,8 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 				rt.lastCleared = null;
 				const next = rt.setKeepAlive(ctx, action === "on", "command");
 				const cleared = rt.lastCleared as ClearedPending | null;
+				// 与工具分支同口径：裸 off（command 没有 next）清本会话之前留下的同 cwd marker。
+				if (action === "off") clearOwnNextMarker(next.cwd, next.sessionId);
 				// 与工具分支同一口径（否则 `/auto on` 只是置位、人却以为会话已经在跑下一轮）：
 				// off 短路；on 且会话空闲才真的叫醒，回合中只置位。
 				const resumed = next.keepAlive && wakeIdleNow(rt, ctx);

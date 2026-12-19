@@ -247,6 +247,70 @@ test("brief 自动附带验收标准 + taskboard 快照 + 未收尾项；accepta
 	}
 });
 
+test("手写 brief + human：并入 `## 卡人的项（不要再试，等用户）`，审计记 humanProvided", async () => {
+	const { agent, host } = await setup({ sessionId: "session-human-1" });
+	try {
+		const brief = `Ship the release notes: read ${DONE}, then verify with npm run validate.`;
+		const result = await host.tool({ brief, human: "等用户重启设备" });
+		assert.equal(result.isError, undefined, result.content[0].text);
+		const saved = readFileSync(result.details.briefFile, "utf8");
+		assert.ok(saved.includes(brief));
+		assert.match(saved, /## 卡人的项（不要再试，等用户）\n等用户重启设备/);
+		const audit = () => {
+			const file = auditPath(join(agent.dir, "state", "agent-handoff"));
+			return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+		};
+		const dispatch = audit().filter((e) => e.event === "dispatch").at(-1);
+		assert.equal(dispatch.humanProvided, true, "审计记录 human 已并入（不改变其它字段语义）");
+		assert.equal(dispatch.briefSource, "written");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("手写 brief 正文已有 `## 卡人的项` 时不再重复追加 human 小节", async () => {
+	const { agent, host } = await setup({ sessionId: "session-human-2" });
+	try {
+		const brief = `Ship the release notes: read ${DONE}.\n\n## 卡人的项（不要再试，等用户）\n原卡人项`;
+		const result = await host.tool({ brief, human: "等用户重启设备" });
+		assert.equal(result.isError, undefined, result.content[0].text);
+		const saved = readFileSync(result.details.briefFile, "utf8");
+		assert.equal(saved.split("## 卡人的项").length - 1, 1, "正文已有该节则不重复");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("手写 brief 正文已有验收段且未传 acceptance ⇒ 不再输出「未显式给出 acceptance」", async () => {
+	const { agent, host, provider } = await setup({ sessionId: "session-accept-2" });
+	try {
+		const withAcc = `Ship the release notes: read ${DONE}.\n\n## 验收\nnpm run validate rc=0`;
+		const out = await provider.submit(host.ctx, { kind: "tool", brief: withAcc });
+		assert.equal(out.ok, true);
+		const saved = readFileSync(out.briefFile, "utf8");
+		assert.equal(/未显式给出 acceptance/.test(saved), false, "正文已有验收段，不再报假阴");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
+test("手写 brief 正文没有验收段且未传 acceptance ⇒ 提示保留（阴性对照）", async () => {
+	const { agent, host, provider } = await setup({ sessionId: "session-accept-3" });
+	try {
+		const noAcc = `Ship the release notes: read ${DONE}, then verify with npm run validate.`;
+		const out = await provider.submit(host.ctx, { kind: "tool", brief: noAcc });
+		assert.equal(out.ok, true);
+		const saved = readFileSync(out.briefFile, "utf8");
+		assert.match(saved, /未显式给出 acceptance/, "正文没有验收段时提示保留");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
 test("closingGate:block 遇到脏工作区拒收（unclosed-work）；warn 只写进 brief", async () => {
 	const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");

@@ -123,6 +123,50 @@ export function parseLocksJson(raw) {
 	}
 }
 
+export const CHECKPOINT_STATUSES = ["pending", "doing", "done", "failed", "unverified"];
+const CHECKPOINT_OPTIONAL_STRING_FIELDS = ["evidence", "commit", "verifiedBy", "at"];
+
+/** 读出任务行的 checkpoints_json；旧行/坏 JSON 一律回退空数组。 */
+export function parseCheckpointsJson(raw) {
+	try {
+		const p = JSON.parse(raw ?? "[]");
+		return Array.isArray(p) ? p : [];
+	} catch {
+		return [];
+	}
+}
+
+/** 校验 progress --checkpoints 输入（JSON 字符串或数组）：必须是数组，元素至少含 id/title/status。 */
+export function parseCheckpointsInput(raw) {
+	let value = raw;
+	if (typeof raw === "string") {
+		try {
+			value = JSON.parse(raw);
+		} catch {
+			return { error: "checkpoints must be a valid JSON array" };
+		}
+	}
+	if (!Array.isArray(value)) return { error: "checkpoints must be a JSON array" };
+	const out = [];
+	for (let i = 0; i < value.length; i += 1) {
+		const item = value[i];
+		if (!item || typeof item !== "object" || Array.isArray(item)) return { error: `checkpoints[${i}] must be an object` };
+		if (typeof item.id !== "string" || !item.id.trim()) return { error: `checkpoints[${i}].id must be a non-empty string` };
+		if (typeof item.title !== "string" || !item.title.trim()) return { error: `checkpoints[${i}].title must be a non-empty string` };
+		if (!CHECKPOINT_STATUSES.includes(item.status)) {
+			return { error: `checkpoints[${i}].status must be one of ${CHECKPOINT_STATUSES.join("|")}` };
+		}
+		const normalized = { id: item.id.trim(), title: item.title.trim(), status: item.status };
+		for (const field of CHECKPOINT_OPTIONAL_STRING_FIELDS) {
+			if (item[field] === undefined) continue;
+			if (typeof item[field] !== "string") return { error: `checkpoints[${i}].${field} must be a string` };
+			normalized[field] = item[field];
+		}
+		out.push(normalized);
+	}
+	return { checkpoints: out };
+}
+
 export function parseLockSpecs(list) {
 	if (!list) return { locks: [] };
 	const arr = Array.isArray(list) ? list : String(list).split(",");
@@ -220,6 +264,8 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 	t.stale = flags.stale;
 	t.locks = parseLocksJson(t.locks_json);
 	delete t.locks_json;
+	t.checkpoints = parseCheckpointsJson(t.checkpoints_json);
+	delete t.checkpoints_json;
 	t.notify_session = null;
 	t.notify_label = null;
 	if (row.id) {

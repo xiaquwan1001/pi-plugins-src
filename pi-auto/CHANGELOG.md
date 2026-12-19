@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 7.1.1 — 2026-12-19（next marker v2 增量字段 + 裸 off 清本会话旧 marker）
+
+- `NextMarker` 向后兼容增量：新增可选 `taskId?: string`、`attempt?: number`、`stage?: string`、`checkpoints?: Array<{id,title,status:"pending"|"doing"|"done"|"failed"|"unverified",evidence?,commit?,verifiedBy?,at?}>`；`writeNextMarker`/`WriteMarkerInput` 接受它们，**只在实际传入时写出**，不传时落盘 JSON 键集与旧 `version:1` 形状逐键一致（旧精确 keys 断言保留为阴性对照）。
+- `auto_switch({action:"off", ...})` 工具 schema/execute 增加可选 `taskId`、`checkpoints`（数组，含 status enum）；description 简短说明。
+- 裸 `off`（`next` 空）清同 cwd 旧 marker，但**仅当 `marker.sessionId === 当前 sessionId`**（别人的 marker 不动，阴性对照用例覆盖）；清时落 `next-marker-clear` 审计。修复 EVIDENCE §2.2 的 `off` 无 next 不清旧 marker。
+- 用例新增 marker v2 落盘形状（旧调用 vs 带 checkpoints）、`taskId/checkpoints` 工具 schema、裸 off 清自己 marker 与异 sessionId 阴性对照。
+
 ## 7.1.0 — 2026-12-19（最小侵入 + 行为裁定：默认关 / idle 随 loop / 三档交接线 / 收工触发 handoff-watch）
 
 - **idle 轻推只在 loop 开着时允许**：`loopEnabled(env)` 为 false（默认）时 `idleNudgeMs` 一律返回 0、`armIdle`/`fireIdle` 不排程不发送（即使显式设了 `PI_AUTO_IDLE_NUDGE`）；`PI_AUTO_LOOP=on` 时保留原 loop 续轮（`custom_message + continue:true`）与显式 idle 配置路径（不新增默认间隔）。

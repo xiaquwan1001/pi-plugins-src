@@ -262,6 +262,95 @@ test("marker 模块：touchTakeoverTrigger 失败静默（返回 false 不抛）
 	}
 });
 
+test("marker v2 增量字段：只在实际传入时写出；旧调用键集与旧形状逐键一致", async () => {
+	const h = createHost({ cwd: CWD });
+	try {
+		await h.boot();
+		// 旧调用：不传新字段 ⇒ 键集只有 v1 的 9 个键（阴性对照由第一条用例与这里共同钉住）。
+		await h.callTool("auto_switch", { action: "off", next: "旧调用" });
+		assert.deepEqual(Object.keys(readMarker()).sort(), ["at", "cwd", "human", "next", "pid", "procStart", "sessionId", "todo", "version"]);
+
+		// 带 checkpoints 调用：只多出实际传入的键。
+		const res = await h.callTool("auto_switch", {
+			action: "off",
+			next: "带检查点的下一批",
+			taskId: "t-42",
+			checkpoints: [
+				{ id: "c1", title: "K0 移植", status: "done", evidence: "reports/k0.md", commit: "abc1234", verifiedBy: "sess-1", at: "2026-12-19T05:00:00.000Z" },
+				{ id: "c2", title: "K1 回归", status: "unverified" },
+			],
+		});
+		assert.equal(res.details.marker?.taskId, "t-42");
+		const m = readMarker();
+		assert.deepEqual(Object.keys(m).sort(), [
+			"at",
+			"checkpoints",
+			"cwd",
+			"human",
+			"next",
+			"pid",
+			"procStart",
+			"sessionId",
+			"taskId",
+			"todo",
+			"version",
+		]);
+		assert.equal(m.taskId, "t-42");
+		assert.deepEqual(m.checkpoints, [
+			{ id: "c1", title: "K0 移植", status: "done", evidence: "reports/k0.md", commit: "abc1234", verifiedBy: "sess-1", at: "2026-12-19T05:00:00.000Z" },
+			{ id: "c2", title: "K1 回归", status: "unverified" },
+		]);
+
+		// 直接写口：attempt/stage/空 checkpoints 数组同样只在真的传入时出现。
+		writeNextMarker({ cwd: CWD, next: "直接写口", taskId: "t-43", attempt: 2, stage: "verify", checkpoints: [] });
+		const direct = readMarker();
+		assert.equal(direct.attempt, 2);
+		assert.equal(direct.stage, "verify");
+		assert.equal(direct.taskId, "t-43");
+		assert.deepEqual(direct.checkpoints, []);
+
+		// 工具 schema 暴露 taskId / checkpoints（数组），description 不超长。
+		const def = h.tools.auto_switch;
+		assert.equal(def.parameters.properties.taskId.type, "string");
+		assert.equal(def.parameters.properties.checkpoints.type, "array");
+		assert.ok(def.parameters.properties.checkpoints.items.properties.status.enum.includes("unverified"));
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("裸 off 清同 cwd 自己的旧 marker（落 next-marker-clear 审计）", async () => {
+	const h = createHost({ cwd: CWD, sessionId: "sess-1" });
+	try {
+		await h.boot();
+		await h.callTool("auto_switch", { action: "off", next: "上一轮留下的下一批" });
+		assert.ok(existsSync(markerFile()));
+		const res = await h.callTool("auto_switch", { action: "off", note: "真做完了" });
+		assert.equal(res.details.marker, null);
+		assert.equal(res.details.markerCleared, true);
+		assert.equal(existsSync(markerFile()), false, "裸 off 清本会话自己的旧 marker");
+		assert.match(h.audit(), /"kind":"next-marker-clear"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("阴性对照：裸 off 不碰别的 sessionId 写的同 cwd marker", async () => {
+	const h = createHost({ cwd: CWD, sessionId: "sess-1" });
+	try {
+		await h.boot();
+		writeNextMarker({ cwd: CWD, next: "别的会话留下的下一批", sessionId: "sess-other" });
+		assert.ok(existsSync(markerFile()));
+		const res = await h.callTool("auto_switch", { action: "off", note: "我收工" });
+		assert.equal(res.details.markerCleared, false);
+		assert.ok(existsSync(markerFile()), "别人的 marker 不动");
+		assert.equal(readMarker().sessionId, "sess-other");
+		assert.doesNotMatch(h.audit(), /"kind":"next-marker-clear"/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("cwd 短哈希只有一个口径：marker 文件名与 boot-consumed 目录段同值", () => {
 	const h = createHost({ cwd: CWD });
 	try {

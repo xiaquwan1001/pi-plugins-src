@@ -57,7 +57,6 @@ pi install npm:pi-file-write-guard
 ```json
 {
   "enabled": true,
-  "mode": "block",
   "codes": { "not_read": "block", "modified_since_read": "block", "truncated_write": "block", "bash_mutation": "block" },
   "bashKinds": {
     "sed_inplace": "warn_after_block",
@@ -75,20 +74,20 @@ pi install npm:pi-file-write-guard
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
 | `enabled` | `true` | 整体关掉 |
-| `mode` | `"block"` | **0.3.4 起 deprecated**：`"warn"` 把所有 gate（含 bash 面）降级为模型可见警告；用 `codes` 代替 |
+| `mode` | `"block"` | **0.3.4 起 deprecated**（兼容别名，仍然生效）：`"warn"` 把所有 gate（含 bash 面）降级为模型可见警告；用 `codes` 代替 |
 | `codes` | 全 `"block"`（含 `bash_mutation`） | 单 gate 严重度：`block`（拦）/ `warn`（放行 + 模型可见警告）/ `warn_after_block`（首次拦、之后警告）/ `off`（跳过该门）；`warn_after_block` 建议用于 `bashKinds`，其它门也生效但拦截文案仍写「第三次」 |
 | `codes.bash_mutation` | `"block"` | `bashKinds` 未列 kind 的兜底；**显式**写它会清掉默认 `bashKinds` 表，所以 `"warn"` / `"off"` 仍对整个 bash 面生效（其它三个门不受影响）；配置级 `off` 仍会跑一次检测再逐 kind 跳过（只有 env `off` 完全跳过检测） |
 | `bashKinds` | `sed_inplace` / `perl_inplace` / `redirect` / `append_redirect` / `tee`：`"warn_after_block"`；`dd_of` / `truncate` 兜底到 `codes.bash_mutation`（`"block"`） | bash 面逐 kind 严重度：`block` / `warn` / `warn_after_block` / `off`；显式列出的键覆盖默认表 |
 | `readGateTools` | `["write"]` | 读态 gate 作用在哪些工具上；要严格老行为就加 `"edit"` |
 | `keepRatio` | `0.5` | 超过这个既有行保留率，未读覆盖视为自证、放行 |
-| `requireRead` | `true` | **0.3.4 起 deprecated**：旧别名，用 `codes.not_read` 代替 |
-| `checkStaleness` | `true` | **0.3.4 起 deprecated**：旧别名，用 `codes.modified_since_read` 代替 |
+| `requireRead` | `true` | **0.3.4 起 deprecated**（兼容别名，仍然生效）：旧别名，用 `codes.not_read` 代替 |
+| `checkStaleness` | `true` | **0.3.4 起 deprecated**（兼容别名，仍然生效）：旧别名，用 `codes.modified_since_read` 代替 |
 | `exempt` | `[]` | 绝对路径 glob；相对模式自动锚定为 `**/<pattern>` |
 
 显式写了 `codes` 里的键，一律盖过旧布尔量。
 
 这三个旧键（`mode` / `requireRead` / `checkStaleness`）**行为不变**，但第一次读到含它们的配置时会发一条 `info`
-通知，指出替代键（每个进程最多一次，没 UI 就只记 diag）； 0.4 删除。
+通知，指出替代键（每个进程最多一次，没 UI 就只记 diag）；属于兼容别名，当前仍生效，移除会按破坏性版本公告。
 
 glob 由本包自实现（`src/glob.ts`），刻意不用 `node:path.matchesGlob`：后者不让 `**` 跨点号开头的路径段，`**/generated/**` 在 `~/.cache` 下会静默失效。
 
