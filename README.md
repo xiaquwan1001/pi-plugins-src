@@ -5,7 +5,7 @@
 
 ## 生态全貌：先装 `pi-plugins-ecosystem`
 
-本仓一共 **21 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
+本仓一共 **24 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
 
 ```bash
 pi install npm:pi-plugins-ecosystem
@@ -14,9 +14,9 @@ pi-ecosystem status   # 本机装了哪些、还缺哪些（会话内 = /ecosyst
 pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 ```
 
-- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-session-registry`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`
+- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-session-registry`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`
 - **可选（要先有外部服务）**：`pi-project-rules`、`pi-peer-agent`、`pi-wechat-gateway`、`pi-hub-status`、`pi-taskboard`
-- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-hub-client`、`pi-source-gate`、`pi-plugin-kit`、`mcp-stdio-server`
+- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-hub-client`、`pi-source-gate`、`pi-auto-core`、`pi-plugin-kit`、`mcp-stdio-server`
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
 
@@ -25,7 +25,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | 目录 | npm 包 | 一句话 |
 |---|---|---|
 | `pi-agent-handoff` | `pi-agent-handoff` | session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）… |
-| `pi-auto` | `pi-auto-unattended` | pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + auto_timer / auto_bg（超时保底杀进程组）+ 只读判活契约出口 pi-auto-unattended/contrac… |
+| `pi-auto` | `pi-auto-unattended` | pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门 + 只读判活契约出口 pi-auto-unattended/contract（AUTO_API_VERSION=2… |
 | `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（dd/truncate 硬拦，sed/perl/redirect/tee 首次拦、之后 warn_after_block）；图片读不按截断处理… |
 | `pi-mailbox` | `pi-mailbox` | 给正在跑的交互会话递消息：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截；默认 steer 投递（可按件 followUp）… |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / writeJsonAtomic / writeFileAtomic / rotateLog / rotat… |

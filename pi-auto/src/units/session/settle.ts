@@ -7,14 +7,14 @@
 import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { agentDir, audit, formatLocal } from "../../kit/paths.ts";
-import { cancel, every, guard, once } from "../../kit/schedule.ts";
+import { agentDir, audit, formatLocal } from "pi-auto-core";
+import { cancel, every, guard, once } from "pi-auto-core";
 import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
 import { HANDOFF_COOLDOWN_MS, handoffMode, handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
 import type { ReminderOutcome } from "../../policy/reminder.ts";
-import { readState } from "../../kit/state.ts";
-import type { AutoState } from "../../kit/state.ts";
+import { readState } from "pi-auto-core";
+import type { AutoState } from "pi-auto-core";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { nudgeOnAbort } from "./idle.ts";
 import type { SessionRuntime } from "./runtime.ts";

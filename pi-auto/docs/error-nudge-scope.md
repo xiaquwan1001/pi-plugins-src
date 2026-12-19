@@ -34,7 +34,7 @@
 > 路径口径：`<agentDir>` = pi 的 agent 目录，默认 `<agent dir>/`（`PI_CODING_AGENT_DIR` 可改），`<agentDir>/state/auto/` 是本包的状态根（会话状态、审计与等待件都在它下面）。
 
 > **注（按代码更正，2026-12-12）**：`<agentDir>/state/auto/session-<pid>.json` 的字段表里**没有** `nudgeAttempts`
-> （`src/kit/state.ts:38` 只有 `idleNudges`；`nudgeAttempts` 在 `src/units/session/runtime.ts:70,216`，
+> （`pi-auto-core/src/state.mjs` / `index.d.mts` 的 `AutoState` 只有 `idleNudges`；`nudgeAttempts` 在 `src/units/session/runtime.ts:70,216`，
 > `settle.ts:165,240` 只做清零）。所以下文「`off` 清场是一次原子动作」这个论据**只对 `idleNudges` 成立**：
 > 错误轻推的预算本来就是「这个进程活着的这段时间里推了几次」，跨 `reload` 不存活，也就没有「清场」问题。
 > 真要给错误轻推加持久预算，才是「双写 or 跨文件清场」第一次真正成立的时候。

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.6 — 2026-12-19（注释与 README 引用清理）
+
+- 清理 `src/registry.mjs` 注释与 README 旧引用；无代码/行为变化；用例 26 未变。
+
 ## 0.1.5 — 2026-12-19（新增 pickReusablePeer：可复用会话判据唯一实现）
 
 - 新增导出 `pickReusablePeer(peers, { cwd, excludeSessionIds } = {})`（用本库 `isSubagentRunSessionFile` + `canonPath`；返回 `{pid,sessionId,cwd,labels}`）；消费方 pi-peer-agent 与 pi-taskboard 改薄；用例 26（+ pullReusablePeer 断言）。

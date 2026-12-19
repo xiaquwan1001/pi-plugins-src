@@ -39,7 +39,7 @@ const envStr = (name: string, fallback: string): string => process.env[name]?.tr
 /**
  * 名册根：2026-12-18 起直接转出 `pi-session-registry/lib` 的 `registryRoot()`（保留旧导出名 `mailboxRoot`），
  * 口径仍是 `PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`，
- * 与 pi-mailbox 的 `mailboxRoot()` 同式（`bin/contract-check.mjs` C1 对拍）。
+ * 与 pi-mailbox 的 `mailboxRoot()` 同式（`tests/contracts/contract-check.mjs` C1 对拍）。
  * `PI_WECHAT_MAILBOX` 降级为只读别名 —— 它曾经是本仓独有的名字，读方不认。
  * 入站不再写信箱（2026-12-07），这里只用来定位 `presence/`。
  */

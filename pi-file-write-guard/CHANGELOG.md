@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.7 — 2026-12-19（注释清理）
+
+- 清理 `src/readkind.ts` 注释（fail-closed 判据与 why 保留）；无代码/行为变化；用例 100 未变。
+
 ## 0.5.6 — 2026-12-19（发布面补 docs）
 
 - `files` 补 `"docs"`（README 引用 `docs/demo.png`，此前 tarball 缺图）；无代码/行为变化；用例 100 未变。

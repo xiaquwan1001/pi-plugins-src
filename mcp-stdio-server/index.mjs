@@ -6,7 +6,7 @@
  * 薄的那边正好是改动最容易漏测的），协议一变就要改两处。
  *
  * **协议版本表不进这里**：它是 MCP 客户端（`@earendil-works/pi-mcp`）的事实，由各 server 自己持有常量、
- * 由 `pi-mailbox/bin/contract-check.mjs` 的 C18 与 pi-mcp 对拍。本包零宿主 import —— standalone bin
+ * 由 `tests/contracts/contract-check.mjs` 的 C18 与 pi-mcp 对拍。本包零宿主 import —— standalone bin
  * 里宿主包不可假定存在，所以版本由调用方传进来（`protocolVersions`）。
  *
  * 口径：

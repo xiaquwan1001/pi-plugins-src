@@ -1,21 +1,17 @@
 /**
- * 会话内计时器契约：权威列表落盘 `timers/<pid>.json`（写方只有本单元）。
- *
- * 落盘而不是只放内存：`/new`、`/reload`、交棒是同一进程换扩展实例，磁盘列表让新实例重新武装。
- * 进程死了就不再有唤醒 —— 这是「会话内」计时器，不跨进程（跨天用 systemd timer + mailbox-send）。
- *
- * **文件名按 pid，身份在条目里**（v2）：一个 pid 只有一个写方一份文件（`writeJsonAtomic` 的并发语义不变），
- * 而每条有自己的 `sessionId` + `origin`。`/new`、`/fork` 只 reload 扩展实例、pid 不变，所以「谁该被这条
- * 叫醒」只能看条目字段，不能看文件名。`/reload`、`/resume` 的 sessionId 不变 ⇒ 天然继承，零特判。
- *
- * v1 老文件（裸数组、条目没有 `sessionId`）**读完就退休**：`retireLegacyTimers()` 把它们从盘上摘掉并落一条审计，
- * 不做「按时间窗猜归属」的迁移（2026-12-12 起；那条路唯一的价值是给已经不存在的会话补一次唤醒，代价是猜错就跨会话叫醒）。
+ * 会话内计时器契约：权威列表落盘 `timers/<pid>.json`（写方只有本单元），进程死了就不再有唤醒
+ * （跨天用 systemd timer + mailbox-send）。
+ * **文件名按 pid，身份在条目里**（v2）：一个 pid 只有一份文件（`writeJsonAtomic` 并发语义不变），每条
+ * 自带 `sessionId` + `origin`；`/new`、`/fork` reload 扩展实例而 pid 不变，`/reload`、`/resume` 的
+ * sessionId 不变 ⇒ 继承/归属只看条目字段，零特判。
+ * v1 老文件（裸数组、无 `sessionId`）读完就退休（`retireLegacyTimers()` 摘掉并落审计），不做「按时间窗
+ * 猜归属」的迁移：唯一收益是给已不存在的会话补一次唤醒，代价是猜错就跨会话叫醒。
  */
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, autoRoot, pidAlive, procStartTime, writeJsonAtomic } from "../../kit/paths.ts";
-import type { WaitOrigin } from "../../kit/state.ts";
+import { audit, autoRoot, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import type { WaitOrigin } from "pi-auto-core";
 
 /** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
 export const MAX_TIMER_MS = 7 * 86_400_000;
@@ -175,19 +171,13 @@ export function writeTimers(list: StoredTimerEntry[], pid: number = process.pid)
 }
 
 /**
- * **退休 v1 老条目**（没有 `sessionId` 的那些）与「整份文件不是本进程写的」两种情况。
+ * **退休 v1 老条目**（无 `sessionId`）与「整份文件不是本进程写的」两种情况。
  *
- * 为什么不再「按时间窗猜归属」（2026-12-12 决定）：
- *   - 2.0 起写口一律 v2 信封 + 每条带 `sessionId`，v1 只可能来自 ≤3.2.x；
- *   - 猜测口径（`createdAt >= sessionStartedAt` 认领、`source:"tui"` 收养）是这套机制里唯一会**猜错**的地方，
- *     猜错的后果是把别的会话的等待当成本会话的（或反过来静默吃掉用户意图）；而它唯一的收益是给已经不存在的
- *     会话补一次唤醒 —— 会话内计时器本来就没这能力（进程一死唤醒就不存在了）；
- *   - 留着「休眠 + legacy-unknown」的旧条目只会让索引单调增长，且每次 `reconcile` 都要重新判一遍。
- *
- * 退休口径：从盘上移除 + 一条审计（`timer-legacy-retired`，按批去重），`auto_timer list` 不再看见它们。
- * 「整份文件是别的进程写的」（信封 `procStart` 与当前进程不同 = pid 复用）整份退休：那些会话已经不在了，
- * 保留只会在下一次同 pid 起来时被误判成自己的。
- *
+ * 为什么不「按时间窗猜归属」：猜测（`createdAt >= sessionStartedAt` 认领、`source:"tui"` 收养）是唯一会
+ * 猜错的地方——把别的会话等待当成本会话的（或静默吃掉用户意图），收益仅是给已不存在的会话补唤醒；
+ * 留着 `legacy-unknown` 条目只会让索引增长且每次 `reconcile` 重判。
+ * 退休口径：从盘移除 + 一条审计（`timer-legacy-retired` 按批去重），`auto_timer list` 不再看见；
+ * 整份文件属别的进程（信封 `procStart` 不同 = pid 复用）整份退休，否则下次同 pid 起来会被误判成自己的。
  * 读侧仍认 v1 裸数组（这一版只为认出它们；下一版连同裸数组读兼容一起删）。
  */
 export interface LegacyRetirement {

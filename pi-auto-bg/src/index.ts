@@ -10,12 +10,9 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, pidAlive, procStartTime, shellQuote } from "../../kit/paths.ts";
 import { notifyTag, sessionIdOf } from "pi-plugin-kit";
-import { parseAfter } from "../../kit/duration.ts";
-import { every } from "../../kit/schedule.ts";
-import type { WakeMessage } from "../../kit/wake.ts";
-import type { WaitScope } from "../../kit/state.ts";
+import { audit, every, parseAfter, pidAlive, procStartTime, shellQuote } from "pi-auto-core";
+import type { WakeMessage, WaitScope } from "pi-auto-core";
 import {
 	bgDeadlineAt,
 	bgRoot,

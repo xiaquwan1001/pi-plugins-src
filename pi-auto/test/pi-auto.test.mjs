@@ -5,48 +5,20 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 
-import { spawn } from "node:child_process";
-
 import { createHost, sleep, waitFor } from "./helpers.mjs";
 
-/** 读 pid 的 starttime（与生产侧同一份实现：kit 的 `procStart`）。 */
-function procStartOf(pid) {
-	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-		return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-	} catch {
-		return undefined;
-	}
-}
-
-/** pid 是否还活着（测试侧只做 ESRCH 判定；/proc 的 starttime 校验由 kit 负责）。 */
-function pidAliveOf(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-}
 import {
 	audit,
-	bgDeadlineAt,
-	bgIndexPath,
-	bgRoot,
-	bgTimeoutMs,
-	DEFAULT_BG_TIMEOUT_MS,
 	bootConsumedRoot,
-	coalesceMs,
 	classifyError,
+	coalesceMs,
 	createWaker,
 	errorNudgeMode,
 	errorNudgeText,
-	gatewayNudgeDelayMs,
-	lastAssistantError,
-	nudgeDelay,
 	evaluateHandoff,
 	evaluateNight,
 	formatLocal,
+	gatewayNudgeDelayMs,
 	HANDOFF_DEFAULT_AT,
 	handoffCoolingDown,
 	handoffMode,
@@ -58,30 +30,27 @@ import {
 	idleNudgeMs,
 	inChildProcess,
 	initialKeepAlive,
+	lastAssistantError,
 	localDate,
-	MAX_TIMER_MS,
 	mergeWakes,
 	nextNightAt,
 	nightMinute,
 	nightText,
+	nudgeDelay,
 	parseAfter,
 	pruneDeadSessionStates,
-	readJobs,
-	readTimers,
+	readTimerEntries,
 	reminderInput,
 	shellQuote,
 	statePath,
 	timersPath,
 	todayKey,
-	writeJobs,
 } from "../src/contract.ts";
-import { createBgUnit } from "../src/units/bg/index.ts";
 import { parseNotifyTag } from "pi-plugin-kit";
 import { assembleBootBrief } from "../src/policy/boot-brief.ts";
 import { handoffNudgeText, handoffUnavailableText } from "../src/policy/handoff-policy.ts";
 import { errorNudgeText as nudgeTextOf, idleNudgeText } from "../src/units/session/idle.ts";
 import { IDLE_RESUME_TEXT } from "../src/units/session/switch.ts";
-import { pruneDeadTimerFiles } from "../src/units/timer/store.ts";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
 
@@ -123,7 +92,6 @@ test("parseAfter：认 25m / 90s / 2h / 150分钟 / 1天 / 40ms，拒绝裸数�
 	assert.equal(parseAfter("1天", base).getTime(), 86_400_000);
 	assert.equal(parseAfter("40ms", base).getTime(), 40);
 	assert.throws(() => parseAfter("90", base));
-	assert.equal(MAX_TIMER_MS, 7 * 86_400_000);
 });
 
 // ---------------------------------------------------------------- 投递（waker）
@@ -554,13 +522,13 @@ test("auto_switch off = 完整收工信号：撤待响计时器 + 扣下未投�
 	try {
 		await h.boot();
 		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
-		assert.equal(readTimers().length, 1);
+		assert.equal(readTimerEntries(process.pid).length, 1);
 		// 造一条已排队但还没投递的唤醒（合并窗口 5s，off 之前不会投）
 		await h.callTool("auto_timer", { action: "set", after: "1ms", note: "马上到", stack: true });
-		assert.ok(await waitFor(() => readTimers().length === 1));
+		assert.ok(await waitFor(() => readTimerEntries(process.pid).length === 1));
 		const res = await h.callTool("auto_switch", { action: "off" });
 		assert.match(res.content[0].text, /已收工/);
-		assert.equal(readTimers().length, 0, "计时器撤掉");
+		assert.equal(readTimerEntries(process.pid).length, 0, "计时器撤掉");
 		assert.equal(h.woken().length, 0, "未投递的唤醒被扣下");
 		await h.shutdown("quit");
 		assert.equal(h.stateExists(), false, "收工后真退出删状态文件");
@@ -650,24 +618,6 @@ test("/auto on 但回合进行中 ⇒ 只置位（通知写「只置位」，不
 		assert.equal(h.state().keepAlive, true);
 		assert.equal(h.woken().length, 0);
 		assert.match(h.notifies.at(-1).text, /只置位/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("索引落盘走 kit 原子写：不留 .tmp，`<pid>.json` 才是权威件", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		await h.callTool("auto_timer", { action: "set", after: "2h", note: "落盘" });
-		assert.ok(existsSync(timersPath(process.pid)), "计时器必须落盘（换实例要重装）");
-		assert.deepEqual(
-			readdirSync(dirname(timersPath(process.pid))).filter((f) => f.endsWith(".tmp")),
-			[],
-			"原子写的中间件不能留下（kit 用 `<file>.<pid>.tmp` 并 rename）",
-		);
-		const bgDir = dirname(bgIndexPath(process.pid));
-		if (existsSync(bgDir)) assert.deepEqual(readdirSync(bgDir).filter((f) => f.endsWith(".tmp")), []);
 	} finally {
 		h.cleanup();
 	}
@@ -911,7 +861,7 @@ test("provider 报不可用（rpc/not-tui）⇒ 显式交棒当轮失败，不�
 		assert.equal(h.providerCalls.submit.length, 0, "不可用就不提交");
 		await h.settled(false);
 		assert.equal(h.sent.length, 0);
-		assert.equal(readTimers().length, 1, "拒收不动等待件");
+		assert.equal(readTimerEntries(process.pid).length, 1, "拒收不动等待件");
 	} finally {
 		h.cleanup();
 	}
@@ -1010,7 +960,7 @@ test("交棒降级：缺 done 直接拒；provider 收下时清场撤计时器�
 		assert.match(h.audit(), /"kind":"handoff-deprecated-alias"/, "旧入口的调用要能被数出来（14 天零命中后再删）");
 		assert.match(r.content[0].text, /session_handoff/, "返回文案指向唯一入口");
 		assert.equal(h.state().phase, "renew");
-		assert.equal(readTimers().length, 0, "交棒前清场：本会话的等待件撤掉");
+		assert.equal(readTimerEntries(process.pid).length, 0, "交棒前清场：本会话的等待件撤掉");
 	} finally {
 		h.cleanup();
 	}
@@ -1136,264 +1086,6 @@ test("写盘只剩一个口径：writeState( 只在 session/runtime.ts 的 saveS
 	assert.equal((src.match(/writeState\(/g) ?? []).length, 1);
 });
 
-// ---------------------------------------------------------------- 计时器
-
-test("auto_timer：set 落盘、list 看得到、cancel 清掉；超过 7 天退回", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		const set = await h.callTool("auto_timer", { action: "set", after: "2h", note: "看批" });
-		assert.match(set.content[0].text, /计时器已排/);
-		assert.equal(readTimers().length, 1);
-		const list = await h.callTool("auto_timer", { action: "list" });
-		assert.match(list.content[0].text, /看批/);
-		const tooFar = await h.callTool("auto_timer", { action: "set", after: "8d" });
-		assert.equal(tooFar.isError, true);
-		await h.callTool("auto_timer", { action: "cancel", id: "all" });
-		assert.equal(readTimers().length, 0);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("auto_timer：同 cwd 默认只留一个；stack:true 才并存", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		await h.callTool("auto_timer", { action: "set", after: "1h", note: "A" });
-		const r = await h.callTool("auto_timer", { action: "set", after: "2h", note: "B" });
-		assert.match(r.content[0].text, /已替换/);
-		assert.equal(readTimers().length, 1);
-		await h.callTool("auto_timer", { action: "set", after: "3h", note: "C", stack: true });
-		assert.equal(readTimers().length, 2);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("计时器到点：投递带 cwd/kind，并从列表移除", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		await h.callTool("auto_timer", { action: "set", after: "30ms", note: "到点" });
-		assert.ok(await waitFor(() => h.woken().some((m) => /计时器/.test(m.text))), "应投递 timer 消息");
-		assert.match(h.woken().find((m) => /计时器/.test(m.text)).text, /到点/);
-		assert.equal(readTimers().length, 0, "触发后从权威列表移除");
-		assert.match(h.audit(), /timer-fired/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("同一 cwd 的两个计时器同批到点 ⇒ dedupeKey 收成一条（不刷两轮）", async () => {
-	const h = createHost({ wakeMs: "60" });
-	try {
-		await h.boot();
-		await h.callTool("auto_timer", { action: "set", after: "20ms", note: "A" });
-		await h.callTool("auto_timer", { action: "set", after: "25ms", note: "B", stack: true });
-		assert.ok(await waitFor(() => h.woken().length >= 1));
-		await sleep(80);
-		const timers = h.woken().filter((m) => /计时器/.test(m.text));
-		assert.equal(timers.length, 1, "一次注入");
-		assert.match(timers[0].text, /：B/, "留最新一条（同一单只叫一次）");
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("/timer 命令（TUI）：set / list / cancel 落同一份 timers/<pid>.json", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		await h.commands.timer.handler("2h 看批", h.ctx);
-		assert.equal(readTimers().length, 1);
-		assert.match(h.notifies.at(-1).text, /计时器已排/);
-		await h.commands.timer.handler("list", h.ctx);
-		assert.match(h.notifies.at(-1).text, /看批/);
-		await h.commands.timer.handler("cancel all", h.ctx);
-		assert.equal(readTimers().length, 0);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("重启会话：死 pid 的孤儿计时器文件被清掉", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		const stateRoot = process.env.PI_AUTO_AGENT_STATE;
-		mkdirSync(join(stateRoot, "timers"), { recursive: true });
-		writeFileSync(timersPath(999_999), JSON.stringify([{ id: "dead", dueAt: Date.now() + 1e6, note: "x", createdAt: "" }]));
-		assert.ok(existsSync(timersPath(999_999)));
-		await h.boot();
-		assert.equal(existsSync(timersPath(999_999)), false);
-		assert.match(h.audit(), /timer-prune/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-// ---------------------------------------------------------------- 后台命令
-
-test("auto_bg：起进程、结束带回 rc 与日志尾，并从 list 里移除", async () => {
-	const h = createHost({ cwd: "/tmp" });
-	try {
-		process.env.PI_AUTO_BG_POLL_MS = "20";
-		await h.boot();
-		const r = await h.callTool("auto_bg", { action: "run", command: "sleep 0.05; echo hello-from-bg; exit 7" });
-		assert.match(r.content[0].text, /后台命令已起/);
-		assert.equal(readJobs().length, 1);
-		assert.ok(await waitFor(() => h.woken().some((m) => /rc=7/.test(m.text))), "应带回 rc=7");
-		const msg = h.woken().find((m) => /rc=7/.test(m.text));
-		assert.match(msg.text, /hello-from-bg/);
-		assert.equal(readJobs().length, 0);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("auto_bg：list / tail / cancel（kill 整个进程组）", async () => {
-	const h = createHost({ cwd: "/tmp" });
-	try {
-		process.env.PI_AUTO_BG_POLL_MS = "50";
-		await h.boot();
-		const run = await h.callTool("auto_bg", { action: "run", command: "sleep 30" });
-		const job = run.details.job;
-		const list = await h.callTool("auto_bg", { action: "list" });
-		assert.match(list.content[0].text, /running/);
-		const tail = await h.callTool("auto_bg", { action: "tail", id: job.id });
-		assert.match(tail.content[0].text, /日志/);
-		const cancel = await h.callTool("auto_bg", { action: "cancel", id: "all" });
-		assert.match(cancel.content[0].text, /已取消 1 条/);
-		assert.equal(readJobs().length, 0);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost），索引移除并唤醒（P1-4）", async () => {
-	const h = createHost();
-	const wakes = [];
-	// 归属判据按真实注入给（生产里 startedAt 一定有值）；缺它的旧口径会把 v1 条目当自己的。
-	const ownScope = () => ({ sessionId: "s1", startedAt: new Date(Date.now() - 60_000).toISOString() });
-	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined, ownScope);
-	try {
-		process.env.PI_AUTO_BG_POLL_MS = "20";
-		const dir = join(bgRoot(), "bg-lost");
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "out.log"), "lost-tail-content");
-		writeJobs([
-			{
-				id: "bg-lost",
-				pid: 999_999,
-				command: "long-command --flag",
-				cwd: "/tmp",
-				log: join(dir, "out.log"),
-				rcFile: join(dir, "rc"),
-				startedAt: new Date().toISOString(),
-				// v2 起每条必带归属（v1 条目现在会被 retireLegacyBgJobs 退休，不再参与叫醒判定）。
-				sessionId: "s1",
-				origin: "session",
-			},
-		]);
-		unit.refresh();
-		assert.ok(await waitFor(() => wakes.some((m) => /后台命令消失/.test(m.text))), "死 pid 且无 rc 必须结单唤醒");
-		const msg = wakes.find((m) => /后台命令消失/.test(m.text));
-		assert.match(msg.text, /long-command --flag/);
-		assert.match(msg.text, /lost-tail-content/);
-		assert.equal(msg.kind, "bg");
-		assert.equal(readJobs().length, 0, "索引条目必须移除");
-		assert.equal(existsSync(bgIndexPath()), false, "空索引落盘即删");
-		assert.match(h.audit(), /"kind":"bg-lost","id":"bg-lost","pid":999999/);
-	} finally {
-		unit.dispose();
-		h.cleanup();
-	}
-});
-
-test("auto_bg 超时保底：到点仍在跑 ⇒ SIGTERM 进程组、结单唤醒、条目移除（bg-timeout）", async () => {
-	const h = createHost({ cwd: "/tmp" });
-	try {
-		process.env.PI_AUTO_BG_POLL_MS = "20";
-		await h.boot();
-		const r = await h.callTool("auto_bg", { action: "run", command: "sleep 30", timeout: "300ms" });
-		assert.match(r.content[0].text, /超时保底/);
-		const job = r.details.job;
-		assert.equal(job.timeoutMs, 300, "timeout 参数要落到条目里");
-		assert.ok(await waitFor(() => h.woken().some((m) => /后台命令超时/.test(m.text)), { timeoutMs: 5_000 }), "过线必须叫醒，不能无限等");
-		const msg = h.woken().find((m) => /后台命令超时/.test(m.text));
-		assert.match(msg.text, /sleep 30/, "消息要带命令");
-		assert.match(msg.text, /auto_bg\(\{timeout/, "消息要给出放大保底的办法");
-		assert.equal(readJobs().length, 0, "超时条目必须移除（否则每条轮询都再叫一次）");
-		assert.match(h.audit(), /"kind":"bg-timeout","id":"bg-/, "审计要落 bg-timeout");
-		// 进程组真被杀：等一拍后 pid 不再活着（SIGTERM 对小 sleep 立即生效）
-		assert.ok(await waitFor(() => !pidAliveOf(job.pid), { timeoutMs: 5_000 }), "进程组必须被杀掉");
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("auto_bg 超时保底：还没到线的活任务不许被误杀；旧条目按 startedAt 补算超时线", async () => {
-	const h = createHost();
-	const wakes = [];
-	const ownScope = () => ({ sessionId: "s1", startedAt: new Date(Date.now() - 60_000).toISOString() });
-	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined, ownScope);
-	const child = spawn("/bin/bash", ["-c", "sleep 30"], { detached: true, stdio: "ignore" });
-	try {
-		process.env.PI_AUTO_BG_POLL_MS = "20";
-		const dir = join(bgRoot(), "bg-future");
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "out.log"), "still-running");
-		const now = Date.now();
-		writeJobs([
-			{
-				id: "bg-future",
-				pid: child.pid,
-				command: "sleep 30",
-				cwd: "/tmp",
-				log: join(dir, "out.log"),
-				rcFile: join(dir, "rc"),
-				startedAt: new Date(now).toISOString(),
-				timeoutMs: 3_600_000,
-				deadlineAt: new Date(now + 3_600_000).toISOString(),
-				sessionId: "s1",
-				origin: "session",
-			},
-		]);
-		unit.refresh();
-		await sleep(200);
-		assert.equal(wakes.length, 0, "离超时线还有 1h，不许叫醒");
-		assert.equal(readJobs().length, 1, "还在跑的任务必须留在索引里");
-
-		// 旧条目（没有 deadlineAt/timeoutMs）：startedAt 是 2 天前 ⇒ 默认 6h 保底已经过线
-		const legacy = { ...readJobs()[0], id: "bg-legacy", startedAt: new Date(now - 2 * 86_400_000).toISOString() };
-		delete legacy.deadlineAt;
-		delete legacy.timeoutMs;
-		writeJobs([legacy]);
-		assert.ok(bgDeadlineAt(legacy) < now, "缺字段时按 startedAt + 默认值补算");
-		assert.ok(await waitFor(() => wakes.some((m) => /后台命令超时/.test(m.text)), { timeoutMs: 5_000 }), "旧条目过线也要结单");
-		assert.equal(readJobs().length, 0);
-	} finally {
-		unit.dispose();
-		try {
-			process.kill(-child.pid, "SIGKILL");
-		} catch {
-			/* 已被超时路径杀掉 */
-		}
-		h.cleanup();
-	}
-});
-
-test("bgTimeoutMs：空/非法/≤0 回落 6h，正数按 env 值", () => {
-	assert.equal(bgTimeoutMs({}), DEFAULT_BG_TIMEOUT_MS);
-	assert.equal(DEFAULT_BG_TIMEOUT_MS, 6 * 3_600_000);
-	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "" }), DEFAULT_BG_TIMEOUT_MS);
-	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "0" }), DEFAULT_BG_TIMEOUT_MS, "保底不能被关掉");
-	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "-5" }), DEFAULT_BG_TIMEOUT_MS);
-	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "abc" }), DEFAULT_BG_TIMEOUT_MS);
-	assert.equal(bgTimeoutMs({ PI_AUTO_BG_TIMEOUT_MS: "7200000" }), 7_200_000);
-});
-
 test("pruneDeadSessionStates：删死 pid、保留本进程与坏 JSON（P1-5）", async () => {
 	const h = createHost();
 	try {
@@ -1414,64 +1106,6 @@ test("pruneDeadSessionStates：删死 pid、保留本进程与坏 JSON（P1-5）
 		await h.boot();
 		assert.equal(existsSync(dead2), false);
 		assert.match(h.audit(), /"kind":"state-prune","removed":1/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，现场目录留到 1 天", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		const root = bgRoot();
-		mkdirSync(root, { recursive: true });
-		const fresh = join(root, "bg-live");
-		const stale = join(root, "bg-stale");
-		for (const dir of [fresh, stale]) {
-			mkdirSync(dir, { recursive: true });
-			writeFileSync(join(dir, "rc"), "0");
-		}
-		const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
-		utimesSync(stale, twoDaysAgo, twoDaysAgo);
-		// 归属必填（v2）：没有 sessionId 的 v1 条目按「startedAt >= 会话开始」判领，测试不该靠那条兜底。
-		const entry = (id, pid, dir) => ({
-			id,
-			pid,
-			command: "sleep 1",
-			cwd: "/tmp",
-			log: join(dir, "out.log"),
-			rcFile: join(dir, "rc"),
-			startedAt: new Date().toISOString(),
-			sessionId: "sess-1",
-			origin: "session",
-		});
-		// 一条真活（当前进程）、一条已死 pid、两条脏 pid≤1；目录一个有人认领、一个超过 1 天没人认领。
-		writeFileSync(
-			bgIndexPath(),
-			JSON.stringify([
-				entry("bg-live", process.pid, fresh),
-				// 已死且**没落 rc** 的条目才是「命令消失」；rc 还在的死条目按完成收货（见 session-scope ⑱#）。
-				{ ...entry("bg-dead", 999_999, stale), rcFile: join(root, "bg-dead-missing.rc") },
-				entry("bg-zero", 0, stale),
-				entry("bg-neg", -1, stale),
-			]),
-		);
-
-		await h.boot();
-		assert.deepEqual(
-			readJobs().map((j) => j.id),
-			["bg-live"],
-			"死 pid 与 pid≤1 的条目都该删",
-		);
-		assert.ok(existsSync(fresh), "还有条目的目录不能动");
-		assert.equal(existsSync(stale), false, "没人认领且超过 1 天的目录该清掉");
-		assert.match(h.audit(), /bg-prune/);
-		// 删掉的死条目要留 `bg-lost` 审计（否则「命令被 kill」与「还在跑」在磁盘上不可区分，A3-P1-2）
-		assert.match(h.audit(), /"kind":"bg-lost","id":"bg-dead","pid":999999/);
-		assert.ok(
-			await waitFor(() => h.woken().some((m) => /后台命令消失/.test(m.text))),
-			"启动清理也要在本会话叫醒一次，否则命没了也没人收",
-		);
 	} finally {
 		h.cleanup();
 	}
@@ -1601,48 +1235,13 @@ test("guard：定时器回调里旧 ctx 抛错只落一条审计，不往上抛�
 	const h = createHost();
 	try {
 		await h.boot();
-		const { guard } = await import("../src/kit/schedule.ts");
+		const { guard } = await import("pi-auto-core");
 		assert.doesNotThrow(() =>
 			guard(() => {
 				throw new Error("This extension ctx is stale after session replacement or reload.");
 			}),
 		);
 		assert.match(h.audit(), /stale-ctx-skip/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("timers 坏件：备份成 <pid>.json.bad + 审计 timers-corrupt（不再静默 []）", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		mkdirSync(dirname(timersPath(process.pid)), { recursive: true });
-		writeFileSync(timersPath(process.pid), "{ 这不是 JSON");
-		assert.deepEqual(readTimers(), [], "坏件按「没有计时器」返回（不让整轮炸掉）");
-		assert.equal(readFileSync(`${timersPath(process.pid)}.bad`, "utf8"), "{ 这不是 JSON", "坏件原件备份");
-		assert.equal(existsSync(timersPath(process.pid)), false, "挪走而不是留下，下一次读不再重复告警");
-		assert.match(h.audit(), /timers-corrupt/);
-		// 阴性对照：干净文件不产生 timers-corrupt
-		writeFileSync(timersPath(process.pid), "[]");
-		assert.deepEqual(readTimers(), []);
-		assert.equal(h.audit().match(/timers-corrupt/g).length, 1, "只有那次坏件落审计");
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("off 清场只撤同 cwd 的计时器：TUI /timer（无 cwd）不连带撤", async () => {
-	const h = createHost({ cwd: "/tmp/proj-a" });
-	try {
-		await h.boot();
-		await h.callTool("auto_timer", { action: "set", after: "2h", note: "agent 排的" });
-		await h.commands.timer.handler("30m TUI 排的", h.ctx);
-		assert.equal(readTimers().length, 2);
-		await h.callTool("auto_switch", { action: "off" });
-		const left = readTimers();
-		assert.equal(left.length, 1, "无 cwd 的 TUI 计时器属于会话本身，收工不该撤");
-		assert.equal(left[0].source, "tui");
 	} finally {
 		h.cleanup();
 	}
@@ -1693,87 +1292,9 @@ test("settle 兜底：keepAlive 已关只留 idle-skip，不排 idle（A1-F3 阴
 });
 
 // A1-F4：auto 交棒派发同步抛（`sendUserMessage` 抛）时 pending 已清、keepAlive 仍真、零排程。
-test("死 pid 的 timers/<pid>.json.bad 在 session_start 被回收，活会话的保留（A1-F6）", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		const root = dirname(timersPath(process.pid));
-		mkdirSync(root, { recursive: true });
-		const deadBad = join(root, "999997.json.bad");
-		const liveBad = join(root, `${process.pid}.json.bad`);
-		for (const file of [deadBad, liveBad]) writeFileSync(file, "{ 坏");
-		await h.boot(); // timer.prune()
-		assert.equal(existsSync(deadBad), false, "死会话的坏件没人回收过，会单调累积");
-		assert.match(h.audit(), /"kind":"timers-bad-pruned","pid":999997/);
-		assert.ok(existsSync(liveBad), "本进程的坏件留着供人工找回");
-		// 阴性对照：判活函数说「活着」就一个都不删
-		const otherBad = join(root, "999996.json.bad");
-		writeFileSync(otherBad, "{ 坏");
-		assert.equal(pruneDeadTimerFiles(() => true), 0);
-		assert.ok(existsSync(otherBad));
-	} finally {
-		h.cleanup();
-	}
-});
-
-// A1-F11：salvage 是读路径上的写副作用（底栏 `statusSegments` / `nextDue` 每次都调 `readTimers`）；
-// rename 移不走时（权限/只读）以前每次重记一条 `timers-corrupt`。
-test("坏件告警去重：rename 移不走时同一文件只告警一次（A1-F11）", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		const file = timersPath(process.pid);
-		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(file, "{ 这不是 JSON");
-		rmSync(`${file}.bad`, { recursive: true, force: true });
-		mkdirSync(`${file}.bad`); // 备份位被目录占住 ⇒ renameSync 必失败（只读/权限的等价物）
-		writeFileSync(join(`${file}.bad`, "占位"), "x");
-		assert.deepEqual(readTimers(), []);
-		assert.deepEqual(readTimers(), []);
-		assert.deepEqual(readTimers(), []);
-		assert.equal((h.audit().match(/timers-corrupt/g) ?? []).length, 1, "读路径高频调用不许每次重记");
-	} finally {
-		h.cleanup();
-	}
-});
 
 // A3-P1-1：交棒确认读侧。协议冻结：`<agentDir>/state/agent-handoff/last-handoff.json`
 // = `{fromPid,fromSessionId,cwd,at}`（写侧在 pi-agent-handoff）。
-test("bg 死索引被回收：不再钉住 job 目录，并落 bg-index-pruned（A3-P1-2）", async () => {
-	const h = createHost();
-	try {
-		await h.boot();
-		const root = bgRoot();
-		mkdirSync(root, { recursive: true });
-		const dir = join(root, "bg-pinned");
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "rc"), "0");
-		const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
-		utimesSync(dir, twoDaysAgo, twoDaysAgo);
-		const deadIndex = join(root, "999997.json");
-		writeFileSync(
-			deadIndex,
-			JSON.stringify([
-				{
-					id: "bg-pinned",
-					pid: 999_997,
-					command: "sleep 1",
-					cwd: "/tmp",
-					log: join(dir, "out.log"),
-					rcFile: join(dir, "rc"),
-					startedAt: "",
-				},
-			]),
-		);
-		await h.boot();
-		assert.equal(existsSync(deadIndex), false, "死会话的索引没人再收货");
-		assert.equal(existsSync(dir), false, "索引没了才算「没人认领」，目录才能按年龄清");
-		assert.match(h.audit(), /"kind":"bg-index-pruned","pid":999997/);
-	} finally {
-		h.cleanup();
-	}
-});
-
 // A3-P3-4：审计出口「写了但从不执行」等于假心跳 —— 构造一次，断言真的落盘。
 test("审计出口覆盖：构造一次 nudge-cancelled ⇒ audit 落盘（A3-P3-4）", async () => {
 	const h = createHost();
@@ -1795,72 +1316,3 @@ test("审计出口覆盖：构造一次 nudge-cancelled ⇒ audit 落盘（A3-P3
 	}
 });
 
-// ---------------------------------------------------------------- 杀进程组前核对身份（procStart）
-// 2026-12-10 生产事故的同类风险：只按 pid 杀，pid 复用就可能把别人的进程组（例如某个 systemd 单元的主进程）
-// 整组 TERM 掉。保底路径必须「先核 starttime 再杀」，核不上就不敢动。
-test("auto_bg 超时保底：procStart 核不上（pid 复用）⇒ 一律不发信号；核对得上才杀", async () => {
-	const h = createHost();
-	const wakes = [];
-	const ownScope = () => ({ sessionId: "s1", startedAt: new Date(Date.now() - 60_000).toISOString() });
-	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined, ownScope);
-	const victim = spawn("/bin/bash", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
-	try {
-		process.env.PI_AUTO_BG_POLL_MS = "20";
-		const dir = join(bgRoot(), "bg-stale-id");
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "out.log"), "reused pid");
-		const past = new Date(Date.now() - 60_000).toISOString();
-		const base = {
-			id: "bg-stale-id",
-			pid: victim.pid,
-			command: "sleep 60",
-			cwd: "/tmp",
-			log: join(dir, "out.log"),
-			rcFile: join(dir, "rc"),
-			startedAt: past,
-			timeoutMs: 1,
-			deadlineAt: past,
-			sessionId: "s1",
-			origin: "session",
-		};
-		// 阴性控制：starttime 是别人的（旧 pid 的记录，pid 现在被 victim 复用）⇒ 不许杀
-		writeJobs([{ ...base, procStart: "1" }]);
-		unit.refresh();
-		assert.ok(await waitFor(() => wakes.some((m) => /后台命令超时/.test(m.text)), { timeoutMs: 5_000 }), "过线仍要结单（叫醒不依赖杀）");
-		assert.ok(!h.audit().includes('"kind":"bg-timeout-term"'), "身份不符时不许发 SIGTERM（审计里也不该有 bg-timeout-term）");
-		assert.ok(pidAliveOf(victim.pid), "victim 必须还活着（阴性控制：去掉身份核对这条会变红）");
-		assert.equal(readJobs().length, 0, "结单后条目照常移除");
-
-		// 阳性：starttime 对得上 ⇒ 真的发 TERM 并杀掉进程组
-		const dir2 = join(bgRoot(), "bg-real-id");
-		mkdirSync(dir2, { recursive: true });
-		writeFileSync(join(dir2, "out.log"), "mine");
-		const victim2 = spawn("/bin/bash", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
-		writeJobs([
-			{
-				...base,
-				id: "bg-real-id",
-				pid: victim2.pid,
-				log: join(dir2, "out.log"),
-				rcFile: join(dir2, "rc"),
-				procStart: procStartOf(victim2.pid),
-			},
-		]);
-		unit.refresh();
-		assert.ok(
-			await waitFor(() => !pidAliveOf(victim2.pid), { timeoutMs: 5_000 }),
-			"身份核对通过 ⇒ 必须把这条命令的进程组杀掉",
-		);
-		assert.match(h.audit(), /"kind":"bg-timeout-term".*"identity":"starttime"/, "审计要写清用的是哪种身份判据");
-	} finally {
-		unit.dispose();
-		for (const child of [victim]) {
-			try {
-				process.kill(-child.pid, "SIGKILL");
-			} catch {
-				/* 已退出 */
-			}
-		}
-		h.cleanup();
-	}
-});

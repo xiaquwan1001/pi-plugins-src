@@ -21,7 +21,7 @@ import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { audit, autoRoot } from "../../kit/paths.ts";
+import { audit, autoRoot } from "pi-auto-core";
 
 /** 网关 CLI 的硬超时：写 outbox 是毫秒级动作，超这么久按失败处理（off 不因此失败）。 */
 export const BOOT_DONE_TIMEOUT_MS = 15_000;

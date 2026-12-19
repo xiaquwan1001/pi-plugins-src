@@ -4,7 +4,7 @@
  * 也不把非图片塞进 content（pi 没有通用文件附件输入）。
  *
  * 安全边界（硬要求）：路径必须是绝对路径，且 realpath 后落在 `mailboxRoot()` 或上传目录白名单
- * （`uploadsDirs()`，见 contract.md §2）的子树内 —— 比前缀而不是比字符串，挡 `../` 穿越
+ * （`uploadsDirs()`，见 `docs/contract-mailbox.md` §2）的子树内 —— 比前缀而不是比字符串，挡 `../` 穿越
  * 与符号链接绕过；不存在 / 非普通文件 / 超过上限 / 读失败 ⇒ 该条降级为正文引用，
  * 记一行 `logs/error.log`，**不让整条消息失败**。
  *
@@ -44,7 +44,7 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 };
 
 /**
- * 附件白名单根（**双根**，见 contract.md §2；双根是永久形态，不是过渡）：
+ * 附件白名单根（**双根**，见 `docs/contract-mailbox.md` §2；双根是永久形态，不是过渡）：
  * - `PI_HUB_UPLOAD_DIR` 设了 ⇒ 只认它（hub 拉起的子进程继承到该 env 时的单源形态）；
  * - 未设 ⇒ 两个根都认：`<agentDir>/uploads`（本包自己的默认根）与 `<cache dir>`
  *   （外部 hub 项目的上传根。桌面自开的会话继承不到 hub 的 env，attached 转发的附件只能靠它认出）。

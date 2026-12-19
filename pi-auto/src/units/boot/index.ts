@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, bootConsumedRoot } from "../../kit/paths.ts";
+import { audit, bootConsumedRoot } from "pi-auto-core";
 import {
 	assembleBootBrief,
 	type BootPointerContent,

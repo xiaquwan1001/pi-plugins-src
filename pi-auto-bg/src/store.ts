@@ -6,8 +6,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, autoRoot, pidAlive, procStartTime, writeJsonAtomic } from "../../kit/paths.ts";
-import type { WaitOrigin, WaitScope } from "../../kit/state.ts";
+import { audit, autoRoot, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import type { WaitOrigin, WaitScope } from "pi-auto-core";
 
 export type BgJob = {
 	id: string;

@@ -355,7 +355,7 @@ test("落选件的附件并进合并条（按 path 去重），扣件日志带�
 	rmSync(home, { recursive: true, force: true });
 });
 
-// ---------------------------------------------------------------- 契约自检（contract.md，contractVersion: 2）
+// ---------------------------------------------------------------- 契约自检（docs/contract-mailbox.md，contractVersion: 2）
 // 版本漂移不是失败：滚动升级期活着的旧/新进程会一直写版本不同的名册（每 15s 重写），
 // 按失败处理就是每次 reload 弹一次且永不消失 —— 只记 note 日志，不打扰用户。
 test("契约自检：presence 版本漂移（更新版本）⇒ 不弹窗、只记 note 日志，绝不抛", async () => {
@@ -530,7 +530,7 @@ test("mailbox 不再导出 presence 清扫/节流符号（已迁 pi-session-regi
 	}
 });
 
-// boot 标记（contract.md §1 presence 表）：写方判据归 pi-session-registry；mailbox 读侧原样容忍这些字段。
+// boot 标记（docs/contract-mailbox.md §1 presence 表）：写方判据归 pi-session-registry；mailbox 读侧原样容忍这些字段。
 test("boot 标记（读侧）：名册里的 boot/bootSession 原样保留，契约自检不因它报错", async () => {
 	const seed = {
 		pid: process.pid,

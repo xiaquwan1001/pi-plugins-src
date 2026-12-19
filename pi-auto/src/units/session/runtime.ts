@@ -8,11 +8,11 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, procStartTime } from "../../kit/paths.ts";
-import { cancel, guard, once } from "../../kit/schedule.ts";
-import type { Waker } from "../../kit/wake.ts";
-import { initialKeepAlive, readState, rehydrateState, writeState } from "../../kit/state.ts";
-import type { AutoState, WaitScope } from "../../kit/state.ts";
+import { audit, procStartTime } from "pi-auto-core";
+import { cancel, guard, once } from "pi-auto-core";
+import type { Waker } from "pi-auto-core";
+import { initialKeepAlive, readState, rehydrateState, writeState } from "pi-auto-core";
+import type { AutoState, WaitScope } from "pi-auto-core";
 import * as idle from "./idle.ts";
 import type { NudgeOptions } from "./idle.ts";
 import { clearNextMarker } from "./marker.ts";

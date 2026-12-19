@@ -9,7 +9,7 @@
  * defaults and error text match the pi extension.
  *
  * The protocol revision list stays here on purpose: it is a fact about the MCP client, and
- * `pi-mailbox/bin/contract-check.mjs` (C18) reads this constant and compares it verbatim with the
+ * `tests/contracts/contract-check.mjs` (C18) reads this constant and compares it verbatim with the
  * installed pi-mcp. It must not move into the skeleton — the skeleton takes the versions as an argument
  * so that a standalone bin never has to assume a host package exists.
  *

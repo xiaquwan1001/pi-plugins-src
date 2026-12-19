@@ -54,7 +54,7 @@ import {
 	renderUnit,
 } from "./unit.ts";
 
-// C19 契约门（pi-mailbox/bin/contract-check.mjs）按 src/main.ts 读这两个函数；其余 CLI 内部 helper 已移入
+// C19 契约门（tests/contracts/contract-check.mjs）按 src/main.ts 读这两个函数；其余 CLI 内部 helper 已移入
 // src/{unit,crash,exit-codes}.ts，用例与 CLI 直接 import 内部模块（2026-12-16 收窄）。
 export { parseExecStart, renderUnit };
 

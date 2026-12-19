@@ -589,7 +589,7 @@ test("runBoot: prompt deprecated is warn+ignored, all opens always send boot:tru
 	assert.equal(ledger.days[localDateKey(new Date(1_700_000_000_000))]?.[realpathSafe(a)]?.kickoffs, 1);
 
 	// 阴控：源码必须无条件 `boot: true`；把该行去掉（模拟旧条件式/缺失）判据必红。
-	const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "src", "boot.mjs"), "utf8");
+	const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "src", "boot", "run.mjs"), "utf8");
 	const hasAlwaysBoot = (s) =>
 		/body:\s*\{[\s\S]{0,300}?boot:\s*true,\s*\}/.test(s.replace(/\/\/[^\n]*/g, "")) && !/\.\.\.\(prompt\s*\?/.test(s);
 	assert.equal(hasAlwaysBoot(src), true, "POST /v1/sessions body 必须无条件 boot:true");

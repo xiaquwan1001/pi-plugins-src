@@ -2,45 +2,25 @@
  * pi-agent-handoff — the agent decides when to hand the work to a fresh session.
  *
  * Why: a long loop accumulates context until reasoning degrades, while `/compact` keeps the same
- * session (and the same polluted history). The clean move is `/new` + a self-contained brief. But
- * `/new` is a human slash command: tools get `ExtensionToolContext`, which has no `newSession`, and
- * Pi refuses to replace a session while the agent is running. Pi's own
- * `examples/extensions/handoff.ts` generates a brief but stops in the editor for a human to submit.
+ * session (and polluted history). `/new` + a self-contained brief is clean, but `/new` is a human
+ * slash command: tools lack `newSession`, and Pi refuses to replace a session while the agent runs.
  *
  * Mechanism (the only safe path documented by Pi):
- *   1. Tool `session_handoff(brief | done/todo/human, goal?)` — persists the brief (written, or
- *      composed from the batch facts), records `pending`, returns `terminate: true` (this run ends).
- *   2. On `agent_settled` (agent idle) the extension posts `/handoff-new` to itself via
- *      `injectCommand(pi, "/handoff-new", { deliverAs: "followUp" })`, so it dispatches as a command.
- *   3. The command has `ExtensionCommandContext`, so it can `ctx.newSession({ parentSession,
- *      withSession })`; inside `withSession` it injects the kickoff on the *replacement*
- *      context, which starts one turn in the new session with the brief as its first message.
- *   4. Lineage is recorded in the new session header (`parentSession`), so `--resume` can walk back.
+ *   1. Tool `session_handoff` persists the brief, records `pending`, returns `terminate: true`.
+ *   2. On `agent_settled`, `injectCommand(pi, "/handoff-new")` dispatches as a command.
+ *   3. The command's `ExtensionCommandContext` can `ctx.newSession({ parentSession, withSession })`;
+ *      `withSession` injects the kickoff on the replacement context, starting its first turn.
+ *   4. Lineage is recorded via `parentSession` in the new session header (`--resume` walks back).
  *
  * Boundaries:
- *   - Session replacement only happens in `ctx.mode === "tui"`; print/RPC modes get a clear error.
+ *   - Session replacement only in `ctx.mode === "tui"`; print/RPC modes get a clear error.
  *   - Subagent child processes do not register the tool (a child must never replace the parent).
- *   - One handoff per run, 15 s debounce, brief between `minBriefChars` and 32 KiB — on both the tool and
- *     the `/handoff-new` command channel (pi-auto dispatches the command itself).
- *   - A session that already handed off is not asked to hand off again inside the same-session window
- *     (30 min, `src/last-handoff.ts`): the second dispatch can only swap the session it just created,
- *     which fixes nothing. A *different* sessionId (the replacement session, or another project) is
- *     unaffected.
- *   - A session swap drops foreground commands and subagent bindings; disk-backed `pi-auto` timers and
- *     background commands live in the same process (same pid) and keep waking the replacement session.
- *     Background async subagents follow the work if `pi-subagents` lets them (see below).
- *
- * `pi-subagents` bridge (read-only): its session switch guard pops a TUI select ("Stay here / Switch and
- * take the work / Switch and leave the work here") whenever background subagent work exists, and TUI has
- * no timeout, so an unattended handoff would block forever. That answer is pi-subagents' own now
- * (`sessionSwitch.promptTimeoutMs` / `timeoutAnswer`, upstream #3383 — `policy` was dropped before the merge
- * and is rejected). This extension no longer
- * patches anyone's install and no longer writes switch env vars: `extensions/pi-subagents-support.ts`
- * looks at the installed copy and, at session start, prints what to configure.
- *
- * This file is the assembly + the words: `src/config.ts` (agent-handoff.json + env: child / unattended),
- * `src/last-handoff.ts` (the 15 s debounce and 30 min same-session window over `last-handoff.json`, atomic
- * write + rollback snapshot), `src/brief.ts` (brief size ceiling, archive, kickoff message).
+ *   - One handoff per run, 15 s debounce, brief between `minBriefChars` and 32 KiB on both channels;
+ *     same-session window 30 min (`src/last-handoff.ts`).
+ *   - A swap drops foreground commands/subagent bindings; disk-backed pi-auto timers/background
+ *     commands keep waking the replacement session; `pi-subagents` bridge is read-only (the
+ *     extension no longer patches installs or writes switch env vars; `src/`/extensions probe and
+ *     print guidance). `src/config.ts`, `src/last-handoff.ts`, `src/brief.ts` hold the details.
  */
 import fs from "node:fs";
 import path from "node:path";

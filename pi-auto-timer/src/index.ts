@@ -7,12 +7,9 @@
 import crypto from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { parseAfter } from "../../kit/duration.ts";
-import { audit, formatLocal } from "../../kit/paths.ts";
 import { notifyTag, sessionIdOf } from "pi-plugin-kit";
-import { once } from "../../kit/schedule.ts";
-import type { WakeMessage } from "../../kit/wake.ts";
-import type { WaitScope } from "../../kit/state.ts";
+import { audit, formatLocal, once, parseAfter } from "pi-auto-core";
+import type { WakeMessage, WaitScope } from "pi-auto-core";
 import {
 	isOwnTimer,
 	MAX_TIMER_MS,

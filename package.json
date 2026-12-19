@@ -15,6 +15,9 @@
     "pi-mailbox",
     "pi-session-registry",
     "pi-auto",
+    "pi-auto-bg",
+    "pi-auto-timer",
+    "pi-auto-core",
     "pi-undo",
     "web-search",
     "pi-wechat-gateway",
@@ -33,7 +36,7 @@
   "scripts": {
     "verify": "bash tools/verify.sh",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "contract": "node pi-mailbox/bin/contract-check.mjs",
+    "contract": "node tests/contracts/contract-check.mjs",
     "list:pkgs": "npm query .workspace | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{for(const p of JSON.parse(s))console.log(p.name+'@'+p.version+'  '+p.path)})\""
   }
 }

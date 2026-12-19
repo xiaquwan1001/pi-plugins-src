@@ -1,4 +1,4 @@
-// 附件路径引用（contract.md §2 语义 8）：读方把 `attachments[]` 复用成 pi 原生 content。
+// 附件路径引用（docs/contract-mailbox.md §2 语义 8）：读方把 `attachments[]` 复用成 pi 原生 content。
 // 全部走**假 pi**（注入 `sendUserMessage`），不真起 pi；每个用例一份临时信箱根 + 一份临时上传目录。
 //
 // 覆盖：①图片 → content 数组含 {type:"image"}；②非图片 → 仍是字符串且含路径；③白名单外/穿越/符号链接

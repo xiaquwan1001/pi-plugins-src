@@ -19,13 +19,18 @@ pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbo
 extensions/
   pi-auto.ts          唯一入口：子进程闸 + 装配 + 事件转接
 src/
-  kit/                纯 Node 公共件：路径/状态契约/投递(wake)/时长解析/句柄(schedule)
   policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder)
   units/session/      开关(auto_switch//auto) + idle（已废弃）/错误轻推 + settle 编排（settle driver）
-  units/timer/        auto_timer(/timer)
-  units/bg/           auto_bg
+  units/boot/         开机简报（hub 开机会话的首轮消息）
+  units/lease/        等待件心跳（hub 会话周期续 lease）
   units/night.ts      夜间提醒（clock driver：只排不定判据）
 ```
+
+**2026-12-19 拆分**：共享运行时（状态根/会话状态/唤醒合并/定时句柄/只读判活契约/进程内共享槽）在 L1 库
+[`pi-auto-core`](../pi-auto-core/)；`auto_timer` + `/timer` 已拆到独立 L2 包 [`pi-auto-timer`](../pi-auto-timer/)；
+`auto_bg` 已拆到独立 L2 包 [`pi-auto-bg`](../pi-auto-bg/)。三个包各自是独立 `pi.extensions`，同一宿主进程里
+经 `pi-auto-core` 的共享槽协作（共享 waker / waiting port / 变化回调）。本包只留 session / night / boot / lease；
+只读判活契约出口 `pi-auto-unattended/contract` 的 ABI（`AUTO_API_VERSION=2`）不变。
 
 分层是机检的（`npm test` 的结构用例 + 跨仓 `contract-check` C8）：`kit` 不 import 单元，
 `policy` 只 import `kit`，**单元之间零 import** —— 交叉需求由入口注入 port（投递、等待件计数、清场、
@@ -50,8 +55,8 @@ src/
 | 工具 / 命令 | 作用 |
 |---|---|
 | `auto_switch on\|off\|status`、`/auto on\|off\|status` | 本会话开关（idle 轻推已废弃默认关闭；开关仍管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场）；`off` = 收工（撤**本会话**的待响计时器与后台命令轮询 + 扣下未投递唤醒；后台命令进程/索引/out.log 一概不动，`on` 或下一个会话重载；`origin:"shared"` 的显式共享件保留，并在文案 `保留 N 条显式共享等待件` 与 `off-cleared.keptShared` 审计里点名）；`off` 带 `next`（+ 可选 `todo`/`human`）= **收工但留下下一批**：在 `<state>/next/<cwd 短哈希>.json` 写一份接手意图 marker（进程退出后才有人接手，裸 `off` 不写；同 cwd 的 `on`、或 `session_start(new/fork)` 且开关开着时销掉）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程。**交棒不在这个工具里**（入口唯一 = `session_handoff`）；`action:"handoff"` 只剩一个 deprecated alias，落 `handoff-deprecated-alias` 审计并在文案里指向新入口 |
-| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒**排它的那个会话**；同一 cwd 默认只留一个（`stack:true` 才并存）。条目自带归属（`sessionId` + `origin`）：`auto_timer` 默认 `origin:"session"`（换会话即休眠），`/timer 与 auto_timer({shared:true})` 是显式跨会话的 `"shared"`。`list` 会单独列一行「另休眠 N 条（其他会话或旧版本遗留）」 |
-| `auto_bg run\|list\|tail\|cancel` | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒**排它的会话**（`auto_bg({shared:true})` 才跨会话）。别的会话的命令照样轮询/超时保底，但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
+| `auto_timer set\|list\|cancel`、`/timer 25m 备注`（**已拆到 `pi-auto-timer`**） | 会话内计时器：到点叫醒**排它的那个会话**；同一 cwd 默认只留一个（`stack:true` 才并存）。条目自带归属（`sessionId` + `origin`）：`auto_timer` 默认 `origin:"session"`（换会话即休眠），`/timer 与 auto_timer({shared:true})` 是显式跨会话的 `"shared"`。`list` 会单独列一行「另休眠 N 条（其他会话或旧版本遗留）」 |
+| `auto_bg run\|list\|tail\|cancel`（**已拆到 `pi-auto-bg`**） | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带日志尾叫醒**排它的会话**（`auto_bg({shared:true})` 才跨会话）。别的会话的命令照样轮询/超时保底，但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认 23:30） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；`PI_AUTO_NIGHT_REMIND=off` 关 |
 | 交接线（默认 35%） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=remind\|manual\|auto\|off`，`manual` 连 off 会话也把这一句递进 agent（默认 `remind` 在 off 会话里只上 UI））；**每条阈值线只触发一次**（无 stage2 升级重复提醒；只有掉回 `阈值 − 5` 重新武装后才可再次提醒；未超阈值/启动时不预注入）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / print / rpc 且 hub provider 不可达）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒（hub 代管会话有 `/v1/handoff` 时 `session_handoff` 可用） |
 | 干完播报（`PI_HUB_BOOT=1` 才有） | 开机会话 `auto_switch off`（含 `off` 带 `next`）时，spawn `pi-wechat-gateway send boot-<目录名> "<摘要>" --priority=now` 往微信发一条 `【完成】<目录> · <HH:MM> · 用时 <Nm>` + `note:`/`next:`/`session <前 8 位>`（≤5 行/≤400 字符），让人看得见「这轮拉起的会话干完了」。同一会话只发一条（`<state>/boot-done/<sessionId>.json` 排他创建）；网关不可用/超时/失败只落审计（`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed`）+ 不改 `off` 语义；免打扰时段归网关自己排队 |
@@ -318,7 +323,7 @@ npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```
 
-跨仓门（在 pi-plugins 检出里跑）：`node pi-mailbox/bin/contract-check.mjs`。
+跨仓门（在 pi-plugins 检出里跑）：`node tests/contracts/contract-check.mjs`。
 
 ## 与 1.x 的差异（迁移必读）
 

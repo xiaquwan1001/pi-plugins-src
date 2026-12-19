@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.11 — 2026-12-19（注释与旧路径引用清理）
+
+- 清理 `extensions/pi-agent-handoff.ts` / `src/providers/hub.ts` 的臃肿注释与旧路径引用；无代码/行为变化；用例 140（+6 人工 skip）未变。
+
 ## 0.13.10 — 2026-12-19（发布面补 docs）
 
 - `files` 补 `"docs"`（README 引用 `docs/demo.png`，此前 tarball 缺图）；无代码/行为变化；用例 140（+6 skip）未变。

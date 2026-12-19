@@ -6,7 +6,7 @@
  * workspace 包。类型真源是 `index.d.mts`，改签名两侧一起改。
  *
  * 边界：本库负责「端点在哪、带什么 token、鉴权头长什么样、是不是本机、是否 hub 代管会话」，
- * 以及 2026-12-18 lane H 收敛的**可选 HTTP 传输面**（`hubFetchJson` / `hubErrorOf` / `HUB_PATHS`）：
+ * 以及**可选 HTTP 传输面**（`hubFetchJson` / `hubErrorOf` / `HUB_PATHS`）：
  * 只做同形搬运（URL 拼接、鉴权头、fetch 注入、调用方显式超时、text→JSON 解析、错误信封解包），
  * **不含业务语义**——超时值、重试谓词、401/404/405 reason 词表、响应字段校验、非 JSON 判定
  * 仍由各消费方（`hubCapability` / `hubSubmit` / `hubProbe` / `hubSpawn` / `hubRequest`）自己决定。

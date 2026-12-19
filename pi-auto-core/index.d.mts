@@ -1,0 +1,145 @@
+/**
+ * pi-auto-core 的类型声明（手写；改签名时与实现一起改）。
+ * `index.mjs` 是纯 Node 共享运行时（仅依赖零依赖 pi-plugin-kit），无扩展、不进 settings.packages。
+ */
+
+export interface AutoState {
+	pid: number;
+	cwd: string;
+	sessionId: string;
+	keepAlive: boolean;
+	rounds: number;
+	outcome: string;
+	phase: string;
+	startedAt: string;
+	updatedAt: string;
+	procStart?: string;
+	handoffStage?: number;
+	handoffPercent?: number | null;
+	handoffReminders?: number;
+	contextPercentMax?: number | null;
+	lastHandoffAt?: string | null;
+	idleNudges?: number;
+	idleDate?: string;
+	idleDueAt?: string | null;
+}
+
+export interface WaitScope {
+	sessionId: string;
+	startedAt: string;
+}
+
+export type WaitOrigin = "session" | "shared";
+
+export interface SessionLiveness {
+	found: boolean;
+	parked: boolean;
+	keepAlive: boolean;
+	phase: string | null;
+	idleDueAt: string | null;
+	pendingTimers: number;
+	pendingBg: number;
+	reasons: string[];
+	problem: string;
+	pendingWork: boolean;
+	inactive: boolean;
+	nextWakeAt: string | null;
+}
+
+export interface ContractOpts {
+	env?: NodeJS.ProcessEnv;
+	agentDir?: string;
+}
+
+export interface DescribeSessionInput extends ContractOpts {
+	pid?: number | null;
+	sessionId?: string | null;
+	cwd?: string | null;
+	now?: number;
+}
+
+export type WakeKind = "timer" | "bg" | "idle" | "nudge" | "handoff" | "night" | "boot";
+export type DeliverAs = "steer" | "followUp";
+
+export interface WakeMessage {
+	text: string;
+	kind?: WakeKind;
+	cwd?: string;
+	dedupeKey?: string;
+	deliverAs?: DeliverAs;
+}
+
+export type SendUserMessage = (text: string, options: { deliverAs: DeliverAs }) => void;
+
+export interface Waker {
+	wake(message: WakeMessage): void;
+	flush(): number;
+	clear(cwd?: string): number;
+	pending(): WakeMessage[];
+	dispose(): void;
+}
+
+export type InheritPolicy = "none" | "adopt" | "own";
+
+export const REHYDRATE_MAX_AGE_MS: number;
+
+export function agentDir(env?: NodeJS.ProcessEnv): string;
+export function audit(fields: Record<string, unknown>): void;
+export function bootConsumedRoot(cwd: string): string;
+export function cwdTag(cwd: string): string;
+export function formatLocal(d: Date): string;
+export function inChildProcess(env?: NodeJS.ProcessEnv): boolean;
+export function localDate(d?: Date): string;
+export function nextMarkerPath(cwd: string): string;
+export function nextMarkerRoot(): string;
+export function pidAlive(pid: number, start?: string): boolean;
+export function procStartTime(pid?: number): string | undefined;
+export function readJson<T = unknown>(file: string): T | null;
+export function shellQuote(value: string): string;
+export function writeJsonAtomic(file: string, value: unknown, opts?: Record<string, unknown>): boolean;
+
+export function initialKeepAlive(env?: NodeJS.ProcessEnv): boolean;
+export function pruneDeadSessionStates(opts?: { selfPid?: number }): { removed: number };
+export function readState(pid?: number): AutoState | null;
+export function removeState(pid?: number): void;
+export function rehydrateState(disk: AutoState | null, cwd: string, sessionId: string, now?: number): AutoState | undefined;
+export function writeState(state: AutoState): boolean;
+
+export function coalesceMs(env?: NodeJS.ProcessEnv): number;
+export function createWaker(send: SendUserMessage, opts?: { coalesceMs?: number; onError?: (error: unknown) => void }): Waker;
+export function mergeWakes(list: WakeMessage[]): { text: string; deliverAs: DeliverAs };
+
+export function once(ms: number, fn: () => void): ReturnType<typeof setTimeout>;
+export function every(intervalMs: number, fn: () => void): ReturnType<typeof setInterval>;
+export function cancel(handle: unknown): void;
+export function unref(handle: unknown): void;
+export function guard(fn: () => void): void;
+
+export function parseAfter(raw: string, now?: Date): Date;
+
+export function inheritPolicyFor(reason: string, parentSession?: string | null): InheritPolicy;
+export function parentSessionOf(ctx: unknown): string | undefined;
+
+export function offerSharedWaker(waker: Waker): void;
+export function getSharedWaker(): Waker | undefined;
+export function clearSharedWaker(waker?: Waker): void;
+export function registerWaitingUnit(kind: string, unit: unknown): void;
+export function getWaitingUnit(kind: string): unknown;
+export function clearWaitingUnit(kind: string, unit: unknown): void;
+export function setWaitingChangeHandler(handler: (() => void) | undefined): void;
+export function clearWaitingChangeHandler(handler?: () => void): void;
+export function notifyWaitingChange(): void;
+
+export const AUTO_API_VERSION: 2;
+export const CONTRACT_VERSION: 2;
+export const DEFAULT_BG_TIMEOUT_MS: number;
+export function agentDirOf(env?: NodeJS.ProcessEnv): string;
+export function autoRoot(opts?: ContractOpts): string;
+export function statePath(pid: number, opts?: ContractOpts): string;
+export function timersPath(pid: number, opts?: ContractOpts): string;
+export function bgIndexPath(pid: number, opts?: ContractOpts): string;
+export function readAutoState(pid: number, opts?: ContractOpts): Record<string, unknown> | null;
+export function readTimerEntries(pid: number, opts?: ContractOpts): Array<Record<string, unknown>>;
+export function readBgEntries(pid: number, opts?: ContractOpts): Array<Record<string, unknown>>;
+export function describeSession(input?: DescribeSessionInput): SessionLiveness;
+export function sessionParked(input?: DescribeSessionInput): boolean;

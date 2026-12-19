@@ -1,22 +1,10 @@
 /**
- * pi-session-registry —— 在线名册（presence）的唯一实现面（仅依赖零依赖 pi-plugin-kit）。
- *
- * 本文件是纯 JS（`.mjs`）+ 手写 `registry.d.mts`：发布出口 `pi-session-registry/lib` 要从
- * `node_modules` 被纯 Node 直接 import，只依赖零 runtime 依赖的 `pi-plugin-kit`，不 import 宿主 pi。
- * 类型真源是 `registry.d.mts`；改签名两侧一起改。
- *
- * 磁盘布局保持与 pi-mailbox 完全兼容：`<mailboxRoot>/presence/<pid>.json`。根解析优先级照搬
- * `pi-mailbox/src/paths.mjs#mailboxRoot()`：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX`
- * > `<agent dir>/mailbox`；取值里的 `~` / `~/x` 展开成 home、空白按未设。注意这里不发出弃用警告
- * （库面仅依赖零依赖 pi-plugin-kit，警告只属于 pi-mailbox 的兼容层）。
- *
- * 判活/扫描/写盘判据逐条对照旧实现（迁移时不许改行为）：
- *   - `readPresence` / `listPresence` ← `pi-mailbox/src/presence.mjs`（坏件 fail-open，90s 过期默认）；
- *   - `writePresenceFile` ← `pi-mailbox/src/contract.mjs`（tmp + rename + fsync 目录，mode 0644）；
- *   - `collectPresenceGarbage` ← `pi-mailbox/src/gc.ts`（死 pid 且 mtime 超 5 分钟宽限；自己的 pid 永不删）；
- *   - `canonPath` / `peersInCwd` / `isSubagentRunSessionFile` / `isDescendantProcess` /
- *     `peerSessionPresence` / `listLivePresence` ← `pi-peer-agent/src/state.mjs`
- *     （`listLivePresence` 另加 `procStart` 与现读比对：有值且不符即剔除，防 pid 复用）。
+ * pi-session-registry —— 在线名册（presence）的唯一实现面（纯 `.mjs` + 手写 `registry.d.mts`）。
+ * 磁盘布局兼容 pi-mailbox：`<mailboxRoot>/presence/<pid>.json`；根解析 `PI_MAILBOX_DIR` >
+ * `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `<agent dir>/mailbox`（`~` 展开、空白按未设）。
+ * 判活/扫描/写盘判据逐条对照原实现：坏件 fail-open、90s 过期；tmp+rename+fsync、mode 0644；
+ * 死 pid 且 mtime 超 5 分钟宽限、自己的 pid 永不删；`procStart` 比对防 pid 复用。
+ * 发布出口 `pi-session-registry/lib` 从 node_modules 被纯 Node import，只依赖零依赖 pi-plugin-kit。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +17,7 @@ export const REGISTRY_API_VERSION = 1;
 /** 名册条目里读方真正依赖的必填字段（与 `contractVersion: 2` 的 presence 表一致）。 */
 export const PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"];
 
-/** presence 字段契约版本（与 pi-mailbox contract.md 的 `contractVersion` 同值）。 */
+/** presence 字段契约版本（与 `docs/contract-mailbox.md` 的 `contractVersion` 同值）。 */
 export const PRESENCE_CONTRACT_VERSION = 2;
 
 /** writer 扩展的心跳间隔（15s）。 */

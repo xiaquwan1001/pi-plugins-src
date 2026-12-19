@@ -7,10 +7,10 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, nextMarkerPath, statePath } from "../../kit/paths.ts";
+import { audit, nextMarkerPath, statePath } from "pi-auto-core";
 import { notifyTag } from "pi-plugin-kit";
 import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
-import type { AutoState } from "../../kit/state.ts";
+import type { AutoState } from "pi-auto-core";
 import type { BootDoneUnit } from "./boot-done.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { clearNextMarker, writeNextMarker } from "./marker.ts";

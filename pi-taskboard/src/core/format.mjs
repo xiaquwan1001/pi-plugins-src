@@ -1,0 +1,81 @@
+// core/format.mjs —— 任务板文本格式化（CLI/工具输出共用）。
+import { TERMINAL } from "./lifecycle.mjs";
+
+export function formatTaskTag({ task, token }) {
+	return `【pi:taskboard:task】 id=${task.id} attempt=${task.attempt} token=${token}`;
+}
+
+export function formatClaimText(result) {
+	const t = result.task;
+	const lines = [
+		formatTaskTag({ task: t, token: result.token }),
+		`id: ${t.id}  state: ${t.state}  attempt: ${result.attempt}/${t.max_attempts}  ttl: ${result.ttlSec}s`,
+		`board: ${t.board}  cwd: ${t.cwd}  role: ${t.role}`,
+		`title: ${t.title}`,
+	];
+	if (t.acceptance) lines.push(`acceptance: ${t.acceptance}`);
+	if (t.spec) lines.push("spec:", t.spec);
+	if (Array.isArray(t.locks) && t.locks.length) lines.push(`locks: ${t.locks.map((l) => `${l.resource}:${l.amount}`).join(", ")}`);
+	lines.push(`next: taskboard progress/done/heartbeat ${t.id} --token ${result.token}`);
+	return lines.join("\n");
+}
+
+export function formatListText(result) {
+	if (!result.ok) return `${result.reason}: ${result.message}`;
+	if (!result.tasks.length) return "(no tasks)";
+	const lines = ["ID                 STATE      LVL PRI ATT  PROG  BOARD                TITLE"];
+	for (const t of result.tasks) {
+		const flags = [
+			t.overdue ? "OVERDUE" : null,
+			t.stale ? "STALE" : null,
+			t.archived ? "ARCHIVED" : null,
+			t.state === "done" && t.gate === "unverified" ? "UNVERIFIED" : null,
+			!TERMINAL.has(t.state) && !String(t.acceptance ?? "").trim() ? "NO_ACCEPTANCE" : null,
+		]
+			.filter(Boolean)
+			.join(",");
+		lines.push(
+			`${t.id.padEnd(18)} ${t.state.padEnd(10)} ${String(t.level ?? "p2").padEnd(3)} ${String(t.priority).padStart(3)} ${String(t.attempt).padStart(2)}/${String(t.max_attempts).padEnd(2)} ${String(t.progress).padStart(3)}%  ${t.board.slice(0, 20).padEnd(20)} ${t.title}${flags ? ` [${flags}]` : ""}`,
+		);
+	}
+	return lines.join("\n");
+}
+
+export function formatShowText(result) {
+	if (!result.ok) return `${result.reason}: ${result.message}`;
+	const t = result.task;
+	const lines = [
+		`id: ${t.id}  state: ${t.state}  board: ${t.board}  cwd: ${t.cwd}`,
+		`title: ${t.title}`,
+		`role: ${t.role}  level: ${t.level ?? "p2"}  priority: ${t.priority}  attempt: ${t.attempt}/${t.max_attempts}  progress: ${t.progress}%`,
+		`deps: ${t.deps.length ? t.deps.join(",") : "-"}  waiting_on: ${t.waiting_on.length ? t.waiting_on.map((w) => `${w.id}(${w.state})`).join(",") : "-"}`,
+		`locks: ${t.locks.length ? t.locks.map((l) => `${l.resource}:${l.amount}`).join(",") : "-"}`,
+	];
+	if (t.due_at) lines.push(`due_at: ${t.due_at}${t.overdue ? " (OVERDUE)" : ""}`);
+	if (t.expires_at) lines.push(`expires_at: ${t.expires_at}${t.stale ? " (STALE)" : ""}`);
+	if (t.archived_at) lines.push(`archived_at: ${t.archived_at} (rotated)`);
+	if (t.progress_note) lines.push(`progress_note: ${t.progress_note.replace(/\n/g, " ⏎ ")}`);
+	if (t.lease) lines.push(`lease: ${t.lease.owner ?? "?"} session=${t.lease.session_id ?? "-"} pid=${t.lease.pid ?? "-"} expires=${t.lease.expires_at}`);
+	if (t.reservation) lines.push(`reservation: worker_session=${t.reservation.worker_session_id ?? "-"} expires=${t.reservation.expires_at}`);
+	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);
+	if (t.queue_reason) lines.push(`queue_reason: ${t.queue_reason}`);
+	if (t.needs) lines.push(`needs: ${t.needs}`);
+	if (t.last_error) lines.push(`last_error: ${t.last_error}`);
+	if (t.acceptance) lines.push(`acceptance: ${t.acceptance.replace(/\n/g, " ⏎ ")}`);
+	if (t.result_summary) lines.push(`result: ${t.result_summary.replace(/\n/g, " ⏎ ")}`);
+	if (t.gate) lines.push(`gate: ${t.gate}`);
+	if (Array.isArray(t.evidence) && t.evidence.length) lines.push(`evidence: ${t.evidence.join(" ; ")}`);
+	if (Array.isArray(t.artifacts) && t.artifacts.length) lines.push(`artifacts: ${t.artifacts.join(" ; ")}`);
+	if (t.spec) lines.push("spec:", t.spec);
+	if (result.events?.length) {
+		lines.push("events:");
+		for (const e of result.events.slice(-8)) lines.push(`  ${e.ts} ${e.event}${e.attempt ? ` a${e.attempt}` : ""}${e.actor ? ` by ${e.actor}` : ""}`);
+	}
+	return lines.join("\n");
+}
+
+export function formatResultText(result) {
+	if (!result.ok) return `${result.reason}: ${result.message}`;
+	return `${result.task.state} ${result.task.id} attempt=${result.task.attempt}${result.idempotent_replay ? " (replay)" : ""}`;
+}
+

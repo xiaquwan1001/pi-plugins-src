@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { readJobRc } from "../src/units/bg/store.ts";
+import { readJobRc } from "../src/store.ts";
 
 function withRcFile(content, fn) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-auto-rc-"));

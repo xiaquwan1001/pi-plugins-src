@@ -12,47 +12,10 @@
  */
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { fmtBytes, notify, normalizeGuardInstance, statSize } from "./guard-utils.mjs";
 
-export const fmtBytes = (bytes) => {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
-};
-
-export const notify = (ctx, message, level) => {
-  if (!ctx) return;
-  try {
-    ctx.ui.notify(message, level);
-  } catch {
-    /* notify 不是关键路径 */
-  }
-};
-
-function statSize(file) {
-  try {
-    return fs.statSync(file).size;
-  } catch {
-    return null;
-  }
-}
-
-/** 实例值规范化折叠的一次性告警（与 `src/paths.mjs:warnInstanceFold` 同一口径；只提示，不改判定）。 */
-let guardInstanceFoldWarned = false;
-function normalizeGuardInstance(raw) {
-  const text = String(raw ?? "");
-  if (text === "") return "";
-  const normalized = text.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 32);
-  if (normalized !== text && !guardInstanceFoldWarned) {
-    guardInstanceFoldWarned = true;
-    console.warn(
-      `🛟 实例值 ${JSON.stringify(text)} 被规范化折叠成 ${JSON.stringify(normalized)}（只留 [A-Za-z0-9_.-]、最长 32 字符）；` +
-        "不同原始值可能落到同一身份，宿主要给每个会话唯一且合规的实例值。",
-    );
-  }
-  return normalized;
-}
+// 纯 helper 实现在 ./guard-utils.mjs；保留既有导出名，命令面与测试的 import 路径不变。
+export { fmtBytes, notify } from "./guard-utils.mjs";
 
 /**
  * 装配一份守卫：注册 6 个钩子，返回命令面需要的三个接缝。

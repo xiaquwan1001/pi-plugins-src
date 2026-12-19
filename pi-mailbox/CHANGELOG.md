@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0 — 2026-12-19（发布面收口：契约 gate/快照/契约文档外置）
+
+- 破坏性发布面：`bin/contract-check.mjs`、`bin/contract-c29.mjs`、`bin/core-exports.snapshot.txt`、`contract.md` 移出 tarball；契约门迁到仓级 `tests/contracts/`，契约文档迁 `docs/contract-mailbox.md`（仓外引用 `pi-mailbox/contract.md` 会断）。
+- README/测试内的路径引用同步；无产品行为变化；用例 144 未变。
+
 ## 0.12.8 — 2026-12-19（发布面补 docs）
 
 - `files` 补 `"docs"`（README 引用 `docs/demo.png`，此前 tarball 缺图）；无代码/行为变化；用例 144 未变。

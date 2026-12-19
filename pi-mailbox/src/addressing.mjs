@@ -13,7 +13,7 @@
  * 类型真源是 `addressing.d.mts`；改签名两侧一起改。
  *
  * 与 `pi-wechat-gateway` 的关系：它**故意**保持独立实现（卖点是「不装 pi-mailbox 也能用」），
- * 两份根解析/名册扫描由 `bin/contract-check.mjs` 的 C1 / C27 对拍 —— 那是刻意的双实现 + 机检，
+ * 两份根解析/名册扫描由 `tests/contracts/contract-check.mjs` 的 C1 / C27 对拍 —— 那是刻意的双实现 + 机检，
  * 不是漏掉的重构。
  */
 export {

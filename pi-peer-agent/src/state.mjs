@@ -1,7 +1,7 @@
 /**
  * state.mjs —— 本服务的落账面：ledger / audit / 配额读数 / presence 只读与 mailbox 投递。
  *
- * 边界（PLAN §4/§6 lane D）：`<agentDir>/state/session-spawn/**` 的唯一写者就是本包。
+ * 边界（PLAN §4/§6）：`<agentDir>/state/session-spawn/**` 的唯一写者就是本包。
  * ledger 的用途只有两个：`--list`（本服务拉起过谁）与配额读数（本小时建过几个）。
  * **它不参与幂等判定**：v1 的幂等完全归 hub（PLAN §2.4/§4），本地命中不能当成功凭证。
  * 失败口径跟 pi-plugin-kit 一致：读不到 = 没有（不抛）；写失败只影响这一次落账，不掩盖原始结果。
@@ -9,7 +9,7 @@
  * 名册读写判据（2026-12-18 起）统一来自 `pi-session-registry/lib`：本文件不再自带
  * `listLivePresence` / `pidAlive` / `canonPath` / `peersInCwd` / `peerSessionPresence` /
  * `isSubagentRunSessionFile` / `isDescendantProcess` / `mailboxRoot` 的第二份实现，只 import + re-export；
- * 复用判据 `pickReusablePeer` 也于 2026-12-19 下沉同一库，本地只转出；
+ * 复用判据 `pickReusablePeer` 也下沉同一库，本地只转出；
  * 本地保留 ledger 合并（`peerSessionsInCwd`）与 mailbox 投递。
  */
 import crypto from "node:crypto";

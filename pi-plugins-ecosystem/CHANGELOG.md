@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.19 — 2026-12-19（catalog 刷新：新增 3 包 + 版本同步）
+
+- catalog 刷新：收录 `pi-auto-core@0.1.0` / `pi-auto-timer@0.1.0` / `pi-auto-bg@0.1.0`（L1 lib + L2 插件）；同步 pi-auto 7.0.0 / mailbox 0.13.0 / taskboard 0.3.9 / web-search 0.5.6 / session-integrity 0.10.7 / agent-handoff 0.13.11 / session-registry 0.1.6 / peer-agent 0.6.9 / file-write-guard 0.5.7 / wechat-gateway 0.10.7 / hub-client 0.1.5 / mcp-stdio-server 0.2.4 + 自版本 0.3.19。
+- 测试夹具同步（libs 列表含 pi-auto-core；mailbox 版本断言更新）；用例 23 未变。
+
 ## 0.3.18 — 2026-12-19（catalog 刷新）
 
 - catalog 刷新：mailbox 0.12.8 / project-rules 0.2.0 / handoff 0.13.10 / file-write-guard 0.5.6 / web-search 0.5.5 + 自版本 0.3.18；同步测试夹具版本断言；用例 23 未变。

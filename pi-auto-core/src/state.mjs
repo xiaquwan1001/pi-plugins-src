@@ -1,0 +1,106 @@
+/**
+ * 会话状态契约：`session-<pid>.json` 的字段、读盘/回灌规则。
+ * 唯一写口是 pi-auto 的 `units/session/runtime.ts` 的 `saveState()`（其他单元只读）。
+ *
+ * 为什么还要文件：`/new`、`/reload`、交棒都是**同一进程换扩展实例**（pid 不变），模块级状态随之重建；
+ * 夜间提醒与「开关关着就不叫醒」也要读盘判开关。
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { autoRoot, pidAlive, procStartTime, readJson, statePath, writeJsonAtomic } from "./paths.mjs";
+
+/** 回灌的兜底新鲜度闸：只在状态文件没写 `procStart`（旧版扩展写下的）时生效。 */
+export const REHYDRATE_MAX_AGE_MS = 10 * 60_000;
+
+export function readState(pid = process.pid) {
+	return readJson(statePath(pid));
+}
+
+/** 唯一的写盘口径（调用方先补 `procStart`）。 */
+export function writeState(state) {
+	return writeJsonAtomic(statePath(state.pid), state);
+}
+
+export function removeState(pid = process.pid) {
+	try {
+		fs.rmSync(statePath(pid), { force: true });
+	} catch {
+		/* ignore */
+	}
+}
+
+/**
+ * 清掉死进程留下的 `session-<pid>.json`：`session_start` 调一次（不做定时 GC）。
+ * 文件名里的 pid 与文件内 `procStart` 对不上当前 `/proc/<pid>` ⇒ 删；跳过本进程与读不出的文件。
+ */
+export function pruneDeadSessionStates(opts = {}) {
+	const selfPid = opts.selfPid ?? process.pid;
+	let names = [];
+	try {
+		names = fs.readdirSync(autoRoot());
+	} catch {
+		return { removed: 0 };
+	}
+	let removed = 0;
+	for (const name of names) {
+		const match = /^session-(\d+)\.json$/.exec(name);
+		if (!match) continue;
+		const pid = Number(match[1]);
+		if (pid === selfPid) continue;
+		const file = path.join(autoRoot(), name);
+		const disk = readJson(file);
+		if (!disk) continue;
+		if (pidAlive(pid, disk.procStart ?? undefined)) continue;
+		try {
+			fs.rmSync(file, { force: true });
+			removed += 1;
+		} catch {
+			/* 删不掉就留到下一次 session_start */
+		}
+	}
+	return { removed };
+}
+
+/** 首会话的开关：默认开，`PI_AUTO_DEFAULT_ON=0|off|false|no` 可关。 */
+export function initialKeepAlive(env = process.env) {
+	const raw = (env.PI_AUTO_DEFAULT_ON ?? "").trim().toLowerCase();
+	if (!raw) return true;
+	return !(raw === "0" || raw === "off" || raw === "false" || raw === "no");
+}
+
+/**
+ * 换会话回灌：只保留「跨会话累计的账」，重置属于这一次会话的字段。
+ * 判据：同 pid + 同 cwd + 进程身份（`procStart` 相同；旧文件缺 procStart 时用 10 分钟新鲜度兜底）。
+ */
+export function rehydrateState(disk, cwd, sessionId, now = Date.now()) {
+	if (!disk || disk.pid !== process.pid || disk.cwd !== cwd) return undefined;
+	const own = procStartTime();
+	if (disk.procStart && own) {
+		if (disk.procStart !== own) return undefined;
+	} else {
+		const stamp = Date.parse(String(disk.updatedAt ?? ""));
+		if (!Number.isFinite(stamp) || now - stamp > REHYDRATE_MAX_AGE_MS) return undefined;
+	}
+	const startedAt = new Date(now).toISOString();
+	if (disk.sessionId === sessionId) {
+		return { ...disk, sessionId, rounds: 0, outcome: "completed", phase: "start", idleDueAt: null, startedAt };
+	}
+	return {
+		...disk,
+		sessionId,
+		keepAlive: initialKeepAlive(),
+		rounds: 0,
+		outcome: "completed",
+		phase: "start",
+		idleDueAt: null,
+		idleNudges: undefined,
+		idleDate: undefined,
+		handoffStage: undefined,
+		handoffPercent: undefined,
+		handoffReminders: undefined,
+		contextPercentMax: undefined,
+		lastHandoffAt: undefined,
+		startedAt,
+	};
+}

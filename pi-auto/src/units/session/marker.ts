@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, nextMarkerPath, nextMarkerRoot, procStartTime, readJson, writeJsonAtomic } from "../../kit/paths.ts";
+import { audit, nextMarkerPath, nextMarkerRoot, procStartTime, readJson, writeJsonAtomic } from "pi-auto-core";
 
 /** marker 形状（`version:1`，字段名与语义冻结，见 PLAN §1.1）。 */
 export interface NextMarker {

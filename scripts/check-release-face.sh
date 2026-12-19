@@ -13,7 +13,7 @@
 # 口径（判据为什么长这样）：
 #   - registry.tsv 是 SSOT：第 3 列物理路径、第 4 列原位软链、第 6 列 install 段（settings.json / npm / systemd user /
 #     CLI）。README 里这些只是文字，只有机检才能证明「照着 registry 找得到 / 装得上」。
-#   - npm 段的三种合法形态与 pi-mailbox/bin/contract-check.mjs 的 C25 同源：`npm:pkg@ver`（已发布 =
+#   - npm 段的三种合法形态与 tests/contracts/contract-check.mjs 的 C25 同源：`npm:pkg@ver`（已发布 =
 #     package.json version）、`npm:pkg@ver（本地 X 未发布）`（ver 已发布、X = package.json）、`npm:pkg（未发布）`。
 #     这里不联网，不向 npm 求证，只保证「registry 与 package.json 自洽」。
 #   - 「用例 N」= `node --test` 的 `ℹ tests`（该包用例**总数**，与网络/环境无关，所以能当基线）；

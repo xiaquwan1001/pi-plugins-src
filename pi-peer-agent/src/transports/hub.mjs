@@ -7,8 +7,8 @@
  *
  * 端点解析（`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按回环算）；token
  * `PI_HUB_TOKEN` > `~/.config/pi-hub/token`）与 HTTP 机械搬运（`hubFetchJson` / `hubErrorOf` /
- * `HUB_PATHS`）已委托 L1 `pi-hub-client`（2026-12-18 lane B / lane H）；本包保留自己的失败语义
- * （`HUB_TIMEOUT_MS` / 掉 `from` 重试 / 401·404·405 词表与 handoff 不同，不在库层合并）。
+ * `HUB_PATHS`）委托 L1 `pi-hub-client`；本包保留自己的失败语义（`HUB_TIMEOUT_MS` / 掉 `from`
+ * 重试 / 401·404·405 词表与 handoff 不同，不在库层合并）。
  *
  * 幂等：**完全交给 hub**（`(from, sha256(brief))` 10 min，进程内表）。`200` 表示命中 hub 幂等，
  * 回同一个 `id`；本包不建第二张表（PLAN §2.4/§8）。

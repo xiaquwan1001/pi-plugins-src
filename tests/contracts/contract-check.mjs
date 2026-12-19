@@ -1,51 +1,20 @@
 #!/usr/bin/env node
 // 跨仓契约 gate（唯一机检真源，不含产品逻辑）——「同一条判据下次自动红」。
-//
-// 用法：node pi-mailbox/bin/contract-check.mjs
-// 输出：PASS|FAIL <id> <证据>，末行 `SUMMARY pass=N fail=N`
-// 退出码：0 全过 / 1 有 FAIL / 77 诚实 SKIP（脚本自身位置向上找不到 pi-plugins 根，如 CI 单仓 checkout）
-// 注意：公开快照仓是「完整 monorepo 但无 registry.tsv」，根判定成立、只有 C25 诚实 SKIP ⇒ 退出码仍是 0。
-//
-// 纪律：
-//   - 每条检查只读源码或 import 模块做**行为**断言，不改任何产品代码；
-//   - 不联网、不依赖本机历史数据，临时目录一律 mkdtemp 并在 finally 里删；
-//   - 拿不到前提（文件/函数不存在）一律 FAIL，不许 SKIP 冒充通过；唯一 SKIP 是「不在 pi-plugins 检出里」。
-//
-// 检查项以 2026-12-05 的 C1–C13 契约为底，
-// 删掉 4 个退役插件（sub-view / sessions-index / undo / review-chain）的 7 条：
-//   C1 4 份 mailboxRoot 行为同式 · C2 contract.md 与读方版本一致 · C3 读方无多处硬编码信箱根
-//   C4 core.mjs CORE_API_VERSION 冻结面 · C5 autoRoot() 行为
-//   C6 pi-auto 路径口径（state/timers/bg 同根）· C7 pi-auto 不再当信箱写方 · C8 pi-auto 单元分层
-//   C9 wechat 依赖精确版本
-//   C10 wechat vendor 探针 · C11 handoff 无补丁 + 只读探测 · C12 handoff validate 三步
-//   C13 write-guard 缺 truncation 按截断
-// 2026-12-06 衔接整改批新增（handoff × pi-auto × mailbox 的这条链路本身进 gate）：
-//   C14 /handoff-new 命令名同源 · C15 brief 32 KiB 上限同源 + 命令通道拒绝
-//   C16 pi-auto 会话状态回灌不变量 · C17 pi-auto 无 tmux/守护进程残留
-// 2026-12-07 pi-auto 2.0（单元化 + 自唤醒改走 pi.sendUserMessage）：
-//   C1 去 pi-auto 写方；C6 bash↔TS 对拍（lib.sh 1.0 已删）改为同根路径口径；
-//   C7/C8 plan.json 两条（plan.json 1.0 已删）改为「不自写信箱」「单元分层」；C17 CLI 停滞支改为残留检查。
-// 2026-12-07 信箱契约收敛（审计 §2.2/§2.4）：C1 改为「pi-mailbox/contract 本体 + wechat 独立实现」同式；
-//   C3 判定面随拆文件扩到 index.ts + src/。
-// 2026-12-07b：pi-session-lock / pi-session-follow 整体退役（改为 pi-session-integrity，不再收发信箱），
-//   C1 去掉两个转出出口、C4 冻结面改指 pi-session-integrity/core.mjs。
-// 2026-12-08 第 6 轮审计（§4 缺失项）新增：C19 systemd 单元模板可渲染（假 node/假包根调 renderUnit，
-//   不 spawn systemd）；C 编号 C1–C19 连续。
-// 2026-12-09 P2 收口批新增（C20–C24）：presence 必填集 doc⊇code / core.mjs 导出名快照 /
-//   MCP 错误码对拍 / pi-auto 状态 schema / 批合并单点。C21 快照用 `--update-snapshot` 显式重生。
-// 2026-12-09 第 7 轮审计新增（C25–C26）：registry `npm:` 段 ↔ package.json（离线，含「本地 X 未发布」）/
-//   CI packages matrix ↔ 根 workspaces（双向差集为空）。两条件只解析仓内文件，无网也能跑。
-// 2026-12-13 门禁补齐批新增 C29：pi-auto `next/<cwdTag>.json` marker 形状 ↔ 仓外 `handoff-watch` 契约
-//   （真源 PLAN `handoff-watcher-20261210` §1.1）。快照与纯函数在 `bin/contract-c29.mjs`。
-// 2026-12-16 跨插件协作/兼容审计新增 C30–C32：spawn provider key/版本失配（peer-agent）/
-//   orchestrator 配额读数与 peer-agent ledger 阈值、计数同式 / 发布面无 `export *` 内部泄漏。
-//   C1/C28 扩到独立读方（peer-agent / orchestrator）。
-// 2026-12-17 pi-orchestrator 退役：目录保留为只读源码归档，不再进 workspace/catalog/ci-matrix/注册面；
-// 2026-12-17 二轮：pi-orchestrator 目录从本机彻底删除，C30/C31 与其只读对拍一并移除。
-// 2026-12-18 插件协作边界裁定新增 C33：handoff ↔ peer-agent 两份 hub 端点解析行为对拍
-//   （env 优先级/回环归一/token 来源/attach 回退主 token 文件）+ minBriefChars/maxBriefBytes 常量对齐。
-// 2026-12-18 capability-converge3 lane H 新增 C34：hub HTTP 传输层单一面（pi-hub-client#hubFetchJson/
-//   hubErrorOf/HUB_PATHS）对拍 timeout/非 JSON/401/掉 from 重试分支 + 三消费方失败语义保持。
+// 用法：node tests/contracts/contract-check.mjs
+// 输出：PASS|FAIL <id> <证据>，末行 `SUMMARY pass=N fail=N`；退出码 0 全过 / 1 有 FAIL / 77 诚实 SKIP
+// （脚本向上找不到 pi-plugins 根，如 CI 单仓 checkout；快照仓无 registry.tsv 时只有 C25 诚实 SKIP，退出码仍 0）
+// 纪律：只读源码或 import 做行为断言、不改产品代码；不联网、临时目录 mkdtemp 并在 finally 删；
+// 拿不到前提一律 FAIL，不许 SKIP 冒充通过；唯一 SKIP 是不在 pi-plugins 检出里。
+// 检查项（C1–C34；增删检查时同步这里与末尾 checks 表）：
+//   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
+//   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
+//   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
+//   C14–C17 /handoff-new 同源 / brief 32 KiB 上限 / 会话状态回灌 / 无 tmux 残留
+//   C18–C24 MCP 协议版本 / systemd 渲染 / presence 必填集 / core 导出快照 / MCP 错误码 / auto 状态 schema / 批合并单点
+//   C25–C28 registry↔package.json / CI 矩阵↔workspaces / presence 列表同式 / 名册入口唯一
+//   C29 next/*.json marker 形状↔handoff-watch（纯函数在 `tests/contracts/contract-c29.mjs`）
+//   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
+// C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -93,7 +62,7 @@ if (!ROOT) {
 if (process.argv.includes("--update-snapshot")) {
 	const coreFile = path.join(ROOT, "pi-session-integrity/core.mjs");
 	const keys = Object.keys(await import(pathToFileURL(coreFile).href)).sort();
-	const target = path.join(ROOT, "pi-mailbox/bin/core-exports.snapshot.txt");
+	const target = path.join(ROOT, "tests/contracts/core-exports.snapshot.txt");
 	fs.writeFileSync(target, `${keys.join("\n")}\n`);
 	console.log(`WROTE ${path.relative(ROOT, target)}（${keys.length} 个导出名）`);
 	process.exit(0);
@@ -262,9 +231,9 @@ async function checkMailboxRoots() {
 
 async function checkContractDoc() {
 	const id = "C2 contract.md 与读方版本一致";
-	const doc = read("pi-mailbox/contract.md");
+	const doc = read("docs/contract-mailbox.md");
 	if (!doc) {
-		bad(id, "pi-mailbox/contract.md 不存在");
+		bad(id, "docs/contract-mailbox.md 不存在");
 		return;
 	}
 	let readerVersion;
@@ -418,7 +387,7 @@ async function checkAutoPaths() {
 /** C7：pi-auto 自唤醒不再写文件信箱（`pi.sendUserMessage` 直投）；写方清单与源码双向对拍。 */
 function checkAutoNoMailboxWriter() {
 	const id = "C7 pi-auto 不再是信箱写方";
-	const contract = read("pi-mailbox/contract.md") ?? "";
+	const contract = read("docs/contract-mailbox.md") ?? "";
 	const inDoc = /\|\s*\d+\s*\|[^\n]*pi-auto[^\n]*enqueueMailbox/.test(contract);
 	/** 去注释后的源码（注释里写「以前绕信箱」不算写方）。 */
 	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
@@ -1020,7 +989,7 @@ function checkPresenceRequired() {
 		bad(id, "pi-session-registry/src/registry.mjs 未解析出 PRESENCE_REQUIRED");
 		return;
 	}
-	const doc = read("pi-mailbox/contract.md") ?? "";
+	const doc = read("docs/contract-mailbox.md") ?? "";
 	// 2026-12-12 修：原判据把标题钉成字面量 `## 1. \`presence/`，contract.md 把路径锚成
 	// `<root>/presence/…`（docs 门 C 腿要求锚点）后整段解析不到 ⇒ C20 变成恒红。
 	// 改成结构性匹配：`## 1.` 段标题里出现 `presence/` 即可，段尾仍是下一个 `## `。
@@ -1037,10 +1006,10 @@ function checkPresenceRequired() {
 /** C21：pi-session-integrity/core.mjs 的导出名冻结面（Object.keys 排序后逐行）；快照文件是唯一真源。 */
 async function checkCoreExportSnapshot() {
 	const id = "C21 core.mjs 导出名快照";
-	const snapshotRel = "pi-mailbox/bin/core-exports.snapshot.txt";
+	const snapshotRel = "tests/contracts/core-exports.snapshot.txt";
 	const snapshot = read(snapshotRel);
 	if (snapshot === undefined) {
-		bad(id, `缺 ${snapshotRel}（用 node pi-mailbox/bin/contract-check.mjs --update-snapshot 重生）`);
+		bad(id, `缺 ${snapshotRel}（用 node tests/contracts/contract-check.mjs --update-snapshot 重生）`);
 		return;
 	}
 	let keys;
@@ -1101,7 +1070,7 @@ async function checkMcpErrorCodes() {
 	else bad(id, drift.join(" | "));
 }
 
-/** C23：pi-auto 状态 schema 快照（增删字段都必须显式过一遍契约门）。 */
+/** C23：pi-auto 状态 schema 快照（共享运行时在 pi-auto-core；形状冻结在 pi-auto-core/index.d.mts）。 */
 async function checkAutoStateSchema() {
 	const id = "C23 pi-auto AutoState schema 快照";
 	const AUTO_STATE_FIELDS = [
@@ -1124,9 +1093,9 @@ async function checkAutoStateSchema() {
 		"idleDate",
 		"idleDueAt",
 	];
-	const src = read("pi-auto/src/kit/state.ts");
+	const src = read("pi-auto-core/index.d.mts");
 	if (src === undefined) {
-		bad(id, "pi-auto/src/kit/state.ts 不存在");
+		bad(id, "pi-auto-core/index.d.mts 不存在");
 		return;
 	}
 	const block = /export interface AutoState\s*\{([\s\S]*?)\n\}/.exec(src)?.[1];
@@ -1151,7 +1120,7 @@ async function checkAutoStateSchema() {
 function checkMergeBatchSingle() {
 	const id = "C24 批合并单点（mailbox/wake 同调 kit.mergeBatch）";
 	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
-	const consumers = ["pi-mailbox/src/delivery.ts", "pi-auto/src/kit/wake.ts"];
+	const consumers = ["pi-mailbox/src/delivery.ts", "pi-auto-core/src/wake.mjs"];
 	const problems = [];
 	for (const rel of consumers) {
 		const src = read(rel);
@@ -1246,9 +1215,9 @@ function checkPresenceEntryUnique() {
 		"pi-wechat-gateway/src/config.ts", // 独立实现 wechat 的根解析（C1 对拍）
 		"pi-wechat-gateway/src/presence.ts", // 刻意的独立实现，C27 对拍
 		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
-		"pi-session-registry/src/registry.mjs", // 名册零依赖库（2026-12-18 lane A：presence 路径/读写/GC 的唯一实现）
+		"pi-session-registry/src/registry.mjs", // 名册零依赖库（presence 路径/读写/GC 的唯一实现）
 		"pi-session-registry/extensions/pi-session-registry.ts", // 名册 writer 扩展（经库的 presenceDir() 算路径并原子写，不另造口径）
-		"pi-mailbox/bin/contract-check.mjs", // 本门自己的判据文本
+		"tests/contracts/contract-check.mjs", // 本门自己的判据文本
 	]);
 	const patterns = [
 		new RegExp(`${"presence"}[/\\\\][^\`"']*\\.json`),
@@ -1408,7 +1377,7 @@ function checkCiMatrixWorkspaces() {
  * （它只 glob `next/*.json`、以文件内的 `cwd` 为准），所以字段增删不能只靠包内用例兜——契约冻结在
  * PLAN `handoff-watcher-20261210` §1.1。
  *
- * 本函数只负责「去哪读形状」，快照与对拍在 `bin/contract-c29.mjs` 的 `EXPECTED_KEYS`/`compareShape`
+ * 本函数只负责「去哪读形状」，快照与对拍在 `tests/contracts/contract-c29.mjs` 的 `EXPECTED_KEYS`/`compareShape`
  * （gate.sh 的 D2 阴性控制直接 import 那两个纯导出，所以那边不读盘）。
  * 读顺序：① pi-auto 自己的用例里 `Object.keys(m).sort(), [...]` 断言（写方对外的自我声明）；
  * ② 退回写点 `pi-auto/src/units/session/marker.ts` 的 `NextMarker` 接口字段（`src/kit/paths.ts` 只造路径、
@@ -1447,7 +1416,7 @@ async function checkNextMarkerShape() {
 		[
 			added.length ? `新增 ${added.join(",")}` : "",
 			missing.length ? `删除 ${missing.join(",")}` : "",
-			`契约真源 PLAN handoff-watcher-20261210 §1.1；快照名单在 pi-mailbox/bin/contract-c29.mjs EXPECTED_KEYS（${EXPECTED_KEYS.length} 个字段，读自${source}）`,
+			`契约真源 PLAN handoff-watcher-20261210 §1.1；快照名单在 tests/contracts/contract-c29.mjs EXPECTED_KEYS（${EXPECTED_KEYS.length} 个字段，读自${source}）`,
 		]
 			.filter(Boolean)
 			.join(" | "),
@@ -1654,7 +1623,7 @@ async function checkHubEndpointResolvers() {
 }
 
 /**
- * C34：hub HTTP 传输层收敛对拍（2026-12-18 lane H）——`pi-hub-client#hubFetchJson/hubErrorOf/HUB_PATHS`
+ * C34：hub HTTP 传输层收敛对拍——`pi-hub-client#hubFetchJson/hubErrorOf/HUB_PATHS`
  * 已作为唯一传输实现，三消费方只保留各自失败语义；本条用注入 fetchImpl 覆盖 timeout/非 JSON/401/
  * 重试分支与「不得静默改超时」的边界（不联网、不碰真 hub）。
  */

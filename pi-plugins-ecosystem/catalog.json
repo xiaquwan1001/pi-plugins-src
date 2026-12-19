@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.18",
+      "version": "0.3.19",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -22,7 +22,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.12.8",
+      "version": "0.13.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -51,7 +51,7 @@
     {
       "dir": "pi-hub-client",
       "npm": "pi-hub-client",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -94,15 +94,65 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "6.1.6",
+      "version": "7.0.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
         "extension",
         "tools"
       ],
-      "summary": "Unattended session helpers: auto_switch/timer/bg wake the same session; boot brief is pointer-only; threshold handoff nudge fires once.",
+      "summary": "Unattended session helpers: auto_switch/night/boot/lease; timer and bg tasks live in pi-auto-timer / pi-auto-bg; read-only liveness contract (AUTO_API_VERSION=2).",
       "requires": [
+        "pi-auto-core",
+        "pi-plugin-kit",
+        "pi-session-inject"
+      ]
+    },
+    {
+      "dir": "pi-auto-core",
+      "npm": "pi-auto-core",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=2), process-local ports.",
+      "requires": [
+        "pi-plugin-kit"
+      ]
+    },
+    {
+      "dir": "pi-auto-timer",
+      "npm": "pi-auto-timer",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "tools",
+        "command"
+      ],
+      "summary": "Session timer plugin split out of pi-auto: auto_timer tool and /timer command (relative durations up to 7 days, per-session ownership, shared opt-in, timers/<pid>.json sole writer).",
+      "requires": [
+        "pi-auto-core",
+        "pi-plugin-kit",
+        "pi-session-inject"
+      ]
+    },
+    {
+      "dir": "pi-auto-bg",
+      "npm": "pi-auto-bg",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "tools"
+      ],
+      "summary": "Background command plugin split out of pi-auto: auto_bg run/list/tail/cancel with timeout kill fallback; wakes the owning session when the detached command finishes (bg/<pid>.json sole writer).",
+      "requires": [
+        "pi-auto-core",
         "pi-plugin-kit",
         "pi-session-inject"
       ]
@@ -110,7 +160,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.10",
+      "version": "0.13.11",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -141,7 +191,7 @@
     {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.5.6",
+      "version": "0.5.7",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -155,7 +205,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.10.6",
+      "version": "0.10.7",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -170,7 +220,7 @@
     {
       "dir": "pi-session-registry",
       "npm": "pi-session-registry",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -217,7 +267,7 @@
     {
       "dir": "web-search",
       "npm": "pi-web-search-local",
-      "version": "0.5.5",
+      "version": "0.5.6",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -234,7 +284,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.8",
+      "version": "0.6.9",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -255,7 +305,7 @@
     {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
-      "version": "0.10.6",
+      "version": "0.10.7",
       "kind": "tool",
       "tier": "optional",
       "loadsAs": [
@@ -303,7 +353,7 @@
     {
       "dir": "mcp-stdio-server",
       "npm": "mcp-stdio-server",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -315,7 +365,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.3.8",
+      "version": "0.3.9",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [

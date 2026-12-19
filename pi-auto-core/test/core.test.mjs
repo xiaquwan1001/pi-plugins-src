@@ -1,0 +1,132 @@
+// pi-auto-core 的共享运行时判据：状态根/状态契约/唤醒合并/句柄/判活契约（纯 Node，不启宿主）。
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  AUTO_API_VERSION,
+  autoRoot,
+  coalesceMs,
+  createWaker,
+  describeSession,
+  initialKeepAlive,
+  parseAfter,
+  pruneDeadSessionStates,
+  readState,
+  rehydrateState,
+  sessionParked,
+  statePath,
+  timersPath,
+  writeState,
+} from "../index.mjs";
+
+test("autoRoot：默认 <agentDir>/state/auto，PI_AUTO_AGENT_STATE 优先", () => {
+  const saved = { ...process.env };
+  try {
+    delete process.env.PI_AUTO_AGENT_STATE;
+    delete process.env.PI_CODING_AGENT_DIR;
+    assert.match(autoRoot(), /state[\\/]auto$/);
+    process.env.PI_AUTO_AGENT_STATE = "/tmp/x-auto-root";
+    assert.equal(autoRoot(), "/tmp/x-auto-root");
+    assert.equal(statePath(7), "/tmp/x-auto-root/session-7.json");
+    assert.equal(timersPath(7), "/tmp/x-auto-root/timers/7.json");
+  } finally {
+    for (const key of ["PI_AUTO_AGENT_STATE", "PI_CODING_AGENT_DIR"]) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+});
+
+test("wake 合并：单条原样、多条汇总、dedupeKey 就地替换、clear(cwd) 只扣同目录", () => {
+  const sent = [];
+  const w = createWaker((text, opts) => sent.push({ text, opts }), { coalesceMs: 0 });
+  w.wake({ text: "A", kind: "timer", cwd: "/p" });
+  assert.equal(w.pending().length, 1);
+  w.flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, "A");
+  w.wake({ text: "旧", dedupeKey: "timer:/p", cwd: "/p" });
+  w.wake({ text: "新", dedupeKey: "timer:/p", cwd: "/p" });
+  assert.equal(w.pending().length, 1);
+  assert.equal(w.pending()[0].text, "新");
+  w.wake({ text: "B", cwd: "/q" });
+  assert.equal(w.clear("/p"), 1);
+  assert.equal(w.pending().length, 1);
+  w.dispose();
+});
+
+test("coalesceMs / parseAfter：默认窗口与时长解析口径", () => {
+  assert.equal(coalesceMs({}), 50);
+  assert.equal(coalesceMs({ PI_AUTO_WAKE_MS: "0" }), 0);
+  assert.equal(coalesceMs({ PI_AUTO_WAKE_MS: "abc" }), 50);
+  const now = new Date(1_700_000_000_000);
+  assert.equal(parseAfter("25m", now).getTime() - now.getTime(), 25 * 60_000);
+  assert.throws(() => parseAfter("30", now));
+});
+
+test("会话状态：read/write/pruneDeadSessionStates 与回灌身份闸", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-auto-core-"));
+  const saved = process.env.PI_AUTO_AGENT_STATE;
+  process.env.PI_AUTO_AGENT_STATE = root;
+  try {
+    const state = {
+      pid: process.pid,
+      cwd: "/tmp/proj",
+      sessionId: "s1",
+      keepAlive: true,
+      rounds: 3,
+      outcome: "completed",
+      phase: "settle",
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    assert.equal(writeState(state), true);
+    assert.equal(readState(process.pid).sessionId, "s1");
+    assert.equal(rehydrateState(readState(process.pid), "/tmp/proj", "s1")?.rounds, 0, "同会话换实例：轮次归零");
+    assert.equal(rehydrateState(readState(process.pid), "/tmp/proj", "s2")?.keepAlive, true, "新会话回默认开关");
+    assert.equal(initialKeepAlive({ PI_AUTO_DEFAULT_ON: "0" }), false);
+    // 死 pid 的状态文件回收；本进程保留
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "session-999999.json"), JSON.stringify({ pid: 999_999, cwd: "/tmp", procStart: "1" }));
+    assert.equal(pruneDeadSessionStates().removed, 1);
+    assert.equal(existsSync(join(root, "session-999999.json")), false);
+  } finally {
+    if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+    else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
+});
+
+test("判活契约：AUTO_API_VERSION=2，无状态 fail-open，keepAlive 即 parked", () => {
+  assert.equal(AUTO_API_VERSION, 2);
+  assert.deepEqual(
+    { found: describeSession({}).found, parked: sessionParked({}), problem: describeSession({}).problem },
+    { found: false, parked: false, problem: "no-pid" },
+  );
+  const root = mkdtempSync(join(tmpdir(), "pi-auto-core-live-"));
+  const saved = process.env.PI_AUTO_AGENT_STATE;
+  process.env.PI_AUTO_AGENT_STATE = root;
+  try {
+    writeState({
+      pid: process.pid,
+      cwd: "/tmp/p",
+      sessionId: "s1",
+      keepAlive: true,
+      rounds: 0,
+      outcome: "completed",
+      phase: "idle-wait",
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      procStart: undefined,
+    });
+    const live = describeSession({ pid: process.pid, sessionId: "s1", cwd: "/tmp/p" });
+    assert.equal(live.found, true);
+    assert.equal(live.parked, true);
+    assert.equal(live.inactive, false);
+  } finally {
+    if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+    else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
+});

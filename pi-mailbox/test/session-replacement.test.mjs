@@ -1,4 +1,4 @@
-// 读方语义 7（contract.md §2.7）：换会话（`/new`、`/fork`）时扣下上一会话残留的 pi-auto 交接件。
+// 读方语义 7（docs/contract-mailbox.md §2.7）：换会话（`/new`、`/fork`）时扣下上一会话残留的 pi-auto 交接件。
 // 信箱按 `inbox/<pid>/` 分箱，而换会话是同进程换实例（pid 不变）⇒ 上一会话的「别再开新活、去写 brief」
 // 会投给新会话，诱发第二次交棒。其余 kind（timer/bg/idle/nudge/null）是给新会话的合法唤醒，一律不动。
 import assert from "node:assert/strict";
