@@ -23,8 +23,8 @@ G3 skip 上限棘轮 / G4 settle 派发者↔表，判据与白名单在 `tools/
 | `agent_start` | `pi-session-integrity/src/guard.mjs:493`、`pi-session-registry/extensions/pi-session-registry.ts:239` | 首次写入升 owner、写者心跳/claim；名册刷新 `busy` / `heartbeatAt`（不发消息） |
 | `turn_end` | `pi-auto/extensions/pi-auto.ts:115` | 轮次计数、错误计数清零 |
 | `tool_execution_start` | `pi-auto/extensions/pi-auto.ts:148` | 活动时间戳刷新（节流） |
-| `tool_call` | `pi-file-write-guard/extensions/write-guard.ts:246` | bash 变异面（按 kind 分档；warn 模型可见）/ 未读先写 / 截断覆盖（可 block） |
-| `tool_result` | `pi-file-write-guard/extensions/write-guard.ts:363` | 记录读状态（readstate）+ 追加 warn 提示 |
+| `tool_call` | `pi-file-write-guard/extensions/write-guard.ts:246`、`pi-project-rules/extensions/project-rules.ts` | bash 变异面（按 kind 分档；warn 模型可见）/ 未读先写 / 截断覆盖；project-rules 准则阅读门 / 单次 confirm / 规则面写保护（可 block） |
+| `tool_result` | `pi-file-write-guard/extensions/write-guard.ts:363`、`pi-project-rules/extensions/project-rules.ts` | 记录读状态（readstate）+ 追加 warn 提示；project-rules 写后重读校验并落审批台账 |
 | `session_start` | `pi-auto/extensions/pi-auto.ts:152`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:483`、`pi-undo/extensions/undo.ts:156`、`pi-reload-queue/extensions/pi-reload-queue.ts:260`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:178`、`pi-session-registry/extensions/pi-session-registry.ts:195`、`pi-peer-agent/extensions/pi-peer-agent.ts:290`、`pi-file-write-guard/extensions/write-guard.ts:242`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:124`、`pi-taskboard/extensions/pi-taskboard.ts:391` | 各包自恢复（会话归属/名册/provider/角色判定等）；registry 写名册 + 启动自愈 GC |
 | `session_tree` | `pi-file-write-guard/extensions/write-guard.ts:243`、`pi-auto/extensions/pi-auto.ts:126` | 重建读状态 / 回滚后作废轻推 |
 | `session_before_switch` | `pi-session-integrity/src/guard.mjs:521` | 拒绝切进别人在写的会话 |
@@ -69,6 +69,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `~/.pi/wechat/inbox-queue`（env `PI_WECHAT_STATE`） | **pi-wechat-gateway** | `wechat_pull`（MCP，同包 `src/mcp.ts`） | `pi-wechat-gateway/src/deliver.ts`（`:30`；2026-12-07 删掉 mailbox 直投后入站只剩这一条路） | 单 owner（好边界） |
 | session-integrity 根 `owners/<key>.owner.json` + `owners/<key>.lock/`（临界区）+ `claims/` | **pi-session-integrity** | **无仓内读者**（hub 在仓外经 `core.mjs` 只读 claim/owner 视图，不算本仓读方） | `pi-session-integrity/src/owner.mjs:39`（`ownersDir()`）、`pi-session-integrity/src/paths.mjs:63`（`claimsDir()`） | 单 owner（`readers` 空是 **有意**的：仓内跨包读者一旦出现必须登记进 `STATE_ROOTS` 并写理由） |
 | `<agentDir>/state/taskboard/**`（`board.db` WAL + `briefs/`） | **pi-taskboard** | pi-taskboard（同包 CLI/工具/pump）；人（`taskboard` CLI） | `pi-taskboard/src/paths.mjs`（`stateRoot()`：`PI_TASKBOARD_STATE` > `<agentDir>/state/taskboard`） | 单 owner（SQLite 事务；失败路径零写盘） |
+| `<agentDir>/state/project-rules/**`（`approval-ledger.jsonl` + `audit.jsonl`） | **pi-project-rules** | pi-project-rules（CLI `audit`/`diff` 只读台账；无仓内跨包读者） | `pi-project-rules/src/engine.mjs`（`stateRoot()`：`<agentDir>/state/project-rules`） | 单 owner（台账只作提示与审计，不作同 uid 授权边界） |
 | board 配置的指针文件（`board_config.pointer_file` 或 `PI_TASKBOARD_POINTER_FILE`，任意项目路径） | **pi-taskboard** | pi-taskboard（`src/pointer.mjs` 生成块自动刷新 / `taskboard index --write`）；人/项目文档只读（仅 `<!-- BEGIN/END generated:taskboard-pointer -->` 块内由板写，块外逐字不动） | `pi-taskboard/src/pointer.mjs:resolvePointerFile` | 单 owner（原子替换；块外不动） |
 
 边界补充：

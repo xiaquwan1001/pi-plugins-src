@@ -156,6 +156,12 @@ const STATE_ROOTS = [
 		readers: [], // wechat_pull 也在这个包内（src/mcp.ts），跨包没有读者
 	},
 	{
+		id: "state/project-rules",
+		markers: [/["']state["']\s*,\s*["']project-rules["']/, /state\/project-rules/],
+		writers: ["pi-project-rules"], // 唯一写方：src/engine.mjs / src/gate.mjs 的审批台账与审计
+		readers: [],
+	},
+	{
 		id: "session-integrity 根",
 		markers: [/["']owners["']/, /["']claims["']/, /session-integrity/],
 		writers: ["pi-session-integrity"], // 唯一写方：src/owner.mjs（owners/，O_EXCL 抢指针）+ src/claim.mjs（claims/ 心跳）

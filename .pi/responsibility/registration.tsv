@@ -93,7 +93,7 @@ pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	event	agent_settle
 pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	event	session_shutdown	pi-reload-queue/extensions/pi-reload-queue.ts:261	ok
 pi-reload-queue	pi.extensions:./extensions/pi-reload-queue.ts	event	session_start	pi-reload-queue/extensions/pi-reload-queue.ts:260	ok
 pi-plugin-kit	exports["."]:./index.mjs	none	-	pi-plugin-kit/index.mjs:1	no-surface
-pi-hub-status	pi.extensions:./extensions/pi-hub-status.ts	command	hub	pi-hub-status/extensions/pi-hub-status.ts:46	ok
+pi-hub-status	pi.extensions:./extensions/pi-hub-status.ts	command	hub	pi-hub-status/extensions/pi-hub-status.ts:42	ok
 pi-hub-status	pi.skills:./skills	skill	pi-hub	pi-hub-status/skills/pi-hub/SKILL.md:1	ok
 pi-peer-agent	pi.extensions:./extensions/pi-peer-agent.ts	tool	spawn_peer_session	pi-peer-agent/extensions/pi-peer-agent.ts:137	ok
 pi-peer-agent	pi.extensions:./extensions/pi-peer-agent.ts	command	peers	pi-peer-agent/extensions/pi-peer-agent.ts:252	ok
@@ -113,3 +113,9 @@ pi-taskboard	bin:taskboard	cli	taskboard	pi-taskboard/bin/taskboard.mjs:1	ok
 pi-session-inject	exports["."]:./src/inject.mjs	none	-	pi-session-inject/src/inject.mjs:1	no-surface
 pi-hub-client	exports["."]:./index.mjs	none	-	pi-hub-client/index.mjs:1	no-surface
 pi-source-gate	exports["."]:./index.mjs	none	-	pi-source-gate/index.mjs:1	no-surface
+pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	session_compact	pi-project-rules/extensions/project-rules.ts:19	ok
+pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	session_start	pi-project-rules/extensions/project-rules.ts:13	ok
+pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	session_tree	pi-project-rules/extensions/project-rules.ts:16	ok
+pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	tool_call	pi-project-rules/extensions/project-rules.ts:22	ok
+pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	tool_result	pi-project-rules/extensions/project-rules.ts:25	ok
+pi-project-rules	bin:project-rules	cli	project-rules	pi-project-rules/bin/project-rules.mjs:1	ok
