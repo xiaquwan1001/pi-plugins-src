@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.10 — 2026-12-19（包内分域拆分（L0 精简））
+
+- 包内分域拆分（L0 精简）：`index.mjs` 只留逐名 barrel，实现拆 `src/{paths,atomic,log,proc,time,identity,merge-tag,dispatch,helpers}.mjs`；导出集 39 名逐名不变、package files 增 `src`；同步 G5 owners/capabilities/ownership；无行为变化；用例 72 未变。
+
 ## 0.6.9 — 2026-12-19（L2 剩余重复收口：tokenizeCommandArgs / clampText / parseEnvPositiveMs + registry pickReusablePeer）
 
 - 新增导出：`tokenizeCommandArgs(args)`（引号感知命令分词）、`clampText(value, max)`（trim 后非空截断）、`parseEnvPositiveMs(env, key, fallbackMs)`（env 正整数毫秒，坏值回落）；新用例 `test/helpers-sink.test.mjs`；用例 69→72。

@@ -1,19 +1,19 @@
 # pi 插件项目相关会话
 
-- 快照时间：2026-12-19 14:02（在跑的会话还在写，数字会变；要看最新就 refresh）
+- 快照时间：2026-12-19 14:47（在跑的会话还在写，数字会变；要看最新就 refresh）
 - 只统计会话正文（排除 system 提示里的样板提及）中真实出现项目路径的次数，阈值 ≥2
 - 每个项目最多列 8 条，按提及次数排序；会话总库用 `pi --resume`（ctrl+p 切 current/all、ctrl+s 切排序）或 `sess`
 - 由 `build.py` 生成，勿手改（改 registry.tsv 后跑 `pi-plugins refresh`）
 
 | 项目 | 命中会话数 | 最近相关会话 |
 |---|---|---|
-| pi-agent-handoff | 1166 | 2026-12-19 |
-| pi-wechat-gateway | 191 | 2026-12-19 |
+| pi-agent-handoff | 1173 | 2026-12-19 |
+| pi-wechat-gateway | 192 | 2026-12-19 |
 | pi-context-readout | 75 | 2026-12-18 |
-| pi-file-write-guard | 141 | 2026-12-19 |
-| pi-web-search-local | 171 | 2026-12-19 |
+| pi-file-write-guard | 142 | 2026-12-19 |
+| pi-web-search-local | 175 | 2026-12-19 |
 | pi-mailbox | 270 | 2026-12-19 |
-| pi-session-integrity | 119 | 2026-12-19 |
+| pi-session-integrity | 125 | 2026-12-19 |
 | pi-session-registry | 12 | 2026-12-19 |
 | pi-session-inject | 8 | 2026-12-18 |
 | pi-hub-client | 13 | 2026-12-19 |
@@ -23,13 +23,13 @@
 | pi-auto-timer | 0 | — |
 | pi-auto-bg | 1 | 2026-12-19 |
 | pi-reload-queue | 55 | 2026-12-18 |
-| pi-plugin-kit | 85 | 2026-12-19 |
+| pi-plugin-kit | 90 | 2026-12-19 |
 | mcp-stdio-server | 26 | 2026-12-19 |
-| pi-plugins-ecosystem | 43 | 2026-12-19 |
+| pi-plugins-ecosystem | 44 | 2026-12-19 |
 | pi-undo-stack | 37 | 2026-12-18 |
 | pi-peer-agent | 82 | 2026-12-19 |
 | pi-hub-status | 35 | 2026-12-18 |
-| pi-taskboard | 116 | 2026-12-19 |
+| pi-taskboard | 120 | 2026-12-19 |
 | pi-project-rules | 12 | 2026-12-19 |
 
 ## pi-agent-handoff — session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）；上游不支持时只读探测+提示。用例 140（+6 skip）
@@ -95,7 +95,7 @@
 | 2026-12-12 04:20 | 56 | Task: lane L-web（批次 2026-12-12-npm-selfdesc）。先读三份：`/home/xuqianhui/pi- | `session.jsonl` ⤬未收藏 |
 | 2026-12-19 03:52 | 55 | Task: 你在仓库 /home/xuqianhui/pi-plugins（git 仓，当前 branch main、工作树干净）落地审计后 | `session.jsonl` ⤬未收藏 |
 |  | 39 | (无标题) | `d5c7a2cb-5c28-4efa-bb95-620bbb80a2c9_worker_transcript.jsonl` ⤬未收藏 |
-| 2026-12-17 04:52 | 30 | 继续清理和精简pi agent的各种运维、管理和经验内容，找出被插件脚本取代或者本身过时需淘汰的部分，或者重复需删掉的部分。单独提交以免干扰 | `2026-12-17T04-52-15-442Z_3c2cf98d-9310-40a6-b795-a568f2857865.jsonl` |
+| 2026-12-19 06:27 | 31 | Task: 你是 worker，仓库 /home/xuqianhui/pi-plugins（HEAD 46533e3）。先读 `.pi/pl | `session.jsonl` ⤬未收藏 |
 
 ## pi-mailbox — 给正在跑的交互会话递消息：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截；默认 steer 投递（可按件 followUp）；附件路径白名单把图片路径读成原生 content（不复制字节）；contract 出口为纯 .mjs；用例 145
 
@@ -317,7 +317,7 @@
 
 ## 已收藏、但本期不在任何项目 top-8 的会话
 
-（实体在入口会话库、原 slug 目录留软链；共 136 条，按时间倒序）
+（实体在入口会话库、原 slug 目录留软链；共 137 条，按时间倒序）
 
 | 时间 | 会话标题 | 会话文件 |
 |---|---|---|
@@ -335,6 +335,7 @@
 | 2026-12-17 12:26 | 开始通知各个项目agent接线新的task插件。没有活跃agent的项目peer拉起来一个 | `2026-12-17T12-26-27-521Z_8bfe50df-bbd6-437c-a75e-b83cbc6c02f8.jsonl` |
 | 2026-12-17 11:14 | 尝试用本地的bilibili自动化视频发布工作流开始准备一些我们项目的介绍。可以分派子代理处理不同的内容。需要介绍的清单：1.围绕pi插件我 | `2026-12-17T11-14-03-975Z_ef301630-0568-4f1a-9a42-11aa9c351954.jsonl` |
 | 2026-12-17 10:55 | 规划任务并派发。有一个peer正在修复update路径问题，不考虑这个。本轮依然是“客户端服务端”协议独立抽象+双端体验对齐，额外内容包括i | `2026-12-17T10-55-02-986Z_f2b727ae-7713-4ff4-93f7-46e37826f447.jsonl` |
+| 2026-12-17 04:52 | 继续清理和精简pi agent的各种运维、管理和经验内容，找出被插件脚本取代或者本身过时需淘汰的部分，或者重复需删掉的部分。单独提交以免干扰 | `2026-12-17T04-52-15-442Z_3c2cf98d-9310-40a6-b795-a568f2857865.jsonl` |
 | 2026-12-17 02:27 | 1.把有关litellm运维的会话收集到本目录，脚本也是；2. 今天（12-17）全天两段日志（logs/litellm-2026-12-1 | `2026-12-17T02-27-41-460Z_01a281d3-a714-765d-a151-0032ae1e5d71.jsonl` |
 | 2026-12-16 13:46 | 进一步做插件之间的prompt与skill的衔接。这一轮不做内部功能的变动。主要是为了润滑现在有些agent结束轮次任务但整体还有待办的时候 | `2026-12-16T13-46-36-250Z_8cfa2086-e185-4623-ba9a-d200a294c39f.jsonl` |
 | 2026-12-16 09:57 | 开始审计旧的skill，文档，规则约束等，淘汰早期prompt中可以被现在插件以及公共脚本代替的部分，减轻ai的决策规划和实施压力 | `2026-12-16T09-57-00-122Z_601c94f3-fafa-4b4c-b594-1bd229e96bac.jsonl` |

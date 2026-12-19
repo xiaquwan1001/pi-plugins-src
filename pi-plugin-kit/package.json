@@ -1,6 +1,6 @@
 {
   "name": "pi-plugin-kit",
-  "version": "0.6.9",
+  "version": "0.6.10",
   "description": "Leaf helpers shared by pi plugins: agent dir, home (~) expansion, canonical path normalization, JSON read/atomic writes, log rotation, /proc liveness, shell quoting, timers/duration parsing, local dates, child/boot markers, session identity, delivery timing, and batch merging. Zero host imports, zero state.",
   "keywords": [
     "pi-package",
