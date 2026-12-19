@@ -25,12 +25,12 @@ G3 skip 上限棘轮 / G4 settle 派发者↔表，判据与白名单在 `tools/
 | `tool_execution_start` | `pi-auto/extensions/pi-auto.ts:148` | 活动时间戳刷新（节流） |
 | `tool_call` | `pi-file-write-guard/extensions/write-guard.ts:246`、`pi-project-rules/extensions/project-rules.ts` | bash 变异面（按 kind 分档；warn 模型可见）/ 未读先写 / 截断覆盖；project-rules 准则阅读门 / 单次 confirm / 规则面写保护（可 block） |
 | `tool_result` | `pi-file-write-guard/extensions/write-guard.ts:363`、`pi-project-rules/extensions/project-rules.ts` | 记录读状态（readstate）+ 追加 warn 提示；project-rules 写后重读校验并落审批台账 |
-| `session_start` | `pi-auto/extensions/pi-auto.ts:152`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:483`、`pi-undo/extensions/undo.ts:156`、`pi-reload-queue/extensions/pi-reload-queue.ts:260`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:178`、`pi-session-registry/extensions/pi-session-registry.ts:195`、`pi-peer-agent/extensions/pi-peer-agent.ts:290`、`pi-file-write-guard/extensions/write-guard.ts:242`、`web-search/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:124`、`pi-taskboard/extensions/pi-taskboard.ts:391` | 各包自恢复（会话归属/名册/provider/角色判定等）；registry 写名册 + 启动自愈 GC |
-| `session_tree` | `pi-file-write-guard/extensions/write-guard.ts:243`、`pi-auto/extensions/pi-auto.ts:126` | 重建读状态 / 回滚后作废轻推 |
+| `session_start` | `pi-auto/extensions/pi-auto.ts:152`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:483`、`pi-undo/extensions/undo.ts:156`、`pi-reload-queue/extensions/pi-reload-queue.ts:260`、`pi-session-integrity/src/guard.mjs:458`、`pi-mailbox/index.ts:178`、`pi-session-registry/extensions/pi-session-registry.ts:195`、`pi-peer-agent/extensions/pi-peer-agent.ts:290`、`pi-file-write-guard/extensions/write-guard.ts:242`、`web-search/src/index.ts:223`、`context-meter/extensions/pi-context-readout.ts:124`、`pi-taskboard/extensions/pi-taskboard.ts:391`、`pi-project-rules/extensions/project-rules.ts:13` | 各包自恢复（会话归属/名册/provider/角色判定等）；registry 写名册 + 启动自愈 GC；project-rules 初始化规则守卫上下文（`guard.init`） |
+| `session_tree` | `pi-file-write-guard/extensions/write-guard.ts:243`、`pi-auto/extensions/pi-auto.ts:126`、`pi-project-rules/extensions/project-rules.ts:16` | 重建读状态 / 回滚后作废轻推；project-rules 重置会话内规则阅读/审批态 |
 | `session_before_switch` | `pi-session-integrity/src/guard.mjs:521` | 拒绝切进别人在写的会话 |
 | `before_agent_start` | `pi-agent-handoff/extensions/pi-agent-handoff.ts:471`、`pi-undo/extensions/undo.ts:152` | 一轮一次预算复位 / 哨兵处理 |
 | `session_info_changed` | `pi-mailbox/index.ts:229`、`pi-session-registry/extensions/pi-session-registry.ts:232` | pi-mailbox 只切 `ctx` 引用（不再写名册）；名册 writer 扩展刷新字段（改名/cwd） |
-| `session_compact` | `pi-session-integrity/src/guard.mjs:514`、`pi-file-write-guard/extensions/write-guard.ts:244` | 压缩后重建状态 |
+| `session_compact` | `pi-session-integrity/src/guard.mjs:514`、`pi-file-write-guard/extensions/write-guard.ts:244`、`pi-project-rules/extensions/project-rules.ts:19` | 压缩后重建状态；project-rules 同重建会话内规则守卫态 |
 | `session_shutdown` | `pi-session-integrity/src/guard.mjs:556`、`pi-mailbox/index.ts:235`、`pi-session-registry/extensions/pi-session-registry.ts:251`、`pi-peer-agent/extensions/pi-peer-agent.ts:313`、`pi-agent-handoff/extensions/pi-agent-handoff.ts:478`、`pi-auto/extensions/pi-auto.ts:207`、`pi-reload-queue/extensions/pi-reload-queue.ts:261`、`pi-undo/extensions/undo.ts:166` | 写者心跳收尾 / 名册清理（registry 先校验 token 才删自己的文件） / 注销本进程注册的 provider / 角色复位 |
 | `pi.session.spawn.provider`（`globalThis` 符号， **不是** pi 事件） | `pi-peer-agent/extensions/pi-peer-agent.ts`（注册/注销口径在 `pi-peer-agent/src/spawn-api.mjs:48`） | 进程内「拉起平级会话」的能力出口；仓内消费者已随 `pi-orchestrator` 删除清零，仓外有 CLI（`handoff-watch` / `mailbox-send`） |
 
@@ -110,9 +110,9 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `auto_switch` | tool | pi-auto | `pi-auto/src/units/session/switch.ts:70` |
 | `auto_timer` | tool | pi-auto | `pi-auto/src/units/timer/index.ts:221` |
 | `reload_runtime` | tool | pi-reload-queue | `pi-reload-queue/extensions/pi-reload-queue.ts:147` |
-| `web_search` | tool | web-search | `web-search/index.ts:73` |
-| `web_fetch` | tool | web-search | `web-search/index.ts:96` |
-| `web_providers` | tool | web-search | `web-search/index.ts:113` |
+| `web_search` | tool | web-search | `web-search/src/index.ts:73` |
+| `web_fetch` | tool | web-search | `web-search/src/index.ts:96` |
+| `web_providers` | tool | web-search | `web-search/src/index.ts:113` |
 | `spawn_peer_session` | tool | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:137` |
 | `taskboard` | tool | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:47` |
 | `board` | command | pi-taskboard | `pi-taskboard/extensions/pi-taskboard.ts:400` |
@@ -126,7 +126,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | `hub` | command | pi-hub-status | `pi-hub-status/extensions/pi-hub-status.ts:46` |
 | `spawn` | command | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:196` |
 | `peers` | command | pi-peer-agent | `pi-peer-agent/extensions/pi-peer-agent.ts:252` |
-| `websearch` | command | web-search | `web-search/index.ts:130` |
+| `websearch` | command | web-search | `web-search/src/index.ts:130` |
 | `ecosystem` | command | pi-plugins-ecosystem | `pi-plugins-ecosystem/extensions/pi-plugins-ecosystem.ts:13` |
 | `wechat_send` / `wechat_pull` / `wechat_status` | MCP tool（仓外 `mcp.json` 挂载） | pi-wechat-gateway | `pi-wechat-gateway/src/mcp.ts` |
 
@@ -147,6 +147,7 @@ pi-session-integrity（心跳收尾）四方共管。现在凡是会 `sendUserMe
 | 在线名册面 | `pi-session-registry/src/registry.mjs`（出口 `pi-session-registry/lib`；writer 扩展 `extensions/pi-session-registry.ts` 经 `pi.extensions` 加载） | `REGISTRY_API_VERSION`（1，无旧名 alias） | 仓内消费方：`pi-mailbox` / `pi-peer-agent` / `pi-wechat-gateway`（三包 `dependencies` 用 caret 范围 `^0.1.3`；不再精确 pin） |
 | 会话完整性面 | `pi-session-integrity/core.mjs`（唯一出口 `pi-session-integrity/core`；`exports["."]` 同文件冗余 alias 于 2026-12-16 退役，pi 扩展加载走 `pi.extensions: ./extensions/session-guard.ts`） | `SESSION_INTEGRITY_API_VERSION` / `CORE_API_VERSION`（3） | 外部 29 文件（`pi-hub` 经 `core.mjs` 只读 claim/owner 视图） |
 | 生态台账（数据） | `pi-plugins-ecosystem/src/catalog.mjs`（出口 `pi-plugins-ecosystem/catalog`） | 无（数据面，形状由 `scripts/check-catalog.mjs` 对拍） | `scripts/check-catalog.mjs` |
+| 项目规则引擎 | `pi-project-rules/src/engine.mjs`（出口 `pi-project-rules/engine`；包根 `exports["."]` 已对齐插件约定指向 `./extensions/project-rules.ts`） | 无（规则引擎，破坏性变更由 semver 表达） | **仅对外**：仓内无跨包消费方（扩展/CLI 用同包相对 import `../src/engine.mjs`）；包根语义变更后保留显式子路径供仓外 import 与复核对拍 |
 | 判活视图（只读） | `pi-auto/src/contract.mjs`（出口 `pi-auto-unattended/contract`） | `AUTO_API_VERSION` / `CONTRACT_VERSION`（2，additive：v1 字段保留 + `pendingWork`/`inactive`/`nextWakeAt`） | 仓外 `pi-hub`（`pi-auto-status.mjs`/`registry.mjs` 的判活与空闲回收：`describeSession`/`sessionParked` 取 `parked`/`inactive`/`nextWakeAt`，消费方同时接受 v1 与 v2；fail-open 到 `parked=false`/`inactive`）。只读视图：不写 autoRoot、不参与 attach owner 判活 |
 | 交接 provider | `pi-agent-handoff/src/provider.ts`（注册处 `createHandoffProvider()`） | `HANDOFF_API_VERSION`（1） | `pi-auto/src/units/session/handoff-bridge.ts`（镜像常量 `HANDOFF_PROVIDER_API_VERSION`；允许出现在 `globalThis[Symbol.for("pi.handoff.provider")]` 的**任何**实现，含仓外 hub provider） |
 | 拉起平级会话 provider | `pi-peer-agent/src/spawn-api.mjs`（注册见 `pi-peer-agent/extensions/pi-peer-agent.ts:131`，注销见同文件 `:285`） | `SPAWN_API_VERSION` / `SPAWN_PROVIDER_VERSION`（1） | 仓外：`handoff-watch` / `mailbox-send`。仓内消费者已随 `pi-orchestrator` 删除清零。改形状/版本 = 改对外契约 |

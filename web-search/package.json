@@ -9,11 +9,7 @@
     "pi-web-search-mcp": "mcp-server.mjs"
   },
   "files": [
-    "index.ts",
-    "config.ts",
-    "providers.ts",
-    "client.ts",
-    "tools.ts",
+    "src",
     "mcp-server.mjs",
     "bin",
     "docs",
@@ -23,7 +19,7 @@
   ],
   "pi": {
     "extensions": [
-      "./index.ts"
+      "./src/index.ts"
     ]
   },
   "dependencies": {
@@ -61,7 +57,7 @@
     "validate": "npm test"
   },
   "exports": {
-    ".": "./index.ts"
+    ".": "./src/index.ts"
   },
   "keywords": [
     "pi-package",

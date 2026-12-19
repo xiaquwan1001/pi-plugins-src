@@ -443,12 +443,12 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
 
 ```
 web-search/
-├── index.ts        # pi extension: registers web_search / web_fetch / web_providers + /websearch
-├── tools.ts        # the three tools' schemas + behaviour, shared by index.ts and the MCP server
-├── mcp-server.mjs  # MCP stdio server (same tools; child_process ExecFn)
-├── client.ts       # framework-agnostic core (curl execution, fallback, parsing, formatting)
-├── providers.ts    # the 6 provider adapters (request builder + response parser)
-├── config.ts       # .env + JSON config resolution, credential storage
+├── src/index.ts        # pi extension: registers web_search / web_fetch / web_providers + /websearch
+├── src/tools.ts        # the three tools' schemas + behaviour, shared by index.ts and the MCP server
+├── mcp-server.mjs      # MCP stdio server (same tools; child_process ExecFn)
+├── src/client.ts       # framework-agnostic core (curl execution, fallback, parsing, formatting)
+├── src/providers.ts    # the 6 provider adapters (request builder + response parser)
+├── src/config.ts       # .env + JSON config resolution, credential storage
 ├── bin/websearch.mjs
 ├── bin/exec.mjs    # child_process ExecFn for both bins
 ├── bin/jiti.mjs    # loads the TS sources through the declared jiti dependency

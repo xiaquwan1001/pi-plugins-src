@@ -447,7 +447,7 @@ const anysearch: Provider = {
 
 /* ------------------------------------------------------------------- browser */
 
-const HELPER_PATH = fileURLToPath(new URL("./bin/browserfetch.mjs", import.meta.url));
+const HELPER_PATH = fileURLToPath(new URL("../bin/browserfetch.mjs", import.meta.url));
 const FIREFOX_BIN = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
 /** 标记文件：存在即用有头（真实渲染）Firefox，运行中也能切。 */
 const FIREFOX_HEADED_MARKER = join(homedir(), "pi-firefox", "headed");

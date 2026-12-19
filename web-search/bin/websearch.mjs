@@ -18,7 +18,7 @@ import { spawnExec } from "./exec.mjs";
 import { loadSourceJiti } from "./jiti.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SRC = join(HERE, "..");
+const SRC = join(HERE, "..", "src");
 
 /** 统一退出码（与 mailbox-send / wechat 同口径）：0 = 成功（正常返回）。 */
 const EXIT_USAGE = 2; // 用法错误：未知命令/provider、缺参数

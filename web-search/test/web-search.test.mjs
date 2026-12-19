@@ -22,9 +22,9 @@ import {
 	searchCandidates,
 	searchOnce,
 	truncate,
-} from "../client.ts";
-import { getProvider, providers } from "../providers.ts";
-import { parseEnvText, providerEnvName, resolveRuntime } from "../config.ts";
+} from "../src/client.ts";
+import { getProvider, providers } from "../src/providers.ts";
+import { parseEnvText, providerEnvName, resolveRuntime } from "../src/config.ts";
 
 const HTTP_MARKER = "\n--HTTP_STATUS--";
 

@@ -77,11 +77,11 @@ pi-undo	pi.extensions:./extensions/undo.ts	command	undo	pi-undo/extensions/undo.
 pi-undo	pi.extensions:./extensions/undo.ts	event	before_agent_start	pi-undo/extensions/undo.ts:152	ok
 pi-undo	pi.extensions:./extensions/undo.ts	event	session_shutdown	pi-undo/extensions/undo.ts:166	ok
 pi-undo	pi.extensions:./extensions/undo.ts	event	session_start	pi-undo/extensions/undo.ts:156	ok
-web-search	pi.extensions:./index.ts	tool	web_fetch	web-search/index.ts:96	ok
-web-search	pi.extensions:./index.ts	tool	web_providers	web-search/index.ts:113	ok
-web-search	pi.extensions:./index.ts	tool	web_search	web-search/index.ts:73	ok
-web-search	pi.extensions:./index.ts	command	websearch	web-search/index.ts:130	ok
-web-search	pi.extensions:./index.ts	event	session_start	web-search/index.ts:223	ok
+web-search	pi.extensions:./src/index.ts	tool	web_fetch	web-search/src/index.ts:96	ok
+web-search	pi.extensions:./src/index.ts	tool	web_providers	web-search/src/index.ts:113	ok
+web-search	pi.extensions:./src/index.ts	tool	web_search	web-search/src/index.ts:73	ok
+web-search	pi.extensions:./src/index.ts	command	websearch	web-search/src/index.ts:130	ok
+web-search	pi.extensions:./src/index.ts	event	session_start	web-search/src/index.ts:223	ok
 web-search	bin:pi-web-search-mcp	cli	pi-web-search-mcp	web-search/mcp-server.mjs:1	ok
 web-search	bin:websearch	cli	websearch	web-search/bin/websearch.mjs:1	ok
 pi-wechat-gateway	pi.skills:./skills	skill	wechat-gateway	pi-wechat-gateway/skills/wechat-gateway/SKILL.md:1	ok
