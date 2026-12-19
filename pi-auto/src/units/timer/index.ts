@@ -9,7 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { parseAfter } from "../../kit/duration.ts";
 import { audit, formatLocal } from "../../kit/paths.ts";
-import { notifyTag } from "pi-plugin-kit";
+import { notifyTag, sessionIdOf } from "pi-plugin-kit";
 import { once } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
 import type { WaitScope } from "../../kit/state.ts";
@@ -49,14 +49,6 @@ export interface TimerUnit {
 
 /** 已经报过的休眠条目（每次 `reconcile` 都看盘，重复告警只会淹没日志）。 */
 const dormantWarned = new Set<string>();
-
-function sessionIdOf(ctx: ExtensionContext): string {
-	try {
-		return ctx.sessionManager?.getSessionId?.() ?? "unknown";
-	} catch {
-		return "unknown";
-	}
-}
 
 function timerText(entry: StoredTimerEntry): string {
 	const at = formatLocal(new Date(entry.dueAt));
@@ -303,7 +295,7 @@ export function createTimerUnit(
 			if (due.getTime() - Date.now() > MAX_TIMER_MS) {
 				return fail(`计时器最长 ${MAX_TIMER_MS / 86_400_000} 天；跨天开工请用 systemd timer + mailbox-send（见 README）`);
 			}
-			const sessionId = sessionIdOf(ctx);
+			const sessionId = sessionIdOf(ctx) || "unknown";
 			const entry: TimerEntry = {
 				id: `tm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
 				dueAt: due.getTime(),
@@ -393,7 +385,7 @@ export function createTimerUnit(
 				note: parts.slice(1).join(" ") || "（TUI 计时器）",
 				createdAt: new Date().toISOString(),
 				source: "tui",
-				sessionId: sessionIdOf(ctx),
+				sessionId: sessionIdOf(ctx) || "unknown",
 				// 用户显式排的：不绑定工作目录、不随 agent 收工消失（off 只清本会话的 agent 等待件）。
 				origin: "shared",
 			};

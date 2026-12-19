@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, pidAlive, procStartTime, shellQuote } from "../../kit/paths.ts";
-import { notifyTag } from "pi-plugin-kit";
+import { notifyTag, sessionIdOf } from "pi-plugin-kit";
 import { parseAfter } from "../../kit/duration.ts";
 import { every } from "../../kit/schedule.ts";
 import type { WakeMessage } from "../../kit/wake.ts";
@@ -33,14 +33,6 @@ import type { StoredBgJob } from "./store.ts";
 
 /** 命令条目在内部按盘上形状走（v1 老索引可能没有归属字段）。 */
 type BgJob = StoredBgJob;
-
-function sessionIdOf(ctx: ExtensionToolContext): string {
-	try {
-		return ctx.sessionManager?.getSessionId?.() ?? "unknown";
-	} catch {
-		return "unknown";
-	}
-}
 
 /** 超时保底：先 SIGTERM 整个进程组，宽限 10s 仍在就 SIGKILL（不宽限会漏掉挡住 TERM 的批）。 */
 const BG_KILL_GRACE_MS = 10_000;
@@ -415,7 +407,7 @@ export function createBgUnit(
 					procStart: procStartTime(child.pid),
 					timeoutMs,
 					deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
-					sessionId: sessionIdOf(ctx),
+					sessionId: sessionIdOf(ctx) || "unknown",
 					// 默认只叫醒排它的会话；显式 shared:true 才是跨会话长期命令。
 					origin: p.shared ? "shared" : "session",
 				};

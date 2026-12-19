@@ -6,7 +6,6 @@
  *
  * 根只有一个：`PI_AUTO_AGENT_STATE` || `<agentDir>/state/auto`（与 1.0 同口径，老状态文件可直接回灌）。
  */
-import { createHash } from "node:crypto";
 import path from "node:path";
 import {
 	DEFAULT_LOG_MAX_BYTES,
@@ -18,6 +17,7 @@ import {
 	pidAlive,
 	procStart,
 	readJson as readJsonLeaf,
+	sha256Hex,
 	shellQuote,
 	writeJsonAtomic,
 } from "pi-plugin-kit";
@@ -53,7 +53,7 @@ export function statePath(pid: number): string {
  * 免得同一件事长出两套哈希、后来的人分不清哪个才是权威。
  */
 export function cwdTag(cwd: string): string {
-	return createHash("sha256").update(cwd).digest("hex").slice(0, 8);
+	return sha256Hex(cwd).slice(0, 8);
 }
 
 /**

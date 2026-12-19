@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.16 — 2026-12-19（catalog 版本刷新）
+
+- catalog 刷新：kit 0.6.8 / file-write-guard 0.5.5 / project-rules 0.1.1 / taskboard 0.3.7 / auto 6.1.6 / peer-agent 0.6.7 + 自版本 0.3.16；用例 23 未变。
+
 ## 0.3.15 — 2026-12-19（catalog 刷新：新增 pi-project-rules 0.1.0 + pi-taskboard 0.3.6）
 
 - catalog 刷新：新增 `pi-project-rules@0.1.0`（plugin，extension+cli，requires pi-plugin-kit）+ `pi-taskboard@0.3.6`（boot-minimal boot 名单）+ 自版本 0.3.15；用例 23 未变。

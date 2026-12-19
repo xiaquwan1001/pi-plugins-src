@@ -16,7 +16,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
-import { agentDir, appendAuditLine, readJson, writeJsonAtomic } from "pi-plugin-kit";
+import { agentDir, appendAuditLine, countSpawnsThisHour, readJson, writeJsonAtomic } from "pi-plugin-kit";
 import {
 	DEFAULT_STALE_MS,
 	canonPath,
@@ -92,20 +92,10 @@ export function readLedger(env = process.env) {
 }
 
 /**
- * 本小时全局 spawn 次数（ledger 里 `at` 落在 `[now - 1h, now]` 的记录条数）。
- * 只数**真建过会话**的记录：复用/幂等命中不算新 spawn，与配额语义一致。
- * @param {Array<Record<string, any>>} records
- * @param {number} now
- * @returns {number}
+ * 本小时全局 spawn 次数（ledger 里 `at` 落在 `[now - 1h, now]` 且 `reused !== true` 的记录条数）。
+ * 判据唯一实现在 pi-plugin-kit 的 `countSpawnsThisHour`；这里保持既有导出名。
  */
-export function countSpawnsThisHour(records, now) {
-	const from = now - 60 * 60 * 1000;
-	return records.filter((record) => {
-		if (record.reused === true) return false;
-		const at = Number(record.at ?? 0);
-		return at >= from && at <= now;
-	}).length;
-}
+export { countSpawnsThisHour };
 
 /**
  * 落一条 ledger（`<sessionId>.json`，原子写）。写失败返回 false（不抛、不掩盖原始结果）。

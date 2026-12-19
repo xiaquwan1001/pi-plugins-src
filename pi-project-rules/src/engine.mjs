@@ -7,7 +7,19 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { agentDir, appendAuditLine, canonPath, expandHome, readJson, writeJsonAtomic } from "pi-plugin-kit";
+import {
+	agentDir,
+	appendAuditLine,
+	canonPath,
+	canonicalJson,
+	expandHome,
+	globToRegExp,
+	readJson,
+	sha256Hex as sha256,
+	writeJsonAtomic,
+} from "pi-plugin-kit";
+
+export { canonicalJson, sha256 };
 
 export const RULES_SCHEMA = "pi-project-rules/1";
 export const SNAPSHOT_SCHEMA = "pi-project-rules/snapshot/1";
@@ -23,26 +35,6 @@ export const ABSENT_STATE_HASH = sha256(JSON.stringify({ absent: true }));
 const ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
 const TOOL_RE = /^(\*|[A-Za-z][A-Za-z0-9_.-]{0,63})$/;
-
-export function sha256(value) {
-	const hash = crypto.createHash("sha256");
-	hash.update(value);
-	return hash.digest("hex");
-}
-
-export function canonicalJson(value) {
-	const seen = new WeakSet();
-	const walk = (v) => {
-		if (v === null || typeof v !== "object") return v;
-		if (seen.has(v)) return null;
-		seen.add(v);
-		if (Array.isArray(v)) return v.map(walk);
-		const out = {};
-		for (const key of Object.keys(v).sort()) out[key] = walk(v[key]);
-		return out;
-	};
-	return JSON.stringify(walk(value));
-}
 
 export function isRecord(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -158,32 +150,6 @@ function checkRegexSafety(source) {
 		return `commandRegex 非法：${error.message}`;
 	}
 	return null;
-}
-
-function globToRegExp(glob) {
-	let out = "^";
-	for (let i = 0; i < glob.length; i += 1) {
-		const c = glob[i];
-		if (c === "*") {
-			if (glob[i + 1] === "*") {
-				if (glob[i + 2] === "/") {
-					out += "(?:.*/)?";
-					i += 2;
-				} else {
-					out += ".*";
-					i += 1;
-				}
-			} else {
-				out += "[^/]*";
-			}
-		} else if (c === "?") {
-			out += "[^/]";
-		} else {
-			out += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-		}
-	}
-	out += "$";
-	return new RegExp(out);
 }
 
 function normalizeMatcher(matcher, index, problems, at) {

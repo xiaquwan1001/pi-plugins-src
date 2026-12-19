@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.7 — 2026-12-19（spawn 每小时计数判据下沉 pi-plugin-kit）
+
+- `countSpawnsThisHour(records, now)` 改 thin 转出 kit（过滤判据只在 kit 一份）；kit 依赖下限抬到 `^0.6.8`；用例 62 未变。
+
 ## 0.6.6 — 2026-12-18（capability-converge3 lane H + 依赖改 caret 范围）
 
 - capability-converge3 lane H：`hubProbe`/`hubSpawn` 的 HTTP 搬运改走 `pi-hub-client#hubFetchJson`（`HUB_TIMEOUT_MS`、掉 `from` 重试、401/404/405 词表、`kindForSource` 保持）。
