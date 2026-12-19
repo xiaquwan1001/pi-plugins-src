@@ -3,7 +3,7 @@
  * 没有角色闸门：任何会话（主会话/peer/subagent）都能立项、领取、更新进度、完成或释放任务。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { inChildProcess, sessionIdentity } from "pi-plugin-kit";
+import { inChildProcess, sessionIdentity, tokenizeCommandArgs } from "pi-plugin-kit";
 import { Type } from "typebox";
 
 import * as coreRaw from "../src/core.mjs";
@@ -33,11 +33,7 @@ function identityOf(ctx: any) {
 }
 
 function parseCommandArgs(args: string): string[] {
-	const tokens: string[] = [];
-	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-	let m: RegExpExecArray | null;
-	while ((m = re.exec(args))) tokens.push(m[1] ?? m[2] ?? m[3] ?? "");
-	return tokens;
+	return tokenizeCommandArgs(args);
 }
 
 export default function (pi: ExtensionAPI) {

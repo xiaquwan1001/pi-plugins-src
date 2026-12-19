@@ -263,6 +263,52 @@ export function peersInCwd(entries, cwdReal) {
 }
 
 /**
+ * 选第一个可复用的空闲平级会话（唯一判据面；pi-peer-agent / pi-taskboard 只薄包装调用）。
+ *
+ * 逐条判据（两消费方合并后的一致口径，弱化/删除任何一条都算行为变更）：
+ *   - `self === true`（本会话自己）、`busy !== false`（严格空闲才复用）、`boot === true` / `bootSession` 非空
+ *     （自动化托管会话不是 worker）、非法 pid（非正整数）；
+ *   - `sessionId` trim 后为空（投递用 `--session-id` 钉实例）、`excludeSessionIds` 命中；
+ *   - `sessionFile` 是子代理 run 归档（`isSubagentRunSessionFile`）；
+ *   - 给了 `opts.cwd` 时按 realpath 精确匹配（不给则不按 cwd 过滤，由调用方先筛好）。
+ *
+ * 返回统一形状 `{ pid, sessionId, cwd, labels }`（`labels` 总是数组）；没有命中返回 `null`。
+ *
+ * @param {Array<Record<string, any>>} peers
+ * @param {{ cwd?: string, excludeSessionIds?: Iterable<string>, env?: Record<string, string | undefined> }} [opts]
+ * @returns {{ pid: number, sessionId: string, cwd: string, labels: string[] } | null}
+ */
+export function pickReusablePeer(peers, opts = {}) {
+	const env = opts.env ?? process.env;
+	const cwdReal = typeof opts.cwd === "string" && opts.cwd.trim() ? canonPath(opts.cwd, env) : "";
+	const exclude =
+		opts.excludeSessionIds instanceof Set
+			? opts.excludeSessionIds
+			: new Set(Array.isArray(opts.excludeSessionIds) ? opts.excludeSessionIds : []);
+	for (const peer of Array.isArray(peers) ? peers : []) {
+		if (!peer || typeof peer !== "object" || Array.isArray(peer)) continue;
+		if (peer.self === true) continue;
+		if (peer.busy !== false) continue;
+		if (peer.boot === true) continue;
+		if (typeof peer.bootSession === "string" && peer.bootSession.trim() !== "") continue;
+		const pid = Number(peer.pid);
+		if (!Number.isInteger(pid) || pid <= 0) continue;
+		if (isSubagentRunSessionFile(peer.sessionFile)) continue;
+		const sessionId = typeof peer.sessionId === "string" ? peer.sessionId.trim() : "";
+		if (!sessionId) continue;
+		if (exclude.has(sessionId)) continue;
+		if (cwdReal && canonPath(peer.cwd, env) !== cwdReal) continue;
+		return {
+			pid,
+			sessionId,
+			cwd: String(peer.cwd ?? ""),
+			labels: Array.isArray(peer.labels) ? peer.labels.map((label) => String(label)) : [],
+		};
+	}
+	return null;
+}
+
+/**
  * 原子写一份 JSON（薄包装 kit `writeJsonAtomic`）：单行 JSON、mode 默认 0600、rename 后 fsync 目录。
  * kit 失败返回 false，这里保持旧写方语义：失败仍 throw（含 mkdir/写/rename 失败）。
  * @param {string} file

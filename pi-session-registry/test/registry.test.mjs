@@ -18,6 +18,7 @@ import {
 	listPresence,
 	peerSessionPresence,
 	peersInCwd,
+	pickReusablePeer,
 	pidAlive,
 	PRESENCE_CONTRACT_VERSION,
 	PRESENCE_GC_INTERVAL_MS,
@@ -357,6 +358,71 @@ test("peerSessionPresence / peersInCwd：排除自己/无效 pid/子代理归档
 		const sameDir = peersInCwd(peers, canonPath(root));
 		assert.deepEqual(sameDir.map((e) => e.tag), ["same"], "同 cwd 按 realpath 精确匹配，不做前缀匹配");
 		assert.deepEqual(peersInCwd(entries, ""), [], "空 cwdReal ⇒ 空数组");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("pickReusablePeer：只回收空闲真·平级会话，返回统一 { pid, sessionId, cwd, labels } 形状", () => {
+	const root = mkdtempSync(path.join(os.tmpdir(), "pi-registry-reuse-"));
+	try {
+		const proj = path.join(root, "proj");
+		const other = path.join(root, "other");
+		mkdirSync(proj, { recursive: true });
+		mkdirSync(other, { recursive: true });
+		const cwd = canonPath(proj);
+		const alias = path.join(root, ".", "proj");
+		const base = { pid: 4321, cwd, sessionId: "peer-1", sessionFile: path.join(cwd, "session.jsonl"), busy: false };
+
+		const hit = pickReusablePeer([base], { cwd });
+		assert.deepEqual(hit, { pid: 4321, sessionId: "peer-1", cwd, labels: [] }, "labels 缺失数组化为 []，额外字段不带出");
+		assert.deepEqual(
+			pickReusablePeer([{ ...base, labels: ["lane:L1", "project:x"] }], { cwd }),
+			{ pid: 4321, sessionId: "peer-1", cwd, labels: ["lane:L1", "project:x"] },
+		);
+		assert.equal(pickReusablePeer([{ ...base, cwd: alias }], { cwd })?.sessionId, "peer-1", "同 cwd 按 realpath 比较");
+
+		// 逐条判据：任何一条命中即跳过该 peer；全不命中时返回 null
+		for (const [label, peer] of [
+			["self:true", { ...base, self: true }],
+			["busy:true", { ...base, busy: true }],
+			["busy 缺失", { ...base, busy: undefined }],
+			["boot:true", { ...base, boot: true }],
+			["bootSession 非空", { ...base, bootSession: "boot-1" }],
+			["pid 0", { ...base, pid: 0 }],
+			["pid 非整数", { ...base, pid: 1.5 }],
+			["sessionId 空", { ...base, sessionId: "   " }],
+			["sessionId 缺失", { ...base, sessionId: undefined }],
+			["子代理 run 归档", { ...base, sessionFile: "/x/subagent-artifacts/run-1/run-0/session.jsonl" }],
+		]) {
+			assert.equal(pickReusablePeer([peer], { cwd }), null, `${label} 不命中`);
+		}
+		assert.equal(pickReusablePeer([{ ...base, cwd: other }], { cwd }), null, "异 cwd 不命中");
+		assert.equal(
+			pickReusablePeer([base], { cwd, excludeSessionIds: new Set(["peer-1"]) }),
+			null,
+			"excludeSessionIds 命中不回收",
+		);
+		assert.equal(
+			pickReusablePeer([{ ...base, self: true }, { ...base, pid: 4322, sessionId: "peer-2" }], { cwd })?.sessionId,
+			"peer-2",
+			"跳过不可用项，返回第一个可用项",
+		);
+		assert.equal(pickReusablePeer([{ ...base, cwd: other }], {})?.sessionId, "peer-1", "不给 cwd 则不做 cwd 过滤");
+		assert.equal(
+			pickReusablePeer([{ ...base, sessionId: " peer-trim " }], { cwd })?.sessionId,
+			"peer-trim",
+			"sessionId 按 trim 后取值",
+		);
+
+		// cwd 的 `~` 展开认传入 env（taskboard 旧口径兼容）
+		const home = path.join(root, "home");
+		const homeProj = path.join(home, "proj");
+		mkdirSync(homeProj, { recursive: true });
+		const homeReal = canonPath(homeProj);
+		const homePeer = { ...base, cwd: homeReal };
+		assert.equal(pickReusablePeer([homePeer], { cwd: "~/proj", env: { HOME: home } })?.sessionId, "peer-1");
+		assert.equal(pickReusablePeer([homePeer], { cwd: "~/proj", env: { HOME: path.join(root, "nope") } }), null);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

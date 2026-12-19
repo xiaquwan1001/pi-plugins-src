@@ -9,7 +9,8 @@
  * 名册读写判据（2026-12-18 起）统一来自 `pi-session-registry/lib`：本文件不再自带
  * `listLivePresence` / `pidAlive` / `canonPath` / `peersInCwd` / `peerSessionPresence` /
  * `isSubagentRunSessionFile` / `isDescendantProcess` / `mailboxRoot` 的第二份实现，只 import + re-export；
- * 本地保留 ledger 合并（`peerSessionsInCwd`）、复用判据与 mailbox 投递。
+ * 复用判据 `pickReusablePeer` 也于 2026-12-19 下沉同一库，本地只转出；
+ * 本地保留 ledger 合并（`peerSessionsInCwd`）与 mailbox 投递。
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -25,6 +26,7 @@ import {
 	listLivePresence,
 	peerSessionPresence,
 	peersInCwd,
+	pickReusablePeer,
 	registryRoot,
 } from "pi-session-registry/lib";
 
@@ -35,6 +37,7 @@ export {
 	listLivePresence,
 	peerSessionPresence,
 	peersInCwd,
+	pickReusablePeer,
 };
 export { registryRoot as mailboxRoot };
 
@@ -172,33 +175,9 @@ export function peerSessionsInCwd(input = {}) {
 }
 
 /**
- * 复用目标：与 `pi-taskboard/src/mailbox.mjs:reusableSessionFor` 同一判据 ——
- * `busy === false` 严格空闲（缺失/`undefined` 不算）+ 排除子代理 run 归档 + 排除自动化托管会话
- * （`boot === true` / `bootSession` 非空；值班/调度启动器不是 worker 复用目标）+ 同 cwd realpath
- * （给了 `opts.cwd` 才比，没给则由调用方先筛好）。
- * @param {Array<Record<string, any>>} peers
- * @param {{cwd?:string, excludeSessionIds?:Set<string>}} [opts]
- * @returns {Record<string, any>|null}
+ * 复用目标：判据唯一实现在 `pi-session-registry/lib#pickReusablePeer`（与 taskboard 共用）；
+ * 这里只薄转出，保留既有导出名。
  */
-export function pickReusablePeer(peers, opts = {}) {
-	const cwdReal = typeof opts.cwd === "string" && opts.cwd ? canonPath(opts.cwd) : "";
-	const exclude = opts.excludeSessionIds instanceof Set ? opts.excludeSessionIds : new Set();
-	for (const peer of Array.isArray(peers) ? peers : []) {
-		if (!peer || typeof peer !== "object" || Array.isArray(peer)) continue;
-		if (peer.self === true) continue;
-		if (peer.busy !== false) continue;
-		if (peer.boot === true) continue;
-		if (typeof peer.bootSession === "string" && peer.bootSession.trim() !== "") continue;
-		const pid = Number(peer.pid);
-		if (!Number.isInteger(pid) || pid <= 0) continue;
-		if (isSubagentRunSessionFile(peer.sessionFile)) continue;
-		const sessionId = typeof peer.sessionId === "string" ? peer.sessionId.trim() : "";
-		if (sessionId && exclude.has(sessionId)) continue;
-		if (cwdReal && canonPath(peer.cwd) !== cwdReal) continue;
-		return peer;
-	}
-	return null;
-}
 
 /**
  * 复用投递的幂等键（`mailbox-send --id`）：同一目标 + 同一正文 ⇒ 同一个 id，重试/双投只投一次；

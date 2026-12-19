@@ -6,16 +6,19 @@
  * （`PI_SESSION_INTEGRITY_WAIT_MS`）：它是命令自己的「等多久就不等了」，不读就无法在测试里把它缩短。
  * 命令名与别名是**对外契约**（`test/commands.test.mjs` 逐条锁死），改名等于换接口。
  */
+import { parseEnvPositiveMs } from "pi-plugin-kit";
+
 import { fmtBytes, notify } from "./guard.mjs";
 
 /** `ctx.waitForIdle()` 的默认上界：一轮长回答总有个头，等 90 s 还不 idle 就不值得再让路了。 */
 const DEFAULT_WAIT_MS = 90_000;
 
-/** env 覆盖；空串/非法/<=0 一律回落默认（配错不能变成「永不等」或「一点不等」）。 */
-export function waitTimeoutMs(env = process.env) {
-  const raw = Number((env.PI_SESSION_INTEGRITY_WAIT_MS ?? "").trim());
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WAIT_MS;
-}
+/**
+ * env 覆盖；空串/非法/<=0 一律回落默认（判据在 kit `parseEnvPositiveMs`，
+ * 配错不能变成「永不等」或「一点不等」）。
+ */
+export const waitTimeoutMs = (env = process.env) =>
+  parseEnvPositiveMs(env, "PI_SESSION_INTEGRITY_WAIT_MS", DEFAULT_WAIT_MS);
 
 /** `waitForIdle()` 有界化：返回 `true` = idle，`false` = 超时。`waitForIdle` 自己抛错照旧向上抛。 */
 async function waitForIdleBounded(ctx, ms) {
