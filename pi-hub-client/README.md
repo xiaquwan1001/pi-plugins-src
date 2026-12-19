@@ -15,6 +15,14 @@ peer-agent 是两套失败语义，有意不在库层合并）。`pi-auto/src/un
 （`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN`，不读 listen.json、不回退 token 文件）是安全阀，也留在原处；
 `pi-hub-status` 的 `resolveHubTarget` 是监听面口径，同样不合并。
 
+## 安装
+
+作为本仓 workspace 的库依赖使用（不进 `settings.packages`，不单独安装）：
+
+```bash
+npm install -w <consumer-package>
+```
+
 ## 用法
 
 ```js
@@ -90,3 +98,10 @@ const withOverride = resolveHubEndpoint(env, { port: 8888, configDir: "/tmp/pi-h
   保留返回的 `port` 与 `hubConfigDir` / `normalizeHubHost` / `DEFAULT_HUB_PORT` 导出、`hubRequest` 的
   `{ok,status,data}` 形状与调用方超时/未解析端点守卫。
 - 行为以 `tests/contracts/contract-check.mjs` 的 C33（端点解析）与 C34（HTTP 传输面）对拍夹具为准。
+
+## 排障 / 已知限制
+
+- `resolveHubEndpoint` 返回 `undefined`：仅当没有 `PI_HUB_URL`、`<configDir>/listen.json` 的 `port` 非有限/`<= 0` 且未传 `opts.port`；先查 `listen.json` 或设 `PI_HUB_URL`。
+- `tokenSource: "none"`：`PI_HUB_TOKEN` 未设且 `<configDir>/token` 读不到/为空，调用方会得到 401（不猜「没装 hub」）。
+- `hubFetchJson` 不设默认超时、不重试：调用方不传 `timeoutMs` 就没有超时；`fetch` 抛错原样抛出；`parsed:false` 表示响应体不是 JSON（`rawText` 仍在）。
+- 失败语义（`hubCapability` / `hubSubmit` / `hubProbe` / `hubSpawn` / `hubRequest` 的超时/重试/reason 词表）不在本库，排障时看各消费方。

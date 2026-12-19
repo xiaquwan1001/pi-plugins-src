@@ -784,7 +784,9 @@ function analyzeStructure(repo, { skipPortability = false, fixtureRoot = null, p
 					(d === "pi-peer-agent" && rel === "src/state.mjs") ||
 					(d === "pi-agent-handoff" && rel === "src/providers/hub.ts") ||
 					(d === "pi-peer-agent" && rel === "src/transports/hub.mjs") ||
-					(d === "pi-hub-status" && rel === "src/status.ts");
+					(d === "pi-hub-status" && rel === "src/status.ts") ||
+					// G5 `hub-endpoint` 唯一 owner：`resolveHubEndpoint` 只在 L1 库 `pi-hub-client`，不是重复实现候选
+					(d === "pi-hub-client" && rel === "index.mjs");
 				if (!allowed) dupCandidates.push(`${d}/${rel}:${name}`);
 			}
 		}

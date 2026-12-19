@@ -87,6 +87,24 @@ const read = (rel) => {
 	}
 };
 const importTs = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
+/**
+ * C14/C15 的 handoff 扩展源码读取面：入口已拆 `extensions/parts/*.ts`（lane D），
+ * 这里把入口与 parts 按文件名排序拼接成同一份文本；判据仍要求派发/注册在**同一份**文本里命中，不放宽。
+ */
+const readHandoffEntry = () => {
+	const dir = "pi-agent-handoff/extensions/parts";
+	let parts = [];
+	try {
+		parts = fs
+			.readdirSync(path.join(ROOT, dir))
+			.filter((name) => name.endsWith(".ts"))
+			.sort()
+			.map((name) => read(`${dir}/${name}`) ?? "");
+	} catch (error) {
+		throw new Error(`handoff extensions/parts 目录不可读: ${short(error)}`);
+	}
+	return [read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "", ...parts].join("\n");
+};
 const json = (rel) => {
 	try {
 		return JSON.parse(read(rel));
@@ -592,7 +610,7 @@ async function checkWriteGuardTruncation() {
  */
 function checkHandoffCommandName() {
 	const id = "C14 /handoff-new 命令名 + provider 键同源";
-	const dispatchSrc = read("pi-agent-handoff/extensions/pi-agent-handoff.ts") ?? "";
+	const dispatchSrc = readHandoffEntry();
 	const dispatch = /injectCommand\(\s*[A-Za-z_$][\w$]*\s*,\s*"\/([\w-]+)"/.exec(dispatchSrc)?.[1];
 	const registered = /registerCommand\(\s*"([\w-]+)"/.exec(dispatchSrc)?.[1];
 	const keyProvider = /Symbol\.for\(\s*"([\w.-]+)"\s*\)/.exec(read("pi-agent-handoff/src/provider.ts") ?? "")?.[1];
@@ -609,11 +627,9 @@ function checkHandoffCommandName() {
 /** C15：brief 上限同源（解析常量）+ 命令通道行为（>32 KiB 拒绝且不换会话）。 */
 async function checkBriefLimit() {
 	const id = "C15 brief 32 KiB 上限同源 + 命令通道拒绝";
-	// spec 常量已随 handoff 拆分迁到 `src/brief.ts`；判据要跟着常量走，两处都读、取第一个命中的声明。
+	// spec 常量已随 handoff 拆分迁到 `src/brief.ts`；入口又拆出 `extensions/parts/*.ts`，所以读 brief.ts + 入口 + parts。
 	// 不许放宽成「任一文件出现 32768 就算过」：仍要求是 `const MAX_BRIEF_BYTES = <数字表达式>` 且解析值 = 32768。
-	const src = ["pi-agent-handoff/src/brief.ts", "pi-agent-handoff/extensions/pi-agent-handoff.ts"]
-		.map((f) => read(f) ?? "")
-		.join("\n");
+	const src = [read("pi-agent-handoff/src/brief.ts") ?? "", readHandoffEntry()].join("\n");
 	const expr = /const MAX_BRIEF_BYTES\s*=\s*([0-9\s*+()\-/]+);/.exec(src)?.[1]?.trim();
 	if (!expr) {
 		bad(id, "pi-agent-handoff 未见 const MAX_BRIEF_BYTES = <数字表达式>");
@@ -1120,7 +1136,7 @@ async function checkAutoStateSchema() {
 function checkMergeBatchSingle() {
 	const id = "C24 批合并单点（mailbox/wake 同调 kit.mergeBatch）";
 	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
-	const consumers = ["pi-mailbox/src/delivery.ts", "pi-auto-core/src/wake.mjs"];
+	const consumers = ["pi-mailbox/src/delivery/plan.ts", "pi-auto-core/src/wake.mjs"];
 	const problems = [];
 	for (const rel of consumers) {
 		const src = read(rel);

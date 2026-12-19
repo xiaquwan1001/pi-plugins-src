@@ -70,6 +70,18 @@ await injectCommand(pi, "/handoff-new", { deliverAs: "followUp" });
 npm install -w <consumer-package>
 ```
 
+## 配置（环境变量）
+
+本库不读任何环境变量，也没有独立配置文件；调用行为只由函数入参 `options`
+（`deliverAs` / `expandPromptTemplates`）决定。宿主侧注入通道由调用方的 `target` 提供。
+
+## 排障 / 已知限制
+
+- `TypeError: normalizeInjectOptions: deliverAs must be one of steer|followUp`：`deliverAs` 只认 `steer` / `followUp`。
+- `TypeError: ... target must provide a sendUserMessage() function`：目标不是 pi 扩展上下文。
+- `TypeError: injectCommand: ...`：命令名不以 `/` 开头，或在命令通道显式传了 `expandPromptTemplates:false`。
+- `tryInjectUserMessage` 只捕获同步 throw；宿主返回的 thenable reject 不在本库处理（原样放进 `result`）。
+
 ## 测试
 
 ```bash

@@ -1,0 +1,56 @@
+# 本轮写面（仓根相对路径/目录，一行一条）
+# lane A（loop）
+pi-auto/src/policy/loop.ts
+pi-auto/src/units/session/settle.ts
+pi-auto/src/units/session/switch.ts
+pi-auto/test/helpers.mjs
+pi-auto/test/loop.test.mjs
+pi-auto/test/pi-auto.test.mjs
+pi-auto/test/inject-budget.test.mjs
+pi-auto/extensions/pi-auto.ts
+pi-auto/README.md
+# lane B（mailbox delivery split）
+pi-mailbox/src/delivery.ts
+pi-mailbox/src/delivery/
+pi-mailbox/test/
+# lane D（handoff extension split）
+pi-agent-handoff/extensions/pi-agent-handoff.ts
+pi-agent-handoff/extensions/parts/
+pi-agent-handoff/test/handoff-api.test.mjs
+pi-agent-handoff/test/support.test.mjs
+tests/contracts/contract-check.mjs
+# lane E（registration 台账重生成）
+.pi/responsibility/registration.tsv
+# lane C（layer/docs）
+docs/ownership.md
+docs/capabilities.md
+scripts/plugin-review.mjs
+pi-session-inject/README.md
+pi-hub-client/README.md
+pi-source-gate/README.md
+pi-project-rules/README.md
+pi-session-integrity/README.md
+# lane E（release/backfill）
+package.json
+package-lock.json
+registry.tsv
+sessions.md
+README.md
+pi-plugins-ecosystem/catalog.json
+pi-plugins-ecosystem/test/
+pi-auto/package.json
+pi-auto/CHANGELOG.md
+pi-mailbox/package.json
+pi-mailbox/CHANGELOG.md
+pi-agent-handoff/package.json
+pi-agent-handoff/CHANGELOG.md
+# plan files
+.pi/plans/refactor-loop-layers-20261219/PLAN.md
+.pi/plans/refactor-loop-layers-20261219/LANE.md
+.pi/plans/refactor-loop-layers-20261219/gate.sh
+.pi/plans/refactor-loop-layers-20261219/expected-paths.txt
+.pi/plans/refactor-loop-layers-20261219/legs/a1-loop.sh
+.pi/plans/refactor-loop-layers-20261219/legs/b1-mailbox.sh
+.pi/plans/refactor-loop-layers-20261219/legs/c1-layer.sh
+.pi/plans/refactor-loop-layers-20261219/legs/d1-handoff.sh
+.pi/plans/refactor-loop-layers-20261219/legs/e1-surface.sh

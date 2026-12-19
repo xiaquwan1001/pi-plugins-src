@@ -14,6 +14,7 @@ const { IDLE_RESUME_TEXT } = await import("../src/units/session/switch.ts");
 const { nightText } = await import("../src/policy/reminder.ts");
 const { handoffNudgeText, handoffUnavailableText, handoffNotifyText } = await import("../src/policy/handoff-policy.ts");
 const { assembleBootBrief } = await import("../src/policy/boot-brief.ts");
+const { loopText } = await import("../src/policy/loop.ts");
 
 /** 固定部分（不传动态大字段）的字符上限。 */
 const BUDGETS = {
@@ -28,6 +29,7 @@ const BUDGETS = {
 	"auto.handoff-notify(UI 一行)": 110,
 	"auto.boot-brief(含 INBOX)": 130,
 	"auto.boot-brief(INBOX+指针)": 220,
+	"auto.loop": 110,
 };
 
 const CASES = {
@@ -46,6 +48,7 @@ const CASES = {
 			inbox: "干活",
 			pointers: [{ path: "docs/STATUS.md", lines: 20, text: "正文不内联".repeat(500) }],
 		}) ?? "",
+	"auto.loop": () => loopText(12),
 };
 
 for (const [name, make] of Object.entries(CASES)) {
@@ -62,6 +65,7 @@ for (const [name, make] of Object.entries(CASES)) {
 test("注入预算：每条都带来源标签（人说的话与插件注入必须机械可分）", () => {
 	for (const [name, make] of Object.entries(CASES)) {
 		if (name.startsWith("auto.handoff-notify")) continue; // UI 一行，不进模型上下文
+		if (name === "auto.loop") continue; // custom_message 续轮草稿按产品口径不带来源标签（非 nudge/wake）
 		assert.match(make(), /^【pi:auto:[a-z-]+】/, `${name} 必须带来源标签`);
 	}
 });

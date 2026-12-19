@@ -71,8 +71,8 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 		name: "auto_switch",
 		label: "无人值守会话开关",
 		description:
-			"pi-auto 会话开关（不做 loop）：on=允许自动唤醒（错误轻推/交接提醒），空闲时立即接上一轮、回合中只置位；" +
-			"off=收工（撤本会话待响计时器/后台轮询/未投递唤醒，可带 next/todo/human）；status=读数。",
+			"pi-auto 会话开关：on=允许自动唤醒（错误轻推/交接提醒）与 loop 续轮（settle 边界追加一条 custom_message 续轮草稿并 continue:true，不是 nudge/唤醒消息），空闲时立即接上一轮、回合中只置位；" +
+			"off=收工（关掉 loop 续轮，撤本会话待响计时器/后台轮询/未投递唤醒，可带 next/todo/human）；status=读数。",
 		promptSnippet: "无人值守开关（pi-auto）：接着干 on；下一批立刻接手 session_handoff；只留接手意图 off+next；真做完才裸 off。",
 		promptGuidelines: [
 			"还有自己能做的活 → `auto_switch({action:\"on\"})`；收工或只剩人工门 → `auto_switch({action:\"off\", note:\"原因\"})`。",
