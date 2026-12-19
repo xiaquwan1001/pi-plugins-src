@@ -1,12 +1,12 @@
 /**
  * pi-auto-core —— pi-auto 家族的共享运行时（L1 库，非扩展：无 `pi.extensions`、不注册工具/命令/事件）。
  *
- * 承接 pi-auto / pi-auto-timer / pi-auto-bg 共用的一套：
+ * 承接 pi-auto / pi-auto-timer / pi-auto-bg / pi-auto-lease 共用的一套：
  *   - 状态根与审计（`autoRoot` / `statePath` / `audit`）
  *   - 会话状态契约（`AutoState` / `readState` / `writeState` / `pruneDeadSessionStates`）
  *   - 进程内投递（`createWaker` / 合并窗口）与定时句柄（`once`/`every`/`cancel`/`guard`）
  *   - 只读判活契约（`AUTO_API_VERSION=2` / `describeSession` / `sessionParked`，见 `contract.mjs`）
- *   - 跨扩展共享槽（共享 waker、waiting port、等待件变化回调），供三个独立扩展在同一进程内协作。
+ *   - 跨扩展共享槽（共享 waker、waiting port、等待件变化监听多播 + 旧 changeHandler 兼容），供各独立扩展在同一进程内协作。
  */
 export {
 	agentDir,
@@ -38,6 +38,7 @@ export { cancel, every, guard, once, unref } from "./src/schedule.mjs";
 export { parseAfter } from "./src/duration.mjs";
 export { inheritPolicyFor, parentSessionOf } from "./src/session-policy.mjs";
 export {
+	addWaitingChangeListener,
 	clearSharedWaker,
 	clearWaitingChangeHandler,
 	clearWaitingUnit,
@@ -46,6 +47,7 @@ export {
 	notifyWaitingChange,
 	offerSharedWaker,
 	registerWaitingUnit,
+	removeWaitingChangeListener,
 	setWaitingChangeHandler,
 } from "./src/ports.mjs";
 export {

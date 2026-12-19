@@ -6,8 +6,10 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+  addWaitingChangeListener,
   AUTO_API_VERSION,
   autoRoot,
+  clearWaitingChangeHandler,
   coalesceMs,
   createWaker,
   describeSession,
@@ -16,7 +18,10 @@ import {
   pruneDeadSessionStates,
   readState,
   rehydrateState,
+  notifyWaitingChange,
+  removeWaitingChangeListener,
   sessionParked,
+  setWaitingChangeHandler,
   statePath,
   timersPath,
   writeState,
@@ -132,5 +137,31 @@ test("判活契约：AUTO_API_VERSION=2，无状态 fail-open，keepAlive 即 pa
   } finally {
     if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
     else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
+});
+
+test("共享槽多播：两个 listener 都收到、退订一个、单个抛错隔离、旧 changeHandler 兼容", () => {
+  const calls = [];
+  const first = () => calls.push("first");
+  const boom = () => {
+    calls.push("boom");
+    throw new Error("listener boom");
+  };
+  const second = () => calls.push("second");
+  const legacy = () => calls.push("legacy");
+  const unsubs = [addWaitingChangeListener(first), addWaitingChangeListener(boom), addWaitingChangeListener(second)];
+  try {
+    setWaitingChangeHandler(legacy);
+    notifyWaitingChange();
+    assert.deepEqual(calls, ["first", "boom", "second", "legacy"], "两个 listener + 抛错隔离 + 旧 changeHandler 都执行");
+
+    calls.length = 0;
+    unsubs[0]();
+    removeWaitingChangeListener(second);
+    notifyWaitingChange();
+    assert.deepEqual(calls, ["boom", "legacy"], "退订的 listener 不再收到，其余照常");
+  } finally {
+    for (const unsubscribe of unsubs) unsubscribe();
+    clearWaitingChangeHandler(legacy);
   }
 });

@@ -10,6 +10,7 @@
   { "pkg": "pi-project-rules", "cmd": "validate", "apt": "" },
   { "pkg": "pi-source-gate", "cmd": "validate", "apt": "" },
   { "pkg": "pi-auto-core", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-auto-lease", "cmd": "validate", "apt": "" },
   { "pkg": "pi-auto-timer", "cmd": "validate", "apt": "" },
   { "pkg": "pi-auto-bg", "cmd": "validate", "apt": "" },
   { "pkg": "pi-auto", "cmd": "validate", "apt": "" },

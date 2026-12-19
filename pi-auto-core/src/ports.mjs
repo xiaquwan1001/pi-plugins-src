@@ -1,16 +1,17 @@
 /**
- * 进程内的跨扩展共享槽（pi-auto / pi-auto-timer / pi-auto-bg 是三个独立 L2 扩展，同一宿主进程里协作）：
- *   - 共享 waker：三包各建一个 waker，offer 到同一个槽；唤醒入同一个队列 ⇒ `off` 的 `clear(cwd)` 能清掉
+ * 进程内的跨扩展共享槽（pi-auto / pi-auto-timer / pi-auto-bg / pi-auto-lease 是独立 L2 扩展，同一宿主进程里协作）：
+ *   - 共享 waker：各包各建一个 waker，offer 到同一个槽；唤醒入同一个队列 ⇒ `off` 的 `clear(cwd)` 能清掉
  *     等待件已排队但未投递的消息（跨 kind 合并窗口语义保持）。
  *   - waiting port：timer/bg 注册自己的编译单元，pi-auto 作为会话编排面查询计数/清场/重武装/底栏。
- *   - change handler：等待件变化 → pi-auto 刷底栏 + 续 lease。
+ *   - change listeners / legacy change handler：等待件变化 → pi-auto 刷底栏 + pi-auto-lease 续 lease；
+ *     `changeListeners` 多播（逐个隔离抛错），旧 `changeHandler` 字段保留兼容。
  * 槽挂 `globalThis[Symbol.for(...)]`：从 npm 装的各包各带一份 core 副本时也能共享同一份。
  */
 const AUTO_SHARED_SLOT = Symbol.for("pi.auto.runtime.v1");
 
 function slot() {
 	const g = globalThis;
-	if (!g[AUTO_SHARED_SLOT]) g[AUTO_SHARED_SLOT] = { waker: undefined, units: {}, changeHandler: undefined };
+	if (!g[AUTO_SHARED_SLOT]) g[AUTO_SHARED_SLOT] = { waker: undefined, units: {}, changeHandler: undefined, changeListeners: [] };
 	return g[AUTO_SHARED_SLOT];
 }
 
@@ -49,9 +50,37 @@ export function clearWaitingChangeHandler(handler) {
 	if (handler && s.changeHandler === handler) s.changeHandler = undefined;
 }
 
+/** 注册等待件变化监听：多播、单个抛错不影响其他监听者；返回退订函数。 */
+export function addWaitingChangeListener(handler) {
+	if (typeof handler !== "function") return () => undefined;
+	const s = slot();
+	if (!Array.isArray(s.changeListeners)) s.changeListeners = [];
+	s.changeListeners.push(handler);
+	return () => {
+		removeWaitingChangeListener(handler);
+	};
+}
+
+export function removeWaitingChangeListener(handler) {
+	const s = slot();
+	if (!Array.isArray(s.changeListeners)) return;
+	const index = s.changeListeners.indexOf(handler);
+	if (index !== -1) s.changeListeners.splice(index, 1);
+}
+
 export function notifyWaitingChange() {
+	const s = slot();
+	// 快照遍历：监听者中途增删不影响本轮，某个监听者抛错不影响其他监听者与旧 changeHandler。
+	const listeners = Array.isArray(s.changeListeners) ? [...s.changeListeners] : [];
+	for (const listener of listeners) {
+		try {
+			listener();
+		} catch {
+			/* 单个监听失败不影响等待件本身与其他监听者 */
+		}
+	}
 	try {
-		slot().changeHandler?.();
+		s.changeHandler?.();
 	} catch {
 		/* 状态刷新失败不影响等待件本身 */
 	}

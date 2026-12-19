@@ -10,8 +10,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 
-import { createHost, sleep, waitFor } from "./helpers.mjs";
-import { DEFAULT_LEASE_MS, MIN_LEASE_MS, leaseIntervalMs, leaseUrl, resolveLeaseEndpoint } from "../src/units/lease/index.ts";
+import { createHost, sleep, waitFor } from "./helper.mjs";
+import { DEFAULT_LEASE_MS, MIN_LEASE_MS, leaseIntervalMs, leaseUrl, resolveLeaseEndpoint } from "../src/lease.ts";
 
 /** 本地 fake hub：记下每个请求的 method / url / authorization。 */
 function startLeaseServer({ status = 200 } = {}) {

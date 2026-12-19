@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 7.2.0 — 2026-12-19（等待件心跳拆出 + 共享槽多播）
+
+- 等待件心跳（hub lease）拆出为独立 L2 包 `pi-auto-lease@0.1.0`：`src/units/lease/index.ts` 全量迁到 `pi-auto-lease/src/lease.ts`（严格门槛安全阀语义逐字保持）；本包移除 lease 装配（`createLeaseUnit` / `lease.refresh()` / `lease.dispose()`）；依赖范围 `pi-auto-core` 抬到 `^0.2.0`（其余依赖不变）。
+- 等待件变化通知改走 `pi-auto-core@0.2.0` 共享槽多播：`addWaitingChangeListener(bump)` 刷底栏，`setKeepAlive` / `dropWaiting` / `dropWaitingJobs` / `reconcileWaiting` / `session_start` 统一调用 `notifyWaitingChange()`（`bump` / `paintStatus` 保留）；`pi-auto-lease` 同槽订阅续 lease。
+- 用例：`test/lease-heartbeat.test.mjs` 8 例迁到 `pi-auto-lease`；本包用例 167 → 159。
+- 行为保持：loop / 交接提醒 / 错误轻推 / 夜间 / 开机简报 / next marker / 底栏读数不变；`pi-auto-unattended/contract` ABI（`AUTO_API_VERSION=2`）不变。
+
 ## 7.1.1 — 2026-12-19（next marker v2 增量字段 + 裸 off 清本会话旧 marker）
 
 - `NextMarker` 向后兼容增量：新增可选 `taskId?: string`、`attempt?: number`、`stage?: string`、`checkpoints?: Array<{id,title,status:"pending"|"doing"|"done"|"failed"|"unverified",evidence?,commit?,verifiedBy?,at?}>`；`writeNextMarker`/`WriteMarkerInput` 接受它们，**只在实际传入时写出**，不传时落盘 JSON 键集与旧 `version:1` 形状逐键一致（旧精确 keys 断言保留为阴性对照）。

@@ -32,6 +32,8 @@
     "pi-auto/src/**/*.ts",
     "pi-auto-core/index.d.mts",
     "pi-auto-core/contract.d.mts",
+    "pi-auto-lease/extensions/**/*.ts",
+    "pi-auto-lease/src/**/*.ts",
     "pi-auto-timer/extensions/**/*.ts",
     "pi-auto-timer/src/**/*.ts",
     "pi-auto-bg/extensions/**/*.ts",

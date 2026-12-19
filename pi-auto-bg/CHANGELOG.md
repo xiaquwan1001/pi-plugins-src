@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-19（跟随 pi-auto-core 0.2.0）
+
+- 依赖 `pi-auto-core` 下限由 `^0.1.0` 抬到 `^0.2.0`（共享槽 `changeListeners` 多播；`bg` 的 `onChange` 调用 `notifyWaitingChange()` 才能同时通知 pi-auto 底栏与 pi-auto-lease 心跳）；无代码/行为变化，用例 18 未变。
+
 ## 0.1.2 — 2026-12-19（唤醒正文去内联日志尾）
 
 - `auto_bg` 的超时 / 丢失 / 完成三种唤醒消息不再内联 `slice(-800)` 日志尾，改为 `日志：<path>` + `auto_bg({action:"tail", id})` 指针（命令摘要 ≤80 字符），消息保持 <300 字符。

@@ -130,6 +130,8 @@ export function getWaitingUnit(kind: string): unknown;
 export function clearWaitingUnit(kind: string, unit: unknown): void;
 export function setWaitingChangeHandler(handler: (() => void) | undefined): void;
 export function clearWaitingChangeHandler(handler?: () => void): void;
+export function addWaitingChangeListener(handler: () => void): () => void;
+export function removeWaitingChangeListener(handler: () => void): void;
 export function notifyWaitingChange(): void;
 
 export const AUTO_API_VERSION: 2;

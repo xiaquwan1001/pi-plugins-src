@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-19（共享槽多播：等待件变化监听者）
+
+- 共享槽新增 `changeListeners` 多播广播：`addWaitingChangeListener(handler) => unsubscribe` / `removeWaitingChangeListener(handler)`；`notifyWaitingChange()` 快照遍历每个监听者并逐个 try/catch（单个抛错不影响其他监听者），旧 `changeHandler` 字段与 `setWaitingChangeHandler` / `clearWaitingChangeHandler` 保留兼容。
+- 新增消费方 `pi-auto-lease`（等待件心跳从 `pi-auto` 拆出）；`pi-auto` / `pi-auto-lease` 依赖 `^0.2.0`。
+- 用例 5 → 6（共享槽多播阳性/取消/抛错隔离/旧 changeHandler 兼容）。
+
 ## 0.1.1 — 2026-12-19（首会话开关默认关，最小侵入）
 
 - `initialKeepAlive(env)` 默认值 true → **false**：未设 `PI_AUTO_DEFAULT_ON` 时新会话不自动进入无人值守；仅显式 `1`/`on`/`true`/`yes` 开（兼容旧值：`0`/`off`/`false`/`no` 仍关，未知值也关）。

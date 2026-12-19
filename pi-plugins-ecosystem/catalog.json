@@ -94,14 +94,14 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.1.1",
+      "version": "7.2.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
         "extension",
         "tools"
       ],
-      "summary": "Unattended session helpers: auto_switch/night/boot/lease; timer and bg tasks live in pi-auto-timer / pi-auto-bg; read-only liveness contract (AUTO_API_VERSION=2).",
+      "summary": "Unattended session helpers: auto_switch/night/boot; timer, bg and hub lease live in pi-auto-timer / pi-auto-bg / pi-auto-lease; read-only liveness contract (AUTO_API_VERSION=2).",
       "requires": [
         "pi-auto-core",
         "pi-plugin-kit",
@@ -111,21 +111,35 @@
     {
       "dir": "pi-auto-core",
       "npm": "pi-auto-core",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
         "lib"
       ],
-      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=2), process-local ports.",
+      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=2), process-local ports and waiting-change listener multicast.",
       "requires": [
         "pi-plugin-kit"
       ]
     },
     {
+      "dir": "pi-auto-lease",
+      "npm": "pi-auto-lease",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension"
+      ],
+      "summary": "Hub lease heartbeat plugin split out of pi-auto: renews POST /v1/sessions/:id/lease while this hub session has waiting work (pending timer/bg) and keepAlive is on; strict PI_HUB env gate retained as legacy.",
+      "requires": [
+        "pi-auto-core"
+      ]
+    },
+    {
       "dir": "pi-auto-timer",
       "npm": "pi-auto-timer",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -143,7 +157,7 @@
     {
       "dir": "pi-auto-bg",
       "npm": "pi-auto-bg",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
