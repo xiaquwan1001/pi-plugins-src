@@ -21,11 +21,11 @@
  * 陈旧指令比「没指令」更危险（一星期前写的「今天先做 X」被当成本轮任务照做，没人能看出它是过期的）；
  * 但 `pointers` 是工作面入口，不能连带丢（A1-F1），所以归档后继续拼简报、`audit boot-brief` 记 `inbox: "stale-archived"`。
  */
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
 import { audit, bootConsumedRoot } from "pi-auto-core";
+import { sha256Hex } from "pi-plugin-kit";
 import {
 	assembleBootBrief,
 	type BootPointerContent,
@@ -172,7 +172,7 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 				cwd,
 				bytes,
 				// sha 只做事后核对「这次投的是哪一版」，**不作闸**（同一段话再写一次是新的指令）。
-				sha: createHash("sha256").update(brief).digest("hex").slice(0, 12),
+				sha: sha256Hex(brief).slice(0, 12),
 				inbox: inboxState,
 				consumedPath: claimed,
 				pointers: pointers.filter((p) => (p.text ?? "").trim()).map((p) => p.path),

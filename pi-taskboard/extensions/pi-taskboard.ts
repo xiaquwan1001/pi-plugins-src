@@ -382,17 +382,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// deferred 工具注册时不申明给模型：宿主有 tool_search 就激活它（由它按需加载本工具）；
-	// 没有 tool_search（如 --no-extensions）则直接激活本工具，避免完全不可见。只激活、不重复注册。
-	pi.on("session_start", () => {
-		const registered = pi.getAllTools?.();
-		const active = pi.getActiveTools?.();
-		if (!registered || !active) return;
-		const wanted = registered.some((tool) => tool.name === "tool_search") ? ["tool_search"] : ["taskboard"];
-		const missing = wanted.filter((name) => !active.includes(name));
-		if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
-	});
-
+	// 不再注册 session_start：不自动把 tool_search / taskboard 塞进 active（工具面由用户/宿主决定）。
 	pi.registerCommand("board", {
 		description: "Taskboard CLI: /board [list|show ID|claim|brief|...] (same verbs as `taskboard`)",
 		handler: async (args, ctx) => {

@@ -22,7 +22,7 @@ export function agentDir(env = process.env) {
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
  * @returns {string}
  */
-function homeDir(env = process.env) {
+export function homeDir(env = process.env) {
 	const fromEnv = typeof env?.HOME === "string" ? env.HOME.trim() : "";
 	return fromEnv || os.homedir();
 }

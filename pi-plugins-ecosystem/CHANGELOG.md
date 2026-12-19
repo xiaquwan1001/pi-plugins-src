@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.22 — 2026-12-19（catalog 刷新：本批 17 包版本同步 + 自版本）
+
+- `catalog.json` 版本同步：pi-plugin-kit 0.6.11 / pi-agent-handoff 0.13.13 / pi-context-readout 0.7.1 / pi-file-write-guard 0.5.8 / pi-session-integrity 0.10.10 / pi-mailbox 0.13.2 / pi-auto-unattended 7.1.0 / pi-auto-core 0.1.1 / pi-auto-timer 0.1.1 / pi-auto-bg 0.1.1 / pi-reload-queue 0.3.6 / pi-wechat-gateway 0.10.8 / pi-web-search-local 0.5.8 / pi-session-registry 0.1.7 / pi-hub-client 0.1.7 / pi-project-rules 0.2.2 / pi-peer-agent 0.6.10 / pi-taskboard 0.3.11 / 自版本 0.3.22；无代码变化；用例 23 未变。
+
+
 ## 0.3.21 — 2026-12-19（catalog 刷新）
 
 - catalog 刷新：pi-plugin-kit 0.6.10 / pi-session-integrity 0.10.9 / pi-taskboard 0.3.10 / pi-web-search-local 0.5.7 + 自版本 0.3.21；无代码变化；用例 23 未变。

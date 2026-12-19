@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, nextMarkerPath, nextMarkerRoot, procStartTime, readJson, writeJsonAtomic } from "pi-auto-core";
+import { audit, autoRoot, nextMarkerPath, nextMarkerRoot, procStartTime, readJson, writeJsonAtomic } from "pi-auto-core";
 
 /** marker 形状（`version:1`，字段名与语义冻结，见 PLAN §1.1）。 */
 export interface NextMarker {
@@ -105,4 +105,19 @@ export function listNextMarkers(): NextMarker[] {
 		if (record && typeof record === "object" && !Array.isArray(record)) out.push(record as NextMarker);
 	}
 	return out;
+}
+
+/**
+ * 事件触发文件：`<autoRoot>/takeover/trigger`（给仓外 `handoff-watch` 的事件驱动触发面，目录不存在就建）。
+ * 尽力而为：任何失败都静默（返回 false），不影响 `session_shutdown` 的其余收尾。
+ */
+export function touchTakeoverTrigger(now = new Date()): boolean {
+	try {
+		const dir = path.join(autoRoot(), "takeover");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "trigger"), `${now.toISOString()}\n`);
+		return true;
+	} catch {
+		return false;
+	}
 }

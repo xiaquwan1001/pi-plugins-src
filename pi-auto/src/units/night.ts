@@ -5,7 +5,7 @@
  * 只负责：排下一个到点句柄（跨天重排）、凑 `ReminderInput`、落审计、把命中交给 waker。
  *
  * 只给**还开着**的会话提醒（keepAlive 从 `session-<pid>.json` 现读）：不写状态、不杀会话、不当门禁。
- * `PI_AUTO_NIGHT_REMIND`：`HH:MM`；空/`off`/`none`/`0` = 关。
+ * `PI_AUTO_NIGHT_REMIND`：`HH:MM`；**默认关**（未设/空/`off`/`none`/`0` 都不排程），显式给时刻才开。
  */
 import { audit, formatLocal } from "pi-auto-core";
 import { cancel, once } from "pi-auto-core";
@@ -13,13 +13,18 @@ import { readState } from "pi-auto-core";
 import type { WakeMessage } from "pi-auto-core";
 import { evaluateNight, nightMinute, nextNightAt, reminderInput, todayKey } from "../policy/reminder.ts";
 
+/** 从 env 读夜间提醒时刻：未设/空 ⇒ null（默认关）；显式 HH:MM 才返回分钟数。 */
+export function nightReminderMinutes(env: NodeJS.ProcessEnv = process.env): number | null {
+	const raw = String(env.PI_AUTO_NIGHT_REMIND ?? "").trim();
+	if (!raw) return null;
+	return nightMinute(raw);
+}
+
 export interface NightUnit {
 	/** 武装/重排夜间提醒（幂等：重复调用只保留一个句柄）。 */
 	arm(): void;
 	dispose(): void;
 }
-
-const DEFAULT_AT = "23:30";
 
 export function createNightUnit(wake: (m: WakeMessage) => void): NightUnit {
 	let handle: ReturnType<typeof setTimeout> | undefined;
@@ -31,7 +36,8 @@ export function createNightUnit(wake: (m: WakeMessage) => void): NightUnit {
 			cancel(handle);
 			handle = undefined;
 		}
-		const minutes = nightMinute(process.env.PI_AUTO_NIGHT_REMIND ?? DEFAULT_AT);
+		// 默认不武装：只有显式给了 PI_AUTO_NIGHT_REMIND=HH:MM 才排夜间提醒。
+		const minutes = nightReminderMinutes(process.env);
 		if (minutes === null) return;
 		const now = new Date();
 		const due = nextNightAt(now, minutes);

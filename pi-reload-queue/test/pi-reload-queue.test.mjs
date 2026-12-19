@@ -218,7 +218,7 @@ test("session_start 也归零（reload 后是新实例，别继承旧状态）",
 	assert.deepEqual(host.sent, []);
 });
 
-test("session_start 兜底：tool_search 已注册但未激活时激活它；已激活 / 无 tool_search 都不动", async () => {
+test("已弃用：session_start 不再无条件激活 tool_search（不改活跃工具面）", async () => {
 	const host = createHost();
 	let active = ["read", "bash"];
 	const calls = [];
@@ -229,26 +229,8 @@ test("session_start 兜底：tool_search 已注册但未激活时激活它；已
 		active = names;
 	};
 	await host.emit("session_start", { type: "session_start", reason: "startup" }, { idle: true });
-	assert.deepEqual(active, ["read", "bash", "tool_search"], "deferred reload_runtime 需要 tool_search 才能被发现");
-	assert.equal(calls.length, 1);
-
-	await host.emit("session_start", { type: "session_start", reason: "reload" }, { idle: true });
-	assert.equal(calls.length, 1, "已在 active 时不重复 setActiveTools");
-
-	// 注册表里没有 tool_search（如 --no-extensions）：不假装能激活，也不报错。
-	const bare = createHost();
-	let bareCalls = 0;
-	bare.pi.getAllTools = () => [{ name: "reload_runtime" }];
-	bare.pi.getActiveTools = () => ["read"];
-	bare.pi.setActiveTools = () => {
-		bareCalls += 1;
-	};
-	await bare.emit("session_start", { type: "session_start", reason: "startup" }, { idle: true });
-	assert.equal(bareCalls, 0);
-
-	// 宿主替身没有工具表 API：session_start 照常走完，不炸。
-	const plain = createHost();
-	await plain.emit("session_start", { type: "session_start", reason: "startup" }, { idle: true });
+	assert.deepEqual(active, ["read", "bash"], "session_start 不得自动改 active 工具面");
+	assert.equal(calls.length, 0, "不得调用 setActiveTools");
 });
 
 test("丢弃排期不再静默：notify(warning) + 审计 kind=pending-dropped（只真丢才提示）", async () => {

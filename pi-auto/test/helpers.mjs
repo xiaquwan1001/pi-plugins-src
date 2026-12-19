@@ -59,9 +59,13 @@ export function createHost({
 	/** 新会话头里的血缘字段（`/fork`、交棒 `newSession({parentSession})`）；人类 `/new` 是空。 */
 	parentSession = null,
 	on = true,
-	/** 旧 idle 轻推仍是显式 opt-in：既有用例默认给 5m 保持旧行为；新默认关闭用例传 null。 */
+	/** 错误轻推口径；现有用例默认按旧的 auto 行为跑，默认关的用例传 null。 */
+	errorNudge = "auto",
+	/** 交接线提醒模式；现有用例默认按旧的 remind 行为跑，默认关的用例传 null。 */
+	handoff = "remind",
+	/** 旧 idle 轻推仍是显式 opt-in：既有用例默认给 5m；但只在 loop 开着时生效（idle 用例配 loop:"on"），默认关闭用例传 null。 */
 	idleNudge = "5m",
-	/** 最简 loop：既有用例默认 off 保留旧 idle 语义；loop 用例传 "on"，阴性对照传 "off"（或 null 不设）。 */
+	/** 最简 loop：默认 off；idle 旧路径用例传 "on"，loop 用例传 "on"，阴性对照传 "off"（或 null 不设）。 */
 	loop = "off",
 	dir: reuseDir = null,
 	nudgeDelayMs = "5",
@@ -94,7 +98,9 @@ export function createHost({
 	process.env.PI_AUTO_WAKE_MS = wakeMs;
 	if (idleNudge !== null) process.env.PI_AUTO_IDLE_NUDGE = idleNudge;
 	if (loop !== null) process.env.PI_AUTO_LOOP = loop;
-	if (!on) process.env.PI_AUTO_DEFAULT_ON = "0";
+	process.env.PI_AUTO_DEFAULT_ON = on ? "1" : "0";
+	if (errorNudge !== null) process.env.PI_ERROR_NUDGE = errorNudge;
+	if (handoff !== null) process.env.PI_AUTO_HANDOFF = handoff;
 
 	const events = {};
 	const tools = {};

@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.1.7 — 2026-12-19（`hubConfigDir` 家目录口径走 kit `homeDir`）
+
+- `index.mjs#hubConfigDir` 改走 `pi-plugin-kit#homeDir(env)`（去本地 `os.homedir()` 逻辑）；`kit` 下限 ^0.6.11；无行为变化；用例 21 未变。
+
+
 ## 0.1.6 — 2026-12-19（README 补 install/排障主题）
 
 - README 补 install/troubleshoot 主题；plugin-review 重复候选白名单把本包 `resolveHubEndpoint`（G5 唯一 owner）登记为合法实现；无代码/行为变化；用例 21 未变。

@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## 7.1.0 — 2026-12-19（最小侵入 + 行为裁定：默认关 / idle 随 loop / 三档交接线 / 收工触发 handoff-watch）
+
+- **idle 轻推只在 loop 开着时允许**：`loopEnabled(env)` 为 false（默认）时 `idleNudgeMs` 一律返回 0、`armIdle`/`fireIdle` 不排程不发送（即使显式设了 `PI_AUTO_IDLE_NUDGE`）；`PI_AUTO_LOOP=on` 时保留原 loop 续轮（`custom_message + continue:true`）与显式 idle 配置路径（不新增默认间隔）。
+- **错误轻推默认值改回 `auto`**：仅 `auto_switch on`（keepAlive）会话推；`always` / `off` 与 `1/0/on/true/false` 兼容保留；`gateway`/`generic` 分类与不推 `aborted` 不变。
+- **交接线改为三档 35% / 45% / 60%**：每个阈值只提醒一次（已发阈值集合持久化到 `AutoState.handoffFired`，同一会话掉回低点再升也不重复发；文案带当前阈值百分比）；`PI_AUTO_HANDOFF_AT` 设置时兼容为自定义单阈值；`handoffMode` 语义不变；`handoffThresholds`/契约导出同步。
+- **事件驱动 handoff-watch 触发**：`session_shutdown` 时若存在 `next` marker，尽力 touch `<state>/takeover/trigger`（目录不存在则建，失败静默）；无 marker 的普通退出不触发，避免空跑噪音。
+- `auto_switch` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；N6 用例改为断言两字段不存在。
+- boot brief / boot-done 摘要与家目录改走 kit `sha256Hex`/`homeDir`（无行为变化）；kit 下限 ^0.6.11。
+- 用例与文档同步（新增 idle gate / 错误默认 auto / 三档阈值 / trigger 用例）。
+
+- **默认值反转（全部 opt-in）**：
+  - `initialKeepAlive` / `PI_AUTO_DEFAULT_ON` 默认 **false**（原先未设即 true）；仅 `1`/`on`/`true`/`yes` 开，或用 `/auto on` / `auto_switch on`。
+  - `PI_AUTO_LOOP` 默认 **off**（原先未设即 on）；仅显式 `1`/`on`/`true`/`yes` 开。
+  - `PI_AUTO_NIGHT_REMIND` 默认 **关**（不再默认 23:30 武装）；仅显式 `HH:MM` 开。
+  - `PI_ERROR_NUDGE` 保持 **auto**（仅 keepAlive 会话推；`always` / `off` 仍可显式设）。
+  - `PI_AUTO_HANDOFF` 默认 **off**（原先 `remind`）；显式 `remind` / `manual` / `auto` 才提醒/交接。
+- 新增 `nightReminderMinutes(env)` 纯函数（默认未设 ⇒ null）供回放/用例；`auto_switch` description 默认值同步。
+- README / `docs/error-nudge-scope.md` 同步默认值与 opt-in 说明。
+- 用例：pi-auto 158 → 159（新增夜间默认关用例；既有夹具显式设 `PI_AUTO_DEFAULT_ON`/`PI_ERROR_NUDGE`/`PI_AUTO_HANDOFF` 保留旧断言）。`pi-auto-core` 同步 `initialKeepAlive` 默认关断言。
+
 ## 7.0.1 — 2026-12-19（最简 loop 回归：settle 边界补续轮草稿 + continue:true）
 
 - 最简 loop 回归（旧 loop 正形，**不是 nudge/wake 系统消息**）：`agent_before_settle` 在 `keepAlive` + `outcome=completed` + 未到交接线 + 无等待件时，返回 `{entries:[custom_message customType="pi-auto-continuation" display=true content=loopText(round)], continue:true}`，置 `phase:"continue"` 并落 `audit kind:"continue"`；不走 `rt.wake`/`sendUserMessage`/来源标签。`PI_AUTO_LOOP=off` 可关，loop 关时回落原 settle 路径。

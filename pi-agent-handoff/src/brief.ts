@@ -7,11 +7,10 @@
  * 归档只是**审计/复现**用的：交接真正依赖的是内存里的 brief（`Pending`），所以这里写不进去只返回
  * `undefined`，不阻断交接。
  */
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { notifyTag } from "pi-plugin-kit";
+import { notifyTag, sha256Hex } from "pi-plugin-kit";
 
 /**
  * brief 长度下限的唯一判据：`session_handoff`（tool）与 `/handoff-new`（命令，pi-auto 也会直接派发）都调它。
@@ -114,7 +113,7 @@ export function saveBrief(
 ): string | undefined {
 	try {
 		fs.mkdirSync(briefDir, { recursive: true });
-		const digest = createHash("sha256").update(brief, "utf8").digest("hex").slice(0, 12);
+		const digest = sha256Hex(brief).slice(0, 12);
 		const file = path.join(briefDir, `${digest}-${meta.sessionId.slice(0, 8)}.md`);
 		const header = [
 			`<!-- handoff ${now.toISOString()} -->`,

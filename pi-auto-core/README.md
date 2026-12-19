@@ -43,7 +43,8 @@ const parked = sessionParked({ pid, sessionId, cwd });
 - 状态根与审计：`autoRoot` / `statePath` / `timersPath` / `bgIndexPath` / `cwdTag` / `nextMarkerRoot` / `nextMarkerPath` /
   `bootConsumedRoot` / `audit` / `formatLocal` / `readJson`。
 - 会话状态：`AutoState` / `WaitScope` / `WaitOrigin` / `readState` / `writeState` / `removeState` /
-  `pruneDeadSessionStates` / `rehydrateState` / `initialKeepAlive`。
+  `pruneDeadSessionStates` / `rehydrateState` / `initialKeepAlive`（默认 **false**；`PI_AUTO_DEFAULT_ON=1|on|true|yes` 才开）。
+  `AutoState` 含 `handoffFired?: number[]`（交接已发阈值集合：同会话保留、换会话清零）。
 - 投递与句柄：`createWaker` / `mergeWakes` / `coalesceMs` / `once` / `every` / `cancel` / `unref` / `guard` / `parseAfter`。
 - 会话归属策略：`inheritPolicyFor` / `parentSessionOf`。
 - 跨扩展共享槽：`offerSharedWaker` / `getSharedWaker` / `clearSharedWaker` / `registerWaitingUnit` /

@@ -16,12 +16,11 @@
  * 没送出去的（no-gateway / send-failed）会**释放认领**：发失败不算「发过」，后来的 off 可以重试。
  */
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 
 import { audit, autoRoot } from "pi-auto-core";
+import { homeDir, sha256Hex } from "pi-plugin-kit";
 
 /** 网关 CLI 的硬超时：写 outbox 是毫秒级动作，超这么久按失败处理（off 不因此失败）。 */
 export const BOOT_DONE_TIMEOUT_MS = 15_000;
@@ -59,7 +58,7 @@ export function bootDoneSlug(cwd: string): string {
  */
 export function bootDoneMarkerPath(sessionId: string): string {
 	const safe = sessionId.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 40) || "session";
-	const tag = createHash("sha256").update(sessionId).digest("hex").slice(0, 8);
+	const tag = sha256Hex(sessionId).slice(0, 8);
 	return path.join(autoRoot(), "boot-done", `${safe}-${tag}.json`);
 }
 
@@ -129,8 +128,7 @@ export function resolveGatewayCli(env: NodeJS.ProcessEnv = process.env): string 
 		const candidate = path.join(dir, "pi-wechat-gateway");
 		if (isExecutable(candidate)) return candidate;
 	}
-	const home = (env.HOME ?? "").trim() || homedir();
-	const local = path.join(home, ".local", "bin", "pi-wechat-gateway");
+	const local = path.join(homeDir(env), ".local", "bin", "pi-wechat-gateway");
 	return isExecutable(local) ? local : null;
 }
 

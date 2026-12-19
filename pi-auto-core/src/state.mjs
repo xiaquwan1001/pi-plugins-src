@@ -62,11 +62,10 @@ export function pruneDeadSessionStates(opts = {}) {
 	return { removed };
 }
 
-/** 首会话的开关：默认开，`PI_AUTO_DEFAULT_ON=0|off|false|no` 可关。 */
+/** 首会话的开关：默认关（最小侵入），显式 `PI_AUTO_DEFAULT_ON=1|on|true|yes` 才开。 */
 export function initialKeepAlive(env = process.env) {
 	const raw = (env.PI_AUTO_DEFAULT_ON ?? "").trim().toLowerCase();
-	if (!raw) return true;
-	return !(raw === "0" || raw === "off" || raw === "false" || raw === "no");
+	return raw === "1" || raw === "on" || raw === "true" || raw === "yes";
 }
 
 /**
@@ -99,6 +98,7 @@ export function rehydrateState(disk, cwd, sessionId, now = Date.now()) {
 		handoffStage: undefined,
 		handoffPercent: undefined,
 		handoffReminders: undefined,
+		handoffFired: undefined,
 		contextPercentMax: undefined,
 		lastHandoffAt: undefined,
 		startedAt,

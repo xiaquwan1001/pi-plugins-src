@@ -74,13 +74,6 @@ export default function (pi: ExtensionAPI) {
 		name: "web_search",
 		label: "Web Search",
 		description: WEB_SEARCH_DESCRIPTION,
-		promptSnippet: "Keyword web search across configured providers (Firecrawl/Brave/Exa/Tavily/Bright Data/AnySearch/Firefox)",
-		promptGuidelines: [
-			"Use web_search when the user asks to search the internet or find articles/links on a topic.",
-			"Use web_providers with action='list' or action='test' when web_search fails, to diagnose which backend is misconfigured or unreachable.",
-			"Use web_fetch to read the full content of a specific URL returned by web_search.",
-			"WAF/anti-bot sites: web_fetch auto-marks domains whose extraction failed for non-network/non-quota reasons and retries with the Firefox renderer first next time; pass provider='browser' to force it immediately.",
-		],
 		parameters: Type.Unsafe(WEB_SEARCH_PARAMETERS),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const outcome = await runWebSearch(
@@ -97,7 +90,6 @@ export default function (pi: ExtensionAPI) {
 		name: "web_fetch",
 		label: "Web Fetch",
 		description: WEB_FETCH_DESCRIPTION,
-		promptSnippet: "Fetch and clean the main content of a URL (Firecrawl/Exa/Tavily/AnySearch, Firefox fallback)",
 		parameters: Type.Unsafe(WEB_FETCH_PARAMETERS),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const outcome = await runWebFetch(
@@ -114,7 +106,6 @@ export default function (pi: ExtensionAPI) {
 		name: "web_providers",
 		label: "Web Providers",
 		description: WEB_PROVIDERS_DESCRIPTION,
-		promptSnippet: "List/test configured web-search backends (keys, connectivity, error diagnosis)",
 		parameters: Type.Unsafe(WEB_PROVIDERS_PARAMETERS),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const outcome = await runWebProviders(

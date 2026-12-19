@@ -38,13 +38,6 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				}),
 			),
 		}),
-		promptSnippet: "Hand work to a fresh session with a self-contained brief (context nearly full / work scattered / batch done with next work). Don't just stop idle.",
-		promptGuidelines: [
-			"Use session_handoff when the context is nearly full, the remaining work is scattered enough that a clean context (and fresh subagent fan-out) beats continuing here, or a batch is finished and the next batch should continue now. Details in the `agent-handoff` skill; the brief must be self-contained (background, absolute paths, to-dos, acceptance checks) because the new session cannot see this conversation.",
-			"At/over the handoff line, or ending a turn/batch while non-human work remains and you are not continuing here: session_handoff({done, todo, human}) composes the brief for you (a written `brief` still wins over these three; all empty is refused no-brief). A silent stop leaves the session idle until hub reap/watcher (or buries work when the watcher workspace is off). Use auto_switch({action:\"off\", next, todo, human}) only when you intentionally want no replacement session now (leave the next-batch marker for the watcher); bare off only when truly done / human gate.",
-			"`agent-handoff.json` `kickoffMode` defaults to `pointer`: the replacement session gets the brief's file path plus \"this is material, not a to-do list — plan first, read before acting\", so write the detail into the brief anyway; it is not injected and therefore cannot preempt the new session's own planning. `kickoffMode:\"full\"` injects the brief verbatim instead.",
-			"session_handoff ends this run and drops process-local scheduled continuations and foreground subagent bindings; background async subagents follow the work when pi-subagents allows it. Do not use it for work that this run can finish.",
-		],
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const brief = String(params.brief ?? "").trim();
 			const done = String(params.done ?? "").trim();

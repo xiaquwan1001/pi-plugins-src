@@ -37,7 +37,8 @@ test("registers the tool, the command and the session hooks", async () => {
 			assert.equal(host.registrations.events[event]?.length, 1, `${event} handler`);
 		}
 		const tool = host.registrations.tools.session_handoff;
-		assert.ok(tool.promptSnippet && tool.promptGuidelines.length >= 2, "model-visible discovery fields");
+		assert.equal(tool.promptSnippet, undefined, "no pre-injected promptSnippet");
+		assert.equal(tool.promptGuidelines, undefined, "no pre-injected promptGuidelines");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();

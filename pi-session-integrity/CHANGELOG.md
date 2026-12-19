@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.10.10 — 2026-12-19（sha256 走 kit + 统一静默开关 `PI_RUNTIME_QUIET`）
+
+- `src/paths.mjs#sessionKey` 改调 `pi-plugin-kit#sha256Hex`（去 `node:crypto` 本地实现）；无行为变化。
+- `src/guard.mjs` 新增统一静默开关 `PI_RUNTIME_QUIET=1/on/true/yes`：命中时不装心跳 `setInterval`（钩子/显式命令不变）；默认不变；用例 72 未变。
+
+
 ## 0.10.9 — 2026-12-19（core-loader 复制 kit 整张图（配合 kit barrel））
 
 - `core-loader` 的 `ensureKitRuntime()` 递归复制 kit 的 `src/` 整张图（配合 kit 0.6.10 的 barrel 形态；否则 runtime 副本解析不到 kit 子模块）；修 reload/e2e 3 例；用例 72 未变。

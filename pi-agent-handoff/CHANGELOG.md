@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.13 — 2026-12-19（剥离预注入提示字段 + brief digest 走 kit）
+
+- `session_handoff` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；工具注册用例改为断言两字段不存在；README 与 `agent-handoff` SKILL 中指向该字段的说法同步。
+- `src/brief.ts` 的摘要改走 kit `sha256Hex`（去 `node:crypto` 本地实现；无行为变化）；用例 140 未变。
+
 ## 0.13.12 — 2026-12-19（扩展入口拆 extensions/parts 子模块）
 
 - `extensions/pi-agent-handoff.ts`（470 行）只留路径常量/运行时创建/`export default` 装配；工具面/命令面/事件面/运行时拆到 `extensions/parts/{tools,commands,events,runtime}.ts`；注册顺序、行为与导出不变。

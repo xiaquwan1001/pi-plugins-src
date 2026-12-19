@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.2 — 2026-12-19（注入/轮询/静默开关 + sha256 与 presence 读面收敛）
+
+- `index.ts` 新增开关：`PI_MAILBOX_INJECT=off/0/false/no`（`drain()` 短路、不读 inbox/不投递/不写审计、不装轮询定时器）、`PI_MAILBOX_POLL_MS`（默认 4000，0 = 不装 `setInterval`）、`PI_RUNTIME_QUIET=1/on/true/yes`（不装定时器且不自动 drain，显式 `/mailbox` 仍可用）；默认行为不变。
+- `src/delivery/plan.ts#sha12` 改调 kit `sha256Hex`；`src/contract.mjs#selfCheckMailbox` 的 presence 枚举报读走 `pi-session-registry/lib` 唯一读面（`presenceDir` + `readPresence`）；无行为变化；用例 145 未变。
+
+
 ## 0.13.1 — 2026-12-19（delivery.ts 拆 plan/drain 子模块）
 
 - `src/delivery.ts`（730 行）拆为 `src/delivery/plan.ts`（纯决策：类型/常量/`planDelivery` 等）+ `src/delivery/drain.ts`（台账/`drainInbox` 等副作用）；`delivery.ts` 保留纯 re-export barrel，公开导出 13 值 + 8 类型不变，行为/文本/状态格式不变。

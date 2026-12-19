@@ -2,11 +2,11 @@
 // 零宿主、零状态；只在临时目录里动盘，时间由参数注入（不读真实时钟）。
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { appendAuditLine, cancel, every, guard, parseAfter, parseDurationMs, unref } from "../index.mjs";
+import { appendAuditLine, cancel, every, guard, homeDir, parseAfter, parseDurationMs, unref } from "../index.mjs";
 
 let dir;
 before(() => {
@@ -14,6 +14,18 @@ before(() => {
 });
 after(() => {
 	rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------- homeDir
+test("homeDir：导出且 env.HOME trim 后优先；空/空白/未设回落 os.homedir()", () => {
+	assert.equal(typeof homeDir, "function", "从 barrel 导出");
+	assert.equal(homeDir({ HOME: "  /home/u  " }), "/home/u", "HOME trim 后优先");
+	for (const env of [{}, { HOME: "" }, { HOME: "   " }, { HOME: undefined }]) {
+		assert.equal(homeDir(env), homedir(), `${JSON.stringify(env)} ⇒ 回落 os.homedir()`);
+	}
+	const expected = (process.env.HOME ?? "").trim() || homedir();
+	assert.equal(homeDir(), expected, "缺省 env 用 process.env");
+	assert.equal(homeDir({ HOME: "~/custom" }), "~/custom", "不展开 ~（只认字面 HOME）");
 });
 
 // ---------------------------------------------------------------- parseAfter

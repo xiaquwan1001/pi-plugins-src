@@ -53,6 +53,33 @@ const HEADED = argv.includes("--headed")
  * 进程退出时不删除该目录；未设置则用一次性临时 profile。
  */
 const CUSTOM_PROFILE = process.env.PI_FIREFOX_PROFILE ? path.resolve(process.env.PI_FIREFOX_PROFILE) : null;
+
+/*
+ * 清理 BASE_DIR 下遗留的一次性临时 profile（正常退出会删，但崩溃/被杀会留下）：
+ * 只删 `browserfetch-*` 且 mtime 超过 24h 的目录；自定义 PI_FIREFOX_PROFILE 永不触碰。
+ */
+const STALE_PROFILE_AGE_MS = 24 * 60 * 60_000;
+function pruneStaleProfiles() {
+	let entries;
+	try {
+		entries = fs.readdirSync(BASE_DIR, { withFileTypes: true });
+	} catch {
+		return;
+	}
+	const now = Date.now();
+	for (const entry of entries) {
+		if (!entry.isDirectory() || !entry.name.startsWith("browserfetch-")) continue;
+		const full = path.join(BASE_DIR, entry.name);
+		if (CUSTOM_PROFILE && path.resolve(full) === CUSTOM_PROFILE) continue;
+		try {
+			if (now - fs.statSync(full).mtimeMs > STALE_PROFILE_AGE_MS) {
+				fs.rmSync(full, { recursive: true, force: true });
+			}
+		} catch {
+			/* 并发删除/权限问题：下次启动再试 */
+		}
+	}
+}
 function flag(name, fallback) {
 	const i = argv.indexOf(`--${name}`);
 	return i >= 0 && argv[i + 1] ? argv[i + 1] : fallback;
@@ -148,6 +175,7 @@ const hardTimer = setTimeout(() => die(`browserfetch timed out after ${timeoutMs
 async function launch() {
 	if (!fs.existsSync(BIN)) die(`firefox binary not found: ${BIN} (set PI_FIREFOX_BIN)`);
 	fs.mkdirSync(BASE_DIR, { recursive: true });
+	pruneStaleProfiles();
 	fs.mkdirSync(profile, { recursive: true });
 	seedPrefs(profile);
 

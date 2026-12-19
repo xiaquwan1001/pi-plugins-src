@@ -17,6 +17,8 @@ export interface AutoState {
 	handoffStage?: number;
 	handoffPercent?: number | null;
 	handoffReminders?: number;
+	/** 已提醒过的交接线阈值集合（默认档位 35/45/60；同一会话每个阈值只提醒一次）。 */
+	handoffFired?: number[];
 	contextPercentMax?: number | null;
 	lastHandoffAt?: string | null;
 	idleNudges?: number;

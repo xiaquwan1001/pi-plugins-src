@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 — 2026-12-19（剥离工具注册的预注入提示字段）
+
+- `context_usage` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；README 中指向该字段的说法同步。
+
 ## 0.7.0 — 2026-12-16（包根具名导出收窄，破坏性）
 
 - 包根不再导出 `THRESHOLDS/crossed/verdict/report`，只留插件 `default`；实现收进 `src/readout.ts`（随包 `files`/tsconfig 同步），

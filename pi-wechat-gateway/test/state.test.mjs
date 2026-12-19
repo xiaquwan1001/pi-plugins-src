@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { botOfCursor, cursorBelongsToBot } from "../src/migrate.ts";
-import { resolveState } from "../src/gateway.ts";
+import { resolveState, saveState } from "../src/gateway.ts";
 import { gwPaths } from "../src/config.ts";
 
 // 按线上结构复刻的假样本：两条 base64 的 proto buf，正文里各带一个 12 hex 的 bot 账号（不是真账号）
@@ -65,5 +65,30 @@ test("resolveState：没有自身状态时才从旧插件接管；换绑则连�
 	const same = resolveState(p, OLD_BOT, legacy);
 	assert.equal(same.state.syncBuf, OLD_BUF);
 	assert.deepEqual(same.state.contextTokens, { "u@im.wechat": "stale" });
+	rmSync(root, { recursive: true, force: true });
+});
+
+test("resolveState/saveState：lastInboundAt 持久化在 sync.json；旧文件缺该字段仍可读", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-wx-state-"));
+	const stateDir = join(root, "state");
+	mkdirSync(stateDir, { recursive: true });
+	const p = gwPaths(stateDir);
+
+	// 旧文件兼容：只有 buf，没有 lastInboundAt ⇒ 读到 undefined（等价「今天还没入站」→ 静音）
+	writeFileSync(p.sync, JSON.stringify({ buf: OLD_BUF }));
+	const old = resolveState(p, OLD_BOT);
+	assert.equal(old.state.lastInboundAt, undefined);
+
+	// 新字段可选写盘，且同步往返保留
+	const at = new Date(2026, 11, 19, 10, 30, 0).getTime();
+	saveState(p, { syncBuf: OLD_BUF, contextTokens: {}, lastInboundAt: at });
+	const kept = resolveState(p, OLD_BOT);
+	assert.equal(kept.state.lastInboundAt, at);
+
+	// 换绑丢弃旧 bot 游标时，旧的 lastInboundAt 也不能留着给出站放行
+	writeFileSync(p.sync, JSON.stringify({ buf: OLD_BUF, lastInboundAt: at }));
+	const swapped = resolveState(p, NEW_BOT);
+	assert.equal(swapped.state.syncBuf, "");
+	assert.equal(swapped.state.lastInboundAt, undefined);
 	rmSync(root, { recursive: true, force: true });
 });

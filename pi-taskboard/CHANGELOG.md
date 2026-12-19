@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.3.11 — 2026-12-19（boot enabled 默认关 + 扩展不再自动激活工具面 + tasks 拆子模块）
+
+- `src/boot/config.mjs`：`sessions[].enabled` 缺省 `true` → **`false`**（只有显式 `enabled: true` 才允许 boot 拉起）；
+  `boot-list.txt` 名单项在解析时显式标 `enabled: true`（显式条目，不因缺省变更被误关）。测试/README 同步。
+- `extensions/pi-taskboard.ts`：删除 `session_start` 无条件 `setActiveTools` 钩子（不再每次会话自动激活
+  `tool_search` / `taskboard` 工具面；`exposure:"deferred"` 与 `/board` 不变）。
+- 文档：README 标注 `enabled` 默认关、systemd timer 模板默认不启用（本包不自动 enable，需显式 `enable --now`）；
+  删除「`session_start` 兜底激活」条目。测试更新（扩展 7 → 5 例、总用例 120 → 118；boot/boot-list 夹具显式 `enabled:true`）。
+
 ## 0.3.10 — 2026-12-19（core/lifecycle 拆子模块）
 
 - `src/core/lifecycle.mjs` 拆 `src/core/{state,tx,tasks,board}.mjs` + 41 导出 barrel（core 47 名不变），notify/reap/format import 改新模块消除循环依赖；`pump.mjs` 动态 import `reapForPump` 改静态；无行为变化；用例 120 未变。

@@ -90,7 +90,31 @@ export type {
 export { WRONG_RECIPIENT_REASONS, wrongRecipientReason } from "./src/delivery.ts";
 export type { SelfCheckResult } from "./src/contract.mjs";
 
-const POLL_MS = 4000;
+/** 轮询间隔默认值（毫秒）；`PI_MAILBOX_POLL_MS` 可覆盖，0 = 不装 `setInterval`。 */
+const DEFAULT_POLL_MS = 4000;
+
+/**
+ * 注入总开关：`PI_MAILBOX_INJECT=off/0/false/no` 时 `drain()` 直接返回 0（不读 inbox、不投递、不写审计），
+ * inbox 里的件原样保留，下一次开着启动仍会投递。默认开。
+ */
+function mailboxInjectEnabled(): boolean {
+	const value = String(process.env.PI_MAILBOX_INJECT ?? "").trim().toLowerCase();
+	return !["off", "0", "false", "no"].includes(value);
+}
+
+/** 统一静默开关：`PI_RUNTIME_QUIET=1/on/true/yes` 时不装定时器、也不自动 drain（显式 `/mailbox` 仍可用）。 */
+function runtimeQuiet(): boolean {
+	const value = String(process.env.PI_RUNTIME_QUIET ?? "").trim().toLowerCase();
+	return ["1", "on", "true", "yes"].includes(value);
+}
+
+/** `PI_MAILBOX_POLL_MS`：非负整数才生效（0 = 不装定时器）；空/非法回默认 4000。 */
+function pollIntervalMs(): number {
+	const raw = String(process.env.PI_MAILBOX_POLL_MS ?? "").trim();
+	if (!raw) return DEFAULT_POLL_MS;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 0 ? n : DEFAULT_POLL_MS;
+}
 
 /** 当前交互会话的运行时状态；ticker 与事件共用这一份。 */
 type MailboxState = {
@@ -147,6 +171,7 @@ function currentSelfIdentity(): InstanceIdentity | undefined {
 
 /** 扫自己的收件箱并注入；`src/delivery.ts` 只认收到的回调，不认识 pi 的 API。 */
 function drain(pi: ExtensionAPI): number {
+	if (!mailboxInjectEnabled()) return 0;
 	const inboxDir = state.inboxDir;
 	if (!inboxDir) return 0;
 	return drainInbox({
@@ -209,16 +234,22 @@ export default function (pi: ExtensionAPI) {
 			// 必须在下面的 drain() 之前，否则同一次 session_start 就把它投出去了。
 			dropStaleHandoffs(state.inboxDir, event?.reason);
 
-			state.timer ??= setInterval(() => {
-				try {
-					drain(pi);
-				} catch (error) {
-					logLine("error", { where: "tick", error: String(error) });
-				}
-			}, POLL_MS);
-			state.timer.unref?.();
+			// 静默（PI_RUNTIME_QUIET）与注入关闭（PI_MAILBOX_INJECT）都不装定时器；显式 /mailbox 不受影响。
+			const quiet = runtimeQuiet();
+			const inject = mailboxInjectEnabled();
+			const pollMs = pollIntervalMs();
+			if (!quiet && inject && pollMs > 0) {
+				state.timer ??= setInterval(() => {
+					try {
+						drain(pi);
+					} catch (error) {
+						logLine("error", { where: "tick", error: String(error) });
+					}
+				}, pollMs);
+				state.timer.unref?.();
+			}
 
-			drain(pi); // 启动前落在信箱里的消息也要投递
+			if (!quiet) drain(pi); // 启动前落在信箱里的消息也要投递（注入关闭时 drain 自身短路）
 			logLine("presence", { pid: process.pid, cwd: ctx.cwd, mode: ctx.mode });
 		} catch (error) {
 			logLine("error", { where: "session_start", error: String(error) });

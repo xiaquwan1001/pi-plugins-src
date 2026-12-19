@@ -184,6 +184,7 @@ pi-wechat-gateway install | uninstall | run | help
 | `PI_WECHAT_REPLY_TTL_MS` | `1800000`（30 min） | 「最近提问」路由有效期；`0` = 关掉该路由（回复只能靠引用或 `@slug`） |
 | `PI_WECHAT_STALE_AFTER_MS` | `600000`（10 min） | 超过这个年龄的入站标「积压」；调大 = 更少标，设到很大即等同不标 |
 | `PI_WECHAT_HUB_SLUG` | `inbox` | 兜底桶 slug（认不出引用/前缀的消息落这里） |
+| `PI_WECHAT_MAX_ATTEMPTS` | 未设置（普通失败不限制；`context-stale` 默认 3 次） | 出站最大尝试次数，设正数后到顶移进 `failed/`（对普通失败与 `context-stale` 都生效）；`0`/空/非法值回落默认 |
 | `PI_WECHAT_SYSTEMD` | 未设置（= 启用） | `off` = 完全不碰 systemd，只能用 `pi-wechat-gateway run` 前台跑；测试/沙箱也必须设它 |
 | `PI_MAILBOX_DIR` | `<agent dir>/mailbox` | 只影响 `status.online` 与 `wechat_send pid=` 读哪份 presence 名册，**不改投递行为**；想恢复默认就删掉 |
 | `PI_AUTO_MAILBOX_DIR` | 未设置（旧名，读序在 `PI_MAILBOX_DIR` 之后） | pi-auto 旧版的变量名，保留只读；新配置别用它，删掉即回默认 |
@@ -198,10 +199,15 @@ pi-wechat-gateway install | uninstall | run | help
   "createdAt": "2026-12-04T10:00:00.000Z" }
 ```
 
-- `priority=urgent` 永远发；`now` / `digest` 在免打扰窗口（默认 **23:40–07:30**）只排队；
+- **默认静音（当天有入站才放行）**：`drainOutbox` 先看本地日历日是否收到过本人入站消息
+  （`handleInbound` 且 `from` 匹配 `cfg.userId`，落盘在 `sync.json` 的 `lastInboundAt`）；
+  当天没有入站就静默保留 outbox（不 claim、不发送、不记 `send-failed`），一旦当天有入站下一轮即可发。
+  跨本地日历日（昨天入站）同样视为没有入站。
+- `priority=urgent` 永远发（在放行前提下）；`now` / `digest` 在免打扰窗口（默认 **23:40–07:30**）只排队；
 - 多条 `digest` 合并成一条发出（`\n---\n` 分隔）；
 - `requiresReply=true` 会把该会话记为「最近提问」：用户不引用、不带前缀直接回，也回到它（TTL 30 min）；
-- 发送失败重试 3 次后落 `failed/`，不丢证据。
+- 普通发送失败默认不限制重试（`PI_WECHAT_MAX_ATTEMPTS` 设正数才落 `failed/`）；`context-stale` 默认最多
+  尝试 3 次后落 `failed/`，且同一轮撞到 `context-stale` 后停止继续尝试其余件（避免每轮刷 `send-failed`）。
 
 ## 日常运维（装好之后）
 
@@ -283,8 +289,9 @@ pi-wechat-gateway install | uninstall
 
   `tokenAgeSec` = `context-tokens.json` 的 mtime 年龄（越大越可能过期）；`stale` 非空 = 最近一次发送
   就是被 `ret=-2` 拒的。`gateway.log` 的 `send-failed` 也带 `reason: "context-stale"` + `hint`。
-- **修复动作只有一个：给 bot 发一条微信**（刷新 token），outbox 里的件仍在（`attempts` 计数，
-  3 次才进 `failed/`），下一轮自动重发；下次发送成功会清掉 `context-stale.json`。
+- **修复动作只有一个：给 bot 发一条微信**（刷新 token）。默认静音下当天没有入站时不会出站重试；
+  当天有入站后 outbox 里的件继续重试（`attempts` 计数，`context-stale` 默认 3 次后进 `failed/`），
+  下次发送成功会清掉 `context-stale.json`。
 - 归因函数 `classifySendError()`：只有 `ret=-2` / `prepare failed` 才算 `context-stale`，
   其它失败一律 `send-failed`（不把网络抖动说成 token 过期）。用例 `test/context-stale.test.mjs`。
 

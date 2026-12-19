@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.2.2 — 2026-12-19（engine 拆 `config`/`snapshot` 子模块）
+
+- `src/engine.mjs`（441 行）拆出 `src/config.mjs` 与 `src/snapshot.mjs`，engine 保留原导出集（barrel 兼容）；引用调 `pi-plugin-kit`；无行为变化；用例 23 未变。
+
+
 ## 0.2.1 — 2026-12-19（README 补 install/排障主题）
 
 - README 补 install/troubleshoot 主题（plugin-review 分层体检）；无代码/行为变化；用例 23 未变。

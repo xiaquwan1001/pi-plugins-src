@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.8 — 2026-12-19（`hashText` 走 kit `sha256Hex`）
+
+- `src/readstate.ts#hashText` 改调 `pi-plugin-kit#sha256Hex`（去 `node:crypto` 本地实现）；无行为变化；用例 100 未变。
+
+
 ## 0.5.7 — 2026-12-19（注释清理）
 
 - 清理 `src/readkind.ts` 注释（fail-closed 判据与 why 保留）；无代码/行为变化；用例 100 未变。

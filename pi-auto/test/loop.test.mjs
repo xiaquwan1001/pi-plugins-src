@@ -7,10 +7,11 @@ import test from "node:test";
 import { createHost, sleep } from "./helpers.mjs";
 import { loopEnabled, loopText } from "../src/policy/loop.ts";
 
-test("policy：loopEnabled 默认开，PI_AUTO_LOOP=0/off/false/no 关；loopText 是普通续轮草稿（无 nudge 标签）", () => {
-	assert.equal(loopEnabled({}), true);
+test("policy：loopEnabled 默认关，仅 PI_AUTO_LOOP=on/1/true/yes 开；loopText 是普通续轮草稿（无 nudge 标签）", () => {
+	assert.equal(loopEnabled({}), false);
 	assert.equal(loopEnabled({ PI_AUTO_LOOP: "on" }), true);
-	for (const off of ["0", "off", "false", "no", " OFF ", "False"]) {
+	assert.equal(loopEnabled({ PI_AUTO_LOOP: "1" }), true);
+	for (const off of ["0", "off", "false", "no", " OFF ", "False", "whatever"]) {
 		assert.equal(loopEnabled({ PI_AUTO_LOOP: off }), false, `PI_AUTO_LOOP=${JSON.stringify(off)} 应关闭 loop`);
 	}
 	const text = loopText(3);
@@ -76,30 +77,30 @@ test("阴性：有等待件（auto_timer set，计时器）⇒ 走 timer-wait、
 	}
 });
 
-test("阴性：PI_AUTO_LOOP=off ⇒ 不 loop，按旧路径排 idle", async () => {
-	const h = createHost({ loop: "off" });
+test("阴性：PI_AUTO_LOOP=off ⇒ 不 loop，也不排 idle（即使显式 PI_AUTO_IDLE_NUDGE=5m）", async () => {
+	const h = createHost({ loop: "off", idleNudge: "5m" });
 	try {
 		await h.boot();
 		const [res] = await h.settle("completed");
 		assert.equal(res, undefined, "loop 关时不返回 continue 结果");
 		assert.equal(h.woken().length, 0, "loop 关时不发消息");
 		assert.doesNotMatch(h.audit(), /"kind":"continue"/, "不落 continue 审计");
-		assert.ok(h.state().idleDueAt, "loop 关时走原有 idle 路径");
+		assert.equal(h.state().idleDueAt ?? null, null, "loop 关时 idle 轻推被取缔：不排程");
+		assert.doesNotMatch(h.audit(), /"kind":"idle-armed"/);
 		assert.equal(h.state().phase, "idle-wait");
 	} finally {
 		h.cleanup();
 	}
 });
 
-test("默认值：env 未设 PI_AUTO_LOOP ⇒ 默认开，settle completed 应 continue", async () => {
+test("默认值：env 未设 PI_AUTO_LOOP ⇒ 默认关，settle completed 不 continue", async () => {
 	const h = createHost({ loop: null });
 	try {
 		assert.equal(process.env.PI_AUTO_LOOP, undefined, "夹具确实没设 PI_AUTO_LOOP");
 		await h.boot();
 		const [res] = await h.settle("completed");
-		assert.ok(res, "默认开应返回边界结果");
-		assert.equal(res.continue, true);
-		assert.equal(res.entries.at(-1)?.customType, "pi-auto-continuation");
+		assert.equal(res, undefined, "默认关不返回边界结果");
+		assert.doesNotMatch(h.audit(), /"kind":"continue"/, "默认关不落 continue 审计");
 		assert.equal(h.woken().length, 0);
 	} finally {
 		h.cleanup();
