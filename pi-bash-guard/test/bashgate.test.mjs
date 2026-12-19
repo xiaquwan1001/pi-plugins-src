@@ -3,28 +3,28 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, it } from "node:test";
-import { defaultTmpDirs, detectBashMutation, detectBashMutations } from "../src/bashgate.ts";
+import { defaultTmpDirs, detectBashMutation, detectBashMutations } from "../index.mjs";
 
 // 重定向的放行判据要看真实路径（审计 §2.6：临时目录 / 新文件），所以每个用例在自己的临时 cwd 里跑。
 let cwd = "";
 beforeEach(() => {
-	cwd = mkdtempSync(join(tmpdir(), "write-guard-bash-"));
+	cwd = mkdtempSync(join(tmpdir(), "bash-guard-bash-"));
 });
 
 // 工作区本身就在 os.tmpdir() 下，默认判据会把它当临时目录；这里把「临时目录」挪到一个不会用到的子目录，
 // 好让被测目标算「非临时目录里的已存在文件」。真正验默认值的那两条用例会显式不传 tmpDirs。
-const NOT_TMP = join(tmpdir(), "write-guard-not-a-tmpdir");
+const NOT_TMP = join(tmpdir(), "bash-guard-not-a-tmpdir");
 
 /** 造一个「已存在、非临时目录」的目标文件，并返回它相对 cwd 的路径。 */
-function existing(name: string): string {
+function existing(name) {
 	const path = join(cwd, name);
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, "");
 	return name;
 }
 
-const detect = (command: string) => detectBashMutation(command, { cwd, tmpDirs: [NOT_TMP] });
-const detectWithDefaults = (command: string) => detectBashMutation(command, { cwd });
+const detect = (command) => detectBashMutation(command, { cwd, tmpDirs: [NOT_TMP] });
+const detectWithDefaults = (command) => detectBashMutation(command, { cwd });
 
 describe("bash mutation detection", () => {
 	it("flags in-place editors", () => {
@@ -57,10 +57,10 @@ describe("bash mutation detection", () => {
 		// 新文件：与 `>` 同口径，不构成覆盖既有文件。
 		assert.equal(detect("make | tee fresh.log"), undefined);
 		// 临时根下的既有文件同样放行。
-		const scratch = join(tmpdir(), "wg-tee-scratch.log");
+		const scratch = join(tmpdir(), "bg-tee-scratch.log");
 		writeFileSync(scratch, "seed\n");
 		assert.equal(detectWithDefaults(`make | tee ${scratch}`), undefined);
-		assert.equal(detectWithDefaults("make | tee /tmp/wg-tee-scratch.log"), undefined);
+		assert.equal(detectWithDefaults("make | tee /tmp/bg-tee-scratch.log"), undefined);
 		// fail-closed：要 shell 展开的目标照旧命中。
 		assert.equal(detectWithDefaults("make | tee ~/.bashrc")?.kind, "tee");
 	});
@@ -134,9 +134,9 @@ describe("bash mutation detection", () => {
 
 	// 2026-12-06 审计 §2.6：`node bench.mjs > /tmp/x.log` 这类正常流程不该被 bash_mutation: block 拦。
 	it("does not flag redirects into the temp dir", () => {
-		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-scratch.log")}`), undefined);
+		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "bg-scratch.log")}`), undefined);
 		// 目标已存在也一样放行：临时目录里的落盘不是绕门禁改仓库文件。
-		const scratch = join(tmpdir(), "wg-scratch-existing.log");
+		const scratch = join(tmpdir(), "bg-scratch-existing.log");
 		writeFileSync(scratch, "seed\n");
 		assert.equal(detectWithDefaults(`node bench.mjs > ${scratch}`), undefined);
 	});
@@ -162,7 +162,7 @@ describe("bash mutation detection", () => {
 		assert.equal(detect("echo hi > src/?oo.ts")?.kind, "redirect");
 		assert.equal(detect("echo hi > src/[ab].ts")?.kind, "redirect");
 		// 临时目录里的 glob 也一样：豁免要查真实路径，而这里根本不知道落点。
-		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-*.log")}`)?.kind, "redirect");
+		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "bg-*.log")}`)?.kind, "redirect");
 	});
 
 	// 2026-12-10 普查（P2 前置）：临时目录口径 **不能只认 os.tmpdir()**。
@@ -173,8 +173,7 @@ describe("bash mutation detection", () => {
 		process.env.TMPDIR = "/home/me/.cache/pi-tmp";
 		try {
 			// 这里**不能**用 `detect`：它把 tmpDirs 固定成 NOT_TMP。要验的是缺省口径。
-			const d = (command: string, exists: (p: string) => boolean = () => true) =>
-				detectBashMutation(command, { cwd, exists });
+			const d = (command, exists = () => true) => detectBashMutation(command, { cwd, exists });
 			assert.deepEqual(defaultTmpDirs().slice(0, 3), ["/home/me/.cache/pi-tmp", "/tmp", "/var/tmp"]);
 			assert.equal(d("make > /tmp/build.log"), undefined, "既有文件、字面 /tmp 前缀 ⇒ 放行");
 			assert.equal(d("make >> /tmp/build.log"), undefined);
@@ -197,7 +196,7 @@ describe("bash mutation detection", () => {
 	it("keeps allowing statically resolvable new-file and temp-dir targets", () => {
 		assert.equal(detect("node bench.mjs > fresh-out.txt"), undefined);
 		assert.equal(detect("node bench.mjs >> fresh-out.txt"), undefined);
-		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-l11-scratch.log")}`), undefined);
+		assert.equal(detectWithDefaults(`cmd > ${join(tmpdir(), "bg-l11-scratch.log")}`), undefined);
 	});
 
 	// 阴性对照：非临时目录里已经存在的文件照旧检出，否则 §2.6 就变成了关掉整个重定向判据。

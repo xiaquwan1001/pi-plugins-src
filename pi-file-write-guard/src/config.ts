@@ -7,7 +7,14 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { agentDir } from "pi-plugin-kit";
-import { BASH_MUTATION_KINDS, type BashMutationKind } from "./bashgate.ts";
+import {
+	BASH_MUTATION_KINDS,
+	DEFAULT_BASH_KINDS,
+	type BashMutationKind,
+	type CodeMode,
+} from "pi-bash-guard";
+
+export type { BashMutationKind, CodeMode } from "pi-bash-guard";
 
 export type GuardMode = "block" | "warn";
 /**
@@ -19,7 +26,6 @@ export type GuardMode = "block" | "warn";
  *     with the same model-visible warning;
  *   - `off`: skip the gate (and its work) entirely.
  */
-export type CodeMode = "block" | "warn" | "off" | "warn_after_block";
 export type GateCodeName = "not_read" | "modified_since_read" | "truncated_write" | "bash_mutation";
 
 export interface GuardConfig {
@@ -45,7 +51,7 @@ export interface GuardConfig {
 	/** Per-gate severity; an explicit key here wins over the legacy aliases. */
 	codes: Record<GateCodeName, CodeMode>;
 	/**
-	 * Per-kind severity for the bash face (`src/bashgate.ts` kinds); a kind absent here falls back to
+	 * Per-kind severity for the bash face (`pi-bash-guard` kinds); a kind absent here falls back to
 	 * `codes.bash_mutation`. Explicit keys win over the default kind profile (and over an explicit
 	 * `codes.bash_mutation` set in the same file: the latter clears the default profile, see
 	 * `parseGuardConfig`).
@@ -66,15 +72,6 @@ export interface GuardConfig {
 	/** Glob exemptions, matched against the absolute path (see glob.ts). */
 	exempt: string[];
 }
-
-/** 档位 B（0.5.0）：bash 面里高频低危的 kind 默认「首次阻断、之后警告」；dd/truncate 保持硬拦。 */
-export const DEFAULT_BASH_KINDS: Partial<Record<BashMutationKind, CodeMode>> = {
-	sed_inplace: "warn_after_block",
-	perl_inplace: "warn_after_block",
-	redirect: "warn_after_block",
-	append_redirect: "warn_after_block",
-	tee: "warn_after_block",
-};
 
 export const DEFAULT_GUARD_CONFIG: GuardConfig = {
 	enabled: true,

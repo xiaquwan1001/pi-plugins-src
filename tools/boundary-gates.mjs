@@ -100,15 +100,16 @@ const STATE_ROOTS = [
 	{
 		id: "state/auto",
 		markers: [/PI_AUTO_AGENT_STATE/, /["']state["']\s*,\s*["']auto["']/, /state\/auto/],
-		// 三个写方按子目录分工（2026-12-19 lane B 拆 pi-auto）：
-		//   pi-auto       → session-<pid>.json / next/ / boot-consumed/ / boot-done/ / audit.log
+		// 四个写方按子目录分工（2026-12-19 lane B 拆 pi-auto；2026-12-19 再拆 boot-brief → pi-auto-boot）：
+		//   pi-auto       → session-<pid>.json / next/ / boot-done/ / audit.log
 		//   pi-auto-timer → timers/<pid>.json（含 .bad）
 		//   pi-auto-bg    → bg/<pid>.json + bg/<id>/（out.log / rc）
-		// 根解析口径与状态 helpers 唯一 owner = pi-auto-core（共享运行时库，不是第四写方；源文件出现根字面量不算越权）。
+		//   pi-auto-boot  → boot-consumed/**（认领归档；审计经 pi-auto-core#audit() 落同一 audit.log）
+		// 根解析口径与状态 helpers 唯一 owner = pi-auto-core（共享运行时库，不是写方；源文件出现根字面量不算越权）。
 		// 只读：pi-auto-lease 读 `session-<pid>.json` 的 keepAlive/sessionId（等待件心跳，不写盘）。
 		// 只读：pi-peer-agent 读 `takeover/allow.json`（无值守来源的白名单唯一真源，PLAN §3-2），不写。
 		// pi-source-gate 读同一份 `takeover/allow.json`（L1 共享库，默认路径构造在 resolveAllowFile），不写。
-		writers: ["pi-auto", "pi-auto-timer", "pi-auto-bg"],
+		writers: ["pi-auto", "pi-auto-timer", "pi-auto-bg", "pi-auto-boot"],
 		allowMultipleWriters: true,
 		readers: ["pi-auto-core", "pi-auto-lease", "pi-peer-agent", "pi-taskboard", "pi-source-gate"],
 	},

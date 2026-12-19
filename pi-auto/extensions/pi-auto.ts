@@ -1,19 +1,18 @@
 /**
- * pi-auto —— 会话内的无人值守助手（拆分后：只留 session / night / boot）。
+ * pi-auto —— 会话内的无人值守助手（拆分后：只留 session / night；开机简报已拆到 pi-auto-boot）。
  *
  * **不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
  * 这个包只驱动**它所在的那个会话**：最简 loop 续轮草稿（`agent_before_settle` 返回 `custom_message` +
  * `continue:true`，不唤醒新会话）、idle 到点轻推（已废弃默认关）、上下文到线提醒交接、夜间收盘提醒、
- * 开机简报、等待件心跳。需要主动唤醒时走 pi 自己的 `pi.sendUserMessage`（loop 不走 wake，走边界返回）。
+ * 干完播报、等待件心跳。需要主动唤醒时走 pi 自己的 `pi.sendUserMessage`（loop 不走 wake，走边界返回）。
  *
- * 计时器（`auto_timer` / `/timer`）、后台命令（`auto_bg`）与等待件心跳（hub lease）已拆成独立 L2 包：
- * `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease`；共享运行时与只读判活契约在 `pi-auto-core`。
+ * 计时器（`auto_timer` / `/timer`）、后台命令（`auto_bg`）、等待件心跳（hub lease）与开机简报（boot-brief）已拆成独立 L2 包：
+ * `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease` / `pi-auto-boot`；共享运行时与只读判活契约在 `pi-auto-core`。
  * 各包在同一宿主进程里经 `pi-auto-core` 的进程内共享槽协作（共享 waker + waiting port + 变化监听多播）。
  *
  * 唯一装配点：kit（pi-auto-core）+ 单元，交叉需求由这里注入 port。
  *   policy/           交接线判据 / brief / 错误分类 / 提醒判据（纯函数，无状态）
- *   units/session     开关 / idle 轻推 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）
- *   units/boot        开机简报（hub 开机会话的首轮消息；rename 认领，只投一次）
+ *   units/session     开关 / idle 轻推 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）/ 干完播报（boot-done）
  *   units/night       夜间提醒（读状态文件判开关）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -37,7 +36,6 @@ import type { Waker, WaitScope } from "pi-auto-core";
 
 import { lastAssistantError } from "../src/policy/error-class.ts";
 import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
-import { createBootBriefUnit } from "../src/units/boot/index.ts";
 import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
 import type { SessionRuntime } from "../src/units/session/runtime.ts";
@@ -105,11 +103,6 @@ export default function (pi: ExtensionAPI) {
 	const timerCount = () => timerPort()?.count() ?? 0;
 	const bgCount = () => bgPort()?.count() ?? 0;
 	const night = createNightUnit(waker.wake);
-	// 开机简报：只在启动方开机拉起（PI_HUB_BOOT=1）且本进程第一次 session_start 时投一条。
-	// 注入复用同一个 waker（不另写投递路径）；消费（认领 rename）在单元内，失败只审计不影响会话。
-	const bootBrief = createBootBriefUnit({
-		inject: (text, options, cwd) => waker.wake({ text, kind: "boot", cwd, deliverAs: options.deliverAs }),
-	});
 
 	const rt: SessionRuntime = createSessionRuntime(pi, {
 		wake: waker,
@@ -229,12 +222,7 @@ export default function (pi: ExtensionAPI) {
 		// 到这里等待件与句柄都和磁盘对齐了（reload_runtime 是 terminate:true ⇒ 这一轮不会有 settle），
 		// 由 rearmAfterStart 补一次「开关还开着就重新排程」，否则 on + /reload 之后会话再也不会被叫醒。
 		rearmAfterStart(rt, event, ctx);
-		// 放在 rearm 之后：先按开关重排 idle，再投开机简报（钩子内不 await，绝不卡 session_start）。
-		try {
-			bootBrief.onSessionStart(event, ctx.cwd);
-		} catch (error) {
-			audit({ kind: "boot-brief error", error: String(error) });
-		}
+		// 开机简报已迁到独立 L2 包 pi-auto-boot（自己的 session_start handler；共享 waker / audit 同一口径）。
 		night.arm();
 		rt.paintStatus(ctx);
 	});

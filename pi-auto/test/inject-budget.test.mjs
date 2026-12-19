@@ -13,7 +13,6 @@ const { idleNudgeText, errorNudgeText } = await import("../src/units/session/idl
 const { IDLE_RESUME_TEXT } = await import("../src/units/session/switch.ts");
 const { nightText } = await import("../src/policy/reminder.ts");
 const { handoffNudgeText, handoffUnavailableText, handoffNotifyText } = await import("../src/policy/handoff-policy.ts");
-const { assembleBootBrief } = await import("../src/policy/boot-brief.ts");
 const { loopText } = await import("../src/policy/loop.ts");
 
 /** 固定部分（不传动态大字段）的字符上限。 */
@@ -27,8 +26,6 @@ const BUDGETS = {
 	// auto.handoff-escalate 的预算条目已删：stage 2 保留仅为契约兼容，evaluateHandoff 不再产出。
 	"auto.handoff-unavailable": 135,
 	"auto.handoff-notify(UI 一行)": 110,
-	"auto.boot-brief(含 INBOX)": 130,
-	"auto.boot-brief(INBOX+指针)": 220,
 	"auto.loop": 110,
 };
 
@@ -42,12 +39,6 @@ const CASES = {
 	// stage 2 不可达（evaluateHandoff 不再产出），不占注入预算条目。
 	"auto.handoff-unavailable": () => handoffUnavailableText({ mode: "rpc", reason: "not-tui" }),
 	"auto.handoff-notify(UI 一行)": () => handoffNotifyText(52.3, 40),
-	"auto.boot-brief(含 INBOX)": () => assembleBootBrief({ inbox: "干活", pointers: [] }) ?? "",
-	"auto.boot-brief(INBOX+指针)": () =>
-		assembleBootBrief({
-			inbox: "干活",
-			pointers: [{ path: "docs/STATUS.md", lines: 20, text: "正文不内联".repeat(500) }],
-		}) ?? "",
 	"auto.loop": () => loopText(12),
 };
 

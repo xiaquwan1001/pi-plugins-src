@@ -1,4 +1,26 @@
 /**
+ * pi-bash-guard —— bash 变异面判据的唯一实现面（L1 库）。
+ *
+ * 本文件是纯 JS（`.mjs`）+ 手写 `index.d.mts`：发布出口 `pi-bash-guard` 要从 node_modules
+ * 被纯 Node 直接 import，所以零 runtime 依赖（只用 node: 内置）、不 import 宿主 pi，也不 import 其他
+ * workspace 包。类型真源是 `index.d.mts`，改签名两侧一起改。
+ *
+ * 两个面都在这里（原 `pi-file-write-guard/src/bashgate.ts` + `src/bashface.ts` 全量迁入，逻辑逐字保持）：
+ *   1. 检测：`BASH_MUTATION_KINDS` / `DANGER_ORDER` / `defaultTmpDirs` / `maskQuoted` /
+ *      `detectBashMutations` / `detectBashMutation` / `bashMutationReason`。
+ *   2. 开关与档位：`BASH_FACE_ENV` / `bashFaceModeFromEnv` / `resolveBashFaceMode` /
+ *      `resolveBashKindMode` / `evaluateBashFace` / `DEFAULT_BASH_KINDS`。
+ *
+ * 边界：本库只做「命令字符串 → 变异命中 + 档位」的纯判定；读配置、缓存、拦截/放行、工具事件接线
+ * 留在 `pi-file-write-guard`（它是唯一的 `tool_call` / `tool_result` 守门链）。本库不碰文件系统写入、
+ * 不写盘、不注册 tool/command/事件。
+ */
+
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+
+/**
  * Bash file-mutation detection — the bypass path around the write/edit gates.
  *
  * A guard on `write`/`edit` does not reduce what the agent can do while `bash` can write the same
@@ -7,7 +29,7 @@
  * extension can at least mark them (warn by default, block when configured) and steer the model back
  * to `edit` / `write`.
  *
- * Pure module: string in, verdict out; no fs access, fully unit-testable. False negatives are
+ * Pure module: string in, verdict out; no fs writes, fully unit-testable. False negatives are
  * expected (arbitrary shell is Turing-complete); the goal is to catch the common accidental shapes,
  * not to sandbox bash.
  *
@@ -24,10 +46,6 @@
  * 现在先判「能否静态解析」，判不了就按变异处理（fail-closed：展开后可能落在一个既有文件上）。
  */
 
-import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
-
 export const BASH_MUTATION_KINDS = [
 	"redirect",
 	"append_redirect",
@@ -36,22 +54,13 @@ export const BASH_MUTATION_KINDS = [
 	"tee",
 	"dd_of",
 	"truncate",
-] as const;
-
-export type BashMutationKind = (typeof BASH_MUTATION_KINDS)[number];
-
-export interface BashMutation {
-	/** Short machine-ish tag for the matched shape. */
-	kind: BashMutationKind;
-	/** The fragment of the command that triggered the verdict. */
-	snippet: string;
-}
+];
 
 /**
  * 多个形状同时命中时的取用顺序：越靠前越危险（`dd of=/dev/sdb; sed -i x f` 必须先报 dd_of，
  * 否则按 kind 配档时 dd 的硬拦会被 sed 的降档盖掉）。
  */
-const DANGER_ORDER: readonly BashMutationKind[] = [
+export const DANGER_ORDER = [
 	"dd_of",
 	"truncate",
 	"redirect",
@@ -72,26 +81,12 @@ const SHELL_EXPANDED_TARGET = /[~$`*?[]/;
 /** 同一组里只需要 fail-closed 的那几个：glob（`*?[`）可能匹配到临时目录里的符号链接，落点真的不可知。 */
 const GLOB_TARGET = /[*?[]/;
 
-export interface RedirectTargetOptions {
-	/** 相对目标按此目录解析（extension 传 `ctx.cwd`）。 */
-	cwd?: string;
-	/** 目标是否存在；缺省 `fs.existsSync`，测试可注入。 */
-	exists?: (absolutePath: string) => boolean;
-	/**
-	 * 视为临时目录的前缀。缺省 `[os.tmpdir(), "/tmp", "/var/tmp"]`（去重）：
-	 * **不能只认 `os.tmpdir()`** —— pi 的托管会话把 `TMPDIR` 指到 `~/.cache/<私有目录>`，
-	 * 那样 `> /tmp/x`（历史上 9k+ 条命令的 scratch 输出）会被当成「非临时目标」，
-	 * 一旦 `codes.bash_mutation` 从 warn 翻 block 就是大面积误杀（2026-12-10 普查实测）。
-	 */
-	tmpDirs?: string[];
-}
-
 /**
  * 默认的「临时目录」集合：`os.tmpdir()`（尊重 `TMPDIR`）+ 约定俗成的 `/tmp`、`/var/tmp`。
- * 去重后保持顺序；`os.tmpdir()` 常被指到 `~/.cache/...`，所以三条都要认（见 `tmpDirs` 注释）。
+ * 去重后保持顺序；`os.tmpdir()` 常被指到 `~/.cache/...`，所以三条都要认（见 `isExemptTarget` 注释）。
  * 每次都现算，不在模块级缓存（`TMPDIR` 在测试里会变）。
  */
-export function defaultTmpDirs(): string[] {
+export function defaultTmpDirs() {
 	const dirs = [tmpdir(), "/tmp", "/var/tmp"].filter((dir) => typeof dir === "string" && dir.length > 0);
 	return [...new Set(dirs.map((dir) => posixPath(dir).replace(/\/+$/, "")))];
 }
@@ -101,11 +96,7 @@ export function defaultTmpDirs(): string[] {
  * 以及**字面前缀落在临时根下且无 `..`** 的展开写法（`> /tmp/$b.log`）。
  * 判不了落点的（`~`、`$HOME/...`）一律按变异处理（fail-closed）。
  */
-function isExemptTarget(
-	target: string,
-	options: RedirectTargetOptions,
-	{ allowDev = true }: { allowDev?: boolean } = {},
-): boolean {
+function isExemptTarget(target, options, { allowDev = true } = {}) {
 	if (target.length === 0 || REDIRECT_SKIP.has(target)) return true;
 	// `dd of=/dev/sdb` 是**最**该拦的那种（覆盖块设备），所以 dd 不接受 /dev/* 豁免。
 	if (allowDev && target.startsWith("/dev/")) return true;
@@ -130,14 +121,8 @@ function isExemptTarget(
 }
 
 /** win32 与 posix 的路径分隔符都归一成 `/` 再比前缀。 */
-function posixPath(path: string): string {
+function posixPath(path) {
 	return path.split("\\").join("/");
-}
-
-function underDir(absolutePath: string, dir: string): boolean {
-	const base = posixPath(dir).replace(/\/+$/, "");
-	const target = posixPath(absolutePath);
-	return target === base || target.startsWith(`${base}/`);
 }
 
 /**
@@ -146,15 +131,15 @@ function underDir(absolutePath: string, dir: string): boolean {
  *   - heredoc 正文（`cat <<'EOF' ... EOF`）。
  * 抹成等长空格是为了让下面的正则命中的偏移能直接回切原文当 snippet。
  */
-export function maskQuoted(command: string): string {
-	const out: string[] = [];
+export function maskQuoted(command) {
+	const out = [];
 	let i = 0;
-	let quote: "'" | '"' | null = null;
-	const heredocs: string[] = [];
-	const blank = (ch: string) => (ch === "\n" ? "\n" : " ");
+	let quote = null;
+	const heredocs = [];
+	const blank = (ch) => (ch === "\n" ? "\n" : " ");
 
 	while (i < command.length) {
-		const ch = command[i] as string;
+		const ch = command[i];
 
 		if (quote) {
 			if (ch === "\\" && quote === '"' && i + 1 < command.length) {
@@ -174,7 +159,7 @@ export function maskQuoted(command: string): string {
 		}
 
 		if (ch === "\\" && i + 1 < command.length) {
-			out.push(ch, command[i + 1] as string);
+			out.push(ch, command[i + 1]);
 			i += 2;
 			continue;
 		}
@@ -191,7 +176,7 @@ export function maskQuoted(command: string): string {
 			const rest = command.slice(i);
 			const m = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(rest);
 			if (m) {
-				heredocs.push(m[2] as string);
+				heredocs.push(m[2]);
 				out.push(" ".repeat(m[0].length));
 				i += m[0].length;
 				continue;
@@ -222,7 +207,7 @@ export function maskQuoted(command: string): string {
 	return out.join("");
 }
 
-function tokens(command: string): string[] {
+function tokens(command) {
 	return command.split(/\s+/).filter((t) => t.length > 0);
 }
 
@@ -237,9 +222,9 @@ function tokens(command: string): string[] {
  * `-i` 前缀只认 in-place 的合法写法：`-i`、`--in-place`、`-i.bak`（GNU 后缀）、`-iE`/`-ni`（短簇），
  * 不认 `-iname`/`-interaction` 这类长选项。
  */
-function inPlaceFlag(toks: string[], toolIdx: number): string | undefined {
+function inPlaceFlag(toks, toolIdx) {
 	for (let i = toolIdx + 1; i < toks.length; i += 1) {
-		const t = toks[i] as string;
+		const t = toks[i];
 		if (!t.startsWith("-") || t === "-" || t.startsWith("--")) {
 			if (t === "--in-place") return t;
 			if (!t.startsWith("-") || t === "-") break; // script / 文件名：option 段结束
@@ -261,11 +246,11 @@ function inPlaceFlag(toks: string[], toolIdx: number): string | undefined {
  * 2026-12-18 档位 B：`detectBashMutation` 以前只返回第一个命中且 sed 优先于 dd，
  * `dd of=/dev/sdb; sed -i x f` 会因 sed 被降档而漏掉 dd 的硬拦；现在收齐全部命中再按危险度排序。
  */
-export function detectBashMutations(command: string, options: RedirectTargetOptions = {}): BashMutation[] {
+export function detectBashMutations(command, options = {}) {
 	const masked = maskQuoted(command);
 	const toks = tokens(masked);
-	const hits = new Map<BashMutationKind, BashMutation>();
-	const add = (kind: BashMutationKind, snippet: string): void => {
+	const hits = new Map();
+	const add = (kind, snippet) => {
 		if (!hits.has(kind)) hits.set(kind, { kind, snippet });
 	};
 
@@ -274,7 +259,7 @@ export function detectBashMutations(command: string, options: RedirectTargetOpti
 	for (const segment of masked.split(/[;|&\n]+/)) {
 		const segToks = tokens(segment);
 		for (let i = 0; i < segToks.length; i += 1) {
-			const base = (segToks[i] as string).split("/").pop();
+			const base = segToks[i].split("/").pop();
 			if (base !== "sed" && base !== "perl") continue;
 			const flag = inPlaceFlag(segToks, i);
 			if (flag) {
@@ -309,10 +294,10 @@ export function detectBashMutations(command: string, options: RedirectTargetOpti
 	for (const segment of masked.split(/[;|&\n]+/)) {
 		const segToks = tokens(segment);
 		for (let i = 0; i < segToks.length; i += 1) {
-			const base = (segToks[i] as string).split("/").pop();
+			const base = segToks[i].split("/").pop();
 			if (base !== "tee") continue;
 			for (let j = i + 1; j < segToks.length; j += 1) {
-				const arg = segToks[j] as string;
+				const arg = segToks[j];
 				if (arg.startsWith("-")) continue;
 				if (arg.includes(">") || arg.includes("<")) break; // 后面的重定向交给重定向判据
 				if (!isExemptTarget(arg, options)) {
@@ -327,7 +312,7 @@ export function detectBashMutations(command: string, options: RedirectTargetOpti
 	// Output redirection: `> file`, `>> file`, `>file`, `&> file`. 豁免口径见 `isExemptTarget()`
 	// （fd dup、/dev/*、临时区、尚不存在的新文件；判不了落点的展开写法 fail-closed）。
 	for (const match of masked.matchAll(REDIRECT_RE)) {
-		const target: string = match[1] ?? "";
+		const target = match[1] ?? "";
 		if (isExemptTarget(target, options)) continue;
 		const start = match.index ?? 0;
 		const snippet = command.slice(start, start + match[0].length).trim();
@@ -339,15 +324,11 @@ export function detectBashMutations(command: string, options: RedirectTargetOpti
 }
 
 /** First (most dangerous) mutating shape in the command, or undefined when nothing recognised matches. */
-export function detectBashMutation(command: string, options: RedirectTargetOptions = {}): BashMutation | undefined {
+export function detectBashMutation(command, options = {}) {
 	return detectBashMutations(command, options)[0];
 }
 
-export function bashMutationReason(
-	command: string,
-	mutation: BashMutation,
-	mode: "block" | "warn" | "warn_after_block" | "off" = "block",
-): string {
+export function bashMutationReason(command, mutation, mode = "block") {
 	// The escape hint must match the resolved severity: `warn_after_block` releases the next identical
 	// attempt with a warning, while `block` keeps the third-identical-attempt escape.
 	const escape =
@@ -365,4 +346,75 @@ export function bashMutationReason(
 		`  3. the bash form is genuinely the right tool (piping, permissions, huge files): re-run the same command; ${escape}`,
 		`(write-guard: bash_mutation)`,
 	].join("\n");
+}
+
+// ───────────────────────────── bash 面：开关与档位 ─────────────────────────────
+/**
+ * bash 变异面（**可选面**）：write/edit 的守门之外，唯一还能把同样字节写进磁盘的路径就是 bash。
+ *
+ * 开关有三层，都只影响本面（不碰 write/edit 的另外三个门）：
+ *   1. 进程级：环境变量 `PI_WRITE_GUARD_BASH=off|warn|block`（临时试、CI、或某台机器不想要）；
+ *   2. 配置级按 kind：`bashKinds.<kind>`（`write-guard.json`，默认表：dd_of/truncate=block，
+ *      sed_inplace/perl_inplace/redirect/append_redirect/tee=warn_after_block）；
+ *   3. 配置级兜底：`codes.bash_mutation`（kind 没配时用它；显式写它会清掉默认按 kind 表，
+ *      由调用方 `pi-file-write-guard/src/config.ts` 的解析器负责）；
+ *   env 优先（它更像「这次运行」而不是「这个仓的规矩」）。env `off` 直接跳过（连检测都不跑）；
+ *   配置级 `off` 仍会跑一次检测，但所有 kind 都判为不拦/不报（结果等价于关）。
+ */
+
+/** 进程级开关的名字（写进 README/诊断文案）。 */
+export const BASH_FACE_ENV = "PI_WRITE_GUARD_BASH";
+
+/** 档位 B（0.5.0）：bash 面里高频低危的 kind 默认「首次阻断、之后警告」；dd/truncate 保持硬拦。 */
+export const DEFAULT_BASH_KINDS = {
+	sed_inplace: "warn_after_block",
+	perl_inplace: "warn_after_block",
+	redirect: "warn_after_block",
+	append_redirect: "warn_after_block",
+	tee: "warn_after_block",
+};
+
+/** 从 env 读本面档位：只认三个合法值；空/未设/写错一律 `undefined`（不覆盖配置，也不报错）。 */
+export function bashFaceModeFromEnv(env = process.env) {
+	const raw = (env[BASH_FACE_ENV] ?? "").trim().toLowerCase();
+	if (raw === "off" || raw === "warn" || raw === "block") return raw;
+	return undefined;
+}
+
+/** 本面的兜底档位（不区分 kind）：env 优先，其次 `codes.bash_mutation`。 */
+export function resolveBashFaceMode(config, env = process.env) {
+	const envMode = bashFaceModeFromEnv(env);
+	if (envMode) return envMode;
+	if (config.mode === "warn") return "warn";
+	return config.codes.bash_mutation;
+}
+
+/**
+ * 某一种 bash 变异形状的实际档位：env（整面覆盖）> legacy `mode: "warn"` > `bashKinds[kind]` >
+ * `codes.bash_mutation` 兜底。
+ */
+export function resolveBashKindMode(config, kind, env = process.env) {
+	const envMode = bashFaceModeFromEnv(env);
+	if (envMode) return envMode;
+	if (config.mode === "warn") return "warn";
+	return config.bashKinds[kind] ?? config.codes.bash_mutation;
+}
+
+/**
+ * 判定一次 bash 调用要不要进本面。
+ *
+ * 返回 `null` = 与本面无关（不是变异的命令 / 整包关了 / 每个命中 kind 的档位都是 `off`）。
+ * 返回 verdict = 最危险的那个**非 off** 命中（`detectBashMutations` 已按危险度排序，dd_of 在
+ * sed_inplace 之前），档位随 verdict.mode 返回（调用方的 `releaseOrBlock` 已有「第三次放行」的逃生门）。
+ */
+export function evaluateBashFace({ command, config, cwd, env = process.env }) {
+	if (!config.enabled) return null;
+	if (bashFaceModeFromEnv(env) === "off") return null;
+	if (typeof command !== "string" || !command.trim()) return null;
+	for (const mutation of detectBashMutations(command, { cwd })) {
+		const mode = resolveBashKindMode(config, mutation.kind, env);
+		if (mode === "off") continue;
+		return { mutation, mode, reason: bashMutationReason(command, mutation, mode) };
+	}
+	return null;
 }

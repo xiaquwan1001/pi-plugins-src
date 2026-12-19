@@ -49,7 +49,6 @@ import {
 	todayKey,
 } from "../src/contract.ts";
 import { parseNotifyTag } from "pi-plugin-kit";
-import { assembleBootBrief } from "../src/policy/boot-brief.ts";
 import { handoffNudgeText, handoffUnavailableText } from "../src/policy/handoff-policy.ts";
 import { errorNudgeText as nudgeTextOf, idleNudgeText } from "../src/units/session/idle.ts";
 import { IDLE_RESUME_TEXT } from "../src/units/session/switch.ts";
@@ -175,7 +174,6 @@ test("契约：pi-auto 注入的每条消息都以 【pi:auto:<kind>】 开头�
 		["handoff", () => handoffNudgeText(40, 35, 1)],
 		["handoff-escalate", () => handoffNudgeText(40, 35, 2)],
 		["handoff-unavailable", () => handoffUnavailableText({ mode: "rpc", reason: "not-tui" })],
-		["boot", () => assembleBootBrief({ inbox: "开机待办：跑门禁", pointers: [] })],
 	];
 	for (const [kind, text] of cases) {
 		const tag = parseNotifyTag(text());

@@ -10,6 +10,7 @@
   "workspaces": [
     "pi-agent-handoff",
     "context-meter",
+    "pi-bash-guard",
     "pi-file-write-guard",
     "pi-session-integrity",
     "pi-mailbox",
@@ -19,6 +20,7 @@
     "pi-auto-timer",
     "pi-auto-core",
     "pi-auto-lease",
+    "pi-auto-boot",
     "pi-undo",
     "web-search",
     "pi-wechat-gateway",
