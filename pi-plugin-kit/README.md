@@ -1,6 +1,6 @@
 # pi-plugin-kit
 
-pi 插件共用的叶子工具：`agentDir` / `expandHome` / `canonPath` / `readJson` / `writeJsonAtomic` / `writeFileAtomic` /
+pi 插件共用的叶子工具：`agentDir` / `homeDir` / `expandHome` / `canonPath` / `readJson` / `writeJsonAtomic` / `writeFileAtomic` /
 `DEFAULT_LOG_MAX_BYTES` / `rotateLog` / `rotateLogUnique` / `appendAuditLine` / `procStart` / `pidAlive` / `shellQuote` / `once` /
 `every` / `cancel` / `unref` / `guard` / `parseAfter` / `parseDurationMs` / `localDate`，外加批处理纯函数
 `mergeBatch`、消息来源标签 `notifyTag`、进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
@@ -121,6 +121,7 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
   单代 `.1` 会让两个会话的轮转互相覆盖（同一批证据丢一半）。失败口径同 `rotateLog`：文件不存在 / 没超阈值 /
   rename 失败都 `false`，不抛。`now` 是参数（保留期可注入测试），生产调用点不传。
   `pi-mailbox/src/log.mjs#rotateLog` 已改薄包装委托本包 `rotateLogUnique`（保留旧参数位次与 void 返回）。
+- `homeDir(env?)`：家目录口径的唯一实现 —— `env.HOME` trim 后非空就用它，否则 `os.homedir()`。`agentDir()` / `expandHome()` 与各消费方共用这一处，不再各写本地 `() => os.homedir()`。
 - `expandHome(p, env?)`：`~` / `~/x` ⇒ `<home>/x`（`HOME` trim 后优先，否则 `os.homedir()`）。`~user/x`、
   非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。string 入参在 TS 侧通过 JSDoc
   `@overload` 推导为 `string`，调用方不需要 `as string`。

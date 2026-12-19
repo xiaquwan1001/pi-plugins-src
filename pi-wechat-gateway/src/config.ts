@@ -1,8 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { agentDir } from "pi-plugin-kit";
+import { agentDir, homeDir } from "pi-plugin-kit";
 import { registryRoot } from "pi-session-registry/lib";
 
 export type GatewayConfig = {
@@ -25,7 +24,6 @@ export type GatewayConfig = {
 	hubSlug: string;
 };
 
-const home = () => os.homedir();
 const envInt = (name: string, fallback: number): number => {
 	// 注意：`Number("") === 0`。旧写法把「没设这个变量」当成 0，于是 throttle/pollTimeout/
 	// requireReplyTtl 全部静默变成 0（节流失效、「最近提问」路由直接死掉），2026-12-05 实测才发现。
@@ -89,7 +87,7 @@ export function legacyPluginDir(env: NodeJS.ProcessEnv | Record<string, string |
 }
 
 export function loadConfig(): GatewayConfig {
-	const stateDir = envStr("PI_WECHAT_STATE", path.join(home(), ".pi", "wechat"));
+	const stateDir = envStr("PI_WECHAT_STATE", path.join(homeDir(), ".pi", "wechat"));
 	// 优先用网关自己扫码得到的凭据；没有再退回旧插件那份（兼容/过渡）
 	const ownCreds = path.join(stateDir, "credentials.json");
 	// 有墓碑（`pi-wechat-gateway credentials clear`）就不再退回旧插件凭据：那份可能已解绑，

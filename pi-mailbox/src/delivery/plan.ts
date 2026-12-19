@@ -2,9 +2,7 @@
  * 投递决策（纯函数，无盘/进程副作用）：类型、常量与 `planDelivery()` / `resolveDeliverAs()` / `isExpired()` /
  * 收件实例判据 / 幂等键纯 helper。副作用侧（台账与 `drainInbox()`）在 `drain.ts`。
  */
-import crypto from "node:crypto";
-
-import { deliverAsOf, mergeBatch } from "pi-plugin-kit";
+import { deliverAsOf, mergeBatch, sha256Hex } from "pi-plugin-kit";
 
 import { MESSAGE_ID_MAX } from "../contract.mjs";
 
@@ -177,7 +175,7 @@ export function dedupeLedgerKeyOf(message: InboxMessage | undefined): string | u
 
 /** 日志里的内容指纹（`delivered.log` / `dropped.log`）。`text` 只存前 200 字符，同文本判等只能靠它。 */
 export function sha12(text: string): string {
-	return crypto.createHash("sha256").update(text).digest("hex").slice(0, 12);
+	return sha256Hex(text).slice(0, 12);
 }
 
 /**

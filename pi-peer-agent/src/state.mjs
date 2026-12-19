@@ -12,12 +12,11 @@
  * 复用判据 `pickReusablePeer` 也下沉同一库，本地只转出；
  * 本地保留 ledger 合并（`peerSessionsInCwd`）与 mailbox 投递。
  */
-import crypto from "node:crypto";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
-import { agentDir, appendAuditLine, countSpawnsThisHour, readJson, writeJsonAtomic } from "pi-plugin-kit";
+import { agentDir, appendAuditLine, countSpawnsThisHour, readJson, sha256Hex, writeJsonAtomic } from "pi-plugin-kit";
 import {
 	DEFAULT_STALE_MS,
 	canonPath,
@@ -187,7 +186,7 @@ export function peerSessionsInCwd(input = {}) {
  */
 export function reuseDeliveryId(input) {
 	const target = input.sessionId ? `sid:${input.sessionId}` : `pid:${Number(input.pid)}`;
-	const digest = crypto.createHash("sha256").update(String(input.text ?? ""), "utf8").digest("hex").slice(0, 16);
+	const digest = sha256Hex(String(input.text ?? "")).slice(0, 16);
 	return `peer-agent:reuse:${target}:${digest}`;
 }
 

@@ -39,6 +39,11 @@ export function createGuard(pi, { core }) {
   const SCAN_MS = Number(core.envValue("SCAN_MS", 60_000));
   const SCAN_MB = Number(core.envValue("SCAN_MB", 0)); // 0 = 不限制
   const DEBUG = core.envValue("DEBUG", "0") === "1";
+  /**
+   * 统一静默开关（跨插件同一口径）：`PI_RUNTIME_QUIET=1/on/true/yes` 时不装心跳 setInterval，
+   * 与 `PI_SESSION_INTEGRITY_OFF=off` 同样的定时器语义；钩子/显式命令不变。
+   */
+  const QUIET = ["1", "on", "true", "yes"].includes(String(process.env.PI_RUNTIME_QUIET ?? "").trim().toLowerCase());
   const DEBUG_LOG = core.envValue("DEBUG_LOG", "/tmp/pi-session-integrity-debug.log");
   /** 软信号（空闲期增长/截短）要连续观察到几次才报（防 pi 自己的零散追加误报）。 */
   const SOFT_STREAK = Number(core.envValue("SOFT_STREAK", 2));
@@ -383,7 +388,7 @@ export function createGuard(pi, { core }) {
 
   const startTimer = () => {
     stopTimer();
-    if (!sessionFile || !core.enabled() || BEAT_MS <= 0) return;
+    if (QUIET || !sessionFile || !core.enabled() || BEAT_MS <= 0) return;
     timer = setInterval(() => {
       scan(lastCtx, "timer");
     }, Math.max(1000, BEAT_MS));

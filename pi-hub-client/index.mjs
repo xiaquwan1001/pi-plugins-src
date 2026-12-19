@@ -14,7 +14,7 @@
  * 仍是独立安全阀，不并入。
  *
  * 行为基线（迁移时逐一对齐，contract-check C33 对拍 12 组夹具）：
- *   - `PI_HUB_CONFIG_DIR` > `env.HOME || os.homedir()` 下 `.config/pi-hub`；
+ *   - `PI_HUB_CONFIG_DIR` > `homeDir(env)` 下 `.config/pi-hub`；
  *   - `PI_HUB_URL` > `<configDir>/listen.json` > 回环默认 6768；
  *   - token `PI_HUB_TOKEN`（trim 后非空）> `<configDir>/token`（trim 后非空）> none；
  *   - `0.0.0.0` / `::` 归一回环 `127.0.0.1`，IPv6 主机加括号；
@@ -22,9 +22,8 @@
  *     返回的 `port` 给 taskboard 提示文案用。
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { readJson } from "pi-plugin-kit";
+import { homeDir, readJson } from "pi-plugin-kit";
 
 /** 本库对外接口版本（破坏性变更必须抬这个常量）。 */
 export const HUB_CLIENT_API_VERSION = 1;
@@ -33,7 +32,7 @@ export const HUB_CLIENT_API_VERSION = 1;
 export const DEFAULT_HUB_PORT = 6768;
 
 /**
- * hub 配置目录：`PI_HUB_CONFIG_DIR`（trim 后非空）> `env.HOME || os.homedir()` 下 `.config/pi-hub`。
+ * hub 配置目录：`PI_HUB_CONFIG_DIR`（trim 后非空）> `homeDir(env)` 下 `.config/pi-hub`。
  * 传 env 的语义：`HOME` 只认传入的 env，不混用进程真实 HOME（peer/taskboard 旧口径；handoff 旧实现只用
  * `os.homedir()`，迁移后统一读 `env.HOME`——正常进程两者相同，自定义 env 时属已记录的行为变化）。
  * @param {Record<string, string | undefined>} [env]
@@ -42,8 +41,7 @@ export const DEFAULT_HUB_PORT = 6768;
 export function hubConfigDir(env = process.env) {
 	const explicit = env?.PI_HUB_CONFIG_DIR?.trim();
 	if (explicit) return explicit;
-	const home = (typeof env?.HOME === "string" && env.HOME.trim()) || os.homedir();
-	return path.join(home, ".config", "pi-hub");
+	return path.join(homeDir(env), ".config", "pi-hub");
 }
 
 /**

@@ -11,8 +11,9 @@
  * canonicalise path keys, so every rule stays unit-testable.
  */
 
-import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+
+import { sha256Hex } from "pi-plugin-kit";
 
 export type ReadKind = "full" | "ranged" | "truncated";
 
@@ -51,7 +52,7 @@ export interface GateDecision {
 }
 
 export function hashText(text: string): string {
-	return createHash("sha256").update(text, "utf8").digest("hex");
+	return sha256Hex(text);
 }
 
 /**

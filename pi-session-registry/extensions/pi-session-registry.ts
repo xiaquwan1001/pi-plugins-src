@@ -11,7 +11,11 @@
  *
  * 异常退出加固：名册一律原子写（tmp+rename，不会留半截 JSON）；`session_start` 顺手做一次死件 GC 自愈，
  * 运行期按 `PRESENCE_GC_INTERVAL_MS` 节流清扫；写失败静默不阻断（只落 `error.log`）；ctx 失效（stale）
- * 只 teardown、不每 15s 刷错误日志。
+ * 只 teardown、不每 15s 刷错误日志。stale ctx 判据复用 `pi-session-inject#isStaleContextError`（唯一实现，
+ * 不在本文件保留正则副本）。
+ *
+ * 轮询关闭开关：`PI_SESSION_REGISTRY_OFF=off/0/false/no` 或 `PI_RUNTIME_QUIET=1/on/true/yes` 时不装
+ * 15s 心跳/GC 定时器（显式事件写名册与启动自愈仍在；默认不变）。
  *
  * `delivered`（旧 pi-mailbox 的「本进程已投递条数」）不在本扩展里计算 —— 仓内/契约没有强读方，字段省略；
  * 读方按「可选字段」容忍（见 README 字段表）。
@@ -22,6 +26,7 @@ import path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { appendAuditLine, bootMarker, procStart } from "pi-plugin-kit";
+import { isStaleContextError } from "pi-session-inject";
 
 import {
 	collectPresenceGarbage,
@@ -58,9 +63,15 @@ const state: RegistryState = {
 /** 上一次标签解析结果的签名：15s 心跳重跑时，同一份坏标签不能每拍刷一行日志。 */
 let lastLabelsSignature: string | null = null;
 
-/** 会话被替换/重载后旧 ctx 会失效：据此判定，只 teardown 不写错误日志。 */
-function isStaleCtx(error: unknown): boolean {
-	return /stale after session replacement or reload/i.test(String(error));
+/**
+ * 轮询 kill-switch：`PI_SESSION_REGISTRY_OFF=off/0/false/no` 或统一静默键 `PI_RUNTIME_QUIET=1/on/true/yes`
+ * 时不装 15s 心跳/GC 定时器；默认（未设/其他值）不变。
+ */
+function pollingDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+	const off = String(env.PI_SESSION_REGISTRY_OFF ?? "").trim().toLowerCase();
+	if (["off", "0", "false", "no"].includes(off)) return true;
+	const quiet = String(env.PI_RUNTIME_QUIET ?? "").trim().toLowerCase();
+	return ["1", "on", "true", "yes"].includes(quiet);
 }
 
 /** 追加一行 JSONL 到 `<root>/logs/<kind>.log`（best-effort；走 kit 的唯一名轮转）。 */
@@ -183,7 +194,7 @@ function writePresence(pi: ExtensionAPI): void {
 		if (startTicks) payload.procStart = startTicks;
 		state.presenceFile = writePresenceFile(process.pid, payload, root);
 	} catch (error) {
-		if (isStaleCtx(error)) {
+		if (isStaleContextError(error)) {
 			teardown("stale-ctx:writePresence");
 			return;
 		}
@@ -204,23 +215,30 @@ export default function (pi: ExtensionAPI) {
 			maybeCollectGarbage(root, true); // 启动自愈：清掉上次异常退出留下的死件
 			writePresence(pi);
 			if (!state.ctx) return; // writePresence 踩到 stale 已 teardown：不再装 timer
-			state.timer ??= setInterval(() => {
-				try {
-					const liveRoot = state.root ?? registryRoot();
-					maybeCollectGarbage(liveRoot, false);
-					writePresence(pi);
-				} catch (error) {
-					if (isStaleCtx(error)) {
-						teardown("stale-ctx:tick");
-						return;
-					}
-					logFile("error", { where: "tick", error: String(error) }, state.root ?? registryRoot());
+			if (pollingDisabled()) {
+				if (state.timer) {
+					clearInterval(state.timer);
+					state.timer = undefined;
 				}
-			}, DEFAULT_HEARTBEAT_MS);
-			state.timer.unref?.();
+			} else {
+				state.timer ??= setInterval(() => {
+					try {
+						const liveRoot = state.root ?? registryRoot();
+						maybeCollectGarbage(liveRoot, false);
+						writePresence(pi);
+					} catch (error) {
+						if (isStaleContextError(error)) {
+							teardown("stale-ctx:tick");
+							return;
+						}
+						logFile("error", { where: "tick", error: String(error) }, state.root ?? registryRoot());
+					}
+				}, DEFAULT_HEARTBEAT_MS);
+				state.timer.unref?.();
+			}
 			logFile("presence", { cwd: ctx.cwd, mode: ctx.mode }, root);
 		} catch (error) {
-			if (isStaleCtx(error)) {
+			if (isStaleContextError(error)) {
 				teardown("stale-ctx:session_start");
 				return;
 			}

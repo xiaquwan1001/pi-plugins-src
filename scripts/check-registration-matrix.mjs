@@ -6,7 +6,8 @@
  * （`pi.extensions` / `pi.skills` / `bin` / `exports`）与包内源码扫出注册面，和台账做**双向**差集。
  * 源码侧扫的写法（先屏蔽注释；单/双/模板字面量按状态机跳过，避免把 URL 里的 `//` 当注释）：
  *   registerTool({ name: "X" }) · registerCommand("x") · pi.on("ev")
- *   globalThis[Symbol.for("pi.X")] —— 只记**写方**（同文件里对该 KEY 变量有赋值）；纯读的消费方不登记
+ *   globalThis[Symbol.for("pi.X")] —— 只记**写方**（同文件里 `const/let/var <var> = Symbol.for("…")` 且该变量以
+ *   `[<var>] =` 或 `[<var>] ??=` 写槽，变量名不要求含 KEY/PROVIDER）；纯读的消费方不登记
  *   动态注册 `registerCommand(<var>, …)` / `registerTool(<var>, …)` —— 按同文件的 `for (const <var> of ["a","b"])`
  *   或 `names: ["a","b"]` 表（`commands.mjs` 那种分组登记）展开；`registerTool` 再退一步认同文件的
  *   `const <var> = { name: "X" }` / `const <var> = makeTool("X")` 声明；都看不出就报 unresolved（不静默漏）
@@ -181,6 +182,23 @@ function toolNames(masked, varName, callIndex) {
   return last ? [last[1] ?? last[2]] : []
 }
 
+/** 同文件内 `Symbol.for("…")` 键的写方：声明变量（任意变量名）以 `[<var>] =` 或 `[<var>] ??=` 写槽，
+ *  或直接 `[Symbol.for("…")] =` / `??=`。只读消费（`[<var>]` 读、`delete`）不登记。 */
+function providerWriters(masked) {
+  const rows = [];
+  const escape = (s) => s.replace(/[$]/g, "\\$");
+  const decl = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*Symbol\.for\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
+  let m;
+  while ((m = decl.exec(masked))) {
+    const [, varName, key] = m;
+    const write = new RegExp(`\\[\\s*${escape(varName)}\\s*\\]\\s*(?:\\?\\?=|=(?!=))`);
+    if (write.test(masked)) rows.push({ name: key, index: m.index });
+  }
+  const direct = /\[\s*Symbol\.for\(\s*["'`]([^"'`]+)["'`]\s*\)\s*\]\s*(?:\?\?=|=(?!=))/g;
+  while ((m = direct.exec(masked))) rows.push({ name: m[1], index: m.index });
+  return rows;
+}
+
 function scanSource(dir, pkgName) {
   const rows = []
   const unresolved = []
@@ -222,10 +240,9 @@ function scanSource(dir, pkgName) {
     const event = /\bpi\.on\(\s*["'`]([^"'`]+)["'`]/g
     while ((m = event.exec(masked))) rows.push({ package: pkgName, kind: 'event', name: m[1], file: at(m.index) })
 
-    // provider 只认写方：同文件既有 Symbol.for 键，又有对该 KEY 变量所在槽位的赋值（`target[KEY] = provider`）。
-    if (/\[[A-Za-z_$][\w$]*(?:KEY|PROVIDER)[\w$]*\]\s*=/.test(masked)) {
-      const sym = /Symbol\.for\(\s*["'`]([^"'`]+)["'`]\s*\)/g
-      while ((m = sym.exec(masked))) rows.push({ package: pkgName, kind: 'provider', name: m[1], file: at(m.index) })
+    // provider 只认写方：同文件 `Symbol.for` 键被声明变量（任意变量名）以 `=` 或 `??=` 写入同名槽位。
+    for (const hit of providerWriters(masked)) {
+      rows.push({ package: pkgName, kind: 'provider', name: hit.name, file: at(hit.index) })
     }
   }
   return { rows, unresolved }

@@ -21,7 +21,8 @@ import path from "node:path";
 import { writeJsonAtomic } from "pi-plugin-kit";
 
 import { inboxRoot, logsDir, mailboxRoot } from "./paths.mjs";
-import { pidAlive, PRESENCE_REQUIRED, readPresence } from "./presence.mjs";
+import { pidAlive, PRESENCE_REQUIRED } from "./presence.mjs";
+import { presenceDir as registryPresenceDir, readPresence } from "pi-session-registry/lib";
 
 export { writePresenceFile } from "pi-session-registry/lib";
 
@@ -132,7 +133,9 @@ export function selfCheckMailbox(root = mailboxRoot(), version = CONTRACT_VERSIO
 	/** @type {string[]} */
 	let names = [];
 	try {
-		names = fs.readdirSync(path.join(root, "presence")).filter((f) => f.endsWith(".json"));
+		// 目录名只用来枚举条目/报出坏件文件名；条目本身经 registry 唯一读面 `readPresence()` 取，
+		// 盘上布局与解析口径不在这里复制。
+		names = fs.readdirSync(registryPresenceDir(root)).filter((f) => f.endsWith(".json"));
 	} catch (error) {
 		problems.push(`presence 目录不可读: ${String(error)}`);
 		return { ok: false, problems, notes };
@@ -140,11 +143,13 @@ export function selfCheckMailbox(root = mailboxRoot(), version = CONTRACT_VERSIO
 	for (const name of names) {
 		const pid = Number(name.replace(/\.json$/, ""));
 		if (Number.isInteger(pid) && pid > 0 && !isAlive(pid)) continue;
+		if (!(Number.isInteger(pid) && pid > 0)) {
+			problems.push(`presence 不可解析: ${name}`);
+			continue;
+		}
 		/** @type {Record<string, unknown>} */
-		let entry;
-		try {
-			entry = JSON.parse(fs.readFileSync(path.join(root, "presence", name), "utf-8"));
-		} catch {
+		const entry = readPresence(pid, root);
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
 			problems.push(`presence 不可解析: ${name}`);
 			continue;
 		}

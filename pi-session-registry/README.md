@@ -1,6 +1,6 @@
 # pi-session-registry
 
-**在线会话名册（presence）的唯一运行时实现**：一个纯 Node 库（仅依赖零 runtime 依赖的 `pi-plugin-kit`）+ 一个极小的 writer 扩展。
+**在线会话名册（presence）的唯一运行时实现**：一个纯 Node 库（依赖零 runtime 依赖的 `pi-plugin-kit`）+ 一个极小的 writer 扩展（writer 侧的 stale ctx 判据复用 `pi-session-inject#isStaleContextError`，不保留本地正则副本）。
 每个交互式 pi 会话（`tui` / `rpc`）在 `session_start` 写一份 `<root>/presence/<pid>.json`，每 15s 心跳刷新，
 退出时删掉；读方拿它回答「谁在线、在哪个 cwd、忙不忙、叫什么名字」。
 
@@ -20,6 +20,8 @@
   **不发送任何消息**。
 - `session_shutdown`：清定时器；读盘上 JSON，**只有 `token === 本实例 token`** 才删除自己的文件。
 - 启动自愈 + 运行期 60s 节流（`PRESENCE_GC_INTERVAL_MS`）清理死 pid 残留。
+- 轮询关闭开关：`PI_SESSION_REGISTRY_OFF=off/0/false/no` 或 `PI_RUNTIME_QUIET=1/on/true/yes` 时不装 15s 心跳/GC 定时器
+  （`session_start` / 事件驱动的显式写名册与启动自愈仍在，默认不变）。
 
 ### 作为库（`pi-session-registry/lib`）
 
@@ -43,7 +45,7 @@ const live = listLivePresence({ root }); // 必填字段齐 + 心跳未过期 + 
 const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), canonPath(process.cwd()));
 ```
 
-导出面（`REGISTRY_API_VERSION = 1`，仅依赖零 runtime 依赖的 `pi-plugin-kit`，纯 `.mjs` + 手写 `registry.d.mts`）：
+导出面（`REGISTRY_API_VERSION = 1`，库仅依赖零 runtime 依赖的 `pi-plugin-kit`；writer 扩展另依赖 `pi-session-inject` 的 `isStaleContextError`，纯 `.mjs` + 手写 `registry.d.mts`）：
 
 - 常量：`REGISTRY_API_VERSION`、`PRESENCE_REQUIRED`、`PRESENCE_CONTRACT_VERSION`、`DEFAULT_HEARTBEAT_MS`、
   `DEFAULT_STALE_MS`、`DEAD_PRESENCE_AGE_MS`、`PRESENCE_GC_INTERVAL_MS`。
@@ -67,6 +69,8 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 | `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔；给了就**整体覆盖**标签文件；规范化小写、去重、非法逐条丢弃 |
 | `PI_MAILBOX_LABELS_MAX` | 未设置（不限制，0 = 无限） | 设正数才给标签条数封顶；多出来的进 `dropped` |
 | `PI_MAILBOX_LABELS_FILE_MAX_BYTES` | 未设置（不限制，0 = 无限） | 设正数才截断标签文件；只读整行，半行丢掉并标 `truncated:true` |
+| `PI_SESSION_REGISTRY_OFF` | 未设置 | `off` / `0` / `false` / `no`（大小写不敏感）时 writer 扩展不装 15s 心跳/GC 定时器；默认不变 |
+| `PI_RUNTIME_QUIET` | 未设置 | `1` / `on` / `true` / `yes` 时同上（统一静默键；默认不变） |
 
 `resolveLabels()` 单条标签形状：`^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$`（总长 ≤64，全小写）。
 标签路径只读文件、不改文件；丢弃/截断只在结果变化时记一行 `<root>/logs/error.log`（`where:"labels"`），
@@ -106,8 +110,9 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 
 - 名册没出现：确认会话是 `tui` 或 `rpc` 且 `hasUI` 为真（`print`/`json` 模式不写）；查 `<root>/logs/error.log`
   是否有 `where:"session_start"` 或 `where:"writePresence"`。
-- 心跳不刷新：15s 定时器被 `.unref()`；会话退出时清掉。stale ctx 只写 `<root>/logs/teardown.log`
-  （`reason` 带 `stale-ctx:*`），**不会**写 `error.log`（避免每拍刷屏）。
+- 心跳不刷新：15s 定时器被 `.unref()`；会话退出时清掉；`PI_SESSION_REGISTRY_OFF=off` 或 `PI_RUNTIME_QUIET=1`
+  时不装定时器（显式事件仍会刷新名册）。stale ctx 判据复用 `pi-session-inject#isStaleContextError`，只写
+  `<root>/logs/teardown.log`（`reason` 带 `stale-ctx:*`），**不会**写 `error.log`（避免每拍刷屏）。
 - 标签没生效或日志有 `where:"labels"`：核对 `PI_MAILBOX_LABELS` 是否覆盖了 `<cwd>/.pi/mailbox-target`；
   `dropped` 是被丢弃的非法条目（含超上限被截掉的），`truncated:true` 是文件超过字节上限只读了前半段。
 - 幽灵会话/死件：启动自愈会清掉死 pid 且 mtime 超过 5 分钟的 `<pid>.json`；运行期每 60s 节流清扫一次。

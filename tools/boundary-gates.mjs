@@ -55,8 +55,9 @@ const lastLine = (s) => s.trimEnd().split("\n").at(-1) ?? "";
 /**
  * 全仓 `registerTool({ ... name: "x" ... })` 的字面量名字必须两两不同。
  *
- * 已知的「唯一重名源」不在本仓代码里：web-search 扩展（`web_search` 等）与 `~/.pi/agent/mcp.json`
- * 里的 MCP server 双面注入同名工具。MCP 配置不在仓内 ⇒ 本门在仓内只判代码注册面（应已绿）。
+ * 已知重名源只在仓外：当前 mcp.json 未挂 web-search（`~/.pi/agent/mcp.json` 只启用 `wechat`，3 个工具）；
+ * `web-search/mcp-server.mjs` 与 web-search 扩展共用 3 个同名工具（`web_search` / `web_fetch` / `web_providers`），
+ * 重挂 web-search MCP 才会双面注入。MCP 配置不在仓内 ⇒ 本门在仓内只判代码注册面（应已绿）。
  * 若以后真有双面，正确修法是删一侧注册，不是往白名单里加名字。
  */
 function g1(root) {
@@ -130,9 +131,9 @@ const STATE_ROOTS = [
 			/mailboxRoot\s*\(/,
 			/\.pi["']?\s*,\s*["']agent["']\s*,\s*["']mailbox/,
 		],
-		// 两个写方按子目录分工（同根不同子目录，2026-12-18 名册独立）：
-		//   pi-mailbox           → inbox/<pid>/ 与 logs/（收件箱与日志）
-		//   pi-session-registry  → presence/<pid>.json（名册写方/writer 扩展与库）
+		// 两个写方按子目录/文件分工（同根不同文件，2026-12-18 名册独立）：
+		//   pi-mailbox           → 写 inbox/<pid>/ 与 logs/delivered.log
+		//   pi-session-registry  → 写 presence/<pid>.json 与 logs/*.log（名册写方/writer 扩展与库）
 		// 根解析口径仍只有一份（registryRoot = mailboxRoot 优先级）；allowMultipleWriters 显式标注这种子目录分工，
 		// 其余状态根仍要求恰好一个写方。
 		writers: ["pi-mailbox", "pi-session-registry"],
@@ -165,12 +166,15 @@ const STATE_ROOTS = [
 		id: "state/project-rules",
 		markers: [/["']state["']\s*,\s*["']project-rules["']/, /state\/project-rules/],
 		writers: ["pi-project-rules"], // 唯一写方：src/engine.mjs / src/gate.mjs 的审批台账与审计
+		// 另：pi-project-rules 只读 <agentDir>/project-rules/config.json（src/engine.mjs:102），不在本状态根写面。
 		readers: [],
 	},
 	{
 		id: "session-integrity 根",
 		markers: [/["']owners["']/, /["']claims["']/, /session-integrity/],
-		writers: ["pi-session-integrity"], // 唯一写方：src/owner.mjs（owners/，O_EXCL 抢指针）+ src/claim.mjs（claims/ 心跳）
+		// 唯一写方：src/owner.mjs（owners/，O_EXCL 抢指针）+ src/claim.mjs（claims/ 心跳）
+		// + src/core-loader.mjs（runtime/ 内容寻址副本，/reload 穿透 jiti 缓存用）
+		writers: ["pi-session-integrity"],
 		// readers 空：hub 在**仓外**经 `pi-session-integrity/core.mjs` 只读 claim/owner 视图，不是本仓读方。
 		// 本仓跨包读者一旦出现（import core.mjs 读真实状态根）必须登记到这里并写理由，不能靠 readers 空混过去。
 		readers: [],
@@ -651,13 +655,17 @@ const CAPABILITIES = [
 		// sha256 摘要 + 规范化 JSON（键排序）的唯一实现。
 		// 按实现体判：sha256/sha256Hex 与 cwdTag 函数体内自己 createHash("sha256")、canonicalJson 函数体内
 		// 自建 WeakSet 去环；改走 kit import 的薄包装不含这些动作（别的领域哈希函数不叫这些名字，不误伤）。
+		// 2026-12-19 lane C 扩面：间接内联（任意函数/箭头/顶层直接 createHash("sha256")，不要求函数名叫 sha256*）
+		// 也算第二份实现 —— lane A 已把 7 处内联改走 kit sha256Hex，今后回归必红；owner 与 G5 排除项不受影响。
 		patterns: [
 			/function\s+sha256(?:Hex)?\s*\([^)]*\)[^{]*\{[\s\S]{0,260}?createHash\s*\(\s*["']sha256["']\s*\)/,
 			/function\s+cwdTag\s*\([^)]*\)[^{]*\{[\s\S]{0,200}?createHash\s*\(\s*["']sha256["']\s*\)/,
 			/function\s+canonicalJson\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?new WeakSet\s*\(/,
+			// 间接内联：任何文件（非 owner/legacy）里直接 createHash("sha256")，不限定函数名。
+			/\bcreateHash\s*\(\s*["'`]sha256["'`]\s*\)/,
 		],
 		owners: ["pi-plugin-kit/src/helpers.mjs"],
-		legacy: [], // 已收口：taskboard core / project-rules engine / auto paths 均改 import kit
+		legacy: [], // 已收口：taskboard core / project-rules engine / auto paths 均改 import kit；2026-12-19 lane C 扩内联 createHash("sha256") pattern
 	},
 	{
 		id: "session-id",

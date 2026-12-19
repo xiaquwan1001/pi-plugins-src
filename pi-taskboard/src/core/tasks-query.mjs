@@ -1,0 +1,98 @@
+// core/tasks-query.mjs —— 任务查询路径（list/show，只读）。
+import { openDb, withRead } from "../db.mjs";
+import { inputError, stateError } from "../errors.mjs";
+import {
+	ORDER_SQL,
+	iso,
+	boardForCwd,
+	parseLevel,
+	decorate,
+	boardEnabled,
+	safeJson,
+} from "./state.mjs";
+
+export function listTasks(filter = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return withRead(db, () => {
+			let board = filter.board;
+			if (!board && filter.cwd) {
+				try {
+					board = boardForCwd(filter.cwd);
+				} catch (error) {
+					return inputError("invalid-cwd", String(error?.message ?? error));
+				}
+			}
+			const where = [];
+			const args = [];
+			if (board) {
+				where.push("board = ?");
+				args.push(board);
+			}
+			if (filter.state) {
+				where.push("state = ?");
+				args.push(filter.state);
+			}
+			if (filter.role) {
+				where.push("role = ?");
+				args.push(filter.role);
+			}
+			if (filter.level) {
+				const parsed = parseLevel(filter.level);
+				if (parsed.error) return inputError("invalid-level", parsed.error);
+				where.push("level = ?");
+				args.push(parsed.level);
+			}
+			if (filter.archived !== true) {
+				where.push("archived_at IS NULL");
+			}
+			if (filter.all !== true && !filter.state) {
+				where.push("state NOT IN ('done','failed','cancelled')");
+			}
+			if (filter.due === true || filter.overdue === true) {
+				where.push("due_at IS NOT NULL AND due_at <= ? AND state NOT IN ('done','failed','cancelled')");
+				args.push(iso(now));
+			}
+			if (filter.stale === true) {
+				where.push("expires_at IS NOT NULL AND expires_at <= ? AND state NOT IN ('done','failed','cancelled')");
+				args.push(iso(now));
+			}
+			let sql = "SELECT * FROM tasks";
+			if (where.length) sql += ` WHERE ${where.join(" AND ")}`;
+			sql += ` ORDER BY ${ORDER_SQL}`;
+			const rows = db.prepare(sql).all(...args);
+			let tasks = rows.map((r) => decorate(db, r, { now }));
+			if (filter.ready === true) tasks = tasks.filter((t) => t.ready && boardEnabled(db, t.board));
+			if (filter.new === true) tasks = tasks.filter((t) => t.state === "new");
+			return { ok: true, tasks, now };
+		});
+	} finally {
+		if (own) db.close();
+	}
+}
+
+export function showTask(id, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return withRead(db, () => {
+			const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+			if (!row) return stateError("task-not-found", `task not found: ${id}`);
+			const task = decorate(db, row, { now });
+			const events = db
+				.prepare("SELECT id, ts, attempt, event, actor, detail FROM events WHERE task_id = ? ORDER BY id DESC LIMIT 20")
+				.all(id)
+				.reverse()
+				.map((e) => ({ ...e, detail: e.detail ? safeJson(e.detail) : null }));
+			return { ok: true, task, events };
+		});
+	} finally {
+		if (own) db.close();
+	}
+}
+

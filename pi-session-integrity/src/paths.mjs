@@ -4,10 +4,9 @@
  * 这一层没有状态：所有取值都在调用时读（模块 import 时不固化 env / 不 mkdir）。
  * 对外面仍是 `pi-session-integrity/core`（core.mjs 只做 re-export，`CORE_API_VERSION` 在那边声明）。
  */
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { agentDir as agentDirFromEnv, readJson as readJsonLeaf, writeJsonAtomic } from "pi-plugin-kit";
+import { agentDir as agentDirFromEnv, readJson as readJsonLeaf, sha256Hex, writeJsonAtomic } from "pi-plugin-kit";
 
 export const STATE_DIRNAME = "session-integrity";
 export const LEGACY_HISTORY_DIRNAME = "session-history";
@@ -86,7 +85,7 @@ export function canonicalSessionPath(file) {
 }
 
 export function sessionKey(file) {
-  return crypto.createHash("sha256").update(canonicalSessionPath(file)).digest("hex").slice(0, 32);
+  return sha256Hex(canonicalSessionPath(file)).slice(0, 32);
 }
 
 export function claimPath(file, opts = {}) {

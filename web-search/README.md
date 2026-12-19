@@ -411,7 +411,7 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
 | `<agentDir>/web-search.env` | 凭据（`0600`，临时文件 + rename 原子写）；`<agentDir>` 默认 `~/.pi/agent` |
 | `<agentDir>/web-search.json` | 可选 JSON 配置（priority / enabled / baseUrl / 三个 timeout 类字段） |
 | `<cwd>/.pi/web-search.env`、`<cwd>/.env` | 随仓库走的凭据，只在当前 cwd 下生效 |
-| `~/pi-firefox/browserfetch-*` | 每次抓取的一次性 Firefox profile，退出即删（设了 `PI_FIREFOX_PROFILE` 则不删） |
+| `~/pi-firefox/browserfetch-*` | 每次抓取的一次性 Firefox profile，退出即删（设了 `PI_FIREFOX_PROFILE` 则不删）；每次启动建新 profile 前会清掉该目录下超过 24h 的遗留 `browserfetch-*` 目录（不碰自定义 `PI_FIREFOX_PROFILE`） |
 | `~/pi-firefox/headed` | 标记文件：存在 = 有头渲染 |
 
 | 现象 | 看这里 |
