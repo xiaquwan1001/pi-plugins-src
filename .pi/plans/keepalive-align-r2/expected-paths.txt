@@ -32,7 +32,10 @@ pi-auto-timer/package.json
 pi-auto-timer/CHANGELOG.md
 pi-auto-boot/package.json
 pi-auto-boot/CHANGELOG.md
-package-lock.json
+pi-auto/package.json
+pi-auto-lease/package.json
+pi-agent-handoff/package.json
+pi-taskboard/package.json
 # P-6
 pi-auto-core/README.md
 README.md
