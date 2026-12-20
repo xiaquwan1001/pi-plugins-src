@@ -68,3 +68,16 @@
 1. **waiting deadline 口径重叠（Q2 vs Q6/P-3）**：本 lane 按派发口径写 `source:"mailbox", ref=message id, deadline=outbox.deadline`（`now/lease + 30min`）；P-3 的 `pi-mailbox --queue-if-offline` 写同一 `(source,ref)` 键、口径为 `queuedAt+7d`。P-1 的 `writeWaitingForSession` 对同 key 是 upsert（后写覆盖），两写方并发时 deadline 以最后写者为准（P-3 排队写发生在 mailbox-send 内、先于 taskboard 读 stdout 后写 waiting，故 taskboard 写会覆盖为 outbox.deadline）。DECISIONS-R2 Q2/Q6 允许「deadline=outbox.deadline 或 queuedAt+7d 之一按 Q6 冻结口径」，但两写方对同一 key 的实际最终值需父会话确认是否要统一（若要 7d，改 `notify.mjs` 的 deferred 写为 `queuedAt+7d` 一行即可，本 lane 未擅自改口径）。
 2. **`notify.deferred` 不写 outbox 行**：主路径 queued 成功时直接落 pending（7d GC 窗口），不建 outbox 行；outbox 封存保留仅发生在「已有 outbox 行的重试/到 deadline」路径。若要求所有 deferred 都留 outbox 审计行（持久表），需另裁定（当前以事件 `notify.deferred` + pending 文件为审计）。
 3. **并发工作区**：运行时同仓有 P-3（pi-mailbox）与 P-5（package.json/CHANGELOG）未提交改动并行；本 lane `git status` 中非本表文件均为其它 lane 改动，未触碰。gate p2 已通过（contract-check/g5 为当时快照）。
+
+## 接续修订（P-4 同轮裁定：Q6 mailbox waiting deadline = queuedAt + 7d）
+
+**依据**：DECISIONS-R2 Q6（`mailbox` 写方 waiting deadline = `queuedAt+7d`，与 pi-mailbox pending GC 窗口同口径）+ 本仓 PLAN P-4「含 P-2 裁定修订」。修订上文「待裁定/分歧 1」的 waiting deadline 口径重叠。
+
+- `pi-taskboard/src/core/notify.mjs`：
+  - 新增 `MAILBOX_PENDING_GC_MS` 常量（`7 * 24 * 60 * 60 * 1000`）；
+  - `flushNotifications` 的 queued 成功分支（消息已落 pending）写 waiting `deadline = iso(now + MAILBOX_PENDING_GC_MS)`（事件 detail `deadline` 仍记 outbox.deadline 原义）；
+  - `retryOutbox#recordDeferred`（已入 pending）写 waiting `deadline = iso(now + MAILBOX_PENDING_GC_MS)`；outbox 行封存与事件 detail deadline 保留原义（row.deadline 仍 30min）；
+  - 主路径失败入 outbox 的 `notify.queued` 分支（尚未真正入 pending）waiting deadline 保持 `queued.deadline`（outbox.deadline）；
+  - `syncOutboxDeadline` 只用 `leaseDeadline` 延长 outbox 行，**不再**重写已存在的 mailbox waiting（heartbeat 不得缩短/覆盖 7d pending 窗口；taskboard lease waiting 照旧随 lease 续期）。
+- 测试（`offline-queue.test.mjs`）：3 处 deadline 断言改为 queuedAt+7d——用例 1 `waiting.deadline = doneNow+7d`；用例 3 `recordDeferred` 后 waiting deadline=`retryNow+7d` 且封存 outbox 行仍保留 30min；用例 6 heartbeat 后 mailbox waiting 仍 `queuedAt+7d`（outbox 行随 lease 延长、taskboard lease waiting 仍随 lease）。另补 `notify.queued` 保持 outbox.deadline 的断言。
+- 复跑：`node --test pi-taskboard/test/*.test.mjs` → tests 147 / pass 147 / fail 0（含新 P-4 用例 16 条）；`contract-check` pass=34 fail=0；`g5` violations=0；`bash .pi/plans/keepalive-align-r2/gate.sh --lane p4` 见 LANE-p4.md（gate 退出码：0）。

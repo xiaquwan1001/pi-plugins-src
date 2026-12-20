@@ -1,5 +1,5 @@
 // Q2：session 目标通知/复用投递默认 `--queue-if-offline` + `notify.deferred` + outbox 封存保留审计 +
-// waiting(source:"mailbox", ref=message id, deadline=outbox.deadline) 写/撤 + outbox deadline 随 lease 续期。
+// waiting(source:"mailbox", ref=message id, deadline=queuedAt+7d) 写/撤 + outbox deadline 随 lease 续期（不动 7d waiting）。
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +8,7 @@ import test from "node:test";
 import { claimTask, completeTask, createTask, failTask, heartbeatTask, reopenTask, showTask } from "../src/core.mjs";
 import { describeSession, readWaitingEntriesForSession } from "../../pi-auto-core/index.mjs";
 import { openDb } from "../src/db.mjs";
-import { NOTIFY_OUTBOX_DEADLINE_MS, NOTIFY_OUTBOX_SEALED_AT } from "../src/core/notify.mjs";
+import { MAILBOX_PENDING_GC_MS, NOTIFY_OUTBOX_DEADLINE_MS, NOTIFY_OUTBOX_SEALED_AT } from "../src/core/notify.mjs";
 import { sendNotificationMessage, sendReuseDispatch } from "../src/mailbox.mjs";
 import { pumpOnce } from "../src/pump.mjs";
 import { argValue, tempBoard, writeFakeMailbox as writeFakeMailbox } from "./helpers.mjs";
@@ -66,6 +66,7 @@ test("Q2 正控：离线 session 目标 done ⇒ --queue-if-offline + pending �
 	assert.equal(pendingDoc.id, messageId);
 
 	const expectedDeadline = new Date(doneNow + NOTIFY_OUTBOX_DEADLINE_MS).toISOString();
+	const expectedWaitingDeadline = new Date(doneNow + MAILBOX_PENDING_GC_MS).toISOString();
 	const deferred = eventsOf(g.env, task.id).filter((e) => e.event === "notify.deferred");
 	assert.equal(deferred.length, 1, "must record frozen event name notify.deferred");
 	assert.equal(deferred[0].detail.id, messageId);
@@ -78,12 +79,12 @@ test("Q2 正控：离线 session 目标 done ⇒ --queue-if-offline + pending �
 	assert.equal(eventsOf(g.env, task.id).filter((e) => e.event === "notify.failed" || e.event === "notify.queued").length, 0);
 	assert.equal(outboxRows(g.env).length, 0, "queued success needs no outbox row");
 
-	// waiting 条目：source:"mailbox", ref:message id, deadline=outbox.deadline
+	// waiting 条目：source:"mailbox", ref:message id, deadline=queuedAt+7d（pending GC 窗口）
 	const entries = readWaitingEntriesForSession(null, "sess-off", { env: g.env, now: doneNow });
 	assert.equal(entries.length, 1);
 	assert.equal(entries[0].source, "mailbox");
 	assert.equal(entries[0].ref, messageId);
-	assert.equal(entries[0].deadline, expectedDeadline);
+	assert.equal(entries[0].deadline, expectedWaitingDeadline);
 	assert.equal(entries[0].since, new Date(doneNow).toISOString());
 
 	// contract waiting:true（hub 只经 contract 读）
@@ -211,14 +212,17 @@ test("Q2 正控/阴控：outbox 重试排队成功 ⇒ 封存保留审计 + noti
 	assert.equal(deferred.detail.target, "session:sess-retry");
 	assert.equal(deferred.detail.deadline, row.deadline);
 
-	// 同一 message id 落单个 pending 文件；waiting deadline 保持 outbox.deadline
+	// 同一 message id 落单个 pending 文件；outbox 行 deadline 仍 30min，waiting deadline=retryNow+7d
+	const retryNow = doneNow + 15_000;
+	assert.equal(sealed[0].deadline, row.deadline, "sealed outbox row keeps its 30min deadline");
 	const pending = mb.pendingFiles("sess-retry");
 	assert.equal(pending.length, 1);
 	const pendingDoc = JSON.parse(fs.readFileSync(path.join(g.env.PI_MAILBOX_DIR, "pending", "sess-retry", pending[0]), "utf8"));
 	assert.equal(pendingDoc.id, row.message_id);
-	entries = readWaitingEntriesForSession(null, "sess-retry", { env: g.env, now: doneNow + 15_000 });
+	entries = readWaitingEntriesForSession(null, "sess-retry", { env: g.env, now: retryNow });
 	assert.equal(entries.length, 1);
-	assert.equal(entries[0].deadline, row.deadline);
+	assert.equal(entries[0].deadline, new Date(retryNow + MAILBOX_PENDING_GC_MS).toISOString());
+	assert.equal(entries[0].since, new Date(retryNow).toISOString());
 
 	// 封存后不再被选中：后续拍不重复排队/不双投
 	const sendsBefore = mb.sends().length;
@@ -297,33 +301,49 @@ test("Q2 阴控：notify.sent（outbox 重试在线成功）必须撤 waiting；
 	assert.equal(desc.waiting, false);
 });
 
-test("Q2 正控：heartbeat 续 lease 同步续 outbox deadline 与 mailbox waiting deadline（同源）", (t) => {
+test("Q2 正控：heartbeat 续 lease 延长 outbox deadline，但不动已入 pending 的 mailbox waiting（仍 queuedAt+7d）", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	isolatedAutoRoot(g, "sess-hb");
-	writeFakeMailbox(g, { sendExit: 4, sendStderr: "io" });
+	const mb = writeFakeMailbox(g, { sendExit: 4, sendStderr: "io" });
 	const task = createTask({ title: "lease sync", cwd: g.cwd, notifySession: "sess-hb" }, { env: g.env, now: T0 }).task;
 	const c1 = claimTask({ id: task.id, ttl: "10m" }, { env: g.env, now: T0 + 1000 });
 	const failed = failTask(task.id, c1.token, { error: "boom" }, { env: g.env, now: T0 + 2000 });
 	assert.equal(failed.ok, true);
 	const row = outboxRows(g.env)[0];
 	const oldDeadline = row.deadline;
+	// 主路径失败（尚未入 pending）：waiting 保持 outbox.deadline
+	const beforeEntries = readWaitingEntriesForSession(null, "sess-hb", { env: g.env, now: T0 + 2000 });
+	assert.equal(beforeEntries.length, 1);
+	assert.equal(beforeEntries[0].deadline, oldDeadline);
 
-	// 重开并重新 claim（活 lease 与未结 outbox 行并存），heartbeat 延长 lease 1h
+	// 重开并重新 claim（活 lease 与未结 outbox 行并存）；目标离线时重试转排队成功（waiting 变成 queuedAt+7d）
 	const reopened = reopenTask(task.id, "retry", { env: g.env, now: T0 + 3000 });
 	assert.equal(reopened.ok, true);
 	const c2 = claimTask({ id: task.id, ttl: "10m" }, { env: g.env, now: T0 + 4000 });
 	assert.equal(c2.ok, true);
-	const hbNow = T0 + 5000;
+	mb.setOffline(true);
+	const retryNow = T0 + 2000 + 15_000;
+	const res = pumpOnce({ env: g.env, now: retryNow });
+	assert.equal(res.ok, true);
+	assert.equal(res.outbox.deferred, 1);
+	const pendingDeadline = new Date(retryNow + MAILBOX_PENDING_GC_MS).toISOString();
+	const queuedEntries = readWaitingEntriesForSession(null, "sess-hb", { env: g.env, now: retryNow });
+	const queuedMailbox = queuedEntries.find((e) => e.source === "mailbox" && e.ref === row.message_id);
+	assert.equal(queuedMailbox?.deadline, pendingDeadline, "queued pending waiting deadline = queuedAt+7d");
+
+	// heartbeat 延长 lease 1h（lease deadline < 7d）：outbox 行 deadline 跟着 lease 走，mailbox waiting 仍 7d 不被缩短
+	const hbNow = retryNow + 1000;
 	const hb = heartbeatTask(task.id, c2.token, { env: g.env, ttl: "1h", now: hbNow });
 	assert.equal(hb.ok, true);
 	assert.ok(Date.parse(hb.expiresAt) > Date.parse(oldDeadline), "lease deadline must exceed old outbox deadline");
+	assert.ok(Date.parse(hb.expiresAt) < Date.parse(pendingDeadline), "lease deadline is shorter than the 7d pending window");
 	const after = outboxRows(g.env)[0];
 	assert.equal(after.deadline, hb.expiresAt, "outbox deadline follows lease expiry");
 	const entries = readWaitingEntriesForSession(process.pid, "sess-hb", { env: g.env, now: hbNow });
 	const mailboxEntry = entries.find((e) => e.source === "mailbox" && e.ref === row.message_id);
 	assert.ok(mailboxEntry, "mailbox waiting entry exists");
-	assert.equal(mailboxEntry.deadline, hb.expiresAt, "mailbox waiting deadline follows lease expiry");
+	assert.equal(mailboxEntry.deadline, pendingDeadline, "heartbeat must not shorten the 7d mailbox waiting");
 	const taskEntry = entries.find((e) => e.source === "taskboard" && e.ref === task.id);
 	assert.equal(taskEntry?.deadline, hb.expiresAt);
 });

@@ -19,6 +19,7 @@ import { syncPointers } from "./pointer.mjs";
 import { listMailboxPeers, reusableSessionFor, sendReuseDispatch } from "./mailbox.mjs";
 import { briefsDir } from "./paths.mjs";
 import { envError } from "./errors.mjs";
+import { wakeOffline } from "./wake-offline.mjs";
 
 const RESERVATION_TTL_SEC = 5 * 60;
 const SPAWN_TIMEOUT_MS = 60_000;
@@ -307,6 +308,7 @@ export function pumpOnce(opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	const spawnBin = env.PI_TASKBOARD_PEER_BIN?.trim() || "pi-peer-agent";
+	let deferDbClose = false;
 	try {
 		if (dryRun) {
 			return withRead(db, () => {
@@ -543,17 +545,38 @@ export function pumpOnce(opts = {}) {
 			} catch {
 				/* best-effort pointer refresh */
 			}
-			return {
+			// Q3 opt-in 离线唤醒（默认关）：只有 `PI_TASKBOARD_WAKE_OFFLINE=1` 才跑；HTTP 是异步的，
+			// pumpOnce 保持同步返回，唤醒 Promise 挂在不可枚举的 `wake` 上（CLI 进程靠事件循环等它完成）。
+			let wakePromise = null;
+			if (String(env.PI_TASKBOARD_WAKE_OFFLINE ?? "").trim() === "1") {
+				const allow = readAllowFile(env);
+				const wakeOpts = {
+					allowed: (cwd) => workspaceAllowed(allow, cwd),
+					spawnsThisHour: spawnsThisHour(env, now),
+					spawnLimit: spawnQuota(env),
+					fetchImpl: opts.wakeFetchImpl,
+					timeoutMs: opts.wakeTimeoutMs,
+				};
+				wakePromise = wakeOffline(db, { env, now }, wakeOpts)
+					.catch(() => ({ enabled: true, error: "wake-failed", candidates: 0, attempted: 0, resumed: 0, deferred: 0, failed: 0, rejected: 0, skipped: 0 }))
+					.finally(() => {
+						if (own) db.close();
+					});
+				deferDbClose = own;
+			}
+			const result = {
 				ok: true,
 				dryRun: false,
 				dispatched: results,
 				...(rotated > 0 ? { rotated } : {}),
 				...(outboxResult.processed > 0 ? { outbox: outboxResult } : {}),
 			};
+			if (wakePromise) Object.defineProperty(result, "wake", { value: wakePromise, enumerable: false });
+			return result;
 		}
 	} catch (error) {
 		return envError("pump-failed", String(error?.message ?? error));
 	} finally {
-		if (own) db.close();
+		if (own && !deferDbClose) db.close();
 	}
 }

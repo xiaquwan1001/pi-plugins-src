@@ -1,8 +1,9 @@
 // core/notify.mjs —— 终态/blocked 旁路通知：失败写持久 outbox，pump 退避重试（15s→1min→5min 至 deadline）。
 // Q2：session 目标默认 `--queue-if-offline`；queued 回执记冻结事件 `notify.deferred`（不记 notify.sent）并封存
 // outbox 行（保留审计，不按 deadline 删行丢件）；`notify.expired` 仅留给 label 等不可排队目标或未 queued 的
-// 不可重试失败；`notify.queued`/`notify.deferred` 写 expectWake(source:"mailbox", ref=message id, deadline=outbox.deadline)，
-// `notify.sent`/`notify.expired` 撤条目。
+// 不可重试失败；`notify.deferred`（消息已落 pending）写 expectWake(source:"mailbox", ref=message id,
+// deadline=queuedAt+7d，与 pi-mailbox pending GC 窗口同口径）；`notify.queued`（主路径失败入 outbox，尚未真正入 pending）
+// 写 waiting 时保持 outbox.deadline；`notify.sent`/`notify.expired` 撤条目。
 import { removeWaitingForSession, writeWaitingForSession } from "pi-auto-core";
 
 import { withTx } from "../db.mjs";
@@ -13,6 +14,8 @@ import { DEFAULT_TTL_SEC, appendEvent, iso, notifyOfTask } from "./state.mjs";
 export const NOTIFY_OUTBOX_BACKOFF_MS = [15_000, 60_000, 300_000];
 /** outbox 默认 deadline：30min（与任务默认 lease TTL 同源：DEFAULT_TTL_SEC）；PI_TASKBOARD_NOTIFY_DEADLINE_MS 可覆盖。 */
 export const NOTIFY_OUTBOX_DEADLINE_MS = DEFAULT_TTL_SEC * 1000;
+/** Q6：mailbox 排队成功的 waiting deadline 窗口 = pending GC 7 天（与 pi-mailbox `--queue-if-offline` 同口径）。 */
+export const MAILBOX_PENDING_GC_MS = 7 * 24 * 60 * 60 * 1000;
 /** 封存行的 `next_retry_at` 哨兵：远未来 ⇒ 永不再被 `next_retry_at <= now` 选中（行原样保留审计）。 */
 export const NOTIFY_OUTBOX_SEALED_AT = "9999-12-31T23:59:59.999Z";
 /** Q6：notify 排队/延后投递写入的 waiting source（与 pi-mailbox 排队写入口同 source/ref 口径）。 */
@@ -40,7 +43,7 @@ function notifyTargetFor(db, task, input = {}) {
 	return null;
 }
 
-/** 写 expectWake(source:"mailbox", ref:message id, deadline=outbox.deadline)；旁路失败不影响通知/板状态。 */
+/** 写 expectWake(source:"mailbox", ref:message id, deadline=调用方给定的口径)；旁路失败不影响通知/板状态。 */
 function writeMailboxWaiting(env, { sessionId, messageId, since, deadline }) {
 	const sid = typeof sessionId === "string" ? sessionId.trim() : "";
 	const ref = typeof messageId === "string" ? messageId.trim() : "";
@@ -153,7 +156,8 @@ export function flushNotifications(db, { env, now }, notifications = []) {
 							...(outcome.queuedFile ? { file: outcome.queuedFile } : {}),
 						},
 					});
-					writeMailboxWaiting(env, { sessionId, messageId: outcome.id, since: now, deadline });
+					// 消息已落 pending ⇒ waiting deadline 用 pending GC 窗口（7d）；事件 detail 仍记 outbox.deadline
+					writeMailboxWaiting(env, { sessionId, messageId: outcome.id, since: now, deadline: iso(now + MAILBOX_PENDING_GC_MS) });
 				} else if (outcome.ok) {
 					appendEvent(db, {
 						now,
@@ -211,7 +215,8 @@ export function flushNotifications(db, { env, now }, notifications = []) {
  * pump 每拍重试到期的 notify_outbox 行（C1/Q2）。
  * - 在线投递成功：删行 + 记 `notify.sent`（retried:true）+ 撤 waiting；
  * - 排队成功（session `--queue-if-offline` + `queued ...`）：**封存**行（`next_retry_at` 哨兵，保留审计不删行）+ 记冻结事件
- *   `notify.deferred` + 写/刷新 waiting（deadline=row.deadline，与 lease 同源）；
+ *   `notify.deferred`（事件 detail deadline 保留 `row.deadline` 原义）+ 写/刷新 waiting（已入 pending ⇒ deadline=queuedAt+7d，
+ *   与 pi-mailbox pending GC 窗口同口径；封存 outbox 行 deadline 保持 30min）；
  * - 失败：按 15s→1min→5min 退避更新 attempts/next_retry_at；
  * - 到 deadline（或下一次重试已超过 deadline）：session 目标先做最后一次离线排队尝试（不静默删行丢件），
  *   queued ⇒ deferred+封存，否则 `notify.expired`+封存（未 queued 的不可重试失败，保留行审计）；
@@ -280,7 +285,8 @@ export function retryOutbox(db, { env, now }, opts = {}) {
 				deadline: row.deadline,
 				...(outcome.queuedFile ? { file: outcome.queuedFile } : {}),
 			});
-			writeMailboxWaiting(env, { sessionId: row.target_value, messageId: row.message_id, since: now, deadline: row.deadline });
+			// 已入 pending：waiting deadline = queuedAt + 7d（outbox 行封存与事件 detail deadline 保留原义）
+			writeMailboxWaiting(env, { sessionId: row.target_value, messageId: row.message_id, since: now, deadline: iso(now + MAILBOX_PENDING_GC_MS) });
 			return { ok: true };
 		});
 	};
@@ -360,8 +366,9 @@ export function retryOutbox(db, { env, now }, opts = {}) {
 }
 
 /**
- * Q2：任务 lease 续期（claim/heartbeat）时同步续该任务未结 notify_outbox 行的 deadline（与 lease 同源：取
- * `lease.expires_at`，只延长不缩短），并刷新对应 session 目标的 mailbox waiting 条目 deadline。
+ * Q2/Q6：任务 lease 续期（claim/heartbeat）时同步续该任务未结 notify_outbox 行的 deadline（与 lease 同源：取
+ * `lease.expires_at`，只延长不缩短）。**不动**已存在的 mailbox waiting 条目：已入 pending 的 waiting deadline
+ * 是 queuedAt+7d（pending GC 窗口），不得被 lease deadline 重写/缩短；尚未入 pending 的 waiting 沿用写入时口径。
  * 返回被延长的行数（0 = 无需变更）。
  */
 export function syncOutboxDeadline(db, { env, now }, task) {
@@ -379,9 +386,6 @@ export function syncOutboxDeadline(db, { env, now }, task) {
 		if (Number.isFinite(currentMs) && currentMs >= leaseMs) continue;
 		db.prepare("UPDATE notify_outbox SET deadline = ? WHERE id = ?").run(leaseDeadline, row.id);
 		extended += 1;
-		if (row.target_kind === "session") {
-			writeMailboxWaiting(env, { sessionId: row.target_value, messageId: row.message_id, since: now, deadline: leaseDeadline });
-		}
 	}
 	return extended;
 }

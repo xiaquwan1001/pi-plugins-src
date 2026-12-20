@@ -9,7 +9,8 @@ import { decorate, hostName, iso } from "./state.mjs";
 /**
  * Q4/C1/Q2 联动：
  * - 按任务租约维护 notify_session 的 expectWake（source:"taskboard"：claim/heartbeat 写/续，release/done/dead 撤）；
- * - heartbeat/claim 续 lease 时同步续该任务未结 notify_outbox 行的 deadline（与 lease 同源）并刷新其 mailbox waiting。
+ * - heartbeat/claim 续 lease 时同步续该任务未结 notify_outbox 行的 deadline（与 lease 同源）；不动已存在的 mailbox waiting
+ *   （已入 pending 的 waiting deadline 是 queuedAt+7d，不得被 lease deadline 重写/缩短，见 notify.mjs#syncOutboxDeadline）。
  * `db` 可选：不传只维护 taskboard waiting（旧调用签名兼容）。
  */
 export function syncTaskWaiting(env, now, task, db) {
