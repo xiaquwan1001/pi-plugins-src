@@ -96,6 +96,7 @@ export const REHYDRATE_MAX_AGE_MS: number;
 
 export function agentDir(env?: NodeJS.ProcessEnv): string;
 export function audit(fields: Record<string, unknown>): void;
+export function auditLegacyOnce(pid: number, kind: string, ids: string[], detail?: Record<string, unknown>): void;
 export function bootConsumedRoot(cwd: string): string;
 export function cwdTag(cwd: string): string;
 export function formatLocal(d: Date): string;
@@ -110,6 +111,10 @@ export function shellQuote(value: string): string;
 export function writeJsonAtomic(file: string, value: unknown, opts?: Record<string, unknown>): boolean;
 
 export function initialKeepAlive(env?: NodeJS.ProcessEnv): boolean;
+export function createSessionScope(fallback?: { sessionId?: string; startedAt?: string }): {
+	selfScope(): WaitScope;
+	receiving(): boolean;
+};
 export function pruneDeadSessionStates(opts?: { selfPid?: number }): { removed: number };
 export function readState(pid?: number): AutoState | null;
 export function removeState(pid?: number): void;
@@ -135,6 +140,7 @@ export function parentSessionOf(ctx: unknown): string | undefined;
 export function offerSharedWaker(waker: Waker): void;
 export function getSharedWaker(): Waker | undefined;
 export function clearSharedWaker(waker?: Waker): void;
+export function createSharedWake(ownWaker: Waker): (message: WakeMessage) => void;
 export function registerWaitingUnit(kind: string, unit: unknown): void;
 export function getWaitingUnit(kind: string): unknown;
 export function clearWaitingUnit(kind: string, unit: unknown): void;
@@ -164,6 +170,7 @@ export function waitingPath(pid: number, opts?: ContractOpts): string;
 export const WAITING_SOURCES: string[];
 export const WAITING_CONTRACT_VERSION: number;
 export function waitingRoot(opts?: ContractOpts): string;
+export function isOwnWaitingEntry(entry: { origin?: string; sessionId?: string } | null | undefined, sessionId: string): boolean;
 export function sortEntries(entries: ExpectWakeEntry[]): ExpectWakeEntry[];
 export function validExpectWake(entries: ExpectWakeEntry[], now?: number): ExpectWakeEntry[];
 export function readWaitingEnvelope(pid: number, opts?: ContractOpts): Record<string, unknown> | null;

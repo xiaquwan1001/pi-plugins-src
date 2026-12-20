@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { canonPath as kitCanonPath, expandHome, pidAlive as kitPidAlive, procStart, writeJsonAtomic } from "pi-plugin-kit";
+import { canonPath as kitCanonPath, expandHome, fileMtimeMs, pidAlive as kitPidAlive, procStart, writeJsonAtomic } from "pi-plugin-kit";
 
 /** 名册库对外接口版本（规范名 `<面>_API_VERSION`）。破坏性变更必须抬这个常量。 */
 export const REGISTRY_API_VERSION = 1;
@@ -408,15 +408,6 @@ export function resolveLabels(cwd, env = process.env) {
 	return { labels, source, dropped, truncated };
 }
 
-/** 文件 mtime；取不到按“现在”算（宁可晚删，不可误删）。 */
-function mtimeOf(target) {
-	try {
-		return fs.statSync(target).mtimeMs;
-	} catch {
-		return Date.now();
-	}
-}
-
 /**
  * 名册卫生：删掉死 pid 的 `<presenceDir>/<pid>.json`，返回删掉的 pid 列表。
  * 照搬 `pi-mailbox/src/gc.ts#collectPresenceGarbage`：
@@ -445,7 +436,7 @@ export function collectPresenceGarbage(dir = presenceDir(), now = Date.now(), is
 		if (Number.isInteger(pid) && pid > 0) {
 			if (pid === ownPid || isAlive(pid)) continue;
 		}
-		if (now - mtimeOf(full) < DEAD_PRESENCE_AGE_MS) continue;
+		if (now - (fileMtimeMs(full) ?? Date.now()) < DEAD_PRESENCE_AGE_MS) continue;
 		try {
 			fs.rmSync(full, { force: true });
 			if (Number.isInteger(pid) && pid > 0) result.removed.push(pid);

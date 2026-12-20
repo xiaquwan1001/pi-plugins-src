@@ -32,9 +32,17 @@ export function readJson(file) {
 	return readJsonLeaf(file) ?? null;
 }
 
-/** 共享状态根（session/timers/bg/audit）。 */
-export function autoRoot() {
-	return process.env.PI_AUTO_AGENT_STATE?.trim() || path.join(agentDir(), "state", "auto");
+/**
+ * 共享状态根（session/timers/bg/audit）：`opts.env.PI_AUTO_AGENT_STATE` 优先，否则
+ * `<opts.agentDir || agentDir(opts.env)>/state/auto`。无参调用走 `process.env`（既有调用点不变）。
+ * @param {{env?: NodeJS.ProcessEnv | Record<string, string | undefined>, agentDir?: string}} [opts]
+ * @returns {string}
+ */
+export function autoRoot(opts = {}) {
+	const env = opts.env ?? process.env;
+	const fromEnv = typeof env?.PI_AUTO_AGENT_STATE === "string" ? env.PI_AUTO_AGENT_STATE.trim() : "";
+	if (fromEnv) return fromEnv;
+	return path.join(opts.agentDir || agentDir(env), "state", "auto");
 }
 
 export function statePath(pid) {
@@ -90,4 +98,23 @@ export function audit(fields) {
 	} catch {
 		/* 审计失败不影响会话 */
 	}
+}
+
+/** 老件（v1 裸列表/外进程文件）退休审计的去重集合：按批指纹（pid + kind + 排序后的 ids）只记一次。 */
+const legacyAudited = new Set();
+
+/**
+ * 老件退休审计只落一次：同一批（pid + kind + 排序后 ids）重复调用不再刷审计，不同批各记一次。
+ * pi-auto-timer / pi-auto-bg 的 v1 退休路径共用（原先两份逐字相同的本地实现）。
+ * @param {number} pid
+ * @param {string} kind
+ * @param {string[]} ids
+ * @param {Record<string, unknown>} [detail]
+ * @returns {void}
+ */
+export function auditLegacyOnce(pid, kind, ids, detail = {}) {
+	const key = `${pid}:${kind}:${[...ids].sort().join(",")}`;
+	if (legacyAudited.has(key)) return;
+	legacyAudited.add(key);
+	audit({ kind, ids, ...detail });
 }

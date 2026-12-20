@@ -77,6 +77,28 @@ export function clearKeepAliveState({ pid = process.pid, sessionId, note = null 
 	return true;
 }
 
+/**
+ * 等待件扩展共用的会话归属/接收判定：每次现读本进程 `session-<pid>.json`。
+ * - `selfScope()`：状态里的 sessionId/startedAt，缺省用调用方维护的 fallback（最终回落 `"unknown"` / `""`）；
+ * - `receiving()`：状态存在时看 `keepAlive === true`；读不到状态 fail-open 为 `true`（与拆分前扩展内联实现逐字同式）。
+ * @param {{sessionId?: string, startedAt?: string}} [fallback]
+ * @returns {{selfScope: () => {sessionId: string, startedAt: string}, receiving: () => boolean}}
+ */
+export function createSessionScope(fallback = {}) {
+	const selfScope = () => {
+		const state = readState(process.pid);
+		return {
+			sessionId: state?.sessionId ?? fallback.sessionId ?? "unknown",
+			startedAt: state?.startedAt ?? fallback.startedAt ?? "",
+		};
+	};
+	const receiving = () => {
+		const state = readState(process.pid);
+		return state ? state.keepAlive === true : true;
+	};
+	return { selfScope, receiving };
+}
+
 /** 首会话的开关：默认关（最小侵入），显式 `PI_AUTO_DEFAULT_ON=1|on|true|yes` 才开。 */
 export function initialKeepAlive(env = process.env) {
 	const raw = (env.PI_AUTO_DEFAULT_ON ?? "").trim().toLowerCase();

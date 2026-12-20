@@ -1,6 +1,6 @@
 // pi-auto-core 的共享运行时判据：状态根/状态契约/唤醒合并/句柄/判活契约（纯 Node，不启宿主）。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,12 +8,18 @@ import test from "node:test";
 import {
   addWaitingChangeListener,
   AUTO_API_VERSION,
+  auditLegacyOnce,
   autoRoot,
+  clearSharedWaker,
   clearWaitingChangeHandler,
   coalesceMs,
+  createSessionScope,
+  createSharedWake,
   createWaker,
   describeSession,
   initialKeepAlive,
+  isOwnWaitingEntry,
+  offerSharedWaker,
   parseAfter,
   pruneDeadSessionStates,
   readState,
@@ -25,6 +31,7 @@ import {
   statePath,
   timersPath,
   waitingPath,
+  waitingRoot,
   writeState,
   writeWaitingEntry,
   removeWaitingEntries,
@@ -222,4 +229,96 @@ test("共享槽多播：两个 listener 都收到、退订一个、单个抛错�
     for (const unsubscribe of unsubs) unsubscribe();
     clearWaitingChangeHandler(legacy);
   }
+});
+
+test("autoRoot/waitingRoot：opts.env PI_AUTO_AGENT_STATE 优先，其次 opts.agentDir/env 的 agentDir（单一实现）", () => {
+  assert.equal(autoRoot({ env: { PI_AUTO_AGENT_STATE: "  /tmp/x-auto  " } }), "/tmp/x-auto", "trim 后生效");
+  assert.equal(autoRoot({ env: { PI_CODING_AGENT_DIR: "/tmp/agent" } }), "/tmp/agent/state/auto");
+  assert.equal(autoRoot({ env: {}, agentDir: "/tmp/override" }), "/tmp/override/state/auto");
+  assert.equal(waitingRoot({ env: {}, agentDir: "/tmp/override" }), "/tmp/override/state/auto", "waitingRoot 委托同一实现");
+  assert.equal(
+    autoRoot({ env: { PI_AUTO_AGENT_STATE: "/tmp/env-root" }, agentDir: "/tmp/override" }),
+    "/tmp/env-root",
+    "env 覆盖 agentDir",
+  );
+});
+
+test("auditLegacyOnce：同批指纹（pid+kind+排序 ids）只落一条，异批各落一条", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-auto-core-audit-once-"));
+  const saved = process.env.PI_AUTO_AGENT_STATE;
+  process.env.PI_AUTO_AGENT_STATE = root;
+  try {
+    auditLegacyOnce(910001, "timer-legacy-retired", ["b", "a"], { pid: 910001 });
+    auditLegacyOnce(910001, "timer-legacy-retired", ["a", "b"], { pid: 910001 });
+    auditLegacyOnce(910001, "bg-legacy-retired", ["a", "b"], { pid: 910001 });
+    auditLegacyOnce(910002, "timer-legacy-retired", ["a", "b"], { pid: 910002 });
+    const lines = readFileSync(join(root, "audit.log"), "utf8").trim().split("\n");
+    assert.equal(lines.length, 3, "同批只一条；kind/pid 不同各算一批");
+    const kinds = lines.map((line) => JSON.parse(line).kind);
+    assert.deepEqual(kinds, ["timer-legacy-retired", "bg-legacy-retired", "timer-legacy-retired"]);
+  } finally {
+    if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+    else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
+});
+
+test("isOwnWaitingEntry：shared 恒属；同 sessionId 才属；缺/空 sessionId 不算（阴性）", () => {
+  assert.equal(isOwnWaitingEntry({ origin: "shared" }, "s1"), true, "shared 条目跨会话归属");
+  assert.equal(isOwnWaitingEntry({ sessionId: "s1", origin: "session" }, "s1"), true);
+  assert.equal(isOwnWaitingEntry({ sessionId: "s2" }, "s1"), false, "别的会话不属");
+  assert.equal(isOwnWaitingEntry({}, "s1"), false, "v1 条目无 sessionId 不属");
+  assert.equal(isOwnWaitingEntry({ sessionId: "" }, ""), false, "空 sessionId 不当成命中（避免空串互等）");
+  assert.equal(isOwnWaitingEntry(null, "s1"), false);
+});
+
+test("createSessionScope：无状态走 fallback 且 fail-open 接收；有状态按 sessionId/startedAt 与 keepAlive", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-auto-core-scope-"));
+  const saved = process.env.PI_AUTO_AGENT_STATE;
+  process.env.PI_AUTO_AGENT_STATE = root;
+  try {
+    const fallback = { sessionId: "fb-session", startedAt: "2026-01-01T00:00:00.000Z" };
+    const scope = createSessionScope(fallback);
+    assert.deepEqual(scope.selfScope(), { sessionId: "fb-session", startedAt: "2026-01-01T00:00:00.000Z" }, "无状态用 fallback");
+    assert.equal(scope.receiving(), true, "无状态 fail-open 为接收");
+    assert.deepEqual(createSessionScope().selfScope(), { sessionId: "unknown", startedAt: "" }, "无 fallback 回默认值");
+
+    writeState({
+      pid: process.pid,
+      cwd: "/tmp/p",
+      sessionId: "state-session",
+      keepAlive: false,
+      rounds: 0,
+      outcome: "completed",
+      phase: "idle",
+      startedAt: "2026-02-02T00:00:00.000Z",
+      updatedAt: new Date().toISOString(),
+    });
+    assert.deepEqual(scope.selfScope(), { sessionId: "state-session", startedAt: "2026-02-02T00:00:00.000Z" }, "状态优先于 fallback");
+    assert.equal(scope.receiving(), false, "keepAlive=false 不接收");
+  } finally {
+    if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+    else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
+});
+
+test("createSharedWake：无共享槽走 ownWaker，有共享槽优先共享，清槽后回落 ownWaker", () => {
+  const own = [];
+  const shared = [];
+  const makeWaker = (sink) => ({ wake: (message) => sink.push(message), flush: () => 0, clear: () => 0, pending: () => [], dispose: () => {} });
+  const ownWaker = makeWaker(own);
+  const sharedWaker = makeWaker(shared);
+  const wake = createSharedWake(ownWaker);
+  try {
+    wake({ text: "a" });
+    assert.deepEqual(own.map((m) => m.text), ["a"], "无共享槽回落自己的 waker");
+    offerSharedWaker(sharedWaker);
+    wake({ text: "b" });
+    assert.deepEqual(shared.map((m) => m.text), ["b"], "共享槽优先");
+    assert.equal(own.length, 1, "共享槽生效时不再写自己的队列");
+  } finally {
+    clearSharedWaker(sharedWaker);
+    clearSharedWaker(ownWaker);
+  }
+  wake({ text: "c" });
+  assert.deepEqual(own.map((m) => m.text), ["a", "c"], "清槽后回到自己的 waker");
 });

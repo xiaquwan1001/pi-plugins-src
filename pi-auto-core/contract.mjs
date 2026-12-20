@@ -16,8 +16,15 @@
  *   session-<pid>.json / timers/<pid>.json / bg/<pid>.json（都按 pi 进程 pid 一份，身份在内容里）
  */
 import path from "node:path";
-import { agentDir, readJson, procStart } from "pi-plugin-kit";
-import { readWaitingEntriesForSession, validExpectWake, waitingPath as waitingFilePath } from "./src/waiting.mjs";
+import { agentDir, readJson } from "pi-plugin-kit";
+import { autoRoot as autoRootOf } from "./src/paths.mjs";
+import {
+	holderMatches,
+	isOwnWaitingEntry,
+	readWaitingEntriesForSession,
+	validExpectWake,
+	waitingPath as waitingFilePath,
+} from "./src/waiting.mjs";
 
 /**
  * 判活契约的版本：消费方必须校验；不匹配 = 当拿不到（fail-open）。规范名 `AUTO_API_VERSION`。
@@ -54,11 +61,9 @@ export function agentDirOf(env = process.env) {
 	return agentDir(env);
 }
 
-/** `PI_AUTO_AGENT_STATE` 优先，否则 `<agentDir>/state/auto`（与 kit 的 `autoRoot()` 同式）。 */
-export function autoRoot({ env = process.env, agentDir } = {}) {
-	const fromEnv = typeof env?.PI_AUTO_AGENT_STATE === "string" ? env.PI_AUTO_AGENT_STATE.trim() : "";
-	if (fromEnv) return fromEnv;
-	return path.join(agentDir || agentDirOf(env), "state", "auto");
+/** `PI_AUTO_AGENT_STATE` 优先，否则 `<agentDir>/state/auto`；薄委托 `src/paths.mjs#autoRoot(opts)`（唯一实现）。 */
+export function autoRoot(opts = {}) {
+	return autoRootOf(opts);
 }
 
 /** `<autoRoot>/session-<pid>.json` */
@@ -80,17 +85,6 @@ export function bgIndexPath(pid, opts = {}) {
 export function waitingPath(pid, opts = {}) {
 	return waitingFilePath(pid, opts);
 }
-
-/**
- * 这份状态文件的持有进程是不是 pid 现在这个进程（防 pid 复用）：只比 kit `procStart`。
- * 缺 procStart（旧版写下的文件）⇒ 只按 pid 还在处理，返回 true（不推翻）。
- */
-const holderMatches = (pid, recordedProcStart) => {
-	const actual = procStart(pid);
-	if (actual === undefined) return false; // 进程不在（或没有 /proc）⇒ 不认这份状态
-	if (typeof recordedProcStart !== "string" || recordedProcStart === "") return true;
-	return recordedProcStart === actual;
-};
 
 /**
  * `session-<pid>.json`（AutoState 形状，原样返回盘上内容）；身份不符/坏件返 null。
@@ -125,9 +119,6 @@ export function readBgEntries(pid, opts = {}) {
 	if (!Array.isArray(disk) && !holderMatches(pid, disk?.procStart)) return [];
 	return entries.filter((job) => job && typeof job.pid === "number" && job.pid > 1);
 }
-
-const isOwnTimer = (entry, sessionId) => entry.origin === "shared" || (Boolean(entry.sessionId) && entry.sessionId === sessionId);
-const isOwnBg = (job, sessionId) => job.origin === "shared" || (Boolean(job.sessionId) && job.sessionId === sessionId);
 
 /** 后台命令的默认超时保底（与 src/units/bg/store.ts `DEFAULT_BG_TIMEOUT_MS` 同值）。 */
 export const DEFAULT_BG_TIMEOUT_MS = 6 * 3_600_000;
@@ -204,7 +195,7 @@ export function describeSession(input = {}) {
 	const wakeCandidates = [];
 	if (sid) {
 		for (const t of readTimerEntries(pid, opts)) {
-			if (!isOwnTimer(t, sid)) continue;
+			if (!isOwnWaitingEntry(t, sid)) continue;
 			pendingTimers += 1;
 			wakeCandidates.push(t.dueAt);
 		}
@@ -212,7 +203,7 @@ export function describeSession(input = {}) {
 	let pendingBg = 0;
 	if (sid) {
 		for (const job of readBgEntries(pid, opts)) {
-			if (!isOwnBg(job, sid)) continue;
+			if (!isOwnWaitingEntry(job, sid)) continue;
 			if (job.settledAt) continue; // 已结单留档（等归属会话回来收货）不算等待
 			pendingBg += 1;
 			const deadline = bgDeadlineOf(job);

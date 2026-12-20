@@ -10,19 +10,17 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { agentDir, procStart, readJson, writeJsonAtomic } from "pi-plugin-kit";
+import { procStart, readJson, writeJsonAtomic } from "pi-plugin-kit";
 
+import { autoRoot } from "./paths.mjs";
 import { notifyWaitingChange } from "./ports.mjs";
 
 export const WAITING_SOURCES = ["mailbox", "taskboard", "subagent"];
 export const WAITING_CONTRACT_VERSION = 3;
 
-/** 与 contract.mjs `autoRoot(opts)` 同式（避免 contract ↔ waiting 循环 import）。 */
+/** waiting 根与其它 auto 状态同根：薄委托 `paths.mjs#autoRoot(opts)`（唯一实现）。 */
 export function waitingRoot(opts = {}) {
-	const env = opts.env ?? process.env;
-	const fromEnv = typeof env?.PI_AUTO_AGENT_STATE === "string" ? env.PI_AUTO_AGENT_STATE.trim() : "";
-	if (fromEnv) return fromEnv;
-	return path.join(opts.agentDir || agentDir(env), "state", "auto");
+	return autoRoot(opts);
 }
 
 /** `<autoRoot>/waiting/<pid>.json` */
@@ -30,12 +28,25 @@ export function waitingPath(pid, opts = {}) {
 	return path.join(waitingRoot(opts), "waiting", `${pid}.json`);
 }
 
-const holderMatches = (pid, recordedProcStart) => {
+/** 状态文件身份核对（pid + procStart 防 pid 复用）：waiting / contract 共用这一份。 */
+export const holderMatches = (pid, recordedProcStart) => {
 	const actual = procStart(pid);
 	if (actual === undefined) return false;
 	if (typeof recordedProcStart !== "string" || recordedProcStart === "") return true;
 	return recordedProcStart === actual;
 };
+
+/**
+ * 等待件条目会不会叫醒/归属这个会话：自己的会话条目 + 显式 `origin:"shared"`；
+ * 缺/空 `sessionId` 的 v1 老条目一律不算（避免 `undefined === undefined` / `"" === ""` 误认）。
+ * @param {{origin?: string, sessionId?: string} | null | undefined} entry
+ * @param {string} sessionId
+ * @returns {boolean}
+ */
+export function isOwnWaitingEntry(entry, sessionId) {
+	if (entry?.origin === "shared") return true;
+	return Boolean(entry?.sessionId) && entry.sessionId === sessionId;
+}
 
 function normalizeEntry(entry) {
 	if (!entry || typeof entry !== "object") return undefined;

@@ -11,6 +11,7 @@
 export {
 	agentDir,
 	audit,
+	auditLegacyOnce,
 	bootConsumedRoot,
 	cwdTag,
 	formatLocal,
@@ -27,6 +28,7 @@ export {
 export {
 	REHYDRATE_MAX_AGE_MS,
 	clearKeepAliveState,
+	createSessionScope,
 	initialKeepAlive,
 	pruneDeadSessionStates,
 	readState,
@@ -44,6 +46,7 @@ export {
 	clearSharedWaker,
 	clearWaitingChangeHandler,
 	clearWaitingUnit,
+	createSharedWake,
 	getAutoControl,
 	getSharedWaker,
 	getWaitingUnit,
@@ -73,6 +76,7 @@ export {
 export {
 	WAITING_SOURCES,
 	WAITING_CONTRACT_VERSION,
+	isOwnWaitingEntry,
 	readWaitingEnvelope,
 	readWaitingEntries,
 	readWaitingEntriesForSession,

@@ -29,6 +29,16 @@ export function clearSharedWaker(waker) {
 	if (!waker || s.waker === waker) s.waker = undefined;
 }
 
+/**
+ * 共享 waker 的 wake 入口：优先用槽上别的扩展提供的 waker，没有就回落自己的。
+ * pi-auto-boot / pi-auto-timer / pi-auto-bg 三个扩展原先各写了一份相同的 `(getSharedWaker() ?? ownWaker).wake` lambda。
+ * @param {{wake: (message: any) => void}} ownWaker
+ * @returns {(message: any) => void}
+ */
+export function createSharedWake(ownWaker) {
+	return (message) => (getSharedWaker() ?? ownWaker).wake(message);
+}
+
 export function registerWaitingUnit(kind, unit) {
 	slot().units[kind] = unit;
 }

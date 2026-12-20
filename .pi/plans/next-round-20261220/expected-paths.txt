@@ -1,0 +1,33 @@
+# next-round-20261220 write surface（各 lane 只改自己范围；父会话汇总）
+# s1
+pi-taskboard/src/core/tasks-write.mjs
+pi-taskboard/src/core/tasks-write/
+pi-taskboard/test/
+# s2
+pi-peer-agent/src/spawn.mjs
+pi-peer-agent/src/spawn/
+pi-peer-agent/test/
+# u
+pi-plugin-kit/
+pi-session-registry/
+pi-session-inject/
+pi-source-gate/
+pi-hub-client/
+pi-auto/
+pi-auto-core/
+pi-auto-lease/
+pi-auto-boot/
+pi-auto-timer/
+pi-auto-bg/
+pi-mailbox/
+pi-agent-handoff/
+pi-bash-guard/
+pi-file-write-guard/
+web-search/
+pi-project-rules/
+docs/capabilities.md
+docs/ownership.md
+tools/boundary-gates.mjs
+tests/contracts/
+# 计划目录（r/k/b/m/u 报告与门禁）
+.pi/plans/next-round-20261220/

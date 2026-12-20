@@ -14,46 +14,32 @@ import {
 	audit,
 	clearSharedWaker,
 	clearWaitingUnit,
+	createSessionScope,
+	createSharedWake,
 	createWaker,
 	getSharedWaker,
 	inheritPolicyFor,
 	notifyWaitingChange,
 	offerSharedWaker,
 	parentSessionOf,
-	readState,
 	registerWaitingUnit,
 } from "pi-auto-core";
-import type { WakeMessage, WaitScope } from "pi-auto-core";
 
 import { createTimerUnit } from "../src/index.ts";
 
 export default function (pi: ExtensionAPI) {
 	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
 	offerSharedWaker(ownWaker);
-	let fallbackSessionId: string | undefined;
-	let fallbackStartedAt: string | undefined;
-
-	const selfScope = (): WaitScope => {
-		const state = readState(process.pid);
-		return {
-			sessionId: state?.sessionId ?? fallbackSessionId ?? "unknown",
-			startedAt: state?.startedAt ?? fallbackStartedAt ?? "",
-		};
-	};
-	const receiving = (): boolean => {
-		const state = readState(process.pid);
-		return state ? state.keepAlive === true : true;
-	};
-	const wake = (message: WakeMessage): void => {
-		(getSharedWaker() ?? ownWaker).wake(message);
-	};
+	const fallback: { sessionId?: string; startedAt?: string } = {};
+	const { selfScope, receiving } = createSessionScope(fallback);
+	const wake = createSharedWake(ownWaker);
 	const timer = createTimerUnit(pi, wake, notifyWaitingChange, selfScope, receiving);
 	registerWaitingUnit("timer", timer);
 
 	pi.on("session_start", async (event, ctx) => {
 		try {
-			fallbackSessionId = ctx.sessionManager?.getSessionId?.() ?? fallbackSessionId;
-			fallbackStartedAt ??= new Date().toISOString();
+			fallback.sessionId = ctx.sessionManager?.getSessionId?.() ?? fallback.sessionId;
+			fallback.startedAt ??= new Date().toISOString();
 		} catch {
 			/* 旧 ctx/stale 场景：沿用已有兜底 */
 		}
