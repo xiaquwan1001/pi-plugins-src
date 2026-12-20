@@ -12,6 +12,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { parseAtLocal } from "./boot/schedule.mjs";
+
 export const BOOT_LIST_FILE = "boot-list.txt";
 export const BOOT_ALIASES_FILE = "boot-aliases.tsv";
 /** 缺省时间（本地时区）：名单不写 @at / 行首时间时，取「下一个」该时刻。 */
@@ -94,7 +96,7 @@ export function parseBootList(
 				return false;
 			}
 		},
-		parseAt = defaultParseAt,
+		parseAt = parseAtLocal,
 		time = DEFAULT_LIST_TIME,
 	} = {},
 ) {
@@ -182,19 +184,4 @@ export function parseBootList(
 		}
 	}
 	return { sessions, errors, warnings };
-}
-
-function defaultParseAt(text, label = "at") {
-	const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(String(text ?? "").trim());
-	if (!m) throw new Error(`${label} 必须形如 YYYY-MM-DDTHH:MM（本地时区，无秒），读到 ${JSON.stringify(text)}`);
-	const [year, month, day, hour, minute] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])];
-	const date = new Date(year, month - 1, day, hour, minute, 0, 0);
-	const valid =
-		date.getFullYear() === year &&
-		date.getMonth() === month - 1 &&
-		date.getDate() === day &&
-		date.getHours() === hour &&
-		date.getMinutes() === minute;
-	if (!valid) throw new Error(`${label} 不是合法日期时间：${JSON.stringify(text)}`);
-	return date.getTime();
 }

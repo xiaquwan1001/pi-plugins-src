@@ -24,6 +24,7 @@ import { readWaitingEntriesForSession, removeWaitingForSession } from "pi-auto-c
 import { logLine } from "../log.mjs";
 import { mailboxRoot, pendingDir } from "../paths.mjs";
 import { GARBAGE_AGE_MS } from "../gc.ts";
+import { readDeliveredIds } from "./ledger.ts";
 
 /**
  * 撤一条离线排队的 waiting 条目（`source:"mailbox"`, `ref:<message id>`）：by-session 等待箱与在线 pid 投影
@@ -52,20 +53,6 @@ function clearPendingWaiting(
 	return removeWaitingForSession(sid, { source: "mailbox", ref });
 }
 
-function deliveredIds(root: string, now: number): Set<string> {
-	const ids = new Set<string>();
-	try {
-		const raw = JSON.parse(fs.readFileSync(path.join(root, "state", "delivered-ids.json"), "utf-8"));
-		const map = raw && typeof raw === "object" && raw.ids && typeof raw.ids === "object" ? raw.ids : {};
-		for (const [id, ts] of Object.entries(map)) {
-			if (typeof ts === "number" && Number.isFinite(ts) && now - ts < 24 * 60 * 60_000) ids.add(id);
-		}
-	} catch {
-		/* 台账缺失/坏掉 = 空（fail-open，不影响认领） */
-	}
-	return ids;
-}
-
 /**
  * 把 `pending/<sessionId>/` 里可用的件认领到 `inboxDir`；返回认领条数。
  * 每个 pending 文件用 rename 原子移走（跨进程/崩溃不会双投）；坏件留下（GC 7d 清）。
@@ -92,7 +79,7 @@ export function drainPendingForSession({
 	}
 	if (!names.length) return 0;
 	fs.mkdirSync(inboxDir, { recursive: true });
-	const ledger = deliveredIds(root, now);
+	const ledger = readDeliveredIds(root, now);
 	let moved = 0;
 	for (const name of names) {
 		const full = path.join(dir, name);

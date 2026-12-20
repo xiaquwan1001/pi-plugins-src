@@ -324,13 +324,12 @@ export function diffSnapshots(base, current) {
 	return { changes, approvalRequired: requiredIds.length > 0, requiredIds };
 }
 
-export function snapshotFromLoaded(loaded, now = new Date()) {
-	if (!loaded || loaded.status !== "ok") return null;
+function buildSnapshot(loaded, now, { registrySha, stateHash }) {
 	return {
 		schema: SNAPSHOT_SCHEMA,
 		createdAt: now.toISOString(),
-		registrySha: loaded.registrySha,
-		stateHash: loaded.stateHash,
+		registrySha,
+		stateHash,
 		docs: Object.values(loaded.docs)
 			.map((d) => ({ path: d.path, sha256: d.sha256 }))
 			.sort((a, b) => a.path.localeCompare(b.path)),
@@ -349,32 +348,24 @@ export function snapshotFromLoaded(loaded, now = new Date()) {
 	};
 }
 
+export function snapshotFromLoaded(loaded, now = new Date()) {
+	if (!loaded || loaded.status !== "ok") return null;
+	return buildSnapshot(loaded, now, { registrySha: loaded.registrySha, stateHash: loaded.stateHash });
+}
+
 export function currentSnapshot(loaded, now = new Date()) {
 	if (!loaded) return null;
 	if (loaded.status === "absent") {
-		return { schema: SNAPSHOT_SCHEMA, createdAt: now.toISOString(), registrySha: "", stateHash: loaded.stateHash || ABSENT_STATE_HASH, docs: [], rules: [] };
+		return {
+			schema: SNAPSHOT_SCHEMA,
+			createdAt: now.toISOString(),
+			registrySha: "",
+			stateHash: loaded.stateHash || ABSENT_STATE_HASH,
+			docs: [],
+			rules: [],
+		};
 	}
-	return {
-		schema: SNAPSHOT_SCHEMA,
-		createdAt: now.toISOString(),
-		registrySha: loaded.registrySha,
-		stateHash: loaded.stateHash,
-		docs: Object.values(loaded.docs)
-			.map((d) => ({ path: d.path, sha256: d.sha256 }))
-			.sort((a, b) => a.path.localeCompare(b.path)),
-		rules: loaded.rules
-			.map((r) => ({
-				id: r.id,
-				title: r.title,
-				enabled: r.enabled,
-				doc: { path: r.doc.path, sha256: r.doc.sha256 },
-				match: r.match,
-				action: r.action,
-				approval: r.approval,
-				reason: r.reason,
-			}))
-			.sort((a, b) => a.id.localeCompare(b.id)),
-	};
+	return buildSnapshot(loaded, now, { registrySha: loaded.registrySha, stateHash: loaded.stateHash });
 }
 
 export function snapshotFile(root) {

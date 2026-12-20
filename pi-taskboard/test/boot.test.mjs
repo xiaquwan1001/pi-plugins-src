@@ -778,6 +778,21 @@ test("runBoot: kickoff quota from state days blocks; quota line emitted; state_u
 	assert.equal(badState.stderr.includes("BOOT warn state_unreadable"), true);
 });
 
+test("runBoot: 空配置不拉 hub 全量列表（定时器空转零请求，仍输出完整 JSON 形状）", async (t) => {
+	const dir = tempDir(t);
+	const cfgFile = path.join(dir, "boot-sessions.json");
+	fs.writeFileSync(cfgFile, JSON.stringify({ version: 1, sessions: [] }));
+	const { fetchImpl, requests } = fakeHub({});
+	const result = await runBoot({ tick: "schedule", config: cfgFile, json: true, env: baseEnv(), fetchImpl, now: () => 1_700_000_000_000 });
+	assert.equal(result.code, 0, result.stderr);
+	assert.equal(requests.length, 0, "空配置不应访问 hub /v1/sessions 或 /v1/workspaces");
+	const data = JSON.parse(result.stdout.trim());
+	assert.equal(data.sessionsTotal, 0);
+	assert.equal(data.liveBefore, 0);
+	assert.deepEqual(data.opened, []);
+	assert.deepEqual(data.skipped, []);
+});
+
 test("runBoot: config errors / invalid flags exit 2; --state wins over --config dir", async (t) => {
 	const dir = tempDir(t);
 	const cfgFile = path.join(dir, "boot-sessions.json");

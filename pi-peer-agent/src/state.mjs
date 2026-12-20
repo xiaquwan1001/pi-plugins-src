@@ -16,7 +16,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
-import { agentDir, appendAuditLine, countSpawnsThisHour, readJson, sha256Hex, writeJsonAtomic } from "pi-plugin-kit";
+import { DEFAULT_LOG_MAX_BYTES, agentDir, appendAuditLine, countSpawnsThisHour, readJson, sha256Hex, writeJsonAtomic } from "pi-plugin-kit";
 import {
 	DEFAULT_STALE_MS,
 	canonPath,
@@ -41,7 +41,7 @@ export {
 export { registryRoot as mailboxRoot };
 
 /** 审计/日志轮转阈值（与 pi-auto / pi-agent-handoff 的旁路日志同值）。 */
-export const LOG_MAX_BYTES = 2 * 1024 * 1024;
+export const LOG_MAX_BYTES = DEFAULT_LOG_MAX_BYTES;
 
 /** presence 心跳过期窗口（与 `mailbox-send --stale` 默认 90 s 同值；真源是 registry 的 `DEFAULT_STALE_MS`）。 */
 export const PRESENCE_STALE_MS = DEFAULT_STALE_MS;

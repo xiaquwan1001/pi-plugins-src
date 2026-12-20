@@ -376,7 +376,7 @@ function isText(buf) {
   return buf.length > 0 && !buf.subarray(0, 8192).includes(0)
 }
 
-function walk(dir, rel = '', out = []) {
+export function walk(dir, rel = '', out = []) {
   for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
     const next = rel ? `${rel}/${entry.name}` : entry.name
     if (entry.name === '.git') continue

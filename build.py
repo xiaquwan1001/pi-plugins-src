@@ -545,6 +545,13 @@ def build_readme(rows):
     L.append("- 目录即入口：`ls ~/pi-plugins` 就是全部项目（**monorepo**：一个 git 仓 `xiaquwan1001/pi-plugins`，每个子目录仍是独立 npm 包）")
     L.append("- `registry.tsv` 的 `legacy` 列记着原位软链，核对：`pi-plugins legacy`")
     L.append("")
+    L.append("## 仓库文档")
+    L.append("")
+    L.append("- [`docs/ownership.md`](./docs/ownership.md) — 状态根/注册面/能力 owner 与边界不变量")
+    L.append("- [`docs/capabilities.md`](./docs/capabilities.md) — 能力单一实现清单与 G5 棘轮口径")
+    L.append("- [`docs/night-ops.md`](./docs/night-ops.md) — 夜间工作服务运维盘点口径")
+    L.append("- [`docs/contract-mailbox.md`](./docs/contract-mailbox.md) — mailbox 跨仓契约")
+    L.append("")
     # 来源分类（与 group 正交：group 说装在哪，origin 说东西是谁的/依不依赖别人）
     L.append("## 按来源分类（原创 / fork / 附属 / 仅参考）")
     L.append("")

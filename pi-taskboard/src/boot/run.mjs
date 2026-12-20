@@ -263,39 +263,42 @@ export async function runBoot({
 	}
 
 	// ---- live 集合（必须校验 data.live === true） ----
+	// 没有任何待判定会话（空配置/空名单）时不必拉两次全量列表：5min 一拍的 schedule timer 空转零请求。
 	let live = [];
 	let skipAllReason = null;
-	try {
-		const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: `${HUB_PATHS.sessions}?live=1`, timeoutMs: 5000 });
-		if (!res.ok) skipAllReason = "hub_unreachable";
-		else if (res.data?.live !== true) skipAllReason = "hub_too_old";
-		else if (Array.isArray(res.data?.sessions)) live = res.data.sessions;
-	} catch {
-		skipAllReason = "hub_unreachable";
-	}
-
-	// ---- 工作区（inactive 标记 + 最近活动） ----
 	let inactive = new Set();
 	let latestActivity = new Map();
-	try {
-		const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: `${HUB_PATHS.workspaces}?limit=2000`, timeoutMs: 5000 });
-		if (!res.ok) {
-			warn(`BOOT warn workspaces_unreadable status=${res.status}（inactive 标记与最近活动按空集合处理）`);
-		} else if (Array.isArray(res.data?.workspaces)) {
-			for (const row of res.data.workspaces) {
-				const normalized = normalizeWorkspacePath(row?.path);
-				if (!normalized) continue;
-				if (row?.inactive === true) inactive.add(normalized);
-				const ms = row?.lastUsedAt ? Date.parse(row.lastUsedAt) : Number.NaN;
-				if (Number.isFinite(ms)) {
-					const key = realpath(normalized);
-					const prev = latestActivity.get(key);
-					if (prev === undefined || ms > prev) latestActivity.set(key, ms);
+	if (sessions.length > 0) {
+		try {
+			const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: `${HUB_PATHS.sessions}?live=1`, timeoutMs: 5000 });
+			if (!res.ok) skipAllReason = "hub_unreachable";
+			else if (res.data?.live !== true) skipAllReason = "hub_too_old";
+			else if (Array.isArray(res.data?.sessions)) live = res.data.sessions;
+		} catch {
+			skipAllReason = "hub_unreachable";
+		}
+
+		// ---- 工作区（inactive 标记 + 最近活动） ----
+		try {
+			const res = await hubRequest({ endpoint, fetchImpl, method: "GET", apiPath: `${HUB_PATHS.workspaces}?limit=2000`, timeoutMs: 5000 });
+			if (!res.ok) {
+				warn(`BOOT warn workspaces_unreadable status=${res.status}（inactive 标记与最近活动按空集合处理）`);
+			} else if (Array.isArray(res.data?.workspaces)) {
+				for (const row of res.data.workspaces) {
+					const normalized = normalizeWorkspacePath(row?.path);
+					if (!normalized) continue;
+					if (row?.inactive === true) inactive.add(normalized);
+					const ms = row?.lastUsedAt ? Date.parse(row.lastUsedAt) : Number.NaN;
+					if (Number.isFinite(ms)) {
+						const key = realpath(normalized);
+						const prev = latestActivity.get(key);
+						if (prev === undefined || ms > prev) latestActivity.set(key, ms);
+					}
 				}
 			}
+		} catch {
+			warn("BOOT warn workspaces_unreachable（inactive 标记与最近活动按空集合处理）");
 		}
-	} catch {
-		warn("BOOT warn workspaces_unreachable（inactive 标记与最近活动按空集合处理）");
 	}
 
 	const ledger = readBootLedger(stateFile);
