@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1 — 2026-12-20（版本漂移修复：补发已合并的 L1 迁移内容）
+
+- 补发内容：`src/config.ts` 等 592e83c 已合并改动（pi-bash-guard L1 迁移）随本版进入 npm tarball；无新增行为变化。
+
 ## 0.6.0 — 2026-12-19（bash 变异面判据迁 L1 库 `pi-bash-guard`）
 
 - 新增依赖 `pi-bash-guard`（`^0.1.0`）：`src/bashgate.ts` + `src/bashface.ts` 全量迁入 L1 库 `pi-bash-guard@0.1.0`（零 runtime 依赖、无扩展、不进 `settings.packages`），本包删除旧两文件并改为 import：

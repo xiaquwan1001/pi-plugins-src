@@ -9,5 +9,5 @@ ck "audit-file" '[ -s "$D/evidence/hub-wake-audit.md" ]'
 ck "agreement-file" '[ -s "$D/HUB-WAKE-AGREEMENT.md" ] && [ "$(wc -c < "$D/HUB-WAKE-AGREEMENT.md")" -ge 2000 ]'
 ck "hub-keywords" 'grep -qiE "resume|/v1/sessions" "$D/HUB-WAKE-AGREEMENT.md" && grep -qiE "token|令牌" "$D/HUB-WAKE-AGREEMENT.md" && grep -qiE "待拍|待定|open question" "$D/HUB-WAKE-AGREEMENT.md"'
 ck "roles" 'grep -qiE "plugin" "$D/HUB-WAKE-AGREEMENT.md" && grep -qiE "hub" "$D/HUB-WAKE-AGREEMENT.md"'
-ck "anchors" 'grep -qE "[A-Za-z0-9._-]+\.(mjs|ts|md):[0-9]+" "$D/evidence/hub-wake-audit.md" 2>/dev/null || grep -qE "[A-Za-z0-9._-]+\.(mjs|ts|md):[0-9]+" "$D/evidence/hub-wake-audit.md"'
+ck "anchors" 'grep -qE "[A-Za-z0-9._-]+\.(mjs|ts|md):[0-9]+" "$D/evidence/hub-wake-audit.md" 2>/dev/null'
 exit $fail

@@ -1,0 +1,409 @@
+{
+  "phases": {
+    "fixtures": {
+      "main": "/tmp/d1-drill-LhYNMA/sessions/--tmp-d1-drill-LhYNMA-work-project--/2026-12-20T08-25-32-795Z_11111111-1111-4111-8111-111111111111.jsonl",
+      "inactive": "/tmp/d1-drill-LhYNMA/sessions/--tmp-d1-drill-LhYNMA-work-project--/2026-12-20T08-25-32-795Z_22222222-2222-4222-8222-222222222222.jsonl",
+      "handed": "/tmp/d1-drill-LhYNMA/sessions/--tmp-d1-drill-LhYNMA-work-project--/2026-12-20T08-25-32-795Z_33333333-3333-4333-8333-333333333333.jsonl",
+      "optout": "/tmp/d1-drill-LhYNMA/sessions/--tmp-d1-drill-LhYNMA-work-project--/2026-12-20T08-25-32-795Z_44444444-4444-4444-8444-444444444444.jsonl"
+    },
+    "positiveSeed": {
+      "taskId": "t-20261220-5f8af3",
+      "pendingFiles": [
+        "taskboard:t-20261220-5f8af3:1:done:v2.json"
+      ],
+      "waiting": [
+        {
+          "source": "mailbox",
+          "since": "2026-12-20T08:25:34.822Z",
+          "deadline": "2026-12-27T08:25:34.822Z",
+          "ref": "taskboard:t-20261220-5f8af3:1:done:v2"
+        }
+      ],
+      "messageId": "taskboard:t-20261220-5f8af3:1:done:v2"
+    },
+    "positiveWake": {
+      "summary": {
+        "enabled": true,
+        "candidates": 1,
+        "attempted": 1,
+        "resumed": 1,
+        "deferred": 0,
+        "failed": 0,
+        "rejected": 0,
+        "skipped": 0
+      },
+      "fetchCalls": [
+        {
+          "url": "http://127.0.0.1:42019/v1/sessions?limit=1000",
+          "method": "GET",
+          "authorization": "Bearer ***REMOVED***"
+        },
+        {
+          "url": "http://127.0.0.1:42019/v1/sessions",
+          "method": "POST",
+          "body": {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "cwd": "/tmp/d1-drill-LhYNMA/work/project"
+          },
+          "authorization": "Bearer ***REMOVED***"
+        }
+      ]
+    },
+    "positiveDrain": {
+      "drain": [
+        {
+          "source": "fake-pi",
+          "pid": 4023945,
+          "sid": "11111111-1111-4111-8111-111111111111",
+          "sent": 1,
+          "texts": [
+            "【pi:mailbox】 taskboard t-20261220-5f8af3 done (attempt 1): d1 drill done"
+          ],
+          "at": "2026-12-20T08:25:33.077Z"
+        }
+      ],
+      "spawn": [
+        {
+          "pid": 4023945,
+          "sid": "11111111-1111-4111-8111-111111111111",
+          "cwd": "/tmp/d1-drill-LhYNMA/work/project",
+          "argv": [
+            "--mode",
+            "rpc",
+            "--no-extensions",
+            "--session-id",
+            "11111111-1111-4111-8111-111111111111"
+          ],
+          "ts": "2026-12-20T08:25:33.028Z"
+        }
+      ]
+    },
+    "positiveHubRow": {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": null,
+      "preview": "d1 drill main session",
+      "cwd": "/tmp/d1-drill-LhYNMA/work/project",
+      "model": null,
+      "updatedAt": "2026-12-20T08:25:32.793Z",
+      "createdAt": "2026-12-20T08:25:32.795Z",
+      "live": true,
+      "status": "idle",
+      "inactive": false,
+      "pid": 4023945,
+      "parked": false,
+      "liveness": "inactive",
+      "waiting": false,
+      "expectWakeCount": 0,
+      "lastStatus": "error",
+      "lineage": {
+        "parentId": null,
+        "childIds": [],
+        "relation": null,
+        "source": null,
+        "at": null,
+        "depth": 0,
+        "kind": null
+      },
+      "empty": false
+    },
+    "duplicateDrain": {
+      "rc": 0,
+      "stdout": "{\"sid\":\"11111111-1111-4111-8111-111111111111\",\"sent\":0}\n",
+      "stderr": "",
+      "drainLines": [
+        {
+          "source": "drain-once",
+          "pid": 4023959,
+          "sid": "11111111-1111-4111-8111-111111111111",
+          "sent": 0,
+          "texts": [],
+          "at": "2026-12-20T08:25:33.215Z"
+        }
+      ]
+    },
+    "alreadyLiveWake": {
+      "summary": {
+        "enabled": true,
+        "candidates": 1,
+        "attempted": 0,
+        "resumed": 0,
+        "deferred": 0,
+        "failed": 0,
+        "rejected": 1,
+        "skipped": 0
+      },
+      "fetchCalls": [
+        {
+          "url": "http://127.0.0.1:42019/v1/sessions?limit=1000",
+          "method": "GET",
+          "authorization": "Bearer ***REMOVED***"
+        }
+      ]
+    },
+    "optOut": {
+      "summary": {
+        "enabled": false,
+        "candidates": 0,
+        "attempted": 0,
+        "resumed": 0,
+        "deferred": 0,
+        "failed": 0,
+        "rejected": 0,
+        "skipped": 0
+      },
+      "fetchCalls": []
+    },
+    "negative": {
+      "summary": {
+        "enabled": true,
+        "candidates": 3,
+        "attempted": 0,
+        "resumed": 0,
+        "deferred": 0,
+        "failed": 0,
+        "rejected": 3,
+        "skipped": 0
+      },
+      "fetchCalls": [
+        {
+          "url": "http://127.0.0.1:42019/v1/sessions?limit=1000",
+          "method": "GET",
+          "authorization": "Bearer ***REMOVED***"
+        },
+        {
+          "url": "http://127.0.0.1:42019/v1/sessions/55555555-5555-4555-8555-555555555555",
+          "method": "GET",
+          "authorization": "Bearer ***REMOVED***"
+        }
+      ]
+    }
+  },
+  "checks": [
+    {
+      "name": "hub.list.ok",
+      "ok": true,
+      "detail": "status=200 total=4"
+    },
+    {
+      "name": "hub.isolation.sessions-only-under-tmp",
+      "ok": true,
+      "detail": "rows=4 cwds=/tmp/d1-drill-LhYNMA/work/project"
+    },
+    {
+      "name": "hub.fixture.main.offline",
+      "ok": true,
+      "detail": "false"
+    },
+    {
+      "name": "hub.fixture.handed.handedOffTo",
+      "ok": true,
+      "detail": "row={\"handedOffTo\":\"66666666-6666-4666-8666-666666666666\",\"lineage\":{\"parentId\":null,\"childIds\":[],\"relation\":null,\"source\":null,\"at\":null,\"depth\":0,\"kind\":null}}"
+    },
+    {
+      "name": "hub.fixture.inactive.marked",
+      "ok": true,
+      "detail": "status=200 body={\"ok\":true,\"id\":\"22222222-2222-4222-8222-222222222222\",\"inactive\":true,\"stopped\":0}"
+    },
+    {
+      "name": "hub.fixture.inactive.row",
+      "ok": true,
+      "detail": "row={\"inactive\":true,\"live\":false}"
+    },
+    {
+      "name": "seed.pending.written",
+      "ok": true,
+      "detail": "files=taskboard:t-20261220-5f8af3:1:done:v2.json"
+    },
+    {
+      "name": "seed.waiting.bySession.written",
+      "ok": true,
+      "detail": "[{\"source\":\"mailbox\",\"since\":\"2026-12-20T08:25:34.822Z\",\"deadline\":\"2026-12-27T08:25:34.822Z\",\"ref\":\"taskboard:t-20261220-5f8af3:1:done:v2\"}]"
+    },
+    {
+      "name": "pre.wake.main.offline-and-waiting-visible-in-waiting-file",
+      "ok": true,
+      "detail": "live=false inactive=false"
+    },
+    {
+      "name": "wake.enabled.attempted.resumed",
+      "ok": true,
+      "detail": "{\"enabled\":true,\"candidates\":1,\"attempted\":1,\"resumed\":1,\"deferred\":0,\"failed\":0,\"rejected\":0,\"skipped\":0}"
+    },
+    {
+      "name": "wake.prefetch.get-once",
+      "ok": true,
+      "detail": "gets=1 url=http://127.0.0.1:42019/v1/sessions?limit=1000"
+    },
+    {
+      "name": "wake.post.resume.once",
+      "ok": true,
+      "detail": "posts=1 url=http://127.0.0.1:42019/v1/sessions"
+    },
+    {
+      "name": "wake.post.body.id-cwd-no-boot-no-prompt",
+      "ok": true,
+      "detail": "{\"id\":\"11111111-1111-4111-8111-111111111111\",\"cwd\":\"/tmp/d1-drill-LhYNMA/work/project\"}"
+    },
+    {
+      "name": "wake.post.uses-primary-token",
+      "ok": true,
+      "detail": "auth=Bearer ***REMOVED***"
+    },
+    {
+      "name": "resume.spawns.exactly-once",
+      "ok": true,
+      "detail": "spawns=1"
+    },
+    {
+      "name": "session_start.drain.once",
+      "ok": true,
+      "detail": "[{\"source\":\"fake-pi\",\"pid\":4023945,\"sid\":\"11111111-1111-4111-8111-111111111111\",\"sent\":1,\"texts\":[\"【pi:mailbox】 taskboard t-20261220-5f8af3 done (attempt 1): d1 drill done\"],\"at\":\"2026-12-20T08:25:33.077Z\"}]"
+    },
+    {
+      "name": "drain.pending.emptied",
+      "ok": true,
+      "detail": "pending="
+    },
+    {
+      "name": "drain.waiting.revoked",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "hub.main.live.same-id-same-pid",
+      "ok": true,
+      "detail": "live=true pid=4023945 spawnPid=4023945"
+    },
+    {
+      "name": "hub.main.waiting-observability-cleared",
+      "ok": true,
+      "detail": "waiting=false expectWakeCount=0"
+    },
+    {
+      "name": "audit.event.wake_resumed",
+      "ok": true,
+      "detail": "[{\"id\":5,\"ts\":\"2026-12-20T08:25:35.822Z\",\"attempt\":null,\"event\":\"pump.wake_resumed\",\"actor\":\"pump\",\"detail\":{\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"cwd\":\"/tmp/d1-drill-LhYNMA/work/project\",\"status\":201,\"boot\":false,\"attempts\":1,\"refsHash\":\"e23a33aece0a7f66\"}}]"
+    },
+    {
+      "name": "replay.queue.same-id.exit0",
+      "ok": true,
+      "detail": "rc=0 out=queued id=taskboard:t-20261220-5f8af3:1:done:v2 session=11111111-1111-4111-8111-111111111111 file=/tmp/d1-drill-LhYNMA/mailbox/pending/11111111-1111-4111-8111-111111111111/taskboard:t-20261220-5f8af3:1:done:v2.json"
+    },
+    {
+      "name": "replay.drain-once.rc0",
+      "ok": true,
+      "detail": "rc=0 err="
+    },
+    {
+      "name": "replay.no-duplicate-delivery",
+      "ok": true,
+      "detail": "[{\"source\":\"drain-once\",\"pid\":4023959,\"sid\":\"11111111-1111-4111-8111-111111111111\",\"sent\":0,\"texts\":[],\"at\":\"2026-12-20T08:25:33.215Z\"}]"
+    },
+    {
+      "name": "replay.pending-dropped",
+      "ok": true,
+      "detail": "pending="
+    },
+    {
+      "name": "replay.waiting-revoked",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "seed2.queue-if-offline.exit0",
+      "ok": true,
+      "detail": "rc=0 out=queued id=msg-d1-live-2 session=11111111-1111-4111-8111-111111111111 file=/tmp/d1-drill-LhYNMA/mailbox/pending/11111111-1111-4111-8111-111111111111/msg-d1-live-2.json err="
+    },
+    {
+      "name": "alreadyLive.no-post-no-spawn",
+      "ok": true,
+      "detail": "summary={\"enabled\":true,\"candidates\":1,\"attempted\":0,\"resumed\":0,\"deferred\":0,\"failed\":0,\"rejected\":1,\"skipped\":0} posts=0 spawns=1"
+    },
+    {
+      "name": "alreadyLive.pending-kept",
+      "ok": true,
+      "detail": "pending=msg-d1-live-2.json"
+    },
+    {
+      "name": "alreadyLive.drain-not-rerun",
+      "ok": true,
+      "detail": "drainLines=1"
+    },
+    {
+      "name": "alreadyLive.rejected-event",
+      "ok": true,
+      "detail": "[\"already-live\"]"
+    },
+    {
+      "name": "optout.seed.pending",
+      "ok": true,
+      "detail": "pending=taskboard:t-20261220-53eb18:1:done:v2.json waiting=1"
+    },
+    {
+      "name": "optout.enabled-false-zero-calls",
+      "ok": true,
+      "detail": "summary={\"enabled\":false,\"candidates\":0,\"attempted\":0,\"resumed\":0,\"deferred\":0,\"failed\":0,\"rejected\":0,\"skipped\":0} calls=0"
+    },
+    {
+      "name": "optout.no-spawn-pending-kept",
+      "ok": true,
+      "detail": "spawns=0 pending=1"
+    },
+    {
+      "name": "optout.waiting-kept",
+      "ok": true,
+      "detail": "[{\"source\":\"mailbox\",\"since\":\"2026-12-20T08:25:35.287Z\",\"deadline\":\"2026-12-27T08:25:35.287Z\",\"ref\":\"taskboard:t-20261220-53eb18:1:done:v2\"}]"
+    },
+    {
+      "name": "neg.seed.inactive",
+      "ok": true,
+      "detail": "pending=1 waiting=1"
+    },
+    {
+      "name": "neg.seed.handed",
+      "ok": true,
+      "detail": "pending=1 waiting=1"
+    },
+    {
+      "name": "neg.seed.unknown",
+      "ok": true,
+      "detail": "pending=1 waiting=1"
+    },
+    {
+      "name": "neg.no-post",
+      "ok": true,
+      "detail": "posts=0 calls=GET http://127.0.0.1:42019/v1/sessions?limit=1000 | GET http://127.0.0.1:42019/v1/sessions/55555555-5555-4555-8555-555555555555"
+    },
+    {
+      "name": "neg.attempted-zero",
+      "ok": true,
+      "detail": "{\"enabled\":true,\"candidates\":3,\"attempted\":0,\"resumed\":0,\"deferred\":0,\"failed\":0,\"rejected\":3,\"skipped\":0}"
+    },
+    {
+      "name": "neg.rejected-reasons",
+      "ok": true,
+      "detail": "[[\"inactive\"],[\"handed-off\"],[\"unknown\"]]"
+    },
+    {
+      "name": "neg.no-spawn-no-new-session",
+      "ok": true,
+      "detail": "spawns=0/0/0"
+    },
+    {
+      "name": "neg.pending-kept",
+      "ok": true,
+      "detail": "pending=1/1/1"
+    }
+  ],
+  "failures": 0,
+  "totals": {
+    "spawnMain": 1,
+    "drainMainLines": 1,
+    "drainMainSent": 1,
+    "duplicateDrainSent": 0,
+    "positivePosts": 1,
+    "alreadyLivePosts": 0,
+    "negativePosts": 0,
+    "negativeFetches": 2
+  }
+}

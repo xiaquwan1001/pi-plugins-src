@@ -1,0 +1,13 @@
+background_time=2026-12-20T08:25:31Z
+drill_tmp=/tmp/d1-drill-LhYNMA
+prod_token_sha256=314cf8d6916e6d384ee478831d60cd7e2b73a49ec56ec93f20a8c09ce165546e
+prod_handoffs_sha256=c0b9f964b0b8fea0e6671339295070770063d17a10a7a8b9484c351e665e4824
+prod_auto_files=163
+prod_mailbox_pending=0
+== after ==
+finished_time=2026-12-20T08:25:34Z
+prod_token_sha256=314cf8d6916e6d384ee478831d60cd7e2b73a49ec56ec93f20a8c09ce165546e (before=314cf8d6916e6d384ee478831d60cd7e2b73a49ec56ec93f20a8c09ce165546e)
+prod_handoffs_sha256=c0b9f964b0b8fea0e6671339295070770063d17a10a7a8b9484c351e665e4824 (before=c0b9f964b0b8fea0e6671339295070770063d17a10a7a8b9484c351e665e4824)
+prod_auto_files=163
+prod_mailbox_pending=0
+drill_port=42019 (must != 6768)

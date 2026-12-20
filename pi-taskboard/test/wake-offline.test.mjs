@@ -21,8 +21,8 @@ function response(status, body) {
 }
 
 /** 假 hub gateway：记录每次请求；GET /v1/sessions 返回当前 sessions；POST /v1/sessions 走 postHandler。 */
-function makeHubFake({ sessions = [], detail = {}, postHandler } = {}) {
-	const state = { sessions: sessions.map((row) => ({ ...row })), detail: { ...detail } };
+function makeHubFake({ sessions = [], detail = {}, postHandler, truncated = false } = {}) {
+	const state = { sessions: sessions.map((row) => ({ ...row })), detail: { ...detail }, truncated };
 	const calls = [];
 	const fetchImpl = async (url, init = {}) => {
 		const method = String(init.method ?? "GET").toUpperCase();
@@ -36,7 +36,7 @@ function makeHubFake({ sessions = [], detail = {}, postHandler } = {}) {
 			return response(entry.status ?? 200, entry.body);
 		}
 		if (method === "GET" && url.includes("/v1/sessions")) {
-			return response(200, { sessions: state.sessions, total: state.sessions.length, truncated: false });
+			return response(200, { sessions: state.sessions, total: state.sessions.length, truncated: state.truncated === true });
 		}
 		if (method === "POST" && url.endsWith("/v1/sessions")) {
 			if (typeof postHandler === "function") return postHandler(body, calls);
@@ -51,6 +51,9 @@ function makeHubFake({ sessions = [], detail = {}, postHandler } = {}) {
 		gets: () => calls.filter((call) => call.method === "GET"),
 		setSessions: (next) => {
 			state.sessions = next.map((row) => ({ ...row }));
+		},
+		setTruncated: (next) => {
+			state.truncated = next === true;
 		},
 	};
 }
@@ -212,7 +215,7 @@ test("Q3 正控/阴控：429 退避尊重 retryAfterMs + 每会话冷却 + 重�
 	g.env.PI_TASKBOARD_WAKE_COOLDOWN_MS = "1000";
 	const { task } = seedOfflineNotify(g, "sess-off");
 	const hub = makeHubFake({
-		sessions: [{ id: "sess-off", live: false, inactive: false }],
+		sessions: [{ id: "sess-off", cwd: g.cwd, live: false, inactive: false }],
 		postHandler: () => response(429, { error: { code: "too_many_live", message: "too many live" }, retryAfterMs: 120_000 }),
 	});
 	const tick = async (now) => {
@@ -249,7 +252,7 @@ test("Q3 正控：409 无 retryAfterMs 走默认退避 / 冷却；冷却内不�
 	g.env.PI_TASKBOARD_WAKE_BACKOFF_MS = "60000";
 	seedOfflineNotify(g, "sess-off");
 	const hub = makeHubFake({
-		sessions: [{ id: "sess-off", live: false, inactive: false }],
+		sessions: [{ id: "sess-off", cwd: g.cwd, live: false, inactive: false }],
 		postHandler: () => response(409, { error: { code: "session_locked", message: "busy" } }),
 	});
 	const w1 = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
@@ -292,7 +295,7 @@ test("Q3 正控：每小时上限（countSpawnsThisHour spawn 预算 + 唤醒次
 		g.env.PI_TASKBOARD_WAKE_MAX_PER_HOUR = "1";
 		const { task } = seedOfflineNotify(g, "sess-off");
 		const hub = makeHubFake({
-			sessions: [{ id: "sess-off", live: false, inactive: false }],
+			sessions: [{ id: "sess-off", cwd: g.cwd, live: false, inactive: false }],
 			postHandler: () => response(429, { error: { code: "too_many_live", message: "busy" }, retryAfterMs: 1000 }),
 		});
 		const w1 = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
@@ -323,8 +326,8 @@ test("Q3 正控：waiter 清理后不再作为候选（普通 mailbox waiting �
 	writeWaitingForSession("sess-unmanaged", { source: "mailbox", ref: "msg-x", since: new Date(T0).toISOString(), deadline: new Date(T0 + 7 * 24 * 3600_000).toISOString() }, { env: g.env });
 	const hub = makeHubFake({
 		sessions: [
-			{ id: "sess-unmanaged", live: false, inactive: false },
-			{ id: "sess-off", live: false, inactive: false },
+			{ id: "sess-unmanaged", cwd: g.cwd, live: false, inactive: false },
+			{ id: "sess-off", cwd: g.cwd, live: false, inactive: false },
 		],
 	});
 	const wake0 = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
@@ -337,4 +340,149 @@ test("Q3 正控：waiter 清理后不再作为候选（普通 mailbox waiting �
 	assert.equal(wake1.resumed, 1);
 	assert.equal(hub.posts().length, 1);
 	assert.deepEqual(hub.posts()[0].body, { id: "sess-off", cwd: g.cwd });
+});
+
+test("Q3 正控/阴控：hub 行 cwd 为真源，与 taskboard DB cwd 不一致硬拒 cwd_mismatch（0 POST）", async (t) => {
+	await t.test("positive: hub row cwd == DB cwd ⇒ POST body 用 hub 行 cwd", async (st) => {
+		const g = setupBoard(st);
+		seedOfflineNotify(g, "sess-off");
+		const hub = makeHubFake({ sessions: [{ id: "sess-off", cwd: g.cwd, live: false, inactive: false }] });
+		const wake = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
+		assert.equal(wake.resumed, 1);
+		assert.equal(hub.posts().length, 1);
+		assert.deepEqual(hub.posts()[0].body, { id: "sess-off", cwd: g.cwd });
+	});
+
+	await t.test("negative: hub row cwd differs ⇒ cwd_mismatch，0 POST", async (st) => {
+		const g = setupBoard(st);
+		const other = path.join(g.dir, "other-project");
+		fs.mkdirSync(other, { recursive: true });
+		const { task } = seedOfflineNotify(g, "sess-off");
+		const hub = makeHubFake({ sessions: [{ id: "sess-off", cwd: other, live: false, inactive: false }] });
+		const wake = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
+		assert.equal(wake.attempted, 0);
+		assert.equal(wake.resumed, 0);
+		assert.equal(hub.posts().length, 0, "cwd mismatch must never POST");
+		const rejected = wakeEvents(task.id, g.env, "pump.wake_rejected").filter((e) => e.detail?.reason === "cwd_mismatch");
+		assert.equal(rejected.length, 1);
+		assert.equal(rejected[0].detail.hubCwd, other);
+	});
+
+	await t.test("negative: hub row missing cwd ⇒ cwd_mismatch，0 POST", async (st) => {
+		const g = setupBoard(st);
+		const { task } = seedOfflineNotify(g, "sess-off");
+		const hub = makeHubFake({ sessions: [{ id: "sess-off", live: false, inactive: false }] });
+		const wake = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
+		assert.equal(wake.attempted, 0);
+		assert.equal(hub.posts().length, 0);
+		const rejected = wakeEvents(task.id, g.env, "pump.wake_rejected").filter((e) => e.detail?.reason === "cwd_mismatch");
+		assert.equal(rejected.length, 1);
+	});
+});
+
+test("Q3 正控/阴控：no-drain-progress 同一 refs 连续 resume 2 次后停，refs 变化后恢复", async (t) => {
+	const g = setupBoard(t);
+	g.env.PI_TASKBOARD_WAKE_COOLDOWN_MS = "1000";
+	const { task } = seedOfflineNotify(g, "sess-off");
+	const hub = makeHubFake({ sessions: [{ id: "sess-off", cwd: g.cwd, live: false, inactive: false }] });
+	const tick = (now) => pumpOnce({ env: g.env, now, wakeFetchImpl: hub.fetchImpl }).wake;
+
+	const w1 = await tick(T0 + 3000);
+	assert.equal(w1.resumed, 1);
+	assert.equal(hub.posts().length, 1);
+	const w2 = await tick(T0 + 3000 + 2000);
+	assert.equal(w2.resumed, 1);
+	assert.equal(hub.posts().length, 2);
+	// 连续 2 次同 refs resume 且 refs 未变 ⇒ 第 3 拍起硬拒 no-drain-progress，不再 POST。
+	const w3 = await tick(T0 + 3000 + 4000);
+	assert.equal(w3.attempted, 0);
+	assert.equal(w3.resumed, 0);
+	assert.equal(hub.posts().length, 2, "no-drain-progress must stop further POST");
+	const rejected = wakeEvents(task.id, g.env, "pump.wake_rejected").filter((e) => e.detail?.reason === "no-drain-progress");
+	assert.equal(rejected.length, 1);
+	assert.equal(rejected[0].detail.staleResumes, 2);
+	assert.match(rejected[0].detail.refsHash, /^[0-9a-f]{16}$/);
+	const resumed = wakeEvents(task.id, g.env, "pump.wake_resumed");
+	assert.equal(resumed.length, 2);
+	assert.equal(resumed[0].detail.refsHash, rejected[0].detail.refsHash);
+
+	// refs 变化（有新消息）⇒ 指纹变化 ⇒ 清零恢复，可再次 resume。
+	const { writeWaitingForSession } = await import("../../pi-auto-core/index.mjs");
+	writeWaitingForSession(
+		"sess-off",
+		{ source: "mailbox", ref: "msg-second", since: new Date(T0 + 5000).toISOString(), deadline: new Date(T0 + 7 * 24 * 3600_000).toISOString() },
+		{ env: g.env },
+	);
+	const w4 = await tick(T0 + 3000 + 6000);
+	assert.equal(w4.resumed, 1);
+	assert.equal(hub.posts().length, 3);
+});
+
+test("Q3 阴控/正控：列表 truncated 时不翻页，非 readOnly 详情（窗口外会话）不得误 POST", async (t) => {
+	await t.test("negative: truncated list + detail 200 non-readOnly ⇒ unknown 硬拒（0 POST）", async (st) => {
+		const g = setupBoard(st);
+		const { task } = seedOfflineNotify(g, "sess-off");
+		const hub = makeHubFake({
+			sessions: [{ id: "sess-other", cwd: g.cwd, live: false, inactive: false }],
+			truncated: true,
+			detail: { "sess-off": { status: 200, body: { session: { id: "sess-off", cwd: g.cwd }, live: false, readOnly: false } } },
+		});
+		const wake = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
+		assert.equal(wake.attempted, 0);
+		assert.equal(hub.posts().length, 0, "truncated list must not lead to POST for window-excluded session");
+		assert.equal(hub.gets().filter((c) => c.url.includes("/v1/sessions/")).length, 1, "single detail probe only, no pagination");
+		const rejected = wakeEvents(task.id, g.env, "pump.wake_rejected").filter((e) => e.detail?.reason === "unknown");
+		assert.equal(rejected.length, 1);
+		assert.equal(rejected[0].detail.truncated, true);
+	});
+
+	await t.test("positive: truncated list 但命中目标行 ⇒ 正常预检并 POST", async (st) => {
+		const g = setupBoard(st);
+		seedOfflineNotify(g, "sess-off");
+		const hub = makeHubFake({
+			sessions: [
+				{ id: "sess-other", cwd: g.cwd, live: false, inactive: false },
+				{ id: "sess-off", cwd: g.cwd, live: false, inactive: false },
+			],
+			truncated: true,
+		});
+		const wake = await pumpOnce({ env: g.env, now: T0 + 3000, wakeFetchImpl: hub.fetchImpl }).wake;
+		assert.equal(wake.resumed, 1);
+		assert.equal(hub.posts().length, 1);
+	});
+});
+
+test("CLI: pump --once await wake 汇总并写入 --json/文本输出（opt-in 关时不带 wake）", async (t) => {
+	const { main } = await import("../src/cli.mjs");
+	await t.test("opt-in 开 ⇒ JSON 含 wake 汇总（非 Promise）且文本含 wake 行", async (st) => {
+		const g = setupBoard(st);
+		seedOfflineNotify(g, "sess-off");
+		const hub = makeHubFake({ sessions: [{ id: "sess-off", cwd: g.cwd, live: false, inactive: false }] });
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = hub.fetchImpl;
+		st.after(() => {
+			globalThis.fetch = originalFetch;
+		});
+		const json = await main(["pump", "--once", "--json"], { env: g.env, now: T0 + 3000 });
+		assert.equal(json.code, 0);
+		const parsed = JSON.parse(json.stdout.trim());
+		assert.equal(parsed.ok, true);
+		assert.equal(typeof parsed.wake, "object", "wake summary must be serialized (not dropped)");
+		assert.equal(parsed.wake.resumed, 1);
+		assert.equal(parsed.wake.attempted, 1);
+
+		const text = await main(["pump", "--once"], { env: { ...g.env, PI_TASKBOARD_WAKE_COOLDOWN_MS: "1000" }, now: T0 + 3000 + 60_000 });
+		assert.equal(text.code, 0);
+		assert.match(text.stdout, /wake candidates=/);
+	});
+
+	await t.test("opt-in 关 ⇒ JSON 无 wake 字段", async (st) => {
+		const g = setupBoard(st, { optIn: null });
+		seedOfflineNotify(g, "sess-off");
+		const json = await main(["pump", "--once", "--json"], { env: g.env, now: T0 + 3000 });
+		assert.equal(json.code, 0);
+		const parsed = JSON.parse(json.stdout.trim());
+		assert.equal(parsed.ok, true);
+		assert.equal("wake" in parsed, false, "opt-in off must not expose wake field");
+	});
 });

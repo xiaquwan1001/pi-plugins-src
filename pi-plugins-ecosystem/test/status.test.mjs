@@ -81,7 +81,8 @@ test("doctor fails a declared local path that does not exist and warns on versio
 	});
 	const doctor = doctorReport(report, { exists: () => false });
 	assert.equal(doctor.counts.fail, 1);
-	assert.ok(doctor.checks.some((c) => c.level === "warn" && /0\.9\.0.*!=.*0\.14\.0/.test(c.message)));
+	const mailboxVersion = catalog.packages.find((p) => p.npm === "pi-mailbox").version.replaceAll(".", "\\.");
+	assert.ok(doctor.checks.some((c) => c.level === "warn" && new RegExp(`0\\.9\\.0.*!=.*${mailboxVersion}`).test(c.message)));
 });
 
 test("doctor reports unknown as skip, never as ok", () => {

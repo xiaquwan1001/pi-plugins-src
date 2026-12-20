@@ -64,13 +64,15 @@
 
 ## 4. 运行态读数（只读命令，2026-12-20 约 07:2x UTC）
 
+> **时间敏感读数说明**：本节所有会话数/份额类数字都是采样时刻（2026-12-20 约 07:2x UTC）的快照，随 daemon 活跃会话变动会漂移（reviewer 复测时 `liveSessions` 已为 6、presence 为 12），**不得当绝对结论**；与结论相关的静态事实（installed 0.69.0 vs 本地工作区哈希不同、旧包缺 `waitingLive`/`waiting`/`expectWakeCount`、插件侧 opt-in 未开、`waiting/by-session`/`pending` 空）均与采样时刻无关。
+
 1. **服务**：`systemctl --user is-active pi-hub` ⇒ `active`；`Main PID: 1260074`；`Active since 2026-12-20 11:59:12 CST`（早于本地 h1..h5 落盘时间 13:39–14:38）。进程命令行跑 `.../lib/node_modules/pi-hub-server/bin/pi-hub.mjs serve`（**全局安装**，不是 `~/pi-hub` 工作区）。
 2. **代码版本错位**（决定性）：
    - 全局包 `version 0.69.0`，依赖 `pi-mailbox: 0.12.3`（H-2 未部署）、`pi-auto-unattended: 7.4.0`。
    - `sha256sum`：`installed/src/server.mjs = ccc0df00…` vs 本地 `src/server.mjs = 09e1f4bb…`。
    - 全局 `server.mjs` 中 `expectWakeCount|waitingGraceMs|rowWaiting|waitingLive` 命中 **0**；全局 `auto-status.mjs` 无 `parkedStateOf`、`baseNextWakeAt` 直接取 `nextWakeAt`（`:121`，H1 未修）、`normalizeAutoDetail` 仍 `waiting = res.waiting===true || expectWake.length>0`（H3 未修）；全局 `registry.mjs:158-166` 先判 `isStaleParked`/`isStaleWaiting` 再判 `parkedExemptOf`（**D1「keepAlive 永久豁免」未部署**，stale waiting/parked 可压过 keepAlive）；全局 `handoff.mjs:176` 幂等键仍 `` `${fromId??"unattached"}:${briefHash(brief)}` ``（Q8a 拆键未部署）。
 3. **live API 读数**（`GET /v1/health` + `GET /v1/sessions?live=1`，主令牌只读）：
-   - health：`version:"0.69.0"`, `versionSkew:false`, `liveSessions:8`→随后 7（活会话变化）, `parkedLive:1`, `liveByLiveness` 某拍 `{active:4,parked:1,inactive:2}`，`autoStatus:"ok"`，`idleMs:600000`，`liveLimit:{value:30,source:"settings"}`，`waitingLive` **ABSENT**（Q10/H4 未部署）。
+   - health：`version:"0.69.0"`, `versionSkew:false`, `liveSessions:8`→随后 7（活会话变化；采样快照，reviewer 复测为 6）, `parkedLive:1`, `liveByLiveness` 某拍 `{active:4,parked:1,inactive:2}`（采样快照；reviewer 复测 `{active:5,parked:1,inactive:0}`），`autoStatus:"ok"`，`idleMs:600000`，`liveLimit:{value:30,source:"settings"}`，`waitingLive` **ABSENT**（Q10/H4 未部署）。
    - `?live=1` 每行均 **无** `waiting`/`expectWakeCount` 键（输出 `waiting=ABSENT expectWakeCount=ABSENT`）。
    - 当前 1 个 `parked` 会话为 `c4eb3c9c-…`（cwd `/home/xuqianhui/pi-hub`，`session-2705542.json` `keepAlive:true`, `idleDueAt:null`）——靠旧口径的 `keepAlive` 豁免显示 parked，恰好说明 D1 未修时的风险点。
 4. **插件侧运行态**（同样未接线）：

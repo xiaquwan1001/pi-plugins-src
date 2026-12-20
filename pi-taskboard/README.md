@@ -100,6 +100,20 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 - **失败不影响板状态与退出码**：只记 `notify.failed` event（带 reason/exitCode/message）；成功记 `notify.sent`；无订阅目标则不调用 `mailbox-send`、不记 event。
 - 边界：只经 `mailbox-send` CLI，不自己解析 mailbox 根 / 不读 presence（不新增 mailbox 根读方，`docs/ownership.md` 读者表不变）。
 
+## 回调（webhook 旁路，契约见 `docs/CALLBACK.md`）
+
+- **配置入口（仅 env，不新增 SQLite schema/列）**：`PI_TASKBOARD_CALLBACKS`（JSON 数组/对象：`url` 必填，可选 `events`/`board`/`id`/`secret`/`token`/`timeoutMs`/`maxAttempts`/`retryBackoffMs`）或 `PI_TASKBOARD_CALLBACK_URL` 单目标快捷方式（配 `PI_TASKBOARD_CALLBACK_{SECRET,TOKEN,TIMEOUT_MS,MAX_ATTEMPTS,RETRY_BACKOFF_MS}`）。空/未设 = 关（写路径零额外查询、零审计）。
+- **事件**：`create→task.created`、`claim→task.claimed`、`progress/checkpoints/note→task.progressed`、`done→task.done`、
+  `failed→task.failed`、`blocked→task.blocked`、`release/lease.reaped/reservation.expired→task.released`、
+  `unblock/retry→task.reopened`、`cancelled→task.cancelled`；`update/rotate/dep.*` 不投递；幂等重放不写新 event ⇒ 不重复投递。
+- **载荷**：`POST` JSON `{schema:"taskboard.callback.v1", id, event, rawEvent, emittedAt, board, task, actor, detail}`；
+  头 `X-Taskboard-Event`、`X-Taskboard-Delivery`（幂等键）、`X-Taskboard-Timestamp`；有 `secret` 时 `X-Taskboard-Signature: sha256=<HMAC(${timestamp}.${body})>`；有 `token` 时 `X-Taskboard-Token`。
+- **超时/重试/幂等**：单次超时 `timeoutMs`（缺省 5000）；有界重试 `maxAttempts`（缺省 2，含首次），仅网络/超时/`408`/`429`/`5xx` 重试，
+  间隔 `retryBackoffMs`（缺省 100）；重试复用同一 delivery id 与载荷（接收端按 delivery 去重）。
+- **失败隔离**：写事务提交后同步投递；任何配置/网络/超时/审计异常都被吞掉，不改主流程状态/退出码。审计 event：
+  `callback.sent`（成功）/ `callback.retry`（可重试失败且还有下次）/ `callback.failed`（最终失败或 `invalid-config`）；
+  无配置/事件过滤/board 过滤不匹配 ⇒ 零请求零审计。**不落持久 outbox**（同步 + 有界重试 + delivery 幂等；强保证消费方以 DB/show 为准），不实现具体第三方集成。
+
 ## boot（开机/预约拉起会话；调度判定归本包）
 
 `taskboard boot` 把「开机/预约按白名单拉起 hub 会话」的调度/判定从 hub 侧下沉到 pi-taskboard：
@@ -158,6 +172,10 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 | `PI_SPAWN_MAX_PER_HOUR` | `0`（不限制） | pump 预检与 pi-peer-agent 共用的每小时 spawn 上限（read ledger） |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知与 pump 复用路径调用的 mailbox CLI（测试/覆盖用） |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时（超时按未知/失败软处理） |
+| `PI_TASKBOARD_CALLBACKS` | 无 | 回调目标 JSON 数组/对象（契约见 `docs/CALLBACK.md`）；空 = 关 |
+| `PI_TASKBOARD_CALLBACK_URL` | 无 | 回调单目标快捷 URL（未设 `PI_TASKBOARD_CALLBACKS` 时生效） |
+| `PI_TASKBOARD_CALLBACK_SECRET` / `PI_TASKBOARD_CALLBACK_TOKEN` | 无 | 回调 HMAC 签名密钥 / 共享 token |
+| `PI_TASKBOARD_CALLBACK_TIMEOUT_MS` / `PI_TASKBOARD_CALLBACK_MAX_ATTEMPTS` / `PI_TASKBOARD_CALLBACK_RETRY_BACKOFF_MS` | `5000` / `2` / `100` | 单次回调超时 / 总尝试次数 / 重试间隔 |
 | `PI_TASKBOARD_BOOT_CONFIG` | 无 | boot 配置覆盖（否则 `PI_HUB_CONFIG_DIR/boot-sessions.json` 或 `~/.config/pi-hub/boot-sessions.json`） |
 | `PI_TASKBOARD_BOOT_STATE` | `<agentDir>/state/taskboard/boot-state.json` | boot 去重/日计数状态覆盖（`--state` 优先；`--config` 时默认跟随配置目录） |
 | `PI_TASKBOARD_BOOT_LIST` | `<config 同目录>/boot-list.txt` | 名单文件覆盖（`--list-file` 同；`--no-list` 关闭） |
@@ -180,7 +198,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 121 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker 与 progress/progress_note/attempt/last_error/needs/checkpoints、progress --checkpoints 正负样例/替换式写入/事件审计、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v4 迁移（含 checkpoints_json 与幂等重开）；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、enabled 缺省 false、假 hub fetch 与 CLI 接线）；扩展暴露契约（deferred/namespace、非 direct、action/参数集与 CLI 动词对齐、子进程早退、无 session_start 自动激活 tool_search/taskboard）与 pump kickoff 短指针 + 完整 brief 落盘可读
+npm test -w pi-taskboard     # 163 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker 与 progress/progress_note/attempt/last_error/needs/checkpoints、progress --checkpoints 正负样例/替换式写入/事件审计、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v4 迁移（含 checkpoints_json 与幂等重开）；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、enabled 缺省 false、假 hub fetch 与 CLI 接线）；扩展暴露契约（deferred/namespace、非 direct、action/参数集与 CLI 动词对齐、子进程早退、无 session_start 自动激活 tool_search/taskboard）与 pump kickoff 短指针 + 完整 brief 落盘可读；回调（假 HTTP 接收端：create/claim/progress/done/fail/block 签名投递与审计、done 重放不重发、失败隔离+重试复用 delivery id+接收端去重、超时不阻断主流程、4xx 不重试、非法配置/无配置/事件过滤/board 过滤阴控）
 npm run typecheck -w pi-taskboard
 ```
 
@@ -194,4 +212,5 @@ npm run typecheck -w pi-taskboard
 - `cancel` 的创建者校验属提示性（`--owner` 可被调用方声明），单用户协作环境够用。
 - `pump` 复用空闲会话只认名册里 `busy === false` 的会话（`busy` 缺失按未知，不当作空闲），并排除自动化 boot 会话、taskboard 历史里已参与过（创建/派发/claim/租约）的会话与 spawn ledger 记录的专门拉起会话（`spawn_peer_session` 的 planner/peer 等永不复用）；名册/投递均经 `mailbox-send` CLI，不自己读 presence 目录。
 - 通知是可丢旁路：`mailbox-send` 失败/缺失/目标已换实例只记 event，不重试；最坏同步阻塞为 `PI_TASKBOARD_MAILBOX_TIMEOUT_MS`；需要投递保证请以 `taskboard show`/DB 为准。
+- 回调（webhook）同样是同步可丢旁路：无持久 outbox，最坏同步阻塞 ≈ `maxAttempts × (timeoutMs + 子进程启动) + (maxAttempts-1) × retryBackoffMs`；需强投递保证时由接收端按 `X-Taskboard-Delivery` 去重并以 DB/`show` 为准。
 - 平级会话判据不可移植：不探测进程后代关系，靠名册 `self` 标记 + 子代理 run 归档 `sessionFile` 覆盖。

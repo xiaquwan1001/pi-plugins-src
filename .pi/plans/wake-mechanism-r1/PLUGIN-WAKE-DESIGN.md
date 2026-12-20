@@ -10,8 +10,8 @@
 
 **目标**：让「会话已失活、但磁盘上有写给它的待处理消息（离线 pending / waiting）」时，plugin 侧有一个**可开启、可审计、可拒绝、不会凭空造会话、不会双投、不会打转**的机制，把**同一个 sessionId** 通过 hub resume 重新拉起，由新进程 `session_start` 自行 drain 积压消息。
 
-**硬边界（沿用 Q3 冻结口径）**：
-- 不新增 hub lifecycle 端点；唤醒入口复用 `POST /v1/sessions {id, cwd}` resume（同 sessionId；**不注 prompt**；不传 `boot`）。
+**硬边界（沿用 Q3 冻结口径；D1 裁定已并入，2026-12-20）**：
+- 不新增 hub lifecycle 端点；唤醒入口复用 `POST /v1/sessions {id, cwd}` resume（同 sessionId；**不注 prompt**；不传 `boot`）；**D1 裁定**：未知 id 双保险采用该端点 **additive `resumeOnly:true`** 字段（未知 id 回 404 `unknown_session`、不新建），**不新增** `/v1/sessions/:id/wake` 端点。这是 additive 字段：不传 `resumeOnly` 的旧客户端行为不变。
 - 唤醒发起方是 plugin 持久层（不是会话内扩展——会话已死，进程内扩展不存在）。
 - **默认关闭、显式 opt-in**；失败/拒绝必须留审计；不能因为唤醒失败影响任务板/信箱主流程。
 - 不做「把手动会话拉起来聊天」式的通用拉起；只做**有持久积压、有明确目标**的唤醒。
@@ -51,9 +51,9 @@
 7. `cwd` 不存在或不在 allow/source-gate 白名单 ⇒ `cwd_missing` / `cwd_not_allowed`；
 8. 目标没有有效 `mailbox` waiting 条目（或非所选源的等待条目）⇒ 不构成候选（连预检都不发）；
 9. 主令牌缺失（只有 `PI_HUB_TOKEN`）⇒ `no-primary-token`（绝不回退窄令牌）；
-10. 预算/冷却/退避/重试上限/防循环命中 ⇒ `cooldown`/`backoff`/`retry-cap`/`hourly-cap`/`no-drain-progress`。
+10. 预算/冷却/退避/重试上限/防循环命中 ⇒ `cooldown`/`backoff`/`retry-cap`/`hourly-cap`/`spawn-hour-cap`/`no-drain-progress`（`spawn-hour-cap` 为现码 `wake-offline.mjs:278` 既有 reason，补入词表防实现/测试漏断言）。
 
-**策略归属**：**plugin = 准入与限流执行方**（读盘 waiting/DB、查 allow、预检、审计、预算）；**hub = 生命周期与状态真源**（哪些 id 存在、是否 live/readOnly/inactive/handedOffTo、是否允许 resume、429/409 语义）；hub 不需要知道触发源，也不应替 plugin 决定唤醒策略；但 hub 必须拒绝真写保护（子会话 409 已具备）并（建议）提供 `resumeOnly` 语义以避免「未知 id 新建」（§10）。
+**策略归属**：**plugin = 准入与限流执行方**（读盘 waiting/DB、查 allow、预检、审计、预算）；**hub = 生命周期与状态真源**（哪些 id 存在、是否 live/readOnly/inactive/handedOffTo、是否允许 resume、429/409 语义）；hub 不需要知道触发源，也不应替 plugin 决定唤醒策略；但 hub 必须拒绝真写保护（子会话 409 已具备）并按 **D1 裁定**在 `POST /v1/sessions` 上提供 **additive `resumeOnly:true`** 语义以避免「未知 id 新建」（§7/§10）。
 
 ---
 
@@ -77,7 +77,8 @@
    - `GET /v1/sessions?limit=1000` 一次列表（同一拍缓存）；命中行做状态校验；
    - 列表无命中 ⇒ `GET /v1/sessions/:id` 区分 `readOnly:true`（子会话）与不存在（unknown），**两者都硬拒**；
    - 新增：命中行后校验 `row.cwd` 与候选 cwd 一致（或**直接以 `row.cwd` 作为白名单判定与 POST `cwd`**）；不一致 ⇒ `cwd_mismatch` 硬拒。
-3. **防凭空造会话**：任何路径都不得对未知 id 发出 `POST /v1/sessions`；预检失败即停。插件侧无法阻止 hub 用已有 id 的孤儿/已删文件重建，故再加一道「未知 id 不 POST」+（待拍）hub 侧 `resumeOnly` 守卫。
+3. **防凭空造会话**：任何路径都不得对未知 id 发出 `POST /v1/sessions`；预检失败即停。插件侧无法阻止 hub 用已有 id 的孤儿/已删文件重建，故再加一道「未知 id 不 POST」+（**D1 裁定：已拍板**）hub 侧 `POST /v1/sessions` additive `resumeOnly:true` 守卫（未知 id 回 404 `unknown_session`、绝不新建）。
+3b. **列表截断（`truncated:true`）处理口径（写死，保守硬拒）**：`GET /v1/sessions?limit=1000` 返回 `truncated:true` 且目标不在返回窗口内时，**直接硬拒、0 POST**（归入既有 `unknown` 硬拒，审计 detail 标 `truncated:true`），**不做翻页**。理由（逻辑简单化）：上限 1000 远高于现网会话量（`liveLimit=30`），为未触发的边界引入翻页/缓存复杂度不划算；且「宁可少唤醒一次，不得误 POST」——翻页或把窗口外误判为「未命中可继续」都会增加误 POST 面。测试断言（Phase 1）：构造列表 `truncated:true` 且目标不在窗口的 fixture ⇒ 0 次 POST、事件 `pump.wake_rejected` reason=`unknown`（detail 含 `truncated:true`）；若未来真触发，再按新裁定改翻页或单条兜底。
 4. **令牌**：
    - 只用**主令牌/设备令牌**：从 `<hubConfigDir>/token`（或明确的设备令牌配置）读取、或等价鉴权；
    - **绝不使用 `PI_HUB_TOKEN` 会话窄令牌**（hub `SESSION_TOKEN_ROUTES` 只放行 `/v1/handoff*` 与 `/v1/sessions/:id/(prompt|abort|lease)`，`POST /v1/sessions` 会 403 `session_token_forbidden`）；
@@ -106,10 +107,10 @@
 **plugin 期望的 hub 契约（不新增端点，复用 resume）**：
 
 ```
-GET  /v1/sessions?limit=1000        （主令牌）→ 预检：存在、非 live、非 inactive、handedOffTo 空、非 readOnly、cwd 一致
-GET  /v1/sessions/:id               （仅列表查无时）→ 区分 readOnly(child) / 404(unknown)
-POST /v1/sessions                   （主令牌）body: {"id": "<sid>", "cwd": "<real cwd>"}
-      → 期望 201 {"session": {...}, "boot": false}；不传 boot、不传 prompt
+GET  /v1/sessions?limit=1000        （主令牌）→ 预检：存在、非 live、非 inactive、handedOffTo 空、非 readOnly、cwd 与 hub 行一致
+GET  /v1/sessions/:id               （仅列表查无时）→ 区分 readOnly(child) / 404(unknown)；列表 truncated:true 未命中 ⇒ 保守硬拒（不翻页）
+POST /v1/sessions                   （主令牌）body: {"id": "<sid>", "cwd": "<hub 行 cwd>", "resumeOnly": true}
+      → 期望 201 {"session": {...}, "boot": false}；不传 boot、不传 prompt；resumeOnly:true 时未知 id 回 404 unknown_session（不新建）
 ```
 
 - **不注 prompt**：`POST /v1/sessions/:id/prompt` 不作纯唤醒（会多注入一条 user 文本且与 pending drain 竞态，Q3 已冻结）。
@@ -119,7 +120,7 @@ POST /v1/sessions                   （主令牌）body: {"id": "<sid>", "cwd": 
   3. 唤醒方**不删 pending、不撤 waiting、不写 inbox**；撤销权只在 `pi-mailbox` drain/GC（保证「resume 成功但进程没真起来」时消息仍在）。
   4. 若进程在 drain 前又死：pending/waiting 仍在，下一次候选按 §6 冷却/`no-drain-progress` 决定是否重试；成功后 `resumed` 事件记 refs 指纹。
   5. **不做**：不绕过 `session_start` 直接往 inbox 写（会与 drain 竞态）；不把 boot-brief 当唤醒注入；不在 hub 侧抄一份 pending 消费逻辑。
-- **hub 侧若仍是「未知 id 用该 id 新建」**：plugin 只能靠预检挡；建议 hub 增加 additive `resumeOnly:true`（或 `wake:true`）语义：未知 id 回 404 `session_not_found` 而非新建，作为双保险（待拍，不新增端点）。
+- **hub 侧未知 id 双保险（D1 裁定，2026-12-20 用户拍板）**：在 `POST /v1/sessions` 增加 additive `resumeOnly:true` 字段——`resumeOnly:true` 且 id 查无时回 `404 unknown_session` 而非新建；**不新增** `/v1/sessions/:id/wake` 端点。这是 additive 字段：不传 `resumeOnly` 的旧客户端语义不变（仍是原建/续行为），不破旧客户端；对 Q3「不新增端点」的边界只是字段级扩展（见 §10 Q1）。
 
 ---
 
@@ -157,10 +158,10 @@ POST /v1/sessions                   （主令牌）body: {"id": "<sid>", "cwd": 
 - 验收：文档 grep 断言；reviewer 复核；`gateplan check`。
 - 阴控：无产品行为变化（测试基线 147/147 等不动）。
 
-**Phase 1 — 加固现有 P-4（保持默认关、不破旧测试）**
-- 改动（建议）：`wake-offline.mjs` 用 hub 行 cwd 做 allow 与 POST；新增 `cwd_mismatch` 硬拒；新增 `no-drain-progress` 闸（refs 指纹）；`resumed` 事件带 refs 指纹；`pump.mjs`/`cli.mjs` 暴露 `wake` 汇总（CLI 可 `await` 且 `--json` 含 wake，退出码仍以派发为准或可选 `--wake-strict`）。
-- 正控：离线 pending + 受管目标 ⇒ 一次 GET 预检 + 一次主令牌 `POST /v1/sessions {id,cwd}`（无 boot/prompt）且 `pump.wake_resumed`；新进程 `session_start` drain 后 waiting 撤销、pending 清空（用假件/隔离目录单测，不碰生产）。
-- 阴控：opt-in 关 ⇒ 0 网络调用；`inactive/handedOffTo/child/unknown/already-live/cwd_mismatch/非白名单/无主令牌` 全部 0 POST；`no-drain-progress` 连续同 refs resume 两次后停；`retry-cap`/`hourly-cap`/冷却内 0 POST；CLI 未开 opt-in 无 wake 字段。
+**Phase 1 — 加固现有 P-4（保持默认关、不破旧测试；P1-1 裁定：按 reviewer 推荐 (a) 三项硬化并入 B §4.2 P1 验收/阴控）**
+- 改动（建议）：`wake-offline.mjs` 用 hub 行 cwd 做 allow 与 POST；新增 `cwd_mismatch` 硬拒；新增 `no-drain-progress` 闸（refs 指纹）；`resumed` 事件带 refs 指纹；`truncated:true` 未命中保守硬拒（§5 3b）；`pump.mjs`/`cli.mjs` 暴露并 `await` `wake` 汇总（CLI `--json` 含 wake，退出码仍以派发为准或可选 `--wake-strict`）。
+- 正控：离线 pending + 受管目标 ⇒ 一次 GET 预检 + 一次主令牌 `POST /v1/sessions {id,cwd,resumeOnly:true}`（无 boot/prompt）且 `pump.wake_resumed`；pump/cli 输出含 `wake` 汇总且 cli 会 `await` 到 wake 完成；新进程 `session_start` drain 后 waiting 撤销、pending 清空（用假件/隔离目录单测，不碰生产）。
+- 阴控：opt-in 关 ⇒ 0 网络调用；`inactive/handedOffTo/child/unknown/already-live/cwd_mismatch/非白名单/无主令牌` 全部 0 POST；`no-drain-progress` 连续同 refs resume 两次后停；`retry-cap`/`hourly-cap`/`spawn-hour-cap`/冷却内 0 POST；`truncated:true` 未命中 ⇒ 0 POST；CLI 未开 opt-in 无 wake 字段。
 - 门：`node --test pi-taskboard/test/*.test.mjs` 全绿 + `contract-check` pass=34 + `boundary-gates g5` + `gate.sh --lane …` rc=0；阴性变异（去 opt-in 门/去 inactive 预检/去 already-live/去 no-drain-progress）必红并恢复 sha256。
 
 **Phase 2 — 通用唤醒（S1/S3 排队 + 独立 waker CLI）**
@@ -179,7 +180,7 @@ POST /v1/sessions                   （主令牌）body: {"id": "<sid>", "cwd": 
 
 ## 10. 待与 hub 拍板的问题清单（待定 / open questions）
 
-1. **未知 id resume 的语义**：现 `POST /v1/sessions {id,cwd}` 未知 id 会用该 id 新建（`server.mjs:3146-3160`）；plugin 预检已挡，是否请 hub 加 additive `resumeOnly:true`（未知回 404 `session_not_found`）作双保险？是否算「新增协议字段」而不违背 Q3「不新增端点」？
+1. **未知 id resume 的语义（已裁定 D1，2026-12-20 用户拍板）**：采用 **`POST /v1/sessions` additive `resumeOnly:true`**（未知 id 回 404 `unknown_session`），**不新增** `/v1/sessions/:id/wake` 端点；理由=尽可能复用现有框架、减少定义膨胀。Q3「不新增 hub lifecycle 端点」边界说明：这是**已有端点上的 additive 请求字段**，不是新端点；旧客户端不传 `resumeOnly` 时行为完全不变（不破旧客户端），因此无需重开 Q3 的端点冻结口径，仅在实现文档/协议文档记录该新增可选字段。
 2. **resume 幂等/并发**：resume 不走 `clientRequestId` 幂等（仅新建走）；同 id 并发 POST 如何防竞态（hub 侧 per-id in-flight 锁/去重，或返回 409/429 + `retryAfterMs`）？
 3. **429/409 错误体**：`POST /v1/sessions` 的 `429 too_many_live` 目前不带 `retryable/retryAfterMs`（仅 handoff 注入）；是否 additive 补 `retryable:false/true` 与 `retryAfterMs` 让 waker 自退避更准？
 4. **inactive 语义**：`resume` 成功会 `writeSessionInactive(id,false)` 清标记；但 Q3 要求硬拒 `inactive:true`。hub 行能否区分「用户显式 inactive（拒唤醒）」与「自动置位/空闲回收（可唤醒）」？或暴露 `inactiveReason`/`wakeable:boolean`（additive）？

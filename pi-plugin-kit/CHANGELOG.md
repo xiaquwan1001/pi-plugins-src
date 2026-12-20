@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.12 — 2026-12-20（版本漂移修复：补发已合并的 kit 改动）
+
+- 补发内容：`index.mjs` / `src/paths.mjs` 等 592e83c 已合并改动随本版进入 npm tarball；无新增行为变化。
+
 ## 0.6.11 — 2026-12-19（`homeDir` 导出 + 用例 73）
 
 - `homeDir(env?)` 从 `src/paths.mjs` 正式导出（barrel 39 → 40 个导出名）；`agentDir`/`expandHome` 与 `pi-auto` / `pi-wechat-gateway` / `pi-hub-client` 共用同一家目录口径（env.HOME trim 后优先，否则 os.homedir()）。

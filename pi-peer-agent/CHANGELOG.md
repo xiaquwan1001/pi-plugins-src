@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.7.1 — 2026-12-20（版本漂移修复：补发已合并的 spawn 拆分内容）
+
+- 补发内容：`src/spawn.mjs` / `src/spawn-api.mjs` 等 592e83c 已合并改动随本版进入 npm tarball；无新增行为变化。
+
 ## 0.7.0 — 2026-12-20（Q2：hub transport 传 relation=spawn）
 
 - `src/transports/hub.mjs` POST /v1/handoff payload 增 `relation:"spawn"`（`stopOld:false` 保持；hub 侧不再把父会话误写 `handedOffTo`/强制 inactive，保留血缘）。

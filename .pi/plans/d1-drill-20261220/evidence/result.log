@@ -1,0 +1,3 @@
+drill.sh exit rc=0 (driver_rc=0 isolation_rc=0)
+tmp=/tmp/d1-drill-LhYNMA
+hub_port=42019
