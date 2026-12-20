@@ -1,6 +1,6 @@
 # PLAN: 风险点收口（审计批 2/3）+ 项目元层降噪 — 2026-12-21
 
-**状态**：进行中（3 个 worker lane 并行，worktree 隔离；父会话合并 + reviewer 复核）
+**状态**：done（2026-12-21 收口；3 个 worker lane 合并 + reviewer PASS-with-notes；P2-1 已修 `dcc3087`）
 **基线**：`~/pi-plugins` HEAD `6996eae`（工作树干净）
 **上游依据**：`.pi/plans/refactor-audit-20261221/AUDIT.md`（批 1 已落地；剩余 R5 大函数拆分 + R6 契约导出漂移机检）
 **用户裁定（本轮）**：
@@ -33,4 +33,4 @@
 
 | 时间 | lane | 决定 | 依据（锚点） |
 |---|---|---|---|
-| | | 放行/退回 | gate 退出码 / diff 越界 / 产物 mtime |
+| 2026-12-21 | r1/r2/n1 | 放行（reviewer PASS with notes，无 P0/P1；3 条 P2，其中 `contract.d.mts` 已修） | 合并 `439d7ab`/`4eec2e0`/`f7763a0`；父会话 + reviewer 独立复跑 gate=3/3、verify --tests=16/16、proj-audit rc=0、build.py --check rc=0；HEAD `dcc3087` |
