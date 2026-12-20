@@ -89,10 +89,18 @@ function readSpawnRecords(env) {
 	return records;
 }
 
+function spawnSessionIdsOf(records) {
+	const out = new Set();
+	for (const record of records) {
+		if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+		const sid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
+		if (sid) out.add(sid);
+	}
+	return out;
+}
+
 /** 与 pi-peer-agent 同口径：计数判据委托 kit `countSpawnsThisHour`（`reused !== true` 且 `at ∈ [now-1h, now]`）。 */
 export const countSpawnsThisHour = (env, now) => countSpawnsInWindow(readSpawnRecords(env), now);
-
-const spawnsThisHour = countSpawnsThisHour;
 
 /**
  * spawn ledger 记录的会话集合：`<agentDir>/state/session-spawn/spawns/*.json` 的 sessionId。
@@ -102,26 +110,7 @@ const spawnsThisHour = countSpawnsThisHour;
  * 坏 JSON / 坏条目跳过（只影响本集合，其它排除源不变）。
  */
 export function spawnLedgerSessionIds(env) {
-	const dir = path.join(agentDir(env), "state", "session-spawn", "spawns");
-	let names = [];
-	try {
-		names = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
-	} catch {
-		return new Set();
-	}
-	const out = new Set();
-	for (const name of names) {
-		let record;
-		try {
-			record = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
-		} catch {
-			continue;
-		}
-		if (!record || typeof record !== "object" || Array.isArray(record)) continue;
-		const sid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
-		if (sid) out.add(sid);
-	}
-	return out;
+	return spawnSessionIdsOf(readSpawnRecords(env));
 }
 
 // 0 = 不限制（默认）；正数才启用上限。
@@ -184,9 +173,8 @@ function exclusionSessionIds(db) {
 	for (const row of db.prepare("SELECT created_by FROM tasks WHERE created_by IS NOT NULL").all()) add(row.created_by);
 	for (const row of db.prepare("SELECT worker_session_id FROM reservations WHERE worker_session_id IS NOT NULL").all()) add(row.worker_session_id);
 	for (const row of db.prepare("SELECT session_id FROM leases WHERE session_id IS NOT NULL").all()) add(row.session_id);
-	for (const row of db.prepare("SELECT actor, detail FROM events").all()) {
-		add(row.actor);
-		if (!row.detail) continue;
+	for (const row of db.prepare("SELECT DISTINCT actor FROM events WHERE actor IS NOT NULL").all()) add(row.actor);
+	for (const row of db.prepare("SELECT detail FROM events WHERE detail LIKE '%\"sessionId\"%'").all()) {
 		try {
 			const d = JSON.parse(row.detail);
 			if (d && typeof d === "object") add(d.sessionId);
@@ -310,10 +298,13 @@ export function pumpOnce(opts = {}) {
 	const spawnBin = env.PI_TASKBOARD_PEER_BIN?.trim() || "pi-peer-agent";
 	let deferDbClose = false;
 	try {
+		// spawn ledger 每拍只读一次：配额计数与复用排除集共用同一份快照（pump timer 15s 一拍）。
+		const spawnLedger = readSpawnRecords(env);
+		const spawnedThisHour = countSpawnsInWindow(spawnLedger, now);
 		if (dryRun) {
 			return withRead(db, () => {
 				const planned = [];
-				const quota = { count: spawnsThisHour(env, now), limit: spawnQuota(env) };
+				const quota = { count: spawnedThisHour, limit: spawnQuota(env) };
 				const allow = readAllowFile(env);
 				// dryRun 不写 reservation ⇒ 自己维护“已计划占用”的板/全局并发，才能和真实 picks 对上。
 				const plannedBoards = new Map();
@@ -346,7 +337,7 @@ export function pumpOnce(opts = {}) {
 			const reapNotifications = [];
 			const picks = withTx(db, () => {
 				reapForPump(db, { now, host: opts.host ?? os.hostname(), notifications: reapNotifications });
-				const quota = { count: spawnsThisHour(env, now), limit: spawnQuota(env) };
+				const quota = { count: spawnedThisHour, limit: spawnQuota(env) };
 				const allow = readAllowFile(env);
 				const chosen = [];
 				for (const task of readyTasks(db)) {
@@ -381,7 +372,7 @@ export function pumpOnce(opts = {}) {
 			}
 			let peersCache = null;
 			const usedReuseSessions = new Set(exclusionSessionIds(db));
-			for (const sid of spawnLedgerSessionIds(env)) usedReuseSessions.add(sid);
+			for (const sid of spawnSessionIdsOf(spawnLedger)) usedReuseSessions.add(sid);
 			const mailboxTimeoutMs = opts.mailboxTimeoutMs;
 			const getPeers = () => {
 				if (peersCache === null) {
@@ -552,7 +543,7 @@ export function pumpOnce(opts = {}) {
 				const allow = readAllowFile(env);
 				const wakeOpts = {
 					allowed: (cwd) => workspaceAllowed(allow, cwd),
-					spawnsThisHour: spawnsThisHour(env, now),
+					spawnsThisHour: spawnedThisHour,
 					spawnLimit: spawnQuota(env),
 					fetchImpl: opts.wakeFetchImpl,
 					timeoutMs: opts.wakeTimeoutMs,

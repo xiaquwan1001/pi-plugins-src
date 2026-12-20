@@ -25,7 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { appendAuditLine, bootMarker, procStart } from "pi-plugin-kit";
+import { DEFAULT_LOG_MAX_BYTES, appendAuditLine, bootMarker, procStart } from "pi-plugin-kit";
 import { isStaleContextError } from "pi-session-inject";
 
 import {
@@ -39,9 +39,6 @@ import {
 	resolveLabels,
 	writePresenceFile,
 } from "../src/registry.mjs";
-
-/** 日志轮转阈值（与 pi-mailbox / pi-peer-agent 的旁路日志同值）。 */
-const LOG_MAX_BYTES = 2 * 1024 * 1024;
 
 /** 当前交互会话的运行时状态；心跳 timer 与事件共用这一份。 */
 type RegistryState = {
@@ -76,7 +73,7 @@ function pollingDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /** 追加一行 JSONL 到 `<root>/logs/<kind>.log`（best-effort；走 kit 的唯一名轮转）。 */
 function logFile(kind: string, fields: Record<string, unknown>, root: string = registryRoot()): void {
-	appendAuditLine(path.join(root, "logs", `${kind}.log`), { pid: process.pid, ...fields }, { maxBytes: LOG_MAX_BYTES });
+	appendAuditLine(path.join(root, "logs", `${kind}.log`), { pid: process.pid, ...fields }, { maxBytes: DEFAULT_LOG_MAX_BYTES });
 }
 
 /** 标签文件上限（日志字段用；与 resolveLabels 同口径）。 */

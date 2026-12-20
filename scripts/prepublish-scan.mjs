@@ -22,11 +22,11 @@
  * 退出码：0 干净 / 1 有 block（或 --strict 下的 advisory / 自测失败） / 2 用法或环境错误。
  */
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { SELF_ALLOW_FILES, SELF_TEST_EXTRA, jsonHits, lineHits, loadRules } from './private-patterns.mjs'
+import { SELF_ALLOW_FILES, SELF_TEST_EXTRA, jsonHits, lineHits, loadRules, walk } from './private-patterns.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // 默认集合从 workspaces 现读：新增 workspace 自动进扫描面（写死清单一定会漏掉下一个包）。
@@ -189,16 +189,6 @@ function scanPackage(dir, rules) {
     scanFile(join(absDir, rel), rel, [...rules.contentRules, ...rules.advisoryRules], hits)
   }
   return { dir, name, version, fileCount: files.length, hits }
-}
-
-function walk(dir, rel = '', out = []) {
-  for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
-    const next = rel ? `${rel}/${entry.name}` : entry.name
-    if (entry.name === '.git') continue
-    if (entry.isDirectory()) walk(dir, next, out)
-    else if (entry.isFile()) out.push(next)
-  }
-  return out
 }
 
 function scanTree(dir, rules) {

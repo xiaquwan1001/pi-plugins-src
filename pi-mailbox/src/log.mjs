@@ -9,11 +9,11 @@
  */
 import path from "node:path";
 
-import { appendAuditLine, rotateLogUnique } from "pi-plugin-kit";
+import { DEFAULT_LOG_MAX_BYTES, appendAuditLine, rotateLogUnique } from "pi-plugin-kit";
 
 import { logsDir } from "./paths.mjs";
 
-export const LOG_MAX_BYTES = 2 * 1024 * 1024;
+export const LOG_MAX_BYTES = DEFAULT_LOG_MAX_BYTES;
 /** 轮转出来的历史文件（`<kind>.log.<pid>`）保留期：留一周够追现场，不能无界长。 */
 const ROTATED_KEEP_MS = 7 * 86_400_000;
 
