@@ -422,7 +422,7 @@ function fakeCtx({ sessionId = "sess-1", sessionFile = "/tmp/sess-1.jsonl", getC
 }
 
 test("sessionIdentity：正常 ctx —— pid/sessionId/sessionFile/cwd + boot 字段", () => {
-	const id = sessionIdentity(fakeCtx());
+	const id = sessionIdentity(fakeCtx(), {});
 	assert.equal(id.pid, process.pid);
 	assert.equal(id.sessionId, "sess-1");
 	assert.equal(id.sessionFile, "/tmp/sess-1.jsonl");
@@ -434,12 +434,12 @@ test("sessionIdentity：正常 ctx —— pid/sessionId/sessionFile/cwd + boot �
 });
 
 test("sessionIdentity：getCwd 为空时退回 ctx.cwd，都取不到给 null（不编包内兜底值）", () => {
-	assert.equal(sessionIdentity(fakeCtx({ getCwd: "", cwd: "/w2" })).cwd, "/w2");
-	const noManager = sessionIdentity({ cwd: "/w3" });
+	assert.equal(sessionIdentity(fakeCtx({ getCwd: "", cwd: "/w2" }), {}).cwd, "/w2");
+	const noManager = sessionIdentity({ cwd: "/w3" }, {});
 	assert.equal(noManager.cwd, "/w3");
 	assert.equal(noManager.sessionId, null, "没有 sessionManager ⇒ null（不用 \"unknown\"/\"__global__\" 这类自造值）");
 	assert.equal(noManager.sessionFile, null);
-	assert.equal(sessionIdentity({ sessionManager: { getSessionId: () => "", getSessionFile: () => null } }).sessionId, null);
+	assert.equal(sessionIdentity({ sessionManager: { getSessionId: () => "", getSessionFile: () => null } }, {}).sessionId, null);
 });
 
 test("sessionIdentity：失效 ctx（getter 一碰就抛）不抛，字段给 null", () => {
@@ -466,11 +466,11 @@ test("sessionIdentity：失效 ctx（getter 一碰就抛）不抛，字段给 nu
 	});
 	let id;
 	assert.doesNotThrow(() => {
-		id = sessionIdentity(throwingCtx);
+		id = sessionIdentity(throwingCtx, {});
 	});
 	assert.deepEqual(id, { pid: process.pid, sessionId: null, sessionFile: null, cwd: null, boot: false, bootSession: null });
-	assert.doesNotThrow(() => sessionIdentity(undefined));
-	assert.deepEqual(sessionIdentity(null).sessionId, null);
+	assert.doesNotThrow(() => sessionIdentity(undefined, {}));
+	assert.deepEqual(sessionIdentity(null, {}).sessionId, null);
 });
 
 test("deliverAsOf：消息字段 > PI_MAILBOX_DELIVER > 默认 steer", () => {
