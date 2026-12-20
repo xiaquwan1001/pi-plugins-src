@@ -19,7 +19,7 @@
 |---|---|---|---|---|---|
 | r1 | worker | `pi-taskboard/src/**`、`pi-taskboard/test/**`、`pi-auto/src/**`、`pi-auto/test/**`、`registry.tsv`（仅测试计数行）、`.pi/plans/risk-prune-20261221/LANE-r1.md` | `bash .pi/plans/risk-prune-20261221/gate.sh --lane r1` | — | 无 |
 | r2 | worker | `pi-session-integrity/src/**`、`pi-session-integrity/test/**`、`pi-mailbox/src/**`、`pi-mailbox/test/**`、`pi-agent-handoff/src/**`、`pi-agent-handoff/test/**`、`registry.tsv`（仅测试计数行）、`.pi/plans/risk-prune-20261221/LANE-r2.md` | `bash .pi/plans/risk-prune-20261221/gate.sh --lane r2` | — | 无 |
-| n1 | worker | `.pi/plans/**`（保留本次 `risk-prune-20261221/**`）、`.pi/evidence/**`、`.pi/memory/**`、`.pi/boot/pointers`、`archive/**`、`sessions.md`、`docs/**`、`*/docs/**`、`*/CHANGELOG.md`、根 `README.md`/`build.py`（仅链接/生成修正）、`.pi/plans/risk-prune-20261221/LANE-n1.md` | `bash .pi/plans/risk-prune-20261221/gate.sh --lane n1` | — | 无 |
+| n1 | worker | `.pi/plans/**`（保留本次 `risk-prune-20261221/**`）、`.pi/evidence/**`、`.pi/memory/**`、`.pi/boot/pointers`、`archive/**`、`sessions.md`、`docs/**`、`*/docs/**`、`*/CHANGELOG.md`、根 `README.md`/`build.py`（仅链接/生成修正）、`scripts/README.md`（仅补 `gate-docs.sh`/`docs-manifest.sh` 两行索引，父会话裁定 A 放行）、`.pi/plans/risk-prune-20261221/LANE-n1.md` | `bash .pi/plans/risk-prune-20261221/gate.sh --lane n1` | — | 无 |
 
 ## 复核安排（规则 7）
 
