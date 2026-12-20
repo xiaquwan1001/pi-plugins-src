@@ -9,7 +9,7 @@ pi-plugins            # 总表（含安装方式 / 版本 / 相关会话数）
 pi-plugins path loop  # 模糊匹配名字 -> 打印绝对路径（cd 过去）
 pi-plugins sessions   # 每个项目哪些会话做过它
 pi-plugins doctor     # 路径 / git 状态 / settings.json 接线体检
-pi-plugins refresh    # 改完 registry.tsv 重建本文件 + sessions.md，并把新会话实体搬进来
+pi-plugins refresh    # 改完 registry.tsv 重建本文件，并把新会话实体搬进来
 pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）
 
 ```bash
@@ -17,7 +17,7 @@ bash tools/verify.sh                         # 仓根单入口：契约 + 发布
 npm install                                  # 一次装全部 workspace（含 workspace 互相链接）
 npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）
 node tests/contracts/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）
-bash archive/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真发用 --publish）
+bash scripts/check-release-face.sh --offline                # 发布面自检（registry↔package.json）
 ```
 ```
 
@@ -133,6 +133,4 @@ bash archive/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（
 
 - 相关性判定：会话正文里出现该项目的**入口路径**或 registry `legacy` 列的原位路径（含 `/home/xuqianhui1001/` 旧家目录变体）≥2 次
 - 换新机/搬迁前的老会话靠 legacy 路径才认得出来：新增项目时 `legacy` 列旧路径要填准
-- 收藏清单与文档对账：`sessions.md` 列出的都是已物理收藏的（含本期没进项目 top-8 的那批）；末尾带 `⤬未收藏` 的是夜间 runner / 子代理转写件，只列表不搬
-- 按项目分组的会话清单：[`sessions.md`](./sessions.md)（自动生成）
 - 全库检索：`pi --resume` 的 picker（标题/项目，ctrl+s 排序）、`sess <关键词>`（正文，慢）

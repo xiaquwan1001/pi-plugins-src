@@ -3,7 +3,7 @@
 
 产物（全部只读 registry.tsv + 会话库，不碰任何项目文件）：
   README.md      总表（按 group 分组）+ 使用说明 + 会话入口
-  sessions.md    每个项目的相关开发会话（从会话 jsonl 里数真实提及）
+  sessions.md    每个项目的相关开发会话（从会话 jsonl 里数真实提及；仅 refresh 本地快照，不入库）
   会话归属      相关会话实体搬进 --home-xuqianhui-pi-plugins--/，原 slug 目录留软链
 
 用法：
@@ -529,7 +529,7 @@ def build_readme(rows):
     L.append("pi-plugins path loop  # 模糊匹配名字 -> 打印绝对路径（cd 过去）")
     L.append("pi-plugins sessions   # 每个项目哪些会话做过它")
     L.append("pi-plugins doctor     # 路径 / git 状态 / settings.json 接线体检")
-    L.append("pi-plugins refresh    # 改完 registry.tsv 重建本文件 + sessions.md，并把新会话实体搬进来")
+    L.append("pi-plugins refresh    # 改完 registry.tsv 重建本文件，并把新会话实体搬进来")
     L.append("pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）")
     L.append("")
     L.append("```bash")
@@ -537,7 +537,7 @@ def build_readme(rows):
     L.append("npm install                                  # 一次装全部 workspace（含 workspace 互相链接）")
     L.append("npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）")
     L.append("node tests/contracts/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）")
-    L.append("bash archive/plans/monorepo-20261206/release.sh --dry-run   # 发布面自检（真发用 --publish）")
+    L.append("bash scripts/check-release-face.sh --offline                # 发布面自检（registry↔package.json）")
     L.append("```")
     L.append("```")
     L.append("")
@@ -635,9 +635,6 @@ def build_readme(rows):
     L.append(f"- 相关性判定：会话正文里出现该项目的**入口路径**或 registry `legacy` 列的原位路径"
              f"（含 {LEGACY_HOME_LABEL} 旧家目录变体）≥2 次")
     L.append("- 换新机/搬迁前的老会话靠 legacy 路径才认得出来：新增项目时 `legacy` 列旧路径要填准")
-    L.append("- 收藏清单与文档对账：`sessions.md` 列出的都是已物理收藏的（含本期没进项目 top-8 的那批）；"
-             "末尾带 `⤬未收藏` 的是夜间 runner / 子代理转写件，只列表不搬")
-    L.append("- 按项目分组的会话清单：[`sessions.md`](./sessions.md)（自动生成）")
     L.append("- 全库检索：`pi --resume` 的 picker（标题/项目，ctrl+s 排序）、`sess <关键词>`（正文，慢）")
     L.append("")
     return "\n".join(L)
@@ -686,8 +683,6 @@ def main(argv):
         if not os.path.exists(os.path.join(AGENT_DIR, "settings.json")):
             print("SKIP 读不到 ~/.pi/agent/settings.json（本机外 checkout）⇒ README 接线段无从比对")
             return 77
-        if not os.path.exists(SESSIONS):
-            out.append("drift sessions.md（缺文件，先 refresh）")
         out.append(write_or_check(README, build_readme(rows), write))
     msgs = [m for m in out if m]
     print("\n".join(msgs) if msgs else "无漂移")

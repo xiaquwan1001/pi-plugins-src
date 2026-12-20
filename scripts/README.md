@@ -15,6 +15,8 @@
 | `check-night-ops.mjs` | 夜间工作服务（双机接力+无人值守）plugin/systemd 运维面只读盘点：repo 13 包与发布状态、宿主 settings/npm/CLI/linger/unit、可选 `--tablet`（ssh elden 只读）的 pi/settings/npm/relay/hub/litellm/handoff-watch/taskboard 单元与 RTC 硬口径（OnCalendar+Persistent=false+After=network-online.target）；`--selftest` 8 条阴性控制 | `node scripts/check-night-ops.mjs`（repo+宿主；有 FAIL rc=1）/ `--tablet --json`（只读连平板）/ `--selftest`；口径见 `docs/night-ops.md` |
 | `prepublish-scan.mjs` | 发布面隐私/本机路径扫描（tarball 清单、`--scan-dir` 整树、`--self-test` 规则自测） | `node scripts/prepublish-scan.mjs [--strict] [--json]` |
 | `private-patterns.mjs` | 上面那条扫描的**规则单一真源**（被 `prepublish-scan.mjs` 与导出脚本共用） | 不直接跑；`private-patterns.local.example.mjs` 是未跟踪的本机覆盖样例（复制成 `private-patterns.local.mjs`，已 gitignore，真实人名/私活名只许写这里） |
+| `gate-docs.sh` | 随包发布的非主 README 的 `.md`（`package.json.files ∩ 磁盘`，排除包根 `README.md`/`CHANGELOG.md`）A/B/C 判据：A 外部前置声明 / B `PI_*` 默认值有文档 / C 无本机绝对路径与裸相对路径（含锚名定义） | `bash scripts/gate-docs.sh`（verify 腿；`--list` 列清单；0 全过 / 1 有 FAIL / 77 清单为空） |
+| `docs-manifest.sh` | 生成上面那条门的随包 `.md` 清单（不手抄，避免第二真源；被 `gate-docs.sh` source） | `bash scripts/docs-manifest.sh` 打印清单（清单为空 exit 3）；被 `gate-docs.sh` source 取 `manifest_rows` / `manifest_abs_files` |
 | `gate-lib.sh` | 各批 `gate.sh` 共用的三态断言原语（`ok`/`bad`/`skip`/`run_boxed`/`finish`） | `source` 用，不直接跑 |
 | `export-public-snapshot.sh` | 把 HEAD 导出成可公开的干净快照（无历史、无本机路径、无内部计划/归档） | `bash scripts/export-public-snapshot.sh <输出目录>` |
 | `push-public-snapshot.sh` | 导出快照 → 幂等判树 → 以 fast-forward 提交推到公开仓 `pi-plugins-src`（**免费 CI 的落点**：私有仓 Actions 额度到顶后 private/公开的重活分工见 `.github/workflows/ci.yml` 文件头） | `bash scripts/push-public-snapshot.sh [--dry-run]`；由 `.githooks/pre-push` 在推 `main` 到 `origin` 前自动调用（逃生：`PI_SNAPSHOT_SKIP=1`） |
