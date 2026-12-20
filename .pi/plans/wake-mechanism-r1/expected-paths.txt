@@ -1,0 +1,2 @@
+# wake-mechanism-r1 write surface（只写计划目录）
+.pi/plans/wake-mechanism-r1/
