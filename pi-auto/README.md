@@ -29,7 +29,7 @@ src/
 `auto_bg` 已拆到独立 L2 包 [`pi-auto-bg`](../pi-auto-bg/)；等待件心跳（hub lease）已拆到独立 L2 包
 [`pi-auto-lease`](../pi-auto-lease/)。各包各自是独立 `pi.extensions`，同一宿主进程里
 经 `pi-auto-core` 的共享槽协作（共享 waker / waiting port / 变化监听多播）。本包只留 session / night；
-只读判活契约出口 `pi-auto-unattended/contract` 的 ABI（`AUTO_API_VERSION=2`）不变。
+只读判活契约出口 `pi-auto-unattended/contract` 的 ABI（`AUTO_API_VERSION=3`，additive：waiting/expectWake）。
 
 分层是机检的（`npm test` 的结构用例 + 跨仓 `contract-check` C8）：`kit` 不 import 单元，
 `policy` 只 import `kit`，**单元之间零 import** —— 交叉需求由入口注入 port（投递、等待件计数、清场、

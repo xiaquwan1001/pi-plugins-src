@@ -37,7 +37,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 写（转出） | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | — |
 | 写（外部） | 任意脚本（托管会话的启动器、watchdog、手工 nudge） | 同上优先级的目录 |
 
-根下四个子目录：`<root>/presence/`、`<root>/inbox/`、`<root>/logs/`、`<root>/state/`。
+根下五个子目录：`<root>/presence/`、`<root>/inbox/`、`<root>/pending/`、`<root>/logs/`、`<root>/state/`。
 `<root>/state/` 只由**读方**写（投递台账 `delivered-ids.json`，见 §2 语义 9），写方不需要知道它。
 
 ## 1. `<root>/presence/<pid>.json` —— 在线名册（一个会话一份，每 15s 刷新，退出删除）
@@ -222,6 +222,15 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
     判据只依赖**实例身份**，与 `replacedAt` / `ts` 无关（那是语义 7 的交接件口径，只管 `pi-auto` 的 handoff）。
     为什么：信箱按 `<root>/inbox/<pid>/` 分箱，`/new` 是**同 pid 换实例** —— 只按 pid 分箱时上一实例的件会投给新实例；
     `expiresAt` 是唯一原有的闸，而 `mailbox-send` 从不写它。
+
+## 2b. `<root>/pending/<sessionId>/<id>.json` —— 离线队列（C2，opt-in）
+
+`mailbox-send --queue-if-offline`（**只配 `--session-id`**）在目标不在线时把这件写入
+`<root>/pending/<sessionId>/<id>.json`（原子写，stdout 打 `queued id=… session=… file=…` 回执，exit 0）。
+消息字段与 inbox 同形（`text`/`from`/`ts`/`id`/`deliverAs`/`attachments`，默认 `--pin` 写 `toSessionId`，不写 `toPid`）。
+读方在 `session_start` 与每次 tick（`drain()` 同入口）把 `pending/<本 sessionId>/` 的文件原子认领到
+`inbox/<pid>/` 后按普通件投递；按 message `id` + sessionId 去重（已投 id 台账命中即扣下不投）；
+读方 GC 删除超过 **7 天**的 pending 文件与空目录（`collectPendingGarbage()`）。默认行为不变（不加该选项仍是 exit 3）。
 
 ## 3. 时间戳口径
 

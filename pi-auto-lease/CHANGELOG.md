@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-20（Q5：waiting 也续 lease）
+
+- `hasWaiting()` 扩为 `keepAlive && timer+bg>0` **或** 有效 `expectWake` 条数 >0（`keepAlive=false` 也续租；过期/撤回即停）；仍守 10s 默认心跳/三门槛（`PI_HUB=1`+URL+TOKEN+http(s)）/≤3s 超时/静默失败。
+- 依赖 `pi-auto-core ^0.3.0`；`turn_end`/`agent_settled` 追加 `lease.refresh()` 对齐外部写入的 waiting 文件。
+- 用例 8 → 9（keepAlive=false + 有效 waiting 续租、撤回即停阴控）。
+
 ## 0.1.0 — 2026-12-19
 
 - 首发：从 `pi-auto` 拆出的等待件心跳独立 L2 插件包（无工具/命令，仅 `session_start` / `session_shutdown` 事件）。

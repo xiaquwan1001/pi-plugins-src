@@ -39,7 +39,7 @@ export {
 	brief,
 	touchSessionLeases,
 } from "./core/lifecycle.mjs";
-export { flushNotifications } from "./core/notify.mjs";
+export { flushNotifications, retryOutbox, NOTIFY_OUTBOX_BACKOFF_MS, NOTIFY_OUTBOX_DEADLINE_MS } from "./core/notify.mjs";
 export { reapForPump, reapExpired } from "./core/reap.mjs";
 export { formatTaskTag, formatClaimText, formatListText, formatShowText, formatResultText } from "./core/format.mjs";
 export { openDb } from "./db.mjs";

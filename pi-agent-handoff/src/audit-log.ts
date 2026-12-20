@@ -67,6 +67,13 @@ export interface HandoffAuditEvent {
 	 * 只写目标本身，不写 brief 正文。
 	 */
 	goal?: string;
+	/** hub 错误体的 `retryable` / `retryAfterMs` 解析结果（Q8）。 */
+	retryable?: boolean;
+	retryAfterMs?: number;
+	/** 本次提交实际尝试次数（含首次）。 */
+	attempts?: number;
+	/** 失败分支是否已清掉 keepAlive。 */
+	clearedKeepAlive?: boolean;
 }
 
 /** `goal` 的落库口径（与 hub 侧 `links[<id>].goal` 一致）：trim 后 ≤200 字符，空串 ⇒ 不写。 */

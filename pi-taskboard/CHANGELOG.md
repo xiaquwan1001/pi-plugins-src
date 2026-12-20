@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.4.0 — 2026-12-20（C1 notify_outbox 重试 + Q4 waiting 联动）
+
+- DB `SCHEMA_VERSION` 4→5：新增 `notify_outbox` 表（message_id/task/board/attempt/event/target/payload/attempts/next_retry_at/deadline/created_at/last_error，`message_id` UNIQUE）。
+- `notify.failed` 不再只记 event：写持久 outbox 并记 `notify.queued`；`pump --once` 每拍先重试到期的 outbox 行（退避 15s→1min→5min，封顶 5min，直到 30min deadline 可 `PI_TASKBOARD_NOTIFY_DEADLINE_MS` 覆盖）；成功删行记 `notify.sent`（`retried:true`），到 deadline 删行记 `notify.expired`；dry-run 零写盘。
+- Q4 waiting 联动：任务 claim 时对 `notify_session` 写 `taskboard` expectWake（`deadline` = lease `expires_at`），heartbeat 续 deadline，release/done/fail/block/cancel/reopen 撤条目；新增依赖 `pi-auto-core ^0.3.0`。
+- 用例 121 → 124（outbox 入队/重试成功、退避序列与 deadline、waiting 写续撤）。
+
 ## 0.3.12 — 2026-12-19（schema v4 检查点 + brief 暴露进度事实）
 
 - `src/db.mjs`：`SCHEMA_VERSION` 3→4；`tasks` 新增 `checkpoints_json TEXT NOT NULL DEFAULT '[]'`，`migrateSchema` 增量加列（旧库/重复打开幂等，新库建表即含列）。

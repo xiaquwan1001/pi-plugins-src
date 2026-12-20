@@ -21,12 +21,14 @@ import {
 	addWaitingChangeListener,
 	audit,
 	cancel,
+	clearAutoControl,
 	clearSharedWaker,
 	createWaker,
 	getSharedWaker,
 	getWaitingUnit,
 	inChildProcess,
 	notifyWaitingChange,
+	offerAutoControl,
 	offerSharedWaker,
 	pruneDeadSessionStates,
 	readState,
@@ -128,6 +130,18 @@ export default function (pi: ExtensionAPI) {
 		statusSegments: () => [...(timerPort()?.statusSegments() ?? []), ...(bgPort()?.statusSegments() ?? [])],
 	});
 	rtRef = rt;
+	// Q8：失败/拒收路径的「清 keepAlive」经本控制面走 runtime（更新缓存 + 写盘 + 审计），不直写状态文件。
+	const autoControl = {
+		clearKeepAlive: (ctx: unknown, note?: string): boolean => {
+			const cur = rt.state ?? readState(process.pid);
+			if (cur?.keepAlive !== true) return false;
+			const target = (ctx as { cwd?: string; sessionManager?: unknown } | undefined)?.cwd ? ctx : rt.ctxRef;
+			if (!target) return false;
+			rt.setKeepAlive(target as Parameters<SessionRuntime["setKeepAlive"]>[0], false, "agent", note ?? "handoff-refused");
+			return true;
+		},
+	};
+	offerAutoControl(autoControl);
 
 	// 干完播报（`PI_HUB_BOOT=1` 的会话在 auto_switch off 时发一条微信）：网关 CLI 只当发送口，
 	// 不可用/超时/失败都不改 off 语义，只落审计（单元内部判位与幂等）。
@@ -237,6 +251,7 @@ export default function (pi: ExtensionAPI) {
 		bgPort()?.dispose();
 		timerPort()?.dispose(event);
 		unsubscribeWaitingChange();
+		clearAutoControl(autoControl);
 		waker.dispose();
 		const state = rt.state;
 		if (!state) return;

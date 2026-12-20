@@ -24,7 +24,10 @@ import {
   setWaitingChangeHandler,
   statePath,
   timersPath,
+  waitingPath,
   writeState,
+  writeWaitingEntry,
+  removeWaitingEntries,
 } from "../index.mjs";
 
 test("autoRoot：默认 <agentDir>/state/auto，PI_AUTO_AGENT_STATE 优先", () => {
@@ -108,8 +111,8 @@ test("会话状态：read/write/pruneDeadSessionStates 与回灌身份闸", () =
   }
 });
 
-test("判活契约：AUTO_API_VERSION=2，无状态 fail-open，keepAlive 即 parked", () => {
-  assert.equal(AUTO_API_VERSION, 2);
+test("判活契约：AUTO_API_VERSION=3，无状态 fail-open，keepAlive 即 parked", () => {
+  assert.equal(AUTO_API_VERSION, 3);
   assert.deepEqual(
     { found: describeSession({}).found, parked: sessionParked({}), problem: describeSession({}).problem },
     { found: false, parked: false, problem: "no-pid" },
@@ -134,6 +137,61 @@ test("判活契约：AUTO_API_VERSION=2，无状态 fail-open，keepAlive 即 pa
     assert.equal(live.found, true);
     assert.equal(live.parked, true);
     assert.equal(live.inactive, false);
+  } finally {
+    if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+    else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
+});
+
+test("v3 waiting：有效 expectWake ⇒ waiting/parked、reasons+waiting、inactive=false、nextWakeAt 含 deadline；过期/坏件 fail-open", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-auto-core-wait-"));
+  const saved = process.env.PI_AUTO_AGENT_STATE;
+  process.env.PI_AUTO_AGENT_STATE = root;
+  try {
+    writeState({
+      pid: process.pid,
+      cwd: "/tmp/p",
+      sessionId: "s1",
+      keepAlive: false,
+      rounds: 0,
+      outcome: "completed",
+      phase: "idle",
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const now = Date.now();
+    const deadline = new Date(now + 60_000).toISOString();
+    assert.equal(waitingPath(process.pid), join(root, "waiting", `${process.pid}.json`));
+    assert.equal(writeWaitingEntry({ pid: process.pid, sessionId: "s1", source: "taskboard", since: new Date(now).toISOString(), deadline, ref: "t-1" }), true);
+    const got = describeSession({ pid: process.pid, sessionId: "s1", now });
+    assert.equal(got.waiting, true);
+    assert.equal(got.expectWake.length, 1);
+    assert.equal(got.expectWake[0].ref, "t-1");
+    assert.equal(got.parked, true);
+    assert.ok(got.reasons.includes("waiting"));
+    assert.equal(got.inactive, false);
+    assert.equal(got.nextWakeAt, deadline);
+    // 排序稳定：mailbox < taskboard；同 source 按 ref
+    writeWaitingEntry({ pid: process.pid, sessionId: "s1", source: "mailbox", since: new Date(now).toISOString(), deadline: null, ref: "m-1" });
+    const sorted = describeSession({ pid: process.pid, sessionId: "s1", now });
+    assert.deepEqual(sorted.expectWake.map((e) => `${e.source}:${e.ref}`), ["mailbox:m-1", "taskboard:t-1"]);
+    // deadline 过期 ⇒ 过滤掉，waiting=false（没有 waiting 的 off 会话仍按旧口径 inactive）
+    const expired = describeSession({ pid: process.pid, sessionId: "s1", now: now + 120_000 });
+    assert.equal(expired.expectWake.length, 1, "deadline 过期的 taskboard 被过滤，deadline=null 的 mailbox 仍在（交 hub 30min 兜底）");
+    assert.equal(expired.waiting, true);
+    assert.equal(removeWaitingEntries({ pid: process.pid, sessionId: "s1", source: "mailbox" }), true);
+    const none = describeSession({ pid: process.pid, sessionId: "s1", now: now + 120_000 });
+    assert.equal(none.waiting, false);
+    assert.equal(none.parked, false);
+    assert.equal(none.inactive, true);
+    // 坏件 / sessionId 不匹配 / procStart 不匹配 ⇒ fail-open
+    const file = waitingPath(process.pid);
+    writeFileSync(file, "{not json");
+    assert.equal(describeSession({ pid: process.pid, sessionId: "s1" }).waiting, false);
+    writeFileSync(file, JSON.stringify({ contractVersion: 3, pid: process.pid, procStart: "999999999", sessionId: "s1", entries: [{ source: "taskboard", since: new Date().toISOString(), deadline: null }] }));
+    assert.equal(describeSession({ pid: process.pid, sessionId: "s1" }).waiting, false);
+    writeFileSync(file, JSON.stringify({ contractVersion: 3, pid: process.pid, sessionId: "s2", entries: [{ source: "taskboard", since: new Date().toISOString(), deadline: null }] }));
+    assert.equal(describeSession({ pid: process.pid, sessionId: "s1" }).waiting, false);
   } finally {
     if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
     else process.env.PI_AUTO_AGENT_STATE = saved;

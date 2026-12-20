@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.24",
+      "version": "0.3.25",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -22,7 +22,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.13.2",
+      "version": "0.14.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -94,7 +94,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.3.0",
+      "version": "7.4.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -111,7 +111,7 @@
     {
       "dir": "pi-auto-core",
       "npm": "pi-auto-core",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -125,7 +125,7 @@
     {
       "dir": "pi-auto-lease",
       "npm": "pi-auto-lease",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -190,7 +190,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.13.14",
+      "version": "0.14.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -201,7 +201,8 @@
       "requires": [
         "pi-hub-client",
         "pi-plugin-kit",
-        "pi-session-inject"
+        "pi-session-inject",
+        "pi-auto-core"
       ]
     },
     {
@@ -328,7 +329,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.6.10",
+      "version": "0.7.0",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -409,7 +410,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.3.12",
+      "version": "0.4.0",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -423,7 +424,8 @@
         "pi-hub-client",
         "pi-plugin-kit",
         "pi-session-registry",
-        "pi-source-gate"
+        "pi-source-gate",
+        "pi-auto-core"
       ]
     }
   ]

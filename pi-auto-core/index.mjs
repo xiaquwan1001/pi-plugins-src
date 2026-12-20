@@ -5,7 +5,7 @@
  *   - 状态根与审计（`autoRoot` / `statePath` / `audit`）
  *   - 会话状态契约（`AutoState` / `readState` / `writeState` / `pruneDeadSessionStates`）
  *   - 进程内投递（`createWaker` / 合并窗口）与定时句柄（`once`/`every`/`cancel`/`guard`）
- *   - 只读判活契约（`AUTO_API_VERSION=2` / `describeSession` / `sessionParked`，见 `contract.mjs`）
+ *   - 只读判活契约（`AUTO_API_VERSION=3` / `describeSession` / `sessionParked`，见 `contract.mjs`）
  *   - 跨扩展共享槽（共享 waker、waiting port、等待件变化监听多播 + 旧 changeHandler 兼容），供各独立扩展在同一进程内协作。
  */
 export {
@@ -26,6 +26,7 @@ export {
 } from "./src/paths.mjs";
 export {
 	REHYDRATE_MAX_AGE_MS,
+	clearKeepAliveState,
 	initialKeepAlive,
 	pruneDeadSessionStates,
 	readState,
@@ -39,12 +40,15 @@ export { parseAfter } from "./src/duration.mjs";
 export { inheritPolicyFor, parentSessionOf } from "./src/session-policy.mjs";
 export {
 	addWaitingChangeListener,
+	clearAutoControl,
 	clearSharedWaker,
 	clearWaitingChangeHandler,
 	clearWaitingUnit,
+	getAutoControl,
 	getSharedWaker,
 	getWaitingUnit,
 	notifyWaitingChange,
+	offerAutoControl,
 	offerSharedWaker,
 	registerWaitingUnit,
 	removeWaitingChangeListener,
@@ -64,4 +68,20 @@ export {
 	sessionParked,
 	statePath,
 	timersPath,
+	waitingPath,
 } from "./contract.mjs";
+export {
+	WAITING_SOURCES,
+	WAITING_CONTRACT_VERSION,
+	readWaitingEnvelope,
+	readWaitingEntries,
+	readWaitingEntriesForSession,
+	removeWaitingEntries,
+	removeWaitingForSession,
+	resolveSessionPid,
+	sortEntries,
+	validExpectWake,
+	waitingRoot,
+	writeWaitingEntry,
+	writeWaitingForSession,
+} from "./src/waiting.mjs";

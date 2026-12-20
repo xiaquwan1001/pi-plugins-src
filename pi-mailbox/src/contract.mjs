@@ -20,13 +20,13 @@ import path from "node:path";
 
 import { writeJsonAtomic } from "pi-plugin-kit";
 
-import { inboxRoot, logsDir, mailboxRoot } from "./paths.mjs";
+import { inboxRoot, logsDir, mailboxRoot, pendingDir } from "./paths.mjs";
 import { pidAlive, PRESENCE_REQUIRED } from "./presence.mjs";
 import { presenceDir as registryPresenceDir, readPresence } from "pi-session-registry/lib";
 
 export { writePresenceFile } from "pi-session-registry/lib";
 
-export { ensureDirs, expandHomeTilde, inboxRoot, logsDir, mailboxRoot, presenceDir } from "./paths.mjs";
+export { ensureDirs, expandHomeTilde, inboxRoot, logsDir, mailboxRoot, pendingDir, presenceDir } from "./paths.mjs";
 export { rotateLog, LOG_MAX_BYTES } from "./log.mjs";
 export { pidAlive, readPresence, PRESENCE_REQUIRED } from "./presence.mjs";
 

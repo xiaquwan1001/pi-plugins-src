@@ -79,6 +79,8 @@ pi-auto-timer	pi.extensions:./extensions/pi-auto-timer.ts	command	timer	pi-auto-
 pi-auto-timer	pi.extensions:./extensions/pi-auto-timer.ts	event	session_shutdown	pi-auto-timer/extensions/pi-auto-timer.ts:68	ok
 pi-auto-timer	pi.extensions:./extensions/pi-auto-timer.ts	event	session_start	pi-auto-timer/extensions/pi-auto-timer.ts:53	ok
 pi-auto-core	exports["."]:./index.mjs	provider	pi.auto.runtime.v1	pi-auto-core/src/ports.mjs:10	ok
+pi-auto-lease	pi.extensions:./extensions/pi-auto-lease.ts	event	turn_end	pi-auto-lease/extensions/pi-auto-lease.ts:47	ok
+pi-auto-lease	pi.extensions:./extensions/pi-auto-lease.ts	event	agent_settled	pi-auto-lease/extensions/pi-auto-lease.ts:50	ok
 pi-auto-lease	pi.extensions:./extensions/pi-auto-lease.ts	event	session_shutdown	pi-auto-lease/extensions/pi-auto-lease.ts:38	ok
 pi-auto-lease	pi.extensions:./extensions/pi-auto-lease.ts	event	session_start	pi-auto-lease/extensions/pi-auto-lease.ts:34	ok
 pi-auto-boot	pi.extensions:./extensions/pi-auto-boot.ts	event	session_shutdown	pi-auto-boot/extensions/pi-auto-boot.ts:50	ok

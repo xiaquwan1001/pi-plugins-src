@@ -16,6 +16,8 @@
  * 仍要能收工/提醒）。查找失败 = 没有交接能力，调用方退化成「写 brief + off」。
  * 将来的 provider（例如 hub 侧「建新会话 + 投 kickoff」的服务）注册同一个符号即可，调用方不用改。
  */
+import { clearKeepAliveState, getAutoControl } from "pi-auto-core";
+
 import { appendHandoffAudit, clampGoal } from "./audit-log.ts";
 import { MAX_BRIEF_BYTES, saveBrief } from "./brief.ts";
 import { closingSection, mechanicalBrief, mergeHumanSection, renewBrief, unclosedItems } from "./brief-compose.ts";
@@ -150,6 +152,8 @@ export interface ProviderDeps {
 	fetchImpl?: Parameters<typeof hubCapability>[1];
 	/** hub 能力探测的缓存时长（默认 60 s；0 = 每次都问，测试用）。 */
 	hubProbeTtlMs?: number;
+	/** 可重试错误的退避等待（测试注入；默认 setTimeout）。 */
+	sleep?: (ms: number) => Promise<void>;
 }
 
 /** pending 悬挂兜底的默认窗口：`agent_settled` 没来（宿主 abort / 崩溃路径）时别把 pending 永远挂着。 */
@@ -211,6 +215,22 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 	};
 
 	const env = deps.env ?? process.env;
+	const sleepFn = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+	/** Q8：失败/拒收路径自查自清 keepAlive（优先 pi-auto 控制面；否则核心状态写口）。 */
+	const clearKeepAliveOnRefusal = (ctx: HandoffCallerContext, note: string): boolean => {
+		try {
+			const control = getAutoControl();
+			if (control?.clearKeepAlive?.(ctx, note)) return true;
+		} catch {
+			/* 控制面异常则回落共享状态写口 */
+		}
+		try {
+			const sessionId = ctx.sessionManager?.getSessionId?.();
+			return clearKeepAliveState({ pid: process.pid, sessionId: sessionId || undefined, note });
+		} catch {
+			return false;
+		}
+	};
 	let hubCache: { at: number; endpoint: HubEndpoint; cap: HubCapability } | undefined;
 	const hubTtl = deps.hubProbeTtlMs ?? 60_000;
 
@@ -308,6 +328,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 			if (deps.config().closingGate === "block" && input.kind !== "auto") {
 				const unclosed = unclosedItems(ctx.cwd, deps.factsExec);
 				if (unclosed.length) {
+					const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, "handoff-refused:unclosed-work");
 					appendHandoffAudit(deps.stateDir, {
 						event: "refuse",
 						via,
@@ -318,6 +339,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 						briefSource: composed.source,
 						...humanAudit,
 						error: unclosed.join("; "),
+						clearedKeepAlive,
 					});
 					return {
 						ok: false,
@@ -334,6 +356,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				const briefFile = structural
 					? saveBrief(deps.briefDir, brief, { sessionId, sessionFile: ctx.sessionManager?.getSessionFile?.(), cwd: ctx.cwd, goal: input.goal }, new Date(now()))
 					: undefined;
+				const inputRefusal = ["no-brief", "brief-too-short", "brief-too-large"].includes(result.reason);
+				const clearedKeepAlive = inputRefusal ? false : clearKeepAliveOnRefusal(ctx, `handoff-refused:${result.reason}`);
 				appendHandoffAudit(deps.stateDir, {
 					event: "refuse",
 					via,
@@ -342,7 +366,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					sessionId,
 					briefBytes: result.briefBytes,
 					briefSource: composed.source,
-				...humanAudit,
+					...humanAudit,
+					clearedKeepAlive,
 				});
 				return { ok: false, reason: result.reason, message: result.message, briefFile };
 			}
@@ -370,14 +395,28 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				// hub 自己会加前缀（`【pi:handoff:kickoff】 # goal` + 来路），所以这里只发**正文**：
 				// 指针模式下正文 `指针`（全文在盘上），否则仍是 brief 全文。
 				const hubBrief = kickoff.mode === "pointer" && briefFile ? pointerBody(briefFile, result.briefBytes) : result.brief;
-				const posted = await hubSubmit(hub.endpoint, {
-					from: sessionId,
-					cwd: ctx.cwd,
-					brief: hubBrief,
-					goal: input.goal,
-					kind: input.kind,
-					stopOld: true,
-				});
+				// Q8：429/5xx/hub-unreachable 有限退避（最多 3 次重试，尊重 retryAfterMs）；400/409/门禁即时清 keepAlive。
+				let posted: Awaited<ReturnType<typeof hubSubmit>> | undefined;
+				let attempts = 0;
+				for (let retry = 0; retry <= 3; retry += 1) {
+					attempts += 1;
+					posted = await hubSubmit(hub.endpoint, {
+						from: sessionId,
+						cwd: ctx.cwd,
+						brief: hubBrief,
+						goal: input.goal,
+						kind: input.kind,
+						stopOld: true,
+						relation: "handoff",
+					});
+					if (posted.ok) break;
+					const retryableStatus = posted.status === 429 || (typeof posted.status === "number" && posted.status >= 500) || posted.reason === "hub-unreachable";
+					if (!posted.retryable || !retryableStatus || retry >= 3) break;
+					const waitMs = Math.min(Math.max(posted.retryAfterMs ?? 250 * 2 ** retry, 0), 30_000);
+					if (waitMs > 0) await sleepFn(waitMs);
+				}
+				if (!posted) posted = { ok: false, reason: "hub-unreachable", message: "no handoff attempt made", retryable: false };
+				const clearedKeepAlive = posted.ok ? false : clearKeepAliveOnRefusal(ctx, `handoff-refused:${posted.reason}`);
 				appendHandoffAudit(deps.stateDir, {
 					event: posted.ok ? "dispatch" : "refuse",
 					via,
@@ -392,8 +431,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 					// 成功/拒收都带 goal：混合链下「这次想干什么」与「被哪条判据挡下」一样重要
 					goal: clampGoal(input.goal),
 					...(posted.ok
-						? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe }
-						: { provider: "hub", reason: posted.reason, retryable: posted.retryable }),
+						? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe, attempts }
+						: { provider: "hub", reason: posted.reason, retryable: posted.retryable, ...(posted.retryAfterMs === undefined ? {} : { retryAfterMs: posted.retryAfterMs }), attempts, clearedKeepAlive }),
 				});
 				if (!posted.ok) return { ok: false, reason: posted.reason, message: posted.message, briefFile };
 				return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true, provider: "hub" };

@@ -11,6 +11,7 @@ import http from "node:http";
 import test from "node:test";
 
 import { createHost, sleep, waitFor } from "./helper.mjs";
+import { removeWaitingEntries, writeWaitingEntry } from "../../pi-auto-core/index.mjs";
 import { DEFAULT_LEASE_MS, MIN_LEASE_MS, leaseIntervalMs, leaseUrl, resolveLeaseEndpoint } from "../src/lease.ts";
 
 /** 本地 fake hub：记下每个请求的 method / url / authorization。 */
@@ -217,6 +218,33 @@ test("阴性控制：缺 PI_HUB_TOKEN / 缺 PI_HUB / 无等待件 ⇒ 0 请求�
 			idle.cleanup();
 		}
 	} finally {
+		await hub.close();
+	}
+});
+
+test("Q5 waiting：keepAlive=false 但有效 expectWake ⇒ 续 lease；过期/撤回即停", async () => {
+	const hub = await startLeaseServer();
+	const h = createHost({ on: false, sessionId: "sess-1" });
+	try {
+		armHubEnv(hub.url);
+		await h.boot({ reason: "startup" });
+		await sleep(80);
+		assert.equal(hub.requests.length, 0, "无 waiting 且 keepAlive=false ⇒ 不续租（阴控）");
+		const deadline = new Date(Date.now() + 60_000).toISOString();
+		assert.equal(
+			writeWaitingEntry({ pid: process.pid, sessionId: "sess-1", source: "taskboard", since: new Date().toISOString(), deadline, ref: "t-1" }),
+			true,
+		);
+		assert.ok(await waitFor(() => hub.requests.length >= 1, { timeoutMs: 2_000 }), "有效 waiting ⇒ keepAlive=false 也要续 lease");
+		assert.equal(hub.requests[0].url, "/v1/sessions/sess-1/lease");
+		removeWaitingEntries({ pid: process.pid, sessionId: "sess-1", source: "taskboard" });
+		await sleep(60);
+		const baseline = hub.requests.length;
+		await sleep(1_200);
+		assert.equal(hub.requests.length, baseline, "撤回 waiting 后 lease 必须停");
+	} finally {
+		try { removeWaitingEntries({ pid: process.pid, sessionId: "sess-1" }); } catch { /* ignore */ }
+		h.cleanup();
 		await hub.close();
 	}
 });

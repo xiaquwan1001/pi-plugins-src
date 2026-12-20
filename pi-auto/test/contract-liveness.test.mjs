@@ -54,14 +54,14 @@ const PID = process.pid;
 const PS = procStartOf(PID);
 const baseState = { cwd: "/w", sessionId: "s1", keepAlive: false, phase: "idle", updatedAt: new Date().toISOString(), procStart: PS };
 
-test("契约出口与版本：AUTO_API_VERSION=2，可被 CJS require() 加载", () => {
-	assert.equal(contract.AUTO_API_VERSION, 2);
+test("契约出口与版本：AUTO_API_VERSION=3，可被 CJS require() 加载", () => {
+	assert.equal(contract.AUTO_API_VERSION, 3);
 	assert.equal(contract.CONTRACT_VERSION, contract.AUTO_API_VERSION);
 	for (const name of ["autoRoot", "statePath", "timersPath", "bgIndexPath", "readAutoState", "describeSession", "sessionParked"]) {
 		assert.equal(typeof contract[name], "function", `缺出口 ${name}`);
 	}
 	const cjs = require("../src/contract.mjs");
-	assert.equal(cjs.AUTO_API_VERSION, 2);
+	assert.equal(cjs.AUTO_API_VERSION, 3);
 	assert.equal(typeof cjs.describeSession, "function");
 });
 
@@ -264,6 +264,28 @@ test("v2 nextWakeAt：idleDueAt / 最早 pending timer dueAt / 最早未结单 b
 		writeTimers(root, PID, []);
 		writeBg(root, PID, [{ id: "b2", pid: 4323, sessionId: "s1", startedAt: new Date(now).toISOString(), timeoutMs: 30_000 }]);
 		assert.equal(contract.describeSession({ pid: PID, sessionId: "s1", now }).nextWakeAt, new Date(now + 30_000).toISOString());
+	});
+});
+
+test("v3 waiting 跨包转出：有效 expectWake 驱动 parked/inactive/nextWakeAt，坏 waiting 件 fail-open", () => {
+	withRoot((root) => {
+		writeState(root, PID, baseState);
+		const now = Date.now();
+		const deadline = new Date(now + 30_000).toISOString();
+		assert.equal(contract.writeWaitingEntry({ pid: PID, sessionId: "s1", source: "mailbox", since: new Date(now).toISOString(), deadline, ref: "m1" }), true);
+		const got = contract.describeSession({ pid: PID, sessionId: "s1", now });
+		assert.equal(got.waiting, true);
+		assert.deepEqual(got.expectWake.map((e) => e.source), ["mailbox"]);
+		assert.equal(got.parked, true);
+		assert.ok(got.reasons.includes("waiting"));
+		assert.equal(got.inactive, false);
+		assert.equal(got.nextWakeAt, deadline);
+		// v2 字段语义不变
+		assert.equal(got.pendingWork, false);
+		fs.writeFileSync(contract.waitingPath(PID), "{bad");
+		const bad = contract.describeSession({ pid: PID, sessionId: "s1", now });
+		assert.equal(bad.waiting, false);
+		assert.deepEqual(bad.expectWake, []);
 	});
 });
 

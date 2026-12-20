@@ -72,6 +72,15 @@ export function inboxRoot(root = mailboxRoot()) {
 }
 
 /**
+ * `<root>/pending`：离线排队（`pending/<sessionId>/<id>.json`）。
+ * @param {string} [root]
+ * @returns {string}
+ */
+export function pendingDir(root = mailboxRoot()) {
+	return path.join(root, "pending");
+}
+
+/**
  * `<root>/logs`：`delivered.log` / `error.log` 等证据文件。
  * @param {string} [root]
  * @returns {string}
@@ -86,5 +95,5 @@ export function logsDir(root = mailboxRoot()) {
  * @returns {void}
  */
 export function ensureDirs(root = mailboxRoot()) {
-	for (const dir of [presenceDir(root), inboxRoot(root), logsDir(root)]) fs.mkdirSync(dir, { recursive: true });
+	for (const dir of [presenceDir(root), inboxRoot(root), logsDir(root), pendingDir(root)]) fs.mkdirSync(dir, { recursive: true });
 }
