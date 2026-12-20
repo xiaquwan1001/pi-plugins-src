@@ -1,0 +1,9 @@
+OK selftest:好 timer/service 全绿
+OK selftest:Persistent=true 必红
+OK selftest:After 缺 network-online 必红
+OK selftest:缺 OnCalendar 必红
+OK selftest:好 settings 全绿
+OK selftest:缺 pi-auto-boot 必红
+OK selftest:版本漂移必红
+OK selftest:库包进 settings 必红
+SUMMARY selftest pass=8 failures=0

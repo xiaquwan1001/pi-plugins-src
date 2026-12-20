@@ -1,0 +1,6 @@
+# mailbox 投递记录（2026-12-20 09:2x CST）
+night-ops-home-20261220   → pid 284739 /home/xuqianhui/.pi/agent  file=/home/xuqianhui/.pi/agent/mailbox/inbox/284739/1797729747189-5mczwc.json  rc=0
+night-ops-hub-20261220    → pid 284738 /home/xuqianhui/pi-hub       file=/home/xuqianhui/.pi/agent/mailbox/inbox/284738/1797729747231-tcldad.json  rc=0
+night-ops-home-reply-20261220 → pid 284739 /home/xuqianhui/.pi/agent file=/home/xuqianhui/.pi/agent/mailbox/inbox/284739/1797729805156-z15nyf.json rc=0
+night-ops-home-reply2-20261220 → pid 284739 /home/xuqianhui/.pi/agent file=/home/xuqianhui/.pi/agent/mailbox/inbox/284739/1797729815670-69cbio.json rc=0
+# y700-elden 协调会话 5558a770-4467-4a11-ae97-e66666bd1beb：2026-12-20 09:2x mailbox-send --list --json 总在线 5，无 y700-elden/pi-relay cwd → 未投出；清单落 docs/night-ops.md §4

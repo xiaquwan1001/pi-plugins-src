@@ -1,0 +1,13 @@
+pi-auto	ℹ tests 140 ℹ pass 140 ℹ fail 0 ℹ skipped 0 
+pi-auto-core	ℹ tests 6 ℹ pass 6 ℹ fail 0 ℹ skipped 0 
+pi-auto-boot	ℹ tests 20 ℹ pass 20 ℹ fail 0 ℹ skipped 0 
+pi-auto-timer	ℹ tests 27 ℹ pass 27 ℹ fail 0 ℹ skipped 0 
+pi-auto-bg	ℹ tests 18 ℹ pass 18 ℹ fail 0 ℹ skipped 0 
+pi-auto-lease	ℹ tests 8 ℹ pass 8 ℹ fail 0 ℹ skipped 0 
+pi-agent-handoff	ℹ tests 153 ℹ pass 147 ℹ fail 0 ℹ skipped 6 
+pi-mailbox	ℹ tests 145 ℹ pass 145 ℹ fail 0 ℹ skipped 0 
+pi-peer-agent	ℹ tests 62 ℹ pass 62 ℹ fail 0 ℹ skipped 0 
+pi-taskboard	ℹ tests 121 ℹ pass 121 ℹ fail 0 ℹ skipped 0 
+pi-session-inject	ℹ tests 18 ℹ pass 18 ℹ fail 0 ℹ skipped 0 
+pi-session-registry	ℹ tests 26 ℹ pass 26 ℹ fail 0 ℹ skipped 0 
+pi-hub-client	ℹ tests 21 ℹ pass 21 ℹ fail 0 ℹ skipped 0 

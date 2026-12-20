@@ -1,0 +1,63 @@
+PASS repo:pkg:pi-auto pi-auto-unattended@7.3.0 kind=ext
+FAIL repo:release:pi-auto-unattended install 面未发布：npm:pi-auto-unattended@7.1.1（本地 7.3.0 未发布）
+PASS repo:pkg:pi-auto-core pi-auto-core@0.2.0 kind=lib
+FAIL repo:release:pi-auto-core install 面未发布：npm:pi-auto-core@0.1.1（本地 0.2.0 未发布）
+PASS repo:pkg:pi-auto-boot pi-auto-boot@0.1.0 kind=ext
+FAIL repo:release:pi-auto-boot install 面未发布：npm:pi-auto-boot（未发布）
+PASS repo:pkg:pi-auto-timer pi-auto-timer@0.2.0 kind=ext
+FAIL repo:release:pi-auto-timer install 面未发布：npm:pi-auto-timer@0.1.1（本地 0.2.0 未发布）
+PASS repo:pkg:pi-auto-bg pi-auto-bg@0.2.0 kind=ext
+FAIL repo:release:pi-auto-bg install 面未发布：npm:pi-auto-bg@0.1.2（本地 0.2.0 未发布）
+PASS repo:pkg:pi-auto-lease pi-auto-lease@0.1.0 kind=ext
+FAIL repo:release:pi-auto-lease install 面未发布：npm:pi-auto-lease（未发布）
+PASS repo:pkg:pi-agent-handoff pi-agent-handoff@0.13.14 kind=ext
+PASS repo:release:pi-agent-handoff npm:pi-agent-handoff@0.13.14
+PASS repo:pkg:pi-peer-agent pi-peer-agent@0.6.10 kind=ext
+PASS repo:release:pi-peer-agent npm:pi-peer-agent@0.6.10 ; CLI: bin/pi-peer-agent.mjs (本机入口 ~/.pi/agent/bin/pi-peer-agent 软链 npm 包 bin)
+PASS repo:pkg:pi-mailbox pi-mailbox@0.13.2 kind=ext
+PASS repo:release:pi-mailbox npm:pi-mailbox@0.13.2 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链 npm 包 bin)
+PASS repo:pkg:pi-taskboard pi-taskboard@0.3.12 kind=ext
+PASS repo:release:pi-taskboard npm:pi-taskboard@0.3.12 ; CLI: bin/taskboard.mjs (本机入口 ~/.pi/agent/bin/taskboard 软链 npm 包 bin)
+PASS repo:pkg:pi-session-inject pi-session-inject@0.1.1 kind=lib
+PASS repo:release:pi-session-inject npm:pi-session-inject@0.1.1
+PASS repo:pkg:pi-session-registry pi-session-registry@0.1.7 kind=ext
+PASS repo:release:pi-session-registry npm:pi-session-registry@0.1.7
+PASS repo:pkg:pi-hub-client pi-hub-client@0.1.7 kind=lib
+PASS repo:release:pi-hub-client npm:pi-hub-client@0.1.7
+FAIL host:settings:pi-auto-unattended 现为 npm:pi-auto-unattended@7.1.1，期望 npm:pi-auto-unattended@7.3.0
+FAIL host:settings:pi-auto-boot 缺条目 npm:pi-auto-boot@0.1.0
+FAIL host:settings:pi-auto-timer 现为 npm:pi-auto-timer@0.1.1，期望 npm:pi-auto-timer@0.2.0
+FAIL host:settings:pi-auto-bg 现为 npm:pi-auto-bg@0.1.2，期望 npm:pi-auto-bg@0.2.0
+FAIL host:settings:pi-auto-lease 缺条目 npm:pi-auto-lease@0.1.0
+PASS host:settings:pi-agent-handoff npm:pi-agent-handoff@0.13.14
+PASS host:settings:pi-peer-agent npm:pi-peer-agent@0.6.10
+PASS host:settings:pi-mailbox npm:pi-mailbox@0.13.2
+PASS host:settings:pi-taskboard npm:pi-taskboard@0.3.12
+PASS host:settings:pi-session-registry npm:pi-session-registry@0.1.7
+FAIL host:npm:pi-auto-unattended 安装 7.1.1 ≠ workspace 7.3.0
+FAIL host:npm:pi-auto-core 安装 0.1.1 ≠ workspace 0.2.0
+FAIL host:npm:pi-auto-boot 缺安装副本 /home/xuqianhui/.pi/agent/npm/node_modules/pi-auto-boot
+FAIL host:npm:pi-auto-timer 安装 0.1.1 ≠ workspace 0.2.0
+FAIL host:npm:pi-auto-bg 安装 0.1.2 ≠ workspace 0.2.0
+FAIL host:npm:pi-auto-lease 缺安装副本 /home/xuqianhui/.pi/agent/npm/node_modules/pi-auto-lease
+PASS host:npm:pi-agent-handoff 0.13.14
+PASS host:npm:pi-peer-agent 0.6.10
+PASS host:npm:pi-mailbox 0.13.2
+PASS host:npm:pi-taskboard 0.3.12
+PASS host:npm:pi-session-inject 0.1.1
+PASS host:npm:pi-session-registry 0.1.7
+PASS host:npm:pi-hub-client 0.1.7
+PASS host:bin:mailbox-send /home/xuqianhui/.pi/agent/bin/mailbox-send
+PASS host:bin:pi-peer-agent /home/xuqianhui/.pi/agent/bin/pi-peer-agent
+PASS host:bin:taskboard /home/xuqianhui/.pi/agent/bin/taskboard
+PASS host:bin:handoff-watch /home/xuqianhui/.pi/agent/bin/handoff-watch
+PASS host:linger user=xuqianhui Linger=yes
+PASS host:unit:pi-hub.service enabled + active
+PASS host:unit:pi-relay-save.timer enabled + active
+PASS host:unit:pi-relay-inbox.timer enabled + active
+PASS host:unit:pi-handoff-watch.path enabled + active
+PASS host:unit:taskboard-pump.timer enabled + active
+PASS host:unit:taskboard-boot-schedule.timer enabled + active
+PASS host:litellm litellm-proxy active + 模板已 enable
+PASS host:handoff-watch:allow 6 个工作区 enabled（defaultEnabled=false）
+SUMMARY pass=45 fail=17 skip=0
