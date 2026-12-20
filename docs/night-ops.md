@@ -81,7 +81,7 @@
 
 | 单元 | 触发 | 来源 / 入口 | 口径 |
 |---|---|---|---|
-| `pi-hub.service` | simple | `pi-hub install`（平板上由 hub 侧/设备侧落位） | enabled + active；`After=network-online.target`（现态已出现且 enabled，内容待复核） |
+| `pi-hub.service` | simple | `pi-hub install`（平板上由 hub 侧/设备侧落位） | enabled + active；`After=network-online.target`；hub 侧只读复核（09:22）：0.68.3 active、listen `0.0.0.0:6768`、`token` 0600、`/v1/health` ok、`/v1/handoff` available；无 `listen.json`（靠 `hub.env`，relay 默认 `127.0.0.1:6768` 当前可用，改端口须补 `listen.json` 或 `PI_HUB_URL`）；无 `settings.json` ⇒ `maxLive=cap=0`（=不限，但见 §3 坑 4） |
 | `ustc-litellm.service`（平板单实例；12-11 口径）或 `ustc-litellm@.service` + `litellm-proxy.service` | simple | `~/litellm` + 用户 unit（`ExecStart=%h/litellm/start.sh`，`Restart=always`，`Environment=LITELLM_LOCAL_MODEL_COST_MAP=True`） | enabled + active；`After=network-online.target` |
 | `pi-relay-save.timer` → `.service` | `OnCalendar=*:0/10` | `~/pi-relay/bin/pi-relay install --role primary --enable`（`HOME` 内 `PI_RELAY_HOST=elden`） | `Persistent=false`；save `--auto` |
 | `pi-relay-night.timer` → `.service` | `OnCalendar=*-*-* 23:00:00` | 同上 | `Persistent=false`；`harvest --publish`；缺失网络排序见 §3 |
@@ -118,6 +118,12 @@
    `[Unit]` `After=network-online.target` + `Wants=network-online.target` drop-in。
 3. `pi-relay-night/service` 的 `WorkingDirectory=%h/pi-relay` 要求 `~/pi-relay` 在平板上存在并可由 `git pull`/`pullself` 更新；
    12-11 对等档的 `~/pi-relay` 在 12-19 重建后**不在**（现仅 `~/repos/pi-hub-suite`）。
+4. **`GET /v1/settings` 的 `live.cap=0` = 不限（hub 契约），但 pi-relay `cmd_take` 把 `free=cap-count<=0` 当满槽 skip**
+   ⇒ 平板不写 `~/.config/pi-hub/settings.json` 时（`maxLive` 未设、cap=0）`take` 会报「hub live 已满 (0/0)」直接跳过。
+   修法二选一：① pi-relay 把 `cap<=0` 当不限（跨仓）；② 平板写 `~/.config/pi-hub/settings.json` `{"maxLive":10}`（runtime 现读，无需重启 hub；宿主值是 30 可参照）。
+5. **`pi-relay take` 传 `kind:"relay"`，hub 0.68.3 会静默降级成 `renew`**（血缘/响应 `kind` 丢审计值；不影响建会话与 take 功能）。
+   hub 侧已在 `~/pi-hub/pi-hub-server` commit `ca078f7` 修（含 `handoff-lineage` 词表），**未发版/未部署到平板**；等 0.68.4+ 发版后随 hub 更新（若仅要审计 `kind` 正确）。
+   hub 侧核对报告：`~/pi-hub/.pi/plans/nightly-relay-hub-r1/REPORT.md`。
 
 跨仓需求（已通过 mailbox 发给对应 peer）：`pi-relay` 侧最好把 `After=network-online.target` 写进 `install --role primary` 模板；
 `pi-taskboard` 侧若后续加 `--role`/env 可省掉平板 drop-in；`~/y700-elden/scripts/deploy-tablet-devenv.sh --tier B` 可把本清单纳入其 manifest 判据。
@@ -135,7 +141,8 @@
    （会写 4 组 timer 并 `enable-linger`；**需先协调、不得由本脚本代跑**）；加 §3 的 4 份 network-online drop-in。
 5. **hub / litellm**：`pi-hub.service` enabled + active + `After=network-online.target`；`~/litellm` + 平板单实例
    `ustc-litellm.service`（`LITELLM_LOCAL_MODEL_COST_MAP=True`、`Restart=always`、`After=network-online.target`）enabled + active；
-   回环端口 `:4000`/`:6768` 监听；`pi-hub` 的 `listen.json`/token 能被 relay `take` 与 `pi-peer-agent`/`pi-agent-handoff` 找到。
+   回环端口 `:4000`/`:6768` 监听；`pi-hub` 的 token（`~/.config/pi-hub/token` 0600）能被 relay `take` 与 `pi-peer-agent`/`pi-agent-handoff` 找到；
+   无 `listen.json` 时 relay 走默认 `127.0.0.1:6768`（现端口正好 6768）；并处理 §3 坑 4（`maxLive`/cap=0 与 relay take 的兼容）。
 6. **handoff-watch**：复制 `~/.pi/agent/bin/handoff-watch`；落 `pi-handoff-watch.{path,service}`（service 带 `Environment=PI_TAKEOVER_ARMED=1`、
    `After=network-online.target`）；只 enable **path**；写 `~/.pi/agent/state/auto/takeover/allow.json`（`defaultEnabled:false` + 要接手的 workspace enable）。
 7. **taskboard 调度单元**：复制本仓 `pi-taskboard/systemd/*` 6 个文件；按 §3 加 RTC/network drop-in；enable

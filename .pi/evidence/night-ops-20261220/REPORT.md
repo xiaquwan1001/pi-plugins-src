@@ -74,6 +74,19 @@
   2. `pi-taskboard/systemd/taskboard-boot-schedule.timer` 模板 `Persistent=true`（PC 断电补跑需要）⇒ 平板需 drop-in 覆盖 `Persistent=false`；boot/schedule/pump service 需 `After=network-online.target` drop-in。
 - 平板现缺：`~/pi-relay` 落位与 `install --role primary --enable`、`~/litellm` + 单实例 `ustc-litellm.service`、handoff-watch 两 unit + allow.json、taskboard 6 unit、以及所有相关 drop-in。
 
+### 3.1 平板 hub 侧只读复核（hub 侧 09:22 +08 读数，引用 `~/pi-hub/.pi/plans/nightly-relay-hub-r1/REPORT.md`）
+
+- 平板 `pi-hub-server@0.68.3` 已装且 `pi-hub.service` active；`Linger=yes`；监听 `0.0.0.0:6768`；
+  `~/.config/pi-hub/token` 0600（与主令牌一致）、`hub.env` 生效 `PI_HUB_HOST=0.0.0.0`/`PI_HUB_PORT=6768`；无 `listen.json`、无 `settings.json`。
+- HTTP：`/v1/health` `ok:true protocolVersion:1 piVersion:1.10.0 liveSessions:0`（无令牌 401）；
+  `GET /v1/handoff` `available:true`；`GET /v1/settings` `live:{count:0,cap:0}`（maxLive 未设 = 0/不限）。
+- relay 侧两个跨仓坑（已纳入 `docs/night-ops.md §3`）：
+  4. relay `cmd_take` 把 `live.cap=0` 当 0 槽位 ⇒ 平板默认会报 hub live 已满 (0/0) 跳过；修 pi-relay `cap<=0` 视为不限，或平板写
+     `~/.config/pi-hub/settings.json` `{"maxLive":10}`（runtime 现读，无需重启 hub；宿主为 30）。
+  5. relay take 传 `kind:"relay"` 被 hub 0.68.3 降级 `renew`（仅血缘/响应 kind 审计字段；不阻建会话）；
+     pi-hub-server 已 commit `ca078f7` 修但未发版/未部署平板（待 0.68.4+）。
+- 端口口径：relay `hub_base()` 不读 hub.env，只认 `PI_HUB_URL` > `listen.json` > 默认 `127.0.0.1:6768`；现端口 6768 所以可达；改端口/监听地址须补 `listen.json` 或设 `PI_HUB_URL`。
+
 ## 4. 夜间服务语义验证（本仓实测）
 
 13 个包 `node --test '<pkg>'/test/*.test.mjs`（`package-tests.txt`）：
@@ -113,7 +126,9 @@ registration-matrix 114 rows、catalog 27 包、portability 27、typecheck 全 P
   1. **npm 凭据**：解锁 keyring 或提供可用 npm token，按 `rules/publish-ci.md` 发布 6 包（pi-auto 7.3.0 / core 0.2.0 / boot 0.1.0 / timer 0.2.0 / bg 0.2.0 / lease 0.1.0；如需同批还有 file-write-guard 0.6.0 / web-search 0.6.0）；之后 home 侧用 `pi install` 回填宿主+平板 settings，跑 `check-install-surface` 转绿。
   2. **设备写 lane**：平板 relay/litellm/handoff-watch/taskboard 单元落位（协调后经 device-ctl）；不要求用户点按键的自动化可继续，但涉及启停共享服务需按边界协调。
 - 跨仓技术债建议：
+  0. `~/pi-relay`：`cmd_take` 把 `GET /v1/settings` 的 `live.cap<=0` 视为不限（否则平板默认 maxLive=0 会让 take 全跳过）；
   1. `~/pi-relay`：`install --role primary` 的 service 模板加 `After=network-online.target`（现靠平板 drop-in）；
+     另 `kind:"relay"` 降级已在 `pi-hub-server ca078f7` 修，等 0.68.4+ 发版+平板更新；
   2. `~/y700-elden/scripts/deploy-tablet-devenv.sh --tier B`：把本清单的机检项纳入 manifest（tier B 目前仍是 note 行）；
   3. `pi-taskboard/systemd/taskboard-boot-schedule.timer`：PC 保留 `Persistent=true` 的前提下，可给平板加变体或文档化 drop-in（本报告已给命令）。
 
