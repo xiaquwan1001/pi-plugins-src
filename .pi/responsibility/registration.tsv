@@ -130,3 +130,4 @@ pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	session_tree	
 pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	tool_call	pi-project-rules/extensions/project-rules.ts:22	ok
 pi-project-rules	pi.extensions:./extensions/project-rules.ts	event	tool_result	pi-project-rules/extensions/project-rules.ts:25	ok
 pi-project-rules	bin:project-rules	cli	project-rules	pi-project-rules/bin/project-rules.mjs:1	ok
+pi-pool-signal	pi.extensions:./extensions/pi-pool-signal.ts	tool	ustc_pool_signal	pi-pool-signal/extensions/pi-pool-signal.ts:15	ok

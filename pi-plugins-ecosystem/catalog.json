@@ -427,6 +427,21 @@
         "pi-source-gate",
         "pi-auto-core"
       ]
+    },
+    {
+      "dir": "pi-pool-signal",
+      "npm": "pi-pool-signal",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "tools"
+      ],
+      "summary": "Read-only ustc-pool gateway signal plugin: deferred ustc_pool_signal tool (quota/rpm/upstream/flaky/unknown; CLI + contract-file fallback; fail-open unknown).",
+      "requires": [
+        "pi-plugin-kit"
+      ]
     }
   ]
 }
