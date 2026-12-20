@@ -473,17 +473,41 @@ function checkAutoUnits() {
 // ───────────────────────────── C9–C12：wechat / handoff ─────────────────────────────
 
 function checkWechatVendorVersion() {
-	const id = "C9 wechat 第三方依赖精确版本";
-	const version = json("pi-wechat-gateway/package.json")?.dependencies?.["@tencent-weixin/openclaw-weixin"];
-	if (typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)) ok(id, version);
-	else bad(id, `当前=${version}（需去掉 ^/~）`);
+	const id = "C9 wechat vendor 元数据（无外部依赖，版本 2.4.10，ilink_appid=bot）";
+	const deps = json("pi-wechat-gateway/package.json")?.dependencies ?? {};
+	const meta = json("pi-wechat-gateway/src/vendor/openclaw-weixin/package.json");
+	const problems = [];
+	if ("@tencent-weixin/openclaw-weixin" in deps) problems.push(`仍声明外部依赖 @tencent-weixin/openclaw-weixin=${deps["@tencent-weixin/openclaw-weixin"]}`);
+	if ("openclaw" in deps) problems.push(`仍声明外部依赖 openclaw=${deps.openclaw}`);
+	if (meta?.version !== "2.4.10") problems.push(`vendor 元数据 version=${JSON.stringify(meta?.version)}（需 2.4.10）`);
+	if (meta?.ilink_appid !== "bot") problems.push(`vendor 元数据 ilink_appid=${JSON.stringify(meta?.ilink_appid)}（需 "bot"）`);
+	if (problems.length === 0) ok(id, "外部依赖已删除；vendor 元数据 version=2.4.10 ilink_appid=bot");
+	else bad(id, problems.join(" | "));
 }
 
-function checkWechatVendorProbe() {
+async function checkWechatVendorProbe() {
 	const id = "C10 wechat vendor 启动探针存在";
 	const probe = read("pi-wechat-gateway/src/vendor-probe.ts");
-	if (probe && /getUpdates/.test(probe) && /sendMessageWeixin/.test(probe)) ok(id, "vendor-probe.ts 检查 getUpdates+sendMessageWeixin");
-	else bad(id, probe ? "缺 getUpdates/sendMessageWeixin 检查" : "src/vendor-probe.ts 不存在");
+	if (!probe) {
+		bad(id, "src/vendor-probe.ts 不存在");
+		return;
+	}
+	const problems = [];
+	if (!/getUpdates/.test(probe) || !/sendMessageWeixin/.test(probe)) problems.push("vendor-probe.ts 缺 getUpdates/sendMessageWeixin 检查");
+	if (!probe.includes("./vendor/openclaw-weixin/dist/src/api/api.js")) problems.push("探针未指向本地 vendor api.js");
+	if (!probe.includes("./vendor/openclaw-weixin/dist/src/messaging/send.js")) problems.push("探针未指向本地 vendor send.js");
+	try {
+		const api = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/api/api.js");
+		const send = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/messaging/send.js");
+		for (const sym of ["getUpdates", "notifyStart", "notifyStop"]) {
+			if (typeof api?.[sym] !== "function") problems.push(`vendor api.js 缺符号 ${sym}`);
+		}
+		if (typeof send?.sendMessageWeixin !== "function") problems.push("vendor send.js 缺符号 sendMessageWeixin");
+	} catch (error) {
+		problems.push(`本地 vendor import 失败: ${short(error)}`);
+	}
+	if (problems.length === 0) ok(id, "探针检查 getUpdates+sendMessageWeixin；本地 vendor 4 符号均在");
+	else bad(id, problems.join(" | "));
 }
 
 /** C11：Python 补丁已删（上游 #3383 已合入）；探测器存在、能分辨支持/不支持，且探测前后一个文件都不写。 */

@@ -15,8 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createHost, waitFor } from "./helpers.mjs";
-import { assembleBootBrief, bootConsumedRoot, headLines, parseBootPointers } from "../src/contract.ts";
+import { createBootHost, waitFor } from "./helpers.mjs";
+import { bootConsumedRoot } from "pi-auto-core";
+import { assembleBootBrief, headLines, parseBootPointers } from "../src/policy/boot-brief.ts";
 import { BOOT_INBOX_STALE_MS, createBootBriefUnit } from "../src/units/boot/index.ts";
 
 /** 造一个项目根：`.pi/boot/INBOX.md` 与 `.pi/boot/pointers` 按需写。 */
@@ -341,7 +342,7 @@ test("G4b 认领竞争：existsSync 之后文件被别人 rename 走 ⇒ 输家 
 
 test("装配：hub 开机会话收到简报，走的是 waker（不是另写投递路径）", async () => {
 	const cwd = makeProject({ inbox: "装配面指令", pointers: "NOTES.md:1", files: { "NOTES.md": "指针一行\n第二行\n" } });
-	const h = createHost({ cwd });
+	const h = createBootHost({ cwd });
 	process.env.PI_HUB_BOOT = "1";
 	try {
 		await h.boot({ reason: "startup" });

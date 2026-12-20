@@ -150,8 +150,8 @@ to let `**` cross a dot-prefixed segment, so `**/generated/**` silently fails un
 
 `not_read` / `modified_since_read` / `truncated_write` all answer one question: *did the model see what it
 is overwriting?* The bash face answers a different one: *is the model routing around these gates at all*
-(heredoc, `sed -i`, `tee`, `>`). It lives in its own module (`src/bashface.ts` + `src/bashgate.ts`),
-carries its own switch, and can be turned off without touching the other three gates:
+(heredoc, `sed -i`, `tee`, `>`). Its detection and mode resolution live in the L1 library `pi-bash-guard` (`index.mjs`),
+this package keeps the single `tool_call` / `tool_result` gate chain and its own switch, so it can be turned off without touching the other three gates:
 
 | Switch | Where | Notes |
 | --- | --- | --- |
@@ -235,8 +235,8 @@ npm run pack:check
 ```
 
 Layout: `extensions/write-guard.ts` wires pi's events; `src/` is pure decision code
-(`config`, `glob`, `shape`, `readstate`, `replay`, `bashgate`, `bashface`); `test/` covers each rule
-plus end-to-end handler behaviour.
+(`config`, `glob`, `shape`, `readstate`, `replay`; bash mutation detection/modes are imported from
+`pi-bash-guard`); `test/` covers each rule plus end-to-end handler behaviour.
 
 Release: `npm publish` (manual, from a tagged commit). See `CHANGELOG.md`.
 

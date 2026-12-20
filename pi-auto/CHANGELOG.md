@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 7.3.0 — 2026-12-19（开机简报拆出 pi-auto-boot）
+
+- 开机简报（boot-brief）拆出为独立 L2 包 `pi-auto-boot@0.1.0`：`src/units/boot/index.ts` + `src/policy/boot-brief.ts` 全量迁到 `pi-auto-boot/src/units/boot/index.ts` + `src/policy/boot-brief.ts`（rename CAS 认领 / 24h 年龄闸 / 审计 kind 逐字保持）；`pi-auto/src/contract.ts` 移除 `assembleBootBrief` / `headLines` / `parseBootPointers` 转出；`extensions/pi-auto.ts` 移除 `createBootBriefUnit` 装配与 `session_start` 调用（开机简报由 `pi-auto-boot/extensions/pi-auto-boot.ts` 自己的 `session_start` handler 承担，共享 waker / `audit` / `bootConsumedRoot` 同一口径）。
+- 保留：session / night / loop / settle / `boot-done`（干完播报仍在 `src/units/session/boot-done.ts`，行为不变）；依赖 `pi-auto-core ^0.2.0` / `pi-plugin-kit ^0.6.9` / `pi-session-inject ^0.1.0` 不变；`pi-auto-unattended/contract` ABI（`AUTO_API_VERSION=2`）不变。
+- 用例：`test/boot-brief.test.mjs` 17 例迁到 `pi-auto-boot`；`test/inject-budget.test.mjs` 的 2 条 boot 简报预算 + `test/pi-auto.test.mjs` 标签契约表里的 `boot` 行迁到 `pi-auto-boot/test/boot-budget.test.mjs`；本包用例 159 → 140。
+- 行为保持：`PI_HUB_BOOT` 非开启时零注入/零审计；子代理进程（`inChildProcess()`）不参与（`pi-auto-boot` 入口同口径早退）。
+
+## 7.2.0 — 2026-12-19（等待件心跳拆出 + 共享槽多播）
+
+- 等待件心跳（hub lease）拆出为独立 L2 包 `pi-auto-lease@0.1.0`：`src/units/lease/index.ts` 全量迁到 `pi-auto-lease/src/lease.ts`（严格门槛安全阀语义逐字保持）；本包移除 lease 装配（`createLeaseUnit` / `lease.refresh()` / `lease.dispose()`）；依赖范围 `pi-auto-core` 抬到 `^0.2.0`（其余依赖不变）。
+- 等待件变化通知改走 `pi-auto-core@0.2.0` 共享槽多播：`addWaitingChangeListener(bump)` 刷底栏，`setKeepAlive` / `dropWaiting` / `dropWaitingJobs` / `reconcileWaiting` / `session_start` 统一调用 `notifyWaitingChange()`（`bump` / `paintStatus` 保留）；`pi-auto-lease` 同槽订阅续 lease。
+- 用例：`test/lease-heartbeat.test.mjs` 8 例迁到 `pi-auto-lease`；本包用例 167 → 159。
+- 行为保持：loop / 交接提醒 / 错误轻推 / 夜间 / 开机简报 / next marker / 底栏读数不变；`pi-auto-unattended/contract` ABI（`AUTO_API_VERSION=2`）不变。
+
 ## 7.1.1 — 2026-12-19（next marker v2 增量字段 + 裸 off 清本会话旧 marker）
 
 - `NextMarker` 向后兼容增量：新增可选 `taskId?: string`、`attempt?: number`、`stage?: string`、`checkpoints?: Array<{id,title,status:"pending"|"doing"|"done"|"failed"|"unverified",evidence?,commit?,verifiedBy?,at?}>`；`writeNextMarker`/`WriteMarkerInput` 接受它们，**只在实际传入时写出**，不传时落盘 JSON 键集与旧 `version:1` 形状逐键一致（旧精确 keys 断言保留为阴性对照）。

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 /**
  * Standalone CLI for the web-search provider registry.
  *
@@ -12,10 +12,10 @@
  *
  * It reuses the exact same provider adapters as the pi extension (curl based).
  */
+import { register } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnExec } from "./exec.mjs";
-import { loadSourceJiti } from "./jiti.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, "..", "src");
@@ -23,20 +23,32 @@ const SRC = join(HERE, "..", "src");
 /** 统一退出码（与 mailbox-send / wechat 同口径）：0 = 成功（正常返回）。 */
 const EXIT_USAGE = 2; // 用法错误：未知命令/provider、缺参数
 const EXIT_PRECOND = 3; // 前置不满足：没有可用 provider、缺 key/zone
-const EXIT_ENV = 4; // 环境不可用：jiti 缺失、网络不可用、全部后端失败
+const EXIT_ENV = 4; // 环境不可用：Node 无内置 TypeScript 支持、网络不可用、全部后端失败
 const EXIT_CONFIG = 78; // 配置非法：JSON 配置文件解析失败
 
-let jiti;
+/** 本包源码是 .ts：注册「擦类型」loader（见 ts-strip-loader.mjs），之后用原生 import() 载入。 */
 try {
-	jiti = loadSourceJiti(import.meta.url);
+	register("./ts-strip-loader.mjs", import.meta.url);
 } catch (error) {
-	console.error(`websearch: ${error.message}`);
+	// 有的发行版 Node 编译时关掉了 TypeScript 支持（如 Debian/Ubuntu 的 /usr/bin/node 报 ERR_NO_TYPESCRIPT），
+	// 官方二进制与 fnm/pi 自带 Node 都有。这里把原因说清楚，不吞掉退出码。
+	if (error?.code === "ERR_NO_TYPESCRIPT" || /TypeScript support/.test(String(error?.message))) {
+		console.error(
+			"websearch: this Node build has no built-in TypeScript support (ERR_NO_TYPESCRIPT).\n" +
+				"Run it with an official Node build (nodejs.org / fnm / pi's bundled node), or point the command at one.\n" +
+				`current executable: ${process.execPath} (${process.version})`,
+		);
+		process.exit(EXIT_ENV);
+	}
+	console.error(`websearch: ${error instanceof Error ? error.message : String(error)}`);
 	process.exit(EXIT_ENV);
 }
 
-const { getProvider, providers } = await jiti.import(join(SRC, "providers.ts"));
-const { loadConfig, resolveRuntime, saveCredential, setDefaultProvider, invalidConfigFiles, GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH } = await jiti.import(join(SRC, "config.ts"));
-const { fetchCandidates, fetchOnce, formatHits, providerSummary, searchCandidates, searchOnce, truncate } = await jiti.import(join(SRC, "client.ts"));
+const loadSource = (name) => import(pathToFileURL(join(SRC, name)).href);
+
+const { getProvider, providers } = await loadSource("providers.ts");
+const { loadConfig, resolveRuntime, saveCredential, setDefaultProvider, invalidConfigFiles, GLOBAL_CONFIG_PATH, GLOBAL_ENV_PATH } = await loadSource("config.ts");
+const { fetchCandidates, fetchOnce, formatHits, providerSummary, searchCandidates, searchOnce, truncate } = await loadSource("client.ts");
 
 function parseArgs(argv) {
 	const positional = [];

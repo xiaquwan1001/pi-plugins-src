@@ -4,8 +4,9 @@
  *   微信 → 路由（引用/前缀/最近提问/hub）→ 入站队列（见 src/deliver.ts）
  *   会话 → outbox 文件 → 网关发送（节流、免打扰、失败重试）
  *
- * 协议原语来自腾讯官方 `@tencent-weixin/openclaw-weixin`（MIT）的纯协议模块；
- * 我们不复用它的 OpenClaw channel/monitor 层（那层绑宿主 dispatch）。
+ * 协议原语来自腾讯官方 `@tencent-weixin/openclaw-weixin@2.4.10`（MIT）的纯协议模块，已 vendor 到
+ * `src/vendor/openclaw-weixin/`（14 文件闭包 + 本地 shim，见该目录 SOURCE.md）；不复用它的 OpenClaw
+ * channel/monitor 层（那层绑宿主 dispatch）。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -434,19 +435,19 @@ export function realDeps(logFile: string, cfg?: GatewayConfig): GatewayDeps {
 	};
 	return {
 		async notifyStart() {
-			const mod = await import("@tencent-weixin/openclaw-weixin/dist/src/api/api.js");
+			const mod = await import("./vendor/openclaw-weixin/dist/src/api/api.js");
 			return mod.notifyStart({ baseUrl: cfgBaseUrl(), token: cfgToken() });
 		},
 		async notifyStop() {
-			const mod = await import("@tencent-weixin/openclaw-weixin/dist/src/api/api.js");
+			const mod = await import("./vendor/openclaw-weixin/dist/src/api/api.js");
 			return mod.notifyStop({ baseUrl: cfgBaseUrl(), token: cfgToken() });
 		},
 		async getUpdates(params) {
-			const mod = await import("@tencent-weixin/openclaw-weixin/dist/src/api/api.js");
+			const mod = await import("./vendor/openclaw-weixin/dist/src/api/api.js");
 			return mod.getUpdates(params) as never;
 		},
 		async sendText(params) {
-			const mod = await import("@tencent-weixin/openclaw-weixin/dist/src/messaging/send.js");
+			const mod = await import("./vendor/openclaw-weixin/dist/src/messaging/send.js");
 			const result: unknown = await mod.sendMessageWeixin(params as never);
 			assertSendResult(result);
 			return result;

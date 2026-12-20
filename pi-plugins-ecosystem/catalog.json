@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.23",
+      "version": "0.3.24",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -94,14 +94,14 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.1.1",
+      "version": "7.3.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
         "extension",
         "tools"
       ],
-      "summary": "Unattended session helpers: auto_switch/night/boot/lease; timer and bg tasks live in pi-auto-timer / pi-auto-bg; read-only liveness contract (AUTO_API_VERSION=2).",
+      "summary": "Unattended session helpers: auto_switch/night; boot-brief lives in pi-auto-boot; timer, bg and hub lease live in pi-auto-timer / pi-auto-bg / pi-auto-lease; read-only liveness contract (AUTO_API_VERSION=2).",
       "requires": [
         "pi-auto-core",
         "pi-plugin-kit",
@@ -111,21 +111,51 @@
     {
       "dir": "pi-auto-core",
       "npm": "pi-auto-core",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
         "lib"
       ],
-      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=2), process-local ports.",
+      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=2), process-local ports and waiting-change listener multicast.",
       "requires": [
         "pi-plugin-kit"
       ]
     },
     {
+      "dir": "pi-auto-lease",
+      "npm": "pi-auto-lease",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension"
+      ],
+      "summary": "Hub lease heartbeat plugin split out of pi-auto: renews POST /v1/sessions/:id/lease while this hub session has waiting work (pending timer/bg) and keepAlive is on; strict PI_HUB env gate retained as legacy.",
+      "requires": [
+        "pi-auto-core"
+      ]
+    },
+    {
+      "dir": "pi-auto-boot",
+      "npm": "pi-auto-boot",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension"
+      ],
+      "summary": "Boot brief plugin split out of pi-auto: on PI_HUB_BOOT=1 startup, rename-claims .pi/boot/INBOX.md and injects one first-turn brief with workspace pointers via the shared waker.",
+      "requires": [
+        "pi-auto-core",
+        "pi-plugin-kit",
+        "pi-session-inject"
+      ]
+    },
+    {
       "dir": "pi-auto-timer",
       "npm": "pi-auto-timer",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -143,7 +173,7 @@
     {
       "dir": "pi-auto-bg",
       "npm": "pi-auto-bg",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -189,9 +219,21 @@
       "requires": []
     },
     {
+      "dir": "pi-bash-guard",
+      "npm": "pi-bash-guard",
+      "version": "0.1.0",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Bash mutation guard library: single detection surface (per-kind danger order, temp/new-file exemptions, reasons) and bash face mode resolution (PI_WRITE_GUARD_BASH, bashKinds, codes fallback).",
+      "requires": []
+    },
+    {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.5.9",
+      "version": "0.6.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -199,6 +241,7 @@
       ],
       "summary": "Blocks truncating overwrites, write-before-read, and bash mutations; bash writes are tiered by kind (dd/truncate block, sed/redirect/tee first block then model-visible warn).",
       "requires": [
+        "pi-bash-guard",
         "pi-plugin-kit"
       ]
     },
@@ -268,7 +311,7 @@
     {
       "dir": "web-search",
       "npm": "pi-web-search-local",
-      "version": "0.5.8",
+      "version": "0.6.0",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -306,7 +349,7 @@
     {
       "dir": "pi-wechat-gateway",
       "npm": "pi-wechat-gateway",
-      "version": "0.10.8",
+      "version": "0.11.0",
       "kind": "tool",
       "tier": "optional",
       "loadsAs": [

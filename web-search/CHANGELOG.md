@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 — 2026-12-19（去掉 jiti 依赖：包内 TS 源码加载改走 `stripTypeScriptTypes` loader）
+
+- **不再依赖 `jiti`**：新增 `bin/ts-strip-loader.mjs`（`node:module` 的 `stripTypeScriptTypes` load hook，照 `pi-wechat-gateway` 同款实现）；`bin/websearch.mjs` 与 `mcp-server.mjs` 启动时 `register()` 该 loader，再用原生 `import()`（`pathToFileURL`）加载 `src/*.ts`；两个入口的 shebang 加 `--disable-warning=ExperimentalWarning`。
+  - 装在 `node_modules` 下也可用（Node 内置类型剥离拒绝 node_modules 下的 `.ts`）。
+  - 错误语义保留：Node 构建没有内置 TypeScript 支持（`ERR_NO_TYPESCRIPT`）时输出明确报错 —— CLI 退出码 `4`（环境不可用），MCP 退出码 `1`。
+  - 前提：Node >= 22.19 且该构建启用 `stripTypeScriptTypes`（官方构建 / fnm / pi 自带 Node）。
+- `package.json` 删 `dependencies.jiti`；删掉不再需要的 `bin/jiti.mjs`；`files` 的 `bin` 已含新 loader，无需改动。
+- `test/mcp-server.test.mjs` 去掉以 jiti 存在性为条件的 skip 门（`resolveJiti` 导入已删），6 条 MCP 用例恒运行；用例 50 未变。
+- README 同步：安装前提（Node 需支持 `stripTypeScriptTypes`）、退出码表 `4` 的含义、依赖说明与布局行。
+
 ## 0.5.8 — 2026-12-19（剥离预注入提示字段 + 清理 24h 残留 profile）
 
 - `web_search` / `web_fetch` / `web_providers` 工具注册对象删除 3 处 `promptSnippet` 与 `web_search` 的 `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变。

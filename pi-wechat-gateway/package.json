@@ -1,6 +1,6 @@
 {
   "name": "pi-wechat-gateway",
-  "version": "0.10.8",
+  "version": "0.11.0",
   "description": "Standalone WeChat (iLink) CLI gateway: one WeChat channel for many Pi sessions — fans notifications in, routes replies back by quote/prefix into a per-slug file queue, and exposes send/pull/status as an MCP stdio server. Does not depend on pi-mailbox.",
   "keywords": [
     "pi-package",
@@ -43,7 +43,6 @@
     "smoke": "node --input-type=module -e \"const p = await import('./src/vendor-probe.ts'); if (typeof p.probeVendor !== 'function') throw new Error('vendor-probe: 未导出 probeVendor'); await import('./src/gateway.ts'); await import('./src/mcp.ts'); await import('./src/status.ts'); await import('./src/main.ts'); console.log('import smoke ok')\""
   },
   "dependencies": {
-    "@tencent-weixin/openclaw-weixin": "2.4.10",
     "mcp-stdio-server": "^0.2.3",
     "pi-plugin-kit": "^0.6.11",
     "pi-session-registry": "^0.1.4",

@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-unattended",
-  "version": "7.1.1",
+  "version": "7.3.0",
   "description": "Unattended Pi sessions without a daemon, tmux or a mailbox round-trip: wake-ups for the session this extension runs in use pi.sendUserMessage directly. Ambient auto behaviors default OFF (keepAlive, loop, night reminder, handoff reminder); error nudge defaults to auto (keepAlive sessions only); idle nudges also require loop. Opt in explicitly. Units are self-contained; cross-process delivery stays pi-mailbox's job.",
   "keywords": [
     "pi-package",
@@ -57,6 +57,6 @@
   "dependencies": {
     "pi-plugin-kit": "^0.6.9",
     "pi-session-inject": "^0.1.0",
-    "pi-auto-core": "^0.1.0"
+    "pi-auto-core": "^0.2.0"
   }
 }

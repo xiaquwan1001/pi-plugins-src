@@ -17,7 +17,7 @@ const say = (msg: string): void => {
 };
 
 async function main(): Promise<void> {
-	const { startWeixinLoginWithQr, waitForWeixinLogin } = await import("@tencent-weixin/openclaw-weixin/dist/src/auth/login-qr.js");
+	const { startWeixinLoginWithQr, waitForWeixinLogin } = await import("./vendor/openclaw-weixin/dist/src/auth/login-qr.js");
 	const started = await startWeixinLoginWithQr({ accountId: "pi-gateway" });
 	if (!started.qrcodeUrl) {
 		write({ stage: "start-failed", message: started.message ?? "没有拿到二维码" });

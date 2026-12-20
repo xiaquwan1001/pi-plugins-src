@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 — 2026-12-19（bash 变异面判据迁 L1 库 `pi-bash-guard`）
+
+- 新增依赖 `pi-bash-guard`（`^0.1.0`）：`src/bashgate.ts` + `src/bashface.ts` 全量迁入 L1 库 `pi-bash-guard@0.1.0`（零 runtime 依赖、无扩展、不进 `settings.packages`），本包删除旧两文件并改为 import：
+  - `extensions/write-guard.ts` import `evaluateBashFace` / `BashMutationKind`；
+  - `src/config.ts` import `BASH_MUTATION_KINDS` / `DEFAULT_BASH_KINDS` / `BashMutationKind` / `CodeMode`（re-export 类型），不再保留第二份实现或默认档位表。
+- 保留不变：唯一 `tool_call` / `tool_result` 守门链、`GuardConfig` / `ConfigCache` / `attempts` / `pendingWarns` / `releaseOrBlock` / `rebuild`；行为逐字保持（env `PI_WRITE_GUARD_BASH=off` 压过配置、`dd_of`/`truncate` 硬拦、`sed` 首拦后 `warn_after_block`）。
+- 用例：bash 侧 28 例迁到 `pi-bash-guard`（bashgate 16 + bashface 12）；本包 100 → 73（config 新增 1 条解析器/不读 env 断言，其余不动）。
+
 ## 0.5.9 — 2026-12-19（过时 legacy 配置说明清理）
 
 - 修正 `mode` / `requireRead` / `checkStaleness` 的过时文案：不再声称「0.4 删除」（当前 0.5.8 仍保留兼容），统一注明「兼容别名、仍然生效，移除按破坏性版本公告」；涉及 `src/config.ts` 类型注释、`extensions/write-guard.ts` 注释/通知、`README.md` / `README.zh-CN.md`。

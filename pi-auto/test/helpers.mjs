@@ -40,10 +40,6 @@ const OWN_ENVS = [
 	"PI_AUTO_HANDOFF_COOLDOWN_MS",
 	"PI_AUTO_NIGHT_REMIND",
 	"PI_AUTO_WAKE_MS",
-	// 等待件心跳（lease）：hub 端点与令牌、心跳间隔（用例自己设，cleanup 统一删）
-	"PI_HUB_URL",
-	"PI_HUB_TOKEN",
-	"PI_AUTO_LEASE_MS",
 	// 开机会话干完播报的发送口（用例用假 CLI 脚本，不真起网关）
 	"PI_AUTO_WECHAT_CLI",
 	"FAKE_GW_LOG",

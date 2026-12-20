@@ -1,5 +1,6 @@
 /**
- * bash 变异面（`src/bashface.ts`）的自测：这一面是**可选面**，所以判据要同时证明「关得掉」与「关掉别的门不受影响」。
+ * bash 变异面（`index.mjs` 的开关/档位部分）的自测：这一面是**可选面**，所以判据要同时证明
+ * 「关得掉」与「关掉别的门不受影响」。
  *
  * 阴性控制：把 `resolveBashFaceMode()` 的 env 优先级写反（配置压过 env），`env=off + 配置 block` 那条必红；
  * 把 `off` 只当「不拦截不过检测」理解（仍跑 detect），非变异命令那条会因 false 而红不了 —— 所以这里
@@ -13,21 +14,21 @@ import { beforeEach, describe, it } from "node:test";
 
 import {
 	BASH_FACE_ENV,
+	DEFAULT_BASH_KINDS,
 	bashFaceModeFromEnv,
 	evaluateBashFace,
 	resolveBashFaceMode,
 	resolveBashKindMode,
-} from "../src/bashface.ts";
-import { DEFAULT_GUARD_CONFIG, parseGuardConfig, type GuardConfig } from "../src/config.ts";
+} from "../index.mjs";
 
 let cwd = "";
 beforeEach(() => {
-	cwd = mkdtempSync(join(tmpdir(), "write-guard-bashface-"));
+	cwd = mkdtempSync(join(tmpdir(), "bash-guard-bashface-"));
 });
 
 /** 造一个「已存在、不在临时目录里」的文件，返回相对 cwd 的路径（会被当成变异目标）。 */
-function existingFile(name: string): string {
-	const realCwd = mkdtempSync(join(tmpdir(), "write-guard-bashface-cwd-"));
+function existingFile(name) {
+	const realCwd = mkdtempSync(join(tmpdir(), "bash-guard-bashface-cwd-"));
 	cwd = realCwd;
 	const path = join(realCwd, name);
 	mkdirSync(dirname(path), { recursive: true });
@@ -35,9 +36,15 @@ function existingFile(name: string): string {
 	return name;
 }
 
-/** 本包默认配置（bash 面按 kind 取档：dd_of/truncate=block，其余五类=warn_after_block），并按需覆盖。 */
-function config(over: Partial<GuardConfig> = {}, codes: Partial<GuardConfig["codes"]> = {}): GuardConfig {
-	return { ...DEFAULT_GUARD_CONFIG, codes: { ...DEFAULT_GUARD_CONFIG.codes, ...codes }, ...over };
+/** 默认配置（bash 面按 kind 取档：dd_of/truncate=block，其余五类=warn_after_block），并按需覆盖。 */
+function config(over = {}, codes = {}) {
+	return {
+		enabled: true,
+		mode: "block",
+		codes: { bash_mutation: "block", ...codes },
+		bashKinds: { ...DEFAULT_BASH_KINDS },
+		...over,
+	};
 }
 
 const MUTATING = () => `sed -i 's/x/y/' ${existingFile("target.txt")}`;
@@ -64,16 +71,19 @@ describe("bash 面：开关", () => {
 		assert.equal(verdict, null);
 	});
 
-	it("配置 off + env 未设 ⇒ 跳过（JSON 一层也能整块关）", () => {
-		const off = parseGuardConfig({ codes: { bash_mutation: "off" } });
+	it("配置 off + env 未设 ⇒ 跳过（配置层也能整块关）", () => {
+		// 显式 codes.bash_mutation:"off" 会清掉默认按 kind 表（解析器在 pi-file-write-guard/src/config.ts，
+		// 其映射由该包 test/config.test.ts 锁定）；这里锁定本库侧：codes off + 空 bashKinds ⇒ 整块跳过。
+		const off = config({}, { bash_mutation: "off" });
+		off.bashKinds = {};
 		assert.equal(evaluateBashFace({ command: MUTATING(), config: off, cwd, env: {} }), null);
 	});
 
 	it("默认按 kind 取档：dd_of/truncate 硬拦，sed/redirect/append_redirect/tee 首拦后警告", () => {
-		const defaults = parseGuardConfig(null);
+		const defaults = config();
 		assert.equal(resolveBashKindMode(defaults, "dd_of", {}), "block");
 		assert.equal(resolveBashKindMode(defaults, "truncate", {}), "block");
-		for (const kind of ["sed_inplace", "perl_inplace", "redirect", "append_redirect", "tee"] as const) {
+		for (const kind of ["sed_inplace", "perl_inplace", "redirect", "append_redirect", "tee"]) {
 			assert.equal(resolveBashKindMode(defaults, kind, {}), "warn_after_block", kind);
 		}
 		const dd = evaluateBashFace({ command: "dd if=img of=/dev/sdb", config: defaults, cwd, env: {} });
@@ -82,12 +92,14 @@ describe("bash 面：开关", () => {
 	});
 
 	it("bashKinds 可逐 kind 覆盖；codes.bash_mutation 是其兜底", () => {
-		const custom = parseGuardConfig({ bashKinds: { sed_inplace: "warn", dd_of: "off" } });
+		const custom = config();
+		custom.bashKinds = { ...custom.bashKinds, sed_inplace: "warn", dd_of: "off" };
 		assert.equal(resolveBashKindMode(custom, "sed_inplace", {}), "warn");
 		assert.equal(resolveBashKindMode(custom, "dd_of", {}), "off");
 		assert.equal(resolveBashKindMode(custom, "tee", {}), "warn_after_block");
 		// 显式 codes.bash_mutation 清掉默认按 kind 档位，未显式配的 kind 全走兜底。
-		const fallback = parseGuardConfig({ codes: { bash_mutation: "warn" }, bashKinds: { dd_of: "block" } });
+		const fallback = config({}, { bash_mutation: "warn" });
+		fallback.bashKinds = { dd_of: "block" };
 		assert.equal(resolveBashKindMode(fallback, "sed_inplace", {}), "warn");
 		assert.equal(resolveBashKindMode(fallback, "tee", {}), "warn");
 		assert.equal(resolveBashKindMode(fallback, "dd_of", {}), "block");
@@ -134,11 +146,15 @@ describe("bash 面：与本包其它门的关系", () => {
 		assert.equal(evaluateBashFace({ command: 42, config: config(), cwd, env: {} }), null);
 	});
 
-	it("env 只影响本面：配置解析完全不读 env（另外三个门照旧）", () => {
-		const parsed = parseGuardConfig({ codes: { not_read: "block", bash_mutation: "block" } });
-		assert.deepEqual(parsed.codes, { not_read: "block", modified_since_read: "block", truncated_write: "block", bash_mutation: "block" });
+	it("env 只影响本面：配置对象里的其它门字段不受影响", () => {
+		const parsed = config({}, { bash_mutation: "block" });
+		parsed.codes.not_read = "block";
+		parsed.codes.modified_since_read = "block";
+		parsed.codes.truncated_write = "block";
 		// 关掉本面的环境变量不影响 parsed 本身，也不影响其它三个门
 		assert.equal(resolveBashFaceMode(parsed, { [BASH_FACE_ENV]: "off" }), "off");
 		assert.equal(parsed.codes.not_read, "block");
+		// 阴性对照：同一条规则下 env 未设时按配置走
+		assert.equal(resolveBashFaceMode(parsed, {}), "block");
 	});
 });

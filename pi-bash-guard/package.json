@@ -1,0 +1,45 @@
+{
+  "name": "pi-bash-guard",
+  "version": "0.1.0",
+  "description": "Bash file-mutation guard: a zero-dependency Node library with the single bash mutation detection surface (detectBashMutations/detectBashMutation/bashMutationReason, per-kind danger ordering, temp/new-file exemptions) and the bash face mode resolution (PI_WRITE_GUARD_BASH env, bashKinds, codes fallback, DEFAULT_BASH_KINDS).",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-coding-agent",
+    "bash",
+    "write-guard",
+    "library"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-bash-guard"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-bash-guard",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.mts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./index.mjs').then(m=>console.log('pi-bash-guard: import ok, exports =', Object.keys(m).length))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  }
+}

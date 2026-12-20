@@ -8,10 +8,9 @@ idle 到点轻推**已废弃**（6.0.0 起默认关闭；且只在 `PI_AUTO_LOOP
 
 **「拉起会话」不在本包**：那是**启动方**的事（例如外部 hub 项目的 `pi-hub boot`，会话清单与定时器
 由启动方自己配置，本包不假设它们的文件名与位置）。
-**拉起之后的那一句归本包**（`units/boot` 开机简报）：启动方拉起时给子进程 `PI_HUB_BOOT=1`，
-本包据它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md`（一次性指令原文）与
-`.pi/boot/pointers`（**只输出路径+行数指针行**：`--- <path>（前 N 行）---` / 先读 `<path>` 前 N 行，
-不内联正文）拼成一条首轮消息投进本会话，且保证只投一次。
+**拉起之后的那一句已拆到独立 L2 包 [`pi-auto-boot`](../pi-auto-boot/)**（开机简报）：启动方拉起时给子进程
+`PI_HUB_BOOT=1`，由它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md` 与
+`.pi/boot/pointers` 拼成一条首轮消息投进本会话（只投一次）。本包只保留 `PI_HUB_BOOT` 的干完播报（`boot-done`）等会话内编排。
 
 跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../pi-mailbox/) 的职责；
 pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbox 也能正常被自己的计时器叫醒）。
@@ -22,15 +21,14 @@ extensions/
 src/
   policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder) + 最简 loop 文案/开关
   units/session/      开关(auto_switch//auto) + idle（已废弃）/错误轻推 + settle 编排（settle driver）
-  units/boot/         开机简报（hub 开机会话的首轮消息）
-  units/lease/        等待件心跳（hub 会话周期续 lease）
   units/night.ts      夜间提醒（clock driver：只排不定判据）
 ```
 
 **2026-12-19 拆分**：共享运行时（状态根/会话状态/唤醒合并/定时句柄/只读判活契约/进程内共享槽）在 L1 库
 [`pi-auto-core`](../pi-auto-core/)；`auto_timer` + `/timer` 已拆到独立 L2 包 [`pi-auto-timer`](../pi-auto-timer/)；
-`auto_bg` 已拆到独立 L2 包 [`pi-auto-bg`](../pi-auto-bg/)。三个包各自是独立 `pi.extensions`，同一宿主进程里
-经 `pi-auto-core` 的共享槽协作（共享 waker / waiting port / 变化回调）。本包只留 session / night / boot / lease；
+`auto_bg` 已拆到独立 L2 包 [`pi-auto-bg`](../pi-auto-bg/)；等待件心跳（hub lease）已拆到独立 L2 包
+[`pi-auto-lease`](../pi-auto-lease/)。各包各自是独立 `pi.extensions`，同一宿主进程里
+经 `pi-auto-core` 的共享槽协作（共享 waker / waiting port / 变化监听多播）。本包只留 session / night；
 只读判活契约出口 `pi-auto-unattended/contract` 的 ABI（`AUTO_API_VERSION=2`）不变。
 
 分层是机检的（`npm test` 的结构用例 + 跨仓 `contract-check` C8）：`kit` 不 import 单元，
@@ -86,23 +84,12 @@ src/
 - **审计**：成功 `kind=boot-done-broadcast`（带 slug/chars/text/marker）；跳过 `kind=boot-done-broadcast skip`
   `reason=not-boot|no-gateway|already-sent|send-failed|claim-failed`。发失败会**释放认领**，后来的 `off` 可重试。
 
-## 开机简报（`units/boot`）的边界
+## 开机简报（boot-brief）已拆出
 
-- **做**：`PI_HUB_BOOT=1` 且 `session_start(reason="startup")` 时，读 `.pi/boot/INBOX.md`（一次性，原文进简报）
-  与 `.pi/boot/pointers`（指针，`path` / `path:N`），拼一条消息投进**本会话**，`rename` 认领保证只投一次；
-  指针仍读文件校验「可读且非空」（空/缺失不出该指针），但**只输出路径+行数指针行**（不内联正文）；
-  审计落 `<agentDir>/state/auto/audit.log`（`kind=boot-brief` / `boot-brief skip`；`<agentDir>` 默认 `<agent dir>/`）。
-- **不做**：不判断该不该拉起（归启动方）、不改启动方配置、不解析项目文档文法（不猜 `AGENTS.md`、
-  不解析 `TASKS §7`；项目要指什么就自己在 `pointers` 里写）、不建第二套账本（rename 即 CAS）、
-  无 boot 位一律不注入、不做跨进程投递（归 pi-mailbox）。
-- **两个闸**：`PI_HUB_BOOT=1`（启动方开着拉子进程才有）＋ `reason="startup"`（进程级，不是会话级：
-  同进程 `/new`/`/reload`/`/resume`/fork 都不会二次注入）。子代理进程不参与（入口 `inChildProcess()` 早退）。
-- **顺序**：先 `rename` 认领（同步 CAS，多实例只有一个赢家），再 fire-and-forget 注入；
-  注入**同步抛**才回滚（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
-  认领后掉电 = 少投一次（原件留在状态根，可人工找回）；方向是「宁可少发，不可重发」。
-- **年龄闸**：`INBOX.md` 的 `mtime` 超过 24h（`BOOT_INBOX_STALE_MS`）就算陈旧：归档后**只丢指令**，
-  `pointers` 照投（指针是工作面入口，不能连带丢），审计 `skip reason=inbox-stale` + `boot-brief` 记
-  `inbox: "stale-archived"`。陈旧指令 + 没有指针 ⇒ 什么都不投（`no-brief`）。
+开机简报（`PI_HUB_BOOT=1` + `session_start(reason="startup")` 时从 `.pi/boot/INBOX.md` / `.pi/boot/pointers`
+拼首轮消息、rename 认领只投一次、24h 年龄闸、审计 kind `boot-brief`*）已迁到独立 L2 包
+[`pi-auto-boot`](../pi-auto-boot/)：它有自己的 `session_start` handler，复用 `pi-auto-core` 的共享 waker 与
+`audit` / `bootConsumedRoot`；本包不再读 `.pi/boot/*`、不再注入开机简报。排障看 `pi-auto-boot/README.md`。
 
 ## `/reload`、`/new` 之后自动重排
 
@@ -208,10 +195,9 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | 夜间提醒 | 140 | 109 |
 | 交接提醒 / 升级 | 237 / 263 | 154 / 179 |
 | 交接不可用 | 171 | 126 |
-| 开机简报抬头+收尾 | 165 | 108 |
 | 合并抬头（kit） | 55 | 42 |
 
-（夹具固定为「ECONNRESET / 40 / 35% / 一个词的 INBOX」，动态位 —— 错误原文、note、日志路径 —— 会浮动。
+（夹具固定为「ECONNRESET / 40 / 35%」，动态位 —— 错误原文、note、日志路径 —— 会浮动。
 机器判据是 `test/inject-budget.test.mjs`，不再靠这张表；交接 kickoff 的固定尾巴在 `pi-agent-handoff`，
 从 ~500 降到 97，判据是那边的 `test/kickoff-budget.test.mjs`。）
 
@@ -226,18 +212,13 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `off` 清场 | 删收件箱里 pi-auto 件 | 撤本会话的待响计时器 + 清空 waker 队列（同 cwd）；`origin:"shared"` 保留 |
 | 缺 pi-mailbox | 所有唤醒静默丢失 | 无影响 |
 
-## 等待件心跳（hub 会话续 lease）的边界
+## 等待件心跳（hub 会话续 lease）已拆出
 
-- **只给 hub 代管会话**：`PI_HUB=1`、`PI_HUB_URL`、`PI_HUB_TOKEN` 三者齐全才建句柄（hub spawn 时注入，见 hub 的
-  `liveSessionEnv`）；其余会话（终端 / 非 hub 启动器）**行为零变化**（不建定时器、不发请求）。
-- **什么时候续**：本会话开关开着（`keepAlive`）且**有会叫醒本会话的等待件**（own `auto_bg` 命令未结单 / 本会话待响 `auto_timer`）。
-  `POST ${PI_HUB_URL}/v1/sessions/${sessionId}/lease`（`Authorization: Bearer <PI_HUB_TOKEN>`）：该端点只刷新 hub 的
-  `lastActivity`，不 spawn、不产生消息；作用是让 hub 的空闲回收（缺省 10 min / 驱逐 30 s）不把这条会话停掉——
-  `auto_bg` 的唤醒是**进程内**轮询，会话被停唤醒就丢了。
-- **什么时候停**：等待件结单 / `auto_switch off` / 扩展卸载（`session_shutdown`）。
-- **安静**：间隔缺省 `10 s`（`PI_AUTO_LEASE_MS` 改，下限 `1 s`、过小值按下限算，必须远小于 hub 的回收阈值），句柄 `unref()`；单次超时 3 s；
-  hub 不在 / 401 / 500 / 拒连一律**静默**（不抛、不落审计、不阻断唤醒）。只认 `http(s)` 的 `PI_HUB_URL`。
-- **不替代**：会话被 kill / 进程退出时等待件照样丢（心跳拦不住 kill）；那种场景仍用 `auto_bg list` 收货。
+等待件心跳（`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 且 `keepAlive` 且有等待件时周期
+`POST /v1/sessions/:id/lease`）已迁到独立 L2 包 [`pi-auto-lease`](../pi-auto-lease/)：
+它经 `pi-auto-core` 共享槽的 waiting port 查 timer/bg 计数并由 `addWaitingChangeListener` 跟随
+`setKeepAlive` / `dropWaiting` / `dropWaitingJobs` / `reconcileWaiting` / `session_start` 等状态变化点刷新。
+本包不再内置 lease，也不再直接调用 lease 句柄；环境变量 `PI_AUTO_LEASE_MS` 归 `pi-auto-lease`。
 
 ## 已废弃：idle 轻推（6.0.0，2026-12-18）
 
@@ -275,7 +256,6 @@ loop 关（默认）时即使显式设了 `PI_AUTO_IDLE_NUDGE` 也不排程、�
 | `PI_AUTO_NIGHT_REMIND` | 未设置（关） | 夜间提醒时刻（`HH:MM`，如 `23:30`）；未设/空/`off` = 关 |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒） |
 | `PI_AUTO_BG_POLL_MS` | `5000` | 后台命令 rc 轮询间隔 |
-| `PI_AUTO_LEASE_MS` | `10000` | hub 会话等待件心跳（`POST /v1/sessions/:id/lease`）的间隔；只在 `PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 齐全且有等待件时生效；空/非法/≤0 回落默认，过小值（<1000ms）按安全下限 1000ms 算 |
 | `PI_AUTO_BG_TIMEOUT_MS` | `21600000`（6 h） | 后台命令的超时保底；单条可用 `auto_bg({…, timeout:"2h"})` 覆盖。空/非法/≤0 回落默认（保底不能被关掉） |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`next/`、`takeover/trigger`、`audit.log`）。`session_shutdown` 时若存在 `next` marker 或会话已收工（`keepAlive=false`）会尽力 touch `<state>/takeover/trigger`（失败静默）；`audit.log` 超过 2 MiB 轮转成 `audit.log.1` |
 

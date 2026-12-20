@@ -1,0 +1,9 @@
+{
+  "name": "@tencent-weixin/openclaw-weixin-vendored",
+  "version": "2.4.10",
+  "private": true,
+  "description": "Vendored 14-file protocol closure of @tencent-weixin/openclaw-weixin (see SOURCE.md)",
+  "license": "MIT",
+  "type": "module",
+  "ilink_appid": "bot"
+}

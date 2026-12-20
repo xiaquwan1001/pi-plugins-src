@@ -1,0 +1,57 @@
+{
+  "name": "pi-auto-boot",
+  "version": "0.1.0",
+  "description": "Boot brief plugin extracted from pi-auto: on PI_HUB_BOOT=1 startup, claims (.pi/boot/INBOX.md rename CAS), assembles one-time instructions plus workspace pointers and injects a single first-turn message through the shared waker. Depends on pi-auto-core / pi-session-inject / pi-plugin-kit.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "auto",
+    "boot"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-auto-boot"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-auto-boot#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./extensions/pi-auto-boot.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-auto-boot.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-auto-boot.ts'); console.log('import smoke ok')\"",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "dependencies": {
+    "pi-auto-core": "^0.2.0",
+    "pi-plugin-kit": "^0.6.9",
+    "pi-session-inject": "^0.1.0"
+  }
+}

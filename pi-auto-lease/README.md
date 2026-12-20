@@ -1,0 +1,44 @@
+# pi-auto-lease
+
+**hub 代管会话的等待件心跳（独立 L2 插件包，拆自 `pi-auto` 的 `units/lease`）**：本会话开关开着
+（`keepAlive`）且**有会叫醒本会话的等待件**（own `auto_bg` 命令未结单 / 本会话待响 `auto_timer`）时，
+周期性 `POST ${PI_HUB_URL}/v1/sessions/${sessionId}/lease`，让 hub 的空闲回收不把这条会话停掉。
+
+不注册工具/命令、不依赖 `pi-session-inject`；共享运行时（状态根/会话状态/共享槽）来自 `pi-auto-core`。
+`pi-auto` 不再内置 lease；只有同时装了 `pi-auto` / `pi-auto-timer` / `pi-auto-bg` 与本包，等待件心跳才生效。
+
+## 安装
+
+```bash
+pi install npm:pi-auto-lease
+```
+
+`pi-auto-core` 作为依赖自动安装。要真正有等待件可续，另装 `pi-auto-timer` / `pi-auto-bg` 等；
+本包经 `pi-auto-core` 的进程内共享槽查它们的 waiting port 计数。
+
+## 环境变量
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `PI_HUB` | 未设置 | 必须为 `1`（hub spawn 时注入）才启用；非 hub 会话零行为变化 |
+| `PI_HUB_URL` | 未设置 | hub 地址，只接受 `http(s)`；空/其它 scheme 当没配 |
+| `PI_HUB_TOKEN` | 未设置 | 窄会话令牌（`Authorization: Bearer <token>`）；空 = 不建句柄 |
+| `PI_AUTO_LEASE_MS` | `10000` | 心跳间隔；空/非法/≤0 回落默认，过小值（<1000ms）按安全下限 1000ms 算 |
+
+## 行为边界
+
+- **只给 hub 代管会话**：`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 三者齐全且 URL 是 `http(s)` 才建句柄；
+  严格门槛安全阀（`resolveLeaseEndpoint`）留在本包 `src/lease.ts`，本阶段保留（不并入 `pi-hub-client`，后续大版本再移除）。
+- **什么时候续**：本会话 `keepAlive === true`（读盘 `session-<pid>.json`）且 timer/bg 等待件计数 > 0；
+  路径是 `POST ${PI_HUB_URL}/v1/sessions/${sessionId}/lease`（`Authorization: Bearer <PI_HUB_TOKEN>`），
+  只刷新 hub 的 `lastActivity`，不 spawn、不产生消息。
+- **什么时候停**：等待件结单 / `auto_switch off` / 扩展卸载（`session_shutdown` 退订 + `dispose`）。无等待件不建句柄、off 撤句柄、on 恢复。
+- **安静**：句柄 `unref()`；单次请求超时 3s；hub 不在 / 401 / 500 / 拒连一律**静默**（不抛、不落审计、不阻断唤醒）。
+- **不替代**：会话被 kill / 进程退出时等待件照样丢（心跳拦不住 kill）；那种场景仍用 `auto_bg list` 收货。
+
+## 排障
+
+- **收不到 lease 请求**：确认三个 env 齐全且 `PI_HUB=1`；确认 `PI_HUB_URL` 是 http(s) 且无多余尾斜杠问题；
+  确认本会话 `auto_switch on` 且 `auto_timer` / `auto_bg` 有活跃等待件；`PI_AUTO_LEASE_MS` 设小（下限 1000ms）观察。
+- **等待件结束还在发**：看 `pi-auto` 的 `off`/清场路径是否走过共享槽通知；重启会话或 `auto_switch off/on` 对齐。
+- **非 hub 会话**：零请求、零句柄，属预期。

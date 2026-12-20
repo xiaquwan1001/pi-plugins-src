@@ -100,16 +100,18 @@ const STATE_ROOTS = [
 	{
 		id: "state/auto",
 		markers: [/PI_AUTO_AGENT_STATE/, /["']state["']\s*,\s*["']auto["']/, /state\/auto/],
-		// 三个写方按子目录分工（2026-12-19 lane B 拆 pi-auto）：
-		//   pi-auto       → session-<pid>.json / next/ / boot-consumed/ / boot-done/ / audit.log
+		// 四个写方按子目录分工（2026-12-19 lane B 拆 pi-auto；2026-12-19 再拆 boot-brief → pi-auto-boot）：
+		//   pi-auto       → session-<pid>.json / next/ / boot-done/ / audit.log
 		//   pi-auto-timer → timers/<pid>.json（含 .bad）
 		//   pi-auto-bg    → bg/<pid>.json + bg/<id>/（out.log / rc）
-		// 根解析口径与状态 helpers 唯一 owner = pi-auto-core（共享运行时库，不是第四写方；源文件出现根字面量不算越权）。
+		//   pi-auto-boot  → boot-consumed/**（认领归档；审计经 pi-auto-core#audit() 落同一 audit.log）
+		// 根解析口径与状态 helpers 唯一 owner = pi-auto-core（共享运行时库，不是写方；源文件出现根字面量不算越权）。
+		// 只读：pi-auto-lease 读 `session-<pid>.json` 的 keepAlive/sessionId（等待件心跳，不写盘）。
 		// 只读：pi-peer-agent 读 `takeover/allow.json`（无值守来源的白名单唯一真源，PLAN §3-2），不写。
 		// pi-source-gate 读同一份 `takeover/allow.json`（L1 共享库，默认路径构造在 resolveAllowFile），不写。
-		writers: ["pi-auto", "pi-auto-timer", "pi-auto-bg"],
+		writers: ["pi-auto", "pi-auto-timer", "pi-auto-bg", "pi-auto-boot"],
 		allowMultipleWriters: true,
-		readers: ["pi-auto-core", "pi-peer-agent", "pi-taskboard", "pi-source-gate"],
+		readers: ["pi-auto-core", "pi-auto-lease", "pi-peer-agent", "pi-taskboard", "pi-source-gate"],
 	},
 	{
 		id: "state/agent-handoff",
@@ -585,9 +587,10 @@ const CAPABILITIES = [
 		// L1 库 pi-hub-client（2026-12-18 lane B 已建：只搬 resolver 家族，HTTP 层留原包）。
 		owners: ["pi-hub-client/index.mjs"],
 		legacy: [
-			// pi-auto lease 的严格门槛（PI_HUB=1 + URL + TOKEN + http(s)，不读 listen.json/不回退 token 文件）
-			// 是安全阀，留在原处（唯一 legacy）；handoff/peer/taskboard 已改薄委托 pi-hub-client。
-			"pi-auto/src/units/lease/index.ts",
+			// pi-auto-lease 的严格门槛（PI_HUB=1 + URL + TOKEN + http(s)，不读 listen.json/不回退 token 文件）
+			// 是安全阀，从 pi-auto 拆出后留在新包（唯一 legacy；本阶段保留，不并入 pi-hub-client，后续大版本再移除）；
+			// handoff/peer/taskboard 已改薄委托 pi-hub-client。
+			"pi-auto-lease/src/lease.ts",
 		],
 	},
 	{

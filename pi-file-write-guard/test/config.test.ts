@@ -91,6 +91,28 @@ describe("config", () => {
 		assert.equal(parseGuardConfig({ codes: { bash_mutation: "nope" } }).bashKinds.redirect, "warn_after_block");
 	});
 
+	it("bash 面配置解析：显式 off 清默认表；解析不读 env（env 只影响 bash 面判定）", () => {
+		// 自 `test/bashface.test.ts` 迁出 bash 面后留在这里的解析器断言（行为与迁移前一致）。
+		const off = parseGuardConfig({ codes: { bash_mutation: "off" } });
+		assert.equal(off.codes.bash_mutation, "off");
+		assert.deepEqual(off.bashKinds, {}, "显式 codes.bash_mutation 清掉默认按 kind 档位");
+		const custom = parseGuardConfig({ bashKinds: { sed_inplace: "warn", dd_of: "off" } });
+		assert.equal(custom.bashKinds.sed_inplace, "warn");
+		assert.equal(custom.bashKinds.dd_of, "off");
+		assert.equal(custom.bashKinds.tee, "warn_after_block", "未写的 kind 保留默认档位表");
+		// env 只在 bash 面判定（pi-bash-guard#bashFaceModeFromEnv）里读；配置解析本身完全不读 env。
+		const saved = process.env.PI_WRITE_GUARD_BASH;
+		process.env.PI_WRITE_GUARD_BASH = "off";
+		try {
+			const parsed = parseGuardConfig({ codes: { not_read: "block" } });
+			assert.equal(parsed.codes.bash_mutation, "block");
+			assert.equal(parsed.bashKinds.tee, "warn_after_block");
+		} finally {
+			if (saved === undefined) delete process.env.PI_WRITE_GUARD_BASH;
+			else process.env.PI_WRITE_GUARD_BASH = saved;
+		}
+	});
+
 	it("falls back to defaults on a broken file", () => {
 		const config = loadConfig("/proj", { agentDir: "/agent", readText: () => "{not json" });
 		assert.deepEqual(config, DEFAULT_GUARD_CONFIG);

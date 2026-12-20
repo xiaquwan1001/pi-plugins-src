@@ -120,7 +120,7 @@ npm run check     # tsc --noEmit + node --test
 npm run pack:check
 ```
 
-结构：`extensions/write-guard.ts` 接 pi 事件；`src/` 是纯决策层（`config`、`glob`、`shape`、`readstate`、`replay`、`bashgate`、`bashface`）；`test/` 覆盖每条规则与端到端处理器行为。
+结构：`extensions/write-guard.ts` 接 pi 事件；`src/` 是纯决策层（`config`、`glob`、`shape`、`readstate`、`replay`；bash 变异面检测与档位 import `pi-bash-guard`）；`test/` 覆盖每条规则与端到端处理器行为。
 
 发布：手工 `npm publish`（从 tag 的提交）。见 `CHANGELOG.md`。
 
