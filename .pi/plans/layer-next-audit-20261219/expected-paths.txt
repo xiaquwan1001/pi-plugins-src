@@ -1,6 +1,0 @@
-# 本 lane 的写面（仓根相对路径，一行一条）
-.pi/plans/layer-next-audit-20261219/evidence/a-split-audit.md
-.pi/plans/layer-next-audit-20261219/evidence/b-comments-audit.md
-.pi/plans/layer-next-audit-20261219/evidence/c-contract-audit.md
-.pi/plans/layer-next-audit-20261219/evidence/d-state-dataflow-audit.md
-.pi/plans/layer-next-audit-20261219/evidence/reviewer-report.md

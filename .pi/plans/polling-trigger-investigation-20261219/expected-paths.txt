@@ -1,8 +1,0 @@
-# 本 lane 的写面（仓根相对路径，一行一条）
-.pi/plans/polling-trigger-investigation-20261219/PLAN.md
-.pi/plans/polling-trigger-investigation-20261219/LANE.md
-.pi/plans/polling-trigger-investigation-20261219/expected-paths.txt
-.pi/plans/polling-trigger-investigation-20261219/gate.sh
-.pi/plans/polling-trigger-investigation-20261219/legs/p1-polling.sh
-.pi/plans/polling-trigger-investigation-20261219/legs/measure-poll.mjs
-.pi/plans/polling-trigger-investigation-20261219/evidence/polling-trigger-investigation.md
