@@ -25,5 +25,6 @@
   { "pkg": "pi-plugin-kit", "cmd": "validate", "apt": "" },
   { "pkg": "mcp-stdio-server", "cmd": "validate", "apt": "" },
   { "pkg": "pi-plugins-ecosystem", "cmd": "validate", "apt": "" },
-  { "pkg": "pi-taskboard", "cmd": "validate", "apt": "" }
+  { "pkg": "pi-taskboard", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-pool-signal", "cmd": "validate", "apt": "" }
 ]

@@ -48,7 +48,9 @@
     "check": "node --input-type=module -e \"await import('./extensions/pi-pool-signal.ts'); console.log('import smoke ok')\"",
     "validate": "npm test && npm run check && npm run typecheck"
   },
-  "peerDependencies": {},
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
+  },
   "dependencies": {
     "pi-plugin-kit": "^0.6.11"
   }
