@@ -16,19 +16,18 @@
  * 仍要能收工/提醒）。查找失败 = 没有交接能力，调用方退化成「写 brief + off」。
  * 将来的 provider（例如 hub 侧「建新会话 + 投 kickoff」的服务）注册同一个符号即可，调用方不用改。
  */
-import { clearKeepAliveState, getAutoControl } from "pi-auto-core";
-
-import { appendHandoffAudit, clampGoal } from "./audit-log.ts";
-import { MAX_BRIEF_BYTES, saveBrief } from "./brief.ts";
-import { closingSection, mechanicalBrief, mergeHumanSection, renewBrief, unclosedItems } from "./brief-compose.ts";
+import { appendHandoffAudit } from "./audit-log.ts";
+import { MAX_BRIEF_BYTES } from "./brief.ts";
+import { closingSection, mechanicalBrief, mergeHumanSection, renewBrief } from "./brief-compose.ts";
 import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
-import { capability as capabilityOf, submit as submitOf } from "./handoff-api.ts";
-import type { HandoffCapability, HandoffRefusalReason } from "./handoff-api.ts";
-import { hubCapability, hubManaged, hubSubmit, isLocalEndpoint, relationFor, resolveHubEndpoint } from "./providers/hub.ts";
+import { capability as capabilityOf } from "./handoff-api.ts";
+import type { HandoffCapability, HandoffFacts } from "./handoff-api.ts";
+import { hubCapability, hubManaged, resolveHubEndpoint } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubRelation } from "./providers/hub.ts";
 import type { LastHandoffStore } from "./last-handoff.ts";
-import { kickoffFor, pointerBody } from "./brief.ts";
+import { clearKeepAliveOnRefusal, submitHandoff } from "./provider-submit.ts";
+import type { SubmitRuntime } from "./provider-submit.ts";
 
 /** 全局注册键：`Symbol.for` 保证跨模块实例（同一进程里各方 import 路径不同也算同一个键）。 */
 export const HANDOFF_PROVIDER_KEY = Symbol.for("pi.handoff.provider");
@@ -183,7 +182,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 		timer = undefined;
 	};
 
-	const facts = (ctx: HandoffCallerContext, usedThisRun?: boolean) => {
+	const facts = (ctx: HandoffCallerContext, usedThisRun?: boolean): HandoffFacts => {
 		const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
 		return {
 			mode: ctx.mode,
@@ -221,21 +220,6 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 
 	const env = deps.env ?? process.env;
 	const sleepFn = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-	/** Q8：失败/拒收路径自查自清 keepAlive（优先 pi-auto 控制面；否则核心状态写口）。 */
-	const clearKeepAliveOnRefusal = (ctx: HandoffCallerContext, note: string): boolean => {
-		try {
-			const control = getAutoControl();
-			if (control?.clearKeepAlive?.(ctx, note)) return true;
-		} catch {
-			/* 控制面异常则回落共享状态写口 */
-		}
-		try {
-			const sessionId = ctx.sessionManager?.getSessionId?.();
-			return clearKeepAliveState({ pid: process.pid, sessionId: sessionId || undefined, note });
-		} catch {
-			return false;
-		}
-	};
 	let hubCache: { at: number; endpoint: HubEndpoint; cap: HubCapability } | undefined;
 	const hubTtl = deps.hubProbeTtlMs ?? 60_000;
 
@@ -286,6 +270,21 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 		};
 	};
 
+	const runtime: SubmitRuntime = {
+		deps,
+		now,
+		facts,
+		compose,
+		hubReady,
+		getPending: () => pending,
+		setPending: (next) => {
+			pending = next;
+		},
+		nextSeq: () => ++seq,
+		arm,
+		sleepFn,
+	};
+
 	return {
 		version: HANDOFF_API_VERSION,
 
@@ -306,170 +305,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 			};
 		},
 
-		async submit(ctx, input): Promise<HandoffSubmitResult> {
-			const composed = compose(ctx, input);
-			const brief = composed.brief;
-			// 入口来源独立于 kind：`session_handoff` 用 kind:"renew" 交棒时 via 仍是 tool。
-			const via = input.via ?? (input.kind === "tool" ? "tool" : "auto");
-			const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
-			const humanProvided = Boolean(String(input.human ?? "").trim());
-			const humanAudit = humanProvided ? { humanProvided: true } : {};
-			const baseFacts = facts(ctx, input.usedThisRun);
-			// hub 代管 + rpc：能力来自 `GET /v1/handoff`，提交走 `POST /v1/handoff`（原子）。
-			const hub = await hubReady(ctx);
-			// 已挂着一份待派发的交棒时再提交：**允许覆盖**（上一份是不是刚被取消/失败后回滚放回来的，
-			// 这里分不清），但把「被替换」落一条审计 —— 旧实现里这条覆盖是静默的，事后查不出谁盖了谁。
-			if (pending) {
-				appendHandoffAudit(deps.stateDir, {
-					event: "refuse",
-					via: "auto",
-					reason: "pending-replaced",
-					cwd: ctx.cwd,
-					sessionId,
-					briefBytes: Buffer.byteLength(pending.brief, "utf8"),
-				});
-			}
-			// 可选收尾闸（`closingGate:"block"`）：未收尾项非空就拒收，逼收尾或显式改配置；默认 `warn` 只写进 brief。
-			if (deps.config().closingGate === "block" && input.kind !== "auto") {
-				const unclosed = unclosedItems(ctx.cwd, deps.factsExec);
-				if (unclosed.length) {
-					const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, "handoff-refused:unclosed-work");
-					appendHandoffAudit(deps.stateDir, {
-						event: "refuse",
-						via,
-						reason: "unclosed-work",
-						cwd: ctx.cwd,
-						sessionId,
-						briefBytes: Buffer.byteLength(brief, "utf8"),
-						briefSource: composed.source,
-						...humanAudit,
-						error: unclosed.join("; "),
-						clearedKeepAlive,
-					});
-					return {
-						ok: false,
-						reason: "unclosed-work",
-						message: `Closing gate blocked handoff: ${unclosed.join("; ")}. 收尾后再交，或把 agent-handoff.json 的 closingGate 设为 "warn"。`,
-					};
-				}
-			}
-			// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再否决），brief/去抖/同会话窗仍按本包口径先判。
-			const result = submitOf(hub ? { ...baseFacts, mode: "tui" } : baseFacts, { brief });
-			if (!result.ok) {
-				// 结构性不可用（子进程 / 非 TUI）：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。
-				const structural = result.reason === "child-process" || result.reason === "not-tui";
-				const briefFile = structural
-					? saveBrief(deps.briefDir, brief, { sessionId, sessionFile: ctx.sessionManager?.getSessionFile?.(), cwd: ctx.cwd, goal: input.goal }, new Date(now()))
-					: undefined;
-				const inputRefusal = ["no-brief", "brief-too-short", "brief-too-large"].includes(result.reason);
-				const clearedKeepAlive = inputRefusal ? false : clearKeepAliveOnRefusal(ctx, `handoff-refused:${result.reason}`);
-				appendHandoffAudit(deps.stateDir, {
-					event: "refuse",
-					via,
-					reason: result.reason,
-					cwd: ctx.cwd,
-					sessionId,
-					briefBytes: result.briefBytes,
-					briefSource: composed.source,
-					...humanAudit,
-					clearedKeepAlive,
-				});
-				return { ok: false, reason: result.reason, message: result.message, briefFile };
-			}
-
-			const briefFile = saveBrief(
-				deps.briefDir,
-				result.brief,
-				{ sessionId, sessionFile: ctx.sessionManager?.getSessionFile?.(), cwd: ctx.cwd, goal: input.goal },
-				new Date(now()),
-			);
-			// kickoff 形态在这里一次定死（两条通道 + hub 共用）：`pointer` 需要 brief 真的在盘上；
-			// hub 端点不在本机时，路径对它那边的 pi 进程没意义 ⇒ 退回全文（`isLocalEndpoint`）。
-			const pointerUsable = deps.config().kickoffMode === "pointer" && Boolean(briefFile) && (!hub || isLocalEndpoint(hub.endpoint.url));
-			const kickoff = kickoffFor({
-				mode: pointerUsable ? "pointer" : "full",
-				brief: result.brief,
-				goal: input.goal,
-				briefFile,
-			});
-			const debounceBefore = deps.store.snapshot(ctx.cwd);
-			// 去掉抖时钟：交接从这一刻开始（命令通道真正换手时会再盖一次，那次才是权威时刻）
-			deps.store.stamp(now(), sessionId, ctx.cwd);
-			if (hub) {
-				// 原子路径：建新会话 + 投 kickoff +（stopOld）abort 旧会话，全在 hub 侧完成，本进程没有 pending。
-				// hub 自己会加前缀（`【pi:handoff:kickoff】 # goal` + 来路），所以这里只发**正文**：
-				// 指针模式下正文 `指针`（全文在盘上），否则仍是 brief 全文。
-				const hubBrief = kickoff.mode === "pointer" && briefFile ? pointerBody(briefFile, result.briefBytes) : result.brief;
-				// Q8：429/5xx/hub-unreachable 有限退避（最多 3 次重试，尊重 retryAfterMs）；400/409/门禁即时清 keepAlive。
-				let posted: Awaited<ReturnType<typeof hubSubmit>> | undefined;
-				let attempts = 0;
-				for (let retry = 0; retry <= 3; retry += 1) {
-					attempts += 1;
-					posted = await hubSubmit(hub.endpoint, {
-						from: sessionId,
-						cwd: ctx.cwd,
-						brief: hubBrief,
-						goal: input.goal,
-						kind: input.kind,
-						stopOld: true,
-						// Q8c：按 kind 推导 relation（显式 input.relation 优先；无 relay 调用方时恒 handoff）。
-						relation: relationFor({ kind: input.kind, relation: input.relation }),
-					});
-					if (posted.ok) break;
-					const retryableStatus = posted.status === 429 || (typeof posted.status === "number" && posted.status >= 500) || posted.reason === "hub-unreachable";
-					if (!posted.retryable || !retryableStatus || retry >= 3) break;
-					const waitMs = Math.min(Math.max(posted.retryAfterMs ?? 250 * 2 ** retry, 0), 30_000);
-					if (waitMs > 0) await sleepFn(waitMs);
-				}
-				if (!posted) posted = { ok: false, reason: "hub-unreachable", message: "no handoff attempt made", retryable: false };
-				const clearedKeepAlive = posted.ok ? false : clearKeepAliveOnRefusal(ctx, `handoff-refused:${posted.reason}`);
-				appendHandoffAudit(deps.stateDir, {
-					event: posted.ok ? "dispatch" : "refuse",
-					via,
-					cwd: ctx.cwd,
-					sessionId,
-					briefBytes: result.briefBytes,
-					briefSource: composed.source,
-					...humanAudit,
-					briefFile,
-					kickoffMode: kickoff.mode,
-					kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
-					// 成功/拒收都带 goal：混合链下「这次想干什么」与「被哪条判据挡下」一样重要
-					goal: clampGoal(input.goal),
-					...(posted.ok
-						? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe, attempts }
-						: { provider: "hub", reason: posted.reason, retryable: posted.retryable, ...(posted.retryAfterMs === undefined ? {} : { retryAfterMs: posted.retryAfterMs }), attempts, clearedKeepAlive }),
-				});
-				if (!posted.ok) return { ok: false, reason: posted.reason, message: posted.message, briefFile };
-				return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true, provider: "hub" };
-			}
-			pending = {
-				brief: result.brief,
-				goal: input.goal,
-				kind: input.kind,
-				seq: ++seq,
-				cwd: ctx.cwd,
-				briefFile,
-				kickoff: kickoff.text,
-				kickoffMode: kickoff.mode,
-				debounceBefore,
-			};
-			arm(ctx.cwd);
-			appendHandoffAudit(deps.stateDir, {
-				event: "dispatch",
-				via,
-				cwd: ctx.cwd,
-				sessionId,
-				briefBytes: result.briefBytes,
-				briefSource: composed.source,
-				...humanAudit,
-				briefFile,
-				kickoffMode: kickoff.mode,
-				kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
-				goal: clampGoal(input.goal),
-			});
-			return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true };
-		},
+		submit: (ctx, input) => submitHandoff(runtime, ctx, input),
 
 		pending: () => pending,
 
