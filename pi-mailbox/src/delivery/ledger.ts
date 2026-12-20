@@ -57,6 +57,12 @@ export function readDeliveredIds(root: string = mailboxRoot(), now: number = Dat
 	return new Set(loadDeliveredLedger(now, root).ids.keys());
 }
 
+/** 记一条已投消息的幂等键（id / pi-auto dedupeKey）；只改内存台账，落盘由 saveDeliveredLedger() 统一做。 */
+export function rememberDelivered(ledger: DeliveredLedger, now: number, id?: string, key?: string): void {
+	if (id) ledger.ids.set(id, now);
+	if (key) ledger.keys.set(key, now);
+}
+
 /** 过期剔除 + 可选环形截断（设了上限才截断，默认不限制）。 */
 function pruneLedger(map: Map<string, number>, now: number, ttlMs: number): void {
 	for (const [key, ts] of map) if (now - ts >= ttlMs) map.delete(key);
