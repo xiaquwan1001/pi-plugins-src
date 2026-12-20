@@ -1,4 +1,0 @@
-package	version	kind	status	failed	criterion2	criterion3	seconds
-pi-mailbox	0.10.5	plugin	PASS		ok loader ext=1 skills=0 EXT /tmp/work/pi-mailbox/agent/npm/node_modules/pi-mailbox/index.ts tools= cmds= mailbox 	ok deps=pi-plugin-kit (pi 落盘副本)	3
-pi-wechat-gateway	0.8.7	skills	PASS		ok loader skills=1 ext=0	ok deps=@tencent-weixin/openclaw-weixin mcp-stdio-server pi-plugin-kit qrcode-terminal (pi 落盘副本)	5
-pi-plugins-ecosystem	0.1.1	plugin	PASS		ok loader ext=1 skills=1 EXT /tmp/work/pi-plugins-ecosystem/agent/npm/node_modules/pi-plugins-ecosystem/extensions/pi-plugins-ecosystem.ts tools= cmds= ecosystem 	ok deps= (pi 落盘副本)	2

@@ -1,5 +1,0 @@
-# 本 lane 的写面（仓根相对路径，一行一条）
-.pi/plans/minimal-intrusion-audit-20261219/evidence/a-prompt-injection-audit.md
-.pi/plans/minimal-intrusion-audit-20261219/evidence/b-runtime-injection-audit.md
-.pi/plans/minimal-intrusion-audit-20261219/evidence/c-index-lazy-audit.md
-.pi/plans/minimal-intrusion-audit-20261219/evidence/reviewer-report.md

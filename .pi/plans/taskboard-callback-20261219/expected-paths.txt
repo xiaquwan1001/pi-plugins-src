@@ -1,6 +1,0 @@
-# 本 plan 写面（仓根相对路径，一行一条）
-.pi/plans/taskboard-callback-20261219/PROJECT.md
-.pi/plans/taskboard-callback-20261219/PLAN.md
-.pi/plans/taskboard-callback-20261219/expected-paths.txt
-.pi/plans/taskboard-callback-20261219/gate.sh
-.pi/plans/taskboard-callback-20261219/legs/p1-project.sh
