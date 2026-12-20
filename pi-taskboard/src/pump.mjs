@@ -546,7 +546,7 @@ export function pumpOnce(opts = {}) {
 				/* best-effort pointer refresh */
 			}
 			// Q3 opt-in 离线唤醒（默认关）：只有 `PI_TASKBOARD_WAKE_OFFLINE=1` 才跑；HTTP 是异步的，
-			// pumpOnce 保持同步返回，唤醒 Promise 挂在不可枚举的 `wake` 上（CLI 进程靠事件循环等它完成）。
+			// pumpOnce 保持同步返回，唤醒 Promise 挂在 `wake` 上（可写可配置：CLI `await` 后替换为汇总对象）。
 			let wakePromise = null;
 			if (String(env.PI_TASKBOARD_WAKE_OFFLINE ?? "").trim() === "1") {
 				const allow = readAllowFile(env);
@@ -571,7 +571,7 @@ export function pumpOnce(opts = {}) {
 				...(rotated > 0 ? { rotated } : {}),
 				...(outboxResult.processed > 0 ? { outbox: outboxResult } : {}),
 			};
-			if (wakePromise) Object.defineProperty(result, "wake", { value: wakePromise, enumerable: false });
+			if (wakePromise) Object.defineProperty(result, "wake", { value: wakePromise, enumerable: false, writable: true, configurable: true });
 			return result;
 		}
 	} catch (error) {

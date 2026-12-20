@@ -1,0 +1,44 @@
+# closeout-20261220 write surface
+# m1
+.pi/plans/wake-mechanism-r1/
+.pi/plans/closeout-20261220/LANE-m1.md
+# m2
+pi-taskboard/src/wake-offline.mjs
+pi-taskboard/src/pump.mjs
+pi-taskboard/src/cli.mjs
+pi-taskboard/test/wake-offline.test.mjs
+pi-taskboard/CHANGELOG.md
+.pi/plans/closeout-20261220/LANE-m2.md
+# m3
+pi-auto-core/package.json
+pi-auto-bg/package.json
+pi-auto-boot/package.json
+pi-auto-timer/package.json
+pi-auto-lease/package.json
+pi-auto/package.json
+pi-agent-handoff/package.json
+pi-mailbox/package.json
+pi-taskboard/package.json
+package-lock.json
+registry.tsv
+.pi/plans/closeout-20261220/LANE-m3.md
+# m4
+pi-taskboard/src/core/callback.mjs
+pi-taskboard/src/core/tx.mjs
+pi-taskboard/src/core/notify.mjs
+pi-taskboard/src/core/tasks-write.mjs
+pi-taskboard/src/core/lifecycle.mjs
+pi-taskboard/extensions/pi-taskboard.ts
+pi-taskboard/docs/
+pi-taskboard/test/callback.test.mjs
+pi-taskboard/README.md
+pi-taskboard/CHANGELOG.md
+.pi/plans/closeout-20261220/LANE-m4.md
+# m5
+.pi/plans/auto-state-framework-20261220/
+.pi/plans/closeout-20261220/LANE-m5.md
+# m6
+.pi/plans/d1-drill-20261220/
+.pi/plans/closeout-20261220/LANE-m6.md
+# 计划目录
+.pi/plans/closeout-20261220/

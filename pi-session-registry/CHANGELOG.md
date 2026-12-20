@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.8 — 2026-12-20（版本漂移修复：补发已合并的 registry 改动）
+
+- 补发内容：`src/registry.mjs` 等 592e83c 已合并改动随本版进入 npm tarball；无新增行为变化。
+
 ## 0.1.7 — 2026-12-19（轮询开关 + stale ctx 判据复用 pi-session-inject）
 
 - writer 扩展新增轮询关闭开关：`PI_SESSION_REGISTRY_OFF=off/0/false/no` 或统一静默键 `PI_RUNTIME_QUIET=1/on/true/yes` 时不装 15s 心跳/GC 定时器（事件写名册与启动自愈仍在）；默认不变。

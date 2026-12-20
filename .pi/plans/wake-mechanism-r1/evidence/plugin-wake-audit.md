@@ -139,7 +139,7 @@
    - 或读路径按 deadline 剪枝（by-session 文件本身要 `pruneWaiting` 才删，当前无生产调用者）。
 4. **当前实测状态（只读命令）**：
    - `find ~/.pi/agent/mailbox/pending -type f | wc -l` → `0`；`find ~/.pi/agent/state/auto/waiting/by-session -type f | wc -l` → `0`；`waiting/*.json` → `1`（结论：当前无离线积压，但机制路径在）。
-   - presence 文件 22 个：`{alive:7, stale:0, dead:15}`（node 只读脚本按 `process.kill(pid,0)`+心跳 90s 统计）。
+   - presence 文件 22 个：`{alive:7, stale:0, dead:15}`（node 只读脚本按 `process.kill(pid,0)`+心跳 90s 统计）。**时间敏感快照：采样时刻 2026-12-20 约 07:2x UTC**（随后 reviewer 复测已变为 12 个：daemon 活跃会话变动 + `mailbox-send` 会清死条）；此数仅作采样时刻参考、**不当绝对结论**，与「未接线/机制路径在」的结论无关。
    - `systemctl --user is-enabled taskboard-pump.timer` → `enabled`；`is-active` → `active`；`systemctl --user show taskboard-pump.service -p Environment` → 只有 `PATH` 与 `PI_SPAWN_MAX_PER_HOUR=20`，**无 `PI_TASKBOARD_WAKE_OFFLINE`**；当前 shell env 也没有 `PI_TASKBOARD_WAKE_OFFLINE` ⇒ **P-4 唤醒在生产上默认关，0 次调用**（与「保活未真正接线」现象一致）`[证据：实测命令输出]`。
 5. **没有消费者会「自动」让第 3 步发生**：除非（a）人手动 `pi --resume`/hub 打开该会话；（b）taskboard pump 在 opt-in 且目标受管、allow 允许、存在 mailbox waiting 时 `POST /v1/sessions {id,cwd}` resume（P-4）；其它通道不 resume。
 
@@ -179,8 +179,8 @@ systemctl --user is-enabled taskboard-pump.timer; systemctl --user is-active tas
 # 状态面（只读计数）
 find ~/.pi/agent/mailbox/pending -type f | wc -l              # 0
 find ~/.pi/agent/state/auto/waiting/by-session -type f | wc -l # 0
-# 只读 presence 统计（不删文件）
-node -e '...process.kill(pid,0)+心跳90s...'                   # {total:22,alive:7,stale:0,dead:15}
+# 只读 presence 统计（不删文件；快照读数，采样 2026-12-20 约 07:2x UTC，随会话变动会漂移）
+node -e '...process.kill(pid,0)+心跳90s...'                   # {total:22,alive:7,stale:0,dead:15}（采样快照，非绝对结论）
 # key anchors
 grep -n "PI_TASKBOARD_WAKE_OFFLINE\|resume\|inactive\|handedOff\|already-live\|no-primary-token" pi-taskboard/src/wake-offline.mjs pi-taskboard/src/pump.mjs
 grep -n "queue-if-offline\|queueOffline\|writeWaitingForSession" pi-mailbox/bin/mailbox-send

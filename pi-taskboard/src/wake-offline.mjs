@@ -20,12 +20,14 @@ import path from "node:path";
 
 import { readWaitingEntriesForSession } from "pi-auto-core";
 import { hubConfigDir, hubErrorOf, hubFetchJson, resolveHubEndpoint } from "pi-hub-client";
+import { sha256Hex } from "pi-plugin-kit";
 
 export const WAKE_OFFLINE_ENV = "PI_TASKBOARD_WAKE_OFFLINE";
 export const DEFAULT_WAKE_COOLDOWN_MS = 60_000;
 export const DEFAULT_WAKE_BACKOFF_MS = 60_000;
 export const DEFAULT_WAKE_MAX_ATTEMPTS = 3;
 export const DEFAULT_WAKE_MAX_PER_HOUR = 6;
+export const DEFAULT_WAKE_MAX_STALE_RESUMES = 2;
 export const DEFAULT_WAKE_TIMEOUT_MS = 10_000;
 
 export const WAKE_EVENT_RESUMED = "pump.wake_resumed";
@@ -78,14 +80,27 @@ function managedSessionTargets(db) {
 	return [...map.values()];
 }
 
-/** 目标是否有离线队列落 pending 的等待条目（mailbox waiting 由 P-1/P-2/P-3 写入，读侧已剪过期）。 */
-function hasPendingMailboxWaiting(sessionId, { env, now }) {
+/**
+ * 目标是否有离线队列落 pending 的等待条目（mailbox waiting 由 P-1/P-2/P-3 写入，读侧已剪过期）。
+ * 返回排序后的 `ref` 数组（空数组 = 非候选），同时作为 `no-drain-progress` 的 refs 指纹来源。
+ */
+function pendingMailboxRefs(sessionId, { env, now }) {
 	try {
 		const entries = readWaitingEntriesForSession(null, sessionId, { env, now });
-		return entries.some((entry) => entry.source === "mailbox" && typeof entry.ref === "string" && entry.ref.length > 0);
+		const refs = [];
+		for (const entry of entries) {
+			if (entry.source !== "mailbox") continue;
+			if (typeof entry.ref !== "string" || entry.ref.length === 0) continue;
+			refs.push(entry.ref);
+		}
+		return refs.sort();
 	} catch {
-		return false;
+		return [];
 	}
+}
+
+function refsFingerprintOf(refs) {
+	return sha256Hex(refs.join("\n")).slice(0, 16);
 }
 
 function loadWakeEvents(db) {
@@ -128,6 +143,8 @@ function resolveWakeEndpoint(env) {
 /**
  * 列表查不到时区分「未知 id」与「hub 子会话」：子会话（pi-subagents）不进 `/v1/sessions` 全量扫描，
  * 只有单条 `GET /v1/sessions/:id` 会回 `readOnly:true`；两者都硬拒不 POST。
+ * 列表截断（`truncated:true`）时按保守口径不翻页：详情返回 200 但非 `readOnly` 的会话（窗口外）
+ * 同样归 `unknown` 硬拒，绝不误 POST。
  */
 async function classifyMissingSession(endpoint, sessionId, { fetchImpl, timeoutMs }) {
 	try {
@@ -225,12 +242,17 @@ export async function wakeOffline(db, { env = process.env, now = Date.now() } = 
 		for (const row of sessions) {
 			if (row && typeof row.id === "string" && row.id) rowsById.set(row.id, row);
 		}
-		hubList = { ok: true, rowsById };
+		// Phase 1 口径（简化保守）：不翻页；`truncated:true` 仅用于标记「窗口外目标」的审计与硬拒依据。
+		const truncated = res.body?.truncated === true;
+		hubList = { ok: true, rowsById, truncated };
 		return hubList;
 	};
 
+	const maxStaleResumes = envPositiveInt(env, "PI_TASKBOARD_WAKE_MAX_STALE_RESUMES", DEFAULT_WAKE_MAX_STALE_RESUMES);
 	for (const target of managedSessionTargets(db)) {
-		if (!hasPendingMailboxWaiting(target.sessionId, { env, now })) continue;
+		const pendingRefs = pendingMailboxRefs(target.sessionId, { env, now });
+		if (pendingRefs.length === 0) continue;
+		const refsHash = refsFingerprintOf(pendingRefs);
 		summary.candidates += 1;
 		// 来源闸白名单（allow.json / pi-source-gate）：白名单外不唤醒（且不先发网络请求）。
 		if (!allowed(target.cwd)) {
@@ -273,6 +295,17 @@ export async function wakeOffline(db, { env = process.env, now = Date.now() } = 
 			recordRejected(target, "retry-cap", { attempts: failures.length });
 			continue;
 		}
+		// 防唤醒循环：最近连续 N 次 resumed 的 refs 指纹与当前完全相同 ⇒ 新进程没 drain 成功，停并审计。
+		let staleResumes = 0;
+		for (const e of sidEvents) {
+			if (e.event !== WAKE_EVENT_RESUMED) continue;
+			if (e.detail?.refsHash !== refsHash) break;
+			staleResumes += 1;
+		}
+		if (staleResumes >= maxStaleResumes) {
+			recordRejected(target, "no-drain-progress", { refsHash, staleResumes });
+			continue;
+		}
 		// 每小时上限：先看 spawn 预算（pi-plugin-kit countSpawnsThisHour 口径），再看唤醒尝试次数。
 		if (spawnLimit > 0 && spawnsThisHour >= spawnLimit) {
 			recordRejected(target, "spawn-hour-cap");
@@ -292,8 +325,10 @@ export async function wakeOffline(db, { env = process.env, now = Date.now() } = 
 		}
 		const row = list.rowsById.get(target.sessionId);
 		if (!row) {
+			// 列表截断时窗口外目标不可见：单条探测仅用于识别 child（readOnly），其余（含 200 非 readOnly）
+			// 一律按 unknown 硬拒，绝不 POST（Phase 1 保守口径，不翻页）。
 			const reason = await classifyMissingSession(ep, target.sessionId, { fetchImpl, timeoutMs });
-			recordRejected(target, reason);
+			recordRejected(target, reason, list.truncated ? { truncated: true } : {});
 			continue;
 		}
 		if (row.readOnly === true) {
@@ -314,15 +349,30 @@ export async function wakeOffline(db, { env = process.env, now = Date.now() } = 
 			recordRejected(target, "already-live");
 			continue;
 		}
+		// hub 行 cwd 为真源：必须与 taskboard DB cwd 一致（否则硬拒 cwd_mismatch），
+		// 白名单校验与 POST body 都使用 hub 行 cwd。
+		const hubCwd = typeof row.cwd === "string" ? row.cwd.trim() : "";
+		if (!hubCwd || hubCwd !== target.cwd) {
+			recordRejected(target, "cwd_mismatch", { hubCwd: hubCwd || null });
+			continue;
+		}
+		if (!allowed(hubCwd)) {
+			recordRejected(target, "cwd_not_allowed");
+			continue;
+		}
+		if (!fs.existsSync(hubCwd)) {
+			recordRejected(target, "cwd_missing");
+			continue;
+		}
 
 		summary.attempted += 1;
 		let res;
 		try {
-			// resume：只传 {id, cwd}，不传 boot、不注 prompt。
+			// resume：只传 {id, cwd}，不传 boot、不注 prompt；cwd 用 hub 行真源。
 			res = await hubFetchJson(ep, {
 				method: "POST",
 				apiPath: "/v1/sessions",
-				body: { id: target.sessionId, cwd: target.cwd },
+				body: { id: target.sessionId, cwd: hubCwd },
 				timeoutMs,
 				fetchImpl,
 			});
@@ -351,10 +401,11 @@ export async function wakeOffline(db, { env = process.env, now = Date.now() } = 
 				event: WAKE_EVENT_RESUMED,
 				detail: {
 					sessionId: target.sessionId,
-					cwd: target.cwd,
+					cwd: hubCwd,
 					status: res.status,
 					boot: res.body?.boot === true,
 					attempts: failures.length + 1,
+					refsHash,
 				},
 			});
 		} else if (res.status === 429 || res.status === 409) {

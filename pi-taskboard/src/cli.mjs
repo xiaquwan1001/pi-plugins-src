@@ -519,6 +519,11 @@ export async function main(argv, opts = {}) {
 					// 允许直接 `pump --once`；不带 --once 也按一次执行（由 systemd timer 驱动）。
 				}
 				result = pumpOnce({ env, now, dryRun: flags["dry-run"] === true });
+				// opt-in 唤醒是异步的：结单前 await 并在 result 上写回汇总（--json 才含 wake；退出码仍以派发为准）。
+				if (result.wake && typeof result.wake.then === "function") {
+					const wake = await result.wake;
+					Object.defineProperty(result, "wake", { value: wake, enumerable: true, writable: true, configurable: true });
+				}
 				break;
 			}
 			case "run":
@@ -615,11 +620,16 @@ export async function main(argv, opts = {}) {
 			case "brief":
 				text = result.line;
 				break;
-			case "pump":
+			case "pump": {
 				text = result.dryRun
 					? result.planned.map((p) => `${p.taskId} ${p.action}${p.queueReason ? ` ${p.queueReason}` : ""}`).join("\n") || "(nothing to dispatch)"
 					: result.dispatched.map((d) => `${d.taskId} ${d.action}${d.reason ? ` ${d.reason}` : ""}`).join("\n") || "(nothing to dispatch)";
+				if (result.wake && typeof result.wake === "object") {
+					const w = result.wake;
+					text += `\nwake candidates=${w.candidates} attempted=${w.attempted} resumed=${w.resumed} deferred=${w.deferred} failed=${w.failed} rejected=${w.rejected} skipped=${w.skipped}`;
+				}
 				break;
+			}
 			default:
 				text = JSON.stringify(result);
 		}

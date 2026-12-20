@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-boot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Boot brief plugin extracted from pi-auto: on PI_HUB_BOOT=1 startup, claims (.pi/boot/INBOX.md rename CAS), assembles one-time instructions plus workspace pointers and injects a single first-turn message through the shared waker. Depends on pi-auto-core / pi-session-inject / pi-plugin-kit.",
   "keywords": [
     "pi-package",
