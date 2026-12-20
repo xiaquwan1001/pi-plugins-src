@@ -1,6 +1,6 @@
 # 夜间工作服务（双机接力 + 无人值守）—— plugin / systemd 运维侧清单
 
-> 适用范围：PC（宿主 `xuqianhui`，relay `--role peer`）与平板 `elden`（`xuqianhui1001`，relay `--role primary`）
+> 适用范围：PC 宿主（relay `--role peer`）与平板 `elden`（relay `--role primary`）
 > 上的**插件安装面 + systemd user 单元 + RTC 失效硬口径**。
 > 机检入口：`node scripts/check-night-ops.mjs [--tablet] [--json] [--selftest]`（只读，不改文件、不启停服务）。
 > 设备写操作一律走 `~/y700-elden/scripts/device-ctl`（持 device-lock）并与 y700-elden 会话协调；
@@ -51,9 +51,9 @@
   `npm:pi-auto-unattended@7.3.0`、`npm:pi-auto-timer@0.2.0`、`npm:pi-auto-bg@0.2.0`、
   `npm:pi-auto-boot@0.1.0`、`npm:pi-auto-lease@0.1.0`（替换旧的 7.1.1/0.1.1/0.1.2 条目；库包由依赖自动装入，不手加）。
   其余 7 个夜间接力包维持与 workspace 同版（见上表）。
-- **平板出网坑**：平板 WiFi 是 captive portal，直连 HTTPS 不通；`zz-proxy.sh` 只在 `127.0.0.1:7890` 监听时 export（平板不装 mihomo ⇒ no-op）。
+- **平板出网坑**：平板 WiFi 是 captive portal，直连 HTTPS 不通；代理脚本只在监听回环代理端口时 export（平板不装 mihomo ⇒ no-op）。
   因此平板上装包必须显式用宿主代理：
-  `HTTP_PROXY=http://192.168.7.9:7890 HTTPS_PROXY=http://192.168.7.9:7890 npm_config_proxy=http://192.168.7.9:7890 npm_config_https_proxy=http://192.168.7.9:7890`（实际地址按宿主 IP `192.168.7.9` 写）。
+  `HTTP_PROXY=http://<host-ip>:<proxy-port> HTTPS_PROXY=http://<host-ip>:<proxy-port> npm_config_proxy=http://<host-ip>:<proxy-port> npm_config_https_proxy=http://<host-ip>:<proxy-port>`（实际地址按宿主 IP 与代理端口写）。
   注意 `NO_PROXY=localhost,127.0.0.1` 保留本机回环。
 - **禁止**把 `settings.packages` 指向本地 workspace / `file:` / `../../pi-plugins`（`scripts/check-install-surface.mjs` 会红）。
 - 升级后验收：`node scripts/check-install-surface.mjs` + `node scripts/check-night-ops.mjs [--tablet]`；`pi list` 无坏条目。
@@ -123,7 +123,7 @@
    修法二选一：① pi-relay 把 `cap<=0` 当不限（跨仓）；② 平板写 `~/.config/pi-hub/settings.json` `{"maxLive":10}`（runtime 现读，无需重启 hub；宿主值是 30 可参照）。
 5. **`pi-relay take` 传 `kind:"relay"`，hub 0.68.3 会静默降级成 `renew`**（血缘/响应 `kind` 丢审计值；不影响建会话与 take 功能）。
    hub 侧已在 `~/pi-hub/pi-hub-server` commit `ca078f7` 修（含 `handoff-lineage` 词表），**未发版/未部署到平板**；等 0.68.4+ 发版后随 hub 更新（若仅要审计 `kind` 正确）。
-   hub 侧核对报告：`~/pi-hub/.pi/plans/nightly-relay-hub-r1/REPORT.md`。
+   hub 侧核对报告见内部计划归档（未随公开快照发布）。
 
 跨仓需求（已通过 mailbox 发给对应 peer）：`pi-relay` 侧最好把 `After=network-online.target` 写进 `install --role primary` 模板；
 `pi-taskboard` 侧若后续加 `--role`/env 可省掉平板 drop-in；`~/y700-elden/scripts/deploy-tablet-devenv.sh --tier B` 可把本清单纳入其 manifest 判据。

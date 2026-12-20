@@ -267,7 +267,7 @@ while IFS= read -r lic; do
     echo "FAIL：$lic 第 3 行不是规范署名：$(sed -n '3p' "$lic")" >&2
     bad=$((bad + 1))
   fi
-done < <(find . -name LICENSE -not -path './.git/*')
+done < <(find . -name LICENSE -not -path './.git/*' -not -path '*/vendor/*')  # vendor/ 下是第三方上游许可证（保留原版权署名）
 
 if [ "$bad" -gt 0 ]; then
   echo "FAIL：$bad 项检查未通过（见上面的 HIT/FAIL 行）" >&2

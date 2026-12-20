@@ -372,7 +372,7 @@ function checkHost(opts, ws, add) {
   // 宿主 handoff-watch：path 已启用 + 白名单至少一个工作区开（否则 off+next 永不接手）。
   const allow = (() => {
     try {
-      return JSON.parse(readText(join(opts.home, '.pi', 'agent', 'state', 'auto', 'takeover', 'allow.json')) || 'null')
+      return JSON.parse(readText(join(opts.agentDir, 'state', 'auto', 'takeover', 'allow.json')) || 'null')
     } catch {
       return null
     }
@@ -384,9 +384,10 @@ function checkHost(opts, ws, add) {
 
 function remoteProbe(host) {
   const script = `set -u
+AG="$HOME/.pi/agent"
 say() { printf '\\n@@%s@@\\n' "$1"; }
 say pi
-if [ -x "$HOME/.pi/agent/bin/pi" ]; then "$HOME/.pi/agent/bin/pi" --version 2>&1 || true
+if [ -x "$AG/bin/pi" ]; then "$AG/bin/pi" --version 2>&1 || true
 else echo MISS; fi
 say node
 NODE_BIN=$(command -v node 2>/dev/null || true); [ -n "$NODE_BIN" ] || NODE_BIN="$HOME/.local/share/pi-node/current/bin/node"
@@ -396,15 +397,15 @@ loginctl show-user "$USER" -p Linger 2>&1 || true
 say home
 printf '%s\\n' "$HOME"
 say settings
-cat "$HOME/.pi/agent/settings.json" 2>/dev/null || echo __MISS__
+cat "$AG/settings.json" 2>/dev/null || echo __MISS__
 say npm
-for d in "$HOME/.pi/agent/npm/node_modules"/*; do
+for d in "$AG/npm/node_modules"/*; do
   [ -f "$d/package.json" ] || continue
   node -e 'const j=require(process.argv[1]); console.log(j.name+"\\t"+j.version)' "$d/package.json" 2>/dev/null || true
 done
 say bins
 for b in mailbox-send pi-peer-agent taskboard handoff-watch; do
-  if [ -x "$HOME/.pi/agent/bin/$b" ]; then echo "$b\\t1"; else echo "$b\\t0"; fi
+  if [ -x "$AG/bin/$b" ]; then echo "$b\\t1"; else echo "$b\\t0"; fi
 done
 say units
 for u in pi-hub.service pi-relay-save.timer pi-relay-save.service pi-relay-night.timer pi-relay-night.service pi-relay-night-take.timer pi-relay-night-take.service pi-relay-close.timer pi-relay-close.service pi-handoff-watch.path pi-handoff-watch.service taskboard-boot.timer taskboard-boot.service taskboard-boot-schedule.timer taskboard-boot-schedule.service taskboard-pump.timer taskboard-pump.service ustc-litellm.service ustc-litellm@.service litellm-proxy.service; do
@@ -425,7 +426,7 @@ say extra
 [ -x "$HOME/pi-relay/bin/pi-relay" ] && echo relay_bin=1 || echo relay_bin=0
 [ -d "$HOME/repos" ] && echo repos_dir=1 || echo repos_dir=0
 [ -d "$HOME/litellm" ] && echo litellm_dir=1 || echo litellm_dir=0
-[ -s "$HOME/.pi/agent/state/auto/takeover/allow.json" ] && echo allow_json=1 || echo allow_json=0
+[ -s "$AG/state/auto/takeover/allow.json" ] && echo allow_json=1 || echo allow_json=0
 say done
 `
   const r = runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, 'bash', '-s'], { input: script, timeoutMs: 30000 })
