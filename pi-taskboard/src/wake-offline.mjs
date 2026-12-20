@@ -161,27 +161,8 @@ async function classifyMissingSession(endpoint, sessionId, { fetchImpl, timeoutM
 	return "unknown";
 }
 
-/**
- * Q3 离线唤醒一拍。未 opt-in 直接返回（0 网络调用）。返回汇总，供 pump 结果/测试断言。
- * @param {import("node:sqlite").DatabaseSync} db
- * @param {{env?: NodeJS.ProcessEnv, now?: number}} clock
- * @param {{allowed?: (cwd: string) => boolean, spawnsThisHour?: number, spawnLimit?: number,
- *   fetchImpl?: Function, timeoutMs?: number}} [opts]
- */
-export async function wakeOffline(db, { env = process.env, now = Date.now() } = {}, opts = {}) {
-	const summary = { enabled: wakeOfflineEnabled(env), candidates: 0, attempted: 0, resumed: 0, deferred: 0, failed: 0, rejected: 0, skipped: 0 };
-	if (!summary.enabled) return summary;
-	const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetch;
-	const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.floor(opts.timeoutMs) : DEFAULT_WAKE_TIMEOUT_MS;
-	const cooldownMs = envPositiveInt(env, "PI_TASKBOARD_WAKE_COOLDOWN_MS", DEFAULT_WAKE_COOLDOWN_MS);
-	const backoffDefaultMs = envPositiveInt(env, "PI_TASKBOARD_WAKE_BACKOFF_MS", DEFAULT_WAKE_BACKOFF_MS);
-	const maxAttempts = envPositiveInt(env, "PI_TASKBOARD_WAKE_MAX_ATTEMPTS", DEFAULT_WAKE_MAX_ATTEMPTS);
-	const maxPerHour = envPositiveInt(env, "PI_TASKBOARD_WAKE_MAX_PER_HOUR", DEFAULT_WAKE_MAX_PER_HOUR);
-	const spawnLimit = Number.isFinite(opts.spawnLimit) ? Math.max(0, Math.floor(opts.spawnLimit)) : 0;
-	const spawnsThisHour = Number.isFinite(opts.spawnsThisHour) ? Math.max(0, Math.floor(opts.spawnsThisHour)) : 0;
-	const allowed = typeof opts.allowed === "function" ? opts.allowed : () => true;
-
-	const events = loadWakeEvents(db);
+/** 落账闭包：events 既是本拍内存表也是跨拍状态（insert 同步 unshift 让后续目标立即可见）。 */
+function createWakeRecorder({ db, now, events, summary }) {
 	const insertEvent = ({ board, taskId, event, detail }) => {
 		const ts = new Date(now).toISOString();
 		db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail) VALUES (?,?,?,?,?,?,?)").run(
@@ -213,6 +194,255 @@ export async function wakeOffline(db, { env = process.env, now = Date.now() } = 
 			detail: { sessionId: target.sessionId, cwd: target.cwd, reason, ...extra },
 		});
 	};
+	return { insertEvent, recordRejected };
+}
+
+/** 段 1：候选收集 + 本地闸门（pending refs / 白名单 / cwd / 令牌 / 冷却/退避/重试/每小时上限）。 */
+function collectWakeCandidate({
+	target,
+	env,
+	now,
+	allowed,
+	events,
+	ensureEndpoint,
+	recordRejected,
+	summary,
+	cooldownMs,
+	backoffDefaultMs,
+	maxAttempts,
+	maxStaleResumes,
+	maxPerHour,
+	spawnLimit,
+	spawnsThisHour,
+}) {
+	const pendingRefs = pendingMailboxRefs(target.sessionId, { env, now });
+	if (pendingRefs.length === 0) return null;
+	const refsHash = refsFingerprintOf(pendingRefs);
+	summary.candidates += 1;
+	// 来源闸白名单（allow.json / pi-source-gate）：白名单外不唤醒（且不先发网络请求）。
+	if (!allowed(target.cwd)) {
+		recordRejected(target, "cwd_not_allowed");
+		return null;
+	}
+	if (!fs.existsSync(target.cwd)) {
+		recordRejected(target, "cwd_missing");
+		return null;
+	}
+	const endpoint = ensureEndpoint();
+	if (!endpoint || !endpoint.token) {
+		recordRejected(target, "no-primary-token");
+		return null;
+	}
+	const sidEvents = events.filter((e) => e.detail?.sessionId === target.sessionId);
+	const lastAttempt = sidEvents.find((e) => WAKE_ATTEMPT_EVENTS.includes(e.event));
+	if (lastAttempt && now - lastAttempt.ts < cooldownMs) {
+		summary.skipped += 1;
+		return null;
+	}
+	const lastFailure = sidEvents.find((e) => e.event === WAKE_EVENT_DEFERRED || e.event === WAKE_EVENT_FAILED);
+	if (lastFailure) {
+		const retryAfterMs = Number(lastFailure.detail?.retryAfterMs);
+		const backoffMs =
+			lastFailure.event === WAKE_EVENT_DEFERRED && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+				? Math.max(cooldownMs, retryAfterMs)
+				: Math.max(cooldownMs, backoffDefaultMs);
+		if (now - lastFailure.ts < backoffMs) {
+			summary.skipped += 1;
+			return null;
+		}
+	}
+	const lastResumedId = sidEvents.find((e) => e.event === WAKE_EVENT_RESUMED)?.id ?? 0;
+	const failures = sidEvents.filter(
+		(e) => (e.event === WAKE_EVENT_DEFERRED || e.event === WAKE_EVENT_FAILED) && e.id > lastResumedId,
+	);
+	if (failures.length >= maxAttempts) {
+		recordRejected(target, "retry-cap", { attempts: failures.length });
+		return null;
+	}
+	// 防唤醒循环：最近连续 N 次 resumed 的 refs 指纹与当前完全相同 ⇒ 新进程没 drain 成功，停并审计。
+	let staleResumes = 0;
+	for (const e of sidEvents) {
+		if (e.event !== WAKE_EVENT_RESUMED) continue;
+		if (e.detail?.refsHash !== refsHash) break;
+		staleResumes += 1;
+	}
+	if (staleResumes >= maxStaleResumes) {
+		recordRejected(target, "no-drain-progress", { refsHash, staleResumes });
+		return null;
+	}
+	// 每小时上限：先看 spawn 预算（pi-plugin-kit countSpawnsThisHour 口径），再看唤醒尝试次数。
+	if (spawnLimit > 0 && spawnsThisHour >= spawnLimit) {
+		recordRejected(target, "spawn-hour-cap");
+		return null;
+	}
+	const hourlyAttempts = events.filter((e) => WAKE_ATTEMPT_EVENTS.includes(e.event) && now - e.ts < ONE_HOUR_MS).length;
+	if (hourlyAttempts >= maxPerHour) {
+		recordRejected(target, "hourly-cap");
+		return null;
+	}
+	return { target, refsHash, failures, endpoint };
+}
+
+/** 段 2：预检 GET /v1/sessions：存在且非 live / inactive / handedOffTo / 子会话，cwd 与 DB 一致。 */
+async function preflightWakeCandidate({ candidate, ensureHubList, classifyMissingSession, recordRejected, allowed, fetchImpl, timeoutMs }) {
+	const { target, endpoint } = candidate;
+	const list = await ensureHubList();
+	if (!list.ok) {
+		recordRejected(target, list.reason, { status: list.status, ...(list.code ? { code: list.code } : {}) });
+		return null;
+	}
+	const row = list.rowsById.get(target.sessionId);
+	if (!row) {
+		// 列表截断时窗口外目标不可见：单条探测仅用于识别 child（readOnly），其余（含 200 非 readOnly）
+		// 一律按 unknown 硬拒，绝不 POST（Phase 1 保守口径，不翻页）。
+		const reason = await classifyMissingSession(endpoint, target.sessionId, { fetchImpl, timeoutMs });
+		recordRejected(target, reason, list.truncated ? { truncated: true } : {});
+		return null;
+	}
+	if (row.readOnly === true) {
+		recordRejected(target, "child-session");
+		return null;
+	}
+	if (row.inactive === true) {
+		recordRejected(target, "inactive");
+		return null;
+	}
+	const handedOff = typeof row.handedOffTo === "string" ? row.handedOffTo.trim() : typeof row.lineage?.handedOffTo === "string" ? row.lineage.handedOffTo.trim() : "";
+	if (handedOff) {
+		recordRejected(target, "handed-off");
+		return null;
+	}
+	if (row.live === true) {
+		// 已 live：不重复 POST（成功/已 live 后停）。
+		recordRejected(target, "already-live");
+		return null;
+	}
+	// hub 行 cwd 为真源：必须与 taskboard DB cwd 一致（否则硬拒 cwd_mismatch），
+	// 白名单校验与 POST body 都使用 hub 行 cwd。
+	const hubCwd = typeof row.cwd === "string" ? row.cwd.trim() : "";
+	if (!hubCwd || hubCwd !== target.cwd) {
+		recordRejected(target, "cwd_mismatch", { hubCwd: hubCwd || null });
+		return null;
+	}
+	if (!allowed(hubCwd)) {
+		recordRejected(target, "cwd_not_allowed");
+		return null;
+	}
+	if (!fs.existsSync(hubCwd)) {
+		recordRejected(target, "cwd_missing");
+		return null;
+	}
+	return { hubCwd };
+}
+
+/** 段 3：POST /v1/sessions resume（只传 {id, cwd}）并落账 resumed / deferred / failed。 */
+async function postWakeResume({ candidate, hubCwd, summary, insertEvent, recordRejected, fetchImpl, timeoutMs }) {
+	const { target, endpoint, refsHash, failures } = candidate;
+	summary.attempted += 1;
+	let res;
+	try {
+		// resume：只传 {id, cwd}，不传 boot、不注 prompt；cwd 用 hub 行真源。
+		res = await hubFetchJson(endpoint, {
+			method: "POST",
+			apiPath: "/v1/sessions",
+			body: { id: target.sessionId, cwd: hubCwd },
+			timeoutMs,
+			fetchImpl,
+		});
+	} catch (error) {
+		summary.failed += 1;
+		insertEvent({
+			board: target.board,
+			taskId: target.taskId,
+			event: WAKE_EVENT_FAILED,
+			detail: {
+				sessionId: target.sessionId,
+				cwd: target.cwd,
+				reason: "hub-unreachable",
+				message: String(error?.message ?? error).slice(0, 200),
+				attempts: failures.length + 1,
+			},
+		});
+		return;
+	}
+	const { code, message } = hubErrorOf(res.body, res.status);
+	if (res.ok) {
+		summary.resumed += 1;
+		insertEvent({
+			board: target.board,
+			taskId: target.taskId,
+			event: WAKE_EVENT_RESUMED,
+			detail: {
+				sessionId: target.sessionId,
+				cwd: hubCwd,
+				status: res.status,
+				boot: res.body?.boot === true,
+				attempts: failures.length + 1,
+				refsHash,
+			},
+		});
+	} else if (res.status === 429 || res.status === 409) {
+		if (code === "read_only_session") {
+			recordRejected(target, "child-session", { status: 409 });
+			return;
+		}
+		const retryAfterMs = retryAfterOf(res.body);
+		summary.deferred += 1;
+		insertEvent({
+			board: target.board,
+			taskId: target.taskId,
+			event: WAKE_EVENT_DEFERRED,
+			detail: {
+				sessionId: target.sessionId,
+				cwd: target.cwd,
+				status: res.status,
+				code,
+				message: message.slice(0, 200),
+				...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+				attempts: failures.length + 1,
+			},
+		});
+	} else {
+		summary.failed += 1;
+		insertEvent({
+			board: target.board,
+			taskId: target.taskId,
+			event: WAKE_EVENT_FAILED,
+			detail: {
+				sessionId: target.sessionId,
+				cwd: target.cwd,
+				status: res.status,
+				code,
+				message: message.slice(0, 200),
+				attempts: failures.length + 1,
+			},
+		});
+	}
+}
+
+/**
+ * Q3 离线唤醒一拍。未 opt-in 直接返回（0 网络调用）。返回汇总，供 pump 结果/测试断言。
+ * @param {import("node:sqlite").DatabaseSync} db
+ * @param {{env?: NodeJS.ProcessEnv, now?: number}} clock
+ * @param {{allowed?: (cwd: string) => boolean, spawnsThisHour?: number, spawnLimit?: number,
+ *   fetchImpl?: Function, timeoutMs?: number}} [opts]
+ */
+export async function wakeOffline(db, { env = process.env, now = Date.now() } = {}, opts = {}) {
+	const summary = { enabled: wakeOfflineEnabled(env), candidates: 0, attempted: 0, resumed: 0, deferred: 0, failed: 0, rejected: 0, skipped: 0 };
+	if (!summary.enabled) return summary;
+	const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetch;
+	const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.floor(opts.timeoutMs) : DEFAULT_WAKE_TIMEOUT_MS;
+	const cooldownMs = envPositiveInt(env, "PI_TASKBOARD_WAKE_COOLDOWN_MS", DEFAULT_WAKE_COOLDOWN_MS);
+	const backoffDefaultMs = envPositiveInt(env, "PI_TASKBOARD_WAKE_BACKOFF_MS", DEFAULT_WAKE_BACKOFF_MS);
+	const maxAttempts = envPositiveInt(env, "PI_TASKBOARD_WAKE_MAX_ATTEMPTS", DEFAULT_WAKE_MAX_ATTEMPTS);
+	const maxPerHour = envPositiveInt(env, "PI_TASKBOARD_WAKE_MAX_PER_HOUR", DEFAULT_WAKE_MAX_PER_HOUR);
+	const maxStaleResumes = envPositiveInt(env, "PI_TASKBOARD_WAKE_MAX_STALE_RESUMES", DEFAULT_WAKE_MAX_STALE_RESUMES);
+	const spawnLimit = Number.isFinite(opts.spawnLimit) ? Math.max(0, Math.floor(opts.spawnLimit)) : 0;
+	const spawnsThisHour = Number.isFinite(opts.spawnsThisHour) ? Math.max(0, Math.floor(opts.spawnsThisHour)) : 0;
+	const allowed = typeof opts.allowed === "function" ? opts.allowed : () => true;
+
+	const events = loadWakeEvents(db);
+	const { insertEvent, recordRejected } = createWakeRecorder({ db, now, events, summary });
 
 	let endpoint = null;
 	let endpointResolved = false;
@@ -248,203 +478,44 @@ export async function wakeOffline(db, { env = process.env, now = Date.now() } = 
 		return hubList;
 	};
 
-	const maxStaleResumes = envPositiveInt(env, "PI_TASKBOARD_WAKE_MAX_STALE_RESUMES", DEFAULT_WAKE_MAX_STALE_RESUMES);
 	for (const target of managedSessionTargets(db)) {
-		const pendingRefs = pendingMailboxRefs(target.sessionId, { env, now });
-		if (pendingRefs.length === 0) continue;
-		const refsHash = refsFingerprintOf(pendingRefs);
-		summary.candidates += 1;
-		// 来源闸白名单（allow.json / pi-source-gate）：白名单外不唤醒（且不先发网络请求）。
-		if (!allowed(target.cwd)) {
-			recordRejected(target, "cwd_not_allowed");
-			continue;
-		}
-		if (!fs.existsSync(target.cwd)) {
-			recordRejected(target, "cwd_missing");
-			continue;
-		}
-		const ep = ensureEndpoint();
-		if (!ep || !ep.token) {
-			recordRejected(target, "no-primary-token");
-			continue;
-		}
-
-		const sidEvents = events.filter((e) => e.detail?.sessionId === target.sessionId);
-		const lastAttempt = sidEvents.find((e) => WAKE_ATTEMPT_EVENTS.includes(e.event));
-		if (lastAttempt && now - lastAttempt.ts < cooldownMs) {
-			summary.skipped += 1;
-			continue;
-		}
-		const lastFailure = sidEvents.find((e) => e.event === WAKE_EVENT_DEFERRED || e.event === WAKE_EVENT_FAILED);
-		if (lastFailure) {
-			const retryAfterMs = Number(lastFailure.detail?.retryAfterMs);
-			const backoffMs =
-				lastFailure.event === WAKE_EVENT_DEFERRED && Number.isFinite(retryAfterMs) && retryAfterMs > 0
-					? Math.max(cooldownMs, retryAfterMs)
-					: Math.max(cooldownMs, backoffDefaultMs);
-			if (now - lastFailure.ts < backoffMs) {
-				summary.skipped += 1;
-				continue;
-			}
-		}
-		const lastResumedId = sidEvents.find((e) => e.event === WAKE_EVENT_RESUMED)?.id ?? 0;
-		const failures = sidEvents.filter(
-			(e) => (e.event === WAKE_EVENT_DEFERRED || e.event === WAKE_EVENT_FAILED) && e.id > lastResumedId,
-		);
-		if (failures.length >= maxAttempts) {
-			recordRejected(target, "retry-cap", { attempts: failures.length });
-			continue;
-		}
-		// 防唤醒循环：最近连续 N 次 resumed 的 refs 指纹与当前完全相同 ⇒ 新进程没 drain 成功，停并审计。
-		let staleResumes = 0;
-		for (const e of sidEvents) {
-			if (e.event !== WAKE_EVENT_RESUMED) continue;
-			if (e.detail?.refsHash !== refsHash) break;
-			staleResumes += 1;
-		}
-		if (staleResumes >= maxStaleResumes) {
-			recordRejected(target, "no-drain-progress", { refsHash, staleResumes });
-			continue;
-		}
-		// 每小时上限：先看 spawn 预算（pi-plugin-kit countSpawnsThisHour 口径），再看唤醒尝试次数。
-		if (spawnLimit > 0 && spawnsThisHour >= spawnLimit) {
-			recordRejected(target, "spawn-hour-cap");
-			continue;
-		}
-		const hourlyAttempts = events.filter((e) => WAKE_ATTEMPT_EVENTS.includes(e.event) && now - e.ts < ONE_HOUR_MS).length;
-		if (hourlyAttempts >= maxPerHour) {
-			recordRejected(target, "hourly-cap");
-			continue;
-		}
-
-		// 预检 GET /v1/sessions：存在且非 live / inactive / handedOffTo / 子会话。
-		const list = await ensureHubList();
-		if (!list.ok) {
-			recordRejected(target, list.reason, { status: list.status, ...(list.code ? { code: list.code } : {}) });
-			continue;
-		}
-		const row = list.rowsById.get(target.sessionId);
-		if (!row) {
-			// 列表截断时窗口外目标不可见：单条探测仅用于识别 child（readOnly），其余（含 200 非 readOnly）
-			// 一律按 unknown 硬拒，绝不 POST（Phase 1 保守口径，不翻页）。
-			const reason = await classifyMissingSession(ep, target.sessionId, { fetchImpl, timeoutMs });
-			recordRejected(target, reason, list.truncated ? { truncated: true } : {});
-			continue;
-		}
-		if (row.readOnly === true) {
-			recordRejected(target, "child-session");
-			continue;
-		}
-		if (row.inactive === true) {
-			recordRejected(target, "inactive");
-			continue;
-		}
-		const handedOff = typeof row.handedOffTo === "string" ? row.handedOffTo.trim() : typeof row.lineage?.handedOffTo === "string" ? row.lineage.handedOffTo.trim() : "";
-		if (handedOff) {
-			recordRejected(target, "handed-off");
-			continue;
-		}
-		if (row.live === true) {
-			// 已 live：不重复 POST（成功/已 live 后停）。
-			recordRejected(target, "already-live");
-			continue;
-		}
-		// hub 行 cwd 为真源：必须与 taskboard DB cwd 一致（否则硬拒 cwd_mismatch），
-		// 白名单校验与 POST body 都使用 hub 行 cwd。
-		const hubCwd = typeof row.cwd === "string" ? row.cwd.trim() : "";
-		if (!hubCwd || hubCwd !== target.cwd) {
-			recordRejected(target, "cwd_mismatch", { hubCwd: hubCwd || null });
-			continue;
-		}
-		if (!allowed(hubCwd)) {
-			recordRejected(target, "cwd_not_allowed");
-			continue;
-		}
-		if (!fs.existsSync(hubCwd)) {
-			recordRejected(target, "cwd_missing");
-			continue;
-		}
-
-		summary.attempted += 1;
-		let res;
-		try {
-			// resume：只传 {id, cwd}，不传 boot、不注 prompt；cwd 用 hub 行真源。
-			res = await hubFetchJson(ep, {
-				method: "POST",
-				apiPath: "/v1/sessions",
-				body: { id: target.sessionId, cwd: hubCwd },
-				timeoutMs,
-				fetchImpl,
-			});
-		} catch (error) {
-			summary.failed += 1;
-			insertEvent({
-				board: target.board,
-				taskId: target.taskId,
-				event: WAKE_EVENT_FAILED,
-				detail: {
-					sessionId: target.sessionId,
-					cwd: target.cwd,
-					reason: "hub-unreachable",
-					message: String(error?.message ?? error).slice(0, 200),
-					attempts: failures.length + 1,
-				},
-			});
-			continue;
-		}
-		const { code, message } = hubErrorOf(res.body, res.status);
-		if (res.ok) {
-			summary.resumed += 1;
-			insertEvent({
-				board: target.board,
-				taskId: target.taskId,
-				event: WAKE_EVENT_RESUMED,
-				detail: {
-					sessionId: target.sessionId,
-					cwd: hubCwd,
-					status: res.status,
-					boot: res.body?.boot === true,
-					attempts: failures.length + 1,
-					refsHash,
-				},
-			});
-		} else if (res.status === 429 || res.status === 409) {
-			if (code === "read_only_session") {
-				recordRejected(target, "child-session", { status: 409 });
-				continue;
-			}
-			const retryAfterMs = retryAfterOf(res.body);
-			summary.deferred += 1;
-			insertEvent({
-				board: target.board,
-				taskId: target.taskId,
-				event: WAKE_EVENT_DEFERRED,
-				detail: {
-					sessionId: target.sessionId,
-					cwd: target.cwd,
-					status: res.status,
-					code,
-					message: message.slice(0, 200),
-					...(retryAfterMs > 0 ? { retryAfterMs } : {}),
-					attempts: failures.length + 1,
-				},
-			});
-		} else {
-			summary.failed += 1;
-			insertEvent({
-				board: target.board,
-				taskId: target.taskId,
-				event: WAKE_EVENT_FAILED,
-				detail: {
-					sessionId: target.sessionId,
-					cwd: target.cwd,
-					status: res.status,
-					code,
-					message: message.slice(0, 200),
-					attempts: failures.length + 1,
-				},
-			});
-		}
+		const candidate = collectWakeCandidate({
+			target,
+			env,
+			now,
+			allowed,
+			events,
+			ensureEndpoint,
+			recordRejected,
+			summary,
+			cooldownMs,
+			backoffDefaultMs,
+			maxAttempts,
+			maxStaleResumes,
+			maxPerHour,
+			spawnLimit,
+			spawnsThisHour,
+		});
+		if (!candidate) continue;
+		const preflight = await preflightWakeCandidate({
+			candidate,
+			ensureHubList,
+			classifyMissingSession,
+			recordRejected,
+			allowed,
+			fetchImpl,
+			timeoutMs,
+		});
+		if (!preflight) continue;
+		await postWakeResume({
+			candidate,
+			hubCwd: preflight.hubCwd,
+			summary,
+			insertEvent,
+			recordRejected,
+			fetchImpl,
+			timeoutMs,
+		});
 	}
 	return summary;
 }
