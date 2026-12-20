@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0）
+
+- 依赖 `pi-auto-core` 由 `^0.2.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。
+
 ## 0.2.0 — 2026-12-19（跟随 pi-auto-core 0.2.0）
 
 - 依赖 `pi-auto-core` 下限由 `^0.1.0` 抬到 `^0.2.0`（共享槽 `changeListeners` 多播；`timer` 的 `onChange` 调用 `notifyWaitingChange()` 才能同时通知 pi-auto 底栏与 pi-auto-lease 心跳）；无代码/行为变化，用例 27 未变。

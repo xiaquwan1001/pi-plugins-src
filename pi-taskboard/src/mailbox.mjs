@@ -9,6 +9,8 @@ import { pickReusablePeer } from "pi-session-registry/lib";
 export const FOLLOW_UP_MAX_CHARS = 200;
 export const MAILBOX_TIMEOUT_MS = 15_000;
 export const NOTIFY_FROM = "taskboard";
+/** Q2：`target_kind="session"` 的通知/复用投递默认带离线排队（label 目标保持不可排队）。 */
+export const QUEUE_IF_OFFLINE_FLAG = "--queue-if-offline";
 
 const LABEL_RE = /^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$/;
 const SESSION_MAX_CHARS = 128;
@@ -117,6 +119,23 @@ function runMailbox(env, args, opts = {}) {
 	return { ok: true, stdout, stderr };
 }
 
+/**
+ * 解析 `mailbox-send --queue-if-offline` 的 stdout 回执：`queued id=<id> session=<sid> file=<file>`。
+ * 命中 ⇒ `{queued:true, offline:true, ...}`；无回执 ⇒ null（普通在线投递）。
+ */
+export function parseQueuedReceipt(stdout) {
+	const line = String(stdout ?? "")
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.find((l) => /^queued\b/.test(l));
+	if (!line) return null;
+	const field = (name) => {
+		const m = new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(line);
+		return m ? m[1] : undefined;
+	};
+	return { queued: true, offline: true, queuedId: field("id"), queuedSessionId: field("session"), queuedFile: field("file") };
+}
+
 /** 终态/阻塞通知正文：≤200 字摘要。 */
 export function formatNotifyText({ taskId, attempt, event, summary }) {
 	const head = `taskboard ${taskId} ${event} (attempt ${attempt}): `;
@@ -124,19 +143,25 @@ export function formatNotifyText({ taskId, attempt, event, summary }) {
 	return truncateChars(`${head}${body}`, FOLLOW_UP_MAX_CHARS);
 }
 
-/** 发一条可重放的 taskboard 通知（主路径与 outbox 重试共用同一参数形态）。 */
+/**
+ * 发一条可重放的 taskboard 通知（主路径与 outbox 重试共用同一参数形态）。
+ * Q2：`target_kind="session"` 默认追加 `--queue-if-offline`，`queued ...` 回执映射为 `{queued:true, offline:true}`；
+ * label 目标不加排队 flag、也不解析 queued 回执（保持不可排队）。
+ */
 export function sendNotificationMessage({ env, id, targetKind, targetValue, text, runFn, timeoutMs }) {
 	const target = targetKind === "session" ? { kind: "session", value: targetValue } : { kind: "label", value: targetValue };
 	const args =
 		targetKind === "session"
-			? ["--session-id", targetValue, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text]
+			? ["--session-id", targetValue, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text, QUEUE_IF_OFFLINE_FLAG]
 			: ["--to", targetValue, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text];
 	const r = runMailbox(env, args, { runFn, timeoutMs });
+	const receipt = r.ok && targetKind === "session" ? parseQueuedReceipt(r.stdout) : null;
 	return {
 		ok: r.ok,
 		id,
 		target,
 		text,
+		...(receipt ? { queued: true, offline: true, ...(receipt.queuedFile ? { queuedFile: receipt.queuedFile } : {}) } : {}),
 		...(r.ok ? {} : { reason: r.reason, exitCode: r.exitCode, message: r.message }),
 	};
 }
@@ -181,14 +206,21 @@ export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set(), en
 }
 
 /**
- * pump 复用投递：`mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8> --pin --follow-up <brief>`。
+ * pump 复用投递：`mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8> --pin --follow-up <brief> --queue-if-offline`。
  * 不依赖 `pi-peer-agent --reuse-live`（那条路径不带幂等 id）。
  * token8 取本次 reservation token 前 8 位：同一 reservation 重放幂等不变，新 reservation 换 id。
+ * Q2：session 目标默认 `--queue-if-offline`；`queued ...` 回执映射 `{queued:true, offline:true}`。
  */
 export function sendReuseDispatch({ env, sessionId, taskId, attempt, reservationToken, brief, runFn, timeoutMs }) {
 	const token8 = String(reservationToken ?? "").slice(0, 8);
 	const id = `taskboard:dispatch:${taskId}:${attempt}:${token8}`;
-	const args = ["--session-id", sessionId, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", brief];
+	const args = ["--session-id", sessionId, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", brief, QUEUE_IF_OFFLINE_FLAG];
 	const r = runMailbox(env, args, { runFn, timeoutMs });
-	return { ok: r.ok, id, ...(r.ok ? {} : { reason: r.reason, timedOut: r.timedOut === true, exitCode: r.exitCode, message: r.message }) };
+	const receipt = r.ok ? parseQueuedReceipt(r.stdout) : null;
+	return {
+		ok: r.ok,
+		id,
+		...(receipt ? { queued: true, offline: true, ...(receipt.queuedFile ? { queuedFile: receipt.queuedFile } : {}) } : {}),
+		...(r.ok ? {} : { reason: r.reason, timedOut: r.timedOut === true, exitCode: r.exitCode, message: r.message }),
+	};
 }

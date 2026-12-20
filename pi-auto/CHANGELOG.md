@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0）
+
+- 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。
+
 ## 7.4.0 — 2026-12-20（pi-auto-core 0.3.0：contract v3 转出 + 失败路径清 keepAlive 控制面）
 
 - 依赖 `pi-auto-core ^0.3.0`；`pi-auto-unattended/contract` 转出 contract v3（`AUTO_API_VERSION=3`、`waiting`/`expectWake`、waiting 读写助手），v2 字段语义不变；`contract.d.mts` 同步。

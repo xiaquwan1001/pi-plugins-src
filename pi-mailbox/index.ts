@@ -35,6 +35,9 @@
  * 目录根与两类文件的字段表在 `docs/contract-mailbox.md`（contractVersion: 2）：根只由 `mailboxRoot()` 解析，
  * 写方（mailbox-send / pi-wechat-gateway / pi-session-lock+session-follow）+ 外部脚本都指向它；
  * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），本文件里 `from: "pi-auto"` 的分支只服务旧版。
+ *
+ * 等待箱（keepalive-align-r2 Q6）：`--queue-if-offline` 落 pending 时写 `source:"mailbox"` 的 by-session waiting 条目
+ * （写方在 `bin/mailbox-send`），本进程 `drain()` 认领 pending 时按 ref 撤（实现与依赖方向见 `src/delivery/pending.ts` 头注释）。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -176,7 +179,8 @@ function drain(pi: ExtensionAPI): number {
 	if (!mailboxInjectEnabled()) return 0;
 	const inboxDir = state.inboxDir;
 	if (!inboxDir) return 0;
-	// C2：先把 pending/<本 sessionId>/ 原子认领到 inbox/<pid>/（session_start 与 tick 同一入口）。
+	// C2：先把 pending/<本 sessionId>/ 原子认领到 inbox/<pid>/（session_start 与 tick 同一入口）；
+	// 认领成功（或重复丢弃）的件由 drainPendingForSession 按 (source:"mailbox", ref:id) 撤 waiting 条目（Q6）。
 	try {
 		const sessionId = state.ctx?.sessionManager?.getSessionId?.() ?? null;
 		drainPendingForSession({ sessionId, inboxDir });

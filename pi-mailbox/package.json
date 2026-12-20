@@ -59,6 +59,7 @@
     }
   },
   "dependencies": {
+    "pi-auto-core": "^0.4.0",
     "pi-plugin-kit": "^0.6.7",
     "pi-session-inject": "^0.1.0",
     "pi-session-registry": "^0.1.4"

@@ -61,12 +61,12 @@ test("C1 outbox：notify.failed 写行 + notify.queued；到期 pump 重试成�
 	assert.equal(sent[0].detail.attempts, 2);
 });
 
-test("C1 outbox：失败退避 15s→1min→5min→5min，到 deadline 删行记 notify.expired", (t) => {
+test("C1 outbox：失败退避 15s→1min→5min→5min，到 deadline 删行记 notify.expired（label 不可排队目标）", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	const mb = writeFakeMailbox(g, { sendExit: 3, sendStderr: "offline" });
 	const t0 = 5_000_000;
-	const task = createTask({ title: "outbox backoff", cwd: g.cwd, notifySession: "sess-back" }, { env: g.env, now: t0 }).task;
+	const task = createTask({ title: "outbox backoff", cwd: g.cwd, notifyLabel: "lane:L1" }, { env: g.env, now: t0 }).task;
 	const claimed = claimTask({ id: task.id }, { env: g.env, now: t0 + 1000 });
 	const done = completeTask(task.id, claimed.token, { summary: "done" }, { env: g.env, now: t0 + 2000 });
 	assert.equal(done.ok, true);
@@ -108,6 +108,8 @@ test("C1 outbox：失败退避 15s→1min→5min→5min，到 deadline 删行记
 test("Q4 taskboard waiting：claim 写 expectWake(deadline=lease.expires_at)，heartbeat 续期，done 撤条目", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());
+	// Q2：通知默认带 --queue-if-offline；本用例只验 taskboard lease waiting，用在线成功的 fake mailbox 隔离通知副作用
+	writeFakeMailbox(g);
 	g.env.PI_AUTO_AGENT_STATE = path.join(g.dir, "auto");
 	const autoRoot = g.env.PI_AUTO_AGENT_STATE;
 	fs.mkdirSync(autoRoot, { recursive: true });
@@ -117,10 +119,10 @@ test("Q4 taskboard waiting：claim 写 expectWake(deadline=lease.expires_at)，h
 	);
 	const t0 = 2_000_000;
 	const task = createTask({ title: "waiting target", cwd: g.cwd, notifySession: "sess-wait" }, { env: g.env, now: t0 }).task;
-	assert.equal(readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env }).length, 0, "未租约不写 waiting");
+	assert.equal(readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env, now: t0 + 1000 }).length, 0, "未租约不写 waiting");
 	const claimed = claimTask({ id: task.id, ttl: "10m" }, { env: g.env, now: t0 + 1000 });
 	assert.equal(claimed.ok, true);
-	let entries = readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env });
+	let entries = readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env, now: t0 + 1000 });
 	assert.equal(entries.length, 1);
 	assert.equal(entries[0].source, "taskboard");
 	assert.equal(entries[0].ref, task.id);
@@ -128,12 +130,12 @@ test("Q4 taskboard waiting：claim 写 expectWake(deadline=lease.expires_at)，h
 
 	const hb = heartbeatTask(task.id, claimed.token, { env: g.env, now: t0 + 2000, ttl: "1h" });
 	assert.equal(hb.ok, true);
-	entries = readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env });
+	entries = readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env, now: t0 + 2000 });
 	assert.equal(entries.length, 1);
 	assert.equal(entries[0].deadline, hb.expiresAt);
 
 	const done = completeTask(task.id, claimed.token, { summary: "ok" }, { env: g.env, now: t0 + 3000 });
 	assert.equal(done.ok, true);
-	entries = readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env });
+	entries = readWaitingEntriesForSession(process.pid, "sess-wait", { env: g.env, now: t0 + 3000 });
 	assert.equal(entries.length, 0, "done 撤 waiting 条目");
 });

@@ -42,6 +42,13 @@
  * 回执（receipt）：每投成一条在 stdout 打一行，带 `file=` 落盘路径与 `id=`（给了 --id 时）——
  * 调用方可以拿它对账/重放，而不是只看「有没有报错」。
  *
+ * 离线排队（keepalive-align-r2 Q6）：`--queue-if-offline` 成功落 pending 后，写一条 by-session 等待条目
+ * `<autoRoot>/waiting/by-session/<sessionId>.json`（`{source:"mailbox", ref:<message id>, since, deadline:queuedAt+7d}`，
+ * 目标离线也写得进；同 `id` 重排覆盖同一条目单文件）。撤方在读侧：件被认领进 inbox / 重复丢弃 / pending 7 天 GC
+ * 时由 `src/delivery/pending.ts` 按同一 `(source, ref)` 撤。依赖方向：`pi-mailbox`（L2 插件/CLI）→
+ * `pi-auto-core/contract`（L1 共享库）的 waiting helper；`state/auto` 根与 waiting 信封格式唯一 owner 是 pi-auto-core，
+ * 本文件不自己拼 autoRoot、不抄 waiting 格式。
+ *
  * 实现：把 {text, from, ts, id?, deliverAs?, attachments?} 写进 `<信箱根>/inbox/<pid>/<ts>-<rand>.json`（原子写，
  * 走 `pi-mailbox/contract` 的 `writeMessage()`，与本包扩展同一份实现；2026-12-07 审计 §2.9 从 Python 改过来）。
  * 插件 4s 内轮询到并 `pi.sendUserMessage({deliverAs})` 注入。投递结果看
@@ -66,6 +73,8 @@ import path from "node:path";
 
 import { spawnSync } from "node:child_process";
 
+import { writeWaitingForSession } from "pi-auto-core/contract";
+
 import { atomicWriteJson, expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, pendingDir, presenceDir, writeMessage } from "../src/contract.mjs";
 import { warnDeprecated } from "../src/deprecations.mjs";
 
@@ -73,6 +82,13 @@ const EXIT = { ok: 0, usage: 2, precondition: 3, environment: 4 };
 const DEFAULT_STALE_SECONDS = 90;
 /** spawn-on-miss 调 CLI 的上限；超时按 `spawn: timeout` 失败（不伪成功）。 */
 const SPAWN_TIMEOUT_MS = 60_000;
+/**
+ * 离线排队的 waiting deadline 口径 = pending 7 天 GC 窗口（与 `src/gc.ts#GARBAGE_AGE_MS` 同值）。
+ * 为什么不 import `../src/gc.ts` / `../src/delivery/pending.ts`：本文件是发布面 CLI，装进 `node_modules` 后
+ * Node 拒绝剥离那儿的 `.ts`（ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING，见 `test/npm-install.test.mjs`）——
+ * 只许 import `.mjs` / 包出口；两份字面量的一致性由 `test/waiting-queue.test.mjs` 锁定。
+ */
+const PENDING_WAITING_TTL_MS = 7 * 86_400_000;
 
 const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消息」（配合 pi-mailbox 插件）。
 
@@ -101,7 +117,8 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
       --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-peer-agent 拉一个平级会话，再视为已投递）
       --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
-      --queue-if-offline（只配 --session-id：目标离线时落 <root>/pending/<sessionId>/<id>.json，stdout 打 queued 回执）
+      --queue-if-offline（只配 --session-id：目标离线时落 <root>/pending/<sessionId>/<id>.json，stdout 打 queued 回执；
+                         同时写 by-session waiting 条目 source=mailbox ref=<id> deadline=queuedAt+7d）
 退出码：0 成功 / 2 用法（含两个身份选择器同时给、--to 的值里没有非空标签）/ 3 前置不满足（没有匹配的在线会话·身份选择器命中 0
         或 >1·范围命中多个会话而没显式 --all·只命中本会话自己）/ 4 环境不可用（写不进去）`;
 
@@ -614,7 +631,7 @@ function spawnOnMiss(o, text) {
 	return EXIT.ok;
 }
 
-/** 离线排队：`pending/<sessionId>/<id>.json`（原子写）；stdout 打 `queued ...` 回执。 */
+/** 离线排队：`pending/<sessionId>/<id>.json`（原子写）+ 一条 by-session waiting；stdout 打 `queued ...` 回执。 */
 function queueOffline(o, text) {
 	const sessionId = String(o.sessionId);
 	const now = Date.now();
@@ -638,6 +655,15 @@ function queueOffline(o, text) {
 		console.error(`mailbox-send: 离线排队写入失败：${error?.message ?? error}`);
 		return EXIT.environment;
 	}
+	// Q6：**排队成功才**写 by-session waiting（写在 try/catch 之后：排队失败已上面 return，阴控「排队失败不得写 waiting」）。
+	// 目标离线也写得进（by-session 不靠在线 pid）；写 waiting 失败不回退排队结果（件已落 pending，7d GC 兜底），只留 stderr。
+	const waitingOk = writeWaitingForSession(sessionId, {
+		source: "mailbox",
+		ref: id,
+		since: new Date(now).toISOString(),
+		deadline: new Date(now + PENDING_WAITING_TTL_MS).toISOString(),
+	});
+	if (!waitingOk) console.error(`mailbox-send: waiting 条目写入失败（session=${sessionId} id=${id}）；pending 件已落盘`);
 	console.log(`queued id=${id} session=${sessionId} file=${file}`);
 	return EXIT.ok;
 }

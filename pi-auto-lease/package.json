@@ -51,6 +51,6 @@
     "@earendil-works/pi-coding-agent": ">=1.0.0"
   },
   "dependencies": {
-    "pi-auto-core": "^0.3.0"
+    "pi-auto-core": "^0.4.0"
   }
 }

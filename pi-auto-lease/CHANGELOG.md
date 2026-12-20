@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0）
+
+- 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。
+
 ## 0.2.0 — 2026-12-20（Q5：waiting 也续 lease）
 
 - `hasWaiting()` 扩为 `keepAlive && timer+bg>0` **或** 有效 `expectWake` 条数 >0（`keepAlive=false` 也续租；过期/撤回即停）；仍守 10s 默认心跳/三门槛（`PI_HUB=1`+URL+TOKEN+http(s)）/≤3s 超时/静默失败。

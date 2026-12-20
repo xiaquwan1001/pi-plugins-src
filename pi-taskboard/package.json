@@ -65,6 +65,6 @@
     "pi-plugin-kit": "^0.6.9",
     "pi-session-registry": "^0.1.5",
     "pi-source-gate": "^0.1.4",
-    "pi-auto-core": "^0.3.0"
+    "pi-auto-core": "^0.4.0"
   }
 }
