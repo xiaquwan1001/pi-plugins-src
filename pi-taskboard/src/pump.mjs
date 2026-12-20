@@ -14,7 +14,7 @@ import {
 } from "pi-source-gate";
 
 import { openDb, withRead, withTx } from "./db.mjs";
-import { iso, boardEnabled, boardMaxParallel, flushNotifications, rotateTasks, reapForPump } from "./core.mjs";
+import { iso, boardEnabled, boardMaxParallel, flushNotifications, retryOutbox, rotateTasks, reapForPump } from "./core.mjs";
 import { syncPointers } from "./pointer.mjs";
 import { listMailboxPeers, reusableSessionFor, sendReuseDispatch } from "./mailbox.mjs";
 import { briefsDir } from "./paths.mjs";
@@ -337,6 +337,8 @@ export function pumpOnce(opts = {}) {
 				return { ok: true, dryRun: true, planned };
 			});
 		}
+		// C1：先重试到期的 notify_outbox（成功删行并记 notify.sent，失败按退避更新至 deadline）。
+		const outboxResult = retryOutbox(db, { env, now }, { mailboxRunFn: opts.mailboxRunFn, mailboxTimeoutMs: opts.mailboxTimeoutMs });
 		{
 			// 1. 先 reap + 选候选 + 写 reservation（事务内原子占位）。
 			const reapNotifications = [];
@@ -541,7 +543,13 @@ export function pumpOnce(opts = {}) {
 			} catch {
 				/* best-effort pointer refresh */
 			}
-			return { ok: true, dryRun: false, dispatched: results, ...(rotated > 0 ? { rotated } : {}) };
+			return {
+				ok: true,
+				dryRun: false,
+				dispatched: results,
+				...(rotated > 0 ? { rotated } : {}),
+				...(outboxResult.processed > 0 ? { outbox: outboxResult } : {}),
+			};
 		}
 	} catch (error) {
 		return envError("pump-failed", String(error?.message ?? error));

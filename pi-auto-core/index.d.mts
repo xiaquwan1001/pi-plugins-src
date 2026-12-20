@@ -46,6 +46,15 @@ export interface SessionLiveness {
 	pendingWork: boolean;
 	inactive: boolean;
 	nextWakeAt: string | null;
+	waiting: boolean;
+	expectWake: ExpectWakeEntry[];
+}
+
+export interface ExpectWakeEntry {
+	source: "mailbox" | "taskboard" | "subagent";
+	since: string;
+	deadline: string | null;
+	ref?: string;
 }
 
 export interface ContractOpts {
@@ -106,6 +115,7 @@ export function readState(pid?: number): AutoState | null;
 export function removeState(pid?: number): void;
 export function rehydrateState(disk: AutoState | null, cwd: string, sessionId: string, now?: number): AutoState | undefined;
 export function writeState(state: AutoState): boolean;
+export function clearKeepAliveState(opts?: { pid?: number; sessionId?: string; note?: string | null }): boolean;
 
 export function coalesceMs(env?: NodeJS.ProcessEnv): number;
 export function createWaker(send: SendUserMessage, opts?: { coalesceMs?: number; onError?: (error: unknown) => void }): Waker;
@@ -133,9 +143,12 @@ export function clearWaitingChangeHandler(handler?: () => void): void;
 export function addWaitingChangeListener(handler: () => void): () => void;
 export function removeWaitingChangeListener(handler: () => void): void;
 export function notifyWaitingChange(): void;
+export function offerAutoControl(control: unknown): void;
+export function getAutoControl(): { clearKeepAlive?: (ctx?: unknown, note?: string) => boolean } | undefined;
+export function clearAutoControl(control: unknown): void;
 
-export const AUTO_API_VERSION: 2;
-export const CONTRACT_VERSION: 2;
+export const AUTO_API_VERSION: 3;
+export const CONTRACT_VERSION: 3;
 export const DEFAULT_BG_TIMEOUT_MS: number;
 export function agentDirOf(env?: NodeJS.ProcessEnv): string;
 export function autoRoot(opts?: ContractOpts): string;
@@ -147,3 +160,16 @@ export function readTimerEntries(pid: number, opts?: ContractOpts): Array<Record
 export function readBgEntries(pid: number, opts?: ContractOpts): Array<Record<string, unknown>>;
 export function describeSession(input?: DescribeSessionInput): SessionLiveness;
 export function sessionParked(input?: DescribeSessionInput): boolean;
+export function waitingPath(pid: number, opts?: ContractOpts): string;
+export const WAITING_SOURCES: string[];
+export const WAITING_CONTRACT_VERSION: number;
+export function waitingRoot(opts?: ContractOpts): string;
+export function sortEntries(entries: ExpectWakeEntry[]): ExpectWakeEntry[];
+export function validExpectWake(entries: ExpectWakeEntry[], now?: number): ExpectWakeEntry[];
+export function readWaitingEnvelope(pid: number, opts?: ContractOpts): Record<string, unknown> | null;
+export function readWaitingEntries(pid: number, opts?: ContractOpts): ExpectWakeEntry[];
+export function readWaitingEntriesForSession(pid: number, sessionId: string, opts?: ContractOpts): ExpectWakeEntry[];
+export function writeWaitingEntry(entry: { pid: number; sessionId: string; source: string; since?: string; deadline?: string | null; ref?: string }, opts?: ContractOpts & { procStart?: string }): boolean;
+export function removeWaitingEntries(sel: { pid: number; sessionId: string; source?: string; ref?: string }, opts?: ContractOpts): boolean;
+export function resolveSessionPid(sessionId: string, opts?: ContractOpts): number | undefined;
+export function writeWaitingForSession(sessionId: string, entry: { source: string; since?: string; deadline?: string | null; ref?: string }, opts?: ContractOpts): boolean;

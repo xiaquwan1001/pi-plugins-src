@@ -42,7 +42,7 @@ import {
 	capacityCheck,
 	depsOf,
 } from "./state.mjs";
-import { defaults, runWrite, refreshPointers } from "./tx.mjs";
+import { defaults, runWrite, refreshPointers, syncTaskWaiting } from "./tx.mjs";
 
 function createTaskInner(db, input, ctx) {
 	const { now, env } = ctx;
@@ -366,7 +366,7 @@ export function heartbeatTask(id, token, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return runWrite(db, env, now, (pending) => {
+		const result = runWrite(db, env, now, (pending) => {
 			reapInTx(db, { now, host, notifications: pending });
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
@@ -377,6 +377,11 @@ export function heartbeatTask(id, token, opts = {}) {
 			db.prepare("UPDATE leases SET heartbeat_at = ?, expires_at = ?, ttl_sec = ? WHERE task_id = ?").run(iso(now), expires, ttlSec, id);
 			return { ok: true, id, attempt: found.task.attempt, expiresAt: expires, ttlSec };
 		});
+		if (result?.ok) {
+			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+			if (fresh) syncTaskWaiting(env, now, decorate(db, fresh, { now }));
+		}
+		return result;
 	} finally {
 		if (own) db.close();
 	}

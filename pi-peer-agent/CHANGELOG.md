@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.7.0 — 2026-12-20（Q2：hub transport 传 relation=spawn）
+
+- `src/transports/hub.mjs` POST /v1/handoff payload 增 `relation:"spawn"`（`stopOld:false` 保持；hub 侧不再把父会话误写 `handedOffTo`/强制 inactive，保留血缘）。
+- 用例 62 不变（A1 增 relation=spawn 断言）。
+
 ## 0.6.10 — 2026-12-19（剥离预注入提示字段 + spawn-api 拆子模块 + digest 走 kit）
 
 - `spawn_peer_session` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变。

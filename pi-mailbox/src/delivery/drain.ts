@@ -10,6 +10,7 @@ import { isStaleContextError } from "pi-session-inject";
 
 import { atomicWriteJson } from "../contract.mjs";
 import { collectInboxGarbage, isHandoffFromBeforeReplacement } from "../gc.ts";
+import { collectPendingGarbage } from "./pending.ts";
 import { logLine } from "../log.mjs";
 import { mailboxRoot } from "../paths.mjs";
 import {
@@ -192,6 +193,7 @@ export function drainInbox(deps: DrainDeps): number {
 	const root = deps.root ?? mailboxRoot();
 	try {
 		collectInboxGarbage();
+		collectPendingGarbage(root);
 	} catch {
 		/* 卫生动作失败不影响投递 */
 	}

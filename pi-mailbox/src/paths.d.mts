@@ -16,6 +16,9 @@ export function presenceDir(root?: string): string;
 /** `<root>/inbox`。 */
 export function inboxRoot(root?: string): string;
 
+/** `<root>/pending`：离线排队目录。 */
+export function pendingDir(root?: string): string;
+
 /** `<root>/logs`。 */
 export function logsDir(root?: string): string;
 

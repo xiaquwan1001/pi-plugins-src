@@ -66,7 +66,7 @@ import path from "node:path";
 
 import { spawnSync } from "node:child_process";
 
-import { expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, presenceDir, writeMessage } from "../src/contract.mjs";
+import { atomicWriteJson, expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, pendingDir, presenceDir, writeMessage } from "../src/contract.mjs";
 import { warnDeprecated } from "../src/deprecations.mjs";
 
 const EXIT = { ok: 0, usage: 2, precondition: 3, environment: 4 };
@@ -101,6 +101,7 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
       --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-peer-agent 拉一个平级会话，再视为已投递）
       --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
+      --queue-if-offline（只配 --session-id：目标离线时落 <root>/pending/<sessionId>/<id>.json，stdout 打 queued 回执）
 退出码：0 成功 / 2 用法（含两个身份选择器同时给、--to 的值里没有非空标签）/ 3 前置不满足（没有匹配的在线会话·身份选择器命中 0
         或 >1·范围命中多个会话而没显式 --all·只命中本会话自己）/ 4 环境不可用（写不进去）`;
 
@@ -141,6 +142,8 @@ function parse(argv) {
 		spawnBin: null,
 		/** 给过任一 `--spawn-*` 配置项（用于“给了 spawn 参数却没开 --spawn-if-missing”的用法错）。 */
 		spawnConfigured: false,
+		/** 离线排队（opt-in）：仅 --session-id；无在线命中时写 pending/<sessionId>/<id>.json。 */
+		queueIfOffline: false,
 		text: [],
 		error: null,
 	};
@@ -263,6 +266,7 @@ function parse(argv) {
 				return opts;
 			}
 		}
+		else if (a === "--queue-if-offline") opts.queueIfOffline = true;
 		else if (a === "--spawn-if-missing") opts.spawnIfMissing = true;
 		else if (a === "--spawn-goal") {
 			i += 1;
@@ -319,6 +323,10 @@ function parse(argv) {
 	}
 	if (opts.spawnConfigured && !opts.spawnIfMissing) {
 		opts.error = "mailbox-send: --spawn-goal/--spawn-allow/--spawn-bin 只在给了 --spawn-if-missing 时生效";
+		return opts;
+	}
+	if (opts.queueIfOffline && opts.sessionId == null) {
+		opts.error = "mailbox-send: --queue-if-offline 只配 --session-id（离线队列按 sessionId 精确寻址，不能猜）";
 		return opts;
 	}
 	return opts;
@@ -606,6 +614,34 @@ function spawnOnMiss(o, text) {
 	return EXIT.ok;
 }
 
+/** 离线排队：`pending/<sessionId>/<id>.json`（原子写）；stdout 打 `queued ...` 回执。 */
+function queueOffline(o, text) {
+	const sessionId = String(o.sessionId);
+	const now = Date.now();
+	const id = o.id || `q-${now}-${Math.random().toString(36).slice(2, 8)}`;
+	const safeName = id.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 120) || `q-${now}`;
+	const dir = path.join(pendingDir(mailboxRoot()), sessionId);
+	const file = path.join(dir, `${safeName}.json`);
+	const payload = {
+		text,
+		from: o.from ?? "unknown",
+		ts: new Date(now).toISOString(),
+		id,
+		...(o.deliver ? { deliverAs: o.deliver } : {}),
+		...(o.pin ? { toSessionId: sessionId } : {}),
+		...(Array.isArray(o.attachments) && o.attachments.length ? { attachments: o.attachments } : {}),
+	};
+	try {
+		fs.mkdirSync(dir, { recursive: true });
+		atomicWriteJson(file, payload);
+	} catch (error) {
+		console.error(`mailbox-send: 离线排队写入失败：${error?.message ?? error}`);
+		return EXIT.environment;
+	}
+	console.log(`queued id=${id} session=${sessionId} file=${file}`);
+	return EXIT.ok;
+}
+
 function printList(entries, o, selfPid = null) {
 	if (o.json) {
 		// `self` 是读本名册时**现算**的派生字段（不落盘）：脚本据此过滤「自己」，不用手抄 pid
@@ -673,6 +709,7 @@ function main(argv) {
 	 * 把当前名册里所有可用 labels 打出来，调用方一眼能看出是标签没设还是打错了。
 	 */
 	if (identity && !eligible.length) {
+		if (opts.queueIfOffline && opts.sessionId != null) return queueOffline(opts, text);
 		console.error("mailbox-send: 身份选择器没有命中任何在线会话 ⇒ 一条不投（不猜）。");
 		const available = [...new Set(entries.flatMap((e) => entryLabels(e)))].sort();
 		console.error(
@@ -712,6 +749,7 @@ function main(argv) {
 			console.error("mailbox-send: 只命中本会话自己（已跳过）—— 目标应是别的会话；确实要自投加 --include-self。");
 			return EXIT.precondition;
 		}
+		if (opts.queueIfOffline) return queueOffline(opts, text);
 		if (opts.spawnIfMissing) return spawnOnMiss(opts, text);
 		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走它们自己的通道）");
 		return EXIT.precondition;

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 — 2026-12-20（Q2 relation=handoff + Q8 失败重试与清 keepAlive）
+
+- `providers/hub.ts`：POST /v1/handoff 增 `relation:"handoff"`；错误响应体解析 additive `retryable` / `retryAfterMs`（顶层或 error 信封内），结果带 `status` / `retryAfterMs`。
+- `provider.ts` Q8：429/5xx/hub-unreachable 有限退避（最多 3 次重试，尊重 `retryAfterMs`，可注入 sleep）；400/409/门禁/结构性拒收即时清 keepAlive，429/5xx 重试耗尽后也清（经 pi-auto 控制面，缺失回落 `pi-auto-core#clearKeepAliveState`），审计记 `retryable`/`retryAfterMs`/`attempts`/`clearedKeepAlive`；纯入参校验错不清。
+- 新增依赖 `pi-auto-core ^0.3.0`；用例 153 → 154（+6 skip：Q8 409 即时/429 退避成功/5xx 耗尽清 keepAlive + relation/retryAfterMs 解析）。
+
 ## 0.13.14 — 2026-12-19（brief 收尾段去重 + 检查点摘要 + human 并入 + 验收识别 + pointer 先读 + P2 收紧）
 
 - `closingSection`：next marker 全文只在任务板快照出现一次，未收尾项改为指针；marker/active 任务带 `checkpoints`（及 `progress`/`progress_note`/`attempt`/`needs`/`last_error`）时显示紧凑摘要（unverified/doing/pending 优先，最多 4 行，含 id/title/status/evidence 指针，超出写「另有 N 项」）。

@@ -5,13 +5,14 @@
  *   - waiting port：timer/bg 注册自己的编译单元，pi-auto 作为会话编排面查询计数/清场/重武装/底栏。
  *   - change listeners / legacy change handler：等待件变化 → pi-auto 刷底栏 + pi-auto-lease 续 lease；
  *     `changeListeners` 多播（逐个隔离抛错），旧 `changeHandler` 字段保留兼容。
+ *   - auto control：pi-auto 注册会话控制面（清 keepAlive 等），供同进程其他扩展（pi-agent-handoff 失败分支）用。
  * 槽挂 `globalThis[Symbol.for(...)]`：从 npm 装的各包各带一份 core 副本时也能共享同一份。
  */
 const AUTO_SHARED_SLOT = Symbol.for("pi.auto.runtime.v1");
 
 function slot() {
 	const g = globalThis;
-	if (!g[AUTO_SHARED_SLOT]) g[AUTO_SHARED_SLOT] = { waker: undefined, units: {}, changeHandler: undefined, changeListeners: [] };
+	if (!g[AUTO_SHARED_SLOT]) g[AUTO_SHARED_SLOT] = { waker: undefined, units: {}, changeHandler: undefined, changeListeners: [], autoControl: undefined };
 	return g[AUTO_SHARED_SLOT];
 }
 
@@ -66,6 +67,20 @@ export function removeWaitingChangeListener(handler) {
 	if (!Array.isArray(s.changeListeners)) return;
 	const index = s.changeListeners.indexOf(handler);
 	if (index !== -1) s.changeListeners.splice(index, 1);
+}
+
+/** 注册会话控制面（pi-auto 入口调用；同进程扩展经 getAutoControl 取）。 */
+export function offerAutoControl(control) {
+	slot().autoControl = control;
+}
+
+export function getAutoControl() {
+	return slot().autoControl;
+}
+
+export function clearAutoControl(control) {
+	const s = slot();
+	if (!control || s.autoControl === control) s.autoControl = undefined;
 }
 
 export function notifyWaitingChange() {

@@ -17,19 +17,21 @@
  */
 import path from "node:path";
 import { agentDir, readJson, procStart } from "pi-plugin-kit";
+import { readWaitingEntriesForSession, validExpectWake, waitingPath as waitingFilePath } from "./src/waiting.mjs";
 
 /**
  * 判活契约的版本：消费方必须校验；不匹配 = 当拿不到（fail-open）。规范名 `AUTO_API_VERSION`。
- * v2 = additive：只增 pendingWork / inactive / nextWakeAt 三个字段（v1 字段全保留、语义不变）；
- * 消费方可同时接受 v1 与 v2（v1 无新字段时按旧字段自行派生）。
+ * v3 = additive：增 waiting / expectWake；reasons 增 waiting；parked/inactive 纳入 waiting；
+ * nextWakeAt 追加 expectWake[].deadline（v1/v2 字段全保留、语义不变）。消费方接受 {2,3}。
  */
-export const AUTO_API_VERSION = 2;
+export const AUTO_API_VERSION = 3;
 /** 旧名 alias（同值），与 mailbox 的 `MAILBOX_API_VERSION`/`CONTRACT_VERSION` 同例。 */
 export const CONTRACT_VERSION = AUTO_API_VERSION;
 
 /**
  * 一个 pi 会话的「判活」结果。
- * `parked = keepAlive || pendingWork`；`inactive = !keepAlive && !pendingWork`（`pendingWork = pendingTimers>0 || pendingBg>0`）。
+ * v3：`parked = keepAlive || pendingWork || waiting`；`inactive = !keepAlive && !pendingWork && !waiting`
+ * （`pendingWork = pendingTimers>0 || pendingBg>0`；`waiting = expectWake.length > 0`）。
  * @typedef {object} SessionLiveness
  * @property {boolean} found 状态文件存在且身份核对通过
  * @property {boolean} parked 还有活要干 / 会自己醒（消费方据此免回收）
@@ -42,7 +44,9 @@ export const CONTRACT_VERSION = AUTO_API_VERSION;
  * @property {string} problem 非空 = 为什么 fail-open（诊断用；`no-pid`/`no-state`/`session-mismatch`/`cwd-mismatch`）
  * @property {boolean} pendingWork v2：`pendingTimers>0 || pendingBg>0`（有等待件，不管 keepAlive）
  * @property {boolean} inactive v2：`!keepAlive && !pendingWork`（auto 侧已收工且无待办）
- * @property {string|null} nextWakeAt v2：`idleDueAt` / 最早 pending timer 的 `dueAt` / 最早未结单 bg 的 deadline 三者最早（ISO；无则 null）
+ * @property {string|null} nextWakeAt v2：`idleDueAt` / 最早 pending timer 的 `dueAt` / 最早未结单 bg 的 deadline 三者最早（ISO；无则 null）；v3 追加 `expectWake[].deadline`
+ * @property {boolean} waiting v3：有效 expectWake 条数 > 0（未过期/未撤回）
+ * @property {Array<{source:string,since:string,deadline:string|null,ref?:string}>} expectWake v3：按 source+ref 稳定排序
  */
 
 /** 委托 pi-plugin-kit `agentDir()`（默认只读 env）。 */
@@ -70,6 +74,11 @@ export function timersPath(pid, opts = {}) {
 /** `<autoRoot>/bg/<pid>.json` */
 export function bgIndexPath(pid, opts = {}) {
 	return path.join(autoRoot(opts), "bg", `${pid}.json`);
+}
+
+/** `<autoRoot>/waiting/<pid>.json`（v3 additive） */
+export function waitingPath(pid, opts = {}) {
+	return waitingFilePath(pid, opts);
 }
 
 /**
@@ -176,6 +185,8 @@ export function describeSession(input = {}) {
 		pendingWork: false,
 		inactive: true, // fail-open：keepAlive=false && pendingWork=false ⇒ 消费方按「不活跃（可回收）」处理
 		nextWakeAt: null,
+		waiting: false,
+		expectWake: [],
 	};
 	if (!Number.isInteger(pid) || pid <= 0) return { ...empty, problem: "no-pid" };
 	const opts = { env, agentDir };
@@ -186,6 +197,7 @@ export function describeSession(input = {}) {
 
 	const keepAlive = state.keepAlive === true;
 	const sid = sessionId || state.sessionId || "";
+	const now = Number.isFinite(input?.now) ? input.now : Date.now();
 
 	let pendingTimers = 0;
 	/** @type {Array<number|string>} */
@@ -211,10 +223,19 @@ export function describeSession(input = {}) {
 	const idleDueAt = typeof state.idleDueAt === "string" ? state.idleDueAt : null;
 	if (idleDueAt) wakeCandidates.push(idleDueAt);
 
+	// v3 waiting：只认同 sessionId 的 waiting/<pid>.json，过滤过期条目（deadline=null 保留给 hub 30min 兜底）
+	const rawExpectWake = sid ? readWaitingEntriesForSession(pid, sid, opts) : [];
+	const expectWake = validExpectWake(rawExpectWake, now);
+	const waiting = expectWake.length > 0;
+	for (const entry of expectWake) {
+		if (entry.deadline) wakeCandidates.push(entry.deadline);
+	}
+
 	const reasons = [];
 	if (keepAlive) reasons.push("keepAlive");
 	if (pendingTimers > 0) reasons.push("timer");
 	if (pendingBg > 0) reasons.push("bg");
+	if (waiting) reasons.push("waiting");
 
 	const pendingWork = pendingTimers > 0 || pendingBg > 0;
 	return {
@@ -228,8 +249,10 @@ export function describeSession(input = {}) {
 		reasons,
 		problem: "",
 		pendingWork,
-		inactive: !keepAlive && !pendingWork,
+		inactive: !keepAlive && !pendingWork && !waiting,
 		nextWakeAt: earliestIso(wakeCandidates),
+		waiting,
+		expectWake,
 	};
 }
 
@@ -241,3 +264,18 @@ export function describeSession(input = {}) {
 export function sessionParked(input = {}) {
 	return describeSession(input).parked;
 }
+
+export {
+	WAITING_SOURCES,
+	WAITING_CONTRACT_VERSION,
+	readWaitingEnvelope,
+	readWaitingEntries,
+	readWaitingEntriesForSession,
+	removeWaitingEntries,
+	resolveSessionPid,
+	sortEntries,
+	validExpectWake,
+	waitingRoot,
+	writeWaitingEntry,
+	writeWaitingForSession,
+} from "./src/waiting.mjs";

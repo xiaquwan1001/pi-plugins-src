@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.3.0 — 2026-12-20（contract v3 additive：waiting / expectWake + 清 keepAlive 控制面）
+
+- 判活契约 `AUTO_API_VERSION` 2→3：`describeSession` 增 `waiting` / `expectWake[]`（`reasons` 增 `waiting`；`parked = keepAlive || pendingWork || waiting`；`inactive = !keepAlive && !pendingWork && !waiting`；`nextWakeAt` 追加 `expectWake[].deadline`）；v2 字段与语义全部保留，坏件/身份不符 fail-open。
+- 新增 `src/waiting.mjs`：`waiting/<pid>.json` 读写助手（身份信封 pid+procStart+sessionId；按 sessionId/pid/source/ref upsert/remove；`readWaitingEntries*` / `validExpectWake` / `resolveSessionPid` / `writeWaitingForSession` / `removeWaitingForSession`），写后 `notifyWaitingChange()`。
+- 共享槽新增 `offerAutoControl` / `getAutoControl` / `clearAutoControl`（pi-auto 注册清 keepAlive 控制面）；`state.mjs` 新增 `clearKeepAliveState()` 共享状态写口（失败/拒收路径自重清用）。
+- 用例 6 → 7（v3 waiting 真值表/排序/过期/坏件 fail-open）。
+
 ## 0.2.0 — 2026-12-19（共享槽多播：等待件变化监听者）
 
 - 共享槽新增 `changeListeners` 多播广播：`addWaitingChangeListener(handler) => unsubscribe` / `removeWaitingChangeListener(handler)`；`notifyWaitingChange()` 快照遍历每个监听者并逐个 try/catch（单个抛错不影响其他监听者），旧 `changeHandler` 字段与 `setWaitingChangeHandler` / `clearWaitingChangeHandler` 保留兼容。

@@ -44,6 +44,7 @@ import { injectUserMessage } from "pi-session-inject";
 import { buildUserContent } from "./src/attachments.ts";
 import { CONTRACT_VERSION, readPresence, selfCheckMailbox } from "./src/contract.mjs";
 import { drainInbox, isStaleCtx } from "./src/delivery.ts";
+import { drainPendingForSession } from "./src/delivery/pending.ts";
 import type { InstanceIdentity } from "./src/delivery.ts";
 import { warnDeprecated } from "./src/deprecations.mjs";
 import { dropStaleHandoffs, SESSION_REPLACEMENT_REASONS } from "./src/gc.ts";
@@ -78,6 +79,7 @@ export {
 	isHandoffFromBeforeReplacement,
 } from "./src/gc.ts";
 export { isExpired, planDelivery, resolveDeliverAs } from "./src/delivery.ts";
+export { collectPendingGarbage, drainPendingForSession } from "./src/delivery/pending.ts";
 export type {
 	DeliverAs,
 	DeliveryPlan,
@@ -174,6 +176,13 @@ function drain(pi: ExtensionAPI): number {
 	if (!mailboxInjectEnabled()) return 0;
 	const inboxDir = state.inboxDir;
 	if (!inboxDir) return 0;
+	// C2：先把 pending/<本 sessionId>/ 原子认领到 inbox/<pid>/（session_start 与 tick 同一入口）。
+	try {
+		const sessionId = state.ctx?.sessionManager?.getSessionId?.() ?? null;
+		drainPendingForSession({ sessionId, inboxDir });
+	} catch (error) {
+		logLine("error", { where: "pending-drain", error: String(error) });
+	}
 	return drainInbox({
 		inboxDir,
 		replacedAt: state.replacedAt,

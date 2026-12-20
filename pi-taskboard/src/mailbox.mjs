@@ -124,17 +124,13 @@ export function formatNotifyText({ taskId, attempt, event, summary }) {
 	return truncateChars(`${head}${body}`, FOLLOW_UP_MAX_CHARS);
 }
 
-/**
- * 终态/blocked 的可丢旁路通知：`mailbox-send --session-id|--to <target> --id <id> --pin --follow-up <≤200字>`。
- * 失败/目标已换实例只由调用方记 event，不重试、不影响板状态。
- */
-export function sendTaskNotification({ env, taskId, attempt, event, version, summary, session, label, runFn, timeoutMs }) {
-	const id = `taskboard:${taskId}:${attempt}:${event}:v${version}`;
-	const text = formatNotifyText({ taskId, attempt, event, summary });
-	const target = session ? { kind: "session", value: session } : { kind: "label", value: label };
-	const args = session
-		? ["--session-id", session, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text]
-		: ["--to", label, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text];
+/** 发一条可重放的 taskboard 通知（主路径与 outbox 重试共用同一参数形态）。 */
+export function sendNotificationMessage({ env, id, targetKind, targetValue, text, runFn, timeoutMs }) {
+	const target = targetKind === "session" ? { kind: "session", value: targetValue } : { kind: "label", value: targetValue };
+	const args =
+		targetKind === "session"
+			? ["--session-id", targetValue, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text]
+			: ["--to", targetValue, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text];
 	const r = runMailbox(env, args, { runFn, timeoutMs });
 	return {
 		ok: r.ok,
@@ -143,6 +139,18 @@ export function sendTaskNotification({ env, taskId, attempt, event, version, sum
 		text,
 		...(r.ok ? {} : { reason: r.reason, exitCode: r.exitCode, message: r.message }),
 	};
+}
+
+/**
+ * 终态/blocked 可丢旁路通知：`mailbox-send --session-id|--to <target> --id <id> --pin --follow-up <≤200字>`。
+ * 失败时调用方写持久 outbox（C1）由 pump 退避重试，不影响板状态。
+ */
+export function sendTaskNotification({ env, taskId, attempt, event, version, summary, session, label, runFn, timeoutMs }) {
+	const id = `taskboard:${taskId}:${attempt}:${event}:v${version}`;
+	const text = formatNotifyText({ taskId, attempt, event, summary });
+	const targetKind = session ? "session" : "label";
+	const targetValue = session ?? label;
+	return sendNotificationMessage({ env, id, targetKind, targetValue, text, runFn, timeoutMs });
 }
 
 /** 读在线名册（经 `mailbox-send --list --json`，不自己读 presence）。失败 = 没有可复用目标。 */

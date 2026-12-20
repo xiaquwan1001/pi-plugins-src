@@ -49,6 +49,7 @@ test("A1 正路：一次 POST /v1/handoff（201）⇒ ok/transport/kickoff + led
 		assert.equal(posted.body.goal, "ship it");
 		assert.equal(posted.body.kind, "tool", "cli ⇒ kind=tool");
 		assert.equal(posted.body.stopOld, false, "v1 从不 abort 别的会话");
+		assert.equal(posted.body.relation, "spawn", "Q2：平级 spawn 传 relation=spawn（不写 handedOffTo）");
 		assert.equal("from" in posted.body, false, "没显式给就不带 from");
 		// 窄令牌确实带上了（每个请求都是 Bearer）。
 		assert.equal(hub.requests.every((request) => request.auth === "Bearer narrow-token"), true);

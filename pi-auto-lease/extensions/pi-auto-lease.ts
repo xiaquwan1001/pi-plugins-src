@@ -9,7 +9,7 @@
  * 严格门槛安全阀（`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` + http(s)）见 `src/lease.ts`，保留原语义。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { addWaitingChangeListener, getWaitingUnit, inChildProcess, readState } from "pi-auto-core";
+import { addWaitingChangeListener, getWaitingUnit, inChildProcess, readState, readWaitingEntriesForSession, validExpectWake } from "pi-auto-core";
 
 import { createLeaseUnit } from "../src/lease.ts";
 
@@ -25,13 +25,29 @@ export default function (pi: ExtensionAPI) {
 	const bgCount = (): number => (getWaitingUnit("bg") as CountableWaitingUnit | undefined)?.count?.() ?? 0;
 	const lease = createLeaseUnit({
 		sessionId: () => readState(process.pid)?.sessionId ?? "unknown",
-		hasWaiting: () => readState(process.pid)?.keepAlive === true && timerCount() + bgCount() > 0,
+		// Q5：keepAlive && timer+bg>0 或有效 expectWake>0（keepAlive=false 也续租；过期/撤回即停）。
+		hasWaiting: () => {
+			const state = readState(process.pid);
+			if (state?.keepAlive === true && timerCount() + bgCount() > 0) return true;
+			const sid = typeof state?.sessionId === "string" ? state.sessionId.trim() : "";
+			if (!sid) return false;
+			const entries = readWaitingEntriesForSession(process.pid, sid);
+			return validExpectWake(entries, Date.now()).length > 0;
+		},
 	});
 
 	// 等待件变化（timer/bg 注册的 onChange 与 pi-auto 的状态变化点都走共享槽）⇒ 刷新心跳句柄。
 	const unsubscribe = addWaitingChangeListener(() => lease.refresh());
 
 	pi.on("session_start", async () => {
+		lease.refresh();
+	});
+
+	// waiting 文件可能由外部进程/taskboard CLI 写：会话边界/工具轮末再对齐一次（幂等）。
+	pi.on("turn_end", async () => {
+		lease.refresh();
+	});
+	pi.on("agent_settled", async () => {
 		lease.refresh();
 	});
 

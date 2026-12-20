@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0 — 2026-12-20（C2：--queue-if-offline 离线持久投递）
+
+- `mailbox-send --queue-if-offline`（opt-in，只配 `--session-id`）：目标离线时原子写 `<root>/pending/<sessionId>/<id>.json`，stdout 打 `queued id=… session=… file=…` 回执（exit 0）；默认行为不变（仍 exit 3）。
+- 读方 `session_start` 与 tick（`drain()` 同入口）把 `pending/<本 sessionId>/` 原子认领到 `inbox/<pid>/` 后投递；按 message `id` + sessionId 去重（已投 id 台账命中扣下不投）；坏件/重放不双投。
+- `src/paths.mjs` 新增 `pendingDir()`；`collectPendingGarbage()` 清理 7 天前的 pending 文件/空目录；`docs/contract-mailbox.md` 同步 §2b。
+- 用例 145 → 148（离线排队回执/用法门、session_start 认领与去重、GC 7 天）。
+
 ## 0.13.2 — 2026-12-19（注入/轮询/静默开关 + sha256 与 presence 读面收敛）
 
 - `index.ts` 新增开关：`PI_MAILBOX_INJECT=off/0/false/no`（`drain()` 短路、不读 inbox/不投递/不写审计、不装轮询定时器）、`PI_MAILBOX_POLL_MS`（默认 4000，0 = 不装 `setInterval`）、`PI_RUNTIME_QUIET=1/on/true/yes`（不装定时器且不自动 drain，显式 `/mailbox` 仍可用）；默认行为不变。

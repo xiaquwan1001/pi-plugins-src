@@ -60,11 +60,13 @@ export interface HubSubmitInput {
 	kind?: "renew" | "auto" | "tool";
 	/** 默认 true：交接就是「旧会话该收工了」，让 hub abort 它（只 abort 不 kill，落 idle）。 */
 	stopOld?: boolean;
+	/** Q2：关系分流；handoff = 真交棒（写 handedOffTo + 强制 inactive）。 */
+	relation?: "handoff" | "spawn" | "relay" | "fork";
 }
 
 export type HubSubmitResult =
 	| { ok: true; dedupe: boolean; id: string; parentId?: string | null; briefHash?: string; stoppedOld?: boolean }
-	| { ok: false; reason: string; message: string; retryable: boolean };
+	| { ok: false; reason: string; message: string; retryable: boolean; status?: number; retryAfterMs?: number }; 
 
 type FetchLike = (url: string, init?: Record<string, unknown>) => Promise<{
 	ok: boolean;
@@ -135,6 +137,7 @@ export async function hubSubmit(
 		...(input.goal ? { goal: input.goal } : {}),
 		...(input.kind ? { kind: input.kind } : {}),
 		stopOld: input.stopOld !== false,
+		relation: input.relation ?? "handoff",
 	};
 	let res: Awaited<ReturnType<typeof hubFetchJson>>;
 	try {
@@ -160,10 +163,17 @@ export async function hubSubmit(
 	// 早期契约/测试夹具用过扁平 `{code,message}`，两种都认，否则错误码永远映射不到词表（只剩 `http-4xx`）。
 	const { code: rawCode, message } = hubErrorOf(body, res.status);
 	const code = rawCode || `http-${res.status}`;
+	// Q8：优先读 hub additive 的 `retryable` / `retryAfterMs`（顶层或 error 信封内均可），缺失按旧判据兜底。
+	const errorEnvelope = body.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : {};
+	const explicitRetryable = typeof body.retryable === "boolean" ? body.retryable : typeof errorEnvelope.retryable === "boolean" ? errorEnvelope.retryable : undefined;
+	const rawRetryAfter = body.retryAfterMs ?? errorEnvelope.retryAfterMs;
+	const retryAfterMs = typeof rawRetryAfter === "number" && Number.isFinite(rawRetryAfter) && rawRetryAfter >= 0 ? rawRetryAfter : undefined;
 	return {
 		ok: false,
 		reason: HUB_REASON[code] ?? code,
 		message,
-		retryable: code === "old_busy" || res.status >= 500,
+		retryable: explicitRetryable ?? (code === "old_busy" || res.status >= 500),
+		status: res.status,
+		...(retryAfterMs === undefined ? {} : { retryAfterMs }),
 	};
 }

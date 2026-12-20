@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.25 — 2026-12-20（catalog 刷新：plugin-state-sync-r2 七包）
+
+- `catalog.json` 版本同步：pi-auto-core 0.3.0 / pi-auto-unattended 7.4.0 / pi-auto-lease 0.2.0 / pi-mailbox 0.14.0 / pi-taskboard 0.4.0 / pi-peer-agent 0.7.0 / pi-agent-handoff 0.14.0；requires 补 pi-auto-core（handoff/taskboard）；用例 23 未变。
+
 ## 0.3.24 — 2026-12-19（catalog 刷新：本批 10 包发布 + 新增 pi-bash-guard/pi-auto-boot/pi-auto-lease + 自版本）
 
 - `catalog.json` 版本同步：pi-auto-unattended 7.3.0 / pi-auto-core 0.2.0 / pi-auto-timer 0.2.0 / pi-auto-bg 0.2.0 / pi-auto-boot 0.1.0 / pi-auto-lease 0.1.0 / pi-bash-guard 0.1.0 / pi-file-write-guard 0.6.0 / pi-web-search-local 0.6.0 / pi-wechat-gateway 0.11.0 / 自版本 0.3.24；无代码变化；用例 23 未变。

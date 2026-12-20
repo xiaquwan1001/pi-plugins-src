@@ -38,7 +38,7 @@ import { describeSession, sessionParked } from "pi-auto-core/contract";
 const parked = sessionParked({ pid, sessionId, cwd });
 ```
 
-## 导出面（`AUTO_API_VERSION = 2`）
+## 导出面（`AUTO_API_VERSION = 3`）
 
 - 状态根与审计：`autoRoot` / `statePath` / `timersPath` / `bgIndexPath` / `cwdTag` / `nextMarkerRoot` / `nextMarkerPath` /
   `bootConsumedRoot` / `audit` / `formatLocal` / `readJson`。
@@ -50,7 +50,7 @@ const parked = sessionParked({ pid, sessionId, cwd });
 - 跨扩展共享槽：`offerSharedWaker` / `getSharedWaker` / `clearSharedWaker` / `registerWaitingUnit` /
   `getWaitingUnit` / `clearWaitingUnit` / `addWaitingChangeListener` / `removeWaitingChangeListener` /
   `setWaitingChangeHandler` / `clearWaitingChangeHandler`（旧字段兼容别名）/ `notifyWaitingChange`。
-- 只读判活契约：`AUTO_API_VERSION` / `CONTRACT_VERSION`（2） / `agentDirOf` / `autoRoot` / `statePath` / `timersPath` /
+- 只读判活契约：`AUTO_API_VERSION` / `CONTRACT_VERSION`（3） / `agentDirOf` / `autoRoot` / `statePath` / `timersPath` /
   `bgIndexPath` / `readAutoState` / `readTimerEntries` / `readBgEntries` / `describeSession` / `sessionParked` /
   `DEFAULT_BG_TIMEOUT_MS`。
 

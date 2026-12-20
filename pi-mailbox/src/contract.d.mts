@@ -4,7 +4,7 @@
  * 类型面手写在这里，供 `index.ts` 与邻居包（`pi-session-lock` / `pi-session-follow`）消费。
  * 形状与 `src/contract.mjs` 的 JSDoc、`contract.md` 的字段表一一对应；改签名时两侧一起改。
  */
-export { ensureDirs, expandHomeTilde, inboxRoot, logsDir, mailboxRoot, presenceDir } from "./paths.mjs";
+export { ensureDirs, expandHomeTilde, inboxRoot, logsDir, mailboxRoot, pendingDir, presenceDir } from "./paths.mjs";
 export { rotateLog, LOG_MAX_BYTES } from "./log.mjs";
 export { pidAlive, readPresence, PRESENCE_REQUIRED } from "./presence.mjs";
 export type { PresenceEntry } from "./presence.mjs";

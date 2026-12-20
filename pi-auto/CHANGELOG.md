@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 7.4.0 — 2026-12-20（pi-auto-core 0.3.0：contract v3 转出 + 失败路径清 keepAlive 控制面）
+
+- 依赖 `pi-auto-core ^0.3.0`；`pi-auto-unattended/contract` 转出 contract v3（`AUTO_API_VERSION=3`、`waiting`/`expectWake`、waiting 读写助手），v2 字段语义不变；`contract.d.mts` 同步。
+- 注册 `pi-auto-core` 共享槽 auto control：`clearKeepAlive(ctx, note)` 走 runtime `setKeepAlive(false)`（更新缓存 + 写盘 + 审计），供 `pi-agent-handoff` 失败/拒收分支清 keepAlive；`session_shutdown` 摘除。
+- 补 v3 waiting 跨包转出用例（本包 140 → 141）。
+
 ## 7.3.0 — 2026-12-19（开机简报拆出 pi-auto-boot）
 
 - 开机简报（boot-brief）拆出为独立 L2 包 `pi-auto-boot@0.1.0`：`src/units/boot/index.ts` + `src/policy/boot-brief.ts` 全量迁到 `pi-auto-boot/src/units/boot/index.ts` + `src/policy/boot-brief.ts`（rename CAS 认领 / 24h 年龄闸 / 审计 kind 逐字保持）；`pi-auto/src/contract.ts` 移除 `assembleBootBrief` / `headLines` / `parseBootPointers` 转出；`extensions/pi-auto.ts` 移除 `createBootBriefUnit` 装配与 `session_start` 调用（开机简报由 `pi-auto-boot/extensions/pi-auto-boot.ts` 自己的 `session_start` handler 承担，共享 waker / `audit` / `bootConsumedRoot` 同一口径）。

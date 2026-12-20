@@ -183,6 +183,8 @@ export async function hubSpawn(endpoint, input) {
 			...(input.goal ? { goal: input.goal } : {}),
 			kind,
 			stopOld: false,
+			// Q2：平级 spawn 不写 handedOffTo / 不强制父会话 inactive。
+			relation: "spawn",
 			...(from ? { from } : {}),
 		};
 		let res;

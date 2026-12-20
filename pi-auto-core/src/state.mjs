@@ -62,6 +62,21 @@ export function pruneDeadSessionStates(opts = {}) {
 	return { removed };
 }
 
+/**
+ * 失败/拒收路径自查自清：把当前会话的 keepAlive 置 false（经共享状态写口，不直写私有路径）。
+ * 只认盘上存在且 sessionId 匹配（给了的话）的状态文件；return true 表示确实写掉了开关。
+ */
+export function clearKeepAliveState({ pid = process.pid, sessionId, note = null } = {}) {
+	const disk = readState(pid);
+	if (!disk || typeof disk !== "object") return false;
+	if (sessionId && disk.sessionId && disk.sessionId !== sessionId) return false;
+	if (disk.keepAlive !== true) return false;
+	const own = procStartTime();
+	if (disk.procStart && own && disk.procStart !== own) return false;
+	writeState({ ...disk, keepAlive: false, updatedAt: new Date().toISOString(), ...(note ? { keepAliveOffReason: note } : {}) });
+	return true;
+}
+
 /** 首会话的开关：默认关（最小侵入），显式 `PI_AUTO_DEFAULT_ON=1|on|true|yes` 才开。 */
 export function initialKeepAlive(env = process.env) {
 	const raw = (env.PI_AUTO_DEFAULT_ON ?? "").trim().toLowerCase();

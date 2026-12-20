@@ -152,6 +152,7 @@ test("提交：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可
 		assert.equal(res.dedupe, false);
 		const posted = created.seen.find((s) => s.method === "POST");
 		assert.equal(posted.body.stopOld, true, "默认 stopOld:true（旧会话该收工）");
+		assert.equal(posted.body.relation, "handoff", "Q2：真交棒传 relation=handoff");
 		assert.equal(posted.body.goal, "ship");
 		assert.equal(posted.headers["content-type"], "application/json");
 	} finally {
@@ -201,6 +202,21 @@ test("提交：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可
 		assert.equal(res.retryable, true, "5xx 可重试");
 	} finally {
 		await broken.close();
+	}
+
+	// Q8：解析 hub 错误体 additive 的 retryable / retryAfterMs（顶层或 error 信封内）
+	const throttled = await fakeHub(() => ({
+		status: 429,
+		body: { error: { code: "too_many_live", message: "full" }, retryable: true, retryAfterMs: 1234 },
+	}));
+	try {
+		const res = await hubSubmit({ url: throttled.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(res.ok, false);
+		assert.equal(res.status, 429);
+		assert.equal(res.retryable, true);
+		assert.equal(res.retryAfterMs, 1234);
+	} finally {
+		await throttled.close();
 	}
 });
 
@@ -257,6 +273,100 @@ test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；sub
 		for (const [k, v] of Object.entries(saved)) if (process.env[k] !== v) process.env[k] = v;
 		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
 		await hub.close();
+	}
+});
+
+test("Q8 provider：400/409 即时清 keepAlive；429/5xx 有限退避（≤3 次重试，尊重 retryAfterMs）后也清", async () => {
+	const { mkdirSync } = await import("node:fs");
+	const savedAuto = process.env.PI_AUTO_AGENT_STATE;
+	const capReply = (req) =>
+		req.method === "GET"
+			? { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } }
+			: null;
+	const seedKeepAlive = (agent) => {
+		const root = join(agent.dir, "state", "auto");
+		mkdirSync(root, { recursive: true });
+		process.env.PI_AUTO_AGENT_STATE = root;
+		const file = join(root, `session-${process.pid}.json`);
+		writeFileSync(file, JSON.stringify({ pid: process.pid, cwd: "/tmp/work", sessionId: "old-id", keepAlive: true, phase: "idle", updatedAt: new Date().toISOString() }));
+		return file;
+	};
+	const runCase = async ({ agentDir, hubUrl, sessionId = "old-id" }) => {
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = hubUrl;
+		process.env.PI_HUB_TOKEN = "narrow";
+		const mod = await loadExtension(agentDir);
+		const host = createHost((pi) => mod.default(pi), { mode: "rpc", sessionId });
+		const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
+		return { host, provider };
+	};
+	try {
+		// A. 409 prompt_rejected（不重试）⇒ attempts=1 且 keepAlive 立即清
+		const rejected = await fakeHub((req) => capReply(req) ?? { status: 409, body: { error: { code: "prompt_rejected", message: "busy" }, retryable: false } });
+		const agentA = makeAgentDir();
+		const fileA = seedKeepAlive(agentA);
+		try {
+			const { host, provider } = await runCase({ agentDir: agentA.dir, hubUrl: rejected.url });
+			const res = await provider.submit(host.ctx, { kind: "tool", brief: BRIEF });
+			assert.equal(res.ok, false);
+			assert.equal(res.reason, "prompt-rejected");
+			assert.equal(rejected.seen.filter((s) => s.method === "POST").length, 1, "409 即时拒绝不重试");
+			assert.equal(JSON.parse(fs.readFileSync(fileA, "utf8")).keepAlive, false, "拒收后清 keepAlive");
+			const audit = fs.readFileSync(auditPath(join(agentA.dir, "state", "agent-handoff")), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+			const refuse = audit.filter((e) => e.event === "refuse").at(-1);
+			assert.equal(refuse.clearedKeepAlive, true);
+			assert.equal(refuse.attempts, 1);
+		} finally {
+			await rejected.close();
+			agentA.cleanup();
+			clearSwitchEnv();
+		}
+
+		// B. 429 两次后成功 ⇒ 最多重试，成功不清 keepAlive
+		let count = 0;
+		const flaky = await fakeHub((req) => {
+			const cap = capReply(req);
+			if (cap) return cap;
+			count += 1;
+			if (count <= 2) return { status: 429, body: { error: { code: "too_many_live", message: "full" }, retryable: true, retryAfterMs: 0 } };
+			return { status: 201, body: { ok: true, dedupe: false, id: "new-id", parentId: "old-id", kickoff: "posted", stoppedOld: true } };
+		});
+		const agentB = makeAgentDir();
+		const fileB = seedKeepAlive(agentB);
+		try {
+			const { host, provider } = await runCase({ agentDir: agentB.dir, hubUrl: flaky.url });
+			const res = await provider.submit(host.ctx, { kind: "tool", brief: BRIEF });
+			assert.equal(res.ok, true);
+			assert.equal(flaky.seen.filter((s) => s.method === "POST").length, 3, "429 退避重试到成功");
+			assert.equal(JSON.parse(fs.readFileSync(fileB, "utf8")).keepAlive, true, "成功路径不清 keepAlive");
+		} finally {
+			await flaky.close();
+			agentB.cleanup();
+			clearSwitchEnv();
+		}
+
+		// C. 5xx 持续 ⇒ 最多 3 次重试（共 4 次 POST）后放弃并清 keepAlive
+		const down = await fakeHub((req) => capReply(req) ?? { status: 500, body: { error: { code: "internal", message: "boom" }, retryable: true, retryAfterMs: 0 } });
+		const agentC = makeAgentDir();
+		const fileC = seedKeepAlive(agentC);
+		try {
+			const { host, provider } = await runCase({ agentDir: agentC.dir, hubUrl: down.url });
+			const res = await provider.submit(host.ctx, { kind: "tool", brief: BRIEF });
+			assert.equal(res.ok, false);
+			assert.equal(down.seen.filter((s) => s.method === "POST").length, 4, "首次 + 最多 3 次重试");
+			assert.equal(JSON.parse(fs.readFileSync(fileC, "utf8")).keepAlive, false, "重试耗尽后清 keepAlive");
+			const audit = fs.readFileSync(auditPath(join(agentC.dir, "state", "agent-handoff")), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+			const refuse = audit.filter((e) => e.event === "refuse").at(-1);
+			assert.equal(refuse.attempts, 4);
+			assert.equal(refuse.clearedKeepAlive, true);
+		} finally {
+			await down.close();
+			agentC.cleanup();
+			clearSwitchEnv();
+		}
+	} finally {
+		if (savedAuto === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+		else process.env.PI_AUTO_AGENT_STATE = savedAuto;
 	}
 });
 
