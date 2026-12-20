@@ -14,6 +14,8 @@
  *   autoRoot  = env.PI_AUTO_AGENT_STATE || <agentDir>/state/auto
  *   agentDir  = env.PI_CODING_AGENT_DIR  || $HOME/.pi/agent
  *   session-<pid>.json / timers/<pid>.json / bg/<pid>.json（都按 pi 进程 pid 一份，身份在内容里）
+ *   等待箱（Q1 双轨 additive）：waiting/<pid>.json（在线投影，身份 pid+procStart+sessionId）+ waiting/by-session/<sessionId>.json（离线真源）；
+ *   读路径合并两者并按 (source,ref) 去重（更晚 deadline 胜），读时剪掉过期条目（`deadline=null` 按 `since + WAITING_GRACE_MS` 判失效）。
  */
 import path from "node:path";
 import { agentDir, readJson } from "pi-plugin-kit";
@@ -51,9 +53,10 @@ export const CONTRACT_VERSION = AUTO_API_VERSION;
  * @property {string} problem 非空 = 为什么 fail-open（诊断用；`no-pid`/`no-state`/`session-mismatch`/`cwd-mismatch`）
  * @property {boolean} pendingWork v2：`pendingTimers>0 || pendingBg>0`（有等待件，不管 keepAlive）
  * @property {boolean} inactive v2：`!keepAlive && !pendingWork`（auto 侧已收工且无待办）
- * @property {string|null} nextWakeAt v2：`idleDueAt` / 最早 pending timer 的 `dueAt` / 最早未结单 bg 的 deadline 三者最早（ISO；无则 null）；v3 追加 `expectWake[].deadline`
- * @property {boolean} waiting v3：有效 expectWake 条数 > 0（未过期/未撤回）
- * @property {Array<{source:string,since:string,deadline:string|null,ref?:string}>} expectWake v3：按 source+ref 稳定排序
+ * @property {string|null} nextWakeAt v2：`idleDueAt` / 最早 pending timer 的 `dueAt` / 最早未结单 bg 的 deadline 三者最早（ISO；无则 null）；v3 追加 `expectWake[].deadline`（仅非 null deadline 进候选）
+ * @property {boolean} waiting v3：有效 expectWake 条数 > 0（未过期/未撤回；`deadline=null` 条目按 `since + WAITING_GRACE_MS` 判过期）
+ * @property {Array<{source:"mailbox"|"taskboard",since:string,deadline:string|null,ref:string}>} expectWake v3：按 source+ref 稳定排序；
+ *   `since` = 最近一次同 source+ref 登记/刷新时间（等待窗口从它起算）；`ref` 必填（缺 source/ref 的条目丢弃）
  */
 
 /** 委托 pi-plugin-kit `agentDir()`（默认只读 env）。 */
@@ -214,8 +217,9 @@ export function describeSession(input = {}) {
 	const idleDueAt = typeof state.idleDueAt === "string" ? state.idleDueAt : null;
 	if (idleDueAt) wakeCandidates.push(idleDueAt);
 
-	// v3 waiting：只认同 sessionId 的 waiting/<pid>.json，过滤过期条目（deadline=null 保留给 hub 30min 兜底）
-	const rawExpectWake = sid ? readWaitingEntriesForSession(pid, sid, opts) : [];
+	// v3 waiting：合并 by-session 等待箱 + 在线 pid 投影，过滤过期条目（deadline=null 按 since + WAITING_GRACE_MS）
+	// 读路径与展示同一观察时刻 `now`（读时剪枝与 validExpectWake 同源，避免两处时钟不一致）。
+	const rawExpectWake = sid ? readWaitingEntriesForSession(pid, sid, { ...opts, now }) : [];
 	const expectWake = validExpectWake(rawExpectWake, now);
 	const waiting = expectWake.length > 0;
 	for (const entry of expectWake) {
@@ -257,15 +261,21 @@ export function sessionParked(input = {}) {
 }
 
 export {
+	WAITING_GRACE_MS,
 	WAITING_SOURCES,
 	WAITING_CONTRACT_VERSION,
+	pruneWaiting,
+	readWaitingBySessionEnvelope,
 	readWaitingEnvelope,
 	readWaitingEntries,
 	readWaitingEntriesForSession,
 	removeWaitingEntries,
+	removeWaitingForSession,
 	resolveSessionPid,
 	sortEntries,
 	validExpectWake,
+	waitingBySessionDir,
+	waitingBySessionPath,
 	waitingRoot,
 	writeWaitingEntry,
 	writeWaitingForSession,

@@ -74,9 +74,12 @@ export {
 	waitingPath,
 } from "./contract.mjs";
 export {
+	WAITING_GRACE_MS,
 	WAITING_SOURCES,
 	WAITING_CONTRACT_VERSION,
 	isOwnWaitingEntry,
+	pruneWaiting,
+	readWaitingBySessionEnvelope,
 	readWaitingEnvelope,
 	readWaitingEntries,
 	readWaitingEntriesForSession,
@@ -85,6 +88,8 @@ export {
 	resolveSessionPid,
 	sortEntries,
 	validExpectWake,
+	waitingBySessionDir,
+	waitingBySessionPath,
 	waitingRoot,
 	writeWaitingEntry,
 	writeWaitingForSession,

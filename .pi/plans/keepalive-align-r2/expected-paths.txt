@@ -7,7 +7,8 @@ pi-auto-core/index.d.mts
 pi-auto-core/contract.d.mts
 pi-auto-core/package.json
 pi-auto-core/test/
-pi-auto-unattended/src/contract.mjs
+pi-auto/src/contract.mjs
+registry.tsv
 # P-2
 pi-taskboard/src/mailbox.mjs
 pi-taskboard/src/core/notify.mjs

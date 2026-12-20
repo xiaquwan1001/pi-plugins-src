@@ -51,10 +51,22 @@ export interface SessionLiveness {
 }
 
 export interface ExpectWakeEntry {
-	source: "mailbox" | "taskboard" | "subagent";
+	source: "mailbox" | "taskboard";
 	since: string;
 	deadline: string | null;
-	ref?: string;
+	ref: string;
+}
+
+/** Q1 by-session 等待箱信封（离线/跨进程等待真源）。 */
+export interface WaitingBySessionEnvelope {
+	contractVersion: number;
+	sessionId: string;
+	entries: ExpectWakeEntry[];
+}
+
+export interface PruneWaitingStats {
+	removedFiles: number;
+	prunedEntries: number;
 }
 
 export interface ContractOpts {
@@ -167,6 +179,9 @@ export function readBgEntries(pid: number, opts?: ContractOpts): Array<Record<st
 export function describeSession(input?: DescribeSessionInput): SessionLiveness;
 export function sessionParked(input?: DescribeSessionInput): boolean;
 export function waitingPath(pid: number, opts?: ContractOpts): string;
+export function waitingBySessionDir(opts?: ContractOpts): string;
+export function waitingBySessionPath(sessionId: string, opts?: ContractOpts): string | undefined;
+export const WAITING_GRACE_MS: number;
 export const WAITING_SOURCES: string[];
 export const WAITING_CONTRACT_VERSION: number;
 export function waitingRoot(opts?: ContractOpts): string;
@@ -174,9 +189,12 @@ export function isOwnWaitingEntry(entry: { origin?: string; sessionId?: string }
 export function sortEntries(entries: ExpectWakeEntry[]): ExpectWakeEntry[];
 export function validExpectWake(entries: ExpectWakeEntry[], now?: number): ExpectWakeEntry[];
 export function readWaitingEnvelope(pid: number, opts?: ContractOpts): Record<string, unknown> | null;
+export function readWaitingBySessionEnvelope(sessionId: string, opts?: ContractOpts): WaitingBySessionEnvelope | null;
 export function readWaitingEntries(pid: number, opts?: ContractOpts): ExpectWakeEntry[];
-export function readWaitingEntriesForSession(pid: number, sessionId: string, opts?: ContractOpts): ExpectWakeEntry[];
-export function writeWaitingEntry(entry: { pid: number; sessionId: string; source: string; since?: string; deadline?: string | null; ref?: string }, opts?: ContractOpts & { procStart?: string }): boolean;
+export function readWaitingEntriesForSession(pid: number | null | undefined, sessionId: string, opts?: ContractOpts & { now?: number }): ExpectWakeEntry[];
+export function writeWaitingEntry(entry: { pid: number; sessionId: string; source: string; since?: string; deadline?: string | null; ref: string }, opts?: ContractOpts & { procStart?: string }): boolean;
 export function removeWaitingEntries(sel: { pid: number; sessionId: string; source?: string; ref?: string }, opts?: ContractOpts): boolean;
 export function resolveSessionPid(sessionId: string, opts?: ContractOpts): number | undefined;
-export function writeWaitingForSession(sessionId: string, entry: { source: string; since?: string; deadline?: string | null; ref?: string }, opts?: ContractOpts): boolean;
+export function writeWaitingForSession(sessionId: string, entry: { source: string; since?: string; deadline?: string | null; ref: string }, opts?: ContractOpts): boolean;
+export function removeWaitingForSession(sessionId: string, sel?: { source?: string; ref?: string }, opts?: ContractOpts): boolean;
+export function pruneWaiting(root: string, options?: { now?: number }): PruneWaitingStats;

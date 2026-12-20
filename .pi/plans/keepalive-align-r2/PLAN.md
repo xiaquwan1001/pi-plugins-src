@@ -18,7 +18,7 @@
 
 | lane | 范围（文件边界） | 任务 | 依赖 | 验收要点 |
 |---|---|---|---|---|
-| **P-1** | `pi-auto-core/src/waiting.mjs`、`contract.mjs`、`index.mjs`、`index.d.mts`、`contract.d.mts`、`package.json`（0.4.0）、`test/**`、`pi-auto-unattended/src/contract.mjs`（仅转出） | by-session waiting 双轨 + null-deadline 30min + 读剪枝 + `pruneWaiting` + 词表 `mailbox|taskboard` | 无 | `node --test pi-auto-core/test/*.test.mjs` + contract-check + g5 + 离线写/双写/撤双删/去重取晚/剪枝/坏件阴控 |
+| **P-1** | `pi-auto-core/src/waiting.mjs`、`contract.mjs`、`index.mjs`、`index.d.mts`、`contract.d.mts`、`package.json`（0.4.0）、`test/**`、`pi-auto/src/contract.mjs`（仅转出）、`registry.tsv`（仅 pi-auto-core 行 install 列「本地 0.4.0 未发布」） | by-session waiting 双轨 + null-deadline 30min + 读剪枝 + `pruneWaiting` + 词表 `mailbox|taskboard` | 无 | `node --test pi-auto-core/test/*.test.mjs` + contract-check + g5 + 离线写/双写/撤双删/去重取晚/剪枝/坏件阴控 |
 | **P-2** | `pi-taskboard/src/{mailbox.mjs,core/notify.mjs,core/tx.mjs}`、`test/**` | Q2：session 目标 `--queue-if-offline` + `notify.deferred` + outbox 封存 + waiting 写/撤 + deadline 随 lease 续 | P-1 + mailbox 0.14.0 | outbox 正控（离线索 pending+deferred+waiting）、label 不排队、到点不丢件、sent 撤 waiting 阴控 |
 | **P-3** | `pi-mailbox/bin/mailbox-send`、`index.ts`、`src/delivery/pending.ts`、`src/gc.ts`、`package.json`、`test/**` | Q6：queue-if-offline 写 by-session waiting（source mailbox，deadline queuedAt+7d）；drain 成功/GC 撤；定依赖方向且 g5=0 | P-1 | 离线写成功、drain 失败不撤/成功撤、GC 不误清、同 id 幂等、跨层依赖不违规 |
 | **P-4** | `pi-taskboard/src/pump.mjs`、`src/wake-offline.mjs`（新）、`test/wake-offline.test.mjs`（新） | Q3 opt-in pump 唤醒：预检 inactive/handedOffTo/子会话/存在性；主令牌 `POST /v1/sessions {id,cwd}`；冷却+每小时上限+退避+审计 | P-1/P-2/P-3 | 开 opt-in 调一次且无 boot、已 live 停、硬拒条件、429 退避上限、关 opt-in 0 调用阴控 |
