@@ -1,8 +1,29 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0）
+## 未发布 — 2026-12-20（wake Phase 1 硬化：P-4 跟随项）
+
+- **任务状态变更回调（webhook 旁路，t-20261219-eb8d38）**：新增 `src/core/callback.mjs` 与契约文档 `docs/CALLBACK.md`；
+  env 配置入口 `PI_TASKBOARD_CALLBACKS`（多目标 JSON：`url`/`events`/`board`/`id`/`secret`/`token`/`timeoutMs`/`maxAttempts`/`retryBackoffMs`）或
+  `PI_TASKBOARD_CALLBACK_URL` + `PI_TASKBOARD_CALLBACK_{SECRET,TOKEN,TIMEOUT_MS,MAX_ATTEMPTS,RETRY_BACKOFF_MS}`（不新增 SQLite schema/列）。
+  写事务提交后按新增 event 投递：`create→task.created`、`claim→task.claimed`、`progress/checkpoints/note→task.progressed`、`done→task.done`、
+  `failed→task.failed`、`blocked→task.blocked`、`release/lease.reaped/reservation.expired→task.released`、`unblock/retry→task.reopened`、`cancelled→task.cancelled`；
+  `update/rotate/dep.*/notify.*/callback.*` 不投递；幂等重放不写新 event ⇒ 不重复投递。载荷 `schema:"taskboard.callback.v1"`（`id/event/rawEvent/emittedAt/board/task/actor/detail`），
+  头 `X-Taskboard-Event`/`X-Taskboard-Delivery`（幂等键 `tb:<task>:<rawEvent>:<attempt>:v<version>:e<eventId>`）/`X-Taskboard-Timestamp`，可选 `X-Taskboard-Signature: sha256=HMAC-SHA256(secret, timestamp.body)` 与 `X-Taskboard-Token`。
+  同步可丢旁路：单次超时 `timeoutMs`（5000），有界重试 `maxAttempts`（2，含首次；网络/超时/408/429/5xx 才重试，4xx 不重试）+ `retryBackoffMs`（100）；
+  重试复用同一 delivery id/载荷，接收端可按 delivery 去重；任何配置/网络/超时/审计异常都只记审计不阻断主流程（`callback.sent`/`callback.retry`/`callback.failed`，非法配置 `invalid-config`）；
+  无配置/事件过滤/board 过滤不匹配 ⇒ 零请求零审计。接线：`src/core/tx.mjs#runWrite`（事务内记 event 水位，提交后投递新增契约 event）+ `src/core/tasks-write.mjs` 包装 `createTask`（幂等重放不投递）；不改 SQLite 状态机。
+  测试新增 `test/callback.test.mjs` 5 例（独立进程假 HTTP 接收端：正控 create/claim/progress/done/fail/block 签名与审计、done 重放不重发；重试复用 delivery id + 接收端幂等去重；超时/400 不重试/失败隔离；非法配置、无配置、事件过滤、board 过滤阴控）；总用例 163。
+
+- `wake-offline`：hub 行 `cwd` 作为真源——预检 `GET /v1/sessions` 命中后校验 `row.cwd` 与 taskboard DB cwd 一致，不一致/缺失硬拒 `cwd_mismatch`（0 POST）；白名单校验与 `POST /v1/sessions {id,cwd}` 的 `cwd` 均取 hub 行 `cwd`。
+- `wake-offline`：新增 `no-drain-progress` 防循环闸——`pump.wake_resumed` 事件记 `refsHash`（mailbox waiting refs 指纹），同一 refs 连续 resume 2 次（`PI_TASKBOARD_WAKE_MAX_STALE_RESUMES` 可调）仍无 drain 进展则硬拒停止并审计 `refsHash/staleResumes`；refs 变化后自动清零恢复。
+- `wake-offline`：`truncated` 按简化保守口径写死——列表截断时不翻页，单条详情探测仅用于识别 `readOnly` 子会话，200 非 readOnly（窗口外会话）一律按 `unknown` 硬拒，绝不误 POST（拒绝审计带 `truncated:true`）。
+- `pump.mjs`/`cli.mjs`：`result.wake` 可写可配置；CLI `pump --once` 结单前 `await` 唤醒并写回汇总（`--json` 含 `wake` 对象、文本输出追加 `wake ...` 行；opt-in 关时无 `wake` 字段，退出码仍以派发为准）。
+- 测试 16 → 27 条（新增 `cwd_mismatch` 正/阴控、`no-drain-progress` 正控/恢复、`truncated` 保守硬拒/命中正控、CLI await/输出、opt-in 关无 wake 字段）。
+
+## 0.4.1 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0；版本漂移修复）
 
 - 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。
+- 版本 `0.4.0 → 0.4.1`：patch 抬版以携带 `^0.4.0` 依赖（旧版已发布包仍挂旧依赖）；发布由父会话收口（npm 仍 `0.4.0`，待父会话发布）。
 
 ## 0.4.0 — 2026-12-20（C1 notify_outbox 重试 + Q4 waiting 联动）
 

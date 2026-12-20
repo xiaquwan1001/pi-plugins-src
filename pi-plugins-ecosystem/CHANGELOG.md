@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.26 — 2026-12-20（catalog 刷新：版本漂移修复批次）
+
+- `catalog.json` 版本同步：pi-auto-core 0.4.0 / pi-auto-unattended 7.4.1 / pi-auto-lease 0.2.1 / pi-auto-boot 0.1.1 / pi-auto-timer 0.2.1 / pi-auto-bg 0.2.1 / pi-agent-handoff 0.14.1 / pi-mailbox 0.14.1 / pi-taskboard 0.4.1，以及补发版本 pi-file-write-guard 0.6.1 / pi-session-registry 0.1.8 / pi-plugin-kit 0.6.12 / pi-peer-agent 0.7.1 / 自版本 0.3.26；用例 23 未变。
+
 ## 0.3.25 — 2026-12-20（catalog 刷新：plugin-state-sync-r2 七包）
 
 - `catalog.json` 版本同步：pi-auto-core 0.3.0 / pi-auto-unattended 7.4.0 / pi-auto-lease 0.2.0 / pi-mailbox 0.14.0 / pi-taskboard 0.4.0 / pi-peer-agent 0.7.0 / pi-agent-handoff 0.14.0；requires 补 pi-auto-core（handoff/taskboard）；用例 23 未变。

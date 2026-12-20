@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.25",
+      "version": "0.3.26",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -22,7 +22,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.14.0",
+      "version": "0.14.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -95,7 +95,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.4.0",
+      "version": "7.4.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -126,7 +126,7 @@
     {
       "dir": "pi-auto-lease",
       "npm": "pi-auto-lease",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -140,7 +140,7 @@
     {
       "dir": "pi-auto-boot",
       "npm": "pi-auto-boot",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -156,7 +156,7 @@
     {
       "dir": "pi-auto-timer",
       "npm": "pi-auto-timer",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -174,7 +174,7 @@
     {
       "dir": "pi-auto-bg",
       "npm": "pi-auto-bg",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -191,7 +191,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.14.0",
+      "version": "0.14.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -235,7 +235,7 @@
     {
       "dir": "pi-file-write-guard",
       "npm": "pi-file-write-guard",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -265,7 +265,7 @@
     {
       "dir": "pi-session-registry",
       "npm": "pi-session-registry",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -330,7 +330,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -387,7 +387,7 @@
     {
       "dir": "pi-plugin-kit",
       "npm": "pi-plugin-kit",
-      "version": "0.6.11",
+      "version": "0.6.12",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
@@ -411,7 +411,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [

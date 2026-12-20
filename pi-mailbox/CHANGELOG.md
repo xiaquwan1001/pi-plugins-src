@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.1 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0；版本漂移修复）
+
+- 声明依赖 `pi-auto-core ^0.4.0`（等待箱 waiting helper：离线排队写/撤、认领/重复丢弃撤销与 GC 清理；P-3 已落代码与用例 148→154，因 core 0.4.0 未发布当时未抬版本）。
+- 版本 `0.14.0 → 0.14.1`：patch 抬版以在已发布面携带 `pi-auto-core ^0.4.0` 与 waiting 联动；无其它代码/行为变化；发布由父会话收口（npm 仍 `0.14.0`，待父会话发布）。
+
 ## 0.14.0 — 2026-12-20（C2：--queue-if-offline 离线持久投递）
 
 - `mailbox-send --queue-if-offline`（opt-in，只配 `--session-id`）：目标离线时原子写 `<root>/pending/<sessionId>/<id>.json`，stdout 打 `queued id=… session=… file=…` 回执（exit 0）；默认行为不变（仍 exit 3）。

@@ -59,7 +59,7 @@ test("findEntry resolves npm names, directory names and unique fragments", () =>
 });
 
 test("installSpec pins the catalog version; npmNameFromSource handles scopes and pins", () => {
-	assert.equal(installSpec(findEntry(catalog, "pi-mailbox")), "npm:pi-mailbox@0.14.0");
+	assert.equal(installSpec(findEntry(catalog, "pi-mailbox")), `npm:pi-mailbox@${findEntry(catalog, "pi-mailbox").version}`);
 	assert.equal(npmNameFromSource("npm:pi-mailbox@0.12.7"), "pi-mailbox");
 	assert.equal(npmNameFromSource("npm:pi-mailbox"), "pi-mailbox");
 	assert.equal(npmNameFromSource("npm:@scope/pkg@1.2.3"), "@scope/pkg");
