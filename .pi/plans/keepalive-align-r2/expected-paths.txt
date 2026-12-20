@@ -28,6 +28,7 @@ pi-taskboard/src/core/notify.mjs
 pi-taskboard/src/core/tx.mjs
 pi-taskboard/test/wake-offline.test.mjs
 pi-taskboard/test/outbox.test.mjs
+pi-taskboard/test/offline-queue.test.mjs
 # P-5
 pi-auto-bg/package.json
 pi-auto-bg/CHANGELOG.md
@@ -45,6 +46,7 @@ README.md
 docs/ownership.md
 docs/capabilities.md
 pi-auto-core/CHANGELOG.md
+registry.tsv
 # P-7
 pi-agent-handoff/src/provider.ts
 pi-agent-handoff/src/providers/hub.ts

@@ -1,14 +1,16 @@
 # pi-auto-core
 
-**pi-auto 家族的共享运行时（L1 库，不是 pi 扩展）**：把 `pi-auto` / `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease`
-共用的状态根、会话状态契约、唤醒合并、定时句柄、判活契约与跨扩展共享槽收口成一个纯函数库。
+**pi-auto 家族的共享运行时（L1 库，不是 pi 扩展）**：把 `pi-auto` / `pi-auto-boot` / `pi-auto-timer` / `pi-auto-bg` /
+`pi-auto-lease` / `pi-taskboard` / `pi-mailbox` / `pi-agent-handoff` 共用的状态根、会话状态契约、唤醒合并、定时句柄、
+等待箱（waiting / expectWake）、判活契约与跨扩展共享槽收口成一个纯函数库。
 
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不进 `settings.packages`。
 仅依赖零 runtime 依赖的 `pi-plugin-kit`、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
 
 ## 安装
 
-作为依赖随 `pi-auto` / `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease` 安装，一般不需要单独装：
+作为依赖随 `pi-auto` / `pi-auto-boot` / `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease` / `pi-taskboard` / `pi-mailbox` /
+`pi-agent-handoff` 安装（各消费方依赖范围 `^0.4.0`），一般不需要单独装：
 
 ```bash
 pi install npm:pi-auto-core
@@ -51,14 +53,76 @@ const parked = sessionParked({ pid, sessionId, cwd });
   `getWaitingUnit` / `clearWaitingUnit` / `addWaitingChangeListener` / `removeWaitingChangeListener` /
   `setWaitingChangeHandler` / `clearWaitingChangeHandler`（旧字段兼容别名）/ `notifyWaitingChange`。
 - 只读判活契约：`AUTO_API_VERSION` / `CONTRACT_VERSION`（3） / `agentDirOf` / `autoRoot` / `statePath` / `timersPath` /
-  `bgIndexPath` / `readAutoState` / `readTimerEntries` / `readBgEntries` / `describeSession` / `sessionParked` /
+  `bgIndexPath` / `waitingPath` / `readAutoState` / `readTimerEntries` / `readBgEntries` / `describeSession` / `sessionParked` /
   `DEFAULT_BG_TIMEOUT_MS`。
+- 等待箱（waiting / expectWake，contract v3）：`WAITING_SOURCES`（`["mailbox","taskboard"]`）/ `WAITING_GRACE_MS`
+  （`30 * 60 * 1000`，30min）/ `WAITING_CONTRACT_VERSION`（3）/ `waitingRoot` / `waitingPath` / `waitingBySessionDir` /
+  `waitingBySessionPath` / `isOwnWaitingEntry` / `writeWaitingForSession` / `removeWaitingForSession` /
+  `writeWaitingEntry` / `removeWaitingEntries` / `readWaitingEntriesForSession` / `readWaitingEnvelope` /
+  `readWaitingBySessionEnvelope` / `readWaitingEntries` / `validExpectWake` / `sortEntries` / `resolveSessionPid` /
+  `pruneWaiting`。`pi-auto-core/contract` 与 `pi-auto-core` 根导出同一份（`pi-auto-unattended/contract` 按原 ABI 转出）。
+
+
+## 等待箱（waiting / expectWake，contract v3）
+
+一个 pi 会话「等别人回调/通知」的声明面：`describeSession()` 把它算进 `waiting` / `expectWake[]` / `nextWakeAt`
+（`parked = keepAlive || pendingWork || waiting`，`inactive = !keepAlive && !pendingWork && !waiting`），跨进程消费方
+（hub 判活/空闲回收）经 `pi-auto-core/contract` 只读观察。
+
+### 双轨落点（additive）
+
+| 文件 | 角色 | 信封形状 |
+|---|---|---|
+| `<autoRoot>/waiting/by-session/<sessionId>.json` | **离线/跨进程真源**（目标会话没有在线进程也写得出、读得到） | `{contractVersion:3, sessionId, entries:[…]}` |
+| `<autoRoot>/waiting/<pid>.json` | **在线投影**（保留的旧路径；身份 `pid` + `procStart` + `sessionId`，pid 复用/进程退出即失效） | `{contractVersion:3, pid, procStart, sessionId, entries:[…]}` |
+
+条目光盘形状：`{source, ref, since, deadline}`
+
+- `source`：产品词表只有 **`mailbox` | `taskboard`**（`WAITING_SOURCES`）；`subagent` 已移除——不再接受（写返 `false`、
+  读丢弃），hub 读侧仍容错旧三源输入。
+- `ref`：必填的非空引用（mailbox 消息 id / taskboard 任务 id）。
+- `since`：ISO 时间，语义 = **最近一次同 `source+ref` 登记/刷新时间**；等待窗口从它起算（不新增 `lastWrite` 字段）。
+- `deadline`：ISO 时间或 `null`；`null` 时按 `since + WAITING_GRACE_MS`（**30min**）判失效。
+
+### 读写语义
+
+- `writeWaitingForSession(sessionId, entry, opts)`：**始终**写 `waiting/by-session/<sessionId>.json`（离线也成功）；
+  `resolveSessionPid(sessionId)` 能解析到在线 pid（`session-<pid>.json` 身份核对通过）时**同时**投影写 `waiting/<pid>.json`。
+  同 `(source, ref)` upsert（刷新 `since`/`deadline`）。
+- `removeWaitingForSession(sessionId, {source?, ref?}, opts)`：by-session 与在线 pid 投影**两处同撤**（任一命中即 `true`；
+  空 by-session 信封留给 `pruneWaiting` 收文件）。
+- `writeWaitingEntry` / `removeWaitingEntries`：只动在线 pid 投影（旧签名兼容）。
+- `readWaitingEntriesForSession(pid, sessionId, {now})`：合并 by-session + 在线 pid 投影（pid 失效/离线/`pid` 无效时
+  投影自动忽略，by-session 仍可见），按 `(source, ref)` 去重取**更晚**的有效 deadline（相等再取更新的 `since`），
+  并在**读时剪掉过期条目**（`now` 缺省 `Date.now()`；`describeSession` 把同一 `now` 透给读路径）。
+- `validExpectWake(entries, now)`：只做过期过滤（`deadline` 到点，或 `deadline=null` 且 `since + WAITING_GRACE_MS <= now`）。
+- 坏件口径（fail-open，不抛）：坏 JSON / 缺 `source` / 缺 `ref` / 未知 `source` / `since` 或 `deadline` 非法 /
+  `sessionId` 不符一律丢弃。
+- `pruneWaiting(root, {now})`（`root` = autoRoot，即 `waitingRoot()`）：清死信封（坏 JSON / `pid` 不匹配 /
+  `procStart` 不匹配）、过期条目、空（或剪完为空）by-session 文件；**有效/未过期条目一律保留**；
+  返回 `{removedFiles, prunedEntries}`。供写方 / `session_start` / GC 按需调用（库面能力，调用点由消费方接线）。
+
+```js
+import { writeWaitingForSession, removeWaitingForSession, readWaitingEntriesForSession, pruneWaiting } from "pi-auto-core/contract";
+
+// 目标离线也写得进 by-session；在线则同时投影 pid 文件
+writeWaitingForSession("sess-1", { source: "mailbox", ref: "msg-42", deadline: null });
+
+// 读：合并两轨 + 去重取晚 + 读时剪过期；deadline=null 且 since 超过 30min 的条目不算
+const pending = readWaitingEntriesForSession(process.pid, "sess-1", { now: Date.now() });
+
+// 撤回（两处同撤）
+removeWaitingForSession("sess-1", { source: "mailbox", ref: "msg-42" });
+
+// 清等待箱垃圾（死信封/过期/空 by-session）
+pruneWaiting(autoRoot(), { now: Date.now() });
+```
 
 ## 环境变量
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 整个 auto 家族的状态根（session / timers / bg / audit / next / boot-consumed） |
+| `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 整个 auto 家族的状态根（session / timers / bg / audit / next / boot-consumed / waiting + waiting/by-session） |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `agentDir` 的覆盖（kit 口径，trim 后非空才用） |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒，`0` = 每个 tick 立即投递） |
 
@@ -72,4 +136,14 @@ const parked = sessionParked({ pid, sessionId, cwd });
 
 - **状态根不对**：先 `echo $PI_AUTO_AGENT_STATE`，再看 `autoRoot()` 返回值（空串按未设，回落 `<agentDir>/state/auto`）。
 - **等待件不被计数**：`describeSession()` 读 `timers/<pid>.json` 与 `bg/<pid>.json`；坏 JSON / `procStart` 不符按没有处理。
+- **waiting 不计入 / 离线等待看不到**：先看 `<autoRoot>/waiting/by-session/<sessionId>.json` 是否存在且 `sessionId` 与
+  查的会话一致（离线真源，pid 文件只是在线投影）；再核 `source` 是否在词表 `mailbox|taskboard`、`ref` 非空、
+  `since`/`deadline` 是合法 ISO（任何一项不合法该条目会被丢弃，且 `subagent` 已不再产出/不再被接受）。
+- **waiting 看起来「卡住」却不算等待**：`deadline=null` 的条目按 `since + 30min`（`WAITING_GRACE_MS`）失效，
+  读路径（`readWaitingEntriesForSession` / `describeSession`）会**读时剪掉**过期条目；写方刷新同 `(source,ref)`
+  条目时 `since` 会更新。想看盘上残留，直接读文件或用 `pruneWaiting(autoRoot())` 清掉死信封/过期条目/空 by-session 文件。
+- **只读到 pid 投影、读不到离线条目**：确认读写都走 `writeWaitingForSession` / `readWaitingEntriesForSession`
+  （只调 `writeWaitingEntry` / `readWaitingEntries` 只碰 `waiting/<pid>.json`，离线或 pid 失效时看不到）。
+- **duplicate / 旧值仍在**：同一 `(source, ref)` 两轨都有条目时按更晚的有效 `deadline` 胜（相等待再比 `since`）；
+  撤销只删一处会残留另一处（必须 `removeWaitingForSession` 两处同撤）。
 - **扩展间协作失效**：确认各包装在同一宿主进程里；各包各带一份 core 时靠 `Symbol.for` 槽共享。
