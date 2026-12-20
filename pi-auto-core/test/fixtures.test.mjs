@@ -1,6 +1,6 @@
 // P-7（keepalive-align-r2 Q10）：跨仓夹具（与 hub H-5 同份样本）消费测试。
 //
-// 夹具目录：`.pi/plans/keepalive-align-r2/evidence/fixtures/keepalive-r2/`（镜像真实状态根相对路径）。
+// 夹具目录：`pi-auto-core/test/fixtures/keepalive-r2/`（镜像真实状态根相对路径）。
 // 这里只依赖 P-1 的公开导出（waiting 读取 / validExpectWake / procStartTime）+ 夹具自身 schema，
 // 不 import 别的插件（pending/outbox/queued 用结构断言与本文件内的 P-2 回执解析副本）。
 import assert from "node:assert/strict";
@@ -21,7 +21,7 @@ import {
 
 const FIXTURE_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  "../../.pi/plans/keepalive-align-r2/evidence/fixtures/keepalive-r2",
+  "fixtures/keepalive-r2",
 );
 const manifest = JSON.parse(readFileSync(join(FIXTURE_ROOT, "manifest.json"), "utf8"));
 const FIXED_NOW = Date.parse(manifest.fixedNow);

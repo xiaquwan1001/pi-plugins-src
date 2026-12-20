@@ -6,7 +6,7 @@ export D=".pi/plans/keepalive-align-r2"
 fail=0
 ck() { if bash -c "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
 ck "relay-derive" 'grep -qE "kind.*relay|relation.*relay" pi-agent-handoff/src/provider.ts pi-agent-handoff/src/providers/hub.ts'
-ck "fixtures-exist" 'ls .pi/plans/keepalive-align-r2/evidence/fixtures/keepalive-r2/*.json >/dev/null 2>&1'
+ck "fixtures-exist" 'ls pi-auto-core/test/fixtures/keepalive-r2/manifest.json >/dev/null 2>&1'
 ck "lane-report" '[ -s "$D/LANE-p7.md" ] && grep -q "gate 退出码：0" "$D/LANE-p7.md" && grep -q "阴控" "$D/LANE-p7.md"'
 out=$(timeout -k 20 300 node --test pi-agent-handoff/test/*.test.mjs 2>&1); rc=$?
 if [ $rc -eq 0 ]; then echo "PASS handoff-test"; else echo "FAIL handoff-test"; echo "$out" | tail -20; fail=1; fi

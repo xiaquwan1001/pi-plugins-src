@@ -52,6 +52,6 @@ pi-agent-handoff/src/provider.ts
 pi-agent-handoff/src/providers/hub.ts
 pi-agent-handoff/test/hub-provider.test.mjs
 pi-auto-core/test/fixtures.test.mjs
-.pi/plans/keepalive-align-r2/evidence/fixtures/keepalive-r2/
+pi-auto-core/test/fixtures/keepalive-r2/
 # 计划目录（报告/门禁/夹具证据）
 .pi/plans/keepalive-align-r2/
