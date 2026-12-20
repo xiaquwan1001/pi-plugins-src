@@ -730,6 +730,75 @@ const CAPABILITIES = [
 		owners: ["pi-plugin-kit/src/helpers.mjs"],
 		legacy: [], // 已收口：handoff wait / session-integrity commands 均改调 kit parseEnvPositiveMs
 	},
+	{
+		id: "file-mtime",
+		// 文件/目录 mtime（stat 失败按 fallback / 当前时刻）的唯一实现。
+		// 按实现体判：`mtimeOf` / `fileMtimeMs` 函数体内直接 `statSync(...).mtimeMs`；调 kit 的薄包装不命中。
+		patterns: [
+			/function\s+(?:mtimeOf|fileMtimeMs)\s*\([^)]*\)[^{]*\{[\s\S]{0,220}?statSync\s*\([^)]*\)\.mtimeMs/,
+		],
+		// L0 owner：pi-plugin-kit/src/paths.mjs（2026-12-20 lane u 把 registry/mailbox 两份本地 mtimeOf 收进来）。
+		owners: ["pi-plugin-kit/src/paths.mjs"],
+		legacy: [],
+	},
+	{
+		id: "audit-once",
+		// 老件退休审计按批指纹（pid+kind+排序 ids）只记一次的唯一实现。
+		// 按实现体判：函数体内自己 `[...ids].sort()` 拼 key 并调 audit；调 core 的薄包装不命中。
+		patterns: [
+			/function\s+auditLegacyOnce\s*\([^)]*\)[^{]*\{[\s\S]{0,320}?\[\.\.\.ids\]\.sort\(\)[\s\S]{0,220}?audit\s*\(/,
+			/(?:const|let)\s+legacyAudited\s*=\s*new\s+Set/,
+		],
+		// L1 owner：pi-auto-core（2026-12-20 lane u 把 timer/bg 两份本地副本收进 core）。
+		owners: ["pi-auto-core/src/paths.mjs"],
+		legacy: [],
+	},
+	{
+		id: "waiting-owner",
+		// 等待件条目归属判据（自己的 sessionId 或 origin:"shared"）的唯一实现。
+		// 按实现体判：函数体内自己判 `origin === "shared"`；薄委托 `isOwnWaitingEntry(...)` 不命中。
+		patterns: [
+			/function\s+isOwn(?:Timer|Job|Bg|WaitingEntry)\s*\([^)]*\)[^{]*\{[\s\S]{0,200}?origin\s*===\s*["']shared["']/,
+			/(?:const|let)\s+isOwn(?:Timer|Job|Bg|WaitingEntry)\s*=\s*\([^)]*\)[^=]*=>[\s\S]{0,200}?origin\s*===\s*["']shared["']/,
+		],
+		// L1 owner：pi-auto-core/src/waiting.mjs（2026-12-20 lane u 收口 contract 与 timer/bg store 的三份判据）。
+		owners: ["pi-auto-core/src/waiting.mjs"],
+		legacy: [],
+	},
+	{
+		id: "auto-root",
+		// auto 状态根 opts-aware 解析（PI_AUTO_AGENT_STATE > agentDir/state/auto）的唯一实现。
+		// 按实现体判：`autoRoot`/`waitingRoot` 函数体内自己拼 env+state/auto；薄委托 paths.mjs 的不命中。
+		patterns: [
+			/function\s+(?:autoRoot|waitingRoot)\s*\([^)]*\)[^{]*\{[\s\S]{0,520}?PI_AUTO_AGENT_STATE[\s\S]{0,220}?["']state["']\s*,\s*["']auto["']/,
+		],
+		// L1 owner：pi-auto-core/src/paths.mjs（2026-12-20 lane u 收口 contract/waiting 两份 opts 副本）。
+		owners: ["pi-auto-core/src/paths.mjs"],
+		legacy: [],
+	},
+	{
+		id: "session-scope",
+		// 等待件扩展的会话 scope/receiving 判据（读 session-<pid>.json，缺省 fallback/fail-open）的唯一实现。
+		// 按实现体判：`selfScope` 函数体内自己 `readState(process.pid)`；扩展里解构 createSessionScope 不命中。
+		patterns: [
+			/(?:const|let)\s+selfScope\s*=\s*\([^)]*\)[^=]*=>[\s\S]{0,420}?readState\s*\(\s*process\.pid\s*\)/,
+			/function\s+selfScope\s*\([^)]*\)[^{]*\{[\s\S]{0,420}?readState\s*\(\s*process\.pid\s*\)/,
+		],
+		// L1 owner：pi-auto-core/src/state.mjs（2026-12-20 lane u 把 timer/bg 扩展内联副本收进 core#createSessionScope）。
+		owners: ["pi-auto-core/src/state.mjs"],
+		legacy: [],
+	},
+	{
+		id: "shared-wake",
+		// 共享 waker 的 wake lambda（优先共享槽、回落自己）的唯一实现。
+		// 按实现体判：`const wake = (...) => { ... (getSharedWaker() ?? ownWaker).wake(...) }`；调 createSharedWake 的不命中。
+		patterns: [
+			/(?:const|let)\s+wake\s*=\s*\([^)]*\)[^;]{0,140}?getSharedWaker\s*\(\s*\)\s*\?\?\s*ownWaker[\s\S]{0,80}?\.wake\s*\(/,
+		],
+		// L1 owner：pi-auto-core/src/ports.mjs（2026-12-20 lane u 把 boot/timer/bg 三个扩展的相同 lambda 收进 core#createSharedWake）。
+		owners: ["pi-auto-core/src/ports.mjs"],
+		legacy: [],
+	},
 ];
 
 function g5(root) {

@@ -6,8 +6,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, autoRoot, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { audit, auditLegacyOnce, autoRoot, DEFAULT_BG_TIMEOUT_MS, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
 import type { WaitOrigin, WaitScope } from "pi-auto-core";
+
+export { DEFAULT_BG_TIMEOUT_MS };
 
 export type BgJob = {
 	id: string;
@@ -51,11 +53,10 @@ export type BgIndexFile = {
 };
 
 /**
- * 超时保底的默认值：**6 小时**。命令真的会跑更久，就显式传 `timeout`（例 `"12h"`）或调大
- * `PI_AUTO_BG_TIMEOUT_MS`。存在的理由：agent 写漏了 `timeout -k` 的命令可能永不返回，
- * 而 auto_bg 的唤醒只来自「命令结束」⇒ 没有保底时这个会话会被一条死命令永久挂住。
+ * 超时保底的默认值：**6 小时**（与只读契约 `pi-auto-core` 的 `DEFAULT_BG_TIMEOUT_MS` 同值，来自同一处）。
+ * 命令真的会跑更久，就显式传 `timeout`（例 `"12h"`）或调大 `PI_AUTO_BG_TIMEOUT_MS`。存在的理由：agent
+ * 写漏了 `timeout -k` 的命令可能永不返回，而 auto_bg 的唤醒只来自「命令结束」⇒ 没有保底时这个会话会被一条死命令永久挂住。
  */
-export const DEFAULT_BG_TIMEOUT_MS = 6 * 3_600_000;
 
 /** `PI_AUTO_BG_TIMEOUT_MS`：空/非法/≤0 ⇒ 默认值（保底不能被关掉，只能改大改小）。 */
 export function bgTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -141,20 +142,10 @@ export function readJobs(pid: number = process.pid): StoredBgJob[] {
  * 作业叫醒（2026-12-10 的 bug）。它们由 `retireLegacyBgJobs()` 退休，不参与归属判定。
  */
 export function isOwnJob(job: StoredBgJob, scope: WaitScope): boolean {
-	if (job.origin === "shared") return true;
-	return Boolean(job.sessionId) && job.sessionId === scope.sessionId;
+	return isOwnWaitingEntry(job, scope.sessionId);
 }
 
-/** 老条目退休的审计去重：按**批指纹**（kind + 这批 id），同一批不重复刷，不同批各记一次。 */
-const legacyAudited = new Set<string>();
-
-function auditLegacyOnce(pid: number, kind: string, ids: string[], detail: Record<string, unknown>): void {
-	const key = `${pid}:${kind}:${[...ids].sort().join(",")}`;
-	if (legacyAudited.has(key)) return;
-	legacyAudited.add(key);
-	audit({ kind, ids, ...detail });
-}
-
+/** 老件退休的审计去重由 `pi-auto-core#auditLegacyOnce` 统一维护（按批指纹只记一次）。 */
 /**
  * **退休 v1 老索引里的条目**（没有 `sessionId` 的那些）：从索引移除并落一条 `bg-legacy-retired` 审计。
  *

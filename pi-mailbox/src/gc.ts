@@ -8,6 +8,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { fileMtimeMs } from "pi-plugin-kit";
+
 import { inboxRoot } from "./paths.mjs";
 import { pidAlive } from "./presence.mjs";
 import { logLine } from "./log.mjs";
@@ -51,14 +53,6 @@ function emptyDirAgeMs(env: NodeJS.ProcessEnv | Record<string, string | undefine
 /** `session_start` 里「换了会话实例」的 reason（`/new`、`/fork`；`resume`/`reload`/`startup` 不算）。 */
 export const SESSION_REPLACEMENT_REASONS = new Set(["new", "fork"]);
 
-/** 文件/目录的 mtime；取不到按“现在”算（宁可晚删，不可误删）。 */
-function mtimeOf(target: string): number {
-	try {
-		return fs.statSync(target).mtimeMs;
-	} catch {
-		return Date.now();
-	}
-}
 
 /**
  * 收件箱卫生：放回超时未投的 `.delivering`，清理过期证据文件与死 pid 目录。
@@ -93,14 +87,14 @@ export function collectInboxGarbage(
 		}
 		const pid = Number(name);
 		const claimedPid = Number.isInteger(pid) && pid > 0 ? pid : null;
-		let newest = mtimeOf(dir);
+		let newest = fileMtimeMs(dir) ?? Date.now();
 		for (const entry of entries) {
 			const full = path.join(dir, entry);
-			newest = Math.max(newest, mtimeOf(full));
+			newest = Math.max(newest, fileMtimeMs(full) ?? Date.now());
 			const delivering = DELIVERING_NAME.exec(entry);
 			if (delivering) {
 				const claimPid = delivering[1] ? Number(delivering[1]) : null;
-				const ageMs = now - mtimeOf(full);
+				const ageMs = now - (fileMtimeMs(full) ?? Date.now());
 				// 旧格式（无认领 pid）= 兼容读，已登记弃用；只在这里警告，别在判别分支里再警告一次。
 				if (claimPid === null) warnDeprecated("format:delivering-without-pid");
 				const dead = !isAlive(claimPid ?? pid);
@@ -126,7 +120,7 @@ export function collectInboxGarbage(
 				continue;
 			}
 			if (!/\.(bad|expired|dropped|stale|rejected|wrong-recipient)$/.test(entry)) continue;
-			if (now - mtimeOf(full) < GARBAGE_AGE_MS) continue;
+			if (now - (fileMtimeMs(full) ?? Date.now()) < GARBAGE_AGE_MS) continue;
 			try {
 				fs.rmSync(full, { force: true });
 				result.removedFiles += 1;

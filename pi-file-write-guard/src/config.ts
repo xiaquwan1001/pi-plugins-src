@@ -4,9 +4,9 @@
  * crash a session.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentDir } from "pi-plugin-kit";
+import { agentDir, fileMtimeMs } from "pi-plugin-kit";
 import {
 	BASH_MUTATION_KINDS,
 	DEFAULT_BASH_KINDS,
@@ -193,15 +193,6 @@ export interface LoadConfigOptions {
 export function configPaths(cwd: string, options: { agentDir?: string; env?: NodeJS.ProcessEnv } = {}): [string, string] {
 	const agentDir = options.agentDir ?? resolveAgentDir(options.env);
 	return [join(agentDir, "extensions", "write-guard.json"), join(cwd, ".pi", "write-guard.json")];
-}
-
-/** File mtime, or undefined when the file is absent (created/deleted also counts as a change). */
-function fileMtimeMs(path: string): number | undefined {
-	try {
-		return statSync(path).mtimeMs;
-	} catch {
-		return undefined;
-	}
 }
 
 /** Any config file's mtime moved (including appearing/disappearing) -> a different fingerprint. */

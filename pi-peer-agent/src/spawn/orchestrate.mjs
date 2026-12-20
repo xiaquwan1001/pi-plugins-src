@@ -1,0 +1,255 @@
+/**
+ * spawn/orchestrate.mjs —— spawn 调用编排与落账（判定顺序严格按 PLAN §3；副作用只在最后一步）。
+ *
+ * v1 的传输面只有 `POST /v1/handoff`（PLAN §4）：**一次调用**建会话 + 投 brief，幂等归 hub。
+ * 本包不拼 kickoff 标签、不注入子进程 env、不建第二张幂等表 —— 这三件事都是 P2（PLAN §10）。
+ */
+import { resolveAllowFile } from "./allow.mjs";
+import { gatherFacts } from "./facts.mjs";
+import { notifyPeers } from "./notify.mjs";
+import { transports } from "./transports.mjs";
+import { V1_UNSUPPORTED_MESSAGE, evaluateSpawn, kickoffText, unsupportedInput } from "../policy.mjs";
+import { appendAudit, deliverViaMailboxSend, recordSpawn } from "../state.mjs";
+
+/**
+ * @typedef {{
+ *   env: Record<string,string|undefined>, fetchImpl: Function|undefined, now: number,
+ *   transport: {id:string, probe:Function, spawn:Function}, allowFile: string,
+ *   presence: Array<Record<string, any>>|undefined,
+ * }} ResolvedDeps
+ */
+
+/**
+ * 拉起一个平级会话（PLAN §2.1 的 `spawn(input)`）。
+ *
+ * 入参只有这些字段；`name`/`model`/`boot`/`role`/`labels`/`workScope` 在 v1 一律 `invalid_input`
+ * （hub handoff 没有这些通道，见 PLAN §10 P2）——不做静默忽略，免得调用方以为生效了。
+ *
+ * @param {{
+ *   cwd: string, kickoff: string, source?: string, goal?: string, reuseLive?: boolean, allow?: boolean,
+ *   dryRun?: boolean, depth?: number, parentGoal?: string, parentSessionId?: string, from?: string,
+ *   parentPid?: number,
+ * }} input
+ * @param {{env?:Record<string,string|undefined>, fetchImpl?:Function, now?:number,
+ *   transport?:{id:string, probe:Function, spawn:Function}, allowFile?:string,
+ *   presence?:Array<Record<string,any>>}} [deps]
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function spawn(input, deps = {}) {
+	const startedAt = Date.now();
+	const unsupported = unsupportedInput(input);
+	if (unsupported) {
+		return {
+			ok: false,
+			reason: "invalid_input",
+			message: `${unsupported.flag} ${V1_UNSUPPORTED_MESSAGE}`,
+			retryable: false,
+		};
+	}
+	/** @type {ResolvedDeps} */
+	const resolved = {
+		env: deps.env ?? process.env,
+		fetchImpl: deps.fetchImpl,
+		now: typeof deps.now === "number" ? deps.now : Date.now(),
+		transport: deps.transport ?? transports().hub,
+		allowFile: deps.allowFile ?? resolveAllowFile(deps.env ?? process.env),
+		presence: deps.presence,
+	};
+	const facts = gatherFacts(input, resolved);
+	const verdict = evaluateSpawn({
+		cwd: facts.cwd,
+		cwdExists: facts.cwdExists,
+		kickoff: facts.kickoff,
+		kickoffBytes: facts.kickoffBytes,
+		source: facts.source,
+		depth: facts.depth,
+		maxDepth: facts.limits.maxDepth,
+		maxKickoffBytes: facts.limits.maxKickoffBytes,
+		allowed: facts.allowed,
+		reuseLive: input.reuseLive === true,
+		livePeer: facts.livePeer,
+		peersInCwd: facts.peers.length,
+		maxPeersPerCwd: facts.limits.maxPeersPerCwd,
+		spawnsThisHour: facts.spawnsThisHour,
+		maxPerHour: facts.limits.maxPerHour,
+	});
+	if (verdict.ok === false) {
+		return { ok: false, reason: verdict.reason, message: verdict.message, retryable: false };
+	}
+	// v1 的 brief = 调用方原文（头由 hub 拼，PLAN §2.4）。
+	const brief = kickoffText({ kickoff: facts.kickoff });
+
+	// dry-run：只回决策，不探测传输、不建会话、不写盘。
+	if (input.dryRun === true) {
+		return {
+			ok: true,
+			dryRun: true,
+			plan: verdict.plan,
+			transport: "hub",
+			...(verdict.plan === "reuse" ? { sessionId: String(verdict.peer?.sessionId ?? "") } : {}),
+			depth: facts.depth,
+		};
+	}
+
+	// 复用闸：不建会话，把 brief 投给该 cwd 已有的活会话（PLAN §3-4）。
+	if (verdict.plan === "reuse") {
+		const peer = verdict.peer ?? {};
+		const pid = Number(peer.pid);
+		// 只经 mailbox-send（mailbox 根的唯一写者是 pi-mailbox，PLAN §3-4 / docs/ownership.md §2）。
+		const delivered = deliverViaMailboxSend({
+			text: brief,
+			pid,
+			sessionId: typeof peer.sessionId === "string" ? peer.sessionId : undefined,
+			env: resolved.env,
+		});
+		if (delivered.ok !== true) {
+			return { ok: false, reason: delivered.reason, message: delivered.message, retryable: false };
+		}
+		const sessionId = typeof peer.sessionId === "string" ? peer.sessionId : "";
+		appendAudit(
+			{
+				source: facts.source,
+				cwd: facts.cwdReal,
+				goal: facts.goal ?? null,
+				depth: facts.depth,
+				parentGoal: facts.parentGoal ?? null,
+				parentSession: facts.parentSession || null,
+				from: facts.from || null,
+				transport: "hub",
+				sessionId,
+				reused: true,
+				dedupe: false,
+				kickoff: "delivered",
+				ms: Date.now() - startedAt,
+				rc: 0,
+				reason: null,
+			},
+			{ env: resolved.env, now: resolved.now },
+		);
+		return {
+			ok: true,
+			sessionId,
+			transport: "hub",
+			reused: true,
+			dedupe: false,
+			kickoff: "delivered",
+			pid,
+			depth: facts.depth,
+		};
+	}
+
+	// 传输闸（PLAN §3-6）：先探活（`GET /v1/handoff`）再发一次 `POST /v1/handoff`；
+	// hub 不可达就是明确失败，不写盘。
+	const probe = await resolved.transport.probe({ env: resolved.env, fetchImpl: resolved.fetchImpl });
+	if (!probe || probe.available !== true) {
+		const reason = typeof probe?.reason === "string" && probe.reason ? probe.reason : "no-transport";
+		return {
+			ok: false,
+			reason,
+			message: typeof probe?.message === "string" ? probe.message : "no transport is available",
+			retryable: reason === "hub_unreachable",
+		};
+	}
+
+	const outcome = await resolved.transport.spawn({
+		cwd: facts.cwdReal,
+		brief,
+		goal: facts.goal,
+		source: facts.source,
+		from: facts.from || undefined,
+		// `env` 是**服务自己**的 env（端点/token 解析用），不是子进程 env（v1 没有 env 通道）。
+		env: resolved.env,
+		fetchImpl: resolved.fetchImpl,
+		now: resolved.now,
+	});
+	if (!outcome || outcome.ok !== true) {
+		return {
+			ok: false,
+			reason: typeof outcome?.reason === "string" ? outcome.reason : "internal",
+			message: typeof outcome?.message === "string" ? outcome.message : "transport failed",
+			retryable: outcome?.retryable === true,
+		};
+	}
+	const sessionId = String(outcome.sessionId ?? "");
+	if (!sessionId) return { ok: false, reason: "internal", message: "transport returned no session id", retryable: false };
+
+	// 后来者通报（`src/peer-notice.mjs`）：**已经拉起来了**才写，一条失败不影响结果。
+	// 目标是这个 cwd 里已经活着的平级会话（`facts.peers` 已排除调用方自己与父会话）：
+	// 它们是「先起的那个」，该被告知后来者的加入时间 + pid。dedupe 命中 = hub 重放同一个会话，
+	// 没有新进程，不通报（否则每次重投都会给邻居多报一条）。
+	const peersNotified = notifyPeers({
+		peers: facts.peers,
+		pid: outcome.pid,
+		joinedAt: new Date(resolved.now).toISOString(),
+		sessionId,
+		cwd: facts.cwdReal,
+		env: resolved.env,
+		now: resolved.now,
+		skip: outcome.dedupe === true,
+	});
+
+	// 落账（PLAN §3-7）：ledger 一条 + audit 一行。写失败不掩盖成功（会话已经拉起来了），
+	// 但必须**可见**：结果带 `persisted:false`，否则小时配额会静默漏账（fail-open，复核 P1-1）。
+	const ledgerOk = recordSpawn(
+		{
+			sessionId,
+			cwd: facts.cwdReal,
+			at: resolved.now,
+			source: facts.source,
+			goal: facts.goal ?? null,
+			depth: facts.depth,
+			parentGoal: facts.parentGoal ?? null,
+			parentSession: facts.parentSession || null,
+			from: facts.from || null,
+			transport: "hub",
+			kickoff: outcome.kickoff,
+			reused: false,
+			dedupe: outcome.dedupe === true,
+			...(outcome.lineage ? { lineage: outcome.lineage } : {}),
+			kickoffBytes: facts.kickoffBytes,
+			...(outcome.pid ? { pid: outcome.pid } : {}),
+			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
+			...(outcome.url ? { url: outcome.url } : {}),
+		},
+		resolved.env,
+	);
+	const auditOk = appendAudit(
+		{
+			source: facts.source,
+			cwd: facts.cwdReal,
+			goal: facts.goal ?? null,
+			depth: facts.depth,
+			parentGoal: facts.parentGoal ?? null,
+			parentSession: facts.parentSession || null,
+			from: facts.from || null,
+			transport: "hub",
+			sessionId,
+			reused: false,
+			dedupe: outcome.dedupe === true,
+			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
+			kickoff: outcome.kickoff,
+			ms: Date.now() - startedAt,
+			rc: 0,
+			reason: null,
+		},
+		{ env: resolved.env, now: resolved.now },
+	);
+
+	return {
+		ok: true,
+		sessionId,
+		transport: "hub",
+		reused: false,
+		dedupe: outcome.dedupe === true,
+		kickoff: outcome.kickoff,
+		...(outcome.pid ? { pid: outcome.pid } : {}),
+		...(peersNotified > 0 ? { peersNotified } : {}),
+		...(outcome.url ? { url: outcome.url } : {}),
+		...(outcome.lineage ? { lineage: outcome.lineage } : {}),
+		depth: facts.depth,
+		persisted: ledgerOk === true && auditOk === true,
+		...(ledgerOk === true && auditOk === true
+			? {}
+			: { warning: "state write failed: quota/ledger may miss this spawn (the session was created)" }),
+	};
+}

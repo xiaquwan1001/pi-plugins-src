@@ -101,3 +101,18 @@ export function readJson(file) {
 		return undefined;
 	}
 }
+
+/**
+ * 文件/目录的 mtime（毫秒）；`stat` 失败（不存在/读不到）返回 `undefined`（不抛）。
+ * 需要「读不到按现在算」的卫生清理调用方自己接 `?? fallback`。
+ *
+ * @param {string} target
+ * @returns {number | undefined}
+ */
+export function fileMtimeMs(target) {
+	try {
+		return fs.statSync(target).mtimeMs;
+	} catch {
+		return undefined;
+	}
+}

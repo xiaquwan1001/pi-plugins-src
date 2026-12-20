@@ -1,0 +1,185 @@
+// core/tasks-write/create.mjs —— 创建任务（含幂等键）与规格校验。
+import fs from "node:fs";
+import path from "node:path";
+
+import { openDb, withTx } from "../../db.mjs";
+import { inputError, stateError } from "../../errors.mjs";
+import { parseNotifyInput } from "../../mailbox.mjs";
+import { realCwd } from "../../paths.mjs";
+import {
+	ROLES,
+	DEFAULT_LEVEL,
+	LIMITS,
+	iso,
+	newTaskId,
+	boardForCwd,
+	parseLevel,
+	parseWhen,
+	parseLockSpecs,
+	parseLocksJson,
+	appendEvent,
+	notifyOfTask,
+	decorate,
+	depsOf,
+} from "../state.mjs";
+import { defaults, refreshPointers } from "../tx.mjs";
+
+function createTaskInner(db, input, ctx) {
+	const { now, env } = ctx;
+	const title = String(input.title ?? "").trim();
+	if (!title) return inputError("invalid-title", "title is required");
+	if (title.length > LIMITS.titleChars) return inputError("invalid-title", `title must be ≤${LIMITS.titleChars} chars`);
+	if (!input.cwd) return inputError("invalid-cwd", "cwd is required");
+	let cwd;
+	try {
+		cwd = realCwd(input.cwd);
+		if (!fs.statSync(cwd).isDirectory()) throw new Error("not a directory");
+	} catch (error) {
+		return inputError("invalid-cwd", `cwd is not an existing directory: ${String(error?.message ?? error)}`);
+	}
+	let spec = typeof input.spec === "string" ? input.spec : "";
+	let specPath = null;
+	if (input.specFile) {
+		try {
+			specPath = path.resolve(String(input.specFile));
+			spec = fs.readFileSync(specPath, "utf8");
+		} catch (error) {
+			return inputError("invalid-spec-file", `cannot read spec file: ${String(error?.message ?? error)}`);
+		}
+	}
+	if (Buffer.byteLength(spec, "utf8") > LIMITS.specBytes) {
+		return inputError("invalid-spec", `spec must be ≤${LIMITS.specBytes} bytes`);
+	}
+	const acceptance = typeof input.acceptance === "string" ? input.acceptance.trim() : "";
+	if (Buffer.byteLength(acceptance, "utf8") > LIMITS.acceptanceBytes) {
+		return inputError("invalid-acceptance", `acceptance must be ≤${LIMITS.acceptanceBytes} bytes`);
+	}
+	const role = input.role === undefined || input.role === null || input.role === "" ? "worker" : String(input.role);
+	if (!ROLES.includes(role)) return inputError("invalid-role", `role must be one of ${ROLES.join("|")}`);
+	const board = input.board ? String(input.board).trim() : boardForCwd(cwd);
+	if (!board || board.length > 80 || !/^[a-zA-Z0-9._:-]+$/.test(board)) {
+		return inputError("invalid-board", "board must be 1..80 chars [a-zA-Z0-9._:-]");
+	}
+	const locksParsed = parseLockSpecs(input.locks);
+	if (locksParsed.error) return inputError("invalid-lock", locksParsed.error);
+	const notify = parseNotifyInput(input);
+	if (notify.error) return inputError("invalid-notify", notify.error);
+	const deps = Array.isArray(input.deps)
+		? [...new Set(input.deps.map((d) => String(d)).filter(Boolean))]
+		: input.deps
+			? String(input.deps).split(",").map((s) => s.trim()).filter(Boolean)
+			: [];
+	for (const d of deps) {
+		if (d === input.id) return inputError("invalid-deps", "task cannot depend on itself");
+		const exists = db.prepare("SELECT id FROM tasks WHERE id = ?").get(d);
+		if (!exists) return inputError("invalid-deps", `dependency not found: ${d}`);
+	}
+	const priority = input.priority === undefined || input.priority === null || input.priority === "" ? 0 : Number(input.priority);
+	if (!Number.isInteger(priority)) return inputError("invalid-priority", "priority must be an integer");
+	const levelParsed = parseLevel(input.level);
+	if (levelParsed.error) return inputError("invalid-level", levelParsed.error);
+	const level = levelParsed.level;
+	const dueParsed = parseWhen(input.dueAt ?? input.due_at, "due-at");
+	if (dueParsed.error) return inputError("invalid-due-at", dueParsed.error);
+	const dueAt = dueParsed.value ?? null;
+	const expiresParsed = parseWhen(input.expiresAt ?? input.expires_at, "expires-at");
+	if (expiresParsed.error) return inputError("invalid-expires-at", expiresParsed.error);
+	const expiresAt = expiresParsed.value ?? null;
+	const maxAttemptsRaw = input.maxAttempts === undefined ? 3 : Number(input.maxAttempts);
+	if (!Number.isInteger(maxAttemptsRaw) || maxAttemptsRaw < 1 || maxAttemptsRaw > 20) {
+		return inputError("invalid-max-attempts", "maxAttempts must be 1..20");
+	}
+	const state = input.draft === true ? "new" : "todo";
+	const idemKey = input.key ? String(input.key) : null;
+	if (idemKey) {
+		const existing = db.prepare("SELECT * FROM tasks WHERE idem_key = ?").get(idemKey);
+		if (existing) {
+			const sameLocks = JSON.stringify(parseLocksJson(existing.locks_json)) === JSON.stringify(locksParsed.locks);
+			const sameDeps = JSON.stringify(depsOf(db, existing.id)) === JSON.stringify([...deps].sort());
+			const existingNotify = notifyOfTask(db, existing.id);
+			const sameNotify = existingNotify.session === notify.session && existingNotify.label === notify.label;
+			const same =
+				existing.title === title &&
+				existing.cwd === cwd &&
+				existing.spec === spec &&
+				(existing.acceptance ?? "") === acceptance &&
+				existing.board === board &&
+				(existing.level ?? DEFAULT_LEVEL) === level &&
+				(existing.due_at ?? null) === dueAt &&
+				(existing.expires_at ?? null) === expiresAt &&
+				sameLocks &&
+				sameDeps &&
+				sameNotify;
+			if (!same) return stateError("idem-conflict", `idempotency key ${idemKey} already used with different payload`, { taskId: existing.id });
+			return { ok: true, idempotent_replay: true, task: decorate(db, existing, { now }) };
+		}
+	}
+	const seqRow = db.prepare("SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM tasks").get();
+	const seq = Number(seqRow.maxSeq) + 1;
+	let id = input.id ? String(input.id) : newTaskId(now);
+	while (db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(id)) id = newTaskId(now);
+	const createdBy = input.createdBy ?? input.owner ?? input.sessionId ?? null;
+	db.prepare(
+		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, acceptance, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	).run(
+		id,
+		board,
+		cwd,
+		title,
+		spec,
+		specPath,
+		acceptance,
+		role,
+		state,
+		priority,
+		level,
+		dueAt,
+		expiresAt,
+		seq,
+		maxAttemptsRaw,
+		idemKey,
+		createdBy,
+		iso(now),
+		iso(now),
+		JSON.stringify(locksParsed.locks),
+	);
+	for (const d of deps) db.prepare("INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES (?,?)").run(id, d);
+	if (notify.session || notify.label) {
+		db.prepare("INSERT INTO task_notify(task_id, session, label) VALUES (?,?,?)").run(id, notify.session ?? null, notify.label ?? null);
+	}
+	appendEvent(db, {
+		now,
+		board,
+		taskId: id,
+		event: "create",
+		actor: createdBy,
+		detail: {
+			state,
+			deps,
+			locks: locksParsed.locks,
+			level,
+			...(acceptance ? { hasAcceptance: true } : {}),
+			...(dueAt ? { dueAt } : {}),
+			...(expiresAt ? { expiresAt } : {}),
+			...(notify.session || notify.label ? { notify: { session: notify.session, label: notify.label } } : {}),
+		},
+	});
+	const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+	return { ok: true, idempotent_replay: false, task: decorate(db, row, { now }) };
+}
+
+export function createTask(input, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		const result = withTx(db, () => createTaskInner(db, input, defaults({ env, now })));
+		if (result && result.ok !== false) refreshPointers(db, env, now);
+		return result;
+	} finally {
+		if (own) db.close();
+	}
+}
+

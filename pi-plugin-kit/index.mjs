@@ -9,9 +9,9 @@
  * 失败口径统一：**一律不抛**。读/写/轮转/判活失败只是「这次没做成」，调用方按少一次动作处理。
  *
  * 实现按域分在 `./src/`（paths / atomic / log / proc / time / identity / merge-tag / dispatch / helpers）；
- * 本文件是对外 barrel，显式列名重导出 40 个导出名（不使用 `export *`）。
+ * 本文件是对外 barrel，显式列名重导出 41 个导出名（不使用 `export *`）。
  */
-export { agentDir, homeDir, expandHome, canonPath, readJson } from "./src/paths.mjs";
+export { agentDir, homeDir, expandHome, canonPath, readJson, fileMtimeMs } from "./src/paths.mjs";
 export { writeJsonAtomic, writeFileAtomic } from "./src/atomic.mjs";
 export { DEFAULT_LOG_MAX_BYTES, rotateLog, rotateLogUnique, appendAuditLine } from "./src/log.mjs";
 export { procStart, pidAlive } from "./src/proc.mjs";

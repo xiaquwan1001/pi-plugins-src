@@ -15,12 +15,12 @@ import { injectUserMessage } from "pi-session-inject";
 import {
 	audit,
 	clearSharedWaker,
+	createSharedWake,
 	createWaker,
 	getSharedWaker,
 	inChildProcess,
 	offerSharedWaker,
 } from "pi-auto-core";
-import type { WakeMessage } from "pi-auto-core";
 
 import { createBootBriefUnit } from "../src/units/boot/index.ts";
 
@@ -30,9 +30,7 @@ export default function (pi: ExtensionAPI) {
 
 	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
 	offerSharedWaker(ownWaker);
-	const wake = (message: WakeMessage): void => {
-		(getSharedWaker() ?? ownWaker).wake(message);
-	};
+	const wake = createSharedWake(ownWaker);
 	// 开机简报：只在启动方开机拉起（PI_HUB_BOOT=1）且本进程第一次 session_start 时投一条。
 	// 注入复用共享 waker（不另写投递路径）；消费（认领 rename）在单元内，失败只审计不影响会话。
 	const bootBrief = createBootBriefUnit({

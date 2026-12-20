@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, autoRoot, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { audit, auditLegacyOnce, autoRoot, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
 import type { WaitOrigin } from "pi-auto-core";
 
 /** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
@@ -63,9 +63,9 @@ export function timersPath(pid: number = process.pid): string {
 	return path.join(timersRoot(), `${pid}.json`);
 }
 
-/** 这条会不会叫醒本会话：自己的会话条目 + 显式共享。 */
+/** 这条会不会叫醒本会话：自己的会话条目 + 显式共享（判据唯一实现 = pi-auto-core#isOwnWaitingEntry）。 */
 export function isOwnTimer(entry: StoredTimerEntry, sessionId: string): boolean {
-	return entry.origin === "shared" || entry.sessionId === sessionId;
+	return isOwnWaitingEntry(entry, sessionId);
 }
 
 /**
@@ -77,17 +77,7 @@ export function isOwnTimer(entry: StoredTimerEntry, sessionId: string): boolean 
  */
 const salvageWarned = new Set<string>();
 
-/** 老件退休的审计去重（同一次启动里 `reconcile()` 可能被调多次；退休本身幂等，但审计按批只记一次）。 */
-const legacyAudited = new Set<string>();
-
-/** 同一条退休批只落一次审计：键是**批指纹**（kind + 这批 id），不是 `${pid}:${kind}`。 */
-function auditLegacyOnce(pid: number, kind: string, ids: string[], detail: Record<string, unknown>): void {
-	const key = `${pid}:${kind}:${[...ids].sort().join(",")}`;
-	if (legacyAudited.has(key)) return;
-	legacyAudited.add(key);
-	audit({ kind, ids, ...detail });
-}
-
+/** 老件退休的审计去重由 `pi-auto-core#auditLegacyOnce` 统一维护（按批指纹只记一次）。 */
 /**
  * 坏件处理：把解析不了的列表挪到 `<pid>.json.bad` 并落一条审计，再按「没有计时器」返回。
  *

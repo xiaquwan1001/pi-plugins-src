@@ -1,0 +1,67 @@
+// core/tasks-write/progress.mjs —— 进度/检查点/备注更新。
+import { openDb } from "../../db.mjs";
+import { inputError } from "../../errors.mjs";
+import { reapInTx } from "../reap.mjs";
+import {
+	iso,
+	hostName,
+	parseCheckpointsInput,
+	appendEvent,
+	decorate,
+	requireTask,
+	requireLease,
+} from "../state.mjs";
+import { defaults, runWrite } from "../tx.mjs";
+
+function progressInner(db, id, token, input, ctx) {
+	const { now } = ctx;
+	const found = requireTask(db, id);
+	if (found.error) return found.error;
+	const leaseAns = requireLease(db, found.task, token);
+	if (leaseAns.error) return leaseAns.error;
+	let percent = found.task.progress;
+	if (input.percent !== undefined && input.percent !== null) {
+		const p = Number(input.percent);
+		if (!Number.isFinite(p) || p < 0 || p > 100) return inputError("invalid-percent", "percent must be 0..100");
+		percent = Math.round(p);
+	}
+	const note = typeof input.note === "string" ? input.note.slice(0, 1000) : null;
+	let checkpoints = null;
+	if (input.checkpoints !== undefined) {
+		const parsed = parseCheckpointsInput(input.checkpoints);
+		if (parsed.error) return inputError("invalid-checkpoints", parsed.error);
+		checkpoints = parsed.checkpoints;
+	}
+	const checkpointsJson = checkpoints === null ? null : JSON.stringify(checkpoints);
+	db.prepare(
+		"UPDATE tasks SET progress = ?, progress_note = COALESCE(?, progress_note), checkpoints_json = COALESCE(?, checkpoints_json), updated_at = ?, version = version + 1 WHERE id = ?",
+	).run(percent, note, checkpointsJson, iso(now), id);
+	const event = input.percent !== undefined ? "progress" : input.checkpoints !== undefined ? "checkpoints" : "note";
+	appendEvent(db, {
+		now,
+		board: found.task.board,
+		taskId: id,
+		attempt: found.task.attempt,
+		event,
+		actor: leaseAns.lease.owner,
+		detail: { percent, note, ...(checkpoints === null ? {} : { checkpoints }) },
+	});
+	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+	return { ok: true, task: decorate(db, fresh, { now }) };
+}
+
+export function progressTask(id, token, input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return runWrite(db, env, now, (pending) => {
+			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
+			return progressInner(db, id, token, input, defaults({ env, now }));
+		});
+	} finally {
+		if (own) db.close();
+	}
+}
+
