@@ -26,6 +26,17 @@ export interface ExpectWakeEntry {
 	ref?: string;
 }
 
+export interface WaitingBySessionEnvelope {
+	contractVersion: number;
+	sessionId: string;
+	entries: ExpectWakeEntry[];
+}
+
+export interface PruneWaitingStats {
+	removedFiles: number;
+	prunedEntries: number;
+}
+
 export interface ContractOpts {
 	env?: NodeJS.ProcessEnv;
 	agentDir?: string;
@@ -44,18 +55,22 @@ export declare function statePath(pid: number, opts?: ContractOpts): string;
 export declare function timersPath(pid: number, opts?: ContractOpts): string;
 export declare function bgIndexPath(pid: number, opts?: ContractOpts): string;
 export declare function waitingPath(pid: number, opts?: ContractOpts): string;
+export declare function waitingBySessionDir(opts?: ContractOpts): string;
+export declare function waitingBySessionPath(sessionId: string, opts?: ContractOpts): string | undefined;
 export declare function readAutoState(pid: number, opts?: ContractOpts): Record<string, unknown> | null;
 export declare function readTimerEntries(pid: number, opts?: ContractOpts): Array<Record<string, unknown>>;
 export declare function readBgEntries(pid: number, opts?: ContractOpts): Array<Record<string, unknown>>;
 export declare function describeSession(input?: DescribeSessionInput): SessionLiveness;
 export declare function sessionParked(input?: DescribeSessionInput): boolean;
 
+export declare const WAITING_GRACE_MS: number;
 export declare const WAITING_SOURCES: string[];
 export declare const WAITING_CONTRACT_VERSION: number;
 export declare function waitingRoot(opts?: ContractOpts): string;
 export declare function sortEntries(entries: ExpectWakeEntry[]): ExpectWakeEntry[];
 export declare function validExpectWake(entries: ExpectWakeEntry[], now?: number): ExpectWakeEntry[];
 export declare function readWaitingEnvelope(pid: number, opts?: ContractOpts): Record<string, unknown> | null;
+export declare function readWaitingBySessionEnvelope(sessionId: string, opts?: ContractOpts): WaitingBySessionEnvelope | null;
 export declare function readWaitingEntries(pid: number, opts?: ContractOpts): ExpectWakeEntry[];
 export declare function readWaitingEntriesForSession(pid: number, sessionId: string, opts?: ContractOpts): ExpectWakeEntry[];
 export declare function writeWaitingEntry(
@@ -72,3 +87,4 @@ export declare function writeWaitingForSession(
 	entry: { source: string; since?: string; deadline?: string | null; ref?: string },
 	opts?: ContractOpts,
 ): boolean;
+export declare function pruneWaiting(root: string, options?: { now?: number }): PruneWaitingStats;

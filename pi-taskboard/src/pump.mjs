@@ -285,6 +285,211 @@ function recordEvent(db, { now, board, taskId, attempt, event, actor = "pump", d
 	);
 }
 
+/** dryRun：零写盘，只在事务外列出会派发的任务；自己维护「已计划占用」配额以对齐真实 picks。 */
+function planDryRun({ db, env, now, spawnedThisHour }) {
+	return withRead(db, () => {
+		const planned = [];
+		const quota = { count: spawnedThisHour, limit: spawnQuota(env) };
+		const allow = readAllowFile(env);
+		const plannedBoards = new Map();
+		let plannedTotal = 0;
+		for (const task of readyTasks(db)) {
+			const counts = activeCounts(db, task.board);
+			const boardCap = boardMaxParallel(db, task.board);
+			const used = plannedBoards.get(task.board) ?? 0;
+			const gmax = globalMax(env);
+			let reason = null;
+			if (!workspaceAllowed(allow, task.cwd)) reason = "cwd_not_allowed";
+			else if (spawnCooldownActive(task, now)) reason = "budget:spawn_cooldown";
+			else if (boardCap > 0 && counts.board + used >= boardCap) reason = "budget:board_parallel";
+			else if (gmax > 0 && counts.global + plannedTotal >= gmax) reason = "budget:global_parallel";
+			else if (quota.limit > 0 && quota.count >= quota.limit) reason = "budget:peer_hour";
+			if (!reason) {
+				quota.count += 1;
+				plannedTotal += 1;
+				plannedBoards.set(task.board, used + 1);
+			}
+			planned.push({ taskId: task.id, title: task.title, cwd: task.cwd, action: reason ? "skip" : "would-spawn", queueReason: reason });
+		}
+		return { ok: true, dryRun: true, planned };
+	});
+}
+
+/** 事务内先 reap 再按配额/并发/白名单选候选并原子写 reservation。 */
+function pickReservations({ db, env, now, spawnedThisHour, host, reapNotifications }) {
+	return withTx(db, () => {
+		reapForPump(db, { now, host, notifications: reapNotifications });
+		const quota = { count: spawnedThisHour, limit: spawnQuota(env) };
+		const allow = readAllowFile(env);
+		const chosen = [];
+		for (const task of readyTasks(db)) {
+			const counts = activeCounts(db, task.board);
+			const boardCap = boardMaxParallel(db, task.board);
+			if (!workspaceAllowed(allow, task.cwd)) continue;
+			if (spawnCooldownActive(task, now)) continue;
+			// reserveOne 立刻把任务置 reserved，下一轮的 counts 已含本次已选任务；
+			// 不能再叠加 chosen.length/usedBoards（旧实现双计，导致 cap=N 实际只派 N-1 个）。
+			if (boardCap > 0 && counts.board >= boardCap) continue;
+			const gmax = globalMax(env);
+			if (gmax > 0 && counts.global >= gmax) continue;
+			if (quota.limit > 0 && quota.count >= quota.limit) break;
+			const reservation = reserveOne(db, env, task, now);
+			chosen.push({ task: { ...task }, reservation });
+			quota.count += 1;
+			const bmax = pumpBatchMax(env);
+			if (bmax > 0 && chosen.length >= bmax) break;
+		}
+		return chosen;
+	});
+}
+
+/** 派发一条已占位的候选：写 brief/kickoff → 优先复用空闲平级会话 → 否则 spawn；失败按三分支回滚。 */
+function dispatchOne({ db, env, now, task, reservation, usedReuseSessions, getPeers, opts, mailboxTimeoutMs, spawnBin }) {
+	const brief = buildBrief(task, reservation, now);
+	const dir = briefsDir(env);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const briefFile = path.join(dir, `${task.id}-a${reservation.attempt}.md`);
+	fs.writeFileSync(briefFile, brief, { encoding: "utf8", mode: 0o600 });
+	const kickoff = buildKickoff(task, reservation, briefFile, now);
+	const kickoffFile = path.join(dir, `${task.id}-a${reservation.attempt}.kickoff.md`);
+	fs.writeFileSync(kickoffFile, kickoff, { encoding: "utf8", mode: 0o600 });
+	db.prepare("UPDATE reservations SET brief = ? WHERE task_id = ?").run(brief, task.id);
+	// 优先复用同 cwd 的空闲真·平级会话（`busy` 严格为 false 才算空闲；缺失/未知不当空闲）。
+	const reusable = opts.reuse === false ? null : reusableSessionFor(getPeers(), task.cwd, usedReuseSessions, env);
+	if (reusable) {
+		const reuse = sendReuseDispatch({
+			env,
+			sessionId: reusable.sessionId,
+			taskId: task.id,
+			attempt: reservation.attempt,
+			reservationToken: reservation.token,
+			brief: kickoff,
+			runFn: opts.mailboxRunFn,
+			timeoutMs: mailboxTimeoutMs,
+		});
+		if (reuse.ok) {
+			withTx(db, () => {
+				db.prepare("UPDATE reservations SET worker_session_id = ?, worker_pid = NULL WHERE task_id = ?").run(reusable.sessionId, task.id);
+				recordEvent(db, {
+					now,
+					board: task.board,
+					taskId: task.id,
+					attempt: reservation.attempt,
+					event: "pump.reused",
+					detail: { sessionId: reusable.sessionId, id: reuse.id, pid: reusable.pid },
+				});
+				return { ok: true };
+			});
+			usedReuseSessions.add(reusable.sessionId);
+			return { taskId: task.id, action: "reserved", sessionId: reusable.sessionId, reused: true };
+		}
+		if (reuse.timedOut) {
+			// 与 spawn 超时同口径：投递结果未知，保留 reservation 到 TTL，不立即重投。
+			recordEvent(db, {
+				now,
+				board: task.board,
+				taskId: task.id,
+				attempt: reservation.attempt,
+				event: "pump.reuse_unknown",
+				detail: { timeout: true, sessionId: reusable.sessionId, id: reuse.id },
+			});
+			return { taskId: task.id, action: "spawn-unknown", reservation: reservation.token, reused: true };
+		}
+		recordEvent(db, {
+			now,
+			board: task.board,
+			taskId: task.id,
+			attempt: reservation.attempt,
+			event: "pump.reuse_failed",
+			detail: {
+				sessionId: reusable.sessionId,
+				id: reuse.id,
+				reason: reuse.reason,
+				...(reuse.exitCode !== undefined ? { exitCode: reuse.exitCode } : {}),
+				message: reuse.message,
+			},
+		});
+		usedReuseSessions.add(reusable.sessionId);
+		// 复用投递失败（会话已退/已换实例等）⇒ 本拍不再重复打该会话，回落到 pi-peer-agent 新建会话路径。
+	}
+	const goal = `taskboard ${task.id}: ${task.title}`.slice(0, 200);
+	const r = (opts.spawnFn ?? ((a) => spawnSync(spawnBin, a, { encoding: "utf8", env, timeout: opts.timeoutMs ?? SPAWN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] })))([
+		"--cwd",
+		task.cwd,
+		"--kickoff-file",
+		kickoffFile,
+		"--goal",
+		goal,
+		"--source",
+		"auto",
+		"--json",
+	]);
+	const stderr = String(r.stderr ?? "");
+	if (r.error?.code === "ETIMEDOUT" || r.signal === "SIGTERM") {
+		// 未知态：保留 reservation 到 TTL，不立即重投（CLI 可能已拉会话）。
+		recordEvent(db, { now, board: task.board, taskId: task.id, attempt: reservation.attempt, event: "pump.spawn_unknown", detail: { timeout: true } });
+		return { taskId: task.id, action: "spawn-unknown", reservation: reservation.token };
+	}
+	let parsed = null;
+	try {
+		parsed = JSON.parse(String(r.stdout ?? "").trim().split("\n").pop() || "{}");
+	} catch {
+		parsed = null;
+	}
+	if (r.status === 0 && parsed && parsed.ok === true) {
+		withTx(db, () => {
+			db.prepare("UPDATE reservations SET worker_session_id = ?, worker_pid = ? WHERE task_id = ?").run(
+				parsed.sessionId ?? null,
+				Number.isInteger(parsed.pid) ? parsed.pid : null,
+				task.id,
+			);
+			recordEvent(db, {
+				now,
+				board: task.board,
+				taskId: task.id,
+				attempt: reservation.attempt,
+				event: "pump.spawned",
+				detail: { sessionId: parsed.sessionId ?? null, pid: parsed.pid ?? null, reused: parsed.reused === true },
+			});
+			return { ok: true };
+		});
+		return { taskId: task.id, action: "reserved", sessionId: parsed.sessionId ?? null, pid: parsed.pid ?? null };
+	}
+	const reason = parsed?.reason ?? (r.error?.code === "ENOENT" ? "spawn-bin-missing" : "spawn-failed");
+	const retryable = parsed?.retryable === true;
+	const cooldownUntil = failureNeedsCooldown(reason, retryable) ? now + SPAWN_COOLDOWN_MS : null;
+	const queueReason = cooldownUntil === null ? `spawn:${reason}` : `spawn:${reason}@${cooldownUntil}`;
+	withTx(db, () => {
+		db.prepare("DELETE FROM reservations WHERE task_id = ?").run(task.id);
+		db.prepare("UPDATE tasks SET state = 'todo', queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = 'reserved'").run(
+			queueReason,
+			iso(now),
+			task.id,
+		);
+		recordEvent(db, {
+			now,
+			board: task.board,
+			taskId: task.id,
+			attempt: reservation.attempt,
+			event: "pump.spawn_failed",
+			detail: {
+				reason,
+				retryable,
+				...(cooldownUntil === null ? {} : { cooldownUntil: iso(cooldownUntil) }),
+				message: String(parsed?.message ?? stderr).slice(0, 200),
+			},
+		});
+		return { ok: true };
+	});
+	return {
+		taskId: task.id,
+		action: "requeued",
+		reason,
+		retryable,
+		...(cooldownUntil === null ? {} : { cooldownUntil: iso(cooldownUntil) }),
+	};
+}
+
 /**
  * pump --once：单实例由调用方（systemd timer + flock）保证；本函数自身幂等。
  * dryRun：零写盘，只列出会派发的任务。
@@ -301,270 +506,74 @@ export function pumpOnce(opts = {}) {
 		// spawn ledger 每拍只读一次：配额计数与复用排除集共用同一份快照（pump timer 15s 一拍）。
 		const spawnLedger = readSpawnRecords(env);
 		const spawnedThisHour = countSpawnsInWindow(spawnLedger, now);
-		if (dryRun) {
-			return withRead(db, () => {
-				const planned = [];
-				const quota = { count: spawnedThisHour, limit: spawnQuota(env) };
-				const allow = readAllowFile(env);
-				// dryRun 不写 reservation ⇒ 自己维护“已计划占用”的板/全局并发，才能和真实 picks 对上。
-				const plannedBoards = new Map();
-				let plannedTotal = 0;
-				for (const task of readyTasks(db)) {
-					const counts = activeCounts(db, task.board);
-					const boardCap = boardMaxParallel(db, task.board);
-					const used = plannedBoards.get(task.board) ?? 0;
-					const gmax = globalMax(env);
-					let reason = null;
-					if (!workspaceAllowed(allow, task.cwd)) reason = "cwd_not_allowed";
-					else if (spawnCooldownActive(task, now)) reason = "budget:spawn_cooldown";
-					else if (boardCap > 0 && counts.board + used >= boardCap) reason = "budget:board_parallel";
-					else if (gmax > 0 && counts.global + plannedTotal >= gmax) reason = "budget:global_parallel";
-					else if (quota.limit > 0 && quota.count >= quota.limit) reason = "budget:peer_hour";
-					if (!reason) {
-						quota.count += 1;
-						plannedTotal += 1;
-						plannedBoards.set(task.board, used + 1);
-					}
-					planned.push({ taskId: task.id, title: task.title, cwd: task.cwd, action: reason ? "skip" : "would-spawn", queueReason: reason });
-				}
-				return { ok: true, dryRun: true, planned };
-			});
-		}
+		if (dryRun) return planDryRun({ db, env, now, spawnedThisHour });
+
 		// C1：先重试到期的 notify_outbox（成功删行并记 notify.sent，失败按退避更新至 deadline）。
 		const outboxResult = retryOutbox(db, { env, now }, { mailboxRunFn: opts.mailboxRunFn, mailboxTimeoutMs: opts.mailboxTimeoutMs });
-		{
-			// 1. 先 reap + 选候选 + 写 reservation（事务内原子占位）。
-			const reapNotifications = [];
-			const picks = withTx(db, () => {
-				reapForPump(db, { now, host: opts.host ?? os.hostname(), notifications: reapNotifications });
-				const quota = { count: spawnedThisHour, limit: spawnQuota(env) };
-				const allow = readAllowFile(env);
-				const chosen = [];
-				for (const task of readyTasks(db)) {
-					const counts = activeCounts(db, task.board);
-					const boardCap = boardMaxParallel(db, task.board);
-					if (!workspaceAllowed(allow, task.cwd)) continue;
-					if (spawnCooldownActive(task, now)) continue;
-					// reserveOne 立刻把任务置 reserved，下一轮的 counts 已含本次已选任务；
-					// 不能再叠加 chosen.length/usedBoards（旧实现双计，导致 cap=N 实际只派 N-1 个）。
-					if (boardCap > 0 && counts.board >= boardCap) continue;
-					const gmax = globalMax(env);
-					if (gmax > 0 && counts.global >= gmax) continue;
-					if (quota.limit > 0 && quota.count >= quota.limit) break;
-					const reservation = reserveOne(db, env, task, now);
-					chosen.push({ task: { ...task }, reservation });
-					quota.count += 1;
-					const bmax = pumpBatchMax(env);
-					if (bmax > 0 && chosen.length >= bmax) break;
-				}
-				return chosen;
-			});
-			if (reapNotifications.length > 0) {
-				flushNotifications(db, { env, now }, reapNotifications);
-			}
-			// 轮回：把超出保留窗口的终态任务移出活跃面（只置 archived_at；默认 keep=10/older=3d，无候选则零写盘）。
-			let rotated = 0;
-			try {
-				const rot = rotateTasks({ env, now, actor: "pump" }, { env, now, db });
-				if (rot?.ok) rotated = rot.count;
-			} catch {
-				/* 轮转为旁路，不阻塞派发 */
-			}
-			let peersCache = null;
-			const usedReuseSessions = new Set(exclusionSessionIds(db));
-			for (const sid of spawnSessionIdsOf(spawnLedger)) usedReuseSessions.add(sid);
-			const mailboxTimeoutMs = opts.mailboxTimeoutMs;
-			const getPeers = () => {
-				if (peersCache === null) {
-					const listed = listMailboxPeers(env, { runFn: opts.mailboxRunFn, timeoutMs: mailboxTimeoutMs });
-					peersCache = listed.ok ? listed.peers : [];
-				}
-				return peersCache;
-			};
-			const results = [];
-			for (const { task, reservation } of picks) {
-				const brief = buildBrief(task, reservation, now);
-				const dir = briefsDir(env);
-				fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-				const briefFile = path.join(dir, `${task.id}-a${reservation.attempt}.md`);
-				fs.writeFileSync(briefFile, brief, { encoding: "utf8", mode: 0o600 });
-				const kickoff = buildKickoff(task, reservation, briefFile, now);
-				const kickoffFile = path.join(dir, `${task.id}-a${reservation.attempt}.kickoff.md`);
-				fs.writeFileSync(kickoffFile, kickoff, { encoding: "utf8", mode: 0o600 });
-				db.prepare("UPDATE reservations SET brief = ? WHERE task_id = ?").run(brief, task.id);
-				// 优先复用同 cwd 的空闲真·平级会话（`busy` 严格为 false 才算空闲；缺失/未知不当空闲）。
-				const reusable = opts.reuse === false ? null : reusableSessionFor(getPeers(), task.cwd, usedReuseSessions, env);
-				if (reusable) {
-					const reuse = sendReuseDispatch({
-						env,
-						sessionId: reusable.sessionId,
-						taskId: task.id,
-						attempt: reservation.attempt,
-						reservationToken: reservation.token,
-						brief: kickoff,
-						runFn: opts.mailboxRunFn,
-						timeoutMs: mailboxTimeoutMs,
-					});
-					if (reuse.ok) {
-						withTx(db, () => {
-							db.prepare("UPDATE reservations SET worker_session_id = ?, worker_pid = NULL WHERE task_id = ?").run(reusable.sessionId, task.id);
-							recordEvent(db, {
-								now,
-								board: task.board,
-								taskId: task.id,
-								attempt: reservation.attempt,
-								event: "pump.reused",
-								detail: { sessionId: reusable.sessionId, id: reuse.id, pid: reusable.pid },
-							});
-							return { ok: true };
-						});
-						usedReuseSessions.add(reusable.sessionId);
-						results.push({ taskId: task.id, action: "reserved", sessionId: reusable.sessionId, reused: true });
-						continue;
-					}
-					if (reuse.timedOut) {
-						// 与 spawn 超时同口径：投递结果未知，保留 reservation 到 TTL，不立即重投。
-						recordEvent(db, {
-							now,
-							board: task.board,
-							taskId: task.id,
-							attempt: reservation.attempt,
-							event: "pump.reuse_unknown",
-							detail: { timeout: true, sessionId: reusable.sessionId, id: reuse.id },
-						});
-						results.push({ taskId: task.id, action: "spawn-unknown", reservation: reservation.token, reused: true });
-						continue;
-					}
-					recordEvent(db, {
-						now,
-						board: task.board,
-						taskId: task.id,
-						attempt: reservation.attempt,
-						event: "pump.reuse_failed",
-						detail: {
-							sessionId: reusable.sessionId,
-							id: reuse.id,
-							reason: reuse.reason,
-							...(reuse.exitCode !== undefined ? { exitCode: reuse.exitCode } : {}),
-							message: reuse.message,
-						},
-					});
-					usedReuseSessions.add(reusable.sessionId);
-					// 复用投递失败（会话已退/已换实例等）⇒ 本拍不再重复打该会话，回落到 pi-peer-agent 新建会话路径。
-				}
-				const goal = `taskboard ${task.id}: ${task.title}`.slice(0, 200);
-				const r = (opts.spawnFn ?? ((a) => spawnSync(spawnBin, a, { encoding: "utf8", env, timeout: opts.timeoutMs ?? SPAWN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] })))([
-					"--cwd",
-					task.cwd,
-					"--kickoff-file",
-					kickoffFile,
-					"--goal",
-					goal,
-					"--source",
-					"auto",
-					"--json",
-				]);
-				const stderr = String(r.stderr ?? "");
-				if (r.error?.code === "ETIMEDOUT" || r.signal === "SIGTERM") {
-					// 未知态：保留 reservation 到 TTL，不立即重投（CLI 可能已拉会话）。
-					recordEvent(db, { now, board: task.board, taskId: task.id, attempt: reservation.attempt, event: "pump.spawn_unknown", detail: { timeout: true } });
-					results.push({ taskId: task.id, action: "spawn-unknown", reservation: reservation.token });
-					continue;
-				}
-				let parsed = null;
-				try {
-					parsed = JSON.parse(String(r.stdout ?? "").trim().split("\n").pop() || "{}");
-				} catch {
-					parsed = null;
-				}
-				if (r.status === 0 && parsed && parsed.ok === true) {
-					withTx(db, () => {
-						db.prepare("UPDATE reservations SET worker_session_id = ?, worker_pid = ? WHERE task_id = ?").run(
-							parsed.sessionId ?? null,
-							Number.isInteger(parsed.pid) ? parsed.pid : null,
-							task.id,
-						);
-						recordEvent(db, {
-							now,
-							board: task.board,
-							taskId: task.id,
-							attempt: reservation.attempt,
-							event: "pump.spawned",
-							detail: { sessionId: parsed.sessionId ?? null, pid: parsed.pid ?? null, reused: parsed.reused === true },
-						});
-						return { ok: true };
-					});
-					results.push({ taskId: task.id, action: "reserved", sessionId: parsed.sessionId ?? null, pid: parsed.pid ?? null });
-				} else {
-					const reason = parsed?.reason ?? (r.error?.code === "ENOENT" ? "spawn-bin-missing" : "spawn-failed");
-					const retryable = parsed?.retryable === true;
-					const cooldownUntil = failureNeedsCooldown(reason, retryable) ? now + SPAWN_COOLDOWN_MS : null;
-					const queueReason = cooldownUntil === null ? `spawn:${reason}` : `spawn:${reason}@${cooldownUntil}`;
-					withTx(db, () => {
-						db.prepare("DELETE FROM reservations WHERE task_id = ?").run(task.id);
-						db.prepare("UPDATE tasks SET state = 'todo', queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = 'reserved'").run(
-							queueReason,
-							iso(now),
-							task.id,
-						);
-						recordEvent(db, {
-							now,
-							board: task.board,
-							taskId: task.id,
-							attempt: reservation.attempt,
-							event: "pump.spawn_failed",
-							detail: {
-								reason,
-								retryable,
-								...(cooldownUntil === null ? {} : { cooldownUntil: iso(cooldownUntil) }),
-								message: String(parsed?.message ?? stderr).slice(0, 200),
-							},
-						});
-						return { ok: true };
-					});
-					results.push({
-						taskId: task.id,
-						action: "requeued",
-						reason,
-						retryable,
-						...(cooldownUntil === null ? {} : { cooldownUntil: iso(cooldownUntil) }),
-					});
-				}
-			}
-			try {
-				syncPointers(db, { env, now });
-			} catch {
-				/* best-effort pointer refresh */
-			}
-			// Q3 opt-in 离线唤醒（默认关）：只有 `PI_TASKBOARD_WAKE_OFFLINE=1` 才跑；HTTP 是异步的，
-			// pumpOnce 保持同步返回，唤醒 Promise 挂在 `wake` 上（可写可配置：CLI `await` 后替换为汇总对象）。
-			let wakePromise = null;
-			if (String(env.PI_TASKBOARD_WAKE_OFFLINE ?? "").trim() === "1") {
-				const allow = readAllowFile(env);
-				const wakeOpts = {
-					allowed: (cwd) => workspaceAllowed(allow, cwd),
-					spawnsThisHour: spawnedThisHour,
-					spawnLimit: spawnQuota(env),
-					fetchImpl: opts.wakeFetchImpl,
-					timeoutMs: opts.wakeTimeoutMs,
-				};
-				wakePromise = wakeOffline(db, { env, now }, wakeOpts)
-					.catch(() => ({ enabled: true, error: "wake-failed", candidates: 0, attempted: 0, resumed: 0, deferred: 0, failed: 0, rejected: 0, skipped: 0 }))
-					.finally(() => {
-						if (own) db.close();
-					});
-				deferDbClose = own;
-			}
-			const result = {
-				ok: true,
-				dryRun: false,
-				dispatched: results,
-				...(rotated > 0 ? { rotated } : {}),
-				...(outboxResult.processed > 0 ? { outbox: outboxResult } : {}),
-			};
-			if (wakePromise) Object.defineProperty(result, "wake", { value: wakePromise, enumerable: false, writable: true, configurable: true });
-			return result;
+		// 1. 先 reap + 选候选 + 写 reservation（事务内原子占位）。
+		const reapNotifications = [];
+		const picks = pickReservations({ db, env, now, spawnedThisHour, host: opts.host ?? os.hostname(), reapNotifications });
+		if (reapNotifications.length > 0) {
+			flushNotifications(db, { env, now }, reapNotifications);
 		}
+		// 轮回：把超出保留窗口的终态任务移出活跃面（只置 archived_at；默认 keep=10/older=3d，无候选则零写盘）。
+		let rotated = 0;
+		try {
+			const rot = rotateTasks({ env, now, actor: "pump" }, { env, now, db });
+			if (rot?.ok) rotated = rot.count;
+		} catch {
+			/* 轮转为旁路，不阻塞派发 */
+		}
+		let peersCache = null;
+		const usedReuseSessions = new Set(exclusionSessionIds(db));
+		for (const sid of spawnSessionIdsOf(spawnLedger)) usedReuseSessions.add(sid);
+		const mailboxTimeoutMs = opts.mailboxTimeoutMs;
+		const getPeers = () => {
+			if (peersCache === null) {
+				const listed = listMailboxPeers(env, { runFn: opts.mailboxRunFn, timeoutMs: mailboxTimeoutMs });
+				peersCache = listed.ok ? listed.peers : [];
+			}
+			return peersCache;
+		};
+		const results = [];
+		for (const { task, reservation } of picks) {
+			results.push(
+				dispatchOne({ db, env, now, task, reservation, usedReuseSessions, getPeers, opts, mailboxTimeoutMs, spawnBin }),
+			);
+		}
+		try {
+			syncPointers(db, { env, now });
+		} catch {
+			/* best-effort pointer refresh */
+		}
+		// Q3 opt-in 离线唤醒（默认关）：只有 `PI_TASKBOARD_WAKE_OFFLINE=1` 才跑；HTTP 是异步的，
+		// pumpOnce 保持同步返回，唤醒 Promise 挂在 `wake` 上（可写可配置：CLI `await` 后替换为汇总对象）。
+		let wakePromise = null;
+		if (String(env.PI_TASKBOARD_WAKE_OFFLINE ?? "").trim() === "1") {
+			const allow = readAllowFile(env);
+			const wakeOpts = {
+				allowed: (cwd) => workspaceAllowed(allow, cwd),
+				spawnsThisHour: spawnedThisHour,
+				spawnLimit: spawnQuota(env),
+				fetchImpl: opts.wakeFetchImpl,
+				timeoutMs: opts.wakeTimeoutMs,
+			};
+			wakePromise = wakeOffline(db, { env, now }, wakeOpts)
+				.catch(() => ({ enabled: true, error: "wake-failed", candidates: 0, attempted: 0, resumed: 0, deferred: 0, failed: 0, rejected: 0, skipped: 0 }))
+				.finally(() => {
+					if (own) db.close();
+				});
+			deferDbClose = own;
+		}
+		const result = {
+			ok: true,
+			dryRun: false,
+			dispatched: results,
+			...(rotated > 0 ? { rotated } : {}),
+			...(outboxResult.processed > 0 ? { outbox: outboxResult } : {}),
+		};
+		if (wakePromise) Object.defineProperty(result, "wake", { value: wakePromise, enumerable: false, writable: true, configurable: true });
+		return result;
 	} catch (error) {
 		return envError("pump-failed", String(error?.message ?? error));
 	} finally {

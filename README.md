@@ -31,7 +31,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / writeJsonAtomic / writeFileAtomic / rotateLog / rotat… |
 | `pi-reload-queue` | `pi-reload-queue` | 把「忙时想 /reload」的意图排队：命令 /reload-later（别名 /rl）、快捷键 ctrl+shift+r、工具 reload_runtime（deferred，tool_search 可发现）… |
 | `pi-hub-status` | `pi-hub-status` | pi-hub 的只读 /hub 薄配套：/hub 命令解析本机 hub 地址（env > listen.json > 默认… |
-| `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 72 |
+| `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 74 |
 | `pi-peer-agent` | `pi-peer-agent` | 拉起一个完全对等的平级 pi 会话（不是 subagent/子会话）：进程内 provider（pi.session.spawn.provider）+ JSON CLI + spawn_peer_session 工具 + /spawn + … |
 | `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
 | `pi-wechat-gateway` | `pi-wechat-gateway` | 独立 npm CLI + 服务（不是 pi 插件）：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用），入站只有 stateDir/inbox-queue 一条路… |
