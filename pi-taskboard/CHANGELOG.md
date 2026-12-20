@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0）
+
+- 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。
+
 ## 0.4.0 — 2026-12-20（C1 notify_outbox 重试 + Q4 waiting 联动）
 
 - DB `SCHEMA_VERSION` 4→5：新增 `notify_outbox` 表（message_id/task/board/attempt/event/target/payload/attempts/next_retry_at/deadline/created_at/last_error，`message_id` UNIQUE）。

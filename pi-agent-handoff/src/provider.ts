@@ -25,8 +25,8 @@ import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf, submit as submitOf } from "./handoff-api.ts";
 import type { HandoffCapability, HandoffRefusalReason } from "./handoff-api.ts";
-import { hubCapability, hubManaged, hubSubmit, isLocalEndpoint, resolveHubEndpoint } from "./providers/hub.ts";
-import type { HubCapability, HubEndpoint } from "./providers/hub.ts";
+import { hubCapability, hubManaged, hubSubmit, isLocalEndpoint, relationFor, resolveHubEndpoint } from "./providers/hub.ts";
+import type { HubCapability, HubEndpoint, HubRelation } from "./providers/hub.ts";
 import type { LastHandoffStore } from "./last-handoff.ts";
 import { kickoffFor, pointerBody } from "./brief.ts";
 
@@ -61,7 +61,7 @@ export interface PendingHandoff {
 	debounceBefore: { at: number; fromSessionId?: string };
 }
 
-export type HandoffKind = "tool" | "renew" | "auto";
+export type HandoffKind = "tool" | "renew" | "auto" | "relay";
 
 /** `submit` 的入参：三选一决定 brief 从哪来。 */
 export type HandoffSubmitInput = {
@@ -89,6 +89,11 @@ export type HandoffSubmitInput = {
 	usedThisRun?: boolean;
 	/** 显式验收标准（可执行命令/期望/可核实指针），写进 brief 的验收章节。 */
 	acceptance?: string;
+	/**
+	 * Q8c（DECISIONS-R2）：显式关系分流；**永远优先于 `kind`**（`kind:"relay"` 不会覆盖它）。
+	 * 不传时由 `relationFor` 推导：`kind:"relay"` ⇒ `relay`，其余 ⇒ `handoff`（旧行为不变）。
+	 */
+	relation?: HubRelation;
 };
 
 export type HandoffSubmitResult =
@@ -407,7 +412,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 						goal: input.goal,
 						kind: input.kind,
 						stopOld: true,
-						relation: "handoff",
+						// Q8c：按 kind 推导 relation（显式 input.relation 优先；无 relay 调用方时恒 handoff）。
+						relation: relationFor({ kind: input.kind, relation: input.relation }),
 					});
 					if (posted.ok) break;
 					const retryableStatus = posted.status === 429 || (typeof posted.status === "number" && posted.status >= 500) || posted.reason === "hub-unreachable";

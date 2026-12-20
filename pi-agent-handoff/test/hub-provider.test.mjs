@@ -17,7 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { auditPath } from "../src/audit-log.ts";
-import { hubCapability, hubSubmit, resolveHubEndpoint } from "../src/providers/hub.ts";
+import { hubCapability, hubSubmit, relationFor, resolveHubEndpoint } from "../src/providers/hub.ts";
 import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
@@ -394,6 +394,74 @@ test("provider 接线：hub 端点不存在（老 hub/未 tag）⇒ capability �
 	} finally {
 		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
 		await hub.close();
+	}
+});
+
+test("Q8c relation 推导：显式 relation 优先；kind=relay 未传 relation ⇒ relay；默认 handoff", async () => {
+	// 传输层：POST /v1/handoff 载荷里的 relation
+	const hub = await fakeHub((req, body) => {
+		if (req.method !== "POST") return { status: 404, body: { error: { code: "not_found" } } };
+		return {
+			status: 201,
+			body: { ok: true, dedupe: false, id: "new-id", parentId: body.from, briefHash: "h", kickoff: "posted", stoppedOld: true },
+		};
+	});
+	try {
+		const endpoint = { url: hub.url, token: "t", tokenSource: "PI_HUB_TOKEN" };
+		const relationPosted = () => hub.seen.filter((s) => s.method === "POST").at(-1).body.relation;
+		assert.equal((await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "relay" })).ok, true);
+		assert.equal(relationPosted(), "relay", "kind=relay 且未传 relation ⇒ relay");
+		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "relay", relation: "handoff" });
+		assert.equal(relationPosted(), "handoff", "显式 relation 永不被 kind=relay 覆盖");
+		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "relay", relation: "spawn" });
+		assert.equal(relationPosted(), "spawn");
+		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "renew" });
+		assert.equal(relationPosted(), "handoff", "普通 kind 默认 handoff（旧行为不变）");
+		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF });
+		assert.equal(relationPosted(), "handoff");
+		assert.equal(relationFor({ kind: "relay" }), "relay");
+		assert.equal(relationFor({ kind: "relay", relation: "handoff" }), "handoff");
+		assert.equal(relationFor({ kind: "auto" }), "handoff");
+	} finally {
+		await hub.close();
+	}
+
+	// provider 接线：submit 把推导出的 relation 透传给 hub（显式 relation 优先）
+	const wired = await fakeHub((req, body) => {
+		if (req.method === "GET") {
+			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } };
+		}
+		return {
+			status: 201,
+			body: { ok: true, dedupe: false, id: "new-id", parentId: body.from, briefHash: "h", kickoff: "posted", stoppedOld: true },
+		};
+	});
+	const saved = { ...process.env };
+	try {
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = wired.url;
+		process.env.PI_HUB_TOKEN = "narrow";
+		const submitWith = async (input) => {
+			const agent = makeAgentDir();
+			try {
+				const mod = await loadExtension(agent.dir);
+				const host = createHost((pi) => mod.default(pi), { mode: "rpc", sessionId: "old-id" });
+				const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
+				const res = await provider.submit(host.ctx, input);
+				assert.equal(res.ok, true);
+				return wired.seen.filter((s) => s.method === "POST").at(-1).body;
+			} finally {
+				agent.cleanup();
+			}
+		};
+		assert.equal((await submitWith({ kind: "relay", brief: BRIEF })).relation, "relay", "provider: kind=relay 未传 relation ⇒ relay");
+		assert.equal((await submitWith({ kind: "relay", brief: BRIEF, relation: "handoff" })).relation, "handoff", "provider: 显式 relation 不被 kind 覆盖");
+		assert.equal((await submitWith({ kind: "auto", brief: BRIEF })).relation, "handoff", "provider: 默认 handoff 不变");
+	} finally {
+		clearSwitchEnv();
+		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
+		for (const [k, v] of Object.entries(saved)) if (process.env[k] !== v) process.env[k] = v;
+		await wired.close();
 	}
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-core",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Shared runtime for the pi-auto family (L1 library, not an extension): auto state root and audit, session state contract, in-process wake coalescing, schedule handles, the read-only liveness contract (AUTO_API_VERSION=3) and process-local ports shared by pi-auto / pi-auto-timer / pi-auto-bg / pi-auto-lease. Depends only on the zero-dependency pi-plugin-kit.",
   "keywords": [
     "pi",

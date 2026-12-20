@@ -26,13 +26,22 @@ export function tempBoard(prefix = "tb-") {
 
 /**
  * 假 mailbox-send（供通知/pump 复用测试）：把所有调用记录成 JSONL，按 cfg 返回 --list 名册与退出码。
- * 通过 env.PI_TASKBOARD_MAILBOX_BIN 注入；`sendExit` 控制非 --list 调用的退出码，`sleepMs` 模拟超时。
+ * 通过 env.PI_TASKBOARD_MAILBOX_BIN 注入；`sendExit` 控制非 --list 调用的退出码，`sleepMs` 模拟超时；
+ * `offline:true` 模拟目标离线：带 `--queue-if-offline` + `--session-id` 的调用把件落 `<PI_MAILBOX_DIR>/pending/<sid>/<id>.json`
+ * 并打 `queued ...` 回执 exit 0，否则按 sendExit（默认 3）失败；`sendStdout` 是普通成功时的 stdout。
  */
 export function writeFakeMailbox(g, cfg = {}) {
 	const bin = path.join(g.dir, "fake-mailbox-send.mjs");
 	const log = path.join(g.dir, "mailbox-calls.jsonl");
 	const cfgFile = path.join(g.dir, "fake-mailbox-cfg.json");
-	const state = { list: cfg.list ?? [], sendExit: cfg.sendExit ?? 0, sendStderr: cfg.sendStderr ?? "", sleepMs: cfg.sleepMs ?? 0 };
+	const state = {
+		list: cfg.list ?? [],
+		sendExit: cfg.sendExit ?? 0,
+		sendStderr: cfg.sendStderr ?? "",
+		sendStdout: cfg.sendStdout ?? "",
+		sleepMs: cfg.sleepMs ?? 0,
+		offline: cfg.offline === true,
+	};
 	fs.writeFileSync(cfgFile, JSON.stringify(state));
 	const script = `#!/usr/bin/env node
 import fs from "node:fs";
@@ -45,6 +54,22 @@ if (args.includes("--list")) {
   process.exit(0);
 }
 if (cfg.sleepMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, cfg.sleepMs);
+if (cfg.offline) {
+  const sid = args.includes("--session-id") ? args[args.indexOf("--session-id") + 1] : null;
+  const id = args.includes("--id") ? args[args.indexOf("--id") + 1] : "q-" + Date.now();
+  if (args.includes("--queue-if-offline") && sid) {
+    const root = process.env.PI_MAILBOX_DIR;
+    const dir = root + "/pending/" + sid;
+    fs.mkdirSync(dir, { recursive: true });
+    const file = dir + "/" + id.replace(/[^A-Za-z0-9._:-]/g, "_") + ".json";
+    fs.writeFileSync(file, JSON.stringify({ text: args[args.length - 2] ?? "", from: "taskboard", ts: new Date().toISOString(), id }));
+    process.stdout.write("queued id=" + id + " session=" + sid + " file=" + file + "\\n");
+    process.exit(0);
+  }
+  if (cfg.sendStderr) process.stderr.write(cfg.sendStderr);
+  process.exit(cfg.sendExit && cfg.sendExit !== 0 ? cfg.sendExit : 3);
+}
+if (cfg.sendStdout) process.stdout.write(cfg.sendStdout);
 if (cfg.sendStderr) process.stderr.write(cfg.sendStderr);
 process.exit(cfg.sendExit ?? 0);
 `;
@@ -74,7 +99,17 @@ process.exit(cfg.sendExit ?? 0);
 		clear: () => fs.rmSync(log, { force: true }),
 		setList: (list) => update({ list }),
 		setSendExit: (sendExit, sendStderr = "") => update({ sendExit, sendStderr }),
+		setSendStdout: (sendStdout) => update({ sendStdout }),
+		setOffline: (offline) => update({ offline }),
 		setSleepMs: (sleepMs) => update({ sleepMs }),
+		pendingFiles: (sessionId) => {
+			const dir = path.join(g.env.PI_MAILBOX_DIR, "pending", sessionId);
+			try {
+				return fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
+			} catch {
+				return [];
+			}
+		},
 	};
 }
 

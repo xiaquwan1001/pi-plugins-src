@@ -20,8 +20,11 @@ export {
 	waitingPath,
 } from "pi-auto-core/contract";
 export {
+	WAITING_GRACE_MS,
 	WAITING_SOURCES,
 	WAITING_CONTRACT_VERSION,
+	pruneWaiting,
+	readWaitingBySessionEnvelope,
 	readWaitingEnvelope,
 	readWaitingEntries,
 	readWaitingEntriesForSession,
@@ -29,6 +32,8 @@ export {
 	resolveSessionPid,
 	sortEntries,
 	validExpectWake,
+	waitingBySessionDir,
+	waitingBySessionPath,
 	waitingRoot,
 	writeWaitingEntry,
 	writeWaitingForSession,

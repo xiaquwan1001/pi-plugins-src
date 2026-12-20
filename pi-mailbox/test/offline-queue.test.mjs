@@ -13,10 +13,12 @@ const BIN = new URL("../bin/mailbox-send", import.meta.url).pathname;
 
 function tempEnv(prefix = "pi-mailbox-offline-") {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	const env = { ...process.env, HOME: dir, PI_MAILBOX_DIR: path.join(dir, "mailbox") };
+	const auto = path.join(dir, "auto");
+	// waiting 根（autoRoot）也指到临时目录：排队写 waiting / drain-GC 撤 waiting 都不碰生产状态。
+	const env = { ...process.env, HOME: dir, PI_MAILBOX_DIR: path.join(dir, "mailbox"), PI_AUTO_AGENT_STATE: auto };
 	delete env.PI_AUTO_MAILBOX_DIR;
 	delete env.PI_WECHAT_MAILBOX;
-	return { dir, env, root: env.PI_MAILBOX_DIR, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+	return { dir, env, root: env.PI_MAILBOX_DIR, auto, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 function send(env, args) {
@@ -52,9 +54,10 @@ test("--queue-if-offline：仅 --session-id；离线落 pending/<sessionId>/<id>
 
 test("session_start 认领 pending → inbox → 注入一次；重复 id 与重放不双投", async () => {
 	const g = tempEnv();
-	const saved = { PI_MAILBOX_DIR: process.env.PI_MAILBOX_DIR, HOME: process.env.HOME };
+	const saved = { PI_MAILBOX_DIR: process.env.PI_MAILBOX_DIR, HOME: process.env.HOME, PI_AUTO_AGENT_STATE: process.env.PI_AUTO_AGENT_STATE };
 	process.env.PI_MAILBOX_DIR = g.root;
 	process.env.HOME = g.dir;
+	process.env.PI_AUTO_AGENT_STATE = g.auto;
 	try {
 		const q = send(g.env, ["--session-id", "sid-off", "--from", "taskboard", "--id", "msg-1", "--queue-if-offline", "offline hello"]);
 		assert.equal(q.status, 0, q.stderr);
@@ -89,12 +92,16 @@ test("session_start 认领 pending → inbox → 注入一次；重复 id 与重
 		else process.env.PI_MAILBOX_DIR = saved.PI_MAILBOX_DIR;
 		if (saved.HOME === undefined) delete process.env.HOME;
 		else process.env.HOME = saved.HOME;
+		if (saved.PI_AUTO_AGENT_STATE === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+		else process.env.PI_AUTO_AGENT_STATE = saved.PI_AUTO_AGENT_STATE;
 		g.cleanup();
 	}
 });
 
 test("pending GC：超过 7 天的 pending 文件/空目录被清理；新鲜件保留", () => {
 	const g = tempEnv();
+	const savedAuto = process.env.PI_AUTO_AGENT_STATE;
+	process.env.PI_AUTO_AGENT_STATE = g.auto;
 	try {
 		const dir = path.join(g.root, "pending", "sid-old");
 		fs.mkdirSync(dir, { recursive: true });
@@ -110,6 +117,8 @@ test("pending GC：超过 7 天的 pending 文件/空目录被清理；新鲜件
 		assert.equal(fs.existsSync(oldFile), false);
 		assert.equal(fs.existsSync(freshFile), true, "7 天内的 pending 保留");
 	} finally {
+		if (savedAuto === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+		else process.env.PI_AUTO_AGENT_STATE = savedAuto;
 		g.cleanup();
 	}
 });

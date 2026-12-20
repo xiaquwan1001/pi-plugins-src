@@ -52,16 +52,28 @@ export interface HubCapability {
 	maxBriefBytes?: number;
 }
 
+/** `relation` 词表（与 hub `handoff.mjs` 同形）：只有 `handoff` 写 `handedOffTo` 并强制旧会话 inactive。 */
+export type HubRelation = "handoff" | "spawn" | "relay" | "fork";
+
 export interface HubSubmitInput {
 	from: string;
 	cwd: string;
 	brief: string;
 	goal?: string;
-	kind?: "renew" | "auto" | "tool";
+	kind?: "renew" | "auto" | "tool" | "relay";
 	/** 默认 true：交接就是「旧会话该收工了」，让 hub abort 它（只 abort 不 kill，落 idle）。 */
 	stopOld?: boolean;
 	/** Q2：关系分流；handoff = 真交棒（写 handedOffTo + 强制 inactive）。 */
-	relation?: "handoff" | "spawn" | "relay" | "fork";
+	relation?: HubRelation;
+}
+
+/**
+ * Q8c（DECISIONS-R2）：`relation` 推导 —— **显式 relation 永远优先**（不被 kind 覆盖）；
+ * 未传 relation 时 `kind === "relay"` ⇒ `relay`，其余（含未知 kind）⇒ `handoff`。
+ * 防御性 additive：当前无 `kind:"relay"` 调用方，普通交棒行为与旧版 `?? "handoff"` 完全一致。
+ */
+export function relationFor(input: { kind?: string; relation?: HubRelation }): HubRelation {
+	return input.relation ?? (input.kind === "relay" ? "relay" : "handoff");
 }
 
 export type HubSubmitResult =
@@ -137,7 +149,7 @@ export async function hubSubmit(
 		...(input.goal ? { goal: input.goal } : {}),
 		...(input.kind ? { kind: input.kind } : {}),
 		stopOld: input.stopOld !== false,
-		relation: input.relation ?? "handoff",
+		relation: relationFor(input),
 	};
 	let res: Awaited<ReturnType<typeof hubFetchJson>>;
 	try {

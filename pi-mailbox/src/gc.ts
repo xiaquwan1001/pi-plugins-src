@@ -35,6 +35,8 @@ export const DELIVERING_NAME = /\.json(?:\.(\d+))?\.delivering$/;
  * `.rejected` 是异步投递失败的死信、`.wrong-recipient` 是收件实例不符的扣件（同档清理）。
  */
 export const GARBAGE_AGE_MS = 7 * 86_400_000;
+// 同值 7 天也是离线排队 waiting 条目的 deadline 口径（pending 7d GC 窗口）；`bin/mailbox-send` 里的
+// `PENDING_WAITING_TTL_MS` 与这里同值 —— 那个 CLI 是发布面，不能 import `.ts`（见其常量注释）。
 /** 死 pid 收件箱目录的保留期：进程没了就没人再来投它，留一天给人看现场足够。 */
 export const DEAD_INBOX_AGE_MS = 86_400_000;
 /**

@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0）
+
+- 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。
+
 ## 0.14.0 — 2026-12-20（Q2 relation=handoff + Q8 失败重试与清 keepAlive）
 
 - `providers/hub.ts`：POST /v1/handoff 增 `relation:"handoff"`；错误响应体解析 additive `retryable` / `retryAfterMs`（顶层或 error 信封内），结果带 `status` / `retryAfterMs`。

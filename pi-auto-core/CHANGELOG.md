@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.4.0（未发布）— 2026-12-20（Q1/Q4/Q6：waiting 双轨 by-session + null-deadline 30min + 读剪枝 + pruneWaiting + 词表收窄）
+
+- **Q1 waiting 双轨（additive）**：保留在线投影 `waiting/<pid>.json`，新增离线/跨进程真源 `waiting/by-session/<sessionId>.json`（信封 `{contractVersion:3, sessionId, entries}`）。`writeWaitingForSession` **始终**写 by-session（无在线 pid 也成功），`resolveSessionPid` 解析到在线 pid 时同时投影写 `waiting/<pid>.json`；`removeWaitingForSession` 两处同撤；`readWaitingEntriesForSession(pid, sessionId, {now})` 合并两轨、按 `(source, ref)` 去重取更晚有效 deadline（相等再取更新的 `since`）、**读时剪掉过期条目**。`describeSession` 输出字段不变（v3 键集相同），仅把同一 `now` 透给读路径。
+- **Q4 过期/GC**：`validExpectWake(entries, now)` 对 `deadline=null` 用 `since + WAITING_GRACE_MS`（**30min**，同名导出 `WAITING_GRACE_MS = 30 * 60 * 1000`，与 hub 同口径）判失效；新增导出 `pruneWaiting(root, {now})` 清死信封（坏 JSON / pid 不匹配 / procStart 不匹配）、过期条目与空 by-session 文件，保留有效/未过期条目；`since` 语义写明（最近一次同 source+ref 登记/刷新时间，本轮不加 `lastWrite` 字段）。
+- **Q6 词表收窄**：`WAITING_SOURCES = ["mailbox", "taskboard"]`；`subagent` 移除——不再产出也不再被接受（写返 `false`、读丢弃；hub 读侧仍容错旧源输入）。
+- **导出/类型同步**：`src/waiting.mjs` → `contract.mjs` → `index.mjs` → `contract.d.mts` / `index.d.mts`；`pi-auto-unattended/contract`（`pi-auto/src/contract.mjs`）转出新增导出。新增 `readWaitingBySessionEnvelope` / `waitingBySessionDir` / `waitingBySessionPath` / `waitingRoot` / `isOwnWaitingEntry` / `sortEntries` 等；`normalizeEntry` 要求 `ref` 非空。
+- **用例**：`pi-auto-core` 12 → 22（新 `test/waiting-dual-track.test.mjs` 10 例：离线写/在线双写/撤销双删/合并去重取晚/null-deadline 30min/读剪枝/pruneWaiting/坏件与 subagent 拒绝/向后兼容）。
+- 未发布：本地 `package.json` version 0.4.0；npm 已发布版本仍 0.3.0（统一依赖范围 `^0.4.0` 由各消费方随发版收口）。
+
 ## 0.3.0 — 2026-12-20（contract v3 additive：waiting / expectWake + 清 keepAlive 控制面）
 
 - 判活契约 `AUTO_API_VERSION` 2→3：`describeSession` 增 `waiting` / `expectWake[]`（`reasons` 增 `waiting`；`parked = keepAlive || pendingWork || waiting`；`inactive = !keepAlive && !pendingWork && !waiting`；`nextWakeAt` 追加 `expectWake[].deadline`）；v2 字段与语义全部保留，坏件/身份不符 fail-open。

@@ -31,6 +31,7 @@
       ],
       "summary": "File mailbox into running sessions: presence roster plus addressable delivery (pid, cwd, label, session id).",
       "requires": [
+        "pi-auto-core",
         "pi-plugin-kit",
         "pi-session-inject",
         "pi-session-registry"
@@ -101,7 +102,7 @@
         "extension",
         "tools"
       ],
-      "summary": "Unattended session helpers: auto_switch/night; boot-brief lives in pi-auto-boot; timer, bg and hub lease live in pi-auto-timer / pi-auto-bg / pi-auto-lease; read-only liveness contract (AUTO_API_VERSION=2).",
+      "summary": "Unattended session helpers: auto_switch/night; boot-brief lives in pi-auto-boot; timer, bg and hub lease live in pi-auto-timer / pi-auto-bg / pi-auto-lease; read-only liveness contract (AUTO_API_VERSION=3).",
       "requires": [
         "pi-auto-core",
         "pi-plugin-kit",
@@ -111,13 +112,13 @@
     {
       "dir": "pi-auto-core",
       "npm": "pi-auto-core",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "kind": "lib",
       "tier": "lib",
       "loadsAs": [
         "lib"
       ],
-      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=2), process-local ports and waiting-change listener multicast.",
+      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=3), process-local ports and waiting-change listener multicast.",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -426,6 +427,21 @@
         "pi-session-registry",
         "pi-source-gate",
         "pi-auto-core"
+      ]
+    },
+    {
+      "dir": "pi-pool-signal",
+      "npm": "pi-pool-signal",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "tools"
+      ],
+      "summary": "Read-only ustc-pool gateway signal plugin: deferred ustc_pool_signal tool (quota/rpm/upstream/flaky/unknown; CLI + contract-file fallback; fail-open unknown).",
+      "requires": [
+        "pi-plugin-kit"
       ]
     }
   ]
