@@ -53,6 +53,12 @@ the three exits above. Do not return a bare "done" while the next batch is still
 
 ## Writing the brief
 
+**`human` field contract**: only put an *empirically verified* blocker that physically or permission-wise
+requires a human (the new session must not retry it). Never turn a single failed probe into a human gate
+(e.g. “USB device gone / needs plugging in or power” was once a reboot window, not a human action). If it is
+not verified yet, write it in `todo`/`next` marked 「待核实」 instead of `human`, and include the evidence and
+the exact human action needed when you do use `human`.
+
 The new session cannot see this conversation, so the brief must be self-contained:
 
 - background and decisions already made (including rejected approaches, so they are not retried)

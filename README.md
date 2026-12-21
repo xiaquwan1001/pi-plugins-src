@@ -5,7 +5,7 @@
 
 ## 生态全貌：先装 `pi-plugins-ecosystem`
 
-本仓一共 **28 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
+本仓一共 **29 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
 
 ```bash
 pi install npm:pi-plugins-ecosystem
@@ -14,7 +14,7 @@ pi-ecosystem status   # 本机装了哪些、还缺哪些（会话内 = /ecosyst
 pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 ```
 
-- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-lease`、`pi-auto-boot`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-session-registry`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`、`pi-pool-signal`
+- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-lease`、`pi-auto-boot`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-session-registry`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`、`pi-pool-signal`、`pi-bash-timeout-guard`
 - **可选（要先有外部服务）**：`pi-project-rules`、`pi-peer-agent`、`pi-wechat-gateway`、`pi-hub-status`、`pi-taskboard`
 - **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-hub-client`、`pi-source-gate`、`pi-auto-core`、`pi-bash-guard`、`pi-plugin-kit`、`mcp-stdio-server`
 

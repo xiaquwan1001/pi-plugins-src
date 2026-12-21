@@ -30,7 +30,13 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				Type.String({ description: "Batch facts instead of a written brief: what this session finished (1-3 lines, the new session's do-not-redo list)." }),
 			),
 			todo: Type.Optional(Type.String({ description: "Batch facts: the remaining non-human work (file/section pointers or one concrete task)." })),
-			human: Type.Optional(Type.String({ description: "Batch facts: what is blocked on a human (the new session must not retry it)." })),
+			human: Type.Optional(
+				Type.String({
+					description:
+						"Batch facts: empirically verified blockers that physically/permission-wise require a human (the new session must not retry it). " +
+						"仅收已实证且物理/权限上必须人做的阻塞项；禁写推测——单次探测失败（如“设备没插/需上电”）不算人工门，不确定的写 todo/next 并标待核实；写清证据与需要人做的具体动作。",
+				}),
+			),
 			acceptance: Type.Optional(
 				Type.String({
 					description:

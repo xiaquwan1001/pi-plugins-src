@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.29",
+      "version": "0.3.33",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -95,7 +95,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.4.2",
+      "version": "7.4.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -191,7 +191,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.14.2",
+      "version": "0.14.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -441,6 +441,22 @@
       ],
       "summary": "Read-only ustc-pool gateway signal plugin: deferred ustc_pool_signal tool (quota/rpm/upstream/flaky/unknown; CLI + contract-file fallback; fail-open unknown).",
       "requires": [
+        "pi-plugin-kit"
+      ]
+    },
+    {
+      "dir": "pi-bash-timeout",
+      "npm": "pi-bash-timeout-guard",
+      "version": "0.2.1",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension"
+      ],
+      "summary": "Hard timeout floor + silent idle watchdog for pi bash calls: default timeout injection, explicit cap, long tier, idle kill with warn (idle=0/OFF disables override), codemode-nested bash coverage, user_bash wrapper.",
+      "requires": [
+        "pi-auto-core",
+        "pi-bash-guard",
         "pi-plugin-kit"
       ]
     }

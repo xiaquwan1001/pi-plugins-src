@@ -11,6 +11,7 @@
     "pi-agent-handoff",
     "context-meter",
     "pi-bash-guard",
+    "pi-bash-timeout",
     "pi-file-write-guard",
     "pi-session-integrity",
     "pi-mailbox",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.3 — 2026-12-21（human 字段契约收紧 + skill/README 同步）
+
+- `session_handoff` 的 `human` 描述与 `skills/agent-handoff/SKILL.md`/README：仅收已实证且物理/权限上必须人做的阻塞项（写清证据与具体动作）；禁写单次探测失败推测（如设备没插/需上电，应写 todo/next 标待核实）；不改变 brief/next marker 形状。
+- 既有注册用例补描述断言；用例 155（149 pass + 6 skip）未变。
+
 ## 0.14.2 — 2026-12-21（R5：拆分 provider submit/重试/错误清理 helper）
 
 - `src/provider.ts` 531→367 行，闭包只留 pending 定时器/hub 探活缓存/capability/compose 装配；`submitHandoff()` 编排、`postHubWithRetry()` 有限退避重试、`clearKeepAliveOnRefusal()` 错误清理抽到 `src/provider-submit.ts`。

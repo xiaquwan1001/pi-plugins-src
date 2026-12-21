@@ -70,7 +70,7 @@ export interface NextMarker {
 	next: string;
 	/** 文件 + 章节指针，可空串。 */
 	todo: string;
-	/** 卡人的项（新会话不要再试），可空串。 */
+	/** 卡人的项（仅已实证人工门；新会话不要再试），可空串。 */
 	human: string;
 	/** 可选增量：关联的 taskboard 任务 id。 */
 	taskId?: string;
