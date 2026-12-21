@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 7.5.0 — 2026-12-21（网关断流轻推与原生 retry 对齐：判据补齐 + 总预算 + 取消 + 触发点）
+
+- **错误判据双向对齐**（`src/policy/error-class.ts`）：补齐 pi-ai 1.10.0 `isRetryableAssistantError` 可重试而 pi-auto 曾归 `generic` 的形态（`provider finish_reason: error`、`provider stopped with: error|malformed_response`、`Returned an empty response`、`ResourceExhausted`、`provider ... temporarily unavailable`、`cut short after the reply had begun`、`websocket connection limit reached` 等）；保留 pi-auto 独有的断流形态（`TransferEncodingError`、`not enough data to satisfy`、`litellm.APIError`、`MidStreamFallbackError`、裸 `connection reset`、裸 `stream disconnected`）。`quota` 补 `subscription_sharing_workplace_individual_usage_limit_exceeded` / `"code":"1308"` / Google AI Ultra allowance。新增 `lastAssistantTurn` / `lastTurnError`（只看最后一条 assistant，与原生 `_willRetryAfterAgentEnd` 同口径），新 `test/error-nudge-guard.test.mjs` 用正/坏样本表与阴性对照锁住判别力。
+- **整条错误链总预算**：新增 `PI_AUTO_ERROR_ATTEMPT_MAX`（默认 `8 = (1+3)×(1+1)`，0 = 不再排错误轻推），统计原生 retry 尝试 + 轻推开启新 run 的失败模型调用总数，避免轻推后原生 retry 重置造成顺序放大；用尽写 `nudge-exhausted reason=attempt-budget`。默认 `PI_AUTO_NUDGE_MAX=1`、gateway 首推 `3000ms` 不变。
+- **边界清理与取消统一**：成功回合、人工输入（`input` 且 `source!=extension`）、`auto_switch off`、`handoff`/`loop` 继续、`session_tree`、`abort`、`session_start` 统一清错误链计数（`error-chain-reset`）；待响轻推在用户/外部新输入、off、handoff/loop 继续、session_tree、abort、session_start 统一作废（`nudge-cancelled`），`source=extension` 的自身唤醒投递不误伤。
+- **触发点区分**：监听 `session_compact_failed` 记 `summary-failure`，压缩摘要断流在 settle 走 `nudge-skip reason=summary`，不再误推「网关断流重发上一步」；`session_compact` 成功后恢复模型回合触发点。分支摘要（`generateBranchSummary` 同走 `retryAssistantCall`）在 pi 1.10.0 没有扩展失败事件，留待 core 侧补观测面（本仓不改安装目录）。
+- README 配置表与错误轻推章节同步；用例 144 → 154。
+
 ## 7.4.3 — 2026-12-21（human 字段契约收紧：仅收已实证人工门、禁写推测）
 
 - `auto_switch` 的 `human` 参数描述与 README：只收已实证且物理/权限上必须人做的阻塞项（写清证据与具体动作）；禁写单次探测失败推测（如设备没插/需上电，应写 todo/next 并标待核实）；不改变 next marker 字段形状。
