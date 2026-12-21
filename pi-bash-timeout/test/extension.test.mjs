@@ -32,14 +32,21 @@ function setup(box, { sessionId = "sess-1" } = {}) {
 	return { pi, ctx, notifications };
 }
 
-test("extension：未设 timeout ⇒ 注入 1800；tool_result 追加可见提示并保留原 content/details/structuredContent；inject 不落审计", async () => {
+test("extension：未设 timeout ⇒ 注入 1800；不追加模型可见提示，只给用户一次性 info notify；inject 不落审计", async () => {
 	const box = makeSandbox();
 	try {
-		const { pi, ctx } = setup(box);
+		const { pi, ctx, notifications } = setup(box);
 		await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
 		const event = toolCallEvent("call_1", { command: "echo hi" });
 		await pi.emit("tool_call", event, ctx);
 		assert.equal(event.input.timeout, 1800);
+		assert.equal(notifications.length, 1, "首次默认注入给用户一次系统提醒");
+		assert.equal(notifications[0].level, "info");
+		assert.match(notifications[0].message, /默认注入 1800s/);
+
+		// 同会话第二次默认注入不再 notify
+		await pi.emit("tool_call", toolCallEvent("call_2", { command: "echo hi again" }), ctx);
+		assert.equal(notifications.length, 1);
 
 		const content = [{ type: "text", text: "hi" }];
 		const details = { existing: true };
@@ -49,14 +56,7 @@ test("extension：未设 timeout ⇒ 注入 1800；tool_result 追加可见提�
 			toolResultEvent("call_1", content, { details, structuredContent }),
 			ctx,
 		);
-		assert.ok(result);
-		assert.equal(result.content.length, 2);
-		assert.deepEqual(result.content[0], content[0]);
-		assert.equal(result.content[1].type, "text");
-		assert.match(result.content[1].text, /\[bash-timeout\]/);
-		assert.match(result.content[1].text, /已注入 1800s/);
-		assert.deepEqual(result.details, details);
-		assert.deepEqual(result.structuredContent, structuredContent);
+		assert.equal(result, undefined, "普通默认注入不改 tool_result（不向模型注入回执）");
 		assert.equal(box.readAudit().length, 0, "inject 不应每次刷审计");
 	} finally {
 		box.cleanup();
@@ -119,7 +119,7 @@ test("extension：并行调用 + tool_result 乱序/嵌套 id 不串号（按 se
 		assert.equal(second.input.timeout, 21600);
 		assert.equal(nested.input.timeout, 14400);
 
-		// 乱序：先回 B（cap），再回嵌套，最后回 A（inject）
+		// 乱序：先回 B（cap），再回嵌套，最后回 A（inject，无模型可见提示）
 		const resB = await pi.emit("tool_result", toolResultEvent("call_B", [{ type: "text", text: "B" }]), ctx);
 		assert.match(resB.content[1].text, /超过硬上限 21600s/);
 		assert.doesNotMatch(resB.content[1].text, /已注入 1800s/);
@@ -132,10 +132,9 @@ test("extension：并行调用 + tool_result 乱序/嵌套 id 不串号（按 se
 		assert.match(resNested.content[1].text, /#pi:long/);
 
 		const resA = await pi.emit("tool_result", toolResultEvent("call_A", [{ type: "text", text: "A" }]), ctx);
-		assert.match(resA.content[1].text, /已注入 1800s/);
-		assert.doesNotMatch(resA.content[1].text, /21600s.*已压到/);
+		assert.equal(resA, undefined, "A 是普通默认注入，不追加模型可见提示");
 
-		// 再次回同一个 id（已消费）⇒ 不重复提示
+		// A 的 pending 已消费：即使只对 cap 类结果可观测，也再确认不会重复返回
 		assert.equal(await pi.emit("tool_result", toolResultEvent("call_A", [{ type: "text", text: "A" }]), ctx), undefined);
 	} finally {
 		box.cleanup();
@@ -149,9 +148,9 @@ test("extension：session 隔离（不同 session 同 toolCallId 不串号）+ s
 		const other = createCtx({ sessionId: "sess-B", cwd: box.cwd });
 		await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
 
-		const call = toolCallEvent("same-id", { command: "echo A" });
+		const call = toolCallEvent("same-id", { command: "echo A", timeout: 999999 });
 		await pi.emit("tool_call", call, ctx);
-		assert.equal(call.input.timeout, 1800);
+		assert.equal(call.input.timeout, 21600);
 
 		// B 会话回同名 id ⇒ 不应拿到 A 的提示
 		assert.equal(
@@ -160,7 +159,7 @@ test("extension：session 隔离（不同 session 同 toolCallId 不串号）+ s
 		);
 		// A 仍能拿到
 		const resA = await pi.emit("tool_result", toolResultEvent("same-id", [{ type: "text", text: "A" }]), ctx);
-		assert.match(resA.content[1].text, /已注入 1800s/);
+		assert.match(resA.content[1].text, /超过硬上限 21600s/);
 
 		// 再记一条 pending，session_start 清掉本会话
 		await pi.emit("tool_call", toolCallEvent("pending-A", { command: "echo A2" }), ctx);
@@ -190,12 +189,12 @@ test("extension：不相关的 tool_result（未知 id / 非 bash 工具）保�
 
 		assert.equal(await pi.emit("tool_result", toolResultEvent("unknown-id", [{ type: "text", text: "x" }]), ctx), undefined);
 
-		await pi.emit("tool_call", toolCallEvent("call_x", { command: "echo hi" }), ctx);
+		await pi.emit("tool_call", toolCallEvent("call_x", { command: "echo hi", timeout: 999999 }), ctx);
 		const nonBash = toolResultEvent("call_x", [{ type: "text", text: "other" }], { toolName: "read" });
 		assert.equal(await pi.emit("tool_result", nonBash, ctx), undefined);
 		// bash 的 pending 仍在，之后真正的 bash result 才拿到提示
 		const bashResult = await pi.emit("tool_result", toolResultEvent("call_x", [{ type: "text", text: "bash" }]), ctx);
-		assert.match(bashResult.content[1].text, /已注入 1800s/);
+		assert.match(bashResult.content[1].text, /超过硬上限 21600s/);
 	} finally {
 		box.cleanup();
 	}
@@ -213,16 +212,17 @@ test("extension：启动配置非法 ⇒ ui.notify warning + 审计 bash-timeout
 		assert.equal(auditsAfterStart[0].source, "config");
 		assert.ok(Array.isArray(auditsAfterStart[0].issues));
 		assert.equal(auditsAfterStart[0].issues[0].field, "PI_BASH_TIMEOUT_DEFAULT_SEC");
-		assert.equal(notifications.length, 1);
-		assert.equal(notifications[0].level, "warning");
-		assert.match(notifications[0].message, /bash-timeout/);
+		const warnings = () => notifications.filter((note) => note.level === "warning");
+		assert.equal(warnings().length, 1);
+		assert.match(warnings()[0].message, /bash-timeout/);
 
-		// 后续 tool_call / 再次 session_start 不重复 notify/audit
+		// 后续 tool_call（只多一次用户侧默认注入 info）/ 再次 session_start 不重复配置 warning/audit
 		const event = toolCallEvent("call_cfg", { command: "echo hi" });
 		await pi.emit("tool_call", event, ctx);
 		assert.equal(event.input.timeout, 1800);
+		assert.equal(notifications.filter((note) => note.level === "info").length, 1);
 		await pi.emit("session_start", { type: "session_start", reason: "reload" }, ctx);
-		assert.equal(notifications.length, 1);
+		assert.equal(warnings().length, 1);
 		assert.equal(box.readAudit().length, 1);
 	} finally {
 		box.cleanup();
@@ -301,7 +301,7 @@ test("extension：配置路径是目录 ⇒ session_start/tool_call 不抛错、
 		await pi.emit("tool_call", event, ctx);
 		assert.equal(event.input.timeout, 1800);
 		await pi.emit("session_start", { type: "session_start", reason: "reload" }, ctx);
-		assert.equal(notifications.length, 1);
+		assert.equal(notifications.filter((note) => note.level === "warning").length, 1);
 		assert.equal(box.readAudit().length, 1);
 	} finally {
 		box.cleanup();
@@ -404,7 +404,7 @@ test("extension：idle>0 ⇒ session_start 用完整 bash 定义覆写恰好一�
 		assert.ok(Array.isArray(registered.promptGuidelines) && registered.promptGuidelines.length > 0);
 		assert.equal(registered.parameters?.type, "object");
 		assert.ok(enabled.getActiveTools().includes("bash"));
-		assert.ok(statuses.some((entry) => /生效/.test(entry.text ?? "")), "状态栏显示 idle 生效");
+		assert.equal(statuses.length, 0, "idle 看门狗不常驻状态栏");
 		assert.equal(notifications.length, 0, "启用成功不额外 notify");
 		assert.equal(box.readAudit().length, 0, "启用成功不额外审计");
 
@@ -443,7 +443,7 @@ test("extension：idle>0 ⇒ session_start 用完整 bash 定义覆写恰好一�
 	}
 });
 
-test("extension：bash 来源冲突 / 注册失败 / 无法确认 ⇒ warning + setStatus 未生效 + 审计 bash-idle-conflict，不覆盖他人", async () => {
+test("extension：bash 来源冲突 / 注册失败 / 无法确认 ⇒ warning + 审计 bash-idle-conflict（不常驻状态栏），不覆盖他人", async () => {
 	const box = makeSandbox();
 	try {
 		// 已被别的扩展占用：预检即停手，不调用 registerTool
@@ -456,7 +456,7 @@ test("extension：bash 来源冲突 / 注册失败 / 无法确认 ⇒ warning + 
 		assert.equal(occupied.registeredTools.length, 0, "不覆盖他人 bash 工具");
 		assert.equal(occupied.getAllTools()[0].sourceInfo.path, "test:other-extension");
 		assert.ok(occupiedCtx.notifications.some((note) => note.level === "warning" && /未生效/.test(note.message)));
-		assert.ok(occupiedCtx.statuses.some((entry) => /未生效/.test(entry.text ?? "")));
+		assert.equal(occupiedCtx.statuses.length, 0, "冲突只 warning+审计，不常驻状态栏");
 		const conflictAudits = box.readAudit().filter((line) => line.kind === "bash-idle-conflict");
 		assert.equal(conflictAudits.length, 1);
 		assert.match(conflictAudits[0].reason, /已被其他扩展占用/);
@@ -464,7 +464,7 @@ test("extension：bash 来源冲突 / 注册失败 / 无法确认 ⇒ warning + 
 		// 再次 session_start 不重复 notify/audit/status
 		await occupied.emit("session_start", { type: "session_start", reason: "reload" }, occupiedCtx);
 		assert.equal(occupiedCtx.notifications.length, 1);
-		assert.equal(occupiedCtx.statuses.length, 1);
+		assert.equal(occupiedCtx.statuses.length, 0);
 		assert.equal(box.readAudit().filter((line) => line.kind === "bash-idle-conflict").length, 1);
 
 		// getAllTools 不可用 ⇒ 无法确认
@@ -483,7 +483,7 @@ test("extension：bash 来源冲突 / 注册失败 / 无法确认 ⇒ warning + 
 		await failing.emit("session_start", { type: "session_start", reason: "startup" }, failingCtx);
 		assert.equal(failing.registeredTools.length, 1);
 		assert.ok(failingCtx.notifications.some((note) => /注册 bash 覆写失败/.test(note.message)));
-		assert.ok(failingCtx.statuses.some((entry) => /未生效/.test(entry.text ?? "")));
+		assert.equal(failingCtx.statuses.length, 0);
 
 		// 注册静默无效（post-check 仍 builtin）⇒ 报冲突
 		const noop = createFakePi({ registerToolNoop: true });

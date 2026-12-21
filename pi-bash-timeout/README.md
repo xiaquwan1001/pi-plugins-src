@@ -11,7 +11,7 @@
 
 | 输入 | 动作 | 生效 timeout | `tool_result` 追加提示 | 审计 |
 |---|---|---:|---|---|
-| `timeout` 未设 | `inject` | `defaultSec`（默认 1800） | 是（说明已注入及放宽方式） | 不落（避免每次 inject 刷日志） |
+| `timeout` 未设 | `inject` | `defaultSec`（默认 1800） | 否；同会话首次默认注入给用户一次 `ctx.ui.notify` info（不进模型回执） | 不落（避免每次 inject 刷日志） |
 | `timeout` 为 `0` / `-1` / `NaN` / `null` / 不可 coerce 的非数字（真机 `"300"` 会被宿主 coerce，见下方补充） | `inject`（坏值必红，绝不变成无上限） | `defaultSec` | 是（说明非法值已忽略） | `bash-timeout-invalid`（`source:"input"`） |
 | 显式正整数且 ≤ `maxSec` | `keep`（**不改不提示**） | 原值 | 否 | 不落 |
 | 显式正整数且 > `maxSec` | `cap` | `maxSec`（默认 21600） | 是（说明已压到上限） | `bash-timeout-cap` |
@@ -32,14 +32,14 @@
   - `sourceInfo.path` 不是 `builtin:bash`（已被别的扩展占用）⇒ 不覆盖他人工具；
   - `getAllTools` 不可用/不返回数组/抛错（无法确认）或未发现内置 `bash` ⇒ 视为无法确认；
   - `registerTool` 缺失/抛错，或注册后 `getAllTools()` 里 `bash` 来源不是本扩展 ⇒ 注册未生效。
-  以上任一情况都 **不静默假装生效**：`ctx.ui.notify(..., "warning")` 说明原因、`ctx.ui.setStatus("pi-bash-timeout-idle", "idle 看门狗未生效：...")`、审计 `bash-idle-conflict`（同一签名只报一次，不刷屏），只保留阶段 1 的 `tool_call` timeout 兜底。注册成功时状态栏显示 `idle 看门狗生效：无输出 Ns 终止（提前 Ms 警告）`。
+  以上任一情况都 **不静默假装生效**：`ctx.ui.notify(..., "warning")` 说明原因、审计 `bash-idle-conflict`（同一签名只报一次，不刷屏），只保留阶段 1 的 `tool_call` timeout 兜底。idle 看门狗是单次命令行为，不在状态栏常驻任何「生效/未生效」状态。
 
 补充：
 
 - **`PI_BASH_TIMEOUT_OFF=1` 语义**：**显式关闭默认注入与 idle 看门狗**——未设 timeout 时不注入（无上限，`effectiveTimeoutSec:undefined`）；显式 timeout 仍受 `maxSec` 上限约束，`#pi:long` / `PI_BASH_LONG=1` 仍给 `longSec` 档（它只豁免默认档保底与 idle，不是全局关上限）。布尔真值认 `1/true/yes/on`。
 - **`#pi:long` 只在命令位置算**：主判据是命令首个非空白 token 的 `^` 锚点（通常写成单独一行 `#pi:long`，下一行再写命令；同一行写会被 shell 当注释把整行注释掉），已排除 `echo "#pi:long"`、`echo hi #pi:long`、`cat <<EOF\n#pi:long\nEOF` 等负例；再复用 `pi-bash-guard#maskQuoted` 抹掉引号/heredoc 正文作双保险（单测钉住负例不豁免，不声称单独证明遮罩判别力）。
 - **宿主参数校验先于 hook**：宿主 `bash` schema 带 `coerce`，真机链路里 `{"timeout":"300"}` 会先被校验 coerce 成 `300`（到 hook 时是合法数字，走 `keep`，不会走策略的字符串非法分支）；不可 coerce 的字符串（如 `"abc"`）在 hook 前就被宿主 `Validation failed for tool "bash"` 拒绝，根本不会执行；`null` 会被丢弃（hook 看到 `undefined` ⇒ 注入默认 1800）。`src/policy.ts` 单测直接调 `resolvePolicy`，把 `"300"` 当非法字符串只是绕过宿主 schema 时的防御性兜底口径，**与真机链路不同**。
-- **`tool_result` 只动匹配的 bash 结果**：按 `sessionId + toolCallId` 找 pending（并行、乱序、codemode 嵌套 `<parentId>/<n>` 都不串号）；只追加一个 `{type:"text"}` 块到 `content`，原 `content` / `details` / `structuredContent` 原样保留；不相关或非 bash 结果原样返回 `undefined`。
+- **`tool_result` 只动匹配的 bash 结果**：按 `sessionId + toolCallId` 找 pending（并行、乱序、codemode 嵌套 `<parentId>/<n>` 都不串号）；只有 `cap` / `long` / 非法值回落 / 超时 / idle kill 才追加一个 `{type:"text"}` 块到 `content`，原 `content` / `details` / `structuredContent` 原样保留；普通默认注入（`timeout` 未设）与不相关/非 bash 结果原样返回 `undefined`。
 - **`user_bash` 包装**：扩展给 `user_bash` 返回包了 `createLocalBashOperations({ shellPath })` 的 `operations`（`shellPath` 取自 `pi.getSettings().shellPath`，即宿主合并后的全局+项目设置并做 `~` 展开；宿主 `executeBashWithOperations` 调 exec 时**不传 timeout**，阶段 0 实测）。包装层按同一 policy 把 `effectiveTimeoutSec` 作为 `timeout` 传给原生 exec（原生 `setTimeout` → `killProcessTree` 杀进程组），并把外层 `signal` 合并进自己的 `AbortController`。原生抛 `timeout:<N>` 时转成正常结果 `{exitCode:124}` 并把说明写入输出流；外层 abort 仍原样抛 `aborted`（不算超时、不吞成 124）。超时只终止该命令，不打断当前 turn（**不调用 `ctx.abort()`**，阶段 0 实证它 abort 整轮）。
 - **配置非法**：启动（`session_start`）或首次调用时发现 issue ⇒ `ctx.ui.notify(..., "warning")` + 审计 `bash-timeout-invalid`（`source:"config"`），同一组 issue 签名只报一次，不刷屏。
 - 审计统一走 `pi-auto-core#audit`（`<agentDir>/state/auto/audit.log`，`PI_AUTO_AGENT_STATE` 可覆盖根）；事件字段带 `via`（`tool_call` / `user_bash`）、`sessionId`、`cwd`、`toolCallId`，idle 事件额外带 `idleSec` / `warnBeforeSec` / `silentSec`（kill 带 `exitCode:137`）；命令只记前 120 字符。
@@ -109,7 +109,7 @@
 - **codemode 嵌套结果的可见性**：嵌套 `tool_result` 会带提示，但是否呈现给模型取决于 codemode 脚本如何使用嵌套结果；审计与注入本身已覆盖。
 - **用户配置/项目配置**：项目配置信任边界是「只能收紧」；不防同 uid 手改用户配置或 env。
 - **`user_bash` 的 `shellPath`**：取自 `pi.getSettings().shellPath`（1.8.0 `ExtensionAPI` 已暴露 `getSettings()`，返回合并后的全局+项目设置）；旧宿主没有该 API 或 `getSettings()` 抛错时回落宿主默认 shell（不自行读 `settings.json`、不静默改行为）。
-- **`inject` 每次也会在结果追加一行提示**（阶段 1 契约要求）；审计不记每次 inject，仅记 `cap` / `long` / `invalid` / `timeout` / `idle-warn` / `idle-kill` / `idle-conflict`。
+- **普通 `inject`（`timeout` 未设）不追加模型可见回执**，只在同会话首次默认注入时给用户一次 `ctx.ui.notify` info；非法值回落仍给模型一行提示。审计不记每次 inject，仅记 `cap` / `long` / `invalid` / `timeout` / `idle-warn` / `idle-kill` / `idle-conflict`。
 
 ## 仍未实现（明确声明）
 
@@ -139,6 +139,6 @@ python3 build.py --check
 proj-audit --check                # FAIL=0
 ```
 
-npm 名 `pi-bash-timeout-guard@0.2.1`（`pi-bash-timeout` 已被他人占用并已发布且 content 对拍一致）；尚未写入 `<agent dir>/settings.json`；试用可用 `pi -e ./pi-bash-timeout` 或 `pi install npm:pi-bash-timeout-guard@0.2.1`。
+npm 名 `pi-bash-timeout-guard@0.2.2`（`pi-bash-timeout` 已被他人占用并已发布且 content 对拍一致）；尚未写入 `<agent dir>/settings.json`；试用可用 `pi -e ./pi-bash-timeout` 或 `pi install npm:pi-bash-timeout-guard@0.2.2`。
 
-> 启用前冒烟：阶段 2 的宿主覆盖链路（`session_start` → `pi.registerTool` → `getAllTools()` 后验）已按宿主 1.10.0 源码核对，尚未在真机 `pi -e` 会话里端到端实测；启用前建议先 `pi -e ./pi-bash-timeout` 冒烟并确认无 `bash-idle-conflict` 审计、状态栏显示 idle 看门狗生效。
+> 启用前冒烟：阶段 2 的宿主覆盖链路（`session_start` → `pi.registerTool` → `getAllTools()` 后验）已按宿主 1.10.0 源码核对，尚未在真机 `pi -e` 会话里端到端实测；启用前建议先 `pi -e ./pi-bash-timeout` 冒烟并确认无 `bash-idle-conflict` 审计、状态栏无 idle 看门狗常驻状态。

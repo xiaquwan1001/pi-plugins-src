@@ -165,7 +165,15 @@ export function resolvePolicy(input: PolicyInput): PolicyVerdict {
 	};
 }
 
-/** 供扩展在 `tool_result.content` 追加的模型可见一行提示；`keep`（显式有效/off 未设）不提示。 */
+/** 默认注入的用户侧一次性提醒（只经 ctx.ui.notify 给用户，不进模型可见的 tool_result）。 */
+export function formatDefaultInjectNotice(config: BashTimeoutConfig): string {
+	return (
+		`bash-timeout：未指定 timeout 时默认注入 ${config.defaultSec}s 硬上限` +
+		`（显式 timeout / #pi:long 可放宽，最大 ${config.maxSec}s；更长后台任务用 auto_bg）。`
+	);
+}
+
+/** 供扩展在 `tool_result.content` 追加的模型可见一行提示；`keep` 与未设 timeout 的普通 `inject` 不提示。 */
 export function formatVerdictNote(verdict: PolicyVerdict, config: BashTimeoutConfig): string | undefined {
 	const invalidPrefix =
 		verdict.invalidInput !== undefined ? `非法 timeout=${describeValue(verdict.invalidInput)} 已忽略，` : "";
@@ -175,7 +183,8 @@ export function formatVerdictNote(verdict: PolicyVerdict, config: BashTimeoutCon
 		case "long":
 			return `[bash-timeout] 命中 ${verdict.marker === "env" ? "PI_BASH_LONG=1" : "#pi:long"}，本次使用 long 档 ${verdict.effectiveTimeoutSec}s 上限（硬上限 ${config.maxSec}s）。`;
 		case "inject":
-			return `[bash-timeout] ${invalidPrefix}未指定 timeout，已注入 ${verdict.effectiveTimeoutSec}s 硬上限（显式 timeout / #pi:long 可放宽，最大 ${config.maxSec}s；更长后台任务用 auto_bg）。`;
+			if (verdict.invalidInput === undefined) return undefined;
+			return `[bash-timeout] ${invalidPrefix}已注入 ${verdict.effectiveTimeoutSec}s 硬上限（显式 timeout / #pi:long 可放宽，最大 ${config.maxSec}s；更长后台任务用 auto_bg）。`;
 		case "keep":
 			if (verdict.invalidInput !== undefined && config.off) {
 				return `[bash-timeout] ${invalidPrefix}PI_BASH_TIMEOUT_OFF=1 不注入默认上限（显式 timeout 仍受 ${config.maxSec}s 上限约束）。`;
