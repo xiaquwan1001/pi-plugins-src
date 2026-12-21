@@ -141,8 +141,16 @@ which runs before the kickoff injection it already performs. If `pi`'s actions a
 bind the old session at that point, the fallback is: the **replacement instance** applies the target
 (carried in the disk handoff record) at `session_start`, and the kickoff injection is deferred until
 after that application. Both preserve the invariant; `recordSwapOnStart` proves the session_start
-channel exists. **The choice between the two mechanisms remains open until implementation-time
-empirical evidence decides** (amendment 2026-12, review item 5).
+channel exists. **Resolved by ticket 01's empirical spike (2026-12-21; see
+`docs/model-selection-apply-mechanism.md`)**: the *primary* mechanism is dead on
+arrival — every captured-`ExtensionAPI` call inside `withSession` throws a stale-ctx
+error after `ctx.newSession()`. The implementation therefore uses the *fallback*:
+the replacement instance applies and verifies the target in its own `session_start`
+(`reason: "new"`) handler. No kickoff deferral is needed: pi's source guarantees the
+replacement's `session_start` handlers are fully awaited before `withSession` is
+invoked, so the existing kickoff injection inside `withSession` naturally follows the
+completed apply; the injection must be gated on the replacement-side apply verdict
+(terminal `verified`/`failed` per §6.2.1), preserving the observable contract above.
 
 ### 6.2.1 Timeout and race rules (config application after the swap)
 
