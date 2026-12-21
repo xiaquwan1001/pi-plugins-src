@@ -53,6 +53,7 @@ import { warnDeprecated } from "./src/deprecations.mjs";
 import { dropStaleHandoffs, SESSION_REPLACEMENT_REASONS } from "./src/gc.ts";
 import { logLine } from "./src/log.mjs";
 import { ensureDirs, inboxRoot, logsDir, presenceDir } from "./src/paths.mjs";
+import { listPresence } from "./src/presence.mjs";
 
 // ── 兼容旧名：0.6.x 及以前这些都从 index.ts 导出（跨包用例 / 外部脚本按老名 import）。
 //
@@ -280,21 +281,11 @@ export default function (pi: ExtensionAPI) {
 
 	// `/mailbox` 只给人看现场：名册里有哪些会话、自己投递过几条
 	pi.registerCommand("mailbox", {
-		description: "显示 pi-mailbox 名册/自己的收件箱状态（外部脚本用 bin/mailbox-send 投递）",
+		description:
+			"显示 pi-mailbox 名册/自己的收件箱状态（外部脚本用 bin/mailbox-send 投递）；名册只列心跳未过期且 pid+cwd 齐的会话（目录缺失按空名册）",
 		handler: async (_args, ctx) => {
 			try {
-				const dir = presenceDir();
-				const entries = fs
-					.readdirSync(dir)
-					.filter((f) => f.endsWith(".json"))
-					.map((f) => {
-						try {
-							return JSON.parse(fs.readFileSync(path.join(dir, f), "utf-8"));
-						} catch {
-							return undefined;
-						}
-					})
-					.filter(Boolean) as Array<Record<string, unknown>>;
+				const entries = listPresence(presenceDir());
 				const lines = [
 					`名册 ${entries.length} 个交互会话；本进程已投递 ${state.delivered} 条`,
 					...entries.map(

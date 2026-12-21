@@ -95,7 +95,7 @@ export async function spawn(input, deps = {}) {
 	if (verdict.plan === "reuse") {
 		const peer = verdict.peer ?? {};
 		const pid = Number(peer.pid);
-		// 只经 mailbox-send（mailbox 根的唯一写者是 pi-mailbox，PLAN §3-4 / docs/ownership.md §2）。
+		// 只经 mailbox-send（mailbox 根的唯一写者是 pi-mailbox）。
 		const delivered = deliverViaMailboxSend({
 			text: brief,
 			pid,

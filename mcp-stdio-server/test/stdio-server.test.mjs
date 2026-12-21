@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { Readable, Writable } from "node:stream";
 import test from "node:test";
 
-import { JSON_RPC_ERROR_CODES, createRequestHandler, serveStdio } from "../index.mjs";
+import { JSON_RPC_ERROR_CODES, createRequestHandler, serveStdio, textResult } from "../index.mjs";
 
 const TOOLS = [
 	{
@@ -270,4 +270,20 @@ test("两条通路：所有 stdout 行都是可解析的协议，诊断只进 lo
 test("配置错误：protocolVersions 为空就启动即抛（不把 undefined 当最新版本）", () => {
 	assert.throws(() => createRequestHandler(options({ protocolVersions: [] })), /protocolVersions/);
 	assert.throws(() => createRequestHandler(options({ protocolVersions: undefined })), /protocolVersions/);
+});
+
+test("textResult：content 恒在；structuredContent 只在有值时带；isError 只在 true 时带", () => {
+	assert.deepEqual(textResult("ok"), { content: [{ type: "text", text: "ok" }] });
+	assert.deepEqual(textResult("ok", { a: 1 }), { content: [{ type: "text", text: "ok" }], structuredContent: { a: 1 } });
+	assert.deepEqual(textResult("bad", undefined, true), {
+		content: [{ type: "text", text: "bad" }],
+		isError: true,
+	});
+	assert.deepEqual(textResult("bad", { a: 1 }, true), {
+		content: [{ type: "text", text: "bad" }],
+		structuredContent: { a: 1 },
+		isError: true,
+	});
+	assert.equal("structuredContent" in textResult("ok", undefined, false), false, "undefined/false 不能留空字段");
+	assert.equal("isError" in textResult("ok", {}, false), false, "isError=false 不写进结果");
 });

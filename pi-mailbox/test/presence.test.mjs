@@ -15,6 +15,7 @@ async function boot({ mode, hasUI, throwStale = false, send, seedPresence }) {
 	process.env.HOME = home;
 	const mod = await import(`../index.ts?t=${Math.random()}`); // 拿一份全新模块实例（PRESENCE_DIR 在加载时确定）
 	const handlers = {};
+	const commands = {};
 	const sent = [];
 	const sentOptions = [];
 	const notified = [];
@@ -26,7 +27,7 @@ async function boot({ mode, hasUI, throwStale = false, send, seedPresence }) {
 			if (send) return send(text, sent);
 			sent.push(text);
 		},
-		registerCommand: () => undefined,
+		registerCommand: (name, def) => ((commands[name] = def), undefined),
 	};
 	const ctx = {
 		mode,
@@ -48,7 +49,7 @@ async function boot({ mode, hasUI, throwStale = false, send, seedPresence }) {
 	await handlers.session_start?.({}, ctx);
 	const presenceDir = join(home, ".pi", "agent", "mailbox", "presence");
 	const presence = join(presenceDir, `${process.pid}.json`);
-	return { home, handlers, ctx, presence, presenceDir, sent, sentOptions, notified };
+	return { home, handlers, commands, ctx, presence, presenceDir, sent, sentOptions, notified };
 }
 
 // 2026-12-18 名册写方迁到 pi-session-registry：mailbox 只读名册/投递，下面钉住"不再是写方"的边界。
@@ -586,5 +587,40 @@ test("listPresence：staleMs 可调（判据不吃死 90s），目录由 presenc
 	} finally {
 		delete process.env.PI_MAILBOX_DIR;
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// `/mailbox` 名册展示走 `listPresence`（不再内联 readdirSync + JSON.parse）：空目录/坏 JSON 容错、在线判据一致。
+test("/mailbox 名册扫描：走 listPresence，空目录与坏 JSON 不抛，过期/缺字段不显示", async () => {
+	const { home, commands, presenceDir } = await boot({ mode: "tui", hasUI: true });
+	try {
+		const notices = [];
+		const ctx = { ui: { notify: (text, level) => notices.push({ text, level }) } };
+		mkdirSync(presenceDir, { recursive: true });
+
+		// 空目录：0 个会话，不报错
+		await commands.mailbox.handler("", ctx);
+		assert.equal(notices.at(-1).level, "info");
+		assert.match(notices.at(-1).text, /名册 0 个交互会话/);
+
+		// 有效条目 + 坏 JSON + 过期 + 缺字段 + 非 .json：只显示在线那一条
+		const now = new Date().toISOString();
+		writeFileSync(join(presenceDir, "401.json"), JSON.stringify({ pid: 401, cwd: "/p/a", heartbeatAt: now, busy: true, boot: true }));
+		writeFileSync(join(presenceDir, "402.json"), "{坏");
+		writeFileSync(
+			join(presenceDir, "403.json"),
+			JSON.stringify({ pid: 403, cwd: "/p/b", heartbeatAt: new Date(Date.now() - 10 * 60_000).toISOString() }),
+		);
+		writeFileSync(join(presenceDir, "404.json"), JSON.stringify({ cwd: "/p/c", heartbeatAt: now }));
+		writeFileSync(join(presenceDir, "notes.txt"), "ignored");
+		await commands.mailbox.handler("", ctx);
+		const last = notices.at(-1);
+		assert.equal(last.level, "info");
+		assert.match(last.text, /名册 1 个交互会话/);
+		assert.match(last.text, /pid 401\s+\[自动化\]\s+忙\s+\/p\/a/);
+		assert.doesNotMatch(last.text, /pid 403/);
+		assert.doesNotMatch(last.text, /pid 404/);
+	} finally {
+		rmSync(home, { recursive: true, force: true });
 	}
 });

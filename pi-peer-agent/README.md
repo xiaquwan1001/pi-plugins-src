@@ -224,7 +224,7 @@ state/session-spawn/
 
 ledger 只服务 `--list` 与配额读数，**不参与幂等判定**（幂等归 hub）。
 presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mailbox-send` CLI**（不自己写
-`mailbox/inbox/`：那个根的唯一写者是 pi-mailbox，`docs/ownership.md` §2 / G2 机检）。
+`mailbox/inbox/`：那个根的唯一写者是 pi-mailbox）。
 
 ## P2（本轮不做，等 hub 契约只增字段）
 

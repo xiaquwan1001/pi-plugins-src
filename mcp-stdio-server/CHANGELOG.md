@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.2.5 — 2026-12-21（发布面：新增 `textResult` 导出随包发布）
+
+- 新增导出 `textResult(text, structuredContent?, isError?)`：构造 MCP 工具结果（必有 `content`，有值才带 `structuredContent`，`isError` 为工具层错误）；导出集 3→4 名。
+- `web-search/mcp-server.mjs` 与 `pi-wechat-gateway/src/mcp.ts` 改调共享实现。
+- 版本 `0.2.4 → 0.2.5`：已发布 0.2.4 没有 `textResult`；两个消费方下限抬到 `^0.2.5`；用例 19→20。
+
 ## 0.2.4 — 2026-12-19（注释与旧路径引用清理）
 
 - 清理 `index.mjs` 注释与旧路径引用；无代码/行为变化；用例 19 未变。

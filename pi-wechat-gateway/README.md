@@ -40,10 +40,10 @@ loginctl enable-linger $USER      # 开机即起 user manager，不随 logout �
 排障一行：`systemctl --user status pi-wechat-gateway` / `journalctl --user -u pi-wechat-gateway -n 50`。
 
 **发布顺序**：MCP 子命令的协议骨架来自工作区内部包 `mcp-stdio-server`，状态文件的原子写来自
-`pi-plugin-kit`（两者都在 `dependencies` 里用 caret 范围 `^x.y.z`，仅内部 API 不兼容变更时抬下限）。发布时必须**先发这两个包、再发本包**；直接
+`pi-plugin-kit`（两者都在 `dependencies` 里用 caret 范围 `^x.y.z`，内部 API 不兼容变更或采用新导出时抬下限）。发布时必须**先发这两个包、再发本包**；直接
 `npm publish` 本包会让安装态下 `pi-wechat-gateway mcp` 崩在 `Cannot find package 'mcp-stdio-server'`、
-所有子命令崩在 `Cannot find package 'pi-plugin-kit'`。`dependencies` 用 caret 范围（`mcp-stdio-server ^0.2.3` / `pi-plugin-kit ^0.6.7`）；
-只在内部 API 不兼容变更时抬下限，兼容补丁自动跟上。
+所有子命令崩在 `Cannot find package 'pi-plugin-kit'`。`dependencies` 用 caret 范围（`mcp-stdio-server ^0.2.5` / `pi-plugin-kit ^0.6.13`）；
+只在内部 API 不兼容变更或采用新导出时抬下限，兼容补丁自动跟上。
 
 不装 systemd 也行：`pi-wechat-gateway run` 前台跑（一个账号只能有一个长轮询）；`install` 在没有可用
 systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，不会留下起不来的单元。
@@ -55,8 +55,8 @@ systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，�
 `~/.config/pi-wechat-gateway.env`（单元里是 `EnvironmentFile=-%h/.config/pi-wechat-gateway.env`，文件不存在
 也不报错）。
 
-**关于入口**：包里的 `bin` 是 `bin/pi-wechat-gateway.mjs`（薄包装器），它注册一个「擦类型」loader 再
-`import ../src/main.ts`。之所以不能直接 `bin: src/main.ts`：Node 的类型剥离拒绝 node_modules 下的 `.ts`
+**关于入口**：包里的 `bin` 是 `bin/pi-wechat-gateway.mjs`（薄包装器），它调 `pi-plugin-kit` 的 `registerTsStrip`
+注册一个「擦类型」loader 再 `import ../src/main.ts`。之所以不能直接 `bin: src/main.ts`：Node 的类型剥离拒绝 node_modules 下的 `.ts`
 （`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），`npm i -g` 后 CLI 会直接崩（`test/npm-install.test.mjs`
 把 `npm pack → npm install → status` 做成了门禁），systemd 单元也因此走同一个包装器。
 `exports` 只给 `"."`（= `./src/main.ts`）。**2026-12-16 入口收窄**：CLI 内部 helper 不再从包根暴露 ——

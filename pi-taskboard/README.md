@@ -98,7 +98,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
   事件名取 `done`/`failed`/`blocked`/`cancelled`；`<version>` 是写盘后任务的 `version`（retry/unblock 等会递增，避免同一 attempt 重复命中读方 24h duplicate-id 去重）。
   幂等 id 由读方去重，不重试。通知是同步调用：单次超时默认 `PI_TASKBOARD_MAILBOX_TIMEOUT_MS=15000`，最坏阻塞 = 该值（不累计重试）。
 - **失败不影响板状态与退出码**：只记 `notify.failed` event（带 reason/exitCode/message）；成功记 `notify.sent`；无订阅目标则不调用 `mailbox-send`、不记 event。
-- 边界：只经 `mailbox-send` CLI，不自己解析 mailbox 根 / 不读 presence（不新增 mailbox 根读方，`docs/ownership.md` 读者表不变）。
+- 边界：只经 `mailbox-send` CLI，不自己解析 mailbox 根 / 不读 presence。
 
 ## 回调（webhook 旁路，契约见 `docs/CALLBACK.md`）
 

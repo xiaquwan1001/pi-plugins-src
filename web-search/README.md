@@ -284,7 +284,7 @@ node bin/websearch.mjs default auto
 （宿主的 `pi --agent-dir` 就是设这个变量），所以自定义 agent dir 的会话能看到同一个 key 库。
 
 **Publish order**: the MCP server's protocol skeleton comes from the workspace package `mcp-stdio-server`
-(declared with caret ranges in `dependencies`; raise the floor only on incompatible internal API changes). Publish `mcp-stdio-server` **before** this package — publishing this one
+(declared with caret ranges in `dependencies`; raise the floor on incompatible internal API changes or when adopting a newly exported API). Publish `mcp-stdio-server` **before** this package — publishing this one
 first makes the installed `pi-web-search-mcp` bin fail with `Cannot find package 'mcp-stdio-server'`
 (`websearch` itself is unaffected). npm's `0.3.1` predates that dependency (0.3.2 added it); the same applies to the
 `pi-plugin-kit` dependency (agent-dir resolver), so the order stays the same.
@@ -436,9 +436,9 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
   丢弃，除非同一文件也带该 provider 的 `apiKey`。
 - **没有缓存 / 索引**：每次调用都真发请求（付费后端按次计费），`auto` 的多后端回退会叠加延迟与额度。
 - **依赖**：node >= 22.19，且需支持 `node:module` 的 `stripTypeScriptTypes`（内置类型剥离；
-  `websearch` / `pi-web-search-mcp` 两个 bin 自己注册擦类型 loader 后原生 `import()` 源码，
-  所以装在 `node_modules` 下也不依赖编译步骤）；`mcp-stdio-server` 与 `pi-plugin-kit` 分别只有 MCP bin
-  与 agent-dir 解析会用到。
+  `websearch` / `pi-web-search-mcp` 两个 bin 调 `pi-plugin-kit` 的 `registerTsStrip` 注册擦类型 loader 后
+  原生 `import()` 源码，所以装在 `node_modules` 下也不依赖编译步骤）；`mcp-stdio-server` 只有 MCP bin
+  用到，`pi-plugin-kit` 用于 bin 引导与 agent-dir 解析。
 
 ---
 
@@ -454,7 +454,6 @@ web-search/
 ├── src/config.ts       # .env + JSON config resolution, credential storage
 ├── bin/websearch.mjs
 ├── bin/exec.mjs    # child_process ExecFn for both bins
-├── bin/ts-strip-loader.mjs # strips TypeScript types in Node's load hook (bins import the TS sources)
 ├── package.json
 └── README.md
 ```

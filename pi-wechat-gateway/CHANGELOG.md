@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1 — 2026-12-21（发布面：依赖下限抬到 kit ^0.6.13 / mcp-stdio-server ^0.2.5）
+
+- `dependencies` 下限抬升：`pi-plugin-kit ^0.6.11 → ^0.6.13`（`bin/pi-wechat-gateway.mjs` 使用 `registerTsStrip` / `isTypeScriptUnsupported`）、`mcp-stdio-server ^0.2.3 → ^0.2.5`（`src/mcp.ts` 使用 `textResult`）。
+- `test/npm-install.test.mjs` 补判别式断言：本地 workspace 依赖版本必须满足声明 semver 范围；声明下限必须 ≥ 所消费 API 首次版本（kit 0.6.13 / mcp 0.2.5）；注释写清该用例不证明「已发布版本按声明范围可安装」（该面由 `bash scripts/check-release-face.sh --content` 与发布顺序保证）。
+- 版本 `0.11.0 → 0.11.1`：无新增可见行为；用例 101 未变。
+
 ## 0.11.0 — 2026-12-19（剥离 `@tencent-weixin/openclaw-weixin` 依赖：vendor 14 文件闭包 + 3 个本地 shim）
 
 - **安装面变化**：`dependencies` 删除 `@tencent-weixin/openclaw-weixin: 2.4.10`。此前它作为 peerDependency 拖入

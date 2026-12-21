@@ -193,8 +193,8 @@ export function reuseDeliveryId(input) {
 /**
  * 把一个 cwd 的 kickoff 投给已有活会话：**只经 `mailbox-send` CLI**（PLAN §3-4）。
  *
- * 为什么不在本包直接写 `inbox/<pid>/`：mailbox 根的唯一写者是 `pi-mailbox`（`docs/ownership.md` §2，
- * G2 机检）。复用路径要的是「投递」这个动作的语义，不是第二份写格式的实现；`mailbox-send` 就是契约出口，
+ * 为什么不在本包直接写 `inbox/<pid>/`：mailbox 根的唯一写者是 `pi-mailbox`。复用路径要的是「投递」
+ * 这个动作的语义，不是第二份写格式的实现；`mailbox-send` 就是契约出口，
  * 它顺带负责实例指纹（`--pin`）、幂等 id 与日志。失败一律 fail-soft：返回 `mailbox_missing` /
  * `mailbox_failed`，让调用方自己决定（本包不会因此改走「新建一个会话」，那是两件不同的事）。
  *

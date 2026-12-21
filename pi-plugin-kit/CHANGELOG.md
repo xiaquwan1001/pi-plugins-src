@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.6.13 — 2026-12-21（发布面：新增 TS 擦类型 loader 导出随包发布）
+
+- 新增导出 `registerTsStrip(parentURL?)`（给当前 Node 进程注册擦类型 load hook，node_modules 下的 `.ts` 也可原生 `import()`）与 `isTypeScriptUnsupported(error)`（识别 `ERR_NO_TYPESCRIPT` / 缺 TypeScript 支持）；barrel 导出 41 → 43 名。
+- 三处 bin 引导（`web-search` 的 `bin/websearch.mjs` / `mcp-server.mjs`、`pi-wechat-gateway` 的 `bin/pi-wechat-gateway.mjs`）改调共享实现，删各自副本。
+- 版本 `0.6.12 → 0.6.13`：此前新增的导出只落在本地/源码，已发布 0.6.12 没有它们；消费方下限抬到 `^0.6.13`；用例 75→77。
+
 ## 0.6.12 — 2026-12-20（版本漂移修复：补发已合并的 kit 改动）
 
 - 补发内容：`index.mjs` / `src/paths.mjs` 等 592e83c 已合并改动随本版进入 npm tarball；无新增行为变化。

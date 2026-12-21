@@ -17,6 +17,8 @@
  */
 import fs from "node:fs";
 
+import { textResult } from "mcp-stdio-server";
+
 import { gwPaths, loadConfig, type GatewayConfig } from "./config.ts";
 import { claimQueuedInbound, listQueuedInbound } from "./deliver.ts";
 import { listPresence } from "./presence.ts";
@@ -50,12 +52,6 @@ const pkgVersion = (): string => {
 		return "0.0.0";
 	}
 };
-
-const textResult = (text: string, structuredContent?: Record<string, unknown>, isError = false): Record<string, unknown> => ({
-	content: [{ type: "text", text }],
-	...(structuredContent ? { structuredContent } : {}),
-	...(isError ? { isError: true } : {}),
-});
 
 const SLUG = /^[A-Za-z0-9_.@-]{1,64}$/;
 

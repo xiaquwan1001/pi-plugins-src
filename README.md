@@ -37,7 +37,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-wechat-gateway` | `pi-wechat-gateway` | 独立 npm CLI + 服务（不是 pi 插件）：一条微信通道多会话（iLink 长轮询/路由/[slug] 引用），入站只有 stateDir/inbox-queue 一条路… |
 | `context-meter` | `pi-context-readout` | 纯测量、不催办：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。 |
 | `web-search` | `pi-web-search-local` | 多后端联网搜索/抓取（扩展与 MCP 共用同一套实现：Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；凭据走 keyring 或 0600 .env… |
-| `mcp-stdio-server` | `mcp-stdio-server` | stdio MCP 骨架（零宿主 import）：换行分帧（容忍 \r、UTF-8 跨 chunk）、JSON_RPC_ERROR_CODES、initialize 版本协商 + ping/tools/list/tools/call 分发… |
+| `mcp-stdio-server` | `mcp-stdio-server` | stdio MCP 骨架（零宿主 import）：换行分帧（容忍 \r、UTF-8 跨 chunk）、JSON_RPC_ERROR_CODES… |
 | `pi-plugins-ecosystem` | `pi-plugins-ecosystem` | 生态入口（不是功能插件）：catalog.json 随包发布全部包的版本/种类/tier/依赖（由 registry.tsv 生成，--check 机检）… |
 
 装任意一个：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。

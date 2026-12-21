@@ -24,6 +24,40 @@ const run = (cmd, args, opts = {}) =>
 		}
 	});
 
+// 不依赖 npm/semver 包的最小 semver 校验：只覆盖本仓 dependencies 实际使用的 caret 范围（^x.y.z）。
+const parseVersion = (value) => {
+	const m = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(String(value));
+	assert.ok(m, `不是合法 semver：${JSON.stringify(value)}`);
+	return [Number(m[1]), Number(m[2]), Number(m[3])];
+};
+const compareVersion = (a, b) => {
+	for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
+	return 0;
+};
+/** caret 范围 `^x.y.z` ⇒ `[lower, upper)`；上限按 npm semver：major>0 抬 major，0.minor>0 抬 minor，0.0.x 抬 patch。 */
+const caretBounds = (range) => {
+	const m = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(String(range));
+	assert.ok(m, `dependencies 的范围不是 caret 形式（^x.y.z）：${JSON.stringify(range)}`);
+	const lower = [Number(m[1]), Number(m[2]), Number(m[3])];
+	const upper =
+		lower[0] > 0 ? [lower[0] + 1, 0, 0] : lower[1] > 0 ? [0, lower[1] + 1, 0] : [0, 0, lower[2] + 1];
+	return { lower, upper };
+};
+const satisfiesCaret = (version, range) => {
+	const v = parseVersion(version);
+	const { lower, upper } = caretBounds(range);
+	return compareVersion(v, lower) >= 0 && compareVersion(v, upper) < 0;
+};
+
+// 各工作区依赖里本包实际消费的 API 及其**首次随包发布**的版本。
+// 忘把 dependencies 下限抬到 API 首次版本 ⇒ 安装态会解析到旧版并在 import 时报
+// `does not provide an export named ...`；这条判别式断言离线即可发现。
+const DEPENDENCY_API_FLOORS = {
+	"mcp-stdio-server": { minVersion: "0.2.5", api: "textResult" },
+	"pi-plugin-kit": { minVersion: "0.6.13", api: "registerTsStrip / isTypeScriptUnsupported" },
+	"pi-session-registry": { minVersion: "0.1.0", api: "listPresence" },
+};
+
 test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 退出码 0，且 stderr 无类型剥离警告", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-wx-pack-"));
 	const prefix = join(root, "p");
@@ -54,25 +88,55 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 		// 工作区内部包（`mcp-stdio-server`）还没发布：`npm install --offline` 装不到它，降级路径也不会带。
 		// 按 npm 的布局把仓库里的同名 workspace 目录链接进临时前缀（`node_modules/<name> -> <repo>/../<name>`），
 		// 断言一条不改 —— 验的仍是「入口能在 node_modules 里跑起来」。
-		const declared = Object.keys(JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).dependencies ?? {});
-		// 工作区内部依赖（仓库目录里同名包）：`npm install --offline` 能用 npm 缓存装到时装的是注册表版本，
-		// 装不到（离线缓存不可用）时才由这里补链接。两条路径都必须让 node_modules 里有这两个包。
-		const workspaceDeps = declared.filter((name) => existsSync(join(dirname(repo), name, "package.json")));
+		//
+		// 注意判据边界：这条用例证明的是「当前源码打出的 tarball + 当前工作区依赖」在 node_modules 布局下能跑；
+		// 它**不证明**「已发布的依赖版本按声明范围可安装」——因为下面会把 npm 安装/缓存到的内部依赖替换成
+		// 工作区版本。那个发布面由 `bash scripts/check-release-face.sh --content`（同版本 tarball ↔ 本地 pack
+		// 逐字节对拍）与发布顺序（先发 kit/mcp，再发消费包）保证；同时下面会断言工作区版本满足声明的 semver 范围，
+		// 且声明下限不低于所消费 API 的首次版本，避免「版本没抬却全绿」。
+		const pkg = JSON.parse(readFileSync(join(prefix, "node_modules", "pi-wechat-gateway", "package.json"), "utf8"));
+		const declaredDeps = pkg.dependencies ?? {};
+		const workspaceDeps = Object.keys(declaredDeps).filter((name) => existsSync(join(dirname(repo), name, "package.json")));
 		assert.deepEqual(
 			workspaceDeps,
 			["mcp-stdio-server", "pi-plugin-kit", "pi-session-registry"],
 			"工作区内部依赖目前是 mcp-stdio-server + pi-plugin-kit + pi-session-registry（presence 读面转出它）；声明变了这里要跟着改",
 		);
 		for (const name of workspaceDeps) {
-			if (existsSync(join(prefix, "node_modules", name, "package.json"))) continue; // npm 已经装到
+			const range = declaredDeps[name];
+			const localManifest = JSON.parse(readFileSync(join(dirname(repo), name, "package.json"), "utf8"));
+			const localVersion = localManifest.version;
+			// (a) 本地 workspace 版本必须满足声明的 semver 范围（例如声明 ^0.6.13 而工作区还是 0.6.12 ⇒ 红）。
+			assert.equal(
+				satisfiesCaret(localVersion, range),
+				true,
+				`工作区 ${name}@${localVersion} 不满足声明范围 ${name}@${range}（发布包会解析不到兼容版本）`,
+			);
+			// (c) 声明下限必须 >= 本包消费的 API 首次版本；忘抬下限（例如仍写 ^0.2.4）⇒ 红。
+			const floor = DEPENDENCY_API_FLOORS[name];
+			assert.ok(floor, `${name} 缺少 API 首次版本登记（DEPENDENCY_API_FLOORS）；新增工作区依赖时补上`);
+			const { lower } = caretBounds(range);
+			assert.ok(
+				compareVersion(lower, parseVersion(floor.minVersion)) >= 0,
+				`${name} 声明范围 ${range} 的下限 ${lower.join(".")} 低于 ${floor.api} 首次版本 ${floor.minVersion}`,
+			);
+			const existingManifest = join(prefix, "node_modules", name, "package.json");
+			if (existsSync(existingManifest)) {
+				const installedVersion = JSON.parse(readFileSync(existingManifest, "utf8")).version;
+				if (!satisfiesCaret(installedVersion, range)) {
+					process.stderr.write(
+						`[npm-install.test] 安装/缓存到的 ${name}@${installedVersion} 不满足声明 ${range}，下面用工作区 ${localVersion} 替换（发布面可安装性不由此用例证明）\n`,
+					);
+				}
+			}
 			mkdirSync(join(prefix, "node_modules"), { recursive: true });
+			rmSync(join(prefix, "node_modules", name), { recursive: true, force: true });
 			symlinkSync(join(dirname(repo), name), join(prefix, "node_modules", name));
 		}
 		for (const name of workspaceDeps) {
 			assert.equal(existsSync(join(prefix, "node_modules", name, "package.json")), true, `${name} 必须能被装好的 CLI 解析到`);
 		}
 		assert.equal(existsSync(bin), true, `没有 bin 链接（${how}）`);
-		const pkg = JSON.parse(readFileSync(join(prefix, "node_modules", "pi-wechat-gateway", "package.json"), "utf8"));
 		assert.equal(pkg.bin["pi-wechat-gateway"], "bin/pi-wechat-gateway.mjs", "bin 必须指向包装器，不能是 .ts（Node 拒绝剥离 node_modules 下的 .ts）");
 		assert.equal(existsSync(join(prefix, "node_modules", "pi-wechat-gateway", "src", "main.ts")), true, "files 必须带上 src");
 		// vendored 协议层必须随包发布，且安装面不再有 openclaw 依赖
