@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 — 2026-12-21（发布面：依赖下限抬到 kit ^0.6.13 / mcp-stdio-server ^0.2.5）
+
+- `dependencies` 下限抬升：`pi-plugin-kit ^0.6.7 → ^0.6.13`（`bin/websearch.mjs` / `mcp-server.mjs` 使用 `registerTsStrip` / `isTypeScriptUnsupported`）、`mcp-stdio-server ^0.2.3 → ^0.2.5`（`mcp-server.mjs` 使用 `textResult`）。
+- 版本 `0.6.0 → 0.6.1`：无新增可见行为，仅让安装面能解析到含新导出的 provider 版本；用例 50 未变。
+
 ## 0.6.0 — 2026-12-19（去掉 jiti 依赖：包内 TS 源码加载改走 `stripTypeScriptTypes` loader）
 
 - **不再依赖 `jiti`**：新增 `bin/ts-strip-loader.mjs`（`node:module` 的 `stripTypeScriptTypes` load hook，照 `pi-wechat-gateway` 同款实现）；`bin/websearch.mjs` 与 `mcp-server.mjs` 启动时 `register()` 该 loader，再用原生 `import()`（`pathToFileURL`）加载 `src/*.ts`；两个入口的 shebang 加 `--disable-warning=ExperimentalWarning`。

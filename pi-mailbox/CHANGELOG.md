@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.3 — 2026-12-21（`/mailbox` 名册改调 `listPresence`，注明收紧口径）
+
+- `/mailbox` 名册扫描改调 `listPresence(presenceDir())`（复用 `pi-session-registry/lib`）：只列**心跳未过期且 pid+cwd 齐**的会话，坏 JSON / 非 json 静默跳过；目录缺失返回空名册（`[]`）而不是抛错。
+- 命令描述补明该口径，避免相对旧版内联扫描的静默行为变化：旧实现会把缺字段/心跳过期的条目也列出来。
+- 用例 154→155（新增空目录与坏 JSON 容错用例）。
+
 ## 0.14.2 — 2026-12-21（R5：拆分 drainInbox 为 claimOne/deliverClaimed/deliverPlan + 复用 ledger）
 
 - `src/delivery/drain.ts#drainInbox` 拆为 `claimOne()`（认领+单件过滤）、`deliverClaimed()`（投递/异步死信/放回）、`deliverPlan()`（按 planDelivery 结果编排），drainInbox 只留卫生+扫描+上下文装配。

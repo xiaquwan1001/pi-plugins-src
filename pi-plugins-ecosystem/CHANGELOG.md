@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.28 — 2026-12-21（catalog 刷新：P0 发布面修复 5 包版本同步）
+
+- `catalog.json` 版本同步：pi-plugin-kit 0.6.13 / mcp-stdio-server 0.2.5 / pi-web-search-local 0.6.1 / pi-wechat-gateway 0.11.1 / pi-mailbox 0.14.3 / 自版本 0.3.28；无代码变化；用例 23 未变。
+
 ## 0.3.27 — 2026-12-21（catalog 刷新：风险收口 R5/R6 8 包版本同步）
 
 - `catalog.json` 版本同步：pi-agent-handoff 0.14.2 / pi-session-integrity 0.10.11 / pi-mailbox 0.14.2 / pi-session-registry 0.1.9 / pi-auto-unattended 7.4.2 / pi-peer-agent 0.7.2 / pi-taskboard 0.4.2 / pi-project-rules 0.2.3 / 自版本 0.3.27；无代码变化；用例 23 未变。

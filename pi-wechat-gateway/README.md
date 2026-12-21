@@ -40,10 +40,10 @@ loginctl enable-linger $USER      # 开机即起 user manager，不随 logout �
 排障一行：`systemctl --user status pi-wechat-gateway` / `journalctl --user -u pi-wechat-gateway -n 50`。
 
 **发布顺序**：MCP 子命令的协议骨架来自工作区内部包 `mcp-stdio-server`，状态文件的原子写来自
-`pi-plugin-kit`（两者都在 `dependencies` 里用 caret 范围 `^x.y.z`，仅内部 API 不兼容变更时抬下限）。发布时必须**先发这两个包、再发本包**；直接
+`pi-plugin-kit`（两者都在 `dependencies` 里用 caret 范围 `^x.y.z`，内部 API 不兼容变更或采用新导出时抬下限）。发布时必须**先发这两个包、再发本包**；直接
 `npm publish` 本包会让安装态下 `pi-wechat-gateway mcp` 崩在 `Cannot find package 'mcp-stdio-server'`、
-所有子命令崩在 `Cannot find package 'pi-plugin-kit'`。`dependencies` 用 caret 范围（`mcp-stdio-server ^0.2.3` / `pi-plugin-kit ^0.6.7`）；
-只在内部 API 不兼容变更时抬下限，兼容补丁自动跟上。
+所有子命令崩在 `Cannot find package 'pi-plugin-kit'`。`dependencies` 用 caret 范围（`mcp-stdio-server ^0.2.5` / `pi-plugin-kit ^0.6.13`）；
+只在内部 API 不兼容变更或采用新导出时抬下限，兼容补丁自动跟上。
 
 不装 systemd 也行：`pi-wechat-gateway run` 前台跑（一个账号只能有一个长轮询）；`install` 在没有可用
 systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，不会留下起不来的单元。
