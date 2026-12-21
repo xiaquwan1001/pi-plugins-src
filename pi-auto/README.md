@@ -247,7 +247,8 @@ loop 关（默认）时即使显式设了 `PI_AUTO_IDLE_NUDGE` 也不排程、�
 | `PI_AUTO_LOOP` | `off`（默认关） | 最简 loop 开关：默认关；显式 `on`/`1`/`true`/`yes` 才开启续轮（其余值关闭，回落原 settle 路径）；只在 `keepAlive` + `completed` + 无等待件 + 未到交接线时生效（在 `agent_before_settle` 边界追加 `custom_message` 续轮草稿并 `continue:true`，非 nudge/wake） |
 | `PI_AUTO_ACTIVITY_TOUCH_MS` | `30000` | 「活动时间刷新」的节流：两次 `tool_execution_start` 间隔小于它就跳过这次 `touch`；`0` = 每次工具调用都刷新（别设负数，非法值回落默认） |
 | `PI_AUTO_HANDOFF_COOLDOWN_MS` | `600000`（10 min） | 交接冷却窗：上次交接后这段时间内不重复提醒/交接（防「阈值比新会话基线还低」时来回换会话）；`0` = 不冷却，空/非法回落默认 |
-| `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `1` / `0` | 上游错误结束后的重推次数（只对 `gateway` 类错误推；默认 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖）；`aborted`（人按 Esc）默认不推，显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推 1 次（按 generic 档，不受 gateway 闸门限制） |
+| `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `1` / `0` | 上游错误结束后的重推次数（只对 `gateway` 类错误推；默认 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖；另受 `PI_AUTO_ERROR_ATTEMPT_MAX` 总预算封顶）；`aborted`（人按 Esc）默认不推，显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推 1 次（按 generic 档，不受 gateway 闸门限制） |
+| `PI_AUTO_ERROR_ATTEMPT_MAX` | `8`（`(1+3)×(1+1)`） | 整条错误链允许的失败模型调用总数（原生 retry 尝试 + 轻推开启的新 run；轻推后新 run 的原生 retry 会重置，所以这里按总量封顶）；`0` = 不再排错误轻推；空/非法回落默认。成功回合、人工输入、`auto_switch off`、`session_tree`、`abort` 等边界清零 |
 | `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖**所有**错误轻推的延迟（调试用）。未设置时走分类退避表，别写空串 |
 | `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：默认 `auto` 仅 `auto_switch on`（keepAlive）的会话推；`always` 人工会话也推；`off` 一律不推（1/0/on/true/false 兼容） |
 | `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（例如 `litellm.APIConnectionError` / 断流 / 5xx / 429）的首推延迟；`0` = 立即推 |
@@ -266,17 +267,36 @@ loop 关（默认）时即使显式设了 `PI_AUTO_IDLE_NUDGE` 也不排程、�
 
 | 分类 | 判据（节选） | 处置 |
 |---|---|---|
-| `gateway` | `litellm.APIConnectionError`、`Connection error`、流中断、`ECONNRESET`、429/5xx、`overloaded` | **3s** 后推一条（默认最多 1 次）：明说「工具调用尚未执行 ⇒ 直接重发上一步，别重新规划」 |
-| `quota` | `out of budget`、`insufficient_quota`、`usage limit`、`ExceededBudget` | **不推**（终态，重推只会再撞一次），audit 记 `nudge-skip reason=quota` |
+| `gateway` | `litellm.APIConnectionError`、`Connection error`、流中断、`TransferEncodingError`、`not enough data to satisfy`、`ECONNRESET`、429/5xx、`overloaded`；以及原生 retry 可重试的 `provider finish_reason: error`、`provider stopped with: malformed_response`、`Returned an empty response`、`ResourceExhausted`、`provider ... temporarily unavailable` 等 | **3s** 后推一条（默认最多 1 次）：明说「工具调用尚未执行 ⇒ 直接重发上一步，别重新规划」 |
+| `quota` | `out of budget`、`insufficient_quota`、`usage limit`、`ExceededBudget`、`subscription_sharing_workplace_individual_usage_limit_exceeded`、`"code":"1308"`、Google AI Ultra allowance | **不推**（终态，重推只会再撞一次），audit 记 `nudge-skip reason=quota` |
 | `generic` | 其它（工具报错、模型输出坏、未知） | **不推**，audit 记 `nudge-skip reason=generic` |
 
-按 `PI_AUTO_NUDGE_MAX`（默认 `1`，设正数可覆盖，`0` = 关）有界；`aborted`（人按 Esc）默认不推，
-显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推（按 generic 档）。错误文本来自
-`agent_end.messages` 里最后一条 `assistant + stopReason=error` 的 `errorMessage`，分类结果写进
+判据与 pi-ai 1.10.0 `isRetryableAssistantError` **双向对齐**（`src/policy/error-class.ts`）：
+原生可重试但 pi-auto 曾漏判的形态已并入 `gateway`；pi-auto 独有的断流形态
+（`TransferEncodingError` / `not enough data to satisfy` / `litellm.APIError` / `MidStreamFallbackError` /
+裸 `Connection reset` / 裸 `stream disconnected`）保留为 `gateway`（原生 retry 不覆盖，删了会失去恢复路径）。
+
+**预算与顺序放大防线**：轻推会通过 `sendUserMessage` 开启新 run，而新 run 的原生 retry 计数会重置，
+单靠 `PI_AUTO_NUDGE_MAX` 不能约束「每条错误链实际调用了多少次模型」。pi-auto 侧另计整条错误链的失败调用数，
+以 `PI_AUTO_ERROR_ATTEMPT_MAX`（默认 `8 = (1+3)×(1+1)`）封顶；用尽写 `nudge-exhausted reason=attempt-budget`。
+成功回合、人工输入、开关 off、`session_tree`、`abort` 等边界统一清零错误链计数（`error-chain-reset`）。
+
+**取消/去重**：待响的 3s 轻推会在以下边界统一作废（`nudge-cancelled`）：用户/外部新输入（`reason=user-input`，
+`source=extension` 的自身投递不算）、`auto_switch off`（`clear-pending`）、`handoff`/`loop` 继续、
+`session_tree`、`abort`、`session_start` 等；`nudgeTimer` 已存在时也不叠加第二条。
+
+**触发点区分**：普通模型回合断流看最后一条 assistant 的 `stopReason=error`；压缩摘要走另一条
+`retryAssistantCall` 重试路径，失败时 pi 会发 `session_compact_failed`（pi-auto 记 `summary-failure`），
+settle 时以 `nudge-skip reason=summary` 跳过，不误推「网关断流重发上一步」。分支摘要失败在 pi 1.10.0
+还没有等价的扩展失败事件（只抛错不通知扩展），留待 core 侧补观测面。
+
+按 `PI_AUTO_NUDGE_MAX`（默认 `1`，设正数可覆盖，`0` = 关）与 `PI_AUTO_ERROR_ATTEMPT_MAX` 双闸有界；
+`aborted`（人按 Esc）默认不推，显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推（按 generic 档）。错误文本来自
+`agent_end.messages` 里最后一条 assistant 消息的 `stopReason=error` + `errorMessage`，分类结果写进
 `audit.log` 的 `errorClass` 字段，事后可核查「推了没、按哪档推的」。
 
 注意：`gateway` 类错误 pi 自己的 agent 级重试（`settings.retry`）也会先试，两条路径不冲突 ——
-轻推只负责「整轮重试也用尽之后，让人/AI 知道该重发而不是重新规划」。
+轻推只负责「整轮重试也用尽之后，让人/AI 知道该重发而不是重新规划」；两层的顺序放大由上面的总预算封顶。
 
 ## 跨天 / 会话没开时的「到点提醒」
 
@@ -316,7 +336,7 @@ pi install npm:pi-auto-unattended
 ## 验证
 
 ```bash
-npm test          # node --test：164 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/会话归属/结构不变量）
+npm test          # node --test：154 个用例（投递/开关/idle/交接/brief/计时器/夜间/后台命令/reload 后重排/交棒确认/会话归属/结构不变量/错误轻推判据与预算）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```
