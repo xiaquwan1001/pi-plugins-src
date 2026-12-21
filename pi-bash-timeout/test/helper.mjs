@@ -7,6 +7,8 @@ export const TIMEOUT_ENV_KEYS = [
 	"PI_BASH_TIMEOUT_DEFAULT_SEC",
 	"PI_BASH_TIMEOUT_MAX_SEC",
 	"PI_BASH_TIMEOUT_LONG_SEC",
+	"PI_BASH_IDLE_TIMEOUT_SEC",
+	"PI_BASH_WARN_BEFORE_SEC",
 	"PI_BASH_TIMEOUT_OFF",
 	"PI_BASH_LONG",
 ];
@@ -59,11 +61,59 @@ export function makeSandbox() {
 	};
 }
 
-export function createFakePi({ settings = {} } = {}) {
+export function createFakePi({
+	settings = {},
+	bashSource = { path: "builtin:bash", source: "builtin", scope: "user", origin: "package" },
+	omitBash = false,
+	omitGetAllTools = false,
+	registerToolThrows = false,
+	registerToolNoop = false,
+	registerToolSourcePath = "test:pi-bash-timeout",
+} = {}) {
 	const handlers = new Map();
-	return {
+	const tools = omitBash
+		? []
+		: [
+				{
+					name: "bash",
+					description: "builtin bash",
+					parameters: { type: "object", properties: {} },
+					sourceInfo: bashSource,
+				},
+			];
+	const registeredTools = [];
+	const pi = {
+		settings,
+		tools,
+		registeredTools,
 		getSettings() {
 			return settings;
+		},
+		getAllTools() {
+			return tools.map((tool) => ({ ...tool }));
+		},
+		getActiveTools() {
+			return tools.map((tool) => tool.name);
+		},
+		registerTool(definition) {
+			registeredTools.push(definition);
+			if (registerToolThrows) throw new Error("registerTool failed");
+			if (registerToolNoop) return;
+			const entry = {
+				name: definition.name,
+				description: definition.description,
+				parameters: definition.parameters,
+				promptGuidelines: definition.promptGuidelines,
+				sourceInfo: {
+					path: registerToolSourcePath,
+					source: "local",
+					scope: "user",
+					origin: "package",
+				},
+			};
+			const index = tools.findIndex((tool) => tool.name === definition.name);
+			if (index >= 0) tools[index] = entry;
+			else tools.push(entry);
 		},
 		on(event, handler) {
 			if (!handlers.has(event)) handlers.set(event, []);
@@ -79,9 +129,16 @@ export function createFakePi({ settings = {} } = {}) {
 			return last;
 		},
 	};
+	if (omitGetAllTools) delete pi.getAllTools;
+	return pi;
 }
 
-export function createCtx({ sessionId = "sess-1", cwd = process.cwd(), notifications = [] } = {}) {
+export function createCtx({
+	sessionId = "sess-1",
+	cwd = process.cwd(),
+	notifications = [],
+	statuses = [],
+} = {}) {
 	return {
 		cwd,
 		mode: "print",
@@ -89,12 +146,17 @@ export function createCtx({ sessionId = "sess-1", cwd = process.cwd(), notificat
 		sessionManager: {
 			getSessionId: () => sessionId,
 			getCwd: () => cwd,
+			getSessionFile: () => undefined,
 		},
 		ui: {
 			notify(message, level) {
 				notifications.push({ message, level });
 			},
+			setStatus(key, text) {
+				statuses.push({ key, text });
+			},
 		},
 		notifications,
+		statuses,
 	};
 }

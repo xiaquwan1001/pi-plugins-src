@@ -364,3 +364,181 @@ test("extension：user_bash 把 pi.getSettings().shellPath 传给 createLocalBas
 		box.cleanup();
 	}
 });
+
+test("extension：idle>0 ⇒ session_start 用完整 bash 定义覆写恰好一次；idle=0 与 OFF 不覆写", async () => {
+	const box = makeSandbox();
+	try {
+		const enabled = createFakePi();
+		registerExtension(enabled);
+		const notifications = [];
+		const statuses = [];
+		const ctx = createCtx({ cwd: box.cwd, notifications, statuses });
+		await enabled.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+		await enabled.emit("session_start", { type: "session_start", reason: "reload" }, ctx);
+		assert.equal(enabled.registeredTools.length, 1, "整个扩展实例只注册一次 bash 覆写");
+		const registered = enabled.registeredTools[0];
+		assert.equal(registered.name, "bash");
+		assert.ok(registered.promptSnippet && /bash/i.test(registered.promptSnippet), "保留内置 promptSnippet");
+		assert.ok(Array.isArray(registered.promptGuidelines) && registered.promptGuidelines.length > 0);
+		assert.equal(registered.parameters?.type, "object");
+		assert.ok(enabled.getActiveTools().includes("bash"));
+		assert.ok(statuses.some((entry) => /生效/.test(entry.text ?? "")), "状态栏显示 idle 生效");
+		assert.equal(notifications.length, 0, "启用成功不额外 notify");
+		assert.equal(box.readAudit().length, 0, "启用成功不额外审计");
+
+		// idle=0：不覆写 bash、不报冲突
+		box.setEnv({ PI_BASH_IDLE_TIMEOUT_SEC: "0" });
+		const disabled = createFakePi();
+		registerExtension(disabled);
+		const disabledCtx = createCtx({ cwd: box.cwd });
+		await disabled.emit("session_start", { type: "session_start", reason: "startup" }, disabledCtx);
+		assert.equal(disabled.registeredTools.length, 0);
+		assert.equal(disabled.getAllTools().find((tool) => tool.name === "bash").sourceInfo.path, "builtin:bash");
+		assert.equal(disabledCtx.notifications.length, 0);
+		assert.equal(box.readAudit().filter((line) => line.kind === "bash-idle-conflict").length, 0);
+
+		// OFF=1：同样不覆写
+		box.setEnv({ PI_BASH_IDLE_TIMEOUT_SEC: undefined, PI_BASH_TIMEOUT_OFF: "1" });
+		const offPi = createFakePi();
+		registerExtension(offPi);
+		const offCtx = createCtx({ cwd: box.cwd });
+		await offPi.emit("session_start", { type: "session_start", reason: "startup" }, offCtx);
+		assert.equal(offPi.registeredTools.length, 0);
+		assert.equal(offCtx.notifications.length, 0);
+
+		// 热启用：先 idle=0 不注册，之后 env 改回正数再 session_start ⇒ 注册一次
+		box.setEnv({ PI_BASH_TIMEOUT_OFF: "1", PI_BASH_IDLE_TIMEOUT_SEC: "0" });
+		const hotPi = createFakePi();
+		registerExtension(hotPi);
+		const hotCtx = createCtx({ cwd: box.cwd });
+		await hotPi.emit("session_start", { type: "session_start", reason: "startup" }, hotCtx);
+		assert.equal(hotPi.registeredTools.length, 0);
+		box.setEnv({ PI_BASH_TIMEOUT_OFF: undefined, PI_BASH_IDLE_TIMEOUT_SEC: "30" });
+		await hotPi.emit("session_start", { type: "session_start", reason: "reload" }, hotCtx);
+		assert.equal(hotPi.registeredTools.length, 1);
+	} finally {
+		box.cleanup();
+	}
+});
+
+test("extension：bash 来源冲突 / 注册失败 / 无法确认 ⇒ warning + setStatus 未生效 + 审计 bash-idle-conflict，不覆盖他人", async () => {
+	const box = makeSandbox();
+	try {
+		// 已被别的扩展占用：预检即停手，不调用 registerTool
+		const occupied = createFakePi({
+			bashSource: { path: "test:other-extension", source: "local", scope: "user", origin: "package" },
+		});
+		registerExtension(occupied);
+		const occupiedCtx = createCtx({ cwd: box.cwd });
+		await occupied.emit("session_start", { type: "session_start", reason: "startup" }, occupiedCtx);
+		assert.equal(occupied.registeredTools.length, 0, "不覆盖他人 bash 工具");
+		assert.equal(occupied.getAllTools()[0].sourceInfo.path, "test:other-extension");
+		assert.ok(occupiedCtx.notifications.some((note) => note.level === "warning" && /未生效/.test(note.message)));
+		assert.ok(occupiedCtx.statuses.some((entry) => /未生效/.test(entry.text ?? "")));
+		const conflictAudits = box.readAudit().filter((line) => line.kind === "bash-idle-conflict");
+		assert.equal(conflictAudits.length, 1);
+		assert.match(conflictAudits[0].reason, /已被其他扩展占用/);
+		assert.equal(conflictAudits[0].bashPath, "test:other-extension");
+		// 再次 session_start 不重复 notify/audit/status
+		await occupied.emit("session_start", { type: "session_start", reason: "reload" }, occupiedCtx);
+		assert.equal(occupiedCtx.notifications.length, 1);
+		assert.equal(occupiedCtx.statuses.length, 1);
+		assert.equal(box.readAudit().filter((line) => line.kind === "bash-idle-conflict").length, 1);
+
+		// getAllTools 不可用 ⇒ 无法确认
+		const blind = createFakePi({ omitGetAllTools: true });
+		registerExtension(blind);
+		const blindCtx = createCtx({ cwd: box.cwd });
+		await blind.emit("session_start", { type: "session_start", reason: "startup" }, blindCtx);
+		assert.equal(blind.registeredTools.length, 0);
+		assert.ok(blindCtx.notifications.some((note) => /未生效/.test(note.message)));
+		assert.ok(box.readAudit().some((line) => line.kind === "bash-idle-conflict" && /无法确认/.test(line.reason)));
+
+		// 注册失败 ⇒ 不静默假装生效
+		const failing = createFakePi({ registerToolThrows: true });
+		registerExtension(failing);
+		const failingCtx = createCtx({ cwd: box.cwd });
+		await failing.emit("session_start", { type: "session_start", reason: "startup" }, failingCtx);
+		assert.equal(failing.registeredTools.length, 1);
+		assert.ok(failingCtx.notifications.some((note) => /注册 bash 覆写失败/.test(note.message)));
+		assert.ok(failingCtx.statuses.some((entry) => /未生效/.test(entry.text ?? "")));
+
+		// 注册静默无效（post-check 仍 builtin）⇒ 报冲突
+		const noop = createFakePi({ registerToolNoop: true });
+		registerExtension(noop);
+		const noopCtx = createCtx({ cwd: box.cwd });
+		await noop.emit("session_start", { type: "session_start", reason: "startup" }, noopCtx);
+		assert.ok(noopCtx.notifications.some((note) => /覆写后 bash 来源不是本扩展/.test(note.message)));
+		assert.ok(box.readAudit().some((line) => line.kind === "bash-idle-conflict" && /覆写后/.test(line.reason)));
+	} finally {
+		box.cleanup();
+	}
+});
+
+test("extension：tool_result 的 idle-kill 标记走 idle recovery note（不落入 timeout 分类），保留 details/structuredContent", async () => {
+	const box = makeSandbox();
+	try {
+		const { pi, ctx, notifications } = setup(box);
+		await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+		await pi.emit("tool_call", toolCallEvent("call_idle", { command: "sleep 999" }), ctx);
+		const details = { truncation: null };
+		const structuredContent = { output: "", exit_code: 137 };
+		const killText = "[pi-bash-timeout] idle-kill: 连续无输出达到 600s，已终止命令并清理进程组（exit 137）";
+		const result = await pi.emit(
+			"tool_result",
+			toolResultEvent("call_idle", [{ type: "text", text: killText }], {
+				isError: true,
+				details,
+				structuredContent,
+			}),
+			ctx,
+		);
+		assert.ok(result);
+		assert.equal(result.content.length, 2);
+		assert.deepEqual(result.content[0], { type: "text", text: killText });
+		assert.match(result.content[1].text, /idle 看门狗/);
+		assert.match(result.content[1].text, /137/);
+		assert.doesNotMatch(result.content[1].text, /已按 1800s 上限终止/);
+		assert.deepEqual(result.details, details);
+		assert.deepEqual(result.structuredContent, structuredContent);
+		assert.equal(box.readAudit().filter((line) => line.kind === "bash-timeout-timeout").length, 0);
+		assert.equal(notifications.some((note) => /超过 1800s 上限/.test(note.message)), false);
+	} finally {
+		box.cleanup();
+	}
+});
+
+test("extension：user_bash 单 handler 接线 idle 看门狗（idle=1s 杀静默 sleep ⇒ 137 非 124）+ 审计/通知一次", async () => {
+	const box = makeSandbox();
+	try {
+		box.setEnv({ PI_BASH_IDLE_TIMEOUT_SEC: "1", PI_BASH_WARN_BEFORE_SEC: "0", PI_BASH_TIMEOUT_DEFAULT_SEC: "30" });
+		const { pi, ctx, notifications } = setup(box);
+		await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+		const result = await pi.emit(
+			"user_bash",
+			{ type: "user_bash", command: "sleep 5", excludeFromContext: false, cwd: box.cwd },
+			ctx,
+		);
+		assert.ok(result && typeof result.operations?.exec === "function");
+		const chunks = [];
+		const started = Date.now();
+		const execResult = await result.operations.exec("sleep 5", box.cwd, {
+			onData: (data) => chunks.push(String(data)),
+		});
+		const elapsed = Date.now() - started;
+		assert.deepEqual(execResult, { exitCode: 137 });
+		assert.ok(elapsed < 4000, `应在 1s idle 附近结束（实得 ${elapsed}ms）`);
+		assert.match(chunks.join(""), /\[pi-bash-timeout\] idle-kill/);
+		assert.doesNotMatch(chunks.join(""), /1s 上限终止/);
+		const audits = box.readAudit();
+		assert.equal(audits.filter((line) => line.kind === "bash-timeout-timeout").length, 0);
+		const killAudit = audits.find((line) => line.kind === "bash-idle-kill");
+		assert.ok(killAudit);
+		assert.equal(killAudit.via, "user_bash");
+		assert.equal(killAudit.exitCode, 137);
+		assert.equal(killAudit.idleSec, 1);
+		assert.ok(notifications.some((note) => note.level === "warning" && /idle 看门狗终止/.test(note.message)));
+	} finally {
+		box.cleanup();
+	}
+});

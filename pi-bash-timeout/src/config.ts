@@ -6,7 +6,8 @@
  *
  * 任何非法值都不许变成「无上限」：非法/≤0/NaN/非数字一律回落上一层值（最终默认），
  * 并产出一条 issue 给扩展在启动时 `ctx.ui.notify` + 审计。项目配置试图放大（default/long/max
- * 变大，或 off false→true）记一条 `source:"project"` 的 issue（文案含「只能收紧不能放宽」）并忽略该键。
+ * 变大，off false→true，idle 变大或 0 关闭看门狗，warn 变大）记一条 `source:"project"` 的
+ * issue（文案含「只能收紧不能放宽」）并忽略该键。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,10 +16,14 @@ import { agentDir, fileMtimeMs } from "pi-plugin-kit";
 export const DEFAULT_TIMEOUT_SEC = 1800;
 export const DEFAULT_MAX_SEC = 21600;
 export const DEFAULT_LONG_SEC = 14400;
+export const DEFAULT_IDLE_SEC = 600;
+export const DEFAULT_WARN_BEFORE_SEC = 60;
 
 export const ENV_DEFAULT = "PI_BASH_TIMEOUT_DEFAULT_SEC";
 export const ENV_MAX = "PI_BASH_TIMEOUT_MAX_SEC";
 export const ENV_LONG = "PI_BASH_TIMEOUT_LONG_SEC";
+export const ENV_IDLE = "PI_BASH_IDLE_TIMEOUT_SEC";
+export const ENV_WARN = "PI_BASH_WARN_BEFORE_SEC";
 export const ENV_OFF = "PI_BASH_TIMEOUT_OFF";
 export const ENV_LONG_FLAG = "PI_BASH_LONG";
 
@@ -34,7 +39,11 @@ export interface BashTimeoutConfig {
 	defaultSec: number;
 	maxSec: number;
 	longSec: number;
-	/** 仅显式豁免：为 true 时不注入默认上限；显式 timeout 仍受 maxSec 上限约束。 */
+	/** 无输出静默看门狗阈值（秒）；0 = 显式关闭 idle 看门狗（不覆写 bash）。 */
+	idleTimeoutSec: number;
+	/** idle 到点前多少秒先警告一次；解析后保证 ≤ idle/2（idle=0 时为 0）。 */
+	warnBeforeSec: number;
+	/** 仅显式豁免：为 true 时不注入默认上限、也不启用 idle 看门狗；显式 timeout 仍受 maxSec 上限约束。 */
 	off: boolean;
 }
 
@@ -59,13 +68,15 @@ export interface LoadConfigOptions {
 	readText?: (path: string) => string | undefined;
 }
 
-export const ENV_KEYS = [ENV_DEFAULT, ENV_MAX, ENV_LONG, ENV_OFF] as const;
+export const ENV_KEYS = [ENV_DEFAULT, ENV_MAX, ENV_LONG, ENV_IDLE, ENV_WARN, ENV_OFF] as const;
 
 export function defaultConfig(): BashTimeoutConfig {
 	return {
 		defaultSec: DEFAULT_TIMEOUT_SEC,
 		maxSec: DEFAULT_MAX_SEC,
 		longSec: DEFAULT_LONG_SEC,
+		idleTimeoutSec: DEFAULT_IDLE_SEC,
+		warnBeforeSec: DEFAULT_WARN_BEFORE_SEC,
 		off: false,
 	};
 }
@@ -76,6 +87,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** 合法秒数：有限正数且不超过宿主硬上限；其余（含 0/负/NaN/非数字/字符串坏值）返回 undefined。 */
 export function parseSeconds(raw: unknown): number | undefined {
+	const n = parseFiniteSeconds(raw);
+	if (n === undefined || n <= 0) return undefined;
+	return n;
+}
+
+/** 非负秒数（idle/warn 允许 0 = 关闭）：其余（负数/NaN/非数字/超上限）返回 undefined。 */
+export function parseNonNegativeSeconds(raw: unknown): number | undefined {
+	const n = parseFiniteSeconds(raw);
+	if (n === undefined || n < 0) return undefined;
+	return n;
+}
+
+function parseFiniteSeconds(raw: unknown): number | undefined {
 	let n: number;
 	if (typeof raw === "number") n = raw;
 	else if (typeof raw === "string") {
@@ -83,8 +107,16 @@ export function parseSeconds(raw: unknown): number | undefined {
 		if (text === "") return undefined;
 		n = Number(text);
 	} else return undefined;
-	if (!Number.isFinite(n) || n <= 0 || n > MAX_HOST_TIMEOUT_SEC) return undefined;
+	if (!Number.isFinite(n) || n > MAX_HOST_TIMEOUT_SEC) return undefined;
 	return n;
+}
+
+/** warn 提前量：idle 关闭（0）时一律为 0；否则不超过 idle/2。 */
+export function clampWarnBeforeSec(idleTimeoutSec: number, warnBeforeSec: number): number {
+	if (!(idleTimeoutSec > 0)) return 0;
+	const max = idleTimeoutSec / 2;
+	if (!Number.isFinite(warnBeforeSec) || warnBeforeSec <= 0) return 0;
+	return Math.min(warnBeforeSec, max);
 }
 
 /** 真值 env 开关：只认 1/true/yes/on（大小写不敏感、trim）；其余返回 undefined。 */
@@ -107,11 +139,15 @@ function isAbsent(raw: unknown): boolean {
 
 const SEC_KEYS = ["defaultSec", "maxSec", "longSec"] as const;
 type SecKey = (typeof SEC_KEYS)[number];
-const KEY_OF_ENV: Record<string, SecKey> = {
+type NumericFieldKey = SecKey | "idleTimeoutSec" | "warnBeforeSec";
+const KEY_OF_ENV: Record<string, NumericFieldKey> = {
 	[ENV_DEFAULT]: "defaultSec",
 	[ENV_MAX]: "maxSec",
 	[ENV_LONG]: "longSec",
+	[ENV_IDLE]: "idleTimeoutSec",
+	[ENV_WARN]: "warnBeforeSec",
 };
+const NON_NEGATIVE_ENV_KEYS = new Set<string>([ENV_IDLE, ENV_WARN]);
 
 function describeValue(value: unknown): string {
 	if (typeof value === "string") return value.trim().slice(0, 40);
@@ -154,6 +190,58 @@ function applyNumericLayer(
 			continue;
 		}
 		config[key] = parsed;
+	}
+	// 阶段 2：idle 阈值 0 = 关闭看门狗（放松），项目配置把它从正数改成 0 视同放宽。
+	if ("idleTimeoutSec" in raw) {
+		const value = raw.idleTimeoutSec;
+		const parsed = parseNonNegativeSeconds(value);
+		if (parsed === undefined) {
+			issues.push({
+				source,
+				field: "idleTimeoutSec",
+				value,
+				fallback: config.idleTimeoutSec,
+				message: `idleTimeoutSec 非法（${describeValue(value)}），已回落 ${config.idleTimeoutSec}`,
+			});
+		} else {
+			// 0 表示关闭看门狗：从关闭改为正数是收紧（启用），从正数改为 0 或变大才是放宽。
+			const relaxes =
+				config.idleTimeoutSec > 0 && (parsed === 0 || parsed > config.idleTimeoutSec);
+			if (source === "project" && relaxes) {
+				issues.push({
+					source,
+					field: "idleTimeoutSec",
+					value: parsed,
+					fallback: config.idleTimeoutSec,
+					message: `项目配置只能收紧不能放宽：idleTimeoutSec=${parsed} 相对当前 ${config.idleTimeoutSec} 放宽/关闭了看门狗，已拒`,
+				});
+			} else {
+				config.idleTimeoutSec = parsed;
+			}
+		}
+	}
+	if ("warnBeforeSec" in raw) {
+		const value = raw.warnBeforeSec;
+		const parsed = parseNonNegativeSeconds(value);
+		if (parsed === undefined) {
+			issues.push({
+				source,
+				field: "warnBeforeSec",
+				value,
+				fallback: config.warnBeforeSec,
+				message: `warnBeforeSec 非法（${describeValue(value)}），已回落 ${config.warnBeforeSec}`,
+			});
+		} else if (source === "project" && parsed > config.warnBeforeSec) {
+			issues.push({
+				source,
+				field: "warnBeforeSec",
+				value: parsed,
+				fallback: config.warnBeforeSec,
+				message: `项目配置只能收紧不能放宽：warnBeforeSec=${parsed} > ${config.warnBeforeSec}，已拒`,
+			});
+		} else {
+			config.warnBeforeSec = parsed;
+		}
 	}
 	if (!("off" in raw)) return;
 	const off = raw.off;
@@ -222,7 +310,7 @@ export function resolveConfigFromSources(input: {
 		const raw = env?.[key];
 		if (isAbsent(raw)) continue;
 		const field = KEY_OF_ENV[key];
-		const parsed = parseSeconds(raw);
+		const parsed = NON_NEGATIVE_ENV_KEYS.has(key) ? parseNonNegativeSeconds(raw) : parseSeconds(raw);
 		if (parsed === undefined) {
 			issues.push({
 				source: "env",
@@ -264,6 +352,20 @@ export function resolveConfigFromSources(input: {
 			});
 			config[key] = config.maxSec;
 		}
+	}
+	// 关系约束：idle=0 时 warn 归零（看门狗关闭，不留无意义的提前量）；否则 warn ≤ idle/2。
+	if (config.idleTimeoutSec === 0) {
+		config.warnBeforeSec = 0;
+	} else if (config.warnBeforeSec > config.idleTimeoutSec / 2) {
+		const clamped = config.idleTimeoutSec / 2;
+		issues.push({
+			source: "relation",
+			field: "warnBeforeSec",
+			value: config.warnBeforeSec,
+			fallback: clamped,
+			message: `warnBeforeSec=${config.warnBeforeSec} 超过 idleTimeoutSec/2=${clamped}，已压到 ${clamped}`,
+		});
+		config.warnBeforeSec = clamped;
 	}
 	return { config, issues };
 }
