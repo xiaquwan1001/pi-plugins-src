@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 — 2026-12-21
+
+- 普通默认注入（`timeout` 未设）不再追加到 `tool_result` 的模型可见回执，改为同会话首次默认注入时 `ctx.ui.notify(..., "info")` 只提醒用户（`formatDefaultInjectNotice`）；非法值回落仍保留模型可见提示（`formatVerdictNote`）；用例 61 未变。
+- 移除 idle 看门狗「生效/关闭/未生效」的 `ctx.ui.setStatus` 常驻状态栏写入（它是单次命令行为，不常驻状态）；冲突仍 `ctx.ui.notify` warning + 审计 `bash-idle-conflict`。
+
 ## 0.2.1 — 2026-12-21
 
 - 文档同步：README 标注 npm 名 `pi-bash-timeout-guard` 已发布 0.2.1 及安装方式（无行为变化；用例 61 未变）。

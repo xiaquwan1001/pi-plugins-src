@@ -139,6 +139,6 @@ python3 build.py --check
 proj-audit --check                # FAIL=0
 ```
 
-npm 名 `pi-bash-timeout-guard@0.2.1`（`pi-bash-timeout` 已被他人占用并已发布且 content 对拍一致）；尚未写入 `~/.pi/agent/settings.json`；试用可用 `pi -e ./pi-bash-timeout` 或 `pi install npm:pi-bash-timeout-guard@0.2.1`。
+npm 名 `pi-bash-timeout-guard@0.2.2`（`pi-bash-timeout` 已被他人占用并已发布且 content 对拍一致）；尚未写入 `~/.pi/agent/settings.json`；试用可用 `pi -e ./pi-bash-timeout` 或 `pi install npm:pi-bash-timeout-guard@0.2.2`。
 
 > 启用前冒烟：阶段 2 的宿主覆盖链路（`session_start` → `pi.registerTool` → `getAllTools()` 后验）已按宿主 1.10.0 源码核对，尚未在真机 `pi -e` 会话里端到端实测；启用前建议先 `pi -e ./pi-bash-timeout` 冒烟并确认无 `bash-idle-conflict` 审计、状态栏无 idle 看门狗常驻状态。
