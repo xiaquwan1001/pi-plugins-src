@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 7.4.3 — 2026-12-21（human 字段契约收紧：仅收已实证人工门、禁写推测）
+
+- `auto_switch` 的 `human` 参数描述与 README：只收已实证且物理/权限上必须人做的阻塞项（写清证据与具体动作）；禁写单次探测失败推测（如设备没插/需上电，应写 todo/next 并标待核实）；不改变 next marker 字段形状。
+- 新增 N6b 描述断言用例；用例 143→144。
+
 ## 7.4.2 — 2026-12-21（R6：contract.d.mts 补齐 v3 waiting 导出声明 + 导出对拍机检；删历史设计稿）
 
 - `src/contract.d.mts` 补 5 个 v3 waiting 运行时导出声明（`WAITING_GRACE_MS`/`pruneWaiting`/`readWaitingBySessionEnvelope`/`waitingBySessionDir`/`waitingBySessionPath`），与 `src/contract.ts` 对齐。

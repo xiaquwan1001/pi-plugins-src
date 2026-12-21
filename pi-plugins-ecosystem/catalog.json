@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.29",
+      "version": "0.3.30",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -95,7 +95,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.4.2",
+      "version": "7.4.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -191,7 +191,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.14.2",
+      "version": "0.14.3",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [

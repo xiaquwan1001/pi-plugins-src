@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.30 — 2026-12-21（catalog 刷新：pi-auto 7.4.3 / pi-agent-handoff 0.14.3 同步）
+
+- `catalog.json` 版本同步：pi-auto-unattended 7.4.3 / pi-agent-handoff 0.14.3 / 自版本 0.3.30；无代码变化；用例 23 未变。
+
 ## 0.3.29 — 2026-12-21（catalog 刷新：pi-mailbox 0.14.4 版本同步）
 
 - `catalog.json` 版本同步：pi-mailbox 0.14.4 / 自版本 0.3.29；无代码变化；用例 23 未变。
