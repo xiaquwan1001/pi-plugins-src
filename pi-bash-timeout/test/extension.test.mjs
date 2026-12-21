@@ -1,6 +1,8 @@
 // pi-bash-timeout 扩展钩子（假 pi/ctx）：tool_call 注入/cap/long/invalid、tool_result 提示与原结构保留、
 // 并行/乱序/嵌套不串号、session 隔离与清理、配置非法只报一次、user_bash 返回 operations。
 import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 import registerExtension from "../extensions/pi-bash-timeout.ts";
@@ -279,17 +281,85 @@ test("extension：PI_BASH_TIMEOUT_OFF=1 下非法 timeout 被删键（不让宿�
 	}
 });
 
-test("extension：user_bash 返回包了 operations 的对象（exec 可调用且按 policy 注入 timeout）", async () => {
+test("extension：配置路径是目录 ⇒ session_start/tool_call 不抛错、回落默认 1800、warning + 审计一次", async () => {
 	const box = makeSandbox();
 	try {
+		mkdirSync(join(box.agentDir, "bash-timeout.json"));
+		const { pi, ctx, notifications } = setup(box);
+		await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+		assert.equal(notifications.length, 1);
+		assert.equal(notifications[0].level, "warning");
+		assert.match(notifications[0].message, /读取失败/);
+		const audits = box.readAudit();
+		assert.equal(audits.length, 1);
+		assert.equal(audits[0].kind, "bash-timeout-invalid");
+		assert.equal(audits[0].source, "config");
+		assert.equal(audits[0].issues[0].source, "user");
+		assert.match(audits[0].issues[0].message, /读取失败/);
+
+		const event = toolCallEvent("call_dir_cfg", { command: "echo hi" });
+		await pi.emit("tool_call", event, ctx);
+		assert.equal(event.input.timeout, 1800);
+		await pi.emit("session_start", { type: "session_start", reason: "reload" }, ctx);
+		assert.equal(notifications.length, 1);
+		assert.equal(box.readAudit().length, 1);
+	} finally {
+		box.cleanup();
+	}
+});
+
+test("extension：user_bash 返回 operations，exec 真按 policy 注入默认 timeout（1s 集成）", async () => {
+	const box = makeSandbox();
+	try {
+		box.setEnv({ PI_BASH_TIMEOUT_DEFAULT_SEC: "1" });
 		const { pi, ctx } = setup(box);
 		await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+		const result = await pi.emit(
+			"user_bash",
+			{ type: "user_bash", command: "sleep 5", excludeFromContext: false, cwd: box.cwd },
+			ctx,
+		);
+		assert.ok(result && typeof result.operations?.exec === "function");
+
+		const chunks = [];
+		const started = Date.now();
+		const execResult = await result.operations.exec("sleep 5", box.cwd, {
+			onData: (data) => chunks.push(String(data)),
+		});
+		const elapsed = Date.now() - started;
+		assert.deepEqual(execResult, { exitCode: 124 });
+		assert.ok(elapsed < 4000, `应在注入的 1s 超时附近结束（实得 ${elapsed}ms）`);
+		assert.match(chunks.join(""), /\[bash-timeout\].*1s 上限终止/);
+		const timeoutAudit = box.readAudit().find((line) => line.kind === "bash-timeout-timeout");
+		assert.ok(timeoutAudit);
+		assert.equal(timeoutAudit.via, "user_bash");
+		assert.equal(timeoutAudit.effective, 1);
+	} finally {
+		box.cleanup();
+	}
+});
+
+test("extension：user_bash 把 pi.getSettings().shellPath 传给 createLocalBashOperations（真实子进程验证）", async () => {
+	const box = makeSandbox();
+	try {
+		const shellPath = join(box.root, "custom-shell.sh");
+		writeFileSync(shellPath, '#!/bin/sh\necho CUSTOM_SHELL_MARKER\nexec /bin/sh "$@"\n');
+		chmodSync(shellPath, 0o755);
+		const pi = createFakePi({ settings: { shellPath } });
+		registerExtension(pi);
+		const ctx = createCtx({ sessionId: "sess-shell", cwd: box.cwd });
 		const result = await pi.emit(
 			"user_bash",
 			{ type: "user_bash", command: "echo hi", excludeFromContext: false, cwd: box.cwd },
 			ctx,
 		);
-		assert.ok(result && typeof result.operations?.exec === "function");
+		const chunks = [];
+		const execResult = await result.operations.exec("echo hi", box.cwd, {
+			onData: (data) => chunks.push(String(data)),
+		});
+		assert.equal(execResult.exitCode, 0);
+		assert.match(chunks.join(""), /CUSTOM_SHELL_MARKER/);
+		assert.match(chunks.join(""), /hi/);
 	} finally {
 		box.cleanup();
 	}

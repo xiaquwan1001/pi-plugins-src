@@ -7,8 +7,8 @@
  *   - 显式有效 > `maxSec` ⇒ `cap` 到 `maxSec`。
  *   - `#pi:long`（仅命令首部、引号/heredoc 内不算）或 env `PI_BASH_LONG=1` ⇒ `long` 档；
  *     显式 timeout 仍优先，且受 `maxSec` 上限约束。
- *   - `off`（`PI_BASH_TIMEOUT_OFF=1`）是显式豁免：只关掉默认注入，显式 timeout 仍会被 cap，
- *     哨兵仍给 long 档（不能默认无限）。
+ *   - `off`（`PI_BASH_TIMEOUT_OFF=1`）是显式关闭默认注入：未设 timeout 即不注入（无上限，
+ *     `effectiveTimeoutSec: undefined`）；显式 timeout 仍会被 cap，哨兵仍给 long 档。
  */
 import { maskQuoted } from "pi-bash-guard";
 import { isLongFlagOn, parseSeconds } from "./config.ts";
@@ -58,9 +58,9 @@ function describeValue(value: unknown): string {
 }
 
 /**
- * 只认命令位置（首个非空白 token）的 `#pi:long`：先抹掉引号内容与 heredoc 正文（复用
- * pi-bash-guard#maskQuoted），所以 `echo "#pi:long"`、`cat <<EOF\n#pi:long\nEOF`、
- * `echo hi #pi:long` 都不算。
+ * 只认命令位置（首个非空白 token）的 `#pi:long`：主判据是 `^` 首 token 锚点（已排除
+ * `echo "#pi:long"`、`echo hi #pi:long`、`cat <<EOF\n#pi:long\nEOF` 等负例）；
+ * 再复用 pi-bash-guard#maskQuoted 抹掉引号/heredoc 正文作双保险。
  */
 export function detectLongMarker(command: unknown): boolean {
 	if (typeof command !== "string") return false;

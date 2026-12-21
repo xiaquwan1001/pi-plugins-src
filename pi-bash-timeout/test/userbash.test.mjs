@@ -1,9 +1,11 @@
 // user_bash operations 包装：timeout 兜底/信号合并/超时转正常结果 + 审计回传（假 base 单测）。
 import assert from "node:assert/strict";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { defaultConfig } from "../src/config.ts";
-import { createUserBashOperations } from "../src/userbash.ts";
+import { createUserBashOperations, resolveShellPath } from "../src/userbash.ts";
 
 function fakeBase(handler) {
 	const calls = [];
@@ -20,6 +22,16 @@ function auditCollector() {
 	const events = [];
 	return { events, onAudit: (event) => events.push(event) };
 }
+
+test("user_bash：resolveShellPath 取 settings.shellPath，缺省/非字符串/空值回落 undefined，~ 展开", () => {
+	assert.equal(resolveShellPath(undefined), undefined);
+	assert.equal(resolveShellPath({}), undefined);
+	assert.equal(resolveShellPath({ shellPath: "" }), undefined);
+	assert.equal(resolveShellPath({ shellPath: 42 }), undefined);
+	assert.equal(resolveShellPath({ shellPath: "/bin/zsh" }), "/bin/zsh");
+	assert.equal(resolveShellPath({ shellPath: "~" }), homedir());
+	assert.equal(resolveShellPath({ shellPath: "~/bin/zsh" }), join(homedir(), "bin/zsh"));
+});
 
 test("user_bash：未传 timeout ⇒ 注入默认 1800s，外层 signal 合并进内层 AbortController", async () => {
 	let innerSignal;

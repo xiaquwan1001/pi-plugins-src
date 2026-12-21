@@ -6,7 +6,7 @@
  *
  * 任何非法值都不许变成「无上限」：非法/≤0/NaN/非数字一律回落上一层值（最终默认），
  * 并产出一条 issue 给扩展在启动时 `ctx.ui.notify` + 审计。项目配置试图放大（default/long/max
- * 变大，或 off false→true）记 `project-relax` issue 并忽略该键。
+ * 变大，或 off false→true）记一条 `source:"project"` 的 issue（文案含「只能收紧不能放宽」）并忽略该键。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,7 +55,7 @@ export interface ResolvedConfig {
 export interface LoadConfigOptions {
 	env?: Env;
 	agentDir?: string;
-	/** 测试注入：返回 undefined 表示文件不存在。 */
+	/** 测试注入：返回 undefined 表示文件不存在；抛错按「读取失败」落 issue 并回落默认。 */
 	readText?: (path: string) => string | undefined;
 }
 
@@ -303,12 +303,24 @@ function parseJsonFile(
 export function loadBashTimeoutConfig(cwd: string, options: LoadConfigOptions = {}): ResolvedConfig {
 	const env = options.env ?? process.env;
 	const paths = configPaths(cwd, { agentDir: options.agentDir, env });
-	const readText =
-		options.readText ??
-		((path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined));
 	const issues: ConfigIssue[] = [];
-	const userRaw = parseJsonFile(readText(paths.user), "user", paths.user, issues);
-	const projectRaw = parseJsonFile(readText(paths.project), "project", paths.project, issues);
+	const readSource = (path: string, source: "user" | "project"): string | undefined => {
+		try {
+			if (options.readText) return options.readText(path);
+			return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+		} catch (error) {
+			issues.push({
+				source,
+				field: path,
+				value: null,
+				fallback: null,
+				message: `配置文件读取失败（${(error as Error).message}），已忽略`,
+			});
+			return undefined;
+		}
+	};
+	const userRaw = parseJsonFile(readSource(paths.user, "user"), "user", paths.user, issues);
+	const projectRaw = parseJsonFile(readSource(paths.project, "project"), "project", paths.project, issues);
 	const resolved = resolveConfigFromSources({ env, user: userRaw, project: projectRaw });
 	return { config: resolved.config, issues: [...issues, ...resolved.issues], paths };
 }

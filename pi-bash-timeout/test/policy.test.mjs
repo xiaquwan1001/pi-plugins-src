@@ -18,6 +18,7 @@ test("policy：timeout 未设 ⇒ inject 默认 1800s，不落审计（避免每
 	assert.match(formatVerdictNote(verdict, cfg()), /已注入 1800s/);
 });
 
+// 注：这是直接调 resolvePolicy 的防御性口径；真机链路宿主 validator 会先把数字字符串 "300" coerce 成 300（见 README）。
 test("policy：timeout 0/-1/NaN/'300'/null ⇒ 视为非法并注入默认（坏值必红，绝不变无上限）", () => {
 	for (const bad of [0, -1, Number.NaN, "300", null]) {
 		const verdict = resolvePolicy({ command: "echo hi", timeout: bad, env: {}, config: cfg() });
@@ -127,7 +128,7 @@ test("policy：显式 timeout 优先于哨兵，仍受 MAX 上限约束", () => 
 	assert.equal(cap.auditEvents[0].kind, "bash-timeout-cap");
 });
 
-test("policy：PI_BASH_TIMEOUT_OFF=1 只关默认注入，显式仍 cap、哨兵仍 long（契约钉死）", () => {
+test("policy：PI_BASH_TIMEOUT_OFF=1 显式关闭默认注入（未设即无上限），显式仍 cap、哨兵仍 long（契约钉死）", () => {
 	const off = cfg({ off: true });
 	const unset = resolvePolicy({ command: "echo hi", timeout: undefined, env: {}, config: off });
 	assert.equal(unset.action, "keep");

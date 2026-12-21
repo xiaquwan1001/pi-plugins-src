@@ -6,7 +6,8 @@
  *     按 policy 改 `event.input.timeout`；按 `sessionId + toolCallId` 记 pending（并行/乱序/嵌套安全）。
  *   - `tool_result`：仅对匹配 pending 的 bash 结果，在 `content` 追加模型可见提示（保留 details /
  *     structuredContent）；超时落 `bash-timeout-timeout` 审计。
- *   - `user_bash`：返回包 `createLocalBashOperations()` 的 operations，给用户 `!`/`!!` 命令补 timeout
+ *   - `user_bash`：返回包 `createLocalBashOperations({ shellPath })` 的 operations（shellPath 取
+ *     `pi.getSettings().shellPath`），给用户 `!`/`!!` 命令补 timeout
  *     （原生 timeout → killProcessTree；不改 turn、不调 ctx.abort）。
  *   - `session_start` / `session_shutdown`：清本会话 pending；启动时配置非法经 `ctx.ui.notify` 提醒
  *     一次并审计 `bash-timeout-invalid`。
@@ -20,7 +21,7 @@ import { ConfigCache } from "../src/config.ts";
 import type { BashTimeoutConfig, ConfigIssue, ResolvedConfig } from "../src/config.ts";
 import { formatTimeoutNote, formatVerdictNote, resolvePolicy, shortCommand } from "../src/policy.ts";
 import type { PolicyVerdict } from "../src/policy.ts";
-import { createUserBashOperations } from "../src/userbash.ts";
+import { createUserBashOperations, resolveShellPath } from "../src/userbash.ts";
 
 interface PendingCall {
 	sessionId: string;
@@ -41,6 +42,15 @@ function pendingKey(sessionId: string, toolCallId: string): string {
 
 function sessionIdFrom(ctx: ExtensionContext | undefined): string {
 	return sessionIdOf(ctx) || "unknown";
+}
+
+/** 取生效的 settings.shellPath（pi.getSettings() 已合并全局/项目设置）；任何异常/旧宿主无此 API → undefined。 */
+function shellPathOf(pi: ExtensionAPI): string | undefined {
+	try {
+		return resolveShellPath(pi.getSettings?.());
+	} catch {
+		return undefined;
+	}
 }
 
 function textOfContent(content: unknown): string {
@@ -219,7 +229,8 @@ export default function (pi: ExtensionAPI) {
 		const resolved = configCache.get(cwd);
 		reportConfigIssues(ctx, resolved);
 		const sessionId = sessionIdFrom(ctx);
-		const base = createLocalBashOperations();
+		const shellPath = shellPathOf(pi);
+		const base = createLocalBashOperations(shellPath ? { shellPath } : undefined);
 		const operations = createUserBashOperations({
 			base,
 			env: process.env,

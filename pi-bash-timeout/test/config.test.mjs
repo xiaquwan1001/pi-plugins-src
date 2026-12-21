@@ -1,6 +1,6 @@
 // pi-bash-timeout 配置：默认值、env 优先、坏值回落+issue、项目配置只能收紧、关系约束。
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -177,6 +177,42 @@ test("config：JSON 解析失败/非对象/坏字段回落并产出 issue", () =
 		writeFileSync(join(box.agentDir, "bash-timeout.json"), JSON.stringify([1, 2, 3]));
 		const arrayResolved = loadBashTimeoutConfig(box.cwd);
 		assert.ok(arrayResolved.issues.some((issue) => issue.source === "user" && /JSON 对象/.test(issue.message)));
+	} finally {
+		box.cleanup();
+	}
+});
+
+test("config：配置文件路径是目录/不可读 ⇒ 不抛、落 source issue 并回落默认", () => {
+	const box = makeSandbox();
+	try {
+		const userPath = join(box.agentDir, "bash-timeout.json");
+		const projectPath = join(box.cwd, ".pi", "bash-timeout.json");
+		mkdirSync(userPath);
+		mkdirSync(projectPath, { recursive: true });
+
+		const resolved = loadBashTimeoutConfig(box.cwd);
+		assert.equal(resolved.config.defaultSec, DEFAULT_TIMEOUT_SEC);
+		const readIssues = resolved.issues.filter((issue) => /读取失败/.test(issue.message));
+		assert.equal(readIssues.length, 2);
+		assert.deepEqual(readIssues.map((issue) => issue.source), ["user", "project"]);
+		assert.equal(readIssues[0].field, userPath);
+		assert.equal(readIssues[0].value, null);
+		assert.equal(readIssues[0].fallback, null);
+		assert.match(readIssues[0].message, /EISDIR/);
+		assert.equal(readIssues[1].field, projectPath);
+
+		// chmod 000 不可读（root 下 chmod 无效，跳过；目录路径已无条件下覆盖）
+		if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+			rmSync(userPath, { recursive: true, force: true });
+			rmSync(projectPath, { recursive: true, force: true });
+			writeFileSync(userPath, "{}");
+			chmodSync(userPath, 0o000);
+			const denied = loadBashTimeoutConfig(box.cwd);
+			assert.equal(denied.config.defaultSec, DEFAULT_TIMEOUT_SEC);
+			const deniedIssue = denied.issues.find((issue) => issue.source === "user" && /读取失败/.test(issue.message));
+			assert.ok(deniedIssue);
+			assert.match(deniedIssue.message, /EACCES/);
+		}
 	} finally {
 		box.cleanup();
 	}

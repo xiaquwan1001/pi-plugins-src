@@ -9,10 +9,23 @@
  * 原生抛出的 `timeout:<秒>` 在本层转成正常结果 `{exitCode: 124}` 并把说明写进输出流（onData），
  * 这样交互模式/RPC 都能看到输出而不是炸出一个未捕获错误。
  */
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { BashTimeoutConfig, Env } from "./config.ts";
 import { formatTimeoutNote, resolvePolicy, shortCommand } from "./policy.ts";
 import type { PolicyAuditEvent } from "./policy.ts";
+
+/** 从 `pi.getSettings()` 的 settings 取 `shellPath`（与宿主 `getShellPath` 同样做 `~` 展开）。 */
+export function resolveShellPath(settings: unknown): string | undefined {
+	const raw = (settings as { shellPath?: unknown } | undefined)?.shellPath;
+	if (typeof raw !== "string" || raw === "") return undefined;
+	if (raw === "~") return homedir();
+	if (raw.startsWith("~/") || (process.platform === "win32" && raw.startsWith("~\\"))) {
+		return join(homedir(), raw.slice(2));
+	}
+	return raw;
+}
 
 export interface UserBashOperationsOptions {
 	/** 底层执行器（扩展传 `createLocalBashOperations()`；测试可注入假的）。 */

@@ -59,9 +59,12 @@ export function makeSandbox() {
 	};
 }
 
-export function createFakePi() {
+export function createFakePi({ settings = {} } = {}) {
 	const handlers = new Map();
 	return {
+		getSettings() {
+			return settings;
+		},
 		on(event, handler) {
 			if (!handlers.has(event)) handlers.set(event, []);
 			handlers.get(event).push(handler);
