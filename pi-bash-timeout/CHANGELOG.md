@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-12-21
+
+- 文档同步：README 标注 npm 名 `pi-bash-timeout-guard` 已发布 0.2.1 及安装方式（无行为变化；用例 61 未变）。
+
 ## 0.2.0 — 2026-12-21（阶段 2：无输出静默看门狗）
 
 - 默认启用 idle 看门狗：`PI_BASH_IDLE_TIMEOUT_SEC=600`（10min 无输出）、`PI_BASH_WARN_BEFORE_SEC=60`（到点前 60s 一次可见警告，约束 ≤ idle/2）；`PI_BASH_IDLE_TIMEOUT_SEC=0` 或 `PI_BASH_TIMEOUT_OFF=1` 显式关闭默认注入/不覆写 bash。

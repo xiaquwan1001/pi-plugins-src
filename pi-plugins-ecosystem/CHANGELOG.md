@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.33 — 2026-12-21（catalog 刷新：pi-bash-timeout-guard 0.2.1 同步）
+
+- `catalog.json` 版本同步：pi-bash-timeout-guard 0.2.1 / 自版本 0.3.33；无代码变化；用例 23 未变。
+
 ## 0.3.32 — 2026-12-21（catalog 刷新：pi-bash-timeout-guard npm 改名回填）
 
 - `catalog.json` 版本同步：pi-bash-timeout 条目 npm 名改 `pi-bash-timeout-guard`（版本 0.2.0）/ 自版本 0.3.32；无代码变化；用例 23 未变。
