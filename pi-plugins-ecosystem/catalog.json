@@ -446,7 +446,7 @@
     },
     {
       "dir": "pi-bash-timeout",
-      "npm": "pi-bash-timeout",
+      "npm": "pi-bash-timeout-guard",
       "version": "0.2.0",
       "kind": "plugin",
       "tier": "core",

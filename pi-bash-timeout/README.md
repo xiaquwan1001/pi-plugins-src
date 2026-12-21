@@ -1,4 +1,4 @@
-# pi-bash-timeout
+# pi-bash-timeout-guard（目录 pi-bash-timeout）
 
 给 pi 的 `bash` 调用加**两层兜底**：
 
@@ -131,14 +131,14 @@ pi-bash-timeout/
 ## 验证
 
 ```bash
-npm run test -w pi-bash-timeout   # 61 tests, 0 fail
-npm run validate -w pi-bash-timeout
+npm run test -w pi-bash-timeout-guard   # 61 tests, 0 fail
+npm run validate -w pi-bash-timeout-guard
 npm run typecheck                 # 根 tsconfig 全仓
 bash tools/verify.sh              # pass=6 fail=0
 python3 build.py --check
 proj-audit --check                # FAIL=0
 ```
 
-当前未发布 npm（registry 记 `npm:pi-bash-timeout（未发布）`），也未写入 `~/.pi/agent/settings.json`；试用可用 `pi -e ./pi-bash-timeout`。
+npm 名 `pi-bash-timeout-guard`（`pi-bash-timeout` 已被他人占用）；当前未发布（registry 记 `npm:pi-bash-timeout-guard（未发布）`），也未写入 `~/.pi/agent/settings.json`；试用可用 `pi -e ./pi-bash-timeout`。
 
 > 启用前冒烟：阶段 2 的宿主覆盖链路（`session_start` → `pi.registerTool` → `getAllTools()` 后验）已按宿主 1.10.0 源码核对，尚未在真机 `pi -e` 会话里端到端实测；启用前建议先 `pi -e ./pi-bash-timeout` 冒烟并确认无 `bash-idle-conflict` 审计、状态栏显示 idle 看门狗生效。

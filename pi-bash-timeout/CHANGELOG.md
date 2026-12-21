@@ -7,6 +7,7 @@
 - `extensions/pi-bash-timeout.ts`：idle 开启时经 `createBashToolDefinition` + `registerTool` 覆写内置 `bash`（仅一次）；`getAllTools` 预检/后验 + 冲突/注册失败/无法确认 ⇒ warning + `setStatus` 未生效 + 审计 `bash-idle-conflict`，不覆盖他人工具、不静默装作生效；`tool_result` 对 idle kill 追加恢复提示；审计 `bash-idle-warn`/`bash-idle-kill`/`bash-idle-conflict`。
 - 配置：新增 `idleTimeoutSec`/`warnBeforeSec` 用户/项目 JSON 字段，项目只能收紧（用户 idle=0 时项目启用正数属收紧、允许；项目把正数改 0 或改大才是放宽、拒），坏值回落并产 issue/一次 warning；热改 env/配置生效。
 - README 补阶段 2 行为/默认值/限制盲区（detached `setsid` 杀不到、仅 bash/user_bash、覆写 bash 与其他覆写扩展互斥且有冲突检测、codemode 嵌套已实测覆盖、用户 abort 不误报）；用例 40→59。
+- 注意：npm 包名改为 `pi-bash-timeout-guard`（`pi-bash-timeout` 已被他人占用，目录名保持 `pi-bash-timeout`）。
 - 复查修复：覆写 bash 继承 `settings.shellCommandPrefix`（不再静默丢弃）；`warnBeforeSec=0` 不再在 kill 瞬间发 idle-warn；package/catalog/registry 描述更新为阶段 2 口径；用例 59→61。
 
 ## 0.1.0
