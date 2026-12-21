@@ -12,5 +12,7 @@
 | `prepublish-scan.mjs` | 发布面隐私/本机路径扫描（tarball 清单、`--scan-dir` 整树、`--self-test` 规则自测） | `node scripts/prepublish-scan.mjs [--strict] [--json]` |
 | `private-patterns.mjs` | 上面那条扫描的**规则单一真源**（被 `prepublish-scan.mjs` 与导出脚本共用） | 不直接跑；`private-patterns.local.example.mjs` 是未跟踪的本机覆盖样例（复制成 `private-patterns.local.mjs`，已 gitignore，真实人名/私活名只许写这里） |
 | `gate-lib.sh` | 三态断言原语（`ok`/`bad`/`skip`/`run_boxed`/`finish`） | `source` 用，不直接跑 |
+| `ci-changed.mjs` | 变更面选择器：按改动文件算出要跑的 workspace 矩阵（fail-open；`--selftest` 含阴性控制） | `node scripts/ci-changed.mjs`（CI changed job）/ `--selftest`（contract job）/ `--files a b` |
+| `ci-matrix.json` | CI workspace 矩阵唯一真源（pkg→cmd→apt；由契约门 C26 与根 `workspaces` 双向校验） | 不直接跑；`ci-changed.mjs` 读取 |
 | `export-public-snapshot.sh` | 把 HEAD 导出成可公开的干净快照（无历史、无本机路径、无内部计划/归档） | `bash scripts/export-public-snapshot.sh <输出目录>` |
 | `push-public-snapshot.sh` | 导出快照 → 幂等判树 → 以 fast-forward 提交推到公开仓 `pi-plugins-src`（免费 CI 的落点，见 `.github/workflows/ci.yml` 文件头） | `bash scripts/push-public-snapshot.sh [--dry-run]`；由 `.githooks/pre-push` 在推 `main` 到 `origin` 前自动调用（逃生：`PI_SNAPSHOT_SKIP=1`） |

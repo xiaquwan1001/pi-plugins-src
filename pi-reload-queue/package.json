@@ -37,7 +37,6 @@
   "files": [
     "extensions",
     "src",
-    "docs",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

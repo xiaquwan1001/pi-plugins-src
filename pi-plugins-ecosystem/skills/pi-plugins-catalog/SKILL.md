@@ -1,6 +1,6 @@
 ---
 name: pi-plugins-catalog
-description: 本机 pi 插件生态（pi-plugins 家族 15 个包）的全貌入口：谁该装、谁只是依赖、缺了哪个、怎么一条命令补上。触发场景：用户问「我们有哪些 pi 插件/装全了吗/还差哪个/怎么把这个生态搬到别的机器」。
+description: 本机 pi 插件生态（pi-plugins 家族）的全貌入口：谁该装、谁只是依赖、缺了哪个、怎么一条命令补上。触发场景：用户问「我们有哪些 pi 插件/装全了吗/还差哪个/怎么把这个生态搬到别的机器」。
 ---
 
 # pi-plugins 生态入口
@@ -21,12 +21,13 @@ description: 本机 pi 插件生态（pi-plugins 家族 15 个包）的全貌入
 
 ## 三层结构（稳定，不随版本变）
 
-- **core**：无外部服务依赖，装完即生效——mailbox、auto、handoff、context readout、write guard、
-  session integrity、reload queue、undo、web search。
-- **optional**：要先有外部东西才有意义——session-spawn 与 hub-status 要 reachable pi-hub，
-  wechat-gateway 要微信 iLink 登录 + systemd --user 单元（它不是扩展）。
-- **lib**：`pi-plugin-kit`、`mcp-stdio-server` 是依赖，npm 会随消费包带下来，**不要手装**
+- **core**：无外部服务依赖，装完即生效。
+- **optional**：要先有外部东西才有意义（如 pi-peer-agent / pi-hub-status 要 reachable pi-hub，
+  pi-wechat-gateway 要微信 iLink 登录 + systemd --user 单元，它不是扩展）。
+- **lib**：依赖库（如 `pi-plugin-kit`、`mcp-stdio-server`），npm 会随消费包带下来，**不要手装**
   （手装会造出第二份副本，触发双载）。
+
+具体成员与 tier 以 `pi-ecosystem list` / `catalog.json` 现查为准，本文不写死清单。
 
 ## 判据（踩过的坑）
 

@@ -1,5 +1,5 @@
 // 装配层门禁：把扩展装到一份假 pi API 上，验证命令 / 快捷键 / 工具 / settled 的实际行为。
-// 不连真 pi（真进程的注册可见性在 docs/verification.md 里用 RPC 验）。
+// 不连真 pi（装配层用假宿主验注册面）。
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
