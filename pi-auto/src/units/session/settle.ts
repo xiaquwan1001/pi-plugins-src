@@ -138,6 +138,7 @@ export async function beforeSettle(
 				}
 			}
 			if (out.hit?.hint === "wake") {
+				rt.cancelNudge("handoff");
 				rt.wake({ text: out.hit.text, cwd: now.cwd, kind: "handoff", deliverAs: "steer" });
 			}
 			audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
@@ -167,7 +168,8 @@ export async function beforeSettle(
 			const hitThreshold = Number(out.hit.detail?.threshold ?? hAt);
 			const stage = Number(out.hit.detail?.stage ?? 1);
 			rt.clearIdle();
-			rt.nudgeAttempts = 0;
+			rt.cancelNudge("handoff");
+			rt.resetErrorChain("handoff");
 			if (!capability.available) {
 				// 结构性不可用（没装 / 非 TUI / 子进程）：只说一次「写 brief + 收工」，之后不再刷。
 				const skip = { reason: capability.reason ?? "unknown", mode: capability.mode ?? ctx.mode, percent: hitPct, threshold: hitThreshold, stage, cwd: cur.cwd };
@@ -223,7 +225,8 @@ export async function beforeSettle(
 		// ⇒ 在 `agent_before_settle` 边界追加一条 `custom_message` 续轮草稿并 `continue:true`，不排 idle。
 		if (loopEnabled()) {
 			rt.clearIdle();
-			rt.nudgeAttempts = 0;
+			rt.cancelNudge("loop");
+			rt.resetErrorChain("loop");
 			const next = rt.touch(ctx, { phase: "continue" });
 			audit({ kind: "continue", cwd: next.cwd, round });
 			return {
@@ -253,20 +256,42 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 	//   auto（默认）= 仅 keepAlive 会话推；always = 人工会话也推；off = 一律不推。
 	const mode = errorNudgeMode();
 	if (mode === "off") {
+		rt.cancelNudge("mode-off");
+		rt.resetErrorChain("mode-off");
 		audit({ kind: "nudge-skip", reason: "mode-off", cwd: now.cwd });
 		return;
 	}
-	if (!now.keepAlive && mode !== "always") return;
-	if (rt.lastOutcome === "completed" && !event.aborted) return;
+	if (!now.keepAlive && mode !== "always") {
+		rt.cancelNudge("not-keepalive");
+		rt.resetErrorChain("not-keepalive");
+		return;
+	}
+	if (rt.lastOutcome === "completed" && !event.aborted) {
+		// 成功轮 = 错误链断开：待响的旧轻推作废，计数归零（下一段错误重新给预算）。
+		rt.cancelNudge("completed");
+		rt.resetErrorChain("completed");
+		return;
+	}
 	if (event.aborted && !nudgeOnAbort()) {
 		// 人按 Esc / 宿主主动 abort：这是「停」的信号，不是「接着干」。
 		// 以前对 aborted 也轻推 ⇒ 用户按 Esc 恰好换来 15s 后一条「继续推进」，越按越推。
-		// 现在默认不推，并把错误轻推的计数清零（人就在键盘前，不能算失败退避）。
-		rt.nudgeAttempts = 0;
+		// 现在默认不推，并把错误链计数清零（人就在键盘前，不能算失败退避）。
+		rt.resetErrorChain("aborted");
 		// aborted 会跳过 agent_before_settle，这里补一下：别让早先排着的 idle watchdog 5 分钟后又把会话推起来。
 		rt.clearIdle();
 		rt.cancelNudge("aborted");
 		audit({ kind: "nudge-skip", reason: "aborted", cwd: now.cwd });
+		return;
+	}
+	// 触发点区分：压缩/分支摘要的重试（retryAssistantCall）断流不是模型回合断流；
+	// 摘要失败已在 `session_compact_failed` 里记源，这里不把它当「网关断流重发上一步」推。
+	if (!event.aborted && rt.lastErrorSource === "summary") {
+		audit({
+			kind: "nudge-skip",
+			reason: "summary",
+			cwd: now.cwd,
+			error: (rt.lastSummaryError ?? rt.lastError ?? "").slice(0, 200),
+		});
 		return;
 	}
 	// 分类：只有 gateway（连接层断流/5xx/429）值得轻推一次；

@@ -74,9 +74,18 @@ export {
 	handoffThresholds,
 } from "./policy/handoff-policy.ts";
 export { evaluateHandoff, evaluateNight, nextNightAt, nightMinute, nightText, reminderInput, todayKey } from "./policy/reminder.ts";
-export { classifyError, errorNudgeMode, gatewayNudgeDelayMs, lastAssistantError } from "./policy/error-class.ts";
 export {
+	classifyError,
+	errorNudgeMode,
+	gatewayNudgeDelayMs,
+	lastAssistantError,
+	lastAssistantTurn,
+	lastTurnError,
+} from "./policy/error-class.ts";
+export {
+	ERROR_ATTEMPT_BUDGET_DEFAULT,
 	IDLE_NUDGE_DEFAULT_MS,
+	errorAttemptBudget,
 	errorNudgeText,
 	idleNudgeDelay,
 	idleNudgeMax,

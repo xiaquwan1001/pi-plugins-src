@@ -26,6 +26,14 @@ export const IDLE_NUDGE_BACKOFF = 3;
 /** 上游/工具错误结束后的唤醒间隔（ms）：15s → 30s → 1m → 2m → 5m，之后固定 5m。 */
 export const NUDGE_DELAYS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
 const NUDGE_MAX_DEFAULT = 1;
+/** pi 原生 agent 级重试的默认预算（`settings.retry.maxRetries` 默认 3）；用于估算整条错误链的默认上限。 */
+const NATIVE_RETRY_MAX_DEFAULT = 3;
+/**
+ * 整条错误链（连续未成功的模型回合）允许的模型调用上限默认值：(1 + 原生重试 3) × (1 + 默认轻推 1) = 8。
+ * 轻推会开启新 run，而新 run 的原生 retry 计数会重新从 0 开始 ⇒ 没有总量约束时
+ * `PI_AUTO_NUDGE_MAX` 调大后次数会按 (1+maxRetries) 逐轮放大；这里给整条链一个总预算。
+ */
+export const ERROR_ATTEMPT_BUDGET_DEFAULT = (NATIVE_RETRY_MAX_DEFAULT + 1) * (NUDGE_MAX_DEFAULT + 1);
 
 /**
  * `PI_AUTO_IDLE_NUDGE`：首次 idle 等待（90s / 5m / 25m）。**已废弃，默认 0（关）**；
@@ -80,6 +88,17 @@ export function nudgeMax(env: NodeJS.ProcessEnv = process.env): number {
 	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : NUDGE_MAX_DEFAULT;
 }
 
+/**
+ * `PI_AUTO_ERROR_ATTEMPT_MAX`：整条错误链允许的最大失败模型调用次数（原生 retry 次数 + 轻推后新 run 的次数）。
+ * 未设/空/非法值回落默认 `ERROR_ATTEMPT_BUDGET_DEFAULT`（8）；`0` = 不再排错误轻推（与 `PI_AUTO_NUDGE_MAX=0` 同口径）。
+ */
+export function errorAttemptBudget(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = String(env.PI_AUTO_ERROR_ATTEMPT_MAX ?? "").trim();
+	if (raw === "") return ERROR_ATTEMPT_BUDGET_DEFAULT;
+	const n = Number(raw);
+	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : ERROR_ATTEMPT_BUDGET_DEFAULT;
+}
+
 /** 连接类错误：文案要压住「重新规划」的冲动 —— 工具调用没执行过，重发上一步是幂等的。 */
 export function errorNudgeText(
 	reason: string,
@@ -104,6 +123,8 @@ export function errorNudgeText(
 export interface IdleHost {
 	state: AutoState | undefined;
 	nudgeAttempts: number;
+	/** 本轮错误链已观察到的失败模型调用数（`agent_end` 每条 error 回合 +1；成功/人工输入/off 等边界清零）。 */
+	errorAttempts: number;
 	idleTimer: ReturnType<typeof setTimeout> | undefined;
 	nudgeTimer: ReturnType<typeof setTimeout> | undefined;
 	ctxRef: { isIdle?: () => boolean } | undefined;
@@ -232,6 +253,19 @@ export function scheduleNudge(host: IdleHost, now: AutoState, reason: string, op
 	// 有界：错误轻推用尽就闭嘴（否则「推一轮→又错→再推」会无限打转）
 	if (max <= 0 || host.nudgeAttempts >= max) {
 		audit({ kind: "nudge-exhausted", reason, attempt: host.nudgeAttempts, max, cwd: now.cwd });
+		return;
+	}
+	// 总预算：原生 retry 在轻推开启的新 run 里会重新计数，这里按整条错误链的失败调用总量封顶。
+	const attemptBudget = errorAttemptBudget();
+	if (attemptBudget <= 0 || host.errorAttempts >= attemptBudget) {
+		audit({
+			kind: "nudge-exhausted",
+			reason: "attempt-budget",
+			attempt: host.nudgeAttempts,
+			errorAttempts: host.errorAttempts,
+			max: attemptBudget,
+			cwd: now.cwd,
+		});
 		return;
 	}
 	const kind: ErrorClass = opts.kind ?? "generic";

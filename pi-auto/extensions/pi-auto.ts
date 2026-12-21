@@ -36,7 +36,7 @@ import {
 } from "pi-auto-core";
 import type { Waker, WaitScope } from "pi-auto-core";
 
-import { lastAssistantError } from "../src/policy/error-class.ts";
+import { lastAssistantTurn } from "../src/policy/error-class.ts";
 import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
@@ -152,16 +152,46 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_before_settle", async (event, ctx) => beforeSettle(rt, event, ctx));
 	pi.on("agent_settled", async (event, ctx) => afterSettled(rt, event, ctx));
 
-	// 错误轻推要分类（连接断流 vs 预算耗尽 vs 其它）：错误文本只在 agent_end 的 messages 里
+	// 错误轻推要分类（连接断流 vs 预算耗尽 vs 其它）：错误文本只在 agent_end 的 messages 里。
+	// 原生 retry 每失败一次也会发 agent_end ⇒ 这里同时累计整条错误链的失败模型调用数（总预算）。
 	pi.on("agent_end", async (event) => {
-		rt.lastError = lastAssistantError(event.messages);
+		const last = lastAssistantTurn(event.messages);
+		if (!last) return;
+		if (last.stopReason === "error") {
+			rt.errorAttempts += 1;
+			rt.lastError = last.errorMessage?.trim() ? last.errorMessage : undefined;
+			rt.lastErrorSource = "turn";
+			rt.lastSummaryError = undefined;
+			return;
+		}
+		// 成功的 assistant 回复（含原生 retry 成功）或 aborted：错误链断开（aborted 另由 settle 审计）。
+		rt.resetErrorChain(last.stopReason === "aborted" ? "assistant-aborted" : "assistant-completed");
+	});
+
+	// 触发点区分：压缩/分支摘要走 `retryAssistantCall`（另一条重试路径，不经模型回合 agent_end）。
+	// 摘要失败单独记源，避免在 settle 时被当成「网关断流重发上一步」。
+	pi.on("session_compact_failed", async (event, ctx) => {
+		if (event.aborted || !event.errorMessage) return;
+		rt.lastSummaryError = event.errorMessage;
+		rt.lastErrorSource = "summary";
+		audit({ kind: "summary-failure", reason: event.reason, error: event.errorMessage.slice(0, 200), cwd: ctx.cwd });
+	});
+
+	pi.on("session_compact", async () => {
+		rt.lastSummaryError = undefined;
+		if (rt.lastErrorSource === "summary") rt.lastErrorSource = rt.lastError ? "turn" : undefined;
+	});
+
+	// 人/外部重新输入 = 回到键盘前：不止重排，还要把 3s 窗口里待响的旧轻推作废。
+	// `source === "extension"` 是 pi-auto 自己的唤醒/轻推投递，不算人工输入（不能重置 nudgeAttempts）。
+	pi.on("input", async (event) => {
+		if (event.source === "extension") return;
+		rt.cancelNudge("user-input");
+		rt.resetErrorChain("user-input");
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
-		if (event.outcome === "completed") {
-			rt.nudgeAttempts = 0;
-			rt.lastError = undefined;
-		}
+		if (event.outcome === "completed") rt.resetErrorChain("turn-completed");
 		rt.touch(ctx, { outcome: event.outcome });
 	});
 
@@ -170,8 +200,7 @@ export default function (pi: ExtensionAPI) {
 		const cancelled = rt.cancelNudge("session-tree");
 		cancel(rt.settleTimer);
 		rt.settleTimer = undefined;
-		rt.nudgeAttempts = 0;
-		rt.lastError = undefined;
+		rt.resetErrorChain("session-tree");
 		rt.clearIdle();
 		rt.resetIdleBudget("session-tree");
 		const now = rt.touch(ctx, { phase: "idle-wait" });
@@ -210,7 +239,9 @@ export default function (pi: ExtensionAPI) {
 		// 同 cwd 换上了新会话（`/new`、`/fork`、交棒）且开关还开着 = 盘上那个「下一批」意图已经由这个会话
 		// 兑现 ⇒ 销 marker，否则进程外 watcher 会给同一目录再开一个（双开）。`startup`/`reload` 不动它。
 		if ((event.reason === "new" || event.reason === "fork") && now.keepAlive) clearNextMarker(now.cwd);
-		// 跨 /new / 交棒残留的 idle 句柄一律作废（下一轮 settle 重新排）
+		// 跨 /new / 交棒残留的 idle 句柄与待响错误轻推一律作废（下一轮 settle 重新排）
+		rt.cancelNudge("session-start");
+		rt.resetErrorChain("session-start");
 		rt.clearIdle();
 		// fork / 交棒（new+parentSession）是同一段对话的分支：等待件改写成认领，才不会被当成「别人的」休眠。
 		if (policy === "adopt") {

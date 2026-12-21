@@ -67,6 +67,12 @@ export interface SessionRuntime {
 	lastOutcome: string;
 	/** 本轮结局的原始错误文本（`agent_end` 里从 assistant.stopReason==="error" 抓）；只用于错误分类与轻推话术。 */
 	lastError: string | undefined;
+	/** 最近一次失败的触发点：普通模型回合 vs 压缩/摘要（`session_compact_failed`）。“摘要断流”不当成“网关断流重发上一步”。 */
+	lastErrorSource: "turn" | "summary" | undefined;
+	/** 最近一次压缩/分支摘要失败的错误文本（仅用于审计与 trigger 判定）。 */
+	lastSummaryError: string | undefined;
+	/** 当前错误链已观察到的失败模型调用数（原生 retry + 轻推开启的新 run 共用这一份总预算）。 */
+	errorAttempts: number;
 	nudgeAttempts: number;
 	nudgeTimer: ReturnType<typeof setTimeout> | undefined;
 	idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -83,6 +89,8 @@ export interface SessionRuntime {
 	armIdle(cur: AutoState): void;
 	scheduleNudge(now: AutoState, reason: string, opts?: NudgeOptions): void;
 	cancelNudge(reason: string): boolean;
+	/** 成功/人工输入/关闭/回滚等边界统一清错误链计数（nudgeAttempts + errorAttempts + lastError/source）。 */
+	resetErrorChain(reason: string): void;
 	paintStatus(ctx?: ExtensionContext): void;
 	rehydrate(ctx: ExtensionContext, disk: AutoState | null): AutoState | undefined;
 	touch(ctx: ExtensionContext, patch?: Partial<AutoState>): AutoState;
@@ -172,8 +180,25 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		touch(ctx);
 	};
 
+	/** 成功/人工输入/关闭/回滚等边界：错误链计数与错误文本一起作废。 */
+	const resetErrorChain = (reason: string): void => {
+		const had =
+			rt.nudgeAttempts > 0 ||
+			rt.errorAttempts > 0 ||
+			rt.lastError !== undefined ||
+			rt.lastErrorSource !== undefined ||
+			rt.lastSummaryError !== undefined;
+		rt.nudgeAttempts = 0;
+		rt.errorAttempts = 0;
+		rt.lastError = undefined;
+		rt.lastErrorSource = undefined;
+		rt.lastSummaryError = undefined;
+		if (had) audit({ kind: "error-chain-reset", reason, cwd: rt.state?.cwd ?? null });
+	};
+
 	/** 收工清场：撤掉本会话待响计时器 + 扣下 waker 里未投递的消息。 */
 	const clearPendingForOff = (cwd: string): ClearedPending => {
+		idle.cancelNudge(rt, "clear-pending");
 		const dropped = ports.dropWaiting({ sessionId: rt.state?.sessionId ?? "unknown", startedAt: rt.state?.startedAt ?? "", cwd });
 		// 后台命令与计时器同口径：off 之后本会话不再被叫醒（撤轮询句柄，不动盘上现场）。
 		const stoppedJobs = ports.dropWaitingJobs();
@@ -196,6 +221,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 			ports.reconcileWaiting();
 		} else {
 			rt.clearIdle();
+			resetErrorChain("off");
 			const cleared = clearPendingForOff(next.cwd);
 			rt.lastCleared = cleared;
 			if (cleared.timers || cleared.files || cleared.keptShared) audit({ kind: "off-cleared", by, cwd: next.cwd, ...cleared });
@@ -213,6 +239,9 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		inflight: false,
 		lastOutcome: "completed",
 		lastError: undefined,
+		lastErrorSource: undefined,
+		lastSummaryError: undefined,
+		errorAttempts: 0,
 		nudgeAttempts: 0,
 		nudgeTimer: undefined,
 		idleTimer: undefined,
@@ -227,6 +256,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		armIdle: (cur) => idle.armIdle(rt, cur),
 		scheduleNudge: (now, reason, opts) => idle.scheduleNudge(rt, now, reason, opts),
 		cancelNudge: (reason) => idle.cancelNudge(rt, reason),
+		resetErrorChain,
 		paintStatus,
 		rehydrate(ctx, disk) {
 			const rehydrated = rehydrateState(disk, ctx.cwd, ctx.sessionManager?.getSessionId?.() ?? "unknown");
