@@ -2,7 +2,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { injectUserMessage } from "pi-session-inject";
 
-import { appendHandoffAudit, clampGoal } from "../../src/audit-log.ts";
+import { appendHandoffAudit, clampGoal, readConfigVerdict, readSwapConfirmation } from "../../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, assertBriefLength, kickoffFor, saveBrief as saveBriefTo } from "../../src/brief.ts";
 import { DEBOUNCE_MS } from "../../src/last-handoff.ts";
@@ -147,6 +147,13 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			let replacementSessionId: string | null = null;
 			/** `withSession` 是否真的跑过：这是「换会话已经发生」的唯一局部证据（不依赖宿主提供 sessionManager）。 */
 			let withSessionRan = false;
+			/**
+			 * 配置终态 latch（ticket 03 / spec §6.2.1，单向）：`pending`（有继承目标、尚未达终态）→
+			 * `verified`（应用并读回通过）| `failed`（任一侧宣告应用失败 / 上界到点未达终态）。两个出口都是
+			 * 终态：`failed` 永不回到 `verified`（迟到的成功 resolve 不许复活）。kickoff 注入只在 `verified`
+			 * 放行 —— `pending`/`failed` 绝不入队。无继承目标（手敲 /handoff-new）没有配置要应用 ⇒ 空真 `verified`。
+			 */
+			let configOutcome: "pending" | "verified" | "failed" = attempt?.target !== undefined ? "pending" : "verified";
 			let result: { cancelled?: boolean };
 			try {
 				result = await withTimeout(ctx.newSession({
@@ -155,20 +162,47 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 						withSessionRan = true;
 						// 只用于审计：宿主不提供 sessionManager（测试夹/旧版）时留 null，绝不因此挡住换手。
 						replacementSessionId = replacementCtx.sessionManager?.getSessionId?.() ?? null;
+						// configOutcome 单向态：旧侧上界到点已宣告 `failed`（apply-timeout 竞态）⇒ 迟到的
+						// withSession 也不注入（`failed` 终态，永不复活、永不 `failed → verified`）。
+						if (configOutcome === "failed") return;
 						// 二次实况检查（spec §6.3 验证矩阵落在旧侧）：替换会话的全部 session_start handler 已
 						// 跑完（宿主顺序保证），`replacementCtx.model`/`.thinkingLevel` 是替换实例的**实时**读
-						// （runner.js 的 lazy getter），反映 apply 后状态。继承目标没被精确应用 ⇒ 扣下 kickoff
-						// （**绝不入队**，替换会话不带 kickoff 启动）。完整扣下编排（config-apply-failed 审计、
-						// 错误 notify、恢复程序、configOutcome 单向态）归 ticket 03。手敲 /handoff-new（无 pending
+						// （runner.js 的 lazy getter），反映 apply 后状态。验证是同步读（无 await）⇒ 从验证通过
+						// 到 kickoff 注入之间没有 await 点（notes §5 不变量 2）。继承目标没被精确应用 ⇒ 扣下
+						// kickoff（**绝不入队**，替换会话不带 kickoff 启动）。手敲 /handoff-new（无 pending
 						// target）不验配置，照旧注入。
 						const expected = attempt?.target;
-						const withheld =
-							expected !== undefined &&
-							classifyTargetApply(expected, {
-								model: replacementCtx.model ? { provider: replacementCtx.model.provider, id: replacementCtx.model.id } : undefined,
-								thinking: replacementCtx.thinkingLevel,
-							}) === "mismatch";
-						if (withheld) return;
+						const actual = {
+							model: replacementCtx.model ? { provider: replacementCtx.model.provider, id: replacementCtx.model.id } : undefined,
+							thinking: replacementCtx.thinkingLevel,
+						};
+						if (expected !== undefined && classifyTargetApply(expected, actual) === "mismatch") {
+							// 扣下编排（spec §7 / ticket 03）：configOutcome 落 `failed`（终态）+ 审计
+							// config-apply-failed（readback-mismatch，target-vs-actual）+ 替换侧 UI 一条 error
+							// notify（target-vs-actual + brief 落盘路径 + 就地恢复程序）。不回滚、不 throw；
+							// consumed/去抖状态保持盖印（换手真发生了，`swapped` 由正常出口补记）。替换侧若已
+							// 宣告自己的失败（verdict 在场）就不重复落审计 —— failed 是终态，`failed → verified`
+							// 永不发生。
+							configOutcome = "failed";
+							if (readConfigVerdict(runtime.stateDir, cwd, sessionId) === undefined) {
+								log({ event: "config-apply-failed", reason: "readback-mismatch", fromSessionId: sessionId, target: expected, actual });
+							}
+							try {
+								replacementCtx.ui.notify(
+									`Inherited config did not apply — the new session starts without a kickoff. ` +
+										`Target ${expected.model.provider}/${expected.model.id} @ ${expected.thinking}, ` +
+										`actual ${actual.model ? `${actual.model.provider}/${actual.model.id}` : "unknown"} @ ${actual.thinking ?? "unknown"}. ` +
+										`The brief is preserved at ${typedBriefFile}; recover in place with /model and/or /thinking, then read the brief and continue — there is no need to hand off again.`,
+									"error",
+								);
+							} catch {
+								/* 新会话的 UI 也可能不可用：不影响扣下本身 */
+							}
+							return;
+						}
+						if (expected !== undefined) configOutcome = "verified";
+						// kickoff 门：只有 configOutcome === "verified" 才注入（pending/failed 绝不入队）。
+						if (configOutcome !== "verified") return;
 						replacementCtx.ui.notify("Handoff done: the new session is starting", "info");
 						// **不 await** `sendUserMessage`：它内部 `prompt()` → `_startRun()` 要等新会话把 kickoff
 						// 这一轮**跑完**才返回，而 `ctx.newSession()` 又 await 整个 `withSession`（宿主
@@ -195,6 +229,20 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 					// 同一份 brief 还会在新会话里再交一次。只认事实：记 swapped，不回滚、不报错。
 					if (withSessionRan) {
 						log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
+						return;
+					}
+					// apply-timeout 竞态（ticket 03 / spec §6.2.1）：`withSession` 还没跑（替换侧 `session_start`
+					// 的应用还挂在不可取消的 `setModel` 上），但替换侧的 `session_start` 已经消费了
+					// last-handoff.json 并落了带 `fromSessionId` 的 `swapped` —— 换手已落地、应用未达终态。
+					// 审计 verdict 通道就是跨实例证据：`readSwapConfirmation` 认出这个形状 ⇒ configOutcome 落
+					// `failed`（终态，迟到的 withSession 也不注入）+ 记 swapped(lateConfirm) + 落
+					// config-apply-failed(apply-timeout)，**不回滚、不 throw、不踢起**（替换会话永久不带
+					// kickoff；就地重试，spec §7）。迟到的 setModel resolve 由替换侧的 await 后 verdict 重读
+					// 丢弃（`failed` 终态，不许复活）。
+					if (readSwapConfirmation(runtime.stateDir, cwd, sessionId)) {
+						configOutcome = "failed";
+						log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
+						log({ event: "config-apply-failed", reason: "apply-timeout", fromSessionId: sessionId, target: attempt?.target });
 						return;
 					}
 					refuseTimeout(error.label);
