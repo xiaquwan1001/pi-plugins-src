@@ -136,7 +136,7 @@ test("替换侧 session_start：先 setModel 再 setThinkingLevel，落 config-a
 	}
 });
 
-test("替换侧 session_start：目标 model 不在注册表 ⇒ 不应用、不落审计", async () => {
+test("替换侧 session_start：目标 model 不在注册表 ⇒ 不应用、落 config-apply-failed 宣告失败（旧侧扣下）", async () => {
 	const { agent, host, audit } = await setup();
 	try {
 		// 宿主 model 是默认值；目标要的是一个注册表里没有的 model ⇒ find 返回 undefined ⇒ 早退。
@@ -148,13 +148,22 @@ test("替换侧 session_start：目标 model 不在注册表 ⇒ 不应用、不
 		await host.emit("session_start", { reason: "new" });
 		assert.deepEqual(host.configCalls, [], "解析不出 model ⇒ 一次配置变更都不做");
 		assert.equal(audit().filter((e) => e.event === "config-applied").length, 0);
+		// ticket 03 扣下编排（spec §7.1）：换手确认（recordSwapOnStart 的 swapped）+ 替换侧宣告应用失败。
+		// model 一次都没应用 ⇒ 无实况可比，actual 缺省（target-vs-actual 只带 target 侧）。
+		const swapped = audit().filter((e) => e.event === "swapped");
+		const failed = audit().filter((e) => e.event === "config-apply-failed");
+		assert.equal(swapped.length, 1, "recordSwapOnStart 确认换手落地");
+		assert.equal(failed.length, 1, "替换侧落一条 config-apply-failed 宣告失败");
+		assert.equal(failed[0].reason, "model-unresolvable");
+		assert.equal(failed[0].actual, undefined, "model 没应用 ⇒ 无实况可比");
+		assert.deepEqual(failed[0].target?.model, { provider: "anthropic", id: "does-not-exist" }, "failed 行带目标");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
 	}
 });
 
-test("替换侧 session_start：setModel 报 auth 没配（false）⇒ 不碰 thinking、不落审计", async () => {
+test("替换侧 session_start：setModel 报 auth 没配（false）⇒ 不碰 thinking、落 config-apply-failed 宣告失败（旧侧扣下）", async () => {
 	const { agent, host, audit } = await setup({ model: MODEL, setModelOk: false });
 	try {
 		agent.writeLastHandoff(Date.now(), {
@@ -165,6 +174,13 @@ test("替换侧 session_start：setModel 报 auth 没配（false）⇒ 不碰 th
 		await host.emit("session_start", { reason: "new" });
 		assert.deepEqual(host.configCalls, ["setModel"], "model 应用失败 ⇒ thinking 一步都不碰");
 		assert.equal(audit().filter((e) => e.event === "config-applied").length, 0);
+		// ticket 03 扣下编排（spec §7.1）：换手确认 + 替换侧宣告应用失败（model 没落地 ⇒ actual 缺省）。
+		const swapped = audit().filter((e) => e.event === "swapped");
+		const failed = audit().filter((e) => e.event === "config-apply-failed");
+		assert.equal(swapped.length, 1, "recordSwapOnStart 确认换手落地");
+		assert.equal(failed.length, 1, "替换侧落一条 config-apply-failed 宣告失败");
+		assert.equal(failed[0].reason, "set-model-failed");
+		assert.deepEqual(failed[0].target?.model, MODEL, "failed 行带目标");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
