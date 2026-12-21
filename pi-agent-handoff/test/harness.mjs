@@ -90,10 +90,20 @@ export function createHost(extension, options = {}) {
 	// 替换侧经 `pi.setModel`/`pi.setThinkingLevel` 应用并回读验证。开关：`noModel`/`noThinking` 复现
 	// 「捕获不全 ⇒ config-unavailable」；`setModelOk:false` 复现「auth 没配 ⇒ 应用失败」；
 	// `replacementModel`/`replacementThinkingLevel` 复现「替换侧回读漂移 ⇒ 旧侧扣下 kickoff」。
+	// ticket 03 —— 竞态/超时钩子：`setModel` 是函数钩子（替换侧 apply 里 await 它；race 用例用它造
+	// 「上界到点后才 resolve」）；`hangKickoff` 让替换侧 `sendUserMessage` 永不返回（kickoff 那一轮
+	// 一直跑）；`hangAfterWithSession` 让 `newSession` 在 withSession 跑完后才挂住（迟到确认形状）；
+	// `replacementSessionId` 覆盖替换会话的 sessionId（默认在宿主 sessionId 后加 `-replaced`）。
+	// `faithfulSessionStart`（默认 OFF = 今日行为）：ON 时 `newSession` 在 withSession **之前**发出替换侧
+	// `session_start`（真宿主 `finishSessionReplacement` → `rebindSession` → `await emit(session_start)` →
+	// `await withSession` 的顺序保真）。替换侧 handler 消费 last-handoff.json、应用继承目标、落 verdict——
+	// 只有 race 用例需要这个保真顺序（spec §10：handoff/last-handoff 测试不得改动，故默认必须不变）。
 	const DEFAULT_MODEL = { provider: "anthropic", id: "claude-sonnet-4-5-20250929" };
 	const hostModel = options.noModel ? undefined : (options.model ?? DEFAULT_MODEL);
 	let appliedModel = hostModel;
 	let appliedThinking = options.noThinking ? undefined : (options.thinkingLevel ?? "medium");
+	const hostSessionId = options.sessionId ?? "01234567-89ab-cdef-0123-456789abcdef";
+	const replacementSessionId = options.replacementSessionId ?? `${hostSessionId}-replaced`;
 	// 替换侧 apply 的调用顺序记录（ticket 02 硬性要求：必须先 setModel、再 setThinkingLevel，
 	// 否则 Pi 在换模型时会重新解析 thinking、把刚设的电平冲掉）。
 	const configCalls = [];
@@ -115,6 +125,13 @@ export function createHost(extension, options = {}) {
 		getThinkingLevel: () => appliedThinking,
 		setModel: async (model) => {
 			configCalls.push("setModel");
+			// 函数钩子优先（race 用例）：替换侧 apply 里 await 它 —— 钩子可以挂住上界内/外的任意时长，
+			// 返回 false ⇒ model 未应用（与 `setModelOk:false` 同口径，但时序可控）。
+			if (typeof options.setModel === "function") {
+				const ok = await options.setModel(model);
+				if (ok) appliedModel = model;
+				return ok;
+			}
 			appliedModel = model;
 			return options.setModelOk ?? true;
 		},
@@ -150,6 +167,29 @@ export function createHost(extension, options = {}) {
 				})
 			: ctx;
 
+	// 替换侧的 ctx（emission 与 withSession 都用它）：`model`/`thinkingLevel` 是**活 getter**（真
+	// ReplacedSessionContext 的 runner.js lazy getter 同款）—— 替换侧 apply 之后，旧侧 withSession 的
+	// 验证读回的就是 apply 后状态；`replacementModel`/`replacementThinkingLevel` 覆盖成漂移 ⇒ 旧侧扣下。
+	const makeReplacementCtx = (sessionId) => ({
+		mode: options.mode ?? "tui",
+		cwd: options.cwd ?? "/tmp/work",
+		get model() {
+			return options.replacementModel ?? appliedModel;
+		},
+		get thinkingLevel() {
+			return options.replacementThinkingLevel ?? appliedThinking;
+		},
+		modelRegistry: {
+			find(provider, id) {
+				return hostModel && provider === hostModel.provider && id === hostModel.id ? hostModel : undefined;
+			},
+		},
+		sessionManager: { getSessionId: () => sessionId, getSessionFile: () => `${sessionId}.jsonl` },
+		ui: {
+			notify: (message, kind) => notes.push({ message: `[new] ${message}`, kind }),
+		},
+	});
+
 	const makeCtx = () => {
 		const ctx = {
 			mode: options.mode ?? "tui",
@@ -178,19 +218,35 @@ export function createHost(extension, options = {}) {
 				const vetoed = options.cancelled === true || (typeof options.cancelled === "number" && calls.newSession.length <= options.cancelled);
 				// Pi contract: a `session_before_switch` handler that vetoes the swap means `withSession` never runs.
 				if (vetoed) return { cancelled: true };
+				// 宿主的顺序保证（ticket 02/03 整条链路的前提）：替换会话的全部 `session_start` handler
+				// 跑完后才进旧侧 `withSession`。替换侧在这里消费 last-handoff.json、应用继承目标、落配置
+				// verdict —— 旧侧的 kickoff 门读的就是这个 verdict。挂住的 setModel 会挂住 newSession
+				// （withSession 还没跑 ⇒ 旧侧走 apply-timeout 竞态形状）。默认 OFF（今日行为：不发
+				// session_start，继承测试自己手动 emit）；race 用例开 `faithfulSessionStart` 复现真顺序。
+				if (options.faithfulSessionStart) await emit("session_start", { reason: "new" }, makeReplacementCtx(replacementSessionId));
 				const replacement = {
 					ui: { notify: (message, kind) => notes.push({ message: `[new] ${message}`, kind }) },
 					sendUserMessage: async (text, sendOpts) => {
 						calls.sendUserMessage.push({ text, opts: sendOpts });
+						// `hangKickoff`：kickoff 那一轮一直在跑（y700-elden 的原始成因形状）——
+						// 旧侧不 await 它 ⇒ 换手不被拖住。
+						if (options.hangKickoff) await new Promise(() => {});
 					},
 					// 旧侧 withSession 的二次实况检查读这两个（实时回读）：默认 = 捕获目标（继承 happy
 					// 路径 ⇒ 验证通过、kickoff 注入）；测试经 options 覆盖成漂移 ⇒ 扣下 kickoff。
-					model: options.replacementModel ?? appliedModel,
-					thinkingLevel: options.replacementThinkingLevel ?? appliedThinking,
+					get model() {
+						return options.replacementModel ?? appliedModel;
+					},
+					get thinkingLevel() {
+						return options.replacementThinkingLevel ?? appliedThinking;
+					},
 				};
 				await opts.withSession(replacement);
 				// Pi contract: once the swap landed, the context the handler was called with is gone.
 				makeStale();
+				// `hangAfterWithSession`：换手已落地、但宿主那条 promise 永不 settle（迟到确认形状：
+				// 旧侧上界到点 ⇒ withSessionRan ⇒ 记 swapped(lateConfirm)，不回滚）。
+				if (options.hangAfterWithSession) return await new Promise(() => {});
 				return { cancelled: false };
 			};
 		}
@@ -217,6 +273,9 @@ export function createHost(extension, options = {}) {
 		emit,
 		makeStale,
 		newCtx: makeCtx,
+		// 替换会话的 sessionId（emission 与 withSession 的 ctx 同源）：审计里 `swapped`/verdict 行的
+		// `sessionId` 字段就是它，测试拿它断言「新会话自己也要在审计里」。
+		replacementSessionId,
 		tool: (args, context = ctx) => registrations.tools.session_handoff.execute("call-1", args, undefined, undefined, context),
 		command: (args, context = ctx) => registrations.commands["handoff-new"].handler(args, context),
 	};
