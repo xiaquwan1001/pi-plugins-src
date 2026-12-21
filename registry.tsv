@@ -3,14 +3,11 @@
 # 第9列 origin = 来源分类：原创 | fork | 附属 | 仅参考（可带括号说明）；README 的「按来源分类」由它生成
 # install 列的写法（结构化，按 `; ` 分段；自由说明只许写在段尾括号里）：
 #   npm:<pkg>@<ver>                  → 已发布版本；也是 settings.json 的安装来源（本机装 `npm:<pkg>@<ver>`）
-#   （已废弃）settings.json: <本地路径> → 禁止用本地工作区路径进生产；由 scripts/check-install-surface.mjs 拦
+#   （已废弃）settings.json: <本地路径> → 禁止用本地工作区路径进生产
 #   systemd user: <unit>             → systemd --user 单元
 #   CLI: <path>                      → 本机入口脚本/软链
 #   workspace 内部依赖: <消费包列表>  → 只在本 monorepo 里以 caret 范围依赖（^x.y.z；仅内部 API 不兼容变更时改下限，不再精确 pin），不是插件、不进 settings.json（发布顺序先于消费包）
 #   段用 `; ` 分隔（全角 `；` 不算分隔符：C25 与发布面门都按 `; ` 切）。
-# summary 里的「用例 N（+M skip）」：N = `npm test` 的 `ℹ tests`（该包用例总数，稳定），M = 其中**按环境**
-#   可能 skip 的条数（无网/无 pi 时变 skip，不是红）。它是 scripts/check-release-face.sh --tests 的比对基准
-#   （判 `pass+skip == N` 且 `skip <= M`）：改了测试数必须同步这里，否则该门红。
 # 改这里 → 跑 `pi-plugins refresh` 重建 README.md / sessions.md
 # group 取值：自研插件 | 上游分支 | 本机扩展 | 补丁集 | 配套工具
 # path = 物理位置（2026-11-27 起全部搬进 ~/pi-plugins）；legacy = 原位保留的软链（兼容老引用）

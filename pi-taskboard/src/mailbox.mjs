@@ -1,6 +1,6 @@
 // mailbox.mjs —— mailbox-send 旁路出口（任务终态通知 + pump 复用空闲会话）。
 // 不自己解析 mailbox 根、不读 presence：一律经 `mailbox-send` CLI（契约出口）。
-// 这样既不引入第二套 mailboxRoot，也不新增 mailbox 根读方（docs/ownership.md 的读者表不变）。
+// 这样既不引入第二套 mailboxRoot，也不新增 mailbox 根读方。
 import { spawnSync } from "node:child_process";
 
 import { canonPath } from "pi-plugin-kit";

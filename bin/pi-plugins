@@ -303,7 +303,7 @@ def install_segments(inst):
       systemd user: <unit>      systemd --user 单元
       CLI: <path>               本机入口脚本/软链
     自由文本只允许写在段尾的括号里（会被这里剥掉），不再参与接线判定。
-    本地工作区路径（settings.json: ../../pi-plugins/...）已废弃，由 scripts/check-install-surface.mjs 拦。
+    本地工作区路径（settings.json: ../../pi-plugins/...）已废弃，不要写进 registry。
     """
     out = []
     depth = 0

@@ -70,7 +70,7 @@ npm run check   # 直接 import TS，验证扩展默认导出
 
 > **2026-12-16 入口收窄**：包根（`extensions/pi-context-readout.ts`）只保留插件 `default`；
 > 阈值与文案 helper `THRESHOLDS` / `crossed` / `verdict` / `report` 收进内部模块 `src/readout.ts`
-> （本仓用例直接 import）。它们不是 `docs/ownership.md` §4 的对外契约；要对外先登记消费方并抬 minor。
+> （本仓用例直接 import）。它们不是对外契约；要对外先登记消费方并抬 minor。
 
 `test/harness.mjs` 是一个够用的假宿主：注册表、`getContextUsage`（可随时改 tokens/window）、`ui.notify/setStatus` 捕获；
 它的 `sendMessage` 故意抛错 —— 任何「又偷偷注入一条消息」的改动都会让测试红。

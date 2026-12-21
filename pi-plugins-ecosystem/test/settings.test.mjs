@@ -71,7 +71,7 @@ test("resolveSource 的 ~ 展开走 kit expandHome（env.HOME 优先；~user 不
 	const env = { HOME: "/home/user" };
 	assert.equal(resolveSource("~", dir, () => true, env).path, "/home/user");
 	assert.equal(resolveSource("~/pkg", dir, () => true, env).path, path.resolve("/home/user/pkg"));
-	// 行为变更（显式登记于 docs/capabilities.md §5）：kit expandHome 只认裸 ~ 与 ~/…，~user 原样按相对 baseDir 解析。
+	// 行为变更：kit expandHome 只认裸 ~ 与 ~/…，~user 原样按相对 baseDir 解析。
 	assert.equal(resolveSource("~other/pkg", dir, () => true, env).path, path.resolve(dir, "~other/pkg"));
 });
 

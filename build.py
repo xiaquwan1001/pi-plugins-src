@@ -520,10 +520,6 @@ def build_readme(rows):
     L.append("> 本机生成物（由 `build.py` 按 `registry.tsv` + 会话库拼出）——改内容请改 registry，别改本文件；"
              "公开面由 `scripts/export-public-snapshot.sh` 重新生成（它不沿用本文件）。")
     L.append("")
-    L.append("自己和深度改过的 [pi](https://pi.dev) 插件/扩展的**唯一物理位置**就在这里；"
-             "老路径（`~/pi-*`、`~/.pi/agent/extensions/*`、`~/.pi/boot-agents`）全部保留为软链，"
-             "所以记忆/技能/AGENTS.md/systemd 里的旧引用照旧能用。")
-    L.append("")
     L.append("```bash")
     L.append("pi-plugins            # 总表（含安装方式 / 版本 / 相关会话数）")
     L.append("pi-plugins path loop  # 模糊匹配名字 -> 打印绝对路径（cd 过去）")
@@ -533,7 +529,7 @@ def build_readme(rows):
     L.append("pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）")
     L.append("")
     L.append("```bash")
-    L.append("bash tools/verify.sh                         # 仓根单入口：契约 + 发布面 + 发布扫描 + typecheck（--tests 再加逐包用例数对账）")
+    L.append("bash tools/verify.sh                         # 仓根单入口：契约 + 发布面 + 发布扫描 + 可移植性 + typecheck（--tests 再加逐包实测测试）")
     L.append("npm install                                  # 一次装全部 workspace（含 workspace 互相链接）")
     L.append("npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）")
     L.append("node tests/contracts/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）")
@@ -547,69 +543,19 @@ def build_readme(rows):
     L.append("")
     L.append("## 仓库文档")
     L.append("")
-    L.append("- [`docs/ownership.md`](./docs/ownership.md) — 状态根/注册面/能力 owner 与边界不变量")
-    L.append("- [`docs/capabilities.md`](./docs/capabilities.md) — 能力单一实现清单与 G5 棘轮口径")
-    L.append("- [`docs/night-ops.md`](./docs/night-ops.md) — 夜间工作服务运维盘点口径")
     L.append("- [`docs/contract-mailbox.md`](./docs/contract-mailbox.md) — mailbox 跨仓契约")
     L.append("")
-    # 来源分类（与 group 正交：group 说装在哪，origin 说东西是谁的/依不依赖别人）
-    L.append("## 按来源分类（原创 / fork / 附属 / 仅参考）")
-    L.append("")
-    L.append("| 来源 | 项目 | 说明 |")
-    L.append("|---|---|---|")
-    # 已退役的条目只在下面「已退役」段出现，不再计入来源分类与 group 表（否则会被当成活跃项目读）
     retired = [r for r in rows if r["status"].startswith("退役")]
     active = [r for r in rows if not r["status"].startswith("退役")]
-    for og in ORIGIN_GROUPS:
-        grp = [r for r in active if origin_key(r["origin"]) == og]
-        if not grp:
-            continue
-        for r in grp:
-            L.append("| {og} | **{n}** | {nt} |".format(
-                og=og, n=r["name"], nt=md_cell(origin_note(r["origin"])) or "—"))
+    L.append("## 按来源分类（原创 / fork / 附属 / 仅参考）")
     L.append("")
     L.append("计数：" + "、".join(
         f"{og} {len([r for r in active if origin_key(r['origin']) == og])}" for og in ORIGIN_GROUPS if og != "未标注" or any(
             origin_key(r["origin"]) == "未标注" for r in active)) +
-        (f"；已退役 {len(retired)}（见下节，不加载）" if retired else "") + "。")
+        (f"；已退役 {len(retired)}" if retired else "") + "。")
     L.append("口径：**原创** = 自己写的独立实现；**fork** = 已有上游仓的分支；"
              "**附属** = 缺父插件就没意义；**仅参考** = 留档/已被别处取代，不再单独生效。")
     L.append("")
-    if retired:
-        L.append("## 已退役（不再加载，仅留档）")
-        L.append("")
-        L.append("| 项目 | 退役版本与替代 | 物理路径 / 仓库 |")
-        L.append("|---|---|---|")
-        for r in retired:
-            path = f"`{r['path']}`"
-            if r["repo"] and r["repo"] != "无":
-                path += f"<br>{r['repo']}"
-            L.append("| **{n}** | {st} | {pa} |".format(
-                n=r["name"], st=md_cell(r["status"]), pa=md_cell(path)))
-        L.append("")
-    unreg = unregistered_entries(rows)
-    if unreg:
-        L.append("## 目录里未登记在册的条目")
-        L.append("")
-        for name in unreg:
-            L.append(f"- `{name}` — 像包的目录但没登记：要么加进 registry.tsv，要么在 UNREGISTERED_WHITELIST 说明它是结构件")
-        L.append("")
-    for g in GROUPS:
-        grp = [r for r in active if r["group"] == g]
-        if not grp:
-            continue
-        L.append(f"## {g}（{len(grp)}）")
-        L.append("")
-        L.append("| 项目 | 作用 | 装在哪 | 状态 | 物理路径 / 仓库 | 原位软链 |")
-        L.append("|---|---|---|---|---|---|")
-        for r in grp:
-            path = f"`{r['path']}`"
-            if r["repo"] and r["repo"] != "无":
-                path += f"<br>{r['repo']}"
-            L.append("| **{n}** | {sm} | {ins} | {st} | {pa} | `{lg}` |".format(
-                n=r["name"], sm=md_cell(r["summary"]), ins=md_cell(r["install"]),
-                st=md_cell(r["status"]), pa=md_cell(path), lg=r["legacy"]))
-        L.append("")
     L.extend(render_load_order())
     L.append("")
     L.append("## 在入口目录里看/续这些会话")

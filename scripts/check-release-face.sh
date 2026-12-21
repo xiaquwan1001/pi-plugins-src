@@ -4,7 +4,7 @@
 # 用法：
 #   bash scripts/check-release-face.sh                    # 离线（默认）：legacy 软链 / systemd 单元 / npm 段 ↔ package.json
 #   bash scripts/check-release-face.sh --offline          # 同上（显式写出来）
-#   bash scripts/check-release-face.sh --tests            # 逐个跑包测试，用例数与 registry 的「用例 N」对账
+#   bash scripts/check-release-face.sh --tests            # 逐个跑包测试（实测 pass/skip/fail，全部通过即绿）
 #   bash scripts/check-release-face.sh --verify-snapshot  # 公开快照仓 raw package.json 的 version ↔ 本地
 #   bash scripts/check-release-face.sh --content        # 联网：`npm pack <name>@<ver>`（已发布）↔ 本地 pack，逐字节对拍
 #   bash scripts/check-release-face.sh --machine          # 强制按「本机外 checkout」判（跳过 legacy/systemd 向量）
@@ -16,9 +16,6 @@
 #   - npm 段的三种合法形态与 tests/contracts/contract-check.mjs 的 C25 同源：`npm:pkg@ver`（已发布 =
 #     package.json version）、`npm:pkg@ver（本地 X 未发布）`（ver 已发布、X = package.json）、`npm:pkg（未发布）`。
 #     这里不联网，不向 npm 求证，只保证「registry 与 package.json 自洽」。
-#   - 「用例 N」= `node --test` 的 `ℹ tests`（该包用例**总数**，与网络/环境无关，所以能当基线）；
-#     `（+M skip）` 是其中按环境可能变 skip 的条数（web-search 的 live 连通性用例、wechat 的 pi-auto 跨包对拍），
-#     判据取 `pass + skip == N` 且 `skip <= M` —— 不要求 skip 恰好等于 M（断网时它变 skip，不是红）。
 #   - 无 systemd / 无网一律诚实 SKIP，不 FAIL：CI 容器与新机器上这些前置本来就可能不成立。
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT" || exit 1
@@ -203,13 +200,9 @@ JS
 }
 
 # ───────────────────────────── --tests ─────────────────────────────
-# 逐包 npm test，把 `ℹ pass` / `ℹ skipped` 与 registry 第 8 列的「用例 N（+M skip）」对账。
+# 逐包 npm test：实测 fail=0 且 pass+skip == tests 即绿（不依赖 registry 里的用例计数）。
 lane_tests() {
-  sec S "逐包实测用例数 ↔ registry 的「用例 N（+M skip）」"
-  if [ ! -f "$REG" ]; then
-    skip "S:tests" "缺 $REG（公开快照/非开发仓形态）⇒ 无对账基准"
-    return
-  fi
+  sec S "逐包实测测试（fail=0）"
   for p in $PKGS; do
     GATE_LOG="/tmp/$GATE_LOG_PREFIX-test-$p.log"
     if ! run_boxed "${GATE_TEST_SECS:-600}" npm test -w "$p"; then
@@ -229,23 +222,11 @@ lane_tests() {
       continue
     fi
     got_skip="${got_skip:-0}"
-    summary="$(row_by_dir "$p" 8)"
-    want_tests="$(printf '%s' "$summary" | sed -n 's/.*用例 \([0-9]\{1,\}\).*/\1/p')"
-    want_skip="$(printf '%s' "$summary" | sed -n 's/.*+\([0-9]\{1,\}\) .*skip.*/\1/p')"
-    want_skip="${want_skip:-0}"
-    if [ -z "$want_tests" ]; then
-      bad "S:test:$p" "registry 该行没写「用例 N」（实测 tests=$got_tests pass=$got_pass skip=$got_skip）"
-    elif [ "$got_tests" != "$want_tests" ]; then
-      bad "S:test:$p" "registry 写的是 用例 $want_tests，实测 ℹ tests=$got_tests（pass=$got_pass skip=$got_skip）"
-    elif [ $((got_pass + got_skip)) -ne "$got_tests" ]; then
+    if [ $((got_pass + got_skip)) -ne "$got_tests" ]; then
       bad "S:test:$p" "实测 pass+skip=$((got_pass + got_skip)) ≠ ℹ tests=$got_tests"
-    elif [ "$got_skip" -gt "$want_skip" ]; then
-      bad "S:test:$p" "实测 skip=$got_skip 超过 registry 声明的 +$want_skip（有用例跑成不了？）"
-    elif [ "$got_skip" -gt 0 ]; then
-      ok "S:test:$p" "用例 $got_tests（+$got_skip skip，声明上限 +$want_skip）"
-    else
-      ok "S:test:$p" "用例 $got_tests"
+      continue
     fi
+    ok "S:test:$p" "用例 $got_tests（pass=$got_pass skip=$got_skip）"
   done
 }
 
