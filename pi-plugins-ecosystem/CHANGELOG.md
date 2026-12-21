@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.31 — 2026-12-21（catalog 刷新：pi-bash-timeout 0.2.0 阶段2 同步）
+
+- `catalog.json` 版本同步：pi-bash-timeout 0.2.0 / 自版本 0.3.31；无代码变化；用例 23 未变。
+
 ## 0.3.30 — 2026-12-21（catalog 刷新：pi-auto 7.4.3 / pi-agent-handoff 0.14.3 同步）
 
 - `catalog.json` 版本同步：pi-auto-unattended 7.4.3 / pi-agent-handoff 0.14.3 / 自版本 0.3.30；无代码变化；用例 23 未变。
