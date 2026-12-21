@@ -282,7 +282,7 @@ export default function (pi: ExtensionAPI) {
 	// `/mailbox` 只给人看现场：名册里有哪些会话、自己投递过几条
 	pi.registerCommand("mailbox", {
 		description:
-			"显示 pi-mailbox 名册/自己的收件箱状态（外部脚本用 bin/mailbox-send 投递）；名册只列心跳未过期且 pid+cwd 齐的会话（目录缺失按空名册）",
+			"显示 pi-mailbox 名册/自己的收件箱状态（外部脚本用 bin/mailbox-send 投递）；名册只列 pid+cwd 齐且心跳未过期的会话（缺 heartbeatAt 按不过期放行；目录缺失按空名册）",
 		handler: async (_args, ctx) => {
 			try {
 				const entries = listPresence(presenceDir());
