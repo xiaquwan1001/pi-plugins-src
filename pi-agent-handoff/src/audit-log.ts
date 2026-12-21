@@ -7,14 +7,15 @@
  * 事故事后无法归因（2026-12-08/09 两次，只能靠排除法猜）。写盘口径与 pi-auto 的 `audit.log` 一致：
  * 一条一行 JSON、`ts` 在前，任何事件都不抛（审计失败不许阻断交接）。
  */
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { appendAuditLine, clampText } from "pi-plugin-kit";
 
-import type { HandoffTargetConfig } from "./target-config.ts";
+import type { HandoffModelRef, HandoffThinkingLevel, HandoffTargetConfig } from "./target-config.ts";
 
 export interface HandoffAuditEvent {
-	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）| `config-applied`（替换会话上目标配置 model+thinking 应用并验证通过，带 `target` 与每维 provenance）。 */
-	event: "dispatch" | "refuse" | "swapped" | "deferred" | "config-applied";
+	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）| `config-applied`（替换会话上目标配置 model+thinking 应用并验证通过，带 `target` 与每维 provenance）| `config-apply-failed`（目标配置应用失败：替换侧宣告自己的失败，或旧侧宣告 readback 漂移 / apply 超时 —— 带 `target`-vs-`actual` 与 `reason`，见 §7 扣下编排）。 */
+	event: "dispatch" | "refuse" | "swapped" | "deferred" | "config-applied" | "config-apply-failed";
 	/**
 	 * 来源：`command`（`/handoff-new` 被打字/被 pi-auto 派发）| `tool`（`session_handoff` 记下 brief 那一刻）|
 	 * `auto`（`agent_settled` 自动派发那次，以及 `session_start` 回读 `last-handoff.json` 确认换手成功）。
@@ -23,6 +24,8 @@ export interface HandoffAuditEvent {
 	/**
 	 * `refuse` 的原因：`no-brief` / `brief-too-short` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `config-unavailable`（目标配置的 model 或 thinking 在 submit 时捕获不全，绝不退化成 Pi 默认值）/ `switch-cancelled` /
 	 * `timeout`（`waitForIdle`/`newSession` 超过 `PI_AGENT_HANDOFF_WAIT_MS`，见 `src/wait.ts`）/ `error`。
+	 * `config-apply-failed` 行上的原因：`model-unresolvable` / `set-model-failed` / `thinking-mismatch`（替换侧宣告）|
+	 * `readback-mismatch`（旧侧 §6.3 验证矩阵漂移宣告）/ `apply-timeout`（上界到点而应用未达终态，spec §6.2.1）。
 	 */
 	reason?: string;
 	cwd?: string;
@@ -59,6 +62,9 @@ export interface HandoffAuditEvent {
 	/**
 	 * `session_start` 回读 `last-handoff.json` 确认换手时，那次派发是哪个进程/哪个会话发出的
 	 * （`swapped` 的现场证据；同一进程换手时 `fromPid` 等于本进程，`fromSessionId` 才是被换掉的那个会话）。
+	 * 配置 verdict 行（`config-applied` / `config-apply-failed`）也带它：按 `(cwd, fromSessionId)`
+	 * 作用域到一次交接尝试 —— 生产里旧侧与替换侧是两个扩展实例，审计文件是唯一的跨实例通道
+	 * （`readConfigVerdict` 读侧，ticket 03）。
 	 */
 	fromPid?: number;
 	fromSessionId?: string | null;
@@ -81,10 +87,76 @@ export interface HandoffAuditEvent {
 	 * 只在配置应用并验证通过时写；替换侧据此知道「生效的是哪套配置、从哪来」。
 	 */
 	target?: HandoffTargetConfig;
+	/**
+	 * `config-apply-failed` 的 **actual**（§7.1 target-vs-actual 明细）：替换会话的实况读回
+	 * （model provider+id + 生效 thinking）。`apply-timeout` 形状下替换侧从未完成 `session_start`，
+	 * 旧侧没有读回可比 ⇒ 缺省（不猜）。
+	 */
+	actual?: { model?: HandoffModelRef; thinking?: HandoffThinkingLevel };
 }
 
 /** `goal` 的落库口径（与 hub 侧 `links[<id>].goal` 一致）：trim 后 ≤200 字符，空串 ⇒ 不写。 */
 export const AUDIT_GOAL_MAX_CHARS = 200;
+
+/** 一次交接尝试的配置终态 verdict（单向）：`verified` = 应用并读回通过；`failed` = 任一侧宣告应用失败。 */
+export type ConfigVerdict = "verified" | "failed";
+
+/**
+ * 同步读回全部合法审计行。审计是追加式 JSONL：单行坏就跳过那一行，不废掉整个文件；
+ * 文件不存在 / 读不了 ⇒ `[]`。永不抛 —— 审计读失败不许挡交接（最坏是安全拒收）。
+ */
+export function readHandoffAudit(stateDir: string): HandoffAuditEvent[] {
+	let raw: string;
+	try {
+		raw = readFileSync(auditPath(stateDir), "utf8");
+	} catch {
+		return [];
+	}
+	const events: HandoffAuditEvent[] = [];
+	for (const line of raw.split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const parsed = JSON.parse(trimmed) as HandoffAuditEvent;
+			if (parsed && typeof parsed === "object") events.push(parsed);
+		} catch {
+			/* 坏行：跳过，不拖垮其余行 */
+		}
+	}
+	return events;
+}
+
+/**
+ * 读一次交接尝试的配置终态 verdict（ticket 03 审计 verdict 通道）。verdict 行按
+ * `(cwd, fromSessionId)` 作用域 —— `fromSessionId` 是被交棒的会话，替换侧与旧侧写的
+ * verdict 行都带它（生产里两侧是不同扩展实例，审计文件是唯一跨实例通道，spec §6.2.1）。
+ * `config-apply-failed` 优先于 `config-applied`（failed 是终态，`failed → verified` 永不发生）；
+ * 没有 verdict 行 ⇒ `undefined`（未决 ⇒ 旧侧扣下 kickoff —— 审计写失败最多造成安全拒收，
+ * 绝不阻断交接本身）。
+ */
+export function readConfigVerdict(stateDir: string, cwd: string, fromSessionId: string): ConfigVerdict | undefined {
+	let failed = false;
+	let applied = false;
+	for (const event of readHandoffAudit(stateDir)) {
+		if (event.cwd !== cwd || event.fromSessionId !== fromSessionId) continue;
+		if (event.event === "config-apply-failed") failed = true;
+		else if (event.event === "config-applied") applied = true;
+	}
+	if (failed) return "failed";
+	if (applied) return "verified";
+	return undefined;
+}
+
+/**
+ * 换手是否已被替换侧的 `session_start` 确认（`recordSwapOnStart` 回读 `last-handoff.json`
+ * 写下带 `fromPid`/`fromSessionId` 的 `swapped`）。旧侧据此认出「换手已落地、但应用未达
+ * 终态」的 apply-timeout 竞态形状（spec §6.2.1）：确认行就是现场证据，作用域同上。
+ */
+export function readSwapConfirmation(stateDir: string, cwd: string, fromSessionId: string): boolean {
+	return readHandoffAudit(stateDir).some(
+		(event) => event.event === "swapped" && event.cwd === cwd && event.fromSessionId === fromSessionId,
+	);
+}
 
 export const clampGoal = (goal: unknown): string | undefined => clampText(goal, AUDIT_GOAL_MAX_CHARS);
 
