@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.29 — 2026-12-21（catalog 刷新：pi-mailbox 0.14.4 版本同步）
+
+- `catalog.json` 版本同步：pi-mailbox 0.14.4 / 自版本 0.3.29；无代码变化；用例 23 未变。
+
 ## 0.3.28 — 2026-12-21（catalog 刷新：P0 发布面修复 5 包版本同步）
 
 - `catalog.json` 版本同步：pi-plugin-kit 0.6.13 / mcp-stdio-server 0.2.5 / pi-web-search-local 0.6.1 / pi-wechat-gateway 0.11.1 / pi-mailbox 0.14.3 / 自版本 0.3.28；无代码变化；用例 23 未变。

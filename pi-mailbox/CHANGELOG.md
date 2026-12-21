@@ -1,8 +1,13 @@
 # Changelog
 
+## 0.14.4 — 2026-12-21（`/mailbox` 名册口径文案修正）
+
+- `/mailbox` 命令描述、CHANGELOG、registry 行说明改为准确表述：名册只列**pid+cwd 齐且心跳未过期**的会话（缺 `heartbeatAt` 按不过期放行：`listPresence` 对缺心跳条目用 `ts || 0` 短路）；`listPresence` 行为未改。
+- 描述/文档修正随 0.14.4 发布；用例 155 未变。
+
 ## 0.14.3 — 2026-12-21（`/mailbox` 名册改调 `listPresence`，注明收紧口径）
 
-- `/mailbox` 名册扫描改调 `listPresence(presenceDir())`（复用 `pi-session-registry/lib`）：只列**心跳未过期且 pid+cwd 齐**的会话，坏 JSON / 非 json 静默跳过；目录缺失返回空名册（`[]`）而不是抛错。
+- `/mailbox` 名册扫描改调 `listPresence(presenceDir())`（复用 `pi-session-registry/lib`）：只列 **pid+cwd 齐且心跳未过期**的会话（缺 `heartbeatAt` 按不过期放行），坏 JSON / 非 json 静默跳过；目录缺失返回空名册（`[]`）而不是抛错。
 - 命令描述补明该口径，避免相对旧版内联扫描的静默行为变化：旧实现会把缺字段/心跳过期的条目也列出来。
 - 用例 154→155（新增空目录与坏 JSON 容错用例）。
 
