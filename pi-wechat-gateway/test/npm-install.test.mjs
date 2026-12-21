@@ -55,7 +55,8 @@ const satisfiesCaret = (version, range) => {
 const DEPENDENCY_API_FLOORS = {
 	"mcp-stdio-server": { minVersion: "0.2.5", api: "textResult" },
 	"pi-plugin-kit": { minVersion: "0.6.13", api: "registerTsStrip / isTypeScriptUnsupported" },
-	"pi-session-registry": { minVersion: "0.1.0", api: "listPresence" },
+	// listPresence / registryRoot 自 0.1.0 起可用；0.1.4 起为本包声明的 caret 范围下限（0.1.4 = caret 范围基线）。
+	"pi-session-registry": { minVersion: "0.1.4", api: "listPresence" },
 };
 
 test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 退出码 0，且 stderr 无类型剥离警告", async () => {
@@ -85,9 +86,10 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 			process.stderr.write(`[npm-install.test] 用了降级路径：${how}\n`);
 		}
 		const bin = join(prefix, "node_modules", ".bin", "pi-wechat-gateway");
-		// 工作区内部包（`mcp-stdio-server`）还没发布：`npm install --offline` 装不到它，降级路径也不会带。
-		// 按 npm 的布局把仓库里的同名 workspace 目录链接进临时前缀（`node_modules/<name> -> <repo>/../<name>`），
-		// 断言一条不改 —— 验的仍是「入口能在 node_modules 里跑起来」。
+		// 工作区内部包（`mcp-stdio-server@0.2.5` 等）已发布；这里仍按工作区覆盖做本地源码验证（发布版可能滞后于
+		// 工作区当前源码，`npm install --offline` 装到的内部依赖版本不可控）。按 npm 的布局把仓库里的同名
+		// workspace 目录链接进临时前缀（`node_modules/<name> -> <repo>/../<name>`），断言一条不改 —— 验的仍是
+		// 「入口能在 node_modules 里跑起来」；发布面可安装性由 `check-release-face.sh --content` 保证。
 		//
 		// 注意判据边界：这条用例证明的是「当前源码打出的 tarball + 当前工作区依赖」在 node_modules 布局下能跑；
 		// 它**不证明**「已发布的依赖版本按声明范围可安装」——因为下面会把 npm 安装/缓存到的内部依赖替换成
