@@ -38,6 +38,10 @@ test("registers the tool, the command and the session hooks", async () => {
 		}
 		const tool = host.registrations.tools.session_handoff;
 		assert.equal(tool.promptSnippet, undefined, "no pre-injected promptSnippet");
+		const humanDesc = tool.parameters.properties.human.description;
+		assert.match(humanDesc, /已实证/);
+		assert.match(humanDesc, /禁写推测/);
+		assert.match(humanDesc, /待核实/);
 		assert.equal(tool.promptGuidelines, undefined, "no pre-injected promptGuidelines");
 	} finally {
 		agent.cleanup();

@@ -90,7 +90,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 						"off 可选：收工但留下下一批时填（一句话，非空才会在盘上写接手意图 marker，进程退出后由接手服务认领）；做完了就别填",
 				},
 				todo: { type: "string", description: "off+next 建议填：项目剩余的非人工待办（文件+章节指针，或一句具体任务）" },
-				human: { type: "string", description: "off+next 可选：卡人的项（新会话不要再试）" },
+				human: { type: "string", description: "off+next 可选：已实证且物理/权限上必须人做的阻塞项（新会话不要再试）；禁写推测——单次探测失败（如“设备没插/需上电”）不是已实证人工门，不确定的写 todo/next 并标待核实；必须写清证据与需要人做的具体动作" },
 				taskId: { type: "string", description: "off+next 可选：关联的 taskboard 任务 id" },
 				checkpoints: {
 					type: "array",

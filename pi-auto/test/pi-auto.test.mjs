@@ -1032,6 +1032,19 @@ test("交棒降级：缺 done 直接拒；provider 收下时清场撤计时器�
 	}
 });
 
+test("N6b human 字段契约：只收已实证人工门、禁写推测", async () => {
+	const h = createHost({ provider: {} });
+	try {
+		await h.boot();
+		const desc = h.tools.auto_switch.parameters.properties.human.description;
+		assert.match(desc, /已实证/);
+		assert.match(desc, /禁写推测/);
+		assert.match(desc, /待核实/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("N6 入口唯一：auto_switch 的 action 枚举/描述里没有 handoff，且不带预注入提示字段", async () => {
 	const h = createHost({ provider: {} });
 	try {

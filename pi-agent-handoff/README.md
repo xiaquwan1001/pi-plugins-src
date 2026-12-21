@@ -56,6 +56,9 @@ Brief source, in order:
   non-human work: the brief is composed here (`renewBrief`: what not to redo, what remains, what is
   blocked on a human, plus git log/status and file pointers). `done` alone is enough.
 - `acceptance` — 可执行验收标准（命令 + 期望结果，或可核实指针）：写进 brief 的验收章节。
+- `human` contract: only empirically verified blockers that physically/permission-wise require a human
+  (`禁写推测`: a single failed probe such as “device unplugged/needs power” is not a human gate; put it in
+  `todo`/`next` marked 待核实). Include the evidence and exact human action.
 - written `brief` + `human` — `human` is merged into `## 卡人的项（不要再试，等用户）`
   (skipped if the brief already has that section).
 - every composed/written brief (once it passes the minimum length) automatically appends a closing section:
