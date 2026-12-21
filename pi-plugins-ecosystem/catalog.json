@@ -443,6 +443,22 @@
       "requires": [
         "pi-plugin-kit"
       ]
+    },
+    {
+      "dir": "pi-bash-timeout",
+      "npm": "pi-bash-timeout",
+      "version": "0.1.0",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension"
+      ],
+      "summary": "Hard timeout floor for pi bash calls: injects a default timeout when omitted, caps explicit timeouts, honours the long tier and wraps user_bash operations (stage 1: no bash override, no idle watchdog).",
+      "requires": [
+        "pi-auto-core",
+        "pi-bash-guard",
+        "pi-plugin-kit"
+      ]
     }
   ]
 }

@@ -1,0 +1,59 @@
+{
+  "name": "pi-bash-timeout",
+  "version": "0.1.0",
+  "description": "Hard timeout floor for pi bash calls: injects a default timeout when the model omits one, caps explicit timeouts at PI_BASH_TIMEOUT_MAX_SEC, honours the #pi:long / PI_BASH_LONG long tier, covers codemode-nested bash via tool_call, and wraps user_bash operations with a native timeout fallback. Stage 1: no bash override, no idle watchdog.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "bash",
+    "timeout",
+    "watchdog",
+    "safety"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-bash-timeout"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-bash-timeout#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./extensions/pi-bash-timeout.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-bash-timeout.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-bash-timeout.ts'); console.log('import smoke ok')\"",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
+  },
+  "dependencies": {
+    "pi-auto-core": "^0.4.0",
+    "pi-bash-guard": "^0.1.0",
+    "pi-plugin-kit": "^0.6.13"
+  }
+}

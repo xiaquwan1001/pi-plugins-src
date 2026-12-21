@@ -45,6 +45,7 @@ export const AGENT_DIR_ALLOW = new Set([
   'models.json',
   'mcp.json',
   'agent-handoff.json',
+  'bash-timeout.json', // pi-bash-timeout 的用户配置文件（`<agentDir>/bash-timeout.json`，产品布局）
   'web-search.json',
   'web-search.env',
   'settings.json',

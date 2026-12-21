@@ -2,6 +2,7 @@
   { "pkg": "pi-agent-handoff", "cmd": "validate", "apt": "" },
   { "pkg": "context-meter", "cmd": "validate", "apt": "" },
   { "pkg": "pi-bash-guard", "cmd": "validate", "apt": "" },
+  { "pkg": "pi-bash-timeout", "cmd": "validate", "apt": "" },
   { "pkg": "pi-file-write-guard", "cmd": "check", "apt": "" },
   { "pkg": "pi-session-integrity", "cmd": "validate", "apt": "" },
   { "pkg": "pi-mailbox", "cmd": "test", "apt": "" },

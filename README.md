@@ -29,13 +29,13 @@ bash scripts/check-release-face.sh --offline                # 发布面自检（
 
 ## 按来源分类（原创 / fork / 附属 / 仅参考）
 
-计数：原创 27、fork 0、附属 0、仅参考 1。
+计数：原创 28、fork 0、附属 0、仅参考 1。
 口径：**原创** = 自己写的独立实现；**fork** = 已有上游仓的分支；**附属** = 缺父插件就没意义；**仅参考** = 留档/已被别处取代，不再单独生效。
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 
 1. `settings.json` 的 `packages`（19）：`npm:@pi-archimedes/sudo@2.16.0`、`git:github.com/nicobailon/pi-subagents`、`npm:pi-context-readout@0.7.1`、`npm:pi-agent-handoff@0.14.2`、`npm:pi-auto-unattended@7.4.2`、`npm:pi-undo-stack@0.1.9`、`npm:pi-mailbox@0.14.2`、`npm:pi-web-search-local@0.6.0`、`npm:pi-file-write-guard@0.6.1`、`npm:pi-session-integrity@0.10.11`、`npm:pi-peer-agent@0.7.2`、`npm:pi-taskboard@0.4.2`、`npm:pi-session-registry@0.1.9`、`npm:pi-auto-timer@0.2.1`、`npm:pi-auto-bg@0.2.1`、`npm:pi-reload-queue@0.3.6`、`npm:pi-auto-boot@0.1.1`、`npm:pi-auto-lease@0.2.1`、`npm:pi-pool-signal@0.1.0`
-2. `~/.pi/agent/extensions/` 自动加载（3）：`upstream-gate.ts` -> `~/cross-project-gate/extensions/upstream-gate.ts`、`upstream-gate.ts.bak-20261218` -> `~/cross-project-gate/extensions/upstream-gate.ts.bak-20261218`
+2. `~/.pi/agent/extensions/` 自动加载（2）：`upstream-gate.ts` -> `~/cross-project-gate/extensions/upstream-gate.ts`
    目录内的非软链件（本地件/补丁/备份，不来自本仓）：`subagent`
 3. `~/.pi/agent/local-packages/`：（目录不存在；只有 pi install 装本地包时才创建）
 4. 不在这三处的（`pi-archimedes` 分支）只做源码维护，运行时装的是 npm 版或打过补丁的 dist
