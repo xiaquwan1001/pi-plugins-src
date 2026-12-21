@@ -42,6 +42,23 @@ const stderrLog = (message) => {
 const describeError = (error) => String(error instanceof Error ? error.message : error);
 
 /**
+ * MCP 工具结果：`content` 必填（客户端会拒没有 content 的 result）；`structuredContent` 只在有值时带；
+ * `isError` 是工具层结果而不是协议错误（客户端回给模型，不会重连）。
+ *
+ * @param {string} text
+ * @param {Record<string, unknown>} [structuredContent]
+ * @param {boolean} [isError]
+ * @returns {{ content: { type: "text", text: string }[], structuredContent?: Record<string, unknown>, isError?: true }}
+ */
+export function textResult(text, structuredContent, isError = false) {
+	return {
+		content: [{ type: "text", text }],
+		...(structuredContent ? { structuredContent } : {}),
+		...(isError ? { isError: true } : {}),
+	};
+}
+
+/**
  * 造一个「一条 JSON-RPC 消息 → 一条响应」的分发器（通知返回 null）。
  *
  * 骨架只按 method 分发，**不认工具名**：未知工具、参数语义校验都归 `callTool`（两个 server 的回法不同，

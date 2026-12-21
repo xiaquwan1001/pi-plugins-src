@@ -8,7 +8,7 @@ pi 的两个 stdio MCP server（`pi-wechat-gateway` 的 `mcp` 子命令、`web-s
 ```bash
 npm i mcp-stdio-server
 node --input-type=module -e 'const m = await import("mcp-stdio-server"); console.log(Object.keys(m))'
-# => [ 'JSON_RPC_ERROR_CODES', 'createRequestHandler', 'serveStdio' ]
+# => [ 'JSON_RPC_ERROR_CODES', 'createRequestHandler', 'serveStdio', 'textResult' ]
 ```
 
 骨架做的事：
@@ -22,6 +22,9 @@ node --input-type=module -e 'const m = await import("mcp-stdio-server"); console
   算无操作。取消后仍回一条包：客户端已不等它时多一条无害，不回包会破「一个请求恰好一条响应」。
 - **错误码**：`JSON_RPC_ERROR_CODES` = `parseError -32700` / `invalidRequest -32600` / `methodNotFound -32601` /
   `invalidParams -32602` / `internalError -32603`。
+- **工具结果形状**：`textResult(text, structuredContent?, isError?)` 造 `{ content: [{ type: "text", text }], structuredContent?, isError? }`
+  （`structuredContent` 只在有值时带、`isError` 只有 true 时带）—— 两个 MCP server 的 `callTool` 都用它，
+  不要在消费包里再手写一份。
 - **两条通路**：stdout 只有协议（一行一条），诊断走 `log`（默认 stderr）。
 - **输入流报错**（客户端崩了、管道断了）：不再读，但不把异常抛给调用方——已收到的帧与在途请求照常结算。
 

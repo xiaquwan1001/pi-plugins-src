@@ -19,7 +19,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { serveStdio } from "mcp-stdio-server";
+import { serveStdio, textResult } from "mcp-stdio-server";
 import { isTypeScriptUnsupported, registerTsStrip } from "pi-plugin-kit";
 
 import { spawnExec } from "./bin/exec.mjs";
@@ -57,13 +57,6 @@ const TOOLS = [
 	{ name: "web_fetch", description: tools.WEB_FETCH_DESCRIPTION, inputSchema: tools.WEB_FETCH_PARAMETERS, run: tools.runWebFetch },
 	{ name: "web_providers", description: tools.WEB_PROVIDERS_DESCRIPTION, inputSchema: tools.WEB_PROVIDERS_PARAMETERS, run: tools.runWebProviders },
 ];
-
-/** MCP tool result: `content` is mandatory (clients reject a result without it); `isError` is a result, not a protocol error. */
-const textResult = (text, structuredContent, isError = false) => ({
-	content: [{ type: "text", text }],
-	...(structuredContent ? { structuredContent } : {}),
-	...(isError ? { isError: true } : {}),
-});
 
 async function callTool(name, args, { progressToken, emit, signal }) {
 	const entry = TOOLS.find((tool) => tool.name === name);
