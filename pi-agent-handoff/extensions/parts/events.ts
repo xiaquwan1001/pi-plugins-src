@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { claimSettleDispatch } from "pi-plugin-kit";
 import { injectCommand } from "pi-session-inject";
 
-import { appendHandoffAudit } from "../../src/audit-log.ts";
+import { appendHandoffAudit, readConfigVerdict } from "../../src/audit-log.ts";
 import { recordSwapOnStart } from "../../src/confirm.ts";
 import { lookupHandoffProvider, registerHandoffProvider } from "../../src/provider.ts";
 import type { HandoffTargetConfig } from "../../src/target-config.ts";
@@ -14,15 +14,40 @@ import type { HandoffRuntime } from "./runtime.ts";
  * 重新解析 thinking）。`getThinkingLevel()` 是唯一可靠的验证 oracle：clamp 是静默且按 model 的，
  * `thinking_level_changed` 事件只在电平真变时才发，拿事件当成功信号会漏掉 clamp。
  *
- * 验证不过（model 解析不出 / setModel 失败 / thinking 被 clamp 或漂移）⇒ **不写** `config-applied`、
- * 不发 notify —— 旧侧 `withSession` 的二次实况检查（`replacementCtx.model`/`.thinkingLevel`）会把
- * kickoff 扣下（spec §7：替换会话**不带** kickoff 启动）。完整的扣下编排（`config-apply-failed` 审计、
- * target-vs-actual 错误 notify、就地恢复程序、`configOutcome` 单向态、apply-timeout 竞态）归 ticket 03。
+ * 验证不过（model 解析不出 / setModel 失败 / thinking 被 clamp 或漂移）⇒ **不写** `config-applied`，落一条
+ * `config-apply-failed`（`reason` + target-vs-actual，§7.1）宣告应用失败 —— 旧侧 `withSession` 的二次实况
+ * 检查会把 kickoff 扣下（spec §7：替换会话**不带** kickoff 启动）；target-vs-actual 错误 notify 与就地恢复
+ * 程序由旧侧发（它才有 brief 落盘路径），替换侧只落审计。
+ *
+ * **单向终态**（ticket 03 / spec §6.2.1）：本函数唯一的 await 是 `pi.setModel`。旧侧可能在它挂住期间先到
+ * 上界、宣告 `config-apply-failed(reason:"apply-timeout")`（换手已落地、应用未达终态的竞态）。verdict 行
+ * 带 `fromSessionId`（被交棒的会话）、按 `(cwd, fromSessionId)` 作用域到一次交接尝试 —— 生产里旧侧与替换侧
+ * 是两个扩展实例，审计文件是唯一跨实例通道。所以唯一的 await 之后要立即重读 verdict：一旦 `failed`，马上
+ * 停手 —— 不再 setThinkingLevel、不再验证、不再落任何配置审计（`failed → verified` 永不发生，迟到的成功
+ * resolve 不许把已宣告的失败「复活」）。
  */
-async function applyInheritedTarget(pi: ExtensionAPI, ctx: ExtensionContext, runtime: HandoffRuntime, target: HandoffTargetConfig): Promise<void> {
+async function applyInheritedTarget(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	runtime: HandoffRuntime,
+	target: HandoffTargetConfig,
+	fromSessionId: string,
+): Promise<void> {
 	// 字节精确回环：捕获的 provider+id 经 registry 重新解析成 Model —— 不归一化、不小写化（spec §5.1）。
 	const model = ctx.modelRegistry.find(target.model.provider, target.model.id);
-	if (!model) return; // 解析不出 ⇒ 没应用；旧侧扣下 kickoff。
+	if (!model) {
+		// 解析不出 ⇒ 没应用；落 failed verdict（actual 缺省：替换侧一次配置都没改，没有可比实况）。
+		appendHandoffAudit(runtime.stateDir, {
+			event: "config-apply-failed",
+			via: "auto",
+			cwd: ctx.cwd,
+			sessionId: ctx.sessionManager.getSessionId(),
+			fromSessionId,
+			reason: "model-unresolvable",
+			target,
+		});
+		return; // 旧侧扣下 kickoff。
+	}
 	// setModel 对未配 auth 的 provider 会 throw / 返回 false（与 §6.1 hasConfiguredAuth 同款）⇒ 应用失败。
 	let modelSet = false;
 	try {
@@ -30,17 +55,45 @@ async function applyInheritedTarget(pi: ExtensionAPI, ctx: ExtensionContext, run
 	} catch {
 		modelSet = false;
 	}
-	if (!modelSet) return; // auth 没配 ⇒ 应用失败；旧侧扣下 kickoff。
+	// **唯一的 await 之后立即重读 verdict**（ticket 03 单向终态）：旧侧可能已在挂住期间宣告 apply-timeout。
+	// 一旦 failed ⇒ 停手：不做任何配置变更、不落任何配置审计（迟到 resolve 不复活已宣告的失败）。
+	if (readConfigVerdict(runtime.stateDir, ctx.cwd, fromSessionId) === "failed") return;
+	if (!modelSet) {
+		appendHandoffAudit(runtime.stateDir, {
+			event: "config-apply-failed",
+			via: "auto",
+			cwd: ctx.cwd,
+			sessionId: ctx.sessionManager.getSessionId(),
+			fromSessionId,
+			reason: "set-model-failed",
+			target,
+		});
+		return; // auth 没配 ⇒ 应用失败；旧侧扣下 kickoff。
+	}
 	// 先 model 后 thinking（setModel 已按新 model 重解析过 thinking，这里再落到捕获级别）。
 	pi.setThinkingLevel(target.thinking);
 	// 验证：getThinkingLevel() 读回**生效**（post-clamp）电平；与捕获级别不等 ⇒ 被 clamp 或漂移 ⇒ 扣下。
-	if (pi.getThinkingLevel() !== target.thinking) return;
-	// 成功（spec §6.4）：config-applied 审计（target + 每维 provenance）+ 替换侧 UI 一条 info notify。
+	if (pi.getThinkingLevel() !== target.thinking) {
+		appendHandoffAudit(runtime.stateDir, {
+			event: "config-apply-failed",
+			via: "auto",
+			cwd: ctx.cwd,
+			sessionId: ctx.sessionManager.getSessionId(),
+			fromSessionId,
+			reason: "thinking-mismatch",
+			target,
+			// model 已应用（setModel 成功）⇒ actual.model = 目标；actual.thinking = 生效（post-clamp）电平。
+			actual: { model: { provider: target.model.provider, id: target.model.id }, thinking: pi.getThinkingLevel() },
+		});
+		return; // thinking 被 clamp/漂移 ⇒ 旧侧扣下 kickoff。
+	}
+	// 成功（spec §6.4）：config-applied 审计（target + 每维 provenance + fromSessionId 作用域）+ 替换侧 UI 一条 info notify。
 	appendHandoffAudit(runtime.stateDir, {
 		event: "config-applied",
 		via: "auto",
 		cwd: ctx.cwd,
 		sessionId: ctx.sessionManager.getSessionId(),
+		fromSessionId,
 		target,
 	});
 	ctx.ui.notify(
@@ -96,7 +149,7 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 		const consumed = recordSwapOnStart(runtime.stateDir, runtime.lastHandoff, ctx.cwd, ctx.sessionManager.getSessionId() ?? "");
 		// 交棒确认带着目标配置 ⇒ 在**本（替换）实例**上应用并验证继承目标。宿主的顺序保证：替换会话的
 		// 全部 session_start handler 跑完后才进旧侧 withSession，所以这里的应用/验证结果在 kickoff 决策时已定。
-		if (consumed?.target) await applyInheritedTarget(pi, ctx, runtime, consumed.target);
+		if (consumed?.target) await applyInheritedTarget(pi, ctx, runtime, consumed.target, consumed.fromSessionId);
 		// Read-only: pi-subagents owns its switch policy; we only say what is missing (once per process).
 		runtime.notifySwitchBridge(ctx);
 	});

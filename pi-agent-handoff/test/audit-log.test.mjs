@@ -8,11 +8,11 @@
 //   3. 拒收（同会话窗 / 非 TUI）⇒ `refuse` 带原因；
 //   4. 审计写不进去（只读目录）也不许挡住交接本身。
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { appendHandoffAudit, auditPath } from "../src/audit-log.ts";
+import { appendHandoffAudit, auditPath, readConfigVerdict, readHandoffAudit, readSwapConfirmation } from "../src/audit-log.ts";
 import { clearSwitchEnv, createHost, loadExtension, makeAgentDir } from "./harness.mjs";
 
 const BRIEF =
@@ -229,5 +229,119 @@ test("交棒确认：cwd 不一致的记录不记 swapped、也不删（那是�
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
+	}
+});
+
+// ---------------------------------------------------------------- 审计 verdict 通道读侧（ticket 03）
+//
+// 生产里旧侧与替换侧是**两个扩展实例**（换会话会重新实例化扩展），进程内没有共享通道 ——
+// 审计文件是唯一的跨实例载体（spec §6.2.1「insofar as the host API allows」）。替换侧的终态
+// 宣告（`config-applied` = verified / `config-apply-failed` = failed）按 `(cwd, fromSessionId)`
+// 作用域到一次交接尝试：`fromSessionId` 是被交棒的那个会话，两侧写的 verdict 行都带它。
+// 读侧同步、永不抛（审计失败不许挡交接；最坏是安全拒收）。
+
+const VERDICT_TARGET = {
+	model: { provider: "anthropic", id: "claude-opus-4-1" },
+	thinking: "high",
+	modelSource: "inherit",
+	thinkingSource: "inherit",
+};
+
+test("verdict 读侧：缺省即未决，failed 单向终态，作用域到 (cwd, fromSessionId)", () => {
+	const agent = makeAgentDir();
+	const stateDir = join(agent.dir, "state", "agent-handoff");
+	try {
+		// 文件不存在 ⇒ [] / undefined / false：绝不抛，绝不把「没有」读成「成功」。
+		assert.deepEqual(readHandoffAudit(stateDir), [], "文件不存在 ⇒ 空列表");
+		assert.equal(readConfigVerdict(stateDir, "/tmp/work", "old-session"), undefined, "没记录 ⇒ 未决（⇒ 扣下 kickoff）");
+		assert.equal(readSwapConfirmation(stateDir, "/tmp/work", "old-session"), false);
+
+		// dispatch / refuse / 普通 swapped 不参与 verdict。
+		appendHandoffAudit(stateDir, { event: "dispatch", via: "tool", cwd: "/tmp/work", sessionId: "old-session" });
+		appendHandoffAudit(stateDir, { event: "refuse", via: "command", cwd: "/tmp/work", sessionId: "old-session", reason: "debounce" });
+		assert.equal(readConfigVerdict(stateDir, "/tmp/work", "old-session"), undefined, "dispatch/refuse 不是配置 verdict");
+
+		// 替换侧宣告应用成功 ⇒ verified。
+		appendHandoffAudit(stateDir, {
+			event: "config-applied",
+			via: "auto",
+			cwd: "/tmp/work",
+			sessionId: "new-session",
+			fromSessionId: "old-session",
+			target: VERDICT_TARGET,
+		});
+		assert.equal(readConfigVerdict(stateDir, "/tmp/work", "old-session"), "verified");
+
+		// failed 是单向终态：旧侧的 apply-timeout 宣告之后，哪怕替换侧迟到的 resolved 再写
+		// config-applied，verdict 也保持 failed（「failed → verified 不许发生」）。
+		appendHandoffAudit(stateDir, {
+			event: "config-apply-failed",
+			via: "command",
+			cwd: "/tmp/work",
+			sessionId: "old-session",
+			fromSessionId: "old-session",
+			reason: "apply-timeout",
+			target: VERDICT_TARGET,
+		});
+		assert.equal(readConfigVerdict(stateDir, "/tmp/work", "old-session"), "failed");
+		appendHandoffAudit(stateDir, {
+			event: "config-applied",
+			via: "auto",
+			cwd: "/tmp/work",
+			sessionId: "new-session",
+			fromSessionId: "old-session",
+			target: VERDICT_TARGET,
+		});
+		assert.equal(readConfigVerdict(stateDir, "/tmp/work", "old-session"), "failed", "failed 终态：后来的 verified 不许翻盘");
+
+		// 作用域：别的会话 / 别的 cwd 看不到这条 verdict（一次尝试一条通道）。
+		assert.equal(readConfigVerdict(stateDir, "/tmp/work", "other-session"), undefined);
+		assert.equal(readConfigVerdict(stateDir, "/tmp/other", "old-session"), undefined);
+
+		// 坏行不拖垮 verdict 读（审计是追加式 JSONL，一行坏不能全废）。
+		appendFileSync(auditPath(stateDir), "{not json\n");
+		assert.equal(readConfigVerdict(stateDir, "/tmp/work", "old-session"), "failed", "坏行跳过，好行照读");
+		assert.ok(readHandoffAudit(stateDir).length >= 5, "verdict 行仍在");
+
+		// 换手确认（session_start 的 swapped，带 fromPid/fromSessionId）同样按作用域读。
+		assert.equal(readSwapConfirmation(stateDir, "/tmp/work", "old-session"), false, "还没有确认行");
+		appendHandoffAudit(stateDir, {
+			event: "swapped",
+			via: "auto",
+			cwd: "/tmp/work",
+			sessionId: "new-session",
+			fromPid: process.pid,
+			fromSessionId: "old-session",
+		});
+		assert.equal(readSwapConfirmation(stateDir, "/tmp/work", "old-session"), true);
+		assert.equal(readSwapConfirmation(stateDir, "/tmp/work", "other-session"), false, "作用域外看不到");
+	} finally {
+		agent.cleanup();
+	}
+});
+
+test("config-apply-failed 形状（§7.1 target-vs-actual）：append 后原样读回", () => {
+	const agent = makeAgentDir();
+	const stateDir = join(agent.dir, "state", "agent-handoff");
+	try {
+		appendHandoffAudit(stateDir, {
+			event: "config-apply-failed",
+			via: "command",
+			cwd: "/tmp/work",
+			sessionId: "old-session",
+			fromSessionId: "old-session",
+			reason: "readback-mismatch",
+			target: VERDICT_TARGET,
+			actual: { model: { provider: "openai", id: "gpt-5-codex" }, thinking: "low" },
+		});
+		const [line] = readHandoffAudit(stateDir);
+		assert.equal(line.event, "config-apply-failed", "§9 新增审计词汇（只增不改）");
+		assert.equal(line.reason, "readback-mismatch");
+		assert.deepEqual(line.target, VERDICT_TARGET, "target = 交棒时捕获的目标配置");
+		assert.deepEqual(line.actual, { model: { provider: "openai", id: "gpt-5-codex" }, thinking: "low" }, "actual = 替换会话的实况读回");
+		assert.equal(line.fromSessionId, "old-session", "verdict 行按 fromSessionId 作用域到这次交接");
+		assert.match(line.ts, /^\d{4}-\d{2}-\d{2}T/, "时刻口径与既有审计一致");
+	} finally {
+		agent.cleanup();
 	}
 });
