@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.9 — 2026-12-21（日志轮转阈值走 pi-plugin-kit）
+
+- `extensions/pi-session-registry.ts` 本地 `LOG_MAX_BYTES = 2*1024*1024` 改调 `pi-plugin-kit#DEFAULT_LOG_MAX_BYTES`（同值 2 MiB）；无行为变化；用例 26 未变。
+
 ## 0.1.8 — 2026-12-20（版本漂移修复：补发已合并的 registry 改动）
 
 - 补发内容：`src/registry.mjs` 等 592e83c 已合并改动随本版进入 npm tarball；无新增行为变化。

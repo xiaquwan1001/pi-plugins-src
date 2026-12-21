@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 7.4.2 — 2026-12-21（R6：contract.d.mts 补齐 v3 waiting 导出声明 + 导出对拍机检；删历史设计稿）
+
+- `src/contract.d.mts` 补 5 个 v3 waiting 运行时导出声明（`WAITING_GRACE_MS`/`pruneWaiting`/`readWaitingBySessionEnvelope`/`waitingBySessionDir`/`waitingBySessionPath`），与 `src/contract.ts` 对齐。
+- 新增 `test/contract-exports.test.mjs`：解析两份源码 export 名对拍 + 阴性控制 + 发布 ABI 不扩大 policy 出口；用例 141→143。
+- `docs/error-nudge-scope.md`（历史设计论证）移出仓库（不再随 tarball 发布）；无其它行为变化。
+
 ## 7.4.1 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0；版本漂移修复）
 
 - 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。

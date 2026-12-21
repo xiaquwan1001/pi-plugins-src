@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.4.2 — 2026-12-21（R5：boot/run、cli、pump、wake-offline 大函数拆分）
+
+- `src/boot/run.mjs:runBoot` 422→231 行（名单解析/hub 快照/会话开启/汇总 helper 抽取，保留空配置/空名单击 hub 零请求）；`src/cli.mjs:main` 巨型 switch 改命令 handler 表 + `formatCommandResult`。
+- `src/pump.mjs:pumpOnce` 279→86 行（拆 `planDryRun`/`pickReservations`/`dispatchOne`，保留每拍单次 spawn ledger 快照）；`src/wake-offline.mjs:wakeOffline` 拆候选收集/预检/POST 落账三段（逐目标顺序与 events 即时可见语义不变）；`src/boot-list.mjs` 同步收口。
+- 无行为变化；用例 163→164（boot 追加用例）。
+
 ## 未发布 — 2026-12-20（wake Phase 1 硬化：P-4 跟随项）
 
 - **任务状态变更回调（webhook 旁路，t-20261219-eb8d38）**：新增 `src/core/callback.mjs` 与契约文档 `docs/CALLBACK.md`；
