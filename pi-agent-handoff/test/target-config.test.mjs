@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { classifyTargetApply, resolveInheritedTarget } from "../src/target-config.ts";
+import { asTargetConfig, classifyTargetApply, resolveInheritedTarget } from "../src/target-config.ts";
 
 const MODEL = { provider: "opencode-go", id: "gemini-4-argon" };
 // 带斜杠的 model id（HF 仓库式）：解析/捕获不得把它拆开或归一化（spec §5.1 的 round-trip 规则）。
@@ -85,4 +85,25 @@ test("判定：回读缺 model 或缺 thinking ⇒ mismatch", () => {
 	assert.equal(classifyTargetApply(target, { thinking: "high" }), "mismatch");
 	assert.equal(classifyTargetApply(target, { model: MODEL }), "mismatch");
 	assert.equal(classifyTargetApply(target, {}), "mismatch");
+});
+
+test("盘上记录收窄：形状合法 ⇒ 类型化目标（字节精确）", () => {
+	const target = resolveInheritedTarget({ model: SLASHY, thinkingLevel: "medium" }).target;
+	const back = asTargetConfig(JSON.parse(JSON.stringify(target)));
+	assert.ok(back);
+	assert.equal(back.model.provider, "unsloth");
+	assert.equal(back.model.id, "Qwen4-35B-A3B-GGUF");
+	assert.equal(back.thinking, "medium");
+	assert.equal(back.modelSource, "inherit");
+	assert.equal(back.thinkingSource, "inherit");
+});
+
+test("盘上记录收窄：坏记录（缺字段 / 非法枚举 / 非对象）⇒ undefined，绝不抛", () => {
+	assert.equal(asTargetConfig(undefined), undefined);
+	assert.equal(asTargetConfig(null), undefined);
+	assert.equal(asTargetConfig("high"), undefined);
+	assert.equal(asTargetConfig({ model: { provider: "a", id: "b" } }), undefined, "缺 thinking / provenance");
+	assert.equal(asTargetConfig({ model: { provider: "a" }, thinking: "high", modelSource: "inherit", thinkingSource: "inherit" }), undefined, "缺 id");
+	assert.equal(asTargetConfig({ model: { provider: "a", id: "b" }, thinking: "ultra", modelSource: "inherit", thinkingSource: "inherit" }), undefined, "非法 thinking 枚举");
+	assert.equal(asTargetConfig({ model: { provider: "a", id: "b" }, thinking: "high", modelSource: "whatever", thinkingSource: "inherit" }), undefined, "非法 provenance");
 });

@@ -8,15 +8,16 @@
  * 改名要先确认没有别的消费方。
  */
 import { appendHandoffAudit } from "./audit-log.ts";
-import type { LastHandoffStore } from "./last-handoff.ts";
+import type { ConsumedHandoff, LastHandoffStore } from "./last-handoff.ts";
 
 /**
  * 新会话启动时消费上一次交棒的记录：命中 ⇒ 写一条 `swapped` 审计（换手真的发生了），店面已由
- * `consume()` 删掉。`fromPid === process.pid` 或 cwd 不同时 `consume()` 自己会拒绝，这里只看结果。
+ * `consume()` 删掉，并把消费证据（含可选 `target`：替换侧要应用的继承目标配置）交回调用方。
+ * `fromPid === process.pid` 或 cwd 不同时 `consume()` 自己会拒绝 ⇒ 这里返回 `undefined`（没消费）。
  */
-export function recordSwapOnStart(stateDir: string, store: LastHandoffStore, cwd: string, sessionId: string): boolean {
+export function recordSwapOnStart(stateDir: string, store: LastHandoffStore, cwd: string, sessionId: string): ConsumedHandoff | undefined {
 	const consumed = store.consume(cwd, sessionId);
-	if (!consumed) return false;
+	if (!consumed) return undefined;
 	appendHandoffAudit(stateDir, {
 		event: "swapped",
 		via: "auto",
@@ -25,7 +26,7 @@ export function recordSwapOnStart(stateDir: string, store: LastHandoffStore, cwd
 		fromPid: consumed.fromPid,
 		fromSessionId: consumed.fromSessionId,
 	});
-	return true;
+	return consumed;
 }
 
 /**

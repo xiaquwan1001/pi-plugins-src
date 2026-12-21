@@ -6,6 +6,7 @@ import { appendHandoffAudit, clampGoal } from "../../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, assertBriefLength, kickoffFor, saveBrief as saveBriefTo } from "../../src/brief.ts";
 import { DEBOUNCE_MS } from "../../src/last-handoff.ts";
+import { classifyTargetApply } from "../../src/target-config.ts";
 import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../../src/wait.ts";
 import { SAME_SESSION_REFUSAL, type HandoffRuntime } from "./runtime.ts";
 
@@ -123,7 +124,9 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 
 			const parentSession = ctx.sessionManager.getSessionFile();
 			runtime.provider.take();
-			runtime.lastHandoff.stamp(Date.now(), sessionId, cwd);
+			// 目标配置盖进 last-handoff.json（附加可选键）：替换侧 session_start 读出并应用+验证。
+			// submit 时捕获（`attempt.target`），绝不到派发再读。手敲 /handoff-new（无 pending）不带目标。
+			runtime.lastHandoff.stamp(Date.now(), sessionId, cwd, attempt?.target);
 			/**
 			 * kickoff 的形态在 provider 置 pending 时已经算好（`attempt.kickoff`）——重放（`replay`）就直接用它，
 			 * 指针模式与全文模式在这里不再各判一次。
@@ -152,6 +155,20 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 						withSessionRan = true;
 						// 只用于审计：宿主不提供 sessionManager（测试夹/旧版）时留 null，绝不因此挡住换手。
 						replacementSessionId = replacementCtx.sessionManager?.getSessionId?.() ?? null;
+						// 二次实况检查（spec §6.3 验证矩阵落在旧侧）：替换会话的全部 session_start handler 已
+						// 跑完（宿主顺序保证），`replacementCtx.model`/`.thinkingLevel` 是替换实例的**实时**读
+						// （runner.js 的 lazy getter），反映 apply 后状态。继承目标没被精确应用 ⇒ 扣下 kickoff
+						// （**绝不入队**，替换会话不带 kickoff 启动）。完整扣下编排（config-apply-failed 审计、
+						// 错误 notify、恢复程序、configOutcome 单向态）归 ticket 03。手敲 /handoff-new（无 pending
+						// target）不验配置，照旧注入。
+						const expected = attempt?.target;
+						const withheld =
+							expected !== undefined &&
+							classifyTargetApply(expected, {
+								model: replacementCtx.model ? { provider: replacementCtx.model.provider, id: replacementCtx.model.id } : undefined,
+								thinking: replacementCtx.thinkingLevel,
+							}) === "mismatch";
+						if (withheld) return;
 						replacementCtx.ui.notify("Handoff done: the new session is starting", "info");
 						// **不 await** `sendUserMessage`：它内部 `prompt()` → `_startRun()` 要等新会话把 kickoff
 						// 这一轮**跑完**才返回，而 `ctx.newSession()` 又 await 整个 `withSession`（宿主

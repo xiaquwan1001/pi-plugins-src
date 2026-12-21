@@ -86,6 +86,18 @@ export function createHost(extension, options = {}) {
 	const registrations = { tools: {}, commands: {}, events: {} };
 	const calls = { newSession: [], sendUserMessage: [] };
 
+	// ticket 02 —— 宿主的实时 model + thinking 面。submit 捕获读 `ctx.model` + `pi.getThinkingLevel()`；
+	// 替换侧经 `pi.setModel`/`pi.setThinkingLevel` 应用并回读验证。开关：`noModel`/`noThinking` 复现
+	// 「捕获不全 ⇒ config-unavailable」；`setModelOk:false` 复现「auth 没配 ⇒ 应用失败」；
+	// `replacementModel`/`replacementThinkingLevel` 复现「替换侧回读漂移 ⇒ 旧侧扣下 kickoff」。
+	const DEFAULT_MODEL = { provider: "anthropic", id: "claude-sonnet-4-5-20250929" };
+	const hostModel = options.noModel ? undefined : (options.model ?? DEFAULT_MODEL);
+	let appliedModel = hostModel;
+	let appliedThinking = options.noThinking ? undefined : (options.thinkingLevel ?? "medium");
+	// 替换侧 apply 的调用顺序记录（ticket 02 硬性要求：必须先 setModel、再 setThinkingLevel，
+	// 否则 Pi 在换模型时会重新解析 thinking、把刚设的电平冲掉）。
+	const configCalls = [];
+
 	const api = {
 		registerTool: (def) => {
 			registrations.tools[def.name] = def;
@@ -99,6 +111,16 @@ export function createHost(extension, options = {}) {
 		},
 		sendUserMessage: (text, opts) => {
 			sent.push({ text, opts });
+		},
+		getThinkingLevel: () => appliedThinking,
+		setModel: async (model) => {
+			configCalls.push("setModel");
+			appliedModel = model;
+			return options.setModelOk ?? true;
+		},
+		setThinkingLevel: (level) => {
+			configCalls.push("setThinkingLevel");
+			appliedThinking = level;
 		},
 	};
 
@@ -132,6 +154,17 @@ export function createHost(extension, options = {}) {
 		const ctx = {
 			mode: options.mode ?? "tui",
 			cwd: options.cwd ?? "/tmp/work",
+			model: hostModel,
+			modelRegistry: {
+				find(provider, id) {
+					return hostModel && provider === hostModel.provider && id === hostModel.id ? hostModel : undefined;
+				},
+			},
+			// 实时 thinking（与真 SDK 的 `ctx.thinkingLevel` 一致：活 getter）。provider 通道直接
+			// `provider.submit(host.ctx)` 时由 provider-submit 读它做捕获。
+			get thinkingLevel() {
+				return appliedThinking;
+			},
 			sessionManager,
 			ui: {
 				notify: (message, kind) => notes.push({ message: String(message), kind }),
@@ -150,6 +183,10 @@ export function createHost(extension, options = {}) {
 					sendUserMessage: async (text, sendOpts) => {
 						calls.sendUserMessage.push({ text, opts: sendOpts });
 					},
+					// 旧侧 withSession 的二次实况检查读这两个（实时回读）：默认 = 捕获目标（继承 happy
+					// 路径 ⇒ 验证通过、kickoff 注入）；测试经 options 覆盖成漂移 ⇒ 扣下 kickoff。
+					model: options.replacementModel ?? appliedModel,
+					thinkingLevel: options.replacementThinkingLevel ?? appliedThinking,
 				};
 				await opts.withSession(replacement);
 				// Pi contract: once the swap landed, the context the handler was called with is gone.
@@ -175,6 +212,7 @@ export function createHost(extension, options = {}) {
 		notes,
 		sent,
 		calls,
+		configCalls,
 		registrations,
 		emit,
 		makeStale,
@@ -196,12 +234,14 @@ export function makeAgentDir() {
 		 * `cwd` 不传 = 旧记录（文件里没有 cwd ⇒ 扩展当全局约束）；`fromSessionId` 不传 = 另一个会话的记录；
 		 * `fromPid` 默认 1（另一个进程）—— 传 `process.pid` 才能造出「本进程派的、换手后回读」的形状。
 		 */
-		writeLastHandoff(at, { cwd, fromSessionId = "previous-session", fromPid = 1 } = {}) {
+		writeLastHandoff(at, { cwd, fromSessionId = "previous-session", fromPid = 1, target } = {}) {
 			const stateDir = join(dir, "state", "agent-handoff");
 			mkdirSync(stateDir, { recursive: true });
 			const file = join(stateDir, "last-handoff.json");
 			const record = { at: new Date(at).toISOString(), fromPid, fromSessionId };
 			if (cwd) record.cwd = cwd;
+			// ticket 02：交棒记录可带「目标配置」（附加可选键）——替换侧 session_start 读出来应用+验证。
+			if (target) record.target = target;
 			writeFileSync(file, JSON.stringify(record));
 			return file;
 		},

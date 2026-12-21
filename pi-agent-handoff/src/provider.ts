@@ -22,6 +22,7 @@ import { closingSection, mechanicalBrief, mergeHumanSection, renewBrief } from "
 import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf } from "./handoff-api.ts";
+import type { HandoffModelRef, HandoffTargetConfig, HandoffThinkingLevel } from "./target-config.ts";
 import type { HandoffCapability, HandoffFacts } from "./handoff-api.ts";
 import { hubCapability, hubManaged, hubModelControlGate, resolveHubEndpoint } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubRelation } from "./providers/hub.ts";
@@ -58,6 +59,13 @@ export interface PendingHandoff {
 	kickoffMode?: "pointer" | "full";
 	/** 置位前的 `last-handoff.json` 快照：换手被取消/超时要连去抖时钟一起回滚（见 `rollback`）。 */
 	debounceBefore: { at: number; fromSessionId?: string };
+	/**
+	 * 这次交接要带进替换会话的**目标配置**（model + thinking + 每维 provenance，spec §4/§5.3）。
+	 * 在 submit 时捕获（绝不到派发再读 —— 垂死会话里一条迟到的 `/model` 不得改道整条链）；
+	 * 命令通道换手时把它盖进 `last-handoff.json`，替换侧 `session_start` 读出并应用 + 验证。
+	 * ticket 02 只有「全继承」一支（两维 `inherit`）；显式覆盖在 ticket 04/05 接进来。
+	 */
+	target?: HandoffTargetConfig;
 }
 
 export type HandoffKind = "tool" | "renew" | "auto" | "relay";
@@ -136,6 +144,17 @@ export interface HandoffCallerContext {
 	cwd: string;
 	sessionManager?: { getSessionId?: () => string | undefined; getSessionFile?: () => string | undefined };
 	ui?: { notify?: (message: string, kind?: "warning" | "info" | "error") => void };
+	/**
+	 * 调用方**正在跑**的 model（provider + id，字节精确）。spec §4：submit 时从这里捕获继承目标；
+	 * `undefined` ⇒ 拒收 `config-unavailable`（绝不退化成 Pi 配置的默认值）。真实宿主 ctx 运行时就带它
+	 * （`ctx.model`），所以 pi-auto 无需改动 —— 这是**附加可选**字段。
+	 */
+	model?: HandoffModelRef;
+	/**
+	 * 调用方的有效思考级别。扩展通道（tool / 命令）用 `pi.getThinkingLevel()`（total）填它；
+	 * provider 通道（pi-auto 直调 `submit`）用 `ctx.thinkingLevel`。`undefined` ⇒ 拒收 `config-unavailable`。
+	 */
+	thinkingLevel?: HandoffThinkingLevel;
 }
 
 export interface ProviderDeps {

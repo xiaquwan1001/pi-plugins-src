@@ -13,6 +13,7 @@ import { MAX_BRIEF_BYTES, kickoffFor, pointerBody, saveBrief } from "./brief.ts"
 import { unclosedItems } from "./brief-compose.ts";
 import { submit as submitOf } from "./handoff-api.ts";
 import type { HandoffFacts } from "./handoff-api.ts";
+import { resolveInheritedTarget } from "./target-config.ts";
 import { hubModelControlGate, hubSubmit, isLocalEndpoint, relationFor } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubSubmitInput, HubSubmitResult } from "./providers/hub.ts";
 import type {
@@ -162,6 +163,33 @@ export async function submitHandoff(
 		});
 		return { ok: false, reason: result.reason, message: result.message, briefFile };
 	}
+	// 目标门（spec §6.1 的 target gate，additive）：submit 时捕获「这次会话正在跑的 model + 有效
+	// 思考级别」作为继承目标（spec §4）。抓不全 ⇒ 拒收 config-unavailable，**绝不**退化成 Pi 配置的
+	// 默认值（那正是本 spec 要修的 bug）。拒收零状态变更：不落 brief、不盖去抖时钟、无 pending。
+	// 排序说明：§6.1 要求 target gate 在结构门之前，但结构门已并进纯层 submitOf（拿不到宿主 ctx 的
+	// model/thinkingLevel），所以这里落在 submitOf 之后、hub 门之前 —— 与 hub 门今天的挂法一致；
+	// ticket 04 的 target-gate 重排会把它吸进正式槽位。ticket 02 只有「全继承」一支；
+	// thinking-invalid / model-unknown / model-no-auth 在 ticket 04/05 接进来。
+	const targetGate = resolveInheritedTarget({ model: ctx.model, thinkingLevel: ctx.thinkingLevel });
+	if (!targetGate.ok) {
+		const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, `handoff-refused:${targetGate.reason}`);
+		appendHandoffAudit(deps.stateDir, {
+			event: "refuse",
+			via,
+			reason: targetGate.reason,
+			cwd: ctx.cwd,
+			sessionId,
+			briefBytes: result.briefBytes,
+			briefSource: composed.source,
+			...humanAudit,
+			clearedKeepAlive,
+		});
+		return {
+			ok: false,
+			reason: targetGate.reason,
+			message: "Could not capture this session's active model + thinking level to carry into the replacement; refusing instead of falling back to Pi's configured defaults.",
+		};
+	}
 	// hub 严格拒收门（spec §8；决策 R2-Q4/R3-Q1 选项 A）：r1 契约无法验证配置保持 ⇒ **任何** hub
 	// 交接在替换前拒收（含纯 inherit-only），零状态变更 —— 不落 brief、不盖去抖时钟、无 pending、
 	// 不发 POST（hub submit 保持原子：hub 失败 ⇒ 无本地 pending；拒收连 hub 往返都没有）。
@@ -254,6 +282,9 @@ export async function submitHandoff(
 		briefFile,
 		kickoff: kickoff.text,
 		kickoffMode: kickoff.mode,
+		// 继承目标盖进 pending（spec §5.3）：命令通道换手时把它盖进 last-handoff.json，替换侧
+		// session_start 读出并应用+验证。submit 时捕获（绝不到派发再读）。
+		target: targetGate.target,
 		debounceBefore,
 	});
 	runtime.arm(ctx.cwd);

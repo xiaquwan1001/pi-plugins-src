@@ -69,6 +69,30 @@ export interface TargetReadback {
 /** 判定结果：`applied` = 回读逐项等于目标；`mismatch` = 任何一项漂移（含被 clamp）。 */
 export type ApplyVerdict = "applied" | "mismatch";
 
+const THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * 把**外部来源**（`last-handoff.json` 盘上记录）的目标配置收窄成类型化的 `HandoffTargetConfig`。
+ * 形状不对（坏记录 / 旧版本写的记录）⇒ `undefined`：替换侧据此跳过应用（kickoff 由旧侧的
+ * 回读判定兑底）。这是纯校验（无磁盘 / 无 pi），与 spec §10 「enum validation」同一职责。
+ */
+export function asTargetConfig(value: unknown): HandoffTargetConfig | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const v = value as { model?: unknown; thinking?: unknown; modelSource?: unknown; thinkingSource?: unknown };
+	if (!v.model || typeof v.model !== "object") return undefined;
+	const m = v.model as { provider?: unknown; id?: unknown };
+	if (typeof m.provider !== "string" || m.provider === "" || typeof m.id !== "string" || m.id === "") return undefined;
+	if (typeof v.thinking !== "string" || !THINKING_LEVELS.includes(v.thinking)) return undefined;
+	const provenance = (s: unknown): s is "explicit" | "inherit" => s === "explicit" || s === "inherit";
+	if (!provenance(v.modelSource) || !provenance(v.thinkingSource)) return undefined;
+	return {
+		model: { provider: m.provider, id: m.id },
+		thinking: v.thinking as HandoffThinkingLevel,
+		modelSource: v.modelSource,
+		thinkingSource: v.thinkingSource,
+	};
+}
+
 /**
  * 判定（spec §6.3 的纯继承行）：model 必须 provider+id **逐项精确**匹配；thinking 必须等于捕获级别。
  * 纯继承下没有 clamp 容忍（那需要「显式 model 覆盖 + 继承 thinking」—— ticket 04/05）：
