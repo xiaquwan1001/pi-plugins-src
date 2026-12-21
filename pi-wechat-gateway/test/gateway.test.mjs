@@ -20,6 +20,7 @@ function makeEnv({ now = "2026-12-04T12:00:00+08:00", quietFrom = 23 * 60 + 40, 
 	mkdirSync(presenceDir, { recursive: true });
 	const cfg = {
 		baseUrl: "https://example.invalid",
+		cdnBaseUrl: "https://cdn.example.invalid/c2c",
 		token: "t",
 		userId: "me",
 		stateDir,
@@ -28,6 +29,7 @@ function makeEnv({ now = "2026-12-04T12:00:00+08:00", quietFrom = 23 * 60 + 40, 
 		quietFrom,
 		quietTo,
 		throttleMs: 0,
+		rateLimitCooldownMs: 30 * 60_000,
 		pollTimeoutMs: 1000,
 		requireReplyTtlMs: 30 * 60_000,
 		hubSlug: "hub",
@@ -406,5 +408,97 @@ test("realDeps.log → kit appendAuditLine：JSONL 字段序 {ts, kind, ...field
 		assert.doesNotThrow(() => realDeps(join(blocker, "gateway.log")).log("sent", {}));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("出站附件：file 走 sendMedia（caption 带 [slug]），成功后 sent 里留 file 路径", async () => {
+	const env = makeEnv();
+	try {
+		const attachment = join(env.root, "report.zip");
+		writeFileSync(attachment, "zip-bytes");
+		const media = [];
+		env.deps.sendMedia = async (p) => {
+			media.push(p);
+			return { messageId: "m-file" };
+		};
+		writeOutbox(join(env.stateDir, "outbox"), {
+			id: "f1",
+			slug: "proj-a",
+			text: "附件到了",
+			file: attachment,
+			priority: "now",
+			createdAt: "2026-12-04T04:00:00.000Z",
+		});
+		const st = activeToday(env);
+		const sentCount = await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(sentCount, 1);
+		assert.equal(env.sent.length, 0, "附件不冒充文本发送");
+		assert.equal(media.length, 1);
+		assert.equal(media[0].filePath, attachment);
+		assert.match(media[0].text, /^\[proj-a\] 附件到了/);
+		assert.equal(media[0].cdnBaseUrl, env.cfg.cdnBaseUrl);
+		const sentFiles = readdirSync(join(env.stateDir, "sent"));
+		assert.equal(sentFiles.length, 1);
+		assert.equal(JSON.parse(readFileSync(join(env.stateDir, "sent", sentFiles[0]), "utf8")).file, attachment);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("出站附件：无正文时 caption 用文件名；digest 附件不参与文本合并", async () => {
+	const env = makeEnv();
+	try {
+		const attachment = join(env.root, "notes.pdf");
+		writeFileSync(attachment, "pdf-bytes");
+		const media = [];
+		env.deps.sendMedia = async (p) => {
+			media.push(p);
+			return { messageId: "m-file" };
+		};
+		writeOutbox(join(env.stateDir, "outbox"), {
+			id: "f2",
+			slug: "proj-a",
+			text: "",
+			file: attachment,
+			priority: "digest",
+			createdAt: "2026-12-04T04:00:00.000Z",
+		});
+		writeOutbox(join(env.stateDir, "outbox"), {
+			id: "d1",
+			slug: "proj-b",
+			text: "纯文本日报",
+			priority: "digest",
+			createdAt: "2026-12-04T04:00:01.000Z",
+		});
+		const st = activeToday(env);
+		await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(media.length, 1, "附件单独走 sendMedia");
+		assert.match(media[0].text, /^\[proj-a\] notes\.pdf$/);
+		assert.equal(env.sent.length, 1, "纯文本 digest 仍合并成文本发送");
+		assert.match(env.sent[0].text, /\[proj-b\] 纯文本日报/);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("出站附件：文件不存在时按 send-failed 留队重试（不丢件）", async () => {
+	const env = makeEnv();
+	try {
+		writeOutbox(join(env.stateDir, "outbox"), {
+			id: "f3",
+			slug: "proj-a",
+			text: "丢了",
+			file: join(env.root, "missing.zip"),
+			priority: "now",
+			createdAt: "2026-12-04T04:00:00.000Z",
+		});
+		const st = activeToday(env);
+		const sentCount = await drainOutbox(env.cfg, st, env.deps);
+		assert.equal(sentCount, 0);
+		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 1);
+		const failure = env.logs.find((l) => l.kind === "send-failed");
+		assert.equal(failure.reason, "send-failed");
+	} finally {
+		env.cleanup();
 	}
 });

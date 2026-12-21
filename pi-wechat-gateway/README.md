@@ -69,7 +69,7 @@ pi-mailbox **不是**依赖：入站只写自己的队列，读写名册只影�
 
 ```bash
 pi-wechat-gateway status                     # 服务/心跳/凭据/入站队列深度/outbox/在线会话（JSON）
-pi-wechat-gateway send <slug> <text…> [--priority=digest|now|urgent] [--reply]
+pi-wechat-gateway send <slug> [<text…>] [--file=<本机路径>] [--priority=digest|now|urgent] [--reply]
 pi-wechat-gateway drain-once                 # 只跑一轮发送（排查发送失败用）
 pi-wechat-gateway mcp                        # stdio MCP server（见下）
 pi-wechat-gateway start|stop|restart [--wait=20]
@@ -105,7 +105,7 @@ pi-wechat-gateway install | uninstall | run | help
 
 | 工具 | 参数 | 作用 |
 |---|---|---|
-| `wechat_send` | `slug` 或 `pid`（二选一）+ `text`，可选 `priority`/`reply` | 往 outbox 落一条，由 daemon 发出（`[slug]` 前缀） |
+| `wechat_send` | `slug` 或 `pid`（二选一）+ `text` 或 `file`（至少一个），可选 `priority`/`reply` | 往 outbox 落一条，由 daemon 发出（`[slug]` 前缀）；`file` 是本机路径（绝对或 `~/…`），图片/视频/文件附件由网关上传 CDN 后发送，`text` 作 caption |
 | `wechat_pull` | 可选 `slug`/`limit`（默认 20） | 拉 `inbox-queue` 里的入站消息并标记已读；前缀（含积压年龄）按拉取时刻算 |
 | `wechat_status` | — | 与 CLI `status` 同一份 JSON 载荷（`inbound.queue` / `outbox` / `online`…） |
 
@@ -129,7 +129,7 @@ pi-wechat-gateway install | uninstall | run | help
 ## 协议层（vendored，0.11.0 起）
 
 协议层来自腾讯官方 `@tencent-weixin/openclaw-weixin` **2.4.10**（MIT）的**纯协议文件闭包**，已 vendor 到本包
-`src/vendor/openclaw-weixin/`：14 个 `dist/src/**/*.js` 文件（保留上游相对目录结构）+ 3 个本地 shim
+`src/vendor/openclaw-weixin/`：20 个 `dist/src/**/*.js` 文件（保留上游相对目录结构）+ 3 个本地 shim
 （`shims/account-id.js`、`shims/config-mutation.js`、`shims/temp-path.js`）+ `LICENSE` + `SOURCE.md`。
 本包**不再声明/安装** `@tencent-weixin/openclaw-weixin`（旧依赖会经 peerDependency 拖入 `openclaw` /
 `@openclaw/*` / `zod` 等数百 MB 的 OpenClaw 宿主包）；安装面只剩内部包与 `qrcode-terminal`。
@@ -139,6 +139,7 @@ pi-wechat-gateway install | uninstall | run | help
 |---|---|
 | `dist/src/api/api.js` + `api/types.js` | iLink 请求头（`iLink-App-Id: bot`、`iLink-App-ClientVersion` 由 vendor 版本 `2.4.10` 算出）、`getUpdates` / `notifyStart` / `notifyStop`、`parseWeixinApiJson`、`ret=-2` 语义 |
 | `dist/src/messaging/send.js`（及其闭包 inbox/quote/markdown 等） | `sendMessageWeixin` 文本发送与返回体 `{ messageId, serverMessageId? }` |
+| `dist/src/messaging/send-media.js` + `cdn/*` + `media/mime.js` | `sendWeixinMediaFile` 按 MIME 上传 CDN 并发图片/视频/文件附件（音频类按文件发） |
 | `dist/src/auth/login-qr.js`（及其闭包 accounts/pairing） | `startWeixinLoginWithQr` / `waitForWeixinLogin` 扫码配对 |
 | `dist/src/util/logger.js`、`storage/state-dir.js`、`random.js`、`redact.js` | 日志 / 状态目录 / ID / 脱敏 |
 
@@ -199,11 +200,13 @@ pi-wechat-gateway install | uninstall | run | help
 | `PI_WECHAT_QUIET_FROM` | `23:40` | 免打扰窗口起点，`HH:MM`；与 `QUIET_TO` 设成同一时刻 = 窗口为空（关掉免打扰） |
 | `PI_WECHAT_QUIET_TO` | `07:30` | 免打扰窗口终点，`HH:MM`（可跨零点）；同上 |
 | `PI_WECHAT_THROTTLE_MS` | `1500` | 出站最小间隔；`0` = 不节流（空/非法值回落默认） |
+| `PI_WECHAT_CDN_BASE_URL` | 凭据里的 `cdnBaseUrl`，都没有则 `https://novac2c.cdn.weixin.qq.com/c2c` | 附件上传/下载的 CDN 基址 |
+| `PI_WECHAT_RATE_LIMIT_COOLDOWN_MS` | `1800000`（30 min） | 命中 `rate-limited`（`ret=-2` 且刚入站刷新过 token）后，无新入站时最长等多久再试；`0` = 不等待直接重试 |
 | `PI_WECHAT_POLL_TIMEOUT_MS` | `35000` | 长轮询客户端超时；`0` = 不设客户端超时（只靠服务端断） |
 | `PI_WECHAT_REPLY_TTL_MS` | `1800000`（30 min） | 「最近提问」路由有效期；`0` = 关掉该路由（回复只能靠引用或 `@slug`） |
 | `PI_WECHAT_STALE_AFTER_MS` | `600000`（10 min） | 超过这个年龄的入站标「积压」；调大 = 更少标，设到很大即等同不标 |
 | `PI_WECHAT_HUB_SLUG` | `inbox` | 兜底桶 slug（认不出引用/前缀的消息落这里） |
-| `PI_WECHAT_MAX_ATTEMPTS` | 未设置（普通失败不限制；`context-stale` 默认 3 次） | 出站最大尝试次数，设正数后到顶移进 `failed/`（对普通失败与 `context-stale` 都生效）；`0`/空/非法值回落默认 |
+| `PI_WECHAT_MAX_ATTEMPTS` | 未设置（普通失败不限制；`context-stale` 默认 3 次；`rate-limited` 不计数） | 出站最大尝试次数，设正数后到顶移进 `failed/`（对普通失败与 `context-stale` 生效）；`0`/空/非法值回落默认 |
 | `PI_WECHAT_SYSTEMD` | 未设置（= 启用） | `off` = 完全不碰 systemd，只能用 `pi-wechat-gateway run` 前台跑；测试/沙箱也必须设它 |
 | `PI_MAILBOX_DIR` | `~/.pi/agent/mailbox` | 只影响 `status.online` 与 `wechat_send pid=` 读哪份 presence 名册，**不改投递行为**；想恢复默认就删掉 |
 | `PI_AUTO_MAILBOX_DIR` | 未设置（旧名，读序在 `PI_MAILBOX_DIR` 之后） | pi-auto 旧版的变量名，保留只读；新配置别用它，删掉即回默认 |
@@ -218,6 +221,8 @@ pi-wechat-gateway install | uninstall | run | help
   "createdAt": "2026-12-04T10:00:00.000Z" }
 ```
 
+- 可选 `"file": "/abs/path/to/report.zip"`：网关校验文件存在后走官方 `sendWeixinMediaFile`（图片/视频/文件按 MIME 上传 CDN，`text` 作 caption 并带 `[slug]` 前缀）；附件不参与 `digest` 文本合并，缺文件按普通 `send-failed` 留队重试。
+
 - **默认静音（当天有入站才放行）**：`drainOutbox` 先看本地日历日是否收到过本人入站消息
   （`handleInbound` 且 `from` 匹配 `cfg.userId`，落盘在 `sync.json` 的 `lastInboundAt`）；
   当天没有入站就静默保留 outbox（不 claim、不发送、不记 `send-failed`），一旦当天有入站下一轮即可发。
@@ -226,7 +231,8 @@ pi-wechat-gateway install | uninstall | run | help
 - 多条 `digest` 合并成一条发出（`\n---\n` 分隔）；
 - `requiresReply=true` 会把该会话记为「最近提问」：用户不引用、不带前缀直接回，也回到它（TTL 30 min）；
 - 普通发送失败默认不限制重试（`PI_WECHAT_MAX_ATTEMPTS` 设正数才落 `failed/`）；`context-stale` 默认最多
-  尝试 3 次后落 `failed/`，且同一轮撞到 `context-stale` 后停止继续尝试其余件（避免每轮刷 `send-failed`）。
+  尝试 3 次后落 `failed/`；`rate-limited`（频控/会话回复配额）不累计 attempts、不落 `failed`，整批停发到
+  新入站刷新会话或冷却结束。同一轮撞到 `context-stale` / `rate-limited` 后都会停止尝试其余件（避免刷日志）。
 
 ## 日常运维（装好之后）
 
@@ -237,7 +243,7 @@ pi-wechat-gateway stop
 pi-wechat-gateway restart [--wait=20]
 pi-wechat-gateway login [--no-wait]          # 扫码配对：停网关 → 二维码 + 链接 → 成功后自动拉起
 pi-wechat-gateway logout [--yes]             # 停网关 + 删凭据与游标 + 写墓碑
-pi-wechat-gateway send <slug> <text…> [--priority=digest|now|urgent] [--reply]
+pi-wechat-gateway send <slug> [<text…>] [--file=<本机路径>] [--priority=digest|now|urgent] [--reply]
 pi-wechat-gateway drain-once                 # 只跑一轮发送（排查发送失败用）
 pi-wechat-gateway login-status | login-code <数字>   # 配对过程中的状态/验证码
 pi-wechat-gateway run                        # 前台跑（systemd ExecStart）
@@ -293,6 +299,19 @@ pi-wechat-gateway install | uninstall
 
 ## 已踩的坑（改代码前先看）
 
+### 2026-12-21：`ret=-2 prepare failed` 也可能是频控——客户端归因拆成 context-stale / rate-limited
+
+- 现场：09:49:10 刚收到入站（token 是新的），随后 10 条消息以 1.5s 节流全部 `sent`，第 11 条 09:49:28 起
+  连续 `ret=-2 errmsg=prepare failed`。这不是凭据失效，也不是 `context_token` 过期，而是**发送频控/会话回复配额**。
+- 旧归因把 `ret=-2` 一律标成 `context-stale`（hint「给 bot 发条微信」），且 3 次尝试后把件丢进 `failed/`——
+  对频控是误导 + 丢消息。
+- 现在 `classifySendError(error, { lastInboundAt, now })`：距上次入站 ≤2h 的 `ret=-2` 归 `rate-limited`
+  （落 `rate-limited.json`，`status.context.rateLimited`，hint 说明频控不是凭据/token）；否则归 `context-stale`。
+  `rate-limited` 不累计 attempts、不丢件，整批停发到新入站刷新或 30min 冷却（`PI_WECHAT_RATE_LIMIT_COOLDOWN_MS`）。
+- `status.context.tokenAgeSec` 改用 `sync.json` 的 `contextTokenAt`（入站刷新时刻），不再读每轮被
+  `saveState` 重写的 `context-tokens.json` mtime（旧读数恒接近 0）。
+- 归因函数与两种标记的用例在 `test/context-stale.test.mjs`。
+
 ### 2026-12-13：静默太久 ⇒ `ret=-2 prepare failed`，失活的是 **context_token** 不是凭据
 
 - 现象：开机自动会话干完后往 outbox 落件，网关每次 `send-failed … ret=-2 errmsg=prepare failed`；
@@ -303,11 +322,16 @@ pi-wechat-gateway install | uninstall
 - 现在怎么看出问题（`status` 新增读数）：
 
   ```json
-  "context": { "tokenAgeSec": 540000, "stale": { "at": "…", "slug": "boot-pi-auto", "hint": "context_token 过期…" } }
+  "context": {
+    "tokenAgeSec": 540000,
+    "stale": { "at": "…", "slug": "boot-pi-auto", "hint": "context_token 过期…" },
+    "rateLimited": null
+  }
   ```
 
-  `tokenAgeSec` = `context-tokens.json` 的 mtime 年龄（越大越可能过期）；`stale` 非空 = 最近一次发送
-  就是被 `ret=-2` 拒的。`gateway.log` 的 `send-failed` 也带 `reason: "context-stale"` + `hint`。
+  `tokenAgeSec` = 最近一次入站刷新 `context_token` 的年龄（`sync.json` 的 `contextTokenAt`；旧状态才退回
+  文件 mtime）；`stale` 非空 = 最近一次失败归因为 `context-stale`；`rateLimited` 非空 = 频控/会话回复配额。
+  `gateway.log` 的 `send-failed` 也带 `reason` + `hint`。
 - **修复动作只有一个：给 bot 发一条微信**（刷新 token）。默认静音下当天没有入站时不会出站重试；
   当天有入站后 outbox 里的件继续重试（`attempts` 计数，`context-stale` 默认 3 次后进 `failed/`），
   下次发送成功会清掉 `context-stale.json`。
@@ -357,6 +381,6 @@ pi-wechat-gateway install | uninstall
 ## 还没做（明确边界）
 
 - ~~扫码登录子命令~~ 已有（`login` / `login-status` / `login-code`）；
-- 图片/文件入站（出站媒体走官方 `send.js`，但本条链路目前只处理文本）；
+- 图片/文件**入站**（入站只取文本/语音转写，媒体项仍只占位 `[图片]`/`[文件]`；出站附件已支持）；
 - 兜底桶会话（无主消息落到 `PI_WECHAT_HUB_SLUG`，默认 `inbox`；给它建一个专属会话要自己加）；
 - 多账号（一个账号足够覆盖「单通道多会话」的需求）。

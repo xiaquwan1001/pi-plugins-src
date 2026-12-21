@@ -5,12 +5,13 @@
 （此前它会经 peerDependency 拖入 `openclaw` / `@openclaw/*` / `zod`，安装面数百 MB）。
 
 - 上游：`@tencent-weixin/openclaw-weixin@2.4.10`（npm），MIT，版权归 Tencent（见同目录 `LICENSE`）
-- 复制日期：2026-12-19
-- 复制方式：从 3 个入口按相对 `import` 递归追踪，闭包共 **14 个** `dist/src/**/*.js` 文件（约 118.8 KB），
-  保留上游相对目录结构（`dist/src/{api,auth,messaging,storage,util}/`）。
+- 复制日期：2026-12-19（2026-12-21 补入媒体上传/发送闭包：6 个文件）
+- 复制方式：从 4 个入口按相对 `import` 递归追踪，闭包共 **20 个** `dist/src/**/*.js` 文件，
+  保留上游相对目录结构（`dist/src/{api,auth,cdn,messaging,media,storage,util}/`）。
   入口：
-  - `dist/src/api/api.js`（`notifyStart` / `notifyStop` / `getUpdates`）
-  - `dist/src/messaging/send.js`（`sendMessageWeixin`）
+  - `dist/src/api/api.js`（`notifyStart` / `notifyStop` / `getUpdates` / `getUploadUrl`）
+  - `dist/src/messaging/send.js`（`sendMessageWeixin` / 图片/视频/文件发送）
+  - `dist/src/messaging/send-media.js`（`sendWeixinMediaFile`：按 MIME 上传 CDN 并发送）
   - `dist/src/auth/login-qr.js`（`startWeixinLoginWithQr` / `waitForWeixinLogin`）
 
 ## 文件清单
@@ -21,10 +22,16 @@ dist/src/api/types.js
 dist/src/auth/accounts.js
 dist/src/auth/login-qr.js
 dist/src/auth/pairing.js
+dist/src/cdn/aes-ecb.js
+dist/src/cdn/cdn-upload.js
+dist/src/cdn/cdn-url.js
+dist/src/cdn/upload.js
+dist/src/media/mime.js
 dist/src/messaging/inbound.js
 dist/src/messaging/markdown-filter.js
 dist/src/messaging/partial-quote.js
 dist/src/messaging/quote-store.js
+dist/src/messaging/send-media.js
 dist/src/messaging/send.js
 dist/src/storage/state-dir.js
 dist/src/util/logger.js
@@ -61,12 +68,12 @@ dist/src/util/redact.js
    `dist/src/api/api.js` 的 `readPackageJsonFromDir()` 读取。于是 wire 行为不变：
    `iLink-App-Id: bot`、`iLink-App-ClientVersion = 0x00MMNNPP`（2.4.10 → `132106`）、
    `base_info.channel_version: "2.4.10"`、`parseWeixinApiJson` 的 uint64 保值与 `ret=-2` 语义均照上游。
-4. 其余 14 个文件为上游 2.4.10 逐字节拷贝（未改逻辑）。
+4. 其余 20 个文件为上游 2.4.10 逐字节拷贝（未改逻辑）；媒体闭包（cdn/*、media/mime.js、messaging/send-media.js）让出站附件可上传 CDN。
 
 ## 升级步骤（换上游版本时）
 
 1. 在临时目录取新版包（例如 `npm pack @tencent-weixin/openclaw-weixin@<ver>` 后解包）；
-2. 从 3 个入口（`dist/src/api/api.js`、`dist/src/messaging/send.js`、`dist/src/auth/login-qr.js`）
+2. 从 4 个入口（`dist/src/api/api.js`、`dist/src/messaging/send.js`、`dist/src/messaging/send-media.js`、`dist/src/auth/login-qr.js`）
    按**相对 import** 递归复算闭包，确认文件清单与本目录差异（不要漏文件；新增外部依赖必须先处理）；
 3. 用新文件覆盖 `dist/src/` 下同名文件并保留相对目录；按上方第 1–3 条重新应用本地改动：
    - 把 `openclaw/plugin-sdk/*` import 改回 `shims/`（若出现新的 plugin-sdk 模块或 `zod` / 其它非 node

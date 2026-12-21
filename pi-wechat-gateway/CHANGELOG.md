@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0 — 2026-12-21（出站附件 + `ret=-2` 频控/过期分因）
+
+- **`ret=-2 prepare failed` 归因拆开**：`classifySendError(error, { lastInboundAt, now })` 在距上次本人入站
+  ≤2h 时归 `rate-limited`（频控/会话回复配额，2026-12-21 现场：入站 18s 后连发 10 条、第 11 条起被拒），
+  否则归 `context-stale`（静默 6.8h–6 天）；两者都不是账号凭据失效。`rate-limited` 落 `rate-limited.json`
+  （`status.context.rateLimited`），不累计 attempts、不进 `failed/`，整批停发到新入站刷新或
+  `PI_WECHAT_RATE_LIMIT_COOLDOWN_MS`（默认 30min）冷却；`context-stale` 仍 3 次后落 `failed/`。
+- **`status.context.tokenAgeSec` 读数修正**：改用 `sync.json` 的 `contextTokenAt`（最近入站刷新时刻），
+  不再读每轮被 `saveState` 重写的 `context-tokens.json` mtime（旧读数恒接近 0）。
+- **出站附件（图片/视频/文件）**：MCP `wechat_send` 新增可选 `file`（本机绝对路径或 `~/…`；`text` 可省作
+  caption），CLI `send` 新增 `--file=<路径>`；outbox item 新增 `file` 字段，网关校验后走 vendored
+  `sendWeixinMediaFile`（按 MIME 走图片/视频/文件上传 CDN 后发送）。新增配置 `cdnBaseUrl`
+  （`PI_WECHAT_CDN_BASE_URL`，默认上游 `https://novac2c.cdn.weixin.qq.com/c2c`）。附件不参与 digest 文本合并；
+  digest 纯文本仍合并。vendor 闭包 14 → 20 文件（补 `messaging/send-media.js`、`cdn/*` 4 文件、`media/mime.js`），
+  vendor 启动探针新增 `sendWeixinMediaFile`（5 个符号）。
+- 测试：`context-stale.test.mjs` 归因/频控标记/不丢件/冷却与新入站解锁；`gateway.test.mjs` 附件发送/无正文 caption/
+  digest 不合并/缺文件留队；`mcp.test.mjs` `file` 参数与非法路径；`vendor-probe.test.mjs` 5 符号；`config.test.mjs` 新默认值。
+- 文档：README / SKILL / SOURCE.md 同步附件用法、新环境变量、协议层 20 文件与踩坑记录。
+
 ## 0.11.1 — 2026-12-21（发布面：依赖下限抬到 kit ^0.6.13 / mcp-stdio-server ^0.2.5）
 
 - `dependencies` 下限抬升：`pi-plugin-kit ^0.6.11 → ^0.6.13`（`bin/pi-wechat-gateway.mjs` 使用 `registerTsStrip` / `isTypeScriptUnsupported`）、`mcp-stdio-server ^0.2.3 → ^0.2.5`（`src/mcp.ts` 使用 `textResult`）。

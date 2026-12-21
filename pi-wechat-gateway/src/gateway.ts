@@ -48,6 +48,8 @@ export type GatewayState = {
 	pending?: { slug: string; at: number };
 	/** 最近一次本人入站消息的时刻（ms）；出站默认静音按本地日历日看它。 */
 	lastInboundAt?: number;
+	/** 最近一次拿到新 context_token 的时刻（ms）；status 的 token 年龄看它，不用会被每轮刷新的文件 mtime。 */
+	contextTokenAt?: number;
 };
 
 export type GatewayDeps = {
@@ -56,6 +58,14 @@ export type GatewayDeps = {
 	notifyStart?: () => Promise<unknown>;
 	notifyStop?: () => Promise<unknown>;
 	sendText: (p: { to: string; text: string; opts: { baseUrl: string; token: string; contextToken: string; timeoutMs: number } }) => Promise<unknown>;
+	/** 发图片/视频/文件附件：先上传 CDN，再发 TEXT caption（若有）与媒体 item（上游 sendWeixinMediaFile）。 */
+	sendMedia?: (p: {
+		to: string;
+		filePath: string;
+		text: string;
+		opts: { baseUrl: string; token: string; contextToken: string; timeoutMs: number };
+		cdnBaseUrl: string;
+	}) => Promise<unknown>;
 	sleep: (ms: number) => Promise<void>;
 	now: () => Date;
 	log: (kind: string, fields?: Record<string, unknown>) => void;
@@ -142,7 +152,7 @@ export function resolveState(
 			return null;
 		}
 	};
-	const sync = read<{ buf?: string; lastInboundAt?: number }>(p.sync);
+	const sync = read<{ buf?: string; lastInboundAt?: number; contextTokenAt?: number }>(p.sync);
 	const ctx = read<Record<string, string>>(p.context);
 	const pending = read<{ slug?: string; at?: number }>(path.join(path.dirname(p.sync), "pending-reply.json"));
 	const dropped: string[] = [];
@@ -150,10 +160,13 @@ export function resolveState(
 	let syncBuf = sync?.buf ?? "";
 	let lastInboundAt =
 		typeof sync?.lastInboundAt === "number" && Number.isFinite(sync.lastInboundAt) ? sync.lastInboundAt : undefined;
+	let contextTokenAt =
+		typeof sync?.contextTokenAt === "number" && Number.isFinite(sync.contextTokenAt) ? sync.contextTokenAt : undefined;
 	if (syncBuf && !cursorBelongsToBot(syncBuf, accountId)) {
 		dropped.push("sync-cursor");
 		syncBuf = "";
 		lastInboundAt = undefined;
+		contextTokenAt = undefined;
 	}
 	let contextTokens = ctx ?? null;
 	if (sync === null && ctx === null) {
@@ -172,6 +185,7 @@ export function resolveState(
 			contextTokens: contextTokens ?? {},
 			pending: pending?.slug && typeof pending.at === "number" ? { slug: pending.slug, at: pending.at } : undefined,
 			...(lastInboundAt !== undefined ? { lastInboundAt } : {}),
+			...(contextTokenAt !== undefined ? { contextTokenAt } : {}),
 		},
 		dropped,
 	};
@@ -189,6 +203,7 @@ export function saveState(p: ReturnType<typeof gwPaths>, state: GatewayState): v
 	saveJson(p.sync, {
 		buf: state.syncBuf,
 		...(typeof state.lastInboundAt === "number" ? { lastInboundAt: state.lastInboundAt } : {}),
+		...(typeof state.contextTokenAt === "number" ? { contextTokenAt: state.contextTokenAt } : {}),
 	});
 	saveJson(p.context, state.contextTokens);
 	saveJson(path.join(path.dirname(p.sync), "pending-reply.json"), state.pending ?? {});
@@ -196,16 +211,35 @@ export function saveState(p: ReturnType<typeof gwPaths>, state: GatewayState): v
 
 // ---------------------------------------------------------------- 发送失败的归因
 
+export type SendFailureReason = "context-stale" | "rate-limited" | "send-failed";
+
+/** 入站刷新 context_token 后，超过这个年龄的 ret=-2 才归因为 token 过期（实测成功最久 1.04h、失败最短 6.8h）。 */
+export const CONTEXT_FRESH_WINDOW_MS = 2 * 60 * 60_000;
+export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30 * 60_000;
+
 /**
- * iLink 的 `ret=-2 prepare failed` **不是账号凭据失效**（长轮询一直 ok 就说明 token 活着），
- * 而是**会话级 `context_token` 过期**：它只随入站消息下发，静默太久（实测 6 天）就寄了，
- * 之后每一条出站都会被拒，直到收到新的一条入站消息刷新它。
- *
- * 分开归因是为了可诊断：报 `send-failed` 只会让人去查凭据（方向错），要直接告诉人「发一条微信即可」。
+ * iLink 的 `ret=-2 prepare failed` **不是账号凭据失效**（长轮询一直 ok 就说明 token 活着），但也不是只有一种原因：
+ *   - 会话级 `context_token` 过期：静默太久（实测 6.8h–6 天）没有入站，之后每条出站都被拒，直到新入站刷新它；
+ *   - 频控/会话回复配额：入站刚刷新过 token（2026-12-21 实测 18s 前）时连发 10 条，第 11 条起同样回 `ret=-2`。
+ * 两者靠「距上次入站是否新鲜」区分；分开归因避免把频控说成凭据问题、也避免把 token 过期只归成网络失败。
  */
-export function classifySendError(error: unknown): { reason: "context-stale" | "send-failed"; hint?: string } {
+export function classifySendError(
+	error: unknown,
+	ctx?: { lastInboundAt?: number; now?: number },
+): { reason: SendFailureReason; hint?: string } {
 	const text = String((error as Error)?.message ?? error);
 	if (/ret=-2\b/.test(text) || /prepare failed/i.test(text)) {
+		const now = ctx?.now ?? Date.now();
+		const fresh =
+			typeof ctx?.lastInboundAt === "number" &&
+			Number.isFinite(ctx.lastInboundAt) &&
+			now - ctx.lastInboundAt <= CONTEXT_FRESH_WINDOW_MS;
+		if (fresh) {
+			return {
+				reason: "rate-limited",
+				hint: "发送频控或会话回复配额（不是凭据失效，也不是 context_token 过期）：本轮停发，等冷却或给 bot 发一条微信刷新会话",
+			};
+		}
 		return {
 			reason: "context-stale",
 			hint: "context_token 过期（不是凭据失效）：给 bot 发一条微信刷新，或等下一次入站后自动重试",
@@ -214,8 +248,16 @@ export function classifySendError(error: unknown): { reason: "context-stale" | "
 	return { reason: "send-failed" };
 }
 
-/** `context-tokens.json` 的年龄（秒）：给 `status` 看「上一次入站是多久以前」。无文件/读不到 = null。 */
+/** context_token 年龄（秒）：优先用 sync.json 里记录的最近入站刷新时刻，旧状态才退回文件 mtime。 */
 export function contextTokenAgeSec(p: ReturnType<typeof gwPaths>, now = Date.now()): number | null {
+	try {
+		const sync = JSON.parse(fs.readFileSync(p.sync, "utf8")) as { contextTokenAt?: unknown };
+		if (typeof sync.contextTokenAt === "number" && Number.isFinite(sync.contextTokenAt)) {
+			return Math.max(0, Math.round((now - sync.contextTokenAt) / 1000));
+		}
+	} catch {
+		/* 没有 sync.json 或读不到：退回 mtime */
+	}
 	try {
 		return Math.max(0, Math.round((now - fs.statSync(p.context).mtimeMs) / 1000));
 	} catch {
@@ -237,7 +279,10 @@ export function handleInbound(cfg: GatewayConfig, msg: WeixinMsg, state: Gateway
 	}
 	const now = deps.now();
 	if (from !== "" && from === cfg.userId) state.lastInboundAt = now.getTime();
-	if (msg.context_token) state.contextTokens[from || "default"] = msg.context_token;
+	if (msg.context_token) {
+		state.contextTokens[from || "default"] = msg.context_token;
+		state.contextTokenAt = now.getTime();
+	}
 
 	const pendingFresh = state.pending && now.getTime() - state.pending.at < cfg.requireReplyTtlMs ? state.pending.slug : null;
 	const route = routeInbound({ text, quotedText: quoteOf(msg), from }, { pendingSlug: pendingFresh, hubSlug: cfg.hubSlug });
@@ -280,10 +325,26 @@ export function canSendToday(state: GatewayState, now: Date): boolean {
 	return typeof state.lastInboundAt === "number" && isSameLocalDay(state.lastInboundAt, now);
 }
 
+/** 命中频控后：新入站刷新了会话就不再挡；否则在冷却窗口内暂停整批出站。 */
+export function rateLimitBlocked(cfg: GatewayConfig, p: ReturnType<typeof gwPaths>, state: GatewayState, now: Date): boolean {
+	try {
+		const marker = JSON.parse(fs.readFileSync(p.rateLimited, "utf8")) as { at?: string };
+		const at = Date.parse(String(marker?.at ?? ""));
+		if (!Number.isFinite(at)) return false;
+		const cooldown = cfg.rateLimitCooldownMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+		if (now.getTime() - at >= cooldown) return false;
+		if (typeof state.lastInboundAt === "number" && state.lastInboundAt > at) return false;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export async function drainOutbox(cfg: GatewayConfig, state: GatewayState, deps: GatewayDeps): Promise<number> {
 	const now = deps.now();
 	if (!canSendToday(state, now)) return 0;
 	const p = gwPaths(cfg.stateDir);
+	if (rateLimitBlocked(cfg, p, state, now)) return 0;
 	ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });
 	const quiet = { from: cfg.quietFrom, to: cfg.quietTo };
 	let sent = 0;
@@ -299,14 +360,15 @@ export async function drainOutbox(cfg: GatewayConfig, state: GatewayState, deps:
 		if (!shouldSend(priority, minuteOf(deps.now()), quiet)) continue;
 		const claimed = claim(file, p.working);
 		if (!claimed) continue;
-		if (priority === "digest") {
+		// 带附件的 digest 不参与文本合并：附件各自发（caption 仍带 [slug]），纯文本才合并成一条
+		if (priority === "digest" && !peek.file) {
 			digests.push(claimed);
 			continue;
 		}
 		const outcome = await sendOne(cfg, state, deps, claimed.item, claimed.working);
 		if (outcome === "sent") sent += 1;
-		if (outcome === "context-stale") {
-			// 会话 token 过期时整批发送都会撞同一堵墙：本轮不再继续试后面的件（更不刷日志），
+		if (outcome === "context-stale" || outcome === "rate-limited") {
+			// token 过期或频控时整批发送都会撞同一堵墙：本轮不再继续试后面的件（更不刷日志），
 			// 已认领的 digest 原样放回 outbox，静默保留队列。
 			for (const d of digests) restoreToOutbox(p, d.working);
 			return sent;
@@ -325,9 +387,9 @@ export async function drainOutbox(cfg: GatewayConfig, state: GatewayState, deps:
 			sent += 1;
 			deps.log("sent", { merged: digests.length });
 		} catch (error) {
-			const cls = classifySendError(error);
+			const cls = classifySendError(error, { lastInboundAt: state.lastInboundAt, now: deps.now().getTime() });
 			for (const d of digests) requeueOrFail(p, d.working, error, cls.reason);
-			logSendFailure(deps, p, null, error);
+			logSendFailure(deps, p, null, error, cls);
 		}
 	}
 	return sent;
@@ -346,9 +408,19 @@ function requeueOrFail(
 	p: ReturnType<typeof gwPaths>,
 	working: string,
 	error: unknown,
-	reason: "context-stale" | "send-failed",
+	reason: SendFailureReason,
 ): void {
 	const item = readItem(working);
+	if (reason === "rate-limited") {
+		// 频控是暂时的：不累计 attempts、不进 failed，等冷却或新入站后继续发
+		try {
+			writeStateJson(working, { ...(item ?? {}), lastError: String(error), lastReason: reason, rateLimitedAt: new Date().toISOString() });
+			fs.renameSync(working, path.join(p.outbox, path.basename(working)));
+		} catch {
+			/* ignore */
+		}
+		return;
+	}
 	const attempts = Number((item as unknown as { attempts?: number })?.attempts ?? 0) + 1;
 	const cap = reason === "context-stale" ? contextStaleMaxAttempts() : maxAttempts();
 	if (cap > 0 && attempts >= cap) {
@@ -370,34 +442,65 @@ async function sendOne(
 	deps: GatewayDeps,
 	item: OutboxItem,
 	working: string,
-): Promise<"sent" | "context-stale" | "send-failed"> {
+): Promise<"sent" | SendFailureReason> {
 	const p = gwPaths(cfg.stateDir);
-	const text = formatOutbound(item.slug, item.text);
+	const text = item.text.trim()
+		? formatOutbound(item.slug, item.text)
+		: item.file
+			? `[${item.slug}] ${path.basename(item.file)}`
+			: formatOutbound(item.slug, item.text);
+	const opts = { baseUrl: cfg.baseUrl, token: cfg.token, contextToken: state.contextTokens[cfg.userId] ?? "", timeoutMs: 30_000 };
 	try {
-		await deps.sendText({ to: cfg.userId, text, opts: { baseUrl: cfg.baseUrl, token: cfg.token, contextToken: state.contextTokens[cfg.userId] ?? "", timeoutMs: 30_000 } });
-		finish(working, p.sent, { sentAt: new Date().toISOString() });
+		if (item.file) {
+			const stat = fs.statSync(item.file);
+			if (!stat.isFile()) throw new Error(`附件不是普通文件：${item.file}`);
+			if (!deps.sendMedia) throw new Error("网关未配置媒体发送能力（deps.sendMedia）");
+			await deps.sendMedia({ to: cfg.userId, filePath: item.file, text, opts, cdnBaseUrl: cfg.cdnBaseUrl });
+		} else {
+			await deps.sendText({ to: cfg.userId, text, opts });
+		}
+		finish(working, p.sent, { sentAt: new Date().toISOString(), ...(item.file ? { file: item.file } : {}) });
 		if (item.requiresReply) state.pending = { slug: item.slug, at: deps.now().getTime() };
 		clearContextStale(p);
-		deps.log("sent", { slug: item.slug, priority: priorityOf(item.priority), chars: text.length });
+		deps.log("sent", { slug: item.slug, priority: priorityOf(item.priority), chars: text.length, ...(item.file ? { file: item.file } : {}) });
 		await deps.sleep(cfg.throttleMs);
 		return "sent";
 	} catch (error) {
-		const cls = classifySendError(error);
+		const cls = classifySendError(error, { lastInboundAt: state.lastInboundAt, now: deps.now().getTime() });
 		requeueOrFail(p, working, error, cls.reason);
-		logSendFailure(deps, p, item.slug, error);
+		logSendFailure(deps, p, item.slug, error, cls);
 		return cls.reason;
 	}
 }
 
 /** 发送失败：归因 + 落盘「context 过期」标记（供 `status` 读）+ 带 hint 的审计日志。 */
-function logSendFailure(deps: GatewayDeps, p: ReturnType<typeof gwPaths>, slug: string | null, error: unknown): void {
-	const cls = classifySendError(error);
+function logSendFailure(
+	deps: GatewayDeps,
+	p: ReturnType<typeof gwPaths>,
+	slug: string | null,
+	error: unknown,
+	cls: { reason: SendFailureReason; hint?: string } = classifySendError(error),
+): void {
+	const at = deps.now().toISOString();
 	if (cls.reason === "context-stale") {
-		saveJson(p.contextStale, { at: new Date().toISOString(), slug, error: String(error), hint: cls.hint });
-	} else {
-		// 其它失败不拿旧标记骗人：这次不是 context 问题，状态以本次为准
+		saveJson(p.contextStale, { at, slug, error: String(error), hint: cls.hint });
+		try {
+			fs.rmSync(p.rateLimited, { force: true });
+		} catch {
+			/* ignore */
+		}
+	} else if (cls.reason === "rate-limited") {
+		saveJson(p.rateLimited, { at, slug, error: String(error), hint: cls.hint });
 		try {
 			fs.rmSync(p.contextStale, { force: true });
+		} catch {
+			/* ignore */
+		}
+	} else {
+		// 其它失败不拿旧标记骗人：这次不是 context/频控问题，状态以本次为准
+		try {
+			fs.rmSync(p.contextStale, { force: true });
+			fs.rmSync(p.rateLimited, { force: true });
 		} catch {
 			/* ignore */
 		}
@@ -408,6 +511,7 @@ function logSendFailure(deps: GatewayDeps, p: ReturnType<typeof gwPaths>, slug: 
 function clearContextStale(p: ReturnType<typeof gwPaths>): void {
 	try {
 		fs.rmSync(p.contextStale, { force: true });
+		fs.rmSync(p.rateLimited, { force: true });
 	} catch {
 		/* ignore */
 	}
@@ -449,6 +553,18 @@ export function realDeps(logFile: string, cfg?: GatewayConfig): GatewayDeps {
 		async sendText(params) {
 			const mod = await import("./vendor/openclaw-weixin/dist/src/messaging/send.js");
 			const result: unknown = await mod.sendMessageWeixin(params as never);
+			assertSendResult(result);
+			return result;
+		},
+		async sendMedia(params) {
+			const mod = await import("./vendor/openclaw-weixin/dist/src/messaging/send-media.js");
+			const result: unknown = await mod.sendWeixinMediaFile({
+				filePath: params.filePath,
+				to: params.to,
+				text: params.text,
+				opts: params.opts as never,
+				cdnBaseUrl: params.cdnBaseUrl ?? cfg?.cdnBaseUrl ?? "https://novac2c.cdn.weixin.qq.com/c2c",
+			});
 			assertSendResult(result);
 			return result;
 		},
@@ -545,6 +661,7 @@ export async function runGateway(cfg: GatewayConfig, deps: GatewayDeps, signal?:
 			pendingOutbox: listOutbox(p.outbox).length,
 			pendingReply: state.pending ?? null,
 			contextStale: fs.existsSync(p.contextStale),
+			rateLimited: fs.existsSync(p.rateLimited),
 		});
 		await deps.sleep(300);
 	}

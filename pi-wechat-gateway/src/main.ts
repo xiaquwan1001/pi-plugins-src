@@ -9,7 +9,7 @@
  *   pi-wechat-gateway install | uninstall        # 装/卸 systemd 单元与命令行入口
  *   pi-wechat-gateway login [--no-wait]          # 扫码配对（二维码 + 链接）
  *   pi-wechat-gateway logout [--yes]             # 停网关 + 删凭据 + 写墓碑
- *   pi-wechat-gateway send <slug> <text…> [--priority=digest|now|urgent] [--reply]
+ *   pi-wechat-gateway send <slug> [<text…>] [--file=<本机路径>] [--priority=digest|now|urgent] [--reply]
  *   pi-wechat-gateway drain-once                 # 只跑一轮发送（不起长轮询）
  *   pi-wechat-gateway login | login-status | login-code <数字>   # 底层配对原语
  *   pi-wechat-gateway run                        # 前台跑（systemd ExecStart 用这个）
@@ -71,7 +71,7 @@ const HELP = `用法：
   pi-wechat-gateway install | uninstall        systemd 单元 + 命令行入口
   pi-wechat-gateway login [--no-wait]         扫码配对（停网关 → 二维码+链接 → 成功后拉起）
   pi-wechat-gateway logout [--yes]            停网关 + 删凭据（写墓碑，挡住旧插件凭据）
-  pi-wechat-gateway send <slug> <text…> [--priority=digest|now|urgent] [--reply]
+  pi-wechat-gateway send <slug> [<text…>] [--file=<本机路径>] [--priority=digest|now|urgent] [--reply]
   pi-wechat-gateway drain-once                 只跑一轮发送
   pi-wechat-gateway login-status | login-code <数字>   配对过程中的状态/验证码
   pi-wechat-gateway run                        前台跑（systemd ExecStart）`;
@@ -340,15 +340,37 @@ async function main(): Promise<number> {
 		const slug = rest[0];
 		const flags = rest.filter((x) => x.startsWith("--"));
 		const text = rest.slice(1).filter((x) => !x.startsWith("--")).join(" ");
-		if (!slug || !text) {
-			console.error("用法：pi-wechat-gateway send <slug> <text…> [--priority=digest|now|urgent] [--reply]");
+		const rawFile = flags.find((f) => f.startsWith("--file="))?.slice("--file=".length).trim() ?? "";
+		const attachment = rawFile
+			? rawFile === "~" || rawFile.startsWith("~/")
+				? path.join(os.homedir(), rawFile.slice(1))
+				: rawFile
+			: undefined;
+		if (!slug || (!text && !attachment)) {
+			console.error("用法：pi-wechat-gateway send <slug> [<text…>] [--file=<本机路径>] [--priority=digest|now|urgent] [--reply]");
 			return EXIT_USAGE;
+		}
+		if (attachment) {
+			if (!path.isAbsolute(attachment)) {
+				console.error(`--file 必须是绝对路径（或 ~/…）：${attachment}`);
+				return EXIT_USAGE;
+			}
+			try {
+				if (!fs.statSync(attachment).isFile()) {
+					console.error(`--file 不是普通文件：${attachment}`);
+					return EXIT_USAGE;
+				}
+			} catch {
+				console.error(`--file 不存在或读不到：${attachment}`);
+				return EXIT_USAGE;
+			}
 		}
 		const priority = priorityOf(flags.find((f) => f.startsWith("--priority="))?.split("=")[1]);
 		const file = writeOutbox(p.outbox, {
 			id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
 			slug,
 			text,
+			...(attachment ? { file: attachment } : {}),
 			priority,
 			requiresReply: flags.includes("--reply") || priority === "urgent",
 			createdAt: new Date().toISOString(),
@@ -358,7 +380,7 @@ async function main(): Promise<number> {
 	}
 
 	if (cmd === "drain-once") {
-		// 本地 vendored 协议层：发不出去就是静默失败，先确认 4 个符号还在（缺即非 0 退出）。
+		// 本地 vendored 协议层：发不出去就是静默失败，先确认 5 个符号还在（缺即非 0 退出）。
 		if (!(await reportVendorProbe())) return EXIT_CONFIG;
 		ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });
 		const deps: GatewayDeps = realDeps(p.log, cfg);
@@ -410,7 +432,7 @@ async function main(): Promise<number> {
 		console.error(`没有可用凭据（${cfg.credentialsFile}）。先跑：pi-wechat-gateway login`);
 		return EXIT_PRECONDITION;
 	}
-	// 启动前置：vendored 协议层的 4 个符号（getUpdates / sendMessageWeixin / notifyStart / notifyStop）
+	// 启动前置：vendored 协议层的 5 个符号（getUpdates / sendMessageWeixin / sendWeixinMediaFile / notifyStart / notifyStop）
 	// 缺一个就不启动 —— 否则失败姿势是「日志里 poll-failed + 退避 + 收不到消息」。
 	if (!(await reportVendorProbe())) return EXIT_CONFIG;
 	ensureDirs({ outbox: p.outbox, working: p.working, sent: p.sent, failed: p.failed, pending: p.pending });

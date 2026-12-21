@@ -55,6 +55,7 @@ export function buildStatus(cfg: GatewayConfig): Record<string, unknown> {
 		context: {
 			tokenAgeSec: contextTokenAgeSec(p),
 			stale: readJson(p.contextStale) ?? null,
+			rateLimited: readJson(p.rateLimited) ?? null,
 		},
 		login: readLogin(cfg.stateDir),
 		// 入站只有队列一条路：深度 = 还没被 wechat_pull 拉走的条数（不需要 presence）

@@ -26,11 +26,12 @@ const FULL = {
 	notifyStart: async () => ({}),
 	notifyStop: async () => ({}),
 	sendMessageWeixin: async () => ({}),
+	sendWeixinMediaFile: async () => ({}),
 };
 
 const importerOf = (surface) => async (specifier) => surface[specifier] ?? {};
 
-test("4 个符号都在时探针通过", async () => {
+test("5 个符号都在时探针通过", async () => {
 	const result = await probeVendor(
 		importerOf({
 			"./vendor/openclaw-weixin/dist/src/api/api.js": {
@@ -39,6 +40,7 @@ test("4 个符号都在时探针通过", async () => {
 				notifyStop: FULL.notifyStop,
 			},
 			"./vendor/openclaw-weixin/dist/src/messaging/send.js": { sendMessageWeixin: FULL.sendMessageWeixin },
+			"./vendor/openclaw-weixin/dist/src/messaging/send-media.js": { sendWeixinMediaFile: FULL.sendWeixinMediaFile },
 		}),
 	);
 	assert.equal(result.ok, true);
@@ -46,9 +48,11 @@ test("4 个符号都在时探针通过", async () => {
 
 	// 真 vendor（本地 14 文件闭包）必须能被探针加载，且 wire 元数据不变
 	const real = await probeVendor();
-	assert.equal(real.ok, true, "本地 vendor 的 4 个符号必须都在");
+	assert.equal(real.ok, true, "本地 vendor 的 5 个符号必须都在");
 	assert.equal(installedVendorVersion(), PINNED_VENDOR_VERSION);
 	const api = await import("../src/vendor/openclaw-weixin/dist/src/api/api.js");
+	const media = await import("../src/vendor/openclaw-weixin/dist/src/messaging/send-media.js");
+	assert.equal(typeof media.sendWeixinMediaFile, "function");
 	const calls = [];
 	const originalFetch = globalThis.fetch;
 	globalThis.fetch = async (url, init) => {
@@ -75,6 +79,7 @@ test("版本号与锁定值不同但符号齐全：只 warning，不阻断启动
 			notifyStop: FULL.notifyStop,
 		},
 		"./vendor/openclaw-weixin/dist/src/messaging/send.js": { sendMessageWeixin: FULL.sendMessageWeixin },
+		"./vendor/openclaw-weixin/dist/src/messaging/send-media.js": { sendWeixinMediaFile: FULL.sendWeixinMediaFile },
 	});
 	const result = await probeVendor(all, () => "9.9.9");
 	assert.equal(result.ok, true, "接口在就照常启动");
@@ -153,6 +158,57 @@ test("run 子命令：第三方接口不匹配 ⇒ 退出码 78（配置错）�
 		assert.match(result.stderr, /sendMessageWeixin/);
 		assert.equal(existsSync(join(stateDir, "heartbeat.json")), false, "没进主循环");
 	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("本地 vendor 附件链路：sendWeixinMediaFile 按 MIME 上传 CDN 并发 TEXT caption + FILE item", async () => {
+	const { sendWeixinMediaFile } = await import("../src/vendor/openclaw-weixin/dist/src/messaging/send-media.js");
+	const root = mkdtempSync(join(tmpdir(), "pi-wx-media-"));
+	const filePath = join(root, "报告.zip");
+	writeFileSync(filePath, "PK\u0003\u0004payload");
+	const calls = [];
+	const bodies = [];
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async (url, init) => {
+		const u = String(url);
+		calls.push(u);
+		bodies.push(init?.body ? String(init.body) : "");
+		if (u.includes("/getuploadurl")) {
+			return new Response(JSON.stringify({ ret: 0, upload_full_url: "https://cdn.example.invalid/upload" }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		}
+		if (u.startsWith("https://cdn.example.invalid/upload")) {
+			return new Response(null, { status: 200, headers: { "x-encrypted-param": "enc-param" } });
+		}
+		if (u.includes("/sendmessage")) {
+			return new Response(JSON.stringify({ ret: 0, message_id: "srv-1" }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		}
+		throw new Error(`unexpected fetch ${u}`);
+	};
+	try {
+		const result = await sendWeixinMediaFile({
+			filePath,
+			to: "me",
+			text: "[proj-a] 课件打包",
+			opts: { baseUrl: "https://ilink.example.invalid", token: "t", contextToken: "ctx" },
+			cdnBaseUrl: "https://novac2c.cdn.weixin.qq.com/c2c",
+		});
+		assert.equal(typeof result.messageId, "string");
+		assert.equal(calls.length, 4, "getuploadurl -> CDN upload -> TEXT send -> FILE send");
+		const uploadBody = JSON.parse(bodies[0]);
+		assert.equal(uploadBody.media_type, 3, "zip 走 FILE 媒体类型");
+		const sendBodies = bodies.slice(2).map((b) => JSON.parse(b));
+		assert.deepEqual(sendBodies.map((b) => b.msg.item_list[0].type), [1, 4], "caption TEXT 后跟 FILE item");
+		assert.equal(sendBodies[1].msg.item_list[0].file_item.file_name, "报告.zip");
+		assert.equal(sendBodies[1].msg.item_list[0].file_item.len, String(Buffer.byteLength("PK\u0003\u0004payload")));
+	} finally {
+		globalThis.fetch = originalFetch;
 		rmSync(root, { recursive: true, force: true });
 	}
 });

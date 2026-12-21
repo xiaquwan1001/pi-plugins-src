@@ -144,6 +144,8 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 		// vendored 协议层必须随包发布，且安装面不再有 openclaw 依赖
 		const vendorRoot = join(prefix, "node_modules", "pi-wechat-gateway", "src", "vendor", "openclaw-weixin");
 		assert.equal(existsSync(join(vendorRoot, "dist", "src", "api", "api.js")), true, "tarball 必须包含 vendor 闭包");
+		assert.equal(existsSync(join(vendorRoot, "dist", "src", "messaging", "send-media.js")), true, "tarball 必须包含附件发送闭包");
+		assert.equal(existsSync(join(vendorRoot, "dist", "src", "cdn", "upload.js")), true, "tarball 必须包含 CDN 上传闭包");
 		assert.equal(existsSync(join(vendorRoot, "LICENSE")), true, "tarball 必须包含 vendor LICENSE");
 		const vendorMeta = JSON.parse(readFileSync(join(vendorRoot, "package.json"), "utf8"));
 		assert.equal(vendorMeta.version, "2.4.10");

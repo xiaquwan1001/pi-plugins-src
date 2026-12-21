@@ -28,9 +28,9 @@ description: 用微信当 pi 的移动通道（一条通道多会话）：发消
 
 | 工具 | 参数 | 关键点 |
 |---|---|---|
-| `wechat_send` | `text` + `slug`/`pid` 二选一，`priority`，`reply` | `priority` 默认 **`digest`**（多条合并成一条发）；**`urgent` 是唯一绕过免打扰的**（永远发）；`now` 只是「不合并、自己单独一条」，免打扰窗口（默认 23:40–07:30）内与 `digest` 一样排队——所以**别用 `now` 表达「立刻」**，它不报错也不发回执，只是被压到窗口结束；`reply=true`（或 `urgent`）把该会话记为「最近提问」 |
+| `wechat_send` | `text` 或 `file`（至少一个）+ `slug`/`pid` 二选一，`priority`，`reply` | `file` = 本机文件路径（绝对或 `~/…`），图片/视频/文件附件；`text` 作 caption；`priority` 默认 **`digest`**（多条合并成一条发，附件不合并）；**`urgent` 是唯一绕过免打扰的**（永远发）；`now` 只是「不合并、自己单独一条」，免打扰窗口（默认 23:40–07:30）内与 `digest` 一样排队——所以**别用 `now` 表达「立刻」**，它不报错也不发回执，只是被压到窗口结束；`reply=true`（或 `urgent`）把该会话记为「最近提问」 |
 | `wechat_pull` | 可选 `slug`、`limit`（默认 20） | **拉走即已读**（原子 rename 到 `<stateDir>/inbox-queue-read/`，不会重复投递）；拉了就得处理，别只当探针 |
-| `wechat_status` | 无 | 服务/心跳/凭据/队列深度/在线会话（JSON）；`heartbeatFresh=true` 才算真的活着；`context.tokenAgeSec`/`context.stale` 看出站是否被 `context_token` 过期卡住 |
+| `wechat_status` | 无 | 服务/心跳/凭据/队列深度/在线会话（JSON）；`heartbeatFresh=true` 才算真的活着；`context.tokenAgeSec`/`context.stale`（token 过期）/`context.rateLimited`（频控）看出站为什么被卡住 |
 
 `slug` 只允许 `[A-Za-z0-9_.@-]`、≤64；用 `pid` 时网关靠 pi-mailbox 的 presence 名册（`PI_MAILBOX_DIR`，
 默认 `~/.pi/agent/mailbox`，与开头说的 `<stateDir>` 不是一个根）换算成 slug，名册里没有会直接报错、不猜。
@@ -39,8 +39,9 @@ description: 用微信当 pi 的移动通道（一条通道多会话）：发消
 
 - 装了但收不到 ⇒ 先看 `wechat_status` 的 `heartbeatFresh`；假就 `systemctl --user status pi-wechat-gateway`、
   `journalctl --user -u pi-wechat-gateway -n 50`。
-- **发不出去但心跳/凭据全绿** ⇒ 看 `context.stale`（或 `gateway.log` 里的 `send-failed reason=context-stale`）：
-  这是会话级 `context_token` 过期，不是凭据失效——**让用户给 bot 发一条微信**即可，outbox 件会自动重发。
+- **发不出去但心跳/凭据全绿** ⇒ 看 `gateway.log` 的 `send-failed reason`（都不是凭据失效）：
+  `context-stale` = 静默太久 `context_token` 过期，让用户给 bot 发一条微信即可；
+  `rate-limited` = 入站刚刷新过但发送太密/达会话回复配额，停发等冷却或同样发一条微信刷新会话，件不会丢。
 - 退出登录后失效 ⇒ 少了 `loginctl enable-linger $USER`（systemd user 默认随登录会话停）。
 - 退出码：`0` 成功 / `1` 操作失败 / `2` 用法错 / `3` 前置不满足（没凭据、单元没装）/ `4` 环境不可用（无 systemd user）/ `78` 配置错。
 
