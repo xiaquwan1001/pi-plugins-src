@@ -57,7 +57,12 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
 			// brief 优先；只有 done/todo/human 时走 kind:"renew"（brief 由本包按三段事实合成）；全空 ⇒ provider 报 no-brief。
 			const kind = brief ? "tool" : done || todo || human ? "renew" : "tool";
-			const result = await runtime.provider.submit(ctx, {
+			// §4 捕获（submit 时，绝不到派发再读）：model 取 ctx.model 的 {provider, id}（字节精确，含
+			// virtual/scoped，不归一化不小写化）；thinking 取 pi.getThinkingLevel()（生效电平）。任一维缺 ⇒
+			// provider 报 config-unavailable（拒收），绝不退化成 Pi 配置的默认值。
+			const modelRef = ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : undefined;
+			const callerCtx = { ...ctx, model: modelRef, thinkingLevel: pi.getThinkingLevel() };
+			const result = await runtime.provider.submit(callerCtx, {
 				kind,
 				brief,
 				goal,

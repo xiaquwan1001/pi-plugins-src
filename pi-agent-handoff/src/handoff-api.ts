@@ -28,6 +28,12 @@ export type HandoffRefusalReason =
 	| "same-session"
 	| "used-this-run"
 	/**
+	 * 目标配置捕获不全（spec §4/§6.1 的 target gate）：submit 时 `ctx.model` 或思考级别没抓全 ⇒ 拒收，
+	 * 绝不退化成 Pi 配置的默认值（那正是本 spec 要修的 bug）。门本体在 `provider-submit.ts`（需要宿主
+	 * ctx 的 `model`/`thinkingLevel`，本纯层的 `HandoffFacts` 拿不到）；词表 additive（spec §9）。
+	 */
+	| "config-unavailable"
+	/**
 	 * hub 严格拒收（spec §8）：hub-handoff-r1 契约无法验证配置保持 ⇒ 任何 hub 交接在替换前拒收。
 	 * 词表 additive（spec §9「additions only」）；门本体在 `src/providers/hub.ts`（共享词表）。
 	 */

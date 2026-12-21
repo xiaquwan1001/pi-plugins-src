@@ -149,6 +149,10 @@ test("newSession 跑完 withSession 才不返回 ⇒ 换手已发生：记 swapp
 				sendUserMessage: async (text, sendOpts) => {
 					host.calls.sendUserMessage.push({ text, opts: sendOpts });
 				},
+				// 真 ReplacedSessionContext 的 model/thinkingLevel 是活 getter（换手后 = 继承目标）；
+				// 补上后旧侧 withSession 的继承验证才读得到实况（缺 ⇒ 判 mismatch ⇒ 扣下 kickoff）。
+				model: host.ctx.model,
+				thinkingLevel: host.ctx.thinkingLevel,
 			});
 			return never(); // 换手已经落地，但宿主那条 promise 永不 settle（旧调用帧被换掉了）
 		};
@@ -193,6 +197,10 @@ test("kickoff 那一轮跑很久（sendUserMessage 不返回）⇒ 不拖住换�
 					host.calls.sendUserMessage.push({ text, opts: sendOpts });
 					return never(); // 新会话的第一轮一直在跑
 				},
+				// 真 ReplacedSessionContext 的 model/thinkingLevel 是活 getter（换手后 = 继承目标）；
+				// 补上后旧侧 withSession 的继承验证才读得到实况（缺 ⇒ 判 mismatch ⇒ 扣下 kickoff）。
+				model: host.ctx.model,
+				thinkingLevel: host.ctx.thinkingLevel,
 			});
 			return { cancelled: false };
 		};

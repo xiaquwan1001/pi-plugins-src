@@ -10,16 +10,18 @@
 import path from "node:path";
 import { appendAuditLine, clampText } from "pi-plugin-kit";
 
+import type { HandoffTargetConfig } from "./target-config.ts";
+
 export interface HandoffAuditEvent {
-	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）。 */
-	event: "dispatch" | "refuse" | "swapped" | "deferred";
+	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）| `config-applied`（替换会话上目标配置 model+thinking 应用并验证通过，带 `target` 与每维 provenance）。 */
+	event: "dispatch" | "refuse" | "swapped" | "deferred" | "config-applied";
 	/**
 	 * 来源：`command`（`/handoff-new` 被打字/被 pi-auto 派发）| `tool`（`session_handoff` 记下 brief 那一刻）|
 	 * `auto`（`agent_settled` 自动派发那次，以及 `session_start` 回读 `last-handoff.json` 确认换手成功）。
 	 */
 	via: "command" | "tool" | "auto";
 	/**
-	 * `refuse` 的原因：`no-brief` / `brief-too-short` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `switch-cancelled` /
+	 * `refuse` 的原因：`no-brief` / `brief-too-short` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `config-unavailable`（目标配置的 model 或 thinking 在 submit 时捕获不全，绝不退化成 Pi 默认值）/ `switch-cancelled` /
 	 * `timeout`（`waitForIdle`/`newSession` 超过 `PI_AGENT_HANDOFF_WAIT_MS`，见 `src/wait.ts`）/ `error`。
 	 */
 	reason?: string;
@@ -74,6 +76,11 @@ export interface HandoffAuditEvent {
 	attempts?: number;
 	/** 失败分支是否已清掉 keepAlive。 */
 	clearedKeepAlive?: boolean;
+	/**
+	 * `config-applied` 携带的**目标配置**（model provider+id + thinking + 每维 provenance `inherit`/`explicit`）。
+	 * 只在配置应用并验证通过时写；替换侧据此知道「生效的是哪套配置、从哪来」。
+	 */
+	target?: HandoffTargetConfig;
 }
 
 /** `goal` 的落库口径（与 hub 侧 `links[<id>].goal` 一致）：trim 后 ≤200 字符，空串 ⇒ 不写。 */

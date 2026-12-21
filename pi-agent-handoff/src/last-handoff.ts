@@ -18,6 +18,9 @@ import fs from "node:fs";
 
 import { readJson, writeJsonAtomic } from "pi-plugin-kit";
 
+import { asTargetConfig } from "./target-config.ts";
+import type { HandoffTargetConfig } from "./target-config.ts";
+
 /** 两条判据之间的 15 s：只拦「刚换完会话马上又来一次」。 */
 export const DEBOUNCE_MS = 15_000;
 /** 同一会话已经交接过 ⇒ 再派一次只会把这个会话自己换掉（交接乒乓）。 */
@@ -26,14 +29,14 @@ const SAME_SESSION_WINDOW_MS = 30 * 60_000;
 /** `{at, fromSessionId}`：两半必须一起还原（见 `snapshot`）。 */
 export type LastHandoffSnapshot = { at: number; fromSessionId?: string };
 
-/** `consume()` 交回的消费证据：`swapped` 审计要写的那两个旧记录字段。 */
-export type ConsumedHandoff = { fromPid: number; fromSessionId: string };
+/** `consume()` 交回的消费证据：`swapped` 审计要写的那两个旧记录字段；`target` 是替换侧要应用的**目标配置**（若记录里有）。 */
+export type ConsumedHandoff = { fromPid: number; fromSessionId: string; target?: HandoffTargetConfig };
 
 /**
  * 盘上那条记录。键名是**跨包协议**（第 7 轮决策 7 冻结）：`{fromPid, fromSessionId, cwd, at}`，
  * `pi-auto` 侧按同名键读，改名必须两侧同步（`gate.sh` 的 w3 lane 对拍字面量）。
  */
-type LastHandoffRecord = { at?: unknown; cwd?: unknown; fromPid?: unknown; fromSessionId?: unknown };
+type LastHandoffRecord = { at?: unknown; cwd?: unknown; fromPid?: unknown; fromSessionId?: unknown; target?: unknown };
 
 export type LastHandoffStore = {
 	/** 本 cwd 的落盘时刻（毫秒）；没有记录、别的项目的记录、坏记录都是 0。 */
@@ -42,8 +45,8 @@ export type LastHandoffStore = {
 	clock(cwd: string): number;
 	/** 换会话会重新实例化本扩展：把磁盘时刻并进本实例的内存基线（只升不降）。 */
 	adopt(cwd: string): void;
-	/** 同时落内存与磁盘；`at === 0` = 本 cwd 回滚到无记录（别的项目的记录留着）。 */
-	stamp(at: number, sessionId: string | undefined, cwd: string): void;
+	/** 同时落内存与磁盘；`at === 0` = 本 cwd 回滚到无记录（别的项目的记录留着）。`target` 可选：交接派发时把**目标配置**盖进同一条记录（替换侧 `session_start` 读出来应用），回滚/去抖章不带它。 */
+	stamp(at: number, sessionId: string | undefined, cwd: string, target?: HandoffTargetConfig): void;
 	/** 当前 cwd 的「上一次交接」快照（换会话失败时回滚用）。 */
 	snapshot(cwd: string): LastHandoffSnapshot;
 	/** 本会话已交接过且还在窗口内 ⇒ 那一刻（毫秒），否则 `undefined`。 */
@@ -101,14 +104,14 @@ export function createLastHandoffStore(file: string): LastHandoffStore {
 		adopt(cwd) {
 			clockBase = Math.max(clockBase, readAt(cwd));
 		},
-		stamp(at, sessionId, cwd) {
+		stamp(at, sessionId, cwd, target) {
 			clockBase = at;
 			if (!at) {
 				if (sameProject(read(), cwd)) fs.rmSync(file, { force: true });
 				return;
 			}
 			// 缺省 `fromSessionId`（只可能是回滚到一条盘上已不存在的记录）写 `null`：这条记录不参与同会话判据。
-			writeJsonAtomic(file, { at: new Date(at).toISOString(), fromPid: process.pid, fromSessionId: sessionId ?? null, cwd });
+			writeJsonAtomic(file, { at: new Date(at).toISOString(), fromPid: process.pid, fromSessionId: sessionId ?? null, cwd, ...(target ? { target } : {}) });
 		},
 		snapshot(cwd) {
 			const at = Math.max(clockBase, readAt(cwd));
@@ -142,7 +145,9 @@ export function createLastHandoffStore(file: string): LastHandoffStore {
 			// `fromSessionId` 缺省（回滚写 `null` 的记录）⇒ 不消费：那次派发自己失败了，不是换手。
 			if (fromPid !== process.pid || fromSessionId === undefined || fromSessionId === sessionId) return undefined;
 			fs.rmSync(file, { force: true });
-			return { fromPid, fromSessionId };
+			// 目标配置跟着同一条记录走（`target` 是附加可选键，坏/缺 ⇒ 无目标，绝不抛）：替换侧据此应用 + 验证。
+			const target = asTargetConfig(raw.target);
+			return { fromPid, fromSessionId, ...(target ? { target } : {}) };
 		},
 	};
 }
