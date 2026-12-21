@@ -50,6 +50,13 @@ export interface HubCapability {
 	mode?: string;
 	minBriefChars?: number;
 	maxBriefBytes?: number;
+	/**
+	 * `modelControl` 广告位（提案契约 `hub-handoff-r2`，spec §8 —— **只记录、未实现**）：
+	 * `GET /v1/handoff` 响应上的 additive-optional 布尔位。r1 的 hub 永远不带它（⇒ `undefined`）；
+	 * 能保持配置的 r2 hub 才置 `true`。严格解析：只有字面 `true` 翻转（缺失/false/非布尔 ⇒ `undefined`），
+	 * 所以对外契约向后兼容，pi-auto 的 v1 镜像与「reason 当不透明字符串」的处理不受影响。
+	 */
+	modelControl?: boolean;
 }
 
 /** `relation` 词表（与 hub `handoff.mjs` 同形）：只有 `handoff` 写 `handedOffTo` 并强制旧会话 inactive。 */
@@ -115,10 +122,57 @@ export async function hubCapability(
 			mode: typeof body.mode === "string" ? body.mode : "rpc",
 			minBriefChars: Number(body.minBriefChars) > 0 ? Number(body.minBriefChars) : undefined,
 			maxBriefBytes: Number(body.maxBriefBytes) > 0 ? Number(body.maxBriefBytes) : undefined,
+			modelControl: body.modelControl === true ? true : undefined,
 		};
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * hub 严格拒收门（spec §8；决策 R2-Q4/R3-Q1，选项 A —— 不做 settings 等价解析器）。
+ *
+ * 契约 `hub-handoff-r1` 不带 model/thinking 字段，也无法验证它能保持任何配置（hub spawn 行为在
+ * 本仓库之外、不可观测）⇒ **任何** hub 交接在会话替换前被拒收 —— 含纯 inherit-only 调用，不只是
+ * 显式 override；capability 报同一个 reason 的 not-available，让 pi-auto 桥这类调用方在 *capability*
+ * 检查上就退化到文档化的「写 brief + off」出口，不浪费一次 submit 往返。拒收零状态变更：不发
+ * POST、不落 brief、不盖去抖时钟、无 pending —— hub submit 保持原子（hub 失败 ⇒ 无本地 pending）。
+ * 这是刻意的 breaking 行为变更（2026-12 起 hub 代管的 rpc 会话不能再交棒）：替代方案 —— 恰恰在
+ * hub 存在的无人值守流上静默破坏继承保证 —— 更糟。
+ *
+ * **重新启用 hub 交接需要两个条件同时成立**（spec §8 修订，review item 4），任一单独都不解禁：
+ *   (a) 能力协商 —— hub 在 `GET /v1/handoff` 里广告 `modelControl: true`（additive-optional 响应
+ *       字段，`hubCapability` 已解析它；门是 probe-driven 的，r2 到来时**客户端无需改逻辑**）；且
+ *   (b) 完整的配置管道真正在 hub 侧落地 —— `POST` 体里的配置传输 **加上** hub 侧首轮前应用 +
+ *       与本包同样的验证语义。只有 (a) 会在「hub 其实保持不了配置」时重新开门（正是本门要移除的
+ *       静默破坏情形）；只有 (b) 客户端观测不到。拒收解除的验收需要 (a)+(b) 同时有证据。
+ *
+ * 提案扩展 `hub-handoff-r2`（记录在案，未实现）：`GET /v1/handoff` 加 `modelControl: true`；
+ * `POST /v1/handoff` 收可选 `model`/`thinking`（缺省时 hub 仍须保持捕获的继承目标，否则 hub 拒收），
+ * hub 侧首轮前应用 + 同样验证语义。
+ *
+ * CHANGELOG 草稿（breaking 段，ticket 07 收口进发布条目 —— 本文件只留注释，不改 CHANGELOG.md）：
+ *   **Breaking (hub sessions)**: `session_handoff` in hub-managed rpc sessions is refused until the
+ *   hub contract preserves model/thinking config (`hub-model-unsupported`): the r1 contract carries
+ *   no config fields and spawn behavior is unobservable, so inheritance could never be verified.
+ *   Capability reports not-available with the same reason; automation callers degrade to their
+ *   documented "write the brief + auto_switch({action:"off"})" exit. Re-enabling requires the hub
+ *   to advertise `modelControl` *and* implement config transport + apply-before-first-turn +
+ *   verification hub-side (`hub-handoff-r2`).
+ */
+export const HUB_MODEL_UNSUPPORTED_REASON = "hub-model-unsupported" as const;
+
+export type HubModelGateVerdict = { ok: true } | { ok: false; reason: typeof HUB_MODEL_UNSUPPORTED_REASON; message: string };
+
+/** 门只读广告位：`modelControl === true` ⇒ 放行；其余（含无探测结果）⇒ 拒收。 */
+export function hubModelControlGate(cap: HubCapability | undefined): HubModelGateVerdict {
+	if (cap && cap.modelControl === true) return { ok: true };
+	return {
+		ok: false,
+		reason: HUB_MODEL_UNSUPPORTED_REASON,
+		message:
+			'Hub handoffs are disabled until the hub contract preserves model/thinking config (hub-handoff-r1 carries no config fields and cannot be verified). Fallback: write the brief into the project and end via auto_switch({action:"off"}), or hand off from a TUI session.',
+	};
 }
 
 /** hub 的错误码 → 本包的 reason 词表（审计里两种口径都能对上）。 */

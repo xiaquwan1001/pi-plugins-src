@@ -13,7 +13,7 @@ import { MAX_BRIEF_BYTES, kickoffFor, pointerBody, saveBrief } from "./brief.ts"
 import { unclosedItems } from "./brief-compose.ts";
 import { submit as submitOf } from "./handoff-api.ts";
 import type { HandoffFacts } from "./handoff-api.ts";
-import { hubSubmit, isLocalEndpoint, relationFor } from "./providers/hub.ts";
+import { hubModelControlGate, hubSubmit, isLocalEndpoint, relationFor } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubSubmitInput, HubSubmitResult } from "./providers/hub.ts";
 import type {
 	HandoffCallerContext,
@@ -161,6 +161,30 @@ export async function submitHandoff(
 			clearedKeepAlive,
 		});
 		return { ok: false, reason: result.reason, message: result.message, briefFile };
+	}
+	// hub 严格拒收门（spec §8；决策 R2-Q4/R3-Q1 选项 A）：r1 契约无法验证配置保持 ⇒ **任何** hub
+	// 交接在替换前拒收（含纯 inherit-only），零状态变更 —— 不落 brief、不盖去抖时钟、无 pending、
+	// 不发 POST（hub submit 保持原子：hub 失败 ⇒ 无本地 pending；拒收连 hub 往返都没有）。
+	// 门本体与 r2 解禁条件（capability 协商 **且** hub 侧传输+应用+验证）见 `providers/hub.ts` 注释；
+	// ticket 04 的 target-gate 排序（`model-no-auth` 之后、结构门之前）落地后会把这里吸进那个槽位 ——
+	// 今天它挂在本地门链之后、hub 路径的位置上。
+	if (hub) {
+		const gate = hubModelControlGate(hub.cap);
+		if (!gate.ok) {
+			const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, `handoff-refused:${gate.reason}`);
+			appendHandoffAudit(deps.stateDir, {
+				event: "refuse",
+				via,
+				reason: gate.reason,
+				cwd: ctx.cwd,
+				sessionId,
+				briefBytes: result.briefBytes,
+				briefSource: composed.source,
+				...humanAudit,
+				clearedKeepAlive,
+			});
+			return { ok: false, reason: gate.reason, message: gate.message };
+		}
 	}
 
 	const briefFile = saveBrief(

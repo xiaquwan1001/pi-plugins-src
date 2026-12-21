@@ -23,7 +23,7 @@ import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf } from "./handoff-api.ts";
 import type { HandoffCapability, HandoffFacts } from "./handoff-api.ts";
-import { hubCapability, hubManaged, resolveHubEndpoint } from "./providers/hub.ts";
+import { hubCapability, hubManaged, hubModelControlGate, resolveHubEndpoint } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubRelation } from "./providers/hub.ts";
 import type { LastHandoffStore } from "./last-handoff.ts";
 import { clearKeepAliveOnRefusal, submitHandoff } from "./provider-submit.ts";
@@ -227,6 +227,8 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 	 * hub provider 探活：只在「hub 代管 + 非 TUI」时才值得问（TUI 会话有自己的换会话路径）。
 	 * 结果缓存 `hubTtl`（默认 60 s）：settle 会反复调 `capability`，每次都发 HTTP 太吵。
 	 * 端点不存在/401/坏 JSON ⇒ `undefined`，调用方退回 `not-tui` 的明确失败。
+	 * 注意：探活成功 ≠ 交棒可用 —— hub-handoff-r1 无法验证配置保持，capability/submit 还要过
+	 * `hubModelControlGate`（spec §8 严格拒收；门是 probe-driven 的，r2 广告 `modelControl` 才开门）。
 	 */
 	const hubReady = async (ctx: HandoffCallerContext): Promise<{ endpoint: HubEndpoint; cap: HubCapability } | undefined> => {
 		if (String(ctx.mode ?? "").trim() === "tui") return undefined;
@@ -295,6 +297,17 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 			if (cap.reason !== "not-tui") return cap;
 			const hub = await hubReady(ctx);
 			if (!hub) return cap;
+			// hub 严格拒收门（spec §8）：r1 契约无法验证配置保持 ⇒ 报同一个 reason 的 not-available，
+			// 调用方（pi-auto 桥）在 capability 检查上就退化到「写 brief + off」出口，不浪费 submit 往返。
+			const gate = hubModelControlGate(hub.cap);
+			if (!gate.ok) {
+				return {
+					available: false,
+					mode: hub.cap.mode ?? "rpc",
+					reason: gate.reason,
+					message: gate.message,
+				};
+			}
 			return {
 				available: true,
 				mode: hub.cap.mode ?? "rpc",
