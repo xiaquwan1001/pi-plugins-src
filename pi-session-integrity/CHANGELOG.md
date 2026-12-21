@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.10.11 — 2026-12-21（R5：拆分 createGuard 为 roles/scan 子模块 + 行为快照用例）
+
+- `src/guard.mjs` 576→271 行，只留 env 读取/状态装配/6 个钩子接线；语义段抽为 `src/guard-roles.mjs`（claimNow/ensureRole/openAsViewer/dropClaim）与 `src/guard-scan.mjs`（scan/selfCheck/心跳定时）；导出面 `createGuard`/`fmtBytes`/`notify` 不变。
+- 新增 `test/guard-snapshot.test.mjs` 锁钩子→core 调用序列/`state()`/通知文案；用例 72→74。
+
 ## 0.10.10 — 2026-12-19（sha256 走 kit + 统一静默开关 `PI_RUNTIME_QUIET`）
 
 - `src/paths.mjs#sessionKey` 改调 `pi-plugin-kit#sha256Hex`（去 `node:crypto` 本地实现）；无行为变化。

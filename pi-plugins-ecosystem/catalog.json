@@ -22,7 +22,7 @@
     {
       "dir": "pi-mailbox",
       "npm": "pi-mailbox",
-      "version": "0.14.1",
+      "version": "0.14.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -80,7 +80,7 @@
     {
       "dir": "pi-project-rules",
       "npm": "pi-project-rules",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -95,7 +95,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.4.1",
+      "version": "7.4.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -191,7 +191,7 @@
     {
       "dir": "pi-agent-handoff",
       "npm": "pi-agent-handoff",
-      "version": "0.14.1",
+      "version": "0.14.2",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -250,7 +250,7 @@
     {
       "dir": "pi-session-integrity",
       "npm": "pi-session-integrity",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -265,7 +265,7 @@
     {
       "dir": "pi-session-registry",
       "npm": "pi-session-registry",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
@@ -330,7 +330,7 @@
     {
       "dir": "pi-peer-agent",
       "npm": "pi-peer-agent",
-      "version": "0.7.1",
+      "version": "0.7.2",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
@@ -411,7 +411,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.2 — 2026-12-21（R5：拆分 provider submit/重试/错误清理 helper）
+
+- `src/provider.ts` 531→367 行，闭包只留 pending 定时器/hub 探活缓存/capability/compose 装配；`submitHandoff()` 编排、`postHubWithRetry()` 有限退避重试、`clearKeepAliveOnRefusal()` 错误清理抽到 `src/provider-submit.ts`。
+- 导出面与 `Symbol.for("pi.handoff.provider")` 不变；无行为变化；用例 155（149 pass + 6 skip）未变。
+
 ## 0.14.1 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0；版本漂移修复）
 
 - 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。

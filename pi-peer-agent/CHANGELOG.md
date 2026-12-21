@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.7.2 — 2026-12-21（日志轮转阈值走 pi-plugin-kit）
+
+- `src/state.mjs` 本地 `LOG_MAX_BYTES = 2*1024*1024` 改调 `pi-plugin-kit#DEFAULT_LOG_MAX_BYTES`（同值 2 MiB）；无行为变化；用例 62 未变。
+
 ## 0.7.1 — 2026-12-20（版本漂移修复：补发已合并的 spawn 拆分内容）
 
 - 补发内容：`src/spawn.mjs` / `src/spawn-api.mjs` 等 592e83c 已合并改动随本版进入 npm tarball；无新增行为变化。

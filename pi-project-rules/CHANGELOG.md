@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.3 — 2026-12-21（snapshot 构造去重）
+
+- `src/snapshot.mjs` 新增内部 `buildSnapshot()` 收敛 `snapshotFromLoaded` / `currentSnapshot` 重复构造；导出与行为不变；用例 23 未变。
+
 ## 0.2.2 — 2026-12-19（engine 拆 `config`/`snapshot` 子模块）
 
 - `src/engine.mjs`（441 行）拆出 `src/config.mjs` 与 `src/snapshot.mjs`，engine 保留原导出集（barrel 兼容）；引用调 `pi-plugin-kit`；无行为变化；用例 23 未变。

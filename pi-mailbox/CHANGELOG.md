@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.2 — 2026-12-21（R5：拆分 drainInbox 为 claimOne/deliverClaimed/deliverPlan + 复用 ledger）
+
+- `src/delivery/drain.ts#drainInbox` 拆为 `claimOne()`（认领+单件过滤）、`deliverClaimed()`（投递/异步死信/放回）、`deliverPlan()`（按 planDelivery 结果编排），drainInbox 只留卫生+扫描+上下文装配。
+- `src/delivery/ledger.ts` 新增 `rememberDelivered()` 统一记账（幂等 id/dedupeKey），drain 复用 load/save/记账；无行为变化；用例 154 未变。
+
 ## 0.14.1 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0；版本漂移修复）
 
 - 声明依赖 `pi-auto-core ^0.4.0`（等待箱 waiting helper：离线排队写/撤、认领/重复丢弃撤销与 GC 清理；P-3 已落代码与用例 148→154，因 core 0.4.0 未发布当时未抬版本）。
