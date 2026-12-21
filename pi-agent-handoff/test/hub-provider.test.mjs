@@ -4,8 +4,10 @@
 //   1. 端点解析：`PI_HUB_URL` > `listen.json`（0.0.0.0 → 127.0.0.1）> 默认；token 窄令牌 > 主令牌文件；
 //   2. 能力探活：200 ⇒ available；404/401/坏 JSON/连不上 ⇒ `undefined`（调用方退回 not-tui，不假装成功）；
 //   3. 提交：201/200（dedupe）成功带 parentId/briefHash；错误码映射到本包词表，`old_busy` 可重试；
-//   4. provider 接线：`PI_HUB=1` + rpc 会话 ⇒ capability 翻转成 hub；submit 真的发 POST（stopOld 默认 true），
-//      审计里带 provider/toSessionId/briefHash。
+//   4. provider 接线（spec §8 严格拒收）：`PI_HUB=1` + rpc 会话而 hub 契约（hub-handoff-r1）不支持
+//      配置保持 ⇒ capability 报 not-available、submit 拒收 `hub-model-unsupported`（不发 POST、零状态
+//      变更）；只有 hub 在 GET 里 additive 广告 `modelControl:true`（提案 hub-handoff-r2）时门才打开、
+//      submit 才真的发 POST —— 门是 probe-driven 的，r2 到来时客户端无需改逻辑。
 // 夹具的错误体一律用**真实 hub 的嵌套信封** `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）：
 // 早先夹具用扁平 `{code,message}`，客户端也只读扁平 ⇒ 词表映射在真 hub 上永远不生效（假绿，见 `hub-live` 实测）。
 import assert from "node:assert/strict";
@@ -220,7 +222,10 @@ test("提交：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可
 	}
 });
 
-test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；submit 发 POST 并落 provider/briefHash 审计", async () => {
+// 契约 hub-handoff-r1 不带 model/thinking 字段、也无法验证能保持配置（hub spawn 行为在本仓库之外、
+// 不可观测）⇒ 按决策 A（R2-Q4/R3-Q1）：**任何** hub 交接在会话替换前被拒收（含纯 inherit-only），
+// capability 报同一个 reason 的 not-available —— 这是刻意的 breaking 行为变更（CHANGELOG 由 ticket 07 收口）。
+test("hub 严格拒收（r1）：capability 报 not-available；submit 拒收 hub-model-unsupported —— 不发 POST、零状态变更", async () => {
 	const hub = await fakeHub((req, body) => {
 		if (req.method === "GET") {
 			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } };
@@ -236,52 +241,144 @@ test("provider 接线：PI_HUB=1 + rpc 会话 ⇒ capability 翻转成 hub；sub
 		const mod = await loadExtension(agent.dir);
 		const host = createHost((pi) => mod.default(pi), { mode: "rpc", sessionId: "old-id" });
 		const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
-		try {
-			const cap = await provider.capability(host.ctx);
-			assert.equal(cap.available, true, "rpc 会话在 hub 服务可用时不该报 not-tui");
-			assert.equal(cap.provider, "hub");
-			assert.equal(cap.mode, "rpc");
 
-			const res = await provider.submit(host.ctx, { kind: "auto", percent: 40, threshold: 35, goal: "把 r6-compat 收口" });
-			assert.equal(res.ok, true);
-			assert.equal(res.provider, "hub");
-			const posted = hub.seen.find((s) => s.method === "POST");
-			assert.ok(posted, "必须真的发 POST /v1/handoff");
-			assert.equal(posted.body.from, "old-id");
-			assert.equal(posted.body.stopOld, true);
-			// 默认指针模式：hub 只收到指针正文（全文由本包落盘），hub 侧 kickoff 前缀仍带 goal。
-			assert.match(posted.body.brief, /【交接进度文件】/, "auto brief 由本包合成后落盘，hub 收到的是指针");
-			assert.equal(posted.body.brief.includes("40.0%"), false, "读数不进 kickoff（在文件里）");
-			const pointerTarget = posted.body.brief.match(/^  (.+)$/m)?.[1];
-			assert.ok(pointerTarget, "指针里必须给出 brief 的绝对路径");
-			assert.match(fs.readFileSync(pointerTarget, "utf8"), /40\.0%.*≥ 35%/, "被指向的文件里才是全文");
+		// capability 检查路径：同一个 reason 报 not-available —— pi-auto 桥在 capability 检查上就退化到
+		// 文档化的「写 brief + off」出口，不浪费一次 submit 往返（它只按 version-mismatch 前缀分支、
+		// reason 是不透明字符串，所以兼容）。
+		const cap = await provider.capability(host.ctx);
+		assert.equal(cap.available, false);
+		assert.equal(cap.reason, "hub-model-unsupported");
+		assert.equal(cap.mode, "rpc");
+		assert.match(cap.message, /auto_switch/, "拒收文案点名 off-switch 收口出口");
+		assert.match(cap.message, /TUI/, "拒收文案点名 TUI 会话交棒出口");
 
-			const events = fs.readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8")
-				.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-			const dispatch = events.filter((e) => e.event === "dispatch").at(-1);
-			assert.equal(dispatch.provider, "hub");
-			assert.equal(dispatch.toSessionId, "new-id");
-			assert.equal(dispatch.briefHash, "h1");
-			assert.equal(dispatch.parentId, "old-id");
-			assert.equal(dispatch.goal, "把 r6-compat 收口", "hub 通道也要写 goal（与 links[<id>].goal 对账）");
-			assert.equal(posted.body.goal, "把 r6-compat 收口", "同一个值确实发给了 hub");
-		} finally {
-			agent.cleanup();
-			clearSwitchEnv();
-		}
+		// inherit-only（不带 model/thinking）：同样拒收。
+		const inheritOnly = await provider.submit(host.ctx, { kind: "auto", percent: 40, threshold: 35 });
+		assert.equal(inheritOnly.ok, false);
+		assert.equal(inheritOnly.reason, "hub-model-unsupported");
+		assert.match(inheritOnly.message, /auto_switch/);
+		assert.match(inheritOnly.message, /TUI/);
+		assert.equal(inheritOnly.briefFile, undefined, "拒收不落 brief 文件");
+
+		// explicit-override（运行时携带 model/thinking；ticket 02/04/05 才加类型字段）：门不区分
+		// inherit 与 override，同一个 reason。
+		const explicit = await provider.submit(host.ctx, { kind: "tool", brief: BRIEF, model: "unsloth/Qwen4-35B-A3B-GGUF", thinking: "high" });
+		assert.equal(explicit.ok, false);
+		assert.equal(explicit.reason, "hub-model-unsupported");
+
+		// hub submit 保持原子：拒收发生在 POST 之前 —— 一次 POST 都不许发出去。
+		assert.ok(hub.seen.every((s) => s.method === "GET"), "拒收的 submit 不得发 POST /v1/handoff");
+
+		// 零状态变更：无 pending、无去抖戳、无归档 brief，审计只有 refuse（无 dispatch）。
+		assert.equal(provider.pending(), undefined);
+		assert.equal(fs.existsSync(join(agent.dir, "state", "agent-handoff", "last-handoff.json")), false, "拒收不得盖去抖时钟");
+		assert.equal(fs.existsSync(join(agent.dir, "state", "agent-handoff", "briefs")), false, "拒收不得落盘 brief");
+		const events = fs.readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8")
+			.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		assert.equal(events.filter((e) => e.event === "dispatch").length, 0);
+		const refuse = events.filter((e) => e.event === "refuse").at(-1);
+		assert.equal(refuse.reason, "hub-model-unsupported");
 	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
 		for (const [k, v] of Object.entries(saved)) if (process.env[k] !== v) process.env[k] = v;
 		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
 		await hub.close();
 	}
 });
 
+test("hub r2 probe-driven：GET 广告 modelControl:true ⇒ capability 翻转 available、submit 发 POST（门读广告位，客户端无需改逻辑）", async () => {
+	const hub = await fakeHub((req, body) => {
+		if (req.method === "GET") {
+			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", modelControl: true, minBriefChars: 40, maxBriefBytes: 32768 } };
+		}
+		return { status: 201, body: { ok: true, dedupe: false, id: "new-id", parentId: body.from, briefHash: "h1", kickoff: "posted", stoppedOld: true } };
+	});
+	const agent = makeAgentDir();
+	const saved = { ...process.env };
+	try {
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = hub.url;
+		process.env.PI_HUB_TOKEN = "narrow";
+		const mod = await loadExtension(agent.dir);
+		const host = createHost((pi) => mod.default(pi), { mode: "rpc", sessionId: "old-id" });
+		const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
+
+		const cap = await provider.capability(host.ctx);
+		assert.equal(cap.available, true, "广告了 modelControl 的 hub 才重新可用");
+		assert.equal(cap.provider, "hub");
+		assert.equal(cap.mode, "rpc");
+
+		const res = await provider.submit(host.ctx, { kind: "auto", percent: 40, threshold: 35, goal: "把 r6-compat 收口" });
+		assert.equal(res.ok, true);
+		assert.equal(res.provider, "hub");
+		const posted = hub.seen.find((s) => s.method === "POST");
+		assert.ok(posted, "门打开后必须真的发 POST /v1/handoff");
+		assert.equal(posted.body.from, "old-id");
+		assert.equal(posted.body.stopOld, true);
+		// 默认指针模式：hub 只收到指针正文（全文由本包落盘），hub 侧 kickoff 前缀仍带 goal。
+		assert.match(posted.body.brief, /【交接进度文件】/, "auto brief 由本包合成后落盘，hub 收到的是指针");
+		assert.equal(posted.body.brief.includes("40.0%"), false, "读数不进 kickoff（在文件里）");
+		const pointerTarget = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		assert.ok(pointerTarget, "指针里必须给出 brief 的绝对路径");
+		assert.match(fs.readFileSync(pointerTarget, "utf8"), /40\.0%.*≥ 35%/, "被指向的文件里才是全文");
+
+		const events = fs.readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8")
+			.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const dispatch = events.filter((e) => e.event === "dispatch").at(-1);
+		assert.equal(dispatch.provider, "hub");
+		assert.equal(dispatch.toSessionId, "new-id");
+		assert.equal(dispatch.briefHash, "h1");
+		assert.equal(dispatch.parentId, "old-id");
+		assert.equal(dispatch.goal, "把 r6-compat 收口", "hub 通道也要写 goal（与 links[<id>].goal 对账）");
+		assert.equal(posted.body.goal, "把 r6-compat 收口", "同一个值确实发给了 hub");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+		for (const [k, v] of Object.entries(saved)) if (process.env[k] !== v) process.env[k] = v;
+		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
+		await hub.close();
+	}
+});
+
+test("hubCapability 解析 additive 的 modelControl：只有 true 翻转；缺失/false/非布尔 ⇒ undefined（r1 仍是 r1）", async () => {
+	let advertised = { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 };
+	const hub = await fakeHub(() => ({ status: 200, body: advertised }));
+	const endpoint = { url: hub.url, token: "t", tokenSource: "PI_HUB_TOKEN" };
+	try {
+		assert.equal((await hubCapability(endpoint)).modelControl, undefined, "r1 响应体没有 modelControl");
+		advertised = { ...advertised, modelControl: true };
+		assert.equal((await hubCapability(endpoint)).modelControl, true, "r2 广告位：只有 true 翻转");
+		advertised = { ...advertised, modelControl: false };
+		assert.equal((await hubCapability(endpoint)).modelControl, undefined, "false 不翻转");
+		advertised = { ...advertised, modelControl: "yes" };
+		assert.equal((await hubCapability(endpoint)).modelControl, undefined, "非布尔不翻转");
+	} finally {
+		await hub.close();
+	}
+});
+
+test("hubModelControlGate（共享拒收词表的纯门）：r1 ⇒ blocked hub-model-unsupported（文案点名两条收口出口）；modelControl:true ⇒ ok；无探测结果 ⇒ blocked", async () => {
+	const { hubModelControlGate, HUB_MODEL_UNSUPPORTED_REASON } = await import("../src/providers/hub.ts");
+	const r1 = { available: true, provider: "hub", mode: "rpc" };
+	const blocked = hubModelControlGate(r1);
+	assert.equal(blocked.ok, false);
+	assert.equal(blocked.reason, HUB_MODEL_UNSUPPORTED_REASON);
+	assert.equal(HUB_MODEL_UNSUPPORTED_REASON, "hub-model-unsupported", "reason 与 spec §9 词表同名");
+	assert.match(blocked.message, /auto_switch/, "文案点名 off-switch 收口出口");
+	assert.match(blocked.message, /TUI/, "文案点名 TUI 会话交棒出口");
+	assert.equal(hubModelControlGate(undefined).ok, false, "GET 失败/无结果时同样 blocked（不假装有能力）");
+	assert.equal(hubModelControlGate({ ...r1, modelControl: true }).ok, true);
+});
+
 test("Q8 provider：400/409 即时清 keepAlive；429/5xx 有限退避（≤3 次重试，尊重 retryAfterMs）后也清", async () => {
 	const { mkdirSync } = await import("node:fs");
 	const savedAuto = process.env.PI_AUTO_AGENT_STATE;
+	// 重试用例走 provider 的 hub 路径 ⇒ 假 hub 必须广告 r2 的 `modelControl:true` 才能过严格拒收门
+	// （spec §8；门是 probe-driven 的）。重试/退避/keepAlive 口径本身不变，仍在门后验证。
 	const capReply = (req) =>
 		req.method === "GET"
-			? { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } }
+			? { status: 200, body: { available: true, provider: "hub", mode: "rpc", modelControl: true, minBriefChars: 40, maxBriefBytes: 32768 } }
 			: null;
 	const seedKeepAlive = (agent) => {
 		const root = join(agent.dir, "state", "auto");
@@ -429,7 +526,8 @@ test("Q8c relation 推导：显式 relation 优先；kind=relay 未传 relation 
 	// provider 接线：submit 把推导出的 relation 透传给 hub（显式 relation 优先）
 	const wired = await fakeHub((req, body) => {
 		if (req.method === "GET") {
-			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } };
+			// 同上：relation 透传用例走 provider 的 hub 路径 ⇒ 需要 r2 广告位过门。
+			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", modelControl: true, minBriefChars: 40, maxBriefBytes: 32768 } };
 		}
 		return {
 			status: 201,

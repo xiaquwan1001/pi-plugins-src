@@ -26,7 +26,12 @@ export type HandoffRefusalReason =
 	| "brief-too-large"
 	| "debounce"
 	| "same-session"
-	| "used-this-run";
+	| "used-this-run"
+	/**
+	 * hub 严格拒收（spec §8）：hub-handoff-r1 契约无法验证配置保持 ⇒ 任何 hub 交接在替换前拒收。
+	 * 词表 additive（spec §9「additions only」）；门本体在 `src/providers/hub.ts`（共享词表）。
+	 */
+	| "hub-model-unsupported";
 
 /** 判据需要的事实（调用方凑齐；本层不读磁盘、不读 env、不认识 pi）。 */
 export interface HandoffFacts {
@@ -64,7 +69,10 @@ export type HandoffCapability =
 	| {
 			available: false;
 			mode: string;
-			reason: Extract<HandoffRefusalReason, "child-process" | "not-tui" | "debounce" | "same-session">;
+			// additive 成员：`hub-model-unsupported` 是 hub 严格拒收门的 capability 口径（spec §8：
+			// capability 报同一个 reason 的 not-available）。既有成员不变；pi-auto 只按
+			// `version-mismatch:` 前缀分支、reason 当不透明字符串 ⇒ 兼容（已只读核验）。
+			reason: Extract<HandoffRefusalReason, "child-process" | "not-tui" | "debounce" | "same-session" | "hub-model-unsupported">;
 			message: string;
 			/** 去抖/同会话窗：到这一刻就能再试（毫秒时间戳）；不可恢复的门没有这个字段。 */
 			retryAt?: number;
