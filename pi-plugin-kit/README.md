@@ -89,6 +89,19 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
   `/reload-later`）都会在 settle 后 `sendUserMessage`，宿主把它们塞进同一条 deferred 队列按调用顺序执行 ——
   顺序取决于扩展注册顺序，撞一起时一个会吃掉另一个的 settle 语义。
 
+## TS 擦类型 loader
+
+本仓多数包的源码是 `.ts`、没有构建步骤；Node 内置类型剥离拒绝 node_modules 下的 `.ts`
+（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），所以入口 bin 要先注册一个擦类型 load hook。
+
+- `registerTsStrip(parentURL?)`：给当前进程注册本包自带的 `src/ts-strip-loader.mjs`（`node:module` 的
+  `stripTypeScriptTypes`）。之后原生 `import()` 能加载 `.ts`（含 node_modules 下的）。某些发行版 Node
+  没编入 TypeScript 支持时 `register()` 会抛 `ERR_NO_TYPESCRIPT`，本函数原样抛出，文案与退出码归调用方。
+- `isTypeScriptUnsupported(error)`：识别上面那类错误（`error.code === "ERR_NO_TYPESCRIPT"` 或 message
+  提到 TypeScript support），消费 bin 用它区分「环境不可用」与其它启动错误。
+
+消费方（`web-search` / `pi-wechat-gateway` 的 bin）只调这两个函数，不再各自带一份 loader 文件。
+
 ## 消息来源标签（notify tag）
 
 插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以标签开头，语法**冻结**：

@@ -12,9 +12,9 @@
  *
  * It reuses the exact same provider adapters as the pi extension (curl based).
  */
-import { register } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isTypeScriptUnsupported, registerTsStrip } from "pi-plugin-kit";
 import { spawnExec } from "./exec.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -26,13 +26,13 @@ const EXIT_PRECOND = 3; // 前置不满足：没有可用 provider、缺 key/zon
 const EXIT_ENV = 4; // 环境不可用：Node 无内置 TypeScript 支持、网络不可用、全部后端失败
 const EXIT_CONFIG = 78; // 配置非法：JSON 配置文件解析失败
 
-/** 本包源码是 .ts：注册「擦类型」loader（见 ts-strip-loader.mjs），之后用原生 import() 载入。 */
+/** 本包源码是 .ts：注册「擦类型」loader（kit 的 registerTsStrip），之后用原生 import() 载入。 */
 try {
-	register("./ts-strip-loader.mjs", import.meta.url);
+	registerTsStrip(import.meta.url);
 } catch (error) {
 	// 有的发行版 Node 编译时关掉了 TypeScript 支持（如 Debian/Ubuntu 的 /usr/bin/node 报 ERR_NO_TYPESCRIPT），
 	// 官方二进制与 fnm/pi 自带 Node 都有。这里把原因说清楚，不吞掉退出码。
-	if (error?.code === "ERR_NO_TYPESCRIPT" || /TypeScript support/.test(String(error?.message))) {
+	if (isTypeScriptUnsupported(error)) {
 		console.error(
 			"websearch: this Node build has no built-in TypeScript support (ERR_NO_TYPESCRIPT).\n" +
 				"Run it with an official Node build (nodejs.org / fnm / pi's bundled node), or point the command at one.\n" +

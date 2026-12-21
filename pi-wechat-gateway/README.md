@@ -55,8 +55,8 @@ systemd user 会话时**直接拒绝**（退出码 4）并给出这条退路，�
 `~/.config/pi-wechat-gateway.env`（单元里是 `EnvironmentFile=-%h/.config/pi-wechat-gateway.env`，文件不存在
 也不报错）。
 
-**关于入口**：包里的 `bin` 是 `bin/pi-wechat-gateway.mjs`（薄包装器），它注册一个「擦类型」loader 再
-`import ../src/main.ts`。之所以不能直接 `bin: src/main.ts`：Node 的类型剥离拒绝 node_modules 下的 `.ts`
+**关于入口**：包里的 `bin` 是 `bin/pi-wechat-gateway.mjs`（薄包装器），它调 `pi-plugin-kit` 的 `registerTsStrip`
+注册一个「擦类型」loader 再 `import ../src/main.ts`。之所以不能直接 `bin: src/main.ts`：Node 的类型剥离拒绝 node_modules 下的 `.ts`
 （`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），`npm i -g` 后 CLI 会直接崩（`test/npm-install.test.mjs`
 把 `npm pack → npm install → status` 做成了门禁），systemd 单元也因此走同一个包装器。
 `exports` 只给 `"."`（= `./src/main.ts`）。**2026-12-16 入口收窄**：CLI 内部 helper 不再从包根暴露 ——

@@ -15,11 +15,12 @@
  *
  * Diagnostics go to stderr only — stdout carries the protocol.
  */
-import { createRequire, register } from "node:module";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { serveStdio } from "mcp-stdio-server";
+import { isTypeScriptUnsupported, registerTsStrip } from "pi-plugin-kit";
 
 import { spawnExec } from "./bin/exec.mjs";
 
@@ -30,12 +31,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "web-search", version: require("./package.json").version };
 
-// 本包源码是 .ts：注册「擦类型」loader（见 bin/ts-strip-loader.mjs），之后用原生 import() 载入。
+// 本包源码是 .ts：注册「擦类型」loader（kit 的 registerTsStrip），之后用原生 import() 载入。
 try {
-	register("./bin/ts-strip-loader.mjs", import.meta.url);
+	registerTsStrip(import.meta.url);
 } catch (error) {
 	// 有的发行版 Node 编译时关掉了 TypeScript 支持（ERR_NO_TYPESCRIPT）；原因说清楚，不吞退出码。
-	if (error?.code === "ERR_NO_TYPESCRIPT" || /TypeScript support/.test(String(error?.message))) {
+	if (isTypeScriptUnsupported(error)) {
 		console.error(
 			"web-search-mcp: this Node build has no built-in TypeScript support (ERR_NO_TYPESCRIPT).\n" +
 				"Run it with an official Node build (nodejs.org / fnm / pi's bundled node), or point the command at one.\n" +

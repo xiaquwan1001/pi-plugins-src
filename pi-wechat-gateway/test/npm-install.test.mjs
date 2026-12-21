@@ -54,9 +54,11 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 		// 工作区内部包（`mcp-stdio-server`）还没发布：`npm install --offline` 装不到它，降级路径也不会带。
 		// 按 npm 的布局把仓库里的同名 workspace 目录链接进临时前缀（`node_modules/<name> -> <repo>/../<name>`），
 		// 断言一条不改 —— 验的仍是「入口能在 node_modules 里跑起来」。
+		// 工作区内部依赖（仓库目录里同名包）：`npm install --offline` 可能从缓存装到已发布的注册表版本，
+		// 但本仓当前源码可能带着尚未发布的 additive 变更（不 bump 不发布），那份旧版会让这个测试变得
+		// 依赖本机 npm 缓存状态。所以内部依赖一律用当前工作区的同名目录覆盖，断言验的是
+		// 「当前源码打出的 tarball + 当前工作区依赖」能装上跑起来。
 		const declared = Object.keys(JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).dependencies ?? {});
-		// 工作区内部依赖（仓库目录里同名包）：`npm install --offline` 能用 npm 缓存装到时装的是注册表版本，
-		// 装不到（离线缓存不可用）时才由这里补链接。两条路径都必须让 node_modules 里有这两个包。
 		const workspaceDeps = declared.filter((name) => existsSync(join(dirname(repo), name, "package.json")));
 		assert.deepEqual(
 			workspaceDeps,
@@ -64,8 +66,8 @@ test("打包门禁：npm pack → npm install → .bin/pi-wechat-gateway status 
 			"工作区内部依赖目前是 mcp-stdio-server + pi-plugin-kit + pi-session-registry（presence 读面转出它）；声明变了这里要跟着改",
 		);
 		for (const name of workspaceDeps) {
-			if (existsSync(join(prefix, "node_modules", name, "package.json"))) continue; // npm 已经装到
 			mkdirSync(join(prefix, "node_modules"), { recursive: true });
+			rmSync(join(prefix, "node_modules", name), { recursive: true, force: true });
 			symlinkSync(join(dirname(repo), name), join(prefix, "node_modules", name));
 		}
 		for (const name of workspaceDeps) {
