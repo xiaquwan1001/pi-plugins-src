@@ -102,7 +102,7 @@ export function createIdleWatchdog(options: IdleWatchdogOptions): IdleWatchdog {
 		timer = undefined;
 		if (stopped || killedFlag) return;
 		const elapsed = clock.now() - lastActivityAt;
-		if (!warnedFlag && elapsed >= idleMs - warnBeforeMs) {
+		if (warnBeforeMs > 0 && !warnedFlag && elapsed >= idleMs - warnBeforeMs) {
 			warnedFlag = true;
 			try {
 				options.onWarn?.({
@@ -137,7 +137,7 @@ export function createIdleWatchdog(options: IdleWatchdogOptions): IdleWatchdog {
 			timer = undefined;
 		}
 		const elapsed = clock.now() - lastActivityAt;
-		const nextAt = warnedFlag ? idleMs : idleMs - warnBeforeMs;
+		const nextAt = warnedFlag || warnBeforeMs <= 0 ? idleMs : idleMs - warnBeforeMs;
 		const delay = Math.max(0, nextAt - elapsed);
 		timer = clock.setTimeout(check, delay);
 	};

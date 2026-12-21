@@ -1,7 +1,7 @@
 {
   "name": "pi-bash-timeout",
   "version": "0.2.0",
-  "description": "Hard timeout floor for pi bash calls: injects a default timeout when the model omits one, caps explicit timeouts at PI_BASH_TIMEOUT_MAX_SEC, honours the #pi:long / PI_BASH_LONG long tier, covers codemode-nested bash via tool_call, and wraps user_bash operations with a native timeout fallback. Stage 1: no bash override, no idle watchdog.",
+  "description": "Hard timeout floor + silent idle watchdog for pi bash calls: injects a default timeout when omitted, caps explicit timeouts, honours the long tier, kills idle commands with no output (default 10min, warn 60s; idle=0/OFF disables override), covers codemode-nested bash via tool_call, and wraps user_bash operations.",
   "keywords": [
     "pi-package",
     "pi-extension",

@@ -81,6 +81,16 @@ function shellPathOf(pi: ExtensionAPI): string | undefined {
 	}
 }
 
+/** 取生效的 settings.shellCommandPrefix（宿主内置 bash 同样前置到每条命令；覆写时必须继承）。 */
+function commandPrefixOf(pi: ExtensionAPI): string | undefined {
+	try {
+		const value = pi.getSettings?.()?.shellCommandPrefix;
+		return typeof value === "string" && value.length > 0 ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function textOfContent(content: unknown): string {
 	if (!Array.isArray(content)) return "";
 	const parts: string[] = [];
@@ -291,6 +301,7 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		const shellPath = shellPathOf(pi);
+		const commandPrefix = commandPrefixOf(pi);
 		const base = createLocalBashOperations(shellPath ? { shellPath } : undefined);
 		const wrapped: BashOperations = createWatchdogOperations({
 			base,
@@ -319,6 +330,7 @@ export default function (pi: ExtensionAPI) {
 			definition = createBashToolDefinition(cwd, {
 				operations: wrapped,
 				...(shellPath ? { shellPath } : {}),
+				...(commandPrefix ? { commandPrefix } : {}),
 			});
 		} catch (error) {
 			reportConflict(ctx, `创建 bash 覆写定义失败：${errorText(error)}`);

@@ -453,7 +453,7 @@
       "loadsAs": [
         "extension"
       ],
-      "summary": "Hard timeout floor for pi bash calls: injects a default timeout when omitted, caps explicit timeouts, honours the long tier and wraps user_bash operations (stage 1: no bash override, no idle watchdog).",
+      "summary": "Hard timeout floor + silent idle watchdog for pi bash calls: default timeout injection, explicit cap, long tier, idle kill with warn (idle=0/OFF disables override), codemode-nested bash coverage, user_bash wrapper.",
       "requires": [
         "pi-auto-core",
         "pi-bash-guard",

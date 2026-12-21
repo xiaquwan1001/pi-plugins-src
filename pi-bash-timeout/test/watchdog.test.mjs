@@ -64,6 +64,27 @@ test("watchdog：idleLimitsFromConfig — idle=0/off 返回 undefined，warn 被
 	});
 });
 
+test("watchdog：warnBeforeSec=0 ⇒ 不警告，到点只 kill 一次", () => {
+	const clock = createFakeClock();
+	const warns = [];
+	const kills = [];
+	const watchdog = createIdleWatchdog({
+		idleTimeoutSec: 10,
+		warnBeforeSec: 0,
+		clock,
+		onWarn: (info) => warns.push(info),
+		onKill: (info) => kills.push(info),
+	});
+	watchdog.start();
+	clock.advance(9999);
+	assert.equal(warns.length, 0);
+	assert.equal(kills.length, 0);
+	clock.advance(1);
+	assert.equal(warns.length, 0);
+	assert.equal(kills.length, 1);
+	watchdog.stop();
+});
+
 test("watchdog：warn 一次（到点前 warnBeforeSec），到点 kill 一次；无输出不重复 warn", () => {
 	const clock = createFakeClock();
 	const warns = [];

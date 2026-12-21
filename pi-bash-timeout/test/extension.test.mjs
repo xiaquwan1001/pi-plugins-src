@@ -365,6 +365,28 @@ test("extension：user_bash 把 pi.getSettings().shellPath 传给 createLocalBas
 	}
 });
 
+test("extension：覆写 bash 继承 pi.getSettings().shellCommandPrefix", async () => {
+	const box = makeSandbox();
+	try {
+		const pi = createFakePi({ settings: { shellCommandPrefix: "export PI_BT_PREFIX=prefix-ok; " } });
+		registerExtension(pi);
+		const ctx = createCtx({ sessionId: "sess-prefix", cwd: box.cwd });
+		await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+		assert.equal(pi.registeredTools.length, 1);
+		const result = await pi.registeredTools[0].execute(
+			"call-prefix",
+			{ command: 'printf "%s" "$PI_BT_PREFIX"' },
+			undefined,
+			undefined,
+			ctx,
+		);
+		const text = result.content.map((block) => block.text ?? "").join("");
+		assert.match(text, /prefix-ok/, "shellCommandPrefix 必须被覆写定义继承并前置到命令");
+	} finally {
+		box.cleanup();
+	}
+});
+
 test("extension：idle>0 ⇒ session_start 用完整 bash 定义覆写恰好一次；idle=0 与 OFF 不覆写", async () => {
 	const box = makeSandbox();
 	try {

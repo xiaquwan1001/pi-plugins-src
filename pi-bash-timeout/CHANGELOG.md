@@ -5,8 +5,9 @@
 - 默认启用 idle 看门狗：`PI_BASH_IDLE_TIMEOUT_SEC=600`（10min 无输出）、`PI_BASH_WARN_BEFORE_SEC=60`（到点前 60s 一次可见警告，约束 ≤ idle/2）；`PI_BASH_IDLE_TIMEOUT_SEC=0` 或 `PI_BASH_TIMEOUT_OFF=1` 显式关闭默认注入/不覆写 bash。
 - `src/watchdog.ts`：纯逻辑 `createIdleWatchdog`（可注入时钟）、`createWatchdogOperations`（`onData` 重置计时、到点 abort 走原生 `killProcessTree`、独立 kill 标记/退出码 137、不与墙钟 `Command timed out after N` 混淆）；`src/userbash.ts` 单一 `user_bash` handler 叠加 idle 看门狗，区分 124 timeout / 137 idle kill / 外层 abort。
 - `extensions/pi-bash-timeout.ts`：idle 开启时经 `createBashToolDefinition` + `registerTool` 覆写内置 `bash`（仅一次）；`getAllTools` 预检/后验 + 冲突/注册失败/无法确认 ⇒ warning + `setStatus` 未生效 + 审计 `bash-idle-conflict`，不覆盖他人工具、不静默装作生效；`tool_result` 对 idle kill 追加恢复提示；审计 `bash-idle-warn`/`bash-idle-kill`/`bash-idle-conflict`。
-- 配置：新增 `idleTimeoutSec`/`warnBeforeSec` 用户/项目 JSON 字段，项目只能收紧（含用户 0 → 项目正数视为放宽被拒），坏值回落并产 issue/一次 warning；热改 env/配置生效。
+- 配置：新增 `idleTimeoutSec`/`warnBeforeSec` 用户/项目 JSON 字段，项目只能收紧（用户 idle=0 时项目启用正数属收紧、允许；项目把正数改 0 或改大才是放宽、拒），坏值回落并产 issue/一次 warning；热改 env/配置生效。
 - README 补阶段 2 行为/默认值/限制盲区（detached `setsid` 杀不到、仅 bash/user_bash、覆写 bash 与其他覆写扩展互斥且有冲突检测、codemode 嵌套已实测覆盖、用户 abort 不误报）；用例 40→59。
+- 复查修复：覆写 bash 继承 `settings.shellCommandPrefix`（不再静默丢弃）；`warnBeforeSec=0` 不再在 kill 瞬间发 idle-warn；package/catalog/registry 描述更新为阶段 2 口径；用例 59→61。
 
 ## 0.1.0
 
