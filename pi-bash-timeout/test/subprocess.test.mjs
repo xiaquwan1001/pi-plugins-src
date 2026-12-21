@@ -300,7 +300,7 @@ test("subprocess：热改 PI_BASH_IDLE_TIMEOUT_SEC 生效（先注册 600s，改
 			PI_BASH_TIMEOUT_DEFAULT_SEC: "30",
 		});
 		assert.ok(definition);
-		assert.ok(statuses.some((entry) => /600s/.test(entry.text ?? "")));
+		assert.equal(statuses.length, 0, "不常驻状态栏");
 		box.setEnv({ PI_BASH_IDLE_TIMEOUT_SEC: "1" });
 		const started = Date.now();
 		const result = await definition.execute("call_hot", { command: "sleep 5", timeout: 30 }, undefined, undefined, ctx);

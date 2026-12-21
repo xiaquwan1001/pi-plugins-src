@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { defaultConfig } from "../src/config.ts";
-import { detectLongMarker, formatTimeoutNote, formatVerdictNote, resolvePolicy } from "../src/policy.ts";
+import { detectLongMarker, formatDefaultInjectNotice, formatTimeoutNote, formatVerdictNote, resolvePolicy } from "../src/policy.ts";
 
 function cfg(overrides = {}) {
 	return { ...defaultConfig(), ...overrides };
@@ -15,7 +15,8 @@ test("policy：timeout 未设 ⇒ inject 默认 1800s，不落审计（避免每
 	assert.equal(verdict.effectiveTimeoutSec, 1800);
 	assert.equal(verdict.reason, "unset-default");
 	assert.deepEqual(verdict.auditEvents, []);
-	assert.match(formatVerdictNote(verdict, cfg()), /已注入 1800s/);
+	assert.equal(formatVerdictNote(verdict, cfg()), undefined, "未设 timeout 的普通注入不追加模型可见提示");
+	assert.match(formatDefaultInjectNotice(cfg()), /默认注入 1800s/);
 });
 
 // 注：这是直接调 resolvePolicy 的防御性口径；真机链路宿主 validator 会先把数字字符串 "300" coerce 成 300（见 README）。

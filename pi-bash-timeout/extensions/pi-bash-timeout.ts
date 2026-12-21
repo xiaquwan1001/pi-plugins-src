@@ -6,7 +6,7 @@
  *     用 `createBashToolDefinition(cwd, { operations: 包了 idle 看门狗的 local operations })` +
  *     `pi.registerTool(...)` **覆写 `bash` 恰好一次**。覆写前用 `pi.getAllTools()` 预检 bash 来源，
  *     覆写后再核对来源；若已被别的扩展占用、注册失败或无法确认 ⇒ `ctx.ui.notify(..., "warning")` +
- *     `ctx.ui.setStatus(...)` 标「未生效」+ 审计 `bash-idle-conflict`，不覆盖他人工具、不假装生效。
+ *     审计 `bash-idle-conflict`，不覆盖他人工具、不假装生效。
  *     `idleTimeoutSec=0` 或 `PI_BASH_TIMEOUT_OFF=1` 时不覆写 bash。
  *   - `tool_call`（`isToolCallEventType("bash")`，含 codemode 内嵌 `tools.bash()`）：
  *     按 policy 改 `event.input.timeout`；按 `sessionId + toolCallId` 记 pending（并行/乱序/嵌套安全）。
@@ -31,7 +31,13 @@ import { sessionIdOf } from "pi-plugin-kit";
 
 import { ConfigCache } from "../src/config.ts";
 import type { BashTimeoutConfig, ConfigIssue, ResolvedConfig } from "../src/config.ts";
-import { formatTimeoutNote, formatVerdictNote, resolvePolicy, shortCommand } from "../src/policy.ts";
+import {
+	formatDefaultInjectNotice,
+	formatTimeoutNote,
+	formatVerdictNote,
+	resolvePolicy,
+	shortCommand,
+} from "../src/policy.ts";
 import type { PolicyVerdict } from "../src/policy.ts";
 import {
 	createWatchdogOperations,
@@ -62,7 +68,6 @@ const PENDING_PRUNE_TO = 500;
 const TIMEOUT_STATUS_RE = /Command timed out after \d+(?:\.\d+)? seconds/;
 const BASH_TOOL_NAME = "bash";
 const BUILTIN_BASH_PATH = "builtin:bash";
-const STATUS_KEY = "pi-bash-timeout-idle";
 
 function pendingKey(sessionId: string, toolCallId: string): string {
 	return `${sessionId}\u0000${toolCallId}`;
@@ -168,10 +173,12 @@ export default function (pi: ExtensionAPI) {
 	let reportedIssueSignature = "";
 	let reportedConflictSignature = "";
 	let overrideState: OverrideState = "none";
+	const injectNotifiedSessions = new Set<string>();
 	const sessionIdByCwd = new Map<string, string>();
 	const ctxByCwd = new Map<string, ExtensionContext>();
 
 	const clearSession = (sessionId: string): void => {
+		injectNotifiedSessions.delete(sessionId);
 		const prefix = `${sessionId}\u0000`;
 		for (const key of [...pending.keys()]) {
 			if (key.startsWith(prefix)) pending.delete(key);
@@ -195,14 +202,6 @@ export default function (pi: ExtensionAPI) {
 			ctx?.ui?.notify(message, level);
 		} catch {
 			/* 无 UI（print/headless）时只留审计 */
-		}
-	};
-
-	const setStatus = (ctx: ExtensionContext | undefined, text: string | undefined): void => {
-		try {
-			ctx?.ui?.setStatus?.(STATUS_KEY, text);
-		} catch {
-			/* 旧宿主/无 UI 时忽略状态栏 */
 		}
 	};
 
@@ -241,7 +240,6 @@ export default function (pi: ExtensionAPI) {
 		if (signature === reportedConflictSignature) return;
 		reportedConflictSignature = signature;
 		notify(ctx, `bash-timeout：idle 看门狗未生效（${reason}）；不覆写 bash，仅保留阶段 1 timeout 兜底`, "warning");
-		setStatus(ctx, `idle 看门狗未生效：${reason}`);
 		audit({
 			kind: "bash-idle-conflict",
 			source: "extension",
@@ -270,20 +268,8 @@ export default function (pi: ExtensionAPI) {
 		const config = resolved.config;
 		const idleEnabled = !config.off && config.idleTimeoutSec > 0;
 
-		if (!idleEnabled) {
-			if (overrideState === "active") {
-				setStatus(ctx, "idle 看门狗已关闭（已注册的 bash 覆写保留到 /reload；当前无 idle 行为）");
-			}
-			return;
-		}
-		if (overrideState === "active") {
-			setStatus(
-				ctx,
-				`idle 看门狗生效：无输出 ${config.idleTimeoutSec}s 终止（提前 ${config.warnBeforeSec}s 警告）`,
-			);
-			return;
-		}
-		if (overrideState === "conflict") return;
+		if (!idleEnabled) return;
+		if (overrideState === "active" || overrideState === "conflict") return;
 
 		const pre = inspectBashTool(pi);
 		if (!pre.ok) {
@@ -359,10 +345,6 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		overrideState = "active";
-		setStatus(
-			ctx,
-			`idle 看门狗生效：无输出 ${config.idleTimeoutSec}s 终止（提前 ${config.warnBeforeSec}s 警告）`,
-		);
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -398,6 +380,15 @@ export default function (pi: ExtensionAPI) {
 			env: process.env,
 			config: resolved.config,
 		});
+
+		if (
+			verdict.action === "inject" &&
+			verdict.reason === "unset-default" &&
+			!injectNotifiedSessions.has(sessionId)
+		) {
+			injectNotifiedSessions.add(sessionId);
+			notify(ctx, formatDefaultInjectNotice(resolved.config), "info");
+		}
 
 		if (verdict.effectiveTimeoutSec !== undefined) {
 			if (input.timeout !== verdict.effectiveTimeoutSec) input.timeout = verdict.effectiveTimeoutSec;
