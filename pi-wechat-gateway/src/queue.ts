@@ -10,6 +10,8 @@ export type OutboxItem = {
 	cwd?: string;
 	sessionId?: string;
 	text: string;
+	/** 本机绝对路径：非空时网关先上传 CDN 再发媒体附件（图片/视频/文件按 MIME 分流），text 作为 caption。 */
+	file?: string;
 	priority?: "digest" | "now" | "urgent";
 	requiresReply?: boolean;
 	createdAt: string;

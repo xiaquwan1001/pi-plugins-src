@@ -49,6 +49,8 @@ test("没设环境变量时用文档里的默认值（不能因为 Number(\"\")=
 		assert.equal(cfg.requireReplyTtlMs, 30 * 60_000, "0 会让「最近提问」路由完全失效");
 		assert.equal(cfg.staleAfterMs, 10 * 60_000);
 		assert.equal(cfg.hubSlug, "inbox");
+		assert.equal(cfg.cdnBaseUrl, "https://novac2c.cdn.weixin.qq.com/c2c");
+		assert.equal(cfg.rateLimitCooldownMs, 30 * 60_000);
 		assert.deepEqual([cfg.quietFrom, cfg.quietTo], [23 * 60 + 40, 7 * 60 + 30]);
 	} finally {
 		rmSync(root, { recursive: true, force: true });

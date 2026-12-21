@@ -246,3 +246,33 @@ test("stdio 端到端：stdout 只有 JSON-RPC 行，stderr 才有诊断（客�
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("wechat_send：file 附件落 outbox（text 可省，路径原样保留），缺文件/相对路径/目录都 isError", async () => {
+	const env = makeCtx();
+	try {
+		const attachment = join(env.root, "课件.zip");
+		writeFileSync(attachment, "zip");
+		const withFile = await call(env.ctx, "wechat_send", { slug: "proj-a", file: attachment, priority: "now" });
+		assert.equal(withFile.isError, undefined);
+		assert.equal(withFile.structuredContent.attachment, attachment);
+		const withCaption = await call(env.ctx, "wechat_send", { slug: "proj-a", text: "打印版", file: attachment });
+		assert.equal(withCaption.isError, undefined);
+		const files = listOutbox(join(env.stateDir, "outbox"));
+		assert.equal(files.length, 2);
+		const items = files.map((f) => readItem(f));
+		assert.equal(items.every((i) => i.file === attachment), true);
+		assert.equal(items.some((i) => i.text === ""), true, "text 可省略");
+		assert.equal(items.some((i) => i.text === "打印版"), true, "text 可作 caption");
+		for (const args of [
+			{ slug: "proj-a", file: join(env.root, "missing.zip") },
+			{ slug: "proj-a", file: "relative.zip" },
+			{ slug: "proj-a", file: env.root },
+		]) {
+			const res = await call(env.ctx, "wechat_send", args);
+			assert.equal(res.isError, true, `应失败：${JSON.stringify(args)}`);
+		}
+		assert.equal(listOutbox(join(env.stateDir, "outbox")).length, 2, "失败请求不写 outbox");
+	} finally {
+		env.cleanup();
+	}
+});

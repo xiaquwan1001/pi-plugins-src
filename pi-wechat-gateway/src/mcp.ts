@@ -16,6 +16,8 @@
  * 本文件不 import 网关的运行时状态（无长轮询、无内存态），两个进程可以各自重启。
  */
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { textResult } from "mcp-stdio-server";
 
@@ -37,7 +39,7 @@ export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
 
 const SERVER_NAME = "pi-wechat-gateway";
 const SERVER_INSTRUCTIONS =
-	"微信网关：wechat_send 把消息发到用户微信，wechat_pull 拉取入站队列（拉走即标记已读），wechat_status 看服务/队列/凭据状态。";
+	"微信网关：wechat_send 把文本或本地文件附件（file）发到用户微信，wechat_pull 拉取入站队列（拉走即标记已读），wechat_status 看服务/队列/凭据状态。";
 
 export type McpRequest = { jsonrpc?: "2.0"; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 export type McpContext = { cfg: GatewayConfig; now: () => Date };
@@ -58,18 +60,18 @@ const SLUG = /^[A-Za-z0-9_.@-]{1,64}$/;
 export const MCP_TOOLS = [
 	{
 		name: "wechat_send",
-		description: "把一条消息发到用户微信（经网关 outbox，网关负责节流/免打扰/重试）。给 slug 或 pid 之一，再给 text。",
+		description: "把文本或本机文件附件发到用户微信（经网关 outbox，网关负责节流/免打扰/重试）。给 slug 或 pid 之一，再给 text 或 file（至少一个）。",
 		inputSchema: {
 			type: "object",
 			properties: {
 				slug: { type: "string", description: "会话 slug（如 proj-a）；与 pid 二选一" },
 				pid: { type: "integer", description: "在线会话的进程号（查 pi-mailbox 名册换成 slug）；与 slug 二选一" },
-				text: { type: "string", description: "消息正文；出站会加 [slug] 前缀（引用回复靠它路由）" },
-				priority: { type: "string", enum: ["digest", "now", "urgent"], description: "默认 digest：免打扰窗口内排队，urgent 永远发" },
+				text: { type: "string", description: "消息正文 / 附件 caption；出站会加 [slug] 前缀（引用回复靠它路由）" },
+				file: { type: "string", description: "本机文件路径（绝对路径或 ~/…）：图片/视频/文件附件，网关上传 CDN 后发送" },
+				priority: { type: "string", enum: ["digest", "now", "urgent"], description: "默认 digest：免打扰窗口内排队，urgent 永远发（附件不参与 digest 合并）" },
 				reply: { type: "boolean", description: "true = 把该会话记为「最近提问」，用户不带前缀直接回也回到它" },
 			},
-			required: ["text"],
-			anyOf: [{ required: ["slug"] }, { required: ["pid"] }],
+			allOf: [{ anyOf: [{ required: ["slug"] }, { required: ["pid"] }] }, { anyOf: [{ required: ["text"] }, { required: ["file"] }] }],
 		},
 	},
 	{
@@ -104,21 +106,42 @@ function resolveSlug(args: Record<string, unknown>, cfg: GatewayConfig): string 
 	return slugFor(hit.cwd);
 }
 
+function expandFile(value: unknown): string | null {
+	if (typeof value !== "string" || !value.trim()) return null;
+	const raw = value.trim();
+	return raw === "~" || raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(1)) : raw;
+}
+
 function toolSend(ctx: McpContext, args: Record<string, unknown>): Record<string, unknown> {
 	const text = typeof args.text === "string" ? args.text.trim() : "";
-	if (!text) throw new Error("text 不能为空");
+	const filePath = expandFile(args.file);
+	if (!text && !filePath) throw new Error("text 与 file 至少给一个");
+	if (filePath) {
+		if (!path.isAbsolute(filePath)) throw new Error(`file 必须是绝对路径（或 ~/…）：${filePath}`);
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(filePath);
+		} catch {
+			throw new Error(`附件不存在或读不到：${filePath}`);
+		}
+		if (!stat.isFile()) throw new Error(`附件不是普通文件：${filePath}`);
+	}
 	const slug = resolveSlug(args, ctx.cfg);
 	const priority = priorityOf(args.priority);
 	const item = {
 		id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
 		slug,
 		text,
+		...(filePath ? { file: filePath } : {}),
 		priority,
 		requiresReply: args.reply === true || priority === "urgent",
 		createdAt: ctx.now().toISOString(),
 	};
 	const file = writeOutbox(gwPaths(ctx.cfg.stateDir).outbox, item);
-	return textResult(`已入队（slug=${slug}, priority=${priority}）：${file}`, { file, slug, priority });
+	return textResult(
+		`已入队（slug=${slug}, priority=${priority}${filePath ? `, file=${filePath}` : ""}）：${file}`,
+		{ file, slug, priority, ...(filePath ? { attachment: filePath } : {}) },
+	);
 }
 
 function toolPull(ctx: McpContext, args: Record<string, unknown>): Record<string, unknown> {

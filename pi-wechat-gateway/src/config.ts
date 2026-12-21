@@ -6,6 +6,8 @@ import { registryRoot } from "pi-session-registry/lib";
 
 export type GatewayConfig = {
 	baseUrl: string;
+	/** 微信 CDN（媒体上传/下载）基址；默认上游 `CDN_BASE_URL`。 */
+	cdnBaseUrl: string;
 	token: string;
 	userId: string;
 	accountId: string;
@@ -17,6 +19,8 @@ export type GatewayConfig = {
 	quietFrom: number; // 分钟数（0-1439）
 	quietTo: number;
 	throttleMs: number;
+	/** 命中 `rate-limited` 后，在没有新入站刷新会话时最长等多久再试（ms）。 */
+	rateLimitCooldownMs: number;
 	pollTimeoutMs: number;
 	requireReplyTtlMs: number;
 	/** 超过这个年龄的入站消息按「积压」标注（默认 10 分钟）。 */
@@ -67,14 +71,14 @@ export function parseClock(value: string, fallbackMin: number): number {
 	return h * 60 + min;
 }
 
-export type Credentials = { token: string; userId: string; baseUrl?: string; accountId?: string };
+export type Credentials = { token: string; userId: string; baseUrl?: string; cdnBaseUrl?: string; accountId?: string };
 
 export function loadCredentials(file: string): Credentials {
 	const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
 	const token = String(raw.token ?? "").trim();
 	const userId = String(raw.userId ?? raw.user_id ?? "").trim();
 	// 不在这里抛：`login` 子命令本来就是在没有凭据时用的；只有真正要发/收的路径才校验
-	return { token, userId, baseUrl: raw.baseUrl ? String(raw.baseUrl) : undefined, accountId: raw.accountId ? String(raw.accountId) : undefined };
+	return { token, userId, baseUrl: raw.baseUrl ? String(raw.baseUrl) : undefined, cdnBaseUrl: raw.cdnBaseUrl ? String(raw.cdnBaseUrl) : undefined, accountId: raw.accountId ? String(raw.accountId) : undefined };
 }
 
 /**
@@ -107,6 +111,7 @@ export function loadConfig(): GatewayConfig {
 	const presenceDir = path.join(mailboxRoot(), "presence");
 	return {
 		baseUrl: envStr("PI_WECHAT_BASE_URL", creds.baseUrl || "https://ilinkai.weixin.qq.com"),
+		cdnBaseUrl: envStr("PI_WECHAT_CDN_BASE_URL", creds.cdnBaseUrl || "https://novac2c.cdn.weixin.qq.com/c2c"),
 		token: creds.token,
 		userId: creds.userId,
 		accountId: creds.accountId ?? "",
@@ -117,6 +122,7 @@ export function loadConfig(): GatewayConfig {
 		quietFrom: parseClock(envStr("PI_WECHAT_QUIET_FROM", "23:40"), 23 * 60 + 40),
 		quietTo: parseClock(envStr("PI_WECHAT_QUIET_TO", "07:30"), 7 * 60 + 30),
 		throttleMs: envInt("PI_WECHAT_THROTTLE_MS", 1500),
+		rateLimitCooldownMs: envInt("PI_WECHAT_RATE_LIMIT_COOLDOWN_MS", 30 * 60_000),
 		pollTimeoutMs: envInt("PI_WECHAT_POLL_TIMEOUT_MS", 35_000),
 		requireReplyTtlMs: envInt("PI_WECHAT_REPLY_TTL_MS", 30 * 60_000),
 		staleAfterMs: envInt("PI_WECHAT_STALE_AFTER_MS", 10 * 60_000),
@@ -138,6 +144,8 @@ export function gwPaths(stateDir: string) {
 		heartbeat: path.join(stateDir, "heartbeat.json"),
 		/** `ret=-2 prepare failed` 的落盘标记（context_token 过期的证据，成功发送后清掉）。 */
 		contextStale: path.join(stateDir, "context-stale.json"),
+		/** `ret=-2 prepare failed` 且会话 token 新鲜 = 频控/回复配额（不是凭据或 token 过期）。 */
+		rateLimited: path.join(stateDir, "rate-limited.json"),
 		log: path.join(stateDir, "gateway.log"),
 	};
 }

@@ -493,20 +493,23 @@ async function checkWechatVendorProbe() {
 		return;
 	}
 	const problems = [];
-	if (!/getUpdates/.test(probe) || !/sendMessageWeixin/.test(probe)) problems.push("vendor-probe.ts 缺 getUpdates/sendMessageWeixin 检查");
+	if (!/getUpdates/.test(probe) || !/sendMessageWeixin/.test(probe) || !/sendWeixinMediaFile/.test(probe)) problems.push("vendor-probe.ts 缺 getUpdates/sendMessageWeixin/sendWeixinMediaFile 检查");
 	if (!probe.includes("./vendor/openclaw-weixin/dist/src/api/api.js")) problems.push("探针未指向本地 vendor api.js");
 	if (!probe.includes("./vendor/openclaw-weixin/dist/src/messaging/send.js")) problems.push("探针未指向本地 vendor send.js");
+	if (!probe.includes("./vendor/openclaw-weixin/dist/src/messaging/send-media.js")) problems.push("探针未指向本地 vendor send-media.js");
 	try {
 		const api = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/api/api.js");
 		const send = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/messaging/send.js");
+		const media = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/messaging/send-media.js");
 		for (const sym of ["getUpdates", "notifyStart", "notifyStop"]) {
 			if (typeof api?.[sym] !== "function") problems.push(`vendor api.js 缺符号 ${sym}`);
 		}
 		if (typeof send?.sendMessageWeixin !== "function") problems.push("vendor send.js 缺符号 sendMessageWeixin");
+		if (typeof media?.sendWeixinMediaFile !== "function") problems.push("vendor send-media.js 缺符号 sendWeixinMediaFile");
 	} catch (error) {
 		problems.push(`本地 vendor import 失败: ${short(error)}`);
 	}
-	if (problems.length === 0) ok(id, "探针检查 getUpdates+sendMessageWeixin；本地 vendor 4 符号均在");
+	if (problems.length === 0) ok(id, "探针检查 getUpdates+sendMessageWeixin+sendWeixinMediaFile；本地 vendor 5 符号均在");
 	else bad(id, problems.join(" | "));
 }
 

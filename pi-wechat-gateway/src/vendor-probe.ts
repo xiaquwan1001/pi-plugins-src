@@ -19,7 +19,7 @@ export const VENDOR_PACKAGE = "src/vendor/openclaw-weixin";
 /** vendor 元数据（`src/vendor/openclaw-weixin/package.json`）的版本；探针文案与自检都以它为准。 */
 export const PINNED_VENDOR_VERSION = "2.4.10";
 
-/** 网关真正调用的 4 个符号，以及它们所在的本地 vendor 路径（相对 `src/vendor-probe.ts`）。 */
+/** 网关真正调用的 5 个符号，以及它们所在的本地 vendor 路径（相对 `src/vendor-probe.ts`）。 */
 export const VENDOR_SURFACE: readonly { specifier: string; symbols: readonly string[] }[] = [
 	{
 		specifier: "./vendor/openclaw-weixin/dist/src/api/api.js",
@@ -28,6 +28,10 @@ export const VENDOR_SURFACE: readonly { specifier: string; symbols: readonly str
 	{
 		specifier: "./vendor/openclaw-weixin/dist/src/messaging/send.js",
 		symbols: ["sendMessageWeixin"],
+	},
+	{
+		specifier: "./vendor/openclaw-weixin/dist/src/messaging/send-media.js",
+		symbols: ["sendWeixinMediaFile"],
 	},
 ];
 
@@ -71,7 +75,7 @@ export function vendorHint(installed: string): string {
 export function versionWarning(installed: string): string | undefined {
 	if (installed === "unknown" || installed === PINNED_VENDOR_VERSION) return undefined;
 	return (
-		`${VENDOR_PACKAGE} 的版本是 ${installed}，锁定值是 ${PINNED_VENDOR_VERSION}：4 个符号都在，照常启动；` +
+		`${VENDOR_PACKAGE} 的版本是 ${installed}，锁定值是 ${PINNED_VENDOR_VERSION}：5 个符号都在，照常启动；` +
 		`若后续出现解析/调用错误，按 ${VENDOR_PACKAGE}/SOURCE.md 核对 PINNED_VENDOR_VERSION 与 vendor 文件。`
 	);
 }
