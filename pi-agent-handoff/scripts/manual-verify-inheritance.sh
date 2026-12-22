@@ -47,7 +47,9 @@ marker_for() {
 UNSET_ARGS=(-u PI_SUBAGENT_CHILD -u PI_SUBAGENT_DEPTH -u PI_SUBAGENT_PARENT_SESSION -u PI_SUBAGENT_RUN_ID -u PI_SUBAGENT_INDEX -u PI_ASYNC_NATIVE_RUNNER -u PI_FABRIC_DEPTH -u PI_FABRIC_AGENT_NAME)
 
 usage() {
-	sed -n '2,35p' "$0"
+	# 用法文本＝头部注释块本身：从 shebang 之后到第一行代码为止（不绑定行号 ——
+	# 头部怎么改，usage 都跟着走；空行视为注释块成员）。
+	awk 'NR == 1 { next } /^#/ || /^[[:space:]]*$/ { print; next } { exit }' "$0"
 }
 
 # 与扩展的 agentDirFromEnv() 同口径解析 agent 目录：
