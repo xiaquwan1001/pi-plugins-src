@@ -287,6 +287,49 @@ test("hub 严格拒收（r1）：capability 报 not-available；submit 拒收 hu
 	}
 });
 
+test("hub 门先于预算门（spec §6.1：hub 门是最后一道 target 门）：同 cwd 刚盖过去抖戳 ⇒ 报 hub-model-unsupported，不是 debounce", async () => {
+	const hub = await fakeHub((req, body) => {
+		if (req.method === "GET") {
+			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } };
+		}
+		return { status: 201, body: { ok: true, dedupe: false, id: "new-id", parentId: body.from, briefHash: "h1", kickoff: "posted", stoppedOld: true } };
+	});
+	const agent = makeAgentDir();
+	const saved = { ...process.env };
+	try {
+		// 可达形状：同 cwd 刚发生过一次交接（比如几秒前的 TUI 换手）⇒ 去抖戳在场，
+		// 预算门必触发；hub 代管 rpc 会话再交棒时，§6.1 要求 hub 门（target 门终点）先说话。
+		agent.writeLastHandoff(Date.now());
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = hub.url;
+		process.env.PI_HUB_TOKEN = "narrow";
+		const mod = await loadExtension(agent.dir);
+		const host = createHost((pi) => mod.default(pi), { mode: "rpc", sessionId: "old-id" });
+		const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
+		const res = await provider.submit(host.ctx, { kind: "tool", brief: BRIEF });
+		assert.equal(res.ok, false);
+		assert.equal(res.reason, "hub-model-unsupported", "§6.1: the hub gate is the LAST target gate — it speaks before structural/budget");
+		// 拒收零状态：不发 POST（探活 GET 是唯一的 hub 往返）、无 pending、无 dispatch 落账。
+		assert.ok(hub.seen.every((s) => s.method === "GET"), "a refused submit must not POST /v1/handoff");
+		assert.equal(provider.pending(), undefined);
+		const events = fs
+			.readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8")
+			.trim()
+			.split("\n")
+			.filter(Boolean)
+			.map((l) => JSON.parse(l));
+		assert.equal(events.filter((e) => e.event === "dispatch").length, 0);
+		const refuse = events.filter((e) => e.event === "refuse").at(-1);
+		assert.equal(refuse.reason, "hub-model-unsupported", "the budget gate must not mask the hub reason");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+		for (const [k, v] of Object.entries(saved)) if (process.env[k] !== v) process.env[k] = v;
+		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
+		await hub.close();
+	}
+});
+
 test("hub r2 probe-driven：GET 广告 modelControl:true ⇒ capability 翻转 available、submit 发 POST（门读广告位，客户端无需改逻辑）", async () => {
 	const hub = await fakeHub((req, body) => {
 		if (req.method === "GET") {

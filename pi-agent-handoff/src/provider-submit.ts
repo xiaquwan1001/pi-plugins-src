@@ -135,7 +135,8 @@ export async function submitHandoff(
 			};
 		}
 	}
-	// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再否决），brief/去抖/同会话窗仍按本包口径先判。
+	// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再否决）；brief 门仍按本包口径先判，
+	// 结构/预算理由则由下面的 hub 门抢先说话（§6.1 门序：hub 门在结构/预算之前）。
 	const result = submitOf(hub ? { ...baseFacts, mode: "tui" } : baseFacts, { brief });
 	// 目标门（ticket 04 / spec §6.1，additive）：submit 时捕获「这次会话正在跑的 model + 有效
 	// 思考级别」作为继承目标（spec §4）；显式 `model`/`thinking` 覆盖**只替换该维**（§6.3 优先级：
@@ -173,6 +174,33 @@ export async function submitHandoff(
 		});
 		return { ok: false, reason: targetGate.reason, message: targetGate.message };
 	}
+	// hub 严格拒收门（spec §8；决策 R2-Q4/R3-Q1 选项 A）＝ §6.1 target 门的终点：排在纯目标门之后、
+	// 结构/预算门之前 —— hub 交接同时撞上结构/预算门时，hub 理由优先（结局同样是拒收，只是报出的
+	// reason 按 §6.1 取 hub 的）。r1 契约无法验证配置保持 ⇒ **任何** hub 交接在替换前拒收（含纯
+	// inherit-only 与显式覆盖 —— 门不区分两者，同一个 reason），零状态变更：不落 brief、不盖去抖
+	// 时钟、无 pending、不发 POST（hub submit 保持原子：hub 失败 ⇒ 无本地 pending；拒收连 hub 往返
+	// 都没有）。brief 拒收仍然优先（§6.1 brief 门在最前）：`briefRefusal` 守卫在此。目标门已在上面
+	// 评过（config-unavailable / thinking-invalid 先于本门 —— 调用方自身的合法性校验与路径无关）；
+	// model 维的本地注册表校验不适用于 hub 路径（替换会话由 hub 侧拉起），本门就是 hub 路径的目标门
+	// 终点。门本体与 r2 解禁条件（capability 协商 **且** hub 侧传输+应用+验证）见 `providers/hub.ts` 注释。
+	if (hub && !briefRefusal) {
+		const gate = hubModelControlGate(hub.cap);
+		if (!gate.ok) {
+			const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, `handoff-refused:${gate.reason}`);
+			appendHandoffAudit(deps.stateDir, {
+				event: "refuse",
+				via,
+				reason: gate.reason,
+				cwd: ctx.cwd,
+				sessionId,
+				briefBytes: result.briefBytes,
+				briefSource: composed.source,
+				...humanAudit,
+				clearedKeepAlive,
+			});
+			return { ok: false, reason: gate.reason, message: gate.message };
+		}
+	}
 	if (!result.ok) {
 		// 结构性不可用（子进程 / 非 TUI）或预算窗挡下：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。
 		const structural = result.reason === "child-process" || result.reason === "not-tui";
@@ -199,32 +227,6 @@ export async function submitHandoff(
 		});
 		return { ok: false, reason: result.reason, message: result.message, briefFile };
 	}
-	// hub 严格拒收门（spec §8；决策 R2-Q4/R3-Q1 选项 A）：r1 契约无法验证配置保持 ⇒ **任何** hub
-	// 交接在替换前拒收（含纯 inherit-only 与显式覆盖 —— 门不区分两者，同一个 reason），零状态变更
-	// —— 不落 brief、不盖去抖时钟、无 pending、不发 POST（hub submit 保持原子：hub 失败 ⇒ 无本地
-	// pending；拒收连 hub 往返都没有）。目标门已在上面评过（config-unavailable / thinking-invalid
-	// 先于本门 —— 调用方自身的合法性校验与路径无关）；model 维的本地注册表校验不适用于 hub 路径
-	//（替换会话由 hub 侧拉起），本门就是 hub 路径的目标门终点。门本体与 r2 解禁条件（capability
-	// 协商 **且** hub 侧传输+应用+验证）见 `providers/hub.ts` 注释。
-	if (hub) {
-		const gate = hubModelControlGate(hub.cap);
-		if (!gate.ok) {
-			const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, `handoff-refused:${gate.reason}`);
-			appendHandoffAudit(deps.stateDir, {
-				event: "refuse",
-				via,
-				reason: gate.reason,
-				cwd: ctx.cwd,
-				sessionId,
-				briefBytes: result.briefBytes,
-				briefSource: composed.source,
-				...humanAudit,
-				clearedKeepAlive,
-			});
-			return { ok: false, reason: gate.reason, message: gate.message };
-		}
-	}
-
 	const briefFile = saveBrief(
 		deps.briefDir,
 		result.brief,
