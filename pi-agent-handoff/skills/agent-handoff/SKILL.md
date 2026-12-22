@@ -44,9 +44,11 @@ scheduled continuations and foreground bindings. Background async subagents foll
 | Intentionally leave intent only, no replacement now (process exits, `handoff-watch` may pick it up when the workspace is enabled) | `auto_switch({action:"off", next, todo, human})` | Writes a next-batch marker; does **not** swap sessions |
 | Truly done, or only a human/approval/environment gate is left | `auto_switch({action:"off", note:"…"})` | Ends this session's autonomous loop; no replacement |
 
-In hub-managed sessions (`PI_HUB=1`, `pi --mode rpc`) the hub's `GET/POST /v1/handoff` is the handoff
-channel, so `session_handoff` works there too. The "TUI-only / not-tui" refusal means neither a TUI nor
-a reachable hub provider is available; then write the brief into the project and `off`.
+In hub-managed sessions (`PI_HUB=1`, `pi --mode rpc`) handoffs are currently **refused** with
+`hub-model-unsupported`: the hub's `GET/POST /v1/handoff` contract (r1) carries no model/thinking
+fields, so inheritance into the hub-spawned replacement could never be verified. Fallback: write the
+brief into the project and end via `auto_switch({action:"off", next, todo, human})`, or hand off from a
+TUI session. The "TUI-only / not-tui" refusal means no TUI and no hub provider at all; same fallback.
 
 Before ending any turn while the project still has work: continue in this session, or pick one of
 the three exits above. Do not return a bare "done" while the next batch is still waiting.
@@ -84,6 +86,36 @@ Write the background, decisions, paths, to-dos, pitfalls and acceptance checks i
 reads them when *it* decides to (which is the point: a detailed to-do list in the first message makes the
 new session start executing instead of planning). The pointer is only sent if the file really exists; a
 failed write falls back to the full brief.
+
+## Model & thinking: inherited by default, overridable per request
+
+A handoff replaces the session, and the replacement **inherits the model and effective thinking level
+this session is running** (captured at submit time; it never silently reverts to Pi's configured
+defaults, and a late `/model` in the dying session cannot retarget the chain). If the capture is
+incomplete the handoff is refused (`config-unavailable`) rather than degraded.
+
+Per-request overrides are optional and independent (omit a dimension = inherit it):
+
+- Tool: `session_handoff({..., model?: "provider/id", thinking?: "off|minimal|low|medium|high|xhigh|max"})`.
+  The model reference splits on the **first** `/` (the id itself may contain `/`, e.g.
+  `unsloth/Qwen4-35B-A3B-GGUF`); a bare id is accepted only when unique in this session's model
+  registry. Byte-exact: no normalization, no lower-casing.
+- Command: `/handoff-new --model <provider/id> --thinking <level> [--] [brief text…]` (strict grammar:
+  unknown flag, missing value, or a level outside the enum ⇒ refused `bad-args`, nothing dispatched;
+  `--` terminates flags so brief text may start with `--`).
+
+Bad or unauthorized targets are refused up front (`model-unknown`, `model-no-auth`,
+`thinking-invalid`) with no state left behind — fix the reference/credentials and retry.
+
+**Visible stall instead of a wrong model.** The replacement applies the target and verifies it before
+its first turn. If the target cannot be applied or verified (apply failure, or the read-back drifts —
+including a clamp of an *explicitly* requested thinking level), the replacement session starts
+**without a kickoff** and stays idle; the audit log carries `config-apply-failed` alongside `swapped`.
+Recover **in place**: run `/model` and/or `/thinking` there, read the brief file (its path is in the
+error notify on the new session and in the audit log), and continue. **Do not re-run the handoff** —
+the replacement session already exists; a second handoff would force another unnecessary swap.
+One tolerated case: an explicit model override with an *inherited* thinking level may be silently
+clamped down by Pi; the handoff proceeds and says so loudly (`config-clamped`).
 
 ## After the handoff
 

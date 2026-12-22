@@ -1,6 +1,6 @@
 # Specification: model and thinking-level control across session handoffs
 
-- **Status**: agreed design, awaiting final review — **not implemented**
+- **Status**: **implemented** (tickets 01–06 merged on `fix/handoff-preserve-model`, 2026-12-21) — this file is the normative reference for the shipped behavior. The §6.2 open apply-mechanism question is closed by ticket 01's empirical decision memo: [`docs/model-selection-apply-mechanism.md`](model-selection-apply-mechanism.md) (the `withSession` "primary" is dead on arrival; the replacement instance applies+verifies in its own `session_start`, and the kickoff injection inside `withSession` is gated on that terminal verdict).
 - **Package**: `pi-agent-handoff` (branch `fix/handoff-preserve-model`)
 - **Decided**: grill rounds 1–3, 2026-12 (all decisions in §11)
 
