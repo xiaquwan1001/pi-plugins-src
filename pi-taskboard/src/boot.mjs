@@ -84,3 +84,4 @@ export {
 export { resolveHubEndpoint, hubRequest, resolveMaxLive } from "./boot/hub.mjs";
 
 export { BOOT_OPEN_TIMEOUT_MS, bootUsage, runBoot } from "./boot/run.mjs";
+export { validateBootSources } from "./boot/validate.mjs";

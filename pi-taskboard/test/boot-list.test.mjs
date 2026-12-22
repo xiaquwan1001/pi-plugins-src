@@ -13,6 +13,7 @@ import {
 	parseBootList,
 } from "../src/boot-list.mjs";
 import { bootBriefUsable, mergeBootSessions, parseAtLocal, parseBootConfig, planBootSessions, runBoot } from "../src/boot.mjs";
+import { main as cliMain } from "../src/cli.mjs";
 
 function tempDir(t) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-boot-list-"));
@@ -337,4 +338,132 @@ test("runBoot: missing list file is silent & no-list flag parsed via cli", async
 	assert.equal(data.sessionsTotal, 0);
 	// parseBootConfig still accepts minimal list-free config untouched
 	assert.equal(parseBootConfig(JSON.stringify({ version: 1, sessions: [] })).sessions.length, 0);
+});
+
+
+// ---------- --validate（纯解析校验，供 hub GUI 调） ----------
+
+test("boot --validate --json: 合法名单 exit 0 + 稳定 JSON + 零网络/零写盘/不读坏配置", async (t) => {
+	const dir = tempDir(t);
+	const a = seedProject(dir, "a");
+	const b = seedProject(dir, "b");
+	const cfgFile = path.join(dir, "boot-sessions.json");
+	fs.writeFileSync(cfgFile, "{ broken json"); // validate 不应读配置
+	const stateFile = path.join(dir, "boot-state.json");
+	fs.writeFileSync(path.join(dir, "boot-aliases.tsv"), `pa\t${a}\npb\t${b}\n`);
+	fs.writeFileSync(path.join(dir, "boot-list.txt"), "@at 2026-12-19T09:00\npa pb\n");
+	let calls = 0;
+	const res = await cliMain(["boot", "--validate", "--json", "--config", cfgFile], {
+		env: baseEnv({ PI_TASKBOARD_BOOT_STATE: stateFile }),
+		now: () => new Date(2026, 11, 19, 6, 0, 0).getTime(),
+	});
+	assert.equal(res.code, 0, res.stderr);
+	assert.equal(res.stderr, "");
+	const data = JSON.parse(res.stdout.trim());
+	assert.deepEqual(Object.keys(data).sort(), ["errors", "ok", "sessions", "warnings"]);
+	assert.equal(data.ok, true);
+	assert.deepEqual(data.errors, []);
+	assert.deepEqual(data.warnings, []);
+	assert.equal(data.sessions.length, 2);
+	assert.deepEqual(data.sessions.map((x) => [x.alias, x.cwd, x.at, x.source]), [
+		["pa", a, "2026-12-19T09:00", "list"],
+		["pb", b, "2026-12-19T09:00", "list"],
+	]);
+	assert.equal(fs.existsSync(stateFile), false, "validate 不写状态");
+
+	// runBoot 入口同样零 fetch（抛错即证不触网）
+	const res2 = await runBoot({
+		validate: true,
+		json: true,
+		config: cfgFile,
+		env: baseEnv(),
+		fetchImpl: async () => {
+			calls += 1;
+			throw new Error("must not call hub");
+		},
+		now: () => new Date(2026, 11, 19, 6, 0, 0).getTime(),
+	});
+	assert.equal(res2.code, 0, res2.stderr);
+	assert.equal(calls, 0);
+	const data2 = JSON.parse(res2.stdout.trim());
+	assert.equal(data2.ok, true);
+	assert.equal(data2.sessions.length, 2);
+});
+
+test("boot --validate --json: 坏名单矩阵（未知别名/坏 @at/坏别名行/重复 @at）均 exit 2 且 errors 带行号", async (t) => {
+	const dir = tempDir(t);
+	const a = seedProject(dir, "a");
+	const cfgFile = path.join(dir, "boot-sessions.json");
+	const aliasesFile = path.join(dir, "boot-aliases.tsv");
+	const listFile = path.join(dir, "boot-list.txt");
+	const now = () => new Date(2026, 11, 19, 6, 0, 0).getTime();
+	const run = async (aliases, list) => {
+			fs.writeFileSync(aliasesFile, aliases);
+			fs.writeFileSync(listFile, list);
+		const res = await cliMain(["boot", "--validate", "--json", "--config", cfgFile], { env: baseEnv(), now });
+		return { res, data: JSON.parse(res.stdout.trim()) };
+	};
+
+	const unknown = await run(`pa\t${a}\n`, "pa nope\n");
+	assert.equal(unknown.res.code, 2);
+	assert.equal(unknown.data.ok, false);
+	assert.equal(unknown.data.errors.length, 1);
+	assert.equal(unknown.data.errors[0].line, 1);
+	assert.match(unknown.data.errors[0].message, /未知别名 nope/);
+	assert.match(unknown.data.errors[0].file, /boot-list\.txt$/);
+
+	const badAt = await run(`pa\t${a}\n`, "@at 2026-13-99T99:99\npa\n");
+	assert.equal(badAt.res.code, 2);
+	assert.equal(badAt.data.ok, false);
+	assert.equal(badAt.data.errors[0].line, 1);
+	assert.match(badAt.data.errors[0].message, /boot-list@1/);
+
+	const badAlias = await run("onlyone\n", "pa\n");
+	assert.equal(badAlias.res.code, 2);
+	assert.equal(badAlias.data.ok, false);
+	assert.equal(badAlias.data.errors[0].line, 1);
+	assert.match(badAlias.data.errors[0].message, /别名行必须形如/);
+	assert.match(badAlias.data.errors[0].file, /boot-aliases\.tsv$/);
+
+	const dupAt = await run(`pa\t${a}\n`, "@at 2026-12-19T09:00\n@at 2026-12-20T09:00\npa\n");
+	assert.equal(dupAt.res.code, 2);
+	assert.equal(dupAt.data.ok, false);
+	assert.equal(dupAt.data.errors[0].line, 2);
+	assert.match(dupAt.data.errors[0].message, /只能出现一次/);
+});
+
+test("boot --validate --json: 空名单/缺失名单不假红 exit 0；重复 cwd 是 warning 不是 error", async (t) => {
+	const dir = tempDir(t);
+	const a = seedProject(dir, "a");
+	const cfgFile = path.join(dir, "boot-sessions.json");
+	const listFile = path.join(dir, "boot-list.txt");
+	const now = () => new Date(2026, 11, 19, 6, 0, 0).getTime();
+	fs.writeFileSync(path.join(dir, "boot-aliases.tsv"), `pa\t${a}\n`);
+
+	fs.writeFileSync(listFile, "# only comments\n\n");
+	const empty = await runBoot({ validate: true, json: true, config: cfgFile, env: baseEnv(), now });
+	assert.equal(empty.code, 0, empty.stderr);
+	const emptyData = JSON.parse(empty.stdout.trim());
+	assert.equal(emptyData.ok, true);
+	assert.deepEqual(emptyData.errors, []);
+	assert.deepEqual(emptyData.sessions, []);
+
+	fs.rmSync(listFile);
+	const missing = await runBoot({ validate: true, json: true, config: cfgFile, env: baseEnv(), now });
+	assert.equal(missing.code, 0, missing.stderr);
+	const missingData = JSON.parse(missing.stdout.trim());
+	assert.equal(missingData.ok, true);
+	assert.deepEqual(missingData.errors, []);
+	assert.deepEqual(missingData.sessions, []);
+	assert.equal(missingData.warnings.some((w) => /不存在/.test(w.message)), true);
+
+	fs.writeFileSync(listFile, "pa\npa\n");
+	const dup = await runBoot({ validate: true, json: true, config: cfgFile, env: baseEnv(), now });
+	assert.equal(dup.code, 0, dup.stderr);
+	const dupData = JSON.parse(dup.stdout.trim());
+	assert.equal(dupData.ok, true);
+	assert.deepEqual(dupData.errors, []);
+	assert.equal(dupData.warnings.length, 1);
+	assert.equal(dupData.warnings[0].line, 2);
+	assert.match(dupData.warnings[0].message, /重复项目 pa/);
 });

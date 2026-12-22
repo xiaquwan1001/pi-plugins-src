@@ -61,6 +61,7 @@ const BOOLEAN_FLAGS = new Set([
 	"write",
 	"check",
 	"no-list",
+	"validate",
 ]);
 const REPEAT_FLAGS = new Set(["evidence", "artifact", "lock", "dep"]);
 
@@ -164,7 +165,7 @@ function usage() {
 		"  resource set <key> <capacity> | resource list",
 		"  config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none",
 		"  reap | brief [--board B] | pump --once [--dry-run]",
-		"  boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--state F] [--list-file F] [--aliases-file F] [--no-list]",
+		"  boot [--tick boot|schedule|all] [--dry-run|--validate] [--json] [--config F] [--state F] [--list-file F] [--aliases-file F] [--no-list]",
 		"       [--wait-ready 60s] [--desktop-grace 5m] [--port N]",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
 	].join("\n");
@@ -490,6 +491,7 @@ const COMMANDS = {
 			__cliResponse: await runBoot({
 				tick: flags.tick ?? "all",
 				dryRun: flags["dry-run"] === true,
+				validate: flags.validate === true,
 				json: asJson,
 				config: flags.config ?? null,
 				state: flags.state ?? null,

@@ -13,19 +13,21 @@ import { awaitDesktopGate, bootTimeMs, executeBoot, isDesktopActive, planBootSes
 import { hubRequest, resolveHubEndpoint, resolveMaxLive } from "./hub.mjs";
 import { BOOT_STATE_FILE, localDateKey, localDayStartMs, readBootLedger, recordKickoff, writeBootState } from "./ledger.mjs";
 import { BOOT_TICKS, BootConfigError, bootStateKey, bootTickOf, describeDuration, parseAtLocal } from "./schedule.mjs";
+import { validateBootSources } from "./validate.mjs";
 
 export const BOOT_OPEN_TIMEOUT_MS = 60_000;
 // ---------- 执行器（CLI 主体） ----------
 
 export function bootUsage() {
 	return [
-		"taskboard boot [--tick boot|schedule|all] [--dry-run] [--json]",
+		"taskboard boot [--tick boot|schedule|all] [--dry-run|--validate] [--json]",
 		"               [--config FILE] [--state FILE] [--wait-ready 60s] [--desktop-grace 5m] [--port N]",
 		"  开机/预约按 boot-sessions.json 白名单拉起会话（默认配置 ~/.config/pi-hub/boot-sessions.json）",
 		"  --tick boot      只跑无 at/every 条目（带桌面闸门）",
 		"  --tick schedule  只跑有 at/every 条目（不过桌面闸门）",
 		"  --tick all       都跑（默认）",
 		"  --dry-run        只判定并打印将拉起的会话，不建会话、不写状态",
+		"  --validate       只校验名单/别名（纯解析：不读配置、不触网、不写状态；坏名单退 2）",
 		"  --json           stdout 只输出一个 JSON（warn 走 stderr）",
 		"  --list-file F    名单文件（默认与 boot-sessions.json 同目录的 boot-list.txt；PI_TASKBOARD_BOOT_LIST 可覆盖）",
 		"  --aliases-file F 别名表（默认同目录 boot-aliases.tsv；PI_TASKBOARD_BOOT_ALIASES 可覆盖）",
@@ -278,6 +280,7 @@ function buildBootSummary({ cfg, configWarnings, dryRun, listInfo, sessions, gat
 export async function runBoot({
 	tick = "all",
 	dryRun = false,
+	validate = false,
 	json = false,
 	config = null,
 	state = null,
@@ -323,6 +326,18 @@ export async function runBoot({
 
 	const configFlag = config === null || config === undefined || config === "" ? null : String(config);
 	const configFile = configFlag ? path.resolve(expandHome(configFlag, env)) : defaultBootConfigPath(env);
+	if (validate) {
+		const { listPath, aliasesPath, listDisabled } = resolveListPaths({ listFile, aliasesFile, noList, env, configDirPath: path.dirname(configFile) });
+		const result = validateBootSources({ listPath, aliasesPath, listDisabled, env, now });
+		if (json) {
+			appendOut(JSON.stringify(result, null, 2));
+		} else {
+			for (const e of result.errors) appendErr(`BOOT error file=${e.file} line=${e.line ?? "-"}: ${e.message}`);
+			for (const w of result.warnings) warn(`BOOT warn file=${w.file} line=${w.line ?? "-"} ${w.message}`);
+			emit(`BOOT validate ok=${result.ok} sessions=${result.sessions.length} errors=${result.errors.length} warnings=${result.warnings.length}`);
+		}
+		return finish(result.ok ? 0 : BOOT_EXIT_CONFIG);
+	}
 	let cfg;
 	try {
 		cfg = readBootFile(configFile);

@@ -129,6 +129,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
   名单是**运行期叠加**（不写回 `boot-sessions.json`）：`parseBootList` 展开成 `at` 项（带 `source:"list"`/`alias`，`maxAgeHours` 默认 720、`limits.kickoffsPerDay` 默认 20），与常驻条目合并后走同一判定链；
   同一 cwd 已有常驻 schedule 项时名单项标 `coveredBy:"permanent"` 并 `skip reason=covered`；同一 cwd 重复出现只留第一条（warn `list_duplicate`）。未知别名/坏时间/坏别名行/重复 `@at` ⇒ 退 2 并报 `boot-list.txt line N: …`（fail-closed，不静默跳过）。
   名单文件不存在 = 空（向后兼容）。`--dry-run` 输出 `list` 信息与每项 `source`；对无可读 `pointers`/`INBOX.md` 的待拉起项打 `BOOT warn no-brief cwd=…`。
+- 纯解析校验（供 hub boot-GUI 调）：`taskboard boot --validate [--json]` 只读 `boot-list.txt`/`boot-aliases.tsv`，不读 `boot-sessions.json`、不触网、不写状态；`--json` 输出 `{ok, errors:[{file,line,message}], warnings, sessions}`，坏名单退 2（errors 带行号），空/缺失名单退 0（不假红）。
 - 配置（与 hub `boot-sessions.json` v1 完全兼容）：
   `{version:1, limits:{kickoffsPerDay?, costPerDayUsd?}, sessions:[{cwd, name?, model?, enabled?, maxAgeHours?, at?, every?, windowMinutes?, quota?/limits?}]}`；
   `enabled` **缺省为 `false`（默认关）**，只有显式 `"enabled": true` 才会被 boot 拉起；`boot-list.txt` 名单项是显式条目，按启用处理。
