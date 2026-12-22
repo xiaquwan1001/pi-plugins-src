@@ -98,8 +98,14 @@ export function createHost(extension, options = {}) {
 	// `session_start`（真宿主 `finishSessionReplacement` → `rebindSession` → `await emit(session_start)` →
 	// `await withSession` 的顺序保真）。替换侧 handler 消费 last-handoff.json、应用继承目标、落 verdict——
 	// 只有 race 用例需要这个保真顺序（spec §10：handoff/last-handoff 测试不得改动，故默认必须不变）。
+	// ticket 04 —— 显式 model/thinking 覆盖的事实面：`registryModels` 扩大可解析宇宙（`find` 命中
+	// hostModel 与这些条目；替换侧同款）；`getAll()` 返全目录（裸 id 唯一性判定）；`hasConfiguredAuth`
+	// 由 `authOk` 控制（boolean 或函数，默认 true —— 函数形允许用例中途吊销，验命令道复验）；
+	// `scopedModels` 为会话 scoped 快照（默认空 = 无 scoped 限制）；`clampThinkingTo` 模拟 Pi 换
+	// 模型时的静默下钳（`setThinkingLevel` 向下钳到该级；默认 OFF）。全部默认值保持今日行为。
 	const DEFAULT_MODEL = { provider: "anthropic", id: "claude-sonnet-4-5-20250929" };
 	const hostModel = options.noModel ? undefined : (options.model ?? DEFAULT_MODEL);
+	const extraModels = options.registryModels ?? [];
 	let appliedModel = hostModel;
 	let appliedThinking = options.noThinking ? undefined : (options.thinkingLevel ?? "medium");
 	const hostSessionId = options.sessionId ?? "01234567-89ab-cdef-0123-456789abcdef";
@@ -137,7 +143,12 @@ export function createHost(extension, options = {}) {
 		},
 		setThinkingLevel: (level) => {
 			configCalls.push("setThinkingLevel");
-			appliedThinking = level;
+			// 钳模拟（默认 OFF）：Pi 换模型时会把超出新模型能力的电平静默钳低 —— `clampThinkingTo`
+			// 把高于它的电平钳到它（替换侧回读于是反映钳后状态）。
+			const ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+			const idx = ORDER.indexOf(level);
+			const clampIdx = options.clampThinkingTo ? ORDER.indexOf(options.clampThinkingTo) : -1;
+			appliedThinking = clampIdx >= 0 && idx > clampIdx ? options.clampThinkingTo : level;
 		},
 	};
 
@@ -181,9 +192,20 @@ export function createHost(extension, options = {}) {
 		},
 		modelRegistry: {
 			find(provider, id) {
-				return hostModel && provider === hostModel.provider && id === hostModel.id ? hostModel : undefined;
+				const known =
+					hostModel && provider === hostModel.provider && id === hostModel.id
+						? hostModel
+						: extraModels.find((m) => m.provider === provider && m.id === id);
+				return known ?? undefined;
+			},
+			getAll() {
+				return [{ provider: hostModel?.provider ?? "", id: hostModel?.id ?? "" }, ...extraModels].filter((m) => m.id !== "");
+			},
+			hasConfiguredAuth(model) {
+				return typeof options.authOk === "function" ? options.authOk(model) : (options.authOk ?? true);
 			},
 		},
+		scopedModels: options.scopedModels ?? [],
 		sessionManager: { getSessionId: () => sessionId, getSessionFile: () => `${sessionId}.jsonl` },
 		ui: {
 			notify: (message, kind) => notes.push({ message: `[new] ${message}`, kind }),
@@ -197,9 +219,20 @@ export function createHost(extension, options = {}) {
 			model: hostModel,
 			modelRegistry: {
 				find(provider, id) {
-					return hostModel && provider === hostModel.provider && id === hostModel.id ? hostModel : undefined;
+					const known =
+						hostModel && provider === hostModel.provider && id === hostModel.id
+							? hostModel
+							: extraModels.find((m) => m.provider === provider && m.id === id);
+					return known ?? undefined;
+				},
+				getAll() {
+					return [{ provider: hostModel?.provider ?? "", id: hostModel?.id ?? "" }, ...extraModels].filter((m) => m.id !== "");
+				},
+				hasConfiguredAuth(model) {
+					return typeof options.authOk === "function" ? options.authOk(model) : (options.authOk ?? true);
 				},
 			},
+			scopedModels: options.scopedModels ?? [],
 			// 实时 thinking（与真 SDK 的 `ctx.thinkingLevel` 一致：活 getter）。provider 通道直接
 			// `provider.submit(host.ctx)` 时由 provider-submit 读它做捕获。
 			get thinkingLevel() {
