@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.4.3 — 2026-12-22（boot --validate：纯解析校验入口，供 hub boot-GUI 调）
+
+- `taskboard boot --validate [--json]`：复用 `src/boot-list.mjs` 的 `parseBootList`/`parseAliases`，只校验 `boot-list.txt` + `boot-aliases.tsv`；
+  **不读 `boot-sessions.json`、不触网、不写状态、不建会话**（新 `src/boot/validate.mjs`，从 `src/boot.mjs` 导出 `validateBootSources`）。
+- 稳定 JSON 输出 `{ok, errors:[{file,line,message}], warnings:[{file,line,message}], sessions:[...]}`（`sessions` 为名单展开项）；
+  坏名单（未知别名/坏 `@at`/坏别名行/重复 `@at`/读盘失败）退 2 且 `errors` 带行号；空名单/缺失名单/重复 cwd（warning）退 0 不假红。
+- 用例 164 → 167（三类：合法名单+零网络零写盘+不读坏配置；坏名单四态矩阵；空/缺失/重复 cwd 不假红）。
+
 ## 0.4.2 — 2026-12-21（R5：boot/run、cli、pump、wake-offline 大函数拆分）
 
 - `src/boot/run.mjs:runBoot` 422→231 行（名单解析/hub 快照/会话开启/汇总 helper 抽取，保留空配置/空名单击 hub 零请求）；`src/cli.mjs:main` 巨型 switch 改命令 handler 表 + `formatCommandResult`。

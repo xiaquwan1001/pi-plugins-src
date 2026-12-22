@@ -411,7 +411,7 @@
     {
       "dir": "pi-taskboard",
       "npm": "pi-taskboard",
-      "version": "0.4.2",
+      "version": "0.4.3",
       "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
