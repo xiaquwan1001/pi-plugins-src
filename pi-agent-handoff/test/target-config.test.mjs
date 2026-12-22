@@ -22,84 +22,49 @@ import {
 	parseHandoffCommandArgs,
 	parseModelRef,
 	revalidateStoredTarget,
-	resolveInheritedTarget,
 } from "../src/target-config.ts";
 
 const MODEL = { provider: "opencode-go", id: "gemini-4-argon" };
 // 带斜杠的 model id（HF 仓库式）：解析/捕获不得把它拆开或归一化（spec §5.1 的 round-trip 规则）。
 const SLASHY = { provider: "unsloth", id: "Qwen4-35B-A3B-GGUF" };
-
-test("继承解析：捕获完整 ⇒ 目标，两维 provenance 都是 inherit", () => {
-	const r = resolveInheritedTarget({ model: MODEL, thinkingLevel: "high" });
-	assert.equal(r.ok, true);
-	assert.equal(r.target.model.provider, "opencode-go");
-	assert.equal(r.target.model.id, "gemini-4-argon");
-	assert.equal(r.target.thinking, "high");
-	assert.equal(r.target.modelSource, "inherit");
-	assert.equal(r.target.thinkingSource, "inherit");
-});
-
-test("继承解析：provider/id 字节精确（带斜杠的 id 原样保留，不小写化）", () => {
-	const r = resolveInheritedTarget({ model: { provider: "unsloth", id: "Some-Model/quant" }, thinkingLevel: "xhigh" });
-	assert.equal(r.ok, true);
-	assert.equal(r.target.model.provider, "unsloth");
-	assert.equal(r.target.model.id, "Some-Model/quant", "id 里的斜杠与大小写都不得改动");
-	assert.equal(r.target.thinking, "xhigh");
-});
-
-test("继承解析：缺 model ⇒ config-unavailable（绝不退化）", () => {
-	const r = resolveInheritedTarget({ thinkingLevel: "high" });
-	assert.equal(r.ok, false);
-	assert.equal(r.reason, "config-unavailable");
-	assert.equal(r.target, undefined);
-});
-
-test("继承解析：缺 thinking ⇒ config-unavailable", () => {
-	const r = resolveInheritedTarget({ model: MODEL });
-	assert.equal(r.ok, false);
-	assert.equal(r.reason, "config-unavailable");
-	assert.equal(r.target, undefined);
-});
-
-test("继承解析：两者都缺 ⇒ config-unavailable", () => {
-	const r = resolveInheritedTarget({});
-	assert.equal(r.ok, false);
-	assert.equal(r.reason, "config-unavailable");
-});
+// 夹具：由捕获构造 inherit 目标 —— 构造器就是 `evaluateTargetGate` 的继承支本身（捕获完整 ⇒
+// 两维 `inherit` 的保证由门自己的用例钉死；已删除的 resolveInheritedTarget 无生产调用方，
+// 它测试里的夹具构造迁到这里）。
+const inheritedTarget = (capture) => evaluateTargetGate({ capture }).target;
 
 test("判定：回读逐项等于目标 ⇒ applied", () => {
-	const target = resolveInheritedTarget({ model: MODEL, thinkingLevel: "high" }).target;
+	const target = inheritedTarget({ model: MODEL, thinkingLevel: "high" });
 	const v = classifyTargetApply(target, { model: MODEL, thinking: "high" });
 	assert.equal(v, "applied");
 });
 
 test("判定：model provider 漂移 ⇒ mismatch", () => {
-	const target = resolveInheritedTarget({ model: MODEL, thinkingLevel: "high" }).target;
+	const target = inheritedTarget({ model: MODEL, thinkingLevel: "high" });
 	const v = classifyTargetApply(target, { model: { provider: "other", id: "gemini-4-argon" }, thinking: "high" });
 	assert.equal(v, "mismatch");
 });
 
 test("判定：model id 漂移 ⇒ mismatch（纯继承没有 clamp 容忍，漂移就是没生效）", () => {
-	const target = resolveInheritedTarget({ model: MODEL, thinkingLevel: "high" }).target;
+	const target = inheritedTarget({ model: MODEL, thinkingLevel: "high" });
 	const v = classifyTargetApply(target, { model: { provider: "opencode-go", id: "other-model" }, thinking: "high" });
 	assert.equal(v, "mismatch");
 });
 
 test("判定：thinking 漂移（含被 clamp）⇒ mismatch（纯继承行：withhold）", () => {
-	const target = resolveInheritedTarget({ model: MODEL, thinkingLevel: "xhigh" }).target;
+	const target = inheritedTarget({ model: MODEL, thinkingLevel: "xhigh" });
 	const v = classifyTargetApply(target, { model: MODEL, thinking: "high" });
 	assert.equal(v, "mismatch", "纯继承下 read-back 低于捕获级别 = apply 没生效，必须拒收 kickoff");
 });
 
 test("判定：回读缺 model 或缺 thinking ⇒ mismatch", () => {
-	const target = resolveInheritedTarget({ model: MODEL, thinkingLevel: "high" }).target;
+	const target = inheritedTarget({ model: MODEL, thinkingLevel: "high" });
 	assert.equal(classifyTargetApply(target, { thinking: "high" }), "mismatch");
 	assert.equal(classifyTargetApply(target, { model: MODEL }), "mismatch");
 	assert.equal(classifyTargetApply(target, {}), "mismatch");
 });
 
 test("盘上记录收窄：形状合法 ⇒ 类型化目标（字节精确）", () => {
-	const target = resolveInheritedTarget({ model: SLASHY, thinkingLevel: "medium" }).target;
+	const target = inheritedTarget({ model: SLASHY, thinkingLevel: "medium" });
 	const back = asTargetConfig(JSON.parse(JSON.stringify(target)));
 	assert.ok(back);
 	assert.equal(back.model.provider, "unsloth");
@@ -179,7 +144,7 @@ test("解析：坏引用 ⇒ undefined（空串、空 provider、空 id）", () 
 	assert.equal(parseModelRef("/b"), undefined);
 });
 
-test("门：无覆盖 + 捕获完整 ⇒ 两维 inherit（与 resolveInheritedTarget 同保证）", () => {
+test("门：无覆盖 + 捕获完整 ⇒ 两维 inherit", () => {
 	const v = evaluateTargetGate({ capture: CAPTURE_FULL });
 	assert.equal(v.ok, true);
 	assert.deepEqual(v.target.model, { provider: "anthropic", id: "claude-sonnet-4-5" });

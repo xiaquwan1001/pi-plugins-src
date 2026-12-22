@@ -32,36 +32,10 @@ export interface HandoffTargetConfig {
 	thinkingSource: "explicit" | "inherit";
 }
 
-/** 捕获事实：submit 时从调用方上下文抓到的原始值（可能不完整 —— 不完整 ⇒ 拒收，见下）。 */
+/** 捕获事实：submit 时从调用方上下文抓到的原始值（可能不完整 —— 不完整 ⇒ 目标门拒收，见下）。 */
 export interface TargetCapture {
 	model?: HandoffModelRef;
 	thinkingLevel?: HandoffThinkingLevel;
-}
-
-/**
- * 解析结果：完整 ⇒ 目标；不完整 ⇒ `config-unavailable`（spec §4 可靠性规则：绝不退化）。
- * ticket 02 的继承支专用；显式覆盖走 `evaluateTargetGate`（它包含这支的全部保证）。
- */
-export type TargetResolution =
-	| { ok: true; target: HandoffTargetConfig }
-	| { ok: false; reason: "config-unavailable" };
-
-/**
- * 继承解析：把捕获值解析成目标配置。两个维度都必须完整 —— 缺任何一个 ⇒ `config-unavailable`，
- * 绝不退化成 Pi 配置的默认值（那正是本 spec 要修的 bug：换手后悄悄跑回默认模型）。
- * 解析出的两个维度都标 `inherit`（ticket 02 没有显式覆盖）。
- */
-export function resolveInheritedTarget(capture: TargetCapture): TargetResolution {
-	if (!capture.model || !capture.thinkingLevel) return { ok: false, reason: "config-unavailable" };
-	return {
-		ok: true,
-		target: {
-			model: { provider: capture.model.provider, id: capture.model.id },
-			thinking: capture.thinkingLevel,
-			modelSource: "inherit",
-			thinkingSource: "inherit",
-		},
-	};
 }
 
 /** 判定用的回读事实：替换会话上 apply+verify 之后**实际生效**的 model / thinking。 */
