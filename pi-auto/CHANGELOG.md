@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 7.5.1 — 2026-12-22（交接线提醒收口条件改为「任务完成」）
+
+- 交接提醒（`src/policy/handoff-policy.ts:handoffNudgeText`）后半段由「只剩人工门才 `auto_switch({action:"off"})`」改为「任务完成则 `auto_switch({action:"off"})`」；用例 154 不变（补文案断言）。
+
 ## 7.5.0 — 2026-12-21（网关断流轻推与原生 retry 对齐：判据补齐 + 总预算 + 取消 + 触发点）
 
 - **错误判据双向对齐**（`src/policy/error-class.ts`）：补齐 pi-ai 1.10.0 `isRetryableAssistantError` 可重试而 pi-auto 曾归 `generic` 的形态（`provider finish_reason: error`、`provider stopped with: error|malformed_response`、`Returned an empty response`、`ResourceExhausted`、`provider ... temporarily unavailable`、`cut short after the reply had begun`、`websocket connection limit reached` 等）；保留 pi-auto 独有的断流形态（`TransferEncodingError`、`not enough data to satisfy`、`litellm.APIError`、`MidStreamFallbackError`、裸 `connection reset`、裸 `stream disconnected`）。`quota` 补 `subscription_sharing_workplace_individual_usage_limit_exceeded` / `"code":"1308"` / Google AI Ultra allowance。新增 `lastAssistantTurn` / `lastTurnError`（只看最后一条 assistant，与原生 `_willRetryAfterAgentEnd` 同口径），新 `test/error-nudge-guard.test.mjs` 用正/坏样本表与阴性对照锁住判别力。

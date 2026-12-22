@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.36 — 2026-12-22（catalog 刷新：pi-auto 7.5.1 同步）
+
+- `catalog.json` 版本同步：pi-auto-unattended 7.5.1 / 自版本 0.3.36；无代码变化；用例 23 未变。
+
 ## 0.3.35 — 2026-12-21（catalog 刷新：pi-auto 7.5.0 同步）
 
 - `catalog.json` 版本同步：pi-auto-unattended 7.5.0 / 自版本 0.3.35；无代码变化；用例 23 未变。

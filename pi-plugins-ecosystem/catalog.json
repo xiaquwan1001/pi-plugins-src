@@ -7,7 +7,7 @@
     {
       "dir": "pi-plugins-ecosystem",
       "npm": "pi-plugins-ecosystem",
-      "version": "0.3.35",
+      "version": "0.3.36",
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
@@ -95,7 +95,7 @@
     {
       "dir": "pi-auto",
       "npm": "pi-auto-unattended",
-      "version": "7.5.0",
+      "version": "7.5.1",
       "kind": "plugin",
       "tier": "core",
       "loadsAs": [
