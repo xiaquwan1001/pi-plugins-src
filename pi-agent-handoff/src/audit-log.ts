@@ -14,8 +14,8 @@ import { appendAuditLine, clampText } from "pi-plugin-kit";
 import type { HandoffModelRef, HandoffThinkingLevel, HandoffTargetConfig } from "./target-config.ts";
 
 export interface HandoffAuditEvent {
-	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）| `config-applied`（替换会话上目标配置 model+thinking 应用并验证通过，带 `target` 与每维 provenance）| `config-apply-failed`（目标配置应用失败：替换侧宣告自己的失败，或旧侧宣告 readback 漂移 / apply 超时 —— 带 `target`-vs-`actual` 与 `reason`，见 §7 扣下编排）。 */
-	event: "dispatch" | "refuse" | "swapped" | "deferred" | "config-applied" | "config-apply-failed";
+	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）| `config-applied`（替换会话上目标配置 model+thinking 应用并验证通过，带 `target` 与每维 provenance）| `config-clamped`（ticket 04 / spec §6.3 唯一放宽行：「显式 model 覆盖 + 继承 thinking」且生效电平被**向下**钳 —— 带 `target`（含 provenance）与 `actual`（生效电平），交接照常推进、kickoff 照常入队）| `config-apply-failed`（目标配置应用失败：替换侧宣告自己的失败，或旧侧宣告 readback 漂移 / apply 超时 —— 带 `target`-vs-`actual` 与 `reason`，见 §7 扣下编排）。 */
+	event: "dispatch" | "refuse" | "swapped" | "deferred" | "config-applied" | "config-clamped" | "config-apply-failed";
 	/**
 	 * 来源：`command`（`/handoff-new` 被打字/被 pi-auto 派发）| `tool`（`session_handoff` 记下 brief 那一刻）|
 	 * `auto`（`agent_settled` 自动派发那次，以及 `session_start` 回读 `last-handoff.json` 确认换手成功）。
@@ -83,8 +83,9 @@ export interface HandoffAuditEvent {
 	/** 失败分支是否已清掉 keepAlive。 */
 	clearedKeepAlive?: boolean;
 	/**
-	 * `config-applied` 携带的**目标配置**（model provider+id + thinking + 每维 provenance `inherit`/`explicit`）。
-	 * 只在配置应用并验证通过时写；替换侧据此知道「生效的是哪套配置、从哪来」。
+	 * `config-applied` / `config-clamped` 携带的**目标配置**（model provider+id + thinking + 每维 provenance `inherit`/`explicit`）；
+	 * `config-apply-failed` 也带它（target-vs-actual 对账的 target 半边）。
+	 * 替换侧据此知道「生效的是哪套配置、从哪来」。
 	 */
 	target?: HandoffTargetConfig;
 	/**

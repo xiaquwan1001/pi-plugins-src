@@ -43,6 +43,23 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 						"验收标准（可执行命令 + 期望结果，或可核实的文件/任务板指针）；写进 brief 的验收章节，并与 taskboard 快照/未收尾项一起自动附带。",
 				}),
 			),
+			// ticket 04：两个**可选、相互独立**的显式覆盖参数（spec §5.1 文法）。设一维 ⇒ 该维
+			// `explicit`、另一维仍继承本会话（未设 = 继承，无 `none`/`default` 哨兵）。语法校验
+			// 在纯层 `src/target-config.ts` 的目标门；字节精确，不归一化不小写化。
+			model: Type.Optional(
+				Type.String({
+					description:
+						"Optional explicit model override for the replacement session: `provider/id` (split on the FIRST \"/\"; the id itself may contain \"/\"). " +
+						"A bare id is accepted only when unique in this session's model registry. Byte-exact: no normalization, no lower-casing. " +
+						"Omit to inherit the model this session is currently running.",
+				}),
+			),
+			thinking: Type.Optional(
+				Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"], {
+					description:
+						"Optional explicit thinking-level override for the replacement session (exact level, no aliases or numbers). Omit to inherit this session's effective thinking level.",
+				}),
+			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const brief = String(params.brief ?? "").trim();
@@ -59,9 +76,14 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			const kind = brief ? "tool" : done || todo || human ? "renew" : "tool";
 			// §4 捕获（submit 时，绝不到派发再读）：model 取 ctx.model 的 {provider, id}（字节精确，含
 			// virtual/scoped，不归一化不小写化）；thinking 取 pi.getThinkingLevel()（生效电平）。任一维缺 ⇒
-			// provider 报 config-unavailable（拒收），绝不退化成 Pi 配置的默认值。
+			// provider 报 config-unavailable（拒收），绝不退化成 Pi 配置的默认值。ticket 04 的显式覆盖
+			// 只替换该维（model/thinking 参数；语法/注册表/auth 校验在 provider 的目标门）；callerCtx
+			// 的 spread 同时带上 ctx.modelRegistry / ctx.scopedModels —— 目标门的注册表事实由此组装。
 			const modelRef = ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : undefined;
 			const callerCtx = { ...ctx, model: modelRef, thinkingLevel: pi.getThinkingLevel() };
+			// 空串视作未设（省略 = 继承）；非空原样交给目标门（不 trim：引用串字节精确）。
+			const explicitModel = params.model ? String(params.model) : undefined;
+			const explicitThinking = params.thinking ? String(params.thinking) : undefined;
 			const result = await runtime.provider.submit(callerCtx, {
 				kind,
 				brief,
@@ -72,6 +94,8 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				acceptance,
 				usedThisRun: runtime.usedThisRun,
 				via: "tool",
+				model: explicitModel,
+				thinking: explicitThinking,
 			});
 			if (!result.ok) {
 				const archived = result.briefFile ? `\nThe brief was archived at ${result.briefFile} (recoverable by hand).` : "";

@@ -359,3 +359,44 @@ export function revalidateStoredTarget<M>(
 	}
 	return { ok: true, target };
 }
+
+/**
+ * 调用方 ctx 的目标门事实源（结构化 duck-typing，零 import —— 保持本模块纯净）：真实宿主
+ * `ExtensionContext`（`modelRegistry: ModelRegistry` + `scopedModels: readonly ScopedModel[]`）与
+ * 测试夹的 ctx 都在运行时满足这个形状。`find` 的返回是宿主 model 对象 —— 对纯层是不透明令牌，
+ * 只在 `hasAuth` 透传时交回宿主解读。
+ */
+export interface TargetFactsSource {
+	modelRegistry?: {
+		find(provider: string, id: string): { provider: string; id: string } | undefined;
+		getAll(): readonly { provider: string; id: string }[];
+		hasConfiguredAuth(model: { provider: string; id: string }): boolean;
+	};
+	/** `ExtensionContext.scopedModels` 形状（`ScopedModel` 的 provider/id/thinkingLevel 子集）。 */
+	scopedModels?: readonly { model: { provider: string; id: string }; thinkingLevel?: string }[];
+}
+
+/** 组装出的目标门事实：注册表事实 + scoped 快照（任一未设 ⇒ 该维校验不适用）。 */
+export interface TargetFacts {
+	registry: TargetRegistryFacts<{ provider: string; id: string }> | undefined;
+	scoped: ScopedModelSnapshot | undefined;
+}
+
+/**
+ * 从调用方 ctx 组装目标门/复验需要的注册表事实与 scoped 快照。提交通道（`provider-submit.ts`）
+ * 与命令道（`commands.ts`）共用这一处拼法 —— 两边各自组装必然漂移。纯结构转换：无磁盘 /
+ * 无环境 / 无 pi import；`getAll()` 的原样返回即目录（裸 id 唯一性判定用）。
+ */
+export function targetFacts(source: TargetFactsSource): TargetFacts {
+	const registry = source.modelRegistry;
+	const scoped = source.scopedModels?.map((s) => ({ provider: s.model.provider, id: s.model.id }));
+	if (!registry) return { registry: undefined, scoped };
+	return {
+		registry: {
+			find: (provider, id) => registry.find(provider, id),
+			catalog: () => registry.getAll(),
+			hasAuth: (model) => registry.hasConfiguredAuth(model),
+		},
+		scoped,
+	};
+}
