@@ -475,13 +475,14 @@ function checkAutoUnits() {
 function checkWechatVendorVersion() {
 	const id = "C9 wechat vendor 元数据（无外部依赖，版本 2.4.10，ilink_appid=bot）";
 	const deps = json("pi-wechat-gateway/package.json")?.dependencies ?? {};
-	const meta = json("pi-wechat-gateway/src/vendor/openclaw-weixin/package.json");
+	const meta = json("pi-wechat-gateway/src/vendor/ilink/package.json");
 	const problems = [];
 	if ("@tencent-weixin/openclaw-weixin" in deps) problems.push(`仍声明外部依赖 @tencent-weixin/openclaw-weixin=${deps["@tencent-weixin/openclaw-weixin"]}`);
 	if ("openclaw" in deps) problems.push(`仍声明外部依赖 openclaw=${deps.openclaw}`);
+	if (fs.existsSync(path.join(ROOT, "pi-wechat-gateway/src/vendor/openclaw-weixin"))) problems.push("旧 vendor 目录 src/vendor/openclaw-weixin 仍存在");
 	if (meta?.version !== "2.4.10") problems.push(`vendor 元数据 version=${JSON.stringify(meta?.version)}（需 2.4.10）`);
 	if (meta?.ilink_appid !== "bot") problems.push(`vendor 元数据 ilink_appid=${JSON.stringify(meta?.ilink_appid)}（需 "bot"）`);
-	if (problems.length === 0) ok(id, "外部依赖已删除；vendor 元数据 version=2.4.10 ilink_appid=bot");
+	if (problems.length === 0) ok(id, "外部依赖已删除；旧 vendor 目录不存在；src/vendor/ilink 元数据 version=2.4.10 ilink_appid=bot");
 	else bad(id, problems.join(" | "));
 }
 
@@ -493,23 +494,38 @@ async function checkWechatVendorProbe() {
 		return;
 	}
 	const problems = [];
-	if (!/getUpdates/.test(probe) || !/sendMessageWeixin/.test(probe) || !/sendWeixinMediaFile/.test(probe)) problems.push("vendor-probe.ts 缺 getUpdates/sendMessageWeixin/sendWeixinMediaFile 检查");
-	if (!probe.includes("./vendor/openclaw-weixin/dist/src/api/api.js")) problems.push("探针未指向本地 vendor api.js");
-	if (!probe.includes("./vendor/openclaw-weixin/dist/src/messaging/send.js")) problems.push("探针未指向本地 vendor send.js");
-	if (!probe.includes("./vendor/openclaw-weixin/dist/src/messaging/send-media.js")) problems.push("探针未指向本地 vendor send-media.js");
+	const expectedProbeSpecs = [
+		"./vendor/ilink/api/api.js",
+		"./vendor/ilink/messaging/send.js",
+		"./vendor/ilink/messaging/send-media.js",
+		"./vendor/ilink/auth/login-qr.js",
+		"./vendor/ilink/cdn/pic-decrypt.js",
+	];
+	for (const spec of expectedProbeSpecs) {
+		if (!probe.includes(spec)) problems.push(`探针未指向本地 vendor ${spec}`);
+	}
+	for (const sym of ["getUpdates", "sendMessageWeixin", "sendWeixinMediaFile", "startWeixinLoginWithQr", "waitForWeixinLogin", "downloadAndDecryptBuffer"]) {
+		if (!probe.includes(sym)) problems.push(`vendor-probe.ts 缺 ${sym} 检查`);
+	}
 	try {
-		const api = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/api/api.js");
-		const send = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/messaging/send.js");
-		const media = await importTs("pi-wechat-gateway/src/vendor/openclaw-weixin/dist/src/messaging/send-media.js");
+		const api = await importTs("pi-wechat-gateway/src/vendor/ilink/api/api.js");
+		const send = await importTs("pi-wechat-gateway/src/vendor/ilink/messaging/send.js");
+		const media = await importTs("pi-wechat-gateway/src/vendor/ilink/messaging/send-media.js");
+		const login = await importTs("pi-wechat-gateway/src/vendor/ilink/auth/login-qr.js");
+		const decrypt = await importTs("pi-wechat-gateway/src/vendor/ilink/cdn/pic-decrypt.js");
 		for (const sym of ["getUpdates", "notifyStart", "notifyStop"]) {
 			if (typeof api?.[sym] !== "function") problems.push(`vendor api.js 缺符号 ${sym}`);
 		}
 		if (typeof send?.sendMessageWeixin !== "function") problems.push("vendor send.js 缺符号 sendMessageWeixin");
 		if (typeof media?.sendWeixinMediaFile !== "function") problems.push("vendor send-media.js 缺符号 sendWeixinMediaFile");
+		for (const sym of ["startWeixinLoginWithQr", "waitForWeixinLogin"]) {
+			if (typeof login?.[sym] !== "function") problems.push(`vendor login-qr.js 缺符号 ${sym}`);
+		}
+		if (typeof decrypt?.downloadAndDecryptBuffer !== "function") problems.push("vendor pic-decrypt.js 缺符号 downloadAndDecryptBuffer");
 	} catch (error) {
 		problems.push(`本地 vendor import 失败: ${short(error)}`);
 	}
-	if (problems.length === 0) ok(id, "探针检查 getUpdates+sendMessageWeixin+sendWeixinMediaFile；本地 vendor 5 符号均在");
+	if (problems.length === 0) ok(id, "探针检查 5 个 vendor 模块；本地 vendor 8 符号均在");
 	else bad(id, problems.join(" | "));
 }
 
