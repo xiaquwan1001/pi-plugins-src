@@ -2,6 +2,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import { THINKING_LEVELS } from "../../src/target-config.ts";
 import type { HandoffRuntime } from "./runtime.ts";
 
 export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): void {
@@ -55,7 +56,8 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				}),
 			),
 			thinking: Type.Optional(
-				Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"], {
+				// 词表从纯层 `THINKING_LEVELS` 派生（唯一出处，spec §5/§9）—— 不得再重拼一份。
+				Type.Enum(THINKING_LEVELS, {
 					description:
 						"Optional explicit thinking-level override for the replacement session (exact level, no aliases or numbers). Omit to inherit this session's effective thinking level.",
 				}),

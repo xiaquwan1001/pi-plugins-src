@@ -11,6 +11,20 @@ import type { HandoffTargetConfig } from "../../src/target-config.ts";
 import type { HandoffRuntime } from "./runtime.ts";
 
 /**
+ * notify 的出处感知尾句（spec §6.4：explicit 与 inherit 同样覆盖）。inherit/inherit 形状逐字保持
+ * today 文案（`test/inheritance.test.mjs` 钉死 `/carried over from the handing-off session/`）；
+ * 显式维度点名自己。钳形状同样用它（钳的前置是显式 model 覆盖 —— spec §6.3 唯一放宽行）。
+ */
+function provenanceClause(target: HandoffTargetConfig): string {
+	const dims: string[] = [];
+	if (target.modelSource === "explicit") dims.push("model");
+	if (target.thinkingSource === "explicit") dims.push("thinking level");
+	if (dims.length === 0) return " — carried over from the handing-off session";
+	if (dims.length === 1) return ` — ${dims[0]} was explicitly requested for this handoff`;
+	return ` — ${dims.join(" and ")} were explicitly requested for this handoff`;
+}
+
+/**
  * 替换侧应用交接目标（继承或显式覆盖 —— ticket 04；spec §6.2 强制顺序：先 `setModel` 后
  * `setThinkingLevel` —— setModel 会按新 model 重新解析 thinking）。`getThinkingLevel()` 是唯一可靠的
  * 验证 oracle：clamp 是静默且按 model 的，`thinking_level_changed` 事件只在电平真变时才发，拿事件
@@ -30,20 +44,6 @@ import type { HandoffRuntime } from "./runtime.ts";
  * 停手 —— 不再 setThinkingLevel、不再验证、不再落任何配置审计（`failed → verified` 永不发生，迟到的成功
  * resolve 不许把已宣告的失败「复活」）。
  */
-/**
- * notify 的出处感知尾句（spec §6.4：explicit 与 inherit 同样覆盖）。inherit/inherit 形状逐字保持
- * today 文案（`test/inheritance.test.mjs` 钉死 `/carried over from the handing-off session/`）；
- * 显式维度点名自己。钳形状同样用它（钳的前置是显式 model 覆盖 —— spec §6.3 唯一放宽行）。
- */
-function provenanceClause(target: HandoffTargetConfig): string {
-	const dims: string[] = [];
-	if (target.modelSource === "explicit") dims.push("model");
-	if (target.thinkingSource === "explicit") dims.push("thinking level");
-	if (dims.length === 0) return " — carried over from the handing-off session";
-	if (dims.length === 1) return ` — ${dims[0]} was explicitly requested for this handoff`;
-	return ` — ${dims.join(" and ")} were explicitly requested for this handoff`;
-}
-
 async function applyHandoffTarget(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,

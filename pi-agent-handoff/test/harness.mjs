@@ -3,6 +3,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { THINKING_LEVELS } from "../src/target-config.ts";
+
 /**
  * Environment the *host* injects when this suite itself runs inside a subagent (or under the async
  * runner). The extension deliberately refuses to register the tool there (`inChildProcess()`), which is
@@ -145,7 +147,8 @@ export function createHost(extension, options = {}) {
 			configCalls.push("setThinkingLevel");
 			// 钳模拟（默认 OFF）：Pi 换模型时会把超出新模型能力的电平静默钳低 —— `clampThinkingTo`
 			// 把高于它的电平钳到它（替换侧回读于是反映钳后状态）。
-			const ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+			// 钳模拟的词表从纯层唯一出处派生（不得再重拼一份）。
+			const ORDER = THINKING_LEVELS;
 			const idx = ORDER.indexOf(level);
 			const clampIdx = options.clampThinkingTo ? ORDER.indexOf(options.clampThinkingTo) : -1;
 			appliedThinking = clampIdx >= 0 && idx > clampIdx ? options.clampThinkingTo : level;

@@ -66,6 +66,17 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 				refuse("brief-too-short", tooShort, { briefBytes });
 				return;
 			}
+			// spec §6.1 固定门序：三个 brief 门（no-brief → brief-too-short → brief-too-large）**全部**
+			// 先于 target 门说话。拒收零状态：这条 return 排在 dispatch 审计之前 —— 不落 dispatch 审计、
+			// 不 take pending、不 stamp、不落 brief（与下面目标门拒收同形）。
+			if (briefBytes > MAX_BRIEF_BYTES) {
+				refuse(
+					"brief-too-large",
+					`Brief is too large (> ${MAX_BRIEF_BYTES / 1024} KiB); refusing. Write the long part to a file and reference its path.`,
+					{ briefBytes },
+				);
+				return;
+			}
 			// ticket 05 / spec §6.1+§6.3：显式 flags 跑与 tool 路径**同一道**目标门（次序：brief 门之后、
 			// 结构门之前；固定门序 config-unavailable → thinking-invalid → model-unknown → model-no-auth），
 			// 且 explicit 压过继承捕获**与** pending 携带的存储目标（下游一律 `flagTarget ?? attempt?.target`）。
@@ -99,14 +110,6 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 				kickoffMode: attempt?.kickoffMode,
 				kickoffBytes: attempt?.kickoff ? Buffer.byteLength(attempt.kickoff, "utf8") : undefined,
 			});
-			if (briefBytes > MAX_BRIEF_BYTES) {
-				refuse(
-					"brief-too-large",
-					`Brief is too large (> ${MAX_BRIEF_BYTES / 1024} KiB); refusing. Write the long part to a file and reference its path.`,
-					{ briefBytes },
-				);
-				return;
-			}
 			if (!replay && Date.now() - runtime.lastHandoff.clock(cwd) < DEBOUNCE_MS) {
 				refuse("debounce", `Less than ${DEBOUNCE_MS / 1000}s since the last handoff; refusing.`, { briefBytes });
 				return;
