@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased — model & thinking control across handoffs (model-selection spec, tickets 01–06)
+
+- **Breaking (hub sessions)**: `session_handoff` in hub-managed rpc sessions is **refused** until the
+  hub contract preserves model/thinking config (`hub-model-unsupported`): the r1 contract carries no
+  config fields and spawn behavior is unobservable, so inheritance could never be verified. This is
+  deliberate — the alternative silently violated the inheritance guarantee for exactly the unattended
+  flows the hub exists for. `capability()` reports not-available with the same reason, so automation
+  callers (pi-auto bridge) degrade at the capability check to their documented "write the brief +
+  `auto_switch({action:"off"})"` exit without burning a submit round-trip. The refusal is zero-state:
+  no POST, no archived brief, no pending. Re-enabling requires **both** the hub advertising
+  `modelControl` in `GET /v1/handoff` **and** config transport + hub-side apply-before-first-turn +
+  verification (`hub-handoff-r2`, documented in `src/providers/hub.ts`, not implemented); the gate is
+  probe-driven, so no client logic change is needed when that lands.
+- **Changed (bug fix)**: TUI handoffs now **inherit** the current model and thinking level into the
+  replacement session (previously: silently reverted to Pi's configured defaults). The target is
+  captured at submit time, travels on the pending attempt / `last-handoff.json` record, and is applied
+  and verified on the replacement side at `session_start` before the kickoff is queued. If the target
+  cannot be applied or verified, the replacement starts **without a kickoff** (visible stall, never a
+  wrong model; `config-apply-failed` audited alongside `swapped`, no rollback) — recover in place with
+  `/model` / `/thinking`, then read the archived brief; do not re-run the handoff. One tolerated case:
+  explicit model override + inherited thinking clamped downward by Pi proceeds loudly
+  (`config-clamped`). Kickoff text stays byte-identical to the previous contract — config info never
+  enters the kickoff.
+- **Added**: optional `model`/`thinking` overrides on `session_handoff`, and `--model <provider/id>` /
+  `--thinking <level>` flags on `/handoff-new` (strict grammar; unknown flag / missing value / invalid
+  level ⇒ refused `bad-args` with no state; `--` terminates flags). Model references split on the
+  first `/` (ids may contain `/`); bare ids only when unique in the registry; byte-exact.
+- **Audit vocabulary (additive)**: new events `config-applied` / `config-clamped` /
+  `config-apply-failed` (scoped by `(cwd, fromSessionId)` — the audit file is the only cross-instance
+  channel between old and replacement side); new refusal reasons `config-unavailable`,
+  `thinking-invalid`, `model-unknown`, `model-no-auth`, `hub-model-unsupported`, `bad-args`.
+- **Compatibility**: `HANDOFF_API_VERSION` stays `1` — all contract changes are additive-optional
+  (`HandoffSubmitInput.model/thinking`, `PendingHandoff.target`, capability's blocked-reason subset);
+  pi-auto's bridge (branches only on the `version-mismatch:` prefix) stays valid. No new environment
+  variables, no new `agent-handoff.json` keys, no hub-side changes. Normative reference:
+  `docs/model-selection-spec.md` (now implemented) + apply-mechanism decision memo
+  `docs/model-selection-apply-mechanism.md`.
+
 ## 0.14.3 — 2026-12-21（human 字段契约收紧 + skill/README 同步）
 
 - `session_handoff` 的 `human` 描述与 `skills/agent-handoff/SKILL.md`/README：仅收已实证且物理/权限上必须人做的阻塞项（写清证据与具体动作）；禁写单次探测失败推测（如设备没插/需上电，应写 todo/next 标待核实）；不改变 brief/next marker 形状。
