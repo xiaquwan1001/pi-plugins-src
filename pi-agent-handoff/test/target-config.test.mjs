@@ -301,8 +301,8 @@ test("门：model-no-auth（find 成功但 hasAuth false）", () => {
 
 test("门：scoped 非空 ⇒ 解析出的 model 也必须在 scoped 内，否则 model-unknown", () => {
 	const scoped = [{ provider: "openai", id: "gpt-5-codex" }];
-	const in = evaluateTargetGate({ capture: CAPTURE_FULL, model: "openai/gpt-5-codex", registry: REGISTRY, scoped });
-	assert.equal(in.ok, true, "在 scoped 内 ⇒ 通过");
+	const inScoped = evaluateTargetGate({ capture: CAPTURE_FULL, model: "openai/gpt-5-codex", registry: REGISTRY, scoped });
+	assert.equal(inScoped.ok, true, "在 scoped 内 ⇒ 通过");
 	const out = evaluateTargetGate({ capture: CAPTURE_FULL, model: "unsloth/Qwen4-35B-A3B-GGUF", registry: REGISTRY, scoped });
 	assert.equal(out.reason, "model-unknown", "不在 scoped 内 ⇒ model-unknown");
 	// scoped 空/未设 ⇒ 不做 scoped 限制。
