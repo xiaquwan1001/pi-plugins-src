@@ -19,6 +19,7 @@ import {
 	asTargetConfig,
 	classifyTargetApply,
 	evaluateTargetGate,
+	parseHandoffCommandArgs,
 	parseModelRef,
 	revalidateStoredTarget,
 	resolveInheritedTarget,
@@ -427,4 +428,102 @@ test("复验：存储 thinking 不在枚举 ⇒ thinking-invalid（防御：host
 	const v = revalidateStoredTarget(bad, { registry: REGISTRY });
 	assert.equal(v.ok, false);
 	assert.equal(v.reason, "thinking-invalid");
+});
+
+// ---------------------------------------------------------------------------
+// 05：`/handoff-new` typed 命令道的**严格 flag 文法**（spec §5.2 / R2-Q3）。纯层只做语法：
+//   1. 未知 flag / 缺值 / 非法 thinking 枚举 ⇒ `bad-args`（绝不「当作 brief 文本」静默吞下）；
+//   2. `--` 终止符：其后一切原样是 brief（brief 可以合法地以 `--` 开头）；
+//   3. 解析出的 model 引用串**原样**交回（语法校验/注册表事实在目标门，这里不越权）。
+// ---------------------------------------------------------------------------
+
+test("命令文法：裸 brief（无 flag）⇒ 原样 brief、无覆盖维", () => {
+	const v = parseHandoffCommandArgs("fix it now");
+	assert.equal(v.ok, true);
+	assert.equal(v.flags.brief, "fix it now");
+	assert.equal(v.flags.model, undefined);
+	assert.equal(v.flags.thinking, undefined);
+	// 空参数（裸 `/handoff-new`）⇒ 空 brief、无 flag —— 与今日行为一致（replay/no-brief 由调用方判）。
+	const empty = parseHandoffCommandArgs("");
+	assert.equal(empty.ok, true);
+	assert.equal(empty.flags.brief, "");
+	assert.equal(empty.flags.model, undefined);
+	assert.equal(empty.flags.thinking, undefined);
+});
+
+test("命令文法：--model/--thinking 各自独立；引用串原样（带斜杠 id 字节一致）", () => {
+	const m = parseHandoffCommandArgs("--model unsloth/Qwen4-35B-A3B-GGUF -- ship it");
+	assert.equal(m.ok, true);
+	assert.equal(m.flags.model, "unsloth/Qwen4-35B-A3B-GGUF", "引用串原样交回 —— 首个 / 分割在目标门的 parseModelRef");
+	assert.equal(m.flags.thinking, undefined);
+	assert.equal(m.flags.brief, "ship it");
+
+	const t = parseHandoffCommandArgs("--thinking low some brief");
+	assert.equal(t.ok, true);
+	assert.equal(t.flags.thinking, "low");
+	assert.equal(t.flags.model, undefined);
+	assert.equal(t.flags.brief, "some brief");
+
+	const both = parseHandoffCommandArgs("--model openai/gpt-5-codex --thinking xhigh a/b/c brief");
+	assert.equal(both.ok, true);
+	assert.equal(both.flags.model, "openai/gpt-5-codex");
+	assert.equal(both.flags.thinking, "xhigh");
+	assert.equal(both.flags.brief, "a/b/c brief", "brief 里的斜杠原样（flag 区结束后不再解读）");
+});
+
+test("命令文法：-- 终止符 —— 其后一切原样是 brief（可以以 -- 开头）", () => {
+	const v = parseHandoffCommandArgs("-- --model x");
+	assert.equal(v.ok, true);
+	assert.equal(v.flags.brief, "--model x", "终止符后的 flag 样式文本是 brief，不是 flag");
+	assert.equal(v.flags.model, undefined);
+
+	const mixed = parseHandoffCommandArgs("--model anthropic/claude-opus-4-1 -- --thinking low");
+	assert.equal(mixed.ok, true);
+	assert.equal(mixed.flags.model, "anthropic/claude-opus-4-1");
+	assert.equal(mixed.flags.thinking, undefined, "终止符后的 --thinking 不是 flag");
+	assert.equal(mixed.flags.brief, "--thinking low");
+});
+
+test("命令文法：未知 flag ⇒ bad-args（绝不静默当作 brief 文本）", () => {
+	const v = parseHandoffCommandArgs("--nope do the thing");
+	assert.equal(v.ok, false);
+	assert.equal(v.reason, "bad-args");
+	assert.match(v.message, /--nope/, "文案点名坏 flag");
+	// `--model=x` 不在文法里 ⇒ 未知 flag（文法只收空格分隔的 `--model <value>`）。
+	const eq = parseHandoffCommandArgs("--model=anthropic/x");
+	assert.equal(eq.ok, false);
+	assert.equal(eq.reason, "bad-args");
+});
+
+test("命令文法：flag 缺值 ⇒ bad-args（末尾、或紧跟另一个 flag/终止符）", () => {
+	const end = parseHandoffCommandArgs("--model");
+	assert.equal(end.ok, false);
+	assert.equal(end.reason, "bad-args");
+	assert.match(end.message, /--model/, "文案点名缺值的 flag");
+	const followed = parseHandoffCommandArgs("--model --thinking low");
+	assert.equal(followed.ok, false);
+	assert.equal(followed.reason, "bad-args", "下一个 -- 样式 token 是 flag，不是值");
+	const term = parseHandoffCommandArgs("--thinking --");
+	assert.equal(term.ok, false);
+	assert.equal(term.reason, "bad-args", "终止符不是值");
+});
+
+test("命令文法：非法 thinking 枚举 ⇒ bad-args（别名/数字/大小写都不认）", () => {
+	for (const bad of ["ultra", "5", "MAX", "Default", "none"]) {
+		const v = parseHandoffCommandArgs(`--thinking ${bad} fix it`);
+		assert.equal(v.ok, false, `${JSON.stringify(bad)} 必须拒`);
+		assert.equal(v.reason, "bad-args");
+		assert.match(v.message, new RegExp(bad), "文案点名坏值");
+	}
+	// 合法枚举逐字通过（七个级别全收）。
+	const ok = parseHandoffCommandArgs("--thinking max");
+	assert.equal(ok.ok, true);
+	assert.equal(ok.flags.thinking, "max");
+});
+
+test("命令文法：flag 区在首个非 flag token 处结束 —— 其后一律原样 brief", () => {
+	const v = parseHandoffCommandArgs("fix it --model x");
+	assert.equal(v.ok, true);
+	assert.equal(v.flags.brief, "fix it --model x", "brief 文本里的 flag 样式 token 不解读（文法只收前置 flag）");
+	assert.equal(v.flags.model, undefined);
 });
