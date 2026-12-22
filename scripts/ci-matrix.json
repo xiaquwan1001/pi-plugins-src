@@ -19,12 +19,10 @@
   { "pkg": "pi-auto", "cmd": "validate", "apt": "" },
   { "pkg": "pi-undo", "cmd": "validate", "apt": "" },
   { "pkg": "web-search", "cmd": "test", "apt": "" },
-  { "pkg": "pi-wechat-gateway", "cmd": "validate", "apt": "" },
   { "pkg": "pi-reload-queue", "cmd": "validate", "apt": "" },
   { "pkg": "pi-hub-status", "cmd": "validate", "apt": "" },
   { "pkg": "pi-peer-agent", "cmd": "validate", "apt": "" },
   { "pkg": "pi-plugin-kit", "cmd": "validate", "apt": "" },
-  { "pkg": "mcp-stdio-server", "cmd": "validate", "apt": "" },
   { "pkg": "pi-plugins-ecosystem", "cmd": "validate", "apt": "" },
   { "pkg": "pi-taskboard", "cmd": "validate", "apt": "" },
   { "pkg": "pi-pool-signal", "cmd": "validate", "apt": "" }

@@ -50,7 +50,6 @@
     "pi-undo/extensions/**/*.ts",
     "pi-undo/src/**/*.ts",
     "web-search/**/*.ts",
-    "pi-wechat-gateway/**/*.ts",
     "pi-session-integrity/extensions/**/*.ts",
     "pi-peer-agent/extensions/**/*.ts",
     "pi-plugins-ecosystem/extensions/**/*.ts",

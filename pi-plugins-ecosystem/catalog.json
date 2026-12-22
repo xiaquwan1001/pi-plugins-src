@@ -321,11 +321,8 @@
         "tools",
         "mcp"
       ],
-      "summary": "Web search and fetch over several backends with a local Firefox fallback; the same code also serves an MCP server.",
-      "requires": [
-        "pi-plugin-kit",
-        "mcp-stdio-server"
-      ]
+      "summary": "Thin pi adapter for web search and fetch over several backends (core: web-search-core); same MCP server surface.",
+      "requires": []
     },
     {
       "dir": "pi-peer-agent",
@@ -347,25 +344,6 @@
         "pi-source-gate"
       ],
       "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
-    },
-    {
-      "dir": "pi-wechat-gateway",
-      "npm": "pi-wechat-gateway",
-      "version": "0.12.0",
-      "kind": "tool",
-      "tier": "optional",
-      "loadsAs": [
-        "cli",
-        "mcp",
-        "systemd"
-      ],
-      "summary": "WeChat as one channel for many sessions: standalone CLI plus user service, with an MCP surface for send/pull/status.",
-      "requires": [
-        "pi-plugin-kit",
-        "pi-session-registry",
-        "mcp-stdio-server"
-      ],
-      "needs": "a WeChat iLink login and a systemd --user unit (it is not a pi extension)"
     },
     {
       "dir": "pi-hub-status",
@@ -394,18 +372,6 @@
         "module"
       ],
       "summary": "Zero-dependency leaf helpers these plugins share (agent dir, atomic JSON, log rotation, liveness, settle arbitration).",
-      "requires": []
-    },
-    {
-      "dir": "mcp-stdio-server",
-      "npm": "mcp-stdio-server",
-      "version": "0.2.5",
-      "kind": "lib",
-      "tier": "lib",
-      "loadsAs": [
-        "module"
-      ],
-      "summary": "Stdio MCP server skeleton with newline framing and JSON-RPC dispatch; used by web-search and the WeChat gateway.",
       "requires": []
     },
     {

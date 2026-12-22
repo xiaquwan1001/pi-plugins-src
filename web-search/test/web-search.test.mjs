@@ -22,9 +22,9 @@ import {
 	searchCandidates,
 	searchOnce,
 	truncate,
-} from "../src/client.ts";
-import { getProvider, providers } from "../src/providers.ts";
-import { parseEnvText, providerEnvName, resolveRuntime } from "../src/config.ts";
+} from "web-search-core/client";
+import { getProvider, providers } from "web-search-core/providers";
+import { parseEnvText, providerEnvName, resolveRuntime } from "web-search-core/config";
 
 const HTTP_MARKER = "\n--HTTP_STATUS--";
 

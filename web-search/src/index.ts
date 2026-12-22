@@ -14,8 +14,8 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { providers, type SearchHit } from "./providers.ts";
-import { getProvider, providerSummary, searchOnce, type ExecFn } from "./client.ts";
+import { providers, type SearchHit } from "web-search-core/providers";
+import { getProvider, providerSummary, searchOnce, type ExecFn } from "web-search-core/client";
 import {
 	GLOBAL_CONFIG_PATH,
 	GLOBAL_ENV_PATH,
@@ -26,7 +26,7 @@ import {
 	setKeyringRunner,
 	spawnKeyringRunner,
 	type KeyringRunner,
-} from "./config.ts";
+} from "web-search-core/config";
 import {
 	DEFAULT_TIMEOUT_MS,
 	WEB_FETCH_DESCRIPTION,
@@ -42,7 +42,7 @@ import {
 	type WebFetchParams,
 	type WebProvidersParams,
 	type WebSearchParams,
-} from "./tools.ts";
+} from "web-search-core/tools";
 
 export default function (pi: ExtensionAPI) {
 	const exec: ExecFn = (command, args, options) => pi.exec(command, args, options);

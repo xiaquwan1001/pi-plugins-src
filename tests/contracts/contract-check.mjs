@@ -1324,15 +1324,27 @@ function checkRegistryNpmVersions() {
 		if (!line.trim() || line.startsWith("#")) continue;
 		const cols = line.split("\t");
 		if (cols.length < 6) continue;
-		const dir = cols[2].trim().replace(/^~\/pi-plugins\//, "");
+		const rawPath = cols[2].trim();
+		let manifest;
+		if (rawPath.startsWith("~/pi-plugins/")) {
+			manifest = json(`${rawPath.slice("~/pi-plugins/".length)}/package.json`);
+		} else {
+			// 2026-12-22 拆出的独立通用仓（~/agent-extras/agent-generic/<pkg>）：按本机家目录读真实路径，
+			// 本机外 checkout 回退到本仓同名兼容目录（如果存在）。
+			const absDir = path.join(home, rawPath.replace(/^~\//, ""));
+			try {
+				manifest = JSON.parse(fs.readFileSync(path.join(absDir, "package.json"), "utf8"));
+			} catch {
+				manifest = json(`${path.basename(rawPath)}/package.json`);
+			}
+		}
 		for (const segment of cols[5].split(";").map((part) => part.trim())) {
 			const m = /^npm:([^@\s]+)@([0-9][0-9A-Za-z.\-]*)/.exec(segment);
 			if (!m) continue; // 没有 npm 段：该行跳过
 			inspected += 1;
 			const [, pkgName, published] = m;
-			const manifest = json(`${dir}/package.json`);
 			if (!manifest) {
-				problems.push(`${cols[0]}: 缺 ${dir}/package.json`);
+				problems.push(`${cols[0]}: 缺 ${rawPath}/package.json`);
 				continue;
 			}
 			if (manifest.name !== pkgName) problems.push(`${cols[0]}: npm 包名 ${pkgName} ≠ package.json name ${manifest.name}`);
