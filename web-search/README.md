@@ -57,8 +57,9 @@ MCP 客户端配置（`command` 只用 `node`，`args` 指向解包后的 `mcp-s
 }
 ```
 
-用全局装好的 bin 也可以：`"command": "pi-web-search-mcp", "args": []`。缺 `mcp-stdio-server`
-依赖时只有这个 bin 会报 `Cannot find package 'mcp-stdio-server'`，扩展与 `websearch` 不受影响。
+用全局装好的 bin 也可以：`"command": "pi-web-search-mcp", "args": []`。本包的唯一运行时依赖是
+`web-search-core`（`mcp-stdio-server` 由它间接依赖）；缺 `web-search-core` 时两个 bin 都会报
+`Cannot find package 'web-search-core'`。
 
 ---
 
@@ -267,7 +268,7 @@ set `PI_FIREFOX_BIN`. `PI_FIREFOX_HEADED=1` shows a window.
 The same adapters are available without pi:
 
 ```bash
-npm install                 # installs mcp-stdio-server + pi-plugin-kit (no build step: the bins strip the .ts types)
+npm install                 # installs web-search-core (no build step: the bins strip the .ts types)
 node bin/websearch.mjs providers
 node bin/websearch.mjs test anysearch
 node bin/websearch.mjs search "Go 1.26 release notes" --limit 3
@@ -283,11 +284,11 @@ node bin/websearch.mjs default auto
 `default` 额外放行 `auto`。`<agent dir>` 默认是 `~/.pi/agent`，但跟随 `PI_CODING_AGENT_DIR`
 （宿主的 `pi --agent-dir` 就是设这个变量），所以自定义 agent dir 的会话能看到同一个 key 库。
 
-**Publish order**: the MCP server's protocol skeleton comes from the workspace package `mcp-stdio-server`
-(declared with caret ranges in `dependencies`; raise the floor on incompatible internal API changes or when adopting a newly exported API). Publish `mcp-stdio-server` **before** this package — publishing this one
-first makes the installed `pi-web-search-mcp` bin fail with `Cannot find package 'mcp-stdio-server'`
-(`websearch` itself is unaffected). npm's `0.3.1` predates that dependency (0.3.2 added it); the same applies to the
-`pi-plugin-kit` dependency (agent-dir resolver), so the order stays the same.
+**Publish order**: the shared core lives in the independent package `web-search-core` (declared in
+`dependencies` as `^0.1.0`; raise the floor on incompatible core API changes or when adopting a newly
+exported API). Publish `web-search-core` **before** this package — publishing this one first makes the
+installed bins and extension fail with `Cannot find package 'web-search-core'`. `mcp-stdio-server` is a
+dependency of `web-search-core`, so publishing the core first covers it as well.
 
 Exit codes are the same across this package's binaries:
 
@@ -303,9 +304,9 @@ Exit codes are the same across this package's binaries:
 
 The same three tools are also an MCP server (`mcp-server.mjs`, bin `pi-web-search-mcp`), for
 clients that speak MCP instead of loading a pi extension. Framing, error codes and the
-`initialize` / `tools/list` / `tools/call` dispatch come from the workspace package `mcp-stdio-server`;
-this file only holds the tools table, `callTool` and the server identity. Parameters, defaults and
-error text come from the same `tools.ts` as the extension.
+`initialize` / `tools/list` / `tools/call` dispatch come from `web-search-core/mcp` (built on
+`mcp-stdio-server`); this file only registers the strip-types loader and starts the core server with the
+same tools/schemas as the extension.
 
 ```json
 {
@@ -435,25 +436,25 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
 - **`<cwd>/.pi/web-search.json` 来自被克隆的仓库**，只认 `priority` / `enabled`；里面的 `baseUrl` 会被
   丢弃，除非同一文件也带该 provider 的 `apiKey`。
 - **没有缓存 / 索引**：每次调用都真发请求（付费后端按次计费），`auto` 的多后端回退会叠加延迟与额度。
-- **依赖**：node >= 22.19，且需支持 `node:module` 的 `stripTypeScriptTypes`（内置类型剥离；
-  `websearch` / `pi-web-search-mcp` 两个 bin 调 `pi-plugin-kit` 的 `registerTsStrip` 注册擦类型 loader 后
-  原生 `import()` 源码，所以装在 `node_modules` 下也不依赖编译步骤）；`mcp-stdio-server` 只有 MCP bin
-  用到，`pi-plugin-kit` 用于 bin 引导与 agent-dir 解析。
+- **依赖**：唯一运行时依赖是 `web-search-core ^0.1.0`（通用核心；它再依赖 `mcp-stdio-server`）；
+  node >= 22.19，且需支持 `node:module` 的 `stripTypeScriptTypes`（内置类型剥离；本包 bin 调
+  `web-search-core/ts-strip` 的 `registerTsStrip` 注册擦类型 loader 后原生 `import()` 源码，所以装在
+  `node_modules` 下也不依赖编译步骤）。
 
 ---
 
 ## File layout
 
 ```
-web-search/
+web-search/             # this repo: thin pi adapter (pi-web-search-local)
 ├── src/index.ts        # pi extension: registers web_search / web_fetch / web_providers + /websearch
-├── src/tools.ts        # the three tools' schemas + behaviour, shared by index.ts and the MCP server
-├── mcp-server.mjs      # MCP stdio server (same tools; child_process ExecFn)
-├── src/client.ts       # framework-agnostic core (curl execution, fallback, parsing, formatting)
-├── src/providers/      # provider adapters split by backend (shared.ts + <provider>.ts + index.ts registry)
-├── src/config.ts       # .env + JSON config resolution, credential storage
-├── bin/websearch.mjs
-├── bin/exec.mjs    # child_process ExecFn for both bins
+├── mcp-server.mjs      # MCP stdio server wrapper (delegates to web-search-core/mcp)
+├── bin/websearch.mjs   # CLI wrapper (delegates to web-search-core/cli)
 ├── package.json
 └── README.md
+
+web-search-core/        # separate package/repo: generic core
+├── src/{client,config,keyring,tools,mcp}.ts + src/providers/
+├── mcp-server.mjs, bin/
+└── package.json
 ```

@@ -24,6 +24,7 @@
 #   mcp-stdio-server（独立通用库仓 ~/agent-extras/agent-generic/mcp-stdio-server）迁出 pi-plugins workspace，
 #   pi-plugins 只留兼容软链；web-search 拆出通用核心 web-search-core（~/agent-extras/agent-generic/web-search-core），
 #   本仓 web-search 只留薄 pi 适配包 pi-web-search-local（npm 名/导出/测试保持）。
+#   npm 发布顺序：先 web-search-core@0.1.0，再 pi-web-search-local@0.6.2（唯一运行时依赖 ^0.1.0）。
 # 2026-12-08 公开源码面：12 个包的 repository/homepage/bugs 指向只读源码快照仓 github.com/xiaquwan1001/pi-plugins-src
 #   （单 commit、无历史、无 .pi/plans/会话库/生成器；生成器 scripts/export-public-snapshot.sh 带隐私扫描闸门）。
 #   权威开发仓仍是私有的 pi-plugins：快照只解决「公开包 -> 可匿名读源码」，不承接 PR/issue。
@@ -60,7 +61,7 @@ pi-file-write-guard	自研插件	~/pi-plugins/pi-file-write-guard	-	github.com/x
 # 2026-12-06 曾按「原生 /tree + ctrl+z 够用」退役（用户裁定）；同日晚用户要求「/undo 要快过 /tree」后从 archive/ 复活并入本仓，只做单步回填
 # --- 上游分支（我们的 fork / 源码副本） ---
 # --- 本机扩展（pi 从 agentDir/extensions、local-packages 加载；原位留软链） ---
-pi-web-search-local	本机扩展	~/pi-plugins/web-search	-	github.com/xiaquwan1001/pi-plugins/tree/main/web-search	npm:pi-web-search-local@0.6.1 ; MCP: mcp.json 的 web-search（direct，3 tools）	活跃 0.6.1	pi 薄适配包（通用核心拆到独立仓 ~/agent-extras/agent-generic/web-search-core）：多后端联网搜索/抓取（扩展与 MCP 共用核心实现：Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；凭据走 keyring 或 0600 .env；npm 名/导出/用例 51 保持	原创
+pi-web-search-local	本机扩展	~/pi-plugins/web-search	-	github.com/xiaquwan1001/pi-plugins/tree/main/web-search	npm:pi-web-search-local@0.6.2 ; MCP: mcp.json 的 web-search（direct，3 tools）	活跃 0.6.2（0.6.2 = 拆为薄 pi 适配包，唯一运行时依赖 web-search-core ^0.1.0（已发布 0.1.0）；发布顺序：先 web-search-core 后 pi-web-search-local；用例 51 未变）	pi 薄适配包（通用核心拆到独立仓 ~/agent-extras/agent-generic/web-search-core）：多后端联网搜索/抓取（扩展与 MCP 共用核心实现：Firecrawl/Brave/Exa/Tavily/BrightData/AnySearch）+ 本地 Firefox 渲染兜底；凭据走 keyring 或 0600 .env；npm 名/导出/用例 51 保持	原创
 pi-mailbox	本机扩展	~/pi-plugins/pi-mailbox	-	github.com/xiaquwan1001/pi-plugins/tree/main/pi-mailbox	npm:pi-mailbox@0.14.4 ; CLI: bin/mailbox-send (本机入口 ~/.pi/agent/bin/mailbox-send 软链 npm 包 bin)	活跃 0.14.4	给正在跑的交互会话递消息：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截；默认 steer 投递（可按件 followUp）；附件路径白名单把图片路径读成原生 content（不复制字节）；contract 出口为纯 .mjs；用例 155	原创
 pi-session-integrity	自研插件	~/pi-plugins/pi-session-integrity	-	github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-integrity	CLI: bin/pi-session-integrity.mjs (本机入口 ~/.pi/agent/bin/pi-session-integrity 软链 npm 包 bin) ; npm:pi-session-integrity@0.10.11	活跃 0.10.11	会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 74	原创（SESSION_INTEGRITY 取代单写者锁）
 pi-session-registry	自研插件	~/pi-plugins/pi-session-registry	-	github.com/xiaquwan1001/pi-plugins/tree/main/pi-session-registry	npm:pi-session-registry@0.1.9	活跃 0.1.9	在线名册（presence）唯一运行时实现：仅依赖零依赖 pi-plugin-kit 的库（registryRoot / listPresence / listLivePresence / resolveLabels / writePresenceFile / collectPresenceGarbage / peers 系列）+ writer 扩展（tui/rpc 写名册、15s 心跳、归属校验、GC 自愈；不注册 tool/command）；用例 26	原创

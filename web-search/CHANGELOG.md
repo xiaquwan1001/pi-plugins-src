@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2 — 2026-12-22（拆分为薄 pi 适配包，通用核心发到 web-search-core ^0.1.0）
+
+- 包拆分为薄 pi 适配层：通用搜索/抓取、keyring/.env 凭据、Firefox 兜底、`websearch` CLI 与 MCP stdio server 迁到独立仓 `web-search-core`（首发 `0.1.0`）；本包只保留 pi 扩展入口 `src/index.ts`、`bin/websearch.mjs` 与 `mcp-server.mjs` 包装。
+- `dependencies` 改为唯一运行时依赖 `web-search-core ^0.1.0`（原 `pi-plugin-kit` / `mcp-stdio-server` 经由核心包使用，不再直接声明）。
+- npm 名/导出/bin/peerDeps 保持；用例 51 未变。
+- 发布顺序：先发 `web-search-core@0.1.0`，再发本包（tarball 唯一运行时依赖）。
+
 ## 0.6.1 — 2026-12-21（发布面：依赖下限抬到 kit ^0.6.13 / mcp-stdio-server ^0.2.5）
 
 - `dependencies` 下限抬升：`pi-plugin-kit ^0.6.7 → ^0.6.13`（`bin/websearch.mjs` / `mcp-server.mjs` 使用 `registerTsStrip` / `isTypeScriptUnsupported`）、`mcp-stdio-server ^0.2.3 → ^0.2.5`（`mcp-server.mjs` 使用 `textResult`）。
