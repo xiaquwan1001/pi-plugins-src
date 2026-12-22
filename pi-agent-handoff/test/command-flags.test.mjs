@@ -93,12 +93,13 @@ test("bad-args never consumes an existing pending attempt (typed flags never rew
 	try {
 		const recorded = await host.tool({ brief: BRIEF });
 		assert.ok(provider.pending(), "the tool submit left an attempt pending");
+		const stampBefore = readFileSync(lastHandoffFile(agent), "utf8");
 		await host.command("--nope fix it now");
 		assert.equal(audit().at(-1).reason, "bad-args");
 		assert.ok(provider.pending(), "the bad-args refusal left the pending attempt untouched");
 		assert.equal(provider.pending().briefFile, recorded.details.briefFile, "same pending, same brief file");
 		assert.equal(host.calls.newSession.length, 0);
-		assert.equal(existsSync(lastHandoffFile(agent)), false, "no second stamp from the refused command");
+		assert.equal(readFileSync(lastHandoffFile(agent), "utf8"), stampBefore, "the refused command did not re-stamp the clock");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -106,7 +107,7 @@ test("bad-args never consumes an existing pending attempt (typed flags never rew
 });
 
 test("bad-args is judged before no-brief: a grammar error with no brief still reports bad-args", async () => {
-	const { agent, host } = await setup({ registryModels: [TARGET_MODEL] });
+	const { agent, host, audit } = await setup({ registryModels: [TARGET_MODEL] });
 	try {
 		await host.command("--nope");
 		assert.equal(audit().at(-1).reason, "bad-args", "grammar first, brief gate second");
@@ -117,7 +118,7 @@ test("bad-args is judged before no-brief: a grammar error with no brief still re
 });
 
 test("no-brief keeps its precedence over the target gates: valid grammar, no brief, no pending ⇒ no-brief", async () => {
-	const { agent, host } = await setup({ registryModels: [TARGET_MODEL] });
+	const { agent, host, audit } = await setup({ registryModels: [TARGET_MODEL] });
 	try {
 		await host.command("--model nonexistent/x");
 		assert.equal(audit().at(-1).reason, "no-brief", "the brief gate runs before the target gate");

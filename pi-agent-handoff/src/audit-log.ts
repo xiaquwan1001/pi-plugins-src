@@ -22,7 +22,8 @@ export interface HandoffAuditEvent {
 	 */
 	via: "command" | "tool" | "auto";
 	/**
-	 * `refuse` 的原因：`no-brief` / `brief-too-short` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `config-unavailable`（目标配置的 model 或 thinking 在 submit 时捕获不全，绝不退化成 Pi 默认值）/ `switch-cancelled` /
+	 * `refuse` 的原因：`bad-args`（`/handoff-new` typed 命令的 flag 文法拒收：未知 flag / 缺值 / 非法枚举，ticket 05）/
+	 * `no-brief` / `brief-too-short` / `brief-too-large` / `debounce` / `same-session` / `not-tui` / `config-unavailable`（目标配置的 model 或 thinking 在 submit 时捕获不全，绝不退化成 Pi 默认值）/ `switch-cancelled` /
 	 * `timeout`（`waitForIdle`/`newSession` 超过 `PI_AGENT_HANDOFF_WAIT_MS`，见 `src/wait.ts`）/ `error`。
 	 * `config-apply-failed` 行上的原因：`model-unresolvable` / `set-model-failed` / `thinking-mismatch`（替换侧宣告）|
 	 * `readback-mismatch`（旧侧 §6.3 验证矩阵漂移宣告）/ `apply-timeout`（上界到点而应用未达终态，spec §6.2.1）。

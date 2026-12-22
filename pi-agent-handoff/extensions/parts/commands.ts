@@ -6,15 +6,22 @@ import { appendHandoffAudit, clampGoal, readConfigVerdict, readSwapConfirmation 
 import type { HandoffAuditEvent } from "../../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, assertBriefLength, kickoffFor, saveBrief as saveBriefTo } from "../../src/brief.ts";
 import { DEBOUNCE_MS } from "../../src/last-handoff.ts";
-import { classifyTargetApply, revalidateStoredTarget, targetFacts } from "../../src/target-config.ts";
+import { classifyTargetApply, evaluateTargetGate, parseHandoffCommandArgs, revalidateStoredTarget, targetFacts } from "../../src/target-config.ts";
+import type { HandoffTargetConfig } from "../../src/target-config.ts";
 import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../../src/wait.ts";
 import { SAME_SESSION_REFUSAL, type HandoffRuntime } from "./runtime.ts";
 
 export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime): void {
 	pi.registerCommand("handoff-new", {
-		description: "Hand the work to a fresh session: /handoff-new [brief text] (no argument = the brief the model just wrote)",
+		description:
+			"Hand the work to a fresh session: /handoff-new [--model <provider/id>] [--thinking <level>] [--] [brief text] (no flags/argument = the brief the model just wrote)",
 		handler: async (args, ctx) => {
 			const typed = args.trim();
+			// ticket 05 / spec §5.2：严格 flag 文法只在 typed 路径上解析。auto replay（`agent_settled` 注入的
+			// 裸 `/handoff-new`，`typed` 必为空）永不经过 flag 解析 —— 它携带 pending 捕获的目标，不是新 flags。
+			// 文法拒收（`bad-args`）先于一切副作用（也先于 brief 闸）评估：零状态 —— 不 take pending、不盖去抖
+			// 时钟、不落 brief、不落 dispatch 审计。
+			const parsed = typed === "" ? { ok: true as const, flags: { brief: "" } } : parseHandoffCommandArgs(typed);
 			// The tool stamps the debounce clock when it records the brief and then dispatches this command itself:
 			// that dispatch *is* the recorded attempt, so it must not be refused by its own stamp. A brief that
 			// arrives any other way (a model typing /handoff-new, pi-auto dispatching its own text) is a second
@@ -23,7 +30,7 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			const replay = Boolean(attempt) && !typed;
 			// `replay` 只可能是 `agent_settled` 那次自动派发（它发的就是裸 `/handoff-new`）：`via` 因此三分。
 			const via = replay ? "auto" : "command";
-			const text = typed || attempt?.brief || "";
+			const text = (parsed.ok ? parsed.flags.brief : "") || attempt?.brief || "";
 			// 换手成功后宿主把这条 ctx 判死（`ExtensionRunner.assertActive`：再读 `cwd`/`sessionManager`/`ui` 就抛
 			// "This extension ctx is stale after session replacement"，TUI 里显示成一条 command error）。而
 			// `swapped`、`switch-cancelled`、`timeout` 这些出口全都排在 `ctx.newSession()` 之后 ⇒ 入口先快照成普通值，
@@ -41,6 +48,10 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 				log({ event: "refuse", reason, briefBytes: extra.briefBytes, goal: goalOfAttempt });
 				ui.notify(message, "error");
 			};
+			if (!parsed.ok) {
+				refuse(parsed.reason, parsed.message);
+				return;
+			}
 			if (!text) {
 				refuse(
 					"no-brief",
@@ -54,6 +65,29 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			if (tooShort) {
 				refuse("brief-too-short", tooShort, { briefBytes });
 				return;
+			}
+			// ticket 05 / spec §6.1+§6.3：显式 flags 跑与 tool 路径**同一道**目标门（次序：brief 门之后、
+			// 结构门之前；固定门序 config-unavailable → thinking-invalid → model-unknown → model-no-auth），
+			// 且 explicit 压过继承捕获**与** pending 携带的存储目标（下游一律 `flagTarget ?? attempt?.target`）。
+			// 捕获取本会话（ctx.model + pi.getThinkingLevel()，与 tools.ts 同口径）；注册表事实由 ctx 组装
+			// （targetFacts）。拒收零状态：不落 dispatch 审计、pending 原样、不 stamp、不落 brief —— 与 tool
+			// 路径的拒收同形。无 flags（含 replay）⇒ 无 flag 目标，行为不变。
+			let flagTarget: HandoffTargetConfig | undefined;
+			if (parsed.flags.model !== undefined || parsed.flags.thinking !== undefined) {
+				const gate = evaluateTargetGate({
+					capture: {
+						model: ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : undefined,
+						thinkingLevel: pi.getThinkingLevel(),
+					},
+					...targetFacts(ctx),
+					model: parsed.flags.model,
+					thinking: parsed.flags.thinking,
+				});
+				if (!gate.ok) {
+					refuse(gate.reason, gate.message, { briefBytes });
+					return;
+				}
+				flagTarget = gate.target;
 			}
 			// `kickoffMode` 只有「brief 来自 pending」时此刻才已知（手敲的 brief 要等落盘后才知道形态），
 			// 那一路由下面的 `swapped` 补全；两种入口最终都会在审计里留下同一个口径。
@@ -91,8 +125,9 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			// pending 携带的存储目标重跑目标门的注册表事实（find + scoped + hasAuth，次序与提交门一致）。
 			// 拒收零状态：pending 原样留下（不 take、不回滚、不 stamp、不发 newSession），brief 还在
 			// pending 里 —— 调用方修好凭证/注册后可直接重放。手敲 /handoff-new（无 pending）无存储目标
-			// ⇒ 无可复验，行为不变。
-			if (attempt?.target !== undefined) {
+			// ⇒ 无可复验，行为不变。typed flags 在场 ⇒ 本次换手携带的是 flag 目标（已在上面过门），
+			// 存储目标不再被携带 ⇒ 无需复验（ticket 05：explicit 压过 stored）。
+			if (flagTarget === undefined && attempt?.target !== undefined) {
 				const revalidated = revalidateStoredTarget(attempt.target, targetFacts(ctx));
 				if (!revalidated.ok) {
 					refuse(revalidated.reason, revalidated.message, { briefBytes });
@@ -137,8 +172,9 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			const parentSession = ctx.sessionManager.getSessionFile();
 			runtime.provider.take();
 			// 目标配置盖进 last-handoff.json（附加可选键）：替换侧 session_start 读出并应用+验证。
-			// submit 时捕获（`attempt.target`），绝不到派发再读。手敲 /handoff-new（无 pending）不带目标。
-			runtime.lastHandoff.stamp(Date.now(), sessionId, cwd, attempt?.target);
+			// submit 时捕获（`attempt.target`），绝不到派发再读。typed flags 在场 ⇒ 盖 flag 目标
+			// （explicit 压过存储目标，ticket 05）；无 flags 的裸手敲（无 pending）不带目标。
+			runtime.lastHandoff.stamp(Date.now(), sessionId, cwd, flagTarget ?? attempt?.target);
 			/**
 			 * kickoff 的形态在 provider 置 pending 时已经算好（`attempt.kickoff`）——重放（`replay`）就直接用它，
 			 * 指针模式与全文模式在这里不再各判一次。
@@ -165,7 +201,7 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			 * 终态：`failed` 永不回到 `verified`（迟到的成功 resolve 不许复活）。kickoff 注入只在 `verified`
 			 * 放行 —— `pending`/`failed` 绝不入队。无继承目标（手敲 /handoff-new）没有配置要应用 ⇒ 空真 `verified`。
 			 */
-			let configOutcome: "pending" | "verified" | "failed" = attempt?.target !== undefined ? "pending" : "verified";
+			let configOutcome: "pending" | "verified" | "failed" = (flagTarget ?? attempt?.target) !== undefined ? "pending" : "verified";
 			let result: { cancelled?: boolean };
 			try {
 				result = await withTimeout(ctx.newSession({
@@ -182,8 +218,8 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 						// （runner.js 的 lazy getter），反映 apply 后状态。验证是同步读（无 await）⇒ 从验证通过
 						// 到 kickoff 注入之间没有 await 点（notes §5 不变量 2）。继承目标没被精确应用 ⇒ 扣下
 						// kickoff（**绝不入队**，替换会话不带 kickoff 启动）。手敲 /handoff-new（无 pending
-						// target）不验配置，照旧注入。
-						const expected = attempt?.target;
+						// target 且无 flags）不验配置，照旧注入。
+						const expected = flagTarget ?? attempt?.target;
 						const actual = {
 							model: replacementCtx.model ? { provider: replacementCtx.model.provider, id: replacementCtx.model.id } : undefined,
 							thinking: replacementCtx.thinkingLevel,
@@ -254,7 +290,7 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 					if (readSwapConfirmation(runtime.stateDir, cwd, sessionId)) {
 						configOutcome = "failed";
 						log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
-						log({ event: "config-apply-failed", reason: "apply-timeout", fromSessionId: sessionId, target: attempt?.target });
+						log({ event: "config-apply-failed", reason: "apply-timeout", fromSessionId: sessionId, target: flagTarget ?? attempt?.target });
 						return;
 					}
 					refuseTimeout(error.label);
