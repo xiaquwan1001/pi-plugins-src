@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-22（多 agent / 多仓库协同任务：成员槽，schema v6）
+## 0.5.0 — 2026-12-22（多 agent / 多仓库协同任务：成员槽，schema v6；含 0.4.3 boot --validate）
 
 - **schema v6 纯增量迁移**：`SCHEMA_VERSION 5 → 6`；新建 `task_members` 表（每槽独立 `cwd/role/acceptance/state/attempt/max_attempts/token/last_token/reserve_token/owner/session_id/pid/proc_start/host/claimed_at/heartbeat_at/expires_at/ttl_sec/progress/checkpoints_json/needs/result_json/finished_at/version` + `idx_task_members_state`/`idx_task_members_cwd`）；`events` 增量列 `member_id`（`addColumnIfMissing`，幂等）；旧表不重建、旧行不动；旧二进制打开 v6 库仍走 `unsupported schema version` 守卫拒开。
 - **成员声明**：`create --members '<JSON>'`、`member add|rm|list`；id 形状 `[a-z0-9][a-z0-9_.-]{0,31}`、上限 8 槽、cwd realpath 且须本机存在目录、role ∈ worker|researcher|reviewer、重复 id / 坏 JSON 等 fail-closed（exit 2 `invalid-member`）；仅任务未激活（无 `attempt>0`/非 `todo` 槽）可增删，否则 exit 3 `member-locked`；成员 `locks` 并入任务级 `locks_json`。
