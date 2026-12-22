@@ -15,6 +15,10 @@ import {
 	parseCheckpointsJson,
 	waitingOn,
 	nextMarkerFor,
+	membersSummary,
+	decorateMember,
+	hasMembers,
+	boardEnabled,
 } from "./state.mjs";
 import { refreshPointers } from "./tx.mjs";
 
@@ -104,8 +108,25 @@ export function brief(opts = {}) {
 		return withRead(db, () => {
 			let board = opts.board;
 			if (!board && opts.cwd) board = boardForCwd(opts.cwd);
+			const focus = opts.cwd
+				? (() => {
+						try {
+							return realCwd(opts.cwd);
+						} catch {
+							return opts.cwd;
+						}
+					})()
+				: null;
 			const all = db.prepare("SELECT * FROM tasks").all();
-			const rows = board ? all.filter((r) => r.board === board) : all;
+			const slotTaskIdsAtFocus = new Set();
+			if (focus && !opts.board) {
+				for (const s of db.prepare("SELECT DISTINCT task_id FROM task_members WHERE cwd = ?").all(focus)) {
+					slotTaskIdsAtFocus.add(s.task_id);
+				}
+			}
+			const rows = board
+				? all.filter((r) => r.board === board || slotTaskIdsAtFocus.has(r.id))
+				: all;
 			const active = rows.filter((r) => !r.archived_at);
 			const counts = {};
 			for (const r of active) counts[r.state] = (counts[r.state] ?? 0) + 1;
@@ -113,38 +134,67 @@ export function brief(opts = {}) {
 			const nowIso = iso(now);
 			const notTerminal = (r) => !TERMINAL.has(r.state);
 			const readyRows = active
-				.filter((r) => r.state === "todo" && waitingOn(db, r.id).length === 0 && !(r.expires_at && r.expires_at <= nowIso))
+				.filter(
+					(r) =>
+						r.state === "todo" &&
+						!hasMembers(db, r.id) &&
+						waitingOn(db, r.id).length === 0 &&
+						!(r.expires_at && r.expires_at <= nowIso),
+				)
 				.sort((a, b) => Number(b.priority) - Number(a.priority) || (LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level)) || Number(a.seq) - Number(b.seq));
+			// 成员槽：本仓（或本 board）可领取的 todo 槽计入 ready（按槽计；任务 doing 时兄弟槽也可领）。
+			const localFocus = opts.board ? null : focus;
+			const slotCandidates = db
+				.prepare(
+					`SELECT m.task_id AS task_id, m.member_id AS member_id, m.cwd AS cwd, t.board AS board, t.priority AS priority, t.level AS level, t.seq AS seq, t.expires_at AS expires_at
+					 FROM task_members m JOIN tasks t ON t.id = m.task_id
+					 WHERE m.state = 'todo' AND t.state IN ('todo','doing') AND t.archived_at IS NULL`,
+				)
+				.all()
+				.filter((s) => {
+					if (board && s.board !== board && !slotTaskIdsAtFocus.has(s.task_id)) return false;
+					if (localFocus && s.cwd !== localFocus) return false;
+					if (!boardEnabled(db, s.board)) return false;
+					if (s.expires_at && s.expires_at <= nowIso) return false;
+					if (waitingOn(db, s.task_id).length > 0) return false;
+					return true;
+				})
+				.sort(
+					(a, b) =>
+						Number(b.priority) - Number(a.priority) ||
+						LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) ||
+						Number(a.seq) - Number(b.seq) ||
+						String(a.member_id).localeCompare(String(b.member_id)),
+				);
+			const readyCount = readyRows.length + slotCandidates.length;
+			const nextSlot = slotCandidates[0]
+				? db.prepare("SELECT * FROM tasks WHERE id = ?").get(slotCandidates[0].task_id)
+				: null;
 			const overdue = active.filter((r) => notTerminal(r) && r.due_at && r.due_at <= nowIso);
 			const stale = active.filter((r) => notTerminal(r) && r.expires_at && r.expires_at <= nowIso);
 			const blockedRows = active.filter((r) => r.state === "blocked");
 			const archived = rows.length - active.length;
 			const parts = STATES.filter((s) => counts[s]).map((s) => `${s}=${counts[s]}`);
 			const total = active.length;
+			const nextTask = readyRows[0] ?? nextSlot;
 			const line =
-				`taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyRows.length}` +
-				`${readyRows[0] ? ` next=${readyRows[0].id}` : ""}` +
+				`taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyCount}` +
+				`${nextTask ? ` next=${nextTask.id}` : ""}` +
 				` overdue=${overdue.length} stale=${stale.length} blocked=${blockedRows.length} archived=${archived}`;
-			const focus = opts.cwd ? (() => {
-		try {
-			return realCwd(opts.cwd);
-		} catch {
-			return opts.cwd;
-		}
-	})() : null;
-	return {
+			return {
 				ok: true,
 				line,
 				counts,
 				nextMarker: focus ? nextMarkerFor(focus, env) : null,
-				ready: readyRows.length,
-				next: readyRows[0]
+				ready: readyCount,
+				next: nextTask
 					? {
-							id: readyRows[0].id,
-							title: readyRows[0].title,
-							level: readyRows[0].level,
-							priority: readyRows[0].priority,
-							acceptance: readyRows[0].acceptance ?? "",
+							id: nextTask.id,
+							title: nextTask.title,
+							level: nextTask.level,
+							priority: nextTask.priority,
+							acceptance: nextTask.acceptance ?? "",
+							...(slotCandidates[0] && !readyRows[0] ? { memberId: slotCandidates[0].member_id } : {}),
 						}
 					: null,
 				overdue: overdue.map((r) => ({ id: r.id, due_at: r.due_at, level: r.level, title: r.title })),
@@ -153,20 +203,31 @@ export function brief(opts = {}) {
 				active: active
 					.filter(notTerminal)
 					.sort((a, b) => Number(b.priority) - Number(a.priority) || LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) || Number(a.seq) - Number(b.seq))
-					.map((r) => ({
-						id: r.id,
-						state: r.state,
-						title: r.title,
-						level: r.level ?? DEFAULT_LEVEL,
-						priority: r.priority,
-						acceptance: r.acceptance ?? "",
-						progress: r.progress ?? 0,
-						progress_note: r.progress_note ?? null,
-						attempt: r.attempt ?? 0,
-						last_error: r.last_error ?? null,
-						needs: r.needs ?? null,
-						checkpoints: parseCheckpointsJson(r.checkpoints_json),
-					})),
+					.map((r) => {
+						const entry = {
+							id: r.id,
+							state: r.state,
+							title: r.title,
+							level: r.level ?? DEFAULT_LEVEL,
+							priority: r.priority,
+							acceptance: r.acceptance ?? "",
+							progress: r.progress ?? 0,
+							progress_note: r.progress_note ?? null,
+							attempt: r.attempt ?? 0,
+							last_error: r.last_error ?? null,
+							needs: r.needs ?? null,
+							checkpoints: parseCheckpointsJson(r.checkpoints_json),
+						};
+						const summary = membersSummary(db, r.id);
+						if (summary.total > 0) {
+							entry.is_multi = true;
+							entry.members_total = summary.total;
+							entry.members_done = summary.done;
+							entry.members_open = summary.open;
+							entry.members = summary.rows.map(decorateMember);
+						}
+						return entry;
+					}),
 				unaccepted: active.filter((r) => notTerminal(r) && !String(r.acceptance ?? "").trim()).length,
 				archived,
 			};
@@ -190,6 +251,17 @@ export function touchSessionLeases(sessionId, opts = {}) {
 			for (const lease of leases) {
 				const expires = iso(now + Number(lease.ttl_sec) * 1000);
 				db.prepare("UPDATE leases SET heartbeat_at = ?, expires_at = ? WHERE task_id = ?").run(iso(now), expires, lease.task_id);
+				renewed += 1;
+			}
+			const members = db.prepare("SELECT * FROM task_members WHERE session_id = ? AND state = 'doing'").all(sessionId);
+			for (const member of members) {
+				const expires = iso(now + Number(member.ttl_sec || 1800) * 1000);
+				db.prepare("UPDATE task_members SET heartbeat_at = ?, expires_at = ? WHERE task_id = ? AND member_id = ?").run(
+					iso(now),
+					expires,
+					member.task_id,
+					member.member_id,
+				);
 				renewed += 1;
 			}
 			return { ok: true, renewed };

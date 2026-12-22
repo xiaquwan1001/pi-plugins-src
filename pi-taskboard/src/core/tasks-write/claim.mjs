@@ -1,10 +1,11 @@
-// core/tasks-write/claim.mjs —— 认领、租约与心跳续租。
+// core/tasks-write/claim.mjs —— 认领、租约与心跳续租（旧单方路径 + 成员槽路径）。
 import crypto from "node:crypto";
 
 import { procStart } from "pi-plugin-kit";
 
 import { openDb } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
+import { realCwd } from "../../paths.mjs";
 import { reapInTx } from "../reap.mjs";
 import {
 	DEFAULT_TTL_SEC,
@@ -18,13 +19,152 @@ import {
 	waitingOn,
 	leaseOf,
 	decorate,
+	decorateMember,
 	requireTask,
 	requireLease,
+	requireMember,
+	hasMembers,
 	locksAvailable,
 	boardEnabled,
 	capacityCheck,
 } from "../state.mjs";
 import { runWrite, syncTaskWaiting } from "../tx.mjs";
+import { heartbeatMemberInTx } from "./member-run.mjs";
+
+function performMemberClaim(db, { task, member, env, now, host, input, pid, proc, ttlSec, sessionId, owner, force }) {
+	if (!["todo", "doing"].includes(task.state)) {
+		return stateError("invalid-state", `task ${task.id} is ${task.state}, not claimable`);
+	}
+	if (!boardEnabled(db, task.board)) return stateError("board-disabled", `board ${task.board} is disabled`);
+	if (task.archived_at) return stateError("task-archived", `task ${task.id} is archived (rotated); not claimable`);
+	if (task.expires_at && Date.parse(task.expires_at) <= now && !force) {
+		return stateError(
+			"task-stale",
+			`task ${task.id} expired at ${task.expires_at} (stale; renew with taskboard update ${task.id} --expires-at <when>)`,
+		);
+	}
+	const waiting = waitingOn(db, task.id);
+	if (waiting.length > 0) {
+		return stateError("deps-unmet", `dependencies not done: ${waiting.map((w) => w.id).join(",")}`, { waiting });
+	}
+	if (member.state !== "todo") {
+		return stateError("member-not-ready", `member ${member.member_id} is ${member.state}, not claimable`);
+	}
+	const capErr = capacityCheck(db, env, task.board, null, force === true);
+	if (capErr) return capErr;
+	const locks = parseLocksJson(task.locks_json);
+	const acquireLocks = task.state === "todo";
+	if (acquireLocks) {
+		const lockCheck = locksAvailable(db, locks);
+		if (!lockCheck.ok) {
+			return stateError("lock-busy", `resource ${lockCheck.resource} busy (${lockCheck.used}/${lockCheck.cap})`, { lock: lockCheck });
+		}
+	}
+	const token = crypto.randomBytes(16).toString("hex");
+	const memberAttempt = Number(member.attempt) + 1;
+	const expiresAt = iso(now + ttlSec * 1000);
+	const memberChanged = db
+		.prepare(
+			`UPDATE task_members SET state = 'doing', attempt = ?, token = ?, owner = ?, session_id = ?, pid = ?, proc_start = ?,
+			 host = ?, claimed_at = ?, heartbeat_at = ?, expires_at = ?, ttl_sec = ?, updated_at = ?, version = version + 1
+			 WHERE task_id = ? AND member_id = ? AND state = 'todo' AND version = ?`,
+		)
+		.run(
+			memberAttempt,
+			token,
+			owner,
+			sessionId,
+			pid,
+			proc ?? null,
+			host,
+			iso(now),
+			iso(now),
+			expiresAt,
+			ttlSec,
+			iso(now),
+			task.id,
+			member.member_id,
+			member.version,
+		);
+	if (memberChanged.changes !== 1) return stateError("claim-race", "member slot changed concurrently");
+	let taskAttempt = Number(task.attempt);
+	if (task.state === "todo") {
+		taskAttempt = taskAttempt + 1;
+		const changed = db
+			.prepare(
+				"UPDATE tasks SET state = 'doing', attempt = ?, version = version + 1, updated_at = ?, queue_reason = NULL WHERE id = ? AND version = ?",
+			)
+			.run(taskAttempt, iso(now), task.id, task.version);
+		if (changed.changes !== 1) return stateError("claim-race", "task changed concurrently");
+		for (const lock of locks) {
+			db.prepare("INSERT INTO resource_locks(resource, task_id, token, amount) VALUES (?,?,?,?)").run(
+				lock.resource,
+				task.id,
+				token,
+				lock.amount,
+			);
+		}
+	} else {
+		db.prepare("UPDATE tasks SET updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), task.id);
+	}
+	appendEvent(db, {
+		now,
+		board: task.board,
+		taskId: task.id,
+		attempt: memberAttempt,
+		event: "member.claim",
+		actor: owner,
+		memberId: member.member_id,
+		detail: { owner, sessionId, ttlSec, locks: acquireLocks ? locks : [], memberId: member.member_id, attempt: memberAttempt, taskAttempt },
+	});
+	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+	const freshMember = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(task.id, member.member_id);
+	return {
+		ok: true,
+		task: decorate(db, fresh, { now }),
+		token,
+		attempt: memberAttempt,
+		ttlSec,
+		memberId: member.member_id,
+		member: decorateMember(freshMember),
+	};
+}
+
+function pickMemberSlot(db, { env, now, cwdReal, role, board, force }) {
+	const args = [cwdReal];
+	let sql = `SELECT m.task_id AS task_id, m.member_id AS member_id
+		FROM task_members m JOIN tasks t ON t.id = m.task_id
+		WHERE m.cwd = ? AND m.state = 'todo' AND t.state IN ('todo','doing') AND t.archived_at IS NULL`;
+	if (role) {
+		sql += " AND m.role = ?";
+		args.push(String(role));
+	}
+	if (board) {
+		sql += " AND t.board = ?";
+		args.push(String(board));
+	}
+	sql +=
+		" ORDER BY t.priority DESC, CASE t.level WHEN 'p0' THEN 0 WHEN 'p1' THEN 1 WHEN 'p2' THEN 2 WHEN 'p3' THEN 3 ELSE 9 END ASC, t.seq ASC, m.member_id ASC";
+	const candidates = db.prepare(sql).all(...args);
+	for (const candidate of candidates) {
+		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(candidate.task_id);
+		if (!task) continue;
+		if (!boardEnabled(db, task.board)) continue;
+		const expiresMs = task.expires_at ? Date.parse(task.expires_at) : Number.NaN;
+		if (Number.isFinite(expiresMs) && expiresMs <= now && force !== true) continue;
+		if (waitingOn(db, task.id).length > 0) continue;
+		if (task.state === "todo") {
+			const locks = parseLocksJson(task.locks_json);
+			if (!locksAvailable(db, locks).ok) continue;
+		}
+		const capErr = capacityCheck(db, env, task.board, null, force === true);
+		if (capErr) return { error: capErr };
+		const member = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(task.id, candidate.member_id);
+		if (!member || member.state !== "todo") continue;
+		return { task, member: { ...member } };
+	}
+	return { task: null };
+}
 
 export function claimTask(input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
@@ -46,6 +186,33 @@ export function claimTask(input = {}, opts = {}) {
 				pid = Number.isInteger(candidate) ? candidate : process.pid;
 			}
 			const proc = pid === null ? undefined : (input.procStart ?? (pid === process.pid ? procStart(process.pid) : undefined));
+			const memberIdInput = input.member === undefined || input.member === null ? "" : String(input.member).trim();
+
+			// 显式成员槽领取：claim <taskId> --member <id>。
+			if (memberIdInput) {
+				if (!input.id) return inputError("invalid-input", "claim --member requires a task id");
+				const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(input.id);
+				if (!row) return stateError("task-not-found", `task not found: ${input.id}`);
+				if (!hasMembers(db, row.id)) return inputError("member-unknown", `task ${row.id} has no member slots`);
+				const found = requireMember(db, row.id, memberIdInput);
+				if (found.error) return found.error;
+				const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? null;
+				const owner = input.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
+				return performMemberClaim(db, {
+					task: row,
+					member: found.member,
+					env,
+					now,
+					host,
+					input,
+					pid,
+					proc,
+					ttlSec,
+					sessionId,
+					owner,
+					force: input.force === true,
+				});
+			}
 
 			let task;
 			let reservation = null;
@@ -55,6 +222,7 @@ export function claimTask(input = {}, opts = {}) {
 				if (input.id && input.id !== res.task_id) return stateError("reservation-invalid", "reservation belongs to another task");
 				const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(res.task_id);
 				if (!row) return stateError("task-not-found", `task not found: ${res.task_id}`);
+				if (hasMembers(db, row.id)) return stateError("member-required", `task ${row.id} has member slots; claim with --member <id>`);
 				if (row.state !== "reserved") return stateError("reservation-invalid", `task ${row.id} is ${row.state}, not reserved`);
 				if (Date.parse(res.expires_at) <= now) return stateError("reservation-invalid", "reservation expired");
 				reservation = res;
@@ -62,18 +230,23 @@ export function claimTask(input = {}, opts = {}) {
 			} else if (input.id) {
 				const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(input.id);
 				if (!row) return stateError("task-not-found", `task not found: ${input.id}`);
+				if (hasMembers(db, row.id)) {
+					return stateError("member-required", `task ${row.id} has member slots; claim with --member <id>`);
+				}
 				if (row.state === "reserved") return stateError("task-reserved", `task ${row.id} is reserved for a dispatched worker`);
 				task = row;
 			} else {
 				let board = input.board;
-				if (!board && input.cwd) {
+				let cwdReal = null;
+				if (input.cwd) {
 					try {
-						board = boardForCwd(input.cwd);
+						board = board ?? boardForCwd(input.cwd);
+						cwdReal = realCwd(input.cwd);
 					} catch (error) {
-						return inputError("invalid-cwd", String(error?.message ?? error));
+						if (!input.board) return inputError("invalid-cwd", String(error?.message ?? error));
 					}
 				}
-				const where = ["state = 'todo'"];
+				const where = ["state = 'todo'", "NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = tasks.id)"];
 				const args = [];
 				if (board) {
 					where.push("board = ?");
@@ -83,9 +256,7 @@ export function claimTask(input = {}, opts = {}) {
 					where.push("role = ?");
 					args.push(String(input.role));
 				}
-				const rows = db
-					.prepare(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY ${ORDER_SQL}`)
-					.all(...args);
+				const rows = db.prepare(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY ${ORDER_SQL}`).all(...args);
 				const capErr = capacityCheck(db, env, board ?? rows[0]?.board ?? "", null, input.force === true);
 				if (capErr && rows.length > 0) return capErr;
 				for (const row of rows) {
@@ -97,6 +268,35 @@ export function claimTask(input = {}, opts = {}) {
 					if (!locksAvailable(db, locks).ok) continue;
 					task = row;
 					break;
+				}
+				if (!task && cwdReal) {
+					const found = pickMemberSlot(db, {
+						env,
+						now,
+						cwdReal,
+						role: input.role,
+						board: input.board ?? null,
+						force: input.force === true,
+					});
+					if (found.error) return found.error;
+					if (found.task) {
+						const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? null;
+						const owner = input.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
+						return performMemberClaim(db, {
+							task: found.task,
+							member: found.member,
+							env,
+							now,
+							host,
+							input,
+							pid,
+							proc,
+							ttlSec,
+							sessionId,
+							owner,
+							force: input.force === true,
+						});
+					}
 				}
 				if (!task) return stateError("no-ready", "no claimable task ready");
 			}
@@ -191,6 +391,9 @@ export function heartbeatTask(id, token, opts = {}) {
 	try {
 		const result = runWrite(db, env, now, (pending) => {
 			reapInTx(db, { now, host, notifications: pending });
+			if (opts.member !== undefined && opts.member !== null && String(opts.member).trim() !== "") {
+				return heartbeatMemberInTx(db, { id, memberId: String(opts.member).trim(), token, ttl: opts.ttl, now });
+			}
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const leaseAns = requireLease(db, found.task, token);
@@ -209,4 +412,3 @@ export function heartbeatTask(id, token, opts = {}) {
 		if (own) db.close();
 	}
 }
-

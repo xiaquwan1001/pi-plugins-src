@@ -136,13 +136,31 @@ function pumpBatchMax(env) {
 }
 
 function activeCounts(db, board) {
-	const boardRow = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE board = ? AND state IN ('doing','reserved')").get(board);
-	const globalRow = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state IN ('doing','reserved')").get();
-	return { board: Number(boardRow.n), global: Number(globalRow.n) };
+	// 活跃工作单元 = 旧单方任务租约/预占 + 成员槽（doing/reserved）；单方任务口径不变。
+	const boardLegacy = db
+		.prepare(
+			"SELECT COUNT(*) AS n FROM tasks t WHERE t.board = ? AND t.state IN ('doing','reserved') AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
+		)
+		.get(board);
+	const boardSlots = db
+		.prepare("SELECT COUNT(*) AS n FROM task_members m JOIN tasks t ON t.id = m.task_id WHERE t.board = ? AND m.state IN ('doing','reserved')")
+		.get(board);
+	const globalLegacy = db
+		.prepare(
+			"SELECT COUNT(*) AS n FROM tasks t WHERE t.state IN ('doing','reserved') AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
+		)
+		.get();
+	const globalSlots = db.prepare("SELECT COUNT(*) AS n FROM task_members m WHERE m.state IN ('doing','reserved')").get();
+	return { board: Number(boardLegacy.n) + Number(boardSlots.n), global: Number(globalLegacy.n) + Number(globalSlots.n) };
 }
 
 function readyTasks(db) {
-	const rows = db.prepare("SELECT * FROM tasks WHERE state = 'todo' ORDER BY priority DESC, seq ASC").all();
+	// pump 暂只派发单方任务；多方任务（有 task_members 行）由各仓手动 `claim --cwd/--member` 领取。
+	const rows = db
+		.prepare(
+			"SELECT * FROM tasks WHERE state = 'todo' AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = tasks.id) ORDER BY priority DESC, seq ASC",
+		)
+		.all();
 	const out = [];
 	for (const row of rows) {
 		if (!boardEnabled(db, row.board)) continue;

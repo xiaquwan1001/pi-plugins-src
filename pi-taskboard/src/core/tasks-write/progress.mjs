@@ -12,6 +12,7 @@ import {
 	requireLease,
 } from "../state.mjs";
 import { defaults, runWrite } from "../tx.mjs";
+import { progressMemberInTx } from "./member-run.mjs";
 
 function progressInner(db, id, token, input, ctx) {
 	const { now } = ctx;
@@ -56,8 +57,12 @@ export function progressTask(id, token, input = {}, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
+		const memberId = opts.member ?? input.member;
 		return runWrite(db, env, now, (pending) => {
 			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
+			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
+				return progressMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, now });
+			}
 			return progressInner(db, id, token, input, defaults({ env, now }));
 		});
 	} finally {

@@ -46,7 +46,7 @@ export default function (pi: ExtensionAPI) {
 		description:
 			"Mechanical task claim board (SQLite queue): atomic lease claims with fencing tokens, dependency gates, resource mutexes, levels/expiry/archive and pointer files. " +
 			"Any session can create/claim; no orchestrator role. " +
-			"Actions: create/list/show/update/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/config/rotate/index/brief/reap. " +
+			"Actions: create/list/show/update/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/member/resource/config/rotate/index/brief/reap. " +
 			"Full usage: `taskboard --help` or `/board`.",
 		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
 		exposure: "deferred",
@@ -72,6 +72,7 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("retry"),
 				Type.Literal("cancel"),
 				Type.Literal("dep"),
+				Type.Literal("member"),
 				Type.Literal("resource"),
 				Type.Literal("config"),
 				Type.Literal("brief"),
@@ -135,6 +136,9 @@ export default function (pi: ExtensionAPI) {
 			all: Type.Optional(Type.Boolean()),
 			depAction: Type.Optional(Type.String({ description: "dep: add | rm" })),
 			depId: Type.Optional(Type.String({ description: "dep: other task id" })),
+			member: Type.Optional(Type.String({ description: "member slot id" })),
+			members: Type.Optional(Type.String({ description: "create: members JSON array" })),
+			memberAction: Type.Optional(Type.String({ description: "member: add | rm | list" })),
 			resource: Type.Optional(Type.String()),
 			capacity: Type.Optional(Type.Number()),
 			resourceAction: Type.Optional(Type.String({ description: "resource: set | list" })),
@@ -168,6 +172,7 @@ export default function (pi: ExtensionAPI) {
 								role: params.role,
 								deps: params.deps,
 								locks: params.locks,
+								members: params.members,
 								priority: params.priority,
 								level: params.level,
 								dueAt: params.dueAt,
@@ -246,6 +251,7 @@ export default function (pi: ExtensionAPI) {
 									role: params.role,
 									ttl: params.ttl,
 									reserve: params.reserve,
+									member: params.member,
 									force: params.force === true,
 									pid: identity.pid,
 									sessionId: identity.sessionId,
@@ -259,11 +265,11 @@ export default function (pi: ExtensionAPI) {
 						break;
 					}
 					case "heartbeat":
-						result = core.heartbeatTask(params.id, params.token, { env, now, ttl: params.ttl });
+						result = core.heartbeatTask(params.id, params.token, { env, now, ttl: params.ttl, member: params.member });
 						break;
 					case "progress":
 					case "note":
-						result = core.progressTask(params.id, params.token, { percent: params.percent, note: params.note }, { env, now });
+						result = core.progressTask(params.id, params.token, { percent: params.percent, note: params.note }, { env, now, member: params.member });
 						break;
 					case "done":
 						result = core.completeTask(
@@ -277,7 +283,7 @@ export default function (pi: ExtensionAPI) {
 								notifySession: params.notifySession,
 								notifyLabel: params.notifyLabel,
 							},
-							{ env, now },
+							{ env, now, member: params.member },
 						);
 						break;
 					case "fail":
@@ -285,7 +291,7 @@ export default function (pi: ExtensionAPI) {
 							params.id,
 							params.token,
 							{ error: params.error ?? params.summary, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
-							{ env, now },
+							{ env, now, member: params.member },
 						);
 						break;
 					case "block":
@@ -293,11 +299,11 @@ export default function (pi: ExtensionAPI) {
 							params.id,
 							params.token,
 							{ needs: params.needs, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
-							{ env, now },
+							{ env, now, member: params.member },
 						);
 						break;
 					case "release":
-						result = core.releaseTask(params.id, params.token, { env, now });
+						result = core.releaseTask(params.id, params.token, { env, now, member: params.member });
 						break;
 					case "promote":
 						result = core.promoteTask(params.id, { env, now, actor: identity.owner });
@@ -313,17 +319,40 @@ export default function (pi: ExtensionAPI) {
 							params.id,
 							{
 								token: params.token,
+								member: params.member,
 								owner: identity.owner,
 								force: params.force === true,
 								notifySession: params.notifySession,
 								notifyLabel: params.notifyLabel,
 							},
-							{ env, now },
+							{ env, now, member: params.member },
 						);
 						break;
 					case "dep":
 						result = core.depTask(params.id, params.depId, params.depAction ?? "add", { env, now, actor: identity.owner });
 						break;
+					case "member": {
+						const sub = params.memberAction ?? "list";
+						if (sub === "add") {
+							result = core.addTaskMember(
+								params.id,
+								params.member,
+								{
+									cwd: params.cwd,
+									role: params.role,
+									acceptance: params.acceptance,
+									locks: params.locks,
+									maxAttempts: params.maxAttempts,
+								},
+								{ env, now, actor: identity.owner },
+							);
+						} else if (sub === "rm") {
+							result = core.removeTaskMember(params.id, params.member, { env, now, actor: identity.owner });
+						} else {
+							result = core.listTaskMembers(params.id, { env, now });
+						}
+						break;
+					}
 					case "resource":
 						if (params.resourceAction === "set" || params.resource) {
 							result = core.setResourceCapacity(params.resource, params.capacity, { env, now });
@@ -367,6 +396,11 @@ export default function (pi: ExtensionAPI) {
 						? result.resources.map((r: any) => `${r.resource} used=${r.used}/${r.capacity}`).join("\n") || "(no resources)"
 						: `resource ${result.resource} capacity=${result.capacity}`;
 				else if (params.action === "create") text = `created ${result.task.id} state=${result.task.state} board=${result.task.board}`;
+				else if (params.action === "member") {
+					text = Array.isArray(result.members)
+						? result.members.map((m: any) => `${m.member_id} state=${m.state} attempt=${m.attempt} cwd=${m.cwd}`).join("\n") || "(no members)"
+						: `member ${result.memberId} ${result.removed ? "removed" : "added"} task=${result.task.id}`;
+				}
 				else if (["heartbeat"].includes(params.action)) text = `heartbeat ${result.id} attempt=${result.attempt} expires=${result.expiresAt}`;
 				else if (params.action === "config") text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}`;
 				else if (params.action === "rotate") text = `rotated ${result.count}${result.count ? `: ${result.rotated.join(", ")}` : ""}`;

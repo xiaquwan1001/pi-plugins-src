@@ -12,6 +12,9 @@ import { nextMarkerDir, realCwd } from "../paths.mjs";
 
 export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
 export const TERMINAL = new Set(["done", "failed", "cancelled"]);
+export const MEMBER_STATES = ["todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
+export const MEMBER_TERMINAL = new Set(["done", "failed", "cancelled"]);
+export const MEMBER_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,31}$/;
 export const ROLES = ["worker", "researcher", "reviewer"];
 export const LEVELS = ["p0", "p1", "p2", "p3"];
 export const DEFAULT_LEVEL = "p2";
@@ -25,6 +28,7 @@ export const LIMITS = {
 	summaryLines: 6,
 	roleChars: 32,
 	lockKeyMax: 64,
+	membersMax: 8,
 };
 export const DEFAULT_TTL_SEC = 30 * 60;
 const RESERVATION_TTL_SEC = 5 * 60;
@@ -190,8 +194,8 @@ export function parseLockSpecs(list) {
 	return { locks: [...merged.values()] };
 }
 
-export function appendEvent(db, { now, board, taskId, attempt, event, actor, detail }) {
-	db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail) VALUES (?,?,?,?,?,?,?)").run(
+export function appendEvent(db, { now, board, taskId, attempt, event, actor, detail, memberId }) {
+	db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail, member_id) VALUES (?,?,?,?,?,?,?,?)").run(
 		iso(now),
 		board ?? null,
 		taskId ?? null,
@@ -199,6 +203,7 @@ export function appendEvent(db, { now, board, taskId, attempt, event, actor, det
 		event,
 		actor ?? null,
 		detail === undefined ? null : JSON.stringify(detail),
+		memberId ?? null,
 	);
 }
 
@@ -254,6 +259,52 @@ export function notifyOfTask(db, taskId) {
 	return { session: row?.session ?? null, label: row?.label ?? null };
 }
 
+export function memberRows(db, taskId) {
+	return db.prepare("SELECT * FROM task_members WHERE task_id = ? ORDER BY member_id").all(taskId).map((r) => ({ ...r }));
+}
+
+export function hasMembers(db, taskId) {
+	return Boolean(db.prepare("SELECT 1 AS x FROM task_members WHERE task_id = ? LIMIT 1").get(taskId));
+}
+
+export function parseMemberResult(row) {
+	if (!row?.result_json) return null;
+	try {
+		const parsed = JSON.parse(row.result_json);
+		return parsed && typeof parsed === "object" ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
+/** 成员读模型：永不回显 token/last_token/reserve_token（即使 withToken 也剥，本次 token 只在 claim 顶层返回）。 */
+export function decorateMember(row) {
+	if (!row) return undefined;
+	const m = { ...row };
+	delete m.token;
+	delete m.last_token;
+	delete m.reserve_token;
+	delete m.result_json;
+	m.checkpoints = parseCheckpointsJson(m.checkpoints_json);
+	delete m.checkpoints_json;
+	const parsed = parseMemberResult(row);
+	m.gate = parsed?.gate ?? null;
+	m.summary = parsed?.summary ?? null;
+	m.evidence = Array.isArray(parsed?.evidence) ? parsed.evidence : [];
+	m.artifacts = Array.isArray(parsed?.artifacts) ? parsed.artifacts : [];
+	return m;
+}
+
+export function membersSummary(db, taskId) {
+	const rows = memberRows(db, taskId);
+	return {
+		rows,
+		total: rows.length,
+		done: rows.filter((r) => r.state === "done").length,
+		open: rows.filter((r) => !MEMBER_TERMINAL.has(r.state)).length,
+	};
+}
+
 export function decorate(db, row, { withToken = false, now = Date.now() } = {}) {
 	if (!row) return undefined;
 	const t = { ...row };
@@ -289,15 +340,25 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 			/* 坏 result_json 不影响读任务 */
 		}
 	}
-	const lease = leaseOf(db, t.id);
-	if (lease) {
-		const { token, ...withoutToken } = lease;
-		t.lease = withToken ? lease : withoutToken;
-	}
-	const res = reservationOf(db, t.id);
-	if (res) {
-		const { token, brief, ...withoutSecret } = res;
-		t.reservation = withToken ? res : withoutSecret;
+	const memberSummary = membersSummary(db, t.id);
+	if (memberSummary.total > 0) {
+		// 多方任务：任务级无 lease/reservation；只增量注入 members*，旧单方任务的 JSON 形状不变。
+		t.is_multi = true;
+		t.members_total = memberSummary.total;
+		t.members_done = memberSummary.done;
+		t.members_open = memberSummary.open;
+		t.members = memberSummary.rows.map(decorateMember);
+	} else {
+		const lease = leaseOf(db, t.id);
+		if (lease) {
+			const { token, ...withoutToken } = lease;
+			t.lease = withToken ? lease : withoutToken;
+		}
+		const res = reservationOf(db, t.id);
+		if (res) {
+			const { token, brief, ...withoutSecret } = res;
+			t.reservation = withToken ? res : withoutSecret;
+		}
 	}
 	return t;
 }
@@ -310,6 +371,9 @@ export function requireTask(db, id) {
 }
 
 export function requireLease(db, task, token) {
+	if (hasMembers(db, task.id)) {
+		return { error: stateError("member-required", `task ${task.id} has member slots; pass --member <id>`) };
+	}
 	const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id);
 	if (!lease || !token || lease.token !== token) {
 		return { error: stateError("invalid-token", `invalid or stale token for task ${task.id}`) };
@@ -317,6 +381,28 @@ export function requireLease(db, task, token) {
 	if (task.state !== "doing") return { error: stateError("invalid-state", `task ${task.id} is ${task.state}, not doing`) };
 	if (task.attempt !== lease.attempt) return { error: stateError("invalid-token", `stale attempt for task ${task.id}`) };
 	return { lease };
+}
+
+export function requireMember(db, taskId, memberId) {
+	if (!memberId) return { error: inputError("member-required", `task ${taskId} requires --member <id>`) };
+	const row = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(taskId, String(memberId));
+	if (!row) return { error: inputError("member-unknown", `member ${memberId} not found on task ${taskId}`) };
+	return { member: { ...row } };
+}
+
+export function requireMemberLease(db, task, memberId, token) {
+	const found = requireMember(db, task.id, memberId);
+	if (found.error) return found;
+	const member = found.member;
+	if (token && member.token && member.token === token) {
+		if (task.state !== "doing") return { error: stateError("invalid-state", `task ${task.id} is ${task.state}, not doing`) };
+		if (member.state !== "doing") return { error: stateError("invalid-state", `member ${memberId} is ${member.state}, not doing`) };
+		return { member };
+	}
+	if (token && member.last_token === token && (member.state === "done" || member.state === "failed")) {
+		return { error: stateError("invalid-state", `task ${task.id} / member ${memberId} is already ${member.state}`) };
+	}
+	return { error: stateError("invalid-token", `invalid or stale token for member ${memberId} of task ${task.id}`) };
 }
 
 function resourceUsage(db, resource) {
@@ -358,14 +444,25 @@ function globalMaxParallel(env) {
 }
 
 function activeCounts(db, board, excludeTaskId = null) {
+	// 活跃工作单元 = 旧单方任务租约/预占 + 成员槽（doing/reserved）。单方任务恒为 1，旧口径不变。
 	const exclude = excludeTaskId ?? "";
-	const boardRow = db
-		.prepare("SELECT COUNT(*) AS n FROM tasks WHERE board = ? AND state IN ('doing','reserved') AND id != ?")
+	const boardLegacy = db
+		.prepare(
+			"SELECT COUNT(*) AS n FROM tasks t WHERE t.board = ? AND t.state IN ('doing','reserved') AND t.id != ? AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
+		)
 		.get(board, exclude);
-	const globalRow = db
-		.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state IN ('doing','reserved') AND id != ?")
+	const boardSlots = db
+		.prepare(
+			"SELECT COUNT(*) AS n FROM task_members m JOIN tasks t ON t.id = m.task_id WHERE t.board = ? AND m.state IN ('doing','reserved')",
+		)
+		.get(board);
+	const globalLegacy = db
+		.prepare(
+			"SELECT COUNT(*) AS n FROM tasks t WHERE t.state IN ('doing','reserved') AND t.id != ? AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
+		)
 		.get(exclude);
-	return { board: Number(boardRow.n), global: Number(globalRow.n) };
+	const globalSlots = db.prepare("SELECT COUNT(*) AS n FROM task_members m WHERE m.state IN ('doing','reserved')").get();
+	return { board: Number(boardLegacy.n) + Number(boardSlots.n), global: Number(globalLegacy.n) + Number(globalSlots.n) };
 }
 
 export function capacityCheck(db, env, board, excludeTaskId, force) {

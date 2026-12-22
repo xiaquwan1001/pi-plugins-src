@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -102,6 +102,43 @@ CREATE TABLE IF NOT EXISTS events (
 	detail TEXT
 );
 
+CREATE TABLE IF NOT EXISTS task_members (
+	task_id TEXT NOT NULL,
+	member_id TEXT NOT NULL,
+	cwd TEXT NOT NULL,
+	role TEXT NOT NULL DEFAULT 'worker',
+	acceptance TEXT NOT NULL DEFAULT '',
+	state TEXT NOT NULL DEFAULT 'todo',
+	attempt INTEGER NOT NULL DEFAULT 0,
+	max_attempts INTEGER NOT NULL DEFAULT 3,
+	token TEXT UNIQUE,
+	last_token TEXT,
+	owner TEXT,
+	session_id TEXT,
+	pid INTEGER,
+	proc_start TEXT,
+	host TEXT,
+	claimed_at TEXT,
+	heartbeat_at TEXT,
+	expires_at TEXT,
+	ttl_sec INTEGER,
+	reserve_token TEXT UNIQUE,
+	reserve_expires_at TEXT,
+	queue_reason TEXT,
+	progress INTEGER NOT NULL DEFAULT 0,
+	progress_note TEXT,
+	checkpoints_json TEXT NOT NULL DEFAULT '[]',
+	needs TEXT,
+	result_json TEXT,
+	finished_at TEXT,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	version INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (task_id, member_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_members_state ON task_members(state, cwd);
+CREATE INDEX IF NOT EXISTS idx_task_members_cwd ON task_members(cwd, state);
+
 CREATE TABLE IF NOT EXISTS board_config (
 	board TEXT PRIMARY KEY,
 	max_parallel INTEGER NOT NULL DEFAULT 0,
@@ -166,7 +203,7 @@ function addColumnIfMissing(db, table, column, definition) {
 	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-/** v1 -> v4 增量迁移：只加列（level/due_at/expires_at/progress_note/checkpoints_json/archived_at/acceptance + board_config.pointer_file），旧行保持可读；重复执行幂等。 */
+/** v1 -> v6 增量迁移：只加列（level/due_at/expires_at/progress_note/checkpoints_json/archived_at/acceptance + board_config.pointer_file），旧行保持可读；重复执行幂等。 */
 function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "acceptance", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");
@@ -176,6 +213,7 @@ function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "checkpoints_json", "TEXT NOT NULL DEFAULT '[]'");
 	addColumnIfMissing(db, "tasks", "archived_at", "TEXT");
 	addColumnIfMissing(db, "board_config", "pointer_file", "TEXT");
+	addColumnIfMissing(db, "events", "member_id", "TEXT");
 }
 
 export function closeDb(db) {

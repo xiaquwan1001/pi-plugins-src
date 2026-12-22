@@ -15,6 +15,7 @@ import {
 	validateNotifyOverride,
 } from "../state.mjs";
 import { defaults, runWrite } from "../tx.mjs";
+import { doneMemberInTx, failMemberInTx, blockMemberInTx } from "./member-run.mjs";
 
 function finishInner(db, id, token, input, ctx, mode, pending = []) {
 	const { now, host } = ctx;
@@ -107,9 +108,20 @@ export function completeTask(id, token, input = {}, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return runWrite(db, env, now, (pending) =>
-			finishInner(db, id, token, input, defaults({ env, now, host: opts.host ?? hostName() }), "done", pending),
-		);
+		const memberId = opts.member ?? input.member;
+		const ctx = defaults({ env, now, host: opts.host ?? hostName() });
+		return runWrite(db, env, now, (pending) => {
+			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
+				reapInTx(db, { now, host: ctx.host, notifications: pending });
+				const found = requireTask(db, id);
+				if (found.error) return found.error;
+				const mid = String(memberId).trim();
+					const memberRow = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(id, mid);
+				if (!memberRow) return inputError("member-unknown", `member ${mid} not found on task ${id}`);
+				return doneMemberInTx(db, { id, memberRow: { ...memberRow }, memberId: mid, token, input, ctx, pending });
+			}
+			return finishInner(db, id, token, input, ctx, "done", pending);
+		});
 	} finally {
 		if (own) db.close();
 	}
@@ -123,9 +135,20 @@ export function failTask(id, token, input = {}, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return runWrite(db, env, now, (pending) =>
-			finishInner(db, id, token, input, defaults({ env, now, host: opts.host ?? hostName() }), "fail", pending),
-		);
+		const memberId = opts.member ?? input.member;
+		const ctx = defaults({ env, now, host: opts.host ?? hostName() });
+		return runWrite(db, env, now, (pending) => {
+			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
+				reapInTx(db, { now, host: ctx.host, notifications: pending });
+				const found = requireTask(db, id);
+				if (found.error) return found.error;
+				const mid = String(memberId).trim();
+				const memberRow = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(id, mid);
+				if (!memberRow) return inputError("member-unknown", `member ${mid} not found on task ${id}`);
+				return failMemberInTx(db, { id, memberRow: { ...memberRow }, memberId: mid, token, input, ctx, pending });
+				}
+			return finishInner(db, id, token, input, ctx, "fail", pending);
+		});
 	} finally {
 		if (own) db.close();
 	}
@@ -139,8 +162,13 @@ export function blockTask(id, token, input = {}, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
+		const memberId = opts.member ?? input.member;
+		const ctx = defaults({ env, now, host: opts.host ?? hostName() });
 		return runWrite(db, env, now, (pending) => {
-			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
+			reapInTx(db, { now, host: ctx.host, notifications: pending });
+			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
+				return blockMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, ctx, pending });
+			}
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const leaseAns = requireLease(db, found.task, token);

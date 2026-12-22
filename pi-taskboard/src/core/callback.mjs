@@ -40,6 +40,19 @@ export const CALLBACK_EVENT_MAP = {
 	"lease.reaped": "task.released",
 	"lease.reaped.blocked": "task.blocked",
 	"reservation.expired": "task.released",
+	"member.reserved": "task.member.reserved",
+	"member.claim": "task.member.claimed",
+	"member.progress": "task.member.progressed",
+	"member.checkpoints": "task.member.progressed",
+	"member.note": "task.member.progressed",
+	"member.done": "task.member.done",
+	"member.failed": "task.member.failed",
+	"member.blocked": "task.member.blocked",
+	"member.release": "task.member.released",
+	"member.reaped": "task.member.released",
+	"member.reaped.blocked": "task.member.blocked",
+	"member.reservation.expired": "task.member.released",
+	"member.cancelled": "task.member.released",
 };
 
 export function mapCallbackEvent(rawEvent) {
@@ -365,6 +378,7 @@ function dispatchRow(db, { env, row, config, now, spawnFn }) {
 		board,
 		task: taskRow ? snapshotTask(taskRow) : null,
 		actor: row.actor ?? null,
+		...(row.member_id ? { memberId: row.member_id } : {}),
 		detail: parseDetail(row.detail),
 	});
 	if (config.errors.length > 0) {

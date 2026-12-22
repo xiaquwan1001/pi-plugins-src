@@ -60,6 +60,25 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 	const nowIso = iso(now);
 	const rows = loadTaskRows(db, board);
 	const stateById = loadAllStates(db); // 依赖可能跨 board，状态表用全库（与 listTasks/brief 同口径）
+	const memberStats = new Map();
+	try {
+		for (const r of db
+			.prepare(
+				`SELECT task_id, COUNT(*) AS total,
+				 SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END) AS done,
+				 SUM(CASE WHEN state NOT IN ('done','failed','cancelled') THEN 1 ELSE 0 END) AS open
+				 FROM task_members GROUP BY task_id`,
+			)
+			.all()) {
+			memberStats.set(r.task_id, { total: Number(r.total), done: Number(r.done), open: Number(r.open) });
+		}
+	} catch {
+		/* 旧库/无表忽略：指针输出保持字节不变 */
+	}
+	const memberSuffix = (id) => {
+		const s = memberStats.get(id);
+		return s ? ` · members=${s.done}/${s.total} open=${s.open}` : "";
+	};
 	const active = rows.filter((r) => !r.archived_at);
 	const archived = rows.filter((r) => r.archived_at);
 	const terminal = (r) => TERMINAL.has(r.state);
@@ -116,7 +135,7 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
 		const acc = String(r.acceptance ?? "").trim() ? ` · 验收=${oneLine(r.acceptance, 80)}` : " · 验收=【缺】";
 		lines.push(
-			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${note}`,
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${oneLine(r.title, 100)}${memberSuffix(r.id)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${note}`,
 		);
 	}
 	lines.push("");
@@ -128,7 +147,7 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
 		const acc = String(r.acceptance ?? "").trim() ? ` · 验收=${oneLine(r.acceptance, 80)}` : " · 验收=【缺】";
 		lines.push(
-			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${r.state} ${Number(r.progress ?? 0)}% ${oneLine(r.title, 100)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${needs}${note}`,
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${r.state} ${Number(r.progress ?? 0)}% ${oneLine(r.title, 100)}${memberSuffix(r.id)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${needs}${note}`,
 		);
 	}
 	lines.push("");
@@ -150,7 +169,7 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 		} catch {
 			/* ignore */
 		}
-		lines.push(`- ${r.id} [${r.level ?? "p2"}] done${gate}${r.finished_at ? ` ${r.finished_at}` : ""} ${oneLine(r.title, 100)}${summary}`);
+		lines.push(`- ${r.id} [${r.level ?? "p2"}] done${gate}${r.finished_at ? ` ${r.finished_at}` : ""} ${oneLine(r.title, 100)}${memberSuffix(r.id)}${summary}`);
 	}
 	lines.push(POINTER_END);
 	return lines.join("\n");

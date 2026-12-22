@@ -77,6 +77,15 @@ export PI_TASKBOARD_CALLBACKS='[
 | `release` / `lease.reaped` / `reservation.expired` | `task.released` |
 | `unblock` / `retry` | `task.reopened` |
 | `cancelled` | `task.cancelled` |
+| `member.reserved` | `task.member.reserved` |
+| `member.claim` | `task.member.claimed` |
+| `member.progress` / `member.checkpoints` / `member.note` | `task.member.progressed` |
+| `member.done` | `task.member.done` |
+| `member.failed` | `task.member.failed` |
+| `member.blocked` / `member.reaped.blocked` | `task.member.blocked` |
+| `member.release` / `member.reaped` / `member.reservation.expired` / `member.cancelled` | `task.member.released` |
+
+（`member.add` / `member.rm` / `member.reset` / `member.unblock` / `member.spawn*` 仅审计不投递；单方任务不产生任何 `member.*` 事件。多方任务的 `task.claimed` / `task.done` / `task.failed` / `task.blocked` / `task.cancelled` 只在任务级聚合终态/blocked 发一次，不按槽重复。）
 
 幂等重放（如 `done` 同 token 重放返回 `idempotent_replay:true`）不写新 event ⇒ **不重复投递**。
 
@@ -117,6 +126,9 @@ export PI_TASKBOARD_CALLBACKS='[
   "detail": { "gate": "unverified", "summary": "all green" }
 }
 ```
+
+成员槽事件（`rawEvent` 以 `member.` 开头）额外带顶层 `memberId`（取 `events.member_id`，schema v6 增量列）；
+任务级事件（旧单方任务与多方任务聚合终态）不带 `memberId`。
 
 - `id` 与请求头 `X-Taskboard-Delivery` 相同，是**投递幂等键**（同一写盘事件的多次重试/重放恒定不变；新事件/新 version 会变化）；
 - `detail` 是原写盘 event 的 detail JSON（不同事件字段不同），`actor` 是原 event 的 actor；
@@ -171,7 +183,7 @@ if (req.headers["x-taskboard-signature"] !== expected) return res.writeHead(401)
 
 ## 边界与非目标
 
-- 不改变任何 SQLite schema/状态机/事件语义；不改 `package.json`/registry。
+- 回调配置本身不新增任何表/列（`events.member_id` 列属于成员槽 schema v6，见 `README.md`）；不改状态机语义；不改 `package.json`/registry。
 - 不实现具体第三方集成（消息格式转换由接收端处理）。
 - 不做异步队列/持久化重试（同步 + 有界重试 + delivery 幂等）；不对投递顺序做跨进程保证，但同一事务内按 event id 顺序投递。
 - 配置按进程环境变量注入；board 级差量用目标的 `board` 过滤字段表达，不写 `board_config`。

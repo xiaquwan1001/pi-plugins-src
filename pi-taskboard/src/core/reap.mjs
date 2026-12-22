@@ -3,6 +3,7 @@ import { pidAlive } from "pi-plugin-kit";
 
 import { openDb } from "../db.mjs";
 import { appendEvent, hostName, iso } from "./state.mjs";
+import { reapMembersInTx } from "./tasks-write/member-run.mjs";
 import { runWrite } from "./tx.mjs";
 
 const DEAD_PID_GRACE_MS = 5000;
@@ -82,6 +83,7 @@ export function reapInTx(db, { now, host, actor = "reap", notifications }) {
 			reaped.push({ task_id: task.id, reason: "reservation-expired", state: "todo" });
 		}
 	}
+	reaped.push(...reapMembersInTx(db, { now, host, actor, notifications }));
 	return reaped;
 }
 

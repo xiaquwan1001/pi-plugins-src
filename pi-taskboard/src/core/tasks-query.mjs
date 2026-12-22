@@ -1,6 +1,7 @@
 // core/tasks-query.mjs —— 任务查询路径（list/show，只读）。
 import { openDb, withRead } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
+import { realCwd } from "../paths.mjs";
 import {
 	ORDER_SQL,
 	iso,
@@ -19,9 +20,11 @@ export function listTasks(filter = {}, opts = {}) {
 	try {
 		return withRead(db, () => {
 			let board = filter.board;
+			let cwdReal = null;
 			if (!board && filter.cwd) {
 				try {
 					board = boardForCwd(filter.cwd);
+					cwdReal = realCwd(filter.cwd);
 				} catch (error) {
 					return inputError("invalid-cwd", String(error?.message ?? error));
 				}
@@ -29,8 +32,14 @@ export function listTasks(filter = {}, opts = {}) {
 			const where = [];
 			const args = [];
 			if (board) {
-				where.push("board = ?");
-				args.push(board);
+				// `list --cwd DIR`：该 cwd 推导 board 的任务 + 在本仓有成员槽的任务（旧单方任务行为不变）。
+				if (cwdReal) {
+					where.push("(board = ? OR EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = tasks.id AND m.cwd = ?))") ;
+					args.push(board, cwdReal);
+				} else {
+					where.push("board = ?");
+					args.push(board);
+				}
 			}
 			if (filter.state) {
 				where.push("state = ?");
@@ -85,10 +94,15 @@ export function showTask(id, opts = {}) {
 			if (!row) return stateError("task-not-found", `task not found: ${id}`);
 			const task = decorate(db, row, { now });
 			const events = db
-				.prepare("SELECT id, ts, attempt, event, actor, detail FROM events WHERE task_id = ? ORDER BY id DESC LIMIT 20")
+				.prepare("SELECT id, ts, attempt, event, actor, detail, member_id FROM events WHERE task_id = ? ORDER BY id DESC LIMIT 20")
 				.all(id)
 				.reverse()
-				.map((e) => ({ ...e, detail: e.detail ? safeJson(e.detail) : null }));
+				.map((e) => {
+					const { member_id, ...rest } = e;
+					const mapped = { ...rest, detail: e.detail ? safeJson(e.detail) : null };
+					if (member_id) mapped.member_id = member_id;
+					return mapped;
+				});
 			return { ok: true, task, events };
 		});
 	} finally {

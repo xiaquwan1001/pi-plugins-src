@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-22（多 agent / 多仓库协同任务：成员槽，schema v6）
+
+- **schema v6 纯增量迁移**：`SCHEMA_VERSION 5 → 6`；新建 `task_members` 表（每槽独立 `cwd/role/acceptance/state/attempt/max_attempts/token/last_token/reserve_token/owner/session_id/pid/proc_start/host/claimed_at/heartbeat_at/expires_at/ttl_sec/progress/checkpoints_json/needs/result_json/finished_at/version` + `idx_task_members_state`/`idx_task_members_cwd`）；`events` 增量列 `member_id`（`addColumnIfMissing`，幂等）；旧表不重建、旧行不动；旧二进制打开 v6 库仍走 `unsupported schema version` 守卫拒开。
+- **成员声明**：`create --members '<JSON>'`、`member add|rm|list`；id 形状 `[a-z0-9][a-z0-9_.-]{0,31}`、上限 8 槽、cwd realpath 且须本机存在目录、role ∈ worker|researcher|reviewer、重复 id / 坏 JSON 等 fail-closed（exit 2 `invalid-member`）；仅任务未激活（无 `attempt>0`/非 `todo` 槽）可增删，否则 exit 3 `member-locked`；成员 `locks` 并入任务级 `locks_json`。
+- **槽级生命周期 + 事务内聚合**：`claim --cwd` 按 `task_members.cwd` 机械发现槽、`claim <id> --member` 显式领取（并发唯一赢家）；`heartbeat/progress/note/done/fail/block/release` 支持 `--member` 与槽级 token fencing（跨槽/旧 token 拒绝、done 同 token 重放幂等）；`fail/block/cancel/unblock/retry` 成员分支（任一槽 failed ⇒ fail-fast 任务 failed + 其余活跃槽 cancelled + 通知一次；block ⇒ 任务 blocked needs=`member:<id>: …` + 其余活跃槽回 todo；retry 重置全槽并归档旧结果；cancel 接受槽 token）；槽级 reap（TTL/pid-gone/max_attempts）；部分完成保持 doing/todo 不算 done；全槽 done 聚合 gate（任务 acceptance 非空 + 每槽 gate=pass + evidence 非空才 pass，否则 unverified）；任务级锁在首个槽 claim 获取、终态/回收/回 todo 时释放；容量按活跃槽计数。
+- **读模型与工具面**：`show/list/brief/指针` 仅对多方任务增量注入 `is_multi/members_total/members_done/members_open/members`（`members[]` 永不回显 token）；旧任务 JSON 形状不变；`list --cwd DIR` 命中「本仓有槽」的任务；`brief --cwd DIR` 计入本仓可领取槽；`extensions/pi-taskboard.ts` 新增 `member` action 与 `member/members/memberAction` 参数（`/board` 自动可用）。
+- **事件/回调/通知**：`events.member_id` 写入；`CALLBACK_EVENT_MAP` 增 `member.* → task.member.*`（载荷带 `memberId`）；通知只在任务级聚合终态/blocked 发一次；`docs/CALLBACK.md`/`README.md` 同步。
+- **pump 边界**：`pump --once` 暂只派发单方任务，跳过带 `task_members` 行的任务（多方任务由各仓 `claim --cwd` / `claim --member` 手动领取）；旧单方 pump 行为不变。
+- **验收复核修复（P1-1/P2）**：`touchSessionLeases` 除旧 `leases` 外同时续租同会话 `state='doing'` 成员槽（刷新 `heartbeat_at`/`expires_at`，按槽 `ttl_sec` 缺省 1800，计入 `renewed`），补上扩展自动续租对成员槽的兜底；多方任务 `cancel` 的 token 匹配收紧为仅匹配当前 `doing` 槽 token（不再接受 `last_token`，`last_token` 仅留作 `done` 幂等重放；`--owner`/`--force` 不变）；`claim` 在给了 `--board` 且 `--cwd` 不可解析时忽略 cwd（仅无 `--board` 才报 `invalid-cwd`，无 ready 时 exit 3 `no-ready`）；`extensions/pi-taskboard.ts` 恢复 `acceptance`/`expiresAt`/`notifySession`/`notifyLabel` 4 条参数描述原文（保留新增 `member/members/memberAction`，参数 schema 体积断言预算 4900→5100）；`README.md` 补「worker 收到 `claim`/`claim --member` exit 3 ⇒ 立即停手，不做任何文件修改」、「`brief --cwd` 的 `ready` 计入成员槽但 pump 暂不派发（需手动 claim）」、以及「派发前预检」硬规则（派发前以 `show --json` 确认 `state=todo` 且无活 lease/活跃槽；`doing` 任务只能复用原会话，不得 handoff/spawn 第二 worker）。
+- **测试**：新增 `test/members.test.mjs` 17 组（覆盖设计 §7.1 用例 1–11、13–15，含正负对照/并发唯一赢家/旧 token 与跨槽 token 拒绝/迁移幂等/v7 拒开/回调 memberId/扩展契约/读模型；追加 `touchSessionLeases` 续租 doing 槽正控/非 doing 阴控、`cancel` 拒收 done 槽旧 token、`claim --board` 忽略坏 cwd 兼容）；旧 167 例仅在 schema 版本断言（5→6）与扩展 action/参数枚举两处同步调整，其余断言零改动全绿；总用例 184。
+
 ## 0.4.3 — 2026-12-22（boot --validate：纯解析校验入口，供 hub boot-GUI 调）
 
 - `taskboard boot --validate [--json]`：复用 `src/boot-list.mjs` 的 `parseBootList`/`parseAliases`，只校验 `boot-list.txt` + `boot-aliases.tsv`；

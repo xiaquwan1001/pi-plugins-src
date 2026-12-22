@@ -9,7 +9,7 @@
 
 | 入口 | 说明 |
 |---|---|
-| 工具 `taskboard` | 一个多动作工具（`exposure:"deferred"` + namespace：不常驻申明完整 schema，按需由宿主 `tool_search`/`codemode` 发现；扩展不再在 `session_start` 自动改 active 工具面）：`create / list / show / update / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap`；完整动词/选项见 `taskboard --help` / `/board` |
+| 工具 `taskboard` | 一个多动作工具（`exposure:"deferred"` + namespace：不常驻申明完整 schema，按需由宿主 `tool_search`/`codemode` 发现；扩展不再在 `session_start` 自动改 active 工具面）：`create / list / show / update / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / member / resource / config / rotate / index / brief / reap`；完整动词/选项见 `taskboard --help` / `/board` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
 | CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出，退出码 `0` 成功 / `1` 指针漂移（仅 `index --check`）/ `2` 输入非法 / `3` 前置不满足（无 ready/锁被占/token 失效/deps 未满足/任务陈旧）/ `4` 存储或环境不可用 |
 | `taskboard pump --once` | 无状态机械派发器（systemd user timer 每 15s 调一次，见 `systemd/`）；把 ready 任务预留给 `pi-peer-agent` 拉起的目标项目 worker |
@@ -28,7 +28,26 @@
 - **资源互斥**：`create --lock key[:amount]`（缺省 capacity=1 即互斥锁；如 `repo:write`、`adb:P40Pro`、`port:8080`、`mem:1024`）。
   `resource set <key> <capacity>` 设容量；claim 事务内校验并加锁，release/终态/回收时随 lease 一起删除（锁无独立 TTL）。
   **不双写** `build-slot` / `mem-slot` / `dev-lease`：硬件额度仍由 worker 自己调 slots，板只管命名互斥与板级并发。
-- **并发上限（可设，决定同时跑几个 peer）**：板级 `max_parallel`（缺省 0 = 不限制，`taskboard config <board> --max-parallel N`，存 DB 下一拍即生效）、全局 `PI_TASKBOARD_MAX_PARALLEL`（缺省 0 = 不限制）、单拍批量 `PI_TASKBOARD_PUMP_BATCH`；pump 每拍对每条 ready 任务各拉起/复用一个 peer，同一拍最多派 `max_parallel` 个（`PI_TASKBOARD_MAX_PARALLEL` 为全局跨板上限）；约束 pump 与 claim，`--force` 可越权并留 event。
+- **并发上限（可设，决定同时跑几个 peer）**：板级 `max_parallel`（缺省 0 = 不限制，`taskboard config <board> --max-parallel N`，存 DB 下一拍即生效）、全局 `PI_TASKBOARD_MAX_PARALLEL`（缺省 0 = 不限制）、单拍批量 `PI_TASKBOARD_PUMP_BATCH`；pump 每拍对每条 ready 任务各拉起/复用一个 peer，同一拍最多派 `max_parallel` 个（`PI_TASKBOARD_MAX_PARALLEL` 为全局跨板上限）；约束 pump 与 claim，`--force` 可越权并留 event。活跃工作单元口径：单方任务恒为 1；多方任务按活跃成员槽（`doing`/`reserved`）计数。
+
+### 多 agent / 多仓库协同任务（成员槽，schema v6）
+
+一个任务可以有 N 个成员槽（`task_members`）：每个槽绑定 `cwd`（本机仓库目录，realpath）/`role`/可选 `acceptance`/`max_attempts`，各有独立的 `attempt`/`token`/租约/进度/`result_json`/事件（`events.member_id`）。
+任务行状态在同一 `BEGIN IMMEDIATE` 事务内由槽状态机械聚合；**单方任务（无成员行）100% 走旧路径，JSON 形状不变**。
+
+- **声明**：`create ... --members '<JSON array>'`（每项 `{id,cwd?,role?,acceptance?,maxAttempts?,locks?}`；`cwd` 缺省=任务 cwd），或未激活时 `member add|rm|list`。
+  id 形状 `[a-z0-9][a-z0-9_.-]{0,31}`；单任务最多 8 槽；重复 id / 坏 JSON / cwd 不存在或非目录 / 非法 role ⇒ exit 2 `invalid-member`；一旦任一槽被激活（`attempt>0` 或非 `todo`），`member add/rm` 一律 exit 3 `member-locked`。
+  成员声明的 `locks` 会并入任务级 `locks_json`（锁是任务级契约；首个槽 claim 时一次拿齐，后续槽不重复加锁）。
+- **领取**：`claim --cwd <repoDir> [--role R]` 按 `task_members.cwd` 机械发现本仓 `todo` 槽（排序 `priority DESC, level, seq, member_id`；任务需 `todo|doing`、deps 全 done、未 stale/archived、board enabled）；`claim <taskId> --member <id>` 显式领取槽；并发只有一个赢家。
+  多方任务没有任务级 lease/token：`claim <id>` / `done <id>` 等不带 `--member` ⇒ exit 3 `member-required`；旧单方任务带 `--member` ⇒ exit 2 `member-unknown`。
+- **槽级生命周期**：`heartbeat/progress/note/done/fail/block/release <id> --member <id> --token T`；token 按槽 fencing（跨槽/旧 token 拒绝；槽 `done` 同 token 重放幂等）。
+  **停手规则（硬规则）**：worker 收到 `claim` 或 `claim --member` exit 3 ⇒ 立即停手，不做任何文件修改（不要继续执行、也不要向别人 handoff 同仓任务）。
+  槽 `release`/回收：TTL 到期或本机 pid 已死超 5s 宽限（CLI 默认 `pid=NULL` 只按 TTL）⇒ 槽回 `todo`（保留 `attempt`）；仍有其它活跃槽则任务 `doing`，否则任务回 `todo` 并释放任务级锁。槽 `attempt >= max_attempts` ⇒ 槽/任务 `blocked`（`needs=member:<id> max-attempts:<n>`，通知一次）。
+- **聚合门（部分完成不算 done）**：至少一个槽未 `done`/`failed` ⇒ 任务保持 `doing`，不通知、不发 `task.done`；全部槽 `done` ⇒ 任务 `done`，聚合 `gate=pass` 当且仅当任务 `acceptance` 非空且每槽 `gate=pass` 且每槽 `evidence` 非空，否则 `unverified`；终态通知/回调只在任务级聚合终态发一次。
+- **fail-fast**：任一槽 `failed`（`fail` 或 `done --gate fail`）⇒ 任务 `failed`，其余活跃槽 `cancelled`（事件 `member.cancelled`），释放锁，通知一次。槽 `block` ⇒ 任务 `blocked`（`needs=member:<id>: <needs>`），其余活跃槽回 `todo` 并清 token；`unblock` 把 blocked 槽放回 `todo`；`retry` 重置全部槽（归档旧结果进 `retry` 事件 `detail.archivedResults`）；`cancel` 也接受 `--member <id> --token T` 命中槽 token。
+- **读模型/发现**：`show/list/brief/指针` 仅对多方任务增量注入 `is_multi`/`members_total`/`members_done`/`members_open`/`members`（`members[]` 永不回显 token）；旧任务输出零变化。`list --cwd DIR` 返回「该 cwd 推导 board 的任务 + 在 DIR 有成员槽的任务」；`brief --cwd DIR` 计入本仓可领取的槽并展示 `members` 计数（`ready`/`next` 因此计入成员槽，但 **pump 暂不派发多方任务**，需手动 `claim --cwd` / `claim --member`）；指针在多方任务行追加 `members=done/total open=N`。
+- **手动多仓流程与派发前预检（硬规则）**：多方任务用各仓 `claim --cwd <repoDir>`（机械发现本仓 `todo` 槽）或 `claim <id> --member <id>` 手动领取；worker 按停手规则处理 exit 3。任何人工/agent 派发（含 handoff/spawn 新会话）前，必须先 `taskboard show <id> --json` 确认 `state=todo` 且无活 lease/活跃槽（旧任务 `lease` 为空或已过期；多方任务所有槽均为 `todo`）；`doing` 任务只能复用原会话继续，不得 handoff/spawn 第二个 worker。
+- **pump 边界**：**pump 暂只派发单方任务，多方任务用各仓手动 `claim --cwd` / `claim --member`**（`pump --once` 跳过带成员行的任务，不写 reservation）。
 - **任务等级（`level`）**：`p0 > p1 > p2(默认) > p3`，与数值 `priority` 正交；可领取排序 = `priority DESC, level ASC, seq ASC`；`list --level pN` 过滤。
 - **时效性（`due_at` / `expires_at`）**：创建/更新可给 ISO 8601 或 `YYYY-MM-DD`（按 UTC 00:00 归一；`none` 清空）。
   `due_at <= now` ⇒ `overdue`（只标记、仍可领取）；`expires_at <= now` ⇒ `stale`（**陈旧即失效**：`ready=false`，自动 claim 跳过、按 id claim 报 `task-stale`，`--force` 可越权；`update <id> --expires-at <when>` 续期）。
@@ -63,6 +82,16 @@ taskboard fail <id> --token T --error "..."      # 或 block --needs "..." / rel
 taskboard dep add <id> <depId>                   # 增量加依赖（查环） / dep rm
 taskboard resource set <key> <capacity> ; taskboard resource list
 taskboard config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none
+taskboard create "跨仓任务" --cwd /repoA --acceptance "两侧测试全绿" \
+       --members '[{"id":"a","cwd":"/repoA"},{"id":"b","cwd":"/repoB","role":"worker","acceptance":"npm test rc=0"}]' \
+       --lock repo:write:a --lock repo:write:b
+taskboard member add <id> <memberId> --cwd DIR [--role R] [--acceptance TEXT] [--lock K]... [--max-attempts N]
+taskboard member rm <id> <memberId> ; taskboard member list <id>
+taskboard claim --cwd /repoB --json              # 本仓机械发现槽；或 claim <id> --member <memberId>（exit 3 ⇒ 立即停手，不做任何文件修改）
+taskboard progress <id> --member <memberId> --token T --percent 40 --note "..."
+taskboard done <id> --member <memberId> --token T --gate pass --summary "..." --evidence "..."
+taskboard fail|block|release <id> --member <memberId> --token T ...
+taskboard cancel <id> [--member <memberId>] --token T | --owner O | --force
 taskboard run --cwd . -- <cmd...>                # claim→注入 TASK_ID/TASK_ATTEMPT/TASK_TOKEN→跑→done/fail
 taskboard pump --once [--dry-run] ; taskboard reap ; taskboard brief
 taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--state F] [--wait-ready 60s] [--desktop-grace 5m] [--port N]
@@ -74,6 +103,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 ## pump（机械派发）与跨项目
 
 - `taskboard pump --once` 是纯脚本，不常驻；systemd user timer 每 15s 调一次（`Type=oneshot`；单实例用 `flock`）。
+- **多方任务不在 pump 派发范围内（Phase 3 前）**：pump 暂只派发单方任务（无 `task_members` 行），多方任务由各仓用 `claim --cwd` / `claim --member` 手动领取（`brief --cwd` 的 `ready` 会计入成员槽，但 pump 不派发它们；`ready` 非零时需手动 claim）。
 - 流程：reap → 选 ready 任务并检查允许列表/板级/全局/每小时 spawn 配额 → 事务内写 `reserved` + reservation token（TTL 5 min）→
   调 `pi-peer-agent --cwd <目标项目> --source auto --kickoff-file <brief> --goal ... --json`。
 - **失败三分支**：成功保留 `reserved` 等 worker 携带 token `claim --reserve <token>`；可重试/不可重试失败都删 reservation 回 `todo` 并写 `queue_reason`（不丢任务）；
@@ -199,7 +229,7 @@ taskboard boot [--tick boot|schedule|all] [--dry-run] [--json] [--config F] [--s
 ## 测试
 
 ```bash
-npm test -w pi-taskboard     # 163 用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker 与 progress/progress_note/attempt/last_error/needs/checkpoints、progress --checkpoints 正负样例/替换式写入/事件审计、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v4 迁移（含 checkpoints_json 与幂等重开）；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、enabled 缺省 false、假 hub fetch 与 CLI 接线）；扩展暴露契约（deferred/namespace、非 direct、action/参数集与 CLI 动词对齐、子进程早退、无 session_start 自动激活 tool_search/taskboard）与 pump kickoff 短指针 + 完整 brief 落盘可读；回调（假 HTTP 接收端：create/claim/progress/done/fail/block 签名投递与审计、done 重放不重发、失败隔离+重试复用 delivery id+接收端去重、超时不阻断主流程、4xx 不重试、非法配置/无配置/事件过滤/board 过滤阴控）
+npm test -w pi-taskboard     # 184 用例：新增 members.test.mjs 17 组（schema v6 迁移/v5→v6 幂等/v7 拒开、成员声明 fail-closed、槽 claim 并发唯一赢家、槽 token fencing/跨槽拒绝、部分完成不算 done、聚合门、fail-fast/block/unblock/retry/cancel（含 done 槽旧 token 拒收）、槽回收 TTL/pid-gone/max_attempts、任务级锁获取与释放、deps/并发上限按槽计、pump 跳过多方任务、通知/回调 member_id 与 task.member.*、扩展 member action、show/list/brief/指针只增量注入、touchSessionLeases 续租 doing 成员槽与非 doing 阴控、claim --board 忽略不可解析 cwd）；旧用例：验收判据/完成门（缺 acceptance/evidence/summary 拒 gate pass、缺省 unverified）、taskboard brief 暴露 acceptance/active/next marker 与 progress/progress_note/attempt/last_error/needs/checkpoints、progress --checkpoints 正负样例/替换式写入/事件审计、并发 claim 唯一赢家、token fencing、租约回收（含 CLI 无 pid 跨宽限不回收）、deps、资源锁、pump 三分支/allow 解析/ledger 配额、CLI/run、终态通知（假 mailbox-send 成功/失败/缺失/无目标/截断/重放/回收阻塞）、pump 复用空闲会话（假名册阴性控制/失败回落/超时未知/每拍单会话/失败会话同拍去重/幂等 id 去歧义/boot 与已派发调度会话不复用），pump 同拍并发分派（board max_parallel=N 同拍 N peer、global cap、dry-run 同口径），以及等级/时效（stale 不可领 + 续期）/progress_note/update/rotate（keep/older-than/幂等/archived 不可改）/pointer（生成块块外不变、--check 漂移与缺文件、dry-run 零写、自动刷新、幂等）/brief 计数/schema v1→v4 迁移（含 checkpoints_json 与幂等重开）；boot 调度（cron/at/23h 补跑、配额/状态 v1/v2、tick 分工/判定链/桌面闸门、enabled 缺省 false、假 hub fetch 与 CLI 接线）；扩展暴露契约（deferred/namespace、非 direct、action/参数集与 CLI 动词对齐、子进程早退、无 session_start 自动激活 tool_search/taskboard）与 pump kickoff 短指针 + 完整 brief 落盘可读；回调（假 HTTP 接收端：create/claim/progress/done/fail/block 签名投递与审计、done 重放不重发、失败隔离+重试复用 delivery id+接收端去重、超时不阻断主流程、4xx 不重试、非法配置/无配置/事件过滤/board 过滤阴控）
 npm run typecheck -w pi-taskboard
 ```
 
@@ -215,3 +245,4 @@ npm run typecheck -w pi-taskboard
 - 通知是可丢旁路：`mailbox-send` 失败/缺失/目标已换实例只记 event，不重试；最坏同步阻塞为 `PI_TASKBOARD_MAILBOX_TIMEOUT_MS`；需要投递保证请以 `taskboard show`/DB 为准。
 - 回调（webhook）同样是同步可丢旁路：无持久 outbox，最坏同步阻塞 ≈ `maxAttempts × (timeoutMs + 子进程启动) + (maxAttempts-1) × retryBackoffMs`；需强投递保证时由接收端按 `X-Taskboard-Delivery` 去重并以 DB/`show` 为准。
 - 平级会话判据不可移植：不探测进程后代关系，靠名册 `self` 标记 + 子代理 run 归档 `sessionFile` 覆盖。
+- **多方任务成员槽（schema v6）限制**：任务级锁合并各槽 `locks`（不做成员级独立锁）；`retry` 重置全部槽（不支持只重试失败槽）；`run --member` 未实现；`pump` 暂只派发单方任务；多方任务 `claim --cwd` 只发现本机存在目录的槽（跨机不支持）；`member list`/`show`/`list`/`brief` 的 `members[]` 永不回显 token。
