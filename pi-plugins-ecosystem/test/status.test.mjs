@@ -39,7 +39,7 @@ test("statusReport separates installed, missing, dependency-only and foreign pac
 	assert.ok(report.missing.some((m) => m.entry.npm === "pi-agent-handoff"));
 	assert.deepEqual(
 		report.libs.map((l) => l.entry.npm).sort(),
-		["mcp-stdio-server", "pi-auto-core", "pi-bash-guard", "pi-hub-client", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject", "pi-source-gate"],
+		["pi-auto-core", "pi-bash-guard", "pi-hub-client", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject", "pi-source-gate"],
 	);
 	assert.deepEqual(
 		report.others.map((o) => o.name),
@@ -95,9 +95,9 @@ test("doctor reports unknown as skip, never as ok", () => {
 test("addCommands selects by tier and never returns a lib", () => {
 	const core = addCommands(catalog, { tier: "core" });
 	assert.ok(core.length > 0);
-	assert.ok(core.every((c) => !["pi-plugin-kit", "mcp-stdio-server"].includes(c.npm)));
+	assert.ok(core.every((c) => c.npm !== "pi-plugin-kit"));
 	assert.ok(core.every((c) => c.command[0] === "pi" && c.command[1] === "install" && c.command[2].startsWith("npm:")));
 	assert.ok(core.every((c) => c.command[2].includes("@")));
 	const optional = addCommands(catalog, { tier: "optional" }).map((c) => c.npm).sort();
-	assert.deepEqual(optional, ["pi-hub-status", "pi-peer-agent", "pi-project-rules", "pi-taskboard", "pi-wechat-gateway"]);
+	assert.deepEqual(optional, ["pi-hub-status", "pi-peer-agent", "pi-project-rules", "pi-taskboard"]);
 });
