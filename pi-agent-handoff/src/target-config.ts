@@ -360,6 +360,89 @@ export function revalidateStoredTarget<M>(
 	return { ok: true, target };
 }
 
+// ---------------------------------------------------------------------------
+// ticket 05：`/handoff-new` typed 命令道的严格 flag 文法（spec §5.2 / R2-Q3）。
+// 只收 `--model <provider/id>`、`--thinking <level>` 与 `--` 终止符；未知 flag、缺值、
+// 非法枚举 ⇒ `bad-args`（绝不静默「当作 brief 文本」）。model 引用串原样交回 —— 注册表
+// 事实/解析校验在目标门（与 tool 路径同一道），这里不越权。
+// ---------------------------------------------------------------------------
+
+/** `/handoff-new` typed 命令道的 flag 解析结果（`parseHandoffCommandArgs` 的产出）。 */
+export interface HandoffCommandFlags {
+	/** 显式 model 覆盖的**原始引用串**（未解析 —— `parseModelRef`/注册表事在目标门）；未设 ⇒ 继承。 */
+	model?: string;
+	/** 显式 thinking 覆盖（已校验在枚举内，原样）；未设 ⇒ 继承。 */
+	thinking?: string;
+	/** flag 区之后的 brief 文本（`--` 终止符后一律原样，可含 `--` 开头的 token）。 */
+	brief: string;
+}
+
+/**
+ * 命令参数解析判定：`ok` ⇒ flag + brief；`bad-args` ⇒ 拒收（spec §9：命令 flag 文法）。
+ * 拒收零状态：调用方据此不落 pending / 不盖去抖时钟 / 不落 brief。
+ */
+export type CommandArgsVerdict =
+	| { ok: true; flags: HandoffCommandFlags }
+	| { ok: false; reason: "bad-args"; message: string };
+
+/**
+ * 严格文法（spec §5.2）：`[--model <provider/id>] [--thinking <level>] [--] [brief text…]`。
+ * flag 区在**首个非 flag token**（或 `--` 终止符）处结束，其后一律原样 brief（flag 样式 token
+ * 也不再解读）。重复 flag 取后者（文法未禁重复，取确定行为而非发明拒收）。值不得以 `--`
+ * 开头（那是 flag/终止符，不是值）⇒ 缺值拒收。非法 thinking 枚举在文法层拒（`bad-args`）；
+ * model 引用串的合法性（首个 `/` 分割、裸 id 唯一性）交给目标门（与 tool 路径同口径）。
+ */
+export function parseHandoffCommandArgs(args: string): CommandArgsVerdict {
+	const trimmed = args.trim();
+	const tokens = trimmed === "" ? [] : trimmed.split(/\s+/);
+	const bad = (message: string): CommandArgsVerdict => ({ ok: false, reason: "bad-args", message });
+	let model: string | undefined;
+	let thinking: string | undefined;
+	let brief = "";
+	let i = 0;
+	for (; i < tokens.length; i += 1) {
+		const token = tokens[i];
+		if (token === "--") {
+			// 终止符：其后一切原样是 brief（brief 可以合法地以 `--` 开头）。
+			brief = tokens.slice(i + 1).join(" ");
+			break;
+		}
+		if (token.startsWith("--")) {
+			const value = tokens[i + 1];
+			const isValue = value !== undefined && !value.startsWith("--");
+			if (token === "--model") {
+				if (!isValue) return bad("--model requires a value: expected --model <provider/id> (the id itself may contain \"/\").");
+				model = value;
+				i += 1;
+				continue;
+			}
+			if (token === "--thinking") {
+				if (!isValue) return bad("--thinking requires a value: expected --thinking off|minimal|low|medium|high|xhigh|max.");
+				if (!THINKING_LEVELS.includes(value)) {
+					return bad(`Thinking level "${value}" is not one of: ${THINKING_LEVELS.join(" | ")}.`);
+				}
+				thinking = value;
+				i += 1;
+				continue;
+			}
+			return bad(
+				`Unknown flag "${token}": /handoff-new accepts only --model <provider/id>, --thinking <level> and the -- terminator (everything after it is brief text).`,
+			);
+		}
+		// 首个非 flag token：brief 区从这里开始，其后一律原样。
+		brief = tokens.slice(i).join(" ");
+		break;
+	}
+	return {
+		ok: true,
+		flags: {
+			...(model !== undefined ? { model } : {}),
+			...(thinking !== undefined ? { thinking } : {}),
+			brief,
+		},
+	};
+}
+
 /**
  * 调用方 ctx 的目标门事实源（结构化 duck-typing，零 import —— 保持本模块纯净）：真实宿主
  * `ExtensionContext`（`modelRegistry: ModelRegistry` + `scopedModels: readonly ScopedModel[]`）与
