@@ -756,6 +756,8 @@ test("交接提醒文案：正向两段（事实 + 下一步），不带训人�
 	const text = handoffNudgeText(40, 35, 1);
 	assert.match(text, /40\.0% ≥ 35%/);
 	assert.match(text, /session_handoff/);
+	assert.match(text, /任务完成则/);
+	assert.doesNotMatch(text, /只剩人工门才/);
 	assert.doesNotMatch(text, /不作数|别怕|不要靠|别再开/, "只留正向陈述与一个下一步");
 });
 
