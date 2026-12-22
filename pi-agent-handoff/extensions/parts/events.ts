@@ -6,18 +6,22 @@ import { injectCommand } from "pi-session-inject";
 import { appendHandoffAudit, readConfigVerdict } from "../../src/audit-log.ts";
 import { recordSwapOnStart } from "../../src/confirm.ts";
 import { lookupHandoffProvider, registerHandoffProvider } from "../../src/provider.ts";
+import { classifyTargetApply } from "../../src/target-config.ts";
 import type { HandoffTargetConfig } from "../../src/target-config.ts";
 import type { HandoffRuntime } from "./runtime.ts";
 
 /**
- * 替换侧应用继承目标（spec §6.2 强制顺序：先 `setModel` 后 `setThinkingLevel` —— setModel 会按新 model
- * 重新解析 thinking）。`getThinkingLevel()` 是唯一可靠的验证 oracle：clamp 是静默且按 model 的，
- * `thinking_level_changed` 事件只在电平真变时才发，拿事件当成功信号会漏掉 clamp。
+ * 替换侧应用交接目标（继承或显式覆盖 —— ticket 04；spec §6.2 强制顺序：先 `setModel` 后
+ * `setThinkingLevel` —— setModel 会按新 model 重新解析 thinking）。`getThinkingLevel()` 是唯一可靠的
+ * 验证 oracle：clamp 是静默且按 model 的，`thinking_level_changed` 事件只在电平真变时才发，拿事件
+ * 当成功信号会漏掉 clamp。
  *
- * 验证不过（model 解析不出 / setModel 失败 / thinking 被 clamp 或漂移）⇒ **不写** `config-applied`，落一条
- * `config-apply-failed`（`reason` + target-vs-actual，§7.1）宣告应用失败 —— 旧侧 `withSession` 的二次实况
- * 检查会把 kickoff 扣下（spec §7：替换会话**不带** kickoff 启动）；target-vs-actual 错误 notify 与就地恢复
- * 程序由旧侧发（它才有 brief 落盘路径），替换侧只落审计。
+ * 验证不过（model 解析不出 / setModel 失败 / thinking 被钳或漂移 —— 非容忍形状）⇒ **不写**
+ * `config-applied`，落一条 `config-apply-failed`（`reason` + target-vs-actual，§7.1）宣告应用失败 ——
+ * 旧侧 `withSession` 的二次实况检查会把 kickoff 扣下（spec §7：替换会话**不带** kickoff 启动）；
+ * target-vs-actual 错误 notify 与就地恢复程序由旧侧发（它才有 brief 落盘路径），替换侧只落审计。
+ * 唯一放宽行（spec §6.3：显式 model 覆盖 + 继承 thinking、生效电平**向下**钳）⇒ 容忍：落
+ * `config-clamped`（target 带 provenance + 生效电平）+ 一条大声 info notify，kickoff 照常入队。
  *
  * **单向终态**（ticket 03 / spec §6.2.1）：本函数唯一的 await 是 `pi.setModel`。旧侧可能在它挂住期间先到
  * 上界、宣告 `config-apply-failed(reason:"apply-timeout")`（换手已落地、应用未达终态的竞态）。verdict 行
@@ -26,7 +30,21 @@ import type { HandoffRuntime } from "./runtime.ts";
  * 停手 —— 不再 setThinkingLevel、不再验证、不再落任何配置审计（`failed → verified` 永不发生，迟到的成功
  * resolve 不许把已宣告的失败「复活」）。
  */
-async function applyInheritedTarget(
+/**
+ * notify 的出处感知尾句（spec §6.4：explicit 与 inherit 同样覆盖）。inherit/inherit 形状逐字保持
+ * today 文案（`test/inheritance.test.mjs` 钉死 `/carried over from the handing-off session/`）；
+ * 显式维度点名自己。钳形状同样用它（钳的前置是显式 model 覆盖 —— spec §6.3 唯一放宽行）。
+ */
+function provenanceClause(target: HandoffTargetConfig): string {
+	const dims: string[] = [];
+	if (target.modelSource === "explicit") dims.push("model");
+	if (target.thinkingSource === "explicit") dims.push("thinking level");
+	if (dims.length === 0) return " — carried over from the handing-off session";
+	if (dims.length === 1) return ` — ${dims[0]} was explicitly requested for this handoff`;
+	return ` — ${dims.join(" and ")} were explicitly requested for this handoff`;
+}
+
+async function applyHandoffTarget(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	runtime: HandoffRuntime,
@@ -72,8 +90,13 @@ async function applyInheritedTarget(
 	}
 	// 先 model 后 thinking（setModel 已按新 model 重解析过 thinking，这里再落到捕获级别）。
 	pi.setThinkingLevel(target.thinking);
-	// 验证：getThinkingLevel() 读回**生效**（post-clamp）电平；与捕获级别不等 ⇒ 被 clamp 或漂移 ⇒ 扣下。
-	if (pi.getThinkingLevel() !== target.thinking) {
+	// 验证（spec §6.3 验证矩阵）：getThinkingLevel() 读回**生效**（post-clamp）电平；纯层
+	// classifyTargetApply 裁定 —— mismatch ⇒ 扣下（today 口径）；唯一放宽行（显式 model 覆盖 +
+	// 继承 thinking、向下钳）⇒ 容忍：config-clamped + 大声报告，kickoff 照常入队（旧侧二次实况
+	// 检查同样只在 mismatch 扣下 —— 两侧口径一致）。
+	const readback = { model: { provider: target.model.provider, id: target.model.id }, thinking: pi.getThinkingLevel() };
+	const verdict = classifyTargetApply(target, readback);
+	if (verdict === "mismatch") {
 		appendHandoffAudit(runtime.stateDir, {
 			event: "config-apply-failed",
 			via: "auto",
@@ -83,9 +106,29 @@ async function applyInheritedTarget(
 			reason: "thinking-mismatch",
 			target,
 			// model 已应用（setModel 成功）⇒ actual.model = 目标；actual.thinking = 生效（post-clamp）电平。
-			actual: { model: { provider: target.model.provider, id: target.model.id }, thinking: pi.getThinkingLevel() },
+			actual: readback,
 		});
-		return; // thinking 被 clamp/漂移 ⇒ 旧侧扣下 kickoff。
+		return; // thinking 被钳/漂移（非容忍形状）⇒ 旧侧扣下 kickoff。
+	}
+	if (verdict === "clamped") {
+		// 唯一放宽行（spec §6.3/§6.4）：容忍下钳 ⇒ config-clamped（target 带 provenance + 生效电平）
+		// + 替换侧一条大声 info notify；kickoff 照常入队（旧侧只在 mismatch 扣下）。
+		appendHandoffAudit(runtime.stateDir, {
+			event: "config-clamped",
+			via: "auto",
+			cwd: ctx.cwd,
+			sessionId: ctx.sessionManager.getSessionId(),
+			fromSessionId,
+			target,
+			actual: readback,
+		});
+		ctx.ui.notify(
+			`Continuing on ${target.model.provider}/${target.model.id} at thinking "${readback.thinking}" — ` +
+				`thinking level was clamped down from "${target.thinking}" by this handoff's model; ` +
+				`the handoff proceeds with what applies${provenanceClause(target)}.`,
+			"info",
+		);
+		return;
 	}
 	// 成功（spec §6.4）：config-applied 审计（target + 每维 provenance + fromSessionId 作用域）+ 替换侧 UI 一条 info notify。
 	appendHandoffAudit(runtime.stateDir, {
@@ -97,7 +140,7 @@ async function applyInheritedTarget(
 		target,
 	});
 	ctx.ui.notify(
-		`Continuing on ${target.model.provider}/${target.model.id} at thinking "${target.thinking}" — carried over from the handing-off session.`,
+		`Continuing on ${target.model.provider}/${target.model.id} at thinking "${target.thinking}"${provenanceClause(target)}.`,
 		"info",
 	);
 }
@@ -147,9 +190,10 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 		// 换会话会 reload 本扩展：去抖时钟的初值取自磁盘（上一次交接真正开始的时刻），不只是 0
 		runtime.lastHandoff.adopt(ctx.cwd);
 		const consumed = recordSwapOnStart(runtime.stateDir, runtime.lastHandoff, ctx.cwd, ctx.sessionManager.getSessionId() ?? "");
-		// 交棒确认带着目标配置 ⇒ 在**本（替换）实例**上应用并验证继承目标。宿主的顺序保证：替换会话的
-		// 全部 session_start handler 跑完后才进旧侧 withSession，所以这里的应用/验证结果在 kickoff 决策时已定。
-		if (consumed?.target) await applyInheritedTarget(pi, ctx, runtime, consumed.target, consumed.fromSessionId);
+		// 交棒确认带着目标配置（继承或显式覆盖 —— ticket 04）⇒ 在**本（替换）实例**上应用并验证。
+		// 宿主的顺序保证：替换会话的全部 session_start handler 跑完后才进旧侧 withSession，所以这里的
+		// 应用/验证结果在 kickoff 决策时已定。
+		if (consumed?.target) await applyHandoffTarget(pi, ctx, runtime, consumed.target, consumed.fromSessionId);
 		// Read-only: pi-subagents owns its switch policy; we only say what is missing (once per process).
 		runtime.notifySwitchBridge(ctx);
 	});

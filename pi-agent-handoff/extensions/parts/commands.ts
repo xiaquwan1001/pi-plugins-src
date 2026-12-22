@@ -6,7 +6,7 @@ import { appendHandoffAudit, clampGoal, readConfigVerdict, readSwapConfirmation 
 import type { HandoffAuditEvent } from "../../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, assertBriefLength, kickoffFor, saveBrief as saveBriefTo } from "../../src/brief.ts";
 import { DEBOUNCE_MS } from "../../src/last-handoff.ts";
-import { classifyTargetApply } from "../../src/target-config.ts";
+import { classifyTargetApply, revalidateStoredTarget, targetFacts } from "../../src/target-config.ts";
 import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../../src/wait.ts";
 import { SAME_SESSION_REFUSAL, type HandoffRuntime } from "./runtime.ts";
 
@@ -86,6 +86,18 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			if (mode !== "tui") {
 				refuse("not-tui", `Session replacement is TUI-only (current mode=${mode})`, { briefBytes });
 				return;
+			}
+			// 目标复验（ticket 04 / spec §6.1：提交与落定之间吊销不得漏过）：`take()`/stamp 之前对
+			// pending 携带的存储目标重跑目标门的注册表事实（find + scoped + hasAuth，次序与提交门一致）。
+			// 拒收零状态：pending 原样留下（不 take、不回滚、不 stamp、不发 newSession），brief 还在
+			// pending 里 —— 调用方修好凭证/注册后可直接重放。手敲 /handoff-new（无 pending）无存储目标
+			// ⇒ 无可复验，行为不变。
+			if (attempt?.target !== undefined) {
+				const revalidated = revalidateStoredTarget(attempt.target, targetFacts(ctx));
+				if (!revalidated.ok) {
+					refuse(revalidated.reason, revalidated.message, { briefBytes });
+					return;
+				}
 			}
 			// Snapshot before clearing: a cancelled or failing swap must put the brief, this run's handoff
 			// budget and the debounce clock back, otherwise the brief only sits on disk, the new session never

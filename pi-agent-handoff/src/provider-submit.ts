@@ -13,7 +13,7 @@ import { MAX_BRIEF_BYTES, kickoffFor, pointerBody, saveBrief } from "./brief.ts"
 import { unclosedItems } from "./brief-compose.ts";
 import { submit as submitOf } from "./handoff-api.ts";
 import type { HandoffFacts } from "./handoff-api.ts";
-import { resolveInheritedTarget } from "./target-config.ts";
+import { evaluateTargetGate, targetFacts } from "./target-config.ts";
 import { hubModelControlGate, hubSubmit, isLocalEndpoint, relationFor } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubSubmitInput, HubSubmitResult } from "./providers/hub.ts";
 import type {
@@ -137,8 +137,44 @@ export async function submitHandoff(
 	}
 	// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再否决），brief/去抖/同会话窗仍按本包口径先判。
 	const result = submitOf(hub ? { ...baseFacts, mode: "tui" } : baseFacts, { brief });
+	// 目标门（ticket 04 / spec §6.1，additive）：submit 时捕获「这次会话正在跑的 model + 有效
+	// 思考级别」作为继承目标（spec §4）；显式 `model`/`thinking` 覆盖**只替换该维**（§6.3 优先级：
+	// explicit > inherit），未设维度仍走继承。门次序「brief first, environment later」：submitOf 把
+	// brief 门 / 结构门 / 预算窗门 bundled 在一起，拒收理由决定谁先说话 —— brief 理由 ⇒ brief 门赢
+	// （today 口径不变）；结构/预算窗理由 ⇒ brief 已过，目标门必须先说话（否则 rpc 会话里坏
+	// thinking 会报 not-tui，调用方改完 thinking 还得再撞一次）。校验全走纯层 `evaluateTargetGate`
+	//（固定次序 config-unavailable → thinking-invalid → model-unknown → model-no-auth；注册表事实
+	// 来自本地 `ctx.modelRegistry` + `ctx.scopedModels`，**无网络调用**）。
+	// hub 路径：替换会话由 hub 侧拉起，本地注册表事实决定不了它的配置能力 ⇒ model 维校验只在
+	// 本地路径跑，hub 门接管（合并进来的 hub 测试钉死：hub + 显式覆盖 ⇒ hub-model-unsupported，
+	// 不是 model-unknown）；config-unavailable / thinking-invalid 是调用方自身的合法性校验，
+	// 与路径无关，仍在 hub 门之前。拒收零状态变更：不落 brief、不盖去抖时钟、无 pending。
+	const gateFacts = hub ? undefined : targetFacts(ctx);
+	const targetGate = evaluateTargetGate({
+		capture: { model: ctx.model, thinkingLevel: ctx.thinkingLevel },
+		model: hub ? undefined : input.model,
+		thinking: input.thinking,
+		registry: gateFacts?.registry,
+		scoped: gateFacts?.scoped,
+	});
+	const briefRefusal = !result.ok && ["no-brief", "brief-too-short", "brief-too-large"].includes(result.reason);
+	if (!targetGate.ok && !briefRefusal) {
+		const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, `handoff-refused:${targetGate.reason}`);
+		appendHandoffAudit(deps.stateDir, {
+			event: "refuse",
+			via,
+			reason: targetGate.reason,
+			cwd: ctx.cwd,
+			sessionId,
+			briefBytes: result.briefBytes,
+			briefSource: composed.source,
+			...humanAudit,
+			clearedKeepAlive,
+		});
+		return { ok: false, reason: targetGate.reason, message: targetGate.message };
+	}
 	if (!result.ok) {
-		// 结构性不可用（子进程 / 非 TUI）：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。
+		// 结构性不可用（子进程 / 非 TUI）或预算窗挡下：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。
 		const structural = result.reason === "child-process" || result.reason === "not-tui";
 		const briefFile = structural
 			? saveBrief(
@@ -163,39 +199,13 @@ export async function submitHandoff(
 		});
 		return { ok: false, reason: result.reason, message: result.message, briefFile };
 	}
-	// 目标门（spec §6.1 的 target gate，additive）：submit 时捕获「这次会话正在跑的 model + 有效
-	// 思考级别」作为继承目标（spec §4）。抓不全 ⇒ 拒收 config-unavailable，**绝不**退化成 Pi 配置的
-	// 默认值（那正是本 spec 要修的 bug）。拒收零状态变更：不落 brief、不盖去抖时钟、无 pending。
-	// 排序说明：§6.1 要求 target gate 在结构门之前，但结构门已并进纯层 submitOf（拿不到宿主 ctx 的
-	// model/thinkingLevel），所以这里落在 submitOf 之后、hub 门之前 —— 与 hub 门今天的挂法一致；
-	// ticket 04 的 target-gate 重排会把它吸进正式槽位。ticket 02 只有「全继承」一支；
-	// thinking-invalid / model-unknown / model-no-auth 在 ticket 04/05 接进来。
-	const targetGate = resolveInheritedTarget({ model: ctx.model, thinkingLevel: ctx.thinkingLevel });
-	if (!targetGate.ok) {
-		const clearedKeepAlive = clearKeepAliveOnRefusal(ctx, `handoff-refused:${targetGate.reason}`);
-		appendHandoffAudit(deps.stateDir, {
-			event: "refuse",
-			via,
-			reason: targetGate.reason,
-			cwd: ctx.cwd,
-			sessionId,
-			briefBytes: result.briefBytes,
-			briefSource: composed.source,
-			...humanAudit,
-			clearedKeepAlive,
-		});
-		return {
-			ok: false,
-			reason: targetGate.reason,
-			message: "Could not capture this session's active model + thinking level to carry into the replacement; refusing instead of falling back to Pi's configured defaults.",
-		};
-	}
 	// hub 严格拒收门（spec §8；决策 R2-Q4/R3-Q1 选项 A）：r1 契约无法验证配置保持 ⇒ **任何** hub
-	// 交接在替换前拒收（含纯 inherit-only），零状态变更 —— 不落 brief、不盖去抖时钟、无 pending、
-	// 不发 POST（hub submit 保持原子：hub 失败 ⇒ 无本地 pending；拒收连 hub 往返都没有）。
-	// 门本体与 r2 解禁条件（capability 协商 **且** hub 侧传输+应用+验证）见 `providers/hub.ts` 注释；
-	// ticket 04 的 target-gate 排序（`model-no-auth` 之后、结构门之前）落地后会把这里吸进那个槽位 ——
-	// 今天它挂在本地门链之后、hub 路径的位置上。
+	// 交接在替换前拒收（含纯 inherit-only 与显式覆盖 —— 门不区分两者，同一个 reason），零状态变更
+	// —— 不落 brief、不盖去抖时钟、无 pending、不发 POST（hub submit 保持原子：hub 失败 ⇒ 无本地
+	// pending；拒收连 hub 往返都没有）。目标门已在上面评过（config-unavailable / thinking-invalid
+	// 先于本门 —— 调用方自身的合法性校验与路径无关）；model 维的本地注册表校验不适用于 hub 路径
+	//（替换会话由 hub 侧拉起），本门就是 hub 路径的目标门终点。门本体与 r2 解禁条件（capability
+	// 协商 **且** hub 侧传输+应用+验证）见 `providers/hub.ts` 注释。
 	if (hub) {
 		const gate = hubModelControlGate(hub.cap);
 		if (!gate.ok) {
@@ -282,9 +292,11 @@ export async function submitHandoff(
 		briefFile,
 		kickoff: kickoff.text,
 		kickoffMode: kickoff.mode,
-		// 继承目标盖进 pending（spec §5.3）：命令通道换手时把它盖进 last-handoff.json，替换侧
-		// session_start 读出并应用+验证。submit 时捕获（绝不到派发再读）。
-		target: targetGate.target,
+		// 目标盖进 pending（spec §5.3）：命令通道换手时把它盖进 last-handoff.json，替换侧
+		// session_start 读出并应用+验证。submit 时捕获/校验（绝不到派发再读）；每维带
+		// provenance（`explicit` = 本次显式覆盖，`inherit` = 继承本会话 —— ticket 04）。
+		// 三元只过类型关：上面的守卫（目标拒收 + brief 拒收先出口）保证此处必 ok，false 支不可达。
+		target: targetGate.ok ? targetGate.target : undefined,
 		debounceBefore,
 	});
 	runtime.arm(ctx.cwd);

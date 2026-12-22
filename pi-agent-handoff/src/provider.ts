@@ -22,7 +22,7 @@ import { closingSection, mechanicalBrief, mergeHumanSection, renewBrief } from "
 import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf } from "./handoff-api.ts";
-import type { HandoffModelRef, HandoffTargetConfig, HandoffThinkingLevel } from "./target-config.ts";
+import type { HandoffModelRef, HandoffTargetConfig, HandoffThinkingLevel, TargetFactsSource } from "./target-config.ts";
 import type { HandoffCapability, HandoffFacts } from "./handoff-api.ts";
 import { hubCapability, hubManaged, hubModelControlGate, resolveHubEndpoint } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubRelation } from "./providers/hub.ts";
@@ -101,6 +101,18 @@ export type HandoffSubmitInput = {
 	 * 不传时由 `relationFor` 推导：`kind:"relay"` ⇒ `relay`，其余 ⇒ `handoff`（旧行为不变）。
 	 */
 	relation?: HubRelation;
+	/**
+	 * 显式 model 覆盖（ticket 04，spec §5.1 文法的**原始引用串**：`provider/id`，首个 `/` 分割，
+	 * id 可含 `/`；裸 id 仅在目录里唯一时可用）。未设 ⇒ 继承本会话正在跑的 model（ticket 02
+	 * 行为不变）；设 ⇒ 该维标 `explicit`、另一维仍走继承。语法校验在纯层 `target-config.ts`
+	 *（目标门）；字节精确，不归一化不小写化。**附加可选字段，契约版本保持 1**。
+	 */
+	model?: string;
+	/**
+	 * 显式 thinking 覆盖：`off|minimal|low|medium|high|xhigh|max` 之一（无别名、无数字、无
+	 * `default`/`none` 哨兵 —— 省略即继承）。未设 ⇒ 继承生效思考级别。同样只替换该维。
+	 */
+	thinking?: string;
 };
 
 export type HandoffSubmitResult =
@@ -138,8 +150,11 @@ export interface HandoffProvider {
 /**
  * 只用到这几个成员的宿主上下文（结构性类型）：本包不依赖宿主别处的形状，
  * 调用方（pi-auto）把自己的 ctx 直接传进来即可。
+ * 继承 `TargetFactsSource`（ticket 04）：`modelRegistry` / `scopedModels` 两个**可选**成员供
+ * 目标门组装注册表事实 —— 真实宿主 `ExtensionContext` 运行时就带它们，pi-auto 无需改动；
+ * 未带 ⇒ 显式 model 覆盖无法校验 ⇒ `model-unknown`（绝不「校验不了就放行」）。
  */
-export interface HandoffCallerContext {
+export interface HandoffCallerContext extends TargetFactsSource {
 	mode: string;
 	cwd: string;
 	sessionManager?: { getSessionId?: () => string | undefined; getSessionFile?: () => string | undefined };
