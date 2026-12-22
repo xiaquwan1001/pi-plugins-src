@@ -129,6 +129,28 @@ test("no-brief keeps its precedence over the target gates: valid grammar, no bri
 	}
 });
 
+test("brief-too-large keeps its precedence over the target gates (spec §6.1): oversized brief + unresolvable --model ⇒ brief-too-large, zero-state", async () => {
+	const { agent, host, provider, audit } = await setup({ registryModels: [TARGET_MODEL] });
+	try {
+		// > MAX_BRIEF_BYTES (32 KiB) 且 flag 指向注册表里没有的 model —— §6.1 的固定门序要求
+		// 三个 brief 门（no-brief → brief-too-short → brief-too-large）全部先于 target 门说话。
+		const huge = "x".repeat(33 * 1024);
+		await host.command(`--model openai/missing -- ${huge}`);
+		const refusals = audit().filter((e) => e.event === "refuse");
+		assert.equal(refusals.length, 1);
+		assert.equal(refusals[0].reason, "brief-too-large", "§6.1: all three brief gates fire before the target gates");
+		// 拒收零状态（与 bad-args 拒收同形）：不落 dispatch 审计、pending 原样、不 stamp、不落 brief。
+		assert.equal(provider.pending(), undefined, "nothing was taken");
+		assert.equal(existsSync(lastHandoffFile(agent)), false, "the debounce clock was not stamped");
+		assert.equal(existsSync(join(agent.dir, "state", "agent-handoff", "briefs")), false, "no brief was written");
+		assert.equal(audit().filter((e) => e.event === "dispatch").length, 0, "no dispatch was logged");
+		assert.equal(host.calls.newSession.length, 0);
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});
+
 test("the -- terminator: everything after it is brief text, even tokens that look like flags", async () => {
 	const { agent, host } = await setup({ registryModels: [TARGET_MODEL] });
 	try {
