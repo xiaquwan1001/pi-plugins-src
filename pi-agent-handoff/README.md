@@ -46,7 +46,7 @@ working immediately.
 
 ## What it does
 
-**Tool `session_handoff({ brief?, goal?, done?, todo?, human?, acceptance? })`** — the single handoff entry point
+**Tool `session_handoff({ brief?, goal?, done?, todo?, human?, acceptance?, model?, thinking? })`** — the single handoff entry point
 (`pi-auto` no longer offers one of its own; its `auto_switch handoff` is a deprecated alias).
 
 Brief source, in order:
@@ -79,8 +79,10 @@ distinguishable afterwards; `humanProvided: true` records that a `human` argumen
 2. Ends the run (`terminate: true`).
 3. On `agent_settled` the extension dispatches its own `/handoff-new` command with
    `pi.sendUserMessage(..., { expandPromptTemplates: true })`.
-4. The command calls `ctx.newSession({ parentSession, withSession })`; inside `withSession` it sends the
-   kickoff to the **replacement** context, so the new session immediately runs one turn.
+4. The command calls `ctx.newSession({ parentSession, withSession })`; the replacement applies and
+   verifies its model/thinking target at `session_start`, and only then does `withSession` send the
+   kickoff to the **replacement** context — if the target could not be applied/verified, the kickoff
+   is withheld and the replacement starts idle (see "Model & thinking" below).
 5. Lineage lands in the new session header (`parentSession`), so `--resume` can walk back.
 
 ### Kickoff: pointer (default) vs full
@@ -104,9 +106,57 @@ the pointer puts that path into the kickoff, so a stable name makes "same handof
 same message — which is what the hub's `(from, sha256(brief))` dedupe keys on. The dispatch time lives in
 the file header and in the audit rows.
 
-**Command `/handoff-new [brief text]`** — human entry point; no argument reuses the brief the model
-just wrote. It is also pi-auto's orchestration entry (`pi-auto` settles and dispatches the same command),
-so both channels sit behind the same gates: TUI-only, the 32 KiB brief ceiling and the 15 s debounce.
+**Command `/handoff-new [--model <provider/id>] [--thinking <level>] [--] [brief text]`** — human entry
+point; no argument reuses the brief the model just wrote. It is also pi-auto's orchestration entry
+(`pi-auto` settles and dispatches the same command), so both channels sit behind the same gates: TUI-only,
+the 32 KiB brief ceiling and the 15 s debounce. Flags are parsed only on the typed path (the automatic
+`agent_settled` replay is always bare and carries the pending attempt's captured target); unknown flag,
+missing value, or invalid thinking level ⇒ refused `bad-args` with no state left behind; `--` terminates
+flags so brief text may begin with `--`.
+
+### Model & thinking: inherited by default, overridable per request
+
+The replacement session **inherits the handing-off session's provider+model and effective thinking
+level**, captured at submit time (a late `/model` in the dying session cannot retarget the chain).
+It never silently reverts to Pi's configured defaults — if the capture is incomplete the handoff is
+refused (`config-unavailable`). The replacement applies the target and verifies it (read-back) before
+its first turn runs; config information never enters the kickoff text.
+
+| Surface | Parameter / flag | Meaning |
+|---|---|---|
+| `session_handoff` | `model: "provider/id"` (optional) | Explicit model override. Split on the **first** `/` — the id itself may contain `/` (`unsloth/Qwen4-35B-A3B-GGUF` ⇒ provider `unsloth`, id `Qwen4-35B-A3B-GGUF`); a bare id is accepted only when unique in this session's model registry. Byte-exact: no normalization, no lower-casing. Omit ⇒ inherit. |
+| `session_handoff` | `thinking: "off\|minimal\|low\|medium\|high\|xhigh\|max"` (optional) | Explicit thinking-level override (exact enum, no aliases/numbers/sentinels). Omit ⇒ inherit. |
+| `/handoff-new` | `--model <provider/id>` | Same reference grammar as the tool parameter. |
+| `/handoff-new` | `--thinking <level>` | Same enum as the tool parameter. |
+| `/handoff-new` | `--` | Terminator: everything after it is brief text (a brief may begin with `--`). |
+
+The two dimensions are independent: set one, the other still inherits. Overrides replace the inherited
+value for that dimension only.
+
+New refusal reasons introduced by this (all leave no state — no pending, no debounce stamp, no brief):
+
+| Reason | One-line meaning |
+|---|---|
+| `config-unavailable` | The current session's model or thinking level could not be captured at submit; the handoff is refused rather than degraded to Pi's defaults. |
+| `thinking-invalid` | The effective thinking level (explicit or inherited) is not in the enum. |
+| `model-unknown` | The model reference does not resolve in this session's registry (unknown id, ambiguous bare id, or outside the session's scoped models). Retryable: fix the reference. |
+| `model-no-auth` | The resolved model has no configured credentials. Retryable: configure auth or pick another model. |
+| `bad-args` | `/handoff-new` flag grammar violation: unknown flag, missing flag value, or invalid thinking level. |
+| `hub-model-unsupported` | Hub-routed handoff refused — see the hub provider section below. |
+
+New audit events: `config-applied` (target applied and read-back verified, with per-dimension
+provenance `explicit`/`inherit`), `config-clamped` (the one tolerated case — explicit model override
+with inherited thinking clamped *downward* by Pi; the handoff proceeds and reports loudly), and
+`config-apply-failed` (target could not be applied or verified; carries `reason` —
+`model-unresolvable` / `set-model-failed` / `thinking-mismatch` (replacement side),
+`readback-mismatch` (old-side verification drift) or `apply-timeout` (bounded transaction hit the wait
+limit before the apply reached a terminal state)).
+
+**Visible stall, never a wrong model.** When `config-apply-failed` is declared, the session replacement
+still happened (`swapped` is audited) but the kickoff is **never queued**: the replacement starts idle.
+Recover in place — run `/model` and/or `/thinking` there, read the brief file (path is in the error
+notify and the audit log), continue. Re-running the handoff is not the recovery: the replacement
+already exists.
 
 **Skill `agent-handoff`** — when to hand off, the three exits at the end of a turn/batch
 (`session_handoff` / `auto_switch off+next` / bare `off`), how to write a brief that survives the swap,
@@ -121,7 +171,10 @@ being told.
 Every exit of `/handoff-new` appends one JSON line to `<agentDir>/state/agent-handoff/audit.log`
 (`{ts, event, via, ...}`, same shape as `pi-auto`'s log): `dispatch` from each dispatch path with
 `via: "command" | "tool" | "auto"` (typed/pi-auto command, the tool recording its brief, the
-`agent_settled` self-dispatch), `refuse` with a machine-readable `reason`, and `swapped`.
+`agent_settled` self-dispatch), `refuse` with a machine-readable `reason`, `swapped`, plus the
+config lifecycle events `config-applied` / `config-clamped` / `config-apply-failed` (see
+"Model & thinking" above — the config rows are scoped by `(cwd, fromSessionId)` and are the only
+cross-instance channel between the old side and the replacement).
 
 That log is paired with `<agentDir>/state/agent-handoff/last-handoff.json` — a cross-package record frozen with
 `pi-auto`, shape `{fromPid, fromSessionId, cwd, at}`, written atomically and overwritten (only the last
@@ -258,13 +311,27 @@ Other providers (for example a hub-side handoff service) register the same symbo
 
 ## hub provider (`PI_HUB=1`)
 
+> **Breaking (hub sessions, 2026-12-21)**: `session_handoff` in hub-managed rpc sessions is **refused**
+> with `hub-model-unsupported` until the hub contract preserves model/thinking. The current contract
+> (`hub-handoff-r1`) carries no config fields and the hub's spawn behavior is unobservable from here, so
+> the inheritance guarantee could never be verified — refusing is safer than silently violating it.
+> `capability()` reports not-available with the same reason (callers like the pi-auto bridge degrade to
+> their documented "write the brief + `auto_switch({action:"off"})"` exit without burning a submit
+> round-trip). The refusal is zero-state: no POST is sent, no brief is archived, no pending is created.
+> Re-enabling requires **both** (a) the hub advertising `modelControl: true` in `GET /v1/handoff` and
+> (b) config transport **and** hub-side apply-before-first-turn + verification actually implemented
+> (`hub-handoff-r2`, documented in `src/providers/hub.ts`, not implemented). The gate is probe-driven:
+> when a future hub advertises `modelControl`, this client needs no logic change. Fallback meanwhile:
+> write the brief into the project and end via `auto_switch({action:"off", next, todo, human})`, or hand
+> off from a TUI session.
+
 When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the hub for
 `GET /v1/handoff`; a 200 flips the capability to `{available: true, provider: "hub", mode: "rpc"}`
-(probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and posts
-`POST /v1/handoff {from, cwd, brief, goal, kind, stopOld: true}` — the hub creates the replacement session,
-posts the kickoff and aborts the old one (idle, not killed). That is the whole handoff; this process keeps
-no pending state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`,
-`kickoffMode`.
+(probe cached 60 s). Once the model-control gate opens (above), `submit()` validates the brief with the
+same gates as the TUI path and posts `POST /v1/handoff {from, cwd, brief, goal, kind, stopOld: true}` —
+the hub creates the replacement session, posts the kickoff and aborts the old one (idle, not killed).
+That is the whole handoff; this process keeps no pending state. Audit rows carry `provider:"hub"`,
+`toSessionId`, `parentId`, `briefHash`, `dedupe`, `kickoffMode`.
 
 Kickoff mode on this path: `brief` stays the full brief in `kickoffMode:"full"`. In `pointer` mode the body
 sent to the hub is the same short pointer text the TUI path uses (the package still archives the full brief
@@ -285,9 +352,10 @@ an archived brief, never a fake success.
 - Session replacement in interactive (TUI) sessions uses `ctx.newSession()`; print and RPC modes without a
   hub provider get a clear `not-tui` error. The refusal is not silent and does not cost the brief: the tool
   archives it under `<agentDir>/state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui`
-  audit line. Hub / pi-web sessions run `pi --mode rpc` but use the hub provider below (`GET/POST /v1/handoff`)
-  when reachable, so `session_handoff` works there too; only when neither TUI nor hub provider is available is
-  the unattended fallback "write the brief into the project and `auto_switch off`".
+  audit line. Hub / pi-web sessions run `pi --mode rpc` and would use the hub provider below
+  (`GET/POST /v1/handoff`), but hub handoffs are currently **refused** (`hub-model-unsupported`) until the
+  hub contract preserves model/thinking — the unattended fallback there is "write the brief into the
+  project and `auto_switch off`", same as for a `not-tui` session.
 - Subagent child processes never register the tool: a child must never replace its parent's session.
 - Briefs are written to disk — treat `<agentDir>/state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).
@@ -308,6 +376,7 @@ an archived brief, never a fake success.
 |---|---|
 | 叫了交接但没换会话 | `<agentDir>/state/agent-handoff/audit.log`，`rg '"event":"refuse"'` 看 `reason`（`not-tui` / `debounce` / `same-session` / `brief-too-short` / `no-brief`） |
 | 换了会话但新会话没跑 brief | 同一份 `audit.log` 的 `swapped` 行 + `<agentDir>/state/agent-handoff/last-handoff.json`（`fromPid` / `fromSessionId` / `cwd` / `at`，只留最后一次） |
+| 换了会话但替换会话一直空着（没有 kickoff） | `audit.log` 的 `config-apply-failed` 行（带 `reason` 与 target-vs-`actual`）：配置没能应用/验证 ⇒ kickoff 被扣下。就地恢复：在该会话跑 `/model` / `/thinking`，读 brief 文件继续；**不要**再交一次手 |
 | 命令挂住不返回 | `audit.log` 里 `reason:"timeout"`；上界由 `PI_AGENT_HANDOFF_WAIT_MS`（默认 90 s）定 |
 | 收到 pi-subagents 换会话提示 | `<agentDir>/state/agent-handoff/pi-subagents-bridge.log`（一次一条建议，不是闸门） |
 | 想找回被拒收的 brief | `<agentDir>/state/agent-handoff/briefs/`（拒收不丢件，先归档再报错） |
