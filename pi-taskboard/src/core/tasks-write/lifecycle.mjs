@@ -165,7 +165,6 @@ export function reopenTask(id, mode, opts = {}) {
 			if (hasMembers(db, id)) return reopenMultiInTx(db, found.task, mode, { now, actor: opts.actor ?? null });
 			db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(id);
 			db.prepare("DELETE FROM leases WHERE task_id = ?").run(id);
-			db.prepare("DELETE FROM reservations WHERE task_id = ?").run(id);
 			const resetAttempt = mode === "retry" || String(found.task.needs ?? "").startsWith("max-attempts:");
 			db.prepare(
 				resetAttempt
@@ -249,7 +248,6 @@ export function cancelTask(id, input = {}, opts = {}) {
 			}
 			db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(id);
 			db.prepare("DELETE FROM leases WHERE task_id = ?").run(id);
-			db.prepare("DELETE FROM reservations WHERE task_id = ?").run(id);
 			db.prepare("UPDATE tasks SET state = 'cancelled', finished_at = ?, updated_at = ?, version = version + 1 WHERE id = ?").run(
 				iso(now),
 				iso(now),

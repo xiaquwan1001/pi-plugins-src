@@ -84,11 +84,7 @@ export {
 } from "./policy/error-class.ts";
 export {
 	ERROR_ATTEMPT_BUDGET_DEFAULT,
-	IDLE_NUDGE_DEFAULT_MS,
 	errorAttemptBudget,
 	errorNudgeText,
-	idleNudgeDelay,
-	idleNudgeMax,
-	idleNudgeMs,
 	nudgeDelay,
-} from "./units/session/idle.ts";
+} from "./units/session/nudge.ts";

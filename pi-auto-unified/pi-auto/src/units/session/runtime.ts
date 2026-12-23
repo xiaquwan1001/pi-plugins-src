@@ -13,8 +13,8 @@ import { cancel, guard, once } from "pi-auto-core";
 import type { Waker } from "pi-auto-core";
 import { initialKeepAlive, readState, rehydrateState, writeState } from "pi-auto-core";
 import type { AutoState, WaitScope } from "pi-auto-core";
-import * as idle from "./idle.ts";
-import type { NudgeOptions } from "./idle.ts";
+import * as nudge from "./nudge.ts";
+import type { NudgeOptions } from "./nudge.ts";
 import { clearNextMarker } from "./marker.ts";
 
 export const STATUS_KEY = "pi-auto";
@@ -22,7 +22,7 @@ export const STATUS_KEY = "pi-auto";
 /** 入口注入的 port（units 之间零 import 的桥）。 */
 export interface SessionPorts {
 	wake: Waker;
-	/** 当前有多少等待件（有就不排 idle 轻推；只数本会话会因此被叫醒的）。 */
+	/** 当前有多少等待件（只数本会话会因此被叫醒的）。 */
 	pending(): { timers: number; jobs: number; nextDue: number | null };
 	/** 收工清场：撤掉本会话的待响计时器（`origin:"shared"` 留在盘上，但本实例的句柄也撤）。 */
 	dropWaiting(scope: WaitScope & { cwd: string }): { removed: number; keptShared: number };
@@ -75,7 +75,6 @@ export interface SessionRuntime {
 	errorAttempts: number;
 	nudgeAttempts: number;
 	nudgeTimer: ReturnType<typeof setTimeout> | undefined;
-	idleTimer: ReturnType<typeof setTimeout> | undefined;
 	/** settle 兜底句柄（`armSettleFallback`）：同样必须随 `session_shutdown` 撤掉。 */
 	settleTimer: ReturnType<typeof setTimeout> | undefined;
 	ctxRef: ExtensionContext | undefined;
@@ -83,10 +82,6 @@ export interface SessionRuntime {
 	channelWarned: boolean;
 	lastCleared: ClearedPending | null;
 	contextPercent(ctx: ExtensionContext): number | null;
-	clearIdle(): void;
-	resetIdleBudget(reason: string): void;
-	fireIdle(): void;
-	armIdle(cur: AutoState): void;
 	scheduleNudge(now: AutoState, reason: string, opts?: NudgeOptions): void;
 	cancelNudge(reason: string): boolean;
 	/** 成功/人工输入/关闭/回滚等边界统一清错误链计数（nudgeAttempts + errorAttempts + lastError/source）。 */
@@ -198,7 +193,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 
 	/** 收工清场：撤掉本会话待响计时器 + 扣下 waker 里未投递的消息。 */
 	const clearPendingForOff = (cwd: string): ClearedPending => {
-		idle.cancelNudge(rt, "clear-pending");
+		nudge.cancelNudge(rt, "clear-pending");
 		const dropped = ports.dropWaiting({ sessionId: rt.state?.sessionId ?? "unknown", startedAt: rt.state?.startedAt ?? "", cwd });
 		// 后台命令与计时器同口径：off 之后本会话不再被叫醒（撤轮询句柄，不动盘上现场）。
 		const stoppedJobs = ports.dropWaitingJobs();
@@ -210,9 +205,6 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 	const setKeepAlive = (ctx: ExtensionContext, enabled: boolean, by: "agent" | "command", note?: string): AutoState => {
 		const next = touch(ctx, { keepAlive: enabled });
 		if (enabled) {
-			// 人/agent 重新 on = 重新授权：当天 idle 次数重新起算
-			rt.clearIdle();
-			rt.resetIdleBudget("switch-on");
 			// 同一 cwd 已经有人开工了 ⇒ 「下一批」的意图已兑现，盘上的 marker 必须销掉，
 			// 否则进程外的接手服务会给同一个目录再开一个会话（双开）。
 			// 放在这里而不是 switch.ts：`auto_switch on` 与 `/auto on` 是同一件事，不能只钉住其中一条入口。
@@ -220,7 +212,6 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 			// off 撤掉的共享计时器句柄还在盘上：重新 on = 重新授权，按盘重新武装（否则它会「休眠」到下次换会话）。
 			ports.reconcileWaiting();
 		} else {
-			rt.clearIdle();
 			resetErrorChain("off");
 			const cleared = clearPendingForOff(next.cwd);
 			rt.lastCleared = cleared;
@@ -244,18 +235,13 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		errorAttempts: 0,
 		nudgeAttempts: 0,
 		nudgeTimer: undefined,
-		idleTimer: undefined,
 		settleTimer: undefined,
 		ctxRef: undefined,
 		channelWarned: false,
 		lastCleared: null,
 		contextPercent,
-			clearIdle: () => idle.clearIdle(rt),
-		resetIdleBudget: (reason) => idle.resetIdleBudget(rt, reason),
-		fireIdle: () => idle.fireIdle(rt),
-		armIdle: (cur) => idle.armIdle(rt, cur),
-		scheduleNudge: (now, reason, opts) => idle.scheduleNudge(rt, now, reason, opts),
-		cancelNudge: (reason) => idle.cancelNudge(rt, reason),
+		scheduleNudge: (now, reason, opts) => nudge.scheduleNudge(rt, now, reason, opts),
+		cancelNudge: (reason) => nudge.cancelNudge(rt, reason),
 		resetErrorChain,
 		paintStatus,
 		rehydrate(ctx, disk) {

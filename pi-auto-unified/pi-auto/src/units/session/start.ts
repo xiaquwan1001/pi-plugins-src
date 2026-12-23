@@ -1,17 +1,11 @@
 /**
- * `session_start` 之后的重新排程（`rearmAfterStart`）。
+ * `session_start` 之后的相位对齐（`rearmAfterStart`）。
  *
- * 为什么需要单独一段：`armIdle` 只在 settle 里调，而 `reload_runtime` 是 `terminate: true`
- * （这一轮**到此结束**、不会再有 settle），`auto_switch on` 又只改 keepAlive 不改句柄 ⇒
- * 「on + /reload」在旧实现里等于「许可了但没人叫」（2026-12-08 实测：resumed 之后零事件）。
- * 换实例（`/reload`、`/new`、resume、交棒 fork）后由入口在等待件对齐之后调这里补一次排程。
- * `startup`（人刚开的会话）**故意不排**：新开的空会话里谁也没在等接续，闲置 5 分钟就被投一条
- * steer 消息是惊吓不是帮忙（fixture 也默认 keepAlive=true）——只留 `startup-rearm-skip` 审计。
- *
- * 口径与 settle 完全一致（别在这里另立一套）：
+ * 换实例（`/reload`、`/new`、resume、交棒 fork）后由入口在等待件对齐之后调这里补一次状态对齐：
+ *   - `startup`（人刚开的会话）只留 `startup-rearm-skip` 审计；
  *   - 开关关着 ⇒ 只留审计（`skip reason=off-after-start`）；
- *   - 还有等待件（计时器 / 后台命令）⇒ 它们到点会叫醒，不叠一次 idle（`timer-wait`）；
- *   - 否则排一次 idle 轻推（`idle-rearm-after-start`；idle 轻推已废弃默认关闭 ⇒ 默认落 `idle-deprecated-off`）。
+ *   - 还有等待件（计时器 / 后台命令）⇒ 它们到点会叫醒（`timer-wait`）；
+ *   - 否则停在 `phase=idle-wait` 等待下一轮（旧 idle 轻推已移除 ⇒ 审计 `skip reason=idle-retired`）。
  * 子代理进程不参与：入口已经在 `inChildProcess()` 早退。
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -33,8 +27,6 @@ export interface StartEvent {
 const REARM_REASONS: readonly string[] = ["reload", "new", "resume", "fork"];
 
 export function rearmAfterStart(rt: SessionRuntime, event: StartEvent, ctx: ExtensionContext): void {
-	// 先作废旧句柄：换实例后旧 idle 定时器指向的是上一份闭包，重复排会让会话被叫两次
-	rt.clearIdle();
 	const now = rt.state;
 	if (!now) return;
 	if (!REARM_REASONS.includes(event.reason)) {
@@ -56,12 +48,6 @@ export function rearmAfterStart(rt: SessionRuntime, event: StartEvent, ctx: Exte
 		});
 		return;
 	}
-	rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
-	if (rt.state?.idleDueAt) {
-		// `attempt: 0` 是「这次是启动后的重新武装，不是一次轻推」
-		audit({ kind: "idle-rearm-after-start", reason: event.reason, attempt: 0, cwd: now.cwd });
-	} else {
-		// idle 轻推已废弃且默认关闭：不再假装排上了（显式 PI_AUTO_IDLE_NUDGE 才会走到上面那支）
-		audit({ kind: "skip", reason: "idle-deprecated-off", cwd: now.cwd, rounds: now.rounds });
-	}
+	rt.touch(ctx, { phase: "idle-wait" });
+	audit({ kind: "skip", reason: "idle-retired", startReason: event.reason, cwd: now.cwd, rounds: now.rounds });
 }

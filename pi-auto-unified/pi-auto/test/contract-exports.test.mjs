@@ -89,7 +89,7 @@ test("契约出口：contract.mjs 与 contract.ts 的 v3 waiting 导出一致，
 		assert.equal(typeof publishedContract[name] !== "undefined", true, `contract.mjs 运行期出口 ${name} 未定义`);
 	}
 	// 发布 ABI（contract.mjs）只保持判活面：不得把 policy/units 出口塞进来。
-	for (const name of ["evaluateHandoff", "handoffMode", "evaluateNight", "idleNudgeMs"]) {
+	for (const name of ["evaluateHandoff", "handoffMode", "evaluateNight"]) {
 		assert.equal(mjsExports.has(name), false, `contract.mjs 不应扩大 policy/units 出口：${name}`);
 	}
 	// 内部门面 .ts 侧保留 policy（预期反向差异，不在本轮收窄范围）。

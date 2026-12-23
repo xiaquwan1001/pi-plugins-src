@@ -4,17 +4,15 @@ import { removeWaitingForSession, writeWaitingForSession } from "pi-auto-core";
 import { withTx } from "../db.mjs";
 import { syncPointers } from "../pointer.mjs";
 import { dispatchEventsSince, hasCallbacks, lastEventId } from "./callback.mjs";
-import { flushNotifications, syncOutboxDeadline } from "./notify.mjs";
+import { flushNotifications } from "./notify.mjs";
 import { decorate, hostName, iso } from "./state.mjs";
 
 /**
  * Q4/C1/Q2 联动：
  * - 按任务租约维护 notify_session 的 expectWake（source:"taskboard"：claim/heartbeat 写/续，release/done/dead 撤）；
- * - heartbeat/claim 续 lease 时同步续该任务未结 notify_outbox 行的 deadline（与 lease 同源）；不动已存在的 mailbox waiting
- *   （已入 pending 的 waiting deadline 是 queuedAt+7d，不得被 lease deadline 重写/缩短，见 notify.mjs#syncOutboxDeadline）。
  * `db` 可选：不传只维护 taskboard waiting（旧调用签名兼容）。
  */
-export function syncTaskWaiting(env, now, task, db) {
+export function syncTaskWaiting(env, now, task) {
 	if (!task || typeof task !== "object") return;
 	const sessionId = typeof task.notify_session === "string" ? task.notify_session.trim() : "";
 	if (sessionId) {
@@ -30,13 +28,6 @@ export function syncTaskWaiting(env, now, task, db) {
 			}
 		} catch {
 			/* waiting 维护是旁路：失败不影响任务板 */
-		}
-	}
-	if (db) {
-		try {
-			syncOutboxDeadline(db, { env, now }, task);
-		} catch {
-			/* outbox deadline 续期是旁路：失败不影响任务板 */
 		}
 	}
 }

@@ -894,23 +894,18 @@ async function checkAutoRehydrate() {
 		};
 
 		// ① 正例：`resume` 打开的是**同一份会话**（sessionId 相同）⇒ 会话内的账原样接上。
-		// 2026-12-08 起 `session_start` 必须重新排程（修「on+reload 后不动」）⇒ 本夹具（keepAlive=true、
-		// 无等待件）的**正确结果是 phase=idle-wait**。判据跟着语义走：不许放宽成 `phase !== "start"` ——
-		// 去掉那次 armIdle 时必须变红。
+		// `session_start` 必须把相位对齐到 idle-wait（旧 idle 轻推已移除：不再排定时器，只留 skip/idle-retired 审计）。
+		// 判据跟着语义走：不许放宽成 `phase !== "start"` —— 去掉那次对齐时必须变红。
 		const resumed = await runStart("resume");
 		const resumeDrift = resumed.state.__missing ? ["状态文件被删（同会话换实例必须留盘）"] : rehydrateDrift(resumed.state);
-		if (resumed.state.phase !== "idle-wait") resumeDrift.push(`phase=${resumed.state.phase}（keepAlive 且无等待件时必须重排 idle）`);
+		if (resumed.state.phase !== "idle-wait") resumeDrift.push(`phase=${resumed.state.phase}（keepAlive 且无等待件时必须对齐 idle-wait）`);
 		if (resumed.state.sessionId !== "old-session") resumeDrift.push(`sessionId=${resumed.state.sessionId}（同会话换实例，id 不该变）`);
-		// `idleDueAt` 不能当证据：`clearIdle()` 在 session_shutdown 会把它抹成 null（释放句柄才是对的）。
-		// 真正只有 `armIdle()` 才会写的是审计行 `idle-armed`；`rearmAfterStart()` 自己写 `idle-rearm-after-start`。
-		// 两条都要在 ⇒ 拆掉 armIdle（只剩审计）或拆掉整段重排，都会红。
-		for (const need of ["idle-armed", "idle-rearm-after-start"]) {
-			if (!resumed.events.some((e) => e.kind === need)) resumeDrift.push(`缺审计 ${need}`);
-		}
+		if (resumed.state.idleDueAt != null) resumeDrift.push(`idleDueAt=${resumed.state.idleDueAt}（idle 轻推已移除，不该再排定时器）`);
+		if (!resumed.events.some((e) => e.kind === "skip" && e.reason === "idle-retired")) resumeDrift.push("缺审计 skip/idle-retired");
 		if (resumeDrift.length === 0)
 			ok(
 				id,
-				`预写 renewCount=3/renewDone/handoffStage=1/handoffPercent=88/handoffReminders=2/idleNudges=2 + keepAlive=true → 同 sessionId 重载后仍在；resume 后 rounds=0 phase=idle-wait + 审计 idle-armed/idle-rearm-after-start（保留 ${keep.join("/")}）`,
+				`预写 renewCount=3/renewDone/handoffStage=1/handoffPercent=88/handoffReminders=2/idleNudges=2 + keepAlive=true → 同 sessionId 重载后仍在；resume 后 rounds=0 phase=idle-wait + 审计 skip/idle-retired（保留 ${keep.join("/")}）`,
 			);
 		else bad(id, `回灌丢字段: ${resumeDrift.join(" | ")}`);
 
@@ -927,7 +922,7 @@ async function checkAutoRehydrate() {
 		}
 		if (reset.state.renewCount !== 3) resetDrift.push(`renewCount=${reset.state.renewCount}（跨会话累计的账不该被一并清掉）`);
 		if (reset.state.rounds !== 0) resetDrift.push(`rounds=${reset.state.rounds}`);
-		if (reset.state.phase !== "start") resetDrift.push(`phase=${reset.state.phase}（新会话默认 off 且无等待件 ⇒ 不排 idle）`);
+		if (reset.state.phase !== "start") resetDrift.push(`phase=${reset.state.phase}（新会话默认 off，session_start 后停在 start）`);
 		if (resetDrift.length === 0)
 			ok(`${id}（换会话归零）`, "disk=old-session → ctx=new-session：handoffStage/handoffPercent/handoffReminders/idleNudges 全归零、keepAlive 回默认 false（最小侵入），renewCount 仍在、rounds=0、phase=start");
 		else bad(`${id}（换会话归零）`, resetDrift.join(" | "));
@@ -940,9 +935,9 @@ async function checkAutoRehydrate() {
 		if (started.state.rounds !== 0) startupDrift.push(`rounds=${started.state.rounds}`);
 		if (started.state.phase !== "start") startupDrift.push(`phase=${started.state.phase}（startup 不该排 idle）`);
 		if (!started.events.some((e) => e.kind === "skip" && e.reason === "startup-rearm-skip")) startupDrift.push("缺审计 skip/startup-rearm-skip");
-		if (started.events.some((e) => e.kind === "idle-armed")) startupDrift.push("startup 不该 armIdle（默认 5 分钟后无端 steer 一轮）");
+		if (started.events.some((e) => e.kind === "skip" && e.reason === "idle-retired")) startupDrift.push("startup 不该走 idle-retired 对齐");
 		if (startupDrift.length === 0)
-			ok(`${id}（startup 不排程）`, "startup 回灌后 phase=start + 审计 startup-rearm-skip、无 idle-armed（人刚开的会话不许 5 分钟后被叫醒）");
+			ok(`${id}（startup 不排程）`, "startup 回灌后 phase=start + 审计 startup-rearm-skip（人刚开的会话不许被自动叫醒）");
 		else bad(`${id}（startup 不排程）`, startupDrift.join(" | "));
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });

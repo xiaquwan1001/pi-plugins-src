@@ -229,11 +229,10 @@ export function listTaskMembers(taskId, opts = {}) {
 	}
 }
 
-/** 清理收口：任务级锁 + 遗留 leases/reservations（多方/单方共用；防止锁/租约泄漏）。 */
+/** 清理收口：任务级锁 + 遗留 leases（多方/单方共用；防止锁/租约泄漏）。 */
 export function releaseTaskLocksAndLeases(db, taskId) {
 	db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(taskId);
 	db.prepare("DELETE FROM leases WHERE task_id = ?").run(taskId);
-	db.prepare("DELETE FROM reservations WHERE task_id = ?").run(taskId);
 }
 
 function capList(items, cap = 32, maxChars = 600) {

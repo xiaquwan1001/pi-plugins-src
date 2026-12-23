@@ -33,8 +33,6 @@ const OWN_ENVS = [
 	"PI_ERROR_NUDGE_GATEWAY_DELAY_MS",
 	"PI_AUTO_BG_POLL_MS",
 	"PI_AUTO_ACTIVITY_TOUCH_MS",
-	"PI_AUTO_IDLE_NUDGE",
-	"PI_AUTO_IDLE_NUDGE_MAX",
 	"PI_AUTO_LOOP",
 	"PI_AUTO_HANDOFF",
 	"PI_AUTO_HANDOFF_AT",
@@ -60,9 +58,7 @@ export function createHost({
 	errorNudge = "auto",
 	/** 交接线提醒模式；现有用例默认按旧的 remind 行为跑，默认关的用例传 null。 */
 	handoff = "remind",
-	/** 旧 idle 轻推仍是显式 opt-in：既有用例默认给 5m；但只在 loop 开着时生效（idle 用例配 loop:"on"），默认关闭用例传 null。 */
-	idleNudge = "5m",
-	/** 最简 loop：默认 off；idle 旧路径用例传 "on"，loop 用例传 "on"，阴性对照传 "off"（或 null 不设）。 */
+	/** 最简 loop：默认 off；loop 用例传 "on"，阴性对照传 "off"（或 null 不设）。 */
 	loop = "off",
 	dir: reuseDir = null,
 	nudgeDelayMs = "5",
@@ -93,7 +89,6 @@ export function createHost({
 	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
 	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
 	process.env.PI_AUTO_WAKE_MS = wakeMs;
-	if (idleNudge !== null) process.env.PI_AUTO_IDLE_NUDGE = idleNudge;
 	if (loop !== null) process.env.PI_AUTO_LOOP = loop;
 	process.env.PI_AUTO_DEFAULT_ON = on ? "1" : "0";
 	if (errorNudge !== null) process.env.PI_ERROR_NUDGE = errorNudge;

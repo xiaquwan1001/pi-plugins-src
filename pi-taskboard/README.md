@@ -16,7 +16,7 @@
 
 ## 核心语义
 
-- **状态机**：`new`（待分拣）→ `todo` → `reserved` → `doing` → `done` / `failed` / `blocked` / `cancelled`；`release` / 租约回收 / `block` / `unblock` / `retry` 按表回退。
+- **状态机**：`new`（待分拣）→ `todo` → `doing` → `done` / `failed` / `blocked` / `cancelled`；`release` / 租约回收 / `block` / `unblock` / `retry` 按表回退（旧库的 `reserved` 行仍可按 legacy 状态读取）。
 - **可领取**：`state=todo` 且所有 `depends_on` 均 `done` 且未 stale；`claim --cwd` 按 `(priority DESC, level ASC, seq ASC)` 选第一个满足的。
 - **原子与 fencing**：每次 claim 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。
 - **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展在当前会话每次调用 `taskboard` 前自动续本会话租约；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
@@ -28,7 +28,7 @@
 - **进度与检查点**：`progress --note` / `note` 落 `progress_note`；`progress --checkpoints '<JSON array>'` 替换式写入检查点。
 - **轮回归档**：终态任务按保留策略置 `archived_at`；默认每 board 保留最近 10 条且完成 >3 天才归档；`rotate --keep N` / `--older-than DAYS`；无候选零写盘。
 - **任务指针**：`index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]` 生成标记块（`<!-- BEGIN/END generated:taskboard-pointer -->`），纯 DB 现算、幂等、块外逐字节不动；`config <board> --pointer-file F` 后状态变更在事务提交后自动刷新（旁路失败不影响板状态），自动刷新只更新已存在文件且只限变更 board，不重建已删除文件；显式 `index --write` / `config --pointer-file` 才新建。
-- **通知与回调**：终态/blocked 可经 `mailbox-send` 通知 `--notify-session` / `--notify-label`（可丢旁路，失败记 `notify.failed` 并落 outbox，后续事务写入路径可重试）；webhook 契约见 `docs/CALLBACK.md`。
+- **通知与回调**：终态/blocked 可经 `mailbox-send` 通知 `--notify-session` / `--notify-label`（单次 best-effort 旁路，失败只记 `notify.failed`；无 outbox 重试/pump）；webhook 契约见 `docs/CALLBACK.md`。
 
 ## CLI 速查
 
@@ -62,7 +62,7 @@ taskboard reap ; taskboard brief [--board B]
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_TASKBOARD_STATE` | `<agentDir>/state/taskboard` | 状态根（`board.db`） |
-| `PI_TASKBOARD_MAX_PARALLEL` | `0`（不限制） | 全局并发上限（含 reserved/doing；跨板，claim 约束） |
+| `PI_TASKBOARD_MAX_PARALLEL` | `0`（不限制） | 全局并发上限（含 doing；跨板，claim 约束） |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知出口 CLI |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时 |
 | `PI_TASKBOARD_CALLBACKS` | 无 | 回调目标 JSON 数组/对象（契约见 `docs/CALLBACK.md`）；空 = 关 |

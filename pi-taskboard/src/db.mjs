@@ -67,17 +67,6 @@ CREATE TABLE IF NOT EXISTS leases (
 	ttl_sec INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS reservations (
-	task_id TEXT PRIMARY KEY,
-	token TEXT NOT NULL UNIQUE,
-	attempt INTEGER NOT NULL,
-	worker_session_id TEXT,
-	worker_pid INTEGER,
-	reserved_at TEXT NOT NULL,
-	expires_at TEXT NOT NULL,
-	brief TEXT
-);
-
 CREATE TABLE IF NOT EXISTS resource_caps (
 	resource TEXT PRIMARY KEY,
 	capacity INTEGER NOT NULL DEFAULT 1
@@ -152,23 +141,6 @@ CREATE TABLE IF NOT EXISTS task_notify (
 	label TEXT
 );
 
-CREATE TABLE IF NOT EXISTS notify_outbox (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	message_id TEXT NOT NULL UNIQUE,
-	task_id TEXT,
-	board TEXT,
-	attempt INTEGER,
-	event TEXT,
-	target_kind TEXT NOT NULL,
-	target_value TEXT NOT NULL,
-	payload TEXT NOT NULL,
-	attempts INTEGER NOT NULL DEFAULT 0,
-	next_retry_at TEXT NOT NULL,
-	deadline TEXT NOT NULL,
-	created_at TEXT NOT NULL,
-	last_error TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_notify_outbox_next ON notify_outbox(next_retry_at);
 `;
 
 export function openDb({ env = process.env, dbPath } = {}) {

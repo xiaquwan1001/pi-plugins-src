@@ -242,11 +242,6 @@ export function leaseOf(db, taskId) {
 	return row ? { ...row } : null;
 }
 
-function reservationOf(db, taskId) {
-	const row = db.prepare("SELECT * FROM reservations WHERE task_id = ?").get(taskId);
-	return row ? { ...row } : null;
-}
-
 function locksOfTask(db, taskId) {
 	return db
 		.prepare("SELECT resource, amount FROM resource_locks WHERE task_id = ? ORDER BY resource")
@@ -353,11 +348,6 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 		if (lease) {
 			const { token, ...withoutToken } = lease;
 			t.lease = withToken ? lease : withoutToken;
-		}
-		const res = reservationOf(db, t.id);
-		if (res) {
-			const { token, brief, ...withoutSecret } = res;
-			t.reservation = withToken ? res : withoutSecret;
 		}
 	}
 	return t;

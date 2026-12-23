@@ -26,10 +26,6 @@ import {
 	handoffStage,
 	handoffThreshold,
 	handoffThresholds,
-	IDLE_NUDGE_DEFAULT_MS,
-	idleNudgeDelay,
-	idleNudgeMax,
-	idleNudgeMs,
 	inChildProcess,
 	initialKeepAlive,
 	lastAssistantError,
@@ -50,7 +46,7 @@ import {
 } from "../src/contract.ts";
 import { parseNotifyTag } from "pi-plugin-kit";
 import { handoffNudgeText, handoffUnavailableText } from "../src/policy/handoff-policy.ts";
-import { errorNudgeText as nudgeTextOf, idleNudgeText } from "../src/units/session/idle.ts";
+import { errorNudgeText as nudgeTextOf } from "../src/units/session/nudge.ts";
 import { IDLE_RESUME_TEXT } from "../src/units/session/switch.ts";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
@@ -166,7 +162,6 @@ test("mergeWakes：单条不加抬头；多条按顺序编号", () => {
 // 刻意不带来源标签，见 `src/policy/loop.ts` / `test/loop.test.mjs`），不属于 wake 消息。
 test("契约：pi-auto 注入的每条消息都以 【pi:auto:<kind>】 开头（kind 可机读）", async () => {
 	const cases = [
-		["idle", () => idleNudgeText(1, 3, 5)],
 		["nudge", () => nudgeTextOf("error", 1)],
 		["nudge", () => nudgeTextOf("error", 1, "gateway", "ECONNRESET")],
 		["resume", () => IDLE_RESUME_TEXT],
@@ -180,96 +175,6 @@ test("契约：pi-auto 注入的每条消息都以 【pi:auto:<kind>】 开头�
 		assert.ok(tag, `${kind}：文案必须以来源标签开头，实际：「${String(text()).slice(0, 40)}」`);
 		assert.deepEqual({ source: tag.source, kind: tag.kind }, { source: "auto", kind }, `${kind}：标签口径`);
 	}
-});
-
-// ---------------------------------------------------------------- idle 轻推
-
-test("loop 关（夹具默认）：settle 不续轮，也不排 idle（即使显式 PI_AUTO_IDLE_NUDGE=5m）", async () => {
-	const h = createHost({ loop: "off", idleNudge: "5m" });
-	try {
-		await h.boot();
-		const [settleResult] = await h.settle("completed");
-		assert.equal(settleResult, undefined);
-		assert.equal(h.state().idleDueAt ?? null, null, "loop 关时 idle 轻推被取缔：不能排 idleDueAt");
-		assert.doesNotMatch(h.audit(), /"kind":"idle-armed"/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("idle 轻推已废弃：loop 开着但未显式设 PI_AUTO_IDLE_NUDGE 时也不排程、不投递（不新增默认间隔）", async () => {
-	const h = createHost({ idleNudge: null, loop: "on" });
-	try {
-		await h.boot();
-		const [settleResult] = await h.settle("completed");
-		assert.equal(settleResult?.continue, true, "loop 续轮语义不受影响");
-		assert.equal(h.state().idleDueAt ?? null, null, "废弃默认关闭：不能排 idleDueAt");
-		await sleep(60);
-		assert.equal(h.woken().filter((m) => /idle 轻推/.test(m.text)).length, 0, "默认不能再有 idle 轻推");
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("idle 到点投一次（loop on + 显式间隔）：×3 退避、当天最多 3 次后闭嘴", async () => {
-	const h = createHost({ loop: "on" });
-	try {
-		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
-		process.env.PI_AUTO_IDLE_NUDGE_MAX = "3";
-		await h.boot();
-		// loop 开时 completed settle 走续轮；idle 旧路径由 rearm（session_start reload）武装，之后由 fireIdle 自行退避重排。
-		await h.emit("session_start", { reason: "reload" });
-		assert.ok(h.state().idleDueAt, "reload 后应排上 idle");
-		assert.ok(await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= 3, { timeoutMs: 3_000 }), "应投递 3 次 idle");
-		await sleep(80);
-		assert.equal(h.woken().filter((m) => /idle 轻推/.test(m.text)).length, 3, "用尽后不再推");
-		assert.match(h.audit(), /idle-exhausted/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("idle 可关；有等待件（计时器/后台命令）时不叠推；重新 on 重置当天次数", async () => {
-	const h = createHost({ loop: "on" });
-	try {
-		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
-		await h.boot();
-		await h.callTool("auto_switch", { action: "off" });
-		await h.emit("session_start", { reason: "reload" });
-		assert.equal(h.state().keepAlive, false);
-		assert.ok(!h.state().idleDueAt, "off 后不排 idle");
-
-		await h.callTool("auto_switch", { action: "on" });
-		await h.callTool("auto_timer", { action: "set", after: "2h", note: "等批" });
-		await h.emit("session_start", { reason: "reload" });
-		assert.ok(!h.state().idleDueAt, "有计时器时不排 idle");
-		assert.match(h.audit(), /timer-wait/);
-
-		await h.callTool("auto_timer", { action: "cancel", id: "all" });
-		await h.emit("session_start", { reason: "reload" });
-		assert.ok(h.state().idleDueAt);
-		assert.match(h.audit(), /idle-reset/);
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("idle 纯函数：loop 关时一律 0（即使显式 PI_AUTO_IDLE_NUDGE）；loop 开且显式 env 才启用；上限/退避不变", () => {
-	assert.equal(IDLE_NUDGE_DEFAULT_MS, 0);
-	assert.equal(idleNudgeMs({}), 0, "未设 PI_AUTO_IDLE_NUDGE 默认不排 idle（已废弃）");
-	assert.equal(idleNudgeMs({ PI_AUTO_IDLE_NUDGE: "5m" }), 0, "loop 关时 idle 轻推被取缔：显式间隔也不发");
-	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "off", PI_AUTO_IDLE_NUDGE: "5m" }), 0);
-	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "5m" }), 5 * 60_000);
-	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "90s" }), 90_000);
-	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "off" }), 0);
-	assert.equal(idleNudgeMs({ PI_AUTO_LOOP: "on", PI_AUTO_IDLE_NUDGE: "bogus" }), 0, "非法值也回落废弃默认 0");
-	assert.equal(idleNudgeMax({}), Number.POSITIVE_INFINITY);
-	assert.equal(idleNudgeMax({ PI_AUTO_IDLE_NUDGE_MAX: "3" }), 3);
-	assert.equal(idleNudgeDelay(0, 60_000, 3), 60_000);
-	assert.equal(idleNudgeDelay(1, 60_000, 3), 180_000);
-	assert.equal(idleNudgeDelay(2, 60_000, 3), 540_000);
-	assert.equal(idleNudgeDelay(3, 60_000, 3), null);
-	assert.equal(idleNudgeDelay(99, 60_000, Number.POSITIVE_INFINITY) > 0, true);
 });
 
 // ---------------------------------------------------------------- 错误/中断轻推
@@ -424,7 +329,7 @@ test("集成：连接类错误 ⇒ 轻推文案走「网关断流/直接重发�
 	}
 });
 
-test("集成：回滚（session_tree）撤掉待响轻推，并按回滚时刻重排 idle", async () => {
+test("集成：回滚（session_tree）撤掉待响轻推", async () => {
 	const h = createHost({ nudgeDelayMs: "null", loop: "on" });
 	try {
 		process.env.PI_ERROR_NUDGE_GATEWAY_DELAY_MS = "40";
@@ -435,14 +340,12 @@ test("集成：回滚（session_tree）撤掉待响轻推，并按回滚时刻�
 		await h.settle("error");
 		await h.settled(false);
 		assert.match(h.audit(), /nudge-scheduled/);
-		// 回滚：旧分支排的那条轻推不许再发，idle 从回滚这一刻重新起算
+		// 回滚：旧分支排的那条轻推不许再发
 		await h.emit("session_tree", { newLeafId: "e1", oldLeafId: "e9" });
 		await sleep(90);
 		assert.equal(h.woken().filter((m) => /^【pi:auto:nudge】/.test(m.text)).length, 0, "回滚后旧分支的轻推必须作废");
 		assert.match(h.audit(), /"kind":"tree-navigate"/);
 		assert.match(h.audit(), /nudge-cancelled.*session-tree/);
-		assert.match(h.audit(), /idle-reset.*session-tree/);
-		assert.match(h.audit(), /idle-armed/);
 	} finally {
 		h.cleanup();
 	}
@@ -1108,33 +1011,29 @@ test("P4 收口文案 ≤4 行：只报 reason + 两条出口，不再教 brief 
 
 // ---------------------------------------------------------------- 会话回灌 / 活动刷新
 
-test("换会话回灌：同 pid + 同 cwd 保留 idle 当天预算；procStart 不同不回灌", async () => {
+test("换会话回灌：同 pid + 同 cwd 保留盘中会话内账；procStart 不同不回灌", async () => {
 	const h = createHost({ loop: "on" });
 	let dir;
+	const stateFile = statePath(process.pid);
 	try {
 		dir = h.dir;
 		await h.boot();
-		process.env.PI_AUTO_IDLE_NUDGE = "20ms";
-		// loop 开时由 rearm（session_start reload）武装 idle 旧路径
 		await h.emit("session_start", { reason: "reload" });
-		await waitFor(() => h.woken().filter((m) => /idle 轻推/.test(m.text)).length >= 1);
-		const before = h.state();
-		assert.equal(before.idleNudges, 1);
+		assert.equal(h.state().phase, "idle-wait");
 		await h.shutdown("reload");
+		const disk = JSON.parse(readFileSync(stateFile, "utf8"));
+		writeFileSync(stateFile, JSON.stringify({ ...disk, idleNudges: 1 }));
 	} finally {
 		h.cleanup({ keepFiles: true });
 	}
 	const h2 = createHost({ dir });
-	// 状态文件路径要在 cleanup 清 env 之前取好
-	const stateFile = statePath(process.pid);
 	try {
 		await h2.boot();
-		assert.equal(h2.state().idleNudges, 1, "idle 预算应回灌");
+		assert.equal(h2.state().idleNudges, 1, "同进程同 cwd 的盘中账应回灌");
 	} finally {
 		h2.cleanup({ keepFiles: true });
 	}
 	// 伪造「别人的状态」：pid 相同但 procStart 不同。
-	// 写在 shutdown 之后：收工时 clearIdle 会把内存状态回写磁盘（启动就会排 idle，idleDueAt 非 null）。
 	writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(readFileSync(stateFile, "utf8")), procStart: "999999", idleNudges: 99 }));
 	const h3 = createHost({ dir });
 	try {
@@ -1359,24 +1258,23 @@ test("bootConsumedRoot：扁平名相同的 cwd 不再共用目录（短哈希�
 
 // A1-F2：`armPendingTimeout` 的句柄以前不保存、无代际号 ⇒ 早先挂的 60s `once()` 会清掉**之后**才置位的
 // pendingHandoff（实测：显式 `auto_switch handoff` 那一次的 `/handoff-new` 一次都没派出去）。
-test("aborted settle：审计 idle-cleared + 到点兜底重新武装 idle（A1-F3）", async () => {
+test("aborted settle：审计 outcome + 到点兜底推进到 idle-wait（A1-F3）", async () => {
 	const h = createHost({ loop: "on" });
 	try {
 		process.env.PI_AUTO_SETTLE_FALLBACK_MS = "30";
 		await h.boot();
 		await h.settle("aborted");
-		assert.match(h.audit(), /"kind":"idle-cleared","reason":"outcome","outcome":"aborted"/);
-		assert.equal(h.state().phase, "settle", "只清 idle，不抢 agent_settled 的活");
-		assert.ok(await waitFor(() => h.state().phase === "idle-wait"), "宿主只走 beforeSettle 时，兜底必须重新排程");
-		assert.ok(h.state().idleDueAt);
-		assert.match(h.audit(), /idle-armed/);
+		assert.match(h.audit(), /"kind":"settle","reason":"outcome","outcome":"aborted"/);
+		assert.equal(h.state().phase, "settle", "不抢 agent_settled 的活");
+		assert.ok(await waitFor(() => h.state().phase === "idle-wait"), "宿主只走 beforeSettle 时，兜底必须推进相位");
+		assert.equal(h.state().idleDueAt ?? null, null, "idle 轻推已移除：不再排定时器");
 	} finally {
 		delete process.env.PI_AUTO_SETTLE_FALLBACK_MS;
 		h.cleanup();
 	}
 });
 
-test("settle 兜底：keepAlive 已关只留 idle-skip，不排 idle（A1-F3 阴性对照）", async () => {
+test("settle 兜底：keepAlive 已关只留 skip 审计，不推进相位（A1-F3 阴性对照）", async () => {
 	const h = createHost({ loop: "on" });
 	try {
 		process.env.PI_AUTO_SETTLE_FALLBACK_MS = "30";

@@ -176,7 +176,6 @@ export function claimTask(input = {}, opts = {}) {
 		return runWrite(db, env, now, (pending) => {
 			reapInTx(db, { now, host, notifications: pending });
 			const ttlSec = parseTtlSec(input.ttl, DEFAULT_TTL_SEC);
-			const reserveToken = input.reserve ? String(input.reserve) : null;
 			// pid===null 表示不记录 pid（独立 CLI 短命进程：只按 TTL 回收）；未提供时保持 process.pid 默认。
 			let pid;
 			if (input.pid === null) {
@@ -215,19 +214,7 @@ export function claimTask(input = {}, opts = {}) {
 			}
 
 			let task;
-			let reservation = null;
-			if (reserveToken) {
-				const res = db.prepare("SELECT * FROM reservations WHERE token = ?").get(reserveToken);
-				if (!res) return stateError("reservation-invalid", "reservation token is invalid or expired");
-				if (input.id && input.id !== res.task_id) return stateError("reservation-invalid", "reservation belongs to another task");
-				const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(res.task_id);
-				if (!row) return stateError("task-not-found", `task not found: ${res.task_id}`);
-				if (hasMembers(db, row.id)) return stateError("member-required", `task ${row.id} has member slots; claim with --member <id>`);
-				if (row.state !== "reserved") return stateError("reservation-invalid", `task ${row.id} is ${row.state}, not reserved`);
-				if (Date.parse(res.expires_at) <= now) return stateError("reservation-invalid", "reservation expired");
-				reservation = res;
-				task = row;
-			} else if (input.id) {
+			if (input.id) {
 				const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(input.id);
 				if (!row) return stateError("task-not-found", `task not found: ${input.id}`);
 				if (hasMembers(db, row.id)) {
@@ -301,9 +288,7 @@ export function claimTask(input = {}, opts = {}) {
 				if (!task) return stateError("no-ready", "no claimable task ready");
 			}
 			if (!task) return stateError("no-ready", "no claimable task ready");
-			// pump 派出的 worker 走 CLI 时拿不到 hub 会话 env：reservation 上已有 spawn 返回的 worker_session_id，
-			// 用它补 lease.session_id，后续同会话调用 taskboard 工具时 touchSessionLeases 才能命中续租。
-			const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? reservation?.worker_session_id ?? null;
+			const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? null;
 			const owner = input.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
 			const actor = owner;
 			if (task.state !== "todo" && task.state !== "reserved") {
@@ -326,9 +311,6 @@ export function claimTask(input = {}, opts = {}) {
 				return stateError("lock-busy", `resource ${lockCheck.resource} busy (${lockCheck.used}/${lockCheck.cap})`, { lock: lockCheck });
 			}
 			const nextAttempt = task.attempt + 1;
-			if (reservation && reservation.attempt !== nextAttempt) {
-				return stateError("reservation-invalid", "reservation attempt no longer matches task");
-			}
 			const token = crypto.randomBytes(16).toString("hex");
 			const changed = db
 				.prepare(
@@ -360,7 +342,6 @@ export function claimTask(input = {}, opts = {}) {
 					lock.amount,
 				);
 			}
-			if (reservation) db.prepare("DELETE FROM reservations WHERE task_id = ?").run(task.id);
 			appendEvent(db, {
 				now,
 				board: task.board,
@@ -368,7 +349,7 @@ export function claimTask(input = {}, opts = {}) {
 				attempt: nextAttempt,
 				event: "claim",
 				actor,
-				detail: { owner, sessionId, ttlSec, reserved: Boolean(reservation), locks },
+				detail: { owner, sessionId, ttlSec, locks },
 			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
 			const lease = leaseOf(db, task.id);

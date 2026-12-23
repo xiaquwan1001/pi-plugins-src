@@ -61,34 +61,8 @@ export function reapInTx(db, { now, host, actor = "reap", notifications }) {
 		}
 		reaped.push({ task_id: task.id, reason, state: nextState });
 	}
-	const reservations = db.prepare("SELECT * FROM reservations").all();
-	for (const res of reservations) {
-		if (Date.parse(res.expires_at) > now) continue;
-		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(res.task_id);
-		db.prepare("DELETE FROM reservations WHERE task_id = ?").run(res.task_id);
-		if (task && task.state === "reserved") {
-			db.prepare("UPDATE tasks SET state = 'todo', queue_reason = 'reservation-expired', version = version + 1, updated_at = ? WHERE id = ?").run(
-				iso(now),
-				task.id,
-			);
-			appendEvent(db, {
-				now,
-				board: task.board,
-				taskId: task.id,
-				attempt: res.attempt,
-				event: "reservation.expired",
-				actor,
-				detail: { reason: "expired" },
-			});
-			reaped.push({ task_id: task.id, reason: "reservation-expired", state: "todo" });
-		}
-	}
 	reaped.push(...reapMembersInTx(db, { now, host, actor, notifications }));
 	return reaped;
-}
-
-export function reapForPump(db, ctx) {
-	return reapInTx(db, ctx);
 }
 
 export function reapExpired(opts = {}) {

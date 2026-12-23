@@ -71,7 +71,6 @@ export function formatShowText(result) {
 		}
 	}
 	if (t.lease) lines.push(`lease: ${t.lease.owner ?? "?"} session=${t.lease.session_id ?? "-"} pid=${t.lease.pid ?? "-"} expires=${t.lease.expires_at}`);
-	if (t.reservation) lines.push(`reservation: worker_session=${t.reservation.worker_session_id ?? "-"} expires=${t.reservation.expires_at}`);
 	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);
 	if (t.queue_reason) lines.push(`queue_reason: ${t.queue_reason}`);
 	if (t.needs) lines.push(`needs: ${t.needs}`);

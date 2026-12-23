@@ -80,7 +80,6 @@ const EXPECTED_PARAMETERS = [
 	"priority",
 	"ready",
 	"recent",
-	"reserve",
 	"resource",
 	"resourceAction",
 	"role",

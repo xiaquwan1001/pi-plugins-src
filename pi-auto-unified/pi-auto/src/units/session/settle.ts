@@ -1,7 +1,7 @@
 /**
  * settle 判据（交接线 + 交棒 + 收工）：`agent_before_settle` / `agent_settled` 的身体。
  *
- * 只决定「续不续一轮 loop / 排不排 idle 轻推 / 发不发交接提醒 / 派不派交棒」；状态在 runtime 里，唤醒经 runtime.wake，
+ * 只决定「续不续一轮 loop / 发不发交接提醒 / 派不派交棒」；状态在 runtime 里，唤醒经 runtime.wake，
  * loop 走 `agent_before_settle` 边界返回（追加 `custom_message` 草稿 + `continue:true`，不是 wake 系统消息），
  * 交接文案、loop 文案与 brief 在 `src/policy/`（纯函数，无状态，不 import 任何 unit）。
  */
@@ -18,7 +18,7 @@ import type { ReminderOutcome } from "../../policy/reminder.ts";
 import { readState } from "pi-auto-core";
 import type { AutoState } from "pi-auto-core";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
-import { nudgeOnAbort } from "./idle.ts";
+import { nudgeOnAbort } from "./nudge.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
 /** `agent_settled` 只看是否被人按了 Esc / 被宿主 abort。 */
@@ -34,9 +34,9 @@ function keepAliveNow(rt: SessionRuntime): boolean {
 }
 
 /**
- * settle 兜底（A1-F3）：`outcome!=completed` 支只清 idle、等 `agent_settled` 接手，但宿主在 abort/崩溃路径上
+ * settle 兜底（A1-F3）：`outcome!=completed` 支等 `agent_settled` 接手，但宿主在 abort/崩溃路径上
  * 可能只走 beforeSettle。到点若 `phase` 仍停在 `settle`（没人接手）且 keepAlive 还开着，就补一次
- * `touch(idle-wait)` + `armIdle`；已收工只留一条 `idle-skip`。
+ * `touch(idle-wait)`；已收工只留一条审计。
  */
 const DEFAULT_SETTLE_FALLBACK_MS = 30_000;
 
@@ -54,10 +54,10 @@ function armSettleFallback(rt: SessionRuntime, ctx: ExtensionContext): void {
 		const live = rt.ctxRef ?? ctx;
 		if ((rt.state?.phase ?? "") !== "settle") return;
 		if (!keepAliveNow(rt)) {
-			audit({ kind: "idle-skip", reason: "settle-fallback-off", cwd: live.cwd });
+			audit({ kind: "skip", reason: "settle-fallback-off", cwd: live.cwd });
 			return;
 		}
-		rt.armIdle(rt.touch(live, { phase: "idle-wait" }));
+		rt.touch(live, { phase: "idle-wait" });
 		}));
 }
 
@@ -144,12 +144,11 @@ export async function beforeSettle(
 			audit({ kind: "skip", reason: "off", cwd: now.cwd, rounds: now.rounds });
 			return;
 		}
-		// 下面只决定「续不续 loop / 排不排 idle 轻推 / 发不发交接提醒」；loop 也只在 completed 支才可能。
+		// 下面只决定「续不续 loop / 发不发交接提醒」；loop 也只在 completed 支才可能。
 		if (event.outcome !== "completed") {
 			// aborted/error：不改开关，交给 agent_settled 用 wake 轻推。但宿主在 abort/崩溃路径上可能只走
-			// beforeSettle ⇒ clearIdle 之后既无排程也无痕迹；补一条观测 + 一条兜底重排（A1-F3）。
-			rt.clearIdle();
-			audit({ kind: "idle-cleared", reason: "outcome", outcome: event.outcome, cwd: now.cwd });
+			// beforeSettle ⇒ 补一条观测 + 一条兜底相位推进（A1-F3）。
+			audit({ kind: "settle", reason: "outcome", outcome: event.outcome, cwd: now.cwd });
 			armSettleFallback(rt, ctx);
 			return;
 		}
@@ -167,7 +166,6 @@ export async function beforeSettle(
 			const hitPct = Number(out.hit.detail?.percent ?? pct);
 			const hitThreshold = Number(out.hit.detail?.threshold ?? hAt);
 			const stage = Number(out.hit.detail?.stage ?? 1);
-			rt.clearIdle();
 			rt.cancelNudge("handoff");
 			rt.resetErrorChain("handoff");
 			if (!capability.available) {
@@ -180,8 +178,8 @@ export async function beforeSettle(
 					return;
 				}
 				audit({ kind: "handoff-skip", ...skip, repeat: true });
-				if (keepAliveNow(rt)) rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
-				else audit({ kind: "idle-skip", reason: "off-at-handoff-unavailable", cwd: cur.cwd });
+				if (keepAliveNow(rt)) rt.touch(ctx, { phase: "idle-wait" });
+				else audit({ kind: "skip", reason: "off-at-handoff-unavailable", cwd: cur.cwd });
 				return;
 			}
 			if (auto) {
@@ -208,10 +206,9 @@ export async function beforeSettle(
 			rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "steer" });
 			return;
 		}
-		// 有排着的计时器/后台命令 ⇒ 它们到点会叫醒，不再叠一次 idle 轻推
+		// 有排着的计时器/后台命令 ⇒ 它们到点会叫醒
 		const waiting = rt.pending();
 		if (waiting.timers || waiting.jobs) {
-			rt.clearIdle();
 			audit({
 				kind: "timer-wait",
 				cwd: cur.cwd,
@@ -222,9 +219,8 @@ export async function beforeSettle(
 			return;
 		}
 		// 最简 loop（旧 loop 正形，非 nudge）：keepAlive + completed + 无等待件 + 未到交接线
-		// ⇒ 在 `agent_before_settle` 边界追加一条 `custom_message` 续轮草稿并 `continue:true`，不排 idle。
+		// ⇒ 在 `agent_before_settle` 边界追加一条 `custom_message` 续轮草稿并 `continue:true`。
 		if (loopEnabled()) {
-			rt.clearIdle();
 			rt.cancelNudge("loop");
 			rt.resetErrorChain("loop");
 			const next = rt.touch(ctx, { phase: "continue" });
@@ -242,8 +238,8 @@ export async function beforeSettle(
 				continue: true,
 			};
 		}
-		// loop 关：不续轮，排一次 idle 轻推（当天有界，到点才叫醒）
-		rt.armIdle(rt.touch(ctx, { phase: "idle-wait" }));
+		// loop 关：不续轮，停在等待态（异步等待件由 auto_timer / auto_bg 负责叫醒）
+		rt.touch(ctx, { phase: "idle-wait" });
 		return;
 	} finally {
 		rt.inflight = false;
@@ -277,8 +273,7 @@ export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx:
 		// 以前对 aborted 也轻推 ⇒ 用户按 Esc 恰好换来 15s 后一条「继续推进」，越按越推。
 		// 现在默认不推，并把错误链计数清零（人就在键盘前，不能算失败退避）。
 		rt.resetErrorChain("aborted");
-		// aborted 会跳过 agent_before_settle，这里补一下：别让早先排着的 idle watchdog 5 分钟后又把会话推起来。
-		rt.clearIdle();
+		// aborted 会跳过 agent_before_settle，这里补一下作废待响轻推。
 		rt.cancelNudge("aborted");
 		audit({ kind: "nudge-skip", reason: "aborted", cwd: now.cwd });
 		return;

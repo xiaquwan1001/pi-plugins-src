@@ -49,8 +49,6 @@ function wakeIdleNow(rt: SessionRuntime, ctx: ExtensionContext): boolean {
 		idle = false;
 	}
 	if (!idle) return false;
-	// 立即唤醒 ⇒ 原来排着的 idle 句柄作废（唤醒后这一轮结束时 settle 会重新排）
-	rt.clearIdle();
 	const now = rt.touch(ctx, { phase: "idle-wait" });
 	rt.wake({ text: IDLE_RESUME_TEXT, cwd: now.cwd, kind: "idle", deliverAs: "steer" });
 	audit({ kind: "on-wake-idle", cwd: now.cwd, rounds: now.rounds });

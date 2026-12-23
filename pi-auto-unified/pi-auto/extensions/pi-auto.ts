@@ -3,7 +3,7 @@
  *
  * **不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
  * 这个包只驱动**它所在的那个会话**：最简 loop 续轮草稿（`agent_before_settle` 返回 `custom_message` +
- * `continue:true`，不唤醒新会话）、idle 到点轻推（已废弃默认关）、上下文到线提醒交接、夜间收盘提醒、
+ * `continue:true`，不唤醒新会话）、上下文到线提醒交接、夜间收盘提醒、
  * 干完播报、等待件心跳。需要主动唤醒时走 pi 自己的 `pi.sendUserMessage`（loop 不走 wake，走边界返回）。
  *
  * 计时器（`auto_timer` / `/timer`）、后台命令（`auto_bg`）、等待件心跳（hub lease）与开机简报（boot-brief）已拆成独立 L2 包：
@@ -12,7 +12,7 @@
  *
  * 唯一装配点：kit（pi-auto-core）+ 单元，交叉需求由这里注入 port。
  *   policy/           交接线判据 / brief / 错误分类 / 提醒判据（纯函数，无状态）
- *   units/session     开关 / idle 轻推 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）/ 干完播报（boot-done）
+ *   units/session     开关 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）/ 干完播报（boot-done）
  *   units/night       夜间提醒（读状态文件判开关）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -201,10 +201,7 @@ export default function (pi: ExtensionAPI) {
 		cancel(rt.settleTimer);
 		rt.settleTimer = undefined;
 		rt.resetErrorChain("session-tree");
-		rt.clearIdle();
-		rt.resetIdleBudget("session-tree");
 		const now = rt.touch(ctx, { phase: "idle-wait" });
-		if (now.keepAlive && !rt.inflight) rt.armIdle(now);
 		audit({
 			kind: "tree-navigate",
 			leaf: event.newLeafId ?? null,
@@ -239,10 +236,9 @@ export default function (pi: ExtensionAPI) {
 		// 同 cwd 换上了新会话（`/new`、`/fork`、交棒）且开关还开着 = 盘上那个「下一批」意图已经由这个会话
 		// 兑现 ⇒ 销 marker，否则进程外 watcher 会给同一目录再开一个（双开）。`startup`/`reload` 不动它。
 		if ((event.reason === "new" || event.reason === "fork") && now.keepAlive) clearNextMarker(now.cwd);
-		// 跨 /new / 交棒残留的 idle 句柄与待响错误轻推一律作废（下一轮 settle 重新排）
+		// 跨 /new / 交棒残留的待响错误轻推一律作废
 		rt.cancelNudge("session-start");
 		rt.resetErrorChain("session-start");
-		rt.clearIdle();
 		// fork / 交棒（new+parentSession）是同一段对话的分支：等待件改写成认领，才不会被当成「别人的」休眠。
 		if (policy === "adopt") {
 			const adoptedTimers = timerPort()?.adoptWaiting(event.reason) ?? 0;
@@ -273,7 +269,6 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (event) => {
-		rt.clearIdle();
 		rt.cancelNudge("shutdown");
 		// 交接状态机（pending/换手确认）已移出，本包只剩 settle 兜底句柄要撤。
 		cancel(rt.settleTimer);

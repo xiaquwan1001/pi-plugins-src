@@ -77,15 +77,15 @@ test("阴性：有等待件（auto_timer set，计时器）⇒ 走 timer-wait、
 	}
 });
 
-test("阴性：PI_AUTO_LOOP=off ⇒ 不 loop，也不排 idle（即使显式 PI_AUTO_IDLE_NUDGE=5m）", async () => {
-	const h = createHost({ loop: "off", idleNudge: "5m" });
+test("阴性：PI_AUTO_LOOP=off ⇒ 不 loop，停在 idle-wait（不排 idle 定时器）", async () => {
+	const h = createHost({ loop: "off" });
 	try {
 		await h.boot();
 		const [res] = await h.settle("completed");
 		assert.equal(res, undefined, "loop 关时不返回 continue 结果");
 		assert.equal(h.woken().length, 0, "loop 关时不发消息");
 		assert.doesNotMatch(h.audit(), /"kind":"continue"/, "不落 continue 审计");
-		assert.equal(h.state().idleDueAt ?? null, null, "loop 关时 idle 轻推被取缔：不排程");
+		assert.equal(h.state().idleDueAt ?? null, null, "不排 idle 定时器");
 		assert.doesNotMatch(h.audit(), /"kind":"idle-armed"/);
 		assert.equal(h.state().phase, "idle-wait");
 	} finally {
