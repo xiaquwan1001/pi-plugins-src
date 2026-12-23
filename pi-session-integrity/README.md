@@ -110,7 +110,7 @@ no-pointer 仍会 spawn 一个 pi 写同一份 jsonl。
 旧的 `session-history/` 不再写、也不再读；确认不需要后：
 
 ```bash
-pi-session-integrity legacy           # 只读盘点（几千个目录 / GB 级占用，秒级跑完）
+pi-session-integrity legacy           # 只读盘点（兼容别名，1.0 前保留；几千个目录 / GB 级占用，秒级跑完）
 pi-session-integrity legacy --purge   # 显式删（不可恢复）
 ```
 
@@ -205,12 +205,14 @@ pi 进程（`pidAlive` 全部为假）之后，删掉检测里的读侧（`listC
 
 ```text
 /session-integrity                当前会话的写者状态（我的角色/主人/跟随者 / claim / 冲突快照 / 旧影子库占用）
-/session-integrity-check          立即检测：claim + /proc 写 fd + 空闲期增长/截短 + 会话文件体检
+/session-integrity-check          立即检测：claim + /proc 写 fd + 空闲期增长/截短 + 会话文件体检 + 旧影子库
 /session-integrity-fork [--force] 让位：fork 到自己的新会话文件继续
 /session-integrity-conflicts [--clean --older-than=N]   分歧点快照盘点 / 清理（默认只报告）
-/session-integrity-legacy [purge]                       0.3.0 遗留影子库盘点 / 清理（默认 dry-run）
 /session-integrity-audit          只读扫全库，列坏行/尾半行（本版本没有恢复副本）
 ```
+
+旧影子库（0.3.0 遗留）不再占一条独立命令：`/session-integrity` 与 `/session-integrity-check` 各报一行；
+需要清理时走 CLI `pi-session-integrity legacy --purge`（`legacy` 作为 CLI 兼容别名保留到 1.0）。
 
 `/session-guard*` 仍是别名（改名前的肌肉记忆）；`/session-guard-restore` 与 `/session-integrity-restore`
 随副本机制一起退役。
@@ -218,16 +220,16 @@ pi 进程（`pidAlive` 全部为假）之后，删掉检测里的读侧（`listC
 CLI（不需要 pi 在跑）：
 
 ```bash
-pi-session-integrity status [session]         claim / 其他写者 / 冲突快照
+pi-session-integrity status [session]         claim / 其他写者 / 冲突快照 / 旧影子库
 pi-session-integrity scan <session> [--json]  立即检测（有硬信号退出码 2）
 pi-session-integrity claims                   列出所有 claim 心跳（含失效）
 pi-session-integrity owner <session> [--json] 会话主人指针 + 写者/follower（无主 0，死指针 3）
 pi-session-integrity conflicts [--clean --older-than=N]
-pi-session-integrity legacy [--purge]
 pi-session-integrity audit [--json] [--root <dir>]
 pi-session-integrity inspect <session>
 pi-session-integrity repair <session>
 # 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
+# 兼容别名（1.0 前保留）：legacy [--purge]（0.3.0 遗留影子库盘点/清理，默认 dry-run）
 ```
 
 ## 配置

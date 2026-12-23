@@ -20,6 +20,7 @@ import { injectUserMessage } from "pi-session-inject";
 import {
 	addWaitingChangeListener,
 	audit,
+	bgPruneAudit,
 	cancel,
 	clearAutoControl,
 	clearSharedWaker,
@@ -33,6 +34,11 @@ import {
 	pruneDeadSessionStates,
 	readState,
 	removeState,
+	sessionStartAudit,
+	sessionStartPolicy,
+	statePruneAudit,
+	timerPruneAudit,
+	waitAdoptedAudit,
 } from "pi-auto-core";
 import type { Waker, WaitScope } from "pi-auto-core";
 
@@ -43,7 +49,7 @@ import { createSessionRuntime } from "../src/units/session/runtime.ts";
 import type { SessionRuntime } from "../src/units/session/runtime.ts";
 import { afterSettled, beforeSettle } from "../src/units/session/settle.ts";
 import { clearNextMarker, listNextMarkers, touchTakeoverTrigger } from "../src/units/session/marker.ts";
-import { inheritPolicyFor, parentSessionOf, rearmAfterStart } from "../src/units/session/start.ts";
+import { rearmAfterStart } from "../src/units/session/start.ts";
 import { registerSwitch } from "../src/units/session/switch.ts";
 
 /** 等待件端口的最小结构面（由 pi-auto-timer / pi-auto-bg 在各自扩展里注册到 core 的 waiting port）。 */
@@ -220,19 +226,11 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (event, ctx) => {
 		// 归谁：宿主给的 reason + 新会话头的 parentSession（`/handoff-new` 也是 reason:"new"）。
-		const parentSession = parentSessionOf(ctx);
-		const policy = inheritPolicyFor(event.reason, parentSession);
+		const { reason, parentSession, policy } = sessionStartPolicy(event, ctx);
 		// 换会话（/new、交棒、/reload）只 reload 扩展实例，pid 不变：先按 pid 回灌跨会话字段再写盘。
 		const resumed = rt.rehydrate(ctx, readState(process.pid));
 		const now = rt.touch(ctx, { phase: "start" });
-		audit({
-			kind: "session-start",
-			cwd: now.cwd,
-			resumed: Boolean(resumed),
-			sessionId: now.sessionId,
-			policy,
-			parentSession: parentSession ?? null,
-		});
+		audit(sessionStartAudit({ cwd: now.cwd, resumed, sessionId: now.sessionId, policy, parentSession }));
 		// 同 cwd 换上了新会话（`/new`、`/fork`、交棒）且开关还开着 = 盘上那个「下一批」意图已经由这个会话
 		// 兑现 ⇒ 销 marker，否则进程外 watcher 会给同一目录再开一个（双开）。`startup`/`reload` 不动它。
 		if ((event.reason === "new" || event.reason === "fork") && now.keepAlive) clearNextMarker(now.cwd);
@@ -241,22 +239,24 @@ export default function (pi: ExtensionAPI) {
 		rt.resetErrorChain("session-start");
 		// fork / 交棒（new+parentSession）是同一段对话的分支：等待件改写成认领，才不会被当成「别人的」休眠。
 		if (policy === "adopt") {
-			const adoptedTimers = timerPort()?.adoptWaiting(event.reason) ?? 0;
-			const adoptedJobs = bgPort()?.adoptWaiting(event.reason) ?? 0;
-			if (adoptedTimers || adoptedJobs) {
-				audit({ kind: "wait-adopted", by: event.reason, timers: adoptedTimers, jobs: adoptedJobs, cwd: now.cwd });
-			}
+			const adoptedTimers = timerPort()?.adoptWaiting(reason) ?? 0;
+			const adoptedJobs = bgPort()?.adoptWaiting(reason) ?? 0;
+			const adoptedAudit = waitAdoptedAudit(reason, { timers: adoptedTimers, jobs: adoptedJobs }, now.cwd);
+			if (adoptedAudit) audit(adoptedAudit);
 		}
 		// 恢复磁盘上的计时器（跨 /new、/resume 与崩溃重启）；死进程的残留件顺手清掉
 		const pruned = timerPort()?.prune() ?? 0;
-		if (pruned) audit({ kind: "timer-prune", removed: pruned, cwd: ctx.cwd });
+		const timerPrune = timerPruneAudit(pruned, ctx.cwd);
+		if (timerPrune) audit(timerPrune);
 		timerPort()?.reconcile();
 		// 上次会话被 kill / 重启：bg 索引里的死条目与过期的 bg/<id>/ 目录已经没人收货了
 		const bgPruned = bgPort()?.prune() ?? { jobs: 0, dirs: 0 };
-		if (bgPruned.jobs || bgPruned.dirs) audit({ kind: "bg-prune", jobs: bgPruned.jobs, dirs: bgPruned.dirs, cwd: ctx.cwd });
+		const bgPrune = bgPruneAudit(bgPruned, ctx.cwd);
+		if (bgPrune) audit(bgPrune);
 		// 死进程留下的 session-<pid>.json 无人回收（实测样本里绝大多数是死件）：起始时扫一次，跳过本进程。
 		const statePruned = pruneDeadSessionStates();
-		if (statePruned.removed) audit({ kind: "state-prune", removed: statePruned.removed, cwd: ctx.cwd });
+		const statePrune = statePruneAudit(statePruned.removed, ctx.cwd);
+		if (statePrune) audit(statePrune);
 		bgPort()?.refresh();
 		// 等待件与开关已对齐：通知共享槽（底栏 / pi-auto-lease 心跳）按最新状态刷新（无等待件不建句柄）。
 		notifyWaitingChange();

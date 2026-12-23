@@ -3,7 +3,8 @@
  *
  * 设计口径（2026-12-07 重定位，0.4.0）：
  *   - **不再给每个会话留副本**：0.3.0 的 `session-history/` 全库镜像已停写（硬件稳定、断电损失由夜间
- *     收尾 agent 兜；镜像只有占用没有收益）。旧目录用 `/session-integrity-legacy purge` 显式清。
+ *     收尾 agent 兜；镜像只有占用没有收益）。旧目录用 CLI `pi-session-integrity legacy --purge` 显式清
+ *     （`legacy` 作为 CLI 兼容别名保留到 1.0；状态行与 `-check` 体检各报一行）。
  *   - **只在「同一份会话文件可能被两个进程同时追加」时动**：
  *       硬信号（另一个活进程确实拿着它）→ claim 心跳 / /proc 写 fd → 一条告警 + 分歧点快照 +
  *       （`/resume` 进这样的会话时）拒绝切换；
@@ -11,12 +12,12 @@
  *   - 唯一常驻落盘是 claim 心跳（几行 JSON，不是历史副本）。
  *
  * 钩子：session_start / agent_start / agent_settled / session_compact / session_before_switch / session_shutdown / 定时。
- * 命令：`/session-integrity`、`-check`、`-fork`、`-conflicts`、`-legacy`、`-audit`（`/session-guard*` 为别名）。
+ * 命令：`/session-integrity`、`-check`、`-fork`、`-conflicts`、`-audit`（`/session-guard*` 为别名）。
  *
  * 本文件只做装配（2026-12-08 拆分，原 800 行单文件）：
  *   `src/core-loader.mjs`  core 的内容寻址副本装载 + 契约版本闸（`loadCore`）
  *   `src/guard.mjs`        状态机 + 6 个钩子（`createGuard`：env 在工厂里读）
- *   `src/commands.mjs`     6 条命令 + `forkEscape`（`registerCommands`，依赖由这里注入）
+ *   `src/commands.mjs`     5 条命令 + `forkEscape`（`registerCommands`，依赖由这里注入）
  * 三个模块都从**副本目录**载入（`importRuntimeModule`），否则 `/reload` 后拿到的是旧模块（见 core-loader 文件头）。
  */
 import fs from "node:fs";

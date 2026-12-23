@@ -2,15 +2,16 @@
 /**
  * pi-session-integrity CLI —— 离线入口（不需要 pi 在跑）。
  *
- *   pi-session-integrity status [session]          本周期的 claim/其他写者/冲突快照
+ *   pi-session-integrity status [session]          本周期的 claim/其他写者/冲突快照/旧影子库
  *   pi-session-integrity owner <session> [--json]   会话主人指针 + 写者/follower（给 hub 与排障用）
  *   pi-session-integrity scan <session> [--proc]   立即检测多写风险（claim + /proc 写 fd）
  *   pi-session-integrity claims                    列出所有 claim 心跳（含已失效）
  *   pi-session-integrity conflicts [--clean --older-than=N]
- *   pi-session-integrity legacy [--purge]          0.3.0 遗留影子库盘点/清理
  *   pi-session-integrity audit [--json] [--root <dir>]
  *   pi-session-integrity inspect <session>
  *   pi-session-integrity repair <session>
+ *
+ * 兼容别名（1.0 前保留）：`legacy [--purge]` 盘点/清理 0.3.0 遗留影子库（默认 dry-run）。
  *
  * 公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）
  */
@@ -82,7 +83,7 @@ function printStatus(file) {
     const conflicts = listConflicts(opts);
     const legacy = legacyHistory(opts);
     console.log(`分歧点快照：${conflicts.sessions} 个会话 / ${conflicts.snapshots} 份 / ${fmtBytes(conflicts.bytes)}`);
-    if (legacy.exists) console.log(`旧影子库（0.3.0 遗留，不再写）：${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}`);
+    console.log(`旧影子库（0.3.0 遗留，不再写）：${legacy.exists ? `${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}` : "无"}`);
     return;
   }
   const claim = readClaim(file, opts);
@@ -100,6 +101,8 @@ function printStatus(file) {
   console.log(
     `旧版 0.3.0 进程：${detection.legacy?.active ? `刚同步过旧影子（${Math.round((detection.legacy.ageMs ?? 0) / 1000)}s 前）` : "无活动"}`,
   );
+  const legacy = legacyHistory(opts);
+  console.log(`旧影子库（0.3.0 遗留，不再写）：${legacy.exists ? `${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}（${legacy.root}）` : "无"}`);
   console.log(`结论：${detection.risk ? "有活进程在同写这份文件" : "没有硬信号"}`);
 }
 
@@ -187,6 +190,7 @@ switch (cmd) {
     }
     break;
   }
+  // 1.0 前兼容别名：legacy 子命令已并入 status（盘点一行由 status 报）；`--purge` 仍从这里走。
   case "legacy": {
     if (!flags.get("purge")) {
       const legacy = legacyHistory(opts);
@@ -256,16 +260,16 @@ switch (cmd) {
       [
         "用法：pi-session-integrity <command> [args]",
         "",
-        "  status [session]               claim 心跳 / 其他写者 / 冲突快照",
+        "  status [session]               claim 心跳 / 其他写者 / 冲突快照 / 旧影子库",
         "  scan <session> [--json]        立即检测多写风险（claim + /proc 写 fd；有硬信号退出码 2）",
         "  claims                         列出所有 claim 心跳（含已失效）",
         "  owner <session> [--json]        会话主人指针 + 写者/follower（无主=0，死指针=3）",
         "  conflicts [--clean --older-than=N]  分歧点快照盘点/清理（默认只报告）",
-        "  legacy [--purge]               0.3.0 遗留影子库盘点/清理（默认 dry-run）",
         "  audit [--json] [--root <dir>]  扫全部会话，列坏行/尾半行（只读，无恢复副本）",
         "  inspect <session>              完整性检查（NUL/坏行/尾半行）",
         "  repair <session>               先把孤儿尾字节落证，再截到最后一个完整行",
         "",
+        "兼容别名（1.0 前保留）：legacy [--purge] = 0.3.0 遗留影子库盘点/清理（默认 dry-run）",
         "公共参数：--agent-dir <dir>（默认 $PI_CODING_AGENT_DIR 或 ~/.pi/agent）",
         "退出码：0 正常 / 1 失败 / 2 audit 或 scan 发现风险",
       ].join("\n"),

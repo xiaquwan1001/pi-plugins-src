@@ -18,11 +18,11 @@ import {
 	createSharedWake,
 	createWaker,
 	getSharedWaker,
-	inheritPolicyFor,
 	notifyWaitingChange,
 	offerSharedWaker,
-	parentSessionOf,
 	registerWaitingUnit,
+	sessionStartPolicy,
+	timerPruneAudit,
 } from "pi-auto-core";
 
 import { createTimerUnit } from "../src/index.ts";
@@ -43,11 +43,11 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			/* 旧 ctx/stale 场景：沿用已有兜底 */
 		}
-		const reason = String((event as { reason?: string } | undefined)?.reason ?? "startup");
-		const policy = inheritPolicyFor(reason, parentSessionOf(ctx));
+		const { reason, policy } = sessionStartPolicy(event, ctx);
 		if (policy === "adopt") timer.adoptWaiting(reason);
 		const pruned = timer.prune();
-		if (pruned) audit({ kind: "timer-prune", removed: pruned, cwd: ctx.cwd });
+		const pruneAudit = timerPruneAudit(pruned, ctx.cwd);
+		if (pruneAudit) audit(pruneAudit);
 		timer.reconcile();
 	});
 

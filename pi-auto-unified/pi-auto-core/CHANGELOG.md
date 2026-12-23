@@ -1,6 +1,7 @@
 # CHANGELOG
 
 ## 0.4.0（待父会话发布；npm 仍 0.3.0）— 2026-12-20（Q1/Q4/Q6：waiting 双轨 by-session + null-deadline 30min + 读剪枝 + pruneWaiting + 词表收窄）
+- **session_start 纯函数下沉（additive）**：新增 `src/session-start.mjs`（`sessionStartPolicy` / `planAdoptWaiting` / `sessionStartAudit` / `waitAdoptedAudit` / `timerAdoptedAudit` / `bgAdoptedAudit` / `timerPruneAudit` / `bgPruneAudit` / `statePruneAudit`），`index.mjs`/`index.d.mts` 同步导出；pi-auto / pi-auto-timer / pi-auto-bg 改调，审计载荷字段与顺序不变；用例 27→31。
 
 - **Q1 waiting 双轨（additive）**：保留在线投影 `waiting/<pid>.json`，新增离线/跨进程真源 `waiting/by-session/<sessionId>.json`（信封 `{contractVersion:3, sessionId, entries}`）。`writeWaitingForSession` **始终**写 by-session（无在线 pid 也成功），`resolveSessionPid` 解析到在线 pid 时同时投影写 `waiting/<pid>.json`；`removeWaitingForSession` 两处同撤；`readWaitingEntriesForSession(pid, sessionId, {now})` 合并两轨、按 `(source, ref)` 去重取更晚有效 deadline（相等再取更新的 `since`）、**读时剪掉过期条目**。`describeSession` 输出字段不变（v3 键集相同），仅把同一 `now` 透给读路径。
 - **Q4 过期/GC**：`validExpectWake(entries, now)` 对 `deadline=null` 用 `since + WAITING_GRACE_MS`（**30min**，同名导出 `WAITING_GRACE_MS = 30 * 60 * 1000`，与 hub 同口径）判失效；新增导出 `pruneWaiting(root, {now})` 清死信封（坏 JSON / pid 不匹配 / procStart 不匹配）、过期条目与空 by-session 文件，保留有效/未过期条目；`since` 语义写明（最近一次同 source+ref 登记/刷新时间，本轮不加 `lastWrite` 字段）。

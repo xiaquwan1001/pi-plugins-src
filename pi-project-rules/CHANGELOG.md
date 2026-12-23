@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.2.4 — 2026-12-23（规则面 bash 的 sed/perl 判据对齐 write-guard 0.4.5）
+
+- `isRulesSurfaceBash` 的 sed/perl in-place 判据改为按 simple-command 段只看 sed/perl 自己的 option 段（含 `--in-place=SUFFIX`、`-e/-f` 跳值），不再把 `sed -n … | grep -i` 这类只读管道误判；保留原 4 类正例与 `.pi/rules` 确认门语义。
+- 补只读 sed/perl 阴性对照与原地编辑阳性断言；用例 23→24。
+
 ## 0.2.3 — 2026-12-21（snapshot 构造去重）
 
 - `src/snapshot.mjs` 新增内部 `buildSnapshot()` 收敛 `snapshotFromLoaded` / `currentSnapshot` 重复构造；导出与行为不变；用例 23 未变。

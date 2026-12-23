@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 import { notifyTag, sessionIdOf } from "pi-plugin-kit";
-import { audit, every, parseAfter, pidAlive, procStartTime, shellQuote } from "pi-auto-core";
+import { audit, bgAdoptedAudit, every, parseAfter, pidAlive, planAdoptWaiting, procStartTime, shellQuote } from "pi-auto-core";
 import type { WakeMessage, WaitScope } from "pi-auto-core";
 import {
 	bgDeadlineAt,
@@ -117,14 +117,12 @@ export function createBgUnit(
 	/** 收养：别的会话的非共享条目改写成本会话（收工/换会话后交棒与 fork 是同一段对话）。 */
 	const adoptWaiting = (by: string): number => {
 		const sessionId = selfScope().sessionId;
-		const all = readJobs();
-		const targets = all.filter((j) => j.origin !== "shared" && j.sessionId && j.sessionId !== sessionId);
-		if (!targets.length) return 0;
-		const ids = new Set(targets.map((j) => j.id));
-		writeJobs(all.map((j) => (ids.has(j.id) ? { ...j, sessionId } : j)));
-		audit({ kind: "bg-adopted", by, ids: [...ids], sessionId });
+		const plan = planAdoptWaiting(readJobs(), sessionId);
+		if (!plan.ids.length) return 0;
+		writeJobs(plan.entries);
+		audit(bgAdoptedAudit(by, plan.ids, sessionId));
 		refresh();
-		return ids.size;
+		return plan.ids.length;
 	};
 
 	const refresh = (): void => {

@@ -11,17 +11,17 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { injectUserMessage } from "pi-session-inject";
 import {
 	audit,
+	bgPruneAudit,
 	clearSharedWaker,
 	clearWaitingUnit,
 	createSessionScope,
 	createSharedWake,
 	createWaker,
 	getSharedWaker,
-	inheritPolicyFor,
 	notifyWaitingChange,
 	offerSharedWaker,
-	parentSessionOf,
 	registerWaitingUnit,
+	sessionStartPolicy,
 } from "pi-auto-core";
 
 import { createBgUnit } from "../src/index.ts";
@@ -42,11 +42,10 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			/* 旧 ctx/stale 场景：沿用已有兜底 */
 		}
-		const reason = String((event as { reason?: string } | undefined)?.reason ?? "startup");
-		const policy = inheritPolicyFor(reason, parentSessionOf(ctx));
+		const { reason, policy } = sessionStartPolicy(event, ctx);
 		if (policy === "adopt") bg.adoptWaiting(reason);
-		const pruned = bg.prune();
-		if (pruned.jobs || pruned.dirs) audit({ kind: "bg-prune", jobs: pruned.jobs, dirs: pruned.dirs, cwd: ctx.cwd });
+		const pruneAudit = bgPruneAudit(bg.prune(), ctx.cwd);
+		if (pruneAudit) audit(pruneAudit);
 		bg.refresh();
 	});
 

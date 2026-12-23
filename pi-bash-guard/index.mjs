@@ -219,14 +219,14 @@ function tokens(command) {
  * `sed -n 1,80p f | grep -iE x`、`find . -iname '*.rs'`、`xelatex -interaction=nonstopmode` 都被
  * 判成 `sed -i`（近 30 天 141/380 次 sed_inplace 是误报；近 7 天占全部拦截 14%）。
  *
- * `-i` 前缀只认 in-place 的合法写法：`-i`、`--in-place`、`-i.bak`（GNU 后缀）、`-iE`/`-ni`（短簇），
+ * `-i` 前缀只认 in-place 的合法写法：`-i`、`--in-place`（含 `--in-place=SUFFIX`）、`-i.bak`（GNU 后缀）、`-iE`/`-ni`（短簇），
  * 不认 `-iname`/`-interaction` 这类长选项。
  */
 function inPlaceFlag(toks, toolIdx) {
 	for (let i = toolIdx + 1; i < toks.length; i += 1) {
 		const t = toks[i];
 		if (!t.startsWith("-") || t === "-" || t.startsWith("--")) {
-			if (t === "--in-place") return t;
+			if (t === "--in-place" || /^--in-place=/.test(t)) return t;
 			if (!t.startsWith("-") || t === "-") break; // script / 文件名：option 段结束
 			continue;
 		}

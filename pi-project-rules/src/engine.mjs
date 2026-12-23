@@ -234,6 +234,41 @@ export function isRulesSurfacePath(inputPath, { root, cwd } = {}) {
 	return false;
 }
 
+/**
+ * 在 sed/perl 自己的 option 段里找 in-place 开关（对齐 pi-bash-guard `inPlaceFlag` 口径）：
+ * 只看同一个 simple-command 段，遇第一个非 `-` 参数（sed 脚本 / perl 脚本名）即停；
+ * `-i` 只认 `-i`、`--in-place`（含 `--in-place=SUFFIX`）、`-i.bak`、`-iE`/`-ni`/`-pi` 短簇，不认 `-iname`/`-interaction` 长选项。
+ */
+function sedPerlInPlaceFlag(toks, toolIdx) {
+	for (let i = toolIdx + 1; i < toks.length; i += 1) {
+		const t = toks[i];
+		if (!t.startsWith("-") || t === "-" || t.startsWith("--")) {
+			if (t === "--in-place" || /^--in-place=/.test(t)) return t;
+			if (!t.startsWith("-") || t === "-") break; // script / 文件名：option 段结束
+			continue;
+		}
+		if (t === "-i") return t;
+		if (/^-i\.[^\s]+$/.test(t)) return t; // -i.bak
+		if (/^-i[A-Za-z0-9]{1,2}$/.test(t)) return t; // -iE / -ibk
+		if (/^-[A-Za-z]{1,4}$/.test(t) && t.includes("i")) return t; // -ni / -pi / -Ei
+		if (t === "-e" || t === "-f" || t === "--expression" || t === "--file") i += 1;
+	}
+	return undefined;
+}
+
+function sedPerlInPlace(command) {
+	for (const segment of command.split(/[;|&\n]+/)) {
+		const toks = segment.split(/\s+/).filter((t) => t.length > 0);
+		for (let i = 0; i < toks.length; i += 1) {
+			const base = toks[i].split("/").pop();
+			if (base !== "sed" && base !== "perl") continue;
+			if (sedPerlInPlaceFlag(toks, i)) return true;
+			break; // 同一个 sed/perl 只判一次
+		}
+	}
+	return false;
+}
+
 export function isRulesSurfaceBash(command) {
 	if (typeof command !== "string" || !command) return false;
 	const rulesMention = /(?:^|[\s"'`=:])(?:\.\/)?\.pi\/rules(?:\/|\b)/.test(command) || /\.pi\/rules\//.test(command);
@@ -241,11 +276,10 @@ export function isRulesSurfaceBash(command) {
 	if (!rulesMention && !cdToRules) return false;
 	const hasRedirect = /(?:^|[^>])>>?(?!&)/.test(command);
 	const destructive = /(^|[;&|]\s*)(rm|mv|cp|install|tee|truncate|dd|touch|ln|chmod|chown)\b/.test(command);
-	const sedInPlace = /\bsed\b[^\n]*\s(?:-[A-Za-z]*i(?=[\s=.]|$)|--in-place\b)/.test(command);
-	const perlInPlace = /\bperl\b[^\n]*\s-[A-Za-z]*i(?:\s|$|=)/.test(command);
+	const inPlaceEditor = sedPerlInPlace(command);
 	const gitRestore = /\bgit\b[^\n]*\s(?:checkout|restore|reset|rm|apply|clean|stash)\b/.test(command);
 	const inlineCode = /\b(?:node|perl|python3?|ruby|php)\b[^\n]*\s-(?:e|c)\b/.test(command);
-	return hasRedirect || destructive || sedInPlace || perlInPlace || gitRestore || inlineCode;
+	return hasRedirect || destructive || inPlaceEditor || gitRestore || inlineCode;
 }
 export function isRulesSurfaceCall(call, opts = {}) {
 	if (!call || typeof call.toolName !== "string") return false;

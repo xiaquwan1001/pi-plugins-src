@@ -214,24 +214,21 @@ export function makeAgentDir() {
 		/**
 		 * Fake installed `pi-subagents`: `<agentDir>/npm/node_modules/pi-subagents` with a manifest and the
 		 * config source the probe reads. `sessionSwitch: true` writes the shape upstream 7db673d4 ships — the
-		 * section validated key by key, so `policy` is rejected; `policyKey: true` writes a fork that still
-		 * dereferences `sessionSwitch.policy` (the key #3383 carried in its first revision). `false` for both
-		 * writes today's guard symbols only (the key must not be confused with `sessionSwitchGuard`).
+		 * section validated key by key, so `policy` is rejected. `false` writes today's guard symbols only (the
+		 * key must not be confused with `sessionSwitchGuard`).
 		 */
-		writeSubagentsPackage({ version = "0.90.0", sessionSwitch = false, policyKey = false } = {}) {
+		writeSubagentsPackage({ version = "0.90.0", sessionSwitch = false } = {}) {
 			const root = join(dir, "npm", "node_modules", "pi-subagents");
 			mkdirSync(join(root, "src", "extension"), { recursive: true });
 			writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pi-subagents", version }));
 			const guard = 'export function createSessionSwitchGuard(deps) { return deps; }\n';
 			const option = !sessionSwitch
 				? ""
-				: policyKey
-					? 'export function resolveSessionSwitch(config) { return config.sessionSwitch?.policy ?? "ask"; }\n'
-					: 'export function validateSessionSwitchConfig(value) {\n' +
-						'\tfor (const key of Object.keys(value)) {\n' +
-						'\t\tif (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error("config.sessionSwitch." + key + " is not supported");\n' +
-						'\t}\n' +
-						'}\n';
+				: 'export function validateSessionSwitchConfig(value) {\n' +
+					'\tfor (const key of Object.keys(value)) {\n' +
+					'\t\tif (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error("config.sessionSwitch." + key + " is not supported");\n' +
+					'\t}\n' +
+					'}\n';
 			writeFileSync(join(root, "src", "extension", "config.ts"), guard + option);
 			return root;
 		},

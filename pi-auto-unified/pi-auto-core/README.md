@@ -49,6 +49,7 @@ const parked = sessionParked({ pid, sessionId, cwd });
   `AutoState` 含 `handoffFired?: number[]`（交接已发阈值集合：同会话保留、换会话清零）。
 - 投递与句柄：`createWaker` / `mergeWakes` / `coalesceMs` / `once` / `every` / `cancel` / `unref` / `guard` / `parseAfter`。
 - 会话归属策略：`inheritPolicyFor` / `parentSessionOf`。
+- `session_start` 纯函数：`sessionStartPolicy` / `planAdoptWaiting` / `sessionStartAudit` / `waitAdoptedAudit` / `timerAdoptedAudit` / `bgAdoptedAudit` / `timerPruneAudit` / `bgPruneAudit` / `statePruneAudit`。
 - 跨扩展共享槽：`offerSharedWaker` / `getSharedWaker` / `clearSharedWaker` / `registerWaitingUnit` /
   `getWaitingUnit` / `clearWaitingUnit` / `addWaitingChangeListener` / `removeWaitingChangeListener` /
   `setWaitingChangeHandler` / `clearWaitingChangeHandler`（旧字段兼容别名）/ `notifyWaitingChange`。

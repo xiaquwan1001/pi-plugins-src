@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4 — 2026-12-23（删重复核心逻辑测试）
+
+- 删除与独立核心仓 `web-search-core` 纯重复的 3 个测试文件（keyring / project-config-trust / web-search，均为直测 core 实现）；保留适配层专属 dependency-floors 与两个 bin/入口契约测试（cli-exit-codes、mcp-server）。
+- 行为无变化；用例 51→16。
+
 ## 0.6.3 — 2026-12-23（web-search-core 目录说明同步）
 
 - README/依赖下限测试中的独立核心仓路径同步为 agent-extras 四类布局（`agent-tools/published-npm-packages/web-search-core`）；行为无变化，用例 51 未变。

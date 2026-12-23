@@ -30,6 +30,7 @@ describe("bash mutation detection", () => {
 	it("flags in-place editors", () => {
 		assert.equal(detect("sed -i 's/a/b/' f.txt")?.kind, "sed_inplace");
 		assert.equal(detect("sed -i.bak 's/a/b/' f.txt")?.kind, "sed_inplace");
+		assert.equal(detect("sed --in-place=.bak 's/a/b/' f.txt")?.kind, "sed_inplace");
 		assert.equal(detect("perl -i -pe 's/a/b/' f.txt")?.kind, "perl_inplace");
 		assert.equal(detect("cd /tmp && sed --in-place s/1/2/ x.conf")?.kind, "sed_inplace");
 	});

@@ -614,7 +614,12 @@ async function checkHandoffReadiness() {
 		const firstProbeQuiet = snapshot() === before;
 		fs.writeFileSync(
 			configSource,
-			'export const DEFAULTS = { sessionSwitch: { policy: "ask", promptTimeoutMs: 0, timeoutAnswer: "take" } };\n',
+			'export const DEFAULTS = { sessionSwitch: { promptTimeoutMs: 0, timeoutAnswer: "take" } };\n' +
+				'export function validateSessionSwitchConfig(value) {\n' +
+				'\tfor (const key of Object.keys(value)) {\n' +
+				'\t\tif (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error("config.sessionSwitch." + key + " is not supported");\n' +
+				'\t}\n' +
+				'}\n',
 		);
 		const rewritten = snapshot();
 		mod.resetSubagentsSupportCache();
@@ -623,12 +628,29 @@ async function checkHandoffReadiness() {
 		const configPathOk = older.configPath === path.join(agentDir, "extensions", "subagent", "config.json");
 		const olderOk = older.found === true && older.version === "0.91.0" && older.supportsSessionSwitch === false;
 		const newerOk = newer.supportsSessionSwitch === true;
-		if (olderOk && newerOk && readOnly && configPathOk) {
-			ok(id, `无补丁；只有 sessionSwitchGuard →不支持、有 sessionSwitch 键 →支持；探测前后文件集与内容不变；configPath=${path.relative(tmp, older.configPath)}`);
+		// 旧 #3383 fork 的 `policy` 兼容分支已删：即使装上会解引用 policy 的旧 fork 源码，只剩 policy 的配置也不是答案。
+		fs.writeFileSync(
+			configSource,
+			'export function validateSessionSwitchConfig(value) {\n' +
+			'\tfor (const key of Object.keys(value)) {\n' +
+			'\t\tif (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error("config.sessionSwitch." + key + " is not supported");\n' +
+			'\t}\n' +
+			'}\n' +
+			'export function resolveSessionSwitch(config) { return config.sessionSwitch?.policy ?? "ask"; }\n',
+		);
+		mod.resetSubagentsSupportCache();
+		fs.mkdirSync(path.join(agentDir, "extensions", "subagent"), { recursive: true });
+		fs.writeFileSync(
+			path.join(agentDir, "extensions", "subagent", "config.json"),
+			JSON.stringify({ sessionSwitch: { policy: "take" } }),
+		);
+		const policyIgnored = probe().configuredPolicy === undefined;
+		if (olderOk && newerOk && readOnly && configPathOk && policyIgnored) {
+			ok(id, `无补丁；只有 sessionSwitchGuard →不支持、有 sessionSwitch 键 →支持；探测前后文件集与内容不变；policy-only 配置不算答案；configPath=${path.relative(tmp, older.configPath)}`);
 		} else {
 			bad(
 				id,
-				`older=${JSON.stringify(older)} newer.supports=${newer.supportsSessionSwitch} readOnly=${readOnly} configPathOk=${configPathOk}`,
+				`older=${JSON.stringify(older)} newer.supports=${newer.supportsSessionSwitch} readOnly=${readOnly} configPathOk=${configPathOk} policyIgnored=${policyIgnored}`,
 			);
 		}
 	} finally {

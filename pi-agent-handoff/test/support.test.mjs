@@ -14,17 +14,15 @@ import {
 } from "../extensions/pi-subagents-support.ts";
 
 const GUARD = "export function createSessionSwitchGuard(deps) { return deps; }\n";
-const OPTION = 'export const DEFAULTS = { sessionSwitch: { policy: "ask", promptTimeoutMs: 0, timeoutAnswer: "take" } };\n';
+const OPTION = 'export const DEFAULTS = { sessionSwitch: { promptTimeoutMs: 0, timeoutAnswer: "take" } };\n';
 // What upstream 7db673d4 actually ships: the section is validated key by key and everything but these two
-// throws. `policy` in the defaults above is a mention, so it must not be mistaken for support.
+// throws, so only `promptTimeoutMs` + `timeoutAnswer` can bound the select.
 const VALIDATOR =
 	'export function validateSessionSwitchConfig(value) {\n' +
 	'\tfor (const key of Object.keys(value)) {\n' +
 	'\t\tif (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error("config.sessionSwitch." + key + " is not supported");\n' +
 	'\t}\n' +
 	'}\n';
-// A fork that still honours #3383's first revision: it dereferences the key, so `policy` is an answer there.
-const POLICY_FORK = 'export function resolveSessionSwitch(config) { return config.sessionSwitch?.policy ?? "ask"; }\n';
 
 function fixture({ version = "0.90.0", configSource = GUARD, bundle } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "pi-agent-handoff-support-"));
@@ -154,7 +152,7 @@ test("the shipped shape (`promptTimeoutMs` + `timeoutAnswer`) counts as an answe
 		assert.equal(answer(), undefined, "0 is pi-subagents' spelling of unbounded");
 
 		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "LEAVE" } }));
-		assert.equal(answer(), "leave", "normalized like `policy`");
+		assert.equal(answer(), "leave", "normalized like upstream's validator");
 
 		// Upstream's validator accepts these three spellings only; anything else makes it refuse the file.
 		writeFileSync(configFile, JSON.stringify({ sessionSwitch: { promptTimeoutMs: 5000, timeoutAnswer: "ask" } }));
@@ -164,15 +162,16 @@ test("the shipped shape (`promptTimeoutMs` + `timeoutAnswer`) counts as an answe
 	}
 });
 
-test("`policy` is an answer only on a fork that dereferences the key", () => {
-	const f = fixture({ version: "0.91.0", configSource: GUARD + POLICY_FORK });
+test("`policy` is never an answer: upstream validates the section key by key and rejects it", () => {
+	const policyFork = "export function resolveSessionSwitch(c) { return c.sessionSwitch?.policy ?? 'ask'; }\n";
+	const f = fixture({ version: "0.91.0", configSource: GUARD + OPTION + VALIDATOR + policyFork });
 	try {
 		mkdirSync(join(f.agentDir, "extensions", "subagent"), { recursive: true });
 		writeFileSync(subagentsConfigPath(f.agentDir), JSON.stringify({ sessionSwitch: { policy: "TAKE" } }));
 		assert.equal(
 			detectSubagentsSupport({ agentDir: f.agentDir, packageJsonPath: f.packageJson }).configuredPolicy,
-			"take",
-			"normalized, so the caller can compare against \"ask\"",
+			undefined,
+			"a config carrying `policy` is thrown away whole, never an answer",
 		);
 	} finally {
 		f.cleanup();

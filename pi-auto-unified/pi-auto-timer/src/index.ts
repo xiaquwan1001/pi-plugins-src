@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { notifyTag, sessionIdOf } from "pi-plugin-kit";
-import { audit, formatLocal, once, parseAfter } from "pi-auto-core";
+import { audit, formatLocal, once, parseAfter, planAdoptWaiting, timerAdoptedAudit } from "pi-auto-core";
 import type { WakeMessage, WaitScope } from "pi-auto-core";
 import {
 	isOwnTimer,
@@ -172,14 +172,12 @@ export function createTimerUnit(
 	/** `fork` / `new+parentSession`（交棒、克隆）：同一段对话的分支，等待的是同一件事 ⇒ 改写成认领。 */
 	const adoptWaiting = (by: string): number => {
 		const scope = selfScope();
-		const all = readTimers();
-		const targets = all.filter((t) => t.origin !== "shared" && Boolean(t.sessionId) && t.sessionId !== scope.sessionId);
-		if (!targets.length) return 0;
-		const ids = new Set(targets.map((t) => t.id));
-		writeTimers(all.map((t) => (ids.has(t.id) ? { ...t, sessionId: scope.sessionId } : t)));
-		audit({ kind: "timer-adopted", by, ids: [...ids], sessionId: scope.sessionId, from: [...new Set(targets.map((t) => t.sessionId))] });
+		const plan = planAdoptWaiting(readTimers(), scope.sessionId);
+		if (!plan.ids.length) return 0;
+		writeTimers(plan.entries);
+		audit(timerAdoptedAudit(by, plan.ids, scope.sessionId, plan.from));
 		reconcile();
-		return ids.size;
+		return plan.ids.length;
 	};
 
 	const unit: TimerUnit = {

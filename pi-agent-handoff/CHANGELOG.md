@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.5 — 2026-12-23（删旧 #3383 fork 的 policy 兼容分支）
+
+- `extensions/pi-subagents-support.ts` 删除只服务 #3383 第一版 fork 的 `policy` 兼容分支（`POLICY_KEY_PATTERN`/`honoursPolicyKey`）；保留只读探测与支持/已支持未配置告警主体。
+- 同步 `support.test.mjs` 夹具与 contract-check C11（换成旧 fork 形状锁死 policy 不是答案）；用例 155（149 pass + 6 skip）未变。
+
 ## 0.14.4 — 2026-12-23（交棒 brief 只保留上一会话事实 + 来源指针）
 
 - `renewBrief` / `mechanicalBrief` 不再自动抄 git log/工作树/指针清单/任务板快照；`compose` 只附加显式 acceptance 与上一个会话 jsonl/session 来源指针（`originSection`），`closingSection` 不再接入。

@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.11.0 — 2026-12-23（legacy 命令并入 status/体检）
+
+- `/session-integrity-legacy` 并入 status 与 `-check`（旧影子库目录已不存在）；扩展命令 6→5，CLI 9→8 子命令，`legacy` 子命令保留为 1.0 兼容别名；其余命令名与 `/session-guard-*` 兼容名不变。
+- `core.mjs` 导出面与 CORE_API_VERSION=3 不变；用例 74→78。
+
 ## 0.10.11 — 2026-12-21（R5：拆分 createGuard 为 roles/scan 子模块 + 行为快照用例）
 
 - `src/guard.mjs` 576→271 行，只留 env 读取/状态装配/6 个钩子接线；语义段抽为 `src/guard-roles.mjs`（claimNow/ensureRole/openAsViewer/dropClaim）与 `src/guard-scan.mjs`（scan/selfCheck/心跳定时）；导出面 `createGuard`/`fmtBytes`/`notify` 不变。

@@ -1,6 +1,10 @@
-// 命令面契约（2026-12-08 拆分）：6 条命令 × 2 个名字（`/session-integrity*` 与别名 `/session-guard*`）。
+// 命令面契约（2026-12-08 拆分）：5 条命令 × 2 个名字（`/session-integrity*` 与别名 `/session-guard*`）。
 // 名字就是对外接口，改名等于换接口 ⇒ 这里逐条锁死；注册本身不得碰 core（否则 import 即扫盘）。
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { registerCommands, waitTimeoutMs } from "../src/commands.mjs";
 
@@ -25,13 +29,109 @@ test("registerCommands：命令名/别名逐条不变，注册时不碰 core", (
       "session-guard-fork",
       "session-integrity-conflicts",
       "session-guard-conflicts",
-      "session-integrity-legacy",
-      "session-guard-legacy",
       "session-integrity-audit",
       "session-guard-audit",
     ],
   );
   assert.ok(registered.every((row) => typeof row.handler === "function" && row.description));
+});
+
+// ---------------------------------------------- 旧影子库并入 status / -check（不再有独立 legacy 命令）
+
+function legacyHarness({ legacy, scan } = {}) {
+  const notices = [];
+  const commands = new Map();
+  const pi = { registerCommand: (name, spec) => commands.set(name, spec) };
+  const core = {
+    enabled: () => true,
+    readClaim: () => null,
+    listClaims: () => [],
+    listConflicts: () => ({ sessions: 0, snapshots: 0, bytes: 0 }),
+    legacyHistory: () => legacy ?? { exists: false },
+    legacyShadowActivity: () => ({ active: false }),
+    electOwner: () => ({ owner: null, pointer: null, followers: [] }),
+    claimPath: (file) => `/tmp/${path.basename(file)}.claim`,
+    claimTtlMs: () => 45_000,
+    inspect: () => ({ missing: false, size: 20, lines: 1, badLines: 0, nulLines: 0, tailPartial: false, lastWriteMs: Date.now() }),
+    openWriters: () => [],
+    describeOthers: () => "无",
+  };
+  const guard = {
+    config: { beatMs: 1, scanMs: 2, scanMb: 3, softStreak: 2 },
+    state: () => ({ amOwner: false, viewer: false, lastRoleFollow: false, episode: null }),
+    scan: () => scan ?? { growth: false, truncated: false, detection: { risk: false, others: [], legacy: { active: false } } },
+  };
+  registerCommands(pi, { core, guard });
+  const ctx = {
+    sessionManager: { getSessionFile: () => "/tmp/session.jsonl", getLeafId: () => "leaf-1" },
+    ui: { notify: (message, level) => notices.push({ message, level }) },
+  };
+  return { commands, ctx, notices };
+}
+
+test("status：旧影子库并入状态行（不再提 /session-integrity-legacy）", async () => {
+  const withLegacy = legacyHarness({ legacy: { exists: true, dirs: 2, bytes: 1536, root: "/tmp/session-history" } });
+  await withLegacy.commands.get("session-integrity").handler("", withLegacy.ctx);
+  const message = withLegacy.notices.at(-1).message;
+  assert.match(message, /旧影子库.*2 个目录.*1\.5 KB/, "状态行保留旧影子库占用");
+  assert.match(message, /pi-session-integrity legacy --purge/, "清理提示指向 CLI");
+  assert.doesNotMatch(message, /\/session-integrity-legacy/, "不能再指向已移除的命令");
+
+  const withoutLegacy = legacyHarness();
+  await withoutLegacy.commands.get("session-integrity").handler("", withoutLegacy.ctx);
+  assert.match(withoutLegacy.notices.at(-1).message, /旧影子库.*无/);
+});
+
+test("-check 体检：旧影子库并入输出行", async () => {
+  const host = legacyHarness({ legacy: { exists: true, dirs: 3, bytes: 2048 } });
+  await host.commands.get("session-integrity-check").handler("", host.ctx);
+  assert.match(host.notices.at(-1).message, /旧影子库.*3 个目录.*2\.0 KB/);
+  const empty = legacyHarness();
+  await empty.commands.get("session-integrity-check").handler("", empty.ctx);
+  assert.match(empty.notices.at(-1).message, /旧影子库.*无/);
+});
+
+// ---------------------------------------------------------------- CLI 子命令面（9→8，legacy 保留为 1.0 前别名）
+
+const CLI = new URL("../bin/pi-session-integrity.mjs", import.meta.url).pathname;
+
+function runCli(args) {
+  return spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+}
+
+test("CLI 用法：只列 8 个子命令，旧影子库清理以 legacy 兼容别名保留到 1.0", () => {
+  const usage = runCli([]);
+  assert.equal(usage.status, 1, "缺子命令退出码 1");
+  const listed = usage.stdout
+    .split("\n")
+    .map((line) => /^ {2}([a-z]+)\b/.exec(line)?.[1])
+    .filter(Boolean);
+  assert.deepEqual(listed, ["status", "scan", "claims", "owner", "conflicts", "audit", "inspect", "repair"]);
+  assert.match(usage.stdout, /兼容别名.*legacy/, "legacy 仍作为兼容别名被说明");
+});
+
+test("CLI legacy 别名：盘点与 --purge 照旧可用", () => {
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-integrity-cli-"));
+  try {
+    const empty = runCli(["legacy", "--agent-dir", agentDir]);
+    assert.equal(empty.status, 0);
+    assert.match(empty.stdout, /没有旧影子库/);
+
+    const legacyDir = path.join(agentDir, "session-history", "abc123");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "shadow.jsonl"), "x".repeat(100));
+    const dry = runCli(["legacy", "--agent-dir", agentDir]);
+    assert.equal(dry.status, 0);
+    assert.match(dry.stdout, /1 个目录/);
+    assert.ok(fs.existsSync(legacyDir), "不加 --purge 不许删");
+
+    const purged = runCli(["legacy", "--purge", "--agent-dir", agentDir]);
+    assert.equal(purged.status, 0);
+    assert.match(purged.stdout, /已删除旧影子库/);
+    assert.equal(fs.existsSync(path.join(agentDir, "session-history")), false);
+  } finally {
+    fs.rmSync(agentDir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------- /session-integrity-fork：让位等待有界

@@ -5,7 +5,7 @@
  *   pi-ecosystem list              every package in the catalog, with tier and install state
  *   pi-ecosystem status            installed vs missing (what `/ecosystem` shows in a session)
  *   pi-ecosystem add [names...]    print the `pi install` lines (--run executes them)
- *   pi-ecosystem doctor            check declared paths, version drift and missing dependencies
+ *   pi-ecosystem doctor            check declared paths and missing dependencies
  *   pi-ecosystem json              the same data for scripts
  *
  * Options: --agent-dir <dir>, --cwd <dir>, --json, --tier core|optional, --run, --all
@@ -34,7 +34,7 @@ function usage() {
 		"  status               installed vs missing (same as the /ecosystem command)",
 		"  add [names...]       print `pi install npm:<pkg>@<version>` lines for names,",
 		"                       or for --tier core|optional (default: core + optional)",
-		"  doctor               check local paths, version drift, required libs",
+		"  doctor               check local paths, required libs",
 		"  json                 machine-readable status",
 		"",
 		"options:",

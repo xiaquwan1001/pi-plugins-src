@@ -100,8 +100,6 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - `isTypeScriptUnsupported(error)`：识别上面那类错误（`error.code === "ERR_NO_TYPESCRIPT"` 或 message
   提到 TypeScript support），消费 bin 用它区分「环境不可用」与其它启动错误。
 
-消费方（`web-search` / `wechat-gateway-cli` 的 bin）只调这两个函数，不再各自带一份 loader 文件。
-
 ## 消息来源标签（notify tag）
 
 插件注入的消息（唤醒/提醒/投递/交接 kickoff/通道入站）一律以标签开头，语法**冻结**：

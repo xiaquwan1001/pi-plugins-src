@@ -119,8 +119,8 @@ export function formatStatus(report) {
 
 /**
  * Doctor: check the things that actually break on another machine — a declared local path that
- * no longer exists, a version that drifted from the catalog, a required lib that is not next to
- * the package. Unknown is reported as skip, never as ok.
+ * no longer exists, a required lib that is not next to the package. Unknown is reported as skip,
+ * never as ok.
  */
 export function doctorReport(report, { exists = fs.existsSync } = {}) {
 	const checks = [];

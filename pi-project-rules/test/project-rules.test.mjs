@@ -444,6 +444,7 @@ test("阴控：规则面 bash 常见改写路径全部命中（sed -i / cd+重�
 			"sed -i s/a/b/ .pi/rules/registry.json",
 			"sed -i.bak s/a/b/ .pi/rules/registry.json",
 			"sed --in-place s/a/b/ .pi/rules/registry.json",
+			"sed --in-place=.bak s/a/b/ .pi/rules/registry.json",
 			"cd .pi/rules && printf {} > registry.json",
 			"cd .pi/rules && sed -i s/a/b/ registry.json",
 			`node -e "require('fs').writeFileSync('.pi/rules/registry.json','{}')"`,
@@ -451,11 +452,32 @@ test("阴控：规则面 bash 常见改写路径全部命中（sed -i / cd+重�
 			"rm -f .pi/rules/docs/publish.md",
 		];
 		for (const cmd of positives) assert.equal(isRulesSurfaceBash(cmd), true, cmd);
-		const negatives = ["cat .pi/rules/registry.json", "grep foo .pi/rules/docs/publish.md", "npm test"];
+		const negatives = [
+			"cat .pi/rules/registry.json",
+			"grep foo .pi/rules/docs/publish.md",
+			"npm test",
+			"sed -n 1,80p .pi/rules/registry.json | grep -i project",
+			"perl -ne 'print if /x/' .pi/rules/registry.json",
+		];
 		for (const cmd of negatives) assert.equal(isRulesSurfaceBash(cmd), false, cmd);
 	} finally {
 		p.cleanup();
 	}
+});
+
+test("阴控：只读 sed/perl 管道（grep -i / -iname 等）不算规则面变异，真 in-place 仍命中", () => {
+	for (const cmd of [
+		"sed -n 1,80p .pi/rules/registry.json | grep -i project",
+		"sed -n '1,80p' .pi/rules/registry.json | grep -iE 'project|rule'",
+		"cd .pi/rules && sed -n '1,80p' registry.json | grep -i project",
+		"perl -ne 'print if /project/' .pi/rules/registry.json",
+	]) assert.equal(isRulesSurfaceBash(cmd), false, cmd);
+	for (const cmd of [
+		"sed -ni s/a/b/p .pi/rules/registry.json",
+		"sed -iE s/a/b/ .pi/rules/registry.json",
+		"sed -i -e s/a/b/ .pi/rules/registry.json",
+		"perl -pi -e 's/a/b/' .pi/rules/registry.json",
+	]) assert.equal(isRulesSurfaceBash(cmd), true, cmd);
 });
 
 test("阴控：CLI 快照存在时整份删除 registry.json ⇒ validate/diff/audit 均 rc=1（不得降级 77 SKIP）", () => {

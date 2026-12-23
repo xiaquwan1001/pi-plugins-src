@@ -272,7 +272,7 @@ function cmdSelftest(io) {
 		check("neg-read-doc-changed", !hasFullReadEvidence(mkEntries({}, doc), { docAbs, docContent: `${doc}x`, cwd: root }));
 		check("neg-read-doc-shrunk", !hasFullReadEvidence(mkEntries({}, "# longer\nold\n"), { docAbs, docContent: "# longer\n", cwd: root }));
 		check("rules-surface-bash-positive", isRulesSurfaceBash("sed -i s/a/b/ .pi/rules/registry.json") && isRulesSurfaceBash("sed -i.bak s/a/b/ .pi/rules/registry.json") && isRulesSurfaceBash("sed --in-place s/a/b/ .pi/rules/registry.json") && isRulesSurfaceBash("cd .pi/rules && printf {} > registry.json") && isRulesSurfaceBash("git checkout -- .pi/rules/registry.json"));
-		check("rules-surface-bash-negative", !isRulesSurfaceBash("cat .pi/rules/registry.json") && !isRulesSurfaceBash("npm test"));
+		check("rules-surface-bash-negative", !isRulesSurfaceBash("cat .pi/rules/registry.json") && !isRulesSurfaceBash("npm test") && !isRulesSurfaceBash("sed -n 1,80p .pi/rules/registry.json | grep -i project"));
 
 		// fingerprint 稳定性 + 一次性语义输入
 		const fp1 = actionFingerprint({ ruleId: "npm-publish", docSha: "a".repeat(64), toolName: "bash", args: { command: "npm publish" }, sessionId: "s", nonce: "n1" });

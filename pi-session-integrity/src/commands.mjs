@@ -1,5 +1,7 @@
 /**
- * 6 条命令 + `forkEscape`（原 `extensions/session-guard.ts:588-800`）。
+ * 5 条命令 + `forkEscape`（原 `extensions/session-guard.ts:588-800`）。
+ * 旧影子库（0.3.0 遗留）不再有独立命令：状态行与 `-check` 体检各报一行，清理走 CLI
+ * `pi-session-integrity legacy --purge`（`legacy` 作为 CLI 兼容别名保留到 1.0）。
  *
  * 只做「怎么说给人听」：检测/登记/扫描全在 `guard`（`src/guard.mjs`）与 `core`；
  * 两者都由装配层注入 —— 本模块不 import 宿主、不 import core。唯一的 env 读是让位等待的上界
@@ -81,7 +83,7 @@ export function registerCommands(pi, { core, guard }) {
       }`,
       `本次冲突：${state.episode ? `进行中（快照 ${state.checkpoint ?? "无"}）` : "无"}`,
       `分歧点快照：${conflicts.sessions} 个会话 / ${conflicts.snapshots} 份 / ${fmtBytes(conflicts.bytes)}`,
-      `旧影子库（0.3.0 遗留，本版本不再写）：${legacy.exists ? `${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}，用 /session-integrity-legacy purge 清` : "无"}`,
+      `旧影子库（0.3.0 遗留，本版本不再写）：${legacy.exists ? `${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}，用 pi-session-integrity legacy --purge 清（CLI 别名，1.0 前保留）` : "无"}`,
       `心跳 ${beatMs}ms / claim TTL ${core.claimTtlMs({ beatMs })}ms / proc 扫描 ${scanMs}ms`,
     ];
     return parts.join("\n");
@@ -141,6 +143,7 @@ export function registerCommands(pi, { core, guard }) {
         const claims = core.listClaims().filter((row) => row.claim.sessionFile === file && row.claim.pid !== process.pid);
         const mine = core.readClaim(file);
         const liveClaims = claims.filter((row) => row.alive);
+        const legacy = core.legacyHistory();
         const result = guard.scan(ctx, "manual", { force: true });
         notify(
           ctx,
@@ -156,6 +159,7 @@ export function registerCommands(pi, { core, guard }) {
                 ? `刚同步过旧影子（${Math.round((result.detection.legacy.ageMs ?? 0) / 1000)}s 前）⇒ 它很可能正在写这份会话`
                 : "无活动"
             }`,
+            `旧影子库（0.3.0 遗留，本版本不再写）：${legacy.exists ? `${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}` : "无"}`,
             `结论：${result?.detection.risk ? "有活进程在同写这份文件（硬信号）" : "当前没有硬信号；软信号只作参考"}`,
           ].join("\n"),
           result?.detection.risk ? "warning" : "info",
@@ -189,30 +193,6 @@ export function registerCommands(pi, { core, guard }) {
           ctx,
           `🛟 分歧点快照：${report.sessions} 个会话 / ${report.snapshots} 份 / ${fmtBytes(report.bytes)}\n${report.rows.length ? lines.join("\n") : "  （还没有冲突记录）"}${removed}\n目录：${report.root}`,
           "info",
-        );
-      },
-    },
-    {
-      names: ["session-integrity-legacy", "session-guard-legacy"],
-      description: "盘点/清理 0.3.0 遗留的影子库（session-history）",
-      handler: async (args, ctx) => {
-        const purge = /\Bpurge\b/.test(` ${args} `);
-        if (!purge) {
-          const legacy = core.legacyHistory();
-          if (!legacy.exists) return notify(ctx, "🛟 没有旧影子库（session-history 不存在）。", "info");
-          return notify(
-            ctx,
-            `🛟 旧影子库（0.3.0 遗留，本版本不再写）：${legacy.dirs} 个目录 / ${fmtBytes(legacy.bytes)}\n${legacy.root}\n确认不再需要后：/session-integrity-legacy purge（不可恢复）。`,
-            "info",
-          );
-        }
-        const result = core.purgeLegacyHistory({ write: true });
-        notify(
-          ctx,
-          result.removed
-            ? `🛟 已删除旧影子库：${result.dirs} 个目录 / ${fmtBytes(result.bytes)}（${result.root}）。`
-            : `🛟 删除失败：${result.error ?? "未知原因"}${result.exists ? `（${result.root} 仍在，${fmtBytes(result.bytes)}）` : ""}`,
-          result.removed ? "info" : "error",
         );
       },
     },
