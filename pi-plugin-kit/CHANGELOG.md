@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.14 — 2026-12-23（README 消费方命名同步）
+
+- README 中 `pi-wechat-gateway` 消费方示例改为 `wechat-gateway-cli`；行为无变化，用例 77 未变。
+
 ## 0.6.13 — 2026-12-21（发布面：新增 TS 擦类型 loader 导出随包发布）
 
 - 新增导出 `registerTsStrip(parentURL?)`（给当前 Node 进程注册擦类型 load hook，node_modules 下的 `.ts` 也可原生 `import()`）与 `isTypeScriptUnsupported(error)`（识别 `ERR_NO_TYPESCRIPT` / 缺 TypeScript 支持）；barrel 导出 41 → 43 名。

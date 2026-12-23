@@ -76,14 +76,14 @@ export function formatList(report) {
 			`${count("core")} core, ${count("optional")} optional, ${count("lib")} dependency-only.`,
 	);
 	lines.push("");
-	lines.push(`${pad("package", 26)}${pad("version", 10)}${pad("tier", 10)}${pad("state", 14)}what it does`);
+	lines.push(`${pad("package", 26)}${pad("tier", 10)}${pad("state", 14)}what it does`);
 	for (const p of catalog.packages) {
 		const state = installed.some((i) => i.entry.npm === p.npm)
 			? "installed"
 			: p.kind === "lib"
 				? "dependency"
 				: "not installed";
-		lines.push(`${pad(p.npm, 26)}${pad(p.version, 10)}${pad(p.tier, 10)}${pad(state, 14)}${p.summary}`);
+		lines.push(`${pad(p.npm, 26)}${pad(p.tier, 10)}${pad(state, 14)}${p.summary}`);
 		if (p.needs) lines.push(`${pad("", 26)}needs: ${p.needs}`);
 	}
 	if (libs.length > 0) {
@@ -113,7 +113,7 @@ export function formatStatus(report) {
 			? `read: ${settingsFiles.join(", ")}`
 			: "no settings.json found — nothing of this family is declared yet",
 	);
-	lines.push("install one: pi install npm:<package>@<version>  |  full list: pi-ecosystem list");
+	lines.push("install one: pi install npm:<package>  |  full list: pi-ecosystem list  |  installed versions: pi list");
 	return lines.join("\n");
 }
 
@@ -135,11 +135,7 @@ export function doctorReport(report, { exists = fs.existsSync } = {}) {
 		} else {
 			level("ok", entry.npm, `${installed.kind} source ${installed.source}`);
 		}
-		if (version && version !== entry.version) {
-			level("warn", entry.npm, `installed ${version} != catalog ${entry.version}`);
-		} else if (!version) {
-			level("skip", entry.npm, "installed version unknown (pi manages this tree)");
-		}
+		// 版本不落 catalog：已装版本只看 `pi list`（原生），doctor 不再拿本地文字比版本。
 		for (const dep of entry.requires) {
 			const declared = report.installed.some((i) => i.entry.npm === dep) || report.libs.some((l) => l.entry.npm === dep);
 			if (declared) {

@@ -139,7 +139,7 @@ export function promoteTask(id, opts = {}) {
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
-		if (result && result.ok !== false) refreshPointers(db, env, now);
+		if (result && result.ok !== false) refreshPointers(db, env, now, result.task?.board ? { board: result.task.board } : {});
 		return result;
 	} finally {
 		if (own) db.close();

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.5 — 2026-12-23（文档口径：网关 CLI 名 wechat-gateway-cli）
+
+- 注释/README 同步网关包名 `pi-wechat-gateway` → `wechat-gateway-cli`；行为无变化，用例 155 未变。
+
 ## 0.14.4 — 2026-12-21（`/mailbox` 名册口径文案修正）
 
 - `/mailbox` 命令描述、CHANGELOG、registry 行说明改为准确表述：名册只列**pid+cwd 齐且心跳未过期**的会话（缺 `heartbeatAt` 按不过期放行：`listPresence` 对缺心跳条目用 `ts || 0` 短路）；`listPresence` 行为未改。

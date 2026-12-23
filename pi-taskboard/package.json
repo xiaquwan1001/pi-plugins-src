@@ -1,7 +1,7 @@
 {
   "name": "pi-taskboard",
-  "version": "0.5.0",
-  "description": "Mechanical task claim board for Pi sessions: SQLite-backed queue with dependency gates, lease/token fencing, named resource mutexes, progress tracking, a generated POINTER.md index with idempotent --check/--write, and a stateless pump that dispatches ready tasks to peer sessions.",
+  "version": "0.6.0",
+  "description": "Mechanical task claim board for Pi sessions: SQLite-backed queue with dependency gates, lease/token fencing, named resource mutexes, progress tracking, a generated POINTER.md index with idempotent --check/--write.",
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -42,7 +42,6 @@
     "extensions",
     "src",
     "bin",
-    "systemd",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -61,10 +60,7 @@
     "typebox": "^1.4.7"
   },
   "dependencies": {
-    "pi-hub-client": "^0.1.4",
     "pi-plugin-kit": "^0.6.9",
-    "pi-session-registry": "^0.1.5",
-    "pi-source-gate": "^0.1.4",
     "pi-auto-core": "^0.4.0"
   }
 }

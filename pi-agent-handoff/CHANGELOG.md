@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.4 — 2026-12-23（交棒 brief 只保留上一会话事实 + 来源指针）
+
+- `renewBrief` / `mechanicalBrief` 不再自动抄 git log/工作树/指针清单/任务板快照；`compose` 只附加显式 acceptance 与上一个会话 jsonl/session 来源指针（`originSection`），`closingSection` 不再接入。
+- 用例同步；用例 155（149 pass + 6 skip）未变。
+
 ## 0.14.3 — 2026-12-21（human 字段契约收紧 + skill/README 同步）
 
 - `session_handoff` 的 `human` 描述与 `skills/agent-handoff/SKILL.md`/README：仅收已实证且物理/权限上必须人做的阻塞项（写清证据与具体动作）；禁写单次探测失败推测（如设备没插/需上电，应写 todo/next 标待核实）；不改变 brief/next marker 形状。

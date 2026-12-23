@@ -74,7 +74,8 @@ export function runWrite(db, env, now, fn) {
 	if (result && result.ok !== false) {
 		const task = freshTaskFor(db, result, now);
 		if (task) syncTaskWaiting(env, now, task, db);
-		refreshPointers(db, env, now);
+		const board = result?.board ?? result?.task?.board ?? null;
+		refreshPointers(db, env, now, board ? { board } : {});
 		if (trackingCallbacks) {
 			try {
 				dispatchEventsSince(db, { env, now, afterId: beforeEventId });
@@ -87,9 +88,9 @@ export function runWrite(db, env, now, fn) {
 }
 
 /** 写路径收口后的指针自动刷新（旁路：失败不影响板结果）。 */
-export function refreshPointers(db, env, now) {
+export function refreshPointers(db, env, now, opts = {}) {
 	try {
-		syncPointers(db, { env, now });
+		syncPointers(db, { env, now, ...opts });
 	} catch {
 		/* ignore */
 	}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.37 — 2026-12-23（catalog 去版本 + pi-auto 目录迁移）
+
+- `catalog.json` 不再记录版本号（版本真源：git / npm view / pi list）；pi-auto 家族目录迁到 `pi-auto-unified/*`，移除已迁出的 pi-hub-client / pi-wechat-gateway；taskboard 摘要同步为项目内事务驱动。
+- 用例 23 未变。
+
 ## 0.3.36 — 2026-12-22（catalog 刷新：pi-auto 7.5.1 同步）
 
 - `catalog.json` 版本同步：pi-auto-unattended 7.5.1 / 自版本 0.3.36；无代码变化；用例 23 未变。

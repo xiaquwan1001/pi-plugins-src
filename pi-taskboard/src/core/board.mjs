@@ -51,7 +51,10 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 			const row = db.prepare("SELECT * FROM board_config WHERE board = ?").get(board);
 			return { ok: true, board, config: row ? { ...row } : { board, max_parallel: 0, enabled: 1, pointer_file: null } };
 		});
-		if (result && result.ok !== false) refreshPointers(db, env, now);
+		if (result && result.ok !== false) {
+			const pointerChanged = input.pointerFile !== undefined || input.pointer_file !== undefined;
+			refreshPointers(db, env, now, { board, create: pointerChanged });
+		}
 		return result;
 	} finally {
 		if (own) db.close();

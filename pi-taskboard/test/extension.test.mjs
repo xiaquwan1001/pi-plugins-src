@@ -31,7 +31,6 @@ const EXPECTED_ACTIONS = [
 	"retry",
 	"cancel",
 	"dep",
-	"member",
 	"resource",
 	"config",
 	"brief",
@@ -70,9 +69,6 @@ const EXPECTED_PARAMETERS = [
 	"locks",
 	"maxAttempts",
 	"maxParallel",
-	"member",
-	"memberAction",
-	"members",
 	"mode",
 	"needs",
 	"note",
@@ -197,7 +193,6 @@ test("extension registers taskboard as deferred (never direct) with namespace an
 	assert.deepEqual(Object.keys(def.parameters.properties).sort(), EXPECTED_PARAMETERS, "parameter contract must stay complete");
 	assert.deepEqual(def.parameters.required, ["action"]);
 	assert.ok(def.description.length <= 450, `description must be slimmed, got ${def.description.length} chars`);
-	// budget raised from 4900 after the intentional member/members/memberAction parameter additions (schema ~4971 chars).
 	assert.ok(JSON.stringify(def.parameters).length < 5100, "parameters schema must not grow");
 	assert.ok(
 		mock.commands.some((command) => command.name === "board"),
@@ -215,7 +210,7 @@ test("extension action enum aligns with CLI usage verbs; CLI-only verbs stay out
 		assert.ok(cliVerbs.has(action), `tool action ${action} must map to a CLI verb`);
 	}
 	const cliOnly = [...cliVerbs].filter((verb) => !actions.includes(verb)).sort();
-	assert.deepEqual(cliOnly, ["boot", "pump", "run"], "only pump/boot/run are CLI-only commands");
+	assert.deepEqual(cliOnly, ["run"], "only run is CLI-only command");
 });
 
 test("child-process sessions register no tool, command or hook (inChildProcess early return)", () => {

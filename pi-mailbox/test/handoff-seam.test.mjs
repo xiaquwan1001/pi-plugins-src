@@ -152,7 +152,7 @@ test("seam：auto_switch handoff → settle → /handoff-new 被另一扩展消�
 		const host = createHost({ cwd });
 		// 模块级目录常量在 import 时求值 ⇒ 带 cache-busting 串、按上面的 env 现装一份。
 		const stamp = `${Date.now()}-${Math.random()}`;
-		const auto = await import(`../../pi-auto/extensions/pi-auto.ts?seam=${stamp}`);
+		const auto = await import(`../../pi-auto-unified/pi-auto/extensions/pi-auto.ts?seam=${stamp}`);
 		const handoff = await import(`../../pi-agent-handoff/extensions/pi-agent-handoff.ts?seam=${stamp}`);
 		auto.default(host.api);
 		handoff.default(host.api);

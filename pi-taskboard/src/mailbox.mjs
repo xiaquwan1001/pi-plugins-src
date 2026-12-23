@@ -1,10 +1,8 @@
-// mailbox.mjs —— mailbox-send 旁路出口（任务终态通知 + pump 复用空闲会话）。
+// mailbox.mjs —— mailbox-send 旁路出口（任务终态通知）。
 // 不自己解析 mailbox 根、不读 presence：一律经 `mailbox-send` CLI（契约出口）。
 // 这样既不引入第二套 mailboxRoot，也不新增 mailbox 根读方。
 import { spawnSync } from "node:child_process";
 
-import { canonPath } from "pi-plugin-kit";
-import { pickReusablePeer } from "pi-session-registry/lib";
 
 export const FOLLOW_UP_MAX_CHARS = 200;
 export const MAILBOX_TIMEOUT_MS = 15_000;
@@ -168,7 +166,7 @@ export function sendNotificationMessage({ env, id, targetKind, targetValue, text
 
 /**
  * 终态/blocked 可丢旁路通知：`mailbox-send --session-id|--to <target> --id <id> --pin --follow-up <≤200字>`。
- * 失败时调用方写持久 outbox（C1）由 pump 退避重试，不影响板状态。
+ * 失败时调用方写持久 outbox（C1），后续由事务写入路径重试，不影响板状态。
  */
 export function sendTaskNotification({ env, taskId, attempt, event, version, summary, session, label, runFn, timeoutMs }) {
 	const id = `taskboard:${taskId}:${attempt}:${event}:v${version}`;
@@ -176,51 +174,4 @@ export function sendTaskNotification({ env, taskId, attempt, event, version, sum
 	const targetKind = session ? "session" : "label";
 	const targetValue = session ?? label;
 	return sendNotificationMessage({ env, id, targetKind, targetValue, text, runFn, timeoutMs });
-}
-
-/** 读在线名册（经 `mailbox-send --list --json`，不自己读 presence）。失败 = 没有可复用目标。 */
-export function listMailboxPeers(env = process.env, opts = {}) {
-	const r = runMailbox(env, ["--list", "--json"], opts);
-	if (!r.ok) return { ok: false, reason: r.reason, message: r.message, peers: [] };
-	let parsed;
-	try {
-		parsed = JSON.parse(String(r.stdout ?? "").trim() || "[]");
-	} catch (error) {
-		return { ok: false, reason: "mailbox-bad-json", message: String(error?.message ?? error), peers: [] };
-	}
-	if (!Array.isArray(parsed)) return { ok: false, reason: "mailbox-bad-json", message: "expected JSON array", peers: [] };
-	return { ok: true, peers: parsed };
-}
-
-/**
- * 选同 cwd 的空闲真·平级会话：判据唯一实现在 `pi-session-registry/lib#pickReusablePeer`
- * （与 pi-peer-agent 同一份）；这里只保留 taskboard 的参数位次与 cwd 归一化。
- * - 空 cwd 没法比对 ⇒ 没有可复用目标（`null`）；
- * - 其余判据（busy 严格 false / 排除 self / 子代理归档 / 自动化托管 / excludeSessionIds / 必须有
- *   sessionId / cwd realpath 精确匹配）由 registry 统一判。
- */
-export function reusableSessionFor(peers, cwd, excludeSessionIds = new Set(), env = process.env) {
-	const target = canonPath(cwd, env);
-	if (!target) return null;
-	return pickReusablePeer(peers, { cwd: target, excludeSessionIds, env });
-}
-
-/**
- * pump 复用投递：`mailbox-send --session-id <sid> --id taskboard:dispatch:<task>:<attempt>:<token8> --pin --follow-up <brief> --queue-if-offline`。
- * 不依赖 `pi-peer-agent --reuse-live`（那条路径不带幂等 id）。
- * token8 取本次 reservation token 前 8 位：同一 reservation 重放幂等不变，新 reservation 换 id。
- * Q2：session 目标默认 `--queue-if-offline`；`queued ...` 回执映射 `{queued:true, offline:true}`。
- */
-export function sendReuseDispatch({ env, sessionId, taskId, attempt, reservationToken, brief, runFn, timeoutMs }) {
-	const token8 = String(reservationToken ?? "").slice(0, 8);
-	const id = `taskboard:dispatch:${taskId}:${attempt}:${token8}`;
-	const args = ["--session-id", sessionId, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", brief, QUEUE_IF_OFFLINE_FLAG];
-	const r = runMailbox(env, args, { runFn, timeoutMs });
-	const receipt = r.ok ? parseQueuedReceipt(r.stdout) : null;
-	return {
-		ok: r.ok,
-		id,
-		...(receipt ? { queued: true, offline: true, ...(receipt.queuedFile ? { queuedFile: receipt.queuedFile } : {}) } : {}),
-		...(r.ok ? {} : { reason: r.reason, timedOut: r.timedOut === true, exitCode: r.exitCode, message: r.message }),
-	};
 }

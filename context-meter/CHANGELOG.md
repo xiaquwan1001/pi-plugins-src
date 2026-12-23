@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.2 — 2026-12-23（补发已合并但未进 npm 的源码/README 改动）
+
+- 补发 0.7.1 之后已合并的本地改动（README 与 `src/readout.ts`）；无新增接口变化，用例 15 未变。
+
 ## 0.7.1 — 2026-12-19（剥离工具注册的预注入提示字段）
 
 - `context_usage` 工具注册对象删除 `promptSnippet` / `promptGuidelines`（预注入提示字段已剥离）；`description` / `parameters` / 执行行为不变；README 中指向该字段的说法同步。

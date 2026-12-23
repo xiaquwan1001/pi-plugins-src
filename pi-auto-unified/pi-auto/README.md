@@ -71,7 +71,7 @@ src/
 | `auto_bg run\|list\|tail\|cancel`（**已拆到 `pi-auto-bg`**） | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带 rc 与日志路径指针叫醒**排它的会话**（`auto_bg({shared:true})` 才跨会话）。别的会话的命令照样轮询/超时保底，但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认关） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；显式 `PI_AUTO_NIGHT_REMIND=HH:MM` 才开（如 `23:30`），未设/`off`/空 = 关 |
 | 交接线（默认三档 35% / 45% / 60%，提醒模式默认 off） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=off\|remind\|manual\|auto`，默认 `off` 不提醒；显式 `remind` 时开关开着的会话递 wake、开关关着只上 UI，`manual` 连 off 会话也递进 agent）；**每个阈值只触发一次**（已发阈值集合持久化在 `AutoState.handoffFired`，同一会话内掉回低点再升也不重复发；文案体现当前阈值百分比；`PI_AUTO_HANDOFF_AT` 设置时兼容为自定义单阈值；未超阈值/启动时不预注入）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / print / rpc 且 hub provider 不可达）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒（hub 代管会话有 `/v1/handoff` 时 `session_handoff` 可用） |
-| 干完播报（`PI_HUB_BOOT=1` 才有） | 开机会话 `auto_switch off`（含 `off` 带 `next`）时，spawn `pi-wechat-gateway send boot-<目录名> "<摘要>" --priority=now` 往微信发一条 `【完成】<目录> · <HH:MM> · 用时 <Nm>` + `note:`/`next:`/`session <前 8 位>`（≤5 行/≤400 字符），让人看得见「这轮拉起的会话干完了」。同一会话只发一条（`<state>/boot-done/<sessionId>.json` 排他创建）；网关不可用/超时/失败只落审计（`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed`）+ 不改 `off` 语义；免打扰时段归网关自己排队 |
+| 干完播报（`PI_HUB_BOOT=1` 才有） | 开机会话 `auto_switch off`（含 `off` 带 `next`）时，spawn `wechat-gateway send boot-<目录名> "<摘要>" --priority=now` 往微信发一条 `【完成】<目录> · <HH:MM> · 用时 <Nm>` + `note:`/`next:`/`session <前 8 位>`（≤5 行/≤400 字符），让人看得见「这轮拉起的会话干完了」。同一会话只发一条（`<state>/boot-done/<sessionId>.json` 排他创建）；网关不可用/超时/失败只落审计（`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed`）+ 不改 `off` 语义；免打扰时段归网关自己排队 |
 
 ## 干完播报（`units/session/boot-done.ts`）的边界
 
@@ -79,7 +79,7 @@ src/
   `session_end` 在 `/reload`、`/new`、被 reap、被 kill 时同样会响（被杀的会话没有可播报的结论），按它发会把
   「换扩展实例」也当收工。`settle` 的「末轮结束」同理（一次会话有很多轮）。
 - **只对 `PI_HUB_BOOT=1` 生效**：子代理（入口早退）、人手开的交互会话一律不发。
-- **发送口是 CLI，不是库**：`pi-wechat-gateway send`（`PI_AUTO_WECHAT_CLI` 可覆盖；否则 PATH → `~/.local/bin`），
+- **发送口是 CLI，不是库**：`wechat-gateway send`（`PI_AUTO_WECHAT_CLI` 可覆盖；否则 PATH → `~/.local/bin`），
   不 import 网关内部模块、不加依赖；spawn 是 detached + unref（会话退出不等它），硬超时 15 s。
 - **审计**：成功 `kind=boot-done-broadcast`（带 slug/chars/text/marker）；跳过 `kind=boot-done-broadcast skip`
   `reason=not-boot|no-gateway|already-sent|send-failed|claim-failed`。发失败会**释放认领**，后来的 `off` 可重试。

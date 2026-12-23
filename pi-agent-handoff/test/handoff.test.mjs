@@ -101,8 +101,11 @@ test("refuses non-interactive modes (session replacement is TUI-only)", async ()
 		assert.equal(events[0].event, "refuse");
 		assert.equal(events[0].reason, "not-tui");
 		assert.equal(events[0].via, "tool");
-		assert.ok(events[0].briefBytes >= Buffer.byteLength(BRIEF, "utf8"), "brief 里含原文 + 自动采集的收尾段");
-		assert.ok(readFileSync(join(agent.dir, "state", "agent-handoff", "briefs", briefs[0]), "utf8").includes("未收尾项"));
+		const archived = readFileSync(join(agent.dir, "state", "agent-handoff", "briefs", briefs[0]), "utf8");
+		assert.ok(events[0].briefBytes >= Buffer.byteLength(BRIEF, "utf8"), "brief 里含原文 + 来源指针");
+		assert.equal(archived.includes("未收尾项"), false, "不再自动附带未收尾项/任务板快照");
+		assert.match(archived, /## 上一个会话\n- jsonl: /, "保留上一个会话 jsonl 来源");
+		assert.equal(archived.includes("## 任务板快照"), false);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();

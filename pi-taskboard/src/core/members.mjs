@@ -27,6 +27,8 @@ function resolveMemberCwd(rawCwd, taskCwd) {
 	try {
 		const real = realCwd(candidate);
 		if (!fs.statSync(real).isDirectory()) throw new Error("not a directory");
+		const taskReal = realCwd(taskCwd);
+		if (real !== taskReal) return { error: `cwd must match task project cwd (project-scoped taskboard): ${real}` };
 		return { cwd: real };
 	} catch (error) {
 		return { error: `cwd is not an existing directory: ${String(error?.message ?? error)}` };

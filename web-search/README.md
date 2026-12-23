@@ -453,7 +453,7 @@ web-search/             # this repo: thin pi adapter (pi-web-search-local)
 ├── package.json
 └── README.md
 
-web-search-core/        # separate package/repo: generic core
+web-search-core/        # separate repo (agent-extras/agent-tools/web-search-core): generic core
 ├── src/{client,config,keyring,tools,mcp}.ts + src/providers/
 ├── mcp-server.mjs, bin/
 └── package.json

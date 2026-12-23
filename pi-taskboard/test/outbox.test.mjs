@@ -5,11 +5,19 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { claimTask, completeTask, createTask, heartbeatTask, showTask } from "../src/core.mjs";
+import { claimTask, completeTask, createTask, heartbeatTask, retryOutbox, showTask } from "../src/core.mjs";
 import { openDb } from "../src/db.mjs";
-import { pumpOnce } from "../src/pump.mjs";
-import { readWaitingEntriesForSession } from "../../pi-auto-core/index.mjs";
+import { readWaitingEntriesForSession } from "../../pi-auto-unified/pi-auto-core/index.mjs";
 import { argValue, tempBoard, writeFakeMailbox } from "./helpers.mjs";
+
+function pumpOnce({ env, now }) {
+	const db = openDb({ env });
+	try {
+		return { ok: true, outbox: retryOutbox(db, { env, now }) };
+	} finally {
+		db.close();
+	}
+}
 
 function outboxRows(env) {
 	const db = openDb({ env });

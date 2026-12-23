@@ -16,22 +16,20 @@
     "pi-session-integrity",
     "pi-mailbox",
     "pi-session-registry",
-    "pi-auto",
-    "pi-auto-bg",
-    "pi-auto-timer",
-    "pi-auto-core",
-    "pi-auto-lease",
-    "pi-auto-boot",
+    "pi-auto-unified/pi-auto",
+    "pi-auto-unified/pi-auto-bg",
+    "pi-auto-unified/pi-auto-timer",
+    "pi-auto-unified/pi-auto-core",
+    "pi-auto-unified/pi-auto-lease",
+    "pi-auto-unified/pi-auto-boot",
     "pi-undo",
     "web-search",
     "pi-reload-queue",
     "pi-plugin-kit",
-    "pi-hub-status",
     "pi-peer-agent",
     "pi-plugins-ecosystem",
     "pi-taskboard",
     "pi-session-inject",
-    "pi-hub-client",
     "pi-source-gate",
     "pi-project-rules",
     "pi-pool-signal"
@@ -41,5 +39,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "contract": "node tests/contracts/contract-check.mjs",
     "list:pkgs": "npm query .workspace | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{for(const p of JSON.parse(s))console.log(p.name+'@'+p.version+'  '+p.path)})\""
+  },
+  "dependencies": {
+    "mcp-stdio-server": "^0.2.5"
   }
 }

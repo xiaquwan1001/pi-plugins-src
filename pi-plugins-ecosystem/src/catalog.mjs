@@ -2,9 +2,10 @@
  * catalog —— the package catalog shipped with this entry package.
  *
  * The catalog is data, not logic: `catalog.json` is generated from the monorepo's
- * `registry.tsv` (`scripts/gen-catalog.mjs --write`) and `--check` fails when the two
- * drift. Everything here is pure and offline so the CLI, the extension and the tests
- * share one reading of the same file.
+ * `registry.tsv` (`scripts/check-catalog.mjs --write`) and `--check` fails when the two
+ * drift. Versions are deliberately not recorded here (only git history / `npm view` /
+ * `pi list` know them). Everything here is pure and offline so the CLI, the extension
+ * and the tests share one reading of the same file.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -43,9 +44,10 @@ export function catalogChecks(catalog) {
 			problems.push(`${at} is not an object`);
 			continue;
 		}
-		for (const key of ["dir", "npm", "version", "summary"]) {
+		for (const key of ["dir", "npm", "summary"]) {
 			if (typeof p[key] !== "string" || !p[key].trim()) problems.push(`${at}.${key} missing`);
 		}
+		if ("version" in p) problems.push(`${at}.version must not be recorded (versions live in git / npm view / pi list)`);
 		if (!KINDS.includes(p.kind)) problems.push(`${at}.kind must be one of ${KINDS.join("/")}`);
 		if (!TIERS.includes(p.tier)) problems.push(`${at}.tier must be one of ${TIERS.join("/")}`);
 		if (!Array.isArray(p.loadsAs) || p.loadsAs.length === 0) problems.push(`${at}.loadsAs must be a non-empty array`);
@@ -81,9 +83,9 @@ export function installable(catalog, tiers = TIERS) {
 	return catalog.packages.filter((p) => p.kind !== "lib" && tiers.includes(p.tier));
 }
 
-/** `npm:<name>@<version>` for one entry. */
+/** `npm:<name>` for one entry (version is deliberately not bound). */
 export function installSpec(entry) {
-	return `npm:${entry.npm}@${entry.version}`;
+	return `npm:${entry.npm}`;
 }
 
 /** npm name out of a settings source string, or null when the source is not an npm spec. */

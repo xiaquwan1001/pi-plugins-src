@@ -225,7 +225,7 @@ test("审计写 goal：tool 通道 ≤200 字符截断；hub 通道在 dispatch 
 	}
 });
 
-test("brief 自动附带验收标准 + taskboard 快照 + 未收尾项；acceptance 参数落盘", async () => {
+test("brief 只附带显式 acceptance + 上一会话 jsonl 来源；不再自动抄 taskboard 快照/未收尾项", async () => {
 	const { agent, host, provider } = await setup({ sessionId: "session-accept-1" });
 	try {
 		const brief = `Ship the release notes: read ${DONE}, then verify with npm run validate.`;
@@ -239,8 +239,9 @@ test("brief 自动附带验收标准 + taskboard 快照 + 未收尾项；accepta
 		assert.ok(saved.includes(brief));
 		assert.match(saved, /## 验收标准（acceptance）/);
 		assert.ok(saved.includes("npm run validate rc=0"));
-		assert.match(saved, /## 任务板快照/);
-		assert.match(saved, /## 未收尾项（自动采集，不许静默丢）/);
+		assert.equal(saved.includes("## 任务板快照"), false, "不再自动抄 taskboard 快照");
+		assert.equal(saved.includes("## 未收尾项"), false, "不再自动抄未收尾项");
+		assert.match(saved, /## 上一个会话\n- jsonl: /, "保留上一会话 jsonl 来源");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -297,21 +298,22 @@ test("手写 brief 正文已有验收段且未传 acceptance ⇒ 不再输出「
 	}
 });
 
-test("手写 brief 正文没有验收段且未传 acceptance ⇒ 提示保留（阴性对照）", async () => {
+test("未传 acceptance 也不再自动注入「未显式给出 acceptance」", async () => {
 	const { agent, host, provider } = await setup({ sessionId: "session-accept-3" });
 	try {
 		const noAcc = `Ship the release notes: read ${DONE}, then verify with npm run validate.`;
 		const out = await provider.submit(host.ctx, { kind: "tool", brief: noAcc });
 		assert.equal(out.ok, true);
 		const saved = readFileSync(out.briefFile, "utf8");
-		assert.match(saved, /未显式给出 acceptance/, "正文没有验收段时提示保留");
+		assert.equal(saved.includes("未显式给出 acceptance"), false);
+		assert.equal(saved.includes("## 任务板快照"), false);
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
 	}
 });
 
-test("closingGate:block 遇到脏工作区拒收（unclosed-work）；warn 只写进 brief", async () => {
+test("closingGate:block 遇到脏工作区拒收（unclosed-work）；warn 不阻断也不把自动采集抄进 brief", async () => {
 	const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");
 	const { execFileSync } = await import("node:child_process");
@@ -335,7 +337,7 @@ test("closingGate:block 遇到脏工作区拒收（unclosed-work）；warn 只�
 			const r = await warn.provider.submit(warn.host.ctx, { kind: "tool", brief });
 			assert.equal(r.ok, true);
 			const saved = readFileSync(r.briefFile, "utf8");
-			assert.match(saved, /脏工作区/);
+			assert.equal(saved.includes("脏工作区"), false, "warn 不再把自动采集的脏工作区抄进 brief");
 		} finally {
 			warn.agent.cleanup();
 			clearSwitchEnv();

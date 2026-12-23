@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 7.5.2 — 2026-12-23（网关 CLI 名改为 wechat-gateway）
+
+- 干完播报 spawn 的 CLI 从 `pi-wechat-gateway` 改为 `wechat-gateway`（`PI_AUTO_WECHAT_CLI` 覆盖不变）；README/注释同步。用例 154 未变。
+
 ## 7.5.1 — 2026-12-22（交接线提醒收口条件改为「任务完成」）
 
 - 交接提醒（`src/policy/handoff-policy.ts:handoffNudgeText`）后半段由「只剩人工门才 `auto_switch({action:"off"})`」改为「任务完成则 `auto_switch({action:"off"})`」；用例 154 不变（补文案断言）。

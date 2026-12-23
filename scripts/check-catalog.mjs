@@ -7,14 +7,14 @@
  * 说谎（提示「缺」一个其实已经装的版本、或指到不存在的 npm 名）。所以在这里一次性判：
  *
  *   a. 双向全集：根 package.json 的 workspaces ↔ catalog.packages 的 dir，双向差集必须为空
- *   b. 身份一致：catalog.npm == 该目录 package.json 的 name，catalog.version == 它的 version
+ *   b. 身份一致：catalog.npm == 该目录 package.json 的 name（不记录/校验 version）
  *   c. 依赖一致：catalog.requires ↔ 该包 package.json 的 dependencies 中属于本 catalog 的那部分（双向）
  *   d. 结构合法：直接复用包内 `src/catalog.mjs` 的 catalogChecks（不写第二份校验）
  *   e. 文案可用：summary 非空且 ≤ 240 字符（画廊/列表都按一行展示）
  *
  * 退出码（与本仓三态同口径）：0 全过 / 1 有漂移 / 77 前置不成立（不是 monorepo 检出）/ 2 用法错误
  * 用法：node scripts/check-catalog.mjs [--check|--write|--help]
- *   --write  按各包 package.json 回填 catalog 的 npm/version 两个字段（summary/requires 仍由人裁定）
+ *   --write  按各包 package.json 回填 catalog 的 npm 字段并删掉遗留 version（summary/requires 仍由人裁定）
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -29,7 +29,7 @@ function usage() {
 	return [
 		"用法: node scripts/check-catalog.mjs [--check|--write|--help]",
 		"  --check  （默认）workspaces ↔ catalog ↔ package.json 三边对拍，有漂移 exit 1",
-		"  --write  按 package.json 回填 catalog 的 npm / version 字段",
+		"  --write  按 package.json 回填 catalog 的 npm（并去掉不该记录的 version）",
 		"  --help   本帮助",
 		"退出码: 0 全过 / 1 有漂移 / 77 前置不成立 / 2 用法错误",
 	].join("\n");
@@ -69,10 +69,10 @@ async function main(argv) {
 		for (const entry of catalog.packages ?? []) {
 			const manifest = readManifest(entry.dir);
 			if (!manifest) continue;
-			const before = `${entry.npm}@${entry.version}`;
+			const before = `${entry.npm}#${"version" in entry ? "has-version" : "no-version"}`;
 			entry.npm = manifest.name;
-			entry.version = manifest.version;
-			if (`${entry.npm}@${entry.version}` !== before) changed += 1;
+			delete entry.version;
+			if (`${entry.npm}#${"version" in entry ? "has-version" : "no-version"}` !== before) changed += 1;
 		}
 		writeFileSync(CATALOG_PATH, `${JSON.stringify(catalog, null, 2)}\n`);
 		process.stdout.write(`wrote catalog.json (${changed} entr${changed === 1 ? "y" : "ies"} updated)\n`);
@@ -129,7 +129,6 @@ async function check(rootPkg, catalog) {
 		}
 		if (manifest.private === true) problems.push(`${entry.dir}: 是 private 包，不能进 catalog`);
 		if (entry.npm !== manifest.name) problems.push(`${entry.dir}: catalog npm=${entry.npm} != package.json name=${manifest.name}`);
-		if (entry.version !== manifest.version) problems.push(`${entry.dir}: catalog ${entry.version} != package.json ${manifest.version}`);
 		if (typeof entry.summary !== "string" || !entry.summary.trim()) problems.push(`${entry.dir}: summary 为空`);
 		else if (entry.summary.length > 240) problems.push(`${entry.dir}: summary ${entry.summary.length} 字符（>240）`);
 

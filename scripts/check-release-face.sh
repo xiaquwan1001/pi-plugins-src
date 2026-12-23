@@ -13,9 +13,8 @@
 # 口径（判据为什么长这样）：
 #   - registry.tsv 是 SSOT：第 3 列物理路径、第 4 列原位软链、第 6 列 install 段（settings.json / npm / systemd user /
 #     CLI）。README 里这些只是文字，只有机检才能证明「照着 registry 找得到 / 装得上」。
-#   - npm 段的三种合法形态与 tests/contracts/contract-check.mjs 的 C25 同源：`npm:pkg@ver`（已发布 =
-#     package.json version）、`npm:pkg@ver（本地 X 未发布）`（ver 已发布、X = package.json）、`npm:pkg（未发布）`。
-#     这里不联网，不向 npm 求证，只保证「registry 与 package.json 自洽」。
+#   - npm 段只记包名 `npm:pkg`（不绑版本；版本真源是 git / npm view，本机已装看 pi list）。
+#     这里不联网，只保证 registry 的包名与 package.json name 自洽。
 #   - 无 systemd / 无网一律诚实 SKIP，不 FAIL：CI 容器与新机器上这些前置本来就可能不成立。
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT" || exit 1
@@ -40,9 +39,9 @@ done
 REG="registry.tsv"
 SNAPSHOT_REPO="xiaquwan1001/pi-plugins-src"
 SNAPSHOT_BRANCH="main"
-# 12 个 workspace（registry 与根 package.json 的差集由 contract-check C26 与 monorepo 门看，这里只取清单）
+# 27 个 workspace（registry 与根 package.json 的差集由 contract-check C26 与 monorepo 门看，这里只取清单）
 PKGS="$(node -e 'process.stdout.write((require("./package.json").workspaces||[]).join(" "))' 2>/dev/null)"
-[ -n "$PKGS" ] || PKGS="pi-agent-handoff context-meter pi-file-write-guard pi-session-integrity pi-mailbox pi-auto pi-undo web-search pi-wechat-gateway pi-reload-queue pi-plugin-kit mcp-stdio-server"
+[ -n "$PKGS" ] || PKGS="pi-agent-handoff context-meter pi-bash-guard pi-bash-timeout pi-file-write-guard pi-session-integrity pi-mailbox pi-session-registry pi-auto-unified/pi-auto pi-auto-unified/pi-auto-bg pi-auto-unified/pi-auto-timer pi-auto-unified/pi-auto-core pi-auto-unified/pi-auto-lease pi-auto-unified/pi-auto-boot pi-undo web-search pi-reload-queue pi-plugin-kit pi-peer-agent pi-plugins-ecosystem pi-taskboard pi-session-inject pi-source-gate pi-project-rules pi-pool-signal"
 
 # row_by_dir <包目录> <列号>：按第 3 列物理路径的 basename 取该行的第 N 列（TSV；注释行与空行跳过）。
 # 为什么不用第 1 列 name：registry 的 name 是**插件名**，多数与目录名不同（context-meter 那行叫
@@ -74,8 +73,11 @@ lane_offline() {
     else
       while IFS= read -r p; do
         [ -n "$p" ] || continue
+        # 拆出去的独立通用仓（agent-tools/...）不在本 checkout 的包目录里，不参与 foreign 判定。
+        pkgdir="$ROOT/$(basename "${p%/}")"
+        [ -d "$pkgdir" ] || continue
         want="$(readlink -f "${p/#\~/$HOME}" 2>/dev/null)"
-        here="$(readlink -f "$ROOT/$(basename "${p%/}")" 2>/dev/null)"
+        here="$(readlink -f "$pkgdir" 2>/dev/null)"
         if [ -z "$want" ] || [ "$want" != "$here" ]; then
           FOREIGN=1
           break
@@ -132,6 +134,11 @@ lane_offline() {
 const fs = require("node:fs");
 const path = require("node:path");
 const repoRoot = process.argv[3] || process.cwd();
+let wsByBase = new Map();
+try {
+	const rp = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+	for (const w of rp.workspaces || []) wsByBase.set(path.basename(w), path.join(repoRoot, w));
+} catch {}
 const rows = fs
 	.readFileSync(process.argv[2], "utf8")
 	.split("\n")
@@ -143,7 +150,7 @@ for (const cols of rows) {
 	let dir = cols[2].trim().replace(/^~/, process.env.HOME);
 	// 本机外 checkout：第 3 列指向别人的家目录 ⇒ 等价物是仓库根下的同名目录（basename 是包目录名）
 	if (!fs.existsSync(path.join(dir, "package.json"))) {
-		const local = path.join(repoRoot, path.basename(dir));
+		const local = wsByBase.get(path.basename(dir)) || path.join(repoRoot, path.basename(dir));
 		if (fs.existsSync(path.join(local, "package.json"))) dir = local;
 	}
 	const manifestPath = path.join(dir, "package.json");
@@ -156,33 +163,15 @@ for (const cols of rows) {
 	}
 	for (const seg of cols[5].split(";").map((s) => s.trim())) {
 		if (!seg.startsWith("npm:")) continue;
-		// 形态三：`npm:<pkg>（未发布）` —— 没有已发布版本，只要求包名对得上
-		const unpub = /^npm:([^\s@（(]+)\s*（未发布）/.exec(seg);
-		if (unpub) {
-			const pkg = unpub[1];
-			if (manifest.name !== pkg) console.log(`FAIL A:npm:${name} npm 包名 ${pkg} ≠ package.json name ${manifest.name}`);
-			else console.log(`OK A:npm:${name} ${pkg} 未发布（无已发布版本可比）`);
-			continue;
-		}
-		// 形态一/二：`npm:<pkg>@<ver>`，可带 `（本地 <X> 未发布）`
-		const m = /^npm:([^\s@]+)@([0-9][0-9A-Za-z.\-]*)/.exec(seg);
+		// 只认包名（不绑版本）；老写法 npm:pkg@ver 也剥掉 @ver 后只比包名。
+		const m = /^npm:([^\s@（(]+)/.exec(seg);
 		if (!m) {
 			console.log(`FAIL A:npm:${name} 无法解析的 npm 段：${seg.slice(0, 40)}`);
 			continue;
 		}
 		const pkg = m[1];
-		const published = m[2];
-		const local = /（本地\s*([0-9][0-9A-Za-z.\-]*)\s*未发布）/.exec(seg);
-		const problems = [];
-		if (manifest.name !== pkg) problems.push(`npm 包名 ${pkg} ≠ package.json name ${manifest.name}`);
-		if (local) {
-			if (local[1] !== manifest.version) problems.push(`括号内本地 ${local[1]} ≠ package.json ${manifest.version}`);
-			if (published === manifest.version) problems.push(`标了「本地 ${local[1]} 未发布」，npm 段却与 package.json 同版本`);
-		} else if (published !== manifest.version) {
-			problems.push(`registry npm ${pkg}@${published} ≠ package.json ${manifest.version}`);
-		}
-		if (problems.length > 0) console.log(`FAIL A:npm:${name} ${problems.join(" | ")}`);
-		else console.log(`OK A:npm:${name} ${pkg}@${local ? `${local[1]}（已发布 ${published}）` : published}`);
+		if (manifest.name !== pkg) console.log(`FAIL A:npm:${name} npm 包名 ${pkg} ≠ package.json name ${manifest.name}`);
+		else console.log(`OK A:npm:${name} ${pkg}（不绑版本）`);
 	}
 }
 JS
@@ -204,7 +193,8 @@ JS
 lane_tests() {
   sec S "逐包实测测试（fail=0）"
   for p in $PKGS; do
-    GATE_LOG="/tmp/$GATE_LOG_PREFIX-test-$p.log"
+    logkey="${p//\//_}"
+    GATE_LOG="/tmp/$GATE_LOG_PREFIX-test-$logkey.log"
     if ! run_boxed "${GATE_TEST_SECS:-600}" npm test -w "$p"; then
       bad "S:test:$p" "$(tail -2 "$GATE_LOG" | tr '\n' ' ')"
       continue

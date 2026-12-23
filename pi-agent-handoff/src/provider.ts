@@ -18,7 +18,7 @@
  */
 import { appendHandoffAudit } from "./audit-log.ts";
 import { MAX_BRIEF_BYTES } from "./brief.ts";
-import { closingSection, mechanicalBrief, mergeHumanSection, renewBrief } from "./brief-compose.ts";
+import { mechanicalBrief, mergeHumanSection, originSection, renewBrief } from "./brief-compose.ts";
 import type { FactsExec, RenewFacts } from "./brief-compose.ts";
 import type { HandoffConfig } from "./config.ts";
 import { capability as capabilityOf } from "./handoff-api.ts";
@@ -244,15 +244,21 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 	const compose = (ctx: HandoffCallerContext, input: HandoffSubmitInput): { brief: string; source: "written" | "renew" | "mechanical" } => {
 		const exec = deps.factsExec;
 		const sessionId = ctx.sessionManager?.getSessionId?.() ?? "unknown";
-		// 自动收尾段（验收标准 + taskboard 快照 + 未收尾项）附在 brief 末尾；短 brief 仍先按原长撞最小长度门，
-		// 否则自动附加的模板文字会把一段空话「凑够」40 字符。
-		const withClosing = (base: string): string => {
+		// brief 只保留上一个会话写下的内容 + 上一个会话 jsonl 来源指针（显式 acceptance 也算上一会话写的）；
+		// 不再自动附加 taskboard 快照 / git 状态 / 未收尾项。短 brief 仍先按原长撞最小长度门。
+		const sessionFile = ctx.sessionManager?.getSessionFile?.();
+		const withOrigin = (base: string): string => {
 			if (!base || base.length < deps.config().minBriefChars) return base;
-			return `${base}\n\n${closingSection(ctx.cwd, exec, input.acceptance, base)}`;
+			const parts = [base];
+			const acc = String(input.acceptance ?? "").trim();
+			if (acc) parts.push(`## 验收标准（acceptance）\n${acc}`);
+			const origin = originSection(sessionId, sessionFile);
+			if (origin) parts.push(origin);
+			return parts.join("\n\n");
 		};
 		if (input.brief && input.brief.trim()) {
 			// 手写 brief 与 human 同时给：human 并入 `## 卡人的项（不要再试，等用户）`（正文已有该节则不重复）。
-			return { brief: withClosing(mergeHumanSection(input.brief.trim(), input.human)), source: "written" };
+			return { brief: withOrigin(mergeHumanSection(input.brief.trim(), input.human)), source: "written" };
 		}
 		if (input.kind === "renew") {
 			const renewal: RenewFacts = {
@@ -260,12 +266,12 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 				todo: input.todo,
 				human: input.human,
 			};
-			return { brief: withClosing(renewBrief(ctx.cwd, sessionId, renewal, exec)), source: "renew" };
+			return { brief: withOrigin(renewBrief(ctx.cwd, sessionId, renewal, exec)), source: "renew" };
 		}
 		// `kind:"tool"` 没给 brief ⇒ 原样交空串：让 submit 报 `no-brief`（工具三个参数都空时就是这个形状）。
 		if (input.kind === "tool") return { brief: "", source: "written" };
 		return {
-			brief: withClosing(mechanicalBrief(ctx.cwd, sessionId, Number(input.percent ?? 0), Number(input.threshold ?? 0), exec)),
+			brief: withOrigin(mechanicalBrief(ctx.cwd, sessionId, Number(input.percent ?? 0), Number(input.threshold ?? 0), exec)),
 			source: "mechanical",
 		};
 	};

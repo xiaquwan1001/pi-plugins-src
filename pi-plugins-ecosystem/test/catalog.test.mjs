@@ -21,7 +21,7 @@ test("catalog is structurally valid and names this package as its entry", () => 
 
 test("catalog lists the dependency-only packages as libs and never as install targets", () => {
 	const libs = catalog.packages.filter((p) => p.kind === "lib").map((p) => p.npm);
-	assert.deepEqual(libs.sort(), ["pi-auto-core", "pi-bash-guard", "pi-hub-client", "pi-plugin-kit", "pi-session-inject", "pi-source-gate"]);
+	assert.deepEqual(libs.sort(), ["pi-auto-core", "pi-bash-guard", "pi-plugin-kit", "pi-session-inject", "pi-source-gate"]);
 	for (const p of installable(catalog)) {
 		assert.notEqual(p.kind, "lib", `${p.npm} must not be an install target`);
 	}
@@ -35,7 +35,7 @@ test("every installable package is either core or optional and has a unique npm 
 		if (p.kind === "lib") continue;
 		if (p.kind === "entry") continue;
 		assert.ok(["core", "optional"].includes(p.tier), `${p.npm} tier ${p.tier}`);
-		assert.match(p.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+		assert.equal("version" in p, false, `${p.npm} must not record a version`);
 	}
 });
 
@@ -44,10 +44,12 @@ test("catalogChecks rejects bad shapes instead of passing them", () => {
 	bad.packages[0].kind = "bundle";
 	bad.packages[1].npm = bad.packages[0].npm;
 	bad.packages[2].requires = ["does-not-exist"];
+	bad.packages[3].version = "1.2.3";
 	const problems = catalogChecks(bad).join("\n");
 	assert.match(problems, /kind must be one of/);
 	assert.match(problems, /npm duplicated/);
 	assert.match(problems, /unknown package/);
+	assert.match(problems, /version must not be recorded/);
 });
 
 test("findEntry resolves npm names, directory names and unique fragments", () => {
@@ -58,8 +60,8 @@ test("findEntry resolves npm names, directory names and unique fragments", () =>
 	assert.equal(findEntry(catalog, "no-such-package"), null);
 });
 
-test("installSpec pins the catalog version; npmNameFromSource handles scopes and pins", () => {
-	assert.equal(installSpec(findEntry(catalog, "pi-mailbox")), `npm:pi-mailbox@${findEntry(catalog, "pi-mailbox").version}`);
+test("installSpec does not pin a version; npmNameFromSource handles scopes and pins", () => {
+	assert.equal(installSpec(findEntry(catalog, "pi-mailbox")), "npm:pi-mailbox");
 	assert.equal(npmNameFromSource("npm:pi-mailbox@0.12.7"), "pi-mailbox");
 	assert.equal(npmNameFromSource("npm:pi-mailbox"), "pi-mailbox");
 	assert.equal(npmNameFromSource("npm:@scope/pkg@1.2.3"), "@scope/pkg");

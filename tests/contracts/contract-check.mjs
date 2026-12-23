@@ -79,14 +79,43 @@ const bad = (id, evidence = "") => {
 	console.log(`FAIL ${id} ${evidence}`.trimEnd());
 };
 const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 140);
+/**
+ * 外迁/改名的通用仓（不在 pi-plugins monorepo 里）：逻辑包名 → 本机候选目录。
+ * 2026-12-23 agent-extras 四类布局：wechat-gateway-cli → ~/agent-extras/agent-tools/wechat-gateway，
+ * mcp-stdio-server → ~/agent-extras/agent-tools/mcp-stdio-server；保留旧位置候选便于老 checkout。
+ */
+const TOOLS_DIR = path.join(home, "agent-extras", "agent-tools");
+const ACTUAL_TOOLS_DIR = path.resolve(ROOT, "..", "..", "..", "agent-tools");
+const HUB_SUITE_DIR = path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub-suite");
+const EXTERNAL_PKG_CANDIDATES = {
+	"wechat-gateway-cli": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
+	"pi-wechat-gateway": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
+	"mcp-stdio-server": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "mcp-stdio-server"), path.join(ACTUAL_TOOLS_DIR, "mcp-stdio-server"), path.join(TOOLS_DIR, "mcp-stdio-server"), path.join(home, "agent-extras", "agent-generic", "mcp-stdio-server"), path.join(ROOT, "mcp-stdio-server")],
+	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), path.join(HUB_SUITE_DIR, "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-client"), path.join(ROOT, "pi-hub-client")],
+	"pi-hub-status": [path.join(HUB_SUITE_DIR, "pi-hub-status（deprecated"), path.join(HUB_SUITE_DIR, "pi-hub-status"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-status（deprecated"), path.join(ROOT, "pi-hub-status")],
+};
+/** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
+const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core", "pi-auto-bg": "pi-auto-unified/pi-auto-bg", "pi-auto-boot": "pi-auto-unified/pi-auto-boot", "pi-auto-timer": "pi-auto-unified/pi-auto-timer", "pi-auto-lease": "pi-auto-unified/pi-auto-lease" };
+function resolveRel(rel) {
+	const [head, ...rest] = String(rel).split("/");
+	if (MOVED_PACKAGE_PREFIX[head]) return path.join(ROOT, MOVED_PACKAGE_PREFIX[head], ...rest);
+	const candidates = EXTERNAL_PKG_CANDIDATES[head];
+	if (!candidates) return path.join(ROOT, rel);
+	const tail = rest.join("/");
+	for (const dir of candidates) {
+		const abs = path.join(dir, tail);
+		if (fs.existsSync(abs)) return abs;
+	}
+	return path.join(candidates[0], tail);
+}
 const read = (rel) => {
 	try {
-		return fs.readFileSync(path.join(ROOT, rel), "utf8");
+		return fs.readFileSync(resolveRel(rel), "utf8");
 	} catch {
 		return undefined;
 	}
 };
-const importTs = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
+const importTs = (rel) => import(pathToFileURL(resolveRel(rel)).href);
 /**
  * C14/C15 的 handoff 扩展源码读取面：入口已拆 `extensions/parts/*.ts`（lane D），
  * 这里把入口与 parts 按文件名排序拼接成同一份文本；判据仍要求派发/注册在**同一份**文本里命中，不放宽。
@@ -164,14 +193,14 @@ const childEnvCleared = Object.fromEntries(CHILD_ENV.map((name) => [name, undefi
 
 /** 带 cache-busting 查询串重新 import 一份模块（模块级的目录常量按当时的 env 求值）。 */
 function freshImport(rel, tag) {
-	return import(`${pathToFileURL(path.join(ROOT, rel)).href}?contract-${tag}-${Date.now()}-${Math.random()}`);
+	return import(`${pathToFileURL(resolveRel(rel)).href}?contract-${tag}-${Date.now()}-${Math.random()}`);
 }
 
 /** 跑一节 bash（source pi-auto/lib.sh）拿路径口径；undefined 的环境变量真的不传。 */
 function bashProbe(script, env) {
 	const merged = Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([, v]) => v !== undefined));
 	return execFileSync("bash", ["-c", `source ./lib.sh\n${script}`], {
-		cwd: path.join(ROOT, "pi-auto"),
+		cwd: path.join(ROOT, "pi-auto-unified", "pi-auto"),
 		env: merged,
 		encoding: "utf8",
 		timeout: 20_000,
@@ -187,7 +216,7 @@ function bashProbe(script, env) {
  * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），见 C7。 */
 const MAILBOX_IMPLS = [
 	["pi-mailbox/src/contract.mjs", "本体 mailbox/contract"],
-	["pi-wechat-gateway/src/config.ts", "wechat（保留 mailboxRoot 导出名，转出 registryRoot）"],
+	["wechat-gateway-cli/src/config.ts", "wechat（wechat-gateway-cli，保留 mailboxRoot 导出名，转出 registryRoot）"],
 	["pi-peer-agent/src/state.mjs", "peer-agent（保留 mailboxRoot 导出名，转出 registryRoot）"],
 ];
 
@@ -219,9 +248,8 @@ async function checkMailboxRoots() {
 	const cases = [
 		[{ PI_MAILBOX_DIR: "/tmp/mbx-main" }, "/tmp/mbx-main", "PI_MAILBOX_DIR"],
 		[{ PI_AUTO_MAILBOX_DIR: "/tmp/mbx-auto" }, "/tmp/mbx-auto", "旧名 PI_AUTO_MAILBOX_DIR"],
-		[{ PI_WECHAT_MAILBOX: "/tmp/mbx-wechat" }, "/tmp/mbx-wechat", "旧名 PI_WECHAT_MAILBOX"],
 		[
-			{ PI_MAILBOX_DIR: "/tmp/mbx-1", PI_AUTO_MAILBOX_DIR: "/tmp/mbx-2", PI_WECHAT_MAILBOX: "/tmp/mbx-3" },
+			{ PI_MAILBOX_DIR: "/tmp/mbx-1", PI_AUTO_MAILBOX_DIR: "/tmp/mbx-2" },
 			"/tmp/mbx-1",
 			"PI_MAILBOX_DIR 优先级最高",
 		],
@@ -243,7 +271,13 @@ async function checkMailboxRoots() {
 			if (path.resolve(got) !== path.resolve(want)) drift.push(`${impl} ${label}: got=${got} want=${want}`);
 		}
 	}
-	if (drift.length === 0) ok(id, `${loaded.length} 份 × ${cases.length} 例（含 ~ 展开/空值/优先级/默认根）`);
+	// wechat 2026-12-23 改名后环境变量统一 WECHAT_GATEWAY_*：它独有的只读别名单独对拍（pi-mailbox 侧不认这个别名）。
+	const wechatImpl = loaded.find(([label]) => label.startsWith("wechat"));
+	if (wechatImpl) {
+		const got = wechatImpl[1]({ WECHAT_GATEWAY_MAILBOX: "/tmp/mbx-wx" });
+		if (path.resolve(got) !== path.resolve("/tmp/mbx-wx")) drift.push(`${wechatImpl[0]} WECHAT_GATEWAY_MAILBOX: got=${got} want=/tmp/mbx-wx`);
+	}
+	if (drift.length === 0) ok(id, `${loaded.length} 份 × ${cases.length} 例（含 ~ 展开/空值/优先级/默认根）+ wechat 别名`);
 	else bad(id, drift.slice(0, 4).join(" | "));
 }
 
@@ -423,8 +457,8 @@ function checkAutoNoMailboxWriter() {
 			else if (/\.tsx?$/.test(name)) files.push(full);
 		}
 	};
-	walk(path.join(ROOT, "pi-auto", "src"));
-	walk(path.join(ROOT, "pi-auto", "extensions"));
+	walk(path.join(ROOT, "pi-auto-unified", "pi-auto", "src"));
+	walk(path.join(ROOT, "pi-auto-unified", "pi-auto", "extensions"));
 	const codeHits = files.filter((f) => /enqueueMailbox\s*\(|mailboxRoot\s*\(/.test(stripComments(fs.readFileSync(f, "utf8"))));
 	const problems = [];
 	if (inDoc) problems.push("contract.md 写方清单仍列 pi-auto/enqueueMailbox");
@@ -436,7 +470,7 @@ function checkAutoNoMailboxWriter() {
 /** C8：单元分层可机检（kit ← policy ← units ← 唯一入口；units 之间零 import）。 */
 function checkAutoUnits() {
 	const id = "C8 pi-auto 单元分层";
-	const src = path.join(ROOT, "pi-auto", "src");
+	const src = path.join(ROOT, "pi-auto-unified", "pi-auto", "src");
 	const files = [];
 	const walk = (dir) => {
 		for (const name of fs.readdirSync(dir)) {
@@ -474,12 +508,12 @@ function checkAutoUnits() {
 
 function checkWechatVendorVersion() {
 	const id = "C9 wechat vendor 元数据（无外部依赖，版本 2.4.10，ilink_appid=bot）";
-	const deps = json("pi-wechat-gateway/package.json")?.dependencies ?? {};
-	const meta = json("pi-wechat-gateway/src/vendor/ilink/package.json");
+	const deps = json("wechat-gateway-cli/package.json")?.dependencies ?? {};
+	const meta = json("wechat-gateway-cli/src/vendor/ilink/package.json");
 	const problems = [];
 	if ("@tencent-weixin/openclaw-weixin" in deps) problems.push(`仍声明外部依赖 @tencent-weixin/openclaw-weixin=${deps["@tencent-weixin/openclaw-weixin"]}`);
 	if ("openclaw" in deps) problems.push(`仍声明外部依赖 openclaw=${deps.openclaw}`);
-	if (fs.existsSync(path.join(ROOT, "pi-wechat-gateway/src/vendor/openclaw-weixin"))) problems.push("旧 vendor 目录 src/vendor/openclaw-weixin 仍存在");
+	if (fs.existsSync(resolveRel("wechat-gateway-cli/src/vendor/openclaw-weixin"))) problems.push("旧 vendor 目录 src/vendor/openclaw-weixin 仍存在");
 	if (meta?.version !== "2.4.10") problems.push(`vendor 元数据 version=${JSON.stringify(meta?.version)}（需 2.4.10）`);
 	if (meta?.ilink_appid !== "bot") problems.push(`vendor 元数据 ilink_appid=${JSON.stringify(meta?.ilink_appid)}（需 "bot"）`);
 	if (problems.length === 0) ok(id, "外部依赖已删除；旧 vendor 目录不存在；src/vendor/ilink 元数据 version=2.4.10 ilink_appid=bot");
@@ -488,7 +522,7 @@ function checkWechatVendorVersion() {
 
 async function checkWechatVendorProbe() {
 	const id = "C10 wechat vendor 启动探针存在";
-	const probe = read("pi-wechat-gateway/src/vendor-probe.ts");
+	const probe = read("wechat-gateway-cli/src/vendor-probe.ts");
 	if (!probe) {
 		bad(id, "src/vendor-probe.ts 不存在");
 		return;
@@ -508,11 +542,11 @@ async function checkWechatVendorProbe() {
 		if (!probe.includes(sym)) problems.push(`vendor-probe.ts 缺 ${sym} 检查`);
 	}
 	try {
-		const api = await importTs("pi-wechat-gateway/src/vendor/ilink/api/api.js");
-		const send = await importTs("pi-wechat-gateway/src/vendor/ilink/messaging/send.js");
-		const media = await importTs("pi-wechat-gateway/src/vendor/ilink/messaging/send-media.js");
-		const login = await importTs("pi-wechat-gateway/src/vendor/ilink/auth/login-qr.js");
-		const decrypt = await importTs("pi-wechat-gateway/src/vendor/ilink/cdn/pic-decrypt.js");
+		const api = await importTs("wechat-gateway-cli/src/vendor/ilink/api/api.js");
+		const send = await importTs("wechat-gateway-cli/src/vendor/ilink/messaging/send.js");
+		const media = await importTs("wechat-gateway-cli/src/vendor/ilink/messaging/send-media.js");
+		const login = await importTs("wechat-gateway-cli/src/vendor/ilink/auth/login-qr.js");
+		const decrypt = await importTs("wechat-gateway-cli/src/vendor/ilink/cdn/pic-decrypt.js");
 		for (const sym of ["getUpdates", "notifyStart", "notifyStop"]) {
 			if (typeof api?.[sym] !== "function") problems.push(`vendor api.js 缺符号 ${sym}`);
 		}
@@ -927,18 +961,18 @@ function checkAutoNoLegacyRuntime() {
 			else files.push(full);
 		}
 	};
-	for (const sub of ["src", "extensions", "docs"]) walk(path.join(ROOT, "pi-auto", sub));
+	for (const sub of ["src", "extensions", "docs"]) walk(path.join(ROOT, "pi-auto-unified", "pi-auto", sub));
 	const hits = [];
 	for (const file of files) {
 		if (!/\.(ts|md)$/.test(file)) continue;
-		const rel = path.relative(path.join(ROOT, "pi-auto"), file);
+		const rel = path.relative(path.join(ROOT, "pi-auto-unified", "pi-auto"), file);
 		const text = stripComments(fs.readFileSync(file, "utf8"));
 		if (rel.startsWith("extensions/") || rel.startsWith("src/")) {
 			if (/tmux/.test(text)) hits.push(`${rel}: tmux`);
 			if (/spawn\(\s*["'](?:pi-auto-daemon|tmux)["']/.test(text)) hits.push(`${rel}: spawn 守护进程/tmux`);
 		}
 	}
-	if (!fs.existsSync(path.join(ROOT, "pi-auto", "pi-auto"))) {
+	if (!fs.existsSync(path.join(ROOT, "pi-auto-unified", "pi-auto", "pi-auto"))) {
 		if (hits.length === 0) ok(id, `${files.length} 个文件：无 tmux/守护进程；CLI 入口已删`);
 		else bad(id, hits.slice(0, 3).join(" | "));
 	} else {
@@ -975,7 +1009,7 @@ async function checkMcpProtocolVersions() {
 		return [...m[1].matchAll(/"(\d{4}-\d{2}-\d{2})"/g)].map((x) => x[1]);
 	};
 	const sides = [
-		["pi-wechat-gateway/src/mcp.ts", /export const SUPPORTED_PROTOCOL_VERSIONS = \[([^\]]+)\]/, "wechat"],
+		["wechat-gateway-cli/src/mcp.ts", /export const SUPPORTED_PROTOCOL_VERSIONS = \[([^\]]+)\]/, "wechat"],
 		["web-search/mcp-server.mjs", /const PROTOCOL_VERSIONS = \[([^\]]+)\]/, "web-search"],
 	];
 	const drift = [];
@@ -1000,7 +1034,7 @@ async function checkMcpProtocolVersions() {
  */
 async function checkSystemdUnitRendering() {
 	const id = "C19 systemd 单元模板可渲染";
-	const templateRel = "pi-wechat-gateway/systemd/pi-wechat-gateway.service";
+	const templateRel = "wechat-gateway-cli/systemd/wechat-gateway.service";
 	const template = read(templateRel);
 	if (template === undefined) {
 		bad(id, `缺模板 ${templateRel}`);
@@ -1008,7 +1042,7 @@ async function checkSystemdUnitRendering() {
 	}
 	let mod;
 	try {
-		mod = await importTs("pi-wechat-gateway/src/main.ts");
+		mod = await importTs("wechat-gateway-cli/src/main.ts");
 	} catch (error) {
 		bad(id, `import renderUnit 失败: ${short(error)}`);
 		return;
@@ -1018,13 +1052,13 @@ async function checkSystemdUnitRendering() {
 		return;
 	}
 	const fakeNode = "/nonexistent-node/bin/node";
-	const fakeRoot = "/nonexistent-pkg-root/pi-wechat-gateway";
+	const fakeRoot = "/nonexistent-pkg-root/wechat-gateway-cli";
 	const rendered = mod.renderUnit(template, { execPath: fakeNode, packageRoot: fakeRoot });
 	const problems = [];
 	const leftover = /@[A-Z_]+@/.exec(rendered);
 	if (leftover) problems.push(`渲染后仍有占位符 ${leftover[0]}`);
 	const args = mod.parseExecStart(rendered);
-	const bin = `${fakeRoot}/bin/pi-wechat-gateway.mjs`;
+	const bin = `${fakeRoot}/bin/wechat-gateway.mjs`;
 	if (args[0] !== fakeNode) problems.push(`ExecStart 的 node=${args[0]}`);
 	if (args[1] !== bin || !args[1].endsWith(".mjs")) problems.push(`ExecStart 的可执行文件=${args[1]}（要 ${bin}）`);
 	if (args[2] !== "run") problems.push(`ExecStart 的子命令=${args[2]}（要 run）`);
@@ -1222,9 +1256,9 @@ async function checkPresenceListSame() {
 		problems.push(`pi-mailbox/src/presence.mjs import 失败: ${short(error)}`);
 	}
 	try {
-		wechat = await importTs("pi-wechat-gateway/src/presence.ts");
+		wechat = await importTs("wechat-gateway-cli/src/presence.ts");
 	} catch (error) {
-		problems.push(`pi-wechat-gateway/src/presence.ts import 失败: ${short(error)}`);
+		problems.push(`wechat-gateway-cli/src/presence.ts import 失败: ${short(error)}`);
 	}
 	if (problems.length > 0) {
 		bad(id, problems.join(" | "));
@@ -1276,8 +1310,8 @@ function checkPresenceEntryUnique() {
 		"pi-mailbox/src/contract.mjs",
 		"pi-mailbox/src/addressing.mjs",
 		"pi-mailbox/index.ts",
-		"pi-wechat-gateway/src/config.ts", // 独立实现 wechat 的根解析（C1 对拍）
-		"pi-wechat-gateway/src/presence.ts", // 刻意的独立实现，C27 对拍
+		"wechat-gateway-cli/src/config.ts", // 独立实现 wechat 的根解析（C1 对拍）
+		"wechat-gateway-cli/src/presence.ts", // 刻意的独立实现，C27 对拍
 		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
 		"pi-session-registry/src/registry.mjs", // 名册零依赖库（presence 路径/读写/GC 的唯一实现）
 		"pi-session-registry/extensions/pi-session-registry.ts", // 名册 writer 扩展（经库的 presenceDir() 算路径并原子写，不另造口径）
@@ -1316,17 +1350,13 @@ function checkPresenceEntryUnique() {
 // ───────────────────────────── C25–C26：发布面 / CI 对齐（第 7 轮审计） ─────────────────────────────
 
 /**
- * C25：registry.tsv 第 6 列 install 的 `npm:<pkg>@<ver>` 段 ↔ 对应包的 package.json。
+ * C25：registry.tsv 第 6 列 install 的 `npm:<pkg>` 段 ↔ 对应包的 package.json `name`。
  *
- * 三种合法形态：
- *   - `npm:pkg@ver` ⇒ `ver` 就是**已发布**版本，必须 == package.json 的 version；
- *   - `npm:pkg@ver（本地 X 未发布）` ⇒ 段里 `ver` 是已发布版本，括号内 `X` 才是本地版本（必须 ==
- *     package.json，且两版本确实不同）；这条把「照抄 registry 装不上」变成机器判据；
- *   - 没有 npm 段（未发布 / 只装 settings）⇒ 该行跳过（不报错也不假绿）。
- * 不联网：`ver` 当已发布版本**记录**，不向 npm 求证（CI 离线；网络闸由 `scripts/check-release-face.sh` 管）。
+ * 版本不绑也不比：版本真源是 git 历史 / `npm view`，本机已装版本看 `pi list`；
+ * registry 只记 npm 包名，所以这里只判「包名与 package.json name 一致 + 清单可读」。
  */
 function checkRegistryNpmVersions() {
-	const id = "C25 registry npm 段 ↔ package.json（含「本地 X 未发布」）";
+	const id = "C25 registry npm 包名 ↔ package.json（不校验版本）";
 	const tsv = read("registry.tsv");
 	if (tsv === undefined) {
 		// 公开快照仓刻意不带 registry.tsv（内部 SSOT）。没有 SSOT 就没有可比对象 ⇒ 诚实 SKIP，不假红也不假绿。
@@ -1335,48 +1365,51 @@ function checkRegistryNpmVersions() {
 	}
 	const problems = [];
 	let inspected = 0;
-	let unpublished = 0;
 	for (const line of tsv.split("\n")) {
 		if (!line.trim() || line.startsWith("#")) continue;
 		const cols = line.split("\t");
 		if (cols.length < 6) continue;
 		const rawPath = cols[2].trim();
+		const localPrefix = ["~/pi-plugins/", "~/agent-extras/agent-plugins/self/pi-plugins/"].find((prefix) =>
+			rawPath.startsWith(prefix),
+		);
 		let manifest;
-		if (rawPath.startsWith("~/pi-plugins/")) {
-			manifest = json(`${rawPath.slice("~/pi-plugins/".length)}/package.json`);
+		if (localPrefix) {
+			manifest = json(`${rawPath.slice(localPrefix.length)}/package.json`);
 		} else {
-			// 2026-12-22 拆出的独立通用仓（~/agent-extras/agent-generic/<pkg>）：按本机家目录读真实路径，
-			// 本机外 checkout 回退到本仓同名兼容目录（如果存在）。
-			const absDir = path.join(home, rawPath.replace(/^~\//, ""));
-			try {
-				manifest = JSON.parse(fs.readFileSync(path.join(absDir, "package.json"), "utf8"));
-			} catch {
-				manifest = json(`${path.basename(rawPath)}/package.json`);
+			const candidates = EXTERNAL_PKG_CANDIDATES[cols[0]] ?? [];
+			for (const dir of candidates) {
+				try {
+					manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+					break;
+				} catch {
+					/* 试下一个候选 */
+				}
+			}
+			if (!manifest) {
+				const absDir = rawPath.startsWith("~/") ? path.join(home, rawPath.slice(2)) : path.resolve(ROOT, rawPath);
+				try {
+					manifest = JSON.parse(fs.readFileSync(path.join(absDir, "package.json"), "utf8"));
+				} catch {
+					manifest = json(`${path.basename(rawPath)}/package.json`);
+				}
 			}
 		}
 		for (const segment of cols[5].split(";").map((part) => part.trim())) {
-			const m = /^npm:([^@\s]+)@([0-9][0-9A-Za-z.\-]*)/.exec(segment);
+			const m = /^npm:([^\s@（(]+)/.exec(segment);
 			if (!m) continue; // 没有 npm 段：该行跳过
 			inspected += 1;
-			const [, pkgName, published] = m;
+			const pkgName = m[1];
 			if (!manifest) {
 				problems.push(`${cols[0]}: 缺 ${rawPath}/package.json`);
 				continue;
 			}
 			if (manifest.name !== pkgName) problems.push(`${cols[0]}: npm 包名 ${pkgName} ≠ package.json name ${manifest.name}`);
-			const local = /（本地\s*([0-9][0-9A-Za-z.\-]*)\s*未发布）/.exec(segment);
-			if (local) {
-				unpublished += 1;
-				if (local[1] !== manifest.version) problems.push(`${cols[0]}: 括号内本地 ${local[1]} ≠ package.json ${manifest.version}`);
-				if (published === manifest.version) problems.push(`${cols[0]}: 标了「本地 ${local[1]} 未发布」，npm 段却与 package.json 同版本`);
-			} else if (published !== manifest.version) {
-				problems.push(`${cols[0]}: registry npm ${pkgName}@${published} ≠ package.json ${manifest.version}`);
-			}
 		}
 	}
-	if (inspected === 0) bad(id, "registry.tsv 未解析出任何 npm:<pkg>@<ver> 段");
+	if (inspected === 0) bad(id, "registry.tsv 未解析出任何 npm:<pkg> 段");
 	else if (problems.length > 0) bad(id, problems.slice(0, 3).join(" | "));
-	else ok(id, `${inspected} 个 npm 段与 package.json 一致（其中 ${unpublished} 条「本地 X 未发布」；不联网）`);
+	else ok(id, `${inspected} 个 npm 包名与 package.json 一致（不记版本；版本看 git / npm view / pi list）`);
 }
 
 /** C26：CI 的 packages matrix 的 `pkg:` 集合 ↔ 根 package.json 的 `workspaces` 集合（双向差集为空）。
@@ -1407,7 +1440,7 @@ function checkCiMatrixWorkspaces() {
 	}
 	const matrix = new Set(entries.map((e) => e && e.pkg).filter((p) => typeof p === "string"));
 	const rootPkg = json("package.json");
-	const workspaces = new Set(Array.isArray(rootPkg?.workspaces) ? rootPkg.workspaces : []);
+	const workspaces = new Set((Array.isArray(rootPkg?.workspaces) ? rootPkg.workspaces : []).map((w) => path.basename(w)));
 	if (matrix.size === 0) {
 		bad(id, "scripts/ci-matrix.json 未解析出 pkg 项");
 		return;
@@ -1700,11 +1733,11 @@ async function checkHubEndpointResolvers() {
 
 /**
  * C34：hub HTTP 传输层收敛对拍——`pi-hub-client#hubFetchJson/hubErrorOf/HUB_PATHS`
- * 已作为唯一传输实现，三消费方只保留各自失败语义；本条用注入 fetchImpl 覆盖 timeout/非 JSON/401/
+ * 已作为唯一传输实现，各消费方只保留各自失败语义；本条用注入 fetchImpl 覆盖 timeout/非 JSON/401/
  * 重试分支与「不得静默改超时」的边界（不联网、不碰真 hub）。
  */
 async function checkHubHttpTransport() {
-	const id = "C34 hub HTTP 传输层单一面（timeout/非 JSON/401/重试分支；三消费方失败语义不变）";
+	const id = "C34 hub HTTP 传输层单一面（timeout/非 JSON/401/重试分支；消费方失败语义不变）";
 	const problems = [];
 	const fail = (msg) => problems.push(msg);
 	const load = async (rel, label) => {
@@ -1715,13 +1748,12 @@ async function checkHubHttpTransport() {
 			return undefined;
 		}
 	};
-	const [client, handoff, peer, taskboard] = await Promise.all([
+	const [client, handoff, peer] = await Promise.all([
 		load("pi-hub-client/index.mjs", "pi-hub-client"),
 		load("pi-agent-handoff/src/providers/hub.ts", "handoff hub.ts"),
 		load("pi-peer-agent/src/transports/hub.mjs", "peer-agent hub.mjs"),
-		load("pi-taskboard/src/boot.mjs", "taskboard boot.mjs"),
 	]);
-	if (!client || !handoff || !peer || !taskboard) {
+	if (!client || !handoff || !peer) {
 		bad(id, problems.join(" | "));
 		return;
 	}
@@ -1855,54 +1887,12 @@ async function checkHubHttpTransport() {
 			fail("peer 成功非 JSON 应 hub_unreachable 可重试");
 		}
 
-		// 4. taskboard hubRequest：{ok,status,data} + 调用方超时信号 + 非 JSON/空/未解析端点守卫。
-		const tbSeen = [];
-		const tbOk = await taskboard.hubRequest({
-			endpoint: { url: BASE, token: "tok" },
-			fetchImpl: async (url, init) => {
-				tbSeen.push({ url, init });
-				return jsonResponse(200, { ok: true });
-			},
-			method: "POST",
-			apiPath: client.HUB_PATHS.sessions,
-			body: { cwd: "/a" },
-			timeoutMs: 1500,
-		});
-		if (tbOk.ok !== true || tbOk.status !== 200 || tbOk.data?.ok !== true) fail("taskboard hubRequest 成功形状漂移");
-		if (tbSeen[0]?.url !== `${BASE}/v1/sessions`) fail("taskboard hubRequest URL 漂移");
-		if (tbSeen[0]?.init?.headers?.authorization !== "Bearer tok") fail("taskboard hubRequest 鉴权头漂移");
-		if (!(tbSeen[0]?.init?.signal instanceof AbortSignal)) fail("taskboard hubRequest 调用方 timeoutMs 未挂 AbortSignal");
-		const tbRaw = await taskboard.hubRequest({
-			endpoint: { url: BASE, token: "" },
-			fetchImpl: async () => textResponse(200, "<html>login</html>"),
-			apiPath: client.HUB_PATHS.health,
-		});
-		if (tbRaw.data?.raw !== "<html>login</html>") fail("taskboard 非 JSON 响应应保留 {raw:text}");
-		const tbEmpty = await taskboard.hubRequest({
-			endpoint: { url: BASE, token: "" },
-			fetchImpl: async () => textResponse(204, ""),
-			apiPath: client.HUB_PATHS.health,
-		});
-		if (tbEmpty.data !== null) fail("taskboard 空响应应 data=null");
-		let tbErr;
-		try {
-			await taskboard.hubRequest({
-				endpoint: undefined,
-				fetchImpl: async () => Promise.reject(new Error("ECONNREFUSED")),
-				apiPath: client.HUB_PATHS.health,
-			});
-		} catch (error) {
-			tbErr = error;
-		}
-		if (tbErr?.code !== "hub_unreachable" || !/<unresolved>\/v1\/health/.test(tbErr?.message ?? "") || !tbErr?.cause) {
-			fail("taskboard 未解析端点守卫/抛错口径漂移");
-		}
 	} catch (error) {
 		fail(`行为断言抛出: ${short(error)}`);
 	}
 
 	if (problems.length === 0) {
-		ok(id, "hubFetchJson/hubErrorOf/HUB_PATHS + handoff（无超时/401/非 JSON）+ peer（掉 from 重试/超时信号/401）+ taskboard（{ok,status,data}/未解析守卫）全过");
+		ok(id, "hubFetchJson/hubErrorOf/HUB_PATHS + handoff（无超时/401/非 JSON）+ peer（掉 from 重试/超时信号/401）全过");
 	} else {
 		bad(id, problems.slice(0, 4).join(" | "));
 	}

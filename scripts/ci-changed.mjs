@@ -37,21 +37,23 @@ const CMDS = new Set(['validate', 'check', 'test']);
  * @param {string[]} workspaces 根 package.json 的 workspaces
  * @returns {{pkgs: string[], all: boolean, why: string}}
  */
+const wsPkgName = (ws) => path.posix.basename(ws);
 export function select(files, workspaces) {
   const pkgs = new Set();
   for (const f of files) {
     if (!f) continue;
     if (IGNORED.some((re) => re.test(f))) continue;
-    const top = f.split('/')[0];
     // 根级 Markdown（AGENTS/LANE/README）不属于任何包，也不进任何 tarball ⇒ 不算改了包。
     if (!f.includes('/') && f.endsWith('.md')) continue;
-    if (workspaces.includes(top)) {
-      pkgs.add(top);
+    // workspace 可以是嵌套路径（如 pi-auto-unified/pi-auto），按最长前缀归属；matrix 用包目录名。
+    const hit = workspaces.filter((w) => f.startsWith(`${w}/`)).sort((a, b) => b.length - a.length)[0];
+    if (hit) {
+      pkgs.add(wsPkgName(hit));
       continue;
     }
     // 其余一律 fail-open：根 package.json / package-lock / tsconfig / scripts/ / tools/ / bin/ /
     // .github/ / 未知新目录 —— 都可能改变依赖图或判据，跑全量。
-    return { pkgs: workspaces.slice().sort(), all: true, why: `未归属路径：${f}` };
+    return { pkgs: workspaces.map(wsPkgName).sort(), all: true, why: `未归属路径：${f}` };
   }
   return { pkgs: [...pkgs].sort(), all: false, why: pkgs.size ? '按包择取' : '无包变更' };
 }
@@ -62,7 +64,7 @@ export function select(files, workspaces) {
  */
 export function validateMatrix(entries, workspaces) {
   if (!Array.isArray(entries) || entries.length === 0) return null;
-  const wsSet = new Set(workspaces);
+  const wsSet = new Set(workspaces.map(wsPkgName));
   const seen = new Set();
   for (const e of entries) {
     if (!e || typeof e !== 'object') return null;
@@ -85,7 +87,7 @@ export function narrow(matrix, pkgs, all, workspaces) {
   if (!matrix) return null;
   const names = matrix.map((e) => e.pkg);
   if (new Set(names).size !== names.length) return null; // 重名 ⇒ 表本身有问题
-  const wsSet = new Set(workspaces);
+  const wsSet = new Set(workspaces.map(wsPkgName));
   for (const e of matrix) {
     if (!wsSet.has(e.pkg)) return null;
     if (!/^(validate|check|test)$/.test(e.cmd)) return null;
@@ -228,7 +230,7 @@ function main(argv) {
   const fi = argv.indexOf('--files');
   const files = fi >= 0 ? argv.slice(fi + 1) : changedFiles();
   let sel;
-  if (files === null) sel = { pkgs: workspaces.slice().sort(), all: true, why: '无法确定改动面（非 push/PR 或 git diff 失败）' };
+  if (files === null) sel = { pkgs: workspaces.map(wsPkgName).sort(), all: true, why: '无法确定改动面（非 push/PR 或 git diff 失败）' };
   else sel = select(files, workspaces);
 
   let narrowed = narrow(matrix, sel.pkgs, sel.all, workspaces);

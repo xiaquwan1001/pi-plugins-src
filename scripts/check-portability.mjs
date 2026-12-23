@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** 判据根：默认本仓；`--root` 让阴性控制能在假 monorepo fixture 上跑同一套判据。 */
 let ROOT = REPO_ROOT;
+let usedRegexFallback = false;
 const BUILTINS = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
 const HOST_PROVIDED = new Set([
 	"@earendil-works/pi-agent-core",
@@ -302,7 +303,6 @@ async function main(argv) {
 	} catch {
 		ts = null;
 	}
-	let usedRegexFallback = false;
 	const results = [];
 	try {
 		for (const dir of targets) {

@@ -3,8 +3,8 @@
  * 信箱根解析 / 名册读写 / 投递件写入 / 原子 JSON 写 / 日志轮转。
  *
  * 为什么要有这个出口（2026-12-07 审计 §2.2）：信箱根与原子写曾经有 5 份实现（本包读方、
- * pi-session-follow、pi-session-lock、pi-wechat-gateway、Python 版 mailbox-send），邻居只能抄。
- * 现在 follow / lock / `bin/mailbox-send` 都 import 这里；`pi-wechat-gateway` **故意保持独立实现**
+ * pi-session-follow、pi-session-lock、wechat-gateway-cli、Python 版 mailbox-send），邻居只能抄。
+ * 现在 follow / lock / `bin/mailbox-send` 都 import 这里；`wechat-gateway-cli` **故意保持独立实现**
  * （它的卖点是「不装 pi-mailbox 也能用」；2026-12-07 起它不再写信箱，只用同一口径读 `presence/`），
  * 两份行为由 `tests/contracts/contract-check.mjs` 的 C1 对拍。
  *

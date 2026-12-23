@@ -280,7 +280,7 @@ node tests/contracts/contract-check.mjs     # 0 全 PASS / 1 有 FAIL / 77 诚�
 
 - **必须在 pi-plugins 检出里跑**：脚本从自身位置向上找同时含 `registry.tsv` 与 `pi-agent-handoff/` 的目录当根，
   找到才做真检查；单仓 clone / CI 里找不到 ⇒ 打印 `SKIP` 并 `exit 77`，**不是假 PASS**。
-- 写方仓（本仓 / pi-wechat-gateway）的 CI 各带一步
+- 写方仓（本仓 / wechat-gateway-cli）的 CI 各带一步
   `node … || [ $? -eq 77 ]`：CI 是单仓 checkout、没有兄弟目录，所以那里恒为 77 SKIP，本机才真跑。
   历史复用方 pi-session-follow / pi-session-lock 已退役（2026-12-07）。
 - 阴性对照（证明它会红）：临时把任一写方 `mailboxRoot()` 的优先级改坏（例如把 `PI_WECHAT_MAILBOX` 提到

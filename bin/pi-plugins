@@ -27,7 +27,7 @@ import tempfile
 import shutil
 
 HOME = os.path.expanduser("~")
-# ROOT 由本文件位置推导（本文件在 `bin/` 下）：仓库搬到别处、或 checkout 不叫 `~/pi-plugins` 都照常工作。
+# ROOT 由本文件位置推导（本文件在 `bin/` 下）：仓库搬到别处、或 checkout 不在 `~/agent-extras/agent-plugins/self/pi-plugins` 都照常工作。
 # 硬写 `$HOME/pi-plugins` 时，CLI 装好了但 checkout 在别处 -> registry.tsv 找不到 -> 假红（第 8 轮 A2-10）。
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 REGISTRY = os.path.join(ROOT, "registry.tsv")

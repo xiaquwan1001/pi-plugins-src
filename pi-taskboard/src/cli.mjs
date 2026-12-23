@@ -6,7 +6,6 @@ import { spawn } from "node:child_process";
 import { procStart } from "pi-plugin-kit";
 
 import {
-	addTaskMember,
 	blockTask,
 	brief,
 	cancelTask,
@@ -21,14 +20,12 @@ import {
 	formatShowText,
 	heartbeatTask,
 	listResources,
-	listTaskMembers,
 	listTasks,
 	parseTtlSec,
 	progressTask,
 	promoteTask,
 	reapExpired,
 	releaseTask,
-	removeTaskMember,
 	reopenTask,
 	rotateTasks,
 	setBoardConfig,
@@ -41,8 +38,6 @@ import {
 	STATES,
 } from "./core.mjs";
 import { pointerCommand } from "./pointer.mjs";
-import { pumpOnce } from "./pump.mjs";
-import { bootUsage, runBoot } from "./boot.mjs";
 import { envError, inputError } from "./errors.mjs";
 
 const BOOLEAN_FLAGS = new Set([
@@ -63,8 +58,6 @@ const BOOLEAN_FLAGS = new Set([
 	"archived",
 	"write",
 	"check",
-	"no-list",
-	"validate",
 ]);
 const REPEAT_FLAGS = new Set(["evidence", "artifact", "lock", "dep"]);
 
@@ -144,7 +137,7 @@ function usage() {
 	return [
 		"taskboard <command> [args] [--json]",
 		"  create <title> --cwd DIR [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer]",
-		"                 [--dep ID]... [--lock key[:n]]... [--priority N] [--level p0|p1|p2|p3] [--members '<JSON array>']",
+		"                 [--dep ID]... [--lock key[:n]]... [--priority N] [--level p0|p1|p2|p3]",
 		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--draft] [--key K]",
 		"                 [--notify-session SID] [--notify-label LABEL]",
 		"  list [--board B|--cwd DIR] [--state S] [--ready] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
@@ -153,25 +146,21 @@ function usage() {
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
 		"  promote <id>",
-		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--member ID] [--ttl 30m] [--reserve TOKEN] [--force] [--wait SEC] [--pid N]",
-		"  heartbeat <id> [--member ID] --token T [--ttl 30m]",
-		"  progress <id> [--member ID] --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
-		"  note <id> [--member ID] --token T <text>",
-		"  done <id> [--member ID] --token T [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
+		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--reserve TOKEN] [--force] [--wait SEC] [--pid N]",
+		"  heartbeat <id> --token T [--ttl 30m]",
+		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
+		"  note <id> --token T <text>",
+		"  done <id> --token T [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
 		"           [--notify-session SID] [--notify-label LABEL]",
-		"  fail <id> [--member ID] --token T --error TEXT [--notify-session SID] [--notify-label LABEL]",
-		"  block <id> [--member ID] --token T --needs TEXT [--notify-session SID] [--notify-label LABEL]",
-		"  release <id> [--member ID] --token T",
+		"  fail <id> --token T --error TEXT [--notify-session SID] [--notify-label LABEL]",
+		"  block <id> --token T --needs TEXT [--notify-session SID] [--notify-label LABEL]",
+		"  release <id> --token T",
 		"  unblock <id> | retry <id>",
-		"  cancel <id> [--member ID] [--token T] [--owner O] [--force] [--notify-session SID] [--notify-label LABEL]",
-		"  member add <id> <memberId> [--cwd DIR] [--role R] [--acceptance TEXT] [--lock key[:n]]... [--max-attempts N]",
-		"  member rm <id> <memberId> | member list <id>",
+		"  cancel <id> [--token T] [--owner O] [--force] [--notify-session SID] [--notify-label LABEL]",
 		"  dep add|rm <id> <depId>",
 		"  resource set <key> <capacity> | resource list",
 		"  config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none",
-		"  reap | brief [--board B] | pump --once [--dry-run]",
-		"  boot [--tick boot|schedule|all] [--dry-run|--validate] [--json] [--config F] [--state F] [--list-file F] [--aliases-file F] [--no-list]",
-		"       [--wait-ready 60s] [--desktop-grace 5m] [--port N]",
+		"  reap | brief [--board B]",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
 	].join("\n");
 }
@@ -272,7 +261,6 @@ const COMMANDS = {
 				role: flags.role,
 				deps,
 				locks: flags.lock,
-				members: flags.members,
 				priority: flags.priority,
 				level: flags.level,
 				dueAt: flags["due-at"],
@@ -360,7 +348,6 @@ const COMMANDS = {
 					role: flags.role,
 					ttl: flags.ttl,
 					reserve: flags.reserve,
-					member: flags.member,
 					force: flags.force === true,
 					...identity,
 				},
@@ -372,16 +359,16 @@ const COMMANDS = {
 	},
 	heartbeat({ id, flags, env, now }) {
 		if (!id || !flags.token) return cliFail("heartbeat requires <id> --token T\n");
-		return heartbeatTask(id, flags.token, { env, now, ttl: flags.ttl, member: flags.member });
+		return heartbeatTask(id, flags.token, { env, now, ttl: flags.ttl });
 	},
 	progress({ id, flags, env, now }) {
 		if (!id || !flags.token) return cliFail("progress requires <id> --token T\n");
-		return progressTask(id, flags.token, { percent: flags.percent, note: flags.note, checkpoints: flags.checkpoints }, { env, now, member: flags.member });
+		return progressTask(id, flags.token, { percent: flags.percent, note: flags.note, checkpoints: flags.checkpoints }, { env, now });
 	},
 	note({ id, flags, positionals, env, now }) {
 		if (!id || !flags.token) return cliFail("note requires <id> --token T <text>\n");
 		const text = flags.note ?? positionals.slice(2).join(" ");
-		return progressTask(id, flags.token, { note: text }, { env, now, member: flags.member });
+		return progressTask(id, flags.token, { note: text }, { env, now });
 	},
 	done({ id, flags, env, now }) {
 		if (!id || !flags.token) return cliFail("done requires <id> --token T\n");
@@ -397,7 +384,7 @@ const COMMANDS = {
 				notifySession: flags["notify-session"],
 				notifyLabel: flags["notify-label"],
 			},
-			{ env, now, member: flags.member },
+			{ env, now },
 		);
 	},
 	fail({ id, flags, env, now }) {
@@ -406,7 +393,7 @@ const COMMANDS = {
 			id,
 			flags.token,
 			{ error: flags.error ?? flags.summary, notifySession: flags["notify-session"], notifyLabel: flags["notify-label"] },
-			{ env, now, member: flags.member },
+			{ env, now },
 		);
 	},
 	block({ id, flags, env, now }) {
@@ -415,12 +402,12 @@ const COMMANDS = {
 			id,
 			flags.token,
 			{ needs: flags.needs, notifySession: flags["notify-session"], notifyLabel: flags["notify-label"] },
-			{ env, now, member: flags.member },
+			{ env, now },
 		);
 	},
 	release({ id, flags, env, now }) {
 		if (!id || !flags.token) return cliFail("release requires <id> --token T\n");
-		return releaseTask(id, flags.token, { env, now, member: flags.member });
+		return releaseTask(id, flags.token, { env, now });
 	},
 	unblock({ id, identity, env, now }) {
 		if (!id) return cliFail("unblock requires <id>\n");
@@ -436,43 +423,13 @@ const COMMANDS = {
 			id,
 			{
 				token: flags.token,
-				member: flags.member,
 				owner: identity.owner,
 				force: flags.force === true,
 				notifySession: flags["notify-session"],
 				notifyLabel: flags["notify-label"],
 			},
-			{ env, now, member: flags.member },
+			{ env, now },
 		);
-	},
-	member({ positionals, flags, identity, env, now }) {
-		const sub = positionals[1];
-		const taskId = positionals[2];
-		const memberId = positionals[3];
-		if (sub === "list") {
-			if (!taskId) return cliFail("member list requires <id>\n");
-			return listTaskMembers(taskId, { env, now });
-		}
-		if (sub === "add") {
-			if (!taskId || !memberId) return cliFail("member add requires <id> <memberId>\n");
-			return addTaskMember(
-				taskId,
-				memberId,
-				{
-					cwd: flags.cwd,
-					role: flags.role,
-					acceptance: flags.acceptance,
-					locks: flags.lock,
-					maxAttempts: flags["max-attempts"],
-				},
-				{ env, now, actor: identity.owner },
-			);
-		}
-		if (sub === "rm") {
-			if (!taskId || !memberId) return cliFail("member rm requires <id> <memberId>\n");
-			return removeTaskMember(taskId, memberId, { env, now, actor: identity.owner });
-		}
-		return cliFail("member add|rm|list ...\n");
 	},
 	dep({ positionals, identity, env, now }) {
 		const action = positionals[1];
@@ -511,38 +468,10 @@ const COMMANDS = {
 			cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
 		});
 	},
-	async pump({ flags, env, now }) {
-		const result = pumpOnce({ env, now, dryRun: flags["dry-run"] === true });
-		// opt-in 唤醒是异步的：结单前 await 并在 result 上写回汇总（--json 才含 wake；退出码仍以派发为准）。
-		if (result.wake && typeof result.wake.then === "function") {
-			const wake = await result.wake;
-			Object.defineProperty(result, "wake", { value: wake, enumerable: true, writable: true, configurable: true });
-		}
-		return result;
-	},
 	async run(ctx) {
 		return runWrapped(ctx.positionals, ctx.flags, ctx.env, ctx.opts);
 	},
-	async boot({ flags, env, opts, asJson }) {
-		return {
-			__cliResponse: await runBoot({
-				tick: flags.tick ?? "all",
-				dryRun: flags["dry-run"] === true,
-				validate: flags.validate === true,
-				json: asJson,
-				config: flags.config ?? null,
-				state: flags.state ?? null,
-				waitReady: flags["wait-ready"] ?? null,
-				desktopGrace: flags["desktop-grace"] ?? null,
-				port: flags.port ?? null,
-				listFile: flags["list-file"] ?? null,
-				aliasesFile: flags["aliases-file"] ?? null,
-				noList: flags["no-list"] === true,
-				env,
-				now: () => (typeof opts.now === "function" ? opts.now() : opts.now ?? Date.now()),
-			}),
-		};
-	},
+
 };
 
 function formatCommandResult(cmd, result) {
@@ -574,13 +503,6 @@ function formatCommandResult(cmd, result) {
 		case "dep":
 		case "update":
 			return `task ${result.task.id} state=${result.task.state}`;
-		case "member":
-			if (Array.isArray(result.members)) {
-				return result.members.length
-					? result.members.map((m) => `${m.member_id} state=${m.state} attempt=${m.attempt} cwd=${m.cwd}`).join("\n")
-					: "(no members)";
-			}
-			return `member ${result.memberId} ${result.removed ? "removed" : "added"} task=${result.task.id}`;
 		case "rotate":
 			return `rotated ${result.count}${result.count ? `: ${result.rotated.join(", ")}` : ""} (keep=${result.policy.keep} older-than=${result.policy.olderDays}d)`;
 		case "index":
@@ -601,16 +523,6 @@ function formatCommandResult(cmd, result) {
 			return `reaped ${result.reaped.length}${result.reaped.length ? `: ${result.reaped.map((r) => `${r.task_id}(${r.reason})`).join(", ")}` : ""}`;
 		case "brief":
 			return result.line;
-		case "pump": {
-			let text = result.dryRun
-				? result.planned.map((p) => `${p.taskId} ${p.action}${p.queueReason ? ` ${p.queueReason}` : ""}`).join("\n") || "(nothing to dispatch)"
-				: result.dispatched.map((d) => `${d.taskId} ${d.action}${d.reason ? ` ${d.reason}` : ""}`).join("\n") || "(nothing to dispatch)";
-			if (result.wake && typeof result.wake === "object") {
-				const w = result.wake;
-				text += `\nwake candidates=${w.candidates} attempted=${w.attempted} resumed=${w.resumed} deferred=${w.deferred} failed=${w.failed} rejected=${w.rejected} skipped=${w.skipped}`;
-			}
-			return text;
-		}
 		default:
 			return JSON.stringify(result);
 	}
@@ -624,9 +536,6 @@ export async function main(argv, opts = {}) {
 	const { positionals, flags } = parsed;
 	const asJson = flags.json === true;
 	const cmd = positionals[0];
-	if (cmd === "boot" && flags.help === true) {
-		return { code: 0, stdout: `${bootUsage()}\n`, stderr: "" };
-	}
 	if (!cmd || cmd === "help" || flags.help === true) {
 		return { code: 0, stdout: `${usage()}\n`, stderr: "" };
 	}

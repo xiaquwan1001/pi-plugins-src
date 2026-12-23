@@ -1,15 +1,15 @@
 # pi-plugins-ecosystem
 
-The **entry point** to the pi-plugins family (15 packages): one catalog, a read-only
+The **entry point** to the pi-plugins family (25 workspace packages): one catalog, a read-only
 `list` / `status` / `doctor` CLI, a `/ecosystem` command and a skill, so a machine that
 installed only some of the packages can still see everything that exists and add the rest.
 
 ```bash
 pi install npm:pi-plugins-ecosystem
-pi-ecosystem list        # every package: version, tier, install state, one-liner
+pi-ecosystem list        # every package: tier, install state, one-liner (versions: pi list)
 pi-ecosystem status      # what this machine declares vs what is missing (= /ecosystem)
 pi-ecosystem add --tier core        # print the pi install lines; --run executes them
-pi-ecosystem doctor      # dead local paths, version drift, missing required libs
+pi-ecosystem doctor      # dead local paths, missing required libs
 ```
 
 ## Why this is not a bundle
@@ -28,17 +28,21 @@ There is no official bundle/umbrella concept (no such section in `docs/packages.
 facet on pi.dev/packages, no upstream issue proposing it), and the two real shapes are
 "one package with many resources" or "many packages installed one by one". We keep the
 latter and make the entry **a catalog plus an installer** instead of a bundle: each plugin
-stays versioned and released on its own, and a partial install stays a valid state.
+stays versioned and released on its own (version lives in git / npm view / pi list), and a partial install stays a valid state.
 
 ## Tiers
 
-- **core** (9): work with no external service — mailbox, auto, handoff, context readout,
-  write guard, session integrity, reload queue, undo, web search.
-- **optional** (3): only meaningful with something else running — `pi-peer-agent` and
-  `pi-hub-status` need a reachable pi-hub; `pi-wechat-gateway` needs a WeChat iLink login
-  and a systemd `--user` unit (it is a CLI service, not an extension).
-- **lib** (2): `pi-plugin-kit` and `mcp-stdio-server` arrive as dependencies. Installing
-  one by hand creates a second copy, so `pi-ecosystem add` refuses them.
+- **core** (16): work with no external service — mailbox, auto family, handoff, context
+  readout, write guard, session integrity, reload queue, undo, web search, pool signal and
+  bash timeout guard.
+- **optional** (3): only meaningful with something else running or a project setup —
+  `pi-peer-agent` needs a reachable pi-hub; `pi-taskboard` and `pi-project-rules` attach
+  to project workflows.
+- **lib** (5): `pi-plugin-kit`, `pi-auto-core`, `pi-bash-guard`, `pi-session-inject`,
+  `pi-source-gate` arrive as dependencies. Installing one by hand creates a second copy,
+  so `pi-ecosystem add` refuses them.
+- Split-out repos (`wechat-gateway-cli`, `mcp-stdio-server`, `web-search-core`,
+  `pi-hub-client`, and deprecated `pi-hub-status`) live outside this catalog.
 
 ## Read-only by contract
 
@@ -71,15 +75,15 @@ ever runs is `pi install` itself, further narrowed to `pi-ecosystem add --run`.
 - **Read-only by contract**: `list` / `status` / `doctor` / `json` write nothing and change no
   settings; only `add --run` executes `pi install`.
 - **No upgrade, removal or auto-repair**: `doctor` only reports.
-- **`lib` tier is refused by `add`** (`pi-plugin-kit`, `mcp-stdio-server`): installing one by
+- **`lib` tier is refused by `add`** (`pi-plugin-kit`, `pi-auto-core`, `pi-bash-guard`, `pi-session-inject`, `pi-source-gate`): installing one by
   hand creates a second copy.
 - **Identity is never guessed**: an unreadable local directory is reported as missing, and an
-  unknown installed version is `skip`, never `ok`.
+  unreadable local package is reported, never guessed `ok`.
 
 ## Troubleshooting
 
 - `pi-ecosystem doctor` is the first stop: it names a declared local path that no longer exists
-  (`fail`), a version that drifted from the catalog (`warn`), a `requires` lib that is neither
+  (`fail`), a `requires` lib that is neither
   declared nor resolvable next to the package (`warn`), and a core package that is not installed
   (`warn`); anything unknown is `skip`.
 - Exit codes: `0` ok · `1` `doctor` counted at least one fail · `2` usage error (also unknown
@@ -103,7 +107,7 @@ ever runs is `pi install` itself, further narrowed to `pi-ecosystem add --run`.
 | `skills/pi-plugins-catalog/` | the skill that points a model at the catalog |
 
 The catalog is checked against the monorepo in CI (`scripts/check-catalog.mjs --check`):
-every workspace package must appear exactly once, versions must match its `package.json`,
+every workspace package must appear exactly once (no versions are recorded),
 and every `requires` entry must be a real dependency of that package.
 
 ## License

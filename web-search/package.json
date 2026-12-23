@@ -1,6 +1,6 @@
 {
   "name": "pi-web-search-local",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Thin pi adapter for multi-provider web search and content extraction (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl, with a local Firefox renderer as the blocked-page fallback. The generic search/fetch/MCP/CLI core lives in web-search-core.",
   "type": "module",
   "license": "MIT",

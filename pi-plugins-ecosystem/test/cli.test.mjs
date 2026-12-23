@@ -33,7 +33,7 @@ test("add prints pi install lines and refuses a dependency-only package", () => 
 	const agent = emptyAgent();
 	const ok = run(["add", "pi-mailbox"], agent);
 	assert.equal(ok.status, 0, ok.stderr);
-	assert.match(ok.stdout, /^pi install npm:pi-mailbox@/m);
+	assert.match(ok.stdout, /^pi install npm:pi-mailbox(?:\s|$)/m);
 	assert.match(ok.stdout, /add --run to execute/);
 
 	const lib = run(["add", "pi-plugin-kit"], agent);

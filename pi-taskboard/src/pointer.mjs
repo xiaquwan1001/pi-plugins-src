@@ -281,21 +281,34 @@ export function pointerCommand({ env = process.env, now = Date.now(), board = nu
 
 /**
  * 自动刷新：board_config.pointer_file 已配置的每个 board 各写各的；都没有时若 env 显式给了
- * PI_TASKBOARD_POINTER_FILE 则刷新全局指针。失败只吞掉（旁路，不影响板状态/退出码）。
+ * PI_TASKBOARD_POINTER_FILE 则刷新全局指针。默认不新建文件（只更新已存在的指针，避免在
+ * 不活跃项目里反复「再生」小文件）；`create:true` 仅用于显式 index/config 写盘。
+ * 失败只吞掉（旁路，不影响板状态/退出码）。
  */
-export function syncPointers(db, { env = process.env, now = Date.now(), recent = 10 } = {}) {
+export function syncPointers(db, { env = process.env, now = Date.now(), recent = 10, create = false, board = null, boards = null } = {}) {
+	const wanted = new Set();
+	if (board) wanted.add(board);
+	if (Array.isArray(boards)) for (const b of boards) if (b) wanted.add(b);
+	const scoped = wanted.size > 0;
 	const targets = [];
 	try {
 		const rows = db.prepare("SELECT board, pointer_file FROM board_config WHERE pointer_file IS NOT NULL AND pointer_file != ''").all();
-		for (const row of rows) targets.push({ board: row.board, file: row.pointer_file });
-		if (targets.length === 0 && env?.PI_TASKBOARD_POINTER_FILE?.trim()) targets.push({ board: null, file: env.PI_TASKBOARD_POINTER_FILE.trim() });
+		for (const row of rows) {
+			if (scoped && !wanted.has(row.board)) continue;
+			targets.push({ board: row.board, file: row.pointer_file });
+		}
+		if (!scoped && targets.length === 0 && env?.PI_TASKBOARD_POINTER_FILE?.trim()) {
+			targets.push({ board: null, file: env.PI_TASKBOARD_POINTER_FILE.trim() });
+		}
 	} catch {
 		return { ok: true, updated: [] };
 	}
 	const updated = [];
 	for (const item of targets) {
 		try {
-			const res = pointerCommand({ env, now, board: item.board, file: item.file, recent, mode: "write", db });
+			const target = path.resolve(String(item.file));
+			if (!create && !fs.existsSync(target)) continue;
+			const res = pointerCommand({ env, now, board: item.board, file: target, recent, mode: "write", db });
 			if (res.ok && res.changed) updated.push(res.file);
 		} catch {
 			/* best-effort side channel */

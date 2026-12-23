@@ -8,7 +8,7 @@
  *
  * 边界：
  *   做：判 `PI_HUB_BOOT=1` → 幂等认领（`<autoRoot>/boot-done/<sessionId>.json`，`wx` 排他创建）
- *       → spawn `pi-wechat-gateway send <slug> <text> --priority=now` → 审计。
+ *       → spawn `wechat-gateway send <slug> <text> --priority=now` → 审计。
  *   不做：不 import 网关内部模块、不加依赖、不自己判免打扰时段（网关按 priority 自己排队）；
  *         不因网关不可用/超时/失败改变 off 的语义与返回值（只记审计）。
  *
@@ -98,7 +98,7 @@ export function bootDoneText(input: BootDoneInput, now = Date.now()): string {
 
 /** 网关不可用（CLI 找不到）与发送失败要分开：一个是「本机没装/没在 PATH」，一个是「叫了但没成」。 */
 class NoGatewayError extends Error {
-	constructor(message = "pi-wechat-gateway CLI 未找到") {
+	constructor(message = "wechat-gateway CLI 未找到") {
 		super(message);
 		this.name = "NoGatewayError";
 	}
@@ -114,8 +114,8 @@ function isExecutable(file: string): boolean {
 }
 
 /**
- * 解析网关 CLI 的绝对路径：`PI_AUTO_WECHAT_CLI` 覆盖 > PATH 里的 `pi-wechat-gateway` >
- * `~/.local/bin/pi-wechat-gateway`（pi 进程的 PATH 常缺 `~/.local/bin`，实测）。找不到返回 null。
+ * 解析网关 CLI 的绝对路径：`PI_AUTO_WECHAT_CLI` 覆盖 > PATH 里的 `wechat-gateway` >
+ * `~/.local/bin/wechat-gateway`（pi 进程的 PATH 常缺 `~/.local/bin`，实测）。找不到返回 null。
  *
  * 先同步解析、再 spawn 一次：spawn 是 detached + unref 的（pi 退出不该等它），
  * 多候选回退若发生在进程将要退出时会被静默丢掉。
@@ -125,10 +125,10 @@ export function resolveGatewayCli(env: NodeJS.ProcessEnv = process.env): string 
 	if (override) return isExecutable(override) ? override : null;
 	for (const dir of (env.PATH ?? "").split(path.delimiter)) {
 		if (!dir) continue;
-		const candidate = path.join(dir, "pi-wechat-gateway");
+		const candidate = path.join(dir, "wechat-gateway");
 		if (isExecutable(candidate)) return candidate;
 	}
-	const local = path.join(homeDir(env), ".local", "bin", "pi-wechat-gateway");
+	const local = path.join(homeDir(env), ".local", "bin", "wechat-gateway");
 	return isExecutable(local) ? local : null;
 }
 

@@ -58,13 +58,12 @@ def load_registry():
             cols = line.split("\t")
             if len(cols) < 8:
                 raise SystemExit(f"registry.tsv 列数不足 8：{line[:60]}")
-            name, group, path, legacy, repo, install, status, summary = [c.strip() for c in cols[:8]]
+
+            name, group, path, legacy, repo, install, lifecycle, summary = [c.strip() for c in cols[:8]]
             origin = cols[8].strip() if len(cols) > 8 else "未标注"
-            rows.append(
-                dict(name=name, group=group, path=path, legacy=legacy, repo=repo,
-                     install=install, status=status, summary=summary, origin=origin,
-                     abspath=os.path.expanduser(path))
-            )
+            rows.append(dict(name=name, group=group, path=path, legacy=legacy, repo=repo,
+                             install=install, lifecycle=lifecycle, summary=summary, origin=origin,
+                             abspath=os.path.expanduser(path)))
     return rows
 
 
@@ -475,9 +474,22 @@ def render_load_order():
     except (OSError, ValueError):
         L.append("1. `~/.pi/agent/settings.json`：读不到")
         pkgs = None
+    def strip_version(src):
+        """settings.json 里的 npm:pkg@ver 只显示到包名；本机已装版本用 pi list 现查。"""
+        s = str(src)
+        if s.startswith("npm:"):
+            rest = s[4:]
+            if rest.startswith("@"):
+                at = rest.find("@", 1)
+            else:
+                at = rest.find("@")
+            if at != -1:
+                return "npm:" + rest[:at]
+        return s
+
     if pkgs is not None:
-        L.append("1. `settings.json` 的 `packages`（%d）：%s" % (
-            len(pkgs), "、".join(f"`{p}`" for p in pkgs) or "（空）"))
+        L.append("1. `settings.json` 的 `packages`（%d）：%s（版本不写死：本机已装看 `pi list`）" % (
+            len(pkgs), "、".join(f"`{strip_version(p)}`" for p in pkgs) or "（空）"))
     ext_dir = os.path.join(AGENT_DIR, "extensions")
     try:
         exts = sorted(os.listdir(ext_dir))
@@ -515,18 +527,21 @@ def render_load_order():
 
 def build_readme(rows):
     L = []
+    root_display = ROOT.replace(HOME, "~", 1) if ROOT.startswith(HOME + os.sep) else ROOT
+    session_display = session_dir_for().replace(HOME, "~", 1) if session_dir_for().startswith(HOME + os.sep) else session_dir_for()
     L.append("# 本机 pi 插件 / 扩展 统一入口")
     L.append("")
     L.append("> 本机生成物（由 `build.py` 按 `registry.tsv` + 会话库拼出）——改内容请改 registry，别改本文件；"
              "公开面由 `scripts/export-public-snapshot.sh` 重新生成（它不沿用本文件）。")
     L.append("")
     L.append("```bash")
-    L.append("pi-plugins            # 总表（含安装方式 / 版本 / 相关会话数）")
+    L.append("pi-plugins            # 总表（含安装方式 / 相关会话数；版本看 pi list / git / npm view）")
     L.append("pi-plugins path loop  # 模糊匹配名字 -> 打印绝对路径（cd 过去）")
     L.append("pi-plugins sessions   # 每个项目哪些会话做过它")
     L.append("pi-plugins doctor     # 路径 / git 状态 / settings.json 接线体检")
     L.append("pi-plugins refresh    # 改完 registry.tsv 重建本文件，并把新会话实体搬进来")
     L.append("pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）")
+    L.append("```")
     L.append("")
     L.append("```bash")
     L.append("bash tools/verify.sh                         # 仓根单入口：契约 + 发布面 + 发布扫描 + 可移植性 + typecheck（--tests 再加逐包实测测试）")
@@ -535,34 +550,26 @@ def build_readme(rows):
     L.append("node tests/contracts/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）")
     L.append("bash scripts/check-release-face.sh --offline                # 发布面自检（registry↔package.json）")
     L.append("```")
-    L.append("```")
     L.append("")
     L.append(f"- 注册表 SSOT：`{ROOT}/registry.tsv`（一行一个项目，改这里而不是改本文件）")
-    L.append("- 目录即入口：`ls ~/pi-plugins` 就是全部项目（**monorepo**：一个 git 仓 `xiaquwan1001/pi-plugins`，每个子目录仍是独立 npm 包）")
+    L.append(f"- 目录即入口：`ls {root_display}` 就是全部项目（**monorepo**：一个 git 仓 `xiaquwan1001/pi-plugins`，每个子目录仍是独立 npm 包）")
     L.append("- `registry.tsv` 的 `legacy` 列记着原位软链，核对：`pi-plugins legacy`")
     L.append("")
     L.append("## 仓库文档")
     L.append("")
     L.append("- [`docs/contract-mailbox.md`](./docs/contract-mailbox.md) — mailbox 跨仓契约")
     L.append("")
-    retired = [r for r in rows if r["status"].startswith("退役")]
-    active = [r for r in rows if not r["status"].startswith("退役")]
+    retired = [r for r in rows if r["lifecycle"] == "退役"]
+    active = [r for r in rows if r["lifecycle"] != "退役"]
     L.append("## 按来源分类（原创 / fork / 附属 / 仅参考）")
-    L.append("")
-    L.append("计数：" + "、".join(
-        f"{og} {len([r for r in active if origin_key(r['origin']) == og])}" for og in ORIGIN_GROUPS if og != "未标注" or any(
-            origin_key(r["origin"]) == "未标注" for r in active)) +
-        (f"；已退役 {len(retired)}" if retired else "") + "。")
-    L.append("口径：**原创** = 自己写的独立实现；**fork** = 已有上游仓的分支；"
-             "**附属** = 缺父插件就没意义；**仅参考** = 留档/已被别处取代，不再单独生效。")
     L.append("")
     L.extend(render_load_order())
     L.append("")
     L.append("## 在入口目录里看/续这些会话")
     L.append("")
-    L.append("`cd ~/pi-plugins && pi --resume`（= `pi-plugins resume`）看到的就是这些会话。")
+    L.append(f"`cd {root_display} && pi --resume`（= `pi-plugins resume`）看到的就是这些会话。")
     L.append("相关会话的**实体文件**都在 pi 为这个目录生成的会话库 "
-             "`~/.pi/agent/sessions/--home-xuqianhui-pi-plugins--/`（清单：同目录 `.pi-plugins-sessions.json`）。")
+             f"`{session_display}/`（清单：同目录 `.pi-plugins-sessions.json`）。")
     if keep_backlinks():
         L.append("")
         L.append("原 slug 目录里留了同名软链，所以在 `~` 或原项目目录里 `pi --resume` 照样看得见"

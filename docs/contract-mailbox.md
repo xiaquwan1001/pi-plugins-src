@@ -33,7 +33,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | 读/写（唯一实现） | `pi-mailbox/src/contract.mjs`（出口 `pi-mailbox/contract`；纯 JS + `contract.d.mts`，安装态可被纯 Node import） | `mailboxRoot(env = process.env)` / `readPresence()` / `writeMessage()` / `atomicWriteJson()` / `rotateLog()` |
 | 读（插件） | `pi-mailbox/index.ts` | re-export `mailboxRoot()`（扩展装配与事件在这里） |
 | 写（CLI） | `pi-mailbox/bin/mailbox-send`（Node，2026-12-07 起不再是 Python） | `import { writeMessage } from "pi-mailbox/contract"` |
-| 读（独立实现，只定位名册） | `pi-wechat-gateway/src/config.ts` | `mailboxRoot(env)` / `loadConfig().presenceDir`（故意不依赖 pi-mailbox；2026-12-07 起该仓不再写信箱，只用它读 `<root>/presence/`） |
+| 读（独立实现，只定位名册） | `wechat-gateway-cli/src/config.ts` | `mailboxRoot(env)` / `loadConfig().presenceDir`（故意不依赖 pi-mailbox；2026-12-07 起该仓不再写信箱，只用它读 `<root>/presence/`） |
 | 写（转出） | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | — |
 | 写（外部） | 任意脚本（托管会话的启动器、watchdog、手工 nudge） | 同上优先级的目录 |
 
@@ -69,7 +69,7 @@ PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
 | `delivered` | 可选 | number | 本进程已投递条数 |
 | `startedAt` | 可选 | ISO-8601 UTC | |
 
-**读方必须容忍的**：只有 `pid` / `cwd` / `heartbeatAt` 是历史读方（`pi-wechat-gateway` 的
+**读方必须容忍的**：只有 `pid` / `cwd` / `heartbeatAt` 是历史读方（`wechat-gateway-cli` 的
 `Presence` 类型、`mailbox-send`、`core.mjs:readPresence`）真正依赖的；其余字段缺失按「未知/默认」处理，
 不得因此丢弃整条名册。
 

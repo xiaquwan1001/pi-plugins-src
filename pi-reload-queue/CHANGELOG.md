@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.7 — 2026-12-23（补发已合并但未进 npm 的包内容）
+
+- 补发 0.3.6 之后已合并的本地改动（docs/package.json/文档清理）；仍为 deprecated，行为未变，用例 25 未变。
+
 ## 0.3.6 — 2026-12-19（弃用）
 
 - **DEPRECATED**：本包已弃用，默认不应被加载/启用（`package.json` description 与 README 顶部标注）；保持可 import、

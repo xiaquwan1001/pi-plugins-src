@@ -206,7 +206,7 @@ export function createTask(input, opts = {}) {
 	const own = !opts.db;
 	try {
 		const result = withTx(db, () => createTaskInner(db, input, defaults({ env, now })));
-		if (result && result.ok !== false) refreshPointers(db, env, now);
+		if (result && result.ok !== false) refreshPointers(db, env, now, result.task?.board ? { board: result.task.board } : {});
 		return result;
 	} finally {
 		if (own) db.close();

@@ -257,6 +257,33 @@ test("pointer: generated block preserves outside text, --check detects drift, dr
 	assert.equal(cliUpd.code, 3);
 });
 
+test("pointer auto-refresh: never recreates a deleted pointer file; explicit index/config may create", (t) => {
+	const { env, cwd, dir } = ctx(t);
+	const file = path.join(dir, "POINTS.md");
+	const created = createTask({ title: "inactive 项目任务", cwd }, { env, now: 1000 });
+	const board = created.task.board;
+
+	// explicit config creates only this board's pointer file
+	setBoardConfig(board, { pointerFile: file }, { env, now: 1001 });
+	assert.equal(fs.existsSync(file), true);
+
+	// user deletes pointer file from an inactive project: later mutations must not bring it back
+	fs.rmSync(file);
+	updateTask(created.task.id, { level: "p1" }, { env, now: 1002 });
+	assert.equal(fs.existsSync(file), false, "auto-refresh must not recreate a missing pointer file");
+
+	// explicit index --write is still allowed to create it
+	const wr = pointerCommand({ env, now: 1003, file, mode: "write" });
+	assert.equal(wr.changed, true);
+	assert.equal(fs.existsSync(file), true);
+
+	// env fallback also must not create missing global pointer files during mutations
+	const envFile = path.join(dir, "ENV.md");
+	const env2 = { ...env, PI_TASKBOARD_POINTER_FILE: envFile };
+	updateTask(created.task.id, { priority: 3 }, { env: env2, now: 1004 });
+	assert.equal(fs.existsSync(envFile), false);
+});
+
 test("brief: reports overdue/stale/blocked/archived counts; CLI text includes counters", (t) => {
 	const { env, cwd } = ctx(t);
 	const now = Date.parse("2026-12-17T12:00:00Z");

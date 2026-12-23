@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3 — 2026-12-23（web-search-core 目录说明同步）
+
+- README/依赖下限测试中的独立核心仓路径同步为 agent-extras 四类布局（`agent-tools/published-npm-packages/web-search-core`）；行为无变化，用例 51 未变。
+
 ## 0.6.2 — 2026-12-22（拆分为薄 pi 适配包，通用核心发到 web-search-core ^0.1.0）
 
 - 包拆分为薄 pi 适配层：通用搜索/抓取、keyring/.env 凭据、Firefox 兜底、`websearch` CLI 与 MCP stdio server 迁到独立仓 `web-search-core`（首发 `0.1.0`）；本包只保留 pi 扩展入口 `src/index.ts`、`bin/websearch.mjs` 与 `mcp-server.mjs` 包装。

@@ -5,12 +5,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { claimTask, completeTask, createTask, failTask, heartbeatTask, reopenTask, showTask } from "../src/core.mjs";
-import { describeSession, readWaitingEntriesForSession } from "../../pi-auto-core/index.mjs";
+import { claimTask, completeTask, createTask, failTask, heartbeatTask, reopenTask, retryOutbox, showTask } from "../src/core.mjs";
+import { describeSession, readWaitingEntriesForSession } from "../../pi-auto-unified/pi-auto-core/index.mjs";
 import { openDb } from "../src/db.mjs";
 import { MAILBOX_PENDING_GC_MS, NOTIFY_OUTBOX_DEADLINE_MS, NOTIFY_OUTBOX_SEALED_AT } from "../src/core/notify.mjs";
-import { sendNotificationMessage, sendReuseDispatch } from "../src/mailbox.mjs";
-import { pumpOnce } from "../src/pump.mjs";
+import { sendNotificationMessage } from "../src/mailbox.mjs";
 import { argValue, tempBoard, writeFakeMailbox as writeFakeMailbox } from "./helpers.mjs";
 
 const T0 = 1_700_000_000_000;
@@ -18,6 +17,15 @@ const MIN = 60_000;
 
 function eventsOf(env, id) {
 	return showTask(id, { env }).events;
+}
+
+function pumpOnce({ env, now }) {
+	const db = openDb({ env });
+	try {
+		return { ok: true, outbox: retryOutbox(db, { env, now }) };
+	} finally {
+		db.close();
+	}
 }
 
 function outboxRows(env) {
@@ -346,32 +354,4 @@ test("Q2 正控：heartbeat 续 lease 延长 outbox deadline，但不动已入 p
 	assert.equal(mailboxEntry.deadline, pendingDeadline, "heartbeat must not shorten the 7d mailbox waiting");
 	const taskEntry = entries.find((e) => e.source === "taskboard" && e.ref === task.id);
 	assert.equal(taskEntry?.deadline, hb.expiresAt);
-});
-
-test("Q2 正控：复用投递 sendReuseDispatch 默认带 --queue-if-offline 且 queued 回执映射 {queued:true,offline:true}", () => {
-	const calls = [];
-	const r = sendReuseDispatch({
-		env: {},
-		sessionId: "sess-reuse",
-		taskId: "T1",
-		attempt: 1,
-		reservationToken: "abcdef1234567890",
-		brief: "hello",
-		runFn: (_bin, args) => {
-			calls.push(args);
-			return {
-				status: 0,
-				stdout: "queued id=taskboard:dispatch:T1:1:abcdef12 session=sess-reuse file=/tmp/p.json\n",
-				stderr: "",
-			};
-		},
-	});
-	assert.equal(r.ok, true);
-	assert.equal(r.id, "taskboard:dispatch:T1:1:abcdef12");
-	assert.equal(r.queued, true);
-	assert.equal(r.offline, true);
-	assert.equal(r.queuedFile, "/tmp/p.json");
-	assert.equal(calls.length, 1);
-	assert.equal(calls[0].includes("--queue-if-offline"), true, "reuse dispatch must pass --queue-if-offline");
-	assert.equal(argValue(calls[0], "--session-id"), "sess-reuse");
 });

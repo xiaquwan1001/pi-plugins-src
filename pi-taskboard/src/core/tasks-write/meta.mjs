@@ -80,7 +80,7 @@ export function updateTask(id, input = {}, opts = {}) {
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			return { ok: true, task: decorate(db, fresh, { now }) };
 		});
-		if (result && result.ok !== false) refreshPointers(db, env, now);
+		if (result && result.ok !== false) refreshPointers(db, env, now, result.task?.board ? { board: result.task.board } : {});
 		return result;
 	} finally {
 		if (own) db.close();
@@ -158,7 +158,14 @@ export function rotateTasks(input = {}, opts = {}) {
 			}
 			return { ok: true, rotated, count: rotated.length, policy: { keep, olderDays } };
 		});
-		if (result && result.ok !== false) refreshPointers(db, env, now);
+		if (result && result.ok !== false && result.rotated?.length) {
+			const boards = new Set();
+			for (const id of result.rotated) {
+				const row = db.prepare("SELECT board FROM tasks WHERE id = ?").get(id);
+				if (row?.board) boards.add(row.board);
+			}
+			refreshPointers(db, env, now, { boards: [...boards] });
+		}
 		return result;
 	} finally {
 		if (own) db.close();

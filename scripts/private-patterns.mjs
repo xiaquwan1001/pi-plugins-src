@@ -122,8 +122,8 @@ export const CONTENT_RULES = [
   { id: 'home-abs', severity: 'block', re: /\/home\/(?!<)[A-Za-z0-9._-]+/, note: '本机家目录绝对路径', allow: ALLOW_FIXTURE_HOME, sample: '/home/carol/project/src/a.ts' },
   { id: 'root', severity: 'block', re: /\/root\//, note: 'root 家目录', sample: 'cp x /root/.config/a' },
   { id: 'users-abs', severity: 'block', re: /\/Users\/(?!<)[A-Za-z0-9._-]+/, note: 'macOS 家目录绝对路径', allow: ALLOW_FIXTURE_HOME, sample: '/Users/carol/Library/Application Support/x' },
-  // 只认 `~/pi-plugins` 这种本机写法：`https://github.com/<owner>/pi-plugins` 是公开仓库地址，不算隐私。
-  { id: 'repo-abs', severity: 'block', re: /~\/pi-plugins/, note: '本机 monorepo 路径', sample: '~/pi-plugins/scripts/x.mjs' },
+  // 只认本机 monorepo 写法（旧 `~/pi-plugins` 与 agent-extras 新布局）：公开 GitHub 地址不算隐私。
+  { id: 'repo-abs', severity: 'block', re: /~\/(?:pi-plugins|agent-extras\/agent-plugins\/self\/pi-plugins)/, note: '本机 monorepo 路径', sample: '~/agent-extras/agent-plugins/self/pi-plugins/scripts/x.mjs' },
   // G-11：`~/work`、`~/worktrees`、`~/work-<repo>` 及其 $HOME 变体
   { id: 'work-path', severity: 'block', re: /(?:~|\$HOME|\$\{HOME\})\/(?:work|worktrees?|work-[A-Za-z0-9._-]+)(?:\/|\b)/, note: '本机 work 目录', sample: 'cd $HOME/work/pi-plugins && ls ~/worktrees/proj' },
   // G-10：`*-suite` 不限于 `~/` 前缀（绝对路径也拦）；`-suite` 是常见英文后缀，所以要求前面有路径分隔符
@@ -274,6 +274,8 @@ export const JSON_RULES = [
 export const GENERALIZE = [
   { re: /\/home\/[A-Za-z0-9._-]+\/pi-plugins\//g, to: './' },
   { re: /~\/pi-plugins\//g, to: './' },
+  { re: /\/home\/[A-Za-z0-9._-]+\/agent-extras\/agent-plugins\/self\/pi-plugins\//g, to: './' },
+  { re: /~\/agent-extras\/agent-plugins\/self\/pi-plugins\//g, to: './' },
   { re: /\.\.\/\.\.\/pi-plugins\//g, to: './' },
   { re: /--home-[A-Za-z0-9._-]+-pi-plugins--/g, to: '--<home>-pi-plugins--' },
   { re: /(?:~|\$HOME|\$\{HOME\})\/[A-Za-z0-9._-]+-suite(?:\/pi-hub)?/g, to: 'the hub project' },

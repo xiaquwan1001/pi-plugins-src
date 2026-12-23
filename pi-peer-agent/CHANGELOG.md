@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.7.3 — 2026-12-23（补发已合并但未进 npm 的源码/README 改动）
+
+- 补发 0.7.2 之后已合并的本地改动（README 与 `src/spawn/orchestrate.mjs`）；无新增接口变化，用例 62 未变。
+
 ## 0.7.2 — 2026-12-21（日志轮转阈值走 pi-plugin-kit）
 
 - `src/state.mjs` 本地 `LOG_MAX_BYTES = 2*1024*1024` 改调 `pi-plugin-kit#DEFAULT_LOG_MAX_BYTES`（同值 2 MiB）；无行为变化；用例 62 未变。

@@ -39,7 +39,7 @@ test("statusReport separates installed, missing, dependency-only and foreign pac
 	assert.ok(report.missing.some((m) => m.entry.npm === "pi-agent-handoff"));
 	assert.deepEqual(
 		report.libs.map((l) => l.entry.npm).sort(),
-		["pi-auto-core", "pi-bash-guard", "pi-hub-client", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject", "pi-source-gate"],
+		["pi-auto-core", "pi-bash-guard", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-session-inject", "pi-source-gate"],
 	);
 	assert.deepEqual(
 		report.others.map((o) => o.name),
@@ -60,7 +60,7 @@ test("formatList prints every package with its tier and install state", () => {
 	const report = statusReport(catalog, { agentDir: agent, cwd });
 	const text = formatList(report);
 	for (const p of catalog.packages) assert.ok(text.includes(p.npm), `${p.npm} missing from list`);
-	assert.match(text, /pi-undo-stack\s+0\.1\.9\s+core\s+installed/);
+	assert.match(text, /pi-undo-stack\s+core\s+installed/);
 	assert.match(text, /pi-plugin-kit\S*\s+dependency-only|dependency-only \(npm pulls them in/);
 });
 
@@ -71,7 +71,7 @@ test("installedVersion reads a local package.json and reports null when unknown"
 	assert.equal(installedVersion({ path: null, version: null, kind: "npm", name: "nope" }, dir), null);
 });
 
-test("doctor fails a declared local path that does not exist and warns on version drift", () => {
+test("doctor fails a declared local path that does not exist (versions are not compared)", () => {
 	const { agent, cwd } = fixture([]);
 	const report = statusReport(catalog, { agentDir: agent, cwd });
 	report.installed.push({
@@ -81,12 +81,11 @@ test("doctor fails a declared local path that does not exist and warns on versio
 	});
 	const doctor = doctorReport(report, { exists: () => false });
 	assert.equal(doctor.counts.fail, 1);
-	const mailboxVersion = catalog.packages.find((p) => p.npm === "pi-mailbox").version.replaceAll(".", "\\.");
-	assert.ok(doctor.checks.some((c) => c.level === "warn" && new RegExp(`0\\.9\\.0.*!=.*${mailboxVersion}`).test(c.message)));
+	assert.equal(doctor.checks.some((c) => /!= catalog/.test(c.message)), false, "不拿本地 catalog 版本比已装版本");
 });
 
-test("doctor reports unknown as skip, never as ok", () => {
-	const { agent, cwd } = fixture(["npm:pi-mailbox@0.14.0"]);
+test("doctor reports empty settings as skip and counts match checks", () => {
+	const { agent, cwd } = fixture([]);
 	const doctor = doctorReport(statusReport(catalog, { agentDir: agent, cwd }));
 	assert.ok(doctor.counts.skip >= 1);
 	assert.deepEqual(countLevels(doctor.checks).ok + countLevels(doctor.checks).warn + countLevels(doctor.checks).fail + countLevels(doctor.checks).skip, doctor.checks.length);
@@ -97,7 +96,7 @@ test("addCommands selects by tier and never returns a lib", () => {
 	assert.ok(core.length > 0);
 	assert.ok(core.every((c) => c.npm !== "pi-plugin-kit"));
 	assert.ok(core.every((c) => c.command[0] === "pi" && c.command[1] === "install" && c.command[2].startsWith("npm:")));
-	assert.ok(core.every((c) => c.command[2].includes("@")));
+	assert.ok(core.every((c) => /^npm:(?:@[^/]+\/)?[^@]+$/.test(c.command[2])), "install spec must not pin a version");
 	const optional = addCommands(catalog, { tier: "optional" }).map((c) => c.npm).sort();
-	assert.deepEqual(optional, ["pi-hub-status", "pi-peer-agent", "pi-project-rules", "pi-taskboard"]);
+	assert.deepEqual(optional, ["pi-peer-agent", "pi-project-rules", "pi-taskboard"]);
 });
