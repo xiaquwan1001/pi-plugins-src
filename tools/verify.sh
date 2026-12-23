@@ -1,1 +1,1 @@
-/home/xuqianhui/cross-project-gate/projects/pi-plugins/tools/verify.sh
+/home/xuqianhui/agent-extras/agent-tools/cross-project-gate/projects/pi-plugins/tools/verify.sh
