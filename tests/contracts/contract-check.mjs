@@ -790,10 +790,6 @@ async function checkAutoRehydrate() {
 			PI_MAILBOX_DIR: path.join(tmp, "mailbox"),
 			PI_AUTO_SKIP_DAEMON_CHECK: "1",
 			PI_AUTO_SESSION_ID: "contract-rehydrate",
-			// idle 轻推 6.0.0 起默认废弃关闭（opt-in），且只在 loop 开着时允许旧路径；
-			// 本夹具要验 armIdle/rearmAfterStart 路径仍在，显式启用 loop + 旧 idle 路径。
-			PI_AUTO_IDLE_NUDGE: "5m",
-			PI_AUTO_LOOP: "on",
 		};
 		const auditEvents = () => {
 			try {
