@@ -97,14 +97,29 @@ const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").sl
  */
 const TOOLS_DIR = path.join(home, "agent-extras", "agent-tools");
 const ACTUAL_TOOLS_DIR = path.resolve(ROOT, "..", "..", "..", "agent-tools");
-const HUB_SUITE_DIR = path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub");
+/** hub suite 位置候选（2026-12-25 已从 ~/pi-packages/pi-hub 迁到兄弟仓 ~/repos/pi-hub-suite）。 */
+const HUB_SUITE_CANDIDATES = [
+	process.env.PI_HUB_SUITE_DIR,
+	path.resolve(ROOT, "..", "repos", "pi-hub-suite"),
+	path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub"),
+	path.join(home, "repos", "pi-hub-suite"),
+	path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub"),
+	path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite"),
+].filter(Boolean);
+const HUB_SUITE_DIR =
+	HUB_SUITE_CANDIDATES.find(
+		(dir) => fs.existsSync(path.join(dir, "pi-hub-protocol")) || fs.existsSync(path.join(dir, "pi-hub-client")),
+	) ?? HUB_SUITE_CANDIDATES[HUB_SUITE_CANDIDATES.length - 1];
 /** hub 侧跨仓 fixture 目录：不存在 = 尚未交付（C37 不注册，不计 skip）。 */
-const RELAY_FIXTURE_DIR = path.join(HUB_SUITE_DIR, "pi-hub-protocol", "fixtures", "attach-relay");
+const RELAY_FIXTURE_DIR =
+	HUB_SUITE_CANDIDATES.map((dir) => path.join(dir, "pi-hub-protocol", "fixtures", "attach-relay")).find((dir) =>
+		fs.existsSync(dir),
+	) ?? path.join(HUB_SUITE_DIR, "pi-hub-protocol", "fixtures", "attach-relay");
 const EXTERNAL_PKG_CANDIDATES = {
 	"wechat-gateway-cli": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
 	"pi-wechat-gateway": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
 	"mcp-stdio-server": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "mcp-stdio-server"), path.join(ACTUAL_TOOLS_DIR, "mcp-stdio-server"), path.join(TOOLS_DIR, "mcp-stdio-server"), path.join(home, "agent-extras", "agent-generic", "mcp-stdio-server"), path.join(ROOT, "mcp-stdio-server")],
-	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), path.join(HUB_SUITE_DIR, "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub", "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-client"), path.join(ROOT, "pi-hub-client")],
+	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), ...HUB_SUITE_CANDIDATES.map((dir) => path.join(dir, "pi-hub-client")), path.join(ROOT, "pi-hub-client")],
 };
 /** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
 const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core", "pi-auto-bg": "pi-auto-unified/pi-auto-bg", "pi-auto-boot": "pi-auto-unified/pi-auto-boot", "pi-auto-timer": "pi-auto-unified/pi-auto-timer", "pi-auto-lease": "pi-auto-unified/pi-auto-lease" };
