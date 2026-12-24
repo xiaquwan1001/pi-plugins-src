@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-25（attach 回退控制平面）
+
+- 协议 additive：`hello`/`ready` 可带 `ops:["rewind"]`；新增 `control`（hub→owner）/`control_result`/`leaf_changed` 帧，`RELAY_OPS`/`CONTROL_ERROR_CODES` 与 `buildControlFrame`/`buildControlResultFrame`/`buildLeafChangedFrame`/`normalizeOps` 导出；`validateRelayFrame` 正控 + 负控；旧帧/缺 ops 兼容。
+- 客户端：`ops` 协商与 `state().ops`；入站 `control` 回调（requestId 幂等缓存 32 条 + 单飞）；`sendControlResult`（超长 text 预发送截断 ≤64KiB 不断连）/`sendLeafChanged`；handler 抛错仍回 `busy` 不悬空。
+- owner 侧 `src/rewind.mjs`：落地规则同 hub（user/custom_message ⇒ before，其余 ⇒ at）、守卫对齐 pi-undo（非 idle 先 abort+waitForIdle；pending/非空草稿 busy；取消/落点不一致/缺宿主 API 如实报错）、成功后 `appendEntry("pi-undo-pin",{v:1,at:实际 leafId|null})`。
+- 扩展：仅宿主有 `navigateTree` 时声明 `rewind`；控制处理成功后发 `leaf_changed` 并按新活动路径重种 turn/message 计数器；fail-open 不变。
+- 测试 28 → 42 例（protocol control 正/负控；客户端控制面/幂等/截断；rewind handler 11 例；扩展控制通路集成）。
+
 ## 0.1.0 — 2026-12-24（首发）
 
 - 新增薄扩展包 `pi-hub-live-relay`：桌面 TUI 会话通过本机 Unix socket JSONL 向 pi-hub attach relay ingress 转发冻结事件子集。

@@ -22,7 +22,23 @@ export const ERROR_CODES = Object.freeze([
 	"frame_too_large",
 ]);
 
-export const FRAME_TYPES = Object.freeze(["hello", "ready", "event", "ping", "ack", "error"]);
+/** Additive control-plane ops negotiated by `hello.ops` / `ready.ops` (hub → owner requests). */
+export const RELAY_OPS = Object.freeze(["rewind"]);
+
+/** Error codes carried by `control_result{ok:false}` (hub maps them to HTTP 4xx). */
+export const CONTROL_ERROR_CODES = Object.freeze(["busy", "not_found", "cancelled", "no_host_api", "bad_request"]);
+
+export const FRAME_TYPES = Object.freeze([
+	"hello",
+	"ready",
+	"event",
+	"ping",
+	"ack",
+	"error",
+	"control",
+	"control_result",
+	"leaf_changed",
+]);
 
 /** The frozen attach-relay event subset (assistant_message / user_message / history are NOT sent). */
 export const RELAY_EVENT_TYPES = Object.freeze([
@@ -37,8 +53,57 @@ export const RELAY_EVENT_TYPES = Object.freeze([
 ]);
 
 /** Frame sort order used by serialization round-trip tests. */
-export function buildHello({ token, sessionId, pid = process.pid, cwd = "", relayVersion = RELAY_VERSION } = {}) {
-	return { v: RELAY_PROTOCOL_VERSION, type: "hello", token, sessionId, pid, cwd, relayVersion };
+export function buildHello({ token, sessionId, pid = process.pid, cwd = "", relayVersion = RELAY_VERSION, ops } = {}) {
+	const frame = { v: RELAY_PROTOCOL_VERSION, type: "hello", token, sessionId, pid, cwd, relayVersion };
+	if (ops !== undefined) frame.ops = normalizeOps(ops);
+	return frame;
+}
+
+/** Normalize an ops list (unknown future ops are kept as strings; non-strings dropped). */
+export function normalizeOps(ops) {
+	if (!Array.isArray(ops)) return [];
+	const out = [];
+	for (const op of ops) {
+		if (typeof op === "string" && op && !out.includes(op)) out.push(op);
+	}
+	return out;
+}
+
+/** hub → owner control request (currently only `op:"rewind"` with `entryId`). */
+export function buildControlFrame({ requestId, op = "rewind", entryId } = {}) {
+	return { v: RELAY_PROTOCOL_VERSION, type: "control", requestId, op, entryId };
+}
+
+/** owner → hub control result; `ok:false` carries `error:{code,message}`. */
+export function buildControlResultFrame({ requestId, ok, op = "rewind", entryId, leafId, text, unchanged, pin, error } = {}) {
+	if (ok) {
+		return {
+			v: RELAY_PROTOCOL_VERSION,
+			type: "control_result",
+			requestId,
+			ok: true,
+			op,
+			entryId,
+			leafId: leafId ?? null,
+			text: text ?? null,
+			unchanged: Boolean(unchanged),
+			pin: Boolean(pin),
+		};
+	}
+	const code = CONTROL_ERROR_CODES.includes(error?.code) ? error.code : "bad_request";
+	return {
+		v: RELAY_PROTOCOL_VERSION,
+		type: "control_result",
+		requestId,
+		ok: false,
+		op,
+		error: { code, message: String(error?.message ?? "") },
+	};
+}
+
+/** owner → hub: the active leaf moved (so hub attach overlay can follow without waiting for JSONL). */
+export function buildLeafChangedFrame({ entryId, leafId } = {}) {
+	return { v: RELAY_PROTOCOL_VERSION, type: "leaf_changed", entryId, leafId: leafId ?? null };
 }
 
 export function buildEventFrame({ sessionId, relaySeq, ts, event } = {}) {
@@ -89,6 +154,15 @@ export function parseFrame(line) {
 
 function isPlainObject(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function validateOpsField(ops, where, problems) {
+	if (!Array.isArray(ops)) {
+		problems.push(`${where} must be an array of strings`);
+		return;
+	}
+	for (const op of ops) {
+		if (typeof op !== "string" || !op) problems.push(`${where} must only contain non-empty strings`);
+	}
 }
 function isNonNegInt(value) {
 	return Number.isInteger(value) && value >= 0;
@@ -188,12 +262,14 @@ export function validateRelayFrame(frame) {
 			if (!isPosInt(frame.pid)) problems.push("hello.pid must be a positive integer");
 			if (typeof frame.cwd !== "string") problems.push("hello.cwd must be a string");
 			if (frame.relayVersion !== RELAY_VERSION) problems.push(`hello.relayVersion must be ${RELAY_VERSION}`);
+			if ("ops" in frame) validateOpsField(frame.ops, "hello.ops", problems);
 			break;
 		case "ready":
 			if (typeof frame.sessionId !== "string" || !frame.sessionId) problems.push("ready.sessionId must be a non-empty string");
 			if (!isPosInt(frame.epoch)) problems.push("ready.epoch must be a positive integer");
 			if (frame.maxFrameBytes !== MAX_FRAME_BYTES) problems.push(`ready.maxFrameBytes must be ${MAX_FRAME_BYTES}`);
 			if (frame.replayWindow !== REPLAY_WINDOW) problems.push(`ready.replayWindow must be ${REPLAY_WINDOW}`);
+			if ("ops" in frame) validateOpsField(frame.ops, "ready.ops", problems);
 			break;
 		case "event": {
 			if (typeof frame.sessionId !== "string" || !frame.sessionId) problems.push("event.sessionId must be a non-empty string");
@@ -214,6 +290,44 @@ export function validateRelayFrame(frame) {
 				problems.push(`error.code not in ${ERROR_CODES.join("|")}: ${JSON.stringify(frame.code)}`);
 			}
 			if (typeof frame.message !== "string") problems.push("error.message must be a string");
+			break;
+		case "control":
+			if (typeof frame.requestId !== "string" || !frame.requestId) problems.push("control.requestId must be a non-empty string");
+			if (typeof frame.op !== "string" || !RELAY_OPS.includes(frame.op)) {
+				problems.push(`control.op not in ${RELAY_OPS.join("|")}: ${JSON.stringify(frame.op)}`);
+			}
+			if (typeof frame.entryId !== "string" || !frame.entryId) problems.push("control.entryId must be a non-empty string");
+			break;
+		case "control_result": {
+			if (typeof frame.requestId !== "string" || !frame.requestId) problems.push("control_result.requestId must be a non-empty string");
+			if (typeof frame.op !== "string" || !RELAY_OPS.includes(frame.op)) {
+				problems.push(`control_result.op not in ${RELAY_OPS.join("|")}: ${JSON.stringify(frame.op)}`);
+			}
+			if (typeof frame.ok !== "boolean") {
+				problems.push("control_result.ok must be boolean");
+				break;
+			}
+			if (frame.ok) {
+				if (typeof frame.entryId !== "string" || !frame.entryId) problems.push("control_result.entryId must be a non-empty string when ok");
+				if (frame.leafId !== null && typeof frame.leafId !== "string") problems.push("control_result.leafId must be string or null when ok");
+				if (frame.text !== null && typeof frame.text !== "string") problems.push("control_result.text must be string or null when ok");
+				if ("unchanged" in frame && typeof frame.unchanged !== "boolean") problems.push("control_result.unchanged must be boolean");
+				if ("pin" in frame && typeof frame.pin !== "boolean") problems.push("control_result.pin must be boolean");
+			} else {
+				if (!isPlainObject(frame.error)) {
+					problems.push("control_result.error must be an object when ok=false");
+				} else {
+					if (typeof frame.error.code !== "string" || !CONTROL_ERROR_CODES.includes(frame.error.code)) {
+						problems.push(`control_result.error.code not in ${CONTROL_ERROR_CODES.join("|")}: ${JSON.stringify(frame.error.code)}`);
+					}
+					if (typeof frame.error.message !== "string") problems.push("control_result.error.message must be a string");
+				}
+			}
+			break;
+		}
+		case "leaf_changed":
+			if (typeof frame.entryId !== "string" || !frame.entryId) problems.push("leaf_changed.entryId must be a non-empty string");
+			if (frame.leafId !== null && typeof frame.leafId !== "string") problems.push("leaf_changed.leafId must be string or null");
 			break;
 		default:
 			break;

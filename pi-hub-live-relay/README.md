@@ -77,6 +77,16 @@ pi install npm:pi-hub-live-relay
 - 仲裁：JSONL tail 是最终权威；relay 只产生成中增量与工具进度；同 `messageIndex` 幂等覆盖，tail `message_end` 覆盖校准并关闭 provisional；断连时丢帧由 tail 补齐。
 - 本扩展不启动 hub、不写 listen.json/token；token 首次生成与轮换由 hub 负责。
 
+## 控制平面（attach 回退，additive 0.2.0）
+
+hello/ready 可带 `ops:["rewind"]`（宿主有 `ctx.navigateTree` 才声明；旧 hub/fixture 无 ops 字段仍合法）。
+
+- hub → owner：`{"v":1,"type":"control","requestId":"…","op":"rewind","entryId":"…"}`（requestId 幂等，hub 同会话串行）。
+- owner → hub 成功：`{"v":1,"type":"control_result","requestId","ok":true,"op":"rewind","entryId","leafId","text","unchanged","pin"}`；失败：`{…"ok":false,"error":{"code":"busy|not_found|cancelled|no_host_api|bad_request","message"}}`。
+- owner → hub 换叶通知：`{"v":1,"type":"leaf_changed","entryId","leafId"}`（head 用 overlay 跟叶，断连/重启回读 `pi-undo-pin` 哨兵）。
+- owner 侧处理（`src/rewind.mjs`）：守卫对齐 `pi-undo-stack`（非 idle 先 abort+waitForIdle；队列 pending/非空草稿 ⇒ busy；`navigateTree(entryId,{summarize:false})` 后校验 `leafId === 目标落点`）；成功后写 custom 条目 `pi-undo-pin`：`{v:1,at:<实际 leafId 或 null>}`（不进 LLM 上下文）；换叶后按新活动路径重种 `(turnIndex,messageIndex)` 计数器。
+- 失败不谎报：owner 缺 API 回 `no_host_api`（hub 映射 409 attached_read_only 提示升级），换叶未生效回 `busy`，不写哨兵。
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -93,7 +103,8 @@ pi install npm:pi-hub-live-relay
 - `src/protocol.mjs`：协议常量、帧构建、JSONL 编解码、`validateRelayFrame` / `validateRelayEvent` 纯校验（8 事件子集 + 负控）。
 - `src/discovery.mjs`：socket/token 优先级、token 重读、目录/socket/token 权限安全检查。
 - `src/relay-events.mjs`：pi 事件 → relay 事件子集 + `(turnIndex,messageIndex,blockIndex)` 索引状态机。
-- `src/relay-client.mjs`：Unix socket 客户端（握手、心跳、读超时、退避、背压断连、无本地队列）。
+- `src/relay-client.mjs`：Unix socket 客户端（握手、ops 协商、control 幂等/上行控制帧、心跳、读超时、退避、背压断连、无本地队列）。
+- `src/rewind.mjs`：owner 侧 `rewind` 控制处理（落地规则/守卫/哨兵/错误码，纯宿主交互，可离线单测）。
 - `extensions/pi-hub-live-relay.ts`：pi 扩展入口（`session_start`/`session_shutdown` + 事件钩子）。
 
 ## 测试与阴性控制
@@ -103,7 +114,7 @@ npm test -w pi-hub-live-relay
 npm run validate -w pi-hub-live-relay
 ```
 
-覆盖（真实 Unix socket fake hub 集成测为主，正控 + 阴控共 28 例；`test/helpers/fake-hub.mjs` 是 HUB-CONTRACT.md §1.2–§1.3 的本地契约副本，跨仓 fixture 对拍另见 contract-check C37：hub 侧 fixture 目录不存在时不注册该条、空夹具诚实 SKIP）：
+覆盖（真实 Unix socket fake hub 集成测为主，正控 + 阴控共 42 例；`test/helpers/fake-hub.mjs` 是 HUB-CONTRACT.md §1.2–§1.3 的本地契约副本，跨仓 fixture 对拍另见 contract-check C37：hub 侧 fixture 目录不存在时不注册该条、空夹具诚实 SKIP）：
 
 - 单连接拒绝：第二个 hello 收 `relay_busy` 且首连接仍可发事件；旧连接断开后 epoch+1。
 - token 轮换：重写 tokenFile 后重连用新 token 成功；旧 token 被 `bad_token` 拒绝。
@@ -113,6 +124,7 @@ npm run validate -w pi-hub-live-relay
 - 退避：默认 `[1000,2000,5000]` 常量 + 注入调度器断言实际调度语义（非阻塞、封顶、ready 重置）；背压/写失败直接断连不缓存。
 - hello/ready、epoch 递增、relaySeq 从 0 递增/重连重置、未知事件/坏字段、错误码（bad_version/bad_token/unknown_session/relay_busy/frame_too_large）。
 - 心跳 ping/ack 保活与读超时重连（缩短注入）；无 listen.json / 无 hub / 无 token 时扩展 fail-open 不影响 TUI；非 TUI / `PI_HUB=1` 不连接。
+- control 平面：hello/ready ops 协商；control 请求 requestId 幂等（重复请求不重跑 handler）；`control_result`/`leaf_changed` 上行；超长 `text` 预发送截断 ≤64KiB 不断连；坏 control 帧忽略；owner handler 守卫（草稿/队列/生成中/取消/落点不一致/无宿主 API）正控 + 阴控。
 
 ### 跨仓契约 fixture（C37 条件注册对拍）
 
@@ -131,4 +143,4 @@ hub 侧后续更新 fixture 后无需改插件，直接重跑 `node tests/contra
 
 - `tool_end.preview` 截取 `result.content` 文本前 2000 字符（与 hub live/SSE 口径同式）；单帧仍受 64 KiB 硬上限约束。
 - 不做本地持久化、不做离线补发；断连期间丢帧由 JSONL tail 补齐。
-- `/tree` 换叶后插件不重种计数器（未订阅 `session_tree`），后续帧索引可能滞后，由 hub JSONL tail 权威覆盖校准（待后续版本或契约对齐）。
+- 经 relay 控制帧的 `rewind` 成功后已按新活动路径重种计数器；桌面本地手动 `/undo`、`/tree` 未订阅 `session_tree`，后续帧索引可能滞后，由 hub JSONL tail 权威覆盖校准（待后续版本或契约对齐）。

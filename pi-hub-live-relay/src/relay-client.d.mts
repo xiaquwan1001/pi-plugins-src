@@ -25,9 +25,11 @@ export interface RelayClientOptions {
 	connect?: (socketPath: string) => Socket;
 	scheduler?: Partial<RelayTimerScheduler>;
 	now?: () => number;
-	onReady?: (info: { epoch: number; maxFrameBytes: number; replayWindow: number }) => void;
+	ops?: string[];
+	onReady?: (info: { epoch: number; maxFrameBytes: number; replayWindow: number; ops: string[] }) => void;
 	onError?: (error: { code: string; message: string }) => void;
 	onAck?: (relaySeq: number) => void;
+	onControl?: (frame: { requestId: string; op: string; entryId: string }) => void | Promise<void>;
 }
 
 export interface RelayClientState {
@@ -38,6 +40,7 @@ export interface RelayClientState {
 	epoch: number | null;
 	maxFrameBytes: number;
 	replayWindow: number;
+	ops: string[];
 	relaySeq: number;
 	attempt: number;
 	lastError: { code: string; message: string } | null;
@@ -48,6 +51,18 @@ export interface RelayClient {
 	start(): void;
 	stop(): void;
 	sendEvent(event: Record<string, unknown>): boolean;
+	sendControlResult(result: {
+		requestId: string;
+		ok: boolean;
+		op?: string;
+		entryId?: string;
+		leafId?: string | null;
+		text?: string | null;
+		unchanged?: boolean;
+		pin?: boolean;
+		error?: { code?: string; message?: string };
+	}): boolean;
+	sendLeafChanged(input: { entryId: string; leafId?: string | null }): boolean;
 	state(): RelayClientState;
 }
 

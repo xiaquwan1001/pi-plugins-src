@@ -2080,8 +2080,13 @@ async function checkRelayProtocolSchema() {
 		"REPLAY_WINDOW",
 		"ERROR_CODES",
 		"RELAY_EVENT_TYPES",
+		"RELAY_OPS",
+		"CONTROL_ERROR_CODES",
 		"buildHello",
 		"buildEventFrame",
+		"buildControlFrame",
+		"buildControlResultFrame",
+		"buildLeafChangedFrame",
 		"encodeFrame",
 		"parseFrame",
 		"validateRelayFrame",
@@ -2116,7 +2121,27 @@ async function checkRelayProtocolSchema() {
 		{ type: "tool_end", turnIndex: 1, messageIndex: 1, blockIndex: 1, id: "call-1", name: "bash", isError: false, durationMs: 5, preview: "ok" },
 		{ type: "turn_end", usage: { input: 1 }, durationMs: 9 },
 	];
-	const frames = [hello, ready, ...events.map((event, relaySeq) => proto.buildEventFrame({ sessionId: "sid-c36", relaySeq, ts: TS, event }))];
+	const control = proto.buildControlFrame({ requestId: "c36-r1", op: "rewind", entryId: "e-c36" });
+	const controlResult = proto.buildControlResultFrame({
+		requestId: "c36-r1",
+		ok: true,
+		op: "rewind",
+		entryId: "e-c36",
+		leafId: null,
+		text: "hi",
+		unchanged: false,
+		pin: true,
+	});
+	const leafChanged = proto.buildLeafChangedFrame({ entryId: "e-c36", leafId: null });
+	if (JSON.stringify([...proto.RELAY_OPS]) !== JSON.stringify(["rewind"])) problems.push("RELAY_OPS 漂移");
+	if (JSON.stringify([...proto.CONTROL_ERROR_CODES]) !== JSON.stringify(["busy", "not_found", "cancelled", "no_host_api", "bad_request"])) {
+		problems.push("CONTROL_ERROR_CODES 漂移");
+	}
+	for (const f of [control, controlResult, leafChanged]) {
+		const sp = proto.validateRelayFrame(f);
+		if (sp.length > 0) problems.push(`control 正控被拒: ${sp[0]}`);
+	}
+	const frames = [hello, ready, control, controlResult, leafChanged, ...events.map((event, relaySeq) => proto.buildEventFrame({ sessionId: "sid-c36", relaySeq, ts: TS, event }))];
 	for (const frame of frames) {
 		const schemaProblems = proto.validateRelayFrame(frame);
 		if (schemaProblems.length > 0) problems.push(`正控被拒: ${schemaProblems[0]}`);
@@ -2135,6 +2160,9 @@ async function checkRelayProtocolSchema() {
 		{ v: 1, type: "event", sessionId: "s", relaySeq: 0, ts: TS, event: { type: "text_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 1, delta: "x" } },
 		{ v: 1, type: "event", sessionId: "s", relaySeq: 0, ts: TS, event: { type: "turn_end", turnIndex: 1 } },
 		{ v: 1, type: "event", sessionId: "s", relaySeq: 0, ts: TS, event: { type: "text_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 0, delta: "x".repeat(65536 + 10) } },
+		{ v: 1, type: "control", requestId: "r", op: "fork", entryId: "e" },
+		{ v: 1, type: "control_result", requestId: "r", ok: false, op: "rewind", error: { code: "weird", message: "x" } },
+		{ v: 1, type: "leaf_changed", entryId: "", leafId: null },
 	];
 	for (const badFrame of negatives) {
 		if (proto.validateRelayFrame(badFrame).length === 0) problems.push(`负控坏帧未被拒: ${JSON.stringify(badFrame).slice(0, 80)}`);
@@ -2142,7 +2170,7 @@ async function checkRelayProtocolSchema() {
 	if (proto.parseFrame("{bad json").ok) problems.push("负控坏 JSON 未被拒");
 	if (proto.parseFrame(JSON.stringify({ v: 2, type: "ping" })).ok) problems.push("负控 v=2 未被拒");
 
-	if (problems.length === 0) ok(id, `${events.length} 种事件 + hello/ready 正控 + ${negatives.length + 2} 组负控全过；JSONL 序列化往返一致`);
+	if (problems.length === 0) ok(id, `${events.length} 种事件 + hello/ready/control 正控 + ${negatives.length + 2} 组负控全过；JSONL 序列化往返一致`);
 	else bad(id, problems.slice(0, 4).join(" | "));
 }
 

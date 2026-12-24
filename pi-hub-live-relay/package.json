@@ -1,7 +1,7 @@
 {
   "name": "pi-hub-live-relay",
-  "version": "0.1.0",
-  "description": "Owner-side live relay for pi-hub attach sessions: a thin desktop TUI extension that forwards a frozen event subset (assistant_start/deltas/ends/tool_start/tool_end/turn_end) over a local Unix socket JSONL ingress with fail-open reconnect backoff and no local queue. JSONL tail stays authoritative; no replay/arbitration.",
+  "version": "0.2.0",
+  "description": "Owner-side live relay for pi-hub attach sessions: a thin desktop TUI extension that forwards a frozen event subset (assistant_start/deltas/ends/tool_start/tool_end/turn_end) plus rewind control frames over a local Unix socket JSONL ingress with fail-open reconnect backoff and no local queue. JSONL tail stays authoritative; no replay/arbitration.",
   "keywords": [
     "pi",
     "pi-package",

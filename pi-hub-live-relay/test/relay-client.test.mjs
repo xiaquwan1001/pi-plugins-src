@@ -902,3 +902,182 @@ test("扩展 fail-open：无 listen.json / 无 hub socket 时启动和事件转�
 		fs.rmSync(emptyRuntime, { recursive: true, force: true });
 	}
 });
+
+test("control 平面：ops 协商 + control 幂等 + control_result/leaf_changed 上行 + 超长 text 截断", async () => {
+	const s = await setup();
+	const handled = [];
+	let client;
+	client = createRelayClient({
+		sessionId: "sid-1",
+		cwd: "/tmp/work",
+		pid: 999,
+		env: s.env,
+		ops: ["rewind"],
+		backoffMs: [30, 60, 120],
+		pingIntervalMs: 60_000,
+		readTimeoutMs: 60_000,
+		onControl: async (frame) => {
+			handled.push(frame);
+			client.sendControlResult({
+				requestId: frame.requestId,
+				ok: true,
+				entryId: frame.entryId,
+				leafId: "leaf-after",
+				text: "被撒的用户消息",
+				unchanged: false,
+				pin: true,
+			});
+			client.sendLeafChanged({ entryId: frame.entryId, leafId: "leaf-after" });
+		},
+	});
+	try {
+		assert.equal(client.sendControlResult({ requestId: "early", ok: true, entryId: "e", leafId: null, text: null }), false, "未连上时不上行");
+		client.start();
+		await waitFor(() => client.state().ready, { label: "ready ops" });
+		assert.deepEqual(s.hub.hellos[0].ops, ["rewind"], "hello 声明 owner 支持的 ops");
+		assert.deepEqual(client.state().ops, ["rewind"], "旧 hub 不回 ops 时沿用请求的 ops");
+
+		assert.equal(s.hub.sendFrame({ v: 1, type: "control", requestId: "r1", op: "rewind", entryId: "u1" }), true);
+		await waitFor(() => s.hub.controlResults.length === 1 && s.hub.leafChanges.length === 1, { label: "control r1" });
+		assert.equal(handled.length, 1);
+		assert.deepEqual(handled[0], { requestId: "r1", op: "rewind", entryId: "u1" });
+		assert.equal(s.hub.controlResults[0].ok, true);
+		assert.equal(s.hub.controlResults[0].leafId, "leaf-after");
+		assert.equal(s.hub.controlResults[0].text, "被撒的用户消息");
+		assert.equal(s.hub.controlResults[0].pin, true);
+		assert.equal(s.hub.leafChanges[0].v, 1);
+		assert.equal(s.hub.leafChanges[0].type, "leaf_changed");
+		assert.equal(s.hub.leafChanges[0].entryId, "u1");
+		assert.equal(s.hub.leafChanges[0].leafId, "leaf-after");
+
+		// 同一 requestId 重发：不重跑 handler，回同一结果（幂等）
+		s.hub.sendFrame({ v: 1, type: "control", requestId: "r1", op: "rewind", entryId: "u1" });
+		await waitFor(() => s.hub.controlResults.length === 2, { label: "duplicate control r1" });
+		assert.equal(handled.length, 1, "requestId 幂等：重复请求不重跑 owner handler");
+		assert.equal(s.hub.controlResults[1].entryId, "u1");
+
+		// 坏 control 帧（未知 op）忽略，不回调 handler
+		s.hub.sendFrame({ v: 1, type: "control", requestId: "r-bad", op: "fork", entryId: "u1" });
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		assert.equal(handled.length, 1, "非法 control 帧不触发 handler");
+
+		// 超长 text：预发送截断到 ≤64KiB，不触发 frame_too_large 断连
+		assert.equal(
+			client.sendControlResult({
+				requestId: "r-big",
+				ok: true,
+				entryId: "u1",
+				leafId: null,
+				text: "x".repeat(MAX_FRAME_BYTES + 2000),
+			}),
+			true,
+		);
+		await waitFor(() => s.hub.controlResults.some((r) => r.requestId === "r-big"), { label: "truncated control_result" });
+		const big = s.hub.controlResults.find((r) => r.requestId === "r-big");
+		assert.ok(big.text.length < MAX_FRAME_BYTES);
+		assert.ok(big.text.endsWith("…[truncated]"), "超限 text 截断并带标记");
+		const { _conn: _ignoredConn, ...bareBig } = big;
+		assert.ok(frameByteLength(bareBig) <= MAX_FRAME_BYTES, "预发送截断保证线上帧 ≤64KiB");
+		assert.equal(client.state().ready, true, "截断后连接保持 ready");
+		assert.equal(s.hub.errors.length, 0, "没有触发 frame_too_large");
+	} finally {
+		client.stop();
+		await s.cleanup();
+	}
+});
+
+test("扩展 control 平面：hub rewind 控制帧 → owner navigateTree + 草稿守卫 + control_result/leaf_changed", async () => {
+	const s = await setup({ sessionIds: ["sid-rewind"] });
+	const prevEnv = {
+		PI_HUB_CONFIG_DIR: process.env.PI_HUB_CONFIG_DIR,
+		PI_HUB_RELAY_SOCKET: process.env.PI_HUB_RELAY_SOCKET,
+		PI_HUB: process.env.PI_HUB,
+	};
+	process.env.PI_HUB_CONFIG_DIR = s.env.PI_HUB_CONFIG_DIR;
+	process.env.PI_HUB_RELAY_SOCKET = s.env.PI_HUB_RELAY_SOCKET;
+	delete process.env.PI_HUB;
+	try {
+		const mod = await import(`../extensions/pi-hub-live-relay.ts?t=${Math.random()}`);
+		const handlers = {};
+		const pins = [];
+		const pi = {
+			on(event, cb) {
+				handlers[event] = cb;
+				return undefined;
+			},
+			appendEntry: (type, data) => pins.push({ type, data }),
+		};
+		mod.default(pi);
+
+		let leafId = "a1";
+		const entries = [
+			{ type: "message", id: "u1", parentId: null, message: { role: "user", content: "q1" } },
+			{ type: "message", id: "a1", parentId: "u1", message: { role: "assistant", content: [] } },
+		];
+		let draft = "草稿";
+		const navCalls = [];
+		const makeCtx = () => ({
+			mode: "tui",
+			cwd: "/tmp/work",
+			sessionManager: {
+				getSessionId: () => "sid-rewind",
+				getCwd: () => "/tmp/work",
+				getEntries: () => entries,
+				getBranch: () => entries,
+				getLeafId: () => leafId,
+			},
+			navigateTree: async (entryId, opts) => {
+				navCalls.push({ entryId, opts });
+				leafId = entryId === "u1" ? null : entryId;
+				return { cancelled: false };
+			},
+			isIdle: () => true,
+			abort: () => {},
+			waitForIdle: async () => {},
+			hasPendingMessages: () => false,
+			ui: { getEditorText: () => draft, setEditorText: () => {} },
+		});
+
+		handlers.session_start({ reason: "startup" }, makeCtx());
+		await waitFor(() => s.hub.hellos.length === 1, { label: "rewind ext hello" });
+		await waitFor(() => s.hub.activeConnections.has("sid-rewind"), { label: "rewind ext ready" });
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		assert.deepEqual(s.hub.hellos[0].ops, ["rewind"], "宿主有 navigateTree ⇒ hello 声明 rewind");
+
+		// 1) 非空草稿 → busy，零导航（不覆盖用户草稿）
+		s.hub.sendFrame({ v: 1, type: "control", requestId: "rw-1", op: "rewind", entryId: "u1" }, "sid-rewind");
+		await waitFor(() => s.hub.controlResults.length === 1, { label: "draft busy" });
+		assert.equal(s.hub.controlResults[0].ok, false);
+		assert.equal(s.hub.controlResults[0].error.code, "busy");
+		assert.equal(navCalls.length, 0);
+		assert.equal(pins.length, 0);
+
+		// 2) 清空草稿 → 成功：原地换叶 + pin(at=实际 leafId) + control_result + leaf_changed
+		draft = "";
+		s.hub.sendFrame({ v: 1, type: "control", requestId: "rw-2", op: "rewind", entryId: "u1" }, "sid-rewind");
+		await waitFor(() => s.hub.controlResults.length === 2, { label: "rewind ok" });
+		const res = s.hub.controlResults[1];
+		assert.equal(res.ok, true);
+		assert.equal(res.requestId, "rw-2");
+		assert.equal(res.leafId, null);
+		assert.equal(res.text, "q1");
+		assert.equal(res.pin, true);
+		assert.deepEqual(navCalls, [{ entryId: "u1", opts: { summarize: false } }]);
+		assert.deepEqual(pins, [{ type: "pi-undo-pin", data: { v: 1, at: null } }]);
+		await waitFor(() => s.hub.leafChanges.length === 1, { label: "leaf_changed" });
+		assert.equal(s.hub.leafChanges[0].entryId, "u1");
+		assert.equal(s.hub.leafChanges[0].leafId, null);
+
+		// 3) 目标不存在 → not_found
+		s.hub.sendFrame({ v: 1, type: "control", requestId: "rw-3", op: "rewind", entryId: "ghost" }, "sid-rewind");
+		await waitFor(() => s.hub.controlResults.length === 3, { label: "not_found" });
+		assert.equal(s.hub.controlResults[2].ok, false);
+		assert.equal(s.hub.controlResults[2].error.code, "not_found");
+	} finally {
+		for (const [key, value] of Object.entries(prevEnv)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		await s.cleanup();
+	}
+});

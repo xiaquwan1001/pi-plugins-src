@@ -71,6 +71,8 @@ export async function startFakeHub(options = {}) {
 		events: [],
 		pings: [],
 		errors: [],
+		controlResults: [],
+		leafChanges: [],
 		connections: [],
 		active: new Map(),
 		epochCounter: 0,
@@ -200,6 +202,14 @@ export async function startFakeHub(options = {}) {
 			}
 			return;
 		}
+		if (msg.type === "control_result") {
+			state.controlResults.push({ ...msg, _conn: conn.id });
+			return;
+		}
+		if (msg.type === "leaf_changed") {
+			state.leafChanges.push({ ...msg, _conn: conn.id });
+			return;
+		}
 		// Unknown frame types: ignored for forward compatibility.
 	}
 
@@ -284,6 +294,17 @@ export async function startFakeHub(options = {}) {
 		/** Current active socket for a session (or undefined). */
 		activeSocket(sessionId = "sid-1") {
 			return state.active.get(sessionId)?.sock;
+		},
+		/** Send one frame from hub to the active owner connection (simulates hub → owner control). */
+		sendFrame(frame, sessionId = "sid-1") {
+			const conn = state.active.get(sessionId);
+			if (!conn || conn.closed) return false;
+			try {
+				conn.sock.write(line(frame));
+				return true;
+			} catch {
+				return false;
+			}
 		},
 		/** Force-close the active connection for a session (simulates hub recycle / disconnect). */
 		dropActive(sessionId = "sid-1") {

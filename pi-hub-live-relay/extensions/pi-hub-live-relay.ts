@@ -12,6 +12,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { countersFromEntries, createIndexTracker, type IndexTracker } from "../src/relay-events.mjs";
 import { createRelayClient, type RelayClient } from "../src/relay-client.mjs";
+import { executeRewind } from "../src/rewind.mjs";
 
 interface ActiveRelay {
 	client: RelayClient;
@@ -20,10 +21,13 @@ interface ActiveRelay {
 }
 
 let active: ActiveRelay | null = null;
+/** Latest event ctx (for host session-control calls from the async control callback). */
+let latestCtx: ExtensionContext | null = null;
 
 function stopActive(): void {
 	const current = active;
 	active = null;
+	latestCtx = null;
 	if (!current) return;
 	try {
 		current.client.stop();
@@ -90,7 +94,8 @@ function shouldRelay(ctx: ExtensionContext | undefined): boolean {
 }
 
 export default function piHubLiveRelay(pi: ExtensionAPI): void {
-	const forward = (event: unknown): void => {
+	const forward = (event: unknown, ctx?: ExtensionContext): void => {
+		if (ctx) latestCtx = ctx;
 		const current = active;
 		if (!current) return;
 		try {
@@ -106,11 +111,65 @@ export default function piHubLiveRelay(pi: ExtensionAPI): void {
 		if (!shouldRelay(ctx)) return;
 		const sessionId = sessionIdOf(ctx);
 		if (!sessionId) return;
+		latestCtx = ctx;
+		const canRewind = typeof (ctx as { navigateTree?: unknown })?.navigateTree === "function";
 		const client = createRelayClient({
 			sessionId,
 			cwd: sessionCwdOf(ctx),
 			pid: process.pid,
 			env: process.env,
+			ops: canRewind ? ["rewind"] : [],
+			onControl: async (frame: { requestId: string; op: string; entryId: string }) => {
+				const current = active;
+				if (!current) return;
+				if (frame.op !== "rewind") {
+					current.client.sendControlResult({
+						requestId: frame.requestId,
+						ok: false,
+						op: frame.op,
+						error: { code: "bad_request", message: `unsupported control op: ${frame.op}` },
+					});
+					return;
+				}
+				let result;
+				try {
+					result = await executeRewind({ ctx: latestCtx, entryId: frame.entryId, pi });
+				} catch (error) {
+					result = {
+						ok: false as const,
+						error: { code: "busy", message: `owner rewind failed: ${error instanceof Error ? error.message : String(error)}` },
+					};
+				}
+				if (active !== current) return; // session changed while navigating: never answer a stale session
+				if (result.ok) {
+					current.client.sendControlResult({
+						requestId: frame.requestId,
+						ok: true,
+						op: "rewind",
+						entryId: result.entryId,
+						leafId: result.leafId,
+						text: result.text,
+						unchanged: result.unchanged,
+						pin: result.pin,
+					});
+					if (!result.unchanged) {
+						current.client.sendLeafChanged({ entryId: result.entryId, leafId: result.leafId });
+						// Active branch changed: reseed turn/message counters from the new branch path.
+						try {
+							current.tracker = createIndexTracker(countersFromEntries(sessionEntriesOf(latestCtx as ExtensionContext)));
+						} catch {
+							/* fail-open: counters keep previous seed */
+						}
+					}
+				} else {
+					current.client.sendControlResult({
+						requestId: frame.requestId,
+						ok: false,
+						op: "rewind",
+						error: result.error,
+					});
+				}
+			},
 		});
 		const tracker = createIndexTracker(countersFromEntries(sessionEntriesOf(ctx)));
 		active = { client, tracker, sessionId };
@@ -125,10 +184,10 @@ export default function piHubLiveRelay(pi: ExtensionAPI): void {
 		stopActive();
 	});
 
-	pi.on("message_start", (event) => forward(event));
-	pi.on("message_update", (event) => forward(event));
-	pi.on("message_end", (event) => forward(event));
-	pi.on("tool_execution_start", (event) => forward(event));
-	pi.on("tool_execution_end", (event) => forward(event));
-	pi.on("turn_end", (event) => forward(event));
+	pi.on("message_start", (event, ctx) => forward(event, ctx));
+	pi.on("message_update", (event, ctx) => forward(event, ctx));
+	pi.on("message_end", (event, ctx) => forward(event, ctx));
+	pi.on("tool_execution_start", (event, ctx) => forward(event, ctx));
+	pi.on("tool_execution_end", (event, ctx) => forward(event, ctx));
+	pi.on("turn_end", (event, ctx) => forward(event, ctx));
 }

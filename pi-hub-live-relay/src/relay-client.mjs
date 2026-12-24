@@ -17,16 +17,21 @@ import net from "node:net";
 
 import { checkSocketPath, resolveRelaySocket, resolveRelayToken } from "./discovery.mjs";
 import {
+	CONTROL_ERROR_CODES,
 	MAX_FRAME_BYTES,
 	RELAY_PROTOCOL_VERSION,
 	RELAY_VERSION,
 	REPLAY_WINDOW,
+	buildControlResultFrame,
 	buildEventFrame,
 	buildHello,
+	buildLeafChangedFrame,
 	buildPingFrame,
 	encodeFrame,
 	frameByteLength,
+	normalizeOps,
 	parseFrame,
+	validateRelayFrame,
 } from "./protocol.mjs";
 
 export const DEFAULT_BACKOFF_MS = Object.freeze([1000, 2000, 5000]);
@@ -35,6 +40,8 @@ export const READ_TIMEOUT_MS = 60_000;
 export const HELLO_TIMEOUT_MS = 5_000;
 /** Inbound frame buffer hard guard (a broken peer must not grow memory unboundedly). */
 const MAX_INBOUND_BUFFER_BYTES = MAX_FRAME_BYTES * 4;
+/** Idempotency cache size for control requestIds (hub serializes per session; cache guards retries). */
+const CONTROL_CACHE_MAX = 32;
 
 const defaultScheduler = {
 	setTimeout(fn, ms) {
@@ -126,6 +133,10 @@ export function createRelayClient(options = {}) {
 	const onReady = typeof options.onReady === "function" ? options.onReady : null;
 	const onError = typeof options.onError === "function" ? options.onError : null;
 	const onAck = typeof options.onAck === "function" ? options.onAck : null;
+	const onControl = typeof options.onControl === "function" ? options.onControl : null;
+	const requestedOps = normalizeOps(options.ops);
+	const controlCache = new Map();
+	const controlInFlight = new Set();
 
 	const state = {
 		stopped: true,
@@ -134,6 +145,8 @@ export function createRelayClient(options = {}) {
 		epoch: null,
 		maxFrameBytes: MAX_FRAME_BYTES,
 		replayWindow: REPLAY_WINDOW,
+		requestedOps,
+		readyOps: null,
 		relaySeq: 0,
 		attempt: 0,
 		lastError: null,
@@ -198,6 +211,34 @@ export function createRelayClient(options = {}) {
 		}
 	}
 
+	/** Ops negotiated on the current ready connection (ready.ops when given, else requested). */
+	function activeOps() {
+		return state.readyOps ?? state.requestedOps;
+	}
+
+	/** Fit a control_result frame under the byte cap by truncating `text` (never drops the result). */
+	function fitControlResult(resultFrame, maxBytes) {
+		if (frameByteLength(resultFrame) <= maxBytes) return resultFrame;
+		if (resultFrame?.ok !== true || typeof resultFrame.text !== "string") return null;
+		const marker = "\n…[truncated]";
+		let lo = 0;
+		let hi = Buffer.byteLength(resultFrame.text, "utf8");
+		let best = null;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			let cut = resultFrame.text;
+			while (Buffer.byteLength(cut, "utf8") > mid) cut = cut.slice(0, -1);
+			const candidate = { ...resultFrame, text: cut + marker };
+			if (frameByteLength(candidate) <= maxBytes) {
+				best = candidate;
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return best;
+	}
+
 	function resetReadTimer(sock) {
 		if (!state.ready || sock !== state.socket) return;
 		timers.clearTimeout(state.readTimer);
@@ -245,6 +286,7 @@ export function createRelayClient(options = {}) {
 				state.epoch = frame.epoch;
 				state.maxFrameBytes = frame.maxFrameBytes;
 				state.replayWindow = frame.replayWindow;
+				state.readyOps = Array.isArray(frame.ops) ? normalizeOps(frame.ops) : null;
 				state.ready = true;
 				state.attempt = 0;
 				state.lastError = null;
@@ -253,11 +295,52 @@ export function createRelayClient(options = {}) {
 				startHeartbeat(sock);
 				if (onReady) {
 					try {
-						onReady({ epoch: state.epoch, maxFrameBytes: state.maxFrameBytes, replayWindow: state.replayWindow });
+						onReady({
+							epoch: state.epoch,
+							maxFrameBytes: state.maxFrameBytes,
+							replayWindow: state.replayWindow,
+							ops: activeOps(),
+						});
 					} catch {
 						/* consumer callback failures must not kill the relay */
 					}
 				}
+				return;
+			}
+			case "control": {
+				// hub → owner request: requestId idempotency + at most one in-flight handler.
+				if (validateRelayFrame(frame).length > 0) return;
+				if (!onControl) {
+					sendControlResult({
+						requestId: frame.requestId,
+						ok: false,
+						op: frame.op,
+						error: { code: "no_host_api", message: "owner has no control handler" },
+					});
+					return;
+				}
+				const cached = controlCache.get(frame.requestId);
+				if (cached) {
+					rawWrite(sock, cached);
+					return;
+				}
+				if (controlInFlight.has(frame.requestId)) return;
+				controlInFlight.add(frame.requestId);
+				let handled;
+				try {
+					handled = onControl({ requestId: frame.requestId, op: frame.op, entryId: frame.entryId });
+				} catch {
+					handled = null;
+				}
+				Promise.resolve(handled).catch(() => {
+					// A throwing handler must still answer hub (never leave the request unconfirmed).
+					sendControlResult({
+						requestId: frame.requestId,
+						ok: false,
+						op: frame.op,
+						error: { code: "busy", message: "owner control handler failed" },
+					});
+				});
 				return;
 			}
 			case "ack": {
@@ -318,7 +401,14 @@ export function createRelayClient(options = {}) {
 	function attachSocket(sock, tokenInfo) {
 		sock.on("connect", () => {
 			if (sock !== state.socket) return;
-			const hello = buildHello({ token: tokenInfo.token, sessionId, pid, cwd, relayVersion });
+			const hello = buildHello({
+			token: tokenInfo.token,
+			sessionId,
+			pid,
+			cwd,
+			relayVersion,
+			...(requestedOps.length > 0 ? { ops: requestedOps } : {}),
+		});
 			if (!rawWrite(sock, encodeFrame(hello))) return;
 			state.helloTimer = timers.setTimeout(() => {
 				state.helloTimer = null;
@@ -375,8 +465,76 @@ export function createRelayClient(options = {}) {
 		state.socket = sock;
 		state.ready = false;
 		state.relaySeq = 0;
+		state.readyOps = null;
 		state.buffer = "";
 		attachSocket(sock, tokenInfo);
+	}
+
+	/**
+	 * Answer a control request. The first call for a requestId is written and cached (duplicate
+	 * requestId resends the same frame without re-running the handler).
+	 */
+	function sendControlResult(result = {}) {
+		if (state.stopped || !state.socket) return false;
+		const { requestId } = result;
+		if (typeof requestId !== "string" || !requestId) return false;
+		controlInFlight.delete(requestId);
+		const error = result.ok
+			? undefined
+			: {
+					code: CONTROL_ERROR_CODES.includes(result?.error?.code) ? result.error.code : "bad_request",
+					message: String(result?.error?.message ?? ""),
+				};
+		let frame;
+		try {
+			frame = buildControlResultFrame({
+				requestId,
+				ok: Boolean(result.ok),
+				op: result.op ?? "rewind",
+				entryId: result.entryId,
+				leafId: result.leafId,
+				text: result.text,
+				unchanged: result.unchanged,
+				pin: result.pin,
+				error,
+			});
+		} catch {
+			return false;
+		}
+		if (validateRelayFrame(frame).length > 0) return false;
+		const fitted = fitControlResult(frame, state.maxFrameBytes || MAX_FRAME_BYTES);
+		if (!fitted) return false;
+		let line;
+		try {
+			line = encodeFrame(fitted);
+		} catch {
+			return false;
+		}
+		controlCache.set(requestId, line);
+		if (controlCache.size > CONTROL_CACHE_MAX) {
+			const oldest = controlCache.keys().next().value;
+			if (oldest !== undefined) controlCache.delete(oldest);
+		}
+		if (!state.ready) return false;
+		return rawWrite(state.socket, line);
+	}
+
+	/** Notify hub that the owner process moved its active leaf (overlay for attach /history). */
+	function sendLeafChanged({ entryId, leafId } = {}) {
+		if (state.stopped || !state.ready || !state.socket) return false;
+		if (typeof entryId !== "string" || !entryId) return false;
+		let frame;
+		try {
+			frame = buildLeafChangedFrame({ entryId, leafId });
+		} catch {
+			return false;
+		}
+		if (validateRelayFrame(frame).length > 0) return false;
+		try {
+			return rawWrite(state.socket, encodeFrame(frame));
+		} catch {
+			return false;
+		}
 	}
 
 	return {
@@ -407,6 +565,8 @@ export function createRelayClient(options = {}) {
 		 * Send one relay event payload on the current ready connection. Dropped (return false, no
 		 * queue) when disconnected/not ready; a failed/backpressured write disconnects immediately.
 		 */
+		sendControlResult,
+		sendLeafChanged,
 		sendEvent(event) {
 			if (state.stopped || !state.ready || !state.socket) return false;
 			const seq = state.relaySeq;
@@ -435,6 +595,7 @@ export function createRelayClient(options = {}) {
 				epoch: state.epoch,
 				maxFrameBytes: state.maxFrameBytes,
 				replayWindow: state.replayWindow,
+				ops: activeOps(),
 				relaySeq: state.relaySeq,
 				attempt: state.attempt,
 				lastError: state.lastError,

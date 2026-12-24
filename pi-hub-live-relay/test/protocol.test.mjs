@@ -10,10 +10,15 @@ import {
 	RELAY_PROTOCOL_VERSION,
 	RELAY_VERSION,
 	REPLAY_WINDOW,
+	CONTROL_ERROR_CODES,
+	RELAY_OPS,
 	buildAckFrame,
+	buildControlFrame,
+	buildControlResultFrame,
 	buildErrorFrame,
 	buildEventFrame,
 	buildHello,
+	buildLeafChangedFrame,
 	buildPingFrame,
 	encodeFrame,
 	frameByteLength,
@@ -149,6 +154,74 @@ test("parseFrame：坏 JSON/非对象/版本不符/缺 type 诚实报错；空�
 	assert.equal(parseFrame(JSON.stringify({ v: 2, type: "ping" })).ok, false);
 	assert.equal(parseFrame(JSON.stringify({ v: 1 })).ok, false);
 	assert.equal(parseFrame(JSON.stringify({ v: 1, type: "unknown-future" })).ok, true, "未知 type 结构解析放行，由调用方忽略");
+});
+
+test("control 平面：hello/ready ops 协商 + control/control_result/leaf_changed 正控与负控", () => {
+	assert.deepEqual([...RELAY_OPS], ["rewind"]);
+	assert.deepEqual([...CONTROL_ERROR_CODES], ["busy", "not_found", "cancelled", "no_host_api", "bad_request"]);
+
+	const hello = buildHello({ token: "t".repeat(64), sessionId: "sid-1", pid: 1, cwd: "/tmp", ops: ["rewind"] });
+	assert.deepEqual(hello.ops, ["rewind"]);
+	assert.deepEqual(validateRelayFrame(hello), []);
+	const helloNoOps = buildHello({ token: "t", sessionId: "sid-1", pid: 1, cwd: "/tmp" });
+	assert.equal("ops" in helloNoOps, false, "未声明 ops 时不带字段（旧 fixture 兼容）");
+	assert.deepEqual(validateRelayFrame(helloNoOps), []);
+
+	const ready = { v: 1, type: "ready", sessionId: "sid-1", epoch: 1, maxFrameBytes: 65536, replayWindow: 0, ops: ["rewind"] };
+	assert.deepEqual(validateRelayFrame(ready), []);
+	const readyNoOps = { v: 1, type: "ready", sessionId: "sid-1", epoch: 1, maxFrameBytes: 65536, replayWindow: 0 };
+	assert.deepEqual(validateRelayFrame(readyNoOps), []);
+
+	const control = buildControlFrame({ requestId: "req-1", entryId: "e-1" });
+	assert.deepEqual(control, { v: 1, type: "control", requestId: "req-1", op: "rewind", entryId: "e-1" });
+	assert.deepEqual(validateRelayFrame(control), []);
+
+	const okResult = buildControlResultFrame({
+		requestId: "req-1",
+		ok: true,
+		entryId: "e-1",
+		leafId: "leaf-0",
+		text: "hello",
+		unchanged: false,
+		pin: true,
+	});
+	assert.deepEqual(validateRelayFrame(okResult), []);
+	assert.equal(okResult.leafId, "leaf-0");
+	assert.equal(okResult.pin, true);
+	const rootResult = buildControlResultFrame({ requestId: "req-2", ok: true, entryId: "e-1", leafId: null, text: null });
+	assert.deepEqual(validateRelayFrame(rootResult), [], "根回退 leafId=null 合法");
+
+	for (const code of CONTROL_ERROR_CODES) {
+		const errResult = buildControlResultFrame({ requestId: "req-3", ok: false, error: { code, message: `m-${code}` } });
+		assert.deepEqual(validateRelayFrame(errResult), [], code);
+	}
+	const unknownErr = buildControlResultFrame({ requestId: "req-3", ok: false, error: { code: "weird", message: "m" } });
+	assert.equal(unknownErr.error.code, "bad_request", "未知错误码降级成 bad_request 不造新码域");
+
+	const leafChanged = buildLeafChangedFrame({ entryId: "e-1", leafId: null });
+	assert.deepEqual(validateRelayFrame(leafChanged), []);
+	assert.deepEqual(parseFrame(encodeFrame(control)).frame, control);
+	assert.deepEqual(parseFrame(encodeFrame(okResult)).frame, okResult);
+
+	// 负控：坏 control 帧必红
+	const badFrames = [
+		{ v: 1, type: "control", requestId: "", op: "rewind", entryId: "e-1" },
+		{ v: 1, type: "control", requestId: "r", op: "fork", entryId: "e-1" },
+		{ v: 1, type: "control", requestId: "r", op: "rewind", entryId: "" },
+		{ v: 1, type: "control_result", requestId: "r", ok: "yes", op: "rewind" },
+		{ v: 1, type: "control_result", requestId: "r", ok: true, op: "rewind", entryId: "", leafId: null, text: null },
+		{ v: 1, type: "control_result", requestId: "r", ok: true, op: "rewind", entryId: "e-1", leafId: 7, text: null },
+		{ v: 1, type: "control_result", requestId: "r", ok: true, op: "rewind", entryId: "e-1", leafId: null, text: 7 },
+		{ v: 1, type: "control_result", requestId: "r", ok: false, op: "rewind", error: { code: "weird", message: "x" } },
+		{ v: 1, type: "control_result", requestId: "r", ok: false, op: "rewind", error: "nope" },
+		{ v: 1, type: "leaf_changed", entryId: "", leafId: null },
+		{ v: 1, type: "leaf_changed", entryId: "e-1", leafId: 9 },
+		{ v: 1, type: "hello", token: "t", sessionId: "s", pid: 1, cwd: "/", relayVersion: 1, ops: "rewind" },
+		{ v: 1, type: "ready", sessionId: "s", epoch: 1, maxFrameBytes: 65536, replayWindow: 0, ops: [""] },
+	];
+	for (const frame of badFrames) {
+		assert.ok(validateRelayFrame(frame).length > 0, `坏 control 帧必须被拒：${JSON.stringify(frame)}`);
+	}
 });
 
 test("64KiB 帧上限：合法帧计数按字节；超限事件帧被 validate 拒绝（负控）", () => {
