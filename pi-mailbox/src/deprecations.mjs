@@ -15,33 +15,13 @@
  *   2) 每个条目的触发点必须真的调 `warnDeprecated(id)`（表里登记了、代码里没警告 = 用户看不到）；
  *   3) 警告同进程同 id 只出一条（4s 轮询的读侧不能被刷屏）。
  *
- * 触发点调用示例：`warnDeprecated("env:PI_AUTO_MAILBOX_DIR")`。
+ * 触发点调用示例：`warnDeprecated("env:PI_MAILBOX_INSTANCE_GUARD=0")`。
  */
 
 /** @typedef {{ id: string, kind: "env-alias"|"kill-switch"|"cli-flag"|"file-format"|"export", since: string, removeIn: string, replace: string, impact: string, trigger: { file: string, needle: string } }} Deprecation */
 
 /** @type {Deprecation[]} */
 export const DEPRECATIONS = [
-	{
-		id: "env:PI_AUTO_MAILBOX_DIR",
-		kind: "env-alias",
-		since: "0.10.4",
-		removeIn: "1.0.0",
-		replace: "PI_MAILBOX_DIR",
-		impact:
-			"移除后只认 PI_MAILBOX_DIR：仍只设 PI_AUTO_MAILBOX_DIR 的机器会退回默认根（<agentDir>/mailbox，`PI_MAILBOX_DIR` 未设时），原来收得到的件全部「发了没反应」。",
-		trigger: { file: "src/paths.mjs", needle: 'warnDeprecated("env:PI_AUTO_MAILBOX_DIR")' },
-	},
-	{
-		id: "env:PI_WECHAT_MAILBOX",
-		kind: "env-alias",
-		since: "0.10.4",
-		removeIn: "1.0.0",
-		replace: "PI_MAILBOX_DIR",
-		impact:
-			"同上：只设 PI_WECHAT_MAILBOX 的机器会退回默认根，跨主机投递看起来「投了但对面没收到」。",
-		trigger: { file: "src/paths.mjs", needle: 'warnDeprecated("env:PI_WECHAT_MAILBOX")' },
-	},
 	{
 		id: "env:PI_MAILBOX_INSTANCE_GUARD=0",
 		kind: "kill-switch",

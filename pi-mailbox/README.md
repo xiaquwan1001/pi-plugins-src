@@ -26,8 +26,9 @@
 
 `<root>` = 信箱根，默认 `~/.pi/agent/mailbox`（`PI_MAILBOX_DIR` 可改，`~` / `~/x` 会展开）。
 
-- **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > 旧名 `PI_AUTO_MAILBOX_DIR` /
-  `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。
+- **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`。
+  默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。旧 env 别名（`PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`）
+  已于 0.15.0 删除，不再识别。
   字段表、3 个写方清单、时间戳口径见 [`docs/contract-mailbox.md`](../docs/contract-mailbox.md)（`contractVersion: 2`，导出常量
   `MAILBOX_API_VERSION`；旧名 `CONTRACT_VERSION` 是同值 alias）。
 - **读方只记一个入口**：`pi-mailbox/addressing`（2026-12-12）—— `mailboxRoot()` / `presenceDir()` /
@@ -48,8 +49,6 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | 变量 | 默认 | 关掉 / 改法 |
 |---|---|---|
 | `PI_MAILBOX_DIR` | 未设置 ⇒ `~/.pi/agent/mailbox` | 指向别的根（两侧都认 `~` 前缀）；删键即回默认 |
-| `PI_AUTO_MAILBOX_DIR` | 未设置 | **已弃用**（0.10.4 起，1.0.0 移除）：pi-auto ≤1.x 时代的写方设的旧名，只作只读别名、优先级次于 `PI_MAILBOX_DIR`；**命中时同进程警告一次**。想只用新名就删掉它 |
-| `PI_WECHAT_MAILBOX` | 未设置 | **已弃用**（0.10.4 起，1.0.0 移除）：旧版微信网关写方设的旧名，只作只读别名、优先级最低；**命中时警告一次** |
 | `PI_MAILBOX_DELIVER` | `steer`（下一个窗口就插） | `followUp` = 等本轮收尾再插（旧口径）；写错的值当没写，不吞消息 |
 | `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃 |
 | `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open）；**已弃用**（0.10.4 起，1.0.0 移除），命中时警告一次 |
@@ -76,8 +75,6 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 
 | id | 现在是什么 | 自 | 移除于 | 改成什么 | 移除后会发生什么 |
 |---|---|---|---|---|---|
-| `env:PI_AUTO_MAILBOX_DIR` | 信箱根的旧 env 别名 | 0.10.4 | 1.0.0 | `PI_MAILBOX_DIR` | 仍只设旧名的机器退回默认根 `~/.pi/agent/mailbox`，原来能收到的件全部「发了没反应」 |
-| `env:PI_WECHAT_MAILBOX` | 同上（微信网关旧名） | 0.10.4 | 1.0.0 | `PI_MAILBOX_DIR` | 同上；跨主机投递看起来「投了但对面没收到」 |
 | `env:PI_MAILBOX_INSTANCE_GUARD=0` | 关掉收件实例校验的 kill switch | 0.10.4 | 1.0.0 | 不用设（默认就校验） | 该 env 失效：重新按 `pid`+`sessionId`+`labels` 扣件，`/new` 之前写进 inbox 的旧件不再投给新实例 |
 | `cli:--no-pin` | `mailbox-send` 不盖收件实例指纹的逃生口 | 0.10.4 | 1.0.0 | 不给（默认 `--pin`） | 靠它广播的脚本退化成「只发给发件时名册里那个实例」，目标换过实例就收不到（`--pin` 下这类件会被扣成 `.wrong-recipient`） |
 | `format:delivering-without-pid` | 兼容读旧认领名 `x.json.delivering` | 0.10.4 | 1.0.0 | 新写方写 `x.json.<pid>.delivering` | 仍在跑旧版写方（≤0.10.2）留在 inbox 里的旧名文件不再被回收：既不投递也不清走，只能人工删 |
@@ -283,5 +280,5 @@ node tests/contracts/contract-check.mjs     # 0 全 PASS / 1 有 FAIL / 77 诚�
 - 写方仓（本仓 / wechat-gateway-cli）的 CI 各带一步
   `node … || [ $? -eq 77 ]`：CI 是单仓 checkout、没有兄弟目录，所以那里恒为 77 SKIP，本机才真跑。
   历史复用方 pi-session-follow / pi-session-lock 已退役（2026-12-07）。
-- 阴性对照（证明它会红）：临时把任一写方 `mailboxRoot()` 的优先级改坏（例如把 `PI_WECHAT_MAILBOX` 提到
-  `PI_MAILBOX_DIR` 前面）⇒ `FAIL C1 五方 mailboxRoot 行为同式` + 退出码 1；还原后回到 `pass=27 fail=0`。
+- 阴性对照（证明它会红）：临时把任一写方 `mailboxRoot()` 的路径口径改坏（例如把默认根改错）⇒
+  `FAIL C1 本体 + 独立读方（wechat/peer-agent）行为同式` + 退出码 1；还原后回到全绿。

@@ -14,8 +14,6 @@ import path from "node:path";
 import { expandHome } from "pi-plugin-kit";
 import { registryRoot } from "pi-session-registry/lib";
 
-import { warnDeprecated } from "./deprecations.mjs";
-
 /**
  * `~` / `~/x` 展开成 `<home>/x`（薄包装 kit `expandHome`；`~user` 不支持，原样返回）。
  * 不展开的话 `PI_MAILBOX_DIR=~/mbox` 在两侧是字面量目录 `<cwd>/~/mbox`，与另一个写方算的不是一个地方。
@@ -29,27 +27,14 @@ export function expandHomeTilde(p, env = process.env) {
 
 /**
  * 信箱根 —— 薄包装转出 `pi-session-registry/lib` 的 `registryRoot()`（唯一 owner，契约 D2）：
- *   `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`
- * 两个旧名只作**只读别名**（写方历史上各设一个，读方不认它们 ⇒「发了没反应」）；它们已登记为弃用
- * （`src/deprecations.mjs`，0.10.3 起、1.0.0 移除），命中时同进程警告一次（警告副作用只属于本兼容层）。
+ *   `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`
+ * 旧 env 别名（`PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`）已按 2026-12-24 决定删除，不再识别。
  * 默认**不跟** `PI_CODING_AGENT_DIR`：保持现状，不迁移任何已有数据。
  * `~` 前缀两侧都展开，否则同一个变量两边落点不同。
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
  * @returns {string}
  */
 export function mailboxRoot(env = process.env) {
-	const own = env.PI_MAILBOX_DIR?.trim();
-	if (own) return registryRoot(env);
-	const legacyAuto = env.PI_AUTO_MAILBOX_DIR?.trim();
-	if (legacyAuto) {
-		warnDeprecated("env:PI_AUTO_MAILBOX_DIR");
-		return registryRoot(env);
-	}
-	const legacyWechat = env.PI_WECHAT_MAILBOX?.trim();
-	if (legacyWechat) {
-		warnDeprecated("env:PI_WECHAT_MAILBOX");
-		return registryRoot(env);
-	}
 	return registryRoot(env);
 }
 

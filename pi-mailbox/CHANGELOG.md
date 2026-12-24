@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.0 — 2026-12-24（删除旧信箱根 env 别名；迁移已完成）
+
+- 删除旧 env 别名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`：`mailboxRoot()` 只认 `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`，不再转发、不再警告；`src/deprecations.mjs` 与 README/契约文档/用例同步移除两条 env-alias 登记。
+- 未设 `PI_MAILBOX_DIR` 的机器不受影响（仍落默认根 `~/.pi/agent/mailbox`）；仅设旧名的部署需改为 `PI_MAILBOX_DIR`。其余 legacy 面（`PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧 `.delivering` 名 / 老导出名）保持原弃用登记。用例 155 未变。
+
 ## 0.14.5 — 2026-12-23（文档口径：网关 CLI 名 wechat-gateway-cli）
 
 - 注释/README 同步网关包名 `pi-wechat-gateway` → `wechat-gateway-cli`；行为无变化，用例 155 未变。

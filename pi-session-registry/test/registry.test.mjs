@@ -50,15 +50,11 @@ test("常量与接口版本按锁定值导出", () => {
 	assert.deepEqual(PRESENCE_REQUIRED, ["pid", "cwd", "heartbeatAt"]);
 });
 
-test("registryRoot 优先级与 mailboxRoot 完全同式：PI_MAILBOX_DIR > 旧名 > 默认根；空白按未设；~ 展开", () => {
+test("registryRoot 优先级与 mailboxRoot 完全同式：PI_MAILBOX_DIR > 默认根；空白按未设；~ 展开；旧 env 别名已删除", () => {
 	assert.equal(registryRoot({ PI_MAILBOX_DIR: "/tmp/mbx-main" }), "/tmp/mbx-main");
-	assert.equal(registryRoot({ PI_AUTO_MAILBOX_DIR: "/tmp/mbx-auto" }), "/tmp/mbx-auto");
-	assert.equal(registryRoot({ PI_WECHAT_MAILBOX: "/tmp/mbx-wechat" }), "/tmp/mbx-wechat");
-	assert.equal(
-		registryRoot({ PI_MAILBOX_DIR: "/tmp/mbx-1", PI_AUTO_MAILBOX_DIR: "/tmp/mbx-2", PI_WECHAT_MAILBOX: "/tmp/mbx-3" }),
-		"/tmp/mbx-1",
-	);
-	assert.equal(registryRoot({ PI_MAILBOX_DIR: "   ", PI_AUTO_MAILBOX_DIR: "/tmp/mbx-blank" }), "/tmp/mbx-blank", "空白按未设");
+	assert.equal(registryRoot({ PI_MAILBOX_DIR: "   " }), path.join(os.homedir(), ".pi", "agent", "mailbox"), "空白按未设");
+	assert.equal(registryRoot({ PI_AUTO_MAILBOX_DIR: "/tmp/mbx-auto" }), path.join(os.homedir(), ".pi", "agent", "mailbox"), "旧名被忽略");
+	assert.equal(registryRoot({ PI_WECHAT_MAILBOX: "/tmp/mbx-wechat" }), path.join(os.homedir(), ".pi", "agent", "mailbox"), "旧名被忽略");
 	assert.equal(registryRoot({ PI_MAILBOX_DIR: "~/mbox" }), path.join(os.homedir(), "mbox"), "~ 前缀展开");
 	assert.equal(registryRoot({}), path.join(os.homedir(), ".pi", "agent", "mailbox"), "默认根");
 	assert.equal(presenceDir("/tmp/r"), "/tmp/r/presence");

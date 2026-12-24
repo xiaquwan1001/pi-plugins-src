@@ -82,12 +82,11 @@ function newPayload(inbox, seen) {
 
 const ISO_UTC_MS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
-test("信箱根：PI_MAILBOX_DIR > 旧名 > 默认（读方与写方同一口径）", () => {
+test("信箱根：PI_MAILBOX_DIR > 默认（读方与写方同一口径；旧 env 别名已删除）", () => {
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "/tmp/mbx" }), "/tmp/mbx");
-	assert.equal(mailboxRoot({ PI_AUTO_MAILBOX_DIR: "/tmp/a" }), "/tmp/a");
-	assert.equal(mailboxRoot({ PI_WECHAT_MAILBOX: "/tmp/w" }), "/tmp/w");
-	// 旧名只是别名，正式名赢
-	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "/tmp/1", PI_AUTO_MAILBOX_DIR: "/tmp/2", PI_WECHAT_MAILBOX: "/tmp/3" }), "/tmp/1");
+	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "   ", HOME: os.homedir() }), DEFAULT_ROOT, "空白按未设");
+	assert.equal(mailboxRoot({ HOME: os.homedir(), PI_AUTO_MAILBOX_DIR: "/tmp/a" }), DEFAULT_ROOT, "旧名不生效");
+	assert.equal(mailboxRoot({ HOME: os.homedir(), PI_WECHAT_MAILBOX: "/tmp/w" }), DEFAULT_ROOT, "旧名不生效");
 	assert.equal(mailboxRoot({}), DEFAULT_ROOT);
 	// `~` 前缀两侧都展开（Python expanduser / TS homedir），否则同一个变量两边落点不同
 	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~" }), os.homedir());

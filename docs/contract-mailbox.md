@@ -18,9 +18,7 @@
 
 ```
 PI_MAILBOX_DIR          # 唯一正式名（优先）
-PI_AUTO_MAILBOX_DIR     # 旧名，只读别名（deprecated）
-PI_WECHAT_MAILBOX       # 旧名，只读别名（deprecated）
-~/.pi/agent/mailbox      # 默认根（前面都没设时）
+~/.pi/agent/mailbox      # 默认根（未设 PI_MAILBOX_DIR 时）
 ```
 
 优先级严格自上而下。默认根**不跟** `PI_CODING_AGENT_DIR`（保持现状，不迁移任何已有数据）。
@@ -383,8 +381,6 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 
 | id | 类别 | 自 | 移除于 | 改成 |
 |---|---|---|---|---|
-| `env:PI_AUTO_MAILBOX_DIR` | 旧根 env 别名（§0） | 0.10.4 | 1.0.0 | `PI_MAILBOX_DIR` |
-| `env:PI_WECHAT_MAILBOX` | 旧根 env 别名（§0） | 0.10.4 | 1.0.0 | `PI_MAILBOX_DIR` |
 | `env:PI_MAILBOX_INSTANCE_GUARD=0` | 读方语义 10 的 kill switch | 0.10.4 | 1.0.0 | 不设（默认校验） |
 | `cli:--no-pin` | §2 写方实例指纹的逃生口 | 0.10.4 | 1.0.0 | 不给（默认 `--pin`） |
 | `format:delivering-without-pid` | §2/§6 旧认领名兼容读 | 0.10.4 | 1.0.0 | `x.json.<pid>.delivering` |

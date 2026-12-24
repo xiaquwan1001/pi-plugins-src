@@ -1,7 +1,7 @@
 /**
  * pi-session-registry —— 在线名册（presence）的唯一实现面（纯 `.mjs` + 手写 `registry.d.mts`）。
  * 磁盘布局兼容 pi-mailbox：`<mailboxRoot>/presence/<pid>.json`；根解析 `PI_MAILBOX_DIR` >
- * `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`（`~` 展开、空白按未设）。
+ * `~/.pi/agent/mailbox`（`~` 展开、空白按未设）。
  * 判活/扫描/写盘判据逐条对照原实现：坏件 fail-open、90s 过期；tmp+rename+fsync、mode 0644；
  * 死 pid 且 mtime 超 5 分钟宽限、自己的 pid 永不删；`procStart` 比对防 pid 复用。
  * 发布出口 `pi-session-registry/lib` 从 node_modules 被纯 Node import，只依赖零依赖 pi-plugin-kit。
@@ -34,7 +34,7 @@ export const PRESENCE_GC_INTERVAL_MS = 60000;
 
 /**
  * 名册根 —— 唯一 owner（mailbox 侧只转出本函数）。解析口径：
- * `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。
+ * `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`。
  * 空白串按未设；`~` / `~/x` 走 kit `expandHome`（env.HOME 优先，否则 os.homedir）；默认不跟 `PI_CODING_AGENT_DIR`。
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env]
  * @returns {string}
@@ -42,10 +42,6 @@ export const PRESENCE_GC_INTERVAL_MS = 60000;
 export function registryRoot(env = process.env) {
 	const own = env?.PI_MAILBOX_DIR?.trim();
 	if (own) return String(expandHome(own, env));
-	const legacyAuto = env?.PI_AUTO_MAILBOX_DIR?.trim();
-	if (legacyAuto) return String(expandHome(legacyAuto, env));
-	const legacyWechat = env?.PI_WECHAT_MAILBOX?.trim();
-	if (legacyWechat) return String(expandHome(legacyWechat, env));
 	return path.join(String(expandHome("~", env)), ".pi", "agent", "mailbox");
 }
 

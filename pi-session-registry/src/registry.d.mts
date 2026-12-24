@@ -54,7 +54,7 @@ export type ResolvedLabels = {
 	truncated: boolean;
 };
 
-/** 名册根：`PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。 */
+/** 名册根：`PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`。 */
 export function registryRoot(env?: NodeJS.ProcessEnv | Record<string, string | undefined>): string;
 
 /** `<root>/presence`。 */

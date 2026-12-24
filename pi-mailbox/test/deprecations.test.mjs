@@ -35,7 +35,7 @@ const parseVer = (v) => {
 const cmpVer = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 test("登记行自洽：id 唯一、枚举合法、removeIn > since、说明非空", () => {
-	assert.ok(DEPRECATIONS.length >= 5, "legacy 面至少 5 条（旧 env×2 / kill switch / --no-pin / 旧文件格式 / 旧导出）");
+	assert.ok(DEPRECATIONS.length >= 4, "legacy 面至少 4 条（kill switch / --no-pin / 旧文件格式 / 旧导出）");
 	assert.equal(new Set(DEPRECATION_IDS).size, DEPRECATION_IDS.length, "id 必须唯一");
 	for (const d of DEPRECATIONS) {
 		assert.ok(KINDS.has(d.kind), `${d.id}: kind=${d.kind} 不在枚举内`);
@@ -89,17 +89,13 @@ test("运行期：同 id 只出一条；未登记的 id 也照出（不静默吞
 	assert.ok(deprecationText(id).includes(DEPRECATIONS[0].replace), "文案必须给出替代方案");
 });
 
-test("旧 env 别名命中时真的翻成已警告（paths.mailboxRoot 接线）", () => {
-	resetDeprecationWarnings();
-	assert.equal(mailboxRoot({ PI_AUTO_MAILBOX_DIR: "/tmp/mba" }), "/tmp/mba", "别名仍生效（本版只是弃用，不是移除）");
-	assert.equal(deprecationWarned("env:PI_AUTO_MAILBOX_DIR"), true, "应已警告");
-	resetDeprecationWarnings();
-	assert.equal(mailboxRoot({ PI_WECHAT_MAILBOX: "/tmp/mbw" }), "/tmp/mbw");
-	assert.equal(deprecationWarned("env:PI_WECHAT_MAILBOX"), true);
-	// 新名优先且不产生警告
-	resetDeprecationWarnings();
-	assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "/tmp/mbn", PI_AUTO_MAILBOX_DIR: "/tmp/mba" }), "/tmp/mbn");
-	assert.equal(deprecationWarned("env:PI_AUTO_MAILBOX_DIR"), false, "PI_MAILBOX_DIR 在场时不该报旧名");
+test("旧 env 别名已删除：不再影响根解析，也不再有对应弃用项", () => {
+	assert.equal(DEPRECATION_IDS.includes("env:PI_AUTO_MAILBOX_DIR"), false);
+	assert.equal(DEPRECATION_IDS.includes("env:PI_WECHAT_MAILBOX"), false);
+	const home = process.env.HOME;
+	assert.equal(mailboxRoot({ HOME: home, PI_AUTO_MAILBOX_DIR: "/tmp/mba" }), mailboxRoot({ HOME: home }), "旧名 PI_AUTO_MAILBOX_DIR 被忽略");
+	assert.equal(mailboxRoot({ HOME: home, PI_WECHAT_MAILBOX: "/tmp/mbw" }), mailboxRoot({ HOME: home }), "旧名 PI_WECHAT_MAILBOX 被忽略");
+	assert.equal(mailboxRoot({ HOME: home, PI_MAILBOX_DIR: "/tmp/mbn", PI_AUTO_MAILBOX_DIR: "/tmp/mba" }), "/tmp/mbn", "正式名仍生效");
 });
 
 test("旧 .delivering 名（无认领 pid）命中时警告一次，且仍按老口径放回", () => {

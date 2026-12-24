@@ -16,8 +16,6 @@ function tempEnv(prefix = "pi-mailbox-offline-") {
 	const auto = path.join(dir, "auto");
 	// waiting 根（autoRoot）也指到临时目录：排队写 waiting / drain-GC 撤 waiting 都不碰生产状态。
 	const env = { ...process.env, HOME: dir, PI_MAILBOX_DIR: path.join(dir, "mailbox"), PI_AUTO_AGENT_STATE: auto };
-	delete env.PI_AUTO_MAILBOX_DIR;
-	delete env.PI_WECHAT_MAILBOX;
 	return { dir, env, root: env.PI_MAILBOX_DIR, auto, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 

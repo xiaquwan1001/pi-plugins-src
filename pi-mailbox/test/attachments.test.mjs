@@ -17,8 +17,6 @@ const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.ur
 const ENV_NAMES = [
 	"PI_MAILBOX_DIR",
 	"PI_HUB_UPLOAD_DIR",
-	"PI_AUTO_MAILBOX_DIR",
-	"PI_WECHAT_MAILBOX",
 	"PI_MAILBOX_DELIVER",
 	"HOME",
 	"PI_CODING_AGENT_DIR",
@@ -45,8 +43,6 @@ async function boot() {
 	mkdirSync(uploads, { recursive: true });
 	process.env.PI_MAILBOX_DIR = mailbox;
 	process.env.PI_HUB_UPLOAD_DIR = uploads;
-	delete process.env.PI_AUTO_MAILBOX_DIR;
-	delete process.env.PI_WECHAT_MAILBOX;
 	delete process.env.PI_MAILBOX_DELIVER;
 
 	const mod = await import(`../index.ts?t=${Math.random()}`);

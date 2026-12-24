@@ -9,8 +9,6 @@ import { DEAD_PRESENCE_AGE_MS, pidAlive, readProcStart } from "../src/registry.m
 
 const ENV_KEYS = [
 	"PI_MAILBOX_DIR",
-	"PI_AUTO_MAILBOX_DIR",
-	"PI_WECHAT_MAILBOX",
 	"PI_MAILBOX_LABELS",
 	"PI_MAILBOX_LABELS_MAX",
 	"PI_MAILBOX_LABELS_FILE_MAX_BYTES",

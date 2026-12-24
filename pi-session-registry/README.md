@@ -49,8 +49,8 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 
 - 常量：`REGISTRY_API_VERSION`、`PRESENCE_REQUIRED`、`PRESENCE_CONTRACT_VERSION`、`DEFAULT_HEARTBEAT_MS`、
   `DEFAULT_STALE_MS`、`DEAD_PRESENCE_AGE_MS`、`PRESENCE_GC_INTERVAL_MS`。
-- 路径：`registryRoot(env)`（优先级 `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` >
-  `~/.pi/agent/mailbox`；空白按未设，`~` / `~/x` 展开）、`presenceDir(root)`。
+- 路径：`registryRoot(env)`（优先级 `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`；空白按未设，
+  `~` / `~/x` 展开；旧 env 别名已删除）、`presenceDir(root)`。
 - 判活：`pidAlive(pid)`（EPERM 算活）、`readProcStart(pid)`（`/proc/<pid>/stat` 第 22 字段，读不到 `undefined`）。
 - 读面：`readPresence(pid, root)`、`listPresence(dir, {staleMs, now})`、`listLivePresence({env, root, now, staleMs})`。
 - 同项目会话：`canonPath(p)`、`peersInCwd(entries, cwdReal)`、`isSubagentRunSessionFile(file)`、
@@ -64,8 +64,6 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_MAILBOX_DIR` | 未设置 ⇒ `~/.pi/agent/mailbox` | 名册根（`<root>`）；设了就用它（`~` 前缀展开） |
-| `PI_AUTO_MAILBOX_DIR` | 未设置 | 旧名只读别名，优先级次于 `PI_MAILBOX_DIR`（本库不发弃用警告） |
-| `PI_WECHAT_MAILBOX` | 未设置 | 旧名只读别名，优先级最低 |
 | `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔；给了就**整体覆盖**标签文件；规范化小写、去重、非法逐条丢弃 |
 | `PI_MAILBOX_LABELS_MAX` | 未设置（不限制，0 = 无限） | 设正数才给标签条数封顶；多出来的进 `dropped` |
 | `PI_MAILBOX_LABELS_FILE_MAX_BYTES` | 未设置（不限制，0 = 无限） | 设正数才截断标签文件；只读整行，半行丢掉并标 `truncated:true` |

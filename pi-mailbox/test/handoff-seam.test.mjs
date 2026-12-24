@@ -39,7 +39,6 @@ const SEAM_ENV = [
 	"PI_AUTO_AGENT_STATE",
 	"PI_AUTO_STATE_DIR",
 	"PI_MAILBOX_DIR",
-	"PI_AUTO_MAILBOX_DIR",
 	"PI_AUTO_SESSION_ID",
 	"PI_BOOT_SESSION_ID",
 	"PI_RUN_DIR",
@@ -147,7 +146,6 @@ test("seam：auto_switch handoff → settle → /handoff-new 被另一扩展消�
 		process.env.PI_AUTO_SKIP_DAEMON_CHECK = "1";
 		delete process.env.PI_AGENT_HANDOFF_CONFIG;
 		delete process.env.PI_AUTO_HANDOFF;
-		delete process.env.PI_AUTO_MAILBOX_DIR;
 
 		const host = createHost({ cwd });
 		// 模块级目录常量在 import 时求值 ⇒ 带 cache-busting 串、按上面的 env 现装一份。

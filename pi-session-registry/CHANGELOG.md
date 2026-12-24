@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-24（删除旧名册根 env 别名；迁移已完成）
+
+- 删除旧 env 别名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`：`registryRoot()` 只认 `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`；README/类型注释/用例同步移除。未设 `PI_MAILBOX_DIR` 的机器不受影响。用例 26 未变。
+
 ## 0.1.9 — 2026-12-21（日志轮转阈值走 pi-plugin-kit）
 
 - `extensions/pi-session-registry.ts` 本地 `LOG_MAX_BYTES = 2*1024*1024` 改调 `pi-plugin-kit#DEFAULT_LOG_MAX_BYTES`（同值 2 MiB）；无行为变化；用例 26 未变。

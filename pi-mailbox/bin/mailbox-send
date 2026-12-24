@@ -64,8 +64,8 @@
  * 4 环境不可用（一条都没写进去：权限/磁盘/名册目录不可创建）。
  *
  * 信箱根与两类文件的字段表：见本仓 `contract.md`（contractVersion: 2）。根只由 priority 解析：
- * `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`
- * （后两个旧名只作只读别名；默认不跟 `PI_CODING_AGENT_DIR`）。与 `src/paths.mjs:mailboxRoot()` 同式
+ * `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`
+ * （默认不跟 `PI_CODING_AGENT_DIR`）。与 `src/paths.mjs:mailboxRoot()` 同式
  * —— 直接 import，不再手抄一份。
  */
 import fs from "node:fs";
