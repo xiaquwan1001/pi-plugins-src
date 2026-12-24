@@ -86,13 +86,13 @@ const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").sl
  */
 const TOOLS_DIR = path.join(home, "agent-extras", "agent-tools");
 const ACTUAL_TOOLS_DIR = path.resolve(ROOT, "..", "..", "..", "agent-tools");
-const HUB_SUITE_DIR = path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub-suite");
+const HUB_SUITE_DIR = path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub");
 const EXTERNAL_PKG_CANDIDATES = {
 	"wechat-gateway-cli": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
 	"pi-wechat-gateway": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
 	"mcp-stdio-server": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "mcp-stdio-server"), path.join(ACTUAL_TOOLS_DIR, "mcp-stdio-server"), path.join(TOOLS_DIR, "mcp-stdio-server"), path.join(home, "agent-extras", "agent-generic", "mcp-stdio-server"), path.join(ROOT, "mcp-stdio-server")],
-	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), path.join(HUB_SUITE_DIR, "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-client"), path.join(ROOT, "pi-hub-client")],
-	"pi-hub-status": [path.join(HUB_SUITE_DIR, "pi-hub-status（deprecated"), path.join(HUB_SUITE_DIR, "pi-hub-status"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-status（deprecated"), path.join(ROOT, "pi-hub-status")],
+	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), path.join(HUB_SUITE_DIR, "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub", "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-client"), path.join(ROOT, "pi-hub-client")],
+	"pi-hub-status": [path.join(HUB_SUITE_DIR, "pi-hub-status（deprecated"), path.join(HUB_SUITE_DIR, "pi-hub-status"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub", "pi-hub-status（deprecated"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-status（deprecated"), path.join(ROOT, "pi-hub-status")],
 };
 /** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
 const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core", "pi-auto-bg": "pi-auto-unified/pi-auto-bg", "pi-auto-boot": "pi-auto-unified/pi-auto-boot", "pi-auto-timer": "pi-auto-unified/pi-auto-timer", "pi-auto-lease": "pi-auto-unified/pi-auto-lease" };
