@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 7.5.3 — 2026-12-24（P1-4 session_start 单一 owner / 单一入口）
+
+- 初始化时 `claimSessionStartOwner({package:"pi-auto"})`，`session_shutdown` 按 token `releaseSessionStartOwner`；`session_start` 的等待件收养/prune/审计/reconcile/bg refresh 改由 `pi-auto-core#reconcileWaitingUnits({reason, policy, cwd: now.cwd})` 单一入口编排（审计 kind/字段/顺序与原内联版一致；差异：`timer-prune` 的 `cwd` 改取运行时状态 `now.cwd`，正常同 `ctx.cwd`、stale ctx 下更安全；`state-prune` 与 `rearmAfterStart` 仍由本包收尾）。
+- `pi-auto-timer` / `pi-auto-bg` 见到 owner 直接返回，不再双跑；未装本包时它们仍调用同一入口兜底（独立 timer/bg 现在也会写 `wait-adopted` 汇总审计；timer+bg 同装无 owner 时按同一 event `once` 去重只编排一次）。
+- 依赖 `pi-auto-core` 抬到 `^0.4.1`；新增 `test/session-start-owner.test.mjs` 5 例（同装 reload/fork 每项只调 1 次、判别旧双跑；独立 timer/bg 仍对齐；timer+bg 无 owner 同一次 session_start 只编排一次、新 event 再执行）；用例 146 → 151。
+
 ## 7.5.2 — 2026-12-23（网关 CLI 名改为 wechat-gateway）
 
 - 干完播报 spawn 的 CLI 从 `pi-wechat-gateway` 改为 `wechat-gateway`（`PI_AUTO_WECHAT_CLI` 覆盖不变）；README/注释同步。用例 154 未变。

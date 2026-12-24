@@ -10,7 +10,7 @@
 ## 安装
 
 作为依赖随 `pi-auto` / `pi-auto-boot` / `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease` / `pi-taskboard` / `pi-mailbox` /
-`pi-agent-handoff` 安装（各消费方依赖范围 `^0.4.0`），一般不需要单独装：
+`pi-agent-handoff` 安装（各消费方依赖范围 `^0.4.0`，pi-auto / pi-auto-timer / pi-auto-bg 已抬到 `^0.4.1`），一般不需要单独装：
 
 ```bash
 pi install npm:pi-auto-core
@@ -50,9 +50,12 @@ const parked = sessionParked({ pid, sessionId, cwd });
 - 投递与句柄：`createWaker` / `mergeWakes` / `coalesceMs` / `once` / `every` / `cancel` / `unref` / `guard` / `parseAfter`。
 - 会话归属策略：`inheritPolicyFor` / `parentSessionOf`。
 - `session_start` 纯函数：`sessionStartPolicy` / `planAdoptWaiting` / `sessionStartAudit` / `waitAdoptedAudit` / `timerAdoptedAudit` / `bgAdoptedAudit` / `timerPruneAudit` / `bgPruneAudit` / `statePruneAudit`。
+- `session_start` 等待件对齐单一入口：`reconcileWaitingUnits({reason, policy, cwd, once})`（adopt → prune/audit → reconcile/refresh，审计 kind/字段/顺序与各扩展原内联版一致；独立运行 timer/bg 兜底经本入口也会写 `wait-adopted` 汇总审计；pi-auto 入口 `timer-prune` 的 `cwd` 取运行时状态 `now.cwd`，正常同 `ctx.cwd`、stale ctx 下更安全）。`once` 传同一个 session_start event 对象时经共享槽 WeakMap 只执行一次并返回缓存结果（新 event 照常执行；缺省不去重）。
+- session_start owner 标记：`claimSessionStartOwner` / `hasSessionStartOwner` / `releaseSessionStartOwner`（pi-auto 初始化 claim、shutdown 按 token release；timer/bg 见到 owner 直接让位）。
 - 跨扩展共享槽：`offerSharedWaker` / `getSharedWaker` / `clearSharedWaker` / `registerWaitingUnit` /
   `getWaitingUnit` / `clearWaitingUnit` / `addWaitingChangeListener` / `removeWaitingChangeListener` /
-  `setWaitingChangeHandler` / `clearWaitingChangeHandler`（旧字段兼容别名）/ `notifyWaitingChange`。
+  `setWaitingChangeHandler` / `clearWaitingChangeHandler`（旧字段兼容别名）/ `notifyWaitingChange` /
+  `claimSessionStartOwner` / `hasSessionStartOwner` / `releaseSessionStartOwner`。
 - 只读判活契约：`AUTO_API_VERSION` / `CONTRACT_VERSION`（3） / `agentDirOf` / `autoRoot` / `statePath` / `timersPath` /
   `bgIndexPath` / `waitingPath` / `readAutoState` / `readTimerEntries` / `readBgEntries` / `describeSession` / `sessionParked` /
   `DEFAULT_BG_TIMEOUT_MS`。
@@ -102,6 +105,13 @@ const parked = sessionParked({ pid, sessionId, cwd });
 - `pruneWaiting(root, {now})`（`root` = autoRoot，即 `waitingRoot()`）：清死信封（坏 JSON / `pid` 不匹配 /
   `procStart` 不匹配）、过期条目、空（或剪完为空）by-session 文件；**有效/未过期条目一律保留**；
   返回 `{removedFiles, prunedEntries}`。供写方 / `session_start` / GC 按需调用（库面能力，调用点由消费方接线）。
+- **跨进程 RMW 加锁**：所有 waiting 写路径（`writeWaitingEntry` / `removeWaitingEntries` /
+  `writeWaitingForSession` / `removeWaitingForSession` / `prunePidEnvelope` / `pruneBySessionDir`）都在
+  `<目标文件>.lock` 锁内做读-改-写。锁用 `openSync(..., "wx")` 排他创建，内容 `{token, pid, at}`；释放按 token
+  校验（不误删别人新拿到的锁）；陈旧锁（`at` 或 mtime 超过 **5s**）复核 token 后夺取；写入 token 后回读复核仍是自己（被并发回收者删除/替换则不视为持锁、不删别人 token 的锁，继续有限重试）；拿不到锁做有限重试
+  （默认 9 次重试、10ms 起退避），最终失败保留原信封、写方返回 `false` 并落 `kind:"waiting-lock-failed"` 审计。
+  `pruneWaiting` / `pruneBySessionDir` 不把 `.lock` 当信封，只回收陈旧锁、跳过活锁对应的文件。
+  锁参数可按次注入（`lockStaleMs` / `lockAttempts` / `lockRetryDelayMs`，见 `ContractOpts`）。
 
 ```js
 import { writeWaitingForSession, removeWaitingForSession, readWaitingEntriesForSession, pruneWaiting } from "pi-auto-core/contract";
@@ -130,7 +140,8 @@ pruneWaiting(autoRoot(), { now: Date.now() });
 ## 限制
 
 - 不做排程/清场（归 `pi-auto`、`pi-auto-timer`、`pi-auto-bg`、`pi-auto-lease` 各自的扩展面）；不注入消息（注入实现归 `pi-session-inject`）。
-- 跨扩展共享槽是**进程内**的（`globalThis[Symbol.for("pi.auto.runtime.v1")]`，形状 `{ waker, units, changeHandler?, changeListeners }`），不跨进程；跨进程投递归 `pi-mailbox`。
+- 跨扩展共享槽是**进程内**的（`globalThis[Symbol.for("pi.auto.runtime.v1")]`，形状 `{ waker, units, changeHandler?, changeListeners, sessionStartOwner?, reconcileOnceResults? }`），不跨进程；跨进程投递归 `pi-mailbox`。
+- `session_start` 的等待件对齐是**单一 owner**：pi-auto 初始化 claim，timer/bg 的 `session_start` 见到 owner 直接返回；未装 pi-auto 时 timer/bg 各自调用同一个 `reconcileWaitingUnits` 兜底（并写 `wait-adopted` 汇总审计）；timer+bg 同装无 owner 时两者都传 `once: event`，经共享槽按同一 event 对象去重只编排一次，新 event 照常执行。
 - 判活契约只读：`describeSession` / `sessionParked` 不写盘、零副作用，读不到/坏 JSON/身份对不上 fail-open。
 
 ## 排障

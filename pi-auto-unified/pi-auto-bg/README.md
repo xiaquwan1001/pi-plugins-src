@@ -15,6 +15,10 @@ pi install npm:pi-auto-bg
 `pi-auto-core` / `pi-plugin-kit` / `pi-session-inject` 作为依赖自动安装。可独立使用；若同时装了
 `pi-auto`，`auto_switch off/on` 会通过 `pi-auto-core` 的进程内 waiting port 撤掉/重装轮询。
 
+`session_start` 的等待件对齐：同装 `pi-auto` 时由它作为单一 owner 经 `pi-auto-core#reconcileWaitingUnits` 编排，
+本包只更新 local fallback 后直接返回；独立运行时本包也调用同一个 `reconcileWaitingUnits`（收养 / 清孤儿 / 刷新，
+并因此也写 `wait-adopted` 汇总审计；同装 `pi-auto-timer` 且无 owner 时同一 `session_start` event 对象经共享槽去重只编排一次）。
+
 ## 用法
 
 | 入口 | 作用 |

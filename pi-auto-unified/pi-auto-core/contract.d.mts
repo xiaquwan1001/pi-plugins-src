@@ -49,6 +49,10 @@ export interface PruneWaitingStats {
 export interface ContractOpts {
 	env?: NodeJS.ProcessEnv;
 	agentDir?: string;
+	/** waiting 信封文件锁的可注入参数（默认 5s 陈旧、9 次重试、10ms 退避）。 */
+	lockStaleMs?: number;
+	lockAttempts?: number;
+	lockRetryDelayMs?: number;
 }
 
 export interface DescribeSessionInput extends ContractOpts {
@@ -105,4 +109,4 @@ export declare function removeWaitingForSession(
 	sel?: { source?: string; ref?: string },
 	opts?: ContractOpts,
 ): boolean;
-export declare function pruneWaiting(root: string, options?: { now?: number }): PruneWaitingStats;
+export declare function pruneWaiting(root: string, options?: { now?: number; lockStaleMs?: number; lockAttempts?: number; lockRetryDelayMs?: number }): PruneWaitingStats;

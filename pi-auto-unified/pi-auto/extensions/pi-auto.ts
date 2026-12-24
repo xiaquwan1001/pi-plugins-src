@@ -20,8 +20,8 @@ import { injectUserMessage } from "pi-session-inject";
 import {
 	addWaitingChangeListener,
 	audit,
-	bgPruneAudit,
 	cancel,
+	claimSessionStartOwner,
 	clearAutoControl,
 	clearSharedWaker,
 	createWaker,
@@ -33,12 +33,12 @@ import {
 	offerSharedWaker,
 	pruneDeadSessionStates,
 	readState,
+	reconcileWaitingUnits,
+	releaseSessionStartOwner,
 	removeState,
 	sessionStartAudit,
 	sessionStartPolicy,
 	statePruneAudit,
-	timerPruneAudit,
-	waitAdoptedAudit,
 } from "pi-auto-core";
 import type { Waker, WaitScope } from "pi-auto-core";
 
@@ -77,6 +77,10 @@ interface BgPortLike {
 export default function (pi: ExtensionAPI) {
 	// 子代理 / async runner：无人值守语义不归它，直接不参与（也不留状态文件）
 	if (inChildProcess()) return;
+
+	// 等待件对齐（adopt/prune/reconcile/refresh）的唯一编排者：timer/bg 的 session_start 见到 owner 就让位。
+	const sessionStartOwner = { package: "pi-auto" };
+	claimSessionStartOwner(sessionStartOwner);
 
 	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
 	offerSharedWaker(ownWaker);
@@ -237,27 +241,13 @@ export default function (pi: ExtensionAPI) {
 		// 跨 /new / 交棒残留的待响错误轻推一律作废
 		rt.cancelNudge("session-start");
 		rt.resetErrorChain("session-start");
-		// fork / 交棒（new+parentSession）是同一段对话的分支：等待件改写成认领，才不会被当成「别人的」休眠。
-		if (policy === "adopt") {
-			const adoptedTimers = timerPort()?.adoptWaiting(reason) ?? 0;
-			const adoptedJobs = bgPort()?.adoptWaiting(reason) ?? 0;
-			const adoptedAudit = waitAdoptedAudit(reason, { timers: adoptedTimers, jobs: adoptedJobs }, now.cwd);
-			if (adoptedAudit) audit(adoptedAudit);
-		}
-		// 恢复磁盘上的计时器（跨 /new、/resume 与崩溃重启）；死进程的残留件顺手清掉
-		const pruned = timerPort()?.prune() ?? 0;
-		const timerPrune = timerPruneAudit(pruned, ctx.cwd);
-		if (timerPrune) audit(timerPrune);
-		timerPort()?.reconcile();
-		// 上次会话被 kill / 重启：bg 索引里的死条目与过期的 bg/<id>/ 目录已经没人收货了
-		const bgPruned = bgPort()?.prune() ?? { jobs: 0, dirs: 0 };
-		const bgPrune = bgPruneAudit(bgPruned, ctx.cwd);
-		if (bgPrune) audit(bgPrune);
+		// 等待件对齐走唯一入口（fork / 交棒收养 + 计时器 prune/reconcile + bg prune/refresh + 审计）；
+		// timer/bg 自己的 session_start 见到 owner 会直接返回，不重复编排。
+		reconcileWaitingUnits({ reason, policy, cwd: now.cwd });
 		// 死进程留下的 session-<pid>.json 无人回收（实测样本里绝大多数是死件）：起始时扫一次，跳过本进程。
 		const statePruned = pruneDeadSessionStates();
 		const statePrune = statePruneAudit(statePruned.removed, ctx.cwd);
 		if (statePrune) audit(statePrune);
-		bgPort()?.refresh();
 		// 等待件与开关已对齐：通知共享槽（底栏 / pi-auto-lease 心跳）按最新状态刷新（无等待件不建句柄）。
 		notifyWaitingChange();
 		// 到这里等待件与句柄都和磁盘对齐了（reload_runtime 是 terminate:true ⇒ 这一轮不会有 settle），
@@ -277,6 +267,7 @@ export default function (pi: ExtensionAPI) {
 		bgPort()?.dispose();
 		timerPort()?.dispose(event);
 		unsubscribeWaitingChange();
+		releaseSessionStartOwner(sessionStartOwner);
 		clearAutoControl(autoControl);
 		waker.dispose();
 		const state = rt.state;

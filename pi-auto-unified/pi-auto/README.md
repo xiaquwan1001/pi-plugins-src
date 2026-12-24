@@ -120,6 +120,13 @@ src/
 | `new` + `parentSession`（交棒 / 克隆） | **收养** | 从 0 起算 |
 | `new`（无血缘） | **休眠**（不删、不 arm、不 fire，`timer-dormant` 审计 + `auto_timer list` 可见） | 归零，开关回默认 |
 
+`session_start` 的等待件对齐（adopt / prune / reconcile / refresh 与审计）由本包作为**单一 owner** 编排：
+初始化时 `claimSessionStartOwner`，`session_start` 调 `pi-auto-core` 的 `reconcileWaitingUnits({reason, policy, cwd: now.cwd})`
+（`timer-prune` 的 `cwd` 取运行时状态 `now.cwd`，正常同 `ctx.cwd`、stale ctx 下更安全），`session_shutdown` 按 token
+`releaseSessionStartOwner`。`pi-auto-timer` / `pi-auto-bg` 的 `session_start` 见到 owner 直接返回（只保留各自的 local fallback
+更新），因此同装时不会双跑、不会重复审计；未装本包时它们各自调用同一个入口兜底（独立 timer/bg 现在也写 `wait-adopted`
+汇总审计；同一 `session_start` event 对象经共享槽 `once` 去重，timer+bg 同装也只编排一次）。
+
 `/handoff-new` 在宿主里报的是 `reason:"new"`，与人类 `/new` 的唯一区别是会话头的 `parentSession` —— 判据看它，
 不看交接文件。`session_shutdown` 只在 `reason="quit"` 时删状态文件 —— 否则 `off` 之后 `/reload` 会因为文件
 没了而静默变回 on。
@@ -333,7 +340,7 @@ pi install npm:pi-auto-unattended
 ## 验证
 
 ```bash
-npm test          # node --test：146 个用例（投递/开关/交接/brief/计时器/夜间/后台命令/reload 后对齐/交棒确认/会话归属/结构不变量/错误轻推判据与预算）
+npm test          # node --test：151 个用例（投递/开关/交接/brief/计时器/夜间/后台命令/reload 后对齐/交棒确认/会话归属/session_start owner/结构不变量/错误轻推判据与预算）
 npm run check     # 入口 import 冒烟
 npm run validate  # test + check + npm pack --dry-run
 ```

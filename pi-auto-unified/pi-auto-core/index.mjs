@@ -7,7 +7,8 @@
  *   - 进程内投递（`createWaker` / 合并窗口）与定时句柄（`once`/`every`/`cancel`/`guard`）
  *   - 只读判活契约（`AUTO_API_VERSION=3` / `describeSession` / `sessionParked`，见 `contract.mjs`）
  *   - 跨扩展共享槽（共享 waker、waiting port、等待件变化监听多播 + 旧 changeHandler 兼容），供各独立扩展在同一进程内协作。
- *   - `session_start` 的共享纯函数（策略判定 / 收养计划 / 审计载荷拼装，见 `src/session-start.mjs`）。
+ *   - `session_start` 的共享纯函数（策略判定 / 收养计划 / 审计载荷拼装，见 `src/session-start.mjs`）与
+ *     等待件对齐单一入口 `reconcileWaitingUnits`（见 `src/reconcile.mjs`）。
  */
 export {
 	agentDir,
@@ -41,6 +42,7 @@ export { coalesceMs, createWaker, mergeWakes } from "./src/wake.mjs";
 export { cancel, every, guard, once, unref } from "./src/schedule.mjs";
 export { parseAfter } from "./src/duration.mjs";
 export { inheritPolicyFor, parentSessionOf } from "./src/session-policy.mjs";
+export { reconcileWaitingUnits } from "./src/reconcile.mjs";
 export {
 	bgAdoptedAudit,
 	bgPruneAudit,
@@ -54,6 +56,7 @@ export {
 } from "./src/session-start.mjs";
 export {
 	addWaitingChangeListener,
+	claimSessionStartOwner,
 	clearAutoControl,
 	clearSharedWaker,
 	clearWaitingChangeHandler,
@@ -62,10 +65,12 @@ export {
 	getAutoControl,
 	getSharedWaker,
 	getWaitingUnit,
+	hasSessionStartOwner,
 	notifyWaitingChange,
 	offerAutoControl,
 	offerSharedWaker,
 	registerWaitingUnit,
+	releaseSessionStartOwner,
 	removeWaitingChangeListener,
 	setWaitingChangeHandler,
 } from "./src/ports.mjs";

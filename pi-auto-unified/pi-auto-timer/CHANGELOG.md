@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.2.2 — 2026-12-24（P1-4 session_start 单一 owner 让位）
+
+- `session_start` 保留 local fallback 更新后，见到 `hasSessionStartOwner()` 直接返回（同装 pi-auto 时由 pi-auto 单一 owner 编排，不重复 adopt/prune/审计）；无 owner（独立运行）改调 `pi-auto-core#reconcileWaitingUnits({reason, policy, cwd: ctx.cwd, once: event})`（同序同审计，不再保留本地重复编排/审计代码；因走统一入口，独立运行现在也会写 `wait-adopted` 汇总审计，只计已装的 timer unit；同装 pi-auto-bg 且无 owner 时同一 session_start event 对象经共享槽去重只编排一次，新 event 照常执行）。
+- 依赖 `pi-auto-core` 抬到 `^0.4.1`；用例 27 未变。
+
 ## 0.2.1 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0；版本漂移修复）
 
 - 依赖 `pi-auto-core` 由 `^0.2.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。

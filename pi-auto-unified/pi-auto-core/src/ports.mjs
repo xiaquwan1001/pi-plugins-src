@@ -6,13 +6,27 @@
  *   - change listeners / legacy change handler：等待件变化 → pi-auto 刷底栏 + pi-auto-lease 续 lease；
  *     `changeListeners` 多播（逐个隔离抛错），旧 `changeHandler` 字段保留兼容。
  *   - auto control：pi-auto 注册会话控制面（清 keepAlive 等），供同进程其他扩展（pi-agent-handoff 失败分支）用。
+ *   - session_start owner：pi-auto 声明自己是等待件对齐（adopt/prune/reconcile/refresh）的唯一编排者，
+ *     timer/bg 的 session_start 见到 owner 就跳过自己的兜底编排，避免重复执行与重复审计。
+ *   - reconcile 去重：无 owner 时 timer/bg 同装会把同一个 session_start event 对象传给
+ *     `reconcileWaitingUnits({ once: event })`；共享槽用 WeakMap 缓存每个 event 对象的结果，只编排一次。
  * 槽挂 `globalThis[Symbol.for(...)]`：从 npm 装的各包各带一份 core 副本时也能共享同一份。
  */
 const AUTO_SHARED_SLOT = Symbol.for("pi.auto.runtime.v1");
 
 function slot() {
 	const g = globalThis;
-	if (!g[AUTO_SHARED_SLOT]) g[AUTO_SHARED_SLOT] = { waker: undefined, units: {}, changeHandler: undefined, changeListeners: [], autoControl: undefined };
+	if (!g[AUTO_SHARED_SLOT]) {
+		g[AUTO_SHARED_SLOT] = {
+			waker: undefined,
+			units: {},
+			changeHandler: undefined,
+			changeListeners: [],
+			autoControl: undefined,
+			sessionStartOwner: undefined,
+			reconcileOnceResults: new WeakMap(),
+		};
+	}
 	return g[AUTO_SHARED_SLOT];
 }
 
@@ -49,7 +63,7 @@ export function getWaitingUnit(kind) {
 
 export function clearWaitingUnit(kind, unit) {
 	const s = slot();
-	if (s.units[kind] === unit) delete s.units[kind];
+	if (!unit || s.units[kind] === unit) delete s.units[kind];
 }
 
 export function setWaitingChangeHandler(handler) {
@@ -91,6 +105,40 @@ export function getAutoControl() {
 export function clearAutoControl(control) {
 	const s = slot();
 	if (!control || s.autoControl === control) s.autoControl = undefined;
+}
+
+/** pi-auto 在扩展初始化时声明 session_start 编排 owner（可传任意 token；释放时按 token 校验）。 */
+export function claimSessionStartOwner(owner) {
+	slot().sessionStartOwner = owner;
+	return true;
+}
+
+/** 是否已有 session_start 编排 owner（timer/bg 的 session_start 兜底据此让位）。 */
+export function hasSessionStartOwner() {
+	return Boolean(slot().sessionStartOwner);
+}
+
+/** 释放 owner：不传 token 强制清；传 token 只清自己那一份（不误清新实例的 claim）。 */
+export function releaseSessionStartOwner(owner) {
+	const s = slot();
+	if (!owner || s.sessionStartOwner === owner) s.sessionStartOwner = undefined;
+}
+
+/** 共享槽里的 once 结果缓存（跨 npm 副本按 event 对象共享；缺省懒建以兼容旧槽形状）。 */
+function reconcileOnceMap() {
+	const s = slot();
+	if (!(s.reconcileOnceResults instanceof WeakMap)) s.reconcileOnceResults = new WeakMap();
+	return s.reconcileOnceResults;
+}
+
+/** 取同一 session_start event 对象上次已执行的结果（没有返回 undefined）。 */
+export function getReconcileOnceResult(event) {
+	return reconcileOnceMap().get(event);
+}
+
+/** 记录同一 session_start event 对象的执行结果，供后续同 event 调用直接返回。 */
+export function setReconcileOnceResult(event, result) {
+	reconcileOnceMap().set(event, result);
 }
 
 export function notifyWaitingChange() {

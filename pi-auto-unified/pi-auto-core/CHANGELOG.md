@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.4.1 — 2026-12-24（P1-1 waiting 信封跨进程锁 + P1-4 session_start 单一 owner/单一入口）
+
+- **P1-1 waiting RMW 加锁**：新增 `src/waiting-lock.mjs`（`<file>.lock`，`wx` 排他创建、token 校验释放、陈旧锁 5s 复核 token 后夺取、写入 token 后回读复核仍是自己（被并发回收者删除/替换则不视为持锁、不删别人 token 的锁，继续有限重试）、默认 9 次重试/10ms 起退避、失败保留原信封写方返回 `false` + 落 `kind:"waiting-lock-failed"` 审计）；`writeWaitingEntry` / `removeWaitingEntries` / `writeWaitingForSession` / `removeWaitingForSession` / `prunePidEnvelope` / `pruneBySessionDir` 全部 RMW 写路径进锁；`pruneWaiting` / `pruneBySessionDir` 不把 `.lock` 当信封，回收陈旧锁、跳过活锁。`ContractOpts` 增加锁参数（`lockStaleMs` / `lockAttempts` / `lockRetryDelayMs`）。新增 `test/waiting-lock.test.mjs` 6 例（跨进程并发不丢条目/活锁阴控/陈旧锁正控/token 释放/TOCTOU 写后复核/prune 锁处理）。
+- **P1-4 session_start 单一 owner + 单一入口**：新增 `src/reconcile.mjs#reconcileWaitingUnits({reason, policy, cwd, once})`（adopt timer→bg、audit wait-adopted、timer prune/audit/reconcile、bg prune/audit/refresh；审计 kind/字段/顺序与各扩展原内联版一致，差异：独立运行 timer/bg 兜底经统一入口也会落 `wait-adopted` 汇总审计、pi-auto 入口 `timer-prune` 的 `cwd` 取运行时状态 `now.cwd`（正常同 `ctx.cwd`，stale ctx 下更安全）；unit 缺失安全跳过）；`once` 传 session_start event 对象时经共享槽 WeakMap 去重并缓存结果（timer/bg 同装无 owner 时只编排一次，新 event 照常执行，缺省不去重）。`ports.mjs` 共享槽新增 `sessionStartOwner` + `claimSessionStartOwner` / `hasSessionStartOwner` / `releaseSessionStartOwner`（按 token 校验，不误清新实例 claim）与 `reconcileOnceResults`；`clearWaitingUnit` 支持不传 unit 强制清；`index.mjs` / `index.d.mts` 同步导出。新增 `test/reconcile.test.mjs` 5 例（调用序列/审计顺序/once 去重/缺 unit 安全/owner token）。
+- **用例**：`pi-auto-core` 31 → 42。
+- 发布状态：本地 `0.4.1` 待父会话发布（在 0.4.0 待发批次之上；npm 仍 0.3.0）；消费方 pi-auto 7.5.3 / pi-auto-timer 0.2.2 / pi-auto-bg 0.2.2 同步把依赖范围抬到 `^0.4.1`。`AUTO_API_VERSION` / `CORE_API_VERSION` 保持 3。
+
 ## 0.4.0（待父会话发布；npm 仍 0.3.0）— 2026-12-20（Q1/Q4/Q6：waiting 双轨 by-session + null-deadline 30min + 读剪枝 + pruneWaiting + 词表收窄）
 - **session_start 纯函数下沉（additive）**：新增 `src/session-start.mjs`（`sessionStartPolicy` / `planAdoptWaiting` / `sessionStartAudit` / `waitAdoptedAudit` / `timerAdoptedAudit` / `bgAdoptedAudit` / `timerPruneAudit` / `bgPruneAudit` / `statePruneAudit`），`index.mjs`/`index.d.mts` 同步导出；pi-auto / pi-auto-timer / pi-auto-bg 改调，审计载荷字段与顺序不变；用例 27→31。
 

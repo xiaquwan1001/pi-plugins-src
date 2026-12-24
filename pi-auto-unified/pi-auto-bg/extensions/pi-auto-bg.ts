@@ -10,16 +10,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { injectUserMessage } from "pi-session-inject";
 import {
-	audit,
-	bgPruneAudit,
 	clearSharedWaker,
 	clearWaitingUnit,
 	createSessionScope,
 	createSharedWake,
 	createWaker,
 	getSharedWaker,
+	hasSessionStartOwner,
 	notifyWaitingChange,
 	offerSharedWaker,
+	reconcileWaitingUnits,
 	registerWaitingUnit,
 	sessionStartPolicy,
 } from "pi-auto-core";
@@ -42,11 +42,10 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			/* 旧 ctx/stale 场景：沿用已有兜底 */
 		}
+		if (hasSessionStartOwner()) return;
 		const { reason, policy } = sessionStartPolicy(event, ctx);
-		if (policy === "adopt") bg.adoptWaiting(reason);
-		const pruneAudit = bgPruneAudit(bg.prune(), ctx.cwd);
-		if (pruneAudit) audit(pruneAudit);
-		bg.refresh();
+		// once: event —— 同进程另装 pi-auto-timer（同样无 owner）时同一次事件只编排一次。
+		reconcileWaitingUnits({ reason, policy, cwd: ctx.cwd, once: event });
 	});
 
 	pi.on("session_shutdown", async () => {

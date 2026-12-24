@@ -72,6 +72,10 @@ export interface PruneWaitingStats {
 export interface ContractOpts {
 	env?: NodeJS.ProcessEnv;
 	agentDir?: string;
+	/** waiting 信封文件锁的可注入参数（默认 5s 陈旧、9 次重试、10ms 退避）。 */
+	lockStaleMs?: number;
+	lockAttempts?: number;
+	lockRetryDelayMs?: number;
 }
 
 export interface DescribeSessionInput extends ContractOpts {
@@ -178,14 +182,31 @@ export function bgAdoptedAudit(by: string, ids: string[], sessionId: string): Re
 export function timerPruneAudit(removed: number, cwd: string): Record<string, unknown> | null;
 export function bgPruneAudit(pruned?: { jobs?: number; dirs?: number }, cwd?: string): Record<string, unknown> | null;
 export function statePruneAudit(removed: number, cwd: string): Record<string, unknown> | null;
+export interface ReconcileWaitingUnitsInput {
+	reason?: string;
+	policy?: InheritPolicy;
+	cwd?: string;
+	/** 按 session_start event 对象去重：同一对象只执行一次并返回上次结果（跨 core 副本经共享槽 WeakMap 共享）；缺省不去重。 */
+	once?: object | null;
+}
+export interface ReconcileWaitingUnitsResult {
+	adoptedTimers: number;
+	adoptedJobs: number;
+	timerPruned: number;
+	bgPruned: { jobs: number; dirs: number };
+}
+export function reconcileWaitingUnits(input?: ReconcileWaitingUnitsInput): ReconcileWaitingUnitsResult;
 
+export function claimSessionStartOwner(owner: unknown): boolean;
+export function hasSessionStartOwner(): boolean;
+export function releaseSessionStartOwner(owner?: unknown): void;
 export function offerSharedWaker(waker: Waker): void;
 export function getSharedWaker(): Waker | undefined;
 export function clearSharedWaker(waker?: Waker): void;
 export function createSharedWake(ownWaker: Waker): (message: WakeMessage) => void;
 export function registerWaitingUnit(kind: string, unit: unknown): void;
 export function getWaitingUnit(kind: string): unknown;
-export function clearWaitingUnit(kind: string, unit: unknown): void;
+export function clearWaitingUnit(kind: string, unit?: unknown): void;
 export function setWaitingChangeHandler(handler: (() => void) | undefined): void;
 export function clearWaitingChangeHandler(handler?: () => void): void;
 export function addWaitingChangeListener(handler: () => void): () => void;
@@ -227,4 +248,4 @@ export function removeWaitingEntries(sel: { pid: number; sessionId: string; sour
 export function resolveSessionPid(sessionId: string, opts?: ContractOpts): number | undefined;
 export function writeWaitingForSession(sessionId: string, entry: { source: string; since?: string; deadline?: string | null; ref: string }, opts?: ContractOpts): boolean;
 export function removeWaitingForSession(sessionId: string, sel?: { source?: string; ref?: string }, opts?: ContractOpts): boolean;
-export function pruneWaiting(root: string, options?: { now?: number }): PruneWaitingStats;
+export function pruneWaiting(root: string, options?: { now?: number; lockStaleMs?: number; lockAttempts?: number; lockRetryDelayMs?: number }): PruneWaitingStats;

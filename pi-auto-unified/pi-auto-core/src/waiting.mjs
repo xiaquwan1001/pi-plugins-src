@@ -19,6 +19,7 @@ import { procStart, readJson, writeJsonAtomic } from "pi-plugin-kit";
 
 import { autoRoot } from "./paths.mjs";
 import { notifyWaitingChange } from "./ports.mjs";
+import { reclaimStaleLockFile, withWaitingLock } from "./waiting-lock.mjs";
 
 /** 产品词表：`subagent` 已移除（不再产出，也不再被接受；hub 读侧仍容错旧源输入）。 */
 export const WAITING_SOURCES = ["mailbox", "taskboard"];
@@ -280,12 +281,15 @@ export function writeWaitingEntry(entry, opts = {}) {
 		ref: entry.ref,
 	});
 	if (!normalized) return false;
-	const envelope = loadOrNew(pid, sessionId, opts);
-	const key = keyOf(normalized);
-	const index = envelope.entries.findIndex((old) => keyOf(old) === key);
-	if (index >= 0) envelope.entries[index] = normalized;
-	else envelope.entries.push(normalized);
-	return saveEnvelope(envelope, opts);
+	const result = withWaitingLock(waitingPath(pid, opts), opts, "writeWaitingEntry", () => {
+		const envelope = loadOrNew(pid, sessionId, opts);
+		const key = keyOf(normalized);
+		const index = envelope.entries.findIndex((old) => keyOf(old) === key);
+		if (index >= 0) envelope.entries[index] = normalized;
+		else envelope.entries.push(normalized);
+		return saveEnvelope(envelope, opts);
+	});
+	return result.locked ? Boolean(result.value) : false;
 }
 
 /**
@@ -296,12 +300,15 @@ export function removeWaitingEntries(sel, opts = {}) {
 	const pid = Number(sel?.pid);
 	const sessionId = typeof sel?.sessionId === "string" ? sel.sessionId.trim() : "";
 	if (!Number.isInteger(pid) || pid <= 0 || !sessionId) return false;
-	const env = readWaitingEnvelope(pid, opts);
-	if (!env || env.sessionId !== sessionId) return false;
-	const before = env.entries.length;
-	env.entries = filterRemoved(env.entries, sel);
-	if (env.entries.length === before) return false;
-	return saveEnvelope(env, opts);
+	const result = withWaitingLock(waitingPath(pid, opts), opts, "removeWaitingEntries", () => {
+		const env = readWaitingEnvelope(pid, opts);
+		if (!env || env.sessionId !== sessionId) return false;
+		const before = env.entries.length;
+		env.entries = filterRemoved(env.entries, sel);
+		if (env.entries.length === before) return false;
+		return saveEnvelope(env, opts);
+	});
+	return result.locked ? Boolean(result.value) : false;
 }
 
 /** 按 sel（可选 source/ref）筛掉命中条目；不给 source/ref = 全清。 */
@@ -317,12 +324,17 @@ function filterRemoved(entries, sel) {
 function removeBySessionEntries(sessionId, sel, opts) {
 	const id = bySessionFileId(sessionId);
 	if (!id) return false;
-	const envelope = readWaitingBySessionEnvelope(id, opts);
-	if (!envelope) return false;
-	const before = envelope.entries.length;
-	envelope.entries = filterRemoved(envelope.entries, sel);
-	if (envelope.entries.length === before) return false;
-	return saveBySessionEnvelope(envelope, opts);
+	const file = waitingBySessionPath(id, opts);
+	if (!file) return false;
+	const result = withWaitingLock(file, opts, "removeWaitingForSession", () => {
+		const envelope = readWaitingBySessionEnvelope(id, opts);
+		if (!envelope) return false;
+		const before = envelope.entries.length;
+		envelope.entries = filterRemoved(envelope.entries, sel);
+		if (envelope.entries.length === before) return false;
+		return saveBySessionEnvelope(envelope, opts);
+	});
+	return result.locked ? Boolean(result.value) : false;
 }
 
 /** 清掉某会话的 waiting 文件条目（不方便给 pid 时先按 session 查在线状态文件解析 pid）。 */
@@ -363,12 +375,19 @@ export function writeWaitingForSession(sessionId, entry, opts = {}) {
 		ref: entry?.ref,
 	});
 	if (!normalized) return false;
-	const envelope = loadOrNewBySession(id, opts);
-	const key = keyOf(normalized);
-	const index = envelope.entries.findIndex((old) => keyOf(old) === key);
-	if (index >= 0) envelope.entries[index] = normalized;
-	else envelope.entries.push(normalized);
-	const bySessionOk = saveBySessionEnvelope(envelope, opts);
+	const bySessionFile = waitingBySessionPath(id, opts);
+	if (!bySessionFile) return false;
+	// by-session 与 pid 投影各自在锁内完成（先释放 by-session 锁再拿 pid 锁，避免嵌套死锁）。
+	const bySessionResult = withWaitingLock(bySessionFile, opts, "writeWaitingForSession", () => {
+		const envelope = loadOrNewBySession(id, opts);
+		const key = keyOf(normalized);
+		const index = envelope.entries.findIndex((old) => keyOf(old) === key);
+		if (index >= 0) envelope.entries[index] = normalized;
+		else envelope.entries.push(normalized);
+		return saveBySessionEnvelope(envelope, opts);
+	});
+	if (!bySessionResult.locked) return false;
+	const bySessionOk = Boolean(bySessionResult.value);
 	const pid = resolveSessionPid(id, opts);
 	if (!pid) return bySessionOk;
 	const pidOk = writeWaitingEntry({ ...normalized, pid, sessionId: id }, opts);
@@ -395,51 +414,13 @@ function unlinkQuietly(file) {
 }
 
 /** pid 死信封清理：坏 JSON / pid 不匹配 / procStart 不匹配 ⇒ 删文件；否则剪掉过期条目并回写。 */
-function prunePidEnvelope(pid, file, now, stats) {
-	const disk = readJson(file);
-	const dead = !disk || typeof disk !== "object" || Array.isArray(disk) || Number(disk.pid) !== pid || !holderMatches(pid, disk.procStart);
-	if (dead) {
-		if (unlinkQuietly(file)) stats.removedFiles += 1;
-		return;
-	}
-	const raw = Array.isArray(disk.entries) ? disk.entries : [];
-	const kept = validExpectWake(
-		raw.map(normalizeEntry).filter(Boolean),
-		now,
-	);
-	const dropped = raw.length - kept.length;
-	if (dropped === 0) return;
-	stats.prunedEntries += dropped;
-	writeJsonAtomic(
-		file,
-		{
-			contractVersion: Number(disk.contractVersion) || WAITING_CONTRACT_VERSION,
-			pid,
-			...(typeof disk.procStart === "string" ? { procStart: disk.procStart } : {}),
-			sessionId: typeof disk.sessionId === "string" ? disk.sessionId : "",
-			entries: kept,
-		},
-		{ compact: true, mode: 0o600 },
-	);
-}
-
-/** by-session 目录清理：坏 JSON / sessionId 不符 / 空（或剪完为空）⇒ 删文件；否则剪掉过期条目并回写。 */
-function pruneBySessionDir(dir, now, stats) {
-	let names = [];
-	try {
-		names = fs.readdirSync(dir);
-	} catch {
-		return;
-	}
-	for (const name of names) {
-		if (!name.endsWith(".json")) continue;
-		const sid = name.slice(0, -".json".length);
-		const file = path.join(dir, name);
+function prunePidEnvelope(pid, file, now, stats, lockOpts) {
+	withWaitingLock(file, lockOpts, "pruneWaiting", () => {
 		const disk = readJson(file);
-		const live = disk && typeof disk === "object" && !Array.isArray(disk) && disk.sessionId === sid;
-		if (!live) {
+		const dead = !disk || typeof disk !== "object" || Array.isArray(disk) || Number(disk.pid) !== pid || !holderMatches(pid, disk.procStart);
+		if (dead) {
 			if (unlinkQuietly(file)) stats.removedFiles += 1;
-			continue;
+			return;
 		}
 		const raw = Array.isArray(disk.entries) ? disk.entries : [];
 		const kept = validExpectWake(
@@ -447,16 +428,63 @@ function pruneBySessionDir(dir, now, stats) {
 			now,
 		);
 		const dropped = raw.length - kept.length;
-		if (kept.length === 0) {
-			if (unlinkQuietly(file)) {
-				stats.removedFiles += 1;
-				stats.prunedEntries += dropped;
-			}
+		if (dropped === 0) return;
+		stats.prunedEntries += dropped;
+		writeJsonAtomic(
+			file,
+			{
+				contractVersion: Number(disk.contractVersion) || WAITING_CONTRACT_VERSION,
+				pid,
+				...(typeof disk.procStart === "string" ? { procStart: disk.procStart } : {}),
+				sessionId: typeof disk.sessionId === "string" ? disk.sessionId : "",
+				entries: kept,
+			},
+			{ compact: true, mode: 0o600 },
+		);
+	});
+}
+
+/** by-session 目录清理：坏 JSON / sessionId 不符 / 空（或剪完为空）⇒ 删文件；否则剪掉过期条目并回写。 */
+function pruneBySessionDir(dir, now, stats, lockOpts) {
+	let names = [];
+	try {
+		names = fs.readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		// `.lock` 不是信封：只回收陈旧锁，别的交给持有者。
+		if (name.endsWith(".lock")) {
+			reclaimStaleLockFile(path.join(dir, name), lockOpts);
 			continue;
 		}
-		if (dropped === 0) continue;
-		stats.prunedEntries += dropped;
-		writeJsonAtomic(file, { contractVersion: Number(disk.contractVersion) || WAITING_CONTRACT_VERSION, sessionId: sid, entries: kept }, { compact: true, mode: 0o600 });
+		if (!name.endsWith(".json")) continue;
+		const sid = name.slice(0, -".json".length);
+		const file = path.join(dir, name);
+		withWaitingLock(file, lockOpts, "pruneWaiting", () => {
+			const disk = readJson(file);
+			const live = disk && typeof disk === "object" && !Array.isArray(disk) && disk.sessionId === sid;
+			if (!live) {
+				if (unlinkQuietly(file)) stats.removedFiles += 1;
+				return;
+			}
+			const raw = Array.isArray(disk.entries) ? disk.entries : [];
+			const kept = validExpectWake(
+				raw.map(normalizeEntry).filter(Boolean),
+				now,
+			);
+			const dropped = raw.length - kept.length;
+			if (kept.length === 0) {
+				if (unlinkQuietly(file)) {
+					stats.removedFiles += 1;
+					stats.prunedEntries += dropped;
+				}
+				return;
+			}
+			if (dropped === 0) return;
+			stats.prunedEntries += dropped;
+			writeJsonAtomic(file, { contractVersion: Number(disk.contractVersion) || WAITING_CONTRACT_VERSION, sessionId: sid, entries: kept }, { compact: true, mode: 0o600 });
+		});
 	}
 }
 
@@ -470,9 +498,10 @@ function pruneBySessionDir(dir, now, stats) {
  * @param {{now?: number}} [options]
  * @returns {{removedFiles: number, prunedEntries: number}}
  */
-export function pruneWaiting(root, { now = Date.now() } = {}) {
+export function pruneWaiting(root, { now = Date.now(), lockStaleMs, lockAttempts, lockRetryDelayMs } = {}) {
 	const stats = { removedFiles: 0, prunedEntries: 0 };
 	if (typeof root !== "string" || !root) return stats;
+	const lockOpts = { lockStaleMs, lockAttempts, lockRetryDelayMs };
 	const base = path.join(root, "waiting");
 	let names = [];
 	try {
@@ -481,11 +510,15 @@ export function pruneWaiting(root, { now = Date.now() } = {}) {
 		return stats;
 	}
 	for (const name of names) {
-		if (/^\d+\.json$/.test(name)) {
-			prunePidEnvelope(Number(name.slice(0, -".json".length)), path.join(base, name), now, stats);
+		if (name.endsWith(".lock")) {
+			reclaimStaleLockFile(path.join(base, name), lockOpts);
 			continue;
 		}
-		if (name === "by-session") pruneBySessionDir(path.join(base, name), now, stats);
+		if (/^\d+\.json$/.test(name)) {
+			prunePidEnvelope(Number(name.slice(0, -".json".length)), path.join(base, name), now, stats, lockOpts);
+			continue;
+		}
+		if (name === "by-session") pruneBySessionDir(path.join(base, name), now, stats, lockOpts);
 	}
 	if (stats.removedFiles > 0 || stats.prunedEntries > 0) notifyChange();
 	return stats;
