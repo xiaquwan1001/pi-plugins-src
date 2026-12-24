@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.6.2 — 2026-12-24（跨项目任务泄露修复）
+
+- CLI `main` 缺省作用域钉在当前 `process.cwd()`：`taskboard brief/list/claim` 直跑不再落到全库各板。
+- core 防御跨项目泄露：`listTasks`/`brief`/`claimTask`/`rotateTasks` 缺 `board` 且缺 `cwd` 时返回 `invalid-scope`（显式 task id claim 不受限）；新增回归用例证明 A/B 项目互相看不见。
+
 ## 0.6.1 — 2026-12-24（next marker 根委托 pi-auto-core）
 
 - `src/paths.mjs#nextMarkerDir` 改为委托 pi-auto-core 的 `nextMarkerRoot`（默认） / `autoRoot({env})+/next`（显式 env），不再手拼 `state/auto/next`，认 `PI_AUTO_AGENT_STATE`。
