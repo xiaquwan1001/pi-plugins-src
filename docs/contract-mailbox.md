@@ -13,8 +13,7 @@
 ## 0. 信箱根（唯一解析口径）
 
 **`<root>` = 信箱根**，默认 `~/.pi/agent/mailbox`（下面优先级表最后一行）；可用 `PI_MAILBOX_DIR` 改。
-**本文所有路径均相对 `<root>`**，下文一律写成 `<root>/…`（例：`<root>/logs/error.log` 就是
-`~/.pi/agent/mailbox/logs/error.log`）。
+**本文所有路径均相对 `<root>`**，下文一律写成 `<root>/…`。
 
 ```
 PI_MAILBOX_DIR          # 唯一正式名（优先）
@@ -80,11 +79,10 @@ PI_MAILBOX_DIR          # 唯一正式名（优先）
 3. 都没有 ⇒ `labels: []`（不写字段）。
 
 规范化：`trim` + 全小写；形状 `^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$`（总长 ≤64）。`ns` **不强制枚举**
-（`repo` / `lane` / `role` / `boot` 是惯用名，未知 ns 照样匹配）。非法条目**逐条丢弃**并记一行
-`<root>/logs/error.log`（`where:"labels"`，带 `source` / `dropped` / `kept`）—— 不阻断写名册；设了条数上限时截断、
-多出来的同样记进 `dropped`。同一份坏标签的日志只在解析结果变化时记一次（writer 扩展的 15s 心跳每拍都会重跑）。
-`<cwd>/.pi/mailbox-target` 只读前 **64KiB**（超限截断到最后一整行，并记一次 `where:"labels"` 的
-`error.log`，带 `truncated:true` / `maxBytes`）：心跳 15s 现读一次，不设上限就是周期性重复解析大文件。
+（`repo` / `lane` / `role` / `boot` 是惯用名，未知 ns 照样匹配）。非法条目**逐条丢弃**——不阻断写名册；
+设了条数上限时截断、超出的同样丢弃。
+`<cwd>/.pi/mailbox-target` 只读前 **64KiB**（超限截断到最后一整行）：心跳 15s 现读一次，
+不设上限就是周期性重复解析大文件。
 
 boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不到项目文件 ⇒ **只认 env**：
 启动器给它注入 `PI_MAILBOX_LABELS=boot:hub-boot,role:hub` 之后，`--to boot:hub-boot` / `--to-role hub`

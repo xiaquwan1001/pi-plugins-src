@@ -167,8 +167,8 @@ mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳�
 
 **可寻址名字（`labels`）**：名册里的 `labels` 来自 `PI_MAILBOX_LABELS`（逗号分隔，启动器注入，**覆盖**下面的文件）
 > `<cwd>/.pi/mailbox-target`（一行一条，`#` 注释）。形状 `<ns>:<value>`（`repo:` / `lane:` / `role:` / `boot:` 是
-惯用名，未知 ns 照样匹配），条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃并记 `logs/error.log`（`where:"labels"`）。
-标签文件默认全读；设 `PI_MAILBOX_LABELS_FILE_MAX_BYTES` 才截断并记一次 error.log。
+惯用名，未知 ns 照样匹配），条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃。
+标签文件默认全读；设 `PI_MAILBOX_LABELS_FILE_MAX_BYTES` 才截断。
 
 **收件实例指纹**：写方默认 `--pin` 给件盖 `toPid` / `toSessionId` / `toLabel`，读方在**过期判断之前**校验，
 不属于本实例的件改名 `.wrong-recipient` 并记 `logs/dropped.log`（`reason: wrong-pid | wrong-instance | not-for-me`）。
@@ -243,8 +243,8 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
   活着的慢投递只在超 3× stale 时放回。
 - **名册里看不到目标会话**：只在有 UI 的会话（`tui` / `rpc`）留名册，`pi -p` / `json` 不留；
   子代理进程默认不加载 ambient 扩展。`mailbox-send --list`（`--json`）看在线、busy、cwd、labels。
-- **内部异常**：`error.log`（`where` 字段标位置，如 `tick` / `session_start` / `writePresence`）、`teardown.log`、
-  `presence.log` —— 异常一律吞掉，不影响会话本身。
+- **内部异常**：`error.log`（`where` 字段标位置，如 `tick` / `session_start`）—— 异常一律吞掉，
+  不影响会话本身。
 - **跨仓契约自检**：`node tests/contracts/contract-check.mjs`（0 PASS / 1 FAIL / 77 SKIP，必须在 pi-plugins 检出里跑）。
 - 已知限制：见上一节「边界」。
 
@@ -268,7 +268,7 @@ npm test   # node --test 'test/*.test.mjs'
 `docs/contract-mailbox.md` 里的 4 份 `mailboxRoot()`、`pi-auto` 路径口径/不自写信箱/单元分层、wechat vendor 版本/探针、
 handoff auto 前置判据、write-guard 截断兜底、registry `npm:` 段 ↔ package.json（C25）、CI matrix ↔ workspaces（C26）、
 名册扫描双实现行为同式（C27）、名册读取入口唯一（C28）
-—— C1–C34 共 34 条跨仓不变量由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
+—— C1–C37（C37 仅在兄弟仓 fixture 目录存在时注册）由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
 临时目录一律 `mkdtemp`）：
 
 ```bash
