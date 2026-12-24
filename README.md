@@ -31,7 +31,7 @@ bash scripts/check-release-face.sh --offline                # 发布面自检（
 
 ## 加载顺序（谁在真正生效，refresh 时现读）
 
-1. `settings.json` 的 `packages`（19）：`npm:@pi-archimedes/sudo`、`git:github.com/nicobailon/pi-subagents`、`npm:pi-context-readout`、`npm:pi-agent-handoff`、`npm:pi-auto-unattended`、`npm:pi-undo-stack`、`npm:pi-mailbox`、`npm:pi-web-search-local`、`npm:pi-file-write-guard`、`npm:pi-session-integrity`、`npm:pi-peer-agent`、`npm:pi-session-registry`、`npm:pi-auto-timer`、`npm:pi-auto-bg`、`npm:pi-auto-boot`、`npm:pi-auto-lease`、`npm:pi-pool-signal`、`npm:pi-bash-timeout-guard`、`npm:pi-taskboard`（版本不写死：本机已装看 `pi list`）
+1. `settings.json` 的 `packages`（16）：`npm:@pi-archimedes/sudo`、`git:github.com/nicobailon/pi-subagents`、`npm:pi-context-readout`、`npm:pi-agent-handoff`、`npm:pi-auto-unattended`、`npm:pi-undo-stack`、`npm:pi-mailbox`、`npm:pi-web-search-local`、`npm:pi-file-write-guard`、`npm:pi-session-integrity`、`npm:pi-peer-agent`、`npm:pi-auto-timer`、`npm:pi-auto-bg`、`npm:pi-pool-signal`、`npm:pi-bash-timeout-guard`、`npm:pi-taskboard`（版本不写死：本机已装看 `pi list`）
 2. `~/.pi/agent/extensions/` 自动加载（0）：（无软链）
 3. `~/.pi/agent/local-packages/`：（目录不存在；只有 pi install 装本地包时才创建）
 4. 不在这三处的（`pi-archimedes` 分支）只做源码维护，运行时装的是 npm 版或打过补丁的 dist
