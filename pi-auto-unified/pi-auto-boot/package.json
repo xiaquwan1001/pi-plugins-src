@@ -1,7 +1,7 @@
 {
   "name": "pi-auto-boot",
-  "version": "0.1.1",
-  "description": "Boot brief plugin extracted from pi-auto: on PI_HUB_BOOT=1 startup, claims (.pi/boot/INBOX.md rename CAS), assembles one-time instructions plus workspace pointers and injects a single first-turn message through the shared waker. Depends on pi-auto-core / pi-session-inject / pi-plugin-kit.",
+  "version": "0.1.2",
+  "description": "Boot brief library/extension body extracted from pi-auto: on PI_HUB_BOOT=1 startup, claims (.pi/boot/INBOX.md rename CAS), assembles one-time instructions plus workspace pointers and injects a single first-turn message through the shared waker. The extension entry is exported as pi-auto-boot/extension and loaded by pi-auto-unattended; it is not auto-loaded on its own.",
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -25,13 +25,8 @@
     "node": ">=22.19.0"
   },
   "exports": {
-    ".": "./extensions/pi-auto-boot.ts",
+    "./extension": "./extensions/pi-auto-boot.ts",
     "./package.json": "./package.json"
-  },
-  "pi": {
-    "extensions": [
-      "./extensions/pi-auto-boot.ts"
-    ]
   },
   "files": [
     "extensions",

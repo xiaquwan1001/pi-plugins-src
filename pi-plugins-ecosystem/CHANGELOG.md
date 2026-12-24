@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.39 — 2026-12-24（catalog：内部实现包降为 lib）
+
+- `pi-session-registry` / `pi-auto-boot` / `pi-auto-lease` 改 `kind: lib`、`tier: lib`、`loadsAs: ["lib"]`（用户目录不再把它们当可安装功能包）。
+- `pi-auto-unattended` `requires` 增 `pi-auto-boot`/`pi-auto-lease`，summary 写明含 boot/lease 入口；`pi-mailbox` summary 写明含 presence writer 入口。
 ## 0.3.38 — 2026-12-24（doctor 文案去版本漂移检查）
 
 - `doctor` 帮助与注释移除已删除的「版本漂移」检查描述（catalog 已去版本化），行为不变；用例 23 未变。

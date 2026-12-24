@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-23",
+  "updated": "2026-12-24",
   "note": "SSOT of this file is registry.tsv in the monorepo; versions are not recorded here (git / npm view / pi list).",
   "packages": [
     {
@@ -27,7 +27,7 @@
         "extension",
         "cli"
       ],
-      "summary": "File mailbox into running sessions: presence roster plus addressable delivery (pid, cwd, label, session id).",
+      "summary": "File mailbox into running sessions: presence roster (writer entry bundled) plus addressable delivery (pid, cwd, label, session id).",
       "requires": [
         "pi-auto-core",
         "pi-plugin-kit",
@@ -82,9 +82,11 @@
         "extension",
         "tools"
       ],
-      "summary": "Unattended session helpers: auto_switch/night; boot-brief lives in pi-auto-boot; timer, bg and hub lease live in pi-auto-timer / pi-auto-bg / pi-auto-lease; read-only liveness contract (AUTO_API_VERSION=3).",
+      "summary": "Unattended session helpers: auto_switch/night plus bundled boot-brief and hub-lease entries; timer, bg stay separate packages; read-only liveness contract (AUTO_API_VERSION=3).",
       "requires": [
+        "pi-auto-boot",
         "pi-auto-core",
+        "pi-auto-lease",
         "pi-plugin-kit",
         "pi-session-inject"
       ]
@@ -105,12 +107,12 @@
     {
       "dir": "pi-auto-unified/pi-auto-lease",
       "npm": "pi-auto-lease",
-      "kind": "plugin",
-      "tier": "core",
+      "kind": "lib",
+      "tier": "lib",
       "loadsAs": [
-        "extension"
+        "lib"
       ],
-      "summary": "Hub lease heartbeat plugin split out of pi-auto: renews POST /v1/sessions/:id/lease while this hub session has waiting work (pending timer/bg) and keepAlive is on; strict PI_HUB env gate retained as legacy.",
+      "summary": "Hub lease heartbeat implementation library (extension body exported as pi-auto-lease/extension; loaded via pi-auto-unattended). Not a standalone user package.",
       "requires": [
         "pi-auto-core"
       ]
@@ -118,12 +120,12 @@
     {
       "dir": "pi-auto-unified/pi-auto-boot",
       "npm": "pi-auto-boot",
-      "kind": "plugin",
-      "tier": "core",
+      "kind": "lib",
+      "tier": "lib",
       "loadsAs": [
-        "extension"
+        "lib"
       ],
-      "summary": "Boot brief plugin split out of pi-auto: on PI_HUB_BOOT=1 startup, rename-claims .pi/boot/INBOX.md and injects one first-turn brief with workspace pointers via the shared waker.",
+      "summary": "Boot brief implementation library (extension body exported as pi-auto-boot/extension; loaded via pi-auto-unattended). Not a standalone user package.",
       "requires": [
         "pi-auto-core",
         "pi-plugin-kit",
@@ -234,13 +236,12 @@
     {
       "dir": "pi-session-registry",
       "npm": "pi-session-registry",
-      "kind": "plugin",
-      "tier": "core",
+      "kind": "lib",
+      "tier": "lib",
       "loadsAs": [
-        "extension",
         "lib"
       ],
-      "summary": "Presence registry: lib depending only on the zero-dependency pi-plugin-kit for root/scan/liveness/labels/GC plus a writer extension maintaining <mailboxRoot>/presence/<pid>.json (15s heartbeat, token-checked delete).",
+      "summary": "Presence registry library (root/scan/liveness/labels/GC; extension body exported as pi-session-registry/extension, loaded via pi-mailbox). Not a standalone user package.",
       "requires": [
         "pi-plugin-kit",
         "pi-session-inject"

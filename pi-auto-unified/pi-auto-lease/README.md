@@ -1,19 +1,21 @@
 # pi-auto-lease
 
-**hub 代管会话的等待件心跳（独立 L2 插件包，拆自 `pi-auto` 的 `units/lease`）**：本会话开关开着
+**hub 代管会话的等待件心跳实现库**（拆自 `pi-auto` 的 `units/lease`；实现以 `pi-auto-lease/extension` 导出，由 `pi-auto-unattended` 薄入口加载，本包不在 `pi list` 单列）：本会话开关开着
 （`keepAlive`）且**有会叫醒本会话的等待件**（own `auto_bg` 命令未结单 / 本会话待响 `auto_timer`）时，
 周期性 `POST ${PI_HUB_URL}/v1/sessions/${sessionId}/lease`，让 hub 的空闲回收不把这条会话停掉。
 
 不注册工具/命令、不依赖 `pi-session-inject`；共享运行时（状态根/会话状态/共享槽）来自 `pi-auto-core`。
-`pi-auto` 不再内置 lease；只有同时装了 `pi-auto` / `pi-auto-timer` / `pi-auto-bg` 与本包，等待件心跳才生效。
+`pi-auto` 主入口不再内置 lease；只要配置了 `pi-auto-unattended`（已含本包的 lease 薄入口）并装 `pi-auto-timer` / `pi-auto-bg`，等待件心跳即生效。
 
 ## 安装
 
+用户只需安装 `pi-auto-unattended`（已含 lease 薄入口）：
+
 ```bash
-pi install npm:pi-auto-lease
+pi install npm:pi-auto-unattended
 ```
 
-`pi-auto-core` 作为依赖自动安装。要真正有等待件可续，另装 `pi-auto-timer` / `pi-auto-bg` 等；
+本包 `pi-auto-lease` 作为其依赖自动安装，不需要单独配置。要真正有等待件可续，另装 `pi-auto-timer` / `pi-auto-bg` 等；
 本包经 `pi-auto-core` 的进程内共享槽查它们的 waiting port 计数。
 
 ## 环境变量

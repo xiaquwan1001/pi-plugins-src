@@ -350,6 +350,7 @@ function checkNoHardcodedRoot() {
 		}
 	};
 	walk(path.join(dir, "src"));
+	walk(path.join(dir, "extensions"));
 	const rel = (file) => path.relative(ROOT, file).split(path.sep).join("/");
 	const sources = files.map((file) => [rel(file), fs.readFileSync(file, "utf8")]);
 	const problems = [];
@@ -369,7 +370,7 @@ function checkNoHardcodedRoot() {
 	if (captured.length) problems.push(`仍有模块级目录常量（import 时固化 env）: ${captured.join(",")}`);
 	if (!/PI_MAILBOX_DIR/.test(pathsSrc)) problems.push("src/paths.mjs 未见 PI_MAILBOX_DIR");
 	if (!/registryRoot/.test(pathsSrc)) problems.push("src/paths.mjs 未转出/调用 registryRoot");
-	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/）：默认根字面量只在 registry.mjs（1 处）、无模块级目录常量、PI_MAILBOX_DIR 与 registryRoot 在 paths.mjs`);
+	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/ + extensions/）：默认根字面量只在 registry.mjs（1 处）、无模块级目录常量、PI_MAILBOX_DIR 与 registryRoot 在 paths.mjs`);
 	else bad(id, problems.join(" | "));
 }
 
@@ -521,8 +522,12 @@ function checkAutoUnits() {
 		}
 	}
 	const entries = json("pi-auto/package.json")?.pi?.extensions;
-	if (!Array.isArray(entries) || entries.length !== 1) problems.push(`pi.extensions=${JSON.stringify(entries)}（需唯一入口）`);
-	if (problems.length === 0) ok(id, `${files.length} 个源文件依赖方向成立；入口 ${entries?.[0]}`);
+	// pi-auto-unattended 是用户可见的功能包：主入口 + boot + lease 三个薄入口（设计定稿 2026-12-24）。
+	const expectedEntries = ["./extensions/pi-auto.ts", "./extensions/pi-auto-boot.ts", "./extensions/pi-auto-lease.ts"];
+	if (!Array.isArray(entries) || JSON.stringify(entries) !== JSON.stringify(expectedEntries)) {
+		problems.push(`pi.extensions=${JSON.stringify(entries)}（应为 ${JSON.stringify(expectedEntries)}）`);
+	}
+	if (problems.length === 0) ok(id, `${files.length} 个源文件依赖方向成立；入口 ${entries.join(",")}`);
 	else bad(id, problems.slice(0, 3).join(" | "));
 }
 
@@ -1361,7 +1366,7 @@ function checkPresenceEntryUnique() {
 		"wechat-gateway-cli/src/presence.ts", // 刻意的独立实现，C27 对拍
 		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
 		"pi-session-registry/src/registry.mjs", // 名册零依赖库（presence 路径/读写/GC 的唯一实现）
-		"pi-session-registry/extensions/pi-session-registry.ts", // 名册 writer 扩展（经库的 presenceDir() 算路径并原子写，不另造口径）
+		"pi-session-registry/extensions/pi-session-registry.ts", // 名册 writer 实现（经库的 presenceDir() 算路径并原子写，不另造口径）
 		"tests/contracts/contract-check.mjs", // 本门自己的判据文本
 	]);
 	const patterns = [

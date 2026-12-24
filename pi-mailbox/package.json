@@ -1,7 +1,7 @@
 {
   "name": "pi-mailbox",
-  "version": "0.15.0",
-  "description": "File-mailbox channel into running interactive pi sessions: an addressable presence roster (pid/cwd/labels/session id), inbox/<pid>/*.json injected as user messages (steer by default, followUp opt-in), expiresAt filtering, and an attachment allowlist that turns image paths into native content without copying bytes.",
+  "version": "0.16.0",
+  "description": "File-mailbox channel into running interactive pi sessions: an addressable presence roster (pid/cwd/labels/session id) written by its bundled presence-writer extension entry, inbox/<pid>/*.json injected as user messages (steer by default, followUp opt-in), expiresAt filtering, and an attachment allowlist that turns image paths into native content without copying bytes.",
   "keywords": [
     "pi",
     "pi-package",
@@ -33,11 +33,13 @@
   },
   "pi": {
     "extensions": [
-      "./index.ts"
+      "./index.ts",
+      "./extensions/presence-writer.ts"
     ]
   },
   "files": [
     "index.ts",
+    "extensions",
     "src",
     "bin/mailbox-send",
     "docs",
@@ -62,7 +64,7 @@
     "pi-auto-core": "^0.4.0",
     "pi-plugin-kit": "^0.6.7",
     "pi-session-inject": "^0.1.0",
-    "pi-session-registry": "^0.1.4"
+    "pi-session-registry": "^0.2.0"
   },
   "bin": {
     "mailbox-send": "./bin/mailbox-send"

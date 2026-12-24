@@ -8,7 +8,7 @@ idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `a
 
 **「拉起会话」不在本包**：那是**启动方**的事（例如外部 hub 项目的 `pi-hub boot`，会话清单与定时器
 由启动方自己配置，本包不假设它们的文件名与位置）。
-**拉起之后的那一句已拆到独立 L2 包 [`pi-auto-boot`](../pi-auto-boot/)**（开机简报）：启动方拉起时给子进程
+**拉起之后的那一句由 [`pi-auto-boot`](../pi-auto-boot/) 的实现提供（薄入口 `extensions/pi-auto-boot.ts` 已并入本包，用户只需配置 `pi-auto-unattended`）**（开机简报）：启动方拉起时给子进程
 `PI_HUB_BOOT=1`，由它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md` 与
 `.pi/boot/pointers` 拼成一条首轮消息投进本会话（只投一次）。本包只保留 `PI_HUB_BOOT` 的干完播报（`boot-done`）等会话内编排。
 
@@ -27,7 +27,7 @@ src/
 **2026-12-19 拆分**：共享运行时（状态根/会话状态/唤醒合并/定时句柄/只读判活契约/进程内共享槽）在 L1 库
 [`pi-auto-core`](../pi-auto-core/)；`auto_timer` + `/timer` 已拆到独立 L2 包 [`pi-auto-timer`](../pi-auto-timer/)；
 `auto_bg` 已拆到独立 L2 包 [`pi-auto-bg`](../pi-auto-bg/)；等待件心跳（hub lease）已拆到独立 L2 包
-[`pi-auto-lease`](../pi-auto-lease/)。各包各自是独立 `pi.extensions`，同一宿主进程里
+[`pi-auto-lease`](../pi-auto-lease/)（其薄入口 `extensions/pi-auto-lease.ts` 也已并入本包）。同一宿主进程里
 经 `pi-auto-core` 的共享槽协作（共享 waker / waiting port / 变化监听多播）。本包只留 session / night；
 只读判活契约出口 `pi-auto-unattended/contract` 的 ABI（`AUTO_API_VERSION=3`，additive：waiting/expectWake）。
 
@@ -221,7 +221,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 ## 等待件心跳（hub 会话续 lease）已拆出
 
 等待件心跳（`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 且 `keepAlive` 且有等待件时周期
-`POST /v1/sessions/:id/lease`）已迁到独立 L2 包 [`pi-auto-lease`](../pi-auto-lease/)：
+`POST /v1/sessions/:id/lease`）实现在 [`pi-auto-lease`](../pi-auto-lease/)，由本包的 `extensions/pi-auto-lease.ts` 薄入口加载：
 它经 `pi-auto-core` 共享槽的 waiting port 查 timer/bg 计数并由 `addWaitingChangeListener` 跟随
 `setKeepAlive` / `dropWaiting` / `dropWaitingJobs` / `reconcileWaiting` / `session_start` 等状态变化点刷新。
 本包不再内置 lease，也不再直接调用 lease 句柄；环境变量 `PI_AUTO_LEASE_MS` 归 `pi-auto-lease`。
@@ -309,7 +309,7 @@ settle 时以 `nudge-skip reason=summary` 跳过，不误推「网关断流重�
 
 ## 装载
 
-`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载唯一入口）；
+`~/.pi/agent/settings.json` 的 `packages` 指向本目录即可（`pi.extensions` 会自动加载主入口 + boot/lease 两个薄入口）；
 也可以直接从 npm 装：
 
 ```bash

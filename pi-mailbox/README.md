@@ -14,7 +14,7 @@
 ## 机制
 
 ```
-名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / labels / procStart / heartbeatAt
+名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / labels / procStart / heartbeatAt（writer 入口由本包 `extensions/presence-writer.ts` 加载）
                  ▲ 每 15s 刷新，退出即删；死 pid 的残留文件由名册卫生清掉（60s 节流）
 投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, id?, expiresAt?, deliverAs? }
                  │ 每 4s 扫描 → 先改名认领（x.json.<pid>.delivering）再注入，失败放回，不重复投递

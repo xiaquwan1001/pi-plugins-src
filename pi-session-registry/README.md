@@ -1,6 +1,6 @@
 # pi-session-registry
 
-**在线会话名册（presence）的唯一运行时实现**：一个纯 Node 库（依赖零 runtime 依赖的 `pi-plugin-kit`）+ 一个极小的 writer 扩展（writer 侧的 stale ctx 判据复用 `pi-session-inject#isStaleContextError`，不保留本地正则副本）。
+**在线会话名册（presence）的唯一运行时实现**：一个纯 Node 库（依赖零 runtime 依赖的 `pi-plugin-kit`），另导出 writer 扩展实现 `pi-session-registry/extension`（writer 侧的 stale ctx 判据复用 `pi-session-inject#isStaleContextError`，不保留本地正则副本）。**本包不再作为 `pi.extensions` 自动加载**；writer 入口由用户可见的 `pi-mailbox` 作为第二入口加载（`pi list` 不单列本包）。
 每个交互式 pi 会话（`tui` / `rpc`）在 `session_start` 写一份 `<root>/presence/<pid>.json`，每 15s 心跳刷新，
 退出时删掉；读方拿它回答「谁在线、在哪个 cwd、忙不忙、叫什么名字」。
 
@@ -9,9 +9,9 @@
 
 ## 用法
 
-### 作为扩展（writer）
+### 作为扩展（writer，由 pi-mailbox 加载）
 
-扩展由 pi 按 `pi.extensions` 自动加载；不需要手动调用，也不注册 tool / command。只在有 UI 的会话生效：
+writer 实现在 `pi-session-registry/extension`，由 `pi-mailbox` 的 `extensions/presence-writer.ts` 薄入口加载；不需要手动调用，也不注册 tool / command。只在有 UI 的会话生效：
 
 - `ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc")` 才写名册；`print` / `json` 模式不写。
 - `session_start`：写名册并顺手做一次死件 GC 自愈。

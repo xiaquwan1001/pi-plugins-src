@@ -1,6 +1,6 @@
 # pi-auto-boot
 
-**开机简报（boot-brief）的独立 L2 扩展**：从 `pi-auto` 拆出，负责「启动方拉起之后的那一句」。
+**开机简报（boot-brief）的实现库**：从 `pi-auto` 拆出，负责「启动方拉起之后的那一句」。实现以 `pi-auto-boot/extension` 导出，**由用户可见的 `pi-auto-unattended` 薄入口加载**（本包自身无 `pi.extensions`，不在 `pi list` 单列）。
 
 启动方（例如外部 hub 项目的 `pi-hub boot`）拉起会话时给子进程注入 `PI_HUB_BOOT=1`；本包在**本进程第一次**
 `session_start`（`reason === "startup"`）把项目里的 `.pi/boot/INBOX.md`（一次性指令原文）与
@@ -17,7 +17,7 @@
 - `pi-session-inject`：消息注入（`injectUserMessage` 是 `sendUserMessage` 的唯一调用面）。
 - `pi-plugin-kit`：`notifyTag`（来源标签 `【pi:auto:boot】`）/ `sha256Hex`（审计摘要）。
 
-不依赖 `pi-auto`（无回边）；与 `pi-auto` 各自是独立 `pi.extensions`，同一宿主进程里经 `pi-auto-core`
+不依赖 `pi-auto` 主入口（无回边）；由 `pi-auto-unattended` 的 `extensions/pi-auto-boot.ts` 薄入口加载，与其他扩展在同一宿主进程里经 `pi-auto-core`
 共享槽协作。状态根 `<agentDir>/state/auto/boot-consumed/<cwd slug>-<hash>/`（连同家族共用的 `audit.log`），
 本包只写 `boot-consumed/**`。
 

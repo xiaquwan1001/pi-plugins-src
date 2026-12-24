@@ -1,6 +1,6 @@
 // 名册写侧的自动化托管判据（`boot` / `bootSession`）单源门禁：口径在 `pi-plugin-kit.bootMarker()`。
 // 手抄过的那两行漂移过：漏 `PI_AUTO_SESSION_ID`、不 trim（`PI_BOOT_SESSION_ID=""` 被当成有值 ⇒
-// 「`boot:false` 却有 bootSession」）。2026-12-18 写方迁到 pi-session-registry：这里真驱动其 writer 扩展的
+// 「`boot:false` 却有 bootSession」）。writer 实现在 pi-session-registry，由 pi-mailbox 的 presence-writer 入口加载：这里真驱动其 writer 扩展的
 // `session_start` 写名册，再从名册读回来断言（覆盖仍属同一条写方判据）。
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -20,7 +20,7 @@ async function presenceBootMarker(env) {
 	const home = mkdtempSync(join(tmpdir(), "pi-mailbox-boot-"));
 	process.env.HOME = home;
 	try {
-		const mod = await import(`../../pi-session-registry/extensions/pi-session-registry.ts?t=${Math.random()}`); // 全新模块实例
+		const mod = await import(`../extensions/presence-writer.ts?t=${Math.random()}`); // 全新模块实例（pi-mailbox 的第二入口）
 		const handlers = {};
 		const pi = {
 			on: (event, cb) => ((handlers[event] = cb), undefined),

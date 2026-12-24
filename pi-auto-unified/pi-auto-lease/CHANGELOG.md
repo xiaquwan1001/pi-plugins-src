@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.2 — 2026-12-24（改为内部库：不再自带 pi.extensions）
+
+- 移除 `pi.extensions` 与 `exports["."]`，新增 `exports["./extension"]`；由 `pi-auto-unattended` 的薄入口加载，避免单独安装双载。
+- 代码/测试/行为不变；用例 9 不变。
 ## 0.2.1 — 2026-12-20（P-5：跟随 pi-auto-core 0.4.0；版本漂移修复）
 
 - 依赖 `pi-auto-core` 由 `^0.3.0` 抬到 `^0.4.0`（全部消费方统一，消除 0.2.0/0.3.0 混装；无代码/行为变化）。

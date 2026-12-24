@@ -21,6 +21,7 @@
     "pi-agent-handoff/extensions/**/*.ts",
     "context-meter/extensions/**/*.ts",
     "pi-mailbox/index.ts",
+    "pi-mailbox/extensions/**/*.ts",
     "pi-mailbox/src/**/*.ts",
     "pi-mailbox/src/**/*.mts",
     "pi-session-registry/extensions/**/*.ts",

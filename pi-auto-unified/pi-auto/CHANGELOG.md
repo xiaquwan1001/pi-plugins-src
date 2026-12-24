@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 7.6.0 — 2026-12-24（收编 boot / lease 薄入口为多 extension 功能包）
+
+- `pi.extensions` 增 `./extensions/pi-auto-boot.ts`、`./extensions/pi-auto-lease.ts` 两个薄转出入口（实现仍在 pi-auto-boot/pi-auto-lease，唯一实现不复制）。
+- 依赖新增 `pi-auto-boot ^0.1.2`、`pi-auto-lease ^0.2.2`；用户只配置 `pi-auto-unattended`，`pi list` 不再单列 boot/lease。
+- 加载顺序：pi-auto 主入口在前，boot/lease 薄入口在后；共享 waker 最后 offer 归属由 boot 变为 bg（各 waker 等价，走共享槽）；用例 151 不变。
 ## 7.5.3 — 2026-12-24（P1-4 session_start 单一 owner / 单一入口）
 
 - 初始化时 `claimSessionStartOwner({package:"pi-auto"})`，`session_shutdown` 按 token `releaseSessionStartOwner`；`session_start` 的等待件收养/prune/审计/reconcile/bg refresh 改由 `pi-auto-core#reconcileWaitingUnits({reason, policy, cwd: now.cwd})` 单一入口编排（审计 kind/字段/顺序与原内联版一致；差异：`timer-prune` 的 `cwd` 改取运行时状态 `now.cwd`，正常同 `ctx.cwd`、stale ctx 下更安全；`state-prune` 与 `rearmAfterStart` 仍由本包收尾）。

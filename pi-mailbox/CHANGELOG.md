@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0 — 2026-12-24（收编 presence writer 入口）
+
+- `pi.extensions` 增加第二入口 `./extensions/presence-writer.ts`（薄转出 `pi-session-registry/extension`，实现唯一、不复制代码）；`files` 增 `extensions`。
+- 依赖 `pi-session-registry` 抬到 `^0.2.0`（修复 0.x 范围 `^0.1.4` 不覆盖 0.2.0 导致的嵌套旧副本）。
+- 用户只需配置 `pi-mailbox`，`pi list` 不再单列内部库 `pi-session-registry`；用例口径不变。
 ## 0.15.0 — 2026-12-24（删除旧信箱根 env 别名；迁移已完成）
 
 - 删除旧 env 别名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`：`mailboxRoot()` 只认 `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`，不再转发、不再警告；`src/deprecations.mjs` 与 README/契约文档/用例同步移除两条 env-alias 登记。

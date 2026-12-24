@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.1 — 2026-12-24（改为纯内部库：不再自带 pi.extensions）
+
+- 移除 `pi.extensions` 与 `exports["."]`（原指向 writer 扩展），新增 `exports["./extension"]` 供 `pi-mailbox` 的薄入口加载；本包不再被单独配置/自动加载，避免双载。
+- 描述/README 更新为：writer 入口由 `pi-mailbox` 提供；库出口 `pi-session-registry/lib` 不变。
 ## 0.2.0 — 2026-12-24（删除旧名册根 env 别名；迁移已完成）
 
 - 删除旧 env 别名 `PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`：`registryRoot()` 只认 `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`；README/类型注释/用例同步移除。未设 `PI_MAILBOX_DIR` 的机器不受影响。用例 26 未变。
