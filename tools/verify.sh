@@ -10,7 +10,7 @@
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 同口径）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
 # 每腿只印一行（PASS/SKIP/FAIL + 该腿自己的汇总尾行），细节各自去跑对应脚本。
 #
-# 为什么是「薄编排」而不是新写判据：真判据已经在各脚本里（contract-check 34 条、release-face 17 条、
+# 为什么是「薄编排」而不是新写判据：真判据已经在各脚本里（contract-check C1-C37，其中 C37 仅在 hub 侧 fixture 目录已交付时注册、release-face 17 条、
 # prepublish-scan 的 block/advisory、根 tsconfig typecheck）。
 # 这里只做顺序、超时与三态收口，免得又多出一份会漂的第二真源。
 set -uo pipefail
@@ -62,7 +62,7 @@ if ! command -v node >/dev/null 2>&1; then
 	exit 77
 fi
 
-run "contract（跨仓契约 C1-C34）" node tests/contracts/contract-check.mjs
+run "contract（跨仓契约 C1-C37；C37 条件注册）" node tests/contracts/contract-check.mjs
 run "release-face（registry↔package.json）" bash scripts/check-release-face.sh --offline
 run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs
 run "catalog（catalog↔workspace/package.json）" node scripts/check-catalog.mjs

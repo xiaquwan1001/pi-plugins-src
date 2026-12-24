@@ -98,5 +98,5 @@ test("addCommands selects by tier and never returns a lib", () => {
 	assert.ok(core.every((c) => c.command[0] === "pi" && c.command[1] === "install" && c.command[2].startsWith("npm:")));
 	assert.ok(core.every((c) => /^npm:(?:@[^/]+\/)?[^@]+$/.test(c.command[2])), "install spec must not pin a version");
 	const optional = addCommands(catalog, { tier: "optional" }).map((c) => c.npm).sort();
-	assert.deepEqual(optional, ["pi-peer-agent", "pi-project-rules", "pi-taskboard"]);
+	assert.deepEqual(optional, ["pi-hub-live-relay", "pi-peer-agent", "pi-project-rules", "pi-taskboard"]);
 });

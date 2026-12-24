@@ -7,7 +7,7 @@
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
 // ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
 //    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C22 pi-mcp 未装 / C25 registry.tsv 缺失（既有）。
-// 检查项（C1–C35；增删检查时同步这里与末尾 checks 表）：
+// 检查项（C1–C37；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
 //   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
@@ -17,6 +17,8 @@
 //   C29 next/*.json marker 形状↔handoff-watch（纯函数在 `tests/contracts/contract-c29.mjs`）
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
 //   C35 lease hub 端点解析 env 口径（`pi-auto-lease#resolveLeaseEndpoint` ↔ C33 resolver 对拍）
+//   C36–C37 attach-relay 协议帧本地 schema/序列化（正/阴控）+ pi-hub fixture 对拍
+//     （C37 仅在 hub 侧 fixture 目录已交付时注册：缺失=未注册不计 skip；目录存在则 空⇒SKIP / 坏⇒FAIL / 好⇒PASS）
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -96,6 +98,8 @@ const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").sl
 const TOOLS_DIR = path.join(home, "agent-extras", "agent-tools");
 const ACTUAL_TOOLS_DIR = path.resolve(ROOT, "..", "..", "..", "agent-tools");
 const HUB_SUITE_DIR = path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub");
+/** hub 侧跨仓 fixture 目录：不存在 = 尚未交付（C37 不注册，不计 skip）。 */
+const RELAY_FIXTURE_DIR = path.join(HUB_SUITE_DIR, "pi-hub-protocol", "fixtures", "attach-relay");
 const EXTERNAL_PKG_CANDIDATES = {
 	"wechat-gateway-cli": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
 	"pi-wechat-gateway": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
@@ -2051,7 +2055,164 @@ async function checkLeaseEndpoint() {
 	else bad(id, problems.slice(0, 4).join(" | "));
 }
 
+
+// ───────────────────────────── C36–C37：attach-relay 协议面 + hub fixture 对拍 ─────────────────────────────
+
+/**
+ * C36：`pi-hub-live-relay` 本地协议帧 schema / 序列化对拍（正控 + 负控）。
+ *
+ * 为什么在跨仓 fixture 缺席时也必须有这一条：fixture 是 hub 侧后续交付物，插件不能等它才锁协议面；
+ * 这里用本地 builder/validator 把 8 事件子集、hello/ready/error 码域、64KiB 上限与负控坏样本钉死。
+ */
+async function checkRelayProtocolSchema() {
+	const id = "C36 attach-relay 协议帧 schema/序列化（本地正控 + 负控）";
+	const problems = [];
+	let proto;
+	try {
+		proto = await importTs("pi-hub-live-relay/src/protocol.mjs");
+	} catch (error) {
+		bad(id, `import pi-hub-live-relay/src/protocol.mjs 失败: ${short(error)}`);
+		return;
+	}
+	const need = [
+		"RELAY_PROTOCOL_VERSION",
+		"MAX_FRAME_BYTES",
+		"REPLAY_WINDOW",
+		"ERROR_CODES",
+		"RELAY_EVENT_TYPES",
+		"buildHello",
+		"buildEventFrame",
+		"encodeFrame",
+		"parseFrame",
+		"validateRelayFrame",
+		"validateRelayEvent",
+	];
+	for (const name of need) {
+		if (proto?.[name] === undefined) problems.push(`protocol.mjs 缺导出 ${name}`);
+	}
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+	if (proto.RELAY_PROTOCOL_VERSION !== 1) problems.push("RELAY_PROTOCOL_VERSION !== 1");
+	if (proto.MAX_FRAME_BYTES !== 65536) problems.push("MAX_FRAME_BYTES !== 65536");
+	if (proto.REPLAY_WINDOW !== 0) problems.push("REPLAY_WINDOW !== 0");
+	if (JSON.stringify([...proto.ERROR_CODES]) !== JSON.stringify(["bad_version", "bad_token", "unknown_session", "relay_busy", "frame_too_large"])) {
+		problems.push("ERROR_CODES 漂移");
+	}
+	const wantTypes = ["assistant_start", "thinking_delta", "text_delta", "thinking_end", "text_end", "tool_start", "tool_end", "turn_end"];
+	if (JSON.stringify([...proto.RELAY_EVENT_TYPES].sort()) !== JSON.stringify(wantTypes.sort())) problems.push("RELAY_EVENT_TYPES 漂移");
+
+	const TS = "2026-12-24T10:00:00.000Z";
+	const hello = proto.buildHello({ token: "x".repeat(64), sessionId: "sid-c36", pid: 4242, cwd: "/tmp/c36" });
+	const ready = { v: 1, type: "ready", sessionId: "sid-c36", epoch: 1, maxFrameBytes: 65536, replayWindow: 0 };
+	const events = [
+		{ type: "assistant_start", turnIndex: 1, messageIndex: 1, blockIndex: null },
+		{ type: "thinking_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 0, delta: "th" },
+		{ type: "text_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 0, delta: "hi" },
+		{ type: "thinking_end", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 0, text: "think" },
+		{ type: "text_end", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 0, text: "hi" },
+		{ type: "tool_start", turnIndex: 1, messageIndex: 1, blockIndex: 1, id: "call-1", name: "bash", args: { cmd: "ls" } },
+		{ type: "tool_end", turnIndex: 1, messageIndex: 1, blockIndex: 1, id: "call-1", name: "bash", isError: false, durationMs: 5, preview: "ok" },
+		{ type: "turn_end", usage: { input: 1 }, durationMs: 9 },
+	];
+	const frames = [hello, ready, ...events.map((event, relaySeq) => proto.buildEventFrame({ sessionId: "sid-c36", relaySeq, ts: TS, event }))];
+	for (const frame of frames) {
+		const schemaProblems = proto.validateRelayFrame(frame);
+		if (schemaProblems.length > 0) problems.push(`正控被拒: ${schemaProblems[0]}`);
+		const text = proto.encodeFrame(frame);
+		if (!text.endsWith("\n") || text.split("\n").length !== 2) problems.push(`编码不是单行 JSONL: ${frame.type}`);
+		const parsed = proto.parseFrame(text.slice(0, -1));
+		if (!parsed.ok) problems.push(`往返解析失败: ${parsed.error}`);
+		else if (JSON.stringify(parsed.frame) !== JSON.stringify(frame)) problems.push(`往返序列化漂移: ${frame.type}`);
+	}
+	// 负控：坏值必须红（证明上面的正控门槛不是写宽了才全绿）
+	const negatives = [
+		{ v: 2, type: "ping" },
+		{ v: 1, type: "error", code: "not_a_code", message: "x" },
+		{ v: 1, type: "ready", sessionId: "s", epoch: 1, maxFrameBytes: 1024, replayWindow: 0 },
+		{ v: 1, type: "event", sessionId: "s", relaySeq: 0, ts: TS, event: { type: "assistant_message", text: "x" } },
+		{ v: 1, type: "event", sessionId: "s", relaySeq: 0, ts: TS, event: { type: "text_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 1, delta: "x" } },
+		{ v: 1, type: "event", sessionId: "s", relaySeq: 0, ts: TS, event: { type: "turn_end", turnIndex: 1 } },
+		{ v: 1, type: "event", sessionId: "s", relaySeq: 0, ts: TS, event: { type: "text_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, index: 0, delta: "x".repeat(65536 + 10) } },
+	];
+	for (const badFrame of negatives) {
+		if (proto.validateRelayFrame(badFrame).length === 0) problems.push(`负控坏帧未被拒: ${JSON.stringify(badFrame).slice(0, 80)}`);
+	}
+	if (proto.parseFrame("{bad json").ok) problems.push("负控坏 JSON 未被拒");
+	if (proto.parseFrame(JSON.stringify({ v: 2, type: "ping" })).ok) problems.push("负控 v=2 未被拒");
+
+	if (problems.length === 0) ok(id, `${events.length} 种事件 + hello/ready 正控 + ${negatives.length + 2} 组负控全过；JSONL 序列化往返一致`);
+	else bad(id, problems.slice(0, 4).join(" | "));
+}
+
+/**
+ * C37：与 hub 侧 `pi-hub-protocol/fixtures/attach-relay/` 对拍。
+ * 只在 fixture 目录已交付时注册（缺失=跨仓检查尚未交付，不注册也不计 skip）；注册后：
+ * 目录存在但 0 个 *.json（空夹具）⇒ **诚实 SKIP**（不得假绿）；坏 fixture ⇒ FAIL；好 fixture ⇒ PASS。
+ */
+async function checkRelayHubFixture() {
+	const id = "C37 attach-relay ↔ pi-hub fixture 对拍";
+	const files = fs.readdirSync(RELAY_FIXTURE_DIR).filter((name) => name.endsWith(".json")).sort();
+	if (files.length === 0) {
+		skip(id, `${RELAY_FIXTURE_DIR} 没有 *.json（空夹具必 SKIP，不得假绿）`);
+		return;
+	}
+	let proto;
+	try {
+		proto = await importTs("pi-hub-live-relay/src/protocol.mjs");
+	} catch (error) {
+		bad(id, `import protocol.mjs 失败: ${short(error)}`);
+		return;
+	}
+	const problems = [];
+	let frameCount = 0;
+	const extractFrames = (doc) => {
+		if (Array.isArray(doc)) return doc;
+		if (!doc || typeof doc !== "object") return [];
+		if (typeof doc.type === "string") return [doc];
+		const out = [];
+		const pushValue = (value) => {
+			if (Array.isArray(value)) {
+				for (const item of value) {
+					if (item && typeof item === "object") out.push(item);
+				}
+			} else if (value && typeof value === "object") {
+				out.push(value);
+			}
+		};
+		for (const key of ["hello", "ready", "error", "frames", "events", "samples", "turn_end"]) {
+			if (key in doc) pushValue(doc[key]);
+		}
+		if (out.length === 0 && doc.v !== undefined && doc.type !== undefined) out.push(doc);
+		return out;
+	};
+	for (const file of files) {
+		let doc;
+		try {
+			doc = JSON.parse(fs.readFileSync(path.join(RELAY_FIXTURE_DIR, file), "utf8"));
+		} catch (error) {
+			problems.push(`${file}: 不是合法 JSON（${short(error)}）`);
+			continue;
+		}
+		const frames = extractFrames(doc);
+		if (frames.length === 0) {
+			problems.push(`${file}: 无法从 fixture 提取协议帧（支持单帧 / 数组 / {frames|events|hello|ready|error}）`);
+			continue;
+		}
+		for (const frame of frames) {
+			frameCount += 1;
+			const frameProblems = proto.validateRelayFrame(frame);
+			for (const p of frameProblems) problems.push(`${file}: ${p}`);
+		}
+	}
+	if (problems.length > 0) bad(id, problems.slice(0, 4).join(" | "));
+	else ok(id, `${files.length} 个 fixture 文件 / ${frameCount} 帧与本地协议面一致`);
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
+// C37 条件注册：fixture 目录不存在 = 跨仓检查尚未交付（不注册、不计 skip）；目录存在才注册，
+// 由 checkRelayHubFixture 保留 空⇒SKIP / 坏⇒FAIL / 好⇒PASS 三态判别力。
 const checks = [
 	["C1", checkMailboxRoots],
 	["C2", checkContractDoc],
@@ -2086,6 +2247,8 @@ const checks = [
 	["C33", checkHubEndpointResolvers],
 	["C34", checkHubHttpTransport],
 	["C35", checkLeaseEndpoint],
+	["C36", checkRelayProtocolSchema],
+	...(fs.existsSync(RELAY_FIXTURE_DIR) ? [["C37", checkRelayHubFixture]] : []),
 ];
 for (const [id, check] of checks) {
 	try {

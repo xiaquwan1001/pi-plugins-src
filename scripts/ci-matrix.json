@@ -23,5 +23,6 @@
   {"pkg": "pi-plugin-kit", "cmd": "validate", "apt": ""},
   {"pkg": "pi-plugins-ecosystem", "cmd": "validate", "apt": ""},
   {"pkg": "pi-taskboard", "cmd": "validate", "apt": ""},
-  {"pkg": "pi-pool-signal", "cmd": "validate", "apt": ""}
+  {"pkg": "pi-pool-signal", "cmd": "validate", "apt": ""},
+  {"pkg": "pi-hub-live-relay", "cmd": "validate", "apt": ""}
 ]

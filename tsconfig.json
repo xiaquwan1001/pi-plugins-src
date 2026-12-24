@@ -55,7 +55,9 @@
     "pi-taskboard/extensions/**/*.ts",
     "pi-project-rules/extensions/**/*.ts",
     "pi-pool-signal/extensions/**/*.ts",
-    "pi-pool-signal/src/**/*.ts"
+    "pi-pool-signal/src/**/*.ts",
+    "pi-hub-live-relay/extensions/**/*.ts",
+    "pi-hub-live-relay/src/**/*.mts"
   ],
   "exclude": ["node_modules", "archive"]
 }

@@ -32,7 +32,8 @@
     "pi-session-inject",
     "pi-source-gate",
     "pi-project-rules",
-    "pi-pool-signal"
+    "pi-pool-signal",
+    "pi-hub-live-relay"
   ],
   "scripts": {
     "verify": "bash tools/verify.sh",

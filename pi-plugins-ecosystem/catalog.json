@@ -364,6 +364,19 @@
         "pi-bash-guard",
         "pi-plugin-kit"
       ]
+    },
+    {
+      "dir": "pi-hub-live-relay",
+      "npm": "pi-hub-live-relay",
+      "kind": "plugin",
+      "tier": "optional",
+      "loadsAs": [
+        "extension"
+      ],
+      "summary": "Owner-side attach live relay (thin TUI extension): forwards a frozen event subset over local Unix socket JSONL to pi-hub relay ingress; fail-open backoff, no replay/queue/arbitration.",
+      "requires": [
+        "pi-plugin-kit"
+      ]
     }
   ]
 }
