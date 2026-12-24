@@ -45,6 +45,17 @@ test("CLI: create/claim/done JSON flow and exit codes", (t) => {
 	assert.match(brief.stdout, /taskboard total=1/);
 });
 
+test("CLI: claim --wait emits stderr waiting heartbeat without polluting --json stdout", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	const started = Date.now();
+	const waited = cli(g.env, ["claim", "--cwd", g.cwd, "--wait", "1", "--json"]);
+	assert.equal(waited.code, 3);
+	assert.equal(waited.json.reason, "no-ready");
+	assert.match(waited.stderr, /taskboard: waiting for a ready task \(\d+s\/1s\)/);
+	assert.ok(Date.now() - started >= 900, "claim --wait should wait for the requested window");
+});
+
 test("CLI/core scope isolation: missing cwd/board never leaks other projects' tasks", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());

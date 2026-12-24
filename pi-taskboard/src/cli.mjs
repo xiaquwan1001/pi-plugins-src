@@ -60,6 +60,8 @@ const BOOLEAN_FLAGS = new Set([
 	"check",
 ]);
 const REPEAT_FLAGS = new Set(["evidence", "artifact", "lock", "dep"]);
+// claim --wait 期间至少每分钟写一行 stderr：避免 pi-bash-timeout 的 600s 无输出 idle 看门狗误杀。
+const CLAIM_WAIT_HEARTBEAT_MS = 60_000;
 
 export function parseArgv(argv) {
 	const positionals = [];
@@ -340,6 +342,8 @@ const COMMANDS = {
 	async claim({ id, flags, identity, env, now, opts }) {
 		const waitSec = flags.wait !== undefined ? Math.max(0, Math.min(3600, Number(flags.wait) || 0)) : 0;
 		const deadline = Date.now() + waitSec * 1000;
+		const startedAt = Date.now();
+		let lastWaitNoticeAt = 0;
 		for (;;) {
 			const result = claimTask(
 				{
@@ -354,6 +358,10 @@ const COMMANDS = {
 				{ env, now },
 			);
 			if (result.ok || result.reason !== "no-ready" || Date.now() >= deadline) return result;
+			if (Date.now() - lastWaitNoticeAt >= CLAIM_WAIT_HEARTBEAT_MS) {
+				lastWaitNoticeAt = Date.now();
+				process.stderr.write(`taskboard: waiting for a ready task (${Math.floor((lastWaitNoticeAt - startedAt) / 1000)}s/${waitSec}s)\n`);
+			}
 			await new Promise((r) => setTimeout(r, 500));
 		}
 	},
