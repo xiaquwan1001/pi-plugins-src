@@ -42,7 +42,7 @@
 - **`tool_result` 只动匹配的 bash 结果**：按 `sessionId + toolCallId` 找 pending（并行、乱序、codemode 嵌套 `<parentId>/<n>` 都不串号）；只有 `cap` / `long` / 非法值回落 / 超时 / idle kill 才追加一个 `{type:"text"}` 块到 `content`，原 `content` / `details` / `structuredContent` 原样保留；普通默认注入（`timeout` 未设）与不相关/非 bash 结果原样返回 `undefined`。
 - **`user_bash` 包装**：扩展给 `user_bash` 返回包了 `createLocalBashOperations({ shellPath })` 的 `operations`（`shellPath` 取自 `pi.getSettings().shellPath`，即宿主合并后的全局+项目设置并做 `~` 展开；宿主 `executeBashWithOperations` 调 exec 时**不传 timeout**，阶段 0 实测）。包装层按同一 policy 把 `effectiveTimeoutSec` 作为 `timeout` 传给原生 exec（原生 `setTimeout` → `killProcessTree` 杀进程组），并把外层 `signal` 合并进自己的 `AbortController`。原生抛 `timeout:<N>` 时转成正常结果 `{exitCode:124}` 并把说明写入输出流；外层 abort 仍原样抛 `aborted`（不算超时、不吞成 124）。超时只终止该命令，不打断当前 turn（**不调用 `ctx.abort()`**，阶段 0 实证它 abort 整轮）。
 - **配置非法**：启动（`session_start`）或首次调用时发现 issue ⇒ `ctx.ui.notify(..., "warning")` + 审计 `bash-timeout-invalid`（`source:"config"`），同一组 issue 签名只报一次，不刷屏。
-- 审计统一走 `pi-auto-core#audit`（`<agentDir>/state/auto/audit.log`，`PI_AUTO_AGENT_STATE` 可覆盖根）；事件字段带 `via`（`tool_call` / `user_bash`）、`sessionId`、`cwd`、`toolCallId`，idle 事件额外带 `idleSec` / `warnBeforeSec` / `silentSec`（kill 带 `exitCode:137`）；命令只记前 120 字符。
+- 审计统一走 `pi-plugin-kit#audit`（`<agentDir>/state/auto/audit.log`，`PI_AUTO_AGENT_STATE` 可覆盖根）；事件字段带 `via`（`tool_call` / `user_bash`）、`sessionId`、`cwd`、`toolCallId`，idle 事件额外带 `idleSec` / `warnBeforeSec` / `silentSec`（kill 带 `exitCode:137`）；命令只记前 120 字符。
 
 ## 默认值与配置
 

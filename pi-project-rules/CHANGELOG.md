@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.6 — 2026-12-24（gate.mjs onToolCall 拆命名 helper）
+
+- `src/gate.mjs` 的 `onToolCall` 拆出 `checkTamper` / `handleRulesSurface` / `handleReadGate` / `handleConfirm` 四个命名 helper（174→45 行），删除空钩子接线；行为不变，用例 25 未变（同步删一条冗余断言）。
+
 ## 0.2.5 — 2026-12-24（规则面 bash 引号遮蔽 + 重复常量/空钩子清理）
 
 - `src/engine.mjs#isRulesSurfaceBash` 增加与 pi-bash-guard 同口径的引号/heredoc 遮蔽（`maskShellQuoted`），路径提及仍看原命令，变异判据改看遮蔽后命令：引号内 `.pi/rules`+变异字样不再误判，引号外变异仍命中；嵌套壳（`bash -c`/`sh -c`/`eval`）回退原串扫描防绕过。

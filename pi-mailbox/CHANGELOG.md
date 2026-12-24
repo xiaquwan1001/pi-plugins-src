@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1 — 2026-12-24（presenceDir 单一真源 + 文档清漂移）
+
+- `src/paths.mjs#presenceDir` 改为从 `pi-session-registry/lib` 再导出（唯一实现，默认根同走 `registryRoot()`），不再本地重写；新增单一真源回归用例。
+- README 删除已不存在的 `error.log` 路径/轮转描述，跨仓契约条数同步为 C1–C37（C37 条件注册）。
+
 ## 0.16.0 — 2026-12-24（收编 presence writer 入口）
 
 - `pi.extensions` 增加第二入口 `./extensions/presence-writer.ts`（薄转出 `pi-session-registry/extension`，实现唯一、不复制代码）；`files` 增 `extensions`。

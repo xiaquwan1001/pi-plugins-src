@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.6.3 — 2026-12-24（claim --wait 心跳 + 死代码清理）
+
+- `claim --wait` 每 60s 向 stderr 写一行等待心跳（`taskboard: waiting for a ready task (Ns/Ms)`），避免 pi-bash-timeout 的 600s 无输出 idle 看门狗误杀静默等待；`--json` stdout 不被污染；新增回归用例（用例 62）。
+- 删除 3d1a038 后零引用的 `src/core/members.mjs` 死代码（`addTaskMember` / `removeTaskMember` / `listTaskMembers` 及专用 helper）；0.6.0 条目补齐能力移除记账。
+
 ## 0.6.2 — 2026-12-24（跨项目任务泄露修复）
 
 - CLI `main` 缺省作用域钉在当前 `process.cwd()`：`taskboard brief/list/claim` 直跑不再落到全库各板。

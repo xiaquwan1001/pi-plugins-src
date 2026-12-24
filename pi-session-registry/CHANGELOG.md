@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.2 — 2026-12-24（writer 日志落本包 state 根）
+
+- writer 扩展日志改落本包自己的 `<agentDir>/state/session-registry/logs/`（不再写 pi-mailbox 的 `<root>/logs`）；README 同步。
+
 ## 0.2.1 — 2026-12-24（改为纯内部库：不再自带 pi.extensions）
 
 - 移除 `pi.extensions` 与 `exports["."]`（原指向 writer 扩展），新增 `exports["./extension"]` 供 `pi-mailbox` 的薄入口加载；本包不再被单独配置/自动加载，避免双载。

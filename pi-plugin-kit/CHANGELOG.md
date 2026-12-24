@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.6.17 — 2026-12-24（新增 audit 原语，解耦 pi-bash-timeout）
+
+- 新增 `src/audit.mjs` 并在 barrel 导出 `audit` / `auditPath` / `auditRoot`（导出 45→48 名）：审计写 `<agentDir>/state/auto/audit.log`（`PI_AUTO_AGENT_STATE` 可覆盖根），JSONL + 唯一名轮转，仍无模块级状态。
+- 供 `pi-bash-timeout` 移除对 `pi-auto-core` 的依赖；新增 `test/audit.test.mjs`，用例 85→88。
+
 ## 0.6.16 — 2026-12-24（ConfigCache 方案 B-lite：通用 mtime 指纹 + 实例级快照缓存原语）
 
 - 新增导出（barrel 43 → 45 名）：`fileFingerprint(paths, mtimeOf?)`（路径列表 mtime 指纹，缺文件 `"-"`、`join("|")` 拼接）与 `createFingerprintCache({ key?, fingerprint, load, now?, minIntervalMs? })`（实例级 key+指纹快照，`get(ctx)` / `invalidate()`；节流窗口内不重算指纹，`minIntervalMs: 0` 不节流；`load` 错误原样上抛由调用方决定策略）。

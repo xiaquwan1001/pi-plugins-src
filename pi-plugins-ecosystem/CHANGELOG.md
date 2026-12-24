@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.40 — 2026-12-24（catalog 收录 pi-hub-live-relay）
+
+- `catalog.json` 增 `pi-hub-live-relay`（plugin/optional/extension，requires `pi-plugin-kit`）；`pi-bash-timeout-guard` 的 requires 去掉 `pi-auto-core`（审计原语已迁入 kit）。
+
 ## 0.3.39 — 2026-12-24（catalog：内部实现包降为 lib）
 
 - `pi-session-registry` / `pi-auto-boot` / `pi-auto-lease` 改 `kind: lib`、`tier: lib`、`loadsAs: ["lib"]`（用户目录不再把它们当可安装功能包）。

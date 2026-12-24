@@ -1,6 +1,6 @@
 {
   "name": "pi-bash-guard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Bash file-mutation guard: a zero-dependency Node library with the single bash mutation detection surface (detectBashMutations/detectBashMutation/bashMutationReason, per-kind danger ordering, temp/new-file exemptions) and the bash face mode resolution (PI_WRITE_GUARD_BASH env, bashKinds, codes fallback, DEFAULT_BASH_KINDS).",
   "keywords": [
     "pi",

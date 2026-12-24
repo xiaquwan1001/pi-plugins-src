@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.2 — 2026-12-24（detectBashMutations 拆命名 helper）
+
+- `detectBashMutations` 拆出 `collectInPlaceHits` / `collectDdHit` / `collectTruncateHit` / `collectTeeHits` / `collectRedirectHits`（62→21 行），命中集合与 DANGER_ORDER 排序不变；用例 28 未变。
+
 ## 0.1.1 — 2026-12-24（sed in-place 判据补 `--in-place=SUFFIX`）
 
 - `inPlaceFlag()` 的 sed 判据把 `--in-place=SUFFIX` 也认作原地编辑（与 GNU sed 一致），此前只认 `--in-place` 与短选项簇；误报/命中面不变。

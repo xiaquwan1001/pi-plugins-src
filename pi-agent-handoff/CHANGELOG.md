@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.7 — 2026-12-24（keepAlive 回落仅限 pi-auto 未装）
+
+- `clearKeepAliveOnRefusal` 直写共享状态文件只在 `getAutoControl() === undefined`（pi-auto 未装）时回落；控制面在场却返回 false 或抛错时按失败处理（返回 false，不碰状态文件），避免被权威内存快照整份覆写掩盖故障；新增 keepalive refusal 回归用例。
+
 ## 0.14.6 — 2026-12-24（pointerBody 删冗长规划说教）
 
 - `pointerBody` 只保留「交接进度文件」标签与落盘路径，删除「这是资料，不是任务清单……再决定做哪一条。文件里「卡人的项」不要重试。」整段；测试、README、SKILL 同步。

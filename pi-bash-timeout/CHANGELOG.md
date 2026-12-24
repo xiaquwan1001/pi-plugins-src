@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5 — 2026-12-24（审计走 pi-plugin-kit；看门狗拆 idle-watchdog）
+
+- 审计改走 `pi-plugin-kit#audit`（`<agentDir>/state/auto/audit.log`，同一路径口径），移除对 `pi-auto-core` 的运行时依赖；新增 audit 解耦回归用例。
+- 看门狗计时核心与共享包装 `withIdleWatchdog` 抽到 `src/idle-watchdog.ts`，`src/watchdog.ts` 保留再导出；`src/userbash.ts` 复用 `withIdleWatchdog`；`describeValue` 合并到 `src/config.ts` 导出；行为不变，用例 61→63。
+
 ## 0.2.4 — 2026-12-24（ConfigCache 方案 B-lite：缓存机制改复用 pi-plugin-kit 原语）
 
 - `src/config.ts`：`BashTimeoutConfigCache` 内部改用 `pi-plugin-kit#createFingerprintCache`（实例级 key+指纹快照，`minIntervalMs: 0` 不节流）；`bashTimeoutConfigFingerprint` 的 mtime 部分改用 `pi-plugin-kit#fileFingerprint`，路径+env 指纹组成不变。构造选项 `agentDir`/`env`/`readText` 与 `get(cwd, env)`/`invalidate` 接口不变。
