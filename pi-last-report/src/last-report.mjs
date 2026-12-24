@@ -1,0 +1,438 @@
+/**
+ * pi-last-report core —— 只读解析 pi 会话 JSONL，取「活跃分支上最后一条正式汇报」。
+ *
+ * 判据（见 README）：活跃分支上的 assistant message，`stopReason === "stop"` 且至少一个
+ * 非空 `type: "text"` 块；`thinking`/`toolCall`/`toolResult`/compaction/branch_summary/custom
+ * 一律不入正文。`stopReason === "length"` 默认收下并告警，`--strict` 下不合格。
+ *
+ * 本模块只做纯读：不启动 pi、不写/锁/改会话文件、不碰 state、不发网络。
+ */
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { agentDir, expandHome } from "pi-plugin-kit";
+
+export const LAST_REPORT_API_VERSION = 1;
+
+const KNOWN_STOP_REASONS = new Set(["pending", "stop", "length", "toolUse", "error", "aborted", "deferred"]);
+const SESSION_FILE_RE = /\.jsonl(?:\.gz)?$/i;
+
+/**
+ * 解析会话 JSONL 文本（也用于 gunzip 后的文本）。
+ * 坏行/尾半行跳过并计数 `badLines`，不抛。
+ *
+ * @param {string} text
+ * @returns {{entries: any[], badLines: number}}
+ */
+export function parseEntries(text) {
+  const entries = [];
+  let badLines = 0;
+  const lines = String(text ?? "").split("\n");
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      badLines += 1;
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      badLines += 1;
+      continue;
+    }
+    entries.push(parsed);
+  }
+  return { entries, badLines };
+}
+
+function isExcludedSegment(segment) {
+  return segment === "subagent-artifacts" || segment.startsWith("run-");
+}
+
+function isExcludedFile(file, root) {
+  const rel = path.relative(root, file);
+  const segments = rel.split(path.sep).filter(Boolean);
+  // 文件名本身不按 run-* 剪；只剪目录段（子代理转录目录）。
+  return segments.slice(0, -1).some(isExcludedSegment);
+}
+
+/**
+ * 活跃分支：按 id/parentId 从最后一条带 id 的 entry 回溯到 root；v1 旧格式（无 id）退化为文件线性顺序。
+ *
+ * @param {any[]} entries
+ * @returns {any[]} 从 root 到 leaf 的 entry 列表
+ */
+export function activeBranchEntries(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const byId = new Map();
+  let leaf = null;
+  let hasAnyId = false;
+  for (const entry of list) {
+    // 会话头（type=session）的 id 是 sessionId，不是 entry 树节点，别混进 parentId 回溯。
+    if (entry && entry.type !== "session" && typeof entry.id === "string" && entry.id) {
+      hasAnyId = true;
+      byId.set(entry.id, entry);
+      leaf = entry;
+    }
+  }
+  if (!hasAnyId || !leaf) return list.slice();
+  const chain = [];
+  const seen = new Set();
+  let cur = leaf;
+  while (cur) {
+    if (seen.has(cur.id)) break;
+    seen.add(cur.id);
+    chain.push(cur);
+    if (!cur.parentId) break;
+    cur = byId.get(cur.parentId) ?? null;
+  }
+  chain.reverse();
+  return chain;
+}
+
+function extractText(message) {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (block && block.type === "text" && typeof block.text === "string") parts.push(block.text);
+  }
+  return parts.join("\n");
+}
+
+function compactionAfter(branch, branchIndex) {
+  let found = null;
+  for (let i = branchIndex + 1; i < branch.length; i += 1) {
+    const entry = branch[i];
+    if (entry?.type === "compaction") found = entry;
+  }
+  if (!found) return null;
+  return found.id ?? found.timestamp ?? null;
+}
+
+function makeWarnings({ truncatedStop, staleAfterCompaction, skippedTail, unknownStops, degradedStop }) {
+  const warnings = [];
+  if (degradedStop) warnings.push(`degraded:${degradedStop}`);
+  if (truncatedStop) warnings.push("stopReason=length");
+  if (staleAfterCompaction) warnings.push("staleAfterCompaction");
+  if (skippedTail > 0) warnings.push(`skippedTail=${skippedTail}`);
+  for (const reason of unknownStops) warnings.push(`unknownStopReason=${reason}`);
+  return warnings;
+}
+
+/**
+ * 在活跃分支上选最后一条（或 `--pick N` 倒数第 N 条）正式汇报。
+ * 传入整份文件的 entries 即可（内部先算活跃分支）。
+ *
+ * @param {any[]} entries
+ * @param {{pick?: number, strict?: boolean, allowDegraded?: boolean}} [opts]
+ * @returns {Record<string, any>} ok=true 时带 text 等字段；ok=false 时带 reason
+ */
+export function selectLastReport(entries, opts = {}) {
+  const pick = Number.isInteger(opts.pick) && opts.pick > 0 ? opts.pick : 1;
+  const strict = opts.strict === true;
+  const allowDegraded = opts.allowDegraded === true;
+  const branch = activeBranchEntries(entries);
+
+  const assistants = [];
+  const unknownStops = new Set();
+  branch.forEach((entry, branchIndex) => {
+    if (entry?.type !== "message" || entry.message?.role !== "assistant") return;
+    const message = entry.message;
+    const stopReason = typeof message.stopReason === "string" ? message.stopReason : null;
+    if (stopReason && !KNOWN_STOP_REASONS.has(stopReason)) unknownStops.add(stopReason);
+    const text = extractText(message);
+    const hasText = text.trim().length > 0;
+    const isStop = stopReason === "stop";
+    const isLength = stopReason === "length";
+    const qualified = hasText && (isStop || (isLength && !strict));
+    const degraded = hasText && !isStop && !(isLength && !strict);
+    assistants.push({
+      entry,
+      branchIndex,
+      ordinal: assistants.length + 1,
+      message,
+      stopReason,
+      text,
+      hasText,
+      qualified,
+      degraded,
+    });
+  });
+
+  const qualifiedList = assistants.filter((a) => a.qualified);
+  const degradedList = assistants.filter((a) => a.degraded);
+
+  const finish = (selected, degradedMode) => {
+    const skipped = assistants.filter((a) => a.branchIndex > selected.branchIndex);
+    const skippedTail = skipped.length;
+    const skippedStopReasons = skipped.map((a) => a.stopReason);
+    const compactionAt = compactionAfter(branch, selected.branchIndex);
+    const staleAfterCompaction = compactionAt !== null;
+    const truncatedStop = selected.stopReason === "length";
+    if (strict && staleAfterCompaction) {
+      return {
+        ok: false,
+        reason: "stale_after_compaction",
+        stopReason: selected.stopReason,
+        compactionAt,
+        staleAfterCompaction: true,
+        skippedTail,
+        skippedStopReasons,
+        warnings: makeWarnings({
+          truncatedStop,
+          staleAfterCompaction: true,
+          skippedTail,
+          unknownStops,
+          degradedStop: degradedMode ? selected.stopReason : null,
+        }),
+      };
+    }
+    const text = selected.text;
+    return {
+      ok: true,
+      text,
+      entryId: selected.entry.id ?? null,
+      timestamp: selected.entry.timestamp ?? selected.message.timestamp ?? null,
+      model: selected.message.model ?? null,
+      provider: selected.message.provider ?? null,
+      stopReason: selected.stopReason,
+      turnIndex: selected.ordinal,
+      textBytes: Buffer.byteLength(text, "utf8"),
+      truncated: false,
+      truncatedStop,
+      staleAfterCompaction,
+      compactionAt,
+      skippedTail,
+      skippedStopReasons,
+      degraded: degradedMode,
+      warnings: makeWarnings({
+        truncatedStop,
+        staleAfterCompaction,
+        skippedTail,
+        unknownStops,
+        degradedStop: degradedMode ? selected.stopReason : null,
+      }),
+    };
+  };
+
+  if (qualifiedList.length >= pick) {
+    return finish(qualifiedList[qualifiedList.length - pick], false);
+  }
+
+  if (allowDegraded && degradedList.length >= pick) {
+    return finish(degradedList[degradedList.length - pick], true);
+  }
+
+  return {
+    ok: false,
+    reason: degradedList.length > 0 ? "only_degraded" : "no_report",
+    candidates: degradedList.length,
+    warnings: [],
+  };
+}
+
+export function slugOf(dir) {
+  const raw = String(dir ?? "");
+  const trimmed = raw.replace(/^[/\\]+|[/\\]+$/g, "");
+  const slugged = trimmed.replace(/[/\\:]/g, "-");
+  return `--${slugged}--`;
+}
+
+function sessionsRoot(env = process.env) {
+  return path.join(agentDir(env), "sessions");
+}
+
+function listSessionFilesRecursive(root) {
+  const files = [];
+  const walk = (dir, depth) => {
+    if (depth > 5) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!isExcludedSegment(entry.name)) walk(full, depth + 1);
+      } else if (entry.isFile() && SESSION_FILE_RE.test(entry.name)) {
+        files.push(full);
+      }
+    }
+  };
+  walk(root, 0);
+  return files;
+}
+
+function mtimeOf(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return -Infinity;
+  }
+}
+
+function latestInSlugDir(root, dir, env) {
+  const slugDir = path.join(root, slugOf(dir));
+  let entries;
+  try {
+    entries = fs.readdirSync(slugDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  let best = null;
+  let bestMtime = -Infinity;
+  for (const entry of entries) {
+    if (!entry.isFile() || !SESSION_FILE_RE.test(entry.name)) continue;
+    const full = path.join(slugDir, entry.name);
+    if (isExcludedFile(full, root)) continue;
+    const mt = mtimeOf(full);
+    if (mt > bestMtime || (mt === bestMtime && best && entry.name > path.basename(best))) {
+      best = full;
+      bestMtime = mt;
+    }
+  }
+  return best;
+}
+
+function findGitTop(dir) {
+  let cur = path.resolve(String(dir ?? ""));
+  for (;;) {
+    try {
+      if (fs.existsSync(path.join(cur, ".git"))) return cur;
+    } catch {
+      // ignore
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function sessionIdFromFile(file) {
+  const base = path.basename(file).replace(/\.gz$/i, "").replace(/\.jsonl$/i, "");
+  const idx = base.lastIndexOf("_");
+  return idx >= 0 ? base.slice(idx + 1) : base;
+}
+
+function searchBySessionId(root, query) {
+  const hits = [];
+  for (const file of listSessionFilesRecursive(root)) {
+    const base = path.basename(file).replace(/\.gz$/i, "").replace(/\.jsonl$/i, "");
+    const idPart = sessionIdFromFile(file);
+    if (idPart === query || idPart.startsWith(query) || base === query || base.startsWith(query)) {
+      hits.push(file);
+    }
+  }
+  hits.sort();
+  return hits;
+}
+
+function latestAcrossDirs(root, dirs) {
+  let best = null;
+  let bestMtime = -Infinity;
+  const seenDirs = new Set();
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const key = path.resolve(dir);
+    if (seenDirs.has(key)) continue;
+    seenDirs.add(key);
+    const candidate = latestInSlugDir(root, dir);
+    if (!candidate) continue;
+    const mt = mtimeOf(candidate);
+    if (mt > bestMtime) {
+      best = candidate;
+      bestMtime = mt;
+    }
+  }
+  return best;
+}
+
+function okFile(file) {
+  return { ok: true, file, sessionId: sessionIdFromFile(file) };
+}
+
+/**
+ * 解析要读的会话文件（只读 env 与磁盘，不启动 pi）。
+ * 优先级：--session path > --session id > --cwd > PI_SESSION_FILE > PI_SESSION_ID > 当前 cwd（含 git 顶层）最新。
+ *
+ * @param {{session?: string, cwd?: string, env?: NodeJS.ProcessEnv}} [opts]
+ * @returns {{ok: true, file: string, sessionId: string} | {ok: false, reason: string, candidates?: string[]}}
+ */
+export function resolveSession(opts = {}) {
+  const env = opts.env ?? process.env;
+  const root = sessionsRoot(env);
+  const session = typeof opts.session === "string" && opts.session.trim() ? opts.session.trim() : "";
+  const baseCwd = opts.cwd ? path.resolve(expandHome(opts.cwd, env)) : process.cwd();
+
+  if (session) {
+    const expanded = /** @type {string} */ (expandHome(session, env));
+    const explicitPath =
+      /[\\/]/.test(session) || expanded.startsWith("~") || /\.jsonl(?:\.gz)?$/i.test(session);
+    if (explicitPath) {
+      const file = path.resolve(baseCwd, expanded);
+      try {
+        if (fs.statSync(file).isFile()) return okFile(file);
+      } catch {
+        // fallthrough to not_found
+      }
+      return { ok: false, reason: "session_not_found" };
+    }
+    const hits = searchBySessionId(root, session);
+    if (hits.length === 1) return okFile(hits[0]);
+    if (hits.length === 0) return { ok: false, reason: "session_not_found" };
+    return { ok: false, reason: "session_ambiguous", candidates: hits };
+  }
+
+  if (opts.cwd) {
+    const file = latestInSlugDir(root, baseCwd);
+    if (!file) return { ok: false, reason: "session_not_found" };
+    return okFile(file);
+  }
+
+  const envFile = typeof env.PI_SESSION_FILE === "string" ? env.PI_SESSION_FILE.trim() : "";
+  if (envFile) {
+    const file = path.resolve(/** @type {string} */ (expandHome(envFile, env)));
+    try {
+      if (fs.statSync(file).isFile()) return okFile(file);
+    } catch {
+      // fallthrough
+    }
+    return { ok: false, reason: "session_not_found" };
+  }
+
+  const envId = typeof env.PI_SESSION_ID === "string" ? env.PI_SESSION_ID.trim() : "";
+  if (envId) {
+    const hits = searchBySessionId(root, envId);
+    if (hits.length === 1) return okFile(hits[0]);
+    if (hits.length === 0) return { ok: false, reason: "session_not_found" };
+    return { ok: false, reason: "session_ambiguous", candidates: hits };
+  }
+
+  const cwd = process.cwd();
+  const gitTop = findGitTop(cwd);
+  const file = latestAcrossDirs(root, [cwd, gitTop]);
+  if (!file) return { ok: false, reason: "session_not_found" };
+  return okFile(file);
+}
+
+/**
+ * 只读读一份会话文件（透明支持 `.jsonl.gz`）；首行必须是 `type: "session"` 头。
+ * 读失败/解压失败/头非法都会 throw（CLI 映射成退出码 1）。
+ *
+ * @param {string} file
+ * @returns {{entries: any[], badLines: number}}
+ */
+export function readSessionEntries(file) {
+  const raw = fs.readFileSync(file);
+  const text = /\.gz$/i.test(file) ? zlib.gunzipSync(raw).toString("utf8") : raw.toString("utf8");
+  const parsed = parseEntries(text);
+  if (parsed.entries.length === 0 || parsed.entries[0]?.type !== "session") {
+    throw new Error(`invalid session header: ${file}`);
+  }
+  return parsed;
+}

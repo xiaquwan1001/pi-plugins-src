@@ -33,7 +33,8 @@
     "pi-source-gate",
     "pi-project-rules",
     "pi-pool-signal",
-    "pi-hub-live-relay"
+    "pi-hub-live-relay",
+    "pi-last-report"
   ],
   "scripts": {
     "verify": "bash tools/verify.sh",

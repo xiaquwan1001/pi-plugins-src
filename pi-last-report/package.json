@@ -1,0 +1,51 @@
+{
+  "name": "pi-last-report",
+  "version": "0.1.0",
+  "description": "Read-only CLI + library that extracts the last formal assistant report from a pi session JSONL (active branch, stopReason=stop, non-empty text blocks); no writes, no pi process, no progress docs.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-coding-agent",
+    "session",
+    "report",
+    "cli"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-last-report"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-last-report#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./src/last-report.mjs",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "lastreport": "./bin/lastreport.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./src/last-report.mjs').then(m=>console.log('pi-last-report: import ok, exports =', Object.keys(m).length))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "^0.6.9"
+  }
+}
