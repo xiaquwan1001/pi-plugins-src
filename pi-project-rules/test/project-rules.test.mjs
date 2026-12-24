@@ -450,6 +450,9 @@ test("阴控：规则面 bash 常见改写路径全部命中（sed -i / cd+重�
 			`node -e "require('fs').writeFileSync('.pi/rules/registry.json','{}')"`,
 			"git checkout -- .pi/rules/registry.json",
 			"rm -f .pi/rules/docs/publish.md",
+			"cat <<EOF > .pi/rules/registry.json\nrm\nEOF",
+			"bash -c \"sed -i s/a/b/ .pi/rules/registry.json\"",
+			"sh -c \"rm -f .pi/rules/registry.json\"",
 		];
 		for (const cmd of positives) assert.equal(isRulesSurfaceBash(cmd), true, cmd);
 		const negatives = [
@@ -463,6 +466,17 @@ test("阴控：规则面 bash 常见改写路径全部命中（sed -i / cd+重�
 	} finally {
 		p.cleanup();
 	}
+});
+
+test("阴控：引号内的 .pi/rules 与 sed -i / restore / 重定向字样不算规则面变异", () => {
+	for (const cmd of [
+		'echo "fix: sed -i .pi/rules/registry.json"',
+		'git commit -m "fix: restore .pi/rules docs"',
+		'echo "updated > .pi/rules/registry.json"',
+		'echo "; rm .pi/rules/registry.json"',
+	]) assert.equal(isRulesSurfaceBash(cmd), false, cmd);
+	// 路径本身在引号里但变异在引号外：仍须命中（不能因为遮蔽引号就漏判）
+	assert.equal(isRulesSurfaceBash('sed -i s/a/b/ ".pi/rules/registry.json"'), true);
 });
 
 test("阴控：只读 sed/perl 管道（grep -i / -iname 等）不算规则面变异，真 in-place 仍命中", () => {

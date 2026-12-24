@@ -6,6 +6,7 @@
  * 检测三路信号：claim 心跳 / 外来增长 / `/proc` fd 扫描。
  *
  * 契约：外部消费者只认本文件导出；只增不改，删/改名/改语义要 `CORE_API_VERSION += 1`。
+ * 0.12.0 例外：`FRESH_TAIL_MS` 由数值常量改为函数，为避开外部 hub `REQUIRED_CORE_API=3` fail-open 保持 3（见 README/CHANGELOG）。
  * `CORE_API_VERSION` 的声明留在本文件（外部工具 `tests/contracts/contract-check.mjs` 的 C4 与
  * `test/reload-cache.test.mjs` 按文本读它）。
  */

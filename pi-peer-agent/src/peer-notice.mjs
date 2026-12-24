@@ -10,13 +10,13 @@
  * 两条发现路径（都汇到同一份 `knownPids` 去重，按 pid 认人）：
  *   1. **点名件**：本会话拉起的平级会话由写方直接往 `<stateRoot>/peer-notices/<目标 pid>/` 落一件
  *      （`spawn()` 已经有 hub 回的 pid 与时间，比等名册刷新快，也不依赖名册里有没有它）；
- *   2. **名册扫描**：`mailboxRoot()/presence/*.json`（pi-mailbox 的心跳名册，只读，口径同
+ *   2. **名册扫描**：`mailboxRoot()/presence/*.json`（pi-session-registry 维护的心跳名册，只读，口径同
  *      `state.mjs:listLivePresence()`）里同 cwd 的新条目 —— 覆盖「人手开的第二个 TUI」这种没人点名的场景。
  *
  * 基线策略：会话第一次 tick 只把当时的同 cwd 条目记成已知（**不通报**），否则每个会话一开就要
  * 把「早就存在的邻居」全报一遍；只有基线之后出现的 pid 才算「后来者」。
  *
- * 本文件不写名册（名册唯一写者是 pi-mailbox），只写自己的点名件目录。
+ * 本文件不写名册（名册唯一写者是 pi-session-registry），只写自己的点名件目录。
  *
  * 默认关闭（opt-in）：`PI_SESSION_SPAWN_PEER_NOTICE=on|1|true` 才开启；平时查同 cwd 活 peer 用 `/peers`。
  */
@@ -197,7 +197,7 @@ export function consumePeerNotices(targetPid, opts = {}) {
 }
 
 /**
- * 名册条目上的「加入时间」：`startedAt`（pi-mailbox 每次会话启动写一次）为准，
+ * 名册条目上的「加入时间」：`startedAt`（pi-session-registry 每次会话启动写一次）为准，
  * 老名册没有它就退回心跳时间 —— 宁可时间粗一点，也不要让读侧因为缺字段漏报。
  * @param {Record<string, any>} entry
  * @param {number} now

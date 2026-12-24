@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.12.0 — 2026-12-24（FRESH_TAIL_MS 惰性解析 + 非法 env 校验）
+
+- `src/paths.mjs` 的 `FRESH_TAIL_MS` 由模块加载期数值常量改为函数（调用时读 `PI_SESSION_INTEGRITY_FRESH_MS`/旧别名 `PI_SESSION_GUARD_FRESH_MS`）；空/非法/≤0 回落默认 5000，避免 NaN 导致 `repairTail` 截活尾行。
+- `inspect.mjs`/`salvage.mjs` 改调用函数；`core.mjs` 导出名不变（C21 快照不变）；补 4 条坏值/正控用例；用例 78→82。
+- 行为变更：`=0` 不再表示关闭新鲜度闸（回落默认），README 同步。
+- 契约说明：`core.mjs` 导出的 `FRESH_TAIL_MS` 由数值常量变为函数（外部读方须改为 `FRESH_TAIL_MS()`）；为避开外部 hub `REQUIRED_CORE_API=3` 硬校验 fail-open，`CORE_API_VERSION` 保持 3 并沿用协商通知先例。
+
 ## 0.11.0 — 2026-12-23（legacy 命令并入 status/体检）
 
 - `/session-integrity-legacy` 并入 status 与 `-check`（旧影子库目录已不存在）；扩展命令 6→5，CLI 9→8 子命令，`legacy` 子命令保留为 1.0 兼容别名；其余命令名与 `/session-guard-*` 兼容名不变。

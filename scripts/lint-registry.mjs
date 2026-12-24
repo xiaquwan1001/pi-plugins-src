@@ -2,7 +2,7 @@
 /**
  * registry-lint：校验 registry.tsv 的内部一致性（现有门禁的覆盖缺口）。
  *
- * 校验项（WARN 不 FAIL，第一版）：
+ * 校验项（默认 WARN 不 FAIL；--strict 下 WARN 即退出 1，已接入 tools/verify.sh）：
  *   1. group ∈ GROUPS
  *   2. origin ∈ ORIGIN_GROUPS 且 !== "未标注"
  *   3. status 以 "活跃" 或 "退役" 开头（不含版本号——版本由 `pi list` / `npm view` 自表达）
@@ -17,7 +17,7 @@
  *
  * 用法：
  *   node scripts/lint-registry.mjs            # WARN，退出 0
- *   node scripts/lint-registry.mjs --strict   # 有 WARN 则退出 1（未来门禁用）
+ *   node scripts/lint-registry.mjs --strict   # 有 WARN 则退出 1（tools/verify.sh 使用）
  */
 import fs from "node:fs";
 import path from "node:path";

@@ -80,7 +80,13 @@ jobs:
         run: node scripts/ci-changed.mjs --selftest
       - run: npm install --no-audit --no-fund --no-package-lock
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
-        run: node tests/contracts/contract-check.mjs
+        # 三态：0 全过 / 1 红 / 77 只有诚实 SKIP（如 CI 单仓检出缺邻仓外部包）。
+        run: |
+          set +e
+          node tests/contracts/contract-check.mjs
+          rc=$?
+          if [ "$rc" -eq 77 ]; then echo "诚实 SKIP：本 checkout 缺邻仓外部包"; exit 0; fi
+          exit "$rc"
       # 发布面洁净扫描：扫的是真实 `npm pack --dry-run --json` 清单（不是猜 files），12 个 workspace 全覆盖。
       # 这条是「干净发包」的唯一机检点，必须在 push 时跑，而不是只在发版前手工跑一次。
       - name: 发布面洁净扫描（tarball 清单 × 12 workspace）

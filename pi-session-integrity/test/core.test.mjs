@@ -17,6 +17,7 @@ import {
   clearClaim,
   conflictDir,
   detectConflicts,
+  FRESH_TAIL_MS,
   envValue,
   escapeMode,
   inspect,
@@ -380,4 +381,72 @@ test("escapeMode：默认 newcomer，非法值回落默认", () => {
   assert.equal(escapeMode({ PI_SESSION_INTEGRITY_ESCAPE: "always" }), "always");
   assert.equal(escapeMode({ PI_SESSION_INTEGRITY_ESCAPE: "off" }), "off");
   assert.equal(escapeMode({ PI_SESSION_INTEGRITY_ESCAPE: "wat" }), "newcomer");
+});
+
+test("FRESH_TAIL_MS：惰性函数，默认 5000，空串/非法/<=0 回落默认，合法值生效", () => {
+  assert.equal(typeof FRESH_TAIL_MS, "function", "必须是函数表达式（模块加载期不固化 env）");
+  assert.equal(FRESH_TAIL_MS({}), 5000);
+  for (const bad of ["", "   ", "abc", "0", "-5", "NaN", "Infinity"]) {
+    assert.equal(FRESH_TAIL_MS({ PI_SESSION_INTEGRITY_FRESH_MS: bad }), 5000, `"${bad}" 应回落默认`);
+    assert.equal(FRESH_TAIL_MS({ PI_SESSION_GUARD_FRESH_MS: bad }), 5000, `旧名 "${bad}" 应回落默认`);
+  }
+  assert.equal(FRESH_TAIL_MS({ PI_SESSION_INTEGRITY_FRESH_MS: "1500" }), 1500);
+  assert.equal(FRESH_TAIL_MS({ PI_SESSION_INTEGRITY_FRESH_MS: " 250 " }), 250);
+  assert.equal(FRESH_TAIL_MS({ PI_SESSION_GUARD_FRESH_MS: "1200" }), 1200, "旧前缀别名仍生效");
+  assert.equal(
+    FRESH_TAIL_MS({ PI_SESSION_INTEGRITY_FRESH_MS: "300", PI_SESSION_GUARD_FRESH_MS: "1200" }),
+    300,
+    "新前缀优先",
+  );
+});
+
+test("FRESH_TAIL_MS：模块加载不读 env（坏值不影响 import），调用时才解析", async () => {
+  const prev = process.env.PI_SESSION_INTEGRITY_FRESH_MS;
+  process.env.PI_SESSION_INTEGRITY_FRESH_MS = "not-a-number";
+  try {
+    const fresh = await import(new URL(`../src/paths.mjs?fresh-${Date.now()}-${Math.random()}`, import.meta.url).href);
+    assert.equal(typeof fresh.FRESH_TAIL_MS, "function", "import 时不得把 env 固化成 NaN");
+    assert.equal(fresh.FRESH_TAIL_MS(), 5000, "坏 env 调用回落默认");
+  } finally {
+    if (prev === undefined) delete process.env.PI_SESSION_INTEGRITY_FRESH_MS;
+    else process.env.PI_SESSION_INTEGRITY_FRESH_MS = prev;
+  }
+});
+
+test("FRESH_TAIL_MS：非法 env 不误判活尾行、repairTail 不截活文件", () => {
+  const prev = process.env.PI_SESSION_INTEGRITY_FRESH_MS;
+  process.env.PI_SESSION_INTEGRITY_FRESH_MS = "abc";
+  try {
+    const { file, agentDir } = makeSession({ entries: 2 });
+    fs.appendFileSync(file, '{"type":"message","id":"active","mess');
+    assert.equal(inspect(file).tailFresh, true, "坏 env 必须回落默认阈值，仍视作活尾行");
+    const result = repairTail(file, { agentDir });
+    assert.equal(result.repaired, false);
+    assert.equal(result.reason, "fresh");
+    assert.ok(fs.readFileSync(file, "utf8").endsWith('"mess'), "活文件的半行不许被截掉");
+  } finally {
+    if (prev === undefined) delete process.env.PI_SESSION_INTEGRITY_FRESH_MS;
+    else process.env.PI_SESSION_INTEGRITY_FRESH_MS = prev;
+  }
+});
+
+test("FRESH_TAIL_MS：合法 env 正控——阈值确实按配置生效", () => {
+  const prev = process.env.PI_SESSION_INTEGRITY_FRESH_MS;
+  try {
+    const { file, agentDir } = makeSession({ entries: 2 });
+    fs.appendFileSync(file, '{"type":"message","id":"old","mess');
+    const past = new Date(Date.now() - 50);
+    fs.utimesSync(file, past, past);
+
+    process.env.PI_SESSION_INTEGRITY_FRESH_MS = "60000";
+    assert.equal(inspect(file).tailFresh, true, "阈值调大后 50ms 前的尾行算新鲜");
+    assert.equal(repairTail(file, { agentDir }).reason, "fresh", "调大阈值后不修尾");
+
+    process.env.PI_SESSION_INTEGRITY_FRESH_MS = "1";
+    assert.equal(inspect(file).tailFresh, false, "阈值调小后 50ms 前的尾行不再算新鲜");
+    assert.equal(repairTail(file, { agentDir }).repaired, true, "调小阈值后允许修尾");
+  } finally {
+    if (prev === undefined) delete process.env.PI_SESSION_INTEGRITY_FRESH_MS;
+    else process.env.PI_SESSION_INTEGRITY_FRESH_MS = prev;
+  }
 });

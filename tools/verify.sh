@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 仓根单入口：一条命令回答「这个仓库现在能不能发 / 能不能收尾」。
 #
-#   bash tools/verify.sh            # 默认 6 腿：契约 + 发布面 + 发布扫描 + catalog↔包 + 可移植性 + 类型（约 1-2 分钟）
+#   bash tools/verify.sh            # 默认 7 腿：契约 + 发布面 + 发布扫描 + catalog↔包 + 可移植性 + 类型 + registry 内部一致性（约 1-2 分钟）
 #   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账（最慢，约 3-5 分钟）
 #   bash tools/verify.sh --content  # 再加一条联网腿：npm 同版本 tarball ↔ 本地 pack 逐字节对拍
 #
@@ -10,7 +10,7 @@
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 同口径）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
 # 每腿只印一行（PASS/SKIP/FAIL + 该腿自己的汇总尾行），细节各自去跑对应脚本。
 #
-# 为什么是「薄编排」而不是新写判据：真判据已经在各脚本里（contract-check 32 条、release-face 17 条、
+# 为什么是「薄编排」而不是新写判据：真判据已经在各脚本里（contract-check 34 条、release-face 17 条、
 # prepublish-scan 的 block/advisory、根 tsconfig typecheck）。
 # 这里只做顺序、超时与三态收口，免得又多出一份会漂的第二真源。
 set -uo pipefail
@@ -62,13 +62,13 @@ if ! command -v node >/dev/null 2>&1; then
 	exit 77
 fi
 
-run "contract（跨仓契约 C1-C32）" node tests/contracts/contract-check.mjs
+run "contract（跨仓契约 C1-C34）" node tests/contracts/contract-check.mjs
 run "release-face（registry↔package.json）" bash scripts/check-release-face.sh --offline
 run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs
 run "catalog（catalog↔workspace/package.json）" node scripts/check-catalog.mjs
 run "portability（tarball/import/打包/零配置）" node scripts/check-portability.mjs
 run "typecheck（根 tsconfig 覆盖全部 .ts）" npm run typecheck --silent
-run "registry-lint（registry 内部一致性）" node scripts/lint-registry.mjs
+run "registry-lint（registry 内部一致性）" node scripts/lint-registry.mjs --strict
 if [ "$RUN_TESTS" = 1 ]; then
 	run "release-face --tests（逐包实测测试）" bash scripts/check-release-face.sh --tests
 fi

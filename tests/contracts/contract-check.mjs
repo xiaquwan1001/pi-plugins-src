@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // 跨仓契约 gate（唯一机检真源，不含产品逻辑）——「同一条判据下次自动红」。
 // 用法：node tests/contracts/contract-check.mjs
-// 输出：PASS|FAIL <id> <证据>，末行 `SUMMARY pass=N fail=N`；退出码 0 全过 / 1 有 FAIL / 77 诚实 SKIP
-// （脚本向上找不到 pi-plugins 根，如 CI 单仓 checkout；快照仓无 registry.tsv 时只有 C25 诚实 SKIP，退出码仍 0）
+// 输出：PASS|FAIL|SKIP <id> <证据>，末行 `SUMMARY pass=N fail=N skip=N`；退出码 0 全过 / 1 有 FAIL / 77 只有诚实 SKIP
+// （脚本向上找不到 pi-plugins 根，如 CI 单仓 checkout ⇒ 整体 SKIP 77；快照仓无 registry.tsv 时 C25 诚实 SKIP ⇒ 77）
 // 纪律：只读源码或 import 做行为断言、不改产品代码；不联网、临时目录 mkdtemp 并在 finally 删；
-// 拿不到前提一律 FAIL，不许 SKIP 冒充通过；唯一 SKIP 是不在 pi-plugins 检出里。
+// 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
+// ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
+//    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C22 pi-mcp 未装 / C25 registry.tsv 缺失（既有）。
 // 检查项（C1–C34；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
@@ -54,7 +56,7 @@ function findPluginsRoot(start) {
 const ROOT = findPluginsRoot(HERE);
 if (!ROOT) {
 	console.log(`SKIP contract-check 从 ${HERE} 向上找不到 pi-plugins 根（需含 pi-agent-handoff/ 且带 registry.tsv 或 monorepo workspaces）`);
-	console.log("SUMMARY pass=0 fail=0");
+	console.log("SUMMARY pass=0 fail=0 skip=1");
 	process.exit(77);
 }
 
@@ -78,6 +80,12 @@ const bad = (id, evidence = "") => {
 	fail += 1;
 	console.log(`FAIL ${id} ${evidence}`.trimEnd());
 };
+let skipped = 0;
+/** 诚实 SKIP：前提不成立（如邻仓外部包候选全缺），计入 skip ⇒ 末态退出码 77。 */
+const skip = (id, evidence = "") => {
+	skipped += 1;
+	console.log(`SKIP ${id} ${evidence}`.trimEnd());
+};
 const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 140);
 /**
  * 外迁/改名的通用仓（不在 pi-plugins monorepo 里）：逻辑包名 → 本机候选目录。
@@ -92,10 +100,23 @@ const EXTERNAL_PKG_CANDIDATES = {
 	"pi-wechat-gateway": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
 	"mcp-stdio-server": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "mcp-stdio-server"), path.join(ACTUAL_TOOLS_DIR, "mcp-stdio-server"), path.join(TOOLS_DIR, "mcp-stdio-server"), path.join(home, "agent-extras", "agent-generic", "mcp-stdio-server"), path.join(ROOT, "mcp-stdio-server")],
 	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), path.join(HUB_SUITE_DIR, "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub", "pi-hub-client"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-client"), path.join(ROOT, "pi-hub-client")],
-	"pi-hub-status": [path.join(HUB_SUITE_DIR, "pi-hub-status（deprecated"), path.join(HUB_SUITE_DIR, "pi-hub-status"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub", "pi-hub-status（deprecated"), path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite", "pi-hub-status（deprecated"), path.join(ROOT, "pi-hub-status")],
 };
 /** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
 const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core", "pi-auto-bg": "pi-auto-unified/pi-auto-bg", "pi-auto-boot": "pi-auto-unified/pi-auto-boot", "pi-auto-timer": "pi-auto-unified/pi-auto-timer", "pi-auto-lease": "pi-auto-unified/pi-auto-lease" };
+/**
+ * 邻仓外部包（已迁出 pi-plugins workspace）：返回第一个存在的候选目录，全缺返回 undefined。
+ * 只在候选目录全缺时由调用方走 SKIP；目录在但内容/形状不对仍归 FAIL（不误跳真红）。
+ */
+function externalPkgDir(head) {
+	const candidates = EXTERNAL_PKG_CANDIDATES[head];
+	if (!candidates) return undefined;
+	return candidates.find((dir) => fs.existsSync(dir));
+}
+function skipIfExternalMissing(id, head) {
+	if (externalPkgDir(head)) return false;
+	skip(id, `邻仓外部包 ${head} 候选目录全缺（${EXTERNAL_PKG_CANDIDATES[head].length} 个候选均不存在），本条前提不成立`);
+	return true;
+}
 function resolveRel(rel) {
 	const [head, ...rest] = String(rel).split("/");
 	if (MOVED_PACKAGE_PREFIX[head]) return path.join(ROOT, MOVED_PACKAGE_PREFIX[head], ...rest);
@@ -227,12 +248,18 @@ async function checkMailboxRoots() {
 	const id = "C1 本体 + 独立读方（wechat/peer-agent）行为同式";
 	const loaded = [];
 	const failed = [];
+	const missingExt = [];
 	for (const rel of MAILBOX_REEXPORTS) {
 		const src = read(rel);
 		if (src === undefined) failed.push(`${rel} 不存在`);
 		else if (!/from\s+"pi-mailbox\/contract"/.test(src)) failed.push(`${rel} 未从 "pi-mailbox/contract" import（别再抄一份实现）`);
 	}
 	for (const [rel, label] of MAILBOX_IMPLS) {
+		const head = rel.split("/")[0];
+		if (EXTERNAL_PKG_CANDIDATES[head] && !externalPkgDir(head)) {
+			missingExt.push(label);
+			continue;
+		}
 		try {
 			const mod = await importTs(rel);
 			if (typeof mod.mailboxRoot !== "function") failed.push(`${label} 未导出 mailboxRoot`);
@@ -271,8 +298,9 @@ async function checkMailboxRoots() {
 		const got = wechatImpl[1]({ WECHAT_GATEWAY_MAILBOX: "/tmp/mbx-wx" });
 		if (path.resolve(got) !== path.resolve("/tmp/mbx-wx")) drift.push(`${wechatImpl[0]} WECHAT_GATEWAY_MAILBOX: got=${got} want=/tmp/mbx-wx`);
 	}
-	if (drift.length === 0) ok(id, `${loaded.length} 份 × ${cases.length} 例（含 ~ 展开/空值/优先级/默认根）+ wechat 别名`);
-	else bad(id, drift.slice(0, 4).join(" | "));
+	if (drift.length > 0) bad(id, drift.slice(0, 4).join(" | "));
+	else if (missingExt.length > 0) skip(id, `本地侧 ${loaded.length} 份通过；外部 ${missingExt.join(" / ")} 候选全缺已跳过`);
+	else ok(id, `${loaded.length} 份 × ${cases.length} 例（含 ~ 展开/空值/优先级/默认根）+ wechat 别名`);
 }
 
 async function checkContractDoc() {
@@ -502,6 +530,7 @@ function checkAutoUnits() {
 
 function checkWechatVendorVersion() {
 	const id = "C9 wechat vendor 元数据（无外部依赖，版本 2.4.10，ilink_appid=bot）";
+	if (skipIfExternalMissing(id, "wechat-gateway-cli")) return;
 	const deps = json("wechat-gateway-cli/package.json")?.dependencies ?? {};
 	const meta = json("wechat-gateway-cli/src/vendor/ilink/package.json");
 	const problems = [];
@@ -516,6 +545,7 @@ function checkWechatVendorVersion() {
 
 async function checkWechatVendorProbe() {
 	const id = "C10 wechat vendor 启动探针存在";
+	if (skipIfExternalMissing(id, "wechat-gateway-cli")) return;
 	const probe = read("wechat-gateway-cli/src/vendor-probe.ts");
 	if (!probe) {
 		bad(id, "src/vendor-probe.ts 不存在");
@@ -1020,13 +1050,20 @@ async function checkMcpProtocolVersions() {
 		["web-search/mcp-server.mjs", /const PROTOCOL_VERSIONS = \[([^\]]+)\]/, "web-search"],
 	];
 	const drift = [];
+	const missingExt = [];
 	for (const [rel, re, label] of sides) {
+		const head = rel.split("/")[0];
+		if (EXTERNAL_PKG_CANDIDATES[head] && !externalPkgDir(head)) {
+			missingExt.push(label);
+			continue;
+		}
 		const got = parse(rel, re);
 		if (!got) drift.push(`${label}: ${rel} 未找到协议版本常量`);
 		else if (JSON.stringify(got) !== JSON.stringify(upstream)) drift.push(`${label}: ${got.join(",")} ≠ pi-mcp ${upstream.join(",")}`);
 	}
-	if (drift.length === 0) ok(id, `${sides.length} 处与 pi-mcp [${upstream.join(", ")}] 逐字一致`);
-	else bad(id, drift.join(" | "));
+	if (drift.length > 0) bad(id, drift.join(" | "));
+	else if (missingExt.length > 0) skip(id, `本地侧已通过；外部 ${missingExt.join(" / ")} 候选全缺已跳过`);
+	else ok(id, `${sides.length} 处与 pi-mcp [${upstream.join(", ")}] 逐字一致`);
 }
 
 // ───────────────────────────── C19：systemd 单元模板可渲染 ─────────────────────────────
@@ -1041,6 +1078,7 @@ async function checkMcpProtocolVersions() {
  */
 async function checkSystemdUnitRendering() {
 	const id = "C19 systemd 单元模板可渲染";
+	if (skipIfExternalMissing(id, "wechat-gateway-cli")) return;
 	const templateRel = "wechat-gateway-cli/systemd/wechat-gateway.service";
 	const template = read(templateRel);
 	if (template === undefined) {
@@ -1139,9 +1177,10 @@ async function checkCoreExportSnapshot() {
 /** C22：stdio MCP 骨架的 errorCode 表与已装 @earendil-works/pi-mcp 同名同值。 */
 async function checkMcpErrorCodes() {
 	const id = "C22 MCP 错误码与 pi-mcp 同源";
+	if (skipIfExternalMissing(id, "mcp-stdio-server")) return;
 	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/jsonrpc.js");
 	if (!fs.existsSync(upstreamFile)) {
-		console.log(`SKIP ${id} pi-mcp 未安装（${path.relative(ROOT, upstreamFile)}），无法对拍`);
+		skip(id, `pi-mcp 未安装（${path.relative(ROOT, upstreamFile)}），无法对拍`);
 		return;
 	}
 	let upstream;
@@ -1254,6 +1293,7 @@ function checkMergeBatchSingle() {
  */
 async function checkPresenceListSame() {
 	const id = "C27 名册扫描两份实现行为同式（mailbox listPresence ↔ wechat listPresence）";
+	if (skipIfExternalMissing(id, "wechat-gateway-cli")) return;
 	const problems = [];
 	let mailbox;
 	let wechat;
@@ -1367,16 +1407,22 @@ function checkRegistryNpmVersions() {
 	const tsv = read("registry.tsv");
 	if (tsv === undefined) {
 		// 公开快照仓刻意不带 registry.tsv（内部 SSOT）。没有 SSOT 就没有可比对象 ⇒ 诚实 SKIP，不假红也不假绿。
-		console.log(`SKIP ${id} registry.tsv 不存在（公开快照/非开发仓形态）`);
+		skip(id, "registry.tsv 不存在（公开快照/非开发仓形态）");
 		return;
 	}
 	const problems = [];
 	let inspected = 0;
+	let skippedRows = 0;
 	for (const line of tsv.split("\n")) {
 		if (!line.trim() || line.startsWith("#")) continue;
 		const cols = line.split("\t");
 		if (cols.length < 6) continue;
 		const rawPath = cols[2].trim();
+		// 邻仓外部包行：候选目录全缺时拿不到 package.json 可比 ⇒ 该行诚实跳过（不把缺邻仓当 FAIL）。
+		if (EXTERNAL_PKG_CANDIDATES[cols[0]] && !externalPkgDir(cols[0])) {
+			skippedRows += 1;
+			continue;
+		}
 		const localPrefix = ["~/pi-plugins/", "~/agent-extras/agent-plugins/self/pi-plugins/"].find((prefix) =>
 			rawPath.startsWith(prefix),
 		);
@@ -1414,8 +1460,9 @@ function checkRegistryNpmVersions() {
 			if (manifest.name !== pkgName) problems.push(`${cols[0]}: npm 包名 ${pkgName} ≠ package.json name ${manifest.name}`);
 		}
 	}
-	if (inspected === 0) bad(id, "registry.tsv 未解析出任何 npm:<pkg> 段");
-	else if (problems.length > 0) bad(id, problems.slice(0, 3).join(" | "));
+	if (problems.length > 0) bad(id, problems.slice(0, 3).join(" | "));
+	else if (inspected === 0 && skippedRows === 0) bad(id, "registry.tsv 未解析出任何 npm:<pkg> 段");
+	else if (skippedRows > 0) skip(id, `${skippedRows} 行属邻仓外部包（候选目录全缺）已跳过；其余 ${inspected} 个 npm 包名与 package.json 一致`);
 	else ok(id, `${inspected} 个 npm 包名与 package.json 一致（不记版本；版本看 git / npm view / pi list）`);
 }
 
@@ -1745,6 +1792,7 @@ async function checkHubEndpointResolvers() {
  */
 async function checkHubHttpTransport() {
 	const id = "C34 hub HTTP 传输层单一面（timeout/非 JSON/401/重试分支；消费方失败语义不变）";
+	if (skipIfExternalMissing(id, "pi-hub-client")) return;
 	const problems = [];
 	const fail = (msg) => problems.push(msg);
 	const load = async (rel, label) => {
@@ -1947,5 +1995,7 @@ for (const [id, check] of checks) {
 		bad(`${id}-crashed`, short(error));
 	}
 }
-console.log(`SUMMARY pass=${pass} fail=${fail}`);
-process.exit(fail === 0 ? 0 : 1);
+console.log(`SUMMARY pass=${pass} fail=${fail} skip=${skipped}`);
+if (fail > 0) process.exit(1);
+if (skipped > 0) process.exit(77);
+process.exit(0);

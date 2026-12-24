@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.7.4 — 2026-12-24（peer-notice 注释校正）
+
+- `src/peer-notice.mjs` 注释：名册唯一写者/维护方由 pi-mailbox 更正为 pi-session-registry；无行为变化，用例 62 未变。
+
 ## 0.7.3 — 2026-12-23（补发已合并但未进 npm 的源码/README 改动）
 
 - 补发 0.7.2 之后已合并的本地改动（README 与 `src/spawn/orchestrate.mjs`）；无新增接口变化，用例 62 未变。

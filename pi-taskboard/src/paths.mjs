@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { autoRoot, nextMarkerRoot } from "pi-auto-core";
 import { agentDir, expandHome } from "pi-plugin-kit";
 
 // `~` 展开的唯一实现在 pi-plugin-kit；这里只转出，保持既有导出名。
@@ -17,9 +18,13 @@ export function dbFile(env = process.env) {
 	return path.join(stateRoot(env), "board.db");
 }
 
-/** 只读：pi-auto 的「收工但留下下一批」marker 目录（写方只有 pi-auto，本包只做快照展示）。 */
+/**
+ * 只读：pi-auto 的「收工但留下下一批」marker 目录（写方只有 pi-auto，本包只做快照展示）。
+ * 根归 pi-auto-core：默认走 `nextMarkerRoot()`；显式传入 env 时用同口径的 `autoRoot({ env })`
+ * （pi-auto-core 0.4.0 的 `nextMarkerRoot()` 不接受 opts，只读 process.env）。
+ */
 export function nextMarkerDir(env = process.env) {
-	return path.join(agentDir(env), "state", "auto", "next");
+	return env === process.env ? nextMarkerRoot() : path.join(autoRoot({ env }), "next");
 }
 
 export function briefsDir(env = process.env) {

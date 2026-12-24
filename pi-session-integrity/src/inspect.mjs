@@ -87,7 +87,7 @@ export function inspect(file, opts = {}) {
     nulLines,
     nulOffsets,
     tailPartial,
-    tailFresh: tailPartial && Date.now() - stat.mtimeMs < FRESH_TAIL_MS,
+    tailFresh: tailPartial && Date.now() - stat.mtimeMs < FRESH_TAIL_MS(),
     tailBytes,
     lastWriteMs: Date.now() - stat.mtimeMs,
   };

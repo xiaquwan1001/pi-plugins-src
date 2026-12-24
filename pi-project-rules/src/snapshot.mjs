@@ -13,7 +13,6 @@ export const SNAPSHOT_REL = ".pi/rules/snapshot.json";
 export const ACTIONS = ["read_doc", "confirm", "read_doc_then_confirm", "block"];
 export const MAX_DOC_BYTES = 48 * 1024;
 export const MAX_DOC_LINES = 1900;
-export const DEFAULT_CONFIRM_TIMEOUT_MS = 120_000;
 export const ABSENT_STATE_HASH = sha256(JSON.stringify({ absent: true }));
 const ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
 const SHA_RE = /^[0-9a-f]{64}$/;

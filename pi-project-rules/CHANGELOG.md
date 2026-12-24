@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.2.5 — 2026-12-24（规则面 bash 引号遮蔽 + 重复常量/空钩子清理）
+
+- `src/engine.mjs#isRulesSurfaceBash` 增加与 pi-bash-guard 同口径的引号/heredoc 遮蔽（`maskShellQuoted`），路径提及仍看原命令，变异判据改看遮蔽后命令：引号内 `.pi/rules`+变异字样不再误判，引号外变异仍命中；嵌套壳（`bash -c`/`sh -c`/`eval`）回退原串扫描防绕过。
+- 删 `src/snapshot.mjs` 无消费者的重复 `DEFAULT_CONFIRM_TIMEOUT_MS`；删 `extensions/project-rules.ts` 空 `session_tree`/`session_compact` 钩子接线（`gate.mjs` 类方法保留供测试/接口）；用例 24→25。
+
 ## 0.2.4 — 2026-12-23（规则面 bash 的 sed/perl 判据对齐 write-guard 0.4.5）
 
 - `isRulesSurfaceBash` 的 sed/perl in-place 判据改为按 simple-command 段只看 sed/perl 自己的 option 段（含 `--in-place=SUFFIX`、`-e/-f` 跳值），不再把 `sed -n … | grep -i` 这类只读管道误判；保留原 4 类正例与 `.pi/rules` 确认门语义。

@@ -1,10 +1,12 @@
 /**
  * settle 派发仲裁：**同一个 settle 周期最多一个派发者**。
  *
- * 为什么需要（2026-12-12 审计的债）：`agent_settled` 有四个 handler（pi-auto 轻推、pi-agent-handoff 派
+ * 为什么需要（2026-12-12 审计的债）：`agent_settled` 当时有四个 handler（pi-auto 轻推、pi-agent-handoff 派
  * `/handoff-new`、pi-reload-queue 派 `/reload-later`、pi-session-integrity 心跳），其中三个会在
  * settle 后 `pi.sendUserMessage`。宿主把这些消息塞进同一条 deferred 队列、按调用顺序执行，顺序取决于
  * 扩展注册顺序且没有任何测试 —— 两个命令撞在同一周期时，一个会吃掉另一个的 settle 语义。
+ * 现状（2026-12-24）：pi-auto 的 idle 轻推已删、pi-reload-queue 已退役（不再加载）；仍在派发前领仲裁的
+ * 只剩 pi-agent-handoff（退役包里的 pi-reload-queue 源码保留同口径调用，若重新启用仍与之互斥）。
  *
  * 契约：派发方在 `sendUserMessage` **之前**调本函数；拿到 `ok:false` 就**本次不派发**，把自己的
  * pending 原样留着（不清、不 take），下一个 settle 周期重新尝试。最坏情况是「晚一个周期」，

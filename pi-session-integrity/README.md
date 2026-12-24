@@ -241,7 +241,7 @@ pi-session-integrity repair <session>
 | `PI_SESSION_INTEGRITY_SCAN_MS` | `60000` | /proc fd 扫描的最小间隔；调大 = 扫得更少 |
 | `PI_SESSION_INTEGRITY_CANCEL_SWITCH` | `on` | 拒绝切进「正被别人写」的会话；`off` = 只告警、照旧切 |
 | `PI_SESSION_INTEGRITY_SOFT_STREAK` | `2` | 软信号连续观察到几次才报告；调大 = 更少报告 |
-| `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 尾半行「太新就别动」的阈值；`0` = 不再按新鲜度放过（风险自负） |
+| `PI_SESSION_INTEGRITY_FRESH_MS` | `5000` | 尾半行「太新就别动」的阈值；空串/非法/≤0 回落默认 |
 | `PI_SESSION_INTEGRITY_SCAN_MB` | `0`（不限制） | 启动体检的读取上限（MB） |
 | `PI_SESSION_INTEGRITY_WAIT_MS` | `90000` | `/session-integrity-fork` 等 `waitForIdle()` 的上界；空串/非法/≤0 回落默认 |
 | `PI_SESSION_INTEGRITY_DEBUG` | 未设置 | `1` 开事件流水（写到下面 `DEBUG_LOG`） |
@@ -271,7 +271,7 @@ pi 加载扩展靠 `pi.extensions: "./extensions/session-guard.ts"`，不走 `ex
 
 | 导出 | 契约 |
 |---|---|
-| `CORE_API_VERSION` | 当前 **3**；删/改名/改语义必须 +1（2 → 3：`detectConflicts` 只把写者算硬信号，新增 owner/followers） |
+| `CORE_API_VERSION` | 当前 **3**；删/改名/改语义必须 +1（2 → 3：`detectConflicts` 只把写者算硬信号，新增 owner/followers）。例外：0.12.0 起 `FRESH_TAIL_MS` 由数值常量变为函数（外部读方须改为调用 `FRESH_TAIL_MS()`）；为不触发外部 hub `REQUIRED_CORE_API=3` 的 fail-open，沿用先例保持 3 并在 CHANGELOG/README 协商通知 |
 | `writeClaim/readClaim/clearClaim/listClaims/claimAlive/pruneStaleClaims` | claim 心跳（一进程一文件，token 只删自己；0.8.1 起无 token 且同 pid 多候选时 `clearClaim` 返回 `false` 不删） |
 | `tryClaimOwner/readOwner/refreshOwner/releaseOwner/ownerAlive/ownerPath/electOwner/claimIsWriter` | **主人指针**（0.5.0）：`owners/<key>.owner.json` 用 `O_EXCL` 建；follower 只登记、不算写者。0.6.0 只增：同 token ⇒ viewer 升 owner；活 viewer 可被首写接管（返回 `tookOverViewer:true`）；活 owner 不可抢 |
 | `ensureViewerPointer/readOwnerMode` | **0.6.0 新增**（只增不改）：`ensureViewerPointer` 是 `session_start` 以 `mode:"viewer"` 建/刷指针（不抢 owner；指针是本进程自己的则 `mode`/`token` 照旧，已升 owner 的不会被再打开降回 viewer）；`readOwnerMode` 返回 `"owner"`\|`"viewer"`\|`null`；`readOwner` 返回带 `mode` 的对象（老指针无 `mode` 按 `owner` 读）。指针 TTL/心跳/字段口径不变 |
@@ -290,7 +290,7 @@ pi 加载扩展靠 `pi.extensions: "./extensions/session-guard.ts"`，不走 `ex
 ## 测试
 
 ```bash
-npm test          # node --test：72 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
+npm test          # node --test：82 项（claim 校验 / 真进程 /proc 写者判定 / 冲突快照幂等 / 软信号不动手 /
                   #  修尾只落证不留副本 / 旧影子库清理 / 旧版进程活动判定 / 打开=viewer（指针 mode 两态、首写才升 owner） /
                   #  活 viewer 首写接管（Q2 发送即接管）+ 活 owner 阴性 / 指针被删或被接管后心跳重建、失败降 follower 只提示一次 /
                   #  reload 穿透 core 缓存（含 jiti 缓存实测）+ 真 pi e2e：登记 claim 不建副本、冲突时报警+快照）

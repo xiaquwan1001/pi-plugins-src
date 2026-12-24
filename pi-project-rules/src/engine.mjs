@@ -269,16 +269,91 @@ function sedPerlInPlace(command) {
 	return false;
 }
 
+/**
+ * 把不可能是 shell 语法的部分抹成等长空格（保留换行）：单/双引号正文与 heredoc 正文。
+ * 与 pi-bash-guard `maskQuoted` 同口径（本包只依赖 kit，不引入 bash-guard，故本地保留一份等价实现）：
+ * 变异判据（重定向/破坏性命令/sed -i/git restore/内联脚本）只看遮蔽后的命令，避免
+ * `echo "fix: sed -i .pi/rules/registry.json"` 这类引号内字样被当成真变异。
+ */
+function maskShellQuoted(command) {
+	const out = [];
+	let i = 0;
+	let quote = null;
+	const heredocs = [];
+	const blank = (ch) => (ch === "\n" ? "\n" : " ");
+	while (i < command.length) {
+		const ch = command[i];
+		if (quote) {
+			if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+				out.push(" ", " ");
+				i += 2;
+				continue;
+			}
+			if (ch === quote) {
+				quote = null;
+				out.push(blank(ch));
+				i += 1;
+				continue;
+			}
+			out.push(blank(ch));
+			i += 1;
+			continue;
+		}
+		if (ch === "\\" && i + 1 < command.length) {
+			out.push(ch, command[i + 1]);
+			i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			out.push(" ");
+			i += 1;
+			continue;
+		}
+		if (ch === "<" && command[i + 1] === "<") {
+			const m = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(command.slice(i));
+			if (m) {
+				heredocs.push(m[2]);
+				out.push(" ".repeat(m[0].length));
+				i += m[0].length;
+				continue;
+			}
+		}
+		if (ch === "\n" && heredocs.length > 0) {
+			out.push("\n");
+			i += 1;
+			const lines = command.slice(i).split("\n");
+			let consumed = 0;
+			for (const line of lines) {
+				const isEnd = line.trim() === heredocs[0] || line.trim() === heredocs[0]?.replace(/^-/, "");
+				consumed += line.length + 1;
+				if (isEnd) break;
+				out.push(" ".repeat(line.length), "\n");
+			}
+			heredocs.shift();
+			i += consumed;
+			continue;
+		}
+		out.push(ch);
+		i += 1;
+	}
+	return out.join("");
+}
+
 export function isRulesSurfaceBash(command) {
 	if (typeof command !== "string" || !command) return false;
+	// 路径提及仍看原文（引号里的 `.pi/rules` 参数是真实目标），变异判据看遮蔽后的命令。
 	const rulesMention = /(?:^|[\s"'`=:])(?:\.\/)?\.pi\/rules(?:\/|\b)/.test(command) || /\.pi\/rules\//.test(command);
 	const cdToRules = /\bcd\s+(?:[^\s;&|]*\/)?\.pi\/rules(?:\b|\/)/.test(command);
 	if (!rulesMention && !cdToRules) return false;
-	const hasRedirect = /(?:^|[^>])>>?(?!&)/.test(command);
-	const destructive = /(^|[;&|]\s*)(rm|mv|cp|install|tee|truncate|dd|touch|ln|chmod|chown)\b/.test(command);
-	const inPlaceEditor = sedPerlInPlace(command);
-	const gitRestore = /\bgit\b[^\n]*\s(?:checkout|restore|reset|rm|apply|clean|stash)\b/.test(command);
-	const inlineCode = /\b(?:node|perl|python3?|ruby|php)\b[^\n]*\s-(?:e|c)\b/.test(command);
+	// 嵌套壳（bash -c / sh -c / eval）的脚本在引号里：遮蔽后看不到，回退去引号后用更宽判据扫（宁可多拦）。
+	const nestedShell = /(?:^|[;&|]\s*)(?:sh|bash|zsh|dash|ksh)\s+-[a-z]*c\b|\beval\b/.test(command);
+	const masked = nestedShell ? command.replace(/["']/g, " ") : maskShellQuoted(command);
+	const hasRedirect = /(?:^|[^>])>>?(?!&)/.test(masked);
+	const destructive = (nestedShell ? /\b(rm|mv|cp|install|tee|truncate|dd|touch|ln|chmod|chown)\b/ : /(^|[;&|]\s*)(rm|mv|cp|install|tee|truncate|dd|touch|ln|chmod|chown)\b/).test(masked);
+	const inPlaceEditor = sedPerlInPlace(masked);
+	const gitRestore = /\bgit\b[^\n]*\s(?:checkout|restore|reset|rm|apply|clean|stash)\b/.test(masked);
+	const inlineCode = /\b(?:node|perl|python3?|ruby|php)\b[^\n]*\s-(?:e|c)\b/.test(masked);
 	return hasRedirect || destructive || inPlaceEditor || gitRestore || inlineCode;
 }
 export function isRulesSurfaceCall(call, opts = {}) {

@@ -178,7 +178,7 @@ export function repairTail(file, opts = {}) {
   if (stat.size === 0) return { repaired: false, reason: "empty" };
   if (readRange(file, stat.size - 1, stat.size)[0] === 10) return { repaired: false, reason: "complete" };
   const ageMs = Date.now() - stat.mtimeMs;
-  const minAgeMs = opts.minAgeMs ?? FRESH_TAIL_MS;
+  const minAgeMs = opts.minAgeMs ?? FRESH_TAIL_MS();
   if (ageMs < minAgeMs) return { repaired: false, reason: "fresh", ageMs, minAgeMs };
   const nl = lastNewlineOffset(file);
   if (nl < 0) return { repaired: false, reason: "no-newline" };

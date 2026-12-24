@@ -19,10 +19,19 @@ export const DEFAULT_TTL_MS = 45_000;
 export const TAIL_WINDOW = 1024 * 1024;
 /** inspect 默认扫描上限：0 = 不限制（默认，全扫）；`PI_SESSION_INTEGRITY_SCAN_MB` / opts.maxScanBytes 设正数才截断。 */
 export const DEFAULT_SCAN_CAP = 0;
-/** 尾行「新鲜度」阈值：mtime 比这更近 ⇒ 可能有活进程正在写，绝不动它。 */
-export const FRESH_TAIL_MS = Number(
-  process.env.PI_SESSION_INTEGRITY_FRESH_MS ?? process.env.PI_SESSION_GUARD_FRESH_MS ?? 5000,
-);
+/** 尾行「新鲜度」默认阈值（ms）。 */
+const DEFAULT_FRESH_MS = 5000;
+
+/**
+ * 尾行「新鲜度」阈值：mtime 比这更近 ⇒ 可能有活进程正在写，绝不动它。
+ * 函数表达式：调用时读 env（模块 import 不固化 env）；空串/非数字/<=0 回落默认。
+ */
+export const FRESH_TAIL_MS = (env = process.env) => {
+  const raw = envValue("FRESH_MS", "", env);
+  if (raw === "") return DEFAULT_FRESH_MS;
+  const ms = Number(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_FRESH_MS;
+};
 
 // ---------------------------------------------------------------- 开关与路径
 

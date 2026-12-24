@@ -13,12 +13,6 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event: unknown, ctx: ExtensionContext) => {
 		guard.init(ctx);
 	});
-	pi.on("session_tree", async (_event: unknown, ctx: ExtensionContext) => {
-		guard.onSessionTree();
-	});
-	pi.on("session_compact", async (_event: unknown, ctx: ExtensionContext) => {
-		guard.onSessionCompact();
-	});
 	pi.on("tool_call", async (event: any, ctx: ExtensionContext) => {
 		return await guard.onToolCall(event, ctx);
 	});

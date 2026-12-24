@@ -1,6 +1,6 @@
 {
   "name": "pi-taskboard",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Mechanical task claim board for Pi sessions: SQLite-backed queue with dependency gates, lease/token fencing, named resource mutexes, progress tracking, a generated POINTER.md index with idempotent --check/--write.",
   "keywords": [
     "pi-package",

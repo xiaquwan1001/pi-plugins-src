@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.15 — 2026-12-24（dispatch 注释更新）
+
+- `src/dispatch.mjs` 注释注明 pi-auto idle 轻推已删除、pi-reload-queue 已退役，当前仅 pi-agent-handoff 活跃调用 `claimSettleDispatch`；无行为/导出变化，用例 77 未变。
+
 ## 0.6.14 — 2026-12-23（README 消费方命名同步）
 
 - README 中 `pi-wechat-gateway` 消费方示例改为 `wechat-gateway-cli`；行为无变化，用例 77 未变。

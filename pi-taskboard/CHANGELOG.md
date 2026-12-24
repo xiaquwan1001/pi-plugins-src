@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.6.1 — 2026-12-24（next marker 根委托 pi-auto-core）
+
+- `src/paths.mjs#nextMarkerDir` 改为委托 pi-auto-core 的 `nextMarkerRoot`（默认） / `autoRoot({env})+/next`（显式 env），不再手拼 `state/auto/next`，认 `PI_AUTO_AGENT_STATE`。
+- 新增 `test/paths.test.mjs` 回归用例；用例 59→60。
+
 ## 0.6.0 — 2026-12-23（事务驱动、项目内：移除计时器/跨项目派发/成员槽）
 
 - **彻底移除计时器**：删除 `systemd/` 全部 service/timer 模板与文档安装说明；本机已 disable/移除 taskboard user units。任务板不再提供任何定时/轮询入口。
