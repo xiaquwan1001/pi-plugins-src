@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 仓根单入口：一条命令回答「这个仓库现在能不能发 / 能不能收尾」。
 #
-#   bash tools/verify.sh            # 默认 7 腿：契约 + 发布面 + 发布扫描 + catalog↔包 + 可移植性 + 类型 + registry 内部一致性（约 1-2 分钟）
+#   bash tools/verify.sh            # 默认 9 腿：契约 + 发布面 + 发布扫描 + catalog↔包 + 可移植性 + 干净 agentDir 单包安装/加载 + 其阴性控制 + 类型 + registry 内部一致性（约 1-2 分钟）
 #   bash tools/verify.sh --tests    # 再加逐包实测用例数↔registry 对账（最慢，约 3-5 分钟）
 #   bash tools/verify.sh --content  # 再加一条联网腿：npm 同版本 tarball ↔ 本地 pack 逐字节对拍
 #
@@ -67,6 +67,8 @@ run "release-face（registry↔package.json）" bash scripts/check-release-face.
 run "prepublish-scan（发布面隐私/路径）" node scripts/prepublish-scan.mjs
 run "catalog（catalog↔workspace/package.json）" node scripts/check-catalog.mjs
 run "portability（tarball/import/打包/零配置）" node scripts/check-portability.mjs
+run "clean-agent（干净 agentDir 单包安装/加载）" node scripts/check-clean-agent.mjs
+run "clean-agent-selftest（阴性控制/无网 SKIP）" node scripts/check-clean-agent.mjs --selftest
 run "typecheck（根 tsconfig 覆盖全部 .ts）" npm run typecheck --silent
 run "registry-lint（registry 内部一致性）" node scripts/lint-registry.mjs --strict
 if [ "$RUN_TESTS" = 1 ]; then
