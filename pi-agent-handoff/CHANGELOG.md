@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.6 — 2026-12-24（pointerBody 删冗长规划说教）
+
+- `pointerBody` 只保留「交接进度文件」标签与落盘路径，删除「这是资料，不是任务清单……再决定做哪一条。文件里「卡人的项」不要重试。」整段；测试、README、SKILL 同步。
+- 用例数不变（155：149 pass + 6 skip）。
+
 ## 0.14.5 — 2026-12-23（删旧 #3383 fork 的 policy 兼容分支）
 
 - `extensions/pi-subagents-support.ts` 删除只服务 #3383 第一版 fork 的 `policy` 兼容分支（`POLICY_KEY_PATTERN`/`honoursPolicyKey`）；保留只读探测与支持/已支持未配置告警主体。

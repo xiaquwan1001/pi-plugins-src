@@ -146,7 +146,7 @@ test("records the brief, ends the run, and dispatches the command once settled",
 		// 默认 `kickoffMode:"pointer"`：新会话拿到的是落盘文件的路径，不是 brief 正文（正文会压住它自己的规划）。
 		assert.ok(kickoff.includes(briefFile), "指针指向落盘的 brief");
 		assert.equal(kickoff.includes(BRIEF), false, "brief 正文不再一次性注入 kickoff");
-		assert.match(kickoff, /这是资料，不是任务清单/);
+		assert.equal(kickoff.includes("这是资料"), false, "指针 kickoff 不再附带冗长说教");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();

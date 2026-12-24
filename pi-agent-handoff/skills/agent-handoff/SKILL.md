@@ -74,9 +74,7 @@ If it does not fit, write the long form to a file and pass the path. Limits: `mi
 
 `agent-handoff.json` `kickoffMode` decides the first message:
 
-- `"pointer"` (default): the brief's absolute path plus "this is material, not a to-do list — read
-  the file first, then plan (subagents? lanes? which premises to verify?)". Nothing from the brief
-  body is copied into it.
+- `"pointer"` (default): the brief's absolute path only. Nothing from the brief body is copied into it.
 - `"full"`: the brief verbatim as the first message (the 0.10.x behaviour).
 
 So do **not** compress the brief to keep the kickoff short — the kickoff is short by construction.

@@ -49,13 +49,9 @@ test("pointerBody：只给路径与读法，brief 正文一个字都不进（阴
 	assert.match(body, /\/home\/me\/\.pi\/agent\/state\/agent-handoff\/briefs\/x\.md/, "必须给出绝对路径");
 	assert.equal(body.includes("TODO-SECRET"), false, "具体待办不许抄进 kickoff");
 	assert.equal(body.includes("CHANGELOG"), false, "brief 里的文件名/目标也不抄");
-	assert.match(body, /这是资料，不是任务清单/);
-	assert.match(body, /先读一遍该文件/);
-	assert.match(body, /读完再按你自己的判断规划/);
-	assert.equal(body.includes("规划完、动手前"), false, "不再写「规划完、动手前」自相矛盾时序");
-	assert.ok(body.indexOf("先读一遍该文件") < body.indexOf("按你自己的判断规划"), "时序必须是先读文件、再规划");
-	assert.match(body, /卡人的项.*不要重试/);
-	assert.ok(body.length < 500, `指针正文不该自己变成一篇 brief（现 ${body.length} 字符）`);
+	assert.equal(body.includes("这是资料"), false, "不再附带冗长的规划说教");
+	assert.equal(body.includes("卡人的项"), false, "不再附带重复提示");
+	assert.ok(body.length < 200, `指针正文只留路径（现 ${body.length} 字符）`);
 });
 
 test("tools.ts description 与 pointerBody 同步为 read-it-first（不得出现 plan first, read it）", () => {

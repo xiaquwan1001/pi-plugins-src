@@ -12,7 +12,7 @@ replacement session starts from that brief — by default as a **pointer to the 
 ![handoff](docs/demo.png)
 
 *实机截图：交接完成后新会话的第一条消息是上一个会话发来的 kickoff（0.10.x 的形状 —— brief 全文）。
-0.11.0 起默认只给 brief 的落盘路径，让新会话先自己规划（`kickoffMode:"full"` 恢复这个形状）。*
+0.11.0 起默认只给 brief 的落盘路径（`kickoffMode:"full"` 恢复这个形状）。*
 
 ```bash
 pi install npm:pi-agent-handoff
@@ -90,7 +90,7 @@ session treats it as a checklist and starts executing — skipping "should I fan
 lanes / verify the premises first?", which is exactly what a fresh context is for. So:
 
 - `kickoffMode:"pointer"` (default) — the brief is persisted in full, and the kickoff message carries
-  its absolute path plus "this is material, not a to-do list: read the file first, then plan".
+  its absolute path only (no planning lecture).
   The audit row records `kickoffMode`, `briefFile`, `kickoffBytes` vs `briefBytes`: "how much was held
   back from the planning step" is a measurement, not a claim.
 - `kickoffMode:"full"` — the whole brief is injected as the first message (the 0.10.x behaviour).
@@ -147,7 +147,7 @@ to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and ne
 | Field | Default | Meaning |
 |---|---|---|
 | `minBriefChars` | `40` | Lower bound for a brief; the upper bound is 32 KiB. |
-| `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path + "read the file first, then plan"; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
+| `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path only; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
 | `closingGate` | `"warn"` | `warn` = include auto-collected unclosed items in the brief; `block` = refuse the handoff (`unclosed-work`) when the worktree is dirty, an active task has no `acceptance`, or a pi-auto next marker is still present. |
 
 The `switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer` fields of older config files are
