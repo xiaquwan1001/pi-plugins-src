@@ -10,7 +10,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, auditLegacyOnce, autoRoot, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { audit, auditLegacyOnce, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { timersPath as contractTimersPath } from "pi-auto-core/contract";
 import type { WaitOrigin } from "pi-auto-core";
 
 /** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
@@ -55,12 +56,14 @@ export function supersedePendingTimers(list: StoredTimerEntry[], entry: TimerEnt
 	return { list: [...list.filter((t) => !replaced.includes(t)), entry], replaced };
 }
 
+/** `<autoRoot>/timers` —— 由 `pi-auto-core/contract` 的 `timersPath` 派生（路径口径唯一真源）。 */
 export function timersRoot(): string {
-	return path.join(autoRoot(), "timers");
+	return path.dirname(timersPath());
 }
 
+/** 委托 `pi-auto-core/contract#timersPath`（`<autoRoot>/timers/<pid>.json`）。 */
 export function timersPath(pid: number = process.pid): string {
-	return path.join(timersRoot(), `${pid}.json`);
+	return contractTimersPath(pid);
 }
 
 /** 这条会不会叫醒本会话：自己的会话条目 + 显式共享（判据唯一实现 = pi-auto-core#isOwnWaitingEntry）。 */

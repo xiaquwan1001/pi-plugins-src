@@ -249,14 +249,27 @@ function inPlaceFlag(toks, toolIdx) {
 export function detectBashMutations(command, options = {}) {
 	const masked = maskQuoted(command);
 	const toks = tokens(masked);
+	const segments = masked.split(/[;|&\n]+/);
 	const hits = new Map();
 	const add = (kind, snippet) => {
 		if (!hits.has(kind)) hits.set(kind, { kind, snippet });
 	};
 
-	// In-place editors: `sed -i`, `sed -i.bak`, `perl -i`, `perl -i.bak`, `--in-place`.
-	// 按 simple-command 段逐个看：`sed -n … | grep -i` 里的 `-i` 不属于 sed（见 inPlaceFlag）。
-	for (const segment of masked.split(/[;|&\n]+/)) {
+	collectInPlaceHits(segments, add);
+	collectDdHit(toks, options, add);
+	collectTruncateHit(toks, add);
+	collectTeeHits(segments, options, add);
+	collectRedirectHits(command, masked, options, add);
+
+	return [...hits.values()].sort((a, b) => DANGER_ORDER.indexOf(a.kind) - DANGER_ORDER.indexOf(b.kind));
+}
+
+/**
+ * In-place editors: `sed -i`, `sed -i.bak`, `perl -i`, `perl -i.bak`, `--in-place`.
+ * 按 simple-command 段逐个看：`sed -n … | grep -i` 里的 `-i` 不属于 sed（见 inPlaceFlag）。
+ */
+function collectInPlaceHits(segments, add) {
+	for (const segment of segments) {
 		const segToks = tokens(segment);
 		for (let i = 0; i < segToks.length; i += 1) {
 			const base = segToks[i].split("/").pop();
@@ -268,30 +281,38 @@ export function detectBashMutations(command, options = {}) {
 			break; // 同一个 sed 只判一次
 		}
 	}
+}
 
-	// dd of=<file> — block-level overwrite. 与重定向同一套豁免：临时区/尚不存在的新文件放行
-	// （`dd if=kernel.img of=/tmp/x.bin` 这类切片取证是 scratch 输出，不是「覆盖别人的既有文件」）。
+/**
+ * `dd of=<file>` — block-level overwrite. 与重定向同一套豁免：临时区/尚不存在的新文件放行
+ * （`dd if=kernel.img of=/tmp/x.bin` 这类切片取证是 scratch 输出，不是「覆盖别人的既有文件」）。
+ */
+function collectDdHit(toks, options, add) {
 	const ddIdx = toks.findIndex((t) => t === "dd" || t.endsWith(";dd"));
-	if (ddIdx !== -1) {
-		const of = toks.find((t) => /^of=\S+/.test(t));
-		if (of) {
-			// token 里可能粘着命令分隔符（`of=out.bin;`），先剥掉再判豁免。
-			const target = of.slice(3).replace(/[;|&]+$/, "");
-			// `/dev/*` 对 dd 是**优先**命中的危险目标（覆盖块设备），不吃「不存在/临时区」豁免
-			if (target.startsWith("/dev/") || !isExemptTarget(target, options, { allowDev: false })) {
-				add("dd_of", of);
-			}
-		}
+	if (ddIdx === -1) return;
+	const of = toks.find((t) => /^of=\S+/.test(t));
+	if (!of) return;
+	// token 里可能粘着命令分隔符（`of=out.bin;`），先剥掉再判豁免。
+	const target = of.slice(3).replace(/[;|&]+$/, "");
+	// `/dev/*` 对 dd 是**优先**命中的危险目标（覆盖块设备），不吃「不存在/临时区」豁免
+	if (target.startsWith("/dev/") || !isExemptTarget(target, options, { allowDev: false })) {
+		add("dd_of", of);
 	}
+}
 
-	// truncate -s …
+/** `truncate -s …` */
+function collectTruncateHit(toks, add) {
 	if (toks.some((t) => /(^|[;/|&])truncate$/.test(t))) {
 		add("truncate", "truncate");
 	}
+}
 
-	// tee [file…] — writes its file arguments. 2026-12-18：文件参数与重定向同一套豁免口径
-	// （临时根 / 尚不存在的新文件放行；判不了落点的展开写法 fail-closed），`tee /tmp/*.log` 不再误伤。
-	for (const segment of masked.split(/[;|&\n]+/)) {
+/**
+ * `tee [file…]` — writes its file arguments. 2026-12-18：文件参数与重定向同一套豁免口径
+ * （临时根 / 尚不存在的新文件放行；判不了落点的展开写法 fail-closed），`tee /tmp/*.log` 不再误伤。
+ */
+function collectTeeHits(segments, options, add) {
+	for (const segment of segments) {
 		const segToks = tokens(segment);
 		for (let i = 0; i < segToks.length; i += 1) {
 			const base = segToks[i].split("/").pop();
@@ -308,9 +329,13 @@ export function detectBashMutations(command, options = {}) {
 			break;
 		}
 	}
+}
 
-	// Output redirection: `> file`, `>> file`, `>file`, `&> file`. 豁免口径见 `isExemptTarget()`
-	// （fd dup、/dev/*、临时区、尚不存在的新文件；判不了落点的展开写法 fail-closed）。
+/**
+ * Output redirection: `> file`, `>> file`, `>file`, `&> file`. 豁免口径见 `isExemptTarget()`
+ * （fd dup、/dev/*、临时区、尚不存在的新文件；判不了落点的展开写法 fail-closed）。
+ */
+function collectRedirectHits(command, masked, options, add) {
 	for (const match of masked.matchAll(REDIRECT_RE)) {
 		const target = match[1] ?? "";
 		if (isExemptTarget(target, options)) continue;
@@ -319,8 +344,6 @@ export function detectBashMutations(command, options = {}) {
 		const kind = match[0].startsWith(">>") ? "append_redirect" : "redirect";
 		add(kind, snippet);
 	}
-
-	return [...hits.values()].sort((a, b) => DANGER_ORDER.indexOf(a.kind) - DANGER_ORDER.indexOf(b.kind));
 }
 
 /** First (most dangerous) mutating shape in the command, or undefined when nothing recognised matches. */

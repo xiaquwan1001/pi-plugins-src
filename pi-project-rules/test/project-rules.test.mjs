@@ -375,7 +375,6 @@ test("session_compact 后活跃上下文读出证据被挤出 ⇒ 自动回到 N
 		guard.init(ctx);
 		assert.equal(await guard.onToolCall({ toolName: "bash", toolCallId: "c1", input: { command: "npm publish" } }, ctx), undefined);
 		entries = [];
-		guard.onSessionCompact();
 		const res = await guard.onToolCall({ toolName: "bash", toolCallId: "c2", input: { command: "npm publish" } }, ctx);
 		assert.equal(res.block, true);
 		assert.match(res.reason, /先读准则/);

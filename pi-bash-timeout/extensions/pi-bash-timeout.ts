@@ -26,8 +26,7 @@ import {
 	isToolCallEventType,
 } from "@earendil-works/pi-coding-agent";
 import type { BashOperations, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { audit } from "pi-auto-core";
-import { sessionIdOf } from "pi-plugin-kit";
+import { audit, sessionIdOf } from "pi-plugin-kit";
 
 import { BashTimeoutConfigCache } from "../src/config.ts";
 import type { BashTimeoutConfig, ConfigIssue, ResolvedConfig } from "../src/config.ts";

@@ -11,7 +11,7 @@
  *     `effectiveTimeoutSec: undefined`）；显式 timeout 仍会被 cap，哨兵仍给 long 档。
  */
 import { maskQuoted } from "pi-bash-guard";
-import { isLongFlagOn, parseSeconds } from "./config.ts";
+import { describeValue, isLongFlagOn, parseSeconds } from "./config.ts";
 import type { BashTimeoutConfig, Env } from "./config.ts";
 
 export type PolicyAction = "inject" | "keep" | "cap" | "long";
@@ -45,16 +45,6 @@ const SHORT_COMMAND_LIMIT = 120;
 
 export function shortCommand(command: unknown): string {
 	return typeof command === "string" ? command.replace(/\s+/g, " ").trim().slice(0, SHORT_COMMAND_LIMIT) : "";
-}
-
-function describeValue(value: unknown): string {
-	if (typeof value === "string") return JSON.stringify(value.slice(0, 40));
-	if (typeof value === "number") return String(value);
-	try {
-		return JSON.stringify(value)?.slice(0, 40) ?? String(value);
-	} catch {
-		return String(value).slice(0, 40);
-	}
 }
 
 /**

@@ -25,7 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_LOG_MAX_BYTES, appendAuditLine, bootMarker, procStart } from "pi-plugin-kit";
+import { DEFAULT_LOG_MAX_BYTES, agentDir, appendAuditLine, bootMarker, procStart } from "pi-plugin-kit";
 import { isStaleContextError } from "pi-session-inject";
 
 import {
@@ -71,9 +71,14 @@ function pollingDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return ["1", "on", "true", "yes"].includes(quiet);
 }
 
-/** 追加一行 JSONL 到 `<root>/logs/<kind>.log`（best-effort；走 kit 的唯一名轮转）。 */
-function logFile(kind: string, fields: Record<string, unknown>, root: string = registryRoot()): void {
-	appendAuditLine(path.join(root, "logs", `${kind}.log`), { pid: process.pid, ...fields }, { maxBytes: DEFAULT_LOG_MAX_BYTES });
+/** 本包自己的日志根：`<agentDir>/state/session-registry/logs`（不再写 pi-mailbox 的 `<root>/logs`）。 */
+function registryLogsDir(): string {
+	return path.join(agentDir(), "state", "session-registry", "logs");
+}
+
+/** 追加一行 JSONL 到 `<agentDir>/state/session-registry/logs/<kind>.log`（best-effort；走 kit 唯一名轮转）。 */
+function logFile(kind: string, fields: Record<string, unknown>): void {
+	appendAuditLine(path.join(registryLogsDir(), `${kind}.log`), { pid: process.pid, ...fields }, { maxBytes: DEFAULT_LOG_MAX_BYTES });
 }
 
 /** 标签文件上限（日志字段用；与 resolveLabels 同口径）。 */
@@ -86,23 +91,19 @@ function labelsFileMaxBytes(): number {
  * 解析标签 + 只在结果变化时记一行 error.log（`where:"labels"`；非法条目/超限截断都不阻断写名册）。
  * 返回值与 `resolveLabels()` 同形。
  */
-function labelsFor(cwd: string, root: string) {
+function labelsFor(cwd: string) {
 	const resolved = resolveLabels(cwd, process.env);
 	const signature = JSON.stringify([resolved.source, resolved.labels, resolved.dropped, resolved.truncated]);
 	if ((resolved.dropped.length || resolved.truncated) && signature !== lastLabelsSignature) {
-		logFile(
-			"error",
-			{
-				where: "labels",
-				source: resolved.source,
-				cwd,
-				dropped: resolved.dropped,
-				kept: resolved.labels,
-				truncated: resolved.truncated,
-				maxBytes: labelsFileMaxBytes(),
-			},
-			root,
-		);
+		logFile("error", {
+			where: "labels",
+			source: resolved.source,
+			cwd,
+			dropped: resolved.dropped,
+			kept: resolved.labels,
+			truncated: resolved.truncated,
+			maxBytes: labelsFileMaxBytes(),
+		});
 	}
 	lastLabelsSignature = signature;
 	return resolved;
@@ -134,7 +135,7 @@ function teardown(reason: string): void {
 	removeOwnPresence();
 	state.presenceFile = undefined;
 	state.ctx = undefined;
-	logFile("teardown", { reason }, state.root ?? registryRoot());
+	logFile("teardown", { reason });
 }
 
 /** 名册清扫：启动时强制一次，运行期按 PRESENCE_GC_INTERVAL_MS 节流；失败不影响写名册。 */
@@ -145,7 +146,7 @@ function maybeCollectGarbage(root: string, force = false): void {
 	try {
 		const result = collectPresenceGarbage(presenceDir(root), now, pidAlive, process.pid);
 		if (result.removed.length) {
-			logFile("presence-gc", { removed: result.removed, inspected: result.inspected }, root);
+			logFile("presence-gc", { removed: result.removed, inspected: result.inspected });
 		}
 	} catch {
 		/* 卫生动作失败不阻断名册写入 */
@@ -181,7 +182,7 @@ function writePresence(pi: ExtensionAPI): void {
 			token: state.token,
 		};
 		// 可寻址名字：没有标签就不写字段（发送方 --to <label> 按它选人）。
-		const { labels, source } = labelsFor(cwd, root);
+		const { labels, source } = labelsFor(cwd);
 		if (labels.length) {
 			payload.labels = labels;
 			payload.labelSource = source;
@@ -195,7 +196,7 @@ function writePresence(pi: ExtensionAPI): void {
 			teardown("stale-ctx:writePresence");
 			return;
 		}
-		logFile("error", { where: "writePresence", error: String(error) }, root);
+		logFile("error", { where: "writePresence", error: String(error) });
 	}
 }
 
@@ -228,18 +229,18 @@ export default function (pi: ExtensionAPI) {
 							teardown("stale-ctx:tick");
 							return;
 						}
-						logFile("error", { where: "tick", error: String(error) }, state.root ?? registryRoot());
+						logFile("error", { where: "tick", error: String(error) });
 					}
 				}, DEFAULT_HEARTBEAT_MS);
 				state.timer.unref?.();
 			}
-			logFile("presence", { cwd: ctx.cwd, mode: ctx.mode }, root);
+			logFile("presence", { cwd: ctx.cwd, mode: ctx.mode });
 		} catch (error) {
 			if (isStaleContextError(error)) {
 				teardown("stale-ctx:session_start");
 				return;
 			}
-			logFile("error", { where: "session_start", error: String(error) }, state.root ?? registryRoot());
+			logFile("error", { where: "session_start", error: String(error) });
 		}
 	});
 

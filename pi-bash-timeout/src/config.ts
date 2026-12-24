@@ -149,7 +149,8 @@ const KEY_OF_ENV: Record<string, NumericFieldKey> = {
 };
 const NON_NEGATIVE_ENV_KEYS = new Set<string>([ENV_IDLE, ENV_WARN]);
 
-function describeValue(value: unknown): string {
+/** 把非法/被拒的值缩成一行 40 字符的展示文本（配置 issue 与 policy 文案共用这一份）。 */
+export function describeValue(value: unknown): string {
 	if (typeof value === "string") return value.trim().slice(0, 40);
 	try {
 		return JSON.stringify(value)?.slice(0, 40) ?? String(value);

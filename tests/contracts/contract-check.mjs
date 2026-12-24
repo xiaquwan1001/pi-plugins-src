@@ -7,7 +7,7 @@
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
 // ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
 //    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C22 pi-mcp 未装 / C25 registry.tsv 缺失（既有）。
-// 检查项（C1–C34；增删检查时同步这里与末尾 checks 表）：
+// 检查项（C1–C35；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
 //   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
@@ -16,6 +16,7 @@
 //   C25–C28 registry↔package.json / CI 矩阵↔workspaces / presence 列表同式 / 名册入口唯一
 //   C29 next/*.json marker 形状↔handoff-watch（纯函数在 `tests/contracts/contract-c29.mjs`）
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
+//   C35 lease hub 端点解析 env 口径（`pi-auto-lease#resolveLeaseEndpoint` ↔ C33 resolver 对拍）
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -1958,6 +1959,98 @@ async function checkHubHttpTransport() {
 	}
 }
 
+/**
+ * C35：lease 的 hub 端点解析纳入契约对拍 —— `pi-auto-lease/src/lease.ts#resolveLeaseEndpoint`。
+ *
+ * lease 的 env 口径：`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 三件套齐全且 URL 是 http(s) 才成立；
+ * URL 去首尾空白与尾斜杠、token 去首尾空白。与 C33 的两个 resolver 在「显式 PI_HUB_URL + PI_HUB_TOKEN」
+ * 的 env 下对拍（同一 URL 归一 + 同一令牌），其余分支用阴性控制钉住（缺一 / 非 1 / 非 http(s) / 坏 URL）。
+ */
+async function checkLeaseEndpoint() {
+	const id = "C35 lease hub 端点解析 env 口径（与 C33 resolver 对拍 + 阴性控制）";
+	let lease;
+	let handoffHub;
+	let peerHub;
+	try {
+		[lease, handoffHub, peerHub] = await Promise.all([
+			importTs("pi-auto-lease/src/lease.ts"),
+			importTs("pi-agent-handoff/src/providers/hub.ts"),
+			importTs("pi-peer-agent/src/transports/hub.mjs"),
+		]);
+	} catch (error) {
+		bad(id, `import 失败: ${short(error)}`);
+		return;
+	}
+	const problems = [];
+	if (typeof lease?.resolveLeaseEndpoint !== "function") problems.push("pi-auto-lease/src/lease.ts 未导出 resolveLeaseEndpoint");
+	if (typeof handoffHub?.resolveHubEndpoint !== "function") problems.push("handoff hub.ts 未导出 resolveHubEndpoint");
+	if (typeof peerHub?.resolveHubEndpoint !== "function") problems.push("peer-agent hub.mjs 未导出 resolveHubEndpoint");
+	if (problems.length > 0) {
+		bad(id, problems.join(" | "));
+		return;
+	}
+
+	const key = (value) =>
+		value === undefined ? "undefined" : JSON.stringify({ url: value.url, token: value.token });
+	const cases = [
+		[
+			"三件套齐全 ⇒ 端点",
+			{ PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "t" },
+			{ url: "http://127.0.0.1:6768", token: "t" },
+		],
+		[
+			"URL 尾斜杠/空白 + token 空白归一",
+			{ PI_HUB: "1", PI_HUB_URL: "  http://127.0.0.1:6768///  ", PI_HUB_TOKEN: " tok " },
+			{ url: "http://127.0.0.1:6768", token: "tok" },
+		],
+		[
+			"https 放行",
+			{ PI_HUB: "1", PI_HUB_URL: "https://hub.local/", PI_HUB_TOKEN: "t" },
+			{ url: "https://hub.local", token: "t" },
+		],
+		["缺 PI_HUB", { PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "t" }, undefined],
+		["PI_HUB 非 1", { PI_HUB: "0", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "t" }, undefined],
+		["缺 PI_HUB_URL", { PI_HUB: "1", PI_HUB_TOKEN: "t" }, undefined],
+		["缺 PI_HUB_TOKEN", { PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768" }, undefined],
+		["空白 token", { PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "   " }, undefined],
+		["非 http(s)", { PI_HUB: "1", PI_HUB_URL: "file:///tmp/x", PI_HUB_TOKEN: "t" }, undefined],
+		["坏 URL", { PI_HUB: "1", PI_HUB_URL: "not a url", PI_HUB_TOKEN: "t" }, undefined],
+	];
+	for (const [label, env, want] of cases) {
+		const got = lease.resolveLeaseEndpoint(env);
+		if (key(got) !== key(want)) problems.push(`${label}: lease=${key(got)} want=${key(want)}`);
+	}
+
+	// 与 C33 resolver 对拍：只给「显式 http(s) URL + token」的 env（C33 无 PI_HUB 门，可回退 listen.json/回环），
+	// 配置目录指向空临时目录，避免本机 listen.json/token 干扰。
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-lease-endpoint-"));
+	try {
+		for (const [label, url, token] of [
+			["回环", "http://127.0.0.1:6768", "narrow-tok"],
+			["尾斜杠 + 空白", "http://hub.example.test:8080///", " tok "],
+			["https", "https://hub.local/", "t2"],
+		]) {
+			const env = { PI_HUB_CONFIG_DIR: dir, PI_HUB_URL: url, PI_HUB_TOKEN: token };
+			const leaseGot = lease.resolveLeaseEndpoint({ PI_HUB: "1", ...env });
+			const handoffGot = handoffHub.resolveHubEndpoint(env);
+			const peerGot = peerHub.resolveHubEndpoint(env);
+			if (!leaseGot) {
+				problems.push(`${label}: lease 未解析出端点`);
+				continue;
+			}
+			if (handoffGot?.url !== leaseGot.url) problems.push(`${label}: url lease=${leaseGot.url} handoff=${handoffGot?.url}`);
+			if (peerGot?.url !== leaseGot.url) problems.push(`${label}: url lease=${leaseGot.url} peer=${peerGot?.url}`);
+			if (handoffGot?.token !== leaseGot.token) problems.push(`${label}: token lease=${leaseGot.token} handoff=${handoffGot?.token}`);
+			if (peerGot?.token !== leaseGot.token) problems.push(`${label}: token lease=${leaseGot.token} peer=${peerGot?.token}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+
+	if (problems.length === 0) ok(id, `${cases.length} 组 env 口径 + 3 组与 handoff/peer-agent resolver 对拍一致`);
+	else bad(id, problems.slice(0, 4).join(" | "));
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -1992,6 +2085,7 @@ const checks = [
 	["C32", checkNoWildcardExports],
 	["C33", checkHubEndpointResolvers],
 	["C34", checkHubHttpTransport],
+	["C35", checkLeaseEndpoint],
 ];
 for (const [id, check] of checks) {
 	try {

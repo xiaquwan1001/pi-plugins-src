@@ -361,7 +361,6 @@
       ],
       "summary": "Hard timeout floor + silent idle watchdog for pi bash calls: default timeout injection, explicit cap, long tier, idle kill with warn (idle=0/OFF disables override), codemode-nested bash coverage, user_bash wrapper.",
       "requires": [
-        "pi-auto-core",
         "pi-bash-guard",
         "pi-plugin-kit"
       ]

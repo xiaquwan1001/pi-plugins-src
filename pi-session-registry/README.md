@@ -7,6 +7,9 @@
 磁盘布局与 pi-mailbox **完全兼容**：根仍是 `<root>` = 信箱根（默认 `~/.pi/agent/mailbox`），
 路径仍是 `<root>/presence/<pid>.json`、`contractVersion: 2`。外部脚本（`mailbox-send` 等）不用改。
 
+排障日志不再借用 mailbox 根的 `logs/`：本包写到自己的状态根 `<agentDir>/state/session-registry/logs/<kind>.log`
+（`<agentDir>` 取 `pi-plugin-kit#agentDir`：`PI_CODING_AGENT_DIR` 或 `~/.pi/agent`）。
+
 ## 用法
 
 ### 作为扩展（writer，由 pi-mailbox 加载）
@@ -71,8 +74,8 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 | `PI_RUNTIME_QUIET` | 未设置 | `1` / `on` / `true` / `yes` 时同上（统一静默键；默认不变） |
 
 `resolveLabels()` 单条标签形状：`^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$`（总长 ≤64，全小写）。
-标签路径只读文件、不改文件；丢弃/截断只在结果变化时记一行 `<root>/logs/error.log`（`where:"labels"`），
-15s 心跳不会重复刷日志。
+标签路径只读文件、不改文件；丢弃/截断只在结果变化时记一行
+`<agentDir>/state/session-registry/logs/error.log`（`where:"labels"`），15s 心跳不会重复刷日志。
 
 ## presence 字段表（`<root>/presence/<pid>.json`，`contractVersion: 2`）
 
@@ -95,8 +98,8 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 
 ## 边界与限制
 
-- 本扩展只写 `<root>/presence/<pid>.json` 与 `<root>/logs/*.log`（best-effort 排障日志）；**不写 inbox**、
-  不消费消息、不注册 tool/command、不发送任何消息。
+- 本扩展只写 `<root>/presence/<pid>.json` 与 `<agentDir>/state/session-registry/logs/*.log`（best-effort 排障日志）；**不写 inbox**、
+  不消费消息、不注册 tool/command、不发送任何消息，也不写 pi-mailbox 的 `<root>/logs/`。
 - 读面是 fail-open：坏件/半截 JSON/缺字段/目录读不了都返回空或跳过，不抛异常。
 - `listLivePresence` 对 `procStart` 的比对只在能读到现 starttime 时生效（Linux）；非 Linux/权限不足按未知处理，不误杀。
 - `collectPresenceGarbage` 只按「pid 死活 + 5 分钟 mtime 宽限」清理；活 pid（哪怕心跳很旧）与自己的 pid 永不删。
@@ -106,18 +109,18 @@ const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), 
 
 ## 排障
 
-- 名册没出现：确认会话是 `tui` 或 `rpc` 且 `hasUI` 为真（`print`/`json` 模式不写）；查 `<root>/logs/error.log`
-  是否有 `where:"session_start"` 或 `where:"writePresence"`。
+- 名册没出现：确认会话是 `tui` 或 `rpc` 且 `hasUI` 为真（`print`/`json` 模式不写）；查
+  `<agentDir>/state/session-registry/logs/error.log` 是否有 `where:"session_start"` 或 `where:"writePresence"`。
 - 心跳不刷新：15s 定时器被 `.unref()`；会话退出时清掉；`PI_SESSION_REGISTRY_OFF=off` 或 `PI_RUNTIME_QUIET=1`
   时不装定时器（显式事件仍会刷新名册）。stale ctx 判据复用 `pi-session-inject#isStaleContextError`，只写
-  `<root>/logs/teardown.log`（`reason` 带 `stale-ctx:*`），**不会**写 `error.log`（避免每拍刷屏）。
+  `<agentDir>/state/session-registry/logs/teardown.log`（`reason` 带 `stale-ctx:*`），**不会**写 `error.log`（避免每拍刷屏）。
 - 标签没生效或日志有 `where:"labels"`：核对 `PI_MAILBOX_LABELS` 是否覆盖了 `<cwd>/.pi/mailbox-target`；
   `dropped` 是被丢弃的非法条目（含超上限被截掉的），`truncated:true` 是文件超过字节上限只读了前半段。
 - 幽灵会话/死件：启动自愈会清掉死 pid 且 mtime 超过 5 分钟的 `<pid>.json`；运行期每 60s 节流清扫一次。
   坏名文件（不是正整数 pid）同样按 mtime 过期清掉。
 - 退出后文件还在：先看它是不是**别的实例**写的（`token` 不同）—— 本实例遵守 token 校验，不会误删新实例名册。
-- 日志位置：`<root>/logs/error.log`、`<root>/logs/teardown.log`、`<root>/logs/presence.log`、`<root>/logs/presence-gc.log`；
-  轮转走 `pi-plugin-kit#appendAuditLine`（唯一名轮转，多会话不互相覆盖）。
+- 日志位置：`<agentDir>/state/session-registry/logs/error.log`、`teardown.log`、`presence.log`、`presence-gc.log`；
+  轮转走 `pi-plugin-kit#appendAuditLine`（唯一名轮转，多会话不互相覆盖）。mailbox 根 `<root>/logs/` 只属于 pi-mailbox。
 
 ## 安装
 

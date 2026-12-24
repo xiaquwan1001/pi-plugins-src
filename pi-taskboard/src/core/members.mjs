@@ -1,8 +1,6 @@
 // core/members.mjs —— 成员槽声明校验/CRUD/事务内聚合（多方任务；单方任务完全不走这里）。
 import fs from "node:fs";
 
-import { openDb, withRead } from "../db.mjs";
-import { inputError, stateError } from "../errors.mjs";
 import { realCwd } from "../paths.mjs";
 import {
 	LIMITS,
@@ -10,14 +8,9 @@ import {
 	ROLES,
 	iso,
 	parseLockSpecs,
-	parseLocksJson,
 	clampSummary,
 	appendEvent,
-	decorate,
-	decorateMember,
-	requireTask,
 	memberRows,
-	membersSummary,
 	parseMemberResult,
 } from "./state.mjs";
 import { runWrite } from "./tx.mjs";
@@ -96,137 +89,6 @@ export function validateMembers(raw, { taskCwd, defaultRole = "worker", defaultM
 		members.push({ id, cwd: cwdAns.cwd, role, acceptance, maxAttempts, locks: parsedLocks.locks });
 	}
 	return { members, locks: mergeLocks([], locks) };
-}
-
-function memberLocked(db, task) {
-	const summary = membersSummary(db, task.id);
-	const activated = summary.rows.some(
-		(r) => r.state !== "todo" || Number(r.attempt) > 0 || Boolean(r.token) || Boolean(r.reserve_token),
-	);
-	return !["new", "todo"].includes(task.state) || Number(task.attempt) > 0 || activated;
-}
-
-function memberInputError(parsed) {
-	return parsed.lockError ? inputError("invalid-lock", parsed.error) : inputError("invalid-member", parsed.error);
-}
-
-export function addTaskMember(taskId, memberId, input = {}, opts = {}) {
-	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
-		return runWrite(db, env, now, () => {
-			const found = requireTask(db, taskId);
-			if (found.error) return found.error;
-			const task = found.task;
-			if (task.archived_at) return stateError("task-archived", `task ${taskId} is archived; cannot add members`);
-			if (memberLocked(db, task)) {
-				return stateError("member-locked", `task ${taskId} is locked; members can only be changed before any slot is activated`);
-			}
-			const existing = membersSummary(db, taskId);
-			const spec = {
-				id: memberId,
-				cwd: input.cwd,
-				role: input.role,
-				acceptance: input.acceptance,
-				locks: input.locks ?? input.lock,
-				maxAttempts: input.maxAttempts ?? input.max_attempts,
-			};
-			const parsed = validateMembers([spec], {
-				taskCwd: task.cwd,
-				defaultRole: "worker",
-				defaultMaxAttempts: Number(task.max_attempts) || 3,
-				existingIds: existing.rows.map((r) => r.member_id),
-				existingCount: existing.total,
-			});
-			if (parsed.error) return memberInputError(parsed);
-			const m = parsed.members[0];
-			const mergedLocks = mergeLocks(parseLocksJson(task.locks_json), parsed.locks);
-			db.prepare(
-				`INSERT INTO task_members(task_id, member_id, cwd, role, acceptance, state, max_attempts, created_at, updated_at, version)
-				 VALUES (?,?,?,?,?,'todo',?,?,?,0)`,
-			).run(task.id, m.id, m.cwd, m.role, m.acceptance, m.maxAttempts, iso(now), iso(now));
-			db.prepare("UPDATE tasks SET locks_json = ?, updated_at = ?, version = version + 1 WHERE id = ?").run(
-				JSON.stringify(mergedLocks),
-				iso(now),
-				task.id,
-			);
-			appendEvent(db, {
-				now,
-				board: task.board,
-				taskId: task.id,
-				event: "member.add",
-				actor: opts.actor ?? input.actor ?? null,
-				memberId: m.id,
-				detail: { member_id: m.id, cwd: m.cwd, role: m.role, acceptance: m.acceptance, maxAttempts: m.maxAttempts, locks: m.locks },
-			});
-			const freshTask = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
-			const freshMember = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(task.id, m.id);
-			return { ok: true, task: decorate(db, freshTask, { now }), member: decorateMember(freshMember), memberId: m.id };
-		});
-	} finally {
-		if (own) db.close();
-	}
-}
-
-export function removeTaskMember(taskId, memberId, opts = {}) {
-	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
-		return runWrite(db, env, now, () => {
-			const found = requireTask(db, taskId);
-			if (found.error) return found.error;
-			const task = found.task;
-			if (task.archived_at) return stateError("task-archived", `task ${taskId} is archived; cannot remove members`);
-			if (memberLocked(db, task)) {
-				return stateError("member-locked", `task ${taskId} is locked; members can only be changed before any slot is activated`);
-			}
-			const row = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(taskId, String(memberId));
-			if (!row) return inputError("member-unknown", `member ${memberId} not found on task ${taskId}`);
-			db.prepare("DELETE FROM task_members WHERE task_id = ? AND member_id = ?").run(taskId, String(memberId));
-			db.prepare("UPDATE tasks SET updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), taskId);
-			appendEvent(db, {
-				now,
-				board: task.board,
-				taskId,
-				event: "member.rm",
-				actor: opts.actor ?? null,
-				memberId: String(memberId),
-				detail: { member_id: String(memberId) },
-			});
-			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(taskId);
-			return { ok: true, task: decorate(db, fresh, { now }), memberId: String(memberId), removed: true };
-		});
-	} finally {
-		if (own) db.close();
-	}
-}
-
-export function listTaskMembers(taskId, opts = {}) {
-	const env = opts.env ?? process.env;
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
-		return withRead(db, () => {
-			const found = requireTask(db, taskId);
-			if (found.error) return found.error;
-			const summary = membersSummary(db, taskId);
-			return {
-				ok: true,
-				taskId,
-				members: summary.rows.map(decorateMember),
-				members_total: summary.total,
-				members_done: summary.done,
-				members_open: summary.open,
-				is_multi: summary.total > 0,
-			};
-		});
-	} finally {
-		if (own) db.close();
-	}
 }
 
 /** 清理收口：任务级锁 + 遗留 leases（多方/单方共用；防止锁/租约泄漏）。 */

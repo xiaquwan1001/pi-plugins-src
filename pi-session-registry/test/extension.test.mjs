@@ -9,6 +9,7 @@ import { DEAD_PRESENCE_AGE_MS, pidAlive, readProcStart } from "../src/registry.m
 
 const ENV_KEYS = [
 	"PI_MAILBOX_DIR",
+	"PI_CODING_AGENT_DIR",
 	"PI_MAILBOX_LABELS",
 	"PI_MAILBOX_LABELS_MAX",
 	"PI_MAILBOX_LABELS_FILE_MAX_BYTES",
@@ -33,6 +34,9 @@ async function boot({ mode = "tui", hasUI = true, throwStale = false, cwd, name 
 	const prevEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 	for (const k of ENV_KEYS) delete process.env[k];
 	process.env.PI_MAILBOX_DIR = root;
+	const agentRoot = path.join(root, "agent");
+	mkdirSync(agentRoot, { recursive: true });
+	process.env.PI_CODING_AGENT_DIR = agentRoot;
 	for (const [k, v] of Object.entries(env)) {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
@@ -75,7 +79,8 @@ async function boot({ mode = "tui", hasUI = true, throwStale = false, cwd, name 
 	const presenceDir = path.join(root, "presence");
 	const presence = path.join(presenceDir, `${process.pid}.json`);
 	const read = () => JSON.parse(readFileSync(presence, "utf8"));
-	const logsDir = path.join(root, "logs");
+	// 日志落本包自己的 state 根（`<agentDir>/state/session-registry/logs`），不再借用 mailbox 根的 `logs/`。
+	const logsDir = path.join(agentRoot, "state", "session-registry", "logs");
 	const readLog = (name) => {
 		const file = path.join(logsDir, name);
 		return existsSync(file)
@@ -99,7 +104,7 @@ async function boot({ mode = "tui", hasUI = true, throwStale = false, cwd, name 
 		rmSync(root, { recursive: true, force: true });
 		if (cwd === undefined && workCwd !== root) rmSync(workCwd, { recursive: true, force: true });
 	};
-	return { root, presenceDir, presence, handlers, pi, ctx, ctxState, unexpected, read, readLog, close, workCwd };
+	return { root, agentRoot, logsDir, presenceDir, presence, handlers, pi, ctx, ctxState, unexpected, read, readLog, close, workCwd };
 }
 
 test("rpc 会话写入完整名册（含 token/procStart）；退出时删名册；不注册 tool/command、不发消息", async () => {
@@ -151,7 +156,9 @@ test("stale ctx 不抛：立刻 teardown、不写 error.log、留 teardown 记�
 	const b = await boot({ mode: "tui", hasUI: true, throwStale: true });
 	try {
 		assert.equal(existsSync(b.presence), false, "stale ctx 不能留下名册");
-		assert.equal(existsSync(path.join(b.root, "logs", "error.log")), false, "stale 不得写成 error（否则每拍一条刷屏）");
+		assert.equal(existsSync(path.join(b.logsDir, "error.log")), false, "stale 不得写成 error（否则每拍一条刷屏）");
+		assert.equal(existsSync(path.join(b.logsDir, "teardown.log")), true, "teardown 落本包 state 根日志目录");
+		assert.equal(existsSync(path.join(b.root, "logs")), false, "不再写 mailbox 根的 logs/");
 		const teardown = b.readLog("teardown.log");
 		assert.equal(teardown.length, 1);
 		assert.match(String(teardown[0].reason), /stale-ctx/);
@@ -231,7 +238,8 @@ test("labels：env 覆盖文件且规范化小写；丢弃/截断告警落 error
 		const p = b.read();
 		assert.deepEqual(p.labels, ["lane:l1", "repo:pi-plugins"], "env 整体覆盖文件 + 小写 + 去重");
 		assert.equal(p.labelSource, "env");
-		assert.equal(existsSync(path.join(b.root, "logs", "error.log")), false, "全部合法且没截断 ⇒ 不写 error.log");
+		assert.equal(existsSync(path.join(b.logsDir, "error.log")), false, "全部合法且没截断 ⇒ 不写 error.log");
+		assert.equal(existsSync(path.join(b.root, "logs")), false, "不再往 mailbox 根 logs/ 落日志");
 	} finally {
 		b.close();
 		rmSync(cwd, { recursive: true, force: true });
@@ -318,6 +326,7 @@ test("启动自愈：session_start 清掉死 pid 且过 5min 宽限的残留，�
 		const gc = b.readLog("presence-gc.log");
 		assert.equal(gc.length, 1);
 		assert.deepEqual(gc[0].removed, [deadOld]);
+		assert.equal(existsSync(path.join(b.root, "logs")), false, "GC 日志也不落 mailbox 根");
 	} finally {
 		b.close();
 	}

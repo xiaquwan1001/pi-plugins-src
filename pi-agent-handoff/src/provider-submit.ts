@@ -39,17 +39,31 @@ export type SubmitRuntime = {
 	sleepFn: (ms: number) => Promise<void>;
 };
 
-/** Q8：失败/拒收路径自查自清 keepAlive（优先 pi-auto 控制面；否则核心状态写口）。 */
+/**
+ * Q8：失败/拒收路径自查自清 keepAlive。
+ *
+ * 直写共享状态文件（`clearKeepAliveState` → `session-<pid>.json`）**只在 pi-auto 未装**时回落：
+ * `getAutoControl() === undefined` 表示槽里没有控制面。控制面在场却返回 false 或抛错，说明
+ * pi-auto 的权威内存快照没接受这次清理 —— 此时直写会被它整份覆写、掩盖故障，所以按控制面失败
+ * 处理（返回 false，由调用方拒收审计记 `clearedKeepAlive:false`），不碰状态文件。
+ */
 export function clearKeepAliveOnRefusal(ctx: HandoffCallerContext, note: string): boolean {
+	let control: ReturnType<typeof getAutoControl>;
 	try {
-		const control = getAutoControl();
-		if (control?.clearKeepAlive?.(ctx, note)) return true;
+		control = getAutoControl();
 	} catch {
-		/* 控制面异常则回落共享状态写口 */
+		return false; // 读控制面槽本身失败 ≠ pi-auto 未装：不回落直写
+	}
+	if (control === undefined) {
+		try {
+			const sessionId = ctx.sessionManager?.getSessionId?.();
+			return clearKeepAliveState({ pid: process.pid, sessionId: sessionId || undefined, note });
+		} catch {
+			return false;
+		}
 	}
 	try {
-		const sessionId = ctx.sessionManager?.getSessionId?.();
-		return clearKeepAliveState({ pid: process.pid, sessionId: sessionId || undefined, note });
+		return control.clearKeepAlive?.(ctx, note) === true;
 	} catch {
 		return false;
 	}

@@ -52,7 +52,6 @@
     "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "dependencies": {
-    "pi-auto-core": "^0.4.0",
     "pi-bash-guard": "^0.1.0",
     "pi-plugin-kit": "^0.6.16"
   }

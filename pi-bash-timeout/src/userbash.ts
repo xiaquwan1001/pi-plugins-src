@@ -18,13 +18,8 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { BashTimeoutConfig, Env } from "./config.ts";
 import { formatTimeoutNote, resolvePolicy, shortCommand } from "./policy.ts";
 import type { PolicyAuditEvent } from "./policy.ts";
-import {
-	createIdleWatchdog,
-	formatIdleKillText,
-	formatIdleWarnText,
-	IDLE_EXIT_CODE,
-} from "./watchdog.ts";
-import type { IdleEventInfo, IdleLimits, IdleWatchdog, IdleWatchdogInfo, WatchdogClock } from "./watchdog.ts";
+import { IDLE_EXIT_CODE, withIdleWatchdog } from "./idle-watchdog.ts";
+import type { IdleEventInfo, IdleLimits, WatchdogClock } from "./idle-watchdog.ts";
 
 /** 从 `pi.getSettings()` 的 settings 取 `shellPath`（与宿主 `getShellPath` 同样做 `~` 展开）。 */
 export function resolveShellPath(settings: unknown): string | undefined {
@@ -60,15 +55,7 @@ export function createUserBashOperations(options: UserBashOperationsOptions): Ba
 				options.onAudit?.({ ...event, via: "user_bash", command: shortCommand(command) });
 			}
 
-			const controller = new AbortController();
 			const outer = execOptions.signal;
-			const abort = (): void => controller.abort();
-			if (outer) {
-				if (outer.aborted) abort();
-				else outer.addEventListener("abort", abort, { once: true });
-			}
-
-			const forwardedTimeout = verdict.effectiveTimeoutSec;
 			const originalOnData = execOptions.onData;
 			const writeInternal = (text: string): void => {
 				try {
@@ -77,58 +64,29 @@ export function createUserBashOperations(options: UserBashOperationsOptions): Ba
 					/* 输出流已关也不影响返回 */
 				}
 			};
-
-			let idleKilled = false;
-			const emitIdle = (kind: "bash-idle-warn" | "bash-idle-kill", info: IdleWatchdogInfo): void => {
-				options.onAudit?.({
-					kind,
-					via: "user_bash",
-					command: shortCommand(command),
-					cwd,
-					idleSec: info.idleTimeoutSec,
-					warnBeforeSec: info.warnBeforeSec,
-					silentSec: info.silentSec,
-					...(kind === "bash-idle-kill" ? { exitCode: IDLE_EXIT_CODE } : {}),
-				});
-				options.onIdleEvent?.({ ...info, kind, via: "user_bash", command: shortCommand(command), cwd });
-			};
-
-			const limits = options.resolveIdle?.();
-			let watchdog: IdleWatchdog | undefined;
-			if (limits) {
-				watchdog = createIdleWatchdog({
-					idleTimeoutSec: limits.idleTimeoutSec,
-					warnBeforeSec: limits.warnBeforeSec,
-					clock: options.clock,
-					onWarn: (info) => {
-						writeInternal(formatIdleWarnText(info));
-						emitIdle("bash-idle-warn", info);
-					},
-					onKill: (info) => {
-						idleKilled = true;
-						writeInternal(formatIdleKillText(info));
-						emitIdle("bash-idle-kill", info);
-						controller.abort();
-					},
-				});
-			}
-			const wrappedOnData = (data: Buffer): void => {
-				watchdog?.touch();
-				originalOnData(data);
-			};
-			if (!controller.signal.aborted) watchdog?.start();
+			const forwardedTimeout = verdict.effectiveTimeoutSec;
 
 			try {
-				const result = await options.base.exec(command, cwd, {
-					onData: wrappedOnData,
-					signal: controller.signal,
-					...(forwardedTimeout !== undefined ? { timeout: forwardedTimeout } : {}),
-					...(execOptions.env !== undefined ? { env: execOptions.env } : {}),
+				return await withIdleWatchdog({
+					command,
+					cwd,
+					via: "user_bash",
+					outer,
+					onData: originalOnData,
+					limits: options.resolveIdle?.(),
+					clock: options.clock,
+					onAudit: options.onAudit,
+					onEvent: options.onIdleEvent,
+					idleKillResult: { exitCode: IDLE_EXIT_CODE },
+					run: ({ onData, signal }) =>
+						options.base.exec(command, cwd, {
+							onData,
+							signal,
+							...(forwardedTimeout !== undefined ? { timeout: forwardedTimeout } : {}),
+							...(execOptions.env !== undefined ? { env: execOptions.env } : {}),
+						}),
 				});
-				if (idleKilled && !outer?.aborted) return { exitCode: IDLE_EXIT_CODE };
-				return result;
 			} catch (error) {
-				if (idleKilled && !outer?.aborted) return { exitCode: IDLE_EXIT_CODE };
 				const message = error instanceof Error ? error.message : String(error);
 				if (message.startsWith("timeout:") && !outer?.aborted) {
 					const parsed = Number(message.slice("timeout:".length));
@@ -149,9 +107,6 @@ export function createUserBashOperations(options: UserBashOperationsOptions): Ba
 					return { exitCode: 124 };
 				}
 				throw error;
-			} finally {
-				watchdog?.stop();
-				if (outer) outer.removeEventListener("abort", abort);
 			}
 		},
 	};

@@ -119,6 +119,159 @@ export function createGuard({ env = process.env, now = () => Date.now() } = {}) 
 	return new ProjectRulesGuard({ env, now });
 }
 
+function checkTamper(guard, event, ctx, current, pendingKey) {
+	if (guard.baselineHash && current.stateHash !== guard.baselineHash && !guard.pendingWrites.has(pendingKey)) {
+		guard.tampered = true;
+		const reason = `project-rules: 检测到规则/准则在会话中被未经确认的改动（TAMPERED，基线 ${guard.baselineHash.slice(0, 12)} → 当前 ${String(current.stateHash || "absent").slice(0, 12)}）；受保护动作已 fail-closed。`;
+		guard._notify(ctx, reason, "error");
+		guard._audit({ kind: "tamper", baselineHash: guard.baselineHash, stateHash: current.stateHash, toolName: event.toolName });
+	}
+	if (!guard.tampered) return null;
+	if (READ_ONLY_TOOLS.has(event.toolName)) return { result: undefined };
+	return {
+		result: guard._block(
+			`project-rules TAMPERED：会话内规则面出现未经本进程确认的改动，受保护动作 fail-closed${guard.needsReconfirm ? "（需重新确认）" : ""}。请人工核对 ${path.join(guard.root, ".pi/rules")} 后重启会话。`,
+		),
+	};
+}
+
+async function handleRulesSurface(guard, event, ctx, current, call, cfg, pendingKey) {
+	const cwd = ctx?.cwd || guard.root;
+	if (!isRulesSurfaceCall(call, { root: guard.root, cwd })) return null;
+	if (current.structuralError) {
+		return {
+			result: guard._block(`project-rules 注册表校验失败（fail-closed）：${current.problems.slice(0, 3).map((p) => p.message).join("；")}`),
+		};
+	}
+	const oldHash = current.registrySha || "";
+	let newHash = "";
+	let detail = "";
+	if (event.toolName === "write" && typeof call.input.content === "string") {
+		newHash = sha256(call.input.content);
+		detail = `write ${call.input.path}（${oldHash ? oldHash.slice(0, 12) : "-"} → ${newHash.slice(0, 12)}）`;
+	} else if (event.toolName === "edit") {
+		newHash = sha256(`${call.input.oldText ?? ""}\n=>\n${call.input.newText ?? ""}`);
+		detail = `edit ${call.input.path}（近似新哈希 ${newHash.slice(0, 12)}）`;
+	} else {
+		detail = `bash: ${String(call.input.command ?? "").slice(0, 200)}`;
+	}
+	const affected = changedIdsForCandidate(current, call.input);
+	const message = [
+		detail,
+		`影响规则：${affected.length ? affected.join(", ") : "（无法从候选内容列出）"}`,
+		"同 uid 无机械授权边界；确认只允许这一次写入，写完重读校验并落审计。",
+	].join("\n");
+	const verdict = await askConfirm(ctx, "project-rules: 规则面变更需人类确认", message, cfg.confirmTimeoutMs);
+	if (!verdict.ok) {
+		guard._audit({ kind: "rules-surface-blocked", toolName: event.toolName, reason: verdict.reason });
+		return {
+			result: guard._block(`project-rules: 规则面变更（.pi/rules/**）需人类确认（${verdict.reason}，无 UI/超时/拒绝一律 fail-closed）。`),
+		};
+	}
+	guard.pendingWrites.set(pendingKey, {
+		kind: "rules-surface",
+		toolName: event.toolName,
+		affectedIds: affected,
+		oldHash: current.stateHash || "",
+		oldSnapshot: currentSnapshot(current),
+		nonce: makeNonce(),
+	});
+	guard._audit({ kind: "rules-surface-confirm", toolName: event.toolName, affectedIds: affected, oldHash: current.stateHash || "" });
+	return { result: undefined };
+}
+
+function handleReadGate(guard, event, ctx, hits, cwd) {
+	const blocked = hits.find((r) => r.action === "block");
+	if (blocked) {
+		guard._audit({ kind: "rule-block", ruleId: blocked.id, toolName: event.toolName });
+		return { result: guard._block(`project-rules: 规则 ${blocked.id}（${blocked.title}）无条件拦截：${blocked.reason}`) };
+	}
+
+	const entries = activeEntries(ctx);
+	const needRead = [];
+	for (const rule of hits) {
+		if (rule.action !== "read_doc" && rule.action !== "read_doc_then_confirm") continue;
+		const doc = ruleDoc(rule);
+		if (!hasFullReadEvidence(entries, { docAbs: doc.abs, docContent: doc.content, cwd, env: guard.env })) {
+			needRead.push({ rule, doc });
+		}
+	}
+	if (needRead.length === 0) return null;
+	const lines = needRead.map(
+		({ rule, doc }) =>
+			`- 规则 ${rule.id}：${rule.reason}\n  先完整读取 ${doc.abs}（sha256 ${doc.sha})，用 read 读全文（不要 offset/limit），读完重试本动作。`,
+	);
+	guard._audit({ kind: "read-required", ruleIds: needRead.map((x) => x.rule.id), toolName: event.toolName });
+	return { result: guard._block(`project-rules: 命中规则需先读准则文档\n${lines.join("\n")}`) };
+}
+
+async function handleConfirm(guard, event, ctx, current, call, hits, driftGate, cfg) {
+	const docMismatch = current.problems.some((p) => p.code === "doc-sha-mismatch");
+	const needConfirm = driftGate || hits.some((r) => r.action === "confirm" || r.action === "read_doc_then_confirm") || docMismatch;
+	if (!needConfirm) return undefined;
+
+	if (!ctx || ctx.hasUI !== true || typeof ctx.ui?.confirm !== "function") {
+		const ids = hits.length ? hits.map((r) => r.id) : guard.reconfirmRuleIds;
+		guard._audit({ kind: "confirm-blocked", ruleIds: ids, reason: "no-ui", toolName: event.toolName });
+		return guard._block(
+			`project-rules: ${hits.length ? `命中规则 ${ids.join(", ")}` : `规则基线漂移（${ids.join(", ")}）`} 需要单次人工 confirm，但当前无 UI（-p/json/headless）⇒ fail-closed。`,
+		);
+	}
+
+	const nonce = makeNonce();
+	const fingerprints = hits.map((rule) =>
+		actionFingerprint({
+			ruleId: rule.id,
+			docSha: rule.doc.sha256,
+			toolName: event.toolName,
+			args: call.input,
+			sessionId: guard.sessionId,
+			nonce,
+		}),
+	);
+	const ruleTimeouts = hits.map((r) => Number(r.approval?.timeoutMs)).filter((n) => Number.isFinite(n) && n > 0);
+	const timeoutMs = ruleTimeouts.length ? Math.min(...ruleTimeouts) : cfg.confirmTimeoutMs;
+	const message = [
+		...hits.map((rule, i) => `规则 ${rule.id}（${rule.title}）：${rule.reason}\n  准则 ${rule.doc.path} sha256 ${rule.doc.sha256}\n  fingerprint ${fingerprints[i]}`),
+		guard.needsReconfirm ? `规则基线相对快照发生变化（${guard.reconfirmRuleIds.join(", ")}），需重新确认当前 stateHash ${current.stateHash.slice(0, 12)}` : "",
+		docMismatch ? "存在准则哈希与注册表声明不一致（视为规则变更）" : "",
+		`动作：${event.toolName} ${canonicalJson(call.input).slice(0, 300)}`,
+		"确认只放行这一次调用（单次授权，不产生本会话免确认态）。",
+	]
+		.filter(Boolean)
+		.join("\n");
+	const verdict = await askConfirm(ctx, `project-rules: 确认执行 ${event.toolName}`, message, timeoutMs);
+	if (!verdict.ok) {
+		guard._audit({ kind: "confirm-blocked", ruleIds: hits.length ? hits.map((r) => r.id) : guard.reconfirmRuleIds, reason: verdict.reason, toolName: event.toolName, nonce });
+		return guard._block(
+			`project-rules: 人工确认未通过（${verdict.reason}；超时/断连/无客户端一律 fail-closed），动作被拦截。`,
+		);
+	}
+	for (const rule of hits) {
+		guard._audit({ kind: "action-confirm", ruleId: rule.id, docSha: rule.doc.sha256, toolName: event.toolName, nonce });
+	}
+	if (guard.needsReconfirm) {
+		guard.needsReconfirm = false;
+		const reconfirmIds = hits.length ? [...new Set([...guard.reconfirmRuleIds, ...hits.map((r) => r.id)])].sort() : guard.reconfirmRuleIds;
+		appendApproval(
+			guard.stateDir,
+			{
+				stateHash: current.stateHash,
+				registrySha: current.registrySha,
+				ruleIds: reconfirmIds,
+				cwd: guard.root,
+				sessionId: guard.sessionId,
+				approvedBy: "ui-confirm",
+				nonce,
+			},
+			guard.now(),
+		);
+		writeJsonAtomic(autoBaselineFileOf(guard.stateDir, guard.root), currentSnapshot(current));
+		guard._audit({ kind: "reconfirm-approved", stateHash: current.stateHash, ruleIds: reconfirmIds });
+	}
+	return undefined;
+}
+
 export class ProjectRulesGuard {
 	constructor({ env = process.env, now = () => Date.now() } = {}) {
 		this.env = env;
@@ -179,14 +332,6 @@ export class ProjectRulesGuard {
 		return this.loaded;
 	}
 
-	onSessionCompact() {
-		// 读取证据不缓存：每次 tool_call 都从当前活跃上下文中重算（压缩挤出证据 ⇒ 自动回到 NEED_READ）。
-	}
-
-	onSessionTree() {
-		// 同上：/tree 切换活跃分支后重新按活跃上下文找读证据。
-	}
-
 	_block(reason) {
 		return { block: true, reason };
 	}
@@ -219,62 +364,15 @@ export class ProjectRulesGuard {
 		// 篡改检测：会话中出现未经本进程确认的状态变化（含整份删除注册表）⇒ TAMPERED fail-closed。
 		// 只豁免当前这个已确认的写调用（按 toolCallId 绑定），不做全局 pending 豁免（P2-7）。
 		const pendingKey = typeof event.toolCallId === "string" && event.toolCallId ? event.toolCallId : "__last__";
-		if (this.baselineHash && current.stateHash !== this.baselineHash && !this.pendingWrites.has(pendingKey)) {
-			this.tampered = true;
-			const reason = `project-rules: 检测到规则/准则在会话中被未经确认的改动（TAMPERED，基线 ${this.baselineHash.slice(0, 12)} → 当前 ${String(current.stateHash || "absent").slice(0, 12)}）；受保护动作已 fail-closed。`;
-			this._notify(ctx, reason, "error");
-			this._audit({ kind: "tamper", baselineHash: this.baselineHash, stateHash: current.stateHash, toolName: event.toolName });
-		}
-		if (this.tampered) {
-			if (READ_ONLY_TOOLS.has(event.toolName)) return undefined;
-			return this._block(
-				`project-rules TAMPERED：会话内规则面出现未经本进程确认的改动，受保护动作 fail-closed${this.needsReconfirm ? "（需重新确认）" : ""}。请人工核对 ${path.join(this.root, ".pi/rules")} 后重启会话。`,
-			);
-		}
+		const tamper = checkTamper(this, event, ctx, current, pendingKey);
+		if (tamper) return tamper.result;
 
 		const cwd = ctx?.cwd || this.root;
 		const call = { toolName: event.toolName, input: isRecord(event.input) ? event.input : {} };
 
 		// 默认 meta 规则（不可撤下）：.pi/rules/** 写 / 改规则面的 bash 命令必须人类确认。
-		if (isRulesSurfaceCall(call, { root: this.root, cwd })) {
-			if (current.structuralError) {
-				return this._block(`project-rules 注册表校验失败（fail-closed）：${current.problems.slice(0, 3).map((p) => p.message).join("；")}`);
-			}
-			const oldHash = current.registrySha || "";
-			let newHash = "";
-			let detail = "";
-			if (event.toolName === "write" && typeof call.input.content === "string") {
-				newHash = sha256(call.input.content);
-				detail = `write ${call.input.path}（${oldHash ? oldHash.slice(0, 12) : "-"} → ${newHash.slice(0, 12)}）`;
-			} else if (event.toolName === "edit") {
-				newHash = sha256(`${call.input.oldText ?? ""}\n=>\n${call.input.newText ?? ""}`);
-				detail = `edit ${call.input.path}（近似新哈希 ${newHash.slice(0, 12)}）`;
-			} else {
-				detail = `bash: ${String(call.input.command ?? "").slice(0, 200)}`;
-			}
-			const affected = changedIdsForCandidate(current, call.input);
-			const message = [
-				detail,
-				`影响规则：${affected.length ? affected.join(", ") : "（无法从候选内容列出）"}`,
-				"同 uid 无机械授权边界；确认只允许这一次写入，写完重读校验并落审计。",
-			].join("\n");
-			const verdict = await askConfirm(ctx, "project-rules: 规则面变更需人类确认", message, cfg.confirmTimeoutMs);
-			if (!verdict.ok) {
-				this._audit({ kind: "rules-surface-blocked", toolName: event.toolName, reason: verdict.reason });
-				return this._block(`project-rules: 规则面变更（.pi/rules/**）需人类确认（${verdict.reason}，无 UI/超时/拒绝一律 fail-closed）。`);
-			}
-			const key = pendingKey;
-			this.pendingWrites.set(key, {
-				kind: "rules-surface",
-				toolName: event.toolName,
-				affectedIds: affected,
-				oldHash: current.stateHash || "",
-				oldSnapshot: currentSnapshot(current),
-				nonce: makeNonce(),
-			});
-			this._audit({ kind: "rules-surface-confirm", toolName: event.toolName, affectedIds: affected, oldHash: current.stateHash || "" });
-			return undefined;
-		}
+		const surface = await handleRulesSurface(this, event, ctx, current, call, cfg, pendingKey);
+		if (surface) return surface.result;
 
 		if (current.structuralError) {
 			if (READ_ONLY_TOOLS.has(event.toolName)) return undefined;
@@ -290,94 +388,10 @@ export class ProjectRulesGuard {
 		const driftGate = this.needsReconfirm && !READ_ONLY_TOOLS.has(event.toolName);
 		if (hits.length === 0 && !driftGate) return undefined;
 
-		const blocked = hits.find((r) => r.action === "block");
-		if (blocked) {
-			this._audit({ kind: "rule-block", ruleId: blocked.id, toolName: event.toolName });
-			return this._block(`project-rules: 规则 ${blocked.id}（${blocked.title}）无条件拦截：${blocked.reason}`);
-		}
+		const readGate = handleReadGate(this, event, ctx, hits, cwd);
+		if (readGate) return readGate.result;
 
-		const entries = activeEntries(ctx);
-		const needRead = [];
-		for (const rule of hits) {
-			if (rule.action !== "read_doc" && rule.action !== "read_doc_then_confirm") continue;
-			const doc = ruleDoc(rule);
-			if (!hasFullReadEvidence(entries, { docAbs: doc.abs, docContent: doc.content, cwd, env: this.env })) {
-				needRead.push({ rule, doc });
-			}
-		}
-		if (needRead.length > 0) {
-			const lines = needRead.map(
-				({ rule, doc }) =>
-					`- 规则 ${rule.id}：${rule.reason}\n  先完整读取 ${doc.abs}（sha256 ${doc.sha})，用 read 读全文（不要 offset/limit），读完重试本动作。`,
-			);
-			this._audit({ kind: "read-required", ruleIds: needRead.map((x) => x.rule.id), toolName: event.toolName });
-			return this._block(`project-rules: 命中规则需先读准则文档\n${lines.join("\n")}`);
-		}
-
-		const docMismatch = current.problems.some((p) => p.code === "doc-sha-mismatch");
-		const needConfirm = driftGate || hits.some((r) => r.action === "confirm" || r.action === "read_doc_then_confirm") || docMismatch;
-		if (!needConfirm) return undefined;
-
-		if (!ctx || ctx.hasUI !== true || typeof ctx.ui?.confirm !== "function") {
-			const ids = hits.length ? hits.map((r) => r.id) : this.reconfirmRuleIds;
-			this._audit({ kind: "confirm-blocked", ruleIds: ids, reason: "no-ui", toolName: event.toolName });
-			return this._block(
-				`project-rules: ${hits.length ? `命中规则 ${ids.join(", ")}` : `规则基线漂移（${ids.join(", ")}）`} 需要单次人工 confirm，但当前无 UI（-p/json/headless）⇒ fail-closed。`,
-			);
-		}
-
-		const nonce = makeNonce();
-		const fingerprints = hits.map((rule) =>
-			actionFingerprint({
-				ruleId: rule.id,
-				docSha: rule.doc.sha256,
-				toolName: event.toolName,
-				args: call.input,
-				sessionId: this.sessionId,
-				nonce,
-			}),
-		);
-		const ruleTimeouts = hits.map((r) => Number(r.approval?.timeoutMs)).filter((n) => Number.isFinite(n) && n > 0);
-		const timeoutMs = ruleTimeouts.length ? Math.min(...ruleTimeouts) : cfg.confirmTimeoutMs;
-		const message = [
-			...hits.map((rule, i) => `规则 ${rule.id}（${rule.title}）：${rule.reason}\n  准则 ${rule.doc.path} sha256 ${rule.doc.sha256}\n  fingerprint ${fingerprints[i]}`),
-			this.needsReconfirm ? `规则基线相对快照发生变化（${this.reconfirmRuleIds.join(", ")}），需重新确认当前 stateHash ${current.stateHash.slice(0, 12)}` : "",
-			docMismatch ? "存在准则哈希与注册表声明不一致（视为规则变更）" : "",
-			`动作：${event.toolName} ${canonicalJson(call.input).slice(0, 300)}`,
-			"确认只放行这一次调用（单次授权，不产生本会话免确认态）。",
-		]
-			.filter(Boolean)
-			.join("\n");
-		const verdict = await askConfirm(ctx, `project-rules: 确认执行 ${event.toolName}`, message, timeoutMs);
-		if (!verdict.ok) {
-			this._audit({ kind: "confirm-blocked", ruleIds: hits.length ? hits.map((r) => r.id) : this.reconfirmRuleIds, reason: verdict.reason, toolName: event.toolName, nonce });
-			return this._block(
-				`project-rules: 人工确认未通过（${verdict.reason}；超时/断连/无客户端一律 fail-closed），动作被拦截。`,
-			);
-		}
-		for (const rule of hits) {
-			this._audit({ kind: "action-confirm", ruleId: rule.id, docSha: rule.doc.sha256, toolName: event.toolName, nonce });
-		}
-		if (this.needsReconfirm) {
-			this.needsReconfirm = false;
-			const reconfirmIds = hits.length ? [...new Set([...this.reconfirmRuleIds, ...hits.map((r) => r.id)])].sort() : this.reconfirmRuleIds;
-			appendApproval(
-				this.stateDir,
-				{
-					stateHash: current.stateHash,
-					registrySha: current.registrySha,
-					ruleIds: reconfirmIds,
-					cwd: this.root,
-					sessionId: this.sessionId,
-					approvedBy: "ui-confirm",
-					nonce,
-				},
-				this.now(),
-			);
-			writeJsonAtomic(autoBaselineFileOf(this.stateDir, this.root), currentSnapshot(current));
-			this._audit({ kind: "reconfirm-approved", stateHash: current.stateHash, ruleIds: reconfirmIds });
-		}
-		return undefined;
+		return await handleConfirm(this, event, ctx, current, call, hits, driftGate, cfg);
 	}
 
 	onToolResult(event) {

@@ -12,11 +12,13 @@
 
 ## 0.6.0 — 2026-12-23（事务驱动、项目内：移除计时器/跨项目派发/成员槽）
 
+- **能力移除记账（提交 `3d1a038`，混合发布，历史提交不改写）**：该提交除发布外含本包能力移除——删除 `src/boot/*`、`src/pump.mjs`（600 行）、`src/wake-offline.mjs`（521 行）、`systemd/` 6 个 unit 及对应 `pump`/`boot` CLI 与依赖；相关测试净删约 4400 行（审计口径；本包该提交合计删除 7118 行，其中 `test/` 删除 3838 行，含 `boot.test.mjs` 1092、`boot-list.test.mjs` 469、`members.test.mjs` 935、`pump.test.mjs` 344、`reuse.test.mjs` 444、`wake-offline.test.mjs` 488 等）。
 - **彻底移除计时器**：删除 `systemd/` 全部 service/timer 模板与文档安装说明；本机已 disable/移除 taskboard user units。任务板不再提供任何定时/轮询入口。
 - **移除跨项目调度与开机拉起**：删除 `pump`/`wake-offline`/`boot`/`boot-list` 及对应 CLI（`pump`、`boot`）、依赖（`pi-hub-client`、`pi-source-gate`、`pi-session-registry`）和测试；任务板只保留项目内事务动作，定时/时间/会话调度交给 pi-auto 与其他插件。
 - **移除跨仓库成员槽公开面**：移除 CLI `member`、扩展 `member` action 与 `member/members/memberAction` 参数；内部 `validateMembers` 强制成员 `cwd` 等于任务所在项目 cwd（不再支持多仓库槽）。schema 保持 v6 兼容旧库。
 - **指针自动刷新收紧**（延续上一未发布修复）：自动刷新只为变更 board 更新已存在指针文件，不重建已删除文件；显式 `index --write` / `config --pointer-file` 才新建。
 - **测试**：移除按时钟/跨项目/多成员槽用例，保留 64 个项目内事务/租约/依赖/锁/验收/回调/通知/指针/迁移用例全绿；`npm run typecheck` 通过。
+- **死代码清理（后续）**：3d1a038 移除再导出后零引用的 `src/core/members.mjs` 中 `addTaskMember`/`removeTaskMember`/`listTaskMembers` 一并删除（及其专用 helper）。
 
 ## 未发布 — 2026-12-23（指针自动刷新不再在不活跃项目里重建小文件）
 

@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { expandHome } from "pi-plugin-kit";
-import { registryRoot } from "pi-session-registry/lib";
+import { presenceDir, registryRoot } from "pi-session-registry/lib";
 
 /**
  * `~` / `~/x` 展开成 `<home>/x`（薄包装 kit `expandHome`；`~user` 不支持，原样返回）。
@@ -39,13 +39,10 @@ export function mailboxRoot(env = process.env) {
 }
 
 /**
- * `<root>/presence`：每个交互会话一份 `<pid>.json`。
- * @param {string} [root]
- * @returns {string}
+ * `<root>/presence`：每个交互会话一份 `<pid>.json` —— 唯一实现是 `pi-session-registry/lib#presenceDir`
+ * （2026-12-24 单一真源），这里只再导出；默认根同样走 `registryRoot()`，与 `mailboxRoot()` 同值。
  */
-export function presenceDir(root = mailboxRoot()) {
-	return path.join(root, "presence");
-}
+export { presenceDir };
 
 /**
  * `<root>/inbox`：按 `<pid>/` 分箱，投递件落在这里。

@@ -6,7 +6,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, auditLegacyOnce, autoRoot, DEFAULT_BG_TIMEOUT_MS, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { audit, auditLegacyOnce, DEFAULT_BG_TIMEOUT_MS, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { bgIndexPath as contractBgIndexPath } from "pi-auto-core/contract";
 import type { WaitOrigin, WaitScope } from "pi-auto-core";
 
 export { DEFAULT_BG_TIMEOUT_MS };
@@ -76,12 +77,14 @@ export function bgDeadlineAt(job: StoredBgJob, fallbackMs: number = bgTimeoutMs(
 	return base + (job.timeoutMs && job.timeoutMs > 0 ? job.timeoutMs : fallbackMs);
 }
 
+/** `<autoRoot>/bg` —— 由 `pi-auto-core/contract` 的 `bgIndexPath` 派生（路径口径唯一真源）。 */
 export function bgRoot(): string {
-	return path.join(autoRoot(), "bg");
+	return path.dirname(bgIndexPath());
 }
 
+/** 委托 `pi-auto-core/contract#bgIndexPath`（`<autoRoot>/bg/<pid>.json`）。 */
 export function bgIndexPath(pid: number = process.pid): string {
-	return path.join(bgRoot(), `${pid}.json`);
+	return contractBgIndexPath(pid);
 }
 
 /** 读整份索引（v2 信封 / v1 裸数组归一成 `v:1`）；坏 JSON 按「没有后台命令」处理。 */
