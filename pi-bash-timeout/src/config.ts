@@ -11,7 +11,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentDir, fileMtimeMs } from "pi-plugin-kit";
+import { agentDir, createFingerprintCache, fileFingerprint } from "pi-plugin-kit";
 
 export const DEFAULT_TIMEOUT_SEC = 1800;
 export const DEFAULT_MAX_SEC = 21600;
@@ -430,7 +430,7 @@ export function loadBashTimeoutConfig(cwd: string, options: LoadConfigOptions = 
 /** 配置指纹：cwd + 两份文件 mtime + 相关 env；任一变化即重读（编辑配置/env 无需 /reload）。 */
 export function bashTimeoutConfigFingerprint(cwd: string, env: Env = process.env, options: { agentDir?: string } = {}): string {
 	const paths = bashTimeoutConfigPaths(cwd, { agentDir: options.agentDir, env });
-	const mtimes = [fileMtimeMs(paths.user) ?? "-", fileMtimeMs(paths.project) ?? "-"].join("|");
+	const mtimes = fileFingerprint([paths.user, paths.project]);
 	const envPart = ENV_KEYS.map((key) => `${key}=${env?.[key] ?? ""}`).join(";");
 	const flagPart = `${ENV_LONG_FLAG}=${env?.[ENV_LONG_FLAG] ?? ""}`;
 	return `${paths.user}:${mtimes}:${envPart}:${flagPart}`;
@@ -440,25 +440,31 @@ export function bashTimeoutConfigFingerprint(cwd: string, env: Env = process.env
  * 进程内配置缓存（按 cwd + 指纹失效）：指纹含 cwd + mtime + env，env 热改即时生效；不节流（每次调用最多
  * 两次 stat，也不会读到旧配置）；返回值带 `issues` 供调用方回报坏配置/读取失败；只在 `session_start`
  * 之类显式 `invalidate()` 时清除快照。
+ *
+ * 底层用 kit 原语 `createFingerprintCache`（实例级快照 + key/指纹，`minIntervalMs: 0` 不节流）；本类只管本包语义。
  */
 export class BashTimeoutConfigCache {
-	private snapshot: { cwd: string; fingerprint: string; value: ResolvedConfig } | undefined;
+	private readonly cache: {
+		get: (ctx: { cwd: string; env: Env }) => ResolvedConfig;
+		invalidate: () => void;
+	};
 	private readonly options: LoadConfigOptions;
 
 	constructor(options: LoadConfigOptions = {}) {
 		this.options = options;
+		this.cache = createFingerprintCache({
+			key: (ctx: { cwd: string; env: Env }) => ctx.cwd,
+			fingerprint: (ctx: { cwd: string; env: Env }) =>
+				bashTimeoutConfigFingerprint(ctx.cwd, ctx.env, { agentDir: options.agentDir }),
+			load: (ctx: { cwd: string; env: Env }) => loadBashTimeoutConfig(ctx.cwd, { ...options, env: ctx.env }),
+		});
 	}
 
 	invalidate(): void {
-		this.snapshot = undefined;
+		this.cache.invalidate();
 	}
 
 	get(cwd: string, env: Env = this.options.env ?? process.env): ResolvedConfig {
-		const fingerprint = bashTimeoutConfigFingerprint(cwd, env, { agentDir: this.options.agentDir });
-		const current = this.snapshot;
-		if (current && current.cwd === cwd && current.fingerprint === fingerprint) return current.value;
-		const value = loadBashTimeoutConfig(cwd, { ...this.options, env });
-		this.snapshot = { cwd, fingerprint, value };
-		return value;
+		return this.cache.get({ cwd, env });
 	}
 }

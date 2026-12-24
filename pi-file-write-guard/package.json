@@ -1,6 +1,6 @@
 {
   "name": "pi-file-write-guard",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools: those gates block by default and each can be downgraded to a model-visible warn or off via codes, plus a bash mutation tripwire graded per kind (dd_of/truncate block; sed/perl/redirect/tee block once, then warn in the tool result).",
   "license": "MIT",
   "author": "Qianhui Xu",
@@ -60,6 +60,6 @@
   },
   "dependencies": {
     "pi-bash-guard": "^0.1.0",
-    "pi-plugin-kit": "^0.6.8"
+    "pi-plugin-kit": "^0.6.16"
   }
 }

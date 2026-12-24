@@ -1,17 +1,19 @@
 # pi-plugin-kit
 
-pi 插件共用的叶子工具：`agentDir` / `homeDir` / `expandHome` / `canonPath` / `readJson` / `writeJsonAtomic` / `writeFileAtomic` /
+pi 插件共用的叶子工具：`agentDir` / `homeDir` / `expandHome` / `canonPath` / `readJson` / `fileMtimeMs` / `fileFingerprint` / `createFingerprintCache` / `writeJsonAtomic` / `writeFileAtomic` /
 `DEFAULT_LOG_MAX_BYTES` / `rotateLog` / `rotateLogUnique` / `appendAuditLine` / `procStart` / `pidAlive` / `shellQuote` / `once` /
 `every` / `cancel` / `unref` / `guard` / `parseAfter` / `parseDurationMs` / `localDate`，外加批处理纯函数
 `mergeBatch`、消息来源标签 `notifyTag`、进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
 `sessionIdentity` / `deliverAsOf`，以及 settle 派发仲裁 `claimSettleDispatch`（定位见下）。
 
 - **零宿主依赖**：不 import `@earendil-works/pi-coding-agent`，standalone bin 里也能用。
-- **几乎零状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
+- **零模块级状态**：没有模块级缓存/单例；`agentDir()` / `inChildProcess()` 这些每次按 `env` 现算（可传 env，便于测试）。
+  `createFingerprintCache()` 是工厂：缓存状态全在它返回的实例里，本包自身不持有任何模块级缓存。
   唯一例外是 `claimSettleDispatch()` 的仲裁槽（`globalThis[Symbol.for("pi.settleDispatch.v1")]`，只存一个事件引用）——
   放在 globalThis 而不是模块级变量，是因为从 npm 装的每个插件各带一份本包副本，模块级变量不共享。
 - **失败不抛**：读/写/轮转/判活失败只返回 `undefined` / `false`；环境变量读不懂一律当没写。
-  （参数类型错是编程错误，`claimSettleDispatch` / `notifyTag` 这类会直接抛。）
+  （参数类型错是编程错误，`claimSettleDispatch` / `notifyTag` 这类会直接抛；`createFingerprintCache` 的 `load` 抛错原样上抛，
+  错误策略由调用方决定。）
 
 ## 安装
 
@@ -67,6 +69,18 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - `appendAuditLine(file, fields = {}, opts = {}) → boolean`：建目录（递归）→ `rotateLogUnique(file, opts.maxBytes ?? DEFAULT_LOG_MAX_BYTES)`
   → 追加 `JSON.stringify({ ts: new Date(opts.now ?? Date.now()).toISOString(), ...fields }) + "\n"`；`ts` 在最前、
   其余字段按 `fields` 原序，失败返回 `false`、不抛。`now` 是可注入参数（测试固定时间戳）。
+
+## 文件指纹 + 实例级快照缓存原语
+
+两份配置缓存（`pi-file-write-guard` / `pi-bash-timeout`）底层同构但语义不同（节流/指纹内容/错误策略），只把通用机制下沉到这里，配置解析与错误策略仍留各自包。
+
+- `fileFingerprint(paths, mtimeOf = fileMtimeMs) → string`：路径列表逐个取 mtime，缺文件/读不到记 `"-"`，按原顺序 `join("|")`；任何文件出现/消失/mtime 变化都得到不同指纹。不缓存、不抛。
+- `createFingerprintCache({ key?, fingerprint, load, now?, minIntervalMs? }) → { get(ctx), invalidate() }`：实例级「key + 指纹」快照缓存（不是模块级单例）。
+  - `key(ctx)` 默认 `ctx?.cwd ?? ""`；`fingerprint(ctx)` 与 `load(ctx)` 由调用方给（指纹可拼 env）；`now` 可注入；`minIntervalMs` 默认 `0`。
+  - `get(ctx)`：已有快照且 key 相同、`minIntervalMs > 0` 且 `now() - checkedAt < minIntervalMs` ⇒ 直接返回缓存（连指纹都不重算）；否则算指纹，首次 / key 变 / 指纹变才 `load(ctx)` 并更新；随后更新 `currentKey` 与 `checkedAt`。
+  - `minIntervalMs: 0` ⇒ 每次调用都算指纹，变了才重读。
+  - `invalidate()` 清快照与节流时间戳，下次 `get` 必重读。
+  - `load` 抛错原样上抛（不吞、不半更新快照）；错误策略由调用方决定。
 
 ## 两个非工具函数导出
 
@@ -172,7 +186,7 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 
 - **不是可装载的插件**：没有 bin、没有 pi 安装面、没有扩展入口（见上文「安装」），只能被别包/CLI `import`。
 - **不落日志、不弹通知、不主动告知失败**：读/写/轮转/判活失败只返回 `undefined` / `false`；只有参数类型错
-  （如 `notifyTag` 的非小写 ASCII、`claimSettleDispatch` 的空 `owner` / 非对象 `cycle`）才抛，那是给调用方抓的编程错误。
+  （如 `notifyTag` 的非小写 ASCII、`claimSettleDispatch` 的空 `owner` / 非对象 `cycle`）或 `createFingerprintCache` 的 `load` 抛错才抛，那是给调用方抓的。
 - **不做跨进程仲裁**：`claimSettleDispatch` 的仲裁槽在 `globalThis`（`Symbol.for("pi.settleDispatch.v1")`，只存一个事件引用），
   只管同一进程内的一个 settle 周期；跨进程互斥归文件系统/宿主，本包不提供。
 - **不带单代轮转的多进程安全**：`rotateLog` 只有一代（`<file>.1`，旧的一代被覆盖），多进程同写必须用 `rotateLogUnique`。

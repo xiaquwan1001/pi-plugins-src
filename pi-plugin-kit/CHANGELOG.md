@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.6.16 — 2026-12-24（ConfigCache 方案 B-lite：通用 mtime 指纹 + 实例级快照缓存原语）
+
+- 新增导出（barrel 43 → 45 名）：`fileFingerprint(paths, mtimeOf?)`（路径列表 mtime 指纹，缺文件 `"-"`、`join("|")` 拼接）与 `createFingerprintCache({ key?, fingerprint, load, now?, minIntervalMs? })`（实例级 key+指纹快照，`get(ctx)` / `invalidate()`；节流窗口内不重算指纹，`minIntervalMs: 0` 不节流；`load` 错误原样上抛由调用方决定策略）。
+- 新增 `src/cache.mjs`，barrel 显式列名导出；仍无模块级状态/缓存（状态全在工厂返回的实例里），README 口径同步。
+- 新用例 `test/cache.test.mjs`（mtime 变重读、缺文件指纹、节流窗口、key 切换、invalidate、env 指纹、minIntervalMs=0、load 抛错）；用例 77 → 85。
+- 消费方：`pi-file-write-guard` 的 `WriteGuardConfigCache` 与 `pi-bash-timeout` 的 `BashTimeoutConfigCache` 改为复用本原语（各自配置语义/错误策略不变）。
+
 ## 0.6.15 — 2026-12-24（dispatch 注释更新）
 
 - `src/dispatch.mjs` 注释注明 pi-auto idle 轻推已删除、pi-reload-queue 已退役，当前仅 pi-agent-handoff 活跃调用 `claimSettleDispatch`；无行为/导出变化，用例 77 未变。

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 — 2026-12-24（ConfigCache 方案 B-lite：缓存机制改复用 pi-plugin-kit 原语）
+
+- `src/config.ts`：`BashTimeoutConfigCache` 内部改用 `pi-plugin-kit#createFingerprintCache`（实例级 key+指纹快照，`minIntervalMs: 0` 不节流）；`bashTimeoutConfigFingerprint` 的 mtime 部分改用 `pi-plugin-kit#fileFingerprint`，路径+env 指纹组成不变。构造选项 `agentDir`/`env`/`readText` 与 `get(cwd, env)`/`invalidate` 接口不变。
+- 本包配置语义不变：key=cwd、指纹含两份文件 mtime + 用户路径 + 相关 env、不节流、返回 `{config,issues,paths}`。
+- 依赖 `pi-plugin-kit` 下限 `^0.6.13` → `^0.6.16`；行为零变化，用例数不变（61）。
+
 ## 0.2.3 — 2026-12-24（内部符号改名：消除与 pi-file-write-guard 的同名异义）
 
 - 仅内部符号改名：`src/config.ts` 的 `ConfigCache` → `BashTimeoutConfigCache`、`configPaths` → `bashTimeoutConfigPaths`、`configFingerprint` → `bashTimeoutConfigFingerprint`，并同步本包调用点（`extensions/pi-bash-timeout.ts`、`test/config.test.mjs`）与 `README.md` 中的符号名；注释补充缓存语义（cwd+mtime+env 指纹、不节流、带 `issues` 回报、仅 `invalidate()`/`session_start` 失效）。

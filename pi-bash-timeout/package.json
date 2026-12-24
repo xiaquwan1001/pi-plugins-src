@@ -1,6 +1,6 @@
 {
   "name": "pi-bash-timeout-guard",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Hard timeout floor + silent idle watchdog for pi bash calls: injects a default timeout when omitted, caps explicit timeouts, honours the long tier, kills idle commands with no output (default 10min, warn 60s; idle=0/OFF disables override), covers codemode-nested bash via tool_call, and wraps user_bash operations.",
   "keywords": [
     "pi-package",
@@ -54,6 +54,6 @@
   "dependencies": {
     "pi-auto-core": "^0.4.0",
     "pi-bash-guard": "^0.1.0",
-    "pi-plugin-kit": "^0.6.13"
+    "pi-plugin-kit": "^0.6.16"
   }
 }

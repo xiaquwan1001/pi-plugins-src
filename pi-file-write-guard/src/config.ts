@@ -6,7 +6,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentDir, fileMtimeMs } from "pi-plugin-kit";
+import { agentDir, createFingerprintCache, fileFingerprint, fileMtimeMs } from "pi-plugin-kit";
 import {
 	BASH_MUTATION_KINDS,
 	DEFAULT_BASH_KINDS,
@@ -207,7 +207,7 @@ export function writeGuardConfigFingerprint(
 	paths: string[],
 	mtimeOf: (path: string) => number | undefined = fileMtimeMs,
 ): string {
-	return paths.map((path) => mtimeOf(path) ?? "-").join("|");
+	return fileFingerprint(paths, mtimeOf);
 }
 
 /** Reload interval: editing `.pi/write-guard.json` works without `/reload`, parsing at most once a second. */
@@ -228,39 +228,31 @@ export interface WriteGuardConfigCacheOptions {
  *
  * 失效判据只有 cwd + 两份文件 mtime（`writeGuardConfigFingerprint`），不含 env；缺文件/坏 JSON 时
  * `loadConfig` 静默回落 `{}`（即全默认 `GuardConfig`），不抛错。
+ *
+ * 底层用 kit 原语 `createFingerprintCache`（实例级快照 + key/指纹 + 1s 节流），本类只管本包语义。
  */
 export class WriteGuardConfigCache {
-	private config: GuardConfig | undefined;
-	private cwd: string | undefined;
-	private fingerprint: string | undefined;
-	private checkedAt = Number.NEGATIVE_INFINITY;
-	private readonly options: WriteGuardConfigCacheOptions;
+	private readonly cache: { get: (cwd: string) => GuardConfig; invalidate: () => void };
 
 	// 不用参数属性（`constructor(private readonly options)`）：Node 的类型剥离（strip-only）不支持它，
 	// 而本包的测试直接 `node --test` 跑 `.ts`，没有编译器参与。
 	constructor(options: WriteGuardConfigCacheOptions = {}) {
-		this.options = options;
+		this.cache = createFingerprintCache({
+			key: (cwd: string) => cwd,
+			fingerprint: (cwd: string) => writeGuardConfigFingerprint(writeGuardConfigPaths(cwd), options.mtimeOf),
+			load: (cwd: string) => (options.load ?? loadConfig)(cwd),
+			now: options.now ?? (() => Date.now()),
+			minIntervalMs: CONFIG_RELOAD_MIN_INTERVAL_MS,
+		});
 	}
 
 	/** `session_start` / `session_tree` / `session_compact`: the next lookup must re-parse. */
 	invalidate(): void {
-		this.config = undefined;
-		this.cwd = undefined;
+		this.cache.invalidate();
 	}
 
 	get(cwd: string): GuardConfig {
-		const now = (this.options.now ?? Date.now)();
-		const due = now - this.checkedAt >= CONFIG_RELOAD_MIN_INTERVAL_MS;
-		if (this.config !== undefined && this.cwd === cwd && !due) return this.config;
-
-		const fingerprint = writeGuardConfigFingerprint(writeGuardConfigPaths(cwd), this.options.mtimeOf);
-		if (this.config === undefined || this.cwd !== cwd || fingerprint !== this.fingerprint) {
-			this.config = (this.options.load ?? loadConfig)(cwd);
-			this.fingerprint = fingerprint;
-		}
-		this.cwd = cwd;
-		this.checkedAt = now;
-		return this.config;
+		return this.cache.get(cwd);
 	}
 }
 
