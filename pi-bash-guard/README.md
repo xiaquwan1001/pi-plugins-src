@@ -74,7 +74,7 @@ const verdict = evaluateBashFace({ command, config, cwd, env: process.env });
   改为 import `evaluateBashFace` / `BashMutationKind`；`src/config.ts` 改为 import `BASH_MUTATION_KINDS` /
   `DEFAULT_BASH_KINDS` / `BashMutationKind` / `CodeMode`，不再保留第二份实现或默认表。
 - `pi-file-write-guard` 保留唯一的 `tool_call` / `tool_result` 守门链与 `config.ts` 的 `GuardConfig` /
-  `ConfigCache` / `attempts` / `pendingWarns` / `releaseOrBlock` / `rebuild`。
+  `WriteGuardConfigCache` / `attempts` / `pendingWarns` / `releaseOrBlock` / `rebuild`。
 
 ## 排障 / 已知限制
 

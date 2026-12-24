@@ -25,7 +25,7 @@ import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-	ConfigCache,
+	WriteGuardConfigCache,
 	DEPRECATED_CONFIG_KEYS,
 	deprecatedConfigKeysIn,
 	readRawConfig,
@@ -60,7 +60,7 @@ const attempts = new Map<string, number>();
  */
 const pendingWarns = new Map<string, string>();
 /** Config is cached per process but re-read when either config file's mtime moves (at most 1/s). */
-const configCache = new ConfigCache();
+const configCache = new WriteGuardConfigCache();
 /** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
 let warnedMissingTruncation = false;
 /** One notice per process about the legacy config keys (0.3.4; kept as compatibility aliases). */

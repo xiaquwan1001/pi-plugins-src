@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	CONFIG_RELOAD_MIN_INTERVAL_MS,
-	ConfigCache,
+	WriteGuardConfigCache,
 	DEFAULT_GUARD_CONFIG,
 	DEPRECATED_CONFIG_KEYS,
 	deprecatedConfigKeysIn,
@@ -149,7 +149,7 @@ describe("config", () => {
 describe("config hot reload", () => {
 	function countingCache(startMtime: number) {
 		const state = { clock: 1_000_000, mtime: startMtime, loads: 0 };
-		const cache = new ConfigCache({
+		const cache = new WriteGuardConfigCache({
 			now: () => state.clock,
 			mtimeOf: () => state.mtime,
 			load: () => {
@@ -196,7 +196,7 @@ describe("config hot reload", () => {
 		let globalMtime = 10;
 		let clock = 0;
 		let loads = 0;
-		const cache = new ConfigCache({
+		const cache = new WriteGuardConfigCache({
 			now: () => clock,
 			mtimeOf: (path) => (path.includes("extensions") ? globalMtime : undefined),
 			load: () => {

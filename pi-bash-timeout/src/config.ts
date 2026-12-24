@@ -370,7 +370,7 @@ export function resolveConfigFromSources(input: {
 	return { config, issues };
 }
 
-export function configPaths(
+export function bashTimeoutConfigPaths(
 	cwd: string,
 	options: { agentDir?: string; env?: Env } = {},
 ): { user: string; project: string } {
@@ -404,7 +404,7 @@ function parseJsonFile(
 
 export function loadBashTimeoutConfig(cwd: string, options: LoadConfigOptions = {}): ResolvedConfig {
 	const env = options.env ?? process.env;
-	const paths = configPaths(cwd, { agentDir: options.agentDir, env });
+	const paths = bashTimeoutConfigPaths(cwd, { agentDir: options.agentDir, env });
 	const issues: ConfigIssue[] = [];
 	const readSource = (path: string, source: "user" | "project"): string | undefined => {
 		try {
@@ -427,17 +427,21 @@ export function loadBashTimeoutConfig(cwd: string, options: LoadConfigOptions = 
 	return { config: resolved.config, issues: [...issues, ...resolved.issues], paths };
 }
 
-/** 配置指纹：两份文件 mtime + 相关 env；任一变化即重读（编辑配置无需 /reload）。 */
-export function configFingerprint(cwd: string, env: Env = process.env, options: { agentDir?: string } = {}): string {
-	const paths = configPaths(cwd, { agentDir: options.agentDir, env });
+/** 配置指纹：cwd + 两份文件 mtime + 相关 env；任一变化即重读（编辑配置/env 无需 /reload）。 */
+export function bashTimeoutConfigFingerprint(cwd: string, env: Env = process.env, options: { agentDir?: string } = {}): string {
+	const paths = bashTimeoutConfigPaths(cwd, { agentDir: options.agentDir, env });
 	const mtimes = [fileMtimeMs(paths.user) ?? "-", fileMtimeMs(paths.project) ?? "-"].join("|");
 	const envPart = ENV_KEYS.map((key) => `${key}=${env?.[key] ?? ""}`).join(";");
 	const flagPart = `${ENV_LONG_FLAG}=${env?.[ENV_LONG_FLAG] ?? ""}`;
 	return `${paths.user}:${mtimes}:${envPart}:${flagPart}`;
 }
 
-/** 进程内配置缓存（按 cwd + 指纹失效）；每次调用最多两次 stat，不节流也不会读到旧配置。 */
-export class ConfigCache {
+/**
+ * 进程内配置缓存（按 cwd + 指纹失效）：指纹含 cwd + mtime + env，env 热改即时生效；不节流（每次调用最多
+ * 两次 stat，也不会读到旧配置）；返回值带 `issues` 供调用方回报坏配置/读取失败；只在 `session_start`
+ * 之类显式 `invalidate()` 时清除快照。
+ */
+export class BashTimeoutConfigCache {
 	private snapshot: { cwd: string; fingerprint: string; value: ResolvedConfig } | undefined;
 	private readonly options: LoadConfigOptions;
 
@@ -450,7 +454,7 @@ export class ConfigCache {
 	}
 
 	get(cwd: string, env: Env = this.options.env ?? process.env): ResolvedConfig {
-		const fingerprint = configFingerprint(cwd, env, { agentDir: this.options.agentDir });
+		const fingerprint = bashTimeoutConfigFingerprint(cwd, env, { agentDir: this.options.agentDir });
 		const current = this.snapshot;
 		if (current && current.cwd === cwd && current.fingerprint === fingerprint) return current.value;
 		const value = loadBashTimeoutConfig(cwd, { ...this.options, env });

@@ -190,13 +190,20 @@ export interface LoadConfigOptions {
 }
 
 /** The two config files a cwd reads, global first (the project file wins on the merge). */
-export function configPaths(cwd: string, options: { agentDir?: string; env?: NodeJS.ProcessEnv } = {}): [string, string] {
+export function writeGuardConfigPaths(
+	cwd: string,
+	options: { agentDir?: string; env?: NodeJS.ProcessEnv } = {},
+): [string, string] {
 	const agentDir = options.agentDir ?? resolveAgentDir(options.env);
 	return [join(agentDir, "extensions", "write-guard.json"), join(cwd, ".pi", "write-guard.json")];
 }
 
-/** Any config file's mtime moved (including appearing/disappearing) -> a different fingerprint. */
-export function configFingerprint(
+/**
+ * Fingerprint of the two config files' mtime (any file appearing/disappearing/moving -> a different
+ * fingerprint). Only `cwd` + mtime, no env: write-guard's env switch (`PI_WRITE_GUARD_BASH=off`) is read
+ * on every call, so a cached config never needs to be invalidated by env.
+ */
+export function writeGuardConfigFingerprint(
 	paths: string[],
 	mtimeOf: (path: string) => number | undefined = fileMtimeMs,
 ): string {
@@ -206,7 +213,7 @@ export function configFingerprint(
 /** Reload interval: editing `.pi/write-guard.json` works without `/reload`, parsing at most once a second. */
 export const CONFIG_RELOAD_MIN_INTERVAL_MS = 1000;
 
-export interface ConfigCacheOptions {
+export interface WriteGuardConfigCacheOptions {
 	now?: () => number;
 	/** mtime lookup, injectable for tests. */
 	mtimeOf?: (path: string) => number | undefined;
@@ -218,17 +225,20 @@ export interface ConfigCacheOptions {
  * Process-level config cache with mtime invalidation (REPORT §2.4): pi fires no event when a user edits
  * `.pi/write-guard.json`, so without this the file only takes effect after `/reload`. The check itself is
  * throttled to one stat+parse per second, so a per-tool-call lookup stays cheap.
+ *
+ * 失效判据只有 cwd + 两份文件 mtime（`writeGuardConfigFingerprint`），不含 env；缺文件/坏 JSON 时
+ * `loadConfig` 静默回落 `{}`（即全默认 `GuardConfig`），不抛错。
  */
-export class ConfigCache {
+export class WriteGuardConfigCache {
 	private config: GuardConfig | undefined;
 	private cwd: string | undefined;
 	private fingerprint: string | undefined;
 	private checkedAt = Number.NEGATIVE_INFINITY;
-	private readonly options: ConfigCacheOptions;
+	private readonly options: WriteGuardConfigCacheOptions;
 
 	// 不用参数属性（`constructor(private readonly options)`）：Node 的类型剥离（strip-only）不支持它，
 	// 而本包的测试直接 `node --test` 跑 `.ts`，没有编译器参与。
-	constructor(options: ConfigCacheOptions = {}) {
+	constructor(options: WriteGuardConfigCacheOptions = {}) {
 		this.options = options;
 	}
 
@@ -243,7 +253,7 @@ export class ConfigCache {
 		const due = now - this.checkedAt >= CONFIG_RELOAD_MIN_INTERVAL_MS;
 		if (this.config !== undefined && this.cwd === cwd && !due) return this.config;
 
-		const fingerprint = configFingerprint(configPaths(cwd), this.options.mtimeOf);
+		const fingerprint = writeGuardConfigFingerprint(writeGuardConfigPaths(cwd), this.options.mtimeOf);
 		if (this.config === undefined || this.cwd !== cwd || fingerprint !== this.fingerprint) {
 			this.config = (this.options.load ?? loadConfig)(cwd);
 			this.fingerprint = fingerprint;
@@ -259,7 +269,7 @@ export function readRawConfig(cwd: string, options: LoadConfigOptions = {}): Rec
 	const readText =
 		options.readText ??
 		((path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined));
-	const [globalPath, projectPath] = configPaths(cwd, { agentDir: options.agentDir, env: options.env });
+	const [globalPath, projectPath] = writeGuardConfigPaths(cwd, { agentDir: options.agentDir, env: options.env });
 	const parse = (path: string): Record<string, unknown> => {
 		const text = readText(path);
 		if (text === undefined) return {};

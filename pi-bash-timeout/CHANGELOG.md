@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3 — 2026-12-24（内部符号改名：消除与 pi-file-write-guard 的同名异义）
+
+- 仅内部符号改名：`src/config.ts` 的 `ConfigCache` → `BashTimeoutConfigCache`、`configPaths` → `bashTimeoutConfigPaths`、`configFingerprint` → `bashTimeoutConfigFingerprint`，并同步本包调用点（`extensions/pi-bash-timeout.ts`、`test/config.test.mjs`）与 `README.md` 中的符号名；注释补充缓存语义（cwd+mtime+env 指纹、不节流、带 `issues` 回报、仅 `invalidate()`/`session_start` 失效）。
+- 行为零变化；用例数不变（61）。
+
 ## 0.2.2 — 2026-12-21
 
 - 普通默认注入（`timeout` 未设）不再追加到 `tool_result` 的模型可见回执，改为同会话首次默认注入时 `ctx.ui.notify(..., "info")` 只提醒用户（`formatDefaultInjectNotice`）；非法值回落仍保留模型可见提示（`formatVerdictNote`）；用例 61 未变。

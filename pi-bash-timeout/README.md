@@ -103,7 +103,7 @@
 - **仅覆盖 `bash` 与 `user_bash`**：`powershell` 等其他 shell 工具不覆盖；若用户/项目改用 `powershell` 工具，本包不生效。codemode 嵌套 `tools.bash()` 走同一 `tool_call`，已由阶段 0 实测与单测覆盖。
 - **覆写 `bash` 与其他覆写扩展互斥**：宿主对同名扩展工具采用「先注册者生效」且无 unregister。本包只在 `session_start` 用 `pi.getAllTools()` 预检/后验并报 `bash-idle-conflict`；如果另一个扩展在本包之后（或稍后的事件里）注册 `bash`，或宿主未来改变注册优先级导致来源变化，本包无法阻止，只能诚实报未生效（已有冲突时不会覆盖他人工具）。冲突时 idle 不生效，但阶段 1 的 `tool_call` timeout 仍生效（前提是那个覆写实现尊重 `event.input.timeout`）。
 - **热变更限制**：`idle`/`warn` 阈值每次 exec 重新读取，热改 env/配置文件即时生效；但「是否覆写 bash」在首次 `session_start` 且 `idle>0` 时决定。已注册覆写后，运行中把 `idle` 改回 `0`/`OFF` 只是让每次调用不再启看门狗，`bash` 仍是本包覆写版（宿主无 unregister），**需要 `/reload` 或新会话才可能恢复内置 bash**；反过来 `idle=0` 启动的会话之后热改 `idle>0`，要等下一次 `session_start` 才会注册覆写。`shellPath` 与工具定义 cwd 兜底在注册时取一次。
-- **多 session**：扩展实例只注册一次 bash 覆写；`resolveIdle` 按每次 exec 的 `cwd` 取配置（`ConfigCache` 单进程只缓存一个 cwd 快照，多 session 不同 cwd 会退化为每次重读，无正确性问题）；idle kill 审计的 `sessionId` 按 cwd 最近一次的 `session_start`/`tool_call` 推断（`operations.exec` 不携带 sessionId），并发多 session 同 cwd 时审计字段可能指向最近会话，不影响终止/提示行为。
+- **多 session**：扩展实例只注册一次 bash 覆写；`resolveIdle` 按每次 exec 的 `cwd` 取配置（`BashTimeoutConfigCache` 单进程只缓存一个 cwd 快照，多 session 不同 cwd 会退化为每次重读，无正确性问题）；idle kill 审计的 `sessionId` 按 cwd 最近一次的 `session_start`/`tool_call` 推断（`operations.exec` 不携带 sessionId），并发多 session 同 cwd 时审计字段可能指向最近会话，不影响终止/提示行为。
 - **Windows**：仅 Linux 实测；宿主 Windows 走 `taskkill /F /T`，未实测。
 - **超时/idle 检测启发式**：`tool_result` 以 `isError` + 文本 `Command timed out after N seconds` 判定墙钟超时；若命令自己 echo 出同样文案且以错误码退出，可能被误判（只多一条提示/审计，不改结果）。idle kill 用输出标记 `[pi-bash-timeout] idle-kill` 判定，命令自行打印同样标记也可能多一条 idle 提示（不改结果、不额外审计）。
 - **codemode 嵌套结果的可见性**：嵌套 `tool_result` 会带提示，但是否呈现给模型取决于 codemode 脚本如何使用嵌套结果；审计与注入本身已覆盖。
@@ -120,7 +120,7 @@
 
 ```
 pi-bash-timeout/
-  src/config.ts        # 默认值/env/JSON 两层配置 + 项目只收紧 + issues + ConfigCache
+  src/config.ts        # 默认值/env/JSON 两层配置 + 项目只收紧 + issues + BashTimeoutConfigCache
   src/policy.ts        # 纯函数 resolvePolicy + #pi:long 检测 + 提示文案
   src/watchdog.ts      # 阶段 2 纯逻辑 idle 看门狗（可注入时钟）+ operations 包装 + 文案/审计
   src/userbash.ts      # user_bash operations 包装（timeout 兜底 + idle 看门狗 + signal 合并）

@@ -11,8 +11,8 @@ import {
 	DEFAULT_TIMEOUT_SEC,
 	DEFAULT_WARN_BEFORE_SEC,
 	MAX_HOST_TIMEOUT_SEC,
-	ConfigCache,
-	configPaths,
+	BashTimeoutConfigCache,
+	bashTimeoutConfigPaths,
 	loadBashTimeoutConfig,
 	parseSeconds,
 	resolveConfigFromSources,
@@ -43,7 +43,7 @@ test("config：空环境 + 无配置文件 ⇒ 默认 1800/21600/14400，无 iss
 test("config：env 三档合法值生效且最高优先（覆盖用户/项目配置）", () => {
 	const box = makeSandbox();
 	try {
-		assert.deepEqual(configPaths(box.cwd, { env: process.env }), {
+		assert.deepEqual(bashTimeoutConfigPaths(box.cwd, { env: process.env }), {
 			user: join(box.agentDir, "bash-timeout.json"),
 			project: join(box.cwd, ".pi", "bash-timeout.json"),
 		});
@@ -235,10 +235,10 @@ test("config：defaultSec/longSec > maxSec 时压到 maxSec 并产出 relation i
 	assert.equal(relationIssues.length, 2);
 });
 
-test("config：ConfigCache 随 env 变化即时失效，invalidate 重读", () => {
+test("config：BashTimeoutConfigCache 随 env 变化即时失效，invalidate 重读", () => {
 	const box = makeSandbox();
 	try {
-		const cache = new ConfigCache();
+		const cache = new BashTimeoutConfigCache();
 		assert.equal(cache.get(box.cwd).config.defaultSec, DEFAULT_TIMEOUT_SEC);
 		box.setEnv({ PI_BASH_TIMEOUT_DEFAULT_SEC: "777" });
 		assert.equal(cache.get(box.cwd).config.defaultSec, 777);
@@ -342,10 +342,10 @@ test("config：项目配置 idle/warn 只能收紧（变大或关闭被拒，变
 	}
 });
 
-test("config：ConfigCache 随 idle/warn env 热改即时失效", () => {
+test("config：BashTimeoutConfigCache 随 idle/warn env 热改即时失效", () => {
 	const box = makeSandbox();
 	try {
-		const cache = new ConfigCache();
+		const cache = new BashTimeoutConfigCache();
 		assert.equal(cache.get(box.cwd).config.idleTimeoutSec, 600);
 		box.setEnv({ PI_BASH_IDLE_TIMEOUT_SEC: "45", PI_BASH_WARN_BEFORE_SEC: "10" });
 		const hot = cache.get(box.cwd).config;

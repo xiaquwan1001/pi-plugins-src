@@ -29,7 +29,7 @@ import type { BashOperations, ExtensionAPI, ExtensionContext } from "@earendil-w
 import { audit } from "pi-auto-core";
 import { sessionIdOf } from "pi-plugin-kit";
 
-import { ConfigCache } from "../src/config.ts";
+import { BashTimeoutConfigCache } from "../src/config.ts";
 import type { BashTimeoutConfig, ConfigIssue, ResolvedConfig } from "../src/config.ts";
 import {
 	formatDefaultInjectNotice,
@@ -168,7 +168,7 @@ function inspectBashTool(pi: ExtensionAPI): BashInspectResult {
 }
 
 export default function (pi: ExtensionAPI) {
-	const configCache = new ConfigCache();
+	const configCache = new BashTimeoutConfigCache();
 	const pending = new Map<string, PendingCall>();
 	let reportedIssueSignature = "";
 	let reportedConflictSignature = "";

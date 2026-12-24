@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2 — 2026-12-24（内部符号改名：消除与 pi-bash-timeout 的同名异义）
+
+- 仅内部符号改名：`src/config.ts` 的 `ConfigCache` → `WriteGuardConfigCache`、`ConfigCacheOptions` → `WriteGuardConfigCacheOptions`、`configPaths` → `writeGuardConfigPaths`、`configFingerprint` → `writeGuardConfigFingerprint`，并同步本包调用点（`extensions/write-guard.ts`、`test/config.test.ts`）；注释补充缓存语义（cwd+mtime 指纹、1s 节流、缺/坏配置静默回落 `{}`、不含 env）。
+- 行为零变化；用例数不变（73）。
+
 ## 0.6.1 — 2026-12-20（版本漂移修复：补发已合并的 L1 迁移内容）
 
 - 补发内容：`src/config.ts` 等 592e83c 已合并改动（pi-bash-guard L1 迁移）随本版进入 npm tarball；无新增行为变化。
