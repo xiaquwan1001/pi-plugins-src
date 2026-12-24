@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 
 import { BIN, cli, deadPid, tempBoard } from "./helpers.mjs";
-import { reapExpired } from "../src/core.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { brief, claimTask, listTasks, reapExpired, rotateTasks } from "../src/core.mjs";
 
 test("CLI: create/claim/done JSON flow and exit codes", (t) => {
 	const g = tempBoard();
@@ -38,9 +40,41 @@ test("CLI: create/claim/done JSON flow and exit codes", (t) => {
 	assert.equal(bad.json.reason, "task-not-found");
 	const usage = cli(g.env, ["frobnicate"]);
 	assert.equal(usage.code, 2);
-	const brief = cli(g.env, ["brief"]);
+	const brief = cli(g.env, ["brief"], { cwd: g.cwd });
 	assert.equal(brief.code, 0);
 	assert.match(brief.stdout, /taskboard total=1/);
+});
+
+test("CLI/core scope isolation: missing cwd/board never leaks other projects' tasks", (t) => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	const otherCwd = path.join(g.dir, "other-project");
+	fs.mkdirSync(otherCwd, { recursive: true });
+	const created = cli(g.env, ["create", "proj-a task", "--cwd", g.cwd, "--json"]);
+	assert.equal(created.code, 0);
+	const id = created.json.task.id;
+
+	// CLI 直跑缺 --cwd/--board：默认钉在 process.cwd()，不扫全库
+	const listA = cli(g.env, ["list", "--json"], { cwd: g.cwd });
+	assert.equal(listA.code, 0);
+	assert.deepEqual(listA.json.tasks.map((x) => x.id), [id]);
+	const listB = cli(g.env, ["list", "--json"], { cwd: otherCwd });
+	assert.equal(listB.code, 0);
+	assert.equal(listB.json.tasks.length, 0, "project B must not see project A tasks");
+	const briefB = cli(g.env, ["brief"], { cwd: otherCwd });
+	assert.equal(briefB.code, 0);
+	assert.match(briefB.stdout, /taskboard total=0/);
+	const claimB = cli(g.env, ["claim", "--json"], { cwd: otherCwd });
+	assert.notEqual(claimB.code, 0, "project B must not auto-claim project A task");
+	const listAll = cli(g.env, ["list", "--all", "--json"], { cwd: otherCwd });
+	assert.equal(listAll.code, 0);
+	assert.equal(listAll.json.tasks.length, 0);
+
+	// core 缺 scope 直接拒绝，避免库调用路径泄露
+	assert.equal(listTasks({}, { env: g.env }).reason, "invalid-scope");
+	assert.equal(brief({ env: g.env }).reason, "invalid-scope");
+	assert.equal(claimTask({}, { env: g.env }).reason, "invalid-scope");
+	assert.equal(rotateTasks({}, { env: g.env }).reason, "invalid-scope");
 });
 
 test("CLI: human claim output contains tag + token; run wrapper auto heartbeats and completes", (t) => {

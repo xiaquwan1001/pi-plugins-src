@@ -29,6 +29,8 @@ export function listTasks(filter = {}, opts = {}) {
 					return inputError("invalid-cwd", String(error?.message ?? error));
 				}
 			}
+			// 防御跨项目泄露：缺 board 且缺 cwd 时绝不返回全库任务。
+			if (!board) return inputError("invalid-scope", "list requires --cwd or --board (refusing to list all boards)");
 			const where = [];
 			const args = [];
 			if (board) {

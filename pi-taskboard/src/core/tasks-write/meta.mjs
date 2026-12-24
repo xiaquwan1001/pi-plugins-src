@@ -118,6 +118,8 @@ export function rotateTasks(input = {}, opts = {}) {
 					return inputError("invalid-cwd", String(error?.message ?? error));
 				}
 			}
+			// 防御跨项目泄露：缺 board/cwd 时绝不轮转全库各板。
+			if (!board) return inputError("invalid-scope", "rotate requires --cwd or --board (refusing to rotate all boards)");
 			const args = [];
 			let sql = "SELECT * FROM tasks WHERE archived_at IS NULL AND state IN ('done','failed','cancelled')";
 			if (board) {

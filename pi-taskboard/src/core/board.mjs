@@ -111,6 +111,8 @@ export function brief(opts = {}) {
 		return withRead(db, () => {
 			let board = opts.board;
 			if (!board && opts.cwd) board = boardForCwd(opts.cwd);
+			// 防御跨项目泄露：缺 board/cwd 时绝不汇总全库各板。
+			if (!board) return inputError("invalid-scope", "brief requires --cwd or --board (refusing to summarize all boards)");
 			const focus = opts.cwd
 				? (() => {
 						try {

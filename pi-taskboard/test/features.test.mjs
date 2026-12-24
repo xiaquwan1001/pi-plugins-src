@@ -244,7 +244,7 @@ test("pointer: generated block preserves outside text, --check detects drift, dr
 	assert.equal(malformed.exitCode, 1);
 
 	// CLI surface: index --check exit 0 / 1, rotate, update
-	const cliCheck = cli(env, ["index", "--file", file, "--check", "--json"]);
+	const cliCheck = cli(env, ["index", "--file", file, "--cwd", cwd, "--check", "--json"]);
 	assert.equal(cliCheck.code, 0);
 	const cliShow = cli(env, ["show", created.task.id, "--json"]);
 	assert.equal(cliShow.json.task.archived, false);
@@ -297,14 +297,14 @@ test("brief: reports overdue/stale/blocked/archived counts; CLI text includes co
 	completeTask(d.task.id, dc.token, { summary: "ok" }, { env, now });
 	rotateTasks({ cwd, keep: 0, olderThan: 0 }, { env, now });
 
-	const res = brief({ env, now });
+	const res = brief({ env, cwd, now });
 	assert.equal(res.ok, true);
 	assert.equal(res.overdue.length, 1);
 	assert.equal(res.stale.length, 1);
 	assert.equal(res.blocked.length, 1);
 	assert.equal(res.stale[0].id, b.task.id);
 	assert.equal(res.archived, 1);
-	const text = cli(env, ["brief"]).stdout;
+	const text = cli(env, ["brief", "--cwd", cwd]).stdout;
 	assert.match(text, /overdue=1/);
 	assert.match(text, /stale=1/);
 	assert.match(text, /blocked=1/);
@@ -492,7 +492,7 @@ test("brief: active[] exposes progress/progress_note/attempt/last_error/needs/ch
 	const blockedClaimed = claimTask({ id: blockedCreated.task.id }, { env, now });
 	blockTask(blockedCreated.task.id, blockedClaimed.token, { needs: "等人批" }, { env, now });
 
-	const res = brief({ env, now: now + 2 });
+	const res = brief({ env, cwd, now: now + 2 });
 	assert.equal(res.ok, true);
 	assert.match(res.line, /taskboard total=2/);
 	const active = res.active.find((x) => x.id === created.task.id);
@@ -514,7 +514,7 @@ test("brief: active[] exposes progress/progress_note/attempt/last_error/needs/ch
 	const db = openDb({ env });
 	db.prepare("UPDATE tasks SET checkpoints_json = ? WHERE id = ?").run("{not-json", blockedCreated.task.id);
 	db.close();
-	const badRowBrief = brief({ env, now: now + 3 });
+	const badRowBrief = brief({ env, cwd, now: now + 3 });
 	assert.equal(badRowBrief.active.find((x) => x.id === blockedCreated.task.id).checkpoints.length, 0);
 
 	// CLI --cwd --json 同样带出新字段，line/计数兼容

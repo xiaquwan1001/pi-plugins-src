@@ -223,6 +223,10 @@ export function claimTask(input = {}, opts = {}) {
 				if (row.state === "reserved") return stateError("task-reserved", `task ${row.id} is reserved for a dispatched worker`);
 				task = row;
 			} else {
+				// 防御跨项目泄露：自动领取必须限定 --cwd 或 --board；显式 task id 不受此限。
+				if (!input.board && !input.cwd) {
+					return inputError("invalid-scope", "claim requires --cwd or --board (refusing to claim across all boards)");
+				}
 				let board = input.board;
 				let cwdReal = null;
 				if (input.cwd) {

@@ -321,12 +321,13 @@ const COMMANDS = {
 			{ env, now },
 		);
 	},
-	index({ flags, env, now }) {
+	index({ flags, env, now, opts }) {
 		const mode = flags.check === true ? "check" : flags["dry-run"] === true ? "dry-run" : "write";
+		const scopeCwd = flags.cwd ?? opts.cwdDefault;
 		return pointerCommand({
 			env,
 			now,
-			board: flags.board ?? (flags.cwd ? boardForCwd(flags.cwd) : null),
+			board: flags.board ?? (scopeCwd ? boardForCwd(scopeCwd) : null),
 			file: flags.file,
 			recent: flags.recent !== undefined ? Number(flags.recent) : 10,
 			mode,
@@ -530,6 +531,8 @@ function formatCommandResult(cmd, result) {
 export async function main(argv, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
+	// 默认把缺省作用域钉在当前工作目录，避免 `taskboard list/brief/claim` 在 CLI 直跑时落到全库各板。
+	opts = { ...opts, cwdDefault: opts.cwdDefault ?? process.cwd() };
 	const parsed = parseArgv(argv);
 	if (parsed.error) return { code: 2, stdout: "", stderr: `${parsed.error}\n${usage()}\n` };
 	const { positionals, flags } = parsed;
