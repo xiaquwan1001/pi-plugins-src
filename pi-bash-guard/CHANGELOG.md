@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.1.1 — 2026-12-24（sed in-place 判据补 `--in-place=SUFFIX`）
+
+- `inPlaceFlag()` 的 sed 判据把 `--in-place=SUFFIX` 也认作原地编辑（与 GNU sed 一致），此前只认 `--in-place` 与短选项簇；误报/命中面不变。
+- 同步 README 中 `pi-file-write-guard` 的缓存符号名 `WriteGuardConfigCache`；用例 28 未变。
+
 ## 0.1.0 — 2026-12-19
 
 - 首发：从 `pi-file-write-guard/src/bashgate.ts` + `src/bashface.ts` 全量迁出 bash 变异面判据，收口为零 runtime 依赖
