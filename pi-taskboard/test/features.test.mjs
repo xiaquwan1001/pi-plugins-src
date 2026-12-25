@@ -284,6 +284,64 @@ test("pointer auto-refresh: never recreates a deleted pointer file; explicit ind
 	assert.equal(fs.existsSync(envFile), false);
 });
 
+test("pointer: 不再创建项目 .pi/taskboard-pointer.md；历史 .pi 指针配置迁移到插件状态根", (t) => {
+	const { env, cwd } = ctx(t);
+	const now = 20_000;
+	const created = createTask({ title: "legacy pointer", cwd }, { env, now });
+	const board = created.task.board;
+	const legacyDir = path.join(cwd, ".pi");
+	const legacyFile = path.join(legacyDir, "taskboard-pointer.md");
+	const stateFile = path.join(env.PI_TASKBOARD_STATE, "pointers", `${board}.md`);
+
+	// 历史配置指向项目 .pi，且旧文件不存在：迁移配置但不新建状态指针文件，更不创建项目 .pi
+	let db = openDb({ env });
+	db.prepare(
+		"INSERT INTO board_config(board, pointer_file) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET pointer_file = excluded.pointer_file",
+	).run(board, legacyFile);
+	db.close();
+	updateTask(created.task.id, { level: "p1" }, { env, now: now + 1 });
+	assert.equal(fs.existsSync(legacyFile), false, "不得创建项目 .pi/taskboard-pointer.md");
+	assert.equal(fs.existsSync(legacyDir), false, "不得创建项目 .pi 目录");
+	db = openDb({ env });
+	const migratedRow = db.prepare("SELECT pointer_file FROM board_config WHERE board = ?").get(board);
+	db.close();
+	assert.equal(migratedRow.pointer_file, stateFile, "board_config 迁移到 <stateRoot>/pointers/<board>.md");
+	assert.equal(fs.existsSync(stateFile), false, "旧文件不存在时自动刷新不新建状态指针");
+
+	// 旧文件存在：内容迁到状态根（保留块外文本），旧文件原样保留由外部清理
+	fs.mkdirSync(legacyDir, { recursive: true });
+	const legacyContent = "# 手写头\n\n旧块外文本\n";
+	fs.writeFileSync(legacyFile, legacyContent);
+	db = openDb({ env });
+	db.prepare("UPDATE board_config SET pointer_file = ? WHERE board = ?").run(legacyFile, board);
+	db.close();
+	updateTask(created.task.id, { level: "p2" }, { env, now: now + 2 });
+	assert.equal(fs.readFileSync(legacyFile, "utf8"), legacyContent, "插件不改写/不删除项目 .pi 旧文件");
+	const migrated = fs.readFileSync(stateFile, "utf8");
+	assert.ok(migrated.startsWith(legacyContent));
+	assert.ok(migrated.includes(POINTER_BEGIN) && migrated.includes("legacy pointer"));
+
+	// config 显式把 pointerFile 设到项目 .pi：拒绝且不落盘
+	const badTarget = path.join(cwd, ".pi", "other-pointer.md");
+	const bad = setBoardConfig(board, { pointerFile: badTarget }, { env, now: now + 3 });
+	assert.equal(bad.ok, false);
+	assert.equal(bad.reason, "invalid-pointer-file");
+	assert.equal(fs.existsSync(badTarget), false);
+
+	// 显式 index --file 指向项目 .pi：写到状态根，不写项目 .pi
+	const idx = pointerCommand({ env, now: now + 4, board, file: legacyFile, mode: "write" });
+	assert.equal(idx.ok, true);
+	assert.equal(idx.file, stateFile);
+	assert.equal(fs.readFileSync(legacyFile, "utf8"), legacyContent);
+
+	// env 兜底指向项目 .pi：重定向到 <stateRoot>/POINTER.md，不写项目 .pi
+	const envTarget = path.join(cwd, ".pi", "env-pointer.md");
+	const envIdx = pointerCommand({ env: { ...env, PI_TASKBOARD_POINTER_FILE: envTarget }, now: now + 5, mode: "write" });
+	assert.equal(envIdx.ok, true);
+	assert.equal(envIdx.file, path.join(env.PI_TASKBOARD_STATE, "POINTER.md"));
+	assert.equal(fs.existsSync(envTarget), false);
+});
+
 test("brief: reports overdue/stale/blocked/archived counts; CLI text includes counters", (t) => {
 	const { env, cwd } = ctx(t);
 	const now = Date.parse("2026-12-17T12:00:00Z");

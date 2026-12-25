@@ -20,6 +20,7 @@ import {
 	hasMembers,
 	boardEnabled,
 } from "./state.mjs";
+import { isPiNativePointerTarget } from "../pointer.mjs";
 import { refreshPointers } from "./tx.mjs";
 
 export function setBoardConfig(board, input = {}, opts = {}) {
@@ -44,6 +45,9 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 			if (input.pointerFile !== undefined || input.pointer_file !== undefined) {
 				const raw = input.pointerFile ?? input.pointer_file;
 				const file = raw === null || raw === "" || String(raw).trim().toLowerCase() === "none" ? null : path.resolve(String(raw));
+				if (file !== null && isPiNativePointerTarget(file, { env })) {
+					return inputError("invalid-pointer-file", `pointer file must not live in a project .pi/ directory (pi native config); got ${file}`);
+				}
 				db.prepare(
 					"INSERT INTO board_config(board, pointer_file) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET pointer_file = excluded.pointer_file",
 				).run(board, file);

@@ -4,15 +4,17 @@
 // y700 INDEX/STATUS 的「当前真相唯一入口 + 最近窗口」口径：
 //   * 只重写 <!-- BEGIN generated:taskboard-pointer --> ... <!-- END generated:taskboard-pointer --> 块；
 //   * 内容全部由 board.db 现算（不含生成时间等易变字段），重复 --write 幂等、--check 可做门禁；
-//   * 任务终态在有 board_config.pointer_file 时自动刷新（core.runWrite / pump 收口），
-//     也可手工 `taskboard index --write|--check|--dry-run`。
+//   * 任务终态在有 board_config.pointer_file 时自动刷新（core.runWrite 写收口），
+//     也可手工 `taskboard index --write|--check|--dry-run`；
+//   * 指针只写插件/全局运行态（<stateRoot>/pointers/<board>.md 或 <stateRoot>/POINTER.md），
+//     绝不写项目原生 `.pi/` 目录；历史 `.pi/taskboard-pointer.md` 配置只读迁移。
 import fs from "node:fs";
 import path from "node:path";
 
 import { agentDir, writeFileAtomic } from "pi-plugin-kit";
 
 import { openDb } from "./db.mjs";
-import { ensureStateRoot } from "./paths.mjs";
+import { ensureStateRoot, stateRoot } from "./paths.mjs";
 
 export const POINTER_BEGIN = "<!-- BEGIN generated:taskboard-pointer -->";
 export const POINTER_END = "<!-- END generated:taskboard-pointer -->";
@@ -203,15 +205,53 @@ function unifiedDiff(before, after, file) {
 	return `${out.join("\n")}\n`;
 }
 
-export function resolvePointerFile(db, { board = null, file = null, env = process.env } = {}) {
-	if (file) return path.resolve(String(file));
-	if (board) {
-		const row = db.prepare("SELECT pointer_file FROM board_config WHERE board = ?").get(board);
-		if (row?.pointer_file) return path.resolve(String(row.pointer_file));
+const underRoot = (resolved, root) => {
+	const base = path.resolve(String(root));
+	return resolved === base || resolved.startsWith(`${base}${path.sep}`);
+};
+
+/**
+ * 目标是否落在项目原生 `.pi/` 目录（历史遗留 `<project>/.pi/taskboard-pointer.md`）。
+ * pi agent 根（agentDir）与 taskboard 状态根（stateRoot）不算项目 `.pi/`，允许写入。
+ */
+export function isPiNativePointerTarget(file, { env = process.env } = {}) {
+	if (!file) return false;
+	const resolved = path.resolve(String(file));
+	if (underRoot(resolved, stateRoot(env)) || underRoot(resolved, agentDir(env))) return false;
+	return resolved.split(path.sep).includes(".pi");
+}
+
+/** 插件运行态指针位置：每 board = `<stateRoot>/pointers/<board>.md`；无 board = `<stateRoot>/POINTER.md`。 */
+export function statePointerFile({ env = process.env, board = null } = {}) {
+	const root = stateRoot(env);
+	if (!board) return path.join(root, "POINTER.md");
+	const safe = String(board).replace(/[^A-Za-z0-9._-]/g, "_");
+	return path.join(root, "pointers", `${safe}.md`);
+}
+
+function resolvePointerTarget(db, { board = null, file = null, env = process.env } = {}) {
+	const pick = (candidate, scope) => {
+		const resolved = path.resolve(String(candidate));
+		if (isPiNativePointerTarget(resolved, { env })) {
+			return { target: statePointerFile({ env, board: scope }), legacySource: resolved };
+		}
+		return { target: resolved, legacySource: null };
+	};
+	if (file) return pick(file, board);
+	if (board && db) {
+		try {
+			const row = db.prepare("SELECT pointer_file FROM board_config WHERE board = ?").get(board);
+			if (row?.pointer_file) return pick(row.pointer_file, board);
+		} catch {
+			/* 旧库/无表忽略：回退 env / 默认位置 */
+		}
 	}
-	if (env?.PI_TASKBOARD_POINTER_FILE?.trim()) return path.resolve(env.PI_TASKBOARD_POINTER_FILE.trim());
-	const root = env?.PI_TASKBOARD_STATE?.trim() || path.join(agentDir(env), "state", "taskboard");
-	return path.join(root, "POINTER.md");
+	if (env?.PI_TASKBOARD_POINTER_FILE?.trim()) return pick(env.PI_TASKBOARD_POINTER_FILE.trim(), board);
+	return { target: statePointerFile({ env }), legacySource: null };
+}
+
+export function resolvePointerFile(db, { board = null, file = null, env = process.env } = {}) {
+	return resolvePointerTarget(db, { board, file, env }).target;
 }
 
 function readText(file) {
@@ -232,6 +272,44 @@ function writeAtomic(file, content) {
 }
 
 /**
+ * 把 `board_config.pointer_file` 里历史的项目 `.pi/` 目标迁移到插件状态根。
+ * 只更新 DB 配置与插件状态文件（旧文件存在时读取内容作新文件初始内容，保留块外文本）；
+ * 不写、不删项目 `.pi/` 下任何文件。重复执行幂等。
+ */
+export function migrateLegacyPointers(db, { env = process.env, board = null } = {}) {
+	const migrated = [];
+	let rows = [];
+	try {
+		rows = db
+			.prepare("SELECT board, pointer_file FROM board_config WHERE pointer_file IS NOT NULL AND pointer_file != ''")
+			.all();
+	} catch {
+		return migrated;
+	}
+	for (const row of rows) {
+		if (board && row.board !== board) continue;
+		const legacy = path.resolve(String(row.pointer_file));
+		if (!isPiNativePointerTarget(legacy, { env })) continue;
+		const next = statePointerFile({ env, board: row.board });
+		try {
+			if (!fs.existsSync(next)) {
+				const before = readText(legacy);
+				if (before !== null) writeAtomic(next, before);
+			}
+		} catch {
+			continue; // 旧内容读取/新文件落盘失败则保留原配置，下次重试
+		}
+		try {
+			db.prepare("UPDATE board_config SET pointer_file = ? WHERE board = ?").run(next, row.board);
+			migrated.push({ board: row.board, from: legacy, to: next });
+		} catch {
+			/* best-effort side channel */
+		}
+	}
+	return migrated;
+}
+
+/**
  * `taskboard index`：mode = write（默认）| check | dry-run。
  * check 与磁盘逐字节比对（文件缺失/未生成也算漂移），ok:false + exitCode:1。
  */
@@ -239,7 +317,9 @@ export function pointerCommand({ env = process.env, now = Date.now(), board = nu
 	const db = dbOpt ?? openDb({ env });
 	const own = !dbOpt;
 	try {
-		const target = resolvePointerFile(db, { board, file, env });
+		const resolved = resolvePointerTarget(db, { board, file, env });
+		const target = resolved.target;
+		if (mode === "write") migrateLegacyPointers(db, { env, board });
 		// 文件路径能唯一反查到某个 board 的 pointer_file 时，检查/写盘沿用该 board 范围（与自动刷新同口径）。
 		let scopeBoard = board;
 		if (!scopeBoard) {
@@ -251,7 +331,15 @@ export function pointerCommand({ env = process.env, now = Date.now(), board = nu
 			}
 		}
 		const block = renderPointerBlock(db, { now, board: scopeBoard, recent, dbFile: env?.PI_TASKBOARD_STATE ? path.join(env.PI_TASKBOARD_STATE, "board.db") : null });
-		const before = readText(target);
+		let before = readText(target);
+		// 历史 .pi 指针只读兼容：新位置未落盘时以旧文件内容为基底（保留块外文本），再写到状态根。
+		if (before === null && mode !== "check" && resolved.legacySource) {
+			try {
+				before = readText(resolved.legacySource);
+			} catch {
+				/* ignore */
+			}
+		}
 		if (before !== null && ((before.includes(POINTER_BEGIN) && !before.includes(POINTER_END)) || (before.includes(POINTER_END) && !before.includes(POINTER_BEGIN)) || (before.includes(POINTER_BEGIN) && before.indexOf(POINTER_END) < before.indexOf(POINTER_BEGIN)))) {
 			return { ok: false, reason: "pointer-malformed", exitCode: 1, message: `${target} has malformed taskboard-pointer markers (BEGIN/END mismatch); fix markers manually`, file: target };
 		}
@@ -270,6 +358,9 @@ export function pointerCommand({ env = process.env, now = Date.now(), board = nu
 		}
 		if (mode === "dry-run") {
 			return { ok: true, dryRun: true, file: target, board: scopeBoard, changed, diff: changed ? unifiedDiff(before ?? "", after, target) : "" };
+		}
+		if (isPiNativePointerTarget(target, { env })) {
+			return { ok: false, reason: "invalid-pointer-file", exitCode: 2, message: `refusing to write taskboard pointer inside project .pi/: ${target}`, file: target };
 		}
 		if (!changed) return { ok: true, file: target, board: scopeBoard, changed: false, bytes: Buffer.byteLength(after, "utf8") };
 		writeAtomic(target, after);
@@ -290,6 +381,21 @@ export function syncPointers(db, { env = process.env, now = Date.now(), recent =
 	if (board) wanted.add(board);
 	if (Array.isArray(boards)) for (const b of boards) if (b) wanted.add(b);
 	const scoped = wanted.size > 0;
+	if (scoped) {
+		for (const b of wanted) {
+			try {
+				migrateLegacyPointers(db, { env, board: b });
+			} catch {
+				/* best-effort side channel */
+			}
+		}
+	} else {
+		try {
+			migrateLegacyPointers(db, { env });
+		} catch {
+			/* best-effort side channel */
+		}
+	}
 	const targets = [];
 	try {
 		const rows = db.prepare("SELECT board, pointer_file FROM board_config WHERE pointer_file IS NOT NULL AND pointer_file != ''").all();
@@ -306,9 +412,12 @@ export function syncPointers(db, { env = process.env, now = Date.now(), recent =
 	const updated = [];
 	for (const item of targets) {
 		try {
-			const target = path.resolve(String(item.file));
-			if (!create && !fs.existsSync(target)) continue;
-			const res = pointerCommand({ env, now, board: item.board, file: target, recent, mode: "write", db });
+			const raw = path.resolve(String(item.file));
+			const legacy = isPiNativePointerTarget(raw, { env });
+			const target = legacy ? statePointerFile({ env, board: item.board }) : raw;
+			// 历史 .pi 指针存在时允许迁移到状态根；其余缺失目标仍不自动新建。
+			if (!create && !fs.existsSync(target) && !(legacy && fs.existsSync(raw))) continue;
+			const res = pointerCommand({ env, now, board: item.board, file: item.file, recent, mode: "write", db });
 			if (res.ok && res.changed) updated.push(res.file);
 		} catch {
 			/* best-effort side channel */

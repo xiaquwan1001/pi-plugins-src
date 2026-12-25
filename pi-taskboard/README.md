@@ -28,6 +28,7 @@
 - **进度与检查点**：`progress --note` / `note` 落 `progress_note`；`progress --checkpoints '<JSON array>'` 替换式写入检查点。
 - **轮回归档**：终态任务按保留策略置 `archived_at`；默认每 board 保留最近 10 条且完成 >3 天才归档；`rotate --keep N` / `--older-than DAYS`；无候选零写盘。
 - **任务指针**：`index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]` 生成标记块（`<!-- BEGIN/END generated:taskboard-pointer -->`），纯 DB 现算、幂等、块外逐字节不动；`config <board> --pointer-file F` 后状态变更在事务提交后自动刷新（旁路失败不影响板状态），自动刷新只更新已存在文件且只限变更 board，不重建已删除文件；显式 `index --write` / `config --pointer-file` 才新建。
+- **指针位置（不写项目 `.pi/`）**：指针数据只存插件运行态：默认全局 `<stateRoot>/POINTER.md`，每 board 迁移位置 `<stateRoot>/pointers/<board>.md`（`stateRoot` = `<agentDir>/state/taskboard`，可由 `PI_TASKBOARD_STATE` 覆盖）。项目原生 `.pi/` 是 pi 配置目录，不再写入/创建；历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时自动迁移到状态根（旧文件存在则只读复制块外文本，不改写/不删除旧文件），显式 `config --pointer-file` 指到项目 `.pi/` 返回 `invalid-pointer-file`。
 - **通知与回调**：终态/blocked 可经 `mailbox-send` 通知 `--notify-session` / `--notify-label`（单次 best-effort 旁路，失败只记 `notify.failed`；无 outbox 重试/pump）；webhook 契约见 `docs/CALLBACK.md`。
 
 ## CLI 速查
@@ -68,7 +69,7 @@ taskboard reap ; taskboard brief [--board B]
 | `PI_TASKBOARD_CALLBACKS` | 无 | 回调目标 JSON 数组/对象（契约见 `docs/CALLBACK.md`）；空 = 关 |
 | `PI_TASKBOARD_CALLBACK_URL` | 无 | 回调单目标快捷 URL |
 | `PI_TASKBOARD_CALLBACK_SECRET` / `PI_TASKBOARD_CALLBACK_TOKEN` | 无 | 回调 HMAC 签名密钥 / 共享 token |
-| `PI_TASKBOARD_POINTER_FILE` | 无 | 全局指针文件兜底（自动刷新不新建缺失文件） |
+| `PI_TASKBOARD_POINTER_FILE` | 无 | 全局指针文件兜底（自动刷新不新建缺失文件；落在项目 `.pi/` 时重定向到 `<stateRoot>/POINTER.md`） |
 
 ## 前置与安装
 

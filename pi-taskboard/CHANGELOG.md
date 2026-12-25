@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-25（任务指针迁出项目 `.pi/`）
+
+- `src/pointer.mjs`：新增 `isPiNativePointerTarget` / `statePointerFile` / `migrateLegacyPointers`；指针只写插件运行态（默认全局 `<stateRoot>/POINTER.md`，每 board `<stateRoot>/pointers/<board>.md`），不再在项目原生 `.pi/` 目录创建/刷新任何 taskboard 文件；`resolvePointerFile` 把显式 `--file` / `board_config.pointer_file` / `PI_TASKBOARD_POINTER_FILE` 中指向项目 `.pi/` 的目标重定向到状态根。
+- 向后兼容：历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时，写路径/自动刷新自动迁移配置到状态根；旧文件存在且新位置缺失时只读复制旧内容作为新文件初始内容（保留块外文本），不改写/不删除旧文件。
+- `src/core/board.mjs`：`config --pointer-file` 指向项目 `.pi/` 目录返回 `invalid-pointer-file`（不落盘）。
+- 测试：新增 2 例（项目 `.pi` 不被创建、legacy 指针配置迁移/旧文件原样保留、显式 config 拒绝、`--file`/env 重定向到状态根）；用例 62→64。`README.md` / 扩展参数描述同步。
+
 ## 0.6.3 — 2026-12-24（claim --wait 心跳 + 死代码清理）
 
 - `claim --wait` 每 60s 向 stderr 写一行等待心跳（`taskboard: waiting for a ready task (Ns/Ms)`），避免 pi-bash-timeout 的 600s 无输出 idle 看门狗误杀静默等待；`--json` stdout 不被污染；新增回归用例（用例 62）。
