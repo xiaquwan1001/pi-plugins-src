@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-25（任务指针迁出项目 `.pi/`）
+## 0.6.4 — 2026-12-25（任务指针迁出项目 `.pi/`）
 
 - `src/pointer.mjs`：新增 `isPiNativePointerTarget` / `statePointerFile` / `migrateLegacyPointers`；指针只写插件运行态（默认全局 `<stateRoot>/POINTER.md`，每 board `<stateRoot>/pointers/<board>.md`），不再在项目原生 `.pi/` 目录创建/刷新任何 taskboard 文件；`resolvePointerFile` 把显式 `--file` / `board_config.pointer_file` / `PI_TASKBOARD_POINTER_FILE` 中指向项目 `.pi/` 的目标重定向到状态根。
 - 向后兼容：历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时，写路径/自动刷新自动迁移配置到状态根；旧文件存在且新位置缺失时只读复制旧内容作为新文件初始内容（保留块外文本），不改写/不删除旧文件。
@@ -31,11 +31,6 @@
 - **指针自动刷新收紧**（延续上一未发布修复）：自动刷新只为变更 board 更新已存在指针文件，不重建已删除文件；显式 `index --write` / `config --pointer-file` 才新建。
 - **测试**：移除按时钟/跨项目/多成员槽用例，保留 64 个项目内事务/租约/依赖/锁/验收/回调/通知/指针/迁移用例全绿；`npm run typecheck` 通过。
 - **死代码清理（后续）**：3d1a038 移除再导出后零引用的 `src/core/members.mjs` 中 `addTaskMember`/`removeTaskMember`/`listTaskMembers` 一并删除（及其专用 helper）。
-
-## 未发布 — 2026-12-23（指针自动刷新不再在不活跃项目里重建小文件）
-
-- `src/pointer.mjs#syncPointers` 自动刷新默认只更新**已存在**的指针文件，不再为缺失目标新建文件；`refreshPointers` 按变更 board 收口（create/update/rotate/config/runWrite），避免任意 board 写入或 pump 15s 一跳去刷新无关项目。显式 `taskboard index --write` 与 `config --pointer-file F` 仍可新建。
-- 新增回归用例：删除指针文件后后续 mutation 不得重建、显式 index 仍可写、env 兜底同样不新建；总用例 185→186。
 
 ## 0.5.0 — 2026-12-22（多 agent / 多仓库协同任务：成员槽，schema v6；含 0.4.3 boot --validate）
 
