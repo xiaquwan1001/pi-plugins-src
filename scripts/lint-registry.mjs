@@ -7,7 +7,6 @@
  *   2. origin ∈ ORIGIN_GROUPS 且 !== "未标注"
  *   3. status 以 "活跃" 或 "退役" 开头（不含版本号——版本由 `pi list` / `npm view` 自表达）
  *   4. summary 里 "用例 N" 的格式合法（N 为整数，允许 "（+K skip）" 后缀）
- *   5. lifecycle 一致性：status 以 "退役" 开头 ⇔ MANIFEST 的 lifecycle=retired（仅当 MANIFEST 存在且可读时）
  *
  * 不做：
  *   - status ↔ install 版本一致（status 已不含版本）
@@ -26,7 +25,6 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");            // pi-plugins 根
 const REGISTRY = path.join(ROOT, "registry.tsv");
-const MANIFEST = path.resolve(ROOT, "../../../MANIFEST.tsv");  // agent-extras-next/MANIFEST.tsv
 
 const GROUPS = ["自研插件", "上游分支", "本机扩展", "补丁集", "配套工具"];
 const ORIGIN_GROUPS = ["原创", "fork", "附属", "仅参考", "未标注"];
@@ -85,29 +83,6 @@ for (const r of rows) {
   if (!m) continue; // 没有用例数不报（有些库/工具没有测试计数）
   const seg = r.summary.match(CASE_SUFFIX_RE)?.[0];
   if (!seg) warn(r.line, `${r.name}: summary 用例数格式异常："${m[0]}"（应为「用例 N」或「用例 N（+K skip）」）`);
-}
-
-// 5. lifecycle 一致性（读 MANIFEST，跨文件）
-let manifestLifecycle = new Map();
-if (fs.existsSync(MANIFEST)) {
-  const ml = fs.readFileSync(MANIFEST, "utf8").split("\n");
-  let header = null;
-  for (const l of ml) {
-    if (!l.trim()) continue;
-    const c = l.split("\t");
-    if (!header) { header = c; continue; }
-    const iName = header.indexOf("name");
-    const iLife = header.indexOf("lifecycle");
-    if (iName >= 0 && iLife >= 0) manifestLifecycle.set(c[iName], c[iLife]);
-  }
-}
-for (const r of rows) {
-  // 只对 registry name 与 MANIFEST name 能对上的行做校验；对不上不报（registry name 是插件名，MANIFEST 是实体名，多数不同）
-  const life = manifestLifecycle.get(r.name);
-  if (life === undefined) continue;
-  const regRetired = r.lifecycle.startsWith("退役");
-  if (regRetired && life !== "retired") warn(r.line, `${r.name}: registry status=退役 但 MANIFEST lifecycle=${life}`);
-  if (!regRetired && life === "retired") warn(r.line, `${r.name}: registry status=活跃 但 MANIFEST lifecycle=retired`);
 }
 
 if (warns.length === 0) {

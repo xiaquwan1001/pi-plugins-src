@@ -8,7 +8,7 @@ import test from "node:test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgDir = join(here, "..");
-// agent-extras 四类布局下的独立核心仓：agent-plugins/self/pi-plugins/web-search -> agent-tools/web-search-core
+// 当前布局下的独立核心仓：pi-related/pi-plugins/self/web-search -> agent-tools/published-npm-packages/web-search-core
 const coreManifestPath = join(pkgDir, "..", "..", "..", "..", "agent-tools", "published-npm-packages", "web-search-core", "package.json");
 
 test("薄适配层只依赖 web-search-core，不再依赖 pi-plugin-kit / mcp-stdio-server", () => {

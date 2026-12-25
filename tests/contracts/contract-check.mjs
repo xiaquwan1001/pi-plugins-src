@@ -91,35 +91,24 @@ const skip = (id, evidence = "") => {
 };
 const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 140);
 /**
- * 外迁/改名的通用仓（不在 pi-plugins monorepo 里）：逻辑包名 → 本机候选目录。
- * 2026-12-23 agent-extras 四类布局：wechat-gateway-cli → ~/agent-extras/agent-tools/wechat-gateway，
- * mcp-stdio-server → ~/agent-extras/agent-tools/mcp-stdio-server；保留旧位置候选便于老 checkout。
+ * 外迁/改名的通用仓（不在 pi-plugins monorepo 里）：逻辑包名 → 本机候选目录（agent-utility 布局）。
  */
-const TOOLS_DIR = path.join(home, "agent-extras", "agent-tools");
-const ACTUAL_TOOLS_DIR = path.resolve(ROOT, "..", "..", "..", "agent-tools");
-/** hub suite 位置候选（2026-12-25 已从 ~/pi-packages/pi-hub 迁到兄弟仓 ~/repos/pi-hub-suite）。 */
-const HUB_SUITE_CANDIDATES = [
-	process.env.PI_HUB_SUITE_DIR,
-	path.resolve(ROOT, "..", "repos", "pi-hub-suite"),
+const TOOLS_DIR = path.resolve(ROOT, "..", "..", "..", "agent-tools");
+const HUB_CANDIDATES = [
+	process.env.PI_HUB_DIR,
 	path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub"),
-	path.join(home, "repos", "pi-hub-suite"),
-	path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub"),
-	path.join(home, "agent-utility", "pi-related", "pi-packages", "pi-hub-suite"),
 ].filter(Boolean);
-const HUB_SUITE_DIR =
-	HUB_SUITE_CANDIDATES.find(
+const HUB_DIR =
+	HUB_CANDIDATES.find(
 		(dir) => fs.existsSync(path.join(dir, "pi-hub-protocol")) || fs.existsSync(path.join(dir, "pi-hub-client")),
-	) ?? HUB_SUITE_CANDIDATES[HUB_SUITE_CANDIDATES.length - 1];
+	) ?? HUB_CANDIDATES[HUB_CANDIDATES.length - 1];
 /** hub 侧跨仓 fixture 目录：不存在 = 尚未交付（C37 不注册，不计 skip）。 */
-const RELAY_FIXTURE_DIR =
-	HUB_SUITE_CANDIDATES.map((dir) => path.join(dir, "pi-hub-protocol", "fixtures", "attach-relay")).find((dir) =>
-		fs.existsSync(dir),
-	) ?? path.join(HUB_SUITE_DIR, "pi-hub-protocol", "fixtures", "attach-relay");
+const RELAY_FIXTURE_DIR = path.join(HUB_DIR, "pi-hub-protocol", "fixtures", "attach-relay");
 const EXTERNAL_PKG_CANDIDATES = {
-	"wechat-gateway-cli": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
-	"pi-wechat-gateway": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "wechat-gateway"), path.join(ACTUAL_TOOLS_DIR, "wechat-gateway"), path.join(TOOLS_DIR, "wechat-gateway"), path.join(home, "agent-extras", "agent-generic", "pi-wechat-gateway"), path.join(ROOT, "pi-wechat-gateway")],
-	"mcp-stdio-server": [path.join(ACTUAL_TOOLS_DIR, "published-npm-packages", "mcp-stdio-server"), path.join(ACTUAL_TOOLS_DIR, "mcp-stdio-server"), path.join(TOOLS_DIR, "mcp-stdio-server"), path.join(home, "agent-extras", "agent-generic", "mcp-stdio-server"), path.join(ROOT, "mcp-stdio-server")],
-	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), ...HUB_SUITE_CANDIDATES.map((dir) => path.join(dir, "pi-hub-client")), path.join(ROOT, "pi-hub-client")],
+	"wechat-gateway-cli": [path.join(TOOLS_DIR, "published-npm-packages", "wechat-gateway")],
+	"pi-wechat-gateway": [path.join(TOOLS_DIR, "published-npm-packages", "wechat-gateway")],
+	"mcp-stdio-server": [path.join(TOOLS_DIR, "published-npm-packages", "mcp-stdio-server")],
+	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), path.join(HUB_DIR, "pi-hub-client")],
 };
 /** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
 const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core", "pi-auto-bg": "pi-auto-unified/pi-auto-bg", "pi-auto-boot": "pi-auto-unified/pi-auto-boot", "pi-auto-timer": "pi-auto-unified/pi-auto-timer", "pi-auto-lease": "pi-auto-unified/pi-auto-lease" };
@@ -1448,7 +1437,7 @@ function checkRegistryNpmVersions() {
 			skippedRows += 1;
 			continue;
 		}
-		const localPrefix = ["~/pi-plugins/", "~/agent-extras/agent-plugins/self/pi-plugins/"].find((prefix) =>
+		const localPrefix = ["~/agent-utility/pi-related/pi-plugins/self/"].find((prefix) =>
 			rawPath.startsWith(prefix),
 		);
 		let manifest;
