@@ -12,7 +12,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { agentDir, expandHome } from "pi-plugin-kit";
 
-export const LAST_REPORT_API_VERSION = 1;
+export const LAST_REPORT_API_VERSION = 2;
 
 const KNOWN_STOP_REASONS = new Set(["pending", "stop", "length", "toolUse", "error", "aborted", "deferred"]);
 const SESSION_FILE_RE = /\.jsonl(?:\.gz)?$/i;
@@ -276,27 +276,46 @@ function mtimeOf(file) {
   }
 }
 
-function latestInSlugDir(root, dir, env) {
+function samePath(a, b) {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return path.resolve(String(a)) === path.resolve(String(b));
+  }
+}
+
+function excludedSession({ file, sessionId, excludedIds, excludedFiles }) {
+  if (excludedIds.has(sessionId)) return true;
+  for (const f of excludedFiles) if (samePath(f, file)) return true;
+  return false;
+}
+
+function latestInSlugDir(root, dir, excluded) {
   const slugDir = path.join(root, slugOf(dir));
   let entries;
   try {
     entries = fs.readdirSync(slugDir, { withFileTypes: true });
   } catch {
-    return null;
+    return { file: null, sawExcluded: false };
   }
   let best = null;
   let bestMtime = -Infinity;
+  let sawExcluded = false;
   for (const entry of entries) {
     if (!entry.isFile() || !SESSION_FILE_RE.test(entry.name)) continue;
     const full = path.join(slugDir, entry.name);
     if (isExcludedFile(full, root)) continue;
+    if (excludedSession({ file: full, sessionId: sessionIdFromFile(full), ...excluded })) {
+      sawExcluded = true;
+      continue;
+    }
     const mt = mtimeOf(full);
     if (mt > bestMtime || (mt === bestMtime && best && entry.name > path.basename(best))) {
       best = full;
       bestMtime = mt;
     }
   }
-  return best;
+  return { file: best, sawExcluded };
 }
 
 function findGitTop(dir) {
@@ -332,24 +351,26 @@ function searchBySessionId(root, query) {
   return hits;
 }
 
-function latestAcrossDirs(root, dirs) {
+function latestAcrossDirs(root, dirs, excluded) {
   let best = null;
   let bestMtime = -Infinity;
+  let sawExcluded = false;
   const seenDirs = new Set();
   for (const dir of dirs) {
     if (!dir) continue;
     const key = path.resolve(dir);
     if (seenDirs.has(key)) continue;
     seenDirs.add(key);
-    const candidate = latestInSlugDir(root, dir);
-    if (!candidate) continue;
-    const mt = mtimeOf(candidate);
+    const candidate = latestInSlugDir(root, dir, excluded);
+    if (candidate.sawExcluded) sawExcluded = true;
+    if (!candidate.file) continue;
+    const mt = mtimeOf(candidate.file);
     if (mt > bestMtime) {
-      best = candidate;
+      best = candidate.file;
       bestMtime = mt;
     }
   }
-  return best;
+  return { file: best, sawExcluded };
 }
 
 function okFile(file) {
@@ -357,15 +378,26 @@ function okFile(file) {
 }
 
 /**
- * 解析要读的会话文件（只读 env 与磁盘，不启动 pi）。
- * 优先级：--session path > --session id > --cwd > PI_SESSION_FILE > PI_SESSION_ID > 当前 cwd（含 git 顶层）最新。
+ * 解析要读的会话文件（只读磁盘，不启动 pi，不读 PI_SESSION_* 身份 env）。
+ * 优先级：session 显式路径 > session id 前缀 > cwd（缺省 process.cwd() 与 git 顶层）最新。
+ * 排除自身：`excludeSessionIds` / `excludeFiles` 命中的会话永不返回；只命中被排除会话时 reason="self_session"。
  *
- * @param {{session?: string, cwd?: string, env?: NodeJS.ProcessEnv}} [opts]
+ * @param {{session?: string, cwd?: string, env?: NodeJS.ProcessEnv, excludeSessionIds?: string[], excludeFiles?: string[]}} [opts]
  * @returns {{ok: true, file: string, sessionId: string} | {ok: false, reason: string, candidates?: string[]}}
  */
 export function resolveSession(opts = {}) {
   const env = opts.env ?? process.env;
   const root = sessionsRoot(env);
+  const excluded = {
+    excludedIds: new Set(
+      (Array.isArray(opts.excludeSessionIds) ? opts.excludeSessionIds : [])
+        .map((x) => String(x ?? "").trim())
+        .filter(Boolean),
+    ),
+    excludedFiles: (Array.isArray(opts.excludeFiles) ? opts.excludeFiles : [])
+      .map((x) => String(x ?? "").trim())
+      .filter(Boolean),
+  };
   const session = typeof opts.session === "string" && opts.session.trim() ? opts.session.trim() : "";
   const baseCwd = opts.cwd ? path.resolve(expandHome(opts.cwd, env)) : process.cwd();
 
@@ -376,53 +408,65 @@ export function resolveSession(opts = {}) {
     if (explicitPath) {
       const file = path.resolve(baseCwd, expanded);
       try {
-        if (fs.statSync(file).isFile()) return okFile(file);
+        if (fs.statSync(file).isFile()) {
+          if (excludedSession({ file, sessionId: sessionIdFromFile(file), ...excluded })) {
+            return { ok: false, reason: "self_session" };
+          }
+          return okFile(file);
+        }
       } catch {
         // fallthrough to not_found
       }
       return { ok: false, reason: "session_not_found" };
     }
-    const hits = searchBySessionId(root, session);
+    const allHits = searchBySessionId(root, session);
+    const hits = allHits.filter(
+      (file) => !excludedSession({ file, sessionId: sessionIdFromFile(file), ...excluded }),
+    );
     if (hits.length === 1) return okFile(hits[0]);
-    if (hits.length === 0) return { ok: false, reason: "session_not_found" };
-    return { ok: false, reason: "session_ambiguous", candidates: hits };
-  }
-
-  if (opts.cwd) {
-    const file = latestInSlugDir(root, baseCwd);
-    if (!file) return { ok: false, reason: "session_not_found" };
-    return okFile(file);
-  }
-
-  const envFile = typeof env.PI_SESSION_FILE === "string" ? env.PI_SESSION_FILE.trim() : "";
-  if (envFile) {
-    const file = path.resolve(/** @type {string} */ (expandHome(envFile, env)));
-    try {
-      if (fs.statSync(file).isFile()) return okFile(file);
-    } catch {
-      // fallthrough
+    if (hits.length === 0) {
+      return { ok: false, reason: allHits.length > 0 ? "self_session" : "session_not_found" };
     }
-    return { ok: false, reason: "session_not_found" };
-  }
-
-  const envId = typeof env.PI_SESSION_ID === "string" ? env.PI_SESSION_ID.trim() : "";
-  if (envId) {
-    const hits = searchBySessionId(root, envId);
-    if (hits.length === 1) return okFile(hits[0]);
-    if (hits.length === 0) return { ok: false, reason: "session_not_found" };
     return { ok: false, reason: "session_ambiguous", candidates: hits };
   }
 
-  const cwd = process.cwd();
-  const gitTop = findGitTop(cwd);
-  const file = latestAcrossDirs(root, [cwd, gitTop]);
-  if (!file) return { ok: false, reason: "session_not_found" };
-  return okFile(file);
+  const cwd = opts.cwd ? baseCwd : process.cwd();
+  const dirs = opts.cwd ? [baseCwd] : [cwd, findGitTop(cwd)];
+  const latest = latestAcrossDirs(root, dirs, excluded);
+  if (latest.file) return okFile(latest.file);
+  return { ok: false, reason: latest.sawExcluded ? "self_session" : "session_not_found" };
+}
+
+/**
+ * 按 UTF-8 字节边界截断正文（不切断多字节字符）。
+ *
+ * @param {string} text
+ * @param {number} maxBytes 0 = 不限
+ * @param {"head"|"tail"} [mode]
+ * @returns {{text: string, truncated: boolean, dropped: number}}
+ */
+export function truncateUtf8(text, maxBytes, mode = "head") {
+  const source = String(text ?? "");
+  if (!maxBytes || maxBytes <= 0) return { text: source, truncated: false, dropped: 0 };
+  const buf = Buffer.from(source, "utf8");
+  if (buf.length <= maxBytes) return { text: source, truncated: false, dropped: 0 };
+  if (mode === "tail") {
+    let start = buf.length - maxBytes;
+    while (start < buf.length && (buf[start] & 0xc0) === 0x80) start += 1;
+    const kept = buf.subarray(start).toString("utf8");
+    const dropped = start;
+    return { text: `…[truncated ${dropped} bytes]\n${kept}`, truncated: true, dropped };
+  }
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  const kept = buf.subarray(0, end).toString("utf8");
+  const dropped = buf.length - end;
+  return { text: `${kept}\n…[truncated ${dropped} bytes]`, truncated: true, dropped };
 }
 
 /**
  * 只读读一份会话文件（透明支持 `.jsonl.gz`）；首行必须是 `type: "session"` 头。
- * 读失败/解压失败/头非法都会 throw（CLI 映射成退出码 1）。
+ * 读失败/解压失败/头非法都会 throw（扩展映射成 io_error）。
  *
  * @param {string} file
  * @returns {{entries: any[], badLines: number}}

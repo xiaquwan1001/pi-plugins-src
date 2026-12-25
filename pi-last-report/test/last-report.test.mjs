@@ -12,6 +12,7 @@ import {
   resolveSession,
   selectLastReport,
   slugOf,
+  truncateUtf8,
 } from "../src/last-report.mjs";
 
 const SESSION_ID = "11111111-2222-3333-4444-555555555555";
@@ -60,8 +61,8 @@ function writeSession(agent, slug, fileName, entries) {
   return file;
 }
 
-test("API version is 1", () => {
-  assert.equal(LAST_REPORT_API_VERSION, 1);
+test("API version is 2", () => {
+  assert.equal(LAST_REPORT_API_VERSION, 2);
 });
 
 test("positive: takes stop text and excludes thinking", () => {
@@ -356,25 +357,49 @@ test("resolveSession --cwd picks latest direct session and ignores subagent arti
   }
 });
 
-test("resolveSession env priority: PI_SESSION_FILE before PI_SESSION_ID", () => {
+test("resolveSession excludes self: explicit path/id and cwd latest fallback", () => {
   const { dir, agent, env } = tempAgent();
   try {
-    const fileA = writeSession(agent, "--tmp-demo--", `2026-01-01T00-00-00-000Z_${SESSION_ID}.jsonl`, [
-      header(SESSION_ID),
-    ]);
-    const fileB = writeSession(agent, "--tmp-demo--", `2026-01-02T00-00-00-000Z_${SESSION_ID_B}.jsonl`, [
+    const other = writeSession(agent, "--tmp-project--", `2026-01-01T00-00-00-000Z_${SESSION_ID_B}.jsonl`, [
       header(SESSION_ID_B),
     ]);
-    const byFile = resolveSession({ env: { ...env, PI_SESSION_FILE: fileA, PI_SESSION_ID: SESSION_ID_B } });
-    assert.equal(byFile.ok, true);
-    assert.equal(byFile.file, fileA);
-    const byId = resolveSession({ env: { ...env, PI_SESSION_ID: SESSION_ID_B } });
-    assert.equal(byId.ok, true);
-    assert.equal(byId.file, fileB);
-    const staleFile = resolveSession({ env: { ...env, PI_SESSION_FILE: path.join(agent, "missing.jsonl") } });
-    assert.equal(staleFile.ok, false);
-    assert.equal(staleFile.reason, "session_not_found");
+    const own = writeSession(agent, "--tmp-project--", `2026-01-02T00-00-00-000Z_${SESSION_ID}.jsonl`, [
+      header(SESSION_ID),
+    ]);
+    fs.utimesSync(other, new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
+    fs.utimesSync(own, new Date("2026-01-02T00:00:00Z"), new Date("2026-01-02T00:00:00Z"));
+    const exclude = { excludeSessionIds: [SESSION_ID], excludeFiles: [own] };
+    const byPath = resolveSession({ session: own, env, ...exclude });
+    assert.equal(byPath.ok, false);
+    assert.equal(byPath.reason, "self_session");
+    const byId = resolveSession({ session: "11111111", env, ...exclude });
+    assert.equal(byId.ok, false);
+    assert.equal(byId.reason, "self_session");
+    const byCwd = resolveSession({ cwd: "/tmp/project", env, ...exclude });
+    assert.equal(byCwd.ok, true);
+    assert.equal(byCwd.file, other);
+    const onlySelf = resolveSession({ cwd: "/tmp/project", env, excludeSessionIds: [SESSION_ID], excludeFiles: [other, own] });
+    assert.equal(onlySelf.ok, false);
+    assert.equal(onlySelf.reason, "self_session");
+    // 无 identity env 回退：PI_SESSION_FILE/PI_SESSION_ID 不再决定目标
+    const fromEnv = resolveSession({ env: { ...env, PI_SESSION_FILE: other, PI_SESSION_ID: SESSION_ID_B } });
+    assert.equal(fromEnv.ok, false);
+    assert.equal(fromEnv.reason, "session_not_found");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("truncateUtf8 keeps UTF-8 boundaries for head/tail and unlimited", () => {
+  assert.deepEqual(truncateUtf8("A😀B", 0), { text: "A😀B", truncated: false, dropped: 0 });
+  const head = truncateUtf8("A😀B", 2, "head");
+  assert.equal(head.text, "A\n…[truncated 5 bytes]");
+  assert.equal(head.truncated, true);
+  assert.equal(head.dropped, 5);
+  const tail = truncateUtf8("A😀B", 2, "tail");
+  assert.equal(tail.text, "…[truncated 5 bytes]\nB");
+  assert.equal(tail.truncated, true);
+  assert.equal(tail.text.includes("\uFFFD"), false);
+  const short = truncateUtf8("abc", 10);
+  assert.deepEqual(short, { text: "abc", truncated: false, dropped: 0 });
 });

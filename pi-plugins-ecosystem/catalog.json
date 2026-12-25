@@ -381,12 +381,12 @@
     {
       "dir": "pi-last-report",
       "npm": "pi-last-report",
-      "kind": "tool",
+      "kind": "plugin",
       "tier": "optional",
       "loadsAs": [
-        "cli"
+        "extension"
       ],
-      "summary": "Read-only CLI + lib: extract the last formal assistant report from a pi session JSONL (active branch, stopReason=stop, non-empty text blocks); JSON output, strict/degraded modes, UTF-8-safe truncation.",
+      "summary": "Read-only deferred tool last_report: extract the last formal assistant report from another pi session JSONL (active branch, stopReason=stop, non-empty text blocks); self session always excluded; strict/degraded modes, UTF-8-safe truncation.",
       "requires": [
         "pi-plugin-kit"
       ]

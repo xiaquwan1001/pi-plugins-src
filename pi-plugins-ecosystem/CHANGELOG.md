@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.42 — 2026-12-26（catalog：pi-last-report 转纯插件）
+
+- `pi-last-report` 0.2.0 起改为纯插件：`kind: plugin`、`loadsAs: ["extension"]`、summary 更新为 `last_report` deferred 工具 + 排除自身；`bin`/库出口移除。
+
 ## 0.3.41 — 2026-12-25（catalog 收录 pi-last-report）
 
 - `catalog.json` 增 `pi-last-report`（tool/optional/cli，requires `pi-plugin-kit`）；`status.test.mjs` optional tier 期望同步。

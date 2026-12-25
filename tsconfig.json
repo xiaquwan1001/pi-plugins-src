@@ -58,6 +58,7 @@
     "pi-pool-signal/src/**/*.ts",
     "pi-hub-live-relay/extensions/**/*.ts",
     "pi-hub-live-relay/src/**/*.mts",
+    "pi-last-report/extensions/**/*.ts",
     "pi-last-report/src/**/*.mts"
   ],
   "exclude": ["node_modules", "archive"]

@@ -1,14 +1,15 @@
 {
   "name": "pi-last-report",
-  "version": "0.1.0",
-  "description": "Read-only CLI + library that extracts the last formal assistant report from a pi session JSONL (active branch, stopReason=stop, non-empty text blocks); no writes, no pi process, no progress docs.",
+  "version": "0.2.0",
+  "description": "Read-only pi plugin: registers the deferred last_report tool that extracts the last formal assistant report from ANOTHER pi session JSONL (active branch, stopReason=stop, non-empty text blocks); self session is always excluded; no writes, no progress docs.",
   "keywords": [
     "pi",
     "pi-package",
+    "pi-extension",
     "pi-coding-agent",
     "session",
     "report",
-    "cli"
+    "handoff"
   ],
   "type": "module",
   "license": "MIT",
@@ -26,24 +27,29 @@
     "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
   },
   "exports": {
-    ".": "./src/last-report.mjs",
+    ".": "./extensions/pi-last-report.ts",
     "./package.json": "./package.json"
   },
-  "bin": {
-    "lastreport": "./bin/lastreport.mjs"
+  "pi": {
+    "extensions": [
+      "./extensions/pi-last-report.ts"
+    ]
   },
   "files": [
+    "extensions",
     "src",
-    "bin",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
     "test": "node --test 'test/*.test.mjs'",
-    "check": "node -e \"import('./src/last-report.mjs').then(m=>console.log('pi-last-report: import ok, exports =', Object.keys(m).length))\"",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-last-report.ts'); console.log('import smoke ok')\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "dependencies": {
     "pi-plugin-kit": "^0.6.9"
