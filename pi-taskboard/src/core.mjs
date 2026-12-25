@@ -36,6 +36,11 @@ export {
 	setBoardConfig,
 	setResourceCapacity,
 	listResources,
+	setResourceProbe,
+	listResourceProbes,
+	removeResourceProbe,
+	checkTask,
+	checkTaskConstraints,
 	brief,
 	touchSessionLeases,
 } from "./core/lifecycle.mjs";

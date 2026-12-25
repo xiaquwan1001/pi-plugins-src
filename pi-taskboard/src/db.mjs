@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 	last_error TEXT,
 	needs TEXT,
 	queue_reason TEXT,
-	locks_json TEXT NOT NULL DEFAULT '[]'
+	locks_json TEXT NOT NULL DEFAULT '[]',
+	constraints_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_board_state ON tasks(board, state);
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);
@@ -78,6 +79,16 @@ CREATE TABLE IF NOT EXISTS resource_locks (
 	token TEXT NOT NULL,
 	amount INTEGER NOT NULL DEFAULT 1,
 	PRIMARY KEY (resource, task_id)
+);
+
+CREATE TABLE IF NOT EXISTS resource_probes (
+	board TEXT NOT NULL,
+	name TEXT NOT NULL,
+	cmd TEXT NOT NULL,
+	timeout_ms INTEGER NOT NULL DEFAULT 3000,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (board, name)
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -175,7 +186,7 @@ function addColumnIfMissing(db, table, column, definition) {
 	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-/** v1 -> v6 增量迁移：只加列（level/due_at/expires_at/progress_note/checkpoints_json/archived_at/acceptance + board_config.pointer_file），旧行保持可读；重复执行幂等。 */
+/** v1 -> v7 增量迁移：只加列（level/due_at/expires_at/progress_note/checkpoints_json/archived_at/acceptance/constraints_json + board_config.pointer_file），旧行保持可读；重复执行幂等。 */
 function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "acceptance", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");
@@ -184,6 +195,7 @@ function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "progress_note", "TEXT");
 	addColumnIfMissing(db, "tasks", "checkpoints_json", "TEXT NOT NULL DEFAULT '[]'");
 	addColumnIfMissing(db, "tasks", "archived_at", "TEXT");
+	addColumnIfMissing(db, "tasks", "constraints_json", "TEXT NOT NULL DEFAULT '[]'");
 	addColumnIfMissing(db, "board_config", "pointer_file", "TEXT");
 	addColumnIfMissing(db, "events", "member_id", "TEXT");
 }

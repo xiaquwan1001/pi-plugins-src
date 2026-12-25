@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.7.0 — 2026-12-25（资源约束：派发前可用性预检）
+
+- **抽象意图**：任务新增可选 `constraints_json`（读模型 `task.constraints`），CLI `create/update --require resource[:arg]`，扩展 `constraints[]`；支持 `cpu:N`（build-slot free）、`mem:N/G`（mem-slot avail）、`device[:serial]`（dev-lease status --json）、`lockfile:PATH`（flock -n）四个内置适配器，以及按 board 注册的 shell 探针 `probe set/list/rm`（exit 0=可用、3/75=忙、其余/超时 fail-closed；stdout JSON `{ok,reason,detail}` 可选；注入 `TASKBOARD_RESOURCE*`/`TASKBOARD_TASK_*` 环境变量）。schema v6→v7（仅加列/加表 `resource_probes`，旧库幂等迁移）。
+- **派发前检测**：`claim --cwd/--board` 自动跳过约束不满足的候选（不写 lease/lock），全被挡返回 `resource-blocked` + 明细；显式 `claim <id>`/`--member` 返回 exit 3 `resource-blocked`；成员槽自动发现同样检查任务级约束；`--force` 可越权。新增 `check <id>` 与 `list --dispatchable`（附 `constraint_check`）；上文 `--lock`/`resource set` 板内互斥语义不变。
+- **集成**：`extensions/pi-taskboard.ts` 新增 `probe`/`check` action 与 `constraints/dispatchable/probeAction/probeName/probeCmd/probeTimeout` 参数（schema 预算 5100→6400）；`src/core/constraints.mjs` 独立实现，`README.md` 与 `docs/RESOURCE-CONSTRAINTS.md`（跨项目阻塞点调研 + 接口协议 + 示例）同步。
+- **测试**：新增 `test/constraints.test.mjs` 7 组（声明/幂等/更新、cpu 自动跳过与显式阻塞、mem/device/lockfile、probes 协议/环境变量/超时/未知与删除 fail-closed、成员槽、CLI 全链路）；既有迁移/扩展契约用例随 schema v7 与参数面同步；总用例 64→71，`npm run typecheck` 通过。
+
 ## 0.6.4 — 2026-12-25（任务指针迁出项目 `.pi/`）
 
 - `src/pointer.mjs`：新增 `isPiNativePointerTarget` / `statePointerFile` / `migrateLegacyPointers`；指针只写插件运行态（默认全局 `<stateRoot>/POINTER.md`，每 board `<stateRoot>/pointers/<board>.md`），不再在项目原生 `.pi/` 目录创建/刷新任何 taskboard 文件；`resolvePointerFile` 把显式 `--file` / `board_config.pointer_file` / `PI_TASKBOARD_POINTER_FILE` 中指向项目 `.pi/` 的目标重定向到状态根。

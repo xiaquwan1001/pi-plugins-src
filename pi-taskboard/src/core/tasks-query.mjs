@@ -11,6 +11,7 @@ import {
 	boardEnabled,
 	safeJson,
 } from "./state.mjs";
+import { checkTaskConstraints } from "./constraints.mjs";
 
 export function listTasks(filter = {}, opts = {}) {
 	const env = opts.env ?? process.env;
@@ -77,6 +78,18 @@ export function listTasks(filter = {}, opts = {}) {
 			const rows = db.prepare(sql).all(...args);
 			let tasks = rows.map((r) => decorate(db, r, { now }));
 			if (filter.ready === true) tasks = tasks.filter((t) => t.ready && boardEnabled(db, t.board));
+			if (filter.dispatchable === true) {
+				const cache = new Map();
+				const out = [];
+				for (const t of tasks) {
+					if (!t.ready || !boardEnabled(db, t.board)) continue;
+					const row = rows.find((r) => r.id === t.id);
+					const check = checkTaskConstraints(db, row, { env, cache });
+					t.constraint_check = check;
+					if (check.ok) out.push(t);
+				}
+				tasks = out;
+			}
 			if (filter.new === true) tasks = tasks.filter((t) => t.state === "new");
 			return { ok: true, tasks, now };
 		});

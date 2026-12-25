@@ -9,6 +9,7 @@ import {
 	blockTask,
 	brief,
 	cancelTask,
+	checkTask,
 	claimTask,
 	completeTask,
 	createTask,
@@ -30,6 +31,9 @@ import {
 	rotateTasks,
 	setBoardConfig,
 	setResourceCapacity,
+	setResourceProbe,
+	listResourceProbes,
+	removeResourceProbe,
 	showTask,
 	updateTask,
 	boardForCwd,
@@ -58,10 +62,16 @@ const BOOLEAN_FLAGS = new Set([
 	"archived",
 	"write",
 	"check",
+	"dispatchable",
 ]);
-const REPEAT_FLAGS = new Set(["evidence", "artifact", "lock", "dep"]);
+const REPEAT_FLAGS = new Set(["evidence", "artifact", "lock", "dep", "require", "constraint"]);
 // claim --wait 期间至少每分钟写一行 stderr：避免 pi-bash-timeout 的 600s 无输出 idle 看门狗误杀。
 const CLAIM_WAIT_HEARTBEAT_MS = 60_000;
+
+function toArray(v) {
+	if (v === undefined || v === null) return [];
+	return Array.isArray(v) ? v : [v];
+}
 
 export function parseArgv(argv) {
 	const positionals = [];
@@ -139,11 +149,11 @@ function usage() {
 	return [
 		"taskboard <command> [args] [--json]",
 		"  create <title> --cwd DIR [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer]",
-		"                 [--dep ID]... [--lock key[:n]]... [--priority N] [--level p0|p1|p2|p3]",
+		"                 [--dep ID]... [--lock key[:n]]... [--require resource[:arg]]... [--priority N] [--level p0|p1|p2|p3]",
 		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--draft] [--key K]",
 		"                 [--notify-session SID] [--notify-label LABEL]",
-		"  list [--board B|--cwd DIR] [--state S] [--ready] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
-		"  update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT]",
+		"  list [--board B|--cwd DIR] [--state S] [--ready] [--dispatchable] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
+		"  update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...",
 		"  rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]",
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
@@ -161,6 +171,8 @@ function usage() {
 		"  cancel <id> [--token T] [--owner O] [--force] [--notify-session SID] [--notify-label LABEL]",
 		"  dep add|rm <id> <depId>",
 		"  resource set <key> <capacity> | resource list",
+		"  probe set <name> --cmd '<shell>' [--timeout 3s] | probe list | probe rm <name>",
+		"  check <id>",
 		"  config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none",
 		"  reap | brief [--board B]",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
@@ -252,6 +264,7 @@ const COMMANDS = {
 			.flat()
 			.map((s) => String(s).trim())
 			.filter(Boolean);
+		const constraints = [...toArray(flags.require), ...toArray(flags.constraint)];
 		return createTask(
 			{
 				title,
@@ -263,6 +276,7 @@ const COMMANDS = {
 				role: flags.role,
 				deps,
 				locks: flags.lock,
+				...(flags.require !== undefined || flags.constraint !== undefined ? { constraints } : {}),
 				priority: flags.priority,
 				level: flags.level,
 				dueAt: flags["due-at"],
@@ -286,6 +300,7 @@ const COMMANDS = {
 				role: flags.role,
 				level: flags.level,
 				ready: flags.ready === true,
+				dispatchable: flags.dispatchable === true,
 				new: flags.new === true,
 				all: flags.all === true,
 				due: flags.due === true || flags.overdue === true,
@@ -308,6 +323,7 @@ const COMMANDS = {
 		if (flags["due-at"] !== undefined) input.dueAt = flags["due-at"];
 		if (flags["expires-at"] !== undefined) input.expiresAt = flags["expires-at"];
 		if (flags.acceptance !== undefined) input.acceptance = flags.acceptance;
+		if (flags.require !== undefined || flags.constraint !== undefined) input.constraints = [...toArray(flags.require), ...toArray(flags.constraint)];
 		input.actor = identity.owner;
 		return updateTask(id, input, { env, now });
 	},
@@ -357,7 +373,7 @@ const COMMANDS = {
 				},
 				{ env, now },
 			);
-			if (result.ok || result.reason !== "no-ready" || Date.now() >= deadline) return result;
+			if (result.ok || !["no-ready", "resource-blocked"].includes(result.reason) || Date.now() >= deadline) return result;
 			if (Date.now() - lastWaitNoticeAt >= CLAIM_WAIT_HEARTBEAT_MS) {
 				lastWaitNoticeAt = Date.now();
 				process.stderr.write(`taskboard: waiting for a ready task (${Math.floor((lastWaitNoticeAt - startedAt) / 1000)}s/${waitSec}s)\n`);
@@ -452,6 +468,25 @@ const COMMANDS = {
 		if (sub === "list" || !sub) return listResources({ env, now });
 		return cliFail("resource set <key> <capacity> | resource list\n");
 	},
+	probe({ positionals, flags, env, now, opts }) {
+		const sub = positionals[1];
+		const name = positionals[2];
+		const scope = { board: flags.board, cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault) };
+		if (sub === "set") {
+			if (!name || flags.cmd === undefined) return cliFail("probe set <name> --cmd '<shell>' [--timeout 3s]\n");
+			return setResourceProbe(name, { ...scope, cmd: flags.cmd, timeout: flags.timeout }, { env, now });
+		}
+		if (sub === "rm" || sub === "remove") {
+			if (!name) return cliFail("probe rm <name>\n");
+			return removeResourceProbe(name, scope, { env, now });
+		}
+		if (sub === "list" || !sub) return listResourceProbes(scope, { env, now });
+		return cliFail("probe set <name> --cmd '<shell>' | probe list | probe rm <name>\n");
+	},
+	check({ id, env, now }) {
+		if (!id) return cliFail("check requires <id>\n");
+		return checkTask(id, { env, now });
+	},
 	config({ positionals, flags, env, now }) {
 		const board = positionals[1];
 		if (!board) return cliFail("config <board> --max-parallel N | --enabled | --disabled\n");
@@ -525,6 +560,12 @@ function formatCommandResult(cmd, result) {
 			return result.resources
 				? result.resources.map((r) => `${r.resource} used=${r.used}/${r.capacity} free=${r.free}`).join("\n") || "(no resources)"
 				: `resource ${result.resource} capacity=${result.capacity}`;
+		case "probe":
+			if (result.probes) return result.probes.map((p) => `${p.name} timeout=${p.timeout_ms}ms cmd=${p.cmd}`).join("\n") || "(no probes)";
+			if (result.removed) return `removed probe ${result.removed} (board ${result.board})`;
+			return `probe ${result.probe.name} board=${result.board} timeout=${result.probe.timeout_ms}ms`;
+		case "check":
+			return `ok ${result.task_id} constraints=${result.constraints.map((c) => c.spec).join(",") || "-"}`;
 		case "config":
 			return `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}${result.config.pointer_file ? ` pointer_file=${result.config.pointer_file}` : ""}`;
 		case "reap":

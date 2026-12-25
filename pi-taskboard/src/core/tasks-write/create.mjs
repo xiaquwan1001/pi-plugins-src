@@ -17,6 +17,8 @@ import {
 	parseWhen,
 	parseLockSpecs,
 	parseLocksJson,
+	parseConstraintSpecs,
+	parseConstraintsJson,
 	appendEvent,
 	notifyOfTask,
 	decorate,
@@ -73,6 +75,9 @@ function createTaskInner(db, input, ctx) {
 	}
 	const locksParsed = parseLockSpecs(input.locks);
 	if (locksParsed.error) return inputError("invalid-lock", locksParsed.error);
+	const constraintsParsed = parseConstraintSpecs(input.constraints ?? input.requires);
+	if (constraintsParsed.error) return inputError("invalid-constraint", constraintsParsed.error);
+	const finalConstraints = constraintsParsed.constraints;
 	const notify = parseNotifyInput(input);
 	if (notify.error) return inputError("invalid-notify", notify.error);
 	const deps = Array.isArray(input.deps)
@@ -116,6 +121,7 @@ function createTaskInner(db, input, ctx) {
 		const existing = db.prepare("SELECT * FROM tasks WHERE idem_key = ?").get(idemKey);
 		if (existing) {
 			const sameLocks = JSON.stringify(parseLocksJson(existing.locks_json)) === JSON.stringify(finalLocks);
+			const sameConstraints = JSON.stringify(parseConstraintsJson(existing.constraints_json)) === JSON.stringify(finalConstraints);
 			const sameDeps = JSON.stringify(depsOf(db, existing.id)) === JSON.stringify([...deps].sort());
 			const sameMembers = membersSame(db, existing.id, members);
 			const existingNotify = notifyOfTask(db, existing.id);
@@ -130,6 +136,7 @@ function createTaskInner(db, input, ctx) {
 				(existing.due_at ?? null) === dueAt &&
 				(existing.expires_at ?? null) === expiresAt &&
 				sameLocks &&
+				sameConstraints &&
 				sameDeps &&
 				sameMembers &&
 				sameNotify;
@@ -143,8 +150,8 @@ function createTaskInner(db, input, ctx) {
 	while (db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(id)) id = newTaskId(now);
 	const createdBy = input.createdBy ?? input.owner ?? input.sessionId ?? null;
 	db.prepare(
-		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, acceptance, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, acceptance, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json, constraints_json)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	).run(
 		id,
 		board,
@@ -166,6 +173,7 @@ function createTaskInner(db, input, ctx) {
 		iso(now),
 		iso(now),
 		JSON.stringify(finalLocks),
+		JSON.stringify(finalConstraints),
 	);
 	for (const d of deps) db.prepare("INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES (?,?)").run(id, d);
 	for (const m of members) {
@@ -187,6 +195,7 @@ function createTaskInner(db, input, ctx) {
 			state,
 			deps,
 			locks: finalLocks,
+			...(finalConstraints.length ? { constraints: finalConstraints } : {}),
 			level,
 			...(members.length ? { members: members.map((m) => ({ id: m.id, cwd: m.cwd, role: m.role })) } : {}),
 			...(acceptance ? { hasAcceptance: true } : {}),

@@ -7,6 +7,7 @@ import { openDb } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
 import { realCwd } from "../../paths.mjs";
 import { reapInTx } from "../reap.mjs";
+import { checkTaskConstraints } from "../constraints.mjs";
 import {
 	DEFAULT_TTL_SEC,
 	ORDER_SQL,
@@ -31,7 +32,7 @@ import {
 import { runWrite, syncTaskWaiting } from "../tx.mjs";
 import { heartbeatMemberInTx } from "./member-run.mjs";
 
-function performMemberClaim(db, { task, member, env, now, host, input, pid, proc, ttlSec, sessionId, owner, force }) {
+function performMemberClaim(db, { task, member, env, now, host, input, pid, proc, ttlSec, sessionId, owner, force, cache }) {
 	if (!["todo", "doing"].includes(task.state)) {
 		return stateError("invalid-state", `task ${task.id} is ${task.state}, not claimable`);
 	}
@@ -49,6 +50,16 @@ function performMemberClaim(db, { task, member, env, now, host, input, pid, proc
 	}
 	if (member.state !== "todo") {
 		return stateError("member-not-ready", `member ${member.member_id} is ${member.state}, not claimable`);
+	}
+	if (force !== true) {
+		const check = checkTaskConstraints(db, task, { env, cache });
+		if (!check.ok) {
+			return stateError(
+				"resource-blocked",
+				`resource constraints not satisfied: ${check.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`,
+				{ constraints: check.results, blocked: check.blocked },
+			);
+		}
 	}
 	const capErr = capacityCheck(db, env, task.board, null, force === true);
 	if (capErr) return capErr;
@@ -130,7 +141,7 @@ function performMemberClaim(db, { task, member, env, now, host, input, pid, proc
 	};
 }
 
-function pickMemberSlot(db, { env, now, cwdReal, role, board, force }) {
+function pickMemberSlot(db, { env, now, cwdReal, role, board, force, cache }) {
 	const args = [cwdReal];
 	let sql = `SELECT m.task_id AS task_id, m.member_id AS member_id
 		FROM task_members m JOIN tasks t ON t.id = m.task_id
@@ -146,6 +157,7 @@ function pickMemberSlot(db, { env, now, cwdReal, role, board, force }) {
 	sql +=
 		" ORDER BY t.priority DESC, CASE t.level WHEN 'p0' THEN 0 WHEN 'p1' THEN 1 WHEN 'p2' THEN 2 WHEN 'p3' THEN 3 ELSE 9 END ASC, t.seq ASC, m.member_id ASC";
 	const candidates = db.prepare(sql).all(...args);
+	const blocked = [];
 	for (const candidate of candidates) {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(candidate.task_id);
 		if (!task) continue;
@@ -157,13 +169,20 @@ function pickMemberSlot(db, { env, now, cwdReal, role, board, force }) {
 			const locks = parseLocksJson(task.locks_json);
 			if (!locksAvailable(db, locks).ok) continue;
 		}
+		if (force !== true) {
+			const check = checkTaskConstraints(db, task, { env, cache });
+			if (!check.ok) {
+				blocked.push({ id: task.id, member: candidate.member_id, constraints: check.blocked });
+				continue;
+			}
+		}
 		const capErr = capacityCheck(db, env, task.board, null, force === true);
 		if (capErr) return { error: capErr };
 		const member = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(task.id, candidate.member_id);
 		if (!member || member.state !== "todo") continue;
 		return { task, member: { ...member } };
 	}
-	return { task: null };
+	return { task: null, blocked };
 }
 
 export function claimTask(input = {}, opts = {}) {
@@ -175,6 +194,7 @@ export function claimTask(input = {}, opts = {}) {
 	try {
 		return runWrite(db, env, now, (pending) => {
 			reapInTx(db, { now, host, notifications: pending });
+			const constraintCache = new Map();
 			const ttlSec = parseTtlSec(input.ttl, DEFAULT_TTL_SEC);
 			// pid===null 表示不记录 pid（独立 CLI 短命进程：只按 TTL 回收）；未提供时保持 process.pid 默认。
 			let pid;
@@ -210,6 +230,7 @@ export function claimTask(input = {}, opts = {}) {
 					sessionId,
 					owner,
 					force: input.force === true,
+					cache: constraintCache,
 				});
 			}
 
@@ -250,6 +271,7 @@ export function claimTask(input = {}, opts = {}) {
 				const rows = db.prepare(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY ${ORDER_SQL}`).all(...args);
 				const capErr = capacityCheck(db, env, board ?? rows[0]?.board ?? "", null, input.force === true);
 				if (capErr && rows.length > 0) return capErr;
+				const blocked = [];
 				for (const row of rows) {
 					if (!boardEnabled(db, row.board)) continue;
 					if (row.archived_at) continue;
@@ -257,9 +279,17 @@ export function claimTask(input = {}, opts = {}) {
 					if (waitingOn(db, row.id).length > 0) continue;
 					const locks = parseLocksJson(row.locks_json);
 					if (!locksAvailable(db, locks).ok) continue;
+					if (input.force !== true) {
+						const check = checkTaskConstraints(db, row, { env, cache: constraintCache });
+						if (!check.ok) {
+							blocked.push({ id: row.id, constraints: check.blocked });
+							continue;
+						}
+					}
 					task = row;
 					break;
 				}
+				let memberBlocked = [];
 				if (!task && cwdReal) {
 					const found = pickMemberSlot(db, {
 						env,
@@ -268,8 +298,10 @@ export function claimTask(input = {}, opts = {}) {
 						role: input.role,
 						board: input.board ?? null,
 						force: input.force === true,
+						cache: constraintCache,
 					});
 					if (found.error) return found.error;
+					memberBlocked = found.blocked ?? [];
 					if (found.task) {
 						const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? null;
 						const owner = input.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
@@ -286,10 +318,20 @@ export function claimTask(input = {}, opts = {}) {
 							sessionId,
 							owner,
 							force: input.force === true,
+							cache: constraintCache,
 						});
 					}
 				}
-				if (!task) return stateError("no-ready", "no claimable task ready");
+				if (!task) {
+					const allBlocked = [...blocked, ...memberBlocked];
+					if (allBlocked.length > 0) {
+						const summary = allBlocked
+							.map((b) => `${b.id}${b.member ? `/${b.member}` : ""}: ${(b.constraints ?? []).map((c) => `${c.spec} (${c.reason})`).join(", ")}`)
+							.join("; ");
+						return stateError("resource-blocked", `resource constraints not satisfied: ${summary}`, { blocked: allBlocked });
+					}
+					return stateError("no-ready", "no claimable task ready");
+				}
 			}
 			if (!task) return stateError("no-ready", "no claimable task ready");
 			const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? null;
@@ -306,6 +348,16 @@ export function claimTask(input = {}, opts = {}) {
 			const waiting = waitingOn(db, task.id);
 			if (waiting.length > 0) {
 				return stateError("deps-unmet", `dependencies not done: ${waiting.map((w) => w.id).join(",")}`, { waiting });
+			}
+			if (input.force !== true) {
+				const check = checkTaskConstraints(db, task, { env, cache: constraintCache });
+				if (!check.ok) {
+					return stateError(
+						"resource-blocked",
+						`resource constraints not satisfied: ${check.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`,
+						{ constraints: check.results, blocked: check.blocked },
+					);
+				}
 			}
 			const capErr = capacityCheck(db, env, task.board, task.id, input.force === true);
 			if (capErr) return capErr;

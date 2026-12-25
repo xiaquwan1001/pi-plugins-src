@@ -32,6 +32,8 @@ const EXPECTED_ACTIONS = [
 	"cancel",
 	"dep",
 	"resource",
+	"probe",
+	"check",
 	"config",
 	"brief",
 	"reap",
@@ -48,10 +50,12 @@ const EXPECTED_PARAMETERS = [
 	"artifacts",
 	"board",
 	"capacity",
+	"constraints",
 	"cwd",
 	"depAction",
 	"depId",
 	"deps",
+	"dispatchable",
 	"draft",
 	"due",
 	"dueAt",
@@ -78,6 +82,10 @@ const EXPECTED_PARAMETERS = [
 	"percent",
 	"pointerFile",
 	"priority",
+	"probeAction",
+	"probeCmd",
+	"probeName",
+	"probeTimeout",
 	"ready",
 	"recent",
 	"resource",
@@ -192,7 +200,7 @@ test("extension registers taskboard as deferred (never direct) with namespace an
 	assert.deepEqual(Object.keys(def.parameters.properties).sort(), EXPECTED_PARAMETERS, "parameter contract must stay complete");
 	assert.deepEqual(def.parameters.required, ["action"]);
 	assert.ok(def.description.length <= 450, `description must be slimmed, got ${def.description.length} chars`);
-	assert.ok(JSON.stringify(def.parameters).length < 5100, "parameters schema must not grow");
+	assert.ok(JSON.stringify(def.parameters).length < 6400, "parameters schema must not grow past budget");
 	assert.ok(
 		mock.commands.some((command) => command.name === "board"),
 		"/board command stays registered alongside the tool",

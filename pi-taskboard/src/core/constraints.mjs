@@ -1,0 +1,319 @@
+// core/constraints.mjs —— 任务「资源约束」抽象层：声明式 spec + 可插拔探针（内置/项目注册）+ 派发前检测。
+// 约束只做「现在能不能派发」的预检：检测不通过则跳过该任务（自动领取）或返回 resource-blocked（显式领取），
+// 不代替任务体内的真实占用（如 dev-lease run / build-slot run / cargo_q）。
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+
+import { openDb, withRead, withTx } from "../db.mjs";
+import { inputError, stateError } from "../errors.mjs";
+import { realCwd } from "../paths.mjs";
+import { iso, boardForCwd, parseConstraintsJson, splitConstraint, LIMITS } from "./state.mjs";
+
+const DEFAULT_PROBE_TIMEOUT_MS = 3000;
+const MAX_PROBE_TIMEOUT_MS = 60000;
+const PROBE_OUTPUT_MAX = 64 * 1024;
+
+function binOf(env, key, fallback) {
+	const v = env?.[key];
+	return v && String(v).trim() ? String(v).trim() : fallback;
+}
+
+function parseDurationMs(raw, fallback = DEFAULT_PROBE_TIMEOUT_MS) {
+	if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+	if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(100, Math.min(MAX_PROBE_TIMEOUT_MS, Math.floor(raw)));
+	const m = /^(\d+)\s*(ms|s)?$/i.exec(String(raw).trim());
+	if (!m) return fallback;
+	const n = Number(m[1]);
+	const ms = (m[2] ?? "ms").toLowerCase() === "s" ? n * 1000 : n;
+	return Math.max(100, Math.min(MAX_PROBE_TIMEOUT_MS, ms));
+}
+
+function resolveScope(input = {}) {
+	let board = input.board ? String(input.board).trim() : "";
+	if (!board && input.cwd) {
+		try {
+			board = boardForCwd(input.cwd);
+		} catch (error) {
+			return { error: inputError("invalid-cwd", String(error?.message ?? error)) };
+		}
+	}
+	if (!board) return { error: inputError("invalid-scope", "probe requires --board or --cwd (refusing to guess across all boards)") };
+	return { board };
+}
+
+export function setResourceProbe(name, input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return withTx(db, () => {
+			const scope = resolveScope(input);
+			if (scope.error) return scope.error;
+			const key = String(name ?? "").trim();
+			if (!/^[a-zA-Z0-9_.-]+$/.test(key) || key.length > 64) return inputError("invalid-probe", "probe name must match [a-zA-Z0-9_.-]{1,64}");
+			const cmd = String(input.cmd ?? input.command ?? "").trim();
+			if (!cmd) return inputError("invalid-probe", "probe requires --cmd '<shell command>'");
+			if (cmd.length > LIMITS.probeCmdMax) return inputError("invalid-probe", `probe command must be ≤${LIMITS.probeCmdMax} chars`);
+			const timeoutMs = parseDurationMs(input.timeout ?? input.timeoutMs);
+			db.prepare(
+				`INSERT INTO resource_probes(board, name, cmd, timeout_ms, created_at, updated_at) VALUES (?,?,?,?,?,?)
+				 ON CONFLICT(board, name) DO UPDATE SET cmd = excluded.cmd, timeout_ms = excluded.timeout_ms, updated_at = excluded.updated_at`,
+			).run(scope.board, key, cmd, timeoutMs, iso(now), iso(now));
+			return { ok: true, board: scope.board, probe: { name: key, cmd, timeout_ms: timeoutMs } };
+		});
+	} finally {
+		if (own) db.close();
+	}
+}
+
+export function listResourceProbes(input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return withRead(db, () => {
+			const scope = resolveScope(input);
+			if (scope.error) return scope.error;
+			const probes = db.prepare("SELECT name, cmd, timeout_ms FROM resource_probes WHERE board = ? ORDER BY name").all(scope.board);
+			return { ok: true, board: scope.board, probes: probes.map((p) => ({ ...p })) };
+		});
+	} finally {
+		if (own) db.close();
+	}
+}
+
+export function removeResourceProbe(name, input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return withTx(db, () => {
+			const scope = resolveScope(input);
+			if (scope.error) return scope.error;
+			const key = String(name ?? "").trim();
+			if (!key) return inputError("invalid-probe", "probe rm requires <name>");
+			const info = db.prepare("DELETE FROM resource_probes WHERE board = ? AND name = ?").run(scope.board, key);
+			if (info.changes !== 1) return stateError("probe-not-found", `probe not found: ${key}`);
+			return { ok: true, board: scope.board, removed: key };
+		});
+	} finally {
+		if (own) db.close();
+	}
+}
+
+function clampText(text, max = 240) {
+	const s = String(text ?? "").replace(/\s+/g, " ").trim();
+	return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+function parseProbeStdout(stdout) {
+	const text = String(stdout ?? "").trim();
+	if (!text) return null;
+	try {
+		const parsed = JSON.parse(text);
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
+function resultOf(spec, extra) {
+	const { name, arg } = splitConstraint(spec);
+	return { spec, name, arg, ...extra };
+}
+
+function runRegisteredProbe(probe, { spec, arg, task, env, timeoutMs }) {
+	const { name } = splitConstraint(spec);
+	const started = Date.now();
+	const childEnv = {
+		...env,
+		TASKBOARD_RESOURCE: name,
+		TASKBOARD_RESOURCE_SPEC: spec,
+		TASKBOARD_RESOURCE_ARG: arg,
+		TASKBOARD_TASK_ID: task?.id ? String(task.id) : "",
+		TASKBOARD_BOARD: task?.board ? String(task.board) : "",
+		TASKBOARD_TASK_CWD: task?.cwd ? String(task.cwd) : "",
+	};
+	const res = spawnSync("/bin/sh", ["-c", probe.cmd], {
+		cwd: task?.cwd || process.cwd(),
+		env: childEnv,
+		timeout: timeoutMs ?? probe.timeout_ms ?? DEFAULT_PROBE_TIMEOUT_MS,
+		encoding: "utf8",
+		maxBuffer: PROBE_OUTPUT_MAX,
+		killSignal: "SIGKILL",
+	});
+	const ms = Date.now() - started;
+	if (res.error) {
+		const timedOut = res.error.code === "ETIMEDOUT";
+		return resultOf(spec, {
+			ok: false,
+			status: "error",
+			reason: timedOut ? `probe ${name} timed out after ${timeoutMs ?? probe.timeout_ms ?? DEFAULT_PROBE_TIMEOUT_MS}ms` : `probe ${name} failed to run: ${clampText(res.error.message)}`,
+			ms,
+		});
+	}
+	const parsed = parseProbeStdout(res.stdout);
+	const rawReason = parsed?.reason ?? (res.stderr || res.stdout || "").trim();
+	if (res.status === 0) {
+		if (parsed && parsed.ok === false) {
+			return resultOf(spec, { ok: false, status: "busy", reason: clampText(rawReason || `probe ${name} reported not ready`), exitCode: 0, ms, detail: parsed.detail });
+		}
+		return resultOf(spec, { ok: true, status: "ok", reason: clampText(rawReason || ""), exitCode: 0, ms, ...(parsed?.detail !== undefined ? { detail: parsed.detail } : {}) });
+	}
+	if (res.status === 3 || res.status === 75) {
+		return resultOf(spec, { ok: false, status: "busy", reason: clampText(rawReason || `probe ${name} busy (exit ${res.status})`), exitCode: res.status, ms });
+	}
+	return resultOf(spec, {
+		ok: false,
+		status: "error",
+		reason: clampText(rawReason || `probe ${name} failed (exit ${res.status})`),
+		exitCode: res.status,
+		ms,
+	});
+}
+
+function runBin(env, key, fallback, args, timeoutMs) {
+	const bin = binOf(env, key, fallback);
+	const res = spawnSync(bin, args, { env, timeout: timeoutMs, encoding: "utf8", maxBuffer: PROBE_OUTPUT_MAX, killSignal: "SIGKILL" });
+	if (res.error) {
+		const timedOut = res.error.code === "ETIMEDOUT";
+		return { error: timedOut ? `${bin} timed out` : `${bin} unavailable: ${clampText(res.error.message)}`, raw: res };
+	}
+	return { res };
+}
+
+function builtinCpu(spec, arg, { env, timeoutMs }) {
+	const need = arg === "" ? 1 : Number(arg);
+	if (!Number.isInteger(need) || need < 1) return resultOf(spec, { ok: false, status: "error", reason: `cpu constraint needs a positive integer like cpu:8 (got '${arg}')` });
+	const out = runBin(env, "PI_TASKBOARD_BUILD_SLOT_BIN", "build-slot", ["free"], timeoutMs);
+	if (out.error) return resultOf(spec, { ok: false, status: "error", reason: out.error });
+	const free = Number(String(out.res.stdout ?? "").trim());
+	if (!Number.isInteger(free)) return resultOf(spec, { ok: false, status: "error", reason: `build-slot free returned non-integer: ${clampText(out.res.stdout)}` });
+	return free >= need
+		? resultOf(spec, { ok: true, status: "ok", reason: `cpu need -j${need}, free -j${free}` })
+		: resultOf(spec, { ok: false, status: "busy", reason: `cpu need -j${need} > free -j${free}` });
+}
+
+function parseMemMb(arg) {
+	const m = /^(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?$/i.exec(String(arg ?? "").trim());
+	if (!m) return null;
+	const n = Number(m[1]);
+	const unit = m[2].toLowerCase();
+	const factor = unit === "t" ? 1024 * 1024 : unit === "g" ? 1024 : unit === "k" ? 1 / 1024 : 1;
+	const mb = Math.ceil(n * factor);
+	return Number.isFinite(mb) && mb >= 1 ? mb : null;
+}
+
+function builtinMem(spec, arg, { env, timeoutMs }) {
+	const need = parseMemMb(arg);
+	if (!need) return resultOf(spec, { ok: false, status: "error", reason: `mem constraint needs an amount like mem:12G or mem:8192 (got '${arg}')` });
+	const out = runBin(env, "PI_TASKBOARD_MEM_SLOT_BIN", "mem-slot", ["avail"], timeoutMs);
+	if (out.error) return resultOf(spec, { ok: false, status: "error", reason: out.error });
+	const avail = Number(String(out.res.stdout ?? "").trim());
+	if (!Number.isInteger(avail)) return resultOf(spec, { ok: false, status: "error", reason: `mem-slot avail returned non-integer: ${clampText(out.res.stdout)}` });
+	return avail >= need
+		? resultOf(spec, { ok: true, status: "ok", reason: `mem need ${need}MB, avail ${avail}MB` })
+		: resultOf(spec, { ok: false, status: "busy", reason: `mem need ${need}MB > avail ${avail}MB` });
+}
+
+function builtinDevice(spec, arg, { env, timeoutMs }) {
+	const serial = arg || env?.PI_ADB_SERIAL || "";
+	const args = ["status", "--json"];
+	if (serial) args.push("--serial", serial);
+	const out = runBin(env, "PI_TASKBOARD_DEV_LEASE_BIN", "dev-lease", args, timeoutMs);
+	if (out.error) return resultOf(spec, { ok: false, status: "error", reason: out.error });
+	let parsed;
+	try {
+		parsed = JSON.parse(String(out.res.stdout ?? ""));
+	} catch {
+		return resultOf(spec, { ok: false, status: "error", reason: `dev-lease status --json invalid JSON: ${clampText(out.res.stdout)}` });
+	}
+	const leases = Array.isArray(parsed?.leases) ? parsed.leases : [];
+	const held = leases.filter((l) => !serial || !l.key || l.key === serial);
+	const used = serial ? held.length : Number(parsed?.leased ?? leases.length);
+	if (used > 0) {
+		const who = held[0]?.owner ? ` by ${held[0].owner}` : "";
+		return resultOf(spec, { ok: false, status: "busy", reason: `device ${serial || "(default)"} busy${who}` });
+	}
+	return resultOf(spec, { ok: true, status: "ok", reason: `device ${serial || "(default)"} free` });
+}
+
+function builtinLockfile(spec, arg, { task, timeoutMs }) {
+	if (!arg) return resultOf(spec, { ok: false, status: "error", reason: "lockfile constraint needs a path like lockfile:runs/.verify.lock" });
+	const lockPath = path.isAbsolute(arg) ? arg : path.resolve(task?.cwd || process.cwd(), arg);
+	const res = spawnSync("flock", ["-n", lockPath, "true"], { timeout: timeoutMs, encoding: "utf8", killSignal: "SIGKILL" });
+	if (res.error) return resultOf(spec, { ok: false, status: "error", reason: `flock unavailable: ${clampText(res.error.message)}` });
+	if (res.status === 0) return resultOf(spec, { ok: true, status: "ok", reason: `lockfile free: ${arg}` });
+	if (res.status === 1) return resultOf(spec, { ok: false, status: "busy", reason: `lockfile busy: ${arg}` });
+	return resultOf(spec, { ok: false, status: "error", reason: `flock check failed (exit ${res.status}): ${clampText(res.stderr)}` });
+}
+
+const BUILTINS = {
+	cpu: builtinCpu,
+	mem: builtinMem,
+	device: builtinDevice,
+	lockfile: builtinLockfile,
+};
+
+/** 求值单条约束；registry 优先于内置适配器，避免项目自定义覆盖同名的内置名。 */
+export function evaluateConstraint(db, spec, ctx) {
+	const { env, task, cache } = ctx;
+	const { name, arg } = splitConstraint(spec);
+	const cacheKey = `${task?.board ?? ""}\u0000${task?.cwd ?? ""}\u0000${spec}`;
+	if (cache && cache.has(cacheKey)) return cache.get(cacheKey);
+	const timeoutMs = ctx.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+	let result;
+	const row = task?.board ? db.prepare("SELECT name, cmd, timeout_ms FROM resource_probes WHERE board = ? AND name = ?").get(task.board, name) : null;
+	if (row) {
+		result = runRegisteredProbe(row, { spec, arg, task, env, timeoutMs: row.timeout_ms ?? timeoutMs });
+	} else if (Object.hasOwn(BUILTINS, name)) {
+		result = BUILTINS[name](spec, arg, { env, task, timeoutMs });
+	} else {
+		result = resultOf(spec, { ok: false, status: "error", reason: `unknown resource probe '${name}' (register with: taskboard probe set ${name} --cmd '...')` });
+	}
+	if (cache) cache.set(cacheKey, result);
+	return result;
+}
+
+export function evaluateConstraints(db, specs, ctx = {}) {
+	const list = Array.isArray(specs) ? specs : parseConstraintsJson(specs);
+	const results = list.map((spec) => evaluateConstraint(db, spec, ctx));
+	const failed = results.filter((r) => !r.ok);
+	return {
+		ok: failed.length === 0,
+		results,
+		blocked: failed.map((r) => ({ spec: r.spec, status: r.status, reason: r.reason })),
+	};
+}
+
+/** 任务约束预检：claim 派发路径与 `taskboard check <id>` 共用。 */
+export function checkTaskConstraints(db, taskRow, opts = {}) {
+	const env = opts.env ?? process.env;
+	const specs = parseConstraintsJson(taskRow?.constraints_json);
+	if (specs.length === 0) return { ok: true, results: [], blocked: [] };
+	return evaluateConstraints(db, specs, { env, task: taskRow, cache: opts.cache, timeoutMs: opts.timeoutMs });
+}
+
+export function checkTask(id, opts = {}) {
+	const env = opts.env ?? process.env;
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return withRead(db, () => {
+			const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+			if (!row) return stateError("task-not-found", `task not found: ${id}`);
+			const check = checkTaskConstraints(db, row, { env, cache: new Map() });
+			if (!check.ok) {
+				return stateError("resource-blocked", `resource constraints not satisfied: ${check.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`, {
+					task_id: id,
+					constraints: check.results,
+					blocked: check.blocked,
+				});
+			}
+			return { ok: true, task_id: id, constraints: check.results };
+		});
+	} finally {
+		if (own) db.close();
+	}
+}

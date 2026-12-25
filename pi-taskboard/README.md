@@ -21,6 +21,7 @@
 - **原子与 fencing**：每次 claim 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。
 - **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展在当前会话每次调用 `taskboard` 前自动续本会话租约；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
 - **资源互斥**：`create --lock key[:amount]`；`resource set <key> <capacity>` 设容量；claim 事务内校验并加锁，release/终态/回收时随 lease 一起删除。
+- **资源约束（派发前预检）**：`create/update --require resource[:arg]` 声明可选约束（`cpu:8`、`mem:12G`、`device[:serial]`、`lockfile:PATH` 或按 board 注册的 `probe`）；claim 时检测不通过就跳过该任务（自动领取）或返回 exit 3 `resource-blocked`（显式领取），避免 worker 接到任务后干等。`probe set/list/rm` 注册仓内探针（exit 0=可用、3/75=忙、其余 fail-closed；stdout JSON `{ok,reason}` 可选），`check <id>` 单任务预检，`list --dispatchable` 过滤当前可派发任务；`--force` 可越权。详见 `docs/RESOURCE-CONSTRAINTS.md`。
 - **并发上限**：板级 `max_parallel`（缺省 0 = 不限制；`config <board> --max-parallel N`）、全局 `PI_TASKBOARD_MAX_PARALLEL`；`--force` 可越权并留 event。
 - **任务等级**：`p0 > p1 > p2(默认) > p3`；排序 = `priority DESC, level ASC, seq ASC`；`list --level pN` 过滤。
 - **时效性**：`due_at` / `expires_at` 支持 ISO 8601 或 `YYYY-MM-DD`（UTC 00:00）；`due_at <= now` ⇒ `overdue`（只标记）；`expires_at <= now` ⇒ `stale`（`ready=false`，自动 claim 跳过；`--force` 可越权）；`update --expires-at` 续期。
@@ -34,11 +35,11 @@
 ## CLI 速查
 
 ```bash
-taskboard create "修 X" --cwd . --acceptance "npm test rc=0" --spec-file brief.md [--dep t-...] [--lock repo:write] [--draft] [--key K] \
+taskboard create "修 X" --cwd . --acceptance "npm test rc=0" --spec-file brief.md [--dep t-...] [--lock repo:write] [--require cpu:8] [--require mem:12G] [--draft] [--key K] \
        [--level p0|p1|p2|p3] [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] \
        [--notify-session SID | --notify-label lane:L1]
-taskboard list [--cwd .] [--ready] [--state S] [--all] [--level pN] [--due|--overdue] [--stale] [--archived] [--json]
-taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT]
+taskboard list [--cwd .] [--ready] [--dispatchable] [--state S] [--all] [--level pN] [--due|--overdue] [--stale] [--archived] [--json]
+taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...
 taskboard show <id> [--json]
 taskboard claim [--cwd .] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]
 taskboard heartbeat <id> --token T [--ttl 30m]
@@ -48,6 +49,8 @@ taskboard done <id> --token T --gate pass --summary "..." --evidence "..." [--no
 taskboard fail <id> --token T --error "..." | block <id> --token T --needs "..." | release <id> --token T
 taskboard dep add|rm <id> <depId>
 taskboard resource set <key> <capacity> ; taskboard resource list
+taskboard probe set <name> --cmd '<shell>' [--timeout 3s] ; taskboard probe list ; taskboard probe rm <name>
+taskboard check <id>
 taskboard config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none
 taskboard rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]
 taskboard index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]
@@ -64,6 +67,7 @@ taskboard reap ; taskboard brief [--board B]
 |---|---|---|
 | `PI_TASKBOARD_STATE` | `<agentDir>/state/taskboard` | 状态根（`board.db`） |
 | `PI_TASKBOARD_MAX_PARALLEL` | `0`（不限制） | 全局并发上限（含 doing；跨板，claim 约束） |
+| `PI_TASKBOARD_BUILD_SLOT_BIN` / `PI_TASKBOARD_MEM_SLOT_BIN` / `PI_TASKBOARD_DEV_LEASE_BIN` | `build-slot` / `mem-slot` / `dev-lease` | 内置 `cpu:` / `mem:` / `device:` 约束探针调用的二进制路径 |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知出口 CLI |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时 |
 | `PI_TASKBOARD_CALLBACKS` | 无 | 回调目标 JSON 数组/对象（契约见 `docs/CALLBACK.md`）；空 = 关 |

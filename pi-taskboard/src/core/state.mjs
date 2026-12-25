@@ -28,6 +28,9 @@ export const LIMITS = {
 	summaryLines: 6,
 	roleChars: 32,
 	lockKeyMax: 64,
+	constraintCountMax: 16,
+	constraintArgMax: 512,
+	probeCmdMax: 4096,
 	membersMax: 8,
 };
 export const DEFAULT_TTL_SEC = 30 * 60;
@@ -116,6 +119,41 @@ export function clampSummary(text) {
 	if (lines.length > LIMITS.summaryLines) s = lines.slice(0, LIMITS.summaryLines).join("\n");
 	if (s.length > LIMITS.summaryChars) s = `${s.slice(0, LIMITS.summaryChars - 1)}…`;
 	return s;
+}
+
+export function parseConstraintSpecs(list) {
+	if (list === undefined || list === null) return { constraints: [] };
+	const arr = Array.isArray(list) ? list : String(list).split(",");
+	const out = [];
+	for (const raw of arr) {
+		const item = String(raw ?? "").trim();
+		if (!item) continue;
+		if (item.length > 600) return { error: "constraint spec too long" };
+		const idx = item.indexOf(":");
+		const name = (idx >= 0 ? item.slice(0, idx) : item).trim();
+		const arg = idx >= 0 ? item.slice(idx + 1).trim() : "";
+		if (!/^[a-zA-Z0-9_.-]+$/.test(name) || name.length > 64) return { error: `invalid constraint name: ${name}` };
+		if (arg.length > LIMITS.constraintArgMax || /[\r\n\t]/.test(arg)) return { error: `invalid constraint arg for ${name}` };
+		out.push(arg ? `${name}:${arg}` : name);
+	}
+	const uniq = [...new Set(out)].sort();
+	if (uniq.length > LIMITS.constraintCountMax) return { error: `too many constraints (max ${LIMITS.constraintCountMax})` };
+	return { constraints: uniq };
+}
+
+export function parseConstraintsJson(raw) {
+	try {
+		const p = JSON.parse(raw ?? "[]");
+		return Array.isArray(p) ? p.filter((x) => typeof x === "string" && x.trim()) : [];
+	} catch {
+		return [];
+	}
+}
+
+export function splitConstraint(spec) {
+	const text = String(spec ?? "").trim();
+	const idx = text.indexOf(":");
+	return idx >= 0 ? { name: text.slice(0, idx).trim(), arg: text.slice(idx + 1).trim() } : { name: text, arg: "" };
 }
 
 export function parseLocksJson(raw) {
@@ -310,6 +348,8 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 	t.stale = flags.stale;
 	t.locks = parseLocksJson(t.locks_json);
 	delete t.locks_json;
+	t.constraints = parseConstraintsJson(t.constraints_json);
+	delete t.constraints_json;
 	t.checkpoints = parseCheckpointsJson(t.checkpoints_json);
 	delete t.checkpoints_json;
 	t.notify_session = null;

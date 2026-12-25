@@ -20,6 +20,7 @@ export function formatClaimText(result) {
 	if (t.acceptance) lines.push(`acceptance: ${t.acceptance}`);
 	if (t.spec) lines.push("spec:", t.spec);
 	if (Array.isArray(t.locks) && t.locks.length) lines.push(`locks: ${t.locks.map((l) => `${l.resource}:${l.amount}`).join(", ")}`);
+	if (Array.isArray(t.constraints) && t.constraints.length) lines.push(`constraints: ${t.constraints.join(", ")}`);
 	const memberFlag = result.memberId ? ` --member ${result.memberId}` : "";
 	lines.push(`next: taskboard progress/done/heartbeat ${t.id}${memberFlag} --token ${result.token}`);
 	return lines.join("\n");
@@ -56,6 +57,7 @@ export function formatShowText(result) {
 		`role: ${t.role}  level: ${t.level ?? "p2"}  priority: ${t.priority}  attempt: ${t.attempt}/${t.max_attempts}  progress: ${t.progress}%`,
 		`deps: ${t.deps.length ? t.deps.join(",") : "-"}  waiting_on: ${t.waiting_on.length ? t.waiting_on.map((w) => `${w.id}(${w.state})`).join(",") : "-"}`,
 		`locks: ${t.locks.length ? t.locks.map((l) => `${l.resource}:${l.amount}`).join(",") : "-"}`,
+		`constraints: ${Array.isArray(t.constraints) && t.constraints.length ? t.constraints.join(",") : "-"}`,
 	];
 	if (t.due_at) lines.push(`due_at: ${t.due_at}${t.overdue ? " (OVERDUE)" : ""}`);
 	if (t.expires_at) lines.push(`expires_at: ${t.expires_at}${t.stale ? " (STALE)" : ""}`);

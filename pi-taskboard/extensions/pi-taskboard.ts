@@ -46,7 +46,7 @@ export default function (pi: ExtensionAPI) {
 		description:
 			"Mechanical task claim board (SQLite queue): atomic lease claims with fencing tokens, dependency gates, resource mutexes, levels/expiry/archive and pointer files. " +
 			"Any session can create/claim; no orchestrator role. " +
-			"Actions: create/list/show/update/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/config/rotate/index/brief/reap. " +
+			"Actions: create/list/show/update/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
 			"Full usage: `taskboard --help` or `/board`.",
 		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
 		exposure: "deferred",
@@ -73,6 +73,8 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("cancel"),
 				Type.Literal("dep"),
 				Type.Literal("resource"),
+				Type.Literal("probe"),
+				Type.Literal("check"),
 				Type.Literal("config"),
 				Type.Literal("brief"),
 				Type.Literal("reap"),
@@ -94,6 +96,12 @@ export default function (pi: ExtensionAPI) {
 			role: Type.Optional(Type.String({ description: "worker | researcher | reviewer" })),
 			deps: Type.Optional(Type.Array(Type.String(), { description: "create: task ids this task waits for" })),
 			locks: Type.Optional(Type.Array(Type.String(), { description: "create: resource locks key[:amount]" })),
+			constraints: Type.Optional(Type.Array(Type.String(), { description: "create/update: pre-dispatch resource constraints (cpu:8, mem:12G, device[:serial], lockfile:PATH, or registered probe[:arg]); unmet => skipped/not claimed" })),
+			dispatchable: Type.Optional(Type.Boolean({ description: "list: only ready tasks whose resource constraints pass now" })),
+			probeAction: Type.Optional(Type.String({ description: "probe: set | list | rm" })),
+			probeName: Type.Optional(Type.String({ description: "probe: name" })),
+			probeCmd: Type.Optional(Type.String({ description: "probe set: shell command (exit 0=ok, 3/75=busy, else fail-closed; JSON {ok,reason} supported)" })),
+			probeTimeout: Type.Optional(Type.String({ description: "probe set: timeout like 3s / 3000ms" })),
 			priority: Type.Optional(Type.Number()),
 			level: Type.Optional(Type.String({ description: "Task level: p0 | p1 | p2 | p3 (default p2)" })),
 			dueAt: Type.Optional(Type.String({ description: "create/update: due time ISO 8601 or YYYY-MM-DD (or 'none' to clear)" })),
@@ -167,6 +175,7 @@ export default function (pi: ExtensionAPI) {
 								role: params.role,
 								deps: params.deps,
 								locks: params.locks,
+								constraints: params.constraints,
 								priority: params.priority,
 								level: params.level,
 								dueAt: params.dueAt,
@@ -192,6 +201,7 @@ export default function (pi: ExtensionAPI) {
 								role: params.role,
 								level: params.level,
 								ready: params.ready === true,
+								dispatchable: params.dispatchable === true,
 								all: params.all === true,
 								due: params.due === true,
 								stale: params.stale === true,
@@ -213,6 +223,7 @@ export default function (pi: ExtensionAPI) {
 								expiresAt: params.expiresAt,
 								title: params.title,
 								acceptance: params.acceptance,
+								...(params.constraints !== undefined ? { constraints: params.constraints } : {}),
 								actor: identity.owner,
 							},
 							{ env, now },
@@ -251,7 +262,7 @@ export default function (pi: ExtensionAPI) {
 								},
 								{ env, now: Date.now() },
 							);
-							if (result.ok || result.reason !== "no-ready" || Date.now() >= deadline) break;
+							if (result.ok || !["no-ready", "resource-blocked"].includes(result.reason) || Date.now() >= deadline) break;
 							await new Promise((r) => setTimeout(r, 500));
 						}
 						break;
@@ -329,6 +340,17 @@ export default function (pi: ExtensionAPI) {
 							result = core.listResources({ env, now });
 						}
 						break;
+					case "probe": {
+						const scope = { board: params.board, cwd: params.board ? undefined : (params.cwd ?? identity.cwd) };
+						const action = params.probeAction ?? "list";
+						if (action === "set") result = core.setResourceProbe(params.probeName, { ...scope, cmd: params.probeCmd, timeout: params.probeTimeout }, { env, now });
+						else if (action === "rm" || action === "remove") result = core.removeResourceProbe(params.probeName, scope, { env, now });
+						else result = core.listResourceProbes(scope, { env, now });
+						break;
+					}
+					case "check":
+						result = core.checkTask(params.id, { env, now });
+						break;
 					case "config": {
 						const board = params.board || core.boardForCwd(identity.cwd);
 						result = core.setBoardConfig(
@@ -366,6 +388,8 @@ export default function (pi: ExtensionAPI) {
 						: `resource ${result.resource} capacity=${result.capacity}`;
 				else if (params.action === "create") text = `created ${result.task.id} state=${result.task.state} board=${result.task.board}`;
 				else if (["heartbeat"].includes(params.action)) text = `heartbeat ${result.id} attempt=${result.attempt} expires=${result.expiresAt}`;
+				else if (params.action === "probe") text = result.probes ? result.probes.map((p: any) => `${p.name} timeout=${p.timeout_ms}ms cmd=${p.cmd}`).join("\n") || "(no probes)" : result.removed ? `removed probe ${result.removed}` : `probe ${result.probe.name} board=${result.board}`;
+				else if (params.action === "check") text = `ok ${result.task_id} constraints=${result.constraints.map((c: any) => c.spec).join(",") || "-"}`;
 				else if (params.action === "config") text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}`;
 				else if (params.action === "rotate") text = `rotated ${result.count}${result.count ? `: ${result.rotated.join(", ")}` : ""}`;
 				else if (params.action === "index") text = `pointer ${result.file} ${result.changed ? "updated" : "unchanged"}`;

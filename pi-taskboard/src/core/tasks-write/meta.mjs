@@ -7,6 +7,7 @@ import {
 	boardForCwd,
 	parseLevel,
 	parseWhen,
+	parseConstraintSpecs,
 	appendEvent,
 	decorate,
 	requireTask,
@@ -72,7 +73,14 @@ export function updateTask(id, input = {}, opts = {}) {
 					changed.expiresAt = parsed.value;
 				}
 			}
-			if (sets.length === 0) return inputError("invalid-input", "update requires at least one of: level, priority, dueAt, expiresAt, title, acceptance");
+			if (input.constraints !== undefined || input.requires !== undefined) {
+				const parsed = parseConstraintSpecs(input.constraints ?? input.requires);
+				if (parsed.error) return inputError("invalid-constraint", parsed.error);
+				sets.push("constraints_json = ?");
+				args.push(JSON.stringify(parsed.constraints));
+				changed.constraints = parsed.constraints;
+			}
+			if (sets.length === 0) return inputError("invalid-input", "update requires at least one of: level, priority, dueAt, expiresAt, title, acceptance, constraints");
 			sets.push("updated_at = ?", "version = version + 1");
 			args.push(iso(now));
 			db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
