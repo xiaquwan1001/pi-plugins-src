@@ -9,9 +9,9 @@ pi install npm:pi-hub-status
 
 ```
 /hub
-→ hub v0.26.1 · 活会话 1/3 · 监听 0.0.0.0:7009 · TLS 开
+→ hub v<ver> · 活会话 1/3 · 监听 0.0.0.0:7009 · TLS 开
   地址 https://0.0.0.0:7009/
-  运行 12.4 h · 空闲回收 10 min · 写保护 owner · pi 1.9.1
+  运行 12.4 h · 空闲回收 10 min · 写保护 owner · pi <ver>
 ```
 
 hub 没在跑时只有一句提示 + 下一步（`systemctl --user status pi-hub` / `npm i -g pi-hub-server`），不影响会话其它行为。

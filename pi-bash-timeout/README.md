@@ -84,7 +84,7 @@
 
 ## 实测依据
 
-阶段 0（真 pi 1.10.0，隔离临时 agentDir）实测：
+阶段 0（真 pi，隔离临时 agentDir）实测：
 
 1. `pi.on("tool_call")` 对 `bash` 触发且 `event.input` 可变；注入 `timeout: 2` 跑 `sleep` 在 2s 内以 `Command timed out after 2 seconds` 结束，`pgrep` 无残留（原生 `killProcessTree` 杀整个进程组）。
 2. **codemode 不是盲区**：脚本里 `tools.bash({ command })` 会触发嵌套 `tool_call`（`toolCallId="call_.../2"`, `parentToolCallId="call_..."`），注入的 `timeout` 被宿主执行。本包用 `sessionId + toolCallId` 索引因此自动覆盖嵌套调用。
@@ -108,7 +108,7 @@
 - **超时/idle 检测启发式**：`tool_result` 以 `isError` + 文本 `Command timed out after N seconds` 判定墙钟超时；若命令自己 echo 出同样文案且以错误码退出，可能被误判（只多一条提示/审计，不改结果）。idle kill 用输出标记 `[pi-bash-timeout] idle-kill` 判定，命令自行打印同样标记也可能多一条 idle 提示（不改结果、不额外审计）。
 - **codemode 嵌套结果的可见性**：嵌套 `tool_result` 会带提示，但是否呈现给模型取决于 codemode 脚本如何使用嵌套结果；审计与注入本身已覆盖。
 - **用户配置/项目配置**：项目配置信任边界是「只能收紧」；不防同 uid 手改用户配置或 env。
-- **`user_bash` 的 `shellPath`**：取自 `pi.getSettings().shellPath`（1.8.0 `ExtensionAPI` 已暴露 `getSettings()`，返回合并后的全局+项目设置）；旧宿主没有该 API 或 `getSettings()` 抛错时回落宿主默认 shell（不自行读 `settings.json`、不静默改行为）。
+- **`user_bash` 的 `shellPath`**：取自 `pi.getSettings().shellPath`（`ExtensionAPI` 已暴露 `getSettings()`，返回合并后的全局+项目设置）；旧宿主没有该 API 或 `getSettings()` 抛错时回落宿主默认 shell（不自行读 `settings.json`、不静默改行为）。
 - **普通 `inject`（`timeout` 未设）不追加模型可见回执**，只在同会话首次默认注入时给用户一次 `ctx.ui.notify` info；非法值回落仍给模型一行提示。审计不记每次 inject，仅记 `cap` / `long` / `invalid` / `timeout` / `idle-warn` / `idle-kill` / `idle-conflict`。
 
 ## 仍未实现（明确声明）
@@ -139,6 +139,6 @@ python3 build.py --check
 proj-audit --check                # FAIL=0
 ```
 
-npm 名 `pi-bash-timeout-guard@0.2.2`（`pi-bash-timeout` 已被他人占用并已发布且 content 对拍一致）；尚未写入 `~/.pi/agent/settings.json`；试用可用 `pi -e ./pi-bash-timeout` 或 `pi install npm:pi-bash-timeout-guard@0.2.2`。
+npm 名 `pi-bash-timeout-guard`（`pi-bash-timeout` 已被他人占用并已发布且 content 对拍一致）；尚未写入 `~/.pi/agent/settings.json`；试用可用 `pi -e ./pi-bash-timeout` 或 `pi install npm:pi-bash-timeout-guard@latest`。
 
-> 启用前冒烟：阶段 2 的宿主覆盖链路（`session_start` → `pi.registerTool` → `getAllTools()` 后验）已按宿主 1.10.0 源码核对，尚未在真机 `pi -e` 会话里端到端实测；启用前建议先 `pi -e ./pi-bash-timeout` 冒烟并确认无 `bash-idle-conflict` 审计、状态栏无 idle 看门狗常驻状态。
+> 启用前冒烟：阶段 2 的宿主覆盖链路（`session_start` → `pi.registerTool` → `getAllTools()` 后验）已按宿主源码核对，尚未在真机 `pi -e` 会话里端到端实测；启用前建议先 `pi -e ./pi-bash-timeout` 冒烟并确认无 `bash-idle-conflict` 审计、状态栏无 idle 看门狗常驻状态。

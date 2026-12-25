@@ -40,7 +40,7 @@ pi install npm:pi-undo-stack                 # 从 npm 装
 
 ## 与 `/tree`、`/undo`(上游) 的关系
 
-机制与上游 `@inobit/pi-undo` 0.1.3 一脉相承（`navigateTree` + 哨兵 + 草稿守卫），本仓是极简自建：去掉「每轮只能撤一次」的开关、去掉用反射抓宿主 `CustomEditor.actionHandlers` 做 dequeue 的脆弱路径（改为提示用官方快捷键），核心约 160 行。
+机制与上游 `@inobit/pi-undo` 一脉相承（`navigateTree` + 哨兵 + 草稿守卫），本仓是极简自建：去掉「每轮只能撤一次」的开关、去掉用反射抓宿主 `CustomEditor.actionHandlers` 做 dequeue 的脆弱路径（改为提示用官方快捷键），核心约 160 行。
 
 ## 开发
 
