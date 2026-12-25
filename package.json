@@ -42,7 +42,7 @@
     "contract": "node tests/contracts/contract-check.mjs",
     "list:pkgs": "npm query .workspace | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{for(const p of JSON.parse(s))console.log(p.name+'@'+p.version+'  '+p.path)})\""
   },
-  "dependencies": {
-    "mcp-stdio-server": "^0.2.5"
+  "devDependencies": {
+    "mcp-stdio-server": "latest"
   }
 }

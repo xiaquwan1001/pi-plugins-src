@@ -25,7 +25,7 @@ done
 
 [ "$want_main" = 1 ] || exit 0
 
-# 跨项目通用门禁：推 origin/main 前先跑仓根 verify（默认 11 腿，约 15–120s）。
+# 跨项目通用门禁：推 origin/main 前先跑仓根 verify（默认 10 腿，约 15–120s）。
 # 独立逃生：PI_VERIFY_SKIP=1 或 CPG_VERIFY_SKIP=1（只跳 verify，不影响下面的公开快照同步）。
 if [ "${PI_VERIFY_SKIP:-0}" = "1" ] || [ "${CPG_VERIFY_SKIP:-0}" = "1" ]; then
   echo "⚠ PI_VERIFY_SKIP/CPG_VERIFY_SKIP=1：跳过 tools/verify.sh（留痕）" >&2

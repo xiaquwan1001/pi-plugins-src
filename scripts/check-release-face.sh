@@ -41,7 +41,7 @@ SNAPSHOT_REPO="xiaquwan1001/pi-plugins-src"
 SNAPSHOT_BRANCH="main"
 # 27 个 workspace（registry 与根 package.json 的差集由 contract-check C26 与 monorepo 门看，这里只取清单）
 PKGS="$(node -e 'process.stdout.write((require("./package.json").workspaces||[]).join(" "))' 2>/dev/null)"
-[ -n "$PKGS" ] || PKGS="pi-agent-handoff context-meter pi-bash-guard pi-bash-timeout pi-file-write-guard pi-session-integrity pi-mailbox pi-session-registry pi-auto-unified/pi-auto pi-auto-unified/pi-auto-bg pi-auto-unified/pi-auto-timer pi-auto-unified/pi-auto-core pi-auto-unified/pi-auto-lease pi-auto-unified/pi-auto-boot pi-undo web-search pi-reload-queue pi-plugin-kit pi-peer-agent pi-plugins-ecosystem pi-taskboard pi-session-inject pi-source-gate pi-project-rules pi-pool-signal"
+[ -n "$PKGS" ] || PKGS="pi-agent-handoff context-meter pi-bash-guard pi-bash-timeout pi-file-write-guard pi-session-integrity pi-mailbox pi-session-registry pi-auto-unified/pi-auto pi-auto-unified/pi-auto-bg pi-auto-unified/pi-auto-timer pi-auto-unified/pi-auto-core pi-auto-unified/pi-auto-lease pi-auto-unified/pi-auto-boot pi-undo web-search pi-reload-queue pi-plugin-kit pi-peer-agent pi-plugins-ecosystem pi-taskboard pi-session-inject pi-source-gate pi-project-rules pi-pool-signal pi-hub-live-relay pi-last-report"
 
 # row_by_dir <包目录> <列号>：按第 3 列物理路径的 basename 取该行的第 N 列（TSV；注释行与空行跳过）。
 # 为什么不用第 1 列 name：registry 的 name 是**插件名**，多数与目录名不同（context-meter 那行叫

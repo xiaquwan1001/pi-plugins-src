@@ -1,5 +1,6 @@
 # monorepo 根忽略项
 node_modules/
+package-lock.json
 __pycache__/
 *.pyc
 *.tgz

@@ -68,8 +68,7 @@ jobs:
     name: 跨仓契约 gate
     runs-on: ubuntu-latest
     steps:
-      # --no-package-lock：CI 的 npm 与本地版本不同（11.x 会重写 lock 的元数据字段），装一次就把工作树弄脏，
-      # 让 `D:clean` 变假红。依赖图是否与 lock 一致由本地 `npm ci` / `--package-lock-only` 守。
+      # 不保留 package-lock.json：CI 直接 npm install 取当刻解析到的版本。
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -78,7 +77,7 @@ jobs:
       # 放在 always-on 的 contract job 里，就不会出现「选择器坏了但没人发现」的假绿。
       - name: 变更面选择器自测
         run: node scripts/ci-changed.mjs --selftest
-      - run: npm install --no-audit --no-fund --no-package-lock
+      - run: npm install --no-audit --no-fund
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         # 三态：0 全过 / 1 红 / 77 只有诚实 SKIP（如 CI 单仓检出缺邻仓外部包）。
         run: |
@@ -133,7 +132,7 @@ jobs:
           node-version: "24"
       - if: matrix.apt != ''
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
-      - run: npm install --no-audit --no-fund --no-package-lock
+      - run: npm install --no-audit --no-fund
       # TS 面：根 tsconfig.json 一次覆盖所有带 .ts 的包（per-pkg tsconfig 只改 include，见各包 typecheck script）。
       - name: typecheck（根 tsconfig 覆盖全部 .ts）
         run: npm run typecheck
