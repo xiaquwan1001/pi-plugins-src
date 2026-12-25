@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.41 — 2026-12-25（catalog 收录 pi-last-report）
+
+- `catalog.json` 增 `pi-last-report`（tool/optional/cli，requires `pi-plugin-kit`）；`status.test.mjs` optional tier 期望同步。
+- `pi-plugin-kit` registry 消费包计数 19 → 20。
+
 ## 0.3.40 — 2026-12-24（catalog 收录 pi-hub-live-relay）
 
 - `catalog.json` 增 `pi-hub-live-relay`（plugin/optional/extension，requires `pi-plugin-kit`）；`pi-bash-timeout-guard` 的 requires 去掉 `pi-auto-core`（审计原语已迁入 kit）。
