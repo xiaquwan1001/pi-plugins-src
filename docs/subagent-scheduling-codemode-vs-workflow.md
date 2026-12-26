@@ -1,0 +1,63 @@
+# 用 pi-subagents 排布调度顺序：codemode 沙箱 vs workflow 脚本
+
+> 记录日期：2026-12-26。结论基于本机安装的 pi-subagents（`~/.pi/agent/git/github.com/nicobailon/pi-subagents`，docs/workflows.md、docs/tool-reference.md、src/extension/typed-tools.ts）。
+> 升级 pi-subagents 后若行为存疑，按文末「复核方法」再验一次。
+
+## 一句话结论
+
+想「用 code mode 排布调度顺序、串行等待条件、不借助 pi-taskboard」：**把编排逻辑写进 `subagent_workflow` 的 workflow 脚本，而不是写在 codemode 脚本里**。
+codemode 只能负责一次调用发起 / 汇总 runIds；它不是编排循环。
+
+## codemode 沙箱的能力边界（已实测 + 源码确认）
+
+- 从 codemode 脚本发起的 `subagent` / `subagent_workflow` launch **强制 async**；传 `async: false` 被拒绝：
+  `subagent_workflow launches from a codemode script must be async: omit async or pass async:true...`
+  （例外：`validate: true` 的纯校验调用不触发该校验）
+  源码：`src/extension/typed-tools.ts` 的 `scriptRequest()`，`request.async === false` 分支。
+- `subagent_wait` 是唯一**禁止** codemode 脚本调用的工具（docs/tool-reference.md 顶部规则）。
+- 脚本内无 fs、shell、network、timer：不能 sleep、不能轮询外部条件。
+- `tools.subagent_workflow({ script })` 返回 `{ runIds, background, text }` 后脚本就结束（后台跑，完成唤醒会话）。
+- 因此「`await tools.subagent(...)` 再按结果 launch 下一步」在 codemode 里走不通。
+
+## 能编排的地方：workflow 脚本（`subagent_workflow` 的 script / file）
+
+脚本是宿主侧独立 JS 编排层（Node 权限受限进程 / Bun worker，无 fs/shell/host globals），支持：
+
+| 能力 | 写法 |
+|---|---|
+| 串行等待 | `const a = await runs.run("scan", { agent, task });` 再启动下一步 |
+| 并行 fanout | `await runs.all([{key, agent, task}, ...])`（有序数组，不是 key map） |
+| 多条串行 lane | `await runs.lanes([{ key, stages: [...] }, ...])` |
+| 条件分支/重试 | 普通 `if` / `for` / 递归/循环（避免嵌套 `async` 箭头/方法，用普通函数返回 `runs.run(...)` 或 Promise 链） |
+| 滚动调度 | `Promise.race` 先完成者 + `runs.steer(key, msg)` + `Promise.all` 收尾 |
+| 结构化判定 | 子 agent 传 `outputSchema`，脚本读 `result.structuredOutput` |
+| 命令型 gate | `gate: { command, output: "json" }`：子 agent 结束后在 Pi 侧跑该命令，JSON stdout 进 `structuredOutput` 供分支 |
+| 预算/超时 | `options.toolBudget`、`usageBudget`、`timeoutMs` |
+
+**条件来源限制**：脚本自己读不到文件、跑不了 shell、联网不了；判定只能来自
+1. 子 agent 的 `output` / `structuredOutput`；
+2. `gate` 命令的 JSON 输出（跑一次，不是轮询）；
+3. 父会话在 workflow 之间决策，或用 `subagent_schedule`（`+10m` 等）延迟触发；
+4. 若真需要等外部状态（CI、文件出现），让子 agent（有 bash）去等，或拆多段 workflow / schedule。
+
+**父会话发起的调用**（非 codemode）可用 `async: false` 阻塞等结果；codemode 内只能异步，完成靠唤醒或后续 `subagent_status`。
+
+## 与 pi-taskboard 的分界
+
+| 需求 | 选 workflow 脚本 | 选 taskboard |
+|---|---|---|
+| 单会话内串行等待前置结果、条件分支、并行 fanout、重试、lane | ✅ | 过重 |
+| 跨会话 / 跨 agent 共享领取、持久化进度、多写者协作 | ❌（单父会话、内存中、一次性） | ✅ |
+| 中断后续跑 | 仅靠 resume（24h 内同会话 / `options.reuseFrom`） | ✅ 持久化 |
+| 人工门 / 跨天等待 | 需 schedule 或拆段 | ✅ 适合 |
+
+## 复核方法
+
+```ts
+// codemode 里验证 async:false 仍被拒（应抛错）
+await tools.subagent_workflow({ script: "return 1;", async: false })
+// validate:true 不走 launch 校验，会返回 { ok: true }
+await tools.subagent_workflow({ script: "return 1;", validate: true, async: false })
+```
+
+另见上游文档（本机）：`~/.pi/agent/git/github.com/nicobailon/pi-subagents/docs/workflows.md`、`docs/tool-reference.md`。
