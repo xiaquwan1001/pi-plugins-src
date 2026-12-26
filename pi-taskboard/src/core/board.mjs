@@ -19,6 +19,7 @@ import {
 	decorateMember,
 	hasMembers,
 	boardEnabled,
+	parseSpawnCooldown,
 } from "./state.mjs";
 import { isPiNativePointerTarget } from "../pointer.mjs";
 import { refreshPointers } from "./tx.mjs";
@@ -42,6 +43,20 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 					"INSERT INTO board_config(board, enabled) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET enabled = excluded.enabled",
 				).run(board, input.enabled ? 1 : 0);
 			}
+			if (input.autoDispatch !== undefined || input.auto_dispatch !== undefined) {
+				const raw = input.autoDispatch ?? input.auto_dispatch;
+				let enabled;
+				if (typeof raw === "boolean") enabled = raw;
+				else {
+					const text = String(raw ?? "").trim().toLowerCase();
+					if (["on", "true", "1", "yes"].includes(text)) enabled = true;
+					else if (["off", "false", "0", "no"].includes(text)) enabled = false;
+					else return inputError("invalid-auto-dispatch", "autoDispatch must be on|off (or true|false)");
+				}
+				db.prepare(
+					"INSERT INTO board_config(board, auto_dispatch) VALUES (?, ?) ON CONFLICT(board) DO UPDATE SET auto_dispatch = excluded.auto_dispatch",
+				).run(board, enabled ? 1 : 0);
+			}
 			if (input.pointerFile !== undefined || input.pointer_file !== undefined) {
 				const raw = input.pointerFile ?? input.pointer_file;
 				const file = raw === null || raw === "" || String(raw).trim().toLowerCase() === "none" ? null : path.resolve(String(raw));
@@ -53,13 +68,32 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 				).run(board, file);
 			}
 			const row = db.prepare("SELECT * FROM board_config WHERE board = ?").get(board);
-			return { ok: true, board, config: row ? { ...row } : { board, max_parallel: 0, enabled: 1, pointer_file: null } };
+			return {
+				ok: true,
+				board,
+				config: row ? { ...row } : { board, max_parallel: 0, enabled: 1, pointer_file: null, auto_dispatch: 0 },
+			};
 		});
 		if (result && result.ok !== false) {
 			const pointerChanged = input.pointerFile !== undefined || input.pointer_file !== undefined;
 			refreshPointers(db, env, now, { board, create: pointerChanged });
 		}
 		return result;
+	} finally {
+		if (own) db.close();
+	}
+}
+
+/** 读取 board 的 auto_dispatch 开关（缺省关；旧库列缺省 0）。 */
+export function boardAutoDispatch(board, opts = {}) {
+	const env = opts.env ?? process.env;
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		return withRead(db, () => {
+			const row = db.prepare("SELECT auto_dispatch FROM board_config WHERE board = ?").get(board);
+			return Number(row?.auto_dispatch ?? 0) === 1;
+		});
 	} finally {
 		if (own) db.close();
 	}
@@ -148,6 +182,7 @@ export function brief(opts = {}) {
 						r.state === "todo" &&
 						!hasMembers(db, r.id) &&
 						waitingOn(db, r.id).length === 0 &&
+						!parseSpawnCooldown(r.queue_reason, now) &&
 						!(r.expires_at && r.expires_at <= nowIso),
 				)
 				.sort((a, b) => Number(b.priority) - Number(a.priority) || (LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level)) || Number(a.seq) - Number(b.seq));
@@ -182,6 +217,18 @@ export function brief(opts = {}) {
 			const overdue = active.filter((r) => notTerminal(r) && r.due_at && r.due_at <= nowIso);
 			const stale = active.filter((r) => notTerminal(r) && r.expires_at && r.expires_at <= nowIso);
 			const blockedRows = active.filter((r) => r.state === "blocked");
+			const queued = [];
+			for (const r of active) {
+				if (TERMINAL.has(r.state) || r.state === "new" || r.state === "blocked" || hasMembers(db, r.id)) continue;
+				let reason = null;
+				if (r.state === "reserved") reason = "reserved";
+				else if (r.queue_reason) reason = String(r.queue_reason);
+				else if (waitingOn(db, r.id).length > 0) reason = "deps-unmet";
+				else if (r.expires_at && r.expires_at <= nowIso) reason = "stale";
+				if (!reason) continue;
+				queued.push({ id: r.id, state: r.state, reason, queue_reason: r.queue_reason ?? null, title: r.title });
+			}
+			queued.sort((a, b) => String(a.id).localeCompare(String(b.id)));
 			const archived = rows.length - active.length;
 			const parts = STATES.filter((s) => counts[s]).map((s) => `${s}=${counts[s]}`);
 			const total = active.length;
@@ -189,7 +236,7 @@ export function brief(opts = {}) {
 			const line =
 				`taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyCount}` +
 				`${nextTask ? ` next=${nextTask.id}` : ""}` +
-				` overdue=${overdue.length} stale=${stale.length} blocked=${blockedRows.length} archived=${archived}`;
+				` overdue=${overdue.length} stale=${stale.length} blocked=${blockedRows.length} queued=${queued.length} archived=${archived}`;
 			return {
 				ok: true,
 				line,
@@ -208,6 +255,7 @@ export function brief(opts = {}) {
 					: null,
 				overdue: overdue.map((r) => ({ id: r.id, due_at: r.due_at, level: r.level, title: r.title })),
 				stale: stale.map((r) => ({ id: r.id, expires_at: r.expires_at, level: r.level, title: r.title })),
+				queued,
 				blocked: blockedRows.map((r) => ({ id: r.id, needs: r.needs, title: r.title })),
 				active: active
 					.filter(notTerminal)
@@ -223,6 +271,7 @@ export function brief(opts = {}) {
 							progress: r.progress ?? 0,
 							progress_note: r.progress_note ?? null,
 							attempt: r.attempt ?? 0,
+							queue_reason: r.queue_reason ?? null,
 							last_error: r.last_error ?? null,
 							needs: r.needs ?? null,
 							checkpoints: parseCheckpointsJson(r.checkpoints_json),

@@ -1,28 +1,30 @@
 # pi-taskboard
 
-**机械任务领取栏（项目内事务驱动）**：用 SQLite 单一真源 + 原子领取租约（fencing token）+ 依赖门 + 命名资源互斥锁来管理当前项目任务。
+**机械任务队列 + 派发器（项目内事务驱动）**：用 SQLite 单一真源 + push dispatch（预留/租约 fencing token）+ 依赖门 + 命名资源互斥锁来管理当前项目任务。
 
 - 仅作用于当前项目：任务板按 `cwd` 推导 board，不提供跨项目派发/调度，不提供跨仓库成员槽，不安装任何 systemd timer/service。
 - 无后台定时器：所有状态变化都由显式事务动作（create/claim/progress/done/update/rotate/reap…）驱动；定时/唤醒交给 pi-auto 与其他插件。
-- 既有状态根（`<agentDir>/state/taskboard/board.db`）与 schema v6 保持兼容。
+- 既有状态根（`<agentDir>/state/taskboard/board.db`）与 schema v9 保持兼容（v7→v9 纯增量迁移，旧任务/旧 lease 可读）。
 
 ## 入口
 
 | 入口 | 说明 |
 |---|---|
-| 工具 `taskboard` | `exposure:"deferred"` + namespace：`create / list / show / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap / update` |
+| 工具 `taskboard` | `exposure:"deferred"` + namespace：`create / list / show / dispatch / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap / update` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
 | CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出。退出码 `0` 成功 / `1` 指针漂移（仅 `index --check`）/ `2` 输入非法 / `3` 前置不满足 / `4` 存储或环境不可用 |
 
 ## 核心语义
 
-- **状态机**：`new`（待分拣）→ `todo` → `doing` → `done` / `failed` / `blocked` / `cancelled`；`release` / 租约回收 / `block` / `unblock` / `retry` 按表回退（旧库的 `reserved` 行仍可按 legacy 状态读取）。
+- **状态机**：`new`（待分拣）→ `todo` → `reserved`（dispatch 预留）→ `doing` → `done` / `failed` / `blocked` / `cancelled`；`release` / 租约回收 / `block` / `unblock` / `retry` 按表回退（旧库的 `reserved` 行仍可按 legacy 状态读取）。
 - **可领取**：`state=todo` 且所有 `depends_on` 均 `done` 且未 stale；`claim --cwd` 按 `(priority DESC, level ASC, seq ASC)` 选第一个满足的。
-- **原子与 fencing**：每次 claim 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。
+- **原子与 fencing**：每次 claim / dispatch reservation 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`（读模型不回显 token/last_token）；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。
 - **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展在当前会话每次调用 `taskboard` 前自动续本会话租约；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
+- **Push 派发（dispatch，主路径）**：`todo` 且 deps 完成、未 stale、无 spawn cooldown、锁可用、约束通过、并发槽可用时，`dispatch` 机械选任务（`priority DESC, level ASC, seq ASC`）→ 事务 reservation（`attempt+1`、随机 token、锁、`dispatch.reserved`）→ 落 brief 到 `<stateRoot>/briefs/<taskId>-a<attempt>.md` → 事务外拉起 worker：默认 `auto` = **headless** 本地独立 `pi -p` 进程（`--session-id` 为 `run_id`、`--name taskboard:<id>:a<n>`、`@brief` 注入正文、detached、日志 `<stateRoot>/logs/<id>-a<n>.log`，注入 `PI_TASKBOARD_TASK_ID/ATTEMPT/TOKEN/RUN_ID/WORKER` 且不依赖 pi-subagents / pi-hub；可用 `PI_TASKBOARD_PI_BIN` 指定 pi），另支持 `peer`（`pi-peer-agent` + hub）与显式 `subagent`（`ctx.executeTool("subagent", {agent, task, label, cwd, async:true})`）→ 成功转 `doing` 并记录 lease `transport/run_id/agent/brief_path/dispatch_state/log_path`；headless 路径同时把 lease `pid/proc_start/host/session_id` 记成 worker 进程（死进程在 5s 宽限后由 reap 按 `pid-gone` 回收）；非重试失败 `failed`（释放锁/lease），可重试失败回 `todo` + `queue_reason=spawn:<reason>@<until>` cooldown，未知/超时保持 `reserved`（`dispatch_state=unknown`）到 TTL 等 reap，绝不重复拉起。worker 启动时已拿到 `TASK_ID/ATTEMPT/TOKEN`，直接用派发 token 执行 `progress/note/done/fail/block`（`progress/note` 顺带续租），**不再 claim / claim --wait**；`claim`/`claim --wait` 保留为手动 fallback。`reserved` 预留过期按 cooldown 回 `todo`（attempt 用尽则 `failed`）并释放锁；`doing` 租约过期按 `lease-expired` 重试或终态 `failed`。`show` 展示 `task.dispatch`（无 token，含 log_path）；`list --dispatchable` 输出 `queue_reason`/`constraint_check`；`brief` 提供 `queued` 原因摘要。
+- **自动补槽**：`auto_dispatch` 默认 **关**；`config <board> --auto-dispatch on` 打开后，工具写操作（`create/promote/unblock/retry/release/done/fail/cancel/update`）成功提交后会调用一次 dispatch 补满空闲槽（不再要求 ctx 有 `executeTool`：默认 headless 本地进程）。`dispatchProvider` 缺省 `auto`（优先 headless → 次选 `subagent` 工具面 → 最后 `peer`）；CLI `dispatch` 默认 `auto`/headless，`--transport subagent` 在无 `executeTool` 时明确报错，`--transport peer` 走 `pi-peer-agent`。
 - **doing 任务收口（token 丢失/子会话退出）**：`done <id> --force`（仍执行 `--gate pass` 的验收/证据/摘要门禁）与 `fail <id> --force` 可无 token 直接收口 doing 任务并释放 lease/locks（event 记 `forced` + 前 lease owner/session）；`claim <id> --force` 接管 doing 任务并重发 token（旧 token 立即失效，attempt+1，锁原样重绑；成员槽 `--member` 同理）；`release <id> --force` 把 doing 退回 todo（保留 attempt）；`retry <id> --force` 重置为 todo（attempt=0，清进度/结果）。无 `--force` 时各动作仍严格拒绝 doing/错 token。
 - **资源互斥**：`create --lock key[:amount]`；`resource set <key> <capacity>` 设容量；claim 事务内校验并加锁，release/终态/回收时随 lease 一起删除。
-- **资源约束（派发前预检）**：`create/update --require resource[:arg]` 声明可选约束（`cpu:8`、`mem:12G`、`device[:serial]`、`lockfile:PATH` 或按 board 注册的 `probe`）；claim 时检测不通过就跳过该任务（自动领取）或返回 exit 3 `resource-blocked`（显式领取），避免 worker 接到任务后干等。`probe set/list/rm` 注册仓内探针（exit 0=可用、3/75=忙、其余 fail-closed；stdout JSON `{ok,reason}` 可选），`check <id>` 单任务预检，`list --dispatchable` 过滤当前可派发任务；`--force` 可越权。详见 `docs/RESOURCE-CONSTRAINTS.md`。
+- **资源约束（派发前预检）**：`create/update --require resource[:arg]` 声明可选约束（`cpu:8`、`mem:12G`、`device[:serial]`、`lockfile:PATH` 或按 board 注册的 `probe`）；dispatch/claim 时检测不通过就跳过该任务（自动派发/自动领取，记 `queue_reason=resource-blocked`）或返回 exit 3 `resource-blocked`（显式领取），避免 worker 接到任务后干等。`probe set/list/rm` 注册仓内探针（exit 0=可用、3/75=忙、其余 fail-closed；stdout JSON `{ok,reason}` 可选），`check <id>` 单任务预检，`list --dispatchable` 过滤当前可派发任务；`--force` 可越权。详见 `docs/RESOURCE-CONSTRAINTS.md`。
 - **并发上限**：板级 `max_parallel`（缺省 0 = 不限制；`config <board> --max-parallel N`）、全局 `PI_TASKBOARD_MAX_PARALLEL`；`--force` 可越权并留 event。
 - **任务等级**：`p0 > p1 > p2(默认) > p3`；排序 = `priority DESC, level ASC, seq ASC`；`list --level pN` 过滤。
 - **时效性**：`due_at` / `expires_at` 支持 ISO 8601 或 `YYYY-MM-DD`（UTC 00:00）；`due_at <= now` ⇒ `overdue`（只标记）；`expires_at <= now` ⇒ `stale`（`ready=false`，自动 claim 跳过；`--force` 可越权）；`update --expires-at` 续期。
@@ -42,7 +44,9 @@ taskboard create "修 X" --cwd . --acceptance "npm test rc=0" --spec-file brief.
 taskboard list [--cwd .] [--ready] [--dispatchable] [--state S] [--all] [--level pN] [--due|--overdue] [--stale] [--archived] [--json]
 taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...
 taskboard show <id> [--json]
-taskboard claim [--cwd .] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]
+taskboard dispatch [--cwd .|--board B] [--limit N] [--dry-run] [--transport headless|peer|subagent|auto] [--json]
+taskboard config <board> --auto-dispatch on|off           # 打开写后自动补槽（默认 off）
+taskboard claim [<id>] [--board B|--cwd DIR] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]   # 手动 fallback；worker 不使用
 taskboard heartbeat <id> --token T [--ttl 30m]
 taskboard progress <id> --token T --percent 40 --note "跑了一半"
 taskboard progress <id> --token T --checkpoints '[{"id":"k0","title":"读规格","status":"done"}]'
@@ -54,7 +58,7 @@ taskboard dep add|rm <id> <depId>
 taskboard resource set <key> <capacity> ; taskboard resource list
 taskboard probe set <name> --cmd '<shell>' [--timeout 3s] ; taskboard probe list ; taskboard probe rm <name>
 taskboard check <id>
-taskboard config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none
+taskboard config <board> --max-parallel N | --enabled|--disabled | --auto-dispatch on|off | --pointer-file F|none
 taskboard rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]
 taskboard index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]
 taskboard run --cwd . -- <cmd...>                # claim→注入 TASK_ID/TASK_ATTEMPT/TASK_TOKEN→跑→done/fail
@@ -69,7 +73,13 @@ taskboard reap ; taskboard brief [--board B]
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_TASKBOARD_STATE` | `<agentDir>/state/taskboard` | 状态根（`board.db`） |
-| `PI_TASKBOARD_MAX_PARALLEL` | `0`（不限制） | 全局并发上限（含 doing；跨板，claim 约束） |
+| `PI_TASKBOARD_MAX_PARALLEL` | `0`（不限制） | 全局并发上限（含 doing+reserved；跨板，claim/dispatch 约束） |
+| `PI_TASKBOARD_RESERVATION_TTL_MS` | `300000`（5m） | dispatch reservation lease TTL（`dispatch_state=reserved/unknown`） |
+| `PI_TASKBOARD_SPAWN_COOLDOWN_MS` | `60000`（60s） | spawn 失败/预留过期回 todo 的 cooldown（`queue_reason=spawn:<reason>@<epochMs>`） |
+| `PI_TASKBOARD_DISPATCH_LIMIT` | `0`（剩余并发槽） | 单次 dispatch 最多尝试派发的任务数 |
+| `PI_TASKBOARD_SPAWN_TIMEOUT_MS` | `30000` | 单次 transport spawn 超时（超时按未知态保持 reserved） |
+| `PI_TASKBOARD_PI_BIN` | `pi`（PATH → `<agentDir>/bin/pi`） | headless transport 启动的 pi 二进制路径（兼容 `PI_PI_BIN`） |
+| `PI_TASKBOARD_PEER_AGENT_BIN` | `pi-peer-agent` | peer transport 调用的 CLI 路径（兼容 `PI_ORCH_PEER_AGENT_BIN`） |
 | `PI_TASKBOARD_BUILD_SLOT_BIN` / `PI_TASKBOARD_MEM_SLOT_BIN` / `PI_TASKBOARD_DEV_LEASE_BIN` | `build-slot` / `mem-slot` / `dev-lease` | 内置 `cpu:` / `mem:` / `device:` 约束探针调用的二进制路径 |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知出口 CLI |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时 |
@@ -81,7 +91,7 @@ taskboard reap ; taskboard brief [--board B]
 ## 前置与安装
 
 - 需要 Node ≥22.19（`node:sqlite`；WAL 模式）。
-- 不依赖 systemd timer、不依赖 pi-peer-agent、不跨项目拉起会话；所有调度/定时/唤醒由 pi-auto 与其他插件负责。
+- 不依赖 systemd timer、不依赖 pi-subagents、不默认依赖 pi-peer-agent/hub、不跨项目拉起会话；headless worker 只需本机 `pi` CLI（日志与 brief 都在 `<stateRoot>`）。所有调度/定时/唤醒由 pi-auto 与其他插件负责。
 
 ## 测试
 
@@ -95,4 +105,6 @@ npm run typecheck -w pi-taskboard
 - 跨机共享 DB / NFS 上的 SQLite 锁不可靠 ⇒ 仅单机。
 - 数据库 token 是协作式 fencing，不是访问控制；本机同用户任意进程可读 `board.db`。
 - 通知/回调都是可丢旁路；需要强投递保证时以 `taskboard show`/DB 为准。
+- 自动派发默认关闭：必须按 board 显式 `config <board> --auto-dispatch on`；本批只派发单方任务（带成员槽的任务不自动派发）。
+- 本包不常驻 dispatcher：headless worker 结束会自行 `done/fail/block`，未收口任务靠租约 TTL/worker pid-gone reap；补槽由发起会话调用 `taskboard dispatch` 或下一次写操作自动触发。
 - 任务板不内置任何定时器或后台进程；租约过期/任务归档只在显式事务动作读写时落账。

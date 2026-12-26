@@ -2,11 +2,11 @@
 
 ## 为什么
 
-任务被 `claim` 派发后，worker 在任务体内直接跑 `dev-lease run --wait` / `build-slot take` / `cargo_q` / `capture_q` 时，
+任务被 `dispatch`（push 主路径，或手动 `claim` fallback）派发后，worker 在任务体内直接跑 `dev-lease run --wait` / `build-slot take` / `cargo_q` / `capture_q` 时，
 资源被别人占用就只能干等（占着租约、占着并发槽）。任务板需要一层**派发前预检**：
-把「这个任务需要哪些受限资源」声明成可选项，`claim` 时检测不通过就**不派发**：
+把「这个任务需要哪些受限资源」声明成可选项，`dispatch` / `claim` 时检测不通过就**不派发**：
 
-- 自动领取（`claim --cwd/--board`）：跳过约束不满足的任务，继续找下一个可派发任务；
+- 自动派发（`dispatch`，以及手动 `claim --cwd/--board`）：跳过约束不满足的任务（留在 `todo` 并记 `queue_reason=resource-blocked`），继续找下一个可派发任务；
 - 显式领取（`claim <id>` / `claim <id> --member`）：返回 `resource-blocked`（exit 3）并带探测明细；
 - `list --dispatchable` / `check <id>`：只读预检，给调度方/父会话用。
 
@@ -81,10 +81,11 @@ taskboard probe rm cargo --cwd .
 
 ### 4. 派发/查询语义
 
+- `dispatch`：候选逐个评约束（同一 dispatch 内按 `(board, cwd, spec)` 缓存），不通过则跳过并留在 `todo` + `queue_reason=resource-blocked`（不写 lease/lock）；单方任务派发，成员槽任务不自动派发。
 - `claim --cwd/--board`（含成员槽自动发现）：逐个候选评约束，不通过的跳过并留在 `todo`（不写 lease/lock）；
   若最终全被资源约束挡住，返回 `resource-blocked` + `blocked[]` 明细（而不是 `no-ready`）。
 - `claim <id>` / `claim <id> --member <m>`：约束不满足返回 `resource-blocked`（exit 3）+ `constraints[]` 明细。
 - `--force`：显式越权跳过约束预检（与 stale/capacity 的 force 语义一致）。
 - `check <id>`：对单任务求值，满足 exit 0，不满足 exit 3 `resource-blocked`。
-- `list --dispatchable`：只返回 ready 且当前约束全通过的任务（附 `constraint_check`）。
+- `list --dispatchable`：只返回 ready、无活跃 spawn cooldown、锁可用且当前约束全通过的任务（附 `queue_reason` 与 `constraint_check`）。
 - 单次 claim 内按 `(board, task.cwd, spec)` 缓存同一条约束的探测结果，避免多候选重复调用。

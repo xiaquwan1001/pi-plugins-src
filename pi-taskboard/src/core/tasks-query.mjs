@@ -10,6 +10,9 @@ import {
 	decorate,
 	boardEnabled,
 	safeJson,
+	parseSpawnCooldown,
+	locksAvailable,
+	parseLocksJson,
 } from "./state.mjs";
 import { checkTaskConstraints } from "./constraints.mjs";
 
@@ -83,7 +86,11 @@ export function listTasks(filter = {}, opts = {}) {
 				const out = [];
 				for (const t of tasks) {
 					if (!t.ready || !boardEnabled(db, t.board)) continue;
+					if (parseSpawnCooldown(t.queue_reason, now)) continue;
 					const row = rows.find((r) => r.id === t.id);
+					const lockCheck = locksAvailable(db, parseLocksJson(row?.locks_json));
+					t.locks_available = lockCheck.ok;
+					if (!lockCheck.ok) continue;
 					const check = checkTaskConstraints(db, row, { env, cache });
 					t.constraint_check = check;
 					if (check.ok) out.push(t);

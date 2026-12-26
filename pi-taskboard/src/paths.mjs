@@ -31,6 +31,10 @@ export function briefsDir(env = process.env) {
 	return path.join(stateRoot(env), "briefs");
 }
 
+export function logsDir(env = process.env) {
+	return path.join(stateRoot(env), "logs");
+}
+
 export function ensureStateRoot(env = process.env) {
 	const dir = stateRoot(env);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

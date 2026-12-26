@@ -34,6 +34,8 @@ export const LIMITS = {
 	membersMax: 8,
 };
 export const DEFAULT_TTL_SEC = 30 * 60;
+export const DEFAULT_RESERVATION_TTL_MS = 5 * 60 * 1000;
+export const DEFAULT_SPAWN_COOLDOWN_MS = 60 * 1000;
 const RESERVATION_TTL_SEC = 5 * 60;
 const DEAD_PID_GRACE_MS = 5000;
 // 0 = 不限制（默认）；正数才启用全局并发上限。
@@ -352,6 +354,8 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 	delete t.constraints_json;
 	t.checkpoints = parseCheckpointsJson(t.checkpoints_json);
 	delete t.checkpoints_json;
+	// token 只在 claim/派发返回面按需给出；读模型（show/list/brief）永不回显 last_token。
+	delete t.last_token;
 	t.notify_session = null;
 	t.notify_label = null;
 	if (row.id) {
@@ -388,6 +392,17 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 		if (lease) {
 			const { token, ...withoutToken } = lease;
 			t.lease = withToken ? lease : withoutToken;
+			if (lease.transport || lease.run_id || lease.agent || lease.brief_path || lease.dispatch_state || lease.spawn_error || lease.log_path) {
+				t.dispatch = {
+					transport: lease.transport ?? null,
+					run_id: lease.run_id ?? null,
+					agent: lease.agent ?? null,
+					brief_path: lease.brief_path ?? null,
+					dispatch_state: lease.dispatch_state ?? null,
+					spawn_error: lease.spawn_error ?? null,
+					log_path: lease.log_path ?? null,
+				};
+			}
 		}
 	}
 	return t;
@@ -464,6 +479,55 @@ export function boardMaxParallel(db, board) {
 export function boardEnabled(db, board) {
 	const row = db.prepare("SELECT enabled FROM board_config WHERE board = ?").get(board);
 	return row ? Number(row.enabled) === 1 : true;
+}
+
+function intEnvMs(env, key, fallback) {
+	const raw = env?.[key];
+	if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+	const n = Number(raw);
+	if (!Number.isFinite(n)) return fallback;
+	return Math.max(0, Math.floor(n));
+}
+
+export function reservationTtlMs(env) {
+	const n = intEnvMs(env, "PI_TASKBOARD_RESERVATION_TTL_MS", DEFAULT_RESERVATION_TTL_MS);
+	return n > 0 ? n : DEFAULT_RESERVATION_TTL_MS;
+}
+
+export function spawnCooldownMs(env) {
+	return intEnvMs(env, "PI_TASKBOARD_SPAWN_COOLDOWN_MS", DEFAULT_SPAWN_COOLDOWN_MS);
+}
+
+export function dispatchLimit(env) {
+	const raw = env?.PI_TASKBOARD_DISPATCH_LIMIT;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return 0;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 0 ? n : 0;
+}
+
+/** queue_reason 形如 spawn:<reason>@<epochMs>：未到期返回 cooldown 信息，否则 null。 */
+export function parseSpawnCooldown(queueReason, now = Date.now()) {
+	const m = /^spawn:([^@]+)@(\d+)$/.exec(String(queueReason ?? ""));
+	if (!m) return null;
+	const until = Number(m[2]);
+	if (!Number.isFinite(until) || now >= until) return null;
+	return { reason: m[1], until };
+}
+
+/** 派发槽位读数：板级/全局 max_parallel 与当前 active=doing+reserved（含成员槽），remaining 为两者较小值。 */
+export function dispatchSlots(db, env, board) {
+	const counts = activeCounts(db, board, null);
+	const boardMax = boardMaxParallel(db, board);
+	const globalMax = globalMaxParallel(env);
+	const boardRemaining = boardMax > 0 ? Math.max(0, boardMax - counts.board) : Number.POSITIVE_INFINITY;
+	const globalRemaining = globalMax > 0 ? Math.max(0, globalMax - counts.global) : Number.POSITIVE_INFINITY;
+	return {
+		boardMax,
+		globalMax,
+		activeBoard: counts.board,
+		activeGlobal: counts.global,
+		remaining: Math.min(boardRemaining, globalRemaining),
+	};
 }
 
 function globalMaxParallel(env) {

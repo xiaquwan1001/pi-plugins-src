@@ -36,6 +36,7 @@ export function formatListText(result) {
 			t.stale ? "STALE" : null,
 			t.archived ? "ARCHIVED" : null,
 			t.state === "done" && t.gate === "unverified" ? "UNVERIFIED" : null,
+			t.queue_reason ? `queued:${t.queue_reason}` : null,
 			!TERMINAL.has(t.state) && !String(t.acceptance ?? "").trim() ? "NO_ACCEPTANCE" : null,
 			t.is_multi ? `members ${t.members_done}/${t.members_total}` : null,
 		]
@@ -73,6 +74,12 @@ export function formatShowText(result) {
 		}
 	}
 	if (t.lease) lines.push(`lease: ${t.lease.owner ?? "?"} session=${t.lease.session_id ?? "-"} pid=${t.lease.pid ?? "-"} expires=${t.lease.expires_at}`);
+	if (t.dispatch) {
+		lines.push(
+			`dispatch: state=${t.dispatch.dispatch_state ?? "-"} transport=${t.dispatch.transport ?? "-"} run_id=${t.dispatch.run_id ?? "-"} agent=${t.dispatch.agent ?? "-"}${t.dispatch.brief_path ? ` brief_path=${t.dispatch.brief_path}` : ""}${t.dispatch.log_path ? ` log_path=${t.dispatch.log_path}` : ""}`,
+		);
+		if (t.dispatch.spawn_error) lines.push(`spawn_error: ${t.dispatch.spawn_error}`);
+	}
 	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);
 	if (t.queue_reason) lines.push(`queue_reason: ${t.queue_reason}`);
 	if (t.needs) lines.push(`needs: ${t.needs}`);
@@ -96,3 +103,26 @@ export function formatResultText(result) {
 	return `${result.task.state} ${result.task.id} attempt=${result.task.attempt}${member}${result.idempotent_replay ? " (replay)" : ""}`;
 }
 
+
+export function formatDispatchText(result) {
+	if (!result.ok) return `${result.reason}: ${result.message}`;
+	const lines = [
+		`dispatch board=${result.board} transport=${result.transport ?? "-"}${result.dryRun ? " (dry-run)" : ""} dispatched=${result.dispatched?.length ?? 0} queued=${result.queued?.length ?? 0} failed=${result.failed?.length ?? 0} skipped=${result.skipped?.length ?? 0}`,
+	];
+	for (const d of result.dispatched ?? []) {
+		lines.push(`  dispatched ${d.taskId} attempt=${d.attempt} transport=${d.transport ?? "-"} run=${d.runId ?? "-"} agent=${d.agent ?? "-"}`);
+	}
+	for (const q of result.queued ?? []) {
+		lines.push(`  queued ${q.taskId} reason=${q.reason}${q.queue_reason ? ` queue_reason=${q.queue_reason}` : ""}`);
+	}
+	for (const f of result.failed ?? []) {
+		lines.push(`  failed ${f.taskId} reason=${f.reason}${f.retryable === false ? "" : " retryable"}${f.message ? `: ${f.message}` : ""}`);
+	}
+	for (const s of result.skipped ?? []) {
+		lines.push(`  skipped ${s.taskId} reason=${s.reason}${s.queue_reason ? ` queue_reason=${s.queue_reason}` : ""}`);
+	}
+	for (const w of result.wouldDispatch ?? []) {
+		lines.push(`  would-dispatch ${w.taskId} attempt=${w.attempt} role=${w.role ?? "worker"}`);
+	}
+	return lines.join("\n");
+}

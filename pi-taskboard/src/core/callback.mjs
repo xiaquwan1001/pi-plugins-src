@@ -40,6 +40,8 @@ export const CALLBACK_EVENT_MAP = {
 	"lease.reaped": "task.released",
 	"lease.reaped.blocked": "task.blocked",
 	"reservation.expired": "task.released",
+	"dispatch.spawned": "task.claimed",
+	"dispatch.reservation_expired": "task.released",
 	"member.reserved": "task.member.reserved",
 	"member.claim": "task.member.claimed",
 	"member.progress": "task.member.progressed",

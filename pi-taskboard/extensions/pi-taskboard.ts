@@ -44,10 +44,9 @@ export default function (pi: ExtensionAPI) {
 		name: "taskboard",
 		label: "Taskboard",
 		description:
-			"Mechanical task claim board (SQLite queue): atomic lease claims with fencing tokens, dependency gates, resource mutexes, levels/expiry/archive and pointer files. " +
-			"Any session can create/claim; no orchestrator role. " +
-			"Actions: create/list/show/update/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
-			"Full usage: `taskboard --help` or `/board`.",
+			"Task queue + dispatcher (SQLite): push-dispatch ready todo tasks to workers with atomic reservations, fencing tokens, dep/constraint/lock gates, levels/expiry/archive and pointers. " +
+			"claim stays manual fallback. Actions: create/list/show/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
+			"Help: `taskboard --help` / `/board`.",
 		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
 		exposure: "deferred",
 		namespace: {
@@ -59,6 +58,7 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("create"),
 				Type.Literal("list"),
 				Type.Literal("show"),
+				Type.Literal("dispatch"),
 				Type.Literal("claim"),
 				Type.Literal("heartbeat"),
 				Type.Literal("progress"),
@@ -147,6 +147,10 @@ export default function (pi: ExtensionAPI) {
 			resourceAction: Type.Optional(Type.String({ description: "resource: set | list" })),
 			maxParallel: Type.Optional(Type.Number()),
 			enabled: Type.Optional(Type.Boolean()),
+			autoDispatch: Type.Optional(Type.Boolean({ description: "config: enable auto dispatch after task writes (default off)" })),
+			dispatchLimit: Type.Optional(Type.Number({ description: "dispatch: max tasks to dispatch this pass (default: remaining slots)" })),
+			dispatchProvider: Type.Optional(Type.String({ description: "dispatch: headless | peer | subagent | auto (default auto: local pi process first)" })),
+			dryRun: Type.Optional(Type.Boolean({ description: "dispatch: plan only; no reservation or spawn" })),
 			wait: Type.Optional(Type.Number({ description: "claim: poll seconds when no ready task" })),
 		}),
 		async execute(_id, params: any, _signal, _onUpdate, ctx) {
@@ -245,6 +249,23 @@ export default function (pi: ExtensionAPI) {
 							mode: params.mode === "check" ? "check" : params.mode === "dry-run" ? "dry-run" : "write",
 						});
 						break;
+					case "dispatch": {
+						const executeTool = typeof ctx?.executeTool === "function" ? ctx.executeTool.bind(ctx) : undefined;
+						result = await core.dispatchTasks(
+							{
+								board: params.board,
+								cwd: params.board ? undefined : (params.cwd ?? identity.cwd),
+								limit: params.dispatchLimit,
+								dryRun: params.dryRun === true,
+								transport: params.dispatchProvider ?? "auto",
+								pid: identity.pid,
+								sessionId: identity.sessionId,
+								owner: identity.owner,
+							},
+							{ env, now, executeTool },
+						);
+						break;
+					}
 					case "claim": {
 						const deadline = Date.now() + Math.max(0, Math.min(3600, Number(params.wait ?? 0))) * 1000;
 						for (;;) {
@@ -366,6 +387,7 @@ export default function (pi: ExtensionAPI) {
 							{
 								maxParallel: params.maxParallel,
 								enabled: params.enabled === undefined ? undefined : params.enabled === true,
+								autoDispatch: params.autoDispatch,
 								pointerFile: params.pointerFile,
 							},
 							{ env, now },
@@ -376,10 +398,41 @@ export default function (pi: ExtensionAPI) {
 						result = core.brief({ env, now, board: params.board, cwd: params.board ? undefined : (params.cwd ?? identity.cwd) });
 						break;
 					case "reap":
-						result = core.reapExpired({ env, now });
+						result = core.reapExpired({ env, now, force: params.force === true });
 						break;
 					default:
 						result = { ok: false, reason: "invalid-action", message: `unknown action: ${params.action}`, exitCode: 2 };
+				}
+				const AUTO_DISPATCH_ACTIONS = new Set(["create", "promote", "unblock", "retry", "release", "done", "fail", "cancel", "update"]);
+				if (result?.ok && !result.idempotent_replay && AUTO_DISPATCH_ACTIONS.has(params.action)) {
+					const board = result.task?.board ?? result.board;
+					const executeTool = typeof ctx?.executeTool === "function" ? ctx.executeTool.bind(ctx) : undefined;
+					if (board && core.boardAutoDispatch(board, { env })) {
+						try {
+							const autoResult = await core.dispatchTasks(
+								{
+									board,
+									limit: params.dispatchLimit,
+									transport: params.dispatchProvider ?? "auto",
+									pid: identity.pid,
+									sessionId: identity.sessionId,
+									owner: identity.owner,
+								},
+								{ env, now: Date.now(), executeTool },
+							);
+							result.autoDispatch = autoResult;
+							if (autoResult.ok && result.task?.id && autoResult.dispatched?.some((d: any) => d.taskId === result.task.id)) {
+								try {
+									const shown = core.showTask(result.task.id, { env, now: Date.now() });
+									if (shown?.ok) result.task = shown.task;
+								} catch {
+									/* best effort refresh */
+								}
+							}
+						} catch (error: any) {
+							result.autoDispatch = { ok: false, reason: "internal-error", message: String(error?.message ?? error) };
+						}
+					}
 				}
 				if (!result.ok) {
 					return toolResult(`${params.action} failed (${result.reason}): ${result.message}`, result, true);
@@ -389,6 +442,7 @@ export default function (pi: ExtensionAPI) {
 				else if (params.action === "list") text = core.formatListText(result);
 				else if (params.action === "show") text = core.formatShowText(result);
 				else if (["done", "fail"].includes(params.action)) text = core.formatResultText(result);
+				else if (params.action === "dispatch") text = core.formatDispatchText(result);
 				else if (params.action === "brief") text = result.line;
 				else if (params.action === "resource")
 					text = result.resources
@@ -398,12 +452,15 @@ export default function (pi: ExtensionAPI) {
 				else if (["heartbeat"].includes(params.action)) text = `heartbeat ${result.id} attempt=${result.attempt} expires=${result.expiresAt}`;
 				else if (params.action === "probe") text = result.probes ? result.probes.map((p: any) => `${p.name} timeout=${p.timeout_ms}ms cmd=${p.cmd}`).join("\n") || "(no probes)" : result.removed ? `removed probe ${result.removed}` : `probe ${result.probe.name} board=${result.board}`;
 				else if (params.action === "check") text = `ok ${result.task_id} constraints=${result.constraints.map((c: any) => c.spec).join(",") || "-"}`;
-				else if (params.action === "config") text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}`;
+				else if (params.action === "config") text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled} auto_dispatch=${result.config.auto_dispatch ?? 0}`;
 				else if (params.action === "rotate") text = `rotated ${result.count}${result.count ? `: ${result.rotated.join(", ")}` : ""}`;
 				else if (params.action === "index") text = `pointer ${result.file} ${result.changed ? "updated" : "unchanged"}`;
 				else if (result.task) text = `task ${result.task.id} state=${result.task.state}${result.task.progress !== undefined ? ` progress=${result.task.progress}%` : ""}`;
 				else if (result.reaped) text = `reaped ${result.reaped.length}`;
 				else text = JSON.stringify(result);
+				if (result.autoDispatch?.ok && result.autoDispatch.dispatched?.length) {
+					text += ` ; auto-dispatched ${result.autoDispatch.dispatched.length}`;
+				}
 				return toolResult(text, result);
 			} catch (error: any) {
 				const result = { ok: false, reason: "internal-error", message: String(error?.message ?? error) };

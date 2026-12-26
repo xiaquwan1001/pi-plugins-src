@@ -69,12 +69,12 @@ export PI_TASKBOARD_CALLBACKS='[
 | 写盘 event | 回调事件 |
 |---|---|
 | `create` | `task.created` |
-| `claim` | `task.claimed` |
+| `claim` / `dispatch.spawned` | `task.claimed` |
 | `progress` / `checkpoints` / `note` | `task.progressed` |
 | `done` | `task.done` |
 | `failed`（`fail` 或 `done --gate fail`） | `task.failed` |
 | `blocked`（`block` 或租约回收超 `max_attempts`） | `task.blocked` |
-| `release` / `lease.reaped` / `reservation.expired` | `task.released` |
+| `release` / `lease.reaped` / `reservation.expired` / `dispatch.reservation_expired` | `task.released` |
 | `unblock` / `retry` | `task.reopened` |
 | `cancelled` | `task.cancelled` |
 | `member.reserved` | `task.member.reserved` |
@@ -85,7 +85,7 @@ export PI_TASKBOARD_CALLBACKS='[
 | `member.blocked` / `member.reaped.blocked` | `task.member.blocked` |
 | `member.release` / `member.reaped` / `member.reservation.expired` / `member.cancelled` | `task.member.released` |
 
-（`member.add` / `member.rm` / `member.reset` / `member.unblock` / `member.spawn*` 仅审计不投递；单方任务不产生任何 `member.*` 事件。多方任务的 `task.claimed` / `task.done` / `task.failed` / `task.blocked` / `task.cancelled` 只在任务级聚合终态/blocked 发一次，不按槽重复。）
+（`dispatch.reserved` / `dispatch.spawn_failed` / `dispatch.spawn_unknown` 仅审计不直接投递；spawn 终态失败会另写一条 `failed` → `task.failed` 并可走 `notify_session/notify_label` 通知。`member.add` / `member.rm` / `member.reset` / `member.unblock` / `member.spawn*` 仅审计不投递；单方任务不产生任何 `member.*` 事件。多方任务的 `task.claimed` / `task.done` / `task.failed` / `task.blocked` / `task.cancelled` 只在任务级聚合终态/blocked 发一次，不按槽重复。）
 
 幂等重放（如 `done` 同 token 重放返回 `idempotent_replay:true`）不写新 event ⇒ **不重复投递**。
 

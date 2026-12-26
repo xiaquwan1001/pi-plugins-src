@@ -39,5 +39,6 @@ export {
 	rotateTasks,
 	depTask,
 } from "./tasks.mjs";
-export { setBoardConfig, setResourceCapacity, listResources, brief, touchSessionLeases } from "./board.mjs";
+export { setBoardConfig, boardAutoDispatch, setResourceCapacity, listResources, brief, touchSessionLeases } from "./board.mjs";
+export { dispatchTasks, buildWorkerBrief } from "./dispatch.mjs";
 export { setResourceProbe, listResourceProbes, removeResourceProbe, checkTask, checkTaskConstraints } from "./constraints.mjs";

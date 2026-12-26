@@ -1,0 +1,1117 @@
+// core/dispatch.mjs —— push dispatch：候选判定、事务 reservation、brief 落盘、transport spawn、成功/失败/未知收口。
+// 派发是机械动作：只有 todo 且满足 deps/stale/cooldown/locks/constraints/并发槽的任务才会被占位并拉起 worker。
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+
+import { agentDir, procStart } from "pi-plugin-kit";
+
+import { openDb } from "../db.mjs";
+import { inputError } from "../errors.mjs";
+import { briefsDir, logsDir } from "../paths.mjs";
+import { checkTaskConstraints } from "./constraints.mjs";
+import { reapExpired } from "./reap.mjs";
+import { runWrite } from "./tx.mjs";
+import {
+	DEFAULT_TTL_SEC,
+	ORDER_SQL,
+	iso,
+	hostName,
+	boardForCwd,
+	parseTtlSec,
+	parseLocksJson,
+	appendEvent,
+	waitingOn,
+	leaseOf,
+	decorate,
+	boardEnabled,
+	locksAvailable,
+	capacityCheck,
+	dispatchSlots,
+	dispatchLimit,
+	reservationTtlMs,
+	spawnCooldownMs,
+	parseSpawnCooldown,
+} from "./state.mjs";
+
+const DEFAULT_SPAWN_TIMEOUT_MS = 30_000;
+
+function intMs(env, value, fallback) {
+	const raw = value ?? env?.PI_TASKBOARD_SPAWN_TIMEOUT_MS;
+	if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+	const n = Number(raw);
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+function resolveScope(input, opts) {
+	let board = input.board ? String(input.board).trim() : "";
+	if (!board && input.cwd) {
+		try {
+			board = boardForCwd(input.cwd);
+		} catch (error) {
+			return { error: inputError("invalid-cwd", String(error?.message ?? error)) };
+		}
+	}
+	if (!board && opts.board) board = String(opts.board).trim();
+	if (!board && opts.cwd) {
+		try {
+			board = boardForCwd(opts.cwd);
+		} catch (error) {
+			return { error: inputError("invalid-cwd", String(error?.message ?? error)) };
+		}
+	}
+	if (!board) return { error: inputError("invalid-scope", "dispatch requires --cwd or --board (refusing to dispatch across all boards)") };
+	return { board };
+}
+
+function findOnPath(name, env) {
+	if (!name) return null;
+	if (name.includes("/")) return fs.existsSync(name) ? name : null;
+	const dirs = String(env?.PATH ?? "")
+		.split(path.delimiter)
+		.filter(Boolean);
+	for (const dir of dirs) {
+		const candidate = path.join(dir, name);
+		try {
+			if (fs.statSync(candidate).isFile()) return candidate;
+		} catch {
+			/* keep scanning */
+		}
+	}
+	return null;
+}
+
+/** 本地 headless worker 的 pi 二进制：env 覆盖 → PATH → <agentDir>/bin/pi；找不到返回 null。 */
+export function resolveHeadlessBin(env = process.env) {
+	const explicit = String(env?.PI_TASKBOARD_PI_BIN ?? env?.PI_PI_BIN ?? "").trim();
+	if (explicit) {
+		if (explicit.includes("/")) return fs.existsSync(explicit) ? explicit : null;
+		const onPath = findOnPath(explicit, env);
+		if (onPath) return onPath;
+		const local = path.join(agentDir(env), "bin", explicit);
+		return fs.existsSync(local) ? local : null;
+	}
+	const onPath = findOnPath("pi", env);
+	if (onPath) return onPath;
+	const fallback = path.join(agentDir(env), "bin", "pi");
+	return fs.existsSync(fallback) ? fallback : null;
+}
+
+function resolveTransport(input, opts) {
+	const raw = String(input.transport ?? input.provider ?? input.dispatchProvider ?? opts.transport ?? "auto")
+		.trim()
+		.toLowerCase();
+	const normalized = raw === "local" || raw === "pi" || raw === "cli" ? "headless" : raw;
+	if (!["subagent", "peer", "headless", "auto"].includes(normalized)) {
+		return { error: inputError("invalid-transport", "transport must be headless|peer|subagent|auto") };
+	}
+	if (normalized === "auto") {
+		// 默认不依赖 pi-subagents：优先本地 headless pi 进程，其次显式工具面，最后 hub peer。
+		if (resolveHeadlessBin(opts.env ?? process.env)) return { transport: "headless" };
+		if (typeof opts.executeTool === "function") return { transport: "subagent" };
+		return { transport: "peer" };
+	}
+	return { transport: normalized };
+}
+
+function makeWorkerSessionId(taskId, attempt) {
+	const stem = String(taskId ?? "task")
+		.replace(/[^A-Za-z0-9._-]/g, "-")
+		.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "") || "task";
+	const id = `tb-${stem}-a${attempt}-${crypto.randomBytes(4).toString("hex")}`;
+	return id.slice(0, 120).replace(/[^A-Za-z0-9]+$/g, "");
+}
+
+/** 本地独立 pi 进程（`pi -p` detached）：不依赖 pi-subagents / hub；brief 通过 @文件 注入，日志落 <stateRoot>/logs。 */
+async function spawnHeadless({ task, briefPath, attempt, token, env, bin }) {
+	const resolved = bin ?? resolveHeadlessBin(env);
+	if (!resolved) {
+		return { kind: "failure", retryable: false, reasonCode: "pi-missing", message: "pi binary not found (set PI_TASKBOARD_PI_BIN)" };
+	}
+	const sessionId = makeWorkerSessionId(task.id, attempt);
+	const logFile = path.join(logsDir(env), `${task.id}-a${attempt}.log`);
+	let fd;
+	try {
+		fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
+		fd = fs.openSync(logFile, "a", 0o600);
+		fs.writeSync(fd, `# taskboard headless worker task=${task.id} attempt=${attempt} run=${sessionId} started=${iso(Date.now())}\n`);
+	} catch (error) {
+		if (fd !== undefined) {
+			try {
+				fs.closeSync(fd);
+			} catch {
+				/* ignore */
+			}
+		}
+		return { kind: "failure", retryable: false, reasonCode: "log-write-failed", message: String(error?.message ?? error) };
+	}
+	const workerEnv = { ...env };
+	// 子进程必须是新会话：清掉当前会话标识，避免继承父会话/子代理壳。
+	for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_PARENT_SESSION", "PI_SUBAGENT_DEPTH"]) {
+		delete workerEnv[key];
+	}
+	Object.assign(workerEnv, {
+		PI_TASKBOARD_WORKER: "1",
+		PI_TASKBOARD_TASK_ID: task.id,
+		PI_TASKBOARD_ATTEMPT: String(attempt),
+		PI_TASKBOARD_TOKEN: token,
+		PI_TASKBOARD_RUN_ID: sessionId,
+		...(task.board ? { PI_TASKBOARD_BOARD: task.board } : {}),
+	});
+	const args = ["-p", "--session-id", sessionId, "--name", `taskboard:${task.id}:a${attempt}`, `@${briefPath}`];
+	let child;
+	try {
+		child = spawn(resolved, args, {
+			cwd: task.cwd,
+			env: workerEnv,
+			detached: true,
+			stdio: ["ignore", fd, fd],
+		});
+	} catch (error) {
+		try {
+			fs.closeSync(fd);
+		} catch {
+			/* ignore */
+		}
+		return { kind: "failure", retryable: true, reasonCode: "spawn-error", message: String(error?.message ?? error) };
+	}
+	const spawned = await new Promise((resolve) => {
+		let settled = false;
+		const finish = (value) => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+		child.once("spawn", () => finish({ ok: true, pid: child.pid }));
+		child.once("error", (error) => finish({ ok: false, error }));
+	});
+	try {
+		fs.closeSync(fd);
+	} catch {
+		/* ignore */
+	}
+	if (!spawned.ok) {
+		const error = spawned.error;
+		const code = error?.code;
+		const nonRetryable = ["ENOENT", "EACCES", "EINVAL"].includes(code);
+		return {
+			kind: "failure",
+			retryable: !nonRetryable,
+			reasonCode: code === "ENOENT" ? "pi-missing" : code === "EACCES" ? "pi-not-executable" : "spawn-error",
+			message: `headless spawn failed: ${error?.message ?? error}`,
+		};
+	}
+	try {
+		child.unref();
+	} catch {
+		/* ignore */
+	}
+	let proc;
+	try {
+		proc = procStart(spawned.pid);
+	} catch {
+		proc = undefined;
+	}
+	return {
+		kind: "success",
+		runId: sessionId,
+		agent: null,
+		workerPid: spawned.pid,
+		workerProcStart: proc ?? null,
+		workerSessionId: sessionId,
+		logPath: logFile,
+	};
+}
+
+function identityOf(input, opts) {
+	const env = opts.env ?? process.env;
+	const rawPid = input.pid !== undefined ? input.pid : opts.pid;
+	let pid = null;
+	if (rawPid === null) pid = null;
+	else if (rawPid !== undefined) pid = Number.isInteger(Number(rawPid)) ? Number(rawPid) : null;
+	else pid = Number.isInteger(Number(opts.pid)) ? Number(opts.pid) : null;
+	const sessionId = input.sessionId ?? opts.sessionId ?? env.PI_SESSION_ID ?? null;
+	const owner = input.owner ?? opts.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
+	const proc = input.procStart ?? opts.procStart ?? (pid !== null && pid === process.pid ? procStart(process.pid) : undefined);
+	return { pid, sessionId, owner, procStart: proc };
+}
+
+/** Worker brief 正文：包含 task/attempt/token；不出现手动领取或等待类指令。 */
+export function buildWorkerBrief(task, { attempt, token }) {
+	const cliPath = path.resolve(import.meta.dirname, "../../bin/taskboard.mjs");
+	const lines = [
+		`【pi:taskboard:task】 id=${task.id} attempt=${attempt} token=${token}`,
+		"你已经被任务板派发，任务绑定完成；不要自行领取，不要等待锁/依赖。",
+		"直接读下面 brief 开始执行。",
+		"",
+		`task: ${task.id}`,
+		`title: ${task.title}`,
+		`attempt: ${attempt}`,
+		`cwd: ${task.cwd}`,
+		`role: ${task.role ?? "worker"}`,
+	];
+	if (task.spec) lines.push("", "spec:", String(task.spec));
+	if (task.acceptance) lines.push("", `验收判据：${task.acceptance}`);
+	lines.push(
+		"",
+		"执行约定：",
+		`- 进度/心跳：taskboard progress ${task.id} --token ${token} --percent ... --note ...`,
+		`  （或 taskboard heartbeat ${task.id} --token ${token}）`,
+		`- 完成：taskboard done ${task.id} --token ${token} --gate pass --summary "..." --evidence "..." [--artifact ...]`,
+		`- 失败：taskboard fail ${task.id} --token ${token} --error "..."`,
+		`- 缺条件：taskboard block ${task.id} --token ${token} --needs "..."`,
+		"- token 无效/任务非 doing：立即停手，不要改文件、不要重试领取。",
+		"- 不派发其他任务/子代理；路线由发任务的会话负责。",
+		`- 若 taskboard 不在 PATH：node ${cliPath} <同上子命令>` ,
+	);
+	return lines.join("\n");
+}
+
+const TIMEOUT_RE = /timeout|timed\s*out|timeouterror|deadline\s*exceeded|etimedout|aborted|abort\b/i;
+const NON_RETRYABLE_RE =
+	/validation|invalid|unknown\s+agent|no\s+such\s+agent|not\s+found|bad\s+args|too\s+large|maxtasks|depth|rejected|allowlist|not_allowlisted|cwd_not_allowed|cwd_missing|too_many_peer|brief_too_short|brief_too_large|session_locked|no-transport|missing/i;
+const RETRYABLE_RE =
+	/too\s+many|too_many|max\s+live|concurrent|concurrency|capacity|busy|unavailable|temporarily|temporary|try\s+again|rate[-\s]?limit|429|503|retry|hub_unreachable|prompt_rejected|old_busy|overload/i;
+
+function reasonCodeFor(text, fallback) {
+	const t = String(text ?? "");
+	if (/concurrent|concurrency|too\s+many|too_many|max\s+live|busy|capacity/i.test(t)) return "concurrency";
+	if (/rate[-\s]?limit|429|503|unavailable|overload|hub_unreachable|prompt_rejected|old_busy/i.test(t)) return "runner-unavailable";
+	if (/unknown\s+agent|no\s+such\s+agent/i.test(t)) return "unknown-agent";
+	if (/validation|invalid|bad\s+args/i.test(t)) return "invalid-input";
+	if (/too\s+large|maxtasks/i.test(t)) return "task-too-large";
+	return fallback;
+}
+
+function classifySpawnError(text, { retryableHint, reasonHint } = {}) {
+	const message = String(text ?? "").trim() || "spawn failed";
+	const hint = String(reasonHint ?? "");
+	if (TIMEOUT_RE.test(message) || TIMEOUT_RE.test(hint)) {
+		return { kind: "unknown", reasonCode: "timeout", message, retryable: true };
+	}
+	const combined = `${message}\n${hint}`;
+	if (NON_RETRYABLE_RE.test(message) || NON_RETRYABLE_RE.test(hint) || retryableHint === false) {
+		return { kind: "failure", retryable: false, reasonCode: reasonCodeFor(combined, "spawn-rejected"), message };
+	}
+	if (RETRYABLE_RE.test(message) || RETRYABLE_RE.test(hint) || retryableHint === true) {
+		return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(combined, "spawn-retryable"), message };
+	}
+	// 明确返回了错误但不命中已知分类：按可重试错误处理（旧 orchestrator 同口径）。
+	return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(combined, "spawn-error"), message };
+}
+
+function outcomeText(outcome) {
+	if (outcome === undefined || outcome === null) return "";
+	if (typeof outcome === "string") return outcome;
+	const parts = [];
+	const push = (v) => {
+		if (typeof v === "string" && v.trim()) parts.push(v);
+	};
+	const collect = (obj) => {
+		if (!obj || typeof obj !== "object") return;
+		if (Array.isArray(obj.content)) {
+			for (const item of obj.content) {
+				if (item && typeof item === "object") push(item.text ?? item.content);
+				else push(item);
+			}
+		}
+		push(obj.text);
+		push(obj.message);
+		push(obj.error);
+	};
+	collect(outcome);
+	collect(outcome.result);
+	if (parts.length === 0 && outcome && typeof outcome === "object" && (outcome.reason || outcome.code)) {
+		push(outcome.reason ?? outcome.code);
+	}
+	return parts.join("\n").trim();
+}
+
+function extractRunId(outcome) {
+	if (outcome && typeof outcome === "string") {
+		const m = /\bRun\s+([A-Za-z0-9._:-]+)/i.exec(outcome);
+		return m ? m[1] : null;
+	}
+	const sources = [outcome, outcome?.result, outcome?.details, outcome?.result?.details, outcome?.structuredContent, outcome?.result?.structuredContent];
+	for (const src of sources) {
+		if (!src || typeof src !== "object") continue;
+		if (Array.isArray(src.runIds) && src.runIds.length > 0 && typeof src.runIds[0] === "string") return src.runIds[0];
+		if (Array.isArray(src.runs) && src.runs.length > 0 && src.runs[0] && typeof src.runs[0] === "object") {
+			const r = src.runs[0];
+			const id = r.runId ?? r.id ?? r.asyncId;
+			if (typeof id === "string" && id) return id;
+		}
+		if (typeof src.runId === "string" && src.runId) return src.runId;
+		if (typeof src.asyncId === "string" && src.asyncId) return src.asyncId;
+	}
+	const text = outcomeText(outcome);
+	if (text) {
+		const m = /\bRun\s+([A-Za-z0-9._:-]+)/i.exec(text);
+		if (m) return m[1];
+	}
+	return null;
+}
+
+function outcomeIsError(outcome) {
+	return (
+		outcome?.isError === true ||
+		outcome?.result?.isError === true ||
+		outcome?.ok === false ||
+		outcome?.result?.ok === false
+	);
+}
+
+function outcomeHasPayload(outcome) {
+	if (outcome === undefined || outcome === null) return false;
+	if (typeof outcome === "string") return outcome.trim().length > 0;
+	if (typeof outcome !== "object") return true;
+	if (outcome.isError === true || outcome.ok === false) return true;
+	if (outcome.runId || outcome.asyncId || (Array.isArray(outcome.runIds) && outcome.runIds.length > 0)) return true;
+	const detailSources = [outcome, outcome.result, outcome.details, outcome.result?.details, outcome.structuredContent, outcome.result?.structuredContent];
+	for (const src of detailSources) {
+		if (!src || typeof src !== "object") continue;
+		if (src.runId || src.asyncId || (Array.isArray(src.runIds) && src.runIds.length > 0)) return true;
+		if (Array.isArray(src.runs) && src.runs.length > 0) return true;
+	}
+	if (outcome.details || outcome.result?.details || outcome.structuredContent || outcome.result?.structuredContent) return true;
+	if (Array.isArray(outcome.content) && outcome.content.length > 0) return true;
+	if (outcome.result && (Array.isArray(outcome.result.content) && outcome.result.content.length > 0)) return true;
+	if (typeof outcome.text === "string" && outcome.text.trim()) return true;
+	return false;
+}
+
+async function spawnSubagent({ task, briefContent, executeTool, signal, timeoutMs }) {
+	if (typeof executeTool !== "function") {
+		return { kind: "unavailable", message: "transport subagent requires tool execute context (ctx.executeTool)" };
+	}
+	const role = String(task.role ?? "worker");
+	if (!["worker", "researcher", "reviewer"].includes(role)) {
+		return { kind: "failure", retryable: false, reasonCode: "unknown-agent", message: `unknown agent role: ${role}` };
+	}
+	const args = { agent: role, task: briefContent, label: task.id, cwd: task.cwd, async: true };
+	let timer = null;
+	let outcome;
+	let thrown = null;
+	try {
+		const call = Promise.resolve().then(() => (signal ? executeTool("subagent", args, { signal }) : executeTool("subagent", args)));
+		call.catch(() => {});
+		if (timeoutMs > 0) {
+			const timeout = new Promise((_, reject) => {
+				timer = setTimeout(() => {
+					const err = new Error(`spawn timed out after ${timeoutMs}ms`);
+					err.code = "ETIMEDOUT";
+					reject(err);
+				}, timeoutMs);
+			});
+			outcome = await Promise.race([call, timeout]);
+		} else {
+			outcome = await call;
+		}
+	} catch (error) {
+		thrown = error;
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+	if (thrown) {
+		const classification = classifySpawnError(String(thrown?.message ?? thrown), {});
+		return classification;
+	}
+	if (!outcomeHasPayload(outcome) && !outcomeIsError(outcome)) {
+		return { kind: "unknown", reasonCode: "no-result", message: "spawn returned no recognizable result" };
+	}
+	if (outcomeIsError(outcome)) {
+		const text = outcomeText(outcome) || (typeof outcome?.message === "string" ? outcome.message : "") || "spawn failed";
+		const retryableHint = typeof outcome?.retryable === "boolean" ? outcome.retryable : undefined;
+		return classifySpawnError(text, { retryableHint, reasonHint: outcome?.reason });
+	}
+	const runId = extractRunId(outcome);
+	const text = outcomeText(outcome);
+	if (!runId && !text) {
+		return { kind: "unknown", reasonCode: "no-result", message: "spawn returned no runId or text result" };
+	}
+	return { kind: "success", runId, agent: role };
+}
+
+function peerBin(env) {
+	return (
+		String(
+			env?.PI_TASKBOARD_PEER_AGENT_BIN ||
+				env?.PI_TASKBOARD_PEER_BIN ||
+				env?.PI_PEER_AGENT_BIN ||
+				env?.PI_ORCH_PEER_AGENT_BIN ||
+				"pi-peer-agent",
+		).trim() || "pi-peer-agent"
+	);
+}
+
+function runPeerBinary(bin, args, { env, cwd, timeoutMs }) {
+	let r = spawnSync(bin, args, { env, cwd, encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"], killSignal: "SIGKILL" });
+	if (r.error?.code === "ENOENT" && !bin.includes("/")) {
+		const fallback = path.resolve(import.meta.dirname, "../../../pi-peer-agent/bin/pi-peer-agent.mjs");
+		if (fs.existsSync(fallback)) {
+			r = spawnSync(process.execPath, [fallback, ...args], {
+				env,
+				cwd,
+				encoding: "utf8",
+				timeout: timeoutMs,
+				stdio: ["ignore", "pipe", "pipe"],
+				killSignal: "SIGKILL",
+			});
+		}
+	}
+	return r;
+}
+
+function spawnPeer({ task, briefPath, env, timeoutMs, peerRun = spawnSync }) {
+	const bin = peerBin(env);
+	const args = [
+		"--cwd",
+		task.cwd,
+		"--kickoff-file",
+		briefPath,
+		"--goal",
+		String(task.title ?? "").slice(0, 200),
+		"--source",
+		"cli",
+		"--json",
+	];
+	let r;
+	if (peerRun !== spawnSync) {
+		r = peerRun(bin, args, { env, cwd: task.cwd, timeoutMs });
+	} else {
+		r = runPeerBinary(bin, args, { env, cwd: task.cwd, timeoutMs });
+	}
+	if (r?.error?.code === "ETIMEDOUT" || r?.signal === "SIGKILL") {
+		return { kind: "unknown", reasonCode: "timeout", message: "peer-agent spawn timed out" };
+	}
+	if (r?.error?.code === "ENOENT") {
+		return { kind: "failure", retryable: false, reasonCode: "peer-agent-missing", message: `peer-agent not found: ${bin}` };
+	}
+	if (r?.error) {
+		return { kind: "failure", retryable: true, reasonCode: "spawn-error", message: String(r.error.message ?? r.error) };
+	}
+	const stdout = String(r.stdout ?? "").trim();
+	let parsed;
+	try {
+		parsed = JSON.parse(stdout.split("\n").filter(Boolean).pop() ?? "");
+	} catch {
+		parsed = null;
+	}
+	if (r.status === 0 && parsed?.ok === true) {
+		const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : null;
+		if (!sessionId) return { kind: "unknown", reasonCode: "no-session-id", message: "peer-agent returned no sessionId" };
+		return { kind: "success", runId: sessionId, agent: null, raw: parsed };
+	}
+	const text =
+		(parsed && (parsed.message || parsed.reason)) || (r.stderr || r.stdout || `peer-agent exit ${r.status ?? "error"}`).trim();
+	const retryableHint = typeof parsed?.retryable === "boolean" ? parsed.retryable : peerReasonRetryable(parsed?.reason);
+	return classifySpawnError(String(text), { retryableHint, reasonHint: parsed?.reason });
+}
+
+function peerReasonRetryable(reason) {
+	const r = String(reason ?? "");
+	if (!r) return undefined;
+	if (["too_many_live", "prompt_rejected", "hub_unreachable", "hub_too_old", "old_busy"].includes(r)) return true;
+	if (["invalid_input", "cwd_missing", "cwd_not_allowed", "no-transport", "too_many_peer", "quota", "depth_exceeded", "session_locked", "internal"].includes(r)) return false;
+	return undefined;
+}
+
+function spawnUnavailableMessage(transport) {
+	return `transport ${transport} is not available in this context`;
+}
+
+function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, transport, host }) {
+	return runWrite(db, env, now, () => {
+		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
+		const lease = leaseOf(db, reservation.taskId);
+		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
+			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
+		}
+		const expiresAt = iso(now + ttlSec * 1000);
+		const workerPid = Number.isInteger(classification.workerPid) ? classification.workerPid : null;
+		db.prepare(
+			"UPDATE tasks SET state = 'doing', queue_reason = NULL, updated_at = ?, version = version + 1 WHERE id = ? AND state = 'reserved' AND attempt = ?",
+		).run(iso(now), task.id, reservation.attempt);
+		db.prepare(
+			`UPDATE leases SET dispatch_state = 'spawned', run_id = ?, agent = ?, spawn_error = NULL,
+			 heartbeat_at = ?, expires_at = ?, ttl_sec = ?, claimed_at = COALESCE(claimed_at, ?),
+			 session_id = COALESCE(?, session_id), pid = COALESCE(?, pid), proc_start = COALESCE(?, proc_start),
+			 host = COALESCE(?, host), log_path = COALESCE(?, log_path) WHERE task_id = ?`,
+		).run(
+			classification.runId ?? null,
+			classification.agent ?? null,
+			iso(now),
+			expiresAt,
+			ttlSec,
+			iso(now),
+			classification.workerSessionId ?? null,
+			workerPid,
+			classification.workerProcStart ?? null,
+			workerPid !== null ? (host ?? null) : null,
+			classification.logPath ?? null,
+			task.id,
+		);
+		appendEvent(db, {
+			now,
+			board: task.board,
+			taskId: task.id,
+			attempt: reservation.attempt,
+			event: "dispatch.spawned",
+			actor: reservation.owner,
+			detail: {
+				transport,
+				runId: classification.runId ?? null,
+				agent: classification.agent ?? null,
+				attempt: reservation.attempt,
+				briefPath: reservation.briefPath,
+				sessionId: reservation.sessionId,
+				ttlSec,
+				...(workerPid !== null ? { pid: workerPid, logPath: classification.logPath ?? null } : {}),
+			},
+		});
+		const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+		return {
+			ok: true,
+			board: task.board,
+			task: decorate(db, fresh, { now }),
+			entry: {
+				taskId: task.id,
+				attempt: reservation.attempt,
+				runId: classification.runId ?? null,
+				agent: classification.agent ?? null,
+				transport,
+				brief_path: reservation.briefPath,
+				...(classification.logPath ? { log_path: classification.logPath } : {}),
+				...(workerPid !== null ? { pid: workerPid } : {}),
+			},
+		};
+	});
+}
+
+function finalizeFailure(db, env, now, reservation, classification, { transport }) {
+	return runWrite(db, env, now, (pending) => {
+		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
+		const lease = leaseOf(db, reservation.taskId);
+		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
+			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
+		}
+		db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(task.id);
+		db.prepare("DELETE FROM leases WHERE task_id = ?").run(task.id);
+		const exhausted = reservation.attempt >= Number(task.max_attempts);
+		const terminal = classification.retryable === false || exhausted;
+		const message = String(classification.message ?? "spawn failed").slice(0, 1000);
+		const providerBackoff =
+			classification.retryable !== false && ["concurrency", "runner-unavailable"].includes(classification.reasonCode);
+		const boardBackoffUntil = providerBackoff ? now + spawnCooldownMs(env) : null;
+		const lastError = `spawn-failed(${classification.reasonCode}): ${message}`;
+		if (terminal) {
+			db.prepare(
+				`UPDATE tasks SET state = 'failed', last_error = ?, needs = NULL, queue_reason = NULL,
+				 finished_at = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
+			).run(lastError, iso(now), iso(now), task.id);
+		} else {
+			const cooldownMs = spawnCooldownMs(env);
+			const queueReason = `spawn:${classification.reasonCode}@${now + cooldownMs}`;
+			db.prepare(
+				`UPDATE tasks SET state = 'todo', last_error = ?, queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
+			).run(lastError, queueReason, iso(now), task.id);
+		}
+		const detail = {
+			transport,
+			attempt: reservation.attempt,
+			retryable: classification.retryable !== false,
+			terminal,
+			exhausted,
+			reason: classification.reasonCode,
+			message,
+			briefPath: reservation.briefPath,
+			...(boardBackoffUntil ? { boardBackoffUntil } : {}),
+			...(terminal ? {} : { cooldownMs: spawnCooldownMs(env) }),
+		};
+		appendEvent(db, {
+			now,
+			board: task.board,
+			taskId: task.id,
+			attempt: reservation.attempt,
+			event: "dispatch.spawn_failed",
+			actor: reservation.owner,
+			detail,
+		});
+		if (terminal) {
+			appendEvent(db, {
+				now,
+				board: task.board,
+				taskId: task.id,
+				attempt: reservation.attempt,
+				event: "failed",
+				actor: reservation.owner,
+				detail: { gate: "spawn", summary: lastError, reason: classification.reasonCode },
+			});
+			pending.push({ task: db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id), attempt: reservation.attempt, event: "failed", summary: lastError, input: null });
+		}
+		const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+		return {
+			ok: true,
+			board: task.board,
+			task: decorate(db, fresh, { now }),
+			entry: {
+				taskId: task.id,
+				attempt: reservation.attempt,
+				reason: classification.reasonCode,
+				message,
+				retryable: classification.retryable !== false,
+				state: terminal ? "failed" : "todo",
+				...(boardBackoffUntil ? { boardBackoffUntil } : {}),
+				...(terminal ? {} : { queue_reason: `spawn:${classification.reasonCode}@${now + spawnCooldownMs(env)}` }),
+			},
+		};
+	});
+}
+
+function finalizeUnknown(db, env, now, reservation, classification, { transport }) {
+	return runWrite(db, env, now, () => {
+		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
+		const lease = leaseOf(db, reservation.taskId);
+		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
+			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
+		}
+		const message = String(classification.message ?? "spawn result unknown").slice(0, 1000);
+		db.prepare("UPDATE leases SET dispatch_state = 'unknown', spawn_error = ? WHERE task_id = ?").run(message, task.id);
+		appendEvent(db, {
+			now,
+			board: task.board,
+			taskId: task.id,
+			attempt: reservation.attempt,
+			event: "dispatch.spawn_unknown",
+			actor: reservation.owner,
+			detail: {
+				transport,
+				attempt: reservation.attempt,
+				reason: classification.reasonCode ?? "unknown",
+				message,
+				briefPath: reservation.briefPath,
+			},
+		});
+		const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+		return {
+			ok: true,
+			board: task.board,
+			task: decorate(db, fresh, { now }),
+			entry: {
+				taskId: task.id,
+				attempt: reservation.attempt,
+				reason: "spawn-unknown",
+				message,
+				state: "reserved",
+				transport,
+			},
+		};
+	});
+}
+
+function reserveCandidate(db, { taskId, env, now, host, board, transport, identity, reservationTtl, cache }) {
+	return runWrite(db, env, now, () => {
+		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(taskId);
+		if (!task) return { ok: false, reason: "task-not-found", message: `task not found: ${taskId}` };
+		if (task.state !== "todo") return { ok: false, reason: "dispatch-race", message: `task ${taskId} is ${task.state}` };
+		if (task.archived_at) return { ok: false, reason: "task-archived", message: `task ${taskId} is archived` };
+		if (task.board !== board) return { ok: false, reason: "invalid-scope", message: `task ${taskId} is on another board` };
+		if (!boardEnabled(db, task.board)) return { ok: false, reason: "board-disabled", message: `board ${task.board} is disabled` };
+		if (db.prepare("SELECT 1 AS x FROM task_members WHERE task_id = ? LIMIT 1").get(task.id)) {
+			return { ok: false, reason: "member-task-unsupported", message: `task ${task.id} uses member slots; dispatch is single-party only` };
+		}
+		const waiting = waitingOn(db, task.id);
+		if (waiting.length > 0) return { ok: false, reason: "deps-unmet", message: `dependencies not done: ${waiting.map((w) => w.id).join(",")}`, waiting };
+		if (task.expires_at && Date.parse(task.expires_at) <= now) {
+			return { ok: false, reason: "task-stale", message: `task ${task.id} is stale (expired at ${task.expires_at})` };
+		}
+		const cooldown = parseSpawnCooldown(task.queue_reason, now);
+		if (cooldown) {
+			return { ok: false, reason: "spawn-cooldown", message: `spawn cooldown until ${cooldown.until}`, queueReason: task.queue_reason };
+		}
+		const locks = parseLocksJson(task.locks_json);
+		const lockCheck = locksAvailable(db, locks);
+		if (!lockCheck.ok) return { ok: false, reason: "lock-busy", message: `resource ${lockCheck.resource} busy (${lockCheck.used}/${lockCheck.cap})` };
+		const check = checkTaskConstraints(db, task, { env, cache });
+		if (!check.ok) {
+			return {
+				ok: false,
+				reason: "resource-blocked",
+				message: `resource constraints not satisfied: ${check.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`,
+				blocked: check.blocked,
+			};
+		}
+		const capErr = capacityCheck(db, env, task.board, null, false);
+		if (capErr) return { ok: false, reason: "max-parallel", message: capErr.message };
+		const attempt = Number(task.attempt) + 1;
+		const token = crypto.randomBytes(16).toString("hex");
+		const briefPath = path.join(briefsDir(env), `${task.id}-a${attempt}.md`);
+		const briefContent = buildWorkerBrief(task, { attempt, token });
+		const changed = db
+			.prepare(
+				"UPDATE tasks SET state = 'reserved', attempt = ?, last_token = ?, queue_reason = NULL, version = version + 1, updated_at = ? WHERE id = ? AND state = 'todo' AND version = ?",
+			)
+			.run(attempt, token, iso(now), task.id, task.version);
+		if (changed.changes !== 1) return { ok: false, reason: "dispatch-race", message: `task ${task.id} changed concurrently` };
+		const ttlMs = Math.max(1000, reservationTtl);
+		const ttlSec = Math.max(1, Math.ceil(ttlMs / 1000));
+		const expiresAt = iso(now + ttlMs);
+		db.prepare(
+			`INSERT INTO leases(task_id, attempt, token, owner, session_id, pid, proc_start, host, claimed_at, heartbeat_at, expires_at, ttl_sec,
+			 transport, run_id, agent, brief_path, dispatch_state, spawn_error)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			 ON CONFLICT(task_id) DO UPDATE SET attempt = excluded.attempt, token = excluded.token, owner = excluded.owner,
+			 session_id = excluded.session_id, pid = excluded.pid, proc_start = excluded.proc_start, host = excluded.host,
+			 claimed_at = excluded.claimed_at, heartbeat_at = excluded.heartbeat_at, expires_at = excluded.expires_at,
+			 ttl_sec = excluded.ttl_sec, transport = excluded.transport, run_id = excluded.run_id, agent = excluded.agent,
+			 brief_path = excluded.brief_path, dispatch_state = excluded.dispatch_state, spawn_error = excluded.spawn_error`,
+		).run(
+			task.id,
+			attempt,
+			token,
+			identity.owner,
+			identity.sessionId,
+			identity.pid,
+			identity.procStart ?? null,
+			host,
+			iso(now),
+			iso(now),
+			expiresAt,
+			ttlSec,
+			transport,
+			null,
+			null,
+			briefPath,
+			"reserved",
+			null,
+		);
+		db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(task.id);
+		for (const lock of locks) {
+			db.prepare("INSERT INTO resource_locks(resource, task_id, token, amount) VALUES (?,?,?,?)").run(
+				lock.resource,
+				task.id,
+				token,
+				lock.amount,
+			);
+		}
+		appendEvent(db, {
+			now,
+			board: task.board,
+			taskId: task.id,
+			attempt,
+			event: "dispatch.reserved",
+			actor: identity.owner,
+			detail: {
+				transport,
+				attempt,
+				ttlSec,
+				locks,
+				briefPath,
+				sessionId: identity.sessionId,
+				pid: identity.pid,
+			},
+		});
+		const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+		return {
+			ok: true,
+			board: task.board,
+			task: decorate(db, fresh, { now }),
+			reservation: {
+				taskId: task.id,
+				attempt,
+				token,
+				briefPath,
+				briefContent,
+				owner: identity.owner,
+				sessionId: identity.sessionId,
+				pid: identity.pid,
+				role: task.role,
+				cwd: task.cwd,
+				title: task.title,
+			},
+		};
+	});
+}
+
+function writeBriefFile(file, content) {
+	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+	fs.writeFileSync(file, content, { encoding: "utf8", mode: 0o600 });
+}
+
+function recordQueueReasons(db, env, now, updates) {
+	const entries = [...updates.entries()].filter(([, reason]) => typeof reason === "string" && reason);
+	if (entries.length === 0) return;
+	runWrite(db, env, now, () => {
+		for (const [taskId, reason] of entries) {
+			const row = db.prepare("SELECT state, queue_reason FROM tasks WHERE id = ?").get(taskId);
+			if (!row || row.state !== "todo" || row.queue_reason === reason) continue;
+			db.prepare("UPDATE tasks SET queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = 'todo'").run(
+				reason,
+				iso(now),
+				taskId,
+			);
+		}
+		return { ok: true };
+	});
+}
+
+function skipEntry(task, reason, message, extra = {}) {
+	return { taskId: task.id, attempt: Number(task.attempt ?? 0), reason, message: message ?? reason, state: task.state, ...extra };
+}
+
+/**
+ * push dispatch 主入口（async：spawn 在事务外进行）。
+ * 返回 `{ok:true, board, dispatched, queued, failed, skipped, dryRun?}`。
+ */
+export async function dispatchTasks(input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const host = opts.host ?? hostName();
+	const db = opts.db ?? openDb({ env });
+	const own = !opts.db;
+	try {
+		const scope = resolveScope(input, opts);
+		if (scope.error) return scope.error;
+		const board = scope.board;
+		const dryRun = input.dryRun === true || opts.dryRun === true;
+		const transportAns = resolveTransport(input, { ...opts, env });
+		if (transportAns.error) return transportAns.error;
+		const transport = transportAns.transport;
+		if (!dryRun && transport === "subagent" && typeof opts.executeTool !== "function") {
+			return inputError("transport-unavailable", "transport subagent requires tool execute context (ctx.executeTool); use --transport auto|headless|peer");
+		}
+		const headlessBin = transport === "headless" && !dryRun ? resolveHeadlessBin(env) : null;
+		if (!dryRun && transport === "headless" && !headlessBin) {
+			return inputError("transport-unavailable", "pi binary not found for transport headless (set PI_TASKBOARD_PI_BIN or use --transport peer|auto)");
+		}
+		const rawLimit = input.limit !== undefined && input.limit !== null && input.limit !== "" ? Number(input.limit) : dispatchLimit(env);
+		if (!Number.isInteger(rawLimit) || rawLimit < 0) {
+			return inputError("invalid-limit", "dispatch limit must be a non-negative integer");
+		}
+		const explicitLimit = rawLimit > 0 ? rawLimit : null;
+		const reservationTtl = reservationTtlMs(env);
+		const cooldownMs = spawnCooldownMs(env);
+		const workerTtlSec = parseTtlSec(input.ttl ?? opts.ttl, DEFAULT_TTL_SEC);
+		const configuredTimeoutMs = intMs(env, input.spawnTimeoutMs ?? opts.spawnTimeoutMs, DEFAULT_SPAWN_TIMEOUT_MS);
+		const timeoutMs = Math.min(configuredTimeoutMs, Math.max(1000, reservationTtl));
+		const identity = identityOf(input, opts);
+		if (!dryRun) {
+			const reaped = await reapExpired({ env, now, host, db });
+			if (reaped?.ok === false) return reaped;
+		}
+
+		const dispatched = [];
+		const queued = [];
+		const failed = [];
+		const skipped = [];
+		const wouldDispatch = [];
+		const queueReasons = new Map();
+		const constraintCache = new Map();
+
+		const boardOk = boardEnabled(db, board);
+		const rows = db
+			.prepare(
+				`SELECT * FROM tasks WHERE board = ? AND state = 'todo' AND archived_at IS NULL
+				 AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = tasks.id)
+				 ORDER BY ${ORDER_SQL}`,
+			)
+			.all(board);
+		const slotsAtStart = dispatchSlots(db, env, board);
+		const effectiveBudget = explicitLimit ?? (slotsAtStart.remaining === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : slotsAtStart.remaining);
+		let reservationsMade = 0;
+		let boardBackoffUntil = null;
+
+		for (const task of rows) {
+			if (!boardOk) {
+				skipped.push(skipEntry(task, "board-disabled", `board ${board} is disabled`));
+				continue;
+			}
+			const skipFail = (reason, message, extra = {}) => {
+				const entry = skipEntry(task, reason, message, { queue_reason: extra.queue_reason ?? reason, ...extra });
+				skipped.push(entry);
+				if (!dryRun && reason !== "spawn-cooldown") queueReasons.set(task.id, extra.queue_reason ?? reason);
+			};
+			const queueFail = (reason, message, extra = {}) => {
+				const entry = skipEntry(task, reason, message, { queue_reason: extra.queue_reason ?? reason, ...extra });
+				queued.push(entry);
+				if (!dryRun) queueReasons.set(task.id, extra.queue_reason ?? reason);
+			};
+
+			const waiting = waitingOn(db, task.id);
+			if (waiting.length > 0) {
+				skipFail("deps-unmet", `dependencies not done: ${waiting.map((w) => w.id).join(",")}`, { waiting });
+				continue;
+			}
+			if (task.expires_at && Date.parse(task.expires_at) <= now) {
+				skipFail("task-stale", `task ${task.id} is stale (expired at ${task.expires_at})`);
+				continue;
+			}
+			const cooldown = parseSpawnCooldown(task.queue_reason, now);
+			if (cooldown) {
+				queueFail("spawn-cooldown", `spawn cooldown until ${cooldown.until}`, { queue_reason: task.queue_reason, until: cooldown.until, cooldownReason: cooldown.reason });
+				continue;
+			}
+			if (boardBackoffUntil && now < boardBackoffUntil) {
+				queueFail("board-backoff", `provider backoff until ${boardBackoffUntil}`, {
+					queue_reason: `spawn:board-backoff@${boardBackoffUntil}`,
+					until: boardBackoffUntil,
+				});
+				continue;
+			}
+			const locks = parseLocksJson(task.locks_json);
+			const lockCheck = locksAvailable(db, locks);
+			if (!lockCheck.ok) {
+				skipFail("lock-busy", `resource ${lockCheck.resource} busy (${lockCheck.used}/${lockCheck.cap})`);
+				continue;
+			}
+			const constraintCheck = checkTaskConstraints(db, task, { env, cache: constraintCache });
+			if (!constraintCheck.ok) {
+				skipFail("resource-blocked", `resource constraints not satisfied: ${constraintCheck.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`, {
+					blocked: constraintCheck.blocked,
+					constraints: constraintCheck.results,
+				});
+				continue;
+			}
+			const capErr = capacityCheck(db, env, board, null, false);
+			if (capErr) {
+				queueFail("max-parallel", capErr.message);
+				continue;
+			}
+			if (reservationsMade >= effectiveBudget) {
+				if (explicitLimit !== null && reservationsMade >= explicitLimit) queueFail("dispatch-limit", `dispatch limit ${explicitLimit} reached`);
+				else queueFail("max-parallel", "no dispatch slots remaining");
+				continue;
+			}
+
+			if (dryRun) {
+				wouldDispatch.push({
+					taskId: task.id,
+					attempt: Number(task.attempt) + 1,
+					role: task.role,
+					title: task.title,
+					transport,
+				});
+				reservationsMade += 1;
+				continue;
+			}
+
+			const reserved = reserveCandidate(db, {
+				taskId: task.id,
+				env,
+				now,
+				host,
+				board,
+				transport,
+				identity,
+				reservationTtl,
+				cache: constraintCache,
+			});
+			if (!reserved.ok) {
+				if (reserved.reason === "dispatch-race" || reserved.reason === "task-not-found" || reserved.reason === "task-archived") {
+					skipped.push(skipEntry(task, reserved.reason, reserved.message));
+				} else if (reserved.reason === "max-parallel") {
+					queueFail("max-parallel", reserved.message);
+				} else if (reserved.reason === "spawn-cooldown") {
+					queueFail("spawn-cooldown", reserved.message, { queue_reason: reserved.queueReason });
+				} else if (reserved.reason === "task-stale") {
+					skipFail("task-stale", reserved.message);
+				} else {
+					skipFail(reserved.reason, reserved.message);
+				}
+				continue;
+			}
+			reservationsMade += 1;
+			const reservation = reserved.reservation;
+			const reservationTask = {
+				id: reservation.taskId,
+				board: task.board,
+				title: reservation.title,
+				cwd: reservation.cwd,
+				role: reservation.role,
+				spec: task.spec,
+				acceptance: task.acceptance,
+			};
+
+			try {
+				writeBriefFile(reservation.briefPath, reservation.briefContent);
+			} catch (error) {
+				const classification = { kind: "failure", retryable: false, reasonCode: "brief-write-failed", message: String(error?.message ?? error) };
+				const fin = finalizeFailure(db, env, now, reservation, classification, { transport });
+				if (fin.ok) {
+					failed.push(fin.entry);
+				} else {
+					failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: "brief-write-failed", message: classification.message, state: "failed" });
+				}
+				continue;
+			}
+
+			let classification;
+			if (transport === "subagent") {
+				classification = await spawnSubagent({
+					task: reservationTask,
+					briefContent: reservation.briefContent,
+					executeTool: opts.executeTool,
+					signal: opts.signal,
+					timeoutMs,
+				});
+			} else if (transport === "headless") {
+				classification = await spawnHeadless({
+					task: reservationTask,
+					briefPath: reservation.briefPath,
+					attempt: reservation.attempt,
+					token: reservation.token,
+					env,
+					bin: headlessBin,
+				});
+			} else if (transport === "peer") {
+				classification = spawnPeer({ task: reservationTask, briefPath: reservation.briefPath, env, timeoutMs, peerRun: opts.peerRun });
+			} else {
+				classification = { kind: "failure", retryable: false, reasonCode: "invalid-transport", message: spawnUnavailableMessage(transport) };
+			}
+
+			if (classification.kind === "success") {
+				const fin = finalizeSuccess(db, env, now, reservation, classification, { ttlSec: workerTtlSec, transport, host });
+				if (fin.ok) dispatched.push(fin.entry);
+				else failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: fin.reason, message: fin.message, state: "unknown" });
+			} else if (classification.kind === "unknown") {
+				const fin = finalizeUnknown(db, env, now, reservation, classification, { transport });
+				if (fin.ok) queued.push(fin.entry);
+				else queued.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: "spawn-unknown", message: fin.message, state: "unknown" });
+			} else if (classification.kind === "unavailable") {
+				const fin = finalizeFailure(
+					db,
+					env,
+					now,
+					reservation,
+					{ kind: "failure", retryable: true, reasonCode: "transport-unavailable", message: classification.message },
+					{ transport },
+				);
+				if (fin.ok) failed.push({ ...fin.entry, retryable: true, state: fin.entry.state });
+				else failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: "transport-unavailable", message: classification.message });
+			} else {
+				const fin = finalizeFailure(db, env, now, reservation, classification, { transport });
+				if (fin.ok) {
+					failed.push(fin.entry);
+					if (fin.entry.boardBackoffUntil) boardBackoffUntil = fin.entry.boardBackoffUntil;
+				} else {
+					failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: classification.reasonCode, message: classification.message, state: "failed" });
+				}
+			}
+		}
+
+		if (!dryRun) recordQueueReasons(db, env, now, queueReasons);
+		return {
+			ok: true,
+			board,
+			transport,
+			...(dryRun ? { dryRun: true, wouldDispatch } : {}),
+			dispatched,
+			queued,
+			failed,
+			skipped,
+		};
+	} finally {
+		if (own) db.close();
+	}
+}

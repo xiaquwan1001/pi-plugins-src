@@ -1,0 +1,672 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import taskboardExtension from "../extensions/pi-taskboard.ts";
+import { cli, tempBoard } from "./helpers.mjs";
+import {
+	brief,
+	claimTask,
+	completeTask,
+	createTask,
+	dispatchTasks,
+	listResources,
+	listTasks,
+	progressTask,
+	reapExpired,
+	setBoardConfig,
+	showTask,
+	claimTask as coreClaim,
+} from "../src/core.mjs";
+
+function ctx(t) {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	return g;
+}
+
+function fakeSpawn(handler) {
+	const calls = [];
+	const fn = async (name, args) => {
+		calls.push({ name, args });
+		if (typeof handler === "function") return handler(name, args, calls.length);
+		if (handler && typeof handler === "object" && typeof handler.then !== "function") return handler;
+		return { content: [{ type: "text", text: "Run run-default" }], details: { runIds: ["run-default"] } };
+	};
+	return { fn, calls };
+}
+
+
+function writeFakePi(g, sleepMs = 0) {
+	const script = path.join(g.dir, "fake-pi.mjs");
+	const out = path.join(g.dir, "fake-pi-out.json");
+	const body = `#!/usr/bin/env node
+import fs from "node:fs";
+const rec = {
+	argv: process.argv.slice(2),
+	cwd: process.cwd(),
+	pid: process.pid,
+	env: {
+		PI_TASKBOARD_TASK_ID: process.env.PI_TASKBOARD_TASK_ID ?? null,
+		PI_TASKBOARD_BOARD: process.env.PI_TASKBOARD_BOARD ?? null,
+		PI_TASKBOARD_ATTEMPT: process.env.PI_TASKBOARD_ATTEMPT ?? null,
+		PI_TASKBOARD_TOKEN: process.env.PI_TASKBOARD_TOKEN ?? null,
+		PI_TASKBOARD_RUN_ID: process.env.PI_TASKBOARD_RUN_ID ?? null,
+		PI_TASKBOARD_WORKER: process.env.PI_TASKBOARD_WORKER ?? null,
+		PI_SESSION_ID: process.env.PI_SESSION_ID ?? null,
+	},
+};
+fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify(rec));
+if (${sleepMs} > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${sleepMs});
+`;
+	fs.writeFileSync(script, body, { mode: 0o755 });
+	g.env.PI_TASKBOARD_PI_BIN = script;
+	g.env.FAKE_PI_OUT = out;
+	return { script, out };
+}
+
+async function waitForFile(file, timeoutMs = 3000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (fs.existsSync(file)) return;
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	throw new Error(`timed out waiting for ${file}`);
+}
+
+function writeBin(g, name, body) {
+	const file = path.join(g.dir, name);
+	fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+	return file;
+}
+
+function setProcessEnv(env) {
+	const saved = {};
+	for (const key of [
+		"PI_TASKBOARD_STATE",
+		"PI_CODING_AGENT_DIR",
+		"PI_TASKBOARD_ALLOW_FILE",
+		"PI_TASKBOARD_MAX_PARALLEL",
+		"PI_TASKBOARD_BUILD_SLOT_BIN",
+		"PI_TASKBOARD_MAILBOX_BIN",
+		"PI_TASKBOARD_PI_BIN",
+		"PI_SESSION_ID",
+		"FAKE_PI_OUT",
+		"PI_MAILBOX_DIR",
+		"PI_SUBAGENT_CHILD",
+		"PI_SUBAGENT_DEPTH",
+		"PI_SUBAGENT_PARENT_SESSION",
+		"PI_ASYNC_NATIVE_RUNNER",
+		"PI_FABRIC_DEPTH",
+		"PI_FABRIC_AGENT_NAME",
+	]) {
+		saved[key] = process.env[key];
+		if (env[key] === undefined) delete process.env[key];
+		else process.env[key] = env[key];
+	}
+	return () => {
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	};
+}
+
+test("dispatch eligibility: deps/lock/constraint/stale/concurrency skip without spawn and record queue_reason", async (t) => {
+	const g = ctx(t);
+	const now = 1_700_000_000_000;
+	g.env.PI_TASKBOARD_BUILD_SLOT_BIN = writeBin(g, "fake-build-slot", 'printf "0\\n"');
+	const draft = createTask({ title: "dep-root", cwd: g.cwd, draft: true }, { env: g.env, now }).task;
+	const dep = createTask({ title: "dep-task", cwd: g.cwd, deps: [draft.id] }, { env: g.env, now }).task;
+	const holder = createTask({ title: "holder", cwd: g.cwd, locks: ["repo:shared"] }, { env: g.env, now }).task;
+	assert.equal(coreClaim({ id: holder.id }, { env: g.env, now }).ok, true);
+	const locked = createTask({ title: "locked", cwd: g.cwd, locks: ["repo:shared"] }, { env: g.env, now }).task;
+	const constrained = createTask({ title: "constrained", cwd: g.cwd, constraints: ["cpu:8"] }, { env: g.env, now }).task;
+	const stale = createTask({ title: "stale", cwd: g.cwd, expiresAt: new Date(now - 1000).toISOString() }, { env: g.env, now }).task;
+	const spawn = fakeSpawn();
+	const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+	assert.equal(res.ok, true);
+	assert.equal(res.dispatched.length, 0);
+	assert.equal(spawn.calls.length, 0);
+	for (const task of [dep, locked, constrained, stale]) {
+		const shown = showTask(task.id, { env: g.env, now }).task;
+		assert.equal(shown.state, "todo", `${task.title} stays todo`);
+		assert.ok(shown.queue_reason, `${task.title} has queue_reason`);
+	}
+	assert.equal(showTask(dep.id, { env: g.env, now }).task.queue_reason, "deps-unmet");
+	assert.equal(showTask(locked.id, { env: g.env, now }).task.queue_reason, "lock-busy");
+	assert.equal(showTask(constrained.id, { env: g.env, now }).task.queue_reason, "resource-blocked");
+	assert.equal(showTask(stale.id, { env: g.env, now }).task.queue_reason, "task-stale");
+
+	// concurrency cap: only one slot; second stays todo with max-parallel
+	const g2 = ctx(t);
+	const b = createTask({ title: "cap", cwd: g2.cwd }, { env: g2.env, now }).task;
+	setBoardConfig(b.board, { maxParallel: 1 }, { env: g2.env, now });
+	const t2 = createTask({ title: "cap2", cwd: g2.cwd }, { env: g2.env, now }).task;
+	const spawn2 = fakeSpawn();
+	const r2 = await dispatchTasks({ cwd: g2.cwd, transport: "subagent" }, { env: g2.env, now, executeTool: spawn2.fn, host: "h" });
+	assert.equal(r2.ok, true);
+	assert.equal(spawn2.calls.length, 1);
+	const states = [showTask(b.id, { env: g2.env, now }).task, showTask(t2.id, { env: g2.env, now }).task];
+	const pending = states.find((s) => s.state === "todo");
+	assert.ok(pending, "one task stays todo when max_parallel=1");
+	assert.equal(pending.queue_reason, "max-parallel");
+});
+
+test("dispatch dry-run plans without reservation, brief write or spawn", async (t) => {
+	const g = ctx(t);
+	const now = 1000;
+	const task = createTask({ title: "dry", cwd: g.cwd, acceptance: "ok" }, { env: g.env, now }).task;
+	const spawn = fakeSpawn();
+	const res = await dispatchTasks({ cwd: g.cwd, dryRun: true, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn });
+	assert.equal(res.ok, true);
+	assert.equal(res.dryRun, true);
+	assert.equal(spawn.calls.length, 0);
+	assert.equal(res.dispatched.length, 0);
+	assert.deepEqual(res.wouldDispatch.map((w) => w.taskId), [task.id]);
+	const shown = showTask(task.id, { env: g.env, now }).task;
+	assert.equal(shown.state, "todo");
+	assert.equal(shown.attempt, 0);
+	assert.equal(fs.existsSync(path.join(g.env.PI_TASKBOARD_STATE, "briefs")), false);
+});
+
+test("dispatch success: single subagent call, brief contains token without claim/--wait, doing lease/progress renewal", async (t) => {
+	const g = ctx(t);
+	const now = 10_000;
+	const task = createTask(
+		{ title: "work", cwd: g.cwd, role: "researcher", spec: "do the thing", acceptance: "npm test rc=0" },
+		{ env: g.env, now },
+	).task;
+	const spawn = fakeSpawn({ content: [{ type: "text", text: "started Run run-abc" }], details: { runIds: ["run-abc"] } });
+	const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+	assert.equal(res.ok, true, JSON.stringify(res));
+	assert.equal(spawn.calls.length, 1);
+	assert.equal(spawn.calls[0].name, "subagent");
+	const args = spawn.calls[0].args;
+	assert.equal(args.agent, "researcher");
+	assert.equal(args.label, task.id);
+	assert.equal(args.cwd, task.cwd);
+	assert.equal(args.async, true);
+	assert.ok(args.task.includes("token="), "prompt contains fencing token");
+	assert.equal(args.task.includes("claim"), false, "worker prompt must not mention claim");
+	assert.equal(args.task.includes("--wait"), false, "worker prompt must not mention --wait");
+	assert.equal(res.dispatched[0].runId, "run-abc");
+	assert.equal(res.dispatched[0].attempt, 1);
+
+	const shown = showTask(task.id, { env: g.env, now }).task;
+	assert.equal(shown.state, "doing");
+	assert.equal(shown.attempt, 1);
+	assert.equal(shown.dispatch.transport, "subagent");
+	assert.equal(shown.dispatch.run_id, "run-abc");
+	assert.equal(shown.dispatch.agent, "researcher");
+	assert.equal(shown.dispatch.dispatch_state, "spawned");
+	assert.equal(shown.dispatch.token, undefined);
+	assert.equal(shown.lease.token, undefined, "show lease must not leak token");
+	const briefPath = shown.dispatch.brief_path;
+	assert.ok(fs.existsSync(briefPath), "brief file written");
+	const briefText = fs.readFileSync(briefPath, "utf8");
+	assert.ok(briefText.includes("token="));
+	assert.equal(briefText.includes("claim"), false);
+	assert.equal(briefText.includes("--wait"), false);
+
+	// worker uses dispatched token from its brief directly (no claim); progress/note renew lease; old token rejected
+	const token = /token=([0-9a-f]+)/.exec(args.task)[1];
+	const before = shown.lease.expires_at;
+	const prog = progressTask(task.id, token, { percent: 50, note: "half" }, { env: g.env, now: now + 1000 });
+	assert.equal(prog.ok, true, JSON.stringify(prog));
+	const afterProg = showTask(task.id, { env: g.env, now: now + 1000 }).task;
+	assert.equal(afterProg.lease.heartbeat_at, new Date(now + 1000).toISOString());
+	assert.ok(Date.parse(afterProg.lease.expires_at) > Date.parse(before));
+	const note = progressTask(task.id, token, { note: "still running" }, { env: g.env, now: now + 2000 });
+	assert.equal(note.ok, true);
+	assert.equal(progressTask(task.id, "wrong-token", { percent: 80 }, { env: g.env, now: now + 2000 }).reason, "invalid-token");
+	const done = completeTask(task.id, token, { gate: "pass", summary: "ok", evidence: ["tests"] }, { env: g.env, now: now + 3000 });
+	assert.equal(done.ok, true);
+	assert.equal(done.task.state, "done");
+});
+
+test("dispatch spawn failure branches: non-retryable failed, retryable cooldown, max_attempts terminal, unknown reserved until TTL", async (t) => {
+	const g = ctx(t);
+	const now = 20_000;
+	// non-retryable
+	const bad = createTask({ title: "bad", cwd: g.cwd, locks: ["r:one"] }, { env: g.env, now }).task;
+	const spawnBad = fakeSpawn({ isError: true, content: [{ type: "text", text: "unknown agent: nope" }] });
+	const rBad = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawnBad.fn, host: "h" });
+	assert.equal(rBad.ok, true);
+	const badAfter = showTask(bad.id, { env: g.env, now }).task;
+	assert.equal(badAfter.state, "failed");
+	assert.match(badAfter.last_error, /unknown agent/);
+	assert.equal(badAfter.lease, undefined);
+	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "r:one")?.holders.length ?? 0, 0);
+	assert.ok(showTask(bad.id, { env: g.env, now }).events.some((e) => e.event === "dispatch.spawn_failed"));
+
+	// retryable -> todo + cooldown, no immediate re-dispatch
+	const retry = createTask({ title: "retry", cwd: g.cwd, locks: ["r:two"] }, { env: g.env, now }).task;
+	const spawnRetry = fakeSpawn({ isError: true, content: [{ type: "text", text: "too many concurrent runs" }] });
+	const rRetry = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawnRetry.fn, host: "h" });
+	assert.equal(rRetry.ok, true);
+	const retryAfter = showTask(retry.id, { env: g.env, now }).task;
+	assert.equal(retryAfter.state, "todo");
+	assert.match(retryAfter.queue_reason, /^spawn:.*@\d+$/);
+	assert.equal(retryAfter.lease, undefined);
+	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "r:two")?.holders.length ?? 0, 0);
+	// cooldown blocks next dispatch
+	const spawnRetry2 = fakeSpawn();
+	const rRetry2 = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now: now + 1000, executeTool: spawnRetry2.fn, host: "h" });
+	assert.equal(spawnRetry2.calls.length, 0, "cooldown prevents immediate re-dispatch");
+	assert.ok(rRetry2.queued.some((q) => q.taskId === retry.id && q.reason === "spawn-cooldown"));
+
+	// max_attempts terminal on retryable
+	const maxed = createTask({ title: "maxed", cwd: g.cwd, maxAttempts: 1 }, { env: g.env, now }).task;
+	const spawnMax = fakeSpawn({ isError: true, content: [{ type: "text", text: "runner unavailable" }] });
+	const rMax = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawnMax.fn, host: "h" });
+	assert.equal(rMax.ok, true);
+	const maxedAfter = showTask(maxed.id, { env: g.env, now }).task;
+	assert.equal(maxedAfter.state, "failed");
+	assert.match(maxedAfter.last_error, /runner unavailable/);
+
+	// unknown/timeout -> stays reserved, no re-spawn before TTL, then reaped to todo + cooldown with locks released
+	const g2 = ctx(t);
+	const unknown = createTask({ title: "unknown", cwd: g2.cwd, locks: ["r:unk"] }, { env: g2.env, now }).task;
+	g2.env.PI_TASKBOARD_RESERVATION_TTL_MS = "1000";
+	const spawnUnk = fakeSpawn(() => {
+		throw new Error("spawn timed out");
+	});
+	const rUnk = await dispatchTasks({ cwd: g2.cwd, transport: "subagent" }, { env: g2.env, now, executeTool: spawnUnk.fn, host: "h" });
+	assert.equal(rUnk.ok, true);
+	assert.equal(spawnUnk.calls.length, 1);
+	const unkShown = showTask(unknown.id, { env: g2.env, now }).task;
+	assert.equal(unkShown.state, "reserved");
+	assert.equal(unkShown.lease.dispatch_state, "unknown");
+	assert.equal(listResources({ env: g2.env }).resources.find((r) => r.resource === "r:unk").holders.length, 1);
+	// still reserved: next dispatch must not spawn again
+	const spawnUnk2 = fakeSpawn();
+	const rUnk2 = await dispatchTasks({ cwd: g2.cwd, transport: "subagent" }, { env: g2.env, now: now + 500, executeTool: spawnUnk2.fn, host: "h" });
+	assert.equal(spawnUnk2.calls.length, 0);
+	assert.equal(showTask(unknown.id, { env: g2.env, now }).task.state, "reserved");
+	const reaped = reapExpired({ env: g2.env, now: now + 2000, host: "h" });
+	assert.equal(reaped.ok, true);
+	const afterReap = showTask(unknown.id, { env: g2.env, now: now + 2000 }).task;
+	assert.equal(afterReap.state, "todo");
+	assert.match(afterReap.queue_reason, /^spawn:reservation-expired@\d+$/);
+	assert.equal(afterReap.lease, undefined);
+	assert.equal(listResources({ env: g2.env }).resources.find((r) => r.resource === "r:unk")?.holders.length ?? 0, 0);
+});
+
+test("dispatch reap: reserved expiry releases locks; dispatched doing lease expiry retries then fails at max_attempts", async (t) => {
+	const g = ctx(t);
+	const now = 30_000;
+	g.env.PI_TASKBOARD_RESERVATION_TTL_MS = "1000";
+	const locked = createTask({ title: "res-exp", cwd: g.cwd, locks: ["res:lock"] }, { env: g.env, now }).task;
+	// reserve via dry spawn that returns no recognizable payload -> unknown? Use throw timeout to stay reserved
+	const spawn = fakeSpawn(() => {
+		throw new Error("timed out");
+	});
+	await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+	assert.equal(listResources({ env: g.env, resources: [] }).resources.find((r) => r.resource === "res:lock").holders.length, 1);
+	reapExpired({ env: g.env, now: now + 2000, host: "h" });
+	assert.equal(showTask(locked.id, { env: g.env, now: now + 2000 }).task.state, "todo");
+	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "res:lock")?.holders.length ?? 0, 0);
+
+	// dispatched doing lease expires (ttl 1s) -> retry todo lease-expired; maxAttempts -> failed last_error lease-expired
+	const g2 = ctx(t);
+	const doing = createTask({ title: "doing", cwd: g2.cwd }, { env: g2.env, now }).task;
+	const spawnOk = fakeSpawn({ details: { runIds: ["run-d"] } });
+	await dispatchTasks({ cwd: g2.cwd, ttl: "1s", transport: "subagent" }, { env: g2.env, now, executeTool: spawnOk.fn, host: "h" });
+	assert.equal(showTask(doing.id, { env: g2.env, now }).task.state, "doing");
+	reapExpired({ env: g2.env, now: now + 2000, host: "h" });
+	const retried = showTask(doing.id, { env: g2.env, now: now + 2000 }).task;
+	assert.equal(retried.state, "todo");
+	assert.equal(retried.queue_reason, "lease-expired");
+	assert.equal(retried.lease, undefined);
+
+	const maxed = createTask({ title: "doing-max", cwd: g2.cwd, maxAttempts: 1 }, { env: g2.env, now }).task;
+	await dispatchTasks({ cwd: g2.cwd, ttl: "1s", transport: "subagent" }, { env: g2.env, now, executeTool: spawnOk.fn, host: "h" });
+	reapExpired({ env: g2.env, now: now + 2000, host: "h" });
+	const failed = showTask(maxed.id, { env: g2.env, now: now + 2000 }).task;
+	assert.equal(failed.state, "failed");
+	assert.equal(failed.last_error, "lease-expired");
+});
+
+test("dispatch concurrency: two concurrent dispatches reserve/spawn the same task only once", async (t) => {
+	const g = ctx(t);
+	const now = 40_000;
+	const task = createTask({ title: "race", cwd: g.cwd }, { env: g.env, now }).task;
+	let calls = 0;
+	const executeTool = async () => {
+		calls += 1;
+		await new Promise((r) => setTimeout(r, 20));
+		return { details: { runIds: ["run-race"] }, content: [{ type: "text", text: "ok" }] };
+	};
+	const [a, b] = await Promise.all([
+		dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool, host: "h" }),
+		dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool, host: "h" }),
+	]);
+	assert.equal(calls, 1);
+	assert.equal((a.dispatched?.length ?? 0) + (b.dispatched?.length ?? 0), 1);
+	assert.equal(showTask(task.id, { env: g.env, now }).task.state, "doing");
+});
+
+test("dispatch board backoff: provider rate-limit failure skips remaining candidates in the same pass", async (t) => {
+	const g = ctx(t);
+	const now = 55_000;
+	const a = createTask({ title: "a", cwd: g.cwd }, { env: g.env, now }).task;
+	const b = createTask({ title: "b", cwd: g.cwd }, { env: g.env, now }).task;
+	const spawn = fakeSpawn({ isError: true, content: [{ type: "text", text: "too many concurrent runs" }] });
+	const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+	assert.equal(res.ok, true);
+	assert.equal(spawn.calls.length, 1, "only first candidate hits rate-limited provider");
+	assert.equal(res.failed.length, 1);
+	assert.ok(res.queued.some((q) => q.reason === "board-backoff"));
+	const other = [a, b].find((x) => x.id !== res.failed[0].taskId);
+	assert.equal(showTask(other.id, { env: g.env, now }).task.state, "todo");
+	assert.match(showTask(other.id, { env: g.env, now }).task.queue_reason, /^spawn:board-backoff@\d+$/);
+});
+
+test("auto_dispatch is off by default; config on makes extension create auto-dispatch via ctx.executeTool", async (t) => {
+	const g = ctx(t);
+	const now = 50_000;
+	const created = createTask({ title: "manual", cwd: g.cwd, draft: true }, { env: g.env, now }).task;
+	const cfgDefault = setBoardConfig(created.board, {}, { env: g.env, now });
+	assert.equal(cfgDefault.config.auto_dispatch, 0);
+	const off = await dispatchTasks({ cwd: g.cwd, dryRun: true, transport: "subagent" }, { env: g.env, now, executeTool: fakeSpawn().fn });
+	assert.equal(off.ok, true);
+
+	// extension path with process.env pointed at the temp board
+	for (const key of ["PI_SUBAGENT_CHILD", "PI_SUBAGENT_DEPTH", "PI_FABRIC_DEPTH", "PI_FABRIC_AGENT_NAME", "PI_SUBAGENT_PARENT_SESSION", "PI_ASYNC_NATIVE_RUNNER"]) delete g.env[key];
+	const restore = setProcessEnv(g.env);
+	t.after(() => restore());
+	const tools = [];
+	const pi = { registerTool: (def) => tools.push(def), registerCommand: () => {}, on: () => {} };
+	taskboardExtension(pi);
+	const def = tools[0];
+	const cfg = await def.execute("id", { action: "config", board: created.board, autoDispatch: true }, null, null, {
+		cwd: g.cwd,
+		sessionId: "sess-auto",
+		executeTool: async () => {
+			throw new Error("should not dispatch from config");
+		},
+	});
+	assert.equal(cfg.details.ok, true);
+	assert.equal(cfg.details.config.auto_dispatch, 1);
+
+	const spawn = fakeSpawn({ details: { runIds: ["run-auto"] }, content: [{ type: "text", text: "ok" }] });
+	const out = await def.execute(
+		"id",
+		{ action: "create", title: "auto", cwd: g.cwd, acceptance: "x", dispatchProvider: "subagent" },
+		null,
+		null,
+		{ cwd: g.cwd, sessionId: "sess-auto", executeTool: spawn.fn },
+	);
+	assert.equal(out.isError, undefined);
+	assert.equal(spawn.calls.length, 1);
+	assert.equal(spawn.calls[0].name, "subagent");
+	assert.equal(spawn.calls[0].args.async, true);
+	const taskId = out.details.task.id;
+	assert.equal(spawn.calls[0].args.label, taskId);
+	const shown = showTask(taskId, { env: g.env, now: Date.now() }).task;
+	assert.equal(shown.state, "doing");
+	assert.equal(shown.dispatch.run_id, "run-auto");
+});
+
+test("CLI dispatch: subagent rejected; peer uses peer-agent binary and rolls back on retryable failure", async (t) => {
+	const g = ctx(t);
+	const fake = path.join(g.dir, "fake-peer-agent.mjs");
+	const cfgFile = path.join(g.dir, "peer-cfg.json");
+	const logFile = path.join(g.dir, "peer-calls.jsonl");
+	const script = `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + "\\n");
+const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(cfgFile)}, "utf8"));
+if (cfg.sleepMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, cfg.sleepMs);
+process.stdout.write(JSON.stringify(cfg.out) + "\\n");
+process.exit(cfg.exit ?? (cfg.out.ok ? 0 : 3));
+`;
+	fs.writeFileSync(fake, script, { mode: 0o755 });
+	g.env.PI_TASKBOARD_PEER_AGENT_BIN = fake;
+	const setCfg = (obj) => fs.writeFileSync(cfgFile, JSON.stringify(obj));
+
+	const created = cli(g.env, ["create", "peer task", "--cwd", g.cwd, "--json"]);
+	assert.equal(created.code, 0, created.stderr);
+
+	const rejected = cli(g.env, ["dispatch", "--cwd", g.cwd, "--transport", "subagent", "--json"]);
+	assert.notEqual(rejected.code, 0);
+	assert.match(rejected.json.reason, /transport-unavailable/);
+	const rejectedHuman = cli(g.env, ["dispatch", "--cwd", g.cwd, "--transport", "subagent"]);
+	assert.notEqual(rejectedHuman.code, 0);
+	assert.match(rejectedHuman.stderr, /subagent/);
+
+	setCfg({ out: { ok: true, sessionId: "peer-1" }, exit: 0 });
+	const ok = cli(g.env, ["dispatch", "--cwd", g.cwd, "--transport", "peer", "--json"]);
+	assert.equal(ok.code, 0, ok.stderr);
+	assert.equal(ok.json.ok, true);
+	assert.equal(ok.json.dispatched.length, 1);
+	assert.equal(ok.json.dispatched[0].runId, "peer-1");
+	const shown = cli(g.env, ["show", created.json.task.id, "--json"]);
+	assert.equal(shown.json.task.state, "doing");
+	assert.equal(shown.json.task.dispatch.transport, "peer");
+	assert.equal(shown.json.task.dispatch.run_id, "peer-1");
+	assert.equal(shown.json.task.lease.token, undefined);
+	const callArgs = fs.readFileSync(logFile, "utf8").trim().split("\n").pop();
+	assert.match(callArgs, /--kickoff-file/);
+
+	const g2 = ctx(t);
+	g2.env.PI_TASKBOARD_PEER_AGENT_BIN = fake;
+	// re-point fake config/log to shared file; second board uses same fake
+	const created2 = cli(g2.env, ["create", "peer fail", "--cwd", g2.cwd, "--json"]);
+	assert.equal(created2.code, 0, created2.stderr);
+	setCfg({ out: { ok: false, reason: "hub_unreachable", message: "hub down", retryable: true }, exit: 4 });
+	const rollback = cli(g2.env, ["dispatch", "--cwd", g2.cwd, "--transport", "peer", "--json"]);
+	assert.equal(rollback.code, 0, rollback.stderr);
+	assert.equal(rollback.json.failed.length, 1);
+	const after = cli(g2.env, ["show", created2.json.task.id, "--json"]);
+	assert.equal(after.json.task.state, "todo");
+	assert.match(after.json.task.queue_reason, /^spawn:.*@\d+$/);
+	assert.equal(after.json.task.lease, undefined);
+});
+
+test("read models: show dispatch fields, list --dispatchable queue_reason/constraint_check, brief queued summary", async (t) => {
+	const g = ctx(t);
+	const now = 60_000;
+	const task = createTask({ title: "reading", cwd: g.cwd }, { env: g.env, now }).task;
+	const spawn = fakeSpawn({
+		isError: true,
+		content: [{ type: "text", text: "too many concurrent runs" }],
+	});
+	await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+	const shown = showTask(task.id, { env: g.env, now }).task;
+	assert.equal(shown.state, "todo");
+	assert.match(shown.queue_reason, /^spawn:/);
+	const listText = cli(g.env, ["list", "--cwd", g.cwd, "--dispatchable", "--json"]);
+	assert.equal(listText.code, 0);
+	// cooling down task is not dispatchable now, but queue_reason persists on the task view
+	const all = listTasks({ cwd: g.cwd }, { env: g.env, now });
+	assert.equal(all.tasks[0].queue_reason, shown.queue_reason);
+	const br = brief({ env: g.env, now, cwd: g.cwd });
+	assert.equal(br.ok, true);
+	assert.ok(br.queued.some((q) => q.id === task.id && q.reason === shown.queue_reason));
+	const brCli = cli(g.env, ["brief", "--cwd", g.cwd, "--json"]);
+	assert.equal(brCli.code, 0);
+	assert.ok(brCli.json.queued.some((q) => q.id === task.id));
+});
+
+
+test("headless transport: detached local pi worker gets env token, brief @file, log_path and worker pid for reap", async (t) => {
+	const g = ctx(t);
+	const now = 70_000;
+	g.env.PI_SESSION_ID = "parent-session-must-not-leak";
+	const fake = writeFakePi(g, 0);
+	const task = createTask({ title: "headless work", cwd: g.cwd, locks: ["hl:lock"], acceptance: "ok" }, { env: g.env, now }).task;
+	const res = await dispatchTasks({ cwd: g.cwd, transport: "headless" }, { env: g.env, now, host: "h" });
+	assert.equal(res.ok, true, JSON.stringify(res));
+	assert.equal(res.transport, "headless");
+	assert.equal(res.dispatched.length, 1);
+	const entry = res.dispatched[0];
+	assert.match(entry.runId, /^tb-/);
+	assert.ok(entry.log_path && fs.existsSync(entry.log_path), "log path recorded and file exists");
+	assert.ok(entry.pid > 0);
+
+	await waitForFile(fake.out);
+	const rec = JSON.parse(fs.readFileSync(fake.out, "utf8"));
+	const shown = showTask(task.id, { env: g.env, now }).task;
+	assert.equal(shown.state, "doing");
+	assert.equal(shown.dispatch.transport, "headless");
+	assert.equal(shown.dispatch.dispatch_state, "spawned");
+	assert.equal(shown.dispatch.run_id, entry.runId);
+	assert.equal(shown.dispatch.log_path, entry.log_path);
+	assert.equal(shown.lease.pid, rec.pid, "lease pid points at worker process, not dispatcher");
+	assert.ok(shown.lease.proc_start, "worker proc_start captured for pid reuse safety");
+	assert.equal(shown.lease.session_id, entry.runId);
+	assert.equal(shown.lease.token, undefined);
+	assert.equal(rec.pid, entry.pid);
+	assert.equal(rec.cwd, fs.realpathSync(g.cwd));
+	assert.equal(rec.env.PI_TASKBOARD_TASK_ID, task.id);
+	assert.equal(rec.env.PI_TASKBOARD_ATTEMPT, "1");
+	assert.equal(rec.env.PI_TASKBOARD_RUN_ID, entry.runId);
+	assert.equal(rec.env.PI_TASKBOARD_WORKER, "1");
+	assert.equal(rec.env.PI_SESSION_ID, null, "parent PI_SESSION_ID must not leak to worker");
+	const briefPath = shown.dispatch.brief_path;
+	assert.ok(rec.argv.includes("-p"));
+	assert.ok(rec.argv.includes("--session-id"));
+	assert.equal(rec.argv[rec.argv.indexOf("--session-id") + 1], entry.runId);
+	assert.ok(rec.argv.includes(`@${briefPath}`), "brief injected via @file");
+	const briefText = fs.readFileSync(briefPath, "utf8");
+	const token = /token=([0-9a-f]+)/.exec(briefText)[1];
+	assert.equal(rec.env.PI_TASKBOARD_TOKEN, token);
+	assert.equal(briefText.includes("claim"), false);
+
+	// worker process exits without done -> pid-gone reap retries (lock released, old token fenced)
+	await new Promise((r) => setTimeout(r, 150));
+	const reaped = reapExpired({ env: g.env, now: now + 10_000, host: "h" });
+	assert.equal(reaped.ok, true);
+	const hit = reaped.reaped.find((r) => r.task_id === task.id);
+	assert.ok(hit, "dead headless worker lease reaped by pid-gone");
+	assert.equal(hit.reason, "pid-gone");
+	const after = showTask(task.id, { env: g.env, now: now + 10_000 }).task;
+	assert.equal(after.state, "todo");
+	assert.equal(after.lease, undefined);
+	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "hl:lock")?.holders.length ?? 0, 0);
+	assert.equal(progressTask(task.id, token, { percent: 10 }, { env: g.env, now: now + 10_000 }).reason, "invalid-token");
+});
+
+test("auto transport prefers headless without executeTool; explicit headless rejects missing pi before reservation", async (t) => {
+	const g = ctx(t);
+	const now = 80_000;
+	writeFakePi(g, 0);
+	const task = createTask({ title: "auto-headless", cwd: g.cwd }, { env: g.env, now }).task;
+	const res = await dispatchTasks({ cwd: g.cwd }, { env: g.env, now, host: "h" });
+	assert.equal(res.ok, true, JSON.stringify(res));
+	assert.equal(res.transport, "headless");
+	assert.equal(res.dispatched.length, 1);
+	assert.equal(showTask(task.id, { env: g.env, now }).task.state, "doing");
+
+	const g2 = ctx(t);
+	g2.env.PI_TASKBOARD_PI_BIN = path.join(g2.dir, "no-such-pi");
+	const pending = createTask({ title: "missing", cwd: g2.cwd }, { env: g2.env, now }).task;
+	const missing = await dispatchTasks({ cwd: g2.cwd, transport: "headless" }, { env: g2.env, now, host: "h" });
+	assert.equal(missing.ok, false);
+	assert.equal(missing.reason, "transport-unavailable");
+	const shown = showTask(pending.id, { env: g2.env, now }).task;
+	assert.equal(shown.state, "todo");
+	assert.equal(shown.attempt, 0);
+	assert.equal(shown.lease, undefined);
+});
+
+test("extension auto_dispatch works with headless transport even without ctx.executeTool", async (t) => {
+	const g = ctx(t);
+	const now = 90_000;
+	writeFakePi(g, 0);
+	delete g.env.PI_SUBAGENT_CHILD;
+	delete g.env.PI_SUBAGENT_DEPTH;
+	delete g.env.PI_FABRIC_DEPTH;
+	delete g.env.PI_FABRIC_AGENT_NAME;
+	delete g.env.PI_SUBAGENT_PARENT_SESSION;
+	delete g.env.PI_ASYNC_NATIVE_RUNNER;
+	const restore = setProcessEnv(g.env);
+	t.after(() => restore());
+	const tools = [];
+	const pi = { registerTool: (def) => tools.push(def), registerCommand: () => {}, on: () => {} };
+	taskboardExtension(pi);
+	const def = tools[0];
+	const draft = createTask({ title: "seed", cwd: g.cwd, draft: true }, { env: g.env, now }).task;
+	const cfg = await def.execute("id", { action: "config", board: draft.board, autoDispatch: true }, null, null, { cwd: g.cwd, sessionId: "sess-hl" });
+	assert.equal(cfg.details.ok, true);
+	const out = await def.execute(
+		"id",
+		{ action: "create", title: "auto headless", cwd: g.cwd, acceptance: "x" },
+		null,
+		null,
+		{ cwd: g.cwd, sessionId: "sess-hl" },
+	);
+	assert.equal(out.isError, undefined, JSON.stringify(out));
+	assert.equal(out.details.autoDispatch.ok, true, JSON.stringify(out.details.autoDispatch));
+	assert.equal(out.details.autoDispatch.transport, "headless");
+	assert.equal(out.details.autoDispatch.dispatched.length, 1);
+	const fresh = showTask(out.details.task.id, { env: g.env, now: Date.now() }).task;
+	assert.equal(fresh.state, "doing");
+	assert.equal(fresh.dispatch.transport, "headless");
+});
+
+test("schema v7 -> v9 migration is idempotent and old tasks/leases stay readable", (t) => {
+	const g = ctx(t);
+	const stateDir = g.env.PI_TASKBOARD_STATE;
+	fs.mkdirSync(stateDir, { recursive: true });
+	const dbFile = path.join(stateDir, "board.db");
+	const db = new DatabaseSync(dbFile);
+	db.exec(`
+		CREATE TABLE tasks (
+			id TEXT PRIMARY KEY, board TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '',
+			spec_path TEXT, acceptance TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'worker', state TEXT NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 0, level TEXT NOT NULL DEFAULT 'p2', due_at TEXT, expires_at TEXT,
+			progress INTEGER NOT NULL DEFAULT 0, progress_note TEXT, checkpoints_json TEXT NOT NULL DEFAULT '[]', archived_at TEXT,
+			seq INTEGER NOT NULL, max_attempts INTEGER NOT NULL DEFAULT 3, attempt INTEGER NOT NULL DEFAULT 0, last_token TEXT,
+			version INTEGER NOT NULL DEFAULT 0, idem_key TEXT UNIQUE, created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+			finished_at TEXT, result_summary TEXT, result_json TEXT, last_error TEXT, needs TEXT, queue_reason TEXT,
+			locks_json TEXT NOT NULL DEFAULT '[]', constraints_json TEXT NOT NULL DEFAULT '[]'
+		);
+		CREATE TABLE leases (
+			task_id TEXT PRIMARY KEY, attempt INTEGER NOT NULL, token TEXT NOT NULL UNIQUE, owner TEXT, session_id TEXT,
+			pid INTEGER, proc_start TEXT, host TEXT, claimed_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, expires_at TEXT NOT NULL, ttl_sec INTEGER NOT NULL
+		);
+		CREATE TABLE board_config (board TEXT PRIMARY KEY, max_parallel INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, pointer_file TEXT);
+	`);
+	const ts = "2026-12-01T00:00:00.000Z";
+	db.prepare(
+		"INSERT INTO tasks(id, board, cwd, title, state, seq, created_at, updated_at) VALUES ('t-old','b',?,'old','todo',1,?,?)",
+	).run(g.cwd, ts, ts);
+	db.prepare(
+		"INSERT INTO tasks(id, board, cwd, title, state, seq, attempt, created_at, updated_at) VALUES ('t-doing','b',?,'old doing','doing',2,1,?,?)",
+	).run(g.cwd, ts, ts);
+	db.prepare(
+		"INSERT INTO leases(task_id, attempt, token, owner, claimed_at, heartbeat_at, expires_at, ttl_sec) VALUES ('t-doing',1,'tok-old','old-owner',?,?,?,1800)",
+	).run(ts, ts, ts);
+	db.prepare("INSERT INTO board_config(board, max_parallel, enabled) VALUES ('b', 2, 1)").run();
+	db.exec("PRAGMA user_version = 7");
+	db.close();
+
+	const listed = listTasks({ board: "b" }, { env: g.env, now: 1 });
+	assert.equal(listed.ok, true);
+	assert.equal(listed.tasks.length, 2);
+	const shown = showTask("t-doing", { env: g.env, now: 1 }).task;
+	assert.equal(shown.state, "doing");
+	assert.equal(shown.lease.transport ?? null, null);
+	assert.equal(shown.dispatch, undefined);
+	const check = new DatabaseSync(dbFile);
+	const leaseCols = new Set(check.prepare("PRAGMA table_info(leases)").all().map((c) => c.name));
+	for (const col of ["transport", "run_id", "agent", "brief_path", "dispatch_state", "spawn_error", "log_path"]) {
+		assert.ok(leaseCols.has(col), `leases.${col} added`);
+	}
+	const cfgCols = new Set(check.prepare("PRAGMA table_info(board_config)").all().map((c) => c.name));
+	assert.ok(cfgCols.has("auto_dispatch"));
+	assert.equal(check.prepare("SELECT auto_dispatch FROM board_config WHERE board = 'b'").get().auto_dispatch, 0);
+	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 9);
+	check.close();
+	// idempotent reopen
+	assert.equal(listTasks({ board: "b" }, { env: g.env, now: 2 }).ok, true);
+	const check2 = new DatabaseSync(dbFile);
+	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 9);
+	check2.close();
+});

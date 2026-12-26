@@ -1,0 +1,286 @@
+# Taskboard 派发（push dispatch）设计
+
+> 状态：M1/M2 已实现；M3 的 headless 本地 worker transport 已落地（2026-12-26），默认派发不再依赖 `pi-subagents`。默认配置关闭自动派发。
+> 决策：`auto_dispatch` 默认关（按 board 打开）；默认 transport `auto` 优先 headless 本地 `pi` 进程，`subagent` 仅作为显式兼容路径保留；路线规划由发任务的 agent 自己用 `create --dep` 落 DAG，不新增 orchestrator peer。
+
+## 1. 目标与非目标
+
+### 目标
+- **push 派发**：任务在 DB 里排队；只有 `todo` 且满足依赖/锁/约束/并发/未过期时才被派发，派发前不创建任何 worker。
+- worker 启动时已经拿到 `TASK_ID / ATTEMPT / TOKEN`，直接执行；**不再 `claim` / `claim --wait`**。
+- 派发是机械动作：`priority DESC, level ASC, seq ASC` 选任务 → 原子 reservation → spawn → 记录 runId/transport。
+- 失败/超时/worker 失联能回滚、重试、释放锁，或按 `max_attempts` 终止。
+- 与现有 claim 租约/fencing/deps/锁/约束/验收/回调/通知兼容；`claim` 保留为手动 fallback。
+
+### 非目标
+- 不做 goal/plan/编排 peer；路线由发任务 agent 自己拆成 tasks + `--dep`。
+- 不做常驻 systemd timer / daemon。
+- 不改成员槽（`task_members` 内部兼容面）；本批只做单方任务派发。
+- 不默认做跨项目 peer 派发；`peer` transport 保留可选（pi-peer-agent/hub），默认 `headless` 本机进程。
+
+### 历史参考
+旧 `pi-orchestrator`（已退役，git `707c37dc^`）只借思路/零件：
+- spawn 失败分类与 cooldown；
+- `recover` / `reap` 的 reservation/deadline/attempt 处理；
+- 单任务 spawn 结果 runId 提取与 brief 落盘思路。
+
+不恢复：goal/plan 文件、orchestrator peer、digest、mailbox 编排、独立 ledger。
+
+## 2. 状态模型
+
+现有手动路径保留：
+
+```
+todo --claim(worker 主动)--> doing --done/fail--> 终态
+```
+
+新增主路径：
+
+```
+todo
+  └─ dispatch 事务：reservation
+        └─ reserved（attempt+1, token, lease, 资源锁）
+              ├─ spawn 成功 → doing（记录 run_id / transport / agent / worker pid / log_path）
+              ├─ spawn 失败（non-retryable） → failed（释放 lease/锁）
+              ├─ spawn 失败（retryable） → todo（cooldown；attempt 计入 max_attempts）
+              └─ spawn 未知/超时 → 保持 reserved（dispatch_state=unknown）到 TTL，绝不重复 spawn
+```
+
+- `reserved`：已占位，正在拉起 worker（或拉起结果未知）。
+- `doing`：已交给 worker；worker 用派发 token 执行 `progress/heartbeat/done/fail/block`。headless worker 的 lease `pid/proc_start/host` 指向真实 worker 进程，异常退出由 reap `pid-gone` 回收。
+- 资源锁在 reservation 事务内占用，终态/回退 `todo`/回收时释放（沿用现有锁语义）。
+- worker brief 内不得出现 `claim` / `claim --wait` 指令。
+
+## 3. 数据模型（schema v9，纯增量）
+
+现有 `leases` 表增列（nullable，旧行兼容）：
+
+```sql
+ALTER TABLE leases ADD COLUMN transport TEXT;      -- headless | subagent | peer
+ALTER TABLE leases ADD COLUMN run_id TEXT;         -- headless/subagent runId 或 peer sessionId
+ALTER TABLE leases ADD COLUMN agent TEXT;          -- subagent agent 名（role 映射）
+ALTER TABLE leases ADD COLUMN brief_path TEXT;     -- 本次 worker brief 落盘路径
+ALTER TABLE leases ADD COLUMN dispatch_state TEXT; -- reserved | spawned | unknown
+ALTER TABLE leases ADD COLUMN spawn_error TEXT;
+ALTER TABLE leases ADD COLUMN log_path TEXT;       -- headless worker stdout/stderr 日志
+```
+
+`board_config` 增列：
+
+```sql
+ALTER TABLE board_config ADD COLUMN auto_dispatch INTEGER NOT NULL DEFAULT 0;
+```
+
+`tasks` 不新增 dispatch 字段：`attempt` / `last_token` / `queue_reason` 已够用；run 细节放 lease + events。
+
+worker brief 落盘：
+
+```
+<stateRoot>/briefs/<taskId>-a<attempt>.md
+```
+
+内容：task id/attempt/token、标题、目标/spec/acceptance/cwd、执行约定（不 claim、不等待、heartbeat/progress/done/fail/block 命令、禁止再派发子任务）。
+
+新增事件：
+- `dispatch.reserved`
+- `dispatch.spawned`（同时映射 callback `task.claimed`；detail 带 transport/runId/agent/attempt）
+- `dispatch.spawn_failed`
+- `dispatch.spawn_unknown`
+- `dispatch.reservation_expired`
+- 现有 `claim` 留给手动 claim；`done/fail/block/release` 事件不变。
+
+## 4. 派发判定与流程
+
+### 4.1 可派发条件（全部满足才进入候选）
+1. `state = 'todo'`，未 archived，board enabled。
+2. 所有 `deps` 均 `done`。
+3. 未 stale（`expires_at` 未到；stale 只标记不自动派发）。
+4. 没有未到期的 spawn cooldown（`queue_reason` 形如 `spawn:<reason>@<epochMs>` 且 `now < until` 时跳过）。
+5. `--lock` 资源容量可用（`locksAvailable`）。
+6. `--require` 约束探针当前通过（复用 `checkTaskConstraints`；同一 dispatch 内按 `(board, task.cwd, spec)` 缓存）。
+7. 并发槽可用：
+   - 板级 `max_parallel`（缺省 0 不限）；
+   - 全局 `PI_TASKBOARD_MAX_PARALLEL`；
+   - 活跃计数 = `doing + reserved`。
+8. 本次 dispatch 预算未用尽（`--limit` / `PI_TASKBOARD_DISPATCH_LIMIT`，缺省 = 剩余槽）。
+
+排序：`priority DESC, level ASC, seq ASC`。
+
+### 4.2 单事务 reservation
+
+对每个候选（`BEGIN IMMEDIATE` 内逐个）：
+
+1. 重新校验上述条件（防并发）。
+2. `attempt = attempt + 1`；生成随机 `token`。
+3. task → `state='reserved'`, `last_token=token`, `queue_reason=NULL`, `version+1`。
+4. 写入/更新 `leases`：
+   - `owner = dispatcher identity`，`session_id = 派发者 sessionId`，`pid = 派发者 pid`
+   - `claimed_at=now`，`heartbeat_at=now`，`expires_at=now + RESERVATION_TTL`（默认 5m）
+   - `ttl_sec=RESERVATION_TTL`
+   - `transport`（`headless` 默认；或 `subagent` / `peer`）
+   - `dispatch_state='reserved'`
+5. 写入 `resource_locks`（沿用 claim 事务逻辑）。
+6. 写 `dispatch.reserved` event。
+7. 生成 brief 文件（内容包含 token/attempt；写入失败按 spawn 失败回滚）。
+
+一次 dispatch 最多选到剩余并发槽 / limit。
+
+### 4.3 事务外 spawn
+
+**headless transport（默认 / 不依赖 pi-subagents）**
+
+- 本机 `pi` 二进制解析：`PI_TASKBOARD_PI_BIN` / `PI_PI_BIN` → PATH 中 `pi` → `<agentDir>/bin/pi`；找不到在 reservation 前报 `transport-unavailable`。
+- detached 启动：`pi -p --session-id <runId> --name taskboard:<taskId>:a<attempt> @<briefPath>`，cwd = `task.cwd`；`runId` 兼作 worker 可恢复 session id。
+- 环境注入：`PI_TASKBOARD_WORKER=1`、`PI_TASKBOARD_TASK_ID/BOARD/ATTEMPT/TOKEN/RUN_ID`；清掉继承的 `PI_SESSION_ID/FILE` 与 `PI_SUBAGENT_*` 子代理壳变量。
+- 日志：`<stateRoot>/logs/<taskId>-a<attempt>.log`（追加，写 lease `log_path`）。
+- 生命周期：spawn 成功即记 lease `pid/proc_start/host/session_id` 为 worker 进程；worker 正常用 CLI `done/fail/block` 收口；异常退出在 5s 宽限后由 reap 的 `pid-gone` 分支重试/终态化（不必等 30m TTL）。
+- 失败三分支：启动失败（ENOENT/EACCES 等 non-retryable；其他 retryable）沿用统一分类；不会出现 subagent 工具面缺失。
+
+**subagent transport（显式兼容路径）**
+
+- 必须在 `taskboard` 工具的 `execute(ctx)` 内执行（只有 `ExtensionToolContext` 具备 `ctx.executeTool()`）。
+- **每任务单独调用一次** `ctx.executeTool("subagent", args)`（失败隔离 + runId 精确映射；后续可优化批量）：
+
+```json
+{
+  "agent": "<role 映射：worker|researcher|reviewer>",
+  "task": "<worker brief 完整正文>",
+  "label": "<taskId>",
+  "cwd": "<task.cwd>",
+  "async": true
+}
+```
+
+  注：按已安装 pi-subagents 的当前契约传后台参数；从返回值解析 `runId`（兼容 `details.runIds[0]` 或文本 `Run <id>`）。
+
+- spawn 成功：
+  - 事务：task `reserved → doing`；lease `dispatch_state='spawned'`, `run_id`, `agent`；TTL 更新为 worker TTL（默认 30m）并重算 `expires_at`；写 `dispatch.spawned`。
+  - 返回 `{dispatched:[{taskId, attempt, runId, agent}], queued, failed, skipped}`。
+- spawn 失败分类：
+  - **non-retryable**（validation / unknown agent / bad args / task too large 等）→ task `failed`，写 `last_error`，释放锁/lease，event `dispatch.spawn_failed`。
+  - **retryable**（并发上限 / runner 暂不可用 / 可重试错误）→ task 回 `todo`，`queue_reason='spawn:<reason>@<now+cooldown>'`（默认 60s），释放锁/lease；若 `attempt >= max_attempts` → `failed`；event `dispatch.spawn_failed`。
+  - **未知/超时**：保持 `reserved` + lease `dispatch_state='unknown'`，等 reservation TTL 到期由 reap 处理（防重复拉起），event `dispatch.spawn_unknown`。
+
+**peer transport（可选）**
+- 可用 `pi-peer-agent`（需本机 hub）拉起平级会话；brief 同样带 token，worker 直接执行不 claim。
+
+### 4.4 回收与重试（扩展 `reap`）
+- `reserved` 且 lease 到期：
+  - `dispatch_state='reserved'`：尚未成功 spawn → 回 `todo` + cooldown（计入 attempt；若 `attempt >= max_attempts` → `failed`），释放锁；event `dispatch.reservation_expired`。
+  - `dispatch_state='unknown'`：同按 TTL 处理并审计；`--force` 可人工干预。
+- `doing` 且 lease 到期：
+  - `attempt < max_attempts` → `todo`（`queue_reason='lease-expired'`）；
+  - 否则 → `failed`（`last_error='lease-expired'`）；
+  - 释放 lease/锁，event 记录前 owner/run_id。
+- worker 正常 `done/fail/block` 带 token：释放锁/lease，终态通知/回调沿现有逻辑。
+- `progress` / `note` 成功且 token 匹配时顺带续租（刷新 `heartbeat_at/expires_at`）；`heartbeat` 仍保留。
+
+### 4.5 配置与默认值
+- `auto_dispatch` 默认 **0（关）**，按 board 用 `config --auto-dispatch on` 打开。
+- env 可调：
+  - `PI_TASKBOARD_RESERVATION_TTL_MS`（默认 300000）
+  - `PI_TASKBOARD_SPAWN_COOLDOWN_MS`（默认 60000）
+  - `PI_TASKBOARD_DISPATCH_LIMIT`（默认 0 = 剩余并发槽）
+- 可重试的 provider 限流错误写 board 级短退避，避免同拍每个候选都撞一次。
+
+## 5. Worker 契约与 brief 模板
+
+派发给 worker 的 prompt：
+
+```
+【pi:taskboard:task】 id=<id> attempt=<n> token=<token>
+你已经被任务板派发，任务绑定完成；不要执行 taskboard claim，不要等待锁/依赖。
+直接读下面 brief 开始执行。
+
+<spec / brief 正文>
+
+验收判据：<acceptance>
+
+执行约定：
+- 进度/心跳：taskboard progress <id> --token <token> --percent ... --note ...
+  （或 taskboard heartbeat <id> --token <token>）
+- 完成：taskboard done <id> --token <token> --gate pass --summary "..." --evidence "..." [--artifact ...]
+- 失败：taskboard fail <id> --token <token> --error "..."
+- 缺条件：taskboard block <id> --token <token> --needs "..."
+- token 无效/任务非 doing：立即停手，不要改文件、不要重试 claim。
+- 不派发其他任务/子代理；路线由发任务的会话负责。
+```
+
+- token 是协作式 fencing；写入 prompt/transcript 可接受（本机同用户可读 DB）。
+- `role` 映射 agent：`worker`→`worker`，`researcher`→`researcher`，`reviewer`→`reviewer`；未知 role 校验失败或 non-retryable 失败。
+- brief 路径写入 lease/event，`show` 可查。
+- worker 必须自行 `done/fail/block`；未收口由 lease TTL reap。
+
+## 6. 触发面
+
+1. **`taskboard` 工具新增 `action:"dispatch"`**（第一版机械入口，在 `execute(ctx)` 内取 `ctx.executeTool`）。
+   - 支持 `dryRun`，返回 dispatched/queued/failed/skipped 明细。
+2. **写后自动补槽**：
+   - taskboard 工具写操作（`create/promote/unblock/retry/release/done/fail/cancel/update`）事务提交后，若该 board `auto_dispatch=1`，自动调用一次 dispatch 补满空闲槽（默认 headless，无需 `ctx.executeTool`）。
+   - 发任务 agent 只调用 `taskboard create` 即可得到“判定 + 拉起”。
+3. **worker 完成后**：
+   - headless worker 自行用 CLI `done/fail/block` 收口；完成/失败按现有 notify/callback 通道出通知，父会话看到后调用一次 `taskboard dispatch`（或下一次写操作自动补槽）。
+   - 本批不引入常驻 dispatcher / 独立 peer；worker 异常退出靠 lease TTL/pid-gone reap。
+4. **CLI**：
+   - `taskboard dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|subagent|auto] [--json]`
+   - CLI 默认 `auto`（headless）；无 `executeTool` 时 `--transport subagent` 明确报错；`peer` 可选。
+5. **配置**：
+   - `taskboard config <board> --auto-dispatch on|off`（默认 off）。
+   - `claim/claim --wait` 保留手动 fallback，文档标注新 worker 不使用。
+
+## 7. 工具 / CLI / 读模型
+
+- 工具 `taskboard`：
+  - actions 增 `dispatch`；
+  - 参数增 `dispatchLimit`、`dispatchProvider`（`headless|peer|subagent|auto`，缺省 `auto`）、`autoDispatch`（覆盖/读取配置）；
+  - 描述改为“task queue + dispatcher”，明确正常路径是 dispatch、claim 是 fallback、worker 不 wait。
+  - 扩展参数 schema 预算需同步上调并更新契约测试。
+- CLI：
+  - 新增 `dispatch`；
+  - `list --dispatchable` 输出 `queue_reason` / 约束明细；
+  - `show` 增 dispatch 读模型（transport/run_id/agent/brief_path/dispatch_state/spawn_error/log_path；不泄露 token）；
+  - `brief` 增 queued 原因摘要；
+  - `config --auto-dispatch on|off`。
+- 回调/通知：
+  - `dispatch.spawned` 映射 `task.claimed`；
+  - 终态沿用 `notify_session/notify_label` 与 webhook 契约，更新 `docs/CALLBACK.md`。
+
+## 8. 分阶段实施
+
+### M1（最小闭环）
+- schema v8 增量迁移（leases 列 + board_config.auto_dispatch）。
+- dispatch 核心：候选选择、事务 reservation、brief 落盘、单任务 spawn（headless 默认；subagent/peer 可选）、成功/失败/未知三分支、lease 更新。
+- 工具 `action:"dispatch"` + board `auto-dispatch` 写后自动补槽。
+- brief 模板；`progress/note` 续租；`reap` 补 `reserved` 过期处理。
+- 文档修正：README / `docs/RESOURCE-CONSTRAINTS.md` / 工具描述明确 claim fallback + dispatch 主路径。
+
+### M2（健壮性）
+- spawn 失败分类/cooldown 表、board 级退避、attempt/max_attempts 终态化。
+- `done/fail` 通知、callback 映射、`show/list` 读模型扩展。
+- `peer` transport 接口与 CLI dispatch（`subagent` 经 CLI 明确拒绝）。
+- 测试覆盖并发/竞态/未知态不重派。
+
+### M3（headless 已完成；其余可选）
+- ✅ headless/本地 runner transport：本机 `pi -p` detached worker（默认，无 pi-subagents / 无 hub 依赖），lease 记 worker pid/proc_start/run_id(session)/log_path，`pid-gone` reap。
+- ⏳ 批量 `tasks[]` / 并行拉起优化（若需要）。
+- ⏳ 常驻 dispatcher（如需）。
+- ⏳ 更细的 timeout 重试/副作用判定；worker 退出码自动收口（当前靠 CLI done/fail 或 reap）。
+
+## 9. 验收测试清单
+
+1. deps 未满足 / lock 忙 / 约束不满足 / stale / 并发满：dispatch 不 spawn，任务留 todo 且 queue_reason 正确。
+2. 两个并发 dispatch：同一任务只有一个 reservation / 一个 spawn。
+3. 成功派发：默认 headless 启动 `pi -p ... @brief`（参数/env/brief 含 token 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；显式 `transport:"subagent"` 时仍验证 `executeTool("subagent")` 参数 agent/role、label=taskId。
+4. worker 不 claim，直接用派发 token 执行 progress/done/fail/block 成功；旧 token 被拒。
+5. spawn 非 retryable → failed + last_error + 锁释放；retryable → todo + cooldown 不立即重派；attempt>=max_attempts → failed。
+6. spawn 超时/未知 → 保持 reserved 到 TTL，期间不重派；TTL 后按策略回 todo/failed。
+7. `reap`：reserved 过期回退释放锁；doing 过期重试/失败；resource_locks 无泄漏。
+8. `progress/note` 续租生效；heartbeat 仍可用。
+9. CLI `dispatch --transport subagent` 明确失败；`--transport peer` 用假 peer-agent 测成功/失败回滚；`--transport headless`/`auto` 用假 pi 测启动/env/日志/pid-gone。
+10. schema v7→v9 幂等迁移（含 `leases.log_path`），旧任务/旧 lease 可读；typecheck 与扩展 schema 预算测试通过。
+
+## 10. 决策记录
+- 自动派发默认关：兼容现有手动 claim 流程，按 board opt-in。
+- worker 拉起先每任务单独一次 subagent 调用，不做批量 `tasks[]`。
+- 默认派发已不依赖 `pi-subagents`；插件本体仍保留 `subagent` transport 作为显式兼容路径，便于渐进迁移后卸载；`claim --wait` 作为手动 fallback 保留。
+- 规划路线由发任务 agent 自己用 `create --dep` 完成，不单开 orchestrator peer。

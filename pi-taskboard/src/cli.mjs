@@ -14,8 +14,10 @@ import {
 	completeTask,
 	createTask,
 	depTask,
+	dispatchTasks,
 	failTask,
 	formatClaimText,
+	formatDispatchText,
 	formatListText,
 	formatResultText,
 	formatShowText,
@@ -157,6 +159,7 @@ function usage() {
 		"  rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]",
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
+		"  dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # --force on doing = takeover",
 		"  heartbeat <id> --token T [--ttl 30m]",
@@ -173,7 +176,7 @@ function usage() {
 		"  resource set <key> <capacity> | resource list",
 		"  probe set <name> --cmd '<shell>' [--timeout 3s] | probe list | probe rm <name>",
 		"  check <id>",
-		"  config <board> --max-parallel N | --enabled|--disabled | --pointer-file F|none",
+		"  config <board> --max-parallel N | --enabled|--disabled | --auto-dispatch on|off | --pointer-file F|none",
 		"  reap | brief [--board B]",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
 	].join("\n");
@@ -351,6 +354,22 @@ const COMMANDS = {
 			mode,
 		});
 	},
+	async dispatch({ flags, identity, env, now, opts }) {
+		const transport = flags.transport ?? "auto";
+		return dispatchTasks(
+			{
+				board: flags.board,
+				cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
+				limit: flags.limit,
+				dryRun: flags["dry-run"] === true,
+				transport,
+				pid: identity.pid,
+				sessionId: identity.sessionId,
+				owner: identity.owner,
+			},
+			{ env, now },
+		);
+	},
 	promote({ id, identity, env, now }) {
 		if (!id) return cliFail("promote requires <id>\n");
 		return promoteTask(id, { env, now, actor: identity.owner });
@@ -503,13 +522,14 @@ const COMMANDS = {
 			{
 				maxParallel: flags["max-parallel"],
 				enabled: flags.enabled === true ? true : flags.disabled === true ? false : undefined,
+				autoDispatch: flags["auto-dispatch"],
 				pointerFile: flags["pointer-file"],
 			},
 			{ env, now },
 		);
 	},
-	reap({ env, now }) {
-		return reapExpired({ env, now });
+	reap({ flags, env, now }) {
+		return reapExpired({ env, now, force: flags.force === true });
 	},
 	brief({ flags, env, now, opts }) {
 		return brief({
@@ -533,6 +553,8 @@ function formatCommandResult(cmd, result) {
 			return formatListText(result);
 		case "show":
 			return formatShowText(result);
+		case "dispatch":
+			return formatDispatchText(result);
 		case "claim":
 			return formatClaimText(result);
 		case "heartbeat":
@@ -575,7 +597,7 @@ function formatCommandResult(cmd, result) {
 		case "check":
 			return `ok ${result.task_id} constraints=${result.constraints.map((c) => c.spec).join(",") || "-"}`;
 		case "config":
-			return `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled}${result.config.pointer_file ? ` pointer_file=${result.config.pointer_file}` : ""}`;
+			return `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled} auto_dispatch=${result.config.auto_dispatch ?? 0}${result.config.pointer_file ? ` pointer_file=${result.config.pointer_file}` : ""}`;
 		case "reap":
 			return `reaped ${result.reaped.length}${result.reaped.length ? `: ${result.reaped.map((r) => `${r.task_id}(${r.reason})`).join(", ")}` : ""}`;
 		case "brief":

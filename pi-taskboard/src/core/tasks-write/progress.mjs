@@ -34,6 +34,9 @@ function progressInner(db, id, token, input, ctx) {
 		checkpoints = parsed.checkpoints;
 	}
 	const checkpointsJson = checkpoints === null ? null : JSON.stringify(checkpoints);
+	// progress/note 带有效 token 时顺带续租（heartbeat 仍是显式续租入口）。
+	const leaseTtlSec = Math.max(1, Number(leaseAns.lease.ttl_sec) || 1800);
+	db.prepare("UPDATE leases SET heartbeat_at = ?, expires_at = ? WHERE task_id = ?").run(iso(now), iso(now + leaseTtlSec * 1000), id);
 	db.prepare(
 		"UPDATE tasks SET progress = ?, progress_note = COALESCE(?, progress_note), checkpoints_json = COALESCE(?, checkpoints_json), updated_at = ?, version = version + 1 WHERE id = ?",
 	).run(percent, note, checkpointsJson, iso(now), id);

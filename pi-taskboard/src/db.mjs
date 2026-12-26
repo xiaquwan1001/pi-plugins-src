@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 9;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -65,7 +65,14 @@ CREATE TABLE IF NOT EXISTS leases (
 	claimed_at TEXT NOT NULL,
 	heartbeat_at TEXT NOT NULL,
 	expires_at TEXT NOT NULL,
-	ttl_sec INTEGER NOT NULL
+	ttl_sec INTEGER NOT NULL,
+	transport TEXT,
+	run_id TEXT,
+	agent TEXT,
+	brief_path TEXT,
+	dispatch_state TEXT,
+	spawn_error TEXT,
+	log_path TEXT
 );
 
 CREATE TABLE IF NOT EXISTS resource_caps (
@@ -143,7 +150,8 @@ CREATE TABLE IF NOT EXISTS board_config (
 	board TEXT PRIMARY KEY,
 	max_parallel INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
-	pointer_file TEXT
+	pointer_file TEXT,
+	auto_dispatch INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS task_notify (
@@ -186,7 +194,7 @@ function addColumnIfMissing(db, table, column, definition) {
 	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-/** v1 -> v7 增量迁移：只加列（level/due_at/expires_at/progress_note/checkpoints_json/archived_at/acceptance/constraints_json + board_config.pointer_file），旧行保持可读；重复执行幂等。 */
+/** v1 -> v9 增量迁移：只加列（tasks 时序/约束/验收列、board_config.pointer_file/auto_dispatch、leases dispatch/log 列、events.member_id），旧行保持可读；重复执行幂等。 */
 function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "acceptance", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");
@@ -197,7 +205,15 @@ function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "archived_at", "TEXT");
 	addColumnIfMissing(db, "tasks", "constraints_json", "TEXT NOT NULL DEFAULT '[]'");
 	addColumnIfMissing(db, "board_config", "pointer_file", "TEXT");
+	addColumnIfMissing(db, "board_config", "auto_dispatch", "INTEGER NOT NULL DEFAULT 0");
 	addColumnIfMissing(db, "events", "member_id", "TEXT");
+	addColumnIfMissing(db, "leases", "transport", "TEXT");
+	addColumnIfMissing(db, "leases", "run_id", "TEXT");
+	addColumnIfMissing(db, "leases", "agent", "TEXT");
+	addColumnIfMissing(db, "leases", "brief_path", "TEXT");
+	addColumnIfMissing(db, "leases", "dispatch_state", "TEXT");
+	addColumnIfMissing(db, "leases", "spawn_error", "TEXT");
+	addColumnIfMissing(db, "leases", "log_path", "TEXT");
 }
 
 export function closeDb(db) {

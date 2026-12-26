@@ -408,7 +408,7 @@ test("schema migration v1 -> v4 adds checkpoints_json and defaults level=p2 (ide
 			cols.has("constraints_json") &&
 			cols.has("acceptance"),
 	);
-	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 7);
+	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 9);
 	assert.equal(check.prepare("SELECT checkpoints_json FROM tasks WHERE id = 't-old'").get().checkpoints_json, "[]");
 	check.close();
 	// 再次打开旧库：迁移必须幂等（不重复 ADD COLUMN、不破坏旧数据）
@@ -417,7 +417,7 @@ test("schema migration v1 -> v4 adds checkpoints_json and defaults level=p2 (ide
 	assert.equal(reopened.tasks[0].checkpoints.length, 0);
 	assert.equal(reopened.tasks[0].level, "p2");
 	const check2 = new DatabaseSync(dbFile);
-	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 7);
+	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 9);
 	check2.close();
 });
 
@@ -588,3 +588,4 @@ test("brief: active[] exposes progress/progress_note/attempt/last_error/needs/ch
 	assert.equal(cliActive.needs, null);
 	assert.equal(cliActive.checkpoints.length, 2);
 });
+
