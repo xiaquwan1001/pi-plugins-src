@@ -107,7 +107,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 
 为什么需要：进程被杀的会话会把消息留在 `inbox/<pid>/`；pid 一旦被新会话复用，这条旧指令就会像「刚收到」
 一样注入。微信网关据此给入站消息写 12 小时有效期（`PI_WECHAT_INBOX_TTL_MS`，`0` = 不过期）。
-不带 `expiresAt` 的消息（如 `mailbox-send` 手工投递）照旧投递。
+不带 `expiresAt` 的消息（如未给 `--expires-at` 的 `mailbox-send` 手工投递）照旧投递；`mailbox-send --expires-at <ISO>` 可显式写入。
 
 ## 换会话时扣下旧交接件（`/new`、`fork`；**legacy-only**）
 
@@ -153,6 +153,7 @@ mailbox-send --id req-42 "消息…"      # 幂等键：同一个 id 重复投�
 mailbox-send --steer "消息…"          # 插队：下一个窗口就插（默认）
 mailbox-send --follow-up "消息…"      # 排队：等这一轮收尾再插
 mailbox-send --deliver-as steer|followUp "消息…"  # 同一口径的显式写法
+mailbox-send --expires-at 2026-12-31T23:59:59Z "消息…"  # 过期时间（ISO；过期件读方扣下不注入）
 mailbox-send --no-pin "消息…"         # 不盖收件实例指纹（旧写方形，逃生口）
 mailbox-send -n …                   # 干跑，只打印会投给谁
 mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳过自己，见下）

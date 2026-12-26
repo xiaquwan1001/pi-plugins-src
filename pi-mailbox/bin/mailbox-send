@@ -31,7 +31,8 @@
  * --id ID（幂等键，≤128 字符；给了就写进 `id`，读方据此去重）、
  * --pin / --no-pin（默认 `--pin`：写方给件盖收件实例指纹 `toPid`/`toSessionId`/`toLabel`，
  * 读方据此扣下不属于本实例的件；`--no-pin` 退回旧写方形，逃生口）、
- * --attach PATH（可重复；只写路径引用，不传二进制）、--attach-mime MIME（配合最后一个 --attach）。
+ * --attach PATH（可重复；只写路径引用，不传二进制）、--attach-mime MIME（配合最后一个 --attach）、
+ * --expires-at ISO（合法 ISO 时间，写入件 `expiresAt`；过期件读方不注入）。
  *
  * spawn-on-miss（2026-12-13）：`-C <dir> --spawn-if-missing` 在「该目录下没有在线会话」这条 exit 3 的路上
  * 先调一次 `pi-peer-agent --cwd <dir realpath> --source mailbox --kickoff <正文> --json` 拉一个平级会话；
@@ -124,6 +125,7 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --pin / --no-pin（默认 --pin：盖收件实例指纹 toPid/toSessionId/toLabel，读方据此扣下不属于本实例的件）
       --include-self（连本会话自己也投；身份选择器指向自己时也必须显式给）
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
+      --expires-at ISO（合法 ISO 时间，写入件 expiresAt；过期件读方扣下不注入）
       --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-peer-agent 拉一个平级会话，再视为已投递）
       --wake（直接唤醒：跳过 inbox，直接调 pi-peer-agent 在同一底层 hub API 拉起平级会话并把正文当首条消息；
               配 -C <dir>，或用身份选择器命中唯一在线会话取其 cwd；不与 --spawn-if-missing/--attach/--all 同给）
@@ -161,6 +163,8 @@ function parse(argv) {
 		id: null,
 		/** 附件路径引用（契约 §2）：只写 {path,mimeType?,name?}，不传二进制。 */
 		attachments: [],
+		/** 过期时间（契约 §2 已声明字段，CLI 暴露）：ISO 字符串；null = 不写字段（永不过期）。 */
+		expiresAt: null,
 		/** spawn-on-miss：无匹配会话时先拉一个平级会话（只配 `-C`；见 main 里的 spawnOnMiss）。 */
 		spawnIfMissing: false,
 		spawnGoal: null,
@@ -284,6 +288,21 @@ function parse(argv) {
 				return opts;
 			}
 			opts.attachments[opts.attachments.length - 1].mimeType = value;
+		} else if (a === "--expires-at") {
+			i += 1;
+			const value = argv[i];
+			if (typeof value !== "string" || !value.trim()) {
+				opts.error = "mailbox-send: --expires-at 需要 ISO 时间字符串（如 2026-12-31T23:59:59Z）";
+				return opts;
+			}
+			const iso = value.trim();
+			// 必须形如 ISO 8601 日期时间（带日期+时间）；Date.parse 接受的不规则串（如 "12/31/2026"）不算。
+			const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+			if (!ISO_RE.test(iso) || !Number.isFinite(Date.parse(iso))) {
+				opts.error = `mailbox-send: --expires-at 不是合法 ISO 时间：${JSON.stringify(value)}（例：2026-12-31T23:59:59Z）`;
+				return opts;
+			}
+			opts.expiresAt = iso;
 		} else if (a === "--follow-up" || a === "--followup") opts.deliver = "followUp";
 		else if (a === "--steer") opts.deliver = "steer";
 		else if (a === "--deliver-as") {
@@ -583,6 +602,7 @@ function deliver(entry, text, o) {
 			from: o.from,
 			id: o.id ?? null,
 			deliverAs: o.deliver ?? null,
+			expiresAt: o.expiresAt ?? null,
 			attachments: o.attachments,
 			root: mailboxRoot(),
 			...pin,

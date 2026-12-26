@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0 — 2026-12-26（`mailbox-send --expires-at <ISO>`）
+
+- `bin/mailbox-send` 新增 `--expires-at <ISO>`：校验为合法 ISO 8601 日期时间（非法值 exit 2 + 明确报错），并透传到底层
+  `writeMessage()` 的 `expiresAt` 字段（`contractVersion:2` / `MAILBOX_API_VERSION=2` 不变，字段在 v2 已声明）。
+  stdout 回执格式不变；不传该选项时不写 `expiresAt`（保持既有行为）。
+- 文档：README/HELP 同步选项说明；新增 `test/expires-at.test.mjs`（合法透传、非法用法错、回执可解析）。
+
 ## 0.17.0 — 2026-12-25（`--wake` 直接唤醒：跳过 inbox，复用 peer 唤起底层入口）
 
 - `bin/mailbox-send` 新增 opt-in `--wake`：不写 inbox，直接调与 peer 唤起同一个底层入口
