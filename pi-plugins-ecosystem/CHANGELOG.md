@@ -1,4 +1,8 @@
-# Changelog
+## 0.3.43 — 2026-12-26（catalog 同步 pi-last-report / pi-taskboard）
+
+- `pi-last-report` summary 同步 0.3.0：`pick` 倒数第 N 条与尾部不完整 hint（abort/partial/fork），压缩到 ≤240 字。
+- `pi-taskboard` summary 同步 0.8.x：任务队列 + push dispatch（默认 headless 本地 pi worker），手动 claim 为 fallback。
+- 用例 23 未变。
 
 ## 0.3.42 — 2026-12-26（catalog：pi-last-report 转纯插件）
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-24",
+  "updated": "2026-12-26",
   "note": "SSOT of this file is registry.tsv in the monorepo; versions are not recorded here (git / npm view / pi list).",
   "packages": [
     {
@@ -331,7 +331,7 @@
         "command",
         "cli"
       ],
-      "summary": "Project-scoped mechanical task claim board: SQLite transactions, atomic leases, deps/resource gates; no timers/pump/boot/cross-project members; tool is deferred (codemode/tool_search).",
+      "summary": "Project-scoped task queue + dispatcher: SQLite transactions, atomic reservations/leases, dep/resource gates, push dispatch via headless local pi worker (peer/subagent optional), manual claim fallback; deferred tool.",
       "requires": [
         "pi-plugin-kit",
         "pi-auto-core"
@@ -386,7 +386,7 @@
       "loadsAs": [
         "extension"
       ],
-      "summary": "Read-only deferred tool last_report: extract the last formal assistant report from another pi session JSONL (active branch, stopReason=stop, non-empty text blocks); self session always excluded; strict/degraded modes, UTF-8-safe truncation.",
+      "summary": "Read-only deferred last_report tool: last (or pick=Nth-from-end) formal assistant report from another pi session JSONL (active branch, non-empty text, .jsonl.gz); self excluded; strict/degraded, UTF-8 truncation, incomplete-tail hint.",
       "requires": [
         "pi-plugin-kit"
       ]
