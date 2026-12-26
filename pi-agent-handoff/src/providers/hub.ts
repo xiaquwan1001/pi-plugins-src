@@ -27,6 +27,8 @@
  * 失败口径：端点不存在（老 hub / 未 tag）、连不上、401、坏 JSON ⇒ **当没有这个 provider**
  * （调用方退回 `not-tui` 的明确失败），绝不假装交棒成功。
  */
+import { createHash } from "node:crypto";
+
 import {
 	hubErrorOf,
 	hubFetchJson,
@@ -99,26 +101,113 @@ export const resolveHubEndpoint = (env: NodeJS.ProcessEnv = process.env): HubEnd
 /** 是否处于 hub 代管会话（`PI_HUB=1` 由 hub spawn 时注入）—— 转出 `pi-hub-client`。 */
 export { hubManaged, isLocalEndpoint };
 
+/** 旧 hub 的 cap 常量（与 hub handoff capability 一致；通用端点没有该元数据时回退它）。 */
+const DEFAULT_MIN_BRIEF_CHARS = 40;
+const DEFAULT_MAX_BRIEF_BYTES = 32768;
+
+/** 与 hub handoff `kickoffText` 同形：新通用传输路径在插件侧拼同一条 kickoff 文本。 */
+export function composeHubKickoff(input: { from?: string | null; cwd: string; goal?: string | null; brief: string }): string {
+	const tag = `【pi:handoff:kickoff】 # ${input.goal ?? "（未指定目标）"}`;
+	const head = `[交接] 来自会话 ${input.from ?? "unattached"}（cwd: ${input.cwd}）`;
+	const lines = [tag, head];
+	if (input.goal) lines.push(`目标：${input.goal}`);
+	return `${lines.join("\n")}\n\n${input.brief}`;
+}
+
+function genericIdempotencyKey(from: string, brief: string, relation: string, stopOld: boolean): string {
+	return createHash("sha256").update(`${from}\n${relation}\n${stopOld ? "1" : "0"}\n${brief}`, "utf8").digest("hex");
+}
+
+function legacyHubCapabilityBody(body: Record<string, unknown>, defaults = false): HubCapability {
+	return {
+		available: true,
+		provider: typeof body.provider === "string" ? body.provider : "hub",
+		mode: typeof body.mode === "string" ? body.mode : "rpc",
+		minBriefChars: Number(body.minBriefChars) > 0 ? Number(body.minBriefChars) : defaults ? DEFAULT_MIN_BRIEF_CHARS : undefined,
+		maxBriefBytes: Number(body.maxBriefBytes) > 0 ? Number(body.maxBriefBytes) : defaults ? DEFAULT_MAX_BRIEF_BYTES : undefined,
+	};
+}
+
 /** 网络/解析类失败一律当「没有这个能力」（返回 `undefined`），让调用方退回明确的 not-tui。 */
 export async function hubCapability(
 	endpoint: HubEndpoint,
 	fetchImpl: FetchLike = fetch as unknown as FetchLike,
 ): Promise<HubCapability | undefined> {
+	// 1) 通用 `/v1/sessions`（主传输）：200 JSON 即可判能力（元数据缺失按冻结默认 40/32768）。
+	let generic: Awaited<ReturnType<typeof hubFetchJson>>;
+	try {
+		generic = await hubFetchJson(endpoint, { method: "GET", apiPath: `${HUB_PATHS.sessions}?limit=1`, fetchImpl });
+	} catch {
+		return undefined;
+	}
+	if (generic.ok && generic.parsed) {
+		const body = generic.body && typeof generic.body === "object" ? (generic.body as Record<string, unknown>) : {};
+		// 兼容旧夹具：若响应恰好是 handoff capability 形状（available:true）也认它的字段。
+		if (body.available === true && !Array.isArray(body.sessions)) {
+			return legacyHubCapabilityBody(body, true);
+		}
+		return legacyHubCapabilityBody(body, true);
+	}
+	if (generic.ok && !generic.parsed) {
+		// 坏 JSON：按旧口径继续试 legacy，最终仍解析不了返回 undefined。
+	} else if (generic.status === 401) {
+		return undefined;
+	} else if (generic.status !== 403 && generic.status !== 404 && generic.status !== 405) {
+		return undefined;
+	}
+	// 2) 回退旧 `GET /v1/handoff`（旧 hub / 窄令牌 403）
 	try {
 		const res = await hubFetchJson(endpoint, { method: "GET", apiPath: HUB_PATHS.handoff, fetchImpl });
 		if (!res.ok || !res.parsed) return undefined;
 		const body = res.body as Record<string, unknown> | null;
 		if (!body || typeof body !== "object" || body.available !== true) return undefined;
-		return {
-			available: true,
-			provider: typeof body.provider === "string" ? body.provider : "hub",
-			mode: typeof body.mode === "string" ? body.mode : "rpc",
-			minBriefChars: Number(body.minBriefChars) > 0 ? Number(body.minBriefChars) : undefined,
-			maxBriefBytes: Number(body.maxBriefBytes) > 0 ? Number(body.maxBriefBytes) : undefined,
-		};
+		return legacyHubCapabilityBody(body);
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * 只读读取 hub 会话血缘（交接记录）：`GET /v1/sessions/:id` 的 `lineage` 嵌套与平铺
+ * `parentId` / `handedOffTo` 字段。**只读**：`handoffs.json` 仍是 hub 自有状态，本包不写它；
+ * 失败/老 hub 无字段如实返回 undefined/null，不伪造血缘。
+ */
+export async function hubReadLineage(
+	endpoint: HubEndpoint,
+	sessionId: string,
+	fetchImpl: FetchLike = fetch as unknown as FetchLike,
+): Promise<{
+	ok: boolean;
+	sessionId: string;
+	parentId: string | null;
+	handedOffTo: string | null;
+	lineage: Record<string, unknown> | null;
+	reason?: string;
+}> {
+	const empty = { ok: false as const, sessionId, parentId: null, handedOffTo: null, lineage: null };
+	if (!sessionId) return { ...empty, reason: "missing-session-id" };
+	let res: Awaited<ReturnType<typeof hubFetchJson>>;
+	try {
+		res = await hubFetchJson(endpoint, {
+			method: "GET",
+			apiPath: `${HUB_PATHS.sessions}/${encodeURIComponent(sessionId)}`,
+			fetchImpl,
+		});
+	} catch {
+		return { ...empty, ok: false, reason: "hub-unreachable" };
+	}
+	if (!res.ok || !res.parsed) return { ...empty, reason: res.status === 404 ? "session-not-found" : "hub-bad-response" };
+	const body = res.body && typeof res.body === "object" ? (res.body as Record<string, unknown>) : {};
+	const lineage = body.lineage && typeof body.lineage === "object" ? (body.lineage as Record<string, unknown>) : null;
+	const parentId =
+		typeof body.parentId === "string" ? body.parentId : lineage && typeof lineage.parentId === "string" ? lineage.parentId : null;
+	const handedOffTo =
+		typeof body.handedOffTo === "string"
+			? body.handedOffTo
+			: lineage && typeof lineage.handedOffTo === "string"
+				? lineage.handedOffTo
+				: null;
+	return { ok: true, sessionId, parentId, handedOffTo, lineage };
 }
 
 /** hub 的错误码 → 本包的 reason 词表（审计里两种口径都能对上）。 */
@@ -137,7 +226,7 @@ const HUB_REASON: Record<string, string> = {
  * 提交一次交接。`old_busy` 标记为可重试（hub 侧的 abort/建会话时序在流式时可能撞上），
  * 其余 4xx 不重试：重试只会再撞一次同样的判据。
  */
-export async function hubSubmit(
+async function legacyHubSubmit(
 	endpoint: HubEndpoint,
 	input: HubSubmitInput,
 	fetchImpl: FetchLike = fetch as unknown as FetchLike,
@@ -187,5 +276,114 @@ export async function hubSubmit(
 		retryable: explicitRetryable ?? (code === "old_busy" || res.status >= 500),
 		status: res.status,
 		...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+	};
+}
+
+
+/**
+ * 提交一次交接：**主传输走通用 API**（`POST /v1/sessions` → `POST /v1/sessions/:id/prompt`，
+ * stopOld 时 `POST /v1/sessions/:from/abort`），通用端点不可用（403/404/405：旧 hub / 窄令牌）
+ * 回退旧 `POST /v1/handoff`（保留既有错误词表与行为）。
+ * `handoffs.json` 仍是 hub 自有状态；本包只读取/报告，不直接改写它（通用路径无法写 hub 内部表时 parentId
+ * 以输入 `from` 诚实回显）。
+ */
+export async function hubSubmit(
+	endpoint: HubEndpoint,
+	input: HubSubmitInput,
+	fetchImpl: FetchLike = fetch as unknown as FetchLike,
+): Promise<HubSubmitResult> {
+	const relation = relationFor(input);
+	const stopOld = input.stopOld !== false;
+	const idemKey = genericIdempotencyKey(input.from, input.brief, relation, stopOld);
+	let created: Awaited<ReturnType<typeof hubFetchJson>>;
+	try {
+		created = await hubFetchJson(endpoint, {
+			method: "POST",
+			apiPath: HUB_PATHS.sessions,
+			body: { cwd: input.cwd, clientRequestId: idemKey },
+			fetchImpl,
+		});
+	} catch (error) {
+		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true };
+	}
+	// 通用端点不可用 ⇒ 回退 legacy /v1/handoff（与旧行为完全一致）
+	if (created.status === 403 || created.status === 404 || created.status === 405) {
+		return legacyHubSubmit(endpoint, input, fetchImpl);
+	}
+	const createBody: Record<string, unknown> =
+		created.parsed && created.body && typeof created.body === "object" ? (created.body as Record<string, unknown>) : {};
+	const errorResult = (res: Awaited<ReturnType<typeof hubFetchJson>>, body: Record<string, unknown>): HubSubmitResult => {
+		const { code: rawCode, message } = hubErrorOf(body, res.status);
+		const code = rawCode || `http-${res.status}`;
+		const errorEnvelope = body.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : {};
+		const explicitRetryable = typeof body.retryable === "boolean" ? body.retryable : typeof errorEnvelope.retryable === "boolean" ? errorEnvelope.retryable : undefined;
+		const rawRetryAfter = body.retryAfterMs ?? errorEnvelope.retryAfterMs;
+		const retryAfterMs = typeof rawRetryAfter === "number" && Number.isFinite(rawRetryAfter) && rawRetryAfter >= 0 ? rawRetryAfter : undefined;
+		return {
+			ok: false,
+			reason: HUB_REASON[code] ?? code,
+			message,
+			retryable: explicitRetryable ?? (code === "old_busy" || res.status >= 500),
+			status: res.status,
+			...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+		};
+	};
+	if (!created.ok) {
+		if (!created.parsed) {
+			return { ok: false, reason: "hub-bad-response", message: `POST /v1/sessions returned ${created.status} with non-JSON body`, retryable: created.status >= 500 };
+		}
+		return errorResult(created, createBody);
+	}
+	const sessionObj = createBody.session && typeof createBody.session === "object" ? (createBody.session as Record<string, unknown>) : {};
+	const id =
+		typeof sessionObj.id === "string"
+			? sessionObj.id
+			: typeof createBody.id === "string"
+				? createBody.id
+				: typeof createBody.sessionId === "string"
+					? createBody.sessionId
+					: "";
+	if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false };
+	const promptText = composeHubKickoff({ from: input.from, cwd: input.cwd, goal: input.goal ?? null, brief: input.brief });
+	let prompted: Awaited<ReturnType<typeof hubFetchJson>>;
+	try {
+		prompted = await hubFetchJson(endpoint, {
+			method: "POST",
+			apiPath: `${HUB_PATHS.sessions}/${encodeURIComponent(id)}/prompt`,
+			body: { text: promptText, clientMessageId: idemKey },
+			fetchImpl,
+		});
+	} catch (error) {
+		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true };
+	}
+	if (!prompted.ok) {
+		const promptBody: Record<string, unknown> =
+			prompted.parsed && prompted.body && typeof prompted.body === "object" ? (prompted.body as Record<string, unknown>) : {};
+		if (!prompted.parsed) {
+			return { ok: false, reason: "hub-bad-response", message: `POST /v1/sessions/:id/prompt returned ${prompted.status} with non-JSON body`, retryable: prompted.status >= 500 };
+		}
+		return errorResult(prompted, promptBody);
+	}
+	let stoppedOld = false;
+	if (stopOld && input.from) {
+		try {
+			const aborted = await hubFetchJson(endpoint, {
+				method: "POST",
+				apiPath: `${HUB_PATHS.sessions}/${encodeURIComponent(input.from)}/abort`,
+				body: {},
+				fetchImpl,
+			});
+			stoppedOld = aborted.ok === true;
+		} catch {
+			stoppedOld = false;
+		}
+	}
+	return {
+		ok: true,
+		dedupe: createBody.dedupe === true,
+		id,
+		parentId: input.from || null,
+		briefHash: idemKey,
+		stoppedOld,
 	};
 }

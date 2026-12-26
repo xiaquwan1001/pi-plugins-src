@@ -332,3 +332,11 @@ Layout: `extensions/pi-agent-handoff.ts` (tool + command), `extensions/pi-subage
 ## License
 
 MIT
+
+
+## hub 传输（0.15.0+）
+
+`hubCapability` 优先探活 `GET /v1/sessions?limit=1`，`hubSubmit` 走 `POST /v1/sessions` →
+`POST /v1/sessions/:id/prompt`（`stopOld` 时 `POST /v1/sessions/:from/abort`）；通用端点
+403/404/405 时回退旧 `GET/POST /v1/handoff`。`hubReadLineage` 只读 `GET /v1/sessions/:id` 的交接血缘；
+`handoffs.json` 仍是 hub 自有状态（本包不写）。

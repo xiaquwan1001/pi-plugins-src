@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.0 — 2026-12-26（T9：hub provider 走通用 sessions API + 血缘只读 + 旧 `/v1/handoff` 回退）
+
+- 主传输改为通用 API：`hubCapability` 优先 `GET /v1/sessions?limit=1`（元数据缺失回退冻结默认 40/32768）；
+  `hubSubmit` 走 `POST /v1/sessions` → `POST /v1/sessions/:id/prompt`（stopOld 时 `POST /v1/sessions/:from/abort`），
+  插件侧拼与 hub 旧 handoff 同形的 kickoff 文本（`【pi:handoff:kickoff】 # goal` + 来源/cwd）。
+- 兼容回退：通用端点 403（窄令牌）/404/405 ⇒ 回退旧 `GET/POST /v1/handoff`，旧错误词表/retryable/retryAfterMs 不变。
+- 新增 `hubReadLineage`：只读 `GET /v1/sessions/:id` 的 `parentId`/`handedOffTo`/`lineage` 交接血缘；
+  `handoffs.json` 仍视为 hub 自有状态（插件不写）。
+- 测试：新增通用新路径正控（capability/create/prompt/abort/血缘只读）与显式旧 hub 回退；既有用例保留。
+  用例 157（+6 skip）不变（新增 3 例，计入总数 159 / +6 skip）。
+
 ## 0.14.7 — 2026-12-24（keepAlive 回落仅限 pi-auto 未装）
 
 - `clearKeepAliveOnRefusal` 直写共享状态文件只在 `getAutoControl() === undefined`（pi-auto 未装）时回落；控制面在场却返回 false 或抛错时按失败处理（返回 false，不碰状态文件），避免被权威内存快照整份覆写掩盖故障；新增 keepalive refusal 回归用例。
