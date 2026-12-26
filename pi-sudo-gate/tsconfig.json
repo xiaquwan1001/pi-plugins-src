@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  "include": [
+    "extensions/**/*.ts",
+    "index.d.mts"
+  ]
+}
