@@ -1,8 +1,8 @@
 /**
- * ustc-pool 只读信号核心（纯 I/O + 渲染，可离线单测）。
+ * 模型池只读信号核心（纯 I/O + 渲染，可离线单测）。
  *
- * 契约真源在 litellm 侧：`ustc-pool signal --json`（schema `ustc-pool-signal/1`），
- * 兜底读契约发布的 `~/litellm/state/pool-signal.json`。本模块**不读** litellm 内部 state 文件，
+ * 契约真源在网关侧：`pool-signal signal --json`（schema `pool-signal/1`），
+ * 兜底读网关发布的 `~/.local/state/pool-signal/signal.json`。本模块**不读**网关内部 state 文件，
  * 也**不重算** state/阈值；只做：取数 → 校验 schema → 过期判 unknown → 摘要渲染。
  */
 import { execFile } from "node:child_process";
@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { expandHome, homeDir } from "pi-plugin-kit";
 
-export const SCHEMA = "ustc-pool-signal/1";
+export const SCHEMA = "pool-signal/1";
 
 export const STATES = [
 	"healthy",
@@ -23,7 +23,7 @@ export const STATES = [
 ] as const;
 
 export const DEFAULT_CLI_TIMEOUT_MS = 1500;
-/** 契约读数超过这个年龄就当 unknown（litellm 侧落盘 5–10 s 级；60 s 是消费方宽容上限）。 */
+/** 契约读数超过这个年龄就当 unknown（网关侧落盘 5–10 s 级；60 s 是消费方宽容上限）。 */
 export const MAX_AGE_S = 60;
 const MAX_BUFFER = 1024 * 1024;
 
@@ -83,18 +83,18 @@ export interface ExecResult {
 	error?: string;
 }
 
-/** CLI 二进制定位：`PI_USTC_POOL_BIN` > `$HOME/bin/ustc-pool`（实为 ~/litellm/bin 软链）；不赌 PATH。 */
+/** CLI 二进制定位：`PI_POOL_SIGNAL_BIN` > `$HOME/bin/pool-signal`；不赌 PATH。 */
 export function resolveBinPath(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
-	const raw = typeof env.PI_USTC_POOL_BIN === "string" ? env.PI_USTC_POOL_BIN.trim() : "";
+	const raw = typeof env.PI_POOL_SIGNAL_BIN === "string" ? env.PI_POOL_SIGNAL_BIN.trim() : "";
 	if (raw) return String(expandHome(raw, env));
-	return path.join(homeDir(env), "bin", "ustc-pool");
+	return path.join(homeDir(env), "bin", "pool-signal");
 }
 
-/** 兜底契约文件路径：`USTC_POOL_SIGNAL_FILE` > `$HOME/litellm/state/pool-signal.json`。 */
+/** 兜底契约文件路径：`PI_POOL_SIGNAL_FILE` > `~/.local/state/pool-signal/signal.json`。 */
 export function resolveContractFile(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
-	const raw = typeof env.USTC_POOL_SIGNAL_FILE === "string" ? env.USTC_POOL_SIGNAL_FILE.trim() : "";
+	const raw = typeof env.PI_POOL_SIGNAL_FILE === "string" ? env.PI_POOL_SIGNAL_FILE.trim() : "";
 	if (raw) return String(expandHome(raw, env));
-	return path.join(homeDir(env), "litellm", "state", "pool-signal.json");
+	return path.join(homeDir(env), ".local", "state", "pool-signal", "signal.json");
 }
 
 function oneLine(text: unknown, max = 240): string {
@@ -223,7 +223,7 @@ export async function collectSignal(opts: CollectOptions = {}): Promise<SignalRe
 	}
 
 	if (group) {
-		const payload = unknownPayload(now, "probe-stale", `signal unavailable: group=${group} requires ustc-pool CLI (${errors.join("; ")})`);
+		const payload = unknownPayload(now, "probe-stale", `signal unavailable: group=${group} requires pool-signal CLI (${errors.join("; ")})`);
 		return { payload, meta: { source: "none", age_s: null, stale: false, error: errors.join("; "), group } };
 	}
 
@@ -258,7 +258,7 @@ function fmtPct(v: any): string {
 		.join(",");
 }
 
-/** 渲染 summary（固定 k=v 行 + litellm summary 一行；≤6 行，无 ANSI）。 */
+/** 渲染 summary（固定 k=v 行 + summary 一行；≤6 行，无 ANSI）。 */
 export function formatSummary(payload: SignalPayload, meta: SignalMeta = { source: "none", age_s: null }): string {
 	const retry = (payload.retry ?? {}) as RetryBlock;
 	const until = retry.until == null ? "null" : String(retry.until);

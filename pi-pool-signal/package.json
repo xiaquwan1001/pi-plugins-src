@@ -1,14 +1,14 @@
 {
   "name": "pi-pool-signal",
-  "version": "0.1.0",
-  "description": "Read-only ustc-pool gateway signal plugin: registers the deferred ustc_pool_signal tool (quota/rpm/upstream/flaky classification from `ustc-pool signal --json`, contract file fallback, fail-open unknown on any failure). No side effects, no network, no automatic wake.",
+  "version": "0.2.0",
+  "description": "Read-only model pool signal plugin: registers the deferred pool_signal tool (quota/rpm/upstream/flaky classification from `pool-signal signal --json`, contract file fallback, fail-open unknown on any failure). No side effects, no network, no automatic wake.",
   "keywords": [
     "pi-package",
     "pi-extension",
     "pi-coding-agent",
-    "litellm",
-    "ustc-pool",
+    "model-pool",
     "quota",
+    "rate-limit",
     "signal"
   ],
   "type": "module",

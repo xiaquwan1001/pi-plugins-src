@@ -48,7 +48,7 @@ function payload(state, extra = {}) {
 			rpm: { limit: 20, window_s: 60, saturated: state === "rpm_throttled", saturated_keys: [], available_keys: 6, last_shed: null },
 			upstream: {
 				groups: {},
-				degraded_groups: state === "upstream_blocked" ? ["ustc-dsf"] : [],
+				degraded_groups: state === "upstream_blocked" ? ["default"] : [],
 				active_fallbacks: {},
 				last_group_switch: null,
 				inflight: 4,
@@ -65,32 +65,32 @@ function tmp() {
 }
 
 function fakeCli(dir, body) {
-	const file = join(dir, "ustc-pool");
+	const file = join(dir, "pool-signal");
 	writeFileSync(file, `#!/usr/bin/env node\n${body}\n`);
 	chmodSync(file, 0o755);
 	return file;
 }
 
 test("SCHEMA/STATES 是冻结契约面", () => {
-	assert.equal(SCHEMA, "ustc-pool-signal/1");
+	assert.equal(SCHEMA, "pool-signal/1");
 	assert.deepEqual([...STATES], ["healthy", "flaky", "rpm_throttled", "quota_cooldown", "upstream_blocked", "unknown"]);
 	assert.equal(MAX_AGE_S, 60);
 });
 
 test("路径解析：env 覆盖 > HOME 默认；支持 ~ 展开", () => {
-	assert.equal(resolveBinPath({ HOME: "/h" }), "/h/bin/ustc-pool");
-	assert.equal(resolveBinPath({ HOME: "/h", PI_USTC_POOL_BIN: "~/x/pool" }), "/h/x/pool");
-	assert.equal(resolveContractFile({ HOME: "/h" }), "/h/litellm/state/pool-signal.json");
-	assert.equal(resolveContractFile({ HOME: "/h", USTC_POOL_SIGNAL_FILE: "/tmp/s.json" }), "/tmp/s.json");
+	assert.equal(resolveBinPath({ HOME: "/h" }), "/h/bin/pool-signal");
+	assert.equal(resolveBinPath({ HOME: "/h", PI_POOL_SIGNAL_BIN: "~/x/pool" }), "/h/x/pool");
+	assert.equal(resolveContractFile({ HOME: "/h" }), "/h/.local/state/pool-signal/signal.json");
+	assert.equal(resolveContractFile({ HOME: "/h", PI_POOL_SIGNAL_FILE: "/tmp/s.json" }), "/tmp/s.json");
 });
 
 test("解析与校验：坏 JSON / 错 schema / 未知 state / 缺 signal 都被拒", () => {
 	assert.equal(parseSignal("{not json").ok, false);
-	assert.equal(validateSignal({ ...payload("healthy"), schema: "ustc-pool-signal/2" }).ok, false);
+	assert.equal(validateSignal({ ...payload("healthy"), schema: "pool-signal/2" }).ok, false);
 	assert.equal(validateSignal({ ...payload("healthy"), state: "weird" }).ok, false);
 	assert.equal(validateSignal({ ...payload("healthy"), signal: null }).ok, false);
 	assert.equal(validateSignal({ ...payload("healthy"), ts: "x" }).ok, false);
-	// unknown 允许 signal/retry 为 null（litellm fail-open 口径）
+	// unknown 允许 signal/retry 为 null（fail-open 口径）
 	assert.equal(validateSignal({ ...payload("unknown"), signal: null, retry: null }).ok, true);
 });
 
@@ -124,15 +124,15 @@ if (args.includes("--group")) {
 process.stdout.write(JSON.stringify(p));`,
 		);
 		const r = await collectSignal({
-			env: { ...process.env, PI_USTC_POOL_BIN: bin, HOME: dir },
+			env: { ...process.env, PI_POOL_SIGNAL_BIN: bin, HOME: dir },
 			now: NOW + 2,
-			group: "ustc-dsf",
+			group: "default",
 		});
 		assert.equal(r.meta.source, "cli");
-		assert.equal(r.meta.group, "ustc-dsf");
+		assert.equal(r.meta.group, "default");
 		assert.equal(r.meta.age_s, 2);
 		assert.equal(r.payload.state, "rpm_throttled");
-		assert.ok(r.payload.signal.upstream.groups["ustc-dsf"]);
+		assert.ok(r.payload.signal.upstream.groups["default"]);
 		const full = renderSignal(r, "full");
 		assert.deepEqual(JSON.parse(full), r.payload);
 	} finally {
@@ -147,13 +147,13 @@ test("CLI 非零 → 兜底契约文件；CLI 缺失 → 同样兜底", async ()
 		writeFileSync(file, JSON.stringify(payload("flaky")));
 		const badBin = fakeCli(dir, `console.error("boom"); process.exit(3);`);
 		const r1 = await collectSignal({
-			env: { ...process.env, PI_USTC_POOL_BIN: badBin, USTC_POOL_SIGNAL_FILE: file },
+			env: { ...process.env, PI_POOL_SIGNAL_BIN: badBin, PI_POOL_SIGNAL_FILE: file },
 			now: NOW + 1,
 		});
 		assert.equal(r1.meta.source, "file");
 		assert.equal(r1.payload.state, "flaky");
 		const r2 = await collectSignal({
-			env: { ...process.env, PI_USTC_POOL_BIN: join(dir, "missing"), USTC_POOL_SIGNAL_FILE: file },
+			env: { ...process.env, PI_POOL_SIGNAL_BIN: join(dir, "missing"), PI_POOL_SIGNAL_FILE: file },
 			now: NOW + 1,
 		});
 		assert.equal(r2.meta.source, "file");
@@ -169,7 +169,7 @@ test("CLI 超时（timeoutMs=100）→ 本地 unknown/degraded，不抛", async 
 	try {
 		const bin = fakeCli(dir, `setTimeout(() => { process.stdout.write("{}"); }, 5000);`);
 		const r = await collectSignal({
-			env: { ...process.env, PI_USTC_POOL_BIN: bin, USTC_POOL_SIGNAL_FILE: join(dir, "nope.json") },
+			env: { ...process.env, PI_POOL_SIGNAL_BIN: bin, PI_POOL_SIGNAL_FILE: join(dir, "nope.json") },
 			now: NOW,
 			timeoutMs: 100,
 		});
@@ -188,7 +188,7 @@ test("文件坏 JSON / 缺失 → 本地 unknown/degraded（不编造 quota/rpm�
 		const file = join(dir, "pool-signal.json");
 		writeFileSync(file, "{bad");
 		const r = await collectSignal({
-			env: { ...process.env, USTC_POOL_SIGNAL_FILE: file },
+			env: { ...process.env, PI_POOL_SIGNAL_FILE: file },
 			preferFile: true,
 			now: NOW,
 		});
@@ -196,7 +196,7 @@ test("文件坏 JSON / 缺失 → 本地 unknown/degraded（不编造 quota/rpm�
 		assert.equal(r.payload.signal, null);
 		assert.equal(r.meta.source, "file");
 		const missing = await collectSignal({
-			env: { ...process.env, USTC_POOL_SIGNAL_FILE: join(dir, "nope.json") },
+			env: { ...process.env, PI_POOL_SIGNAL_FILE: join(dir, "nope.json") },
 			preferFile: true,
 			now: NOW,
 		});
@@ -214,7 +214,7 @@ test("读数过期（>MAX_AGE_S）→ unknown/degraded + stale 元数据，保�
 		const file = join(dir, "pool-signal.json");
 		writeFileSync(file, JSON.stringify(payload("healthy")));
 		const r = await collectSignal({
-			env: { ...process.env, USTC_POOL_SIGNAL_FILE: file },
+			env: { ...process.env, PI_POOL_SIGNAL_FILE: file },
 			preferFile: true,
 			now: NOW + MAX_AGE_S + 5,
 		});
@@ -235,7 +235,7 @@ test("CLI exit 2（未知 group）→ unknown/degraded，不回退成池级文�
 		writeFileSync(file, JSON.stringify(payload("healthy")));
 		const bin = fakeCli(dir, `console.error("unknown group: nope"); process.exit(2);`);
 		const r = await collectSignal({
-			env: { ...process.env, PI_USTC_POOL_BIN: bin, USTC_POOL_SIGNAL_FILE: file },
+			env: { ...process.env, PI_POOL_SIGNAL_BIN: bin, PI_POOL_SIGNAL_FILE: file },
 			now: NOW,
 			group: "nope",
 		});
@@ -249,10 +249,10 @@ test("CLI exit 2（未知 group）→ unknown/degraded，不回退成池级文�
 
 test("扩展注册面：deferred + 只读 annotations + namespace；execute 走真实 CLI 并返回 details", async () => {
 	const dir = tmp();
-	const prevBin = process.env.PI_USTC_POOL_BIN;
+	const prevBin = process.env.PI_POOL_SIGNAL_BIN;
 	try {
 		const bin = fakeCli(dir, `process.stdout.write(${JSON.stringify(JSON.stringify(payload("quota_cooldown", { ts: Math.floor(Date.now() / 1000) })))});`);
-		process.env.PI_USTC_POOL_BIN = bin;
+		process.env.PI_POOL_SIGNAL_BIN = bin;
 		let tool;
 		const pi = {
 			registerTool(t) {
@@ -260,9 +260,9 @@ test("扩展注册面：deferred + 只读 annotations + namespace；execute 走�
 			},
 		};
 		registerExtension(pi);
-		assert.equal(tool.name, "ustc_pool_signal");
+		assert.equal(tool.name, "pool_signal");
 		assert.equal(tool.exposure, "deferred");
-		assert.equal(tool.namespace.name, "ustc_pool");
+		assert.equal(tool.namespace.name, "pool");
 		assert.equal(tool.annotations.readOnlyHint, true);
 		assert.equal(tool.annotations.destructiveHint, false);
 		assert.equal(tool.parameters.properties.detail.enum.includes("full"), true);
@@ -277,8 +277,8 @@ test("扩展注册面：deferred + 只读 annotations + namespace；execute 走�
 		const full = await tool.execute("id", { detail: "full" });
 		assert.equal(JSON.parse(full.content[0].text).state, "quota_cooldown");
 	} finally {
-		if (prevBin === undefined) delete process.env.PI_USTC_POOL_BIN;
-		else process.env.PI_USTC_POOL_BIN = prevBin;
+		if (prevBin === undefined) delete process.env.PI_POOL_SIGNAL_BIN;
+		else process.env.PI_POOL_SIGNAL_BIN = prevBin;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });

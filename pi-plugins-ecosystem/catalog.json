@@ -358,7 +358,7 @@
         "extension",
         "tools"
       ],
-      "summary": "Read-only ustc-pool gateway signal plugin: deferred ustc_pool_signal tool (quota/rpm/upstream/flaky/unknown; CLI + contract-file fallback; fail-open unknown).",
+      "summary": "Read-only model pool gateway signal plugin: deferred pool_signal tool (quota/rpm/upstream/flaky/unknown; CLI + contract-file fallback; fail-open unknown).",
       "requires": [
         "pi-plugin-kit"
       ]

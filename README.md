@@ -47,7 +47,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
 | `pi-source-gate` | `pi-source-gate` | takeover/allow.json 来源闸（G5 source-gate）唯一库实现：parseAllowDocument（失败带 problem 码）/ allowWorkspace / resolveAllowFile / sour… |
 | `pi-project-rules` | `pi-project-rules` | 项目自注册规则（.pi/rules/registry.json + 准则文档）：确定性校验/漂移门禁 + tool_call 阅读引导/单次人工确认/规则面写保护；不抗同 uid 蓄意绕过；用例 25 |
-| `pi-pool-signal` | `pi-pool-signal` | 只读 ustc-pool 网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 ustc_pool_signal… |
+| `pi-pool-signal` | `pi-pool-signal` | 只读模型池网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 pool_signal… |
 | `pi-hub-live-relay` | `pi-hub-live-relay` | 桌面 TUI 会话 attach 实时流 relay 薄扩展：监听 pi 扩展事件并按 normalizeEvent 口径维护 (turnIndex,messageIndex,blockIndex)… |
 | `pi-last-report` | `pi-last-report` | 只读插件（deferred 工具 last_report，无 CLI/库出口）：从别的 pi 会话 JSONL 取活跃分支最后一条正式汇报正文（stopReason=stop 且非空 text 块… |
 

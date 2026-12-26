@@ -1,7 +1,7 @@
 /**
- * pi-pool-signal —— 薄宿主适配：只注册一个 deferred 只读工具 `ustc_pool_signal`。
+ * pi-pool-signal —— 薄宿主适配：只注册一个 deferred 只读工具 `pool_signal`。
  *
- * 业务在 `../src/signal.ts`：exec `ustc-pool signal --json` 为主、读契约文件 `state/pool-signal.json` 兜底；
+ * 业务在 `../src/signal.ts`：exec `pool-signal signal --json` 为主、读契约文件 `state/pool-signal/signal.json` 兜底；
  * 任何失败 → 本地 unknown/degraded（fail-open，不编造、不抛、不写盘、不自动唤醒）。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -11,12 +11,12 @@ import type { Detail } from "../src/signal.ts";
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
-		name: "ustc_pool_signal",
-		label: "USTC Pool Signal",
+		name: "pool_signal",
+		label: "Pool Signal",
 		exposure: "deferred",
 		namespace: {
-			name: "ustc_pool",
-			description: "只读查询 ustc-pool 网关额度/限流/上游健康信号（quota/rpm/upstream/flaky）",
+			name: "pool",
+			description: "只读查询模型池网关额度/限流/上游健康信号（quota/rpm/upstream/flaky）",
 		},
 		annotations: {
 			readOnlyHint: true,
@@ -25,16 +25,16 @@ export default function (pi: ExtensionAPI) {
 			openWorldHint: false,
 		},
 		description:
-			"Read-only ustc-pool gateway signal: classify current state as healthy|flaky|rpm_throttled|quota_cooldown|upstream_blocked|unknown " +
+			"Read-only model pool gateway signal: classify current state as healthy|flaky|rpm_throttled|quota_cooldown|upstream_blocked|unknown " +
 			"with retry.meaningful/after_s/until. Call after 429/502/'out of budget' or before a large parallel dispatch; do not call every turn. " +
-			"detail=summary (default) returns a short k=v verdict; detail=full returns the complete ustc-pool-signal/1 JSON.",
+			"detail=summary (default) returns a short k=v verdict; detail=full returns the complete pool-signal/1 JSON.",
 		parameters: {
 			type: "object",
 			properties: {
 				detail: {
 					type: "string",
 					enum: ["summary", "full"],
-					description: "summary (default): one-line verdict + key fields; full: complete ustc-pool-signal/1 JSON",
+					description: "summary (default): one-line verdict + key fields; full: complete pool-signal/1 JSON",
 				},
 				group: {
 					type: "string",
