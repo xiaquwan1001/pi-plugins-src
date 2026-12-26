@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-25（doing 任务收口：force 接管/无 token 完成/释放重开）
+
+- 现象（r675 实测）：子会话 worker `claim` 后退出，父会话拿不到 32 位 token，`done/fail/release` 被 `invalid-token` 拒绝，`claim/retry` 对 `doing` 报 `invalid-state`，任务永久卡 doing、下游 deps 无法推进。
+- `claim <id> --force`（及成员槽 `claim <id> --member M --force`）：允许接管 `doing` 任务，递增 attempt 并重发新 token；删除旧 lease/锁后重绑任务锁，旧 token 立即失效；event `claim`/`member.claim` detail 记 `takeover.previousOwner/previousSessionId/previousExpiresAt`。非 force 仍拒绝 doing。
+- `done <id> --force` / `fail <id> --force`：`--force` 可无 token 收口非终态任务（含 doing/lease 已回收后的 todo/blocked），仍执行 `done --gate pass` 的 acceptance+evidence+summary 门禁；event detail 记 `forced` + 前 lease owner/session/expires；终态任务仍拒绝重复收口（done 同 token 幂等重放保留）。
+- `release <id> --force`：把 doing/reserved/todo 退回 todo（保留 attempt、释放 lease/locks，event 记 forced）；`retry <id> --force`：任意非归档状态重置为 todo（attempt=0、清进度/结果，多槽一并重置，event 记 `{forced, previousState}`）。CLI/扩展工具面 `done/fail/release/retry` 均支持 `--force`。
+- 测试：新增 `test/takeover.test.mjs` 7 组（done/fail --force 门禁与审计、claim --force 重发 token/锁重绑/旧 token fencing、release/retry --force、成员槽接管、CLI 全链路）；`README.md` 补充 doing 收口语义；用例 71→78。
+
 ## 0.7.0 — 2026-12-25（资源约束：派发前可用性预检）
 
 - **抽象意图**：任务新增可选 `constraints_json`（读模型 `task.constraints`），CLI `create/update --require resource[:arg]`，扩展 `constraints[]`；支持 `cpu:N`（build-slot free）、`mem:N/G`（mem-slot avail）、`device[:serial]`（dev-lease status --json）、`lockfile:PATH`（flock -n）四个内置适配器，以及按 board 注册的 shell 探针 `probe set/list/rm`（exit 0=可用、3/75=忙、其余/超时 fail-closed；stdout JSON `{ok,reason,detail}` 可选；注入 `TASKBOARD_RESOURCE*`/`TASKBOARD_TASK_*` 环境变量）。schema v6→v7（仅加列/加表 `resource_probes`，旧库幂等迁移）。

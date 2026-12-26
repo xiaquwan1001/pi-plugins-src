@@ -349,6 +349,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 2026-12-11 | 2 | **L1 信箱可寻址身份（升版）**：presence 加可选 `labels` / `labelSource` / `procStart`（来源 `PI_MAILBOX_LABELS` > `<cwd>/.pi/mailbox-target`）；inbox 加可选 `toPid` / `toSessionId` / `toLabel`（`mailbox-send` 默认 `--pin`，`--no-pin` 退回旧写方形）；读方语义 10 收件实例校验 + 证据后缀 `.wrong-recipient` + `dropped.log` 三个新 reason；`mailbox-send` 加 `--to` / `--to-role` / `--session-id`，`-C` 降级为范围过滤（歧义门改判**自投过滤之前**的命中数），两个身份选择器同时给 = 用法错（exit 2） |
 | 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |
 | 2026-12-13 | 2 | 新增 §8 spawn-on-miss（兼容变更，版本不变）：`mailbox-send -C <dir> --spawn-if-missing` 在「范围下没有可投会话」的 exit 3 路上先调一次 `pi-peer-agent`，成功即视为投递（**不写 inbox**，避免同一段正文进两次上下文）；失败保持 exit 3 + stderr `spawn: <reason>`；协议/字段/写方清单不变 |
+| 2026-12-25 | 2 | 新增 §8.1 直接唤醒（兼容变更，版本不变）：`mailbox-send --wake` 跳过 inbox 直接调同一个 `pi-peer-agent`（hub `POST /v1/handoff`）拉起平级会话并把正文当 kickoff；cwd 取 `-C` 或身份选择器命中唯一在线会话的 cwd；成功 `woken <sessionId> (kickoff=delivered)`、失败 stderr 首行 `wake: <reason>`；协议/字段/写方清单不变 |
 | 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.4 弃用、1.0.0 移除；真源 `src/deprecations.mjs`，判据 `test/deprecations.test.mjs` |
 ## 8. spawn-on-miss（`mailbox-send -C <dir> --spawn-if-missing`）
 
@@ -369,6 +370,23 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「inbox 里没有新件」。要看 spawn 的结果去看
 `pi-peer-agent` 自己的 ledger/audit（`<agentDir>/state/session-spawn/**`，本包不写、只读不涉及）。
+
+### 8.1 直接唤醒（`mailbox-send --wake`）
+
+`--wake` 是 opt-in 的**强制直接唤醒**：跳过 inbox，调用与 §8 同一个底层入口（`pi-peer-agent`，内部 hub
+`POST /v1/handoff`）在目标项目拉起平级会话，正文作为 kickoff。适用「目标会话的 mailbox 无人处理」
+（离线 / 进程不在 / mailbox 注入关闭）——写 inbox 只会压在盘上。
+
+| 项 | 口径 |
+|---|---|
+| cwd 来源 | `-C/--dir` 的 realpath；或身份选择器命中**唯一**在线会话时取其名册 `cwd`；命中 0/多个 ⇒ exit 3 要求显式 `-C`（不猜） |
+| 与 inbox 关系 | **绝不写 inbox**（即使有在线会话也不走 mailbox 投递，避免同一段正文进两次上下文） |
+| CLI 调用 | 与 §8 相同：`pi-peer-agent --cwd <dir> --source mailbox --kickoff <正文> [--goal/--allow] --json`，60s 超时 |
+| 成功 | stdout `woken <sessionId> (kickoff=delivered)`，exit 0 |
+| 失败 | 保持 exit 3；stderr 第一行 `wake: <reason>`（reason 取自 CLI JSON，或 `timeout` / `exit_<rc>` / `signal_<sig>` / no_session_id） |
+| 用法门 | 与 `--spawn-if-missing` / `--all` / `--attach` 互斥（exit 2）；缺 cwd 来源 exit 2；`--dry-run` 不调 CLI |
+
+协议面不变：不写 inbox、不改 presence、`contractVersion` 仍是 2。
 
 ## 9. 弃用与移除时间表（Deprecations）
 

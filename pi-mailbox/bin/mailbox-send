@@ -39,6 +39,15 @@
  * stdout 打 `spawned <sessionId> (kickoff=delivered)` 并 exit 0。CLI 不存在/失败/超时 ⇒ 保持 exit 3，
  * stderr 第一行是 `spawn: <reason>`。与 --pid/--session-id/--to 同给 = 用法错 2（显式身份优先，不猜）。
  *
+ * 直接唤醒（--wake，2026-12-25）：有的会话信箱没人处理（目标离线 / 进程不在 / mailbox 注入关闭），
+ * 写 inbox 只会压在盘上。`--wake` 跳过 inbox，直接调与 peer 唤起同一个底层入口
+ * （`pi-peer-agent --cwd <dir> --source mailbox --kickoff <正文> --json`，即 hub `POST /v1/handoff`）
+ * 在目标项目拉起一个平级会话，正文作为它的首条用户消息。cwd 取 `-C/--dir`；没给 `-C` 时用身份选择器
+ * 命中唯一在线会话的 cwd（命中 0/多个都要显式给 `-C`，不猜）。成功 stdout 打 `woken <sessionId>
+ * (kickoff=delivered)` 并 exit 0；失败保持 exit 3，stderr 第一行 `wake: <reason>`。
+ * 与 `--spawn-if-missing` 的区别：后者只在「该范围没有在线会话」时兜底（有在线会话走 inbox），
+ * `--wake` 是**强制**直接唤醒、绝不写 inbox。
+ *
  * 回执（receipt）：每投成一条在 stdout 打一行，带 `file=` 落盘路径与 `id=`（给了 --id 时）——
  * 调用方可以拿它对账/重放，而不是只看「有没有报错」。
  *
@@ -116,6 +125,8 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --include-self（连本会话自己也投；身份选择器指向自己时也必须显式给）
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
       --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-peer-agent 拉一个平级会话，再视为已投递）
+      --wake（直接唤醒：跳过 inbox，直接调 pi-peer-agent 在同一底层 hub API 拉起平级会话并把正文当首条消息；
+              配 -C <dir>，或用身份选择器命中唯一在线会话取其 cwd；不与 --spawn-if-missing/--attach/--all 同给）
       --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
       --queue-if-offline（只配 --session-id：目标离线时落 <root>/pending/<sessionId>/<id>.json，stdout 打 queued 回执；
                          同时写 by-session waiting 条目 source=mailbox ref=<id> deadline=queuedAt+7d）
@@ -157,8 +168,10 @@ function parse(argv) {
 		spawnAllow: false,
 		/** CLI 路径覆盖（默认 PATH 里的 `pi-peer-agent`）；测试用。 */
 		spawnBin: null,
-		/** 给过任一 `--spawn-*` 配置项（用于“给了 spawn 参数却没开 --spawn-if-missing”的用法错）。 */
+		/** 给过任一 `--spawn-*` 配置项（用于“给了 spawn 参数却没开 --spawn-if-missing/--wake”的用法错）。 */
 		spawnConfigured: false,
+		/** 直接唤醒（opt-in）：跳过 inbox，直接用 peer 唤起同一底层入口（pi-peer-agent）拉起平级会话。 */
+		wake: false,
 		/** 离线排队（opt-in）：仅 --session-id；无在线命中时写 pending/<sessionId>/<id>.json。 */
 		queueIfOffline: false,
 		text: [],
@@ -285,6 +298,7 @@ function parse(argv) {
 		}
 		else if (a === "--queue-if-offline") opts.queueIfOffline = true;
 		else if (a === "--spawn-if-missing") opts.spawnIfMissing = true;
+		else if (a === "--wake") opts.wake = true;
 		else if (a === "--spawn-goal") {
 			i += 1;
 			const value = (argv[i] ?? "").trim();
@@ -338,9 +352,31 @@ function parse(argv) {
 		opts.error = "mailbox-send: --spawn-if-missing 必须配 -C/--dir <项目目录>（拉在哪个项目不能猜）";
 		return opts;
 	}
-	if (opts.spawnConfigured && !opts.spawnIfMissing) {
-		opts.error = "mailbox-send: --spawn-goal/--spawn-allow/--spawn-bin 只在给了 --spawn-if-missing 时生效";
+	if (opts.spawnConfigured && !opts.spawnIfMissing && !opts.wake) {
+		opts.error = "mailbox-send: --spawn-goal/--spawn-allow/--spawn-bin 只在给了 --spawn-if-missing 或 --wake 时生效";
 		return opts;
+	}
+	if (opts.wake && opts.spawnIfMissing) {
+		opts.error = "mailbox-send: --wake 与 --spawn-if-missing 互斥：前者强制直接唤醒（不写 inbox），后者只是无在线会话时兜底";
+		return opts;
+	}
+	if (opts.wake) {
+		if (opts.allExplicit) {
+			opts.error = "mailbox-send: --wake 不能配 --all（直接唤醒只拉一个平级会话，不广播）";
+			return opts;
+		}
+		if (opts.attachments.length) {
+			opts.error = "mailbox-send: --wake 不支持 --attach（kickoff 只能纯文本，hub handoff 没有附件通道）";
+			return opts;
+		}
+		if (opts.queueIfOffline) {
+			opts.error = "mailbox-send: --wake 与 --queue-if-offline 互斥（直接唤醒不落 pending）";
+			return opts;
+		}
+		if (!opts.dir && !hasIdentity(opts)) {
+			opts.error = "mailbox-send: --wake 需要 -C/--dir <项目目录>（或用身份选择器命中一个在线会话来取 cwd；离线目标必须给 -C）";
+			return opts;
+		}
 	}
 	if (opts.queueIfOffline && opts.sessionId == null) {
 		opts.error = "mailbox-send: --queue-if-offline 只配 --session-id（离线队列按 sessionId 精确寻址，不能猜）";
@@ -584,23 +620,29 @@ function parseSpawnResult(stdout) {
 }
 
 /**
- * spawn-on-miss：该范围（`-C`）下**没有在线会话**时拉一个平级会话（PLAN §5 的 mailbox 那行）。
+ * 调一次与 peer 唤起共用的底层入口（`pi-peer-agent --cwd … --source mailbox --kickoff … --json`，
+ * 内部走 hub `POST /v1/handoff`）：拉起平级会话 + 正文作为首条用户消息。
  *
- * 投递选择：**不写 inbox**。`pi-peer-agent` 的 kickoff 已经是新会话的首条用户消息（`kickoff:"posted"`），
+ * 投递选择：**不写 inbox**。kickoff 已经是新会话的首条用户消息（`kickoff:"posted"`），
  * 再按 sessionId 写一份 inbox 就是同一段正文进两次上下文（且新会话的 presence 要等它启动后才可读，
  * 本进程不该在这里等）。所以成功即视为已投递，失败原样返回 exit 3 并带上 CLI 的 reason。
  *
+ * @param {object} o 解析后的选项
+ * @param {string} text 正文（kickoff）
+ * @param {string} cwd 目标项目 cwd（realpath）
+ * @param {"if-missing"|"wake"} mode：`if-missing` = spawn-on-miss；`wake` = 强制直接唤醒
  * @returns {number} 退出码
  */
-function spawnOnMiss(o, text) {
-	const cwd = realpathOrSelf(expandHomeTilde(o.dir));
+function spawnViaPeer(o, text, cwd, mode) {
+	const wake = mode === "wake";
 	const bin = o.spawnBin || "pi-peer-agent";
 	const args = ["--cwd", cwd, "--source", "mailbox", "--kickoff", text];
 	if (o.spawnGoal) args.push("--goal", o.spawnGoal);
 	if (o.spawnAllow) args.push("--allow");
 	args.push("--json");
 	if (o.dry) {
-		console.log(`[dry-run] 没有匹配的在线会话，会 spawn: ${bin} ${args.map(quoteArg).join(" ")}`);
+		const prefix = wake ? "[dry-run] 会直接唤醒 (spawn)" : "[dry-run] 没有匹配的在线会话，会 spawn";
+		console.log(`${prefix}: ${bin} ${args.map(quoteArg).join(" ")}`);
 		return EXIT.ok;
 	}
 	const res = spawnSync(bin, args, {
@@ -613,8 +655,9 @@ function spawnOnMiss(o, text) {
 	const result = parseSpawnResult(res.stdout);
 	/** 失败口径：reason 来自 CLI 的 JSON（有就用），否则用退出码/信号/超时。 */
 	const fail = (reason, hint) => {
-		console.error(`spawn: ${reason}`);
-		console.error(`mailbox-send: 没有匹配的在线会话，--spawn-if-missing 拉起失败 ⇒ 一条不投${hint ? `（${hint}）` : ""}`);
+		console.error(`${wake ? "wake" : "spawn"}: ${reason}`);
+		const why = wake ? "--wake 直接唤醒失败" : "没有匹配的在线会话，--spawn-if-missing 拉起失败";
+		console.error(`mailbox-send: ${why} ⇒ 一条不投${hint ? `（${hint}）` : ""}`);
 		return EXIT.precondition;
 	};
 	if (res.error) {
@@ -627,8 +670,18 @@ function spawnOnMiss(o, text) {
 		return fail(result?.reason || (res.signal ? `signal_${res.signal}` : `exit_${res.status}`));
 	}
 	if (!sessionId) return fail("no_session_id", "CLI 成功但 JSON 里没有 sessionId");
-	console.log(`spawned ${sessionId} (kickoff=delivered)`);
+	console.log(`${wake ? "woken" : "spawned"} ${sessionId} (kickoff=delivered)`);
 	return EXIT.ok;
+}
+
+/** spawn-on-miss：该范围（`-C`）下**没有在线会话**时拉一个平级会话（PLAN §5 的 mailbox 那行）。 */
+function spawnOnMiss(o, text) {
+	return spawnViaPeer(o, text, realpathOrSelf(expandHomeTilde(o.dir)), "if-missing");
+}
+
+/** 直接唤醒：跳过 inbox，用同一底层入口在 cwd 拉一个平级会话（正文作为首条用户消息）。 */
+function wakeViaPeer(o, text, cwd) {
+	return spawnViaPeer(o, text, cwd, "wake");
 }
 
 /** 离线排队：`pending/<sessionId>/<id>.json`（原子写）+ 一条 by-session waiting；stdout 打 `queued ...` 回执。 */
@@ -709,6 +762,24 @@ function main(argv) {
 	if (!text) {
 		console.error("mailbox-send: 没有消息正文（--help 看用法）");
 		return EXIT.usage;
+	}
+	/**
+	 * 直接唤醒（--wake）：目标是「哪个项目的会话」而不是「哪个在线 mailbox」。
+	 * cwd 只认两种来源：显式 `-C`，或身份选择器命中**唯一**在线会话的 cwd；命中 0/多个都要显式 `-C`，不猜。
+	 */
+	if (opts.wake) {
+		let cwd = null;
+		if (opts.dir) {
+			cwd = realpathOrSelf(expandHomeTilde(opts.dir));
+		} else {
+			const hits = entries.filter((e) => matches(e, opts));
+			if (hits.length !== 1) {
+				console.error(`mailbox-send: --wake 无法确定目标项目（身份选择器命中 ${hits.length} 个在线会话：${hits.length === 0 ? "目标离线？" : "歧义"}）；请显式给 -C/--dir <项目目录>`);
+				return EXIT.precondition;
+			}
+			cwd = realpathOrSelf(String(hits[0].cwd || ""));
+		}
+		return wakeViaPeer(opts, text, cwd);
 	}
 	/**
 	 * 候选集合 = 命中（身份 / 范围 / boot 过滤）的全部会话，**含本会话自己**。

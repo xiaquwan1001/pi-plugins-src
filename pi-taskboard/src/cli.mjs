@@ -158,16 +158,16 @@ function usage() {
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
 		"  promote <id>",
-		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]",
+		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # --force on doing = takeover",
 		"  heartbeat <id> --token T [--ttl 30m]",
 		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
 		"  note <id> --token T <text>",
-		"  done <id> --token T [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
+		"  done <id> (--token T | --force) [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
 		"           [--notify-session SID] [--notify-label LABEL]",
-		"  fail <id> --token T --error TEXT [--notify-session SID] [--notify-label LABEL]",
+		"  fail <id> (--token T | --force) --error TEXT [--notify-session SID] [--notify-label LABEL]",
 		"  block <id> --token T --needs TEXT [--notify-session SID] [--notify-label LABEL]",
-		"  release <id> --token T",
-		"  unblock <id> | retry <id>",
+		"  release <id> (--token T | --force)",
+		"  unblock <id> | retry <id> [--force]",
 		"  cancel <id> [--token T] [--owner O] [--force] [--notify-session SID] [--notify-label LABEL]",
 		"  dep add|rm <id> <depId>",
 		"  resource set <key> <capacity> | resource list",
@@ -394,8 +394,8 @@ const COMMANDS = {
 		const text = flags.note ?? positionals.slice(2).join(" ");
 		return progressTask(id, flags.token, { note: text }, { env, now });
 	},
-	done({ id, flags, env, now }) {
-		if (!id || !flags.token) return cliFail("done requires <id> --token T\n");
+	done({ id, flags, identity, env, now }) {
+		if (!id || (!flags.token && flags.force !== true)) return cliFail("done requires <id> --token T (or --force)\n");
 		return completeTask(
 			id,
 			flags.token,
@@ -407,16 +407,24 @@ const COMMANDS = {
 				result: readResultFile(flags["result-file"]),
 				notifySession: flags["notify-session"],
 				notifyLabel: flags["notify-label"],
+				force: flags.force === true,
+				actor: identity.owner,
 			},
 			{ env, now },
 		);
 	},
-	fail({ id, flags, env, now }) {
-		if (!id || !flags.token) return cliFail("fail requires <id> --token T\n");
+	fail({ id, flags, identity, env, now }) {
+		if (!id || (!flags.token && flags.force !== true)) return cliFail("fail requires <id> --token T (or --force)\n");
 		return failTask(
 			id,
 			flags.token,
-			{ error: flags.error ?? flags.summary, notifySession: flags["notify-session"], notifyLabel: flags["notify-label"] },
+			{
+				error: flags.error ?? flags.summary,
+				notifySession: flags["notify-session"],
+				notifyLabel: flags["notify-label"],
+				force: flags.force === true,
+				actor: identity.owner,
+			},
 			{ env, now },
 		);
 	},
@@ -429,17 +437,17 @@ const COMMANDS = {
 			{ env, now },
 		);
 	},
-	release({ id, flags, env, now }) {
-		if (!id || !flags.token) return cliFail("release requires <id> --token T\n");
-		return releaseTask(id, flags.token, { env, now });
+	release({ id, flags, identity, env, now }) {
+		if (!id || (!flags.token && flags.force !== true)) return cliFail("release requires <id> --token T (or --force)\n");
+		return releaseTask(id, flags.token, { env, now, force: flags.force === true, actor: identity.owner });
 	},
 	unblock({ id, identity, env, now }) {
 		if (!id) return cliFail("unblock requires <id>\n");
 		return reopenTask(id, "unblock", { env, now, actor: identity.owner });
 	},
-	retry({ id, identity, env, now }) {
+	retry({ id, flags, identity, env, now }) {
 		if (!id) return cliFail("retry requires <id>\n");
-		return reopenTask(id, "retry", { env, now, actor: identity.owner });
+		return reopenTask(id, "retry", { env, now, actor: identity.owner, force: flags.force === true });
 	},
 	cancel({ id, flags, identity, env, now }) {
 		if (!id) return cliFail("cancel requires <id>\n");

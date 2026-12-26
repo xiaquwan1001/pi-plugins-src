@@ -12,6 +12,7 @@ import {
 	decorate,
 	requireTask,
 	requireLease,
+	leaseOf,
 	validateNotifyOverride,
 } from "../state.mjs";
 import { defaults, runWrite } from "../tx.mjs";
@@ -29,8 +30,16 @@ function finishInner(db, id, token, input, ctx, mode, pending = []) {
 		}
 		if (TERMINAL.has(task.state)) return stateError("invalid-state", `task ${id} is already ${task.state}`);
 	}
-	const leaseAns = requireLease(db, task, token);
-	if (leaseAns.error) return leaseAns.error;
+	if (mode !== "done" && TERMINAL.has(task.state)) return stateError("invalid-state", `task ${id} is already ${task.state}`);
+	const force = input.force === true;
+	const priorLease = leaseOf(db, id);
+	let leaseAns = requireLease(db, task, token);
+	let forced = false;
+	if (leaseAns.error) {
+		if (!force) return leaseAns.error;
+		forced = true;
+		leaseAns = { lease: priorLease ?? null };
+	}
 	let gate;
 	if (mode === "done") {
 		const rawGate = input.gate === undefined || input.gate === null || input.gate === "" ? "unverified" : String(input.gate).trim().toLowerCase();
@@ -92,8 +101,19 @@ function finishInner(db, id, token, input, ctx, mode, pending = []) {
 		taskId: id,
 		attempt: task.attempt,
 		event: status,
-		actor: leaseAns.lease.owner,
-		detail: { gate, summary },
+		actor: leaseAns.lease?.owner ?? input.actor ?? "force",
+		detail: {
+			gate,
+			summary,
+			...(forced
+				? {
+						forced: true,
+						previousOwner: priorLease?.owner ?? null,
+						previousSessionId: priorLease?.session_id ?? null,
+						previousExpiresAt: priorLease?.expires_at ?? null,
+					}
+				: {}),
+		},
 	});
 	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	pending.push({ task: fresh, attempt: fresh.attempt, event: status, summary, input });

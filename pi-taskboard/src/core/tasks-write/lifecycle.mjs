@@ -20,7 +20,7 @@ import { releaseTaskLocksAndLeases } from "../members.mjs";
 import { releaseMemberInTx } from "./member-run.mjs";
 import { runWrite, refreshPointers } from "../tx.mjs";
 
-function reopenMultiInTx(db, task, mode, { now, actor }) {
+function reopenMultiInTx(db, task, mode, { now, actor, force = false }) {
 	const rows = memberRows(db, task.id);
 	if (mode === "unblock") {
 		for (const row of rows) {
@@ -81,7 +81,10 @@ function reopenMultiInTx(db, task, mode, { now, actor }) {
 			taskId: task.id,
 			event: "retry",
 			actor,
-			detail: archivedResults.length ? { archivedResults } : null,
+			detail: {
+				...(archivedResults.length ? { archivedResults } : {}),
+				...(force === true ? { forced: true, previousState: task.state } : {}),
+			},
 		});
 	}
 	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
@@ -95,6 +98,7 @@ export function releaseTask(id, token, opts = {}) {
 	const own = !opts.db;
 	try {
 		const memberId = opts.member;
+		const force = opts.force === true;
 		return runWrite(db, env, now, (pending) => {
 			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
@@ -102,8 +106,18 @@ export function releaseTask(id, token, opts = {}) {
 			}
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
-			const leaseAns = requireLease(db, found.task, token);
-			if (leaseAns.error) return leaseAns.error;
+			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot release`);
+			const priorLease = leaseOf(db, id);
+			let leaseAns = requireLease(db, found.task, token);
+			let forced = false;
+			if (leaseAns.error) {
+				if (!force) return leaseAns.error;
+				if (TERMINAL.has(found.task.state) || found.task.state === "new") {
+					return stateError("invalid-state", `task ${id} is ${found.task.state}, not releasable`);
+				}
+				forced = true;
+				leaseAns = { lease: priorLease ?? null };
+			}
 			db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(id);
 			db.prepare("DELETE FROM leases WHERE task_id = ?").run(id);
 			db.prepare("UPDATE tasks SET state = 'todo', updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), id);
@@ -113,8 +127,15 @@ export function releaseTask(id, token, opts = {}) {
 				taskId: id,
 				attempt: found.task.attempt,
 				event: "release",
-				actor: leaseAns.lease.owner,
-				detail: null,
+				actor: leaseAns.lease?.owner ?? opts.actor ?? "force",
+				detail: forced
+					? {
+							forced: true,
+							previousOwner: priorLease?.owner ?? null,
+							previousSessionId: priorLease?.session_id ?? null,
+							previousExpiresAt: priorLease?.expires_at ?? null,
+						}
+					: null,
 			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			return { ok: true, task: decorate(db, fresh, { now }) };
@@ -158,11 +179,12 @@ export function reopenTask(id, mode, opts = {}) {
 			if (found.error) return found.error;
 			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot reopen`);
 			const state = found.task.state;
+			const force = opts.force === true;
 			if (mode === "unblock" && state !== "blocked") return stateError("invalid-state", `task ${id} is ${state}, not blocked`);
-			if (mode === "retry" && !(state === "failed" || state === "blocked" || state === "cancelled")) {
-				return stateError("invalid-state", `task ${id} is ${state}, not retryable`);
+			if (mode === "retry" && !force && !(state === "failed" || state === "blocked" || state === "cancelled")) {
+				return stateError("invalid-state", `task ${id} is ${state}, not retryable (use --force to reset a non-terminal task)`);
 			}
-			if (hasMembers(db, id)) return reopenMultiInTx(db, found.task, mode, { now, actor: opts.actor ?? null });
+			if (hasMembers(db, id)) return reopenMultiInTx(db, found.task, mode, { now, actor: opts.actor ?? null, force: opts.force });
 			db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(id);
 			db.prepare("DELETE FROM leases WHERE task_id = ?").run(id);
 			const resetAttempt = mode === "retry" || String(found.task.needs ?? "").startsWith("max-attempts:");
@@ -171,7 +193,14 @@ export function reopenTask(id, mode, opts = {}) {
 					? "UPDATE tasks SET state = 'todo', attempt = 0, last_token = NULL, needs = NULL, last_error = NULL, finished_at = NULL, updated_at = ?, version = version + 1 WHERE id = ?"
 					: "UPDATE tasks SET state = 'todo', needs = NULL, last_error = NULL, finished_at = NULL, updated_at = ?, version = version + 1 WHERE id = ?",
 			).run(iso(now), id);
-			appendEvent(db, { now, board: found.task.board, taskId: id, event: mode, actor: opts.actor ?? null });
+			appendEvent(db, {
+				now,
+				board: found.task.board,
+				taskId: id,
+				event: mode,
+				actor: opts.actor ?? null,
+				...(force && mode === "retry" ? { detail: { forced: true, previousState: state } } : {}),
+			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			return { ok: true, task: decorate(db, fresh, { now }) };
 		});

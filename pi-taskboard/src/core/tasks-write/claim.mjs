@@ -48,7 +48,8 @@ function performMemberClaim(db, { task, member, env, now, host, input, pid, proc
 	if (waiting.length > 0) {
 		return stateError("deps-unmet", `dependencies not done: ${waiting.map((w) => w.id).join(",")}`, { waiting });
 	}
-	if (member.state !== "todo") {
+	const memberTakeover = force === true && member.state === "doing";
+	if (member.state !== "todo" && !memberTakeover) {
 		return stateError("member-not-ready", `member ${member.member_id} is ${member.state}, not claimable`);
 	}
 	if (force !== true) {
@@ -74,11 +75,14 @@ function performMemberClaim(db, { task, member, env, now, host, input, pid, proc
 	const token = crypto.randomBytes(16).toString("hex");
 	const memberAttempt = Number(member.attempt) + 1;
 	const expiresAt = iso(now + ttlSec * 1000);
+	const priorMember = memberTakeover
+		? { previousOwner: member.owner ?? null, previousSessionId: member.session_id ?? null, previousPid: member.pid ?? null, previousExpiresAt: member.expires_at ?? null }
+		: null;
 	const memberChanged = db
 		.prepare(
 			`UPDATE task_members SET state = 'doing', attempt = ?, token = ?, owner = ?, session_id = ?, pid = ?, proc_start = ?,
 			 host = ?, claimed_at = ?, heartbeat_at = ?, expires_at = ?, ttl_sec = ?, updated_at = ?, version = version + 1
-			 WHERE task_id = ? AND member_id = ? AND state = 'todo' AND version = ?`,
+			 WHERE task_id = ? AND member_id = ? AND state = ? AND version = ?`,
 		)
 		.run(
 			memberAttempt,
@@ -95,6 +99,7 @@ function performMemberClaim(db, { task, member, env, now, host, input, pid, proc
 			iso(now),
 			task.id,
 			member.member_id,
+			member.state,
 			member.version,
 		);
 	if (memberChanged.changes !== 1) return stateError("claim-race", "member slot changed concurrently");
@@ -126,7 +131,16 @@ function performMemberClaim(db, { task, member, env, now, host, input, pid, proc
 		event: "member.claim",
 		actor: owner,
 		memberId: member.member_id,
-		detail: { owner, sessionId, ttlSec, locks: acquireLocks ? locks : [], memberId: member.member_id, attempt: memberAttempt, taskAttempt },
+		detail: {
+			owner,
+			sessionId,
+			ttlSec,
+			locks: acquireLocks ? locks : [],
+			memberId: member.member_id,
+			attempt: memberAttempt,
+			taskAttempt,
+			...(memberTakeover ? { takeover: priorMember } : {}),
+		},
 	});
 	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
 	const freshMember = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(task.id, member.member_id);
@@ -337,7 +351,8 @@ export function claimTask(input = {}, opts = {}) {
 			const sessionId = input.sessionId ?? env.PI_SESSION_ID ?? null;
 			const owner = input.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
 			const actor = owner;
-			if (task.state !== "todo" && task.state !== "reserved") {
+			const forceTakeover = input.force === true && task.state === "doing";
+			if (task.state !== "todo" && task.state !== "reserved" && !forceTakeover) {
 				return stateError("invalid-state", `task ${task.id} is ${task.state}, not claimable`);
 			}
 			if (!boardEnabled(db, task.board)) return stateError("board-disabled", `board ${task.board} is disabled`);
@@ -362,9 +377,14 @@ export function claimTask(input = {}, opts = {}) {
 			const capErr = capacityCheck(db, env, task.board, task.id, input.force === true);
 			if (capErr) return capErr;
 			const locks = parseLocksJson(task.locks_json);
-			const lockCheck = locksAvailable(db, locks);
+			const lockCheck = forceTakeover ? { ok: true } : locksAvailable(db, locks);
 			if (!lockCheck.ok) {
 				return stateError("lock-busy", `resource ${lockCheck.resource} busy (${lockCheck.used}/${lockCheck.cap})`, { lock: lockCheck });
+			}
+			const priorLease = forceTakeover ? leaseOf(db, task.id) : null;
+			if (forceTakeover) {
+				db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(task.id);
+				db.prepare("DELETE FROM leases WHERE task_id = ?").run(task.id);
 			}
 			const nextAttempt = task.attempt + 1;
 			const token = crypto.randomBytes(16).toString("hex");
@@ -405,7 +425,22 @@ export function claimTask(input = {}, opts = {}) {
 				attempt: nextAttempt,
 				event: "claim",
 				actor,
-				detail: { owner, sessionId, ttlSec, locks },
+				detail: {
+					owner,
+					sessionId,
+					ttlSec,
+					locks,
+					...(forceTakeover
+						? {
+								takeover: {
+									previousOwner: priorLease?.owner ?? null,
+									previousSessionId: priorLease?.session_id ?? null,
+									previousPid: priorLease?.pid ?? null,
+									previousExpiresAt: priorLease?.expires_at ?? null,
+								},
+							}
+						: {}),
+				},
 			});
 			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
 			const lease = leaseOf(db, task.id);

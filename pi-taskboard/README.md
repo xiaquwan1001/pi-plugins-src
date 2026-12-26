@@ -20,6 +20,7 @@
 - **可领取**：`state=todo` 且所有 `depends_on` 均 `done` 且未 stale；`claim --cwd` 按 `(priority DESC, level ASC, seq ASC)` 选第一个满足的。
 - **原子与 fencing**：每次 claim 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。
 - **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展在当前会话每次调用 `taskboard` 前自动续本会话租约；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
+- **doing 任务收口（token 丢失/子会话退出）**：`done <id> --force`（仍执行 `--gate pass` 的验收/证据/摘要门禁）与 `fail <id> --force` 可无 token 直接收口 doing 任务并释放 lease/locks（event 记 `forced` + 前 lease owner/session）；`claim <id> --force` 接管 doing 任务并重发 token（旧 token 立即失效，attempt+1，锁原样重绑；成员槽 `--member` 同理）；`release <id> --force` 把 doing 退回 todo（保留 attempt）；`retry <id> --force` 重置为 todo（attempt=0，清进度/结果）。无 `--force` 时各动作仍严格拒绝 doing/错 token。
 - **资源互斥**：`create --lock key[:amount]`；`resource set <key> <capacity>` 设容量；claim 事务内校验并加锁，release/终态/回收时随 lease 一起删除。
 - **资源约束（派发前预检）**：`create/update --require resource[:arg]` 声明可选约束（`cpu:8`、`mem:12G`、`device[:serial]`、`lockfile:PATH` 或按 board 注册的 `probe`）；claim 时检测不通过就跳过该任务（自动领取）或返回 exit 3 `resource-blocked`（显式领取），避免 worker 接到任务后干等。`probe set/list/rm` 注册仓内探针（exit 0=可用、3/75=忙、其余 fail-closed；stdout JSON `{ok,reason}` 可选），`check <id>` 单任务预检，`list --dispatchable` 过滤当前可派发任务；`--force` 可越权。详见 `docs/RESOURCE-CONSTRAINTS.md`。
 - **并发上限**：板级 `max_parallel`（缺省 0 = 不限制；`config <board> --max-parallel N`）、全局 `PI_TASKBOARD_MAX_PARALLEL`；`--force` 可越权并留 event。
@@ -46,7 +47,9 @@ taskboard heartbeat <id> --token T [--ttl 30m]
 taskboard progress <id> --token T --percent 40 --note "跑了一半"
 taskboard progress <id> --token T --checkpoints '[{"id":"k0","title":"读规格","status":"done"}]'
 taskboard done <id> --token T --gate pass --summary "..." --evidence "..." [--notify-session SID | --notify-label L]
+taskboard done <id> --force --gate pass --summary "..." --evidence "..."   # 父会话收口子会话遗留 doing（无需 token）
 taskboard fail <id> --token T --error "..." | block <id> --token T --needs "..." | release <id> --token T
+taskboard claim <id> --force | release <id> --force | retry <id> --force   # doing 接管/退租/重置
 taskboard dep add|rm <id> <depId>
 taskboard resource set <key> <capacity> ; taskboard resource list
 taskboard probe set <name> --cmd '<shell>' [--timeout 3s] ; taskboard probe list ; taskboard probe rm <name>

@@ -128,7 +128,7 @@ export default function (pi: ExtensionAPI) {
 			),
 			ttl: Type.Optional(Type.String({ description: "claim/heartbeat: lease ttl like 30m / 2h / 90s" })),
 			token: Type.Optional(Type.String({ description: "Lease token returned by claim" })),
-			force: Type.Optional(Type.Boolean()),
+			force: Type.Optional(Type.Boolean({ description: "force override: claim on doing = takeover/reissue token; done/fail without token; release/retry non-terminal; claim skips stale/capacity/constraints" })),
 			gate: Type.Optional(Type.String({ description: "done: pass | fail | unverified (default unverified; pass requires acceptance + evidence + summary)" })),
 			summary: Type.Optional(Type.String()),
 			evidence: Type.Optional(Type.Array(Type.String())),
@@ -285,6 +285,8 @@ export default function (pi: ExtensionAPI) {
 								artifacts: params.artifacts,
 								notifySession: params.notifySession,
 								notifyLabel: params.notifyLabel,
+								force: params.force === true,
+								actor: identity.owner,
 							},
 							{ env, now },
 						);
@@ -293,7 +295,13 @@ export default function (pi: ExtensionAPI) {
 						result = core.failTask(
 							params.id,
 							params.token,
-							{ error: params.error ?? params.summary, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
+							{
+								error: params.error ?? params.summary,
+								notifySession: params.notifySession,
+								notifyLabel: params.notifyLabel,
+								force: params.force === true,
+								actor: identity.owner,
+							},
 							{ env, now },
 						);
 						break;
@@ -306,7 +314,7 @@ export default function (pi: ExtensionAPI) {
 						);
 						break;
 					case "release":
-						result = core.releaseTask(params.id, params.token, { env, now });
+						result = core.releaseTask(params.id, params.token, { env, now, force: params.force === true, actor: identity.owner });
 						break;
 					case "promote":
 						result = core.promoteTask(params.id, { env, now, actor: identity.owner });
@@ -315,7 +323,7 @@ export default function (pi: ExtensionAPI) {
 						result = core.reopenTask(params.id, "unblock", { env, now, actor: identity.owner });
 						break;
 					case "retry":
-						result = core.reopenTask(params.id, "retry", { env, now, actor: identity.owner });
+						result = core.reopenTask(params.id, "retry", { env, now, actor: identity.owner, force: params.force === true });
 						break;
 					case "cancel":
 						result = core.cancelTask(

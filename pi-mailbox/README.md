@@ -214,6 +214,29 @@ mailbox-send -C <repo> --spawn-if-missing --spawn-goal "lane B 的交接简报" 
 CLI 的 `reason` 词表与退出码见 `pi-peer-agent` 的 PLAN §2（`cwd_not_allowed` / `quota` / `hub_unreachable` …）；
 本包不按 reason 分支，只把它透到 stderr。
 
+## 直接唤醒：`--wake`
+
+有的会话信箱没人处理（目标离线 / 进程不在 / mailbox 注入被关掉），写 inbox 只会压在盘上。
+`--wake` 是**强制直接唤醒**：跳过 inbox，调用与 peer 唤起同一个底层入口（`pi-peer-agent`，即 hub
+`POST /v1/handoff`）在目标项目拉起一个平级会话，正文作为它的首条用户消息（kickoff）。
+
+```bash
+mailbox-send -C <repo> --wake --spawn-goal "lane B 的交接简报"   "<自包含的 kickoff 正文（hub 契约 ≥40 字符、≤32 KiB）>"
+mailbox-send --session-id <sid> --wake "<正文>"   # 命中唯一在线会话时取其 cwd；离线目标要显式 -C
+```
+
+- **与 `--spawn-if-missing` 的区别**：后者只在「`-C` 下没有在线会话」时兜底（有在线会话仍走 inbox 投递）；
+  `--wake` 是显式选择直接唤醒，**即使有在线会话也不写 inbox**、绝不重复投递。
+- **cwd 来源**：`-C/--dir <dir>`（realpath），或用身份选择器（`--pid` / `--session-id` / `--to`）命中
+  **唯一**在线会话时取其名册 `cwd`；命中 0（离线）或多个都 exit 3 并要求显式 `-C`（不猜）。
+- **动作**：同 `--spawn-if-missing` 的底层调用（`--source mailbox --kickoff <正文> --json`，可带
+  `--spawn-goal` / `--spawn-allow`）。成功 stdout 打 `woken <sessionId> (kickoff=delivered)`，exit 0；
+  不写 inbox。失败保持 exit 3，stderr 第一行 `wake: <reason>`（取自 CLI JSON 的 `reason`，没有就用退出码/超时）。
+- **用法门**：`--wake` 与 `--spawn-if-missing` / `--all` / `--attach` 互斥（exit 2）；`--wake` 单独给时
+  必须配 `-C` 或身份选择器；`--dry-run` 只打印会执行的 argv，不调 CLI。
+- **限制**：hub handoff 只能**新建**平级会话并投 kickoff（不是恢复某个旧 session 实例）；
+  kickoff 是纯文本、受 peer/hub 契约约束（≥40 字符、≤32 KiB）；`--id` / `--pin` / `--deliver-as` 对它不适用。
+
 ## 安装
 
 ```bash

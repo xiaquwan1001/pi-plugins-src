@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.0 — 2026-12-25（`--wake` 直接唤醒：跳过 inbox，复用 peer 唤起底层入口）
+
+- `bin/mailbox-send` 新增 opt-in `--wake`：不写 inbox，直接调与 peer 唤起同一个底层入口
+  （`pi-peer-agent --cwd … --source mailbox --kickoff <正文> --json`，即 hub `POST /v1/handoff`）在目标项目拉起
+  平级会话、正文作为首条用户消息；用于「目标会话的 mailbox 无人处理」（离线 / 进程不在 / mailbox 注入关闭）。
+  - cwd 取 `-C/--dir` 的 realpath，或身份选择器命中**唯一**在线会话的 cwd；命中 0/多个 ⇒ exit 3 要求显式 `-C`（不猜）。
+  - 成功 stdout `woken <sessionId> (kickoff=delivered)`（exit 0）；失败保持 exit 3，stderr 首行 `wake: <reason>`；
+    成功/失败都不写 inbox（与 `--spawn-if-missing` 的区别：后者有在线会话仍走 inbox，`--wake` 强制直接唤醒）。
+  - 用法门：与 `--spawn-if-missing` / `--all` / `--attach` / `--queue-if-offline` 互斥（exit 2）；`--spawn-goal/--spawn-allow/--spawn-bin`
+    同时可用于 `--wake`；`--dry-run` 不调 CLI。
+- 文档：README 新增「直接唤醒：`--wake`」；`docs/contract-mailbox.md` 新增 §8.1 与变更记录（协议面不变，contractVersion 仍 2）。
+- 用例 156 → 162（新增 `test/wake.test.mjs`：跳过 inbox 正控、身份取 cwd、离线命中 0 拒绝、失败 `wake:`、dry-run、用法门）。
+
 ## 0.16.1 — 2026-12-24（presenceDir 单一真源 + 文档清漂移）
 
 - `src/paths.mjs#presenceDir` 改为从 `pi-session-registry/lib` 再导出（唯一实现，默认根同走 `registryRoot()`），不再本地重写；新增单一真源回归用例。
