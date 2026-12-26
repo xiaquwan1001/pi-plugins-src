@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
-"""build.py — 由 registry.tsv 生成统一入口的机器产物。
+"""build.py — 本机 registry.tsv 的会话快照与会话归属工具（不再生成 README.md）。
 
-产物（全部只读 registry.tsv + 会话库，不碰任何项目文件）：
-  README.md      总表（按 group 分组）+ 使用说明 + 会话入口
-  sessions.md    每个项目的相关开发会话（从会话 jsonl 里数真实提及；仅 refresh 本地快照，不入库）
-  会话归属      相关会话实体搬进 --home-xuqianhui-pi-plugins--/，原 slug 目录留软链
+公开 README.md 已改为手工维护；本脚本只维护本机产物：
+  sessions.md    每个项目的相关开发会话（从会话 jsonl 里数真实提及；实时快照，不入库）
+  会话归属      相关会话实体搬进入口目录的会话库，原 slug 目录留软链（可配置）
 
 用法：
-  ./build.py            # 生成/更新（--write 的别名）
-  ./build.py --write
-  ./build.py --check    # 只比对，有漂移退出码 1（给门禁用）
-  ./build.py --sessions-only
+  ./build.py            # 刷新 sessions.md + 会话归属
+  ./build.py --check    # 校验 registry.tsv 覆盖根 workspaces（不比对 README / 不重扫会话）
+  ./build.py --help
 """
 from __future__ import annotations
 
-import csv
 import gzip
 import json
 import os
-import re
 import subprocess
 import time
 import sys
@@ -27,22 +23,9 @@ from collections import defaultdict
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REGISTRY = os.path.join(ROOT, "registry.tsv")
-README = os.path.join(ROOT, "README.md")
 SESSIONS = os.path.join(ROOT, "sessions.md")
-LINKS = os.path.join(ROOT, "links")
 AGENT_DIR = os.environ.get("PI_AGENT_DIR") or os.path.join(HOME, ".pi/agent")
 SESSION_ROOTS = [os.path.join(AGENT_DIR, "sessions")]
-GROUPS = ["自研插件", "上游分支", "本机扩展", "补丁集", "配套工具"]
-ORIGIN_GROUPS = ["原创", "fork", "附属", "仅参考", "未标注"]
-# 目录里不登记在册的结构件/生成器（白名单，不报）：它们不是包，进 README 只会盖住真正想抓的东西。
-# 2026-12-09 第 7 轮审计 A4-F15：旧判据是「顶层出现未登记条名就报」，于是 package.json / node_modules /
-# scripts / bin …… 全被列成「未登记在册」，一条「新包忘了登记」埋在 17 行噪声里。现在只对**像包的目录**报警
-# （含 package.json 的 npm 包，或含 extensions/ 的 pi 扩展），其余结构件白名单跳过。
-UNREGISTERED_WHITELIST = {
-    "package.json", "package-lock.json", "node_modules", "scripts", ".github", "bin", ".pi",
-    "archive", "tsconfig.json", "build.py", "registry.tsv", "sessions.md", "README.md",
-    ".gitignore", ".git", "links",
-}
 MIN_MENTIONS = 2          # 会话里提到项目 ≥ 这么多次才算「相关会话」
 TOP_PER_PROJECT = 8
 
@@ -130,8 +113,6 @@ def self_session_files():
 # 历史家目录变体：本机账户换过一次家目录（<user> → <user>1001），老会话里的 cwd 仍是旧前缀。
 # 只用来**筛会话文件**（本机 SSOT 生成物），不写进任何文档正文；想让生成物指到别处就设这个环境变量。
 LEGACY_HOMES = [h for h in (os.environ.get("PI_LEGACY_HOMES") or "/home/xuqianhui1001").split(":") if h]
-# 文档文案里列旧家目录用（带尾斜杠，与路径前缀同形）。
-LEGACY_HOME_LABEL = "、".join(f"`{h.rstrip('/')}/`" for h in LEGACY_HOMES)
 
 
 def legacy_variants(path):
@@ -421,225 +402,52 @@ def adopt_sessions(targets, write=True):
     return changes, len(keep), missing
 
 
-# ---------------------------------------------------------------- readme
-# 裸私活项目名（不是 `PI_HUB_*` 环境变量/契约变量）：公开文档里一律叫「the hub project」。
-# 与 scripts/private-patterns.mjs 的 generalize 表同口径（那边管快照通用化，这里管生成物）。
-PRIVATE_PROJECT_NAMES = [
-    (re.compile(r"\bpi-hub\b(?![_\w.-])"), "the hub project"),
-]
-
-
-def neutralize(text):
-    for pat, to in PRIVATE_PROJECT_NAMES:
-        text = pat.sub(to, text)
-    return text
-
-
-def md_cell(s):
-    return neutralize(s.replace("|", "／"))
-
-
-def origin_key(s):
-    """'附属（依赖 pi-subagents）' -> '附属'"""
-    return re.split(r"[（(]", s or "未标注", maxsplit=1)[0].strip() or "未标注"
-
-
-def origin_note(s):
-    m = re.search(r"[（(](.+)[）)]\s*$", s or "")
-    return m.group(1).strip() if m else ""
-
-
-def looks_like_package(name):
-    """包的两条入口形态：有 package.json（npm 包）或有 extensions/（pi 扩展目录）。"""
-    path = os.path.join(ROOT, name)
-    if not os.path.isdir(path):
-        return False
-    return os.path.exists(os.path.join(path, "package.json")) or os.path.isdir(os.path.join(path, "extensions"))
-
-
-def unregistered_entries(rows):
-    claimed = {os.path.basename(os.path.expanduser(r["path"])) for r in rows}
-    return [n for n in sorted(os.listdir(ROOT))
-            if n not in claimed and n not in UNREGISTERED_WHITELIST
-            and not n.startswith(".") and looks_like_package(n)]
-
-
-def render_load_order():
-    """现读 settings.json / extensions / local-packages，不写死（写死会跟着退役漂移）。"""
-    L = ["## 加载顺序（谁在真正生效，refresh 时现读）", ""]
-    pkgs = []
-    try:
-        with open(os.path.join(AGENT_DIR, "settings.json"), encoding="utf-8") as f:
-            pkgs = list(json.load(f).get("packages") or [])
-    except (OSError, ValueError):
-        L.append("1. `~/.pi/agent/settings.json`：读不到")
-        pkgs = None
-    def strip_version(src):
-        """settings.json 里的 npm:pkg@ver 只显示到包名；本机已装版本用 pi list 现查。"""
-        s = str(src)
-        if s.startswith("npm:"):
-            rest = s[4:]
-            if rest.startswith("@"):
-                at = rest.find("@", 1)
-            else:
-                at = rest.find("@")
-            if at != -1:
-                return "npm:" + rest[:at]
-        return s
-
-    if pkgs is not None:
-        L.append("1. `settings.json` 的 `packages`（%d）：%s（版本不写死：本机已装看 `pi list`）" % (
-            len(pkgs), "、".join(f"`{strip_version(p)}`" for p in pkgs) or "（空）"))
-    ext_dir = os.path.join(AGENT_DIR, "extensions")
-    try:
-        exts = sorted(os.listdir(ext_dir))
-    except OSError:
-        exts = []
-    linked, plain = [], []
-    for e in exts:
-        p = os.path.join(ext_dir, e)
-        if os.path.islink(p):
-            linked.append(f"`{e}` -> `{os.path.realpath(p).replace(HOME, '~')}`")
-        else:
-            plain.append(e)
-    L.append("2. `~/.pi/agent/extensions/` 自动加载（%d）：%s" % (
-        len(exts), "、".join(linked) or "（无软链）"))
-    if plain:
-        L.append("   目录内的非软链件（本地件/补丁/备份，不来自本仓）：" + "、".join(f"`{p}`" for p in plain))
-    lp_dir = os.path.join(AGENT_DIR, "local-packages")
-    lp_exists = os.path.isdir(lp_dir)
-    try:
-        lps = sorted(os.listdir(lp_dir))
-    except OSError:
-        lps = []
-    if lps:
-        L.append("3. `~/.pi/agent/local-packages/`：" + "、".join(
-            f"`{n}` -> `{os.path.realpath(os.path.join(lp_dir, n)).replace(HOME, '~')}`"
-            + ("（失效软链）" if not os.path.exists(os.path.join(lp_dir, n)) else "") for n in lps))
-    elif lp_exists:
-        L.append("3. `~/.pi/agent/local-packages/`：空")
-    else:
-        # 目录不存在 ≠ 空：写成「空」会让文档里出现一条本机解析不到的路径（docs-health root-readme 报 WARN）
-        L.append("3. `~/.pi/agent/local-packages/`：（目录不存在；只有 pi install 装本地包时才创建）")
-    L.append("4. 不在这三处的（`pi-archimedes` 分支）只做源码维护，运行时装的是 npm 版或打过补丁的 dist")
-    return L
-
-
-def build_readme(rows):
-    L = []
-    root_display = ROOT.replace(HOME, "~", 1) if ROOT.startswith(HOME + os.sep) else ROOT
-    session_display = session_dir_for().replace(HOME, "~", 1) if session_dir_for().startswith(HOME + os.sep) else session_dir_for()
-    L.append("# 本机 pi 插件 / 扩展 统一入口")
-    L.append("")
-    L.append("> 本机生成物（由 `build.py` 按 `registry.tsv` + 会话库拼出）——改内容请改 registry，别改本文件。")
-    L.append("")
-    L.append("```bash")
-    L.append("pi-plugins            # 总表（含安装方式 / 相关会话数；版本看 pi list / git / npm view）")
-    L.append("pi-plugins path loop  # 模糊匹配名字 -> 打印绝对路径（cd 过去）")
-    L.append("pi-plugins sessions   # 每个项目哪些会话做过它")
-    L.append("pi-plugins doctor     # 路径 / git 状态 / settings.json 接线体检")
-    L.append("pi-plugins refresh    # 改完 registry.tsv 重建本文件，并把新会话实体搬进来")
-    L.append("pi-plugins resume     # 在入口目录里 pi --resume（下面这些会话已在列表里）")
-    L.append("```")
-    L.append("")
-    L.append("```bash")
-    L.append("bash tools/verify.sh                         # 仓根单入口：契约 + 发布面 + 发布扫描 + 可移植性 + typecheck（--tests 再加逐包实测测试）")
-    L.append("npm install                                  # 一次装全部 workspace（含 workspace 互相链接）")
-    L.append("npm run test -w pi-mailbox                   # 单包验证（-w 用目录名或包名）")
-    L.append("node tests/contracts/contract-check.mjs       # 跨仓契约 gate（monorepo 里能真跑）")
-    L.append("bash scripts/check-release-face.sh --offline                # 发布面自检（registry↔package.json）")
-    L.append("```")
-    L.append("")
-    L.append(f"- 注册表 SSOT：`{ROOT}/registry.tsv`（一行一个项目，改这里而不是改本文件）")
-    L.append(f"- 目录即入口：`ls {root_display}` 就是全部项目（**monorepo**：一个 git 仓 `xiaquwan1001/pi-plugins`，每个子目录仍是独立 npm 包）")
-    L.append("- `registry.tsv` 的 `legacy` 列记着原位软链，核对：`pi-plugins legacy`")
-    L.append("")
-    L.append("## 仓库文档")
-    L.append("")
-    L.append("- [`docs/contract-mailbox.md`](./docs/contract-mailbox.md) — mailbox 跨仓契约")
-    L.append("")
-    retired = [r for r in rows if r["lifecycle"] == "退役"]
-    active = [r for r in rows if r["lifecycle"] != "退役"]
-    L.append("## 按来源分类（原创 / fork / 附属 / 仅参考）")
-    L.append("")
-    L.extend(render_load_order())
-    L.append("")
-    L.append("## 在入口目录里看/续这些会话")
-    L.append("")
-    L.append(f"`cd {root_display} && pi --resume`（= `pi-plugins resume`）看到的就是这些会话。")
-    L.append("相关会话的**实体文件**都在 pi 为这个目录生成的会话库 "
-             f"`{session_display}/`（清单：同目录 `.pi-plugins-sessions.json`）。")
-    if keep_backlinks():
-        L.append("")
-        L.append("原 slug 目录里留了同名软链，所以在 `~` 或原项目目录里 `pi --resume` 照样看得见"
-                 "（删掉本仓的 `.no-backlinks` 哨兵即恢复此行为）。")
-    else:
-        L.append("")
-        L.append("**原目录不留软链**（本仓有 `.no-backlinks` 哨兵）：这些会话只在本目录的 `pi --resume` 里出现，"
-                 "外部同名软链已在 refresh 时清掉，还原清单 `" + LINKS_BACKUP + "`。")
-    L.append("")
-    L.append("- 注意：会话文件里的 cwd 仍是原目录（多半是 `~`），续跑时工具上下文按原路径走")
-    L.append("- 只想看清单不切会话：`pi-plugins sessions <项目> [-p]`")
-    L.append("- 搬不动的例外：子代理 run 目录内的 `session.jsonl` 不动（父会话要靠它续跑）")
-    L.append("")
-    L.append("## 相关会话")
-    L.append("")
-    L.append(f"- 相关性判定：会话正文里出现该项目的**入口路径**或 registry `legacy` 列的原位路径"
-             f"（含 {LEGACY_HOME_LABEL} 旧家目录变体）≥2 次")
-    L.append("- 换新机/搬迁前的老会话靠 legacy 路径才认得出来：新增项目时 `legacy` 列旧路径要填准")
-    L.append("- 全库检索：`pi --resume` 的 picker（标题/项目，ctrl+s 排序）、`sess <关键词>`（正文，慢）")
-    L.append("")
-    return "\n".join(L)
-
-
 # ---------------------------------------------------------------- main
-def write_or_check(path, content, write):
-    old = ""
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            old = f.read()
-    if old == content:
-        return None
-    if write:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
-        return f"wrote {os.path.relpath(path, ROOT)}"
-    return f"drift {os.path.relpath(path, ROOT)}"
+def check_registry_coverage(rows):
+    """--check：registry.tsv 覆盖根 workspaces 与必需字段（不比对 README / 不重扫会话）。"""
+    problems = []
+    reg_paths = {os.path.realpath(r["abspath"]) for r in rows if os.path.isdir(r["abspath"])}
+    pkg = os.path.join(ROOT, "package.json")
+    if os.path.exists(pkg):
+        with open(pkg, encoding="utf-8") as f:
+            ws = json.load(f).get("workspaces") or []
+        for w in ws:
+            ap = os.path.realpath(os.path.join(ROOT, w))
+            if ap not in reg_paths:
+                problems.append(f"workspace 未登记 registry.tsv：{w}")
+    for r in rows:
+        if not r["path"] or not r["name"] or not r["summary"]:
+            problems.append(f"registry 行字段缺失：{r['name'] or '?'}")
+    return problems
 
 
 def main(argv):
-    write = "--check" not in argv
-    sessions_only = "--sessions-only" in argv
+    if "-h" in argv or "--help" in argv:
+        print(__doc__)
+        return 0
+    check = "--check" in argv
     rows = load_registry()
+    if check:
+        problems = check_registry_coverage(rows)
+        if problems:
+            print("\n".join(problems))
+            return 1
+        print(f"无漂移（registry.tsv 覆盖 {len(rows)} 行 / 根 workspaces；sessions.md 为实时快照，不参与 --check）")
+        return 0
+    sess_md, _summary, link_targets = build_sessions(rows)
     out = []
-    if write:
-        sess_md, _summary, link_targets = build_sessions(rows)
-        # sessions.md 是快照：随在跑的会话变化，刷新即写，不参与 --check
-        with open(SESSIONS, "w", encoding="utf-8") as f:
-            f.write(sess_md)
-        out.append("wrote sessions.md（快照）")
-        sess_changes, n_sess, missing = adopt_sessions(link_targets)
-        out.extend(sess_changes)
-        out.append(f"会话实体 {n_sess} 条 -> {session_dir_for()}"
-                   + (f"（{len(missing)} 条源已失效）" if missing else ""))
-        if not keep_backlinks():
-            gone = prune_backlinks(write=True)
-            out.append(f"清理外部软链 {len(gone)} 条（还原清单 {LINKS_BACKUP}）" if gone
-                       else "外部没有指向入口库的软链")
-        if not sessions_only:
-            out.append(write_or_check(README, build_readme(rows), write))
-    else:
-        # --check 只校验「由 registry 决定」的产物，不重扫会话（live 会话必然抖动）
-        # 本机外 checkout（CI/别人机器）：README 的接线段是**现读本机 settings.json/extensions** 生成的，
-        # 换台机器必然"漂移"——那不是代码漂移。诚实 SKIP（77），别训练人无视红。
-        if not os.path.exists(os.path.join(AGENT_DIR, "settings.json")):
-            print("SKIP 读不到 ~/.pi/agent/settings.json（本机外 checkout）⇒ README 接线段无从比对")
-            return 77
-        out.append(write_or_check(README, build_readme(rows), write))
-    msgs = [m for m in out if m]
-    print("\n".join(msgs) if msgs else "无漂移")
-    if not write and msgs:
-        return 1
+    with open(SESSIONS, "w", encoding="utf-8") as f:
+        f.write(sess_md)
+    out.append("wrote sessions.md（快照）")
+    sess_changes, n_sess, missing = adopt_sessions(link_targets)
+    out.extend(sess_changes)
+    out.append(f"会话实体 {n_sess} 条 -> {session_dir_for()}"
+               + (f"（{len(missing)} 条源已失效）" if missing else ""))
+    if not keep_backlinks():
+        gone = prune_backlinks(write=True)
+        out.append(f"清理外部软链 {len(gone)} 条（还原清单 {LINKS_BACKUP}）" if gone
+                   else "外部没有指向入口库的软链")
+    print("\n".join(m for m in out if m))
     return 0
 
 

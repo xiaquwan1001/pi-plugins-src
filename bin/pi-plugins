@@ -5,11 +5,12 @@
   pi-plugins [list] [group]          # 总表（group: 自研插件|上游分支|本机扩展|补丁集|配套工具）
   pi-plugins path <name>             # 模糊匹配 -> 打印绝对路径（cd "$(pi-plugins path loop)"）
   pi-plugins sessions [name] [-p]    # 相关会话清单（无名字打印 sessions.md；-p 给会话绝对路径）
+  pi-plugins refresh                 # 刷新 sessions.md 并迁移会话实体（不生成 README）
   pi-plugins legacy                  # 列出/校验原位软链（老路径 -> 入口目录）
   pi-plugins doctor                  # 路径 / git / settings.json 接线体检（含 3 项机检）
   pi-plugins doctor --self-test      # 沙箱 fixture 自检 doctor 能红：孤儿 settings / 退役残留必红、现实环境须绿
   pi-plugins resume                  # cd 入口目录后 pi --resume（相关会话已软链进来）
-  pi-plugins check                   # 只检查产物是否漂移（退出码 1 = 漂移）
+  pi-plugins check                   # 校验 registry.tsv 覆盖根 workspaces（退出码 1 = 有漂移）
 
 入口目录: 由本脚本位置推导（`bin/` 的上一级，通常是跨仓 checkout 根）；注册表 SSOT: `<入口目录>/registry.tsv`
 
@@ -427,7 +428,7 @@ def cmd_doctor(rows):
     phys = [n for n in files if not os.path.islink(os.path.join(d, n))]
     print(f"  {len(phys)} 条实体 / {len(files)} 条可见（cd {ROOT} && pi --resume）"
           if files else "  0 条（先跑 pi-plugins refresh）")
-    print("\n" + c("产物漂移", "1;36"))
+    print("\n" + c("registry 覆盖（build.py --check）", "1;36"))
     drift = subprocess.run([sys.executable, os.path.join(ROOT, "build.py"), "--check"],
                            capture_output=True, text=True)
     out = (drift.stdout + drift.stderr).strip()

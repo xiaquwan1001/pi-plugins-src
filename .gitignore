@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 *.tgz
 logs/
+sessions.md
 .archive-tmp/
 
 # 环境专属符号链接（指向仓外的本机资源预算目录 / 2026-12-22 拆出的独立通用仓）
