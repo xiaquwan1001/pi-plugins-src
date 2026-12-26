@@ -19,14 +19,15 @@ const SESSION_FILE_RE = /\.jsonl(?:\.gz)?$/i;
 
 /**
  * 解析会话 JSONL 文本（也用于 gunzip 后的文本）。
- * 坏行/尾半行跳过并计数 `badLines`，不抛。
+ * 坏行/尾半行跳过并计数 `badLines`，不抛；最后一条非空行坏掉时标 `incompleteTail`。
  *
  * @param {string} text
- * @returns {{entries: any[], badLines: number}}
+ * @returns {{entries: any[], badLines: number, incompleteTail: boolean}}
  */
 export function parseEntries(text) {
   const entries = [];
   let badLines = 0;
+  let incompleteTail = false;
   const lines = String(text ?? "").split("\n");
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -35,15 +36,18 @@ export function parseEntries(text) {
       parsed = JSON.parse(line);
     } catch {
       badLines += 1;
+      incompleteTail = true;
       continue;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       badLines += 1;
+      incompleteTail = true;
       continue;
     }
+    incompleteTail = false;
     entries.push(parsed);
   }
-  return { entries, badLines };
+  return { entries, badLines, incompleteTail };
 }
 
 function isExcludedSegment(segment) {
@@ -112,6 +116,58 @@ function compactionAfter(branch, branchIndex) {
   return found.id ?? found.timestamp ?? null;
 }
 
+/**
+ * 目标会话末尾是否有「明显不完整」信号（与选中哪条 pick 无关，只看活跃分支/文件尾部）。
+ * 返回简单信号名列表，供扩展拼接提示；空数组表示尾部看起来正常。
+ */
+function sessionTailSignals(entries, branch) {
+  const signals = [];
+  const list = Array.isArray(entries) ? entries : [];
+  const idEntries = list.filter(
+    (entry) => entry && entry.type !== "session" && typeof entry.id === "string" && entry.id,
+  );
+  if (idEntries.length > 0 && branch.length > 0) {
+    const indexById = new Map();
+    idEntries.forEach((entry, index) => indexById.set(entry.id, index));
+    const branchIds = new Set(branch.map((entry) => entry.id).filter((id) => typeof id === "string"));
+    const offBranch = idEntries.some((entry) => !branchIds.has(entry.id));
+    const positions = branch
+      .map((entry) => indexById.get(entry.id))
+      .filter((index) => typeof index === "number");
+    let gap = false;
+    for (let i = 1; i < positions.length; i += 1) {
+      if (positions[i] !== positions[i - 1] + 1) {
+        gap = true;
+        break;
+      }
+    }
+    const knownIds = new Set(idEntries.map((entry) => entry.id));
+    const headerId = list[0]?.type === "session" && typeof list[0]?.id === "string" ? list[0].id : null;
+    if (headerId) knownIds.add(headerId);
+    const danglingParent = branch.some(
+      (entry) =>
+        typeof entry?.parentId === "string" && entry.parentId.length > 0 && !knownIds.has(entry.parentId),
+    );
+    if (gap || offBranch) signals.push("branchForkOrRollback");
+    if (danglingParent) signals.push("branchBroken");
+  }
+
+  const tail = branch[branch.length - 1];
+  if (tail?.type === "message" && tail.message?.role === "user") signals.push("unfinishedTail");
+  let lastAssistantStop = null;
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const entry = branch[i];
+    if (entry?.type === "message" && entry.message?.role === "assistant") {
+      lastAssistantStop = typeof entry.message.stopReason === "string" ? entry.message.stopReason : null;
+      break;
+    }
+  }
+  if (lastAssistantStop && lastAssistantStop !== "stop" && lastAssistantStop !== "length") {
+    signals.push(`tailStopReason=${lastAssistantStop}`);
+  }
+  return signals;
+}
+
 function makeWarnings({ truncatedStop, staleAfterCompaction, skippedTail, unknownStops, degradedStop }) {
   const warnings = [];
   if (degradedStop) warnings.push(`degraded:${degradedStop}`);
@@ -135,6 +191,7 @@ export function selectLastReport(entries, opts = {}) {
   const strict = opts.strict === true;
   const allowDegraded = opts.allowDegraded === true;
   const branch = activeBranchEntries(entries);
+  const tailSignals = sessionTailSignals(entries, branch);
 
   const assistants = [];
   const unknownStops = new Set();
@@ -181,6 +238,7 @@ export function selectLastReport(entries, opts = {}) {
         staleAfterCompaction: true,
         skippedTail,
         skippedStopReasons,
+        tailSignals,
         warnings: makeWarnings({
           truncatedStop,
           staleAfterCompaction: true,
@@ -208,6 +266,7 @@ export function selectLastReport(entries, opts = {}) {
       skippedTail,
       skippedStopReasons,
       degraded: degradedMode,
+      tailSignals,
       warnings: makeWarnings({
         truncatedStop,
         staleAfterCompaction,
@@ -230,6 +289,7 @@ export function selectLastReport(entries, opts = {}) {
     ok: false,
     reason: degradedList.length > 0 ? "only_degraded" : "no_report",
     candidates: degradedList.length,
+    tailSignals,
     warnings: [],
   };
 }
@@ -469,7 +529,7 @@ export function truncateUtf8(text, maxBytes, mode = "head") {
  * 读失败/解压失败/头非法都会 throw（扩展映射成 io_error）。
  *
  * @param {string} file
- * @returns {{entries: any[], badLines: number}}
+ * @returns {{entries: any[], badLines: number, incompleteTail: boolean}}
  */
 export function readSessionEntries(file) {
   const raw = fs.readFileSync(file);

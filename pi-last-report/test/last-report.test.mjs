@@ -229,6 +229,49 @@ test("active branch excludes abandoned sibling with a report", () => {
   assert.equal(result.reason, "no_report");
 });
 
+test("tail signals: normal session is clean, aborted/unfinished/fork tails are flagged", () => {
+  const normal = selectLastReport([
+    header(),
+    user("u1", null, "q"),
+    assistant("a1", "u1", { blocks: [textBlock("完整汇报")] }),
+  ]);
+  assert.deepEqual(normal.tailSignals, []);
+
+  const aborted = selectLastReport([
+    header(),
+    user("u1", null, "q"),
+    assistant("a1", "u1", { blocks: [textBlock("更早汇报")] }),
+    user("u2", "a1", "继续"),
+    assistant("a2", "u2", { stopReason: "aborted", blocks: [] }),
+  ]);
+  assert.ok(aborted.tailSignals.includes("tailStopReason=aborted"));
+
+  const unfinished = selectLastReport([
+    header(),
+    user("u1", null, "q"),
+    assistant("a1", "u1", { blocks: [textBlock("更早汇报")] }),
+    user("u2", "a1", "还没回复"),
+  ]);
+  assert.ok(unfinished.tailSignals.includes("unfinishedTail"));
+
+  const forked = selectLastReport([
+    header(),
+    user("u1", null, "q"),
+    assistant("abandoned", "u1", { blocks: [textBlock("旧分支")] }),
+    assistant("leaf", "u1", { blocks: [textBlock("当前分支")] }),
+  ]);
+  assert.ok(forked.tailSignals.includes("branchForkOrRollback"));
+});
+
+test("tail signals: dangling parent marks branchBroken", () => {
+  const result = selectLastReport([
+    header(),
+    user("u1", null, "q"),
+    assistant("leaf", "missing-parent", { blocks: [textBlock("孤立尾节点")] }),
+  ]);
+  assert.ok(result.tailSignals.includes("branchBroken"));
+});
+
 test("v1 linear format without id/parentId still works", () => {
   const entries = [
     header(),
@@ -267,6 +310,7 @@ test("parseEntries skips bad lines and trailing partial line without throwing", 
   const parsed = parseEntries(lines.join("\n"));
   assert.equal(parsed.badLines, 2);
   assert.equal(parsed.entries.length, 3);
+  assert.equal(parsed.incompleteTail, true);
   const result = selectLastReport(parsed.entries);
   assert.equal(result.ok, true);
   assert.equal(result.text, "仍然能取到");

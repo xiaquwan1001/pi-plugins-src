@@ -40,7 +40,8 @@ export default function (pi: ExtensionAPI) {
 			"Read-only: extract the last formal assistant report (active branch, stopReason=stop or length, non-empty text blocks) from ANOTHER pi session JSONL (transparent .jsonl.gz). " +
 			"The current session itself is never returned (self_session error); use it to inspect peer/parent sessions, handoff source sessions, or subagent transcripts. " +
 			"Default target when session is omitted: latest non-self session in cwd (or ctx cwd). " +
-			"Warnings (stopReason=length, staleAfterCompaction, skippedTail, degraded, badLines, truncation) are appended to the text and present in details.",
+			"Warnings (stopReason=length, staleAfterCompaction, skippedTail, degraded, badLines, truncation) are appended to the text and present in details. " +
+			"If the target session tail looks obviously incomplete (aborted tail, partial JSONL line, fork/rollback/dangling branch), a short hint is appended telling you the latest info may not be in this report.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -151,12 +152,19 @@ export default function (pi: ExtensionAPI) {
 			});
 			const warnings: string[] = [...(result.warnings ?? [])];
 			if (parsed.badLines > 0) warnings.push(`badLines=${parsed.badLines}`);
+			const tailSignals: string[] = [...(result.tailSignals ?? [])];
+			if (parsed.incompleteTail && !tailSignals.includes("incompleteTail")) {
+				tailSignals.push("incompleteTail");
+			}
+			const tailMayBeIncomplete = tailSignals.length > 0;
 
 			if (!result.ok) {
 				const details: Record<string, unknown> = {
 					sessionId: resolved.sessionId,
 					sessionFile: resolved.file,
 					badLines: parsed.badLines,
+					tailMayBeIncomplete,
+					tailSignals,
 					warnings,
 				};
 				if (typeof result.candidates === "number") details.candidates = result.candidates;
@@ -169,7 +177,13 @@ export default function (pi: ExtensionAPI) {
 
 			const cut = core.truncateUtf8(result.text, maxBytes, truncate);
 			if (cut.truncated) warnings.push(`truncatedBytes=${cut.dropped}`);
-			const text = warnings.length > 0 ? `${cut.text}\n\n(pi-last-report warnings: ${warnings.join(", ")})` : cut.text;
+			let text = cut.text;
+			if (warnings.length > 0) text += `\n\n(pi-last-report warnings: ${warnings.join(", ")})`;
+			if (tailMayBeIncomplete) {
+				text +=
+					`\n\n(pi-last-report hint: 目标会话末尾可能被截断/不完整（${tailSignals.join(", ")}）；` +
+					"最新信息可能不在这条汇报里，可尝试 pick 更早的汇报或直接查看会话。)";
+			}
 			return toolResult(text, {
 				ok: true,
 				text: cut.text,
@@ -189,6 +203,8 @@ export default function (pi: ExtensionAPI) {
 				compactionAt: result.compactionAt,
 				skippedTail: result.skippedTail,
 				degraded: result.degraded,
+				tailMayBeIncomplete,
+				tailSignals,
 				warnings,
 				badLines: parsed.badLines,
 			});

@@ -305,6 +305,62 @@ test("pick selects the Nth formal report from the end", async () => {
   }
 });
 
+test("tail incomplete hint is appended for partial line, abort and fork", async () => {
+  const { dir, agent } = setup();
+  try {
+    const slugDir = path.join(agent, "sessions", "--tmp-demo--");
+    fs.mkdirSync(slugDir, { recursive: true });
+    const partialFile = path.join(slugDir, `2026-01-01T00-00-00-000Z_${SESSION_ID}.jsonl`);
+    fs.writeFileSync(
+      partialFile,
+      [
+        JSON.stringify(header()),
+        JSON.stringify(user("u1", null, "q")),
+        JSON.stringify(assistant("a1", "u1", { blocks: [textBlock("旧汇报")] })),
+        '{"type":"message","id":"tail"',
+      ].join("\n") + "\n",
+    );
+    const partial = await run(agent, dir, { session: partialFile });
+    assert.equal(partial.details.tailMayBeIncomplete, true);
+    assert.ok(partial.details.tailSignals.includes("incompleteTail"));
+    assert.match(partial.content[0].text, /旧汇报/);
+    assert.match(partial.content[0].text, /pi-last-report hint:/);
+    assert.match(partial.content[0].text, /incompleteTail/);
+
+    const abortFile = writeSession(agent, "--tmp-demo--", `2026-01-02T00-00-00-000Z_${SESSION_ID_B}.jsonl`, [
+      header(SESSION_ID_B),
+      user("u1", null, "q"),
+      assistant("a1", "u1", { blocks: [textBlock("更早汇报")] }),
+      user("u2", "a1", "继续"),
+      assistant("a2", "u2", { stopReason: "aborted", blocks: [] }),
+    ]);
+    const aborted = await run(agent, dir, { session: abortFile });
+    assert.equal(aborted.details.tailMayBeIncomplete, true);
+    assert.ok(aborted.details.tailSignals.includes("tailStopReason=aborted"));
+    assert.match(aborted.content[0].text, /最新信息可能不在这条汇报里/);
+
+    const forkFile = writeSession(agent, "--tmp-demo--", `2026-01-03T00-00-00-000Z_${SESSION_ID}.jsonl`, [
+      header(),
+      user("u1", null, "q"),
+      assistant("abandoned", "u1", { blocks: [textBlock("旧分支汇报")] }),
+      assistant("leaf", "u1", { blocks: [textBlock("当前分支汇报")] }),
+    ]);
+    const forked = await run(agent, dir, { session: forkFile });
+    assert.equal(forked.details.tailMayBeIncomplete, true);
+    assert.ok(forked.details.tailSignals.includes("branchForkOrRollback"));
+    assert.match(forked.content[0].text, /branchForkOrRollback/);
+
+    const clean = await run(agent, dir, {
+      session: writeSession(agent, "--tmp-demo--", `2026-01-04T00-00-00-000Z_${SESSION_ID}.jsonl`, baseEntries("完整")),
+    });
+    assert.equal(clean.details.tailMayBeIncomplete, false);
+    assert.deepEqual(clean.details.tailSignals, []);
+    assert.equal(clean.content[0].text, "完整");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("cwd picks the latest session in slug dir; .jsonl.gz is transparent", async () => {
   const { dir, agent } = setup();
   try {

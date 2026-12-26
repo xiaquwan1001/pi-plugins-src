@@ -13,6 +13,7 @@ export type SessionEntry = Record<string, unknown>;
 export type ParseResult = {
 	entries: SessionEntry[];
 	badLines: number;
+	incompleteTail: boolean;
 };
 
 /** `selectLastReport()` 选项。 */
@@ -41,6 +42,7 @@ export type LastReportResult =
 			skippedTail: number;
 			skippedStopReasons: (string | null)[];
 			degraded: boolean;
+			tailSignals: string[];
 			warnings: string[];
 	  }
 	| {
@@ -52,6 +54,7 @@ export type LastReportResult =
 			staleAfterCompaction?: boolean;
 			skippedTail?: number;
 			skippedStopReasons?: (string | null)[];
+			tailSignals: string[];
 			warnings: string[];
 	  };
 

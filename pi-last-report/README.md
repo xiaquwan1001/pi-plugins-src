@@ -16,7 +16,7 @@ pi install npm:pi-last-report
 last_report({
   session?: "<uuid 前缀|.jsonl 或 .jsonl.gz 路径>",  // 必须不是当前会话
   cwd?: "<dir>",            // 取该目录 slug 下最新的「别的」会话（默认当前会话 cwd）
-  pick?: 1,                 // 合格汇报候选里从后往前第 N 条
+  pick?: 1,                 // 可选：合格汇报候选里从后往前第 N 条（倒数第 N 次 AI 正式汇报）
   maxBytes?: 65536,         // 0 = 不限
   truncate?: "head"|"tail", // 默认 head
   strict?: false,           // 压缩后的旧汇报 / stopReason=length 判为无合格汇报
@@ -25,7 +25,8 @@ last_report({
 ```
 
 - 默认（未给 `session`/`cwd`）取当前会话 cwd 下 slug 目录里最新的**其他**会话；只有自己时返回 `self_session`。
-- 成功返回正文纯文本（`content[0].text`）；有警告时文末附 `(pi-last-report warnings: ...)`；结构化字段在 `details`（`sessionId/sessionFile/entryId/model/stopReason/turnIndex/truncated/staleAfterCompaction/skippedTail/degraded/warnings/badLines` 等）。
+- 成功返回正文纯文本（`content[0].text`）；有警告时文末附 `(pi-last-report warnings: ...)`；结构化字段在 `details`（`sessionId/sessionFile/entryId/model/stopReason/turnIndex/truncated/staleAfterCompaction/skippedTail/degraded/tailMayBeIncomplete/tailSignals/warnings/badLines` 等）。
+- 尾部不完整提示：若目标会话末尾明显被截断/中断（尾部 `aborted`/`error`/`toolUse` 等非正常停止、无回复的 user 尾、JSONL 尾半行 `incompleteTail`、活跃分支分叉/回滚 `branchForkOrRollback`、父节点缺失 `branchBroken`），正文末尾额外附一句 `(pi-last-report hint: 目标会话末尾可能被截断/不完整…最新信息可能不在这条汇报里，可尝试 pick 更早的汇报或直接查看会话。)`，同时 `details.tailMayBeIncomplete=true` / `details.tailSignals` 给出信号列表。
 - 失败带 `isError: true` 与 `details.reason`：`invalid_params` / `self_session` / `session_not_found` / `session_ambiguous` / `io_error` / `no_report` / `only_degraded` / `stale_after_compaction`。
 
 ## 永不读自己
@@ -46,7 +47,8 @@ cwd 兜底会自动跳过自己，取最新的别人；目录里只有自己则 
 - 尾部是 `error` / `aborted` / `toolUse` 时沿活跃分支向前回溯最近一条合格轮（`skippedTail` 计数）；只有附带 text 的非 `stop` 轮时默认返回 `only_degraded`，`allowDegraded` 才输出并标 `degraded: true`。
 - `stopReason === "length"` 默认收下并警告 `truncatedStop: true`；`strict` 下不合格。
 - 汇报之后出现 `compaction` 时标 `staleAfterCompaction: true` 并警告；`strict` 下不合格。
-- 坏行 / 活写尾半行跳过并计数 `badLines`，不崩。
+- 坏行 / 活写尾半行跳过并计数 `badLines`，不崩；最后一条非空行坏掉时标 `incompleteTail` 并触发尾部提示。
+- `pick` 可选：`pick: 2` 取从后往前第 2 条合格正式汇报，方便快速定位更早已完成的汇报。
 
 ## 只读边界
 

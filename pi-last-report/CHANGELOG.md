@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- 新增 `tailMayBeIncomplete` / `tailSignals`：目标会话末尾明显不完整时（尾部 `aborted`/`error` 等非正常停止、未回复的 user 尾、JSONL 尾半行 `incompleteTail`、活跃分支分叉/回滚 `branchForkOrRollback`、父节点缺失 `branchBroken`），在正文末尾附加简短 hint，提醒 AI 最新信息可能不在这条汇报里（可试 `pick` 更早或直接查看会话）。
+- `parseEntries`/`readSessionEntries` 返回 `incompleteTail`；`selectLastReport` 返回 `tailSignals`。
+- 文档补充 `pick` 已经是可选参数（`pick:N` 取倒数第 N 条正式汇报）与尾部不完整提示说明。
+- 测试 38 条。
+
 ## 0.2.0
 
 - **Breaking: 转为纯 pi 插件**：`pi.extensions` 注册 deferred 工具 `last_report`；移除 `lastreport` CLI、`bin` 与公共库 export（`pi install npm:pi-last-report` 即装即用）。
