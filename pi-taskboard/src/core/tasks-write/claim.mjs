@@ -199,6 +199,26 @@ function pickMemberSlot(db, { env, now, cwdReal, role, board, force, cache }) {
 	return { task: null, blocked };
 }
 
+function explicitScopeError(row, input) {
+	const boardInput = input.board === undefined || input.board === null ? "" : String(input.board).trim();
+	let cwdBoard = null;
+	if (input.cwd !== undefined && input.cwd !== null && String(input.cwd).trim() !== "") {
+		try {
+			cwdBoard = boardForCwd(input.cwd);
+		} catch (error) {
+			return inputError("invalid-cwd", String(error?.message ?? error));
+		}
+	}
+	if (boardInput && cwdBoard && boardInput !== cwdBoard) {
+		return inputError("scope-mismatch", `--board ${boardInput} conflicts with --cwd ${input.cwd} (derives board ${cwdBoard})`);
+	}
+	const expectedBoard = boardInput || cwdBoard;
+	if (expectedBoard && row.board !== expectedBoard) {
+		return inputError("board-mismatch", `task ${row.id} belongs to board ${row.board}, not ${expectedBoard}`);
+	}
+	return null;
+}
+
 export function claimTask(input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
@@ -226,6 +246,8 @@ export function claimTask(input = {}, opts = {}) {
 				if (!input.id) return inputError("invalid-input", "claim --member requires a task id");
 				const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(input.id);
 				if (!row) return stateError("task-not-found", `task not found: ${input.id}`);
+				const scopeError = explicitScopeError(row, input);
+				if (scopeError) return scopeError;
 				if (!hasMembers(db, row.id)) return inputError("member-unknown", `task ${row.id} has no member slots`);
 				const found = requireMember(db, row.id, memberIdInput);
 				if (found.error) return found.error;
@@ -252,6 +274,8 @@ export function claimTask(input = {}, opts = {}) {
 			if (input.id) {
 				const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(input.id);
 				if (!row) return stateError("task-not-found", `task not found: ${input.id}`);
+				const scopeError = explicitScopeError(row, input);
+				if (scopeError) return scopeError;
 				if (hasMembers(db, row.id)) {
 					return stateError("member-required", `task ${row.id} has member slots; claim with --member <id>`);
 				}

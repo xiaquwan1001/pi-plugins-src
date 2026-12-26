@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.8.1 — 2026-12-26（fix: claim 显式 <id> 与 --board/--cwd 联合）
+
+- 修复 CLI `taskboard claim <id> --board B` 忽略显式 `<id>`、退化成自动领取首个 ready 任务的问题；显式 `<id>`（positional `t-*` 或 `--task`）始终优先，`--board`/`--cwd` 只做归属校验。
+- 显式领取时不再隐式叠加 `cwdDefault`；`--board` 与任务所属板不符返回 `board-mismatch`（exit 2），`--board` 与 `--cwd` 推导板冲突返回 `scope-mismatch`（exit 2），成员槽显式领取同样生效，失败不改变任务状态。
+- README/usage 同步 `claim <id> [--board B]` 语义；新增回归用例（同板多 ready 任务指定领取、board/cwd 冲突 fail-closed）；`npm test -w pi-taskboard`（93 pass）与 `npm run typecheck -w pi-taskboard` 通过。
 ## 0.8.0 — 2026-12-26（push dispatch + headless 本地 worker transport）
 
 - **headless transport（新默认）**：新增 `src/core/dispatch.mjs:spawnHeadless`；`dispatch` 默认 `auto` 优先用本机 `pi` CLI 启动 detached `pi -p --session-id <runId> --name taskboard:<id>:a<n> @<brief>` worker（不依赖 `pi-subagents`，也不依赖 `pi-peer-agent`/hub；可用 `PI_TASKBOARD_PI_BIN`/`PI_PI_BIN` 覆盖，回退 PATH 与 `<agentDir>/bin/pi`）。worker 环境注入 `PI_TASKBOARD_WORKER/TASK_ID/BOARD/ATTEMPT/TOKEN/RUN_ID`，清掉父会话 `PI_SESSION_ID/FILE` 与 subagent 壳变量；stdout/stderr 追加到 `<stateRoot>/logs/<taskId>-a<attempt>.log`；`run_id` 即 worker session id，可 `pi --resume`/`--session` 找回。

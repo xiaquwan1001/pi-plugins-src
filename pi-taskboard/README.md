@@ -46,7 +46,7 @@ taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expire
 taskboard show <id> [--json]
 taskboard dispatch [--cwd .|--board B] [--limit N] [--dry-run] [--transport headless|peer|subagent|auto] [--json]
 taskboard config <board> --auto-dispatch on|off           # 打开写后自动补槽（默认 off）
-taskboard claim [<id>] [--board B|--cwd DIR] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]   # 手动 fallback；worker 不使用
+taskboard claim [<id>] [--board B|--cwd DIR] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]   # 显式 <id> 优先，--board/--cwd 仅校验归属；手动 fallback，worker 不使用
 taskboard heartbeat <id> --token T [--ttl 30m]
 taskboard progress <id> --token T --percent 40 --note "跑了一半"
 taskboard progress <id> --token T --checkpoints '[{"id":"k0","title":"读规格","status":"done"}]'

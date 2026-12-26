@@ -161,7 +161,7 @@ function usage() {
 		"  show <id>",
 		"  dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
 		"  promote <id>",
-		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # --force on doing = takeover",
+		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # 显式 <id> 优先，--board/--cwd 仅校验归属；--force on doing = takeover",
 		"  heartbeat <id> --token T [--ttl 30m]",
 		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
 		"  note <id> --token T <text>",
@@ -378,13 +378,15 @@ const COMMANDS = {
 		const waitSec = flags.wait !== undefined ? Math.max(0, Math.min(3600, Number(flags.wait) || 0)) : 0;
 		const deadline = Date.now() + waitSec * 1000;
 		const startedAt = Date.now();
+		const explicitId = flags.task ?? (id && /^t-/.test(id) ? id : undefined);
 		let lastWaitNoticeAt = 0;
 		for (;;) {
 			const result = claimTask(
 				{
-					id: flags.task ?? (id && !flags.board && /^t-/.test(id) ? id : undefined),
+					id: explicitId,
 					board: flags.board,
-					cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
+					// 显式 id 不再隐式叠加 cwdDefault；显式 --cwd 仍传给 core 做板一致性校验。
+					cwd: flags.cwd ?? (flags.board || explicitId ? undefined : opts.cwdDefault),
 					role: flags.role,
 					ttl: flags.ttl,
 					force: flags.force === true,

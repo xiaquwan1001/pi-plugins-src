@@ -589,3 +589,36 @@ test("brief: active[] exposes progress/progress_note/attempt/last_error/needs/ch
 	assert.equal(cliActive.checkpoints.length, 2);
 });
 
+test("claim explicit <id> with --board claims that id and rejects board/cwd conflicts", (t) => {
+	const { env, cwd, dir } = ctx(t);
+	const now = 10_000;
+	const a = createTask({ title: "first", cwd }, { env, now });
+	const b = createTask({ title: "second", cwd }, { env, now: now + 1 });
+	assert.equal(a.ok, true);
+	assert.equal(b.ok, true);
+	const board = a.task.board;
+
+	// 同板多个 ready 任务：claim <id> --board B 必须领取指定任务，而不是自动选首个 ready。
+	const viaCli = cli(env, ["claim", b.task.id, "--board", board, "--json"]);
+	assert.equal(viaCli.code, 0);
+	assert.equal(viaCli.json.task.id, b.task.id);
+	// a 仍 ready/todo，未被交叉领取。
+	const listed = listTasks({ board }, { env, now: now + 2 });
+	assert.equal(listed.tasks.find((x) => x.id === a.task.id).state, "todo");
+	assert.equal(listed.tasks.find((x) => x.id === b.task.id).state, "doing");
+
+	// 显式 id 不属于 --board：fail-closed，任务保持 todo。
+	const mismatch = claimTask({ id: a.task.id, board: "other-board" }, { env, now: now + 3 });
+	assert.equal(mismatch.ok, false);
+	assert.equal(mismatch.reason, "board-mismatch");
+	// 显式 --cwd 推导出的板与 --board 冲突：fail-closed。
+	const otherCwd = path.join(dir, "other-project");
+	fs.mkdirSync(otherCwd, { recursive: true });
+	const conflict = claimTask({ id: a.task.id, board, cwd: otherCwd }, { env, now: now + 4 });
+	assert.equal(conflict.ok, false);
+	assert.equal(conflict.reason, "scope-mismatch");
+	const conflictCli = cli(env, ["claim", a.task.id, "--board", board, "--cwd", otherCwd, "--json"]);
+	assert.equal(conflictCli.code, 2);
+	assert.equal(conflictCli.json.reason, "scope-mismatch");
+	assert.equal(showTask(a.task.id, { env, now: now + 5 }).task.state, "todo");
+});
