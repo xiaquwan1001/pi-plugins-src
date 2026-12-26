@@ -125,10 +125,11 @@ lane_offline() {
   done < <(awk -F'\t' '!/^#/ && NF >= 6 { print $1 "\t" $6 }' "$REG")
 
   GATE_LOG="/tmp/$GATE_LOG_PREFIX-npm.log"
-  if ! node - "$REG" "$ROOT" >"$GATE_LOG" 2>&1 <<'JS'
+  if ! FOREIGN="$FOREIGN" node - "$REG" "$ROOT" >"$GATE_LOG" 2>&1 <<'JS'
 const fs = require("node:fs");
 const path = require("node:path");
 const repoRoot = process.argv[3] || process.cwd();
+const foreign = process.env.FOREIGN === "1";
 let wsByBase = new Map();
 try {
 	const rp = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
@@ -153,7 +154,11 @@ for (const cols of rows) {
 	try {
 		manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 	} catch {
-		if (cols[5].includes("npm:")) console.log(`FAIL A:npm:${name} 缺 ${manifestPath}`);
+		if (cols[5].includes("npm:")) {
+			// 本机外 checkout（CI）：拆出去的独立通用仓不在本 checkout 里 ⇒ 诚实 SKIP，不假红。
+			if (foreign) console.log(`SKIP A:npm:${name} 本机外 checkout 且不在本 checkout（独立仓/已迁出）`);
+			else console.log(`FAIL A:npm:${name} 缺 ${manifestPath}`);
+		}
 		continue;
 	}
 	for (const seg of cols[5].split(";").map((s) => s.trim())) {

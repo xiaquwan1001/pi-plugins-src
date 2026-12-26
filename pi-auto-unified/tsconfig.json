@@ -1,0 +1,4 @@
+{
+  // pi-auto 家族共享类型配置：选项继承仓根 tsconfig.json，各子包 tsconfig 只声明自己的 include。
+  "extends": "../tsconfig.json"
+}

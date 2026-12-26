@@ -75,15 +75,23 @@ test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退�
 		assert.equal(existsSync(join(installedPkgDir, "src", "contract.d.mts")), true, "src/contract.d.mts 必须进包（TS 消费面）");
 		assert.equal(existsSync(join(installedPkgDir, "src", "contract.ts")), false, "不许再把 .ts 当发布面");
 
-		// 2026-12-18：pi-mailbox 的发布面转出 `pi-session-registry/lib`（未发布的工作区包）。
-		// `npm install --offline` 装不到它，按 npm 的布局把仓库内同名 workspace 目录软链进临时前缀。
+		// 2026-12-18：pi-mailbox 的发布面转出未发布的工作区包（如 pi-session-registry/lib、pi-auto-core）。
+		// `npm install --offline` 装不到它们，按 npm 的布局把仓库内同名 workspace 目录软链进临时前缀。
+		// workspace 可能是嵌套路径（如 pi-auto-unified/pi-auto-core），按 package.json name 定位目录。
+		const wsByName = new Map();
+		for (const w of JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).workspaces ?? []) {
+			const dir = join(repoRoot, w);
+			const manifest = join(dir, "package.json");
+			if (!existsSync(manifest)) continue;
+			wsByName.set(JSON.parse(readFileSync(manifest, "utf8")).name, dir);
+		}
 		for (const name of Object.keys(pkg.dependencies ?? {})) {
-			if (!existsSync(join(repoRoot, name, "package.json")))
-				continue;
+			const dir = wsByName.get(name) ?? join(repoRoot, name);
+			if (!existsSync(join(dir, "package.json"))) continue;
 			const target = join(prefix, "node_modules", name);
 			if (existsSync(join(target, "package.json"))) continue;
 			mkdirSync(join(prefix, "node_modules"), { recursive: true });
-			symlinkSync(join(repoRoot, name), target);
+			symlinkSync(dir, target);
 		}
 
 		const env = { ...process.env, HOME: home, PI_MAILBOX_DIR: mailbox };

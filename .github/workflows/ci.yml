@@ -117,7 +117,13 @@ jobs:
       # TS 面：根 tsconfig.json 一次覆盖所有带 .ts 的包（per-pkg tsconfig 只改 include，见各包 typecheck script）。
       - name: typecheck（根 tsconfig 覆盖全部 .ts）
         run: npm run typecheck
+      - name: 解析 workspace 路径（matrix.pkg 是包目录 basename，嵌套 workspace 需补前缀）
+        run: |
+          ws="$(node -e 'const p=require("./package.json");const n=process.argv[1];const w=(p.workspaces||[]).find(x=>x.split("/").pop()===n);process.stdout.write(w||n)' "$MATRIX_PKG")"
+          echo "WS_PATH=$ws" >> "$GITHUB_ENV"
+        env:
+          MATRIX_PKG: ${{ matrix.pkg }}
       - name: test
-        run: npm run ${{ matrix.cmd }} -w ${{ matrix.pkg }}
+        run: npm run ${{ matrix.cmd }} -w "$WS_PATH"
       - name: pack dry-run（发布面不漂）
-        run: npm pack --dry-run -w ${{ matrix.pkg }}
+        run: npm pack --dry-run -w "$WS_PATH"
