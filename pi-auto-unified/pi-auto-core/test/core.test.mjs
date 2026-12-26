@@ -118,8 +118,8 @@ test("会话状态：read/write/pruneDeadSessionStates 与回灌身份闸", () =
   }
 });
 
-test("判活契约：AUTO_API_VERSION=3，无状态 fail-open，keepAlive 即 parked", () => {
-  assert.equal(AUTO_API_VERSION, 3);
+test("判活契约：AUTO_API_VERSION=4，无状态 fail-open，keepAlive 即 parked", () => {
+  assert.equal(AUTO_API_VERSION, 4);
   assert.deepEqual(
     { found: describeSession({}).found, parked: sessionParked({}), problem: describeSession({}).problem },
     { found: false, parked: false, problem: "no-pid" },

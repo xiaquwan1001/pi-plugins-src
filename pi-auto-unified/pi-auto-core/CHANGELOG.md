@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.5.0 — 2026-12-26（T9：contract v4 additive —— 判活/回收派生层迁回插件侧）
+
+- 只读判活契约 `AUTO_API_VERSION` 3 → 4（`CONTRACT_VERSION=4`），additive：v1/v2/v3 字段与导出全保留、语义不变。
+- 新增常量：`PARKED_GRACE_MS=300000`、`WAITING_GRACE_MS=1800000`（已有导出，同值）、`OFF_IDLE_MS=30000`。
+- 新增函数（与 hub `auto-status.mjs` 冻结实现逐语义对齐，含 H1/H3/D1 边界）：
+  `normalizeAutoDetail` / `activeExpectWakeOf` / `isStaleWaiting` / `parkedStateOf` / `isStaleParked` /
+  `parkedExemptOf` / `wakeTimesOf`。
+- `contract.mjs` / `index.mjs` / `contract.d.mts` / `index.d.mts` 同步；`pi-auto-unattended/contract` 转出同面。
+- 新增 `test/auto-detail-parity.test.mjs`（8 例对拍边界）；`AUTO_API_VERSION` 断言更新 3→4；用例 42 → 51。
+- 发布状态：本地 0.5.0 待发布（npm 仍为旧版）；pi-auto 同步 7.7.0，pi-auto-boot 0.2.0 依赖 ^0.5.0。
+
 ## 0.4.1 — 2026-12-24（P1-1 waiting 信封跨进程锁 + P1-4 session_start 单一 owner/单一入口）
 
 - **P1-1 waiting RMW 加锁**：新增 `src/waiting-lock.mjs`（`<file>.lock`，`wx` 排他创建、token 校验释放、陈旧锁 5s 复核 token 后夺取、写入 token 后回读复核仍是自己（被并发回收者删除/替换则不视为持锁、不删别人 token 的锁，继续有限重试）、默认 9 次重试/10ms 起退避、失败保留原信封写方返回 `false` + 落 `kind:"waiting-lock-failed"` 审计）；`writeWaitingEntry` / `removeWaitingEntries` / `writeWaitingForSession` / `removeWaitingForSession` / `prunePidEnvelope` / `pruneBySessionDir` 全部 RMW 写路径进锁；`pruneWaiting` / `pruneBySessionDir` 不把 `.lock` 当信封，回收陈旧锁、跳过活锁。`ContractOpts` 增加锁参数（`lockStaleMs` / `lockAttempts` / `lockRetryDelayMs`）。新增 `test/waiting-lock.test.mjs` 6 例（跨进程并发不丢条目/活锁阴控/陈旧锁正控/token 释放/TOCTOU 写后复核/prune 锁处理）。

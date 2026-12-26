@@ -1,5 +1,5 @@
-export declare const AUTO_API_VERSION: 3;
-export declare const CONTRACT_VERSION: 3;
+export declare const AUTO_API_VERSION: 4;
+export declare const CONTRACT_VERSION: 4;
 export declare const DEFAULT_BG_TIMEOUT_MS: number;
 
 export interface SessionLiveness {
@@ -110,3 +110,46 @@ export declare function removeWaitingForSession(
 	opts?: ContractOpts,
 ): boolean;
 export declare function pruneWaiting(root: string, options?: { now?: number; lockStaleMs?: number; lockAttempts?: number; lockRetryDelayMs?: number }): PruneWaitingStats;
+
+
+/** v4 additive：判活/回收派生层（与 hub auto-status 冻结语义同义）。 */
+export interface AutoDetail {
+	available: boolean;
+	parked: boolean;
+	keepAlive: boolean;
+	pendingTimers: number;
+	pendingBg: number;
+	pendingWork: boolean;
+	waiting: boolean;
+	inactive: boolean;
+	idleDueAt: string | null;
+	nextWakeAt: string | null;
+	baseNextWakeAt: string | null;
+	expectWake: ExpectWakeEntry[];
+	reasons: string[];
+	timerDueAts: Array<string | number>;
+	bgDeadlines: Array<string | number>;
+}
+
+export interface ParkedState {
+	parked: boolean;
+	exempt: boolean;
+	thresholdOverride: number | null;
+	staleWaiting: boolean;
+	staleParked: boolean;
+	failOpen: boolean;
+}
+
+export declare const PARKED_GRACE_MS: 300000;
+export declare const OFF_IDLE_MS: 30000;
+export declare function normalizeAutoDetail(res: unknown): AutoDetail;
+export declare function activeExpectWakeOf(detail: unknown, now?: number, waitingGraceMs?: number): ExpectWakeEntry[];
+export declare function isStaleWaiting(detail: unknown, now?: number, waitingGraceMs?: number): boolean;
+export declare function parkedStateOf(
+	detail: unknown,
+	now?: number,
+	opts?: { parkedGraceMs?: number; waitingGraceMs?: number; offIdleMs?: number },
+): ParkedState;
+export declare function parkedExemptOf(detail: unknown, now?: number, waitingGraceMs?: number): boolean | null;
+export declare function wakeTimesOf(detail: unknown): number[];
+export declare function isStaleParked(detail: unknown, now?: number, graceMs?: number, waitingGraceMs?: number): boolean;

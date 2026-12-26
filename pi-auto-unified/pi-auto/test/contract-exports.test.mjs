@@ -12,6 +12,7 @@ const SRC_DIR = path.resolve(import.meta.dirname, "..", "src");
 // v3 waiting 出口名单（含 v3 新增的 WAITING_GRACE_MS / pruneWaiting /
 // readWaitingBySessionEnvelope / waitingBySessionDir / waitingBySessionPath）。
 const WAITING_EXPORTS = [
+	"isStaleWaiting",
 	"pruneWaiting",
 	"readWaitingBySessionEnvelope",
 	"readWaitingEntries",

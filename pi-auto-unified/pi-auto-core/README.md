@@ -40,7 +40,7 @@ import { describeSession, sessionParked } from "pi-auto-core/contract";
 const parked = sessionParked({ pid, sessionId, cwd });
 ```
 
-## 导出面（`AUTO_API_VERSION = 3`）
+## 导出面（`AUTO_API_VERSION = 4`）
 
 - 状态根与审计：`autoRoot` / `statePath` / `timersPath` / `bgIndexPath` / `cwdTag` / `nextMarkerRoot` / `nextMarkerPath` /
   `bootConsumedRoot` / `audit` / `formatLocal` / `readJson`。
@@ -56,9 +56,10 @@ const parked = sessionParked({ pid, sessionId, cwd });
   `getWaitingUnit` / `clearWaitingUnit` / `addWaitingChangeListener` / `removeWaitingChangeListener` /
   `setWaitingChangeHandler` / `clearWaitingChangeHandler`（旧字段兼容别名）/ `notifyWaitingChange` /
   `claimSessionStartOwner` / `hasSessionStartOwner` / `releaseSessionStartOwner`。
-- 只读判活契约：`AUTO_API_VERSION` / `CONTRACT_VERSION`（3） / `agentDirOf` / `autoRoot` / `statePath` / `timersPath` /
+- 只读判活契约：`AUTO_API_VERSION` / `CONTRACT_VERSION`（4，v4 additive 增判活/回收派生层） / `agentDirOf` / `autoRoot` / `statePath` / `timersPath` /
   `bgIndexPath` / `waitingPath` / `readAutoState` / `readTimerEntries` / `readBgEntries` / `describeSession` / `sessionParked` /
-  `DEFAULT_BG_TIMEOUT_MS`。
+  `DEFAULT_BG_TIMEOUT_MS`；v4 additive：`PARKED_GRACE_MS` / `OFF_IDLE_MS` / `normalizeAutoDetail` /
+  `activeExpectWakeOf` / `isStaleWaiting` / `parkedStateOf` / `isStaleParked` / `parkedExemptOf` / `wakeTimesOf`。
 - 等待箱（waiting / expectWake，contract v3）：`WAITING_SOURCES`（`["mailbox","taskboard"]`）/ `WAITING_GRACE_MS`
   （`30 * 60 * 1000`，30min）/ `WAITING_CONTRACT_VERSION`（3）/ `waitingRoot` / `waitingPath` / `waitingBySessionDir` /
   `waitingBySessionPath` / `isOwnWaitingEntry` / `writeWaitingForSession` / `removeWaitingForSession` /

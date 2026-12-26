@@ -216,8 +216,8 @@ export function offerAutoControl(control: unknown): void;
 export function getAutoControl(): { clearKeepAlive?: (ctx?: unknown, note?: string) => boolean } | undefined;
 export function clearAutoControl(control: unknown): void;
 
-export const AUTO_API_VERSION: 3;
-export const CONTRACT_VERSION: 3;
+export const AUTO_API_VERSION: 4;
+export const CONTRACT_VERSION: 4;
 export const DEFAULT_BG_TIMEOUT_MS: number;
 export function agentDirOf(env?: NodeJS.ProcessEnv): string;
 export function autoRoot(opts?: ContractOpts): string;
@@ -249,3 +249,44 @@ export function resolveSessionPid(sessionId: string, opts?: ContractOpts): numbe
 export function writeWaitingForSession(sessionId: string, entry: { source: string; since?: string; deadline?: string | null; ref: string }, opts?: ContractOpts): boolean;
 export function removeWaitingForSession(sessionId: string, sel?: { source?: string; ref?: string }, opts?: ContractOpts): boolean;
 export function pruneWaiting(root: string, options?: { now?: number; lockStaleMs?: number; lockAttempts?: number; lockRetryDelayMs?: number }): PruneWaitingStats;
+
+
+/** v4 additive：判活/回收派生层（与 hub auto-status 冻结语义同义）。 */
+export const PARKED_GRACE_MS: number;
+export const OFF_IDLE_MS: number;
+export interface AutoDetail {
+	available: boolean;
+	parked: boolean;
+	keepAlive: boolean;
+	pendingTimers: number;
+	pendingBg: number;
+	pendingWork: boolean;
+	waiting: boolean;
+	inactive: boolean;
+	idleDueAt: string | null;
+	nextWakeAt: string | null;
+	baseNextWakeAt: string | null;
+	expectWake: ExpectWakeEntry[];
+	reasons: string[];
+	timerDueAts: Array<string | number>;
+	bgDeadlines: Array<string | number>;
+}
+export interface ParkedState {
+	parked: boolean;
+	exempt: boolean;
+	thresholdOverride: number | null;
+	staleWaiting: boolean;
+	staleParked: boolean;
+	failOpen: boolean;
+}
+export function normalizeAutoDetail(res: unknown): AutoDetail;
+export function activeExpectWakeOf(detail: unknown, now?: number, waitingGraceMs?: number): ExpectWakeEntry[];
+export function isStaleWaiting(detail: unknown, now?: number, waitingGraceMs?: number): boolean;
+export function parkedStateOf(
+	detail: unknown,
+	now?: number,
+	opts?: { parkedGraceMs?: number; waitingGraceMs?: number; offIdleMs?: number },
+): ParkedState;
+export function parkedExemptOf(detail: unknown, now?: number, waitingGraceMs?: number): boolean | null;
+export function wakeTimesOf(detail: unknown): number[];
+export function isStaleParked(detail: unknown, now?: number, graceMs?: number, waitingGraceMs?: number): boolean;

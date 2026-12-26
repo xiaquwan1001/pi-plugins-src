@@ -5,7 +5,7 @@
  *   - 状态根与审计（`autoRoot` / `statePath` / `audit`）
  *   - 会话状态契约（`AutoState` / `readState` / `writeState` / `pruneDeadSessionStates`）
  *   - 进程内投递（`createWaker` / 合并窗口）与定时句柄（`once`/`every`/`cancel`/`guard`）
- *   - 只读判活契约（`AUTO_API_VERSION=3` / `describeSession` / `sessionParked`，见 `contract.mjs`）
+ *   - 只读判活契约（`AUTO_API_VERSION=4` / `describeSession` / `sessionParked` / 判活派生层，见 `contract.mjs`）
  *   - 跨扩展共享槽（共享 waker、waiting port、等待件变化监听多播 + 旧 changeHandler 兼容），供各独立扩展在同一进程内协作。
  *   - `session_start` 的共享纯函数（策略判定 / 收养计划 / 审计载荷拼装，见 `src/session-start.mjs`）与
  *     等待件对齐单一入口 `reconcileWaitingUnits`（见 `src/reconcile.mjs`）。
@@ -78,16 +78,25 @@ export {
 	AUTO_API_VERSION,
 	CONTRACT_VERSION,
 	DEFAULT_BG_TIMEOUT_MS,
+	OFF_IDLE_MS,
+	PARKED_GRACE_MS,
+	activeExpectWakeOf,
 	agentDirOf,
 	autoRoot,
 	bgIndexPath,
 	describeSession,
+	isStaleParked,
+	isStaleWaiting,
+	normalizeAutoDetail,
+	parkedExemptOf,
+	parkedStateOf,
 	readAutoState,
 	readBgEntries,
 	readTimerEntries,
 	sessionParked,
 	statePath,
 	timersPath,
+	wakeTimesOf,
 	waitingPath,
 } from "./contract.mjs";
 export {

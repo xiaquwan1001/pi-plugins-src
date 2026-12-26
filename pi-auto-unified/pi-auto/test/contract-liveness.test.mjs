@@ -54,14 +54,14 @@ const PID = process.pid;
 const PS = procStartOf(PID);
 const baseState = { cwd: "/w", sessionId: "s1", keepAlive: false, phase: "idle", updatedAt: new Date().toISOString(), procStart: PS };
 
-test("契约出口与版本：AUTO_API_VERSION=3，可被 CJS require() 加载", () => {
-	assert.equal(contract.AUTO_API_VERSION, 3);
+test("契约出口与版本：AUTO_API_VERSION=4，可被 CJS require() 加载", () => {
+	assert.equal(contract.AUTO_API_VERSION, 4);
 	assert.equal(contract.CONTRACT_VERSION, contract.AUTO_API_VERSION);
 	for (const name of ["autoRoot", "statePath", "timersPath", "bgIndexPath", "readAutoState", "describeSession", "sessionParked"]) {
 		assert.equal(typeof contract[name], "function", `缺出口 ${name}`);
 	}
 	const cjs = require("../src/contract.mjs");
-	assert.equal(cjs.AUTO_API_VERSION, 3);
+	assert.equal(cjs.AUTO_API_VERSION, 4);
 	assert.equal(typeof cjs.describeSession, "function");
 });
 
