@@ -1,3 +1,7 @@
+## 0.3.44 — 2026-12-27（catalog 收录 pi-sudo-gate）
+
+- `catalog.json` 增 `pi-sudo-gate`（plugin/core/extension+lib，requires 为空）：插件侧 sudo 审批门替代 hub Unix socket bridge。
+
 ## 0.3.43 — 2026-12-26（catalog 同步 pi-last-report / pi-taskboard）
 
 - `pi-last-report` summary 同步 0.3.0：`pick` 倒数第 N 条与尾部不完整 hint（abort/partial/fork），压缩到 ≤240 字。
