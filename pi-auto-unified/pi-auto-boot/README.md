@@ -61,3 +61,22 @@ npm run validate   # test + check + typecheck
 ## 许可
 
 MIT
+
+## `pi-auto-boot/contract` 契约出口（0.2.0+）
+
+纯 Node 叶子（只 import `node:` 内置、零副作用、无宿主依赖、可被 CJS `require()`），供 hub 等进程外消费方薄调用；
+语义与 hub 冻结真源 `boot-config.mjs` 对齐：
+
+```js
+import { readBootList, saveBootList, validateBootList, readBootInbox, saveBootInbox } from "pi-auto-boot/contract";
+const view = await readBootList({ configDir });
+const validation = await validateBootList({ configDir, listContent, aliasesContent });
+await saveBootList({ configDir, body: { listContent, validateOnly: true } });
+await readBootInbox({ rawCwd, knownCwds });
+await saveBootInbox({ rawCwd, knownCwds, body: { content } });
+```
+
+- 常量：`BOOT_LIST_MAX_BYTES=65536`、`BOOT_SESSIONS_MAX_BYTES=262144`、`BOOT_INBOX_MAX_BYTES=262144`、`BOOT_INBOX_STALE_MS=24h`。
+- 错误形状：`HttpError(status, message, code)`（与 hub 错误码对齐，如 `path_not_allowed` / `body_too_large` /
+  `invalid_boot_content` / `boot_validator_unavailable` / `workspace_not_found`）。
+- 外部校验器 `PI_HUB_BOOT_VALIDATE_BIN` 不可用/超时/非 JSON/形状不合约 ⇒ `available:false, ok:null`（不伪造成功）。

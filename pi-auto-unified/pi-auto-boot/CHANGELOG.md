@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-26（新增 `pi-auto-boot/contract` 纯 Node 出口）
+
+- 新增 `./contract` 出口（`src/contract.mjs` + 手写 `src/contract.d.mts`）：纯 Node 零副作用、无宿主依赖、可被 CJS require。
+  与 hub 侧冻结真源 `boot-config.mjs` 逐语义对齐：
+  - 导出常量 `BOOT_LIST_MAX_BYTES=65536` / `BOOT_SESSIONS_MAX_BYTES=262144` / `BOOT_INBOX_MAX_BYTES=262144` /
+    `BOOT_INBOX_STALE_MS=24h`；
+  - 导出 `readBootList` / `saveBootList` / `readBootInbox` / `saveBootInbox` / `validateBootList` / `readBootSessionsCwds` /
+    `resolveConfigDir` / `HttpError`；
+  - 固定三文件（boot-list.txt / boot-aliases.tsv 可写，boot-sessions.json 只读）；`validateOnly:true` 只在临时目录试算；
+    64KiB/256KiB 上限；INBOX 24h stale 判定；`.pi`/`.pi/boot` 符号链接/realpath 路径闸（0700）；
+    tmp+rename 原子写 + `.bak-*` 备份 + 同内容不写；校验 errors 不阻止保存；外部校验器不可用诚实降级
+    `available:false/ok:null`；错误码/异常形状（`HttpError(status, message, code)`）与 hub 对齐。
+- 依赖 `pi-auto-core` 抬到 `^0.5.0`（契约 v4，additive）；`pi-auto-unattended` 依赖本包 `^0.2.0`。
+- 新增 `test/contract.test.mjs` 覆盖上述语义（正/阴控），用例 20 → 30+。
+
 ## 0.1.3 — 2026-12-26（宿主 peer 标 optional）
 
 - `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`：只作库/扩展入口被 pi 宿主加载，作为依赖安装时不再自动拉入 pi-coding-agent；代码/测试行为不变（用例 20）。
