@@ -10,6 +10,7 @@
   {"pkg": "pi-session-inject", "cmd": "validate", "apt": ""},
   {"pkg": "pi-project-rules", "cmd": "validate", "apt": ""},
   {"pkg": "pi-source-gate", "cmd": "validate", "apt": ""},
+  {"pkg": "pi-sudo-gate", "cmd": "validate", "apt": ""},
   {"pkg": "pi-auto-core", "cmd": "validate", "apt": ""},
   {"pkg": "pi-auto-lease", "cmd": "validate", "apt": ""},
   {"pkg": "pi-auto-boot", "cmd": "validate", "apt": ""},

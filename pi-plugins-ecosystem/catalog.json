@@ -60,6 +60,18 @@
       ]
     },
     {
+      "dir": "pi-sudo-gate",
+      "npm": "pi-sudo-gate",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "lib"
+      ],
+      "summary": "Plugin-side sudo approval gate replacing hub Unix-socket sudo bridge: two-step ctx.ui confirm+input approval, fail-closed on deny/cancel/timeout/insecure transport, password never logged.",
+      "requires": []
+    },
+    {
       "dir": "pi-project-rules",
       "npm": "pi-project-rules",
       "kind": "plugin",

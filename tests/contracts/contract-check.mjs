@@ -1909,7 +1909,7 @@ async function checkHubHttpTransport() {
 		});
 		if (handoffGarbled.ok !== false || handoffGarbled.reason !== "hub-bad-response") fail("handoff 成功非 JSON 应 hub-bad-response");
 		if (handoffSeen[0]?.init?.signal !== undefined) fail("handoff hubSubmit 现无超时，不得静默加 signal");
-		if (handoffSeen[0]?.url !== `${BASE}/v1/handoff`) fail("handoff URL 漂移");
+		if (handoffSeen[0]?.url !== `${BASE}/v1/sessions`) fail("handoff URL 漂移（主传输应为通用 /v1/sessions）");
 		const handoffDenied = await handoff.hubSubmit({ url: BASE, token: "t", tokenSource: "PI_HUB_TOKEN" }, { from: "old", cwd: "/p", brief: "x".repeat(60) }, async () =>
 			jsonResponse(401, { error: { code: "unauthorized", message: "bad token" } }),
 		);
@@ -1917,8 +1917,9 @@ async function checkHubHttpTransport() {
 			fail("handoff 401 词表漂移");
 		}
 
-		// 3. peer hubSpawn：from_not_found 掉 from 重试一次 + 超时信号 + 401/坏 JSON 词表。
+		// 3. peer hubSpawn：新通用端点不可用（404）⇒ 回退旧 /v1/handoff，from_not_found 掉 from 重试一次 + 超时信号 + 401/坏 JSON 词表。
 		const postBodies = [];
+		const peerRetryUrls = [];
 		const peerRetry = await peer.hubSpawn(
 			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
 			{
@@ -1927,9 +1928,13 @@ async function checkHubHttpTransport() {
 				source: "cli",
 				from: "parent-abc",
 				fetchImpl: async (url, init) => {
+					peerRetryUrls.push(url);
+					if (!(init.signal instanceof AbortSignal)) fail("peer hubSpawn 必须继续挂 AbortSignal");
+					if (url.endsWith("/v1/sessions")) {
+						return jsonResponse(404, { error: { code: "not_found", message: "old hub" } });
+					}
 					const body = JSON.parse(init.body);
 					postBodies.push(body);
-					if (!(init.signal instanceof AbortSignal)) fail("peer hubSpawn 必须继续挂 AbortSignal");
 					return body.from
 						? jsonResponse(404, { error: { code: "from_not_found", message: "no such session" } })
 						: jsonResponse(201, { id: "sess-c34" });
@@ -1938,6 +1943,9 @@ async function checkHubHttpTransport() {
 		);
 		if (peerRetry.ok !== true || peerRetry.sessionId !== "sess-c34" || peerRetry.lineage !== "dropped:from_not_found") {
 			fail("peer from_not_found 掉 from 重试分支漂移");
+		}
+		if (peerRetryUrls[0] !== `${BASE}/v1/sessions` || peerRetryUrls[1] !== `${BASE}/v1/handoff`) {
+			fail(`peer 主传输/回退 URL 漂移：${peerRetryUrls.join(",")}`);
 		}
 		if (postBodies.length !== 2 || postBodies[0].from !== "parent-abc" || "from" in postBodies[1]) {
 			fail("peer 掉 from 重试请求体漂移");
