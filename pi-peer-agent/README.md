@@ -305,3 +305,10 @@ pi install npm:pi-peer-agent
 ```
 
 依赖 `pi-plugin-kit@0.6.0`；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
+
+
+## hub 传输（0.9.0+）
+
+主传输走通用 hub API：探活 `GET /v1/sessions?live=1`，建会话+投 kickoff 走 `POST /v1/sessions` →
+`POST /v1/sessions/:id/prompt`（带幂等键，kickoff 文本与旧 handoff 同形）。通用端点不可用
+（403 窄令牌 / 404 / 405 旧 hub）时自动回退旧 `GET/POST /v1/handoff`，错误词表与重试逻辑不变。

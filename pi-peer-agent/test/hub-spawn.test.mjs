@@ -320,7 +320,7 @@ test("hubSpawn 传输收敛：沿用超时信号；成功非 JSON / 401 ⇒ hub_
 	assert.equal(garbled.reason, "hub_unreachable");
 	assert.equal(garbled.retryable, true);
 	assert.equal(seen.length, 1, "非 JSON 成功响应不重试");
-	assert.equal(seen[0].url, "http://hub.example.test:6768/v1/handoff");
+	assert.equal(seen[0].url, "http://hub.example.test:6768/v1/sessions");
 	assert.equal(seen[0].init.headers.authorization, "Bearer narrow");
 	assert.equal(seen[0].init.headers["content-type"], "application/json");
 	assert.equal(seen[0].init.signal instanceof AbortSignal, true, "HUB_TIMEOUT_MS 必须继续挂 AbortSignal");
@@ -360,4 +360,100 @@ test("brief 短于 hub 的 40 字符下限 ⇒ invalid_input 且不 POST", async
 		await hub.close();
 		iso.cleanup();
 	}
+});
+
+
+test("通用传输（新路径）：GET /v1/sessions 探活 + POST /v1/sessions → POST /v1/sessions/:id/prompt", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({ generic: true });
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_HUB_TOKEN: "main-token" };
+		const cwd = makeCwd(iso.root);
+		const brief = longBrief("generic path");
+		const result = await spawn({ cwd, kickoff: brief, source: "cli", goal: "go generic" }, { env });
+		assert.equal(result.ok, true, JSON.stringify(result));
+		assert.equal(result.sessionId, "sess-1");
+		assert.equal(result.kickoff, "posted");
+		assert.deepEqual(
+			hub.requests.map((r) => `${r.method} ${r.path}`),
+			["GET /v1/sessions", "POST /v1/sessions", "POST /v1/sessions/sess-1/prompt"],
+			"新路径只走通用 sessions API，不把 GET /v1/handoff 当唯一探活",
+		);
+		const create = hub.requests[1];
+		assert.equal(create.body.cwd, cwd);
+		assert.equal(typeof create.body.clientRequestId, "string", "create 带幂等键");
+		const prompt = hub.requests[2];
+		assert.match(prompt.body.text, /^【pi:handoff:kickoff】 # go generic/, "kickoff 文本与旧 hub 同形");
+		assert.ok(prompt.body.text.includes(brief), "brief 原文保留");
+		assert.equal(typeof prompt.body.clientMessageId, "string", "prompt 带幂等键");
+		assert.equal(hub.requests.every((r) => r.auth === "Bearer main-token"), true);
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("旧 hub 回退（显式）：GET/POST 通用端点 404 ⇒ 回退 GET/POST /v1/handoff", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "narrow", tokenSource: "PI_HUB_TOKEN" };
+	const { hubProbe } = await import("../src/transports/hub.mjs");
+	const seenProbe = [];
+	const probe = await hubProbe(endpoint, async (url) => {
+		seenProbe.push(url);
+		if (url.endsWith("/v1/sessions?live=1")) {
+			return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found" } }) };
+		}
+		return { ok: true, status: 200, text: async () => JSON.stringify({ available: true, provider: "hub", mode: "rpc" }) };
+	});
+	assert.equal(probe.available, true);
+	assert.equal(probe.legacy, true);
+	assert.deepEqual(seenProbe, [
+		"http://hub.example.test:6768/v1/sessions?live=1",
+		"http://hub.example.test:6768/v1/handoff",
+	]);
+
+	const seenSpawn = [];
+	const res = await hubSpawn(endpoint, {
+		cwd: "/p",
+		brief: longBrief("legacy fallback"),
+		source: "cli",
+		fetchImpl: async (url) => {
+			seenSpawn.push(url);
+			if (url.endsWith("/v1/sessions")) {
+				return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found" } }) };
+			}
+			return { ok: true, status: 201, text: async () => JSON.stringify({ id: "legacy-1" }) };
+		},
+	});
+	assert.equal(res.ok, true);
+	assert.equal(res.sessionId, "legacy-1");
+	assert.deepEqual(seenSpawn, [
+		"http://hub.example.test:6768/v1/sessions",
+		"http://hub.example.test:6768/v1/handoff",
+	]);
+});
+
+test("通用传输错误映射：prompt 409 prompt_rejected ⇒ 可重试；create 400 cwd_missing ⇒ cwd_missing", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const rej = await hubSpawn(endpoint, {
+		cwd: "/p",
+		brief: longBrief("rejected"),
+		source: "cli",
+		fetchImpl: async (url) => {
+			if (url.endsWith("/v1/sessions")) return { ok: true, status: 201, text: async () => JSON.stringify({ session: { id: "s1" } }) };
+			return { ok: false, status: 409, text: async () => JSON.stringify({ error: { code: "prompt_rejected", message: "busy" } }) };
+		},
+	});
+	assert.equal(rej.ok, false);
+	assert.equal(rej.reason, "prompt_rejected");
+	assert.equal(rej.retryable, true);
+
+	const noCwd = await hubSpawn(endpoint, {
+		cwd: "/nope",
+		brief: longBrief("no cwd"),
+		source: "cli",
+		fetchImpl: async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: { code: "cwd_missing", message: "gone" } }) }),
+	});
+	assert.equal(noCwd.ok, false);
+	assert.equal(noCwd.reason, "cwd_missing");
+	assert.equal(noCwd.retryable, false);
 });

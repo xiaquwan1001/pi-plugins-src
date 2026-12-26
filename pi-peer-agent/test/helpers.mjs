@@ -70,6 +70,7 @@ export function makeIsolation() {
  *   probe?: ()=>Promise<{status:number, body:any}>|{status:number, body:any},
  *   handoff?: (body:any, ctx:{count:number})=>{status:number, body:any},
  *   nonJson?: (req:{method:string, path:string})=>{status:number, text:string}|null,
+ *   generic?: boolean, // true = 实现通用 /v1/sessions + /v1/sessions/:id/prompt；默认 false 模拟旧 hub（404 回退）
  * }} [opts]
  * @returns {Promise<{url:string, requests:Array<{method:string, path:string, body:any, auth:string}>, close:()=>Promise<void>}>}
  */
@@ -88,16 +89,37 @@ export async function startFakeHub(opts = {}) {
 			}
 			const url = new URL(req.url ?? "/", "http://127.0.0.1");
 			const path = url.pathname;
-			requests.push({ method: req.method ?? "", path, body, auth: String(req.headers.authorization ?? "") });
 			const send = (status, payload) => {
 				res.writeHead(status, { "content-type": "application/json" });
 				res.end(JSON.stringify(payload));
 			};
+			// 默认模拟旧 hub：通用端点 404（不计入请求记录，保持既有 legacy 用例的旧请求序列断言不变）
+			if (!opts.generic && path.startsWith("/v1/sessions")) {
+				return send(404, { error: { code: "not_found", message: `no route ${path}` } });
+			}
+			requests.push({ method: req.method ?? "", path, body, auth: String(req.headers.authorization ?? "") });
 			const plain = opts.nonJson?.({ method: req.method ?? "", path });
 			if (plain) {
 				res.writeHead(plain.status, { "content-type": "text/html" });
 				res.end(plain.text);
 				return;
+			}
+			if (req.method === "GET" && path === "/v1/sessions") {
+				const out = opts.list ? await opts.list() : { status: 200, body: { sessions: [], total: 0, truncated: false, live: true } };
+				return send(out.status, out.body);
+			}
+			if (req.method === "POST" && path === "/v1/sessions") {
+				const out = opts.create ? await opts.create(body) : { status: 201, body: { session: { id: "sess-1", pid: 4242, cwd: body?.cwd }, boot: false } };
+				return send(out.status, out.body);
+			}
+			if (req.method === "POST" && /^\/v1\/sessions\/[^/]+\/prompt$/.test(path)) {
+				const id = decodeURIComponent(path.split("/")[3]);
+				const out = opts.prompt ? await opts.prompt(body, { id }) : { status: 200, body: { disposition: "steered", claimed: true } };
+				return send(out.status, out.body);
+			}
+			if (req.method === "POST" && /^\/v1\/sessions\/[^/]+\/abort$/.test(path)) {
+				const out = opts.abort ? await opts.abort(body) : { status: 200, body: { ok: true } };
+				return send(out.status, out.body);
 			}
 			if (req.method === "GET" && path === "/v1/handoff") {
 				const out = opts.probe ? await opts.probe() : { status: 200, body: { available: true, provider: "hub", mode: "rpc" } };

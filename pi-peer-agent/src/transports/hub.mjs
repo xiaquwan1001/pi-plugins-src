@@ -23,6 +23,8 @@
  * 代价是 `handoffs.json` 少一条 `parentId` 血缘 —— 用 `lineage:"dropped:old_busy"` 显式报出来）。
  * 绝不在 hub 掉线时假装拉起成功（PLAN §1）。
  */
+import { createHash } from "node:crypto";
+
 import {
 	hubErrorOf,
 	hubFetchJson,
@@ -63,6 +65,23 @@ export function kindForSource(source) {
  * @param {Record<string, string | undefined>} [env]
  * @returns {HubEndpoint|undefined}
  */
+/**
+ * 通用 API 路径（与 hub `/v1/sessions` + `/v1/sessions/:id/prompt` 对齐）：旧 hub `/v1/handoff` 只作回退。
+ * 与 hub handoff `kickoffText` 同形（冻结前缀 `【pi:handoff:kickoff】 # goal`），保证新/旧传输结果一致。
+ */
+export function composeHubKickoff({ from = null, cwd, goal = null, brief }) {
+	const tag = `【pi:handoff:kickoff】 # ${goal ?? "（未指定目标）"}`;
+	const head = `[交接] 来自会话 ${from ?? "unattached"}（cwd: ${cwd}）`;
+	const lines = [tag, head];
+	if (goal) lines.push(`目标：${goal}`);
+	return `${lines.join("\n")}\n\n${brief}`;
+}
+
+/** 幂等键（create clientRequestId / prompt clientMessageId）：同 (from, brief) 在短窗内重放同一个会话/消息。 */
+function genericIdempotencyKey(from, brief) {
+	return createHash("sha256").update(`${from ?? ""}\n${brief}`, "utf8").digest("hex");
+}
+
 export const resolveHubEndpoint = (env = process.env) => {
 	const endpoint = resolveHubEndpointInClient(env);
 	return endpoint ? { url: endpoint.url, token: endpoint.token, tokenSource: endpoint.tokenSource } : undefined;
@@ -110,15 +129,36 @@ function unreachableMessage(error, endpoint) {
 }
 
 /**
- * 探活（无副作用）：`GET /v1/handoff` 200 ⇒ hub 可达。端点不存在 ⇒ `hub_too_old`。
+ * 探活（无副作用）：优先通用 `GET /v1/sessions?live=1`（新传输路径）；旧 hub / 窄令牌 403/404/405
+ * 回退 `GET /v1/handoff`（兼容老 hub）。两者都不可用才报错（hub_unreachable / hub_too_old）。
  * @param {HubEndpoint} endpoint
  * @param {FetchLike} [fetchImpl]
- * @returns {Promise<{available:boolean, reason?:string, message?:string}>}
+ * @returns {Promise<{available:boolean, reason?:string, message?:string, transport?:string, legacy?:boolean}>}
  */
 export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (fetch)) {
+	// 1) 通用 `/v1/sessions`（主传输）
 	let res;
 	try {
 		res = await hubFetchJson(endpoint, {
+			method: "GET",
+			apiPath: `${HUB_PATHS.sessions}?live=1`,
+			timeoutMs: HUB_TIMEOUT_MS,
+			fetchImpl,
+		});
+	} catch (error) {
+		return { available: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint) };
+	}
+	if (res.ok) return { available: true, transport: "sessions" };
+	if (res.status === 401) {
+		return { available: false, reason: "hub_unreachable", message: `GET /v1/sessions returned 401` };
+	}
+	// 403（窄会话令牌当前不放行 GET /v1/sessions）/404/405 ⇒ 回退旧 handoff 探活
+	if (res.status !== 403 && res.status !== 404 && res.status !== 405) {
+		return { available: false, reason: "hub_unreachable", message: `GET /v1/sessions returned ${res.status}` };
+	}
+	let legacy;
+	try {
+		legacy = await hubFetchJson(endpoint, {
 			method: "GET",
 			apiPath: HUB_PATHS.handoff,
 			timeoutMs: HUB_TIMEOUT_MS,
@@ -127,11 +167,11 @@ export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (f
 	} catch (error) {
 		return { available: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint) };
 	}
-	if (res.ok) return { available: true };
-	if (res.status === 404 || res.status === 405) {
-		return { available: false, reason: "hub_too_old", message: `GET /v1/handoff returned ${res.status}` };
+	if (legacy.ok) return { available: true, transport: "handoff", legacy: true };
+	if (legacy.status === 404 || legacy.status === 405) {
+		return { available: false, reason: "hub_too_old", message: `GET /v1/handoff returned ${legacy.status}` };
 	}
-	return { available: false, reason: "hub_unreachable", message: `GET /v1/handoff returned ${res.status}` };
+	return { available: false, reason: "hub_unreachable", message: `GET /v1/handoff returned ${legacy.status}` };
 }
 
 /**
@@ -155,7 +195,7 @@ export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (f
  *   fetchImpl?:FetchLike}} input
  * @returns {Promise<HubSpawnResult>}
  */
-export async function hubSpawn(endpoint, input) {
+async function hubSpawnLegacy(endpoint, input) {
 	const fetchImpl = input.fetchImpl ?? /** @type {FetchLike} */ (fetch);
 	const brief = typeof input.brief === "string" ? input.brief : "";
 	// hub 契约下限：短于 40 字符直接 400。先在最靠近契约的一层拒，错误文案指回契约本身。
@@ -276,4 +316,156 @@ export async function hubSpawn(endpoint, input) {
 	}
 	// 只有「去掉 `from` 重试」那两条会走到这里：再试一次仍然一样时兜底当内部错误。
 	return { ok: false, reason: "internal", message: "POST /v1/handoff retry exhausted" };
+}
+
+
+/**
+ * 一次建会话 + 投 kickoff：**主传输走通用 API**（`POST /v1/sessions` → `POST /v1/sessions/:id/prompt`），
+ * 通用端点不可用（403/404/405，旧 hub 或窄令牌）才回退旧 `POST /v1/handoff`（保留既有行为与错误词表）。
+ *
+ * @param {HubEndpoint} endpoint
+ * @param {{cwd:string, brief:string, goal?:string, source?:string, kind?:string, from?:string,
+ *   fetchImpl?:FetchLike}} input
+ * @returns {Promise<HubSpawnResult>}
+ */
+export async function hubSpawn(endpoint, input) {
+	const fetchImpl = input.fetchImpl ?? /** @type {FetchLike} */ (fetch);
+	const brief = typeof input.brief === "string" ? input.brief : "";
+	if (brief.trim().length < HUB_MIN_BRIEF_CHARS) {
+		return {
+			ok: false,
+			reason: "invalid_input",
+			message:
+				`brief is shorter than the hub handoff contract minimum (${brief.trim().length} < ${HUB_MIN_BRIEF_CHARS} chars); ` +
+				"write the brief long enough — see PLAN §2.4",
+			retryable: false,
+		};
+	}
+	const cwd = typeof input.cwd === "string" ? input.cwd : "";
+	const goal = typeof input.goal === "string" && input.goal ? input.goal : undefined;
+	const from = typeof input.from === "string" && input.from ? input.from : "";
+	const idemKey = genericIdempotencyKey(from, brief);
+	// 1) POST /v1/sessions（建会话）
+	let created;
+	try {
+		created = await hubFetchJson(endpoint, {
+			method: "POST",
+			apiPath: HUB_PATHS.sessions,
+			body: { cwd, clientRequestId: idemKey },
+			timeoutMs: HUB_TIMEOUT_MS,
+			fetchImpl,
+		});
+	} catch (error) {
+		return { ok: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint), retryable: true };
+	}
+	// 通用端点不可用 ⇒ 回退旧 /v1/handoff（旧 hub / 窄令牌 403）
+	if (created.status === 403 || created.status === 404 || created.status === 405) {
+		const legacy = await hubSpawnLegacy(endpoint, input);
+		return legacy.ok ? { ...legacy, transport: "handoff-legacy" } : legacy;
+	}
+	const parsedCreate = Boolean(created.parsed && created.body && typeof created.body === "object" && !Array.isArray(created.body));
+	const createEnv = parsedCreate ? created.body : {};
+	const createErr = hubErrorOf(createEnv, created.status);
+	if (!created.ok) {
+		if (created.status === 401) {
+			return { ok: false, reason: "hub_unreachable", message: createErr.message || "hub rejected the token", retryable: true };
+		}
+		if (!parsedCreate) {
+			return {
+				ok: false,
+				reason: "hub_unreachable",
+				message: `POST /v1/sessions returned ${created.status} with a non-JSON body`,
+				retryable: true,
+			};
+		}
+		if (created.status === 400) {
+			if (createErr.code === "cwd_missing") return { ok: false, reason: "cwd_missing", message: createErr.message, retryable: false };
+			return { ok: false, reason: "invalid_input", message: createErr.message, retryable: false };
+		}
+		if (created.status === 429) {
+			return {
+				ok: false,
+				reason: createErr.code === "too_many_live" ? "too_many_live" : reasonOf(createErr.code),
+				message: createErr.message,
+				retryable: true,
+			};
+		}
+		if (created.status === 409) {
+			if (createErr.code === "session_locked") return { ok: false, reason: "session_locked", message: createErr.message, retryable: false };
+			return { ok: false, reason: reasonOf(createErr.code), message: createErr.message, retryable: true };
+		}
+		return { ok: false, reason: reasonOf(createErr.code), message: createErr.message, retryable: created.status >= 500 };
+	}
+	if (!parsedCreate) {
+		return { ok: false, reason: "hub_unreachable", message: "POST /v1/sessions returned a non-JSON body", retryable: true };
+	}
+	const sessionObj = createEnv.session && typeof createEnv.session === "object" ? createEnv.session : {};
+	const sessionId =
+		typeof sessionObj.id === "string"
+			? sessionObj.id
+			: typeof createEnv.id === "string"
+				? createEnv.id
+				: typeof createEnv.sessionId === "string"
+					? createEnv.sessionId
+					: "";
+	if (!sessionId) return { ok: false, reason: "internal", message: "POST /v1/sessions returned no session id" };
+
+	// 2) POST /v1/sessions/:id/prompt（投 kickoff；与旧 hub 同形文本）
+	const promptText = composeHubKickoff({ from: from || null, cwd, goal, brief });
+	let prompted;
+	try {
+		prompted = await hubFetchJson(endpoint, {
+			method: "POST",
+			apiPath: `${HUB_PATHS.sessions}/${encodeURIComponent(sessionId)}/prompt`,
+			body: { text: promptText, clientMessageId: idemKey },
+			timeoutMs: HUB_TIMEOUT_MS,
+			fetchImpl,
+		});
+	} catch (error) {
+		return { ok: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint), retryable: true };
+	}
+	if (!prompted.ok) {
+		const parsedPrompt = Boolean(prompted.parsed && prompted.body && typeof prompted.body === "object" && !Array.isArray(prompted.body));
+		const promptEnv = parsedPrompt ? prompted.body : {};
+		const { code, message } = hubErrorOf(promptEnv, prompted.status);
+		if (prompted.status === 401) {
+			return { ok: false, reason: "hub_unreachable", message: message || "hub rejected the token", retryable: true };
+		}
+		if (!parsedPrompt) {
+			if (prompted.status === 404 || prompted.status === 405) {
+				return { ok: false, reason: "hub_too_old", message: `POST /v1/sessions/:id/prompt returned ${prompted.status}` };
+			}
+			return {
+				ok: false,
+				reason: "hub_unreachable",
+				message: `POST /v1/sessions/:id/prompt returned ${prompted.status} with a non-JSON body`,
+				retryable: true,
+			};
+		}
+		if (prompted.status === 400) {
+			if (code === "cwd_missing") return { ok: false, reason: "cwd_missing", message, retryable: false };
+			return { ok: false, reason: "invalid_input", message, retryable: false };
+		}
+		if (prompted.status === 404 || prompted.status === 405) {
+			return { ok: false, reason: "hub_too_old", message: message || `POST /v1/sessions/:id/prompt returned ${prompted.status}` };
+		}
+		if (prompted.status === 429) {
+			return { ok: false, reason: code === "too_many_live" ? "too_many_live" : reasonOf(code), message, retryable: true };
+		}
+		if (prompted.status === 409) {
+			if (code === "session_locked") return { ok: false, reason: "session_locked", message, retryable: false };
+			return { ok: false, reason: reasonOf(code), message, retryable: true };
+		}
+		return { ok: false, reason: reasonOf(code), message, retryable: prompted.status >= 500 };
+	}
+	const pidRaw = sessionObj.pid ?? createEnv.pid;
+	return {
+		ok: true,
+		sessionId,
+		kickoff: "posted",
+		dedupe: createEnv.dedupe === true,
+		...(Number.isInteger(pidRaw) ? { pid: pidRaw } : {}),
+		...(typeof sessionObj.url === "string" ? { url: sessionObj.url } : {}),
+		transport: "sessions",
+	};
 }
