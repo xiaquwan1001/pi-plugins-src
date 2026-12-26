@@ -2,7 +2,7 @@
 // 变更面选择器：算出「这次 push/PR 改了哪些 workspace」，并直接从 ci.yml 的 static matrix 里
 // 取回对应的 {pkg, cmd, apt} 条目，输出给 packages job 的 `strategy.matrix`。
 //
-// 为什么要有它：私有仓 Actions 按 job 计费且**进一取整到分钟** —— 14 个 `validate` job 每个只有 30–60 s，
+// 为什么要有它：14 个 `validate` job 每个只有 30–60 s，
 // 单独算就是 14 分钟；而实测 30 天 503 个提交里有 342 个根本没碰任何 workspace（scripts/、docs/ 占大头）。
 // 被跳过的 job 不占 runner、不计费。
 //
@@ -204,7 +204,7 @@ function selftest() {
     `${narrowOk && narrowOk2 ? 'PASS' : 'FAIL'} 切表：按包切 / 全量 / 包名不在 workspaces ⇒ 前二正确、第三必须 null`,
   );
   if (!(narrowOk && narrowOk2)) bad++;
-  // `workflow_dispatch` 是私有仓**唯一**能跑全量的入口（push 只跑 contract，见 ci.yml 文件头）：
+  // `workflow_dispatch` 是当前能跑全量的入口（见 ci.yml 文件头）：
   // 它必须落回 fail-open ⇒ `changedFiles()` 返回 null ⇒ all=true。这条错成「空表」就是「手点全量但一个包都没跑」。
   const dispatchNull = changedFiles({ GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: 'deadbeef' }) === null;
   console.log(

@@ -5,7 +5,6 @@
 #   bash scripts/check-release-face.sh                    # 离线（默认）：legacy 软链 / systemd 单元 / npm 段 ↔ package.json
 #   bash scripts/check-release-face.sh --offline          # 同上（显式写出来）
 #   bash scripts/check-release-face.sh --tests            # 逐个跑包测试（实测 pass/skip/fail，全部通过即绿）
-#   bash scripts/check-release-face.sh --verify-snapshot  # 公开快照仓 raw package.json 的 version ↔ 本地
 #   bash scripts/check-release-face.sh --content        # 联网：`npm pack <name>@<ver>`（已发布）↔ 本地 pack，逐字节对拍
 #   bash scripts/check-release-face.sh --machine          # 强制按「本机外 checkout」判（跳过 legacy/systemd 向量）
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 一致）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
@@ -27,18 +26,15 @@ for a in "$@"; do
   case "$a" in
     --offline | "") MODE="offline" ;;
     --tests) MODE="tests" ;;
-    --verify-snapshot) MODE="snapshot" ;;
     --content) MODE="content" ;;
     --machine) MACHINE=1 ;;
-    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
-    *) echo "unknown arg: $a（--offline | --tests | --verify-snapshot | --content | --machine）" >&2; exit 1 ;;
+    -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
+    *) echo "unknown arg: $a（--offline | --tests | --content | --machine）" >&2; exit 1 ;;
   esac
 done
 [ "${PI_RELEASE_FACE_MACHINE:-0}" = 1 ] && MACHINE=1
 
 REG="registry.tsv"
-SNAPSHOT_REPO="xiaquwan1001/pi-plugins-src"
-SNAPSHOT_BRANCH="main"
 # 27 个 workspace（registry 与根 package.json 的差集由 contract-check C26 与 monorepo 门看，这里只取清单）
 PKGS="$(node -e 'process.stdout.write((require("./package.json").workspaces||[]).join(" "))' 2>/dev/null)"
 [ -n "$PKGS" ] || PKGS="pi-agent-handoff context-meter pi-bash-guard pi-bash-timeout pi-file-write-guard pi-session-integrity pi-mailbox pi-session-registry pi-auto-unified/pi-auto pi-auto-unified/pi-auto-bg pi-auto-unified/pi-auto-timer pi-auto-unified/pi-auto-core pi-auto-unified/pi-auto-lease pi-auto-unified/pi-auto-boot pi-undo web-search pi-reload-queue pi-plugin-kit pi-peer-agent pi-plugins-ecosystem pi-taskboard pi-session-inject pi-source-gate pi-project-rules pi-pool-signal pi-hub-live-relay pi-last-report"
@@ -55,8 +51,7 @@ row_by_dir() {
 lane_offline() {
   sec A "registry 的发布面在真机上成立"
   if [ ! -f "$REG" ]; then
-    # 公开快照仓里 registry.tsv 被 export 脚本剔除 ⇒ 没有可机检的 SSOT，只能诚实 SKIP（不假红也不假绿）
-    skip "A:registry" "缺 $REG（公开快照/非开发仓形态）⇒ 无从机检"
+    skip "A:registry" "缺 $REG（非开发仓形态）⇒ 无从机检"
     return
   fi
 
@@ -220,103 +215,6 @@ lane_tests() {
   done
 }
 
-# ───────────────────────────── --verify-snapshot ─────────────────────────────
-# 公开快照仓的 package.json version 必须与本地一致（发版后忘了推快照 ⇒ 公开源码指向旧版本）。
-lane_snapshot() {
-  sec Q "公开快照仓 $SNAPSHOT_REPO@$SNAPSHOT_BRANCH 的 package.json version ↔ 本地"
-  # 包清单只认 export-public-snapshot.sh 的 PKGS（快照里到底有哪 12 个包由它决定）
-  SNAP_PKGS="$(sed -n 's/^PKGS="\(.*\)"$/\1/p' scripts/export-public-snapshot.sh)"
-  if [ -z "$SNAP_PKGS" ]; then
-    bad "Q:pkgs" "从 scripts/export-public-snapshot.sh 取不到 PKGS（脚本形状变了？）"
-    return
-  fi
-  # 判据为什么分两层（2026-12-12 改）
-  #   ① raw.githubusercontent.com 便宜，但它既是 CDN（发版后可能还缓存旧快照几分钟），又会对「一口气拉 12 个包」
-  #      回 429 —— 原实现「第一个抓取失败 ⇒ 后面全部 SKIP」实测把一次 429 变成 6 个包「未比对」；
-  #   ② 原来拿 api.github.com 兜 CDN 缓存，匿名配额只有 60/h —— 12-12 实测 remaining=0 后整段退化。
-  # 现在：raw 只当快路径（每包最多 3 次、1s 退避）；凡是「抓取失败 / raw 比本地旧」的包
-  # 由**一次浅克隆**（~5MB，不发 API 请求）复核。克隆也拿不到才 SKIP（无网不 FAIL），其余照常 PASS/FAIL。
-  work="$GATE_TMP/$GATE_LOG_PREFIX-snap-$GATE_RUN"; rm -rf "$work"; mkdir -p "$work/raw"
-  snap_local_ver(){ node -e 'process.stdout.write(require("./"+process.argv[1]).version)' "$1" 2>/dev/null; }
-  snap_file_ver(){ node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version)' "$1" 2>/dev/null; }
-  : >"$work/raw.tsv"; pending=0; total=0
-  for p in $SNAP_PKGS; do
-    total=$((total + 1))
-    if [ ! -f "$p/package.json" ]; then
-      bad "Q:snapshot:$p" "本地缺 $p/package.json"
-      continue
-    fi
-    local_ver="$(snap_local_ver "$p/package.json")"
-    remote_ver=""; raw_status="neterr"
-    for _attempt in 1 2 3; do
-      GATE_LOG="$work/raw/$p.log"
-      if run_boxed 45 curl -sS --max-time 30 -o "$work/raw/$p.json" -w '%{http_code}' \
-        "https://raw.githubusercontent.com/$SNAPSHOT_REPO/$SNAPSHOT_BRANCH/$p/package.json"; then
-        case "$(tail -1 "$GATE_LOG")" in
-          200)
-            remote_ver="$(snap_file_ver "$work/raw/$p.json")"
-            if [ -n "$remote_ver" ]; then raw_status="ok"; else raw_status="neterr"; fi
-            [ "$raw_status" = "ok" ] && break
-            ;;
-          404) raw_status="absent"; break ;; # 快照仓里真没这个包，重试没意义
-        esac
-      fi
-      sleep 1
-    done
-    # 分隔符用 `|` 而不是 TAB：TAB 属于 IFS 的空白类，`read` 会把「连续两个 TAB」塌成一列
-    # （remote_ver 为空时 raw_status 会串到 remote_ver 上 —— 2026-12-12 首次运行就踩到）
-    printf '%s|%s|%s|%s\n' "$p" "$local_ver" "$remote_ver" "$raw_status" >>"$work/raw.tsv"
-    if [ "$raw_status" = "absent" ] || { [ "$raw_status" = "ok" ] && [ "$remote_ver" != "$local_ver" ]; }; then
-      pending=$((pending + 1))
-    fi
-  done
-  # 只有真需要复核时才克隆，且只克隆一次
-  clone_dir="$work/clone"
-  have_clone=0
-  if [ "$pending" -gt 0 ]; then
-    GATE_LOG="$work/clone.log"
-    if run_boxed 180 git clone --quiet --depth 1 "https://github.com/$SNAPSHOT_REPO" "$clone_dir"; then have_clone=1; fi
-  fi
-  checked=0; net_fail=0
-  while IFS='|' read -r p local_ver remote_ver raw_status; do
-    [ -n "$p" ] || continue
-    if [ "$raw_status" = "ok" ] && [ "$local_ver" = "$remote_ver" ]; then
-      ok "Q:snapshot:$p" "$local_ver 一致"
-      checked=$((checked + 1))
-      continue
-    fi
-    if [ "$raw_status" = "absent" ]; then
-      # 404 不是「无网」：export-public-snapshot.sh 的 PKGS 里有它、已推的快照仓里没它。
-      extra=""; [ "$have_clone" = 1 ] && [ ! -f "$clone_dir/$p/package.json" ] && extra="（浅克隆确认：快照仓无此目录）"
-      bad "Q:snapshot:$p" "快照仓缺该包${extra}（export PKGS 有、已推快照没）"
-      continue
-    fi
-    if [ "$have_clone" = 1 ] && [ -f "$clone_dir/$p/package.json" ]; then
-      true_ver="$(snap_file_ver "$clone_dir/$p/package.json")"
-      if [ "$local_ver" = "$true_ver" ]; then
-        ok "Q:snapshot:$p" "$local_ver 一致（raw 给的是 ${remote_ver:-抓取失败}，浅克隆已是新值）"
-        checked=$((checked + 1))
-      else
-        bad "Q:snapshot:$p" "本地 $local_ver ≠ 快照 $true_ver（发版后没推快照）"
-      fi
-      continue
-    fi
-    if [ "$raw_status" = "neterr" ]; then
-      skip "Q:snapshot:$p" "抓取失败（raw 3 次 + 浅克隆都没拿到；无网不 FAIL）"
-      net_fail=$((net_fail + 1))
-    else
-      # 拿得到 raw 却说它旧、又没法克隆复核：判 FAIL 但把不确定性写进说明（不许悄悄当绿）
-      bad "Q:snapshot:$p" "本地 $local_ver ≠ 快照 $remote_ver（浅克隆不可用，未能排除 CDN 缓存）"
-    fi
-  done <"$work/raw.tsv"
-  if [ "$checked" -gt 0 ]; then
-    ok "Q:snapshot" "$checked/$total 个包的 version 与快照一致"
-  fi
-  if [ "$net_fail" -gt 0 ]; then
-    skip "Q:snapshot:net" "$net_fail/$total 个包因网络不可达未能比对（无网不 FAIL）"
-  fi
-}
-
 # ───────────────────────────── --content ─────────────────────────────
 # 同一个版本号，npm 上的 tarball 必须与本地 pack 逐字节一致。
 # 为什么需要这条（2026-12-13 实测）：14 个 workspace 版本号 14/14 与 npm 一致，但 5 个包的**内容**不同
@@ -327,7 +225,7 @@ lane_snapshot() {
 lane_content() {
   sec C "npm 同版本 tarball ↔ 本地 pack（发版后改源码没 bump = 内容漂移）"
   if [ ! -f "$REG" ]; then
-    skip "C:content" "缺 $REG（公开快照/非开发仓形态）⇒ 无对账对象"
+    skip "C:content" "缺 $REG（非开发仓形态）⇒ 无对账对象"
     return
   fi
   GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-content-probe.out"
@@ -372,7 +270,6 @@ lane_content() {
 case "$MODE" in
   offline) lane_offline ;;
   tests) lane_tests ;;
-  snapshot) lane_snapshot ;;
   content) lane_content ;;
 esac
 finish "mode=$MODE"

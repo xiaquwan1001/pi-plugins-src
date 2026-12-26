@@ -24,17 +24,32 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | 目录 | npm 包 | 一句话 |
 |---|---|---|
 | `pi-agent-handoff` | `pi-agent-handoff` | session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）… |
-| `pi-auto-unified/pi-auto` | `pi-auto-unattended` |  |
-| `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（dd/truncate 硬拦，sed/perl/redirect/tee 首次拦、之后 warn_after_block）；图片读不按截断处理… |
-| `pi-mailbox` | `pi-mailbox` | 给正在跑的交互会话递消息（含 presence writer 入口，用户只需配置本包）：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截… |
-| `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
-| `pi-reload-queue` | `pi-reload-queue` | 已退役（DEPRECATED：不再改活跃工具面，已从 settings.json 移除，不再加载）；原职责把「忙时想 /reload」的意图排队（/reload-later、/rl、ctrl+shift+r、reload_runtime… |
-| `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 82 |
-| `pi-peer-agent` | `pi-peer-agent` | 拉起一个完全对等的平级 pi 会话（不是 subagent/子会话）：进程内 provider（pi.session.spawn.provider）+ JSON CLI + spawn_peer_session 工具 + /spawn + … |
-| `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
 | `context-meter` | `pi-context-readout` | 纯测量、不催办：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。 |
+| `pi-bash-guard` | `pi-bash-guard` | bash 变异面判据（检测 + 按 kind 档位）唯一库实现：detectBashMutations / detectBashMutation / bashMutationReason + evaluateBashFace / resol… |
+| `pi-bash-timeout` | `pi-bash-timeout-guard` | bash 调用硬超时兜底 + 无输出静默看门狗（默认 idle 600s/warn 60s，idle=0/OFF 不覆写，bash 覆写冲突检测，codemode 嵌套覆盖，user_bash 合并 timeout+idle；阶段2）… |
+| `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（dd/truncate 硬拦，sed/perl/redirect/tee 首次拦、之后 warn_after_block）；图片读不按截断处理… |
+| `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 82 |
+| `pi-mailbox` | `pi-mailbox` | 给正在跑的交互会话递消息（含 presence writer 入口，用户只需配置本包）：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截… |
+| `pi-session-registry` | `pi-session-registry` | 在线名册（presence）库（唯一实现，内部依赖；writer 入口由 pi-mailbox 加载… |
+| `pi-auto-unified/pi-auto` | `pi-auto-unattended` | pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门（含 boot 简报 / hub lease 两个薄入口）+ 只读判活契约出口 pi-auto-unattended/contract（AU… |
+| `pi-auto-unified/pi-auto-bg` | `pi-auto-bg` | 后台命令（独立 L2 插件包）：auto_bg 起与 pi 脱离的长命令，rc 落盘即带日志尾叫醒归属会话；超时保底（默认 6h，procStart 身份核对后杀进程组）；按 sessionId/origin 归属与结单留档… |
+| `pi-auto-unified/pi-auto-timer` | `pi-auto-timer` | 会话内计时器（独立 L2 插件包）：auto_timer set/list/cancel + /timer；相对时长最长 7 天，按 sessionId/origin 归属，fork/交棒收养、reload/resume 继承… |
+| `pi-auto-unified/pi-auto-core` | `pi-auto-core` | pi-auto 家族共享运行时（L1 库，非扩展）：autoRoot/statePath/audit、AutoState/readState/writeState/pruneDeadSessionStates… |
+| `pi-auto-unified/pi-auto-lease` | `pi-auto-lease` | hub 代管会话等待件心跳实现库（内部依赖；入口由 pi-auto-unattended 的 lease 薄入口加载… |
+| `pi-auto-unified/pi-auto-boot` | `pi-auto-boot` | 开机简报实现库（内部依赖；入口由 pi-auto-unattended 的 boot 薄入口加载，不在 pi list 单列）：PI_HUB_BOOT=1 + startup 认领 INBOX（rename CAS）+ 指针首轮简报… |
+| `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
 | `web-search` | `pi-web-search-local` | pi 薄适配包（通用核心拆到独立仓 ~/agent-utility/agent-tools/web-search-core）：多后端联网搜索/抓取（扩展与 MCP 共用核心实现：Firecrawl/Brave/Exa/Tavily/Brig… |
+| `pi-reload-queue` | `pi-reload-queue` | 已退役（DEPRECATED：不再改活跃工具面，已从 settings.json 移除，不再加载）；原职责把「忙时想 /reload」的意图排队（/reload-later、/rl、ctrl+shift+r、reload_runtime… |
+| `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
+| `pi-peer-agent` | `pi-peer-agent` | 拉起一个完全对等的平级 pi 会话（不是 subagent/子会话）：进程内 provider（pi.session.spawn.provider）+ JSON CLI + spawn_peer_session 工具 + /spawn + … |
 | `pi-plugins-ecosystem` | `pi-plugins-ecosystem` | 生态入口（不是功能插件）：catalog.json 随包发布全部包的 npm 名/种类/tier/依赖（不记版本）（由 registry.tsv 生成，--check 机检）… |
+| `pi-taskboard` | `pi-taskboard` | 机械任务领取栏（项目内事务驱动）：SQLite 单一真源 + 原子领取租约（attempt/last_token fencing）+ deps 门 + 命名资源互斥锁 + 派发前资源约束预检（内置 cpu/mem/device/lockfi… |
+| `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
+| `pi-source-gate` | `pi-source-gate` | takeover/allow.json 来源闸（G5 source-gate）唯一库实现：parseAllowDocument（失败带 problem 码）/ allowWorkspace / resolveAllowFile / sour… |
+| `pi-project-rules` | `pi-project-rules` | 项目自注册规则（.pi/rules/registry.json + 准则文档）：确定性校验/漂移门禁 + tool_call 阅读引导/单次人工确认/规则面写保护；不抗同 uid 蓄意绕过；用例 25 |
+| `pi-pool-signal` | `pi-pool-signal` | 只读 ustc-pool 网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 ustc_pool_signal… |
+| `pi-hub-live-relay` | `pi-hub-live-relay` | 桌面 TUI 会话 attach 实时流 relay 薄扩展：监听 pi 扩展事件并按 normalizeEvent 口径维护 (turnIndex,messageIndex,blockIndex)… |
+| `pi-last-report` | `pi-last-report` | 只读插件（deferred 工具 last_report，无 CLI/库出口）：从别的 pi 会话 JSONL 取活跃分支最后一条正式汇报正文（stopReason=stop 且非空 text 块… |
 
 装任意一个：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。
 

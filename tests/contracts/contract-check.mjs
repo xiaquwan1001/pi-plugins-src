@@ -2,7 +2,7 @@
 // 跨仓契约 gate（唯一机检真源，不含产品逻辑）——「同一条判据下次自动红」。
 // 用法：node tests/contracts/contract-check.mjs
 // 输出：PASS|FAIL|SKIP <id> <证据>，末行 `SUMMARY pass=N fail=N skip=N`；退出码 0 全过 / 1 有 FAIL / 77 只有诚实 SKIP
-// （脚本向上找不到 pi-plugins 根，如 CI 单仓 checkout ⇒ 整体 SKIP 77；快照仓无 registry.tsv 时 C25 诚实 SKIP ⇒ 77）
+// （脚本向上找不到 pi-plugins 根 ⇒ 整体 SKIP 77；无 registry.tsv 时 C25 诚实 SKIP ⇒ 77）
 // 纪律：只读源码或 import 做行为断言、不改产品代码；不联网、临时目录 mkdtemp 并在 finally 删；
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
 // ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
@@ -32,8 +32,8 @@ const AGENT_DIR = path.join(home, ".pi", "agent");
 
 /**
  * pi-plugins 根 = 从脚本自身位置向上第一个含 `pi-agent-handoff/` 且能证明自己是这个 monorepo 的目录：
- * ① 私有开发仓形态：有 `registry.tsv`；② 公开快照形态：没有 registry.tsv，但 `package.json` 的
- * `workspaces` 里有 `pi-agent-handoff`。两种形态都跑得动整套契约，只有依赖 SSOT 的 C25 在快照里诚实 SKIP。
+ * ① 开发仓形态：有 `registry.tsv`；② 无 registry.tsv 形态：`package.json` 的
+ * `workspaces` 里有 `pi-agent-handoff`。两种形态都跑得动整套契约，只有依赖 SSOT 的 C25 诚实 SKIP。
  * 单仓 CI checkout（既没 registry 也没 monorepo workspaces）⇒ 返回 undefined，调用方走 77 诚实 SKIP（不是假 PASS）。
  */
 function findPluginsRoot(start) {
@@ -1420,8 +1420,8 @@ function checkRegistryNpmVersions() {
 	const id = "C25 registry npm 包名 ↔ package.json（不校验版本）";
 	const tsv = read("registry.tsv");
 	if (tsv === undefined) {
-		// 公开快照仓刻意不带 registry.tsv（内部 SSOT）。没有 SSOT 就没有可比对象 ⇒ 诚实 SKIP，不假红也不假绿。
-		skip(id, "registry.tsv 不存在（公开快照/非开发仓形态）");
+		// 没有 registry.tsv（非开发仓形态）就没有可比对象 ⇒ 诚实 SKIP，不假红也不假绿。
+		skip(id, "registry.tsv 不存在（非开发仓形态）");
 		return;
 	}
 	const problems = [];

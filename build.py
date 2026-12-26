@@ -531,8 +531,7 @@ def build_readme(rows):
     session_display = session_dir_for().replace(HOME, "~", 1) if session_dir_for().startswith(HOME + os.sep) else session_dir_for()
     L.append("# 本机 pi 插件 / 扩展 统一入口")
     L.append("")
-    L.append("> 本机生成物（由 `build.py` 按 `registry.tsv` + 会话库拼出）——改内容请改 registry，别改本文件；"
-             "公开面由 `scripts/export-public-snapshot.sh` 重新生成（它不沿用本文件）。")
+    L.append("> 本机生成物（由 `build.py` 按 `registry.tsv` + 会话库拼出）——改内容请改 registry，别改本文件。")
     L.append("")
     L.append("```bash")
     L.append("pi-plugins            # 总表（含安装方式 / 相关会话数；版本看 pi list / git / npm view）")

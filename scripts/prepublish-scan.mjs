@@ -6,7 +6,7 @@
  * 三种扫描面：
  *   1) tarball 清单（默认）：逐包跑 `npm pack --dry-run --json`，用真实 files 清单读磁盘内容，
  *      再按 `PATH_RULES` / `JSON_RULES` / 内容规则判。扫的集合**不靠推断**。
- *   2) `--scan-dir <目录>`：整树扫描（公开快照导出用），不跑 npm。
+ *   2) `--scan-dir <目录>`：整树扫描，不跑 npm。
  *   3) `--self-test`：对每条规则的坏样本断言「必须红」，对干净样本断言「必须不红」（阴性控制）。
  *
  * 两档：block（exit 1）/ advisory（只打印；`--strict` 时也算失败）。
@@ -47,7 +47,7 @@ const IMAGE_EXT = /\.(?:png|jpe?g|gif|bmp|ico|webp)$/i
 function usage() {
   return [
     '用法: node scripts/prepublish-scan.mjs [--json] [--strict] [<包目录>...]',
-    '      node scripts/prepublish-scan.mjs --scan-dir <目录>   # 整树扫描（公开快照）',
+    '      node scripts/prepublish-scan.mjs --scan-dir <目录>   # 整树扫描',
     '      node scripts/prepublish-scan.mjs --self-test         # 规则阴性控制（坏样本必红/干净样本不红）',
     '  默认包目录: ' + DEFAULT_DIRS.join(' '),
     '  --json    机器可读输出（gate 用）',

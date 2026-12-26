@@ -2,7 +2,7 @@
   "name": "pi-plugins",
   "version": "0.0.0",
   "private": true,
-  "description": "本机 pi 插件/扩展的统一源码仓（monorepo；每个子目录仍是独立 npm 包，可单独发布）",
+  "description": "自研 pi 插件 / 扩展源码仓（monorepo；每个子目录仍是独立 npm 包，可单独发布）",
   "license": "MIT",
   "engines": {
     "node": ">=22.19.0"

@@ -1,39 +1,28 @@
 name: ci
 
-# monorepo 单一 CI：每个 workspace 跑自己的验证命令 + 跨仓契约 gate（现在能真跑，不再 SKIP）
-#   - 契约 gate 需要「兄弟目录同时在」⇒ 单仓 checkout 的旧布局只能在 CI 里 SKIP；这里 checkout 整仓即可真检。
+# monorepo 单一 CI：每个 workspace 跑自己的验证命令 + 跨仓契约 gate。
+#   - 契约 gate 需要「兄弟目录同时在」⇒ CI 里 checkout 整仓即可真检。
 #   - matrix 必须与根 package.json 的 `workspaces` 完全一致（双向差集为空）：留一个已删包，那条 job 只会 `No workspaces found`。
-#
-# 分钟数（私有仓 Actions 按 job 计费，进一取整到分钟）：
-#   **2026-12-14 起「重活」不在私有仓跑了**——私有池是 Pro 的 3000 min/月共享池，本仓 12 月实测
-#   2805/2984 min（93%），到顶后 job 直接不被启动（annotation：recent account payments have failed…），
-#   而**公开仓的 Actions 100% 免费**（同一账单 public 6263 min、discount==gross、net $0；私有池被封后
-#   公开镜像仍 17/17 job 全绿，实测 2026-12-14 `ci-probe-freepath`）。所以：
-#     - 日常验证面 = 公开镜像 `xiaquwan1001/pi-plugins-src`，由本机 `.githooks/pre-push` →
-#       `scripts/push-public-snapshot.sh` 在**每次推 main 之前**同步快照，同一个 workflow 在那边免费跑全量。
-#     - 私有仓只留「换到公开检出就跑不了」的东西：契约/发布面扫描（旧的三道内部计划门
-#       已于 2026-12-18 归档，不再进 CI）。
-#     - 因此 `packages` matrix 改成 **workflow_dispatch only**：需要一次「在私有检出上」的全量时手点。
-#       单次 push 成本从 17 job 降到 2 job（约 2 min），2026-12-14 再压到 **1 job**（`changed` 也移进 dispatch）。
-#       ★ 别把它改回 push 触发：那正是 12 月把额度烧光的形状。
-#       ⚠ 公开快照里的这一行会被 `export-public-snapshot.sh` 的 4b 段改回 `any == 'true'`（那边免费，必须跑全量）。
-#       两边靠**同一行字面量**对拍：改这里的 if 会同时改掉公开面的判据，先看 export 的 4b 注释。
-#     - **spending limit 保持 $0（2026-12-14 用户裁定「不留兜底额度」）**：所以额度到顶的表现是
-#       「job 不被启动」而不是「扣钱」，这是**设计行为**。不要去提限额来“修 CI”（Linux $0.006/min，真花钱）。
-#   tags-ignore 挡的是「release tag 重跑整条 CI」：tag 指向的 commit 早就在 main push 时跑过一次
-#     （29 次 tag push = 456 min/30d，纯重复）。**必须同时写 branches**——只写 tags/tags-ignore 时
-#     GitHub 不会为分支 push 触发这个 workflow（workflow-syntax「on.push.<branches|tags>」原文）。
-#   paths-ignore 只挡「永不会被发出去的文件」：`.pi/`（内部计划/门禁）、`docs/`、`sessions.md`、
-#     `registry.tsv` 都不在任何 workspace 的 npm pack 清单里（`scripts/prepublish-scan.mjs` 扫的就是 pack 清单）。
-#     故意**不**忽略 `**.md`：README/CHANGELOG 是 tarball 内容，改了就得跑发布面扫描。
+#   - 公开仓免费 Actions：push / PR 触发日常验证；workflow_dispatch 保留手点全量。
+#   - tags-ignore 挡「release tag 重跑整条 CI」；push 必须写 branches，否则 GitHub 不为分支 push 触发。
+#   - paths-ignore 只挡不会进 npm pack 的文件（.pi/、docs/、sessions.md、registry.tsv）；故意不忽略 **.md。
 
 on:
-  # 【私有仓省额度】push / PR **不再触发**（2026-12-14 用户指令：私有仓的自动 CI 全部关掉）。
-  # 私有池额度到顶后这些 job 根本不被启动，红叉只是噪声，真正的验证面是免费公开镜像。
-  #   - 公开镜像 `xiaquwan1001/pi-plugins-src` 的推送触发出 `scripts/export-public-snapshot.sh` 的 4c 段
-  #     从下面这个标记块**恢复**（那边免费，必须跑全量）；改这里必须同步改 4c 的判据字面量。
-  #   - 私有仓仍可手点（workflow_dispatch）：需要「在私有检出上」跑那三个内部计划门时用。
-  workflow_dispatch:  # 【export-4c:私有 on 块】
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+    paths-ignore:
+      - '.pi/**'
+      - 'docs/**'
+      - 'sessions.md'
+      - 'registry.tsv'
+  pull_request:
+    paths-ignore:
+      - '.pi/**'
+      - 'docs/**'
+      - 'sessions.md'
+      - 'registry.tsv'
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -41,15 +30,10 @@ concurrency:
 
 jobs:
   changed:
-    # 变更面：算「这次 push/PR 改了哪些 workspace」，给下面的 packages job 当跳过判据。
-    # 为什么要这个 job：私有仓按 job 计费且进一取整到分钟 —— 14 个 validate job 哪怕只跑 30s 也要算 14 分钟，
-    # 而 30 天实测 503 个提交里有 342 个根本没碰任何 workspace；**被跳过的 job 不占 runner、不计费**。
-    # 判据只有一条 fail-open：看不懂的路径（根 package.json/scripts/未知目录）一律 all=true 跑全量，宁可多花钱不漏跑。
+    # 变更面：算「这次改了哪些 workspace」，给下面的 packages job 当跳过判据。
+    # 判据只有一条 fail-open：看不懂的路径（根 package.json/scripts/未知目录）一律 all=true 跑全量。
     # 选择器本体在 scripts/ci-changed.mjs，自带 --selftest（含阴性控制），由 contract job 每次跑一遍。
     name: 变更面
-    # 私有仓 **push 时不需要它**：矩阵只在 workflow_dispatch 展开（见文件头），选择器的自测在 contract job 里
-    # 每次 push 都会跑，跳过判据不会因此失守。公开快照里这一行会被 `export-public-snapshot.sh` 的 4b 段删掉。
-    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -86,31 +70,28 @@ jobs:
           rc=$?
           if [ "$rc" -eq 77 ]; then echo "诚实 SKIP：本 checkout 缺邻仓外部包"; exit 0; fi
           exit "$rc"
-      # 发布面洁净扫描：扫的是真实 `npm pack --dry-run --json` 清单（不是猜 files），12 个 workspace 全覆盖。
+      # 发布面洁净扫描：扫的是真实 `npm pack --dry-run --json` 清单（不是猜 files）。
       # 这条是「干净发包」的唯一机检点，必须在 push 时跑，而不是只在发版前手工跑一次。
-      - name: 发布面洁净扫描（tarball 清单 × 12 workspace）
+      - name: 发布面洁净扫描（tarball 清单）
         run: node scripts/prepublish-scan.mjs
       # 发布面门离线段：registry 的 legacy 软链 / systemd 单元 / npm 段 ↔ package.json。
-      # 无 systemd 的 runner 与无 registry.tsv 的快照仓都诚实 SKIP，所以这一步在 public 快照里也不会假红。
+      # 无 systemd 的 runner 与无 registry.tsv 的 checkout 都诚实 SKIP。
       - name: 发布面门（离线：registry ↔ 真机/package.json）
-        # gate-lib 的三态：0 全过 / 1 红 / 77 诚实 SKIP。公开快照仓刻意不带 registry.tsv ⇒ 这里只有
-        # "缺 SSOT" 一条 SKIP，CI 必须把它当「跳过」而不是失败（此前 exit 77 让快照仓 CI 长期红）。
+        # gate-lib 的三态：0 全过 / 1 红 / 77 诚实 SKIP。
         run: |
           set +e
           bash scripts/check-release-face.sh --offline
           rc=$?
-          if [ "$rc" -eq 77 ]; then echo "诚实 SKIP：本 checkout 无 registry.tsv（公开快照形态）"; exit 0; fi
+          if [ "$rc" -eq 77 ]; then echo "诚实 SKIP：本 checkout 无 registry.tsv"; exit 0; fi
           exit "$rc"
 
   packages:
     name: ${{ matrix.pkg }}
     needs: changed
-    # 跑不跑：**push/PR 一律不跑**（2026-12-14 起日常验证面在公开镜像上免费跑，见文件头）；
-    # 只有 workflow_dispatch 手点时才展开矩阵。
+    # 跑不跑：`any` 决定「有没有要跑」。
     # 注意 **job 级 if 里不能引用 matrix 上下文**（官方文档：if 在 strategy.matrix 展开之前求值）——
     # 第一版就是拿 matrix.pkg 写 if，GitHub 直接判「workflow file issue」、连 job 都不建。
-    # 现在拆成两段：`any` 决定「有没有要跑」，`event_name` 决定「这次事件该不该跑」。
-    if: ${{ needs.changed.outputs.any == 'true' && github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changed.outputs.any == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:

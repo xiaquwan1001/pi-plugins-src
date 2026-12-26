@@ -3,9 +3,8 @@
  * 发布面「本机数据 / 硬编码」规则的唯一真源（single source of truth）。
  *
  * 谁在用：
- *   - `scripts/prepublish-scan.mjs`（tarball 清单扫描、公开快照整树扫描 `--scan-dir`、规则自测 `--self-test`）
- *   - `scripts/export-public-snapshot.sh`（通用化替换表 `--generalize-dir` / `--generalize-file`，与扫描同源）
- * 不要再在别处写第二套模式串（历史上 export 脚本里另有一套 grep，两套必然漂移）。
+ *   - `scripts/prepublish-scan.mjs`（tarball 清单扫描、整树扫描 `--scan-dir`、规则自测 `--self-test`）
+ * 不要再在别处写第二套模式串。
  *
  * 三类规则：
  *   CONTENT_RULES  逐行文本判据（`re` 或 `test(line)` 函数；`allow` 对**命中文本**做白名单）
@@ -16,7 +15,7 @@
  * 本文件**只允许出现通用形态**（`/home/<name>`、wxid、四段私网 IP、uuid…）与测试假名（alice 等）。
  * 本机私有字面量（真实账户名、外部私有项目仓库名、真实代理端口、旧家目录变体）放在**未跟踪**的
  * `scripts/private-patterns.local.mjs`（形状见同目录 `.example.mjs`，已进 .gitignore）：
- * 本地存在就叠加，不存在就只用通用形态。原因：`scripts/` 会进公开快照，提交真字面量等于把泄漏
+ * 本地存在就叠加，不存在就只用通用形态。原因：`scripts/` 随仓库公开，提交真字面量等于把泄漏
  * 从旧文件搬到新文件（A3-01）。
  */
 
