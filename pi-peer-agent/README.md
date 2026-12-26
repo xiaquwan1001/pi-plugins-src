@@ -62,6 +62,35 @@ pi-peer-agent --list --json
 排除自己 / 后代进程 / 子代理归档会话）+ `readLedger`；**纯文件只读**，不写盘、不装观察器、不消费点名件。
 等价查询面还有 `pi-peer-agent --list --json`、`pi-peer-agent --capability --json` 与 `/mailbox`。
 
+## 编排完成通知（opt-in：`notifyOnDone`）
+
+想问「我拉起的那个平级会话什么时候收尾」时，给本次 spawn 显式开 `notifyOnDone:true`（CLI `--notify-on-done`）。
+**默认关闭**：不传时零通知状态写盘、不拉起 watcher、不调 `mailbox-send`，与旧行为完全一致。
+
+- 目标：`notifySession` / `--notify-session` 显式给；tool 与 `/spawn` 缺省取本会话 `sessionIdentity(ctx).sessionId`；
+  provider / CLI 没有宿主身份，缺省回落 `parentSessionId`（`--parent-session`）。开启但目标为空/过长/带控制字符 ⇒
+  `invalid_input`（在探测传输前拒收，零请求零写盘）。
+- 观察面：spawn 成功后写 `<stateRoot>/notify/<sessionId>.json`，并拉起脱离进程
+  `bin/pi-peer-agent-notify-watch.mjs`（只读 `presence/` 名册与会话文件，只写本包自己的 notify 状态与 audit）。
+  - `idle`：名册里看见子会话忙过（`busy:true`）→ 回到空闲（`busy:false`）；没见到忙态的会话有启动宽限
+    `PI_SESSION_SPAWN_NOTIFY_IDLE_GRACE_MS`（默认 30s），避免刚启动还没开始干活就误报；
+  - `exit`：名册里消失或 pid 已退出（含 `session_shutdown` / `-p` 跑完退出）；
+  - `error`：会话文件尾最后一个 assistant 消息的 `stopReason` 是 `error`/`aborted`。
+- 投递：经 `mailbox-send --session-id <target> --from pi-peer-agent --id peer-agent:done:<child>:<target>
+  --pin --follow-up --queue-if-offline <正文>`。目标离线时由 `--queue-if-offline` 落 pending（状态记 `sent` 且
+  `delivery.queued:true`，audit 记 `notify_deferred`）。正文固定字段：`goal` / `session` / `cwd` / `elapsed` /
+  `ended` / `lastReport: last_report(session="<child>")` 指针，追踪到 `sessionFile` 时附 `sessionFile:`。
+- 恰一次：状态机 `pending → watching → sending → sent|failed|expired` + watcher 文件锁；同一 `sessionId`
+  已有记录（包括 hub dedupe 重放）不再覆盖、不再拉第二个 watcher；投递 id 稳定，读方按 id 去重；
+  `sending` 之后崩溃/重启停在终态不重发。失败不重试（单次 best-effort）。
+- fail-soft：watcher 拉起失败 / `mailbox-send` 缺失/超时/非 0 只落 audit（`notify_schedule_failed` /
+  `notify_failed` / `notify_expired`），不改 spawn 结果、不打断子会话。
+- 结果：开启时结果带 `notify:{enabled:true, scheduled:boolean, targetSession, reason?}`；`reuseLive:true` 复用路径
+  **不登记完成通知**（`scheduled:false, reason:"reused"`，因为不是新拉起的会话）。
+- 诚实边界：v1 仍没有 hub env 注入/子进程完成回调通道，本功能是插件侧对名册/pid 的观察；`PI_RUNTIME_QUIET` 或无 UI
+  的 `-p`/`json` 会话不写名册时：hub 给了 pid 就按 pid 退出兜底，既无 pid 又无名册条目则等
+  `PI_SESSION_SPAWN_NOTIFY_TIMEOUT_MS` 到期记 `expired`（不发假完成通知）。
+
 ## v1 的传输面（一句话：hub 的 `POST /v1/handoff`）
 
 v1 **只有一条路**：`POST /v1/handoff {cwd, brief, goal?, kind, stopOld:false, from?}`（PLAN §4）。
@@ -132,6 +161,7 @@ hub 自己建会话、投 brief、做 10 min 幂等、可选停旧会话；本�
 pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
                  [--source tool|cli|mailbox|auto|handoff] [--reuse-live] [--allow]
                  [--depth N] [--parent-goal G] [--parent-session ID] [--from ID]
+                 [--notify-on-done [--notify-session ID]]
                  [--dry-run] [--json]
 pi-peer-agent --capability [--cwd DIR] [--json]
 pi-peer-agent --list [--json]
@@ -154,8 +184,10 @@ depth 只在真的 spawn 一次时 +1。
 
 ```jsonc
 { "ok": true, "sessionId": "…", "transport": "hub", "reused": false, "dedupe": false,
-  "kickoff": "posted", "pid": 1234, "url": "…", "depth": 1, "peersNotified": 1 }
+  "kickoff": "posted", "pid": 1234, "url": "…", "depth": 1, "peersNotified": 1,
+  "notify": { "enabled": true, "scheduled": true, "targetSession": "parent-id" } }
 // peersNotified 只在 >0 时出现（需显式 PI_SESSION_SPAWN_PEER_NOTICE=on；给几个同 cwd 的先起会话落了加入通报）
+// notify 只在显式 notifyOnDone:true 时出现；复用路径为 {enabled:true,scheduled:false,targetSession,reason:"reused"}
 // 失败
 { "ok": false, "reason": "hub_unreachable", "message": "…", "retryable": true }
 ```
@@ -190,7 +222,7 @@ interface SpawnProvider {
 ## 输入 / 输出
 
 `SpawnInput` 的必填只有 `cwd` 与 `kickoff`（brief 原文）；可选 `goal`、`source`、`reuseLive`、`allow`、
-`dryRun`，以及 provenance 的 `depth` / `parentGoal` / `parentSessionId` / `from`。
+`dryRun`、`notifyOnDone` / `notifySession`，以及 provenance 的 `depth` / `parentGoal` / `parentSessionId` / `from`。
 `depth` **不是**「子会话深度」：它是调用链当前深度，服务 +1 后判上限。
 
 ## 环境变量
@@ -206,7 +238,11 @@ interface SpawnProvider {
 | `PI_HUB_URL` / `PI_HUB_TOKEN` / `PI_HUB_CONFIG_DIR` | — | 与 `pi-agent-handoff` 的 hub provider 同口径 |
 | `PI_HUB` | — | `=1` 表示本会话由 hub 代管 ⇒ 工具面才会带 `from` |
 | `PI_MAILBOX_DIR` | `<home>/.pi/agent/mailbox` | presence 只读（与 pi-mailbox 契约 D1 同口径）；投递不直接写根 |
-| `PI_SESSION_SPAWN_MAILBOX_BIN` | `mailbox-send`（PATH） | 复用路径投递用的 CLI（测试/换路径） |
+| `PI_SESSION_SPAWN_MAILBOX_BIN` | `mailbox-send`（PATH） | 复用投递与完成通知用的 CLI（测试/换路径） |
+| `PI_SESSION_SPAWN_MAILBOX_TIMEOUT_MS` | `20000` | 完成通知单次 `mailbox-send` 调用超时 |
+| `PI_SESSION_SPAWN_NOTIFY_POLL_MS` | `2000` | 完成通知 watcher 轮询间隔（20–60000；坏值回落默认） |
+| `PI_SESSION_SPAWN_NOTIFY_TIMEOUT_MS` | `86400000`（24h） | watcher 最长观察窗口（20ms–7d），到期记 `expired` |
+| `PI_SESSION_SPAWN_NOTIFY_IDLE_GRACE_MS` | `30000` | 未观察到忙态时空闲多久算 `idle`（20ms–10min） |
 | `PI_SESSION_SPAWN_PEER_NOTICE` | 关 | 后来者通报开关：显式 `on`/`1`/`true` 才开（写方读方一起）；缺省/`off`/`0`/`false` 关 |
 | `PI_SESSION_SPAWN_PEER_POLL_MS` | `5000` | 通报观察器的扫描间隔（夹在 500–60000；坏值回落默认） |
 | `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS` | `120000` | 通报的**投递时效**：攒下的通报超过它就丢（夹在 500–600000） |
@@ -219,7 +255,10 @@ interface SpawnProvider {
 state/session-spawn/
   spawns/<sessionId>.json   # ledger：cwd/at/source/goal/depth/parentGoal/parentSession/transport/kickoff
   audit.log                 # JSONL：ts source cwd goal depth parentGoal parentSession transport sessionId reused dedupe kickoff ms rc reason
+                            #         + kind:"notify" 事件（notify_sent / notify_deferred / notify_failed / notify_schedule_failed / notify_expired）
   peer-notices/<pid>/*.json # 后来者通报（仅 PI_SESSION_SPAWN_PEER_NOTICE 开启时写）：一次性件（读完即删，存活 10 min）
+  notify/<sessionId>.json   # 完成通知状态机（仅 notifyOnDone:true 时写；pending/watching/sending/sent/failed/expired）
+  notify/<sessionId>.json.lock # watcher 单实例锁（活 pid 才拦，死锁可回收）
 ```
 
 ledger 只服务 `--list` 与配额读数，**不参与幂等判定**（幂等归 hub）。
@@ -252,7 +291,11 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
   `tui` / `rpc` 会话；忙时攒在本进程 `pending`，超过 `PI_SESSION_SPAWN_PEER_NOTICE_TTL_MS`（默认 2 min）就丢；
   点名件一次性、存活 10 min；启动的第一次扫描只把当时已在场的邻居记成已知（不报）；自己 / 别的 cwd /
   自己拉起的后代 / hub dedupe 都不报。想看同 cwd 活 peer 而不用通报，用 `/peers`（只读）。
-- **已知限制**：见上文「v1 明确没有的能力」表与「P2（本轮不做…）」。
+- **完成通知没收到**：确认 spawn 时显式开了 `notifyOnDone:true`（默认关）且目标会话 id 合法；看
+  `<agentDir>/state/session-spawn/notify/<sessionId>.json` 的 `status`/`endReason`/`delivery`；失败细节在
+  `audit.log` 的 `kind:"notify"` 行；`reuseLive:true` 不登记完成通知；目标离线会由 `--queue-if-offline` 落 pending
+  （状态 `sent` + `delivery.queued:true`）；无 UI 的 `-p`/`json` 会话不留名册，只能靠 pid 退出或超时。
+- **已知限制**：见上文「v1 明确没有的能力」表、「编排完成通知」诚实边界与「P2（本轮不做…）」。
 
 ## 安装
 

@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.8.0 — 2026-12-26（编排完成通知 notifyOnDone）
+
+- 新增 opt-in 编排完成通知：`spawn` / provider 输入 `notifyOnDone:boolean`（默认 `false`）+ `notifySession:string`；CLI `--notify-on-done [--notify-session ID]`；tool/命令 `/spawn` 同名参数。缺省目标：tool/命令取 `sessionIdentity(ctx).sessionId`，provider/CLI 回落 `parentSessionId`；开启但无合法目标 ⇒ `invalid_input`（零请求零写盘）。
+- 语义：spawn 成功后登记 `<stateRoot>/notify/<sessionId>.json` 并拉起脱离进程 watcher（`bin/pi-peer-agent-notify-watch.mjs`），只读名册/会话文件；子会话忙过回到空闲 ⇒ `idle`，名册消失或 pid 退出 ⇒ `exit`，会话尾 `stopReason=error|aborted` ⇒ `error`；随后经 `mailbox-send --session-id <target> --from pi-peer-agent --id peer-agent:done:<sid>:<target> --pin --follow-up --queue-if-offline` 投递一次通知，正文含 `goal/session/cwd/elapsed/ended/lastReport(last_report 指针)/sessionFile?`。
+- 幂等/重放：状态机 `pending→watching→sending→sent|failed|expired`，watcher 文件锁；同 sessionId 已有记录（含 hub dedupe 重放）不再覆盖/不再拉 watcher；投递 id 稳定，读方按 id 去重；重启不重发。
+- fail-soft：watcher 拉起失败、`mailbox-send` 缺失/超时/非 0 都只记 audit（`notify_schedule_failed`/`notify_failed`/`notify_expired`），不改 spawn 结果；目标离线由 `--queue-if-offline` 落 pending（`notify_deferred`）；`PI_RUNTIME_QUIET`/无 UI (-p/json) 会话无 presence 时按 pid 退出兜底、无 pid 无 presence 则超时过期，不阻塞。
+- 边界：`reuseLive:true` 复用路径不登记完成通知（结果 `notify:{enabled:true,scheduled:false,reason:"reused"}`）；v1 仍无 hub env 注入通道，完成判定来自名册/pid 观察而非子进程回调。
+- 用例 62→70（新增 `test/completion.test.mjs`：默认关零副作用、dry-run/非法输入阴性控制、正路 e2e busy→idle 恰一次+重放不重发、失败 fail-soft、离线 queued、reuseLive 阴性控制、pollCompletion idle/exit/error 判定、CLI `--notify-on-done` + pid 退出兜底 e2e）；README 同步。
+
 ## 0.7.4 — 2026-12-24（peer-notice 注释校正）
 
 - `src/peer-notice.mjs` 注释：名册唯一写者/维护方由 pi-mailbox 更正为 pi-session-registry；无行为变化，用例 62 未变。

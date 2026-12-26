@@ -301,7 +301,7 @@
         "command",
         "cli"
       ],
-      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in).",
+      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in); opt-in notifyOnDone sends one completion notice via mailbox-send.",
       "requires": [
         "pi-plugin-kit",
         "pi-session-registry",

@@ -91,8 +91,8 @@ const UNSUPPORTED_FLAGS = new Set([
 function parseCommandArgs(args: string): { flags: Record<string, string | boolean>; error?: string } {
 	const tokens: string[] = tokenizeCommandArgs(args);
 	const flags: Record<string, string | boolean> = {};
-	const valueFlags = new Set(["cwd", "kickoff", "kickoff-file", "goal", "source", "depth", "parent-goal", "parent-session", "from"]);
-	const boolFlags = new Set(["reuse-live", "allow", "dry-run"]);
+	const valueFlags = new Set(["cwd", "kickoff", "kickoff-file", "goal", "source", "depth", "parent-goal", "parent-session", "from", "notify-session"]);
+	const boolFlags = new Set(["reuse-live", "allow", "dry-run", "notify-on-done"]);
 	for (let i = 0; i < tokens.length; i += 1) {
 		const token = tokens[i]!;
 		if (!token.startsWith("--")) continue;
@@ -156,6 +156,15 @@ export default function (pi: ExtensionAPI) {
 			reuseLive: Type.Optional(
 				Type.Boolean({ description: "When this cwd already has an idle live session, deliver the brief there instead of creating a new one." }),
 			),
+			notifyOnDone: Type.Optional(
+				Type.Boolean({
+					description:
+						"Opt-in (default false): after this spawned peer session finishes (idle after work, error, or exit), send ONE mailbox notification via mailbox-send to notifySession (default: this session). Fail-soft; ignored for reuseLive.",
+				}),
+			),
+			notifySession: Type.Optional(
+				Type.String({ description: "Session id to notify when notifyOnDone is true (default: this session's id)" }),
+			),
 			dryRun: Type.Optional(Type.Boolean({ description: "Only evaluate the policy chain: report the plan, spawn nothing, write nothing." })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -175,6 +184,11 @@ export default function (pi: ExtensionAPI) {
 				source: typeof params.source === "string" && params.source.trim() ? params.source : "tool",
 				reuseLive: params.reuseLive === true,
 				dryRun: params.dryRun === true,
+				notifyOnDone: params.notifyOnDone === true,
+				notifySession:
+					typeof params.notifySession === "string" && params.notifySession.trim()
+						? params.notifySession
+						: identity.sessionId ?? undefined,
 				parentSessionId: identity.sessionId ?? undefined,
 				// 只有 hub 代管会话才给 `from`（PLAN §4）：否则 hub 回 404 from_not_found。
 				from: process.env.PI_HUB === "1" ? identity.sessionId ?? undefined : undefined,
@@ -186,7 +200,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerCommand("spawn", {
 		description:
-			"Pull a peer session in a project: /spawn --cwd DIR --kickoff TEXT [--goal G] [--source S] [--reuse-live] [--dry-run]",
+			"Pull a peer session in a project: /spawn --cwd DIR --kickoff TEXT [--goal G] [--source S] [--reuse-live] [--notify-on-done] [--dry-run]",
 		handler: async (args, ctx) => {
 			const identity = sessionIdentity(ctx);
 			const parsed = parseCommandArgs(args);
@@ -222,6 +236,11 @@ export default function (pi: ExtensionAPI) {
 				reuseLive: flags["reuse-live"] === true,
 				allow: flags.allow === true,
 				dryRun: flags["dry-run"] === true,
+				notifyOnDone: flags["notify-on-done"] === true,
+				notifySession:
+					typeof flags["notify-session"] === "string" && String(flags["notify-session"]).trim()
+						? String(flags["notify-session"])
+						: identity.sessionId ?? undefined,
 				depth: parsedDepth.depth,
 				parentGoal: typeof flags["parent-goal"] === "string" ? flags["parent-goal"] : undefined,
 				parentSessionId: typeof flags["parent-session"] === "string" ? flags["parent-session"] : identity.sessionId ?? undefined,

@@ -10,6 +10,7 @@ import { notifyPeers } from "./notify.mjs";
 import { transports } from "./transports.mjs";
 import { V1_UNSUPPORTED_MESSAGE, evaluateSpawn, kickoffText, unsupportedInput } from "../policy.mjs";
 import { appendAudit, deliverViaMailboxSend, recordSpawn } from "../state.mjs";
+import { normalizeNotifyInput, scheduleCompletionWatch } from "../completion.mjs";
 
 /**
  * @typedef {{
@@ -28,7 +29,7 @@ import { appendAudit, deliverViaMailboxSend, recordSpawn } from "../state.mjs";
  * @param {{
  *   cwd: string, kickoff: string, source?: string, goal?: string, reuseLive?: boolean, allow?: boolean,
  *   dryRun?: boolean, depth?: number, parentGoal?: string, parentSessionId?: string, from?: string,
- *   parentPid?: number,
+ *   parentPid?: number, notifyOnDone?: boolean, notifySession?: string,
  * }} input
  * @param {{env?:Record<string,string|undefined>, fetchImpl?:Function, now?:number,
  *   transport?:{id:string, probe:Function, spawn:Function}, allowFile?:string,
@@ -45,6 +46,10 @@ export async function spawn(input, deps = {}) {
 			message: `${unsupported.flag} ${V1_UNSUPPORTED_MESSAGE}`,
 			retryable: false,
 		};
+	}
+	const notifyInput = normalizeNotifyInput(input);
+	if ("error" in notifyInput) {
+		return { ok: false, reason: "invalid_input", message: notifyInput.error, retryable: false };
 	}
 	/** @type {ResolvedDeps} */
 	const resolved = {
@@ -106,6 +111,9 @@ export async function spawn(input, deps = {}) {
 			return { ok: false, reason: delivered.reason, message: delivered.message, retryable: false };
 		}
 		const sessionId = typeof peer.sessionId === "string" ? peer.sessionId : "";
+		const reusedNotify = notifyInput.enabled
+			? { enabled: true, scheduled: false, targetSession: notifyInput.targetSession, reason: "reused" }
+			: undefined;
 		appendAudit(
 			{
 				source: facts.source,
@@ -120,6 +128,7 @@ export async function spawn(input, deps = {}) {
 				reused: true,
 				dedupe: false,
 				kickoff: "delivered",
+				...(reusedNotify ? { notifyScheduled: false, notifyReason: "reused" } : {}),
 				ms: Date.now() - startedAt,
 				rc: 0,
 				reason: null,
@@ -134,6 +143,7 @@ export async function spawn(input, deps = {}) {
 			dedupe: false,
 			kickoff: "delivered",
 			pid,
+			...(reusedNotify ? { notify: reusedNotify } : {}),
 			depth: facts.depth,
 		};
 	}
@@ -188,6 +198,20 @@ export async function spawn(input, deps = {}) {
 		skip: outcome.dedupe === true,
 	});
 
+	// 编排完成通知（opt-in）：登记 + 拉起脱离 watcher（fail-soft，不改 spawn 结果）。
+	const notifyResult = notifyInput.enabled
+		? scheduleCompletionWatch({
+				sessionId,
+				pid: Number.isInteger(outcome.pid) ? outcome.pid : undefined,
+				cwd: facts.cwdReal,
+				goal: facts.goal ?? null,
+				targetSession: notifyInput.targetSession,
+				parentSession: facts.parentSession || null,
+				spawnedAt: resolved.now,
+				env: resolved.env,
+			})
+		: undefined;
+
 	// 落账（PLAN §3-7）：ledger 一条 + audit 一行。写失败不掩盖成功（会话已经拉起来了），
 	// 但必须**可见**：结果带 `persisted:false`，否则小时配额会静默漏账（fail-open，复核 P1-1）。
 	const ledgerOk = recordSpawn(
@@ -209,6 +233,7 @@ export async function spawn(input, deps = {}) {
 			kickoffBytes: facts.kickoffBytes,
 			...(outcome.pid ? { pid: outcome.pid } : {}),
 			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
+			...(notifyResult ? { notify: notifyResult } : {}),
 			...(outcome.url ? { url: outcome.url } : {}),
 		},
 		resolved.env,
@@ -227,6 +252,7 @@ export async function spawn(input, deps = {}) {
 			reused: false,
 			dedupe: outcome.dedupe === true,
 			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
+			...(notifyResult ? { notifyScheduled: notifyResult.scheduled === true, notifyTarget: notifyResult.targetSession } : {}),
 			kickoff: outcome.kickoff,
 			ms: Date.now() - startedAt,
 			rc: 0,
@@ -244,6 +270,7 @@ export async function spawn(input, deps = {}) {
 		kickoff: outcome.kickoff,
 		...(outcome.pid ? { pid: outcome.pid } : {}),
 		...(peersNotified > 0 ? { peersNotified } : {}),
+		...(notifyResult ? { notify: notifyResult } : {}),
 		...(outcome.url ? { url: outcome.url } : {}),
 		...(outcome.lineage ? { lineage: outcome.lineage } : {}),
 		depth: facts.depth,
