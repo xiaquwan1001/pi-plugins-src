@@ -56,6 +56,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 ## 包的可移植性契约（别人机器上应该怎么表现）
 
 - **自包含**：tarball 里带全部运行代码；运行时依赖只有 `dependencies` 里声明过的 npm 包。宿主提供包（`@earendil-works/*`、`typebox`）只写 `peerDependencies`，绝不带副本（带副本会造出第二份类/注册表）。
+- **宿主 peer 默认 optional**：被 hub/库消费的插件包（pi-mailbox / pi-session-integrity / pi-auto 家族）给 `@earendil-works/pi-coding-agent` 标 `peerDependenciesMeta.*.optional = true`，让纯 Node 依赖方安装时不被 npm 自动拉入整套 pi-coding-agent / LLM SDK；真实 pi 宿主仍通过 peer 匹配加载扩展。契约子路径（`pi-mailbox/contract`、`pi-session-integrity/core`、`pi-auto-unattended/contract`）必须保持纯 Node、无宿主 import。
 - **环境无关**：不硬编码作者路径；配置只从 `PI_CODING_AGENT_DIR`/`HOME`/项目 `.pi/` 与各包自己的环境变量读，缺省就走默认值。
 - **零配置**：装完即用，不需要写额外配置。需要外部服务的包（`pi-peer-agent` 要 pi-hub）在各自 README 顶部写明前置，缺前置时只给一条可执行提示、不崩。
 - **幂等发布**：同一份源码 `npm pack` 两次逐字节相同（tarball sha256 一致），拿到包的人行为一致。

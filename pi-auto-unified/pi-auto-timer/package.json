@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-timer",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Session-scoped timer plugin extracted from pi-auto: registers auto_timer and /timer (relative durations up to 7 days, per-session ownership, shared opt-in, disk-authoritative timers/<pid>.json under <agentDir>/state/auto/timers). Depends on pi-auto-core / pi-session-inject / pi-plugin-kit.",
   "keywords": [
     "pi-package",
@@ -53,5 +53,10 @@
     "pi-auto-core": "^0.4.1",
     "pi-plugin-kit": "^0.6.9",
     "pi-session-inject": "^0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
   }
 }

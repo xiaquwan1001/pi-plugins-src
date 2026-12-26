@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.3 — 2026-12-26（宿主 peer 标 optional）
+
+- `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`：只作库/扩展入口被 pi 宿主加载，作为依赖安装时不再自动拉入 pi-coding-agent；代码/测试行为不变（用例 20）。
+
 ## 0.1.2 — 2026-12-24（改为内部库：不再自带 pi.extensions）
 
 - 移除 `pi.extensions` 与 `exports["."]`，新增 `exports["./extension"]`；由 `pi-auto-unattended` 的薄入口加载，避免单独安装双载。

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.4 — 2026-12-26（宿主 peer 标 optional）
+
+- `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`：宿主提供依赖仍是 peer，但不再因普通 npm 安装/作为依赖被解析而自动下载整套 pi 与 LLM SDK；代码/测试行为不变（用例 27）。
+
 ## 0.2.3 — 2026-12-24（路径口径委托 pi-auto-core/contract）
 
 - `timersRoot` / `timersPath` 改由 `pi-auto-core/contract#timersPath` 派生（路径口径唯一真源），行为不变；用例 27 未变。

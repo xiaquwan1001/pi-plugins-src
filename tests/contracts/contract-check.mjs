@@ -18,6 +18,7 @@
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
 //   C35 lease hub 端点解析 env 口径（`pi-auto-lease#resolveLeaseEndpoint` ↔ C33 resolver 对拍）
 //   C36–C37 attach-relay 协议帧本地 schema/序列化（正/阴控）+ pi-hub fixture 对拍
+//   C38 hub 插件依赖闭包（mailbox/integrity/auto 三契约及其传递库）host peer 全 optional，且三契约入口纯 Node 无 host import
 //     （C37 仅在 hub 侧 fixture 目录已交付时注册：缺失=未注册不计 skip；目录存在则 空⇒SKIP / 坏⇒FAIL / 好⇒PASS）
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
 import { execFileSync } from "node:child_process";
@@ -2242,6 +2243,118 @@ async function checkRelayHubFixture() {
 	else ok(id, `${files.length} 个 fixture 文件 / ${frameCount} 帧与本地协议面一致`);
 }
 
+/**
+ * C38：hub 侧安装面只消费插件契约，不能因宿主 peer 自动装出整套 pi-coding-agent / LLM SDK。
+ * 判据（C：契约包同包 peer optional + 三契约入口纯 Node）：
+ *   1) hub 依赖闭包内每个 workspace 包，凡声明宿主 peer（@earendil-works/* / @mariozechner/* / typebox）
+ *      都必须 peerDependenciesMeta[pkg].optional === true；
+ *   2) pi-mailbox/contract、pi-session-integrity/core、pi-auto-unattended/contract 及它们的本地/仓内库
+ *      传递 import 闭包，不得 import 任何宿主包（只允许 node:* 与闭包内 workspace 包）。
+ */
+async function checkHubPluginPeerOptional() {
+	const id = "C38 hub 插件闭包 host peer 全 optional + 契约入口纯 Node";
+	const CLOSURE = {
+		"pi-mailbox": "pi-mailbox",
+		"pi-session-integrity": "pi-session-integrity",
+		"pi-auto-unattended": "pi-auto-unified/pi-auto",
+		"pi-auto-boot": "pi-auto-unified/pi-auto-boot",
+		"pi-auto-lease": "pi-auto-unified/pi-auto-lease",
+		"pi-auto-core": "pi-auto-unified/pi-auto-core",
+		"pi-session-registry": "pi-session-registry",
+		"pi-session-inject": "pi-session-inject",
+		"pi-plugin-kit": "pi-plugin-kit",
+	};
+	const problems = [];
+	const hostLike = (name) =>
+		name.startsWith("@earendil-works/") || name.startsWith("@mariozechner/") || name === "typebox";
+	const manifests = new Map();
+	for (const [name, dir] of Object.entries(CLOSURE)) {
+		let manifest;
+		try {
+			manifest = JSON.parse(fs.readFileSync(path.join(ROOT, dir, "package.json"), "utf8"));
+		} catch (error) {
+			problems.push(`${name}: 读不到 package.json（${short(error)}）`);
+			continue;
+		}
+		manifests.set(name, { dir: path.join(ROOT, dir), manifest });
+		for (const peer of Object.keys(manifest.peerDependencies ?? {})) {
+			if (!hostLike(peer)) continue;
+			const optional = manifest.peerDependenciesMeta?.[peer]?.optional === true;
+			if (!optional) problems.push(`${name}: 宿主 peer ${peer} 未标 optional（会触发 npm 自动安装 pi/LLM SDK）`);
+		}
+	}
+	const contracts = [
+		["pi-mailbox", "./contract"],
+		["pi-session-integrity", "./core"],
+		["pi-auto-unattended", "./contract"],
+	];
+	for (const [name, subpath] of contracts) {
+		const info = manifests.get(name);
+		if (!info) continue;
+		if (!info.manifest.exports?.[subpath]) {
+			problems.push(`${name}: 缺纯 Node 契约出口 ${subpath}`);
+			continue;
+		}
+	}
+	const importRe = /(?:^|[\s;])(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm;
+	const seen = new Set();
+	const visitFile = (file, from) => {
+		const abs = path.resolve(file);
+		if (seen.has(abs)) return;
+		seen.add(abs);
+		let source;
+		try {
+			source = fs.readFileSync(abs, "utf8");
+		} catch (error) {
+			problems.push(`${from}: import 目标不可读 ${path.relative(ROOT, abs)}（${short(error)}）`);
+			return;
+		}
+		for (const match of source.matchAll(importRe)) {
+			const spec = match[1];
+			if (spec.startsWith("node:") || spec.startsWith("./") || spec.startsWith("../")) {
+				if (spec.startsWith("node:")) continue;
+				let target = path.resolve(path.dirname(abs), spec);
+				const candidates = [target, `${target}.mjs`, `${target}.js`, path.join(target, "index.mjs")];
+				target = candidates.find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
+				if (!target) {
+					problems.push(`${path.relative(ROOT, abs)}: 相对 import ${spec} 解析不到文件`);
+					continue;
+				}
+				visitFile(target, path.relative(ROOT, abs));
+				continue;
+			}
+			const [pkg, ...rest] = spec.split("/");
+			const head = spec.startsWith("@") ? [pkg, rest.shift()].join("/") : pkg;
+			if (hostLike(head)) {
+				problems.push(`${path.relative(ROOT, abs)}: 契约入口传递 import 了宿主包 ${spec}`);
+				continue;
+			}
+			const targetInfo = manifests.get(head);
+			if (!targetInfo) {
+				problems.push(`${path.relative(ROOT, abs)}: 契约入口传递 import 了闭包外包 ${spec}`);
+				continue;
+			}
+			const sub = rest.length ? `./${rest.join("/")}` : ".";
+			const exp = targetInfo.manifest.exports?.[sub];
+			const rel = typeof exp === "string" ? exp : exp?.import ?? exp?.default;
+			if (!rel) {
+				problems.push(`${path.relative(ROOT, abs)}: ${spec} 在 ${head} 的 exports 里没有字符串入口`);
+				continue;
+			}
+			visitFile(path.join(targetInfo.dir, rel), path.relative(ROOT, abs));
+		}
+	};
+	for (const [name, subpath] of contracts) {
+		const info = manifests.get(name);
+		if (!info) continue;
+		const rel = info.manifest.exports?.[subpath];
+		if (typeof rel !== "string") continue;
+		visitFile(path.join(info.dir, rel), `${name} ${subpath}`);
+	}
+	if (problems.length === 0) ok(id, `${CLOSURE && Object.keys(CLOSURE).length} 个闭包包 host peer 全 optional；三契约入口 ${seen.size} 个 .mjs 传递 import 零宿主依赖`);
+	else bad(id, problems.slice(0, 4).join(" | "));
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 // C37 条件注册：fixture 目录不存在 = 跨仓检查尚未交付（不注册、不计 skip）；目录存在才注册，
 // 由 checkRelayHubFixture 保留 空⇒SKIP / 坏⇒FAIL / 好⇒PASS 三态判别力。
@@ -2280,6 +2393,7 @@ const checks = [
 	["C34", checkHubHttpTransport],
 	["C35", checkLeaseEndpoint],
 	["C36", checkRelayProtocolSchema],
+	["C38", checkHubPluginPeerOptional],
 	...(fs.existsSync(RELAY_FIXTURE_DIR) ? [["C37", checkRelayHubFixture]] : []),
 ];
 for (const [id, check] of checks) {

@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-boot",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Boot brief library/extension body extracted from pi-auto: on PI_HUB_BOOT=1 startup, claims (.pi/boot/INBOX.md rename CAS), assembles one-time instructions plus workspace pointers and injects a single first-turn message through the shared waker. The extension entry is exported as pi-auto-boot/extension and loaded by pi-auto-unattended; it is not auto-loaded on its own.",
   "keywords": [
     "pi-package",
@@ -48,5 +48,10 @@
     "pi-auto-core": "^0.4.0",
     "pi-plugin-kit": "^0.6.9",
     "pi-session-inject": "^0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
   }
 }

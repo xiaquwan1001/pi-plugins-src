@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 7.6.1 — 2026-12-26（宿主 peer 标 optional：hub 不再被自动拉入 pi-coding-agent）
+
+- `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`（与 pi-mailbox / pi-session-integrity 对齐）。
+  宿主（pi）仍是 peer 匹配面，但纯 Node 依赖方（如 pi-hub-server 只消费 `./contract`）安装本包时不再自动装出整套 pi-coding-agent / LLM SDK。
+- 依赖下限跟随 boot/lease 抬到 `pi-auto-boot ^0.1.3` / `pi-auto-lease ^0.2.3`（它们同样标 optional，避免解析到仍带非 optional peer 的旧版）；代码/契约 ABI/测试行为零变化，用例 151 不变。
+
 ## 7.6.0 — 2026-12-24（收编 boot / lease 薄入口为多 extension 功能包）
 
 - `pi.extensions` 增 `./extensions/pi-auto-boot.ts`、`./extensions/pi-auto-lease.ts` 两个薄转出入口（实现仍在 pi-auto-boot/pi-auto-lease，唯一实现不复制）。
