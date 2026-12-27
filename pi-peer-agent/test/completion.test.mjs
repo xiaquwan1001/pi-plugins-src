@@ -218,6 +218,7 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 		assert.ok(args.includes("--queue-if-offline"), "session 目标必须带离线排队");
 		assert.ok(args.includes("--pin"));
 		assert.ok(args.includes("--follow-up"));
+		assert.ok(args.includes("--include-self"), "watcher 祖先可能是目标 pi 进程：必须带 --include-self 绕开防自投误判");
 		const id = args[args.indexOf("--id") + 1];
 		assert.equal(id, completionDeliveryId("sess-done", "parent-1"));
 		const text = args.at(-1);

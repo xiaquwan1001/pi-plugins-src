@@ -28,10 +28,11 @@ MB="$1"; root="$2"; other="$3"; cmds="$4"
 SELF=$$
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 mkdir -p "$root/presence"
-printf '{"pid":%s,"cwd":"/repo/self","heartbeatAt":"%s","boot":false}' "$$" "$now" > "$root/presence/$$.json"
-printf '{"pid":%s,"cwd":"/repo/other","heartbeatAt":"%s","boot":false}' "$other" "$now" > "$root/presence/$other.json"
+printf '{"pid":%s,"sessionId":"self-session","cwd":"/repo/self","heartbeatAt":"%s","boot":false}' "$$" "$now" > "$root/presence/$$.json"
+printf '{"pid":%s,"sessionId":"other-session","cwd":"/repo/other","heartbeatAt":"%s","boot":false}' "$other" "$now" > "$root/presence/$other.json"
 run() { PI_MAILBOX_DIR="$root" "$NODE_BIN" "$MB" "$@" 2>&1; echo "@@@rc=$?"; }
 show() { find "$root/inbox" -name '*.json' -printf '%P\n' 2>/dev/null | sort; echo "@@@rc=0"; }
+showPending() { find "$root/pending" -name '*.json' -printf '%P\n' 2>/dev/null | sort; echo "@@@rc=0"; }
 . "$cmds"
 `;
 
@@ -166,5 +167,18 @@ test("mailbox-send：只命中自己且不给 --include-self ⇒ exit 3，提示
 		assert.match(result.out, /只命中本会话自己/, "空投递的理由要具体（不是笼统的「没有匹配会话」）");
 		const selfPid = JSON.parse(listing.out).find((e) => e.cwd === "/repo/self").pid;
 		assert.deepEqual(filesIn(inboxOf(root, selfPid)), []);
+	});
+});
+
+test("mailbox-send：只命中自己且带 --session-id --queue-if-offline ⇒ 落 pending 而不是 exit 3（自动化写方防丢件）", () => {
+	withRoot((root, other) => {
+		const { sections } = runUnderFakePi(root, other, [
+			"run --session-id self-session --queue-if-offline --id self-q-1 离线排队自投",
+			"showPending",
+		]);
+		const [result, pending] = sections;
+		assert.equal(result.rc, 0, `实际 ${result.rc}\n${result.out}`);
+		assert.match(result.out, /queued id=self-q-1 session=self-session/);
+		assert.deepEqual(pending.out.split("\n").filter(Boolean), ["self-session/self-q-1.json"]);
 	});
 });

@@ -863,6 +863,9 @@ function main(argv) {
 	}
 	if (!targets.length) {
 		if (skippedSelf) {
+			// 显式 --queue-if-offline 的自动化写方（如完成通知 watcher 的进程树误判）即便只命中「自己」
+			// 也应落 pending 等读侧下一拍认领，而不是 exit 3 静默丢件；人工自投仍按旧口径拒绝。
+			if (opts.queueIfOffline && opts.sessionId != null) return queueOffline(opts, text);
 			console.error("mailbox-send: 只命中本会话自己（已跳过）—— 目标应是别的会话；确实要自投加 --include-self。");
 			return EXIT.precondition;
 		}

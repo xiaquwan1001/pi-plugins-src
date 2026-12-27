@@ -77,7 +77,7 @@ pi-peer-agent --list --json
   - `exit`：名册里消失或 pid 已退出（含 `session_shutdown` / `-p` 跑完退出）；
   - `error`：会话文件尾最后一个 assistant 消息的 `stopReason` 是 `error`/`aborted`。
 - 投递：经 `mailbox-send --session-id <target> --from pi-peer-agent --id peer-agent:done:<child>:<target>
-  --pin --follow-up --queue-if-offline <正文>`。目标离线时由 `--queue-if-offline` 落 pending（状态记 `sent` 且
+  --pin --follow-up --queue-if-offline --include-self <正文>`。目标离线时由 `--queue-if-offline` 落 pending（状态记 `sent` 且
   `delivery.queued:true`，audit 记 `notify_deferred`）。正文固定字段：`goal` / `session` / `cwd` / `elapsed` /
   `ended` / `lastReport: last_report(session="<child>")` 指针，追踪到 `sessionFile` 时附 `sessionFile:`。
 - 恰一次：状态机 `pending → watching → sending → sent|failed|expired` + watcher 文件锁；同一 `sessionId`

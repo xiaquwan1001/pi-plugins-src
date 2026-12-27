@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.1 — 2026-12-27（自投闸 + `--queue-if-offline`：不再静默丢件）
+
+- `bin/mailbox-send`：身份选择器只命中「本会话自己」且被防自投跳过时，若同时显式给了
+  `--queue-if-offline`（自动化写方，按 `--session-id` 精确寻址），改为落 `pending/<sessionId>/`
+  等读侧下一拍认领，而不是 exit 3 直接丢件；没给该选项的人工自投仍按旧口径拒绝（exit 3 + 提示加 `--include-self`）。
+- 用例：`test/self-send.test.mjs` 新增该路径断言（5 条用例，全包通过）。
+
 ## 0.18.0 — 2026-12-26（`mailbox-send --expires-at <ISO>`）
 
 - `bin/mailbox-send` 新增 `--expires-at <ISO>`：校验为合法 ISO 8601 日期时间（非法值 exit 2 + 明确报错），并透传到底层

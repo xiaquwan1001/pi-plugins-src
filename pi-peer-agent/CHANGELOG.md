@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.10.1 — 2026-12-27（完成通知显式 `--include-self`，修防自投误判丢件）
+
+- `src/completion.mjs` 的 `sendCompletionNotification()` 调用 `mailbox-send` 时显式加 `--include-self`：
+  notify watcher 是派发会话 pi 进程的 detached 子进程，`mailbox-send` 的 `owningPiPid()` 会把派发会话
+  （= 通知目标）认成「本会话自己」而触发防自投闸（exit 3，且该分支不走 `--queue-if-offline`），完成通知静默丢件
+  （现场 3 条 `notify_failed` 记录：`de5066bc`/`45588c78`/`d27dfe9e`）。点名机器通知不是人工自投，该闸不适用。
+- 用例 74 不变（正路 e2e 断言补 `--include-self`）。
+
 ## 0.10.0 — 2026-12-26（首轮 kickoff 统一为文件指针，与 handoff 共用 kit 原语）
 
 - 新会话首轮不再把 brief 全文预注入：`spawn()` 在 hub 探测通过后先归档全文到

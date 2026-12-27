@@ -341,6 +341,10 @@ export function sendCompletionNotification(record, completion, opts = {}) {
 		"--pin",
 		"--follow-up",
 		"--queue-if-offline",
+		// 机器通知点名投给 targetSession：watcher 是派发会话 pi 进程的 detached 子进程，
+		// mailbox-send 的 owningPiPid() 会把派发会话当成「本会话」而误触防自投闸（exit 3，
+		// 且该分支不走 --queue-if-offline，通知直接丢）。这里显式声明这不是人工自投。
+		"--include-self",
 		text,
 	];
 	let r;
