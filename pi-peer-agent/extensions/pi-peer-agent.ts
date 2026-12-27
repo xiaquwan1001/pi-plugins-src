@@ -135,9 +135,11 @@ export default function (pi: ExtensionAPI) {
 		name: "spawn_peer_session",
 		label: "Spawn Peer Session",
 		description:
-			"Pull one peer Pi session (a separate process, visible to `pi --resume` / hub attach) and post the brief as " +
-			"its first user message. Use it when a project has no agent to receive a mailbox message, or the work should " +
-			"continue in its own session. Transport is the hub's `POST /v1/handoff` only (fails explicitly if unreachable). " +
+			"Pull one peer Pi session (a separate process, visible to `pi --resume` / hub attach) and kick it off with " +
+			"a file pointer: the brief is archived to disk and the new session's first message carries only the path " +
+			"(read it first, then plan) — not the brief text injected into its first-round tokens. Use it when a project " +
+			"has no agent to receive a mailbox message, or the work should continue in its own session. Transport is the " +
+			"hub's sessions API (with legacy /v1/handoff fallback; fails explicitly if unreachable). " +
 			`The brief is self-contained (${MIN_BRIEF_CHARS} chars min, ≤32 KiB); the new session cannot see this ` +
 			"conversation and cannot be named or given a model, env or mailbox labels in v1.",
 		parameters: Type.Object({
@@ -146,8 +148,9 @@ export default function (pi: ExtensionAPI) {
 			),
 			kickoff: Type.String({
 				description:
-					"First user message for the new session: self-contained background, absolute paths, the concrete task, " +
-					`and how it is verified (${MIN_BRIEF_CHARS} chars minimum, ≤32 KiB).`,
+					"Self-contained brief for the new session: background, absolute paths, the concrete task, and how it is " +
+					`verified (${MIN_BRIEF_CHARS} chars minimum, ≤32 KiB). It is archived to a file and the new session's first ` +
+					"message is a pointer to that file (not the text itself).",
 			}),
 			goal: Type.Optional(Type.String({ description: "One-line goal (≤200 chars); the hub writes it into the kickoff header and we keep it in the audit." })),
 			source: Type.Optional(

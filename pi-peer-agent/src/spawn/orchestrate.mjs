@@ -1,16 +1,20 @@
 /**
  * spawn/orchestrate.mjs —— spawn 调用编排与落账（判定顺序严格按 PLAN §3；副作用只在最后一步）。
  *
- * v1 的传输面只有 `POST /v1/handoff`（PLAN §4）：**一次调用**建会话 + 投 brief，幂等归 hub。
+ * v1 的传输面只有 `POST /v1/handoff`（PLAN §4）：**一次调用**建会话 + 投 kickoff，幂等归 hub。
+ * 首轮 kickoff 与 `pi-agent-handoff` 统一为**文件指针**：brief 全文归档到 `state/session-spawn/briefs/`，
+ * 投给 hub/复用会话的只是路径指针（远端 hub 或写盘失败才退回全文）。
  * 本包不拼 kickoff 标签、不注入子进程 env、不建第二张幂等表 —— 这三件事都是 P2（PLAN §10）。
  */
 import { resolveAllowFile } from "./allow.mjs";
 import { gatherFacts } from "./facts.mjs";
 import { notifyPeers } from "./notify.mjs";
 import { transports } from "./transports.mjs";
+import { HUB_MIN_BRIEF_CHARS } from "../transports/hub.mjs";
 import { V1_UNSUPPORTED_MESSAGE, evaluateSpawn, kickoffText, unsupportedInput } from "../policy.mjs";
 import { appendAudit, deliverViaMailboxSend, recordSpawn } from "../state.mjs";
 import { normalizeNotifyInput, scheduleCompletionWatch } from "../completion.mjs";
+import { prepareSpawnKickoff, removeKickoffBrief } from "../kickoff.mjs";
 
 /**
  * @typedef {{
@@ -81,8 +85,10 @@ export async function spawn(input, deps = {}) {
 	if (verdict.ok === false) {
 		return { ok: false, reason: verdict.reason, message: verdict.message, retryable: false };
 	}
-	// v1 的 brief = 调用方原文（头由 hub 拼，PLAN §2.4）。
+	// v1 的 brief = 调用方原文（头由 hub 拼，PLAN §2.4）。首轮 prompt 统一走文件指针：
+	// 全文先归档到 `<stateRoot>/briefs/`，投给 hub/复用会话的只是路径指针（见 `../kickoff.mjs`）。
 	const brief = kickoffText({ kickoff: facts.kickoff });
+	const owner = facts.from || facts.parentSession || "peer";
 
 	// dry-run：只回决策，不探测传输、不建会话、不写盘。
 	if (input.dryRun === true) {
@@ -96,18 +102,30 @@ export async function spawn(input, deps = {}) {
 		};
 	}
 
-	// 复用闸：不建会话，把 brief 投给该 cwd 已有的活会话（PLAN §3-4）。
+	// 复用闸：不建会话，把 brief 的**文件指针**投给该 cwd 已有的活会话（PLAN §3-4）。
 	if (verdict.plan === "reuse") {
 		const peer = verdict.peer ?? {};
 		const pid = Number(peer.pid);
+		const prepared = prepareSpawnKickoff({
+			brief,
+			goal: facts.goal,
+			cwd: facts.cwdReal,
+			owner,
+			source: facts.source,
+			env: resolved.env,
+			now: resolved.now,
+			hub: false,
+		});
 		// 只经 mailbox-send（mailbox 根的唯一写者是 pi-mailbox）。
 		const delivered = deliverViaMailboxSend({
-			text: brief,
+			text: prepared.body,
 			pid,
 			sessionId: typeof peer.sessionId === "string" ? peer.sessionId : undefined,
 			env: resolved.env,
 		});
 		if (delivered.ok !== true) {
+			// 还没投出任何东西：删掉刚归档的 brief（失败路径零写盘）；既有归档不误删。
+			if (prepared.created) removeKickoffBrief(prepared.briefFile, 2);
 			return { ok: false, reason: delivered.reason, message: delivered.message, retryable: false };
 		}
 		const sessionId = typeof peer.sessionId === "string" ? peer.sessionId : "";
@@ -128,6 +146,10 @@ export async function spawn(input, deps = {}) {
 				reused: true,
 				dedupe: false,
 				kickoff: "delivered",
+				kickoffMode: prepared.mode,
+				...(prepared.briefFile ? { briefFile: prepared.briefFile } : {}),
+				briefBytes: prepared.briefBytes,
+				kickoffBytes: Buffer.byteLength(prepared.body, "utf8"),
 				...(reusedNotify ? { notifyScheduled: false, notifyReason: "reused" } : {}),
 				ms: Date.now() - startedAt,
 				rc: 0,
@@ -142,6 +164,8 @@ export async function spawn(input, deps = {}) {
 			reused: true,
 			dedupe: false,
 			kickoff: "delivered",
+			kickoffMode: prepared.mode,
+			...(prepared.briefFile ? { briefFile: prepared.briefFile } : {}),
 			pid,
 			...(reusedNotify ? { notify: reusedNotify } : {}),
 			depth: facts.depth,
@@ -161,9 +185,30 @@ export async function spawn(input, deps = {}) {
 		};
 	}
 
+	// 原始 brief 的 hub 契约下限（40 字符）：指针正文本身够长，不能拿它替原始 brief 过闸。
+	if (facts.kickoff.trim().length < HUB_MIN_BRIEF_CHARS) {
+		return {
+			ok: false,
+			reason: "invalid_input",
+			message:
+				`brief is shorter than the hub handoff contract minimum (${facts.kickoff.trim().length} < ${HUB_MIN_BRIEF_CHARS} chars); ` +
+				"write the brief long enough — see PLAN §2.4",
+			retryable: false,
+		};
+	}
+	const prepared = prepareSpawnKickoff({
+		brief,
+		goal: facts.goal,
+		cwd: facts.cwdReal,
+		owner,
+		source: facts.source,
+		env: resolved.env,
+		now: resolved.now,
+		hub: true,
+	});
 	const outcome = await resolved.transport.spawn({
 		cwd: facts.cwdReal,
-		brief,
+		brief: prepared.body,
 		goal: facts.goal,
 		source: facts.source,
 		from: facts.from || undefined,
@@ -230,7 +275,10 @@ export async function spawn(input, deps = {}) {
 			reused: false,
 			dedupe: outcome.dedupe === true,
 			...(outcome.lineage ? { lineage: outcome.lineage } : {}),
-			kickoffBytes: facts.kickoffBytes,
+			kickoffMode: prepared.mode,
+			...(prepared.briefFile ? { briefFile: prepared.briefFile } : {}),
+			briefBytes: prepared.briefBytes,
+			kickoffBytes: Buffer.byteLength(prepared.body, "utf8"),
 			...(outcome.pid ? { pid: outcome.pid } : {}),
 			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
 			...(notifyResult ? { notify: notifyResult } : {}),
@@ -254,6 +302,10 @@ export async function spawn(input, deps = {}) {
 			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
 			...(notifyResult ? { notifyScheduled: notifyResult.scheduled === true, notifyTarget: notifyResult.targetSession } : {}),
 			kickoff: outcome.kickoff,
+			kickoffMode: prepared.mode,
+			...(prepared.briefFile ? { briefFile: prepared.briefFile } : {}),
+			briefBytes: prepared.briefBytes,
+			kickoffBytes: Buffer.byteLength(prepared.body, "utf8"),
 			ms: Date.now() - startedAt,
 			rc: 0,
 			reason: null,
@@ -268,6 +320,8 @@ export async function spawn(input, deps = {}) {
 		reused: false,
 		dedupe: outcome.dedupe === true,
 		kickoff: outcome.kickoff,
+		kickoffMode: prepared.mode,
+		...(prepared.briefFile ? { briefFile: prepared.briefFile } : {}),
 		...(outcome.pid ? { pid: outcome.pid } : {}),
 		...(peersNotified > 0 ? { peersNotified } : {}),
 		...(notifyResult ? { notify: notifyResult } : {}),

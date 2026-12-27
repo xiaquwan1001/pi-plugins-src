@@ -165,8 +165,9 @@ const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会�
   pi-peer-agent --list [--json]
 退出码：0 成功 / 2 用法 / 3 前置不满足（白名单·配额·深度）/ 4 环境不可用（hub 不可达·hub 太老·internal）
 注：--notify-on-done 开启编排完成通知（目标缺省用 --parent-session；目标离线经 mailbox-send --queue-if-offline 排队）；
-    brief 至少 40 字符（hub 契约）；幂等归 hub（10 min）；--name/--model/--boot/--role/--labels/--work-scope
-    是 v1 不支持（hub handoff 无此通道），见 PLAN §10 P2；停止/清理会话不归本命令。`;
+    brief 全文归档成文件，新会话首轮只收到文件指针（远端 hub 退回全文）；brief 至少 40 字符（hub 契约）；
+    幂等归 hub（10 min）；--name/--model/--boot/--role/--labels/--work-scope 是 v1 不支持（hub handoff 无此通道），
+    见 PLAN §10 P2；停止/清理会话不归本命令。`;
 
 /**
  * @param {Record<string, any>} result

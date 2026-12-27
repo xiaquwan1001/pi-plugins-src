@@ -45,7 +45,13 @@ test("A1 正路：一次 POST /v1/handoff（201）⇒ ok/transport/kickoff + led
 		);
 		const posted = hub.requests.at(-1);
 		assert.equal(posted.body.cwd, cwd);
-		assert.equal(posted.body.brief, brief, "brief 是调用方原文（头由 hub 拼）");
+		assert.match(posted.body.brief, /^【交接进度文件】/, "首轮 body 是文件指针（头由 hub 拼）");
+		assert.equal(posted.body.brief.includes(brief), false, "brief 正文不预注入首轮 token");
+		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		assert.ok(pointer && fs.existsSync(pointer), "指针必须指向真的文件");
+		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief), "全文落盘");
+		assert.equal(result.briefFile, pointer);
+		assert.equal(result.kickoffMode, "pointer");
 		assert.equal(posted.body.goal, "ship it");
 		assert.equal(posted.body.kind, "tool", "cli ⇒ kind=tool");
 		assert.equal(posted.body.stopOld, false, "v1 从不 abort 别的会话");
@@ -384,7 +390,11 @@ test("通用传输（新路径）：GET /v1/sessions 探活 + POST /v1/sessions 
 		assert.equal(typeof create.body.clientRequestId, "string", "create 带幂等键");
 		const prompt = hub.requests[2];
 		assert.match(prompt.body.text, /^【pi:handoff:kickoff】 # go generic/, "kickoff 文本与旧 hub 同形");
-		assert.ok(prompt.body.text.includes(brief), "brief 原文保留");
+		assert.match(prompt.body.text, /【交接进度文件】/, "首轮正文是文件指针");
+		assert.equal(prompt.body.text.includes(brief), false, "brief 正文不预注入");
+		const pointer = prompt.body.text.match(/^  (.+)$/m)?.[1];
+		assert.ok(pointer && fs.existsSync(pointer), "指针文件在盘上");
+		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief));
 		assert.equal(typeof prompt.body.clientMessageId, "string", "prompt 带幂等键");
 		assert.equal(hub.requests.every((r) => r.auth === "Bearer main-token"), true);
 	} finally {

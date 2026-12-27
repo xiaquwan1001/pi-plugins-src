@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 0.10.0 — 2026-12-26（首轮 kickoff 统一为文件指针，与 handoff 共用 kit 原语）
+
+- 新会话首轮不再把 brief 全文预注入：`spawn()` 在 hub 探测通过后先归档全文到
+  `<agentDir>/state/session-spawn/briefs/<sha256前12>-<owner前8>.md`，交给 hub 的 `brief` / prompt 只是
+  `【交接进度文件】… <绝对路径>` 指针正文（`pi-plugin-kit@0.6.18` 的 `prepareKickoff` / `kickoffPointerBody`）。
+- hub 端点不在本机或写盘失败 ⇒ 自动退回全文（与 handoff 同一退化口径）；原始 brief 的 40 字符/32 KiB 契约照旧先判。
+- `reuseLive` 复用投递同样改为文件指针；投递失败回滚刚新建的归档，传输前失败零残留不变。
+- 结果/ledger/audit 新增 `kickoffMode` / `briefFile` / `briefBytes` / `kickoffBytes`（成功与复用路径都带）。
+- `pi-plugin-kit` 依赖下限抬到 `^0.6.18`；用例 73→74（新增远端 hub 退回全文用例）；README/tool/CLI 文案同步。
+
 ## 0.8.0 — 2026-12-26（编排完成通知 notifyOnDone）
 
 - 新增 opt-in 编排完成通知：`spawn` / provider 输入 `notifyOnDone:boolean`（默认 `false`）+ `notifySession:string`；CLI `--notify-on-done [--notify-session ID]`；tool/命令 `/spawn` 同名参数。缺省目标：tool/命令取 `sessionIdentity(ctx).sessionId`，provider/CLI 回落 `parentSessionId`；开启但无合法目标 ⇒ `invalid_input`（零请求零写盘）。

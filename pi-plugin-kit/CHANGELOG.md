@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.6.18 — 2026-12-26（kickoff 文件指针原语：handoff / peer-agent 共用）
+
+- 新增 `src/kickoff.mjs` 并在 barrel 导出 7 名（导出 48→55）：`prepareKickoff`、`kickoffBodyFor`、`kickoffPointerBody`、
+  `saveKickoffBrief`、`kickoffBriefPath`、`removeKickoffBrief`、`KICKOFF_POINTER_PREFIX`。
+- 统一两处首轮 kickoff 口径：brief 全文归档为内容寻址 `.md`，新会话首轮只收「文件路径」指针（`【交接进度文件】`），
+  不再把 brief 正文预注入首轮 token；写盘失败/`full` 模式退回全文。`prepareKickoff` 返回 `created` 供失败回滚只删新建件。
+- 消费方：`pi-agent-handoff 0.15.1`（brief 落盘/指针委托本包，行为不变）、`pi-peer-agent 0.10.0`（首轮与复用投递改指针）。
+- 新增 `test/kickoff.test.mjs`（4 例），用例 88→92。
+
 ## 0.6.17 — 2026-12-24（新增 audit 原语，解耦 pi-bash-timeout）
 
 - 新增 `src/audit.mjs` 并在 barrel 导出 `audit` / `auditPath` / `auditRoot`（导出 45→48 名）：审计写 `<agentDir>/state/auto/audit.log`（`PI_AUTO_AGENT_STATE` 可覆盖根），JSONL + 唯一名轮转，仍无模块级状态。

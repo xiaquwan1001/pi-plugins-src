@@ -7,10 +7,7 @@
  * 归档只是**审计/复现**用的：交接真正依赖的是内存里的 brief（`Pending`），所以这里写不进去只返回
  * `undefined`，不阻断交接。
  */
-import fs from "node:fs";
-import path from "node:path";
-
-import { notifyTag, sha256Hex } from "pi-plugin-kit";
+import { kickoffBodyFor, kickoffPointerBody, notifyTag, saveKickoffBrief } from "pi-plugin-kit";
 
 /**
  * brief 长度下限的唯一判据：`session_handoff`（tool）与 `/handoff-new`（命令，pi-auto 也会直接派发）都调它。
@@ -51,11 +48,7 @@ const POINTER_HINT =
  * 一旦把目标也列出来，新会话就会跳过规划直接照着干（`kickoffMode:"pointer"` 要解决的正是这个）。
  */
 export function pointerBody(briefFile: string, briefBytes?: number): string {
-	const size = briefBytes && briefBytes > 0 ? `（约 ${(briefBytes / 1024).toFixed(1)} KiB）` : "";
-	return [
-		`【交接进度文件】上一个会话把这次的背景、已定方案、待办、坑与验收写在这里${size}：`,
-		`  ${briefFile}`,
-	].join("\n");
+	return kickoffPointerBody(briefFile, briefBytes);
 }
 
 /** 指针模式的 kickoff 消息：来源标签 + `# goal` 标题 + `pointerBody` + 尾巴。 */
@@ -75,9 +68,9 @@ export function kickoffFor(input: {
 	goal?: string;
 	briefFile?: string;
 }): { text: string; mode: "pointer" | "full" } {
-	if (input.mode === "pointer" && input.briefFile) {
-		const body = pointerBody(input.briefFile, Buffer.byteLength(input.brief, "utf8"));
-		return { text: buildPointerKickoff(body, input.goal), mode: "pointer" };
+	const planned = kickoffBodyFor({ mode: input.mode, brief: input.brief, briefFile: input.briefFile });
+	if (planned.mode === "pointer") {
+		return { text: buildPointerKickoff(planned.body, input.goal), mode: "pointer" };
 	}
 	return { text: buildKickoff(input.brief, input.goal), mode: "full" };
 }
@@ -104,25 +97,8 @@ export function buildKickoff(brief: string, goal?: string): string {
 export function saveBrief(
 	briefDir: string,
 	brief: string,
-	meta: { sessionId: string; sessionFile?: string; cwd: string; goal?: string },
+	meta: { sessionId: string; sessionFile?: string; cwd: string; goal?: string; source?: string },
 	now: Date = new Date(),
 ): string | undefined {
-	try {
-		fs.mkdirSync(briefDir, { recursive: true });
-		const digest = sha256Hex(brief).slice(0, 12);
-		const file = path.join(briefDir, `${digest}-${meta.sessionId.slice(0, 8)}.md`);
-		const header = [
-			`<!-- handoff ${now.toISOString()} -->`,
-			`from-session: ${meta.sessionId}`,
-			`from-file: ${meta.sessionFile ?? "-"}`,
-			`cwd: ${meta.cwd}`,
-			meta.goal ? `goal: ${meta.goal}` : "",
-			"",
-			"",
-		].join("\n");
-		fs.writeFileSync(file, header + brief + "\n");
-		return file;
-	} catch {
-		return undefined;
-	}
+	return saveKickoffBrief(briefDir, brief, meta, now);
 }

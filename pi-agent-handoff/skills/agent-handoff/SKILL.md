@@ -75,6 +75,7 @@ If it does not fit, write the long form to a file and pass the path. Limits: `mi
 `agent-handoff.json` `kickoffMode` decides the first message:
 
 - `"pointer"` (default): the brief's absolute path only. Nothing from the brief body is copied into it.
+  (Shared with `pi-peer-agent`'s spawn kickoff via `pi-plugin-kit`; both deliver a file pointer, never a pre-injected brief.)
 - `"full"`: the brief verbatim as the first message (the 0.10.x behaviour).
 
 So do **not** compress the brief to keep the kickoff short — the kickoff is short by construction.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.1 — 2026-12-26（brief 落盘/指针原语迁 pi-plugin-kit，与 peer-agent 统一）
+
+- `src/brief.ts` 的 `saveBrief` / `pointerBody` / `kickoffFor` 改为委托 `pi-plugin-kit@0.6.18` 的
+  `saveKickoffBrief` / `kickoffPointerBody` / `kickoffBodyFor`；对外导出名与行为（pointer/full、写失败退回全文）不变。
+- 指针正文措辞统一为「本次任务的背景、已定方案、待办、坑与验收写在这里」（去掉「上一个会话」限定，兼容 peer spawn）。
+- `pi-plugin-kit` 依赖下限抬到 `^0.6.18`；用例 160（+6 skip）不变。
+
 ## 0.15.0 — 2026-12-26（T9：hub provider 走通用 sessions API + 血缘只读 + 旧 `/v1/handoff` 回退）
 
 - 主传输改为通用 API：`hubCapability` 优先 `GET /v1/sessions?limit=1`（元数据缺失回退冻结默认 40/32768）；

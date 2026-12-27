@@ -33,7 +33,7 @@ function makeCwd(root) {
 	return fs.realpathSync(dir);
 }
 
-test("CLI 正路：--json 只有一行 JSON，退出 0，brief/from 原样进 body", async () => {
+test("CLI 正路：--json 只有一行 JSON，退出 0，body 收到文件指针、全文落盘", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();
 	try {
@@ -51,7 +51,13 @@ test("CLI 正路：--json 只有一行 JSON，退出 0，brief/from 原样进 bo
 		assert.equal(result.sessionId, "sess-1");
 
 		const posted = hub.requests.find((request) => request.method === "POST");
-		assert.equal(posted.body.brief, brief);
+		assert.match(posted.body.brief, /^【交接进度文件】/, "首轮 prompt 是文件指针，不是预注入全文");
+		assert.equal(posted.body.brief.includes(brief), false, "brief 正文不进首轮 token");
+		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		assert.ok(pointer && fs.existsSync(pointer), "指针必须指向真的文件");
+		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief), "全文在盘上");
+		assert.equal(result.briefFile, pointer);
+		assert.equal(result.kickoffMode, "pointer");
 		assert.equal(posted.body.from, "parent-7");
 		assert.equal(posted.body.kind, "tool");
 	} finally {
@@ -207,7 +213,7 @@ test("CLI --capability / --list：只读 JSON，exit 0", async () => {
 	}
 });
 
-test("CLI --kickoff-file：文件内容原样进 body.brief", async () => {
+test("CLI --kickoff-file：内容归档成文件，body.brief 发指针", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();
 	try {
@@ -219,7 +225,10 @@ test("CLI --kickoff-file：文件内容原样进 body.brief", async () => {
 		const run = await runCli(["--cwd", cwd, "--kickoff-file", file, "--json"], env);
 		assert.equal(run.code, 0, run.stderr);
 		const posted = hub.requests.find((request) => request.method === "POST");
-		assert.equal(posted.body.brief, content);
+		assert.match(posted.body.brief, /^【交接进度文件】/);
+		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		assert.ok(pointer && fs.existsSync(pointer));
+		assert.ok(fs.readFileSync(pointer, "utf8").includes(content));
 		assert.equal(posted.body.goal, undefined);
 	} finally {
 		await hub.close();

@@ -1,5 +1,6 @@
-// brief 形状（PLAN §2.4 / §7 A11）：v1 的 kickoff **就是调用方给的原文**，
-// `【pi:handoff:kickoff】 # <goal>` 头由 hub 自己拼。本包不拼任何标签 —— 逐字断言 body.brief。
+// brief 形状（PLAN §2.4 / §7 A11 的统一文件指针口径）：
+// 调用方给的 brief 全文归档成文件，body.brief 收到的是文件指针；`【pi:handoff:kickoff】 # <goal>`
+// 头仍由 hub 自己拼（本包不拼标签）。与 pi-agent-handoff 共用 pi-plugin-kit 的 prepareKickoff。
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,7 +23,7 @@ test("kickoffText 原样返回 brief（不拼标签、不拼工作域）", () =>
 	assert.equal(kickoffText({}), "");
 });
 
-test("A11 brief 原样进 body：没有本地标签，goal 只走 body.goal", async () => {
+test("A11 首轮 body 是文件指针：brief 全文落盘、正文不进 body，goal 只走 body.goal", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();
 	try {
@@ -33,7 +34,14 @@ test("A11 brief 原样进 body：没有本地标签，goal 只走 body.goal", as
 		assert.equal(result.ok, true);
 
 		const posted = hub.requests.find((request) => request.method === "POST");
-		assert.equal(posted.body.brief, brief, "逐字原文");
+		assert.match(posted.body.brief, /^【交接进度文件】/);
+		assert.equal(posted.body.brief.includes(brief), false, "brief 正文不预注入首轮 token");
+		assert.equal(posted.body.brief.includes("npm test -w pi-mailbox"), false, "验收/待办也不抄进指针");
+		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		assert.ok(pointer && fs.existsSync(pointer), "指针必须指向真的文件");
+		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief), "全文一个字不少地落在盘上");
+		assert.equal(result.briefFile, pointer);
+		assert.equal(result.kickoffMode, "pointer");
 		assert.equal(
 			posted.body.brief.includes("【pi:session-spawn"),
 			false,
@@ -44,6 +52,36 @@ test("A11 brief 原样进 body：没有本地标签，goal 只走 body.goal", as
 		assert.equal(posted.body.brief.includes("[--- 工作域"), false);
 	} finally {
 		await hub.close();
+		iso.cleanup();
+	}
+});
+
+test("远端 hub 退回全文（本地文件路径对面读不到），与 handoff 退化口径一致", async () => {
+	const iso = makeIsolation();
+	try {
+		const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+		const brief = longBrief("remote hub");
+		const seen = [];
+		const baseFetch = async (url, init) => {
+			seen.push({ url, init });
+			if (String(url).endsWith("/v1/sessions")) {
+				return { ok: true, status: 201, text: async () => JSON.stringify({ session: { id: "sess-r" } }) };
+			}
+			if (String(url).endsWith("/v1/sessions/sess-r/prompt")) {
+				return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+			}
+			return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: [] }) };
+		};
+		const env = { ...iso.env, PI_HUB_URL: endpoint.url, PI_HUB_TOKEN: "t" };
+		const result = await spawn({ cwd: makeCwd(iso.root), kickoff: brief, source: "cli" }, { env, fetchImpl: baseFetch });
+		assert.equal(result.ok, true, JSON.stringify(result));
+		assert.equal(result.kickoffMode, "full");
+		const prompt = seen.find((r) => String(r.url).includes("/prompt"));
+		assert.ok(prompt, "必须投 prompt");
+		const body = JSON.parse(String(prompt.init.body));
+		assert.ok(body.text.includes(brief), "远端 hub 发全文，指针路径对面读不到");
+		assert.ok(result.briefFile, "full 模式也归档审计");
+	} finally {
 		iso.cleanup();
 	}
 });

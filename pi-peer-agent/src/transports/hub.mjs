@@ -184,7 +184,8 @@ export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (f
  * 一次 `POST /v1/handoff`（建会话 + 投 kickoff；幂等归 hub）。
  *
  * 请求体是 hub 冻结面：`{cwd, brief, goal?, kind, stopOld:false, from?}`。
- * `brief` 就是调用方给的 **原文**（PLAN §2.4：头 `【pi:handoff:kickoff】 # <goal>` 由 hub 自己拼）。
+ * `brief` 是**要投给新会话的 kickoff 正文**（默认是文件指针；远端 hub 退化时是全文）。
+ * 头 `【pi:handoff:kickoff】 # <goal>` 仍由 hub 自己拼。
  * `from` 只在调用方显式给时带（hub 用它当幂等键的一部分；桌面 TUI 会话没在 hub 注册，
  * 给了只会 `404 from_not_found`）。
  *

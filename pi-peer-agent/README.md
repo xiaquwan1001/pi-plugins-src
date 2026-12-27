@@ -107,7 +107,11 @@ hub 自己建会话、投 brief、做 10 min 幂等、可选停旧会话；本�
 - **幂等完全归 hub**（`(from, sha256(brief))` 10 min，进程内表，重启失效）。本包**不建第二张表**：
   本地 ledger 只给 `--list` 与配额读数用，命中它不能当成功凭证。
 - **brief 至少 40 字符**、至多 32 KiB（hub 契约）。短于 40 字符 ⇒ `invalid_input`，不偷偷 padding。
-- `【pi:handoff:kickoff】 # <goal>` 这个头**由 hub 拼**：本包传的是 brief **原文**，不拼标签、不拼工作域。
+- **首轮 kickoff 统一为文件指针**（与 `pi-agent-handoff` 共用 `pi-plugin-kit` 的 `prepareKickoff`）：
+  brief 全文归档到 `<agentDir>/state/session-spawn/briefs/<sha256前12>-<owner前8>.md`，投给 hub / 复用会话的
+  只是「文件在哪」的指针正文（首个 `【交接进度文件】` 行 + 绝对路径），不再把 brief 预注入新会话首轮 token。
+  写盘失败或 hub 端点不在本机（对面读不到该路径）时退回全文；`--kickoff-file` 的内容同样先归档再发指针。
+- `【pi:handoff:kickoff】 # <goal>` 这个头**由 hub 拼**：本包不拼标签、不拼工作域。
 
 ## v1 明确**没有**的能力（别当成漏了，这是冻结口径）
 
@@ -130,9 +134,10 @@ hub 自己建会话、投 brief、做 10 min 幂等、可选停旧会话；本�
    depth = `max(env 继承, 显式 --depth) + 1` ≤ `PI_SPAWN_MAX_DEPTH`（默认 0 = 不限制）。
 2. **来源闸**：无值守来源（`mailbox`/`auto`/`handoff`）要 `--allow` 或该 realpath 在 handoff-watch 的
    `allow.json` 里 `enabled`（缺文件 = 全关，fail-closed）；`tool`/`cli` 默认放行。
-3. **复用闸**：`reuseLive:true` 且该 cwd 有**不忙**的活会话 ⇒ 经 `mailbox-send --pid <pid>` 把 brief
-   **原文**投给它（mailbox 根的唯一写者是 pi-mailbox，本包不写 inbox），返回 `reused:true,
-   kickoff:"delivered"`（不建会话）。CLI 缺失/失败 ⇒ `mailbox_missing`/`mailbox_failed`，**不**退化成新建。
+3. **复用闸**：`reuseLive:true` 且该 cwd 有**不忙**的活会话 ⇒ 先把 brief 归档成文件，再经
+   `mailbox-send --pid <pid>` 把**文件指针**投给它（mailbox 根的唯一写者是 pi-mailbox，本包不写 inbox），
+   返回 `reused:true, kickoff:"delivered"`（不建会话）。CLI 缺失/失败 ⇒ `mailbox_missing`/`mailbox_failed`，
+   **不**退化成新建（且回滚刚写的归档文件，失败路径零残留）。
 4. **配额闸**：同 cwd 活 peer ≥ `PI_SPAWN_MAX_PEERS_PER_CWD`（默认 0 = 不限制）⇒ `too_many_peer`；
    本小时全局 spawn ≥ `PI_SPAWN_MAX_PER_HOUR`（默认 0 = 不限制）⇒ `quota`。
 5. **传输闸**：hub 可达 ⇒ 一次 `POST /v1/handoff`；不可达 ⇒ `hub_unreachable` / `hub_too_old`。
@@ -184,7 +189,8 @@ depth 只在真的 spawn 一次时 +1。
 
 ```jsonc
 { "ok": true, "sessionId": "…", "transport": "hub", "reused": false, "dedupe": false,
-  "kickoff": "posted", "pid": 1234, "url": "…", "depth": 1, "peersNotified": 1,
+  "kickoff": "posted", "kickoffMode": "pointer", "briefFile": "…/state/session-spawn/briefs/…md",
+  "pid": 1234, "url": "…", "depth": 1, "peersNotified": 1,
   "notify": { "enabled": true, "scheduled": true, "targetSession": "parent-id" } }
 // peersNotified 只在 >0 时出现（需显式 PI_SESSION_SPAWN_PEER_NOTICE=on；给几个同 cwd 的先起会话落了加入通报）
 // notify 只在显式 notifyOnDone:true 时出现；复用路径为 {enabled:true,scheduled:false,targetSession,reason:"reused"}
@@ -221,7 +227,7 @@ interface SpawnProvider {
 
 ## 输入 / 输出
 
-`SpawnInput` 的必填只有 `cwd` 与 `kickoff`（brief 原文）；可选 `goal`、`source`、`reuseLive`、`allow`、
+`SpawnInput` 的必填只有 `cwd` 与 `kickoff`（brief 原文，内部归档后发指针）；可选 `goal`、`source`、`reuseLive`、`allow`、
 `dryRun`、`notifyOnDone` / `notifySession`，以及 provenance 的 `depth` / `parentGoal` / `parentSessionId` / `from`。
 `depth` **不是**「子会话深度」：它是调用链当前深度，服务 +1 后判上限。
 
@@ -253,8 +259,11 @@ interface SpawnProvider {
 
 ```
 state/session-spawn/
+  briefs/<sha256前12>-<owner前8>.md  # kickoff 全文归档（首轮只发该文件指针；内容寻址，失败回滚会删本次新建件）
   spawns/<sessionId>.json   # ledger：cwd/at/source/goal/depth/parentGoal/parentSession/transport/kickoff
-  audit.log                 # JSONL：ts source cwd goal depth parentGoal parentSession transport sessionId reused dedupe kickoff ms rc reason
+                            #         + kickoffMode/briefFile/briefBytes/kickoffBytes
+  audit.log                 # JSONL：ts source cwd goal depth parentGoal parentSession transport sessionId reused dedupe
+                            #         kickoff kickoffMode/briefFile/briefBytes/kickoffBytes ms rc reason
                             #         + kind:"notify" 事件（notify_sent / notify_deferred / notify_failed / notify_schedule_failed / notify_expired）
   peer-notices/<pid>/*.json # 后来者通报（仅 PI_SESSION_SPAWN_PEER_NOTICE 开启时写）：一次性件（读完即删，存活 10 min）
   notify/<sessionId>.json   # 完成通知状态机（仅 notifyOnDone:true 时写；pending/watching/sending/sent/failed/expired）
@@ -280,8 +289,9 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
   CLI 退出码 `0` 成功 / `2` 用法 / `3` 前置不满足 / `4` 环境不可用。`reason` 词表冻结（见上文）。
 - **先诊断（都不产生副作用）**：`pi-peer-agent --capability --json`（只探 hub，给 `available` / `transport` / `reasons` / `limits` / `live`）；
   `--dry-run`（只跑判定链、不探测传输、不写盘）；`--list --json`（账本 + `live` 只读读数）。
-- **零写盘是阴性控制**：失败路径连状态目录都不出现；成功才写 `<agentDir>/state/session-spawn/`
-  （`spawns/<sessionId>.json` 账本、`audit.log` 一行/次；`peer-notices/<pid>/*.json` 仅在通报开关开启时写）。
+- **零写盘是阴性控制**：传输前失败（判定/探活/复用投递失败）连状态目录都不出现（复用失败会回滚刚建的归档）；
+  成功才写 `<agentDir>/state/session-spawn/`（`briefs/*.md`、`spawns/<sessionId>.json` 账本、`audit.log`
+  一行/次；`peer-notices/<pid>/*.json` 仅在通报开关开启时写）。
 - **常见 reason 对应关系**：`hub_unreachable` / `hub_too_old` = hub 不可达或没有 `/v1/handoff`（404/405）；
   `cwd_not_allowed` = 无值守来源没 `--allow` 且 `allow.json` 缺文件（fail-closed 全关）；
   `too_many_peer` / `quota` / `depth_exceeded` = 配额与递归闸；`invalid_input` 含 brief < 40 字符或 > 32 KiB；
@@ -310,5 +320,5 @@ pi install npm:pi-peer-agent
 ## hub 传输（0.9.0+）
 
 主传输走通用 hub API：探活 `GET /v1/sessions?live=1`，建会话+投 kickoff 走 `POST /v1/sessions` →
-`POST /v1/sessions/:id/prompt`（带幂等键，kickoff 文本与旧 handoff 同形）。通用端点不可用
-（403 窄令牌 / 404 / 405 旧 hub）时自动回退旧 `GET/POST /v1/handoff`，错误词表与重试逻辑不变。
+`POST /v1/sessions/:id/prompt`（带幂等键；kickoff 文本与旧 handoff 同形 —— 文件指针也是同一个 `brief` 字段）。
+通用端点不可用（403 窄令牌 / 404 / 405 旧 hub）时自动回退旧 `GET/POST /v1/handoff`，错误词表与重试逻辑不变。

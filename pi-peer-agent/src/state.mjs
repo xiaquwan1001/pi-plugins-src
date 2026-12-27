@@ -72,6 +72,15 @@ export function auditFile(env = process.env) {
 }
 
 /**
+ * kickoff brief 归档目录：`<stateRoot>/briefs/`（内容寻址；首轮 prompt 只发该文件的指针）。
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+export function briefsDir(env = process.env) {
+	return path.join(stateRoot(env), "briefs");
+}
+
+/**
  * 读 ledger（`spawns/<sessionId>.json`）。坏文件跳过；返回按 `at` 升序。
  * @param {Record<string, string | undefined>} [env]
  * @returns {Array<Record<string, any>>}

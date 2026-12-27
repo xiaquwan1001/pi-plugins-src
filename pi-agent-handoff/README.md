@@ -90,7 +90,9 @@ session treats it as a checklist and starts executing — skipping "should I fan
 lanes / verify the premises first?", which is exactly what a fresh context is for. So:
 
 - `kickoffMode:"pointer"` (default) — the brief is persisted in full, and the kickoff message carries
-  its absolute path only (no planning lecture).
+  its absolute path only (no planning lecture). The archive/pointer primitives live in `pi-plugin-kit`
+  (`prepareKickoff` / `kickoffPointerBody`), shared with `pi-peer-agent` so both entry points deliver the
+  same file-pointer first message instead of pre-injecting the brief.
   The audit row records `kickoffMode`, `briefFile`, `kickoffBytes` vs `briefBytes`: "how much was held
   back from the planning step" is a measurement, not a claim.
 - `kickoffMode:"full"` — the whole brief is injected as the first message (the 0.10.x behaviour).

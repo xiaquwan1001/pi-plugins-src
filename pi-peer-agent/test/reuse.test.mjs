@@ -1,6 +1,6 @@
 // A7 复用（PLAN §3-4 / §7 A7）：`reuseLive:true` 且该 cwd 有活会话 ⇒ 不建会话，
-// 把 brief **原文**经 `mailbox-send` 投给该会话（mailbox 根的唯一写者是 pi-mailbox），
-// 返回 reused:true, kickoff:"delivered"。
+// 把 brief **文件指针**经 `mailbox-send` 投给该会话（全文归档在 state/session-spawn/briefs；
+// mailbox 根的唯一写者是 pi-mailbox），返回 reused:true, kickoff:"delivered"。
 //
 // 本文件用 stub `mailbox-send`（`PI_SESSION_SPAWN_MAILBOX_BIN`）断言 argv，不写真实 inbox。
 import assert from "node:assert/strict";
@@ -74,10 +74,18 @@ test("A7 reuseLive：经 mailbox-send 投给活会话，不发建会话请求", 
 		assert.ok(calls[0].includes("--from"));
 		const idAt = calls[0].indexOf("--id");
 		assert.ok(idAt > 0, "复用投递必须带幂等 id");
-		assert.equal(calls[0][idAt + 1], reuseDeliveryId({ sessionId: "live-peer-1", pid: 987654, text: brief }));
+		// stub 按行落 argv：指针正文含换行，最后两行拼回完整正文（--id 的下一项之后）。
+		const deliveredText = calls[0].slice(idAt + 2).join("\n");
+		assert.match(deliveredText, /^【交接进度文件】/, "复用投递同样是文件指针，不是预注入全文");
+		assert.equal(deliveredText.includes(brief), false);
+		const pointer = deliveredText.match(/^  (.+)$/m)?.[1];
+		assert.ok(pointer && fs.existsSync(pointer), "指针文件在盘上");
+		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief));
+		assert.equal(calls[0][idAt + 1], reuseDeliveryId({ sessionId: "live-peer-1", pid: 987654, text: deliveredText }));
 		assert.ok(calls[0][idAt + 1].startsWith("peer-agent:reuse:sid:live-peer-1:"));
-		assert.equal(calls[0].at(-1), brief, "复用投递也是原文，不加本地标签");
+		assert.equal(result.briefFile, pointer);
 		assert.equal(readAudit(env)[0].reused, true);
+		assert.equal(readAudit(env)[0].kickoffMode, "pointer");
 
 		// busy 的会话不是复用目标：没有可复用的 ⇒ 走正常建会话路径。
 		const busy = await spawn(

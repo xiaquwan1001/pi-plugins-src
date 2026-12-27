@@ -82,6 +82,17 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
   - `invalidate()` 清快照与节流时间戳，下次 `get` 必重读。
   - `load` 抛错原样上抛（不吞、不半更新快照）；错误策略由调用方决定。
 
+## kickoff 文件指针原语（handoff / peer-agent 共用）
+
+新会话首轮统一只发**文件索引**（不把 brief 正文预注入首轮 token）：
+
+- `prepareKickoff({mode?, brief, briefDir?, briefFile?, meta?, now?}) → {mode, body, briefFile?, briefBytes, created}`：
+  给了 `briefDir` 就把 brief 全文归档（内容寻址 `<sha256前12>-<owner前8>.md`，头部带来源/时刻）；
+  `mode` 默认 `pointer`，写盘成功返回 `【交接进度文件】…\n  <绝对路径>` 指针正文，`full` 或写失败退回全文。
+  消费方：`pi-agent-handoff`（换会话交棒）与 `pi-peer-agent`（拉起平级会话 / 复用投递）。
+- `kickoffPointerBody(file, bytes?)` / `kickoffBodyFor(...)` / `saveKickoffBrief(...)` / `kickoffBriefPath(...)` /
+  `removeKickoffBrief(file, levels?)` / `KICKOFF_POINTER_PREFIX`：底层分件与失败回滚（只删本次新建的空目录归档）。
+
 ## 两个非工具函数导出
 
 - `mergeBatch(items, opts)`：同批合并 / 同 `dedupeKey` 只留最新 / 批级投递时机（`deliverAs`）的**唯一**实现，
