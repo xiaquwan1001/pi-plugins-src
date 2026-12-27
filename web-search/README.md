@@ -69,8 +69,14 @@ MCP 客户端配置（`command` 只用 `node`，`args` 指向解包后的 `mcp-s
 Keyword search across the configured backends.
 - `query` (string, required)
 - `provider` (`auto` | `firecrawl` | `brave` | `exa` | `tavily` | `brightdata` | `anysearch` | `browser`, default `auto`)
-- `limit` (number, default: no client cap; provider caps apply)
-- `includeContent` (boolean, default true — also return extracted main-content text)
+- `limit` (number, default `8`; provider caps apply)
+- `includeContent` (boolean, default `false` — also return a short query-relevant excerpt per hit; costs more credits/time)
+
+When `includeContent` is on, each hit's page markdown is noise-filtered before it reaches the model (images,
+link walls, boilerplate and cross-hit duplicates removed; selected by query relevance). Per-hit content
+is capped at `maxContentChars` (default `1200`), the whole result at `maxOutputChars` (default `12000`).
+Without `includeContent`, `web_search` returns only title, URL, date and snippet — use `web_fetch` for
+full text of a chosen page.
 
 `auto` tries each configured provider in priority order until one returns results, and reports the attempts that failed. If every backend fails, the error lists each provider's reason (HTTP code + vendor message + a human hint).
 
@@ -170,7 +176,8 @@ enabled). Config file shape:
   "defaultProvider": "auto",
   "timeoutMs": 60000,
   "maxTotalMs": 120000,
-  "maxContentChars": 20000,
+  "maxContentChars": 1200,
+  "maxOutputChars": 12000,
   "providers": {
     "firecrawl":  { "priority": 10 },
     "brightdata": { "zone": "serp_api1" }
@@ -213,7 +220,7 @@ keyring / env / global JSON to an endpoint of its own choosing.
 | `WEBSEARCH_KEYRING` | 未设置 = 启用系统 keyring | `0` / `false` / `off` / `no` 关掉全部 keyring 访问（只剩 `.env` / `process.env` / JSON） |
 | `WEBSEARCH_DEFAULT_PROVIDER` | `auto` | 设成任一后端 id 覆盖默认；删掉回 `auto` |
 | `WEBSEARCH_TIMEOUT_MS` | `60000` | 单次请求超时；空 / 非法 / 非正数回落 60000 |
-| `WEBSEARCH_MAX_CONTENT_CHARS` | `0`（不限制） | 回给模型的正文字符上限；设正数才截断 |
+| `WEBSEARCH_MAX_CONTENT_CHARS` | `1200` | 每个 hit 的正文字符上限（query 相关摘录，先去噪声）；设正数截断 |
 | `BROWSERFETCH_SEARCH_URL` | `https://cn.bing.com/search?q=` | Firefox 后端的搜索入口，换成别的引擎地址；删掉回 cn.bing |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | 未设置 = 直连 | 同时被 `curl` 与注入的 Firefox profile 采纳；清空即直连 |
 
@@ -231,8 +238,9 @@ keyring / env / global JSON to an endpoint of its own choosing.
 | `ANYSEARCH_API_KEY` | 未设置 = 匿名配额（按 IP 限速） | 删掉即回到匿名；`enabled: false` 彻底停用 |
 | —（`browser` 后端） | 无需凭据 | JSON `{"providers": {"browser": {"enabled": false}}}` 彻底禁用 Firefox 后端 |
 
-还有三个只走 JSON、没有环境变量的：`timeoutMs`（默认 `60000`）、`maxTotalMs`（默认 `120000`）与
-`maxContentChars`（默认不限制，设正数才截断）；`maxOutputChars` / `PI_WEBSEARCH_MAX_OUTPUT_CHARS` 同理。
+还有三个只走 JSON、没有环境变量的：`timeoutMs`（默认 `60000`）、`maxTotalMs`（默认 `120000`）、
+`maxContentChars`（默认 `1200`）与 `maxOutputChars`（默认 `12000`，也可用 `PI_WEBSEARCH_MAX_OUTPUT_CHARS`）；
+设 `0` 即取消该上限。
 
 ---
 
