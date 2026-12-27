@@ -4,7 +4,7 @@
 
 ## 生态全貌：先装 `pi-plugins-ecosystem`
 
-本仓一共 **29 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
+本仓一共 **28 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
 
 ```bash
 pi install npm:pi-plugins-ecosystem
@@ -14,7 +14,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 ```
 
 - **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`、`pi-pool-signal`、`pi-bash-timeout-guard`、`pi-sudo-gate`
-- **可选（要先有外部服务）**：`pi-project-rules`、`pi-peer-agent`、`pi-taskboard`、`pi-hub-live-relay`、`pi-last-report`
+- **可选（要先有外部服务）**：`pi-project-rules`、`pi-peer-agent`、`pi-taskboard`、`pi-last-report`
 - **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-source-gate`、`pi-notify-core`、`pi-auto-core`、`pi-auto-lease`、`pi-auto-boot`、`pi-bash-guard`、`pi-session-registry`、`pi-plugin-kit`
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
@@ -50,7 +50,6 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-sudo-gate` | `pi-sudo-gate` | 插件侧 sudo 审批门（替代 hub 侧 Unix socket sudo bridge）：两步 ctx.ui.confirm 准入 + ctx.ui.input 取密码（additive masked/sensitive 待 hub ui_request），不建 socket；拒绝/取消/超时/非 TLS 非本机 403 一律 fail-closed… |
 | `pi-project-rules` | `pi-project-rules` | 项目自注册规则（.pi/rules/registry.json + 准则文档）：确定性校验/漂移门禁 + tool_call 阅读引导/单次人工确认/规则面写保护；不抗同 uid 蓄意绕过；用例 25 |
 | `pi-pool-signal` | `pi-pool-signal` | 只读模型池网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 pool_signal… |
-| `pi-hub-live-relay` | `pi-hub-live-relay` | 桌面 TUI 会话 attach 实时流 relay 薄扩展：监听 pi 扩展事件并按 normalizeEvent 口径维护 (turnIndex,messageIndex,blockIndex)… |
 | `pi-last-report` | `pi-last-report` | 只读插件（deferred 工具 last_report，无 CLI/库出口）：从别的 pi 会话 JSONL 取活跃分支最后一条正式汇报正文（stopReason=stop 且非空 text 块… |
 
 装任意一个：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。

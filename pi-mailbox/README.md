@@ -293,7 +293,7 @@ npm test   # node --test 'test/*.test.mjs'
 `docs/contract-mailbox.md` 里的 4 份 `mailboxRoot()`、`pi-auto` 路径口径/不自写信箱/单元分层、wechat vendor 版本/探针、
 handoff auto 前置判据、write-guard 截断兜底、registry `npm:` 段 ↔ package.json（C25）、CI matrix ↔ workspaces（C26）、
 名册扫描双实现行为同式（C27）、名册读取入口唯一（C28）
-—— C1–C37（C37 仅在兄弟仓 fixture 目录存在时注册）由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
+—— C1–C39（C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役）由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
 临时目录一律 `mkdtemp`）：
 
 ```bash

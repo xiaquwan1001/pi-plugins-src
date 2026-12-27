@@ -1,3 +1,7 @@
+## 0.3.47 — 2026-12-27（catalog 移除已吸收进 hub 的 pi-hub-live-relay）
+
+- `pi-hub-live-relay` 已吸收并入 `pi-hub-server/packages/live-relay/`（D24），本仓 workspace/registry/catalog 同步移除该包（28 个 workspace 包）。
+- 跨仓 `contract-check` 的 C36/C37（attach-relay 本地协议 + hub fixture 对拍）随包迁出退役；当前 C1–C39（共 37 条实跑，C30/C31/C36/C37 历史空号）其余断言不变。
 ## 0.3.46 — 2026-12-27（catalog 收录 pi-notify-core；同步 taskboard 0.8.3/peer-agent 0.10.2 通知底座）
 
 - `catalog.json` 增 `pi-notify-core`（lib/lib/lib，requires `pi-plugin-kit`）：通知事件契约 / 纯策略决策 / `mailbox-send` 出口参数与结果映射库。
