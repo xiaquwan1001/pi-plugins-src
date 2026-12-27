@@ -47,6 +47,6 @@ export {
 } from "./core/lifecycle.mjs";
 export { flushNotifications, NOTIFY_OUTBOX_DEADLINE_MS } from "./core/notify.mjs";
 export { reapExpired } from "./core/reap.mjs";
-export { dispatchTasks, buildWorkerBrief } from "./core/dispatch.mjs";
+export { dispatchTasks, buildWorkerBrief, AUTO_DISPATCH_ACTIONS, autoDispatchAfterWrite } from "./core/dispatch.mjs";
 export { formatTaskTag, formatClaimText, formatListText, formatShowText, formatResultText, formatDispatchText } from "./core/format.mjs";
 export { openDb } from "./db.mjs";

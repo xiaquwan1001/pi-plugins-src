@@ -122,7 +122,7 @@ export const CONTENT_RULES = [
   { id: 'root', severity: 'block', re: /\/root\//, note: 'root 家目录', sample: 'cp x /root/.config/a' },
   { id: 'users-abs', severity: 'block', re: /\/Users\/(?!<)[A-Za-z0-9._-]+/, note: 'macOS 家目录绝对路径', allow: ALLOW_FIXTURE_HOME, sample: '/Users/carol/Library/Application Support/x' },
   // 只认本机 monorepo 写法（agent-utility 当前布局）：公开 GitHub 地址不算隐私。
-  { id: 'repo-abs', severity: 'block', re: /~\/agent-utility\/pi-related\/pi-plugins\/self/, note: '本机 monorepo 路径', sample: '~/agent-utility/pi-related/pi-plugins/self/scripts/x.mjs' },
+  { id: 'repo-abs', severity: 'block', re: /~\/agent-utility\/pi-plugins\/self\//, note: '本机 monorepo 路径', sample: '~/agent-utility/pi-plugins/self/scripts/x.mjs' },
   // G-11：`~/work`、`~/worktrees`、`~/work-<repo>` 及其 $HOME 变体
   { id: 'work-path', severity: 'block', re: /(?:~|\$HOME|\$\{HOME\})\/(?:work|worktrees?|work-[A-Za-z0-9._-]+)(?:\/|\b)/, note: '本机 work 目录', sample: 'cd $HOME/work/pi-plugins && ls ~/worktrees/proj' },
   // G-10：`*-suite` 不限于 `~/` 前缀（绝对路径也拦）；`-suite` 是常见英文后缀，所以要求前面有路径分隔符
@@ -271,8 +271,8 @@ export const JSON_RULES = [
  * 只放**通用形态**（真实账户名靠 `/home/<name>` 这类通配覆盖），本机私有变体在 local 模块叠加。
  */
 export const GENERALIZE = [
-  { re: /\/home\/[A-Za-z0-9._-]+\/agent-utility\/pi-related\/pi-plugins\/self\//g, to: './' },
-  { re: /~\/agent-utility\/pi-related\/pi-plugins\/self\//g, to: './' },
+  { re: /\/home\/[A-Za-z0-9._-]+\/agent-utility\/pi-plugins\/self\//g, to: './' },
+  { re: /~\/agent-utility\/pi-plugins\/self\//g, to: './' },
   { re: /\.\.\/\.\.\/pi-plugins\//g, to: './' },
   { re: /--home-[A-Za-z0-9._-]+-pi-plugins--/g, to: '--<home>-pi-plugins--' },
   { re: /(?:~|\$HOME|\$\{HOME\})\/[A-Za-z0-9._-]+-suite(?:\/pi-hub)?/g, to: 'the hub project' },

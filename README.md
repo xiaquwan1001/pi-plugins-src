@@ -4,7 +4,7 @@
 
 ## 生态全貌：先装 `pi-plugins-ecosystem`
 
-本仓一共 **27 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
+本仓一共 **29 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
 
 ```bash
 pi install npm:pi-plugins-ecosystem
@@ -13,9 +13,9 @@ pi-ecosystem status   # 本机装了哪些、还缺哪些（会话内 = /ecosyst
 pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 ```
 
-- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`、`pi-pool-signal`、`pi-bash-timeout-guard`
+- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`、`pi-pool-signal`、`pi-bash-timeout-guard`、`pi-sudo-gate`
 - **可选（要先有外部服务）**：`pi-project-rules`、`pi-peer-agent`、`pi-taskboard`、`pi-hub-live-relay`、`pi-last-report`
-- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-source-gate`、`pi-auto-core`、`pi-auto-lease`、`pi-auto-boot`、`pi-bash-guard`、`pi-session-registry`、`pi-plugin-kit`
+- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-source-gate`、`pi-notify-core`、`pi-auto-core`、`pi-auto-lease`、`pi-auto-boot`、`pi-bash-guard`、`pi-session-registry`、`pi-plugin-kit`
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
 
@@ -38,7 +38,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-auto-unified/pi-auto-lease` | `pi-auto-lease` | hub 代管会话等待件心跳实现库（内部依赖；入口由 pi-auto-unattended 的 lease 薄入口加载… |
 | `pi-auto-unified/pi-auto-boot` | `pi-auto-boot` | 开机简报实现库（内部依赖；入口由 pi-auto-unattended 的 boot 薄入口加载，不在 pi list 单列）：PI_HUB_BOOT=1 + startup 认领 INBOX（rename CAS）+ 指针首轮简报… |
 | `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
-| `web-search` | `pi-web-search-local` | pi 薄适配包（通用核心拆到独立仓 ~/agent-utility/agent-tools/web-search-core）：多后端联网搜索/抓取（扩展与 MCP 共用核心实现：Firecrawl/Brave/Exa/Tavily/Brig… |
+| `web-search` | `pi-web-search-local` | pi 薄适配包（通用核心拆到独立仓 web-search-core）：多后端联网搜索/抓取（扩展与 MCP 共用核心实现：Firecrawl/Brave/Exa/Tavily/Brig… |
 | `pi-reload-queue` | `pi-reload-queue` | 已退役（DEPRECATED：不再改活跃工具面，已从 settings.json 移除，不再加载）；原职责把「忙时想 /reload」的意图排队（/reload-later、/rl、ctrl+shift+r、reload_runtime… |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
 | `pi-peer-agent` | `pi-peer-agent` | 拉起一个完全对等的平级 pi 会话（不是 subagent/子会话）：进程内 provider（pi.session.spawn.provider）+ JSON CLI + spawn_peer_session 工具 + /spawn + … |
@@ -46,6 +46,8 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-taskboard` | `pi-taskboard` | 机械任务领取栏（项目内事务驱动）：SQLite 单一真源 + 原子领取租约（attempt/last_token fencing）+ deps 门 + 命名资源互斥锁 + 派发前资源约束预检（内置 cpu/mem/device/lockfi… |
 | `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
 | `pi-source-gate` | `pi-source-gate` | takeover/allow.json 来源闸（G5 source-gate）唯一库实现：parseAllowDocument（失败带 problem 码）/ allowWorkspace / resolveAllowFile / sour… |
+| `pi-notify-core` | `pi-notify-core` | 统一通知核心（L1 库）：normalizeNotificationEvent（事件契约/互斥校验）/ planNotification（deliver/queue/spawn/wake/reject/drop 纯决策… |
+| `pi-sudo-gate` | `pi-sudo-gate` | 插件侧 sudo 审批门（替代 hub 侧 Unix socket sudo bridge）：两步 ctx.ui.confirm 准入 + ctx.ui.input 取密码（additive masked/sensitive 待 hub ui_request），不建 socket；拒绝/取消/超时/非 TLS 非本机 403 一律 fail-closed… |
 | `pi-project-rules` | `pi-project-rules` | 项目自注册规则（.pi/rules/registry.json + 准则文档）：确定性校验/漂移门禁 + tool_call 阅读引导/单次人工确认/规则面写保护；不抗同 uid 蓄意绕过；用例 25 |
 | `pi-pool-signal` | `pi-pool-signal` | 只读模型池网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 pool_signal… |
 | `pi-hub-live-relay` | `pi-hub-live-relay` | 桌面 TUI 会话 attach 实时流 relay 薄扩展：监听 pi 扩展事件并按 normalizeEvent 口径维护 (turnIndex,messageIndex,blockIndex)… |

@@ -12,7 +12,7 @@ idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `a
 `PI_HUB_BOOT=1`，由它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md` 与
 `.pi/boot/pointers` 拼成一条首轮消息投进本会话（只投一次）。本包只保留 `PI_HUB_BOOT` 的干完播报（`boot-done`）等会话内编排。
 
-跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../pi-mailbox/) 的职责；
+跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../../pi-mailbox/) 的职责；
 pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbox 也能正常被自己的计时器叫醒）。
 
 ```

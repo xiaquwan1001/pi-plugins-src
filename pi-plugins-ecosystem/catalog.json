@@ -60,6 +60,19 @@
       ]
     },
     {
+      "dir": "pi-notify-core",
+      "npm": "pi-notify-core",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Unified notification core library: event contract normalization, pure action planning (deliver/queue/spawn/wake/reject/drop), mailbox-send argv construction and result mapping.",
+      "requires": [
+        "pi-plugin-kit"
+      ]
+    },
+    {
       "dir": "pi-sudo-gate",
       "npm": "pi-sudo-gate",
       "kind": "plugin",
@@ -313,8 +326,9 @@
         "command",
         "cli"
       ],
-      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in); opt-in notifyOnDone sends one completion notice via mailbox-send.",
+      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in); opt-in notifyOnDone sends one completion notice via pi-notify-core.",
       "requires": [
+        "pi-notify-core",
         "pi-plugin-kit",
         "pi-session-registry",
         "pi-source-gate"
@@ -346,7 +360,8 @@
       "summary": "Project-scoped task queue + dispatcher: SQLite transactions, atomic reservations/leases, dep/resource gates, push dispatch via headless local pi worker (peer/subagent optional), manual claim fallback; deferred tool.",
       "requires": [
         "pi-plugin-kit",
-        "pi-auto-core"
+        "pi-auto-core",
+        "pi-notify-core"
       ]
     },
     {

@@ -403,34 +403,23 @@ export default function (pi: ExtensionAPI) {
 					default:
 						result = { ok: false, reason: "invalid-action", message: `unknown action: ${params.action}`, exitCode: 2 };
 				}
-				const AUTO_DISPATCH_ACTIONS = new Set(["create", "promote", "unblock", "retry", "release", "done", "fail", "cancel", "update"]);
-				if (result?.ok && !result.idempotent_replay && AUTO_DISPATCH_ACTIONS.has(params.action)) {
-					const board = result.task?.board ?? result.board;
-					const executeTool = typeof ctx?.executeTool === "function" ? ctx.executeTool.bind(ctx) : undefined;
-					if (board && core.boardAutoDispatch(board, { env })) {
+				const executeTool = typeof ctx?.executeTool === "function" ? ctx.executeTool.bind(ctx) : undefined;
+				const autoResult = await core.autoDispatchAfterWrite({
+					action: params.action,
+					result,
+					identity,
+					limit: params.dispatchLimit,
+					transport: params.dispatchProvider ?? "auto",
+					executeTool,
+				}, { env, now: Date.now() });
+				if (autoResult) {
+					result.autoDispatch = autoResult;
+					if (autoResult.ok && result.task?.id && autoResult.dispatched?.some((d: any) => d.taskId === result.task.id)) {
 						try {
-							const autoResult = await core.dispatchTasks(
-								{
-									board,
-									limit: params.dispatchLimit,
-									transport: params.dispatchProvider ?? "auto",
-									pid: identity.pid,
-									sessionId: identity.sessionId,
-									owner: identity.owner,
-								},
-								{ env, now: Date.now(), executeTool },
-							);
-							result.autoDispatch = autoResult;
-							if (autoResult.ok && result.task?.id && autoResult.dispatched?.some((d: any) => d.taskId === result.task.id)) {
-								try {
-									const shown = core.showTask(result.task.id, { env, now: Date.now() });
-									if (shown?.ok) result.task = shown.task;
-								} catch {
-									/* best effort refresh */
-								}
-							}
-						} catch (error: any) {
-							result.autoDispatch = { ok: false, reason: "internal-error", message: String(error?.message ?? error) };
+							const shown = core.showTask(result.task.id, { env, now: Date.now() });
+							if (shown?.ok) result.task = shown.task;
+						} catch {
+							/* best effort refresh */
 						}
 					}
 				}

@@ -8,8 +8,8 @@ import test from "node:test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgDir = join(here, "..");
-// 当前布局下的独立核心仓：pi-related/pi-plugins/self/web-search -> agent-tools/published-npm-packages/web-search-core
-const coreManifestPath = join(pkgDir, "..", "..", "..", "..", "agent-tools", "published-npm-packages", "web-search-core", "package.json");
+// 独立核心仓在本机的布局：<agent-utility>/npm-packages/web-search-core（不在则跳过下面的版本核对）
+const coreManifestPath = join(pkgDir, "..", "..", "npm-packages", "web-search-core", "package.json");
 
 test("薄适配层只依赖 web-search-core，不再依赖 pi-plugin-kit / mcp-stdio-server", () => {
 	const manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));

@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.10.2 — 2026-12-27（完成通知迁移到 pi-notify-core）
+
+- 完成通知统一走 `pi-notify-core`：`src/completion.mjs` 的 `sendCompletionNotification()` 改为构造标准化通知事件
+  （`source:"pi-peer-agent"` / `kind:"done"` / `from:"pi-peer-agent"` / `target.sessionId` / `deliverAs:"followUp"` /
+  `policy:{queueIfOffline:true,pin:true,includeSelf:true}`）并调 `dispatchMailboxNotification()`；参数拼装、queued 回执
+  解析与失败词表（`timeout`/`mailbox_missing`/`mailbox_failed`）收敛到 L1 库单一实现。
+- 行为不变：仍输出 `--session-id`/`--from`/`--id`/`--pin`/`--follow-up`/`--queue-if-offline`/`--include-self`；
+  bin 解析优先级（`opts.bin` → `PI_SESSION_SPAWN_MAILBOX_BIN` → `mailbox-send`）与超时（默认 20000ms）保持不变；
+  成功/queued/fail-soft 返回形状与审计状态机不变。`parseQueuedReceipt()` 保留导出并委托 `parseMailboxQueuedReceipt()`。
+- `package.json` 依赖新增 `pi-notify-core@^0.1.0`；用例 74 不变（现有断言已覆盖参数/flags/queued/fail-soft）。
+
 ## 0.10.1 — 2026-12-27（完成通知显式 `--include-self`，修防自投误判丢件）
 
 - `src/completion.mjs` 的 `sendCompletionNotification()` 调用 `mailbox-send` 时显式加 `--include-self`：

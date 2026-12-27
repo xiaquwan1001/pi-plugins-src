@@ -92,24 +92,56 @@ const skip = (id, evidence = "") => {
 };
 const short = (error) => String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 140);
 /**
- * 外迁/改名的通用仓（不在 pi-plugins monorepo 里）：逻辑包名 → 本机候选目录（agent-utility 布局）。
+ * 外迁/改名的通用仓（不在 pi-plugins monorepo 里）：逻辑包名 → 本机候选目录。
+ * 目录从 `<home>/agent-utility/npm-packages/<dir>/package.json` 的 `name` 派生（不写死子目录名）；
+ * 邻仓不在（CI / 没检出）⇒ 候选为空，调用方诚实 SKIP。
  */
-const TOOLS_DIR = path.resolve(ROOT, "..", "..", "..", "agent-tools");
+const NPM_PACKAGES_DIR = path.resolve(ROOT, "..", "..", "npm-packages");
+const NPM_PACKAGE_DIRS = (() => {
+	const byName = new Map();
+	let entries = [];
+	try {
+		entries = fs.readdirSync(NPM_PACKAGES_DIR, { withFileTypes: true });
+	} catch {
+		return byName;
+	}
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		const dir = path.join(NPM_PACKAGES_DIR, entry.name);
+		try {
+			const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+			if (typeof manifest.name === "string" && manifest.name) byName.set(manifest.name, dir);
+		} catch {
+			/* 非 npm 包目录/容器仓：跳过 */
+		}
+	}
+	return byName;
+})();
+const npmPackageDirs = (...names) => names.map((name) => NPM_PACKAGE_DIRS.get(name)).filter(Boolean);
 const HUB_CANDIDATES = [
 	process.env.PI_HUB_DIR,
-	path.resolve(ROOT, "..", "..", "pi-packages", "pi-hub"),
+	...npmPackageDirs("pi-hub-server"),
+	path.join(NPM_PACKAGES_DIR, "pi-hub", "pi-hub-server"),
 ].filter(Boolean);
-const HUB_DIR =
-	HUB_CANDIDATES.find(
-		(dir) => fs.existsSync(path.join(dir, "pi-hub-protocol")) || fs.existsSync(path.join(dir, "pi-hub-client")),
-	) ?? HUB_CANDIDATES[HUB_CANDIDATES.length - 1];
 /** hub 侧跨仓 fixture 目录：不存在 = 尚未交付（C37 不注册，不计 skip）。 */
-const RELAY_FIXTURE_DIR = path.join(HUB_DIR, "pi-hub-protocol", "fixtures", "attach-relay");
+const RELAY_FIXTURE_DIR = (() => {
+	const tails = [
+		path.join("packages", "protocol", "fixtures", "attach-relay"),
+		path.join("pi-hub-protocol", "fixtures", "attach-relay"),
+	];
+	for (const dir of HUB_CANDIDATES) {
+		for (const tail of tails) {
+			const abs = path.join(dir, tail);
+			if (fs.existsSync(abs)) return abs;
+		}
+	}
+	return path.join(HUB_CANDIDATES[0] ?? path.join(NPM_PACKAGES_DIR, "pi-hub", "pi-hub-server"), tails[0]);
+})();
 const EXTERNAL_PKG_CANDIDATES = {
-	"wechat-gateway-cli": [path.join(TOOLS_DIR, "published-npm-packages", "wechat-gateway")],
-	"pi-wechat-gateway": [path.join(TOOLS_DIR, "published-npm-packages", "wechat-gateway")],
-	"mcp-stdio-server": [path.join(TOOLS_DIR, "published-npm-packages", "mcp-stdio-server")],
-	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), path.join(HUB_DIR, "pi-hub-client")],
+	"wechat-gateway-cli": npmPackageDirs("wechat-gateway-cli", "pi-wechat-gateway"),
+	"pi-wechat-gateway": npmPackageDirs("wechat-gateway-cli", "pi-wechat-gateway"),
+	"mcp-stdio-server": npmPackageDirs("mcp-stdio-server"),
+	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), ...npmPackageDirs("pi-hub-client")],
 };
 /** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
 const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core", "pi-auto-bg": "pi-auto-unified/pi-auto-bg", "pi-auto-boot": "pi-auto-unified/pi-auto-boot", "pi-auto-timer": "pi-auto-unified/pi-auto-timer", "pi-auto-lease": "pi-auto-unified/pi-auto-lease" };
@@ -1411,6 +1443,12 @@ function checkPresenceEntryUnique() {
 
 // ───────────────────────────── C25–C26：发布面 / CI 对齐（第 7 轮审计） ─────────────────────────────
 
+/** registry.tsv 第 3 列里本机 monorepo 的路径前缀（从 ROOT ↔ home 现算，不写死布局）。 */
+const LOCAL_REPO_PREFIX = (() => {
+	const rel = path.relative(home, ROOT).split(path.sep).join("/");
+	return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? `~/${rel}/` : "";
+})();
+
 /**
  * C25：registry.tsv 第 6 列 install 的 `npm:<pkg>` 段 ↔ 对应包的 package.json `name`。
  *
@@ -1438,9 +1476,7 @@ function checkRegistryNpmVersions() {
 			skippedRows += 1;
 			continue;
 		}
-		const localPrefix = ["~/agent-utility/pi-related/pi-plugins/self/"].find((prefix) =>
-			rawPath.startsWith(prefix),
-		);
+		const localPrefix = LOCAL_REPO_PREFIX && rawPath.startsWith(LOCAL_REPO_PREFIX) ? LOCAL_REPO_PREFIX : undefined;
 		let manifest;
 		if (localPrefix) {
 			manifest = json(`${rawPath.slice(localPrefix.length)}/package.json`);
@@ -2363,6 +2399,114 @@ async function checkHubPluginPeerOptional() {
 	else bad(id, problems.slice(0, 4).join(" | "));
 }
 
+/**
+ * C39：通知出口必须经 `pi-notify-core` 单一面（消费包不手拼 mailbox-send 参数、不自己调 CLI）。
+ * 判据：
+ *   1) `pi-notify-core/package.json`：name=pi-notify-core，exports["."]="./index.mjs"；
+ *   2) `pi-peer-agent` / `pi-taskboard` 的 dependencies 都声明 pi-notify-core；
+ *   3) 两个通知出口文件（`pi-peer-agent/src/completion.mjs`、`pi-taskboard/src/mailbox.mjs`）
+ *      剥离行注释（//）与块注释后：必须 import pi-notify-core 且以调用形调用
+ *      `dispatchMailboxNotification(`，不得出现 spawnSync/execFileSync/execFile（允许 `spawn`：peer completion
+ *      需要 detached spawn watcher），不得出现任意 `--xxx` 选项字面量（覆盖全部 mailbox-send 选项）。
+ *      （允许保留 `mailbox-send` 作为默认 bin 名回退字面量；禁令锁的是手拼参数/直调 CLI，不是工具名。）
+ *  4) 登记豁免：`pi-peer-agent/src/state.mjs#deliverViaMailboxSend` 是「复用已有会话投 kickoff」的复用投递
+ *      （非通知出口，不走通知事件/策略/失败词表），保留直接调用 mailbox-send；本契约只锁两个通知出口，
+ *      该豁免仅此一处、不是可扩充名单，新增直接调用需改走 pi-notify-core 或单独评审。
+ */
+function checkNotifyCoreSingleExit() {
+	const id = "C39 通知出口统一经 pi-notify-core（参数拼装与投递单一面）";
+	const problems = [];
+	const readManifest = (name) => {
+		try {
+			return JSON.parse(fs.readFileSync(path.join(ROOT, name, "package.json"), "utf8"));
+		} catch (error) {
+			problems.push(`${name}/package.json: 读不到（${short(error)}）`);
+			return null;
+		}
+	};
+	const core = readManifest("pi-notify-core");
+	if (core) {
+		if (core.name !== "pi-notify-core") problems.push(`pi-notify-core: package.json name=${core.name}`);
+		if (core.exports?.["."] !== "./index.mjs") {
+			problems.push(`pi-notify-core: exports["."]=${JSON.stringify(core.exports?.["."])}（应为 "./index.mjs"）`);
+		}
+	}
+	for (const name of ["pi-peer-agent", "pi-taskboard"]) {
+		const manifest = readManifest(name);
+		if (manifest && !Object.hasOwn(manifest.dependencies ?? {}, "pi-notify-core")) {
+			problems.push(`${name}: dependencies 缺 pi-notify-core`);
+		}
+	}
+	// 边界：本剥离器不识别正则字面量态（`/.../` 里的 `//`/`/*` 可能被误当注释）；当前两个出口文件无此类正则，
+	// 若将来引入含注释记号的正则需先扩展本函数。
+	const stripComments = (source) => {
+		let out = "";
+		let i = 0;
+		let quote = null;
+		while (i < source.length) {
+			const ch = source[i];
+			const next = source[i + 1];
+			if (quote) {
+				out += ch;
+				if (ch === "\\") {
+					if (next !== undefined) out += next;
+					i += 2;
+					continue;
+				}
+				if (ch === quote) quote = null;
+				i += 1;
+				continue;
+			}
+			if (ch === '"' || ch === "'" || ch === "`") {
+				quote = ch;
+				out += ch;
+				i += 1;
+				continue;
+			}
+			if (ch === "/" && next === "/") {
+				while (i < source.length && source[i] !== "\n") i += 1;
+				continue;
+			}
+			if (ch === "/" && next === "*") {
+				i += 2;
+				while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+				i += 2;
+				out += " ";
+				continue;
+			}
+			out += ch;
+			i += 1;
+		}
+		return out;
+	};
+	const exits = ["pi-peer-agent/src/completion.mjs", "pi-taskboard/src/mailbox.mjs"];
+	const optionLiteralRe = /["'`]--[a-z0-9-]+["'`]/g;
+	for (const rel of exits) {
+		let source;
+		try {
+			source = fs.readFileSync(path.join(ROOT, rel), "utf8");
+		} catch (error) {
+			problems.push(`${rel}: 读不到（${short(error)}）`);
+			continue;
+		}
+		const code = stripComments(source);
+		if (!/\bfrom\s+["']pi-notify-core["']/.test(code)) problems.push(`${rel}: 未 import pi-notify-core`);
+		if (!/\bdispatchMailboxNotification\s*\(/.test(code)) {
+			problems.push(`${rel}: 未以调用形调用 dispatchMailboxNotification(`);
+		}
+		if (/\b(?:spawnSync|execFileSync|execFile)\b/.test(code)) {
+			problems.push(`${rel}: 自己调 CLI（spawnSync/execFileSync/execFile）`);
+		}
+		const optionLiterals = [...new Set([...code.matchAll(optionLiteralRe)].map((m) => m[0]))];
+		if (optionLiterals.length > 0) problems.push(`${rel}: 手拼 mailbox-send flag 字面量 ${optionLiterals.join(", ")}`);
+	}
+	if (problems.length === 0) {
+		ok(id, `pi-notify-core 入口/依赖一致；${exits.length} 个通知出口只经 dispatchMailboxNotification(，无 CLI 直调/flag 字面量（state.mjs 复用投递为登记豁免）`);
+	} else {
+		bad(id, problems.slice(0, 4).join(" | "));
+	}
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 // C37 条件注册：fixture 目录不存在 = 跨仓检查尚未交付（不注册、不计 skip）；目录存在才注册，
 // 由 checkRelayHubFixture 保留 空⇒SKIP / 坏⇒FAIL / 好⇒PASS 三态判别力。
@@ -2402,6 +2546,7 @@ const checks = [
 	["C35", checkLeaseEndpoint],
 	["C36", checkRelayProtocolSchema],
 	["C38", checkHubPluginPeerOptional],
+	["C39", checkNotifyCoreSingleExit],
 	...(fs.existsSync(RELAY_FIXTURE_DIR) ? [["C37", checkRelayHubFixture]] : []),
 ];
 for (const [id, check] of checks) {

@@ -1,3 +1,8 @@
+## 0.3.46 — 2026-12-27（catalog 收录 pi-notify-core；同步 taskboard 0.8.3/peer-agent 0.10.2 通知底座）
+
+- `catalog.json` 增 `pi-notify-core`（lib/lib/lib，requires `pi-plugin-kit`）：通知事件契约 / 纯策略决策 / `mailbox-send` 出口参数与结果映射库。
+- README 的 lib 清单/数量同步为 9 个（补 `pi-auto-boot`/`pi-auto-lease`/`pi-session-registry`/`pi-notify-core`）；`catalog.test.mjs` / `status.test.mjs` 的 lib 期望数组同步；用例 23 未变。
+
 ## 0.3.44 — 2026-12-27（catalog 收录 pi-sudo-gate）
 
 - `catalog.json` 增 `pi-sudo-gate`（plugin/core/extension+lib，requires 为空）：插件侧 sudo 审批门替代 hub Unix socket bridge。

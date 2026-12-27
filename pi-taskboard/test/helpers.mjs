@@ -62,7 +62,7 @@ if (cfg.offline) {
     const dir = root + "/pending/" + sid;
     fs.mkdirSync(dir, { recursive: true });
     const file = dir + "/" + id.replace(/[^A-Za-z0-9._:-]/g, "_") + ".json";
-    fs.writeFileSync(file, JSON.stringify({ text: args[args.length - 2] ?? "", from: "taskboard", ts: new Date().toISOString(), id }));
+    fs.writeFileSync(file, JSON.stringify({ text: args[args.length - 1] ?? "", from: "taskboard", ts: new Date().toISOString(), id }));
     process.stdout.write("queued id=" + id + " session=" + sid + " file=" + file + "\\n");
     process.exit(0);
   }
@@ -116,6 +116,11 @@ process.exit(cfg.sendExit ?? 0);
 export function argValue(args, flag) {
 	const i = args.indexOf(flag);
 	return i >= 0 ? args[i + 1] : undefined;
+}
+
+/** mailbox-send 正文是最后一个位置参数（`--follow-up`/`--pin` 等是布尔旗标）。 */
+export function followUpText(args) {
+	return args[args.length - 1];
 }
 
 export function writeAllow(env, cwd, enabled = true) {

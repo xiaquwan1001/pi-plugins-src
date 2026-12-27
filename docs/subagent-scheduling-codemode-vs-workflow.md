@@ -1,6 +1,6 @@
 # 用 pi-subagents 排布调度顺序：codemode 沙箱 vs workflow 脚本
 
-> 记录日期：2026-12-26。结论基于本机安装的 pi-subagents（`~/.pi/agent/git/github.com/nicobailon/pi-subagents`，docs/workflows.md、docs/tool-reference.md、src/extension/typed-tools.ts）。
+> 记录日期：2026-12-26。结论基于 vendored 的 pi-subagents（`../external/pi-subagents`，docs/workflows.md、docs/tool-reference.md、src/extension/typed-tools.ts）。
 > 升级 pi-subagents 后若行为存疑，按文末「复核方法」再验一次。
 
 ## 一句话结论
@@ -60,4 +60,4 @@ await tools.subagent_workflow({ script: "return 1;", async: false })
 await tools.subagent_workflow({ script: "return 1;", validate: true, async: false })
 ```
 
-另见上游文档（本机）：`~/.pi/agent/git/github.com/nicobailon/pi-subagents/docs/workflows.md`、`docs/tool-reference.md`。
+另见上游文档：`../external/pi-subagents/docs/workflows.md`、`../external/pi-subagents/docs/tool-reference.md`。

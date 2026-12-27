@@ -1,0 +1,49 @@
+{
+  "name": "pi-notify-core",
+  "version": "0.1.0",
+  "description": "Unified notification core library: notification event contract/normalization, pure policy planning (deliver/queue/spawn/wake/reject/drop), mailbox-send argv construction and result mapping.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-coding-agent",
+    "notify",
+    "notification",
+    "mailbox",
+    "library"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-notify-core"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-notify-core",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.mts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./index.mjs').then(m=>console.log('pi-notify-core: import ok, exports =', Object.keys(m).length))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "dependencies": {
+    "pi-plugin-kit": "^0.6.18"
+  }
+}

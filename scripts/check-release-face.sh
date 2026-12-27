@@ -35,9 +35,12 @@ done
 [ "${PI_RELEASE_FACE_MACHINE:-0}" = 1 ] && MACHINE=1
 
 REG="registry.tsv"
-# 27 个 workspace（registry 与根 package.json 的差集由 contract-check C26 与 monorepo 门看，这里只取清单）
+# workspace 清单从根 package.json 现读（registry 与它的差集由 contract-check C26 与 monorepo 门看）
 PKGS="$(node -e 'process.stdout.write((require("./package.json").workspaces||[]).join(" "))' 2>/dev/null)"
-[ -n "$PKGS" ] || PKGS="pi-agent-handoff context-meter pi-bash-guard pi-bash-timeout pi-file-write-guard pi-session-integrity pi-mailbox pi-session-registry pi-auto-unified/pi-auto pi-auto-unified/pi-auto-bg pi-auto-unified/pi-auto-timer pi-auto-unified/pi-auto-core pi-auto-unified/pi-auto-lease pi-auto-unified/pi-auto-boot pi-undo web-search pi-reload-queue pi-plugin-kit pi-peer-agent pi-plugins-ecosystem pi-taskboard pi-session-inject pi-source-gate pi-project-rules pi-pool-signal pi-hub-live-relay pi-last-report"
+if [ -z "$PKGS" ]; then
+  echo "FAIL pkgs 读不到 package.json 的 workspaces（node 不可用或 package.json 损坏）" >&2
+  exit 1
+fi
 
 # row_by_dir <包目录> <列号>：按第 3 列物理路径的 basename 取该行的第 N 列（TSV；注释行与空行跳过）。
 # 为什么不用第 1 列 name：registry 的 name 是**插件名**，多数与目录名不同（context-meter 那行叫
@@ -68,7 +71,7 @@ lane_offline() {
     else
       while IFS= read -r p; do
         [ -n "$p" ] || continue
-        # 拆出去的独立通用仓（agent-tools/...）不在本 checkout 的包目录里，不参与 foreign 判定。
+        # 拆出去的独立通用仓（~/agent-utility/npm-packages/...）不在本 checkout 的包目录里，不参与 foreign 判定。
         pkgdir="$ROOT/$(basename "${p%/}")"
         [ -d "$pkgdir" ] || continue
         want="$(readlink -f "${p/#\~/$HOME}" 2>/dev/null)"

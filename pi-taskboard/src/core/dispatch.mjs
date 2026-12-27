@@ -10,6 +10,7 @@ import { agentDir, procStart } from "pi-plugin-kit";
 import { openDb } from "../db.mjs";
 import { inputError } from "../errors.mjs";
 import { briefsDir, logsDir } from "../paths.mjs";
+import { boardAutoDispatch } from "./board.mjs";
 import { checkTaskConstraints } from "./constraints.mjs";
 import { reapExpired } from "./reap.mjs";
 import { runWrite } from "./tx.mjs";
@@ -235,6 +236,52 @@ function identityOf(input, opts) {
 	const owner = input.owner ?? opts.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
 	const proc = input.procStart ?? opts.procStart ?? (pid !== null && pid === process.pid ? procStart(process.pid) : undefined);
 	return { pid, sessionId, owner, procStart: proc };
+}
+
+/** 写操作成功后触发自动补槽的动作集合（工具与 CLI 共用一份，避免分叉）。 */
+export const AUTO_DISPATCH_ACTIONS = Object.freeze([
+	"create",
+	"promote",
+	"unblock",
+	"retry",
+	"release",
+	"done",
+	"fail",
+	"block",
+	"cancel",
+	"update",
+	"run",
+]);
+
+/**
+ * 写操作后按 board 的 auto_dispatch 开关机械补槽：工具扩展与 CLI（尤其 headless worker 的
+ * `taskboard done/fail/block` 收口）必须走同一入口，否则「串行依赖链自动接力」只在一侧生效。
+ * 开关关闭 / 非成功写 / 幂等重放 / 动作不在白名单 ⇒ 返回 null（零副作用、零额外 DB 查询）。
+ */
+export async function autoDispatchAfterWrite(input = {}, opts = {}) {
+	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
+	const { action, result, identity = {}, executeTool, limit, transport, dryRun } = input;
+	if (!result?.ok || result.idempotent_replay) return null;
+	if (!AUTO_DISPATCH_ACTIONS.includes(action)) return null;
+	const board = result.task?.board ?? result.board;
+	if (!board || !boardAutoDispatch(board, { env, ...(opts.db ? { db: opts.db } : {}) })) return null;
+	try {
+		return await dispatchTasks(
+			{
+				board,
+				...(limit !== undefined && limit !== null && limit !== "" ? { limit } : {}),
+				transport: transport ?? "auto",
+				...(dryRun === true ? { dryRun: true } : {}),
+				...(identity?.pid !== undefined ? { pid: identity.pid } : {}),
+				...(identity?.sessionId !== undefined ? { sessionId: identity.sessionId } : {}),
+				...(identity?.owner !== undefined ? { owner: identity.owner } : {}),
+			},
+			{ env, now, ...(typeof executeTool === "function" ? { executeTool } : {}) },
+		);
+	} catch (error) {
+		return { ok: false, reason: "internal-error", message: String(error?.message ?? error) };
+	}
 }
 
 /** Worker brief 正文：包含 task/attempt/token；不出现手动领取或等待类指令。 */

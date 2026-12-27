@@ -17,9 +17,10 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { parseMailboxQueuedReceipt, dispatchMailboxNotification } from "pi-notify-core";
 import { readJson, writeJsonAtomic } from "pi-plugin-kit";
 import { pidAlive, readProcStart } from "pi-session-registry/lib";
 
@@ -283,18 +284,9 @@ export function pollCompletion(record, deps = {}) {
 	return { patch, completion: null, expired: false };
 }
 
-/** 解析 `mailbox-send --queue-if-offline` 的 stdout 回执：`queued id=... session=... file=...`。 */
+/** 解析 `mailbox-send --queue-if-offline` 的 stdout 回执（委托 `pi-notify-core`，字段名保持兼容）。 */
 export function parseQueuedReceipt(stdout) {
-	const line = String(stdout ?? "")
-		.split(/\r?\n/)
-		.map((part) => part.trim())
-		.find((part) => /^queued\b/.test(part));
-	if (!line) return null;
-	const field = (name) => {
-		const match = new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(line);
-		return match ? match[1] : undefined;
-	};
-	return { queued: true, queuedId: field("id"), queuedSessionId: field("session"), queuedFile: field("file") };
+	return parseMailboxQueuedReceipt(stdout);
 }
 
 /** 结束原因的人类可读标签（与协议词一致，便于脚本对账）。 */
@@ -317,8 +309,8 @@ export function formatCompletionText(record, completion, extra = {}) {
 }
 
 /**
- * 走 `mailbox-send` 投递一条完成通知（不自己写 mailbox 根）。session 目标带 `--queue-if-offline`
- * 与 `--pin`/`--follow-up`；失败返回结构化原因，不抛。
+ * 经 `pi-notify-core#dispatchMailboxNotification` 统一投递一条完成通知（不自己写 mailbox 根、不自己拼参数）。
+ * session 目标带 `--queue-if-offline` 与 `--pin`/`--follow-up`；失败返回结构化原因，不抛。
  *
  * @param {Record<string, any>} record
  * @param {{endReason:string, startedAt:number, endedAt:number, sessionFile?:string}} completion
@@ -331,59 +323,38 @@ export function sendCompletionNotification(record, completion, opts = {}) {
 	const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 20_000;
 	const id = completionDeliveryId(record.sessionId, record.targetSession);
 	const text = formatCompletionText(record, completion);
-	const args = [
-		"--session-id",
-		String(record.targetSession),
-		"--from",
-		"pi-peer-agent",
-		"--id",
-		id,
-		"--pin",
-		"--follow-up",
-		"--queue-if-offline",
-		// 机器通知点名投给 targetSession：watcher 是派发会话 pi 进程的 detached 子进程，
-		// mailbox-send 的 owningPiPid() 会把派发会话当成「本会话」而误触防自投闸（exit 3，
-		// 且该分支不走 --queue-if-offline，通知直接丢）。这里显式声明这不是人工自投。
-		"--include-self",
-		text,
-	];
-	let r;
-	if (typeof opts.runFn === "function") {
-		r = opts.runFn(bin, args) ?? {};
-	} else {
-		r = spawnSync(bin, args, {
-			encoding: "utf8",
-			env,
-			timeout: timeoutMs,
-			killSignal: "SIGTERM",
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-	}
-	const status = r.status;
-	const stdout = String(r.stdout ?? "");
-	const stderr = String(r.stderr ?? "");
-	if (r.error?.code === "ETIMEDOUT" || r.signal === "SIGTERM") {
-		return { ok: false, reason: "timeout", id, text, message: "mailbox-send timed out" };
-	}
-	if (r.error?.code === "ENOENT") {
-		return { ok: false, reason: "mailbox_missing", id, text, message: `mailbox-send not found (${bin})` };
-	}
-	if (status !== 0) {
+	const result = dispatchMailboxNotification(
+		{
+			id,
+			source: "pi-peer-agent",
+			kind: "done",
+			from: "pi-peer-agent",
+			text,
+			target: { sessionId: String(record.targetSession) },
+			deliverAs: "followUp",
+			// 机器通知点名投给 targetSession：watcher 是派发会话 pi 进程的 detached 子进程，
+			// mailbox-send 的 owningPiPid() 会把派发会话当成「本会话」而误触防自投闸（exit 3，
+			// 且该分支不走 --queue-if-offline，通知直接丢）。这里显式声明这不是人工自投。
+			policy: { queueIfOffline: true, pin: true, includeSelf: true },
+		},
+		{ env, bin, timeoutMs, ...(typeof opts.runFn === "function" ? { runFn: opts.runFn } : {}) },
+	);
+	if (result.ok) {
 		return {
-			ok: false,
-			reason: "mailbox_failed",
+			ok: true,
 			id,
 			text,
-			exitCode: status,
-			message: `mailbox-send exited ${status ?? "error"}${stderr.trim() ? `: ${stderr.trim().split("\n")[0].slice(0, 200)}` : ""}`,
+			...(result.queued ? { queued: true, ...(result.queuedFile ? { queuedFile: result.queuedFile } : {}) } : {}),
 		};
 	}
-	const receipt = parseQueuedReceipt(stdout);
+	const knownReason = result.reason === "timeout" || result.reason === "mailbox_missing" || result.reason === "mailbox_failed";
 	return {
-		ok: true,
+		ok: false,
+		reason: knownReason ? result.reason : "mailbox_failed",
 		id,
 		text,
-		...(receipt ? { queued: true, ...(receipt.queuedFile ? { queuedFile: receipt.queuedFile } : {}) } : {}),
+		...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+		message: result.message ?? result.error ?? `mailbox-send failed (${result.reason ?? result.status ?? "error"})`,
 	};
 }
 

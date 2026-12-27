@@ -314,7 +314,7 @@ pi install npm:pi-peer-agent
 # 或本地检出：settings.json 的 packages 指向本仓库的 pi-peer-agent
 ```
 
-依赖 `pi-plugin-kit@0.6.0`；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
+依赖 `pi-plugin-kit@^0.6.18`、`pi-notify-core@0.1.0`（通知事件/出口底座：完成通知的参数拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
 
 
 ## hub 传输（0.9.0+）

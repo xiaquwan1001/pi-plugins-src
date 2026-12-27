@@ -216,10 +216,10 @@ worker brief 落盘：
 1. **`taskboard` 工具新增 `action:"dispatch"`**（第一版机械入口，在 `execute(ctx)` 内取 `ctx.executeTool`）。
    - 支持 `dryRun`，返回 dispatched/queued/failed/skipped 明细。
 2. **写后自动补槽**：
-   - taskboard 工具写操作（`create/promote/unblock/retry/release/done/fail/cancel/update`）事务提交后，若该 board `auto_dispatch=1`，自动调用一次 dispatch 补满空闲槽（默认 headless，无需 `ctx.executeTool`）。
+   - taskboard **工具写操作与 CLI 写操作共用同一入口**（`autoDispatchAfterWrite`）：`create/promote/unblock/retry/release/done/fail/block/cancel/update/run` 事务提交后，若该 board `auto_dispatch=1`，自动调用一次 dispatch 补满空闲槽（默认 headless，无需 `ctx.executeTool`）。
    - 发任务 agent 只调用 `taskboard create` 即可得到“判定 + 拉起”。
 3. **worker 完成后**：
-   - headless worker 自行用 CLI `done/fail/block` 收口；完成/失败按现有 notify/callback 通道出通知，父会话看到后调用一次 `taskboard dispatch`（或下一次写操作自动补槽）。
+   - headless worker 自行用 CLI `done/fail/block` 收口；完成后由同一 `autoDispatchAfterWrite` 机制按 deps/并发槽自动接力下一任务（`auto_dispatch=1` 时；无需父会话手动 dispatch），通知仍走现有 notify/callback 通道。
    - 本批不引入常驻 dispatcher / 独立 peer；worker 异常退出靠 lease TTL/pid-gone reap。
 4. **CLI**：
    - `taskboard dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|subagent|auto] [--json]`

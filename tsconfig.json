@@ -28,6 +28,7 @@
     "pi-session-registry/src/**/*.mts",
     "pi-session-inject/src/**/*.mts",
         "pi-source-gate/index.d.mts",
+    "pi-notify-core/index.d.mts",
     "pi-sudo-gate/extensions/**/*.ts",
     "pi-sudo-gate/index.d.mts",
     "pi-bash-guard/index.d.mts",

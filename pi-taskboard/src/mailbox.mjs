@@ -1,14 +1,11 @@
 // mailbox.mjs —— mailbox-send 旁路出口（任务终态通知）。
-// 不自己解析 mailbox 根、不读 presence：一律经 `mailbox-send` CLI（契约出口）。
-// 这样既不引入第二套 mailboxRoot，也不新增 mailbox 根读方。
-import { spawnSync } from "node:child_process";
-
+// 不自己解析 mailbox 根、不读 presence：参数拼装/执行/回执与失败词表统一委托 `pi-notify-core`，
+// 本文件只保留 taskboard 自己的事件正文、稳定 id 与目标归一化。
+import { dispatchMailboxNotification, parseMailboxQueuedReceipt } from "pi-notify-core";
 
 export const FOLLOW_UP_MAX_CHARS = 200;
 export const MAILBOX_TIMEOUT_MS = 15_000;
 export const NOTIFY_FROM = "taskboard";
-/** Q2：`target_kind="session"` 的通知/复用投递默认带离线排队（label 目标保持不可排队）。 */
-export const QUEUE_IF_OFFLINE_FLAG = "--queue-if-offline";
 
 const LABEL_RE = /^[a-z][a-z0-9-]{0,15}:[a-z0-9][a-z0-9._-]{0,46}$/;
 const SESSION_MAX_CHARS = 128;
@@ -59,79 +56,12 @@ export function parseNotifyInput(input = {}) {
 	return { session: s.session, label: l.label };
 }
 
-function runMailbox(env, args, opts = {}) {
-	const bin = opts.bin ?? mailboxBin(env);
-	const timeoutRaw = Number(opts.timeoutMs ?? env?.PI_TASKBOARD_MAILBOX_TIMEOUT_MS);
-	const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : MAILBOX_TIMEOUT_MS;
-	if (typeof opts.runFn === "function") {
-		try {
-			const r = opts.runFn(bin, args) ?? {};
-			const status = r.status ?? null;
-			const stdout = String(r.stdout ?? "");
-			const stderr = String(r.stderr ?? "");
-			if (r.error?.code === "ETIMEDOUT" || r.signal === "SIGTERM") {
-				return { ok: false, reason: "timeout", timedOut: true, message: "mailbox-send timed out", stdout, stderr };
-			}
-			if (r.error?.code === "ENOENT") {
-				return { ok: false, reason: "mailbox-missing", message: `mailbox-send not found (${bin})`, stdout, stderr };
-			}
-			if (status !== 0) {
-				return {
-					ok: false,
-					reason: "mailbox-failed",
-					exitCode: status,
-					message: `mailbox-send exited ${status ?? "error"}${stderr.trim() ? `: ${stderr.trim().split("\n")[0].slice(0, 200)}` : ""}`,
-					stdout,
-					stderr,
-				};
-			}
-			return { ok: true, stdout, stderr };
-		} catch (error) {
-			return { ok: false, reason: "mailbox-failed", message: String(error?.message ?? error) };
-		}
-	}
-	let r;
-	try {
-		r = spawnSync(bin, args, { encoding: "utf8", env, timeout: timeoutMs, killSignal: "SIGTERM", stdio: ["ignore", "pipe", "pipe"] });
-	} catch (error) {
-		return { ok: false, reason: "mailbox-failed", message: String(error?.message ?? error) };
-	}
-	const stdout = String(r.stdout ?? "");
-	const stderr = String(r.stderr ?? "");
-	if (r.error?.code === "ETIMEDOUT" || r.signal === "SIGTERM") {
-		return { ok: false, reason: "timeout", timedOut: true, message: "mailbox-send timed out", stdout, stderr };
-	}
-	if (r.error?.code === "ENOENT") {
-		return { ok: false, reason: "mailbox-missing", message: `mailbox-send not found (${bin})`, stdout, stderr };
-	}
-	if (r.status !== 0) {
-		return {
-			ok: false,
-			reason: "mailbox-failed",
-			exitCode: r.status,
-			message: `mailbox-send exited ${r.status ?? "error"}${stderr.trim() ? `: ${stderr.trim().split("\n")[0].slice(0, 200)}` : ""}`,
-			stdout,
-			stderr,
-		};
-	}
-	return { ok: true, stdout, stderr };
-}
-
 /**
  * 解析 `mailbox-send --queue-if-offline` 的 stdout 回执：`queued id=<id> session=<sid> file=<file>`。
  * 命中 ⇒ `{queued:true, offline:true, ...}`；无回执 ⇒ null（普通在线投递）。
  */
 export function parseQueuedReceipt(stdout) {
-	const line = String(stdout ?? "")
-		.split(/\r?\n/)
-		.map((l) => l.trim())
-		.find((l) => /^queued\b/.test(l));
-	if (!line) return null;
-	const field = (name) => {
-		const m = new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(line);
-		return m ? m[1] : undefined;
-	};
-	return { queued: true, offline: true, queuedId: field("id"), queuedSessionId: field("session"), queuedFile: field("file") };
+	return parseMailboxQueuedReceipt(stdout);
 }
 
 /** 终态/阻塞通知正文：≤200 字摘要。 */
@@ -141,26 +71,65 @@ export function formatNotifyText({ taskId, attempt, event, summary }) {
 	return truncateChars(`${head}${body}`, FOLLOW_UP_MAX_CHARS);
 }
 
+function taskboardMailboxTimeoutMs(env, timeoutMs) {
+	const raw = Number(timeoutMs ?? env?.PI_TASKBOARD_MAILBOX_TIMEOUT_MS);
+	return Number.isFinite(raw) && raw > 0 ? raw : MAILBOX_TIMEOUT_MS;
+}
+
+/** pi-notify-core 失败词表 → taskboard 现有事件 detail token。 */
+function mapNotifyFailureReason(reason) {
+	if (reason === "mailbox_missing") return "mailbox-missing";
+	if (reason === "mailbox_failed") return "mailbox-failed";
+	if (reason === "timeout") return "timeout";
+	// 未知 reason 兜底为 mailbox-failed（与 peer 侧白名单口径一致，避免把内部词表泄漏成事件 detail）。
+	return "mailbox-failed";
+}
+
 /**
  * 发一条可重放的 taskboard 通知（主路径与 outbox 重试共用同一参数形态）。
  * Q2：`target_kind="session"` 默认追加 `--queue-if-offline`，`queued ...` 回执映射为 `{queued:true, offline:true}`；
  * label 目标不加排队 flag、也不解析 queued 回执（保持不可排队）。
+ * 参数拼装/执行/回执由 `pi-notify-core#dispatchMailboxNotification` 统一处理。
  */
 export function sendNotificationMessage({ env, id, targetKind, targetValue, text, runFn, timeoutMs }) {
-	const target = targetKind === "session" ? { kind: "session", value: targetValue } : { kind: "label", value: targetValue };
-	const args =
-		targetKind === "session"
-			? ["--session-id", targetValue, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text, QUEUE_IF_OFFLINE_FLAG]
-			: ["--to", targetValue, "--from", NOTIFY_FROM, "--id", id, "--pin", "--follow-up", text];
-	const r = runMailbox(env, args, { runFn, timeoutMs });
-	const receipt = r.ok && targetKind === "session" ? parseQueuedReceipt(r.stdout) : null;
+	const isSession = targetKind === "session";
+	const target = isSession ? { kind: "session", value: targetValue } : { kind: "label", value: targetValue };
+	const event = {
+		id,
+		source: NOTIFY_FROM,
+		kind: "notify",
+		from: NOTIFY_FROM,
+		text,
+		target: isSession ? { sessionId: targetValue } : { label: targetValue },
+		deliverAs: "followUp",
+		policy: { queueIfOffline: isSession, pin: true },
+	};
+	const r = dispatchMailboxNotification(event, {
+		env,
+		bin: mailboxBin(env),
+		timeoutMs: taskboardMailboxTimeoutMs(env, timeoutMs),
+		runFn,
+		allowQueueReceipt: isSession,
+	});
+	if (r.ok) {
+		return {
+			ok: true,
+			id,
+			target,
+			text,
+			...(r.queued ? { queued: true, offline: true, ...(r.queuedFile ? { queuedFile: r.queuedFile } : {}) } : {}),
+		};
+	}
 	return {
-		ok: r.ok,
+		ok: false,
 		id,
 		target,
 		text,
-		...(receipt ? { queued: true, offline: true, ...(receipt.queuedFile ? { queuedFile: receipt.queuedFile } : {}) } : {}),
-		...(r.ok ? {} : { reason: r.reason, exitCode: r.exitCode, message: r.message }),
+		reason: mapNotifyFailureReason(r.reason),
+		...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}),
+		...(r.message !== undefined ? { message: r.message } : r.error !== undefined ? { message: r.error } : {}),
+		...(r.stdout !== undefined ? { stdout: r.stdout } : {}),
+		...(r.stderr !== undefined ? { stderr: r.stderr } : {}),
 	};
 }
 

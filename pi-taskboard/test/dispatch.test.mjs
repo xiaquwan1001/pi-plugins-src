@@ -610,6 +610,41 @@ test("extension auto_dispatch works with headless transport even without ctx.exe
 	assert.equal(fresh.dispatch.transport, "headless");
 });
 
+test("CLI auto_dispatch: serial dep chain continues after headless-worker CLI done/fail (tool parity)", (t) => {
+	const g = ctx(t);
+	const now = 95_000;
+	writeFakePi(g, 0);
+	const a = createTask({ title: "serial A", cwd: g.cwd, acceptance: "x" }, { env: g.env, now }).task;
+	const b = createTask({ title: "serial B", cwd: g.cwd, deps: [a.id], acceptance: "x" }, { env: g.env, now: now + 1 }).task;
+	const c = createTask({ title: "serial C", cwd: g.cwd, deps: [b.id], acceptance: "x" }, { env: g.env, now: now + 2 }).task;
+	setBoardConfig(a.board, { maxParallel: 1, autoDispatch: true }, { env: g.env, now });
+
+	const claimed = cli(g.env, ["claim", a.id, "--json"]);
+	assert.equal(claimed.code, 0, claimed.stderr);
+	const done = cli(g.env, ["done", a.id, "--token", claimed.json.token, "--gate", "pass", "--summary", "A ok", "--evidence", "test", "--json"]);
+	assert.equal(done.code, 0, done.stderr);
+	assert.equal(done.json.task.state, "done");
+	assert.equal(done.json.autoDispatch?.ok, true, JSON.stringify(done.json.autoDispatch));
+	assert.equal(done.json.autoDispatch.dispatched.length, 1, "serial next task must be dispatched automatically");
+	assert.equal(done.json.autoDispatch.dispatched[0].taskId, b.id);
+	const bNow = showTask(b.id, { env: g.env, now: now + 3 }).task;
+	assert.equal(bNow.state, "doing");
+	assert.equal(bNow.dispatch.transport, "headless");
+	assert.equal(showTask(c.id, { env: g.env, now: now + 3 }).task.state, "todo", "second hop still waits for B");
+
+	// 默认 auto_dispatch=0 的板：CLI done 不得自动派发下一个任务。
+	const g2 = ctx(t);
+	writeFakePi(g2, 0);
+	const x = createTask({ title: "off A", cwd: g2.cwd, acceptance: "x" }, { env: g2.env, now }).task;
+	const y = createTask({ title: "off B", cwd: g2.cwd, deps: [x.id], acceptance: "x" }, { env: g2.env, now: now + 1 }).task;
+	const claimed2 = cli(g2.env, ["claim", x.id, "--json"]);
+	assert.equal(claimed2.code, 0, claimed2.stderr);
+	const done2 = cli(g2.env, ["done", x.id, "--token", claimed2.json.token, "--gate", "pass", "--summary", "off ok", "--evidence", "test", "--json"]);
+	assert.equal(done2.code, 0, done2.stderr);
+	assert.equal(done2.json.autoDispatch, undefined, "auto_dispatch off must not dispatch");
+	assert.equal(showTask(y.id, { env: g2.env, now: now + 3 }).task.state, "todo");
+});
+
 test("schema v7 -> v9 migration is idempotent and old tasks/leases stay readable", (t) => {
 	const g = ctx(t);
 	const stateDir = g.env.PI_TASKBOARD_STATE;

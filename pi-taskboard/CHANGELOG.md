@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 0.8.3 — 2026-12-27（fix: CLI/headless worker 收口后也自动补槽，串行依赖链自动接力）
+
+- 根因：`auto_dispatch=1` 的写后补槽此前只在 `pi-taskboard` 扩展工具路径执行；headless worker 按 brief 用 CLI `taskboard done/fail/block` 收口，CLI 路径不触发 dispatch，导致串行依赖链（P0→P1→…）完成后停在 todo，需要父会话手动 `taskboard dispatch`。
+- 修复：新增共享入口 `AUTO_DISPATCH_ACTIONS` / `autoDispatchAfterWrite`（`src/core/dispatch.mjs`，经 `core.mjs` 导出），扩展工具与 CLI `main` 共用；`done/fail/block/release/cancel/retry/unblock/promote/update/create/run` 写成功后按 board `auto_dispatch` 机械补槽（`block`/`run` 同步纳入；幂等重放与 `auto_dispatch=0` 零副作用）。
+- CLI 结果在触发时附带 `autoDispatch` 摘要（与工具路径同形）；被自动派发的本任务若状态变化会刷新 `result.task`。
+- 文档同步：README / `docs/DISPATCH.md` 明确工具与 CLI 写操作都自动补槽，headless worker 收口后自动按 deps/并发槽接力。
+- 测试：新增串行依赖链 CLI `done` 自动派发下一任务（且第二跳仍等依赖）与 `auto_dispatch=0` 阴性控制；`npm test -w pi-taskboard`（96 pass）与 `npm run typecheck -w pi-taskboard` 通过。
+
+## 0.8.2 — 2026-12-27（终态/阻塞通知迁移到 pi-notify-core）
+
+- `src/mailbox.mjs` 的通知出口改为构造统一事件并委托 `pi-notify-core#dispatchMailboxNotification`：参数拼装、`mailbox-send` 执行、stdout `queued ...` 回执解析与失败词表统一由 L1 库收口（`package.json` 新增 `pi-notify-core ^0.1.0`）；本包只保留事件正文、稳定 message id、目标校验与 `waiting`/`notify.deferred`/`notify.sent`/`notify.failed` 事件映射。
+- 行为不变：session 目标照旧带 `--queue-if-offline`，label 目标不排队（即使 stdout 打 queued 回执也不映射 `queued/offline`）；queued 回执映射 `notify.deferred`，失败只记 `notify.failed` 且不重试；失败 reason 映射回现有 token（`mailbox_missing`→`mailbox-missing`、`mailbox_failed`→`mailbox-failed`、`timeout`→`timeout`）。
+- 测试：新增失败词表映射回归用例；`npm test -w pi-taskboard`（94 pass）与 `npm run typecheck` 通过。
 ## 0.8.1 — 2026-12-26（fix: claim 显式 <id> 与 --board/--cwd 联合）
 
 - 修复 CLI `taskboard claim <id> --board B` 忽略显式 `<id>`、退化成自动领取首个 ready 任务的问题；显式 `<id>`（positional `t-*` 或 `--task`）始终优先，`--board`/`--cwd` 只做归属校验。

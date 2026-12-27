@@ -1,6 +1,6 @@
 # pi-mailbox 文件契约（contractVersion: 2）
 
-> 真源：本文件。3 个写方 + 1 个读方（`index.ts`）都指这一份；改字段先改这里，再改写方。
+> 真源：本文件。所有写方与读方（`index.ts`）都指这一份；改字段先改这里，再改写方。
 > **2026-12-07 起 `pi-auto` 不再是写方**：它叫醒自己所在会话走 `pi.sendUserMessage`（进程内直投，见其 README）。
 > 下文 `from: "pi-auto"` 的合并/去重/换会话扣件语义只对**旧版 pi-auto（≤1.x）**生效，保留读侧代码兼容，
 > 新代码不要再依赖这些分支。
@@ -21,7 +21,7 @@ PI_MAILBOX_DIR          # 唯一正式名（优先）
 ```
 
 优先级严格自上而下。默认根**不跟** `PI_CODING_AGENT_DIR`（保持现状，不迁移任何已有数据）。
-取值里的 `~` / `~/…` 前缀**都展开成 home**（`src/paths.mjs:expandHomeTilde(p, env?)` 委托 kit `expandHome`；`env.HOME` trim 后优先，否则 `os.homedir()`）；`~user` 形式不支持，原样返回。
+取值里的 `~` / `~/…` 前缀**都展开成 home**（`pi-mailbox/src/paths.mjs:expandHomeTilde(p, env?)` 委托 kit `expandHome`；`env.HOME` trim 后优先，否则 `os.homedir()`）；`~user` 形式不支持，原样返回。
 
 各语言的实现（必须同式）：
 
@@ -30,8 +30,7 @@ PI_MAILBOX_DIR          # 唯一正式名（优先）
 | 读/写（唯一实现） | `pi-mailbox/src/contract.mjs`（出口 `pi-mailbox/contract`；纯 JS + `contract.d.mts`，安装态可被纯 Node import） | `mailboxRoot(env = process.env)` / `readPresence()` / `writeMessage()` / `atomicWriteJson()` / `rotateLog()` |
 | 读（插件） | `pi-mailbox/index.ts` | re-export `mailboxRoot()`（扩展装配与事件在这里） |
 | 写（CLI） | `pi-mailbox/bin/mailbox-send`（Node，2026-12-07 起不再是 Python） | `import { writeMessage } from "pi-mailbox/contract"` |
-| 读（独立实现，只定位名册） | `wechat-gateway-cli/src/config.ts` | `mailboxRoot(env)` / `loadConfig().presenceDir`（故意不依赖 pi-mailbox；2026-12-07 起该仓不再写信箱，只用它读 `<root>/presence/`） |
-| 写（转出） | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js`、`pi-session-lock/core.mjs` | — |
+| 读（独立实现，只定位名册） | `../../npm-packages/wechat-gateway/src/config.ts`（npm 包名 `wechat-gateway-cli`） | `mailboxRoot(env)` / `loadConfig().presenceDir`（故意不依赖 pi-mailbox；2026-12-07 起该仓不再写信箱，只用它读 `<root>/presence/`） |
 | 写（外部） | 任意脚本（托管会话的启动器、watchdog、手工 nudge） | 同上优先级的目录 |
 
 根下五个子目录：`<root>/presence/`、`<root>/inbox/`、`<root>/pending/`、`<root>/logs/`、`<root>/state/`。
@@ -108,7 +107,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 `PI_HUB_BOOT` 是开关位，**只认字面量 `"1"`**（`0`/其它值不算）；其余四个历史名按「trim 后非空即真」。
 空串 / 纯空白一律当没写（否则会写出「`boot:false` 却有 `bootSession`」的自相矛盾记录）。
-同一口径也出现在消费侧：`pi-agent-handoff` 的 `isBootSession()`（`src/config.ts` 的 `BOOT_ENV` 认这五个名字）
+同一口径也出现在消费侧：`pi-agent-handoff` 的 `isBootSession()`（`pi-agent-handoff/src/config.ts` 的 `BOOT_ENV` 认这五个名字）
 与 `pi-auto` 的开机简报（只认 `PI_HUB_BOOT=1` 这一条闸）。
 
 ## 2. `<root>/inbox/<pid>/*.json` —— 收件箱（一条一个文件，文件名排序 = 投递顺序）
@@ -243,8 +242,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
 | 1 | `pi-mailbox/bin/mailbox-send`（Node） | `<root>/inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs` / `attachments`，附件只写路径；默认 `--pin` 另写 `toPid` / `toSessionId` / `toLabel`，`--no-pin` 不写） | `mailboxRoot()` |
-| 3 | 历史复用方已退役（2026-12-07）：原 `pi-session-follow/lib/mailbox.js:sendToMailbox` | — | — |
-| 4 | 外部脚本（托管会话的启动器、watchdog、手工 nudge） | `<root>/inbox/<pid>/*.json` 或读 `<root>/presence/` | 自行按 §0 解析 |
+| 2 | 外部脚本（托管会话的启动器、watchdog、手工 nudge） | `<root>/inbox/<pid>/*.json` 或读 `<root>/presence/` | 自行按 §0 解析 |
 
 唯一写 presence 的是 `pi-session-registry`（writer 扩展经库 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方只写 inbox（+ 读 presence）。
 
@@ -267,7 +265,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 ## 6. 日志字段（`<root>/logs/*.log`）
 
-一行一个 JSON（`src/log.mjs:logLine()`，自动带 `ts` / `pid`）。**只在读方写，写方不需要写日志**；
+一行一个 JSON（`pi-mailbox/src/log.mjs:logLine()`，自动带 `ts` / `pid`）。**只在读方写，写方不需要写日志**；
 调查/复盘时这些字段是唯一的现场，字段名一旦改就按改名处理（先改本表再改代码）。
 
 | 日志 | 触发 | 字段 |
@@ -329,7 +327,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 - **谁改名**：`drainInbox()` 在认领之后、过期判断之前调到 `wrongRecipientReason()` 非 `undefined` 的那一件（语义 10）。
   证据名 `<name>.json.wrong-recipient`（不带 pid 段，与 `.dropped` 同族）。
-- **同保留期**：`src/gc.ts` 的证据正则已含这个后缀，`GARBAGE_AGE_MS`（7 天）后删除 —— 期间可人工 `mv` 回
+- **同保留期**：`pi-mailbox/src/gc.ts` 的证据正则已含这个后缀，`GARBAGE_AGE_MS`（7 天）后删除 —— 期间可人工 `mv` 回
   `<name>.json` 重投（例如确认目标实例其实还在）。
 - **怎么被看见**：`<root>/logs/dropped.log` 的 `reason`（`wrong-pid` / `wrong-instance` / `not-for-me`）+ 收件箱里的
   证据文件。扩展不额外弹窗：这是「件本来就不属于这个实例」，不是投递失败。
@@ -350,11 +348,11 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |
 | 2026-12-13 | 2 | 新增 §8 spawn-on-miss（兼容变更，版本不变）：`mailbox-send -C <dir> --spawn-if-missing` 在「范围下没有可投会话」的 exit 3 路上先调一次 `pi-peer-agent`，成功即视为投递（**不写 inbox**，避免同一段正文进两次上下文）；失败保持 exit 3 + stderr `spawn: <reason>`；协议/字段/写方清单不变 |
 | 2026-12-25 | 2 | 新增 §8.1 直接唤醒（兼容变更，版本不变）：`mailbox-send --wake` 跳过 inbox 直接调同一个 `pi-peer-agent`（hub `POST /v1/handoff`）拉起平级会话并把正文当 kickoff；cwd 取 `-C` 或身份选择器命中唯一在线会话的 cwd；成功 `woken <sessionId> (kickoff=delivered)`、失败 stderr 首行 `wake: <reason>`；协议/字段/写方清单不变 |
-| 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.4 弃用、1.0.0 移除；真源 `src/deprecations.mjs`，判据 `test/deprecations.test.mjs` |
+| 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.4 弃用、1.0.0 移除；真源 `pi-mailbox/src/deprecations.mjs`，判据 `pi-mailbox/test/deprecations.test.mjs` |
 ## 8. spawn-on-miss（`mailbox-send -C <dir> --spawn-if-missing`）
 
 `mailbox-send` 在「范围 `-C` 下没有可投的在线会话」这条 **exit 3** 的路上可以改为先调一次
-`pi-peer-agent`（PLAN §5 的 mailbox 那行），拉一个平级会话并把消息正文当它的首条用户消息。
+`pi-peer-agent` 拉一个平级会话并把消息正文当它的首条用户消息。
 
 **协议面不变**：这条路**不写 inbox、不改 presence**，`contractVersion` 仍是 2（没有新增字段、没有新增写方）。
 它只是把一个「投不出去」的终点换成了「换个终点投」：
@@ -392,7 +390,7 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 
 本节的用途只有一个：**让「清理 legacy」不可悄悄进行**。每一项都是对 npm 下载者的**不兼容预告**：
 现在仍能用，到 `removeIn` 版本按「移除后会发生什么」的方式坏（多数是静默坏）。
-真源是代码里的 `src/deprecations.mjs` `DEPRECATIONS`（本表与它双向一致，由 `test/deprecations.test.mjs` 守）；
+真源是代码里的 `pi-mailbox/src/deprecations.mjs` `DEPRECATIONS`（本表与它双向一致，由 `pi-mailbox/test/deprecations.test.mjs` 守）；
 本节只写协议/行为面的判词，不抄它的实现细节。
 
 | id | 类别 | 自 | 移除于 | 改成 |

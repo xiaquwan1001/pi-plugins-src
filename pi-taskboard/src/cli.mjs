@@ -15,6 +15,7 @@ import {
 	createTask,
 	depTask,
 	dispatchTasks,
+	autoDispatchAfterWrite,
 	failTask,
 	formatClaimText,
 	formatDispatchText,
@@ -631,6 +632,29 @@ export async function main(argv, opts = {}) {
 		if (outcome && typeof outcome === "object" && Object.hasOwn(outcome, "__cliResponse")) return outcome.__cliResponse;
 		const result = outcome;
 		if (!result) return { code: 4, stdout: "", stderr: "internal: no result\n" };
+		// 与扩展工具共用同一补槽入口：headless worker 用 CLI done/fail/block 收口后也能按依赖链自动接力。
+		const autoResult = await autoDispatchAfterWrite(
+			{
+				action: cmd,
+				result,
+				identity,
+				...(flags.limit !== undefined ? { limit: flags.limit } : {}),
+				...(flags.transport !== undefined ? { transport: flags.transport } : {}),
+				...(flags["dry-run"] === true ? { dryRun: true } : {}),
+			},
+			{ env, now },
+		);
+		if (autoResult) {
+			result.autoDispatch = autoResult;
+			if (autoResult.ok && result.task?.id && autoResult.dispatched?.some((d) => d.taskId === result.task.id)) {
+				try {
+					const shown = showTask(result.task.id, { env, now: Date.now() });
+					if (shown?.ok) result.task = shown.task;
+				} catch {
+					/* best effort refresh */
+				}
+			}
+		}
 		if (asJson) {
 			return { code: result.ok ? 0 : result.exitCode ?? 3, stdout: `${JSON.stringify(result)}\n`, stderr: "" };
 		}
