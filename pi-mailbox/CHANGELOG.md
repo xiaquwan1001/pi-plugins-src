@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.2 — 2026-12-27（冷启动 pending 宽限，避免抢在用户 kickoff 前起 run）
+
+- `index.ts` `session_start`：启动时立刻投递 inbox，但把离线 `pending/<sessionId>/` 的认领/注入延后
+  `PI_MAILBOX_STARTUP_PENDING_GRACE_MS`（默认 1000ms，0 = 旧同步行为）。原因：不活跃会话被 hub 用户发言
+  唤醒时，session_start 立刻 drain pending 会先起 run，紧随其后的用户 prompt 因 pi streaming 且缺
+  `streamingBehavior` 被 409 拒掉（2026-12-27 冷启动竞态）。宽限内若用户先起 run，pending 件按自身
+  deliverAs 入队，不抢跑。
+- 用例：`test/offline-queue.test.mjs` 新增宽限延后用例（旧同步用例显式置 0），全包 167 通过；README 环境变量表补充。
+
 ## 0.18.1 — 2026-12-27（自投闸 + `--queue-if-offline`：不再静默丢件）
 
 - `bin/mailbox-send`：身份选择器只命中「本会话自己」且被防自投跳过时，若同时显式给了

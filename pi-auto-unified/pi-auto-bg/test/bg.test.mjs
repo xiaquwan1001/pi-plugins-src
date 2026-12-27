@@ -640,3 +640,37 @@ test("⑳ off 后换新会话（new，同 pid 新 sessionId）：未报告的 sh
 	}
 });
 
+
+
+test("⑯b 冷启动收货 wake 有宽限：boot 不立刻注入（不抢用户 kickoff），宽限到点后才收货", async () => {
+	const h = createHost({ sessionId: "s-grace", cwd: "/tmp" });
+	try {
+		await h.boot({ reason: "startup" });
+		const dir = join(bgRoot(), "bg-grace");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "rc"), "9");
+		writeJobs([
+			{
+				id: "bg-grace",
+				pid: 999_999,
+				command: "grace-cmd",
+				cwd: "/tmp",
+				log: join(dir, "out.log"),
+				rcFile: join(dir, "rc"),
+				startedAt: new Date(Date.now() - 60_000).toISOString(),
+				sessionId: "s-grace",
+				origin: "session",
+				settledAt: new Date().toISOString(),
+				rc: "9",
+			},
+		]);
+		process.env.PI_AUTO_STARTUP_WAKE_MS = "80";
+		await h.boot({ reason: "reload" });
+		assert.equal(h.woken().filter((m) => /后台命令收货/.test(m.text)).length, 0, "宽限内不得立刻收货叫醒");
+		assert.ok(await waitFor(() => h.woken().some((m) => /后台命令收货/.test(m.text))), "宽限到点后收货叫醒一次");
+		const received = h.woken().find((m) => /后台命令收货/.test(m.text));
+		assert.match(received.text, /rc=9/);
+	} finally {
+		h.cleanup();
+	}
+});

@@ -107,6 +107,31 @@ export function createBgUnit(
 	/** 本会话现在能不能被这条命令叫醒。 */
 	const own = (job: BgJob): boolean => isOwnJob(job, selfScope());
 
+	/**
+	 * 冷启动收货/尸检 wake 的延后宽限（默认 1000ms，0 = 立即）：session_start 里 `prune()` 发现
+	 * 「会话不在时已结束」的条目会叫醒本会话；立刻注入会抢在 hub 用户 kickoff prompt 之前起 run，
+	 * 让用户发言落到 busy 拒绝（2026-12-27 冷启动竞态）。宽限一拍让 kickoff 先落地。
+	 */
+	const startupWakeDelayMs = (): number => {
+		const raw = String(process.env.PI_AUTO_STARTUP_WAKE_MS ?? "").trim();
+		if (!raw) return 1000;
+		const n = Number(raw);
+		return Number.isFinite(n) && n >= 0 ? n : 1000;
+	};
+	let disposed = false;
+	const deferStartupWake = (fn: () => void): void => {
+		const delay = startupWakeDelayMs();
+		if (delay <= 0) {
+			if (!disposed && receiving()) fn();
+			return;
+		}
+		const handle = setTimeout(() => {
+			if (disposed || !receiving()) return;
+			fn();
+		}, delay);
+		handle.unref?.();
+	};
+
 	/** 别人的命令到了终态：结单留档（`settledAt`/`rc`），**不叫醒**本会话。 */
 	const settleForeign = (job: BgJob, patch: { rc?: string } = {}): BgJob => ({
 		...job,
@@ -435,35 +460,40 @@ export function createBgUnit(
 			// 删掉的死条目在本会话 wake 一次（A3-P1-2；以前只在轮询路径发 bg-lost，启动清理静默丢）。
 			// 别的会话的死条目静默回收（`bg-lost foreign:true` 审计，不 wake）：换会话不该被上一会话的尸检打扰。
 			const jobs = pruneDeadBgJobs(pidAlive, process.pid, (lost) => {
-				const lines = lost.map((j) => `  ${j.id}（pid=${j.pid}）${j.command.slice(0, 100)}`).join("\n");
-				wake({
-					text:
-						`${notifyTag("auto", "bg-lost")} 后台命令消失：上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
-						"看目录里的 out.log 尾部决定重跑还是丢弃。",
-					cwd: lost[0]?.cwd,
-					kind: "bg",
-					dedupeKey: "bg-lost-prune",
+				deferStartupWake(() => {
+					const lines = lost.map((j) => `  ${j.id}（pid=${j.pid}）${j.command.slice(0, 100)}`).join("\n");
+					wake({
+						text:
+							`${notifyTag("auto", "bg-lost")} 后台命令消失：上次会话留下的 ${lost.length} 条后台命令已经没人收货（持有进程已不在）：\n${lines}\n` +
+							"看目录里的 out.log 尾部决定重跑还是丢弃。",
+						cwd: lost[0]?.cwd,
+						kind: "bg",
+						dedupeKey: "bg-lost-prune",
+					});
 				});
 			},
 				own,
 				// 终态留档的归宿：归属会话回来了就收货（rc 与日志路径指针交给它），否则上面的 pruner 带审计回收。
 				(received) => {
-					const lines = received.map((j) => `  ${j.id}  rc=${j.rc ?? "?"}  ${j.command.slice(0, 100)}\n      日志：${j.log}`).join("\n");
-					wake({
-						text:
-							`${notifyTag("auto", "bg")} 后台命令收货：本会话不在时已经结束的 ${received.length} 条命令：\n${lines}\n` +
-							"看 rc/日志决定是否重跑。",
-						cwd: received[0]?.cwd,
-						kind: "bg",
-						dedupeKey: "bg-receive",
-					});
 					for (const job of received) audit({ kind: "bg-received", id: job.id, rc: job.rc ?? null, cwd: job.cwd });
+					deferStartupWake(() => {
+						const lines = received.map((j) => `  ${j.id}  rc=${j.rc ?? "?"}  ${j.command.slice(0, 100)}\n      日志：${j.log}`).join("\n");
+						wake({
+							text:
+								`${notifyTag("auto", "bg")} 后台命令收货：本会话不在时已经结束的 ${received.length} 条命令：\n${lines}\n` +
+								"看 rc/日志决定是否重跑。",
+							cwd: received[0]?.cwd,
+							kind: "bg",
+							dedupeKey: "bg-receive",
+						});
+					});
 				},
 			);
 			const dirs = pruneDeadBgDirs();
 			return { jobs, dirs };
 		},
 		dispose() {
+			disposed = true;
 			if (poller) {
 				clearInterval(poller);
 				poller = undefined;

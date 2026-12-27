@@ -39,6 +39,7 @@ const OWN_ENVS = [
 	"PI_AUTO_HANDOFF_COOLDOWN_MS",
 	"PI_AUTO_NIGHT_REMIND",
 	"PI_AUTO_WAKE_MS",
+	"PI_AUTO_STARTUP_WAKE_MS",
 	// 等待件心跳（lease）：hub 端点与令牌、心跳间隔（用例自己设，cleanup 统一删）
 	"PI_HUB_URL",
 	"PI_HUB_TOKEN",
@@ -93,6 +94,8 @@ export function createHost({
 	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
 	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
 	process.env.PI_AUTO_WAKE_MS = wakeMs;
+	// 启动收货 wake 默认不延后（旧用例同步断言；默认 1000ms 宽限由专门用例显式打开）
+	process.env.PI_AUTO_STARTUP_WAKE_MS = "0";
 	if (idleNudge !== null) process.env.PI_AUTO_IDLE_NUDGE = idleNudge;
 	process.env.PI_AUTO_DEFAULT_ON = on ? "1" : "0";
 	if (errorNudge !== null) process.env.PI_ERROR_NUDGE = errorNudge;

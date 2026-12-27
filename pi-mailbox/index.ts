@@ -122,6 +122,22 @@ function pollIntervalMs(): number {
 	return Number.isInteger(n) && n >= 0 ? n : DEFAULT_POLL_MS;
 }
 
+/**
+ * 冷启动时离线 pending 的投递宽限（毫秒）：默认 1000，0 = 立即 drain（旧行为）。
+ *
+ * 为什么不让 session_start 立刻把 pending 注入：不活跃会话被 hub 用户发言唤醒时，session_start
+ * 先跑；立刻 drain pending 会先起一轮 run，紧随其后的用户 kickoff prompt 到 pi 时已 streaming、
+ * 又没带 streamingBehavior，就被以 409 拒掉（2026-12-27 冷启动竞态）。宽限一拍让用户 kickoff
+ * 先落地；宽限内用户先起 run 后，pending 件按自身 deliverAs（steer/followUp）排进队列而不是抢跑。
+ */
+const DEFAULT_STARTUP_PENDING_GRACE_MS = 1000;
+function startupPendingGraceMs(): number {
+	const raw = String(process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS ?? "").trim();
+	if (!raw) return DEFAULT_STARTUP_PENDING_GRACE_MS;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 0 ? n : DEFAULT_STARTUP_PENDING_GRACE_MS;
+}
+
 /** 当前交互会话的运行时状态；ticker 与事件共用这一份。 */
 type MailboxState = {
 	ctx?: ExtensionContext;
@@ -133,6 +149,8 @@ type MailboxState = {
 	replacedAt?: string;
 	inboxDir?: string;
 	timer?: NodeJS.Timeout;
+	/** 冷启动 pending 宽限定时器（见 startupPendingGraceMs）。 */
+	startupTimer?: NodeJS.Timeout;
 	delivered: number;
 };
 
@@ -143,6 +161,10 @@ function teardown(reason: string): void {
 	if (state.timer) {
 		clearInterval(state.timer);
 		state.timer = undefined;
+	}
+	if (state.startupTimer) {
+		clearTimeout(state.startupTimer);
+		state.startupTimer = undefined;
 	}
 	state.inboxDir = undefined;
 	state.ctx = undefined;
@@ -176,17 +198,19 @@ function currentSelfIdentity(): InstanceIdentity | undefined {
 }
 
 /** 扫自己的收件箱并注入；`src/delivery.ts` 只认收到的回调，不认识 pi 的 API。 */
-function drain(pi: ExtensionAPI): number {
+function drain(pi: ExtensionAPI, opts: { pending?: boolean } = {}): number {
 	if (!mailboxInjectEnabled()) return 0;
 	const inboxDir = state.inboxDir;
 	if (!inboxDir) return 0;
 	// C2：先把 pending/<本 sessionId>/ 原子认领到 inbox/<pid>/（session_start 与 tick 同一入口）；
 	// 认领成功（或重复丢弃）的件由 drainPendingForSession 按 (source:"mailbox", ref:id) 撤 waiting 条目（Q6）。
-	try {
-		const sessionId = state.ctx?.sessionManager?.getSessionId?.() ?? null;
-		drainPendingForSession({ sessionId, inboxDir });
-	} catch (error) {
-		logLine("error", { where: "pending-drain", error: String(error) });
+	if (opts.pending !== false) {
+		try {
+			const sessionId = state.ctx?.sessionManager?.getSessionId?.() ?? null;
+			drainPendingForSession({ sessionId, inboxDir });
+		} catch (error) {
+			logLine("error", { where: "pending-drain", error: String(error) });
+		}
 	}
 	return drainInbox({
 		inboxDir,
@@ -263,7 +287,27 @@ export default function (pi: ExtensionAPI) {
 				state.timer.unref?.();
 			}
 
-			if (!quiet) drain(pi); // 启动前落在信箱里的消息也要投递（注入关闭时 drain 自身短路）
+			if (!quiet) {
+				// 启动前落在 inbox 里的消息立刻投递；离线 pending 延后宽限一拍，别抢用户 kickoff 先起 run。
+				drain(pi, { pending: false });
+				if (inject) {
+					const grace = startupPendingGraceMs();
+					if (grace <= 0) {
+						drain(pi);
+					} else {
+						if (state.startupTimer) clearTimeout(state.startupTimer);
+						state.startupTimer = setTimeout(() => {
+							state.startupTimer = undefined;
+							try {
+								drain(pi);
+							} catch (error) {
+								logLine("error", { where: "startup-pending-drain", error: String(error) });
+							}
+						}, grace);
+						state.startupTimer.unref?.();
+					}
+				}
+			}
 			logLine("presence", { pid: process.pid, cwd: ctx.cwd, mode: ctx.mode });
 		} catch (error) {
 			logLine("error", { where: "session_start", error: String(error) });

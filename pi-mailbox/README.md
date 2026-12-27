@@ -54,6 +54,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open）；**已弃用**（0.10.4 起，1.0.0 移除），命中时警告一次 |
 | `PI_MAILBOX_INJECT` | 开（注入） | `off` / `0` / `false` / `no` = 注入总开关关掉：`drain()` 立即返回 0（不读 inbox、不投递、不写审计），inbox 里的件与队列语义原样保留；`session_start` 也不再装轮询定时器 |
 | `PI_MAILBOX_POLL_MS` | `4000` | 轮询间隔毫秒；非负整数才生效（空 / 非法回落 4000），`0` = 不装 `setInterval`（只在 `session_start` 时尝试 drain 一次） |
+| `PI_MAILBOX_STARTUP_PENDING_GRACE_MS` | `1000` | 冷启动时离线 pending 的投递宽限（毫秒，非负整数，`0` = session_start 立即 drain）；让 hub 用户 kickoff 先落地，避免被系统注入抢跑 |
 | `PI_RUNTIME_QUIET` | 未设置 | 统一静默开关：`1` / `on` / `true` / `yes` = 不装定时器且不自动 drain（`session_start` 不再自动投递）；显式 `/mailbox` 命令仍可用 |
 | `PI_MAILBOX_EMPTY_DIR_TTL_MS` | `300000`（5 min） | 非负毫秒数（诊断/测试用）；空/非法回落默认，没有「关掉」——它只是「空死目录」的早删阈值 |
 | `PI_WECHAT_INBOX_TTL_MS` | 未设置（停用） | 历史写方（旧版微信网关 mailbox 模式）自己读的入站有效期（当时默认 12 小时、`0` = 不过期）；本包不读它——过期只看件里的 `expiresAt`，不设即可 |

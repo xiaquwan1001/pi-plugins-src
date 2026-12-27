@@ -42,6 +42,7 @@ pi install npm:pi-auto-bg
 | `PI_AUTO_BG_POLL_MS` | `5000` | 轮询间隔（毫秒）；只在有未结单任务且本会话收件时挂 unref 句柄 |
 | `PI_AUTO_BG_TIMEOUT_MS` | `21600000`（6h） | 超时保底默认值；非法/≤0 回落默认（保底不能关掉） |
 | `PI_AUTO_WAKE_MS` | `50` | 唤醒合并窗口（毫秒，`0` = 立即投递） |
+| `PI_AUTO_STARTUP_WAKE_MS` | `1000` | `session_start` 里 `prune()` 的启动收货/尸检 wake 延后（毫秒，`0` = 立即）；避免抢用户 kickoff |
 
 ## 限制
 

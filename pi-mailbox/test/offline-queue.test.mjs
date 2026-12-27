@@ -52,10 +52,17 @@ test("--queue-if-offline：仅 --session-id；离线落 pending/<sessionId>/<id>
 
 test("session_start 认领 pending → inbox → 注入一次；重复 id 与重放不双投", async () => {
 	const g = tempEnv();
-	const saved = { PI_MAILBOX_DIR: process.env.PI_MAILBOX_DIR, HOME: process.env.HOME, PI_AUTO_AGENT_STATE: process.env.PI_AUTO_AGENT_STATE };
+	const saved = {
+		PI_MAILBOX_DIR: process.env.PI_MAILBOX_DIR,
+		HOME: process.env.HOME,
+		PI_AUTO_AGENT_STATE: process.env.PI_AUTO_AGENT_STATE,
+		PI_MAILBOX_STARTUP_PENDING_GRACE_MS: process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS,
+	};
 	process.env.PI_MAILBOX_DIR = g.root;
 	process.env.HOME = g.dir;
 	process.env.PI_AUTO_AGENT_STATE = g.auto;
+	// 本用例验证同步认领/去重语义：把冷启动宽限置 0（默认宽限的延后行为由下一条用例覆盖）。
+	process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS = "0";
 	try {
 		const q = send(g.env, ["--session-id", "sid-off", "--from", "taskboard", "--id", "msg-1", "--queue-if-offline", "offline hello"]);
 		assert.equal(q.status, 0, q.stderr);
@@ -92,6 +99,8 @@ test("session_start 认领 pending → inbox → 注入一次；重复 id 与重
 		else process.env.HOME = saved.HOME;
 		if (saved.PI_AUTO_AGENT_STATE === undefined) delete process.env.PI_AUTO_AGENT_STATE;
 		else process.env.PI_AUTO_AGENT_STATE = saved.PI_AUTO_AGENT_STATE;
+		if (saved.PI_MAILBOX_STARTUP_PENDING_GRACE_MS === undefined) delete process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS;
+		else process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS = saved.PI_MAILBOX_STARTUP_PENDING_GRACE_MS;
 		g.cleanup();
 	}
 });
@@ -117,6 +126,59 @@ test("pending GC：超过 7 天的 pending 文件/空目录被清理；新鲜件
 	} finally {
 		if (savedAuto === undefined) delete process.env.PI_AUTO_AGENT_STATE;
 		else process.env.PI_AUTO_AGENT_STATE = savedAuto;
+		g.cleanup();
+	}
+});
+
+
+test("session_start 冷启动宽限：pending 不立刻注入（不抢用户 kickoff），宽限到点后认领并投递一次", async () => {
+	const g = tempEnv();
+	const saved = {
+		PI_MAILBOX_DIR: process.env.PI_MAILBOX_DIR,
+		HOME: process.env.HOME,
+		PI_AUTO_AGENT_STATE: process.env.PI_AUTO_AGENT_STATE,
+		PI_MAILBOX_STARTUP_PENDING_GRACE_MS: process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS,
+	};
+	process.env.PI_MAILBOX_DIR = g.root;
+	process.env.HOME = g.dir;
+	process.env.PI_AUTO_AGENT_STATE = g.auto;
+	process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS = "60";
+	try {
+		const q = send(g.env, ["--session-id", "sid-grace", "--from", "taskboard", "--id", "msg-g1", "--queue-if-offline", "delayed hello"]);
+		assert.equal(q.status, 0, q.stderr);
+		const mod = await import(`../index.ts?grace=${Math.random()}`);
+		const handlers = {};
+		const sent = [];
+		const pi = {
+			on: (event, cb) => ((handlers[event] = cb), undefined),
+			registerCommand: () => undefined,
+			sendUserMessage: (text) => sent.push(text),
+		};
+		mod.default(pi);
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			cwd: g.dir,
+			sessionManager: { getSessionId: () => "sid-grace", getSessionFile: () => path.join(g.dir, "s.jsonl"), getCwd: () => g.dir },
+			ui: { notify: () => undefined },
+		};
+		await handlers.session_start({ reason: "startup" }, ctx);
+		assert.equal(sent.length, 0, "session_start 不得立刻注入离线 pending");
+		assert.deepEqual(fs.readdirSync(path.join(g.root, "pending", "sid-grace")), ["msg-g1.json"], "宽限内 pending 仍在盘上等");
+		const deadline = Date.now() + 2000;
+		while (sent.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+		assert.equal(sent.length, 1, "宽限到点后应投递一次");
+		assert.match(String(sent[0]), /delayed hello/);
+		assert.deepEqual(fs.readdirSync(path.join(g.root, "pending", "sid-grace")), [], "到点认领后 pending 清空");
+	} finally {
+		if (saved.PI_MAILBOX_DIR === undefined) delete process.env.PI_MAILBOX_DIR;
+		else process.env.PI_MAILBOX_DIR = saved.PI_MAILBOX_DIR;
+		if (saved.HOME === undefined) delete process.env.HOME;
+		else process.env.HOME = saved.HOME;
+		if (saved.PI_AUTO_AGENT_STATE === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+		else process.env.PI_AUTO_AGENT_STATE = saved.PI_AUTO_AGENT_STATE;
+		if (saved.PI_MAILBOX_STARTUP_PENDING_GRACE_MS === undefined) delete process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS;
+		else process.env.PI_MAILBOX_STARTUP_PENDING_GRACE_MS = saved.PI_MAILBOX_STARTUP_PENDING_GRACE_MS;
 		g.cleanup();
 	}
 });

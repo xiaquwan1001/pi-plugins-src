@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.2.5 — 2026-12-27（冷启动收货 wake 宽限，避免抢在用户 kickoff 前起 run）
+
+- `src/index.ts` `prune()` 的启动收货/尸检 wake（`bg-receive` / `bg-lost-prune`）改为延后
+  `PI_AUTO_STARTUP_WAKE_MS`（默认 1000ms，0 = 立即）；审计/清条目仍同步。原因同 pi-mailbox 0.18.2：
+  session_start 立刻注入会抢在 hub 用户 kickoff prompt 前起 run，导致用户发言被 409 busy 拒。
+  `dispose()`/`receiving()=false` 后延后 wake 不再投递。
+- 用例：`test/bg.test.mjs` 新增 ⑯b 宽限用例，全包 19 通过；README 环境变量表补充。
+
 ## 0.2.4 — 2026-12-26（宿主 peer 标 optional）
 
 - `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`：宿主提供依赖仍是 peer，但不再因普通 npm 安装/作为依赖被解析而自动下载整套 pi 与 LLM SDK；代码/测试行为不变（用例 18）。
