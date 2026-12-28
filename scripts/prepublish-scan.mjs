@@ -97,7 +97,9 @@ function packFileList(dir) {
     throw new Error(`npm pack --dry-run -w ${dir} 失败: ${(err.stderr || err.message || '').toString().trim().split('\n').slice(-3).join(' | ')}`)
   }
   const parsed = JSON.parse(out)
-  const entry = Array.isArray(parsed) ? parsed[0] : parsed
+  // npm ≤11 返回数组；npm 12 起 `pack --json` 返回按包名索引的对象。
+  const entries = Array.isArray(parsed) ? parsed : Object.values(parsed ?? {})
+  const entry = entries.find((e) => Array.isArray(e?.files)) ?? entries.find((e) => e?.name) ?? entries[0]
   if (!entry || !Array.isArray(entry.files)) throw new Error(`npm pack --dry-run -w ${dir} 输出无 files 清单`)
   return { name: entry.name, version: entry.version, files: entry.files.map((f) => f.path) }
 }

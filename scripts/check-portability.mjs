@@ -81,11 +81,16 @@ function sh(cmd, args, options = {}) {
 	return execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
 }
 
+/** 兼容 npm ≤11（数组）与 npm 12（按包名索引的对象）的 `npm pack --json` 输出。 */
+function packEntry(parsed) {
+	const entries = Array.isArray(parsed) ? parsed : Object.values(parsed ?? {});
+	return entries.find((e) => Array.isArray(e?.files)) ?? entries.find((e) => e?.name) ?? entries[0];
+}
+
 /** `npm pack --dry-run --json` 的文件表（相对包根的 posix 路径）。 */
 function packFiles(dir) {
 	const out = sh("npm", ["pack", "-w", dir, "--dry-run", "--json", "--ignore-scripts"]);
-	const parsed = JSON.parse(out);
-	const entry = Array.isArray(parsed) ? parsed.find((p) => p.name) ?? parsed[0] : parsed;
+	const entry = packEntry(JSON.parse(out));
 	return (entry?.files ?? []).map((f) => ({ path: String(f.path).split(path.sep).join("/"), size: f.size ?? 0, mode: f.mode }));
 }
 
@@ -98,7 +103,7 @@ function packTwice(dir, tmp) {
 		fs.mkdirSync(dest, { recursive: true });
 		const out = sh("npm", ["pack", "-w", dir, "--pack-destination", dest, "--ignore-scripts", "--json"]);
 		const parsed = JSON.parse(out);
-		const entry = Array.isArray(parsed) ? parsed[0] : parsed;
+		const entry = packEntry(parsed);
 		const file = path.join(dest, entry.filename);
 		sums.push(createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
 		runs.push({ filename: entry.filename, bytes: fs.statSync(file).size });
