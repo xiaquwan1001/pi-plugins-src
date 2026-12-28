@@ -1,6 +1,5 @@
 // reload / 换会话之后的自唤醒（autowake lane，2026-12-08）。
 //
-// 现象依据（已核实）：`reload_runtime` 是 terminate: true ⇒ 本轮回合结束、不会再有 settle。
 // 这里钉住两件事：session_start 后相位对齐到 idle-wait（旧 idle 轻推已移除，不再排定时器），
 // 以及 `auto_switch on` 在空闲会话里等于**立即叫醒**（否则 agent 判断不出「到底醒没醒」）。
 import assert from "node:assert/strict";

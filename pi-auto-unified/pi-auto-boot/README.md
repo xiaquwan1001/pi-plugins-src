@@ -2,7 +2,7 @@
 
 **开机简报（boot-brief）的实现库**：从 `pi-auto` 拆出，负责「启动方拉起之后的那一句」。实现以 `pi-auto-boot/extension` 导出，**由用户可见的 `pi-auto-unattended` 薄入口加载**（本包自身无 `pi.extensions`，不在 `pi list` 单列）。
 
-启动方（例如外部 hub 项目的 `pi-hub boot`）拉起会话时给子进程注入 `PI_HUB_BOOT=1`；本包在**本进程第一次**
+启动方拉起会话时给子进程注入 `PI_BOOT=1`（兼容 `PI_HUB_BOOT=1`）；本包在**本进程第一次**
 `session_start`（`reason === "startup"`）把项目里的 `.pi/boot/INBOX.md`（一次性指令原文）与
 `.pi/boot/pointers`（只输出路径+行数指针行）拼成一条首轮消息投进本会话，并用 `rename` 认领保证只投一次。
 
@@ -32,10 +32,10 @@ hub 侧 per-plugin boot GUI 与 `/v1/workspaces/boot-inbox` 路由退场后，`.
 
 ## 行为边界
 
-- **两个闸**：`PI_HUB_BOOT=1`（启动方开着拉子进程才有）＋ `session_start` 的 `reason="startup"`
+- **两个闸**：`PI_BOOT=1` 或 `PI_HUB_BOOT=1`（启动方开着拉子进程才有）＋ `session_start` 的 `reason="startup"`
   （进程级，不是会话级：同进程 `/new`/`/reload`/`/resume`/fork 都不会二次注入）。
 - **顺序**：先 `rename` 认领（同步 CAS，多实例只有一个赢家），再 fire-and-forget 注入；
-  注入**同步抛**才回滚（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
+  认领后**不回滚**（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
   认领后掉电 = 少投一次（原件留在状态根，可人工找回）；方向是「宁可少发，不可重发」。
 - **年龄闸**：`INBOX.md` 的 `mtime` 超过 24h（`BOOT_INBOX_STALE_MS`）就算陈旧：归档后**只丢指令**，
   `pointers` 照投（指针是工作面入口，不能连带丢），审计 `skip reason=inbox-stale` + `boot-brief` 记
@@ -48,7 +48,7 @@ hub 侧 per-plugin boot GUI 与 `/v1/workspaces/boot-inbox` 路由退场后，`.
 
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
-| `PI_HUB_BOOT` | 未设置（关） | `1` = 启动方开机拉起的会话；开启后才读 `.pi/boot/*` 并投简报 |
+| `PI_BOOT` / `PI_HUB_BOOT` | 未设置（关） | `1` = 启动方开机拉起的会话；开启后才读 `.pi/boot/*` 并投简报 |
 | `PI_HUB` | 未设置 | 老启动方只给 `PI_HUB=1`（无 `PI_HUB_BOOT`）时留一条 `skip reason=no-boot-flag` 审计，不投递 |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（boot-consumed / audit.log）；根解析由 `pi-auto-core` 提供 |
 | `PI_AUTO_WAKE_MS` | `50` | 共享 waker 的合并窗口（毫秒；0 = 立即投） |

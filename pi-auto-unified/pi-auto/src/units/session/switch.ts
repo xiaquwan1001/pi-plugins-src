@@ -77,11 +77,6 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 			properties: {
 				action: { type: "string", enum: ["on", "off", "status"], description: "on | off | status" },
 				note: { type: "string", description: "写进审计的一句话（收工原因/下一步）" },
-				done: {
-					type: "string",
-					description:
-						"已废弃：只给旧的 action:\"handoff\"（deprecated alias）用，本会话这批做完了什么；新交接请 session_handoff({done, todo, human})",
-				},
 				next: {
 					type: "string",
 					description:
@@ -232,7 +227,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 								(now.keepAlive
 									? resumed
 										? "本会话当时空闲 ⇒ **已经叫醒了**：上面那条「开关已开（agent 自唤）」就是新一轮，接着干；收工记得 off。"
-										: "本会话当时在回合中 ⇒ 只置了开关、没有额外唤醒：这一轮 settle 时按等待件排程（idle 轻推已废弃默认关闭）。等东西用 auto_timer/auto_bg，收工记得 off。"
+										: "本会话当时在回合中 ⇒ 只置了开关、没有额外唤醒：这一轮 settle 时按等待件排程。等东西用 auto_timer/auto_bg，收工记得 off。"
 									: "本会话已收工：不再被轻推。" +
 										(marker
 											? `\n  已留下下一批的接手意图：${nextMarkerPath(marker.cwd)}（进程退出后由接手服务认领；同一 cwd 再 on 或交棒成功会销掉。）`
@@ -280,7 +275,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 						(next.keepAlive
 							? resumed
 								? "（会话空闲 ⇒ 已叫醒：上面那条「开关已开（agent 自唤）」就是新一轮）"
-								: "（回合进行中 ⇒ 只置位；idle 轻推已废弃默认关闭，等东西用 auto_timer/auto_bg）"
+								: "（回合进行中 ⇒ 只置位；等东西用 auto_timer/auto_bg）"
 							: cleared && (cleared.timers || cleared.files || cleared.keptShared || cleared.jobs)
 								? `（清场：撤 ${cleared.timers} 个计时器 / 扣 ${cleared.files} 条消息` +
 									(cleared.keptShared ? ` / 保留 ${cleared.keptShared} 条显式共享等待件` : "") +

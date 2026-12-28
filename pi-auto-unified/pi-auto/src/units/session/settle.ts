@@ -5,17 +5,14 @@
  * loop 走 `agent_before_settle` 边界返回（追加 `custom_message` 草稿 + `continue:true`，不是 wake 系统消息），
  * 交接文案、loop 文案与 brief 在 `src/policy/`（纯函数，无状态，不 import 任何 unit）。
  */
-import path from "node:path";
 import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { agentDir, audit, formatLocal } from "pi-auto-core";
-import { cancel, every, guard, once } from "pi-auto-core";
+import { audit, cancel, formatLocal, guard, once, readState } from "pi-auto-core";
 import { classifyError, errorNudgeMode } from "../../policy/error-class.ts";
 import { HANDOFF_COOLDOWN_MS, HANDOFF_DEFAULT_AT, handoffMode, handoffThresholds, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import { loopEnabled, loopText } from "../../policy/loop.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
 import type { ReminderOutcome } from "../../policy/reminder.ts";
-import { readState } from "pi-auto-core";
 import type { AutoState } from "pi-auto-core";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { nudgeOnAbort } from "./nudge.ts";
@@ -25,8 +22,6 @@ import type { SessionRuntime } from "./runtime.ts";
 export interface SettledEvent {
 	aborted: boolean;
 }
-
-
 
 /** 开关以磁盘为准（外部手改 JSON 要在下一跳生效），读不到才回落内存快照。 */
 function keepAliveNow(rt: SessionRuntime): boolean {
@@ -154,8 +149,7 @@ export async function beforeSettle(
 		}
 		const round = now.rounds + 1;
 		const cur = rt.touch(ctx, { rounds: round, phase: "settle" });
-		// 交接线：到线递一条提醒（提醒，不强制续轮）。判据/文案在 policy/reminder.ts，这里只凑事实、
-		// 选通道；`auto`（换会话）留在本文件：它要 beforeSettle 排 brief → afterSettled 派命令的两阶段状态。
+		// 到线判据和文案归 policy；换手与派发时机归交接 provider。
 		const out = evaluateHandoff(handoffInput(cur, pct, true));
 		// 到线 ≠ 能交棒：能力与原因由交接实现（`handoff-bridge` → provider）给，本文件不再自己猜命令表/模式。
 		const capability = await handoffCapability(ctx);
@@ -202,7 +196,6 @@ export async function beforeSettle(
 				rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "steer" });
 				return;
 			}
-			// handoff 要等这一轮干完才交接：steer 会在下一窗口插进来，等于让 agent 半途扔下手上的活去写 brief。
 			rt.wake({ text: out.hit.text, cwd: cur.cwd, kind: "handoff", deliverAs: "steer" });
 			return;
 		}

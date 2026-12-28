@@ -34,12 +34,7 @@ export interface SessionPorts {
 	statusSegments(): string[];
 }
 
-/**
- * 待派的交接 brief（auto = 上下文到线自动交接；renew = 批次完成交棒）。
- *
- * `seq` 是兜底句柄的代际号：每次挂兜底抬一格，回调只处理「自己那一代」的 pending ——
- * 早先挂的兜底不许动之后才置位的 pending（否则显式交棒会被静默吞掉）。
- */
+/** 显式 off 的清场结果；只撤唤醒，不杀后台命令。 */
 export interface ClearedPending {
 	timers: number;
 	files: number;

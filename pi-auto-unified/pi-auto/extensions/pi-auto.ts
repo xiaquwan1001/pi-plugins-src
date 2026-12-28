@@ -250,8 +250,7 @@ export default function (pi: ExtensionAPI) {
 		if (statePrune) audit(statePrune);
 		// 等待件与开关已对齐：通知共享槽（底栏 / pi-auto-lease 心跳）按最新状态刷新（无等待件不建句柄）。
 		notifyWaitingChange();
-		// 到这里等待件与句柄都和磁盘对齐了（reload_runtime 是 terminate:true ⇒ 这一轮不会有 settle），
-		// 由 rearmAfterStart 补一次「开关还开着就重新排程」，否则 on + /reload 之后会话再也不会被叫醒。
+		// 换实例只对齐等待相位；没有等待件时不会主动触发模型。
 		rearmAfterStart(rt, event, ctx);
 		// 开机简报已迁到独立 L2 包 pi-auto-boot（自己的 session_start handler；共享 waker / audit 同一口径）。
 		night.arm();
