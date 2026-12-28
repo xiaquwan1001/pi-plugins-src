@@ -6,6 +6,7 @@ import { appendHandoffAudit, clampGoal } from "../../src/audit-log.ts";
 import type { HandoffAuditEvent } from "../../src/audit-log.ts";
 import { MAX_BRIEF_BYTES, assertBriefLength, kickoffFor, saveBrief as saveBriefTo } from "../../src/brief.ts";
 import { DEBOUNCE_MS } from "../../src/last-handoff.ts";
+import { HANDOFF_MODEL_ENTRY, matchesHandoffModel } from "../../src/model.ts";
 import { WaitTimeoutError, waitTimeoutMs, withTimeout } from "../../src/wait.ts";
 import { SAME_SESSION_REFUSAL, type HandoffRuntime } from "./runtime.ts";
 
@@ -22,6 +23,7 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			const replay = Boolean(attempt) && !typed;
 			// `replay` 只可能是 `agent_settled` 那次自动派发（它发的就是裸 `/handoff-new`）：`via` 因此三分。
 			const via = replay ? "auto" : "command";
+			const model = replay ? attempt?.model : undefined;
 			const text = typed || attempt?.brief || "";
 			// 换手成功后宿主把这条 ctx 判死（`ExtensionRunner.assertActive`：再读 `cwd`/`sessionManager`/`ui` 就抛
 			// "This extension ctx is stale after session replacement"，TUI 里显示成一条 command error）。而
@@ -33,7 +35,7 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			const ui = ctx.ui;
 			// 每一条出口都落一条审计：事后要能回答「谁派发的、被哪条判据挡下的」，而不是只有 TUI 里一闪而过的 notify。
 			const log = (event: Omit<HandoffAuditEvent, "via">) =>
-				appendHandoffAudit(runtime.stateDir, { via, cwd, sessionId, replay, ...event });
+				appendHandoffAudit(runtime.stateDir, { via, cwd, sessionId, replay, model, ...event });
 			// `goal` 的落库口径与 hub 侧 `links[<id>].goal` 一致（trim 后 ≤200 字符）：混合链下客户端两边都能取到。
 			const goalOfAttempt = clampGoal(attempt?.goal);
 			const refuse = (reason: string, message: string, extra: { briefBytes?: number } = {}) => {
@@ -144,14 +146,28 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			let replacementSessionId: string | null = null;
 			/** `withSession` 是否真的跑过：这是「换会话已经发生」的唯一局部证据（不依赖宿主提供 sessionManager）。 */
 			let withSessionRan = false;
+			let kickoffHeld = false;
 			let result: { cancelled?: boolean };
 			try {
 				result = await withTimeout(ctx.newSession({
 					parentSession,
+					setup: model ? async (sm) => {
+						sm.appendCustomEntry(HANDOFF_MODEL_ENTRY, model);
+					} : undefined,
 					withSession: async (replacementCtx) => {
 						withSessionRan = true;
 						// 只用于审计：宿主不提供 sessionManager（测试夹/旧版）时留 null，绝不因此挡住换手。
 						replacementSessionId = replacementCtx.sessionManager?.getSessionId?.() ?? null;
+						if (model && !matchesHandoffModel(replacementCtx.model, model)) {
+							kickoffHeld = true;
+							log({ event: "refuse", reason: "model-not-applied", briefFile: typedBriefFile, briefBytes, replacementSessionId });
+							replacementCtx.ui.setEditorText(kickoff);
+							replacementCtx.ui.notify(
+								`The new session did not activate ${model}. The kickoff is in the editor but was not sent; select a model before submitting it.`,
+								"error",
+							);
+							return;
+						}
 						replacementCtx.ui.notify("Handoff done: the new session is starting", "info");
 						// **不 await** `sendUserMessage`：它内部 `prompt()` → `_startRun()` 要等新会话把 kickoff
 						// 这一轮**跑完**才返回，而 `ctx.newSession()` 又 await 整个 `withSession`（宿主
@@ -174,10 +190,10 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 			} catch (error) {
 				if (error instanceof WaitTimeoutError) {
 					// `newSession` 不返回但 `withSession` 已经跑过 ⇒ 换会话**真的发生了**（新会话已 session_start、
-					// kickoff 已入队）。这时按超时回滚等于把「成功」改成「失败」：错误提示、去抖时钟被改回旧值、
-					// 同一份 brief 还会在新会话里再交一次。只认事实：记 swapped，不回滚、不报错。
+					// kickoff 已入队或已因模型未就绪而留在编辑器）。不要回滚已换掉的会话；只在 kickoff
+					// 没被拦下时补记 swapped。
 					if (withSessionRan) {
-						log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
+						if (!kickoffHeld) log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
 						return;
 					}
 					refuseTimeout(error.label);
@@ -201,7 +217,7 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 					"Handoff cancelled by a session_before_switch handler; the brief, this run's handoff budget and the 15 s debounce clock are all restored, so it can be retried right away (run /handoff-new again)",
 					{ briefBytes },
 				);
-			} else {
+			} else if (!kickoffHeld) {
 				log({
 					event: "swapped",
 					briefBytes,

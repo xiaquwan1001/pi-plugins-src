@@ -5,6 +5,7 @@ import { injectCommand } from "pi-session-inject";
 
 import { appendHandoffAudit } from "../../src/audit-log.ts";
 import { recordSwapOnStart } from "../../src/confirm.ts";
+import { findHandoffModel, HANDOFF_MODEL_ENTRY, matchesHandoffModel } from "../../src/model.ts";
 import { lookupHandoffProvider, registerHandoffProvider } from "../../src/provider.ts";
 import type { HandoffRuntime } from "./runtime.ts";
 
@@ -49,11 +50,19 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 		if (lookupHandoffProvider() === runtime.provider) registerHandoffProvider(undefined);
 	});
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		// 换会话会 reload 本扩展：去抖时钟的初值取自磁盘（上一次交接真正开始的时刻），不只是 0
 		runtime.lastHandoff.adopt(ctx.cwd);
 		recordSwapOnStart(runtime.stateDir, runtime.lastHandoff, ctx.cwd, ctx.sessionManager.getSessionId() ?? "");
 		// Read-only: pi-subagents owns its switch policy; we only say what is missing (once per process).
 		runtime.notifySwitchBridge(ctx);
+		// `setup` writes the request before TUI binds the new instance. Apply only on creation,
+		// never on reload/resume: users may select a different model later in this session.
+		if (event.reason !== "new") return;
+		const entry = ctx.sessionManager.getEntries().findLast((entry) => entry.type === "custom" && entry.customType === HANDOFF_MODEL_ENTRY);
+		const requested: unknown = entry?.type === "custom" ? entry.data : undefined;
+		if (typeof requested !== "string" || matchesHandoffModel(ctx.model, requested)) return;
+		const model = findHandoffModel(ctx.modelRegistry, requested);
+		if (model) await pi.setModel(model);
 	});
 }

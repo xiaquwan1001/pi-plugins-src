@@ -67,6 +67,8 @@ export interface HandoffAuditEvent {
 	 * 只写目标本身，不写 brief 正文。
 	 */
 	goal?: string;
+	/** Explicitly requested replacement model (provider/model ID). */
+	model?: string;
 	/** hub 错误体的 `retryable` / `retryAfterMs` 解析结果（Q8）。 */
 	retryable?: boolean;
 	retryAfterMs?: number;

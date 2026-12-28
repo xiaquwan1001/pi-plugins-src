@@ -5,7 +5,7 @@ description: 交接/新会话：上下文满、活散了或本批做完还有下
 
 # Agent handoff（把活交给一个全新会话）
 
-Tool: `session_handoff(brief, goal?)`. It ends the current run, opens a brand-new session
+Tool: `session_handoff({brief, goal?, model?})`. It ends the current run, opens a brand-new session
 (`/new` equivalent, lineage recorded in the session header as `parentSession`), and kicks it off from
 `brief` — plus optional `acceptance` (executable verification criteria); every brief automatically carries
 a closing section with the taskboard snapshot (active tasks + compact progress/checkpoint summary +
@@ -14,6 +14,9 @@ next marker once, with checkpoint summary), acceptance criteria and auto-collect
 marker pointer only), or a pointer to the brief's file (see "What the replacement session actually
 receives" below). A written `brief` plus `human` merges `human` into `## 卡人的项（不要再试，等用户）`;
 an acceptance section already present in the brief body suppresses the 「未显式给出 acceptance」 prompt.
+Optionally set `model: "provider/model-id"` to select the replacement session’s model before kickoff.
+Use an exact configured model (e.g. `anthropic/claude-sonnet-4-5`); omit it to keep normal selection.
+It does not change Pi’s configured default.
 Human entry point:
 `/handoff-new [brief text]`.
 

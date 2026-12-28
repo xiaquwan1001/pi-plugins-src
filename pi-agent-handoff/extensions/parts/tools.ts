@@ -26,6 +26,9 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				}),
 			),
 			goal: Type.Optional(Type.String({ description: "One-line goal, stored in the brief header and shown as the kickoff title." })),
+			model: Type.Optional(Type.String({
+				description: "Exact provider/model ID for the new session (e.g. anthropic/claude-sonnet-4-5). Omit to keep the usual model selection. Does not change the default.",
+			})),
 			done: Type.Optional(
 				Type.String({ description: "Batch facts instead of a written brief: what this session finished (1-3 lines, the new session's do-not-redo list)." }),
 			),
@@ -61,6 +64,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				kind,
 				brief,
 				goal,
+				model: params.model,
 				done,
 				todo,
 				human,
@@ -91,7 +95,12 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 						text: `Brief recorded${result.briefFile ? ` (${result.briefFile})` : ""}. The new session starts as soon as this run ends.`,
 					},
 				],
-				details: { briefFile: result.briefFile, goal, composedFromBatchFacts: kind === "renew" },
+				details: {
+					briefFile: result.briefFile,
+					goal,
+					...(params.model === undefined ? {} : { model: params.model.trim() }),
+					composedFromBatchFacts: kind === "renew",
+				},
 				terminate: true,
 			};
 		},

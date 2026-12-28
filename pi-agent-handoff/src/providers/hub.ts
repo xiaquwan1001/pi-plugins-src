@@ -12,7 +12,7 @@
  *
  * 当前主契约（hub 0.87.0+ 通用会话面，窄令牌可调用）：
  * - 探活 `GET /v1/sessions?limit=1` → 200 JSON（无 handoff 元数据时按冻结默认 minBriefChars=40/maxBriefBytes=32768）
- * - 交棒 `POST /v1/sessions {cwd, clientRequestId}` → 201 `{session:{id,...}}`
+ * - 交棒 `POST /v1/sessions {cwd, clientRequestId, model?}` → 201 `{session:{id,...}}`
  *   → `POST /v1/sessions/:id/prompt {text, clientMessageId}`（kickoff 文本由本包按旧语义拼好）
  *   → `stopOld` 时 `POST /v1/sessions/:from/abort`
  *   错误码：400 `cwd_missing`、401 `unauthorized`、409 `session_locked|prompt_rejected`
@@ -41,6 +41,8 @@ import {
 	resolveHubEndpoint as resolveHubEndpointInClient,
 } from "pi-hub-client";
 
+import { matchesHandoffModel } from "../model.ts";
+
 /** 交接端点的解析结果。`url` 不带尾斜杠。 */
 export interface HubEndpoint {
 	url: string;
@@ -65,6 +67,7 @@ export interface HubSubmitInput {
 	cwd: string;
 	brief: string;
 	goal?: string;
+	model?: string;
 	kind?: "renew" | "auto" | "tool" | "relay";
 	/** 默认 true：交接就是「旧会话该收工了」，让 hub abort 它（只 abort 不 kill，落 idle）。 */
 	stopOld?: boolean;
@@ -83,7 +86,7 @@ export function relationFor(input: { kind?: string; relation?: HubRelation }): H
 
 export type HubSubmitResult =
 	| { ok: true; dedupe: boolean; id: string; parentId?: string | null; briefHash?: string; stoppedOld?: boolean }
-	| { ok: false; reason: string; message: string; retryable: boolean; status?: number; retryAfterMs?: number };
+	| { ok: false; reason: string; message: string; retryable: boolean; status?: number; retryAfterMs?: number; beforeKickoff?: true };
 
 type FetchLike = (url: string, init?: Record<string, unknown>) => Promise<{
 	ok: boolean;
@@ -117,8 +120,10 @@ export function composeHubKickoff(input: { from?: string | null; cwd: string; go
 	return `${lines.join("\n")}\n\n${input.brief}`;
 }
 
-function genericIdempotencyKey(from: string, brief: string, relation: string, stopOld: boolean): string {
-	return createHash("sha256").update(`${from}\n${relation}\n${stopOld ? "1" : "0"}\n${brief}`, "utf8").digest("hex");
+function genericIdempotencyKey(from: string, brief: string, relation: string, stopOld: boolean, model?: string): string {
+	// Preserve the old key when omitted; a changed model must not replay a prior session/prompt.
+	const key = model ? JSON.stringify([from, relation, stopOld, brief, model]) : `${from}\n${relation}\n${stopOld ? "1" : "0"}\n${brief}`;
+	return createHash("sha256").update(key, "utf8").digest("hex");
 }
 
 function capabilityBody(body: Record<string, unknown>, defaults = false): HubCapability {
@@ -221,6 +226,7 @@ const HUB_REASON: Record<string, string> = {
 	brief_too_large: "brief-too-large",
 	cwd_missing: "cwd-missing",
 	from_not_found: "from-not-found",
+	invalid_model: "invalid-model",
 	old_busy: "old-busy",
 	prompt_rejected: "prompt-rejected",
 	same_session: "same-session",
@@ -300,8 +306,8 @@ async function legacyHubSubmit(
 /**
  * 提交一次交接：**主传输走当前 hub 的通用会话 API**（`POST /v1/sessions` →
  * `POST /v1/sessions/:id/prompt`，stopOld 时 `POST /v1/sessions/:from/abort`）。
- * 只有旧 hub（通用端点 404/405，或旧版窄令牌只放行古早 handoff 路由而 403）才回退 legacy
- * `POST /v1/handoff`；当前 hub 的窄令牌已放行通用面，主路径不依赖已删除的 `/v1/handoff`。
+ * 只有没指定模型且旧 hub 的通用端点返回 403/404/405 才回退 legacy `POST /v1/handoff`；
+ * 当前 hub 的窄令牌已放行通用面，主路径不依赖已删除的 `/v1/handoff`。
  * `handoffs.json` 仍是 hub 自有状态；本包只读取/报告，不直接改写它（通用路径无法写 hub 内部表时 parentId
  * 以输入 `from` 诚实回显）。
  */
@@ -312,22 +318,30 @@ export async function hubSubmit(
 ): Promise<HubSubmitResult> {
 	const relation = relationFor(input);
 	const stopOld = input.stopOld !== false;
-	const idemKey = genericIdempotencyKey(input.from, input.brief, relation, stopOld);
+	const idemKey = genericIdempotencyKey(input.from, input.brief, relation, stopOld, input.model);
+	// For explicit-model requests, known pre-kickoff failures can safely restore the retry window.
+	const beforeKickoff = input.model ? { beforeKickoff: true as const } : {};
 	let created: Awaited<ReturnType<typeof hubFetchJson>>;
 	try {
 		created = await hubFetchJson(endpoint, {
 			method: "POST",
 			apiPath: HUB_PATHS.sessions,
-			body: { cwd: input.cwd, clientRequestId: idemKey },
+			body: { cwd: input.cwd, clientRequestId: idemKey, ...(input.model ? { model: input.model } : {}) },
 			fetchImpl,
 		});
 	} catch (error) {
-		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true };
+		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true, ...beforeKickoff };
 	}
 	const createBody: Record<string, unknown> =
 		created.parsed && created.body && typeof created.body === "object" ? (created.body as Record<string, unknown>) : {};
-	// 仅旧 hub 兼容 ⇒ 回退 legacy /v1/handoff；旧 hub 上 legacy 通常仍有路由。
-	if (shouldFallbackToLegacy(created.status)) {
+	// Legacy cannot honor an explicit model; never retry the handoff there without it.
+	if (input.model && (created.status === 404 || created.status === 405)) {
+		return {
+			ok: false, reason: "model-unsupported", retryable: false, status: created.status, ...beforeKickoff,
+			message: "This hub cannot create a handoff session with an explicit model. Upgrade the hub or omit the model argument.",
+		};
+	}
+	if (!input.model && shouldFallbackToLegacy(created.status)) {
 		const legacy = await legacyHubSubmit(endpoint, input, fetchImpl);
 		// 当前 hub 已删除 /v1/handoff：若主端点 403 而 legacy 404/405，说明是主端点权限拒绝，
 		// 不让「legacy 路由不存在」掩盖真正的 403（只回主端点错误，不把 /v1/handoff 当当前可用面）。
@@ -349,9 +363,10 @@ export async function hubSubmit(
 				reason: "hub-bad-response",
 				message: `POST /v1/sessions returned ${created.status} with non-JSON body`,
 				retryable: created.status >= 500,
+				...beforeKickoff,
 			};
 		}
-		return errorResultOf(created, createBody);
+		return { ...errorResultOf(created, createBody), ...beforeKickoff };
 	}
 	const sessionObj = createBody.session && typeof createBody.session === "object" ? (createBody.session as Record<string, unknown>) : {};
 	const id =
@@ -362,7 +377,13 @@ export async function hubSubmit(
 				: typeof createBody.sessionId === "string"
 					? createBody.sessionId
 					: "";
-	if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false };
+	if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false, ...beforeKickoff };
+	if (input.model && !matchesHandoffModel(sessionObj.model, input.model)) {
+		return {
+			ok: false, reason: "model-not-applied", retryable: false, ...beforeKickoff,
+			message: `Hub session ${id} did not confirm model ${input.model}; the kickoff was not sent and the old session was not stopped.`,
+		};
+	}
 	const promptText = composeHubKickoff({ from: input.from, cwd: input.cwd, goal: input.goal ?? null, brief: input.brief });
 	let prompted: Awaited<ReturnType<typeof hubFetchJson>>;
 	try {

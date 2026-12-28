@@ -44,6 +44,7 @@ export const HANDOFF_API_VERSION = 1;
 export interface PendingHandoff {
 	brief: string;
 	goal?: string;
+	model?: string;
 	kind: HandoffKind;
 	seq: number;
 	cwd: string;
@@ -68,6 +69,8 @@ export type HandoffSubmitInput = {
 	/** 现成的 brief（tool 路径、调用方自己写好时用）。非空时优先于 `done/todo/human`。 */
 	brief?: string;
 	goal?: string;
+	/** Exact provider/model ID for the replacement session only. */
+	model?: string;
 	/**
 	 * 入口来源（只进审计的 `via`）：`tool` = `session_handoff` 工具，`auto` = 触发器（pi-auto）。
 	 * 缺省按 kind 推：`tool` ⇒ `tool`，其余 ⇒ `auto`。为什么独立于 kind：`session_handoff` 也会
@@ -134,6 +137,7 @@ export interface HandoffProvider {
 export interface HandoffCallerContext {
 	mode: string;
 	cwd: string;
+	modelRegistry?: Pick<import("@earendil-works/pi-coding-agent").ExtensionContext["modelRegistry"], "getAvailable">;
 	sessionManager?: { getSessionId?: () => string | undefined; getSessionFile?: () => string | undefined };
 	ui?: { notify?: (message: string, kind?: "warning" | "info" | "error") => void };
 }

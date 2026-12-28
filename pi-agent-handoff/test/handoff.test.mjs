@@ -49,6 +49,61 @@ test("registers the tool, the command and the session hooks", async () => {
 	}
 });
 
+test("an explicit TUI model is activated by the replacement before its first prompt", async () => {
+	const initialModel = { provider: "default", id: "default" };
+	const target = { provider: "proxy", id: "org/target" };
+	const { agent, host } = await setup({ staleCtx: true, initialModel, availableModels: [initialModel, target], cancelled: 1 });
+	try {
+		const result = await host.tool({ brief: BRIEF, model: " proxy/org/target " });
+		assert.equal(result.terminate, true);
+		assert.equal(result.details.model, "proxy/org/target");
+		assert.deepEqual(host.selectedModels, [], "the source session must not change");
+		await host.emit("agent_settled");
+		assert.equal(host.sent[0].text, "/handoff-new");
+		await host.command("");
+		assert.deepEqual(host.selectedModels, [], "a veto must not switch the source model");
+		await host.command("");
+		assert.deepEqual(host.selectedModels, [target], "retry keeps the requested model");
+		assert.equal(host.calls.sendUserMessage.length, 1);
+		assert.equal(host.calls.sendUserMessage[0].model, target);
+	} finally {
+		agent.cleanup();
+	}
+});
+
+test("blank, malformed and unavailable TUI models are rejected without consuming the handoff", async () => {
+	const { agent, host } = await setup();
+	try {
+		for (const model of ["", "model-only", "proxy/unknown"]) {
+			const result = await host.tool({ brief: BRIEF, model });
+			assert.equal(result.isError, true, model);
+			assert.match(result.content[0].text, /provider\/model|not available/);
+		}
+		assert.equal(host.sent.length, 0);
+		assert.equal((await host.tool({ brief: BRIEF })).terminate, true, "omit model to retry immediately");
+		await host.command("");
+		assert.equal(host.calls.sendUserMessage.length, 1);
+		assert.deepEqual(host.selectedModels, []);
+	} finally {
+		agent.cleanup();
+	}
+});
+
+test("a failed model activation leaves the kickoff in the new editor and never sends it", async () => {
+	const { agent, host } = await setup({ availableModels: [{ provider: "proxy", id: "target" }], refuseModel: true });
+	try {
+		assert.equal((await host.tool({ brief: BRIEF, model: "proxy/target" })).terminate, true);
+		await host.command("");
+		assert.equal(host.calls.newSession.length, 1);
+		assert.equal(host.calls.sendUserMessage.length, 0);
+		assert.match(host.editorTexts[0], /【交接进度文件】/);
+		assert.ok(host.notes.some((note) => note.kind === "error" && note.message.includes("did not activate")));
+		assert.match(readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8"), /"reason":"model-not-applied"/);
+	} finally {
+		agent.cleanup();
+	}
+});
+
 // ---------------------------------------------------------------- brief validation
 
 test("rejects a brief that is too short", async () => {

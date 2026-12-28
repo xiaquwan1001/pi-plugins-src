@@ -46,8 +46,21 @@ working immediately.
 
 ## What it does
 
-**Tool `session_handoff({ brief?, goal?, done?, todo?, human?, acceptance? })`** — the single handoff entry point
+**Tool `session_handoff({ brief?, goal?, done?, todo?, human?, acceptance?, model? })`** — the single handoff entry point
 (`pi-auto` no longer offers one of its own; its `auto_switch handoff` is a deprecated alias).
+
+Use `model: "provider/model-id"` to select the model for this replacement session only, for example:
+
+```js
+session_handoff({
+  brief: "Continue the migration from the checked-in plan. Run the migration tests and report the result.",
+  model: "anthropic/claude-sonnet-4-5",
+})
+```
+
+Omit `model` to keep the existing selection behavior. This does not change the current session’s
+model or Pi’s default. The model must be configured where the new session runs. If TUI cannot
+activate it after switching, the kickoff is left in the editor rather than sent automatically.
 
 Brief source, in order:
 
@@ -263,10 +276,13 @@ Other providers (for example a hub-side handoff service) register the same symbo
 When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the hub's generic sessions API
 for `GET /v1/sessions?limit=1`; a 200 flips the capability to `{available: true, provider: "hub", mode: "rpc"}`
 (probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and drives the
-generic API: `POST /v1/sessions {cwd, clientRequestId}` → `POST /v1/sessions/:id/prompt {text, clientMessageId}`
+generic API: `POST /v1/sessions {cwd, clientRequestId, model?}` → `POST /v1/sessions/:id/prompt {text, clientMessageId}`
 → (`stopOld`) `POST /v1/sessions/:from/abort` — the hub creates the replacement session, receives the kickoff
 prompt and aborts the old one (idle, not killed). That is the whole handoff; this process keeps no pending
 state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`, `kickoffMode`.
+When `model` is specified, the hub must confirm it on the new session before any kickoff or abort.
+A hub that does not confirm the model may leave an idle replacement session, but the old session is not aborted.
+The legacy `/v1/handoff` route is only used when `model` is omitted.
 
 Kickoff mode on this path: `brief` stays the full brief in `kickoffMode:"full"`. In `pointer` mode the body
 sent to the prompt is the same short pointer text the TUI path uses (the package still archives the full brief
@@ -324,7 +340,7 @@ usable the capability stays `not-tui`: an explicit failure with an archived brie
 
 ```bash
 npm install
-npm test          # fake-host unit tests, no Pi process needed
+npm test          # fake-host tests and an offline Pi SDK lifecycle test
 npm run check     # the extension module imports cleanly
 npm run pack:dry
 npm run validate  # all three

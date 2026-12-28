@@ -653,6 +653,73 @@ test("当前 hub 窄令牌 403 且 legacy /v1/handoff 已删（404）：回主�
 	assert.equal(cap, undefined);
 });
 
+test("Hub handoff forwards the requested model, verifies it, and keys retries by model", async () => {
+	const hub = await fakeHub((req, body) => {
+		if (req.url.startsWith("/v1/sessions?")) return { status: 200, body: { sessions: [] } };
+		if (req.url === "/v1/sessions") {
+			if (body.model === "proxy/wrong") return { status: 201, body: { session: { id: "idle-id", model: "proxy/default" } } };
+			const [, provider, id] = /^([^/]+)\/(.+)$/.exec(body.model);
+			return { status: 201, body: { session: { id: "new-id", model: { provider, id } } } };
+		}
+		return { status: 200, body: {} };
+	});
+	const agent = makeAgentDir();
+	try {
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = hub.url;
+		process.env.PI_HUB_TOKEN = "test-session-token";
+		const mod = await loadExtension(agent.dir);
+		const host = createHost(mod.default, { mode: "rpc", cwd: "/p", sessionId: "old" });
+		const input = { from: "old", cwd: "/p", brief: BRIEF, model: "proxy/org/target" };
+		const rejected = await host.tool({ brief: input.brief, model: "proxy/wrong" });
+		assert.equal(rejected.isError, true);
+		assert.match(rejected.content[0].text, /old session was not stopped/);
+		assert.deepEqual(hub.seen.filter((r) => r.method === "POST").map((r) => r.url), ["/v1/sessions"]);
+		hub.seen.length = 0;
+		const result = await host.tool({ brief: input.brief, model: input.model });
+		assert.equal(result.terminate, true);
+		assert.deepEqual(hub.seen.filter((r) => r.method === "POST").map((r) => r.url), [
+			"/v1/sessions", "/v1/sessions/new-id/prompt", "/v1/sessions/old/abort",
+		]);
+		assert.equal(hub.seen.find((r) => r.url === "/v1/sessions").body.model, input.model);
+		assert.equal(result.details.model, input.model);
+
+		const endpoint = { url: hub.url, token: "test-session-token", tokenSource: "PI_HUB_TOKEN" };
+		for (const model of [input.model, input.model, "proxy/org/another-target"]) {
+			assert.equal((await hubSubmit(endpoint, { ...input, model })).ok, true);
+		}
+		const [first, retry, other] = hub.seen.filter((r) => r.url === "/v1/sessions").slice(1).map((r) => r.body.clientRequestId);
+		assert.equal(first, retry);
+		assert.notEqual(first, other);
+	} finally {
+		delete process.env.PI_HUB;
+		delete process.env.PI_HUB_URL;
+		delete process.env.PI_HUB_TOKEN;
+		agent.cleanup();
+		await hub.close();
+	}
+});
+
+test("Hub never sends the kickoff, aborts, or falls back when an explicit model is unconfirmed", async () => {
+	const endpoint = { url: "http://hub.example.test", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	for (const [status, body, reason] of [
+		[201, { session: { id: "new-id" } }, "model-not-applied"],
+		[201, { session: { id: "new-id", model: "proxy/different" } }, "model-not-applied"],
+		[404, { error: { code: "not_found" } }, "model-unsupported"],
+		[403, { error: { code: "session_token_forbidden" } }, "session_token_forbidden"],
+	]) {
+		const seen = [];
+		const result = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, model: "proxy/target" }, async (url) => {
+			seen.push(url);
+			return { ok: status === 201, status, text: async () => JSON.stringify(body) };
+		});
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, reason);
+		assert.equal(result.beforeKickoff, true);
+		assert.deepEqual(seen, [`${endpoint.url}/v1/sessions`]);
+	}
+});
+
 test("hubReadLineage：只读 GET /v1/sessions/:id 交接血缘（parentId/handedOffTo/lineage 嵌套），失败不伪造", async () => {
 	const hub = await fakeHub(
 		(req) => {

@@ -85,6 +85,9 @@ export function createHost(extension, options = {}) {
 	const sent = [];
 	const registrations = { tools: {}, commands: {}, events: {} };
 	const calls = { newSession: [], sendUserMessage: [] };
+	const selectedModels = [];
+	const editorTexts = [];
+	let replacementModel = options.initialModel;
 
 	const api = {
 		registerTool: (def) => {
@@ -133,6 +136,8 @@ export function createHost(extension, options = {}) {
 			mode: options.mode ?? "tui",
 			cwd: options.cwd ?? "/tmp/work",
 			sessionManager,
+			model: options.initialModel,
+			modelRegistry: { getAvailable: () => options.availableModels ?? [] },
 			ui: {
 				notify: (message, kind) => notes.push({ message: String(message), kind }),
 			},
@@ -145,15 +150,49 @@ export function createHost(extension, options = {}) {
 				const vetoed = options.cancelled === true || (typeof options.cancelled === "number" && calls.newSession.length <= options.cancelled);
 				// Pi contract: a `session_before_switch` handler that vetoes the swap means `withSession` never runs.
 				if (vetoed) return { cancelled: true };
+				// Mirror Pi: setup gets the replacement SessionManager, then the newly bound
+				// extension runs session_start before withSession, without access to the old context.
+				const entries = [];
+				const replacementManager = {
+					getSessionId: () => "replacement-id",
+					getEntries: () => entries,
+					appendCustomEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+				};
 				const replacement = {
-					ui: { notify: (message, kind) => notes.push({ message: `[new] ${message}`, kind }) },
+					cwd: ctx.cwd,
+					...(opts.setup ? { sessionManager: replacementManager } : {}),
+					get model() { return replacementModel; },
+					modelRegistry: {
+						find: (provider, id) => (options.replacementModels ?? options.availableModels ?? [])
+							.find((model) => model.provider === provider && model.id === id),
+					},
+					ui: {
+						notify: (message, kind) => notes.push({ message: `[new] ${message}`, kind }),
+						setEditorText: (text) => editorTexts.push(text),
+					},
 					sendUserMessage: async (text, sendOpts) => {
-						calls.sendUserMessage.push({ text, opts: sendOpts });
+						calls.sendUserMessage.push({ text, opts: sendOpts, ...(options.availableModels ? { model: replacementModel } : {}) });
 					},
 				};
-				await opts.withSession(replacement);
-				// Pi contract: once the swap landed, the context the handler was called with is gone.
 				makeStale();
+				if (opts.setup) {
+					await opts.setup(replacementManager);
+					const startup = [];
+					extension({
+						...api,
+						registerTool() {},
+						registerCommand() {},
+						on(event, handler) { if (event === "session_start") startup.push(handler); },
+						setModel: async (model) => {
+							selectedModels.push(model);
+							if (options.refuseModel) return false;
+							replacementModel = model;
+							return true;
+						},
+					});
+					for (const start of startup) await start({ reason: "new" }, replacement);
+				}
+				await opts.withSession(replacement);
 				return { cancelled: false };
 			};
 		}
@@ -175,6 +214,8 @@ export function createHost(extension, options = {}) {
 		notes,
 		sent,
 		calls,
+		selectedModels,
+		editorTexts,
 		registrations,
 		emit,
 		makeStale,

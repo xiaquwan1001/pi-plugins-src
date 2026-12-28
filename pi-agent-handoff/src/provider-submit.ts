@@ -13,6 +13,7 @@ import { MAX_BRIEF_BYTES, kickoffFor, pointerBody, saveBrief } from "./brief.ts"
 import { unclosedItems } from "./brief-compose.ts";
 import { submit as submitOf } from "./handoff-api.ts";
 import type { HandoffFacts } from "./handoff-api.ts";
+import { parseHandoffModel } from "./model.ts";
 import { hubSubmit, isLocalEndpoint, relationFor } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubSubmitInput, HubSubmitResult } from "./providers/hub.ts";
 import type {
@@ -77,13 +78,15 @@ export async function postHubWithRetry(
 	endpoint: HubEndpoint,
 	input: HubSubmitInput,
 	sleepFn: (ms: number) => Promise<void>,
-): Promise<{ posted: HubSubmitResult; attempts: number }> {
+): Promise<{ posted: HubSubmitResult; attempts: number; allBeforeKickoff: boolean }> {
 	let posted: HubSubmitResult | undefined;
 	let attempts = 0;
+	let allBeforeKickoff = true;
 	for (let retry = 0; retry <= 3; retry += 1) {
 		attempts += 1;
 		posted = await hubSubmit(endpoint, input);
 		if (posted.ok) break;
+		allBeforeKickoff &&= posted.beforeKickoff === true;
 		const retryableStatus =
 			posted.status === 429 || (typeof posted.status === "number" && posted.status >= 500) || posted.reason === "hub-unreachable";
 		if (!posted.retryable || !retryableStatus || retry >= 3) break;
@@ -91,7 +94,7 @@ export async function postHubWithRetry(
 		if (waitMs > 0) await sleepFn(waitMs);
 	}
 	if (!posted) posted = { ok: false, reason: "hub-unreachable", message: "no handoff attempt made", retryable: false };
-	return { posted, attempts };
+	return { posted, attempts, allBeforeKickoff };
 }
 
 /** 提交一次交接：brief 合成/校验/归档/去抖时钟/pending 或 hub POST（闭包只提供 runtime 注入面）。 */
@@ -177,6 +180,21 @@ export async function submitHandoff(
 		return { ok: false, reason: result.reason, message: result.message, briefFile };
 	}
 
+	let model: string | undefined;
+	if (input.model !== undefined) {
+		const target = parseHandoffModel(input.model);
+		model = target ? `${target.provider}/${target.id}` : undefined;
+		const failure = !target
+			? { reason: "invalid-model", message: "Expected an exact provider/model ID for the handoff model." }
+			: !hub && !ctx.modelRegistry?.getAvailable().some((available) => available.provider === target.provider && available.id === target.id)
+				? { reason: "model-unavailable", message: `Handoff model ${model} is not available in Pi. Check /model or omit the model argument.` }
+				: undefined;
+		if (failure) {
+			appendHandoffAudit(deps.stateDir, { event: "refuse", via, cwd: ctx.cwd, sessionId, reason: failure.reason, model });
+			return { ok: false, ...failure };
+		}
+	}
+
 	const briefFile = saveBrief(
 		deps.briefDir,
 		result.brief,
@@ -194,19 +212,21 @@ export async function submitHandoff(
 	});
 	const debounceBefore = deps.store.snapshot(ctx.cwd);
 	// 去掉抖时钟：交接从这一刻开始（命令通道真正换手时会再盖一次，那次才是权威时刻）
-	deps.store.stamp(runtime.now(), sessionId, ctx.cwd);
+	const stampedAt = runtime.now();
+	deps.store.stamp(stampedAt, sessionId, ctx.cwd);
 	if (hub) {
 		// 原子路径：建新会话 + 投 kickoff +（stopOld）abort 旧会话，全在 hub 侧完成，本进程没有 pending。
 		// hub 自己会加前缀（`【pi:handoff:kickoff】 # goal` + 来路），所以这里只发**正文**：
 		// 指针模式下正文 `指针`（全文在盘上），否则仍是 brief 全文。
 		const hubBrief = kickoff.mode === "pointer" && briefFile ? pointerBody(briefFile, result.briefBytes) : result.brief;
-		const { posted, attempts } = await postHubWithRetry(
+		const { posted, attempts, allBeforeKickoff } = await postHubWithRetry(
 			hub.endpoint,
 			{
 				from: sessionId,
 				cwd: ctx.cwd,
 				brief: hubBrief,
 				goal: input.goal,
+				model,
 				kind: input.kind,
 				stopOld: true,
 				// Q8c：按 kind 推导 relation（显式 input.relation 优先；无 relay 调用方时恒 handoff）。
@@ -228,16 +248,24 @@ export async function submitHandoff(
 			kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
 			// 成功/拒收都带 goal：混合链下「这次想干什么」与「被哪条判据挡下」一样重要
 			goal: clampGoal(input.goal),
+			model,
 			...(posted.ok
 				? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe, attempts }
 				: { provider: "hub", reason: posted.reason, retryable: posted.retryable, ...(posted.retryAfterMs === undefined ? {} : { retryAfterMs: posted.retryAfterMs }), attempts, clearedKeepAlive }),
 		});
-		if (!posted.ok) return { ok: false, reason: posted.reason, message: posted.message, briefFile };
+		if (!posted.ok) {
+			// No kickoff or abort occurred: allow a corrected model (or default) to be retried immediately.
+			if (allBeforeKickoff && deps.store.sameSessionAt(ctx.cwd, sessionId) === stampedAt) {
+				deps.store.stamp(debounceBefore.at, debounceBefore.fromSessionId, ctx.cwd);
+			}
+			return { ok: false, reason: posted.reason, message: posted.message, briefFile };
+		}
 		return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true, provider: "hub" };
 	}
 	runtime.setPending({
 		brief: result.brief,
 		goal: input.goal,
+		model,
 		kind: input.kind,
 		seq: runtime.nextSeq(),
 		cwd: ctx.cwd,
@@ -259,6 +287,7 @@ export async function submitHandoff(
 		kickoffMode: kickoff.mode,
 		kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
 		goal: clampGoal(input.goal),
+		model,
 	});
 	return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true };
 }
