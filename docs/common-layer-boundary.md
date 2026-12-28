@@ -17,7 +17,7 @@
 | 1 | **在线名册（presence）契约库** | 零 pi / 零插件依赖的纯库；`pi-session-registry` 与 `wechat-gateway` 共用，消除双实现 | 只含 `<root>/presence/<pid>.json` 契约、心跳、pid/procStart 判活、labels、GC 判据、原子写；不含 mailbox / pi 会话 / 插件逻辑 |
 | 2 | **会话 JSONL 只读解析层** | 零 pi runtime 依赖的纯解析库；`pi-last-report`、`pi-session-integrity`（只读部分）、`pi-workspace-sync`、`pi-session-rehome` 可共享 | 活跃分支解析、尾部截断/提示、compaction、`.gz`、UTF-8 边界；不含写操作、owner、单写者防护、salvage 安全逻辑 |
 | 3 | **hub ↔ TUI/插件的通用命令桥薄协议** | 只定义通用命令发现/调用/结果/事件流；hub 只展示和调用 TUI 等价命令 | 不定义插件能力 schema、权限模型、per-plugin GUI 逻辑；插件动作、参数形状、失败语义留在插件；不把 handoff/lease/spawn 等业务 API 固化进 hub |
-| 4 | **hub HTTP 传输面复用** | `pi-hub-client` 继续作为传输层唯一实现；`pi-auto-lease`、`pi-taskboard` 等直接 `fetch` 收敛到它 | 只收口端点解析、鉴权头、JSON 传输、错误信封；失败词表、超时、重试、`pi-auto-lease` 的严格安全门槛留在原包；hub 保持 pi 特化，不要求客户端脱离 pi |
+| 4 | **hub HTTP 传输面复用** | `pi-hub-client` 继续作为传输层唯一实现；`pi-auto-lease` 等直接 `fetch` 收敛到它（`pi-taskboard` 已删除 `pi-hub-client` 依赖，webhook 保持原实现） | 只收口端点解析、鉴权头、JSON 传输、错误信封；失败词表、超时、重试、`pi-auto-lease` 的严格安全门槛留在原包；hub 保持 pi 特化，不要求客户端脱离 pi |
 | 5 | **统一通知出口到 `pi-notify-core`** | 新/改通知路径统一走 `pi-notify-core` | 不再新建第二套通知逻辑；未来出现非 pi 消费方时再拆纯策略与 pi/mailbox 适配 |
 
 暂不抽：
@@ -43,17 +43,19 @@
 1. 先抽 **presence 契约库**（消除 `wechat-gateway` 与 `pi-session-registry` 双实现）。
 2. 抽 **会话 JSONL 只读解析库**（只读，不碰写路径/安全逻辑）。
 3. 定 **hub 通用 TUI 等价命令桥协议**；hub 侧移除 per-plugin GUI、能力形状、权限定义；之后再决定 `lease` / `taskboard` 走哪条通用通道。
-4. **纯传输收敛到 `pi-hub-client`**，不扩成插件能力定义面。
+4. **纯传输收敛到 `pi-hub-client`**（当前仅 `pi-auto-lease`），不扩成插件能力定义面。
 5. **统一通知出口**；凭据库等第二个消费方出现后再抽。
 
 ## 五、进展
 
 - 2026-12-27：第 1 项已落地——新增零依赖 L1 包 `pi-presence-contract`（0.1.0），`pi-session-registry` / `pi-mailbox` / `pi-peer-agent` 已迁移；`wechat-gateway` 侧迁移要点已记录（需发版后在其独立仓接入）。受影响包测试 + `contract-check` 37 项全 PASS。
 - 2026-12-27：`pi-auto-lease` 的 hub HTTP 传输已收敛到 `pi-hub-client`（严格安全门槛保留在包内）；`pi-taskboard` 的 webhook 因签名原始字节/自定义鉴权语义不同保留原实现。
+- 2026-12-28 校正：`pi-taskboard` 已删除 `pi-hub-client` 依赖（跨项目调度/开机拉起随版本移除），当前 hub HTTP 传输收敛方仅 `pi-auto-lease`。
 - 2026-12-27：第 2 项已落地——新增零依赖 L1 包 `pi-session-jsonl`（0.1.0），`pi-last-report` / `pi-session-integrity`（只读路径）已迁移；`pi-workspace-sync` / `pi-session-rehome` 侧后续迁移要点已记录（需发版后在其独立仓接入）。受影响包测试 + `contract-check` 全 PASS。
 - 2026-12-27：已 mailbox 通知 hub 侧活跃 agent（session 3358db51-c1e1-49b8-bd93-f57936e7c49d）自行派子代理处理 hub 去插件化与通用 TUI 命令桥。
 - 2026-12-27：hub 0.87.0 去插件化批次检查——服务端/网页 per-plugin GUI 退场并保留通用命令面，`gate --fast` PASS；发现窄令牌白名单仍指已删除的 `/v1/handoff` 导致 hub 代管会话内 handoff/peer spawn 断点，已排队 mailbox 通知 hub 侧确认修复。
 - 2026-12-27：明确通知豁免：`pi-auto` boot-done 的 `wechat-gateway send` 与 `pi-taskboard` 的 webhook 回调不并入 `pi-notify-core`（前者是微信网关 outbox，带 slug/priority/detached 语义；后者是 HMAC 签名的通用 webhook，不是 mailbox 通知面）；其余 mailbox 通知出口均经 `pi-notify-core`，C39 保持通过。
 - 2026-12-27：插件侧后续两件修正已落地：① hub 0.87.0 窄令牌通用会话面兼容——`pi-agent-handoff` / `pi-peer-agent` 主路径确认窄令牌走 `GET/POST /v1/sessions` + prompt/abort（不依赖已删除 `/v1/handoff`），仅旧 hub（404/405 或旧版窄令牌 403）保留 legacy 回退并改主端点错误归因，注释/README/SKILL/CLI/工具文案同步；② `pi-peer-agent` 复用投递 `deliverViaMailboxSend` 移除直接 `execFileSync("mailbox-send")`，改消费 `pi-notify-core` 新增的 `buildReuseDeliveryEvent` / `planReuseDelivery` / `buildReuseDeliveryArgs` + `dispatchMailboxNotification`，C39 复用投递豁免已移除；受影响包测试 + contract-check 全 PASS。
 - 2026-12-28：hub 专用 boot GUI 退场落地：`pi-auto-boot` 0.3.0 删除 `boot-list.txt` / `boot-aliases.tsv` 及 `readBootList` / `saveBootList` / `validateBootList` 等导出（唯一消费者已随 hub 去插件化消失）；保留 `pi-auto-boot/contract` 的 INBOX/pointers 路径闸与读写；新增 `/boot-inbox` TUI 命令（status/set/clear/pointers，确认闸 + 路径闸 + 原子写/备份），`pi-auto-boot` 用例 35 通过。
-- 2026-12-28：orphan `pi-auto-unattended/contract` 清理落地：`pi-auto-unattended` 8.0.0 移除 `./contract` 导出并删除 `src/contract.mjs` / `src/contract.d.mts`；保留 `src/contract.ts` 为内部测试门面；判活契约唯一发布出口为 `pi-auto-core/contract`（AUTO_API_VERSION=4）；C38、文档与 registry 同步，`contract-check` 38/38 PASS，`pi-auto-unattended` 153 用例通过。
+- 2026-12-28：orphan `pi-auto-unattended/contract` 清理落地：`pi-auto-unattended` 8.0.0 移除 `./contract` 导出并删除 `src/contract.mjs` / `src/contract.d.mts`；保留 `src/contract.ts` 为内部测试门面；判活契约唯一发布出口为 `pi-auto-core/contract`（AUTO_API_VERSION=4）；C38、文档与 registry 同步，`contract-check` 检查表 36 条（C1–C29 + C32–C35 + C38–C40；本机 pass=37 skip=1，C34 因邻仓 `pi-hub-client` 候选缺失诚实 SKIP），`pi-auto-unattended` 153 用例通过。
+- 2026-12-28：清理进展——hub 侧窄令牌白名单已修复（`/v1/handoff` 退场后通用会话面 `GET/POST /v1/sessions` + prompt/abort/lease 正常放行，hub 代管会话内 handoff/peer spawn 不再断点）；分层边界文档数字对齐（`contract-check` 36 条检查、C34 邻仓缺失 SKIP、`pi-auto-unattended` 153 用例实测）。

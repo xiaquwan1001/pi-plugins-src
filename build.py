@@ -111,8 +111,9 @@ def self_session_files():
 
 
 # 历史家目录变体：本机账户换过一次家目录（<user> → <user>1001），老会话里的 cwd 仍是旧前缀。
-# 只用来**筛会话文件**（本机 SSOT 生成物），不写进任何文档正文；想让生成物指到别处就设这个环境变量。
-LEGACY_HOMES = [h for h in (os.environ.get("PI_LEGACY_HOMES") or "/home/xuqianhui1001").split(":") if h]
+# 只用来**筛会话文件**（本机 SSOT 生成物），不写进任何文档正文。默认空（不假设任何机器路径）；
+# 需要匹配旧家目录前缀时用 PI_LEGACY_HOMES 传入（冒号分隔的绝对路径）。
+LEGACY_HOMES = [h for h in (os.environ.get("PI_LEGACY_HOMES") or "").split(":") if h]
 
 
 def legacy_variants(path):
