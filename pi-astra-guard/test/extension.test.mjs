@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import extension from "../extensions/pi-astra-guard.ts";
+import { registerChildren } from "../src/children.ts";
 import { CONTINUE_TYPE, HANDOFF_TYPE, HANDOFF_MARKER } from "../src/guard.mjs";
 
 const userMsg = (text) => ({
@@ -36,12 +37,15 @@ function createHost(opts = {}) {
     entries: opts.entries ?? [],
     model: opts.model ?? { provider: "custom.ustc-pool", id: "gpt-6.3-astra" },
     tokens: opts.tokens ?? 10_000,
-    contextWindow: opts.contextWindow ?? 100_000,
+    contextWindow: opts.contextWindow ?? 250_000,
     mode: opts.mode ?? "tui",
     tools: opts.tools ?? ["session_handoff", "context_usage"],
   };
   const api = {
-    events: { emit(name, data) { if (name === "subagent:acknowledge-extension") calls.ack = data.id; } },
+    events: {
+      emit(name, data) { if (name === "subagent:acknowledge-extension") (calls.acks ??= []).push(calls.ack = data.id); },
+      on(name, fn) { (regs.bus ??= {})[name] = fn; },
+    },
     on: (event, handler) => {
       (regs.events[event] ??= []).push(handler);
     },
@@ -66,10 +70,16 @@ function createHost(opts = {}) {
     model: state.model,
     sessionManager: {
       getHeader: () => opts.header,
-      getBranch: () => state.entries,
+      getSessionId: () => "local-session",
+      getBranch: (id) => id ? state.entries.slice(0, state.entries.findIndex(e => e.id === id) + 1) : state.entries,
+      getEntry: (id) => state.entries.find(e => e.id === id),
       getEntries: () => state.entries,
     },
+    hasUI: ["tui", "rpc"].includes(state.mode),
+    abort: () => { calls.aborts = (calls.aborts ?? 0) + 1; },
     ui: {
+      confirm: async () => opts.confirm ?? false,
+      setEditorText: (s) => { calls.editor = s; },
       notify: (message, kind) => calls.notify.push({ message: String(message), kind }),
       setStatus: (key, value) => {
         calls.status[key] = value;
@@ -80,7 +90,7 @@ function createHost(opts = {}) {
       return { tokens: state.tokens, contextWindow: state.contextWindow, percent };
     },
   };
-  extension(api, { config: { redactSecrets: false, ...opts.config } });
+  extension(api, { config: { redactSecrets: false, ...opts.config }, loadSecrets: () => opts.markers ?? [], register: opts.register, childPackage: "" });
   const emit = async (event, payload = {}) => {
     const out = [];
     for (const handler of regs.events[event] ?? []) {
@@ -104,25 +114,27 @@ function createHost(opts = {}) {
   };
 }
 
-test("短会话：扩展草稿，尊重中断、已有续轮、无进展和预算；只缺 user 时不续", async (t) => {
+const evidence = (fields = {}) => ({ type: "custom", customType: "pi-astra-guard:task", data: { state: "active", remaining: true, progress: 1, ...fields } });
+
+test("真实未完证据、进展和预算缺一不可；单次工具结果不续", async (t) => {
   const host = createHost({ entries: manyTurns(2, { userCount: 1, toolsEach: 1 }), config: { maxAutoContinue: 2 } });
   t.after(host.cleanup);
   const settle = async (data) => (await host.emit("agent_before_settle", data))[0];
-  assert.equal(await settle({ outcome: "aborted" }), undefined);
-  assert.equal(await settle({ outcome: "error" }), undefined);
-  assert.equal(await settle({ continue: true }), undefined);
+  assert.equal(await settle(), undefined);
+  host.state.entries.push(evidence());
+  for (const data of [{ outcome: "aborted" }, { outcome: "error" }, { continue: true }]) assert.equal(await settle(data), undefined);
   const draft = await settle();
   assert.equal(draft.continue, true);
   assert.equal(draft.entries[0].customType, CONTINUE_TYPE);
   assert.equal(await settle(), undefined);
-  const tool = { type: "message", message: { role: "toolResult" } };
-  host.state.entries.push(tool);
+  host.state.entries.push({ type: "message", message: { role: "toolResult" } });
+  assert.equal(await settle(), undefined);
+  host.state.entries.push(evidence({ progress: 2 }));
   assert.ok(await settle());
-  host.state.entries.push(tool);
+  host.state.entries.push(evidence({ progress: 3 }));
   assert.equal(await settle(), undefined);
   host.setEntries(manyTurns(15, { userCount: 1, toolsEach: 1 }));
   assert.equal(await settle(), undefined);
-  await host.emit("agent_settled");
   assert.equal(host.calls.sent.length, 0);
 });
 
@@ -136,9 +148,9 @@ test("非受控模型：短会话不注入、压缩不拦、脱敏不触发", as
     assert.equal(host.calls.sent.length, 0);
     const compact = await host.emit("session_before_compact", {});
     assert.deepEqual(compact, [undefined]);
-    const res = await host.emit("tool_result", { content: [{ type: "text", text: "sk-AAAAAAAAAAAAAAAAAAAA" }] });
+    const res = await host.emit("tool_result", { toolName: "read", content: [{ type: "image", data: "" }] });
     assert.deepEqual(res, [undefined]);
-    const req = await host.emit("before_provider_request", { payload: { model: "deepseek-flash", input: "sk-AAAAAAAAAAAAAAAAAAAA" } });
+    const req = await host.emit("before_provider_request", { payload: { input: [{ type: "input_image" }] } });
     assert.deepEqual(req, [undefined]);
     const section = await host.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
     assert.deepEqual(section, [undefined]);
@@ -183,7 +195,7 @@ test("gpt-6.2-sol 同样纳入守卫（压缩取消 + system 小节 + 状态命�
 test("183068 tokens：引用旧提示不抑制交接，TUI / RPC 请求一次工具，不写共享文件或双派发", async (t) => {
   for (const mode of ["tui", "rpc"]) {
     const host = createHost({ mode, tokens: 183068, entries: [
-      userMsg("抓到一个真实bug：" + HANDOFF_MARKER), ...manyTurns(44, { userCount: 1, toolsEach: 1 }), assistantMsg(),
+      userMsg("抓到一个真实bug：" + HANDOFF_MARKER), ...manyTurns(44, { userCount: 1, toolsEach: 1 }), assistantMsg(), evidence(),
     ] });
     t.after(host.cleanup);
     const prior = { type: "custom", customType: "previous" };
@@ -209,7 +221,7 @@ test("183068 tokens：引用旧提示不抑制交接，TUI / RPC 请求一次工
 
 test("手动路径、子会话和短会话提前交接互不干扰", async (t) => {
   for (const opts of [{ tools: [] }, { config: { autoHandoff: false } }, { mode: "print" }, { mode: "json" }]) {
-    const host = createHost({ ...opts, entries: manyTurns(78) });
+    const host = createHost({ ...opts, entries: manyTurns(78, { toolsEach: 1 }) });
     t.after(host.cleanup);
     const section = { sections: {} };
     await host.emit("session_start");
@@ -256,43 +268,6 @@ test("model_select：受控模型历史后切走会被切回；无历史不拦",
   }
 });
 
-test("tool_result / before_provider_request 脱敏真实密钥与模式串", async () => {
-  const host = createHost({
-    entries: [userMsg("q"), assistantMsg({ model: "gpt-6.3-astra" })],
-    config: { redactSecrets: true },
-  });
-  const prevConfig = process.env.POOL_SIGNAL_CONFIG;
-  const prevAgent = process.env.PI_CODING_AGENT_DIR;
-  const keysFile = join(host.dir, "keys.json");
-  writeFileSync(keysFile, JSON.stringify({ keys: [{ value: "sk-EXACT-fixture-1234567890" }] }));
-  process.env.POOL_SIGNAL_CONFIG = keysFile;
-  process.env.PI_CODING_AGENT_DIR = host.dir;
-  try {
-    const [patch] = await host.emit("tool_result", {
-      content: [{ type: "text", text: "leak sk-EXACT-fixture-1234567890 and sk-OTHER-1234567890123456" }],
-      details: { note: "Bearer abcdefghijklmnop1234" },
-    });
-    assert.ok(patch.content);
-    assert.ok(!JSON.stringify(patch.content).includes("EXACT-fixture"));
-    assert.ok(!JSON.stringify(patch.content).includes("OTHER-1234"));
-    assert.ok(JSON.stringify(patch.content).includes("[REDACTED]"));
-    assert.ok(!JSON.stringify(patch.details).includes("abcdefghijklmnop1234"));
-
-    const [payload] = await host.emit("before_provider_request", {
-      payload: { model: "gpt-6.3-astra", input: [{ role: "user", content: "key=sk-EXACT-fixture-1234567890" }] },
-    });
-    assert.ok(payload);
-    assert.ok(!JSON.stringify(payload).includes("EXACT-fixture"));
-    assert.ok(JSON.stringify(payload).includes("[REDACTED]"));
-    assert.ok(host.calls.notify.some((n) => /脱敏/.test(n.message)));
-  } finally {
-    if (prevConfig === undefined) delete process.env.POOL_SIGNAL_CONFIG;
-    else process.env.POOL_SIGNAL_CONFIG = prevConfig;
-    if (prevAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevAgent;
-    host.cleanup();
-  }
-});
 
 test("重复子任务派发被拦；超过 100 次工具调用保护线被拦", async () => {
   const host = createHost({ entries: [userMsg("q"), assistantMsg({ model: "gpt-6.3-astra" })] });
@@ -309,8 +284,297 @@ test("重复子任务派发被拦；超过 100 次工具调用保护线被拦", 
     const [capped] = await host.emit("tool_call", { toolName: "read", input: { path: "a" } });
     assert.equal(capped.block, true);
     assert.match(capped.reason, /100 次调用上限/);
-    assert.deepEqual(await host.emit("tool_call", { toolName: "session_handoff" }), [undefined]);
+    assert.equal((await host.emit("tool_call", { toolName: "session_handoff" }))[0].block, true);
   } finally {
     host.cleanup();
   }
+});
+
+const one = async (h, name, data) => (await h.emit(name, data))[0];
+const status = async (h, arg = "") => {
+  await h.regs.commands["astra-guard"].handler(arg, h.ctx);
+  return h.calls.notify.at(-1)?.message;
+};
+const fake = (t, opts = {}) => {
+  const marker = "invalid fixture " + crypto.randomUUID();
+  const h = createHost({ entries: [userMsg("work")], markers: [marker], ...opts, config: { redactSecrets: true, ...opts.config } });
+  t.after(h.cleanup);
+  return { h, marker };
+};
+const picture = () => ({ type: "image", data: "", mimeType: "image/png" });
+const text = (text) => ({ type: "text", text });
+
+test("输入只拦当前受控目标，风险草稿仅回填可编辑的安全文字，附件不自动恢复", async (t) => {
+  const { h, marker } = fake(t);
+  for (const source of ["rpc", "extension", "interactive"]) {
+    const r = await one(h, "input", { source, text: "safe " + marker });
+    assert.ok(r?.action === "handled");
+    if (source !== "interactive") assert.ok(!h.calls.editor);
+  }
+  assert.ok(h.calls.editor?.includes("safe") && !JSON.stringify(h.calls).includes(marker));
+  assert.equal((await one(h, "input", { source: "interactive", text: "caption", images: [picture()] })).action, "handled");
+  assert.ok(h.calls.editor === "caption" && !h.calls.sent.length);
+  assert.ok(!await one(h, "input", { text: "普通讨论凭据、文件和 input_image 的说明" }));
+  h.ctx.model.input = ["text", "image"];
+  assert.ok(!await one(h, "input", { text: "caption", images: [picture()] }));
+  h.ctx.model = { id: "other", input: ["text", "image"] };
+  h.state.entries.push(assistantMsg());
+  assert.ok(!await one(h, "input", { text: "caption", images: [picture()] }));
+  assert.ok(!await one(h, "tool_result", { toolName: "read", content: [picture()] }));
+  assert.ok(!await one(h, "context", { messages: [{ role: "user", content: [picture()] }] }));
+  assert.ok(!await one(h, "before_provider_request", { payload: { model: "other", messages: [picture()] } }));
+});
+
+test("支持按 provider 限定同名模型；不继承旧分支能力", async (t) => {
+  const { h, marker } = fake(t, { config: { models: ["selected/gpt-6.3-astra"] } });
+  assert.ok(!await one(h, "input", { text: marker }));
+  h.ctx.model.provider = "selected";
+  assert.ok((await one(h, "input", { text: marker }))?.action === "handled");
+});
+
+test("工具结果统一隔离，read/codemode/其它均封住 details 和 structuredContent 旁路且幂等", async (t) => {
+  for (const toolName of ["read", "codemode", "other"]) {
+    const { h, marker } = fake(t);
+    const event = {
+      toolName, toolCallId: "call-1", content: [text("safe " + marker), picture(), text("caption")],
+      details: { nested: [picture(), { [marker]: marker }] }, structuredContent: { nested: [{ type: "input_audio", data: "" }, marker] },
+    };
+    const patch = await one(h, "tool_result", event);
+    assert.ok(patch && !JSON.stringify([patch, h.calls]).includes(marker));
+    assert.ok(patch.content.some(b => b.text?.includes("未做视觉")) && patch.content.at(-1).text === "caption");
+    assert.ok(patch.content[0].text.includes("safe") && !JSON.stringify(patch).includes("image/png"));
+    assert.ok(!await one(h, "tool_result", { ...event, ...patch }));
+    assert.ok(event.toolCallId === "call-1" && event.content[1].type === "image");
+    assert.ok(!await one(h, "tool_result", { toolName, content: [text("image_url input_file")], details: { type: "file" } }));
+  }
+});
+
+test("上下文、系统、摘要和末次请求只变副本；媒体不删除代发，命中请求中止", async (t) => {
+  for (const hook of ["context", "context_with_system", "before_provider_request"]) {
+    const { h, marker } = fake(t);
+    const messages = [{ role: "system", sections: { custom: marker } }, { role: "compactionSummary", summary: marker },
+      { role: "user", content: [text(marker), { type: "input_file", file_id: "" }] },
+      { role: "assistant", content: [{ type: "toolCall", id: "keep", arguments: { deep: [marker] } }] }];
+    const data = hook === "before_provider_request" ? { payload: { messages } } : { messages };
+    const copy = await one(h, hook, data);
+    assert.ok(copy && !JSON.stringify([copy, h.calls]).includes(marker));
+    assert.ok(copy.messages[3].content[0].id === "keep" && copy.messages[2].content[1].type === "input_file");
+    assert.ok(JSON.stringify(data).includes(marker) && h.calls.aborts > 0);
+    assert.ok(!await one(h, hook, hook === "before_provider_request" ? { payload: copy } : copy));
+    assert.ok((await status(h)).includes("blocked"));
+    assert.ok((await one(h, "session_before_compact"))?.cancel);
+  }
+});
+
+test("按需 required-child 注册双 start/释放与失败闭锁；注册回执和请求命中分离", async (t) => {
+  let attempts = 0, disposed = 0;
+  const { h } = fake(t, { register: input => {
+    attempts++;
+    assert.ok(input.extensions.length === 1 && input.requireForAllRunners && existsSync(input.extensions[0].path));
+    return { dispose() { disposed++; } };
+  } });
+  await h.emit("session_start");
+  await h.emit("session_start");
+  assert.ok(attempts === 2 && disposed === 1 && h.calls.acks.every(id => id === "pi-astra-guard"));
+  await h.emit("before_provider_request", { payload: { model: "other" } });
+  assert.ok(h.calls.acks.length === 2);
+  await h.emit("before_provider_request", { payload: { model: h.ctx.model.id } });
+  assert.ok(h.calls.acks.at(-1) === "pi-astra-guard:request");
+  await h.emit("session_shutdown");
+  assert.ok(disposed === 2);
+  const failed = fake(t, { register() { throw new Error("not for notification"); } }).h;
+  await failed.emit("session_start");
+  for (const toolName of ["subagent", "subagent_resume", "subagent_workflow"]) assert.ok((await one(failed, "tool_call", { toolName }))?.block);
+  assert.ok(!JSON.stringify(failed.calls).includes("not for notification"));
+});
+
+test("子任务三类证据独立，在途等待，失败不重派，已完成只验收", async (t) => {
+  const { h } = fake(t, { entries: [userMsg("task"), evidence()] });
+  const launch = { version: 1, source: "launch-resolved", required: ["pi-astra-guard"] };
+  const result = async (state, ids, source = "child-runtime") => one(h, "tool_result", {
+    toolName: "subagent", toolCallId: "call", content: [], details: { runId: "r", state, launchResolvedExtensions: launch,
+      runtimeAcknowledgedExtensions: { version: 1, source, ids } },
+  });
+  await result("running", ["pi-astra-guard"], "invalid");
+  assert.ok((await status(h)).includes("守卫列表 1 · 注册回执 0 · 受控请求命中 0 · 保护未确认 1"));
+  await result("running", ["pi-astra-guard"]);
+  assert.ok((await status(h)).includes("注册回执 1 · 受控请求命中 0"));
+  assert.ok(!await one(h, "agent_before_settle"));
+  await result("failed", ["pi-astra-guard", "pi-astra-guard:request"]);
+  assert.ok((await status(h)).includes("受控请求命中 1"));
+  assert.ok(!await one(h, "agent_before_settle"));
+  await result("completed", []);
+  assert.ok((await status(h)).includes("完成 1"));
+  assert.ok(!h.calls.sent.length);
+});
+
+test("并行工具按本轮已写入批次计一次；嵌套调用预留，等号全拦；无预算不再申请汇报", async (t) => {
+  for (const n of [98, 99, 100, 101]) {
+    const { h } = fake(t, { entries: [userMsg("work"), assistantMsg({ tools: n })] });
+    for (const toolCallId of ["tc0", "tc1"]) {
+      const gate = await one(h, "tool_call", { toolName: "read", toolCallId, input: {} });
+      assert.ok(Boolean(gate?.block) === (n >= 100));
+    }
+    const nested = await one(h, "tool_call", { toolName: "read", toolCallId: "tc0/1", parentToolCallId: "tc0", input: {} });
+    assert.ok(Boolean(nested?.block) === (n >= 99));
+    if (n >= 100) assert.ok(!await one(h, "turn_end"));
+  }
+  for (const opts of [{ entries: manyTurns(100, { toolsEach: 1 }) }, { entries: [userMsg("work"), evidence()], tokens: 250000 }]) {
+    const { h } = fake(t, opts);
+    assert.ok(!await one(h, "turn_end") && !await one(h, "agent_before_settle"));
+    assert.ok((await one(h, "input", { text: "work" }))?.action === "handled");
+  }
+});
+
+test("子进程 / print / json 只阶段汇报一次；无工具或已完成不为阈值再追轮", async (t) => {
+  for (const mode of ["print", "json", "tui"]) {
+    const prev = process.env.PI_SUBAGENT_CHILD;
+    if (mode === "tui") process.env.PI_SUBAGENT_CHILD = "1";
+    try {
+      const { h } = fake(t, { mode, entries: manyTurns(78, { toolsEach: 1 }) });
+      const draft = await one(h, "turn_end");
+      assert.ok(draft?.continue && draft.entries.at(-1).content.includes("副作用"));
+      assert.ok(!await one(h, "agent_before_settle"));
+      assert.ok((await one(h, "tool_call", { toolName: "session_handoff" }))?.block);
+      assert.ok((await one(h, "tool_call", { toolName: "subagent" }))?.block);
+      assert.ok(!h.calls.sent.length);
+    } finally {
+      if (prev === undefined) delete process.env.PI_SUBAGENT_CHILD;
+      else process.env.PI_SUBAGENT_CHILD = prev;
+    }
+  }
+  for (const entries of [manyTurns(78), [...manyTurns(78, { toolsEach: 1 }), evidence({ state: "completed" })]]) {
+    const { h } = fake(t, { entries });
+    assert.ok(!await one(h, "turn_end") && !await one(h, "agent_before_settle"));
+  }
+});
+
+test("pi-auto 先后顺序都让出已启用的 loop，未启用时保留阶段汇报", async (t) => {
+  const before = process.env.PI_AUTO_LOOP;
+  try {
+    for (const active of [false, true]) {
+      process.env.PI_AUTO_LOOP = active ? "on" : "off";
+      for (const loopFirst of [false, true]) {
+        const { h } = fake(t, { tools: ["auto_switch"], entries: [userMsg("work"), evidence()] });
+        const event = { continue: active && loopFirst, entries: active && loopFirst ? [{ type: "custom_message", customType: "pi-auto-continuation" }] : [] };
+        const draft = await one(h, "agent_before_settle", event);
+        assert.ok(Boolean(draft) === !active);
+        const stage = fake(t, { tools: ["auto_switch"], entries: manyTurns(78, { toolsEach: 1 }) }).h;
+        assert.ok(Boolean(await one(stage, "turn_end")) === !active);
+      }
+    }
+  } finally {
+    if (before === undefined) delete process.env.PI_AUTO_LOOP;
+    else process.env.PI_AUTO_LOOP = before;
+  }
+});
+
+test("前置预览取消、回到首句之前、编辑、返回旧分支；完成证据与去重独立", async (t) => {
+  const u = { ...userMsg("work"), id: "first", parentId: null };
+  const a = { ...assistantMsg({ tools: 1 }), id: "call", parentId: "first" };
+  a.message.content[0] = { type: "toolCall", id: "c", name: "subagent", arguments: { task: "work" } };
+  const old = [u, a, { ...evidence({ state: "completed" }), id: "done", parentId: "call" }];
+  const { h } = fake(t, { entries: old });
+  assert.ok((await status(h)).includes("completed"));
+  assert.ok((await one(h, "session_before_tree", { preparation: { targetId: "first" } }))?.cancel);
+  assert.ok((await one(h, "session_before_fork", { entryId: "first", position: "before" }))?.cancel);
+  h.setEntries([]);
+  await h.emit("session_tree");
+  const empty = await status(h);
+  assert.ok(empty.includes("本地 user 0") && empty.includes("已离开路径：completed"));
+  h.setEntries([u, { ...assistantMsg(), id: "edit", parentId: "first" }]);
+  assert.ok(!await one(h, "tool_call", { toolName: "subagent", input: { task: "work" } }));
+  assert.ok((await status(h)).includes("本地 user 1"));
+  h.setEntries(old);
+  assert.ok((await status(h)).includes("状态 · completed"));
+  assert.ok((await one(h, "tool_call", { toolName: "subagent", input: { task: "work" } }))?.block);
+});
+
+test("只有安全完整调用边界可恢复；拒绝摘要、保留旧分支，不重放、不跨请求继承错误", async (t) => {
+  const u = { ...userMsg("work"), id: "first" };
+  const a = { ...assistantMsg({ tools: 2 }), id: "batch" };
+  const result = id => ({ type: "message", id, message: { role: "toolResult", toolCallId: id, content: [text("safe")] } });
+  const clean = [u, a, result("tc0"), result("tc1")];
+  const { h, marker } = fake(t, { entries: [...clean], confirm: true });
+  const message = { ...assistantMsg({ stopReason: "error" }).message, errorMessage: marker };
+  await h.emit("before_provider_request", { payload: { model: h.ctx.model.id } });
+  await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk", other: marker } });
+  const patch = await one(h, "message_end", { message });
+  assert.ok(patch && !JSON.stringify(patch).includes(marker));
+  h.state.entries.push({ type: "message", id: "failed", message: patch.message });
+  const old = h.state.entries;
+  await h.emit("turn_end", { outcome: "error", message: patch.message });
+  assert.ok((await status(h)).includes("blocked"));
+  assert.ok(!JSON.stringify(h.calls).includes(marker));
+  const nav = (targetId, userWantsSummary = false) => one(h, "session_before_tree", { preparation: { targetId, userWantsSummary } });
+  assert.ok((await nav("tc0"))?.cancel && (await nav("tc1", true))?.cancel && !await nav("tc1"));
+  h.setEntries(clean);
+  await h.emit("session_tree");
+  assert.ok(!await one(h, "input", { text: "continue" }));
+  await h.emit("turn_start");
+  await h.emit("before_provider_request", { payload: { model: h.ctx.model.id } });
+  await h.emit("after_provider_response", { status: 400, headers: {} });
+  const generic = { ...message, errorMessage: "400 invalid_request" };
+  assert.ok(!await one(h, "message_end", { message: generic }));
+  await h.emit("turn_end", { message: generic, outcome: "error" });
+  assert.ok((await status(h)).includes("状态 · active"));
+  h.setEntries(old);
+  assert.ok((await status(h)).includes("状态 · blocked"));
+  assert.ok(!h.calls.sent.length && old.length === 5);
+});
+
+test("交接提交与实际换手分开验收，注入消息不当真人反馈", async (t) => {
+  const { h } = fake(t);
+  const entry = userMsg("follow-up");
+  await h.emit("input", { source: "extension", text: "follow-up" });
+  await h.emit("message_end", { message: entry.message });
+  h.state.entries.push(entry);
+  assert.ok((await status(h)).includes("已知扩展来源 1、来源不明 1"));
+  await h.emit("tool_result", { toolName: "session_handoff", content: [], isError: false });
+  assert.ok((await status(h)).includes("状态 · settling"));
+  assert.ok((await status(h, "confirmed")).includes("状态 · handed-off"));
+  assert.ok(!await one(h, "agent_before_settle"));
+});
+
+test("可选必载入口从指定包目录解析，不依赖全局安装", async (t) => {
+  const { h } = fake(t);
+  writeFileSync(join(h.dir, "package.json"), JSON.stringify({ name: "pi-subagents", type: "module", exports: { "./required-child-extensions": "./api.mjs" } }));
+  writeFileSync(join(h.dir, "api.mjs"), "export function registerRequiredChildExtensions(options) { return { options, dispose() {} }; }");
+  const reg = await registerChildren("test-session", h.dir);
+  assert.ok(reg.options.requireForAllRunners && reg.options.extensions[0].id === "pi-astra-guard" && existsSync(reg.options.extensions[0].path));
+  reg.dispose();
+});
+
+test("等待、完成、取消、未知预算、已有待处理消息和禁续轮均不申请请求", async (t) => {
+  for (const fields of [{ waiting: true }, { state: "completed" }, { state: "interrupted" }, { state: "blocked" }, { state: "handed-off" }, { remaining: false }]) {
+    const { h } = fake(t, { entries: [userMsg("task"), assistantMsg(), evidence(fields)] });
+    assert.ok(!await one(h, "agent_before_settle"));
+  }
+  const task = [userMsg("task"), assistantMsg(), evidence({ verification: "pending", remaining: false })];
+  const { h } = fake(t, { entries: task });
+  h.state.tokens = null;
+  assert.ok(!await one(h, "agent_before_settle"));
+  h.state.tokens = 100;
+  assert.ok(!await one(h, "agent_before_settle", { context: { pendingMessages: [{}] } }));
+  h.ctx.signal = AbortSignal.abort();
+  assert.ok(!await one(h, "agent_before_settle"));
+  h.ctx.signal = undefined;
+  assert.ok(!await one(fake(t, { config: { maxAutoContinue: 0 }, entries: task }).h, "agent_before_settle"));
+  assert.ok((await one(h, "agent_before_settle"))?.continue);
+});
+
+test("普通拒绝和物理模型范围之外的请求不污染后续；SDK 失败兜底不回显", async (t) => {
+  const { h, marker } = fake(t);
+  const fail = assistantMsg({ stopReason: "error" }).message;
+  fail.errorMessage = "400 转发前疑似凭据拦截 " + marker;
+  await h.emit("before_provider_request", { payload: { model: "other" } });
+  await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk" } });
+  assert.ok(!await one(h, "message_end", { message: fail }));
+  await h.emit("turn_end", { outcome: "error", message: fail });
+  await h.emit("turn_start");
+  assert.ok(!await one(h, "input", { text: "safe" }));
+  const replacement = await one(h, "message_end", { message: fail });
+  await h.emit("turn_end", { message: replacement.message, outcome: "error" });
+  assert.ok((await status(h)).includes("blocked") && !JSON.stringify([h.calls, replacement]).includes(marker));
+  assert.ok(!await one(h, "agent_before_settle"));
 });

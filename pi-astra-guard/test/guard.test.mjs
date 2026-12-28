@@ -86,9 +86,9 @@ test("assessSession：非受控模型不动作；短会话/交接/上限判据",
   const capped = g.assessSession({ counts: counts({ toolCalls: 101 }), model: "gpt-6.3-astra", config: c });
   assert.equal(capped.atHardCap, true);
   assert.ok(capped.capReasons.includes("tool_calls"));
-  // 正好 100 次不算越上限
+  // 硬线包含等号
   const at100 = g.assessSession({ counts: counts({ toolCalls: 100 }), model: "gpt-6.3-astra", config: c });
-  assert.equal(at100.atHardCap, false);
+  assert.equal(at100.atHardCap, true);
 });
 
 test("formatGuardStatus：仅受控模型显示 astra 轮/工/用，按 config 上限与交接线带 ⚠", () => {
@@ -122,54 +122,31 @@ test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
   assert.equal(g.resolveConfig({ PI_ASTRA_GUARD_MAX_CONTINUE: "0" }).maxAutoContinue, 0);
 });
 
-test("redactText：模式脱敏 sk-/Bearer/PEM/GitHub/AWS 与精确 secret", () => {
-  const exact = "sk-EXACT-fake-1234567890abcdef";
-  const text = `key=${exact} other=sk-AAAAAAAAAAAAAAAAAAAA bearer=Bearer abcdefghijklmnop1234 ` +
-    `pem=-----BEGIN PRIVATE KEY-----\nMIIsecret\n-----END PRIVATE KEY----- gh=ghp_abcdefghijklmnopqrstuvwxyz0123456789 aws=AKIAABCDEFGHIJKLMNOP`;
-  const r = g.redactText(text, [exact]);
-  assert.equal(r.changed, true);
-  assert.ok(r.hits >= 5);
-  assert.ok(!r.text.includes("EXACT-fake"));
-  assert.ok(!r.text.includes("sk-AAAA"));
-  assert.ok(!r.text.includes("abcdefghijklmnop1234"));
-  assert.ok(!r.text.includes("MIIsecret"));
-  assert.ok(!r.text.includes("ghp_"));
-  assert.ok(!r.text.includes("AKIA"));
-  assert.ok(r.text.includes("[REDACTED]"));
+const invalid = () => "not valid " + crypto.randomUUID();
+
+test("精确已知值：旧脱敏接口、嵌套结构、对象键和幂等", () => {
+  const value = invalid();
+  const source = { [value]: [{ text: "safe " + value }] };
+  const old = g.redactDeep(source, [value]);
+  assert.ok(old.changed && old.hits === 1);
+  assert.ok(g.redactText(value, [value]).changed);
+  const r = g.inspectContent(source, { secrets: [value] });
+  assert.ok(r.changed && r.decision.counts.exact === 2);
+  assert.ok(!JSON.stringify(r).includes(value));
+  assert.ok(JSON.stringify(source).includes(value));
+  assert.ok(!g.inspectContent(r.value, { secrets: [value] }).changed);
+  assert.ok(!g.redactDeep({ text: "safe" }).changed);
 });
 
-test("redactDeep 递归脱敏对象/数组且不改原对象；无变化返回原引用", () => {
-  const input = { a: "sk-AAAAAAAAAAAAAAAAAAAA", nested: [{ text: "Bearer abcdefghijklmnop1234" }, 5, null] };
-  const r = g.redactDeep(input, []);
-  assert.equal(r.changed, true);
-  assert.ok(r.value.nested[0].text.includes("[REDACTED]"));
-  assert.equal(input.a, "sk-AAAAAAAAAAAAAAAAAAAA");
-  assert.equal(input.nested[0].text, "Bearer abcdefghijklmnop1234");
-  const same = { x: "plain" };
-  const r2 = g.redactDeep(same, []);
-  assert.equal(r2.changed, false);
-  assert.equal(r2.value, same);
-});
-
-test("loadKnownSecrets 从 keys.json/auth.json 读 value/key 字段并展开 $ENV（失败忽略）", () => {
-  const dir = mkdtempSync(join(tmpdir(), "astra-secrets-"));
+test("精确值仅从临时夹具读取，缺文件忽略", () => {
+  const dir = mkdtempSync(join(tmpdir(), "astra-fixture-"));
   try {
-    const keys = join(dir, "keys.json");
-    const auth = join(dir, "auth.json");
-    writeFileSync(keys, JSON.stringify({ keys: [{ name: "k1", value: "$TEST_SECRET_ENV" }, { name: "k2", value: "sk-file-secret-1234567890" }] }));
-    writeFileSync(auth, JSON.stringify({ p: { type: "api_key", key: "sk-auth-secret-1234567890" } }));
-    const prev = process.env.TEST_SECRET_ENV;
-    process.env.TEST_SECRET_ENV = "sk-env-secret-1234567890";
-    const secrets = g.loadKnownSecrets({ HOME: dir }, { keys, auth });
-    if (prev === undefined) delete process.env.TEST_SECRET_ENV;
-    else process.env.TEST_SECRET_ENV = prev;
-    assert.ok(secrets.includes("sk-env-secret-1234567890"));
-    assert.ok(secrets.includes("sk-file-secret-1234567890"));
-    assert.ok(secrets.includes("sk-auth-secret-1234567890"));
-    assert.deepEqual(g.loadKnownSecrets({ HOME: dir }, { keys: join(dir, "missing.json"), auth: join(dir, "missing2.json") }), []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    const value = invalid();
+    const keys = join(dir, "fixture.json");
+    writeFileSync(keys, JSON.stringify([{ value }]), { mode: 0o600 });
+    const list = g.loadKnownSecrets({ HOME: dir }, { keys, auth: join(dir, "missing") });
+    assert.ok(list.length === 1 && list[0] === value);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("重复派发判据：提取 subagent/spawn 任务并拦重复", () => {

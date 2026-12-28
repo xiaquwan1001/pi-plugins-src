@@ -62,6 +62,15 @@ export function handoffInstruction(a: Assessment, route?: HandoffRoute): string;
 export function guardSystemSection(route: HandoffRoute, config?: GuardConfig, meter?: boolean): string;
 export function redactText(text: string, secrets?: string[]): { text: string; changed: boolean; hits: number };
 export function redactDeep(value: unknown, secrets?: string[]): { value: unknown; changed: boolean; hits: number };
+export type InspectionPolicy = { secrets?: string[]; modalities?: readonly string[]; tool?: boolean; credentials?: boolean };
+export type InspectionDecision = {
+	action: "allow" | "review" | "stop" | "isolate";
+	category: "credential_risk" | "unsupported_modality" | null;
+	counts: { exact: number; structure: number; candidate: number; media: number; unchecked: number };
+};
+export function inspectContent(value: unknown, options?: InspectionPolicy): {
+	value: unknown; changed: boolean; decision: InspectionDecision;
+};
 export function loadKnownSecrets(
 	env?: Record<string, string | undefined>,
 	paths?: { keys?: string; auth?: string },

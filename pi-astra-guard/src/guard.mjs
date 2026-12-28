@@ -86,7 +86,11 @@ export function isTrainingModel(model, config = GUARD_DEFAULTS) {
   const id = typeof model === "string" ? model : String(model.id ?? "");
   if (!id) return false;
   const models = Array.isArray(config.models) ? config.models : DEFAULT_MODELS;
-  return models.some((m) => m === id || (m.endsWith("*") && id.startsWith(m.slice(0, -1))));
+  const qualified = typeof model === "object" && model.provider ? model.provider + "/" + id : "";
+  return models.some((m) => {
+    const candidate = m.includes("/") && qualified ? qualified : id;
+    return m === candidate || (m.endsWith("*") && candidate.startsWith(m.slice(0, -1)));
+  });
 }
 
 /**
@@ -106,11 +110,14 @@ export function assessSession({ counts, model, contextTokens = null, config = GU
   if (assistantTurns >= config.handoffAssistantTurns) handoffReasons.push("assistant_turns");
   if (toolCalls >= config.handoffToolCalls) handoffReasons.push("tool_calls");
   if (typeof contextTokens === "number" && contextTokens >= config.handoffContextTokens) handoffReasons.push("context_tokens");
+  // 预警配置过晚时也要给最后一次阶段报告留出空间。
+  if (assistantTurns + 1 >= config.maxAssistantTurns && !handoffReasons.includes("assistant_turns")) handoffReasons.push("assistant_turns");
+  if (toolCalls + 1 >= config.maxToolCalls && !handoffReasons.includes("tool_calls")) handoffReasons.push("tool_calls");
   const needsHandoff = active && handoffReasons.length > 0;
 
   const capReasons = [];
-  if (assistantTurns > config.maxAssistantTurns) capReasons.push("assistant_turns");
-  if (toolCalls > config.maxToolCalls) capReasons.push("tool_calls");
+  if (assistantTurns >= config.maxAssistantTurns) capReasons.push("assistant_turns");
+  if (toolCalls >= config.maxToolCalls) capReasons.push("tool_calls");
   const atHardCap = active && capReasons.length > 0;
 
   const shortReasons = [];
@@ -124,7 +131,7 @@ export function assessSession({ counts, model, contextTokens = null, config = GU
   return {
     active,
     counts: { userTurns, assistantTurns, validAssistantTurns, toolCalls, totalCalls: assistantTurns + toolCalls, modelIds },
-    contextTokens: typeof contextTokens === "number" ? contextTokens : null,
+    contextTokens: Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null,
     needsHandoff,
     handoffReasons,
     atHardCap,
@@ -161,21 +168,21 @@ export function handoffInstruction(a, route = "tool") {
   const tokenPart = a.contextTokens != null ? ` / 上下文约 ${a.contextTokens} tokens` : "";
   const header = `${HANDOFF_MARKER} 已到安全交接点（${a.handoffReasons.map((r) => labels[r]).join("、")}；助手 ${c.assistantTurns} 轮 / 工具调用 ${c.toolCalls} 次 / user 消息 ${c.userTurns} 条${tokenPart}）。`;
   if (route === "report") {
-    return [header, "只向派发方报告已完成改动、实际验证、阻塞和下一步，按原输出约定收尾。不要换会话、写共享交接文件或继续派发；不得泄露凭据。"].join("\n");
+    return [header, "只向派发方报告已完成改动、实际验证证据、缺口与副作用，按原输出约定收尾。不要换会话、写共享交接文件或继续派发；不得泄露凭据。"].join("\n");
   }
   const tool = route === "tool";
   return [
     header,
-    "立即把进行中的最小改动收尾到可编译/可定位状态，不要开启新工作。",
+    "若工作已完成、需人工决定或没有授权，直接回报并停止，不要交接。仅在仍有已授权的后续任务时按以下步骤办理：",
     tool
-      ? "下一步必须单独调用 pi-agent-handoff 的 session_handoff({goal, brief, acceptance}) 工具，不要只回复文字、手写交接文件或与别的工具并行。goal 写一句话目标，acceptance 给出可执行命令和期望结果。brief 自包含（40 字符至 32 KiB），包含以下五节："
-      : "自动交接关闭或工具不可用。将以下五节写入项目根 HANDOFF.md（无写权限则直接回复完整内容），明确提示用户手动续接并停止。",
+      ? "单独调用 pi-agent-handoff 的 session_handoff({goal, brief, acceptance}) 工具，不要只回复文字、手写交接文件或与别的工具并行。goal 写一句话目标，acceptance 给出可执行命令和期望结果。brief 自包含（40 字符至 32 KiB），包含以下五节："
+      : "自动交接关闭、预算不足或工具不可用。直接回复以下五节完整内容并停止；不要另写 HANDOFF.md。",
     "1. 当前总目标与验收标准。",
     "2. 已完成改动清单（绝对路径、关键符号与改动要点）。",
     "3. 已运行验证与真实结果（命令、通过项、失败摘要）。",
     "4. 未完成事项与下一步第一条指令（1~3 步）。",
     "5. 关键约束与已排雷结论。",
-    ...(tool ? ["提交成功即停止，由插件归档 brief 并启动新会话，不再派发。若被拒绝或失败，报告原因和可恢复的 brief 路径或完整交接内容，不要宣称已换会话或强行重试。"] : []),
+    ...(tool ? ["提交成功即停止，不能据此认定已换手。若被拒绝或失败，提示核查交接记录，不复述原错误或强行重试。"] : []),
     "交接内容、回复和日志严禁包含真实凭据、密钥或私有代码。",
   ].join("\n");
 }
@@ -255,6 +262,81 @@ export function redactDeep(value, secrets = []) {
     return { value: changed ? out : value, changed, hits };
   }
   return { value, changed: false, hits: 0 };
+}
+
+// 对象键也属于待发送内容；准入判定和副本隔离共享同一遍遍历。
+const namedField = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|authorization|token|secret|private[_-]?key)$/i;
+const assignment = /((?:^|[\s"'{,])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|authorization|token|secret|private[_-]?key)["']?\s*[:=]\s*["']?)([^\s"'\],};]+)/gi;
+const isolated = "[REDACTED]";
+function confidence(raw) {
+  const text = raw.trim();
+  if (!text || /^(?:\[REDACTED|\*+|\$|<|\{|\[|null$|true$|false$|string$|undefined$)/i.test(text)) return 0;
+  if (text.length >= 12 && !/\s/.test(text) && /[a-z]/i.test(text) && /[\d._+/=-]/.test(text)) return 2;
+  return text.length >= 6 && !/\s/.test(text) ? 1 : 0;
+}
+
+function mediaKind(node, content) {
+  if (typeof node.type !== "string") return;
+  // 只认结构化内容块；不能把工具 schema、普通文字或附件描述当作附件。
+  if (!content && !["data", "image_url", "file_data", "file_id", "input_audio", "source", "url", "file", "image", "audio", "mimeType"].some(k => Object.hasOwn(node, k))) return;
+  switch (node.type) {
+    case "image": case "input_image": case "image_url": case "output_image": return "image";
+    case "audio": case "input_audio": case "output_audio": return "audio";
+    case "file": case "input_file": case "document": return "file";
+    case "video": case "input_video": case "video_url": return "video";
+  }
+}
+
+/** 仅在内存构建副本。tool 模式隔离不兼容媒体；请求中不删除媒体后代发。 */
+export function inspectContent(value, { secrets = [], modalities = ["text"], tool = false, credentials = true } = {}) {
+  const counts = { exact: 0, structure: 0, candidate: 0, media: 0, unchecked: 0 };
+  const known = credentials ? secrets.filter(s => typeof s === "string" && s.length >= 8 && s !== isolated) : [];
+  const ancestors = new Set();
+  function clean(text, field = "") {
+    if (!credentials) return text;
+    const exact = known.some(s => text.includes(s));
+    const r = redactText(text, known);
+    if (r.changed) counts[exact ? "exact" : "structure"] += r.hits;
+    function check(raw) {
+      const level = confidence(raw);
+      if (level === 2) { counts.structure++; return isolated; }
+      if (level === 1) counts.candidate++;
+      return raw;
+    }
+    if (namedField.test(field)) return check(r.text);
+    return r.text.replace(assignment, (_, prefix, raw) => prefix + check(raw));
+  }
+  function visit(node, field, depth) {
+    if (typeof node === "string") return clean(node, field);
+    if (node === null || typeof node !== "object") return node;
+    if (ancestors.has(node) || depth > 128) { counts.unchecked++; return isolated; }
+    const array = Array.isArray(node);
+    if (!array) {
+      const kind = mediaKind(node, field === "content" || field === "input" || field === "images");
+      if (kind && !modalities.includes(kind)) {
+        counts.media++;
+        if (tool) return { type: "text", text: "[pi-astra-guard：已隔离不兼容媒体，未做视觉或附件分析。]" };
+      }
+    }
+    ancestors.add(node);
+    const copy = array ? [] : {};
+    let changed = false;
+    for (const [key, val] of Object.entries(node)) {
+      let name = array ? key : clean(key);
+      if (name !== key) while (Object.hasOwn(node, name) || Object.hasOwn(copy, name)) name += "_";
+      const next = visit(val, array ? field : key, depth + 1);
+      changed ||= name !== key || next !== val;
+      Object.defineProperty(copy, name, { value: next, enumerable: true, writable: true, configurable: true });
+    }
+    ancestors.delete(node);
+    return changed ? copy : node;
+  }
+  let copy;
+  try { copy = visit(value, "", 0); }
+  catch { counts.unchecked++; copy = undefined; }
+  const category = counts.exact || counts.structure || counts.unchecked ? "credential_risk" : counts.media ? "unsupported_modality" : null;
+  const action = category ? (tool ? "isolate" : "stop") : counts.candidate ? "review" : "allow";
+  return { value: copy, changed: copy !== value, decision: { action, category, counts } };
 }
 
 function collectSecretsFromJson(value, secrets, depth = 0) {
@@ -343,14 +425,14 @@ export function guardSystemSection(route, config = GUARD_DEFAULTS, meter = true)
   const child = route === "report";
   return [
     "本站训练端点会话规则（pi-astra-guard）：",
-    `- 同一会话完成真实端到端任务：建议用户 ≥${config.minUserTurns} 轮、有效助手 ≥${config.minAssistantTurns} 轮，含工具调用和实际改动/验证。插件提醒、派单和 fork 历史不代表用户新发言；禁止凑轮数。`,
+    "- 只完成当前授权的真实任务。插件提醒、派单和 fork 历史不代表用户新发言；禁止凑轮数。完成后直接停止。",
     `- 不压缩、不切换到非本站模型。助手 ${config.handoffAssistantTurns} 轮、工具 ${config.handoffToolCalls} 次或上下文 ${config.handoffContextTokens} tokens 任一到线即收尾。`,
     child
-      ? "- 受派任务只在授权范围内工作，遵守只读/输出约定；缺真实需求或决策时向派发方反馈，完成后直接回报证据和待办。不要换会话或写共享交接文件。"
+      ? "- 受派任务只在授权范围内工作，遵守只读/输出约定；到线立即回报已完成、证据、缺口与副作用。不要换会话、写共享交接文件或自行派发。"
       : route === "tool"
-        ? "- 到线收尾后单独调用 session_handoff({goal, brief, acceptance})；brief 包含目标、改动路径、真实验证、下一步和约束，交接插件负责归档和启动新会话。"
-        : "- 到线时写五节 HANDOFF.md，提示用户手动续接；没有写权限则直接回复交接内容。",
-    "- 短活并入主会话，勿重复派发同一题。保护密钥与私有代码，不在提示、工具输出、交接内容或日志中暴露凭据。",
+        ? "- 到线收尾后仅在仍有授权工作、未完成且有预算时单独调用 session_handoff({goal, brief, acceptance})；brief 包含目标、改动路径、真实验证、下一步和约束，交接插件负责归档和启动新会话。"
+        : "- 到线时直接回复五节内容并停止，不另写 HANDOFF.md。",
+    "- 不重复派发。子任务未确认守卫回执及实际命中时明确预算与检查点；在途等待，完成验收，失败先核查，已交接不重复派发。保护密钥与私有代码。",
     ...(meter ? ["- context_usage 可查看本会话上下文与轮次；本地读数不代表上游判定。"] : []),
   ].join("\n");
 }

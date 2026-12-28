@@ -1,78 +1,55 @@
 # pi-astra-guard
 
-free.pirten.com 训练/测试端点（默认 `gpt-6.3-astra`、`gpt-6.2-sol`）的 **pi 本土化守卫插件**：把站点给的 Codex/AGENTS.md 规则搬进 pi，并用本地插件事先兜住会扣通过率的坑。
+Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本地判断，不探测上游、不把 user 角色当作真人反馈、不为轮数续做。`/astra-guard` 查看活跃分支状态与建议。单独安装只保护 Pi 可控的入口，**不等于传输层已拒绝**。
 
-策略只在当前模型或本会话助手历史命中受控模型时生效。默认线是本地参考值，不保证上游判定。计数取本会话活跃分支，排除可识别的 fork 父历史；user 角色还可能来自派单、恢复首句或其他扩展，不能据此确认真人发言次数。不要为了补数字创建会话或请求用户重复发言。上游因隐私/敏感内容拒答并断流会终止当前子代理/会话；父会话需 resume 续接，不能把被终止的子代理计作用户轮次。
+## 安装与边界
 
-## 交接与续做
+使用 `pi install npm:pi-astra-guard`，或把本包目录作为 Pi 本地包加载。可选的 `pi-context-readout` 只测量，`pi-agent-handoff` 提供主会话的 `session_handoff`；本包不派发、不执行 `resume`、不自动重放工具、不直接操作会话文件。
 
-- 助手 78 轮、工具调用 78 次或上下文 180,000 tokens 任一到线：在 `turn_end`（或最终结算前）追加一次可见的插件提醒，请模型**单独调用 `session_handoff({goal, brief, acceptance})`**。五节内容放进自包含 brief，不要求另写文件。仅此工具的实现方 [pi-agent-handoff](../pi-agent-handoff/README.md) 负责归档和派发（TUI 或可达的 Hub RPC）。
-- 工具被拒绝或模型没提交时提示核查，不绕过拒绝再派命令；切换结果看交接插件审计，不以提示已注入为准。无活动工具或关闭自动交接：主会话提示手工交接，才用 `HANDOFF.md` 或直接回复。guard 不生成或覆盖项目文件。
-- 短会话只缺用户发言时不续；有效助手或工具数不足时，主会话在 `agent_before_settle` 有界提示检查未完成工作。取消、错误、已交接、已有续轮或上次提醒后无进一步工具结果时不追发。提醒是 `custom_message`，不计入 user；用户引用提示原文不影响去重。
-- 保留压缩取消、切走模型拦回、密钥脱敏与重复任务检查。超上限拦常规工具，不封死最后的交接出口。用 `/astra-guard` 核对实际配置和交接路径。
+- 模型规则可写 `provider/id`，也可只写 `id`。本分支有受控历史时仍提示计数并保护压缩、切换；**当前**输入、工具、上下文与 payload 准入不由历史激活。按当前模型 `input` 能力识别结构化图片、音频、文件等，缺失时按文本；payload 显式模型优先。Pi 在该钩子不提供物理路由的独立 provider，虚拟模型、别名和按候选变化的能力仍需网关核对。其它模型的合法图片不改动。
+- 默认延用本机已知值的内存精确匹配，并检查明确结构、字段名、嵌套值等；低置信候选只提示，不因讨论凭据、媒体名称或测试目录断言风险或豁免。模式不是完备的凭据检测器。不要主动读取、打印或粘贴凭据，不保证修改宿主自己的输入历史、日志或旧会话。
+- `input` 遇高置信风险或不兼容附件返回 `handled`。仅交互 TUI 空编辑器尝试回填安全文字；不承诺恢复附件、RPC 或排队草稿，不自动发送。`tool_call` 可拦危险参数；`tool_result` 统一处理 read、codemode 和其它工具，隔离不兼容媒体和风险片段，保留安全文字与调用 ID，同时处理 `details` 和 `structuredContent`。隔离不代表做过视觉分析，也不撤销工具已发生的副作用。
+- `context` / `context_with_system` 在每次请求前检查投影副本，包括历史、摘要、系统和工具声明；`before_provider_request` 再检查实际 payload。高风险请求尝试 `ctx.abort()`、隔离凭据副本并停止守卫后续动作；不通过删媒体来代发。上述钩子返回值只做替换，抛错也不是取消。其它扩展、强制系统覆盖、provider 内置重试、cache warming 或独立 SDK 调用都可能不经过同一链路。**需要可靠出站拒绝时，必须在实际路由启用并验证 pool-gate 顶层 `credentialGuard: true` 与各 `upstreams[].inputModalities`（例如 `["text"]`）**。不要从插件通知推断上游请求数。
 
-## pi-subagents：加载扩展与放行工具是两件事
+## 终因与恢复
 
-按 [0.91 的子代理配置](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#extension-loading)：本地前台（async:false）不加载环境扩展；后台默认加载，显式 extensions（含空数组）会关闭自动发现。继承 GPT 模型、上下文或 tools 不等于继承插件。外部 CLI 和远端不继承本机安装。
+每次请求单独观察 `after_provider_response` 的状态和白名单 `x-pool-error`、`provider_stream_event` 的协议错误、最终失败消息里的 `error.code` 或固定拒绝语义。普通 400、认证失败与正常回答不推断为凭据风险。`pool-error` v1 分类为 `credential_risk`、`unsupported_modality`、`context_limit`、`conversation_limit`、`content_refusal`、`stream_interrupted`、`request_cancelled`、`upstream_unavailable`。SDK 未提供的信息标为未知，不能据此授权重放。只展示类别和安全步骤，不展示原始错误或匹配片段。用户取消则停止；中断先核查局部输出和外部副作用。上下文超限需人工整理，会话封顶停止本会话继续请求。宿主原生重试可能早于结算，不能靠本包关闭它。
 
-要让本地前后台都加载，按 `pi list` 找到两个实际入口，**追加**到用户 settings.json 已有数组，保留原有插件。示意（将 /ABS/agent 替换为实际绝对路径）：
+`blocked` 是停下核查的信号，不是“证明发生泄漏”。在原会话恢复：
 
-```json
-{
-  "subagents": {
-    "defaultSubagentOnlyExtensions": [
-      "/ABS/agent/npm/node_modules/pi-context-readout/extensions/pi-context-readout.ts",
-      "/ABS/agent/npm/node_modules/pi-astra-guard/extensions/pi-astra-guard.ts"
-    ]
-  }
-}
-```
+1. 先确认子任务已停稳、无并发写者，核对工具、产物及外部副作用。若确认真实暴露，先撤销或更换相关凭据。
+2. 经授权在 `/tree` 选择最近安全的完整调用边界；若一批结果有风险，排除整批调用、结果及错误。保留旧分支，不生成含风险历史的模型摘要。预览会按宿主的 user/custom 消息回到其父节点，检查目标是否成对；`/fork`/`/clone` 也可取消。无前置事件的撤销、编辑或导航在下一次检查时按叶节点重建；可识别 fork 父历史不计本地轮数，共享前缀不重复累加。状态命令显示当前路径及最近离开路径的简要统计，离开不代表完成或失败。
+3. 在新分支复核通过后，仅由父会话显式 `resume`，跟踪新 run，已完成的同组任务只验收不重跑。不确定安全边界时停止，改用人工整理的安全交接。插件不检查进程锁、不代替人工批准、不会改写 JSONL；内存状态和本地确认在重载后不保证保留，仍须核查投影和实际历史。
 
-- 角色或项目覆盖会替换默认列表；遵守 denyExtensions 等限制。显式 tools 角色（如 scout）还要在原名单加 `context_usage`，不要为此放宽其它权限。
-- 运行结果的 `runtimeAcknowledgedExtensions.ids` 可核对两个插件的注册回执；不等于工具可调用或模型命中。inject 是随 guard 加载的库，不加到扩展列表。没有 meter 时 guard 仍独立计数。
-- 子进程和 print/json（含前台同进程子代理）到线只回报，不自动追轮、不写共享文件、不发起换会话。需要后续任务时向父会话说明缺口；由父会话按真实需求续派。
+## 子代理：必载、回执、命中分别核查
 
-## 隐私内容、上游拒答与断流
+本地前台 Pi 子会话不加载环境扩展，后台发现也可能被 `extensions: []` 或角色、项目覆盖关闭。工具白名单、继承模型、父会话已注册或有 `context_usage` 都不是保护证明。
 
-主会话或子代理碰到隐私/敏感内容时，上游网关可能直接拒绝响应并中断连接；该子代理/会话会终止，其结果不能算作完成，也不能拿来补“用户发言 ≥2 轮”（终止的子代理不是父会话里的 user 发言）。父会话若不 resume/续接，本会话就无法完成最低两轮要求；遇到这种情况应保留已完成证据，移除或脱敏敏感内容后由父会话继续真实需求。不要为了重试把同一段隐私内容再次发给多个 key/上游。
+- 可选：在**启动父 Pi 的进程环境**将 `PI_ASTRA_GUARD_SUBAGENTS_DIR` 设为可信的、与运行中 pi-subagents 相同的绝对包目录（由 `pi list` 人工确认）。默认不注册，不修改全局配置。依赖 pi-subagents 提供公开子路径 `pi-subagents/required-child-extensions`；父 TUI/RPC 启动时调用 `registerRequiredChildExtensions`，用本包的实际扩展入口、当前 sessionId 和 `requireForAllRunners: true`。同一父会话只有一个注册槽；已有统一注册器时应由它列入本扩展，**不要**再开此选项。重复 `session_start` 先释放，`session_shutdown` 释放。必载与 `denyExtensions` 冲突、加载失败或非本机原生 runner 应由支持此 API 的宿主拒绝。注册本身失败时本包拦 `subagent`、`subagent_resume`、`subagent_workflow` 工具启动；斜杠命令或其他启动器不在这个兜底范围。
+- 无该 API 时，在具体角色的 `subagentOnlyExtensions` 中追加本包 `extensions/pi-astra-guard.ts` 的绝对路径。`subagents.defaultSubagentOnlyExtensions` 只作默认值，可被覆盖；不得放宽其它工具限制。
+- 先检查本次 `launchResolvedExtensions.required` 等列表有没有 `pi-astra-guard`（其它条目可能是不可识别的 opaque ID）。再看 `runtimeAcknowledgedExtensions` 是否为 v1、`source: "child-runtime"` 且 `ids` 有 `pi-astra-guard`。最后看是否另有 `pi-astra-guard:request`：这是本包在受控 `before_provider_request` 实际触发时发出的第二个自报信号，不证明网关配置、工具权限、出站成功或检测结果。回执可能截断、缺失或在 `agent_end` 后封存；精简 wait 结果也可能不含这些字段。父侧只汇总当前能观察到的结构化结果，不读取子会话文件。**证据不全按保护未确认，明确指定预算与提前检查点**。在途等待、完成验收、失败核查、已交接不重派。
+- 子进程和 print/json（包括同进程 print 子代理）只做一次阶段回报：已完成、验证证据、缺口、副作用。到线不写共享交接文件、不自派、不切换会话；守卫不为完成的任务额外唤醒。插件不是文件系统或工具权限沙箱。
 
-## 安装
+## 结算与预算
 
-```bash
-pi install npm:pi-agent-handoff
-pi install npm:pi-context-readout
-pi install npm:pi-astra-guard
-```
+默认助手 78 轮、工具 78 次或上下文估算 180,000 tokens 预警；到硬线（含等号）不再要求报告或放行工具。`tool_call` 发生在助手批次已写入、同组预检依序进行时，已出现在该批次的 ID 不再加一次；未入历史的嵌套调用先预留。状态区分拟调用、结果数和嵌套记录，结果数不证明执行成功。上下文是 SDK 估计，不当作可信上游终因；未知或已用尽时不主动续轮。不会通过 `continue: false` 假装压住宿主自然的下一轮。
 
-## 配置（环境变量）
+- 仍在执行的长任务预警时，`turn_end` 追加一次扩展草稿；已有自然下一轮时合用。主会话可请求单独调用 `session_handoff`，工具提交仅为 `settling`，实际换手须核查交接方审计后显式 `/astra-guard confirmed`。无工具或无权限则人工报告。没有本机证据不宣称换手成功。
+- `agent_before_settle` 仅主会话、有明确可执行任务证据和预算时有界续做。主 UI 可在当前任务运行中显式标记 `/astra-guard pending`（有未完成工作）、`verify`（缺可执行验证）、`progress`（已获新实质进展）、`waiting`（等待）、`done`（完成）。命令不发请求，不生成任务。集成方也可提供 `custom` 类型、`customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}`，或 `verification: "pending"`。后续必须有更大的非负整数 `progress`，单个工具结果不是进展。完成、取消、拒绝、等待、已有续轮、交接、缺真人反馈或仅计数偏低均不足以要求续做。新 user 消息清掉旧待办依据，不能将扩展注入或来源不明的 user 计作真人验收。
+- 已有 `pi-auto-continuation` 或 `continue: true` 时让出；检测到 `auto_switch` 工具或 `/auto` 且 `PI_AUTO_LOOP` 显式为 `1/on/true/yes` 时，不论处理顺序均只提示，不读写对方私有状态。仅安装 pi-auto 不算启用循环。本包不阻止其它 owner 自行发起的工作。
 
-| 变量 | 默认 | 说明 |
+## 配置与离线验证
+
+除子代理选项外，下表变量均有 `PI_ASTRA_GUARD_` 前缀。
+
+| 后缀 | 默认 | 用途 |
 |---|---|---|
-| `PI_ASTRA_GUARD_ENABLE` | `1` | `0` 关闭整个插件 |
-| `PI_ASTRA_GUARD_MODELS` | `gpt-6.3-astra,gpt-6.2-sol` | 受控模型 id 列表，支持结尾 `*` 通配 |
-| `PI_ASTRA_GUARD_MIN_USER_TURNS` | `2` | 最低用户轮 |
-| `PI_ASTRA_GUARD_MIN_ASSISTANT_TURNS` | `15` | 最低有效助手轮 |
-| `PI_ASTRA_GUARD_MIN_TOOL_CALLS` | `1` | 最低工具调用 |
-| `PI_ASTRA_GUARD_HANDOFF_ROUNDS` | `78` | 助手轮交接阈值 |
-| `PI_ASTRA_GUARD_HANDOFF_TOOL_CALLS` | `78` | 工具调用交接阈值 |
-| `PI_ASTRA_GUARD_HANDOFF_TOKENS` | `180000` | 上下文 tokens交接阈值 |
-| `PI_ASTRA_GUARD_MAX_ROUNDS` | `100` | 助手轮上限保护 |
-| `PI_ASTRA_GUARD_MAX_TOOL_CALLS` | `100` | 工具调用上限保护（>100 拦新工具调用） |
-| `PI_ASTRA_GUARD_MAX_CONTINUE` | `3` | 主会话自动续做最大次数，0 禁用 |
-| `PI_ASTRA_GUARD_BLOCK_COMPACT` | `1` | `0` 不拦压缩 |
-| `PI_ASTRA_GUARD_REDACT` | `1` | `0` 关闭密钥脱敏 |
-| `PI_ASTRA_GUARD_DEDUPE_DISPATCH` | `1` | `0` 关闭重复派发拦截 |
-| `PI_ASTRA_GUARD_AUTO_HANDOFF` | `1` | `0` 提示手动续接，不请求工具交接 |
+| `ENABLE` | `1` | `0` 禁用整个扩展 |
+| `MODELS` | `gpt-6.3-astra,gpt-6.2-sol` | 逗号分隔，支持尾部 `*` |
+| `MIN_USER_TURNS` / `MIN_ASSISTANT_TURNS` / `MIN_TOOL_CALLS` | `2` / `15` / `1` | 仅本地参考，不触发续做 |
+| `HANDOFF_ROUNDS` / `HANDOFF_TOOL_CALLS` / `HANDOFF_TOKENS` | `78` / `78` / `180000` | 预警线；过晚则提前留出报告空间 |
+| `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / `100` | 含等号的本地保护线 |
+| `MAX_CONTINUE` | `3` | 任务证据续做上限，`0` 禁用 |
+| `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩保护、凭据检查、重复派发拦截、请求工具交接；风险分支仍拒绝摘要 |
 
-## 与 `pi-context-readout` 的分工
-
-- `pi-context-readout`（context-meter）：**只测不判**，`context_usage` / `/context` 提供上下文占用 + 会话轮次/工具调用**原始计数**；不持有任何 Astra 训练规则（无 100 轮上限、78 轮交接线、180K/250K 上下文判定，也不在底栏显示带 `/上限` 或 `⚠` 的轮次段）。
-- 本包：**唯一策略与动作方**，管理受控模型的轮次/工具/上下文阈值、最短计入线、续做与交接提醒、底栏状态（`astra 轮 N/上限 工 M/上限 用 U ⚠ · 短`）、拦压缩/切模型、脱敏、重复派发拦截与自动交接。
-
-## 开发
-
-```bash
-npm test        # 纯判据与 fake-host 回归
-npm run check   # 直接 import TS 冒烟
-npm run typecheck
-```
+包内运行 `npm run validate`（纯判据、临时目录假宿主、TS import、类型检查）。只用无效运行时标记，无生产凭据、真实会话、外网或实际派单。包内测试不代替实际 SDK + 网关 + 回环假上游的独立联合验收。
