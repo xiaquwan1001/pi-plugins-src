@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 — 接管受控模型底栏状态
+
+- 底栏 `astra 轮 N/100 工 M/100 用 U ⚠ · 短` 完全由本包管理（仅受控模型会话显示；非受控模型清空）。`formatGuardStatus` 接收配置，上限数字按 `maxAssistantTurns` / `maxToolCalls` 显示，不再写死 100。
+- 与 `pi-context-readout` 的分工收紧：context-meter 只报上下文/轮次原始读数，不再携带 100 轮上限、78 轮交接线、最低计入线等训练规则；`context_usage` 的原始计数仍可供本包/用户参考，`/astra-guard` 与底栏状态给出训练阈值判读。
+
 ## 0.2.1
 
 - 文档：补充隐私/敏感内容触发上游拒答断流说明——子代理/会话会终止，不能计作父会话 user 轮次；父会话需 resume 续接，重试前先移除或脱敏敏感内容。

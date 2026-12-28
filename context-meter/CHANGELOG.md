@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0 — 只做测量：移除 Astra/GPT 训练会话规则
+
+- **移除 `TURN_LIMITS` / `turnVerdict` / `turnStatus`**：100 轮上限、78 轮交接线、最低计入线（user≥2 / 有效助手≥15 / 工具≥1）以及底栏 `轮 N/100 工 M/100 用 U ⚠` 都只适用于 `gpt-6.3-astra` / `gpt-6.2-sol` 训练会话，已归 [pi-astra-guard](../pi-astra-guard/README.md) 管理。
+- `context_usage` 与 `/context` 仅保留**原始计数**：user 消息 / 助手轮（有效）/ 工具调用次数，不再输出门槛、上限、交接/保护线判读。
+- 底栏只显示上下文阈值标记（`ctx ≥N% ⚠`）；不再追加轮次/上限段，也不再因轮次/工具调用带 `⚠`。
+- 提醒/交接/收口等 GPT 训练规则全部由 `pi-astra-guard` 负责（含受控模型会话底栏的 `astra 轮 N/M 工 K/L 用 U` 摘要）。
+
 ## 0.9.0
 
 - 提供子代理注册回执；区分 user 消息口径与真人发言，排除 fork 父历史。

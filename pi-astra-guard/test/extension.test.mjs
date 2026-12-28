@@ -142,6 +142,21 @@ test("非受控模型：短会话不注入、压缩不拦、脱敏不触发", as
     assert.deepEqual(req, [undefined]);
     const section = await host.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
     assert.deepEqual(section, [undefined]);
+    await host.emit("session_start");
+    assert.equal(host.calls.status["pi-astra-guard"], undefined);
+  } finally {
+    host.cleanup();
+  }
+});
+
+test("底栏状态由本包管理：受控模型在 turn_end 刷 astra 轮/工/用", async () => {
+  const host = createHost({ entries: manyTurns(20, { userCount: 2, toolsEach: 1 }) });
+  try {
+    await host.emit("turn_end");
+    assert.equal(host.calls.status["pi-astra-guard"], "astra 轮 20/100 工 20/100 用 2");
+    host.setEntries(manyTurns(78, { userCount: 2, toolsEach: 1 }));
+    await host.emit("turn_end");
+    assert.match(host.calls.status["pi-astra-guard"], /^astra 轮 78\/100 工 78\/100 用 2 ⚠$/);
   } finally {
     host.cleanup();
   }

@@ -9,8 +9,8 @@
  *   2. 命令 `/context` —— 人肉视角看同一组数字 + 阈值状态。
  *   3. 底栏状态段 —— 只标「已过哪条阈值」，按当前读数现算，不持久化。
  *
- * 口径：**只测不催**。催办（交接线、收口提醒）只有 `pi-auto` 一个主人；两套阈值并存会给
- * 模型互相矛盾的口径（2026-12-08 审计 §1.3）。
+ * 口径：**只测不催也不判训练规则**。上下文/轮次只报原始读数；Astra/GPT 训练会话的轮次上限、
+ * 交接线、催办提醒归 `pi-astra-guard`；通用无人值守催办归 `pi-auto`。
  *
  * 数据源：`ctx.getContextUsage()`（最近一次 assistant 响应回报的 usage + 尾部消息估算），
  * 这是 pi footer 用的同一个数字。`tokens === null` 表示刚压缩完、还没有新的 LLM 响应，
@@ -20,7 +20,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
 
-import { THRESHOLDS, crossed, report, round1, turnStatus, type Snapshot, type TurnStats } from "../src/readout.ts";
+import { THRESHOLDS, crossed, report, round1, type Snapshot, type TurnStats } from "../src/readout.ts";
 
 const STATUS_KEY = "pi-context-readout";
 
@@ -109,11 +109,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     const s = snapshot(ctx);
     // 原生 footer 已经显示 `已用/窗口 41%/1.0M`，状态条**不再重复当前百分比**（用户 2026-12-05）。
     const active = s.known ? crossed(s.percent, thresholds) : null;
-    const parts: string[] = [];
-    if (active !== null) parts.push(`ctx ≥${active}% ⚠`);
-    const turns = turnStatus(s.turns);
-    if (turns) parts.push(turns);
-    ctx.ui.setStatus?.(STATUS_KEY, parts.length ? parts.join(" · ") : undefined);
+    ctx.ui.setStatus?.(STATUS_KEY, active !== null ? `ctx ≥${active}% ⚠` : undefined);
   };
 
   pi.registerTool({

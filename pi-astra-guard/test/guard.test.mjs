@@ -91,6 +91,18 @@ test("assessSession：非受控模型不动作；短会话/交接/上限判据",
   assert.equal(at100.atHardCap, false);
 });
 
+test("formatGuardStatus：仅受控模型显示 astra 轮/工/用，按 config 上限与交接线带 ⚠", () => {
+  const c = g.resolveConfig({});
+  const off = g.assessSession({ counts: counts(), model: "deepseek-flash", config: c });
+  assert.equal(g.formatGuardStatus(off, c), null);
+  const ok = g.assessSession({ counts: counts({ assistantTurns: 20, toolCalls: 5 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(g.formatGuardStatus(ok, c), "astra 轮 20/100 工 5/100 用 2");
+  const near = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(g.formatGuardStatus(near, c), "astra 轮 78/100 工 2/100 用 2 ⚠");
+  const custom = g.resolveConfig({ PI_ASTRA_GUARD_MAX_ROUNDS: "50", PI_ASTRA_GUARD_MAX_TOOL_CALLS: "80" });
+  assert.equal(g.formatGuardStatus(ok, custom), "astra 轮 20/50 工 5/80 用 2");
+});
+
 test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
   const c = g.resolveConfig({});
   const short = g.assessSession({ counts: counts({ assistantTurns: 3, validAssistantTurns: 3 }), model: "gpt-6.3-astra", config: c });

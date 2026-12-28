@@ -227,14 +227,14 @@ const branchFixture = ({ user = 2, assistant = 15, valid = 15, tools = 1 } = {})
   return entries;
 };
 
-test("turnReport/context_usage 报轮次与工具调用统计，并给出最低线/交接线判读", async () => {
+test("turnReport/context_usage 只报轮次与工具调用原始计数，不含 astra 训练线/判读", async () => {
   const host = createHost(contextReadout, { tokens: 10_000, contextWindow: 1_000_000, entries: branchFixture({ user: 2, assistant: 15, valid: 15, tools: 1 }) });
   try {
     const text = (await host.tool()).content[0].text;
-    assert.match(text, /会话轮次（本会话活跃分支）：user 消息 2 条（参考 2）/);
-    assert.match(text, /助手 15 轮（有效 15，最低 15，上限 100）/);
-    assert.match(text, /工具调用 1 次（上限 100）/);
-    assert.match(text, /已满足本地数量参考线/);
+    assert.match(text, /会话轮次（本会话活跃分支原始计数）：user 消息 2 条/);
+    assert.match(text, /助手 15 轮（有效 15）/);
+    assert.match(text, /工具调用 1 次/);
+    assert.doesNotMatch(text, /上限 100|最低 15|参考线|交接点|保护线/);
     const res = await host.tool();
     assert.equal(res.details.turns.userTurns, 2);
     assert.equal(res.details.turns.assistantTurns, 15);
@@ -259,28 +259,23 @@ test("子会话回执与 fork 口径：不把继承历史或插件提醒当作�
   } finally { host.cleanup(); }
 });
 
-test("档位判读：短会话 / 接近 78 轮交接 / 达到 100 上限", async () => {
-  const { turnVerdict, turnStatus } = await import("../src/readout.ts");
-  const base = { userTurns: 2, assistantTurns: 6, validAssistantTurns: 6, toolCalls: 2, totalCalls: 8 };
-  assert.match(turnVerdict(base), /未达本地参考线/);
-  assert.equal(turnStatus(base), "轮 6/100 工 2/100 用 2");
-  const near = { ...base, assistantTurns: 78, validAssistantTurns: 78, toolCalls: 20, totalCalls: 98 };
-  assert.match(turnVerdict(near), /78~80 轮安全交接点/);
-  assert.match(turnStatus(near), /⚠/);
-  const capped = { ...base, assistantTurns: 100, validAssistantTurns: 100, toolCalls: 10, totalCalls: 110 };
-  assert.match(turnVerdict(capped), /已达单会话上限保护线/);
-  const toolCapped = { ...base, assistantTurns: 20, validAssistantTurns: 20, toolCalls: 100, totalCalls: 120 };
-  assert.match(turnVerdict(toolCapped), /已达单会话上限保护线/);
+test("本包不再持有 astra 训练规则：无 TURN_LIMITS/turnVerdict/turnStatus，轮次上限/交接线只在 pi-astra-guard", async () => {
+  const mod = await import("../src/readout.ts");
+  assert.equal(mod.TURN_LIMITS, undefined);
+  assert.equal(mod.turnVerdict, undefined);
+  assert.equal(mod.turnStatus, undefined);
 });
 
-test("状态条追加轮次/工具统计；有会话内容时即显示，无内容时保持旧行为", async () => {
-  const host = createHost(contextReadout, { tokens: 18_700, contextWindow: 100_000, entries: branchFixture({ user: 2, assistant: 10, tools: 3 }) });
+test("底栏只显示上下文阈值标记，不再显示轮次/上限/⚠ 训练线", async () => {
+  const entries = branchFixture({ user: 2, assistant: 150, tools: 140 });
+  const host = createHost(contextReadout, { tokens: 18_700, contextWindow: 100_000, entries });
   try {
     await host.call("session_start", {});
-    assert.equal(host.status["pi-context-readout"], "轮 10/100 工 3/100 用 2");
+    assert.equal(host.status["pi-context-readout"], undefined);
     host.setUsage(41_000);
     await host.turn();
-    assert.equal(host.status["pi-context-readout"], "ctx ≥40% ⚠ · 轮 10/100 工 3/100 用 2");
+    assert.equal(host.status["pi-context-readout"], "ctx ≥40% ⚠");
+    assert.doesNotMatch(host.status["pi-context-readout"], /轮|工|用/);
   } finally {
     host.cleanup();
   }

@@ -67,9 +67,9 @@ function notify(ctx: ExtensionContext, text: string, kind: "info" | "warning" | 
 	}
 }
 
-function paint(ctx: ExtensionContext, a: any): void {
+function paint(ctx: ExtensionContext, a: any, config: GuardConfig): void {
 	try {
-		const text = guard.formatGuardStatus(a);
+		const text = guard.formatGuardStatus(a, config);
 		(ctx as any).ui?.setStatus?.(STATUS_KEY, text ?? undefined);
 	} catch {
 		// ignore
@@ -127,7 +127,7 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 		resetSessionState();
 		pi.events?.emit("subagent:acknowledge-extension", { id: STATUS_KEY });
 		const { a } = assess(ctx, config);
-		paint(ctx, a);
+		paint(ctx, a, config);
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -182,7 +182,7 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 	// 两个可行动边界共用同一条指令。草稿随活跃分支持久化；不能用用户引用的可见文案做去重。
 	const atBoundary = (event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) => {
 		const { a, entries } = assess(ctx, config);
-		paint(ctx, a);
+		paint(ctx, a, config);
 		if (!a.active || event.outcome !== "completed" || state.handoffResult || ctx.signal?.aborted) return;
 		const route = handoffRoute(pi, ctx, config);
 		if (a.needsHandoff) {

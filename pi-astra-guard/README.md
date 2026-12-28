@@ -66,8 +66,8 @@ pi install npm:pi-astra-guard
 
 ## 与 `pi-context-readout` 的分工
 
-- `pi-context-readout`（context-meter）：**只测不催**，`context_usage` / `/context` / 底栏提供上下文占用 + 会话轮次（用户/有效助手/工具调用）与阈值判读。
-- 本包：**策略与动作**，负责注入、拦压缩/切模型、脱敏、自动交接。
+- `pi-context-readout`（context-meter）：**只测不判**，`context_usage` / `/context` 提供上下文占用 + 会话轮次/工具调用**原始计数**；不持有任何 Astra 训练规则（无 100 轮上限、78 轮交接线、180K/250K 上下文判定，也不在底栏显示带 `/上限` 或 `⚠` 的轮次段）。
+- 本包：**唯一策略与动作方**，管理受控模型的轮次/工具/上下文阈值、最短计入线、续做与交接提醒、底栏状态（`astra 轮 N/上限 工 M/上限 用 U ⚠ · 短`）、拦压缩/切模型、脱敏、重复派发拦截与自动交接。
 
 ## 开发
 

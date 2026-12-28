@@ -34,7 +34,7 @@ description: GPT Astra / Sol 会话的本地轮次、子代理边界与 session_
 ## 常用命令
 
 - `/astra-guard`：查看当前轮次/工具调用/阈值/续做次数/自动交接开关状态。
-- `context_usage` 或 `/context`：看上下文占用 + 会话轮次（用户/助手/有效助手/工具调用）与判读。
+- `context_usage` 或 `/context`：看上下文占用 + 会话轮次（用户/助手/有效助手/工具调用）原始计数；Astra 阈值判读以 `/astra-guard` 与底栏 `astra 轮…` 为准。
 - `/handoff-new <brief>`：手动交接；也可使用 `session_handoff` 工具。
 
 ## 环境变量（可选）

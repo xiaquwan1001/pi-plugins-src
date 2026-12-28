@@ -134,12 +134,14 @@ export function assessSession({ counts, model, contextTokens = null, config = GU
   };
 }
 
-export function formatGuardStatus(a) {
+export function formatGuardStatus(a, config = GUARD_DEFAULTS) {
   if (!a?.active) return null;
   const c = a.counts;
   const warn = a.needsHandoff || a.atHardCap;
   const shortTag = a.short ? " · 短" : "";
-  return `astra 轮 ${c.assistantTurns}/100 工 ${c.toolCalls}/100 用 ${c.userTurns}${warn ? " ⚠" : ""}${shortTag}`;
+  const maxRounds = config.maxAssistantTurns ?? GUARD_DEFAULTS.maxAssistantTurns;
+  const maxTools = config.maxToolCalls ?? GUARD_DEFAULTS.maxToolCalls;
+  return `astra 轮 ${c.assistantTurns}/${maxRounds} 工 ${c.toolCalls}/${maxTools} 用 ${c.userTurns}${warn ? " ⚠" : ""}${shortTag}`;
 }
 
 const labels = { assistant_turns: "助手轮次到线", tool_calls: "工具调用到线", context_tokens: "上下文接近交接线" };

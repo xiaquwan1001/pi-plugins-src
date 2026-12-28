@@ -55,7 +55,7 @@ export function assessSession(input: {
 	contextTokens?: number | null;
 	config?: GuardConfig;
 }): Assessment;
-export function formatGuardStatus(a: Assessment | null | undefined): string | null;
+export function formatGuardStatus(a: Assessment | null | undefined, config?: GuardConfig): string | null;
 export function continueInstruction(a: Assessment, config?: GuardConfig): string;
 export type HandoffRoute = "tool" | "manual" | "report";
 export function handoffInstruction(a: Assessment, route?: HandoffRoute): string;
