@@ -198,6 +198,20 @@ export function readTailText(file: string, tailBytes: number): TailTextResult;
 /** 活跃分支：按 id/parentId 从最后一条带 id 的 entry 回溯；v1 无 id 退化为线性顺序。 */
 export function activeBranchEntries(entries: SessionEntry[]): SessionEntry[];
 
+export type SessionTurnCounts = {
+	userTurns: number;
+	assistantTurns: number;
+	validAssistantTurns: number;
+	toolCalls: number;
+	totalCalls: number;
+	modelIds: string[];
+	lastModel: string | null;
+	lastProvider: string | null;
+};
+
+/** 统计会话条目的用户轮次/助手轮次/工具调用数/出现过的模型（纯只读，不含政策阈值）。 */
+export function countSessionTurns(entries: SessionEntry[]): SessionTurnCounts;
+
 /** 分支某点之后最后一个 compaction 的标识（id 或 timestamp），没有返回 null。 */
 export function compactionAfter(branch: SessionEntry[], branchIndex: number): string | null;
 

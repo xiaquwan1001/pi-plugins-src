@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0 — 2026-12-28
+
+- 首发：free.pirten.com 训练/测试模型（默认 `gpt-6.3-astra`、`gpt-6.2-sol`）的 pi 本土化守卫扩展：
+  - 短会话续做：`agent_settled` 时未达最低计入线（用户 ≥2 轮 / 有效助手 ≥15 轮 / 工具调用 ≥1）用 `pi-session-inject` 注入真实用户消息要求继续真实编码验证（最多 `maxAutoContinue` 次，aborted 不续）。
+  - 78~80 轮 / 工具调用 78 次 / 上下文 180K tokens 交接：注入写 `HANDOFF.md`（5 节）指令；随后在 TUI 下自动调用自研 `pi-agent-handoff` 的 `/handoff-new` 换新会话（brief 指向项目根 `HANDOFF.md`）；模型未写入时兜底生成最小 `HANDOFF.md`。
+  - 禁止压缩（`session_before_compact` → cancel）、拦截中途切走受控模型、工具调用超 100 上限保护。
+  - `tool_result` 与 `before_provider_request` 脱敏密钥（`sk-`/Bearer/PEM/GitHub/AWS 模式 + 本机 `keys.json`/`auth.json` 真实值）。
+  - 同会话重复 `subagent` / `spawn_peer_session` 任务拦截。
+  - 稳定 system prompt 小节（缓存友好）+ `/astra-guard` 状态命令 + `astra-quality` skill（pi 版 6 条规则与 HANDOFF.md 模板）。

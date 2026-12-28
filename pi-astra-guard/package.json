@@ -1,0 +1,62 @@
+{
+  "name": "pi-astra-guard",
+  "version": "0.1.0",
+  "description": "Localized guard for free.pirten.com training models (gpt-6.3-astra / gpt-6.2-sol): turn/tool-call thresholds, short-session continuation via user-message injection, 78-80 round HANDOFF.md handoff via pi-agent-handoff, compaction/model-switch guards, secret redaction.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "training",
+    "handoff",
+    "guard"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-astra-guard"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-astra-guard#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./extensions/pi-astra-guard.ts",
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-astra-guard.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "files": [
+    "extensions",
+    "src",
+    "skills",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-astra-guard.ts'); console.log('import smoke ok')\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.8.0"
+  },
+  "dependencies": {
+    "pi-session-inject": ">=0.1.0",
+    "pi-session-jsonl": ">=0.1.1"
+  }
+}

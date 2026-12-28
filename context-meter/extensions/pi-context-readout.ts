@@ -18,13 +18,32 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { countSessionTurns } from "pi-session-jsonl";
 
-import { THRESHOLDS, crossed, report, round1, type Snapshot } from "../src/readout.ts";
+import { THRESHOLDS, crossed, report, round1, turnStatus, type Snapshot, type TurnStats } from "../src/readout.ts";
 
 const STATUS_KEY = "pi-context-readout";
 
 /** 空参数 schema（工具不接受入参；不引 typebox 依赖，pi 的 TSchema 就是普通 JSON-Schema 对象） */
 const EMPTY_PARAMS = { type: "object", properties: {}, additionalProperties: false };
+
+function branchEntries(ctx: ExtensionContext): unknown[] {
+  try {
+    const sm = (ctx as any).sessionManager;
+    if (!sm) return [];
+    if (typeof sm.getBranch === "function") {
+      const branch = sm.getBranch();
+      if (Array.isArray(branch)) return branch;
+    }
+    if (typeof sm.getEntries === "function") {
+      const entries = sm.getEntries();
+      if (Array.isArray(entries)) return entries;
+    }
+  } catch {
+    // 读数失败按空会话处理（只测不催；不因为读不到会话而抛错）
+  }
+  return [];
+}
 
 function snapshot(ctx: ExtensionContext): Snapshot {
   let usage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
@@ -43,6 +62,12 @@ function snapshot(ctx: ExtensionContext): Snapshot {
     usage?.percent ?? (tokens !== null && contextWindow > 0 ? (tokens / contextWindow) * 100 : null);
   const remainingTokens = tokens !== null && contextWindow > 0 ? Math.max(0, contextWindow - tokens) : null;
   const remainingPercent = percent !== null ? Math.max(0, 100 - percent) : null;
+  let turns: TurnStats | null = null;
+  try {
+    turns = countSessionTurns(branchEntries(ctx) as any[]) as TurnStats;
+  } catch {
+    turns = null;
+  }
   return {
     at: new Date().toISOString(),
     tokens,
@@ -52,6 +77,7 @@ function snapshot(ctx: ExtensionContext): Snapshot {
     remainingPercent: remainingPercent === null ? null : round1(remainingPercent),
     model,
     known: tokens !== null && percent !== null,
+    turns,
   };
 }
 
@@ -83,7 +109,11 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     const s = snapshot(ctx);
     // 原生 footer 已经显示 `已用/窗口 41%/1.0M`，状态条**不再重复当前百分比**（用户 2026-12-05）。
     const active = s.known ? crossed(s.percent, thresholds) : null;
-    ctx.ui.setStatus?.(STATUS_KEY, active === null ? undefined : `ctx ≥${active}% ⚠`);
+    const parts: string[] = [];
+    if (active !== null) parts.push(`ctx ≥${active}% ⚠`);
+    const turns = turnStatus(s.turns);
+    if (turns) parts.push(turns);
+    ctx.ui.setStatus?.(STATUS_KEY, parts.length ? parts.join(" · ") : undefined);
   };
 
   pi.registerTool({

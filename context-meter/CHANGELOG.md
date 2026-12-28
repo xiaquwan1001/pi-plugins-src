@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — 2026-12-28（新增轮次/工具调用统计，作为 pi-astra-guard 的只测底座）
+
+- 新增 `TURN_LIMITS` / `turnVerdict` / `turnReport` / `turnStatus`：从活跃分支统计用户轮、助手轮（有效/总）、工具调用，给出最低计入线（用户≥2、有效助手≥15、工具≥1）、78~80 交接线与 100 上限保护线判读；仍是**只测不催**（不注入消息、不新增事件钩子）。
+- `context_usage` 与 `/context` 正文增加「会话轮次（活跃分支实测）」两行；底栏在原有上下文阈值标记后追加 `轮 N/100 工 M/100 用 U`（有会话内容即显示，接近/达到交接或上限带 ⚠），无会话内容时行为与旧版一致。
+- 新依赖 `pi-session-jsonl >=0.1.1`，计数改用它新增的 `countSessionTurns()` 唯一实现；用例 15 → 18。
+- 测试 harness 增加 `sessionManager.getBranch/getEntries` 与 `setEntries`。
+
 ## 0.7.2 — 2026-12-23（补发已合并但未进 npm 的源码/README 改动）
 
 - 补发 0.7.1 之后已合并的本地改动（README 与 `src/readout.ts`）；无新增接口变化，用例 15 未变。

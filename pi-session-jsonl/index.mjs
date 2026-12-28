@@ -776,6 +776,64 @@ export function activeBranchEntries(entries) {
 }
 
 /**
+ * 统计一段会话条目（通常是 `activeBranchEntries()` 的结果）的轮次/工具调用规模。
+ * 纯只读、不判断政策阈值（最低线/交接线/上限由消费方决定）。
+ *
+ * 口径：
+ *  - userTurns：role=user 的消息条数（含真实输入、恢复首句、注入的用户消息）
+ *  - assistantTurns：role=assistant 的消息条数（每一轮 LLM 响应计 1）
+ *  - validAssistantTurns：assistantTurns 中 stopReason 不是 error/aborted 的条数
+ *  - toolCalls：assistant content 里 type=toolCall（兼容旧名 tool_use）的块数
+ *  - totalCalls：assistantTurns + toolCalls
+ *  - modelIds：assistant 消息出现过的模型 id 去重列表（按出现顺序）
+ *  - lastModel / lastProvider：最后一条 assistant 消息记录的模型/provider（没有则 null）
+ *
+ * @param {any[]} entries
+ * @returns {{userTurns:number, assistantTurns:number, validAssistantTurns:number, toolCalls:number, totalCalls:number, modelIds:string[], lastModel:string|null, lastProvider:string|null}}
+ */
+export function countSessionTurns(entries) {
+  let userTurns = 0;
+  let assistantTurns = 0;
+  let validAssistantTurns = 0;
+  let toolCalls = 0;
+  const modelIds = [];
+  let lastModel = null;
+  let lastProvider = null;
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || entry.type !== "message") continue;
+    const message = entry.message;
+    if (!message || typeof message !== "object") continue;
+    const role = message.role;
+    if (role === "user") {
+      userTurns += 1;
+      continue;
+    }
+    if (role !== "assistant") continue;
+    assistantTurns += 1;
+    if (message.stopReason !== "error" && message.stopReason !== "aborted") validAssistantTurns += 1;
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (const block of content) {
+      if (block && (block.type === "toolCall" || block.type === "tool_use")) toolCalls += 1;
+    }
+    if (typeof message.model === "string" && message.model) {
+      lastModel = message.model;
+      if (!modelIds.includes(message.model)) modelIds.push(message.model);
+    }
+    if (typeof message.provider === "string" && message.provider) lastProvider = message.provider;
+  }
+  return {
+    userTurns,
+    assistantTurns,
+    validAssistantTurns,
+    toolCalls,
+    totalCalls: assistantTurns + toolCalls,
+    modelIds,
+    lastModel,
+    lastProvider,
+  };
+}
+
+/**
  * 分支某点之后最后一个 compaction 的标识（id 或 timestamp），没有返回 null。
  * @param {any[]} branch
  * @param {number} branchIndex

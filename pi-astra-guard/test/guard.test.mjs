@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import * as g from "../src/guard.mjs";
+
+const counts = (over = {}) => ({
+  userTurns: 2,
+  assistantTurns: 15,
+  validAssistantTurns: 15,
+  toolCalls: 2,
+  totalCalls: 17,
+  modelIds: [],
+  ...over,
+});
+
+test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆盖", () => {
+  const c = g.resolveConfig({});
+  assert.equal(c.enabled, true);
+  assert.deepEqual(c.models, ["gpt-6.3-astra", "gpt-6.2-sol"]);
+  assert.equal(c.handoffAssistantTurns, 78);
+  assert.equal(c.autoHandoff, true);
+  const o = g.resolveConfig({
+    PI_ASTRA_GUARD_ENABLE: "0",
+    PI_ASTRA_GUARD_MODELS: "foo,gpt-*",
+    PI_ASTRA_GUARD_HANDOFF_ROUNDS: "60",
+    PI_ASTRA_GUARD_AUTO_HANDOFF: "0",
+    PI_ASTRA_GUARD_MAX_CONTINUE: "5",
+    PI_ASTRA_GUARD_HANDOFF_TOKENS: "not-a-number",
+  });
+  assert.equal(o.enabled, false);
+  assert.deepEqual(o.models, ["foo", "gpt-*"]);
+  assert.equal(o.handoffAssistantTurns, 60);
+  assert.equal(o.autoHandoff, false);
+  assert.equal(o.maxAutoContinue, 5);
+  assert.equal(o.handoffContextTokens, 180000);
+});
+
+test("isTrainingModel 匹配 id / 通配，不匹配其他模型", () => {
+  const c = g.resolveConfig({});
+  assert.equal(g.isTrainingModel("gpt-6.3-astra", c), true);
+  assert.equal(g.isTrainingModel({ id: "gpt-6.2-sol" }, c), true);
+  assert.equal(g.isTrainingModel("deepseek-flash", c), false);
+  assert.equal(g.isTrainingModel(null, c), false);
+  assert.equal(g.isTrainingModel("gpt-6.3-astra-mini", g.resolveConfig({ PI_ASTRA_GUARD_MODELS: "gpt-6.3-astra*" })), true);
+});
+
+test("assessSession：非受控模型不动作；短会话/交接/上限判据", () => {
+  const c = g.resolveConfig({});
+  const off = g.assessSession({ counts: counts(), model: "deepseek-flash", config: c });
+  assert.equal(off.active, false);
+  assert.equal(off.short, false);
+  assert.equal(off.needsHandoff, false);
+
+  const short = g.assessSession({
+    counts: counts({ userTurns: 1, assistantTurns: 4, validAssistantTurns: 4, toolCalls: 0 }),
+    model: "gpt-6.3-astra",
+    config: c,
+  });
+  assert.equal(short.active, true);
+  assert.equal(short.short, true);
+  assert.deepEqual(short.shortReasons.sort(), ["assistant_turns", "tool_calls", "user_turns"]);
+
+  const ok = g.assessSession({ counts: counts(), model: "gpt-6.2-sol", config: c });
+  assert.equal(ok.short, false);
+  assert.equal(ok.needsHandoff, false);
+
+  const byRounds = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(byRounds.needsHandoff, true);
+  assert.ok(byRounds.handoffReasons.includes("assistant_turns"));
+
+  const byTools = g.assessSession({ counts: counts({ toolCalls: 78 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(byTools.needsHandoff, true);
+  assert.ok(byTools.handoffReasons.includes("tool_calls"));
+
+  const byTokens = g.assessSession({ counts: counts(), model: "gpt-6.3-astra", contextTokens: 180000, config: c });
+  assert.equal(byTokens.needsHandoff, true);
+  assert.ok(byTokens.handoffReasons.includes("context_tokens"));
+
+  // 历史里有受控模型也算 active（即使当前 model 传别的）
+  const history = g.assessSession({ counts: counts({ modelIds: ["gpt-6.3-astra"] }), model: "deepseek-flash", config: c });
+  assert.equal(history.active, true);
+
+  const capped = g.assessSession({ counts: counts({ toolCalls: 101 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(capped.atHardCap, true);
+  assert.ok(capped.capReasons.includes("tool_calls"));
+  // 正好 100 次不算越上限
+  const at100 = g.assessSession({ counts: counts({ toolCalls: 100 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(at100.atHardCap, false);
+});
+
+test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
+  const c = g.resolveConfig({});
+  const short = g.assessSession({ counts: counts({ assistantTurns: 3, validAssistantTurns: 3 }), model: "gpt-6.3-astra", config: c });
+  const cont = g.continueInstruction(short, c);
+  assert.match(cont, /短会话续做/);
+  assert.match(cont, /不要机械重复提问/);
+  const hand = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
+  const hi = g.handoffInstruction(hand, c);
+  assert.match(hi, /自动交接/);
+  assert.match(hi, /HANDOFF\.md/);
+  for (const part of ["当前总目标与验收标准", "已完成改动清单", "已运行验证与真实结果", "未完成事项与下一步第一条指令", "关键约束与已排雷结论"]) {
+    assert.ok(hi.includes(part), part);
+  }
+  const brief = g.handoffBrief("/tmp/x/HANDOFF.md", hand);
+  assert.ok(brief.length >= 40);
+  assert.match(brief, /HANDOFF\.md/);
+  assert.match(g.manualHandoffReminder("/tmp/x/HANDOFF.md"), /阅读 HANDOFF.md 继续执行/);
+});
+
+test("branchHasUserMarker 只认 user 消息里的标记", () => {
+  const entries = [
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: g.HANDOFF_MARKER }] } },
+    { type: "message", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+  ];
+  assert.equal(g.branchHasUserMarker(entries, g.HANDOFF_MARKER), false);
+  entries.push({ type: "message", message: { role: "user", content: [{ type: "text", text: g.HANDOFF_MARKER + " x" }] } });
+  assert.equal(g.branchHasUserMarker(entries, g.HANDOFF_MARKER), true);
+});
+
+test("redactText：模式脱敏 sk-/Bearer/PEM/GitHub/AWS 与精确 secret", () => {
+  const exact = "sk-EXACT-fake-1234567890abcdef";
+  const text = `key=${exact} other=sk-AAAAAAAAAAAAAAAAAAAA bearer=Bearer abcdefghijklmnop1234 ` +
+    `pem=-----BEGIN PRIVATE KEY-----\nMIIsecret\n-----END PRIVATE KEY----- gh=ghp_abcdefghijklmnopqrstuvwxyz0123456789 aws=AKIAABCDEFGHIJKLMNOP`;
+  const r = g.redactText(text, [exact]);
+  assert.equal(r.changed, true);
+  assert.ok(r.hits >= 5);
+  assert.ok(!r.text.includes("EXACT-fake"));
+  assert.ok(!r.text.includes("sk-AAAA"));
+  assert.ok(!r.text.includes("abcdefghijklmnop1234"));
+  assert.ok(!r.text.includes("MIIsecret"));
+  assert.ok(!r.text.includes("ghp_"));
+  assert.ok(!r.text.includes("AKIA"));
+  assert.ok(r.text.includes("[REDACTED]"));
+});
+
+test("redactDeep 递归脱敏对象/数组且不改原对象；无变化返回原引用", () => {
+  const input = { a: "sk-AAAAAAAAAAAAAAAAAAAA", nested: [{ text: "Bearer abcdefghijklmnop1234" }, 5, null] };
+  const r = g.redactDeep(input, []);
+  assert.equal(r.changed, true);
+  assert.ok(r.value.nested[0].text.includes("[REDACTED]"));
+  assert.equal(input.a, "sk-AAAAAAAAAAAAAAAAAAAA");
+  assert.equal(input.nested[0].text, "Bearer abcdefghijklmnop1234");
+  const same = { x: "plain" };
+  const r2 = g.redactDeep(same, []);
+  assert.equal(r2.changed, false);
+  assert.equal(r2.value, same);
+});
+
+test("loadKnownSecrets 从 keys.json/auth.json 读 value/key 字段并展开 $ENV（失败忽略）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "astra-secrets-"));
+  try {
+    const keys = join(dir, "keys.json");
+    const auth = join(dir, "auth.json");
+    writeFileSync(keys, JSON.stringify({ keys: [{ name: "k1", value: "$TEST_SECRET_ENV" }, { name: "k2", value: "sk-file-secret-1234567890" }] }));
+    writeFileSync(auth, JSON.stringify({ p: { type: "api_key", key: "sk-auth-secret-1234567890" } }));
+    const prev = process.env.TEST_SECRET_ENV;
+    process.env.TEST_SECRET_ENV = "sk-env-secret-1234567890";
+    const secrets = g.loadKnownSecrets({ HOME: dir }, { keys, auth });
+    if (prev === undefined) delete process.env.TEST_SECRET_ENV;
+    else process.env.TEST_SECRET_ENV = prev;
+    assert.ok(secrets.includes("sk-env-secret-1234567890"));
+    assert.ok(secrets.includes("sk-file-secret-1234567890"));
+    assert.ok(secrets.includes("sk-auth-secret-1234567890"));
+    assert.deepEqual(g.loadKnownSecrets({ HOME: dir }, { keys: join(dir, "missing.json"), auth: join(dir, "missing2.json") }), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("重复派发判据：提取 subagent/spawn 任务并拦重复", () => {
+  assert.deepEqual(g.extractDispatchTasks("subagent", { task: " A " }), [" A "]);
+  assert.deepEqual(g.extractDispatchTasks("subagent", { tasks: [{ task: "A" }, "B", { agent: "x" }] }), ["A", "B"]);
+  assert.deepEqual(g.extractDispatchTasks("spawn_peer_session", { kickoff: "K" }), ["K"]);
+  assert.deepEqual(g.extractDispatchTasks("read", { task: "A" }), []);
+
+  const seen = new Set();
+  assert.equal(g.findDuplicateDispatch(["Task  ONE", "task one"], seen), "task one");
+  assert.equal(g.findDuplicateDispatch(["task one"], seen), null);
+  seen.add(g.normalizeDispatchText("task one"));
+  assert.equal(g.findDuplicateDispatch(["TASK   ONE"], seen), "TASK   ONE");
+});

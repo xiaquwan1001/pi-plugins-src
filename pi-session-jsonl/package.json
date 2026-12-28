@@ -1,6 +1,6 @@
 {
   "name": "pi-session-jsonl",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read-only pi session JSONL parsing library (pure Node, zero runtime dependencies, no pi/host imports): line parsing, header discovery, branch/tail signals, compaction, transparent .gz, UTF-8 boundaries, session listing/layout.",
   "keywords": [
     "pi",

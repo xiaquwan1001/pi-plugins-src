@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 — 2026-12-28
+
+- 新增 `countSessionTurns(entries)`：只读统计用户轮次/助手轮次/有效助手轮次/工具调用数/出现过的模型（纯原语，不含政策阈值）；供 context-meter 轮次统计与 pi-astra-guard 使用。
+
 ## 0.1.0 — 2026-12-27
 
 - 首发：会话 JSONL 只读解析库 `pi-session-jsonl`（L1 库，零 runtime 依赖、无 `@earendil-works/*` / `pi-plugin-kit` import、无扩展）。

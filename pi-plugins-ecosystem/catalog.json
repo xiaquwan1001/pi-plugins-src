@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-27",
+  "updated": "2026-12-28",
   "note": "SSOT of this file is registry.tsv in the monorepo; versions are not recorded here (git / npm view / pi list).",
   "packages": [
     {
@@ -218,7 +218,9 @@
         "command"
       ],
       "summary": "Measured context usage only: context_usage tool, /context command and footer threshold marks; it never nags.",
-      "requires": []
+      "requires": [
+        "pi-session-jsonl"
+      ]
     },
     {
       "dir": "pi-bash-guard",
@@ -429,6 +431,21 @@
       "summary": "Read-only deferred last_report tool: last (or pick=Nth-from-end) formal assistant report from another pi session JSONL (active branch, non-empty text, .jsonl.gz); self excluded; strict/degraded, UTF-8 truncation, incomplete-tail hint.",
       "requires": [
         "pi-plugin-kit",
+        "pi-session-jsonl"
+      ]
+    },
+    {
+      "dir": "pi-astra-guard",
+      "npm": "pi-astra-guard",
+      "kind": "plugin",
+      "tier": "core",
+      "loadsAs": [
+        "extension",
+        "skill"
+      ],
+      "summary": "Localized guard for gpt-6.3-astra/gpt-6.2-sol training sessions: turn/tool thresholds, short-session continuation, 78-80 round HANDOFF.md + auto handoff, no-compaction/model-switch guards, secret redaction.",
+      "requires": [
+        "pi-session-inject",
         "pi-session-jsonl"
       ]
     }

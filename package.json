@@ -37,7 +37,8 @@
     "pi-sudo-gate",
     "pi-project-rules",
     "pi-pool-signal",
-    "pi-last-report"
+    "pi-last-report",
+    "pi-astra-guard"
   ],
   "scripts": {
     "verify": "bash tools/verify.sh",

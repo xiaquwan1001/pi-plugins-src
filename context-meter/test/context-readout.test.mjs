@@ -198,3 +198,75 @@ test("窗口跟随 provider 配置：getContextUsage 报 0 时退回 ctx.model.c
   assert.equal(res.details.contextWindow, 100_000);
   host.cleanup();
 });
+
+// ---------------------------------------------------------------- 轮次 / 工具调用统计
+
+const branchFixture = ({ user = 2, assistant = 15, valid = 15, tools = 1 } = {}) => {
+  const entries = [];
+  let sharedParent = null;
+  let id = 0;
+  for (let i = 0; i < user; i += 1) {
+    const e = { type: "message", id: `u${id++}`, parentId: null, message: { role: "user", content: [{ type: "text", text: "q" }] } };
+    entries.push(e);
+  }
+  for (let i = 0; i < assistant; i += 1) {
+    const blocks = [];
+    if (i < tools) blocks.push({ type: "toolCall", id: `tc${i}`, name: "bash", arguments: {} });
+    entries.push({
+      type: "message",
+      id: `a${id++}`,
+      parentId: null,
+      message: {
+        role: "assistant",
+        stopReason: i < valid ? "stop" : "error",
+        model: "gpt-6.3-astra",
+        content: blocks.length ? blocks : [{ type: "text", text: "x" }],
+      },
+    });
+  }
+  return entries;
+};
+
+test("turnReport/context_usage 报轮次与工具调用统计，并给出最低线/交接线判读", async () => {
+  const host = createHost(contextReadout, { tokens: 10_000, contextWindow: 1_000_000, entries: branchFixture({ user: 2, assistant: 15, valid: 15, tools: 1 }) });
+  try {
+    const text = (await host.tool()).content[0].text;
+    assert.match(text, /会话轮次（活跃分支实测）：用户 2 轮（最低 2）/);
+    assert.match(text, /助手 15 轮（有效 15，最低 15，上限 100）/);
+    assert.match(text, /工具调用 1 次（上限 100）/);
+    assert.match(text, /已满足最低计入线/);
+    const res = await host.tool();
+    assert.equal(res.details.turns.userTurns, 2);
+    assert.equal(res.details.turns.assistantTurns, 15);
+    assert.equal(res.details.turns.toolCalls, 1);
+  } finally {
+    host.cleanup();
+  }
+});
+
+test("档位判读：短会话 / 接近 78 轮交接 / 达到 100 上限", async () => {
+  const { turnVerdict, turnStatus } = await import("../src/readout.ts");
+  const base = { userTurns: 2, assistantTurns: 6, validAssistantTurns: 6, toolCalls: 2, totalCalls: 8 };
+  assert.match(turnVerdict(base), /未达最低计入线/);
+  assert.equal(turnStatus(base), "轮 6/100 工 2/100 用 2");
+  const near = { ...base, assistantTurns: 78, validAssistantTurns: 78, toolCalls: 20, totalCalls: 98 };
+  assert.match(turnVerdict(near), /78~80 轮安全交接点/);
+  assert.match(turnStatus(near), /⚠/);
+  const capped = { ...base, assistantTurns: 100, validAssistantTurns: 100, toolCalls: 10, totalCalls: 110 };
+  assert.match(turnVerdict(capped), /已达单会话上限保护线/);
+  const toolCapped = { ...base, assistantTurns: 20, validAssistantTurns: 20, toolCalls: 100, totalCalls: 120 };
+  assert.match(turnVerdict(toolCapped), /已达单会话上限保护线/);
+});
+
+test("状态条追加轮次/工具统计；有会话内容时即显示，无内容时保持旧行为", async () => {
+  const host = createHost(contextReadout, { tokens: 18_700, contextWindow: 100_000, entries: branchFixture({ user: 2, assistant: 10, tools: 3 }) });
+  try {
+    await host.call("session_start", {});
+    assert.equal(host.status["pi-context-readout"], "轮 10/100 工 3/100 用 2");
+    host.setUsage(41_000);
+    await host.turn();
+    assert.equal(host.status["pi-context-readout"], "ctx ≥40% ⚠ · 轮 10/100 工 3/100 用 2");
+  } finally {
+    host.cleanup();
+  }
+});

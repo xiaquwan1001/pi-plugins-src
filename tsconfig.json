@@ -62,7 +62,9 @@
     "pi-pool-signal/extensions/**/*.ts",
     "pi-pool-signal/src/**/*.ts",
     "pi-last-report/extensions/**/*.ts",
-    "pi-last-report/src/**/*.mts"
+    "pi-last-report/src/**/*.mts",
+    "pi-astra-guard/extensions/**/*.ts",
+    "pi-astra-guard/src/**/*.mts"
   ],
   "exclude": ["node_modules", "archive"]
 }

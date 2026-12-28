@@ -32,9 +32,9 @@ stays versioned and released on its own (version lives in git / npm view / pi li
 
 ## Tiers
 
-- **core** (16): work with no external service — mailbox, auto family, handoff, context
-  readout, write guard, session integrity, reload queue, undo, web search, pool signal and
-  bash timeout guard.
+- **core** (17): work with no external service — mailbox, auto family, handoff, context
+  readout, write guard, session integrity, reload queue, undo, web search, pool signal,
+  bash timeout guard and astra training guard.
 - **optional** (3): only meaningful with something else running or a project setup —
   `pi-peer-agent` needs a reachable pi-hub; `pi-taskboard` and `pi-project-rules` attach
   to project workflows.
@@ -76,7 +76,7 @@ ever runs is `pi install` itself, further narrowed to `pi-ecosystem add --run`.
 - **Read-only by contract**: `list` / `status` / `doctor` / `json` write nothing and change no
   settings; only `add --run` executes `pi install`.
 - **No upgrade, removal or auto-repair**: `doctor` only reports.
-- **`lib` tier is refused by `add`** (`pi-plugin-kit`, `pi-auto-core`, `pi-auto-boot`, `pi-auto-lease`, `pi-bash-guard`, `pi-session-inject`, `pi-session-registry`, `pi-presence-contract`, `pi-source-gate`, `pi-notify-core`): installing one by hand creates a second copy.
+- **`lib` tier is refused by `add`** (`pi-plugin-kit`, `pi-auto-core`, `pi-auto-boot`, `pi-auto-lease`, `pi-bash-guard`, `pi-session-inject`, `pi-session-registry`, `pi-presence-contract`, `pi-session-jsonl`, `pi-source-gate`, `pi-notify-core`): installing one by hand creates a second copy.
 - **Identity is never guessed**: an unreadable local directory is reported as missing, and an
   unreadable local package is reported, never guessed `ok`.
 

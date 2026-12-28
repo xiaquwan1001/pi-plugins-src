@@ -13,7 +13,7 @@ export function createHost(extension, opts = {}) {
   const status = {};
   const notes = [];
 
-  const state = { tokens, contextWindow };
+  const state = { tokens, contextWindow, entries: opts.entries ?? [] };
 
   const api = {
     registerTool: (def) => {
@@ -42,6 +42,10 @@ export function createHost(extension, opts = {}) {
       },
     },
     isIdle: () => idle,
+    sessionManager: {
+      getBranch: () => state.entries,
+      getEntries: () => state.entries,
+    },
     getContextUsage: () => {
       if (state.tokens === null) return { tokens: null, contextWindow: state.contextWindow, percent: null };
       return {
@@ -67,6 +71,9 @@ export function createHost(extension, opts = {}) {
     notes,
     registrations,
     call,
+    setEntries: (entries) => {
+      state.entries = entries;
+    },
     setUsage: (usedTokens, window) => {
       state.tokens = usedTokens;
       if (window !== undefined) state.contextWindow = window;
