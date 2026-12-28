@@ -1,0 +1,4 @@
+# 每行一个可信项目的绝对目录或 ~/路径。去掉行首 # 才启动。
+# ~/projects/example
+# /srv/project with spaces
+# 用项目内 .pi/boot/pointers 指向长期工作说明，或写 .pi/boot/INBOX.md 作为一次性指令。

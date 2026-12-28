@@ -51,6 +51,8 @@ src/
 
 ## 最简 loop（续轮）
 
+开机按目录启动参见[独立用户服务](../autostart/README.md)。目录清单只由启动器读取；手开的 Pi 不会因为同目录而自动续轮。
+
 开关开着（`auto_switch on`，keepAlive）且这一轮正常干完（`completed`）、**没有等待件**（计时器/后台命令）、
 **未到交接线**时，`settle` 在 `agent_before_settle` 边界往 event.entries 追加一条 `custom_message` 续轮草稿
 （`customType:"pi-auto-continuation"`、`display:true`，文案 `loopText(round)`）并返回 `continue:true`，

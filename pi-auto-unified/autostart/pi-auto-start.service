@@ -1,0 +1,12 @@
+[Unit]
+Description=Start selected Pi workspaces in private terminals
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+Environment="PATH=%h/.pi/agent/bin:%h/.local/bin:%h/.local/share/pi-node/current/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=/usr/bin/env node %h/.local/lib/pi-auto-start/start.mjs
+
+[Install]
+WantedBy=default.target
