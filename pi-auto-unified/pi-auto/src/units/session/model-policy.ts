@@ -1,7 +1,7 @@
 /** Thin Pi 1.12 adapter. No session writes, retries, child control or handoff dispatch. */
 import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { inChildProcess } from "pi-plugin-kit";
-import { continuationDraft } from "pi-session-inject";
+import { continuationDraft, injectUserMessage } from "pi-session-inject";
 import * as guard from "pi-auto-core/model-policy";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
@@ -91,7 +91,11 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	const memory = new Map<unknown, Local>();
 	const left = new Map<unknown, { phase: Phase; users: number; turns: number }>();
 	const injected = new WeakSet<object>();
-	let extensionInput = false;
+	// 待入历史的用户消息来源（FIFO）：注入会嵌套触发一次 input 钩子，
+	// 单一布尔会把原始消息与注入消息的来源记反。
+	const pendingSources: string[] = [];
+	let armedSteer = false;
+	let injectingSteer = false;
 	const controlled = (model?: Target) => guard.matchesModel(model, config);
 	const inspect = (value: unknown, model?: Target, tool = false) => {
 		if (config.redactSecrets && !secrets) {
@@ -116,7 +120,9 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			if (moved) {
 				pending = request = undefined;
 				protectedTarget = undefined;
-				ignoredRequest = extensionInput = false;
+				ignoredRequest = false;
+				pendingSources.length = 0;
+				armedSteer = false;
 				if (p.a.active || left.has(lastLeaf)) notify(ctx, "已离开原分支；活跃路径条目 " + lastCount + " → " + entries.length + "，按新叶重新核对。");
 			}
 			lastLeaf = key;
@@ -177,7 +183,9 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		registrationFailed = false;
 		pending = request = undefined;
 		protectedTarget = undefined;
-		ignoredRequest = requestMatched = extensionInput = false;
+		ignoredRequest = requestMatched = false;
+		pendingSources.length = 0;
+		armedSteer = injectingSteer = false;
 		lastLeaf = undefined;
 		sessionId = ctx.sessionManager.getSessionId?.();
 		memory.clear();
@@ -205,7 +213,6 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.events?.on?.("task:subagent:lifecycle", observe);
 
 	pi.on("input", (event, ctx) => {
-		extensionInput = false;
 		if (!controlled(ctx.model)) return;
 		const s = snapshot(ctx);
 		const result = inspect({ text: event.text, images: event.images }, ctx.model);
@@ -219,13 +226,24 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			return { action: "handled" as const };
 		}
 		review(ctx, result.decision.action);
-		extensionInput = event.source === "extension";
+		pendingSources.push(event.source);
+		// 只有会启动新一轮的输入才有 before_agent_start；流式插话/后续消息不预先置位。
+		if (!injectingSteer && event.streamingBehavior === undefined) armedSteer = true;
 	});
 
-	pi.on("before_agent_start", (event, ctx) => {
+	pi.on("before_agent_start", async (event, ctx) => {
+		const steer = armedSteer;
+		armedSteer = false;
 		if (!controlled(ctx.model)) return;
 		const sections = (event.systemPromptOptions.sections ??= {});
 		sections.astra_guard = guardSystemSection(route(pi, ctx, config), config, pi.getActiveTools?.().includes("context_usage"));
+		if (!steer || event.messageType !== "user" || !config.steerOnUserInput) return;
+		// 此刻宿主已在 run 内（isStreaming=true），deliverAs=steer 才会进队列；
+		// 注入的消息会异步再走一次 input 钩子，injectingSteer 防递归。
+		injectingSteer = true;
+		try { await injectUserMessage(pi, config.steerOnUserInput, { deliverAs: "steer" }); }
+		catch { /* 过期 ctx 或宿主拒收不得拦住本轮 */ }
+		finally { injectingSteer = false; }
 	});
 	pi.on("session_before_compact", (_event, ctx) => {
 		const s = snapshot(ctx);
@@ -289,10 +307,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.on("turn_start", () => { pending = request = protectedTarget = undefined; ignoredRequest = false; });
 	pi.on("message_end", (event, ctx) => {
 		const m = event.message;
-		if (m.role === "user") {
-			if (extensionInput) injected.add(m);
-			extensionInput = false;
-		}
+		if (m.role === "user" && pendingSources.shift() === "extension") injected.add(m);
 		if (m.role !== "assistant" || ignoredRequest) return;
 		const target = m.model ? { id: m.model, provider: m.provider } : ctx.model;
 		if (!protectedTarget && target && controlled(target)) {

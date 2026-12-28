@@ -4,6 +4,7 @@
 
 - 主入口接收 [模型策略](docs/model-policy.md)，默认匹配 Astra / Sol；保留 `/astra-guard`、`astra-quality`、旧环境变量、子代理回执与历史草稿标识。可用 `PI_AUTO_MODEL_POLICY` 指定 JSON 覆盖。
 - 受控模型在同一结算点按任务证据、进展和预算续做，不再叠加通用 loop、百分比交接和错误轻推。手动会话不开新轮；子进程只挂策略。
+- 用户输入启动新一轮时，在 `before_agent_start` 用 `steerOnUserInput` 文本（默认提醒工具轮数与上下文长度）以 `deliverAs: "steer"` 注入一条用户消息；流式插话、自定义 run 与策略自己的注入不触发，空字符串关闭；注入来源记账改为 FIFO，不再把原始用户消息误记为注入。
 - 升级时移除独立 `pi-astra-guard` ≤ 0.4.x；0.5.0 仅兼容旧加载路径。依赖 `pi-auto-core` ≥ 0.6.0、`pi-session-jsonl` 和 `pi-session-inject` ≥ 0.2.0。
 
 ## 8.0.1 — 2026-12-28（交接优先，独立开机启动器）

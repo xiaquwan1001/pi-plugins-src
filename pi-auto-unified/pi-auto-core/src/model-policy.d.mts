@@ -19,6 +19,7 @@ export type ModelPolicy = {
 	redactSecrets: boolean;
 	blockDuplicateDispatch: boolean;
 	autoHandoff: boolean;
+	steerOnUserInput: string;
 };
 
 export function parseModelPolicy(value: unknown): ModelPolicy;

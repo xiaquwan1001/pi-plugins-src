@@ -539,6 +539,63 @@ test("交接提交与实际换手分开验收，注入消息不当真人反馈",
   assert.ok(!await one(h, "agent_before_settle"));
 });
 
+const STEER_TEXT = "请注意自己的工具调用轮数和上下文长度，以免中断在任务途中";
+const beforeStart = (extra = {}) => ({ messageType: "user", prompt: "work", systemPromptOptions: { sections: {} }, ...extra });
+
+test("受控模型：用户输入启动新一轮时，在首条模型请求前注入一条 steer 提醒，一次输入只注一次", async (t) => {
+  const { h } = fake(t);
+  // input 钩子时宿主还没起 run（isStreaming=false），不在这里注入
+  assert.ok(!await one(h, "input", { source: "interactive", text: "修一个 bug" }));
+  assert.equal(h.calls.sent.length, 0);
+  await one(h, "before_agent_start", beforeStart());
+  assert.deepEqual(h.calls.sent, [{ content: STEER_TEXT, options: { deliverAs: "steer" } }]);
+  // 同一轮里再来一次 before_agent_start 不重复注入；下一次输入才再置位
+  await one(h, "before_agent_start", beforeStart());
+  assert.equal(h.calls.sent.length, 1);
+  assert.ok(!await one(h, "input", { source: "rpc", text: "继续" }));
+  await one(h, "before_agent_start", beforeStart());
+  assert.equal(h.calls.sent.length, 2);
+});
+
+test("steer 提醒：流式插话/自定义 run/非受控模型/空模板都不注入；扩展转发的整轮输入仍注入", async (t) => {
+  const { h } = fake(t);
+  // 流式插话（streamingBehavior 已给）不会开新 run，不置位
+  assert.ok(!await one(h, "input", { source: "interactive", text: "插话", streamingBehavior: "steer" }));
+  await one(h, "before_agent_start", beforeStart());
+  assert.equal(h.calls.sent.length, 0);
+  // messageType: custom 的轮次（sendMessage 触发）不注入，且不遗留置位
+  await one(h, "before_agent_start", { messageType: "custom", message: { customType: "x", content: "" }, systemPromptOptions: { sections: {} } });
+  assert.equal(h.calls.sent.length, 0);
+  // 扩展转发的真人消息（如 pi-mailbox）启动新一轮 → 注入
+  assert.ok(!await one(h, "input", { source: "extension", text: "转发的提问" }));
+  await one(h, "before_agent_start", beforeStart());
+  assert.equal(h.calls.sent.length, 1);
+
+  const off = fake(t, { config: { steerOnUserInput: "" } });
+  await one(off.h, "input", { source: "interactive", text: "q" });
+  await one(off.h, "before_agent_start", beforeStart());
+  assert.equal(off.h.calls.sent.length, 0);
+
+  const other = fake(t, { config: { models: ["only/other"] } });
+  await one(other.h, "input", { source: "interactive", text: "q" });
+  await one(other.h, "before_agent_start", beforeStart());
+  assert.equal(other.h.calls.sent.length, 0);
+});
+
+test("steer 注入来源记账：原始用户消息不算注入，注入那条记为已知扩展来源", async (t) => {
+  const { h } = fake(t);
+  // 宿主顺序：input(interactive) → before_agent_start → 嵌套 input(extension, steer) → message_end
+  assert.ok(!await one(h, "input", { source: "interactive", text: "真实提问" }));
+  assert.ok(!await one(h, "input", { source: "extension", text: STEER_TEXT, streamingBehavior: "steer" }));
+  await one(h, "before_agent_start", beforeStart());
+  assert.equal(h.calls.sent.length, 1);
+  const orig = userMsg("真实提问"), steer = userMsg(STEER_TEXT);
+  h.setEntries([orig, steer]);
+  await one(h, "message_end", { message: orig.message });
+  await one(h, "message_end", { message: steer.message });
+  assert.match(await status(h), /本地 user 2（已知扩展来源 1、来源不明 1/);
+});
+
 test("可选必载入口从指定包目录解析，不依赖全局安装", async (t) => {
   const { h } = fake(t);
   writeFileSync(join(h.dir, "package.json"), JSON.stringify({ name: "pi-subagents", type: "module", exports: { "./required-child-extensions": "./api.mjs" } }));

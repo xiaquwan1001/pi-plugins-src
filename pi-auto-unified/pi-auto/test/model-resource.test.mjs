@@ -28,6 +28,7 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   assert.deepEqual(c.models, ["gpt-6.3-astra", "gpt-6.2-sol"]);
   assert.equal(c.handoffAssistantTurns, 78);
   assert.equal(c.autoHandoff, true);
+  assert.equal(c.steerOnUserInput, "请注意自己的工具调用轮数和上下文长度，以免中断在任务途中");
   const o = g.resolveConfig({
     PI_ASTRA_GUARD_ENABLE: "0",
     PI_ASTRA_GUARD_MODELS: "foo,gpt-*",
@@ -35,6 +36,7 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
     PI_ASTRA_GUARD_AUTO_HANDOFF: "0",
     PI_ASTRA_GUARD_MAX_CONTINUE: "5",
     PI_ASTRA_GUARD_HANDOFF_TOKENS: "not-a-number",
+    PI_ASTRA_GUARD_STEER_ON_USER: "自定义提醒",
   });
   assert.equal(o.enabled, false);
   assert.deepEqual(o.models, ["foo", "gpt-*"]);
@@ -42,6 +44,8 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   assert.equal(o.autoHandoff, false);
   assert.equal(o.maxAutoContinue, 5);
   assert.equal(o.handoffContextTokens, 180000);
+  assert.equal(o.steerOnUserInput, "自定义提醒");
+  assert.equal(g.resolveConfig({ PI_ASTRA_GUARD_STEER_ON_USER: "off" }).steerOnUserInput, "");
 });
 
 test("operator resource is an absolute-path, versioned patch; legacy env wins and arrays replace", t => {
@@ -71,7 +75,8 @@ test("invalid resources fall back atomically and diagnostics have no file conten
   const fallback = g.resolveConfig({});
   for (const patch of [{ schemaVersion: 2 }, { schemaVersion: undefined }, { unknown: "fixture marker" },
     { models: [] }, { models: ["a*b"] }, { models: ["provider/"] }, { maxAssistantTurns: 0 },
-    { maxAutoContinue: -1 }, { blockCompaction: "false" }, { guidelines: [42] }, "invalid-json", "relative"]) {
+    { maxAutoContinue: -1 }, { blockCompaction: "false" }, { guidelines: [42] }, { steerOnUserInput: 42 },
+    "invalid-json", "relative"]) {
     const env = { PI_AUTO_MODEL_POLICY: patch === "relative" ? "policy.json" : file };
     writeFileSync(file, typeof patch === "string" ? patch : JSON.stringify({ schemaVersion: 1, enabled: false, ...patch }));
     const errors = [];

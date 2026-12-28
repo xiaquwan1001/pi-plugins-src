@@ -2,7 +2,9 @@
 const flags = ["enabled", "blockCompaction", "blockModelSwitch", "redactSecrets", "blockDuplicateDispatch", "autoHandoff"];
 const limits = ["minUserTurns", "minAssistantTurns", "minToolCalls", "handoffAssistantTurns", "handoffToolCalls",
   "handoffContextTokens", "maxAssistantTurns", "maxToolCalls", "maxAutoContinue"];
-const fields = new Set(["schemaVersion", "label", "models", "guidelines", ...flags, ...limits]);
+// 启动新一轮的用户输入后立刻以 steer 投递的提醒文本；空字符串关闭。
+const texts = ["steerOnUserInput"];
+const fields = new Set(["schemaVersion", "label", "models", "guidelines", ...flags, ...limits, ...texts]);
 
 /** Validate the entire resolved resource. Never echo untrusted keys, values or file contents. */
 export function parseModelPolicy(value) {
@@ -12,6 +14,7 @@ export function parseModelPolicy(value) {
       !Array.isArray(value.models) || !value.models.length ||
       !value.models.every(m => typeof m === "string" && m.length && /^[^\s*,]*\*?$/.test(m) && m.split("/").every(Boolean)) ||
       !flags.every(key => typeof value[key] === "boolean") ||
+      !texts.every(key => typeof value[key] === "string" && value[key].length <= 2000) ||
       !limits.every(key => Number.isSafeInteger(value[key]) && value[key] >= (key === "maxAutoContinue" ? 0 : 1))) {
     throw new TypeError("Invalid model policy v1");
   }

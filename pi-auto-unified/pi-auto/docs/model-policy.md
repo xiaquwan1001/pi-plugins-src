@@ -40,6 +40,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 - 仍在执行的长任务预警时，`turn_end` 最多追加一次阶段草稿。手动会话（`keepAlive=false`）仅在已有工具结果时附上提示，不主动开启下一轮。主会话可请求单独调用 `session_handoff`，工具提交仅为 `settling`，实际换手须核查交接方审计后显式 `/astra-guard confirmed`。无工具或无权限则人工报告。没有本机证据不宣称换手成功。
 - `agent_before_settle` 在 Auto 主入口仅对 `keepAlive=true` 的主会话、有明确可执行任务证据和预算时有界续做。与通用 loop 开关无关，禁用这类续做可设 `maxAutoContinue: 0`。主 UI 可在当前任务运行中显式标记 `/astra-guard pending`（有未完成工作）、`verify`（缺可执行验证）、`progress`（已获新实质进展）、`waiting`（等待）、`done`（完成）。命令不发请求，不生成任务。集成方也可提供 `custom` 类型、`customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}`，或 `verification: "pending"`。后续必须有更大的非负整数 `progress`，单个工具结果不是进展。完成、取消、拒绝、等待、已有续轮、交接、缺真人反馈或仅计数偏低均不足以要求续做。新 user 消息清掉旧待办依据，不能将扩展注入或来源不明的 user 计作真人验收。
 - 兼容历史 `pi-astra-guard:continue` 和 `pi-astra-guard:handoff` 草稿。已有续轮提议、同边界任务更新、上下文修复或待处理消息时让出，不覆盖其他扩展的决定。
+- 用户输入启动新一轮时，策略在首条模型请求前把 `steerOnUserInput` 文本作为一条 `deliverAs: "steer"` 的用户消息排进队列（内置文本：“请注意自己的工具调用轮数和上下文长度，以免中断在任务途中”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
 
 ## 配置与离线验证
 
@@ -67,5 +68,6 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 | `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / `100` | 含等号的本地保护线 |
 | `MAX_CONTINUE` | `3` | 任务证据续做上限，`0` 禁用 |
 | `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩保护、凭据检查、重复派发拦截、请求工具交接；风险分支仍拒绝摘要 |
+| `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
 
 在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs pi-astra-guard/test/compat.test.mjs`。覆盖策略、结算和 Pi SDK 单装及双入口加载；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。
