@@ -45,9 +45,9 @@
     "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.5.2",
-    "@types/node": "^24.0.0",
-    "typescript": "^5.7.0"
+    "@earendil-works/pi-coding-agent": "latest",
+    "@types/node": "latest",
+    "typescript": "latest"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

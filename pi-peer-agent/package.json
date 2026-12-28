@@ -60,7 +60,7 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "typebox": "^1.4.7"
+    "typebox": "latest"
   },
   "dependencies": {
     "pi-hub-client": ">=0.1.4",

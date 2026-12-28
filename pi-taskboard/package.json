@@ -58,7 +58,7 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "typebox": "^1.4.7"
+    "typebox": "latest"
   },
   "dependencies": {
     "pi-plugin-kit": ">=0.6.9",
