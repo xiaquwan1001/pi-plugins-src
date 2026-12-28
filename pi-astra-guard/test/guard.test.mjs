@@ -98,26 +98,16 @@ test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
   assert.match(cont, /短会话续做/);
   assert.match(cont, /不要机械重复提问/);
   const hand = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
-  const hi = g.handoffInstruction(hand, c);
+  const hi = g.handoffInstruction(hand);
   assert.match(hi, /自动交接/);
-  assert.match(hi, /HANDOFF\.md/);
+  assert.match(hi, /单独调用.*session_handoff.*goal, brief, acceptance/);
+  assert.doesNotMatch(hi, /HANDOFF\.md|handoff-new/);
   for (const part of ["当前总目标与验收标准", "已完成改动清单", "已运行验证与真实结果", "未完成事项与下一步第一条指令", "关键约束与已排雷结论"]) {
     assert.ok(hi.includes(part), part);
   }
-  const brief = g.handoffBrief("/tmp/x/HANDOFF.md", hand);
-  assert.ok(brief.length >= 40);
-  assert.match(brief, /HANDOFF\.md/);
-  assert.match(g.manualHandoffReminder("/tmp/x/HANDOFF.md"), /阅读 HANDOFF.md 继续执行/);
-});
-
-test("branchHasUserMarker 只认 user 消息里的标记", () => {
-  const entries = [
-    { type: "message", message: { role: "assistant", content: [{ type: "text", text: g.HANDOFF_MARKER }] } },
-    { type: "message", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
-  ];
-  assert.equal(g.branchHasUserMarker(entries, g.HANDOFF_MARKER), false);
-  entries.push({ type: "message", message: { role: "user", content: [{ type: "text", text: g.HANDOFF_MARKER + " x" }] } });
-  assert.equal(g.branchHasUserMarker(entries, g.HANDOFF_MARKER), true);
+  assert.match(g.handoffInstruction(hand, "manual"), /HANDOFF\.md/);
+  assert.doesNotMatch(g.handoffInstruction(hand, "report"), /HANDOFF\.md|session_handoff/);
+  assert.equal(g.resolveConfig({ PI_ASTRA_GUARD_MAX_CONTINUE: "0" }).maxAutoContinue, 0);
 });
 
 test("redactText：模式脱敏 sk-/Bearer/PEM/GitHub/AWS 与精确 secret", () => {

@@ -2,10 +2,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+test("continuationDraft preserves earlier drafts without synthesizing user input", () => {
+	const prior = Object.freeze([{ type: "custom", customType: "other" }]);
+	assert.deepEqual(continuationDraft(prior, "guard", "finish"), {
+		entries: [...prior, { type: "custom_message", customType: "guard", content: "finish", display: true }],
+		continue: true,
+	});
+	for (const args of [[null, "guard", "ok"], [[], "", "ok"], [[], "guard", " "]]) {
+		assert.throws(() => continuationDraft(...args), TypeError);
+	}
+});
+
 import {
 	COMMAND_PREFIX,
 	DELIVER_MODES,
 	INJECT_API_VERSION,
+	continuationDraft,
 	injectCommand,
 	injectUserMessage,
 	isStaleContextError,

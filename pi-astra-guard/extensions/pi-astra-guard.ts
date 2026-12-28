@@ -1,25 +1,13 @@
 /**
- * pi-astra-guard —— free.pirten.com（gpt-6.3-astra / gpt-6.2-sol）规则的 pi 本土化策略插件。
- *
- * 只对受控模型会话生效：
- *   - 短会话续做：有效助手<15 / 用户轮<2 / 工具调用=0 时，用 pi-session-inject 注入真实用户消息续做（有上限）
- *   - 78~80 轮或 180K tokens 交接：注入写 HANDOFF.md 的指令，写完后自动调 /handoff-new（自研 pi-agent-handoff）
- *   - 禁压缩、拦中途切走模型、100 次调用上限保护
- *   - tool_result / before_provider_request 脱敏密钥
- *   - 同会话重复子任务派发拦截
- *   - 稳定 system prompt 小节（不影响 prompt cache）+ /astra-guard 状态命令
+ * 主会话到线后请求模型把自包含 brief 交给 session_handoff。插件独占派发，
+ * guard 不写共享文件、不重放命令；受派任务只回报。边界提醒不冒充用户输入。
  */
-import fs from "node:fs";
-import path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { countSessionTurns } from "pi-session-jsonl";
-import { injectCommand, injectUserMessage } from "pi-session-inject";
-
-import * as guardRaw from "../src/guard.mjs";
-
-const guard: any = guardRaw;
-
-type GuardConfig = import("../src/guard.mjs").GuardConfig;
+import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import { inChildProcess } from "pi-plugin-kit";
+import { countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
+import { continuationDraft } from "pi-session-inject";
+import * as guard from "../src/guard.mjs";
+import type { Assessment, GuardConfig, HandoffRoute } from "../src/guard.mjs";
 
 const STATUS_KEY = "pi-astra-guard";
 
@@ -29,11 +17,11 @@ function branchEntries(ctx: ExtensionContext): any[] {
 		if (!sm) return [];
 		if (typeof sm.getBranch === "function") {
 			const branch = sm.getBranch();
-			if (Array.isArray(branch)) return branch;
+			if (Array.isArray(branch)) return ownSessionEntries(branch, sm.getHeader?.());
 		}
 		if (typeof sm.getEntries === "function") {
 			const entries = sm.getEntries();
-			if (Array.isArray(entries)) return entries;
+			if (Array.isArray(entries)) return ownSessionEntries(entries, sm.getHeader?.());
 		}
 	} catch {
 		// 读不到会话按空处理
@@ -88,84 +76,17 @@ function paint(ctx: ExtensionContext, a: any): void {
 	}
 }
 
-function findHandoffCommand(pi: ExtensionAPI): string | null {
-	try {
-		const commands: any = (pi as any).getCommands?.();
-		if (!Array.isArray(commands)) return null;
-		const found = commands.find(
-			(c: any) => typeof c?.name === "string" && /^handoff-new(:\d+)?$/.test(c.name),
-		);
-		return found ? String(found.name) : null;
-	} catch {
-		return null;
-	}
+// 前台子代理与父进程共用 env，但 pi-subagents 将本地子会话绑定为 print。
+// 不从进程级 provider 推断子会话权限，独立 print/json 同样只回报、不切会话。
+function handoffRoute(pi: ExtensionAPI, ctx: ExtensionContext, config: GuardConfig): HandoffRoute {
+	if (inChildProcess() || ctx.mode === "print" || ctx.mode === "json") return "report";
+	return config.autoHandoff && pi.getActiveTools().includes("session_handoff") ? "tool" : "manual";
 }
 
-async function ensureHandoffFile(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	file: string,
-	triggeredAt: number,
-	secrets: string[],
-): Promise<void> {
-	try {
-		const stat = fs.statSync(file);
-		if (stat.size > 0) {
-			const existing = fs.readFileSync(file, "utf8");
-			const fresh = stat.mtimeMs >= triggeredAt - 5000;
-			const looksComplete = existing.length >= 200 && /已完成|未完成|下一步|验收/.test(existing);
-			if (fresh || looksComplete) return;
-		}
-	} catch {
-		// missing → fallback below
-	}
-	let gitStatus = "";
-	let gitDiffStat = "";
-	try {
-		const cwd = String((ctx as any).cwd || process.cwd());
-		const s = await (pi as any).exec?.("git", ["status", "--short"], { cwd, timeout: 5000 });
-		gitStatus = String(s?.stdout ?? "").trim();
-		const d = await (pi as any).exec?.("git", ["diff", "--stat"], { cwd, timeout: 5000 });
-		gitDiffStat = String(d?.stdout ?? "").trim();
-	} catch {
-		// 非 git 仓库或 exec 不可用；仍写兜底文件
-	}
-	gitStatus = guard.redactText(gitStatus, secrets).text;
-	gitDiffStat = guard.redactText(gitDiffStat, secrets).text;
-	const body = [
-		"# HANDOFF.md",
-		"",
-		"> 由 pi-astra-guard 在达到安全交接线时自动生成的兜底交接文件（模型未在截止前写入完整版）。",
-		"",
-		"## 1. 当前总目标与验收标准",
-		"- 见原会话最后一条用户消息与活跃任务；验收以实际可执行验证为准。",
-		"",
-		"## 2. 已完成改动清单",
-		gitDiffStat ? "```\n" + gitDiffStat + "\n```" : "- （无可用 git diff --stat 输出）",
-		"",
-		"## 3. 已运行验证与真实结果",
-		"- 原会话内已运行的工具输出见会话记录；新会话请重新运行关键验证确认。",
-		"",
-		"## 4. 未完成事项与下一步第一条指令",
-		"- 先阅读原会话 / 与本项目 HANDOFF.md（如已有）并运行最小验证，再继续剩余任务。",
-		"",
-		"## 5. 关键约束与已排雷结论",
-		gitStatus
-			? "当前工作区状态（git status --short）：\n```\n" + gitStatus + "\n```"
-			: "- 保持当前最小改动可编译/可定位状态；不要在此文件写入任何真实凭据。",
-		"",
-	].join("\n");
-	try {
-		fs.writeFileSync(file, body, "utf8");
-	} catch {
-		// 写不了就交给 handoff 插件按原 brief 处理
-	}
-}
-
-function shortWarningText(a: any, config: GuardConfig): string {
+function shortWarningText(a: Assessment, config: GuardConfig): string {
 	return (
-		`pi-astra-guard：本会话仍未达最低计入线（用户 ${a.counts.userTurns}/${config.minUserTurns} 轮、有效助手 ${a.counts.validAssistantTurns}/${config.minAssistantTurns} 轮、工具调用 ${a.counts.toolCalls}/${config.minToolCalls}）；` +
-		"已停止自动续做。短会话可能不计入通过率，建议把后续短活并入主会话，不要机械凑轮数。"
+		`pi-astra-guard：本地计数未达参考线（user 消息 ${a.counts.userTurns}/${config.minUserTurns}、有效助手 ${a.counts.validAssistantTurns}/${config.minAssistantTurns}、工具调用 ${a.counts.toolCalls}/${config.minToolCalls}）。` +
+		"自动提醒不等于用户发言。真实后续需求可在本会话继续，不要机械凑轮数。"
 	);
 }
 
@@ -174,10 +95,8 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 	if (!config.enabled) return;
 
 	const state = {
-		handoffInjected: false,
-		handoffTriggeredAt: 0,
-		autoHandoffTried: false,
-		continueCount: 0,
+		handoffResult: undefined as "accepted" | "refused" | undefined,
+		requestedRoute: undefined as HandoffRoute | undefined,
 		shortWarned: false,
 		compactWarned: false,
 		reverting: false,
@@ -197,10 +116,8 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 	};
 
 	const resetSessionState = (): void => {
-		state.handoffInjected = false;
-		state.handoffTriggeredAt = 0;
-		state.autoHandoffTried = false;
-		state.continueCount = 0;
+		state.handoffResult = undefined;
+		state.requestedRoute = undefined;
 		state.shortWarned = false;
 		state.compactWarned = false;
 		state.seenDispatches = new Set<string>();
@@ -208,25 +125,18 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 
 	pi.on("session_start", async (_event, ctx) => {
 		resetSessionState();
-		if (config.redactSecrets) getSecrets();
+		pi.events?.emit("subagent:acknowledge-extension", { id: STATUS_KEY });
 		const { a } = assess(ctx, config);
 		paint(ctx, a);
 	});
 
-	pi.on("before_agent_start", async (event: any, ctx) => {
+	pi.on("before_agent_start", async (event, ctx) => {
+		state.handoffResult = undefined;
+		state.requestedRoute = undefined;
 		const { a } = assess(ctx, config);
 		if (!a.active) return;
-		try {
-			const opts = event?.systemPromptOptions;
-			if (opts) {
-				const sections = (opts.sections ??= {});
-				if (sections.astra_guard !== guard.GUARD_SYSTEM_SECTION) {
-					sections.astra_guard = guard.GUARD_SYSTEM_SECTION;
-				}
-			}
-		} catch {
-			// 修改 system prompt 失败不影响其余保护
-		}
+		const sections = (event.systemPromptOptions.sections ??= {});
+		sections.astra_guard = guard.guardSystemSection(handoffRoute(pi, ctx, config), config, pi.getActiveTools().includes("context_usage"));
 	});
 
 	pi.on("session_before_compact", async (_event, ctx) => {
@@ -235,7 +145,7 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 		if (!a.active) return;
 		if (!state.compactWarned) {
 			state.compactWarned = true;
-			notify(ctx, "pi-astra-guard：本站规则禁止压缩上下文，已取消本次 compact。请继续开发并在 78~80 轮/交接线写 HANDOFF.md。", "warning");
+			notify(ctx, "pi-astra-guard：本站规则禁止压缩上下文，已取消本次 compact。到线时请按本会话权限交接或回报。", "warning");
 		}
 		return { cancel: true };
 	});
@@ -269,85 +179,36 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 		}
 	});
 
-	pi.on("turn_end", async (_event, ctx) => {
+	// 两个可行动边界共用同一条指令。草稿随活跃分支持久化；不能用用户引用的可见文案做去重。
+	const atBoundary = (event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) => {
 		const { a, entries } = assess(ctx, config);
 		paint(ctx, a);
-		if (!a.active) return;
-		if (a.needsHandoff && !state.handoffInjected && !guard.branchHasUserMarker(entries, guard.HANDOFF_MARKER)) {
-			state.handoffInjected = true;
-			state.handoffTriggeredAt = Date.now();
-			try {
-				injectUserMessage(pi, guard.handoffInstruction(a, config), { deliverAs: "steer" });
-				notify(ctx, `pi-astra-guard：已到安全交接点（${a.handoffReasons.join(",")}），已注入写 HANDOFF.md 并收尾的指令。`, "warning");
-			} catch (error) {
-				state.handoffInjected = false;
-				notify(ctx, `pi-astra-guard：注入交接指令失败：${error instanceof Error ? error.message : String(error)}`, "error");
-			}
-		}
-	});
-
-	pi.on("agent_settled", async (event: any, ctx) => {
-		const { a } = assess(ctx, config);
-		paint(ctx, a);
-		if (!a.active) return;
-		if (event?.aborted) return;
-		const cwd = String((ctx as any).cwd || process.cwd());
-		const handoffFile = path.join(cwd, "HANDOFF.md");
-
+		if (!a.active || event.outcome !== "completed" || state.handoffResult || ctx.signal?.aborted) return;
+		const route = handoffRoute(pi, ctx, config);
 		if (a.needsHandoff) {
-			const { entries } = assess(ctx, config);
-			if (!state.handoffInjected && !guard.branchHasUserMarker(entries, guard.HANDOFF_MARKER)) {
-				state.handoffInjected = true;
-				state.handoffTriggeredAt = Date.now();
-				try {
-					injectUserMessage(pi, guard.handoffInstruction(a, config));
-					notify(ctx, `pi-astra-guard：已到安全交接点（${a.handoffReasons.join(",")}），已注入写 HANDOFF.md 并收尾的指令。`, "warning");
-				} catch (error) {
-					state.handoffInjected = false;
-					notify(ctx, `pi-astra-guard：注入交接指令失败：${error instanceof Error ? error.message : String(error)}`, "error");
-				}
-				return;
-			}
-			if (!state.autoHandoffTried) {
-				state.autoHandoffTried = true;
-				const triggeredAt = state.handoffTriggeredAt || Date.now();
-				const command = config.autoHandoff ? findHandoffCommand(pi) : null;
-				const canAuto = Boolean(config.autoHandoff && (ctx as any).mode === "tui" && command);
-				if (canAuto) {
-					const secrets = config.redactSecrets ? getSecrets() : [];
-					await ensureHandoffFile(pi, ctx, handoffFile, triggeredAt, secrets);
-					const brief = guard.handoffBrief(handoffFile, a);
-					try {
-						injectCommand(pi, `/${command} ${brief}`);
-						notify(ctx, `pi-astra-guard：已自动调用 /${command} 交接新会话（brief 指向 ${handoffFile}）。`, "info");
-					} catch (error) {
-						const detail = error instanceof Error ? error.message : String(error);
-						notify(ctx, `${guard.manualHandoffReminder(handoffFile)}\n（自动调用 /${command} 失败：${detail}）`, "warning");
-					}
-				} else {
-					notify(ctx, guard.manualHandoffReminder(handoffFile), "warning");
-				}
-			}
+			if (state.requestedRoute || entries.some((e) => e.type === "custom_message" && e.customType === guard.HANDOFF_TYPE)) return;
+			state.requestedRoute = route;
+			return continuationDraft(event.entries, guard.HANDOFF_TYPE, guard.handoffInstruction(a, route));
+		}
+		if (event.type !== "agent_before_settle" || route === "report" || !a.short || event.continue || ctx.hasPendingMessages?.()) return;
+		if (a.shortReasons.every((r) => r === "user_turns")) return;
+		const reminders = entries.filter((e) => e.type === "custom_message" && e.customType === guard.CONTINUE_TYPE);
+		if (reminders.length >= config.maxAutoContinue) return;
+		// 上次提醒后没有进一步工具活动时，结束而非重复要求已完成的任务再做一次。
+		if (reminders.length && !entries.slice(entries.lastIndexOf(reminders.at(-1)) + 1).some((e) => e.message?.role === "toolResult")) return;
+		return continuationDraft(event.entries, guard.CONTINUE_TYPE, guard.continueInstruction(a, config));
+	};
+	pi.on("turn_end", atBoundary);
+	pi.on("agent_before_settle", atBoundary);
+
+	pi.on("agent_settled", (event, ctx) => {
+		if (event.aborted || state.handoffResult === "accepted") return;
+		if (state.handoffResult === "refused" || state.requestedRoute === "tool") {
+			notify(ctx, "pi-astra-guard：未确认 session_handoff 提交成功，请检查工具结果或手动交接；未重复派发。", "warning");
 			return;
 		}
-
-		if (a.short && state.continueCount < config.maxAutoContinue) {
-			state.continueCount += 1;
-			try {
-				injectUserMessage(pi, guard.continueInstruction(a, config));
-				notify(
-					ctx,
-					`pi-astra-guard：会话未达最低计入线（${a.shortReasons.join(",")}），已注入第 ${state.continueCount}/${config.maxAutoContinue} 次续做指令。`,
-					"info",
-				);
-			} catch (error) {
-				notify(
-					ctx,
-					`pi-astra-guard：注入短会话续做失败：${error instanceof Error ? error.message : String(error)}`,
-					"error",
-				);
-			}
-		} else if (a.short && !state.shortWarned) {
+		const { a } = assess(ctx, config);
+		if (a.short && !state.shortWarned && handoffRoute(pi, ctx, config) !== "report") {
 			state.shortWarned = true;
 			notify(ctx, shortWarningText(a, config), "warning");
 		}
@@ -373,16 +234,20 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 				}
 			}
 		}
-		if (a.counts.toolCalls > config.maxToolCalls || a.counts.assistantTurns > config.maxAssistantTurns) {
+		if (a.atHardCap && event.toolName !== "session_handoff") {
 			return {
 				block: true,
 				reason:
-					"pi-astra-guard：已达单会话 100 次调用上限保护线；不要再调用工具，请立即把 HANDOFF.md 写好并交接。",
+					`pi-astra-guard：已达单会话 ${config.maxToolCalls} 次调用上限保护线；${handoffRoute(pi, ctx, config) === "tool" ? "只允许单独调用 session_handoff 交接。" : "停止调用工具，直接回报进度与下一步。"}`,
 			};
 		}
 	});
 
 	pi.on("tool_result", async (event: any, ctx) => {
+		// TUI 由 handoff 在 settled 自行派发；hub 可能已经启动了新会话。两者都不能再续做。
+		if (event.toolName === "session_handoff" && state.handoffResult !== "accepted") {
+			state.handoffResult = event.isError ? "refused" : "accepted";
+		}
 		if (!config.redactSecrets) return;
 		const { a } = assess(ctx, config);
 		if (!a.active) return;
@@ -425,7 +290,7 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 	pi.registerCommand("astra-guard", {
 		description: "查看 pi-astra-guard 轮次/工具调用/模型阈值状态（仅受控模型会话）",
 		handler: async (_args: string, ctx: any) => {
-			const { a } = assess(ctx, config);
+			const { a, entries } = assess(ctx, config);
 			if (!a.active) {
 				notify(ctx, "pi-astra-guard：当前会话不在受控模型范围内（gpt-6.3-astra / gpt-6.2-sol）；无保护动作。", "info");
 				return;
@@ -433,9 +298,9 @@ export default function piAstraGuard(pi: ExtensionAPI, options?: { config?: Part
 			const c = a.counts;
 			const lines = [
 				`pi-astra-guard 状态（受控模型：${config.models.join(", ")}）`,
-				`计数：用户 ${c.userTurns}/${config.minUserTurns} 轮 · 助手 ${c.assistantTurns}（有效 ${c.validAssistantTurns}/${config.minAssistantTurns}） · 工具调用 ${c.toolCalls}/${config.maxToolCalls}`,
+				`本地计数：user 消息 ${c.userTurns}/${config.minUserTurns}（非真人发言证明） · 助手 ${c.assistantTurns}（有效 ${c.validAssistantTurns}/${config.minAssistantTurns}） · 工具调用 ${c.toolCalls}/${config.maxToolCalls}`,
 				`交接阈值：助手 ${config.handoffAssistantTurns} 轮 / 工具 ${config.handoffToolCalls} 次 / 上下文 ${config.handoffContextTokens} tokens`,
-				`当前判定：${a.needsHandoff ? `需交接（${a.handoffReasons.join(",")}）` : a.short ? `短会话（${a.shortReasons.join(",")}）` : "正常"}；续做已注入 ${state.continueCount}/${config.maxAutoContinue}；自动交接 ${config.autoHandoff ? "开" : "关"}`,
+				`当前判定：${a.needsHandoff ? `需交接（${a.handoffReasons.join(",")}）` : a.short ? `短会话（${a.shortReasons.join(",")}）` : "正常"}；续做已注入 ${entries.filter((e) => e.type === "custom_message" && e.customType === guard.CONTINUE_TYPE).length}/${config.maxAutoContinue}；交接路径 ${handoffRoute(pi, ctx, config)}`,
 			];
 			notify(ctx, lines.join("\n"), "info");
 		},

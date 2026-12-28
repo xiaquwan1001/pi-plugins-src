@@ -18,7 +18,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { countSessionTurns } from "pi-session-jsonl";
+import { countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
 
 import { THRESHOLDS, crossed, report, round1, turnStatus, type Snapshot, type TurnStats } from "../src/readout.ts";
 
@@ -33,11 +33,11 @@ function branchEntries(ctx: ExtensionContext): unknown[] {
     if (!sm) return [];
     if (typeof sm.getBranch === "function") {
       const branch = sm.getBranch();
-      if (Array.isArray(branch)) return branch;
+      if (Array.isArray(branch)) return ownSessionEntries(branch, sm.getHeader?.());
     }
     if (typeof sm.getEntries === "function") {
       const entries = sm.getEntries();
-      if (Array.isArray(entries)) return entries;
+      if (Array.isArray(entries)) return ownSessionEntries(entries, sm.getHeader?.());
     }
   } catch {
     // 读数失败按空会话处理（只测不催；不因为读不到会话而抛错）
@@ -120,7 +120,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     name: "context_usage",
     label: "上下文占用",
     description:
-      "当前会话的上下文占用实测：已用 tokens / 窗口 / 百分比 / 剩余。",
+      "当前会话的上下文占用、user 消息、有效助手轮次与工具调用读数（不含可识别的 fork 父历史）。",
     // 无参数：给一个合法的空 JSON-Schema（TypeBox schema 就是普通对象，不引依赖）
     parameters: EMPTY_PARAMS,
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
@@ -148,6 +148,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    pi.events?.emit("subagent:acknowledge-extension", { id: STATUS_KEY });
     paint(ctx);
   });
 }

@@ -87,23 +87,24 @@ export function turnVerdict(t: TurnStats): string {
     t.assistantTurns >= TURN_LIMITS.handoffAssistantTurns ||
     t.toolCalls >= TURN_LIMITS.handoffToolCalls
   ) {
-    return `已到 ${TURN_LIMITS.handoffAssistantTurns}~80 轮安全交接点：收尾到可编译/可定位状态并准备交接（写 HANDOFF.md / 新会话续接）。`;
+    return `已到 ${TURN_LIMITS.handoffAssistantTurns}~80 轮安全交接点：收尾到可编译/可定位状态并交接（主会话优先用 session_handoff；子代理只回报派发方）。`;
   }
   if (
     t.validAssistantTurns < TURN_LIMITS.minAssistantTurns ||
     t.userTurns < TURN_LIMITS.minUserTurns ||
     t.toolCalls < TURN_LIMITS.minToolCalls
   ) {
-    return `未达最低计入线（需要用户 ≥${TURN_LIMITS.minUserTurns} 轮、有效助手 ≥${TURN_LIMITS.minAssistantTurns} 轮、工具调用 ≥${TURN_LIMITS.minToolCalls}）：在当前会话继续完成真实任务，勿单开短会话或机械重复凑轮数。`;
+    return `未达本地参考线（user 消息 ≥${TURN_LIMITS.minUserTurns} 轮、有效助手 ≥${TURN_LIMITS.minAssistantTurns} 轮、工具调用 ≥${TURN_LIMITS.minToolCalls}）：在当前会话继续完成真实任务，勿单开短会话或机械重复凑轮数。`;
   }
-  return `已满足最低计入线；继续保持真实编码/验证，接近 ${TURN_LIMITS.handoffAssistantTurns}~80 轮或上下文交接线前提前交接。`;
+  return `已满足本地数量参考线，不代表上游通过；继续保持真实编码/验证，接近 ${TURN_LIMITS.handoffAssistantTurns}~80 轮或上下文交接线前提前交接。`;
 }
 
 /** 轮次/工具调用报告正文。 */
 export function turnReport(t: TurnStats): string {
   return [
-    `会话轮次（活跃分支实测）：用户 ${t.userTurns} 轮（最低 ${TURN_LIMITS.minUserTurns}） / 助手 ${t.assistantTurns} 轮（有效 ${t.validAssistantTurns}，最低 ${TURN_LIMITS.minAssistantTurns}，上限 ${TURN_LIMITS.maxAssistantTurns}） / 工具调用 ${t.toolCalls} 次（上限 ${TURN_LIMITS.maxToolCalls}）`,
+    `会话轮次（本会话活跃分支）：user 消息 ${t.userTurns} 条（参考 ${TURN_LIMITS.minUserTurns}） / 助手 ${t.assistantTurns} 轮（有效 ${t.validAssistantTurns}，最低 ${TURN_LIMITS.minAssistantTurns}，上限 ${TURN_LIMITS.maxAssistantTurns}） / 工具调用 ${t.toolCalls} 次（上限 ${TURN_LIMITS.maxToolCalls}）`,
     `轮次判读：${turnVerdict(t)}`,
+    "user 是本地角色计数，可含派单或扩展输入，不代表真人发言；插件 custom_message 不计入。",
   ].join("\n");
 }
 

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import extension from "../extensions/pi-astra-guard.ts";
-import { CONTINUE_MARKER, HANDOFF_MARKER } from "../src/guard.mjs";
+import { CONTINUE_TYPE, HANDOFF_TYPE, HANDOFF_MARKER } from "../src/guard.mjs";
 
 const userMsg = (text) => ({
   type: "message",
@@ -38,10 +38,10 @@ function createHost(opts = {}) {
     tokens: opts.tokens ?? 10_000,
     contextWindow: opts.contextWindow ?? 100_000,
     mode: opts.mode ?? "tui",
-    commands: opts.commands ?? [{ name: "handoff-new" }],
-    exec: opts.exec,
+    tools: opts.tools ?? ["session_handoff", "context_usage"],
   };
   const api = {
+    events: { emit(name, data) { if (name === "subagent:acknowledge-extension") calls.ack = data.id; } },
     on: (event, handler) => {
       (regs.events[event] ??= []).push(handler);
     },
@@ -53,13 +53,7 @@ function createHost(opts = {}) {
       const text = typeof content === "string" ? content : JSON.stringify(content);
       state.entries.push(userMsg(text));
     },
-    getCommands: () => state.commands,
-    getActiveTools: () => [],
-    getAllTools: () => [],
-    exec: async (cmd, args, eopts) => {
-      if (state.exec) return state.exec(cmd, args, eopts);
-      return { stdout: "", stderr: "", code: 0 };
-    },
+    getActiveTools: () => state.tools,
     setModel: async (m) => {
       calls.setModel.push(m);
       state.model = m;
@@ -71,6 +65,7 @@ function createHost(opts = {}) {
     mode: state.mode,
     model: state.model,
     sessionManager: {
+      getHeader: () => opts.header,
       getBranch: () => state.entries,
       getEntries: () => state.entries,
     },
@@ -85,10 +80,14 @@ function createHost(opts = {}) {
       return { tokens: state.tokens, contextWindow: state.contextWindow, percent };
     },
   };
-  extension(api, { config: opts.config });
+  extension(api, { config: { redactSecrets: false, ...opts.config } });
   const emit = async (event, payload = {}) => {
     const out = [];
-    for (const handler of regs.events[event] ?? []) out.push(await handler(payload, ctx));
+    for (const handler of regs.events[event] ?? []) {
+      const result = await handler({ type: event, entries: [], outcome: "completed", ...payload }, ctx);
+      if (result?.entries) state.entries.push(...result.entries);
+      out.push(result);
+    }
     return out;
   };
   return {
@@ -105,30 +104,26 @@ function createHost(opts = {}) {
   };
 }
 
-test("短会话：agent_settled 用注入真实用户消息续做，最多 maxAutoContinue 次，aborted 不续", async () => {
-  const host = createHost({
-    entries: [userMsg("q"), assistantMsg({ tools: 1 }), assistantMsg({ tools: 0 })],
-    config: { maxAutoContinue: 2 },
-  });
-  try {
-    await host.emit("agent_settled", { aborted: true });
-    assert.equal(host.calls.sent.length, 0, "aborted 不自动续做");
-
-    await host.emit("agent_settled", { aborted: false });
-    assert.equal(host.calls.sent.length, 1);
-    assert.match(host.calls.sent[0].content, new RegExp(CONTINUE_MARKER));
-    assert.match(host.calls.sent[0].content, /不要机械重复提问/);
-    assert.equal(host.calls.sent[0].options, undefined, "空闲时直接 sendUserMessage(content)");
-
-    await host.emit("agent_settled", { aborted: false });
-    assert.equal(host.calls.sent.length, 2);
-
-    await host.emit("agent_settled", { aborted: false });
-    assert.equal(host.calls.sent.length, 2, "达到 maxAutoContinue 后不再注入");
-    assert.ok(host.calls.notify.some((n) => /仍达最低计入线|仍未达最低计入线/.test(n.message)));
-  } finally {
-    host.cleanup();
-  }
+test("短会话：扩展草稿，尊重中断、已有续轮、无进展和预算；只缺 user 时不续", async (t) => {
+  const host = createHost({ entries: manyTurns(2, { userCount: 1, toolsEach: 1 }), config: { maxAutoContinue: 2 } });
+  t.after(host.cleanup);
+  const settle = async (data) => (await host.emit("agent_before_settle", data))[0];
+  assert.equal(await settle({ outcome: "aborted" }), undefined);
+  assert.equal(await settle({ outcome: "error" }), undefined);
+  assert.equal(await settle({ continue: true }), undefined);
+  const draft = await settle();
+  assert.equal(draft.continue, true);
+  assert.equal(draft.entries[0].customType, CONTINUE_TYPE);
+  assert.equal(await settle(), undefined);
+  const tool = { type: "message", message: { role: "toolResult" } };
+  host.state.entries.push(tool);
+  assert.ok(await settle());
+  host.state.entries.push(tool);
+  assert.equal(await settle(), undefined);
+  host.setEntries(manyTurns(15, { userCount: 1, toolsEach: 1 }));
+  assert.equal(await settle(), undefined);
+  await host.emit("agent_settled");
+  assert.equal(host.calls.sent.length, 0);
 });
 
 test("非受控模型：短会话不注入、压缩不拦、脱敏不触发", async () => {
@@ -170,55 +165,67 @@ test("gpt-6.2-sol 同样纳入守卫（压缩取消 + system 小节 + 状态命�
   }
 });
 
-test("78 轮交接：turn_end 注入写 HANDOFF.md 指令（steer）；settle 后自动 /handoff-new 并兜底写文件", async () => {
-  const writes = [];
-  const host = createHost({
-    entries: manyTurns(78, { toolsEach: 1 }),
-    exec: async (cmd, args) => {
-      writes.push([cmd, ...args].join(" "));
-      return { stdout: " M src/app.ts\n", stderr: "", code: 0 };
-    },
-  });
-  try {
-    const handoffFile = join(host.dir, "HANDOFF.md");
-    await host.emit("turn_end", {});
-    assert.equal(host.calls.sent.length, 1);
-    assert.match(host.calls.sent[0].content, new RegExp(HANDOFF_MARKER));
-    assert.deepEqual(host.calls.sent[0].options, { deliverAs: "steer" });
-    assert.match(host.calls.sent[0].content, /HANDOFF\.md/);
-    assert.match(host.calls.status["pi-astra-guard"], /⚠/);
-
-    await host.emit("agent_settled", { aborted: false });
-    assert.equal(host.calls.sent.length, 2);
-    const cmd = host.calls.sent[1];
-    assert.match(cmd.content, /^\/handoff-new 阅读 .*HANDOFF\.md 继续执行/);
-    assert.equal(cmd.options.expandPromptTemplates, true);
-    assert.equal(existsSync(handoffFile), true, "模型没写时兜底生成 HANDOFF.md");
-    const body = readFileSync(handoffFile, "utf8");
-    for (const part of ["当前总目标与验收标准", "已完成改动清单", "已运行验证与真实结果", "未完成事项与下一步第一条指令", "关键约束与已排雷结论"]) {
-      assert.ok(body.includes(part), part);
-    }
-    assert.ok(writes.some((w) => w.startsWith("git status --short")));
-    assert.ok(host.calls.notify.some((n) => /已自动调用 \/handoff-new/.test(n.message)));
-  } finally {
-    host.cleanup();
+test("183068 tokens：引用旧提示不抑制交接，TUI / RPC 请求一次工具，不写共享文件或双派发", async (t) => {
+  for (const mode of ["tui", "rpc"]) {
+    const host = createHost({ mode, tokens: 183068, entries: [
+      userMsg("抓到一个真实bug：" + HANDOFF_MARKER), ...manyTurns(44, { userCount: 1, toolsEach: 1 }), assistantMsg(),
+    ] });
+    t.after(host.cleanup);
+    const prior = { type: "custom", customType: "previous" };
+    const [draft] = await host.emit("turn_end", { entries: [prior] });
+    assert.equal(draft.entries[0], prior);
+    const msg = draft.entries[1];
+    assert.equal(msg.customType, HANDOFF_TYPE);
+    assert.equal(draft.continue, true);
+    assert.match(msg.content, /助手 45 轮 .*工具调用 44 次 .*user 消息 2 条 .*183068/);
+    assert.match(msg.content, /单独调用.*session_handoff/);
+    assert.doesNotMatch(msg.content, /HANDOFF\.md|handoff-new/);
+    await host.emit("tool_result", { toolName: "session_handoff", isError: false });
+    assert.deepEqual(await host.emit("turn_end"), [undefined]);
+    assert.deepEqual(await host.emit("agent_before_settle"), [undefined]);
+    await host.emit("agent_settled");
+    assert.deepEqual(host.calls.sent, []);
+    assert.equal(existsSync(join(host.dir, "HANDOFF.md")), false);
+    assert.deepEqual(host.calls.notify, []);
+    await host.emit("session_start");
+    assert.deepEqual(await host.emit("turn_end"), [undefined]);
   }
 });
 
-test("已有新鲜完整 HANDOFF.md 不覆盖；非 TUI 时只提醒手动开新会话", async () => {
-  const host = createHost({ entries: manyTurns(78, { toolsEach: 1 }), mode: "rpc" });
-  try {
-    const handoffFile = join(host.dir, "HANDOFF.md");
-    writeFileSync(handoffFile, "# HANDOFF\n" + "x".repeat(200) + "\n已完成改动\n未完成事项\n下一步\n验收");
-    await host.emit("turn_end", {});
-    await host.emit("agent_settled", { aborted: false });
-    assert.equal(readFileSync(handoffFile, "utf8").startsWith("# HANDOFF"), true);
-    assert.ok(host.calls.sent.length >= 1);
-    assert.ok(!host.calls.sent.some((c) => String(c.content).startsWith("/handoff-new")));
-    assert.ok(host.calls.notify.some((n) => /阅读 HANDOFF\.md 继续执行/.test(n.message)));
-  } finally {
-    host.cleanup();
+test("手动路径、子会话和短会话提前交接互不干扰", async (t) => {
+  for (const opts of [{ tools: [] }, { config: { autoHandoff: false } }, { mode: "print" }, { mode: "json" }]) {
+    const host = createHost({ ...opts, entries: manyTurns(78) });
+    t.after(host.cleanup);
+    const section = { sections: {} };
+    await host.emit("session_start");
+    assert.equal(host.calls.ack, "pi-astra-guard");
+    await host.emit("before_agent_start", { systemPromptOptions: section });
+    const [draft] = await host.emit("turn_end");
+    const text = draft.entries[0].content + section.sections.astra_guard;
+    assert.doesNotMatch(text, /session_handoff/);
+    if (opts.mode) {
+      assert.doesNotMatch(text, /HANDOFF\.md/);
+      assert.match(text, /只向派发方报告/);
+    } else assert.match(text, /HANDOFF\.md/);
+    assert.deepEqual(await host.emit("agent_before_settle"), [undefined]);
   }
+  for (const isError of [true, false]) {
+    const host = createHost({ entries: manyTurns(2) });
+    t.after(host.cleanup);
+    await host.emit("tool_result", { toolName: "session_handoff", isError });
+    assert.deepEqual(await host.emit("agent_before_settle"), [undefined]);
+    await host.emit("agent_settled");
+    assert.equal(host.calls.notify.length, isError ? 1 : 0);
+    assert.deepEqual(host.calls.sent, []);
+  }
+});
+
+test("fork 忽略父轮次与父 guard 草稿，子代理不自动追轮", async (t) => {
+  const host = createHost({ mode: "print", header: { timestamp: new Date(200).toISOString(), parentSession: "p" },
+    entries: [...manyTurns(80).map(e => ({ ...e, timestamp: new Date(100).toISOString() })), ...manyTurns(1)] });
+  t.after(host.cleanup);
+  assert.deepEqual(await host.emit("turn_end"), [undefined]);
+  assert.deepEqual(await host.emit("agent_before_settle"), [undefined]);
 });
 
 test("model_select：受控模型历史后切走会被切回；无历史不拦", async () => {
@@ -287,6 +294,7 @@ test("重复子任务派发被拦；超过 100 次工具调用保护线被拦", 
     const [capped] = await host.emit("tool_call", { toolName: "read", input: { path: "a" } });
     assert.equal(capped.block, true);
     assert.match(capped.reason, /100 次调用上限/);
+    assert.deepEqual(await host.emit("tool_call", { toolName: "session_handoff" }), [undefined]);
   } finally {
     host.cleanup();
   }

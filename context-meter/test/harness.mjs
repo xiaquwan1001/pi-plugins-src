@@ -15,7 +15,9 @@ export function createHost(extension, opts = {}) {
 
   const state = { tokens, contextWindow, entries: opts.entries ?? [] };
 
+  const acks = [];
   const api = {
+    events: { emit: (name, data) => { if (name === "subagent:acknowledge-extension") acks.push(data.id); } },
     registerTool: (def) => {
       registrations.tools[def.name] = def;
     },
@@ -70,6 +72,7 @@ export function createHost(extension, opts = {}) {
     status,
     notes,
     registrations,
+    acks,
     call,
     setEntries: (entries) => {
       state.entries = entries;

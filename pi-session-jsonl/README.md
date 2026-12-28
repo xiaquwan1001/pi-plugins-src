@@ -68,6 +68,8 @@ const compactionAt = compactionAfter(branch, branch.length - 1);
 类型（`index.d.mts`）：`SessionEntry`、`ParseResult`、`TruncateResult`、`HeaderDiscovery`、`HeaderBasicAnalysis`、
 `InspectSessionFileResult`、`TailTextResult`、`SessionSummary` 等。
 
+用 countSessionTurns(ownSessionEntries(branch, header)) 统计本会话活跃分支。仅在有 parentSession 和有效 header 时间时排除更早的消息；时间缺失保留。userTurns 统计 user 角色，不识别真人；custom_message 不计入。
+
 ## 只读保证
 
 不写文件、不建目录、不删文件、不压缩写、不加锁、不发网络、不碰 owner/claim；只用 Node 内置模块。

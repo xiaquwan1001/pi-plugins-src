@@ -443,8 +443,9 @@
         "extension",
         "skill"
       ],
-      "summary": "Localized guard for gpt-6.3-astra/gpt-6.2-sol training sessions: turn/tool thresholds, short-session continuation, 78-80 round HANDOFF.md + auto handoff, no-compaction/model-switch guards, secret redaction.",
+      "summary": "Guard for gpt-6.3-astra/gpt-6.2-sol: turn/tool/context thresholds, bounded extension reminders, session_handoff tool handoff, subagent isolation, compaction/model-switch guards, secret redaction.",
       "requires": [
+        "pi-plugin-kit",
         "pi-session-inject",
         "pi-session-jsonl"
       ]

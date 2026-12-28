@@ -24,6 +24,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | 目录 | npm 包 | 一句话 |
 |---|---|---|
 | `pi-agent-handoff` | `pi-agent-handoff` | session_handoff：写自包含 brief、自动换新会话、brief 落盘、新会话首句默认是指针；pi-subagents 换会话提示交由上游 sessionSwitch（本机钉带 #3383 的 fork，上游发版后切回）… |
+| [pi-astra-guard](pi-astra-guard/README.md) | `pi-astra-guard` | Astra / Sol 轮次保护，主会话提示调用 `session_handoff`，子代理只回报。 |
 | `context-meter` | `pi-context-readout` | 纯测量、不催办：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。 |
 | `pi-bash-guard` | `pi-bash-guard` | bash 变异面判据（检测 + 按 kind 档位）唯一库实现：detectBashMutations / detectBashMutation / bashMutationReason + evaluateBashFace / resol… |
 | `pi-bash-timeout` | `pi-bash-timeout-guard` | bash 调用硬超时兜底 + 无输出静默看门狗（默认 idle 600s/warn 60s，idle=0/OFF 不覆写，bash 覆写冲突检测，codemode 嵌套覆盖，user_bash 合并 timeout+idle；阶段2）… |

@@ -834,6 +834,19 @@ export function countSessionTurns(entries) {
 }
 
 /**
+ * Pi fork 会复制父分支条目，时间仍早于新 session header。按 pi-subagents 的
+ * fork 边界排除历史，普通会话不切；缺时间戳时保留，不能把未知当作继承。
+ */
+export function ownSessionEntries(entries, header) {
+  const start = header?.parentSession ? Date.parse(header.timestamp) : NaN;
+  if (!Number.isFinite(start)) return entries;
+  return entries.filter((entry) => {
+    const time = entry?.message?.timestamp;
+    return !((Number.isFinite(time) ? time : Date.parse(entry?.timestamp)) < start);
+  });
+}
+
+/**
  * 分支某点之后最后一个 compaction 的标识（id 或 timestamp），没有返回 null。
  * @param {any[]} branch
  * @param {number} branchIndex

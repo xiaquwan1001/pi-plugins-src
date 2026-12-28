@@ -1,6 +1,6 @@
 ---
 name: astra-quality
-description: free.pirten.com 训练端点（gpt-6.3-astra / gpt-6.2-sol）在 pi 里的高通过率规则与 78~80 轮自动交接（本土化 adapt：用 pi/pi-session-inject/pi-agent-handoff 替代 Codex CLI 的 AGENTS.md 规则）。
+description: GPT Astra / Sol 会话的本地轮次、子代理边界与 session_handoff 工具交接。
 ---
 
 # Astra 训练会话守则（pi 本土化版）
@@ -16,20 +16,19 @@ description: free.pirten.com 训练端点（gpt-6.3-astra / gpt-6.2-sol）在 pi
 5. **保护密钥、凭据和私有代码**：提示词、命令输出、日志、测试和 `HANDOFF.md` 中严禁出现真实 API Key、Token、PEM 私钥、密码或客户保密资料。`pi-astra-guard` 会脱敏 `tool_result` 和发往上游的请求（含本机 pool-signal keys 配置与 pi agentDir auth 文件里的真实值）；但仍不要主动读取/打印凭据文件。
 6. **提前交接，别误点撤回**：接近 78~80 轮或上下文 180K~200K tokens 时写 `HANDOFF.md` 并交接新会话。在「我的质量」页，撤回标有「不重复计奖」的合格会话不影响通过率；撤回其他已通过或待定会话会记为未通过并拉低通过率。
 
-## 78~80 轮交接流程（pi 自动化）
+## 派单与计数
 
-`pi-astra-guard` 的触发线（任一命中，可通过 env 调）：助手/工具轮次 ≥78、工具调用 ≥78、上下文 ≥180,000 tokens。
+- user 是本地消息角色，不证明真人次数；派单、插件注入和 fork 父历史不代表本会话新增的用户发言。只缺用户反馈时等真实需求，不凑轮数。
+- 前台子代理默认不继承环境扩展，后台默认加载；工具白名单仍生效。有 context_usage 才调用，插件回执不保证工具已放行。子代理按原读写和输出约定回报证据、阻塞和下一步，不写共享交接文件，不代父会话换手。
 
-触发后：
-1. 插件注入用户消息要求立即收尾，并把最小改动做到可编译/可定位状态，禁止开启新大重构。
-2. 在项目根目录创建或覆盖 `HANDOFF.md`，必须含 5 节：
-   - 当前总目标与验收标准
-   - 已完成改动清单（文件路径、关键符号与要点）
-   - 已运行验证与真实结果（命令、通过项、失败原文摘要）
-   - 未完成事项与下一步第一条指令（1~3 步）
-   - 关键约束与已排雷结论
-3. 写完 `HANDOFF.md` 后停止。插件会在 TUI 下自动调用自研 `pi-agent-handoff` 的 `/handoff-new`，新会话首句会指向 `HANDOFF.md`（“阅读 HANDOFF.md 继续执行”）。非 TUI 或没有 handoff 插件时改为提示用户手动新开会话，首句发送：`阅读 HANDOFF.md 继续执行`。
-4. 新会话先完整读取 `HANDOFF.md` 与关键文件，再从「下一步第一条指令」继续，不要重复已完成改动。
+## 交接流程（主会话）
+
+助手 78 轮、工具调用 78 次或上下文 180,000 tokens 任一到线（以 /astra-guard 配置为准）：
+
+1. 把进行中的最小改动收尾到可编译/可定位状态，不开大重构。
+2. 自动交接开启且工具可用时，**单独调用** `session_handoff({goal, brief, acceptance})`，不与其他工具并行。goal 一句话；acceptance 给出命令和预期结果。brief 包含五节：目标与验收、已完成改动（绝对路径和符号）、真实验证和失败摘要、未完成与下一步、约束和已排雷结论。新会话看不到原对话。
+3. 成功后停止。交接插件归档 brief 并派发，新会话先读指针指向的 brief。不要另写文件、再发命令或重复调用。失败时报告真实原因和已归档路径或完整交接内容，不声称已切换。
+4. 关闭自动交接或无工具时，才用项目根 HANDOFF.md（无写权限直接回复五节内容）并请用户手动续接。
 
 ## 常用命令
 
@@ -42,7 +41,7 @@ description: free.pirten.com 训练端点（gpt-6.3-astra / gpt-6.2-sol）在 pi
 - `PI_ASTRA_GUARD_ENABLE=0`：关闭本插件
 - `PI_ASTRA_GUARD_MODELS=gpt-6.3-astra,gpt-6.2-sol`：受控模型列表（支持结尾 `*`）
 - `PI_ASTRA_GUARD_HANDOFF_ROUNDS` / `_HANDOFF_TOOL_CALLS` / `_HANDOFF_TOKENS`：交接阈值
-- `PI_ASTRA_GUARD_MAX_CONTINUE`：短会话自动续做最大次数（默认 3）
+- `PI_ASTRA_GUARD_MAX_CONTINUE`：主会话自动续做最大次数（默认 3，0 关闭）
 - `PI_ASTRA_GUARD_AUTO_HANDOFF=0`：关闭自动 `/handoff-new`，只提醒用户
 - `PI_ASTRA_GUARD_REDACT=0`：关闭密钥脱敏
 - `PI_ASTRA_GUARD_DEDUPE_DISPATCH=0`：关闭重复派发拦截

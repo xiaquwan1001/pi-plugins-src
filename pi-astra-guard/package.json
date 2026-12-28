@@ -1,7 +1,7 @@
 {
   "name": "pi-astra-guard",
-  "version": "0.1.0",
-  "description": "Localized guard for free.pirten.com training models (gpt-6.3-astra / gpt-6.2-sol): turn/tool-call thresholds, short-session continuation via user-message injection, 78-80 round HANDOFF.md handoff via pi-agent-handoff, compaction/model-switch guards, secret redaction.",
+  "version": "0.2.0",
+  "description": "Localized guard for free.pirten.com training models (gpt-6.3-astra / gpt-6.2-sol): turn/tool-call thresholds, bounded extension reminders, session_handoff via pi-agent-handoff, subagent isolation, compaction/model-switch guards, secret redaction.",
   "keywords": [
     "pi",
     "pi-package",
@@ -56,7 +56,8 @@
     "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "dependencies": {
-    "pi-session-inject": ">=0.1.0",
-    "pi-session-jsonl": ">=0.1.1"
+    "pi-plugin-kit": ">=0.6.18",
+    "pi-session-inject": ">=0.2.0",
+    "pi-session-jsonl": ">=0.2.0"
   }
 }

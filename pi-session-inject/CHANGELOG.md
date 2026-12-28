@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.0
+
+- 添加 continuationDraft，生成可见的边界提醒，不模拟用户输入。
+
 ## 0.1.1 — 2026-12-19（README 补 env/排障主题）
 
 - README 补环境变量与排障主题（plugin-review 分层体检）；无代码/行为变化；用例 18 未变。

@@ -13,6 +13,17 @@
 /** 注入库对外接口版本（破环性变更必须抬这个常量）。 */
 export const INJECT_API_VERSION = 1;
 
+/** 为 turn_end / agent_before_settle 构建扩展消息；不触发用户输入或自行派发。 */
+export function continuationDraft(entries, customType, content) {
+  if (!Array.isArray(entries) || typeof customType !== "string" || !customType.trim() || typeof content !== "string" || !content.trim()) {
+    throw new TypeError("continuationDraft: expected entries, a custom type and non-empty text");
+  }
+  return {
+    entries: [...entries, { type: "custom_message", customType, content, display: true }],
+    continue: true,
+  };
+}
+
 /** 宿主 `sendUserMessage` 接受的投递模式（锁定枚举）。 */
 export const DELIVER_MODES = Object.freeze(["steer", "followUp"]);
 

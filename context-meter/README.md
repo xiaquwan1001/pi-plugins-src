@@ -6,13 +6,11 @@
 
 *实机截图：pi 会话里 `/context` 的输出（已用/窗口/百分比/剩余 + 阈值 + 判读口径）。*
 
-## 会话轮次统计（2026-12-28 起）
+## 会话轮次统计
 
-活跃分支实测（`pi-session-jsonl.countSessionTurns`）：
+按本会话活跃分支计 user 角色消息、助手轮（有效轮排除 error/aborted）和工具调用；可识别的 fork 父历史不重复计入，完整上下文占用仍以 Pi 为准。派单、恢复首句和 sendUserMessage 可能是 user，插件 custom_message 不是。2/15/1 是本地参考，不证明真人发言次数或上游通过。
 
-- 用户轮（requirement ≥2）/ 助手轮（有效轮排除 error/aborted，最低 15、上限 100）/ 工具调用次数（上限 100）
-- 判读线：未达最低计入线 → 78~80 轮安全交接点 → 100 上限保护线
-- **仍只测不催**：本包不注入任何消息、不自动交接；策略动作（短会话续做注入、78~80 自动写 `HANDOFF.md` + `/handoff-new`、拦压缩/切模型、密钥脱敏）归 `pi-astra-guard`
+本包不注入消息。主会话到线由 [pi-astra-guard](../pi-astra-guard/README.md) 提示调用 session_handoff；子代理只回报。前台子代理需显式加载扩展，工具白名单需放行 context_usage；runtimeAcknowledgedExtensions.ids 中的 pi-context-readout 只表示已注册。
 
 ## 为什么
 

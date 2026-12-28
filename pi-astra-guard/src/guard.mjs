@@ -10,6 +10,8 @@ import path from "node:path";
 
 export const GUARD_API_VERSION = 1;
 
+export const HANDOFF_TYPE = "pi-astra-guard:handoff";
+export const CONTINUE_TYPE = "pi-astra-guard:continue";
 export const HANDOFF_MARKER = "【pi-astra-guard 自动交接】";
 export const CONTINUE_MARKER = "【pi-astra-guard 短会话续做】";
 
@@ -46,7 +48,7 @@ function envInt(env, key, fallback) {
   const raw = env?.[key];
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
   const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  return Number.isInteger(n) && (n > 0 || (key === "PI_ASTRA_GUARD_MAX_CONTINUE" && n === 0)) ? n : fallback;
 }
 
 /** 从 env 解析配置（未知/非法值回落默认，不抛）。 */
@@ -140,83 +142,40 @@ export function formatGuardStatus(a) {
   return `astra 轮 ${c.assistantTurns}/100 工 ${c.toolCalls}/100 用 ${c.userTurns}${warn ? " ⚠" : ""}${shortTag}`;
 }
 
-export function reasonText(reasons) {
-  const map = {
-    user_turns: "用户轮次不足",
-    assistant_turns: "助手轮次不足",
-    tool_calls: "工具调用不足",
-    context_tokens: "上下文接近交接线",
-  };
-  return reasons.map((r) => map[r] ?? r).join("、");
-}
+const labels = { assistant_turns: "助手轮次到线", tool_calls: "工具调用到线", context_tokens: "上下文接近交接线" };
 
-/** 短会话续做注入文案（真实用户消息，走 pi-session-inject）。 */
+/** 扩展提醒不是新的用户授权；特别是只缺用户发言时不能靠自动续做弥补。 */
 export function continueInstruction(a, config = GUARD_DEFAULTS) {
   const c = a.counts;
   return [
-    `${CONTINUE_MARKER} 当前 gpt-6.3-astra 训练会话尚未达到最低计入线（${reasonText(a.shortReasons)}）。`,
-    `当前实测：用户 ${c.userTurns} 轮 / 有效助手 ${c.validAssistantTurns} 轮 / 工具调用 ${c.toolCalls} 次；要求用户 ≥${config.minUserTurns}、有效助手 ≥${config.minAssistantTurns}、工具调用 ≥${config.minToolCalls}。`,
-    "请在同一会话内继续完成当前用户的真实任务：做实际的代码修改、运行测试并验证结果；不要机械重复提问、复述或空转凑轮数。完成真实任务后正常收尾。",
+    `${CONTINUE_MARKER} 本地统计：有效助手 ${c.validAssistantTurns}/${config.minAssistantTurns} 轮，工具调用 ${c.toolCalls}/${config.minToolCalls} 次。此为插件提醒，不是用户发言。`,
+    "只在原任务仍有未完成的改动、测试或验证时继续；遵守原有只读和权限边界。若已完成、被阻塞或需要用户决策，直接报告并停止。不要机械重复提问、复述或空转凑轮数。",
   ].join("\n");
 }
 
-/** 78~80 轮 / 上下文交接线注入文案。 */
-export function handoffInstruction(a, config = GUARD_DEFAULTS) {
+/** 交接只选一种路径。主会话由 pi-agent-handoff 归档并派发，子代理只能回报。 */
+export function handoffInstruction(a, route = "tool") {
   const c = a.counts;
   const tokenPart = a.contextTokens != null ? ` / 上下文约 ${a.contextTokens} tokens` : "";
+  const header = `${HANDOFF_MARKER} 已到安全交接点（${a.handoffReasons.map((r) => labels[r]).join("、")}；助手 ${c.assistantTurns} 轮 / 工具调用 ${c.toolCalls} 次 / user 消息 ${c.userTurns} 条${tokenPart}）。`;
+  if (route === "report") {
+    return [header, "只向派发方报告已完成改动、实际验证、阻塞和下一步，按原输出约定收尾。不要换会话、写共享交接文件或继续派发；不得泄露凭据。"].join("\n");
+  }
+  const tool = route === "tool";
   return [
-    `${HANDOFF_MARKER} 当前会话已到本站安全交接点（${reasonText(a.handoffReasons)}；助手 ${c.assistantTurns} 轮 / 工具调用 ${c.toolCalls} 次 / 用户 ${c.userTurns} 轮${tokenPart}）。`,
-    "请立即按顺序收尾，然后停止：",
-    "1. 把进行中的最小改动收尾到可编译/可定位状态，不要开启新的大重构。",
-    "2. 在项目根目录创建或覆盖 HANDOFF.md，严格包含 5 节：",
-    "   1) 当前总目标与验收标准；",
-    "   2) 已完成改动清单（精确文件路径、关键函数/符号与改动要点）；",
-    "   3) 已运行验证与真实结果（命令、通过项、仍存在的失败点与原样报错摘要）；",
-    "   4) 未完成事项与下一步第一条指令（1~3 步）；",
-    "   5) 关键约束与已排雷结论（不能碰的边界、试过行不通的方案）。",
-    "3. 写完 HANDOFF.md 后停止，不要再调用工具或继续开发；本会话随后会自动交接给新会话（新会话首句会指向 HANDOFF.md）。",
-    "严禁在 HANDOFF.md、回复或日志中写入任何真实 API Key、Token、PEM 私钥、密码或敏感凭据。",
+    header,
+    "立即把进行中的最小改动收尾到可编译/可定位状态，不要开启新工作。",
+    tool
+      ? "下一步必须单独调用 pi-agent-handoff 的 session_handoff({goal, brief, acceptance}) 工具，不要只回复文字、手写交接文件或与别的工具并行。goal 写一句话目标，acceptance 给出可执行命令和期望结果。brief 自包含（40 字符至 32 KiB），包含以下五节："
+      : "自动交接关闭或工具不可用。将以下五节写入项目根 HANDOFF.md（无写权限则直接回复完整内容），明确提示用户手动续接并停止。",
+    "1. 当前总目标与验收标准。",
+    "2. 已完成改动清单（绝对路径、关键符号与改动要点）。",
+    "3. 已运行验证与真实结果（命令、通过项、失败摘要）。",
+    "4. 未完成事项与下一步第一条指令（1~3 步）。",
+    "5. 关键约束与已排雷结论。",
+    ...(tool ? ["提交成功即停止，由插件归档 brief 并启动新会话，不再派发。若被拒绝或失败，报告原因和可恢复的 brief 路径或完整交接内容，不要宣称已换会话或强行重试。"] : []),
+    "交接内容、回复和日志严禁包含真实凭据、密钥或私有代码。",
   ].join("\n");
-}
-
-/** 自动交接给新会话时传给 /handoff-new 的 brief（≥40 字符，自包含指针）。 */
-export function handoffBrief(handoffFile, a) {
-  const c = a?.counts ?? {};
-  return (
-    `阅读 ${handoffFile} 继续执行。pi-astra-guard 在本会话达到安全交接线（助手 ${c.assistantTurns ?? 0} 轮 / 工具调用 ${c.toolCalls ?? 0} 次）时自动交接；` +
-    "请先完整读取 HANDOFF.md 的目标、改动清单、验证结果、下一步与约束，再接着做，不要重复已完成改动。"
-  );
-}
-
-/** 手动交接提醒（非 TUI / 无 handoff 插件 / 自动交接关闭时）。 */
-export function manualHandoffReminder(handoffFile) {
-  return (
-    `当前会话已接近 80 轮安全交接点，我已把完整进度、文件清单与下一步指令写入 ${handoffFile}。` +
-    "请新开一个会话，首句直接发送：阅读 HANDOFF.md 继续执行，即可无缝续接。"
-  );
-}
-
-/** 活跃分支里是否已有带某标记的用户消息（避免重复注入）。 */
-export function branchHasUserMarker(entries, marker) {
-  for (const entry of Array.isArray(entries) ? entries : []) {
-    if (!entry || entry.type !== "message") continue;
-    const m = entry.message;
-    if (!m || m.role !== "user") continue;
-    const text = userText(m.content);
-    if (text.includes(marker)) return true;
-  }
-  return false;
-}
-
-export function userText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return content == null ? "" : String(content);
-  let out = "";
-  for (const block of content) {
-    if (typeof block === "string") out += block;
-    else if (block && typeof block === "object" && typeof block.text === "string") out += block.text;
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------- 密钥脱敏
@@ -377,12 +336,19 @@ export function findDuplicateDispatch(tasks, seen = new Set()) {
   return null;
 }
 
-/** 给目标模型会话的稳定系统提示小节（内容不变，不破坏 prompt cache）。 */
-export const GUARD_SYSTEM_SECTION = [
-  "本站训练端点（gpt-6.3-astra / gpt-6.2-sol）会话规则（pi 本土化，pi-astra-guard 自动执行）：",
-  "- 同一会话完成真实端到端任务：至少 2 轮用户对话、有效助手 ≥15 轮、含工具调用/代码修改/测试；短活并入主会话，禁止机械重复凑轮数。",
-  "- 禁止压缩上下文（/compact 与自动压缩会被拦），不要中途切换到非本站模型；长任务到 78~80 轮或 180K~200K tokens 时由 pi-astra-guard 触发交接。",
-  "- 交接时把最小改动收尾到可编译/可定位状态，在项目根写 HANDOFF.md（5 节：目标与验收 / 已完成改动 / 验证与结果 / 未完成与下一步 / 约束与排雷），然后停止；插件会自动调 session_handoff 开新会话。",
-  "- 多 agent 不重复派发同一题；保护密钥与私有代码，提示、命令输出、日志、HANDOFF.md 中不得出现真实 Key/Token/PEM/密码。",
-  "- 可用 /astra-guard 查看当前轮次/工具调用/模型阈值状态；context_usage 报告含同样的轮次统计。",
-].join("\n");
+/** 每条路径的提示在同一工具配置下保持稳定，不拼计数。 */
+export function guardSystemSection(route, config = GUARD_DEFAULTS, meter = true) {
+  const child = route === "report";
+  return [
+    "本站训练端点会话规则（pi-astra-guard）：",
+    `- 同一会话完成真实端到端任务：建议用户 ≥${config.minUserTurns} 轮、有效助手 ≥${config.minAssistantTurns} 轮，含工具调用和实际改动/验证。插件提醒、派单和 fork 历史不代表用户新发言；禁止凑轮数。`,
+    `- 不压缩、不切换到非本站模型。助手 ${config.handoffAssistantTurns} 轮、工具 ${config.handoffToolCalls} 次或上下文 ${config.handoffContextTokens} tokens 任一到线即收尾。`,
+    child
+      ? "- 受派任务只在授权范围内工作，遵守只读/输出约定；缺真实需求或决策时向派发方反馈，完成后直接回报证据和待办。不要换会话或写共享交接文件。"
+      : route === "tool"
+        ? "- 到线收尾后单独调用 session_handoff({goal, brief, acceptance})；brief 包含目标、改动路径、真实验证、下一步和约束，交接插件负责归档和启动新会话。"
+        : "- 到线时写五节 HANDOFF.md，提示用户手动续接；没有写权限则直接回复交接内容。",
+    "- 短活并入主会话，勿重复派发同一题。保护密钥与私有代码，不在提示、工具输出、交接内容或日志中暴露凭据。",
+    ...(meter ? ["- context_usage 可查看本会话上下文与轮次；本地读数不代表上游判定。"] : []),
+  ].join("\n");
+}

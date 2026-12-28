@@ -6,6 +6,12 @@
 /** 注入库对外接口版本。 */
 export const INJECT_API_VERSION: number;
 
+/** 追加可见的扩展消息并请求下一轮；保留之前的边界草稿。 */
+export function continuationDraft<T>(entries: readonly T[], customType: string, content: string): {
+	entries: (T | { type: "custom_message"; customType: string; content: string; display: true })[];
+	continue: true;
+};
+
 /** 宿主 `sendUserMessage` 接受的投递模式。 */
 export const DELIVER_MODES: readonly ["steer", "followUp"];
 

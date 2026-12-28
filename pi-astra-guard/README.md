@@ -2,33 +2,43 @@
 
 free.pirten.com 训练/测试端点（默认 `gpt-6.3-astra`、`gpt-6.2-sol`）的 **pi 本土化守卫插件**：把站点给的 Codex/AGENTS.md 规则搬进 pi，并用本地插件事先兜住会扣通过率的坑。
 
-只对受控模型会话生效，其它模型（deepseek-flash 等）完全不受影响。
+策略只在当前模型或本会话助手历史命中受控模型时生效。默认线是本地参考值，不保证上游判定。计数取本会话活跃分支，排除可识别的 fork 父历史；user 角色还可能来自派单、恢复首句或其他扩展，不能据此确认真人发言次数。不要为了补数字创建会话或请求用户重复发言。
 
-## 它做什么
+## 交接与续做
 
-| 站点规则 | pi 本土化实现 |
-|---|---|
-| 每会话 ≥2 轮用户对话 | 会话未达最低线时，允许用 `pi-session-inject` 注入真实用户消息续做；一次续做同时把用户轮补到 ≥2 |
-| 有效助手 ≥15 轮、含工具调用/修改/测试 | `agent_settled` 检查有效助手轮/工具调用；未达线时注入“继续完成真实任务（改代码/跑测试/验证），不要机械重复凑轮数”，最多 `maxAutoContinue` 次（默认 3），用户 Esc 取消（aborted）不续 |
-| 单会话不超过 100 次调用 | 助手轮或工具调用达 78 触发交接；工具调用超 100 时 `tool_call` 硬拦并催交接 |
-| 78~80 轮或 180K~200K tokens 提前交接 | 达阈值时先在 `turn_end` 注入（steer）写 `HANDOFF.md`（5 节固定模板）的指令；`agent_settled` 时自动调用自研 `pi-agent-handoff` 的 `/handoff-new` 开新会话（brief 指向项目根 `HANDOFF.md`）。模型没写时插件兜底生成最小 `HANDOFF.md` |
-| 不压缩上下文 | 受控模型会话在 `session_before_compact` 直接 cancel（手动与自动压缩都拦），并提醒一次 |
-| 不中途换模型 | `model_select` 发现已有受控模型历史又切走时，切回 previousModel 并提醒 |
-| 保护密钥/凭据 | `tool_result` 与 `before_provider_request` 脱敏：`sk-…`、Bearer、PEM、GitHub/AWS token 模式，以及本机 pool-signal 配置与 pi agentDir 下 auth.json 的真实值；命中替换为 `[REDACTED]` |
-| 多 Agent 不重复派发 | 同会话内 `subagent` / `spawn_peer_session` 的相同任务文本（规范化空白/大小写）拦截 |
-| 让模型知道规则 | `before_agent_start` 给受控模型加稳定 system prompt 小节 `astra_guard`（内容不变，不破坏缓存）；包内附 `astra-quality` skill（含 6 条规则与交接模板） |
+- 助手 78 轮、工具调用 78 次或上下文 180,000 tokens 任一到线：在 `turn_end`（或最终结算前）追加一次可见的插件提醒，请模型**单独调用 `session_handoff({goal, brief, acceptance})`**。五节内容放进自包含 brief，不要求另写文件。仅此工具的实现方 [pi-agent-handoff](../pi-agent-handoff/README.md) 负责归档和派发（TUI 或可达的 Hub RPC）。
+- 工具被拒绝或模型没提交时提示核查，不绕过拒绝再派命令；切换结果看交接插件审计，不以提示已注入为准。无活动工具或关闭自动交接：主会话提示手工交接，才用 `HANDOFF.md` 或直接回复。guard 不生成或覆盖项目文件。
+- 短会话只缺用户发言时不续；有效助手或工具数不足时，主会话在 `agent_before_settle` 有界提示检查未完成工作。取消、错误、已交接、已有续轮或上次提醒后无进一步工具结果时不追发。提醒是 `custom_message`，不计入 user；用户引用提示原文不影响去重。
+- 保留压缩取消、切走模型拦回、密钥脱敏与重复任务检查。超上限拦常规工具，不封死最后的交接出口。用 `/astra-guard` 核对实际配置和交接路径。
 
-另外注册 `/astra-guard` 命令查看当前轮次/工具调用/阈值/续做次数/自动交接开关状态；底栏状态键 `pi-astra-guard` 显示 `astra 轮 a/100 工 t/100 用 u`。
+## pi-subagents：加载扩展与放行工具是两件事
+
+按 [0.91 的子代理配置](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#extension-loading)：本地前台（async:false）不加载环境扩展；后台默认加载，显式 extensions（含空数组）会关闭自动发现。继承 GPT 模型、上下文或 tools 不等于继承插件。外部 CLI 和远端不继承本机安装。
+
+要让本地前后台都加载，按 `pi list` 找到两个实际入口，**追加**到用户 settings.json 已有数组，保留原有插件。示意（将 /ABS/agent 替换为实际绝对路径）：
+
+```json
+{
+  "subagents": {
+    "defaultSubagentOnlyExtensions": [
+      "/ABS/agent/npm/node_modules/pi-context-readout/extensions/pi-context-readout.ts",
+      "/ABS/agent/npm/node_modules/pi-astra-guard/extensions/pi-astra-guard.ts"
+    ]
+  }
+}
+```
+
+- 角色或项目覆盖会替换默认列表；遵守 denyExtensions 等限制。显式 tools 角色（如 scout）还要在原名单加 `context_usage`，不要为此放宽其它权限。
+- 运行结果的 `runtimeAcknowledgedExtensions.ids` 可核对两个插件的注册回执；不等于工具可调用或模型命中。inject 是随 guard 加载的库，不加到扩展列表。没有 meter 时 guard 仍独立计数。
+- 子进程和 print/json（含前台同进程子代理）到线只回报，不自动追轮、不写共享文件、不发起换会话。需要后续任务时向父会话说明缺口；由父会话按真实需求续派。
 
 ## 安装
 
 ```bash
+pi install npm:pi-agent-handoff
+pi install npm:pi-context-readout
 pi install npm:pi-astra-guard
-# 本地检出：把 ~/.pi/agent/settings.json 的 packages 指向本目录绝对路径
 ```
-
-依赖（随包安装）：`pi-session-jsonl`（轮次计数原语）、`pi-session-inject`（用户消息注入）。
-自动交接要求已安装 `pi-agent-handoff`（提供 `/handoff-new` 命令），且会话在 TUI 模式下；否则降级为提醒用户手动开新会话并发送 `阅读 HANDOFF.md 继续执行`。
 
 ## 配置（环境变量）
 
@@ -41,14 +51,14 @@ pi install npm:pi-astra-guard
 | `PI_ASTRA_GUARD_MIN_TOOL_CALLS` | `1` | 最低工具调用 |
 | `PI_ASTRA_GUARD_HANDOFF_ROUNDS` | `78` | 助手轮交接阈值 |
 | `PI_ASTRA_GUARD_HANDOFF_TOOL_CALLS` | `78` | 工具调用交接阈值 |
-| `PI_ASTRA_GUARD_HANDOFF_TOKENS` | `180000` | 上下文字符估算交接阈值 |
+| `PI_ASTRA_GUARD_HANDOFF_TOKENS` | `180000` | 上下文 tokens交接阈值 |
 | `PI_ASTRA_GUARD_MAX_ROUNDS` | `100` | 助手轮上限保护 |
 | `PI_ASTRA_GUARD_MAX_TOOL_CALLS` | `100` | 工具调用上限保护（>100 拦新工具调用） |
-| `PI_ASTRA_GUARD_MAX_CONTINUE` | `3` | 短会话自动续做最大次数 |
+| `PI_ASTRA_GUARD_MAX_CONTINUE` | `3` | 主会话自动续做最大次数，0 禁用 |
 | `PI_ASTRA_GUARD_BLOCK_COMPACT` | `1` | `0` 不拦压缩 |
 | `PI_ASTRA_GUARD_REDACT` | `1` | `0` 关闭密钥脱敏 |
 | `PI_ASTRA_GUARD_DEDUPE_DISPATCH` | `1` | `0` 关闭重复派发拦截 |
-| `PI_ASTRA_GUARD_AUTO_HANDOFF` | `1` | `0` 只提醒用户手动新开会话，不自动调 `/handoff-new` |
+| `PI_ASTRA_GUARD_AUTO_HANDOFF` | `1` | `0` 提示手动续接，不请求工具交接 |
 
 ## 与 `pi-context-readout` 的分工
 
@@ -58,7 +68,7 @@ pi install npm:pi-astra-guard
 ## 开发
 
 ```bash
-npm test        # node --test，17 例（纯判据 9 + fake-host 扩展 8）
+npm test        # 纯判据与 fake-host 回归
 npm run check   # 直接 import TS 冒烟
 npm run typecheck
 ```

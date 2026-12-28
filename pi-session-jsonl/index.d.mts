@@ -198,6 +198,9 @@ export function readTailText(file: string, tailBytes: number): TailTextResult;
 /** 活跃分支：按 id/parentId 从最后一条带 id 的 entry 回溯；v1 无 id 退化为线性顺序。 */
 export function activeBranchEntries(entries: SessionEntry[]): SessionEntry[];
 
+/** 排除有父会话时早于本会话 header 的历史；不改变传入的活跃分支。 */
+export function ownSessionEntries<T>(entries: T[], header?: { parentSession?: string; timestamp?: string } | null): T[];
+
 export type SessionTurnCounts = {
 	userTurns: number;
 	assistantTurns: number;

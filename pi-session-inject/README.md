@@ -6,6 +6,10 @@
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不写盘、无状态、无定时器。
 零 runtime 依赖、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
 
+## 边界提醒
+
+在 turn_end / agent_before_settle 处理器返回 `continuationDraft(event.entries, "my-extension", text)`，保留已有草稿、追加可见 custom_message 并请求下一轮。调用方负责限制次数和检查取消状态。它不是用户输入，不启动另一个 run；不要把 sendUserMessage 的角色计数当真人发言证明。
+
 ## 用法
 
 ```js

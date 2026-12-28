@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+
+- 主会话到线提示单独调用 session_handoff；子会话只回报。边界草稿与 user 分离；排除 fork 父历史。
+
 ## 0.1.0 — 2026-12-28
 
 - 首发：free.pirten.com 训练/测试模型（默认 `gpt-6.3-astra`、`gpt-6.2-sol`）的 pi 本土化守卫扩展：
