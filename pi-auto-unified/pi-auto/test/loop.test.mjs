@@ -47,6 +47,31 @@ test("loop on + keepAlive + settle completed 无等待件 ⇒ custom_message 续
 	}
 });
 
+test("连续续轮后，已排队的显式交接优先于 loop 和到线自动交接", async () => {
+	let pending;
+	const h = createHost({ loop: "on", handoff: "auto", provider: { pending: () => pending } });
+	try {
+		await h.boot();
+		for (const round of [1, 2]) {
+			const [res] = await h.settle();
+			assert.equal(res.continue, true);
+			assert.equal(res.entries.at(-1).content, loopText(round));
+		}
+		pending = { cwd: h.ctx.cwd };
+		for (const percent of [10, 70]) {
+			h.setPercent(percent);
+			assert.equal((await h.settle())[0], undefined);
+			assert.equal(h.state().phase, "handoff");
+		}
+		assert.equal(h.providerCalls.submit.length, 0);
+		assert.equal(h.sent.length, 0);
+		assert.equal(h.state().rounds, 2);
+		assert.match(h.audit(), /handoff-pending/);
+	} finally {
+		h.cleanup();
+	}
+});
+
 test("阴性：auto_switch off ⇒ 不 loop（无 continue 结果、无 custom_message、无 continue 审计）", async () => {
 	const h = createHost({ loop: "on" });
 	try {

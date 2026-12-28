@@ -113,6 +113,7 @@ export function createHost({
 		const submit = provider.submit ?? (() => ({ ok: true, briefBytes: 1024, briefFile: "/tmp/brief.md" }));
 		globalThis[HANDOFF_KEY] = {
 			version: 1,
+			pending: provider.pending,
 			capability: (ctx) => {
 				providerCalls.capability.push(ctx);
 				return capability(ctx);

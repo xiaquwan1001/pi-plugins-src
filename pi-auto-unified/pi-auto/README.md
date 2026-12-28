@@ -58,7 +58,7 @@ src/
 （不是 nudge/系统消息唤醒；旧 loop 正形）。触发点在 `units/session/settle.ts` 的 `beforeSettle`，文案与开关判据在 `policy/loop.ts`。
 
 - **关联 keepAlive**：`auto_switch off`（或 `/auto off`）即收工，不再 loop；`outcome!=completed` 走既有错误/中断轻推路径，不 loop。
-- **优先规则**：交接线命中仍优先交接提醒；有等待件（`auto_timer` / `auto_bg`）走 `timer-wait` 不 loop。
+- **优先规则**：已有待派发的 `session_handoff` 时直接让出 `agent_settled`，不续轮、不覆盖 brief；到线优先交接；有等待件（`auto_timer` / `auto_bg`）走 `timer-wait` 不 loop。
 - **开关**：默认关（未设/`0`/`off`/`false`/`no` 都关）；显式 `PI_AUTO_LOOP=on`（`1`/`true`/`yes` 同）才开，关闭时回落原 settle 路径；idle 轻推已移除。
 - **不做**：倒计时、`loop` 工具、多轮计数上限、独立状态文件/定时器（无界续轮只靠 `off` 或等待件/交接线打断）。
 

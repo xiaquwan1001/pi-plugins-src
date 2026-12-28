@@ -14,7 +14,7 @@ import { loopEnabled, loopText } from "../../policy/loop.ts";
 import { evaluateHandoff, reminderInput } from "../../policy/reminder.ts";
 import type { ReminderOutcome } from "../../policy/reminder.ts";
 import type { AutoState } from "pi-auto-core";
-import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
+import { handoffCapability, handoffProvider, handoffSubmit } from "./handoff-bridge.ts";
 import { nudgeOnAbort } from "./nudge.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
@@ -112,6 +112,14 @@ export async function beforeSettle(
 		}
 		rt.lastOutcome = event.outcome;
 		const now = rt.touch(ctx, { phase: "settle", outcome: event.outcome });
+		// session_handoff 的 terminate 仍经过本边界。续轮会挡住 agent_settled，
+		// 再次自动提交则可能覆盖手写 brief；两条路都必须让给已排队的交接。
+		if (handoffProvider()?.pending?.()?.cwd === now.cwd) {
+			rt.cancelNudge("handoff");
+			rt.touch(ctx, { phase: "handoff" });
+			audit({ kind: "skip", reason: "handoff-pending", cwd: now.cwd });
+			return;
+		}
 		const pct = rt.contextPercent(ctx);
 		const hMode = handoffMode();
 		const hAt = handoffThresholds()[0] ?? HANDOFF_DEFAULT_AT;

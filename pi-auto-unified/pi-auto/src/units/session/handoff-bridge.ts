@@ -55,6 +55,8 @@ export interface HandoffSubmitLike {
 /** provider 的最小面（见 `pi-agent-handoff/src/provider.ts`）。 */
 export interface HandoffProviderLike {
 	version: number;
+	/** TUI 已收下 brief，等待 agent_settled 派发；只观察，不消费。 */
+	pending?(): { cwd: string } | undefined;
 	/** 允许返回 Promise（hub provider 要发 `GET /v1/sessions`）；本包一律 await，对同步值也成立。 */
 	capability(ctx: ExtensionContext): HandoffCapabilityLike | Promise<HandoffCapabilityLike>;
 	submit(
