@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 8.0.1 — 2026-12-28（交接优先，独立开机启动器）
+
+- 修复 TUI 中 `session_handoff` 已收下 brief 后，loop 继续旧会话、或到线自动交接覆盖手写 brief 的问题。交接由 `agent_settled` 派发；普通会话默认仍不续轮。
+- [独立启动器与安装说明](https://github.com/xiaquwan1001/pi-plugins-src/releases/tag/pi-auto-unattended%408.0.1) 作为单独附件发布。systemd 用户服务按目录清单拉起 Pi，开机简报、loop 和 TUI 换手无需 Hub 先启动。安装或升级 npm 插件不会安装、启用服务。
+- 依赖下限对齐通用 `PI_BOOT=1`：`pi-auto-boot >=0.3.0`、`pi-plugin-kit >=0.6.19`；兼容 `PI_HUB_BOOT=1`。清理旧 idle 说明和废弃参数提示。
+- 离线回归：真实 Pi SDK 下开机简报 → 两次续轮 → 工具交接 → 新会话收工；隔离 tmux 验证目录、启动参数与防重。
+
 ## 8.0.0 — 2026-12-28（breaking：删除退役的 `pi-auto-unattended/contract` 出口）
 
 - **BREAKING**：移除 `package.json` 的 `exports["./contract"]`，删除发布文件 `src/contract.mjs` / `src/contract.d.mts`。pi-hub 0.87.x 已退役对 `pi-auto-unattended/contract` 的加载；判活/回收派生只经 `pi-auto-core/contract`（`AUTO_API_VERSION=4`，纯 Node、可 require、fail-open 不变）。

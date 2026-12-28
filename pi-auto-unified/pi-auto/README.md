@@ -1,4 +1,4 @@
-# pi-auto：会话内的无人值守助手（2.0 单元化版）
+# pi-auto：会话内的无人值守助手
 
 **不拉起会话、不用 tmux、没有守护进程、也不绕文件信箱。** 会话由你自己开（终端 / 任何启动器），
 这个包只驱动**它所在的那个会话**：上下文到线提醒交接、会话内计时器、
@@ -6,8 +6,8 @@
 idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `auto_timer` / `auto_bg` / `session_handoff`）。
 叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**「拉起会话」不在本包**：那是**启动方**的事（例如外部 hub 项目的 `pi-hub boot`，会话清单与定时器
-由启动方自己配置，本包不假设它们的文件名与位置）。
+**开机自启不依赖 Hub。** [下载独立启动器与配置示例](https://github.com/xiaquwan1001/pi-plugins-src/releases/tag/pi-auto-unattended%408.0.1)，由 systemd 用户服务按目录拉起 Pi TUI。
+启动器单独安装；只安装插件不会启用服务或改变手开会话的默认值。
 **拉起之后的那一句由 [`pi-auto-boot`](../pi-auto-boot/) 的实现提供（薄入口 `extensions/pi-auto-boot.ts` 已并入本包，用户只需配置 `pi-auto-unattended`）**（开机简报）：启动方拉起时给子进程
 `PI_BOOT=1`（兼容 `PI_HUB_BOOT=1`），由它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md` 与
 `.pi/boot/pointers` 拼成一条首轮消息投进本会话（只投一次）。本包只保留开机会话的干完播报（`boot-done`）等会话内编排。
@@ -51,7 +51,7 @@ src/
 
 ## 最简 loop（续轮）
 
-开机按目录启动参见[独立用户服务](../autostart/README.md)。目录清单只由启动器读取；手开的 Pi 不会因为同目录而自动续轮。
+[独立用户服务](https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-auto-unified/autostart#readme) 只给它拉起的进程开启 loop；同目录手开 Pi 不受影响。
 
 开关开着（`auto_switch on`，keepAlive）且这一轮正常干完（`completed`）、**没有等待件**（计时器/后台命令）、
 **未到交接线**时，`settle` 在 `agent_before_settle` 边界往 event.entries 追加一条 `custom_message` 续轮草稿
