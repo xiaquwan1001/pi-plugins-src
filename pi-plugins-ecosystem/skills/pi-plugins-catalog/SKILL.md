@@ -19,12 +19,13 @@ description: 本机 pi 插件生态（pi-plugins 家族）的全貌入口：谁�
 | 体检：路径失效 / 依赖不在 | `pi-ecosystem doctor`（有 fail 时 exit 1） |
 | 给脚本用 | `pi-ecosystem json` |
 
-## 三层结构（稳定，不随版本变）
+## 目录分层
 
 - **core**：无外部服务依赖，装完即生效。
 - **optional**：要先有外部东西或项目配置才有意义（如 pi-peer-agent 要 reachable pi-hub）。
 - **lib**：依赖库（如 `pi-plugin-kit`、`pi-auto-core`、`pi-bash-guard` 等），npm 会随消费包带下来，**不要手装**
   （手装会造出第二份副本，触发双载）。
+- **entry** 是目录入口，**retired** 是兼容记录；退役项不补装，仍声明时 doctor 会提示。
 - 已拆出的仓（wechat-gateway-cli / mcp-stdio-server / web-search-core / pi-hub-client / 废弃的 pi-hub-status）不在本 catalog。
 
 具体成员与 tier 以 `pi-ecosystem list` / `catalog.json` 现查为准，本文不写死清单。

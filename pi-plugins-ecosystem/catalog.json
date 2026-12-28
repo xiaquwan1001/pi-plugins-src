@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
   "updated": "2026-12-28",
-  "note": "SSOT of this file is registry.tsv in the monorepo; versions are not recorded here (git / npm view / pi list).",
+  "note": "Curated catalog checked against workspaces, package manifests and registry lifecycle. Versions live in git / npm view / pi list.",
   "packages": [
     {
       "dir": "pi-plugins-ecosystem",
@@ -10,6 +10,7 @@
       "kind": "entry",
       "tier": "entry",
       "loadsAs": [
+        "cli",
         "command",
         "skill"
       ],
@@ -108,7 +109,7 @@
         "extension",
         "tools"
       ],
-      "summary": "Unattended session helpers: auto_switch/night plus bundled boot-brief and hub-lease entries; timer, bg stay separate packages; read-only liveness contract (AUTO_API_VERSION=3).",
+      "summary": "Unattended session helpers: auto_switch plus bundled boot-brief and hub-lease entries; timer and bg stay separate packages.",
       "requires": [
         "pi-auto-boot",
         "pi-auto-core",
@@ -125,7 +126,7 @@
       "loadsAs": [
         "lib"
       ],
-      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (AUTO_API_VERSION=3), process-local ports and waiting-change listener multicast.",
+      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (pi-auto-core/contract), process-local ports and waiting-change listener multicast.",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -198,6 +199,7 @@
       "tier": "core",
       "loadsAs": [
         "extension",
+        "skill",
         "tools"
       ],
       "summary": "session_handoff: write a self-contained brief, start a fresh session and hand the work over without a human.",
@@ -303,13 +305,13 @@
       "dir": "pi-reload-queue",
       "npm": "pi-reload-queue",
       "kind": "plugin",
-      "tier": "core",
+      "tier": "retired",
       "loadsAs": [
         "extension",
         "command",
         "tools"
       ],
-      "summary": "Queue /reload while a run is busy (uses /reload-later, ctrl+shift+r, deferred reload_runtime tool); no stale idle nudge after reload.",
+      "summary": "Retired: legacy /reload queue kept for compatibility only. Do not enable on new deployments.",
       "requires": [
         "pi-plugin-kit",
         "pi-session-inject"
@@ -337,6 +339,7 @@
       "loadsAs": [
         "extension",
         "tools",
+        "cli",
         "mcp"
       ],
       "summary": "Thin pi adapter for web search and fetch over several backends (core: web-search-core); same MCP server surface.",

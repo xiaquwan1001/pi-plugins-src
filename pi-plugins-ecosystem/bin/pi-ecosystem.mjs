@@ -12,9 +12,9 @@
  * Exit codes: 0 ok, 1 doctor found a failure, 2 usage error.
  */
 import { execFileSync } from "node:child_process";
+import path from "node:path";
 
 import { findEntry, installSpec, loadCatalog } from "../src/catalog.mjs";
-import { installedPackages } from "../src/settings.mjs";
 import {
 	addCommands,
 	doctorReport,
@@ -30,9 +30,9 @@ function usage() {
 		"",
 		"usage: pi-ecosystem <list|status|add|doctor|json> [options]",
 		"",
-		"  list                 all packages: version, tier, install state, one-liner",
+		"  list                 all packages: tier, declaration state, one-liner",
 		"  status               installed vs missing (same as the /ecosystem command)",
-		"  add [names...]       print `pi install npm:<pkg>@<version>` lines for names,",
+		"  add [names...]       print `pi install npm:<pkg>` lines for names,",
 		"                       or for --tier core|optional (default: core + optional)",
 		"  doctor               check local paths, required libs",
 		"  json                 machine-readable status",
@@ -40,7 +40,8 @@ function usage() {
 		"options:",
 		"  --agent-dir <dir>    agent dir to read (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)",
 		"  --cwd <dir>          project dir whose .pi/settings.json is read too",
-		"  --tier <t>           core | optional | lib",
+		"  --all                only missing core and optional packages",
+		"  --tier <t>           core | optional",
 		"  --run                actually run the printed install commands",
 		"  --json               JSON output for list/status/doctor",
 	].join("\n");
@@ -97,7 +98,11 @@ function main(argv) {
 			return doctor.counts.fail > 0 ? 1 : 0;
 		}
 		case "add": {
-			const selection = opts.names.includes("--all") ? selectAll(catalog) : selectNames(catalog, opts.names, opts.tier);
+			const all = opts.names.includes("--all");
+			if (all && (opts.names.length !== 1 || opts.tier)) throw new Error("use --all without names or --tier");
+			const selection = all
+				? report.missing.map(({ entry }) => commandFor(entry))
+				: selectNames(catalog, opts.names, opts.tier);
 			if (selection.length === 0) {
 				process.stderr.write(`nothing selected; pass package names or --tier core|optional\n`);
 				return 2;
@@ -105,7 +110,10 @@ function main(argv) {
 			for (const run of selection) {
 				process.stdout.write(`${run.command.join(" ")}\n`);
 				if (opts.run) {
-					execFileSync(run.command[0], run.command.slice(1), { stdio: "inherit" });
+					execFileSync(run.command[0], run.command.slice(1), {
+						stdio: "inherit", cwd: opts.cwd,
+						env: { ...process.env, PI_CODING_AGENT_DIR: path.resolve(report.agentDir) },
+					});
 				}
 			}
 			if (!opts.run) {
@@ -120,22 +128,18 @@ function main(argv) {
 	}
 }
 
-function selectAll(catalog) {
-	const declared = new Set(
-		installedPackages({ agentDir: process.env.PI_CODING_AGENT_DIR }).packages.map((p) => p.name),
-	);
-	return addCommands(catalog).filter((run) => !declared.has(run.npm));
+function commandFor(entry) {
+	if (entry.tier === "retired") throw new Error(`${entry.npm} is retired; do not enable it`);
+	if (entry.kind === "lib") throw new Error(`${entry.npm} is dependency-only; installing it by hand is not needed`);
+	return { npm: entry.npm, command: ["pi", "install", installSpec(entry)] };
 }
 
 function selectNames(catalog, names, tier) {
-	if (names.length === 0) return addCommands(catalog, { tier: tier ?? undefined }).filter(() => true);
+	if (names.length === 0) return addCommands(catalog, { tier });
 	return names.map((name) => {
 		const entry = findEntry(catalog, name);
 		if (!entry) throw new Error(`unknown package: ${name} (run: pi-ecosystem list)`);
-		if (entry.kind === "lib") {
-			throw new Error(`${entry.npm} is dependency-only; installing it by hand is not needed`);
-		}
-		return { npm: entry.npm, command: ["pi", "install", installSpec(entry)] };
+		return commandFor(entry);
 	});
 }
 
@@ -146,7 +150,7 @@ function jsonStatus(report) {
 		installed: report.installed.map((i) => ({
 			npm: i.entry.npm,
 			version: i.version,
-			catalogVersion: i.entry.version,
+			tier: i.entry.tier,
 			source: i.installed.source,
 			scope: i.installed.scope,
 		})),

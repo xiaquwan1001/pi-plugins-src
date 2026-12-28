@@ -81,7 +81,7 @@ export function resolveSource(source, baseDir, exists = fs.existsSync, env = pro
  * Later declarations win on identity collisions, matching pi's project-overrides-personal rule.
  */
 export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), env = process.env } = {}) {
-	const dir = dirOverride ?? agentDir(env);
+	const dir = agentDir(env, dirOverride);
 	const personal = readSettings(path.join(dir, "settings.json"));
 	const project = readSettings(path.join(cwd, ".pi", "settings.json"));
 	const out = new Map();
@@ -92,6 +92,8 @@ export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), 
 		const baseDir = path.dirname(settings.file);
 		for (const decl of settings.packages) {
 			const resolved = resolveSource(decl.source, baseDir, fs.existsSync, env);
+			// Project npm installs live under <cwd>/.pi/npm, not the personal agent dir.
+			if (resolved.kind === "npm") resolved.path = path.resolve(baseDir, "npm", "node_modules", resolved.name);
 			out.set(`${resolved.kind}:${resolved.name}`, { ...resolved, scope, filter: decl.filter });
 		}
 	}

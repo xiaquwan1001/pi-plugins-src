@@ -39,7 +39,7 @@ test("statusReport separates installed, missing, dependency-only and foreign pac
 	assert.ok(report.missing.some((m) => m.entry.npm === "pi-agent-handoff"));
 	assert.deepEqual(
 		report.libs.map((l) => l.entry.npm).sort(),
-		["pi-auto-boot", "pi-auto-core", "pi-auto-lease", "pi-bash-guard", "pi-notify-core", "pi-plugin-kit", "pi-plugins-ecosystem", "pi-presence-contract", "pi-session-inject", "pi-session-jsonl", "pi-session-registry", "pi-source-gate"],
+		["pi-auto-boot", "pi-auto-core", "pi-auto-lease", "pi-bash-guard", "pi-notify-core", "pi-plugin-kit", "pi-presence-contract", "pi-session-inject", "pi-session-jsonl", "pi-session-registry", "pi-source-gate"],
 	);
 	assert.deepEqual(
 		report.others.map((o) => o.name),
@@ -82,6 +82,42 @@ test("doctor fails a declared local path that does not exist (versions are not c
 	const doctor = doctorReport(report, { exists: () => false });
 	assert.equal(doctor.counts.fail, 1);
 	assert.equal(doctor.checks.some((c) => /!= catalog/.test(c.message)), false, "不拿本地 catalog 版本比已装版本");
+});
+
+test("doctor checks actual nested and hoisted dependencies, not the catalog or a different scope", (t) => {
+	const { root, agent, cwd } = fixture(["npm:pi-mailbox", "npm:pi-plugin-kit"], ["npm:pi-mailbox"]);
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const personal = path.join(agent, "npm", "node_modules");
+	const project = path.join(cwd, ".pi", "npm", "node_modules");
+	const writePackage = (dir, name) => {
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version: "1.0.0", exports: {} }));
+	};
+	writePackage(path.join(personal, "pi-plugin-kit"), "pi-plugin-kit");
+	writePackage(path.join(personal, "pi-mailbox"), "pi-mailbox");
+	const report = () => statusReport(catalog, { agentDir: agent, cwd });
+	const checks = () => doctorReport(report()).checks.filter((c) => c.subject === "pi-mailbox");
+	assert.equal(report().installed.find((i) => i.entry.npm === "pi-mailbox").version, null);
+	assert.deepEqual(checks().map((c) => c.level), ["warn"]);
+	const consumer = path.join(project, "pi-mailbox");
+	writePackage(consumer, "pi-mailbox");
+	writePackage(path.join(project, "pi-auto-core"), "pi-auto-core");
+	writePackage(path.join(consumer, "node_modules", "pi-session-inject"), "pi-session-inject");
+	writePackage(path.join(project, "pi-presence-contract"), "wrong-name");
+	const byDep = (name) => checks().find((c) => c.message.includes(name))?.level;
+	assert.equal(byDep("pi-auto-core"), "ok");
+	assert.equal(byDep("pi-session-inject"), "ok");
+	assert.equal(byDep("pi-plugin-kit"), "warn");
+	assert.equal(byDep("pi-presence-contract"), "warn");
+});
+
+test("retired declarations are visible and warned, never counted or recommended", (t) => {
+	const { root, agent, cwd } = fixture(["npm:pi-reload-queue"]);
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const report = statusReport(catalog, { agentDir: agent, cwd });
+	assert.ok(!report.missing.some(({ entry }) => entry.tier === "retired"));
+	assert.match(formatStatus(report), /0\/\d+ installable.*\n[\s\S]*retired but still declared: pi-reload-queue/);
+	assert.ok(doctorReport(report).checks.some((c) => c.level === "warn" && c.message.includes("retired")));
 });
 
 test("doctor reports empty settings as skip and counts match checks", () => {

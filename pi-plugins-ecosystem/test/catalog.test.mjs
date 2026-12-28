@@ -33,10 +33,17 @@ test("every installable package is either core or optional and has a unique npm 
 		assert.ok(!names.has(p.npm), `duplicate npm name ${p.npm}`);
 		names.add(p.npm);
 		if (p.kind === "lib") continue;
-		if (p.kind === "entry") continue;
+		if (p.kind === "entry" || p.tier === "retired") continue;
 		assert.ok(["core", "optional"].includes(p.tier), `${p.npm} tier ${p.tier}`);
 		assert.equal("version" in p, false, `${p.npm} must not record a version`);
 	}
+});
+
+test("retired entries stay discoverable but never become install targets", () => {
+	const retired = findEntry(catalog, "pi-reload-queue");
+	assert.equal(retired.tier, "retired");
+	assert.ok(!installable(catalog).includes(retired));
+	assert.deepEqual(installable(catalog, ["retired"]), []);
 });
 
 test("catalogChecks rejects bad shapes instead of passing them", () => {

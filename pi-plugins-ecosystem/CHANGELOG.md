@@ -1,9 +1,21 @@
-## 0.3.47 — 2026-12-27（catalog 移除已吸收进 hub 的 pi-hub-live-relay）
+## 0.3.50 — 2026-12-28（分层/退役区分 + doctor 按消费位核对依赖）
+
+- catalog 新增 `retired` tier：`pi-reload-queue` 标为退役（`loadsAs`/`requires` 保留供检索）。`list`/`status` 单列 entry 与 retired；退役项不计入缺失、不推荐安装；`add` 对退役名、`--tier retired` 与 `--all` 均拒绝，仍被声明时 `doctor` 报 warn、`status` 提示。
+- `doctor` 改成从消费包所在位置（`findPackageJSON`，含嵌套与提升）核对 in-family 依赖清单，不再凭 catalog 或版本文字判断；项目 npm 树（`<cwd>/.pi/npm`）与个人 agentDir 分开定位；manifest 缺失/损坏/名字不符报 fail；无安装路径的（git/glob）报 skip；未命中托管 npm 树只 warn（不查遗留全局安装）。
+- `add --all` 改按所选 `--agent-dir`/`--cwd` 的已声明包求缺，且禁用 `--all` 与名字/`--tier` 混用；`--run` 显式透传 `cwd` 与 `PI_CODING_AGENT_DIR`。`json` 状态用 `tier` 取代已删除的 catalog 版本字段。
+- 仓内对拍门（`scripts/check-catalog.mjs`）新增 registry 退役状态与 catalog tier 的一致性检查，以及 `loadsAs` 的 cli/skill 标签与清单 bin/pi.skills 对拍；README/SKILL 同步分层口径，移除写死数量。
+- 新增退役/依赖清单/`--all` 作用域/CLI 用例；用例 23 → 27。
+
+## 0.3.49 — 2026-12-28（catalog 收录 pi-astra-guard + context-meter requires pi-session-jsonl）
+
+- `catalog.json` 收录 `pi-astra-guard`（plugin/core/extension+skill，requires `pi-session-inject`/`pi-session-jsonl`），`context-meter` 的 requires 补 `pi-session-jsonl`；无 CLI/库行为变化。
 
 ## 0.3.48 — 2026-12-28（catalog 收录 pi-presence-contract / pi-session-jsonl + 内部依赖改宽松范围）
 
 - `catalog.json` 收录新拆出的 `pi-presence-contract` / `pi-session-jsonl`，消费方 `requires` 同步补上新依赖名（`pi-mailbox` / `pi-session-registry` / `pi-session-integrity`；仍不记版本）。
 - 内部依赖 `pi-plugin-kit` 范围由 `^0.6.7` 改为 `>=0.6.7`；无代码/行为变化，用例数不变。
+
+## 0.3.47 — 2026-12-27（catalog 移除已吸收进 hub 的 pi-hub-live-relay）
 
 - `pi-hub-live-relay` 已吸收并入 `pi-hub-server/packages/live-relay/`（D24），本仓 workspace/registry/catalog 同步移除该包（28 个 workspace 包）。
 - 跨仓 `contract-check` 的 C36/C37（attach-relay 本地协议 + hub fixture 对拍）随包迁出退役；当前 C1–C39（共 37 条实跑，C30/C31/C36/C37 历史空号）其余断言不变。

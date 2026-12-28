@@ -6,7 +6,9 @@
  * is the CLI's explicit `--run` choice.
  */
 import fs from "node:fs";
+import { findPackageJSON } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { installSpec, installable } from "./catalog.mjs";
 import { installedPackages } from "./settings.mjs";
@@ -30,9 +32,7 @@ export function statusReport(catalog, options = {}) {
 			byName.delete(entry.dir);
 		} else if (entry.kind === "lib") {
 			libs.push({ entry });
-		} else if (entry.kind === "entry") {
-			libs.push({ entry });
-		} else {
+		} else if (entry.kind !== "entry" && entry.tier !== "retired") {
 			missing.push({ entry });
 		}
 	}
@@ -52,7 +52,7 @@ export function installedVersion(hit, agentDir) {
 	if (hit.version) return hit.version;
 	const candidates = [];
 	if (hit.path) candidates.push(hit.path);
-	if (agentDir && hit.kind === "npm") candidates.push(path.join(agentDir, "npm", "node_modules", hit.name));
+	else if (agentDir && hit.kind === "npm") candidates.push(path.join(agentDir, "npm", "node_modules", hit.name));
 	for (const dir of candidates) {
 		try {
 			const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
@@ -68,12 +68,13 @@ const pad = (s, n) => (String(s).length >= n ? String(s) : String(s) + " ".repea
 
 /** Human table of every package in the catalog. */
 export function formatList(report) {
-	const { catalog, installed, missing, libs } = report;
+	const { catalog, installed, libs } = report;
 	const lines = [];
 	const count = (tier) => catalog.packages.filter((p) => p.tier === tier).length;
 	lines.push(
 		`pi-plugins ecosystem — ${catalog.packages.length} packages: ` +
-			`${count("core")} core, ${count("optional")} optional, ${count("lib")} dependency-only.`,
+			`${count("core")} core, ${count("optional")} optional, ${count("lib")} dependency-only, ` +
+			`${count("entry")} entry, ${count("retired")} retired.`,
 	);
 	lines.push("");
 	lines.push(`${pad("package", 26)}${pad("tier", 10)}${pad("state", 14)}what it does`);
@@ -98,15 +99,17 @@ export function formatList(report) {
 /** Short "installed vs missing" view, the one `/ecosystem` shows. */
 export function formatStatus(report) {
 	const { catalog, installed, missing, others, settingsFiles } = report;
-	const total = catalog.packages.filter((p) => p.kind !== "lib" && p.kind !== "entry").length;
-	const have = installed.filter((i) => i.entry.kind !== "lib" && i.entry.kind !== "entry").length;
+	const total = installable(catalog, ["core", "optional"]).length;
+	const have = total - missing.length;
 	const lines = [];
 	lines.push(`pi-plugins ecosystem: ${have}/${total} installable packages declared`);
 	const coreMissing = missing.filter((m) => m.entry.tier === "core").map((m) => m.entry.npm);
 	const optionalMissing = missing.filter((m) => m.entry.tier === "optional").map((m) => m.entry.npm);
 	if (coreMissing.length > 0) lines.push(`core not installed: ${coreMissing.join(", ")}`);
-	if (optionalMissing.length > 0) lines.push(`optional (needs a service): ${optionalMissing.join(", ")}`);
-	if (coreMissing.length === 0 && optionalMissing.length === 0) lines.push("every package in the catalog is declared");
+	if (optionalMissing.length > 0) lines.push(`optional not installed: ${optionalMissing.join(", ")}`);
+	if (coreMissing.length === 0 && optionalMissing.length === 0) lines.push("every installable package is declared");
+	const retired = installed.filter((i) => i.entry.tier === "retired").map((i) => i.entry.npm);
+	if (retired.length) lines.push(`retired but still declared: ${retired.join(", ")}`);
 	if (others.length > 0) lines.push(`other packages in settings: ${others.map((o) => o.name).join(", ")}`);
 	lines.push(
 		settingsFiles.length > 0
@@ -117,6 +120,25 @@ export function formatStatus(report) {
 	return lines.join("\n");
 }
 
+// Check manifests from the consumer, not from this CLI. Node follows nested and
+// hoisted packages, including packages that do not export ./package.json. Never import code.
+function hasManifest(file, name) {
+	try {
+		return JSON.parse(fs.readFileSync(file, "utf8"))?.name === name;
+	} catch {
+		return false;
+	}
+}
+
+function dependencyPresent(dir, name) {
+	try {
+		const base = pathToFileURL(path.join(fs.realpathSync(dir), "package.json"));
+		return hasManifest(findPackageJSON(name, base), name);
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Doctor: check the things that actually break on another machine — a declared local path that
  * no longer exists, a required lib that is not next to the package. Unknown is reported as skip,
@@ -125,29 +147,25 @@ export function formatStatus(report) {
 export function doctorReport(report, { exists = fs.existsSync } = {}) {
 	const checks = [];
 	const level = (lvl, subject, message) => checks.push({ level: lvl, subject, message });
-	for (const { entry, installed, version } of report.installed) {
-		if (installed.kind === "local") {
-			if (!exists(installed.path)) {
-				level("fail", entry.npm, `declared local path does not exist: ${installed.path}`);
-			} else {
-				level("ok", entry.npm, `local package at ${installed.path}`);
-			}
-		} else {
-			level("ok", entry.npm, `${installed.kind} source ${installed.source}`);
+	for (const { entry, installed } of report.installed) {
+		if (entry.tier === "retired") level("warn", entry.npm, "retired package still declared");
+		if (!installed.path) {
+			level("skip", entry.npm, `cannot verify dependencies of a ${installed.kind} source without an install path`);
+			continue;
 		}
-		// 版本不落 catalog：已装版本只看 `pi list`（原生），doctor 不再拿本地文字比版本。
+		if (!exists(installed.path)) {
+			if (installed.kind === "local") level("fail", entry.npm, `declared local path does not exist: ${installed.path}`);
+			else level("warn", entry.npm, "not found in the managed npm tree; legacy global installs not checked");
+			continue;
+		}
+		if (!hasManifest(path.join(installed.path, "package.json"), entry.npm)) {
+			level("fail", entry.npm, "missing, unreadable or mismatched package.json");
+			continue;
+		}
+		level("ok", entry.npm, `verified ${installed.kind} package manifest`);
 		for (const dep of entry.requires) {
-			const declared = report.installed.some((i) => i.entry.npm === dep) || report.libs.some((l) => l.entry.npm === dep);
-			if (declared) {
-				level("ok", entry.npm, `dependency ${dep} is in the catalog`);
-				continue;
-			}
-			const nextTo = installed.path ? path.join(installed.path, "node_modules", dep) : null;
-			if (nextTo && exists(nextTo)) {
-				level("ok", entry.npm, `dependency ${dep} resolves next to the package`);
-			} else {
-				level("warn", entry.npm, `dependency ${dep} is neither declared nor resolvable next to the package`);
-			}
+			if (dependencyPresent(installed.path, dep)) level("ok", entry.npm, `dependency ${dep} found`);
+			else level("warn", entry.npm, `dependency ${dep} not found from the package`);
 		}
 	}
 	for (const { entry } of report.missing.filter((m) => m.entry.tier === "core")) {

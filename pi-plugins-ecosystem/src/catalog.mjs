@@ -1,9 +1,9 @@
 /**
  * catalog —— the package catalog shipped with this entry package.
  *
- * The catalog is data, not logic: `catalog.json` is generated from the monorepo's
- * `registry.tsv` (`scripts/check-catalog.mjs --write`) and `--check` fails when the two
- * drift. Versions are deliberately not recorded here (only git history / `npm view` /
+ * The catalog is curated. The monorepo checks package identity, dependencies and
+ * retirement against its manifests and registry with `scripts/check-catalog.mjs`.
+ * Versions are deliberately not recorded here (only git history / `npm view` /
  * `pi list` know them). Everything here is pure and offline so the CLI, the extension
  * and the tests share one reading of the same file.
  */
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 export const CATALOG_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "catalog.json");
 
 export const KINDS = ["entry", "plugin", "tool", "lib"];
-export const TIERS = ["entry", "core", "optional", "lib"];
+export const TIERS = ["entry", "core", "optional", "lib", "retired"];
 
 /** Read and parse the catalog. A missing or broken file is an error, never an empty catalog. */
 export function loadCatalog(file = CATALOG_PATH) {
@@ -58,11 +58,12 @@ export function catalogChecks(catalog) {
 		dirs.add(p.dir);
 	}
 	for (const [i, p] of catalog.packages.entries()) {
-		for (const dep of p.requires ?? []) {
+		if (!Array.isArray(p?.requires)) continue;
+		for (const dep of p.requires) {
 			if (!npmNames.has(dep)) problems.push(`packages[${i}].requires names an unknown package: ${dep}`);
 		}
 	}
-	const entry = catalog.packages.find((p) => p.npm === catalog.entryPackage);
+	const entry = catalog.packages.find((p) => p?.npm === catalog.entryPackage);
 	if (!entry) problems.push(`entryPackage ${catalog.entryPackage} is not in packages`);
 	return problems;
 }
@@ -78,9 +79,9 @@ export function findEntry(catalog, name) {
 	);
 }
 
-/** Packages a user should install: plugins and tools, never libs (they arrive as dependencies). */
+/** Retired packages remain discoverable but, like internal libraries, are never install targets. */
 export function installable(catalog, tiers = TIERS) {
-	return catalog.packages.filter((p) => p.kind !== "lib" && tiers.includes(p.tier));
+	return catalog.packages.filter((p) => p.kind !== "lib" && p.tier !== "retired" && tiers.includes(p.tier));
 }
 
 /** `npm:<name>` for one entry (version is deliberately not bound). */

@@ -45,10 +45,27 @@ test("add prints pi install lines and refuses a dependency-only package", () => 
 	assert.match(unknown.stderr, /unknown package/);
 });
 
+test("add excludes retired packages by name, tier and --all; --all uses the selected settings", () => {
+	const agent = emptyAgent();
+	const other = emptyAgent();
+	fs.writeFileSync(path.join(other, "settings.json"), JSON.stringify({ packages: ["npm:pi-mailbox"] }));
+	fs.mkdirSync(path.join(other, ".pi"));
+	fs.writeFileSync(path.join(other, ".pi", "settings.json"), JSON.stringify({ packages: [{ source: "npm:pi-taskboard" }] }));
+	const all = run(["add", "--all", "--agent-dir", other, "--cwd", other], agent);
+	assert.equal(all.status, 0, all.stderr);
+	assert.doesNotMatch(all.stdout, /pi-mailbox|pi-taskboard|pi-reload-queue|pi-plugins-ecosystem/);
+	assert.match(all.stdout, /npm:pi-agent-handoff/);
+	assert.doesNotMatch(run(["add", "--tier", "core"], agent).stdout, /pi-reload-queue/);
+	const named = run(["add", "pi-mailbox", "pi-reload-queue"], agent);
+	assert.equal(named.status, 2);
+	assert.match(named.stderr, /retired/);
+	assert.equal(named.stdout, "");
+});
+
 test("doctor exits 0 on a healthy-ish machine, 1 when a declared path is gone", () => {
 	const agent = emptyAgent();
 	const healthy = run(["doctor"], agent);
-	assert.ok(healthy.status === 0 || healthy.status === 1, healthy.stderr);
+	assert.equal(healthy.status, 0, healthy.stderr);
 
 	fs.writeFileSync(
 		path.join(agent, "settings.json"),
