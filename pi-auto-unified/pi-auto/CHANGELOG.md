@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 8.1.1 — 2026-12-29
+
+- 独立的 `pi-astra-guard` 包已删除（模型策略只是 `pi-auto-unattended` 的一部分，不再单独发包）；旧配置需从 packages 中移除它，策略与 `/astra-guard` 命令、子代理回执标识保留在 Auto 内。
+- SDK 双入口加载用例从旧包迁入 `test/model-policy-sdk.test.mjs`（主入口 + `pi-auto-unattended/model-policy` 仅策略入口）；文档同步。
+
 ## 8.1.0 — 声明式模型策略（Pi ≥ 1.12）
 
 - 主入口接收 [模型策略](docs/model-policy.md)，默认匹配 Astra / Sol；保留 `/astra-guard`、`astra-quality`、旧环境变量、子代理回执与历史草稿标识。可用 `PI_AUTO_MODEL_POLICY` 指定 JSON 覆盖。

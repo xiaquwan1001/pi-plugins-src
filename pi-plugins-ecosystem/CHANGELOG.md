@@ -1,3 +1,7 @@
+## 0.3.53 — 2026-12-29
+
+- catalog 移除已删除的 `pi-astra-guard`（其策略已归 `pi-auto-unattended`，不再单独发包）；唯一剩余的 `retired` 条目为 `pi-reload-queue`。
+
 ## 0.3.52 — Auto 模型策略
 
 - `pi-astra-guard` 改为仅兼容的退役项；推荐安装 Auto 获取模型策略、命令和技能。同步 Auto 的会话解析库依赖。

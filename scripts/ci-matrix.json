@@ -28,6 +28,5 @@
   {"pkg": "pi-plugins-ecosystem", "cmd": "validate", "apt": ""},
   {"pkg": "pi-taskboard", "cmd": "validate", "apt": ""},
   {"pkg": "pi-pool-signal", "cmd": "validate", "apt": ""},
-  {"pkg": "pi-last-report", "cmd": "validate", "apt": ""},
-  {"pkg": "pi-astra-guard", "cmd": "validate", "apt": ""}
+  {"pkg": "pi-last-report", "cmd": "validate", "apt": ""}
 ]

@@ -275,8 +275,8 @@ test("CLI --json emits complete stable fields without touching the real home or 
 });
 
 test("CLI output is repeatable outside timing/machine fields", () => {
-	const first = runCli(["--plugins", "pi-last-report,pi-astra-guard", "--runs", "1", "--json"]);
-	const second = runCli(["--plugins", "pi-last-report,pi-astra-guard", "--runs", "1", "--json"]);
+	const first = runCli(["--plugins", "pi-last-report,pi-reload-queue", "--runs", "1", "--json"]);
+	const second = runCli(["--plugins", "pi-last-report,pi-reload-queue", "--runs", "1", "--json"]);
 	assert.equal(first.status, 0, first.stderr);
 	assert.equal(second.status, 0, second.stderr);
 	const a = normalizeForRepeatability(JSON.parse(first.stdout));

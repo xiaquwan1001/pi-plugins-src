@@ -1,4 +1,5 @@
 // Pi's actual loader, extension bus and settle loop. No installed settings or provider calls.
+// Two entries share one policy: pi-auto-unattended main entry and the policy-only subpath entry.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,9 +12,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 const auto = fileURLToPath(import.meta.resolve("pi-auto-unattended"));
-const legacy = fileURLToPath(new URL("../extensions/pi-astra-guard.ts", import.meta.url));
+const policyOnly = fileURLToPath(import.meta.resolve("pi-auto-unattended/model-policy"));
 
-for (const [name, paths] of Object.entries({ auto: [auto], legacy: [legacy], oldFirst: [legacy, auto], autoFirst: [auto, legacy] })) {
+for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOnly], policyFirst: [policyOnly, auto], autoFirst: [auto, policyOnly] })) {
   test(name + ": one command, one inspection path and one bounded continuation with loop on", async () => {
     const dir = mkdtempSync(join(tmpdir(), "model-policy-sdk-"));
     const previous = process.env;

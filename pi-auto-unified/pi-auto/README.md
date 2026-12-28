@@ -6,7 +6,7 @@
 idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `auto_timer` / `auto_bg` / `session_handoff`）。
 叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。受控模型即使在手动会话也检查输入、工具和请求；不走通用 loop、百分比交接和错误轻推。`/astra-guard` 查看状态。升级时移除 `pi-astra-guard` 0.4.x 及更早版本的独立加载声明。
+**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。受控模型即使在手动会话也检查输入、工具和请求；不走通用 loop、百分比交接和错误轻推。`/astra-guard` 查看状态。独立的 `pi-astra-guard` 包已删除、不再发布：旧配置请从 packages 移除它（策略与 `/astra-guard` 命令都在 Auto 里）。
 
 **开机自启不依赖 Hub。** [下载独立启动器与配置示例](https://github.com/xiaquwan1001/pi-plugins-src/releases/tag/pi-auto-unattended%408.0.1)，由 systemd 用户服务按目录拉起 Pi TUI。
 启动器单独安装；只安装插件不会启用服务或改变手开会话的默认值。

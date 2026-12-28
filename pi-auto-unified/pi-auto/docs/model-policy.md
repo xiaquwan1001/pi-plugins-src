@@ -6,7 +6,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 
 只加载 `pi-auto-unattended` ≥ 8.1.0 的主入口即可。模型策略与 [astra-quality 技能](../skills/astra-quality/SKILL.md) 随 Auto 发布。不必为请求检查打开 `/auto on`。`pi-context-readout` 只测量，`pi-agent-handoff` 提供主会话的 `session_handoff`；策略本身不派单、不执行 `resume`、不自动重放工具、不改写历史。
 
-升级前移除 `pi-astra-guard` ≤ 0.4.x 的独立加载声明（旧实现不参与去重）。0.5.0 仅转发至 `pi-auto-unattended/model-policy`，可与新版 Auto 按任意顺序加载，共用一份状态、命令与续做决策。只装兼容入口不启用 Auto 开关或技能，保留原守卫的有界续做逻辑；它和旧 Auto 共存时仍让出已启用的通用 loop。
+独立的 `pi-astra-guard` 包已删除（不再发布，它只是模型策略而不是独立产品）：旧配置若仍声明加载它，请从 packages 移除。策略只随 `pi-auto-unattended` 提供；`./model-policy` 子路径是仅策略入口（给只需请求/守卫的子代理或旧引用），与主入口按任意顺序加载时共用一份状态、命令与续做决策；只装该子路径不启用 Auto 开关或技能，保留有界续做逻辑，和 Auto 共存时让出已启用的通用 loop。
 
 - 模型规则可写 `provider/id`，也可只写 `id`。本分支有受控历史时仍提示计数并保护压缩；切换保护只在从受控模型切出时触发；**当前**输入、工具、上下文与 payload 准入不由历史激活。按当前模型 `input` 能力识别结构化图片、音频、文件等，缺失时按文本；payload 显式模型优先。Pi 在该钩子不提供物理路由的独立 provider，虚拟模型、别名和按候选变化的能力仍需网关核对。其它模型的合法图片不改动。
 - 默认沿用本机已知值的内存精确匹配，并检查明确结构、字段名、嵌套值等；低置信候选只提示，不因讨论凭据、媒体名称或测试目录断言风险或豁免。模式不是完备的凭据检测器。不要主动读取、打印或粘贴凭据，不保证修改宿主自己的输入历史、日志或旧会话。
@@ -40,7 +40,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 - 仍在执行的长任务预警时，`turn_end` 最多追加一次阶段草稿。手动会话（`keepAlive=false`）仅在已有工具结果时附上提示，不主动开启下一轮。主会话可请求单独调用 `session_handoff`，工具提交仅为 `settling`，实际换手须核查交接方审计后显式 `/astra-guard confirmed`。无工具或无权限则人工报告。没有本机证据不宣称换手成功。
 - `agent_before_settle` 在 Auto 主入口仅对 `keepAlive=true` 的主会话、有明确可执行任务证据和预算时有界续做。与通用 loop 开关无关，禁用这类续做可设 `maxAutoContinue: 0`。主 UI 可在当前任务运行中显式标记 `/astra-guard pending`（有未完成工作）、`verify`（缺可执行验证）、`progress`（已获新实质进展）、`waiting`（等待）、`done`（完成）。命令不发请求，不生成任务。集成方也可提供 `custom` 类型、`customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}`，或 `verification: "pending"`。后续必须有更大的非负整数 `progress`，单个工具结果不是进展。完成、取消、拒绝、等待、已有续轮、交接、缺真人反馈或仅计数偏低均不足以要求续做。新 user 消息清掉旧待办依据，不能将扩展注入或来源不明的 user 计作真人验收。
 - 兼容历史 `pi-astra-guard:continue` 和 `pi-astra-guard:handoff` 草稿。已有续轮提议、同边界任务更新、上下文修复或待处理消息时让出，不覆盖其他扩展的决定。
-- 用户输入启动新一轮时，策略在首条模型请求前把 `steerOnUserInput` 文本作为一条 `deliverAs: "steer"` 的用户消息排进队列（内置文本：“请注意自己的工具调用轮数和上下文长度，以免中断在任务途中”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
+- 用户输入启动新一轮时，策略在首条模型请求前把 `steerOnUserInput` 文本作为一条 `deliverAs: "steer"` 的用户消息排进队列（内置文本：“请注意自己的工具调用轮数和上下文长度，以免中断在任务途中”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。打印模式（`pi -p`）、子代理仅策略入口、handoff 新会话 kickoff、mailbox/hub 空闲 prompt 都走这条路径；会话忙时以 steer/followUp 插进当前 run 的消息不会注入。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
 
 ## 配置与离线验证
 
@@ -70,4 +70,4 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 | `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩保护、凭据检查、重复派发拦截、请求工具交接；风险分支仍拒绝摘要 |
 | `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
 
-在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs pi-astra-guard/test/compat.test.mjs`。覆盖策略、结算和 Pi SDK 单装及双入口加载；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。
+在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖策略、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。

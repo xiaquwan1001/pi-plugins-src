@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-28",
+  "updated": "2026-12-29",
   "note": "Curated catalog checked against workspaces, package manifests and registry lifecycle. Versions live in git / npm view / pi list.",
   "packages": [
     {
@@ -439,20 +439,6 @@
       "requires": [
         "pi-plugin-kit",
         "pi-session-jsonl"
-      ]
-    },
-    {
-      "dir": "pi-astra-guard",
-      "npm": "pi-astra-guard",
-      "kind": "plugin",
-      "tier": "retired",
-      "loadsAs": [
-        "extension",
-        "command"
-      ],
-      "summary": "Retired: compatibility entry for the model policy in pi-auto-unattended. Configure Auto instead.",
-      "requires": [
-        "pi-auto-unattended"
       ]
     }
   ]
