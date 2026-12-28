@@ -2,15 +2,14 @@
 /**
  * check-catalog —— `pi-plugins-ecosystem/catalog.json` 与各包 `package.json` 的对拍门。
  *
- * 为什么需要这条腿：catalog.json 是**随包发布**的数据（外面的人靠它看全貌），它的版本号、
- * npm 名、依赖关系每发一次版就会漂；漂了不会让任何用例变红，只会让别人的 `pi-ecosystem status`
- * 说谎（提示「缺」一个其实已经装的版本、或指到不存在的 npm 名）。所以在这里一次性判：
+ * catalog.json 随包发布，既决定 status 的缺项，也决定 add 的安装目标。离线检查：
  *
  *   a. 双向全集：根 package.json 的 workspaces ↔ catalog.packages 的 dir，双向差集必须为空
  *   b. 身份一致：catalog.npm == 该目录 package.json 的 name（不记录/校验 version）
  *   c. 依赖一致：catalog.requires ↔ 该包 package.json 的 dependencies 中属于本 catalog 的那部分（双向）
  *   d. 结构合法：直接复用包内 `src/catalog.mjs` 的 catalogChecks（不写第二份校验）
  *   e. 文案可用：summary 非空且 ≤ 240 字符（画廊/列表都按一行展示）
+ *   f. registry.tsv 的退役状态与 catalog 一致；cli/skill 标签与清单一致
  *
  * 退出码（与本仓三态同口径）：0 全过 / 1 有漂移 / 77 前置不成立（不是 monorepo 检出）/ 2 用法错误
  * 用法：node scripts/check-catalog.mjs [--check|--write|--help]
@@ -24,6 +23,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CATALOG_DIR = join(ROOT, "pi-plugins-ecosystem");
 const CATALOG_PATH = join(CATALOG_DIR, "catalog.json");
 const ROOT_PKG = join(ROOT, "package.json");
+const REGISTRY = join(ROOT, "registry.tsv");
 
 function usage() {
 	return [
@@ -79,10 +79,14 @@ async function main(argv) {
 		return 0;
 	}
 
+	if (!existsSync(REGISTRY)) {
+		process.stdout.write("SKIP 缺 registry.tsv，无法核对退役状态\n");
+		return 77;
+	}
 	const problems = await check(rootPkg, catalog);
 	if (problems.length > 0) {
 		for (const p of problems) process.stderr.write(`DRIFT ${p}\n`);
-		process.stderr.write(`FAIL ${problems.length} 处漂移（catalog.json ↔ package.json）；修：node scripts/check-catalog.mjs --write 后再看 summary/requires\n`);
+		process.stderr.write(`FAIL ${problems.length} 处漂移；--write 只修 npm 名和遗留版本字段，其余须手工核对\n`);
 		return 1;
 	}
 	process.stdout.write(`PASS catalog 与 ${(catalog.packages ?? []).length} 个 workspace 包一致\n`);
@@ -109,9 +113,21 @@ async function check(rootPkg, catalog) {
 	} catch (error) {
 		problems.push(`结构：包内 catalogChecks 跑不起来（${error.message}）`);
 	}
+	if (problems.length) return problems;
 	const workspaces = Array.isArray(rootPkg.workspaces) ? rootPkg.workspaces : [];
 	const entries = Array.isArray(catalog.packages) ? catalog.packages : [];
 
+	// 按完整 workspace 后缀匹配，不访问登记的物理路径；支持异地 checkout、嵌套目录及 npm 别名。
+	const registry = new Map();
+	const rows = readFileSync(REGISTRY, "utf8").split(/\r?\n/);
+	for (const line of rows) {
+		if (!line.trim() || line.trimStart().startsWith("#")) continue;
+		const [, , location, , , , lifecycle] = line.split("\t").map((s) => s.trim());
+		const dir = workspaces.find((w) => location === w || location?.endsWith(`/${w}`));
+		if (!dir) continue; // registry 也收录独立仓
+		if (registry.has(dir)) problems.push(`${dir}: registry 重复登记`);
+		registry.set(dir, lifecycle);
+	}
 
 	// a. 双向全集
 	const catalogDirs = new Set(entries.map((e) => e.dir));
@@ -126,6 +142,13 @@ async function check(rootPkg, catalog) {
 		if (!manifest) {
 			problems.push(`${entry.dir}: package.json 缺失或不可解析`);
 			continue;
+		}
+		const lifecycle = registry.get(entry.dir);
+		if (lifecycle !== (entry.tier === "retired" ? "退役" : "活跃")) {
+			problems.push(`${entry.dir}: registry lifecycle=${lifecycle ?? "缺失"} 与 tier=${entry.tier} 不一致`);
+		}
+		for (const [tag, present] of [["cli", manifest.bin], ["skill", manifest.pi?.skills?.length]]) {
+			if (Boolean(present) !== entry.loadsAs.includes(tag)) problems.push(`${entry.dir}: loadsAs 的 ${tag} 与清单不一致`);
 		}
 		if (manifest.private === true) problems.push(`${entry.dir}: 是 private 包，不能进 catalog`);
 		if (entry.npm !== manifest.name) problems.push(`${entry.dir}: catalog npm=${entry.npm} != package.json name=${manifest.name}`);

@@ -4,18 +4,18 @@
 
 ## 生态全貌：先装 `pi-plugins-ecosystem`
 
-本仓一共 **30 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
+以 [catalog.json](pi-plugins-ecosystem/catalog.json) 查看分层和依赖，以 [registry.tsv](registry.tsv) 查看本机路径与生命周期。数量不手抄，目录检查会核对 workspace、清单和退役状态。
 
 ```bash
-pi install npm:pi-plugins-ecosystem
-pi-ecosystem list     # 全部包：版本 / 分层 / 装没装 / 一句话
-pi-ecosystem status   # 本机装了哪些、还缺哪些（会话内 = /ecosystem）
-pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
+# 在本仓根目录（已装 workspace 依赖）直接跑，无需全局安装
+node pi-plugins-ecosystem/bin/pi-ecosystem.mjs list       # 分层、是否声明；版本看 pi list
+node pi-plugins-ecosystem/bin/pi-ecosystem.mjs doctor     # 检查包与依赖清单
+node pi-plugins-ecosystem/bin/pi-ecosystem.mjs add --all # 只预览缺少的插件，不执行
+python3 bin/pi-plugins doctor --offline                  # 本机接线，不调用模型
+node scripts/check-catalog.mjs --check                   # 核对仓内目录
 ```
 
-- **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`、`pi-pool-signal`、`pi-bash-timeout-guard`、`pi-sudo-gate`
-- **可选（要先有外部服务）**：`pi-project-rules`、`pi-peer-agent`、`pi-taskboard`、`pi-last-report`
-- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-source-gate`、`pi-notify-core`、`pi-presence-contract`、`pi-session-jsonl`、`pi-auto-core`、`pi-auto-lease`、`pi-auto-boot`、`pi-bash-guard`、`pi-session-registry`、`pi-plugin-kit`
+其他机器可用 `pi install npm:pi-plugins-ecosystem`，随后用 `/ecosystem` 看声明状态。`core` 是基础插件，`optional` 按场景启用，`lib` 随依赖安装，`entry` 是目录入口，`retired` 只保留兼容记录。`add` 只有加 `--run` 才会安装。
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
 
@@ -45,7 +45,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-reload-queue` | `pi-reload-queue` | 已退役（DEPRECATED：不再改活跃工具面，已从 settings.json 移除，不再加载）；原职责把「忙时想 /reload」的意图排队（/reload-later、/rl、ctrl+shift+r、reload_runtime… |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
 | `pi-peer-agent` | `pi-peer-agent` | 拉起一个完全对等的平级 pi 会话（不是 subagent/子会话）：进程内 provider（pi.session.spawn.provider）+ JSON CLI + spawn_peer_session 工具 + /spawn + … |
-| `pi-plugins-ecosystem` | `pi-plugins-ecosystem` | 生态入口（不是功能插件）：catalog.json 随包发布全部包的 npm 名/种类/tier/依赖（不记版本）（由 registry.tsv 生成，--check 机检）… |
+| `pi-plugins-ecosystem` | `pi-plugins-ecosystem` | 生态入口（不是功能插件）：catalog.json 随包发布全部包的 npm 名/种类/tier/依赖（不记版本）（与清单、registry 退役状态对拍）… |
 | `pi-taskboard` | `pi-taskboard` | 机械任务领取栏（项目内事务驱动）：SQLite 单一真源 + 原子领取租约（attempt/last_token fencing）+ deps 门 + 命名资源互斥锁 + 派发前资源约束预检（内置 cpu/mem/device/lockfi… |
 | `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
 | `pi-source-gate` | `pi-source-gate` | takeover/allow.json 来源闸（G5 source-gate）唯一库实现：parseAllowDocument（失败带 problem 码）/ allowWorkspace / resolveAllowFile / sour… |
@@ -55,7 +55,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-pool-signal` | `pi-pool-signal` | 只读模型池网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 pool_signal… |
 | `pi-last-report` | `pi-last-report` | 只读插件（deferred 工具 last_report，无 CLI/库出口）：从别的 pi 会话 JSONL 取活跃分支最后一条正式汇报正文（stopReason=stop 且非空 text 块… |
 
-装任意一个：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。
+装一个活跃插件：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。
 
 ## 包的可移植性契约（别人机器上应该怎么表现）
 

@@ -7,8 +7,8 @@
   pi-plugins sessions [name] [-p]    # 相关会话清单（无名字打印 sessions.md；-p 给会话绝对路径）
   pi-plugins refresh                 # 刷新 sessions.md 并迁移会话实体（不生成 README）
   pi-plugins legacy                  # 列出/校验原位软链（老路径 -> 入口目录）
-  pi-plugins doctor                  # 路径 / git / settings.json 接线体检（含 3 项机检）
-  pi-plugins doctor --self-test      # 沙箱 fixture 自检 doctor 能红：孤儿 settings / 退役残留必红、现实环境须绿
+  pi-plugins doctor [--offline]      # 路径 / git / settings.json 接线体检；--offline 不发模型请求
+  pi-plugins doctor --self-test [--offline]  # --offline 只跑沙箱；默认还核对现实环境和装载冒烟
   pi-plugins resume                  # cd 入口目录后 pi --resume（相关会话已软链进来）
   pi-plugins check                   # 校验 registry.tsv 覆盖根 workspaces（退出码 1 = 有漂移）
 
@@ -74,9 +74,24 @@ def load():
 def installed_packages(path=None):
     try:
         with open(path or SETTINGS, encoding="utf-8") as f:
-            return list(json.load(f).get("packages") or [])
-    except Exception:
+            entries = json.load(f).get("packages", [])
+    except FileNotFoundError:
         return []
+    if not isinstance(entries, list):
+        raise ValueError("settings.packages 应为数组")
+    sources = []
+    for entry in entries:
+        source = entry.get("source") if isinstance(entry, dict) else entry
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("settings.packages 条目缺少有效 source")
+        sources.append(source.strip())
+    return sources
+
+
+def npm_name(source):
+    """registry 不记版本；settings 允许 @latest、范围、钉版本及 scoped 包。"""
+    match = re.fullmatch(r"npm:((?:@[^/@\s]+/)?[^/@\s]+)(?:@.+)?", source)
+    return match.group(1) if match else None
 
 
 def read_text(path):
@@ -141,9 +156,9 @@ def orphan_entries(packages, settings_path=None):
 
 
 def retired_names(registry=None):
-    """registry.tsv 备注区（`#` 行）里退役/删除过的名字 -> {name: 出处}。
+    """registry.tsv 退役行（优先取 npm 名）和历史备注 -> {name: 出处}。
 
-    只收两种可靠写法：① 被注释掉的整行记录（`# pi-undo-stack<TAB>…`）；② 「退役/删除…：」后的名单
+    备注只收两种可靠写法：① 被注释掉的整行记录（`# pi-undo-stack<TAB>…`）；② 「退役/删除…：」后的名单
     （名单可续行、续行以名字开头）。自由正文里顺手提到的名字不收——否则「后继 = pi-auto.service」
     这种句子会把活着的包误判成退役。
     """
@@ -152,6 +167,12 @@ def retired_names(registry=None):
     for raw in read_text(registry or REGISTRY).splitlines():
         s = raw.strip()
         if not s.startswith("#"):
+            fields = [field.strip() for field in s.split("\t")]
+            if len(fields) >= 7 and fields[6] == "退役":
+                names[fields[0]] = "registry lifecycle=退役"
+                for part in install_segments(fields[5]):
+                    if name := npm_name(part):
+                        names[name] = "registry lifecycle=退役"
             in_list = False
             continue
         body = s.lstrip("#").strip()
@@ -179,17 +200,13 @@ def retired_names(registry=None):
     return names
 
 
-def retired_leaks(registry=None, settings_text=None):
-    """退役残留：备注区列过的名字仍出现在 settings.json -> 红（装载未清干净）。"""
-    if settings_text is None:
-        settings_text = read_text(SETTINGS)
-    leaks = []
-    for name, why in sorted(retired_names(registry).items()):
-        # 边界：@scope/name 是另一个名字（退役的是 pi-archimedes fork 工作区，不是 npm 上的
-        # @pi-archimedes/sudo）；而 `../../pi-plugins/<name>` 这种路径条目要算命中。
-        if re.search(r"(?<![\w@-])" + re.escape(name) + r"(?![\w-])", settings_text):
-            leaks.append((name, why))
-    return leaks
+def retired_leaks(registry=None, packages=None):
+    """只匹配 packages 里的来源；注释、过滤规则与其他配置不算安装声明。"""
+    sources = installed_packages() if packages is None else packages
+    declared = {npm_name(s) for s in sources if s.startswith("npm:")}
+    other = [s for s in sources if not s.startswith("npm:")]
+    return [(name, why) for name, why in sorted(retired_names(registry).items())
+            if name in declared or any(re.search(r"(?<![\w@-])" + re.escape(name) + r"(?![\w-])", s) for s in other)]
 
 
 def check_smoke(secs=180):
@@ -300,7 +317,7 @@ def install_segments(inst):
     """把 install 列的「安装来源」切成结构化段。
 
     约定（registry.tsv 表头也这么写）：各段用 `; ` 分隔，段形如
-      npm:<pkg>@<ver>           npm 上的发布版本（也是 settings.json 的安装来源）
+      npm:<pkg>                 npm 包名；版本由 settings 或 npm 决定
       systemd user: <unit>      systemd --user 单元
       CLI: <path>               本机入口脚本/软链
     自由文本只允许写在段尾的括号里（会被这里剥掉），不再参与接线判定。
@@ -327,8 +344,12 @@ def install_segments(inst):
     return [s for s in out if s]
 
 
-def cmd_doctor(rows):
-    pkg = installed_packages()
+def cmd_doctor(rows, offline=False):
+    try:
+        pkg = installed_packages()
+    except (OSError, ValueError, AttributeError):
+        print("✗ settings.json 不可读、JSON 损坏或 packages 格式错误", file=sys.stderr)
+        return 1
     bad = 0
     print(c("路径", "1;36"))
     for r in rows:
@@ -365,28 +386,18 @@ def cmd_doctor(rows):
             print(f"  ? {os.path.basename(root):<28} {e}")
             bad += 1
     print("\n" + c("安装接线（settings.json packages ↔ registry npm 段）", "1;36"))
+    declared = {npm_name(source) for source in pkg}
     for r in rows:
-        inst = r["install"]
-        if "未直装" in inst:
-            print(f"  – {r['name']:<28} {inst}（源码维护，运行时装 npm 版）")
+        if r["status"] == "退役" or "未直装" in r["install"]:
             continue
-        npm_segs = [s for s in install_segments(inst) if s.startswith("npm:")]
-        if not npm_segs:
-            continue
-        m = re.match(r"npm:(@?[^@\s]+)@([0-9][0-9A-Za-z.\-]*)", npm_segs[0])
-        if not m:
-            continue
-        want = npm_segs[0]
-        pkg_name, ver = m.group(1), m.group(2)
-        if want in pkg:
-            print(f"  ✓ {r['name']:<28} {pkg_name}@{ver}（settings.packages 命中 npm 版）")
-            continue
-        same_name = [e for e in pkg if re.match(r"npm:" + re.escape(pkg_name) + r"(@|$)", e)]
-        if same_name:
-            print(f"  ✗ {r['name']:<28} settings.packages 版本/形态不符：{same_name[0]} ≠ {want}")
-            bad += 1
-        else:
-            print(f"  – {r['name']:<28} {pkg_name}@{ver} 未在 settings.packages（按需安装）")
+        for part in install_segments(r["install"]):
+            name = npm_name(part)
+            if not name:
+                continue
+            if name in declared:
+                print(f"  ✓ {r['name']:<28} {name}（settings.packages 命中 npm 包名）")
+            else:
+                print(f"  – {r['name']:<28} {name} 未在 settings.packages 直接声明")
     print("\n" + c("settings.json ← 磁盘（反向孤儿 / 本地工作区）", "1;36"))
     orphans = orphan_entries(pkg)
     if orphans:
@@ -404,23 +415,24 @@ def cmd_doctor(rows):
             local_ws.append(e)
     if local_ws:
         for e in local_ws:
-            print(f"  ✗ {e:<28} 指向本地工作区（生产必须走 npm:<pkg>@<ver>）")
+            print(f"  ✗ {e:<28} 指向本地工作区（生产必须走 npm:<pkg>）")
             bad += 1
     else:
         print("  ✓ settings.packages 无本地工作区路径条目")
-    print("\n" + c("退役残留（registry.tsv 备注区 → settings.json）", "1;36"))
-    leaks = retired_leaks()
+    print("\n" + c("退役残留（registry.tsv 生命周期及备注 → settings.packages）", "1;36"))
+    leaks = retired_leaks(packages=pkg)
     if leaks:
         for n, why in leaks:
             print(f"  ✗ {n:<28} 已退役/删除（{why}），settings.json 仍引用")
             bad += 1
     else:
         print(f"  ✓ {len(retired_names())} 个退役/删除过的名字都没出现在 settings.json")
-    print("\n" + c("装载冒烟（pi -p --no-session）", "1;36"))
-    state, detail = check_smoke()
-    print("  " + {"ok": "✓", "warn": "!", "bad": "✗"}[state] + " " + detail)
-    if state == "bad":
-        bad += 1
+    if not offline:
+        print("\n" + c("装载冒烟（pi -p --no-session）", "1;36"))
+        state, detail = check_smoke()
+        print("  " + {"ok": "✓", "warn": "!", "bad": "✗"}[state] + " " + detail)
+        if state == "bad":
+            bad += 1
     print("\n" + c("入口目录会话（实体）", "1;36"))
     d = os.path.join(AGENT_DIR, "sessions", session_slug(ROOT))
     files = [n for n in (os.listdir(d) if os.path.isdir(d) else [])
@@ -440,7 +452,7 @@ def cmd_doctor(rows):
     return 0 if bad == 0 else 1
 
 
-def cmd_self_test():
+def cmd_self_test(offline=False):
     """`doctor --self-test`：沙箱里造负向 fixture，证明三条机检真会红；现实环境仍绿才 exit 0。
 
     fixture（mktemp -d）：一条本地路径指向不存在的目录（孤儿）+ 一条备注区已退役的名字仍在
@@ -456,12 +468,15 @@ def cmd_self_test():
         os.makedirs(os.path.join(sandbox, "pi-plugins", live))
         with open(settings, "w", encoding="utf-8") as f:
             json.dump({"packages": ["../../pi-plugins/" + live,
-                                     "../../pi-plugins/pi-fixture-gone",
-                                     "npm:" + retired]}, f, ensure_ascii=False)
+                                     {"source": "../../pi-plugins/pi-fixture-gone"},
+                                     "npm:" + retired, {"source": "npm:pi-old@latest"},
+                                     {"source": "npm:@other/pi-ignored@1.0.0", "skills": ["pi-ignored"]}]}, f, ensure_ascii=False)
         registry = os.path.join(sandbox, "pi-plugins/registry.tsv")
         with open(registry, "w", encoding="utf-8") as f:
             f.write("# 列：name <TAB> group <TAB> path <TAB> legacy <TAB> repo <TAB> install\n")
             f.write("# 2026-12-07 删除：%s → 原生能力替代\n" % retired)
+            f.write("old\t自研插件\told\t-\t-\tnpm:pi-old\t退役\tfixture\n")
+            f.write("# 删除：pi-ignored\n")
             f.write("\t".join([live, "自研插件", "~/pi-plugins/" + live, "-", "无",
                                "未直装", "活跃", "fixture"]) + "\n")
         print(c("自检 fixture：" + sandbox, "1;36"))
@@ -470,14 +485,20 @@ def cmd_self_test():
             print(f"  ✓ 反向孤儿：抓到 {got[0]}（目录不存在）")
         else:
             fails.append("反向孤儿没报红：只抓到 %r" % (got,))
-        settings_text = read_text(settings)
-        leaked = [n for n, _ in retired_leaks(registry, settings_text)]
-        if leaked == [retired]:
-            print(f"  ✓ 退役残留：抓到 {retired}（备注区已删除、settings 仍引用）")
+        sources = installed_packages(settings)
+        if [npm_name(s) for s in sources[-3:]] != [retired, "pi-old", "@other/pi-ignored"]:
+            fails.append("npm 包名解析错误")
+        leaked = [n for n, _ in retired_leaks(registry, sources)]
+        if leaked == [retired, "pi-old"]:
+            print("  ✓ 识别备注和退役行；忽略资源过滤条件和同名 scoped 包")
         else:
             fails.append("退役残留没报红：抓到 %r" % (leaked,))
         if live in leaked:
             fails.append("阴性对照被误报：%s 是活着的条目" % live)
+        if offline:
+            for failure in fails:
+                print("  ✗ " + failure)
+            return int(bool(fails))
         print("\n" + c("现实环境（必须绿）", "1;36"))
         for path in (SETTINGS, REGISTRY):
             if not os.path.exists(path):
@@ -510,7 +531,7 @@ def cmd_self_test():
 def main(argv):
     cmd = argv[0] if argv else "list"
     if cmd == "doctor" and "--self-test" in argv[1:]:
-        return cmd_self_test()
+        return cmd_self_test(offline="--offline" in argv[1:])
     rows = load()
     if cmd in ("list", "ls"):
         return cmd_list(rows, argv[1] if len(argv) > 1 else None)
@@ -550,7 +571,7 @@ def main(argv):
         os.chdir(d)
         os.execvp("pi", ["pi", "--resume"])
     if cmd == "doctor":
-        return cmd_doctor(rows)
+        return cmd_doctor(rows, offline="--offline" in argv[1:])
     if cmd in ("refresh", "build"):
         return subprocess.run([sys.executable, os.path.join(ROOT, "build.py")]).returncode
     if cmd == "check":

@@ -12,9 +12,14 @@
 //   2. matrix 的**唯一真源仍是 ci.yml 的 `include:` 字面量**（第 7 轮门的判据就是它），本脚本只是
 //      「按改动面切一刀」，不另存一份包清单。切出来必须与原表逐字段一致，否则 fail-open。
 //
+// 依赖闭包：改动一个包时，除它自己还要选中它的全部传递消费方（按各 workspace manifest 声明的
+// npm 包名反查；目录名可与 npm 包名不同，外部邻仓如 web-search-core / pi-hub-client 不在
+// workspaces 里，按声明名匹配不到即忽略、不读其源码）。依赖图读不出来（manifest 缺失/损坏、
+// 包名重复、循环依赖）同样 fail-open 到全量。
+//
 // 用法：
 //   node scripts/ci-changed.mjs              # CI 里跑：读 GITHUB_*/event json/ci.yml，写 $GITHUB_OUTPUT
-//   node scripts/ci-changed.mjs --selftest    # 离线自测（11 例语义 + matrix 解析 + 2 条阴性控制）
+//   node scripts/ci-changed.mjs --selftest    # 离线自测（13 例语义 + matrix 解析 + 2 条阴性控制）
 //   node scripts/ci-changed.mjs --files a b   # 调试：对给定文件列表打印选择结果
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,14 +36,113 @@ const IGNORED = [/^\.pi\//, /^docs\//, /^archive\//, /^sessions\.md$/, /^registr
 // 这里只保留命令白名单做校验（跑错命令比不跑更危险）。
 const CMDS = new Set(['validate', 'check', 'test']);
 
+const wsPkgName = (ws) => path.posix.basename(ws);
+
+// 依赖声明口径：运行时 / 可选 / peer / dev 都算消费关系——CI 的 validate/check/test 也可能用到
+// workspace 内部 devDependency，宁可多跑。只按声明名匹配 workspaces 的 npm 包名。
+const DEP_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies'];
+
 /**
- * 纯函数：文件列表 + workspace 列表 → 该跑哪些包。
+ * 读各 workspace manifest，构造反向依赖图（被依赖包 key → 直接消费方 key）。key 是包目录 basename
+ * （与 matrix 的 pkg 一致）；manifest 的 npm 包名单独建映射，因此目录名 ≠ npm 包名也能对上。
+ * 任何缺失/损坏/重名/循环 ⇒ `{ok:false, why}`，调用方据此 fail-open 到全量。
+ * @param {string} root 仓库根
+ * @param {string[]} workspaces 根 package.json 的 workspaces
+ * @returns {{ok: true, consumers: Record<string, string[]>} | {ok: false, why: string}}
+ */
+export function loadDependencyGraph(root, workspaces) {
+  const keys = workspaces.map(wsPkgName);
+  const keySet = new Set(keys);
+  if (keySet.size !== keys.length) return { ok: false, why: 'workspaces 目录 basename 重复' };
+  const nameToKey = new Map();
+  const manifests = new Map();
+  for (let i = 0; i < workspaces.length; i++) {
+    const ws = workspaces[i];
+    const key = keys[i];
+    let pj;
+    try {
+      pj = JSON.parse(fs.readFileSync(path.join(root, ws, 'package.json'), 'utf8'));
+    } catch (e) {
+      return { ok: false, why: `workspace manifest 缺失或损坏：${ws}/package.json（${e.code || e.message}）` };
+    }
+    if (!pj || typeof pj !== 'object' || typeof pj.name !== 'string' || !pj.name.trim()) {
+      return { ok: false, why: `workspace manifest 缺少合法 name：${ws}/package.json` };
+    }
+    if (nameToKey.has(pj.name)) return { ok: false, why: `workspace npm 包名重复：${pj.name}` };
+    nameToKey.set(pj.name, key);
+    manifests.set(key, pj);
+  }
+  const consumers = new Map(keys.map((k) => [k, new Set()]));
+  for (const [key, pj] of manifests) {
+    for (const field of DEP_FIELDS) {
+      const deps = pj[field];
+      if (deps === undefined) continue;
+      if (!deps || typeof deps !== 'object' || Array.isArray(deps)) {
+        return { ok: false, why: `${key} 的 ${field} 不是对象` };
+      }
+      for (const depName of Object.keys(deps)) {
+        const depKey = nameToKey.get(depName);
+        if (!depKey) continue; // 外部依赖（web-search-core、pi-hub-client、@earendil-works/* 等）：不匹配本地包，不读源码
+        consumers.get(depKey).add(key);
+      }
+    }
+  }
+  const adjacency = Object.fromEntries([...consumers].map(([key, set]) => [key, [...set].sort()]));
+  // 循环依赖无法判断「谁会被影响」⇒ fail-open 到全量。
+  const cycle = findDependencyCycle(adjacency);
+  if (cycle) return { ok: false, why: `依赖图存在循环：${cycle.join(' -> ')}` };
+  return { ok: true, consumers: adjacency };
+}
+
+/** 反向依赖图（key → 消费方 keys）里的环；返回路径或 null。 */
+function findDependencyCycle(consumers) {
+  const state = new Map(); // 0/undefined=未访问，1=在栈上，2=已完成
+  const stack = [];
+  const visit = (key) => {
+    const st = state.get(key) || 0;
+    if (st === 1) return [...stack.slice(stack.indexOf(key)), key];
+    if (st === 2) return null;
+    state.set(key, 1);
+    stack.push(key);
+    for (const next of consumers[key] || []) {
+      const cycle = visit(next);
+      if (cycle) return cycle;
+    }
+    stack.pop();
+    state.set(key, 2);
+    return null;
+  };
+  for (const key of Object.keys(consumers)) {
+    const cycle = visit(key);
+    if (cycle) return cycle;
+  }
+  return null;
+}
+
+/**
+ * 纯函数：文件列表 + workspace 列表 → 该跑哪些包（传入依赖图时并入全部传递消费方）。
  * @param {string[]} files 相对仓库根的路径
  * @param {string[]} workspaces 根 package.json 的 workspaces
+ * @param {{ok: boolean, why?: string, consumers?: Record<string, string[]>}} [graph] loadDependencyGraph 的结果
  * @returns {{pkgs: string[], all: boolean, why: string}}
  */
-const wsPkgName = (ws) => path.posix.basename(ws);
-export function select(files, workspaces) {
+export function select(files, workspaces, graph) {
+  const failOpen = (why) => ({ pkgs: workspaces.map(wsPkgName).sort(), all: true, why });
+  if (graph && !graph.ok) return failOpen(`依赖图不可用：${graph.why || '未知原因'}`);
+  const consumers = graph?.consumers;
+  if (graph) {
+    const wsSet = new Set(workspaces.map(wsPkgName));
+    if (!consumers || typeof consumers !== 'object' || Array.isArray(consumers)) {
+      return failOpen('依赖图缺少 consumers');
+    }
+    for (const [from, list] of Object.entries(consumers)) {
+      if (!wsSet.has(from) || !Array.isArray(list) || list.some((to) => !wsSet.has(to))) {
+        return failOpen(`依赖图含未知 workspace 包：${from}`);
+      }
+    }
+    const cycle = findDependencyCycle(consumers);
+    if (cycle) return failOpen(`依赖图存在循环：${cycle.join(' -> ')}`);
+  }
   const pkgs = new Set();
   for (const f of files) {
     if (!f) continue;
@@ -53,9 +157,21 @@ export function select(files, workspaces) {
     }
     // 其余一律 fail-open：根 package.json / package-lock / tsconfig / scripts/ / tools/ / bin/ /
     // .github/ / 未知新目录 —— 都可能改变依赖图或判据，跑全量。
-    return { pkgs: workspaces.map(wsPkgName).sort(), all: true, why: `未归属路径：${f}` };
+    return failOpen(`未归属路径：${f}`);
   }
-  return { pkgs: [...pkgs].sort(), all: false, why: pkgs.size ? '按包择取' : '无包变更' };
+  if (graph) {
+    // 反向闭包：改动的包 → 所有直接/间接消费方（BFS；上面已确认无环）。
+    const queue = [...pkgs];
+    for (let i = 0; i < queue.length; i++) {
+      for (const consumer of consumers[queue[i]] || []) {
+        if (!pkgs.has(consumer)) {
+          pkgs.add(consumer);
+          queue.push(consumer);
+        }
+      }
+    }
+  }
+  return { pkgs: [...pkgs].sort(), all: false, why: pkgs.size ? '按包择取 + 传递消费方' : '无包变更' };
 }
 
 /**
@@ -136,6 +252,7 @@ export function changedFiles(env = process.env) {
 
 function selftest() {
   const ws = ['pkg-a', 'pkg-b', 'pkg-c'];
+  const closureGraph = { ok: true, consumers: { 'pkg-a': ['pkg-b'], 'pkg-b': ['pkg-c'] } };
   const cases = [
     { name: 'docs-only ⇒ 不跑任何包', files: ['docs/x.md', 'docs/y.md'], want: { all: false, pkgs: [] } },
     { name: '单包 ⇒ 只跑它', files: ['pkg-b/src/x.ts'], want: { all: false, pkgs: ['pkg-b'] } },
@@ -148,10 +265,22 @@ function selftest() {
     { name: '包内 md ⇒ 算改包（tarball 内容）', files: ['pkg-a/README.md'], want: { all: false, pkgs: ['pkg-a'] } },
     { name: '包内文件 ⇒ 只跑该包', files: ['pkg-c/src/x.ts'], want: { all: false, pkgs: ['pkg-c'] } },
     { name: 'mixed 包+根文件 ⇒ 全量', files: ['pkg-a/a.ts', 'tsconfig.json'], want: { all: true } },
+    {
+      name: '反向依赖闭包 ⇒ 改动包 + 全部传递消费方',
+      files: ['pkg-a/a.ts'],
+      graph: closureGraph,
+      want: { all: false, pkgs: ['pkg-a', 'pkg-b', 'pkg-c'] },
+    },
+    {
+      name: '依赖图不可用（循环/坏清单）⇒ 全量（fail-open）',
+      files: ['pkg-a/a.ts'],
+      graph: { ok: false, why: '依赖图存在循环：pkg-a -> pkg-b -> pkg-a' },
+      want: { all: true },
+    },
   ];
   let bad = 0;
   for (const c of cases) {
-    const got = select(c.files, ws);
+    const got = select(c.files, ws, c.graph);
     const okAll = c.want.all === undefined || got.all === c.want.all;
     const okPkgs = c.want.pkgs === undefined || JSON.stringify(got.pkgs) === JSON.stringify(c.want.pkgs);
     const pass = okAll && okPkgs;
@@ -229,9 +358,10 @@ function main(argv) {
 
   const fi = argv.indexOf('--files');
   const files = fi >= 0 ? argv.slice(fi + 1) : changedFiles();
+  const graph = loadDependencyGraph(process.cwd(), workspaces);
   let sel;
   if (files === null) sel = { pkgs: workspaces.map(wsPkgName).sort(), all: true, why: '无法确定改动面（非 push/PR 或 git diff 失败）' };
-  else sel = select(files, workspaces);
+  else sel = select(files, workspaces, graph);
 
   let narrowed = narrow(matrix, sel.pkgs, sel.all, workspaces);
   let why = sel.why;

@@ -5,7 +5,7 @@ name: ci
 #   - matrix 必须与根 package.json 的 `workspaces` 完全一致（双向差集为空）：留一个已删包，那条 job 只会 `No workspaces found`。
 #   - 公开仓免费 Actions：push / PR 触发日常验证；workflow_dispatch 保留手点全量。
 #   - tags-ignore 挡「release tag 重跑整条 CI」；push 必须写 branches，否则 GitHub 不为分支 push 触发。
-#   - paths-ignore 只挡不会进 npm pack 的文件（.pi/、docs/、sessions.md、registry.tsv）；故意不忽略 **.md。
+#   - paths-ignore 只挡 .pi/、docs/、sessions.md；registry.tsv 单改也跑契约，不触发包矩阵。
 
 on:
   push:
@@ -15,13 +15,11 @@ on:
       - '.pi/**'
       - 'docs/**'
       - 'sessions.md'
-      - 'registry.tsv'
   pull_request:
     paths-ignore:
       - '.pi/**'
       - 'docs/**'
       - 'sessions.md'
-      - 'registry.tsv'
   workflow_dispatch:
 
 concurrency:
@@ -61,6 +59,14 @@ jobs:
       # 放在 always-on 的 contract job 里，就不会出现「选择器坏了但没人发现」的假绿。
       - name: 变更面选择器自测
         run: node scripts/ci-changed.mjs --selftest
+      # 仓级脚本离线单测：选择器闭包用例 / 安装版本核对用例 / bench 脚本用例。
+      # 全部纯离线（node --test，不联网、不改仓内文件）；放 always-on 的 contract job 保证每次跑。
+      - name: 仓级脚本离线单测（node --test）
+        run: node --test scripts/ci-changed-selection.test.mjs scripts/check-installed-versions.test.mjs scripts/bench/test/*.test.mjs
+      - name: 安装目录、退役状态与本机 doctor 离线夹具
+        run: |
+          node scripts/check-catalog.mjs --check
+          python3 bin/pi-plugins doctor --self-test --offline
       - run: npm install --no-audit --no-fund
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         # 三态：0 全过 / 1 红 / 77 只有诚实 SKIP（如 CI 单仓检出缺邻仓外部包）。

@@ -72,11 +72,12 @@ Keyword search across the configured backends.
 - `limit` (number, default `8`; provider caps apply)
 - `includeContent` (boolean, default `false` — also return a short query-relevant excerpt per hit; costs more credits/time)
 
-When `includeContent` is on, each hit's page markdown is noise-filtered before it reaches the model (images,
-link walls, boilerplate and cross-hit duplicates removed; selected by query relevance). Per-hit content
-is capped at `maxContentChars` (default `1200`), the whole result at `maxOutputChars` (default `12000`).
-Without `includeContent`, `web_search` returns only title, URL, date and snippet — use `web_fetch` for
-full text of a chosen page.
+The adapter delegates filtering to `web-search-core`; the installed core version determines the behavior.
+In the updated source (after 0.1.2), default snippets and optional excerpts are cleaned once for both
+Pi text and `details.results`, with no raw page in MCP `structuredContent`. Tracking-only URL variants
+count once before `limit`; distinct query values and fragments are kept. `maxContentChars` (default `1200`)
+applies to each snippet or excerpt and `maxOutputChars` (default `12000`) to rendered text.
+Use `web_fetch` to read a specific page.
 
 `auto` tries each configured provider in priority order until one returns results, and reports the attempts that failed. If every backend fails, the error lists each provider's reason (HTTP code + vendor message + a human hint).
 
@@ -293,7 +294,7 @@ node bin/websearch.mjs default auto
 （宿主的 `pi --agent-dir` 就是设这个变量），所以自定义 agent dir 的会话能看到同一个 key 库。
 
 **Publish order**: the shared core lives in the independent package `web-search-core` (declared in
-`dependencies` as `^0.1.0`; raise the floor on incompatible core API changes or when adopting a newly
+`dependencies` as `>=0.1.0`; raise the floor on incompatible core API changes or when adopting a newly
 exported API). Publish `web-search-core` **before** this package — publishing this one first makes the
 installed bins and extension fail with `Cannot find package 'web-search-core'`. `mcp-stdio-server` is a
 dependency of `web-search-core`, so publishing the core first covers it as well.
@@ -444,7 +445,7 @@ Each adapter issues exactly the vendor-documented request. All calls go through 
 - **`<cwd>/.pi/web-search.json` 来自被克隆的仓库**，只认 `priority` / `enabled`；里面的 `baseUrl` 会被
   丢弃，除非同一文件也带该 provider 的 `apiKey`。
 - **没有缓存 / 索引**：每次调用都真发请求（付费后端按次计费），`auto` 的多后端回退会叠加延迟与额度。
-- **依赖**：唯一运行时依赖是 `web-search-core ^0.1.0`（通用核心；它再依赖 `mcp-stdio-server`）；
+- **依赖**：唯一运行时依赖是 `web-search-core >=0.1.0`（通用核心；它再依赖 `mcp-stdio-server`）；
   node >= 22.19，且需支持 `node:module` 的 `stripTypeScriptTypes`（内置类型剥离；本包 bin 调
   `web-search-core/ts-strip` 的 `registerTsStrip` 注册擦类型 loader 后原生 `import()` 源码，所以装在
   `node_modules` 下也不依赖编译步骤）。
