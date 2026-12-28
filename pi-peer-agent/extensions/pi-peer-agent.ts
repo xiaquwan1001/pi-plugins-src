@@ -27,6 +27,7 @@ import { Type } from "typebox";
 import { createPeerWatcher, peerNoticeEnabled } from "../src/peer-notice.mjs";
 import { V1_UNSUPPORTED_MESSAGE } from "../src/policy.mjs";
 import { peerSessionsInCwd } from "../src/state.mjs";
+import { formatPeers } from "../src/peer-preview.mjs";
 import {
 	createSpawnProvider,
 	lookupSpawnProvider,
@@ -141,7 +142,8 @@ export default function (pi: ExtensionAPI) {
 			"has no agent to receive a mailbox message, or the work should continue in its own session. Transport is the " +
 			"hub's sessions API (with legacy /v1/handoff fallback for old hubs only; fails explicitly if unreachable). " +
 			`The brief is self-contained (${MIN_BRIEF_CHARS} chars min, ≤32 KiB); the new session cannot see this ` +
-			"conversation and cannot be named or given a model, env or mailbox labels in v1.",
+			"conversation and cannot be named or given a model, env or mailbox labels in v1. " +
+			"To inspect existing peers without spawning, run `pi-peer-agent --peers` for task previews, then use `tools.last_report({session: sessionId})` for a peer’s last formal report.",
 		parameters: Type.Object({
 			cwd: Type.Optional(
 				Type.String({ description: "Target project root (absolute or `~`). Defaults to this session's cwd." }),
@@ -260,30 +262,14 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// `/peers`：只读查询同 cwd 活着的平级会话（名册 + spawn ledger，不写盘、不装观察器）。
-	// 通报默认关闭后，人和模型想看「这个 cwd 里还有谁」就走这里（或 `/mailbox`、`pi-peer-agent --list`）。
+	// 查询只在显式调用时读取，和 CLI 用同一份数据与展示逻辑。
 	pi.registerCommand("peers", {
-		description:
-			"List live peer sessions in this cwd (read-only: pid / sessionId / busy / cwd / startedAt, plus spawn ledger)",
+		description: "List live peers in this cwd with short task previews and last_report pointers (read-only)",
 		handler: async (_args, ctx) => {
 			const identity = sessionIdentity(ctx);
 			const cwd = identity.cwd ?? ctx.cwd;
-			const rows = peerSessionsInCwd({ cwd });
-			if (!rows.length) {
-				ctx.ui.notify(`peers in ${cwd}: 0 (no live peer session in this cwd)`, "info");
-				return;
-			}
-			const lines = [
-				`peers in ${cwd}: ${rows.length}`,
-				...rows.map((row) => {
-					const started = row.startedAt ?? "?";
-					const spawned = row.spawned
-						? `  spawned ${row.spawned.source ?? "?"} ${row.spawned.at}${row.spawned.goal ? ` goal=${row.spawned.goal}` : ""}`
-						: "";
-					return `  pid ${row.pid}  ${row.busy ? "忙" : "闲"}  ${row.sessionId ?? "-"}  started ${started}  ${row.cwd}${spawned}`;
-				}),
-			];
-			ctx.ui.notify(lines.join("\n"), "info");
+			const rows = peerSessionsInCwd({ cwd, selfPid: identity.pid, selfSessionId: identity.sessionId });
+			ctx.ui.notify(formatPeers(cwd, rows), "info");
 		},
 	});
 

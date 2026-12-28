@@ -9,6 +9,7 @@
  *                    [--dry-run] [--json]
  *   pi-peer-agent --capability [--cwd DIR] [--json]
  *   pi-peer-agent --list [--json]
+ *   pi-peer-agent --peers [--cwd DIR] [--parent-session ID] [--json]
  *
  * 为什么必须是纯 node：仓外调用方（`handoff-watch` 是 python、`mailbox-send` 是纯 Node bin、systemd）
  * 不该 import 本包的 TS；`node_modules` 里的 `.ts` 也不能被 Node 直接加载。
@@ -26,6 +27,8 @@ import path from "node:path";
 
 import { exitCodeForReason, SOURCES, V1_UNSUPPORTED_MESSAGE, V1_UNSUPPORTED_INPUTS } from "../src/policy.mjs";
 import { capability, listSpawned, spawn } from "../src/spawn-api.mjs";
+import { formatPeers } from "../src/peer-preview.mjs";
+import { isDescendantProcess, listLivePresence, peerSessionsInCwd } from "../src/state.mjs";
 
 const EXIT = { ok: 0, usage: 2, precondition: 3, environment: 4 };
 
@@ -41,7 +44,7 @@ const VALUE_FLAGS = new Set([
 	"from",
 	"notify-session",
 ]);
-const BOOLEAN_FLAGS = new Set(["reuse-live", "allow", "dry-run", "json", "capability", "list", "notify-on-done"]);
+const BOOLEAN_FLAGS = new Set(["reuse-live", "allow", "dry-run", "json", "capability", "list", "peers", "notify-on-done"]);
 /** v1 兑现不了的 flag：认出来给一条明确用法错，而不是含混的 `unknown option`。 */
 const UNSUPPORTED_FLAGS = new Set(
 	V1_UNSUPPORTED_INPUTS.flatMap((entry) => [entry.flag.replace(/^--/, ""), entry.key]),
@@ -163,6 +166,9 @@ const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会�
                    [--dry-run] [--json]
   pi-peer-agent --capability [--cwd DIR] [--json]
   pi-peer-agent --list [--json]
+  pi-peer-agent --peers [--cwd DIR] [--parent-session ID] [--json]
+查询：--peers 只读同目录活 peer 的最近任务（最多 64 字符）；用 tools.last_report({session: sessionId}) 查看上次正式汇报。
+      --list 是历史 spawn 账本，不等于当前同目录的 peer。
 退出码：0 成功 / 2 用法 / 3 前置不满足（白名单·配额·深度）/ 4 环境不可用（hub 不可达·hub 太老·internal）
 注：--notify-on-done 开启编排完成通知（目标缺省用 --parent-session；目标离线经 mailbox-send --queue-if-offline 排队）；
     brief 全文归档成文件，新会话首轮只收到文件指针（远端 hub 退回全文）；brief 至少 40 字符（hub 契约）；
@@ -210,6 +216,26 @@ async function main(argv) {
 	}
 	const flags = parsed.flags;
 	const json = flags.json === true;
+	if (flags.peers === true) {
+		const invalid = Object.keys(flags).find((name) => !["peers", "cwd", "parent-session", "json"].includes(name));
+		if (invalid || (typeof flags.cwd === "string" && !flags.cwd.trim())) {
+			process.stderr.write("usage: pi-peer-agent --peers [--cwd DIR] [--parent-session ID] [--json]\n");
+			return EXIT.usage;
+		}
+		const cwd = typeof flags.cwd === "string" ? expandPath(flags.cwd) : process.cwd();
+		const presence = listLivePresence();
+		// CLI 在 bash 工具的子进程里，不能把 CLI 自己的 pid 当成发问的 pi。
+		const caller = presence.find((entry) => isDescendantProcess(process.pid, Number(entry.pid)));
+		const rows = peerSessionsInCwd({
+			cwd,
+			presence,
+			selfPid: Number(caller?.pid),
+			selfSessionId: caller?.sessionId ?? flags["parent-session"],
+		});
+		process.stdout.write(`${json ? JSON.stringify(rows) : formatPeers(cwd, rows)}\n`);
+		return EXIT.ok;
+	}
+
 	if (flags.capability === true && flags.list === true) {
 		process.stderr.write("--capability and --list are mutually exclusive\n");
 		return EXIT.usage;

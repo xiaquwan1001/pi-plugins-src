@@ -213,6 +213,22 @@ test("CLI --capability / --list：只读 JSON，exit 0", async () => {
 	}
 });
 
+test("CLI --peers：无 peer 返回 []，与其他模式互斥，不探 hub、不写 state", async (t) => {
+	const iso = makeIsolation();
+	t.after(iso.cleanup);
+	const hub = await startFakeHub();
+	t.after(() => hub.close());
+	const env = { ...iso.env, PI_HUB_URL: hub.url };
+	const empty = await runCli(["--peers", "--json"], env);
+	assert.deepEqual(empty, { code: 0, stdout: "[]\n", stderr: "" });
+	for (const args of [["--list"], ["--capability"], ["--cwd", iso.root, "--kickoff", longBrief()]]) {
+		assert.equal((await runCli(["--peers", ...args], env)).code, 2);
+	}
+	assert.equal(hub.requests.length, 0);
+	assert.deepEqual(fs.readdirSync(env.PI_CODING_AGENT_DIR), []);
+	assert.deepEqual(fs.readdirSync(env.PI_MAILBOX_DIR), []);
+});
+
 test("CLI --kickoff-file：内容归档成文件，body.brief 发指针", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();

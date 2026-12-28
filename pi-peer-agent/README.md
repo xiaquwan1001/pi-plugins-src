@@ -18,6 +18,8 @@
 pi-peer-agent --cwd ~/some/project --kickoff-file brief.md --goal "一句话目标" --json
 pi-peer-agent --capability --json
 pi-peer-agent --list --json
+pi-peer-agent --peers              # 同目录在线会话 + 最近任务短预览
+pi-peer-agent --peers --cwd ~/some/project --json
 ```
 
 ## 后来者通报（默认关闭，opt-in）与 `/peers` 查询
@@ -53,14 +55,26 @@ pi-peer-agent --list --json
 - 点名件是一次性的（读完即删）、存活窗口 10 min（进程重启后不会把老邻居补报一遍）。
 - 结果里成功路径会带可选的 `peersNotified`（仅在通报开启且给至少一个先起会话落了通报时出现）。
 
-### `/peers`：只读查看同 cwd 活 peer
+### 先看任务，再按需读汇报
 
-默认关闭通报后，想看「这个 cwd 里还有谁」用 `/peers` 命令（在 `inChildProcess()` 早退之后注册；
-子进程里没有）。它只读列出当前 cwd 里活着的平级会话：每行 `pid / 忙闲 / sessionId / startedAt / cwd`，
-`sessionId` 命中 spawn ledger 时再附 `spawned <source> <at> goal=<goal>`；没有则明确报 0。
-数据面复用 `state.mjs` 的 `listLivePresence` → `peerSessionPresence` → `peersInCwd`（与 spawn 同一份判据，
-排除自己 / 后代进程 / 子代理归档会话）+ `readLedger`；**纯文件只读**，不写盘、不装观察器、不消费点名件。
-等价查询面还有 `pi-peer-agent --list --json`、`pi-peer-agent --capability --json` 与 `/mailbox`。
+在 bash 里运行 `pi-peer-agent --peers`（默认当前目录；可加 `--cwd DIR`），或在 Pi 里运行 `/peers`。
+两者按名册列出同目录在线 peer，包括手动启动、没有 spawn 账本的会话。**不需要 Hub，也不要求开启通报。**
+`--list` 仍是历史 spawn 账本，不能用来判断当前有哪些同目录 peer。
+
+1. 文本输出显示 pid、忙闲、启动时间、任务短预览和可复制的 `tools.last_report({session:"…"})` 提示。
+   `--peers --json` 输出单行数组；取行里的 `sessionId`、`busy`、`taskPreview` 和 `taskSource` 即可。没人时为 `[]`。
+2. 需要**上一次正式汇报**时，装有 [pi-last-report](../pi-last-report/README.md) 的 agent 在 codemode 里调用
+   `return await tools.last_report({session: "<完整 sessionId>"})`。不要省略 ID 猜最近会话。汇报可能早于当前任务；
+   对方还没交过正式汇报时可能返回 `no_report` 或 `only_degraded`。对方下线后，只要会话仍在，已记下的 ID 仍可查询。
+
+预览是**最近输入的开头，不是工作进度推断**。每条折为单行，最多 64 个 Unicode 码点（含省略号）。
+`user` 取活跃分支上本会话最近的非空用户文本（含信箱投递，跳过定时器、完成通知等）；`goal` 是交接标题或
+spawn 账本目标；没有目标的文件指针可回退到本包账本对应的本地 `brief` 开头。不打开消息里给的路径。
+只读名册指向且头部 ID 匹配的会话；大于 8 MiB 的普通文件只查尾窗，大压缩包跳过。找不到预览则为 `null`。
+
+复用名册的存活、同目录及自进程/后代/子代理过滤；CLI 在 Linux 上按进程祖先识别调用者，无法识别时可传
+`--parent-session ID` 排除自己。仅显式查询时经 `pi-session-jsonl` 读会话，不写盘、不轮询、不消费点名件。
+两个插件之间只传会话 ID；本包不依赖汇报插件，也不代读或输出汇报正文。
 
 ## 编排完成通知（opt-in：`notifyOnDone`）
 
@@ -169,6 +183,7 @@ pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
                  [--dry-run] [--json]
 pi-peer-agent --capability [--cwd DIR] [--json]
 pi-peer-agent --list [--json]
+pi-peer-agent --peers [--cwd DIR] [--parent-session ID] [--json]
 ```
 
 - `--json` 时 stdout **只有一行** `JSON.stringify(result)`，其余日志进 stderr。
@@ -313,7 +328,7 @@ pi install npm:pi-peer-agent
 # 或本地检出：settings.json 的 packages 指向本仓库的 pi-peer-agent
 ```
 
-依赖 `pi-plugin-kit@^0.6.18`、`pi-notify-core@^0.1.1`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
+依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit@>=0.6.18`、`pi-notify-core@>=0.1.1`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
 
 
 ## hub 传输（0.9.0+）

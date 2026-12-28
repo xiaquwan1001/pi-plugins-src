@@ -26,6 +26,8 @@ import {
 	pickReusablePeer,
 } from "pi-session-registry/lib";
 
+import { peerTask, shortText } from "./peer-preview.mjs";
+
 export {
 	canonPath,
 	isDescendantProcess,
@@ -130,16 +132,16 @@ export function appendAudit(event, opts = {}) {
 }
 
 /**
- * `/peers` 的只读数据面：同一 cwd 里活着的平级会话（pid / sessionId / busy / cwd / startedAt），
- * 并附 spawn ledger 里同 sessionId 的记录（`spawned`：at / source / goal）。
+ * `--peers` 与 `/peers` 的只读数据面：同 cwd 活平级会话 + 最近任务短预览，
+ * 并附 spawn ledger 里同 sessionId 的记录（`spawned`：at / source / goal 摘要）。
  *
  * 纯文件只读（不写盘、不装定时器、不消费点名件）：名册走 `listLivePresence`，过滤口径与 spawn
  * 共用 `peerSessionPresence` + `peersInCwd`，ledger 走 `readLedger`。
  *
- * @param {{cwd?:string, env?:Record<string,string|undefined>, now?:number, selfPid?:number,
+ * @param {{cwd?:string, env?:Record<string,string|undefined>, now?:number, selfPid?:number, selfSessionId?:string|null,
  *   presence?:Array<Record<string,any>>, ledger?:Array<Record<string,any>>}} [input]
  * @returns {Array<{pid:number, sessionId:string|null, busy:boolean, cwd:string, startedAt:string|null,
- *   spawned?:{at:string, source:string|null, goal:string|null}}>}
+ *   taskPreview:string|null, taskSource:string|null, spawned?:{at:string, source:string|null, goal:string|null}}>}
  */
 export function peerSessionsInCwd(input = {}) {
 	const env = input.env ?? process.env;
@@ -155,23 +157,28 @@ export function peerSessionsInCwd(input = {}) {
 		const id = typeof record?.sessionId === "string" ? record.sessionId : "";
 		if (id) bySession.set(id, record);
 	}
-	return peersInCwd(peerSessionPresence(presence, { selfPid }), cwdReal).map((entry) => {
+	const peers = peersInCwd(peerSessionPresence(presence, { selfPid }), cwdReal)
+		.filter((entry) => !input.selfSessionId || entry.sessionId !== input.selfSessionId);
+	const dir = briefsDir(env);
+	return peers.map((entry) => {
 		const sessionId = typeof entry.sessionId === "string" && entry.sessionId.trim() ? entry.sessionId.trim() : null;
 		const startedAt =
 			[entry.startedAt, entry.heartbeatAt].find((raw) => typeof raw === "string" && Number.isFinite(Date.parse(raw))) ?? null;
 		const record = sessionId ? bySession.get(sessionId) : undefined;
+		const spawnedAt = new Date(Number(record?.at ?? 0));
 		return {
 			pid: Number(entry.pid),
 			sessionId,
 			busy: entry.busy === true,
 			cwd: entry.cwd,
 			startedAt,
-			...(record
+			...peerTask(entry.sessionFile, sessionId, record, dir),
+			...(record && Number.isFinite(spawnedAt.getTime())
 				? {
 						spawned: {
-							at: new Date(Number(record.at ?? 0)).toISOString(),
-							source: typeof record.source === "string" ? record.source : null,
-							goal: typeof record.goal === "string" ? record.goal : null,
+							at: spawnedAt.toISOString(),
+							source: shortText(record.source),
+							goal: shortText(record.goal),
 						},
 					}
 				: {}),
