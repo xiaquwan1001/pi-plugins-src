@@ -1,6 +1,6 @@
 {
   "name": "pi-astra-guard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Localized guard for free.pirten.com training models (gpt-6.3-astra / gpt-6.2-sol): turn/tool-call thresholds, bounded extension reminders, session_handoff via pi-agent-handoff, subagent isolation, compaction/model-switch guards, secret redaction.",
   "keywords": [
     "pi",
