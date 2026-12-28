@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.8.4 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.8.3 — 2026-12-27（fix: CLI/headless worker 收口后也自动补槽，串行依赖链自动接力）
 
 - 根因：`auto_dispatch=1` 的写后补槽此前只在 `pi-taskboard` 扩展工具路径执行；headless worker 按 brief 用 CLI `taskboard done/fail/block` 收口，CLI 路径不触发 dispatch，导致串行依赖链（P0→P1→…）完成后停在 todo，需要父会话手动 `taskboard dispatch`。

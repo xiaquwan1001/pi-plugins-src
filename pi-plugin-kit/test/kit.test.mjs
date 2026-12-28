@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import {
 	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
+	bootFlagEnabled,
 	bootMarker,
 	canonPath,
 	deliverAsOf,
@@ -372,37 +373,65 @@ test("inChildProcess：只认约定写法 —— `1` / 数字深度 / 非空串�
 	assert.equal(inChildProcess({ PI_SUBAGENT_PARENT_SESSION: "s" }), true);
 });
 
-test("bootMarker：5 个名字任一命中就是 boot；PI_HUB_BOOT 是开关位（只认 `1`）", () => {
+test("bootFlagEnabled：PI_BOOT 是通用开关位，PI_HUB_BOOT 是兼容别名（只认 `1`）", () => {
+	assert.equal(bootFlagEnabled({ PI_BOOT: "1" }), true);
+	assert.equal(bootFlagEnabled({ PI_HUB_BOOT: "1" }), true, "旧 hub 注入名保持生效");
+	assert.equal(bootFlagEnabled({ PI_BOOT: " 1 " }), true, "trim 后是 `1` 也算");
+	assert.equal(bootFlagEnabled({ PI_BOOT: "true" }), false, "阴性控制：`true` 不是开关位");
+	assert.equal(bootFlagEnabled({ PI_BOOT: "0" }), false);
+	assert.equal(bootFlagEnabled({ PI_HUB_BOOT: "yes" }), false);
+	assert.equal(bootFlagEnabled({ PI_BOOT_SESSION_ID: "boot-1" }), false, "历史 id 只算 boot，不是开关位");
+	assert.equal(bootFlagEnabled({}), false);
+});
+
+test("bootMarker：8 个名字任一命中就是 boot；开关位（PI_BOOT / PI_HUB_BOOT）只认 `1`", () => {
 	for (const name of ["PI_AUTO_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"]) {
 		const marker = bootMarker({ [name]: `x-${name}` });
 		assert.equal(marker.boot, true, `${name} 非空 ⇒ boot`);
-		assert.equal(marker.bootSession, null, `${name} 说的是「被拉起」，不是「叫什么」（只有 PI_BOOT_SESSION_ID 定名）`);
+		assert.equal(marker.bootSession, null, `${name} 说的是「被拉起」，不是「叫什么」（只有 PI_BOOT_SESSION / PI_BOOT_SESSION_ID 定名）`);
 	}
-	assert.deepEqual(
-		bootMarker({ PI_BOOT_SESSION_ID: "boot-1" }),
-		{ boot: true, bootSession: "boot-1" },
-		"唯一既算 boot 又能定名的历史名",
-	);
-	assert.equal(bootMarker({ PI_HUB_BOOT: "1" }).boot, true, "开关位 `1` ⇒ boot");
-	assert.equal(bootMarker({ PI_HUB_BOOT: "true" }).boot, false, "阴性控制：`true` 不是开关位（历史启动器只设 `1`）");
-	assert.equal(bootMarker({ PI_HUB_BOOT: "0" }).boot, false);
-	assert.equal(bootMarker({ PI_HUB_BOOT: " 1 " }).boot, true, "trim 后是 `1` 也算（源实现就 trim）");
+	for (const [name, session] of [
+		["PI_BOOT_SESSION_ID", "boot-1"],
+		["PI_BOOT_SESSION", "boot-2"],
+	]) {
+		assert.deepEqual(
+			bootMarker({ [name]: session }),
+			{ boot: true, bootSession: session },
+			`${name} 既算 boot 又能定名`,
+		);
+	}
+	for (const name of ["PI_BOOT", "PI_HUB_BOOT"]) {
+		assert.equal(bootMarker({ [name]: "1" }).boot, true, `${name}=1 ⇒ boot`);
+		assert.equal(bootMarker({ [name]: "true" }).boot, false, `${name} \`true\` 不是开关位`);
+		assert.equal(bootMarker({ [name]: "0" }).boot, false);
+		assert.equal(bootMarker({ [name]: " 1 " }).boot, true, `${name} trim 后是 \`1\` 也算`);
+	}
+	assert.equal(bootMarker({ PI_BOOT: "1", PI_HUB_BOOT: "1" }).boot, true, "两个开关位同时给也照常");
 	assert.equal(bootMarker({ PI_RUN_DIR: "" }).boot, false, "空串 = 没写");
 	assert.equal(bootMarker({ PI_RUN_DIR: "   " }).boot, false, "空白串 = 没写");
 	assert.deepEqual(bootMarker({}), { boot: false, bootSession: null }, "阴性控制：手开会话，boot 与名字都给空");
 });
 
-test("bootMarker：bootSession 的 env 优先级 —— 显式 id > hub 固定名 `hub-boot` > null", () => {
+test("bootMarker：bootSession 的 env 优先级 —— 显式 id > 固定名 `hub-boot` > null", () => {
 	assert.equal(bootMarker({ PI_BOOT_SESSION_ID: "boot-7" }).bootSession, "boot-7");
+	assert.equal(bootMarker({ PI_BOOT_SESSION: "boot-8" }).bootSession, "boot-8");
+	assert.equal(
+		bootMarker({ PI_BOOT_SESSION: "boot-8", PI_BOOT_SESSION_ID: "boot-7" }).bootSession,
+		"boot-8",
+		"通用名 PI_BOOT_SESSION 优先于兼容别名 PI_BOOT_SESSION_ID",
+	);
 	assert.equal(
 		bootMarker({ PI_BOOT_SESSION_ID: "boot-7", PI_HUB_BOOT: "1" }).bootSession,
 		"boot-7",
 		"显式 id 优先：hub 拉起时也别把真名换成 hub-boot（否则名册里两个会话同名）",
 	);
-	assert.equal(bootMarker({ PI_HUB_BOOT: "1" }).bootSession, "hub-boot", "只有开关位 ⇒ 固定名");
+	for (const switchEnv of [{ PI_BOOT: "1" }, { PI_HUB_BOOT: "1" }]) {
+		assert.equal(bootMarker(switchEnv).bootSession, "hub-boot", "只有开关位 ⇒ 固定名（旧名保留兼容）");
+	}
 	assert.equal(bootMarker({ PI_BOOT_SESSION_ID: "  boot-7  " }).bootSession, "boot-7", "两侧空白去掉");
+	assert.equal(bootMarker({ PI_BOOT_SESSION: "  boot-8  " }).bootSession, "boot-8", "两侧空白去掉");
 	assert.equal(
-		bootMarker({ PI_BOOT_SESSION_ID: "", PI_HUB_BOOT: "1" }).bootSession,
+		bootMarker({ PI_BOOT_SESSION_ID: "", PI_BOOT_SESSION: "  ", PI_HUB_BOOT: "1" }).bootSession,
 		"hub-boot",
 		"空串当没写：不回退会出现「boot:false 却有 bootSession」的自相矛盾记录",
 	);

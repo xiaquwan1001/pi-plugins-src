@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.6.3 — 2026-12-24（ConfigCache 方案 B-lite：缓存机制改复用 pi-plugin-kit 原语）
 
 - `src/config.ts`：`WriteGuardConfigCache` 内部改用 `pi-plugin-kit#createFingerprintCache`（实例级 key+mtime 指纹快照、1s 节流不变）；`writeGuardConfigFingerprint` 改为委托 `pi-plugin-kit#fileFingerprint` 的薄包装。构造选项 `now`/`mtimeOf`/`load` 与 `get`/`invalidate` 接口不变。

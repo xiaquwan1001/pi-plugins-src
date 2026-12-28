@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.6.19 — 2026-12-27（boot 通用标识：PI_BOOT + 兼容 PI_HUB_BOOT）
+
+- 新增 `PI_BOOT=1` 作为通用开机拉起开关位（`PI_HUB_BOOT=1` 保留为兼容别名，只认字面量 `"1"`）；新增通用会话名 `PI_BOOT_SESSION`（`PI_BOOT_SESSION_ID` 保留兼容）。
+- 新增 `bootFlagEnabled(env)`：开机简报 / 干完播报等“仅开机拉起生效”的闸统一调用它，不把历史 id 类标记当开关；`bootMarker()` 行为对旧 env 完全兼容。
+- 消费方：`pi-auto-boot` / `pi-auto` 改用 `bootFlagEnabled`；`pi-peer-agent` 的 `boot:true` 子进程 env 同时发 `PI_BOOT=1` 与兼容的 `PI_HUB_BOOT=1`；`pi-agent-handoff` / `pi-mailbox` 的 boot 标记名单同步（kit 单点）。
+
 ## 0.6.18 — 2026-12-26（kickoff 文件指针原语：handoff / peer-agent 共用）
 
 - 新增 `src/kickoff.mjs` 并在 barrel 导出 7 名（导出 48→55）：`prepareKickoff`、`kickoffBodyFor`、`kickoffPointerBody`、

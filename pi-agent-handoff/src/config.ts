@@ -90,8 +90,8 @@ function inAutoMode(): boolean {
 }
 
 /**
- * 无人值守会话的 boot 标记（读侧白名单）：判据（五个名字与 `PI_HUB_BOOT` 只认 `"1"` 的细节）只在
- * `pi-plugin-kit` 的 `bootMarker()` 一处实现；这里保留同名导出给入口与用例。
+ * 无人值守会话的 boot 标记（读侧白名单）：判据（`PI_BOOT` / 兼容别名 `PI_HUB_BOOT` 只认 `"1"` 的细节）
+ * 只在 `pi-plugin-kit` 的 `bootMarker()` 一处实现；这里保留同名导出给入口与用例。
  */
 export function isBootSession(env: NodeJS.ProcessEnv = process.env): boolean {
 	return bootMarker(env).boot;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.5 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.6.4 — 2026-12-23（删重复核心逻辑测试）
 
 - 删除与独立核心仓 `web-search-core` 纯重复的 3 个测试文件（keyring / project-config-trust / web-search，均为直测 core 实现）；保留适配层专属 dependency-floors 与两个 bin/入口契约测试（cli-exit-codes、mcp-server）。

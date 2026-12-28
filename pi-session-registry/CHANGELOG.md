@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.4 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.2.3 — 2026-12-27（名册契约抽到 pi-presence-contract）
 
 - 纯名册契约（`registryRoot` / `presenceDir` / `PRESENCE_REQUIRED` / `PRESENCE_CONTRACT_VERSION` / 心跳与 GC 常量 / `pidAlive` / `readProcStart` / `readPresence` / `listPresence` / `listLivePresence` / `resolveLabels` / `writePresenceFile` / `collectPresenceGarbage`）改由零依赖 `pi-presence-contract` 唯一实现；本包 `pi-session-registry/lib` 原样转出，保持既有导入路径与行为。

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.7 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.2.6 — 2026-12-24（gate.mjs onToolCall 拆命名 helper）
 
 - `src/gate.mjs` 的 `onToolCall` 拆出 `checkTamper` / `handleRulesSurface` / `handleReadGate` / `handleConfirm` 四个命名 helper（174→45 行），删除空钩子接线；行为不变，用例 25 未变（同步删一条冗余断言）。

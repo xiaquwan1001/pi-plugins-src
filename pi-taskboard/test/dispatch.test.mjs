@@ -705,3 +705,94 @@ test("schema v7 -> v9 migration is idempotent and old tasks/leases stay readable
 	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 9);
 	check2.close();
 });
+
+test("dispatch error envelope: code/retryable/retryAfterMs win over text heuristics and drive cooldown", async (t) => {
+	const g = ctx(t);
+	const now = 200_000;
+	const task = createTask({ title: "env-retry", cwd: g.cwd }, { env: g.env, now }).task;
+	// pi-hub-client 错误形态：嵌套 {error:{code,message,retryable,retryAfterMs}}
+	const spawn = fakeSpawn({
+		isError: true,
+		structuredContent: { error: { code: "rate_limited", message: "slow down", retryable: true, retryAfterMs: 5000 } },
+	});
+	const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+	assert.equal(res.ok, true);
+	assert.equal(res.failed.length, 1);
+	const entry = res.failed[0];
+	assert.equal(entry.reason, "runner-unavailable");
+	assert.equal(entry.retryable, true);
+	assert.equal(entry.state, "todo");
+	assert.equal(entry.boardBackoffUntil, now + 5000);
+	const shown = showTask(task.id, { env: g.env, now }).task;
+	assert.equal(shown.state, "todo");
+	assert.equal(shown.queue_reason, `spawn:runner-unavailable@${now + 5000}`);
+	const event = showTask(task.id, { env: g.env, now }).events.find((e) => e.event === "dispatch.spawn_failed");
+	assert.equal(event.detail.cooldownMs, 5000);
+	assert.equal(event.detail.boardBackoffUntil, now + 5000);
+});
+
+test("dispatch error envelope: explicit retryable:false overrides retryable-looking message", async (t) => {
+	const g = ctx(t);
+	const now = 210_000;
+	const task = createTask({ title: "env-terminal", cwd: g.cwd }, { env: g.env, now }).task;
+	// 扁平通用信封（pi-hub-client #hubErrorOf 也认扁平 {code,message}）
+	const spawn = fakeSpawn({
+		isError: true,
+		structuredContent: { code: "busy", message: "too many concurrent runs", retryable: false },
+	});
+	const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+	assert.equal(res.ok, true);
+	assert.equal(res.failed.length, 1);
+	assert.equal(res.failed[0].retryable, false);
+	assert.equal(res.failed[0].state, "failed");
+	assert.equal(showTask(task.id, { env: g.env, now }).task.state, "failed");
+});
+
+test("dispatch legacy hub error words remain compatible when no generic envelope fields are present", async (t) => {
+	const cases = [
+		["hub_unreachable", "runner-unavailable"],
+		["prompt_rejected", "runner-unavailable"],
+		["old_busy", "concurrency"],
+		["too_many_live", "concurrency"],
+		["hub_too_old", "spawn-retryable"],
+	];
+	for (const [word, expectedReason] of cases) {
+		const g = ctx(t);
+		const now = 220_000;
+		const task = createTask({ title: `legacy-${word}`, cwd: g.cwd }, { env: g.env, now }).task;
+		const spawn = fakeSpawn({ isError: true, reason: word, content: [{ type: "text", text: "busy" }] });
+		const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
+		assert.equal(res.ok, true, word);
+		assert.equal(res.failed.length, 1, word);
+		assert.equal(res.failed[0].retryable, true, `${word} stays retryable`);
+		assert.equal(res.failed[0].reason, expectedReason, word);
+		assert.equal(res.failed[0].state, "todo", word);
+		assert.equal(showTask(task.id, { env: g.env, now }).task.state, "todo", word);
+	}
+});
+
+test("dispatch peer outcome consumes generic error envelope (nested error + retryAfterMs)", async (t) => {
+	const g = ctx(t);
+	const now = 230_000;
+	const task = createTask({ title: "peer-envelope", cwd: g.cwd }, { env: g.env, now }).task;
+	const peerRun = () => ({
+		status: 3,
+		stdout: JSON.stringify({
+			ok: false,
+			error: { code: "prompt_rejected", message: "busy", retryable: true, retryAfterMs: 3000 },
+		}),
+		stderr: "",
+	});
+	const res = await dispatchTasks(
+		{ cwd: g.cwd, transport: "peer" },
+		{ env: g.env, now, host: "h", peerRun },
+	);
+	assert.equal(res.ok, true);
+	assert.equal(res.failed.length, 1);
+	assert.equal(res.failed[0].reason, "runner-unavailable");
+	assert.equal(res.failed[0].retryable, true);
+	assert.equal(res.failed[0].state, "todo");
+	const shown = showTask(task.id, { env: g.env, now }).task;
+	assert.equal(shown.state, "todo");
+	assert.equal(shown.queue_reason, `spawn:runner-unavailable@${now + 3000}`);
+});

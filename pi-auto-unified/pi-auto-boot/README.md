@@ -6,9 +6,18 @@
 `session_start`（`reason === "startup"`）把项目里的 `.pi/boot/INBOX.md`（一次性指令原文）与
 `.pi/boot/pointers`（只输出路径+行数指针行）拼成一条首轮消息投进本会话，并用 `rename` 认领保证只投一次。
 
-本包只做这一件事：不注册 tool/command；不 spawn、不改启动方配置、不解析项目文档文法、不建账本
-（rename 即 CAS）、不做跨进程投递（归 `pi-mailbox`）。`PI_HUB_BOOT` 非开启时零注入、零审计；
-子代理 / async runner（`inChildProcess()`）直接早退。
+本包不注册 tool；除开机注入外只注册一个用户显式操作的 TUI 命令 `/boot-inbox`（见下）。
+不 spawn、不改启动方配置、不解析项目文档文法、不建账本（rename 即 CAS）、不做跨进程投递（归 `pi-mailbox`）。
+`PI_BOOT` / `PI_HUB_BOOT` 均非开启时零注入、零审计；子代理 / async runner（`inChildProcess()`）直接早退。
+
+## `/boot-inbox` TUI 命令
+
+hub 侧 per-plugin boot GUI 与 `/v1/workspaces/boot-inbox` 路由退场后，`.pi/boot/INBOX.md` 的查看/写入口留在本命令（不受 `PI_BOOT` 开关位限制，也不创建任何目录除非写入）：
+
+- `/boot-inbox` 或 `/boot-inbox status`：显示当前 workspace 的 INBOX 状态（pending/stale/consumed/none/unknown）、年龄、mtime、消费归档与 pointers 只读视图。
+- `/boot-inbox set <文本...>`：写入一次性指令；无文本时用 `ctx.ui.input` 输入，写前必须经 `ctx.ui.confirm` 确认（确认不可用即 fail-closed 拒绝写入），并复用 contract 的路径闸、原子写、`.bak-*` 备份与大小上限。
+- `/boot-inbox clear`：确认后写入空内容以清除指令（保留文件并刷新 mtime；pointers 不受影响）。
+- `/boot-inbox pointers`：只读显示 `.pi/boot/pointers`。
 
 ## 依赖关系
 
@@ -62,21 +71,18 @@ npm run validate   # test + check + typecheck
 
 MIT
 
-## `pi-auto-boot/contract` 契约出口（0.2.0+）
+## `pi-auto-boot/contract` 契约出口（0.2.0+；0.3.0 精简）
 
-纯 Node 叶子（只 import `node:` 内置、零副作用、无宿主依赖、可被 CJS `require()`），供 hub 等进程外消费方薄调用；
-语义与 hub 冻结真源 `boot-config.mjs` 对齐：
+纯 Node 叶子（只 import `node:` 内置、零副作用、无宿主依赖、可被 CJS `require()`），只保留运行期仍消费的
+`<cwd>/.pi/boot/INBOX.md` 路径闸/陈旧判定/读写与 pointers 只读视图；`boot-list.txt` / `boot-aliases.tsv`
+那一套 hub GUI 能力已于 0.3.0 删除（唯一消费者已退场）：
 
 ```js
-import { readBootList, saveBootList, validateBootList, readBootInbox, saveBootInbox } from "pi-auto-boot/contract";
-const view = await readBootList({ configDir });
-const validation = await validateBootList({ configDir, listContent, aliasesContent });
-await saveBootList({ configDir, body: { listContent, validateOnly: true } });
-await readBootInbox({ rawCwd, knownCwds });
+import { readBootInbox, saveBootInbox, HttpError, resolveConfigDir } from "pi-auto-boot/contract";
+const view = await readBootInbox({ rawCwd, knownCwds });
 await saveBootInbox({ rawCwd, knownCwds, body: { content } });
 ```
 
-- 常量：`BOOT_LIST_MAX_BYTES=65536`、`BOOT_SESSIONS_MAX_BYTES=262144`、`BOOT_INBOX_MAX_BYTES=262144`、`BOOT_INBOX_STALE_MS=24h`。
-- 错误形状：`HttpError(status, message, code)`（与 hub 错误码对齐，如 `path_not_allowed` / `body_too_large` /
-  `invalid_boot_content` / `boot_validator_unavailable` / `workspace_not_found`）。
-- 外部校验器 `PI_HUB_BOOT_VALIDATE_BIN` 不可用/超时/非 JSON/形状不合约 ⇒ `available:false, ok:null`（不伪造成功）。
+- 常量：`BOOT_INBOX_MAX_BYTES=262144`、`BOOT_INBOX_STALE_MS=24h`。
+- 错误形状：`HttpError(status, message, code)`（如 `path_not_allowed` / `body_too_large` /
+  `invalid_boot_content` / `workspace_not_found`）。

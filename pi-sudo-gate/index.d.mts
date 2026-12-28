@@ -19,6 +19,8 @@ export interface TransportOpts {
 	tls?: boolean;
 	local?: boolean;
 	url?: string;
+	origin?: string;
+	host?: string;
 	env?: NodeJS.ProcessEnv;
 	allowPlaintext?: boolean;
 }

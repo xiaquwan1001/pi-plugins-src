@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.3.1 — 2026-12-27（JSONL 只读解析改用 pi-session-jsonl）
 
 - 通用 JSONL 只读原语（`parseEntries` / `activeBranchEntries` / `sessionTailSignals` / `compactionAfter` / `extractMessageText` / `truncateUtf8` / `readSessionEntries` / `sessionIdFromFile` / `sessionBucketName` / `listSessionFiles` / `sessionsRoot`）改由零依赖 `pi-session-jsonl` 唯一实现；本包 `src/last-report.mjs` 原样转出既有核心导出（`slugOf` 是 `sessionBucketName` 别名）。

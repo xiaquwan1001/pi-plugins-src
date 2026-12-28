@@ -26,24 +26,23 @@ const out = await gate.run({ ui: ctx.ui, command: "whoami", args: [] });
 - **两步审批**：先 `ctx.ui.confirm(title, message)` 确认命令与理由，再 `ctx.ui.input(...)` 取密码；
   任何一步拒绝/取消/超时/UI 不可用/密码为空 ⇒ **fail-closed，不执行命令**。
 - **传输门**：仅 TLS（`https:` / 显式 `tls:true`）或本机直连（回环 URL / 显式 `local:true`）放行；
-  其它一律 `insecure_transport`（`status=403`，在任何 UI 弹出前拒绝）。逃生阀 `PI_SUDO_GATE_ALLOW_PLAINTEXT=1`
-  仅为迁移/测试保留，默认关闭。
+  传输来源优先取显式传入的 `url` / `origin` / `host`（扩展可从 ctx/options 给出），`PI_HUB_URL`
+  仅作旧 hub 场景兼容回退；两边都没有则 fail-closed `unknown_transport`（`status=403`，在任何 UI 弹出前拒绝）。
+  逃生阀 `PI_SUDO_GATE_ALLOW_PLAINTEXT=1` 仅为迁移/测试保留，默认关闭。
 - **密码卫生**：密码只经 UI 内存回执 → 执行器内存 → `sudo -S` 的 **stdin**；argv 永不含密码；
   stdout/stderr 按密码字面量擦除为 `[redacted]`；**不写日志/审计/事件 payload/磁盘**（核心源码零 console/零文件写）。
 - **超时**：confirm/input 默认各 300000ms（5min）；超时 `confirm_timeout`/`input_timeout`（408）且不执行；
   命令执行超时 kill 并报 `exec_timeout`。
-- **UI 掩码现状**：`ctx.ui.input` 目前没有标准 masked 参数；本包按普通 input 实现，并额外传 additive
-  `{ masked: true, sensitive: true, blockedKind: "auth" }`。老宿主会忽略未知字段 ⇒ 待 hub 侧
-  `ui_request` additive `masked/sensitive` 标记落地后自动生效（届时 UI 会渲染密码掩码框）。
-  在此之前 README 明确提示：不要把本包用于不可信客户端明文网络场景（传输门已挡非 TLS 非本机）。
+- **UI 掩码现状**：本包额外传 additive `{ masked: true, sensitive: true, blockedKind: "auth" }`；老宿主会忽略未知字段。
+  hub 0.87 已支持通用 `ui_request(masked/sensitive)`（web 薄壳渲染密码框并纳入 `FLAG_SECURE`），
+  因此密码输入不再需要 hub 专用 sudo bridge。
 
-## 迁移状态（T9）
+## 迁移状态（T9 已收口）
 
 - 插件侧实现已落盘（`pi-sudo-gate@0.1.0`，纯 Node + 扩展薄入口，安全自测覆盖允许/拒绝/取消/超时/
   密码不落日志/传输门/socket 阴性控制）。
-- hub 侧冻结的 `bridge-server` / `/v1/sessions/:id/bridge/:reqId` 待 hub 侧在插件落地后收薄删除；
-  另需 hub 侧配合：`ui_request` additive `masked/sensitive`（密码掩码渲染）与（若仍用会话窄令牌）
-  通用端点放行面裁定。
+- hub 0.87 已删除 `bridge-server` / `/v1/sessions/:id/bridge/:reqId` 与桥 env；密码/确认统一走通用
+  `ui_request(masked/sensitive)`（掩码答案仍受 TLS/本机传输门约束），无需 hub 专门插件逻辑。
 
 ## 开发
 

@@ -1,6 +1,6 @@
 {
   "name": "pi-session-registry",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Session presence registry: the presence contract lives in zero-dependency pi-presence-contract; this package adds pi-session peer helpers (subagent run/descendant/same-cwd/reusable peer) and the writer extension entry (./extension, hosted/loaded by pi-mailbox and not auto-loaded on its own).",
   "keywords": [
     "pi",
@@ -54,8 +54,8 @@
     }
   },
   "dependencies": {
-    "pi-plugin-kit": "^0.6.7",
-    "pi-presence-contract": "^0.1.0",
-    "pi-session-inject": "^0.1.1"
+    "pi-plugin-kit": ">=0.6.7",
+    "pi-presence-contract": ">=0.1.0",
+    "pi-session-inject": ">=0.1.1"
   }
 }

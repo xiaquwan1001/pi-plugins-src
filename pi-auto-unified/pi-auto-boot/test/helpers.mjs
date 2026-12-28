@@ -17,9 +17,23 @@ const CHILD_ENVS = [
 ];
 
 /** 每个用例自己负责的 env（cleanup 里统一删）。 */
-const OWN_ENVS = ["PI_AUTO_AGENT_STATE", "PI_CODING_AGENT_DIR", "PI_AUTO_WAKE_MS", "PI_HUB", "PI_HUB_BOOT"];
+const OWN_ENVS = [
+	"PI_AUTO_AGENT_STATE",
+	"PI_CODING_AGENT_DIR",
+	"PI_AUTO_WAKE_MS",
+	"PI_HUB",
+	"PI_BOOT",
+	"PI_HUB_BOOT",
+	"PI_BOOT_SESSION",
+	"PI_BOOT_SESSION_ID",
+];
 
-export function createBootHost({ cwd = "/tmp/proj-boot", sessionId = "sess-1" } = {}) {
+export function createBootHost({
+	cwd = "/tmp/proj-boot",
+	sessionId = "sess-1",
+	confirm = async () => true,
+	input = async () => undefined,
+} = {}) {
 	for (const key of [...CHILD_ENVS, ...OWN_ENVS]) delete process.env[key];
 	const dir = mkdtempSync(join(tmpdir(), "pi-auto-boot-host-"));
 	mkdirSync(dir, { recursive: true });
@@ -29,9 +43,14 @@ export function createBootHost({ cwd = "/tmp/proj-boot", sessionId = "sess-1" } 
 	process.env.PI_AUTO_WAKE_MS = "0";
 
 	const events = {};
+	const commands = {};
+	const notifies = [];
+	const confirms = [];
+	const inputs = [];
 	const sent = [];
 	const api = {
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
+		registerCommand: (name, def) => (commands[name] = def),
 		sendUserMessage: (text, opts) => {
 			sent.push({ text, opts });
 			return undefined;
@@ -45,7 +64,18 @@ export function createBootHost({ cwd = "/tmp/proj-boot", sessionId = "sess-1" } 
 			getSessionFile: () => join(dir, "s.jsonl"),
 			getHeader: () => ({ type: "session", version: 3, id: sessionId, cwd, parentSession: null }),
 		},
-		ui: { setStatus: () => undefined, notify: () => undefined },
+		ui: {
+			setStatus: () => undefined,
+			notify: (message, level) => notifies.push({ message, level }),
+			confirm: async (title, message) => {
+				confirms.push({ title, message });
+				return await confirm(title, message);
+			},
+			input: async (title, placeholder) => {
+				inputs.push({ title, placeholder });
+				return await input(title, placeholder);
+			},
+		},
 		isIdle: () => true,
 	};
 	registerBoot(api);
@@ -59,6 +89,10 @@ export function createBootHost({ cwd = "/tmp/proj-boot", sessionId = "sess-1" } 
 	return {
 		dir,
 		ctx,
+		commands,
+		notifies,
+		confirms,
+		inputs,
 		sent,
 		/** 被叫醒的消息（排除 `/handoff-new` 这类控制命令）。 */
 		woken: () => sent.filter((m) => !m.text.startsWith("/")),

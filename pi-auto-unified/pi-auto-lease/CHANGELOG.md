@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.2.4 — 2026-12-28（hub 端点/鉴权/HTTP 复用 pi-hub-client + 内部依赖改宽松范围）
+
+- `src/lease.ts` 的端点归一、Bearer 鉴权头与 HTTP 搬运改用 `pi-hub-client`（`hubManaged` / `resolveHubEndpoint` / `hubFetchJson`）；严格门槛（`PI_HUB=1` + 显式 `PI_HUB_URL`/`PI_HUB_TOKEN`、不回退 `listen.json`/token 文件）仍留本包，只把已校验的两项传进 resolver；新增依赖 `pi-hub-client`。
+- 新增严格门槛回归用例（配置目录有 `listen.json`/`token` 也不回退）；内部依赖范围由 `^` 改为宽松下限 `>=`（不锁大版本）；用例 9 → 10。
+
 ## 0.2.3 — 2026-12-26（宿主 peer 标 optional）
 
 - `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`：只作库/扩展入口被 pi 宿主加载，作为依赖安装时不再自动拉入 pi-coding-agent；代码/测试行为不变（用例 9）。

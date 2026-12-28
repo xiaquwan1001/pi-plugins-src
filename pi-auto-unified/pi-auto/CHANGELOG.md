@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 8.0.0 — 2026-12-28（breaking：删除退役的 `pi-auto-unattended/contract` 出口）
+
+- **BREAKING**：移除 `package.json` 的 `exports["./contract"]`，删除发布文件 `src/contract.mjs` / `src/contract.d.mts`。pi-hub 0.87.x 已退役对 `pi-auto-unattended/contract` 的加载；判活/回收派生只经 `pi-auto-core/contract`（`AUTO_API_VERSION=4`，纯 Node、可 require、fail-open 不变）。
+- 保留 `src/contract.ts` 为**内部测试/仓内契约门面**（不再是对外发布 ABI；pi-auto 及 timer/bg/lease 测试继续 import 它）；头部注释同步。
+- 用例调整：`contract-liveness.test.mjs` 直接对 `pi-auto-core/contract` 测纯 Node/require/fail-open/身份核对/等待件；`contract-exports.test.mjs` 改为 core 契约 ↔ 内部门面漂移机检 + 退役子路径负控；用例数 151 不变。
+- `pi-auto/package.json` 版本 7.7.1 → 8.0.0（移除公开导出子路径属破坏性变更）。
+
+## 7.7.1 — 2026-12-28（内部依赖改宽松范围 + hub 会话面注释对齐）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化。
+- `src/units/session/handoff-bridge.ts` 注释与 README 的通道判据对齐当前 hub 通用会话面（`GET /v1/sessions`；legacy `/v1/handoff` 仅旧 hub 回退）；行为不变，用例数不变。
+
 ## 7.6.1 — 2026-12-26（宿主 peer 标 optional：hub 不再被自动拉入 pi-coding-agent）
 
 - `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`（与 pi-mailbox / pi-session-integrity 对齐）。

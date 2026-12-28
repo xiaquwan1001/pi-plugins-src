@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 0.3.0 — 2026-12-28（breaking：hub boot GUI 退场，新增 `/boot-inbox` TUI 命令）
+
+- **BREAKING**：`pi-auto-boot/contract` 删除 `boot-list.txt` / `boot-aliases.tsv` 相关能力与导出（`BOOT_LIST_MAX_BYTES`、`BOOT_SESSIONS_MAX_BYTES`、`readBootList`、`saveBootList`、`validateBootList`、`readBootSessionsCwds`、外部校验器 `PI_HUB_BOOT_VALIDATE_BIN`）。唯一消费者（hub boot GUI / `/v1/ops/boot-list`）已随 hub 去插件化退场，运行期从不读这两个文件。
+- 保留 `pi-auto-boot/contract` 的 INBOX/pointers 读写与路径闸（`readBootInbox` / `saveBootInbox` / `HttpError` / `resolveConfigDir` / `BOOT_INBOX_MAX_BYTES` / `BOOT_INBOX_STALE_MS`），纯 Node 零宿主依赖不变。
+- 新增 `/boot-inbox` TUI 命令（`status` / `set <文本...>` / `clear` / `pointers`）：用户显式查看或写入当前 workspace 的 `.pi/boot/INBOX.md`；写入前 `ctx.ui.confirm` 二次确认（确认不可用则 fail-closed），复用 contract 的路径闸、原子写、备份与大小上限；`pointers` 只读。
+- 启动开关位迁移到通用 `PI_BOOT=1`（`PI_HUB_BOOT=1` 保留兼容别名），`PI_BOOT_SESSION` 兼容 `PI_BOOT_SESSION_ID`。
+- 用例 29 → 35（新增 `/boot-inbox` 命令测试）。
+
+## 0.2.1 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.2.0 — 2026-12-26（新增 `pi-auto-boot/contract` 纯 Node 出口）
 
 - 新增 `./contract` 出口（`src/contract.mjs` + 手写 `src/contract.d.mts`）：纯 Node 零副作用、无宿主依赖、可被 CJS require。

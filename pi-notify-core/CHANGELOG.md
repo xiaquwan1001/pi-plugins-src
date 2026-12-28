@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.2 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.1.1 — 2026-12-27（复用投递事件/plan/argv 构造 + pi-peer-agent 消费）
 
 - 新增导出：`buildReuseDeliveryEvent(input)`（固定 source/kind/from、sessionId 优先 pid、policy 无 queue/pin 开、id 幂等透传）、`planReuseDelivery(event)`（固定 deliver，不查 presence）、`buildReuseDeliveryArgs(event, plan?)`（复用 create 参数构造但固定 deliver；无 `--queue-if-offline`）。

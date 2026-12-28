@@ -246,8 +246,8 @@ export function makeAgentDir() {
 	};
 }
 
-/** 无人值守会话的 boot 标记（与 `src/config.ts` 的 `BOOT_ENV` 同名单：`PI_HUB_BOOT` 是唯一有生产者的一个）。 */
-export const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
+/** 无人值守会话的 boot 标记（与 `src/config.ts` 的 `BOOT_ENV` 同名单：`PI_BOOT` 为通用开关位，`PI_HUB_BOOT` 为兼容别名）。 */
+export const BOOT_ENV = ["PI_BOOT", "PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
 
 /** Clears the switch env vars these tests must never see set, so state cannot leak between cases. */
 export function clearSwitchEnv() {

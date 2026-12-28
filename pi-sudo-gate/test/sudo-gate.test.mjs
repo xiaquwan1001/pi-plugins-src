@@ -244,6 +244,75 @@ test("传输门：非 TLS 非本机 ⇒ 403 insecure_transport，且 UI 都不�
 	}
 });
 
+test("传输门：显式 host/origin/url 优先，环境变量仅兼容回退", async () => {
+	const cases = [
+		// 显式 host（scheme-less 按主机名判本机）
+		[{ host: "localhost" }, true, "local"],
+		[{ host: "localhost:6768" }, true, "local"],
+		[{ host: "127.0.0.1" }, true, "local"],
+		[{ host: "[::1]:6768" }, true, "local"],
+		[{ host: "remote.example.test" }, false, "insecure_remote"],
+		[{ host: "https://remote.example.test" }, true, "tls"],
+		// 显式 origin
+		[{ origin: "https://remote.example.test:6768" }, true, "tls"],
+		[{ origin: "http://localhost:6768" }, true, "local"],
+		[{ origin: "http://127.0.0.1:6768" }, true, "local"],
+		[{ origin: "http://remote.example.test:6768" }, false, "insecure_remote"],
+		// 显式 url 与优先级：url > origin > host
+		[{ url: "https://remote.example.test" }, true, "tls"],
+		[{ url: "http://localhost:6768", origin: "https://remote.example.test" }, true, "local"],
+		[{ origin: "https://remote.example.test", host: "localhost" }, true, "tls"],
+		// 显式优先于环境变量（不能因旧 env 放行远端，也不能因旧 env 拒绝本机）
+		[{ host: "localhost", env: { PI_HUB_URL: "http://remote.example.test" } }, true, "local"],
+		[{ origin: "http://remote.example.test", env: { PI_HUB_URL: "https://remote.example.test" } }, false, "insecure_remote"],
+		[{ host: "localhost", env: { PI_HUB_URL: "https://remote.example.test" } }, true, "local"],
+		// 环境变量兼容回退
+		[{ env: { PI_HUB_URL: "https://remote.example.test" } }, true, "tls"],
+		[{ env: { PI_HUB_URL: "http://localhost:6768" } }, true, "local"],
+		[{ env: { PI_HUB_URL: "  http://127.0.0.1:6768  " } }, true, "local"],
+		[{ env: { PI_HUB_URL: "http://remote.example.test" } }, false, "insecure_remote"],
+		// 什么都没有 / 坏 URL / 非 http(s) ⇒ fail-closed
+		[{}, false, "unknown_transport"],
+		[{ env: {} }, false, "unknown_transport"],
+		[{ origin: "not a url" }, false, "invalid_url"],
+		[{ url: "ftp://remote.example.test/x" }, false, "insecure_remote"],
+		[{ url: "not a url" }, false, "invalid_url"],
+	];
+	for (const [transport, allowed, reason] of cases) {
+		const verdict = isSecureTransport(transport);
+		assert.equal(verdict.allowed, allowed, JSON.stringify(transport));
+		assert.equal(verdict.reason, reason, JSON.stringify(transport));
+		if (!allowed) {
+			const ui = fakeUi();
+			await assert.rejects(
+				() => runSudo({ ui, command: "id", transport, execImpl: async () => assert.fail("不得执行") }),
+				(err) => err.code === "insecure_transport" && err.status === 403,
+				JSON.stringify(transport),
+			);
+			assert.equal(ui.calls.length, 0, "拒绝时连 UI 都不弹");
+		}
+	}
+});
+
+test("传输门：显式本机 host 放行审批与执行（无 PI_HUB_URL 的非 hub 场景）", async () => {
+	const ui = fakeUi();
+	const calls = [];
+	const res = await runSudo({
+		ui,
+		command: "whoami",
+		transport: { host: "127.0.0.1:6768", env: {} },
+		execImpl: async ({ command, password }) => {
+			calls.push({ command, password });
+			return { code: 0, stdout: "ok", stderr: "", signal: null, timedOut: false };
+		},
+	});
+	assert.equal(res.ok, true);
+	assert.equal(res.executed, true);
+	assert.equal(calls[0].command, "whoami");
+	assert.equal(calls[0].password, SECRET);
+	assert.equal(JSON.stringify(res).includes(SECRET), false, "结果不含明文密码");
+});
+
 test("createSudoGate 工厂与无 UI fail-closed", async () => {
 	const gate = createSudoGate({ transport: { local: true } });
 	await assert.rejects(() => gate.approve({ ui: undefined, command: "id" }), (err) => err.code === "ui_unavailable");

@@ -11,7 +11,7 @@
  * 例外：`createFingerprintCache` 不吞 `load` 抛出的错误（重读失败策略由调用方决定）。
  *
  * 实现按域分在 `./src/`（paths / cache / atomic / log / audit / proc / time / identity / merge-tag / dispatch / helpers / ts-strip）；
- * 本文件是对外 barrel，显式列名重导出 55 个导出名（不使用 `export *`）。
+ * 本文件是对外 barrel，显式列名重导出 56 个导出名（不使用 `export *`）。
  */
 export { agentDir, homeDir, expandHome, canonPath, readJson, fileMtimeMs } from "./src/paths.mjs";
 export { fileFingerprint, createFingerprintCache } from "./src/cache.mjs";
@@ -30,7 +30,7 @@ export {
 	guard,
 	localDate,
 } from "./src/time.mjs";
-export { inChildProcess, bootMarker, sessionIdentity, deliverAsOf } from "./src/identity.mjs";
+export { inChildProcess, bootFlagEnabled, bootMarker, sessionIdentity, deliverAsOf } from "./src/identity.mjs";
 export { mergeBatch, NOTIFY_TAG_RE, notifyTag, parseNotifyTag, tagMessage } from "./src/merge-tag.mjs";
 export {
 	KICKOFF_POINTER_PREFIX,

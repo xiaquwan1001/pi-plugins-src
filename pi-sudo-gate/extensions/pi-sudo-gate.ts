@@ -8,6 +8,25 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { runSudo, SudoGateError, scrubSecret } from "../index.mjs";
 
+/**
+ * 从宿主上下文 / options 提取显式传输信息：`ctx.transport` 优先，其次 `ctx.origin` / `ctx.url` / `ctx.host`。
+ * 环境变量（`PI_HUB_URL`）只交给核心做兼容回退；拿不到任何显式信息仍按 fail-closed。
+ */
+function transportFromContext(ctx: any): Record<string, unknown> {
+	const source = ctx && typeof ctx.transport === "object" && ctx.transport ? ctx.transport : {};
+	const pick = (key: string) => (source[key] !== undefined ? source[key] : ctx?.[key]);
+	const transport: Record<string, unknown> = { env: process.env };
+	for (const key of ["tls", "local", "allowPlaintext"]) {
+		const value = pick(key);
+		if (typeof value === "boolean") transport[key] = value;
+	}
+	for (const key of ["url", "origin", "host"]) {
+		const value = pick(key);
+		if (typeof value === "string" && value.trim()) transport[key] = value;
+	}
+	return transport;
+}
+
 function result(text: string, details: Record<string, unknown>, isError = false) {
 	return {
 		content: [{ type: "text" as const, text }],
@@ -48,14 +67,14 @@ export default function (pi: ExtensionAPI) {
 			const command = typeof p.command === "string" ? p.command : "";
 			const args = Array.isArray(p.args) ? p.args.map((a) => String(a)) : [];
 			const reason = typeof p.reason === "string" ? p.reason : "";
-			// 传输门由核心按 env.PI_HUB_URL 判定（TLS/本机直连放行，其余 403 fail-closed）。
+			// 传输门优先用 ctx/options 显式给的 origin/url/host；env.PI_HUB_URL 仅兼容回退。
 			try {
 				const out = await runSudo({
 					ui: ctx?.ui,
 					command,
 					args,
 					reason,
-					transport: { env: process.env },
+					transport: transportFromContext(ctx),
 				});
 				const head = `sudo exit=${out.code ?? "signal"}${out.stderr ? `\n${out.stderr}` : ""}${out.stdout ? `\n${out.stdout}` : ""}`;
 				return result(head, {

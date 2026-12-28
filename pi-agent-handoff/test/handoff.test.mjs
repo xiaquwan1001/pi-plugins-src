@@ -726,19 +726,22 @@ test("auto mode: /handoff-new swaps even when the install cannot answer its own 
 
 // ---------------------------------------------------------------- unattended (boot-marked session)
 
-test("isBootSession: 五个 boot 标记都算无人值守（PI_HUB_BOOT 只认 1，其余四个非空即真）", async () => {
+test("isBootSession: 全部 boot 标记都算无人值守（开关位只认 1，其余非空即真）", async () => {
 	const agent = makeAgentDir();
 	try {
 		const mod = await loadExtension(agent.dir);
 		assert.equal("isBootSession" in mod, false, "isBootSession 不再从入口导出");
+		const switches = new Set(["PI_BOOT", "PI_HUB_BOOT"]);
 		for (const name of BOOT_ENV) {
-			const marker = name === "PI_HUB_BOOT" ? "1" : "/run/1";
+			const marker = switches.has(name) ? "1" : "/run/1";
 			assert.equal(isBootSession({ [name]: marker }), true, name);
 			assert.equal(isBootSession({ [name]: "   " }), false, `${name} blank is not a marker`);
 		}
-		// `PI_HUB_BOOT` 是开关位：`0` / 任意其它值都不是标记（旧四个历史名不看取值）
-		assert.equal(isBootSession({ PI_HUB_BOOT: "0" }), false);
-		assert.equal(isBootSession({ PI_HUB_BOOT: "yes" }), false);
+		// 开关位：`0` / 任意其它值都不是标记（历史 id/路径名不看取值）
+		for (const name of switches) {
+			assert.equal(isBootSession({ [name]: "0" }), false);
+			assert.equal(isBootSession({ [name]: "yes" }), false);
+		}
 		assert.equal(isBootSession({}), false);
 	} finally {
 		agent.cleanup();

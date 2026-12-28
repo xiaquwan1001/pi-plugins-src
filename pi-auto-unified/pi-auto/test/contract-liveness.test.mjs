@@ -1,4 +1,4 @@
-// pi-auto-unattended/contract 判活契约：纯 Node、可 require、fail-open、sessionId/pid 身份核对、pending 计数。
+// pi-auto-core/contract 判活契约（pi-auto-unattended/contract 已退役）：纯 Node、可 require、fail-open、sessionId/pid 身份核对、pending 计数。
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,7 +6,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
-import * as contract from "../src/contract.mjs";
+import * as contract from "pi-auto-core/contract";
 
 const require = createRequire(import.meta.url);
 
@@ -60,7 +60,7 @@ test("契约出口与版本：AUTO_API_VERSION=4，可被 CJS require() 加载",
 	for (const name of ["autoRoot", "statePath", "timersPath", "bgIndexPath", "readAutoState", "describeSession", "sessionParked"]) {
 		assert.equal(typeof contract[name], "function", `缺出口 ${name}`);
 	}
-	const cjs = require("../src/contract.mjs");
+	const cjs = require("pi-auto-core/contract");
 	assert.equal(cjs.AUTO_API_VERSION, 4);
 	assert.equal(typeof cjs.describeSession, "function");
 });

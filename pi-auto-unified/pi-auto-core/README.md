@@ -65,7 +65,7 @@ const parked = sessionParked({ pid, sessionId, cwd });
   `waitingBySessionPath` / `isOwnWaitingEntry` / `writeWaitingForSession` / `removeWaitingForSession` /
   `writeWaitingEntry` / `removeWaitingEntries` / `readWaitingEntriesForSession` / `readWaitingEnvelope` /
   `readWaitingBySessionEnvelope` / `readWaitingEntries` / `validExpectWake` / `sortEntries` / `resolveSessionPid` /
-  `pruneWaiting`。`pi-auto-core/contract` 与 `pi-auto-core` 根导出同一份（`pi-auto-unattended/contract` 按原 ABI 转出）。
+  `pruneWaiting`。`pi-auto-core/contract` 与 `pi-auto-core` 根导出同一份（`pi-auto-unattended/contract` 已退役删除，判活契约只保留本包这一发布出口）。
 
 
 ## 等待箱（waiting / expectWake，contract v3）

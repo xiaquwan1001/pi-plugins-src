@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-/** kit 的 `BOOT_ENV` 五个名字：每条用例先清空，宿主 env 不许漏进来（否则用例跟着跑它的终端变红）。 */
-const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
+/** kit 的 `BOOT_ENV` 全部名字：每条用例先清空，宿主 env 不许漏进来（否则用例跟着跑它的终端变红）。 */
+const BOOT_ENV = ["PI_BOOT", "PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
 
 /** 跑一次「会话起来 ⇒ 写名册」，返回名册里 `boot` / `bootSession` 两个字段。 */
 async function presenceBootMarker(env) {
@@ -88,7 +88,20 @@ test("PI_HUB_BOOT=1 是唯一开关位：boot=true 且固定名 hub-boot（PI_BO
 	assert.equal(explicit.bootSession, "boot-9", "显式 id 优先于固定名");
 });
 
-test("阴性控制：PI_HUB_BOOT 只认字面量 \"1\"，其它值不算开关位", async () => {
+test("PI_BOOT=1 通用开关位等价于 PI_HUB_BOOT=1；PI_BOOT_SESSION 可显式定名", async () => {
+	const generic = await presenceBootMarker({ PI_BOOT: "1" });
+	assert.equal(generic.boot, true);
+	assert.equal(generic.bootSession, "hub-boot", "只设开关位时仍用兼容固定名");
+
+	const named = await presenceBootMarker({ PI_BOOT: "1", PI_BOOT_SESSION: "  boot-generic  " });
+	assert.equal(named.boot, true);
+	assert.equal(named.bootSession, "boot-generic", "通用会话名 trim 后写入名册");
+});
+
+test("阴性控制：开关位只认字面量 \"1\"，其它值不算", async () => {
+	const generic = await presenceBootMarker({ PI_BOOT: "true" });
+	assert.equal(generic.boot, false, "PI_BOOT=\"true\" 不是开关位");
+	assert.equal(generic.bootSession, null);
 	const marker = await presenceBootMarker({ PI_HUB_BOOT: "true" });
 	assert.equal(marker.boot, false, "PI_HUB_BOOT=\"true\" 不是开关位（旧实现 === \"1\" 也是这么判的：防回归）");
 	assert.equal(marker.bootSession, null);

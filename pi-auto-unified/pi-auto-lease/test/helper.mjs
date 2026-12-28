@@ -49,9 +49,12 @@ const OWN_ENVS = [
 	"PI_AUTO_WECHAT_CLI",
 	"FAKE_GW_LOG",
 	"FAKE_GW_TEXT",
-	// 开机简报的位（由 hub 注入；用例自己设，cleanup 统一删）
+	// 开机简报的位（由启动方注入；用例自己设，cleanup 统一删）
 	"PI_HUB",
+	"PI_BOOT",
 	"PI_HUB_BOOT",
+	"PI_BOOT_SESSION",
+	"PI_BOOT_SESSION_ID",
 ];
 
 export function createHost({

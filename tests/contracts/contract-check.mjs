@@ -17,7 +17,7 @@
 //   C29 next/*.json marker 形状↔handoff-watch（纯函数在 `tests/contracts/contract-c29.mjs`）
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
 //   C35 lease hub 端点解析 env 口径（`pi-auto-lease#resolveLeaseEndpoint` ↔ C33 resolver 对拍）
-//   C38 hub 插件依赖闭包（mailbox/integrity/auto 三契约及其传递库）host peer 全 optional，且三契约入口纯 Node 无 host import
+//   C38 hub 插件依赖闭包（mailbox/integrity 两契约及其传递库）host peer 全 optional，且纯 Node 契约入口无 host import
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -1626,7 +1626,7 @@ async function checkNextMarkerShape() {
 /**
  * C32：发布面不收内部实现 —— 运行时代码里不许用 `export * from ...` 把内部模块整片 re-export
  * （pi-auto 的 extension 曾在 2026-12-16 前仍 `export * from "../src/contract.ts"`，把 48 个内部名漏到
- * `pi-auto-unattended` 根出口；子路径 `./contract` 收窄了但根出口没收）。要暴露纯函数请显式列名并进 ownership §4。
+ * `pi-auto-unattended` 根出口；当时已收窄到 `./contract`，该子路径后又随 hub 退役于 8.0.0 删除）。要暴露纯函数请显式列名并进 ownership §4。
  */
 function checkNoWildcardExports() {
 	const id = "C32 发布面无 export * 内部泄漏";
@@ -2145,10 +2145,10 @@ async function checkLeaseEndpoint() {
 
 /**
  * C38：hub 侧安装面只消费插件契约，不能因宿主 peer 自动装出整套 pi-coding-agent / LLM SDK。
- * 判据（C：契约包同包 peer optional + 三契约入口纯 Node）：
+ * 判据（C：契约包同包 peer optional + 契约入口纯 Node）：
  *   1) hub 依赖闭包内每个 workspace 包，凡声明宿主 peer（@earendil-works/* / @mariozechner/* / typebox）
  *      都必须 peerDependenciesMeta[pkg].optional === true；
- *   2) pi-mailbox/contract、pi-session-integrity/core、pi-auto-unattended/contract 及它们的本地/仓内库
+ *   2) pi-mailbox/contract、pi-session-integrity/core 及它们的本地/仓内库
  *      传递 import 闭包，不得 import 任何宿主包（只允许 node:* 与闭包内 workspace 包）。
  */
 async function checkHubPluginPeerOptional() {
@@ -2188,7 +2188,6 @@ async function checkHubPluginPeerOptional() {
 	const contracts = [
 		["pi-mailbox", "./contract"],
 		["pi-session-integrity", "./core"],
-		["pi-auto-unattended", "./contract"],
 	];
 	for (const [name, subpath] of contracts) {
 		const info = manifests.get(name);
@@ -2253,7 +2252,7 @@ async function checkHubPluginPeerOptional() {
 		if (typeof rel !== "string") continue;
 		visitFile(path.join(info.dir, rel), `${name} ${subpath}`);
 	}
-	if (problems.length === 0) ok(id, `${CLOSURE && Object.keys(CLOSURE).length} 个闭包包 host peer 全 optional；三契约入口 ${seen.size} 个 .mjs 传递 import 零宿主依赖`);
+	if (problems.length === 0) ok(id, `${Object.keys(CLOSURE).length} 个闭包包 host peer 全 optional；契约入口 ${contracts.length} 个、${seen.size} 个 .mjs 传递 import 零宿主依赖`);
 	else bad(id, problems.slice(0, 4).join(" | "));
 }
 

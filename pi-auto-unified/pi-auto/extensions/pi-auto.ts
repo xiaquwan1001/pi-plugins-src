@@ -153,7 +153,7 @@ export default function (pi: ExtensionAPI) {
 	};
 	offerAutoControl(autoControl);
 
-	// 干完播报（`PI_HUB_BOOT=1` 的会话在 auto_switch off 时发一条微信）：网关 CLI 只当发送口，
+	// 干完播报（`PI_BOOT=1` / 兼容 `PI_HUB_BOOT=1` 的会话在 auto_switch off 时发一条微信）：网关 CLI 只当发送口，
 	// 不可用/超时/失败都不改 off 语义，只落审计（单元内部判位与幂等）。
 	const bootDone = createBootDoneUnit();
 

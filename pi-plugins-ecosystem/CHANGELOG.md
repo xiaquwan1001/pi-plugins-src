@@ -1,5 +1,10 @@
 ## 0.3.47 — 2026-12-27（catalog 移除已吸收进 hub 的 pi-hub-live-relay）
 
+## 0.3.48 — 2026-12-28（catalog 收录 pi-presence-contract / pi-session-jsonl + 内部依赖改宽松范围）
+
+- `catalog.json` 收录新拆出的 `pi-presence-contract` / `pi-session-jsonl`，消费方 `requires` 同步补上新依赖名（`pi-mailbox` / `pi-session-registry` / `pi-session-integrity`；仍不记版本）。
+- 内部依赖 `pi-plugin-kit` 范围由 `^0.6.7` 改为 `>=0.6.7`；无代码/行为变化，用例数不变。
+
 - `pi-hub-live-relay` 已吸收并入 `pi-hub-server/packages/live-relay/`（D24），本仓 workspace/registry/catalog 同步移除该包（28 个 workspace 包）。
 - 跨仓 `contract-check` 的 C36/C37（attach-relay 本地协议 + hub fixture 对拍）随包迁出退役；当前 C1–C39（共 37 条实跑，C30/C31/C36/C37 历史空号）其余断言不变。
 ## 0.3.46 — 2026-12-27（catalog 收录 pi-notify-core；同步 taskboard 0.8.3/peer-agent 0.10.2 通知底座）

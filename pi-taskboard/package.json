@@ -1,6 +1,6 @@
 {
   "name": "pi-taskboard",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Mechanical task claim board for Pi sessions: SQLite-backed queue with dependency gates, lease/token fencing, named resource mutexes, progress tracking, a generated POINTER.md index with idempotent --check/--write.",
   "keywords": [
     "pi-package",
@@ -61,8 +61,8 @@
     "typebox": "^1.4.7"
   },
   "dependencies": {
-    "pi-plugin-kit": "^0.6.9",
-    "pi-auto-core": "^0.4.0",
-    "pi-notify-core": "^0.1.0"
+    "pi-plugin-kit": ">=0.6.9",
+    "pi-auto-core": ">=0.4.0",
+    "pi-notify-core": ">=0.1.0"
   }
 }

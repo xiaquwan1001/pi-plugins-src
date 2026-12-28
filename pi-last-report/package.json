@@ -1,6 +1,6 @@
 {
   "name": "pi-last-report",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Read-only pi plugin: registers the deferred last_report tool that extracts the last formal assistant report from ANOTHER pi session JSONL (active branch, stopReason=stop, non-empty text blocks); self session is always excluded; no writes, no progress docs.",
   "keywords": [
     "pi",
@@ -52,7 +52,7 @@
     "@earendil-works/pi-coding-agent": ">=1.8.0"
   },
   "dependencies": {
-    "pi-plugin-kit": "^0.6.9",
-    "pi-session-jsonl": "^0.1.0"
+    "pi-plugin-kit": ">=0.6.9",
+    "pi-session-jsonl": ">=0.1.0"
   }
 }

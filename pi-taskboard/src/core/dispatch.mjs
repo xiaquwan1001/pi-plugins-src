@@ -319,33 +319,121 @@ const TIMEOUT_RE = /timeout|timed\s*out|timeouterror|deadline\s*exceeded|etimedo
 const NON_RETRYABLE_RE =
 	/validation|invalid|unknown\s+agent|no\s+such\s+agent|not\s+found|bad\s+args|too\s+large|maxtasks|depth|rejected|allowlist|not_allowlisted|cwd_not_allowed|cwd_missing|too_many_peer|brief_too_short|brief_too_large|session_locked|no-transport|missing/i;
 const RETRYABLE_RE =
-	/too\s+many|too_many|max\s+live|concurrent|concurrency|capacity|busy|unavailable|temporarily|temporary|try\s+again|rate[-\s]?limit|429|503|retry|hub_unreachable|prompt_rejected|old_busy|overload/i;
+	/too\s+many|too_many|max\s+live|concurrent|concurrency|capacity|busy|unavailable|temporarily|temporary|try\s+again|rate[-\s]?limit|429|503|retry|overload/i;
+const GENERIC_CONCURRENCY_RE = /concurrent|concurrency|too[\s_-]?many|max[\s_-]?live|busy|capacity/i;
+const GENERIC_UNAVAILABLE_RE = /rate[\s_-]?limit|429|503|unavailable|overload|server[\s_-]?error|temporar/i;
 
-function reasonCodeFor(text, fallback) {
-	const t = String(text ?? "");
-	if (/concurrent|concurrency|too\s+many|too_many|max\s+live|busy|capacity/i.test(t)) return "concurrency";
-	if (/rate[-\s]?limit|429|503|unavailable|overload|hub_unreachable|prompt_rejected|old_busy/i.test(t)) return "runner-unavailable";
-	if (/unknown\s+agent|no\s+such\s+agent/i.test(t)) return "unknown-agent";
-	if (/validation|invalid|bad\s+args/i.test(t)) return "invalid-input";
-	if (/too\s+large|maxtasks/i.test(t)) return "task-too-large";
+/**
+ * 旧 hub 失败词兼容映射（deprecated；新错误信封应带 `code` + `retryable`）：
+ * 只在缺通用错误信封字段时作为 fallback，语义对齐旧 dispatch 的重试口径。
+ */
+const LEGACY_HUB_ERROR_COMPAT = Object.freeze({
+	hub_unreachable: Object.freeze({ retryable: true, reasonCode: "runner-unavailable" }),
+	prompt_rejected: Object.freeze({ retryable: true, reasonCode: "runner-unavailable" }),
+	old_busy: Object.freeze({ retryable: true, reasonCode: "concurrency" }),
+	too_many_live: Object.freeze({ retryable: true, reasonCode: "concurrency" }),
+	hub_too_old: Object.freeze({ retryable: true, reasonCode: "spawn-retryable" }),
+});
+
+function legacyHubErrorFor(code, text) {
+	const rawCode = String(code ?? "").trim();
+	if (rawCode && Object.hasOwn(LEGACY_HUB_ERROR_COMPAT, rawCode)) return LEGACY_HUB_ERROR_COMPAT[rawCode];
+	const body = String(text ?? "");
+	for (const [word, entry] of Object.entries(LEGACY_HUB_ERROR_COMPAT)) {
+		if (new RegExp(`\\b${word}\\b`).test(body)) return entry;
+	}
+	return null;
+}
+
+/**
+ * 从 outcome / thrown error / peer-agent JSON 提取通用错误信封（顶层或嵌套 `error` 均可）：
+ * `{code, message, retryable, retryAfterMs}`（pi-hub-client `hubErrorOf` 的 `{code,message}` 形态也认）。
+ */
+function errorEnvelopeOf(source) {
+	if (!source || typeof source !== "object") return {};
+	const candidates = [];
+	const add = (value) => {
+		if (value && typeof value === "object" && !Array.isArray(value)) candidates.push(value);
+	};
+	add(source);
+	for (const key of ["error", "result", "details", "structuredContent"]) {
+		const value = source[key];
+		if (value && typeof value === "object" && !Array.isArray(value)) {
+			add(value);
+			add(value.error);
+			add(value.details);
+			add(value.structuredContent);
+		}
+	}
+	const envelope = {};
+	for (const candidate of candidates) {
+		if (envelope.code === undefined && typeof candidate.code === "string" && candidate.code.trim()) {
+			envelope.code = candidate.code.trim();
+		}
+		if (envelope.reason === undefined && typeof candidate.reason === "string" && candidate.reason.trim()) {
+			envelope.reason = candidate.reason.trim();
+		}
+		if (envelope.message === undefined && typeof candidate.message === "string" && candidate.message.trim()) {
+			envelope.message = candidate.message;
+		}
+		if (envelope.retryable === undefined && typeof candidate.retryable === "boolean") {
+			envelope.retryable = candidate.retryable;
+		}
+		if (envelope.retryAfterMs === undefined) {
+			const raw = candidate.retryAfterMs;
+			if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) envelope.retryAfterMs = raw;
+		}
+	}
+	return envelope;
+}
+
+function reasonCodeFor(code, text, fallback) {
+	const haystack = `${String(code ?? "")}\n${String(text ?? "")}`;
+	if (GENERIC_CONCURRENCY_RE.test(haystack)) return "concurrency";
+	if (GENERIC_UNAVAILABLE_RE.test(haystack)) return "runner-unavailable";
+	if (/unknown[\s_-]?agent|no\s+such\s+agent/i.test(haystack)) return "unknown-agent";
+	if (/validation|invalid|bad[\s_-]?args/i.test(haystack)) return "invalid-input";
+	if (/too[\s_-]?large|maxtasks/i.test(haystack)) return "task-too-large";
 	return fallback;
 }
 
-function classifySpawnError(text, { retryableHint, reasonHint } = {}) {
+function classifySpawnError(text, { retryableHint, reasonHint, codeHint, retryAfterMs } = {}) {
 	const message = String(text ?? "").trim() || "spawn failed";
 	const hint = String(reasonHint ?? "");
-	if (TIMEOUT_RE.test(message) || TIMEOUT_RE.test(hint)) {
-		return { kind: "unknown", reasonCode: "timeout", message, retryable: true };
+	const code = String(codeHint ?? "");
+	const retryAfter = typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {};
+	if (TIMEOUT_RE.test(message) || TIMEOUT_RE.test(hint) || TIMEOUT_RE.test(code)) {
+		return { kind: "unknown", reasonCode: "timeout", message, retryable: true, ...retryAfter };
 	}
 	const combined = `${message}\n${hint}`;
-	if (NON_RETRYABLE_RE.test(message) || NON_RETRYABLE_RE.test(hint) || retryableHint === false) {
-		return { kind: "failure", retryable: false, reasonCode: reasonCodeFor(combined, "spawn-rejected"), message };
+	// 1) 旧 hub 词兼容映射（缺通用状态时）。
+	const codeLike = code || hint;
+	const legacy = legacyHubErrorFor(codeLike, "") ?? (codeLike ? null : legacyHubErrorFor("", message));
+	if (legacy) {
+		return {
+			kind: "failure",
+			retryable: retryableHint ?? legacy.retryable,
+			reasonCode: legacy.reasonCode,
+			message,
+			...retryAfter,
+		};
 	}
-	if (RETRYABLE_RE.test(message) || RETRYABLE_RE.test(hint) || retryableHint === true) {
-		return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(combined, "spawn-retryable"), message };
+	// 2) 通用错误信封优先：显式 retryable 直接决定重试，不让文本启发式覆盖。
+	if (retryableHint === false) {
+		return { kind: "failure", retryable: false, reasonCode: reasonCodeFor(code, combined, "spawn-rejected"), message, ...retryAfter };
+	}
+	if (retryableHint === true) {
+		return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(code, combined, "spawn-retryable"), message, ...retryAfter };
+	}
+	// 3) 无通用信封字段：沿用既有文本分类。
+	if (NON_RETRYABLE_RE.test(message) || NON_RETRYABLE_RE.test(hint)) {
+		return { kind: "failure", retryable: false, reasonCode: reasonCodeFor(code, combined, "spawn-rejected"), message, ...retryAfter };
+	}
+	if (RETRYABLE_RE.test(message) || RETRYABLE_RE.test(hint) || RETRYABLE_RE.test(code)) {
+		return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(code, combined, "spawn-retryable"), message, ...retryAfter };
 	}
 	// 明确返回了错误但不命中已知分类：按可重试错误处理（旧 orchestrator 同口径）。
-	return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(combined, "spawn-error"), message };
+	return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(code, combined, "spawn-error"), message, ...retryAfter };
 }
 
 function outcomeText(outcome) {
@@ -461,16 +549,27 @@ async function spawnSubagent({ task, briefContent, executeTool, signal, timeoutM
 		if (timer) clearTimeout(timer);
 	}
 	if (thrown) {
-		const classification = classifySpawnError(String(thrown?.message ?? thrown), {});
+		const envelope = errorEnvelopeOf(thrown);
+		const classification = classifySpawnError(envelope.message || String(thrown?.message ?? thrown), {
+			retryableHint: envelope.retryable,
+			reasonHint: envelope.reason,
+			codeHint: envelope.code,
+			retryAfterMs: envelope.retryAfterMs,
+		});
 		return classification;
 	}
 	if (!outcomeHasPayload(outcome) && !outcomeIsError(outcome)) {
 		return { kind: "unknown", reasonCode: "no-result", message: "spawn returned no recognizable result" };
 	}
 	if (outcomeIsError(outcome)) {
-		const text = outcomeText(outcome) || (typeof outcome?.message === "string" ? outcome.message : "") || "spawn failed";
-		const retryableHint = typeof outcome?.retryable === "boolean" ? outcome.retryable : undefined;
-		return classifySpawnError(text, { retryableHint, reasonHint: outcome?.reason });
+		const envelope = errorEnvelopeOf(outcome);
+		const text = envelope.message || outcomeText(outcome) || (typeof outcome?.message === "string" ? outcome.message : "") || "spawn failed";
+		return classifySpawnError(text, {
+			retryableHint: envelope.retryable,
+			reasonHint: envelope.reason,
+			codeHint: envelope.code,
+			retryAfterMs: envelope.retryAfterMs,
+		});
 	}
 	const runId = extractRunId(outcome);
 	const text = outcomeText(outcome);
@@ -550,16 +649,25 @@ function spawnPeer({ task, briefPath, env, timeoutMs, peerRun = spawnSync }) {
 		if (!sessionId) return { kind: "unknown", reasonCode: "no-session-id", message: "peer-agent returned no sessionId" };
 		return { kind: "success", runId: sessionId, agent: null, raw: parsed };
 	}
+	const envelope = errorEnvelopeOf(parsed);
 	const text =
-		(parsed && (parsed.message || parsed.reason)) || (r.stderr || r.stdout || `peer-agent exit ${r.status ?? "error"}`).trim();
-	const retryableHint = typeof parsed?.retryable === "boolean" ? parsed.retryable : peerReasonRetryable(parsed?.reason);
-	return classifySpawnError(String(text), { retryableHint, reasonHint: parsed?.reason });
+		envelope.message ||
+		(parsed && (parsed.message || parsed.reason)) ||
+		(r.stderr || r.stdout || `peer-agent exit ${r.status ?? "error"}`).trim();
+	const retryableHint =
+		typeof envelope.retryable === "boolean" ? envelope.retryable : peerReasonRetryable(envelope.reason ?? envelope.code);
+	return classifySpawnError(String(text), {
+		retryableHint,
+		reasonHint: envelope.reason,
+		codeHint: envelope.code,
+		retryAfterMs: envelope.retryAfterMs,
+	});
 }
 
 function peerReasonRetryable(reason) {
 	const r = String(reason ?? "");
 	if (!r) return undefined;
-	if (["too_many_live", "prompt_rejected", "hub_unreachable", "hub_too_old", "old_busy"].includes(r)) return true;
+	if (Object.hasOwn(LEGACY_HUB_ERROR_COMPAT, r)) return LEGACY_HUB_ERROR_COMPAT[r].retryable;
 	if (["invalid_input", "cwd_missing", "cwd_not_allowed", "no-transport", "too_many_peer", "quota", "depth_exceeded", "session_locked", "internal"].includes(r)) return false;
 	return undefined;
 }
@@ -648,9 +756,15 @@ function finalizeFailure(db, env, now, reservation, classification, { transport 
 		const exhausted = reservation.attempt >= Number(task.max_attempts);
 		const terminal = classification.retryable === false || exhausted;
 		const message = String(classification.message ?? "spawn failed").slice(0, 1000);
+		const cooldownMs =
+			typeof classification.retryAfterMs === "number" &&
+			Number.isFinite(classification.retryAfterMs) &&
+			classification.retryAfterMs >= 0
+				? classification.retryAfterMs
+				: spawnCooldownMs(env);
 		const providerBackoff =
 			classification.retryable !== false && ["concurrency", "runner-unavailable"].includes(classification.reasonCode);
-		const boardBackoffUntil = providerBackoff ? now + spawnCooldownMs(env) : null;
+		const boardBackoffUntil = providerBackoff ? now + cooldownMs : null;
 		const lastError = `spawn-failed(${classification.reasonCode}): ${message}`;
 		if (terminal) {
 			db.prepare(
@@ -658,7 +772,6 @@ function finalizeFailure(db, env, now, reservation, classification, { transport 
 				 finished_at = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
 			).run(lastError, iso(now), iso(now), task.id);
 		} else {
-			const cooldownMs = spawnCooldownMs(env);
 			const queueReason = `spawn:${classification.reasonCode}@${now + cooldownMs}`;
 			db.prepare(
 				`UPDATE tasks SET state = 'todo', last_error = ?, queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
@@ -674,7 +787,7 @@ function finalizeFailure(db, env, now, reservation, classification, { transport 
 			message,
 			briefPath: reservation.briefPath,
 			...(boardBackoffUntil ? { boardBackoffUntil } : {}),
-			...(terminal ? {} : { cooldownMs: spawnCooldownMs(env) }),
+			...(terminal ? {} : { cooldownMs }),
 		};
 		appendEvent(db, {
 			now,
@@ -710,7 +823,7 @@ function finalizeFailure(db, env, now, reservation, classification, { transport 
 				retryable: classification.retryable !== false,
 				state: terminal ? "failed" : "todo",
 				...(boardBackoffUntil ? { boardBackoffUntil } : {}),
-				...(terminal ? {} : { queue_reason: `spawn:${classification.reasonCode}@${now + spawnCooldownMs(env)}` }),
+				...(terminal ? {} : { queue_reason: `spawn:${classification.reasonCode}@${now + cooldownMs}` }),
 			},
 		};
 	});

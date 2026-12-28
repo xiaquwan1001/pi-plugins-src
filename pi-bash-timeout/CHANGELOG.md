@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.2.5 — 2026-12-24（审计走 pi-plugin-kit；看门狗拆 idle-watchdog）
 
 - 审计改走 `pi-plugin-kit#audit`（`<agentDir>/state/auto/audit.log`，同一路径口径），移除对 `pi-auto-core` 的运行时依赖；新增 audit 解耦回归用例。

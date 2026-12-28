@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +16,7 @@ import { uploadsDirs } from "../src/attachments.ts";
 const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
 const ENV_NAMES = [
 	"PI_MAILBOX_DIR",
+	"PI_MAILBOX_UPLOAD_DIRS",
 	"PI_HUB_UPLOAD_DIR",
 	"PI_MAILBOX_DELIVER",
 	"HOME",
@@ -42,6 +43,7 @@ async function boot() {
 	mkdirSync(mailbox, { recursive: true });
 	mkdirSync(uploads, { recursive: true });
 	process.env.PI_MAILBOX_DIR = mailbox;
+	delete process.env.PI_MAILBOX_UPLOAD_DIRS;
 	process.env.PI_HUB_UPLOAD_DIR = uploads;
 	delete process.env.PI_MAILBOX_DELIVER;
 
@@ -326,4 +328,64 @@ test("uploadsDirs：HOME 空白串按未设，回退 os.homedir()", () => {
 test("uploadsDirs：PI_HUB_UPLOAD_DIR 的 ~ 展开也认传入 env（与双根分支同口径）", () => {
 	const env = { HOME: "  /tmp/pi-upload-env-home  ", PI_HUB_UPLOAD_DIR: "~/uploads" };
 	assert.deepEqual(uploadsDirs(env), [join("/tmp/pi-upload-env-home", "uploads")]);
+});
+
+
+test("设了 PI_MAILBOX_UPLOAD_DIRS：按 path.delimiter 支持多根，旧 hub env 与默认根都不再算", async () => {
+	const saved = saveEnv();
+	const app = await boot();
+	try {
+		const rootA = join(app.base, "upload-a");
+		const rootB = join(app.base, "upload-b");
+		const legacyRoot = join(app.base, "legacy-uploads");
+		mkdirSync(rootA, { recursive: true });
+		mkdirSync(rootB, { recursive: true });
+		mkdirSync(legacyRoot, { recursive: true });
+		process.env.PI_MAILBOX_UPLOAD_DIRS = `${rootA}${delimiter}${rootB}`;
+
+		const a = join(rootA, "a.png");
+		const b = join(rootB, "b.png");
+		const legacyFile = join(legacyRoot, "legacy.png");
+		writeFileSync(a, Buffer.from([0x89, 0x50, 0x4e, 0x47, 4]));
+		writeFileSync(b, Buffer.from([0x89, 0x50, 0x4e, 0x47, 5]));
+		writeFileSync(legacyFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 6]));
+
+		app.write({
+			text: "多根",
+			attachments: [
+				{ path: a, mimeType: "image/png" },
+				{ path: b, mimeType: "image/png" },
+				{ path: legacyFile, mimeType: "image/png" },
+			],
+		});
+		await app.start();
+
+		const { content } = app.sent[0];
+		assert.ok(Array.isArray(content));
+		const images = content.filter((part) => part.type === "image").map((part) => part.data);
+		assert.deepEqual(images, [readFileSync(a).toString("base64"), readFileSync(b).toString("base64")]);
+		assert.match(content[0].text, new RegExp(`\\[附件\\] ${legacyFile}`), "新白名单之外的旧上传根必须降级");
+	} finally {
+		app.cleanup();
+		restoreEnv(saved);
+	}
+});
+
+test("uploadsDirs：PI_MAILBOX_UPLOAD_DIRS 优先于 PI_HUB_UPLOAD_DIR 与默认根，逐项 trim/展开 ~/resolve", () => {
+	const env = {
+		HOME: "  /tmp/pi-upload-dirs-home  ",
+		PI_MAILBOX_UPLOAD_DIRS: ` ~/uploads-a ${delimiter} /tmp/upload-b `,
+		PI_HUB_UPLOAD_DIR: "/tmp/legacy-hub",
+	};
+	assert.deepEqual(uploadsDirs(env), [join("/tmp/pi-upload-dirs-home", "uploads-a"), "/tmp/upload-b"]);
+});
+
+test("uploadsDirs：PI_MAILBOX_UPLOAD_DIRS 全空白/空项时回退旧 env 与默认根", () => {
+	const empty = { HOME: "/tmp/pi-upload-dirs-empty", PI_MAILBOX_UPLOAD_DIRS: ` ${delimiter} `, PI_HUB_UPLOAD_DIR: "/tmp/legacy-fallback" };
+	assert.deepEqual(uploadsDirs(empty), ["/tmp/legacy-fallback"]);
+	const fallback = { HOME: "/tmp/pi-upload-dirs-default", PI_MAILBOX_UPLOAD_DIRS: "   " };
+	assert.deepEqual(uploadsDirs(fallback), [
+		join("/tmp/pi-upload-dirs-default", ".pi", "agent", "uploads"),
+		join("/tmp/pi-upload-dirs-default", ".cache", "pi-hub", "uploads"),
+	]);
 });

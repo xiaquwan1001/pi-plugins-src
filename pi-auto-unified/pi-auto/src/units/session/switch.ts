@@ -57,7 +57,7 @@ function wakeIdleNow(rt: SessionRuntime, ctx: ExtensionContext): boolean {
 
 export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): void {
 	/**
-	 * 开机会话收工播报（`PI_HUB_BOOT=1` 才发；顶层的 `bootDone` 自己判位、自己幂等、永不抛）。
+	 * 开机会话收工播报（`PI_BOOT=1`（兼容 `PI_HUB_BOOT=1`）才发；顶层的 `bootDone` 自己判位、自己幂等、永不抛）。
 	 * 只挂在 off 上：`on`/`status` 不是「干完了」，settle/session_end 会把 `/reload`、被杀也算成收工。
 	 */
 	const announceDone = (state: AutoState, note?: string, next?: string): void => {

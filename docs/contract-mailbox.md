@@ -60,7 +60,7 @@ PI_MAILBOX_DIR          # 唯一正式名（优先）
 | `sessionFile` | 可选 | string \| null | |
 | `name` | 可选 | string \| null | 会话名 |
 | `mode` | 可选 | `"tui"` \| `"rpc"` | 留名册的模式 |
-| `bootSession` | 可选 | string \| null | `PI_BOOT_SESSION_ID`（去空白后非空），否则 `PI_HUB_BOOT=1` 时固定为 `"hub-boot"`，都没有则 `null`（见下「boot 标记表」） |
+| `bootSession` | 可选 | string \| null | `PI_BOOT_SESSION`（通用名，或兼容 `PI_BOOT_SESSION_ID`；去空白后非空）优先，否则开关位 `PI_BOOT=1`/兼容 `PI_HUB_BOOT=1` 时固定为 `"hub-boot"`，都没有则 `null`（见下「boot 标记表」） |
 | `tmux` | 可选 | boolean | |
 | `delivered` | 可选 | number | 本进程已投递条数 |
 | `startedAt` | 可选 | ISO-8601 UTC | |
@@ -99,16 +99,16 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 | env | 生产者 | `boot` | `bootSession` |
 |---|---|---|---|
-| `PI_HUB_BOOT=1` | 外部 hub 项目开机拉起子进程时设（**唯一有生产者的一个**） | `true` | `"hub-boot"`（固定名；没有会话级 id 可拿） |
-| `PI_BOOT_SESSION_ID` | 无（历史读侧兼容名） | `true` | 取它的值（优先于 `hub-boot`） |
+| `PI_BOOT=1` / `PI_HUB_BOOT=1` | 外部启动方开机拉起子进程时设（`PI_BOOT` 通用名，`PI_HUB_BOOT` 兼容别名；当前 hub 仍注入 `PI_HUB_BOOT=1`） | `true` | `"hub-boot"`（固定名；没有会话级 id 可拿） |
+| `PI_BOOT_SESSION` / `PI_BOOT_SESSION_ID` | 启动方显式指定会话名（`PI_BOOT_SESSION` 通用名，`PI_BOOT_SESSION_ID` 兼容名） | `true` | 取它的值（优先于 `hub-boot`） |
 | `PI_AUTO_SESSION_ID` | 无（`pi-auto` 灰度自拉起用的会话 id） | `true` | — （只判 boot，不编名字） |
 | `PI_RUN_DIR` / `PI_GUARD_DIR` | 无（0.x 退役工具的旧名，只读兼容） | `true` | — |
 | 都没有 | — | `false` | `null` |
 
-`PI_HUB_BOOT` 是开关位，**只认字面量 `"1"`**（`0`/其它值不算）；其余四个历史名按「trim 后非空即真」。
+`PI_BOOT` / `PI_HUB_BOOT` 是开关位，**只认字面量 `"1"`**（`0`/其它值不算）；其余历史名按「trim 后非空即真」。
 空串 / 纯空白一律当没写（否则会写出「`boot:false` 却有 `bootSession`」的自相矛盾记录）。
-同一口径也出现在消费侧：`pi-agent-handoff` 的 `isBootSession()`（`pi-agent-handoff/src/config.ts` 的 `BOOT_ENV` 认这五个名字）
-与 `pi-auto` 的开机简报（只认 `PI_HUB_BOOT=1` 这一条闸）。
+同一口径也出现在消费侧：`pi-agent-handoff` 的 `isBootSession()`（`pi-agent-handoff/src/config.ts` 的 `BOOT_ENV`）
+与 `pi-auto` 的开机简报（`bootFlagEnabled()`，认 `PI_BOOT=1` 及兼容 `PI_HUB_BOOT=1` 这一条闸）。
 
 ## 2. `<root>/inbox/<pid>/*.json` —— 收件箱（一条一个文件，文件名排序 = 投递顺序）
 

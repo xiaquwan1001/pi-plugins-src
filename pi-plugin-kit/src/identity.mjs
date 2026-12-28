@@ -28,22 +28,46 @@ export function inChildProcess(env = process.env) {
 	return markers.some(([name, isChild]) => isChild(env?.[name]));
 }
 
-/** 「被自动化拉起」的读侧白名单：`PI_HUB_BOOT` 是唯一的开关位（只认 `"1"`，有生产者）；
- *  其余四个是历史兼容名（值本身就是 id/路径，**非空即真**）。与 `pi-agent-handoff/src/config.ts` 的
+/** 「被自动化拉起」的读侧白名单：`PI_BOOT` 是通用开关位（`PI_HUB_BOOT` 是兼容别名），只认 `"1"`；
+ *  其余名字（显式会话 id / 历史路径标记）trim 后**非空即真**。与 `pi-agent-handoff/src/config.ts` 的
  *  `BOOT_ENV` 同名同序（唯一实现；`pi-mailbox/index.ts` 直接调本函数，2026-12-11 起不再手抄）。 */
-const BOOT_ENV = ["PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSION_ID", "PI_RUN_DIR", "PI_GUARD_DIR"];
+const BOOT_SWITCH_ENV = ["PI_BOOT", "PI_HUB_BOOT"];
+const BOOT_ENV = [
+	...BOOT_SWITCH_ENV,
+	"PI_AUTO_SESSION_ID",
+	"PI_BOOT_SESSION",
+	"PI_BOOT_SESSION_ID",
+	"PI_RUN_DIR",
+	"PI_GUARD_DIR",
+];
 
-/** 只设了开关位、没给显式 id 时的固定会话名（hub 开机拉起的会话都叫这个）。 */
+/** 只设了开关位、没给显式 id 时的固定会话名（保留旧名兼容既有名册记录）。 */
 const HUB_BOOT_SESSION = "hub-boot";
+
+/**
+ * 开关位是否开启（只认字面量 `"1"`，trim 后比较）：`PI_BOOT` 为通用名，`PI_HUB_BOOT` 为兼容别名。
+ * 开机简报 / 干完播报等「只在开机拉起时生效」的闸用它，不要认历史 id 类标记（那些只算 boot）。
+ *
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
+ * @returns {boolean}
+ */
+export function bootFlagEnabled(env = process.env) {
+	const isOn = (name) => {
+		const value = env?.[name];
+		return typeof value === "string" && value.trim() === "1";
+	};
+	return BOOT_SWITCH_ENV.some(isOn);
+}
 
 /**
  * 「这个会话是自动化拉起的吗、叫什么名字」—— 两份字段都要，因为消费方口径不同：
  * `boot` 是**要不要跳过它**（发送方默认不打扰自动化会话），`bootSession` 是**它叫什么**。
  *
- * - `boot`：五个名字任一命中（`PI_HUB_BOOT` 只认 `"1"`，其余四个 trim 后非空即真）。
- * - `bootSession`：`PI_BOOT_SESSION_ID`（trim 后非空）优先；只有 `PI_HUB_BOOT="1"` 时用固定名
- *   `"hub-boot"`；都没有 = `null`（不认识的名字不编名字 —— `PI_AUTO_SESSION_ID` 等只判 boot）。
- *   空串/空白串当没写：否则会出现「`boot:false` 却有 bootSession」的自相矛盾记录。
+ * - `boot`：`BOOT_ENV` 任一命中（`PI_BOOT` / `PI_HUB_BOOT` 只认 `"1"`，其余 trim 后非空即真）。
+ * - `bootSession`：`PI_BOOT_SESSION`（通用名）或 `PI_BOOT_SESSION_ID`（兼容别名）trim 后非空优先；
+ *   只有开关位开启时用固定名 `"hub-boot"`；都没有 = `null`（不认识的名字不编名字 ——
+ *   `PI_AUTO_SESSION_ID` 等只判 boot）。空串/空白串当没写：否则会出现「`boot:false` 却有
+ *   bootSession」的自相矛盾记录。
  *
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env] 默认 `process.env`
  * @returns {{ boot: boolean, bootSession: string | null }}
@@ -53,9 +77,9 @@ export function bootMarker(env = process.env) {
 		const value = env?.[name];
 		return typeof value === "string" ? value.trim() : "";
 	};
-	const boot = BOOT_ENV.some((name) => (name === "PI_HUB_BOOT" ? textOf(name) === "1" : Boolean(textOf(name))));
-	const hubBoot = textOf("PI_HUB_BOOT") === "1";
-	const bootSession = textOf("PI_BOOT_SESSION_ID") || (hubBoot ? HUB_BOOT_SESSION : null);
+	const switchOn = bootFlagEnabled(env);
+	const boot = switchOn || BOOT_ENV.some((name) => !BOOT_SWITCH_ENV.includes(name) && Boolean(textOf(name)));
+	const bootSession = textOf("PI_BOOT_SESSION") || textOf("PI_BOOT_SESSION_ID") || (switchOn ? HUB_BOOT_SESSION : null);
 	return { boot, bootSession };
 }
 

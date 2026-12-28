@@ -163,7 +163,7 @@ function writePresence(pi: ExtensionAPI): void {
 	if (!ctx || !root) return;
 	try {
 		const cwd = ctx.sessionManager.getCwd() || ctx.cwd;
-		// 自动化托管判据（`boot`/`bootSession`）口径在 kit：`bootMarker()` 认五个 BOOT_ENV 名字。
+		// 自动化托管判据（`boot`/`bootSession`）口径在 kit：`bootMarker()` 认 BOOT_ENV 全部名字（PI_BOOT 通用开关位 + 旧别名）。
 		const marker = bootMarker(process.env);
 		const payload: Record<string, unknown> = {
 			pid: process.pid,

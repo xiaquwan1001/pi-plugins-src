@@ -1,7 +1,7 @@
 // 开机简报（units/boot + policy/boot-brief）的门禁：G1 阴性控制 / G2 越权 / G3 单次消费 / G4 认领优先。
 //
 // 口径（2026-12-08 两份只读复核定稿）：
-//   - 只认 `PI_HUB_BOOT=1` 且 `reason==='startup'`；两条缺一都不注入（hub 手开会话与同进程 /new 不许被灌简报）。
+//   - 只认 `PI_BOOT=1`（兼容旧别名 `PI_HUB_BOOT=1`）且 `reason==='startup'`；两条缺一都不注入（手开会话与同进程 /new 不许被灌简报）。
 //   - 空 INBOX、空指针 ⇒ **什么都不投**（`criterion-self-proof`：空夹具必 SKIP 不得 PASS）。
 //   - 认领（rename）在任何 await 之前完成：并发只有一个赢家；注入口拿不到「真投进去了」这个结果 ⇒ 认领不回滚
 //     （原件留在状态根可人工找回，方向是「宁可少发，不可重发」）。
@@ -338,6 +338,32 @@ test("G4b 认领竞争：existsSync 之后文件被别人 rename 走 ⇒ 输家 
 	}
 });
 
+test("G1c 开关位：PI_BOOT=1 注入；PI_HUB_BOOT=1 兼容别名仍注入；历史 id 标记不当开关位", () => {
+	for (const env of [{ PI_BOOT: "1" }, { PI_HUB_BOOT: "1" }, { PI_BOOT: " 1 " }]) {
+		const cwd = makeProject({ inbox: "通用开关位也投" });
+		const u = makeUnit(cwd, { env });
+		try {
+			u.call("startup");
+			assert.equal(u.sent.length, 1, `${JSON.stringify(env)} 应注入`);
+			assert.match(u.sent[0].text, /通用开关位也投/);
+		} finally {
+			u.restore();
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	}
+	for (const env of [{ PI_BOOT: "true" }, { PI_BOOT: "0" }, { PI_HUB_BOOT: "true" }, { PI_BOOT_SESSION_ID: "boot-1" }]) {
+		const cwd = makeProject({ inbox: "不该投" });
+		const u = makeUnit(cwd, { env });
+		try {
+			u.call("startup");
+			assert.equal(u.sent.length, 0, `${JSON.stringify(env)} 不是开关位，不该注入`);
+		} finally {
+			u.restore();
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	}
+});
+
 // ---------- 装配面（走真实入口 + waker） ----------
 
 test("装配：hub 开机会话收到简报，走的是 waker（不是另写投递路径）", async () => {
@@ -352,6 +378,20 @@ test("装配：hub 开机会话收到简报，走的是 waker（不是另写投�
 		assert.match(text, /先读 NOTES\.md 前 1 行/);
 		assert.doesNotMatch(text, /指针一行|第二行/);
 		assert.equal(h.woken()[0].opts.deliverAs, "steer");
+	} finally {
+		h.cleanup();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("装配：PI_BOOT=1（通用开关位）同样收到开机简报", async () => {
+	const cwd = makeProject({ inbox: "通用 boot 简报" });
+	const h = createBootHost({ cwd });
+	process.env.PI_BOOT = "1";
+	try {
+		await h.boot({ reason: "startup" });
+		assert.ok(await waitFor(() => h.woken().length > 0), "没有收到开机简报");
+		assert.match(h.woken()[0].text, /通用 boot 简报/);
 	} finally {
 		h.cleanup();
 		rmSync(cwd, { recursive: true, force: true });

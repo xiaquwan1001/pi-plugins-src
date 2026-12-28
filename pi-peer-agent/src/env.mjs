@@ -127,7 +127,7 @@ export function buildLabels(input) {
 }
 
 /**
- * 子进程 env 形状：`PI_SESSION_SPAWN*` 自识别位 + `PI_MAILBOX_LABELS`（+ `PI_HUB_BOOT`）。
+ * 子进程 env 形状：`PI_SESSION_SPAWN*` 自识别位 + `PI_MAILBOX_LABELS`（+ `PI_BOOT` / 兼容 `PI_HUB_BOOT`）。
  *
  * **v1 不调用本函数**：hub 拉起的子进程不接受调用方 env（`POST /v1/sessions` 没有 env 通道），
  * 所以 `capability()` 如实报 `envInjection:false`，provenance（source/depth/parent-goal/parent-session）
@@ -154,6 +154,9 @@ export function buildChildEnv(input) {
 		maxLabels: input.maxLabels,
 	});
 	if (labels.length) env.PI_MAILBOX_LABELS = labels.join(",");
-	if (input.boot === true) env.PI_HUB_BOOT = "1";
+	if (input.boot === true) {
+		env.PI_BOOT = "1";
+		env.PI_HUB_BOOT = "1"; // 兼容旧消费者：两个名字一起给
+	}
 	return env;
 }

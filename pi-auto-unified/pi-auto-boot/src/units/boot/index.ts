@@ -3,7 +3,7 @@
  * 把项目里的「一次性指令」与「工作面指针」拼成一条首轮消息投进本会话，并且**只投一次**。
  *
  * 边界（写进 README 的同一份口径）：
- *   做：判 `PI_HUB_BOOT=1` + `reason==='startup'` → 读 `.pi/boot/INBOX.md` / `.pi/boot/pointers`
+ *   做：判 `PI_BOOT=1`（兼容旧别名 `PI_HUB_BOOT=1`）+ `reason==='startup'` → 读 `.pi/boot/INBOX.md` / `.pi/boot/pointers`
  *       → 认领（rename）→ 投一条 → 审计。
  *   不做：不 spawn/不拉会话（归启动方）、不改启动方配置、不解析项目文档文法（不猜 AGENTS.md、
  *         不解析 `TASKS §7`）、不建账本（rename 即 CAS）、无 boot 位时一律不注入、
@@ -25,7 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { audit, bootConsumedRoot } from "pi-auto-core";
-import { sha256Hex } from "pi-plugin-kit";
+import { bootFlagEnabled, sha256Hex } from "pi-plugin-kit";
 import {
 	assembleBootBrief,
 	type BootPointerContent,
@@ -76,7 +76,7 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 				audit({ kind: "boot-brief skip", reason, cwd, ...extra });
 			// 闸一：只有启动方开机拉起才有这个位。老启动方只给 PI_HUB=1 ⇒ 留一条可观测审计
 			// （否则「启动方没升级」又要靠猜）；普通终端/手机手开的会话完全静默。
-			if (env.PI_HUB_BOOT !== "1") {
+			if (!bootFlagEnabled(env)) {
 				if (env.PI_HUB === "1") skip("no-boot-flag");
 				return;
 			}

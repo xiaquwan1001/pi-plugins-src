@@ -7,7 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { bootDoneMarkerPath, bootDoneSlug, bootDoneText, createBootDoneUnit } from "../src/units/session/boot-done.ts";
+import {
+	bootDoneEnabled,
+	bootDoneMarkerPath,
+	bootDoneSlug,
+	bootDoneText,
+	createBootDoneUnit,
+} from "../src/units/session/boot-done.ts";
 import { createHost, waitFor } from "./helpers.mjs";
 
 /** 假网关 CLI：把 argv 与正文分别落盘，按 `FAKE_GW_EXIT` 决定退出码。
@@ -84,6 +90,31 @@ test("bootDoneSlug：目录名扁平化并带 boot- 前缀（网关只当标签�
 	assert.equal(bootDoneSlug("/home/u/pi-auto"), "boot-pi-auto");
 	assert.equal(bootDoneSlug("/home/u/我的 项目"), "boot-session", "全非法字符 ⇒ 退到 session（slug 只是标签）");
 	assert.ok(bootDoneSlug("/" + "x".repeat(200)).length <= 64);
+});
+
+test("bootDoneEnabled：PI_BOOT=1 通用开关位与 PI_HUB_BOOT=1 兼容别名等价；其它值不算", () => {
+	assert.equal(bootDoneEnabled({ PI_BOOT: "1" }), true);
+	assert.equal(bootDoneEnabled({ PI_HUB_BOOT: "1" }), true);
+	assert.equal(bootDoneEnabled({ PI_BOOT: " 1 " }), true);
+	for (const env of [{}, { PI_BOOT: "0" }, { PI_BOOT: "true" }, { PI_HUB_BOOT: "yes" }, { PI_BOOT_SESSION_ID: "boot-1" }]) {
+		assert.equal(bootDoneEnabled(env), false, JSON.stringify(env));
+	}
+});
+
+test("正面：PI_BOOT=1 通用开关位同样播报一次", async () => {
+	const host = createHost({ cwd: "/tmp/proj-boot-generic", sessionId: "sess-boot-generic", on: true });
+	process.env.PI_BOOT = "1";
+	const gw = useFakeGateway(host.dir);
+	try {
+		await host.boot({ reason: "startup" });
+		const result = await host.callTool("auto_switch", { action: "off", note: "通用开关位收工" });
+		assert.ok(!result.isError, "off 必须成功");
+		assert.ok(await waitFor(() => gw.calls().length === 1), `假网关应被叫一次，实际 ${JSON.stringify(gw.calls())}`);
+		await waitFor(() => existsSync(gw.text));
+		assert.match(readFileSync(gw.text, "utf8"), /note: 通用开关位收工/);
+	} finally {
+		host.cleanup();
+	}
 });
 
 test("正面：boot 会话 off 播报一次（假 CLI 起真子进程，正文/参数可核）", async () => {

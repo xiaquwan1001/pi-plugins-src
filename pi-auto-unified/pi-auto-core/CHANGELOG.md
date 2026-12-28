@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.5.1 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+- 文档/注释对齐：`pi-auto-unattended/contract` 转出已退役删除（pi-auto-unattended 8.0.0），判活契约唯一发布出口为 `pi-auto-core/contract`；无代码/行为变化。
+
 ## 0.5.0 — 2026-12-26（T9：contract v4 additive —— 判活/回收派生层迁回插件侧）
 
 - 只读判活契约 `AUTO_API_VERSION` 3 → 4（`CONTRACT_VERSION=4`），additive：v1/v2/v3 字段与导出全保留、语义不变。

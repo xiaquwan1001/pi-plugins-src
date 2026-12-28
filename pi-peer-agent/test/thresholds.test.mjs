@@ -58,5 +58,8 @@ test("A12 goal / labels 的裁剪口径", () => {
 	const env = buildChildEnv({ source: "cli", depth: 2, parent: "cli", goal: undefined });
 	assert.equal(env.PI_SESSION_SPAWN_GOAL, "");
 	assert.equal(env.PI_SESSION_SPAWN_PARENT, "cli");
+	const bootEnv = buildChildEnv({ source: "cli", depth: 1, boot: true });
+	assert.equal(bootEnv.PI_BOOT, "1", "通用 boot 开关位");
+	assert.equal(bootEnv.PI_HUB_BOOT, "1", "兼容旧名一起给");
 	// v1 不调用它（hub handoff 没有 env 通道）：形状留给 P2，这里只钉住坐标不漂移。
 });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.4 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.18.3 — 2026-12-27（presence 读面改直接消费 pi-presence-contract）
 
 - `src/presence.mjs` / `src/paths.mjs` / `src/contract.mjs`：名册读面（`pidAlive` / `PRESENCE_REQUIRED` / `readPresence` / `listPresence`、`registryRoot` / `presenceDir`、`writePresenceFile`）改为直接 import 零依赖 `pi-presence-contract`（不再经 `pi-session-registry/lib` 转一层）；`pi-session-registry` 依赖仍保留（writer 扩展入口 `pi-session-registry/extension`）。

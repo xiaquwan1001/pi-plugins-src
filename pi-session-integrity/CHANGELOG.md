@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.12.2 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.12.1 — 2026-12-27（只读体检改消费 pi-session-jsonl）
 
 - `src/inspect.mjs` 的 `inspect` / `listSessionFiles` / `auditSessions` 只读路径改由零依赖 `pi-session-jsonl` 提供（`inspectSessionFile` / `listSessionFiles`）；`FRESH_TAIL_MS` 仍在调用时读取并作为 `freshMs` 注入，窗口/扫描上限口径不变。

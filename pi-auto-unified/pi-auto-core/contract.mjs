@@ -1,5 +1,6 @@
 /**
- * 只读「判活」契约（`pi-auto-unattended/contract`）：
+ * 只读「判活」契约（`pi-auto-core/contract`）出口：
+ * （旧转发出口 `pi-auto-unattended/contract` 已退役删除；判活契约只保留本包这一发布出口。）
  * 给**进程外**消费方（`pi-hub` server 的空闲回收判定 / 活跃工作区徽标）判断一个 pi 会话是不是
  * **parked**——「还有活要干 / 会自己醒」，因此不该被当 dead-idle 回收。
  *

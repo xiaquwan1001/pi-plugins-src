@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.5 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.2.4 — 2026-12-26（宿主 peer 标 optional）
 
 - `peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional = true`：宿主提供依赖仍是 peer，但不再因普通 npm 安装/作为依赖被解析而自动下载整套 pi 与 LLM SDK；代码/测试行为不变（用例 27）。

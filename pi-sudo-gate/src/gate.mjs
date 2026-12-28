@@ -49,10 +49,31 @@ export function scrubSecret(text, secret) {
 }
 
 /**
+ * 显式传入的传输来源（优先级：`url` > `origin` > `host`）；
+ * `host` 允许带 scheme 或 scheme-less（scheme-less 按 `http://` 解析，只靠主机名判本机）。
+ * @param {{url?:string, origin?:string, host?:string}} opts
+ * @returns {string}
+ */
+function explicitTransportSource(opts) {
+	for (const key of ["url", "origin"]) {
+		const raw = opts?.[key];
+		if (typeof raw === "string" && raw.trim()) return raw.trim();
+	}
+	const host = typeof opts?.host === "string" ? opts.host.trim() : "";
+	if (!host) return "";
+	return host.includes("://") ? host : `http://${host}`;
+}
+
+/**
  * 传输门判据（与 hub `bridgePasswordTransportAllowed` 同口径的插件侧版本）：
  * TLS（显式 `tls:true` / `https:` URL）或本机直连（显式 `local:true` / 回环 URL）或显式逃生阀；
  * 其余一律拒绝（fail-closed）。
- * @param {{tls?:boolean, local?:boolean, url?:string, env?:NodeJS.ProcessEnv, allowPlaintext?:boolean}} [opts]
+ *
+ * 传输信息优先取**显式传入**的 `url` / `origin` / `host`（扩展可从 `ctx` / options 给出）；
+ * 环境变量仅作兼容回退（`PI_HUB_URL` 为旧 hub 场景保留）。两边都没有 ⇒ `unknown_transport`（拒绝）。
+ *
+ * @param {{tls?:boolean, local?:boolean, url?:string, origin?:string, host?:string,
+ *   env?:NodeJS.ProcessEnv, allowPlaintext?:boolean}} [opts]
  * @returns {{allowed:boolean, reason:string}}
  */
 export function isSecureTransport(opts = {}) {
@@ -61,7 +82,9 @@ export function isSecureTransport(opts = {}) {
 	if (opts.allowPlaintext === true) return { allowed: true, reason: "allow_plaintext" };
 	const env = opts.env ?? {};
 	if (String(env.PI_SUDO_GATE_ALLOW_PLAINTEXT ?? "") === "1") return { allowed: true, reason: "allow_plaintext" };
-	const urlText = typeof opts.url === "string" && opts.url ? opts.url : typeof env.PI_HUB_URL === "string" ? env.PI_HUB_URL.trim() : "";
+	const urlText =
+		explicitTransportSource(opts) ||
+		(typeof env.PI_HUB_URL === "string" ? env.PI_HUB_URL.trim() : "");
 	if (urlText) {
 		let parsed;
 		try {

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.10.5 — 2026-12-28（内部依赖改宽松范围）
+
+- 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
+
 ## 0.10.4 — 2026-12-27（hub 通用面窄令牌兼容 + 复用投递收敛 pi-notify-core）
 
 - 当前 hub 主路径（0.87.0+ 窄令牌已放行 `GET/POST /v1/sessions` + prompt/abort）保持通用会话面优先：探活 `GET /v1/sessions?live=1` → `POST /v1/sessions` → `POST /v1/sessions/:id/prompt`，不依赖已删除的 `/v1/handoff`；注释/文案/错误提示把它明确标为仅旧 hub 回退，且主端点 403 + legacy 404 时以主端点 403 报错（不掩盖成 `hub_too_old`）。

@@ -1,5 +1,5 @@
 /**
- * 开机会话「干完播报」：`PI_HUB_BOOT=1` 的会话在 `auto_switch off` 时往微信通道发一条结论。
+ * 开机会话「干完播报」：`PI_BOOT=1`（兼容旧别名 `PI_HUB_BOOT=1`）的会话在 `auto_switch off` 时往微信通道发一条结论。
  *
  * 为什么触发点是 `off`（而不是 `session_end` 或 settle 的「末轮结束」）：
  *   `off` 是本机唯一「人/agent 已决定收工」的信号，而且能拿到人写的 `note` / `next` 当摘要正文；
@@ -7,7 +7,7 @@
  *   按它发会把「换扩展实例」也当成收工。方向是「宁可少发」：只认 explicit off。
  *
  * 边界：
- *   做：判 `PI_HUB_BOOT=1` → 幂等认领（`<autoRoot>/boot-done/<sessionId>.json`，`wx` 排他创建）
+ *   做：判 `bootFlagEnabled()`（`PI_BOOT=1` / 兼容 `PI_HUB_BOOT=1`）→ 幂等认领（`<autoRoot>/boot-done/<sessionId>.json`，`wx` 排他创建）
  *       → spawn `wechat-gateway send <slug> <text> --priority=now` → 审计。
  *   不做：不 import 网关内部模块、不加依赖、不自己判免打扰时段（网关按 priority 自己排队）；
  *         不因网关不可用/超时/失败改变 off 的语义与返回值（只记审计）。
@@ -20,7 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { audit, autoRoot } from "pi-auto-core";
-import { homeDir, sha256Hex } from "pi-plugin-kit";
+import { bootFlagEnabled, homeDir, sha256Hex } from "pi-plugin-kit";
 
 /** 网关 CLI 的硬超时：写 outbox 是毫秒级动作，超这么久按失败处理（off 不因此失败）。 */
 export const BOOT_DONE_TIMEOUT_MS = 15_000;
@@ -43,7 +43,7 @@ export interface BootDoneInput {
 
 /** 只有启动方开机拉起的会话才播报（子代理、人手开的交互会话一律不发）。 */
 export function bootDoneEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-	return env.PI_HUB_BOOT === "1";
+	return bootFlagEnabled(env);
 }
 
 /** 网关只把 slug 当标签（出站前缀 `[slug]`），无副作用；按目录给个稳定名字便于人认。 */

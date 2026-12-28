@@ -34,7 +34,7 @@ const CASES = [
 		npm: "pi-mailbox",
 		expectedExtensions: ["./index.ts", "./extensions/presence-writer.ts"],
 		expectCommands: ["mailbox"],
-		internalLibs: ["pi-session-registry", "pi-session-inject", "pi-auto-core", "pi-plugin-kit"],
+		internalLibs: ["pi-presence-contract", "pi-session-registry", "pi-session-inject", "pi-auto-core", "pi-plugin-kit"],
 	},
 	{
 		npm: "pi-auto-unattended",
@@ -44,7 +44,16 @@ const CASES = [
 	},
 ];
 /** 所有不许单独出现在 pi list 的内部实现库名。 */
-const ALL_INTERNAL = ["pi-session-registry", "pi-auto-boot", "pi-auto-lease", "pi-auto-core", "pi-plugin-kit", "pi-session-inject"];
+const ALL_INTERNAL = [
+	"pi-presence-contract",
+	"pi-session-jsonl",
+	"pi-session-registry",
+	"pi-auto-boot",
+	"pi-auto-lease",
+	"pi-auto-core",
+	"pi-plugin-kit",
+	"pi-session-inject",
+];
 /** 按收编口径必须移除根入口的内部库（其余纯库保留 exports["."] 是正常 API）。 */
 const CONVERTED_INTERNAL = new Set(["pi-session-registry", "pi-auto-boot", "pi-auto-lease"]);
 

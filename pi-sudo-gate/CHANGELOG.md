@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 — 2026-12-27（传输门去 hub env 专属：显式 url/origin/host 优先）
+
+- `isSecureTransport` 优先接受显式传入的 `url` / `origin` / `host`（扩展从 ctx/options 提取），`PI_HUB_URL` 仅保留为旧 hub 场景兼容回退；两者都无仍 fail-closed `unknown_transport`（或显式 `local:true`/`tls:true`）。
+- 更新扩展入口与类型声明，补显式传输门用例；拒绝/取消/超时/非 TLS 非本机 403 与密码卫生语义不变。
+- README 更新迁移状态：hub 0.87 已删除 sudo bridge，密码掩码走通用 `ui_request(masked/sensitive)`。
+
 ## 0.1.0 — 2026-12-26（T9：sudo bridge 迁回插件侧）
 
 - 首发 `pi-sudo-gate`：替代 hub 侧 Unix socket sudo bridge，改用 pi 通用扩展 UI
