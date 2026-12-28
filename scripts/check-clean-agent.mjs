@@ -11,7 +11,7 @@
  *           且内部库保持非扩展形状（无 pi.extensions / 无 exports["."]）。
  *   M 资源：pi.extensions 声明的每个入口文件都真的在安装目录里。
  *   R 加载：pi --mode rpc 实开会话，无 extension_error；期望命令/行为出现：
- *           pi-mailbox → /mailbox + presence/<pid>.json 单文件；pi-auto-unattended → /auto + boot 空简报
+ *           pi-mailbox → /mailbox + presence/<pid>.json 单文件；pi-auto-unattended → /auto + /astra-guard + boot 空简报
  *           de-dup 审计；另以对象过滤只加载 lease 薄入口，验证有等待件时 POST /v1/sessions/:id/lease。
  *
  * 退出码：0 全过 / 1 有 FAIL / 77 前置不成立（无 pi/npm、无网，诚实 SKIP）
@@ -39,8 +39,8 @@ const CASES = [
 	{
 		npm: "pi-auto-unattended",
 		expectedExtensions: ["./extensions/pi-auto.ts", "./extensions/pi-auto-boot.ts", "./extensions/pi-auto-lease.ts"],
-		expectCommands: ["auto"],
-		internalLibs: ["pi-auto-boot", "pi-auto-lease", "pi-auto-core", "pi-plugin-kit", "pi-session-inject"],
+		expectCommands: ["auto", "astra-guard"],
+		internalLibs: ["pi-auto-boot", "pi-auto-lease", "pi-auto-core", "pi-plugin-kit", "pi-session-inject", "pi-session-jsonl"],
 	},
 ];
 /** 所有不许单独出现在 pi list 的内部实现库名。 */
@@ -229,6 +229,9 @@ function cleanRpcEnv(agentDir, mailboxDir, autoStateDir, extra = {}) {
 		"PI_HUB_URL",
 		"PI_HUB_TOKEN",
 		"PI_AUTO_DEFAULT_ON",
+		"PI_AUTO_MODEL_POLICY",
+		"PI_AUTO_SUBAGENTS_DIR",
+		...Object.keys(env).filter(key => key.startsWith("PI_ASTRA_GUARD_")),
 		"PI_AUTO_LEASE_MS",
 		"PI_SUBAGENT_CHILD",
 		"PI_SUBAGENT_PARENT_SESSION",

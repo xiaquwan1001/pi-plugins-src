@@ -1,16 +1,7 @@
 {
   "name": "pi-astra-guard",
-  "version": "0.4.0",
-  "description": "Local Pi session guard for Astra and Sol: input and history checks, subagent receipts, safe branch recovery, bounded reminders and tool limits.",
-  "keywords": [
-    "pi",
-    "pi-package",
-    "pi-extension",
-    "pi-coding-agent",
-    "training",
-    "handoff",
-    "guard"
-  ],
+  "version": "0.5.0",
+  "description": "Retired: compatibility entry for pi-auto-unattended/model-policy. Configure pi-auto-unattended instead.",
   "type": "module",
   "license": "MIT",
   "author": "Qianhui Xu",
@@ -33,15 +24,10 @@
   "pi": {
     "extensions": [
       "./extensions/pi-astra-guard.ts"
-    ],
-    "skills": [
-      "./skills"
     ]
   },
   "files": [
     "extensions",
-    "src",
-    "skills",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -53,11 +39,9 @@
     "validate": "npm test && npm run check && npm run typecheck"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.8.0"
+    "@earendil-works/pi-coding-agent": ">=1.12.0"
   },
   "dependencies": {
-    "pi-plugin-kit": ">=0.6.18",
-    "pi-session-inject": ">=0.2.0",
-    "pi-session-jsonl": ">=0.2.0"
+    "pi-auto-unattended": ">=8.1.0"
   }
 }

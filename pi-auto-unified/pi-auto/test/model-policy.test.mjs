@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import extension from "../extensions/pi-astra-guard.ts";
-import { registerChildren } from "../src/children.ts";
-import { CONTINUE_TYPE, HANDOFF_TYPE, HANDOFF_MARKER } from "../src/guard.mjs";
+import extension from "pi-auto-unattended/model-policy";
+import { registerChildren } from "../src/units/session/children.ts";
+import { CONTINUE_TYPE, HANDOFF_TYPE, HANDOFF_MARKER } from "../src/policy/model-text.ts";
 
 const userMsg = (text) => ({
   type: "message",
@@ -317,6 +317,9 @@ test("输入只拦当前受控目标，风险草稿仅回填可编辑的安全�
   assert.ok(!await one(h, "input", { text: "普通讨论凭据、文件和 input_image 的说明" }));
   h.ctx.model.input = ["text", "image"];
   assert.ok(!await one(h, "input", { text: "caption", images: [picture()] }));
+  await one(h, "provider_stream_event", { model: h.ctx.model.id, provider: h.ctx.model.provider, data: {} });
+  assert.ok(!await one(h, "tool_result", { toolName: "read", content: [picture()] }));
+  await one(h, "turn_start");
   h.ctx.model = { id: "other", input: ["text", "image"] };
   h.state.entries.push(assistantMsg());
   assert.ok(!await one(h, "input", { text: "caption", images: [picture()] }));
@@ -449,7 +452,7 @@ test("子进程 / print / json 只阶段汇报一次；无工具或已完成不�
   }
 });
 
-test("pi-auto 先后顺序都让出已启用的 loop，未启用时保留阶段汇报", async (t) => {
+test("仅策略入口与旧 Auto 共存：先后顺序都让出已启用的 loop，未启用时保留阶段汇报", async (t) => {
   const before = process.env.PI_AUTO_LOOP;
   try {
     for (const active of [false, true]) {

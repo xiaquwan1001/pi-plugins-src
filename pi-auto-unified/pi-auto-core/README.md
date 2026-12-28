@@ -10,11 +10,7 @@
 ## 安装
 
 作为依赖随 `pi-auto` / `pi-auto-boot` / `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease` / `pi-taskboard` / `pi-mailbox` /
-`pi-agent-handoff` 安装（各消费方依赖范围 `^0.4.0`，pi-auto / pi-auto-timer / pi-auto-bg 已抬到 `^0.4.1`），一般不需要单独装：
-
-```bash
-pi install npm:pi-auto-core
-```
+`pi-agent-handoff` 安装，不作为插件单独加载。
 
 ## 用法
 
@@ -39,6 +35,10 @@ const waker = createWaker((text, { deliverAs }) => {/* 注入本会话 */});
 import { describeSession, sessionParked } from "pi-auto-core/contract";
 const parked = sessionParked({ pid, sessionId, cwd });
 ```
+
+## 模型策略（独立子路径）
+
+`pi-auto-core/model-policy` 的 `parseModelPolicy` 校验完整 v1 对象，`matchesModel` 匹配模型，`assessSession` 判断预警、硬线和参考计数。`inspectContent` 在不改原对象的前提下检查风险和媒体能力，`findDuplicateDispatch` 只比较任务文本。它们不读环境、凭据或会话文件，不注册事件；模型名单、默认值和用户覆盖由 [Auto](../pi-auto/docs/model-policy.md) 提供。
 
 ## 导出面（`AUTO_API_VERSION = 4`）
 

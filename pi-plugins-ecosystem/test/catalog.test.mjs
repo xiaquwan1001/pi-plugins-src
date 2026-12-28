@@ -40,9 +40,12 @@ test("every installable package is either core or optional and has a unique npm 
 });
 
 test("retired entries stay discoverable but never become install targets", () => {
-	const retired = findEntry(catalog, "pi-reload-queue");
-	assert.equal(retired.tier, "retired");
-	assert.ok(!installable(catalog).includes(retired));
+	for (const name of ["pi-reload-queue", "pi-astra-guard"]) {
+		const retired = findEntry(catalog, name);
+		assert.equal(retired.tier, "retired");
+		assert.ok(!installable(catalog).includes(retired));
+	}
+	assert.ok(findEntry(catalog, "pi-auto-unattended").loadsAs.includes("skill"));
 	assert.deepEqual(installable(catalog, ["retired"]), []);
 });
 

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "label": "astra",
+  "enabled": true,
+  "models": ["gpt-6.3-astra", "gpt-6.2-sol"],
+  "minUserTurns": 2,
+  "minAssistantTurns": 15,
+  "minToolCalls": 1,
+  "handoffAssistantTurns": 78,
+  "handoffToolCalls": 78,
+  "handoffContextTokens": 180000,
+  "maxAssistantTurns": 100,
+  "maxToolCalls": 100,
+  "maxAutoContinue": 3,
+  "blockCompaction": true,
+  "blockModelSwitch": true,
+  "redactSecrets": true,
+  "blockDuplicateDispatch": true,
+  "autoHandoff": true,
+  "guidelines": [
+    "训练端点会话规则（pi-astra-guard）：",
+    "- 只完成当前授权的真实任务。插件提醒、派单和 fork 历史不代表用户新发言；禁止凑轮数。完成后直接停止。",
+    "- 不重复派发。"
+  ]
+}

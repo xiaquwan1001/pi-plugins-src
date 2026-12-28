@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import registerAuto from "../extensions/pi-auto.ts";
+import { createHost } from "./helpers.mjs";
+import { CONTINUE_TYPE, HANDOFF_TYPE } from "../src/policy/model-text.ts";
+import { TASK } from "../src/units/session/branch.ts";
+
+const model = { id: "gpt-6.3-astra", provider: "offline" };
+const assistant = () => ({ type: "message", message: { role: "assistant", model: model.id, stopReason: "stop", content: [] } });
+const task = (progress = 1) => ({ type: "custom", customType: TASK, data: { state: "active", remaining: true, progress } });
+
+async function setup(t, options = {}) {
+  const h = createHost({ loop: "on", handoff: "auto", provider: {}, errorNudge: "always", ...options });
+  t.after(h.cleanup);
+  const branch = [{ type: "message", message: { role: "user", content: "work" } }, assistant()];
+  h.ctx.model = model;
+  h.ctx.sessionManager.getBranch = () => branch;
+  h.setPercent(10);
+  await h.boot();
+  return { h, branch };
+}
+
+const drafts = results => results.filter(Boolean).flatMap(r => r.entries ?? []).map(e => e.customType);
+
+test("matched model owns settle: no blind loop, progress required, other proposals preserved", async t => {
+  const { h, branch } = await setup(t);
+  assert.deepEqual(drafts(await h.settle()), []);
+  branch.push(task());
+  const prior = { type: "custom", customType: "prior" };
+  const event = { entries: [prior], outcome: "completed" };
+  assert.deepEqual(drafts(await h.emit("agent_before_settle", { ...event, continue: true })), []);
+  const [result] = await h.emit("agent_before_settle", event);
+  assert.equal(result.continue, true);
+  assert.deepEqual(drafts([result]), ["prior", CONTINUE_TYPE]);
+  assert.equal(h.state().rounds, 3);
+  branch.push(...result.entries, assistant());
+  assert.deepEqual(drafts(await h.settle()), []);
+  branch.push(task(2));
+  assert.deepEqual(drafts(await h.settle()), [CONTINUE_TYPE]);
+  assert.equal(h.sent.length, 0);
+});
+
+test("protected refusal on a completed turn stops loop, generic handoff and error nudge", async t => {
+  const { h, branch } = await setup(t);
+  branch.push(task());
+  h.setPercent(80);
+  await h.emit("provider_stream_event", { provider: model.provider, model: model.id, data: { type: "response.refusal.done" } });
+  const message = assistant().message;
+  await h.emit("message_end", { message });
+  assert.deepEqual(drafts(await h.emit("turn_end", { message, outcome: "completed" })), []);
+  assert.deepEqual(drafts(await h.settle()), []);
+  const errorMessage = "502 bad gateway fixture-only-marker";
+  await h.emit("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage }] });
+  await h.emit("session_compact_failed", { errorMessage });
+  await h.settle("error");
+  await h.settled();
+  assert.ok(h.notifies.some(n => n.text.includes("content_refusal")));
+  assert.doesNotMatch(h.audit(), /nudge-scheduled|fixture-only-marker/);
+  assert.equal(h.providerCalls.submit.length, 0);
+  assert.deepEqual(h.sent, []);
+});
+
+test("physical target behind a virtual model cannot fall through to generic loop or leak into nudge audit", async t => {
+  const { h } = await setup(t);
+  h.ctx.model = { provider: "offline", id: "other" };
+  await h.emit("turn_start");
+  await h.emit("before_provider_request", { payload: { model: model.id } });
+  const media = { toolName: "read", content: [{ type: "image", data: "" }] };
+  assert.equal((await h.emit("tool_result", media))[0].content[0].type, "text");
+  await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk" } });
+  const message = { role: "assistant", model: "other", stopReason: "error", errorMessage: "502 gateway fixture-only-marker" };
+  await h.emit("message_end", { message });
+  await h.emit("turn_end", { message, outcome: "error" });
+  await h.emit("agent_end", { messages: [message] });
+  assert.deepEqual(drafts(await h.settle()), []);
+  await h.settle("error");
+  await h.settled();
+  assert.doesNotMatch(h.audit(), /nudge-scheduled|fixture-only-marker/);
+  await h.emit("turn_start");
+  await h.emit("before_provider_request", { payload: { model: "other" } });
+  assert.equal((await h.emit("tool_result", media))[0], undefined);
+  assert.deepEqual(drafts(await h.settle()), ["pi-auto-continuation"]);
+});
+
+test("timer, queued handoff and explicit off suppress both warning and continuation", async t => {
+  let pending;
+  const { h, branch } = await setup(t, { provider: { pending: () => pending } });
+  branch.push(task());
+  const blocked = async () => {
+    h.setPercent(91);
+    assert.deepEqual(drafts(await h.emit("turn_end", { outcome: "completed", toolResults: [{}] })), []);
+    h.setPercent(10);
+    assert.deepEqual(drafts(await h.settle()), []);
+  };
+  pending = { cwd: h.ctx.cwd };
+  await blocked();
+  assert.equal(h.state().phase, "handoff");
+  pending = undefined;
+  await h.callTool("auto_timer", { action: "set", after: "1h", note: "fixture" });
+  await blocked();
+  await h.callTool("auto_switch", { action: "off" });
+  await blocked();
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.providerCalls.submit.length, 0);
+});
+
+test("manual session cannot be restarted at turn_end by a threshold alone with pending evidence", async t => {
+  const { h, branch } = await setup(t, { on: false });
+  branch.push(task());
+  h.setPercent(91);
+  assert.deepEqual(drafts(await h.turnEnd()), []);
+  assert.deepEqual(drafts(await h.settle()), []);
+  const warning = await h.emit("turn_end", { outcome: "completed", toolResults: [{}] });
+  assert.deepEqual(drafts(warning), [HANDOFF_TYPE]);
+  assert.ok(warning.every(r => !r?.continue));
+  assert.deepEqual(h.sent, []);
+});
+
+test("model warning wins over percentage handoff once; at hard cap neither fallback fires", async t => {
+  const { h, branch } = await setup(t);
+  h.setPercent(91);
+  branch.push(task());
+  const result = await h.settle();
+  assert.deepEqual(drafts(result), [HANDOFF_TYPE]);
+  branch.push(...result[0].entries);
+  assert.deepEqual(drafts(await h.settle()), []);
+  branch.pop();
+  branch.push(...Array.from({ length: 99 }, assistant));
+  h.setPercent(10);
+  assert.deepEqual(drafts(await h.turnEnd()), []);
+  assert.deepEqual(drafts(await h.settle()), []);
+  assert.equal(h.providerCalls.submit.length, 0);
+  assert.deepEqual(h.sent, []);
+});
+
+test("child entry keeps safety hooks without Auto tools, commands or state driver", () => {
+  const prev = process.env.PI_SUBAGENT_CHILD;
+  process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    const events = [], commands = [];
+    registerAuto({ on: name => events.push(name), registerCommand: name => commands.push(name), registerTool: () => assert.fail() });
+    assert.deepEqual(commands, ["astra-guard"]);
+    assert.ok(events.includes("before_provider_request") && events.includes("tool_call"));
+    assert.ok(!events.includes("tool_execution_start"));
+  } finally {
+    if (prev === undefined) delete process.env.PI_SUBAGENT_CHILD;
+    else process.env.PI_SUBAGENT_CHILD = prev;
+  }
+});

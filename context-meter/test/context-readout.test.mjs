@@ -259,7 +259,7 @@ test("子会话回执与 fork 口径：不把继承历史或插件提醒当作�
   } finally { host.cleanup(); }
 });
 
-test("本包不再持有 astra 训练规则：无 TURN_LIMITS/turnVerdict/turnStatus，轮次上限/交接线只在 pi-astra-guard", async () => {
+test("本包不再持有 astra 训练规则：无 TURN_LIMITS/turnVerdict/turnStatus，轮次上限/交接线由 Auto 的模型策略管理", async () => {
   const mod = await import("../src/readout.ts");
   assert.equal(mod.TURN_LIMITS, undefined);
   assert.equal(mod.turnVerdict, undefined);

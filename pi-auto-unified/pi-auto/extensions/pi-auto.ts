@@ -42,6 +42,8 @@ import {
 } from "pi-auto-core";
 import type { Waker, WaitScope } from "pi-auto-core";
 
+import { installModelPolicy } from "../src/units/session/model-policy.ts";
+import { handoffProvider } from "../src/units/session/handoff-bridge.ts";
 import { lastAssistantTurn } from "../src/policy/error-class.ts";
 import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createNightUnit } from "../src/units/night.ts";
@@ -75,8 +77,11 @@ interface BgPortLike {
 }
 
 export default function (pi: ExtensionAPI) {
-	// 子代理 / async runner：无人值守语义不归它，直接不参与（也不留状态文件）
-	if (inChildProcess()) return;
+	// Child processes still need request checks and one stage report, never the Auto runtime.
+	if (inChildProcess()) {
+		installModelPolicy(pi);
+		return;
+	}
 
 	// 等待件对齐（adopt/prune/reconcile/refresh）的唯一编排者：timer/bg 的 session_start 见到 owner 就让位。
 	const sessionStartOwner = { package: "pi-auto" };
@@ -159,12 +164,26 @@ export default function (pi: ExtensionAPI) {
 
 	registerSwitch(rt, bootDone);
 
-	pi.on("agent_before_settle", async (event, ctx) => beforeSettle(rt, event, ctx));
-	pi.on("agent_settled", async (event, ctx) => afterSettled(rt, event, ctx));
+	const policy = installModelPolicy(pi, {}, ctx => {
+		const waiting = rt.pending();
+		if (waiting.jobs || waiting.timers || handoffProvider()?.pending?.()?.cwd === ctx.cwd) return "wait";
+		if (rt.state?.keepAlive) return "active";
+		return rt.lastCleared ? "wait" : "passive";
+	});
+	pi.on("agent_before_settle", async (event, ctx) => beforeSettle(rt, event, ctx, policy));
+	pi.on("agent_settled", async (event, ctx) => afterSettled(rt, event, ctx, policy));
+
+	pi.on("model_select", (event) => {
+		if (policy?.controlled(event.model)) {
+			rt.cancelNudge("model-policy");
+			rt.resetErrorChain("model-policy");
+		}
+	});
 
 	// 错误轻推要分类（连接断流 vs 预算耗尽 vs 其它）：错误文本只在 agent_end 的 messages 里。
 	// 原生 retry 每失败一次也会发 agent_end ⇒ 这里同时累计整条错误链的失败模型调用数（总预算）。
-	pi.on("agent_end", async (event) => {
+	pi.on("agent_end", async (event, ctx) => {
+		if (policy?.ownsBoundary(ctx.model)) return; // Never persist a protected provider error in the nudge audit.
 		const last = lastAssistantTurn(event.messages);
 		if (!last) return;
 		if (last.stopReason === "error") {
@@ -181,7 +200,7 @@ export default function (pi: ExtensionAPI) {
 	// 触发点区分：压缩/分支摘要走 `retryAssistantCall`（另一条重试路径，不经模型回合 agent_end）。
 	// 摘要失败单独记源，避免在 settle 时被当成「网关断流重发上一步」。
 	pi.on("session_compact_failed", async (event, ctx) => {
-		if (event.aborted || !event.errorMessage) return;
+		if (event.aborted || !event.errorMessage || policy?.ownsBoundary(ctx.model)) return;
 		rt.lastSummaryError = event.errorMessage;
 		rt.lastErrorSource = "summary";
 		audit({ kind: "summary-failure", reason: event.reason, error: event.errorMessage.slice(0, 200), cwd: ctx.cwd });

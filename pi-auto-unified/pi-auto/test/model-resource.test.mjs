@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import * as g from "../src/guard.mjs";
+import * as core from "pi-auto-core/model-policy";
+import { resolveConfig } from "../src/units/session/model-resource.ts";
+import { loadKnownSecrets } from "../src/units/session/known-values.ts";
+import { extractDispatchTasks } from "../src/units/session/branch.ts";
+import * as messages from "../src/policy/model-text.ts";
+
+const g = { ...core, ...messages, resolveConfig, loadKnownSecrets, extractDispatchTasks };
 
 const counts = (over = {}) => ({
   userTurns: 2,
@@ -38,13 +44,49 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   assert.equal(o.handoffContextTokens, 180000);
 });
 
-test("isTrainingModel 匹配 id / 通配，不匹配其他模型", () => {
+test("operator resource is an absolute-path, versioned patch; legacy env wins and arrays replace", t => {
+  const dir = mkdtempSync(join(tmpdir(), "model-policy-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "policy.json");
+  const env = { PI_AUTO_MODEL_POLICY: file, PI_ASTRA_GUARD_HANDOFF_ROUNDS: "23" };
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, label: "other", models: ["local/family-*"],
+    guidelines: ["do authorized work"], handoffAssistantTurns: 32, blockModelSwitch: false, maxAutoContinue: 0 }));
+  const config = g.resolveConfig(env, () => assert.fail());
+  assert.equal(config.handoffAssistantTurns, 23);
+  assert.equal(config.maxAutoContinue, 0);
+  assert.equal(config.maxAssistantTurns, 100);
+  assert.equal(config.blockModelSwitch, false);
+  assert.deepEqual(config.guidelines, ["do authorized work"]);
+  assert.ok(g.matchesModel({ provider: "local", id: "family-a" }, config));
+  assert.ok(!g.matchesModel({ provider: "other", id: "family-a" }, config));
+  assert.ok(!g.matchesModel("gpt-6.3-astra", config));
+  assert.match(g.guardSystemSection("manual", config), /do authorized work/);
+  assert.doesNotMatch(g.guardSystemSection("manual", config), /不切换/);
+});
+
+test("invalid resources fall back atomically and diagnostics have no file contents", t => {
+  const dir = mkdtempSync(join(tmpdir(), "model-policy-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "policy.json");
+  const fallback = g.resolveConfig({});
+  for (const patch of [{ schemaVersion: 2 }, { schemaVersion: undefined }, { unknown: "fixture marker" },
+    { models: [] }, { models: ["a*b"] }, { models: ["provider/"] }, { maxAssistantTurns: 0 },
+    { maxAutoContinue: -1 }, { blockCompaction: "false" }, { guidelines: [42] }, "invalid-json", "relative"]) {
+    const env = { PI_AUTO_MODEL_POLICY: patch === "relative" ? "policy.json" : file };
+    writeFileSync(file, typeof patch === "string" ? patch : JSON.stringify({ schemaVersion: 1, enabled: false, ...patch }));
+    const errors = [];
+    assert.deepEqual(g.resolveConfig(env, (...args) => errors.push(args)), fallback);
+    assert.deepEqual(errors, [[]]);
+  }
+});
+
+test("matchesModel 匹配 id / 通配，不匹配其他模型", () => {
   const c = g.resolveConfig({});
-  assert.equal(g.isTrainingModel("gpt-6.3-astra", c), true);
-  assert.equal(g.isTrainingModel({ id: "gpt-6.2-sol" }, c), true);
-  assert.equal(g.isTrainingModel("deepseek-flash", c), false);
-  assert.equal(g.isTrainingModel(null, c), false);
-  assert.equal(g.isTrainingModel("gpt-6.3-astra-mini", g.resolveConfig({ PI_ASTRA_GUARD_MODELS: "gpt-6.3-astra*" })), true);
+  assert.equal(g.matchesModel("gpt-6.3-astra", c), true);
+  assert.equal(g.matchesModel({ id: "gpt-6.2-sol" }, c), true);
+  assert.equal(g.matchesModel("deepseek-flash", c), false);
+  assert.equal(g.matchesModel(null, c), false);
+  assert.equal(g.matchesModel("gpt-6.3-astra-mini", g.resolveConfig({ PI_ASTRA_GUARD_MODELS: "gpt-6.3-astra*" })), true);
 });
 
 test("assessSession：非受控模型不动作；短会话/交接/上限判据", () => {

@@ -3,6 +3,7 @@
   "extends": "../tsconfig.json",
   "include": [
     "index.d.mts",
-    "contract.d.mts"
+    "contract.d.mts",
+    "src/model-policy.d.mts"
   ]
 }

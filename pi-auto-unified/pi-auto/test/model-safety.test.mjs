@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assessSession, inspectContent } from "../src/guard.mjs";
-import { finalError, RequestEvidence, verdict } from "../src/pool-error.ts";
-import { completeBoundary } from "../src/branch.ts";
+import { assessSession, inspectContent } from "pi-auto-core/model-policy";
+import { finalError, RequestEvidence, verdict } from "../src/policy/pool-error.ts";
+import { completeBoundary } from "../src/units/session/branch.ts";
+import { resolveConfig } from "../src/units/session/model-resource.ts";
 
+const config = resolveConfig({});
 const model = "gpt-6.3-astra";
 const failure = errorMessage => ({ role: "assistant", stopReason: "error", errorMessage });
 
@@ -74,12 +76,12 @@ test("结构风险与低置信候选不同，纯文字和 schema 不误判为媒
 test("预警及硬线的前一、等于、后一位，未知用量不伪造上游终因", () => {
   for (const field of ["assistantTurns", "toolCalls"]) {
     for (const n of [77, 78, 79, 99, 100, 101]) {
-      const a = assessSession({ model, counts: { [field]: n } });
+      const a = assessSession({ config, model, counts: { [field]: n } });
       assert.ok(a.needsHandoff === (n >= 78) && a.atHardCap === (n >= 100));
     }
   }
   for (const n of [null, 179999, 180000, 180001, 250000]) {
-    const a = assessSession({ model, counts: {}, contextTokens: n });
+    const a = assessSession({ config, model, counts: {}, contextTokens: n });
     assert.ok(a.needsHandoff === (n >= 180000) && !a.atHardCap);
   }
 });

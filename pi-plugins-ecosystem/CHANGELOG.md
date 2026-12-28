@@ -1,3 +1,7 @@
+## 0.3.52 — Auto 模型策略
+
+- `pi-astra-guard` 改为仅兼容的退役项；推荐安装 Auto 获取模型策略、命令和技能。同步 Auto 的会话解析库依赖。
+
 ## 0.3.51 — 2026-12-28（peer 查询目录更新）
 
 - `pi-peer-agent` 的依赖清单补上 `pi-session-jsonl`，标明 `--peers` 和 `/peers` 查询任务预览不需要 Hub。

@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
-import { assessSession, CONTINUE_TYPE, extractDispatchTasks, HANDOFF_TYPE, isTrainingModel, normalizeDispatchText } from "./guard.mjs";
-import type { GuardConfig } from "./guard.mjs";
+import { assessSession, matchesModel, normalizeDispatchText, type ModelPolicy } from "pi-auto-core/model-policy";
+import { CONTINUE_TYPE, HANDOFF_TYPE } from "../../policy/model-text.ts";
 import { readChildResult } from "./children.ts";
 import type { Child } from "./children.ts";
 
@@ -57,8 +57,29 @@ export function usage(ctx: ExtensionContext) {
 	} catch { return { tokens: null, exhausted: false }; }
 }
 
+/** 从 subagent / spawn_peer_session 入参提取任务文本列表。 */
+export function extractDispatchTasks(toolName: string, input: any): string[] {
+  if (!input || typeof input !== "object") return [];
+  const tasks: string[] = [];
+  const add = (v: unknown) => {
+    if (typeof v === "string" && v.trim()) tasks.push(v);
+  };
+  if (toolName === "subagent") {
+    add(input.task);
+    if (Array.isArray(input.tasks)) {
+      for (const item of input.tasks) {
+        if (typeof item === "string") add(item);
+        else if (item && typeof item === "object") add(item.task);
+      }
+    }
+  } else if (toolName === "spawn_peer_session") {
+    add(input.kickoff);
+  }
+  return tasks;
+}
+
 /** Pure projection. Do not add counts from an earlier leaf to counts from the new path. */
-export function project(entries: any[], model: any, config: GuardConfig, tokens: number | null) {
+export function project(entries: any[], model: any, config: ModelPolicy, tokens: number | null) {
 	const counts = countSessionTurns(entries);
 	const dispatches = new Set<string>();
 	const runs = new Map<string, Child>();
@@ -81,7 +102,7 @@ export function project(entries: any[], model: any, config: GuardConfig, tokens:
 		} else if (m?.role === "assistant") {
 			lastAssistant = m;
 			const previous = { id: m.model, provider: m.provider };
-			if (!historical && isTrainingModel(previous, config)) historical = previous;
+			if (!historical && matchesModel(previous, config)) historical = previous;
 			for (const call of callsOf(m)) dispatch(call.name, call.arguments ?? call.input);
 		} else if (m?.role === "toolResult") {
 			results++;

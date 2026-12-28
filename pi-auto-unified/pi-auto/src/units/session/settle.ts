@@ -16,6 +16,8 @@ import type { ReminderOutcome } from "../../policy/reminder.ts";
 import type { AutoState } from "pi-auto-core";
 import { handoffCapability, handoffProvider, handoffSubmit } from "./handoff-bridge.ts";
 import { nudgeOnAbort } from "./nudge.ts";
+import { continuationDraft } from "pi-session-inject";
+import type { PolicyHooks } from "./model-policy.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
 /** `agent_settled` 只看是否被人按了 Esc / 被宿主 abort。 */
@@ -100,6 +102,7 @@ export async function beforeSettle(
 	rt: SessionRuntime,
 	event: AgentBeforeSettleEvent,
 	ctx: ExtensionContext,
+	policy?: PolicyHooks,
 ): Promise<AgentBeforeSettleEventResult | void> {
 	if (rt.inflight) return;
 	rt.inflight = true;
@@ -121,10 +124,18 @@ export async function beforeSettle(
 			return;
 		}
 		const pct = rt.contextPercent(ctx);
-		const hMode = handoffMode();
-		const hAt = handoffThresholds()[0] ?? HANDOFF_DEFAULT_AT;
 		if (pct !== null) {
 			rt.touch(ctx, { handoffPercent: pct, contextPercentMax: Math.max(pct, now.contextPercentMax ?? 0) });
+		}
+		// A matched policy replaces the generic loop and percentage handoff, not just its text.
+		// A refusal, no evidence, or an exhausted budget must not fall through to another owner.
+		if (policy?.ownsBoundary(ctx.model)) {
+			rt.cancelNudge("model-policy");
+			const draft = now.keepAlive ? policy.beforeSettle(event, ctx) : undefined;
+			const rounds = now.keepAlive && event.outcome === "completed" ? now.rounds + 1 : now.rounds;
+			rt.touch(ctx, { phase: draft?.continue ? "continue" : "idle-wait", rounds });
+			if (draft?.continue) audit({ kind: "continue", reason: "model-policy", cwd: now.cwd, round: rounds });
+			return draft;
 		}
 		if (!now.keepAlive) {
 			// 手开会话：到线只提一句（不注入消息、不触发新一轮），同一条线只提醒一次
@@ -161,12 +172,12 @@ export async function beforeSettle(
 		const out = evaluateHandoff(handoffInput(cur, pct, true));
 		// 到线 ≠ 能交棒：能力与原因由交接实现（`handoff-bridge` → provider）给，本文件不再自己猜命令表/模式。
 		const capability = await handoffCapability(ctx);
-		const auto = hMode === "auto" && capability.available && Boolean(out.hit);
+		const auto = handoffMode() === "auto" && capability.available && Boolean(out.hit);
 		applyHandoffOutcome(rt, ctx, out, cur.cwd, out.hit ? { auto, round } : {});
 		if (out.hit) {
 			// hit 只在 percent 非 null 时出现（policy 保证），这里取同一份 detail 避免再猜
 			const hitPct = Number(out.hit.detail?.percent ?? pct);
-			const hitThreshold = Number(out.hit.detail?.threshold ?? hAt);
+			const hitThreshold = Number(out.hit.detail?.threshold ?? handoffThresholds()[0] ?? HANDOFF_DEFAULT_AT);
 			const stage = Number(out.hit.detail?.stage ?? 1);
 			rt.cancelNudge("handoff");
 			rt.resetErrorChain("handoff");
@@ -226,18 +237,7 @@ export async function beforeSettle(
 			rt.resetErrorChain("loop");
 			const next = rt.touch(ctx, { phase: "continue" });
 			audit({ kind: "continue", cwd: next.cwd, round });
-			return {
-				entries: [
-					...(event.entries ?? []),
-					{
-						type: "custom_message" as const,
-						customType: "pi-auto-continuation",
-						display: true,
-						content: loopText(round),
-					},
-				],
-				continue: true,
-			};
+			return continuationDraft(event.entries ?? [], "pi-auto-continuation", loopText(round));
 		}
 		// loop 关：不续轮，停在等待态（异步等待件由 auto_timer / auto_bg 负责叫醒）
 		rt.touch(ctx, { phase: "idle-wait" });
@@ -247,8 +247,13 @@ export async function beforeSettle(
 	}
 }
 
-export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx: ExtensionContext): Promise<void> {
+export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx: ExtensionContext, policy?: PolicyHooks): Promise<void> {
 	const now = rt.touch(ctx, { phase: "settled" });
+	if (policy?.ownsBoundary(ctx.model)) {
+		rt.cancelNudge("model-policy");
+		rt.resetErrorChain("model-policy");
+		return;
+	}
 	// 错误轻推的启用口径独立于 auto_switch（`PI_ERROR_NUDGE`）：
 	//   auto（默认）= 仅 keepAlive 会话推；always = 人工会话也推；off = 一律不推。
 	const mode = errorNudgeMode();

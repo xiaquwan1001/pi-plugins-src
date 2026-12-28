@@ -20,7 +20,7 @@ export async function registerChildren(sessionId: string, dir: string, register?
 	}
 	return register({
 		sessionId, requireForAllRunners: true,
-		extensions: [{ id: EXTENSION, path: fileURLToPath(new URL("../extensions/pi-astra-guard.ts", import.meta.url)) }],
+		extensions: [{ id: EXTENSION, path: fileURLToPath(new URL("./standalone.ts", import.meta.url)) }],
 	});
 }
 

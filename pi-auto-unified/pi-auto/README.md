@@ -6,6 +6,8 @@
 idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `auto_timer` / `auto_bg` / `session_handoff`）。
 叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
+**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。受控模型即使在手动会话也检查输入、工具和请求；不走通用 loop、百分比交接和错误轻推。`/astra-guard` 查看状态。升级时移除 `pi-astra-guard` 0.4.x 及更早版本的独立加载声明。
+
 **开机自启不依赖 Hub。** [下载独立启动器与配置示例](https://github.com/xiaquwan1001/pi-plugins-src/releases/tag/pi-auto-unattended%408.0.1)，由 systemd 用户服务按目录拉起 Pi TUI。
 启动器单独安装；只安装插件不会启用服务或改变手开会话的默认值。
 **拉起之后的那一句由 [`pi-auto-boot`](../pi-auto-boot/) 的实现提供（薄入口 `extensions/pi-auto-boot.ts` 已并入本包，用户只需配置 `pi-auto-unattended`）**（开机简报）：启动方拉起时给子进程
@@ -17,7 +19,9 @@ pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbo
 
 ```
 extensions/
-  pi-auto.ts          唯一入口：子进程闸 + 装配 + 事件转接
+  pi-auto.ts          主入口：子进程只加载模型策略，其余装配运行时
+resources/model-policy.json  模型名单、阈值、开关、固定指引
+skills/astra-quality/        受控会话操作指引
 src/
   policy/             纯策略（无状态、不认识 pi）：交接线判据 + brief + 条件提醒判据(reminder) + 最简 loop 文案/开关
   units/session/      开关(auto_switch//auto) + 错误轻推(nudge) + settle 编排（settle driver）
@@ -49,7 +53,7 @@ src/
 回写状态与落审计归 driver。交接的 `auto` 不在这层——它本质是「换会话」：brief、pending 与换手确认都在
 交接实现里（`pi-agent-handoff` 的 provider），本包只负责在 settle 里问一句「到线了，交不交」。
 
-## 最简 loop（续轮）
+## 通用 loop（未命中模型策略时）
 
 [独立用户服务](https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-auto-unified/autostart#readme) 只给它拉起的进程开启 loop；同目录手开 Pi 不受影响。
 
@@ -68,11 +72,12 @@ src/
 
 | 工具 / 命令 | 作用 |
 |---|---|
+| `/astra-guard` | 受控模型的分支、预算、任务证据与安全状态；[配置和恢复](docs/model-policy.md) |
 | `auto_switch on\|off\|status`、`/auto on\|off\|status` | 本会话开关（管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场）；`off` = 收工（撤**本会话**的待响计时器与后台命令轮询 + 扣下未投递唤醒；后台命令进程/索引/out.log 一概不动，`on` 或下一个会话重载；`origin:"shared"` 的显式共享件保留，并在文案 `保留 N 条显式共享等待件` 与 `off-cleared.keptShared` 审计里点名）；`off` 带 `next`（+ 可选 `todo`/`human`/`taskId`/`checkpoints`）= **收工但留下下一批**：在 `<state>/next/<cwd 短哈希>.json` 写一份接手意图 marker（进程退出后才有人接手；`taskId`/`checkpoints` 仅在传入时写出，不传时 JSON 与旧 v1 形状逐键一致；裸 `off` 不写新 marker，但会清掉**本会话自己**留下的同 cwd 旧 marker，别的 `sessionId` 的 marker 不动；同 cwd 的 `on`、或 `session_start(new/fork)` 且开关开着时销掉）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程。`human` 仅收**已实证且物理/权限上必须人做**的阻塞项（写清证据与具体动作），**禁写推测**（单次探测失败如“设备没插/需上电”应写 todo/next 并标待核实）。**交棒不在这个工具里**（入口唯一 = `session_handoff`）；`action:"handoff"` 只剩一个 deprecated alias，落 `handoff-deprecated-alias` 审计并在文案里指向新入口 |
 | `auto_timer set\|list\|cancel`、`/timer 25m 备注`（**已拆到 `pi-auto-timer`**） | 会话内计时器：到点叫醒**排它的那个会话**；同一 cwd 默认只留一个（`stack:true` 才并存）。条目自带归属（`sessionId` + `origin`）：`auto_timer` 默认 `origin:"session"`（换会话即休眠），`/timer 与 auto_timer({shared:true})` 是显式跨会话的 `"shared"`。`list` 会单独列一行「另休眠 N 条（其他会话或旧版本遗留）」 |
 | `auto_bg run\|list\|tail\|cancel`（**已拆到 `pi-auto-bg`**） | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带 rc 与日志路径指针叫醒**排它的会话**（`auto_bg({shared:true})` 才跨会话）。别的会话的命令照样轮询/超时保底，但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认关） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；显式 `PI_AUTO_NIGHT_REMIND=HH:MM` 才开（如 `23:30`），未设/`off`/空 = 关 |
-| 交接线（默认三档 35% / 45% / 60%，提醒模式默认 off） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=off\|remind\|manual\|auto`，默认 `off` 不提醒；显式 `remind` 时开关开着的会话递 wake、开关关着只上 UI，`manual` 连 off 会话也递进 agent）；**每个阈值只触发一次**（已发阈值集合持久化在 `AutoState.handoffFired`，同一会话内掉回低点再升也不重复发；文案体现当前阈值百分比；`PI_AUTO_HANDOFF_AT` 设置时兼容为自定义单阈值；未超阈值/启动时不预注入）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / print / rpc 且 hub provider 不可达）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒（hub 代管会话的通用 sessions API 可达时 `session_handoff` 可用；旧 hub 才回退 legacy `/v1/handoff`） |
+| 通用交接线（默认三档 35% / 45% / 60%，提醒模式默认 off） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=off\|remind\|manual\|auto`，默认 `off` 不提醒；显式 `remind` 时开关开着的会话递 wake、开关关着只上 UI，`manual` 连 off 会话也递进 agent）；**每个阈值只触发一次**（已发阈值集合持久化在 `AutoState.handoffFired`，同一会话内掉回低点再升也不重复发；文案体现当前阈值百分比；`PI_AUTO_HANDOFF_AT` 设置时兼容为自定义单阈值；未超阈值/启动时不预注入）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / print / rpc 且 hub provider 不可达）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒（hub 代管会话的通用 sessions API 可达时 `session_handoff` 可用；旧 hub 才回退 legacy `/v1/handoff`） |
 | 干完播报（开机会话） | 开机会话 `auto_switch off`（含 `off` 带 `next`）时，spawn `wechat-gateway send boot-<目录名> "<摘要>" --priority=now` 往微信发一条 `【完成】<目录> · <HH:MM> · 用时 <Nm>` + `note:`/`next:`/`session <前 8 位>`（≤5 行/≤400 字符），让人看得见「这轮拉起的会话干完了」。同一会话只发一条（`<state>/boot-done/<sessionId>.json` 排他创建）；网关不可用/超时/失败只落审计（`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed`）+ 不改 `off` 语义；免打扰时段归网关自己排队 |
 
 ## 干完播报（`units/session/boot-done.ts`）的边界
@@ -222,8 +227,9 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
+| `PI_AUTO_MODEL_POLICY` | [内置 JSON](resources/model-policy.json) | 可信 JSON 覆盖文件的绝对路径，重载生效；[字段、兼容变量与子代理注册](docs/model-policy.md) |
 | `PI_AUTO_DEFAULT_ON` | `0`（默认关） | 新会话默认开关；显式 `1`/`on`/`true`/`yes` 才默认开（或用 `/auto on` 打开）；开关管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场 |
-| `PI_AUTO_LOOP` | `off`（默认关） | 最简 loop 开关：默认关；显式 `on`/`1`/`true`/`yes` 才开启续轮（其余值关闭，回落原 settle 路径）；只在 `keepAlive` + `completed` + 无等待件 + 未到交接线时生效（在 `agent_before_settle` 边界追加 `custom_message` 续轮草稿并 `continue:true`，非 nudge/wake） |
+| `PI_AUTO_LOOP` | `off`（默认关） | 未受控模型的通用 loop 开关：默认关；显式 `on`/`1`/`true`/`yes` 才开启续轮（其余值关闭，回落原 settle 路径）；只在 `keepAlive` + `completed` + 无等待件 + 未到交接线时生效（在 `agent_before_settle` 边界追加 `custom_message` 续轮草稿并 `continue:true`，非 nudge/wake） |
 | `PI_AUTO_ACTIVITY_TOUCH_MS` | `30000` | 「活动时间刷新」的节流：两次 `tool_execution_start` 间隔小于它就跳过这次 `touch`；`0` = 每次工具调用都刷新（别设负数，非法值回落默认） |
 | `PI_AUTO_HANDOFF_COOLDOWN_MS` | `600000`（10 min） | 交接冷却窗：上次交接后这段时间内不重复提醒/交接（防「阈值比新会话基线还低」时来回换会话）；`0` = 不冷却，空/非法回落默认 |
 | `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `1` / `0` | 上游错误结束后的重推次数（只对 `gateway` 类错误推；默认 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖；另受 `PI_AUTO_ERROR_ATTEMPT_MAX` 总预算封顶）；`aborted`（人按 Esc）默认不推，显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推 1 次（按 generic 档，不受 gateway 闸门限制） |
@@ -239,7 +245,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `PI_AUTO_BG_TIMEOUT_MS` | `21600000`（6 h） | 后台命令的超时保底；单条可用 `auto_bg({…, timeout:"2h"})` 覆盖。空/非法/≤0 回落默认（保底不能被关掉） |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`next/`、`takeover/trigger`、`audit.log`）。`session_shutdown` 时若存在 `next` marker 会尽力 touch `<state>/takeover/trigger`（失败静默）；`audit.log` 超过 2 MiB 轮转成 `audit.log.<pid>` |
 
-## 错误轻推（按错误类型分档，默认 auto）
+## 错误轻推（未命中模型策略时，按错误类型分档，默认 auto）
 
 错误轻推**默认 `auto`**（仅 `auto_switch on` 的 keepAlive 会话推，手开会话不插话）；显式 `PI_ERROR_NUDGE=always|off` 可改为人工会话也推或一律不推；
 捕获到 `agent_settled` 的 `outcome=error` 后不会立刻喊「继续」，而是先分类错误（`src/policy/error-class.ts`）：

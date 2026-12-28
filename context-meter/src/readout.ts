@@ -2,7 +2,7 @@
  * pi-context-readout 的纯读数判据：阈值、读数快照形状、判读与报告正文。
  *
  * 只提供中性的上下文/会话读数，不持有任何训练端点（gpt-6.3-astra / gpt-6.2-sol）的
- * 轮次上限、交接线或催办规则；那些策略归 pi-astra-guard。
+ * 轮次上限、交接线或催办规则；那些策略归 pi-auto 的模型策略资源。
  *
  * 为什么单独成模块：扩展入口只负责装配宿主事件/工具/命令；阈值与文案是纯函数，
  * 用例直接 import 这里，发布入口只保留插件 `default`（2026-12-16 收窄）。
@@ -64,7 +64,7 @@ export function verdict(s: Snapshot, thresholds: readonly number[] = THRESHOLDS)
   return `已过 ${hit}%：可以继续做，但开始准备交接（把手上的活做到可交接）。`;
 }
 
-/** 轮次/工具调用原始计数（只报读数，不含门槛/上限/判读；训练规则由 pi-astra-guard 负责）。 */
+/** 轮次/工具调用原始计数（只报读数，不含门槛/上限/判读；训练规则由 pi-auto 负责）。 */
 export function turnReport(t: TurnStats): string {
   return [
     `会话轮次（本会话活跃分支原始计数）：user 消息 ${t.userTurns} 条 / 助手 ${t.assistantTurns} 轮（有效 ${t.validAssistantTurns}）/ 工具调用 ${t.toolCalls} 次`,

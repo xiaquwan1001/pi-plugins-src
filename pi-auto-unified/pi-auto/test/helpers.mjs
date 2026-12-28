@@ -34,6 +34,10 @@ const OWN_ENVS = [
 	"PI_AUTO_BG_POLL_MS",
 	"PI_AUTO_ACTIVITY_TOUCH_MS",
 	"PI_AUTO_LOOP",
+	"PI_AUTO_MODEL_POLICY",
+	"PI_AUTO_SUBAGENTS_DIR",
+	...Object.keys(process.env).filter(k => k.startsWith("PI_ASTRA_GUARD_")),
+	"POOL_SIGNAL_CONFIG",
 	"PI_AUTO_HANDOFF",
 	"PI_AUTO_HANDOFF_AT",
 	"PI_AUTO_HANDOFF_COOLDOWN_MS",
@@ -88,6 +92,7 @@ export function createHost({
 	const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "pi-auto-"));
 	mkdirSync(dir, { recursive: true });
 	process.env.PI_CODING_AGENT_DIR = dir;
+	process.env.POOL_SIGNAL_CONFIG = join(dir, "unused-fixture.json");
 	process.env.PI_AUTO_AGENT_STATE = join(dir, "state", "auto");
 	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
 	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
@@ -175,7 +180,7 @@ export function createHost({
 
 	const emit = async (event, payload = {}) => {
 		const results = [];
-		for (const h of events[event] ?? []) results.push(await h(payload, ctx));
+		for (const h of events[event] ?? []) results.push(await h({ type: event, entries: [], ...payload }, ctx));
 		return results;
 	};
 

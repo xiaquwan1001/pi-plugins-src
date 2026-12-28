@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 8.1.0 — 声明式模型策略（Pi ≥ 1.12）
+
+- 主入口接收 [模型策略](docs/model-policy.md)，默认匹配 Astra / Sol；保留 `/astra-guard`、`astra-quality`、旧环境变量、子代理回执与历史草稿标识。可用 `PI_AUTO_MODEL_POLICY` 指定 JSON 覆盖。
+- 受控模型在同一结算点按任务证据、进展和预算续做，不再叠加通用 loop、百分比交接和错误轻推。手动会话不开新轮；子进程只挂策略。
+- 升级时移除独立 `pi-astra-guard` ≤ 0.4.x；0.5.0 仅兼容旧加载路径。依赖 `pi-auto-core` ≥ 0.6.0、`pi-session-jsonl` 和 `pi-session-inject` ≥ 0.2.0。
+
 ## 8.0.1 — 2026-12-28（交接优先，独立开机启动器）
 
 - 修复 TUI 中 `session_handoff` 已收下 brief 后，loop 继续旧会话、或到线自动交接覆盖手写 brief 的问题。交接由 `agent_settled` 派发；普通会话默认仍不续轮。

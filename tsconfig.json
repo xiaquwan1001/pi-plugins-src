@@ -40,6 +40,7 @@
     "pi-auto-unified/pi-auto/src/**/*.ts",
     "pi-auto-unified/pi-auto-core/index.d.mts",
     "pi-auto-unified/pi-auto-core/contract.d.mts",
+    "pi-auto-unified/pi-auto-core/src/model-policy.d.mts",
     "pi-auto-unified/pi-auto-lease/extensions/**/*.ts",
     "pi-auto-unified/pi-auto-lease/src/**/*.ts",
     "pi-auto-unified/pi-auto-boot/extensions/**/*.ts",
@@ -63,8 +64,7 @@
     "pi-pool-signal/src/**/*.ts",
     "pi-last-report/extensions/**/*.ts",
     "pi-last-report/src/**/*.mts",
-    "pi-astra-guard/extensions/**/*.ts",
-    "pi-astra-guard/src/**/*.mts"
+    "pi-astra-guard/extensions/**/*.ts"
   ],
   "exclude": ["node_modules", "archive"]
 }

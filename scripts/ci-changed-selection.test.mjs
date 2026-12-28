@@ -74,12 +74,13 @@ test('真实仓：pi-plugin-kit 改动覆盖全部直接/传递消费方，不�
   );
 });
 
-test('真实仓：pi-session-jsonl 链路覆盖 context-meter / pi-session-integrity / pi-last-report / pi-peer-agent / pi-astra-guard', () => {
+test('真实仓：pi-session-jsonl 链路覆盖 context-meter / pi-session-integrity / pi-last-report / pi-peer-agent / pi-auto → pi-astra-guard', () => {
   const got = select(['pi-session-jsonl/src/index.ts'], realWorkspaces, realGraph);
   assert.equal(got.all, false);
   assert.deepEqual(got.pkgs, [
     'context-meter',
     'pi-astra-guard',
+    'pi-auto',
     'pi-last-report',
     'pi-peer-agent',
     'pi-session-integrity',
@@ -97,6 +98,7 @@ test('真实仓：嵌套 workspace 与目录名≠npm 包名（context-meter / p
   assert.equal(nested.all, false);
   assert.deepEqual(nested.pkgs, [
     'pi-agent-handoff',
+    'pi-astra-guard',
     'pi-auto',
     'pi-auto-bg',
     'pi-auto-boot',
@@ -210,10 +212,10 @@ test('CLI --files：真实仓输出闭包矩阵并写入 GITHUB_OUTPUT', (t) => 
   const field = (prefix) => lines.find((l) => l.startsWith(`${prefix}=`));
   assert.equal(field('all'), 'all=false');
   assert.equal(field('any'), 'any=true');
-  assert.equal(field('pkgs'), 'pkgs=context-meter pi-astra-guard pi-last-report pi-peer-agent pi-session-integrity pi-session-jsonl');
+  assert.equal(field('pkgs'), 'pkgs=context-meter pi-astra-guard pi-auto pi-last-report pi-peer-agent pi-session-integrity pi-session-jsonl');
   const matrix = JSON.parse(field('matrix').slice('matrix='.length));
   assert.deepEqual(
     matrix.map((e) => e.pkg),
-    ['context-meter', 'pi-session-integrity', 'pi-session-jsonl', 'pi-peer-agent', 'pi-last-report', 'pi-astra-guard'],
+    ['context-meter', 'pi-session-integrity', 'pi-session-jsonl', 'pi-auto', 'pi-peer-agent', 'pi-last-report', 'pi-astra-guard'],
   );
 });

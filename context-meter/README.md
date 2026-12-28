@@ -10,7 +10,7 @@
 
 按本会话活跃分支计 user 角色消息、助手轮（有效轮排除 error/aborted）和工具调用；可识别的 fork 父历史不重复计入，完整上下文占用仍以 Pi 为准。派单、恢复首句和 sendUserMessage 可能是 user，插件 custom_message 不是。这些只是本地原始计数，不代表真人发言次数或上游判定。
 
-**本包不定义也不显示任何训练会话规则**（100 轮上限、78 轮交接线、180K/250K 上下文、最低计入线 2/15/1 或 `⚠` 提示）—— 这些只适用于 GPT Astra / Sol 训练端点，由 [pi-astra-guard](../pi-astra-guard/README.md) 统一管理（含受控模型底栏状态与交接/续做提醒）。本包不注入消息；主会话到线提示由对应策略插件负责。前台子代理需显式加载扩展，工具白名单需放行 context_usage；runtimeAcknowledgedExtensions.ids 中的 pi-context-readout 只表示已注册。
+**本包不定义也不显示任何训练会话规则**。Astra / Sol 的预算、底栏状态和交接提醒由 [Auto 模型策略](../pi-auto-unified/pi-auto/docs/model-policy.md) 管理。本包不注入消息；主会话到线提示由对应策略插件负责。前台子代理需显式加载扩展，工具白名单需放行 context_usage；runtimeAcknowledgedExtensions.ids 中的 pi-context-readout 只表示已注册。
 
 ## 为什么
 
@@ -52,7 +52,7 @@ pi install npm:pi-context-readout
 |---|---|
 | 工具 `context_usage` | 已用 tokens / 窗口 / 百分比 / 剩余 + 阈值判读 + **会话轮次/工具调用原始计数** |
 | 命令 `/context` | 同一组数字 + 阈值状态 + 轮次原始计数 |
-| 状态条 | 上下文：`ctx ≥40% ⚠`（**不重复当前百分比**，读数掉回线下即消失）；不显示轮次/上限段（Astra 规则与状态见 pi-astra-guard） |
+| 状态条 | 上下文：`ctx ≥40% ⚠`（**不重复当前百分比**，读数掉回线下即消失）；不显示轮次/上限段 |
 
 阈值语义（中性判读，不是行动指令）：
 

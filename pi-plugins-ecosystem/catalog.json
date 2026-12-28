@@ -107,15 +107,18 @@
       "tier": "core",
       "loadsAs": [
         "extension",
-        "tools"
+        "tools",
+        "command",
+        "skill"
       ],
-      "summary": "Unattended session helpers: auto_switch plus bundled boot-brief and hub-lease entries; timer and bg stay separate packages.",
+      "summary": "Session automation, boot brief, hub lease and declarative model policies (Astra/Sol by default): bounded continuation, request checks, /astra-guard and astra-quality.",
       "requires": [
         "pi-auto-boot",
         "pi-auto-core",
         "pi-auto-lease",
         "pi-plugin-kit",
-        "pi-session-inject"
+        "pi-session-inject",
+        "pi-session-jsonl"
       ]
     },
     {
@@ -126,7 +129,7 @@
       "loadsAs": [
         "lib"
       ],
-      "summary": "Shared runtime for the pi-auto family (L1 lib, no extension): state root/audit, session state contract, wake coalescing, schedule handles, liveness contract (pi-auto-core/contract), process-local ports and waiting-change listener multicast.",
+      "summary": "Shared Auto runtime (L1): state, audit, wake coalescing, schedule handles, liveness contract, process-local ports and pure policy checks (pi-auto-core/model-policy).",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -442,16 +445,14 @@
       "dir": "pi-astra-guard",
       "npm": "pi-astra-guard",
       "kind": "plugin",
-      "tier": "core",
+      "tier": "retired",
       "loadsAs": [
         "extension",
-        "skill"
+        "command"
       ],
-      "summary": "Guard for gpt-6.3-astra/gpt-6.2-sol: turn/tool/context thresholds, bounded extension reminders, session_handoff tool handoff, subagent isolation, compaction/model-switch guards, secret redaction.",
+      "summary": "Retired: compatibility entry for the model policy in pi-auto-unattended. Configure Auto instead.",
       "requires": [
-        "pi-plugin-kit",
-        "pi-session-inject",
-        "pi-session-jsonl"
+        "pi-auto-unattended"
       ]
     }
   ]
