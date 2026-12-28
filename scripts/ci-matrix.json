@@ -6,6 +6,8 @@
   {"pkg": "pi-file-write-guard", "cmd": "check", "apt": ""},
   {"pkg": "pi-session-integrity", "cmd": "validate", "apt": ""},
   {"pkg": "pi-mailbox", "cmd": "test", "apt": ""},
+  {"pkg": "pi-presence-contract", "cmd": "validate", "apt": ""},
+  {"pkg": "pi-session-jsonl", "cmd": "validate", "apt": ""},
   {"pkg": "pi-session-registry", "cmd": "validate", "apt": ""},
   {"pkg": "pi-session-inject", "cmd": "validate", "apt": ""},
   {"pkg": "pi-project-rules", "cmd": "validate", "apt": ""},

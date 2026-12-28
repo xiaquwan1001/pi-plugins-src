@@ -21,7 +21,7 @@ export const SPAWN_API_VERSION = 1;
 /** 旧名 alias（兼容窗：一个 minor）。值必须与 `SPAWN_API_VERSION` 相同（用例兜底）。 */
 export const SPAWN_PROVIDER_VERSION = 1;
 /**
- * 能力查询（PLAN §2.1）：**不产生副作用** —— 不 spawn、不写盘；只允许探 hub（`GET /v1/handoff`）。
+ * 能力查询（PLAN §2.1）：**不产生副作用** —— 不 spawn、不写盘；只允许探 hub（`GET /v1/sessions?live=1`；旧 hub 回退 `GET /v1/handoff`）。
  *
  * `envInjection:false` 是 v1 的实话：hub 拉起的子进程不接受调用方 env，我们无法给它
  * `PI_SESSION_SPAWN_*` / `PI_MAILBOX_LABELS`（PLAN §2.4/§10 P2）。别把它写成 true 骗消费方。

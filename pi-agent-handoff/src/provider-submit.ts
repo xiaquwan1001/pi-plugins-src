@@ -109,7 +109,7 @@ export async function submitHandoff(
 	const humanProvided = Boolean(String(input.human ?? "").trim());
 	const humanAudit = humanProvided ? { humanProvided: true } : {};
 	const baseFacts = runtime.facts(ctx, input.usedThisRun);
-	// hub 代管 + rpc：能力来自 `GET /v1/handoff`，提交走 `POST /v1/handoff`（原子）。
+	// hub 代管 + rpc：能力来自 `GET /v1/sessions`，提交走 `POST /v1/sessions` → prompt →（stopOld）abort（原子）。
 	const hub = await runtime.hubReady(ctx);
 	const pending = runtime.getPending();
 	// 已挂着一份待派发的交棒时再提交：**允许覆盖**（上一份是不是刚被取消/失败后回滚放回来的，

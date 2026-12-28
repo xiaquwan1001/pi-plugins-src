@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.12.1 — 2026-12-27（只读体检改消费 pi-session-jsonl）
+
+- `src/inspect.mjs` 的 `inspect` / `listSessionFiles` / `auditSessions` 只读路径改由零依赖 `pi-session-jsonl` 提供（`inspectSessionFile` / `listSessionFiles`）；`FRESH_TAIL_MS` 仍在调用时读取并作为 `freshMs` 注入，窗口/扫描上限口径不变。
+- `src/salvage.mjs` 的纯函数 `salvageLine` 与 `src/paths.mjs` 的 `readRange` / `lastNewlineOffset` 由 `pi-session-jsonl` 唯一实现并在本包转出；`core.mjs` 导出名快照（C21）与 `CORE_API_VERSION = 3` 不变。
+- 写/安全路径完全留本包且未改行为：`repairTail`、`checkpointConflict`、`listConflicts`、`cleanConflicts`、owner/claim/guard/fork/`/proc` fd 检测。
+- 新增依赖 `pi-session-jsonl@^0.1.0`；用例 82 未变。
+
 ## 0.12.0 — 2026-12-24（FRESH_TAIL_MS 惰性解析 + 非法 env 校验）
 
 - `src/paths.mjs` 的 `FRESH_TAIL_MS` 由模块加载期数值常量改为函数（调用时读 `PI_SESSION_INTEGRITY_FRESH_MS`/旧别名 `PI_SESSION_GUARD_FRESH_MS`）；空/非法/≤0 回落默认 5000，避免 NaN 导致 `repairTail` 截活尾行。

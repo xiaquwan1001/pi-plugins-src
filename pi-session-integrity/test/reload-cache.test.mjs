@@ -106,13 +106,16 @@ test("core.mjs 改了以后，重新加载扩展必须读到新文件（而不�
   const pkg = path.join(root, "pkg");
   const agentDir = path.join(root, "agent");
   fs.mkdirSync(path.join(pkg, "extensions"), { recursive: true });
-  // core.mjs 现在从 pi-plugin-kit 取叶子工具；临时包树要在根上能解析到它（运行时副本也靠这条链）。
+  // core.mjs 现在从 pi-plugin-kit 取叶子工具、从 pi-session-jsonl 取只读解析原语；
+  // 临时包树要在根上能解析到它们（运行时副本也靠这条链）。
   fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
-  fs.symlinkSync(
-    fs.realpathSync(new URL("../../node_modules/pi-plugin-kit", import.meta.url).pathname),
-    path.join(root, "node_modules", "pi-plugin-kit"),
-    "dir",
-  );
+  for (const packageName of ["pi-plugin-kit", "pi-session-jsonl"]) {
+    fs.symlinkSync(
+      fs.realpathSync(new URL(`../../node_modules/${packageName}`, import.meta.url).pathname),
+      path.join(root, "node_modules", packageName),
+      "dir",
+    );
+  }
   const coreFile = path.join(pkg, "core.mjs");
   const extFile = path.join(pkg, "extensions", "session-guard.ts");
   fs.copyFileSync(SRC_CORE.pathname, coreFile);

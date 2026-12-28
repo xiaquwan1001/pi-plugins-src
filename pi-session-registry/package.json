@@ -1,7 +1,7 @@
 {
   "name": "pi-session-registry",
-  "version": "0.2.2",
-  "description": "Session presence registry: a pure Node library that depends only on the zero-dependency pi-plugin-kit (root resolution, presence scan/liveness, labels, atomic write, GC, same-cwd peer helpers). The writer extension entry (./extension) is hosted/loaded by pi-mailbox and is not auto-loaded on its own.",
+  "version": "0.2.3",
+  "description": "Session presence registry: the presence contract lives in zero-dependency pi-presence-contract; this package adds pi-session peer helpers (subagent run/descendant/same-cwd/reusable peer) and the writer extension entry (./extension, hosted/loaded by pi-mailbox and not auto-loaded on its own).",
   "keywords": [
     "pi",
     "pi-package",
@@ -55,6 +55,7 @@
   },
   "dependencies": {
     "pi-plugin-kit": "^0.6.7",
+    "pi-presence-contract": "^0.1.0",
     "pi-session-inject": "^0.1.1"
   }
 }

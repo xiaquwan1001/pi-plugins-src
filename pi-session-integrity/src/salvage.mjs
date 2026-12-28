@@ -141,27 +141,8 @@ export function cleanConflicts(opts = {}) {
 
 // ---------------------------------------------------------------- 坏行抢救
 
-/**
- * 粘连行抢救：崩溃留下的半行会被下一次追加粘成一行，例如
- *   `{"type":"message","id":"half","mess{"type":"thinking_level_change",...}`
- * 半行本身永远补不回来，但**被粘在它后面的那条完整条目**是可救的。
- * 返回可救的条目（优先取最靠后、能解析且带 type 的切点），救不了返回 null。
- */
-export function salvageLine(line) {
-  if (!line || !line.includes('{"type"')) return null;
-  let best = null;
-  for (let i = line.indexOf('{"type"'); i !== -1; i = line.indexOf('{"type"', i + 1)) {
-    if (i === 0) continue;
-    const tail = line.slice(i);
-    try {
-      const entry = JSON.parse(tail);
-      if (entry && typeof entry === "object" && typeof entry.type === "string") best = entry;
-    } catch {
-      /* 这个切点不行，继续往后试 */
-    }
-  }
-  return best;
-}
+/** 粘连行抢救（纯函数）由零依赖 `pi-session-jsonl` 唯一实现；本包转出保持 `core.mjs` 契约。 */
+export { salvageLine } from "pi-session-jsonl";
 
 /**
  * 修掉不完整的尾行：先把孤儿字节落证到 `<stateRoot>/repairs/`，再把文件截到最后一个 `\n`。

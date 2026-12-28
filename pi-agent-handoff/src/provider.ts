@@ -108,11 +108,11 @@ export interface HandoffProvider {
 	version: 1;
 	/**
 	 * 现在能不能交棒（不产生副作用）。
-	 * 允许返回 Promise：hub provider 要 `GET /v1/handoff` 才知道能力；调用方一律 `await`（对同步值也成立）。
+	 * 允许返回 Promise：hub provider 要 `GET /v1/sessions` 才知道能力；调用方一律 `await`（对同步值也成立）。
 	 */
 	capability(ctx: HandoffCallerContext): HandoffCapability | Promise<HandoffCapability>;
 	/**
-	 * 直接交棒：校验 + 归档 + 去掉抖时钟 + 置 pending（TUI）或 `POST /v1/handoff`（hub）。
+	 * 直接交棒：校验 + 归档 + 去掉抖时钟 + 置 pending（TUI）或 hub 通用 sessions API（create → prompt → abort）。
 	 * hub 路径是原子的，没有 pending；旧会话由 hub abort（`stopOld:true`）。
 	 */
 	submit(ctx: HandoffCallerContext, input: HandoffSubmitInput): HandoffSubmitResult | Promise<HandoffSubmitResult>;
@@ -297,7 +297,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 		async capability(ctx): Promise<HandoffCapability> {
 			const cap = capabilityOf(facts(ctx));
 			if (cap.available) return cap;
-			// rpc 会话：hub 的代管交接服务可能还在（`GET /v1/handoff` 200 ⇒ 能力翻转）。
+			// rpc 会话：hub 的通用会话面可能可用（`GET /v1/sessions` 200 ⇒ 能力翻转）。
 			if (cap.reason !== "not-tui") return cap;
 			const hub = await hubReady(ctx);
 			if (!hub) return cap;

@@ -17,7 +17,7 @@
  * 退出码沿用 `mailbox-send` 的分层：0 成功 / 2 用法 / 3 前置不满足（白名单、配额、深度）/
  * 4 环境不可用（hub 不可达、hub 太老、写不进 state）。
  *
- * v1 只经 hub 的 `POST /v1/handoff`（PLAN §4）：`--name/--model/--boot/--role/--labels/--work-scope`
+ * v1 主传输经 hub 通用会话面（`POST /v1/sessions` → prompt；旧 hub 回退 `/v1/handoff`）：`--name/--model/--boot/--role/--labels/--work-scope`
  * 在 v1 兑现不了（hub handoff 没有这些通道），给了就是用法错，不是「静默忽略」。
  * 幂等归 hub，所以**没有** `--dedupe-key` / `--accept-dedupe`。
  */
@@ -153,7 +153,7 @@ function buildSpawnInput(flags) {
 	};
 }
 
-const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会话（v1 只经 hub 的 POST /v1/handoff）。
+const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会话（v1 主传输走 hub 会话 API：POST /v1/sessions → prompt；旧 hub 回退 /v1/handoff）。
 
 用法：
   pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]

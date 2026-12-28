@@ -6,27 +6,24 @@
  * **它不参与幂等判定**：v1 的幂等完全归 hub（PLAN §2.4/§4），本地命中不能当成功凭证。
  * 失败口径跟 pi-plugin-kit 一致：读不到 = 没有（不抛）；写失败只影响这一次落账，不掩盖原始结果。
  *
- * 名册读写判据（2026-12-18 起）统一来自 `pi-session-registry/lib`：本文件不再自带
- * `listLivePresence` / `pidAlive` / `canonPath` / `peersInCwd` / `peerSessionPresence` /
- * `isSubagentRunSessionFile` / `isDescendantProcess` / `mailboxRoot` 的第二份实现，只 import + re-export；
- * 复用判据 `pickReusablePeer` 也下沉同一库，本地只转出；
- * 本地保留 ledger 合并（`peerSessionsInCwd`）与 mailbox 投递。
+ * 名册读判据（2026-12-27 起）直接来自零依赖 `pi-presence-contract`（`registryRoot` / `listLivePresence` /
+ * `DEFAULT_STALE_MS`）；pi 会话语义的 peer 判据（`canonPath` / `peersInCwd` / `peerSessionPresence` /
+ * `isSubagentRunSessionFile` / `isDescendantProcess` / `pickReusablePeer`）来自 `pi-session-registry/lib`。
+ * 本文件不自带第二份实现，只 import + re-export；本地保留 ledger 合并（`peerSessionsInCwd`）与 mailbox 投递。
  */
 import fs from "node:fs";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 
+import { buildReuseDeliveryEvent, dispatchMailboxNotification, planReuseDelivery } from "pi-notify-core";
 import { DEFAULT_LOG_MAX_BYTES, agentDir, appendAuditLine, countSpawnsThisHour, readJson, sha256Hex, writeJsonAtomic } from "pi-plugin-kit";
+import { DEFAULT_STALE_MS, listLivePresence, registryRoot } from "pi-presence-contract";
 import {
-	DEFAULT_STALE_MS,
 	canonPath,
 	isDescendantProcess,
 	isSubagentRunSessionFile,
-	listLivePresence,
 	peerSessionPresence,
 	peersInCwd,
 	pickReusablePeer,
-	registryRoot,
 } from "pi-session-registry/lib";
 
 export {
@@ -200,15 +197,16 @@ export function reuseDeliveryId(input) {
 }
 
 /**
- * 把一个 cwd 的 kickoff 投给已有活会话：**只经 `mailbox-send` CLI**（PLAN §3-4）。
+ * 把一个 cwd 的 kickoff 投给已有活会话：**统一经 `pi-notify-core` 出口**（PLAN §3-4）。
  *
- * 为什么不在本包直接写 `inbox/<pid>/`：mailbox 根的唯一写者是 `pi-mailbox`。复用路径要的是「投递」
- * 这个动作的语义，不是第二份写格式的实现；`mailbox-send` 就是契约出口，
- * 它顺带负责实例指纹（`--pin`）、幂等 id 与日志。失败一律 fail-soft：返回 `mailbox_missing` /
- * `mailbox_failed`，让调用方自己决定（本包不会因此改走「新建一个会话」，那是两件不同的事）。
+ * 为什么不在本包直接写 `inbox/<pid>/` 或自己拼 `mailbox-send` argv：mailbox 根的唯一写者是 `pi-mailbox`，
+ * 参数拼装/幂等键/实例指纹（`--pin`）/失败词表由 L1 `pi-notify-core` 收口（`buildReuseDeliveryEvent`
+ * → `planReuseDelivery` → `dispatchMailboxNotification`）。复用投递固定 deliver、不排队
+ * （绝不输出 `--queue-if-offline`），带 `--id` 幂等键；失败一律 fail-soft：返回 `mailbox_missing` /
+ * `mailbox_failed` / `timeout`，让调用方自己决定（本包不会因此改走「新建一个会话」，那是两件不同的事）。
  *
  * @param {{text:string, pid:number, sessionId?:string, env?:Record<string,string|undefined>, timeoutMs?:number}} input
- * @returns {{ok:true} | {ok:false, reason:"mailbox_missing"|"mailbox_failed", message:string}}
+ * @returns {{ok:true} | {ok:false, reason:"mailbox_missing"|"mailbox_failed"|"timeout", message:string}}
  */
 export function deliverViaMailboxSend(input) {
 	const env = input.env ?? process.env;
@@ -221,26 +219,28 @@ export function deliverViaMailboxSend(input) {
 	const timeout = Number(input.timeoutMs) > 0 ? Number(input.timeoutMs) : 20_000;
 	// mailbox-send 的身份选择器互斥（`--pid` / `--session-id` / `--to` 三选一）：有 sessionId 时用
 	// `--session-id` 钉实例（跨 /new 不认错人），否则回退 `--pid`；`--id` 是同一次逻辑投递的幂等键。
-	const targetArgs = sessionId ? ["--session-id", sessionId] : ["--pid", String(pid)];
-	const id = reuseDeliveryId({ sessionId: sessionId || undefined, pid, text: input.text });
-	try {
-		execFileSync(bin, [...targetArgs, "--from", "pi-peer-agent", "--id", id, input.text], {
-			env,
-			timeout,
-			killSignal: "SIGKILL",
-			stdio: ["ignore", "ignore", "pipe"],
-		});
-		return { ok: true };
-	} catch (error) {
-		const code = /** @type {any} */ (error)?.code;
-		const stderr = String(/** @type {any} */ (error)?.stderr ?? "").trim().split("\n")[0];
-		if (code === "ENOENT") {
-			return { ok: false, reason: "mailbox_missing", message: `mailbox-send not found (${bin})` };
-		}
-		return {
-			ok: false,
-			reason: "mailbox_failed",
-			message: `mailbox-send failed (${code ?? "error"})${stderr ? `: ${stderr.slice(0, 200)}` : ""}`,
-		};
-	}
+	const built = buildReuseDeliveryEvent({
+		text: input.text,
+		pid,
+		sessionId: sessionId || undefined,
+		id: reuseDeliveryId({ sessionId: sessionId || undefined, pid, text: input.text }),
+		from: "pi-peer-agent",
+	});
+	if (!built.ok) return { ok: false, reason: "mailbox_failed", message: built.error };
+	const plan = planReuseDelivery(built.event);
+	const result = dispatchMailboxNotification(built.event, {
+		plan,
+		env,
+		bin,
+		timeoutMs: timeout,
+		killSignal: "SIGKILL",
+	});
+	if (result.ok) return { ok: true };
+	const reason =
+		result.reason === "mailbox_missing" || result.reason === "timeout" ? result.reason : "mailbox_failed";
+	return {
+		ok: false,
+		reason,
+		message: result.message ?? result.error ?? `mailbox-send failed (${result.reason ?? result.status ?? "error"})`,
+	};
 }

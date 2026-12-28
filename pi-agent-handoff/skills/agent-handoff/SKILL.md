@@ -44,9 +44,10 @@ scheduled continuations and foreground bindings. Background async subagents foll
 | Intentionally leave intent only, no replacement now (process exits, `handoff-watch` may pick it up when the workspace is enabled) | `auto_switch({action:"off", next, todo, human})` | Writes a next-batch marker; does **not** swap sessions |
 | Truly done, or only a human/approval/environment gate is left | `auto_switch({action:"off", note:"…"})` | Ends this session's autonomous loop; no replacement |
 
-In hub-managed sessions (`PI_HUB=1`, `pi --mode rpc`) the hub's `GET/POST /v1/handoff` is the handoff
-channel, so `session_handoff` works there too. The "TUI-only / not-tui" refusal means neither a TUI nor
-a reachable hub provider is available; then write the brief into the project and `off`.
+In hub-managed sessions (`PI_HUB=1`, `pi --mode rpc`) the hub's generic sessions API
+(`GET/POST /v1/sessions` + `POST /v1/sessions/:id/prompt`/`abort`) is the handoff channel, so
+`session_handoff` works there too. The "TUI-only / not-tui" refusal means neither a TUI nor a reachable hub
+provider is available; then write the brief into the project and `off`.
 
 Before ending any turn while the project still has work: continue in this session, or pick one of
 the three exits above. Do not return a bare "done" while the next batch is still waiting.

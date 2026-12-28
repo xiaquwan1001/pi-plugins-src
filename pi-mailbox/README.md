@@ -220,7 +220,7 @@ CLI 的 `reason` 词表与退出码见 `pi-peer-agent` 的 PLAN §2（`cwd_not_a
 
 有的会话信箱没人处理（目标离线 / 进程不在 / mailbox 注入被关掉），写 inbox 只会压在盘上。
 `--wake` 是**强制直接唤醒**：跳过 inbox，调用与 peer 唤起同一个底层入口（`pi-peer-agent`，即 hub
-`POST /v1/handoff`）在目标项目拉起一个平级会话，正文作为它的首条用户消息（kickoff）。
+主路径 hub 通用 sessions API；旧 hub 才回退 legacy `/v1/handoff`）在目标项目拉起一个平级会话，正文作为它的首条用户消息（kickoff）。
 
 ```bash
 mailbox-send -C <repo> --wake --spawn-goal "lane B 的交接简报"   "<自包含的 kickoff 正文（hub 契约 ≥40 字符、≤32 KiB）>"

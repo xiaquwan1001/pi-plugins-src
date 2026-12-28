@@ -9,15 +9,13 @@ import path from "node:path";
 import {
   DEFAULT_SCAN_CAP,
   FRESH_TAIL_MS,
-  TAIL_WINDOW,
   envValue,
   legacyHistoryRoot,
   readJson,
-  readRange,
   resolveAgentDir,
   sessionKey,
 } from "./paths.mjs";
-import { salvageLine } from "./salvage.mjs";
+import { inspectSessionFile, listSessionFiles as listSessionFilesFromLibrary } from "pi-session-jsonl";
 
 // ---------------------------------------------------------------- 会话文件体检
 
@@ -28,103 +26,20 @@ import { salvageLine } from "./salvage.mjs";
  *            tailPartial:boolean,tailFresh:boolean,tailBytes:number,lastWriteMs:number}}
  */
 export function inspect(file, opts = {}) {
-  let stat;
-  try {
-    stat = fs.statSync(file);
-  } catch {
-    return { missing: true };
-  }
-  const scanCap = opts.maxScanBytes ?? DEFAULT_SCAN_CAP;
-  const scanned = scanCap > 0 ? Math.min(stat.size, scanCap) : stat.size;
-  const head = scanned > 0 ? readRange(file, 0, scanned) : Buffer.alloc(0);
-
-  const nulOffsets = [];
-  for (let i = head.indexOf(0); i !== -1; i = head.indexOf(0, i + 1)) {
-    if (nulOffsets.length < 10) nulOffsets.push(i);
-  }
-
-  const tailStart = Math.max(0, stat.size - TAIL_WINDOW);
-  const tail =
-    tailStart === 0 ? head.subarray(Math.max(0, head.length - TAIL_WINDOW)) : readRange(file, tailStart, stat.size);
-  const lastNl = tail.lastIndexOf(10);
-  const tailPartial = tail.length > 0 && lastNl !== tail.length - 1;
-  const tailBytes = tailPartial ? tail.length - 1 - lastNl : 0;
-
-  // 行级统计（只统计扫描窗口内；窗口末尾的半行由 tailPartial 单独表达，不重复算坏行）
-  let lines = 0;
-  let badLines = 0;
-  let salvageable = 0;
-  let nulLines = 0;
-  if (head.length) {
-    const parts = head.toString("utf8").split("\n");
-    const dropLast = tailPartial || scanned < stat.size;
-    for (let i = 0; i < parts.length; i += 1) {
-      const line = parts[i];
-      if (!line) continue;
-      if (i === parts.length - 1 && dropLast) break;
-      lines += 1;
-      if (line.includes("\u0000")) nulLines += 1;
-      else {
-        try {
-          JSON.parse(line);
-        } catch {
-          badLines += 1;
-          if (salvageLine(line)) salvageable += 1;
-        }
-      }
-    }
-  }
-
-  return {
-    missing: false,
-    size: stat.size,
-    mtimeMs: stat.mtimeMs,
-    scanned,
-    truncatedScan: scanned < stat.size,
-    lines,
-    badLines,
-    salvageable,
-    nulLines,
-    nulOffsets,
-    tailPartial,
-    tailFresh: tailPartial && Date.now() - stat.mtimeMs < FRESH_TAIL_MS(),
-    tailBytes,
-    lastWriteMs: Date.now() - stat.mtimeMs,
-  };
+  return inspectSessionFile(file, {
+    maxScanBytes: opts.maxScanBytes ?? DEFAULT_SCAN_CAP,
+    now: Date.now(),
+    freshMs: FRESH_TAIL_MS(),
+  });
 }
 
 // ---------------------------------------------------------------- 会话库盘点
 
 /** 列出会话根目录下的会话文件（默认 `<agentDir>/sessions`；跳过 subagent-artifacts 里的 transcript）。 */
 export function listSessionFiles(root, opts = {}) {
-  const maxDepth = opts.maxDepth ?? 4;
-  const files = [];
-  const walk = (dir, depth) => {
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (depth < maxDepth && entry.name !== "subagent-artifacts") walk(full, depth + 1);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        files.push(full);
-      }
-    }
-  };
-  walk(root, 0);
-  if (opts.allJsonl) return files;
-  // 只认首行是会话头的文件（转写/导出的 jsonl 不是会话）
-  return files.filter((file) => {
-    try {
-      const head = readRange(file, 0, Math.min(4096, fs.statSync(file).size));
-      return head.toString("utf8").slice(0, 200).includes('"type":"session"');
-    } catch {
-      return false;
-    }
+  return listSessionFilesFromLibrary(root, {
+    maxDepth: opts.maxDepth ?? 4,
+    headerProbe: opts.allJsonl !== true,
   });
 }
 

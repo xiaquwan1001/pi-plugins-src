@@ -41,7 +41,7 @@ const POINTER_HINT =
 	"\n\n---\n(handoff：后台计时器/后台命令随本进程存活，换会话仍能叫醒你；前台命令与子代理绑定已随上一会话结束。)";
 
 /**
- * 指针模式的正文（**不带**来源标签与尾巴）：给 TUI 的 `buildPointerKickoff` 与 hub 的 `POST /v1/handoff`
+ * 指针模式的正文（**不带**来源标签与尾巴）：给 TUI 的 `buildPointerKickoff` 与 hub 的 `POST /v1/sessions/:id/prompt`
  * 的 `brief` 字段共用一份，两边措辞不会漂。
  *
  * 刻意不抄 brief 里的具体待办：这份文字的唯一职责是「告诉新会话文件在哪、什么时候读」，

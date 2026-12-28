@@ -74,8 +74,12 @@ test("A7 reuseLive：经 mailbox-send 投给活会话，不发建会话请求", 
 		assert.ok(calls[0].includes("--from"));
 		const idAt = calls[0].indexOf("--id");
 		assert.ok(idAt > 0, "复用投递必须带幂等 id");
-		// stub 按行落 argv：指针正文含换行，最后两行拼回完整正文（--id 的下一项之后）。
-		const deliveredText = calls[0].slice(idAt + 2).join("\n");
+		assert.ok(calls[0].includes("--pin"), "复用投递保留实例指纹（--pin）");
+		assert.equal(calls[0].includes("--queue-if-offline"), false, "复用投递绝不排队");
+		// stub 按行落 argv：指针正文含换行，`--` 分隔符之后拼回完整正文。
+		const sep = calls[0].lastIndexOf("--");
+		assert.ok(sep > idAt, "正文必须在 `--` 之后");
+		const deliveredText = calls[0].slice(sep + 1).join("\n");
 		assert.match(deliveredText, /^【交接进度文件】/, "复用投递同样是文件指针，不是预注入全文");
 		assert.equal(deliveredText.includes(brief), false);
 		const pointer = deliveredText.match(/^  (.+)$/m)?.[1];

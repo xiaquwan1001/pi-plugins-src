@@ -1,5 +1,5 @@
 // `mailbox-send --wake`：可选「直接唤醒」——跳过 inbox，调与 peer 唤起同一个底层入口
-// （`pi-peer-agent --cwd … --source mailbox --kickoff … --json`，内部 hub POST /v1/handoff）。
+// （`pi-peer-agent --cwd … --source mailbox --kickoff … --json`，内部主路径走 hub 通用 sessions API；旧 hub 才回退 legacy /v1/handoff）。
 //
 // 口径：
 //   1. 强制直接唤醒：即使存在在线会话也**不写 inbox**，stub 调一次；

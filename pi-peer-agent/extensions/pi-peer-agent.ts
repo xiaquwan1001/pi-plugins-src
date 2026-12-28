@@ -9,7 +9,7 @@
  *
  * 边界：
  *   - 只做「拉」，不做调度/投递/名单：白名单是 handoff-watch 的 `takeover/allow.json`（只读），
- *     v1 传输只有 hub（`POST /v1/handoff`），不复活 tmux/自养 rpc supervisor；
+ *     v1 主传输走 hub 会话 API（`POST /v1/sessions` → prompt；旧 hub 回退 `/v1/handoff`），不复活 tmux/自养 rpc supervisor；
  *   - v1 不接受 `name`/`model`/`boot`/`role`/`labels`/`workScope`（hub handoff 没有这些通道，PLAN §10 P2），
  *     tool 参数里干脆不出现，别让模型误以为它们生效；
  *   - `from` 只在**本会话由 hub 代管时**（`PI_HUB=1`）给：桌面 TUI 会话没在 hub 注册，
@@ -139,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 			"a file pointer: the brief is archived to disk and the new session's first message carries only the path " +
 			"(read it first, then plan) — not the brief text injected into its first-round tokens. Use it when a project " +
 			"has no agent to receive a mailbox message, or the work should continue in its own session. Transport is the " +
-			"hub's sessions API (with legacy /v1/handoff fallback; fails explicitly if unreachable). " +
+			"hub's sessions API (with legacy /v1/handoff fallback for old hubs only; fails explicitly if unreachable). " +
 			`The brief is self-contained (${MIN_BRIEF_CHARS} chars min, ≤32 KiB); the new session cannot see this ` +
 			"conversation and cannot be named or given a model, env or mailbox labels in v1.",
 		parameters: Type.Object({

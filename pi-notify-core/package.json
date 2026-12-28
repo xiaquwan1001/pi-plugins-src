@@ -1,6 +1,6 @@
 {
   "name": "pi-notify-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unified notification core library: notification event contract/normalization, pure policy planning (deliver/queue/spawn/wake/reject/drop), mailbox-send argv construction and result mapping.",
   "keywords": [
     "pi",

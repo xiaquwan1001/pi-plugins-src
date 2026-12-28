@@ -260,36 +260,39 @@ Other providers (for example a hub-side handoff service) register the same symbo
 
 ## hub provider (`PI_HUB=1`)
 
-When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the hub for
-`GET /v1/handoff`; a 200 flips the capability to `{available: true, provider: "hub", mode: "rpc"}`
-(probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and posts
-`POST /v1/handoff {from, cwd, brief, goal, kind, stopOld: true}` — the hub creates the replacement session,
-posts the kickoff and aborts the old one (idle, not killed). That is the whole handoff; this process keeps
-no pending state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`,
-`kickoffMode`.
+When a session is hub-managed (`PI_HUB=1`) and not TUI, `capability()` asks the hub's generic sessions API
+for `GET /v1/sessions?limit=1`; a 200 flips the capability to `{available: true, provider: "hub", mode: "rpc"}`
+(probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and drives the
+generic API: `POST /v1/sessions {cwd, clientRequestId}` → `POST /v1/sessions/:id/prompt {text, clientMessageId}`
+→ (`stopOld`) `POST /v1/sessions/:from/abort` — the hub creates the replacement session, receives the kickoff
+prompt and aborts the old one (idle, not killed). That is the whole handoff; this process keeps no pending
+state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`, `kickoffMode`.
 
 Kickoff mode on this path: `brief` stays the full brief in `kickoffMode:"full"`. In `pointer` mode the body
-sent to the hub is the same short pointer text the TUI path uses (the package still archives the full brief
-here); the hub prepends its own `【pi:handoff:kickoff】 # <goal>` header, so the goal stays visible in the web
-UI. The hub contract is unchanged — no new field. If the endpoint is not local (`PI_HUB_URL` pointing at
-another machine), the package sends the full brief instead: a path in this machine's `~/.pi/agent` state
-directory is not readable by a pi process running over there.
+sent to the prompt is the same short pointer text the TUI path uses (the package still archives the full brief
+here), prefixed with `【pi:handoff:kickoff】 # <goal>` by this package. If the endpoint is not local
+(`PI_HUB_URL` pointing at another machine), the package sends the full brief instead: a path in this machine's
+`~/.pi/agent` state directory is not readable by a pi process running over there.
 
 Endpoint: `PI_HUB_URL` (injected by hub ≥ v0.23.1 for every spawned session) >
 `~/.config/pi-hub/listen.json` > the loopback default port. The file fallback only matters for older hubs,
 because a one-shot `serve --port N` does not write `listen.json`.
-Token: narrow `PI_HUB_TOKEN` (injected by hub) > `~/.config/pi-hub/token`.
-An older hub without the route answers 404 and the capability stays `not-tui`: an explicit failure with
-an archived brief, never a fake success.
+Token: narrow `PI_HUB_TOKEN` (injected by hub; current hub allows the generic sessions surface) >
+`~/.config/pi-hub/token`.
+**Old-hub compatibility (legacy only)**: hub 0.87.0 removed `/v1/handoff`. Only old hubs that lack the generic
+`/v1/sessions` surface (404/405), or old narrow tokens that only whitelisted the historical handoff route (403),
+fall back to legacy `GET/POST /v1/handoff`; current hubs never use it on the main path. If neither surface is
+usable the capability stays `not-tui`: an explicit failure with an archived brief, never a fake success.
 
 ## Security and limits
 
 - Session replacement in interactive (TUI) sessions uses `ctx.newSession()`; print and RPC modes without a
   hub provider get a clear `not-tui` error. The refusal is not silent and does not cost the brief: the tool
   archives it under `<agentDir>/state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui`
-  audit line. Hub / pi-web sessions run `pi --mode rpc` but use the hub provider below (`GET/POST /v1/handoff`)
-  when reachable, so `session_handoff` works there too; only when neither TUI nor hub provider is available is
-  the unattended fallback "write the brief into the project and `auto_switch off`".
+  audit line. Hub / pi-web sessions run `pi --mode rpc` but use the hub provider below (generic hub sessions
+  API: `GET/POST /v1/sessions` + prompt/abort) when reachable, so `session_handoff` works there too; only when
+  neither TUI nor hub provider is available is the unattended fallback "write the brief into the project and
+  `auto_switch off`".
 - Subagent child processes never register the tool: a child must never replace its parent's session.
 - Briefs are written to disk — treat `<agentDir>/state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).
@@ -338,7 +341,8 @@ MIT
 
 ## hub 传输（0.15.0+）
 
-`hubCapability` 优先探活 `GET /v1/sessions?limit=1`，`hubSubmit` 走 `POST /v1/sessions` →
-`POST /v1/sessions/:id/prompt`（`stopOld` 时 `POST /v1/sessions/:from/abort`）；通用端点
-403/404/405 时回退旧 `GET/POST /v1/handoff`。`hubReadLineage` 只读 `GET /v1/sessions/:id` 的交接血缘；
+当前 hub（0.87.0+，窄令牌可调通用会话面）主路径：`hubCapability` 探活 `GET /v1/sessions?limit=1`，
+`hubSubmit` 走 `POST /v1/sessions` → `POST /v1/sessions/:id/prompt`（`stopOld` 时
+`POST /v1/sessions/:from/abort`），不依赖已删除的 `/v1/handoff`。**仅旧 hub**（通用端点 404/405，或旧版
+窄令牌 403）才回退 legacy `GET/POST /v1/handoff`。`hubReadLineage` 只读 `GET /v1/sessions/:id` 的交接血缘；
 `handoffs.json` 仍是 hub 自有状态（本包不写）。

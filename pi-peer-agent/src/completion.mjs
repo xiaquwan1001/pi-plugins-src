@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 
 import { parseMailboxQueuedReceipt, dispatchMailboxNotification } from "pi-notify-core";
 import { readJson, writeJsonAtomic } from "pi-plugin-kit";
-import { pidAlive, readProcStart } from "pi-session-registry/lib";
+import { pidAlive, readProcStart } from "pi-presence-contract";
 
 import { appendAudit, mailboxRoot, stateRoot } from "./state.mjs";
 

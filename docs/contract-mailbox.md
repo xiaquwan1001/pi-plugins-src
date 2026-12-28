@@ -38,8 +38,8 @@ PI_MAILBOX_DIR          # 唯一正式名（优先）
 
 ## 1. `<root>/presence/<pid>.json` —— 在线名册（一个会话一份，每 15s 刷新，退出删除）
 
-唯一写方：`pi-session-registry`（writer 扩展 `extensions/pi-session-registry.ts` + 仅依赖零依赖 pi-plugin-kit 的库
-`pi-session-registry/src/registry.mjs`；2026-12-18 起名册从 pi-mailbox 独立为运行时状态服务）。
+唯一写方：`pi-session-registry`（writer 扩展 `extensions/pi-session-registry.ts` + 零依赖契约库
+`pi-presence-contract`；2026-12-18 起名册从 pi-mailbox 独立为运行时状态服务，2026-12-27 契约抽到 `pi-presence-contract`）。
 它同时是唯一清扫方：死 pid 的 `<pid>.json` 由库的 `collectPresenceGarbage()` 删掉
 （判据 = pid 已不在 且 mtime 超过 5 分钟宽限期；活 pid 与其名册一律不动）。
 `pi-mailbox/index.ts` 只读名册（收件实例校验、`/mailbox` 展示），不再写/删/清扫名册。
@@ -87,7 +87,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 启动器给它注入 `PI_MAILBOX_LABELS=boot:hub-boot,role:hub` 之后，`--to boot:hub-boot` / `--to-role hub`
 才有名字可寻址。
 
-**代码判据就是这三个**：`PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"]`（真源 `pi-session-registry/src/registry.mjs`，
+**代码判据就是这三个**：`PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"]`（真源 `pi-presence-contract/index.mjs`，
 `pi-mailbox/src/presence.mjs` 与 `contract.mjs` 转出；`selfCheckMailbox()` 的自检按它判「缺字段」⇒ 这一条才是 `problems` 口径）。本表的**必填**列只表示「缺失会不会
 让读方把它当失败」，`busy` / `boot` 标「可选（写方总是写）」：写方（`pi-session-registry` writer 扩展）每次都写，
 但读方**不许**因为缺这两个字段丢弃名册或判契约失败。
@@ -244,7 +244,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 1 | `pi-mailbox/bin/mailbox-send`（Node） | `<root>/inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs` / `attachments`，附件只写路径；默认 `--pin` 另写 `toPid` / `toSessionId` / `toLabel`，`--no-pin` 不写） | `mailboxRoot()` |
 | 2 | 外部脚本（托管会话的启动器、watchdog、手工 nudge） | `<root>/inbox/<pid>/*.json` 或读 `<root>/presence/` | 自行按 §0 解析 |
 
-唯一写 presence 的是 `pi-session-registry`（writer 扩展经库 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方只写 inbox（+ 读 presence）。
+唯一写 presence 的是 `pi-session-registry`（writer 扩展经 `pi-presence-contract` 的 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方只写 inbox（+ 读 presence）。
 
 ## 5. 未知字段与版本策略
 
@@ -371,8 +371,8 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 
 ### 8.1 直接唤醒（`mailbox-send --wake`）
 
-`--wake` 是 opt-in 的**强制直接唤醒**：跳过 inbox，调用与 §8 同一个底层入口（`pi-peer-agent`，内部 hub
-`POST /v1/handoff`）在目标项目拉起平级会话，正文作为 kickoff。适用「目标会话的 mailbox 无人处理」
+`--wake` 是 opt-in 的**强制直接唤醒**：跳过 inbox，调用与 §8 同一个底层入口（`pi-peer-agent`；主路径 hub
+通用 sessions API，旧 hub 才回退 legacy `/v1/handoff`）在目标项目拉起平级会话，正文作为 kickoff。适用「目标会话的 mailbox 无人处理」
 （离线 / 进程不在 / mailbox 注入关闭）——写 inbox 只会压在盘上。
 
 | 项 | 口径 |
@@ -411,4 +411,4 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 删掉对应行）。
 
 
-> 根解析注：`mailboxRoot` 的 `~`/`~/x` 展开遵循 `env.HOME` trim 优先、否则 `os.homedir()`（与 `pi-session-registry#registryRoot` 同口径；2026-12-18 capability-converge2 起）。
+> 根解析注：`mailboxRoot` 的 `~`/`~/x` 展开遵循 `env.HOME` trim 优先、否则 `os.homedir()`（与 `pi-presence-contract#registryRoot` 同口径；2026-12-27 起）。

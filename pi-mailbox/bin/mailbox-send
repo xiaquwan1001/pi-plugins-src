@@ -42,7 +42,7 @@
  *
  * 直接唤醒（--wake，2026-12-25）：有的会话信箱没人处理（目标离线 / 进程不在 / mailbox 注入关闭），
  * 写 inbox 只会压在盘上。`--wake` 跳过 inbox，直接调与 peer 唤起同一个底层入口
- * （`pi-peer-agent --cwd <dir> --source mailbox --kickoff <正文> --json`，即 hub `POST /v1/handoff`）
+ * （`pi-peer-agent --cwd <dir> --source mailbox --kickoff <正文> --json`；主路径 hub 通用 sessions API，旧 hub 才回退 legacy `/v1/handoff`）
  * 在目标项目拉起一个平级会话，正文作为它的首条用户消息。cwd 取 `-C/--dir`；没给 `-C` 时用身份选择器
  * 命中唯一在线会话的 cwd（命中 0/多个都要显式给 `-C`，不猜）。成功 stdout 打 `woken <sessionId>
  * (kickoff=delivered)` 并 exit 0；失败保持 exit 3，stderr 第一行 `wake: <reason>`。
@@ -641,7 +641,7 @@ function parseSpawnResult(stdout) {
 
 /**
  * 调一次与 peer 唤起共用的底层入口（`pi-peer-agent --cwd … --source mailbox --kickoff … --json`，
- * 内部走 hub `POST /v1/handoff`）：拉起平级会话 + 正文作为首条用户消息。
+ * 主路径走 hub 通用 sessions API（旧 hub 才回退 legacy `/v1/handoff`））：拉起平级会话 + 正文作为首条用户消息。
  *
  * 投递选择：**不写 inbox**。kickoff 已经是新会话的首条用户消息（`kickoff:"posted"`），
  * 再按 sessionId 写一份 inbox 就是同一段正文进两次上下文（且新会话的 presence 要等它启动后才可读，

@@ -24,6 +24,8 @@
     "pi-mailbox/extensions/**/*.ts",
     "pi-mailbox/src/**/*.ts",
     "pi-mailbox/src/**/*.mts",
+    "pi-presence-contract/index.d.mts",
+    "pi-session-jsonl/index.d.mts",
     "pi-session-registry/extensions/**/*.ts",
     "pi-session-registry/src/**/*.mts",
     "pi-session-inject/src/**/*.mts",

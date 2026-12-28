@@ -1,7 +1,8 @@
 /**
  * spawn/orchestrate.mjs —— spawn 调用编排与落账（判定顺序严格按 PLAN §3；副作用只在最后一步）。
  *
- * v1 的传输面只有 `POST /v1/handoff`（PLAN §4）：**一次调用**建会话 + 投 kickoff，幂等归 hub。
+ * v1 主传输走当前 hub 通用会话面（`POST /v1/sessions` → `POST /v1/sessions/:id/prompt`，幂等归 hub）；
+ * 仅旧 hub 才回退 legacy `POST /v1/handoff`。
  * 首轮 kickoff 与 `pi-agent-handoff` 统一为**文件指针**：brief 全文归档到 `state/session-spawn/briefs/`，
  * 投给 hub/复用会话的只是路径指针（远端 hub 或写盘失败才退回全文）。
  * 本包不拼 kickoff 标签、不注入子进程 env、不建第二张幂等表 —— 这三件事都是 P2（PLAN §10）。
@@ -172,7 +173,7 @@ export async function spawn(input, deps = {}) {
 		};
 	}
 
-	// 传输闸（PLAN §3-6）：先探活（`GET /v1/handoff`）再发一次 `POST /v1/handoff`；
+	// 传输闸（PLAN §3-6）：先探活（主路径 `GET /v1/sessions?live=1`，旧 hub 回退 `GET /v1/handoff`）再建会话 + 投 kickoff；
 	// hub 不可达就是明确失败，不写盘。
 	const probe = await resolved.transport.probe({ env: resolved.env, fetchImpl: resolved.fetchImpl });
 	if (!probe || probe.available !== true) {

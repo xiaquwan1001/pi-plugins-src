@@ -56,4 +56,4 @@ cwd 兜底会自动跳过自己，取最新的别人；目录里只有自己则 
 
 ## 内部核心库
 
-`src/last-report.mjs` 是扩展与测试共用的只读核心（不对外发布 export）：`LAST_REPORT_API_VERSION === 2`；导出 `parseEntries` / `activeBranchEntries` / `selectLastReport` / `resolveSession` / `readSessionEntries` / `truncateUtf8` / `slugOf`。
+`src/last-report.mjs` 是扩展与测试共用的只读核心（不对外发布 export）：`LAST_REPORT_API_VERSION === 2`；导出 `parseEntries` / `activeBranchEntries` / `selectLastReport` / `resolveSession` / `readSessionEntries` / `truncateUtf8` / `slugOf`。通用 JSONL 只读原语（解析/活跃分支/compaction/尾信号/截断/.gz/列表/布局）由零依赖 `pi-session-jsonl` 提供并在本模块原样转出；汇报选择与自我排除策略仍只在本包。

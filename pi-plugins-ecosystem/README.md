@@ -1,6 +1,6 @@
 # pi-plugins-ecosystem
 
-The **entry point** to the pi-plugins family (25 workspace packages): one catalog, a read-only
+The **entry point** to the pi-plugins family (30 workspace packages): one catalog, a read-only
 `list` / `status` / `doctor` CLI, a `/ecosystem` command and a skill, so a machine that
 installed only some of the packages can still see everything that exists and add the rest.
 
@@ -38,9 +38,9 @@ stays versioned and released on its own (version lives in git / npm view / pi li
 - **optional** (3): only meaningful with something else running or a project setup —
   `pi-peer-agent` needs a reachable pi-hub; `pi-taskboard` and `pi-project-rules` attach
   to project workflows.
-- **lib** (9): `pi-plugin-kit`, `pi-auto-core`, `pi-auto-boot`, `pi-auto-lease`,
-  `pi-bash-guard`, `pi-session-inject`, `pi-session-registry`, `pi-source-gate`,
-  `pi-notify-core` arrive as dependencies. Installing one by hand creates a second copy,
+- **lib** (11): `pi-plugin-kit`, `pi-auto-core`, `pi-auto-boot`, `pi-auto-lease`,
+  `pi-bash-guard`, `pi-session-inject`, `pi-session-registry`, `pi-presence-contract`,
+  `pi-session-jsonl`, `pi-source-gate`, `pi-notify-core` arrive as dependencies. Installing one by hand creates a second copy,
   so `pi-ecosystem add` refuses them.
 - Split-out repos (`wechat-gateway-cli`, `mcp-stdio-server`, `web-search-core`,
   `pi-hub-client`, and deprecated `pi-hub-status`) live outside this catalog.
@@ -76,7 +76,7 @@ ever runs is `pi install` itself, further narrowed to `pi-ecosystem add --run`.
 - **Read-only by contract**: `list` / `status` / `doctor` / `json` write nothing and change no
   settings; only `add --run` executes `pi install`.
 - **No upgrade, removal or auto-repair**: `doctor` only reports.
-- **`lib` tier is refused by `add`** (`pi-plugin-kit`, `pi-auto-core`, `pi-auto-boot`, `pi-auto-lease`, `pi-bash-guard`, `pi-session-inject`, `pi-session-registry`, `pi-source-gate`, `pi-notify-core`): installing one by hand creates a second copy.
+- **`lib` tier is refused by `add`** (`pi-plugin-kit`, `pi-auto-core`, `pi-auto-boot`, `pi-auto-lease`, `pi-bash-guard`, `pi-session-inject`, `pi-session-registry`, `pi-presence-contract`, `pi-source-gate`, `pi-notify-core`): installing one by hand creates a second copy.
 - **Identity is never guessed**: an unreadable local directory is reported as missing, and an
   unreadable local package is reported, never guessed `ok`.
 

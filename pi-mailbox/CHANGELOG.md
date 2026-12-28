@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.3 — 2026-12-27（presence 读面改直接消费 pi-presence-contract）
+
+- `src/presence.mjs` / `src/paths.mjs` / `src/contract.mjs`：名册读面（`pidAlive` / `PRESENCE_REQUIRED` / `readPresence` / `listPresence`、`registryRoot` / `presenceDir`、`writePresenceFile`）改为直接 import 零依赖 `pi-presence-contract`（不再经 `pi-session-registry/lib` 转一层）；`pi-session-registry` 依赖仍保留（writer 扩展入口 `pi-session-registry/extension`）。
+- 新增依赖 `pi-presence-contract@^0.1.0`；行为与导出名完全不变（`pi-mailbox/contract` 与 `pi-mailbox/addressing` 仍是纯 Node 面）。
+
 ## 0.18.2 — 2026-12-27（冷启动 pending 宽限，避免抢在用户 kickoff 前起 run）
 
 - `index.ts` `session_start`：启动时立刻投递 inbox，但把离线 `pending/<sessionId>/` 的认领/注入延后
@@ -26,7 +31,7 @@
 ## 0.17.0 — 2026-12-25（`--wake` 直接唤醒：跳过 inbox，复用 peer 唤起底层入口）
 
 - `bin/mailbox-send` 新增 opt-in `--wake`：不写 inbox，直接调与 peer 唤起同一个底层入口
-  （`pi-peer-agent --cwd … --source mailbox --kickoff <正文> --json`，即 hub `POST /v1/handoff`）在目标项目拉起
+  （`pi-peer-agent --cwd … --source mailbox --kickoff <正文> --json`；主路径 hub 通用 sessions API，旧 hub 才回退 legacy `/v1/handoff`）在目标项目拉起
   平级会话、正文作为首条用户消息；用于「目标会话的 mailbox 无人处理」（离线 / 进程不在 / mailbox 注入关闭）。
   - cwd 取 `-C/--dir` 的 realpath，或身份选择器命中**唯一**在线会话的 cwd；命中 0/多个 ⇒ exit 3 要求显式 `-C`（不猜）。
   - 成功 stdout `woken <sessionId> (kickoff=delivered)`（exit 0）；失败保持 exit 3，stderr 首行 `wake: <reason>`；

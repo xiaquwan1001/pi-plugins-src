@@ -4,7 +4,7 @@
  * 这里不读文件、不发请求、不写盘：所有事实（cwd 是否真实存在、presence 里几个活会话）由
  * `spawn-api.mjs` 先算好传进来。好处是每条判据都能用一张表直接测，阴性控制不需要起进程。
  *
- * **没有反重闸**：v1 的幂等完全归 hub（`POST /v1/handoff` 的 `(from, sha256(brief))` 10 min），
+ * **没有反重闸**：v1 的幂等完全归 hub（create `clientRequestId` / prompt `clientMessageId` 短窗幂等），
  * 本包不建第二张表、也不拿本地 ledger 判「会不会建出第二个会话」（PLAN §2.4/§4/§8）。
  *
  * 冻结词表（PLAN §2.1）：调用方只写日志，不按字符串分支。
@@ -35,11 +35,12 @@ export const REASONS = [
 	"hub_too_old",
 	"mailbox_missing",
 	"mailbox_failed",
+	"timeout",
 	"internal",
 ];
 
 /**
- * v1 无法兑现的输入（PLAN §10 P2）：hub 的 handoff 没有 name/model/env 通道，
+ * v1 无法兑现的输入（PLAN §10 P2）：hub 建会话没有 name/model/env 通道，
  * 所以这些字段一律**显式拒收**，不做静默忽略。键名即调用方写法（provider 用 camelCase、CLI 用 `--kebab`）。
  */
 export const V1_UNSUPPORTED_INPUTS = [

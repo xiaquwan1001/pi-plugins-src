@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — 2026-12-27（JSONL 只读解析改用 pi-session-jsonl）
+
+- 通用 JSONL 只读原语（`parseEntries` / `activeBranchEntries` / `sessionTailSignals` / `compactionAfter` / `extractMessageText` / `truncateUtf8` / `readSessionEntries` / `sessionIdFromFile` / `sessionBucketName` / `listSessionFiles` / `sessionsRoot`）改由零依赖 `pi-session-jsonl` 唯一实现；本包 `src/last-report.mjs` 原样转出既有核心导出（`slugOf` 是 `sessionBucketName` 别名）。
+- 业务策略完全留本包：`selectLastReport` / `makeWarnings` / `KNOWN_STOP_REASONS` 与 `resolveSession` 的自我排除/歧义/回退不变；`LAST_REPORT_API_VERSION` 仍为 2，工具对外输出/行为不变。
+- 新增依赖 `pi-session-jsonl@^0.1.0`；用例 38 未变。
+
 ## 0.3.0
 
 - 新增 `tailMayBeIncomplete` / `tailSignals`：目标会话末尾明显不完整时（尾部 `aborted`/`error` 等非正常停止、未回复的 user 尾、JSONL 尾半行 `incompleteTail`、活跃分支分叉/回滚 `branchForkOrRollback`、父节点缺失 `branchBroken`），在正文末尾附加简短 hint，提醒 AI 最新信息可能不在这条汇报里（可试 `pick` 更早或直接查看会话）。

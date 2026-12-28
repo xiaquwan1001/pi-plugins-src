@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 0.10.4 — 2026-12-27（hub 通用面窄令牌兼容 + 复用投递收敛 pi-notify-core）
+
+- 当前 hub 主路径（0.87.0+ 窄令牌已放行 `GET/POST /v1/sessions` + prompt/abort）保持通用会话面优先：探活 `GET /v1/sessions?live=1` → `POST /v1/sessions` → `POST /v1/sessions/:id/prompt`，不依赖已删除的 `/v1/handoff`；注释/文案/错误提示把它明确标为仅旧 hub 回退，且主端点 403 + legacy 404 时以主端点 403 报错（不掩盖成 `hub_too_old`）。
+- 依赖 `pi-notify-core` 下限抬到 `^0.1.1`（复用投递事件/plan/argv 构造）。
+- `src/state.mjs#deliverViaMailboxSend` 改走 `pi-notify-core` 的 `buildReuseDeliveryEvent` → `planReuseDelivery` → `dispatchMailboxNotification`，移除直接 `execFileSync("mailbox-send")`；保留 `--id` 幂等、无 `--queue-if-offline`、失败词表 `mailbox_missing`/`mailbox_failed`/`timeout`（`--pin` 由默认值显式输出）。
+- 测试：A1 正路改用当前 hub 通用面 + 窄令牌并断言零 `/v1/handoff`；新增当前 hub 403 + legacy 404 报错用例；`test/reuse.test.mjs` 适配统一出口 argv（`--pin`/`--`）；用例 74→75。
+- README/CLI help/工具描述/registry 同步：主传输 hub sessions API，legacy `/v1/handoff` 仅旧 hub；复用投递经 pi-notify-core。
+
+## 0.10.3 — 2026-12-27（presence 读取改直接消费 pi-presence-contract）
+
+- `src/state.mjs`：名册读面（`registryRoot` / `listLivePresence` / `DEFAULT_STALE_MS`）与 `src/completion.mjs` 的判活（`pidAlive` / `readProcStart`）改为直接 import 零依赖 `pi-presence-contract`；pi 会话语义的 peer 判据仍来自 `pi-session-registry/lib`。
+- 新增依赖 `pi-presence-contract@^0.1.0`；行为与导出名不变（`state.mjs` 仍转出 `mailboxRoot` / `listLivePresence` 等）。
+
 ## 0.10.2 — 2026-12-27（完成通知迁移到 pi-notify-core）
 
 - 完成通知统一走 `pi-notify-core`：`src/completion.mjs` 的 `sendCompletionNotification()` 改为构造标准化通知事件

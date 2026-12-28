@@ -1,0 +1,46 @@
+{
+  "name": "pi-presence-contract",
+  "version": "0.1.0",
+  "description": "Online presence roster contract library (pure Node, zero runtime dependencies, no pi/host imports): <root>/presence/<pid>.json root and path resolution, field/version constants, heartbeat windows, pid/procStart liveness, labels parsing, GC criteria, atomic write and read surface.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "presence",
+    "registry",
+    "roster",
+    "contract",
+    "library"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-plugins-src.git",
+    "directory": "pi-presence-contract"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-presence-contract",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-plugins-src/issues"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.mts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node -e \"import('./index.mjs').then(m=>console.log('pi-presence-contract: import ok, exports =', Object.keys(m).length))\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  }
+}

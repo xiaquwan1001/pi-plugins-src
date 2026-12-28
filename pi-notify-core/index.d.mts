@@ -117,6 +117,17 @@ export type QueuedReceipt = {
 	queuedFile?: string;
 };
 
+export function buildReuseDeliveryEvent(
+	input: Record<string, unknown>,
+): { ok: true; event: NotificationEvent } | { ok: false; reason: "mailbox_failed"; error: string };
+
+export function planReuseDelivery(event: NotificationEvent): NotificationPlan;
+
+export function buildReuseDeliveryArgs(
+	event: NotificationEvent,
+	planOrContext?: { action?: string; policy?: Partial<NotifyPolicy> } | NotificationPlan,
+): string[];
+
 export function parseMailboxQueuedReceipt(stdout: unknown): QueuedReceipt | null;
 
 export type RunMailboxResult = {

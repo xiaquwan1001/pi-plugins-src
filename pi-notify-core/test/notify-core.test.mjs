@@ -9,11 +9,14 @@ import {
 	NOTIFY_STATUSES,
 	buildMailboxSendArgs,
 	buildNotificationAudit,
+	buildReuseDeliveryArgs,
+	buildReuseDeliveryEvent,
 	dispatchMailboxNotification,
 	normalizeNotificationEvent,
 	notificationTag,
 	parseMailboxQueuedReceipt,
 	planNotification,
+	planReuseDelivery,
 	runMailboxSend,
 	tagNotificationText,
 } from "../index.mjs";
@@ -69,7 +72,10 @@ test("导出面与常量锁定：NOTIFY_CORE_API_VERSION、动作/状态/原因�
 		tagNotificationText,
 		planNotification,
 		buildMailboxSendArgs,
+		buildReuseDeliveryArgs,
+		buildReuseDeliveryEvent,
 		parseMailboxQueuedReceipt,
+		planReuseDelivery,
 		runMailboxSend,
 		dispatchMailboxNotification,
 		buildNotificationAudit,
@@ -1128,4 +1134,78 @@ test("buildNotificationAudit：兼容 plan 与 dispatch，targetKind/targetValue
 	assert.equal(failedAudit.reason, "mailbox_failed");
 	assert.equal(failedAudit.targetKind, "cwd");
 	assert.equal(failedAudit.targetValue, "/repo/a");
+});
+
+test("复用投递：事件构造保留 --id 幂等/sessionId 优先/无 --queue-if-offline/固定 deliver plan", () => {
+	const bySession = buildReuseDeliveryEvent({
+		text: "【交接进度文件】\n  /tmp/brief.md",
+		pid: 42,
+		sessionId: "sid-peer",
+		id: "peer-agent:reuse:sid:sid-peer:abcd",
+		from: "pi-peer-agent",
+	});
+	assert.equal(bySession.ok, true);
+	assert.equal(bySession.event.source, "pi-peer-agent");
+	assert.equal(bySession.event.kind, "reuse");
+	assert.equal(bySession.event.from, "pi-peer-agent");
+	assert.equal(bySession.event.id, "peer-agent:reuse:sid:sid-peer:abcd");
+	assert.deepEqual(bySession.event.target, { sessionId: "sid-peer" });
+	assert.equal(bySession.event.policy.queueIfOffline, false);
+	const plan = planReuseDelivery(bySession.event);
+	assert.equal(plan.action, "deliver");
+	assert.equal(plan.reason, "ok");
+	assert.equal(plan.target.pid, null);
+	assert.equal(plan.target.sessionId, "sid-peer");
+	const args = buildReuseDeliveryArgs(bySession.event);
+	assert.deepEqual(args.slice(0, 2), ["--session-id", "sid-peer"]);
+	assert.equal(args.includes("--pid"), false);
+	assert.equal(args.includes("--queue-if-offline"), false);
+	assert.equal(args.includes("--pin"), true);
+	assert.ok(args[args.indexOf("--id") + 1] === "peer-agent:reuse:sid:sid-peer:abcd");
+	assert.equal(args.at(-2), "--");
+	assert.equal(args.at(-1), "【交接进度文件】\n  /tmp/brief.md");
+
+	const byPid = buildReuseDeliveryEvent({ text: "hello", pid: 4242, id: "reuse-pid-1" });
+	assert.equal(byPid.ok, true);
+	assert.deepEqual(byPid.event.target, { pid: 4242 });
+	assert.deepEqual(buildReuseDeliveryArgs(byPid.event).slice(0, 2), ["--pid", "4242"]);
+
+	const noTarget = buildReuseDeliveryEvent({ text: "hello" });
+	assert.deepEqual(noTarget, { ok: false, reason: "mailbox_failed", error: "no target pid" });
+	const badText = buildReuseDeliveryEvent({ text: "   ", pid: 1 });
+	assert.equal(badText.ok, false);
+	assert.equal(badText.reason, "mailbox_failed");
+});
+
+test("复用投递：经统一出口投递，失败词表 mailbox_missing/mailbox_failed/timeout 透传", () => {
+	const event = buildReuseDeliveryEvent({ text: "kickoff body", pid: 7, id: "reuse-1" }).event;
+	const plan = planReuseDelivery(event);
+	let captured;
+	const sent = dispatchMailboxNotification(event, {
+		plan,
+		env: { PI_SESSION_SPAWN_MAILBOX_BIN: "/stub/mailbox-send" },
+		runFn: (bin, args) => {
+			captured = { bin, args };
+			return { status: 0, stdout: "", stderr: "" };
+		},
+	});
+	assert.equal(sent.ok, true);
+	assert.equal(captured.bin, "/stub/mailbox-send");
+	assert.equal(captured.args.includes("--queue-if-offline"), false);
+	assert.equal(captured.args.includes("--id"), true);
+
+	const cases = [
+		[{ status: null, stdout: "", stderr: "", error: { code: "ENOENT" } }, "mailbox_missing"],
+		[{ status: 3, stdout: "", stderr: "refused\n" }, "mailbox_failed"],
+		[{ status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } }, "timeout"],
+	];
+	for (const [stubResult, reason] of cases) {
+		const failed = dispatchMailboxNotification(event, {
+			plan,
+			runFn: () => stubResult,
+		});
+		assert.equal(failed.ok, false);
+		assert.equal(failed.status, "failed");
+		assert.equal(failed.reason, reason);
+	}
 });

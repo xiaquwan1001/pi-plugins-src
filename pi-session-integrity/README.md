@@ -185,6 +185,7 @@ pi-session-integrity legacy --purge   # 显式删（不可恢复）
   runtime/core-<sha1>.mjs/                                 扩展加载的运行时副本（让 /reload 读到最新代码）
     core.mjs + src/*.mjs                                   整张图按全图内容命名；core.mjs 在场 = 树完整
     node_modules/pi-plugin-kit/                            离开包目录后裸 import 的解析目标
+    node_modules/pi-session-jsonl/                         只读解析原语依赖（零依赖库，运行时副本同样复制）
 ```
 
 ## liveness 只有一份：`owners/`（`claims/` 是迁移期双轨）
@@ -253,13 +254,16 @@ pi-session-integrity repair <session>
 改了 `core.mjs` 之后 `/reload` 会重新加载它：pi 的 `/reload` 只重编扩展、不清模块缓存，而 pi 的加载器（jiti）
 对 `.mjs` **按文件名缓存、忽略 URL 查询串**，所以扩展改为加载 `<agentDir>/session-integrity/runtime/core-<sha1>.mjs/core.mjs`
 （内容寻址副本，只在内容变化时写一份，最多留 5 份）。`core.mjs` 只是 re-export 面（实现在 `src/`），
-所以副本是**整张图**：`core.mjs` + `src/*.mjs`，hash 覆盖全图内容 —— 改 `src/` 也会换路径。
+所以副本是**整张图**：`core.mjs` + `src/*.mjs`，hash 覆盖全图内容 —— 改 `src/` 也会换路径；
+依赖包（`pi-plugin-kit`、`pi-session-jsonl`）同步复制到副本旁的 `node_modules/`，让裸 import 从 runtime 目录可解析。
 契约版本不符时宁可报错（「先重启 pi」），不会半新半旧地跑。
 
 ## 冻结面（外部消费者契约，`CORE_API_VERSION = 3`；规范名 `SESSION_INTEGRITY_API_VERSION`）
 
 `exports["./core"]` → `core.mjs`，它**只做 re-export**，实现在 `src/`（按职责拆开：`paths` 路径/开关 ·
 `proc` `/proc` 取证 · `claim` claim 心跳 · `owner` 主人指针+检测 · `inspect` 只读体检 · `salvage` 快照/抢救）。
+只读解析原语（解析/header/尾窗/`salvageLine`/`readRange`/`lastNewlineOffset`）由零依赖 `pi-session-jsonl` 唯一实现，
+本包只做薄适配与转出；写/修复/owner/claim/guard/fork 语义仍全在本包。
 **2026-12-16 兼容说明**：`exports` 只保留 `"./core"`；与它指向同一文件的 `exports["."]` 冗余 alias 退役
 （裸包名 `pi-session-integrity` 不再可 import，外部读方一律 `import … from "pi-session-integrity/core"`）。
 pi 加载扩展靠 `pi.extensions: "./extensions/session-guard.ts"`，不走 `exports`，加载形态不变。

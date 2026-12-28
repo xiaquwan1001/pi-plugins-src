@@ -9,6 +9,8 @@
  * - `normalizeNotificationEvent`：把外部通知输入收成精确 event 形状（不合法一律 `reason:"invalid"`）；
  * - `planNotification`：纯函数决策（deliver/queue/spawn/wake/reject/drop），口径对齐 mailbox-send 的安全边界；
  * - `buildMailboxSendArgs` / `parseMailboxQueuedReceipt` / `runMailboxSend`：统一出口参数与结果映射；
+ * - `buildReuseDeliveryEvent` / `planReuseDelivery` / `buildReuseDeliveryArgs`：复用投递（非通知策略出口）
+ *   的事件/plan/argv 构造（固定 deliver、无 `--queue-if-offline`、保留 `--id` 幂等）；
  * - `dispatchMailboxNotification`：按「先 normalize、有 ctx 才 plan、无 ctx 直投 CLI」的统一出口。
  */
 import { spawnSync } from "node:child_process";
@@ -533,6 +535,66 @@ export function buildMailboxSendArgs(event, planOrContext) {
 	// `--` 终止选项解析：正文即使以 `-` 开头也不会被 mailbox-send 当未知选项。
 	args.push("--", String(event?.text ?? ""));
 	return args;
+}
+
+/**
+ * 复用投递（`pi-peer-agent` 复用已有会话投 kickoff）的事件构造。
+ * 非通知策略出口：固定 `source/kind/from`、目标优先 `sessionId` 否则 `pid`（二者必居其一）、
+ * 幂等 `id` 由调用方传入（`--id` 幂等），policy 固定 `queueIfOffline:false`（绝不输出
+ * `--queue-if-offline`）与 `pin:true`（与 mailbox 默认一致）。非法输入不抛，返回
+ * `{ok:false, reason:"mailbox_failed", error}`（沿用既有失败词表）。
+ * @param {{text?:unknown, pid?:unknown, sessionId?:unknown, id?:unknown, from?:unknown}} input
+ * @returns {{ok:true, event:Record<string, any>} | {ok:false, reason:"mailbox_failed", error:string}}
+ */
+export function buildReuseDeliveryEvent(input) {
+	const raw = isPlainObject(input) ? input : {};
+	const sessionId = typeof raw.sessionId === "string" ? raw.sessionId.trim() : "";
+	const pid = Number(raw.pid);
+	const target = sessionId ? { sessionId } : Number.isInteger(pid) && pid > 0 ? { pid } : undefined;
+	if (!target) return { ok: false, reason: "mailbox_failed", error: "no target pid" };
+	const normalized = normalizeNotificationEvent({
+		...(typeof raw.id === "string" && raw.id ? { id: raw.id } : {}),
+		source: "pi-peer-agent",
+		kind: "reuse",
+		from: typeof raw.from === "string" && raw.from.trim() ? raw.from.trim() : "pi-peer-agent",
+		text: typeof raw.text === "string" ? raw.text : "",
+		target,
+		policy: { queueIfOffline: false, pin: true },
+	});
+	if (!normalized.ok) return { ok: false, reason: "mailbox_failed", error: normalized.error };
+	return normalized;
+}
+
+/**
+ * 复用投递的纯计划：目标是调用方已经选定的在线 peer，不需要再读 presence；固定 deliver
+ * （不 queue / 不 spawn / 不 wake）。只接受 session/pid 目标，其余按 missing 拒绝。
+ * @param {Record<string, any>} event
+ * @returns {{action:string, reason:string, target?:Record<string, any>, policy:Record<string, boolean>, event:Record<string, any>, audit:Record<string, any>}}
+ */
+export function planReuseDelivery(event) {
+	const policy = { ...DEFAULT_POLICY, ...(isPlainObject(event?.policy) ? event.policy : {}) };
+	const info = eventTargetInfo(event);
+	if (!info || (info.kind !== "session" && info.kind !== "pid")) {
+		return makePlanResult(event, policy, "reject", "missing");
+	}
+	const target = {
+		pid: info.kind === "pid" ? info.value : null,
+		sessionId: info.kind === "session" ? info.value : null,
+		cwd: null,
+		labels: [],
+	};
+	return makePlanResult(event, policy, "deliver", "ok", target);
+}
+
+/**
+ * 复用投递的 argv 构造：复用 `buildMailboxSendArgs`，默认按 `planReuseDelivery(event)` 固定为
+ * deliver（无 `--queue-if-offline`）；顺序/转义/正文末尾 `--` 口径与统一出口一致。
+ * @param {Record<string, any>} event
+ * @param {{action?: string, policy?: Record<string, boolean>} | undefined} [planOrContext]
+ * @returns {string[]}
+ */
+export function buildReuseDeliveryArgs(event, planOrContext) {
+	return buildMailboxSendArgs(event, planOrContext ?? planReuseDelivery(event));
 }
 
 /**

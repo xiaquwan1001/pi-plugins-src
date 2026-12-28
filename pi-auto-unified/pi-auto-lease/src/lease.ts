@@ -13,8 +13,13 @@
  *   - 句柄 `unref()`（`kit/schedule.every`），不拖住进程退出；`dispose()` / 无等待件即停。
  *   - 请求短超时（≤3s），任何失败/超时**静默**：hub 不在、401、500、拒连都不影响会话与唤醒。
  *   - 只发 http(s)：其它 scheme 的 `PI_HUB_URL` 当「没配」处理（不发请求）。
+ *   - 端点归一/鉴权头/HTTP 机械搬运复用 `pi-hub-client`（`resolveHubEndpoint`/`hubFetchJson`）；
+ *     严格门槛（`PI_HUB=1` + 显式 `PI_HUB_URL`/`PI_HUB_TOKEN`、不读 `listen.json`、不回退 token 文件）
+ *     仍留本文件，只把已校验的两项传进 resolver，不让它有机会回退。
  */
 import { every } from "pi-auto-core";
+import { hubFetchJson, hubManaged, resolveHubEndpoint } from "pi-hub-client";
+import type { HubFetchLike } from "pi-hub-client";
 
 /** 默认心跳间隔：远小于 hub `IDLE_MS=600s` 与 `EVICT_IDLE_MS=30s`。 */
 export const DEFAULT_LEASE_MS = 10_000;
@@ -29,16 +34,6 @@ export interface LeaseEndpoint {
 	url: string;
 	token: string;
 }
-
-type LeaseFetch = (
-	url: string,
-	init: {
-		method: string;
-		headers: Record<string, string>;
-		body: string;
-		signal: AbortSignal;
-	},
-) => Promise<{ status: number; text?: () => Promise<string> }>;
 
 export interface LeaseUnit {
 	/** 以「本会话此刻有没有等待件 + hub 环境齐不齐」为准启停心跳（幂等，可反复调）。 */
@@ -64,7 +59,7 @@ export function leaseIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
  * 任一不齐 / URL 非 http(s) ⇒ `undefined`（调用方当「没配」处理，不发请求、不建定时器）。
  */
 export function resolveLeaseEndpoint(env: NodeJS.ProcessEnv = process.env): LeaseEndpoint | undefined {
-	if (String(env.PI_HUB ?? "").trim() !== "1") return undefined;
+	if (!hubManaged(env)) return undefined;
 	const rawUrl = String(env.PI_HUB_URL ?? "").trim();
 	const token = String(env.PI_HUB_TOKEN ?? "").trim();
 	if (!rawUrl || !token) return undefined;
@@ -74,12 +69,19 @@ export function resolveLeaseEndpoint(env: NodeJS.ProcessEnv = process.env): Leas
 	} catch {
 		return undefined;
 	}
-	return { url: rawUrl.replace(/\/+$/, ""), token };
+	// 只传已校验的显式 URL/token（不带 PI_HUB_CONFIG_DIR/HOME）⇒ resolver 无 listen.json / token 文件可回退。
+	const resolved = resolveHubEndpoint({ PI_HUB_URL: rawUrl, PI_HUB_TOKEN: token });
+	if (!resolved) return undefined;
+	return { url: resolved.url, token: resolved.token };
+}
+
+function leasePath(sessionId: string): string {
+	return `/v1/sessions/${encodeURIComponent(sessionId)}/lease`;
 }
 
 /** lease 端点 URL：`${PI_HUB_URL}/v1/sessions/${sessionId}/lease`。 */
 export function leaseUrl(endpoint: LeaseEndpoint, sessionId: string): string {
-	return `${endpoint.url}/v1/sessions/${encodeURIComponent(sessionId)}/lease`;
+	return `${endpoint.url}${leasePath(sessionId)}`;
 }
 
 export function createLeaseUnit({
@@ -93,8 +95,8 @@ export function createLeaseUnit({
 	/** 本会话此刻有没有「会叫醒本会话」的等待件（入口注入：keepAlive 且 timer/bg 计数 > 0）。 */
 	hasWaiting: () => boolean;
 	env?: NodeJS.ProcessEnv;
-	/** 测试注入：默认用内置 `fetch`（不引依赖）。 */
-	fetchImpl?: LeaseFetch;
+	/** 测试注入：默认走 `pi-hub-client#hubFetchJson` 的内置 `fetch`。 */
+	fetchImpl?: HubFetchLike;
 }): LeaseUnit {
 	let handle: ReturnType<typeof setInterval> | undefined;
 	let inflight = false;
@@ -114,16 +116,16 @@ export function createLeaseUnit({
 	};
 
 	const send = async (endpoint: LeaseEndpoint, id: string): Promise<void> => {
-		const doFetch = fetchImpl ?? (fetch as unknown as LeaseFetch);
 		try {
-			const res = await doFetch(leaseUrl(endpoint, id), {
+			// hubFetchJson 负责 URL 拼接、Bearer 鉴权头、content-type/body、3s 超时与读尽响应体；
+			// 失败原样抛出，由本包按「静默」纪律吞掉。
+			await hubFetchJson(endpoint, {
 				method: "POST",
-				headers: { authorization: `Bearer ${endpoint.token}`, "content-type": "application/json" },
-				body: "{}",
-				signal: AbortSignal.timeout(LEASE_TIMEOUT_MS),
+				apiPath: leasePath(id),
+				body: {},
+				timeoutMs: LEASE_TIMEOUT_MS,
+				...(fetchImpl ? { fetchImpl } : {}),
 			});
-			// 把响应体读掉（不关心内容）：README 的纪律是静默，不能让未消费的流占着连接。
-			await res?.text?.().catch(() => "");
 		} catch {
 			/* 静默：hub 不在 / 401 / 500 / 超时 / 网络错都不影响会话与唤醒 */
 		}

@@ -7,7 +7,7 @@
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
 // ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
 //    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C22 pi-mcp 未装 / C25 registry.tsv 缺失（既有）。
-// 检查项（C1–C39，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
+// 检查项（C1–C40，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
 //   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
@@ -257,7 +257,7 @@ function bashProbe(script, env) {
 // ───────────────────────────── C1–C4：信箱根单一真源 ─────────────────────────────
 
 /** 信箱根的 3 个**出口**必须同式：同一组 env 下算出同一个绝对路径。
- * 2026-12-18 名册库独立后：pi-mailbox 的 `contract` 本体 + wechat/peer-agent 转出 `pi-session-registry/lib`
+ * 2026-12-27 名册契约独立后：pi-mailbox 的 `contract` 本体 + wechat/peer-agent 转出 `pi-presence-contract`
  * 的 `registryRoot`（各自保留导出名 `mailboxRoot`）；本条仍按行为对拍，任一侧漂移就红。
  * 注：三侧已共享同一实现 ⇒ 本条的「交叉对拍」降级为出口连通性校验（根解析优先级/展开口径仍校验）。
  * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），见 C7。 */
@@ -354,7 +354,7 @@ async function checkContractDoc() {
 	else bad(id, problems.join(" | "));
 }
 
-/** C3：默认根字面量唯一 owner 是 `pi-session-registry/src/registry.mjs:registryRoot()`（契约 D2）；
+/** C3：默认根字面量唯一 owner 是 `pi-presence-contract/index.mjs:registryRoot()`（契约 D2）；
  * `pi-mailbox` 侧（`index.ts + src/`）不得再出现默认根字面量、不得有模块级目录常量（import 时固化 env），
  * 且 `src/paths.mjs` 必须转出/调用 `registryRoot` 并保留 `PI_MAILBOX_DIR` 别名处理。
  * 扫 `.ts` 与 `.mjs`（paths/presence/log/contract 是发布面的纯 JS）。 */
@@ -383,11 +383,11 @@ function checkNoHardcodedRoot() {
 	const defaultRootRe = /path\.join\([\s\S]{0,160}?["']\.pi["'],\s*["']agent["'],\s*["']mailbox["']\)/;
 	const defaultRootReAll = /path\.join\([\s\S]{0,160}?["']\.pi["'],\s*["']agent["'],\s*["']mailbox["']\)/g;
 	const hardcoded = sources.filter(([, text]) => defaultRootRe.test(text)).map(([name]) => name);
-	const registrySrc = read("pi-session-registry/src/registry.mjs");
-	if (registrySrc === undefined) problems.push("pi-session-registry/src/registry.mjs 不存在（默认根唯一 owner 丢失）");
+	const ownerSrc = read("pi-presence-contract/index.mjs");
+	if (ownerSrc === undefined) problems.push("pi-presence-contract/index.mjs 不存在（默认根唯一 owner 丢失）");
 	else {
-		const ownerMatches = registrySrc.match(defaultRootReAll) ?? [];
-		if (ownerMatches.length !== 1) problems.push(`默认根字面量在 registry.mjs 出现 ${ownerMatches.length} 处（应恰好 1 处）`);
+		const ownerMatches = ownerSrc.match(defaultRootReAll) ?? [];
+		if (ownerMatches.length !== 1) problems.push(`默认根字面量在 pi-presence-contract/index.mjs 出现 ${ownerMatches.length} 处（应恰好 1 处）`);
 	}
 	// 模块级目录常量（`const MAILBOX = mailboxRoot()`）同理：import 时就把 env 固化了。
 	const captured = sources.filter(([, text]) => /^const (MAILBOX|PRESENCE_DIR|INBOX_DIR|LOG_DIR)\s*=/m.test(text)).map(([name]) => name);
@@ -396,7 +396,7 @@ function checkNoHardcodedRoot() {
 	if (captured.length) problems.push(`仍有模块级目录常量（import 时固化 env）: ${captured.join(",")}`);
 	if (!/PI_MAILBOX_DIR/.test(pathsSrc)) problems.push("src/paths.mjs 未见 PI_MAILBOX_DIR");
 	if (!/registryRoot/.test(pathsSrc)) problems.push("src/paths.mjs 未转出/调用 registryRoot");
-	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/ + extensions/）：默认根字面量只在 registry.mjs（1 处）、无模块级目录常量、PI_MAILBOX_DIR 与 registryRoot 在 paths.mjs`);
+	if (problems.length === 0) ok(id, `${files.length} 个文件（index.ts + src/ + extensions/）：默认根字面量只在 pi-presence-contract/index.mjs（1 处）、无模块级目录常量、PI_MAILBOX_DIR 与 registryRoot 在 paths.mjs`);
 	else bad(id, problems.join(" | "));
 }
 
@@ -1151,15 +1151,16 @@ async function checkSystemdUnitRendering() {
 /** C20：presence 必填集以代码为准，contract.md 的 ✅ 字段必须 ⊇ 代码必填集（doc 更严不算错，漏标算错）。 */
 function checkPresenceRequired() {
 	const id = "C20 presence 必填集 doc⊇code";
-	// 2026-12-18 名册库独立：PRESENCE_REQUIRED 真源迁到 pi-session-registry；pi-mailbox/src/presence.mjs 只转出。
-	const src = read("pi-session-registry/src/registry.mjs");
+	// 2026-12-27 名册契约独立成零依赖 pi-presence-contract：PRESENCE_REQUIRED 真源在该包；
+	// pi-session-registry/lib 与 pi-mailbox/src/presence.mjs 只转出。
+	const src = read("pi-presence-contract/index.mjs");
 	if (src === undefined) {
-		bad(id, "pi-session-registry/src/registry.mjs 不存在");
+		bad(id, "pi-presence-contract/index.mjs 不存在");
 		return;
 	}
 	const required = [...(/export const PRESENCE_REQUIRED\s*=\s*\[([^\]]+)\]/.exec(src)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 	if (required.length === 0) {
-		bad(id, "pi-session-registry/src/registry.mjs 未解析出 PRESENCE_REQUIRED");
+		bad(id, "pi-presence-contract/index.mjs 未解析出 PRESENCE_REQUIRED");
 		return;
 	}
 	const doc = read("docs/contract-mailbox.md") ?? "";
@@ -1317,7 +1318,7 @@ function checkMergeBatchSingle() {
  * C27：名册扫描（"谁在线"）两份读面行为同式 —— `pi-mailbox/src/presence.mjs#listPresence`
  * 与 `pi-wechat-gateway/src/presence.ts#listPresence`。
  *
- * 2026-12-18 名册库独立后：两边都转出 `pi-session-registry/lib` 的 `listPresence`（wechat 保留
+ * 2026-12-27 名册契约独立后：两边都转出/同式实现 `pi-presence-contract` 的 `listPresence`（wechat 保留
  * `(dir, staleMs)` 形参包装以兼容既有调用方），所以本条仍按行为对拍：同一份夹具两边 pid 集合一致，
  * 且过期口径同式（默认 90s）。
  * 注：两边已共享同一实现 ⇒ 本条的「交叉对拍」降级为出口连通性/夹具一致性校验（防薄包装改坏形参适配）。
@@ -1391,7 +1392,8 @@ function checkPresenceEntryUnique() {
 		"wechat-gateway-cli/src/config.ts", // 独立实现 wechat 的根解析（C1 对拍）
 		"wechat-gateway-cli/src/presence.ts", // 刻意的独立实现，C27 对拍
 		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
-		"pi-session-registry/src/registry.mjs", // 名册零依赖库（presence 路径/读写/GC 的唯一实现）
+		"pi-presence-contract/index.mjs", // 名册零依赖契约库（presence 路径/读写/GC 的唯一实现，2026-12-27）
+		"pi-session-registry/src/registry.mjs", // 名册 peer 判据出口（契约面转出 pi-presence-contract，不另造路径口径）
 		"pi-session-registry/extensions/pi-session-registry.ts", // 名册 writer 实现（经库的 presenceDir() 算路径并原子写，不另造口径）
 		"tests/contracts/contract-check.mjs", // 本门自己的判据文本
 	]);
@@ -1864,25 +1866,25 @@ async function checkHubHttpTransport() {
 	const jsonResponse = (status, value) => textResponse(status, JSON.stringify(value));
 
 	try {
-		// 1. hubFetchJson：URL/鉴权头/content-type/body/显式 timeout/一次 text 解析。
+		// 1. hubFetchJson：URL/鉴权头/content-type/body/显式 timeout/一次 text 解析（当前主路径 /v1/sessions）。
 		const seen = [];
 		const res = await client.hubFetchJson({ url: BASE, token: "tok" }, {
 			method: "POST",
-			apiPath: `${client.HUB_PATHS.handoff}?x=1`,
+			apiPath: `${client.HUB_PATHS.sessions}?x=1`,
 			body: { a: 1 },
 			timeoutMs: 2500,
 			fetchImpl: async (url, init) => {
 				seen.push({ url, init });
-				return jsonResponse(201, { id: "s1" });
+				return jsonResponse(201, { session: { id: "s1" } });
 			},
 		});
 		if (seen.length !== 1) fail(`hubFetchJson 应调用 fetchImpl 一次，实际 ${seen.length}`);
-		if (seen[0]?.url !== `${BASE}/v1/handoff?x=1`) fail(`URL 拼接漂移: ${seen[0]?.url}`);
+		if (seen[0]?.url !== `${BASE}/v1/sessions?x=1`) fail(`URL 拼接漂移: ${seen[0]?.url}`);
 		if (seen[0]?.init?.headers?.authorization !== "Bearer tok") fail("authorization 头不是小写 Bearer");
 		if (seen[0]?.init?.headers?.["content-type"] !== "application/json") fail("有 body 时缺 content-type");
 		if (seen[0]?.init?.body !== JSON.stringify({ a: 1 })) fail("body 未 JSON 序列化");
 		if (!(seen[0]?.init?.signal instanceof AbortSignal)) fail("显式 timeoutMs 未挂 AbortSignal");
-		if (res.parsed !== true || res.body?.id !== "s1" || res.status !== 201 || res.ok !== true) fail("JSON 成功响应形状漂移");
+		if (res.parsed !== true || res.body?.session?.id !== "s1" || res.status !== 201 || res.ok !== true) fail("JSON 成功响应形状漂移");
 
 		const noTimeoutCalls = [];
 		await client.hubFetchJson({ url: BASE, token: "" }, {
@@ -1896,7 +1898,7 @@ async function checkHubHttpTransport() {
 		if (Object.keys(noTimeoutCalls[0]?.init?.headers ?? {}).length !== 0) fail("空 token / 无 body 时不应有额外头");
 
 		const nonJson = await client.hubFetchJson({ url: BASE, token: "" }, {
-			apiPath: client.HUB_PATHS.handoff,
+			apiPath: client.HUB_PATHS.sessions,
 			fetchImpl: async () => textResponse(200, "<html>login</html>"),
 		});
 		if (nonJson.parsed !== false || nonJson.body !== null || nonJson.rawText !== "<html>login</html>") {
@@ -1909,7 +1911,7 @@ async function checkHubHttpTransport() {
 		if (empty.parsed !== false || empty.body !== null || empty.rawText !== "") fail("空响应未按 parsed:false/rawText:'' 交出");
 
 		const unauthorized = await client.hubFetchJson({ url: BASE, token: "bad" }, {
-			apiPath: client.HUB_PATHS.handoff,
+			apiPath: client.HUB_PATHS.sessions,
 			fetchImpl: async () => jsonResponse(401, { error: { code: "unauthorized", message: "bad token" } }),
 		});
 		const nestedErr = client.hubErrorOf(unauthorized.body, unauthorized.status);
@@ -1937,7 +1939,59 @@ async function checkHubHttpTransport() {
 			fail("handoff 401 词表漂移");
 		}
 
-		// 3. peer hubSpawn：新通用端点不可用（404）⇒ 回退旧 /v1/handoff，from_not_found 掉 from 重试一次 + 超时信号 + 401/坏 JSON 词表。
+		// 2b. 当前 hub + 窄令牌走通用会话面：handoff/peer 主路径都不碰已删除的 /v1/handoff。
+		const narrowHandoffSeen = [];
+		const narrowHandoff = await handoff.hubSubmit(
+			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
+			{ from: "old", cwd: "/p", brief: "x".repeat(60) },
+			async (url, init) => {
+				narrowHandoffSeen.push({ url, method: init.method });
+				if (init.method === "GET") return jsonResponse(200, { sessions: [], total: 0, truncated: false });
+				if (url.endsWith("/v1/sessions")) return jsonResponse(201, { session: { id: "new-s1" } });
+				if (url.endsWith("/v1/sessions/new-s1/prompt")) return jsonResponse(200, { disposition: "steered", claimed: true });
+				if (url.endsWith("/v1/sessions/old/abort")) return jsonResponse(200, { ok: true });
+				return jsonResponse(404, { error: { code: "not_found" } });
+			},
+		);
+		if (narrowHandoff.ok !== true || narrowHandoff.id !== "new-s1") fail("handoff 窄令牌通用主路径漂移");
+		if (narrowHandoffSeen.some((r) => r.url.includes("/v1/handoff"))) fail("handoff 窄令牌主路径不应请求 /v1/handoff");
+		const narrowCap = await handoff.hubCapability(
+			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
+			async () => jsonResponse(200, { sessions: [], total: 0, truncated: false }),
+		);
+		if (narrowCap?.available !== true || narrowCap.provider !== "hub") fail("handoff 窄令牌 GET /v1/sessions 探活漂移");
+
+		const narrowPeerSeen = [];
+		const narrowPeer = await peer.hubProbe(
+			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
+			async (url) => {
+				narrowPeerSeen.push(url);
+				return jsonResponse(200, { sessions: [], total: 0, truncated: false, live: true });
+			},
+		);
+		if (narrowPeer.available !== true || narrowPeer.transport !== "sessions") fail("peer 窄令牌 GET /v1/sessions 探活漂移");
+		const narrowPeerSpawn = await peer.hubSpawn(
+			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
+			{
+				cwd: "/p",
+				brief: "x".repeat(60),
+				source: "cli",
+				fetchImpl: async (url, init) => {
+					narrowPeerSeen.push(url);
+					if (!(init.signal instanceof AbortSignal)) fail("peer 窄令牌主路径必须保留 AbortSignal");
+					if (url.endsWith("/v1/sessions")) return jsonResponse(201, { session: { id: "sess-narrow", pid: 99 } });
+					if (url.endsWith("/v1/sessions/sess-narrow/prompt")) return jsonResponse(200, { ok: true });
+					return jsonResponse(404, { error: { code: "not_found" } });
+				},
+			},
+		);
+		if (narrowPeerSpawn.ok !== true || narrowPeerSpawn.sessionId !== "sess-narrow" || narrowPeerSpawn.transport !== "sessions") {
+			fail("peer 窄令牌通用主路径漂移");
+		}
+		if (narrowPeerSeen.some((url) => url.includes("/v1/handoff"))) fail("peer 窄令牌主路径不应请求 /v1/handoff");
+
+		// 3. 旧 hub 回退（阴性控制/兼容）：通用端点不可用（404）⇒ 才回退 legacy /v1/handoff，
+		//    from_not_found 掉 from 重试一次 + 超时信号 + 401/坏 JSON 词表。
 		const postBodies = [];
 		const peerRetryUrls = [];
 		const peerRetry = await peer.hubSpawn(
@@ -1990,7 +2044,7 @@ async function checkHubHttpTransport() {
 	}
 
 	if (problems.length === 0) {
-		ok(id, "hubFetchJson/hubErrorOf/HUB_PATHS + handoff（无超时/401/非 JSON）+ peer（掉 from 重试/超时信号/401）全过");
+		ok(id, "hubFetchJson/hubErrorOf/HUB_PATHS + 当前 hub 窄令牌主路径（零 /v1/handoff）+ handoff（无超时/401/非 JSON）+ 旧 hub 回退（掉 from 重试/超时信号/401）全过");
 	} else {
 		bad(id, problems.slice(0, 4).join(" | "));
 	}
@@ -2107,6 +2161,8 @@ async function checkHubPluginPeerOptional() {
 		"pi-auto-lease": "pi-auto-unified/pi-auto-lease",
 		"pi-auto-core": "pi-auto-unified/pi-auto-core",
 		"pi-session-registry": "pi-session-registry",
+		"pi-presence-contract": "pi-presence-contract",
+		"pi-session-jsonl": "pi-session-jsonl",
 		"pi-session-inject": "pi-session-inject",
 		"pi-plugin-kit": "pi-plugin-kit",
 	};
@@ -2202,18 +2258,18 @@ async function checkHubPluginPeerOptional() {
 }
 
 /**
- * C39：通知出口必须经 `pi-notify-core` 单一面（消费包不手拼 mailbox-send 参数、不自己调 CLI）。
+ * C39：通知/投递出口必须经 `pi-notify-core` 单一面（消费包不手拼 mailbox-send 参数、不自己调 CLI）。
  * 判据：
  *   1) `pi-notify-core/package.json`：name=pi-notify-core，exports["."]="./index.mjs"；
  *   2) `pi-peer-agent` / `pi-taskboard` 的 dependencies 都声明 pi-notify-core；
- *   3) 两个通知出口文件（`pi-peer-agent/src/completion.mjs`、`pi-taskboard/src/mailbox.mjs`）
- *      剥离行注释（//）与块注释后：必须 import pi-notify-core 且以调用形调用
- *      `dispatchMailboxNotification(`，不得出现 spawnSync/execFileSync/execFile（允许 `spawn`：peer completion
- *      需要 detached spawn watcher），不得出现任意 `--xxx` 选项字面量（覆盖全部 mailbox-send 选项）。
- *      （允许保留 `mailbox-send` 作为默认 bin 名回退字面量；禁令锁的是手拼参数/直调 CLI，不是工具名。）
- *  4) 登记豁免：`pi-peer-agent/src/state.mjs#deliverViaMailboxSend` 是「复用已有会话投 kickoff」的复用投递
- *      （非通知出口，不走通知事件/策略/失败词表），保留直接调用 mailbox-send；本契约只锁两个通知出口，
- *      该豁免仅此一处、不是可扩充名单，新增直接调用需改走 pi-notify-core 或单独评审。
+ *   3) 三个出口文件（`pi-peer-agent/src/completion.mjs`、`pi-peer-agent/src/state.mjs` 复用投递、
+ *      `pi-taskboard/src/mailbox.mjs`）剥离行注释（//）与块注释后：必须 import pi-notify-core 且以调用形
+ *      调用 `dispatchMailboxNotification(`，不得出现 spawnSync/execFileSync/execFile（允许 `spawn`：peer
+ *      completion 需要 detached spawn watcher），不得出现任意 `--xxx` 选项字面量（覆盖全部 mailbox-send
+ *      选项）。（允许保留 `mailbox-send` 作为默认 bin 名回退字面量；禁令锁的是手拼参数/直调 CLI，不是工具名。）
+ *   4) 不再有复用投递豁免：`pi-peer-agent/src/state.mjs#deliverViaMailboxSend` 已改走
+ *      `buildReuseDeliveryEvent` → `planReuseDelivery` → `dispatchMailboxNotification`（保留 --id 幂等、
+ *      无 --queue-if-offline、失败词表 mailbox_missing/mailbox_failed/timeout），新增直接调用同样不合规。
  */
 function checkNotifyCoreSingleExit() {
 	const id = "C39 通知出口统一经 pi-notify-core（参数拼装与投递单一面）";
@@ -2281,7 +2337,11 @@ function checkNotifyCoreSingleExit() {
 		}
 		return out;
 	};
-	const exits = ["pi-peer-agent/src/completion.mjs", "pi-taskboard/src/mailbox.mjs"];
+	const exits = [
+		"pi-peer-agent/src/completion.mjs",
+		"pi-peer-agent/src/state.mjs",
+		"pi-taskboard/src/mailbox.mjs",
+	];
 	const optionLiteralRe = /["'`]--[a-z0-9-]+["'`]/g;
 	for (const rel of exits) {
 		let source;
@@ -2303,7 +2363,215 @@ function checkNotifyCoreSingleExit() {
 		if (optionLiterals.length > 0) problems.push(`${rel}: 手拼 mailbox-send flag 字面量 ${optionLiterals.join(", ")}`);
 	}
 	if (problems.length === 0) {
-		ok(id, `pi-notify-core 入口/依赖一致；${exits.length} 个通知出口只经 dispatchMailboxNotification(，无 CLI 直调/flag 字面量（state.mjs 复用投递为登记豁免）`);
+		ok(id, `pi-notify-core 入口/依赖一致；${exits.length} 个通知/投递出口只经 dispatchMailboxNotification(，无 CLI 直调/flag 字面量（复用投递豁免已移除）`);
+	} else {
+		bad(id, problems.slice(0, 4).join(" | "));
+	}
+}
+
+/**
+ * C40：会话 JSONL 只读解析层单点 —— 零 pi 依赖库 `pi-session-jsonl` + 仓内消费方迁移。
+ * 判据：
+ *   1) `pi-session-jsonl/package.json`：name=pi-session-jsonl，exports["."]="./index.mjs"，
+ *      无 dependencies（零 runtime 依赖），不依赖 `pi-plugin-kit` / `@earendil-works/*`；
+ *   2) `index.mjs` 只 import `node:*`（无相对/外部包 import）；
+ *   3) 导出面齐全且 `SESSION_JSONL_API_VERSION === 1`；
+ *   4) 只读：剥离注释后的 `index.mjs` 不出现写盘/压缩写/修复/owner/claim/锁/脱敏/汇报选择符号，
+ *      导出名也不含这些业务词；
+ *   5) 消费方：`pi-last-report` 与 `pi-session-integrity` 的 dependencies 声明并 import `pi-session-jsonl`；
+ *      last-report 不再本地定义通用 JSONL 原语（转出库导出）；integrity 的 inspect.mjs/salvage.mjs/paths.mjs
+ *      走库（`salvageLine` 只转出、不本地定义）。
+ */
+async function checkSessionJsonlSingle() {
+	const id = "C40 会话 JSONL 只读解析层单点（pi-session-jsonl 零依赖/只读/消费方）";
+	const problems = [];
+	const pkgDir = "pi-session-jsonl";
+	const manifest = json(`${pkgDir}/package.json`);
+	const requiredExports = [
+		"SESSION_JSONL_API_VERSION",
+		"SESSION_FILE_RE",
+		"MAX_SESSION_HEADER_SCAN_BYTES",
+		"DEFAULT_TAIL_WINDOW_BYTES",
+		"parseEntries",
+		"salvageLine",
+		"textOfContent",
+		"extractMessageText",
+		"truncateUtf8",
+		"readRange",
+		"lastNewlineOffset",
+		"readSessionEntries",
+		"discoverHeader",
+		"scanTopLevelKeys",
+		"rawJsonValueToString",
+		"analyzeHeaderFileBasic",
+		"scanTailLines",
+		"inspectSessionFile",
+		"readTailText",
+		"activeBranchEntries",
+		"compactionAfter",
+		"sessionTailSignals",
+		"reduceSessionSummary",
+		"listSessionFiles",
+		"sessionIdFromFile",
+		"sessionBucketName",
+		"sessionsRoot",
+	];
+	if (!manifest) {
+		bad(id, `${pkgDir}/package.json 读不到`);
+		return;
+	}
+	if (manifest.name !== "pi-session-jsonl") problems.push(`name=${manifest.name}`);
+	if (manifest.exports?.["."] !== "./index.mjs") {
+		problems.push(`exports["."]=${JSON.stringify(manifest.exports?.["."])}（应为 "./index.mjs"）`);
+	}
+	const deps = { ...(manifest.dependencies ?? {}), ...(manifest.peerDependencies ?? {}), ...(manifest.optionalDependencies ?? {}) };
+	for (const dep of Object.keys(deps)) problems.push(`运行时/宿主依赖不得声明: ${dep}`);
+	for (const file of ["index.mjs", "index.d.mts"]) {
+		if (!Array.isArray(manifest.files) || !manifest.files.includes(file)) problems.push(`files 缺 ${file}`);
+	}
+
+	const source = read(`${pkgDir}/index.mjs`);
+	if (source === undefined) {
+		bad(id, `${pkgDir}/index.mjs 不存在`);
+		return;
+	}
+	const stripComments = (text) => {
+		let out = "";
+		let i = 0;
+		let quote = null;
+		while (i < text.length) {
+			const ch = text[i];
+			const next = text[i + 1];
+			if (quote) {
+				out += ch;
+				if (ch === "\\") {
+					if (next !== undefined) out += next;
+					i += 2;
+					continue;
+				}
+				if (ch === quote) quote = null;
+				i += 1;
+				continue;
+			}
+			if (ch === '"' || ch === "'" || ch === "`") {
+				quote = ch;
+				out += ch;
+				i += 1;
+				continue;
+			}
+			if (ch === "/" && next === "/") {
+				while (i < text.length && text[i] !== "\n") i += 1;
+				continue;
+			}
+			if (ch === "/" && next === "*") {
+				i += 2;
+				while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+				i += 2;
+				out += " ";
+				continue;
+			}
+			out += ch;
+			i += 1;
+		}
+		return out;
+	};
+	const importRe = /(?:^|[\s;])(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm;
+	for (const match of source.matchAll(importRe)) {
+		if (!match[1].startsWith("node:")) problems.push(`index.mjs import 非 node: 模块: ${match[1]}`);
+	}
+	const code = stripComments(source);
+	const forbiddenSymbols = [
+		"writeFileSync",
+		"writeFile",
+		"appendFileSync",
+		"appendFile",
+		"truncateSync",
+		"rmSync",
+		"unlinkSync",
+		"mkdirSync",
+		"renameSync",
+		"copyFileSync",
+		"chmodSync",
+		"gzipSync",
+		"createWriteStream",
+		"writeSync",
+		"repairTail",
+		"checkpointConflict",
+		"listConflicts",
+		"cleanConflicts",
+		"rewriteHeaderLine",
+		"hashRewrittenFile",
+		"analyzeHeaderFileWithHashes",
+		"tryClaimOwner",
+		"writeClaim",
+		"electOwner",
+		"detectConflicts",
+		"selectLastReport",
+		"makeWarnings",
+		"resolveSession",
+		"isDeniedPath",
+	];
+	for (const symbol of forbiddenSymbols) {
+		if (new RegExp(`\\b${symbol}\\b`).test(code)) problems.push(`index.mjs 含禁止符号 ${symbol}`);
+	}
+
+	let mod;
+	try {
+		mod = await importTs(`${pkgDir}/index.mjs`);
+	} catch (error) {
+		problems.push(`import index.mjs 失败: ${short(error)}`);
+	}
+	if (mod) {
+		const missingExports = requiredExports.filter((name) => !(name in mod));
+		if (missingExports.length > 0) problems.push(`导出缺: ${missingExports.join(",")}`);
+		if (mod.SESSION_JSONL_API_VERSION !== 1) {
+			problems.push(`SESSION_JSONL_API_VERSION=${mod.SESSION_JSONL_API_VERSION}（应为 1）`);
+		}
+		const forbiddenExportRe = /(repair|write|claim|owner|lock|redact|selectLastReport|resolveSession|guard|conflict)/i;
+		const badExports = Object.keys(mod).filter((name) => forbiddenExportRe.test(name));
+		if (badExports.length > 0) problems.push(`导出面含写/安全/业务策略词: ${badExports.join(",")}`);
+	}
+
+	const consumerDirs = ["pi-last-report", "pi-session-integrity"];
+	for (const dir of consumerDirs) {
+		const cmanifest = json(`${dir}/package.json`);
+		if (!cmanifest || !Object.hasOwn(cmanifest.dependencies ?? {}, "pi-session-jsonl")) {
+			problems.push(`${dir}: dependencies 缺 pi-session-jsonl`);
+		}
+	}
+	const lastReportSrc = read("pi-last-report/src/last-report.mjs");
+	if (lastReportSrc === undefined) problems.push("pi-last-report/src/last-report.mjs 不存在");
+	else {
+		const lcode = stripComments(lastReportSrc);
+		if (!/\bfrom\s+["']pi-session-jsonl["']/.test(lcode)) problems.push("last-report 未 import pi-session-jsonl");
+		const localRe = /\bfunction\s+(?:parseEntries|activeBranchEntries|sessionTailSignals|compactionAfter|truncateUtf8|readSessionEntries|sessionIdFromFile|sessionBucketName|listSessionFiles)\b/;
+		if (localRe.test(lcode)) problems.push("last-report 仍本地定义通用 JSONL 原语");
+	}
+	const inspectSrc = read("pi-session-integrity/src/inspect.mjs");
+	if (inspectSrc === undefined) problems.push("pi-session-integrity/src/inspect.mjs 不存在");
+	else {
+		const icode = stripComments(inspectSrc);
+		if (!/\bfrom\s+["']pi-session-jsonl["']/.test(icode)) problems.push("integrity inspect.mjs 未 import pi-session-jsonl");
+		if (!/\binspectSessionFile\s*\(/.test(icode)) problems.push("integrity inspect.mjs 未调用 inspectSessionFile(");
+	}
+	const salvageSrc = read("pi-session-integrity/src/salvage.mjs");
+	if (salvageSrc === undefined) problems.push("pi-session-integrity/src/salvage.mjs 不存在");
+	else {
+		const scode = stripComments(salvageSrc);
+		if (!/\bfrom\s+["']pi-session-jsonl["']/.test(scode)) problems.push("integrity salvage.mjs 未转出 pi-session-jsonl 的 salvageLine");
+		if (/\bfunction\s+salvageLine\b/.test(scode)) problems.push("integrity salvage.mjs 仍本地定义 salvageLine");
+	}
+	const pathsSrc = read("pi-session-integrity/src/paths.mjs");
+	if (pathsSrc === undefined) problems.push("pi-session-integrity/src/paths.mjs 不存在");
+	else if (!/\bfrom\s+["']pi-session-jsonl["']/.test(stripComments(pathsSrc))) {
+		problems.push("integrity paths.mjs 未转出 pi-session-jsonl 的读文件小工具");
+	}
+
+	if (problems.length === 0) {
+		ok(
+			id,
+			`${requiredExports.length} 个导出齐全（API v1）；无 runtime/宿主依赖；index.mjs 仅 node:* 且无写/安全/策略符号；last-report 与 integrity 只读路径已消费`,
+		);
 	} else {
 		bad(id, problems.slice(0, 4).join(" | "));
 	}
@@ -2346,6 +2614,7 @@ const checks = [
 	["C35", checkLeaseEndpoint],
 	["C38", checkHubPluginPeerOptional],
 	["C39", checkNotifyCoreSingleExit],
+	["C40", checkSessionJsonlSingle],
 ];
 for (const [id, check] of checks) {
 	try {

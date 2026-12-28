@@ -46,7 +46,8 @@
     "@earendil-works/pi-coding-agent": ">=1.0.0"
   },
   "dependencies": {
-    "pi-auto-core": "^0.4.0"
+    "pi-auto-core": "^0.4.0",
+    "pi-hub-client": "^0.1.4"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {

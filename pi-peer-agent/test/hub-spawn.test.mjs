@@ -1,7 +1,8 @@
 // hub 传输面（PLAN §4 / §7 A1）：假 hub 在 127.0.0.1:0 上记录请求，不碰真 hub。
 //
-// v1 是**单次** `POST /v1/handoff {cwd, brief, goal?, kind, stopOld:false, from?}`：
-// 没有 `/v1/spawn`、没有两步回退、没有回滚 DELETE。这里逐条钉住请求形状与错误映射。
+// 当前 hub 主传输是通用会话面（`GET /v1/sessions?live=1` 探活 + `POST /v1/sessions` 创建 +
+// `POST /v1/sessions/:id/prompt` 投 kickoff；0.87.0+ 窄令牌放行），旧 hub 才回退 `/v1/handoff`。
+// 这里逐条钉住请求形状与错误映射（legacy 回退用例显式标旧 hub）。
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,9 +19,9 @@ function makeCwd(root) {
 	return fs.realpathSync(dir);
 }
 
-test("A1 正路：一次 POST /v1/handoff（201）⇒ ok/transport/kickoff + ledger/audit", async () => {
+test("A1 正路（当前 hub + 窄令牌）：GET /v1/sessions → POST /v1/sessions → prompt，不碰 /v1/handoff", async () => {
 	const iso = makeIsolation();
-	const hub = await startFakeHub();
+	const hub = await startFakeHub({ generic: true });
 	try {
 		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_HUB_TOKEN: "narrow-token" };
 		const cwd = makeCwd(iso.root);
@@ -38,25 +39,24 @@ test("A1 正路：一次 POST /v1/handoff（201）⇒ ok/transport/kickoff + led
 		assert.equal(result.dedupe, false);
 		assert.equal(result.depth, 1);
 
-		// 顺序：探活 → 一次 handoff。没有第三、第四个请求（没有两步回退）。
+		// 顺序：探活 → 建会话 → prompt。没有 legacy /v1/handoff，也没有多余回退请求。
 		assert.deepEqual(
 			hub.requests.map((request) => `${request.method} ${request.path}`),
-			["GET /v1/handoff", "POST /v1/handoff"],
+			["GET /v1/sessions", "POST /v1/sessions", "POST /v1/sessions/sess-1/prompt"],
 		);
-		const posted = hub.requests.at(-1);
-		assert.equal(posted.body.cwd, cwd);
-		assert.match(posted.body.brief, /^【交接进度文件】/, "首轮 body 是文件指针（头由 hub 拼）");
-		assert.equal(posted.body.brief.includes(brief), false, "brief 正文不预注入首轮 token");
-		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		const created = hub.requests[1];
+		assert.equal(created.body.cwd, cwd);
+		assert.equal(typeof created.body.clientRequestId, "string", "create 带幂等键");
+		const posted = hub.requests[2];
+		assert.equal(typeof posted.body.clientMessageId, "string", "prompt 带幂等键");
+		assert.match(posted.body.text, /^【pi:handoff:kickoff】 # ship it/);
+		assert.match(posted.body.text, /【交接进度文件】/, "首轮 kickoff 是文件指针（头由插件拼）");
+		assert.equal(posted.body.text.includes(brief), false, "brief 正文不预注入首轮 token");
+		const pointer = posted.body.text.match(/^  (.+)$/m)?.[1];
 		assert.ok(pointer && fs.existsSync(pointer), "指针必须指向真的文件");
 		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief), "全文落盘");
 		assert.equal(result.briefFile, pointer);
 		assert.equal(result.kickoffMode, "pointer");
-		assert.equal(posted.body.goal, "ship it");
-		assert.equal(posted.body.kind, "tool", "cli ⇒ kind=tool");
-		assert.equal(posted.body.stopOld, false, "v1 从不 abort 别的会话");
-		assert.equal(posted.body.relation, "spawn", "Q2：平级 spawn 传 relation=spawn（不写 handedOffTo）");
-		assert.equal("from" in posted.body, false, "没显式给就不带 from");
 		// 窄令牌确实带上了（每个请求都是 Bearer）。
 		assert.equal(hub.requests.every((request) => request.auth === "Bearer narrow-token"), true);
 
@@ -261,7 +261,7 @@ test("A9e 400 brief_too_short ⇒ invalid_input（不是环境不可用）", asy
 	}
 });
 
-test("A9f hub 没有 /v1/handoff（404 端点）⇒ hub_too_old", async () => {
+test("A9f 旧 hub 回退也没有 /v1/handoff（404 端点）⇒ hub_too_old", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub({
 		handoff: () => ({ status: 404, body: { error: { code: "not_found", message: "no route /v1/handoff" } } }),
@@ -369,11 +369,11 @@ test("brief 短于 hub 的 40 字符下限 ⇒ invalid_input 且不 POST", async
 });
 
 
-test("通用传输（新路径）：GET /v1/sessions 探活 + POST /v1/sessions → POST /v1/sessions/:id/prompt", async () => {
+test("通用传输（当前 hub + 窄令牌）：GET /v1/sessions 探活 + POST /v1/sessions → POST /v1/sessions/:id/prompt", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub({ generic: true });
 	try {
-		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_HUB_TOKEN: "main-token" };
+		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_HUB_TOKEN: "narrow-token" };
 		const cwd = makeCwd(iso.root);
 		const brief = longBrief("generic path");
 		const result = await spawn({ cwd, kickoff: brief, source: "cli", goal: "go generic" }, { env });
@@ -396,7 +396,7 @@ test("通用传输（新路径）：GET /v1/sessions 探活 + POST /v1/sessions 
 		assert.ok(pointer && fs.existsSync(pointer), "指针文件在盘上");
 		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief));
 		assert.equal(typeof prompt.body.clientMessageId, "string", "prompt 带幂等键");
-		assert.equal(hub.requests.every((r) => r.auth === "Bearer main-token"), true);
+		assert.equal(hub.requests.every((r) => r.auth === "Bearer narrow-token"), true);
 	} finally {
 		await hub.close();
 		iso.cleanup();
@@ -466,4 +466,44 @@ test("通用传输错误映射：prompt 409 prompt_rejected ⇒ 可重试；crea
 	assert.equal(noCwd.ok, false);
 	assert.equal(noCwd.reason, "cwd_missing");
 	assert.equal(noCwd.retryable, false);
+});
+
+test("当前 hub 窄令牌被 403 且 /v1/handoff 已删除（404）：以主端点 403 报错，不假装 hub_too_old 或当前可用面", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "narrow", tokenSource: "PI_HUB_TOKEN" };
+	const seenProbe = [];
+	const probe = await (await import("../src/transports/hub.mjs")).hubProbe(endpoint, async (url) => {
+		seenProbe.push(url);
+		if (url.endsWith("/v1/sessions?live=1")) {
+			return { ok: false, status: 403, text: async () => JSON.stringify({ error: { code: "session_token_forbidden", message: "denied" } }) };
+		}
+		return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found", message: "no route /v1/handoff" } }) };
+	});
+	assert.equal(probe.available, false);
+	assert.equal(probe.reason, "hub_unreachable", "403 权限拒绝不得被 legacy 缺失说成 hub_too_old");
+	assert.match(probe.message, /GET \/v1\/sessions returned 403/);
+	assert.deepEqual(seenProbe, [
+		"http://hub.example.test:6768/v1/sessions?live=1",
+		"http://hub.example.test:6768/v1/handoff",
+	]);
+
+	const seenSpawn = [];
+	const res = await hubSpawn(endpoint, {
+		cwd: "/p",
+		brief: longBrief("current hub denied"),
+		source: "cli",
+		fetchImpl: async (url) => {
+			seenSpawn.push(url);
+			if (url.endsWith("/v1/sessions")) {
+				return { ok: false, status: 403, text: async () => JSON.stringify({ error: { code: "session_token_forbidden", message: "denied" } }) };
+			}
+			return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found", message: "no route" } }) };
+		},
+	});
+	assert.equal(res.ok, false);
+	assert.equal(res.reason, "hub_unreachable");
+	assert.match(res.message, /POST \/v1\/sessions returned 403/);
+	assert.deepEqual(seenSpawn, [
+		"http://hub.example.test:6768/v1/sessions",
+		"http://hub.example.test:6768/v1/handoff",
+	]);
 });

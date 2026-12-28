@@ -22,9 +22,9 @@ import { writeJsonAtomic } from "pi-plugin-kit";
 
 import { inboxRoot, logsDir, mailboxRoot, pendingDir } from "./paths.mjs";
 import { pidAlive, PRESENCE_REQUIRED } from "./presence.mjs";
-import { presenceDir as registryPresenceDir, readPresence } from "pi-session-registry/lib";
+import { presenceDir as registryPresenceDir, readPresence, writePresenceFile } from "pi-presence-contract";
 
-export { writePresenceFile } from "pi-session-registry/lib";
+export { writePresenceFile };
 
 export { ensureDirs, expandHomeTilde, inboxRoot, logsDir, mailboxRoot, pendingDir, presenceDir } from "./paths.mjs";
 export { rotateLog, LOG_MAX_BYTES } from "./log.mjs";

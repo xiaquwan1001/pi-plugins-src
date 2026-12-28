@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { expandHome } from "pi-plugin-kit";
-import { presenceDir, registryRoot } from "pi-session-registry/lib";
+import { presenceDir, registryRoot } from "pi-presence-contract";
 
 /**
  * `~` / `~/x` 展开成 `<home>/x`（薄包装 kit `expandHome`；`~user` 不支持，原样返回）。
@@ -26,7 +26,7 @@ export function expandHomeTilde(p, env = process.env) {
 }
 
 /**
- * 信箱根 —— 薄包装转出 `pi-session-registry/lib` 的 `registryRoot()`（唯一 owner，契约 D2）：
+ * 信箱根 —— 薄包装转出 `pi-presence-contract` 的 `registryRoot()`（唯一 owner，契约 D2）：
  *   `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`
  * 旧 env 别名（`PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`）已按 2026-12-24 决定删除，不再识别。
  * 默认**不跟** `PI_CODING_AGENT_DIR`：保持现状，不迁移任何已有数据。
@@ -39,7 +39,7 @@ export function mailboxRoot(env = process.env) {
 }
 
 /**
- * `<root>/presence`：每个交互会话一份 `<pid>.json` —— 唯一实现是 `pi-session-registry/lib#presenceDir`
+ * `<root>/presence`：每个交互会话一份 `<pid>.json` —— 唯一实现是 `pi-presence-contract#presenceDir`
  * （2026-12-24 单一真源），这里只再导出；默认根同样走 `registryRoot()`，与 `mailboxRoot()` 同值。
  */
 export { presenceDir };

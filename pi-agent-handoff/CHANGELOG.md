@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.2 — 2026-12-27（当前 hub 窄令牌通用面主路径确认 + legacy 标注清理）
+
+- 当前 hub（0.87.0+，窄令牌可调 `GET/POST /v1/sessions`、prompt/abort/lease）主路径保持通用会话面：探活 `GET /v1/sessions?limit=1`，交棒 `POST /v1/sessions` → `POST /v1/sessions/:id/prompt` →（stopOld）`POST /v1/sessions/:from/abort`，不依赖已删除的 `/v1/handoff`。
+- 仅旧 hub（通用端点 404/405，或旧版窄令牌只放行古早 handoff 路由而 403）才回退 legacy `GET/POST /v1/handoff`；主端点 403 且 legacy 404/405 时回主端点错误（`session_token_forbidden` 等），不把已删除端点说成当前可用面；注释/README/SKILL/工具文案同步。
+- 测试：provider 接线与 Q8 退避用例改走当前 hub 通用面 + 窄令牌（断言零 `/v1/handoff`）；新增 403+legacy 404 错误归因用例；`hub-live` 改为通用面探活 + `cwd_missing` 负向映射；legacy 提交/关系用例显式标旧 hub；用例 160→161（+6 skip 不变）。
+
 ## 0.15.1 — 2026-12-26（brief 落盘/指针原语迁 pi-plugin-kit，与 peer-agent 统一）
 
 - `src/brief.ts` 的 `saveBrief` / `pointerBody` / `kickoffFor` 改为委托 `pi-plugin-kit@0.6.18` 的

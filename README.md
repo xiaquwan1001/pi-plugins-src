@@ -4,7 +4,7 @@
 
 ## 生态全貌：先装 `pi-plugins-ecosystem`
 
-本仓一共 **28 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
+本仓一共 **30 个独立 npm 包**。只装了其中一两个时，装这一个就能看见全貌：
 
 ```bash
 pi install npm:pi-plugins-ecosystem
@@ -15,7 +15,7 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 
 - **核心（无外部服务依赖，装完即用）**：`pi-mailbox`、`pi-auto-unattended`、`pi-auto-timer`、`pi-auto-bg`、`pi-agent-handoff`、`pi-context-readout`、`pi-file-write-guard`、`pi-session-integrity`、`pi-reload-queue`、`pi-undo-stack`、`pi-web-search-local`、`pi-pool-signal`、`pi-bash-timeout-guard`、`pi-sudo-gate`
 - **可选（要先有外部服务）**：`pi-project-rules`、`pi-peer-agent`、`pi-taskboard`、`pi-last-report`
-- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-source-gate`、`pi-notify-core`、`pi-auto-core`、`pi-auto-lease`、`pi-auto-boot`、`pi-bash-guard`、`pi-session-registry`、`pi-plugin-kit`
+- **依赖库（不要手装，随消费包带下来）**：`pi-session-inject`、`pi-source-gate`、`pi-notify-core`、`pi-presence-contract`、`pi-session-jsonl`、`pi-auto-core`、`pi-auto-lease`、`pi-auto-boot`、`pi-bash-guard`、`pi-session-registry`、`pi-plugin-kit`
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
 
@@ -30,7 +30,9 @@ pi-ecosystem add --tier core --run   # 补齐核心包；--run 才真的装
 | `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（dd/truncate 硬拦，sed/perl/redirect/tee 首次拦、之后 warn_after_block）；图片读不按截断处理… |
 | `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 82 |
 | `pi-mailbox` | `pi-mailbox` | 给正在跑的交互会话递消息（含 presence writer 入口，用户只需配置本包）：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截… |
+| `pi-session-jsonl` | `pi-session-jsonl` | 会话 JSONL 只读解析库（L1，零 runtime 依赖、零宿主 import）：行/文本解析、header 发现、活跃分支/尾信号/compaction、.gz 透明、UTF-8 边界截断、尾窗体检、摘要归约、目录列举/布局；不含写/修复/owner/claim/锁与汇报选择策略；供 pi-last-report / pi-session-integrity 消费… |
 | `pi-session-registry` | `pi-session-registry` | 在线名册（presence）库（唯一实现，内部依赖；writer 入口由 pi-mailbox 加载… |
+| `pi-presence-contract` | `pi-presence-contract` | 在线名册（presence）契约库（L1，零 runtime 依赖、零宿主 import）：根/路径、字段与版本、心跳、pid/procStart 判活、labels、GC 判据、原子写、读面；供 pi-session-registry / pi-mailbox / pi-peer-agent 与外部 wechat-gateway 共用… |
 | `pi-auto-unified/pi-auto` | `pi-auto-unattended` | pi-hub boot 的会话内无人值守：auto_switch 开关 / 交接线提醒 / 交棒闸门（含 boot 简报 / hub lease 两个薄入口）+ 只读判活契约出口 pi-auto-unattended/contract（AU… |
 | `pi-auto-unified/pi-auto-bg` | `pi-auto-bg` | 后台命令（独立 L2 插件包）：auto_bg 起与 pi 脱离的长命令，rc 落盘即带日志尾叫醒归属会话；超时保底（默认 6h，procStart 身份核对后杀进程组）；按 sessionId/origin 归属与结单留档… |
 | `pi-auto-unified/pi-auto-timer` | `pi-auto-timer` | 会话内计时器（独立 L2 插件包）：auto_timer set/list/cancel + /timer；相对时长最长 7 天，按 sessionId/origin 归属，fork/交棒收养、reload/resume 继承… |

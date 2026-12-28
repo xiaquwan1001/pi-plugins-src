@@ -1,26 +1,29 @@
 /**
- * transports/hub.mjs —— v1 唯一的传输面：`pi-hub` 的 `POST /v1/handoff`（PLAN §4）。
+ * transports/hub.mjs —— v1 主传输面：`pi-hub` 的通用会话 API（`GET/POST /v1/sessions` +
+ * `POST /v1/sessions/:id/prompt`）。
  *
- * hub owner 已定稿（PLAN §2.4/§4/§8）：**不新开 `/v1/spawn`**；`POST /v1/handoff` 本身就是
- * 「建平级会话 + 投 kickoff + 10 min 幂等 + 可选停旧会话」，且已在 hub 的窄令牌路由表里。
- * 所以这里只有一次调用，没有两步回退、没有回滚 `DELETE`。
+ * hub owner 已定稿（PLAN §2.4/§4/§8）：**不新开 `/v1/spawn`**；当前 hub（0.87.0+）已删除
+ * `/v1/handoff` 路由，窄令牌可调用通用会话面（`GET /v1/sessions` 探活、`POST /v1/sessions` 创建、
+ * prompt/abort/lease）。所以主路径是「探活通用列表 → 建会话 → 投 kickoff prompt」，幂等键由本包
+ * 生成（create `clientRequestId` / prompt `clientMessageId`）交给 hub 短窗幂等表。
+ *
+ * 旧 hub 兼容（**仅旧 hub**）：只有旧 hub 没有通用 `/v1/sessions` 路由（404/405）或旧版窄令牌
+ * 还只放行古早 handoff 路由（403）时，才回退旧 `GET/POST /v1/handoff`（`hub-handoff-r1` 冻结形状，
+ * 保留既有失败词表与掉 `from` 重试）。当前 hub 主路径不依赖已删除的 `/v1/handoff`。
  *
  * 端点解析（`PI_HUB_URL` > `~/.config/pi-hub/listen.json`（`0.0.0.0` 按回环算）；token
  * `PI_HUB_TOKEN` > `~/.config/pi-hub/token`）与 HTTP 机械搬运（`hubFetchJson` / `hubErrorOf` /
  * `HUB_PATHS`）委托 L1 `pi-hub-client`；本包保留自己的失败语义（`HUB_TIMEOUT_MS` / 掉 `from`
  * 重试 / 401·404·405 词表与 handoff 不同，不在库层合并）。
  *
- * 幂等：**完全交给 hub**（`(from, sha256(brief))` 10 min，进程内表）。`200` 表示命中 hub 幂等，
- * 回同一个 `id`；本包不建第二张表（PLAN §2.4/§8）。
+ * 幂等：**完全交给 hub**（create `clientRequestId` / prompt `clientMessageId`，10 min 进程内表）；
+ * 本包不建第二张表（PLAN §2.4/§8）。
  *
  * 失败口径（hub owner 给的词表）：连不上 / 401 / 坏 JSON ⇒ `hub_unreachable`（可重试）；
- * `/v1/handoff` 不存在（404/405）⇒ `hub_too_old`；`429 too_many_live` ⇒ `too_many_live`（可重试）；
- * `409 session_locked` ⇒ `session_locked`（**不重试**，「别抢」）；`409 old_busy|prompt_rejected` ⇒ 原码保留
- * （都属「对端暂时不可用」，可重试）；`400 brief_too_short|brief_too_large` ⇒ `invalid_input`、
- * `400 cwd_missing` ⇒ `cwd_missing`；`404 from_not_found` ⇒ 不带 `from` 重试一次。
- * `409 old_busy` 且带了 `from` ⇒ 不带 `from` 再试一次（`old_busy` 说的那个「旧会话」就是调用方自己：
- * 工具是在本会话的这一轮里调的，hub 认为它在忙。平级 spawn 不换手，所以这里丢掉 `from`，
- * 代价是 `handoffs.json` 少一条 `parentId` 血缘 —— 用 `lineage:"dropped:old_busy"` 显式报出来）。
+ * 通用端点与旧 fallback 都不存在（404/405）⇒ `hub_too_old`；`429 too_many_live` ⇒ `too_many_live`
+ * （可重试）；`409 session_locked` ⇒ `session_locked`（**不重试**，「别抢」）；`409 old_busy|prompt_rejected`
+ * ⇒ 原码保留（都属「对端暂时不可用」，可重试）；`400 brief_too_short|brief_too_large` ⇒ `invalid_input`、
+ * `400 cwd_missing` ⇒ `cwd_missing`；旧 hub fallback 的 `404 from_not_found` ⇒ 不带 `from` 重试一次。
  * 绝不在 hub 掉线时假装拉起成功（PLAN §1）。
  */
 import { createHash } from "node:crypto";
@@ -47,7 +50,7 @@ import {
 /** hub 请求超时（tools 路径没有外层 timeout，必须自己兜）。 */
 export const HUB_TIMEOUT_MS = 60_000;
 
-/** hub handoff 的 brief 下限（字符）：短于它 hub 直接 400，所以本包在出发前先拒（PLAN §2.4）。 */
+/** hub 契约的 brief 下限（字符；与当前 hub 校验/旧 handoff 同值）：短于它直接 400，所以本包在出发前先拒（PLAN §2.4）。 */
 export const HUB_MIN_BRIEF_CHARS = 40;
 
 /**
@@ -129,8 +132,10 @@ function unreachableMessage(error, endpoint) {
 }
 
 /**
- * 探活（无副作用）：优先通用 `GET /v1/sessions?live=1`（新传输路径）；旧 hub / 窄令牌 403/404/405
- * 回退 `GET /v1/handoff`（兼容老 hub）。两者都不可用才报错（hub_unreachable / hub_too_old）。
+ * 探活（无副作用）：当前 hub 主路径 `GET /v1/sessions?live=1`（0.87.0+ 窄令牌已放行）。
+ * **仅旧 hub 兼容**：旧 hub 没有通用路由（404/405）或旧版窄令牌只放行古早 handoff 路由（403）时，
+ * 才回退旧 `GET /v1/handoff`。两者都不可用才报错，且错误提示以主端点状态为准（不把已删除的
+ * `/v1/handoff` 说成当前可用面）。
  * @param {HubEndpoint} endpoint
  * @param {FetchLike} [fetchImpl]
  * @returns {Promise<{available:boolean, reason?:string, message?:string, transport?:string, legacy?:boolean}>}
@@ -152,7 +157,7 @@ export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (f
 	if (res.status === 401) {
 		return { available: false, reason: "hub_unreachable", message: `GET /v1/sessions returned 401` };
 	}
-	// 403（窄会话令牌当前不放行 GET /v1/sessions）/404/405 ⇒ 回退旧 handoff 探活
+	// 仅旧 hub 兼容：旧 hub 无通用路由（404/405）或旧版窄令牌只放行古早 handoff 路由（403）
 	if (res.status !== 403 && res.status !== 404 && res.status !== 405) {
 		return { available: false, reason: "hub_unreachable", message: `GET /v1/sessions returned ${res.status}` };
 	}
@@ -169,9 +174,25 @@ export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (f
 	}
 	if (legacy.ok) return { available: true, transport: "handoff", legacy: true };
 	if (legacy.status === 404 || legacy.status === 405) {
-		return { available: false, reason: "hub_too_old", message: `GET /v1/handoff returned ${legacy.status}` };
+		// 当前 hub 已删除 /v1/handoff：主端点 403 是权限拒绝，不能被 legacy 缺失掩盖成 hub_too_old。
+		if (res.status === 403) {
+			return {
+				available: false,
+				reason: "hub_unreachable",
+				message: `GET /v1/sessions returned 403 (legacy fallback /v1/handoff is gone: ${legacy.status})`,
+			};
+		}
+		return {
+			available: false,
+			reason: "hub_too_old",
+			message: `GET /v1/sessions returned ${res.status} (legacy fallback /v1/handoff returned ${legacy.status})`,
+		};
 	}
-	return { available: false, reason: "hub_unreachable", message: `GET /v1/handoff returned ${legacy.status}` };
+	return {
+		available: false,
+		reason: "hub_unreachable",
+		message: `GET /v1/sessions returned ${res.status}; legacy fallback /v1/handoff returned ${legacy.status}`,
+	};
 }
 
 /**
@@ -181,12 +202,13 @@ export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (f
  */
 
 /**
- * 一次 `POST /v1/handoff`（建会话 + 投 kickoff；幂等归 hub）。
+ * 旧 hub 回退（仅旧 hub）：一次 `POST /v1/handoff`（建会话 + 投 kickoff；幂等归 hub）。
+ * 当前 hub 已删除该路由，主路径不调用它。
  *
- * 请求体是 hub 冻结面：`{cwd, brief, goal?, kind, stopOld:false, from?}`。
+ * 请求体是 hub 旧冻结面：`{cwd, brief, goal?, kind, stopOld:false, from?}`。
  * `brief` 是**要投给新会话的 kickoff 正文**（默认是文件指针；远端 hub 退化时是全文）。
- * 头 `【pi:handoff:kickoff】 # <goal>` 仍由 hub 自己拼。
- * `from` 只在调用方显式给时带（hub 用它当幂等键的一部分；桌面 TUI 会话没在 hub 注册，
+ * 头 `【pi:handoff:kickoff】 # <goal>` 由旧 hub 自己拼。
+ * `from` 只在调用方显式给时带（旧 hub 用它当幂等键的一部分；桌面 TUI 会话没在 hub 注册，
  * 给了只会 `404 from_not_found`）。
  *
  * **不做**：不 abort 别的会话（`stopOld` 恒 false）、不改 hub 设置、不读 boot-state、不广播。
@@ -249,13 +271,13 @@ async function hubSpawnLegacy(endpoint, input) {
 				return {
 					ok: false,
 					reason: "hub_unreachable",
-					message: "POST /v1/handoff returned a non-JSON body",
+					message: "legacy POST /v1/handoff returned a non-JSON body",
 					retryable: true,
 				};
 			}
 			const sessionId =
 				typeof envelope.id === "string" ? envelope.id : typeof envelope.sessionId === "string" ? envelope.sessionId : "";
-			if (!sessionId) return { ok: false, reason: "internal", message: "POST /v1/handoff returned no session id" };
+			if (!sessionId) return { ok: false, reason: "internal", message: "legacy POST /v1/handoff returned no session id" };
 			return {
 				ok: true,
 				sessionId,
@@ -273,12 +295,12 @@ async function hubSpawnLegacy(endpoint, input) {
 		}
 		if (!parsed) {
 			if (res.status === 404 || res.status === 405) {
-				return { ok: false, reason: "hub_too_old", message: `POST /v1/handoff returned ${res.status}` };
+				return { ok: false, reason: "hub_too_old", message: `legacy POST /v1/handoff returned ${res.status}` };
 			}
 			return {
 				ok: false,
 				reason: "hub_unreachable",
-				message: `POST /v1/handoff returned ${res.status} with a non-JSON body`,
+				message: `legacy POST /v1/handoff returned ${res.status} with a non-JSON body`,
 				retryable: true,
 			};
 		}
@@ -294,7 +316,7 @@ async function hubSpawnLegacy(endpoint, input) {
 			continue;
 		}
 		if (res.status === 404 || res.status === 405) {
-			return { ok: false, reason: "hub_too_old", message: message || `POST /v1/handoff returned ${res.status}` };
+			return { ok: false, reason: "hub_too_old", message: message || `legacy POST /v1/handoff returned ${res.status}` };
 		}
 		if (res.status === 400) {
 			// hub 的 brief/cwd 参数校验：映射到本包的入参词表，不把 400 当成「环境不可用」。
@@ -316,13 +338,15 @@ async function hubSpawnLegacy(endpoint, input) {
 		return { ok: false, reason: reasonOf(code), message, retryable: res.status >= 500 };
 	}
 	// 只有「去掉 `from` 重试」那两条会走到这里：再试一次仍然一样时兜底当内部错误。
-	return { ok: false, reason: "internal", message: "POST /v1/handoff retry exhausted" };
+	return { ok: false, reason: "internal", message: "legacy POST /v1/handoff retry exhausted" };
 }
 
 
 /**
- * 一次建会话 + 投 kickoff：**主传输走通用 API**（`POST /v1/sessions` → `POST /v1/sessions/:id/prompt`），
- * 通用端点不可用（403/404/405，旧 hub 或窄令牌）才回退旧 `POST /v1/handoff`（保留既有行为与错误词表）。
+ * 一次建会话 + 投 kickoff：**当前 hub 主传输走通用会话 API**（`POST /v1/sessions` →
+ * `POST /v1/sessions/:id/prompt`，0.87.0+ 窄令牌已放行）。**仅旧 hub**（通用端点 404/405，或旧版
+ * 窄令牌只放行古早 handoff 路由而 403）才回退旧 `POST /v1/handoff`（保留既有行为与错误词表）。
+ * 当前 hub 主路径不依赖已删除的 `/v1/handoff`。
  *
  * @param {HubEndpoint} endpoint
  * @param {{cwd:string, brief:string, goal?:string, source?:string, kind?:string, from?:string,
@@ -359,10 +383,20 @@ export async function hubSpawn(endpoint, input) {
 	} catch (error) {
 		return { ok: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint), retryable: true };
 	}
-	// 通用端点不可用 ⇒ 回退旧 /v1/handoff（旧 hub / 窄令牌 403）
+	// 仅旧 hub 兼容 ⇒ 回退 legacy /v1/handoff
 	if (created.status === 403 || created.status === 404 || created.status === 405) {
 		const legacy = await hubSpawnLegacy(endpoint, input);
-		return legacy.ok ? { ...legacy, transport: "handoff-legacy" } : legacy;
+		if (legacy.ok) return { ...legacy, transport: "handoff-legacy" };
+		// 当前 hub 已删除 /v1/handoff：主端点 403 是权限拒绝，不让「legacy 路由不存在」把它说成 hub_too_old。
+		if (created.status === 403 && legacy.reason === "hub_too_old") {
+			return {
+				ok: false,
+				reason: "hub_unreachable",
+				message: `POST /v1/sessions returned 403 (legacy fallback /v1/handoff is gone: ${legacy.message})`,
+				retryable: true,
+			};
+		}
+		return legacy;
 	}
 	const parsedCreate = Boolean(created.parsed && created.body && typeof created.body === "object" && !Array.isArray(created.body));
 	const createEnv = parsedCreate ? created.body : {};

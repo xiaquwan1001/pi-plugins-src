@@ -1,0 +1,56 @@
+# 公共层边界与 hub 解绑裁定
+
+> 记录日期：2026-12-27。
+> 本裁定适用于 `pi-plugins/self`（自研 pi 插件 monorepo）与 `npm-packages` 下的相关独立服务。
+
+## 一、方向
+
+1. **hub 继续特化适配 pi**，不需要“脱离 pi 生态”。
+2. hub **不再在服务器侧定义插件能力、权限和形状**，也不再为每个插件的 GUI 交互写专门逻辑；hub 只做 **TUI 等价命令的展示与调用**（以及事件流展示）。
+3. hub 与自研插件信息**解绑**：插件能力、参数形状、权限模型、失败语义由插件自己拥有。
+4. 部分底层希望**不依赖 pi，也不依赖插件**（已经有非 pi 消费方，例如 `wechat-gateway` 读取 presence 名册）。
+
+## 二、可抽为公共业务层的清单
+
+| 优先级 | 抽什么 | 目标形态 / 消费方 | 边界 |
+|---|---|---|---|
+| 1 | **在线名册（presence）契约库** | 零 pi / 零插件依赖的纯库；`pi-session-registry` 与 `wechat-gateway` 共用，消除双实现 | 只含 `<root>/presence/<pid>.json` 契约、心跳、pid/procStart 判活、labels、GC 判据、原子写；不含 mailbox / pi 会话 / 插件逻辑 |
+| 2 | **会话 JSONL 只读解析层** | 零 pi runtime 依赖的纯解析库；`pi-last-report`、`pi-session-integrity`（只读部分）、`pi-workspace-sync`、`pi-session-rehome` 可共享 | 活跃分支解析、尾部截断/提示、compaction、`.gz`、UTF-8 边界；不含写操作、owner、单写者防护、salvage 安全逻辑 |
+| 3 | **hub ↔ TUI/插件的通用命令桥薄协议** | 只定义通用命令发现/调用/结果/事件流；hub 只展示和调用 TUI 等价命令 | 不定义插件能力 schema、权限模型、per-plugin GUI 逻辑；插件动作、参数形状、失败语义留在插件；不把 handoff/lease/spawn 等业务 API 固化进 hub |
+| 4 | **hub HTTP 传输面复用** | `pi-hub-client` 继续作为传输层唯一实现；`pi-auto-lease`、`pi-taskboard` 等直接 `fetch` 收敛到它 | 只收口端点解析、鉴权头、JSON 传输、错误信封；失败词表、超时、重试、`pi-auto-lease` 的严格安全门槛留在原包；hub 保持 pi 特化，不要求客户端脱离 pi |
+| 5 | **统一通知出口到 `pi-notify-core`** | 新/改通知路径统一走 `pi-notify-core` | 不再新建第二套通知逻辑；未来出现非 pi 消费方时再拆纯策略与 pi/mailbox 适配 |
+
+暂不抽：
+
+- `pi-plugin-kit` 不强制拆成“通用 kit / pi kit”；只要求新的**非 pi 消费方库**尽量不依赖带 pi 语义的部分，或做成零依赖。
+- 凭据 / keyring 库：目前基本只有 `web-search-core` 消费，等 `wechat-gateway` 或 `pool-gate` 出现真实复用再抽。
+- 插件能力 / 权限目录：不放 hub，也不放公共库。
+
+## 三、保持分离的清单
+
+| 类别 | 包 | 原因 |
+|---|---|---|
+| hub 本体与客户端 | `pi-hub-server`、`pi-hub-client`（`pi-hub-live-relay` 已按 D24 并入 `pi-hub-server` 0.86.0） | hub 继续特化 pi；做 TUI 等价展示/调用与实时流；逐插件 GUI、权限、能力定义归插件 |
+| 安全/权限边界 | `pi-file-write-guard`、`pi-bash-timeout-guard`、`pi-sudo-gate`、`pi-project-rules`、`pi-session-integrity`、`pi-source-gate` | 权限与 fail-closed 语义归各自插件，不由 hub 或公共控制层持有；只共享叶子判据（如 `pi-bash-guard`） |
+| pi TUI/工具薄插件 | `context-meter`、`pi-last-report`、`pi-pool-signal`、`pi-undo-stack` | 各自绑定不同 tool/command/UI 事件；只把纯解析逻辑外置为独立库 |
+| 独立状态机 | `pi-taskboard`、`pi-auto-timer`、`pi-auto-bg`、`pi-auto-boot`、`pi-auto-lease` | 数据模型与生命周期不同；共享运行时继续在 `pi-auto-core`，不做成 hub 能力 |
+| 协议失败语义不同 | `pi-agent-handoff`、`pi-peer-agent` | 只复用通用传输，不合并失败语义与回退策略 |
+| 独立服务/外部仓 | `wechat-gateway-cli`、`web-search-core`、`pool-gate`、`mcp-stdio-server`、`pi-workspace-sync`、`pi-session-rehome`、`pi-wechat-gateway` | 独立部署、无 pi 宿主依赖；只通过纯契约库共享，不反向依赖插件或 hub 私有协议 |
+| 生态元数据 | `pi-plugins-ecosystem` | 仅服务本机插件目录与安装指引，不作为 hub 的插件能力注册表 |
+
+## 四、实施顺序
+
+1. 先抽 **presence 契约库**（消除 `wechat-gateway` 与 `pi-session-registry` 双实现）。
+2. 抽 **会话 JSONL 只读解析库**（只读，不碰写路径/安全逻辑）。
+3. 定 **hub 通用 TUI 等价命令桥协议**；hub 侧移除 per-plugin GUI、能力形状、权限定义；之后再决定 `lease` / `taskboard` 走哪条通用通道。
+4. **纯传输收敛到 `pi-hub-client`**，不扩成插件能力定义面。
+5. **统一通知出口**；凭据库等第二个消费方出现后再抽。
+
+## 五、进展
+
+- 2026-12-27：第 1 项已落地——新增零依赖 L1 包 `pi-presence-contract`（0.1.0），`pi-session-registry` / `pi-mailbox` / `pi-peer-agent` 已迁移；`wechat-gateway` 侧迁移要点已记录（需发版后在其独立仓接入）。受影响包测试 + `contract-check` 37 项全 PASS。
+- 2026-12-27：`pi-auto-lease` 的 hub HTTP 传输已收敛到 `pi-hub-client`（严格安全门槛保留在包内）；`pi-taskboard` 的 webhook 因签名原始字节/自定义鉴权语义不同保留原实现。
+- 2026-12-27：第 2 项已落地——新增零依赖 L1 包 `pi-session-jsonl`（0.1.0），`pi-last-report` / `pi-session-integrity`（只读路径）已迁移；`pi-workspace-sync` / `pi-session-rehome` 侧后续迁移要点已记录（需发版后在其独立仓接入）。受影响包测试 + `contract-check` 全 PASS。
+- 2026-12-27：已 mailbox 通知 hub 侧活跃 agent（session 3358db51-c1e1-49b8-bd93-f57936e7c49d）自行派子代理处理 hub 去插件化与通用 TUI 命令桥。
+- 2026-12-27：hub 0.87.0 去插件化批次检查——服务端/网页 per-plugin GUI 退场并保留通用命令面，`gate --fast` PASS；发现窄令牌白名单仍指已删除的 `/v1/handoff` 导致 hub 代管会话内 handoff/peer spawn 断点，已排队 mailbox 通知 hub 侧确认修复。
+- 2026-12-27：插件侧后续两件修正已落地（工作区，未提交）：① hub 0.87.0 窄令牌通用会话面兼容——`pi-agent-handoff` / `pi-peer-agent` 主路径确认窄令牌走 `GET/POST /v1/sessions` + prompt/abort（不依赖已删除 `/v1/handoff`），仅旧 hub（404/405 或旧版窄令牌 403）保留 legacy 回退并改主端点错误归因，注释/README/SKILL/CLI/工具文案同步；② `pi-peer-agent` 复用投递 `deliverViaMailboxSend` 移除直接 `execFileSync("mailbox-send")`，改消费 `pi-notify-core` 新增的 `buildReuseDeliveryEvent` / `planReuseDelivery` / `buildReuseDeliveryArgs` + `dispatchMailboxNotification`，C39 复用投递豁免已移除；受影响包测试 + contract-check 全 PASS。

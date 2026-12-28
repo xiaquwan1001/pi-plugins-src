@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "note": "SSOT of this file is registry.tsv in the monorepo; versions are not recorded here (git / npm view / pi list).",
   "packages": [
     {
@@ -31,6 +31,7 @@
       "requires": [
         "pi-auto-core",
         "pi-plugin-kit",
+        "pi-presence-contract",
         "pi-session-inject",
         "pi-session-registry"
       ]
@@ -255,7 +256,8 @@
       ],
       "summary": "One writer per session file: owner pointer with heartbeat, viewers, takeover rules and conflict reports.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-jsonl"
       ]
     },
     {
@@ -269,8 +271,31 @@
       "summary": "Presence registry library (root/scan/liveness/labels/GC; extension body exported as pi-session-registry/extension, loaded via pi-mailbox). Not a standalone user package.",
       "requires": [
         "pi-plugin-kit",
+        "pi-presence-contract",
         "pi-session-inject"
       ]
+    },
+    {
+      "dir": "pi-presence-contract",
+      "npm": "pi-presence-contract",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Online presence roster contract library (zero runtime deps, no pi/host imports): root/path resolution, field/version constants, heartbeat, pid/procStart liveness, labels, GC criteria, atomic write and read surface.",
+      "requires": []
+    },
+    {
+      "dir": "pi-session-jsonl",
+      "npm": "pi-session-jsonl",
+      "kind": "lib",
+      "tier": "lib",
+      "loadsAs": [
+        "lib"
+      ],
+      "summary": "Read-only session JSONL parsing library (zero runtime deps, no pi/host imports): line parsing, header discovery, branch/tail signals, compaction, .gz, UTF-8 boundaries, session listing/layout.",
+      "requires": []
     },
     {
       "dir": "pi-reload-queue",
@@ -330,10 +355,11 @@
       "requires": [
         "pi-notify-core",
         "pi-plugin-kit",
+        "pi-presence-contract",
         "pi-session-registry",
         "pi-source-gate"
       ],
-      "needs": "a reachable pi-hub (POST /v1/handoff); without it every call fails explicitly"
+      "needs": "a reachable pi-hub (generic sessions API: GET/POST /v1/sessions + prompt; legacy POST /v1/handoff only for old hubs); without it every call fails explicitly"
     },
     {
       "dir": "pi-plugin-kit",
@@ -402,7 +428,8 @@
       ],
       "summary": "Read-only deferred last_report tool: last (or pick=Nth-from-end) formal assistant report from another pi session JSONL (active branch, non-empty text, .jsonl.gz); self excluded; strict/degraded, UTF-8 truncation, incomplete-tail hint.",
       "requires": [
-        "pi-plugin-kit"
+        "pi-plugin-kit",
+        "pi-session-jsonl"
       ]
     }
   ]

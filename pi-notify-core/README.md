@@ -62,6 +62,11 @@ if (normalized.ok) {
 - `buildMailboxSendArgs(event, planOrContext?)`：生成 `mailbox-send` argv（`--` 分隔后正文永远在末尾，正文以
   `-` 开头也不会被当选项）；身份参数在最前，`--from` 解析为空时省略，`pin === false` 输出 `--no-pin`；
   label 目标绝不会带 `--queue-if-offline`，steer 省略 `--follow-up`。
+- `buildReuseDeliveryEvent(input)` / `planReuseDelivery(event)` / `buildReuseDeliveryArgs(event, plan?)`：
+  复用投递（`pi-peer-agent` 复用已有会话投 kickoff）的事件/计划/argv 构造。固定 `source:"pi-peer-agent"`、
+  `kind:"reuse"`、`from` 默认 `"pi-peer-agent"`，目标优先 `sessionId` 否则 `pid`；`id` 由调用方传入
+  （`--id` 幂等键）；policy 固定 `queueIfOffline:false`（绝不输出 `--queue-if-offline`）与 `pin:true`；
+  plan 固定 `deliver`（不查 presence、不 queue/spawn/wake）。
 - `parseMailboxQueuedReceipt(stdout)`：解析 `queued id=… session=… file=…` 回执。
 - `runMailboxSend(args, deps?)`：调 `mailbox-send`（bin 优先级 `PI_NOTIFY_MAILBOX_BIN` >
   `PI_TASKBOARD_MAILBOX_BIN` > `PI_SESSION_SPAWN_MAILBOX_BIN` > `mailbox-send`；超时取 `deps.timeoutMs` >
@@ -90,6 +95,7 @@ if (normalized.ok) {
 
 契约 `C39` 锁定通知出口只能经本库调用 `mailbox-send`：出口文件里不得手拼 `--*` 选项字面量、
 不得用 `spawnSync`/`execFileSync`/`execFile` 自己调 CLI（允许保留默认 bin 名 `"mailbox-send"` 回退字面量）。
-唯一登记的豁免是 `pi-peer-agent/src/state.mjs` 的 `deliverViaMailboxSend`：它是「复用已有会话投 kickoff」
-的复用投递入口（非通知出口、不参与通知事件/策略/失败词表），因此保留直接调用 `mailbox-send`；
-新增其他直接调用不属于该豁免，必须改走本库或单独评审。
+**不再有复用投递豁免**：`pi-peer-agent/src/state.mjs#deliverViaMailboxSend` 已改为消费
+`buildReuseDeliveryEvent` → `planReuseDelivery` → `dispatchMailboxNotification`（保留 `--id` 幂等、
+无 `--queue-if-offline`、失败词表 `mailbox_missing`/`mailbox_failed`/`timeout`）。C39 扫描三个出口文件
+（peer completion / peer state 复用投递 / taskboard mailbox），新增直接调用同样不合规。

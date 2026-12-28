@@ -129,7 +129,7 @@ export function buildLabels(input) {
 /**
  * 子进程 env 形状：`PI_SESSION_SPAWN*` 自识别位 + `PI_MAILBOX_LABELS`（+ `PI_HUB_BOOT`）。
  *
- * **v1 不调用本函数**：hub 拉起的子进程不接受调用方 env（`POST /v1/handoff` 没有 env 通道），
+ * **v1 不调用本函数**：hub 拉起的子进程不接受调用方 env（`POST /v1/sessions` 没有 env 通道），
  * 所以 `capability()` 如实报 `envInjection:false`，provenance（source/depth/parent-goal/parent-session）
  * 只进审计与 ledger（PLAN §2.4/§10 P2）。本函数留给 P2 的本地传输与「hub 接受 env 字段」之后使用，
  * 现在只有用例在测它的形状。

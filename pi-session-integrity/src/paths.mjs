@@ -15,8 +15,6 @@ export const LEGACY_HISTORY_DIRNAME = "session-history";
 export const DEFAULT_BEAT_MS = 15_000;
 /** 心跳有效期：至少 45 s（= 3 个心跳周期）。 */
 export const DEFAULT_TTL_MS = 45_000;
-/** 尾行判定读的窗口（inspect / repairTail / lastNewlineOffset 共用）。 */
-export const TAIL_WINDOW = 1024 * 1024;
 /** inspect 默认扫描上限：0 = 不限制（默认，全扫）；`PI_SESSION_INTEGRITY_SCAN_MB` / opts.maxScanBytes 设正数才截断。 */
 export const DEFAULT_SCAN_CAP = 0;
 /** 尾行「新鲜度」默认阈值（ms）。 */
@@ -156,24 +154,6 @@ export function conflictDir(file, opts = {}) {
 export const nowIso = () => new Date().toISOString();
 export const stamp = () => nowIso().replace(/[:.]/g, "-");
 
-export function readRange(file, start, end) {
-  if (end <= start) return Buffer.alloc(0);
-  const length = end - start;
-  const buf = Buffer.allocUnsafe(length);
-  const fd = fs.openSync(file, "r");
-  try {
-    let off = 0;
-    while (off < length) {
-      const got = fs.readSync(fd, buf, off, length - off, start + off);
-      if (got === 0) break;
-      off += got;
-    }
-    return off === length ? buf : buf.subarray(0, off);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 export function readJson(file) {
   // 失败口径沿用本包历史契约（解析/读失败 = null），kit 的叶子函数给的是 undefined。
   return readJsonLeaf(file) ?? null;
@@ -187,16 +167,5 @@ export function writeJson(file, value, mode = 0o600) {
   if (!writeJsonAtomic(file, value, { mode })) throw new Error(`writeJson failed: ${file}`);
 }
 
-/** 文件里最后一个 `\n` 的绝对偏移（从尾部倒着扫窗口）。没有返回 -1。 */
-export function lastNewlineOffset(file) {
-  const size = fs.statSync(file).size;
-  let end = size;
-  while (end > 0) {
-    const start = Math.max(0, end - TAIL_WINDOW);
-    const buf = readRange(file, start, end);
-    const nl = buf.lastIndexOf(10);
-    if (nl >= 0) return start + nl;
-    end = start;
-  }
-  return -1;
-}
+/** 只读文件小工具（实现唯一 owner：零依赖 `pi-session-jsonl`；本包原样转出保持 core.mjs 导出面）。 */
+export { lastNewlineOffset, readRange } from "pi-session-jsonl";

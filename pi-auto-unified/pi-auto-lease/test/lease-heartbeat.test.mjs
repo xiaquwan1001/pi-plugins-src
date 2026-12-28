@@ -7,7 +7,10 @@
 //   - 缺 PI_HUB_TOKEN 或 PI_HUB ⇒ 0 请求、不抛（非 hub 会话行为零变化）；
 //   - hub 500 / 拒连 ⇒ 静默不抛、不阻断等待件唤醒。
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { createHost, sleep, waitFor } from "./helper.mjs";
@@ -85,6 +88,28 @@ test("lease 口径：默认 10s、PI_AUTO_LEASE_MS 覆盖、只认 http(s) 且�
 			if (saved[key] === undefined) delete process.env[key];
 			else process.env[key] = saved[key];
 		}
+	}
+});
+
+test("严格门槛：配置目录里有 listen.json/token 也不回退，只认 PI_HUB=1 + 显式 URL/TOKEN", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lease-strict-gate-"));
+	try {
+		fs.writeFileSync(path.join(dir, "listen.json"), JSON.stringify({ host: "127.0.0.1", port: 6768 }));
+		fs.writeFileSync(path.join(dir, "token"), "main-token\n");
+		const baseEnv = { PI_HUB_CONFIG_DIR: dir, HOME: dir };
+		assert.equal(resolveLeaseEndpoint({ ...baseEnv, PI_HUB: "1" }), undefined, "缺 URL/TOKEN 时不得读 listen.json/token");
+		assert.equal(
+			resolveLeaseEndpoint({ ...baseEnv, PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768" }),
+			undefined,
+			"缺 PI_HUB_TOKEN 时不得回退 token 文件",
+		);
+		assert.deepEqual(
+			resolveLeaseEndpoint({ ...baseEnv, PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "narrow" }),
+			{ url: "http://127.0.0.1:6768", token: "narrow" },
+			"显式 URL/TOKEN 优先，不读 token 文件",
+		);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
 

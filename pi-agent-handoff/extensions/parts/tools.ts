@@ -75,7 +75,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 					result.reason === "not-tui" || result.reason === "child-process"
 						? "\nWrite the brief into the project (e.g. `<project>/.pi/handoff-<date>.md`) and stop with `auto_switch({action:\"off\"})`; " +
 							"pick it up in a TUI session. hub-managed rpc sessions get the handoff channel from the hub provider " +
-							"(GET/POST /v1/handoff) when it is reachable; only when neither TUI nor the hub provider is available is this left for pickup."
+							"(hub sessions API: GET/POST /v1/sessions + prompt/abort) when it is reachable; only when neither TUI nor the hub provider is available is this left for pickup."
 						: "";
 				const noBrief =
 					result.reason === "no-brief"

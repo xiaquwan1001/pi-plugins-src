@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.2.3 — 2026-12-27（名册契约抽到 pi-presence-contract）
+
+- 纯名册契约（`registryRoot` / `presenceDir` / `PRESENCE_REQUIRED` / `PRESENCE_CONTRACT_VERSION` / 心跳与 GC 常量 / `pidAlive` / `readProcStart` / `readPresence` / `listPresence` / `listLivePresence` / `resolveLabels` / `writePresenceFile` / `collectPresenceGarbage`）改由零依赖 `pi-presence-contract` 唯一实现；本包 `pi-session-registry/lib` 原样转出，保持既有导入路径与行为。
+- 本包只保留 pi 会话语义的 peer 判据（`canonPath` / `peersInCwd` / `isSubagentRunSessionFile` / `isDescendantProcess` / `peerSessionPresence` / `pickReusablePeer`）与 writer 扩展。
+- 新增依赖 `pi-presence-contract`（caret 范围）；行为不变；用例 26 未变。
+
 ## 0.2.2 — 2026-12-24（writer 日志落本包 state 根）
 
 - writer 扩展日志改落本包自己的 `<agentDir>/state/session-registry/logs/`（不再写 pi-mailbox 的 `<root>/logs`）；README 同步。

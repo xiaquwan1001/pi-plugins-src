@@ -1,6 +1,6 @@
 # pi-session-registry
 
-**在线会话名册（presence）的唯一运行时实现**：一个纯 Node 库（依赖零 runtime 依赖的 `pi-plugin-kit`），另导出 writer 扩展实现 `pi-session-registry/extension`（writer 侧的 stale ctx 判据复用 `pi-session-inject#isStaleContextError`，不保留本地正则副本）。**本包不再作为 `pi.extensions` 自动加载**；writer 入口由用户可见的 `pi-mailbox` 作为第二入口加载（`pi list` 不单列本包）。
+**在线会话名册（presence）的运行时写方 + pi 同项目 peer 判据**：纯名册契约（根/路径、字段与版本、心跳、pid/procStart 判活、labels、GC 判据、原子写、读面）已抽到零依赖的 `pi-presence-contract`（2026-12-27）；本包转出该契约面，只保留 pi 会话语义的 peer 判据，另导出 writer 扩展实现 `pi-session-registry/extension`（writer 侧的 stale ctx 判据复用 `pi-session-inject#isStaleContextError`，不保留本地正则副本）。**本包不再作为 `pi.extensions` 自动加载**；writer 入口由用户可见的 `pi-mailbox` 作为第二入口加载（`pi list` 不单列本包）。
 每个交互式 pi 会话（`tui` / `rpc`）在 `session_start` 写一份 `<root>/presence/<pid>.json`，每 15s 心跳刷新，
 退出时删掉；读方拿它回答「谁在线、在哪个 cwd、忙不忙、叫什么名字」。
 
@@ -48,19 +48,21 @@ const live = listLivePresence({ root }); // 必填字段齐 + 心跳未过期 + 
 const sameCwd = peersInCwd(peerSessionPresence(live, { selfPid: process.pid }), canonPath(process.cwd()));
 ```
 
-导出面（`REGISTRY_API_VERSION = 1`，库仅依赖零 runtime 依赖的 `pi-plugin-kit`；writer 扩展另依赖 `pi-session-inject` 的 `isStaleContextError`，纯 `.mjs` + 手写 `registry.d.mts`）：
+导出面（`REGISTRY_API_VERSION = 1`；纯契约转出 `pi-presence-contract`，本包仅 peer 判据依赖零 runtime 依赖的 `pi-plugin-kit`；writer 扩展另依赖 `pi-session-inject` 的 `isStaleContextError`，纯 `.mjs` + 手写 `registry.d.mts`）：
 
-- 常量：`REGISTRY_API_VERSION`、`PRESENCE_REQUIRED`、`PRESENCE_CONTRACT_VERSION`、`DEFAULT_HEARTBEAT_MS`、
-  `DEFAULT_STALE_MS`、`DEAD_PRESENCE_AGE_MS`、`PRESENCE_GC_INTERVAL_MS`。
+- 常量：`REGISTRY_API_VERSION`（契约常量由 `pi-presence-contract` 转出：`PRESENCE_REQUIRED`、`PRESENCE_CONTRACT_VERSION`、
+  `DEFAULT_HEARTBEAT_MS`、`DEFAULT_STALE_MS`、`DEAD_PRESENCE_AGE_MS`、`PRESENCE_GC_INTERVAL_MS`）。
 - 路径：`registryRoot(env)`（优先级 `PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`；空白按未设，
   `~` / `~/x` 展开；旧 env 别名已删除）、`presenceDir(root)`。
 - 判活：`pidAlive(pid)`（EPERM 算活）、`readProcStart(pid)`（`/proc/<pid>/stat` 第 22 字段，读不到 `undefined`）。
 - 读面：`readPresence(pid, root)`、`listPresence(dir, {staleMs, now})`、`listLivePresence({env, root, now, staleMs})`。
-- 同项目会话：`canonPath(p)`、`peersInCwd(entries, cwdReal)`、`isSubagentRunSessionFile(file)`、
+- 同项目会话（本包自留）：`canonPath(p)`、`peersInCwd(entries, cwdReal)`、`isSubagentRunSessionFile(file)`、
   `isDescendantProcess(pid, ancestorPid, depth)`、`peerSessionPresence(entries, {selfPid, excludeDescendants})`。
 - 写/配置/清扫：`writePresenceFile(pid, payload, root)`（tmp+rename 原子写，返回落盘路径）、
   `resolveLabels(cwd, env)`（返回 `{labels, source, dropped, truncated}`）、
   `collectPresenceGarbage(dir, now, isAlive, ownPid)`（返回 `{removed, inspected}`）。
+
+纯名册契约的独立交付面见 `pi-presence-contract`（零依赖，可被非 pi 消费方直接 import）。
 
 ## 环境变量
 

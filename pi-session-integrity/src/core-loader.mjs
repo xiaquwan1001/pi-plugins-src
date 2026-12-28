@@ -32,21 +32,30 @@ function resolveStateDir() {
 }
 
 /**
- * 运行时副本离开了包目录 ⇒ 裸 import（`pi-plugin-kit`）解析不到。把 kit 整张图（`index.mjs` + `package.json`
- * + `src/` 递归）复制成副本旁边的 `node_modules/pi-plugin-kit`，让 Node 解析从 runtime 目录就能找到它：
- * `index.mjs` 只是 barrel，漏掉 `src/` 会在 runtime 目录里解析不到 `pi-plugin-kit/src/*.mjs`。
+ * 运行时副本离开了包目录 ⇒ 裸 import（`pi-plugin-kit` / `pi-session-jsonl`）解析不到。把依赖包的可运行面
+ * （`package.json` + 根 `.mjs` + 可选 `src/` 递归）复制成副本旁边的 `node_modules/<pkg>`，让 Node 解析从
+ * runtime 目录就能找到它们：kit 的 `index.mjs` 只是 barrel，漏掉 `src/` 会在 runtime 目录里解析不到
+ * `pi-plugin-kit/src/*.mjs`；`pi-session-jsonl` 是零依赖单文件库，复制根 `.mjs` 即可。
  * 解析/复制失败时不抛：让真正的 import 去报错（错误信息更贴近事实）。
  */
-function ensureKitRuntime(dir, corePath) {
-  try {
-    const kitEntry = createRequire(corePath).resolve("pi-plugin-kit");
-    const kitDir = path.dirname(kitEntry);
-    const dest = path.join(dir, "node_modules", "pi-plugin-kit");
-    fs.mkdirSync(dest, { recursive: true });
-    for (const name of ["index.mjs", "package.json"]) fs.copyFileSync(path.join(kitDir, name), path.join(dest, name));
-    fs.cpSync(path.join(kitDir, "src"), path.join(dest, "src"), { recursive: true });
-  } catch {
-    /* 让 import 自己失败，错误里有真实原因 */
+const RUNTIME_DEPENDENCIES = ["pi-plugin-kit", "pi-session-jsonl"];
+
+function ensureDependencyRuntime(dir, corePath) {
+  for (const packageName of RUNTIME_DEPENDENCIES) {
+    try {
+      const entry = createRequire(corePath).resolve(packageName);
+      const packageDir = path.dirname(entry);
+      const dest = path.join(dir, "node_modules", packageName);
+      fs.mkdirSync(dest, { recursive: true });
+      fs.copyFileSync(path.join(packageDir, "package.json"), path.join(dest, "package.json"));
+      for (const name of fs.readdirSync(packageDir)) {
+        if (name.endsWith(".mjs")) fs.copyFileSync(path.join(packageDir, name), path.join(dest, name));
+      }
+      const srcDir = path.join(packageDir, "src");
+      if (fs.existsSync(srcDir)) fs.cpSync(srcDir, path.join(dest, "src"), { recursive: true });
+    } catch {
+      /* 让 import 自己失败，错误里有真实原因 */
+    }
   }
 }
 
@@ -101,7 +110,7 @@ function runtimeCorePath(corePath, srcDir) {
       /* 清理不是关键路径 */
     }
   }
-  ensureKitRuntime(out, corePath);
+  ensureDependencyRuntime(out, corePath);
   return { dir: out, entry, hash };
 }
 

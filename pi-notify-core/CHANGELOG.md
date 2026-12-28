@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.1.1 — 2026-12-27（复用投递事件/plan/argv 构造 + pi-peer-agent 消费）
+
+- 新增导出：`buildReuseDeliveryEvent(input)`（固定 source/kind/from、sessionId 优先 pid、policy 无 queue/pin 开、id 幂等透传）、`planReuseDelivery(event)`（固定 deliver，不查 presence）、`buildReuseDeliveryArgs(event, plan?)`（复用 create 参数构造但固定 deliver；无 `--queue-if-offline`）。
+- `pi-peer-agent/src/state.mjs#deliverViaMailboxSend` 改为消费上述事件/plan 并经 `dispatchMailboxNotification` 投递；移除直接 `execFileSync("mailbox-send")` 与 C39 复用投递豁免；保留 `--id` 幂等、无 `--queue-if-offline`、失败词表 `mailbox_missing`/`mailbox_failed`/`timeout`。
+- 用例 34→36（新增复用投递事件/argv/失败词表映射用例）；README 导出面与 C39 边界同步。
+
 ## 0.1.0 — 2026-12-27
 
 - 首发：统一通知核心库 `pi-notify-core`（L1 库；无扩展、无 `pi.extensions`、不进 `settings.packages`）。
