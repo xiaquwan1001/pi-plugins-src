@@ -109,6 +109,7 @@ test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spa
 				assert.equal(globalThis[SPAWN_PROVIDER_KEY]?.version, 1);
 				assert.equal(lookupSpawnProvider()?.version, 1);
 				assert.ok(host.tools.spawn_peer_session);
+				assert.match(host.tools.spawn_peer_session.description, /pi-peer-agent --peers.*last_report/);
 				assert.ok(host.commands.spawn);
 				assert.ok(host.commands.peers, "/peers 只读查询命令应注册（非子进程）");
 
@@ -234,7 +235,28 @@ test("/peers：只读列出同 cwd 活平级会话（pid/sessionId/busy/cwd/star
 				assert.ok(text.includes("goal=ship it"));
 				assert.ok(!text.includes(`pid ${other.pid}`), "别的 cwd 的会话不列");
 				assert.ok(!text.includes(`pid ${process.pid}`), "自己不列");
-				assert.deepEqual(listing(), before, "/peers 纯只读：不写任何文件");
+				assert.ok(text.includes('tools.last_report({session:"sess-peer"})'));
+
+				// CLI 的父进程才是本会话；手动启动且没入过 spawn 账本的 peer 也要能查。
+				const bin = path.resolve(import.meta.dirname, "../bin/pi-peer-agent.mjs");
+				const cli = (...args) => execFileSync(process.execPath, [bin, "--peers",
+					...(process.platform === "linux" ? [] : ["--parent-session", "sess-self"]), ...args],
+					{ cwd, env: iso.env, encoding: "utf8" });
+				assert.equal(cli().trimEnd(), text, "CLI 与 /peers 同一口径且排除发问的 pi");
+				const sessionFile = path.join(otherCwd, "other.jsonl");
+				fs.writeFileSync(sessionFile, [
+					{ type: "session", id: "sess-other", cwd: otherCwd },
+					{ type: "message", message: { role: "user", content: "核对\n 最新任务" } },
+					{ type: "message", message: { role: "assistant", stopReason: "stop", content: "不应返回汇报正文" } },
+				].map((entry) => JSON.stringify(entry)).join("\n"));
+				writePresence({ pid: other.pid, cwd: otherCwd, sessionId: "sess-other", sessionFile, busy: true });
+				const json = cli("--cwd", otherCwd, "--json");
+				assert.equal(json.trim().split("\n").length, 1);
+				assert.deepEqual(JSON.parse(json), [{
+					pid: other.pid, sessionId: "sess-other", cwd: otherCwd, startedAt, busy: true,
+					taskPreview: "核对 最新任务", taskSource: "user",
+				}]);
+				assert.deepEqual(listing(), before, "/peers 和 --peers 纯只读：不写任何文件");
 
 				// 没有 live peer 的 cwd 也有明确读数（0 条）。
 				const emptyCwd = fs.realpathSync(fs.mkdtempSync(path.join(iso.root, "empty-")));

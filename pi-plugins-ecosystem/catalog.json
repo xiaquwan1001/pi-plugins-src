@@ -356,15 +356,16 @@
         "command",
         "cli"
       ],
-      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; /peers lists peers (join notices are opt-in); opt-in notifyOnDone sends one completion notice via pi-notify-core.",
+      "summary": "spawn_peer_session: pull a peer pi session in another project through the hub; --peers and /peers show live peers and short task previews (join notices are opt-in); opt-in notifyOnDone sends one completion notice via pi-notify-core.",
       "requires": [
         "pi-notify-core",
         "pi-plugin-kit",
         "pi-presence-contract",
+        "pi-session-jsonl",
         "pi-session-registry",
         "pi-source-gate"
       ],
-      "needs": "a reachable pi-hub (generic sessions API: GET/POST /v1/sessions + prompt; legacy POST /v1/handoff only for old hubs); without it every call fails explicitly"
+      "needs": "a reachable pi-hub (generic sessions API: GET/POST /v1/sessions + prompt; legacy POST /v1/handoff only for old hubs); not needed for --peers or /peers"
     },
     {
       "dir": "pi-plugin-kit",

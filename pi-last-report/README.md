@@ -24,6 +24,7 @@ last_report({
 })
 ```
 
+- 想查某个在线 peer？若装有 [pi-peer-agent](../pi-peer-agent/README.md)，先运行 `pi-peer-agent --peers` 看同目录任务预览，再按返回的 `sessionId` 调 `tools.last_report({session: "<sessionId>"})`。该工具不依赖名册；目标离线后仍可按 ID 查本地会话文件。
 - 默认（未给 `session`/`cwd`）取当前会话 cwd 下 slug 目录里最新的**其他**会话；只有自己时返回 `self_session`。
 - 成功返回正文纯文本（`content[0].text`）；有警告时文末附 `(pi-last-report warnings: ...)`；结构化字段在 `details`（`sessionId/sessionFile/entryId/model/stopReason/turnIndex/truncated/staleAfterCompaction/skippedTail/degraded/tailMayBeIncomplete/tailSignals/warnings/badLines` 等）。
 - 尾部不完整提示：若目标会话末尾明显被截断/中断（尾部 `aborted`/`error`/`toolUse` 等非正常停止、无回复的 user 尾、JSONL 尾半行 `incompleteTail`、活跃分支分叉/回滚 `branchForkOrRollback`、父节点缺失 `branchBroken`），正文末尾额外附一句 `(pi-last-report hint: 目标会话末尾可能被截断/不完整…最新信息可能不在这条汇报里，可尝试 pick 更早的汇报或直接查看会话。)`，同时 `details.tailMayBeIncomplete=true` / `details.tailSignals` 给出信号列表。

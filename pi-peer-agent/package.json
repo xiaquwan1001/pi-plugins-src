@@ -1,7 +1,7 @@
 {
   "name": "pi-peer-agent",
-  "version": "0.10.5",
-  "description": "Pull one peer Pi session in a project — a fully equal sibling process, not a subagent: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, a policy chain (depth / allowlist / reuse / quota), the generic hub API (GET/POST /v1/sessions + POST /v1/sessions/:id/prompt) as the primary transport with legacy POST /v1/handoff fallback for old hubs only, an opt-in minimal join notice (custom message, no user-input injection), an opt-in completion notification (notifyOnDone via mailbox-send), and a read-only /peers query for live sessions in the same cwd.",
+  "version": "0.11.0",
+  "description": "Pull one peer Pi session in a project — a fully equal sibling process, not a subagent: one frozen in-process provider (pi.session.spawn.provider) + one JSON CLI, a policy chain (depth / allowlist / reuse / quota), the generic hub API (GET/POST /v1/sessions + POST /v1/sessions/:id/prompt) as the primary transport with legacy POST /v1/handoff fallback for old hubs only, an opt-in minimal join notice (custom message, no user-input injection), an opt-in completion notification (notifyOnDone via mailbox-send), and read-only --peers and /peers queries with short task previews for live sessions in the same cwd.",
   "keywords": [
     "pi",
     "pi-package",
@@ -67,6 +67,7 @@
     "pi-notify-core": ">=0.1.1",
     "pi-plugin-kit": ">=0.6.18",
     "pi-presence-contract": ">=0.1.0",
+    "pi-session-jsonl": ">=0.2.0",
     "pi-session-registry": ">=0.1.5",
     "pi-source-gate": ">=0.1.4"
   }

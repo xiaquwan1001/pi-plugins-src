@@ -1,3 +1,7 @@
+## 0.3.51 — 2026-12-28（peer 查询目录更新）
+
+- `pi-peer-agent` 的依赖清单补上 `pi-session-jsonl`，标明 `--peers` 和 `/peers` 查询任务预览不需要 Hub。
+
 ## 0.3.50 — 2026-12-28（分层/退役区分 + doctor 按消费位核对依赖）
 
 - catalog 新增 `retired` tier：`pi-reload-queue` 标为退役（`loadsAs`/`requires` 保留供检索）。`list`/`status` 单列 entry 与 retired；退役项不计入缺失、不推荐安装；`add` 对退役名、`--tier retired` 与 `--all` 均拒绝，仍被声明时 `doctor` 报 warn、`status` 提示。
