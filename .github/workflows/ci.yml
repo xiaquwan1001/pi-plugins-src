@@ -59,6 +59,8 @@ jobs:
       # 放在 always-on 的 contract job 里，就不会出现「选择器坏了但没人发现」的假绿。
       - name: 变更面选择器自测
         run: node scripts/ci-changed.mjs --selftest
+      # bench 会实际加载 workspace 插件，先建立 pi-plugin-kit 等包的链接。
+      - run: npm install --no-audit --no-fund
       # 仓级脚本离线单测：选择器闭包用例 / 安装版本核对用例 / bench 脚本用例。
       # 全部纯离线（node --test，不联网、不改仓内文件）；放 always-on 的 contract job 保证每次跑。
       - name: 仓级脚本离线单测（node --test）
@@ -67,7 +69,8 @@ jobs:
         run: |
           node scripts/check-catalog.mjs --check
           python3 bin/pi-plugins doctor --self-test --offline
-      - run: npm install --no-audit --no-fund
+      - name: 独立启动器与 Pi 续轮、交接（离线模型）
+        run: node --test pi-auto-unified/autostart/*.test.mjs
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         # 三态：0 全过 / 1 红 / 77 只有诚实 SKIP（如 CI 单仓检出缺邻仓外部包）。
         run: |
