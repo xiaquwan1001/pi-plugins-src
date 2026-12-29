@@ -1,6 +1,6 @@
 # Auto 模型策略
 
-Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本地判断，不探测上游、不把 user 角色当作真人反馈、不为轮数续做。`/astra-guard` 查看活跃分支状态与建议。单独安装只保护 Pi 可控的入口，**不等于传输层已拒绝**。
+Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本地计数，不探测上游、不把 user 角色当作真人反馈；轮次不足时按本地计数注入提醒（任务是否做完、接下来做什么交给模型自己判断）。`/astra-guard` 查看活跃分支状态与建议。单独安装只保护 Pi 可控的入口，**不等于传输层已拒绝**。
 
 ## 安装与边界
 
@@ -15,7 +15,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 
 ## 终因与恢复
 
-每次请求单独观察 `after_provider_response` 的状态和白名单 `x-pool-error`、`provider_stream_event` 的协议错误、最终失败消息里的 `error.code` 或固定拒绝语义。普通 400、认证失败与正常回答不推断为凭据风险。`pool-error` v1 分类为 `credential_risk`、`unsupported_modality`、`context_limit`、`conversation_limit`、`content_refusal`、`stream_interrupted`、`request_cancelled`、`upstream_unavailable`。SDK 未提供的信息标为未知，不能据此授权重放。只展示类别和安全步骤，不展示原始错误或匹配片段。用户取消则停止；中断先核查局部输出和外部副作用。上下文超限需人工整理，会话封顶停止本会话继续请求。宿主原生重试可能早于结算，不能靠本包关闭它。
+每次请求单独观察 `after_provider_response` 的状态和白名单 `x-pool-error`、`provider_stream_event` 的协议错误、最终失败消息里的 `error.code` 或固定拒绝语义。普通 400、认证失败与正常回答不推断为凭据风险。`pool-error` v1 分类为 `credential_risk`、`unsupported_modality`、`context_limit`、`conversation_limit`、`content_refusal`、`stream_interrupted`、`request_cancelled`、`upstream_unavailable`。SDK 未提供的信息标为未知，不能据此授权重放。只展示类别和安全步骤，不展示原始错误或匹配片段。用户取消则停止；中断先核查局部输出和外部副作用。`context_limit` / `conversation_limit` 仅结束本轮（`interrupted`），插件不重放、不续轮，也不锁定下一条输入。可先整理上下文或换新会话；再次手动提交时仍由网关判定。凭据风险、不兼容媒体与内容拒绝仍会阻断当前分支（`blocked`）。宿主原生重试可能早于结算，不能靠本包关闭它。
 
 `blocked` 是停下核查的信号，不是“证明发生泄漏”。在原会话恢复：
 
@@ -34,11 +34,13 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 
 ## 结算与预算
 
-默认助手 78 轮、工具 78 次或上下文估算 180,000 tokens 预警；到硬线（含等号）不再要求报告或放行工具。`tool_call` 发生在助手批次已写入、同组预检依序进行时，已出现在该批次的 ID 不再加一次；未入历史的嵌套调用先预留。状态区分拟调用、结果数和嵌套记录，结果数不证明执行成功。上下文是 SDK 估计，不当作可信上游终因；未知或已用尽时不主动续轮。不会通过 `continue: false` 假装压住宿主自然的下一轮。
+**请求预算由网关判定。** 本地默认在助手 78 轮、工具 78 次或上下文估算 180,000 tokens 时提醒收尾。助手或工具达到 100，或 SDK 估算已达上下文窗口时，插件不再注入 steer 提醒、续做或交接草稿。不会因为这些读数吞掉 Hub RPC、TUI、steer 或 followUp 输入，不中止请求，也不拦截普通、并行或嵌套工具。安全检查和单独提交交接的要求仍有效。
+
+`tool_call` 预检时，已在助手批次的调用不重复计数，尚未写入的嵌套调用按 ID 去重。状态区分拟调用、结果数和嵌套记录，结果数不证明执行成功。上下文未知时不在结算边界主动续轮。插件不控制宿主自然的下一轮。
 
 - 主入口按模型选择一种结算逻辑。命中策略后不再叠加通用 `PI_AUTO_LOOP`、`PI_AUTO_HANDOFF` 百分比交接或 `PI_ERROR_NUDGE` 错误轻推。计时器、后台任务或已提交交接在等待时不续做；显式收工不再要求报告。未命中的模型保留原有行为。
 - 仍在执行的长任务预警时，`turn_end` 最多追加一次阶段草稿。手动会话（`keepAlive=false`）仅在已有工具结果时附上提示，不主动开启下一轮。主会话可请求单独调用 `session_handoff`，工具提交仅为 `settling`，实际换手须核查交接方审计后显式 `/astra-guard confirmed`。无工具或无权限则人工报告。没有本机证据不宣称换手成功。
-- `agent_before_settle` 在 Auto 主入口仅对 `keepAlive=true` 的主会话、有明确可执行任务证据和预算时有界续做。与通用 loop 开关无关，禁用这类续做可设 `maxAutoContinue: 0`。主 UI 可在当前任务运行中显式标记 `/astra-guard pending`（有未完成工作）、`verify`（缺可执行验证）、`progress`（已获新实质进展）、`waiting`（等待）、`done`（完成）。命令不发请求，不生成任务。集成方也可提供 `custom` 类型、`customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}`，或 `verification: "pending"`。后续必须有更大的非负整数 `progress`，单个工具结果不是进展。完成、取消、拒绝、等待、已有续轮、交接、缺真人反馈或仅计数偏低均不足以要求续做。新 user 消息清掉旧待办依据，不能将扩展注入或来源不明的 user 计作真人验收。
+- `agent_before_settle` 的有界草稿分两类。① **轮次不足提醒（纯计数）**：受控会话有效助手 < 15、工具调用 < 1 等最低线未达且不只是缺 user 发言时，结算边界追加 `pi-astra-guard:continue` 草稿（手动会话 `keepAlive=false` 也会提醒）；不判断任务语义、不要求任务证据；文案提示“手上的活做完了就看看 peer 状态，审计仓库，方便后续任务调度”，最多 `maxAutoContinue` 次，且上次提醒后需有新的工具结果才再次提醒；只缺 user 发言时不提醒，扩展提醒不冒充真人发言；到交接线（`needsHandoff`）时让位给交接。② **任务证据续做**：`keepAlive=true` 的主会话另有 `pi-astra-guard:task` 证据（主 UI `/astra-guard pending`、`verify`、`progress`，或集成方 `custom` 类型 `customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}` 或 `verification: "pending"`）且预算允许时续做；后续必须有更大的非负整数 `progress`，单个工具结果不是进展；取消、拒绝、等待、已有续轮、交接或待处理消息时不续做；新 user 消息清掉旧待办依据。禁用全部续做可设 `maxAutoContinue: 0`。
 - 兼容历史 `pi-astra-guard:continue` 和 `pi-astra-guard:handoff` 草稿。已有续轮提议、同边界任务更新、上下文修复或待处理消息时让出，不覆盖其他扩展的决定。
 - 用户输入启动新一轮时，策略在首条模型请求前把 `steerOnUserInput` 文本作为一条 `deliverAs: "steer"` 的用户消息排进队列（内置文本：“请注意自己的工具调用轮数和上下文长度，以免中断在任务途中”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。只在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达到 `minUserTurns`（默认 2）时注入，达到后不再追加，避免每轮重复；重载后历史注入无法识别来源时按保守方向不再追加。打印模式（`pi -p`）、子代理仅策略入口、handoff 新会话 kickoff、mailbox/hub 空闲 prompt 都走这条路径；会话忙时以 steer/followUp 插进当前 run 的消息不会注入。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
 
@@ -63,11 +65,11 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 |---|---|---|
 | `ENABLE` | `1` | `0` 禁用模型策略，不禁用 Auto |
 | `MODELS` | `gpt-6.3-astra,gpt-6.2-sol` | 逗号分隔，支持尾部 `*` |
-| `MIN_USER_TURNS` / `MIN_ASSISTANT_TURNS` / `MIN_TOOL_CALLS` | `2` / `15` / `1` | 仅本地参考，不触发续做 |
+| `MIN_USER_TURNS` / `MIN_ASSISTANT_TURNS` / `MIN_TOOL_CALLS` | `2` / `15` / `1` | 最低计入线；有效助手/工具不足时按计数提醒（仅缺 user 发言不提醒） |
 | `HANDOFF_ROUNDS` / `HANDOFF_TOOL_CALLS` / `HANDOFF_TOKENS` | `78` / `78` / `180000` | 预警线；过晚则提前留出报告空间 |
-| `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / `100` | 含等号的本地保护线 |
-| `MAX_CONTINUE` | `3` | 任务证据续做上限，`0` 禁用 |
+| `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / `100` | 达到任一值即暂停自动续轮，不作请求准入判断 |
+| `MAX_CONTINUE` | `3` | 轮次提醒与任务证据续做的上限，`0` 禁用 |
 | `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩保护、凭据检查、重复派发拦截、请求工具交接；风险分支仍拒绝摘要 |
 | `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
 
-在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖策略、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。
+在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖本地到线后的 RPC 输入、网关限额后的再次提交、安全拦截、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。

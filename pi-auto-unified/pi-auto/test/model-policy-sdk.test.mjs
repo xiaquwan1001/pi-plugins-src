@@ -61,7 +61,7 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       };
       runtime = await createAgentSessionRuntime(create, { cwd: dir, agentDir: dir, sessionManager: SessionManager.inMemory(dir) });
       const { session } = runtime;
-      await session.bindExtensions({ mode: "tui", onError: e => errors.push(e.event) });
+      await session.bindExtensions({ mode: "rpc", onError: e => errors.push(e.event) });
       await session.prompt("work");
       await session.waitForIdle();
       assert.deepEqual(errors, []);
@@ -74,14 +74,16 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       // The loader reuses its bus across reloads. Never reuse a previous runtime's owner.
       expectedPolicy = "reloaded fixture policy";
       writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({
-        schemaVersion: 1, models: ["fixture/custom"], guidelines: [expectedPolicy], maxAutoContinue: 0,
+        schemaVersion: 1, models: ["fixture/custom"], guidelines: [expectedPolicy], maxAssistantTurns: 2, maxAutoContinue: 3,
       }));
       await session.reload();
-      await session.prompt("verify");
+      // Two assistant turns already reached the local ceiling. The Hub prompt must still reach the provider.
+      await session.prompt("verify", { source: "rpc" });
       await session.waitForIdle();
       assert.deepEqual(errors, []);
       assert.equal(calls.length, 3);
       assert.ok(calls[2].applied);
+      assert.match(JSON.stringify(calls[2].last), /verify/);
       assert.equal(session.sessionManager.getBranch().filter(e => e.type === "custom_message").length, 1);
     } finally {
       await runtime?.dispose();

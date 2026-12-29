@@ -154,11 +154,12 @@ test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
   const c = g.resolveConfig({});
   const short = g.assessSession({ counts: counts({ assistantTurns: 3, validAssistantTurns: 3 }), model: "gpt-6.3-astra", config: c });
   const cont = g.continueInstruction(short, c);
-  assert.match(cont, /短会话续做/);
-  assert.match(cont, /不要机械重复提问/);
+  assert.match(cont, /^【pi-auto 短会话续做】/);
+  assert.match(cont, /peer 状态/);
+  assert.match(cont, /审计仓库/);
   const hand = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
   const hi = g.handoffInstruction(hand);
-  assert.match(hi, /自动交接/);
+  assert.match(hi, /^【pi-auto 自动交接】/);
   assert.match(hi, /单独调用.*session_handoff.*goal, brief, acceptance/);
   assert.doesNotMatch(hi, /HANDOFF\.md|handoff-new/);
   for (const part of ["当前总目标与验收标准", "已完成改动清单", "已运行验证与真实结果", "未完成事项与下一步第一条指令", "关键约束与已排雷结论"]) {

@@ -4,8 +4,8 @@ export type HandoffRoute = "tool" | "manual" | "report";
 // Persisted custom types must still suppress duplicate reminders after upgrade.
 export const HANDOFF_TYPE = "pi-astra-guard:handoff";
 export const CONTINUE_TYPE = "pi-astra-guard:continue";
-export const HANDOFF_MARKER = "【pi-astra-guard 自动交接】";
-export const CONTINUE_MARKER = "【pi-astra-guard 短会话续做】";
+export const HANDOFF_MARKER = "【pi-auto 自动交接】";
+export const CONTINUE_MARKER = "【pi-auto 短会话续做】";
 
 export function formatGuardStatus(a: Assessment, config: ModelPolicy) {
   if (!a?.active) return null;
@@ -24,7 +24,7 @@ export function continueInstruction(a: Assessment, config: ModelPolicy) {
   const c = a.counts;
   return [
     `${CONTINUE_MARKER} 本地统计：有效助手 ${c.validAssistantTurns}/${config.minAssistantTurns} 轮，工具调用 ${c.toolCalls}/${config.minToolCalls} 次。此为插件提醒，不是用户发言。`,
-    "只在原任务仍有未完成的改动、测试或验证时继续；遵守原有只读和权限边界。若已完成、被阻塞或需要用户决策，直接报告并停止。不要机械重复提问、复述或空转凑轮数。",
+    "手上的活做完了就看看 peer 状态，审计仓库，方便后续任务调度。",
   ].join("\n");
 }
 

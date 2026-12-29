@@ -115,9 +115,34 @@ function createHost(opts = {}) {
 }
 
 const evidence = (fields = {}) => ({ type: "custom", customType: "pi-astra-guard:task", data: { state: "active", remaining: true, progress: 1, ...fields } });
+const fullTurns = () => manyTurns(15, { userCount: 2, toolsEach: 1 });
+
+test("短会话只按轮次计数提醒：无任务证据也提醒，进度与上限生效，只缺 user 不提醒", async (t) => {
+  const host = createHost({ entries: manyTurns(13, { userCount: 2, toolsEach: 1 }), config: { maxAutoContinue: 2 } });
+  t.after(host.cleanup);
+  const settle = async (data) => (await host.emit("agent_before_settle", data))[0];
+  const draft = await settle();
+  assert.ok(draft);
+  assert.equal(draft.continue, true);
+  assert.equal(draft.entries.at(-1).customType, CONTINUE_TYPE);
+  assert.match(draft.entries.at(-1).content, /peer 状态/);
+  assert.match(draft.entries.at(-1).content, /审计仓库/);
+  // 上次提醒后没有新的工具结果，不重复催。
+  assert.equal(await settle(), undefined);
+  host.state.entries.push({ type: "message", message: { role: "toolResult" } });
+  assert.equal((await settle()).entries.at(-1).customType, CONTINUE_TYPE);
+  host.state.entries.push({ type: "message", message: { role: "toolResult" } });
+  assert.equal(await settle(), undefined);
+  // 只缺 user 发言：扩展提醒不能冒充真人反馈。
+  host.setEntries(manyTurns(15, { userCount: 1, toolsEach: 1 }));
+  assert.equal(await settle(), undefined);
+  // 轮次达标后也不再提醒。
+  host.setEntries(fullTurns());
+  assert.equal(await settle(), undefined);
+});
 
 test("真实未完证据、进展和预算缺一不可；单次工具结果不续", async (t) => {
-  const host = createHost({ entries: manyTurns(2, { userCount: 1, toolsEach: 1 }), config: { maxAutoContinue: 2 } });
+  const host = createHost({ entries: fullTurns(), config: { maxAutoContinue: 2 } });
   t.after(host.cleanup);
   const settle = async (data) => (await host.emit("agent_before_settle", data))[0];
   assert.equal(await settle(), undefined);
@@ -155,7 +180,7 @@ test("非受控模型：短会话不注入、压缩不拦、脱敏不触发", as
     const section = await host.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
     assert.deepEqual(section, [undefined]);
     await host.emit("session_start");
-    assert.equal(host.calls.status["pi-astra-guard"], undefined);
+    assert.equal(host.calls.status["pi-auto:model-policy"], undefined);
   } finally {
     host.cleanup();
   }
@@ -165,10 +190,10 @@ test("底栏状态由本包管理：受控模型在 turn_end 刷 astra 轮/工/�
   const host = createHost({ entries: manyTurns(20, { userCount: 2, toolsEach: 1 }) });
   try {
     await host.emit("turn_end");
-    assert.equal(host.calls.status["pi-astra-guard"], "astra 轮 20/100 工 20/100 用 2");
+    assert.equal(host.calls.status["pi-auto:model-policy"], "astra 轮 20/100 工 20/100 用 2");
     host.setEntries(manyTurns(78, { userCount: 2, toolsEach: 1 }));
     await host.emit("turn_end");
-    assert.match(host.calls.status["pi-astra-guard"], /^astra 轮 78\/100 工 78\/100 用 2 ⚠$/);
+    assert.match(host.calls.status["pi-auto:model-policy"], /^astra 轮 78\/100 工 78\/100 用 2 ⚠$/);
   } finally {
     host.cleanup();
   }
@@ -184,9 +209,9 @@ test("gpt-6.2-sol 同样纳入守卫（压缩取消 + system 小节 + 状态命�
     assert.deepEqual(compact, [{ cancel: true }]);
     const event = { systemPromptOptions: { sections: {} } };
     await host.emit("before_agent_start", event);
-    assert.match(event.systemPromptOptions.sections.astra_guard, /训练端点/);
+    assert.match(event.systemPromptOptions.sections.pi_auto_model_policy, /训练端点会话规则（pi-auto）/);
     await host.regs.commands["astra-guard"].handler("", host.ctx);
-    assert.ok(host.calls.notify.some((n) => /pi-astra-guard 状态/.test(n.message)));
+    assert.ok(host.calls.notify.some((n) => /^pi-auto 状态/.test(n.message)));
   } finally {
     host.cleanup();
   }
@@ -195,7 +220,7 @@ test("gpt-6.2-sol 同样纳入守卫（压缩取消 + system 小节 + 状态命�
 test("183068 tokens：引用旧提示不抑制交接，TUI / RPC 请求一次工具，不写共享文件或双派发", async (t) => {
   for (const mode of ["tui", "rpc"]) {
     const host = createHost({ mode, tokens: 183068, entries: [
-      userMsg("抓到一个真实bug：" + HANDOFF_MARKER), ...manyTurns(44, { userCount: 1, toolsEach: 1 }), assistantMsg(), evidence(),
+      userMsg("抓到一个真实bug：【pi-astra-guard 自动交接】"), ...manyTurns(44, { userCount: 1, toolsEach: 1 }), assistantMsg(), evidence(),
     ] });
     t.after(host.cleanup);
     const prior = { type: "custom", customType: "previous" };
@@ -203,6 +228,7 @@ test("183068 tokens：引用旧提示不抑制交接，TUI / RPC 请求一次工
     assert.equal(draft.entries[0], prior);
     const msg = draft.entries[1];
     assert.equal(msg.customType, HANDOFF_TYPE);
+    assert.ok(msg.content.startsWith(HANDOFF_MARKER));
     assert.equal(draft.continue, true);
     assert.match(msg.content, /助手 45 轮 .*工具调用 44 次 .*user 消息 2 条 .*183068/);
     assert.match(msg.content, /单独调用.*session_handoff/);
@@ -228,7 +254,7 @@ test("手动路径、子会话和短会话提前交接互不干扰", async (t) =
     assert.equal(host.calls.ack, "pi-astra-guard");
     await host.emit("before_agent_start", { systemPromptOptions: section });
     const [draft] = await host.emit("turn_end");
-    const text = draft.entries[0].content + section.sections.astra_guard;
+    const text = draft.entries[0].content + section.sections.pi_auto_model_policy;
     assert.doesNotMatch(text, /session_handoff/);
     if (opts.mode) {
       assert.doesNotMatch(text, /HANDOFF\.md/);
@@ -269,7 +295,7 @@ test("model_select：受控模型历史后切走会被切回；无历史不拦",
 });
 
 
-test("重复子任务派发被拦；超过 100 次工具调用保护线被拦", async () => {
+test("重复子任务派发被拦；超过 100 次仍放行普通工具，交接仍须单独提交", async () => {
   const host = createHost({ entries: [userMsg("q"), assistantMsg({ model: "gpt-6.3-astra" })] });
   try {
     const [first] = await host.emit("tool_call", { toolName: "subagent", input: { task: "Fix Bug X" } });
@@ -282,9 +308,10 @@ test("重复子任务派发被拦；超过 100 次工具调用保护线被拦", 
 
     host.setEntries([userMsg("q"), assistantMsg({ model: "gpt-6.3-astra", tools: 101 })]);
     const [capped] = await host.emit("tool_call", { toolName: "read", input: { path: "a" } });
-    assert.equal(capped.block, true);
-    assert.match(capped.reason, /100 次调用上限/);
-    assert.equal((await host.emit("tool_call", { toolName: "session_handoff" }))[0].block, true);
+    assert.equal(capped, undefined);
+    const [batch] = await host.emit("tool_call", { toolName: "session_handoff" });
+    assert.ok(batch.block);
+    assert.match(batch.reason, /^pi-auto：交接只能由主会话单独提交/);
   } finally {
     host.cleanup();
   }
@@ -411,21 +438,85 @@ test("子任务三类证据独立，在途等待，失败不重派，已完成�
   assert.ok(!h.calls.sent.length);
 });
 
-test("并行工具按本轮已写入批次计一次；嵌套调用预留，等号全拦；无预算不再申请汇报", async (t) => {
+test("并行、嵌套调用均放行，按 ID 去重后仅在结算时检查自动续轮上限", async (t) => {
   for (const n of [98, 99, 100, 101]) {
     const { h } = fake(t, { entries: [userMsg("work"), assistantMsg({ tools: n })] });
     for (const toolCallId of ["tc0", "tc1"]) {
-      const gate = await one(h, "tool_call", { toolName: "read", toolCallId, input: {} });
-      assert.ok(Boolean(gate?.block) === (n >= 100));
+      assert.equal(await one(h, "tool_call", { toolName: "read", toolCallId, input: {} }), undefined);
     }
-    const nested = await one(h, "tool_call", { toolName: "read", toolCallId: "tc0/1", parentToolCallId: "tc0", input: {} });
-    assert.ok(Boolean(nested?.block) === (n >= 99));
-    if (n >= 100) assert.ok(!await one(h, "turn_end"));
+    const nested = { toolName: "read", toolCallId: "tc0/1", parentToolCallId: "tc0", input: {} };
+    assert.equal(await one(h, "tool_call", nested), undefined);
+    assert.equal(await one(h, "tool_call", nested), undefined);
+    assert.equal(Boolean((await one(h, "turn_end"))?.continue), n + 1 < 100);
   }
-  for (const opts of [{ entries: manyTurns(100, { toolsEach: 1 }) }, { entries: [userMsg("work"), evidence()], tokens: 250000 }]) {
-    const { h } = fake(t, opts);
-    assert.ok(!await one(h, "turn_end") && !await one(h, "agent_before_settle"));
-    assert.ok((await one(h, "input", { text: "work" }))?.action === "handled");
+});
+
+test("本地助手、工具、上下文到线只停自动续轮，不拒绝 Hub RPC、TUI、流式输入、工具或请求", async (t) => {
+  for (const [mode, source] of [["rpc", "rpc"], ["tui", "interactive"], ["rpc", "extension"]]) {
+    for (const opts of [
+      { entries: [...manyTurns(100), evidence()] },
+      { entries: [userMsg("work"), assistantMsg({ tools: 100 }), evidence()] },
+      { entries: [userMsg("work"), assistantMsg(), evidence()], tokens: 250000 },
+      { entries: [userMsg("work"), assistantMsg(), evidence()], tokens: 250001 },
+    ]) {
+      const { h, marker } = fake(t, { mode, ...opts, config: { minUserTurns: 5 } });
+      for (const streamingBehavior of [undefined, "steer", "followUp"]) {
+        assert.equal(await one(h, "input", { source, streamingBehavior, text: "verify" }), undefined);
+      }
+      await one(h, "before_agent_start", beforeStart());
+      const messages = [userMsg("verify").message];
+      for (const hook of ["context", "context_with_system"]) assert.equal(await one(h, hook, { messages }), undefined);
+      assert.equal(await one(h, "before_provider_request", { payload: { messages } }), undefined);
+      assert.equal(await one(h, "tool_call", { toolName: "read", input: {} }), undefined);
+      assert.equal(await one(h, "turn_end"), undefined);
+      assert.equal(await one(h, "agent_before_settle"), undefined);
+      assert.deepEqual(h.calls.sent, []);
+      assert.deepEqual(h.calls.notify, []);
+      assert.equal(h.calls.aborts, undefined);
+      assert.equal(h.calls.editor, undefined);
+      assert.match(await status(h), /暂停自动续轮.*网关/);
+      assert.equal((await one(h, "input", { source, text: marker })).action, "handled");
+      assert.ok((await one(h, "tool_call", { toolName: "read", input: { path: marker } })).block);
+    }
+  }
+});
+
+test("网关限额结束本轮，不重放、不锁下一条 RPC；安全拒绝仍锁定分支", async (t) => {
+  for (const cause of ["context_limit", "conversation_limit", "credential_risk", "unsupported_modality", "content_refusal"]) {
+    const { h } = fake(t, { mode: "rpc", entries: [userMsg("task"), evidence()] });
+    const message = { ...assistantMsg({ stopReason: "error" }).message, errorMessage: cause };
+    await h.emit("before_provider_request", { payload: {} });
+    await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": cause } });
+    await h.emit("message_end", { message });
+    h.state.entries.push({ type: "message", message });
+    assert.equal(await one(h, "turn_end", { outcome: "error", message }), undefined);
+    assert.equal(await one(h, "agent_before_settle"), undefined);
+    await h.emit("agent_settled");
+    assert.deepEqual(h.calls.sent, []);
+    const next = await one(h, "input", { source: "rpc", text: "verify" });
+    if (!cause.endsWith("_limit")) {
+      assert.equal(next?.action, "handled");
+      assert.match(await status(h), /状态 · blocked/);
+      continue;
+    }
+    assert.equal(next, undefined);
+    assert.match(h.calls.notify.at(-1).message, /^pi-auto 提供方.*限额/);
+    assert.match(await status(h), /状态 · interrupted/);
+    assert.doesNotMatch(JSON.stringify(h.calls.notify), /撤销|凭据|pi-astra-guard/);
+    await one(h, "before_agent_start", beforeStart());
+    await h.emit("turn_start");
+    h.state.entries.push(userMsg("verify"));
+    await h.emit("before_provider_request", { payload: {} });
+    assert.equal(h.calls.aborts, undefined);
+    assert.match(await status(h), /状态 · active/);
+    assert.equal(await one(h, "tool_call", { toolName: "read", input: {} }), undefined);
+  }
+});
+
+test("历史交接、续做草稿仍按原协议防重，不依赖展示名", async (t) => {
+  for (const customType of ["pi-astra-guard:continue", "pi-astra-guard:handoff"]) {
+    const { h } = fake(t, { entries: [userMsg("task"), { type: "custom_message", customType }, assistantMsg()] });
+    assert.equal(await one(h, "agent_before_settle"), undefined);
   }
 });
 
@@ -645,10 +736,10 @@ test("可选必载入口从指定包目录解析，不依赖全局安装", async
 
 test("等待、完成、取消、未知预算、已有待处理消息和禁续轮均不申请请求", async (t) => {
   for (const fields of [{ waiting: true }, { state: "completed" }, { state: "interrupted" }, { state: "blocked" }, { state: "handed-off" }, { remaining: false }]) {
-    const { h } = fake(t, { entries: [userMsg("task"), assistantMsg(), evidence(fields)] });
+    const { h } = fake(t, { entries: [...fullTurns(), evidence(fields)] });
     assert.ok(!await one(h, "agent_before_settle"));
   }
-  const task = [userMsg("task"), assistantMsg(), evidence({ verification: "pending", remaining: false })];
+  const task = [...fullTurns(), evidence({ verification: "pending", remaining: false })];
   const { h } = fake(t, { entries: task });
   h.state.tokens = null;
   assert.ok(!await one(h, "agent_before_settle"));

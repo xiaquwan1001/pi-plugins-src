@@ -131,8 +131,10 @@ export async function beforeSettle(
 		// A refusal, no evidence, or an exhausted budget must not fall through to another owner.
 		if (policy?.ownsBoundary(ctx.model)) {
 			rt.cancelNudge("model-policy");
-			const draft = now.keepAlive ? policy.beforeSettle(event, ctx) : undefined;
-			const rounds = now.keepAlive && event.outcome === "completed" ? now.rounds + 1 : now.rounds;
+			// 手动会话（keepAlive=false）也交给策略：策略只在被动边界决定短会话计数提醒，
+			// 不给交接/任务证据续轮；其余静默路径与原来一样不续轮。
+			const draft = policy.beforeSettle(event, ctx);
+			const rounds = (now.keepAlive || draft?.continue) && event.outcome === "completed" ? now.rounds + 1 : now.rounds;
 			rt.touch(ctx, { phase: draft?.continue ? "continue" : "idle-wait", rounds });
 			if (draft?.continue) audit({ kind: "continue", reason: "model-policy", cwd: now.cwd, round: rounds });
 			return draft;

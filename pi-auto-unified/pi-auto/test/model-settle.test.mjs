@@ -7,12 +7,14 @@ import { TASK } from "../src/units/session/branch.ts";
 
 const model = { id: "gpt-6.3-astra", provider: "offline" };
 const assistant = () => ({ type: "message", message: { role: "assistant", model: model.id, stopReason: "stop", content: [] } });
+const assistantWithTool = () => ({ type: "message", message: { role: "assistant", model: model.id, stopReason: "stop", content: [{ type: "toolCall", id: "t", name: "bash", arguments: {} }] } });
+const userTurn = (text = "work") => ({ type: "message", message: { role: "user", content: text } });
 const task = (progress = 1) => ({ type: "custom", customType: TASK, data: { state: "active", remaining: true, progress } });
 
 async function setup(t, options = {}) {
   const h = createHost({ loop: "on", handoff: "auto", provider: {}, errorNudge: "always", ...options });
   t.after(h.cleanup);
-  const branch = [{ type: "message", message: { role: "user", content: "work" } }, assistant()];
+  const branch = [userTurn("work"), userTurn("more"), ...Array.from({ length: 15 }, assistantWithTool)];
   h.ctx.model = model;
   h.ctx.sessionManager.getBranch = () => branch;
   h.setPercent(10);
@@ -114,6 +116,14 @@ test("manual session cannot be restarted at turn_end by a threshold alone with p
   assert.deepEqual(drafts(warning), [HANDOFF_TYPE]);
   assert.ok(warning.every(r => !r?.continue));
   assert.deepEqual(h.sent, []);
+});
+
+test("manual short session gets the round-count reminder without task evidence", async t => {
+  const { h, branch } = await setup(t, { on: false });
+  branch.splice(0, branch.length, userTurn("work"), assistant());
+  const [result] = await h.settle();
+  assert.equal(result.continue, true);
+  assert.deepEqual(drafts([result]), [CONTINUE_TYPE]);
 });
 
 test("model warning wins over percentage handoff once; at hard cap neither fallback fires", async t => {
