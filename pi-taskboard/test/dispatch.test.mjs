@@ -6,16 +6,17 @@ import { DatabaseSync } from "node:sqlite";
 
 import taskboardExtension from "../extensions/pi-taskboard.ts";
 import { cli, tempBoard } from "./helpers.mjs";
+import { main } from "../src/cli.mjs";
+import { inspectContent } from "pi-auto-core/model-policy";
 import {
 	brief,
-	claimTask,
-	completeTask,
 	createTask,
 	dispatchTasks,
 	listResources,
 	listTasks,
 	progressTask,
 	reapExpired,
+	reopenTask,
 	setBoardConfig,
 	showTask,
 	claimTask as coreClaim,
@@ -25,6 +26,32 @@ function ctx(t) {
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	return g;
+}
+
+function checkWorkerBrief(g, entry, ...outputs) {
+	const db = new DatabaseSync(path.join(g.env.PI_TASKBOARD_STATE, "board.db"), { readOnly: true });
+	const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(entry.taskId);
+	db.close();
+	const body = fs.readFileSync(entry.brief_path, "utf8");
+	assert.ok(lease.token && !JSON.stringify([entry, body, outputs]).includes(lease.token));
+	assert.equal(inspectContent({ task: body }).decision.category, null);
+	assert.doesNotMatch(body, /token=|--token|claim|--wait/);
+	const refs = [...body.matchAll(/--worker (\S+)/g)].map(m => m[1]);
+	assert.equal(refs.length, 5);
+	assert.equal(new Set(refs).size, 1);
+	assert.match(refs[0], /^a\d+-[0-9a-f]{24}$/);
+	return { ref: refs[0], body, fence: lease.token };
+}
+
+function childEnv(g, runId) {
+	return { ...g.env, PI_SUBAGENT_CHILD: "1", PI_SESSION_ID: "child-session",
+		PI_SESSION_FILE: path.join(g.dir, runId, "run-0", "session.jsonl") };
+}
+
+async function worker(env, now, action, id, ref, ...args) {
+	const result = await main([action, id, "--worker", ref, ...args, "--json"], { env, now });
+	assert.equal(result.stderr, "");
+	return JSON.parse(result.stdout);
 }
 
 function fakeSpawn(handler) {
@@ -172,7 +199,7 @@ test("dispatch dry-run plans without reservation, brief write or spawn", async (
 	assert.equal(fs.existsSync(path.join(g.env.PI_TASKBOARD_STATE, "briefs")), false);
 });
 
-test("dispatch success: single subagent call, brief contains token without claim/--wait, doing lease/progress renewal", async (t) => {
+test("dispatch success: subagent receives a public generation, bound CLI renews and finishes", async (t) => {
 	const g = ctx(t);
 	const now = 10_000;
 	const task = createTask(
@@ -189,9 +216,8 @@ test("dispatch success: single subagent call, brief contains token without claim
 	assert.equal(args.label, task.id);
 	assert.equal(args.cwd, task.cwd);
 	assert.equal(args.async, true);
-	assert.ok(args.task.includes("token="), "prompt contains fencing token");
-	assert.equal(args.task.includes("claim"), false, "worker prompt must not mention claim");
-	assert.equal(args.task.includes("--wait"), false, "worker prompt must not mention --wait");
+	assert.equal(args.context, "fresh");
+	assert.equal(inspectContent(args).decision.category, null);
 	assert.equal(res.dispatched[0].runId, "run-abc");
 	assert.equal(res.dispatched[0].attempt, 1);
 
@@ -204,27 +230,108 @@ test("dispatch success: single subagent call, brief contains token without claim
 	assert.equal(shown.dispatch.dispatch_state, "spawned");
 	assert.equal(shown.dispatch.token, undefined);
 	assert.equal(shown.lease.token, undefined, "show lease must not leak token");
-	const briefPath = shown.dispatch.brief_path;
-	assert.ok(fs.existsSync(briefPath), "brief file written");
-	const briefText = fs.readFileSync(briefPath, "utf8");
-	assert.ok(briefText.includes("token="));
-	assert.equal(briefText.includes("claim"), false);
-	assert.equal(briefText.includes("--wait"), false);
-
-	// worker uses dispatched token from its brief directly (no claim); progress/note renew lease; old token rejected
-	const token = /token=([0-9a-f]+)/.exec(args.task)[1];
+	const { ref, body, fence } = checkWorkerBrief(g, res.dispatched[0], spawn.calls, res, shown);
+	assert.equal(body, args.task);
+	const env = childEnv(g, "run-abc");
 	const before = shown.lease.expires_at;
-	const prog = progressTask(task.id, token, { percent: 50, note: "half" }, { env: g.env, now: now + 1000 });
+	const prog = await worker(env, now + 1000, "progress", task.id, ref, "--percent", "50", "--note", "half");
 	assert.equal(prog.ok, true, JSON.stringify(prog));
 	const afterProg = showTask(task.id, { env: g.env, now: now + 1000 }).task;
 	assert.equal(afterProg.lease.heartbeat_at, new Date(now + 1000).toISOString());
 	assert.ok(Date.parse(afterProg.lease.expires_at) > Date.parse(before));
-	const note = progressTask(task.id, token, { note: "still running" }, { env: g.env, now: now + 2000 });
+	const note = await worker(env, now + 2000, "note", task.id, ref, "still running");
 	assert.equal(note.ok, true);
-	assert.equal(progressTask(task.id, "wrong-token", { percent: 80 }, { env: g.env, now: now + 2000 }).reason, "invalid-token");
-	const done = completeTask(task.id, token, { gate: "pass", summary: "ok", evidence: ["tests"] }, { env: g.env, now: now + 3000 });
+	assert.equal(progressTask(task.id, ref, { percent: 80 }, { env, now: now + 2000 }).reason, "invalid-token");
+	const done = await worker(env, now + 3000, "done", task.id, ref, "--gate", "pass", "--summary", "ok", "--evidence", "tests");
 	assert.equal(done.ok, true);
 	assert.equal(done.task.state, "done");
+	assert.ok(!JSON.stringify([prog, note, done]).includes(fence));
+});
+
+test("worker binding: no cross-task, identity override, stale generation or manual takeover", async t => {
+	const g = ctx(t);
+	const now = 20_000;
+	const opts = { env: g.env, now };
+	const make = title => createTask({ title, cwd: g.cwd }, opts).task.id;
+	const id = make("first");
+	const other = make("second");
+	const spawn = fakeSpawn((_name, _args, n) => ({ details: { runId: `child-${n}` } }));
+	const run = () => dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { ...opts, executeTool: spawn.fn });
+	const res = await run();
+	const [first, second] = res.dispatched;
+	const { ref, fence } = checkWorkerBrief(g, first, spawn.calls, res);
+	const env = childEnv(g, first.runId);
+	const beat = (caller, task, key, ...extra) => worker(caller, now, "heartbeat", task, key, ...extra);
+	for (const caller of [g.env, childEnv(g, second.runId), { ...env, PI_SUBAGENT_CHILD: "0" }, { ...env, PI_SESSION_FILE: "" }]) {
+		assert.equal((await beat(caller, id, ref)).reason, "invalid-token");
+	}
+	assert.equal((await beat(childEnv(g, second.runId), other, ref)).reason, "invalid-token");
+	for (const bad of [ref.replace(/^a1/, "a2"), "../board.db", "", fence]) {
+		const denied = await beat(env, id, bad);
+		assert.equal(denied.reason, "invalid-token");
+		assert.ok(!JSON.stringify(denied).includes(fence));
+	}
+	for (const extra of [["--force"], ["--token", "wrong"], ["--session-id", "other"], ["--session-file", "/tmp/not-used"], ["--owner", "other"], ["--pid", "1"]]) {
+		assert.equal((await worker(env, now, "fail", id, ref, ...extra)).reason, "invalid-worker");
+	}
+	assert.equal((await worker(env, now, "release", id, ref)).reason, "invalid-worker");
+	assert.equal((await beat(env, id, ref)).ok, true);
+	assert.equal(reopenTask(id, "retry", { ...opts, force: true }).ok, true);
+	const [fresh] = (await run()).dispatched;
+	assert.equal(fresh.attempt, first.attempt);
+	assert.notEqual(fresh.brief_path, first.brief_path);
+	const next = checkWorkerBrief(g, fresh, spawn.calls);
+	const current = childEnv(g, fresh.runId);
+	assert.equal((await beat(current, id, ref)).reason, "invalid-token"); // even with the new run
+	assert.equal((await beat(env, id, next.ref)).reason, "invalid-token"); // even with the new public ref
+	assert.equal(progressTask(id, fence, {}, opts).reason, "invalid-token");
+	assert.equal((await beat(current, id, next.ref)).ok, true);
+	const manual = coreClaim({ id, force: true }, opts);
+	assert.equal(manual.ok, true);
+	assert.equal((await beat(current, id, next.ref)).reason, "invalid-token");
+	assert.equal(progressTask(id, manual.token, { percent: 30 }, opts).ok, true);
+});
+
+test("worker binding: a live run still requires matching DB fences and an unexpired doing lease", async t => {
+	const g = ctx(t);
+	const now = 90_000;
+	const opts = { env: g.env, now };
+	const id = createTask({ title: "fence", cwd: g.cwd }, opts).task.id;
+	const [entry] = (await dispatchTasks({ cwd: g.cwd, transport: "subagent", ttl: "1s" }, { ...opts, executeTool: fakeSpawn().fn })).dispatched;
+	const { ref, fence } = checkWorkerBrief(g, entry);
+	const env = childEnv(g, entry.runId);
+	const fail = at => worker(env, at, "fail", id, ref, "--error", "fixture");
+	const db = new DatabaseSync(path.join(g.env.PI_TASKBOARD_STATE, "board.db"));
+	try {
+		db.prepare("UPDATE tasks SET last_token = ? WHERE id = ?").run("wrong", id);
+		assert.equal((await fail(now)).reason, "invalid-token");
+		db.prepare("UPDATE tasks SET last_token = ? WHERE id = ?").run(fence, id);
+		db.prepare("UPDATE leases SET attempt = 2 WHERE task_id = ?").run(id);
+		assert.equal((await fail(now)).reason, "invalid-token");
+		db.prepare("UPDATE leases SET attempt = 1 WHERE task_id = ?").run(id);
+	} finally {
+		db.close();
+	}
+	assert.equal((await fail(now + 1000)).ok, false);
+	assert.equal(reapExpired({ ...opts, now: now + 1000 }).reaped.length, 1);
+	assert.equal((await fail(now + 1001)).ok, false);
+	const [retry] = (await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { ...opts, now: now + 2000, executeTool: fakeSpawn().fn })).dispatched;
+	const next = checkWorkerBrief(g, retry);
+	const failed = await worker(childEnv(g, retry.runId), now + 2001, "fail", id, next.ref, "--error", "fixture");
+	assert.equal(failed.task.state, "failed");
+	assert.ok(!JSON.stringify(failed).includes(next.fence));
+});
+
+test("unidentified subagent remains reserved and cannot write via the brief", async t => {
+	const g = ctx(t);
+	const opts = { env: g.env, now: 8000 };
+	const id = createTask({ title: "no run", cwd: g.cwd }, opts).task.id;
+	const spawn = fakeSpawn({ content: [{ type: "text", text: "accepted" }] });
+	const result = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { ...opts, executeTool: spawn.fn });
+	assert.equal(result.queued[0].reason, "spawn-unknown");
+	const ref = /--worker (\S+)/.exec(spawn.calls[0].args.task)[1];
+	assert.equal((await worker(childEnv(g, "missing"), opts.now, "heartbeat", id, ref)).ok, false);
+	assert.equal(showTask(id, opts).task.state, "reserved");
 });
 
 test("dispatch spawn failure branches: non-retryable failed, retryable cooldown, max_attempts terminal, unknown reserved until TTL", async (t) => {
@@ -452,6 +559,12 @@ process.exit(cfg.exit ?? (cfg.out.ok ? 0 : 3));
 	assert.equal(shown.json.task.lease.token, undefined);
 	const callArgs = fs.readFileSync(logFile, "utf8").trim().split("\n").pop();
 	assert.match(callArgs, /--kickoff-file/);
+	const { ref, fence } = checkWorkerBrief(g, ok.json.dispatched[0], callArgs, shown, ok);
+	const block = ["block", created.json.task.id, "--worker", ref, "--needs", "review", "--json"];
+	assert.equal(cli({ ...g.env, PI_SESSION_ID: "other" }, block).code, 3);
+	const result = cli({ ...g.env, PI_SESSION_ID: "peer-1" }, block);
+	assert.equal(result.json.task.state, "blocked");
+	assert.ok(!JSON.stringify(result).includes(fence));
 
 	const g2 = ctx(t);
 	g2.env.PI_TASKBOARD_PEER_AGENT_BIN = fake;
@@ -494,10 +607,11 @@ test("read models: show dispatch fields, list --dispatchable queue_reason/constr
 });
 
 
-test("headless transport: detached local pi worker gets env token, brief @file, log_path and worker pid for reap", async (t) => {
+test("headless transport: local Pi worker gets no raw fence, uses bound bash, reaped by pid", async (t) => {
 	const g = ctx(t);
 	const now = 70_000;
 	g.env.PI_SESSION_ID = "parent-session-must-not-leak";
+	g.env.PI_TASKBOARD_TOKEN = "legacy";
 	const fake = writeFakePi(g, 0);
 	const task = createTask({ title: "headless work", cwd: g.cwd, locks: ["hl:lock"], acceptance: "ok" }, { env: g.env, now }).task;
 	const res = await dispatchTasks({ cwd: g.cwd, transport: "headless" }, { env: g.env, now, host: "h" });
@@ -533,10 +647,15 @@ test("headless transport: detached local pi worker gets env token, brief @file, 
 	assert.ok(rec.argv.includes("--session-id"));
 	assert.equal(rec.argv[rec.argv.indexOf("--session-id") + 1], entry.runId);
 	assert.ok(rec.argv.includes(`@${briefPath}`), "brief injected via @file");
-	const briefText = fs.readFileSync(briefPath, "utf8");
-	const token = /token=([0-9a-f]+)/.exec(briefText)[1];
-	assert.equal(rec.env.PI_TASKBOARD_TOKEN, token);
-	assert.equal(briefText.includes("claim"), false);
+	const { ref, fence } = checkWorkerBrief(g, entry, rec, shown, res);
+	assert.equal(rec.env.PI_TASKBOARD_TOKEN, null);
+	const env = { ...g.env, ...rec.env, PI_SESSION_ID: entry.runId };
+	for (const field of ["PI_SESSION_ID", "PI_TASKBOARD_RUN_ID", "PI_TASKBOARD_TASK_ID", "PI_TASKBOARD_ATTEMPT", "PI_TASKBOARD_WORKER"]) {
+		assert.equal((await worker({ ...env, [field]: "wrong" }, now, "heartbeat", task.id, ref)).ok, false);
+	}
+	const beat = await worker(env, now, "heartbeat", task.id, ref);
+	assert.equal(beat.ok, true);
+	assert.ok(!JSON.stringify(beat).includes(fence));
 
 	// worker process exits without done -> pid-gone reap retries (lock released, old token fenced)
 	await new Promise((r) => setTimeout(r, 150));
@@ -549,7 +668,8 @@ test("headless transport: detached local pi worker gets env token, brief @file, 
 	assert.equal(after.state, "todo");
 	assert.equal(after.lease, undefined);
 	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "hl:lock")?.holders.length ?? 0, 0);
-	assert.equal(progressTask(task.id, token, { percent: 10 }, { env: g.env, now: now + 10_000 }).reason, "invalid-token");
+	assert.equal((await worker(env, now + 10_000, "heartbeat", task.id, ref)).reason, "invalid-token");
+	assert.equal(progressTask(task.id, fence, { percent: 10 }, { env: g.env, now: now + 10_000 }).reason, "invalid-token");
 });
 
 test("auto transport prefers headless without executeTool; explicit headless rejects missing pi before reservation", async (t) => {

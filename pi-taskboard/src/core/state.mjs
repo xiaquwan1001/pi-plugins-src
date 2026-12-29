@@ -10,6 +10,7 @@ import { inputError, stateError } from "../errors.mjs";
 import { parseNotifyInput } from "../mailbox.mjs";
 import { nextMarkerDir, realCwd } from "../paths.mjs";
 import { reportForTask } from "./report.mjs";
+import { WorkerBinding } from "./worker-binding.mjs";
 
 export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
 export const TERMINAL = new Set(["done", "failed", "cancelled"]);
@@ -423,7 +424,10 @@ export function requireLease(db, task, token) {
 		return { error: stateError("member-required", `task ${task.id} has member slots; pass --member <id>`) };
 	}
 	const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id);
-	if (!lease || !token || lease.token !== token) {
+	// Only a bound worker may use the task's local fence. The live lease must
+	// still agree with both that fence and the task attempt.
+	const proof = token instanceof WorkerBinding ? (token.matches(task, lease) ? task.last_token : null) : token;
+	if (!lease || !proof || lease.token !== proof) {
 		return { error: stateError("invalid-token", `invalid or stale token for task ${task.id}`) };
 	}
 	if (task.state !== "doing") return { error: stateError("invalid-state", `task ${task.id} is ${task.state}, not doing`) };

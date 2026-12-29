@@ -9,7 +9,8 @@ import { agentDir, procStart } from "pi-plugin-kit";
 
 import { openDb } from "../db.mjs";
 import { inputError } from "../errors.mjs";
-import { briefsDir, logsDir } from "../paths.mjs";
+import { logsDir } from "../paths.mjs";
+import { newWorkerRef, workerBriefPath } from "./worker-binding.mjs";
 import { boardAutoDispatch } from "./board.mjs";
 import { checkTaskConstraints } from "./constraints.mjs";
 import { reapExpired } from "./reap.mjs";
@@ -126,7 +127,7 @@ function makeWorkerSessionId(taskId, attempt) {
 }
 
 /** 本地独立 pi 进程（`pi -p` detached）：不依赖 pi-subagents / hub；brief 通过 @文件 注入，日志落 <stateRoot>/logs。 */
-async function spawnHeadless({ task, briefPath, attempt, token, env, bin }) {
+async function spawnHeadless({ task, briefPath, attempt, env, bin }) {
 	const resolved = bin ?? resolveHeadlessBin(env);
 	if (!resolved) {
 		return { kind: "failure", retryable: false, reasonCode: "pi-missing", message: "pi binary not found (set PI_TASKBOARD_PI_BIN)" };
@@ -150,14 +151,13 @@ async function spawnHeadless({ task, briefPath, attempt, token, env, bin }) {
 	}
 	const workerEnv = { ...env };
 	// 子进程必须是新会话：清掉当前会话标识，避免继承父会话/子代理壳。
-	for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_PARENT_SESSION", "PI_SUBAGENT_DEPTH"]) {
+	for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_PARENT_SESSION", "PI_SUBAGENT_DEPTH", "PI_TASKBOARD_TOKEN"]) {
 		delete workerEnv[key];
 	}
 	Object.assign(workerEnv, {
 		PI_TASKBOARD_WORKER: "1",
 		PI_TASKBOARD_TASK_ID: task.id,
 		PI_TASKBOARD_ATTEMPT: String(attempt),
-		PI_TASKBOARD_TOKEN: token,
 		PI_TASKBOARD_RUN_ID: sessionId,
 		...(task.board ? { PI_TASKBOARD_BOARD: task.board } : {}),
 	});
@@ -285,11 +285,12 @@ export async function autoDispatchAfterWrite(input = {}, opts = {}) {
 	}
 }
 
-/** Worker brief 正文：包含 task/attempt/token；不出现手动领取或等待类指令。 */
-export function buildWorkerBrief(task, { attempt, token }) {
+/** All transports share this model-visible brief. Only pass a public dispatch generation. */
+export function buildWorkerBrief(task, { attempt, workerRef }) {
 	const cliPath = path.resolve(import.meta.dirname, "../../bin/taskboard.mjs");
+	const worker = `${task.id} --worker ${workerRef}`;
 	const lines = [
-		`【pi:taskboard:task】 id=${task.id} attempt=${attempt} token=${token}`,
+		`【pi:taskboard:task】 id=${task.id} attempt=${attempt}`,
 		"你已经被任务板派发，任务绑定完成；不要自行领取，不要等待锁/依赖。",
 		"直接读下面 brief 开始执行。",
 		"",
@@ -303,13 +304,13 @@ export function buildWorkerBrief(task, { attempt, token }) {
 	if (task.acceptance) lines.push("", `验收判据：${task.acceptance}`);
 	lines.push(
 		"",
-		"执行约定：",
-		`- 进度/心跳：taskboard progress ${task.id} --token ${token} --percent ... --note ...`,
-		`  （或 taskboard heartbeat ${task.id} --token ${token}）`,
-		`- 完成：taskboard done ${task.id} --token ${token} --gate pass --summary "..." --evidence "..." [--artifact ...]`,
-		`- 失败：taskboard fail ${task.id} --token ${token} --error "..."`,
-		`- 缺条件：taskboard block ${task.id} --token ${token} --needs "..."`,
-		"- token 无效/任务非 doing：立即停手，不要改文件、不要重试领取。",
+		"执行约定（在本次 Pi 会话内用 bash 执行）：",
+		`- 进度/心跳：taskboard progress ${worker} --percent ... --note ...`,
+		`- 或单独续租：taskboard heartbeat ${worker}`,
+		`- 完成：taskboard done ${worker} --gate pass --summary "..." --evidence "..." [--artifact ...]`,
+		`- 失败：taskboard fail ${worker} --error "..."`,
+		`- 缺条件：taskboard block ${worker} --needs "..."`,
+		"- 派发绑定无效或任务非 doing：立即停手，向派发方报告；不要改文件、换身份或重新领取。",
 		"- 不派发其他任务/子代理；路线由发任务的会话负责。",
 		`- 若 taskboard 不在 PATH：node ${cliPath} <同上子命令>` ,
 	);
@@ -525,7 +526,7 @@ async function spawnSubagent({ task, briefContent, executeTool, signal, timeoutM
 	if (!["worker", "researcher", "reviewer"].includes(role)) {
 		return { kind: "failure", retryable: false, reasonCode: "unknown-agent", message: `unknown agent role: ${role}` };
 	}
-	const args = { agent: role, task: briefContent, label: task.id, cwd: task.cwd, async: true };
+	const args = { agent: role, task: briefContent, label: task.id, cwd: task.cwd, async: true, context: "fresh" };
 	let timer = null;
 	let outcome;
 	let thrown = null;
@@ -573,9 +574,8 @@ async function spawnSubagent({ task, briefContent, executeTool, signal, timeoutM
 		});
 	}
 	const runId = extractRunId(outcome);
-	const text = outcomeText(outcome);
-	if (!runId && !text) {
-		return { kind: "unknown", reasonCode: "no-result", message: "spawn returned no runId or text result" };
+	if (!runId) {
+		return { kind: "unknown", reasonCode: "no-result", message: "spawn returned no runId for worker binding" };
 	}
 	return { kind: "success", runId, agent: role };
 }
@@ -915,8 +915,9 @@ function reserveCandidate(db, { taskId, env, now, host, board, transport, identi
 		if (capErr) return { ok: false, reason: "max-parallel", message: capErr.message };
 		const attempt = Number(task.attempt) + 1;
 		const token = crypto.randomBytes(16).toString("hex");
-		const briefPath = path.join(briefsDir(env), `${task.id}-a${attempt}.md`);
-		const briefContent = buildWorkerBrief(task, { attempt, token });
+		const workerRef = newWorkerRef(attempt);
+		const briefPath = workerBriefPath(env, task.id, workerRef);
+		const briefContent = buildWorkerBrief(task, { attempt, workerRef });
 		const changed = db
 			.prepare(
 				"UPDATE tasks SET state = 'reserved', attempt = ?, last_token = ?, queue_reason = NULL, version = version + 1, updated_at = ? WHERE id = ? AND state = 'todo' AND version = ?",
@@ -1005,7 +1006,7 @@ function reserveCandidate(db, { taskId, env, now, host, board, transport, identi
 
 function writeBriefFile(file, content) {
 	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-	fs.writeFileSync(file, content, { encoding: "utf8", mode: 0o600 });
+	fs.writeFileSync(file, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
 }
 
 function recordQueueReasons(db, env, now, updates) {
@@ -1229,7 +1230,6 @@ export async function dispatchTasks(input = {}, opts = {}) {
 					task: reservationTask,
 					briefPath: reservation.briefPath,
 					attempt: reservation.attempt,
-					token: reservation.token,
 					env,
 					bin: headlessBin,
 				});

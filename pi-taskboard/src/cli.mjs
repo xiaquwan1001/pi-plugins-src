@@ -45,9 +45,11 @@ import {
 	ROLES,
 	STATES,
 } from "./core.mjs";
+import { WorkerBinding } from "./core/worker-binding.mjs";
 import { pointerCommand } from "./pointer.mjs";
 import { envError, inputError } from "./errors.mjs";
 
+const WORKER_ACTIONS = new Set(["heartbeat", "progress", "note", "done", "fail", "block"]);
 const BOOLEAN_FLAGS = new Set([
 	"json",
 	"draft",
@@ -169,6 +171,7 @@ function usage() {
 		"  dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # 显式 <id> 优先，--board/--cwd 仅校验归属；--force on doing = takeover",
+		"  派发 worker：heartbeat/progress/note/done/fail/block 用 brief 中的 --worker REF 代替 --token T（限本次 Pi 运行）",
 		"  heartbeat <id> --token T [--ttl 30m]",
 		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
 		"  note <id> --token T <text>",
@@ -650,6 +653,14 @@ export async function main(argv, opts = {}) {
 	if (!handler) return { code: 2, stdout: "", stderr: `unknown command: ${cmd}\n${usage()}\n` };
 	try {
 		const identity = actorIdentity(flags, env);
+		if (Object.hasOwn(flags, "worker")) {
+			const override = ["token", "force", "member", "session-id", "session-file", "owner", "pid"].some(k => Object.hasOwn(flags, k));
+			if (!WORKER_ACTIONS.has(cmd) || !positionals[1] || override) {
+				const err = inputError("invalid-worker", "--worker requires a worker action and task id, without token, force or identity overrides");
+				return { code: 2, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };
+			}
+			flags.token = new WorkerBinding(flags.worker, env);
+		}
 		const outcome = await handler({ env, now, opts, positionals, flags, identity, id: positionals[1], asJson });
 		if (outcome && typeof outcome === "object" && Object.hasOwn(outcome, "__cliResponse")) return outcome.__cliResponse;
 		const result = outcome;

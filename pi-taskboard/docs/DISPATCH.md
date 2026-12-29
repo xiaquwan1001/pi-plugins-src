@@ -7,7 +7,7 @@
 
 ### 目标
 - **push 派发**：任务在 DB 里排队；只有 `todo` 且满足依赖/锁/约束/并发/未过期时才被派发，派发前不创建任何 worker。
-- worker 启动时已经拿到 `TASK_ID / ATTEMPT / TOKEN`，直接执行；**不再 `claim` / `claim --wait`**。
+- worker 启动时拿到任务 ID、attempt 和本次派发编号，直接执行；**不再 `claim` / `claim --wait`**。
 - 派发是机械动作：`priority DESC, level ASC, seq ASC` 选任务 → 原子 reservation → spawn → 记录 runId/transport。
 - 失败/超时/worker 失联能回滚、重试、释放锁，或按 `max_attempts` 终止。
 - 与现有 claim 租约/fencing/deps/锁/约束/验收/回调/通知兼容；`claim` 保留为手动 fallback。
@@ -47,7 +47,7 @@ todo
 ```
 
 - `reserved`：已占位，正在拉起 worker（或拉起结果未知）。
-- `doing`：已交给 worker；worker 用派发 token 执行 `progress/heartbeat/done/fail/block`。headless worker 的 lease `pid/proc_start/host` 指向真实 worker 进程，异常退出由 reap `pid-gone` 回收。
+- `doing`：已交给 worker；worker 用本次派发的 `--worker REF` 执行 `progress/heartbeat/done/fail/block`。headless worker 的 lease `pid/proc_start/host` 指向真实 worker 进程，异常退出由 reap `pid-gone` 回收。
 - 资源锁在 reservation 事务内占用，终态/回退 `todo`/回收时释放（沿用现有锁语义）。
 - worker brief 内不得出现 `claim` / `claim --wait` 指令。
 
@@ -76,10 +76,10 @@ ALTER TABLE board_config ADD COLUMN auto_dispatch INTEGER NOT NULL DEFAULT 0;
 worker brief 落盘：
 
 ```
-<stateRoot>/briefs/<taskId>-a<attempt>.md
+<stateRoot>/briefs/<taskId>-a<attempt>-<随机批次>.md
 ```
 
-内容：task id/attempt/token、标题、目标/spec/acceptance/cwd、执行约定（不 claim、不等待、heartbeat/progress/done/fail/block 命令、禁止再派发子任务）。
+内容：task id/attempt/派发编号（不含租约值）、标题、目标/spec/acceptance/cwd、执行约定（不 claim、不等待、heartbeat/progress/done/fail/block 命令、禁止再派发子任务）。
 
 新增事件：
 - `dispatch.reserved`
@@ -121,7 +121,7 @@ worker brief 落盘：
    - `dispatch_state='reserved'`
 5. 写入 `resource_locks`（沿用 claim 事务逻辑）。
 6. 写 `dispatch.reserved` event。
-7. 生成 brief 文件（内容包含 token/attempt；写入失败按 spawn 失败回滚）。
+7. 事务外以独占创建方式写入本次 brief（0600；写入失败按 spawn 失败回滚）。
 
 一次 dispatch 最多选到剩余并发槽 / limit。
 
@@ -131,7 +131,7 @@ worker brief 落盘：
 
 - 本机 `pi` 二进制解析：`PI_TASKBOARD_PI_BIN` / `PI_PI_BIN` → PATH 中 `pi` → `<agentDir>/bin/pi`；找不到在 reservation 前报 `transport-unavailable`。
 - detached 启动：`pi -p --session-id <runId> --name taskboard:<taskId>:a<attempt> @<briefPath>`，cwd = `task.cwd`；`runId` 兼作 worker 可恢复 session id。
-- 环境注入：`PI_TASKBOARD_WORKER=1`、`PI_TASKBOARD_TASK_ID/BOARD/ATTEMPT/TOKEN/RUN_ID`；清掉继承的 `PI_SESSION_ID/FILE` 与 `PI_SUBAGENT_*` 子代理壳变量。
+- 环境注入：`PI_TASKBOARD_WORKER=1`、`PI_TASKBOARD_TASK_ID/BOARD/ATTEMPT/RUN_ID`；清掉旧版 `PI_TASKBOARD_TOKEN`、继承的 `PI_SESSION_ID/FILE` 与 `PI_SUBAGENT_*` 子代理壳变量。
 - 日志：`<stateRoot>/logs/<taskId>-a<attempt>.log`（追加，写 lease `log_path`）。
 - 生命周期：spawn 成功即记 lease `pid/proc_start/host/session_id` 为 worker 进程；worker 正常用 CLI `done/fail/block` 收口；异常退出在 5s 宽限后由 reap 的 `pid-gone` 分支重试/终态化（不必等 30m TTL）。
 - 失败三分支：启动失败（ENOENT/EACCES 等 non-retryable；其他 retryable）沿用统一分类；不会出现 subagent 工具面缺失。
@@ -148,11 +148,12 @@ worker brief 落盘：
   "task": "<worker brief 完整正文>",
   "label": "<taskId>",
   "cwd": "<task.cwd>",
-  "async": true
+  "async": true,
+  "context": "fresh"
 }
 ```
 
-  注：按已安装 pi-subagents 的当前契约传后台参数；从返回值解析 `runId`（兼容 `details.runIds[0]` 或文本 `Run <id>`）。
+  注：按已安装 pi-subagents 的当前契约传后台参数；从返回值解析 `runId`（兼容 `details.runIds[0]` 或文本 `Run <id>`）；缺 runId 时无法绑定，按未知态处理。
 
 - spawn 成功：
   - 事务：task `reserved → doing`；lease `dispatch_state='spawned'`, `run_id`, `agent`；TTL 更新为 worker TTL（默认 30m）并重算 `expires_at`；写 `dispatch.spawned`。
@@ -163,7 +164,7 @@ worker brief 落盘：
   - **未知/超时**：保持 `reserved` + lease `dispatch_state='unknown'`，等 reservation TTL 到期由 reap 处理（防重复拉起），event `dispatch.spawn_unknown`。
 
 **peer transport（可选）**
-- 可用 `pi-peer-agent`（需本机 hub）拉起平级会话；brief 同样带 token，worker 直接执行不 claim。
+- 可用 `pi-peer-agent`（需本机 hub）拉起平级会话；brief 同样只带派发编号，worker 直接执行不 claim。
 
 ### 4.4 回收与重试（扩展 `reap`）
 - `reserved` 且 lease 到期：
@@ -173,7 +174,7 @@ worker brief 落盘：
   - `attempt < max_attempts` → `todo`（`queue_reason='lease-expired'`）；
   - 否则 → `failed`（`last_error='lease-expired'`）；
   - 释放 lease/锁，event 记录前 owner/run_id。
-- worker 正常 `done/fail/block` 带 token：释放锁/lease，终态通知/回调沿现有逻辑。
+- worker 正常 `done/fail/block` 校验绑定后：释放锁/lease，终态通知/回调沿现有逻辑。
 - `progress` / `note` 成功且 token 匹配时顺带续租（刷新 `heartbeat_at/expires_at`）；`heartbeat` 仍保留。
 
 ### 4.5 配置与默认值
@@ -189,25 +190,27 @@ worker brief 落盘：
 派发给 worker 的 prompt：
 
 ```
-【pi:taskboard:task】 id=<id> attempt=<n> token=<token>
-你已经被任务板派发，任务绑定完成；不要执行 taskboard claim，不要等待锁/依赖。
+【pi:taskboard:task】 id=<id> attempt=<n>
+你已经被任务板派发，任务绑定完成；不要自行领取，不要等待锁/依赖。
 直接读下面 brief 开始执行。
 
 <spec / brief 正文>
 
 验收判据：<acceptance>
 
-执行约定：
-- 进度/心跳：taskboard progress <id> --token <token> --percent ... --note ...
-  （或 taskboard heartbeat <id> --token <token>）
-- 完成：taskboard done <id> --token <token> --gate pass --summary "..." --evidence "..." [--artifact ...]
-- 失败：taskboard fail <id> --token <token> --error "..."
-- 缺条件：taskboard block <id> --token <token> --needs "..."
-- token 无效/任务非 doing：立即停手，不要改文件、不要重试 claim。
+执行约定（在本次 Pi 会话内用 bash 执行）：
+- 进度/心跳：taskboard progress <id> --worker <ref> --percent ... --note ...
+- 或单独续租：taskboard heartbeat <id> --worker <ref>
+- 完成：taskboard done <id> --worker <ref> --gate pass --summary "..." --evidence "..." [--artifact ...]
+- 失败：taskboard fail <id> --worker <ref> --error "..."
+- 缺条件：taskboard block <id> --worker <ref> --needs "..."
+- 派发绑定无效或任务非 doing：立即停手，向派发方报告；不要改文件、换身份或重新领取。
 - 不派发其他任务/子代理；路线由发任务的会话负责。
 ```
 
-- token 是协作式 fencing；写入 prompt/transcript 可接受（本机同用户可读 DB）。
+- `--worker` 只接受上述动作和 `note`，不能与 `--token`、`--force`、成员或会话覆盖参数混用。`ref` 是公开编号 `a<attempt>-<随机批次>`，对应 `leases.brief_path`，不接受文件路径，不读外部文件。即使 `retry` 重置 attempt，新旧 brief 也不共用编号或路径。
+- 在写事务回收过期租约后，CLI 要求 `spawned` 和本次派发编号匹配，另核对 Pi bash 环境：headless / peer 的 `PI_SESSION_ID` 必须匹配 worker session 与 run，headless 还核对启动环境中的任务、attempt、run；本机 pi-subagents 的单任务 `fresh` 后台运行要求子进程标记、会话 ID 与 `PI_SESSION_FILE` 的 `<runId>/run-0/session.jsonl` 布局。缺会话环境、不同布局或不同状态根均拒绝，不靠 task id 自动取用新租约。
+- 绑定通过后仍校验 `tasks.last_token` 与活动 lease、doing 和 attempt。租约释放即解除绑定，无额外凭据文件需清理；手动 `claim` / `--token` 和同 token 完成重放保持原语义。此机制防旧 worker 误写，不防同用户篡改环境或数据库。
 - `role` 映射 agent：`worker`→`worker`，`researcher`→`researcher`，`reviewer`→`reviewer`；未知 role 校验失败或 non-retryable 失败。
 - brief 路径写入 lease/event，`show` 可查。
 - worker 必须自行 `done/fail/block`；未收口由 lease TTL reap。
@@ -271,8 +274,8 @@ worker brief 落盘：
 
 1. deps 未满足 / lock 忙 / 约束不满足 / stale / 并发满：dispatch 不 spawn，任务留 todo 且 queue_reason 正确。
 2. 两个并发 dispatch：同一任务只有一个 reservation / 一个 spawn。
-3. 成功派发：默认 headless 启动 `pi -p ... @brief`（参数/env/brief 含 token 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；显式 `transport:"subagent"` 时仍验证 `executeTool("subagent")` 参数 agent/role、label=taskId。
-4. worker 不 claim，直接用派发 token 执行 progress/done/fail/block 成功；旧 token 被拒。
+3. 成功派发：默认 headless 启动 `pi -p ... @brief`（参数/env/brief 不含原租约值，brief 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；显式 `transport:"subagent"` 时仍验证 `executeTool("subagent")` 参数 agent/role、label=taskId。
+4. worker 不 claim，在原运行内用 `--worker` 执行 progress/done/fail/block 成功；串单、旧编号、错运行、过期和旧 token 被拒。
 5. spawn 非 retryable → failed + last_error + 锁释放；retryable → todo + cooldown 不立即重派；attempt>=max_attempts → failed。
 6. spawn 超时/未知 → 保持 reserved 到 TTL，期间不重派；TTL 后按策略回 todo/failed。
 7. `reap`：reserved 过期回退释放锁；doing 过期重试/失败；resource_locks 无泄漏。
