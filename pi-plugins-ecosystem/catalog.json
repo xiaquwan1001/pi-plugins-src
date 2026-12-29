@@ -396,6 +396,7 @@
       "requires": [
         "pi-plugin-kit",
         "pi-auto-core",
+        "pi-last-report",
         "pi-notify-core"
       ]
     },

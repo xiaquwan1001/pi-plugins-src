@@ -81,6 +81,7 @@ export function formatShowText(result) {
 		if (t.dispatch.spawn_error) lines.push(`spawn_error: ${t.dispatch.spawn_error}`);
 	}
 	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);
+	if (t.report) lines.push(`report: session=${t.report.session} transport=${t.report.transport} attempt=${t.report.attempt ?? "-"} ${t.report.pointer}`);
 	if (t.queue_reason) lines.push(`queue_reason: ${t.queue_reason}`);
 	if (t.needs) lines.push(`needs: ${t.needs}`);
 	if (t.last_error) lines.push(`last_error: ${t.last_error}`);
@@ -110,7 +111,7 @@ export function formatDispatchText(result) {
 		`dispatch board=${result.board} transport=${result.transport ?? "-"}${result.dryRun ? " (dry-run)" : ""} dispatched=${result.dispatched?.length ?? 0} queued=${result.queued?.length ?? 0} failed=${result.failed?.length ?? 0} skipped=${result.skipped?.length ?? 0}`,
 	];
 	for (const d of result.dispatched ?? []) {
-		lines.push(`  dispatched ${d.taskId} attempt=${d.attempt} transport=${d.transport ?? "-"} run=${d.runId ?? "-"} agent=${d.agent ?? "-"}`);
+		lines.push(`  dispatched ${d.taskId} attempt=${d.attempt} transport=${d.transport ?? "-"} run=${d.runId ?? "-"} agent=${d.agent ?? "-"}${d.report ? ` report=${d.report.pointer}` : ""}`);
 	}
 	for (const q of result.queued ?? []) {
 		lines.push(`  queued ${q.taskId} reason=${q.reason}${q.queue_reason ? ` queue_reason=${q.queue_reason}` : ""}`);

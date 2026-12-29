@@ -37,6 +37,7 @@ import {
 	setResourceProbe,
 	listResourceProbes,
 	removeResourceProbe,
+	readTaskReport,
 	showTask,
 	updateTask,
 	boardForCwd,
@@ -55,6 +56,8 @@ const BOOLEAN_FLAGS = new Set([
 	"new",
 	"force",
 	"dry-run",
+	"strict",
+	"allow-degraded",
 	"once",
 	"help",
 	"disabled",
@@ -128,11 +131,13 @@ function actorIdentity(flags, env, { pidOverride } = {}) {
 		pid = pidOverride ?? null;
 	}
 	const sessionId = flags["session-id"] ?? env.PI_SESSION_ID ?? null;
+	const sessionFile = flags["session-file"] ?? env.PI_SESSION_FILE ?? null;
 	// CLI 默认 pid=null 时 owner 仍需非空（created_by / 事件 actor / lease owner 均依赖它）。
 	const owner = flags.owner || sessionId || (pid === null ? "cli" : `pid:${pid}`);
 	return {
 		pid,
 		sessionId,
+		sessionFile,
 		owner,
 		procStart: pid !== null && pid === process.pid ? procStart(process.pid) : undefined,
 	};
@@ -160,6 +165,7 @@ function usage() {
 		"  rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]",
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
+		"  report <id> [--pick N] [--max-bytes N] [--truncate head|tail] [--strict] [--allow-degraded]",
 		"  dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # 显式 <id> 优先，--board/--cwd 仅校验归属；--force on doing = takeover",
@@ -317,6 +323,20 @@ const COMMANDS = {
 	show({ id, env, now }) {
 		if (!id) return cliFail("show requires <id>\n");
 		return showTask(id, { env, now });
+	},
+	report({ id, flags, identity, env, now }) {
+		if (!id) return cliFail("report requires <id>\n");
+		return readTaskReport(
+			id,
+			{
+				pick: flags.pick !== undefined ? Number(flags.pick) : undefined,
+				maxBytes: flags["max-bytes"] !== undefined ? Number(flags["max-bytes"]) : undefined,
+				truncate: flags.truncate,
+				strict: flags.strict === true,
+				allowDegraded: flags["allow-degraded"] === true,
+			},
+			{ env, now, ownSessionId: identity.sessionId, ownSessionFile: identity.sessionFile },
+		);
 	},
 	update({ id, flags, identity, env, now }) {
 		if (!id) return cliFail("update requires <id>\n");
@@ -556,6 +576,8 @@ function formatCommandResult(cmd, result) {
 			return formatListText(result);
 		case "show":
 			return formatShowText(result);
+		case "report":
+			return result.text ?? JSON.stringify(result);
 		case "dispatch":
 			return formatDispatchText(result);
 		case "claim":

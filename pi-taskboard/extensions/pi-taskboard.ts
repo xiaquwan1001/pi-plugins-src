@@ -27,6 +27,7 @@ function identityOf(ctx: any) {
 	return {
 		pid,
 		sessionId: id?.sessionId ?? process.env.PI_SESSION_ID ?? null,
+		sessionFile: id?.sessionFile ?? process.env.PI_SESSION_FILE ?? null,
 		owner: id?.sessionId ?? process.env.PI_SESSION_ID ?? `pid:${pid}`,
 		cwd: id?.cwd ?? ctx?.cwd ?? process.cwd(),
 	};
@@ -45,7 +46,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Taskboard",
 		description:
 			"Task queue + dispatcher (SQLite): push-dispatch ready todo tasks to workers with atomic reservations, fencing tokens, dep/constraint/lock gates, levels/expiry/archive and pointers. " +
-			"claim stays manual fallback. Actions: create/list/show/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
+			"claim stays manual fallback. Actions: create/list/show/report/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
 			"Help: `taskboard --help` / `/board`.",
 		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
 		exposure: "deferred",
@@ -81,6 +82,7 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("update"),
 				Type.Literal("rotate"),
 				Type.Literal("index"),
+				Type.Literal("report"),
 			]),
 			id: Type.Optional(Type.String({ description: "Task id (t-YYYYMMDD-xxxxxx); prefix accepted where unambiguous" })),
 			title: Type.Optional(Type.String({ description: "create: task title (≤160 chars)" })),
@@ -152,6 +154,11 @@ export default function (pi: ExtensionAPI) {
 			dispatchProvider: Type.Optional(Type.String({ description: "dispatch: headless | peer | subagent | auto (default auto: local pi process first)" })),
 			dryRun: Type.Optional(Type.Boolean({ description: "dispatch: plan only; no reservation or spawn" })),
 			wait: Type.Optional(Type.Number({ description: "claim: poll seconds when no ready task" })),
+			pick: Type.Optional(Type.Number({ description: "report: Nth formal report from the end" })),
+			maxBytes: Type.Optional(Type.Number({ description: "report: maximum report UTF-8 bytes (0 = unlimited)" })),
+			strict: Type.Optional(Type.Boolean({ description: "report: reject length/stale reports" })),
+			allowDegraded: Type.Optional(Type.Boolean({ description: "report: allow non-stop text when no formal report exists" })),
+			truncate: Type.Optional(Type.String({ description: "report: head | tail when maxBytes truncates" })),
 		}),
 		async execute(_id, params: any, _signal, _onUpdate, ctx) {
 			const env = process.env;
@@ -216,6 +223,19 @@ export default function (pi: ExtensionAPI) {
 						break;
 					case "show":
 						result = core.showTask(params.id, { env, now });
+						break;
+					case "report":
+						result = core.readTaskReport(
+							params.id,
+							{
+								pick: params.pick,
+								maxBytes: params.maxBytes,
+								truncate: params.truncate,
+								strict: params.strict === true,
+								allowDegraded: params.allowDegraded === true,
+							},
+							{ env, now, ownSessionId: identity.sessionId, ownSessionFile: identity.sessionFile },
+						);
 						break;
 					case "update":
 						result = core.updateTask(
@@ -432,6 +452,7 @@ export default function (pi: ExtensionAPI) {
 				else if (params.action === "show") text = core.formatShowText(result);
 				else if (["done", "fail"].includes(params.action)) text = core.formatResultText(result);
 				else if (params.action === "dispatch") text = core.formatDispatchText(result);
+				else if (params.action === "report") text = result.text ?? JSON.stringify(result);
 				else if (params.action === "brief") text = result.line;
 				else if (params.action === "resource")
 					text = result.resources

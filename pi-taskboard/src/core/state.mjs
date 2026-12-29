@@ -9,6 +9,7 @@ import { sha256Hex } from "pi-plugin-kit";
 import { inputError, stateError } from "../errors.mjs";
 import { parseNotifyInput } from "../mailbox.mjs";
 import { nextMarkerDir, realCwd } from "../paths.mjs";
+import { reportForTask } from "./report.mjs";
 
 export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
 export const TERMINAL = new Set(["done", "failed", "cancelled"]);
@@ -405,6 +406,8 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 			}
 		}
 	}
+	const report = reportForTask(db, t.id, { attempt: t.attempt });
+	if (report) t.report = report;
 	return t;
 }
 

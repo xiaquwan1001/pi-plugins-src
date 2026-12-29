@@ -41,12 +41,14 @@ const EXPECTED_ACTIONS = [
 	"update",
 	"rotate",
 	"index",
+	"report",
 ];
 
 const EXPECTED_PARAMETERS = [
 	"acceptance",
 	"action",
 	"all",
+	"allowDegraded",
 	"archived",
 	"artifacts",
 	"autoDispatch",
@@ -77,6 +79,7 @@ const EXPECTED_PARAMETERS = [
 	"level",
 	"locks",
 	"maxAttempts",
+	"maxBytes",
 	"maxParallel",
 	"mode",
 	"needs",
@@ -85,6 +88,7 @@ const EXPECTED_PARAMETERS = [
 	"notifySession",
 	"olderThan",
 	"percent",
+	"pick",
 	"pointerFile",
 	"priority",
 	"probeAction",
@@ -100,9 +104,11 @@ const EXPECTED_PARAMETERS = [
 	"specFile",
 	"stale",
 	"state",
+	"strict",
 	"summary",
 	"title",
 	"token",
+	"truncate",
 	"ttl",
 	"wait",
 ];

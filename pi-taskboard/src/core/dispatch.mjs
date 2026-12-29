@@ -14,6 +14,7 @@ import { boardAutoDispatch } from "./board.mjs";
 import { checkTaskConstraints } from "./constraints.mjs";
 import { reapExpired } from "./reap.mjs";
 import { runWrite } from "./tx.mjs";
+import { reportRefForDispatch } from "./report.mjs";
 import {
 	DEFAULT_TTL_SEC,
 	ORDER_SQL,
@@ -647,7 +648,7 @@ function spawnPeer({ task, briefPath, env, timeoutMs, peerRun = spawnSync }) {
 	if (r.status === 0 && parsed?.ok === true) {
 		const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : null;
 		if (!sessionId) return { kind: "unknown", reasonCode: "no-session-id", message: "peer-agent returned no sessionId" };
-		return { kind: "success", runId: sessionId, agent: null, raw: parsed };
+		return { kind: "success", runId: sessionId, workerSessionId: sessionId, agent: null, raw: parsed };
 	}
 	const envelope = errorEnvelopeOf(parsed);
 	const text =
@@ -707,6 +708,12 @@ function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, tr
 			classification.logPath ?? null,
 			task.id,
 		);
+		const report = reportRefForDispatch({
+			transport,
+			runId: classification.runId,
+			workerSessionId: classification.workerSessionId,
+			attempt: reservation.attempt,
+		});
 		appendEvent(db, {
 			now,
 			board: task.board,
@@ -722,6 +729,7 @@ function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, tr
 				briefPath: reservation.briefPath,
 				sessionId: reservation.sessionId,
 				ttlSec,
+				...(report ? { reportSessionId: report.session } : {}),
 				...(workerPid !== null ? { pid: workerPid, logPath: classification.logPath ?? null } : {}),
 			},
 		});
@@ -739,6 +747,7 @@ function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, tr
 				brief_path: reservation.briefPath,
 				...(classification.logPath ? { log_path: classification.logPath } : {}),
 				...(workerPid !== null ? { pid: workerPid } : {}),
+				...(report ? { report } : {}),
 			},
 		};
 	});
