@@ -76,6 +76,12 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 `--parent-session ID` 排除自己。仅显式查询时经 `pi-session-jsonl` 读会话，不写盘、不轮询、不消费点名件。
 两个插件之间只传会话 ID；本包不依赖汇报插件，也不代读或输出汇报正文。
 
+## 从发起工作区查历史
+
+同仓子目录任务优先沿用当前 Pi 工作区，把目标路径写进 kickoff；需要另一仓的项目配置、上下文或工具基准路径时再指定该仓 cwd。后者不会出现在原目录的原生 `/resume` 或 `/peers` 中。
+
+搭配新版任务板，用 `/board inbox` 查本工作区派出的跨目录 peer、结果通知与会话 ID，`/board inbox --all` 看历史。纯 Node 只读入口 `pi-peer-agent/history` 导出 `listSpawned({env?})`，与 `pi-peer-agent --list --json` 同口径：除在线观察外返回 parentCwd、parentSession 和 notify（目标、发送状态、结束原因和更新时间）。工具和 /spawn 记来源目录，Pi bash CLI 记调用会话 ID；这些归属信息不改变实际目标、来源闸或通知目标。queued 只代表曾排队；sent 也不证明已处理。不复制正文、不轮询 Hub。
+
 ## 编排完成通知（opt-in：`notifyOnDone`）
 
 想问「我拉起的那个平级会话什么时候收尾」时，给本次 spawn 显式开 `notifyOnDone:true`（CLI `--notify-on-done`）。

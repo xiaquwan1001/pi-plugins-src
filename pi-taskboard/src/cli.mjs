@@ -46,6 +46,8 @@ import {
 	STATES,
 } from "./core.mjs";
 import { WorkerBinding } from "./core/worker-binding.mjs";
+import { callerWorkspace } from "./core/workspace.mjs";
+import { workspaceInbox, formatInbox } from "./core/inbox.mjs";
 import { pointerCommand } from "./pointer.mjs";
 import { envError, inputError } from "./errors.mjs";
 
@@ -158,7 +160,9 @@ function readResultFile(file) {
 function usage() {
 	return [
 		"taskboard <command> [args] [--json]",
-		"  create <title> --cwd DIR [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer]",
+		"  inbox [--cwd DIR] [--all] [--recent N] [--offset N]  # outgoing tasks + peer replies, including other execution directories",
+		"  ack <receipt> [--cwd DIR]  # mark a reviewed reply; no delivery or task changes",
+		"  create <title> [--cwd DIR] [--scope-dir SUBDIR] [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer]",
 		"                 [--dep ID]... [--lock key[:n]]... [--require resource[:arg]]... [--priority N] [--level p0|p1|p2|p3]",
 		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--draft] [--key K]",
 		"                 [--notify-session SID] [--notify-label LABEL]",
@@ -270,6 +274,12 @@ function cliFail(stderr) {
 
 /** 命令 handler 表：每个 handler 返回 core 结果，或 `cliFail(...)` 提前返回退出码 2。 */
 const COMMANDS = {
+	inbox({ flags, opts, env, now }) {
+		return workspaceInbox({ cwd: flags.cwd ?? opts.workspace, board: flags.board, recent: flags.recent, offset: flags.offset, all: flags.all === true }, { env, now });
+	},
+	ack({ id, flags, opts, env, now }) {
+		return workspaceInbox({ cwd: flags.cwd ?? opts.workspace, board: flags.board, ack: id ?? "" }, { env, now });
+	},
 	create({ flags, positionals, identity, env, now, opts }) {
 		const title = flags.title ?? positionals[1];
 		if (!title) return cliFail("create requires <title>\n");
@@ -281,7 +291,9 @@ const COMMANDS = {
 		return createTask(
 			{
 				title,
-				cwd: flags.cwd ?? opts.cwdDefault ?? process.cwd(),
+				cwd: flags.cwd ?? (flags["scope-dir"] !== undefined ? opts.workspace : opts.cwdDefault),
+				originCwd: opts.workspace,
+				scopeDir: flags["scope-dir"],
 				board: flags.board,
 				spec: flags.spec,
 				specFile: flags["spec-file"],
@@ -387,6 +399,7 @@ const COMMANDS = {
 				limit: flags.limit,
 				dryRun: flags["dry-run"] === true,
 				transport,
+				originCwd: opts.workspace,
 				pid: identity.pid,
 				sessionId: identity.sessionId,
 				owner: identity.owner,
@@ -573,6 +586,9 @@ const COMMANDS = {
 
 function formatCommandResult(cmd, result) {
 	switch (cmd) {
+		case "inbox":
+		case "ack":
+			return formatInbox(result);
 		case "create":
 			return `created ${result.task.id} state=${result.task.state} board=${result.task.board}${result.idempotent_replay ? " (replay)" : ""}`;
 		case "list":
@@ -653,6 +669,9 @@ export async function main(argv, opts = {}) {
 	if (!handler) return { code: 2, stdout: "", stderr: `unknown command: ${cmd}\n${usage()}\n` };
 	try {
 		const identity = actorIdentity(flags, env);
+		if (["create", "dispatch", "inbox", "ack"].includes(cmd)) {
+			opts.workspace ??= callerWorkspace(env, opts.cwdDefault);
+		}
 		if (Object.hasOwn(flags, "worker")) {
 			const override = ["token", "force", "member", "session-id", "session-file", "owner", "pid"].some(k => Object.hasOwn(flags, k));
 			if (!WORKER_ACTIONS.has(cmd) || !positionals[1] || override) {

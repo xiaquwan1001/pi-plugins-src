@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 
 import taskboardExtension from "../extensions/pi-taskboard.ts";
 import { main as cliMain } from "../src/cli.mjs";
+import { tempBoard } from "./helpers.mjs";
+import path from "node:path";
+import fs from "node:fs";
 
 // 与 pi-plugin-kit inChildProcess 的六个 marker 同名单：加载扩展前清掉，避免测试进程被误判为子代理。
 const CHILD_ENV_MARKERS = [
@@ -17,6 +20,8 @@ const CHILD_ENV_MARKERS = [
 const EXPECTED_ACTIONS = [
 	"create",
 	"list",
+	"inbox",
+	"ack",
 	"show",
 	"dispatch",
 	"claim",
@@ -86,6 +91,7 @@ const EXPECTED_PARAMETERS = [
 	"note",
 	"notifyLabel",
 	"notifySession",
+	"offset",
 	"olderThan",
 	"percent",
 	"pick",
@@ -100,6 +106,7 @@ const EXPECTED_PARAMETERS = [
 	"resource",
 	"resourceAction",
 	"role",
+	"scopeDir",
 	"spec",
 	"specFile",
 	"stale",
@@ -229,6 +236,30 @@ test("extension action enum aligns with CLI usage verbs; CLI-only verbs stay out
 	}
 	const cliOnly = [...cliVerbs].filter((verb) => !actions.includes(verb)).sort();
 	assert.deepEqual(cliOnly, ["run"], "only run is CLI-only command");
+});
+
+test("tool create and /board inbox use the host workspace even if process.cwd() differs", async t => {
+	const g = tempBoard();
+	t.after(() => g.cleanup());
+	for (const key of ["PI_CODING_AGENT_DIR", "PI_TASKBOARD_STATE", "PI_MAILBOX_DIR"]) {
+		const old = process.env[key];
+		t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+		process.env[key] = g.env[key];
+	}
+	const mock = loadedExtension();
+	const notices = [];
+	const ctx = { cwd: g.cwd, sessionManager: { getSessionId: () => "caller" }, ui: { notify: text => notices.push(text) } };
+	const run = args => mock.tools[0].execute("id", args, undefined, undefined, ctx);
+	const cwd = path.join(g.dir, "target");
+	fs.mkdirSync(cwd);
+	const created = await run({ action: "create", title: "remote", cwd });
+	assert.equal(created.details.ok, true);
+	const id = created.details.task.id;
+	const inbox = await run({ action: "inbox" });
+	assert.equal(inbox.details.items[0].id, id);
+	await mock.commands.find(c => c.name === "board").handler("inbox", ctx);
+	assert.equal(notices[0], inbox.content[0].text);
+	assert.equal((await run({ action: "ack" })).isError, true);
 });
 
 test("child-process sessions register no tool, command or hook (inChildProcess early return)", () => {

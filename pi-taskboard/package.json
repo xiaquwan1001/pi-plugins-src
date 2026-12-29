@@ -56,7 +56,11 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.8.0",
-    "typebox": "*"
+    "typebox": "*",
+    "pi-peer-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "pi-peer-agent": { "optional": true }
   },
   "devDependencies": {
     "typebox": "latest"
@@ -65,6 +69,7 @@
     "pi-plugin-kit": ">=0.6.9",
     "pi-auto-core": ">=0.4.0",
     "pi-last-report": ">=0.3.4",
+    "pi-session-jsonl": ">=0.2.0",
     "pi-notify-core": ">=0.1.0"
   }
 }

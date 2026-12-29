@@ -34,7 +34,7 @@ import { prepareSpawnKickoff, removeKickoffBrief } from "../kickoff.mjs";
  * @param {{
  *   cwd: string, kickoff: string, source?: string, goal?: string, reuseLive?: boolean, allow?: boolean,
  *   dryRun?: boolean, depth?: number, parentGoal?: string, parentSessionId?: string, from?: string,
- *   parentPid?: number, notifyOnDone?: boolean, notifySession?: string,
+ *   parentPid?: number, parentCwd?: string, callerSessionId?: string, notifyOnDone?: boolean, notifySession?: string,
  * }} input
  * @param {{env?:Record<string,string|undefined>, fetchImpl?:Function, now?:number,
  *   transport?:{id:string, probe:Function, spawn:Function}, allowFile?:string,
@@ -272,6 +272,8 @@ export async function spawn(input, deps = {}) {
 		{
 			sessionId,
 			cwd: facts.cwdReal,
+			...(facts.parentCwd ? { parentCwd: facts.parentCwd } : {}),
+			...(input.callerSessionId ? { callerSession: input.callerSessionId } : {}),
 			at: resolved.now,
 			source: facts.source,
 			goal: facts.goal ?? null,

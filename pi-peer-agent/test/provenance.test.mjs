@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { capability, spawn } from "../src/spawn-api.mjs";
+import { listSpawned } from "pi-peer-agent/history";
 import { ledgerFiles, longBrief, makeIsolation, readAudit } from "./helpers.mjs";
 
 function makeCwd(root) {
@@ -45,6 +46,7 @@ test("A10 provenance 落 ledger/audit：source/depth/parentGoal/parentSession", 
 				depth: 0,
 				parentGoal: "上一棒的目标",
 				parentSessionId: "parent-session-9",
+				parentCwd: iso.root,
 				allow: true,
 			},
 			{ env, transport, now: Date.parse("2026-12-13T10:00:00Z") },
@@ -63,6 +65,12 @@ test("A10 provenance 落 ledger/audit：source/depth/parentGoal/parentSession", 
 		assert.equal(ledger.depth, 2);
 		assert.equal(ledger.parentGoal, "上一棒的目标");
 		assert.equal(ledger.parentSession, "parent-session-9");
+		const [history] = await listSpawned({ env, presence: [] });
+		assert.equal(history.parentCwd, fs.realpathSync(iso.root));
+		assert.equal(history.cwd, cwd);
+		assert.equal(history.parentSession, ledger.parentSession);
+		assert.equal(history.notify, null);
+		assert.equal("parentCwd" in captured[0], false);
 		assert.equal(ledger.goal, "接手 A 包");
 
 		const audit = readAudit(env);

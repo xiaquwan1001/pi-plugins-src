@@ -149,6 +149,9 @@ function buildSpawnInput(flags) {
 			...(depth.depth !== undefined ? { depth: depth.depth } : {}),
 			parentGoal: str("parent-goal"),
 			parentSessionId: str("parent-session"),
+			callerSessionId: process.env.PI_SESSION_ID,
+			// Under Pi, the CLI may already have cd'd into the task. Resolve its parent by ID, not $PWD.
+			parentCwd: str("parent-session") || process.env.PI_SESSION_ID ? undefined : process.cwd(),
 			from: str("from"),
 			notifyOnDone: flags["notify-on-done"] === true,
 			notifySession: str("notify-session"),

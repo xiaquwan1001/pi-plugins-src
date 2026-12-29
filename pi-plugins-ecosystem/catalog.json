@@ -397,6 +397,7 @@
         "pi-plugin-kit",
         "pi-auto-core",
         "pi-last-report",
+        "pi-session-jsonl",
         "pi-notify-core"
       ]
     },

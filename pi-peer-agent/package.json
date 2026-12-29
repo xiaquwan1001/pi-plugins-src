@@ -31,6 +31,7 @@
   },
   "exports": {
     ".": "./extensions/pi-peer-agent.ts",
+    "./history": "./src/spawn/listing.mjs",
     "./package.json": "./package.json"
   },
   "pi": {

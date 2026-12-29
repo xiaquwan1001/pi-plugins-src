@@ -3,11 +3,12 @@
  * 没有角色闸门：任何会话（主会话/peer/subagent）都能立项、领取、更新进度、完成或释放任务。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { inChildProcess, sessionIdentity, tokenizeCommandArgs } from "pi-plugin-kit";
+import { canonPath, inChildProcess, sessionIdentity, tokenizeCommandArgs } from "pi-plugin-kit";
 import { Type } from "typebox";
 
 import * as coreRaw from "../src/core.mjs";
 import * as cliRaw from "../src/cli.mjs";
+import { workspaceInbox, formatInbox } from "../src/core/inbox.mjs";
 
 // .mjs 无手写 .d.mts：TS 对 .mjs 的推断按 any 收口，不复制协议类型。
 const core: any = coreRaw;
@@ -45,19 +46,21 @@ export default function (pi: ExtensionAPI) {
 		name: "taskboard",
 		label: "Taskboard",
 		description:
-			"Task queue + dispatcher (SQLite): push-dispatch ready todo tasks to workers with atomic reservations, fencing tokens, dep/constraint/lock gates, levels/expiry/archive and pointers. " +
-			"claim stays manual fallback. Actions: create/list/show/report/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
+			"Task queue + dispatcher: fenced leases, deps, locks, levels and archive. inbox: outgoing tasks and peer replies in this workspace; ack a reviewed receipt. " +
+			"claim stays manual fallback. Actions: create/list/inbox/ack/show/report/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
 			"Help: `taskboard --help` / `/board`.",
 		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
 		exposure: "deferred",
 		namespace: {
 			name: "taskboard",
-			description: "机械任务领取栏：create/list/claim/progress/done 等，完整动词见 taskboard --help / /board",
+			description: "机械任务领取栏：inbox 查本工作区派出任务与 peer 回报，ack 确认；完整动词见 taskboard --help / /board",
 		},
 		parameters: Type.Object({
 			action: Type.Union([
 				Type.Literal("create"),
 				Type.Literal("list"),
+				Type.Literal("inbox"),
+				Type.Literal("ack"),
 				Type.Literal("show"),
 				Type.Literal("dispatch"),
 				Type.Literal("claim"),
@@ -84,9 +87,10 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("index"),
 				Type.Literal("report"),
 			]),
-			id: Type.Optional(Type.String({ description: "Task id (t-YYYYMMDD-xxxxxx); prefix accepted where unambiguous" })),
+			id: Type.Optional(Type.String({ description: "Task id; ack: exact receipt from inbox" })),
 			title: Type.Optional(Type.String({ description: "create: task title (≤160 chars)" })),
-			cwd: Type.Optional(Type.String({ description: "Target project directory; defaults to this session cwd" })),
+			cwd: Type.Optional(Type.String({ description: "Pi workspace root (default: current). Prefer scopeDir for a subdirectory." })),
+			scopeDir: Type.Optional(Type.String({ description: "create: subdirectory to work in (brief instruction only); keeps worker and board at cwd" })),
 			board: Type.Optional(Type.String({ description: "Board key; default derived from cwd" })),
 			spec: Type.Optional(Type.String({ description: "create: task brief/spec text (≤12KiB)" })),
 			specFile: Type.Optional(Type.String({ description: "create: read spec from file" })),
@@ -114,7 +118,7 @@ export default function (pi: ExtensionAPI) {
 			due: Type.Optional(Type.Boolean({ description: "list: only overdue (due_at <= now) non-terminal tasks" })),
 			stale: Type.Optional(Type.Boolean({ description: "list: only stale (expires_at <= now) non-terminal tasks" })),
 			file: Type.Optional(Type.String({ description: "index: pointer markdown file (default: board config / env / state POINTER.md)" })),
-			recent: Type.Optional(Type.Number({ description: "index: number of recent done tasks to list (default 10)" })),
+			recent: Type.Optional(Type.Number({ description: "inbox: 1..500 rows (default 20); index: recent done tasks (default 10)" })),
 			mode: Type.Optional(Type.String({ description: "index: write (default) | check | dry-run" })),
 			keep: Type.Optional(Type.Number({ description: "rotate: keep newest N terminal tasks per board" })),
 			olderThan: Type.Optional(Type.Number({ description: "rotate: only rotate terminal tasks finished more than DAYS ago" })),
@@ -141,7 +145,8 @@ export default function (pi: ExtensionAPI) {
 			note: Type.Optional(Type.String()),
 			state: Type.Optional(Type.String()),
 			ready: Type.Optional(Type.Boolean()),
-			all: Type.Optional(Type.Boolean()),
+			all: Type.Optional(Type.Boolean({ description: "inbox: include reviewed and historical rows" })),
+			offset: Type.Optional(Type.Number({ description: "inbox: skip N rows" })),
 			depAction: Type.Optional(Type.String({ description: "dep: add | rm" })),
 			depId: Type.Optional(Type.String({ description: "dep: other task id" })),
 			resource: Type.Optional(Type.String()),
@@ -164,7 +169,7 @@ export default function (pi: ExtensionAPI) {
 			const env = process.env;
 			const now = Date.now();
 			const identity = identityOf(ctx);
-			if (identity.sessionId) {
+			if (identity.sessionId && !["inbox", "ack"].includes(params.action)) {
 				try {
 					core.touchSessionLeases(identity.sessionId, { env, now });
 				} catch {
@@ -174,11 +179,20 @@ export default function (pi: ExtensionAPI) {
 			try {
 				let result: any;
 				switch (params.action) {
+					case "inbox":
+					case "ack":
+						result = await workspaceInbox({
+							cwd: params.cwd ?? identity.cwd, board: params.board, recent: params.recent, offset: params.offset, all: params.all,
+							ack: params.action === "ack" ? (params.id ?? "") : undefined,
+						}, { env, now });
+						break;
 					case "create":
 						result = core.createTask(
 							{
 								title: params.title,
 								cwd: params.cwd ?? identity.cwd,
+								originCwd: canonPath(identity.cwd),
+								scopeDir: params.scopeDir,
 								board: params.board,
 								spec: params.spec,
 								specFile: params.specFile,
@@ -276,6 +290,7 @@ export default function (pi: ExtensionAPI) {
 								board: params.board,
 								cwd: params.board ? undefined : (params.cwd ?? identity.cwd),
 								limit: params.dispatchLimit,
+								originCwd: canonPath(identity.cwd),
 								dryRun: params.dryRun === true,
 								transport: params.dispatchProvider ?? "auto",
 								pid: identity.pid,
@@ -449,6 +464,7 @@ export default function (pi: ExtensionAPI) {
 				let text: string;
 				if (params.action === "claim") text = core.formatClaimText(result);
 				else if (params.action === "list") text = core.formatListText(result);
+				else if (params.action === "inbox" || params.action === "ack") text = formatInbox(result);
 				else if (params.action === "show") text = core.formatShowText(result);
 				else if (["done", "fail"].includes(params.action)) text = core.formatResultText(result);
 				else if (params.action === "dispatch") text = core.formatDispatchText(result);
@@ -481,13 +497,19 @@ export default function (pi: ExtensionAPI) {
 
 	// 不再注册 session_start：不自动把 tool_search / taskboard 塞进 active（工具面由用户/宿主决定）。
 	pi.registerCommand("board", {
-		description: "Taskboard CLI: /board [list|show ID|claim|brief|...] (same verbs as `taskboard`)",
+		description: "Taskboard CLI: /board [inbox|ack RECEIPT|list|show ID|claim|brief|...] (same verbs as `taskboard`)",
 		handler: async (args, ctx) => {
 			const identity = identityOf(ctx);
 			const tokens = parseCommandArgs(String(args ?? ""));
 			const argv = tokens.length ? tokens : ["list"];
-			const result = await cli.main(argv, { env: process.env, cwdDefault: identity.cwd });
-			const text = [result.stdout, result.stderr].filter(Boolean).join("").trim() || "(no output)";
+			const result = await cli.main(argv, {
+				env: ["create", "dispatch", "report"].includes(argv[0])
+					? { ...process.env, PI_SESSION_ID: identity.sessionId ?? "", PI_SESSION_FILE: identity.sessionFile ?? "" }
+					: process.env,
+				cwdDefault: identity.cwd, workspace: canonPath(identity.cwd),
+			});
+			const text = ([result.stdout, result.stderr].filter(Boolean).join("").trim() || "(no output)") +
+				(tokens.length === 0 ? "\n派出去的任务与 peer 回报（包括其他目录）：/board inbox" : "");
 			try {
 				ctx.ui.notify(text, result.code === 0 ? "info" : "warning");
 			} catch {

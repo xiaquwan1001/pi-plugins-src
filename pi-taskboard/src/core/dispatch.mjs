@@ -236,7 +236,7 @@ function identityOf(input, opts) {
 	const sessionId = input.sessionId ?? opts.sessionId ?? env.PI_SESSION_ID ?? null;
 	const owner = input.owner ?? opts.owner ?? sessionId ?? (pid === null ? "cli" : `pid:${pid}`);
 	const proc = input.procStart ?? opts.procStart ?? (pid !== null && pid === process.pid ? procStart(process.pid) : undefined);
-	return { pid, sessionId, owner, procStart: proc };
+	return { pid, sessionId, owner, procStart: proc, originCwd: input.originCwd };
 }
 
 /** 写操作成功后触发自动补槽的动作集合（工具与 CLI 共用一份，避免分叉）。 */
@@ -610,7 +610,7 @@ function runPeerBinary(bin, args, { env, cwd, timeoutMs }) {
 	return r;
 }
 
-function spawnPeer({ task, briefPath, env, timeoutMs, peerRun = spawnSync }) {
+function spawnPeer({ task, briefPath, parentSessionId, env, timeoutMs, peerRun = spawnSync }) {
 	const bin = peerBin(env);
 	const args = [
 		"--cwd",
@@ -621,6 +621,7 @@ function spawnPeer({ task, briefPath, env, timeoutMs, peerRun = spawnSync }) {
 		String(task.title ?? "").slice(0, 200),
 		"--source",
 		"cli",
+		...(parentSessionId ? [`--parent-session=${parentSessionId}`] : []),
 		"--json",
 	];
 	let r;
@@ -685,6 +686,7 @@ function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, tr
 			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
 		}
 		const expiresAt = iso(now + ttlSec * 1000);
+		// Hub peers may outlive their dispatcher; its reservation PID must not fence their lease.
 		const workerPid = Number.isInteger(classification.workerPid) ? classification.workerPid : null;
 		db.prepare(
 			"UPDATE tasks SET state = 'doing', queue_reason = NULL, updated_at = ?, version = version + 1 WHERE id = ? AND state = 'reserved' AND attempt = ?",
@@ -692,7 +694,9 @@ function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, tr
 		db.prepare(
 			`UPDATE leases SET dispatch_state = 'spawned', run_id = ?, agent = ?, spawn_error = NULL,
 			 heartbeat_at = ?, expires_at = ?, ttl_sec = ?, claimed_at = COALESCE(claimed_at, ?),
-			 session_id = COALESCE(?, session_id), pid = COALESCE(?, pid), proc_start = COALESCE(?, proc_start),
+			 session_id = COALESCE(?, session_id),
+			 pid = CASE WHEN transport = 'peer' THEN NULL ELSE COALESCE(?, pid) END,
+			 proc_start = CASE WHEN transport = 'peer' THEN NULL ELSE COALESCE(?, proc_start) END,
 			 host = COALESCE(?, host), log_path = COALESCE(?, log_path) WHERE task_id = ?`,
 		).run(
 			classification.runId ?? null,
@@ -979,6 +983,7 @@ function reserveCandidate(db, { taskId, env, now, host, board, transport, identi
 				locks,
 				briefPath,
 				sessionId: identity.sessionId,
+				originCwd: identity.originCwd ?? null,
 				pid: identity.pid,
 			},
 		});
@@ -1234,7 +1239,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 					bin: headlessBin,
 				});
 			} else if (transport === "peer") {
-				classification = spawnPeer({ task: reservationTask, briefPath: reservation.briefPath, env, timeoutMs, peerRun: opts.peerRun });
+				classification = spawnPeer({ task: reservationTask, briefPath: reservation.briefPath, parentSessionId: reservation.sessionId, env, timeoutMs, peerRun: opts.peerRun });
 			} else {
 				classification = { kind: "failure", retryable: false, reasonCode: "invalid-transport", message: spawnUnavailableMessage(transport) };
 			}

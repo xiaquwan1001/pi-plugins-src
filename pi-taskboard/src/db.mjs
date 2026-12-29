@@ -109,6 +109,16 @@ CREATE TABLE IF NOT EXISTS events (
 	detail TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_events_task_id ON events(task_id, id);
+
+-- Local review receipts, separate from delivery, task state and lease ownership.
+CREATE TABLE IF NOT EXISTS workspace_receipts (
+	workspace TEXT NOT NULL,
+	ref TEXT NOT NULL,
+	ack_at TEXT NOT NULL,
+	PRIMARY KEY (workspace, ref)
+);
+
 CREATE TABLE IF NOT EXISTS task_members (
 	task_id TEXT NOT NULL,
 	member_id TEXT NOT NULL,

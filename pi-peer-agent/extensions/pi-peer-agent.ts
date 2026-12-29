@@ -146,7 +146,7 @@ export default function (pi: ExtensionAPI) {
 			"To inspect existing peers without spawning, run `pi-peer-agent --peers` for task previews, then use `tools.last_report({session: sessionId})` for a peer’s last formal report.",
 		parameters: Type.Object({
 			cwd: Type.Optional(
-				Type.String({ description: "Target project root (absolute or `~`). Defaults to this session's cwd." }),
+				Type.String({ description: "Pi workspace root (default: current). For subdirectory work keep this root and put the target path in kickoff." }),
 			),
 			kickoff: Type.String({
 				description:
@@ -195,6 +195,7 @@ export default function (pi: ExtensionAPI) {
 						? params.notifySession
 						: identity.sessionId ?? undefined,
 				parentSessionId: identity.sessionId ?? undefined,
+				parentCwd: identity.cwd ?? ctx.cwd,
 				// 只有 hub 代管会话才给 `from`（PLAN §4）：否则 hub 回 404 from_not_found。
 				from: process.env.PI_HUB === "1" ? identity.sessionId ?? undefined : undefined,
 				parentPid: identity.pid,
@@ -249,6 +250,7 @@ export default function (pi: ExtensionAPI) {
 				depth: parsedDepth.depth,
 				parentGoal: typeof flags["parent-goal"] === "string" ? flags["parent-goal"] : undefined,
 				parentSessionId: typeof flags["parent-session"] === "string" ? flags["parent-session"] : identity.sessionId ?? undefined,
+				parentCwd: identity.cwd ?? ctx.cwd,
 				from:
 					typeof flags.from === "string"
 						? flags.from

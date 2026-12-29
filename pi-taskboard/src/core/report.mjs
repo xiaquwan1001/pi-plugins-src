@@ -33,6 +33,21 @@ function parseDetail(raw) {
 	}
 }
 
+// New reservations and retries fence previous reports even if attempt numbers are reused.
+// Only a claim's sessionId is a worker; the sessionId on dispatch events is the dispatcher.
+export function currentReportRef(db, taskId) {
+	const row = db.prepare(
+		`SELECT event, attempt, detail FROM events WHERE task_id = ? AND event IN
+		 ('claim','dispatch.spawned','dispatch.reserved','release','retry','unblock') ORDER BY id DESC LIMIT 1`,
+	).get(taskId);
+	if (row?.event === "dispatch.spawned") return reportRefOfRow(row).ref;
+	if (row?.event !== "claim") return null;
+	const session = parseDetail(row.detail)?.sessionId;
+	// An arbitrary --session-id is not a file selector for last_report.
+	if (typeof session !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(session) || /\.jsonl(?:\.gz)?$/i.test(session)) return null;
+	return { session, transport: "claim", attempt: row.attempt, pointer: `tools.last_report({session:${JSON.stringify(session)}})` };
+}
+
 function dispatchRows(db, taskId) {
 	return db
 		.prepare("SELECT attempt, detail FROM events WHERE task_id = ? AND event = 'dispatch.spawned' ORDER BY id DESC")
@@ -98,7 +113,7 @@ export function readTaskReport(id, input = {}, opts = {}) {
 	try {
 		const task = db.prepare("SELECT id, cwd FROM tasks WHERE id = ?").get(id);
 		if (!task) return { ok: false, reason: "task-not-found", message: `task not found: ${id}`, exitCode: 3 };
-		const ref = taskReportRef(db, id);
+		const ref = currentReportRef(db, id);
 		if (!ref) {
 			return {
 				ok: false,
@@ -112,14 +127,17 @@ export function readTaskReport(id, input = {}, opts = {}) {
 			session: ref.session,
 			cwd: task.cwd,
 			env,
-			ownSessionId: input.ownSessionId,
-			ownSessionFile: input.ownSessionFile,
+			ownSessionId: opts.ownSessionId ?? input.ownSessionId,
+			ownSessionFile: opts.ownSessionFile ?? input.ownSessionFile,
 			pick: input.pick,
 			maxBytes: input.maxBytes,
 			truncate: input.truncate,
 			strict: input.strict === true,
 			allowDegraded: input.allowDegraded === true,
 		});
+		if (result.ok && result.sessionId !== ref.session) {
+			return { ok: false, reason: "session-mismatch", message: "report requires an exact worker session id", taskId: id, exitCode: 3 };
+		}
 		return result.ok
 			? { ...result, ok: true, taskId: id, report: ref }
 			: { ...result, ok: false, taskId: id, report: ref, message: result.message ?? `last_report ${ref.session}: ${result.reason}` };

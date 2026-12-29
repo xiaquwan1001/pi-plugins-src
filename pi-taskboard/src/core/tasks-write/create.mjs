@@ -60,6 +60,19 @@ function createTaskInner(db, input, ctx) {
 			return inputError("invalid-spec-file", `cannot read spec file: ${String(error?.message ?? error)}`);
 		}
 	}
+	if (input.scopeDir !== undefined) {
+		// This is a brief scope, not a chdir or sandbox. Keep Pi and the board at cwd.
+		let scope;
+		try {
+			if (!String(input.scopeDir).trim()) throw new Error();
+			scope = realCwd(path.resolve(cwd, String(input.scopeDir)));
+			const rel = path.relative(cwd, scope);
+			if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel) || !fs.statSync(scope).isDirectory()) throw new Error();
+		} catch {
+			return inputError("invalid-scope-dir", "scopeDir must be an existing directory inside cwd");
+		}
+		spec = "任务目录：" + JSON.stringify(scope) + "。先读适用的项目规则；操作和验证以该目录为准，命令显式切目录。Pi 工作区仍为任务 cwd。\n" + spec;
+	}
 	if (Buffer.byteLength(spec, "utf8") > LIMITS.specBytes) {
 		return inputError("invalid-spec", `spec must be ≤${LIMITS.specBytes} bytes`);
 	}
@@ -192,6 +205,7 @@ function createTaskInner(db, input, ctx) {
 		event: "create",
 		actor: createdBy,
 		detail: {
+			originCwd: input.originCwd ?? cwd,
 			state,
 			deps,
 			locks: finalLocks,

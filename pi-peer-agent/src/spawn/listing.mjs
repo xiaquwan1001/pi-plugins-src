@@ -1,7 +1,25 @@
 /**
  * spawn/listing.mjs —— `--list`：本服务拉起过且记录在 ledger 的会话。
  */
+import { readNotifyRecord } from "../completion.mjs";
 import { listLivePresence, readLedger } from "../state.mjs";
+
+// This is a delivery observation, never proof that anyone reviewed a result.
+// Do not export mailbox errors, file paths, raw receipts or kickoff bodies.
+function delivery(record, env) {
+	if (!record.notify?.enabled) return null;
+	const state = readNotifyRecord(record.sessionId, env);
+	const notification = state?.sessionId === record.sessionId ? state : null;
+	const unscheduled = ["watcher_spawn_failed", "state_write_failed"].includes(record.notify.reason);
+	return {
+		targetSession: notification?.targetSession ?? record.notify.targetSession ?? null,
+		status: notification?.delivery?.queued ? "queued"
+			: unscheduled && (!notification || notification.status === "pending") ? "failed"
+			: notification?.status ?? "unknown",
+		endReason: notification?.completion?.endReason ?? null,
+		updatedAt: Number(notification?.updatedAt) || null,
+	};
+}
 
 /**
  * `--list`：本服务拉起过且记录在 ledger 的会话（含 ledger 里 hub id 是否还活）。
@@ -18,8 +36,12 @@ export async function listSpawned(deps = {}) {
 	return readLedger(env)
 		.slice()
 		.sort((a, b) => Number(b.at ?? 0) - Number(a.at ?? 0))
+		.filter((record) => Number.isFinite(new Date(Number(record.at)).getTime()))
 		.map((record) => ({
 			sessionId: String(record.sessionId),
+			parentSession: record.parentSession ?? record.callerSession ?? null,
+			parentCwd: record.parentCwd ?? null,
+			notify: delivery(record, env),
 			cwd: record.cwd,
 			at: new Date(Number(record.at ?? 0)).toISOString(),
 			source: record.source,

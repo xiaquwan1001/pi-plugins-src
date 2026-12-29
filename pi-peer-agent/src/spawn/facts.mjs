@@ -3,7 +3,7 @@
  */
 import fs from "node:fs";
 
-import { expandHome, readJson } from "pi-plugin-kit";
+import { canonPath, expandHome, readJson } from "pi-plugin-kit";
 
 import { clampGoal, nextDepth, thresholds } from "../env.mjs";
 import { UNATTENDED_SOURCES, parseAllowDocument, sourceAllowed } from "../policy.mjs";
@@ -86,6 +86,7 @@ export function gatherFacts(input, deps) {
 		depth,
 		goal,
 		parentSession,
+		parentCwd: canonPath(input.parentCwd, env),
 		parentGoal,
 		from,
 		allowed,

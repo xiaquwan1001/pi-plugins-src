@@ -10,16 +10,36 @@
 
 | 入口 | 说明 |
 |---|---|
-| 工具 `taskboard` | `exposure:"deferred"` + namespace：`create / list / show / dispatch / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap / update` |
+| 工具 `taskboard` | `exposure:"deferred"` + namespace：`create / list / inbox / ack / show / report / dispatch / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap / update` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
 | CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出。退出码 `0` 成功 / `1` 指针漂移（仅 `index --check`）/ `2` 输入非法 / `3` 前置不满足 / `4` 存储或环境不可用 |
+
+## 在原工作区找回派出的任务
+
+`/board inbox`（CLI：`taskboard inbox`，工具：`action: "inbox"`）按发起工作区查进度，不要求原 session 仍在线。直接显示任务 ID、实际目录、worker 会话、进度或结果摘要、通知状态和可确认的回执。默认最近 20 条；`--recent 50 --offset 20` 翻页，`--all` 包括已确认和历史。可从其他目录用 `--cwd /原工作区` 查询，包括已经删除的临时工作区。不要用 board 名、目录前缀或最新会话猜归属。
+
+```bash
+# 同项目子目录：在常用根目录立项，Pi 会话、board、探针和项目配置仍按根目录。
+taskboard create "核对 UI" --scope-dir packages/ui --spec "跑该包的测试"
+taskboard dispatch --transport peer
+taskboard inbox
+taskboard show <任务ID>
+taskboard report <任务ID>
+taskboard ack <inbox 给出的回执>
+```
+
+- `--scope-dir` / `scopeDir` 只向 brief 写入经 realpath 校验的子目录和切目录要求，**不是 chdir 或沙箱**。独立项目、独立 worktree 或需要自身项目配置时仍用 `--cwd`，交给该工作区运行。不改变 `list/claim/dispatch` 作用域，也不改 Pi 原生 `/resume`。独立拉 peer 时同理：默认留在当前工作区，在 kickoff 写清子目录。
+- `create` 与显式派发在原事务事件内记来源目录；自动补槽不把上一位 worker 当新发起人。CLI 优先核对 Pi bash 的会话头与 ID，不能核实时退回调用目录。旧记录依靠任务目录、创建/派发/通知目标的完整会话 ID 与默认 bucket 中的头匹配（只读顶层未压缩 JSONL）。来源缺失、自定义存储或迁移后旧 ID 不可见时不猜。旧库已结束且无通知或已归档的任务默认只进历史，发送失败、离线排队除外。
+- 可选的 `pi-peer-agent/history` 读独立 peer 和完成通知；缺包/旧版会明确提示仅有任务板。仅依据有记录的新建会话，不把复用投递当新会话。无通知且名册未见的独立 peer 在历史中；名册未见不等于完成。任务和独立完成观察是两种结果，peer idle 不能代替任务验收。用 `last_report` 按会话 ID 查独立 peer；`report` 对手动 claim 也支持查询当前领取会话的最后正式汇报（该会话可能承担多项工作，仍以任务证据为准）。
+- `sent` / `queued` / `failed` 是**发送时**的观察，不是已读或当前队列状态。只有终态、阻塞或通知异常等可确认项带回执；`ack`（工具传 `id`）明示本工作区已核对本次结果，不验收、不改任务、不动 mailbox、不重发，不替其他工作区确认。重试即使复用 attempt 也不能拿旧回执确认新结果。收件箱与确认均不续租。查询不写板，无需回调成功或后台轮询。
+- 不要把 `pi-session-rehome` 放在派发或回调链中：它按目录迁移，会改会话头和恢复目录，不能按单个 worker 精选。仅在确实要整体迁移旧目录、检查 plan 并离线停写时使用；它不会修复任务板或 mailbox 的引用。
 
 ## 核心语义
 
 - **状态机**：`new`（待分拣）→ `todo` → `reserved`（dispatch 预留）→ `doing` → `done` / `failed` / `blocked` / `cancelled`；`release` / 租约回收 / `block` / `unblock` / `retry` 按表回退（旧库的 `reserved` 行仍可按 legacy 状态读取）。
 - **可领取**：`state=todo` 且所有 `depends_on` 均 `done` 且未 stale；`claim --cwd` 按 `(priority DESC, level ASC, seq ASC)` 选第一个满足的。
 - **原子与 fencing**：每次 claim / dispatch reservation 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`（读模型不回显 token/last_token）；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。
-- **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展在当前会话每次调用 `taskboard` 前自动续本会话租约；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
+- **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展在当前会话调用 `taskboard` 前自动续本会话租约（`inbox/ack` 除外）；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
 - **Push 派发（dispatch，主路径）**：`todo` 且 deps 完成、未 stale、无 spawn cooldown、锁可用、约束通过、并发槽可用时，`dispatch` 机械选任务（`priority DESC, level ASC, seq ASC`）→ 事务 reservation（`attempt+1`、随机 token、锁、`dispatch.reserved`）→ 落 brief 到 `<stateRoot>/briefs/<taskId>-a<attempt>-<随机批次>.md` → 事务外拉起 worker：默认 `auto` = **headless** 本地独立 `pi -p` 进程（`--session-id` 为 `run_id`、`--name taskboard:<id>:a<n>`、`@brief` 注入正文、detached、日志 `<stateRoot>/logs/<id>-a<n>.log`，注入 `PI_TASKBOARD_TASK_ID/ATTEMPT/RUN_ID/WORKER`，不传原租约值 且不依赖 pi-subagents / pi-hub；可用 `PI_TASKBOARD_PI_BIN` 指定 pi），另支持 `peer`（`pi-peer-agent` + hub）与显式 `subagent`（`ctx.executeTool("subagent", {agent, task, label, cwd, async:true, context:"fresh"})`）→ 成功转 `doing` 并记录 lease `transport/run_id/agent/brief_path/dispatch_state/log_path`；headless 路径同时把 lease `pid/proc_start/host/session_id` 记成 worker 进程（死进程在 5s 宽限后由 reap 按 `pid-gone` 回收）；非重试失败 `failed`（释放锁/lease），可重试失败回 `todo` + `queue_reason=spawn:<reason>@<until>` cooldown，未知/超时保持 `reserved`（`dispatch_state=unknown`）到 TTL 等 reap，绝不重复拉起。worker 在本次 Pi 会话内用 brief 中的 `--worker REF` 执行 `heartbeat/progress/note/done/fail/block`（`progress/note` 顺带续租），**不再 claim / claim --wait**；`claim`/`claim --wait` 保留为手动 fallback。`reserved` 预留过期按 cooldown 回 `todo`（attempt 用尽则 `failed`）并释放锁；`doing` 租约过期按 `lease-expired` 重试或终态 `failed`。`show` 展示 `task.dispatch`（无 token，含 log_path）；`list --dispatchable` 输出 `queue_reason`/`constraint_check`；`brief` 提供 `queued` 原因摘要。
 - **[派发 worker 绑定](docs/DISPATCH.md#5-worker-契约与-brief-模板)**：每次派发生成独立编号，编号本身不是凭据。CLI 在写事务内核对本机 Pi bash 的会话或子代理运行身份、本次派发编号、任务状态、attempt 与原租约。编号、会话或版本不匹配时停手报告，不改用 `--force`。租约值不写进 brief、子代理参数或 headless 环境。需 Pi 提供会话环境、派发方和 worker 共用状态根和兼容的 CLI。
 - **自动补槽**：`auto_dispatch` 默认 **关**；`config <board> --auto-dispatch on` 打开后，**工具与 CLI** 写操作（`create/promote/unblock/retry/release/done/fail/block/cancel/update/run`）成功提交后都会调用一次 dispatch 补满空闲槽（不再要求 ctx 有 `executeTool`：默认 headless 本地进程；headless worker 用 CLI `done/fail/block` 收口后按 deps/并发槽自动接力，无需父会话手动 `taskboard dispatch`）。`dispatchProvider` 缺省 `auto`（优先 headless → 次选 `subagent` 工具面 → 最后 `peer`）；CLI `dispatch` 默认 `auto`/headless，`--transport subagent` 在无 `executeTool` 时明确报错，`--transport peer` 走 `pi-peer-agent`。
