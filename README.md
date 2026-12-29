@@ -33,7 +33,7 @@ node scripts/check-catalog.mjs --check                   # 核对仓内目录
 | `pi-session-jsonl` | `pi-session-jsonl` | 会话 JSONL 只读解析库（L1，零 runtime 依赖、零宿主 import）：行/文本解析、header 发现、活跃分支/尾信号/compaction、.gz 透明、UTF-8 边界截断、尾窗体检、摘要归约、目录列举/布局；不含写/修复/owner/claim/锁与汇报选择策略；供 pi-last-report / pi-session-integrity 消费… |
 | `pi-session-registry` | `pi-session-registry` | 在线名册（presence）库（唯一实现，内部依赖；writer 入口由 pi-mailbox 加载… |
 | `pi-presence-contract` | `pi-presence-contract` | 在线名册（presence）契约库（L1，零 runtime 依赖、零宿主 import）：根/路径、字段与版本、心跳、pid/procStart 判活、labels、GC 判据、原子写、读面；供 pi-session-registry / pi-mailbox / pi-peer-agent 与外部 wechat-gateway 共用… |
-| [pi-auto](pi-auto-unified/pi-auto/README.md) | `pi-auto-unattended` | 会话内 loop、开机简报与交接；[声明式模型策略](pi-auto-unified/pi-auto/docs/model-policy.md) 默认保护 Astra / Sol；[独立启动器](pi-auto-unified/autostart/README.md) 按目录自启，不依赖 Hub。 |
+| [pi-auto](pi-auto-unified/pi-auto/README.md) | `pi-auto-unattended` | 会话内 loop、开机简报与交接；[声明式模型策略](pi-auto-unified/pi-auto/docs/model-policy.md) 默认保护 Astra / Sol（[守卫侵入面审查](docs/astra-guard-review.md)）；[独立启动器](pi-auto-unified/autostart/README.md) 按目录自启，不依赖 Hub。 |
 | `pi-auto-unified/pi-auto-bg` | `pi-auto-bg` | 后台命令（独立 L2 插件包）：auto_bg 起与 pi 脱离的长命令，rc 落盘即带日志尾叫醒归属会话；超时保底（默认 6h，procStart 身份核对后杀进程组）；按 sessionId/origin 归属与结单留档… |
 | `pi-auto-unified/pi-auto-timer` | `pi-auto-timer` | 会话内计时器（独立 L2 插件包）：auto_timer set/list/cancel + /timer；相对时长最长 7 天，按 sessionId/origin 归属，fork/交棒收养、reload/resume 继承… |
 | `pi-auto-unified/pi-auto-core` | `pi-auto-core` | pi-auto 家族共享运行时与 `pi-auto-core/model-policy` 纯判据（L1 库，非扩展）：autoRoot/statePath/audit、AutoState/readState/writeState/pruneDeadSessionStates… |
