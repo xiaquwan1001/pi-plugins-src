@@ -19,6 +19,14 @@ codemode 只能负责一次调用发起 / 汇总 runIds；它不是编排循环�
 - `tools.subagent_workflow({ script })` 返回 `{ runIds, background, text }` 后脚本就结束（后台跑，完成唤醒会话）。
 - 因此「`await tools.subagent(...)` 再按结果 launch 下一步」在 codemode 里走不通。
 
+## 恢复父会话后找不到 subagent_status
+
+Pi 1.12.0 + pi-subagents 0.91.0 离线复验：如果某一轮只加载了四个基础工具，Pi 会把其余工具的移除记在当前分支的 `message.toolsRemoved` 中。普通恢复会重放这次移除；**已注册不等于已激活**。此时 `tool_search` 仍能找到 `subagent_mission` 等延迟工具，但不能激活已停用的 `direct` 工具。`subagent_wait` 只供模型直接调用，不能用它在 Codemode 中是否可见判断插件是否正常。
+
+1. 确认不是有意限制工具、扩展已启用。在原会话空闲时执行 `/reload`，随后发送一次只读查询，让下一次请求把恢复的工具声明写入分支。只重启或只重载后立即退出不等效。
+2. 若只想补回四项，先退出旧实例，再从原项目运行 `pi --session <会话ID> --tools +subagent,+subagent_status,+subagent_resume,+subagent_wait`。每项都带 `+`，避免替换其他工具。不要并开两个写者。
+3. 用 Codemode 执行 `return ["subagent_status" in tools, "subagent_resume" in tools, await tools.subagent_status({})]`。前两项应为 `true`，第三项应返回状态；没有活跃任务也算查询成功。**工具可用不代表拥有旧 run**，参见[交接后的权限边界](../pi-auto-unified/pi-auto/docs/model-policy.md#交接后在哪个会话继续)。不要用实际续跑来测试工具。
+
 ## 能编排的地方：workflow 脚本（`subagent_workflow` 的 script / file）
 
 脚本是宿主侧独立 JS 编排层（Node 权限受限进程 / Bun worker，无 fs/shell/host globals），支持：
