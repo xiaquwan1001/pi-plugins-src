@@ -33,9 +33,9 @@ const out = await gate.run({ ui: ctx.ui, command: "whoami", args: [] });
   stdout/stderr 按密码字面量擦除为 `[redacted]`；**不写日志/审计/事件 payload/磁盘**（核心源码零 console/零文件写）。
 - **超时**：confirm/input 默认各 300000ms（5min）；超时 `confirm_timeout`/`input_timeout`（408）且不执行；
   命令执行超时 kill 并报 `exec_timeout`。
-- **UI 掩码现状**：本包额外传 additive `{ masked: true, sensitive: true, blockedKind: "auth" }`；老宿主会忽略未知字段。
-  hub 0.87 已支持通用 `ui_request(masked/sensitive)`（web 薄壳渲染密码框并纳入 `FLAG_SECURE`），
-  因此密码输入不再需要 hub 专用 sudo bridge。
+- **敏感输入能力**：宿主必须在 `ctx.ui.capabilities.input` 同时声明 `masked: true` 和 `sensitive: true`；只支持普通输入框不够。
+  确认前和取密码前各检查一次，声明缺失或撤销后返回 `sensitive_input_unsupported`（403），不会降级到明文。
+  纯 Node 调用没有 UI 能力接口时可通过 `uiCapabilities` 传入同形的宿主声明。
 
 ## 迁移状态（T9 已收口）
 

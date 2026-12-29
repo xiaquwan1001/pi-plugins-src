@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布
+## 0.6.2 — 2026-12-29
 
 - v1 策略的 `handoffToolCalls`、`maxToolCalls` 改为可选正整数；缺省不按工具数触发交接或硬线，保留工具统计与最低线。
 

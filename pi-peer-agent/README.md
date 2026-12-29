@@ -122,7 +122,7 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
   重试一次（结果带 `lineage:"dropped:old_busy"`）只在旧 hub 回退路径生效；`stopOld` 恒 `false`。
 - **brief 至少 40 字符**、至多 32 KiB（hub 契约）。短于 40 字符 ⇒ `invalid_input`，不偷偷 padding。
 - **首轮 kickoff 统一为文件指针**（与 `pi-agent-handoff` 共用 `pi-plugin-kit` 的 `prepareKickoff`）：
-  brief 全文归档到 `<agentDir>/state/session-spawn/briefs/<sha256前12>-<owner前8>.md`，投给 hub / 复用会话的
+  brief 全文归档到 `<agentDir>/state/session-spawn/briefs/<操作键前24>-<owner前8>.md`，投给 hub / 复用会话的
   只是「文件在哪」的指针正文（首个 `【交接进度文件】` 行 + 绝对路径），不再把 brief 预注入新会话首轮 token。
 
 ## v1 明确**没有**的能力（别当成漏了，这是冻结口径）
@@ -273,7 +273,7 @@ interface SpawnProvider {
 
 ```
 state/session-spawn/
-  briefs/<sha256前12>-<owner前8>.md  # kickoff 全文归档（首轮只发该文件指针；内容寻址，失败回滚会删本次新建件）
+  briefs/<操作键前24>-<owner前8>.md  # kickoff 全文归档（首轮只发该文件指针；内容寻址，失败回滚会删本次新建件）
   spawns/<sessionId>.json   # ledger：cwd/at/source/goal/depth/parentGoal/parentSession/transport/kickoff
                             #         + kickoffMode/briefFile/briefBytes/kickoffBytes
   audit.log                 # JSONL：ts source cwd goal depth parentGoal parentSession transport sessionId reused dedupe
@@ -328,7 +328,7 @@ pi install npm:pi-peer-agent
 # 或本地检出：settings.json 的 packages 指向本仓库的 pi-peer-agent
 ```
 
-依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit@>=0.6.18`、`pi-notify-core@>=0.1.1`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
+依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit@>=0.6.21`、`pi-notify-core@>=0.1.1`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
 
 
 ## hub 传输（0.9.0+）

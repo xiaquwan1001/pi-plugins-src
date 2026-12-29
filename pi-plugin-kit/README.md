@@ -87,9 +87,10 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 新会话首轮统一只发**文件索引**（不把 brief 正文预注入首轮 token）：
 
 - `prepareKickoff({mode?, brief, briefDir?, briefFile?, meta?, now?}) → {mode, body, briefFile?, briefBytes, created}`：
-  给了 `briefDir` 就把 brief 全文归档（内容寻址 `<sha256前12>-<owner前8>.md`，头部带来源/时刻）；
+  给了 `briefDir` 就把 brief 全文归档（`<操作键前24>-<owner前8>.md`，头部带来源/时刻，相同操作不覆盖）；
   `mode` 默认 `pointer`，写盘成功返回 `【交接进度文件】…\n  <绝对路径>` 指针正文，`full` 或写失败退回全文。
   消费方：`pi-agent-handoff`（换会话交棒）与 `pi-peer-agent`（拉起平级会话 / 复用投递）。
+- `kickoffOperationKey({from, cwd, goal, brief, extra?})`：按规范目录和任务内容生成稳定操作键，用于重试去重。
 - `kickoffPointerBody(file, bytes?)` / `kickoffBodyFor(...)` / `saveKickoffBrief(...)` / `kickoffBriefPath(...)` /
   `removeKickoffBrief(file, levels?)` / `KICKOFF_POINTER_PREFIX`：底层分件与失败回滚（只删本次新建的空目录归档）。
 

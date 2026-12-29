@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.11.1 — 2026-12-29
+
+- 创建会话和投递 kickoff 共用稳定操作键，分开报告两阶段的去重状态。已建会话但投递失败时返回会话信息；归档按目录与任务隔离。
+
 ## 0.11.0 — 2026-12-28（只读查询 peer 任务）
 
 - 新增 `pi-peer-agent --peers [--cwd DIR] [--parent-session ID] [--json]`，与 `/peers` 共用在线名册、任务短预览和 `last_report` 调用提示；`--list` 仍查历史账本。

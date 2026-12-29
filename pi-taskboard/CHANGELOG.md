@@ -1,6 +1,9 @@
 # CHANGELOG
 
-## 未发布（taskboard completion notification steer）
+## 0.9.0 — 2026-12-29
+
+- **派发约定变更**：自动派发改用 `--worker REF`，校验派发批次和 Pi 运行身份；不向 worker brief 或子进程环境提供租约值。手动领取接口不变。
+- 新增 `taskboard-launch-check` 启动预检。
 
 - 修复任务完成/失败/阻塞通知使用 `followUp` 排在当前整轮之后，改为 `steer`，使调用方能在目标会话下一个窗口及时收到通知并调用 `last_report`，避免退化为轮询。
 

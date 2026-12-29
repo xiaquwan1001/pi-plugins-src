@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.21 — 2026-12-29
+
+- 新增 `kickoffOperationKey`。按来源、规范目录、目标与 brief 生成稳定操作键；归档以私有权限原子创建，相同操作重试保留首份文件。
+
 ## 0.6.20 — 2026-12-29（时长上限 clamp）
 
 - 新增并导出 `MAX_TIMEOUT_MS`（2^31-1 ms，Node `setTimeout` 上限）：`parseDurationMs` 对超上限的安全整数夹紧，`once`/`every` 的延时与间隔同样 clamp，避免超大值在 Node 溢出成 ~1ms。用例 94。

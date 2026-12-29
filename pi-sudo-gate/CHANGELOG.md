@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 — 2026-12-29
+
+- **兼容性变更**：宿主需明确声明同时支持 `masked` 与 `sensitive` 输入，否则拒绝审批。确认框展示完整命令参数，取密码前再次核查实时能力。
+
 ## 0.1.1 — 2026-12-27（传输门去 hub env 专属：显式 url/origin/host 优先）
 
 - `isSecureTransport` 优先接受显式传入的 `url` / `origin` / `host`（扩展从 ctx/options 提取），`PI_HUB_URL` 仅保留为旧 hub 场景兼容回退；两者都无仍 fail-closed `unknown_transport`（或显式 `local:true`/`tls:true`）。

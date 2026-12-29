@@ -217,8 +217,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 
 ## 等待件心跳（hub 会话续 lease）已拆出
 
-等待件心跳（`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 且 `keepAlive` 且有等待件时周期
-`POST /v1/sessions/:id/lease`）实现在 [`pi-auto-lease`](../pi-auto-lease/)，由本包的 `extensions/pi-auto-lease.ts` 薄入口加载：
+等待件保活优先向宿主注册会话级后台工作，不支持时回退到 HTTP `POST /v1/sessions/:id/lease`。实现在 [`pi-auto-lease`](../pi-auto-lease/)，由本包的 `extensions/pi-auto-lease.ts` 薄入口加载：
 它经 `pi-auto-core` 共享槽的 waiting port 查 timer/bg 计数并由 `addWaitingChangeListener` 跟随
 `setKeepAlive` / `dropWaiting` / `dropWaitingJobs` / `reconcileWaiting` / `session_start` 等状态变化点刷新。
 本包不再内置 lease，也不再直接调用 lease 句柄；环境变量 `PI_AUTO_LEASE_MS` 归 `pi-auto-lease`。
