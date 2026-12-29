@@ -2,38 +2,26 @@
 
 给 Pi coding agent 的**真实上下文读数**：一个 `context_usage` 工具、一个 `/context` 命令、一段底栏阈值标记。
 
-![context](docs/demo.png)
+`context_usage` 和 `/context` 共用两行读数，例如：
 
-*实机截图：pi 会话里 `/context` 的输出（已用/窗口/百分比/剩余 + 阈值 + 判读口径）。*
+```text
+上下文 41.3% · 185,000 / 448,000 tokens · 剩余 263,000 · ≥40%
+user 2 · 助手 15（有效 14）· 工具拟调用 21（顶层 12 + 嵌套 9）
+```
+
+仅显示已达到的最高阈值；没有嵌套记录时省略拆分。模型、时间和剩余百分比保留在工具的 `details`。
 
 ## 会话轮次统计（只报原始计数）
 
 按本会话活跃分支计 user 角色消息、助手轮（有效轮排除 error/aborted）和工具调用；可识别的 fork 父历史不重复计入，完整上下文占用仍以 Pi 为准。派单、恢复首句和 sendUserMessage 可能是 user，插件 custom_message 不是。这些只是本地原始计数，不代表真人发言次数或上游判定。
 
+工具和命令都显示工具拟调用合计（顶层 + 嵌套），不是成功次数。`details.turns.toolCalls` 仍是助手消息里的顶层调用数，`totalCalls` 仍是助手轮数加顶层调用数。新增 `nestedToolCalls` 只计外层工具结果的 `nestedCalls.calls` 记录（含失败，不重复计 `details.calls`），`allToolCalls` 是顶层与嵌套之和。尚未返回的批次或记录被截断时，只能统计已记录的部分。
+
 **本包不定义也不显示任何训练会话规则**。Astra / Sol 的预算、底栏状态和交接提醒由 [Auto 模型策略](../pi-auto-unified/pi-auto/docs/model-policy.md) 管理。本包不注入消息；主会话到线提示由对应策略插件负责。前台子代理需显式加载扩展，工具白名单需放行 context_usage；runtimeAcknowledgedExtensions.ids 中的 pi-context-readout 只表示已注册。
 
-## 为什么
+## 只测量，不催办
 
-模型会凭感觉报告「我上下文快满了 / 只剩 1%」——实测样本里出现过**自称超支、实际只用了一成**（也有自称 1%、实际两三成的例子）。写进 prompt 的阈值会被复述成焦虑性结论，进而让 agent 无谓缩减工作范围。所以这里的口径是：
-
-- **prompt 里不写数字、也不写训话**：工具自带的那点提示面（只剩 `description`；`promptSnippet` / `promptGuidelines` 已剥离）只说工具用途（实测上下文占用），不含任何阈值百分比，也不含「别自估 / 不许凭感觉」这类反向禁令（正向、一句话）；也不要求你在 `AGENTS.md` 里登记；要数字就调 `context_usage`（或 `/context`）；
-- 数字只从 `ctx.getContextUsage()` 现取（与 footer 同一个来源：最近一次 assistant usage + 尾部消息估算）；
-- **只测不催**：本包不往上下文注入任何消息，也不定义「该收工了」的时间点。
-
-## 只测不催：催办归 `pi-auto`
-
-本包曾经在 40/60/80% 各自动注入一条提示，而 `pi-auto` 在同一条交接线（默认 35%）
-递唯一一条可操作提醒。无人值守会话会**同时**收到两套阈值、两套口径 —— 模型读到互相矛盾的建议。
-
-现在分工是：
-
-| 谁 | 负责 |
-|---|---|
-| 本包 | **测**：`context_usage` 工具、`/context` 命令、底栏「已过哪条阈值」标记 |
-| `pi-auto` | **催**：到了交接线递一条可操作提醒（35% 默认，可用 `PI_AUTO_HANDOFF_AT` 调） |
-
-所以「数字」由本包给，「该不该收口/交接」由 `pi-auto` 的交接线给；本包的四档判读只是**对数字的中性解释**，
-不构成行动要求。
+上下文与 Pi 底栏同源：`ctx.getContextUsage()` 使用最近一次助手 usage 加尾部消息估算。本包不注入消息，不提供收口或交接建议；展示阈值不是 `pi-auto` 的交接线。
 
 ## 装上
 
@@ -50,18 +38,9 @@ pi install npm:pi-context-readout
 
 | 入口 | 作用 |
 |---|---|
-| 工具 `context_usage` | 已用 tokens / 窗口 / 百分比 / 剩余 + 阈值判读 + **会话轮次/工具调用原始计数** |
+| 工具 `context_usage` | 已用 tokens / 窗口 / 百分比 / 剩余 + 最高已达阈值 + **会话轮次/工具调用原始计数** |
 | 命令 `/context` | 同一组数字 + 阈值状态 + 轮次原始计数 |
 | 状态条 | 上下文：`ctx ≥40% ⚠`（**不重复当前百分比**，读数掉回线下即消失）；不显示轮次/上限段 |
-
-阈值语义（中性判读，不是行动指令）：
-
-| 阈值 | 判读 |
-|---|---|
-| < 40% | 余量充足，按原计划做整块工作 |
-| ≥ 40% | 可以继续做，但开始准备交接（把手上的活做到可交接） |
-| ≥ 60% | 优先收口当前这条线，别开新支线 |
-| ≥ 80% | 立即收口或交接 |
 
 **未知读数**（`tokens === null`，刚压缩完还没有新的 LLM 响应）：如实说「未知」，不编数字，状态条清空。
 
@@ -70,12 +49,12 @@ pi install npm:pi-context-readout
 ## 开发
 
 ```bash
-npm test        # node --test，15 例 fake-host 测试
+npm test        # node --test，fake-host 测试
 npm run check   # 直接 import TS，验证扩展默认导出
 ```
 
 > **2026-12-16 入口收窄**：包根（`extensions/pi-context-readout.ts`）只保留插件 `default`；
-> 阈值与文案 helper `THRESHOLDS` / `crossed` / `verdict` / `report` 收进内部模块 `src/readout.ts`
+> 阈值与文案 helper `THRESHOLDS` / `crossed` / `report` 收进内部模块 `src/readout.ts`
 > （本仓用例直接 import）。它们不是对外契约；要对外先登记消费方并抬 minor。
 
 `test/harness.mjs` 是一个够用的假宿主：注册表、`getContextUsage`（可随时改 tokens/window）、`ui.notify/setStatus` 捕获；

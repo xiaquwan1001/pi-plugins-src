@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import contextReadout, * as entry from "../extensions/pi-context-readout.ts";
-import { THRESHOLDS, crossed, report, verdict } from "../src/readout.ts";
+import { THRESHOLDS, crossed, report } from "../src/readout.ts";
 import { createHost } from "./harness.mjs";
 
 // ---------------------------------------------------------------- 判定单元
 
 test("crossed: 阈值边界", () => {
   // 阴性控制：发布入口只保留插件 default；纯判据必须从内部模块 import。
-  assert.deepEqual(Object.keys(entry).sort(), ["default"], "入口不得再暴露 THRESHOLDS/crossed/verdict/report");
+  assert.deepEqual(Object.keys(entry).sort(), ["default"], "入口不得再暴露 THRESHOLDS/crossed/report");
   assert.deepEqual([...THRESHOLDS], [40, 60, 80]);
   assert.equal(crossed(0), null);
   assert.equal(crossed(39.9), null);
@@ -20,21 +20,17 @@ test("crossed: 阈值边界", () => {
   assert.equal(crossed(null), null);
 });
 
-test("verdict: 四档文案，40% 明确写「不是硬限」语义", () => {
-  assert.match(verdict({ known: true, percent: 10 }), /余量充足/);
-  assert.match(verdict({ known: true, percent: 41 }), /开始准备交接/);
-  assert.match(verdict({ known: true, percent: 65 }), /优先收口/);
-  assert.match(verdict({ known: true, percent: 85 }), /立即收口或交接/);
-});
-
-// 2026-12-07 审计 §2.7：发布的包面向所有用户，正文不得引用本机规范文件里的条款号。
-test("文案中性：verdict / report 都不含本机规则号", () => {
-  for (const percent of [10, 41, 65, 85, null]) {
-    const text = verdict({ known: percent !== null, percent });
-    assert.doesNotMatch(text, /规则\s*\d+/);
+test("正文只显示最高阈值，不含动作建议；时间和模型保留在 details", async (t) => {
+  const host = createHost(contextReadout, { contextWindow: 100_000 });
+  t.after(host.cleanup);
+  for (const [percent, marker] of [[10, ""], [40, " · ≥40%"], [65, " · ≥60%"], [85, " · ≥80%"]]) {
+    host.setUsage(percent * 1_000);
+    const { content, details } = await host.tool();
+    assert.equal(content[0].text.split("\n")[0], `上下文 ${percent}% · ${percent},000 / 100,000 tokens · 剩余 ${100 - percent},000${marker}`);
+    assert.match(details.at, /^\d{4}-/);
+    assert.equal(details.model, "custom.local-gateway/example-model");
+    assert.equal(details.remainingPercent, 100 - percent);
   }
-  const text = report({ at: "t", tokens: 41_000, contextWindow: 100_000, percent: 41, remainingTokens: 59_000, remainingPercent: 59, model: "x/y", known: true });
-  assert.doesNotMatch(text, /规则\s*\d+/);
 });
 
 // ---------------------------------------------------------------- 只测不催（D2）
@@ -57,11 +53,7 @@ test("context_usage: 报真实数字（含剩余与阈值状态）", async () =>
   const host = createHost(contextReadout, { tokens: 185_000, contextWindow: 448_000 });
   const res = await host.tool();
   const text = res.content[0].text;
-  assert.match(text, /41\.3%/, `percent 应来自 getContextUsage: ${text}`);
-  assert.match(text, /185,000 \/ 448,000/);
-  assert.match(text, /剩余 263,000 tokens/);
-  assert.match(text, /40% 已到/);
-  assert.match(text, /60% 未到/);
+  assert.equal(text, "上下文 41.3% · 185,000 / 448,000 tokens · 剩余 263,000 · ≥40%\nuser 0 · 助手 0（有效 0）· 工具拟调用 0");
   assert.equal(res.details.known, true);
   host.cleanup();
 });
@@ -69,8 +61,7 @@ test("context_usage: 报真实数字（含剩余与阈值状态）", async () =>
 test("context_usage: tokens 未知时不编数字", async () => {
   const host = createHost(contextReadout, { tokens: null, contextWindow: 200_000 });
   const text = (await host.tool()).content[0].text;
-  assert.match(text, /未知/);
-  assert.doesNotMatch(text, /\d+% 已用/);
+  assert.equal(text, "上下文未知 · 窗口 200,000\nuser 0 · 助手 0（有效 0）· 工具拟调用 0");
   host.cleanup();
 });
 
@@ -78,9 +69,8 @@ test("/context 给出同一组数字", async () => {
   const host = createHost(contextReadout, { tokens: 41_000, contextWindow: 100_000 });
   await host.command();
   const note = host.notes.at(-1).message;
-  assert.match(note, /\*\*41%\*\* 已用/);
-  assert.match(note, /阈值：.*40% 已到/);
-  assert.doesNotMatch(note, /已注入/);
+  assert.equal(note, (await host.tool()).content[0].text);
+  assert.match(note, /41%.*≥40%/);
   host.cleanup();
 });
 
@@ -141,17 +131,15 @@ test("crossed 接受自定义阈值（env 覆盖时不能退回 40/60/80）", ()
   assert.equal(crossed(45, [10, 20]), 20);
 });
 
-test("verdict 接受自定义阈值：档位按传进来的 thresholds 选，不写死 40/60/80", () => {
-  // 单档阈值：过了就是最后一档（立即收口）
-  assert.match(verdict({ known: true, percent: 1.5 }, [1]), /已过 1%：立即收口或交接/);
-  assert.match(verdict({ known: true, percent: 0.5 }, [1]), /未到 1%：余量充足/);
-  // 三档：[10] 是「准备交接」，中间档 [20] 是「优先收口」，最后一档 [30] 是「立即收口」
-  assert.match(verdict({ known: true, percent: 12 }, [10, 20, 30]), /已过 10%：可以继续做/);
-  assert.match(verdict({ known: true, percent: 22 }, [10, 20, 30]), /已过 20%：优先收口/);
-  assert.match(verdict({ known: true, percent: 35 }, [10, 20, 30]), /已过 30%：立即收口或交接/);
-  // 两档：[10] 是倒数第二档（优先收口），[20] 是最后一档（立即收口）
-  assert.match(verdict({ known: true, percent: 12 }, [10, 20]), /已过 10%：优先收口/);
-  assert.match(verdict({ known: true, percent: 25 }, [10, 20]), /已过 20%：立即收口或交接/);
+test("正文与底栏使用同一套自定义阈值", async (t) => {
+  const host = createHost(contextReadout, { options: { thresholds: [10, 20, 30] } });
+  t.after(host.cleanup);
+  for (const [percent, hit] of [[12, 10], [22, 20], [35, 30]]) {
+    host.setUsage(percent * 100);
+    const text = (await host.tool()).content[0].text;
+    assert.equal(text.split("\n")[0].split(" · ").at(-1), "≥" + hit + "%");
+    assert.equal(host.status["pi-context-readout"], "ctx ≥" + hit + "% ⚠");
+  }
 });
 
 test("PI_CONTEXT_METER_THRESHOLDS 覆盖底栏标记（真实宿主上就是这么验的）", async () => {
@@ -170,19 +158,18 @@ test("PI_CONTEXT_METER_THRESHOLDS 覆盖底栏标记（真实宿主上就是这�
 });
 
 test("env 阈值压到 1% 时 report() 的正文也说已过（不止底栏标记）", async () => {
-  // 审计 A2-F2：旧实现只有底栏读 thresholds，report()/verdict() 写死 40/60/80 ⇒
+  // 审计 A2-F2：旧实现只有底栏读 thresholds，report() 写死 40/60/80 ⇒
   // 照 README「排障」把阈值压到 1% 后，正文仍说「未到 40%」，自证通路自相矛盾。
   process.env.PI_CONTEXT_METER_THRESHOLDS = "1";
   const host = createHost(contextReadout, { tokens: 15_000, contextWindow: 1_000_000 });
   try {
     const text = (await host.tool()).content[0].text;
-    assert.match(text, /阈值：1% 已到/);
-    assert.match(text, /判读：已过 1%：/);
+    assert.match(text, /≥1%/);
     assert.doesNotMatch(text, /40%/, "自定义阈值下不该再出现默认阈值");
 
     await host.command();
     const note = host.notes.at(-1).message;
-    assert.match(note, /判读：已过 1%：/);
+    assert.equal(note, text);
   } finally {
     delete process.env.PI_CONTEXT_METER_THRESHOLDS;
     host.cleanup();
@@ -227,21 +214,61 @@ const branchFixture = ({ user = 2, assistant = 15, valid = 15, tools = 1 } = {})
   return entries;
 };
 
-test("turnReport/context_usage 只报轮次与工具调用原始计数，不含 astra 训练线/判读", async () => {
+test("context_usage 只报轮次与工具调用原始计数，不含 astra 训练线/判读", async () => {
   const host = createHost(contextReadout, { tokens: 10_000, contextWindow: 1_000_000, entries: branchFixture({ user: 2, assistant: 15, valid: 15, tools: 1 }) });
   try {
     const text = (await host.tool()).content[0].text;
-    assert.match(text, /会话轮次（本会话活跃分支原始计数）：user 消息 2 条/);
-    assert.match(text, /助手 15 轮（有效 15）/);
-    assert.match(text, /工具调用 1 次/);
+    assert.equal(text.split("\n")[1], "user 2 · 助手 15（有效 15）· 工具拟调用 1");
     assert.doesNotMatch(text, /上限 100|最低 15|参考线|交接点|保护线/);
     const res = await host.tool();
     assert.equal(res.details.turns.userTurns, 2);
     assert.equal(res.details.turns.assistantTurns, 15);
     assert.equal(res.details.turns.toolCalls, 1);
+    assert.equal(res.details.turns.nestedToolCalls, 0);
+    assert.equal(res.details.turns.allToolCalls, 1);
   } finally {
     host.cleanup();
   }
+});
+
+test("工具与命令合计顶层和已记录的嵌套拟调用：失败照计，不重复计 details 或 fork 父历史", async (t) => {
+  const calls = [{ name: "read", status: "ok" }, { name: "read", status: "error" }];
+  const result = { type: "message", message: { role: "toolResult", toolName: "codemode",
+    nestedCalls: { complete: false, calls }, details: { calls } } };
+  const entries = [
+    { ...result, timestamp: new Date(100).toISOString() },
+    { type: "message", message: { role: "assistant", content: [
+      { type: "toolCall", name: "codemode" }, { type: "tool_use", name: "read" },
+    ] } },
+    result,
+    { type: "message", message: { role: "toolResult", details: { calls } } },
+    { type: "message", message: { role: "toolResult", nestedCalls: { calls: "bad" } } },
+    { type: "message", message: { role: "user", nestedCalls: { calls } } },
+  ];
+  const host = createHost(contextReadout, { entries, tokens: null });
+  t.after(host.cleanup);
+  host.ctx.sessionManager.getHeader = () => ({ parentSession: "parent", timestamp: new Date(200).toISOString() });
+  const { content, details: { turns } } = await host.tool();
+  assert.deepEqual([turns.toolCalls, turns.totalCalls], [2, 3]);
+  assert.deepEqual([turns.nestedToolCalls, turns.allToolCalls], [2, 4]);
+  const totals = /工具拟调用 4（顶层 2 \+ 嵌套 2/;
+  assert.match(content[0].text, totals);
+  assert.equal(content[0].text.split("\n").length, 2);
+  await host.command();
+  assert.match(host.notes.at(-1).message, totals);
+});
+
+test("只有 getEntries 时沿当前叶回溯，不计已离开的嵌套调用", async (t) => {
+  const result = (id, count) => ({ type: "message", id, parentId: "root", message: {
+    role: "toolResult", nestedCalls: { calls: Array.from({ length: count }, () => ({ name: "read" })) },
+  } });
+  const host = createHost(contextReadout, { entries: [
+    { type: "message", id: "root", parentId: null, message: { role: "assistant", content: [{ type: "toolCall" }] } },
+    result("abandoned", 7), result("active", 2),
+  ] });
+  t.after(host.cleanup);
+  delete host.ctx.sessionManager.getBranch;
+  assert.equal((await host.tool()).details.turns.allToolCalls, 3);
 });
 
 test("子会话回执与 fork 口径：不把继承历史或插件提醒当作新的用户输入", async () => {

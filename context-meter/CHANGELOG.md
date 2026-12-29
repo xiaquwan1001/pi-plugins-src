@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0 — 2026-12-29（两行读数）
+
+- `context_usage` 与 `/context` 只显示上下文、最高已达阈值和轮次，去掉行动建议；底栏仍按自定义阈值现算。
+- 工具拟调用数包含已记录的嵌套调用，有嵌套才拆分。新增 `details.turns.nestedToolCalls` 和 `allToolCalls`，原 `toolCalls` 和 `totalCalls` 口径不变。
+
 ## 0.10.1 — 2026-12-29（description 与注释对齐：训练规则归 pi-auto）
 
 - npm 包描述（`package.json` 的 `description`）更新：上下文 + 活跃分支轮次/工具调用原始计数、只测不注入消息、催办归 pi-auto。

@@ -8,18 +8,14 @@
  * 用例直接 import 这里，发布入口只保留插件 `default`（2026-12-16 收窄）。
  */
 
-/** 阈值：40% 开始准备交接 / 60% 优先收口 / 80% 立即收口或交接（只用于判读与底栏标记）。 */
+import type { SessionTurnCounts } from "pi-session-jsonl";
+
+/** 展示阈值，不是交接线。 */
 export const THRESHOLDS = [40, 60, 80] as const;
 
-export type TurnStats = {
-  userTurns: number;
-  assistantTurns: number;
-  validAssistantTurns: number;
-  toolCalls: number;
-  totalCalls: number;
-  modelIds?: string[];
-  lastModel?: string | null;
-  lastProvider?: string | null;
+export type TurnStats = SessionTurnCounts & {
+  nestedToolCalls: number;
+  allToolCalls: number;
 };
 
 export type Snapshot = {
@@ -45,50 +41,15 @@ export function crossed(percent: number | null, thresholds: readonly number[] = 
   return hit;
 }
 
-/**
- * 一句话判读（tool 与命令共用，避免两处口径漂移）。
- *
- * 档位按 `thresholds` 现算（`crossed`），不写死 40/60/80：`PI_CONTEXT_METER_THRESHOLDS=1` 时
- * 报告必须说「已过 1%」，否则排障通路自相矛盾。文案按「离最高一档还差几档」选：最后一档立即收口，
- * 倒数第二档优先收口，更低的档都只是「开始准备交接」——默认 3 档时与旧文案逐字一致。
- */
-export function verdict(s: Snapshot, thresholds: readonly number[] = THRESHOLDS): string {
-  if (!s.known) {
-    return "读数未知（刚压缩完、或还没拿到本轮 assistant 响应）：下一轮再查一次。";
-  }
-  const hit = crossed(s.percent, thresholds);
-  if (hit === null) return `未到 ${thresholds[0]}%：余量充足，按原计划做整块工作即可。`;
-  const above = thresholds.length - 1 - thresholds.indexOf(hit);
-  if (above === 0) return `已过 ${hit}%：立即收口或交接。`;
-  if (above === 1) return `已过 ${hit}%：优先收口当前这条线。`;
-  return `已过 ${hit}%：可以继续做，但开始准备交接（把手上的活做到可交接）。`;
-}
-
-/** 轮次/工具调用原始计数（只报读数，不含门槛/上限/判读；训练规则由 pi-auto 负责）。 */
-export function turnReport(t: TurnStats): string {
-  return [
-    `会话轮次（本会话活跃分支原始计数）：user 消息 ${t.userTurns} 条 / 助手 ${t.assistantTurns} 轮（有效 ${t.validAssistantTurns}）/ 工具调用 ${t.toolCalls} 次`,
-    "user 是本地角色计数，可含派单或扩展输入，不代表真人发言；插件 custom_message 不计入。",
-  ].join("\n");
-}
-
-/** 给模型看的完整报告（tool 与命令共用正文）。 */
+/** 仅显示已达到的最高阈值，与底栏一致。 */
 export function report(s: Snapshot, thresholds: readonly number[] = THRESHOLDS): string {
-  const turnLines = s.turns ? turnReport(s.turns).split("\n") : [];
-  if (!s.known) {
-    return [
-      `上下文占用：未知（模型 ${s.model}，窗口 ${fmt(s.contextWindow)} tokens）`,
-      "原因：刚压缩完或还没有本轮 assistant 响应回报 usage；下一轮再查一次即可。",
-      ...turnLines,
-    ].join("\n");
-  }
-  const marks = thresholds.map((t) => `${t}%${(s.percent as number) >= t ? " 已到" : " 未到"}`).join(" / ");
-  return [
-    `上下文占用（真实读数 ${s.at}）：**${s.percent}%** 已用 = ${fmt(s.tokens as number)} / ${fmt(s.contextWindow)} tokens`,
-    `剩余 ${fmt(s.remainingTokens as number)} tokens（${s.remainingPercent}% 可用）；模型 ${s.model}`,
-    `阈值：${marks}`,
-    `判读：${verdict(s, thresholds)}`,
-    ...turnLines,
-    "口径：pi 内置 getContextUsage（最近一次 assistant usage + 尾部估算），与 footer 同源；轮次来自当前活跃分支消息计数。",
-  ].join("\n");
+  const hit = s.known ? crossed(s.percent, thresholds) : null;
+  const window = s.contextWindow > 0 ? fmt(s.contextWindow) : "未知";
+  const usage = s.known && s.tokens !== null && s.remainingTokens !== null
+    ? `上下文 ${s.percent}% · ${fmt(s.tokens)} / ${window} tokens · 剩余 ${fmt(s.remainingTokens)}${hit === null ? "" : ` · ≥${hit}%`}`
+    : `上下文未知 · 窗口 ${window}`;
+  const t = s.turns;
+  if (!t) return usage;
+  const split = t.nestedToolCalls ? `（顶层 ${t.toolCalls} + 嵌套 ${t.nestedToolCalls}）` : "";
+  return `${usage}\nuser ${t.userTurns} · 助手 ${t.assistantTurns}（有效 ${t.validAssistantTurns}）· 工具拟调用 ${t.allToolCalls}${split}`;
 }
