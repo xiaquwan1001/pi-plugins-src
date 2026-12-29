@@ -25,6 +25,10 @@ export const STATES = [
 export const DEFAULT_CLI_TIMEOUT_MS = 1500;
 /** 契约读数超过这个年龄就当 unknown（网关侧落盘 5–10 s 级；60 s 是消费方宽容上限）。 */
 export const MAX_AGE_S = 60;
+/** 允许的时钟/写入抖动：ts 比 now 超前超过这个秒数视为不可信的未来时间。 */
+export const FUTURE_TOLERANCE_S = 5;
+/** epoch 秒到 5138 年才会到 1e11；超过它基本可断定上游把 ts 写成了毫秒。 */
+export const TS_MS_THRESHOLD = 1e11;
 const MAX_BUFFER = 1024 * 1024;
 
 export type SignalState = (typeof STATES)[number];
@@ -151,6 +155,29 @@ export function unknownPayload(
 
 function finalize(value: SignalPayload, now: number, meta: SignalMeta): SignalResult {
 	const age = now - value.ts;
+	// 上游把 ts 写成毫秒（如 1.7e12）时 age 是巨大负值，单向 stale 判断会漏放成「永不过期」。
+	if (Number.isFinite(value.ts) && value.ts > TS_MS_THRESHOLD) {
+		const degraded = unknownPayload(
+			now,
+			"ts-unit",
+			`signal unavailable: contract ts=${value.ts} looks like milliseconds, expected epoch seconds; treat as unknown`,
+		);
+		return {
+			payload: degraded,
+			meta: { ...meta, age_s: null, stale: true, original_state: value.state },
+		};
+	}
+	if (Number.isFinite(age) && age < -FUTURE_TOLERANCE_S) {
+		const degraded = unknownPayload(
+			now,
+			"future-ts",
+			`signal unavailable: contract ts=${value.ts} is ${Math.round(-age)}s in the future; treat as unknown`,
+		);
+		return {
+			payload: degraded,
+			meta: { ...meta, age_s: Math.round(age), stale: true, original_state: value.state },
+		};
+	}
 	if (Number.isFinite(age) && age > MAX_AGE_S) {
 		const stale = unknownPayload(now, "probe-stale", `signal stale: age ${Math.round(age)}s (contract ts=${value.ts})`);
 		return {
@@ -158,7 +185,8 @@ function finalize(value: SignalPayload, now: number, meta: SignalMeta): SignalRe
 			meta: { ...meta, age_s: Math.round(age), stale: true, original_state: value.state },
 		};
 	}
-	return { payload: value, meta: { ...meta, age_s: Number.isFinite(age) ? Math.max(0, Math.round(age)) : null, stale: false } };
+	// 容忍范围内的小幅未来 ts 保留真实负 age_s，不静默抹成 0。
+	return { payload: value, meta: { ...meta, age_s: Number.isFinite(age) ? Math.round(age) : null, stale: false } };
 }
 
 function runCli(bin: string, args: string[], timeoutMs: number): Promise<ExecResult> {
@@ -311,5 +339,5 @@ export function renderSignal(result: SignalResult, detail: Detail = "summary"): 
 }
 
 export function payloadAgeSeconds(payload: SignalPayload, now = Date.now() / 1000): number | null {
-	return Number.isFinite(payload.ts) ? Math.max(0, Math.round(now - payload.ts)) : null;
+	return Number.isFinite(payload.ts) ? Math.round(now - payload.ts) : null;
 }

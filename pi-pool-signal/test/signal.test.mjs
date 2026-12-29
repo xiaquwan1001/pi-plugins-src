@@ -12,6 +12,7 @@ import {
 	collectSignal,
 	formatSummary,
 	parseSignal,
+	payloadAgeSeconds,
 	renderSignal,
 	resolveBinPath,
 	resolveContractFile,
@@ -223,6 +224,78 @@ test("读数过期（>MAX_AGE_S）→ unknown/degraded + stale 元数据，保�
 		assert.equal(r.meta.original_state, "healthy");
 		assert.ok(r.meta.age_s > MAX_AGE_S);
 		assert.match(r.payload.summary, /signal stale/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("上游 ts 单位为毫秒（now*1000）→ unknown/degraded + stale，不当作 healthy/永不过期", async () => {
+	const dir = tmp();
+	try {
+		const file = join(dir, "pool-signal.json");
+		writeFileSync(file, JSON.stringify(payload("healthy", { ts: NOW * 1000 })));
+		const r = await collectSignal({
+			env: { ...process.env, PI_POOL_SIGNAL_FILE: file },
+			preferFile: true,
+			now: NOW,
+		});
+		assert.equal(r.payload.state, "unknown");
+		assert.equal(r.payload.confidence, "degraded");
+		assert.equal(r.meta.stale, true);
+		assert.equal(r.meta.original_state, "healthy");
+		assert.equal(r.meta.age_s, null);
+		assert.equal(r.payload.retry.reason, "ts-unit");
+		// 合成 unknown 的 ts 仍是秒级（≈now）
+		assert.ok(Math.abs(r.payload.ts - NOW) <= 1);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("未来 ts 小幅超过容忍 → unknown/degraded，负 age 保留不被抹成 0", async () => {
+	const dir = tmp();
+	try {
+		const file = join(dir, "pool-signal.json");
+		writeFileSync(file, JSON.stringify(payload("quota_cooldown", { ts: NOW + 10 })));
+		const r = await collectSignal({
+			env: { ...process.env, PI_POOL_SIGNAL_FILE: file },
+			preferFile: true,
+			now: NOW,
+		});
+		assert.equal(r.payload.state, "unknown");
+		assert.equal(r.payload.confidence, "degraded");
+		assert.equal(r.meta.stale, true);
+		assert.equal(r.meta.original_state, "quota_cooldown");
+		assert.equal(r.meta.age_s, -10);
+		assert.equal(r.payload.retry.reason, "future-ts");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("正常秒级 ts 仍 healthy 且 age_s 正确；容忍内小负 age 不静默当 0", async () => {
+	const dir = tmp();
+	try {
+		const file = join(dir, "pool-signal.json");
+		writeFileSync(file, JSON.stringify(payload("healthy")));
+		const fresh = await collectSignal({
+			env: { ...process.env, PI_POOL_SIGNAL_FILE: file },
+			preferFile: true,
+			now: NOW + 7,
+		});
+		assert.equal(fresh.payload.state, "healthy");
+		assert.equal(fresh.meta.stale, false);
+		assert.equal(fresh.meta.age_s, 7);
+		assert.equal(payloadAgeSeconds(fresh.payload, NOW + 7), 7);
+
+		const slightFuture = await collectSignal({
+			env: { ...process.env, PI_POOL_SIGNAL_FILE: file },
+			preferFile: true,
+			now: NOW - 2,
+		});
+		assert.equal(slightFuture.payload.state, "healthy");
+		assert.equal(slightFuture.meta.age_s, -2);
+		assert.equal(payloadAgeSeconds(slightFuture.payload, NOW - 2), -2);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
