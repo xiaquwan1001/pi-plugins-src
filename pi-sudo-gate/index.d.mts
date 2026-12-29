@@ -34,6 +34,17 @@ export interface SudoExecResult {
 }
 
 export declare function scrubSecret(text: unknown, secret: string): string;
+export declare function resolveUiInputCapabilities(source: unknown): {
+	supported: boolean;
+	masked: boolean;
+	sensitive: boolean;
+};
+export declare function resolveSensitiveInputCapability(input?: {
+	uiCapabilities?: unknown;
+	capabilities?: unknown;
+	ui?: unknown;
+}): { supported: boolean; masked: boolean; sensitive: boolean };
+export declare function projectSensitiveInputOptions(base?: Record<string, unknown>): Record<string, unknown>;
 export declare function isSecureTransport(opts?: TransportOpts): { allowed: boolean; reason: string };
 export declare function assertSecureTransport(opts?: TransportOpts): { allowed: boolean; reason: string };
 export declare function approveSudo(input: {
@@ -44,6 +55,8 @@ export declare function approveSudo(input: {
 	confirmTimeoutMs?: number;
 	inputTimeoutMs?: number;
 	transport?: TransportOpts;
+	uiCapabilities?: unknown;
+	capabilities?: unknown;
 }): Promise<{ ok: true; password: string; command: string; steps: string[] }>;
 export declare function defaultExecSudo(input: {
 	command: string;
@@ -58,6 +71,8 @@ export declare function runSudo(input: {
 	args?: string[];
 	reason?: string;
 	transport?: TransportOpts;
+	uiCapabilities?: unknown;
+	capabilities?: unknown;
 	timeoutMs?: number;
 	confirmTimeoutMs?: number;
 	inputTimeoutMs?: number;

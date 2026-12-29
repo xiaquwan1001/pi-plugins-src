@@ -9,10 +9,13 @@ export {
 	SUDO_GATE_API_VERSION,
 	SudoGateError,
 	approveSudo,
+	projectSensitiveInputOptions,
 	assertSecureTransport,
 	createSudoGate,
 	defaultExecSudo,
 	isSecureTransport,
+	resolveSensitiveInputCapability,
+	resolveUiInputCapabilities,
 	runSudo,
 	scrubSecret,
 } from "./src/gate.mjs";

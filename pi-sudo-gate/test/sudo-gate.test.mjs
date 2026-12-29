@@ -22,9 +22,10 @@ import {
 
 const SECRET = "S3cr3t-P@ssw0rd-哨兵";
 
-function fakeUi({ confirm = true, input = SECRET, calls = [] } = {}) {
+function fakeUi({ confirm = true, input = SECRET, calls = [], capabilities = { input: { masked: true, sensitive: true } } } = {}) {
 	return {
 		calls,
+		...(capabilities ? { capabilities } : {}),
 		async confirm(title, message, opts) {
 			calls.push({ method: "confirm", title, message, opts });
 			return typeof confirm === "function" ? confirm() : confirm;
@@ -63,8 +64,8 @@ test("允许：confirm→input 两步成功后执行；密码只进 stdin 不进
 	assert.equal(ui.calls.length, 2);
 	assert.equal(ui.calls[0].method, "confirm");
 	assert.equal(ui.calls[1].method, "input");
-	assert.equal(ui.calls[1].opts.masked, true, "传 masked additive 标记");
-	assert.equal(ui.calls[1].opts.sensitive, true, "传 sensitive additive 标记");
+	assert.equal(ui.calls[1].opts.masked, true, "宿主确认能力后透传 masked 标记");
+	assert.equal(ui.calls[1].opts.sensitive, true, "宿主确认能力后透传 sensitive 标记");
 	assert.equal(calls.length, 1);
 	assert.equal(calls[0].command, "whoami");
 	assert.deepEqual(calls[0].args, ["--version"]);
@@ -117,6 +118,7 @@ test("取消/空密码：不执行命令（fail-closed）", async () => {
 test("超时：confirm 超时不执行；input 超时不执行；执行超时抛 exec_timeout", async () => {
 	let executed = 0;
 	const uiConfirmHang = {
+		capabilities: { masked: true, sensitive: true },
 		async confirm() {
 			return await new Promise(() => {});
 		},
@@ -140,6 +142,7 @@ test("超时：confirm 超时不执行；input 超时不执行；执行超时抛
 	assert.equal(executed, 0);
 
 	const uiInputHang = {
+		capabilities: { masked: true, sensitive: true },
 		async confirm() {
 			return true;
 		},
@@ -328,6 +331,53 @@ test("createSudoGate 工厂与无 UI fail-closed", async () => {
 	});
 	assert.equal(called, 1);
 	assert.equal(out.stdout, "ok");
+});
+
+test("A3 无能力确认：宿主未声明 masked+sensitive 时不弹 UI、不取密码（fail-closed）", async () => {
+	for (const bad of [
+		undefined,
+		{},
+		{ input: { masked: true } },
+		{ input: { sensitive: true } },
+		{ input: { masked: false, sensitive: true } },
+		{ extensionUI: { input: { masked: "true", sensitive: true } } },
+	]) {
+		const ui = fakeUi({ capabilities: bad === undefined ? null : bad });
+		let executed = 0;
+		await assert.rejects(
+			() =>
+				runSudo({
+					ui,
+					command: "id",
+					transport: { local: true },
+					execImpl: async () => {
+						executed += 1;
+					},
+				}),
+			(err) => err instanceof SudoGateError && err.code === "sensitive_input_unsupported" && err.status === 403,
+			JSON.stringify(bad),
+		);
+		assert.equal(ui.calls.length, 0, `无能力确认时连 confirm/input 都不弹：${JSON.stringify(bad)}`);
+		assert.equal(executed, 0);
+	}
+});
+
+test("A3 能力确认：显式 extensionUI.input 声明支持时 masked/sensitive 贯穿投影", async () => {
+	const ui = fakeUi({ capabilities: null });
+	const out = await runSudo({
+		ui,
+		uiCapabilities: { extensionUI: { input: { masked: true, sensitive: true } } },
+		command: "whoami",
+		transport: { local: true },
+		execImpl: async () => ({ code: 0, stdout: "ok", stderr: "", signal: null, timedOut: false }),
+	});
+	assert.equal(out.ok, true);
+	assert.equal(ui.calls.length, 2);
+	assert.deepEqual(
+		{ masked: ui.calls[1].opts.masked, sensitive: ui.calls[1].opts.sensitive },
+		{ masked: true, sensitive: true },
+		"支持能力时两个字段都必须贯穿到 ui.input",
+	);
 });
 
 test("源码不含 Unix socket / 日志审计写盘（替代 hub bridge 的静态阴性控制）", () => {

@@ -71,6 +71,8 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const out = await runSudo({
 					ui: ctx?.ui,
+					// 能力只认宿主显式声明；拿不到就在核心 fail-closed（不弹密码框）。
+					uiCapabilities: ctx?.uiCapabilities ?? ctx?.capabilities ?? ctx?.ui?.capabilities,
 					command,
 					args,
 					reason,

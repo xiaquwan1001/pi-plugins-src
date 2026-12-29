@@ -103,6 +103,58 @@ export function isSecureTransport(opts = {}) {
 }
 
 /**
+ * 探测宿主是否**显式确认**支持 masked/sensitive 输入投影。
+ *
+ * 接受两种声明形状（与 Pi RPC `get_capabilities` / `client_capabilities` 的字段投影同形）：
+ *   - `{ extensionUI: { input: { masked: true, sensitive: true } } }`
+ *   - `{ input: { masked: true, sensitive: true } }` / `{ masked: true, sensitive: true }`
+ * 只有两个字段都**严格**为 true 才算支持；缺字段、非布尔、只声明一个都按不支持（fail-closed）。
+ * 不按标题/占位猜，也不因为传入 `masked:true` 就推断宿主认得它。
+ *
+ * @param {unknown} source
+ * @returns {{supported:boolean, masked:boolean, sensitive:boolean}}
+ */
+export function resolveUiInputCapabilities(source) {
+	const candidates = [];
+	if (source && typeof source === "object") {
+		const any = /** @type {any} */ (source);
+		if (any.extensionUI && typeof any.extensionUI === "object") candidates.push(any.extensionUI.input);
+		if (any.input && typeof any.input === "object") candidates.push(any.input);
+		candidates.push(any);
+	}
+	for (const candidate of candidates) {
+		if (!candidate || typeof candidate !== "object") continue;
+		const masked = /** @type {any} */ (candidate).masked === true;
+		const sensitive = /** @type {any} */ (candidate).sensitive === true;
+		if (masked || sensitive) return { supported: masked && sensitive, masked, sensitive };
+	}
+	return { supported: false, masked: false, sensitive: false };
+}
+
+/**
+ * 从调用参数 / UI 对象收集能力声明来源：显式 `uiCapabilities` 优先，其次 `ui.capabilities` / `capabilities`。
+ * 任一来源确认两者即支持；都没有 ⇒ 不支持（调用方据此在取密码前 fail-closed）。
+ * @param {{uiCapabilities?:unknown, capabilities?:unknown, ui?:any}} input
+ */
+export function resolveSensitiveInputCapability(input = {}) {
+	const sources = [input?.uiCapabilities, input?.capabilities, input?.ui?.capabilities];
+	for (const source of sources) {
+		const verdict = resolveUiInputCapabilities(source);
+		if (verdict.supported) return verdict;
+	}
+	return { supported: false, masked: false, sensitive: false };
+}
+
+/**
+ * 输入对话框选项投影：保留 masked/sensitive 两个敏感字段，不因宿主能力差异被裁剪。
+ * @param {Record<string, unknown>} base
+ * @returns {Record<string, unknown>}
+ */
+export function projectSensitiveInputOptions(base = {}) {
+	return { ...base, masked: true, sensitive: true };
+}
+
+/**
  * 传输门断言：不满足即抛 `insecure_transport`（status 403），在任何 UI 交互/命令执行前 fail-closed。
  * @param {Parameters<typeof isSecureTransport>[0]} [opts]
  */
@@ -175,6 +227,16 @@ export async function approveSudo(input) {
 	}
 	const command = typeof opts.command === "string" ? opts.command : "";
 	if (!command.trim()) throw new SudoGateError("invalid_command", "sudo 命令不能为空", 400);
+	// 敏感输入能力确认：宿主没有显式声明同时在 input 上保留 masked 与 sensitive 时，
+	// 绝不弹密码框（老宿主会忽略未知字段并按明文收集）。失败在任何 UI 之前。
+	const sensitiveCap = resolveSensitiveInputCapability(opts);
+	if (!sensitiveCap.supported) {
+		throw new SudoGateError(
+			"sensitive_input_unsupported",
+			"宿主未确认支持 masked/sensitive 输入投影，拒绝收集 sudo 密码（fail-closed）",
+			403,
+		);
+	}
 	const reason = typeof opts.reason === "string" ? opts.reason : "";
 	const confirmTimeout = Number.isFinite(opts.confirmTimeoutMs)
 		? opts.confirmTimeoutMs
@@ -217,14 +279,15 @@ export async function approveSudo(input) {
 	let password;
 	try {
 		password = await withTimeout(
-			ui.input(inputTitle, placeholder, {
-				timeout: inputTimeout,
-				signal: step2Controller.signal,
-				blockedKind: "auth",
-				// additive：期望宿主 ui_request 未来支持掩码/敏感标记；旧宿主忽略未知字段。
-				masked: true,
-				sensitive: true,
-			}),
+			ui.input(
+				inputTitle,
+				placeholder,
+				projectSensitiveInputOptions({
+					timeout: inputTimeout,
+					signal: step2Controller.signal,
+					blockedKind: "auth",
+				}),
+			),
 			inputTimeout,
 			"input_timeout",
 			"sudo password input",
