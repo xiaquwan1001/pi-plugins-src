@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7 — 2026-12-29（README 启用状态同步）
+
+- README 同步：已在 `~/.pi/agent/settings.json` 启用 `npm:pi-bash-timeout-guard@latest`；行为与用例不变（63）。
+
 ## 0.2.6 — 2026-12-28（内部依赖改宽松范围）
 
 - 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。

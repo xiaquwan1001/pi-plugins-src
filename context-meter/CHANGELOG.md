@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 — 2026-12-29（description 与注释对齐：训练规则归 pi-auto）
 
-- npm 包描述（`package.json` 的 `description`）更新：去掉已退役的训练会话规则说法，改为当前口径——上下文 + 活跃分支轮次/工具调用原始计数、只测不注入消息、催办归 pi-auto。
+- npm 包描述（`package.json` 的 `description`）更新：上下文 + 活跃分支轮次/工具调用原始计数、只测不注入消息、催办归 pi-auto。
+- 扩展/读数注释由已退役的 `pi-astra-guard` 改为 `pi-auto` 模型策略；README 口径同步。行为与用例不变（19）。
 
 ## 0.10.0 — 只做测量：移除 Astra/GPT 训练会话规则
 

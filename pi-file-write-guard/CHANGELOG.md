@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5 — 2026-12-29（内容 hash 优先判改写 + 表有界 + 实例级状态）
+
+- 读取状态有界：`replaceAll` 与 `readOffsets` 同样受 512 上限约束（按最近使用/`atSeq` 裁剪），`replayReadState` 回放时即裁剪，不再无界增长。
+- 同 mtime 或保留时间戳的改写不再一律放行：条目带 `contentHash` 且文件 ≤1MB 时直接比对内容 hash（不同即 `modified_since_read`），覆盖同毫秒改写与 `cp -p`/`touch -r`；无 hash 条目（回放/ranged/truncated）保持原 mtime 语义。
+- 扩展内可变状态（readstate 表、尝试计数、警告记忆、配置缓存等）迁入 `export default function(pi)` 闭包，同进程多宿主实例互不串用。用例 73 → 83。
+
 ## 0.6.4 — 2026-12-28（内部依赖改宽松范围）
 
 - 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。

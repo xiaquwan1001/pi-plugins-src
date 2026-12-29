@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 0.3.1 — 2026-12-29（认领后重验年龄；README 对齐）
+
+- INBOX 认领 `rename` 成功后对归档件重新 `stat` 重算年龄，按重验结果判定是否陈旧（避免按 rename 前旧件时间把新件判过期），审计使用重验后的 `ageMin`/`consumedPath`；新增 G5c 回归用例。
+- README 对齐 `PI_BOOT=1` 通用开机标记与「认领后不回滚」语义。用例 36。
+
 ## 0.3.0 — 2026-12-28（breaking：hub boot GUI 退场，新增 `/boot-inbox` TUI 命令）
 
 - **BREAKING**：`pi-auto-boot/contract` 删除 `boot-list.txt` / `boot-aliases.tsv` 相关能力与导出（`BOOT_LIST_MAX_BYTES`、`BOOT_SESSIONS_MAX_BYTES`、`readBootList`、`saveBootList`、`validateBootList`、`readBootSessionsCwds`、外部校验器 `PI_HUB_BOOT_VALIDATE_BIN`）。唯一消费者（hub boot GUI / `/v1/ops/boot-list`）已随 hub 去插件化退场，运行期从不读这两个文件。

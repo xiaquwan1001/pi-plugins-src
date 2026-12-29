@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.6.20 — 2026-12-29（时长上限 clamp）
+
+- 新增并导出 `MAX_TIMEOUT_MS`（2^31-1 ms，Node `setTimeout` 上限）：`parseDurationMs` 对超上限的安全整数夹紧，`once`/`every` 的延时与间隔同样 clamp，避免超大值在 Node 溢出成 ~1ms。用例 94。
+
 ## 0.6.19 — 2026-12-27（boot 通用标识：PI_BOOT + 兼容 PI_HUB_BOOT）
 
 - 新增 `PI_BOOT=1` 作为通用开机拉起开关位（`PI_HUB_BOOT=1` 保留为兼容别名，只认字面量 `"1"`）；新增通用会话名 `PI_BOOT_SESSION`（`PI_BOOT_SESSION_ID` 保留兼容）。

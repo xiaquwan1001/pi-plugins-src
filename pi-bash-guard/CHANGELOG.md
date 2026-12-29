@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.3 — 2026-12-29（heredoc 遮蔽保持等长/偏移）
+
+- 重写 heredoc 遮蔽循环：正文行与终止行补等长空格、保留每个换行，保证 `maskQuoted` 与原串等长，redirect 命中按原串 offset 截取的 snippet 不再错位；新增回归用例。用例 28 → 29。
+
 ## 0.1.2 — 2026-12-24（detectBashMutations 拆命名 helper）
 
 - `detectBashMutations` 拆出 `collectInPlaceHits` / `collectDdHit` / `collectTruncateHit` / `collectTeeHits` / `collectRedirectHits`（62→21 行），命中集合与 DANGER_ORDER 排序不变；用例 28 未变。

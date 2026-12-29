@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.6.1 — 2026-12-29（合并唤醒保留正文 + thenable 投递 + 上限 + 判据收紧）
+
+- `createWaker` 同 `dedupeKey` 入队不再覆盖：按到达顺序以空行合并正文，`deliverAs` 取保守口径，合并唤醒不再丢前一条 note。
+- 宿主 `send` 返回 thenable 时：resolve 后才写 `wake-delivered` 审计，reject 走 `onError`（缺省 `wake-failed`）且不记成功；同步宿主行为与 `flush()` 同步返回不变（thenable 路径返回 0 不计成功）；`SendUserMessage` 返回类型放宽为 `unknown`。
+- 转出 `MAX_TIMEOUT_MS` 供 lease/bg 使用；`model-policy` 结构风险判定收紧：纯连字符缩写/slug 不再算高置信凭证候选（仍需数字或 `. _ + / =`）。用例 54。
+
 ## 0.6.0 — 模型策略纯判据
 
 - 新增 `pi-auto-core/model-policy` 子路径：v1 资源校验、模型匹配、会话预算、请求检查与派发去重。无模型名单、文件读取或宿主依赖；根导出与判活契约不变。

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.4 — 2026-12-29（共用 service 读取面 + 派单汇报联动）
+
+- 新增 `pi-last-report/service` 导出（`src/service.mjs` + `src/service.d.mts`）：`readLastReport` 只读读取面供 extension 与 taskboard 共用，返回 `text`/`reportText`/`textBytes`/`truncated` 等结构化字段并带判别联合声明；扩展改为委托 service，工具对外行为不变。
+- `resolveSession` 失败保留原 reason（`self_session` / `session_ambiguous` / `session_not_found`），`session_ambiguous` 不再压成 not_found 并带 `candidates`；`textBytes` 按截断前正文计算。用例 38。
+
 ## 0.3.3 — 2026-12-28（文档：按 peer ID 读汇报）
 
 - 补充从 `pi-peer-agent --peers` 获取会话 ID 后按 ID 读取正式汇报的用法。工具行为、参数和依赖不变。

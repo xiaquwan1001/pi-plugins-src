@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.5 — 2026-12-29（心跳间隔夹紧）
+
+- `leaseIntervalMs` 夹紧到 `MAX_TIMEOUT_MS`（2^31-1 ms）。用例 10。
+
 ## 0.2.4 — 2026-12-28（hub 端点/鉴权/HTTP 复用 pi-hub-client + 内部依赖改宽松范围）
 
 - `src/lease.ts` 的端点归一、Bearer 鉴权头与 HTTP 搬运改用 `pi-hub-client`（`hubManaged` / `resolveHubEndpoint` / `hubFetchJson`）；严格门槛（`PI_HUB=1` + 显式 `PI_HUB_URL`/`PI_HUB_TOKEN`、不回退 `listen.json`/token 文件）仍留本包，只把已校验的两项传进 resolver；新增依赖 `pi-hub-client`。

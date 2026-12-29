@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 8.1.2 — 2026-12-29（steer 预算提醒按用户侧轮次节流；技能收窄）
+
+- `steerOnUserInput` 仅在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达 `minUserTurns`（默认 2）时注入，避免每轮重复提醒。
+- `skills/astra-quality/SKILL.md` 收窄为验收复核口径；`docs/model-policy.md` 同步当前策略字段与口径。用例 208。
+
 ## 8.1.1 — 2026-12-29
 
 - 独立的 `pi-astra-guard` 包已删除（模型策略只是 `pi-auto-unattended` 的一部分，不再单独发包）；旧配置需从 packages 中移除它，策略与 `/astra-guard` 命令、子代理回执标识保留在 Auto 内。

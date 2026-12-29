@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-12-29（补齐 CHANGELOG）
+
+- 补写 0.2.0（`ownSessionEntries` 按父会话标记与新会话开始时间过滤继承历史）与 0.1.1（`countSessionTurns`）条目；代码与 0.2.0 一致（31）。
+
 ## 0.2.0
 
 - 添加 ownSessionEntries，按父会话标记和新会话开始时间过滤继承历史。

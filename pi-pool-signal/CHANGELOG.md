@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2 — 2026-12-29（毫秒/未来 ts 判 unknown stale）
+
+- 新增 `FUTURE_TOLERANCE_S=5` / `TS_MS_THRESHOLD=1e11`：`ts` 超过 1e11 视为毫秒单位（`ts-unit`），`age < -5s` 视为未来时间（`future-ts`），均降级为 unknown/degraded 并保留 `original_state`，不再因负 age 被静默当作新鲜；负 `age_s` 不再被归零（`payloadAgeSeconds` 同）。用例 11 → 14。
+
 ## 0.2.1 — 2026-12-28（内部依赖改宽松范围）
 
 - 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。

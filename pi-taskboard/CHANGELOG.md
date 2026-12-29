@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.8.5 — 2026-12-29（任务↔最后汇报联动 report）
+
+- 新增 `src/core/report.mjs`（`reportRefForDispatch` / `taskReportRef` / `reportForTask` / `readTaskReport`）：只保存 worker sessionId 引用，正文由 `pi-last-report/service` 按需读取；CLI 新增 `report <id> [--pick N] [--max-bytes N] [--truncate head|tail] [--strict] [--allow-degraded]`，扩展提供同口径动作。
+- 语义：只认最新一条 `dispatch.spawned`，若其 transport 不支持汇报（subagent）返回 null 不回退更早 peer；`reportForTask` 指定 `attempt` 时按行内 attempt 精确匹配（历史 attempt 仍可取）；`show`/`dispatch` 新增 `report:` 行并保留 `notify:` 行；`decorate` 按当前 attempt 附 `report`。
+- `dispatch.mjs` 记录 `reportSessionId`，peer 成功结果带 `workerSessionId`；新增依赖 `pi-last-report >=0.3.4` 并写入 catalog requires；新增 `test/report.test.mjs`；修复 `state.mjs` 引用。用例 100 → 103。
+
 ## 0.8.4 — 2026-12-28（内部依赖改宽松范围）
 
 - 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
