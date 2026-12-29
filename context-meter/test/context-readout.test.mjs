@@ -239,9 +239,51 @@ test("turnReport/context_usage 只报轮次与工具调用原始计数，不含 
     assert.equal(res.details.turns.userTurns, 2);
     assert.equal(res.details.turns.assistantTurns, 15);
     assert.equal(res.details.turns.toolCalls, 1);
+    assert.equal(res.details.turns.nestedToolCalls, 0);
+    assert.equal(res.details.turns.allToolCalls, 1);
   } finally {
     host.cleanup();
   }
+});
+
+test("工具与命令合计顶层和已记录的嵌套拟调用：失败照计，不重复计 details 或 fork 父历史", async (t) => {
+  const calls = [{ name: "read", status: "ok" }, { name: "read", status: "error" }];
+  const result = { type: "message", message: { role: "toolResult", toolName: "codemode",
+    nestedCalls: { complete: false, calls }, details: { calls } } };
+  const entries = [
+    { ...result, timestamp: new Date(100).toISOString() },
+    { type: "message", message: { role: "assistant", content: [
+      { type: "toolCall", name: "codemode" }, { type: "tool_use", name: "read" },
+    ] } },
+    result,
+    { type: "message", message: { role: "toolResult", details: { calls } } },
+    { type: "message", message: { role: "toolResult", nestedCalls: { calls: "bad" } } },
+    { type: "message", message: { role: "user", nestedCalls: { calls } } },
+  ];
+  const host = createHost(contextReadout, { entries, tokens: null });
+  t.after(host.cleanup);
+  host.ctx.sessionManager.getHeader = () => ({ parentSession: "parent", timestamp: new Date(200).toISOString() });
+  const { content, details: { turns } } = await host.tool();
+  assert.deepEqual([turns.toolCalls, turns.totalCalls], [2, 3]);
+  assert.deepEqual([turns.nestedToolCalls, turns.allToolCalls], [2, 4]);
+  const totals = /工具调用 4 次（顶层 2 \+ 嵌套 2/;
+  assert.match(content[0].text, totals);
+  assert.match(content[0].text, /非成功次数/);
+  await host.command();
+  assert.match(host.notes.at(-1).message, totals);
+});
+
+test("只有 getEntries 时沿当前叶回溯，不计已离开的嵌套调用", async (t) => {
+  const result = (id, count) => ({ type: "message", id, parentId: "root", message: {
+    role: "toolResult", nestedCalls: { calls: Array.from({ length: count }, () => ({ name: "read" })) },
+  } });
+  const host = createHost(contextReadout, { entries: [
+    { type: "message", id: "root", parentId: null, message: { role: "assistant", content: [{ type: "toolCall" }] } },
+    result("abandoned", 7), result("active", 2),
+  ] });
+  t.after(host.cleanup);
+  delete host.ctx.sessionManager.getBranch;
+  assert.equal((await host.tool()).details.turns.allToolCalls, 3);
 });
 
 test("子会话回执与 fork 口径：不把继承历史或插件提醒当作新的用户输入", async () => {

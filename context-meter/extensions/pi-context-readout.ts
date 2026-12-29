@@ -18,7 +18,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
+import { activeBranchEntries, countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
 
 import { THRESHOLDS, crossed, report, round1, type Snapshot, type TurnStats } from "../src/readout.ts";
 
@@ -27,7 +27,9 @@ const STATUS_KEY = "pi-context-readout";
 /** 空参数 schema（工具不接受入参；不引 typebox 依赖，pi 的 TSchema 就是普通 JSON-Schema 对象） */
 const EMPTY_PARAMS = { type: "object", properties: {}, additionalProperties: false };
 
-function branchEntries(ctx: ExtensionContext): unknown[] {
+type BranchEntry = { type?: string; message?: { role?: string; nestedCalls?: { calls?: unknown } } };
+
+function branchEntries(ctx: ExtensionContext): BranchEntry[] {
   try {
     const sm = (ctx as any).sessionManager;
     if (!sm) return [];
@@ -37,7 +39,7 @@ function branchEntries(ctx: ExtensionContext): unknown[] {
     }
     if (typeof sm.getEntries === "function") {
       const entries = sm.getEntries();
-      if (Array.isArray(entries)) return ownSessionEntries(entries, sm.getHeader?.());
+      if (Array.isArray(entries)) return ownSessionEntries(activeBranchEntries(entries), sm.getHeader?.());
     }
   } catch {
     // 读数失败按空会话处理（只测不催；不因为读不到会话而抛错）
@@ -64,7 +66,16 @@ function snapshot(ctx: ExtensionContext): Snapshot {
   const remainingPercent = percent !== null ? Math.max(0, 100 - percent) : null;
   let turns: TurnStats | null = null;
   try {
-    turns = countSessionTurns(branchEntries(ctx) as any[]) as TurnStats;
+    const entries = branchEntries(ctx);
+    const counts = countSessionTurns(entries);
+    // Pi 把嵌套调用记在外层结果上。details 是工具自报，可能重复，不能再加一次。
+    let nestedToolCalls = 0;
+    for (const entry of entries) {
+      if (entry?.type !== "message" || entry.message?.role !== "toolResult") continue;
+      const calls = entry.message.nestedCalls?.calls;
+      if (Array.isArray(calls)) nestedToolCalls += calls.length;
+    }
+    turns = { ...counts, nestedToolCalls, allToolCalls: counts.toolCalls + nestedToolCalls };
   } catch {
     turns = null;
   }
@@ -105,8 +116,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
    * 刷底栏状态段：按**当前读数**现算已过的最高阈值（`s.percent >= t`），不记「已提示过」的集合，
    * 因此压缩/切模型把百分比打下去时标记会自动消失。只写 UI 状态，不发任何消息。
    */
-  const paint = (ctx: ExtensionContext): void => {
-    const s = snapshot(ctx);
+  const paint = (ctx: ExtensionContext, s = snapshot(ctx)): void => {
     // 原生 footer 已经显示 `已用/窗口 41%/1.0M`，状态条**不再重复当前百分比**（用户 2026-12-05）。
     const active = s.known ? crossed(s.percent, thresholds) : null;
     ctx.ui.setStatus?.(STATUS_KEY, active !== null ? `ctx ≥${active}% ⚠` : undefined);
@@ -116,12 +126,12 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     name: "context_usage",
     label: "上下文占用",
     description:
-      "当前会话的上下文占用、user 消息、有效助手轮次与工具调用读数（不含可识别的 fork 父历史）。",
+      "当前会话的上下文占用、user 消息、有效助手轮次与工具调用读数（合计顶层与已记录的嵌套调用，排除可识别的 fork 父历史）。",
     // 无参数：给一个合法的空 JSON-Schema（TypeBox schema 就是普通对象，不引依赖）
     parameters: EMPTY_PARAMS,
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       const s = snapshot(ctx);
-      paint(ctx);
+      paint(ctx, s);
       return {
         content: [{ type: "text" as const, text: report(s, thresholds) }],
         details: s,
@@ -133,7 +143,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     description: "查看真实上下文占用（同 context_usage 工具）",
     handler: async (_args, ctx) => {
       const s = snapshot(ctx);
-      paint(ctx);
+      paint(ctx, s);
       ctx.ui.notify(report(s, thresholds), "info");
     },
   });

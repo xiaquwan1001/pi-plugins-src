@@ -5,7 +5,7 @@ import { continuationDraft, injectUserMessage } from "pi-session-inject";
 import * as guard from "pi-auto-core/model-policy";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
-import { CONTINUE_TYPE, HANDOFF_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffInstruction, type HandoffRoute } from "../../policy/model-text.ts";
+import { CONTINUE_TYPE, HANDOFF_TYPE, WAIT_WARNING_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffInstruction, waitWarning, type HandoffRoute } from "../../policy/model-text.ts";
 import { finalError, RequestEvidence, verdict, type Cause, type Verdict } from "../../policy/pool-error.ts";
 import { callsOf, canContinue, completeBoundary, extractDispatchTasks, path, project, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
 import { childSummary, EXTENSION, launchTools, observeChild, readChildResult, registerChildren, REQUEST, type Child, type Register } from "./children.ts";
@@ -405,26 +405,31 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			s.horizon.tokens === null ||
 			event.outcome !== "completed" || ctx.signal?.aborted || event.continue || ctx.hasPendingMessages?.() || event.context?.pendingMessages?.length ||
 			["completed", "interrupted", "blocked", "handed-off", "settling"].includes(s.phase) ||
-			["error", "aborted", "length"].includes(s.lastAssistant?.stopReason) || s.task?.waiting ||
-			[...s.runs.values()].some(r => r.phase === "waiting" || r.phase === "failed")) return;
+			["error", "aborted", "length"].includes(s.lastAssistant?.stopReason)) return;
 		const mode = hooks.autoBoundary?.(ctx);
 		if (mode === "wait" || (!mode && hasLegacyLoop(pi))) return;
+		if (event.entries.some(e => e.type === "custom_message" && [CONTINUE_TYPE, HANDOFF_TYPE, WAIT_WARNING_TYPE, "pi-auto-continuation"].includes(e.customType)) ||
+			event.entries.some(e => (e.type === "custom" && e.customType === TASK) || e.type === "context_edit" || e.type === "compaction")) return;
+		if (s.task?.waiting || [...s.runs.values()].some(r => r.phase === "waiting" || r.phase === "failed")) {
+			// Annotate only a natural follow-up. This is neither a continuation nor a handoff request.
+			if (!s.a.needsHandoff || event.type !== "turn_end" || !event.toolResults?.length ||
+				s.entries.some(e => e.type === "custom_message" && e.customType === WAIT_WARNING_TYPE)) return;
+			const { entries } = continuationDraft(event.entries, WAIT_WARNING_TYPE, waitWarning(s.a, s.nested));
+			return { entries };
+		}
 		const target = route(pi, ctx, config);
-		const sameBoundaryBlocked = event.entries.some(e => e.type === "custom_message" && [CONTINUE_TYPE, HANDOFF_TYPE, "pi-auto-continuation"].includes(e.customType)) ||
-			event.entries.some(e => (e.type === "custom" && e.customType === TASK) || e.type === "context_edit" || e.type === "compaction");
 		// 轮次不足提醒只按本地计数触发：不判断任务语义、不依赖 keepAlive 或任务证据（手动会话也会提醒）。
 		// 只缺 user 发言时不提醒（扩展消息不能冒充真人反馈）；上次提醒后需有新的工具结果才再次提醒。
 		const reminders = s.entries.filter(e => e.type === "custom_message" && e.customType === CONTINUE_TYPE);
 		const lastReminder = reminders.at(-1);
 		const progressSinceReminder = !lastReminder || s.entries.slice(s.entries.lastIndexOf(lastReminder) + 1).some(e => e.message?.role === "toolResult");
-		if (event.type === "agent_before_settle" && target !== "report" && !sameBoundaryBlocked && !s.a.needsHandoff &&
+		if (event.type === "agent_before_settle" && target !== "report" && !s.a.needsHandoff &&
 			s.a.active && s.a.short && s.a.shortReasons.some(r => r !== "user_turns") &&
 			reminders.length < config.maxAutoContinue && progressSinceReminder && s.entries.some(e => e.message?.role === "user")) {
 			return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(s.a, config));
 		}
 		// A manual session may annotate a natural tool follow-up, never request another turn.
 		if (mode === "passive" && (event.type !== "turn_end" || !event.toolResults?.length)) return;
-		if (sameBoundaryBlocked) return;
 		const unfinished = canContinue(s.task, s.attempts, s.progressAtReminder, config.maxAutoContinue);
 		if (s.a.needsHandoff) {
 			// Only a running tool batch or explicit unfinished evidence warrants a

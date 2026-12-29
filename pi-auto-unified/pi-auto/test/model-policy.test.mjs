@@ -438,6 +438,70 @@ test("子任务三类证据独立，在途等待，失败不重派，已完成�
   assert.ok(!h.calls.sent.length);
 });
 
+test("嵌套只计结果记录数组，失败照计并保留派发查重", async (t) => {
+  const calls = [{ name: "subagent", arguments: { task: "review patch" }, status: "error" }];
+  const result = nestedCalls => ({ type: "message", message: { role: "toolResult", toolName: "codemode", nestedCalls, details: { calls } } });
+  const { h } = fake(t, { entries: [userMsg("work"), assistantMsg({ tools: 2 }), result({ calls }), result({ calls: "bad" })] });
+  assert.match(await status(h), /工具拟调用 3\/100.*嵌套 1/);
+  const dup = await one(h, "tool_call", { toolName: "subagent", input: { task: "review patch" } });
+  assert.match(dup.reason, /重复派发/);
+});
+
+test("RPC: 嵌套调用到线，在途或失败只随工具结果提示一次，完成后仍可正常交接", async (t) => {
+  for (const state of ["running", "failed"]) {
+    const batch = assistantMsg({ tools: 38, stopReason: "toolUse" });
+    batch.message.content[0].name = "codemode";
+    const result = { role: "toolResult", toolName: "codemode", toolCallId: "tc0", content: [],
+      nestedCalls: { complete: true, calls: Array.from({ length: 40 }, () => ({ name: "read", status: "ok" })) } };
+    const child = state => ({ type: "message", message: { role: "toolResult", toolName: "subagent_status",
+      details: { runId: "child", state } } });
+    const { h } = fake(t, { mode: "rpc", entries: [userMsg("verify"), child(state), batch, { type: "message", message: result }] });
+    const turn = { message: batch.message, toolResults: [result] };
+    assert.equal(await one(h, "turn_end", { message: batch.message }), undefined);
+    assert.equal(await one(h, "agent_before_settle"), undefined);
+    const prior = { type: "custom", customType: "prior" };
+    const draft = await one(h, "turn_end", { ...turn, entries: [prior] });
+    assert.ok(draft && !("continue" in draft));
+    assert.equal(draft.entries[0], prior);
+    const warning = draft.entries.at(-1);
+    assert.equal(warning.customType, "pi-astra-guard:wait-warning");
+    assert.match(warning.content, /工具拟调用 78 次（含嵌套 40/);
+    assert.doesNotMatch(warning.content, /session_handoff|自动交接|短会话续做/);
+    await h.emit("session_start");
+    assert.equal(await one(h, "turn_end", turn), undefined);
+    assert.equal(await one(h, "agent_before_settle"), undefined);
+    assert.match(await status(h), /状态 · active[\s\S]*续做 0/);
+    h.state.entries.push(child("completed"));
+    assert.equal((await one(h, "turn_end", turn)).entries.at(-1).customType, HANDOFF_TYPE);
+    assert.equal(await one(h, "turn_end", turn), undefined);
+    assert.deepEqual(h.calls.sent, []);
+    assert.equal(h.calls.aborts, undefined);
+  }
+});
+
+test("等待预警遵守预算、取消、待处理消息、同边界冲突及活跃分支去重", async (t) => {
+  const { h } = fake(t, { entries: [userMsg("work"), evidence({ waiting: true }), assistantMsg({ tools: 1 })] });
+  const turn = data => one(h, "turn_end", { toolResults: [{}], ...data });
+  assert.equal(await turn(), undefined);
+  h.state.tokens = 180000;
+  for (const data of [{ outcome: "aborted" }, { outcome: "error" }, { continue: true },
+    { context: { pendingMessages: [{}] } }, { entries: [evidence()] }, { entries: [{ type: "context_edit" }] },
+    { entries: [{ type: "custom_message", customType: "pi-astra-guard:wait-warning" }] }]) {
+    assert.equal(await turn(data), undefined);
+  }
+  h.ctx.signal = AbortSignal.abort();
+  assert.equal(await turn(), undefined);
+  h.ctx.signal = undefined;
+  const before = h.state.entries.slice();
+  assert.ok((await turn())?.entries);
+  assert.equal(await turn(), undefined);
+  h.setEntries([...before, assistantMsg({ tools: 1 })]);
+  assert.ok((await turn())?.entries);
+  h.setEntries([...before, assistantMsg({ tools: 99 })]);
+  assert.equal(await turn(), undefined);
+  assert.equal(await one(h, "agent_before_settle"), undefined);
+});
+
 test("并行、嵌套调用均放行，按 ID 去重后仅在结算时检查自动续轮上限", async (t) => {
   for (const n of [98, 99, 100, 101]) {
     const { h } = fake(t, { entries: [userMsg("work"), assistantMsg({ tools: n })] });

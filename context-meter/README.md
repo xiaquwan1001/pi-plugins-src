@@ -10,6 +10,8 @@
 
 按本会话活跃分支计 user 角色消息、助手轮（有效轮排除 error/aborted）和工具调用；可识别的 fork 父历史不重复计入，完整上下文占用仍以 Pi 为准。派单、恢复首句和 sendUserMessage 可能是 user，插件 custom_message 不是。这些只是本地原始计数，不代表真人发言次数或上游判定。
 
+工具和命令都显示工具拟调用合计（顶层 + 嵌套），不是成功次数。`details.turns.toolCalls` 仍是助手消息里的顶层调用数，`totalCalls` 仍是助手轮数加顶层调用数。新增 `nestedToolCalls` 只计外层工具结果的 `nestedCalls.calls` 记录（含失败，不重复计 `details.calls`），`allToolCalls` 是顶层与嵌套之和。尚未返回的批次或记录被截断时，只能统计已记录的部分。
+
 **本包不定义也不显示任何训练会话规则**。Astra / Sol 的预算、底栏状态和交接提醒由 [Auto 模型策略](../pi-auto-unified/pi-auto/docs/model-policy.md) 管理。本包不注入消息；主会话到线提示由对应策略插件负责。前台子代理需显式加载扩展，工具白名单需放行 context_usage；runtimeAcknowledgedExtensions.ids 中的 pi-context-readout 只表示已注册。
 
 ## 为什么
@@ -70,7 +72,7 @@ pi install npm:pi-context-readout
 ## 开发
 
 ```bash
-npm test        # node --test，15 例 fake-host 测试
+npm test        # node --test，fake-host 测试
 npm run check   # 直接 import TS，验证扩展默认导出
 ```
 

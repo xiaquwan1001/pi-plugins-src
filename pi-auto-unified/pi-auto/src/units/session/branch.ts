@@ -108,9 +108,10 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 			results++;
 			if (m.toolName === "session_handoff" && handoff !== "submitted") handoff = m.isError ? "refused" : "submitted";
 			readChildResult(runs, m.toolName, m.details, m.toolCallId, m.isError);
-			for (const call of m.nestedCalls?.calls ?? []) {
-				nested++;
-				dispatch(call.name, call.arguments);
+			const calls = m.nestedCalls?.calls;
+			if (Array.isArray(calls)) {
+				nested += calls.length;
+				for (const call of calls) if (call) dispatch(call.name, call.arguments);
 			}
 		}
 	}

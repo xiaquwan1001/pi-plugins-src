@@ -8,18 +8,14 @@
  * 用例直接 import 这里，发布入口只保留插件 `default`（2026-12-16 收窄）。
  */
 
+import type { SessionTurnCounts } from "pi-session-jsonl";
+
 /** 阈值：40% 开始准备交接 / 60% 优先收口 / 80% 立即收口或交接（只用于判读与底栏标记）。 */
 export const THRESHOLDS = [40, 60, 80] as const;
 
-export type TurnStats = {
-  userTurns: number;
-  assistantTurns: number;
-  validAssistantTurns: number;
-  toolCalls: number;
-  totalCalls: number;
-  modelIds?: string[];
-  lastModel?: string | null;
-  lastProvider?: string | null;
+export type TurnStats = SessionTurnCounts & {
+  nestedToolCalls: number;
+  allToolCalls: number;
 };
 
 export type Snapshot = {
@@ -67,7 +63,7 @@ export function verdict(s: Snapshot, thresholds: readonly number[] = THRESHOLDS)
 /** 轮次/工具调用原始计数（只报读数，不含门槛/上限/判读；训练规则由 pi-auto 负责）。 */
 export function turnReport(t: TurnStats): string {
   return [
-    `会话轮次（本会话活跃分支原始计数）：user 消息 ${t.userTurns} 条 / 助手 ${t.assistantTurns} 轮（有效 ${t.validAssistantTurns}）/ 工具调用 ${t.toolCalls} 次`,
+    `会话轮次（本会话活跃分支原始计数）：user 消息 ${t.userTurns} 条 / 助手 ${t.assistantTurns} 轮（有效 ${t.validAssistantTurns}）/ 工具调用 ${t.allToolCalls} 次（顶层 ${t.toolCalls} + 嵌套 ${t.nestedToolCalls}；已记录的拟调用，非成功次数）`,
     "user 是本地角色计数，可含派单或扩展输入，不代表真人发言；插件 custom_message 不计入。",
   ].join("\n");
 }

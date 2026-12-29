@@ -4,6 +4,7 @@ export type HandoffRoute = "tool" | "manual" | "report";
 // Persisted custom types must still suppress duplicate reminders after upgrade.
 export const HANDOFF_TYPE = "pi-astra-guard:handoff";
 export const CONTINUE_TYPE = "pi-astra-guard:continue";
+export const WAIT_WARNING_TYPE = "pi-astra-guard:wait-warning";
 export const HANDOFF_MARKER = "【pi-auto 自动交接】";
 export const CONTINUE_MARKER = "【pi-auto 短会话续做】";
 
@@ -25,6 +26,15 @@ export function continueInstruction(a: Assessment, config: ModelPolicy) {
   return [
     `${CONTINUE_MARKER} 本地统计：有效助手 ${c.validAssistantTurns}/${config.minAssistantTurns} 轮，工具调用 ${c.toolCalls}/${config.minToolCalls} 次。此为插件提醒，不是用户发言。`,
     "手上的活做完了就看看 peer 状态，审计仓库，方便后续任务调度。",
+  ].join("\n");
+}
+
+/** 仅附在已有工具后续轮：不要求交接，也不把待核查误报成仍在运行。 */
+export function waitWarning(a: Assessment, nested: number) {
+  const { assistantTurns, toolCalls } = a.counts;
+  return [
+    `【pi-auto 等待期预警】本地统计（${a.handoffReasons.map(r => labels[r]).join("、")}）：助手 ${assistantTurns} 轮，工具拟调用 ${toolCalls} 次（含嵌套 ${nested} 次），上下文约 ${a.contextTokens} tokens。`,
+    "请收尾并说明待确认项。在途等待，失败先核查，不重复派发。",
   ].join("\n");
 }
 
@@ -60,7 +70,7 @@ export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, met
     ...config.guidelines,
     ...(config.blockCompaction ? ["- 不压缩。"] : []),
     ...(config.blockModelSwitch ? ["- 不切换到未受控模型。"] : []),
-    `- 助手 ${config.handoffAssistantTurns} 轮、工具 ${config.handoffToolCalls} 次或上下文 ${config.handoffContextTokens} tokens 任一到线即收尾。`,
+    `- 助手 ${config.handoffAssistantTurns} 轮、工具 ${config.handoffToolCalls} 次（含 codemode 等嵌套调用）或上下文 ${config.handoffContextTokens} tokens 任一到线即收尾。`,
     child
       ? "- 受派任务只在授权范围内工作，遵守只读/输出约定；到线立即回报已完成、证据、缺口与副作用。不要换会话、写共享交接文件或自行派发。"
       : route === "tool"
