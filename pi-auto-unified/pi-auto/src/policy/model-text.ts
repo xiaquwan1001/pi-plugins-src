@@ -8,6 +8,7 @@ export type HandoffRoute = "tool" | "manual" | "report";
 export const HANDOFF_TYPE = "pi-astra-guard:handoff";
 export const TURN_WARNING_TYPE = "pi-astra-guard:turn-warning";
 export const CONTINUE_TYPE = "pi-astra-guard:continue";
+export const WAIT_WARNING_TYPE = "pi-astra-guard:wait-warning";
 export const HANDOFF_MARKER = "【pi-auto 自动交接】";
 export const CONTINUE_MARKER = "【pi-auto 短会话续做】";
 
@@ -36,6 +37,15 @@ export function continueInstruction(a: Assessment, config: ModelPolicy) {
   return [
     `${CONTINUE_MARKER} 本地统计：有效助手 ${c.validAssistantTurns}/${config.minAssistantTurns} 轮，工具调用 ${c.toolCalls}/${config.minToolCalls} 次。此为插件提醒，不是用户发言。`,
     "手上的活做完了就看看 peer 状态，审计仓库，方便后续任务调度。",
+  ].join("\n");
+}
+
+/** 仅附在已有工具后续轮：不要求交接，也不把待核查误报成仍在运行。 */
+export function waitWarning(a: Assessment, nested: number) {
+  const { assistantTurns, toolCalls } = a.counts;
+  return [
+    `【pi-auto 等待期预警】本地统计（${a.handoffReasons.map(r => labels[r]).join("、")}）：助手 ${assistantTurns} 轮，工具拟调用 ${toolCalls} 次（含嵌套 ${nested} 次）${a.contextTokens == null ? "" : `，上下文约 ${a.contextTokens} tokens`}。`,
+    "请收尾并说明待确认项。在途等待，失败先核查，不重复派发。",
   ].join("\n");
 }
 

@@ -5,7 +5,7 @@ import { continuationDraft, injectUserMessage } from "pi-session-inject";
 import * as guard from "pi-auto-core/model-policy";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
-import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffInstruction, resumeGuidance, submittedGuidance, toolCount, turnWarning, type HandoffRoute } from "../../policy/model-text.ts";
+import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffInstruction, resumeGuidance, submittedGuidance, toolCount, turnWarning, waitWarning, type HandoffRoute } from "../../policy/model-text.ts";
 import { finalError, RequestEvidence, verdict, type Cause, type Verdict } from "../../policy/pool-error.ts";
 import { callsOf, canContinue, completeBoundary, extractDispatchTasks, path, project, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
 import { childSummary, EXTENSION, launchTools, observeChild, readChildResult, registerChildren, REQUEST, type Child, type Register } from "./children.ts";
@@ -501,20 +501,23 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			["error", "aborted", "length"].includes(s.lastAssistant?.stopReason)) return;
 		// A queued follow-up can wait through many tool batches. Let a threshold steer
 		// get ahead of it, but never compete for an extra turn at settlement.
+		const warningTypes = [TURN_WARNING_TYPE, WAIT_WARNING_TYPE];
 		const pendingMessages = event.context?.pendingMessages ?? [];
 		if ((ctx.hasPendingMessages?.() || pendingMessages.length) &&
 			(event.type !== "turn_end" || !event.toolResults?.length || !s.a.needsHandoff ||
-				pendingMessages.some(m => m.role === "custom" && [HANDOFF_TYPE, TURN_WARNING_TYPE].includes(m.customType)))) return;
+				pendingMessages.some(m => m.role === "custom" && [HANDOFF_TYPE, ...warningTypes].includes(m.customType)))) return;
 		const mode = hooks.autoBoundary?.(ctx);
 		if (mode === "paused" || (!mode && hasLegacyLoop(pi))) return;
-		if (event.entries.some(e => e.type === "custom_message" && [CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, "pi-auto-continuation"].includes(e.customType)) ||
+		if (event.entries.some(e => e.type === "custom_message" && [CONTINUE_TYPE, HANDOFF_TYPE, ...warningTypes, "pi-auto-continuation"].includes(e.customType)) ||
 			event.entries.some(e => (e.type === "custom" && e.customType === TASK) || e.type === "context_edit" || e.type === "compaction")) return;
-		if (mode === "wait" || s.horizon.tokens === null || s.task?.waiting ||
-			[...s.runs.values()].some(r => r.phase === "waiting" || r.phase === "failed")) {
-			// Annotate a natural tool follow-up once. Never wake the session or consume its handoff draft.
-			if (event.type !== "turn_end" || !event.toolResults?.length || s.handoffSeen || !s.a.handoffReasons.includes("assistant_turns") ||
-				s.entries.some(e => e.type === "custom_message" && e.customType === TURN_WARNING_TYPE)) return;
-			steer(TURN_WARNING_TYPE, turnWarning(s.a, config));
+		const waitingForTask = s.task?.waiting || [...s.runs.values()].some(r => r.phase === "waiting" || r.phase === "failed");
+		if (mode === "wait" || s.horizon.tokens === null || waitingForTask) {
+			// A passive warning annotates one natural follow-up, never a separate turn or handoff.
+			if (event.type !== "turn_end" || !event.toolResults?.length || s.handoffSeen || !s.a.needsHandoff ||
+				s.entries.some(e => e.type === "custom_message" && warningTypes.includes(e.customType))) return;
+			if (s.a.handoffReasons.includes("assistant_turns")) steer(TURN_WARNING_TYPE, turnWarning(s.a, config));
+			else if (waitingForTask && mode !== "wait" && s.horizon.tokens !== null && !ctx.hasPendingMessages?.() && !pendingMessages.length)
+				steer(WAIT_WARNING_TYPE, waitWarning(s.a, s.nested));
 			return;
 		}
 		const target = route(pi, ctx, config);
