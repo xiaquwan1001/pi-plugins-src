@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, it } from "node:test";
-import { defaultTmpDirs, detectBashMutation, detectBashMutations } from "../index.mjs";
+import { defaultTmpDirs, detectBashMutation, detectBashMutations, maskQuoted } from "../index.mjs";
 
 // 重定向的放行判据要看真实路径（审计 §2.6：临时目录 / 新文件），所以每个用例在自己的临时 cwd 里跑。
 let cwd = "";
@@ -129,6 +129,29 @@ describe("bash mutation detection", () => {
 	it("snippet stays readable when the match sits after quoted text", () => {
 		const real = existing("real.txt");
 		const hit = detect(`echo "a > b" > ${real}`);
+		assert.equal(hit?.kind, "redirect");
+		assert.equal(hit?.snippet, `> ${real}`);
+	});
+
+	// heredoc 终止行遮蔽时也必须补齐等长空格（保留换行），否则 mask 与原文偏移错位、
+	// 按原串 offset 回切的 snippet 会截到错位内容（heredoc 后还有命令的常见形态）。
+	it("keeps maskQuoted length and offsets aligned across heredoc terminators", () => {
+		const sample = "printf '%s' <<'END'\nhello\nEND\nprintf 'test'";
+		const masked = maskQuoted(sample);
+		assert.equal(masked.length, sample.length);
+		assert.equal(masked.split("\n").length, sample.split("\n").length);
+		for (let i = 0; i < sample.length; i += 1) {
+			if (sample[i] === "\n") assert.equal(masked[i], "\n", `换行位置 ${i} 必须保留`);
+		}
+		// heredoc 正文与终止行都被抹成空格；终止行之后的命令在掩码里保持原偏移且引号已遮蔽
+		assert.ok(!masked.includes("END"));
+		const suffix = sample.indexOf("printf 'test'");
+		assert.equal(masked.slice(suffix), `printf${" ".repeat(7)}`);
+		// 命中偏移正确：snippet 必须从原串的 `>` 开始，而不是被 heredoc 错位带到前面
+		const real = existing("after-heredoc.txt");
+		const command = `printf '%s' <<'END'\nhello\nEND\nprintf 'test' > ${real}`;
+		assert.equal(maskQuoted(command).length, command.length);
+		const hit = detect(command);
 		assert.equal(hit?.kind, "redirect");
 		assert.equal(hit?.snippet, `> ${real}`);
 	});

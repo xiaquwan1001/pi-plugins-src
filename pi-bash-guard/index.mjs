@@ -186,18 +186,24 @@ export function maskQuoted(command) {
 		if (ch === "\n" && heredocs.length > 0) {
 			out.push("\n");
 			i += 1;
-			// 直接跳到该 heredoc 的终止行（含终止行本身一起抹掉）
-			const lines = command.slice(i).split("\n");
-			let consumed = 0;
-			for (let n = 0; n < lines.length; n++) {
-				const line = lines[n] ?? "";
-				const isEnd = line.trim() === heredocs[0] || line.trim() === heredocs[0]?.replace(/^-/, "");
-				consumed += line.length + 1;
+			// 直接跳到该 heredoc 的终止行（含终止行本身一起抹掉）。
+			// 遮蔽必须与原串**等长**（保留换行、终止行也补齐空格），否则 mask 后的
+			// 匹配偏移与原文偏移错位，下面按 command 原串回切 snippet 会切错。
+			const endWord = heredocs.shift();
+			while (i < command.length) {
+				const nl = command.indexOf("\n", i);
+				const lineEnd = nl === -1 ? command.length : nl;
+				const line = command.slice(i, lineEnd);
+				const trimmed = line.trim();
+				const isEnd = trimmed === endWord || trimmed === endWord?.replace(/^-/, "");
+				out.push(" ".repeat(line.length));
+				i = lineEnd;
+				if (i < command.length) {
+					out.push("\n");
+					i += 1;
+				}
 				if (isEnd) break;
-				out.push(" ".repeat(line.length), "\n");
 			}
-			heredocs.shift();
-			i += consumed;
 			continue;
 		}
 

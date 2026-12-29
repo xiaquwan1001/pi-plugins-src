@@ -322,16 +322,22 @@ function maskShellQuoted(command) {
 		if (ch === "\n" && heredocs.length > 0) {
 			out.push("\n");
 			i += 1;
-			const lines = command.slice(i).split("\n");
-			let consumed = 0;
-			for (const line of lines) {
-				const isEnd = line.trim() === heredocs[0] || line.trim() === heredocs[0]?.replace(/^-/, "");
-				consumed += line.length + 1;
+			// 终止行同样补齐等长空格（保留换行）：遮蔽结果必须与原串等长，偏移才对得上。
+			const endWord = heredocs.shift();
+			while (i < command.length) {
+				const nl = command.indexOf("\n", i);
+				const lineEnd = nl === -1 ? command.length : nl;
+				const line = command.slice(i, lineEnd);
+				const trimmed = line.trim();
+				const isEnd = trimmed === endWord || trimmed === endWord?.replace(/^-/, "");
+				out.push(" ".repeat(line.length));
+				i = lineEnd;
+				if (i < command.length) {
+					out.push("\n");
+					i += 1;
+				}
 				if (isEnd) break;
-				out.push(" ".repeat(line.length), "\n");
 			}
-			heredocs.shift();
-			i += consumed;
 			continue;
 		}
 		out.push(ch);

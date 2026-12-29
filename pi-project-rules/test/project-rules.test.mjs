@@ -436,6 +436,17 @@ test("阴控：删减准则文档（旧读内容是新内容超串）不算已�
 	}
 });
 
+test("heredoc 遮蔽保持等长/偏移：终止行之后的命令与引号都按真实位置判定", () => {
+	// 终止行后的真实变异仍命中（掩码不能吞掉或错位终止行之后的文本）
+	assert.equal(isRulesSurfaceBash("cat <<'EOF' > /tmp/x\nhello\nEOF\nrm -f .pi/rules/registry.json"), true);
+	assert.equal(isRulesSurfaceBash("cat <<'EOF'\nhello\nEOF\nsed -i s/a/b/ .pi/rules/registry.json"), true);
+	// 终止行之后的引号内字样仍被遮蔽（偏移错位会把它漏成真变异）
+	assert.equal(isRulesSurfaceBash("cat <<'EOF'\nhello\nEOF\necho \"sed -i .pi/rules/registry.json\""), false);
+	// heredoc 正文里的变异字样不算（终止行必须被识别并一起遮蔽）
+	assert.equal(isRulesSurfaceBash("cat <<'EOF'\nrm -f .pi/rules/registry.json\nEOF"), false);
+	assert.equal(isRulesSurfaceBash("cat <<'EOF'\nhello\nEOF\ncat .pi/rules/registry.json"), false);
+});
+
 test("阴控：规则面 bash 常见改写路径全部命中（sed -i / cd+重定向 / node -e / git checkout）", () => {
 	const p = makeProject();
 	try {
