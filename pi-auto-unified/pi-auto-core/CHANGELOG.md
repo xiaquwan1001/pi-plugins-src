@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布
+
+- `model-policy` 对文本赋值中未加引号的 `env.NAME`、`process.env.NAME` 只提示，不再因变量名误拦工具及后续历史请求。结构化字段、引号内字面量、已知值和明确凭据格式仍按原规则检查。
+
 ## 0.6.1 — 2026-12-29（合并唤醒保留正文 + thenable 投递 + 上限 + 判据收紧）
 
 - `createWaker` 同 `dedupeKey` 入队不再覆盖：按到达顺序以空行合并正文，`deliverAs` 取保守口径，合并唤醒不再丢前一条 note。

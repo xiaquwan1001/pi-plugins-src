@@ -200,7 +200,15 @@ export function inspectContent(value, { secrets = [], modalities = ["text"], too
       return raw;
     }
     if (namedField.test(field)) return check(r.text);
-    return r.text.replace(assignment, (_, prefix, raw) => prefix + check(raw));
+    return r.text.replace(assignment, (_, prefix, raw) => {
+      // 仅文本赋值中的裸环境变量引用；引号内的字面量和结构化字段仍按原规则检查。
+      // 已知值和明确凭据格式已由 redactText 优先处理。
+      if (!/["']$/.test(prefix) && /^(?:process\.)?env\.[A-Z_][A-Z0-9_]*$/.test(raw)) {
+        counts.candidate++;
+        return prefix + raw;
+      }
+      return prefix + check(raw);
+    });
   }
   function visit(node, field, depth) {
     if (typeof node === "string") return clean(node, field);
