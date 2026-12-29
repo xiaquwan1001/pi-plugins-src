@@ -280,6 +280,36 @@ describe("staleness", () => {
 		assert.equal(await call("write", { path: file, content: SMALL }), undefined);
 	});
 
+	it("blocks a same-millisecond rewrite of a small file whose read hash is known", async () => {
+		const file = join(dir, "same-ms.txt");
+		writeFileSync(file, SMALL);
+		const stamp = new Date(Date.now() - 30_000);
+		utimesSync(file, stamp, stamp);
+		await bootstrap(dir);
+		await result("read", { path: file }, { details: { truncation: { truncated: false } } });
+
+		// Rewrite the bytes in the same millisecond (same floored mtime): only the content hash can tell.
+		writeFileSync(file, "one\ntwo\nTHREE\n");
+		utimesSync(file, stamp, stamp);
+
+		const res = blocked(await call("write", { path: file, content: SMALL }));
+		assert.match(res.reason, /modified_since_read/);
+	});
+
+	it("blocks a rewrite that preserves an older timestamp when the read hash is known", async () => {
+		const file = join(dir, "preserved-mtime.txt");
+		writeFileSync(file, SMALL);
+		await bootstrap(dir);
+		await result("read", { path: file }, { details: { truncation: { truncated: false } } });
+
+		writeFileSync(file, "one\ntwo\nTHREE\n");
+		const older = new Date(Date.now() - 60_000);
+		utimesSync(file, older, older);
+
+		const res = blocked(await call("write", { path: file, content: SMALL }));
+		assert.match(res.reason, /modified_since_read/);
+	});
+
 	it("allows a pure touch (mtime moved, content identical)", async () => {
 		const file = join(dir, "touched.txt");
 		writeFileSync(file, SMALL);
@@ -335,6 +365,9 @@ describe("scope and escapes", () => {
 		await bootstrap(dir);
 		await result("read", { path: file });
 		assert.equal(await call("write", { path: file, content: "rewritten\n" }), undefined);
+		// The host actually writes the file before the tool_result; mirror that so the recorded hash
+		// matches what is on disk.
+		writeFileSync(file, "rewritten\n");
 		await result("write", { path: file, content: "rewritten\n" });
 		assert.equal(await call("write", { path: file, content: "rewritten twice\n" }), undefined);
 	});
@@ -606,6 +639,30 @@ describe("edges", () => {
 		const other = join(dir, "unread.ts");
 		writeFileSync(other, "alpha\nbeta\ngamma\ndelta\n");
 		blocked(await call("write", { path: other, content: "totally\ndifferent\n" }));
+	});
+
+	it("isolates read state between two mounted host instances", async () => {
+		const file = join(dir, "isolated.txt");
+		writeFileSync(file, SMALL);
+		const first = mount(register);
+		const second = mount(register);
+		await first.fire("session_start", { reason: "startup" }, ctxFor(dir));
+		await second.fire("session_start", { reason: "startup" }, ctxFor(dir));
+
+		await first.fire(
+			"tool_result",
+			{ toolName: "read", input: { path: file }, isError: false, details: { truncation: { truncated: false } } },
+			ctxFor(dir),
+		);
+		// Host 1 saw the file, so its write passes; host 2 never read it and must still block.
+		assert.equal(
+			await first.fire("tool_call", { toolName: "write", input: { path: file, content: "totally\ndifferent\n" } }, ctxFor(dir)),
+			undefined,
+		);
+		const res = blocked(
+			await second.fire("tool_call", { toolName: "write", input: { path: file, content: "totally\ndifferent\n" } }, ctxFor(dir)),
+		);
+		assert.match(res.reason, /not_read/);
 	});
 
 	it("lets a bash redirect to a new or temp file through, still flags a real file", async () => {

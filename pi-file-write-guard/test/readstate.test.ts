@@ -35,6 +35,35 @@ describe("read-before-write and staleness gate", () => {
 		);
 	});
 
+	it("blocks a same-mtime rewrite when the known content hash differs", () => {
+		assert.equal(decideReadGate({ ...base, entry, currentContentHash: hashText("changed") }).code, "modified_since_read");
+	});
+
+	it("blocks a timestamp-preserving rewrite (older mtime, different hash)", () => {
+		const res = decideReadGate({
+			...base,
+			entry,
+			currentMtimeMs: entry.mtimeMs - 1000,
+			currentContentHash: hashText("changed"),
+		});
+		assert.equal(res.code, "modified_since_read");
+	});
+
+	it("keeps mtime-based trust when no hash is known (replay / ranged reads)", () => {
+		const noHash = { ...entry, contentHash: undefined };
+		assert.equal(decideReadGate({ ...base, entry: noHash, currentContentHash: hashText("changed") }).action, "allow");
+		assert.equal(
+			decideReadGate({ ...base, entry: noHash, currentMtimeMs: now + 1000, currentContentHash: hashText("changed") }).code,
+			"modified_since_read",
+		);
+	});
+
+	it("compares hashes for size-0 entries instead of trusting sizeBytes", () => {
+		const empty = { kind: "full" as const, mtimeMs: now, sizeBytes: 0, contentHash: hashText(""), atSeq: 1 };
+		assert.equal(decideReadGate({ ...base, entry: empty, currentContentHash: hashText("") }).action, "allow");
+		assert.equal(decideReadGate({ ...base, entry: empty, currentContentHash: hashText("x") }).code, "modified_since_read");
+	});
+
 	it("normalises path keys per platform", () => {
 		assert.equal(normalizeKey("/a/b", "linux"), "/a/b");
 		assert.equal(normalizeKey("C:\\Foo\\a.ts", "win32"), "c:/foo/a.ts");
@@ -69,5 +98,36 @@ describe("read-before-write and staleness gate", () => {
 		table.noteReadOffset("c", 2001);
 		table.noteReadOffset("c", 10);
 		assert.equal(table.readOffsetOf("c"), 2001);
+	});
+
+	it("bounds replaceAll by atSeq, keeping the newest entries even when input is unordered", () => {
+		const table = new ReadStateTable(2);
+		const mk = (atSeq: number) => ({ kind: "full" as const, mtimeMs: now, sizeBytes: 1, atSeq });
+		table.replaceAll([
+			["a", mk(1)],
+			["c", mk(3)],
+			["b", mk(2)],
+		]);
+		assert.equal(table.size, 2);
+		assert.equal(table.get("a"), undefined);
+		assert.equal(table.get("b")?.atSeq, 2);
+		assert.equal(table.get("c")?.atSeq, 3);
+	});
+
+	it("bounds read offsets with the same capacity and keeps the most recently touched paths", () => {
+		const table = new ReadStateTable(2);
+		table.noteReadOffset("a", 100);
+		table.noteReadOffset("b", 200);
+		table.noteReadOffset("c", 300);
+		assert.equal(table.readOffsetOf("a"), 0);
+		assert.equal(table.readOffsetOf("b"), 200);
+		assert.equal(table.readOffsetOf("c"), 300);
+
+		// Re-noting b moves it to the end while preserving the max offset, so c (not b) is evicted next.
+		table.noteReadOffset("b", 50);
+		table.noteReadOffset("d", 400);
+		assert.equal(table.readOffsetOf("b"), 200);
+		assert.equal(table.readOffsetOf("c"), 0);
+		assert.equal(table.readOffsetOf("d"), 400);
 	});
 });

@@ -60,6 +60,30 @@ describe("replay from the session branch", () => {
 		assert.equal(table.get(normalizeKey("/w/d.txt", "linux"))?.kind, "truncated");
 	});
 
+	it("bounds replayed entries and offsets to the table capacity, keeping the newest paths", () => {
+		const table = new ReadStateTable(2);
+		const truncated = { truncation: { truncated: true } };
+		replayReadState(
+			table,
+			[
+				readCall("c1", { path: "a.txt", offset: 2001 }),
+				toolResult("c1", { toolName: "read", details: truncated }),
+				readCall("c2", { path: "b.txt", offset: 3001 }),
+				toolResult("c2", { toolName: "read", details: truncated }),
+				readCall("c3", { path: "c.txt", offset: 4001 }),
+				toolResult("c3", { toolName: "read", details: truncated }),
+			],
+			{ cwd: "/w", platform: "linux" },
+		);
+		assert.equal(table.size, 2);
+		assert.equal(table.get(normalizeKey("/w/a.txt", "linux")), undefined);
+		assert.equal(table.get(normalizeKey("/w/b.txt", "linux"))?.kind, "truncated");
+		assert.equal(table.get(normalizeKey("/w/c.txt", "linux"))?.kind, "truncated");
+		assert.equal(table.readOffsetOf(normalizeKey("/w/a.txt", "linux")), 0);
+		assert.equal(table.readOffsetOf(normalizeKey("/w/b.txt", "linux")), 3001);
+		assert.equal(table.readOffsetOf(normalizeKey("/w/c.txt", "linux")), 4001);
+	});
+
 	it("does not record an image read as a truncated read", () => {
 		const table = new ReadStateTable();
 		replayReadState(

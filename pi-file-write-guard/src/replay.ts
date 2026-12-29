@@ -80,6 +80,14 @@ export function replayReadState(
 		const key = normalizeKey(absolutePath, options.platform);
 		byKey.delete(key);
 		byKey.set(key, { ...entry, atSeq: ++seq });
+		// Same bound as ReadStateTable.set: keep the newest paths (highest atSeq) instead of letting a
+		// long branch build an unbounded map before replaceAll. Re-visiting a path moves it to the end,
+		// so the oldest-first eviction drops the least recently touched path.
+		while (byKey.size > table.capacity) {
+			const oldest = byKey.keys().next().value;
+			if (oldest === undefined) break;
+			byKey.delete(oldest);
+		}
 	};
 
 	for (const entry of branch) {

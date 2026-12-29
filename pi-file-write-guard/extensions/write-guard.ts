@@ -51,21 +51,6 @@ const MAX_INSPECT_BYTES = 32 * 1024 * 1024;
 /** Re-hash after a read only for files this small (the hash is only a touch-escape). */
 const MAX_HASH_BYTES = 1024 * 1024;
 
-const table = new ReadStateTable();
-/** `code|key|contentHash` -> attempts blocked so far, so the third identical attempt is released (under `warn_after_block` the second attempt is released with a warning instead). */
-const attempts = new Map<string, number>();
-/**
- * toolCallId -> 1-line `[write-guard warn: ...]` note registered in `tool_call` and appended to the
- * tool result's `content` in `tool_result` (the only model-visible channel; `tool_call` can only block).
- */
-const pendingWarns = new Map<string, string>();
-/** Config is cached per process but re-read when either config file's mtime moves (at most 1/s). */
-const configCache = new WriteGuardConfigCache();
-/** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
-let warnedMissingTruncation = false;
-/** One notice per process about the legacy config keys (0.3.4; kept as compatibility aliases). */
-let warnedDeprecatedConfig = false;
-
 /**
  * Diagnostics must never write to stderr by default: pi's TUI does not capture console/stderr, so a bare
  * write lands raw on top of the Working status row / input area (measured 2026-12-05). Trace goes to a
@@ -87,10 +72,6 @@ function diag(message: string): void {
 	if (DEBUG) console.error(`[write-guard] ${message}`);
 }
 
-function configOf(ctx: ExtensionContext | undefined): GuardConfig {
-	return configCache.get(ctx?.cwd ?? process.cwd());
-}
-
 function absolutePathOf(path: string, cwd: string): string {
 	return isAbsolute(path) ? path : resolve(cwd, path);
 }
@@ -98,22 +79,6 @@ function absolutePathOf(path: string, cwd: string): string {
 function displayPathOf(absolutePath: string, cwd: string): string {
 	const shown = relative(cwd, absolutePath);
 	return shown.startsWith("..") ? absolutePath : shown;
-}
-
-function attemptCount(id: string): number {
-	return attempts.get(id) ?? 0;
-}
-
-function countAttempt(id: string): void {
-	attempts.set(id, attemptCount(id) + 1);
-	if (attempts.size > 500) {
-		const oldest = attempts.keys().next().value;
-		if (oldest !== undefined) attempts.delete(oldest);
-	}
-}
-
-function clearAttempt(id: string): void {
-	attempts.delete(id);
 }
 
 /**
@@ -133,109 +98,147 @@ function warnNoteOf(codeLabel: string, reason: string): string {
 	return `[write-guard warn: ${codeLabel}] ${summary} — allowed this time; prefer edit/write for a reviewable diff.`;
 }
 
-function rememberWarn(toolCallId: string | undefined, note: string): void {
-	if (typeof toolCallId !== "string" || toolCallId.length === 0) return;
-	pendingWarns.set(toolCallId, note);
-	if (pendingWarns.size > 500) {
-		const oldest = pendingWarns.keys().next().value;
-		if (oldest !== undefined) pendingWarns.delete(oldest);
-	}
-}
-
-function releaseOrBlock(options: {
-	id: string;
-	code: GateCodeName;
-	reason: string;
-	informed: boolean;
-	ctx: ExtensionContext | undefined;
-	/** Explicit mode (bash face resolves per kind + env); omitted = look up from config. */
-	mode?: CodeMode;
-	/** Code label used in the warn note (bash face appends the matched kind). */
-	warnCode?: string;
-	/** The tool call this verdict belongs to; the warn note is attached on its `tool_result`. */
-	toolCallId?: string;
-}): { block: true; reason: string } | undefined {
-	const cfg = configOf(options.ctx);
-	const mode = options.mode ?? codeModeOf(options.code, cfg);
-	if (mode === "off") return undefined;
-
-	// `informed` only unlocks the block escape (and `warn_after_block` still warns/blocks per its own
-	// ladder; releasing silently for every mode would bypass the warning).
-	const previous = attemptCount(options.id);
-	if (mode === "block" && (options.informed || previous >= 2)) {
-		clearAttempt(options.id);
-		diag(`released ${options.code} after ${previous} block(s) (informed=${options.informed})`);
-		return undefined;
-	}
-
-	const warn = (kind: "warn-only" | "warned"): undefined => {
-		const note = warnNoteOf(options.warnCode ?? options.code, options.reason);
-		rememberWarn(options.toolCallId, note);
-		try {
-			options.ctx?.ui.notify(`write-guard（warn）：${options.reason.split("\n")[0]}`, "warning");
-		} catch {
-			/* notify 不是关键路径 */
-		}
-		diag(`${kind} ${options.warnCode ?? options.code}: ${options.reason.split("\n")[0]}`);
-		return undefined;
-	};
-
-	// `warn`: allow right away, warn the model + user.
-	if (mode === "warn") return warn("warn-only");
-	// `warn_after_block`: first identical attempt blocks (below), later ones only warn.
-	if (mode === "warn_after_block" && previous >= 1) return warn("warned");
-
-	countAttempt(options.id);
-	diag(`blocked ${options.code}`);
-	return { block: true, reason: options.reason };
-}
-
-/**
- * `mode` / `requireRead` / `checkStaleness` still work but are legacy since 0.3.4. Tell the user once, with
- * the key that replaces each one, and change nothing about the behaviour. No UI (print mode, headless)
- * means silence: this is advice, not a gate.
- */
-function warnDeprecatedConfig(ctx: ExtensionContext | undefined): void {
-	if (warnedDeprecatedConfig) return;
-	let keys: (keyof typeof DEPRECATED_CONFIG_KEYS)[] = [];
-	try {
-		keys = deprecatedConfigKeysIn(readRawConfig(ctx?.cwd ?? process.cwd()));
-	} catch {
-		return;
-	}
-	// 没用到 legacy 键就不消耗这一次机会：配置随时可能被改回来，那时再提示才算「读到」。
-	if (!keys.length) return;
-	warnedDeprecatedConfig = true;
-	diag(`deprecated config keys: ${keys.join(", ")}`);
-	const detail = keys.map((key) => `\`${key}\` → \`${DEPRECATED_CONFIG_KEYS[key]}\``).join("；");
-	try {
-		ctx?.ui?.notify(`write-guard：配置里的 ${detail} 自 0.3.4 起是 deprecated 的兼容键（仍然生效；兼容保留，移除按破坏性版本公告）。`, "info");
-	} catch {
-		/* 没 UI 就只留 diag 一行 */
-	}
-}
-
-function rebuild(ctx: ExtensionContext): void {
-	// Session start / tree / compaction re-read the config instead of waiting for the mtime window.
-	configCache.invalidate();
-	warnDeprecatedConfig(ctx);
-	table.resetOffsets();
-	table.replaceAll([]);
-	// Attempt counters and pending warn notes belong to the session that produced them; a resumed or
-	// forked branch must not inherit "already warned / already blocked twice" from an earlier session.
-	attempts.clear();
-	pendingWarns.clear();
-	try {
-		// The host's entry type is wider than the replay needs; `SessionEntryLike` states only what is read.
-		const branch: readonly SessionEntryLike[] = ctx.sessionManager.getBranch();
-		replayReadState(table, branch, { cwd: ctx.sessionManager.getCwd() || ctx.cwd });
-	} catch (error) {
-		// A session whose entries cannot be read must not break writing; start with an empty table.
-		diag(`replay failed: ${(error as Error).message}`);
-	}
-}
-
 export default function (pi: ExtensionAPI) {
+	// Everything session-scoped lives inside this factory call: one mounted host gets its own read table,
+	// attempt counters, pending warnings, config cache and once-per-process notices, so two hosts in one
+	// process (a second pi instance, tests mounting the extension twice) can never share or leak state.
+	const table = new ReadStateTable();
+	/** `code|key|contentHash` -> attempts blocked so far, so the third identical attempt is released (under `warn_after_block` the second attempt is released with a warning instead). */
+	const attempts = new Map<string, number>();
+	/**
+	 * toolCallId -> 1-line `[write-guard warn: ...]` note registered in `tool_call` and appended to the
+	 * tool result's `content` in `tool_result` (the only model-visible channel; `tool_call` can only block).
+	 */
+	const pendingWarns = new Map<string, string>();
+	/** Config is cached per mounted host but re-read when either config file's mtime moves (at most 1/s). */
+	const configCache = new WriteGuardConfigCache();
+	/** One debug line per mounted host when the host stops reporting `details.truncation` (see src/readkind.ts). */
+	let warnedMissingTruncation = false;
+	/** One notice per mounted host about the legacy config keys (0.3.4; kept as compatibility aliases). */
+	let warnedDeprecatedConfig = false;
+
+	function configOf(ctx: ExtensionContext | undefined): GuardConfig {
+		return configCache.get(ctx?.cwd ?? process.cwd());
+	}
+
+	function attemptCount(id: string): number {
+		return attempts.get(id) ?? 0;
+	}
+
+	function countAttempt(id: string): void {
+		attempts.set(id, attemptCount(id) + 1);
+		if (attempts.size > 500) {
+			const oldest = attempts.keys().next().value;
+			if (oldest !== undefined) attempts.delete(oldest);
+		}
+	}
+
+	function clearAttempt(id: string): void {
+		attempts.delete(id);
+	}
+
+	function rememberWarn(toolCallId: string | undefined, note: string): void {
+		if (typeof toolCallId !== "string" || toolCallId.length === 0) return;
+		pendingWarns.set(toolCallId, note);
+		if (pendingWarns.size > 500) {
+			const oldest = pendingWarns.keys().next().value;
+			if (oldest !== undefined) pendingWarns.delete(oldest);
+		}
+	}
+
+	function releaseOrBlock(options: {
+		id: string;
+		code: GateCodeName;
+		reason: string;
+		informed: boolean;
+		ctx: ExtensionContext | undefined;
+		/** Explicit mode (bash face resolves per kind + env); omitted = look up from config. */
+		mode?: CodeMode;
+		/** Code label used in the warn note (bash face appends the matched kind). */
+		warnCode?: string;
+		/** The tool call this verdict belongs to; the warn note is attached on its `tool_result`. */
+		toolCallId?: string;
+	}): { block: true; reason: string } | undefined {
+		const cfg = configOf(options.ctx);
+		const mode = options.mode ?? codeModeOf(options.code, cfg);
+		if (mode === "off") return undefined;
+
+		// `informed` only unlocks the block escape (and `warn_after_block` still warns/blocks per its own
+		// ladder; releasing silently for every mode would bypass the warning).
+		const previous = attemptCount(options.id);
+		if (mode === "block" && (options.informed || previous >= 2)) {
+			clearAttempt(options.id);
+			diag(`released ${options.code} after ${previous} block(s) (informed=${options.informed})`);
+			return undefined;
+		}
+
+		const warn = (kind: "warn-only" | "warned"): undefined => {
+			const note = warnNoteOf(options.warnCode ?? options.code, options.reason);
+			rememberWarn(options.toolCallId, note);
+			try {
+				options.ctx?.ui.notify(`write-guard（warn）：${options.reason.split("\n")[0]}`, "warning");
+			} catch {
+				/* notify 不是关键路径 */
+			}
+			diag(`${kind} ${options.warnCode ?? options.code}: ${options.reason.split("\n")[0]}`);
+			return undefined;
+		};
+
+		// `warn`: allow right away, warn the model + user.
+		if (mode === "warn") return warn("warn-only");
+		// `warn_after_block`: first identical attempt blocks (below), later ones only warn.
+		if (mode === "warn_after_block" && previous >= 1) return warn("warned");
+
+		countAttempt(options.id);
+		diag(`blocked ${options.code}`);
+		return { block: true, reason: options.reason };
+	}
+
+	/**
+	 * `mode` / `requireRead` / `checkStaleness` still work but are legacy since 0.3.4. Tell the user once, with
+	 * the key that replaces each one, and change nothing about the behaviour. No UI (print mode, headless)
+	 * means silence: this is advice, not a gate.
+	 */
+	function warnDeprecatedConfig(ctx: ExtensionContext | undefined): void {
+		if (warnedDeprecatedConfig) return;
+		let keys: (keyof typeof DEPRECATED_CONFIG_KEYS)[] = [];
+		try {
+			keys = deprecatedConfigKeysIn(readRawConfig(ctx?.cwd ?? process.cwd()));
+		} catch {
+			return;
+		}
+		// 没用到 legacy 键就不消耗这一次机会：配置随时可能被改回来，那时再提示才算「读到」。
+		if (!keys.length) return;
+		warnedDeprecatedConfig = true;
+		diag(`deprecated config keys: ${keys.join(", ")}`);
+		const detail = keys.map((key) => `\`${key}\` → \`${DEPRECATED_CONFIG_KEYS[key]}\``).join("；");
+		try {
+			ctx?.ui?.notify(`write-guard：配置里的 ${detail} 自 0.3.4 起是 deprecated 的兼容键（仍然生效；兼容保留，移除按破坏性版本公告）。`, "info");
+		} catch {
+			/* 没 UI 就只留 diag 一行 */
+		}
+	}
+
+	function rebuild(ctx: ExtensionContext): void {
+		// Session start / tree / compaction re-read the config instead of waiting for the mtime window.
+		configCache.invalidate();
+		warnDeprecatedConfig(ctx);
+		table.resetOffsets();
+		table.replaceAll([]);
+		// Attempt counters and pending warn notes belong to the session that produced them; a resumed or
+		// forked branch must not inherit "already warned / already blocked twice" from an earlier session.
+		attempts.clear();
+		pendingWarns.clear();
+		try {
+			// The host's entry type is wider than the replay needs; `SessionEntryLike` states only what is read.
+			const branch: readonly SessionEntryLike[] = ctx.sessionManager.getBranch();
+			replayReadState(table, branch, { cwd: ctx.sessionManager.getCwd() || ctx.cwd });
+		} catch (error) {
+			// A session whose entries cannot be read must not break writing; start with an empty table.
+			diag(`replay failed: ${(error as Error).message}`);
+		}
+	}
+
 	diag("loaded");
 
 	pi.on("session_start", async (_event, ctx) => rebuild(ctx));
@@ -327,7 +330,12 @@ export default function (pi: ExtensionAPI) {
 		const staleOn = cfg.checkStaleness && readGatesApply && codeModeOf("modified_since_read", cfg) !== "off";
 		if (notReadOn || staleOn) {
 			let currentContentHash: string | undefined;
-			if (staleOn && entry?.contentHash !== undefined && currentMtimeMs > entry.mtimeMs && info.size <= MAX_HASH_BYTES) {
+			// Hash whenever the entry has a known hash (not only on mtime advancement): mtimes are floored
+			// to whole ms and can be preserved/restored, so a same-ms or `cp -p` rewrite must still be
+			// caught by comparing bytes. Replay entries and ranged/truncated reads carry no contentHash,
+			// and a size-0 read of an empty file still has hashText("") — keying on the hash (not
+			// sizeBytes, which replay leaves at 0) keeps both cases correct.
+			if (staleOn && entry?.contentHash !== undefined && info.size <= MAX_HASH_BYTES) {
 				currentContentHash = hashText(existing);
 			}
 			// Self-evidencing: how much of the file the model is clearly reproducing rather than erasing.

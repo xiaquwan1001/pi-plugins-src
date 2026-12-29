@@ -108,9 +108,10 @@ export function staleReason(displayPath: string): string {
  * | target does not exist | allow (a new file cannot clobber anything) |
  * | never read, new content keeps `keepRatio` of the old lines | allow (self-evidencing) |
  * | never read | block `not_read` (unless `requireRead: false`) |
- * | mtime moved forward, content differs from the read | block `modified_since_read` |
- * | mtime moved forward, content identical to the read (touch) | allow |
- * | mtime equal or older | allow |
+ * | both content hashes known and equal (plain touch, or same-mtime rewrite with same bytes) | allow |
+ * | both content hashes known and different (includes same-ms and timestamp-preserving rewrites) | block `modified_since_read` |
+ * | hash unknown, mtime moved forward | block `modified_since_read` |
+ * | hash unknown, mtime equal or older (replay / ranged reads carry no hash) | allow |
  */
 export function decideReadGate(input: GateInput): GateDecision {
 	if (input.currentMtimeMs === undefined) return { action: "allow" };
@@ -124,17 +125,28 @@ export function decideReadGate(input: GateInput): GateDecision {
 	}
 	if (!input.checkStaleness) return { action: "allow" };
 
-	// Equal or older mtime: the file cannot have changed since this entry was recorded.
-	if (input.currentMtimeMs <= entry.mtimeMs) return { action: "allow" };
-
-	// A pure touch (mtime moved, bytes identical) is harmless: allow when both hashes are known.
-	if (entry.contentHash !== undefined && input.currentContentHash === entry.contentHash) {
-		return { action: "allow" };
+	// Known hashes are authoritative and deliberately beat the mtime check: mtimes are floored to
+	// whole milliseconds, and tools like `cp -p`/`touch -r` keep or restore an old timestamp, so
+	// "same or older mtime" cannot prove the bytes are unchanged for a small file whose read hash we
+	// still have. Only compare when *both* sides are known: replay entries and ranged/truncated reads
+	// carry no hash, and a file over MAX_HASH_BYTES has no current hash — those keep the mtime rule.
+	if (entry.contentHash !== undefined && input.currentContentHash !== undefined) {
+		if (input.currentContentHash === entry.contentHash) return { action: "allow" };
+		return { action: "block", code: "modified_since_read", reason: staleReason(input.displayPath) };
 	}
+
+	// Unknown hash: equal or older mtime means no evidence of a change, so keep the legacy allow.
+	if (input.currentMtimeMs <= entry.mtimeMs) return { action: "allow" };
 	return { action: "block", code: "modified_since_read", reason: staleReason(input.displayPath) };
 }
 
-/** Read-state table with an LRU-ish bound so a long session cannot grow without limit. */
+/**
+ * Read-state table with an LRU-ish bound so a long session cannot grow without limit.
+ *
+ * Both maps (entries and read offsets) share the same `maxEntries` bound. Eviction keeps the newest /
+ * most relevant entry — highest `atSeq` for entries, most recently noted path for offsets — so a
+ * resumed branch with hundreds of distinct files still remembers the ones the session touched last.
+ */
 export class ReadStateTable {
 	private readonly entries = new Map<string, ReadEntry>();
 	/** Highest offset the model asked for per path, for the truncation escape hatch. */
@@ -153,6 +165,11 @@ export class ReadStateTable {
 
 	get currentSeq(): number {
 		return this.seq;
+	}
+
+	/** Bound used for both entries and read offsets; replay trims with the same capacity. */
+	get capacity(): number {
+		return this.maxEntries;
 	}
 
 	get(key: string): ReadEntry | undefined {
@@ -176,6 +193,12 @@ export class ReadStateTable {
 	replaceAll(entries: Iterable<[string, ReadEntry]>): void {
 		this.entries.clear();
 		for (const [key, entry] of entries) this.entries.set(key, entry);
+		if (this.entries.size <= this.maxEntries) return;
+		// Keep the highest atSeq entries (the latest recorded / most relevant); a stable sort keeps
+		// insertion order for ties, matching `set`'s LRU-ish eviction.
+		const ordered = [...this.entries.entries()].sort((a, b) => a[1].atSeq - b[1].atSeq);
+		this.entries.clear();
+		for (const [key, entry] of ordered.slice(ordered.length - this.maxEntries)) this.entries.set(key, entry);
 	}
 
 	get size(): number {
@@ -183,7 +206,15 @@ export class ReadStateTable {
 	}
 
 	noteReadOffset(key: string, offset: number): void {
-		this.readOffsets.set(key, Math.max(this.readOffsets.get(key) ?? 0, offset));
+		// Delete+set moves the key to the end so eviction of the oldest read offset stays LRU-ish.
+		const previous = this.readOffsets.get(key);
+		this.readOffsets.delete(key);
+		this.readOffsets.set(key, Math.max(previous ?? 0, offset));
+		while (this.readOffsets.size > this.maxEntries) {
+			const oldest = this.readOffsets.keys().next().value;
+			if (oldest === undefined) break;
+			this.readOffsets.delete(oldest);
+		}
 	}
 
 	readOffsetOf(key: string): number {
