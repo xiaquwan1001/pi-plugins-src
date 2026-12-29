@@ -8,6 +8,7 @@
  * 失败口径：落盘失败返回 `undefined`（不抛），调用方据此退回全文注入 —— 宁可啰嗦，
  * 也不能发一个读不到文件的指针。
  */
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -45,7 +46,8 @@ export function kickoffOperationKey(input = {}) {
 			.map((key) => [key, input.extra[key]]);
 		if (entries.length) extra = JSON.stringify(entries);
 	}
-	return sha256Hex(`v${version}\n${from}\n${canonicalCwd}\n${goal}\n${brief}\n${extra}`);
+	// Goals and briefs can contain newlines. Encode field boundaries unambiguously.
+	return sha256Hex(JSON.stringify([version, from, canonicalCwd, goal, brief, extra]));
 }
 
 /**
@@ -66,7 +68,7 @@ export function kickoffBriefPath(briefDir, brief, sessionIdOrMeta) {
 				: {};
 	const owner = typeof meta.from === "string" && meta.from ? meta.from : meta.sessionId;
 	const key =
-		typeof meta.operationKey === "string" && meta.operationKey
+		typeof meta.operationKey === "string" && /^[a-f0-9]{64}$/.test(meta.operationKey)
 			? meta.operationKey
 			: kickoffOperationKey({
 					from: typeof meta.from === "string" ? meta.from : typeof meta.sessionId === "string" ? meta.sessionId : "",
@@ -78,7 +80,7 @@ export function kickoffBriefPath(briefDir, brief, sessionIdOrMeta) {
 }
 
 /**
- * 把 brief 全文归档到 `<briefDir>/<sha256(brief)[0:12]>-<sessionId[0:8]>.md`。
+ * 把 brief 全文归档到 `<briefDir>/<operationKey[0:24]>-<sessionId[0:8]>.md`。
  * 文件头记录来源与时刻（审计/复现用；指针正文只引用路径）。
  *
  * @param {string} briefDir
@@ -88,25 +90,40 @@ export function kickoffBriefPath(briefDir, brief, sessionIdOrMeta) {
  * @returns {string | undefined} 文件路径；写失败返回 `undefined`
  */
 export function saveKickoffBrief(briefDir, brief, meta = {}, now = new Date()) {
+	return archiveBrief(briefDir, brief, meta, now)?.file;
+}
+
+function archiveBrief(briefDir, brief, meta = {}, now = new Date()) {
 	try {
-		fs.mkdirSync(briefDir, { recursive: true });
+		fs.mkdirSync(briefDir, { recursive: true, mode: 0o700 });
 		const text = String(brief ?? "");
 		const file = kickoffBriefPath(briefDir, text, meta);
-		// 不可变：同一操作重试已归档则保留首次文件（时间/头/正文都不被改写）。
-		if (fs.existsSync(file)) return file;
 		const header = [
 			`<!-- handoff ${now.toISOString()} -->`,
 			`from-session: ${meta.sessionId ?? "-"}`,
 			`from-file: ${meta.sessionFile ?? "-"}`,
 			`cwd: ${meta.cwd ?? "-"}`,
-			`operation-key: ${kickoffBriefPath("", text, meta).split("/").pop()?.split("-")[0] ?? "-"}`,
+			`operation-key: ${path.basename(file).slice(0, 24)}`,
 			meta.goal ? `goal: ${meta.goal}` : "",
 			meta.source ? `source: ${meta.source}` : "",
 			"",
 			"",
 		].join("\n");
-		fs.writeFileSync(file, header + text + "\n");
-		return file;
+		// Publish only a complete file. linkSync never replaces a concurrent winner;
+		// only the creator may roll back a failed delivery.
+		const tmp = file + "." + randomUUID() + ".tmp";
+		try {
+			fs.writeFileSync(tmp, header + text + "\n", { flag: "wx", mode: 0o600 });
+			try {
+				fs.linkSync(tmp, file);
+				return { file, created: true };
+			} catch (error) {
+				if (error.code !== "EEXIST" || !fs.lstatSync(file).isFile()) return undefined;
+				return { file, created: false };
+			}
+		} finally {
+			try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+		}
 	} catch {
 		return undefined;
 	}
@@ -194,12 +211,10 @@ export function prepareKickoff(input) {
 	let briefFile = typeof input.briefFile === "string" && input.briefFile ? input.briefFile : undefined;
 	let created = false;
 	if (!briefFile && input.briefDir) {
-		const expected = kickoffBriefPath(input.briefDir, brief, input.meta ?? {});
-		const existed = fs.existsSync(expected);
-		const saved = saveKickoffBrief(input.briefDir, brief, input.meta ?? {}, input.now);
+		const saved = archiveBrief(input.briefDir, brief, input.meta ?? {}, input.now);
 		if (saved) {
-			briefFile = saved;
-			created = !existed;
+			briefFile = saved.file;
+			created = saved.created;
 		}
 	}
 	const planned = kickoffBodyFor({ mode: input.mode, brief, briefFile });

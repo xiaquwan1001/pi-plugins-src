@@ -25,7 +25,14 @@ function refusal(result: Extract<HandoffSubmitResult, { ok: false }>, first: boo
 	}
 	return {
 		content: [{ type: "text" as const, text: lines.join("\n") }],
-		details: { reason, ...(briefFile ? { briefFile } : {}), ...(retryAfterCorrection ? { retryAfterCorrection } : {}) },
+		details: {
+			reason,
+			...(briefFile ? { briefFile } : {}),
+			...(result.sessionId ? { sessionId: result.sessionId } : {}),
+			...(result.sessionCreated ? { sessionCreated: true } : {}),
+			...(result.promptFailed ? { promptFailed: true } : {}),
+			...(retryAfterCorrection ? { retryAfterCorrection } : {}),
+		},
 		isError: true,
 	};
 }

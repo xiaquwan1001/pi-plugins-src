@@ -86,13 +86,8 @@ export function buildKickoff(brief: string, goal?: string): string {
 }
 
 /**
- * 把 brief 归档到 `<briefDir>/<sha256(brief) 前 12 位>-<sessionId 前 8 位>.md`（文件头里是这次交接的来源与时刻）。
- * 返回路径，失败返回 `undefined`（best-effort：交接本身不依赖这个文件）。
- *
- * 文件名为什么是**内容寻址**而不是时间戳（2026-12-14）：指针模式的 kickoff 就是把路径交给新会话，
- * 而 hub 侧的幂等键是 `(from, sha256(brief))` —— 名字里带时间戳会让「同一份 brief 的第二次 POST」
- * 变成另一段正文，幂等表再也命不中（网络重试 = 多开一个会话）。内容寻址让「同一份 brief ⇒ 同一个
- * 文件 ⇒ 同一段指针正文」，幂等恢复，顺带让归档本身幂等（内容相同的重交只覆盖同名文件）。
+ * 用来源、规范目录、目标与正文生成稳定的归档路径。重试保留原文件与指针；
+ * 目录或任务变化不共用归档。写失败返回 undefined，由调用方改发全文。
  */
 export function saveBrief(
 	briefDir: string,

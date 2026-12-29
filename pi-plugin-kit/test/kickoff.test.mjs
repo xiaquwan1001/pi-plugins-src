@@ -120,6 +120,7 @@ test("A1 操作键：canonical cwd + from + goal + brief 任一改变必须换�
 		fs.mkdirSync(b, { recursive: true });
 		const base = { from: "from-1", cwd: a, goal: "g", brief: BRIEF };
 		const key = kickoffOperationKey(base);
+		assert.notEqual(kickoffOperationKey({ ...base, goal: "g\nh" }), kickoffOperationKey({ ...base, brief: "h\n" + BRIEF }));
 		assert.equal(key, kickoffOperationKey({ ...base }), "同输入重试必须稳定");
 		assert.equal(key, kickoffOperationKey({ ...base, cwd: `${a}/` }), "同目录尾斜杠归一后同键");
 		assert.notEqual(key, kickoffOperationKey({ ...base, cwd: b }), "改目标目录必须换键");
@@ -128,6 +129,26 @@ test("A1 操作键：canonical cwd + from + goal + brief 任一改变必须换�
 		assert.notEqual(key, kickoffOperationKey({ ...base, from: "from-2" }), "改 from 必须换键");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("归档只使用安全的操作键，拒绝把目录或软链作为既有归档", t => {
+	const dir = mkdtempSync(path.join(tmpdir(), "kit-archive-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const input = { briefDir: dir, brief: BRIEF, meta: { operationKey: "../outside" } };
+	const file = kickoffBriefPath(dir, BRIEF, input.meta);
+	assert.equal(path.dirname(file), dir);
+	fs.mkdirSync(file);
+	assert.equal(prepareKickoff(input).mode, "full");
+	fs.rmdirSync(file);
+	const saved = prepareKickoff(input);
+	assert.equal(saved.created, true);
+	assert.equal(fs.statSync(file).mode & 0o077, 0);
+	assert.deepEqual(fs.readdirSync(dir), [path.basename(file)]);
+	if (process.platform !== "win32") {
+		fs.renameSync(file, file + ".old");
+		fs.symlinkSync(file + ".old", file);
+		assert.equal(prepareKickoff(input).mode, "full");
 	}
 });
 

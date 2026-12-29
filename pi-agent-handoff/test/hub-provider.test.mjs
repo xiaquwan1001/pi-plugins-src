@@ -716,6 +716,9 @@ test("a prompt failure cannot invite a new handoff, even if its code looks like 
 		const result = await host.tool({ brief: BRIEF, model: "fixture/default" });
 		assert.equal(result.isError, true);
 		assert.equal(result.details.reason, "invalid-model");
+		assert.equal(result.details.sessionId, "created");
+		assert.equal(result.details.sessionCreated, true);
+		assert.equal(result.details.promptFailed, true);
 		assert.equal(result.details.retryAfterCorrection, undefined);
 		assert.match(result.content[0].text, /核查.*不要重复提交/);
 		assert.doesNotMatch(result.content[0].text, /未派发|单独再次调用/);
