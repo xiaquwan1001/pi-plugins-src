@@ -83,6 +83,7 @@ test('真实仓：pi-session-jsonl 链路覆盖 context-meter / pi-session-integ
     'pi-peer-agent',
     'pi-session-integrity',
     'pi-session-jsonl',
+    'pi-taskboard',
   ]);
 });
 
@@ -209,10 +210,10 @@ test('CLI --files：真实仓输出闭包矩阵并写入 GITHUB_OUTPUT', (t) => 
   const field = (prefix) => lines.find((l) => l.startsWith(`${prefix}=`));
   assert.equal(field('all'), 'all=false');
   assert.equal(field('any'), 'any=true');
-  assert.equal(field('pkgs'), 'pkgs=context-meter pi-auto pi-last-report pi-peer-agent pi-session-integrity pi-session-jsonl');
+  assert.equal(field('pkgs'), 'pkgs=context-meter pi-auto pi-last-report pi-peer-agent pi-session-integrity pi-session-jsonl pi-taskboard');
   const matrix = JSON.parse(field('matrix').slice('matrix='.length));
   assert.deepEqual(
     matrix.map((e) => e.pkg),
-    ['context-meter', 'pi-session-integrity', 'pi-session-jsonl', 'pi-auto', 'pi-peer-agent', 'pi-last-report'],
+    ['context-meter', 'pi-session-integrity', 'pi-session-jsonl', 'pi-auto', 'pi-peer-agent', 'pi-taskboard', 'pi-last-report'],
   );
 });
