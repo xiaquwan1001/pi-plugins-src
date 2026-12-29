@@ -41,6 +41,19 @@ function hasLegacyLoop(pi: ExtensionAPI) {
 }
 function location(entry: any): unknown { return entry?.id ?? entry ?? null; }
 function block(reason: string) { return { block: true, terminate: true, reason: displayName + "：" + reason }; }
+// Pi's context hook sees AgentMessages before convertToLlm. A custom message's details,
+// display flag and customType are UI/plugin metadata; only content reaches the provider.
+// Branch entries likewise carry non-provider metadata (custom data, wait tokens, etc.).
+function inspectableMessage(message: any): any {
+	return message?.role === "custom" ? { role: "custom", content: message.content } : message;
+}
+function inspectableEntry(entry: any): any {
+	if (entry?.type === "message") return inspectableMessage(entry.message);
+	if (entry?.type === "custom_message") return { content: entry.content ?? [] };
+	if (entry?.type === "compaction") return { summary: entry.summary, systemMessage: entry.systemMessage ? inspectableMessage(entry.systemMessage) : undefined };
+	if (entry?.type === "branch_summary") return { summary: entry.summary };
+	return undefined;
+}
 
 export type Options = {
 	config?: Partial<ModelPolicy>;
@@ -213,7 +226,9 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (instructions && inspect(instructions, ctx.model).decision.category) return true;
 		return entries.some(e => {
 			const cause = memory.get(location(e))?.terminal?.classification ?? finalError(e.message);
-			return (cause && stops.has(cause)) || inspect(e, ctx.model).decision.category !== null;
+			if (cause && stops.has(cause)) return true;
+			const visible = inspectableEntry(e);
+			return visible !== undefined && inspect(visible, ctx.model).decision.category !== null;
 		});
 	};
 	const dispose = () => {
@@ -320,10 +335,15 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	const inspectContext = (event: { messages: any[] }, ctx: ExtensionContext) => {
 		if (!controlled(ctx.model)) return;
 		if (snapshot(ctx).blocked) ctx.abort?.();
-		const result = inspect(event.messages, ctx.model);
+		const result = inspect(event.messages.map(inspectableMessage), ctx.model);
 		if (result.decision.category) stop(ctx, verdict(result.decision.category), "活跃上下文", true);
 		review(ctx, result.decision.action);
-		if (result.changed && Array.isArray(result.value)) return { messages: result.value };
+		if (result.changed && Array.isArray(result.value)) {
+			const sanitized = result.value;
+			// Keep plugin/UI metadata on untouched custom messages; only carry over sanitized content.
+			return { messages: event.messages.map((m, i) => m?.role === "custom"
+				? { ...m, content: sanitized[i]?.content ?? m.content } : sanitized[i]) };
+		}
 	};
 	pi.on("context", inspectContext);
 	pi.on("context_with_system", inspectContext);

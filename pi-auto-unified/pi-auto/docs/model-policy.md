@@ -11,7 +11,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 - 模型规则可写 `provider/id`，也可只写 `id`。本分支有受控历史时仍提示计数和压缩；从受控模型切出时只提示，不调用 `setModel` 切回；**当前**输入、工具、上下文与 payload 准入不由历史激活。按当前模型 `input` 能力识别结构化图片、音频、文件等，缺失时按文本；payload 显式模型优先。Pi 在该钩子不提供物理路由的独立 provider，虚拟模型、别名和按候选变化的能力仍需网关核对。其它模型的合法图片不改动。
 - 默认沿用本机已知值的内存精确匹配，并检查明确结构、字段名、嵌套值等（高置信结构需值内出现数字或 `. _ + / =` 等符号，纯连字符缩写/slug 只作低置信候选）；低置信候选只提示，不因讨论凭据、媒体名称或测试目录断言风险或豁免。模式不是完备的凭据检测器。不要主动读取、打印或粘贴凭据，不保证修改宿主自己的输入历史、日志或旧会话。
 - `input` 遇高置信风险或不兼容附件返回 `handled`。仅交互 TUI 空编辑器尝试回填安全文字；不承诺恢复附件、RPC 或排队草稿，不自动发送。`tool_call` 可拦危险参数；`tool_result` 统一处理 read、codemode 和其它工具，隔离不兼容媒体和风险片段，保留安全文字与调用 ID，同时处理 `details` 和 `structuredContent`。隔离不代表做过视觉分析，也不撤销工具已发生的副作用。
-- `context` / `context_with_system` 在每次请求前检查投影副本，包括历史、摘要、系统和工具声明；`before_provider_request` 再检查实际 payload。高风险请求尝试 `ctx.abort()`、隔离凭据副本并停止守卫后续动作；不通过删媒体来代发。上述钩子返回值只做替换，抛错也不是取消。其它扩展、强制系统覆盖、provider 内置重试、cache warming 或独立 SDK 调用都可能不经过同一链路。**需要可靠出站拒绝时，必须在实际路由启用并验证 pool-gate 顶层 `credentialGuard: true` 与各 `upstreams[].inputModalities`（例如 `["text"]`）**。不要从插件通知推断上游请求数。
+- `context` / `context_with_system` 在每次请求前检查投影副本，包括历史、摘要、系统和工具声明；`custom_message` 的 `details`/`display`/`customType` 等不发往模型的插件元数据（以及普通 `custom` 条目）不参与检查；`before_provider_request` 再检查实际 payload。高风险请求尝试 `ctx.abort()`、隔离凭据副本并停止守卫后续动作；不通过删媒体来代发。上述钩子返回值只做替换，抛错也不是取消。其它扩展、强制系统覆盖、provider 内置重试、cache warming 或独立 SDK 调用都可能不经过同一链路。**需要可靠出站拒绝时，必须在实际路由启用并验证 pool-gate 顶层 `credentialGuard: true` 与各 `upstreams[].inputModalities`（例如 `["text"]`）**。不要从插件通知推断上游请求数。
 
 ## 交接后在哪个会话继续
 

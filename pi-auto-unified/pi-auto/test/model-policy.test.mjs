@@ -391,6 +391,41 @@ test("工具结果统一隔离，read/codemode/其它均封住 details 和 struc
   }
 });
 
+test("自定义消息 details 等非请求元数据里的内部 token 不算凭据风险：不中止、不阻断压缩或回滚", async (t) => {
+  const uuid = crypto.randomUUID();
+  const first = { ...userMsg("work"), id: "first", parentId: null };
+  const custom = {
+    type: "custom_message", id: "wait", parentId: "first", timestamp: "2026-12-29T05:27:36.161Z",
+    customType: "subagent-wait-subscription",
+    content: "Wait subscription " + uuid + " fired for run " + uuid + ": timed out.",
+    display: true, details: { token: uuid, runId: uuid, outcome: "timed out" },
+  };
+  const abortedMessage = { role: "assistant", model: "gpt-6.3-astra", provider: "custom.ustc-pool", stopReason: "aborted", content: [] };
+  const aborted = { type: "message", id: "aborted", parentId: "wait", message: abortedMessage };
+  const resume = { ...userMsg("继续"), id: "resume", parentId: "aborted" };
+  const second = { type: "message", id: "second", parentId: "resume", message: abortedMessage };
+  const entries = [first, custom, aborted, resume, second];
+  const { h, marker } = fake(t, { mode: "rpc", entries });
+  await h.emit("session_start");
+  const messages = [
+    first.message,
+    { role: "custom", customType: custom.customType, content: custom.content, display: true, details: custom.details, timestamp: 1 },
+    abortedMessage, resume.message, second.message,
+  ];
+  for (const hook of ["context", "context_with_system"]) {
+    assert.equal(await one(h, hook, { messages }), undefined);
+  }
+  assert.equal(h.calls.aborts, undefined);
+  assert.doesNotMatch(await status(h), /状态 · blocked/);
+  assert.equal(await one(h, "session_before_tree", { preparation: { targetId: "resume" } }), undefined);
+  assert.ok(!(await one(h, "session_before_fork", { entryId: "resume", position: "before" }))?.cancel);
+  assert.ok(!(await one(h, "session_before_compact", { branchEntries: entries }))?.cancel);
+  // content 仍是模型可见内容：真实凭据照样命中并隔离，details 里的同值不重复触发
+  const leaked = await one(h, "context", { messages: [first.message, { role: "custom", customType: custom.customType, content: "token " + marker, display: true, details: { token: uuid } }] });
+  assert.ok(h.calls.aborts > 0 && leaked?.messages);
+  assert.ok(!JSON.stringify(leaked).includes(marker));
+});
+
 test("上下文、系统、摘要和末次请求只变副本；媒体不删除代发，命中请求中止", async (t) => {
   for (const hook of ["context", "context_with_system", "before_provider_request"]) {
     const { h, marker } = fake(t);

@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 8.1.7 — 2026-12-29（非请求元数据不触发凭据阻断）
+
+- 上下文与分支风险检查只检查会发给模型的内容：`custom_message` 的 `details`/`display`/`customType`、普通 `custom` 条目等插件/UI 元数据不再送入 `inspectContent`。修复 `subagent-wait-subscription` 的 UUID `details.token` 被当作高置信凭据，导致请求被中止、当前分支变成 `blocked`、随后 `/tree` 回滚与压缩被取消的问题。消息正文、工具参数与工具结果仍按原规则检查。
+- 用例 220。
+
 ## 8.1.6 — 2026-12-29（交接后旧父能核查，本地流程只提示）
 
 - `session_handoff` 提交成功后，原会话继续收到消息或重载不再锁工具。区分草稿、拒收、已提交和已核实换手；给出核查审计及转到接管会话的提示，不转发、不自动续轮或重派。`parentSession` 不是子任务恢复授权。
