@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 0.10.0 — 2026-12-29
 
 - `inbox` / `ack` 按来源工作区查派发、进度与回报，独立 peer 历史可选；`create --scope-dir` 保持 Pi 在项目根。标记核对不消费 mailbox、不改任务。
 - `report` 支持手动 claim，排除自己及过期派发；peer 成功启动后不再因派发方进程退出提前回收租约。

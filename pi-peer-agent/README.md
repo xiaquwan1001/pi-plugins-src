@@ -242,8 +242,8 @@ interface SpawnProvider {
 `resolveSpawnProvider()` 返回结构化原因，`lookupSpawnProvider()` 只是兼容封装（都返回 `undefined`）。
 没装本包 = 没有这个能力，调用方退化成自己的路径。
 
-本包的 `exports` 只有 `"."`（0.2.0 起 `./api` 已摘掉：外部零 import 命中）。跨进程消费方走 provider
-符号或 CLI（`pi-peer-agent --json`），不需要 import 本包源码。
+扩展入口是 `.`；纯 Node 查询历史用 `pi-peer-agent/history`。跨进程拉起会话用 CLI
+（`pi-peer-agent --json`），进程内用 provider 符号，不需要 import 本包源码。
 
 ## 输入 / 输出
 

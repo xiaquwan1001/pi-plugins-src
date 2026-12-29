@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 0.12.0 — 2026-12-29
 
 - 记录发起工作区，新增纯 Node `pi-peer-agent/history`；`--list --json` 同步提供来源与完成通知观察，供工作区收件箱只读汇总。
 
