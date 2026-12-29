@@ -40,6 +40,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 
 - 主入口按模型选择一种结算逻辑。命中策略后不再叠加通用 `PI_AUTO_LOOP`、`PI_AUTO_HANDOFF` 百分比交接或 `PI_ERROR_NUDGE` 错误轻推。计时器、后台任务或已提交交接在等待时不续做；显式收工不再要求报告。未命中的模型保留原有行为。
 - 仍在执行的长任务预警时，`turn_end` 最多追加一次阶段草稿。手动会话（`keepAlive=false`）仅在已有工具结果时附上提示，不主动开启下一轮。主会话可请求单独调用 `session_handoff`，工具提交仅为 `settling`，实际换手须核查交接方审计后显式 `/astra-guard confirmed`。无工具或无权限则人工报告。没有本机证据不宣称换手成功。
+- **交接失败不等于安全停工。** 主会话的 `session_handoff` 返回错误时，暂停本轮自动续做、重复提交和派发，仍可用 `context_usage`、`read` 等核查。新 user 消息清除本轮拒收和旧草稿的工具限制；同一分支不自动再发交接草稿。先核对交接记录，确认没有派发再手动提交；默认省略 `model`，需要指定时写完整的 `provider/model`。已提交的交接不会因新消息解除停工。取消、显式任务停工、风险和重复派发检查独立生效。
 - `agent_before_settle` 的有界草稿分两类。① **轮次不足提醒（纯计数）**：受控会话有效助手 < 15、工具调用 < 1 等最低线未达且不只是缺 user 发言时，结算边界追加 `pi-astra-guard:continue` 草稿（手动会话 `keepAlive=false` 也会提醒）；不判断任务语义、不要求任务证据；文案提示“手上的活做完了就看看 peer 状态，审计仓库，方便后续任务调度”，最多 `maxAutoContinue` 次，且上次提醒后需有新的工具结果才再次提醒；只缺 user 发言时不提醒，扩展提醒不冒充真人发言；到交接线（`needsHandoff`）时让位给交接。② **任务证据续做**：`keepAlive=true` 的主会话另有 `pi-astra-guard:task` 证据（主 UI `/astra-guard pending`、`verify`、`progress`，或集成方 `custom` 类型 `customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}` 或 `verification: "pending"`）且预算允许时续做；后续必须有更大的非负整数 `progress`，单个工具结果不是进展；取消、拒绝、等待、已有续轮、交接或待处理消息时不续做；新 user 消息清掉旧待办依据。禁用全部续做可设 `maxAutoContinue: 0`。
 - 兼容历史 `pi-astra-guard:continue` 和 `pi-astra-guard:handoff` 草稿。已有续轮提议、同边界任务更新、上下文修复或待处理消息时让出，不覆盖其他扩展的决定。
 - 用户输入启动新一轮时，策略在首条模型请求前把 `steerOnUserInput` 文本作为一条 `deliverAs: "steer"` 的用户消息排进队列（内置文本：“请注意自己的工具调用轮数和上下文长度，以免中断在任务途中”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。只在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达到 `minUserTurns`（默认 2）时注入，达到后不再追加，避免每轮重复；重载后历史注入无法识别来源时按保守方向不再追加。打印模式（`pi -p`）、子代理仅策略入口、handoff 新会话 kickoff、mailbox/hub 空闲 prompt 都走这条路径；会话忙时以 steer/followUp 插进当前 run 的消息不会注入。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
@@ -72,4 +73,4 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 | `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩保护、凭据检查、重复派发拦截、请求工具交接；风险分支仍拒绝摘要 |
 | `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
 
-在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖本地到线后的 RPC 输入、网关限额后的再次提交、安全拦截、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。
+在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖本地到线后的 RPC 输入、网关限额后的再次提交、交接拒收后同轮和重载后的工具执行、安全拦截、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。

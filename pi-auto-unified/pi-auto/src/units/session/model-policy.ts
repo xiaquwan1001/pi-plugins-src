@@ -54,6 +54,7 @@ type Target = { id: string; provider?: string; input?: readonly string[] };
 type Local = {
 	terminal?: Verdict;
 	handoff?: "submitted" | "refused";
+	handoffNotified?: boolean;
 	task?: Task;
 	runs: Map<string, Child>;
 	dispatches: Set<string>;
@@ -139,21 +140,34 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			current = memory.get(key) ?? fresh();
 			memory.set(key, current);
 		}
-		let terminal: Verdict | undefined, handoff = p.handoff, task: Task | undefined;
+		let terminal: Verdict | undefined, task: Task | undefined;
+		let handoff: Local["handoff"] | "requested";
+		let handoffSeen = false, handoffNotified = false;
 		let known = 0, progressAtReminder: number | undefined;
 		// Rebuild from the prefix, not just the leaf: another tool may finish after a refusal.
 		for (const entry of [null, ...entries]) {
 			const local = memory.get(location(entry));
-			if (entry?.message?.role === "user") {
-				if (injected.has(entry.message)) known++;
+			const message = entry?.message;
+			if (message?.role === "user") {
+				if (injected.has(message)) known++;
 				task = undefined;
+				if (handoff !== "submitted") handoff = undefined;
+				handoffNotified = false;
 				if (terminal && !stops.has(terminal.classification)) terminal = undefined;
 			}
+			// Replay pre-persistence hooks and recorded results in path order. Only a
+			// submission stops future work; older attempts just prevent another draft.
+			if (entry?.type === "custom_message" && entry.customType === HANDOFF_TYPE) handoff ??= "requested";
+			if (message?.role === "toolResult" && message.toolName === "session_handoff" && handoff !== "submitted") {
+				handoff = message.isError ? "refused" : "submitted";
+			}
+			if (local?.handoff && handoff !== "submitted") handoff = local.handoff;
+			if (handoff) handoffSeen = true;
+			if (local?.handoffNotified) handoffNotified = true;
 			if (entry?.type === "custom" && entry.customType === TASK) task = taskEvidence(entry.data);
 			if (entry?.type === "custom_message" && entry.customType === CONTINUE_TYPE) progressAtReminder = task?.progress;
 			if (!local) continue;
 			if (local.terminal && (!terminal || !stops.has(terminal.classification))) terminal = local.terminal;
-			if (local.handoff) handoff = local.handoff;
 			if (local.task) task = local.task;
 			for (const [id, run] of local.runs) {
 				const recorded = p.runs.get(id);
@@ -163,12 +177,12 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const tail = finalError(p.lastAssistant);
 		if (tail && !terminal && controlled({ id: p.lastAssistant.model, provider: p.lastAssistant.provider })) terminal = verdict(tail);
 		const blocked = !!terminal && stops.has(terminal.classification);
-		const phase: Phase = blocked ? "blocked" : terminal || handoff === "refused" ? "interrupted" : task?.state === "handed-off" ? "handed-off"
-			: handoff === "submitted" ? "settling" : task?.state ?? (p.handoffRequested ? "settling" : "active");
+		const phase: Phase = blocked ? "blocked" : terminal ? "interrupted" : task?.state === "handed-off" ? "handed-off"
+			: handoff === "submitted" ? "settling" : task?.state ?? (handoff === "requested" ? "settling" : "active");
 		if (p.a.active) left.set(key, { phase, users: p.a.counts.userTurns, turns: p.a.counts.assistantTurns });
 		// Local counters constrain only the extra messages we initiate, never request or tool admission.
 		const autoLimitReached = p.a.atHardCap || horizon.exhausted || p.a.counts.toolCalls + current.extra.size >= config.maxToolCalls;
-		return { ...p, terminal, blocked, phase, task, progressAtReminder, handoff, known, horizon, autoLimitReached, key };
+		return { ...p, terminal, blocked, phase, task, progressAtReminder, handoff, handoffSeen, handoffNotified, known, horizon, autoLimitReached, key };
 	};
 
 	function stop(ctx: ExtensionContext, reason: Verdict, source: string, abort = false) {
@@ -342,15 +356,19 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const target = protectedTarget ?? ctx.model;
 		if (!controlled(target)) return;
 		const s = snapshot(ctx, target);
-		if (pending || s.terminal || s.handoff || ["handed-off", "blocked", "interrupted", "completed"].includes(s.phase)) return block("当前任务已停止，先核查安全边界。");
+		const cause = (s.terminal ?? pending)?.classification;
+		if (cause) return block(stops.has(cause) ? `安全拦截（${cause}），请先核查。` : `本轮请求已停止（${cause}），未执行工具。`);
+		if (s.task && ["handed-off", "blocked", "interrupted", "completed"].includes(s.task.state)) return block(`任务状态为 ${s.task.state}，未执行工具。`);
+		if (s.handoff === "submitted") return block("交接已提交，原会话不再执行工具。请核查是否已换手。");
 		const batch = callsOf(s.lastAssistant);
 		const inBatch = batch.some(c => c.id === event.toolCallId);
 		// Pi preflights siblings serially after persisting the complete assistant batch.
 		// Count unrecorded calls (including nested codemode tools) once per id for settlement.
 		if (!inBatch && event.toolCallId) current.extra.add(event.toolCallId);
 		if (name === "session_handoff" && (reportOnly(ctx) || batch.length > 1 || event.parentToolCallId)) return block("交接只能由主会话单独提交。");
-		if (s.handoffRequested && reportOnly(ctx)) return block("已到阶段回报点，停止调用工具。");
-		if (s.handoffRequested && (launchTools.has(name) || name === "spawn_peer_session")) return block("已到交接点，不再派发。");
+		if (s.handoff === "refused" && name === "session_handoff") return block("交接未成功，请先核查工具结果，本轮不重复提交。");
+		if (s.handoff && reportOnly(ctx)) return block("已到阶段回报点，停止调用工具。");
+		if (s.handoff && (launchTools.has(name) || name === "spawn_peer_session")) return block("已到交接点，不再派发。");
 		const risk = inspect(event.input, target).decision;
 		if (risk.category) {
 			stop(ctx, verdict(risk.category), "工具参数");
@@ -401,7 +419,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 				return;
 			}
 		}
-		if (ignoredRequest || !controlled(ctx.model) || pending || s.terminal || s.handoff || s.handoffRequested || s.autoLimitReached ||
+		if (ignoredRequest || !controlled(ctx.model) || pending || s.terminal || s.handoff || s.autoLimitReached ||
 			s.horizon.tokens === null ||
 			event.outcome !== "completed" || ctx.signal?.aborted || event.continue || ctx.hasPendingMessages?.() || event.context?.pendingMessages?.length ||
 			["completed", "interrupted", "blocked", "handed-off", "settling"].includes(s.phase) ||
@@ -427,6 +445,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (sameBoundaryBlocked) return;
 		const unfinished = canContinue(s.task, s.attempts, s.progressAtReminder, config.maxAutoContinue);
 		if (s.a.needsHandoff) {
+			if (s.handoffSeen) return;
 			// Only a running tool batch or explicit unfinished evidence warrants a
 			// stage report. A final answer at the threshold needs no extra request.
 			if (event.type !== "turn_end" && !unfinished) return;
@@ -448,7 +467,8 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (pending) stop(ctx, pending, "提供方");
 		pending = request = undefined;
 		if (event.aborted || !controlled(ctx.model) || s.terminal) return;
-		if (s.handoff === "refused" || (!s.handoff && s.handoffRequested && route(pi, ctx, config) === "tool")) {
+		if (!s.handoffNotified && (s.handoff === "refused" || (s.handoff === "requested" && route(pi, ctx, config) === "tool"))) {
+			current.handoffNotified = true;
 			notify(ctx, "未确认交接提交成功，先核查工具结果；未重派。");
 		}
 	});

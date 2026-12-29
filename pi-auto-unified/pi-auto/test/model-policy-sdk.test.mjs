@@ -31,14 +31,24 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
         api: "openai-completions", baseUrl: "http://127.0.0.1:1", apiKey: "dummy", models: [{ id: "custom" }],
       } } }));
       writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "custom", retry: { enabled: false } }));
-      const calls = [], errors = [];
+      const calls = [], errors = [], tools = [];
+      const replies = [];
       let expectedPolicy = "fixture policy applied";
       const create = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
         const services = await createAgentSessionServices({ cwd, agentDir, resourceLoaderOptions: {
           additionalExtensionPaths: paths, noExtensions: true, noContextFiles: true,
-          extensionFactories: [pi => pi.on("agent_end", () => {
-            pi.appendEntry("pi-astra-guard:task", { state: "active", remaining: true, progress: calls.length });
-          })],
+          extensionFactories: [pi => {
+            pi.on("agent_end", () => {
+              pi.appendEntry("pi-astra-guard:task", { state: "active", remaining: true, progress: calls.length });
+            });
+            for (const name of ["session_handoff", "context_usage"]) pi.registerTool({
+              name, label: name, description: "offline fixture", parameters: { type: "object", properties: {} },
+              async execute() {
+                tools.push(name);
+                return { isError: name === "session_handoff", content: [{ type: "text", text: "fixture result" }], details: {} };
+              },
+            });
+          }],
         } });
         const { extensions, errors: loadErrors } = services.resourceLoader.getExtensions();
         assert.deepEqual(loadErrors, []);
@@ -47,11 +57,13 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
         assert.equal(extensions.filter(e => e.handlers.has("before_provider_request")).length, 1);
         services.modelRuntime.streamSimple = (model, context) => {
           calls.push({ last: context.messages.at(-1), applied: getCurrentSystemPrompt(context.messages).includes(expectedPolicy) });
-          if (calls.length > 3) throw new Error("unbounded loop");
+          if (calls.length > 7) throw new Error("unbounded loop");
+          const tool = replies.shift();
+          const stopReason = tool ? "toolUse" : "stop";
           const stream = createAssistantMessageEventStream();
-          stream.push({ type: "done", reason: "stop", message: {
-            role: "assistant", api: model.api, provider: model.provider, model: model.id, stopReason: "stop",
-            timestamp: Date.now(), content: [{ type: "text", text: "fixture reply" }],
+          stream.push({ type: "done", reason: stopReason, message: {
+            role: "assistant", api: model.api, provider: model.provider, model: model.id, stopReason,
+            timestamp: Date.now(), content: tool ? [{ type: "toolCall", id: `call${calls.length}`, name: tool, arguments: {} }] : [{ type: "text", text: "fixture reply" }],
             usage: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 6,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
           } });
@@ -71,19 +83,30 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       assert.deepEqual(drafts.map(e => e.customType), ["pi-astra-guard:continue"]);
       assert.match(JSON.stringify(calls[1].last), /短会话续做/);
 
+      // Exercise the SDK's real tool_result → persisted toolResult → next tool_call sequence.
+      replies.push("session_handoff", "context_usage");
+      await session.prompt("handoff", { source: "rpc" });
+      await session.waitForIdle();
+      assert.deepEqual(tools, ["session_handoff", "context_usage"]);
+      assert.equal(calls.length, 5);
+      assert.equal(calls[3].last.isError, true);
+      assert.equal(calls[4].last.isError, false);
+
       // The loader reuses its bus across reloads. Never reuse a previous runtime's owner.
       expectedPolicy = "reloaded fixture policy";
       writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({
         schemaVersion: 1, models: ["fixture/custom"], guidelines: [expectedPolicy], maxAssistantTurns: 2, maxAutoContinue: 3,
       }));
       await session.reload();
-      // Two assistant turns already reached the local ceiling. The Hub prompt must still reach the provider.
+      // Even beyond the local ceiling, the Hub prompt and its tool must work after a refusal.
+      replies.push("context_usage");
       await session.prompt("verify", { source: "rpc" });
       await session.waitForIdle();
       assert.deepEqual(errors, []);
-      assert.equal(calls.length, 3);
-      assert.ok(calls[2].applied);
-      assert.match(JSON.stringify(calls[2].last), /verify/);
+      assert.equal(calls.length, 7);
+      assert.ok(calls[5].applied);
+      assert.match(JSON.stringify(calls[5].last), /verify/);
+      assert.deepEqual(tools, ["session_handoff", "context_usage", "context_usage"]);
       assert.equal(session.sessionManager.getBranch().filter(e => e.type === "custom_message").length, 1);
     } finally {
       await runtime?.dispose();

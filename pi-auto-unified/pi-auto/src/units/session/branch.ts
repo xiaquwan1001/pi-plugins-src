@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
 import { assessSession, matchesModel, normalizeDispatchText, type ModelPolicy } from "pi-auto-core/model-policy";
-import { CONTINUE_TYPE, HANDOFF_TYPE } from "../../policy/model-text.ts";
+import { CONTINUE_TYPE } from "../../policy/model-text.ts";
 import { readChildResult } from "./children.ts";
 import type { Child } from "./children.ts";
 
@@ -83,8 +83,7 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 	const counts = countSessionTurns(entries);
 	const dispatches = new Set<string>();
 	const runs = new Map<string, Child>();
-	let handoff: "submitted" | "refused" | undefined;
-	let handoffRequested = false, attempts = 0;
+	let attempts = 0;
 	let results = 0, nested = 0, injected = 0, lastAssistant: any;
 	let historical: { id: string; provider: string } | undefined;
 	const dispatch = (name: string, input: unknown) => {
@@ -93,7 +92,6 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 	for (const e of entries) {
 		const m = e.message;
 		if (e.type === "custom_message") {
-			if (e.customType === HANDOFF_TYPE) handoffRequested = true;
 			if (e.customType === CONTINUE_TYPE) attempts++;
 			injected++;
 		}
@@ -106,7 +104,6 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 			for (const call of callsOf(m)) dispatch(call.name, call.arguments ?? call.input);
 		} else if (m?.role === "toolResult") {
 			results++;
-			if (m.toolName === "session_handoff" && handoff !== "submitted") handoff = m.isError ? "refused" : "submitted";
 			readChildResult(runs, m.toolName, m.details, m.toolCallId, m.isError);
 			for (const call of m.nestedCalls?.calls ?? []) {
 				nested++;
@@ -116,7 +113,7 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 	}
 	// Model-id-only counters cannot match provider-qualified rules.
 	const a = assessSession({ counts: { ...counts, toolCalls: counts.toolCalls + nested }, model: historical ?? model, contextTokens: tokens, config });
-	return { a, entries, dispatches, handoff, handoffRequested, attempts, runs, lastAssistant, results, nested, injected };
+	return { a, entries, dispatches, attempts, runs, lastAssistant, results, nested, injected };
 }
 
 export function canContinue(task: Task | undefined, attempts: number, previous: number | undefined, limit: number) {
