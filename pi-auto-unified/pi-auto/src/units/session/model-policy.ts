@@ -5,9 +5,9 @@ import { continuationDraft, injectUserMessage } from "pi-session-inject";
 import * as guard from "pi-auto-core/model-policy";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
-import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffInstruction, resumeGuidance, submittedGuidance, toolCount, turnWarning, waitWarning, type HandoffRoute } from "../../policy/model-text.ts";
+import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffCorrection, handoffInstruction, resumeGuidance, submittedGuidance, toolCount, turnWarning, waitWarning, type HandoffRoute } from "../../policy/model-text.ts";
 import { finalError, RequestEvidence, verdict, type Cause, type Verdict } from "../../policy/pool-error.ts";
-import { callsOf, canContinue, completeBoundary, extractDispatchTasks, path, project, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
+import { callsOf, canContinue, completeBoundary, extractDispatchTasks, path, project, stalledHandoff, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
 import { childSummary, EXTENSION, launchTools, observeChild, readChildResult, registerChildren, REQUEST, type Child, type Register } from "./children.ts";
 import { loadKnownSecrets } from "./known-values.ts";
 import { resolveConfig } from "./model-resource.ts";
@@ -214,7 +214,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			(config.maxToolCalls !== undefined && p.a.counts.toolCalls + current.extra.size >= config.maxToolCalls);
 		submitted = p.a.active && handoff === "submitted";
 		const advice = handoff === "submitted" ? submittedGuidance(phase === "handed-off")
-			: handoff === "refused" ? "交接被拒或失败，先核查工具结果与交接审计，不自动重交或重派。"
+			: handoff === "refused" ? "交接被拒或失败。仅当工具明确未派发且允许纠错时，修正后单独重试一次；否则先核查交接审计，不重复派发。"
 			: handoff === "requested" ? "仅有交接草稿，未确认提交；请核查交接结果，避免重复派发。" : "";
 		return { ...p, terminal, blocked, phase, task, progressAtReminder, handoff, handoffSeen, advice, known, horizon, autoLimitReached, key };
 	};
@@ -495,7 +495,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 				return;
 			}
 		}
-		if (ignoredRequest || !controlled(ctx.model) || pending || s.terminal || s.handoff || s.autoLimitReached ||
+		if (ignoredRequest || !controlled(ctx.model) || pending || s.terminal || s.autoLimitReached ||
 			event.outcome !== "completed" || ctx.signal?.aborted || event.continue || queuedReminder ||
 			["completed", "interrupted", "blocked", "handed-off", "settling"].includes(s.phase) ||
 			["error", "aborted", "length"].includes(s.lastAssistant?.stopReason)) return;
@@ -521,6 +521,17 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			return;
 		}
 		const target = route(pi, ctx, config);
+		const lastTurn = s.a.counts.assistantTurns + 1 >= config.maxAssistantTurns ||
+			(config.maxToolCalls !== undefined && s.a.counts.toolCalls + 1 >= config.maxToolCalls);
+		if (s.handoff) {
+			// Tool errors already get a natural follow-up. Only catch an immediate text stop,
+			// never re-submit the tool or replay a refusal whose side effects are unknown.
+			if (s.handoff !== "refused" || event.type !== "agent_before_settle" || target !== "tool" ||
+				s.attempts >= config.maxAutoContinue || lastTurn) return;
+			const field = stalledHandoff(s.entries);
+			if (field) return continuationDraft(event.entries, CONTINUE_TYPE, handoffCorrection(field));
+			return;
+		}
 		// 轮次不足提醒只按本地计数触发：不判断任务语义、不依赖 keepAlive 或任务证据（手动会话也会提醒）。
 		// 只缺 user 发言时不提醒（扩展消息不能冒充真人反馈）；上次提醒后需有新的工具结果才再次提醒。
 		const reminders = s.entries.filter(e => e.type === "custom_message" && e.customType === CONTINUE_TYPE);
@@ -540,8 +551,6 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			// stage report. A final answer at the threshold needs no extra request.
 			if (event.type !== "turn_end" && !unfinished) return;
 			if (!callsOf(s.lastAssistant).length && !unfinished && !(event.type === "turn_end" && event.toolResults?.length)) return;
-			const lastTurn = s.a.counts.assistantTurns + 1 >= config.maxAssistantTurns ||
-				(config.maxToolCalls !== undefined && s.a.counts.toolCalls + 1 >= config.maxToolCalls);
 			const chosen = target === "tool" && lastTurn ? "manual" : target;
 			steer(HANDOFF_TYPE, handoffInstruction(s.a, chosen));
 			return;

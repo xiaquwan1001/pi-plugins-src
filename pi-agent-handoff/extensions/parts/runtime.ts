@@ -43,6 +43,8 @@ export type HandoffRuntime = {
 	provider: HandoffProvider;
 	/** 本轮是否已经交接过（成功后置位，`before_agent_start` 与回滚清掉）。 */
 	usedThisRun: boolean;
+	/** 只在首次尝试时给纠错建议，避免模型反复照错误提示重交。失败不占成功名额。 */
+	attemptedThisRun: boolean;
 	readConfig(): HandoffConfig;
 	notifySwitchBridge(
 		ctx: BridgeContext,
@@ -117,6 +119,7 @@ export function createHandoffRuntime(options: {
 		lastHandoff,
 		provider,
 		usedThisRun: false,
+		attemptedThisRun: false,
 		readConfig,
 		notifySwitchBridge,
 	};

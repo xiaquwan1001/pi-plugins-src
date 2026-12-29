@@ -125,6 +125,8 @@ export type HandoffSubmitResult =
 			sessionCreated?: boolean;
 			promptFailed?: boolean;
 			operationKey?: string;
+			/** Only when no kickoff was sent and a corrected submission is possible. Not a transport retry. */
+			retryAfterCorrection?: "brief" | "model";
 	  };
 
 export interface HandoffProvider {

@@ -15,7 +15,9 @@ marker pointer only), or a pointer to the brief's file (see "What the replacemen
 receives" below). A written `brief` plus `human` merges `human` into `## 卡人的项（不要再试，等用户）`;
 an acceptance section already present in the brief body suppresses the 「未显式给出 acceptance」 prompt.
 Optionally set `model: "provider/model-id"` to select the replacement session’s model before kickoff.
-Use an exact configured model (e.g. `anthropic/claude-sonnet-4-5`); omit it to keep normal selection.
+Use an exact configured model (e.g. `anthropic/claude-sonnet-4-5`); omit the field to keep normal selection.
+Never pass an empty string. If your client requires a value, use the full current `provider/model`
+when keeping that model is appropriate.
 It does not change Pi’s configured default.
 Human entry point:
 `/handoff-new [brief text]`.
@@ -54,6 +56,16 @@ provider is available; then write the brief into the project and `off`.
 
 Before ending any turn while the project still has work: continue in this session, or pick one of
 the three exits above. Do not return a bare "done" while the next batch is still waiting.
+
+## If the tool refuses the handoff
+
+If the result explicitly says the task was **not dispatched** and asks for a correction, the current
+session still owns the work. Within the existing authorization and budget, correct the indicated field,
+keep the other arguments, and immediately call `session_handoff` **once, on its own**. Do not wait for a
+user nudge. Do not substitute another model if the target was required.
+
+If the retry fails, delivery is uncertain, or the request was already accepted, check the handoff audit
+and replacement session before doing anything else. Do not resubmit blindly or re-dispatch the work.
 
 ## Writing the brief
 

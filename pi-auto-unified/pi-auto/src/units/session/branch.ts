@@ -30,6 +30,22 @@ export function callsOf(message: any): any[] {
 		? message.content.filter((b: any) => b?.type === "toolCall" || b?.type === "tool_use") : [];
 }
 
+/** Only a standalone refused call immediately followed by a text stop. Never infer safety from prose. */
+export function stalledHandoff(entries: any[]): "model" | "brief" | undefined {
+	const user = entries.findLastIndex(e => e.message?.role === "user");
+	if (user < 0) return;
+	const tail = entries.slice(user + 1).filter(e => e.type !== "custom" && e.type !== "usage");
+	const stop = tail.at(-1)?.message;
+	const result = tail.at(-2)?.message;
+	const calls = callsOf(tail.at(-3)?.message);
+	if (stop?.role !== "assistant" || stop.stopReason !== "stop" || callsOf(stop).length ||
+		result?.role !== "toolResult" || result.toolName !== "session_handoff" || result.isError !== true ||
+		calls.length !== 1 || calls[0].name !== "session_handoff" || !calls[0].id || calls[0].id !== result.toolCallId) return;
+	if (tail.slice(0, -3).some(e => e.message?.role === "toolResult" && e.message.toolName === "session_handoff")) return;
+	const field = result.details?.retryAfterCorrection;
+	return field === "model" || field === "brief" ? field : undefined;
+}
+
 /** A safe cut must not split a parallel batch, accept orphaned results or include a failed tail. */
 export function completeBoundary(entries: any[]) {
 	const pending = new Set<string>();

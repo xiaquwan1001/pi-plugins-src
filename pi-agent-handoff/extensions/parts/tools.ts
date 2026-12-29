@@ -2,7 +2,33 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import type { HandoffSubmitResult } from "../../src/provider.ts";
 import type { HandoffRuntime } from "./runtime.ts";
+
+function refusal(result: Extract<HandoffSubmitResult, { ok: false }>, first: boolean, currentModel?: string) {
+	const { reason, briefFile } = result;
+	const retryAfterCorrection = first ? result.retryAfterCorrection : undefined;
+	const lines = [`交接失败 [${reason}]：${result.message}`];
+	if (briefFile) lines.push(`The brief was archived at ${briefFile} (recoverable by hand).`);
+	if (reason === "no-brief") lines.push("Pass a self-contained `brief` or `done` with optional `todo`/`human`.");
+	if (retryAfterCorrection) {
+		lines.push("本次任务未派发，仍由当前会话负责。");
+		if (retryAfterCorrection === "model") {
+			const example = currentModel && reason === "invalid-model" ? `（沿用当前模型可填 ${JSON.stringify(currentModel)}）` : "";
+			lines.push(`若未指定目标，省略 model；否则填写完整的 provider/model${example}。不要传空字符串或擅自换模型。`);
+		}
+		lines.push(`若仍有授权且预算允许，修正 ${retryAfterCorrection}，保留其余参数，立即单独再次调用 session_handoff 一次，无需等用户催促。`);
+	} else if (reason === "not-tui" || reason === "child-process") {
+		lines.push('Write the brief into the project and stop with `auto_switch({action:"off"})`; pick it up in a TUI session or a hub-managed RPC session with a reachable hub provider.');
+	} else {
+		lines.push("先核查工具结果、交接审计和接管会话，不要重复提交。");
+	}
+	return {
+		content: [{ type: "text" as const, text: lines.join("\n") }],
+		details: { reason, ...(briefFile ? { briefFile } : {}), ...(retryAfterCorrection ? { retryAfterCorrection } : {}) },
+		isError: true,
+	};
+}
 
 export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): void {
 	pi.registerTool({
@@ -27,7 +53,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			),
 			goal: Type.Optional(Type.String({ description: "One-line goal, stored in the brief header and shown as the kickoff title." })),
 			model: Type.Optional(Type.String({
-				description: "Exact provider/model ID for the new session (e.g. anthropic/claude-sonnet-4-5). Omit to keep the usual model selection. Does not change the default.",
+				description: "Exact provider/model ID for the new session (e.g. anthropic/claude-sonnet-4-5). Omit the field (never pass an empty string) to keep the usual model selection. Does not change the default.",
 			})),
 			done: Type.Optional(
 				Type.String({ description: "Batch facts instead of a written brief: what this session finished (1-3 lines, the new session's do-not-redo list)." }),
@@ -54,7 +80,8 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			const human = String(params.human ?? "").trim();
 			const goal = params.goal ? String(params.goal).trim() : undefined;
 			const acceptance = params.acceptance ? String(params.acceptance).trim() : undefined;
-			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
+			const first = !runtime.attemptedThisRun;
+			runtime.attemptedThisRun = true;
 
 			// 门槛、brief 上限、能力、去抖、同会话窗与「本轮已交过」都是 `src/provider.ts` 的判据（两条通道共用一份）。
 			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
@@ -73,19 +100,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				via: "tool",
 			});
 			if (!result.ok) {
-				const archived = result.briefFile ? `\nThe brief was archived at ${result.briefFile} (recoverable by hand).` : "";
-				// 「结构性不可用」只有入口知道该给什么收口路径（api 层不认识 pi-auto，也不该假设它装着）
-				const hint =
-					result.reason === "not-tui" || result.reason === "child-process"
-						? "\nWrite the brief into the project (e.g. `<project>/.pi/handoff-<date>.md`) and stop with `auto_switch({action:\"off\"})`; " +
-							"pick it up in a TUI session. hub-managed rpc sessions get the handoff channel from the hub provider " +
-							"(hub sessions API: GET/POST /v1/sessions + prompt/abort) when it is reachable; only when neither TUI nor the hub provider is available is this left for pickup."
-						: "";
-				const noBrief =
-					result.reason === "no-brief"
-						? "\nPass a self-contained `brief`, or the batch facts as `done` (optional `todo`/`human`) so the brief is composed for you."
-						: "";
-				return fail(`${result.message}${noBrief}${archived}${hint}`);
+				return refusal(result, first, ctx.model && `${ctx.model.provider}/${ctx.model.id}`);
 			}
 			runtime.usedThisRun = true;
 			return {

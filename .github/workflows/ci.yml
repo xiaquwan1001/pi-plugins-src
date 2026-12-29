@@ -70,7 +70,7 @@ jobs:
           node scripts/check-catalog.mjs --check
           python3 bin/pi-plugins doctor --self-test --offline
       - name: 独立启动器与 Pi 续轮、交接（离线模型）
-        run: node --test pi-auto-unified/autostart/*.test.mjs
+        run: node --test pi-auto-unified/autostart/*.test.mjs tests/contracts/handoff-retry.test.mjs
       - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
         # 三态：0 全过 / 1 红 / 77 只有诚实 SKIP（如 CI 单仓检出缺邻仓外部包）。
         run: |

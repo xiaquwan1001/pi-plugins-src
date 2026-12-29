@@ -812,6 +812,54 @@ test("网关限额结束本轮，不重放、不锁下一条 RPC；安全拒绝�
 const handoffResult = (isError) => ({ role: "toolResult", toolName: "session_handoff", toolCallId: "handoff", isError, content: [] });
 const probe = { toolName: "context_usage", input: {} };
 
+function stoppedHandoff(field = "model") {
+  const call = assistantMsg({ tools: 1, stopReason: "toolUse" });
+  call.message.content[0] = { type: "toolCall", id: "handoff", name: "session_handoff", arguments: {} };
+  const result = { ...handoffResult(true), details: { retryAfterCorrection: field } };
+  return [call, { type: "message", message: result }, assistantMsg()];
+}
+
+test("仅明确可纠错的交接被拒后直接停下：补一次模型可见提醒，不伪造用户或重放工具", async t => {
+  for (const [mode, field] of [["rpc", "model"], ["tui", "brief"]]) {
+    const [call, result, stop] = stoppedHandoff(field);
+    const { h } = fake(t, { mode, entries: [userMsg("work"), call, result] });
+    assert.equal(await one(h, "turn_end", { toolResults: [result.message] }), undefined);
+    h.state.entries.push(stop);
+    const draft = await one(h, "agent_before_settle");
+    assert.equal(draft?.continue, true);
+    assert.equal(draft.entries.at(-1).customType, CONTINUE_TYPE);
+    assert.match(draft.entries.at(-1).content, /未派发.*单独再次调用 session_handoff/);
+    assert.equal(await one(h, "agent_before_settle"), undefined);
+    h.state.entries.push(...stoppedHandoff(field));
+    assert.equal(await one(h, "agent_before_settle"), undefined, "不形成催促循环");
+    assert.deepEqual(h.calls.sent, []);
+  }
+});
+
+test("不根据错误正文猜重试；不打断取消、其他工作、并行批次、已提交、禁用与预算上限", async t => {
+  for (const [opts, mutate, boundary] of [
+    [{}, ([, r]) => { r.message.details = {}; r.message.content = [{ type: "text", text: "invalid-model 未派发" }]; }],
+    [{}, ([, r]) => { r.message.details.retryAfterCorrection = "unknown"; }],
+    [{}, ([c]) => c.message.content.push({ type: "toolCall", name: "bash", id: "sibling" })],
+    [{}, ([c]) => { c.message.content[0].id = "other"; }],
+    [{}, rows => rows.splice(2, 0, userMsg("stop"))],
+    [{}, rows => rows.unshift({ type: "message", message: handoffResult(false) })],
+    [{}, rows => rows.push(assistantMsg())],
+    [{}, undefined, { outcome: "aborted" }], [{}, undefined, { continue: true }],
+    [{}, undefined, { context: { pendingMessages: [{ role: "user" }] } }],
+    [{ mode: "print" }], [{ tools: [] }], [{ config: { autoHandoff: false } }],
+    [{ config: { maxAutoContinue: 0 } }], [{ config: { maxAssistantTurns: 2 } }], [{ tokens: 250000 }],
+    [{ config: { maxAssistantTurns: 3 } }], [{ config: { maxToolCalls: 2 } }],
+    [{}, rows => rows.unshift(evidence({ waiting: true }))],
+  ]) {
+    const rows = stoppedHandoff();
+    mutate?.(rows);
+    const { h } = fake(t, { ...opts, config: { minAssistantTurns: 1, minUserTurns: 1, ...opts.config }, entries: [userMsg("work"), ...rows] });
+    assert.equal(await one(h, "agent_before_settle", boundary), undefined);
+    assert.deepEqual(h.calls.sent, []);
+  }
+});
+
 test("交接拒收暂停自动续做，手动工具只提示；新 RPC / TUI 消息、重载和切分支不继承旧交接点", async (t) => {
   for (const mode of ["rpc", "tui"]) {
     const draft = { type: "custom_message", customType: "pi-astra-guard:handoff" };

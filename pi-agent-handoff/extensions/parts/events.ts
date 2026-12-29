@@ -40,6 +40,7 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 	// (dispatch refused / host never settled) must not survive into it.
 	pi.on("before_agent_start", (_event, ctx) => {
 		runtime.usedThisRun = false;
+		runtime.attemptedThisRun = false;
 		runtime.provider.clear("new-turn", ctx.cwd);
 	});
 
