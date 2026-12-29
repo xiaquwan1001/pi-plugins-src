@@ -103,7 +103,7 @@ test("归档文件名是内容寻址：同一份 brief ⇒ 同一个文件（hub
 		assert.ok(first && again && other);
 		assert.equal(again, first, "同一份 brief 的第二次提交必须落到同一个文件（指针正文才稳定 ⇒ hub 幂等生效）");
 		assert.notEqual(other, first, "不同内容必须分开归档");
-		assert.match(first, /\/[0-9a-f]{12}-session-\.md$/, "文件名 = sha256(brief) 前 12 位 + 会话前 8 位");
+		assert.match(first, /\/[0-9a-f]{24}-session-\.md$/, "文件名 = 操作键前 24 位 + 会话前 8 位");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -205,3 +205,24 @@ function auditOf(agent) {
 	if (!existsSync(file)) return [];
 	return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
+
+
+test("A1 归档隔离：同 brief 不同 cwd 分开归档且不改写已有文件头", async () => {
+	const { agent } = await setup();
+	try {
+		const briefDir = join(agent.dir, "state", "agent-handoff", "briefs");
+		const a = saveBrief(briefDir, BRIEF, { sessionId: "session-old-1", cwd: "/tmp/proj-a", goal: "g" });
+		const b = saveBrief(briefDir, BRIEF, { sessionId: "session-old-1", cwd: "/tmp/proj-b", goal: "g" });
+		assert.ok(a && b);
+		assert.notEqual(a, b, "同文不同目录不得覆盖");
+		const contentA = readFileSync(a, "utf8");
+		assert.match(contentA, /cwd: \/tmp\/proj-a/);
+		assert.match(readFileSync(b, "utf8"), /cwd: \/tmp\/proj-b/);
+		const again = saveBrief(briefDir, BRIEF, { sessionId: "session-old-1", cwd: "/tmp/proj-a", goal: "g", sessionFile: "/other.jsonl" });
+		assert.equal(again, a);
+		assert.equal(readFileSync(a, "utf8"), contentA, "同操作重试不得改写归档");
+	} finally {
+		agent.cleanup();
+		clearSwitchEnv();
+	}
+});

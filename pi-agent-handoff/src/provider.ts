@@ -99,13 +99,33 @@ export type HandoffSubmitInput = {
 };
 
 export type HandoffSubmitResult =
-	| { ok: true; briefBytes: number; briefFile?: string; queued: true; provider?: "tui" | "hub" }
+	| {
+			ok: true;
+			briefBytes: number;
+			briefFile?: string;
+			queued: true;
+			provider?: "tui" | "hub";
+			sessionId?: string;
+			dedupe?: boolean;
+			createDedupe?: boolean;
+			promptDedupe?: boolean;
+			operationKey?: string;
+	  }
 	/**
 	 * 拒收原因：本包判据用 `HandoffRefusalReason` 的词表；hub 路径会带上 hub 错误码映射后的值
 	 * （`old-busy`/`prompt-rejected`/`same-session`/`hub-unreachable`…），所以这里是宽 string ——
 	 * 调用方只把它写进审计与提示，不按字符串分支。
 	 */
-	| { ok: false; reason: string; message: string; briefFile?: string };
+	| {
+			ok: false;
+			reason: string;
+			message: string;
+			briefFile?: string;
+			sessionId?: string;
+			sessionCreated?: boolean;
+			promptFailed?: boolean;
+			operationKey?: string;
+	  };
 
 export interface HandoffProvider {
 	version: 1;

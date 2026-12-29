@@ -507,3 +507,94 @@ test("当前 hub 窄令牌被 403 且 /v1/handoff 已删除（404）：以主端
 		"http://hub.example.test:6768/v1/handoff",
 	]);
 });
+
+
+test("A1 稳定操作键：同操作重试复用同一 key；改 cwd/goal/brief 均换新 key", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const seen = [];
+	const fetchImpl = async (url, init) => {
+		const body = typeof init?.body === "string" ? JSON.parse(init.body) : (init?.body ?? {});
+		seen.push({ url, body });
+		if (url.endsWith("/v1/sessions")) {
+			return { ok: true, status: 201, text: async () => JSON.stringify({ session: { id: "s1" }, dedupe: false }) };
+		}
+		return { ok: true, status: 200, text: async () => JSON.stringify({ disposition: "steered", dedupe: false }) };
+	};
+	const base = { cwd: "/tmp/proj-a", brief: longBrief("op key"), goal: "g", source: "cli" };
+	for (const input of [
+		base,
+		{ ...base },
+		{ ...base, cwd: "/tmp/proj-b" },
+		{ ...base, goal: "g2" },
+		{ ...base, brief: longBrief("op key v2") },
+	]) {
+		const res = await hubSpawn(endpoint, { ...input, fetchImpl });
+		assert.equal(res.ok, true, JSON.stringify(res));
+	}
+	const creates = seen.filter((r) => r.url.endsWith("/v1/sessions")).map((r) => r.body.clientRequestId);
+	const prompts = seen.filter((r) => r.url.endsWith("/prompt")).map((r) => r.body.clientMessageId);
+	assert.equal(creates[0], creates[1], "同操作重试 create key 必须稳定");
+	assert.equal(prompts[0], prompts[1], "同操作重试 prompt key 必须稳定");
+	assert.equal(creates[0], prompts[0], "create/prompt 使用同一稳定操作键");
+	assert.notEqual(creates[0], creates[2], "改 cwd 必须换键");
+	assert.notEqual(creates[0], creates[3], "改 goal 必须换键");
+	assert.notEqual(creates[0], creates[4], "改 brief 必须换键");
+});
+
+test("A1 create 成功 prompt 失败：结果区分已建会话与未投递；重试 prompt 复用 clientMessageId 不再建会话", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const seen = [];
+	let promptAttempts = 0;
+	const fetchImpl = async (url, init) => {
+		seen.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : (init?.body ?? {}) });
+		if (url.endsWith("/v1/sessions")) {
+			return { ok: true, status: 201, text: async () => JSON.stringify({ session: { id: "sess-created" }, dedupe: false }) };
+		}
+		promptAttempts += 1;
+		if (promptAttempts === 1) {
+			return { ok: false, status: 503, text: async () => JSON.stringify({ error: { code: "internal", message: "prompt down" } }) };
+		}
+		return { ok: true, status: 200, text: async () => JSON.stringify({ disposition: "steered", dedupe: false }) };
+	};
+	const input = { cwd: "/tmp/proj-a", brief: longBrief("prompt retry"), goal: "g", source: "cli" };
+	const first = await hubSpawn(endpoint, { ...input, fetchImpl });
+	assert.equal(first.ok, false);
+	assert.equal(first.sessionCreated, true, "必须明确告知 session 已创建");
+	assert.equal(first.promptFailed, true, "必须明确告知 prompt 未投递");
+	assert.equal(first.sessionId, "sess-created");
+	assert.ok(first.operationKey);
+	const retry = await hubSpawn(endpoint, { ...input, existingSessionId: "sess-created", fetchImpl });
+	assert.equal(retry.ok, true, JSON.stringify(retry));
+	const createCalls = seen.filter((r) => r.url.endsWith("/v1/sessions"));
+	const promptCalls = seen.filter((r) => r.url.endsWith("/prompt"));
+	assert.equal(createCalls.length, 1, "重试 prompt 绝不能再创建会话");
+	assert.equal(promptCalls.length, 2);
+	assert.equal(promptCalls[0].body.clientMessageId, promptCalls[1].body.clientMessageId, "重试 prompt 使用同一 clientMessageId");
+	assert.equal(promptCalls[1].body.clientMessageId, first.operationKey);
+});
+
+test("A1 重放反馈：create/prompt 分别读 dedupe；只有 create 命中不算整个操作重放；旧端无字段不猜命中", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const run = async (createBody, promptBody) => {
+		const fetchImpl = async (url) => {
+			if (url.endsWith("/v1/sessions")) {
+				return { ok: true, status: createBody.dedupe === true ? 200 : 201, text: async () => JSON.stringify(createBody) };
+			}
+			return { ok: true, status: 200, text: async () => JSON.stringify(promptBody) };
+		};
+		return hubSpawn(endpoint, { cwd: "/tmp/proj-a", brief: longBrief("dedupe split"), source: "cli", fetchImpl });
+	};
+	const both = await run({ session: { id: "s1" }, dedupe: true }, { dedupe: true });
+	assert.equal(both.ok, true);
+	assert.equal(both.createDedupe, true);
+	assert.equal(both.promptDedupe, true);
+	assert.equal(both.dedupe, true, "两阶段都命中才报整操作重放");
+	const onlyCreate = await run({ session: { id: "s1" }, dedupe: true }, { dedupe: false });
+	assert.equal(onlyCreate.createDedupe, true);
+	assert.equal(onlyCreate.promptDedupe, false);
+	assert.equal(onlyCreate.dedupe, false, "建会话命中不等于首条消息已投递");
+	const oldServer = await run({ session: { id: "s1" } }, {});
+	assert.equal(oldServer.createDedupe, false, "旧端缺重放字段不得猜命中");
+	assert.equal(oldServer.promptDedupe, false);
+	assert.equal(oldServer.dedupe, false);
+});

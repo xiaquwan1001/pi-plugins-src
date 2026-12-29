@@ -750,3 +750,95 @@ test("hubReadLineage：只读 GET /v1/sessions/:id 交接血缘（parentId/hande
 		await hub.close();
 	}
 });
+
+
+test("A1 handoff 操作键：canonical cwd + goal + from + brief 任一改变换键；重试稳定", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const seen = [];
+	const fetchImpl = async (url, init) => {
+		seen.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : (init?.body ?? {}) });
+		if (url.endsWith("/v1/sessions")) {
+			return { ok: true, status: 201, text: async () => JSON.stringify({ session: { id: "s1" }, dedupe: false }) };
+		}
+		return { ok: true, status: 200, text: async () => JSON.stringify({ disposition: "steered", dedupe: false }) };
+	};
+	const base = { from: "old", cwd: "/tmp/proj-a", goal: "g", brief: BRIEF };
+	for (const input of [
+		base,
+		{ ...base },
+		{ ...base, cwd: "/tmp/proj-b" },
+		{ ...base, goal: "g2" },
+		{ ...base, brief: `${BRIEF} v2` },
+		{ ...base, from: "old-2" },
+	]) {
+		const res = await hubSubmit(endpoint, input, fetchImpl);
+		assert.equal(res.ok, true, JSON.stringify(res));
+	}
+	const creates = seen.filter((r) => r.url.endsWith("/v1/sessions")).map((r) => r.body.clientRequestId);
+	const prompts = seen.filter((r) => r.url.endsWith("/prompt")).map((r) => r.body.clientMessageId);
+	assert.equal(creates[0], creates[1]);
+	assert.equal(prompts[0], prompts[1]);
+	assert.equal(creates[0], prompts[0]);
+	assert.notEqual(creates[0], creates[2], "改 cwd 换键");
+	assert.notEqual(creates[0], creates[3], "改 goal 换键");
+	assert.notEqual(creates[0], creates[4], "改 brief 换键");
+	assert.notEqual(creates[0], creates[5], "改 from 换键");
+});
+
+test("A1 handoff create 成功 prompt 失败可区分；重试 prompt 复用 clientMessageId 不再建会话", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const seen = [];
+	let prompts = 0;
+	const fetchImpl = async (url, init) => {
+		seen.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : (init?.body ?? {}) });
+		if (url.endsWith("/v1/sessions")) {
+			return { ok: true, status: 201, text: async () => JSON.stringify({ session: { id: "sess-created" } }) };
+		}
+		if (url.includes("/prompt")) {
+			prompts += 1;
+			if (prompts === 1) {
+				return { ok: false, status: 503, text: async () => JSON.stringify({ error: { code: "internal", message: "prompt down" } }) };
+			}
+			return { ok: true, status: 200, text: async () => JSON.stringify({ dedupe: false }) };
+		}
+		return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+	};
+	const input = { from: "old", cwd: "/tmp/proj-a", goal: "g", brief: BRIEF };
+	const first = await hubSubmit(endpoint, input, fetchImpl);
+	assert.equal(first.ok, false);
+	assert.equal(first.sessionCreated, true);
+	assert.equal(first.promptFailed, true);
+	assert.equal(first.sessionId, "sess-created");
+	assert.ok(first.operationKey);
+	const retry = await hubSubmit(endpoint, { ...input, existingSessionId: "sess-created" }, fetchImpl);
+	assert.equal(retry.ok, true, JSON.stringify(retry));
+	const createCalls = seen.filter((r) => r.url.endsWith("/v1/sessions"));
+	const promptCalls = seen.filter((r) => r.url.endsWith("/prompt"));
+	assert.equal(createCalls.length, 1, "重试 prompt 不得再次建会话");
+	assert.equal(promptCalls.length, 2);
+	assert.equal(promptCalls[0].body.clientMessageId, promptCalls[1].body.clientMessageId);
+	assert.equal(promptCalls[1].body.clientMessageId, first.operationKey);
+});
+
+test("A1 handoff 重放反馈：create/prompt dedupe 分开；旧端缺字段不猜命中", async () => {
+	const endpoint = { url: "http://hub.example.test:6768", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const run = async (createBody, promptBody) => {
+		const fetchImpl = async (url) => {
+			if (url.endsWith("/v1/sessions")) {
+				return { ok: true, status: createBody.dedupe === true ? 200 : 201, text: async () => JSON.stringify(createBody) };
+			}
+			return { ok: true, status: 200, text: async () => JSON.stringify(promptBody) };
+		};
+		return hubSubmit(endpoint, { from: "old", cwd: "/tmp/proj-a", brief: BRIEF }, fetchImpl);
+	};
+	const both = await run({ session: { id: "s1" }, dedupe: true }, { dedupe: true });
+	assert.equal(both.dedupe, true);
+	assert.equal(both.createDedupe, true);
+	assert.equal(both.promptDedupe, true);
+	const onlyCreate = await run({ session: { id: "s1" }, dedupe: true }, { dedupe: false });
+	assert.equal(onlyCreate.dedupe, false, "create 命中不等于首条消息已投递");
+	const oldServer = await run({ session: { id: "s1" } }, {});
+	assert.equal(oldServer.dedupe, false);
+	assert.equal(oldServer.createDedupe, false);
+	assert.equal(oldServer.promptDedupe, false);
+});

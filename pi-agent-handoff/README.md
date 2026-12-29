@@ -114,10 +114,7 @@ The pointer is only used when the file actually exists (a failed archive write f
 brief) and, on the hub path, only when the endpoint is local (a file path is meaningless to a pi process
 on another machine).
 
-Archive file names are content-addressed (`<sha256(brief)[0:12]>-<sessionId[0:8]>.md`), not timestamped:
-the pointer puts that path into the kickoff, so a stable name makes "same handoff retried" produce the
-same message — which is what the hub's `(from, sha256(brief))` dedupe keys on. The dispatch time lives in
-the file header and in the audit rows.
+Archive names use the first 24 hex digits of an operation digest and an owner prefix. The digest includes the source session, canonical working directory, goal and brief, so identical text for different projects does not share a pointer. A retry keeps the first archive and timestamp. Hub creation is deduplicated for 60 seconds; message deduplication lasts 10 minutes **within one session**. After a successful create, the built-in retry loop reuses that session ID and only retries the prompt. Starting another handoff after the create window can create a second session.
 
 **Command `/handoff-new [brief text]`** — human entry point; no argument reuses the brief the model
 just wrote. It is also pi-auto's orchestration entry (`pi-auto` settles and dispatches the same command),

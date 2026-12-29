@@ -82,10 +82,13 @@ export async function postHubWithRetry(
 	let posted: HubSubmitResult | undefined;
 	let attempts = 0;
 	let allBeforeKickoff = true;
+	// W1：create 成功但 prompt 失败后，重试只用同一 clientMessageId 重投 prompt，绝不自动再次建会话。
+	let existingSessionId = typeof input.existingSessionId === "string" ? input.existingSessionId.trim() : "";
 	for (let retry = 0; retry <= 3; retry += 1) {
 		attempts += 1;
-		posted = await hubSubmit(endpoint, input);
+		posted = await hubSubmit(endpoint, existingSessionId ? { ...input, existingSessionId } : input);
 		if (posted.ok) break;
+		if (posted.sessionCreated === true && typeof posted.sessionId === "string" && posted.sessionId) existingSessionId = posted.sessionId;
 		allBeforeKickoff &&= posted.beforeKickoff === true;
 		const retryableStatus =
 			posted.status === 429 || (typeof posted.status === "number" && posted.status >= 500) || posted.reason === "hub-unreachable";
@@ -250,17 +253,37 @@ export async function submitHandoff(
 			goal: clampGoal(input.goal),
 			model,
 			...(posted.ok
-				? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe, attempts }
-				: { provider: "hub", reason: posted.reason, retryable: posted.retryable, ...(posted.retryAfterMs === undefined ? {} : { retryAfterMs: posted.retryAfterMs }), attempts, clearedKeepAlive }),
+				? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe, ...(typeof posted.createDedupe === "boolean" ? { createDedupe: posted.createDedupe } : {}), ...(typeof posted.promptDedupe === "boolean" ? { promptDedupe: posted.promptDedupe } : {}), attempts }
+				: { provider: "hub", reason: posted.reason, retryable: posted.retryable, ...(posted.retryAfterMs === undefined ? {} : { retryAfterMs: posted.retryAfterMs }), ...(posted.sessionId ? { toSessionId: posted.sessionId } : {}), ...(posted.sessionCreated === true ? { sessionCreated: true } : {}), ...(posted.promptFailed === true ? { promptFailed: true } : {}), ...(posted.operationKey ? { operationKey: posted.operationKey } : {}), attempts, clearedKeepAlive }),
 		});
 		if (!posted.ok) {
 			// No kickoff or abort occurred: allow a corrected model (or default) to be retried immediately.
 			if (allBeforeKickoff && deps.store.sameSessionAt(ctx.cwd, sessionId) === stampedAt) {
 				deps.store.stamp(debounceBefore.at, debounceBefore.fromSessionId, ctx.cwd);
 			}
-			return { ok: false, reason: posted.reason, message: posted.message, briefFile };
+			return {
+				ok: false,
+				reason: posted.reason,
+				message: posted.message,
+				briefFile,
+				...(posted.sessionId ? { sessionId: posted.sessionId } : {}),
+				...(posted.sessionCreated === true ? { sessionCreated: true } : {}),
+				...(posted.promptFailed === true ? { promptFailed: true } : {}),
+				...(posted.operationKey ? { operationKey: posted.operationKey } : {}),
+			};
 		}
-		return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true, provider: "hub" };
+		return {
+			ok: true,
+			briefBytes: result.briefBytes,
+			briefFile,
+			queued: true,
+			provider: "hub",
+			sessionId: posted.id,
+			dedupe: posted.dedupe,
+			...(typeof posted.createDedupe === "boolean" ? { createDedupe: posted.createDedupe } : {}),
+			...(typeof posted.promptDedupe === "boolean" ? { promptDedupe: posted.promptDedupe } : {}),
+			...(posted.operationKey ? { operationKey: posted.operationKey } : {}),
+		};
 	}
 	runtime.setPending({
 		brief: result.brief,

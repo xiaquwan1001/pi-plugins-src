@@ -10,6 +10,7 @@ import {
 	KICKOFF_POINTER_PREFIX,
 	kickoffBodyFor,
 	kickoffBriefPath,
+	kickoffOperationKey,
 	kickoffPointerBody,
 	prepareKickoff,
 	removeKickoffBrief,
@@ -27,8 +28,8 @@ test("saveKickoffBrief：内容寻址（同 brief ⇒ 同路径）+ 头部元数
 		const again = saveKickoffBrief(path.join(dir, "briefs"), BRIEF, meta, now);
 		assert.ok(first);
 		assert.equal(again, first, "同 brief + 同所有者必须是同一个文件（指针正文稳定）");
-		assert.equal(first, kickoffBriefPath(path.join(dir, "briefs"), BRIEF, "session-old-1"));
-		assert.match(first, /\/[0-9a-f]{12}-session-\.md$/);
+		assert.equal(first, kickoffBriefPath(path.join(dir, "briefs"), BRIEF, meta));
+		assert.match(first, /\/[0-9a-f]{24}-session-\.md$/);
 		const saved = readFileSync(first, "utf8");
 		assert.match(saved, /^<!-- handoff 2026-12-26T10:00:00.000Z -->/);
 		assert.match(saved, /from-session: session-old-1/);
@@ -102,6 +103,52 @@ test("removeKickoffBrief：删文件并收掉空目录，不删非空目录", ()
 		removeKickoffBrief(f2, 2);
 		assert.equal(fs.existsSync(f2), false);
 		assert.equal(fs.existsSync(kept), true, "非空目录不能被收掉");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+
+test("A1 操作键：canonical cwd + from + goal + brief 任一改变必须换键；同输入稳定", async () => {
+	const fs = await import("node:fs");
+	const os = await import("node:os");
+	const dir = mkdtempSync(path.join(tmpdir(), "kit-opkey-"));
+	try {
+		const a = path.join(dir, "a");
+		const b = path.join(dir, "b");
+		fs.mkdirSync(a, { recursive: true });
+		fs.mkdirSync(b, { recursive: true });
+		const base = { from: "from-1", cwd: a, goal: "g", brief: BRIEF };
+		const key = kickoffOperationKey(base);
+		assert.equal(key, kickoffOperationKey({ ...base }), "同输入重试必须稳定");
+		assert.equal(key, kickoffOperationKey({ ...base, cwd: `${a}/` }), "同目录尾斜杠归一后同键");
+		assert.notEqual(key, kickoffOperationKey({ ...base, cwd: b }), "改目标目录必须换键");
+		assert.notEqual(key, kickoffOperationKey({ ...base, goal: "g2" }), "改 goal 必须换键");
+		assert.notEqual(key, kickoffOperationKey({ ...base, brief: `${BRIEF} v2` }), "改 brief 必须换键");
+		assert.notEqual(key, kickoffOperationKey({ ...base, from: "from-2" }), "改 from 必须换键");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("A1 归档：同文不同目录分开且不可变（不覆盖已有归档头）", () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "kit-kickoff-iso-"));
+	try {
+		const briefs = path.join(dir, "briefs");
+		const metaA = { sessionId: "old-1", cwd: "/tmp/project-a", goal: "g" };
+		const metaB = { sessionId: "old-1", cwd: "/tmp/project-b", goal: "g" };
+		const fileA = saveKickoffBrief(briefs, BRIEF, metaA, new Date("2026-12-29T01:00:00Z"));
+		const fileB = saveKickoffBrief(briefs, BRIEF, metaB, new Date("2026-12-29T02:00:00Z"));
+		assert.ok(fileA && fileB);
+		assert.notEqual(fileA, fileB, "同文不同目录不得共用归档路径/互相覆盖");
+		const contentA = readFileSync(fileA, "utf8");
+		const contentB = readFileSync(fileB, "utf8");
+		assert.match(contentA, /cwd: \/tmp\/project-a/);
+		assert.match(contentB, /cwd: \/tmp\/project-b/);
+		// 同任务重试再次写同一归档：保留首次内容与时间（不可变）
+		const again = saveKickoffBrief(briefs, BRIEF, { ...metaA, sessionFile: "/changed.jsonl" }, new Date("2026-12-29T03:00:00Z"));
+		assert.equal(again, fileA);
+		assert.equal(readFileSync(fileA, "utf8"), contentA, "已存在归档不得被重试改写");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

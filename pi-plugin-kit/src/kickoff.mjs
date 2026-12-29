@@ -12,8 +12,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { sha256Hex } from "./helpers.mjs";
+import { canonPath } from "./paths.mjs";
 
-/** brief 文件名的一部分：内容寻址的前 12 位 + 会话/所有者前 8 位。 */
+/** brief 文件名的一部分：操作键前 24 位 + 会话/所有者前 8 位。 */
 function safeOwner(value) {
 	const raw = typeof value === "string" && value.trim() ? value.trim() : "kickoff";
 	const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_");
@@ -21,15 +22,59 @@ function safeOwner(value) {
 }
 
 /**
- * 内容寻址的 brief 落盘路径。同一份 brief + 同一所有者 ⇒ 同一个路径（指针正文稳定 ⇒ hub 幂等命中）。
- * @param {string} briefDir
- * @param {string} brief
- * @param {string} [sessionId]
+ * 稳定的**操作标识**（W1 协议决策）：`sha256(version + from + canonicalCwd + goal + brief)`。
+ * 同一操作重试必须复用同一个键（create `clientRequestId` / prompt `clientMessageId` / 归档寻址）；
+ * canonical cwd、goal、brief 或 from 任一改变都必须得到新键。额外字段（如 handoff 的 relation/model）
+ * 由调用方通过 `extra` 传入并按固定顺序并入，保证两端使用同一算法。
+ *
+ * @param {{from?:string|null, cwd?:string|null, goal?:string|null, brief?:string|null, version?:number,
+ *   extra?: Record<string, unknown>|null}} [input]
  * @returns {string}
  */
-export function kickoffBriefPath(briefDir, brief, sessionId) {
-	const digest = sha256Hex(String(brief ?? "")).slice(0, 12);
-	return path.join(briefDir, `${digest}-${safeOwner(sessionId)}.md`);
+export function kickoffOperationKey(input = {}) {
+	const version = Number.isInteger(input?.version) ? input.version : 1;
+	const from = typeof input?.from === "string" ? input.from : "";
+	const canonicalCwd = canonPath(typeof input?.cwd === "string" ? input.cwd : "");
+	const goal = typeof input?.goal === "string" ? input.goal : "";
+	const brief = String(input?.brief ?? "");
+	let extra = "";
+	if (input?.extra && typeof input.extra === "object") {
+		const entries = Object.keys(input.extra)
+			.sort()
+			.filter((key) => input.extra[key] !== undefined)
+			.map((key) => [key, input.extra[key]]);
+		if (entries.length) extra = JSON.stringify(entries);
+	}
+	return sha256Hex(`v${version}\n${from}\n${canonicalCwd}\n${goal}\n${brief}\n${extra}`);
+}
+
+/**
+ * 不可变操作身份寻址的 brief 落盘路径：同一操作（同 canonical cwd + from + goal + brief）重试
+ * ⇒ 同一个文件（指针正文稳定 ⇒ hub 幂等命中）；同文不同目录必须落到不同文件，互不覆盖。
+ * `sessionIdOrMeta` 兼容旧的字符串（仅 owner）与完整 meta 对象。
+ * @param {string} briefDir
+ * @param {string} brief
+ * @param {string | {sessionId?:string, from?:string, cwd?:string, goal?:string, operationKey?:string}} [sessionIdOrMeta]
+ * @returns {string}
+ */
+export function kickoffBriefPath(briefDir, brief, sessionIdOrMeta) {
+	const meta =
+		typeof sessionIdOrMeta === "string"
+			? { sessionId: sessionIdOrMeta }
+			: sessionIdOrMeta && typeof sessionIdOrMeta === "object"
+				? sessionIdOrMeta
+				: {};
+	const owner = typeof meta.from === "string" && meta.from ? meta.from : meta.sessionId;
+	const key =
+		typeof meta.operationKey === "string" && meta.operationKey
+			? meta.operationKey
+			: kickoffOperationKey({
+					from: typeof meta.from === "string" ? meta.from : typeof meta.sessionId === "string" ? meta.sessionId : "",
+					cwd: meta.cwd,
+					goal: meta.goal,
+					brief: String(brief ?? ""),
+				});
+	return path.join(briefDir, `${key.slice(0, 24)}-${safeOwner(owner)}.md`);
 }
 
 /**
@@ -38,7 +83,7 @@ export function kickoffBriefPath(briefDir, brief, sessionId) {
  *
  * @param {string} briefDir
  * @param {string} brief
- * @param {{sessionId?: string, sessionFile?: string, cwd?: string, goal?: string, source?: string}} [meta]
+ * @param {{sessionId?: string, from?: string, sessionFile?: string, cwd?: string, goal?: string, source?: string, operationKey?: string}} [meta]
  * @param {Date} [now]
  * @returns {string | undefined} 文件路径；写失败返回 `undefined`
  */
@@ -46,12 +91,15 @@ export function saveKickoffBrief(briefDir, brief, meta = {}, now = new Date()) {
 	try {
 		fs.mkdirSync(briefDir, { recursive: true });
 		const text = String(brief ?? "");
-		const file = kickoffBriefPath(briefDir, text, meta.sessionId);
+		const file = kickoffBriefPath(briefDir, text, meta);
+		// 不可变：同一操作重试已归档则保留首次文件（时间/头/正文都不被改写）。
+		if (fs.existsSync(file)) return file;
 		const header = [
 			`<!-- handoff ${now.toISOString()} -->`,
 			`from-session: ${meta.sessionId ?? "-"}`,
 			`from-file: ${meta.sessionFile ?? "-"}`,
 			`cwd: ${meta.cwd ?? "-"}`,
+			`operation-key: ${kickoffBriefPath("", text, meta).split("/").pop()?.split("-")[0] ?? "-"}`,
 			meta.goal ? `goal: ${meta.goal}` : "",
 			meta.source ? `source: ${meta.source}` : "",
 			"",
@@ -146,7 +194,7 @@ export function prepareKickoff(input) {
 	let briefFile = typeof input.briefFile === "string" && input.briefFile ? input.briefFile : undefined;
 	let created = false;
 	if (!briefFile && input.briefDir) {
-		const expected = kickoffBriefPath(input.briefDir, brief, input.meta?.sessionId);
+		const expected = kickoffBriefPath(input.briefDir, brief, input.meta ?? {});
 		const existed = fs.existsSync(expected);
 		const saved = saveKickoffBrief(input.briefDir, brief, input.meta ?? {}, input.now);
 		if (saved) {

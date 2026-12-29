@@ -213,6 +213,9 @@ export async function spawn(input, deps = {}) {
 		goal: facts.goal,
 		source: facts.source,
 		from: facts.from || undefined,
+		...(typeof input.existingSessionId === "string" && input.existingSessionId.trim()
+			? { existingSessionId: input.existingSessionId.trim() }
+			: {}),
 		// `env` 是**服务自己**的 env（端点/token 解析用），不是子进程 env（v1 没有 env 通道）。
 		env: resolved.env,
 		fetchImpl: resolved.fetchImpl,
@@ -224,6 +227,11 @@ export async function spawn(input, deps = {}) {
 			reason: typeof outcome?.reason === "string" ? outcome.reason : "internal",
 			message: typeof outcome?.message === "string" ? outcome.message : "transport failed",
 			retryable: outcome?.retryable === true,
+			// create 成功、prompt 失败必须与 create 失败可区分（W1）：带出已建会话与稳定操作键，供只重试 prompt。
+			...(typeof outcome?.sessionId === "string" && outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
+			...(outcome?.sessionCreated === true ? { sessionCreated: true } : {}),
+			...(outcome?.promptFailed === true ? { promptFailed: true } : {}),
+			...(typeof outcome?.operationKey === "string" && outcome.operationKey ? { operationKey: outcome.operationKey } : {}),
 		};
 	}
 	const sessionId = String(outcome.sessionId ?? "");
@@ -320,6 +328,9 @@ export async function spawn(input, deps = {}) {
 		transport: "hub",
 		reused: false,
 		dedupe: outcome.dedupe === true,
+		...(typeof outcome.createDedupe === "boolean" ? { createDedupe: outcome.createDedupe } : {}),
+		...(typeof outcome.promptDedupe === "boolean" ? { promptDedupe: outcome.promptDedupe } : {}),
+		...(typeof outcome.operationKey === "string" ? { operationKey: outcome.operationKey } : {}),
 		kickoff: outcome.kickoff,
 		kickoffMode: prepared.mode,
 		...(prepared.briefFile ? { briefFile: prepared.briefFile } : {}),

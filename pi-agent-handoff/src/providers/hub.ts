@@ -30,8 +30,6 @@
  * 失败口径：端点不存在（无通用面且无旧 fallback）、连不上、401、坏 JSON ⇒ **当没有这个 provider**
  * （调用方退回 `not-tui` 的明确失败），绝不假装交棒成功。
  */
-import { createHash } from "node:crypto";
-
 import {
 	hubErrorOf,
 	hubFetchJson,
@@ -40,6 +38,8 @@ import {
 	isLocalEndpoint,
 	resolveHubEndpoint as resolveHubEndpointInClient,
 } from "pi-hub-client";
+
+import { canonPath, kickoffOperationKey } from "pi-plugin-kit";
 
 import { matchesHandoffModel } from "../model.ts";
 
@@ -73,6 +73,8 @@ export interface HubSubmitInput {
 	stopOld?: boolean;
 	/** Q2：关系分流；仅旧 hub legacy /v1/handoff 回退路径透传。 */
 	relation?: HubRelation;
+	/** W1：create 已成功但 prompt 失败后的重试目标；给出时只重投 prompt，不再建会话。 */
+	existingSessionId?: string;
 }
 
 /**
@@ -85,8 +87,33 @@ export function relationFor(input: { kind?: string; relation?: HubRelation }): H
 }
 
 export type HubSubmitResult =
-	| { ok: true; dedupe: boolean; id: string; parentId?: string | null; briefHash?: string; stoppedOld?: boolean }
-	| { ok: false; reason: string; message: string; retryable: boolean; status?: number; retryAfterMs?: number; beforeKickoff?: true };
+	| {
+			ok: true;
+			dedupe: boolean;
+			createDedupe?: boolean;
+			promptDedupe?: boolean;
+			operationKey?: string;
+			id: string;
+			parentId?: string | null;
+			briefHash?: string;
+			stoppedOld?: boolean;
+			reusedSession?: boolean;
+	  }
+	| {
+			ok: false;
+			reason: string;
+			message: string;
+			retryable: boolean;
+			status?: number;
+			retryAfterMs?: number;
+			beforeKickoff?: true;
+			sessionId?: string;
+			sessionCreated?: boolean;
+			promptFailed?: boolean;
+			operationKey?: string;
+			createDedupe?: boolean;
+			reusedSession?: boolean;
+	  };
 
 type FetchLike = (url: string, init?: Record<string, unknown>) => Promise<{
 	ok: boolean;
@@ -120,10 +147,23 @@ export function composeHubKickoff(input: { from?: string | null; cwd: string; go
 	return `${lines.join("\n")}\n\n${input.brief}`;
 }
 
-function genericIdempotencyKey(from: string, brief: string, relation: string, stopOld: boolean, model?: string): string {
-	// Preserve the old key when omitted; a changed model must not replay a prior session/prompt.
-	const key = model ? JSON.stringify([from, relation, stopOld, brief, model]) : `${from}\n${relation}\n${stopOld ? "1" : "0"}\n${brief}`;
-	return createHash("sha256").update(key, "utf8").digest("hex");
+/**
+ * 稳定操作键（W1 协议决策，与 pi-peer-agent 共用 `piPluginKit.kickoffOperationKey`）：
+ * `sha256(version + from + canonicalCwd + goal + brief [+ relation/stopOld/model])`。
+ * 同一操作重试（含 create 成功、prompt 失败后的重试）复用同一键；cwd/goal/brief 或目标模型改变必须换键。
+ */
+function operationKeyFor(input: HubSubmitInput, canonicalCwd: string): string {
+	return kickoffOperationKey({
+		from: input.from,
+		cwd: canonicalCwd,
+		goal: input.goal ?? "",
+		brief: input.brief,
+		extra: {
+			relation: relationFor(input),
+			stopOld: input.stopOld !== false,
+			...(input.model ? { model: input.model } : {}),
+		},
+	});
 }
 
 function capabilityBody(body: Record<string, unknown>, defaults = false): HubCapability {
@@ -316,75 +356,89 @@ export async function hubSubmit(
 	input: HubSubmitInput,
 	fetchImpl: FetchLike = fetch as unknown as FetchLike,
 ): Promise<HubSubmitResult> {
-	const relation = relationFor(input);
-	const stopOld = input.stopOld !== false;
-	const idemKey = genericIdempotencyKey(input.from, input.brief, relation, stopOld, input.model);
+	const canonicalCwd = canonPath(typeof input.cwd === "string" ? input.cwd : "");
+	const idemKey = operationKeyFor(input, canonicalCwd);
 	// For explicit-model requests, known pre-kickoff failures can safely restore the retry window.
 	const beforeKickoff = input.model ? { beforeKickoff: true as const } : {};
-	let created: Awaited<ReturnType<typeof hubFetchJson>>;
-	try {
-		created = await hubFetchJson(endpoint, {
-			method: "POST",
-			apiPath: HUB_PATHS.sessions,
-			body: { cwd: input.cwd, clientRequestId: idemKey, ...(input.model ? { model: input.model } : {}) },
-			fetchImpl,
-		});
-	} catch (error) {
-		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true, ...beforeKickoff };
-	}
-	const createBody: Record<string, unknown> =
-		created.parsed && created.body && typeof created.body === "object" ? (created.body as Record<string, unknown>) : {};
-	// Legacy cannot honor an explicit model; never retry the handoff there without it.
-	if (input.model && (created.status === 404 || created.status === 405)) {
-		return {
-			ok: false, reason: "model-unsupported", retryable: false, status: created.status, ...beforeKickoff,
-			message: "This hub cannot create a handoff session with an explicit model. Upgrade the hub or omit the model argument.",
-		};
-	}
-	if (!input.model && shouldFallbackToLegacy(created.status)) {
-		const legacy = await legacyHubSubmit(endpoint, input, fetchImpl);
-		// 当前 hub 已删除 /v1/handoff：若主端点 403 而 legacy 404/405，说明是主端点权限拒绝，
-		// 不让「legacy 路由不存在」掩盖真正的 403（只回主端点错误，不把 /v1/handoff 当当前可用面）。
-		if (!legacy.ok && created.status === 403 && (legacy.status === 404 || legacy.status === 405)) {
-			return created.parsed ? errorResultOf(created, createBody) : {
-				ok: false,
-				reason: "unauthorized",
-				message: `POST /v1/sessions returned ${created.status}`,
-				retryable: false,
-				status: created.status,
-			};
+	const existingSessionId = typeof input.existingSessionId === "string" ? input.existingSessionId.trim() : "";
+	let id = existingSessionId;
+	let createDedupe = false;
+	if (!existingSessionId) {
+		let created: Awaited<ReturnType<typeof hubFetchJson>>;
+		try {
+			created = await hubFetchJson(endpoint, {
+				method: "POST",
+				apiPath: HUB_PATHS.sessions,
+				body: { cwd: canonicalCwd, clientRequestId: idemKey, ...(input.model ? { model: input.model } : {}) },
+				fetchImpl,
+			});
+		} catch (error) {
+			return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true, ...beforeKickoff };
 		}
-		return legacy;
-	}
-	if (!created.ok) {
-		if (!created.parsed) {
+		const createBody: Record<string, unknown> =
+			created.parsed && created.body && typeof created.body === "object" ? (created.body as Record<string, unknown>) : {};
+		// Legacy cannot honor an explicit model; never retry the handoff there without it.
+		if (input.model && (created.status === 404 || created.status === 405)) {
 			return {
-				ok: false,
-				reason: "hub-bad-response",
-				message: `POST /v1/sessions returned ${created.status} with non-JSON body`,
-				retryable: created.status >= 500,
-				...beforeKickoff,
+				ok: false, reason: "model-unsupported", retryable: false, status: created.status, ...beforeKickoff,
+				message: "This hub cannot create a handoff session with an explicit model. Upgrade the hub or omit the model argument.",
 			};
 		}
-		return { ...errorResultOf(created, createBody), ...beforeKickoff };
+		if (!input.model && shouldFallbackToLegacy(created.status)) {
+			const legacy = await legacyHubSubmit(endpoint, input, fetchImpl);
+			// 当前 hub 已删除 /v1/handoff：若主端点 403 而 legacy 404/405，说明是主端点权限拒绝，
+			// 不让「legacy 路由不存在」掩盖真正的 403（只回主端点错误，不把 /v1/handoff 当当前可用面）。
+			if (!legacy.ok && created.status === 403 && (legacy.status === 404 || legacy.status === 405)) {
+				return created.parsed ? errorResultOf(created, createBody) : {
+					ok: false,
+					reason: "unauthorized",
+					message: `POST /v1/sessions returned ${created.status}`,
+					retryable: false,
+					status: created.status,
+				};
+			}
+			return legacy;
+		}
+		if (!created.ok) {
+			if (!created.parsed) {
+				return {
+					ok: false,
+					reason: "hub-bad-response",
+					message: `POST /v1/sessions returned ${created.status} with non-JSON body`,
+					retryable: created.status >= 500,
+					...beforeKickoff,
+				};
+			}
+			return { ...errorResultOf(created, createBody), ...beforeKickoff };
+		}
+		const sessionObj = createBody.session && typeof createBody.session === "object" ? (createBody.session as Record<string, unknown>) : {};
+		id =
+			typeof sessionObj.id === "string"
+				? sessionObj.id
+				: typeof createBody.id === "string"
+					? createBody.id
+					: typeof createBody.sessionId === "string"
+						? createBody.sessionId
+						: "";
+		if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false, ...beforeKickoff };
+		if (input.model && !matchesHandoffModel(sessionObj.model, input.model)) {
+			return {
+				ok: false, reason: "model-not-applied", retryable: false, ...beforeKickoff,
+				message: `Hub session ${id} did not confirm model ${input.model}; the kickoff was not sent and the old session was not stopped.`,
+			};
+		}
+		// 只认服务端显式 dedupe===true；旧端缺字段按 false（不猜命中）。
+		createDedupe = createBody.dedupe === true;
 	}
-	const sessionObj = createBody.session && typeof createBody.session === "object" ? (createBody.session as Record<string, unknown>) : {};
-	const id =
-		typeof sessionObj.id === "string"
-			? sessionObj.id
-			: typeof createBody.id === "string"
-				? createBody.id
-				: typeof createBody.sessionId === "string"
-					? createBody.sessionId
-					: "";
-	if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false, ...beforeKickoff };
-	if (input.model && !matchesHandoffModel(sessionObj.model, input.model)) {
-		return {
-			ok: false, reason: "model-not-applied", retryable: false, ...beforeKickoff,
-			message: `Hub session ${id} did not confirm model ${input.model}; the kickoff was not sent and the old session was not stopped.`,
-		};
-	}
-	const promptText = composeHubKickoff({ from: input.from, cwd: input.cwd, goal: input.goal ?? null, brief: input.brief });
+	const promptText = composeHubKickoff({ from: input.from, cwd: canonicalCwd, goal: input.goal ?? null, brief: input.brief });
+	const promptFailureBase = {
+		sessionId: id,
+		sessionCreated: true,
+		promptFailed: true,
+		createDedupe,
+		operationKey: idemKey,
+		...(existingSessionId ? { reusedSession: true } : {}),
+	};
 	let prompted: Awaited<ReturnType<typeof hubFetchJson>>;
 	try {
 		prompted = await hubFetchJson(endpoint, {
@@ -394,7 +448,7 @@ export async function hubSubmit(
 			fetchImpl,
 		});
 	} catch (error) {
-		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true };
+		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true, ...promptFailureBase };
 	}
 	if (!prompted.ok) {
 		const promptBody: Record<string, unknown> =
@@ -405,12 +459,16 @@ export async function hubSubmit(
 				reason: "hub-bad-response",
 				message: `POST /v1/sessions/:id/prompt returned ${prompted.status} with non-JSON body`,
 				retryable: prompted.status >= 500,
+				...promptFailureBase,
 			};
 		}
-		return errorResultOf(prompted, promptBody);
+		return { ...errorResultOf(prompted, promptBody), ...promptFailureBase };
 	}
+	const promptBodyOk: Record<string, unknown> =
+		prompted.parsed && prompted.body && typeof prompted.body === "object" ? (prompted.body as Record<string, unknown>) : {};
+	const promptDedupe = promptBodyOk.dedupe === true;
 	let stoppedOld = false;
-	if (stopOld && input.from) {
+	if (input.stopOld !== false && input.from) {
 		try {
 			const aborted = await hubFetchJson(endpoint, {
 				method: "POST",
@@ -425,10 +483,15 @@ export async function hubSubmit(
 	}
 	return {
 		ok: true,
-		dedupe: createBody.dedupe === true,
+		// 两阶段都明确命中才算整操作重放（旧端缺字段一律 false）。
+		dedupe: createDedupe && promptDedupe,
+		createDedupe,
+		promptDedupe,
+		operationKey: idemKey,
 		id,
 		parentId: input.from || null,
 		briefHash: idemKey,
 		stoppedOld,
+		...(existingSessionId ? { reusedSession: true } : {}),
 	};
 }

@@ -26,14 +26,13 @@
  * `400 cwd_missing` ⇒ `cwd_missing`；旧 hub fallback 的 `404 from_not_found` ⇒ 不带 `from` 重试一次。
  * 绝不在 hub 掉线时假装拉起成功（PLAN §1）。
  */
-import { createHash } from "node:crypto";
-
 import {
 	hubErrorOf,
 	hubFetchJson,
 	HUB_PATHS,
 	resolveHubEndpoint as resolveHubEndpointInClient,
 } from "pi-hub-client";
+import { canonPath, kickoffOperationKey } from "pi-plugin-kit";
 
 /**
  * @typedef {{
@@ -80,9 +79,13 @@ export function composeHubKickoff({ from = null, cwd, goal = null, brief }) {
 	return `${lines.join("\n")}\n\n${brief}`;
 }
 
-/** 幂等键（create clientRequestId / prompt clientMessageId）：同 (from, brief) 在短窗内重放同一个会话/消息。 */
-function genericIdempotencyKey(from, brief) {
-	return createHash("sha256").update(`${from ?? ""}\n${brief}`, "utf8").digest("hex");
+/**
+ * 稳定操作键（W1 协议决策）：`sha256(version + from + canonicalCwd + goal + brief)`。
+ * 同一操作重试复用同一个 create `clientRequestId` 与 prompt `clientMessageId`；
+ * 目标目录、goal 或 brief 任一改变都必须得到新键（不能只用 from+brief）。
+ */
+function genericOperationKey({ from, cwd, goal, brief }) {
+	return kickoffOperationKey({ from: from ?? "", cwd: cwd ?? "", goal: goal ?? "", brief: brief ?? "" });
 }
 
 export const resolveHubEndpoint = (env = process.env) => {
@@ -197,8 +200,10 @@ export async function hubProbe(endpoint, fetchImpl = /** @type {FetchLike} */ (f
 
 /**
  * @typedef {{
- *   ok: true, sessionId: string, kickoff: "posted", dedupe: boolean, pid?: number, url?: string
- * } | {ok: false, reason: string, message: string, retryable?: boolean}} HubSpawnResult
+ *   ok: true, sessionId: string, kickoff: "posted", dedupe: boolean, createDedupe?: boolean, promptDedupe?: boolean,
+ *   operationKey?: string, pid?: number, url?: string
+ * } | {ok: false, reason: string, message: string, retryable?: boolean, sessionId?: string,
+ *   sessionCreated?: boolean, promptFailed?: boolean, operationKey?: string, createDedupe?: boolean}} HubSpawnResult
  */
 
 /**
@@ -366,139 +371,180 @@ export async function hubSpawn(endpoint, input) {
 			retryable: false,
 		};
 	}
-	const cwd = typeof input.cwd === "string" ? input.cwd : "";
+	const canonicalCwd = canonPath(typeof input.cwd === "string" ? input.cwd : "");
 	const goal = typeof input.goal === "string" && input.goal ? input.goal : undefined;
 	const from = typeof input.from === "string" && input.from ? input.from : "";
-	const idemKey = genericIdempotencyKey(from, brief);
-	// 1) POST /v1/sessions（建会话）
-	let created;
-	try {
-		created = await hubFetchJson(endpoint, {
-			method: "POST",
-			apiPath: HUB_PATHS.sessions,
-			body: { cwd, clientRequestId: idemKey },
-			timeoutMs: HUB_TIMEOUT_MS,
-			fetchImpl,
-		});
-	} catch (error) {
-		return { ok: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint), retryable: true };
-	}
-	// 仅旧 hub 兼容 ⇒ 回退 legacy /v1/handoff
-	if (created.status === 403 || created.status === 404 || created.status === 405) {
-		const legacy = await hubSpawnLegacy(endpoint, input);
-		if (legacy.ok) return { ...legacy, transport: "handoff-legacy" };
-		// 当前 hub 已删除 /v1/handoff：主端点 403 是权限拒绝，不让「legacy 路由不存在」把它说成 hub_too_old。
-		if (created.status === 403 && legacy.reason === "hub_too_old") {
-			return {
-				ok: false,
-				reason: "hub_unreachable",
-				message: `POST /v1/sessions returned 403 (legacy fallback /v1/handoff is gone: ${legacy.message})`,
-				retryable: true,
-			};
+	const operationKey = genericOperationKey({ from, cwd: canonicalCwd, goal, brief });
+	const existingSessionId = typeof input.existingSessionId === "string" ? input.existingSessionId.trim() : "";
+	let sessionId = existingSessionId;
+	let sessionObj = {};
+	let createEnv = {};
+	let createDedupe = false;
+
+	if (!existingSessionId) {
+		// 1) POST /v1/sessions（建会话）——cwd 必须是 canonical 绝对目录。
+		let created;
+		try {
+			created = await hubFetchJson(endpoint, {
+				method: "POST",
+				apiPath: HUB_PATHS.sessions,
+				body: { cwd: canonicalCwd, clientRequestId: operationKey },
+				timeoutMs: HUB_TIMEOUT_MS,
+				fetchImpl,
+			});
+		} catch (error) {
+			return { ok: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint), retryable: true };
 		}
-		return legacy;
-	}
-	const parsedCreate = Boolean(created.parsed && created.body && typeof created.body === "object" && !Array.isArray(created.body));
-	const createEnv = parsedCreate ? created.body : {};
-	const createErr = hubErrorOf(createEnv, created.status);
-	if (!created.ok) {
-		if (created.status === 401) {
-			return { ok: false, reason: "hub_unreachable", message: createErr.message || "hub rejected the token", retryable: true };
+		// 仅旧 hub 兼容 ⇒ 回退 legacy /v1/handoff
+		if (created.status === 403 || created.status === 404 || created.status === 405) {
+			const legacy = await hubSpawnLegacy(endpoint, input);
+			if (legacy.ok) return { ...legacy, transport: "handoff-legacy" };
+			// 当前 hub 已删除 /v1/handoff：主端点 403 是权限拒绝，不让「legacy 路由不存在」把它说成 hub_too_old。
+			if (created.status === 403 && legacy.reason === "hub_too_old") {
+				return {
+					ok: false,
+					reason: "hub_unreachable",
+					message: `POST /v1/sessions returned 403 (legacy fallback /v1/handoff is gone: ${legacy.message})`,
+					retryable: true,
+				};
+			}
+			return legacy;
+		}
+		const parsedCreate = Boolean(created.parsed && created.body && typeof created.body === "object" && !Array.isArray(created.body));
+		createEnv = parsedCreate ? created.body : {};
+		const createErr = hubErrorOf(createEnv, created.status);
+		if (!created.ok) {
+			if (created.status === 401) {
+				return { ok: false, reason: "hub_unreachable", message: createErr.message || "hub rejected the token", retryable: true };
+			}
+			if (!parsedCreate) {
+				return {
+					ok: false,
+					reason: "hub_unreachable",
+					message: `POST /v1/sessions returned ${created.status} with a non-JSON body`,
+					retryable: true,
+				};
+			}
+			if (created.status === 400) {
+				if (createErr.code === "cwd_missing") return { ok: false, reason: "cwd_missing", message: createErr.message, retryable: false };
+				return { ok: false, reason: "invalid_input", message: createErr.message, retryable: false };
+			}
+			if (created.status === 429) {
+				return {
+					ok: false,
+					reason: createErr.code === "too_many_live" ? "too_many_live" : reasonOf(createErr.code),
+					message: createErr.message,
+					retryable: true,
+				};
+			}
+			if (created.status === 409) {
+				if (createErr.code === "session_locked") return { ok: false, reason: "session_locked", message: createErr.message, retryable: false };
+				return { ok: false, reason: reasonOf(createErr.code), message: createErr.message, retryable: true };
+			}
+			return { ok: false, reason: reasonOf(createErr.code), message: createErr.message, retryable: created.status >= 500 };
 		}
 		if (!parsedCreate) {
-			return {
-				ok: false,
-				reason: "hub_unreachable",
-				message: `POST /v1/sessions returned ${created.status} with a non-JSON body`,
-				retryable: true,
-			};
+			return { ok: false, reason: "hub_unreachable", message: "POST /v1/sessions returned a non-JSON body", retryable: true };
 		}
-		if (created.status === 400) {
-			if (createErr.code === "cwd_missing") return { ok: false, reason: "cwd_missing", message: createErr.message, retryable: false };
-			return { ok: false, reason: "invalid_input", message: createErr.message, retryable: false };
-		}
-		if (created.status === 429) {
-			return {
-				ok: false,
-				reason: createErr.code === "too_many_live" ? "too_many_live" : reasonOf(createErr.code),
-				message: createErr.message,
-				retryable: true,
-			};
-		}
-		if (created.status === 409) {
-			if (createErr.code === "session_locked") return { ok: false, reason: "session_locked", message: createErr.message, retryable: false };
-			return { ok: false, reason: reasonOf(createErr.code), message: createErr.message, retryable: true };
-		}
-		return { ok: false, reason: reasonOf(createErr.code), message: createErr.message, retryable: created.status >= 500 };
+		// 服务端新增的显式重放反馈：只有 `dedupe === true` 才算命中；旧端缺字段按 false（不猜）。
+		createDedupe = createEnv.dedupe === true;
+		sessionObj = createEnv.session && typeof createEnv.session === "object" ? createEnv.session : {};
+		sessionId =
+			typeof sessionObj.id === "string"
+				? sessionObj.id
+				: typeof createEnv.id === "string"
+					? createEnv.id
+					: typeof createEnv.sessionId === "string"
+						? createEnv.sessionId
+						: "";
+		if (!sessionId) return { ok: false, reason: "internal", message: "POST /v1/sessions returned no session id" };
 	}
-	if (!parsedCreate) {
-		return { ok: false, reason: "hub_unreachable", message: "POST /v1/sessions returned a non-JSON body", retryable: true };
-	}
-	const sessionObj = createEnv.session && typeof createEnv.session === "object" ? createEnv.session : {};
-	const sessionId =
-		typeof sessionObj.id === "string"
-			? sessionObj.id
-			: typeof createEnv.id === "string"
-				? createEnv.id
-				: typeof createEnv.sessionId === "string"
-					? createEnv.sessionId
-					: "";
-	if (!sessionId) return { ok: false, reason: "internal", message: "POST /v1/sessions returned no session id" };
 
-	// 2) POST /v1/sessions/:id/prompt（投 kickoff；与旧 hub 同形文本）
-	const promptText = composeHubKickoff({ from: from || null, cwd, goal, brief });
+	// 2) POST /v1/sessions/:id/prompt（投 kickoff；与旧 hub 同形文本）。
+	// 已建会话（创建成功但 prompt 失败后的重试）只重投 prompt，复用同一 clientMessageId，绝不再次建会话。
+	const promptText = composeHubKickoff({ from: from || null, cwd: canonicalCwd, goal, brief });
+	const promptFailureBase = {
+		sessionId,
+		sessionCreated: true,
+		promptFailed: true,
+		createDedupe,
+		operationKey,
+		...(existingSessionId ? { reusedSession: true } : {}),
+	};
 	let prompted;
 	try {
 		prompted = await hubFetchJson(endpoint, {
 			method: "POST",
 			apiPath: `${HUB_PATHS.sessions}/${encodeURIComponent(sessionId)}/prompt`,
-			body: { text: promptText, clientMessageId: idemKey },
+			body: { text: promptText, clientMessageId: operationKey },
 			timeoutMs: HUB_TIMEOUT_MS,
 			fetchImpl,
 		});
 	} catch (error) {
-		return { ok: false, reason: "hub_unreachable", message: unreachableMessage(error, endpoint), retryable: true };
+		return {
+			ok: false,
+			reason: "hub_unreachable",
+			message: unreachableMessage(error, endpoint),
+			retryable: true,
+			...promptFailureBase,
+		};
 	}
 	if (!prompted.ok) {
 		const parsedPrompt = Boolean(prompted.parsed && prompted.body && typeof prompted.body === "object" && !Array.isArray(prompted.body));
 		const promptEnv = parsedPrompt ? prompted.body : {};
 		const { code, message } = hubErrorOf(promptEnv, prompted.status);
 		if (prompted.status === 401) {
-			return { ok: false, reason: "hub_unreachable", message: message || "hub rejected the token", retryable: true };
+			return {
+				ok: false,
+				reason: "hub_unreachable",
+				message: message || "hub rejected the token",
+				retryable: true,
+				...promptFailureBase,
+			};
 		}
 		if (!parsedPrompt) {
 			if (prompted.status === 404 || prompted.status === 405) {
-				return { ok: false, reason: "hub_too_old", message: `POST /v1/sessions/:id/prompt returned ${prompted.status}` };
+				return { ok: false, reason: "hub_too_old", message: `POST /v1/sessions/:id/prompt returned ${prompted.status}`, ...promptFailureBase };
 			}
 			return {
 				ok: false,
 				reason: "hub_unreachable",
 				message: `POST /v1/sessions/:id/prompt returned ${prompted.status} with a non-JSON body`,
 				retryable: true,
+				...promptFailureBase,
 			};
 		}
 		if (prompted.status === 400) {
-			if (code === "cwd_missing") return { ok: false, reason: "cwd_missing", message, retryable: false };
-			return { ok: false, reason: "invalid_input", message, retryable: false };
+			if (code === "cwd_missing") return { ok: false, reason: "cwd_missing", message, retryable: false, ...promptFailureBase };
+			return { ok: false, reason: "invalid_input", message, retryable: false, ...promptFailureBase };
 		}
 		if (prompted.status === 404 || prompted.status === 405) {
-			return { ok: false, reason: "hub_too_old", message: message || `POST /v1/sessions/:id/prompt returned ${prompted.status}` };
+			return { ok: false, reason: "hub_too_old", message: message || `POST /v1/sessions/:id/prompt returned ${prompted.status}`, ...promptFailureBase };
 		}
 		if (prompted.status === 429) {
-			return { ok: false, reason: code === "too_many_live" ? "too_many_live" : reasonOf(code), message, retryable: true };
+			return { ok: false, reason: code === "too_many_live" ? "too_many_live" : reasonOf(code), message, retryable: true, ...promptFailureBase };
 		}
 		if (prompted.status === 409) {
-			if (code === "session_locked") return { ok: false, reason: "session_locked", message, retryable: false };
-			return { ok: false, reason: reasonOf(code), message, retryable: true };
+			if (code === "session_locked") return { ok: false, reason: "session_locked", message, retryable: false, ...promptFailureBase };
+			return { ok: false, reason: reasonOf(code), message, retryable: true, ...promptFailureBase };
 		}
-		return { ok: false, reason: reasonOf(code), message, retryable: prompted.status >= 500 };
+		return { ok: false, reason: reasonOf(code), message, retryable: prompted.status >= 500, ...promptFailureBase };
 	}
+	const parsedPromptOk = Boolean(prompted.parsed && prompted.body && typeof prompted.body === "object" && !Array.isArray(prompted.body));
+	const promptEnvOk = parsedPromptOk ? prompted.body : {};
+	// 服务端 200 本身不等于「创建/投递重放」；只认显式 dedupe===true。
+	const promptDedupe = promptEnvOk.dedupe === true;
 	const pidRaw = sessionObj.pid ?? createEnv.pid;
 	return {
 		ok: true,
 		sessionId,
 		kickoff: "posted",
-		dedupe: createEnv.dedupe === true,
+		// 整个操作只有两阶段都明确命中才算重放（旧端缺字段一律 false）。
+		dedupe: createDedupe && promptDedupe,
+		createDedupe,
+		promptDedupe,
+		operationKey,
+		...(existingSessionId ? { reusedSession: true } : {}),
 		...(Number.isInteger(pidRaw) ? { pid: pidRaw } : {}),
 		...(typeof sessionObj.url === "string" ? { url: sessionObj.url } : {}),
 		transport: "sessions",

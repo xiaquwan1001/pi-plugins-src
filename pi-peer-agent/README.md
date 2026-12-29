@@ -113,8 +113,8 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 
 - 头 `【pi:handoff:kickoff】 # <goal>` 由本包拼（与旧 hub 传输结果同形）；`brief` 字段仍是首轮 kickoff 正文
   （默认文件指针；远端 hub 或写盘失败退回全文）。
-- **幂等完全归 hub**：create 的 `clientRequestId` / prompt 的 `clientMessageId` 由本包按 `(from, brief)` 生成，
-  交给 hub 10 min 进程内幂等表；本包**不建第二张表**，本地 ledger 只给 `--list` 与配额读数用。
+- **幂等归 Hub**：`clientRequestId` 和 `clientMessageId` 复用包含版本、来源、真实目录、目标与 kickoff 正文的操作键。创建窗口为 **60 秒**，消息窗口为 **同一会话内 10 分钟**，都是进程内缓存；重启、过期或淘汰后不能保证去重。`createDedupe` 与 `promptDedupe` 分别报告两阶段命中；通用接口缺字段不猜命中。
+- 若返回 `sessionCreated:true, promptFailed:true`，请先核对已建会话，不要重新发起创建。程序调用 `spawn()` 时可在**同一操作**上用返回的 `sessionId` 作为 `existingSessionId` 只重投 prompt；不要拿它改投其他目标。CLI 和工具没有这个参数。本地 ledger 不作幂等表。
 - **旧 hub 兼容（仅旧 hub）**：只有旧 hub 没有通用 `/v1/sessions` 路由（404/405），或旧版窄令牌还只放行
   古早 handoff 路由（403）时，才回退 legacy `GET/POST /v1/handoff`（旧 `hub-handoff-r1` 冻结面：
   `{cwd, brief, goal?, kind, stopOld:false, from?}`）。legacy 专属的 `kind` 映射

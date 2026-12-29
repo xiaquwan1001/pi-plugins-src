@@ -85,3 +85,34 @@ test("远端 hub 退回全文（本地文件路径对面读不到），与 hando
 		iso.cleanup();
 	}
 });
+
+
+test("A1 归档隔离：同 brief 在不同 canonical cwd 不覆盖，指针各自指向本目录归档", async () => {
+	const iso = makeIsolation();
+	const hub = await startFakeHub({ generic: true });
+	try {
+		const env = { ...iso.env, PI_HUB_URL: hub.url, PI_HUB_TOKEN: "narrow-token" };
+		const dirA = path.join(iso.root, "proj-a");
+		const dirB = path.join(iso.root, "proj-b");
+		fs.mkdirSync(dirA, { recursive: true });
+		fs.mkdirSync(dirB, { recursive: true });
+		const brief = longBrief("same text different dirs");
+		const first = await spawn({ cwd: dirA, kickoff: brief, source: "cli", goal: "g" }, { env });
+		const second = await spawn({ cwd: dirB, kickoff: brief, source: "cli", goal: "g" }, { env });
+		assert.equal(first.ok, true, JSON.stringify(first));
+		assert.equal(second.ok, true, JSON.stringify(second));
+		assert.ok(first.briefFile && second.briefFile);
+		assert.notEqual(first.briefFile, second.briefFile, "同文不同目录不得共用归档文件");
+		assert.match(fs.readFileSync(first.briefFile, "utf8"), new RegExp(`cwd: ${fs.realpathSync(dirA)}`));
+		assert.match(fs.readFileSync(second.briefFile, "utf8"), new RegExp(`cwd: ${fs.realpathSync(dirB)}`));
+		const promptTexts = hub.requests.filter((r) => r.method === "POST" && r.path.endsWith("/prompt")).map((r) => r.body.text);
+		assert.equal(promptTexts.length, 2);
+		assert.equal(promptTexts[0].includes(first.briefFile), true);
+		assert.equal(promptTexts[1].includes(second.briefFile), true);
+		const keys = hub.requests.filter((r) => r.method === "POST" && r.path === "/v1/sessions").map((r) => r.body.clientRequestId);
+		assert.notEqual(keys[0], keys[1], "不同 canonical cwd 必须得到不同操作键");
+	} finally {
+		await hub.close();
+		iso.cleanup();
+	}
+});
