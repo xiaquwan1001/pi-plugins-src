@@ -146,15 +146,16 @@ export function createHost({
 			return undefined;
 		},
 	};
+	let activeSessionId = sessionId;
 	const rawCtx = {
 		cwd,
 		mode,
 		hasUI: true,
 		sessionManager: {
-			getSessionId: () => sessionId,
+			getSessionId: () => activeSessionId,
 			getCwd: () => cwd,
 			getSessionFile: () => join(dir, "s.jsonl"),
-			getHeader: () => ({ type: "session", version: 3, id: sessionId, cwd, parentSession }),
+			getHeader: () => ({ type: "session", version: 3, id: activeSessionId, cwd, parentSession }),
 		},
 		ui: { setStatus: (k, v) => (status[k] = v), notify: (text, level) => notifies.push({ text, level }) },
 		isIdle,
@@ -217,6 +218,10 @@ export function createHost({
 		audit: () => {
 			const f = join(dir, "state", "auto", "audit.log");
 			return existsSync(f) ? readFileSync(f, "utf8") : "";
+		},
+		/** 模拟 /new 或 fork 后宿主切换当前会话 id。 */
+		setSessionId: (next) => {
+			activeSessionId = next;
 		},
 		cleanup: ({ keepFiles = false } = {}) => {
 			void emit("session_shutdown", { reason: "quit" }).catch(() => undefined);
