@@ -93,7 +93,7 @@ test("计时器到点：投递带 cwd/kind，并从列表移除", async () => {
 	}
 });
 
-test("同一 cwd 的两个计时器同批到点 ⇒ dedupeKey 收成一条（不刷两轮）", async () => {
+test("同一 cwd 的两个计时器同批到点 ⇒ 收成一条消息但两段 note 都保留", async () => {
 	const h = createHost({ wakeMs: "60" });
 	try {
 		await h.boot();
@@ -103,7 +103,9 @@ test("同一 cwd 的两个计时器同批到点 ⇒ dedupeKey 收成一条（不
 		await sleep(80);
 		const timers = h.woken().filter((m) => /计时器/.test(m.text));
 		assert.equal(timers.length, 1, "一次注入");
-		assert.match(timers[0].text, /：B/, "留最新一条（同一单只叫一次）");
+		assert.match(timers[0].text, /：A/, "先到点的 A 不被覆盖");
+		assert.match(timers[0].text, /：B/, "后到点的 B 也在");
+		assert.ok(timers[0].text.indexOf("：A") < timers[0].text.indexOf("：B"), "顺序确定（A 在 B 前）");
 	} finally {
 		h.cleanup();
 	}

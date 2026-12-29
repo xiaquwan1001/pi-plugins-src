@@ -81,8 +81,9 @@ export function createTimerUnit(
 			text: timerText(entry),
 			cwd: entry.cwd,
 			kind: "timer",
-			// 同一 cwd 的计时器唤醒只该有一次：合并窗口里的旧件由 waker 就地替换。
-			dedupeKey: `timer:${entry.cwd ?? ""}`,
+			// 去重按条目 id：不同计时器同批到点时合并保留各自 note（waker/mergeBatch 合并成一条消息），
+			// 排期替换仍由 action=set 的 supersede 负责。
+			dedupeKey: `timer:${entry.id}`,
 		});
 		audit({
 			kind: "timer-fired",

@@ -309,6 +309,34 @@ test("G5b 阴性对照：1 小时内的 INBOX 照投（年龄闸不误伤新指�
 	}
 });
 
+test("G5c 认领后重验年龄：预判旧件过期但 rename 前已换成新件 ⇒ 照投新指令", () => {
+	const cwd = makeProject({ inbox: "旧指令（上周写的）" });
+	const file = join(cwd, ".pi", "boot", "INBOX.md");
+	const base = Date.now();
+	const old = new Date(base - BOOT_INBOX_STALE_MS - 3_600_000);
+	utimesSync(file, old, old);
+	let calls = 0;
+	const u = makeUnit(cwd, {
+		now: () => {
+			calls += 1;
+			// 第 2 次 now() 发生在 claim() 里、rename 之前：模拟旧件被换成刚写的新件
+			if (calls === 2) writeFileSync(file, "新指令（刚刚写的）");
+			return base;
+		},
+	});
+	try {
+		u.call("startup");
+		assert.equal(u.sent.length, 1, "认领到的新件必须照投（不能按旧件时间误判过期）");
+		assert.match(u.sent[0].text, /新指令（刚刚写的）/);
+		assert.doesNotMatch(u.sent[0].text, /旧指令（上周写的）/);
+		assert.doesNotMatch(u.audit(), /inbox-stale/, "重验后不过期，不得记 inbox-stale");
+		assert.equal(existsSync(file), false, "认领件仍已移走");
+	} finally {
+		u.restore();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
 test("G4b 认领竞争：existsSync 之后文件被别人 rename 走 ⇒ 输家 skip claimed-by-other，不重投", () => {
 	const cwd = makeProject({ inbox: "并发只能投一次" });
 	const stateRoot = mkdtempSync(join(tmpdir(), "pi-auto-boot-state-"));

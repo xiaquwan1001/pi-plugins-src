@@ -117,33 +117,40 @@ export function createBootBriefUnit({ inject, env = process.env, now = () => Dat
 			let staleArchived = false;
 			const hadInbox = fs.existsSync(inboxPath);
 			if (hadInbox) {
-				// 年龄闸：先 stat，超龄就「归档后跳过指令」（不能留在原地，否则每次开机都要重判一次）。
-				let ageMs: number | null = null;
+				// 年龄闸预判：先 stat，超龄候选走「归档后跳过指令」；但**认领后必须再 stat 重验**——
+				// 预判与 rename 之间文件可能被新写（旧件换成新件），按旧件时间判新件过期会静默丢新指令。
+				let preAgeMs: number | null = null;
 				try {
-					ageMs = now() - fs.statSync(inboxPath).mtimeMs;
+					preAgeMs = now() - fs.statSync(inboxPath).mtimeMs;
 				} catch {
-					ageMs = null; // stat 失败按「不超龄」处理：宁可按老口径投一次，也不要静默丢指令
+					preAgeMs = null; // stat 失败按「不超龄」处理：宁可按老口径投一次，也不要静默丢指令
+				}
+				const got = claim();
+				if (!got.ok) {
+					if (got.code === "ENOENT") {
+						skip("claimed-by-other", { consumedRoot: bootConsumedRoot(cwd) });
+						return;
+					}
+					// 认领失败（权限/只读 FS）：宁可不投，也不要在没认领的情况下投一次（会重投）。
+					skip("claim-failed", { error: String(got.code) });
+					return;
+				}
+				// 认领后按认领件本身重验年龄（不是按 rename 前沿用的旧 stat）。
+				let ageMs: number | null = preAgeMs;
+				try {
+					ageMs = now() - fs.statSync(got.target).mtimeMs;
+				} catch {
+					ageMs = preAgeMs;
 				}
 				if (ageMs !== null && ageMs > BOOT_INBOX_STALE_MS) {
-					const stale = claim();
 					staleArchived = true;
 					skip("inbox-stale", {
 						ageMin: Math.round(ageMs / 60_000),
-						consumedPath: stale.ok ? stale.target : null,
-						error: stale.ok ? null : stale.code,
+						consumedPath: got.target,
+						error: null,
 					});
 					// 不 return：`pointers` 是工作面入口，陈旧指令归陈旧指令（A1-F1）
 				} else {
-					const got = claim();
-					if (!got.ok) {
-						if (got.code === "ENOENT") {
-							skip("claimed-by-other", { consumedRoot: bootConsumedRoot(cwd) });
-							return;
-						}
-						// 认领失败（权限/只读 FS）：宁可不投，也不要在没认领的情况下投一次（会重投）。
-						skip("claim-failed", { error: String(got.code) });
-						return;
-					}
 					claimed = got.target;
 				}
 			}

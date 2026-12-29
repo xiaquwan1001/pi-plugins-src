@@ -7,7 +7,8 @@ import test from "node:test";
 
 import { createHost, sleep, waitFor } from "./helper.mjs";
 import { bgDeadlineAt, bgIndexPath, bgRoot, bgTimeoutMs, DEFAULT_BG_TIMEOUT_MS, pruneDeadBgDirs, readJobs, retireLegacyBgJobs, writeJobs } from "../src/store.ts";
-import { createBgUnit } from "../src/index.ts";
+import { bgPollIntervalMs, createBgUnit } from "../src/index.ts";
+import { MAX_TIMEOUT_MS } from "pi-auto-core";
 
 /** 读 pid 的 starttime（与生产侧同一份实现：kit 的 `procStart`）。 */
 function procStartOf(pid) {
@@ -28,6 +29,17 @@ function pidAliveOf(pid) {
 		return false;
 	}
 }
+
+test("bgPollIntervalMs：默认 5s、正常覆盖生效、超 2^31-1 夹到 MAX_TIMEOUT_MS", () => {
+	assert.equal(bgPollIntervalMs({}), 5_000);
+	assert.equal(bgPollIntervalMs({ PI_AUTO_BG_POLL_MS: "20" }), 20);
+	for (const bad of ["", "abc", "0", "-5", "Infinity", "NaN"]) {
+		assert.equal(bgPollIntervalMs({ PI_AUTO_BG_POLL_MS: bad }), 5_000, `坏值 ${JSON.stringify(bad)} 回落默认`);
+	}
+	for (const huge of [String(MAX_TIMEOUT_MS + 1), String(MAX_TIMEOUT_MS * 10), "1e300"]) {
+		assert.equal(bgPollIntervalMs({ PI_AUTO_BG_POLL_MS: huge }), MAX_TIMEOUT_MS, `超上限 ${huge} 夹到 MAX_TIMEOUT_MS`);
+	}
+});
 
 test("auto_bg：起进程、结束带回 rc 与日志路径指针（不内联长日志尾），并从 list 里移除", async () => {
 	const h = createHost({ cwd: "/tmp" });

@@ -2,7 +2,8 @@
  * 进程内投递（pi-auto 家族唯一的「叫醒本会话」出口）。
  *
  * 合并：50ms 窗口内到达的多条合成一次注入（`PI_AUTO_WAKE_MS` 可调，0 = 每个 tick 立即）。
- * `dedupeKey` 相同的队列内只留最新一条；`deliverAs` 取保守口径（任一条 followUp ⇒ 整批 followUp）。
+ * `dedupeKey` 相同的队列内只留一条，但**正文合并保留**（按到达顺序拼接，不丢前一条的 note）；
+ * `deliverAs` 取保守口径（任一条 followUp ⇒ 整批 followUp）。
  */
 import { mergeBatch } from "pi-plugin-kit";
 
@@ -30,6 +31,19 @@ export function mergeWakes(list) {
 	return { text: batch[0]?.text ?? "", deliverAs: batch[0]?.deliverAs ?? "steer" };
 }
 
+/** 同 key 多次入队：保留前一条并追加后一条正文（顺序 = 到达顺序）。 */
+function mergeSameKey(prev, next) {
+	const text = `${prev.text}\n\n${next.text}`;
+	const followUp = prev.deliverAs === "followUp" || next.deliverAs === "followUp";
+	return {
+		...prev,
+		text,
+		deliverAs: followUp ? "followUp" : (prev.deliverAs ?? next.deliverAs),
+		kind: prev.kind ?? next.kind,
+		cwd: prev.cwd ?? next.cwd,
+	};
+}
+
 export function createWaker(send, opts = {}) {
 	const windowMs = opts.coalesceMs ?? coalesceMs();
 	const queue = new Map();
@@ -37,6 +51,9 @@ export function createWaker(send, opts = {}) {
 	let seq = 0;
 
 	const keyOf = (m) => (m.dedupeKey ? `k:${m.dedupeKey}` : `s:${++seq}`);
+	const reportError = (error) => {
+		(opts.onError ?? ((e) => audit({ kind: "wake-failed", error: String(e) })))(error);
+	};
 
 	const flush = () => {
 		if (handle) {
@@ -47,19 +64,37 @@ export function createWaker(send, opts = {}) {
 		const list = [...queue.values()];
 		queue.clear();
 		const { text, deliverAs } = mergeWakes(list);
+		const delivered = () =>
+			audit({
+				kind: "wake-delivered",
+				n: list.length,
+				kinds: list.map((m) => m.kind ?? "null"),
+				deliverAs: deliverAs ?? "steer",
+				cwd: list[0]?.cwd ?? null,
+			});
+		let result;
 		try {
-			send(text, { deliverAs });
+			result = send(text, { deliverAs });
 		} catch (error) {
-			(opts.onError ?? ((e) => audit({ kind: "wake-failed", error: String(e) })))(error);
+			reportError(error);
 			return 0;
 		}
-		audit({
-			kind: "wake-delivered",
-			n: list.length,
-			kinds: list.map((m) => m.kind ?? "null"),
-			deliverAs: deliverAs ?? "steer",
-			cwd: list[0]?.cwd ?? null,
-		});
+		// 宿主返回 thenable（异步投递）：不改变 flush() 的同步签名；结果未知时不计成功，
+		// 只有 resolve 后才写 wake-delivered，rejection 走 onError 且不记成功审计。
+		if (result && typeof result.then === "function") {
+			Promise.resolve(result).then(
+				() => delivered(),
+				(error) => {
+					try {
+						reportError(error);
+					} catch {
+						/* 兜底回调自己抛错也不许变成未处理拒绝 */
+					}
+				},
+			);
+			return 0;
+		}
+		delivered();
 		return list.length;
 	};
 
@@ -74,7 +109,9 @@ export function createWaker(send, opts = {}) {
 	return {
 		wake(message) {
 			if (!message.text?.trim()) return;
-			queue.set(keyOf(message), message);
+			const key = keyOf(message);
+			const prev = queue.get(key);
+			queue.set(key, prev ? mergeSameKey(prev, message) : message);
 			schedule();
 		},
 		flush,

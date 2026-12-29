@@ -17,7 +17,7 @@
  *     严格门槛（`PI_HUB=1` + 显式 `PI_HUB_URL`/`PI_HUB_TOKEN`、不读 `listen.json`、不回退 token 文件）
  *     仍留本文件，只把已校验的两项传进 resolver，不让它有机会回退。
  */
-import { every } from "pi-auto-core";
+import { MAX_TIMEOUT_MS, every } from "pi-auto-core";
 import { hubFetchJson, hubManaged, resolveHubEndpoint } from "pi-hub-client";
 import type { HubFetchLike } from "pi-hub-client";
 
@@ -51,7 +51,7 @@ export function leaseIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
 	if (!raw) return DEFAULT_LEASE_MS;
 	const ms = Number(raw);
 	if (!Number.isFinite(ms) || ms <= 0) return DEFAULT_LEASE_MS;
-	return Math.max(MIN_LEASE_MS, Math.floor(ms));
+	return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_LEASE_MS, Math.floor(ms)));
 }
 
 /**

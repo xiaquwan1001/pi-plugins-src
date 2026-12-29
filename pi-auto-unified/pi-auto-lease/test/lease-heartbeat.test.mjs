@@ -15,6 +15,7 @@ import test from "node:test";
 
 import { createHost, sleep, waitFor } from "./helper.mjs";
 import { removeWaitingEntries, writeWaitingEntry } from "../../pi-auto-core/index.mjs";
+import { MAX_TIMEOUT_MS } from "pi-auto-core";
 import { DEFAULT_LEASE_MS, MIN_LEASE_MS, leaseIntervalMs, leaseUrl, resolveLeaseEndpoint } from "../src/lease.ts";
 
 /** 本地 fake hub：记下每个请求的 method / url / authorization。 */
@@ -74,6 +75,10 @@ test("lease 口径：默认 10s、PI_AUTO_LEASE_MS 覆盖、只认 http(s) 且�
 		}
 		assert.equal(leaseIntervalMs({ PI_AUTO_LEASE_MS: "0.5" }), MIN_LEASE_MS, "显式传 env 也守下限");
 		assert.equal(leaseIntervalMs({ PI_AUTO_LEASE_MS: "1000" }), MIN_LEASE_MS);
+		// 超过 2^31-1 的 interval 会被 Node 钳成 1ms（忙轮询）⇒ 夹到上限
+		for (const huge of [String(MAX_TIMEOUT_MS + 1), String(MAX_TIMEOUT_MS * 10), "1e300"]) {
+			assert.equal(leaseIntervalMs({ PI_AUTO_LEASE_MS: huge }), MAX_TIMEOUT_MS, `超上限 ${huge} 夹到 MAX_TIMEOUT_MS`);
+		}
 
 		assert.equal(resolveLeaseEndpoint({ PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "t" })?.url, "http://127.0.0.1:6768");
 		assert.equal(resolveLeaseEndpoint({ PI_HUB: "1", PI_HUB_URL: "https://hub.local", PI_HUB_TOKEN: "t" })?.url, "https://hub.local");

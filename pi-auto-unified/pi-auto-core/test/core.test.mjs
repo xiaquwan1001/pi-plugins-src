@@ -66,11 +66,72 @@ test("wake 合并：单条原样、多条汇总、dedupeKey 就地替换、clear
   w.wake({ text: "旧", dedupeKey: "timer:/p", cwd: "/p" });
   w.wake({ text: "新", dedupeKey: "timer:/p", cwd: "/p" });
   assert.equal(w.pending().length, 1);
-  assert.equal(w.pending()[0].text, "新");
+  assert.match(w.pending()[0].text, /旧[\s\S]*新/, "同 key 合并保留两段文本（到达顺序）");
   w.wake({ text: "B", cwd: "/q" });
   assert.equal(w.clear("/p"), 1);
   assert.equal(w.pending().length, 1);
   w.dispose();
+});
+
+test("wake 同 key 合并：仍只注入一条消息，但两段文本都保留（顺序确定）", () => {
+  const sent = [];
+  const w = createWaker((text, opts) => sent.push({ text, opts }), { coalesceMs: 0 });
+  w.wake({ text: "第一条：A", dedupeKey: "timer:1", cwd: "/p", kind: "timer" });
+  w.wake({ text: "第二条：B", dedupeKey: "timer:1", cwd: "/p", kind: "timer" });
+  assert.equal(w.pending().length, 1);
+  assert.equal(w.flush(), 1, "只注入一条");
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].text.indexOf("第一条：A") < sent[0].text.indexOf("第二条：B"), "按到达顺序");
+  assert.match(sent[0].text, /第二条：B/);
+  w.dispose();
+});
+
+test("wake 异步宿主返回 rejected Promise：走 onError，不写 wake-delivered，不计成功", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-auto-core-wake-"));
+  const saved = process.env.PI_AUTO_AGENT_STATE;
+  process.env.PI_AUTO_AGENT_STATE = root;
+  try {
+    const errors = [];
+    const w = createWaker(() => Promise.reject(new Error("send failed")), {
+      coalesceMs: 0,
+      onError: (error) => errors.push(String(error)),
+    });
+    w.wake({ text: "发不出去", kind: "timer", cwd: "/p" });
+    assert.equal(w.flush(), 0, "结果未知/失败时不计成功");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(errors.length, 1, "onError 被调用");
+    assert.match(errors[0], /send failed/);
+    const auditFile = join(root, "audit.log");
+    const log = existsSync(auditFile) ? readFileSync(auditFile, "utf8") : "";
+    assert.doesNotMatch(log, /wake-delivered/, "异步 rejection 不得写成功审计");
+    w.dispose();
+  } finally {
+    if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+    else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
+});
+
+test("wake 异步宿主返回 resolved Promise：resolve 后才写 wake-delivered", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-auto-core-wake-ok-"));
+  const saved = process.env.PI_AUTO_AGENT_STATE;
+  process.env.PI_AUTO_AGENT_STATE = root;
+  try {
+    let resolveSend;
+    const w = createWaker(() => new Promise((resolve) => (resolveSend = resolve)), { coalesceMs: 0 });
+    w.wake({ text: "异步投递", kind: "timer", cwd: "/p" });
+    assert.equal(w.flush(), 0, "同步签名不变，但异步结果未定时不计成功");
+    const auditFile = join(root, "audit.log");
+    await new Promise((r) => setTimeout(r, 5));
+    const before = existsSync(auditFile) ? readFileSync(auditFile, "utf8") : "";
+    assert.doesNotMatch(before, /wake-delivered/, "resolve 前不写成功审计");
+    resolveSend();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.match(readFileSync(auditFile, "utf8"), /wake-delivered/, "resolve 后写成功审计");
+    w.dispose();
+  } finally {
+    if (saved === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+    else process.env.PI_AUTO_AGENT_STATE = saved;
+  }
 });
 
 test("coalesceMs / parseAfter：默认窗口与时长解析口径", () => {

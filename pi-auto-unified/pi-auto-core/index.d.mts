@@ -96,7 +96,7 @@ export interface WakeMessage {
 	deliverAs?: DeliverAs;
 }
 
-export type SendUserMessage = (text: string, options: { deliverAs: DeliverAs }) => void;
+export type SendUserMessage = (text: string, options: { deliverAs: DeliverAs }) => unknown;
 
 export interface Waker {
 	wake(message: WakeMessage): void;
@@ -148,6 +148,7 @@ export function cancel(handle: unknown): void;
 export function unref(handle: unknown): void;
 export function guard(fn: () => void): void;
 
+export const MAX_TIMEOUT_MS: number;
 export function parseAfter(raw: string, now?: Date): Date;
 
 export function inheritPolicyFor(reason: string, parentSession?: string | null): InheritPolicy;

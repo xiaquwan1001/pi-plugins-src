@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 import { notifyTag, sessionIdOf } from "pi-plugin-kit";
-import { audit, bgAdoptedAudit, every, parseAfter, pidAlive, planAdoptWaiting, procStartTime, shellQuote } from "pi-auto-core";
+import { MAX_TIMEOUT_MS, audit, bgAdoptedAudit, every, parseAfter, pidAlive, planAdoptWaiting, procStartTime, shellQuote } from "pi-auto-core";
 import type { WakeMessage, WaitScope } from "pi-auto-core";
 import {
 	bgDeadlineAt,
@@ -33,6 +33,16 @@ type BgJob = StoredBgJob;
 
 /** 超时保底：先 SIGTERM 整个进程组，宽限 10s 仍在就 SIGKILL（不宽限会漏掉挡住 TERM 的批）。 */
 const BG_KILL_GRACE_MS = 10_000;
+
+/**
+ * `PI_AUTO_BG_POLL_MS` 的轮询间隔：空/非法/≤0 回落 5s；超过 2^31-1 夹到 `MAX_TIMEOUT_MS`
+ * （Node 会把超上限的 interval 钳成 1ms，变成忙轮询）。
+ */
+export function bgPollIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+	const pollMs = Number(env.PI_AUTO_BG_POLL_MS ?? "");
+	const interval = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 5_000;
+	return Math.min(MAX_TIMEOUT_MS, interval);
+}
 
 /** 唤醒正文只带命令摘要（≤80 字符）：完整命令与日志尾部在日志文件/工具 tail 里可查。 */
 function shortCommand(command: string): string {
@@ -159,8 +169,7 @@ export function createBgUnit(
 		if (!receiving()) return;
 		// 结单留档的（别的会话的终态）不需要再轮询；只有还在跑的才值得挂钟。
 		if (!readJobs().some((job) => !job.settledAt)) return;
-		const pollMs = Number(process.env.PI_AUTO_BG_POLL_MS ?? "");
-		const interval = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 5_000;
+		const interval = bgPollIntervalMs();
 		poller = every(interval, () => {
 			// `off` 之后即使句柄晚一步才撤，也不许把消息投出去（与 timer 的「off 后不 fire」同口径）。
 			if (!receiving()) {
