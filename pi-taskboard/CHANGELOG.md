@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布（taskboard completion notification steer）
+
+- 修复任务完成/失败/阻塞通知使用 `followUp` 排在当前整轮之后，改为 `steer`，使调用方能在目标会话下一个窗口及时收到通知并调用 `last_report`，避免退化为轮询。
+
 ## 0.8.5 — 2026-12-29（任务↔最后汇报联动 report）
 
 - 新增 `src/core/report.mjs`（`reportRefForDispatch` / `taskReportRef` / `reportForTask` / `readTaskReport`）：只保存 worker sessionId 引用，正文由 `pi-last-report/service` 按需读取；CLI 新增 `report <id> [--pick N] [--max-bytes N] [--truncate head|tail] [--strict] [--allow-degraded]`，扩展提供同口径动作。

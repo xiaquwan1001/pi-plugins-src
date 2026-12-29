@@ -10,7 +10,7 @@ function eventsOf(env, id) {
 	return showTask(id, { env }).events;
 }
 
-test("notify: done sends mailbox-send with id/pin/follow-up and records notify.sent", (t) => {
+test("notify: done sends mailbox-send with id/pin/steer and records notify.sent", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	const mb = writeFakeMailbox(g);
@@ -30,7 +30,7 @@ test("notify: done sends mailbox-send with id/pin/follow-up and records notify.s
 	assert.equal(argValue(args, "--session-id"), "sess-abc");
 	assert.equal(argValue(args, "--id"), `taskboard:${id}:1:done:v${done.json.task.version}`);
 	assert.ok(args.includes("--pin"), "must pass --pin");
-	assert.ok(args.includes("--follow-up"), "must pass --follow-up");
+	assert.equal(args.includes("--follow-up"), false, "completion notices must not wait behind the current turn");
 	const text = followUpText(args);
 	assert.ok(text.length > 0 && text.length <= FOLLOW_UP_MAX_CHARS);
 	assert.match(text, new RegExp(`taskboard ${id} done`));

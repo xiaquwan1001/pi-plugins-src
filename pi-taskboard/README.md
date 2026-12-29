@@ -33,7 +33,7 @@
 - **轮回归档**：终态任务按保留策略置 `archived_at`；默认每 board 保留最近 10 条且完成 >3 天才归档；`rotate --keep N` / `--older-than DAYS`；无候选零写盘。
 - **任务指针**：`index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]` 生成标记块（`<!-- BEGIN/END generated:taskboard-pointer -->`），纯 DB 现算、幂等、块外逐字节不动；`config <board> --pointer-file F` 后状态变更在事务提交后自动刷新（旁路失败不影响板状态），自动刷新只更新已存在文件且只限变更 board，不重建已删除文件；显式 `index --write` / `config --pointer-file` 才新建。
 - **指针位置（不写项目 `.pi/`）**：指针数据只存插件运行态：默认全局 `<stateRoot>/POINTER.md`，每 board 迁移位置 `<stateRoot>/pointers/<board>.md`（`stateRoot` = `<agentDir>/state/taskboard`，可由 `PI_TASKBOARD_STATE` 覆盖）。项目原生 `.pi/` 是 pi 配置目录，不再写入/创建；历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时自动迁移到状态根（旧文件存在则只读复制块外文本，不改写/不删除旧文件），显式 `config --pointer-file` 指到项目 `.pi/` 返回 `invalid-pointer-file`。
-- **通知与回调**：终态/blocked 可经 `mailbox-send` 通知 `--notify-session` / `--notify-label`（单次 best-effort 旁路，失败只记 `notify.failed`；无 outbox 重试/pump）；通知出口依赖 `pi-notify-core`（参数拼装/执行/回执/失败词表统一收口）；webhook 契约见 `docs/CALLBACK.md`。
+- **通知与回调**：终态/blocked 可经 `mailbox-send` 通知 `--notify-session` / `--notify-label`（单次 best-effort 旁路，失败只记 `notify.failed`；无 outbox 重试/pump）；session 通知默认以 `steer` 在目标会话下一个窗口送达，不等待当前整轮收尾；通知出口依赖 `pi-notify-core`（参数拼装/执行/回执/失败词表统一收口）；webhook 契约见 `docs/CALLBACK.md`。
 
 ## CLI 速查
 

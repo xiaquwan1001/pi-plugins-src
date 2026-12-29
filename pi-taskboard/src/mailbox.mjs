@@ -101,7 +101,8 @@ export function sendNotificationMessage({ env, id, targetKind, targetValue, text
 		from: NOTIFY_FROM,
 		text,
 		target: isSession ? { sessionId: targetValue } : { label: targetValue },
-		deliverAs: "followUp",
+		// 终态/阻塞是时效性通知：在目标会话的下一个窗口插入，不能等整轮收尾后再排队。
+		deliverAs: "steer",
 		policy: { queueIfOffline: isSession, pin: true },
 	};
 	const r = dispatchMailboxNotification(event, {
@@ -134,7 +135,7 @@ export function sendNotificationMessage({ env, id, targetKind, targetValue, text
 }
 
 /**
- * 终态/blocked 可丢旁路通知：`mailbox-send --session-id|--to <target> --id <id> --pin --follow-up <≤200字>`。
+ * 终态/blocked 可丢旁路通知：`mailbox-send --session-id|--to <target> --id <id> --pin`，默认以 `steer` 在目标会话的下一个窗口投递（≤200字）。
  * 失败时调用方写持久 outbox（C1），后续由事务写入路径重试，不影响板状态。
  */
 export function sendTaskNotification({ env, taskId, attempt, event, version, summary, session, label, runFn, timeoutMs }) {
