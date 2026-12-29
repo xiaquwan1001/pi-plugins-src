@@ -4,7 +4,7 @@
 
 ## 0.3.52 — Auto 模型策略
 
-- `pi-astra-guard` 改为仅兼容的退役项；推荐安装 Auto 获取模型策略、命令和技能。同步 Auto 的会话解析库依赖。
+- 模型策略（含命令和技能）随 Auto 提供。同步 Auto 的会话解析库依赖。
 
 ## 0.3.51 — 2026-12-28（peer 查询目录更新）
 
@@ -18,9 +18,9 @@
 - 仓内对拍门（`scripts/check-catalog.mjs`）新增 registry 退役状态与 catalog tier 的一致性检查，以及 `loadsAs` 的 cli/skill 标签与清单 bin/pi.skills 对拍；README/SKILL 同步分层口径，移除写死数量。
 - 新增退役/依赖清单/`--all` 作用域/CLI 用例；用例 23 → 27。
 
-## 0.3.49 — 2026-12-28（catalog 收录 pi-astra-guard + context-meter requires pi-session-jsonl）
+## 0.3.49 — 2026-12-28（context-meter requires pi-session-jsonl）
 
-- `catalog.json` 收录 `pi-astra-guard`（plugin/core/extension+skill，requires `pi-session-inject`/`pi-session-jsonl`），`context-meter` 的 requires 补 `pi-session-jsonl`；无 CLI/库行为变化。
+- `context-meter` 的 requires 补 `pi-session-jsonl`；无 CLI/库行为变化。
 
 ## 0.3.48 — 2026-12-28（catalog 收录 pi-presence-contract / pi-session-jsonl + 内部依赖改宽松范围）
 

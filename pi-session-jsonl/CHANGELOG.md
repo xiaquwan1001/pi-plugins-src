@@ -6,7 +6,7 @@
 
 ## 0.1.1 — 2026-12-28
 
-- 新增 `countSessionTurns(entries)`：只读统计用户轮次/助手轮次/有效助手轮次/工具调用数/出现过的模型（纯原语，不含政策阈值）；供 context-meter 轮次统计与 pi-astra-guard 使用。
+- 新增 `countSessionTurns(entries)`：只读统计用户轮次/助手轮次/有效助手轮次/工具调用数/出现过的模型（纯原语，不含政策阈值）；供 context-meter 轮次统计与 pi-auto 模型策略使用。
 
 ## 0.1.0 — 2026-12-27
 
