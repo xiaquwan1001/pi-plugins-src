@@ -55,7 +55,7 @@ export default function (pi: ExtensionAPI) {
 				args: {
 					type: "array",
 					items: { type: "string" },
-					description: "Optional argv arguments passed before the command",
+					description: "Optional argv arguments passed to the command",
 				},
 				reason: { type: "string", description: "Short reason shown in the confirm dialog" },
 			},
@@ -72,7 +72,7 @@ export default function (pi: ExtensionAPI) {
 				const out = await runSudo({
 					ui: ctx?.ui,
 					// 能力只认宿主显式声明；拿不到就在核心 fail-closed（不弹密码框）。
-					uiCapabilities: ctx?.uiCapabilities ?? ctx?.capabilities ?? ctx?.ui?.capabilities,
+					uiCapabilities: ctx?.uiCapabilities ?? ctx?.capabilities,
 					command,
 					args,
 					reason,

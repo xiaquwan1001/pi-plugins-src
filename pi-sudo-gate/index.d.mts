@@ -11,6 +11,7 @@ export declare class SudoGateError extends Error {
 }
 
 export interface UiLike {
+	capabilities?: unknown;
 	confirm?: (title: string, message: string, opts?: Record<string, unknown>) => Promise<boolean>;
 	input?: (title: string, placeholder?: string, opts?: Record<string, unknown>) => Promise<string | undefined>;
 }
@@ -50,6 +51,7 @@ export declare function assertSecureTransport(opts?: TransportOpts): { allowed: 
 export declare function approveSudo(input: {
 	ui?: UiLike;
 	command: string;
+	args?: string[];
 	reason?: string;
 	timeoutMs?: number;
 	confirmTimeoutMs?: number;

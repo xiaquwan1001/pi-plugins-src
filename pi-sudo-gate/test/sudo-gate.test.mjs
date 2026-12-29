@@ -63,6 +63,7 @@ test("允许：confirm→input 两步成功后执行；密码只进 stdin 不进
 	assert.deepEqual(res.steps, ["confirm", "input"]);
 	assert.equal(ui.calls.length, 2);
 	assert.equal(ui.calls[0].method, "confirm");
+	assert.ok(ui.calls[0].message.includes(JSON.stringify(["whoami", "--version"])));
 	assert.equal(ui.calls[1].method, "input");
 	assert.equal(ui.calls[1].opts.masked, true, "宿主确认能力后透传 masked 标记");
 	assert.equal(ui.calls[1].opts.sensitive, true, "宿主确认能力后透传 sensitive 标记");
@@ -360,6 +361,15 @@ test("A3 无能力确认：宿主未声明 masked+sensitive 时不弹 UI、不�
 		assert.equal(ui.calls.length, 0, `无能力确认时连 confirm/input 都不弹：${JSON.stringify(bad)}`);
 		assert.equal(executed, 0);
 	}
+});
+
+test("确认期间撤销敏感输入能力，不使用旧快照弹出密码框", async () => {
+	const ui = fakeUi({ confirm: () => { ui.capabilities = {}; return true; } });
+	await assert.rejects(
+		approveSudo({ ui, uiCapabilities: ui.capabilities, command: "id", transport: { local: true } }),
+		err => err.code === "sensitive_input_unsupported",
+	);
+	assert.deepEqual(ui.calls.map(c => c.method), ["confirm"]);
 });
 
 test("A3 能力确认：显式 extensionUI.input 声明支持时 masked/sensitive 贯穿投影", async () => {

@@ -132,17 +132,24 @@ export function resolveUiInputCapabilities(source) {
 }
 
 /**
- * 从调用参数 / UI 对象收集能力声明来源：显式 `uiCapabilities` 优先，其次 `ui.capabilities` / `capabilities`。
- * 任一来源确认两者即支持；都没有 ⇒ 不支持（调用方据此在取密码前 fail-closed）。
+ * 优先读当前 UI 的实时能力。仅未提供该接口时才采用调用方的显式声明，
+ * 防止确认过程中客户端撤销能力，旧快照仍让密码框出现。
  * @param {{uiCapabilities?:unknown, capabilities?:unknown, ui?:any}} input
  */
 export function resolveSensitiveInputCapability(input = {}) {
-	const sources = [input?.uiCapabilities, input?.capabilities, input?.ui?.capabilities];
-	for (const source of sources) {
-		const verdict = resolveUiInputCapabilities(source);
-		if (verdict.supported) return verdict;
+	const ui = input?.ui;
+	const source = ui && "capabilities" in ui ? ui.capabilities : input?.uiCapabilities ?? input?.capabilities;
+	return resolveUiInputCapabilities(source);
+}
+
+function assertSensitiveInput(input) {
+	if (!resolveSensitiveInputCapability(input).supported) {
+		throw new SudoGateError(
+			"sensitive_input_unsupported",
+			"宿主未确认支持 masked/sensitive 输入投影，拒绝收集 sudo 密码（fail-closed）",
+			403,
+		);
 	}
-	return { supported: false, masked: false, sensitive: false };
 }
 
 /**
@@ -207,8 +214,9 @@ function withTimeout(promise, timeoutMs, code, label, controller) {
  * 两步审批：确认 → 取密码。任何一步拒绝/取消/超时都抛错（fail-closed，不返回密码）。
  * 返回值里的 `password` 只活在该对象内存中；本函数不写日志/磁盘/审计。
  * @param {{
- *   ui?: {confirm?:Function, input?:Function},
+ *   ui?: {confirm?:Function, input?:Function, capabilities?:unknown},
  *   command: string,
+ *   args?: string[],
  *   reason?: string,
  *   timeoutMs?: number,
  *   confirmTimeoutMs?: number,
@@ -229,14 +237,7 @@ export async function approveSudo(input) {
 	if (!command.trim()) throw new SudoGateError("invalid_command", "sudo 命令不能为空", 400);
 	// 敏感输入能力确认：宿主没有显式声明同时在 input 上保留 masked 与 sensitive 时，
 	// 绝不弹密码框（老宿主会忽略未知字段并按明文收集）。失败在任何 UI 之前。
-	const sensitiveCap = resolveSensitiveInputCapability(opts);
-	if (!sensitiveCap.supported) {
-		throw new SudoGateError(
-			"sensitive_input_unsupported",
-			"宿主未确认支持 masked/sensitive 输入投影，拒绝收集 sudo 密码（fail-closed）",
-			403,
-		);
-	}
+	assertSensitiveInput(opts);
 	const reason = typeof opts.reason === "string" ? opts.reason : "";
 	const confirmTimeout = Number.isFinite(opts.confirmTimeoutMs)
 		? opts.confirmTimeoutMs
@@ -251,7 +252,8 @@ export async function approveSudo(input) {
 
 	const step1Controller = new AbortController();
 	const confirmTitle = "确认执行 sudo 命令";
-	const confirmMessage = `将要以 sudo 执行：\n${command}${reason ? `\n理由：${reason}` : ""}\n\n确认后才进入密码输入；拒绝或超时不会执行。`;
+	const argv = [command, ...(Array.isArray(opts.args) ? opts.args.map(String) : [])];
+	const confirmMessage = `将要以 sudo 执行（argv）：\n${JSON.stringify(argv)}${reason ? `\n理由：${reason}` : ""}\n\n确认后才进入密码输入；拒绝或超时不会执行。`;
 	let confirmed;
 	try {
 		confirmed = await withTimeout(
@@ -273,6 +275,7 @@ export async function approveSudo(input) {
 		throw new SudoGateError("denied", "用户拒绝或取消了 sudo 审批（未执行）", 403);
 	}
 
+	assertSensitiveInput(opts);
 	const step2Controller = new AbortController();
 	const inputTitle = `输入 sudo 密码（${command.length > 80 ? `${command.slice(0, 80)}…` : command}）`;
 	const placeholder = "密码只用于本次执行，不写日志/事件/磁盘";
@@ -312,7 +315,7 @@ export async function defaultExecSudo(input) {
 	const { spawn } = await import("node:child_process");
 	const spawnImpl = input.spawnImpl ?? spawn;
 	const timeoutMs = Number.isFinite(input.timeoutMs) ? input.timeoutMs : DEFAULT_COMMAND_TIMEOUT_MS;
-	const args = ["-S", input.command, ...(Array.isArray(input.args) ? input.args : [])];
+	const args = ["-S", "--", input.command, ...(Array.isArray(input.args) ? input.args : [])];
 	return await new Promise((resolve, reject) => {
 		let child;
 		try {
@@ -393,9 +396,9 @@ export async function defaultExecSudo(input) {
  */
 export async function runSudo(input) {
 	const opts = input ?? {};
-	const approval = await approveSudo(opts);
+	const args = Array.isArray(opts.args) ? opts.args.map(String) : [];
+	const approval = await approveSudo({ ...opts, args });
 	const command = approval.command;
-	const args = Array.isArray(opts.args) ? opts.args.map((a) => String(a)) : [];
 	const password = approval.password;
 	if (!password) throw new SudoGateError("password_cancelled", "密码为空（未执行）", 403);
 	const timeoutMs = Number.isFinite(opts.execTimeoutMs)
