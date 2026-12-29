@@ -117,14 +117,14 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 			lastAssistant = m;
 			const previous = { id: m.model, provider: m.provider };
 			if (!historical && matchesModel(previous, config)) historical = previous;
-			for (const call of callsOf(m)) dispatch(call.name, call.arguments ?? call.input);
+			if (config.blockDuplicateDispatch) for (const call of callsOf(m)) dispatch(call.name, call.arguments ?? call.input);
 		} else if (m?.role === "toolResult") {
 			results++;
 			readChildResult(runs, m.toolName, m.details, m.toolCallId, m.isError);
 			const calls = m.nestedCalls?.calls;
 			if (Array.isArray(calls)) {
 				nested += calls.length;
-				for (const call of calls) if (call) dispatch(call.name, call.arguments);
+				if (config.blockDuplicateDispatch) for (const call of calls) if (call) dispatch(call.name, call.arguments);
 			}
 		}
 	}

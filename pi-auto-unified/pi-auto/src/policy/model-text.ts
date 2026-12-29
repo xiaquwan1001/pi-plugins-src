@@ -100,7 +100,7 @@ export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, met
         ? "- 收到交接提醒即收尾。仅在授权工作未完成且预算允许时单独调用 session_handoff。"
         : "- 到线按提醒回复五节内容并停止，不另写 HANDOFF.md。",
     "- 保护凭据和私有代码。",
-    ...(!child && !submitted ? ["- 子任务守卫回执或命中未确认时设预算与检查点；在途等待，完成验收，失败先核查，不重派。"] : []),
+    ...(!child && !submitted ? ["- 子任务设预算与检查点；在途等待，完成验收，失败先核查，不重派。"] : []),
     ...(meter ? ["- 本地用量查 context_usage。"] : []),
     `- 上游要求（按需）：${policyDoc}`,
   ].join("\n");

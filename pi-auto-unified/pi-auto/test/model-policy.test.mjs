@@ -29,6 +29,7 @@ const manyTurns = (assistantCount, { userCount = 2, toolsEach = 0 } = {}) => [
   ...Array.from({ length: assistantCount }, () => assistantMsg({ tools: toolsEach })),
 ];
 
+// Exercise the opt-in compatibility path here. Main entry & SDK tests cover the defaults.
 function createHost(opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pi-astra-guard-"));
   const regs = { events: {}, commands: {} };
@@ -96,7 +97,14 @@ function createHost(opts = {}) {
       return { tokens: state.tokens, contextWindow: state.contextWindow, percent };
     },
   };
-  extension(api, { config: { redactSecrets: false, ...opts.config }, loadSecrets: () => opts.markers ?? [], register: opts.register, childPackage: "" });
+  const previous = process.env.PI_AUTO_MODEL_GUARDS;
+  try {
+    process.env.PI_AUTO_MODEL_GUARDS = "1";
+    extension(api, { config: { redactSecrets: false, ...opts.config }, loadSecrets: () => opts.markers ?? [], register: opts.register, childPackage: "" });
+  } finally {
+    if (previous === undefined) delete process.env.PI_AUTO_MODEL_GUARDS;
+    else process.env.PI_AUTO_MODEL_GUARDS = previous;
+  }
   const emit = async (event, payload = {}) => {
     const out = [];
     const before = calls.steers.length;
@@ -1082,7 +1090,7 @@ test("普通分支只预览不确认或取消，切回旧分支显示完成和�
   assert.match(h.calls.notify.at(-1).message, /completed.*重复派发/);
 });
 
-test("只有安全完整调用边界可恢复；拒绝摘要、保留旧分支，不重放、不跨请求继承错误", async (t) => {
+test("显式开启守卫后也不拦纯导航：拒绝风险摘要、保留旧分支，不重放、不跨请求继承错误", async (t) => {
   const u = { ...userMsg("work"), id: "first" };
   const a = { ...assistantMsg({ tools: 2 }), id: "batch" };
   const result = id => ({ type: "message", id, message: { role: "toolResult", toolCallId: id, content: [text("safe")] } });
@@ -1099,11 +1107,15 @@ test("只有安全完整调用边界可恢复；拒绝摘要、保留旧分支�
   assert.ok((await status(h)).includes("blocked"));
   assert.ok(!JSON.stringify(h.calls).includes(marker));
   const nav = (targetId, userWantsSummary = false) => one(h, "session_before_tree", { preparation: { targetId, userWantsSummary } });
-  assert.ok((await nav("tc0"))?.cancel && (await nav("tc1", true))?.cancel && !await nav("tc1"));
-  h.ctx.ui.confirm = async () => false;
-  assert.ok((await nav("tc1"))?.cancel);
-  h.ctx.hasUI = false;
-  assert.ok((await nav("tc1"))?.cancel && (await nav("missing"))?.cancel);
+  assert.deepEqual(await nav("tc1", true), { cancel: true });
+  const confirm = t.mock.fn(async () => false);
+  h.ctx.ui.confirm = confirm;
+  for (const hasUI of [true, false]) {
+    h.ctx.hasUI = hasUI;
+    for (const id of ["tc0", "tc1", "missing"]) assert.equal(await nav(id), undefined);
+    assert.equal(await one(h, "session_before_fork", { entryId: "first", position: "before" }), undefined);
+  }
+  assert.equal(confirm.mock.callCount(), 0);
   h.setEntries(clean);
   await h.emit("session_tree");
   assert.ok(!await one(h, "input", { text: "continue" }));

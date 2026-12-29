@@ -37,6 +37,55 @@ function receive(h, branch, type) {
 
 const drafts = results => results.filter(Boolean).flatMap(r => r.entries ?? []).map(e => e.customType);
 
+test("default: resume, tree, fork, inputs and tools stay open after a rejected request or aborted batch", async t => {
+  for (const mode of ["rpc", "tui", "print"]) {
+    const { h, branch } = await setup(t, { mode });
+    const input = { code: ["const token", "fixture.nextToken()"].join("=") };
+    const call = { type: "toolCall", name: "codemode", id: "batch", arguments: input };
+    const history = { role: "assistant", model: model.id, stopReason: "toolUse", content: [call] };
+    const result = { role: "toolResult", toolName: call.name, toolCallId: call.id, content: [], nestedCalls: { calls: [call] } };
+    const aborted = { role: "assistant", model: model.id, stopReason: "aborted", content: [] };
+    const messages = [history, aborted]; // missing result on the selected path
+    branch.push(...messages.map((message, id) => ({ type: "message", id: "old" + id, message })));
+    const abort = t.mock.fn(), confirm = t.mock.fn(async () => false);
+    h.ctx.abort = abort;
+    h.ctx.ui.confirm = confirm;
+    h.ctx.hasUI = mode === "tui";
+    await h.boot({ reason: "resume" });
+    const pass = async (name, data) => assert.ok((await h.emit(name, data)).every(r => r === undefined), name);
+    await pass("context", { messages });
+    await pass("context_with_system", { messages });
+    const [copy] = await h.emit("context_with_system", { messages: [...messages, result] });
+    const { nestedCalls, ...visible } = result;
+    assert.deepEqual(copy.messages, [...messages, visible]);
+    assert.equal(nestedCalls.calls.length, 1);
+    await pass("before_provider_request", { payload: { messages } });
+    await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk" } });
+    const message = { ...aborted, stopReason: "error", errorMessage: "synthetic error" };
+    await pass("message_end", { message });
+    branch.push({ type: "message", id: "failed", message });
+    await h.emit("turn_end", { message, outcome: "error" });
+    await h.settled();
+    assert.deepEqual(h.sent, []);
+    for (const source of ["interactive", "rpc", "extension"]) await pass("input", { source, text: input.code });
+    await pass("session_before_tree", { preparation: { targetId: "old0", userWantsSummary: true } });
+    await pass("session_before_fork", { entryId: "old0", position: "at" });
+    await pass("session_before_compact", { branchEntries: branch });
+    await pass("tool_call", { toolName: call.name, toolCallId: call.id, input });
+    await pass("tool_call", { toolName: "subagent_resume", input, parentToolCallId: call.id });
+    await pass("tool_result", { ...result, details: input });
+    branch.splice(-2);
+    await h.emit("session_tree", { newLeafId: "old0" });
+    await pass("input", { source: "rpc", text: "continue" });
+    await pass("before_provider_request", { payload: { messages: [history] } });
+    assert.equal(abort.mock.callCount(), 0);
+    assert.equal(confirm.mock.callCount(), 0);
+    await h.commands["astra-guard"].handler("", h.ctx);
+    assert.match(h.notifies.at(-1).text, /本地守卫已关闭/);
+    assert.doesNotMatch(h.notifies.at(-1).text, /状态 · blocked/);
+  }
+});
+
 test("matched model owns settle: no blind loop, progress required, other proposals preserved", async t => {
   const { h, branch } = await setup(t);
   assert.deepEqual(drafts(await h.settle()), []);
@@ -81,7 +130,7 @@ test("physical target behind a virtual model cannot fall through to generic loop
   await h.emit("turn_start");
   await h.emit("before_provider_request", { payload: { model: model.id } });
   const media = { toolName: "read", content: [{ type: "image", data: "" }] };
-  assert.equal((await h.emit("tool_result", media))[0].content[0].type, "text");
+  assert.deepEqual(await h.emit("tool_result", media), [undefined]);
   await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk" } });
   const message = { role: "assistant", model: "other", stopReason: "error", errorMessage: "502 gateway fixture-only-marker" };
   await h.emit("message_end", { message });
@@ -208,15 +257,19 @@ test("model warning wins over percentage handoff once; at hard cap neither fallb
   assert.deepEqual(h.sent, []);
 });
 
-test("child entry keeps safety hooks without Auto tools, commands or state driver", () => {
+test("child entry keeps accounting without guard gates, Auto tools or state driver", async t => {
   const prev = process.env.PI_SUBAGENT_CHILD;
   process.env.PI_SUBAGENT_CHILD = "1";
   try {
-    const events = [], commands = [];
-    registerAuto({ on: name => events.push(name), registerCommand: name => commands.push(name), registerTool: () => assert.fail() });
+    const events = new Map(), commands = [];
+    const emit = t.mock.fn();
+    registerAuto({ events: { emit }, on: (name, handler) => events.set(name, handler), registerCommand: name => commands.push(name), registerTool: () => assert.fail() });
     assert.deepEqual(commands, ["astra-guard"]);
-    assert.ok(events.includes("before_provider_request") && events.includes("tool_call"));
-    assert.ok(!events.includes("tool_execution_start"));
+    for (const name of ["tool_call", "tool_execution_start", "session_before_tree", "session_before_fork", "session_before_compact", "context"]) assert.ok(!events.has(name));
+    const ctx = { model, mode: "print", sessionManager: { getSessionId: () => "child", getBranch: () => [] } };
+    await events.get("session_start")({}, ctx);
+    await events.get("before_provider_request")({ payload: { model: model.id } }, ctx);
+    assert.ok(!emit.mock.calls.some(c => c.arguments[0] === "subagent:acknowledge-extension"));
   } finally {
     if (prev === undefined) delete process.env.PI_SUBAGENT_CHILD;
     else process.env.PI_SUBAGENT_CHILD = prev;

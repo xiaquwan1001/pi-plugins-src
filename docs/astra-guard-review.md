@@ -1,6 +1,8 @@
 # Astra guard 侵入面审查（2026-12-29）
 
-**8.1.6 更新**：[现行策略](../pi-auto-unified/pi-auto/src/units/session/model-policy.ts)已取消本地流程硬拦。交接、任务状态、混批和重复派发只提示，普通树/分叉不再弹确认，普通压缩不取消，切出模型不强制切回。提交仍抑制原路径自动续轮，不阻断新输入的工具。风险摘要和恢复确认、敏感内容、实际请求终止、必载注册仍有保护。工具提交、审计换手和子任务授权是三种不同的证据，详见[旧父续聊和核查](../pi-auto-unified/pi-auto/docs/model-policy.md#交接后在哪个会话继续)。SDK 四种装载组合均覆盖提交后原会话 RPC 与重载，未实际派发或唤醒旧父。
+**当前行为**：[本地守卫默认关闭](../pi-auto-unified/pi-auto/docs/model-policy.md#可选的本地守卫)，不再因历史命中而取消请求、吞新输入或拒绝回退。即使显式启用守卫，无摘要导航仍由宿主处理。以下审查记录为历史行为。
+
+**8.1.6 更新**：[策略入口](../pi-auto-unified/pi-auto/src/units/session/model-policy.ts)已取消本地流程硬拦。交接、任务状态、混批和重复派发只提示，普通树/分叉不再弹确认，普通压缩不取消，切出模型不强制切回。提交仍抑制原路径自动续轮，不阻断新输入的工具。风险摘要和恢复确认、敏感内容、实际请求终止、必载注册仍有保护。工具提交、审计换手和子任务授权是三种不同的证据，详见[旧父续聊和核查](../pi-auto-unified/pi-auto/docs/model-policy.md#交接后在哪个会话继续)。SDK 四种装载组合均覆盖提交后原会话 RPC 与重载，未实际派发或唤醒旧父。
 
 下文保留 **8.1.5 及以前** 的对照结果。审查对象是 [独立版 0.4.0](https://github.com/xiaquwan1001/pi-plugins-src/blob/deb676c7/pi-astra-guard/extensions/pi-astra-guard.ts)（下称旧版）和 [Auto 8.1.4 的策略入口](https://github.com/xiaquwan1001/pi-plugins-src/blob/dd9a8b04/pi-auto-unified/pi-auto/src/units/session/model-policy.ts)（下称 Auto，8.1.5 只换首轮文案）。独立包在 `d0506390` 并入 Auto，`db72ae28` 删除。旧版与 Auto 都不只是底栏插件。默认受控模型见[内置配置](../pi-auto-unified/pi-auto/resources/model-policy.json)。以下是代码审查和离线钩子复现，不是对网关限制、计费或泄漏的判定。
 

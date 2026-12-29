@@ -6,7 +6,7 @@
 idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `auto_timer` / `auto_bg` / `session_handoff`）。
 叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。受控模型在手动会话也执行安全检查，不走通用 loop、百分比交接和错误轻推。**请求预算由网关判定**：本地轮次和上下文估算只用于提醒、限制自动续轮，不拦截 Hub / TUI 消息、工具或请求。8.1.6 起交接状态、重复派发、普通分支预览、压缩和切模型只提示，不锁工具或强制切回。`/astra-guard` 查看状态。[旧父续聊、核对换手与子任务授权](docs/model-policy.md#交接后在哪个会话继续)。独立的 `pi-astra-guard` 包已删除、不再发布：旧配置请从 packages 移除它（策略与 `/astra-guard` 命令都在 Auto 里）。
+**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。**Auto 的本地守卫默认全部关闭**，不拦输入、工具、请求、回退、分叉和压缩，不检查或隔离凭据与媒体。保留计数、交接提醒和有界续做，不叠加通用 loop、百分比交接和错误轻推。`/astra-guard` 可看当前开关与分支状态。已有会话升级后先 `/reload`，再在原会话续聊。独立包 `pi-astra-guard` 已退役，旧配置请从 packages 移除。
 
 **开机自启不依赖 Hub。** [下载独立启动器与配置示例](https://github.com/xiaquwan1001/pi-plugins-src/releases/tag/pi-auto-unattended%408.0.1)，由 systemd 用户服务按目录拉起 Pi TUI。
 启动器单独安装；只安装插件不会启用服务或改变手开会话的默认值。
@@ -226,6 +226,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
+| `PI_AUTO_MODEL_GUARDS` | 关 | 仅 `1` 开启[本地守卫](docs/model-policy.md#可选的本地守卫)，与模型计数和交接提醒分开。关闭时不加载本机凭据做匹配，出站保护由实际网关负责。 |
 | `PI_AUTO_MODEL_POLICY` | [内置 JSON](resources/model-policy.json) | 可信 JSON 覆盖文件的绝对路径，重载生效；[字段、兼容变量与子代理注册](docs/model-policy.md) |
 | `PI_AUTO_DEFAULT_ON` | `0`（默认关） | 新会话默认开关；显式 `1`/`on`/`true`/`yes` 才默认开（或用 `/auto on` 打开）；开关管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场 |
 | `PI_AUTO_LOOP` | `off`（默认关） | 未受控模型的通用 loop 开关：默认关；显式 `on`/`1`/`true`/`yes` 才开启续轮（其余值关闭，回落原 settle 路径）；只在 `keepAlive` + `completed` + 无等待件 + 未到交接线时生效（在 `agent_before_settle` 边界追加 `custom_message` 续轮草稿并 `continue:true`，非 nudge/wake） |

@@ -14,15 +14,13 @@ import { resolveConfig } from "./model-resource.ts";
 
 const recovery = "停止重放、摘要和重派。先确认子任务停稳、无其他写者并核查外部副作用。经授权在原会话保留旧分支，回退至最近安全且整组调用/结果成对的边界；复核新分支后仅由父会话显式 resume 并跟踪新 run，不重做已完成项。边界不明则人工安全交接；确认暴露先撤销或更换凭据。";
 const displayName = "pi-auto";
-// Only safety decisions block subsequent requests. Gateway limits end this attempt, not the branch.
-const stops = new Set<Cause>(["credential_risk", "unsupported_modality", "content_refusal"]);
-function guidance(cause: Cause) {
+function guidance(cause: Cause, guards: boolean) {
 	if (cause === "request_cancelled") return "尊重取消，不重试。";
 	if (cause === "conversation_limit") return "已达会话轮次限额，请开新会话继续。先核对已完成工作和外部副作用，不重放。";
 	if (cause === "context_limit") {
 		return "提供方返回限额，本轮不自动续做或重放。请整理上下文或换新会话；后续请求由网关判定。";
 	}
-	return recovery;
+	return guards ? recovery : "本轮已停止，未自动重试。请核对结果和外部副作用。";
 }
 function notify(ctx: ExtensionContext, text: string, kind: "info" | "warning" = "warning") {
 	try { ctx.ui?.notify?.(displayName + " " + text, kind); } catch { /* no UI */ }
@@ -106,6 +104,11 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	const config = { ...resolveConfig(process.env, () => { invalid = true; }), ...options.config };
 	if (invalid) pi.on("session_start", (_event, ctx) => notify(ctx, "模型策略资源无效，已使用内置配置。"));
 	if (!config.enabled) return;
+	// Admission is opt-in and separate from turn accounting, reminders and settlement.
+	// Neither model selection nor an old policy file should silently re-enable it.
+	const guards = process.env.PI_AUTO_MODEL_GUARDS === "1";
+	if (!guards) config.blockDuplicateDispatch = false;
+	const stops = new Set<Cause>(guards ? ["credential_risk", "unsupported_modality", "content_refusal"] : []);
 	let secrets: string[] | undefined;
 	let registration: { dispose(): void } | undefined;
 	let registrationFailed = false, requestMatched = false;
@@ -222,7 +225,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	function stop(ctx: ExtensionContext, reason: Verdict, source: string, abort = false) {
 		if (current.terminal?.classification !== reason.classification && (!current.terminal || !stops.has(current.terminal.classification))) {
 			current.terminal = reason;
-			notify(ctx, source + " · " + reason.classification + "。" + guidance(reason.classification));
+			notify(ctx, source + " · " + reason.classification + "。" + guidance(reason.classification, guards));
 		}
 		if (abort) ctx.abort?.(); // best effort, NOT a transport cancellation contract
 	}
@@ -260,9 +263,9 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		sessionId = ctx.sessionManager.getSessionId?.();
 		memory.clear();
 		left.clear();
-		pi.events?.emit("subagent:acknowledge-extension", { id: EXTENSION });
+		if (guards) pi.events?.emit("subagent:acknowledge-extension", { id: EXTENSION });
 		const dir = options.childPackage ?? process.env.PI_AUTO_SUBAGENTS_DIR ?? process.env.PI_ASTRA_GUARD_SUBAGENTS_DIR;
-		if ((dir || options.register) && !reportOnly(ctx)) {
+		if (guards && (dir || options.register) && !reportOnly(ctx)) {
 			try { registration = await registerChildren(ctx.sessionManager.getSessionId(), dir ?? "", options.register); }
 			catch {
 				registrationFailed = true;
@@ -284,18 +287,20 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 
 	pi.on("input", (event, ctx) => {
 		if (!controlled(ctx.model)) return;
-		const s = snapshot(ctx);
-		const result = inspect({ text: event.text, images: event.images }, ctx.model);
-		const rejected = result.decision.category;
-		if (s.blocked || rejected) {
-			notify(ctx, s.blocked ? recovery : "输入 · " + rejected + "，已留在本地。请修改后手动提交，附件不恢复。");
-			if (ctx.mode === "tui" && ctx.hasUI && event.source === "interactive" && !event.streamingBehavior) {
-				const text = (result.value as any)?.text;
-				if (typeof text === "string" && !ctx.ui.getEditorText?.()) ctx.ui.setEditorText?.(text);
+		if (guards) {
+			const s = snapshot(ctx);
+			const result = inspect({ text: event.text, images: event.images }, ctx.model);
+			const rejected = result.decision.category;
+			if (s.blocked || rejected) {
+				notify(ctx, s.blocked ? recovery : "输入 · " + rejected + "，已留在本地。请修改后手动提交，附件不恢复。");
+				if (ctx.mode === "tui" && ctx.hasUI && event.source === "interactive" && !event.streamingBehavior) {
+					const text = (result.value as any)?.text;
+					if (typeof text === "string" && !ctx.ui.getEditorText?.()) ctx.ui.setEditorText?.(text);
+				}
+				return { action: "handled" as const };
 			}
-			return { action: "handled" as const };
+			review(ctx, result.decision.action);
 		}
-		review(ctx, result.decision.action);
 		pendingSources.push(event.source);
 		// 只有会启动新一轮的输入才有 before_agent_start；流式插话/后续消息不预先置位。
 		if (!injectingSteer && event.streamingBehavior === undefined) armedSteer = true;
@@ -327,7 +332,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		catch { /* 过期 ctx 或宿主拒收不得拦住本轮 */ }
 		finally { injectingSteer = false; }
 	});
-	pi.on("session_before_compact", (event, ctx) => {
+	if (guards) pi.on("session_before_compact", (event, ctx) => {
 		const s = snapshot(ctx);
 		if (s.blocked || (s.a.active && risky(event.branchEntries ?? ctx.sessionManager.getBranch(), ctx, event.customInstructions))) {
 			notify(ctx, "涉及风险摘要，已取消压缩；请核查安全边界。");
@@ -335,7 +340,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		}
 		if (s.a.active && config.blockCompaction) notify(ctx, "受控会话不建议压缩，请核对上游限制，优先整理交接。");
 	});
-	pi.on("model_select", (event, ctx) => {
+	if (guards) pi.on("model_select", (event, ctx) => {
 		if (config.blockModelSwitch && controlled(event.previousModel) && !controlled(event.model)) {
 			notify(ctx, "已切到非受控模型，请核对模型要求和保护范围；本插件不会自动切回。");
 		}
@@ -345,14 +350,16 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	// must reach the gateway intact if the transport ignores abort; never silently drop it.
 	const inspectContext = (event: { type: "context" | "context_with_system"; messages: any[] }, ctx: ExtensionContext) => {
 		if (!controlled(ctx.model)) return;
-		if (snapshot(ctx).blocked) ctx.abort?.();
 		const projected = event.messages.map(requestMessage);
+		// Even without guards, nested call audit records belong only to local history.
+		const stripAudit = event.type === "context_with_system" && projected.some((m, i) => m !== event.messages[i]);
+		if (!guards) return stripAudit ? { messages: projected } : undefined;
+		if (snapshot(ctx).blocked) ctx.abort?.();
 		const result = inspect(projected.map(inspectableMessage), ctx.model);
 		if (result.decision.category) stop(ctx, verdict(result.decision.category), "活跃上下文", true);
 		review(ctx, result.decision.action);
 		// Returning a changed list from context collapses Pi's system patches. For
 		// metadata alone, wait for the final, system-inclusive request copy instead.
-		const stripAudit = event.type === "context_with_system" && projected.some((m, i) => m !== event.messages[i]);
 		if ((result.changed || stripAudit) && Array.isArray(result.value)) {
 			const sanitized = result.value;
 			// Keep plugin/UI metadata on untouched custom messages; only carry over sanitized content.
@@ -360,7 +367,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 				? { ...m, content: sanitized[i]?.content ?? m.content } : sanitized[i]) };
 		}
 	};
-	pi.on("context", inspectContext);
+	if (guards) pi.on("context", inspectContext);
 	pi.on("context_with_system", inspectContext);
 	pi.on("before_provider_request", (event, ctx) => {
 		request = protectedTarget = undefined;
@@ -368,9 +375,10 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const model = typeof id === "string" ? { id, provider: ctx.model?.provider, input: id === ctx.model?.id ? ctx.model.input : undefined } : ctx.model;
 		ignoredRequest = !controlled(model);
 		if (ignoredRequest) return;
-		if (snapshot(ctx, model).blocked) ctx.abort?.();
+		if (guards && snapshot(ctx, model).blocked) ctx.abort?.();
 		protectedTarget = model;
 		request = new RequestEvidence();
+		if (!guards) return;
 		if (!requestMatched) {
 			requestMatched = true;
 			pi.events?.emit("subagent:acknowledge-extension", { id: REQUEST });
@@ -404,25 +412,26 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		request = undefined;
 		// The SDK persists the message after this callback. Avoid copying a credential
 		// error into new history or exposing it to generic retry classifiers.
-		if (pending?.classification === "credential_risk" && m.stopReason === "error") {
+		if (guards && pending?.classification === "credential_risk" && m.stopReason === "error") {
 			return { message: { ...m, errorMessage: "credential_risk" } };
 		}
 	});
 
-	pi.on("tool_call", (event, ctx) => {
+	if (guards || config.maxToolCalls !== undefined) pi.on("tool_call", (event, ctx) => {
 		const name = event.toolName;
-		if (registrationFailed && launchTools.has(name)) return block("子代理必载注册失败，保护未确认。");
+		if (guards && registrationFailed && launchTools.has(name)) return block("子代理必载注册失败，保护未确认。");
 		const target = protectedTarget ?? ctx.model;
 		if (!controlled(target)) return;
 		const s = snapshot(ctx, target);
 		const cause = (s.terminal ?? pending)?.classification;
-		if (cause) return block(stops.has(cause) ? `安全拦截（${cause}），请先核查。` : `本轮请求已停止（${cause}），未执行工具。`);
+		if (guards && cause) return block(stops.has(cause) ? `安全拦截（${cause}），请先核查。` : `本轮请求已停止（${cause}），未执行工具。`);
 		const batch = callsOf(s.lastAssistant);
 		const recorded = batch.find(c => c.id === event.toolCallId);
 		const inBatch = !!recorded;
 		// Pi preflights siblings serially after persisting the complete assistant batch.
 		// Count unrecorded calls (including nested codemode tools) once per id for settlement.
 		if (config.maxToolCalls !== undefined && !inBatch && event.toolCallId) current.extra.add(event.toolCallId);
+		if (!guards) return;
 		const risk = inspect(event.input, target).decision;
 		if (risk.category) {
 			// Pi persists the assistant batch before preflight, but executeTool
@@ -458,11 +467,12 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (!controlled(target)) return;
 		snapshot(ctx, target);
 		if (event.toolName === "session_handoff" && current.handoff !== "submitted") current.handoff = event.isError ? "refused" : "submitted";
-		if (event.toolName === "subagent_resume" && event.isError) advise(ctx, resumeGuidance);
+		if (guards && event.toolName === "subagent_resume" && event.isError) advise(ctx, resumeGuidance);
 		if (event.toolName?.startsWith("subagent")) {
 			readChildResult(current.runs, event.toolName, event.details, event.toolCallId, event.isError);
-			notify(ctx, childSummary(current.runs), "info");
+			if (guards) notify(ctx, childSummary(current.runs), "info");
 		}
+		if (!guards) return;
 		const { content, details, structuredContent } = event;
 		const result = inspect({ content, details, structuredContent }, target, true);
 		review(ctx, result.decision.action);
@@ -572,7 +582,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (s.handoff === "refused" || (s.handoff === "requested" && route(pi, ctx, config) === "tool")) advise(ctx, s.advice);
 	});
 
-	const preview = async (ctx: ExtensionContext, id: string, fork: boolean, before: boolean, summary: boolean, instructions?: string) => {
+	const preview = (ctx: ExtensionContext, id: string, fork: boolean, before: boolean, summary: boolean, instructions?: string) => {
 		const s = snapshot(ctx);
 		if (!s.a.active) return;
 		const entry: any = ctx.sessionManager.getEntry?.(id);
@@ -582,7 +592,6 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		}
 		if (!entry) {
 			notify(ctx, "无法预览目标分支，请核对调用边界。");
-			if (s.blocked) return { cancel: true };
 			return;
 		}
 		const parent = before || (!fork && (entry.message?.role === "user" || entry.type === "custom_message"));
@@ -590,29 +599,19 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const p = project(target, ctx.model, config, null);
 		const rawTarget = parent && !entry.parentId ? [] : ctx.sessionManager.getBranch(parent ? entry.parentId : id);
 		const safe = completeBoundary(rawTarget);
-		if (s.blocked && (!safe || risky(rawTarget, ctx))) {
-			notify(ctx, "无法确认安全调用边界或涉及风险摘要，已取消。" + recovery);
-			return { cancel: true };
-		}
 		const prompt = "本地 user / 助手 / 工具：" + [s.a.counts.userTurns, s.a.counts.assistantTurns, s.a.counts.toolCalls].join("/") +
 			" → " + [p.a.counts.userTurns, p.a.counts.assistantTurns, p.a.counts.toolCalls].join("/") +
 			(fork ? "（复制路径；可识别父历史不计新会话）" : "") + (safe ? "" : "；目标调用边界不完整");
-		if (!s.blocked) {
-			notify(ctx, prompt + "。保留旧分支。", safe ? "info" : "warning");
-			return;
-		}
-		if (ctx.hasUI && ctx.ui?.confirm) {
-			try { if (await ctx.ui.confirm(displayName + " 分支预览", prompt + "。请确认无并发写者、子任务已停稳且已核查副作用。继续？")) return; }
-			catch { /* a cancelled dialog is not confirmation */ }
-		} else notify(ctx, "风险分支恢复需要交互确认，已取消。");
-		return { cancel: true };
+		// Navigation itself never resubmits anything. Even a blocked path must
+		// have a way out in RPC and print mode, without a confirmation dialog.
+		notify(ctx, prompt + "。保留旧分支。", safe ? "info" : "warning");
 	};
-	pi.on("session_before_fork", (event, ctx) => preview(ctx, event.entryId, true, event.position === "before", false));
-	pi.on("session_before_tree", ({ preparation: p }, ctx) => preview(ctx, p.targetId, false, false, p.userWantsSummary, p.customInstructions));
+	if (guards) pi.on("session_before_fork", (event, ctx) => preview(ctx, event.entryId, true, event.position === "before", false));
+	if (guards) pi.on("session_before_tree", ({ preparation: p }, ctx) => preview(ctx, p.targetId, false, false, p.userWantsSummary, p.customInstructions));
 	pi.on("session_tree", (_event, ctx) => { paint(ctx, snapshot(ctx).a); });
 
 	pi.registerCommand("astra-guard", {
-		description: "本地分支与安全状态；显式 pending / verify / progress / waiting / done / confirmed",
+		description: "分支计数与守卫开关状态；显式 pending / verify / progress / waiting / done / confirmed",
 		handler: async (args, ctx) => {
 			let s = snapshot(ctx);
 			const action = args.trim();
@@ -629,15 +628,15 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			const previous = [...left].filter(([key]) => key !== null && key !== s.key && !prefix.has(key));
 			const prev = previous.at(-1)?.[1];
 			const lines = [
-				"状态 · " + s.phase + " · 当前模型" + (controlled(ctx.model) ? "受控" : "不受控") + " · 受控请求钩子" + (requestMatched ? "已命中" : "未确认"),
+				"状态 · " + s.phase + " · 当前模型" + (controlled(ctx.model) ? "受控" : "不受控") + (guards ? " · 受控请求钩子" + (requestMatched ? "已命中" : "未确认") : " · 本地守卫已关闭"),
 				"本地 user " + c.userTurns + "（已知扩展来源 " + s.known + "、来源不明 " + (c.userTurns - s.known) + "；不证明真人次数）· 另有已知注入 " + s.injected,
 				"助手 " + c.assistantTurns + "/" + config.maxAssistantTurns + " · 工具拟调用 " + toolCount(c.toolCalls, config) + " · 已返回 " + s.results + " · 嵌套 " + s.nested + " · 上下文估算 " + (s.horizon.tokens ?? "未知"),
 				"预警 助手 " + config.handoffAssistantTurns + (config.handoffToolCalls === undefined ? "" : " · 工具 " + config.handoffToolCalls) + " · 上下文 " + config.handoffContextTokens + " · 续做 " + s.attempts + "/" + config.maxAutoContinue + " · 交接 " + (s.handoff ?? route(pi, ctx, config)) + "（提交≠已换手）",
-				"必载注册：" + (registrationFailed ? "失败" : registration ? "已请求" : "未启用") + "\n" + childSummary(s.runs),
+				...(guards ? ["必载注册：" + (registrationFailed ? "失败" : registration ? "已请求" : "未启用") + "\n" + childSummary(s.runs)] : []),
 			];
 			if (s.advice) lines.push(s.advice);
 			if (prev) lines.push("已离开路径：" + prev.phase + " · user " + prev.users + " · 助手 " + prev.turns);
-			lines.push(s.terminal ? s.terminal.classification + " · " + guidance(s.terminal.classification) : s.autoLimitReached ? "本地到线，暂停自动续轮；请求预算由网关判定。" : s.a.needsHandoff ? "仅收尾并回报。" : "仅处理有证据的未完成项；缺反馈则等待。");
+			lines.push(s.terminal ? s.terminal.classification + " · " + guidance(s.terminal.classification, guards) : s.autoLimitReached ? "本地到线，暂停自动续轮；请求预算由网关判定。" : s.a.needsHandoff ? "仅收尾并回报。" : "仅处理有证据的未完成项；缺反馈则等待。");
 			notify(ctx, lines.join("\n"), "info");
 		},
 	});

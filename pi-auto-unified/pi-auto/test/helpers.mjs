@@ -35,6 +35,7 @@ const OWN_ENVS = [
 	"PI_AUTO_ACTIVITY_TOUCH_MS",
 	"PI_AUTO_LOOP",
 	"PI_AUTO_MODEL_POLICY",
+	"PI_AUTO_MODEL_GUARDS",
 	"PI_AUTO_SUBAGENTS_DIR",
 	...Object.keys(process.env).filter(k => k.startsWith("PI_ASTRA_GUARD_")),
 	"POOL_SIGNAL_CONFIG",

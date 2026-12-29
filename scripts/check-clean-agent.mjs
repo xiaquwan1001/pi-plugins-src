@@ -230,6 +230,7 @@ function cleanRpcEnv(agentDir, mailboxDir, autoStateDir, extra = {}) {
 		"PI_HUB_TOKEN",
 		"PI_AUTO_DEFAULT_ON",
 		"PI_AUTO_MODEL_POLICY",
+		"PI_AUTO_MODEL_GUARDS",
 		"PI_AUTO_SUBAGENTS_DIR",
 		...Object.keys(env).filter(key => key.startsWith("PI_ASTRA_GUARD_")),
 		"PI_AUTO_LEASE_MS",

@@ -1,6 +1,6 @@
 # Auto 模型策略
 
-Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本地计数，不探测上游、不把 user 角色当作真人反馈；轮次不足时按本地计数注入提醒（任务是否做完、接下来做什么交给模型自己判断）。`/astra-guard` 查看活跃分支状态与建议。单独安装只保护 Pi 可控的入口，**不等于传输层已拒绝**。
+Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。**Auto 的本地守卫默认全部关闭**。`/astra-guard` 显示守卫开关和活跃分支状态；不探测上游，不把 user 角色当作真人反馈。
 
 ## 上游要求原文
 
@@ -10,9 +10,13 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 
 ## 安装与边界
 
-只加载 `pi-auto-unattended` ≥ 8.1.0 的主入口即可。模型策略与 [astra-quality 技能](../skills/astra-quality/SKILL.md) 随 Auto 发布。不必为请求检查打开 `/auto on`。`pi-context-readout` 只测量，`pi-agent-handoff` 提供主会话的 `session_handoff`；策略本身不派单、不执行 `resume`、不自动重放工具、不改写历史。
+加载 `pi-auto-unattended` 主入口即可。模型策略与 [astra-quality 技能](../skills/astra-quality/SKILL.md) 随 Auto 发布。无需打开 `/auto on`。独立包 `pi-astra-guard` 已退役，旧配置请移除它。主入口、子进程及 `./model-policy` 子路径共用同一默认值。两入口同载只注册一次，子路径不加载通用 Auto 运行时。
 
-独立的 `pi-astra-guard` 包已删除（不再发布，它只是模型策略而不是独立产品）：旧配置若仍声明加载它，请从 packages 移除。策略只随 `pi-auto-unattended` 提供；`./model-policy` 子路径是仅策略入口（给只需请求/守卫的子代理或旧引用），与主入口按任意顺序加载时共用一份状态、命令与续做决策；只装该子路径不启用 Auto 开关或技能，保留有界续做逻辑，和 Auto 共存时让出已启用的通用 loop。
+**默认行为**：不扫描输入、历史、工具参数、结果或请求，不读取本机凭据做匹配，不隔离媒体，不回填输入，不阻止工具或取消导航、分叉、压缩，不挂子代理必载守卫。仅将 `toolResult.nestedCalls` 本地审计字段从最终请求副本剥离，原始记录不变。保留计数、交接提醒、有界续做和对提供方错误的观察。失败只打断当轮，不重放工具，不阻止原会话后续输入。网关、宿主和其他插件仍按各自的规则执行；不要把凭据放进输入或工具输出。
+
+### 可选的本地守卫
+
+只有在启动 Pi 的进程中显式设置 `PI_AUTO_MODEL_GUARDS=1` 才启用以下检查；旧配置、模型名单、`PI_ASTRA_GUARD_ENABLE=1` 和 `/auto on` 均不会自动打开守卫。未设置或其他值一律关闭。
 
 - 模型规则可写 `provider/id`，也可只写 `id`。本分支有受控历史时仍提示计数和压缩；从受控模型切出时只提示，不调用 `setModel` 切回；**当前**输入、工具、上下文与 payload 准入不由历史激活。按当前模型 `input` 能力识别结构化图片、音频、文件等，缺失时按文本；payload 显式模型优先。Pi 在该钩子不提供物理路由的独立 provider，虚拟模型、别名和按候选变化的能力仍需网关核对。其它模型的合法图片不改动。
 - 默认沿用本机已知值的内存精确匹配，并检查明确结构、字段名、嵌套值等（高置信结构需值内出现数字或 `. _ + / =` 等符号，纯连字符缩写/slug 只作低置信候选）；低置信候选只提示，不因讨论凭据、媒体名称或测试目录断言风险或豁免。模式不是完备的凭据检测器。不要主动读取、打印或粘贴凭据，不保证修改宿主自己的输入历史、日志或旧会话。
@@ -32,23 +36,25 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 
 **交接纠错**：主会话单独调用 `session_handoff`，工具结果标记 `details.retryAfterCorrection` 为 `model` 或 `brief` 时，先由模型自然跟进。若下一条直接以文字结束，`agent_before_settle` 可补一次 `pi-astra-guard:continue` 纠错提醒，计入 `maxAutoContinue`，手动会话也适用。提醒不增加授权，不伪造用户输入，也不代为重放工具。已有提交、再次失败、取消、等待、预算不足或没有明确纠错标记时不补发。
 
-提交记录随活跃路径重建。旧父再收到输入时给出核查指引，不额外注入 steer，不自动续轮；工具仍走正常安全检查，重载也不锁 `tool_search`、`context_usage`、`codemode` 或 `subagent_status`。提交工具自己的 `terminate` 语义不变，不代表后续显式输入被禁用。交接混批、嵌套、非主会话调用、任务状态和同文派发只提示，同一轮相同原因合并去重；文本相似不证明原任务已启动。普通 `/tree`、`/fork` 只预览，普通压缩只提醒上游限制，不代表上游允许。涉及风险的摘要、风险分支的恢复确认、实际取消或失败请求、必载注册失败仍按安全边界处理。
+提交记录随活跃路径重建。旧父再收到输入时给出核查指引，不额外注入 steer，不自动续轮；重载也不锁工具。提交工具自己的 `terminate` 语义不变，不代表后续显式输入被禁用。开启本地守卫后，交接混批、嵌套、非主会话调用、任务状态和同文派发只提示，同轮相同原因合并去重；文本相似不证明原任务已启动。
 
 **接管父会话 ≠ 接管子任务。** 先查 `subagent_status`。pi-subagents 0.91.0 的 `subagent_resume` 认发起会话，或同进程收到 `previousSessionFile` 且实际继承该 run 的接管者；选择留在原会话、重新打开原会话或进程重启可能使继承无效。`parentSession`、同目录、`swapped`、能读状态均不是授权。没有可核验继承时不支持跨会话恢复；`not found in the active session` 不一定表示结果丢失。已完成只验收现有结果，缺授权不重派、不改 owner、不唤醒旧父。Auto 不接管或转移 run。
 
 ## 终因与恢复
 
-每次请求单独观察 `after_provider_response` 的状态和白名单 `x-pool-error`、`provider_stream_event` 的协议错误、最终失败消息里的 `error.code` 或固定拒绝语义。普通 400、认证失败与正常回答不推断为凭据风险。`pool-error` v1 分类为 `credential_risk`、`unsupported_modality`、`context_limit`、`conversation_limit`、`content_refusal`、`stream_interrupted`、`request_cancelled`、`upstream_unavailable`。SDK 未提供的信息标为未知，不能据此授权重放。只展示类别和安全步骤，不展示原始错误或匹配片段。用户取消则停止；中断先核查局部输出和外部副作用。`context_limit` / `conversation_limit` 仅结束本轮（`interrupted`），插件不重放、不续轮，也不锁定下一条输入。`conversation_limit` 表示会话轮次到限，请开新会话继续，先核对已完成的工作和副作用，不靠压缩或回退分支续原会话；`context_limit` 是上下文限制。凭据风险、不兼容媒体与内容拒绝仍会阻断当前分支（`blocked`）。宿主原生重试可能早于结算，不能靠本包关闭它。
+每次请求单独观察 `after_provider_response` 的状态和白名单 `x-pool-error`、`provider_stream_event` 的协议错误、最终失败消息里的 `error.code` 或固定拒绝语义。普通 400、认证失败与正常回答不推断为凭据风险。`pool-error` v1 分类为 `credential_risk`、`unsupported_modality`、`context_limit`、`conversation_limit`、`content_refusal`、`stream_interrupted`、`request_cancelled`、`upstream_unavailable`。SDK 未提供的信息标为未知，不能据此授权重放。只展示类别和安全步骤，不展示原始错误或匹配片段。用户取消则停止；中断先核查局部输出和外部副作用。`context_limit` / `conversation_limit` 仅结束本轮（`interrupted`），插件不重放、不续轮，也不锁定下一条输入。`conversation_limit` 表示会话轮次到限，请开新会话继续，先核对已完成的工作和副作用，不靠压缩或回退分支续原会话；`context_limit` 是上下文限制。仅在显式开启本地守卫后，凭据风险、不兼容媒体与内容拒绝会阻断当前分支（`blocked`）。宿主原生重试可能早于结算，不能靠本包关闭它。
 
-`blocked` 是停下核查的信号，不是“证明发生泄漏”。在原会话恢复：
+**默认关闭守卫时**，原会话可直接重新输入，也可用 `/tree` 或 `/undo` 回退。升级前已打开的会话先 `/reload`。回退不会撤销工具副作用。
+
+**若主动启用守卫**，`blocked` 是停下核查的信号，不是“证明发生泄漏”。在原会话恢复：
 
 1. 先确认子任务已停稳、无并发写者，核对工具、产物及外部副作用。若确认真实暴露，先撤销或更换相关凭据。
-2. 经授权在 `/tree` 选择最近安全的完整调用边界；若一批结果有风险，排除整批调用、结果及错误。保留旧分支，不生成含风险历史的模型摘要。预览会按宿主的 user/custom 消息回到其父节点，检查目标是否成对；`/fork`/`/clone` 也可取消。无前置事件的撤销、编辑或导航在下一次检查时按叶节点重建；可识别 fork 父历史不计本地轮数，共享前缀不重复累加。状态命令显示当前路径及最近离开路径的简要统计，离开不代表完成或失败。
+2. 在 `/tree` 选择完整调用边界，保留旧分支并跳过摘要。即使 `blocked`、没有确认 UI、目标批次不完整或无法预览，Auto 也不否决无摘要导航或 `/fork`、`/clone`。开启守卫后仍会拒绝风险摘要、重新检查实际请求；回退不代表新路径通过检查。
 3. 在新分支复核通过后，仅由父会话显式 `resume`，跟踪新 run，已完成的同组任务只验收不重跑。不确定安全边界时停止，改用人工整理的安全交接。插件不检查进程锁、不代替人工批准、不会改写 JSONL；内存状态和本地确认在重载后不保证保留，仍须核查投影和实际历史。
 
 ## 子代理：必载、回执、命中分别核查
 
-本地前台 Pi 子会话不加载环境扩展，后台发现也可能被 `extensions: []` 或角色、项目覆盖关闭。工具白名单、继承模型、父会话已注册或有 `context_usage` 都不是保护证明。
+**以下守卫注册、回执和请求命中只适用于 `PI_AUTO_MODEL_GUARDS=1`。** 关闭时不注册、不自报保护。本地前台 Pi 子会话不加载环境扩展，后台发现也可能被 `extensions: []` 或角色、项目覆盖关闭。工具白名单、继承模型、父会话已注册或有 `context_usage` 都不是保护证明。
 
 - 可选：在**启动父 Pi 的进程环境**将 `PI_AUTO_SUBAGENTS_DIR`（兼容 `PI_ASTRA_GUARD_SUBAGENTS_DIR`）设为可信的、与运行中 pi-subagents 相同的绝对包目录（由 `pi list` 人工确认）。默认不注册，不修改全局配置。依赖 pi-subagents 提供公开子路径 `pi-subagents/required-child-extensions`；父 TUI/RPC 启动时调用 `registerRequiredChildExtensions`，用仅含策略的入口、当前 sessionId 和 `requireForAllRunners: true`。同一父会话只有一个注册槽；已有统一注册器时应由它列入本扩展，**不要**再开此选项。重复 `session_start` 先释放，`session_shutdown` 释放。必载与 `denyExtensions` 冲突、加载失败或非本机原生 runner 应由支持此 API 的宿主拒绝。注册本身失败时本包拦 `subagent`、`subagent_resume`、`subagent_workflow` 工具启动；斜杠命令或其他启动器不在这个兜底范围。
 - 无该 API 时，在具体角色的 `subagentOnlyExtensions` 中追加 Auto 包内 `src/units/session/standalone.ts` 的绝对路径，即 `pi-auto-unattended/model-policy` 的解析结果。`subagents.defaultSubagentOnlyExtensions` 只作默认值，可被覆盖；不得放宽其它工具限制。
@@ -57,7 +63,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 
 ## 结算与预算
 
-**实际轮次限额由上游判定。** 本地默认在助手达到 **92 轮**或上下文估算达到 **210,000 tokens** 时提醒收尾，先到者触发。按 100 轮、250K 窗口计算，分别预留 8 轮和约 40K tokens 给收尾与交接。若首次可交接时已到第 99 轮，只提示直接回报，为最后一轮留出空间。助手达到 100 轮，或 SDK 估算已达上下文窗口时，插件不再注入 steer 提醒或续做草稿。不会因为这些读数吞掉 Hub RPC、TUI、steer 或 followUp 输入，不中止请求，也不拦截普通、并行或嵌套工具。安全检查仍有效；交接仍建议主会话单独提交。
+**实际轮次限额由上游判定。** 本地默认在助手达到 **92 轮**或上下文估算达到 **210,000 tokens** 时提醒收尾，先到者触发。按 100 轮、250K 窗口计算，分别预留 8 轮和约 40K tokens 给收尾与交接。若首次可交接时已到第 99 轮，只提示直接回报，为最后一轮留出空间。助手达到 100 轮，或 SDK 估算已达上下文窗口时，插件不再注入 steer 提醒或续做草稿。不会因为这些读数吞掉 Hub RPC、TUI、steer 或 followUp 输入，不中止请求，也不拦截普通、并行或嵌套工具。交接仍建议主会话单独提交。
 
 工具数默认只用于统计和短会话最低线。需要独立的工具预警或上限时，可显式设置 `handoffToolCalls` 或 `maxToolCalls`；设置上限后，`tool_call` 预检还会按 ID 去重尚未写入的嵌套调用。工具拟调用包括顶层调用和已记录的嵌套调用（含失败，不重复计 `details.calls`），结果数不证明执行成功。等待计时器、后台任务、子任务待核查或上下文用量未知时，不主动续轮。若助手轮数已到预警线且有工具结果，则只在自然跟进前通过 `steer` 发送一次独立的轮次提示，不占用后续交接提醒。任务等待或子任务在途、失败待核查时，若先到上下文或显式工具预警线，也随工具结果提示一次；两类等待提示在活跃分支上合计最多一次。插件无法阻止宿主随工具结果自然续轮。
 
@@ -81,7 +87,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 }
 ```
 
-按内置资源 → JSON 覆盖 → 兼容环境变量的顺序合并，重载后生效。不从工作区自动发现文件。覆盖必须有 `schemaVersion: 1`；数组整项替换（特别是 `models` 和作为系统提示的 `guidelines`）。`label` 是底栏短名。兼容字段 `blockModelSwitch`、`blockCompaction`、`blockDuplicateDispatch` 默认开启，现只控制对应提示，不拦截流程。计数、预算是正安全整数，`maxAutoContinue` 可为零。未知字段、类型错误、文件缺失或相对路径使整个文件失效，提示后回落，不回显内容；无效环境值单独忽略。`enabled: false` 会关闭全部模型保护，回到通用 Auto 逻辑，不等同于 `/auto off`。
+按内置资源 → JSON 覆盖 → 兼容环境变量的顺序合并，重载后生效。不从工作区自动发现文件。覆盖必须有 `schemaVersion: 1`；数组整项替换（特别是 `models` 和作为系统提示的 `guidelines`）。`label` 是底栏短名。兼容字段 `blockModelSwitch`、`blockCompaction`、`blockDuplicateDispatch` 不开启守卫；前两项保留系统指引，开启守卫后这三项控制对应提示。计数、预算是正安全整数，`maxAutoContinue` 可为零。未知字段、类型错误、文件缺失或相对路径使整个文件失效，提示后回落，不回显内容；无效环境值单独忽略。`enabled: false` 会关闭包括计数与交接提醒在内的整个模型策略，回到通用 Auto 逻辑，不等同于 `/auto off`。
 
 旧配置继续支持下表 `PI_ASTRA_GUARD_` 前缀的变量。
 
@@ -93,7 +99,7 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 | `HANDOFF_ROUNDS` / `HANDOFF_TOOL_CALLS` / `HANDOFF_TOKENS` | `92` / 无 / `210000` | 预警线；过晚则提前留出报告空间 |
 | `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / 无 | 达到任一值即暂停自动续轮，不作请求准入判断 |
 | `MAX_CONTINUE` | `3` | 轮次提醒与任务证据续做的上限，`0` 禁用 |
-| `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩提醒、凭据检查、重复派发提醒、请求工具交接；风险分支仍拒绝摘要 |
+| `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩指引、凭据检查、重复派发提醒、请求工具交接；检查和派发提醒需开启守卫 |
 | `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
 
-在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖本地到线后的 RPC 输入、网关限额后的再次提交、交接拒收与提交后原会话续聊和重载的工具执行、无接管授权提示、普通分支预览、安全拦截、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。
+在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖本地到线后的 RPC 输入、网关限额后的再次提交、交接拒收与提交后原会话续聊和重载的工具执行、无接管授权提示、默认无拦截的回退与重载、显式开启守卫后的风险摘要、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。

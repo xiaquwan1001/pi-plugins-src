@@ -16,11 +16,13 @@ const policyOnly = fileURLToPath(import.meta.resolve("pi-auto-unattended/model-p
 
 for (const [name, paths, boundary] of [
   ["auto", [auto]], ["policyOnly", [policyOnly]], ["policyFirst", [policyOnly, auto]], ["autoFirst", [auto, policyOnly]],
-  ["local nested preflight", [policyOnly], "nested"],
+  ["opt-in nested preflight", [policyOnly], "nested"],
+  ["default: nested calls and manual rollback", [auto, policyOnly], "rollback"],
   ["steer after tools", [auto, policyOnly], "turn_end"], ["steer on late task evidence", [policyOnly, auto], "agent_before_settle"],
 ]) {
-  const nested = boundary === "nested";
-  test(name + (nested ? ": audit stays local, siblings and follow-up run" : boundary ? ": one native steer, no duplicate turn" : ": one command, one inspection path and one bounded continuation with loop on"), async t => {
+  const rollback = boundary === "rollback";
+  const nested = rollback || boundary === "nested";
+  test(name + (nested ? ": audit stays local, siblings and follow-up run" : boundary ? ": one native steer, no duplicate turn" : ": one command, one policy owner and one bounded continuation with loop on"), async t => {
     const dir = mkdtempSync(join(tmpdir(), "model-policy-sdk-"));
     const previous = process.env;
     let runtime;
@@ -29,6 +31,7 @@ for (const [name, paths, boundary] of [
         PATH: previous.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, PI_AUTO_AGENT_STATE: join(dir, "state"),
         PI_AUTO_LOOP: "on", PI_AUTO_DEFAULT_ON: "1", PI_AUTO_MODEL_POLICY: join(dir, "policy.json"),
       };
+      if (boundary === "nested") process.env.PI_AUTO_MODEL_GUARDS = "1";
       writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({
         schemaVersion: 1, models: ["fixture/custom"], guidelines: ["fixture policy applied"], maxAutoContinue: 1,
         ...(nested ? { maxAutoContinue: 0, steerOnUserInput: "" } : boundary ? { handoffAssistantTurns: 1 } : {}),
@@ -114,17 +117,31 @@ for (const [name, paths, boundary] of [
         await session.prompt("work");
         await session.waitForIdle();
         assert.deepEqual(errors, []);
-        assert.deepEqual(nestedErrors, Array(6).fill(true));
-        assert.deepEqual(tools, ["local_child"]);
+        assert.deepEqual(nestedErrors, Array(6).fill(!rollback));
+        assert.deepEqual(tools, Array(rollback ? 7 : 1).fill("local_child"));
         assert.equal(calls.length, 2);
         assert.equal(calls[1].last.content[0].text, "batch complete");
         const audit = session.sessionManager.getBranch().find(e => e.message?.toolName === "local_batch").message.nestedCalls;
         assert.equal(audit.calls.length, 7);
         assert.ok(audit.calls[0].arguments.token === marker);
+        if (rollback) {
+          const id = session.sessionManager.getSessionId();
+          const original = session.sessionManager.getLeafId();
+          const prompt = ["const token", "fixture.nextToken()"].join("=");
+          await session.prompt(prompt, { source: "rpc" });
+          await session.waitForIdle();
+          assert.equal(calls.length, 3);
+          const entry = session.sessionManager.getBranch().findLast(e => e.message?.role === "user");
+          const nav = await session.navigateTree(entry.id, { summarize: false });
+          assert.equal(nav.cancelled, false);
+          assert.equal(nav.editorText, prompt);
+          assert.equal(session.sessionManager.getLeafId(), original);
+          assert.equal(session.sessionManager.getSessionId(), id);
+        }
         await session.reload();
         await session.prompt("verify", { source: "rpc" });
         await session.waitForIdle();
-        assert.deepEqual(leaked, [false, false, false]);
+        assert.deepEqual(leaked, Array(rollback ? 4 : 3).fill(false));
         assert.deepEqual(errors, []);
         return;
       }
