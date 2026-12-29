@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import * as core from "pi-auto-core/model-policy";
 import { resolveConfig } from "../src/units/session/model-resource.ts";
@@ -26,9 +27,9 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   const c = g.resolveConfig({});
   assert.equal(c.enabled, true);
   assert.deepEqual(c.models, ["gpt-6.3-astra", "gpt-6.2-sol"]);
-  assert.equal(c.handoffAssistantTurns, 78);
+  assert.equal(c.handoffAssistantTurns, 92);
   assert.equal(c.autoHandoff, true);
-  assert.equal(c.steerOnUserInput, "单会话有 100 次调用上限 和 250K 输入上下文上限，上游不允许会话压缩和读图");
+  assert.equal(c.steerOnUserInput, "插件会自动通知交接线，累计用量直接查context");
   const o = g.resolveConfig({
     PI_ASTRA_GUARD_ENABLE: "0",
     PI_ASTRA_GUARD_MODELS: "foo,gpt-*",
@@ -43,9 +44,31 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   assert.equal(o.handoffAssistantTurns, 60);
   assert.equal(o.autoHandoff, false);
   assert.equal(o.maxAutoContinue, 5);
-  assert.equal(o.handoffContextTokens, 180000);
+  assert.equal(o.handoffContextTokens, 210000);
   assert.equal(o.steerOnUserInput, "自定义提醒");
   assert.equal(g.resolveConfig({ PI_ASTRA_GUARD_STEER_ON_USER: "off" }).steerOnUserInput, "");
+});
+
+test("常驻提示只给按需入口，保留安全与分角色交接指引，不展开上限或预警线", () => {
+  const c = g.resolveConfig({});
+  const doc = fileURLToPath(new URL("../docs/model-policy.md", import.meta.url));
+  assert.ok(readFileSync(doc, "utf8").split("\n").slice(0, 10).includes(
+    "> This session has reached its limit of 100 turns. Start a new session to continue. Completed turns are unaffected."));
+  for (const route of ["tool", "manual", "report"]) {
+    const section = g.guardSystemSection(route, c);
+    assert.ok(section.includes(doc));
+    const fixed = section.replace(doc, "");
+    assert.ok(fixed.length <= 220, fixed);
+    assert.doesNotMatch(fixed, /92|210000|100|250K|审计仓库/);
+    assert.match(fixed, /不读图.*不压缩.*不切换到未受控模型/s);
+    assert.match(fixed, /保护凭据和私有代码/);
+    assert.match(fixed, /context_usage/);
+    assert.doesNotMatch(g.guardSystemSection(route, c, false), /context_usage/);
+    if (route === "tool") assert.match(fixed, /交接提醒.*授权工作未完成.*单独调用 session_handoff/);
+    else assert.doesNotMatch(fixed, /session_handoff/);
+    if (route === "manual") assert.match(fixed, /五节.*不另写 HANDOFF\.md/);
+    if (route === "report") assert.match(fixed, /只回报.*不换会话.*不派发/);
+  }
 });
 
 test("operator resource is an absolute-path, versioned patch; legacy env wins and arrays replace", t => {
@@ -74,7 +97,7 @@ test("invalid resources fall back atomically and diagnostics have no file conten
   const file = join(dir, "policy.json");
   const fallback = g.resolveConfig({});
   for (const patch of [{ schemaVersion: 2 }, { schemaVersion: undefined }, { unknown: "fixture marker" },
-    { models: [] }, { models: ["a*b"] }, { models: ["provider/"] }, { maxAssistantTurns: 0 },
+    { models: [] }, { models: ["a*b"] }, { models: ["provider/"] }, { maxAssistantTurns: 0 }, { maxToolCalls: null }, { handoffToolCalls: 0 },
     { maxAutoContinue: -1 }, { blockCompaction: "false" }, { guidelines: [42] }, { steerOnUserInput: 42 },
     "invalid-json", "relative"]) {
     const env = { PI_AUTO_MODEL_POLICY: patch === "relative" ? "policy.json" : file };
@@ -114,15 +137,18 @@ test("assessSession：非受控模型不动作；短会话/交接/上限判据",
   assert.equal(ok.short, false);
   assert.equal(ok.needsHandoff, false);
 
-  const byRounds = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
+  const byRounds = g.assessSession({ counts: counts({ assistantTurns: 92, validAssistantTurns: 92 }), model: "gpt-6.3-astra", config: c });
   assert.equal(byRounds.needsHandoff, true);
   assert.ok(byRounds.handoffReasons.includes("assistant_turns"));
 
-  const byTools = g.assessSession({ counts: counts({ toolCalls: 78 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(c.handoffToolCalls, undefined);
+  assert.equal(c.maxToolCalls, undefined);
+  const custom = g.resolveConfig({ PI_ASTRA_GUARD_HANDOFF_TOOL_CALLS: "78", PI_ASTRA_GUARD_MAX_TOOL_CALLS: "100" });
+  const byTools = g.assessSession({ counts: counts({ toolCalls: 78 }), model: "gpt-6.3-astra", config: custom });
   assert.equal(byTools.needsHandoff, true);
   assert.ok(byTools.handoffReasons.includes("tool_calls"));
 
-  const byTokens = g.assessSession({ counts: counts(), model: "gpt-6.3-astra", contextTokens: 180000, config: c });
+  const byTokens = g.assessSession({ counts: counts(), model: "gpt-6.3-astra", contextTokens: 210000, config: c });
   assert.equal(byTokens.needsHandoff, true);
   assert.ok(byTokens.handoffReasons.includes("context_tokens"));
 
@@ -130,11 +156,11 @@ test("assessSession：非受控模型不动作；短会话/交接/上限判据",
   const history = g.assessSession({ counts: counts({ modelIds: ["gpt-6.3-astra"] }), model: "deepseek-flash", config: c });
   assert.equal(history.active, true);
 
-  const capped = g.assessSession({ counts: counts({ toolCalls: 101 }), model: "gpt-6.3-astra", config: c });
+  const capped = g.assessSession({ counts: counts({ toolCalls: 101 }), model: "gpt-6.3-astra", config: custom });
   assert.equal(capped.atHardCap, true);
   assert.ok(capped.capReasons.includes("tool_calls"));
   // 硬线包含等号
-  const at100 = g.assessSession({ counts: counts({ toolCalls: 100 }), model: "gpt-6.3-astra", config: c });
+  const at100 = g.assessSession({ counts: counts({ toolCalls: 100 }), model: "gpt-6.3-astra", config: custom });
   assert.equal(at100.atHardCap, true);
 });
 
@@ -143,9 +169,9 @@ test("formatGuardStatus：仅受控模型显示 astra 轮/工/用，按 config �
   const off = g.assessSession({ counts: counts(), model: "deepseek-flash", config: c });
   assert.equal(g.formatGuardStatus(off, c), null);
   const ok = g.assessSession({ counts: counts({ assistantTurns: 20, toolCalls: 5 }), model: "gpt-6.3-astra", config: c });
-  assert.equal(g.formatGuardStatus(ok, c), "astra 轮 20/100 工 5/100 用 2");
-  const near = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
-  assert.equal(g.formatGuardStatus(near, c), "astra 轮 78/100 工 2/100 用 2 ⚠");
+  assert.equal(g.formatGuardStatus(ok, c), "astra 轮 20/100 工 5 用 2");
+  const near = g.assessSession({ counts: counts({ assistantTurns: 92, validAssistantTurns: 92 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(g.formatGuardStatus(near, c), "astra 轮 92/100 工 2 用 2 ⚠");
   const custom = g.resolveConfig({ PI_ASTRA_GUARD_MAX_ROUNDS: "50", PI_ASTRA_GUARD_MAX_TOOL_CALLS: "80" });
   assert.equal(g.formatGuardStatus(ok, custom), "astra 轮 20/50 工 5/80 用 2");
 });
@@ -157,7 +183,7 @@ test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
   assert.match(cont, /^【pi-auto 短会话续做】/);
   assert.match(cont, /peer 状态/);
   assert.match(cont, /审计仓库/);
-  const hand = g.assessSession({ counts: counts({ assistantTurns: 78, validAssistantTurns: 78 }), model: "gpt-6.3-astra", config: c });
+  const hand = g.assessSession({ counts: counts({ assistantTurns: 92, validAssistantTurns: 92 }), model: "gpt-6.3-astra", config: c });
   const hi = g.handoffInstruction(hand);
   assert.match(hi, /^【pi-auto 自动交接】/);
   assert.match(hi, /单独调用.*session_handoff.*goal, brief, acceptance/);

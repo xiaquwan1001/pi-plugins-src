@@ -10,10 +10,10 @@ export type ModelPolicy = {
 	minAssistantTurns: number;
 	minToolCalls: number;
 	handoffAssistantTurns: number;
-	handoffToolCalls: number;
+	handoffToolCalls?: number;
 	handoffContextTokens: number;
 	maxAssistantTurns: number;
-	maxToolCalls: number;
+	maxToolCalls?: number;
 	maxAutoContinue: number;
 	blockCompaction: boolean;
 	redactSecrets: boolean;

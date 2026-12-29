@@ -166,9 +166,9 @@ export default function (pi: ExtensionAPI) {
 
 	const policy = installModelPolicy(pi, {}, ctx => {
 		const waiting = rt.pending();
-		if (waiting.jobs || waiting.timers || handoffProvider()?.pending?.()?.cwd === ctx.cwd) return "wait";
-		if (rt.state?.keepAlive) return "active";
-		return rt.lastCleared ? "wait" : "passive";
+		if (handoffProvider()?.pending?.()?.cwd === ctx.cwd || (!rt.state?.keepAlive && rt.lastCleared)) return "paused";
+		if (waiting.jobs || waiting.timers) return "wait";
+		return rt.state?.keepAlive ? "active" : "passive";
 	});
 	pi.on("agent_before_settle", async (event, ctx) => beforeSettle(rt, event, ctx, policy));
 	pi.on("agent_settled", async (event, ctx) => afterSettled(rt, event, ctx, policy));

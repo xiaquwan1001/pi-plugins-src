@@ -1,10 +1,12 @@
 /** Pure session limits and request inspection. No host, file access or model-specific defaults. */
 const flags = ["enabled", "blockCompaction", "blockModelSwitch", "redactSecrets", "blockDuplicateDispatch", "autoHandoff"];
-const limits = ["minUserTurns", "minAssistantTurns", "minToolCalls", "handoffAssistantTurns", "handoffToolCalls",
-  "handoffContextTokens", "maxAssistantTurns", "maxToolCalls", "maxAutoContinue"];
+const limits = ["minUserTurns", "minAssistantTurns", "minToolCalls", "handoffAssistantTurns",
+  "handoffContextTokens", "maxAssistantTurns", "maxAutoContinue"];
+// Tool budgets are independent opt-ins, not a proxy for upstream turns.
+const optionalLimits = ["handoffToolCalls", "maxToolCalls"];
 // 启动新一轮的用户输入后立刻以 steer 投递的提醒文本；空字符串关闭。
 const texts = ["steerOnUserInput"];
-const fields = new Set(["schemaVersion", "label", "models", "guidelines", ...flags, ...limits, ...texts]);
+const fields = new Set(["schemaVersion", "label", "models", "guidelines", ...flags, ...limits, ...optionalLimits, ...texts]);
 
 /** Validate the entire resolved resource. Never echo untrusted keys, values or file contents. */
 export function parseModelPolicy(value) {
@@ -15,6 +17,7 @@ export function parseModelPolicy(value) {
       !value.models.every(m => typeof m === "string" && m.length && /^[^\s*,]*\*?$/.test(m) && m.split("/").every(Boolean)) ||
       !flags.every(key => typeof value[key] === "boolean") ||
       !texts.every(key => typeof value[key] === "string" && value[key].length <= 2000) ||
+      !optionalLimits.every(key => !Object.hasOwn(value, key) || (Number.isSafeInteger(value[key]) && value[key] > 0)) ||
       !limits.every(key => Number.isSafeInteger(value[key]) && value[key] >= (key === "maxAutoContinue" ? 0 : 1))) {
     throw new TypeError("Invalid model policy v1");
   }
@@ -49,16 +52,16 @@ export function assessSession({ counts, model, contextTokens = null, config }) {
 
   const handoffReasons = [];
   if (assistantTurns >= config.handoffAssistantTurns) handoffReasons.push("assistant_turns");
-  if (toolCalls >= config.handoffToolCalls) handoffReasons.push("tool_calls");
+  if (config.handoffToolCalls !== undefined && toolCalls >= config.handoffToolCalls) handoffReasons.push("tool_calls");
   if (typeof contextTokens === "number" && contextTokens >= config.handoffContextTokens) handoffReasons.push("context_tokens");
   // 预警配置过晚时也要给最后一次阶段报告留出空间。
   if (assistantTurns + 1 >= config.maxAssistantTurns && !handoffReasons.includes("assistant_turns")) handoffReasons.push("assistant_turns");
-  if (toolCalls + 1 >= config.maxToolCalls && !handoffReasons.includes("tool_calls")) handoffReasons.push("tool_calls");
+  if (config.maxToolCalls !== undefined && toolCalls + 1 >= config.maxToolCalls && !handoffReasons.includes("tool_calls")) handoffReasons.push("tool_calls");
   const needsHandoff = active && handoffReasons.length > 0;
 
   const capReasons = [];
   if (assistantTurns >= config.maxAssistantTurns) capReasons.push("assistant_turns");
-  if (toolCalls >= config.maxToolCalls) capReasons.push("tool_calls");
+  if (config.maxToolCalls !== undefined && toolCalls >= config.maxToolCalls) capReasons.push("tool_calls");
   const atHardCap = active && capReasons.length > 0;
 
   const shortReasons = [];

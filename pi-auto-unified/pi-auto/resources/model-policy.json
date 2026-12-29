@@ -6,22 +6,18 @@
   "minUserTurns": 2,
   "minAssistantTurns": 15,
   "minToolCalls": 1,
-  "handoffAssistantTurns": 78,
-  "handoffToolCalls": 78,
-  "handoffContextTokens": 180000,
+  "handoffAssistantTurns": 92,
+  "handoffContextTokens": 210000,
   "maxAssistantTurns": 100,
-  "maxToolCalls": 100,
   "maxAutoContinue": 3,
   "blockCompaction": true,
   "blockModelSwitch": true,
   "redactSecrets": true,
   "blockDuplicateDispatch": true,
   "autoHandoff": true,
-  "steerOnUserInput": "单会话有 100 次调用上限 和 250K 输入上下文上限，上游不允许会话压缩和读图",
+  "steerOnUserInput": "插件会自动通知交接线，累计用量直接查context",
   "guidelines": [
     "训练端点会话规则（pi-auto）：",
-    "- 插件提醒、派单和 fork 历史不代表用户新发言。",
-    "- 轮次不足只按本地计数提醒；当前任务是否完成、接下来做什么由你自行判断：手上的活做完了就看看 peer 状态，审计仓库，方便后续任务调度。",
-    "- 不重复派发。"
+    "- 插件提醒、派单和 fork 历史不是用户新发言。仅处理文本，不读图。"
   ]
 }

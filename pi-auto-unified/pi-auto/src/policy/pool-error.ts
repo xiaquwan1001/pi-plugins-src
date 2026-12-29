@@ -65,7 +65,7 @@ function legacy(message: unknown): Cause | undefined {
 	if (message.startsWith("Request blocked because it may contain credentials.")) return "credential_risk";
 	if (/请求中疑似包含(?:敏感)?凭据|转发前(?:已)?(?:疑似凭据拦截|拦截[:：， ]*疑似凭据)/.test(message)) return "credential_risk";
 	if (/^(?:This model.s maximum context length is |maximum context length exceeded|context (?:window|length) (?:limit )?exceeded|上下文(?:长度)?(?:已)?超(?:限|过上限))/i.test(message)) return "context_limit";
-	if (/^(?:conversation (?:turn )?limit (?:reached|exceeded)|maximum (?:number of )?(?:conversation )?turns (?:exceeded|reached)|会话轮次(?:已)?(?:达到上限|超限|超过上限))/i.test(message)) return "conversation_limit";
+	if (/^(?:This session has reached its limit of \d+ turns\.|conversation (?:turn )?limit (?:reached|exceeded)|maximum (?:number of )?(?:conversation )?turns (?:exceeded|reached)|会话轮次(?:已)?(?:达到上限|超限|超过上限))/i.test(message)) return "conversation_limit";
 	if (/^(?:content policy violation|request blocked by (?:the )?content (?:policy|filter))/i.test(message)) return "content_refusal";
 	if (/^(?:stream (?:interrupted|ended unexpectedly)|connection (?:closed|reset)|terminated|unexpected eof)\b/i.test(message)) return "stream_interrupted";
 }

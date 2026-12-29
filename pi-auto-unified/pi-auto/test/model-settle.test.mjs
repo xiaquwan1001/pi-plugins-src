@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import registerAuto from "../extensions/pi-auto.ts";
 import { createHost } from "./helpers.mjs";
-import { CONTINUE_TYPE, HANDOFF_TYPE } from "../src/policy/model-text.ts";
+import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE } from "../src/policy/model-text.ts";
 import { TASK } from "../src/units/session/branch.ts";
 
 const model = { id: "gpt-6.3-astra", provider: "offline" };
@@ -17,9 +17,22 @@ async function setup(t, options = {}) {
   const branch = [userTurn("work"), userTurn("more"), ...Array.from({ length: 15 }, assistantWithTool)];
   h.ctx.model = model;
   h.ctx.sessionManager.getBranch = () => branch;
+  const usage = h.ctx.getContextUsage;
+  h.ctx.getContextUsage = () => {
+    const { percent } = usage();
+    return { percent, contextWindow: 250_000, tokens: percent === null ? null : percent * 2500 };
+  };
   h.setPercent(10);
   await h.boot();
   return { h, branch };
+}
+
+function receive(h, branch, type) {
+  assert.equal(h.custom.length, 1);
+  const [{ message, opts }] = h.custom;
+  assert.deepEqual(opts, { deliverAs: "steer" });
+  assert.equal(message.customType, type);
+  branch.push({ type: "custom_message", ...message });
 }
 
 const drafts = results => results.filter(Boolean).flatMap(r => r.entries ?? []).map(e => e.customType);
@@ -84,7 +97,30 @@ test("physical target behind a virtual model cannot fall through to generic loop
   assert.deepEqual(drafts(await h.settle()), ["pi-auto-continuation"]);
 });
 
-test("timer, queued handoff and explicit off suppress both warning and continuation", async t => {
+test("timer allows one passive turn warning, but queued handoff and explicit off suppress it", async t => {
+  let pending;
+  const { h, branch } = await setup(t, { provider: { pending: () => pending } });
+  branch.push(...Array.from({ length: 92 - 15 }, assistantWithTool));
+  const follow = () => h.emit("turn_end", { outcome: "completed", toolResults: [{}] });
+  await h.callTool("auto_timer", { action: "set", after: "1h", note: "fixture" });
+  pending = { cwd: h.ctx.cwd };
+  assert.deepEqual(drafts(await follow()), []);
+  pending = undefined;
+  const warning = await follow();
+  assert.deepEqual(drafts(warning), []);
+  assert.ok(warning.every(r => !r?.continue));
+  receive(h, branch, TURN_WARNING_TYPE);
+  assert.deepEqual(drafts(await follow()), []);
+  assert.deepEqual(drafts(await h.settle()), []);
+  branch.pop();
+  await h.callTool("auto_switch", { action: "off" });
+  assert.deepEqual(drafts(await follow()), []);
+  assert.equal(h.custom.length, 1);
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.providerCalls.submit.length, 0);
+});
+
+test("timer, queued handoff and explicit off suppress context handoff and continuation", async t => {
   let pending;
   const { h, branch } = await setup(t, { provider: { pending: () => pending } });
   branch.push(task());
@@ -102,6 +138,7 @@ test("timer, queued handoff and explicit off suppress both warning and continuat
   await blocked();
   await h.callTool("auto_switch", { action: "off" });
   await blocked();
+  assert.deepEqual(h.custom, []);
   assert.deepEqual(h.sent, []);
   assert.equal(h.providerCalls.submit.length, 0);
 });
@@ -138,7 +175,8 @@ test("manual session cannot be restarted at turn_end by a threshold alone with p
   assert.deepEqual(drafts(await h.turnEnd()), []);
   assert.deepEqual(drafts(await h.settle()), []);
   const warning = await h.emit("turn_end", { outcome: "completed", toolResults: [{}] });
-  assert.deepEqual(drafts(warning), [HANDOFF_TYPE]);
+  assert.deepEqual(drafts(warning), []);
+  receive(h, branch, HANDOFF_TYPE);
   assert.ok(warning.every(r => !r?.continue));
   assert.deepEqual(h.sent, []);
 });
@@ -156,14 +194,16 @@ test("model warning wins over percentage handoff once; at hard cap neither fallb
   h.setPercent(91);
   branch.push(task());
   const result = await h.settle();
-  assert.deepEqual(drafts(result), [HANDOFF_TYPE]);
-  branch.push(...result[0].entries);
+  assert.deepEqual(drafts(result), []);
+  assert.ok(result.every(r => !r?.continue));
+  receive(h, branch, HANDOFF_TYPE);
   assert.deepEqual(drafts(await h.settle()), []);
   branch.pop();
   branch.push(...Array.from({ length: 99 }, assistant));
   h.setPercent(10);
   assert.deepEqual(drafts(await h.turnEnd()), []);
   assert.deepEqual(drafts(await h.settle()), []);
+  assert.equal(h.custom.length, 1);
   assert.equal(h.providerCalls.submit.length, 0);
   assert.deepEqual(h.sent, []);
 });

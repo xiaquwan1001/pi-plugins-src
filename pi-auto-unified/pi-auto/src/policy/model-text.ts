@@ -1,11 +1,19 @@
+import { fileURLToPath } from "node:url";
 import type { Assessment, ModelPolicy } from "pi-auto-core/model-policy";
+
+const policyDoc = fileURLToPath(new URL("../../docs/model-policy.md", import.meta.url));
 
 export type HandoffRoute = "tool" | "manual" | "report";
 // Persisted custom types must still suppress duplicate reminders after upgrade.
 export const HANDOFF_TYPE = "pi-astra-guard:handoff";
+export const TURN_WARNING_TYPE = "pi-astra-guard:turn-warning";
 export const CONTINUE_TYPE = "pi-astra-guard:continue";
 export const HANDOFF_MARKER = "【pi-auto 自动交接】";
 export const CONTINUE_MARKER = "【pi-auto 短会话续做】";
+
+export function toolCount(calls: number, config: ModelPolicy) {
+  return config.maxToolCalls === undefined ? String(calls) : `${calls}/${config.maxToolCalls}`;
+}
 
 export function formatGuardStatus(a: Assessment, config: ModelPolicy) {
   if (!a?.active) return null;
@@ -13,8 +21,11 @@ export function formatGuardStatus(a: Assessment, config: ModelPolicy) {
   const warn = a.needsHandoff || a.atHardCap;
   const shortTag = a.short ? " · 短" : "";
   const maxRounds = config.maxAssistantTurns;
-  const maxTools = config.maxToolCalls;
-  return `${config.label} 轮 ${c.assistantTurns}/${maxRounds} 工 ${c.toolCalls}/${maxTools} 用 ${c.userTurns}${warn ? " ⚠" : ""}${shortTag}`;
+  return `${config.label} 轮 ${c.assistantTurns}/${maxRounds} 工 ${toolCount(c.toolCalls, config)} 用 ${c.userTurns}${warn ? " ⚠" : ""}${shortTag}`;
+}
+
+export function turnWarning(a: Assessment, config: ModelPolicy) {
+  return `【pi-auto 轮次预警】本地助手已到 ${a.counts.assistantTurns}/${config.maxAssistantTurns} 轮。请尽快回报进度并收尾；在途任务等待，失败先核查，不重派。此提醒不要求交接或续轮。`;
 }
 
 const labels: Record<string, string> = { assistant_turns: "助手轮次到线", tool_calls: "工具调用到线", context_tokens: "上下文接近交接线" };
@@ -68,14 +79,15 @@ export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, met
     ...config.guidelines,
     ...(config.blockCompaction ? ["- 不压缩。"] : []),
     ...(config.blockModelSwitch ? ["- 不切换到未受控模型。"] : []),
-    `- 助手 ${config.handoffAssistantTurns} 轮、工具 ${config.handoffToolCalls} 次或上下文 ${config.handoffContextTokens} tokens 任一到线即收尾。`,
     child
-      ? "- 受派任务只在授权范围内工作，遵守只读/输出约定；到线立即回报已完成、证据、缺口与副作用。不要换会话、写共享交接文件或自行派发。"
+      ? "- 受派任务遵守授权、只读及输出约定；到线只回报进展、证据、缺口和副作用。不换会话、不写共享交接文件、不派发。"
       : submitted ? `- ${submitted}`
       : route === "tool"
-        ? "- 到线收尾后仅在仍有授权工作、未完成且有预算时单独调用 session_handoff({goal, brief, acceptance})；brief 包含目标、改动路径、真实验证、下一步和约束，交接插件负责归档和启动新会话。"
-        : "- 到线时直接回复五节内容并停止，不另写 HANDOFF.md。",
-    "- 子任务未确认守卫回执及实际命中时明确预算与检查点；在途等待，完成验收，失败先核查，已交接不重复派发。保护密钥与私有代码。",
-    ...(meter ? ["- context_usage 可查看本会话上下文与轮次；本地读数不代表上游判定。"] : []),
+        ? "- 收到交接提醒即收尾。仅在授权工作未完成且预算允许时单独调用 session_handoff。"
+        : "- 到线按提醒回复五节内容并停止，不另写 HANDOFF.md。",
+    "- 保护凭据和私有代码。",
+    ...(!child && !submitted ? ["- 子任务守卫回执或命中未确认时设预算与检查点；在途等待，完成验收，失败先核查，不重派。"] : []),
+    ...(meter ? ["- 本地用量查 context_usage。"] : []),
+    `- 上游要求（按需）：${policyDoc}`,
   ].join("\n");
 }

@@ -14,8 +14,13 @@ import {
 const auto = fileURLToPath(import.meta.resolve("pi-auto-unattended"));
 const policyOnly = fileURLToPath(import.meta.resolve("pi-auto-unattended/model-policy"));
 
-for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOnly], policyFirst: [policyOnly, auto], autoFirst: [auto, policyOnly] })) {
-  test(name + ": one command, one inspection path and one bounded continuation with loop on", async () => {
+for (const [name, paths, boundary] of [
+  ["auto", [auto]], ["policyOnly", [policyOnly]], ["policyFirst", [policyOnly, auto]], ["autoFirst", [auto, policyOnly]],
+  ["local nested preflight", [policyOnly], "nested"],
+  ["steer after tools", [auto, policyOnly], "turn_end"], ["steer on late task evidence", [policyOnly, auto], "agent_before_settle"],
+]) {
+  const nested = boundary === "nested";
+  test(name + (nested ? ": audit stays local, siblings and follow-up run" : boundary ? ": one native steer, no duplicate turn" : ": one command, one inspection path and one bounded continuation with loop on"), async t => {
     const dir = mkdtempSync(join(tmpdir(), "model-policy-sdk-"));
     const previous = process.env;
     let runtime;
@@ -26,6 +31,7 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       };
       writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({
         schemaVersion: 1, models: ["fixture/custom"], guidelines: ["fixture policy applied"], maxAutoContinue: 1,
+        ...(nested ? { maxAutoContinue: 0, steerOnUserInput: "" } : boundary ? { handoffAssistantTurns: 1 } : {}),
       }));
       writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
         api: "openai-completions", baseUrl: "http://127.0.0.1:1", apiKey: "dummy", models: [{ id: "custom" }],
@@ -33,6 +39,8 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "custom", retry: { enabled: false } }));
       const calls = [], errors = [], tools = [];
       const replies = [];
+      const marker = crypto.randomUUID();
+      const nestedErrors = [], leaked = [];
       const probes = ["tool_search", "context_usage", "codemode", "subagent_status"];
       let acceptHandoff = false;
       let expectedPolicy = "fixture policy applied";
@@ -43,10 +51,31 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
             pi.on("agent_end", () => {
               pi.appendEntry("pi-astra-guard:task", { state: "active", remaining: true, progress: calls.length });
             });
+            if (nested) {
+              pi.registerTool({ name: "local_batch", label: "batch", description: "offline caller",
+                parameters: { type: "object", properties: {} },
+                async execute(_id, _args, _signal, _update, ctx) {
+                  for (let i = 0; i < 6; i++) {
+                    const outcome = await ctx.executeTool("local_child", { token: marker });
+                    nestedErrors.push(outcome.isError);
+                  }
+                  await ctx.executeTool("local_child", {});
+                  return { content: [{ type: "text", text: "batch complete" }], details: {} };
+                },
+              });
+              pi.registerTool({ name: "local_child", label: "child", description: "offline target",
+                parameters: { type: "object", properties: { token: { type: "string" } } },
+                async execute() {
+                  tools.push("local_child");
+                  return { content: [{ type: "text", text: "ok" }], details: {} };
+                },
+              });
+            }
             for (const name of ["session_handoff", ...probes]) pi.registerTool({
               name, label: name, description: "offline fixture", parameters: { type: "object", properties: {} },
               async execute() {
                 tools.push(name);
+                if (boundary === "turn_end" && tools.length === 1) await runtime.session.followUp("queued follow-up");
                 const handoff = name === "session_handoff";
                 return { isError: handoff && !acceptHandoff, terminate: handoff && acceptHandoff,
                   content: [{ type: "text", text: "fixture result" }], details: {} };
@@ -61,6 +90,7 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
         assert.equal(extensions.filter(e => e.handlers.has("before_provider_request")).length, 1);
         services.modelRuntime.streamSimple = (model, context) => {
           const system = getCurrentSystemPrompt(context.messages);
+          if (nested) leaked.push(context.messages.some(m => m.nestedCalls) || JSON.stringify(context.messages).includes(marker));
           calls.push({ last: context.messages.at(-1), applied: system.includes(expectedPolicy), submitted: system.includes("swapped") });
           if (calls.length > 18) throw new Error("unbounded loop");
           const tool = replies.shift();
@@ -79,6 +109,52 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       runtime = await createAgentSessionRuntime(create, { cwd: dir, agentDir: dir, sessionManager: SessionManager.inMemory(dir) });
       const { session } = runtime;
       await session.bindExtensions({ mode: "rpc", onError: e => errors.push(e.event) });
+      if (nested) {
+        replies.push("local_batch");
+        await session.prompt("work");
+        await session.waitForIdle();
+        assert.deepEqual(errors, []);
+        assert.deepEqual(nestedErrors, Array(6).fill(true));
+        assert.deepEqual(tools, ["local_child"]);
+        assert.equal(calls.length, 2);
+        assert.equal(calls[1].last.content[0].text, "batch complete");
+        const audit = session.sessionManager.getBranch().find(e => e.message?.toolName === "local_batch").message.nestedCalls;
+        assert.equal(audit.calls.length, 7);
+        assert.ok(audit.calls[0].arguments.token === marker);
+        await session.reload();
+        await session.prompt("verify", { source: "rpc" });
+        await session.waitForIdle();
+        assert.deepEqual(leaked, [false, false, false]);
+        assert.deepEqual(errors, []);
+        return;
+      }
+      if (boundary) {
+        const steer = t.mock.method(session.agent, "steer");
+        const withTools = boundary === "turn_end";
+        if (withTools) replies.push("context_usage", "context_usage");
+        await session.prompt("work");
+        await session.waitForIdle();
+        assert.deepEqual(errors, []);
+        assert.equal(calls.length, withTools ? 4 : 2);
+        if (withTools) assert.match(JSON.stringify(calls[3].last), /queued follow-up/);
+        assert.match(JSON.stringify(calls[1].last), /pi-auto 自动交接/);
+        const type = "pi-astra-guard:handoff";
+        const handoffs = () => steer.mock.calls.filter(c => c.arguments[0].customType === type);
+        assert.equal(handoffs().length, 1);
+        assert.equal(handoffs()[0].arguments[0].role, "custom");
+        const branch = session.sessionManager.getBranch();
+        const reminders = branch.filter(e => e.type === "custom_message");
+        assert.deepEqual(reminders.map(e => e.customType), [type]);
+        if (withTools) assert.equal(branch[branch.indexOf(reminders[0]) - 1].message.role, "toolResult");
+        await session.reload();
+        replies.push("context_usage");
+        await session.prompt("verify", { source: "rpc" });
+        await session.waitForIdle();
+        assert.equal(calls.length, withTools ? 6 : 4);
+        assert.equal(handoffs().length, 1);
+        assert.deepEqual(errors, []);
+        return;
+      }
       await session.prompt("work");
       await session.waitForIdle();
       assert.deepEqual(errors, []);
@@ -86,7 +162,7 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       assert.ok(calls.every(c => c.applied));
       const users = session.sessionManager.getBranch().filter(e => e.message?.role === "user");
       assert.deepEqual(users.map(e => e.message.content[0].text), [
-        "work", "单会话有 100 次调用上限 和 250K 输入上下文上限，上游不允许会话压缩和读图",
+        "work", "插件会自动通知交接线，累计用量直接查context",
       ]);
       const drafts = session.sessionManager.getBranch().filter(e => e.type === "custom_message");
       assert.deepEqual(drafts.map(e => e.customType), ["pi-astra-guard:continue"]);

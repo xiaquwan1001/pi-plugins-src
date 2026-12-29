@@ -63,7 +63,7 @@
     "pi-plugin-kit": ">=0.6.19",
     "pi-session-inject": ">=0.2.0",
     "pi-session-jsonl": ">=0.2.0",
-    "pi-auto-core": ">=0.6.0",
+    "pi-auto-core": ">=0.6.2",
     "pi-auto-boot": ">=0.3.0",
     "pi-auto-lease": ">=0.2.3"
   },

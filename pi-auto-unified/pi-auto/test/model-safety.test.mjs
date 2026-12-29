@@ -34,6 +34,25 @@ test("C0 白名单按请求重置；只读错误字段，不将正常讨论、�
   }
 });
 
+test("真实轮次错误仅在失败字段命中，HTTP 外壳、嵌套和 SSE 同类", () => {
+  const error = {"code":"invalid_request_error","message":"This session has reached its limit of 100 turns. Start a new session to continue. Completed turns are unaffected.","type":"invalid_request_error"};
+  for (const body of [error, { error }]) {
+    const raw = "400: " + JSON.stringify(body);
+    assert.equal(finalError(failure(raw)), "conversation_limit");
+    assert.equal(finalError({ ...failure(raw), stopReason: "stop" }), undefined);
+  }
+  assert.equal(finalError(failure("Quoted: " + error.message)), undefined);
+  assert.equal(finalError(failure(error.message.replace("turns", "tool calls"))), undefined);
+  const request = new RequestEvidence();
+  request.stream({ type: "response.output_text.delta", delta: error.message });
+  assert.equal(request.finish({ role: "assistant", stopReason: "stop" }), undefined);
+  request.stream({ type: "response.failed", response: { error } });
+  const result = request.finish(failure(""));
+  assert.equal(result.classification, "conversation_limit");
+  assert.equal(result.retryable, false);
+  assert.doesNotMatch(JSON.stringify(result), /100 turns/);
+});
+
 test("错误事件、部分输出、取消及基础设施丢失信息均不能授权重放", () => {
   const marker = "invalid " + crypto.randomUUID();
   for (const frame of [{ type: "error", code: "credential_risk", message: marker },
@@ -81,15 +100,15 @@ test("结构风险与低置信候选不同，纯文字和 schema 不误判为媒
 });
 
 test("预警及硬线的前一、等于、后一位，未知用量不伪造上游终因", () => {
-  for (const field of ["assistantTurns", "toolCalls"]) {
-    for (const n of [77, 78, 79, 99, 100, 101]) {
-      const a = assessSession({ config, model, counts: { [field]: n } });
-      assert.ok(a.needsHandoff === (n >= 78) && a.atHardCap === (n >= 100));
-    }
+  for (const n of [78, 91, 92, 93, 99, 100, 101]) {
+    const a = assessSession({ config, model, counts: { assistantTurns: n, toolCalls: 473 } });
+    assert.ok(a.needsHandoff === (n >= 92) && a.atHardCap === (n >= 100));
+    assert.deepEqual(a.handoffReasons, n >= 92 ? ["assistant_turns"] : []);
+    assert.deepEqual(a.capReasons, n >= 100 ? ["assistant_turns"] : []);
   }
-  for (const n of [null, 179999, 180000, 180001, 250000]) {
+  for (const n of [null, 180000, 209999, 210000, 210001, 250000]) {
     const a = assessSession({ config, model, counts: {}, contextTokens: n });
-    assert.ok(a.needsHandoff === (n >= 180000) && !a.atHardCap);
+    assert.ok(a.needsHandoff === (n >= 210000) && !a.atHardCap);
   }
 });
 

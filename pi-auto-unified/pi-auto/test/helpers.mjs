@@ -107,7 +107,7 @@ export function createHost({
 	const registeredCommands = {};
 	const status = {};
 	const notifies = [];
-	const sent = [];
+	const sent = [], custom = [];
 	const usage = { percent: null };
 	const commandList = [...commands];
 
@@ -137,6 +137,7 @@ export function createHost({
 		registerCommand: (name, def) => (registeredCommands[name] = def),
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
 		getCommands: () => commandList,
+		sendMessage: (message, opts) => { custom.push({ message, opts }); },
 		sendUserMessage: (text, opts) => {
 			if (handoffThrow && text.startsWith("/handoff-new")) throw new Error("宿主拒绝派发（夹具）");
 			sent.push({ text, opts });
@@ -194,6 +195,7 @@ export function createHost({
 		commands: registeredCommands,
 		status,
 		sent,
+		custom,
 		/** 被叫醒的消息（排除 `/handoff-new` 这类控制命令）。 */
 		woken: () => sent.filter((m) => !m.text.startsWith("/")),
 		notifies,
