@@ -451,6 +451,33 @@ test("并行、嵌套调用均放行，按 ID 去重后仅在结算时检查自�
   }
 });
 
+test("RPC: 46 个顶层调用 + 55 个嵌套记录跨过 100，整批可读、下一请求不被本地取消", async (t) => {
+  const batch = assistantMsg({ tools: 1, stopReason: "toolUse" });
+  batch.message.content[0] = { type: "toolCall", id: "batch", name: "codemode", arguments: {} };
+  const result = (toolCallId, count) => ({
+    type: "message",
+    message: { role: "toolResult", toolName: "codemode", toolCallId, content: [], nestedCalls: {
+      complete: true, calls: Array.from({ length: count }, (_, i) => ({ id: `${toolCallId}/${i + 1}`, name: "read", status: "ok" })),
+    } },
+  });
+  const { h } = fake(t, { mode: "rpc", tokens: 78511, entries: [
+    userMsg("verify"), assistantMsg({ tools: 45 }), result("tc0", 51), batch,
+  ] });
+  assert.match(await status(h), /工具拟调用 97\/100.*嵌套 51/);
+  const final = result("batch", 4);
+  for (const call of final.message.nestedCalls.calls) {
+    assert.equal(await one(h, "tool_call", { toolName: call.name, toolCallId: call.id, parentToolCallId: "batch", input: {} }), undefined);
+  }
+  h.state.entries.push(final);
+  assert.equal(await one(h, "turn_end", { message: batch.message, toolResults: [final.message] }), undefined);
+  assert.match(await status(h), /工具拟调用 101\/100.*嵌套 55/);
+  const messages = [batch.message, final.message];
+  for (const hook of ["context", "context_with_system"]) await one(h, hook, { messages });
+  await one(h, "before_provider_request", { payload: { messages } });
+  assert.equal(h.calls.aborts, undefined);
+  assert.equal(await one(h, "input", { source: "rpc", text: "verify" }), undefined);
+});
+
 test("本地助手、工具、上下文到线只停自动续轮，不拒绝 Hub RPC、TUI、流式输入、工具或请求", async (t) => {
   for (const [mode, source] of [["rpc", "rpc"], ["tui", "interactive"], ["rpc", "extension"]]) {
     for (const opts of [
