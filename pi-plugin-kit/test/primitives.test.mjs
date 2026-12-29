@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { appendAuditLine, cancel, every, guard, homeDir, parseAfter, parseDurationMs, unref } from "../index.mjs";
+import { MAX_TIMEOUT_MS, appendAuditLine, cancel, every, guard, homeDir, once, parseAfter, parseDurationMs, unref } from "../index.mjs";
 
 let dir;
 before(() => {
@@ -95,6 +95,34 @@ test("parseDurationMs：阴性样本返回 null（空白/全角/+5m/150min/非�
 		null,
 	];
 	for (const raw of bad) assert.equal(parseDurationMs(raw), null, `${JSON.stringify(raw)} ⇒ null`);
+});
+
+test("MAX_TIMEOUT_MS：导出 2^31-1；parseDurationMs / once / every 对超上限值夹紧", () => {
+	assert.equal(MAX_TIMEOUT_MS, 2_147_483_647);
+	assert.equal(parseDurationMs("30d"), MAX_TIMEOUT_MS, "超上限时长夹到 32 位定时器上限，不再溢出/回退 1ms");
+	assert.equal(parseDurationMs("1d"), 86_400_000, "上限以下原样");
+	const origSetTimeout = globalThis.setTimeout;
+	const origSetInterval = globalThis.setInterval;
+	const delays = [];
+	try {
+		globalThis.setTimeout = (_fn, ms) => {
+			delays.push(["timeout", ms]);
+			return { unref() {} };
+		};
+		globalThis.setInterval = (_fn, ms) => {
+			delays.push(["interval", ms]);
+			return { unref() {} };
+		};
+		once(MAX_TIMEOUT_MS + 100_000, () => {});
+		every(MAX_TIMEOUT_MS + 100_000, () => {});
+	} finally {
+		globalThis.setTimeout = origSetTimeout;
+		globalThis.setInterval = origSetInterval;
+	}
+	assert.deepEqual(delays, [
+		["timeout", MAX_TIMEOUT_MS],
+		["interval", MAX_TIMEOUT_MS],
+	]);
 });
 
 // ---------------------------------------------------------------- every / cancel / unref

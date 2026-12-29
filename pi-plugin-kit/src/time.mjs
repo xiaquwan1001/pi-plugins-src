@@ -9,6 +9,14 @@ export function shellQuote(value) {
 }
 
 /**
+ * `setTimeout` / `setInterval` 的 32 位有符号毫秒上限（2^31-1）。
+ *
+ * Node 会把超过该值的延时钳成 1ms（不是等到天荒地老，而是变成忙轮询）。所有把时长交给
+ * 定时器原语的地方都必须用它 clamp；解析出的时长也按同一上限夹紧。
+ */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
  * 「多久之后」相对时长解析（`auto_timer` 与 `PI_AUTO_IDLE_NUDGE` 共用一份口径）。
  *
  * 只吃相对时长；绝对时点请用 systemd timer + `mailbox-send`（不要在会话里挂一个跨进程的钟）。
@@ -58,7 +66,7 @@ export function parseDurationMs(text) {
 	if (!match) return null;
 	const unit = { s: 1000, m: 60 * 1000, h: 60 * 60 * 1000, d: 24 * 60 * 60 * 1000 }[match[2].toLowerCase()];
 	const value = Number(match[1]) * unit;
-	return Number.isSafeInteger(value) ? value : null;
+	return Number.isSafeInteger(value) ? Math.min(value, MAX_TIMEOUT_MS) : null;
 }
 
 /**
@@ -70,7 +78,8 @@ export function parseDurationMs(text) {
  * @returns {ReturnType<typeof setTimeout>}
  */
 export function once(ms, fn) {
-	const handle = setTimeout(fn, Math.max(0, Number(ms) || 0));
+	const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, Number(ms) || 0));
+	const handle = setTimeout(fn, delay);
 	handle.unref?.();
 	return handle;
 }
@@ -93,7 +102,8 @@ export function unref(handle) {
  * @returns {ReturnType<typeof setTimeout>}
  */
 export function every(intervalMs, fn) {
-	const handle = setInterval(fn, Math.max(1, intervalMs));
+	const interval = Math.min(MAX_TIMEOUT_MS, Math.max(1, intervalMs));
+	const handle = setInterval(fn, interval);
 	unref(handle);
 	return handle;
 }

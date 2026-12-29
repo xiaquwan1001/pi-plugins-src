@@ -20,6 +20,7 @@ export { DEFAULT_LOG_MAX_BYTES, rotateLog, rotateLogUnique, appendAuditLine } fr
 export { audit, auditPath, auditRoot } from "./src/audit.mjs";
 export { procStart, pidAlive } from "./src/proc.mjs";
 export {
+	MAX_TIMEOUT_MS,
 	shellQuote,
 	parseAfter,
 	parseDurationMs,
