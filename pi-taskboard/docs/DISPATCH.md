@@ -135,6 +135,7 @@ worker brief 落盘：
 - 日志：`<stateRoot>/logs/<taskId>-a<attempt>.log`（追加，写 lease `log_path`）。
 - 生命周期：spawn 成功即记 lease `pid/proc_start/host/session_id` 为 worker 进程；worker 正常用 CLI `done/fail/block` 收口；异常退出在 5s 宽限后由 reap 的 `pid-gone` 分支重试/终态化（不必等 30m TTL）。
 - 失败三分支：启动失败（ENOENT/EACCES 等 non-retryable；其他 retryable）沿用统一分类；不会出现 subagent 工具面缺失。
+- 启动检查/临时探测：用 `taskboard-launch-check`（固定 `--no-session`，默认 `custom.ustc-pool/deepseek-flash`，拒绝 gpt-6.3-astra/gpt-6.2-sol 录制模型），不要用默认模型直接 `pi -p --session-id tb-...` 跑探测——会被上游录成 0 轮卡片。
 
 **subagent transport（显式兼容路径）**
 

@@ -36,7 +36,8 @@
     ]
   },
   "bin": {
-    "taskboard": "./bin/taskboard.mjs"
+    "taskboard": "./bin/taskboard.mjs",
+    "taskboard-launch-check": "./bin/launch-check.mjs"
   },
   "files": [
     "extensions",

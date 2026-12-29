@@ -93,6 +93,19 @@ taskboard reap ; taskboard brief [--board B]
 - 需要 Node ≥22.19（`node:sqlite`；WAL 模式）。
 - 不依赖 systemd timer、不依赖 pi-subagents、不默认依赖 pi-peer-agent/hub、不跨项目拉起会话；headless worker 只需本机 `pi` CLI（日志与 brief 都在 `<stateRoot>`）。所有调度/定时/唤醒由 pi-auto 与其他插件负责。
 
+## 安全启动检查（launch check）
+
+只想确认 `pi -p` 非交互启动链路可用时，用 `taskboard-launch-check`（`bin/launch-check.mjs`）：
+
+```bash
+taskboard-launch-check            # 默认 custom.ustc-pool/deepseek-flash
+taskboard-launch-check --model custom.ustc-pool/deepseek-flash
+```
+
+- 固定带 `--no-session`（不落会话文件），清掉继承的 `PI_SESSION_*` / `PI_TASKBOARD_*` 变量，临时目录用完即删。
+- 默认拒绝 `gpt-6.3-astra` / `gpt-6.2-sol` 等被上游录制的模型，避免 0 轮探测被记录成语料卡片；不要再用默认模型直接跑临时探测。
+- 环境变量：`PI_LAUNCH_CHECK_MODEL`、`PI_LAUNCH_CHECK_TIMEOUT_MS`（默认 60000）、`PI_TASKBOARD_PI_BIN` / `PI_PI_BIN`。
+
 ## 测试
 
 ```bash
