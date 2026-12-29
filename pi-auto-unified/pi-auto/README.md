@@ -6,7 +6,7 @@
 idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `auto_timer` / `auto_bg` / `session_handoff`）。
 叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。受控模型在手动会话也执行安全检查，不走通用 loop、百分比交接和错误轻推。**请求预算由网关判定**：本地轮次和上下文估算只用于提醒、限制自动续轮，不拦截 Hub / TUI 消息、工具或请求。`/astra-guard` 查看状态。独立的 `pi-astra-guard` 包已删除、不再发布：旧配置请从 packages 移除它（策略与 `/astra-guard` 命令都在 Auto 里）。
+**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。受控模型在手动会话也执行安全检查，不走通用 loop、百分比交接和错误轻推。**请求预算由网关判定**：本地轮次和上下文估算只用于提醒、限制自动续轮，不拦截 Hub / TUI 消息、工具或请求。8.1.6 起交接状态、重复派发、普通分支预览、压缩和切模型只提示，不锁工具或强制切回。`/astra-guard` 查看状态。[旧父续聊、核对换手与子任务授权](docs/model-policy.md#交接后在哪个会话继续)。独立的 `pi-astra-guard` 包已删除、不再发布：旧配置请从 packages 移除它（策略与 `/astra-guard` 命令都在 Auto 里）。
 
 **开机自启不依赖 Hub。** [下载独立启动器与配置示例](https://github.com/xiaquwan1001/pi-plugins-src/releases/tag/pi-auto-unattended%408.0.1)，由 systemd 用户服务按目录拉起 Pi TUI。
 启动器单独安装；只安装插件不会启用服务或改变手开会话的默认值。

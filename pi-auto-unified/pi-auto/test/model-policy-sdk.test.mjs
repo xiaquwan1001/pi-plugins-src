@@ -33,6 +33,8 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "custom", retry: { enabled: false } }));
       const calls = [], errors = [], tools = [];
       const replies = [];
+      const probes = ["tool_search", "context_usage", "codemode", "subagent_status"];
+      let acceptHandoff = false;
       let expectedPolicy = "fixture policy applied";
       const create = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
         const services = await createAgentSessionServices({ cwd, agentDir, resourceLoaderOptions: {
@@ -41,11 +43,13 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
             pi.on("agent_end", () => {
               pi.appendEntry("pi-astra-guard:task", { state: "active", remaining: true, progress: calls.length });
             });
-            for (const name of ["session_handoff", "context_usage"]) pi.registerTool({
+            for (const name of ["session_handoff", ...probes]) pi.registerTool({
               name, label: name, description: "offline fixture", parameters: { type: "object", properties: {} },
               async execute() {
                 tools.push(name);
-                return { isError: name === "session_handoff", content: [{ type: "text", text: "fixture result" }], details: {} };
+                const handoff = name === "session_handoff";
+                return { isError: handoff && !acceptHandoff, terminate: handoff && acceptHandoff,
+                  content: [{ type: "text", text: "fixture result" }], details: {} };
               },
             });
           }],
@@ -56,8 +60,9 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
         assert.equal(extensions.filter(e => e.commands.has("auto")).length, Number(paths.includes(auto)));
         assert.equal(extensions.filter(e => e.handlers.has("before_provider_request")).length, 1);
         services.modelRuntime.streamSimple = (model, context) => {
-          calls.push({ last: context.messages.at(-1), applied: getCurrentSystemPrompt(context.messages).includes(expectedPolicy) });
-          if (calls.length > 7) throw new Error("unbounded loop");
+          const system = getCurrentSystemPrompt(context.messages);
+          calls.push({ last: context.messages.at(-1), applied: system.includes(expectedPolicy), submitted: system.includes("swapped") });
+          if (calls.length > 18) throw new Error("unbounded loop");
           const tool = replies.shift();
           const stopReason = tool ? "toolUse" : "stop";
           const stream = createAssistantMessageEventStream();
@@ -111,6 +116,32 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       assert.ok(calls[5].applied);
       assert.match(JSON.stringify(calls[5].last), /verify/);
       assert.deepEqual(tools, ["session_handoff", "context_usage", "context_usage"]);
+      // Remove the budget backstop. Even with pending evidence and a short session,
+      // a successful terminating tool must not cause an automatic old-parent turn.
+      writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({
+        schemaVersion: 1, models: ["fixture/custom"], guidelines: [expectedPolicy], maxAutoContinue: 3,
+      }));
+      await session.reload();
+      acceptHandoff = true;
+      replies.push("session_handoff");
+      await session.prompt("submit", { source: "rpc" });
+      await session.waitForIdle();
+      assert.equal(calls.length, 8);
+      assert.equal(calls.at(-1).submitted, false);
+      assert.equal(tools.at(-1), "session_handoff");
+      for (const reload of [false, true]) {
+        if (reload) await session.reload();
+        const offset = calls.length;
+        replies.push(...probes);
+        await session.prompt("verify original session", { source: "rpc" });
+        await session.waitForIdle();
+        assert.equal(calls.length - offset, probes.length + 1);
+        assert.ok(calls.slice(offset).every(c => c.applied && c.submitted));
+        assert.deepEqual(calls.slice(offset + 1).map(c => [c.last.toolName, c.last.isError]), probes.map(n => [n, false]));
+        assert.deepEqual(tools.slice(-probes.length), probes);
+      }
+      assert.deepEqual(errors, []);
+      assert.equal(tools.filter(n => n === "session_handoff").length, 2);
       assert.equal(session.sessionManager.getBranch().filter(e => e.type === "custom_message").length, 1);
     } finally {
       await runtime?.dispose();

@@ -197,7 +197,7 @@ test("精确值仅从临时夹具读取，缺文件忽略", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("重复派发判据：提取 subagent/spawn 任务并拦重复", () => {
+test("重复派发判据：提取 subagent/spawn 任务并识别重复", () => {
   assert.deepEqual(g.extractDispatchTasks("subagent", { task: " A " }), [" A "]);
   assert.deepEqual(g.extractDispatchTasks("subagent", { tasks: [{ task: "A" }, "B", { agent: "x" }] }), ["A", "B"]);
   assert.deepEqual(g.extractDispatchTasks("spawn_peer_session", { kickoff: "K" }), ["K"]);

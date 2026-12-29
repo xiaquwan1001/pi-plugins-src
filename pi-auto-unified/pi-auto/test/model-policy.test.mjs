@@ -199,14 +199,15 @@ test("底栏状态由本包管理：受控模型在 turn_end 刷 astra 轮/工/�
   }
 });
 
-test("gpt-6.2-sol 同样纳入守卫（压缩取消 + system 小节 + 状态命令）", async () => {
+test("gpt-6.2-sol 同样纳入守卫（压缩提示 + system 小节 + 状态命令）", async () => {
   const host = createHost({
     entries: [userMsg("q"), assistantMsg({ model: "gpt-6.2-sol" })],
     model: { provider: "custom.ustc-pool", id: "gpt-6.2-sol" },
   });
   try {
     const compact = await host.emit("session_before_compact", {});
-    assert.deepEqual(compact, [{ cancel: true }]);
+    assert.deepEqual(compact, [undefined]);
+    assert.match(host.calls.notify.at(-1).message, /不建议压缩/);
     const event = { systemPromptOptions: { sections: {} } };
     await host.emit("before_agent_start", event);
     assert.match(event.systemPromptOptions.sections.pi_auto_model_policy, /训练端点会话规则（pi-auto）/);
@@ -282,37 +283,47 @@ test("fork 忽略父轮次与父 guard 草稿，子代理不自动追轮", async
   assert.deepEqual(await host.emit("agent_before_settle"), [undefined]);
 });
 
-test("model_select：受控模型历史后切走会被切回；无历史不拦", async () => {
-  const host = createHost({ entries: [userMsg("q"), assistantMsg({ model: "gpt-6.3-astra" })] });
-  try {
-    const prev = { provider: "custom.ustc-pool", id: "gpt-6.3-astra" };
-    await host.emit("model_select", { model: { provider: "custom.ustc-pool", id: "deepseek-flash" }, previousModel: prev });
-    assert.equal(host.calls.setModel.length, 1);
-    assert.equal(host.calls.setModel[0].id, "gpt-6.3-astra");
-    assert.ok(host.calls.notify.some((n) => /禁止中途切换模型/.test(n.message)));
-  } finally {
-    host.cleanup();
+test("切出受控模型和普通压缩只提示，兼容开关能关闭提示，风险摘要仍取消", async t => {
+  for (const enabled of [true, false]) {
+    const { h, marker } = fake(t, { config: { blockModelSwitch: enabled, blockCompaction: enabled }, entries: [userMsg("work"), assistantMsg()] });
+    const previousModel = h.ctx.model;
+    h.ctx.model = { id: "other" };
+    await h.emit("model_select", { model: h.ctx.model, previousModel });
+    assert.deepEqual(h.calls.setModel, []);
+    assert.equal(await one(h, "session_before_compact"), undefined);
+    assert.equal(h.calls.notify.length, enabled ? 2 : 0);
+    if (enabled) assert.match(h.calls.notify[0].message, /不会自动切回/);
+    for (const event of [{ customInstructions: marker }, { branchEntries: [userMsg(marker)] }]) {
+      assert.deepEqual(await one(h, "session_before_compact", event), { cancel: true });
+    }
+    assert.ok(!JSON.stringify(h.calls).includes(marker));
   }
 });
 
-
-test("重复子任务派发被拦；超过 100 次仍放行普通工具，交接仍须单独提交", async () => {
+test("疑似重复派发、混批或嵌套交接只提示；同轮同因去重，不回显任务", async () => {
   const host = createHost({ entries: [userMsg("q"), assistantMsg({ model: "gpt-6.3-astra" })] });
   try {
     const [first] = await host.emit("tool_call", { toolName: "subagent", input: { task: "Fix Bug X" } });
     assert.equal(first, undefined);
     const [dup] = await host.emit("tool_call", { toolName: "subagent", input: { task: "  fix   bug x " } });
-    assert.equal(dup.block, true);
-    assert.match(dup.reason, /重复派发/);
+    assert.equal(dup, undefined);
+    assert.equal(await one(host, "tool_call", { toolName: "spawn_peer_session", input: { kickoff: "Fix Bug X" } }), undefined);
+    assert.equal(host.calls.notify.length, 1);
+    assert.match(host.calls.notify[0].message, /疑似重复派发/);
+    assert.doesNotMatch(host.calls.notify[0].message, /bug/i);
+    assert.equal(await one(host, "tool_call", { toolName: "session_handoff", parentToolCallId: "p" }), undefined);
+    assert.match(host.calls.notify.at(-1).message, /嵌套/);
     const [other] = await host.emit("tool_call", { toolName: "subagent", input: { task: "Fix Bug Y" } });
     assert.equal(other, undefined);
 
-    host.setEntries([userMsg("q"), assistantMsg({ model: "gpt-6.3-astra", tools: 101 })]);
+    host.state.entries.push(assistantMsg({ model: "gpt-6.3-astra", tools: 101 }));
     const [capped] = await host.emit("tool_call", { toolName: "read", input: { path: "a" } });
     assert.equal(capped, undefined);
+    await host.emit("before_agent_start", beforeStart());
     const [batch] = await host.emit("tool_call", { toolName: "session_handoff" });
-    assert.ok(batch.block);
-    assert.match(batch.reason, /^pi-auto：交接只能由主会话单独提交/);
+    assert.equal(batch, undefined);
+    assert.equal(host.calls.notify.length, 3);
+    assert.match(host.calls.notify.at(-1).message, /主会话单独提交/);
   } finally {
     host.cleanup();
   }
@@ -517,7 +528,7 @@ test("网关限额结束本轮，不重放、不锁下一条 RPC；安全拒绝�
 const handoffResult = (isError) => ({ role: "toolResult", toolName: "session_handoff", toolCallId: "handoff", isError, content: [] });
 const probe = { toolName: "context_usage", input: {} };
 
-test("交接拒收只暂停自动续做和重派，不挡同轮诊断；新 RPC / TUI 消息、重载和切分支不继承旧交接点", async (t) => {
+test("交接拒收暂停自动续做，手动工具只提示；新 RPC / TUI 消息、重载和切分支不继承旧交接点", async (t) => {
   for (const mode of ["rpc", "tui"]) {
     const draft = { type: "custom_message", customType: "pi-astra-guard:handoff" };
     const call = assistantMsg({ tools: 1 });
@@ -533,10 +544,9 @@ test("交接拒收只暂停自动续做和重派，不挡同轮诊断；新 RPC 
     const refused = [...h.state.entries];
     assert.equal(await one(h, "tool_call", probe), undefined);
     for (const toolName of ["session_handoff", "subagent", "spawn_peer_session"]) {
-      const gate = await one(h, "tool_call", { toolName, input: {} });
-      assert.ok(gate.block && gate.terminate);
-      assert.match(gate.reason, /交接/);
+      assert.equal(await one(h, "tool_call", { toolName, input: {} }), undefined);
     }
+    assert.match(h.calls.notify.at(-1).message, /交接被拒/);
     assert.equal(await one(h, "turn_end", { toolResults: [result] }), undefined);
     assert.equal(await one(h, "agent_before_settle"), undefined);
     await h.emit("agent_settled");
@@ -545,51 +555,100 @@ test("交接拒收只暂停自动续做和重派，不挡同轮诊断；新 RPC 
       if (reload) await h.emit("session_start");
       const next = userMsg("verify");
       assert.equal(await one(h, "input", { source: mode === "rpc" ? "rpc" : "interactive", text: "verify" }), undefined);
+      await h.emit("before_agent_start", beforeStart());
       await h.emit("message_end", { message: next.message });
       h.state.entries.push(next, assistantMsg({ tools: 1 }));
       for (const tool of [probe, { toolName: "read", input: { path: "file" } }, { toolName: "subagent", input: { task: "new work " + reload } }]) {
         assert.equal(await one(h, "tool_call", tool), undefined);
       }
       const duplicate = await one(h, "tool_call", { toolName: "subagent", input: { task: "old work" } });
-      assert.match(duplicate.reason, /重复派发/);
+      assert.equal(duplicate, undefined);
+      assert.match(h.calls.notify.at(-1).message, /重复派发/);
       assert.equal(await one(h, "turn_end", { toolResults: [{}] }), undefined);
       await h.emit("agent_settled");
       assert.match(await status(h), /状态 · active/);
     }
-    assert.equal(h.calls.notify.filter(n => /未确认交接/.test(n.message)).length, 1);
+    assert.equal(h.calls.notify.filter(n => /交接被拒/.test(n.message)).length, 1);
     assert.deepEqual(h.calls.sent, []);
     h.setEntries(refused);
     await h.emit("session_tree");
     assert.match(await status(h), /交接 refused/);
     assert.equal(await one(h, "tool_call", probe), undefined);
-    assert.ok((await one(h, "tool_call", { toolName: "session_handoff" })).block);
+    assert.equal(await one(h, "tool_call", { toolName: "session_handoff" }), undefined);
   }
 });
 
-test("无草稿拒收也不自动重交；提交成功优先于旧拒收和后续错误，跨 user 与重载停工", async (t) => {
+test("无草稿拒收也不自动重交；提交优先于旧拒收和后续错误，跨 user 与重载只停自动化", async (t) => {
   const { h } = fake(t, { entries: [userMsg("work"), assistantMsg()], tokens: 183068 });
   await h.emit("tool_result", handoffResult(true));
   assert.equal(await one(h, "tool_call", probe), undefined);
-  assert.ok((await one(h, "tool_call", { toolName: "subagent" })).block);
+  assert.equal(await one(h, "tool_call", { toolName: "subagent" }), undefined);
+  assert.match(h.calls.notify.at(-1).message, /交接被拒/);
   h.state.entries.push({ type: "message", message: handoffResult(true) }, userMsg("verify"), assistantMsg({ tools: 1 }));
   assert.equal(await one(h, "turn_end", { toolResults: [{}] }), undefined);
   assert.equal(await one(h, "tool_call", { toolName: "session_handoff" }), undefined);
   h.state.entries.push({ type: "message", message: handoffResult(false) }, { type: "message", message: handoffResult(true) }, userMsg("verify"));
   for (const reload of [false, true]) {
     if (reload) await h.emit("session_start");
-    const gate = await one(h, "tool_call", probe);
-    assert.ok(gate.block && gate.terminate);
-    assert.match(gate.reason, /交接已提交/);
-    assert.match(await status(h, "confirmed"), /状态 · handed-off/);
-    assert.ok((await one(h, "tool_call", probe)).block);
+    assert.equal(await one(h, "tool_call", probe), undefined);
+    assert.match(h.calls.notify.at(-1).message, /交接已提交.*未确认换手.*swapped/);
+    assert.match(await status(h), /状态 · settling/);
+    assert.match(await status(h, "confirmed"), /状态 · handed-off.*已标记换手/s);
+    assert.equal(await one(h, "tool_call", probe), undefined);
+    assert.equal(await one(h, "agent_before_settle"), undefined);
+    assert.deepEqual(h.calls.sent, []);
   }
 });
 
-test("拒收不覆盖显式停工、取消或风险检查；拒绝原因只含状态或类别", async (t) => {
+test("旧父提交后有核查提示，无白名单、重派、steer 或续轮；工具参数仍检查", async t => {
+  for (const source of ["rpc", "interactive", "extension"]) {
+    const { h, marker } = fake(t, { config: { minUserTurns: 5 } });
+    const result = handoffResult(false);
+    await h.emit("tool_result", result);
+    assert.equal(await one(h, "tool_call", probe), undefined); // pre-persistence
+    h.state.entries.push({ type: "message", message: result });
+    await h.emit("session_start");
+    assert.equal(await one(h, "input", { text: "verify", source }), undefined);
+    const event = beforeStart();
+    await h.emit("before_agent_start", event);
+    const section = event.systemPromptOptions.sections.pi_auto_model_policy;
+    assert.match(section, /swapped.*接管会话/);
+    assert.doesNotMatch(section, /单独调用 session_handoff/);
+    h.state.entries.push(userMsg("verify"), assistantMsg(), evidence());
+    for (const toolName of ["tool_search", "context_usage", "codemode", "subagent_status", "read", "write", "subagent_resume", "session_handoff"]) {
+      assert.equal(await one(h, "tool_call", { toolName, input: {} }), undefined);
+    }
+    assert.equal(h.calls.notify.filter(n => /swapped/.test(n.message)).length, 2); // before reload + one new run
+    assert.equal(await one(h, "turn_end"), undefined);
+    assert.equal(await one(h, "agent_before_settle"), undefined);
+    assert.deepEqual(h.calls.sent, []);
+    const risk = await one(h, "tool_call", { toolName: "session_handoff", input: { brief: marker } });
+    assert.ok(risk.block && risk.terminate);
+    assert.match((await one(h, "tool_call", probe)).reason, /credential_risk/);
+    assert.ok(!JSON.stringify([risk, h.calls]).includes(marker));
+  }
+});
+
+test("接管提示不把 parentSession 当作授权，不改写第三方拒绝结果或唤起旧父", async t => {
+  const { h } = fake(t, { header: { parentSession: "/private/old.jsonl" } });
+  const event = beforeStart();
+  await h.emit("before_agent_start", event);
+  const section = event.systemPromptOptions.sections.pi_auto_model_policy;
+  assert.match(section, /subagent_status.*parentSession 不授予 resume/);
+  assert.doesNotMatch(section, /old.jsonl|已提交/);
+  const result = { toolName: "subagent_resume", isError: true, content: [text("not found in the active session")] };
+  assert.equal(await one(h, "tool_result", result), undefined);
+  assert.ok(h.calls.notify.some(n => /未获 pi-subagents 接管授权/.test(n.message)));
+  assert.deepEqual(h.calls.sent, []);
+});
+
+test("拒收和本地任务状态只提示；取消或风险检查仍可拦截，原因只含类别", async (t) => {
   const entries = () => [userMsg("work"), { type: "message", message: handoffResult(true) }];
   for (const state of ["completed", "blocked", "interrupted", "handed-off"]) {
     const { h } = fake(t, { entries: [...entries(), evidence({ state })] });
-    assert.match((await one(h, "tool_call", probe)).reason, new RegExp(state));
+    assert.equal(await one(h, "tool_call", probe), undefined);
+    assert.match(h.calls.notify.at(-1).message, new RegExp(state));
+    assert.equal(await one(h, "agent_before_settle"), undefined);
   }
   const cancelled = fake(t, { entries: [...entries(), assistantMsg({ stopReason: "aborted" })] }).h;
   assert.match((await one(cancelled, "tool_call", probe)).reason, /request_cancelled/);
@@ -617,8 +676,10 @@ test("子进程 / print / json 只阶段汇报一次；无工具或已完成不�
       const draft = await one(h, "turn_end");
       assert.ok(draft?.continue && draft.entries.at(-1).content.includes("副作用"));
       assert.ok(!await one(h, "agent_before_settle"));
-      assert.ok((await one(h, "tool_call", { toolName: "session_handoff" }))?.block);
-      assert.ok((await one(h, "tool_call", { toolName: "subagent" }))?.block);
+      assert.equal(await one(h, "tool_call", { toolName: "session_handoff" }), undefined);
+      assert.equal(await one(h, "tool_call", { toolName: "subagent" }), undefined);
+      assert.equal(h.calls.notify.length, 1);
+      assert.match(h.calls.notify[0].message, /仅有交接草稿.*主会话单独提交.*阶段回报/);
       assert.ok(!h.calls.sent.length);
     } finally {
       if (prev === undefined) delete process.env.PI_SUBAGENT_CHILD;
@@ -651,15 +712,26 @@ test("仅策略入口与旧 Auto 共存：先后顺序都让出已启用的 loop
   }
 });
 
-test("前置预览取消、回到首句之前、编辑、返回旧分支；完成证据与去重独立", async (t) => {
+test("普通分支只预览不确认或取消，切回旧分支显示完成和派发提示", async (t) => {
   const u = { ...userMsg("work"), id: "first", parentId: null };
   const a = { ...assistantMsg({ tools: 1 }), id: "call", parentId: "first" };
   a.message.content[0] = { type: "toolCall", id: "c", name: "subagent", arguments: { task: "work" } };
   const old = [u, a, { ...evidence({ state: "completed" }), id: "done", parentId: "call" }];
   const { h } = fake(t, { entries: old });
   assert.ok((await status(h)).includes("completed"));
-  assert.ok((await one(h, "session_before_tree", { preparation: { targetId: "first" } }))?.cancel);
-  assert.ok((await one(h, "session_before_fork", { entryId: "first", position: "before" }))?.cancel);
+  let confirmations = 0;
+  h.ctx.ui.confirm = async () => { confirmations++; return false; };
+  for (const targetId of ["first", "call", "missing"]) {
+    assert.equal(await one(h, "session_before_tree", { preparation: { targetId } }), undefined);
+  }
+  assert.equal(await one(h, "session_before_fork", { entryId: "first", position: "before" }), undefined);
+  assert.equal(confirmations, 0);
+  const { h: guarded, marker } = fake(t, { entries: [u] });
+  assert.deepEqual(await one(guarded, "session_before_tree", { preparation: {
+    targetId: "first", userWantsSummary: true, customInstructions: marker,
+  } }), { cancel: true });
+  assert.ok(!JSON.stringify(guarded.calls).includes(marker));
+  assert.ok(h.calls.notify.some(n => /边界不完整/.test(n.message)));
   h.setEntries([]);
   await h.emit("session_tree");
   const empty = await status(h);
@@ -669,7 +741,8 @@ test("前置预览取消、回到首句之前、编辑、返回旧分支；完�
   assert.ok((await status(h)).includes("本地 user 1"));
   h.setEntries(old);
   assert.ok((await status(h)).includes("状态 · completed"));
-  assert.ok((await one(h, "tool_call", { toolName: "subagent", input: { task: "work" } }))?.block);
+  assert.equal(await one(h, "tool_call", { toolName: "subagent", input: { task: "work" } }), undefined);
+  assert.match(h.calls.notify.at(-1).message, /completed.*重复派发/);
 });
 
 test("只有安全完整调用边界可恢复；拒绝摘要、保留旧分支，不重放、不跨请求继承错误", async (t) => {
@@ -690,6 +763,10 @@ test("只有安全完整调用边界可恢复；拒绝摘要、保留旧分支�
   assert.ok(!JSON.stringify(h.calls).includes(marker));
   const nav = (targetId, userWantsSummary = false) => one(h, "session_before_tree", { preparation: { targetId, userWantsSummary } });
   assert.ok((await nav("tc0"))?.cancel && (await nav("tc1", true))?.cancel && !await nav("tc1"));
+  h.ctx.ui.confirm = async () => false;
+  assert.ok((await nav("tc1"))?.cancel);
+  h.ctx.hasUI = false;
+  assert.ok((await nav("tc1"))?.cancel && (await nav("missing"))?.cancel);
   h.setEntries(clean);
   await h.emit("session_tree");
   assert.ok(!await one(h, "input", { text: "continue" }));

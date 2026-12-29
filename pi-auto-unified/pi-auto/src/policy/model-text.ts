@@ -53,8 +53,16 @@ export function handoffInstruction(a: Assessment, route: HandoffRoute = "tool") 
   ].join("\n");
 }
 
-/** 每条路径的提示在同一工具配置下保持稳定，不拼计数。 */
-export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, meter = true) {
+export const resumeGuidance = "子任务先查 subagent_status；parentSession 不授予 resume 权限，未获 pi-subagents 接管授权时只核验已有结果，不重派。";
+
+export function submittedGuidance(confirmed: boolean) {
+  return confirmed
+    ? "本会话已标记换手，请在接管会话继续；原会话只核查，不重交、不重派。"
+    : "本会话交接已提交，未确认换手。核对交接审计的 swapped 和接管会话 ID；已换手请到接管会话继续，否则先核查派发结果。不要并行写入、重交或重派。";
+}
+
+/** 每条路径的提示在同一工具配置下保持稳定，不拼计数或历史内容。 */
+export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, meter = true, submitted?: string) {
   const child = route === "report";
   return [
     ...config.guidelines,
@@ -63,6 +71,7 @@ export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, met
     `- 助手 ${config.handoffAssistantTurns} 轮、工具 ${config.handoffToolCalls} 次或上下文 ${config.handoffContextTokens} tokens 任一到线即收尾。`,
     child
       ? "- 受派任务只在授权范围内工作，遵守只读/输出约定；到线立即回报已完成、证据、缺口与副作用。不要换会话、写共享交接文件或自行派发。"
+      : submitted ? `- ${submitted}`
       : route === "tool"
         ? "- 到线收尾后仅在仍有授权工作、未完成且有预算时单独调用 session_handoff({goal, brief, acceptance})；brief 包含目标、改动路径、真实验证、下一步和约束，交接插件负责归档和启动新会话。"
         : "- 到线时直接回复五节内容并停止，不另写 HANDOFF.md。",

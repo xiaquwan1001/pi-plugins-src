@@ -5,7 +5,7 @@ import { continuationDraft, injectUserMessage } from "pi-session-inject";
 import * as guard from "pi-auto-core/model-policy";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
-import { CONTINUE_TYPE, HANDOFF_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffInstruction, type HandoffRoute } from "../../policy/model-text.ts";
+import { CONTINUE_TYPE, HANDOFF_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffInstruction, resumeGuidance, submittedGuidance, type HandoffRoute } from "../../policy/model-text.ts";
 import { finalError, RequestEvidence, verdict, type Cause, type Verdict } from "../../policy/pool-error.ts";
 import { callsOf, canContinue, completeBoundary, extractDispatchTasks, path, project, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
 import { childSummary, EXTENSION, launchTools, observeChild, readChildResult, registerChildren, REQUEST, type Child, type Register } from "./children.ts";
@@ -54,7 +54,6 @@ type Target = { id: string; provider?: string; input?: readonly string[] };
 type Local = {
 	terminal?: Verdict;
 	handoff?: "submitted" | "refused";
-	handoffNotified?: boolean;
 	task?: Task;
 	runs: Map<string, Child>;
 	dispatches: Set<string>;
@@ -88,7 +87,17 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	if (!config.enabled) return;
 	let secrets: string[] | undefined;
 	let registration: { dispose(): void } | undefined;
-	let registrationFailed = false, reverting = false, requestMatched = false;
+	let registrationFailed = false, requestMatched = false;
+	// UI only, once per run and reason, including sibling and nested preflights.
+	const notices = new Set<string>();
+	function advise(ctx: ExtensionContext, ...messages: string[]) {
+		const unseen = messages.filter(message => message && !notices.has(message));
+		if (!unseen.length) return;
+		for (const message of unseen) notices.add(message);
+		notify(ctx, unseen.join(" "));
+	}
+	// Keep the generic loop/nudge off after a model change on the submitted path.
+	let submitted = false;
 	let request: RequestEvidence | undefined;
 	let ignoredRequest = false;
 	// A virtual model can route to a protected payload. Suppress the generic loop/nudge
@@ -142,7 +151,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		}
 		let terminal: Verdict | undefined, task: Task | undefined;
 		let handoff: Local["handoff"] | "requested";
-		let handoffSeen = false, handoffNotified = false;
+		let handoffSeen = false;
 		let known = 0, progressAtReminder: number | undefined;
 		// Rebuild from the prefix, not just the leaf: another tool may finish after a refusal.
 		for (const entry of [null, ...entries]) {
@@ -150,20 +159,18 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			const message = entry?.message;
 			if (message?.role === "user") {
 				if (injected.has(message)) known++;
-				task = undefined;
+				if (handoff !== "submitted" || task?.state !== "handed-off") task = undefined;
 				if (handoff !== "submitted") handoff = undefined;
-				handoffNotified = false;
 				if (terminal && !stops.has(terminal.classification)) terminal = undefined;
 			}
-			// Replay pre-persistence hooks and recorded results in path order. Only a
-			// submission stops future work; older attempts just prevent another draft.
+			// Submission suppresses automation, not subsequent calls. A later error
+			// cannot prove the earlier handoff failed or that a successor took over.
 			if (entry?.type === "custom_message" && entry.customType === HANDOFF_TYPE) handoff ??= "requested";
 			if (message?.role === "toolResult" && message.toolName === "session_handoff" && handoff !== "submitted") {
 				handoff = message.isError ? "refused" : "submitted";
 			}
 			if (local?.handoff && handoff !== "submitted") handoff = local.handoff;
 			if (handoff) handoffSeen = true;
-			if (local?.handoffNotified) handoffNotified = true;
 			if (entry?.type === "custom" && entry.customType === TASK) task = taskEvidence(entry.data);
 			if (entry?.type === "custom_message" && entry.customType === CONTINUE_TYPE) progressAtReminder = task?.progress;
 			if (!local) continue;
@@ -182,7 +189,11 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (p.a.active) left.set(key, { phase, users: p.a.counts.userTurns, turns: p.a.counts.assistantTurns });
 		// Local counters constrain only the extra messages we initiate, never request or tool admission.
 		const autoLimitReached = p.a.atHardCap || horizon.exhausted || p.a.counts.toolCalls + current.extra.size >= config.maxToolCalls;
-		return { ...p, terminal, blocked, phase, task, progressAtReminder, handoff, handoffSeen, handoffNotified, known, horizon, autoLimitReached, key };
+		submitted = p.a.active && handoff === "submitted";
+		const advice = handoff === "submitted" ? submittedGuidance(phase === "handed-off")
+			: handoff === "refused" ? "交接被拒或失败，先核查工具结果与交接审计，不自动重交或重派。"
+			: handoff === "requested" ? "仅有交接草稿，未确认提交；请核查交接结果，避免重复派发。" : "";
+		return { ...p, terminal, blocked, phase, task, progressAtReminder, handoff, handoffSeen, advice, known, horizon, autoLimitReached, key };
 	};
 
 	function stop(ctx: ExtensionContext, reason: Verdict, source: string, abort = false) {
@@ -198,6 +209,13 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			notify(ctx, "发现低置信候选，请本地核查；未断言存在凭据。");
 		}
 	}
+	const risky = (entries: any[], ctx: ExtensionContext, instructions?: string) => {
+		if (instructions && inspect(instructions, ctx.model).decision.category) return true;
+		return entries.some(e => {
+			const cause = memory.get(location(e))?.terminal?.classification ?? finalError(e.message);
+			return (cause && stops.has(cause)) || inspect(e, ctx.model).decision.category !== null;
+		});
+	};
 	const dispose = () => {
 		registration?.dispose();
 		registration = undefined;
@@ -205,7 +223,8 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.on("session_shutdown", () => { dispose(); secrets = undefined; sessionId = undefined; });
 	pi.on("session_start", async (_event, ctx) => {
 		dispose();
-		registrationFailed = false;
+		registrationFailed = submitted = false;
+		notices.clear();
 		pending = request = undefined;
 		protectedTarget = undefined;
 		ignoredRequest = requestMatched = false;
@@ -259,13 +278,20 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.on("before_agent_start", async (event, ctx) => {
 		const steer = armedSteer;
 		armedSteer = false;
+		notices.clear();
 		if (!controlled(ctx.model)) return;
+		const s = snapshot(ctx);
+		const submittedNote = s.handoff === "submitted" ? s.advice : undefined;
 		const sections = (event.systemPromptOptions.sections ??= {});
-		sections.pi_auto_model_policy = guardSystemSection(route(pi, ctx, config), config, pi.getActiveTools?.().includes("context_usage"));
+		sections.pi_auto_model_policy = guardSystemSection(route(pi, ctx, config), config, pi.getActiveTools?.().includes("context_usage"), submittedNote);
+		if (submittedNote || ctx.sessionManager.getHeader?.()?.parentSession) sections.pi_auto_model_policy += `\n- ${resumeGuidance}`;
+		if (submittedNote) {
+			advise(ctx, submittedNote);
+			return; // Never queue an extra user message on the old path.
+		}
 		if (!steer || event.messageType !== "user" || !config.steerOnUserInput) return;
 		// 只检查来自用户侧的整体输入：历史 user 消息扣除已知扩展注入，再加本轮；
 		// 达到 minUserTurns（默认 2）后不再追加，避免每轮重复提醒。
-		const s = snapshot(ctx);
 		const userSide = Math.max(0, s.a.counts.userTurns - s.known) + 1;
 		if (s.autoLimitReached || s.terminal || userSide >= config.minUserTurns) return;
 		// 此刻宿主已在 run 内（isStreaming=true），deliverAs=steer 才会进队列；
@@ -275,21 +301,18 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		catch { /* 过期 ctx 或宿主拒收不得拦住本轮 */ }
 		finally { injectingSteer = false; }
 	});
-	pi.on("session_before_compact", (_event, ctx) => {
+	pi.on("session_before_compact", (event, ctx) => {
 		const s = snapshot(ctx);
-		if (s.blocked || (s.a.active && config.blockCompaction)) {
-			notify(ctx, "已取消压缩；请核查安全边界。");
+		if (s.blocked || (s.a.active && risky(event.branchEntries ?? ctx.sessionManager.getBranch(), ctx, event.customInstructions))) {
+			notify(ctx, "涉及风险摘要，已取消压缩；请核查安全边界。");
 			return { cancel: true };
 		}
+		if (s.a.active && config.blockCompaction) notify(ctx, "受控会话不建议压缩，请核对上游限制，优先整理交接。");
 	});
-	pi.on("model_select", async (event, ctx) => {
-		if (!config.blockModelSwitch || reverting || !event.previousModel || !controlled(event.previousModel) || controlled(event.model)) return;
-		reverting = true;
-		try {
-			const restored = await pi.setModel(event.previousModel);
-			notify(ctx, restored === false ? "禁止中途切换模型，未能切回。" : "禁止中途切换模型，已切回。");
-		} catch { notify(ctx, "禁止中途切换模型，切回失败。"); }
-		finally { reverting = false; }
+	pi.on("model_select", (event, ctx) => {
+		if (config.blockModelSwitch && controlled(event.previousModel) && !controlled(event.model)) {
+			notify(ctx, "已切到非受控模型，请核对模型要求和保护范围；本插件不会自动切回。");
+		}
 	});
 
 	// The two context hooks receive request-local copies. Incompatible user/history media
@@ -358,37 +381,39 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const s = snapshot(ctx, target);
 		const cause = (s.terminal ?? pending)?.classification;
 		if (cause) return block(stops.has(cause) ? `安全拦截（${cause}），请先核查。` : `本轮请求已停止（${cause}），未执行工具。`);
-		if (s.task && ["handed-off", "blocked", "interrupted", "completed"].includes(s.task.state)) return block(`任务状态为 ${s.task.state}，未执行工具。`);
-		if (s.handoff === "submitted") return block("交接已提交，原会话不再执行工具。请核查是否已换手。");
 		const batch = callsOf(s.lastAssistant);
 		const inBatch = batch.some(c => c.id === event.toolCallId);
 		// Pi preflights siblings serially after persisting the complete assistant batch.
 		// Count unrecorded calls (including nested codemode tools) once per id for settlement.
 		if (!inBatch && event.toolCallId) current.extra.add(event.toolCallId);
-		if (name === "session_handoff" && (reportOnly(ctx) || batch.length > 1 || event.parentToolCallId)) return block("交接只能由主会话单独提交。");
-		if (s.handoff === "refused" && name === "session_handoff") return block("交接未成功，请先核查工具结果，本轮不重复提交。");
-		if (s.handoff && reportOnly(ctx)) return block("已到阶段回报点，停止调用工具。");
-		if (s.handoff && (launchTools.has(name) || name === "spawn_peer_session")) return block("已到交接点，不再派发。");
 		const risk = inspect(event.input, target).decision;
 		if (risk.category) {
 			stop(ctx, verdict(risk.category), "工具参数");
 			return block("工具参数需本地核查，未执行。");
 		}
 		review(ctx, risk.action);
-		if (config.blockDuplicateDispatch) {
+		const hints: string[] = [];
+		if (s.task && ["handed-off", "blocked", "interrupted", "completed"].includes(s.task.state)) hints.push(`任务状态为 ${s.task.state}，请核查授权和进度。`);
+		const report = reportOnly(ctx);
+		const dispatch = launchTools.has(name) || name === "spawn_peer_session";
+		if (s.handoff === "submitted" || dispatch || (name === "session_handoff" && (s.handoff === "refused" || report))) hints.push(s.advice);
+		if (name === "session_handoff" && (report || batch.length > 1 || event.parentToolCallId)) hints.push("请由主会话单独提交交接，避免并行或嵌套调用。");
+		if (s.handoff && report) hints.push("已到阶段回报点，请向派发方报告，不自行派发。");
+		const tasks = config.blockDuplicateDispatch ? extractDispatchTasks(name, event.input) : [];
+		if (tasks.length) {
 			// Exclude this proposed batch; earlier sibling preflights live in current.dispatches.
-			const tasks = extractDispatchTasks(name, event.input);
-			if (!tasks.length) return;
 			const seen = inBatch ? project(s.entries.filter(e => e.message !== s.lastAssistant), ctx.model, config, null).dispatches : s.dispatches;
-			if (guard.findDuplicateDispatch(tasks, new Set([...seen, ...current.dispatches]))) return block("检测到重复派发；先核验原任务。");
+			if (guard.findDuplicateDispatch(tasks, new Set([...seen, ...current.dispatches]))) hints.push("疑似重复派发；请核对原任务的状态和结果。");
 			for (const task of tasks) current.dispatches.add(guard.normalizeDispatchText(task));
 		}
+		advise(ctx, ...hints);
 	});
 	pi.on("tool_result", (event, ctx) => {
 		const target = protectedTarget ?? ctx.model;
 		if (!controlled(target)) return;
 		snapshot(ctx, target);
 		if (event.toolName === "session_handoff" && current.handoff !== "submitted") current.handoff = event.isError ? "refused" : "submitted";
+		if (event.toolName === "subagent_resume" && event.isError) advise(ctx, resumeGuidance);
 		if (event.toolName?.startsWith("subagent")) {
 			readChildResult(current.runs, event.toolName, event.details, event.toolCallId, event.isError);
 			notify(ctx, childSummary(current.runs), "info");
@@ -457,7 +482,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (event.type !== "agent_before_settle" || target === "report" || !unfinished || !s.entries.some(e => e.message?.role === "user")) return;
 		return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(s.a, config));
 	};
-	const hooks: PolicyHooks = { controlled, ownsBoundary: model => !!protectedTarget || controlled(model), beforeSettle: atBoundary, autoBoundary };
+	const hooks: PolicyHooks = { controlled, ownsBoundary: model => submitted || !!protectedTarget || controlled(model), beforeSettle: atBoundary, autoBoundary };
 	pi.on("turn_end", atBoundary);
 	if (!autoBoundary) pi.on("agent_before_settle", (event, ctx) => {
 		if (!hooks.autoBoundary) return atBoundary(event, ctx);
@@ -467,42 +492,46 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (pending) stop(ctx, pending, "提供方");
 		pending = request = undefined;
 		if (event.aborted || !controlled(ctx.model) || s.terminal) return;
-		if (!s.handoffNotified && (s.handoff === "refused" || (s.handoff === "requested" && route(pi, ctx, config) === "tool"))) {
-			current.handoffNotified = true;
-			notify(ctx, "未确认交接提交成功，先核查工具结果；未重派。");
-		}
+		if (s.handoff === "refused" || (s.handoff === "requested" && route(pi, ctx, config) === "tool")) advise(ctx, s.advice);
 	});
 
-	const preview = async (ctx: ExtensionContext, id: string, fork: boolean, before: boolean, summary: boolean) => {
+	const preview = async (ctx: ExtensionContext, id: string, fork: boolean, before: boolean, summary: boolean, instructions?: string) => {
 		const s = snapshot(ctx);
 		if (!s.a.active) return;
 		const entry: any = ctx.sessionManager.getEntry?.(id);
-		if (!entry) return { cancel: true };
+		if (summary && (s.blocked || risky(ctx.sessionManager.getBranch(), ctx, instructions))) {
+			notify(ctx, "涉及风险摘要，已取消。" + recovery);
+			return { cancel: true };
+		}
+		if (!entry) {
+			notify(ctx, "无法预览目标分支，请核对调用边界。");
+			if (s.blocked) return { cancel: true };
+			return;
+		}
 		const parent = before || (!fork && (entry.message?.role === "user" || entry.type === "custom_message"));
 		const target = path(ctx, parent ? entry.parentId ?? null : id);
 		const p = project(target, ctx.model, config, null);
 		const rawTarget = parent && !entry.parentId ? [] : ctx.sessionManager.getBranch(parent ? entry.parentId : id);
 		const safe = completeBoundary(rawTarget);
-		const risky = (list: any[]) => list.some(e => memory.get(location(e))?.terminal?.classification === "credential_risk" ||
-			finalError(e.message) === "credential_risk" || inspect(e, ctx.model).decision.category !== null);
-		if ((summary && (s.blocked || risky(ctx.sessionManager.getBranch()))) || (s.blocked && (!safe || risky(rawTarget)))) {
+		if (s.blocked && (!safe || risky(rawTarget, ctx))) {
 			notify(ctx, "无法确认安全调用边界或涉及风险摘要，已取消。" + recovery);
 			return { cancel: true };
 		}
 		const prompt = "本地 user / 助手 / 工具：" + [s.a.counts.userTurns, s.a.counts.assistantTurns, s.a.counts.toolCalls].join("/") +
 			" → " + [p.a.counts.userTurns, p.a.counts.assistantTurns, p.a.counts.toolCalls].join("/") +
-			(fork ? "（复制路径；可识别父历史不计新会话）" : "") + (safe ? "" : "；目标调用边界不完整") +
-			(s.blocked ? "。请确认无并发写者、子任务已停稳且已核查副作用。" : "。保留旧分支。") + "继续？";
-		if (ctx.hasUI && ctx.ui?.confirm) {
-			try { if (await ctx.ui.confirm(displayName + " 分支预览", prompt)) return; }
-			catch { /* a cancelled dialog is not confirmation */ }
-			return { cancel: true };
+			(fork ? "（复制路径；可识别父历史不计新会话）" : "") + (safe ? "" : "；目标调用边界不完整");
+		if (!s.blocked) {
+			notify(ctx, prompt + "。保留旧分支。", safe ? "info" : "warning");
+			return;
 		}
-		notify(ctx, prompt);
-		if (s.blocked || !safe) return { cancel: true };
+		if (ctx.hasUI && ctx.ui?.confirm) {
+			try { if (await ctx.ui.confirm(displayName + " 分支预览", prompt + "。请确认无并发写者、子任务已停稳且已核查副作用。继续？")) return; }
+			catch { /* a cancelled dialog is not confirmation */ }
+		} else notify(ctx, "风险分支恢复需要交互确认，已取消。");
+		return { cancel: true };
 	};
 	pi.on("session_before_fork", (event, ctx) => preview(ctx, event.entryId, true, event.position === "before", false));
-	pi.on("session_before_tree", (event, ctx) => preview(ctx, event.preparation.targetId, false, false, event.preparation.userWantsSummary));
+	pi.on("session_before_tree", ({ preparation: p }, ctx) => preview(ctx, p.targetId, false, false, p.userWantsSummary, p.customInstructions));
 	pi.on("session_tree", (_event, ctx) => { paint(ctx, snapshot(ctx).a); });
 
 	pi.registerCommand("astra-guard", {
@@ -529,6 +558,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 				"预警 " + [config.handoffAssistantTurns, config.handoffToolCalls, config.handoffContextTokens].join("/") + " · 续做 " + s.attempts + "/" + config.maxAutoContinue + " · 交接 " + (s.handoff ?? route(pi, ctx, config)) + "（提交≠已换手）",
 				"必载注册：" + (registrationFailed ? "失败" : registration ? "已请求" : "未启用") + "\n" + childSummary(s.runs),
 			];
+			if (s.advice) lines.push(s.advice);
 			if (prev) lines.push("已离开路径：" + prev.phase + " · user " + prev.users + " · 助手 " + prev.turns);
 			lines.push(s.terminal ? s.terminal.classification + " · " + guidance(s.terminal.classification) : s.autoLimitReached ? "本地到线，暂停自动续轮；请求预算由网关判定。" : s.a.needsHandoff ? "仅收尾并回报。" : "仅处理有证据的未完成项；缺反馈则等待。");
 			notify(ctx, lines.join("\n"), "info");

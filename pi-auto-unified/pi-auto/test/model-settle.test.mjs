@@ -106,6 +106,31 @@ test("timer, queued handoff and explicit off suppress both warning and continuat
   assert.equal(h.providerCalls.submit.length, 0);
 });
 
+test("submitted parent stays passive even after switching models; a different branch is not locked", async t => {
+  const { h, branch } = await setup(t);
+  const index = branch.length;
+  branch.push({ type: "message", message: { role: "toolResult", toolName: "session_handoff", isError: false, content: [] } });
+  branch.push(userTurn("verify"), task());
+  await h.turnEnd();
+  assert.deepEqual(drafts(await h.settle()), []);
+  h.ctx.model = { id: "other", provider: "offline" };
+  await h.emit("model_select", { previousModel: model, model: h.ctx.model });
+  await h.emit("turn_start");
+  await h.turnEnd();
+  h.setPercent(91);
+  assert.deepEqual(drafts(await h.settle()), []);
+  await h.emit("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage: "502 bad gateway" }] });
+  await h.settle("error");
+  await h.settled();
+  assert.doesNotMatch(h.audit(), /nudge-scheduled/);
+  assert.equal(h.providerCalls.submit.length, 0);
+  assert.deepEqual(h.sent, []);
+  branch.splice(index);
+  h.setPercent(10);
+  await h.emit("session_tree", {});
+  assert.deepEqual(drafts(await h.settle()), ["pi-auto-continuation"]);
+});
+
 test("manual session cannot be restarted at turn_end by a threshold alone with pending evidence", async t => {
   const { h, branch } = await setup(t, { on: false });
   branch.push(task());
