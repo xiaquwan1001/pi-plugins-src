@@ -105,7 +105,14 @@ export type HandoffSubmitResult =
 	 * （`old-busy`/`prompt-rejected`/`same-session`/`hub-unreachable`…），所以这里是宽 string ——
 	 * 调用方只把它写进审计与提示，不按字符串分支。
 	 */
-	| { ok: false; reason: string; message: string; briefFile?: string };
+	| {
+			ok: false;
+			reason: string;
+			message: string;
+			briefFile?: string;
+			/** Only when no kickoff was sent and a corrected submission is possible. Not a transport retry. */
+			retryAfterCorrection?: "brief" | "model";
+	  };
 
 export interface HandoffProvider {
 	version: 1;

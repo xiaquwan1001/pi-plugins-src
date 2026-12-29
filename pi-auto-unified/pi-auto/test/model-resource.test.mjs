@@ -161,6 +161,8 @@ test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
   const hi = g.handoffInstruction(hand);
   assert.match(hi, /^【pi-auto 自动交接】/);
   assert.match(hi, /单独调用.*session_handoff.*goal, brief, acceptance/);
+  assert.match(hi, /未派发.*修正.*重试一次/);
+  assert.match(hi, /不明.*核查/);
   assert.doesNotMatch(hi, /HANDOFF\.md|handoff-new/);
   for (const part of ["当前总目标与验收标准", "已完成改动清单", "已运行验证与真实结果", "未完成事项与下一步第一条指令", "关键约束与已排雷结论"]) {
     assert.ok(hi.includes(part), part);

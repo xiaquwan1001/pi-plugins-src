@@ -674,6 +674,7 @@ test("Hub handoff forwards the requested model, verifies it, and keys retries by
 		const rejected = await host.tool({ brief: input.brief, model: "proxy/wrong" });
 		assert.equal(rejected.isError, true);
 		assert.match(rejected.content[0].text, /old session was not stopped/);
+		assert.equal(rejected.details.retryAfterCorrection, "model");
 		assert.deepEqual(hub.seen.filter((r) => r.method === "POST").map((r) => r.url), ["/v1/sessions"]);
 		hub.seen.length = 0;
 		const result = await host.tool({ brief: input.brief, model: input.model });
@@ -691,6 +692,34 @@ test("Hub handoff forwards the requested model, verifies it, and keys retries by
 		const [first, retry, other] = hub.seen.filter((r) => r.url === "/v1/sessions").slice(1).map((r) => r.body.clientRequestId);
 		assert.equal(first, retry);
 		assert.notEqual(first, other);
+	} finally {
+		delete process.env.PI_HUB;
+		delete process.env.PI_HUB_URL;
+		delete process.env.PI_HUB_TOKEN;
+		agent.cleanup();
+		await hub.close();
+	}
+});
+
+test("a prompt failure cannot invite a new handoff, even if its code looks like an input refusal", async () => {
+	const hub = await fakeHub((req) => {
+		if (req.url.startsWith("/v1/sessions?")) return { status: 200, body: { sessions: [] } };
+		if (req.url === "/v1/sessions") return { status: 201, body: { session: { id: "created", model: "fixture/default" } } };
+		return { status: 409, body: { error: { code: "invalid_model", message: "prompt rejected" } } };
+	});
+	const agent = makeAgentDir();
+	try {
+		process.env.PI_HUB = "1";
+		process.env.PI_HUB_URL = hub.url;
+		process.env.PI_HUB_TOKEN = "fixture";
+		const host = createHost((await loadExtension(agent.dir)).default, { mode: "rpc" });
+		const result = await host.tool({ brief: BRIEF, model: "fixture/default" });
+		assert.equal(result.isError, true);
+		assert.equal(result.details.reason, "invalid-model");
+		assert.equal(result.details.retryAfterCorrection, undefined);
+		assert.match(result.content[0].text, /核查.*不要重复提交/);
+		assert.doesNotMatch(result.content[0].text, /未派发|单独再次调用/);
+		assert.deepEqual(hub.seen.filter(r => r.method === "POST").map(r => r.url), ["/v1/sessions", "/v1/sessions/created/prompt"]);
 	} finally {
 		delete process.env.PI_HUB;
 		delete process.env.PI_HUB_URL;

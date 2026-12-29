@@ -20,9 +20,11 @@ Pi 1.12 会话守卫，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。只在本�
 | 观察到的状态 | 怎么处理 |
 |---|---|
 | `requested`（草稿） | 还没有提交证据。先查工具结果和交接记录，不能据此宣称已派发。 |
-| `refused`（工具报错） | 本轮不自动续做。先查是否已有副作用；确认未派发再决定是否手动重交。新 user 清掉旧草稿或拒收状态，同一分支不自动再发交接草稿。 |
+| `refused`（工具报错） | 只有工具明确未派发且给出纠错字段时，才按提示修正后单独重试一次。其他错误先查交接审计与接管会话，不重复派发。新 user 清掉旧草稿或拒收状态，同一分支不自动再发交接草稿。 |
 | `submitted`（工具返回成功） | 只说明交接请求已受理。核对 `<agentDir>/state/agent-handoff/audit.log` 的 `swapped`：旧 `sessionId` 对应 `replacementSessionId`，或 `fromSessionId` 对应新 `sessionId`。只有 `dispatch`、后续 `refuse` 或查不到换手记录时，先核对实际会话和派发结果，不猜测、不并行写入。 |
 | 已核对换手 | **到接管会话继续**。旧父可用 `/astra-guard confirmed` 标记 `handed-off`（本地标记，不是授权，重载后不保证保留）。不自动转发、唤醒旧父、重交或重派。 |
+
+**交接纠错**：主会话单独调用 `session_handoff`，工具结果标记 `details.retryAfterCorrection` 为 `model` 或 `brief` 时，先由模型自然跟进。若下一条直接以文字结束，`agent_before_settle` 可补一次 `pi-astra-guard:continue` 纠错提醒，计入 `maxAutoContinue`，手动会话也适用。提醒不增加授权，不伪造用户输入，也不代为重放工具。已有提交、再次失败、取消、等待、预算不足或没有明确纠错标记时不补发。
 
 提交记录随活跃路径重建。旧父再收到输入时给出核查指引，不额外注入 steer，不自动续轮；工具仍走正常安全检查，重载也不锁 `tool_search`、`context_usage`、`codemode` 或 `subagent_status`。提交工具自己的 `terminate` 语义不变，不代表后续显式输入被禁用。交接混批、嵌套、非主会话调用、任务状态和同文派发只提示，同一轮相同原因合并去重；文本相似不证明原任务已启动。普通 `/tree`、`/fork` 只预览，普通压缩只提醒上游限制，不代表上游允许。涉及风险的摘要、风险分支的恢复确认、实际取消或失败请求、必载注册失败仍按安全边界处理。
 

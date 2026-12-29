@@ -71,6 +71,49 @@ test("an explicit TUI model is activated by the replacement before its first pro
 	}
 });
 
+test("blank model: the agent sees a corrective retry, then one corrected call can dispatch in the same run", async () => {
+	const current = { provider: "fixture", id: "org/current" };
+	const { agent, host } = await setup({ initialModel: current, availableModels: [current] });
+	try {
+		const params = { brief: BRIEF, goal: "ship", acceptance: "npm test succeeds" };
+		const refused = await host.tool({ ...params, model: "" });
+		assert.equal(refused.isError, true);
+		assert.notEqual(refused.terminate, true);
+		assert.equal(refused.details.reason, "invalid-model");
+		assert.equal(refused.details.retryAfterCorrection, "model");
+		assert.match(refused.content[0].text, /invalid-model.*未派发/s);
+		assert.match(refused.content[0].text, /省略 model.*fixture\/org\/current/);
+		assert.match(refused.content[0].text, /单独再次调用 session_handoff/);
+		assert.ok(!refused.content[0].text.includes(BRIEF));
+		assert.equal(host.sent.length, 0);
+		const corrected = await host.tool({ ...params, model: "fixture/org/current" });
+		assert.equal(corrected.terminate, true);
+		await host.emit("agent_settled");
+		assert.equal(host.sent.length, 1);
+		assert.deepEqual(readAudit(agent).map(e => e.event), ["refuse", "dispatch"]);
+	} finally {
+		agent.cleanup();
+	}
+});
+
+test("only the first refusal in a run can invite a correction; an actual retry stays possible", async () => {
+	const { agent, host } = await setup();
+	try {
+		const bad = { brief: BRIEF, model: "model-only" };
+		const first = await host.tool(bad);
+		assert.equal(first.details.retryAfterCorrection, "model");
+		const again = await host.tool(bad);
+		assert.equal(again.isError, true);
+		assert.equal(again.details.retryAfterCorrection, undefined);
+		assert.doesNotMatch(again.content[0].text, /单独再次调用/);
+		await host.emit("before_agent_start");
+		assert.equal((await host.tool({ brief: "short" })).details.retryAfterCorrection, "brief");
+		assert.equal((await host.tool({ brief: BRIEF })).terminate, true);
+	} finally {
+		agent.cleanup();
+	}
+});
+
 test("blank, malformed and unavailable TUI models are rejected without consuming the handoff", async () => {
 	const { agent, host } = await setup();
 	try {
@@ -112,6 +155,7 @@ test("rejects a brief that is too short", async () => {
 		const result = await host.tool({ brief: "do the thing" });
 		assert.equal(result.isError, true);
 		assert.match(result.content[0].text, /too short/);
+		assert.equal(result.details.retryAfterCorrection, "brief");
 		assert.equal(host.sent.length, 0);
 	} finally {
 		agent.cleanup();
@@ -126,6 +170,7 @@ test("rejects a brief above 32 KiB and points at the file escape hatch", async (
 		assert.equal(result.isError, true);
 		assert.match(result.content[0].text, /too large/);
 		assert.match(result.content[0].text, /reference its path/);
+		assert.equal(result.details.retryAfterCorrection, "brief");
 	} finally {
 		agent.cleanup();
 		clearSwitchEnv();
@@ -145,6 +190,8 @@ test("refuses non-interactive modes (session replacement is TUI-only)", async ()
 		const result = await host.tool({ brief: BRIEF, goal: "ship 0.1.0" });
 		assert.equal(result.isError, true);
 		assert.match(result.content[0].text, /interactive session/);
+		assert.equal(result.details.reason, "not-tui");
+		assert.equal(result.details.retryAfterCorrection, undefined);
 		assert.match(result.content[0].text, /mode=rpc/, "说清是哪种模式挡下的");
 		assert.match(result.content[0].text, /archived at/, "给出 brief 的归档路径");
 		assert.match(result.content[0].text, /auto_switch/, "给出非 TUI 会话的收口路径");
@@ -235,6 +282,8 @@ test("one handoff per run; a new user turn re-arms the per-run budget (debounce 
 		const second = await host.tool({ brief: BRIEF });
 		assert.equal(second.isError, true);
 		assert.match(second.content[0].text, /second one/);
+		assert.equal(second.details.retryAfterCorrection, undefined);
+		assert.match(second.content[0].text, /不要重复提交/);
 
 		await host.emit("before_agent_start", {});
 		const third = await host.tool({ brief: BRIEF });
@@ -295,7 +344,7 @@ test("both channels share one length check: /handoff-new refuses exactly the bri
 		await host.command("fix it");
 		assert.equal(host.calls.newSession.length, 0, "a one-line non-brief must not swap the session");
 		assert.equal(host.notes.at(-1).kind, "error", "the command channel refuses out loud, never silently");
-		assert.equal(host.notes.at(-1).message, fromTool.content[0].text, "one wording for both paths (assertBriefLength)");
+		assert.equal(fromTool.content[0].text.split("\n")[0], `交接失败 [brief-too-short]：${host.notes.at(-1).message}`, "same validation message before the tool-specific recovery steps");
 		assert.match(host.notes.at(-1).message, /40 chars/);
 
 		const audit = readFileSync(join(agent.dir, "state", "agent-handoff", "audit.log"), "utf8");
@@ -1202,6 +1251,7 @@ test("brief/done/todo/human 全空 ⇒ isError(no-brief)，不归档、不派发
 		const result = await host.tool({});
 		assert.equal(result.isError, true);
 		assert.match(result.content[0].text, /No brief/);
+		assert.equal(result.details.retryAfterCorrection, "brief");
 		assert.match(result.content[0].text, /`done`/, "说清还能用三段事实代替 brief");
 		assert.equal(host.sent.length, 0, "没 brief 就没有待派发的命令");
 		const events = readAudit(agent);

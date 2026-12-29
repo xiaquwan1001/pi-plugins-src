@@ -11,7 +11,7 @@ import { clearKeepAliveState, getAutoControl } from "pi-auto-core";
 import { appendHandoffAudit, clampGoal } from "./audit-log.ts";
 import { MAX_BRIEF_BYTES, kickoffFor, pointerBody, saveBrief } from "./brief.ts";
 import { unclosedItems } from "./brief-compose.ts";
-import { submit as submitOf } from "./handoff-api.ts";
+import { capability, submit as submitOf } from "./handoff-api.ts";
 import type { HandoffFacts } from "./handoff-api.ts";
 import { parseHandoffModel } from "./model.ts";
 import { hubSubmit, isLocalEndpoint, relationFor } from "./providers/hub.ts";
@@ -152,7 +152,8 @@ export async function submitHandoff(
 		}
 	}
 	// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再否决），brief/去抖/同会话窗仍按本包口径先判。
-	const result = submitOf(hub ? { ...baseFacts, mode: "tui" } : baseFacts, { brief });
+	const facts = hub ? { ...baseFacts, mode: "tui" } : baseFacts;
+	const result = submitOf(facts, { brief });
 	if (!result.ok) {
 		// 结构性不可用（子进程 / 非 TUI）：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。
 		const structural = result.reason === "child-process" || result.reason === "not-tui";
@@ -177,7 +178,10 @@ export async function submitHandoff(
 			...humanAudit,
 			clearedKeepAlive,
 		});
-		return { ok: false, reason: result.reason, message: result.message, briefFile };
+		// Brief validation precedes the other gates. Don't invite a retry through a closed channel.
+		const correctable = inputRefusal && !facts.usedThisRun && !pending && capability(facts).available;
+		return { ok: false, reason: result.reason, message: result.message, briefFile,
+			...(correctable ? { retryAfterCorrection: "brief" as const } : {}) };
 	}
 
 	let model: string | undefined;
@@ -191,7 +195,7 @@ export async function submitHandoff(
 				: undefined;
 		if (failure) {
 			appendHandoffAudit(deps.stateDir, { event: "refuse", via, cwd: ctx.cwd, sessionId, reason: failure.reason, model });
-			return { ok: false, ...failure };
+			return { ok: false, ...failure, ...(!pending ? { retryAfterCorrection: "model" as const } : {}) };
 		}
 	}
 
@@ -255,10 +259,14 @@ export async function submitHandoff(
 		});
 		if (!posted.ok) {
 			// No kickoff or abort occurred: allow a corrected model (or default) to be retried immediately.
-			if (allBeforeKickoff && deps.store.sameSessionAt(ctx.cwd, sessionId) === stampedAt) {
+			const canRollback = allBeforeKickoff && deps.store.sameSessionAt(ctx.cwd, sessionId) === stampedAt;
+			if (canRollback) {
 				deps.store.stamp(debounceBefore.at, debounceBefore.fromSessionId, ctx.cwd);
 			}
-			return { ok: false, reason: posted.reason, message: posted.message, briefFile };
+			// The same Hub error code can come from create *or* prompt. Never infer delivery from the code.
+			const correctable = canRollback && ["invalid-model", "model-unavailable", "model-not-applied", "model-unsupported"].includes(posted.reason);
+			return { ok: false, reason: posted.reason, message: posted.message, briefFile,
+				...(correctable ? { retryAfterCorrection: "model" as const } : {}) };
 		}
 		return { ok: true, briefBytes: result.briefBytes, briefFile, queued: true, provider: "hub" };
 	}

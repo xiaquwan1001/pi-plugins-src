@@ -58,9 +58,16 @@ session_handoff({
 })
 ```
 
-Omit `model` to keep the existing selection behavior. This does not change the current session’s
+Omit `model` (do not pass an empty string) to keep the existing selection behavior. This does not change the current session’s
 model or Pi’s default. The model must be configured where the new session runs. If TUI cannot
 activate it after switching, the kickoff is left in the editor rather than sent automatically.
+
+On refusal, the tool returns `isError: true` without terminating the run. Its text includes the reason
+and next step; `details.reason` matches the audit. Only the first attempt per run can set
+`details.retryAfterCorrection` (`model` or `brief`). This means no kickoff was sent and the agent can
+correct that field and call the tool again immediately, not that the transport should replay it.
+A Hub model mismatch can leave an idle session. A prompt failure, ambiguous delivery, or a duplicate
+submission never carries this invitation. See the [retry instructions](skills/agent-handoff/SKILL.md#if-the-tool-refuses-the-handoff).
 
 Brief source, in order:
 

@@ -41,16 +41,20 @@ export function handoffInstruction(a: Assessment, route: HandoffRoute = "tool") 
     header,
     "若工作已完成、需人工决定或没有授权，直接回报并停止，不要交接。仅在仍有已授权的后续任务时按以下步骤办理：",
     tool
-      ? "单独调用 pi-agent-handoff 的 session_handoff({goal, brief, acceptance}) 工具，不要只回复文字、手写交接文件或与别的工具并行。默认省略 model；指定时须用完整的 provider/model。goal 写一句话目标，acceptance 给出可执行命令和期望结果。brief 自包含（40 字符至 32 KiB），包含以下五节："
+      ? "单独调用 pi-agent-handoff 的 session_handoff({goal, brief, acceptance}) 工具，不要只回复文字、手写交接文件或与别的工具并行。默认省略 model，不能传空字符串；指定时须用完整的 provider/model。goal 写一句话目标，acceptance 给出可执行命令和期望结果。brief 自包含（40 字符至 32 KiB），包含以下五节："
       : "自动交接关闭、预算不足或工具不可用。直接回复以下五节完整内容并停止；不要另写 HANDOFF.md。",
     "1. 当前总目标与验收标准。",
     "2. 已完成改动清单（绝对路径、关键符号与改动要点）。",
     "3. 已运行验证与真实结果（命令、通过项、失败摘要）。",
     "4. 未完成事项与下一步第一条指令（1~3 步）。",
     "5. 关键约束与已排雷结论。",
-    ...(tool ? ["提交成功即停止，不能据此认定已换手。若被拒绝或失败，提示核查交接记录，不复述原错误或强行重试。"] : []),
+    ...(tool ? ["提交成功即停止，不能据此认定已换手。工具明确未派发且允许纠错时，修正参数后立即单独重试一次，不等用户催促。结果不明或再次失败先核查，不重复派发。"] : []),
     "交接内容、回复和日志严禁包含真实凭据、密钥或私有代码。",
   ].join("\n");
+}
+
+export function handoffCorrection(field: "model" | "brief") {
+  return `【pi-auto 交接纠错】上次交接未派发。若授权仍有效、任务未完成且预算允许，请按工具反馈修正 ${field}，保留其余参数，立即单独再次调用 session_handoff 一次，无需等用户。无法安全修正则说明阻塞。`;
 }
 
 export const resumeGuidance = "子任务先查 subagent_status；parentSession 不授予 resume 权限，未获 pi-subagents 接管授权时只核验已有结果，不重派。";
