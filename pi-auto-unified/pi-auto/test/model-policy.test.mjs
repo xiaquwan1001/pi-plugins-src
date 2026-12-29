@@ -718,7 +718,7 @@ test("交接提交与实际换手分开验收，注入消息不当真人反馈",
   assert.ok(!await one(h, "agent_before_settle"));
 });
 
-const STEER_TEXT = "请注意自己的工具调用轮数和上下文长度，以免中断在任务途中";
+const STEER_TEXT = "单会话有 100 次调用上限 和 250K 输入上下文上限，上游不允许会话压缩和读图";
 const beforeStart = (extra = {}) => ({ messageType: "user", prompt: "work", systemPromptOptions: { sections: {} }, ...extra });
 
 test("受控模型：用户输入启动新一轮时，在首条模型请求前注入一条 steer 提醒，一次输入只注一次", async (t) => {

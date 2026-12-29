@@ -28,7 +28,7 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   assert.deepEqual(c.models, ["gpt-6.3-astra", "gpt-6.2-sol"]);
   assert.equal(c.handoffAssistantTurns, 78);
   assert.equal(c.autoHandoff, true);
-  assert.equal(c.steerOnUserInput, "请注意自己的工具调用轮数和上下文长度，以免中断在任务途中");
+  assert.equal(c.steerOnUserInput, "单会话有 100 次调用上限 和 250K 输入上下文上限，上游不允许会话压缩和读图");
   const o = g.resolveConfig({
     PI_ASTRA_GUARD_ENABLE: "0",
     PI_ASTRA_GUARD_MODELS: "foo,gpt-*",

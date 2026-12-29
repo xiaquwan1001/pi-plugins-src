@@ -79,6 +79,10 @@ for (const [name, paths] of Object.entries({ auto: [auto], policyOnly: [policyOn
       assert.deepEqual(errors, []);
       assert.equal(calls.length, 2);
       assert.ok(calls.every(c => c.applied));
+      const users = session.sessionManager.getBranch().filter(e => e.message?.role === "user");
+      assert.deepEqual(users.map(e => e.message.content[0].text), [
+        "work", "单会话有 100 次调用上限 和 250K 输入上下文上限，上游不允许会话压缩和读图",
+      ]);
       const drafts = session.sessionManager.getBranch().filter(e => e.type === "custom_message");
       assert.deepEqual(drafts.map(e => e.customType), ["pi-astra-guard:continue"]);
       assert.match(JSON.stringify(calls[1].last), /短会话续做/);

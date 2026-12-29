@@ -17,7 +17,7 @@
   "redactSecrets": true,
   "blockDuplicateDispatch": true,
   "autoHandoff": true,
-  "steerOnUserInput": "请注意自己的工具调用轮数和上下文长度，以免中断在任务途中",
+  "steerOnUserInput": "单会话有 100 次调用上限 和 250K 输入上下文上限，上游不允许会话压缩和读图",
   "guidelines": [
     "训练端点会话规则（pi-auto）：",
     "- 插件提醒、派单和 fork 历史不代表用户新发言。",
