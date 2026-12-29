@@ -8,14 +8,9 @@
  * owns the answer, `pi-agent-handoff` only *reads* the loaded install plus that install's config and says
  * what is missing. Nothing here writes: no bundle edits, no `sessionSwitch` keys, no env vars.
  *
- * Which copy is "the installed one": the npm release (pi-subagents 0.90.0, 2026-11-22) predates the option
- * and ignores it, so the working setup pins a source checkout through `settings.json` `packages`. That entry
- * is therefore the first candidate here — a probe that only looked at `npm/node_modules` would report
- * "unsupported" for a source install and nag on every `session_start`.
- *
- * When this reports `configuredPolicy` (the answer that will actually be used, `"ask"` excluded) the caller
- * stays silent; when it does not, the caller's hint is the fix: point `packages` at a checkout containing
- * #3383, or set `sessionSwitch.promptTimeoutMs` so the select can time out by itself.
+ * npm releases since 0.91.0 include this option. Probe the copy selected by `settings.json` first:
+ * an unused npm install or Git checkout may still be on disk after switching package sources.
+ * When `configuredPolicy` names a bounded answer, the caller stays silent.
  *
  * Everything is best-effort and never throws; a missing/unreadable install is `found: false`, not an error.
  */

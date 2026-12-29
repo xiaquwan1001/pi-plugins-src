@@ -104,20 +104,19 @@ table: continue, `session_handoff({done,todo,human})`, or
 ## The `pi-subagents` deadlock (important)
 
 When a session switch has outstanding subagent work, `pi-subagents` shows a TUI select
-("Stay here" / "Switch and take the work" / "Switch and leave the work here"). Only RPC mode passes a
-timeout, so an unattended handoff would block forever on that prompt.
+("Stay here" / "Switch and take the work" / "Switch and leave the work here"). Without a configured
+timeout, an unattended TUI handoff blocks on that prompt.
 
 `pi-agent-handoff` does not fight that prompt; the policy belongs to `pi-subagents`:
 
-- upstream nicobailon/pi-subagents#3383 added `sessionSwitch.promptTimeoutMs` / `timeoutAnswer`
-  (merged 2026-11-27, released after 0.90.0). `pi-subagents` must be new enough to include it;
+- use [pi-subagents 0.91.0 or newer](https://www.npmjs.com/package/pi-subagents) for the
+  [session-switch timeout](https://github.com/nicobailon/pi-subagents/pull/3383); restart Pi after upgrading;
 - set `sessionSwitch.promptTimeoutMs` + `sessionSwitch.timeoutAnswer` in pi-subagents' own config
   (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`): only after that deadline is the select answered,
   and `"take"` carries background work into the replacement session while `"leave"` stops it here. `policy`
   is not an upstream key — it is rejected, and a rejected `sessionSwitch` takes the whole config with it;
   `timeoutAnswer` alone (no `promptTimeoutMs`) answers nothing;
-- on an install that predates #3383, do not hand off while background subagents are running: the select
-  has no timeout and the replacement session never starts.
+- do not hand off unattended with background work until a positive timeout is configured and supported.
 
 This package only probes the installed copy (read-only, once per process) and prints the advice at
 session start when the session is unattended or was created by a handoff. It never edits another

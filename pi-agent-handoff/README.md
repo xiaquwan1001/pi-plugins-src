@@ -195,28 +195,25 @@ snippet described below (`switchPolicy` is dropped — upstream has no such key,
 ## The `pi-subagents` bridge
 
 If a session switch has outstanding background subagent work, `pi-subagents` asks what to do with it
-("Stay here" / "Switch and take the work" / "Switch and leave the work here"). Only RPC mode gets a
-timeout, so in TUI an unattended switch — exactly what a handoff is — would wait forever.
+("Stay here" / "Switch and take the work" / "Switch and leave the work here"). The TUI waits indefinitely
+unless you configure a timeout.
 
-That decision is `pi-subagents`' own: upstream
-[nicobailon/pi-subagents#3383](https://github.com/nicobailon/pi-subagents/pull/3383) added
-`sessionSwitch.promptTimeoutMs` / `sessionSwitch.timeoutAnswer` (merged 2026-11-27, in releases after
-0.90.0). **`policy` is not an upstream key**: it was dropped before the merge, and the validator accepts no
-`sessionSwitch` key but those two — writing `policy` gets the *whole* subagent config rejected, so a file
-with other fail-closed keys (`modelResponseAliases`, `checkpointBeforeDeadlineMs`, …) stops loading
-altogether. **Requirement: a `pi-subagents` version new enough to include #3383** — check the version in the
-installed `pi-subagents/package.json` (the probe reports it), and upgrade with
-`pi install npm:pi-subagents`.
+**Use [pi-subagents 0.91.0](https://www.npmjs.com/package/pi-subagents/v/0.91.0) or newer.** This is the
+first npm release with [the session-switch timeout](https://github.com/nicobailon/pi-subagents/pull/3383).
+For a new install, run `pi install npm:pi-subagents@latest`. If switching from a checkout, replace its entry
+in `settings.json` → `packages` with `npm:pi-subagents@latest` instead of loading both sources.
+
+Only `promptTimeoutMs` and `timeoutAnswer` are valid under `sessionSwitch`. Adding `policy` causes
+pi-subagents to reject the entire config file.
 
 This package only **detects and advises**; it never edits another package's files and never sets another
 package's environment variables. At `session_start`, when the session is unattended
 (`PI_AUTO_HANDOFF=auto` or a pi-auto boot session) or a handoff already happened in this project, it
 looks at the installed `pi-subagents` once (read-only, cached for the process) and notifies once:
 
-- **install predates #3383** — "merged upstream, not released yet; with background subagents running, do
-  not hand off unattended" (the switch select has no timeout there). Wait for the release, or keep a human
-  at the TUI for the swap.
-- **#3383 present but no bounded answer configured** — the notification carries a copy-pasteable snippet
+- **timeout unsupported** — upgrade and configure a positive timeout before handing off unattended
+  with background work.
+- **timeout supported but not configured** — the notification carries a copy-pasteable snippet
   (it uses `agent-handoff.json`'s `switchPromptTimeoutMs`, default 180000 ms; drop it to 5 s if you want an
   unattended swap to answer almost immediately)
   for pi-subagents' own config
@@ -231,7 +228,7 @@ looks at the installed `pi-subagents` once (read-only, cached for the process) a
   into the replacement session, `"leave"` stops it here, `"stay"` cancels the switch. 5000 ms = a human at
   the TUI still sees the prompt, an unattended switch waits at most five seconds. Nothing is written for
   you — edit that file (or use pi-subagents' own settings UI) and start a new session.
-- **#3383 present and a bounded answer configured** — silent.
+- **timeout supported and configured** — silent.
 
 > **Changing `settings.packages` (or the `pi-subagents` version behind it) needs a restart of pi, not
 > `/reload`.** `/reload` re-imports extensions it already knows about; the module graph of the package that

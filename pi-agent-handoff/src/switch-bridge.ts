@@ -36,15 +36,14 @@ export function switchBridgeHint(support: SupportFacts, config: HandoffConfig): 
 	if (!support.supportsSessionSwitch) {
 		return (
 			`The installed pi-subagents ${support.version ?? "(unknown version)"} predates the \`sessionSwitch\` config option ` +
-			"(nicobailon/pi-subagents#3383, shipped upstream in 7db673d4). That copy always shows the switch select and the " +
-			"select has no timeout, so an unattended handoff with background subagents waits until someone answers it. Fix: " +
-			"pin a checkout of 7db673d4 or newer in `settings.json` `packages` instead of `npm:pi-subagents` " +
-			"(installed with `npm install --omit=dev`), then set " +
-			"`promptTimeoutMs` in its config. pi-agent-handoff no longer patches that install."
+			"(nicobailon/pi-subagents#3383, released in 0.91.0). In the TUI, an unattended handoff with background work " +
+			"waits until someone answers. Replace the old pi-subagents entry in `settings.json` → `packages` " +
+			"with `npm:pi-subagents@latest`, run `pi update npm:pi-subagents@latest`, set `sessionSwitch.promptTimeoutMs` " +
+			"to a positive value in the subagent config and restart Pi. pi-agent-handoff does not patch that install."
 		);
 	}
 	if (support.configuredPolicy && support.configuredPolicy !== "ask") return undefined;
-	// Upstream 7db673d4 validates `sessionSwitch` key by key and rejects anything but these two: writing the
+	// pi-subagents validates `sessionSwitch` key by key and rejects anything but these two: writing the
 	// `policy` key from #3383's first revision makes pi-subagents refuse the whole config file, not just that key.
 	const snippet = JSON.stringify(
 		{

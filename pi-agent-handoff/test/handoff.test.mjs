@@ -568,7 +568,7 @@ test("a handoff writes no pi-subagents switch env and never touches the installe
 	}
 });
 
-test("session_start points at a pinned checkout when the loaded install predates #3383", async () => {
+test("session_start recommends the npm release when the loaded install predates #3383", async () => {
 	const { agent, host } = await setup({ subagents: { version: "0.90.0", sessionSwitch: false } });
 	process.env.PI_AUTO_HANDOFF = "auto";
 	try {
@@ -577,11 +577,12 @@ test("session_start points at a pinned checkout when the loaded install predates
 		assert.equal(note.kind, "warning");
 		assert.match(note.message, /0\.90\.0/, "names the installed version");
 		assert.match(note.message, /#3383/, "points at the upstream PR");
-		assert.match(note.message, /7db673d4/, "the commit that ships the option (not a release that did not happen)");
-		assert.match(note.message, /settings\.json` `packages/, "says what to change");
-		assert.match(note.message, /npm install --omit=dev/, "says how a pinned checkout is installed");
+		assert.match(note.message, /0\.91\.0/, "names the first npm version with the fix");
+		assert.match(note.message, /Replace .*settings\.json.*packages.*npm:pi-subagents@latest/, "replace rather than double-load");
+		assert.match(note.message, /sessionSwitch\.promptTimeoutMs.*restart Pi/);
+		assert.doesNotMatch(note.message, /pin a checkout|npm install --omit=dev/);
 		assert.doesNotMatch(note.message, /\/home\/|~\/work\//, "no local checkout path in the user-facing hint");
-		assert.match(note.message, /no longer patches/, "says this package stopped patching");
+		assert.match(note.message, /does not patch/, "the probe is read-only");
 		assert.doesNotMatch(note.message, /not released yet/, "no stale 'wait for the release' advice");
 
 		const log = readFileSync(join(agent.dir, "state", "agent-handoff", "pi-subagents-bridge.log"), "utf8");
