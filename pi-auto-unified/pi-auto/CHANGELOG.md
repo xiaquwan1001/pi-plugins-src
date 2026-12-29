@@ -3,6 +3,7 @@
 ## 8.1.1 — 2026-12-29
 
 - 独立的 `pi-astra-guard` 包已删除（模型策略只是 `pi-auto-unattended` 的一部分，不再单独发包）；旧配置需从 packages 中移除它，策略与 `/astra-guard` 命令、子代理回执标识保留在 Auto 内。
+- `steerOnUserInput` 只在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达到 `minUserTurns`（默认 2）时注入；达到后不再追加，避免每轮重复提醒。
 - SDK 双入口加载用例从旧包迁入 `test/model-policy-sdk.test.mjs`（主入口 + `pi-auto-unattended/model-policy` 仅策略入口）；文档同步。
 
 ## 8.1.0 — 声明式模型策略（Pi ≥ 1.12）

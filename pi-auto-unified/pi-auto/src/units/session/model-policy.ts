@@ -238,6 +238,11 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const sections = (event.systemPromptOptions.sections ??= {});
 		sections.astra_guard = guardSystemSection(route(pi, ctx, config), config, pi.getActiveTools?.().includes("context_usage"));
 		if (!steer || event.messageType !== "user" || !config.steerOnUserInput) return;
+		// 只检查来自用户侧的整体输入：历史 user 消息扣除已知扩展注入，再加本轮；
+		// 达到 minUserTurns（默认 2）后不再追加，避免每轮重复提醒。
+		const s = snapshot(ctx);
+		const userSide = Math.max(0, s.a.counts.userTurns - s.known) + 1;
+		if (userSide >= config.minUserTurns) return;
 		// 此刻宿主已在 run 内（isStreaming=true），deliverAs=steer 才会进队列；
 		// 注入的消息会异步再走一次 input 钩子，injectingSteer 防递归。
 		injectingSteer = true;

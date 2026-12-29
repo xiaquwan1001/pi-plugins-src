@@ -166,7 +166,8 @@ const isolated = "[REDACTED]";
 function confidence(raw) {
   const text = raw.trim();
   if (!text || /^(?:\[REDACTED|\*+|\$|<|\{|\[|null$|true$|false$|string$|undefined$)/i.test(text)) return 0;
-  if (text.length >= 12 && !/\s/.test(text) && /[a-z]/i.test(text) && /[\d._+/=-]/.test(text)) return 2;
+  // 连字符缩写/slug（如 no-network-test-fixture）不算高置信结构；仍需数字或 . _ + / = 等符号。
+  if (text.length >= 12 && !/\s/.test(text) && /[a-z]/i.test(text) && /[\d._+/=]/.test(text)) return 2;
   return text.length >= 6 && !/\s/.test(text) ? 1 : 0;
 }
 

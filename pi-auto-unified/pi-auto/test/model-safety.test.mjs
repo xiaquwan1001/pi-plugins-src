@@ -65,6 +65,13 @@ test("结构风险与低置信候选不同，纯文字和 schema 不误判为媒
   }
   const candidate = inspectContent({ [key]: "example" });
   assert.ok(candidate.decision.action === "review" && !candidate.changed);
+  // 连字符占位/slug 夹具（如测试脚本里的 apiKey:'no-network-test-fixture'）只作低置信候选，不阻断
+  for (const fixture of [{ [key]: "no-network-test-fixture" }, { code: "write('models.json',{apiKey:'no-network-test-fixture'})" }, { code: "apiKey:'no-network-test-fixture'" }]) {
+    const r = inspectContent(fixture);
+    assert.ok(r.decision.action === "review" && r.decision.category === null && !r.changed && r.decision.counts.structure === 0);
+  }
+  // UUID/含数字结构仍是高置信，不能被降级
+  assert.ok(inspectContent({ code: "apiKey:'" + crypto.randomUUID() + "'" }).decision.action === "stop");
   for (const value of ["讨论密钥", "input_audio", "image_url", { parameters: { properties: { file: { type: "string" } } } }]) {
     assert.ok(inspectContent(value).decision.action === "allow");
   }

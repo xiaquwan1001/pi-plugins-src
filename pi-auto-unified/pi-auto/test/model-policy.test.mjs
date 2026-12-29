@@ -543,22 +543,60 @@ const STEER_TEXT = "请注意自己的工具调用轮数和上下文长度，以
 const beforeStart = (extra = {}) => ({ messageType: "user", prompt: "work", systemPromptOptions: { sections: {} }, ...extra });
 
 test("受控模型：用户输入启动新一轮时，在首条模型请求前注入一条 steer 提醒，一次输入只注一次", async (t) => {
-  const { h } = fake(t);
+  const { h } = fake(t, { entries: [] });
   // input 钩子时宿主还没起 run（isStreaming=false），不在这里注入
   assert.ok(!await one(h, "input", { source: "interactive", text: "修一个 bug" }));
   assert.equal(h.calls.sent.length, 0);
   await one(h, "before_agent_start", beforeStart());
   assert.deepEqual(h.calls.sent, [{ content: STEER_TEXT, options: { deliverAs: "steer" } }]);
-  // 同一轮里再来一次 before_agent_start 不重复注入；下一次输入才再置位
+  // 同一轮里再来一次 before_agent_start 不重复注入
   await one(h, "before_agent_start", beforeStart());
   assert.equal(h.calls.sent.length, 1);
+  // 首轮写入历史（真实 user + 注入的 steer）后，用户侧输入达到 2 条，第二条用户消息不再追加
+  const orig = userMsg("修一个 bug"), steer = userMsg(STEER_TEXT);
+  await one(h, "input", { source: "extension", text: STEER_TEXT, streamingBehavior: "steer" });
+  await one(h, "message_end", { message: orig.message });
+  await one(h, "message_end", { message: steer.message });
+  h.setEntries([orig, steer, assistantMsg()]);
   assert.ok(!await one(h, "input", { source: "rpc", text: "继续" }));
   await one(h, "before_agent_start", beforeStart());
-  assert.equal(h.calls.sent.length, 2);
+  assert.equal(h.calls.sent.length, 1);
+});
+
+test("steer 提醒只数用户侧输入：扩展注入不计入，达到 minUserTurns 后不再追加", async (t) => {
+  // 历史已有 2 条真实用户输入（另有 1 条已知扩展注入）：不再追加
+  const known = fake(t, { entries: [] });
+  assert.ok(!await one(known.h, "input", { source: "interactive", text: "u1" }));
+  assert.ok(!await one(known.h, "input", { source: "extension", text: STEER_TEXT, streamingBehavior: "steer" }));
+  await one(known.h, "before_agent_start", beforeStart());
+  assert.equal(known.h.calls.sent.length, 1);
+  const u1 = userMsg("u1"), steer = userMsg(STEER_TEXT), u2 = userMsg("u2");
+  await one(known.h, "message_end", { message: u1.message });
+  await one(known.h, "message_end", { message: steer.message });
+  known.h.setEntries([u1, steer, assistantMsg()]);
+  await one(known.h, "message_end", { message: u2.message });
+  known.h.setEntries([u1, steer, assistantMsg(), u2, assistantMsg()]);
+  assert.ok(!await one(known.h, "input", { source: "interactive", text: "u3" }));
+  await one(known.h, "before_agent_start", beforeStart());
+  assert.equal(known.h.calls.sent.length, 1);
+
+  // minUserTurns=3 时，1 条真实输入 + 1 条已知注入只算 1 条用户侧，第二轮仍追加
+  const three = fake(t, { entries: [], config: { minUserTurns: 3 } });
+  assert.ok(!await one(three.h, "input", { source: "interactive", text: "u1" }));
+  await one(three.h, "before_agent_start", beforeStart());
+  assert.equal(three.h.calls.sent.length, 1);
+  assert.ok(!await one(three.h, "input", { source: "extension", text: STEER_TEXT, streamingBehavior: "steer" }));
+  const t1 = userMsg("u1"), tSteer = userMsg(STEER_TEXT);
+  await one(three.h, "message_end", { message: t1.message });
+  await one(three.h, "message_end", { message: tSteer.message });
+  three.h.setEntries([t1, tSteer, assistantMsg()]);
+  assert.ok(!await one(three.h, "input", { source: "interactive", text: "u2" }));
+  await one(three.h, "before_agent_start", beforeStart());
+  assert.equal(three.h.calls.sent.length, 2);
 });
 
 test("steer 提醒：流式插话/自定义 run/非受控模型/空模板都不注入；扩展转发的整轮输入仍注入", async (t) => {
-  const { h } = fake(t);
+  const { h } = fake(t, { entries: [] });
   // 流式插话（streamingBehavior 已给）不会开新 run，不置位
   assert.ok(!await one(h, "input", { source: "interactive", text: "插话", streamingBehavior: "steer" }));
   await one(h, "before_agent_start", beforeStart());
@@ -583,7 +621,7 @@ test("steer 提醒：流式插话/自定义 run/非受控模型/空模板都不�
 });
 
 test("steer 注入来源记账：原始用户消息不算注入，注入那条记为已知扩展来源", async (t) => {
-  const { h } = fake(t);
+  const { h } = fake(t, { entries: [] });
   // 宿主顺序：input(interactive) → before_agent_start → 嵌套 input(extension, steer) → message_end
   assert.ok(!await one(h, "input", { source: "interactive", text: "真实提问" }));
   assert.ok(!await one(h, "input", { source: "extension", text: STEER_TEXT, streamingBehavior: "steer" }));
