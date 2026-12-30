@@ -5,6 +5,18 @@
 
 `bash tools/verify.sh` 默认 11 腿。先准备隔离环境、工作区依赖（含 TypeScript）、真实 Pi 和 [B2 本地材料](release/registry/)。工作树检查仍看本地；安装只验启动时的 HEAD，未提交改动不计入快照。[pre-push](../.githooks/pre-push) 对 origin/main 传 `--push-sha <完整 SHA>`，要求与 HEAD 一致且已跟踪文件及暂存区干净，结束再核对；1、77、超时都拦截。`node --test tests/release/verify.test.mjs` 在临时仓模拟标准输入，不推送。
 
+## 最终产物验收
+
+[validate-batch.mjs](release/validate-batch.mjs) 独立于开发门，不审批、不发布。仅在获准的一次性断网沙盒（私有 HOME、临时目录、PID、仅回环网络）运行 `node --test tests/release/batch-install.test.mjs`。须已有 B2 锁定工具、Node 24+、npm、TypeScript 和相应 Pi 宿主；只用可信源码、完整基线和审过的行为样例。入口示例见[实装测试](../tests/release/batch-install.test.mjs)。
+
+1. 从 [D1](release/freeze.mjs) 的 `prepareCandidate` 保留候选目录与独立 `candidateId`。`await validateBatch({candidate, candidateId, baseline, baselineFiles, probes})`：`baselineFiles` 是原基线每个 npm 名到普通 `.tgz` 文件的映射，逐件验证包名、旧版本和 SRI。已核实的独立仓消费者须在 D1 规划前列入 baseline。不能在 D2 补改基线。`probes` 按非 Pi 根 npm 名给 `{method, args, expected}`（导出函数名、JSON 参数数组、期望 JSON 返回值），覆盖入批包和基线中直接或传递依赖它们的旧消费者。不接受回调或验收状态。维护者负责核对基线是否收全、样例是否代表实际契约；未知消费者不会被自动发现。
+2. [B2](release/registry/) 逐根空缓存装最终组合，再用独立目录和缓存 `npm ci` 重放消费者锁。核对回环请求、双锁、依赖和文件；对每个候选另装其直接运行依赖的精确下限。旧消费者先按基线安装并执行；再加入候选，在原项目 `npm update` 保留旧根，复核依赖确实升级并再次执行。跨仓至少一个受影响的旧消费者，实调对照基线、最终首次安装和升级结果，核对闭包实际加载。Pi 根另将同一组合制成一次性非正式 [B1](release/snapshot.mjs) 视图，交 [B3](check-clean-agent.mjs) 独立安装和验宿主、RPC 等（不把 npm ci 目录当 Pi 安装）。入批原件的 B1 扫描须完整且无未决发现，对逐文件一致的安装内容复扫和执行可移植性检查；诊断重打不作交付。
+3. 成功返回 `result = {draft, confirmationDigest, acceptance, artifacts}`（0）；异常 `exitCode` 为 77（缺料、缺样例等）或 1（不符），均不可封存。完整六项报告保留 `result.acceptance`，摘要在 draft 内。复核后独立保存确认值，同进程 `sealValidatedBatch(result, confirmationDigest)` 返回 `{batch, artifacts, snapshot}`；只准 D3 使用按序的 `artifacts` 中的 `file` 原件，**不能用 snapshot 全仓清单选包**。重启用 [verifyFrozenBatch](release/freeze.mjs) 给 `{batch, confirmationDigest, baseline, snapshotDir: candidate.snapshotDir}`，每次使用前对原基线与原件复验。调用方持有并最终清理 `candidate.directory`。摘要不代替可信执行或审批。
+
+试行边界：仅 `latest`、非作用域稳定版本、精确或 `>=`、每名一版、无安装/构建钩子；下限只能是本批或基线精确版本，不推断更老历史档。拒绝复杂 peer、可选运行依赖、循环、缺跨仓样本、无法调用或未覆盖的组合。仅 Pi 可选宿主允许 npm 探测其回环元数据未命中，不允许宿主包体回源。实测 Node ESM、独立 Git 消费者和 Mailbox 夹具；不是历史 Auto、全仓跨仓门、托管 CI 或真实发布结论。
+
+## 入口索引
+
 | 入口 | 判什么 | 跑法 |
 |---|---|---|
 | `check-catalog.mjs` | `pi-plugins-ecosystem/catalog.json`（随包发布的数据）↔ 根 `workspaces` ↔ 各包 `package.json` 的对拍：双向全集、npm 名、家族内依赖、cli/skill 入口、summary 及 [registry](../registry.tsv) 退役状态 | `node scripts/check-catalog.mjs`（verify 腿）/ `--write` 只回填 npm 名并移除旧 version（不生成整份 catalog） |
