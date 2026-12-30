@@ -3,6 +3,8 @@
 > 记录日期：2026-12-26。结论基于 vendored 的 pi-subagents（`../external/pi-subagents`，docs/workflows.md、docs/tool-reference.md、src/extension/typed-tools.ts）。
 > 升级 pi-subagents 后若行为存疑，按文末「复核方法」再验一次。
 
+**2026-12-30 续接事故**：一次 worker 在 `400 stream_interrupted` 后通过 `subagent_resume` 继续。续接沿用子会话文件和模型，却另建 run ID 和卡片；原失败卡没有变成成功。随后直接续接原会话，session ID 未变、未新增子任务卡。平台是否合并统计尚未证实。
+
 ## 一句话结论
 
 想「用 code mode 排布调度顺序、串行等待条件、不借助 pi-taskboard」：**把编排逻辑写进 `subagent_workflow` 的 workflow 脚本，而不是写在 codemode 脚本里**。
