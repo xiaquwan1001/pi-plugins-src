@@ -1,0 +1,10 @@
+{
+  "name": "pi-registry-fixture-peer-consumer",
+  "version": "1.0.0",
+  "description": "B2 registry fixture declaring a required peer",
+  "main": "index.js",
+  "license": "MIT",
+  "peerDependencies": {
+    "pi-registry-fixture-peer": "^1.0.0"
+  }
+}
