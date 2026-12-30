@@ -58,13 +58,13 @@ function makeRepo(t, base, name = "repo") {
 	runGit(repo, ["init", "-q"]);
 	runGit(repo, ["config", "user.name", "fixture"]);
 	runGit(repo, ["config", "user.email", "fixture@local"]);
-	runGit(repo, ["add", "-A"]);
+	runGit(repo, ["add", "--", "package.json", "packages/leaf-a", "group/nested-b"]);
 	runGit(repo, ["commit", "-q", "-m", "init"]);
 	return { repo, commit: runGit(repo, ["rev-parse", "HEAD"]).trim() };
 }
 
-function commitAll(repo, message) {
-	runGit(repo, ["add", "-A"]);
+function commitFixture(repo, message, ...files) {
+	runGit(repo, ["add", "--", ...files]);
 	runGit(repo, ["commit", "-q", "-m", message]);
 	return runGit(repo, ["rev-parse", "HEAD"]).trim();
 }
@@ -260,6 +260,11 @@ test("干净提交真实打包：同提交重复构建 SRI 一致、只读 manif
 	assert.equal(verified.artifacts.length, 2);
 	assert.deepEqual(fs.readdirSync(cache), [first.snapshotId]);
 	assert.equal(sriOfBuffer(fs.readFileSync(artifact)), leaf.sri);
+	const wrong = path.join(cache2, "snapshot-wrong");
+	fs.renameSync(third.snapshotDir, wrong);
+	expectSnapshotError(() => verifySnapshot(wrong), "SNAPSHOT_ID_MISMATCH");
+	fs.symlinkSync(first.snapshotDir, third.snapshotDir);
+	expectSnapshotError(() => verifySnapshot(third.snapshotDir), "SYMLINK_ESCAPE");
 });
 
 test("同版本改内容快照可区分；dirty 试验与正式隔离", async (t) => {
@@ -270,7 +275,7 @@ test("同版本改内容快照可区分；dirty 试验与正式隔离", async (t
 
 	const sourceFile = path.join(repo, "packages/leaf-a/lib/util.mjs");
 	fs.writeFileSync(sourceFile, "export const value = 2;\n");
-	const commit2 = commitAll(repo, "change content, same version");
+	const commit2 = commitFixture(repo, "change content, same version", sourceFile);
 	const changed = await buildSnapshot({ root: repo, snapshotRoot: cache, baselineId: "baseline-fixture", now: FIXED_NOW });
 
 	assert.notEqual(changed.snapshotId, clean.snapshotId, "同版本改内容必须得到不同快照 ID");
@@ -360,7 +365,7 @@ test("漏文件必须失败：声明入口不在打包文件表中", async (t) =
 	pkg.files = ["README.md"];
 	pkg.pi = { extensions: ["./index.mjs"] };
 	fs.writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`);
-	commitAll(repo, "declared entry omitted from files");
+	commitFixture(repo, "declared entry omitted from files", pkgFile);
 	await expectSnapshotReject(
 		buildSnapshot({ root: repo, snapshotRoot: path.join(base, "cache"), baselineId: "baseline-fixture", now: FIXED_NOW }),
 		"MISSING_PACKED_FILE",
@@ -438,7 +443,7 @@ test("实际包内文件复用扫描规则；仓内缓存与软链缓存被拒�
 		path.join(repo, "packages/leaf-a/lib/util.mjs"),
 		`export const leak = ${JSON.stringify(leakyPath)};\n`,
 	);
-	commitAll(repo, "leaky content in shipped file");
+	commitFixture(repo, "leaky content in shipped file", "packages/leaf-a/lib/util.mjs");
 	const cache = path.join(base, "cache");
 	await expectSnapshotReject(
 		buildSnapshot({ root: repo, snapshotRoot: cache, baselineId: "baseline-fixture", now: FIXED_NOW }),
@@ -467,6 +472,30 @@ test("实际包内文件复用扫描规则；仓内缓存与软链缓存被拒�
 		buildSnapshot({ root: repo, snapshotRoot: link, baselineId: "baseline-fixture", now: FIXED_NOW }),
 		"CACHE_INSIDE_REPO",
 	);
+});
+
+test("缓存父目录为仓内软链时不得先在仓内创建子目录", async (t) => {
+	const base = makeTemp(t, "pi-release-snapshot-path-ancestor-");
+	const { repo } = makeRepo(t, base);
+	const link = path.join(base, "alias");
+	fs.symlinkSync(repo, link);
+	await expectSnapshotReject(buildSnapshot({ root: repo, snapshotRoot: path.join(link, "new-cache") }), "CACHE_INSIDE_REPO");
+	assert.equal(fs.existsSync(path.join(repo, "new-cache")), false);
+});
+
+test("按包根匹配路径扫描规则，bin 简写不拆成字符", async (t) => {
+	const base = makeTemp(t, "pi-release-snapshot-path-rules-");
+	const { repo } = makeRepo(t, base);
+	const leaf = path.join(repo, "packages/leaf-a");
+	const pkgFile = path.join(leaf, "package.json");
+	const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
+	pkg.files.push(".pi");
+	fs.mkdirSync(path.join(leaf, ".pi"));
+	fs.writeFileSync(path.join(leaf, ".pi", "config.json"), "{}");
+	fs.writeFileSync(pkgFile, JSON.stringify(pkg));
+	commitFixture(repo, "fixture: accidental project config", pkgFile, "packages/leaf-a/.pi/config.json");
+	await expectSnapshotReject(buildSnapshot({ root: repo, snapshotRoot: path.join(base, "cache") }), "PREPUBLISH_SCAN_BLOCKED");
+	assert.deepEqual(declaredTargets({ name: "cli", bin: "./bin/run.mjs" }), [{ path: "bin/run.mjs", why: "bin:cli" }]);
 });
 
 test("默认快照缓存位于 baselinePaths.cacheDir 之下且在仓外", (t) => {

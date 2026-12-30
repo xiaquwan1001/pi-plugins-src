@@ -4,7 +4,7 @@
 //   1. 源码来源只有两种，显式区分：
 //        - 干净提交（默认）：从 git 固定提交导出（git archive），source.dirty=false；
 //        - 工作树试验（worktree=true）：导出 HEAD + 工作树改动（含未跟踪且未被忽略的文件），
-//          按 git status 判定 source.dirty；dirty 快照不得用于正式批次（verifySnapshot({formal:true})
+//          一律标记 source.dirty；dirty 快照不得用于正式批次（verifySnapshot({formal:true})
 //          抛 DIRTY_SNAPSHOT，A0 的 validateRecordSet 也会拒绝 batch 引用 dirty 快照）。
 //   2. 包发现：根 package.json 的 workspaces → 按每个 package.json 的 npm 包名定位真实目录。
 //      嵌套 workspace（如 group/nested-b）与嵌套声明的 workspaces 都会展开；包名重复、目录越界、
@@ -135,7 +135,8 @@ export function declaredTargets(pkg) {
 	for (const kind of ["extensions", "skills", "prompts", "themes"]) {
 		for (const entry of pkg?.pi?.[kind] ?? []) push(entry, `pi.${kind}`);
 	}
-	for (const [name, target] of Object.entries(pkg?.bin ?? {})) {
+	const bins = typeof pkg?.bin === "string" ? { [pkg.name]: pkg.bin } : pkg?.bin;
+	for (const [name, target] of Object.entries(bins ?? {})) {
 		push(typeof target === "string" ? target : target?.path, `bin:${name}`);
 	}
 	const walkExports = (value, key) => {
@@ -228,6 +229,7 @@ export function discoverWorkspaces(root) {
 	const rootPkgFile = path.join(rootReal, "package.json");
 	let rootPkg;
 	try {
+		if (!fs.lstatSync(rootPkgFile).isFile()) throw new Error("根清单必须是普通文件");
 		rootPkg = JSON.parse(fs.readFileSync(rootPkgFile, "utf8"));
 	} catch (error) {
 		throw new SnapshotError("INVALID_ROOT", `无法读取根 package.json：${error.message}`);
@@ -352,7 +354,7 @@ function exportWorktree(rootAbs, commit, destDir) {
 			throw new SnapshotError("SYMLINK_ESCAPE", `工作树试验不接受软链：${rel}`);
 		}
 		if (!stat.isFile()) continue;
-		if (!isInside(rootAbs, path.resolve(src))) {
+		if (!isInside(rootAbs, path.resolve(src)) || realpathSafe(src) !== src) {
 			throw new SnapshotError("PATH_ESCAPE", `工作树文件越界：${rel}`);
 		}
 		const dst = path.join(destDir, ...rel.split("/"));
@@ -534,12 +536,7 @@ function scanExtracted(dir, rules, packageName) {
 			}
 		}
 		const abs = path.join(dir, ...rel.split("/"));
-		let buf;
-		try {
-			buf = fs.readFileSync(abs);
-		} catch {
-			continue;
-		}
+		const buf = fs.readFileSync(abs);
 		const binary = buf.subarray(0, 8192).includes(0);
 		if (buf.length > MAX_SCAN_BYTES || binary) {
 			if (IMAGE_EXT.test(rel)) {
@@ -596,7 +593,25 @@ export function deriveSnapshotId(record) {
 }
 
 function safeArtifactName(name) {
-	return name.replace(/^@/, "").replace(/\//g, "__").replace(/[^A-Za-z0-9._-]/g, "_");
+	return encodeURIComponent(name);
+}
+
+// 在任何 mkdir 之前检查已有祖先，防止软链把新目录写入源码树。
+function ensureExternalCache(requested, root) {
+	let ancestor = requested;
+	while (!fs.existsSync(ancestor)) {
+		const parent = path.dirname(ancestor);
+		if (parent === ancestor) throw new SnapshotError("INVALID_ROOT", "无法定位缓存目录");
+		ancestor = parent;
+	}
+	const resolved = fs.realpathSync(ancestor);
+	const target = path.resolve(resolved, path.relative(ancestor, requested));
+	if (isInside(root, requested) || isInside(root, target)) {
+		throw new SnapshotError("CACHE_INSIDE_REPO", "快照缓存必须位于仓库之外");
+	}
+	fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+	if (realpathSafe(target) !== target) throw new SnapshotError("SYMLINK_ESCAPE", "快照缓存路径发生变化");
+	return target;
 }
 
 // ───────────────────────────── 构建快照 ─────────────────────────────
@@ -614,14 +629,7 @@ export async function buildSnapshot(options = {}) {
 	const timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 120000;
 
 	const requestedRoot = options.snapshotRoot ? path.resolve(options.snapshotRoot) : snapshotPaths(rootReal).snapshotsDir;
-	if (isInside(rootReal, requestedRoot)) {
-		throw new SnapshotError("CACHE_INSIDE_REPO", `快照缓存必须位于仓库之外：${requestedRoot}`);
-	}
-	fs.mkdirSync(requestedRoot, { recursive: true });
-	const cacheReal = realpathSafe(requestedRoot);
-	if (!cacheReal || isInside(rootReal, cacheReal)) {
-		throw new SnapshotError("CACHE_INSIDE_REPO", `快照缓存（解析后）必须位于仓库之外：${requestedRoot}`);
-	}
+	const cacheReal = ensureExternalCache(requestedRoot, rootReal);
 
 	const workDir = fs.mkdtempSync(path.join(cacheReal, ".build-"));
 	const exportDir = path.join(workDir, "export");
@@ -639,8 +647,8 @@ export async function buildSnapshot(options = {}) {
 					throw new SnapshotError("INVALID_REF", "dirty 工作树试验只能以 HEAD 为源码提交");
 				}
 			}
-			const status = git(rootReal, ["status", "--porcelain", "--untracked-files=all"]);
-			dirty = status.trim().split("\n").filter(Boolean).length > 0;
+			// 只有从 git archive 导出的固定树才能进入正式流程。
+			dirty = true;
 			exportWorktree(rootReal, commit, exportDir);
 		} else {
 			commit = git(rootReal, ["rev-parse", "--verify", `${ref}^{commit}`]).trim();
@@ -648,6 +656,11 @@ export async function buildSnapshot(options = {}) {
 			exportCommit(rootReal, commit, exportDir);
 		}
 
+		// 不允许导出树的链接指向仓外，也不让项目级 npm 配置改变隔离参数。
+		for (const entry of fs.readdirSync(exportDir, { recursive: true, withFileTypes: true })) {
+			if (entry.isSymbolicLink()) throw new SnapshotError("SYMLINK_ESCAPE", "导出树不得包含软链");
+			if (entry.name === ".npmrc") throw new SnapshotError("PROJECT_NPM_CONFIG", "导出树中不可包含项目级 npm 配置");
+		}
 		const env = makeIsolatedNpmEnv(workDir);
 		const npmVersion = npmRun(["--version"], { cwd: workDir, env, timeoutMs: 30000 }).trim();
 		const toolchain = { node: process.version, npm: npmVersion };
@@ -715,7 +728,7 @@ export async function buildSnapshot(options = {}) {
 			} catch (error) {
 				throw new SnapshotError("TARBALL_INVALID", `解包 ${workspace.name} 压缩包失败：${error.message}`);
 			}
-			const scan = scanExtracted(scanDir, rules, workspace.name);
+			const scan = scanExtracted(path.join(scanDir, "package"), rules, workspace.name);
 			for (const hit of scan.hits) {
 				if (hit.tier === "block") blockHits.push(hit);
 				else advisoryHits.push(hit);
@@ -821,6 +834,7 @@ export function verifySnapshot(snapshotDir, { formal = false } = {}) {
 	const dirAbs = path.resolve(snapshotDir);
 	const dirReal = realpathSafe(dirAbs);
 	if (!dirReal) throw new SnapshotError("SNAPSHOT_MISSING", `快照目录不存在：${snapshotDir}`);
+	if (dirReal !== dirAbs) throw new SnapshotError("SYMLINK_ESCAPE", "快照目录不得经软链重定向");
 	const manifestFile = path.join(dirReal, "manifest.json");
 	let manifestStat;
 	try {
@@ -839,8 +853,8 @@ export function verifySnapshot(snapshotDir, { formal = false } = {}) {
 	}
 	const record = parseRecord(text, { expectedKind: SNAPSHOT_KIND });
 	const expectedId = deriveSnapshotId(record);
-	if (record.snapshotId !== expectedId) {
-		throw new SnapshotError("SNAPSHOT_ID_MISMATCH", `快照 ID 与 manifest 内容不符：${record.snapshotId} != ${expectedId}`);
+	if (record.snapshotId !== expectedId || path.basename(dirReal) !== expectedId) {
+		throw new SnapshotError("SNAPSHOT_ID_MISMATCH", "目录名、快照 ID 与 manifest 内容必须一致");
 	}
 	if (formal && record.source.dirty) {
 		throw new SnapshotError("DIRTY_SNAPSHOT", `dirty 快照 ${record.snapshotId} 不得用于正式发布`);
@@ -862,7 +876,7 @@ export function verifySnapshot(snapshotDir, { formal = false } = {}) {
 			throw new SnapshotError("SNAPSHOT_ARTIFACT_TAMPERED", `包 ${name} 的产物必须是普通文件且不得是软链`);
 		}
 		const realAbs = realpathSafe(abs);
-		if (!realAbs || !isInside(dirReal, realAbs)) {
+		if (realAbs !== abs || !isInside(dirReal, realAbs)) {
 			throw new SnapshotError("SYMLINK_ESCAPE", `包 ${name} 的产物解析到快照目录之外：${entry.artifact}`);
 		}
 		const bytes = fs.readFileSync(abs);
