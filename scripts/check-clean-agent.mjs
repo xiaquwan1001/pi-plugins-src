@@ -15,9 +15,17 @@
  *           de-dup 审计；另以对象过滤只加载 lease 薄入口，验证有等待件时 POST /v1/sessions/:id/lease。
  *
  * 退出码：0 全过 / 1 有 FAIL / 77 前置不成立（无 pi/npm、无网，诚实 SKIP）
- * 用法：node scripts/check-clean-agent.mjs [--selftest|--probe-network <pkg>|--help]
+ * 用法：node scripts/check-clean-agent.mjs [--local-snapshot <目录> [根包]|--selftest|--probe-network <pkg>|--help]
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
+import { snapshotPaths, verifySnapshot } from "./release/snapshot.mjs";
+import {
+	assertRegistryToolsReady, importMaterials, inspectMaterial, registryInfo, sha256File, sha512Sri,
+	startRegistry, stopRegistry, verifyMaterialsPresent,
+} from "./release/registry/index.mjs";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -247,9 +255,14 @@ function cleanRpcEnv(agentDir, mailboxDir, autoStateDir, extra = {}) {
 	return { ...env, ...extra };
 }
 
+// 本地来源已构造白名单，绝不再合并 process.env。
+function caseEnv(c, extra = {}) {
+	return c.env ? { ...c.env, ...extra } : cleanRpcEnv(c.agentDir, c.mailboxDir, c.autoStateDir, extra);
+}
+
 /** 启动 pi RPC 会话，收 JSONL 记录；返回操作句柄。 */
 function startRpc({ agentDir, cwd, env, commandLine = null }) {
-	const child = spawn(PI_BIN, [...(commandLine ? [] : rpcArgs(agentDir)), ...(commandLine?.args ?? [])], {
+	const child = spawn(commandLine?.cmd ?? env.PI_BIN ?? PI_BIN, commandLine?.args ?? rpcArgs(agentDir), {
 		cwd,
 		env,
 		stdio: ["pipe", "pipe", "pipe"],
@@ -271,7 +284,9 @@ function startRpc({ agentDir, cwd, env, commandLine = null }) {
 		}
 	});
 	child.stderr.on("data", (chunk) => (state.stderr += chunk.toString("utf8")));
-	child.on("exit", (code, signal) => (state.exit = { code, signal }));
+	child.on("error", (error) => (state.exit = { error }));
+	child.stdin.on("error", (error) => (state.stderr += error.message));
+	child.on("close", (code, signal) => (state.exit = { code, signal }));
 	state.send = (obj) => child.stdin.write(`${JSON.stringify(obj)}\n`);
 	state.waitRecord = (pred, timeoutMs) =>
 		new Promise((resolve) => {
@@ -294,9 +309,8 @@ function startRpc({ agentDir, cwd, env, commandLine = null }) {
 				try {
 					child.kill("SIGKILL");
 				} catch {}
-				resolve();
 			}, 4_000);
-			child.once("exit", () => {
+			child.once("close", () => {
 				clearTimeout(timer);
 				resolve();
 			});
@@ -341,17 +355,26 @@ function checkPkgInstalled(agentDir, caseSpec) {
 	return problems;
 }
 
+async function rpcCommands(rpc, problems) {
+	rpc.send({ id: "get-commands", type: "get_commands" });
+	const res = await rpc.waitRecord((r) => r.type === "response" && r.id === "get-commands", 12_000);
+	if (!res?.success || !Array.isArray(res.data?.commands)) problems.push("RPC get_commands 无响应/失败");
+	return (res?.data?.commands ?? []).map((x) => x.name);
+}
+
+async function finishRpc(rpc, problems) {
+	await rpc.close();
+	const errs = rpc.errors();
+	if (errs.length) problems.push(`扩展加载/运行错误：${errs.join(" | ")}`);
+	if (/extension error|failed to load extension/i.test(rpc.stderr)) problems.push("宿主报扩展错误");
+	if (rpc.exit?.code !== 0) problems.push("RPC 进程未正常退出");
+}
+
 async function runMailboxLoad(c, caseSpec, problems) {
-	const env = cleanRpcEnv(c.agentDir, c.mailboxDir, c.autoStateDir);
-	const rpc = startRpc({ agentDir: c.agentDir, cwd: c.cwd, env });
+	const rpc = startRpc({ agentDir: c.agentDir, cwd: c.cwd, env: caseEnv(c) });
 	try {
-		rpc.send({ id: "get-commands", type: "get_commands" });
-		const res = await rpc.waitRecord((r) => r.type === "response" && r.id === "get-commands", 12_000);
-		if (!res?.success) problems.push(`RPC get_commands 无响应/失败：${short(JSON.stringify(res))}`);
-		else {
-			const names = (res.data?.commands ?? []).map((x) => x.name);
-			for (const want of caseSpec.expectCommands) if (!names.includes(want)) problems.push(`期望命令 /${want} 未注册`);
-		}
+		const names = await rpcCommands(rpc, problems);
+		for (const want of caseSpec.expectCommands) if (!names.includes(want)) problems.push(`期望命令 /${want} 未注册`);
 		const presenceDir = path.join(c.mailboxDir, "presence");
 		const files = fs.existsSync(presenceDir) ? fs.readdirSync(presenceDir).filter((f) => f.endsWith(".json")) : [];
 		if (files.length !== 1) problems.push(`presence 文件应恰好 1 个，实际 ${files.length}（${files.join(",")}）`);
@@ -365,10 +388,9 @@ async function runMailboxLoad(c, caseSpec, problems) {
 				if (!Number.isFinite(Date.parse(entry.heartbeatAt ?? ""))) problems.push("presence 缺合法 heartbeatAt");
 			}
 		}
-		const errs = rpc.errors();
-		if (errs.length) problems.push(`扩展加载/运行错误：${errs.join(" | ")}`);
+		return { commands: names.filter((n) => caseSpec.expectCommands.includes(n)), presenceFiles: files.length };
 	} finally {
-		await rpc.close();
+		await finishRpc(rpc, problems);
 	}
 }
 
@@ -377,16 +399,11 @@ async function runAutoLoad(c, caseSpec, problems) {
 	const bootDir = path.join(c.cwd, ".pi", "boot");
 	fs.mkdirSync(bootDir, { recursive: true });
 	fs.writeFileSync(path.join(bootDir, "INBOX.md"), "   \n\n");
-	const env = cleanRpcEnv(c.agentDir, c.mailboxDir, c.autoStateDir, { PI_HUB_BOOT: "1" });
+	const env = caseEnv(c, { PI_HUB_BOOT: "1" });
 	const rpc = startRpc({ agentDir: c.agentDir, cwd: c.cwd, env });
 	try {
-		rpc.send({ id: "get-commands", type: "get_commands" });
-		const res = await rpc.waitRecord((r) => r.type === "response" && r.id === "get-commands", 12_000);
-		if (!res?.success) problems.push(`RPC get_commands 无响应/失败：${short(JSON.stringify(res))}`);
-		else {
-			const names = (res.data?.commands ?? []).map((x) => x.name);
-			for (const want of caseSpec.expectCommands) if (!names.includes(want)) problems.push(`期望命令 /${want} 未注册`);
-		}
+		const names = await rpcCommands(rpc, problems);
+		for (const want of caseSpec.expectCommands) if (!names.includes(want)) problems.push(`期望命令 /${want} 未注册`);
 		// 给 session_start 审计落盘一点时间
 		const auditFile = path.join(c.autoStateDir, "audit.log");
 		const deadline = Date.now() + 2000;
@@ -400,11 +417,10 @@ async function runAutoLoad(c, caseSpec, problems) {
 			if (/boot-brief/.test(audit)) break;
 			await new Promise((r) => setTimeout(r, 50));
 		}
-		if (!/boot-brief/.test(audit) || !/no-brief/.test(audit)) problems.push(`boot 薄入口未产生空简报 skip 审计（${short(audit)}）`);
-		const errs = rpc.errors();
-		if (errs.length) problems.push(`扩展加载/运行错误：${errs.join(" | ")}`);
+		if (!/boot-brief/.test(audit) || !/no-brief/.test(audit)) problems.push("boot 薄入口未产生空简报 skip 审计");
+		return { commands: names.filter((n) => caseSpec.expectCommands.includes(n)), boot: "no-brief" };
 	} finally {
-		await rpc.close();
+		await finishRpc(rpc, problems);
 	}
 }
 
@@ -417,24 +433,15 @@ async function runLeaseLoad(c, caseSpec, tmpRoot, problems) {
 	const settingsFile = path.join(agentDir, "settings.json");
 	const savedSettings = fs.readFileSync(settingsFile, "utf8");
 	for (const d of [cwd, mailboxDir, autoStateDir]) fs.mkdirSync(d, { recursive: true });
-	fs.writeFileSync(
-		settingsFile,
-		`${JSON.stringify({ packages: [{ source: `npm:${caseSpec.npm}`, extensions: ["extensions/pi-auto-lease.ts"] }] }, null, 2)}\n`,
-	);
 	const requests = [];
-	const server = http.createServer((req, res) => {
-		let body = "";
-		req.on("data", (chunk) => (body += chunk));
-		req.on("end", () => {
-			requests.push({ method: req.method, url: req.url, auth: req.headers.authorization ?? null, body });
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ ok: true, live: true, status: "idle" }));
-		});
-	});
-	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const { port } = server.address();
 	const sessionId = "clean-agent-lease-sess";
 	const token = "clean-agent-token";
+	const server = http.createServer((req, res) => {
+		req.resume();
+		requests.push(req.method === "POST" && req.url === `/v1/sessions/${sessionId}/lease` && req.headers.authorization === `Bearer ${token}`);
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify({ ok: true, live: true, status: "idle" }));
+	});
 	const helper = path.join(tmpRoot, "write-lease-fixture.mjs");
 	fs.writeFileSync(
 		helper,
@@ -451,68 +458,371 @@ async function runLeaseLoad(c, caseSpec, tmpRoot, problems) {
 			"",
 		].join("\n"),
 	);
-	const env = cleanRpcEnv(agentDir, mailboxDir, autoStateDir, {
-		PI_HUB: "1",
-		PI_HUB_URL: `http://127.0.0.1:${port}`,
-		PI_HUB_TOKEN: token,
-		PI_AUTO_LEASE_MS: "1000",
-		PI_RUNTIME_QUIET: "1",
-		PI_BIN: PI_BIN,
-		LEASE_HELPER: helper,
-		LEASE_STATE: autoStateDir,
-		LEASE_SID: sessionId,
-	});
-	// bash 先按 $$ 写状态/等待件再 exec pi：$$ 保留为 pi 的 pid，避免 session_start 前写盘竞态
-	const shellLine = 'node "$LEASE_HELPER" "$$" "$LEASE_STATE" "$LEASE_SID" && exec "$PI_BIN" "$@"';
-	const child = spawn("bash", ["-c", shellLine, "bash", ...rpcArgs(agentDir)], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-	let out = "";
-	let err = "";
-	child.stdout.on("data", (d) => (out += d.toString("utf8")));
-	child.stderr.on("data", (d) => (err += d.toString("utf8")));
+	await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
 	try {
-		const deadline = Date.now() + 7_000;
-		while (Date.now() < deadline && requests.length < 1) await new Promise((r) => setTimeout(r, 100));
-		if (requests.length < 1) problems.push(`lease 薄入口未发出 /lease 请求（等待件+hub 环境齐）stderr=${short(err)} out=${short(out)} state=${fs.existsSync(autoStateDir) ? fs.readdirSync(autoStateDir).join(",") : "none"}`);
-		else {
-			const req = requests[0];
-			if (req.method !== "POST" || req.url !== `/v1/sessions/${sessionId}/lease` || req.auth !== `Bearer ${token}`)
-				problems.push(`lease 请求形状不对：${JSON.stringify(req)}`);
-		}
-		const errRecords = out
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => {
-				try {
-					return JSON.parse(line);
-				} catch {
-					return null;
-				}
-			})
-			.filter((r) => r?.type === "extension_error");
-		if (errRecords.length) problems.push(`lease 场景 extension_error：${errRecords.map((r) => short(r.error)).join(" | ")}`);
-		if (/Extension error/i.test(err)) problems.push(`lease 场景宿主报扩展错误：${short(err)}`);
-	} finally {
+		const filter = { source: `npm:${caseSpec.npm}`, extensions: ["extensions/pi-auto-lease.ts"] };
+		fs.writeFileSync(settingsFile, JSON.stringify({ packages: [filter] }));
+		const env = caseEnv(c, {
+			PI_MAILBOX_DIR: mailboxDir, PI_AUTO_AGENT_STATE: autoStateDir,
+			PI_HUB: "1", PI_HUB_URL: `http://127.0.0.1:${server.address().port}`, PI_HUB_TOKEN: token,
+			PI_AUTO_LEASE_MS: "1000", PI_RUNTIME_QUIET: "1", PI_BIN: c.env?.PI_BIN ?? PI_BIN,
+			LEASE_HELPER: helper, LEASE_STATE: autoStateDir, LEASE_SID: sessionId,
+		});
+		// bash 先按 $$ 写等待件再 exec pi，保留 pid，避免 session_start 竞态。
+		const shellLine = 'node "$LEASE_HELPER" "$$" "$LEASE_STATE" "$LEASE_SID" && exec "$PI_BIN" "$@"';
+		const commandLine = { cmd: "bash", args: ["-c", shellLine, "bash", ...rpcArgs(agentDir)] };
+		const rpc = startRpc({ agentDir, cwd, env, commandLine });
 		try {
-			child.stdin.end();
-		} catch {}
-		await new Promise((resolve) => {
-			if (child.exitCode !== null) return resolve();
-			const timer = setTimeout(() => {
-				try {
-					child.kill("SIGKILL");
-				} catch {}
-				resolve();
-			}, 3_000);
-			child.once("exit", () => {
-				clearTimeout(timer);
-				resolve();
-			});
-		});
-		await new Promise((resolve) => {
-			server.closeAllConnections?.();
-			server.close(() => resolve());
-		});
+			const names = await rpcCommands(rpc, problems);
+			if ([...caseSpec.expectCommands, "boot-inbox"].some((n) => names.includes(n))) problems.push("lease 资源过滤未生效");
+			const deadline = Date.now() + 7_000;
+			while (!rpc.exit && Date.now() < deadline && !requests.length) await new Promise((r) => setTimeout(r, 100));
+			if (!requests.length || requests.includes(false)) problems.push("lease 薄入口未按约定 POST /lease");
+			return { leasePosts: requests.length, filter };
+		} finally {
+			await finishRpc(rpc, problems);
+		}
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolve) => server.close(resolve));
 		fs.writeFileSync(settingsFile, savedSettings);
+	}
+}
+
+// ── 显式本地来源：不走 npm view，不接受自定义 registry、工作区路径或缓存兜底。──
+const exec = promisify(execFile);
+const B2_LOCK = "db2138a4d4591fe8610323ccc694b3d66964d15dbd65d05072277d312e5afe92";
+const HOST = "@earendil-works/pi-coding-agent";
+
+function requireCheck(ok, message, exitCode = 1) {
+	if (!ok) throw Object.assign(new Error(message), { exitCode });
+}
+
+function regular(file) {
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	requireCheck(st?.isFile() && st.nlink === 1 && fs.realpathSync(file) === file, `缺文件或混入链接：${file}`);
+	return file;
+}
+
+// 仅在用到仓外依赖时读受控锁；不能拿锁里同名的已发包代替缺席的工作区包。
+function hubClient() {
+	const base = path.join(snapshotPaths(ROOT).cacheDir, "b2", "materials");
+	const file = path.join(base, "package-lock.json");
+	requireCheck(fs.existsSync(file), "缺 B2 消费者锁（pi-hub-client）", 77);
+	requireCheck(sha256File(regular(file)) === B2_LOCK, "B2 消费者锁摘要不符");
+	const name = "pi-hub-client";
+	const { version, integrity: sri } = readJson(file).packages[`node_modules/${name}`];
+	const tarball = path.join(base, "packages", `${encodeURIComponent(`${name}@${version}`)}.tgz`);
+	requireCheck(fs.existsSync(tarball), `缺 B2 材料 ${name}@${version}`, 77);
+	return { name, version, sri, tarball: regular(tarball), kind: "out-of-repo-self" };
+}
+
+// 仅消费这两个单根的运行时闭包。以真实包内清单区分 optional host peer 与必需依赖；
+// 不把开发快照的扁平依赖表当作所有 peer 都要安装的清单。
+function localPlan(snapshotDir, name) {
+	const spec = CASES.find((c) => c.npm === name);
+	requireCheck(spec, "本地检查需指定一个受支持的功能包");
+	const snapshot = verifySnapshot(snapshotDir);
+	const { packages } = snapshot.manifest;
+	const { dir } = assertRegistryToolsReady(ROOT);
+	// 两个库均在 B2 锁内，不能退回工作区 node_modules。
+	const load = createRequire(path.join(dir, "package.json"));
+	const tool = (n) => {
+		const dirPath = path.join(dir, "node_modules", n);
+		requireCheck(fs.existsSync(dirPath), `缺 B2 工具材料 ${n}`, 77);
+		return load(dirPath);
+	};
+	const semver = tool("semver");
+	const tar = tool("tar-stream");
+	const names = new Set([name]);
+	const materials = new Map();
+	for (const n of names) {
+		const p = Object.hasOwn(packages, n) ? packages[n] : null;
+		requireCheck(p || n === "pi-hub-client", `快照缺少依赖 ${n}`);
+		requireCheck(!p || n !== "pi-hub-client", "仓外 pi-hub-client 必须来自 B2 锁");
+		const material = inspectMaterial(p ? {
+			name: n, version: p.version, sri: p.sri, tarball: path.join(snapshot.snapshotDir, p.artifact), kind: "candidate",
+		} : hubClient());
+		requireCheck(material.ok, `${n} 材料不符：${material.reason}`);
+		const m = material.packageJson;
+		if (n === name) requireCheck(isDeepStrictEqual(m.pi?.extensions, spec.expectedExtensions), `${name} 扩展入口声明与预期不符`);
+		const deps = { ...m.peerDependencies, ...m.dependencies, ...m.optionalDependencies };
+		requireCheck(!p || isDeepStrictEqual(deps, p.dependencies), `${n} 包内依赖与快照不符`);
+		for (const [dep, range] of Object.entries(deps)) {
+			requireCheck(typeof range === "string" && semver.validRange(range), `${n} 非 registry 依赖 ${dep}`);
+			if (!m.dependencies?.[dep] && m.peerDependenciesMeta?.[dep]?.optional) continue;
+			names.add(dep);
+		}
+		materials.set(n, material);
+	}
+	for (const { name: pkg, packageJson: m } of materials.values()) {
+		for (const [dep, range] of Object.entries({ ...m.peerDependencies, ...m.dependencies, ...m.optionalDependencies })) {
+			const target = materials.get(dep);
+			if (target) requireCheck(semver.satisfies(target.version, range), `${pkg} 依赖范围/下限不符：${dep}@${target.version} 不满足 ${range}`);
+		}
+	}
+	return { snapshotId: snapshot.snapshotId, spec, materials: [...materials.values()], semver, tar };
+}
+
+// 每次重开都用新 HOME/cwd/状态/缓存，避免上次的 boot 审计、presence 或 npmrc 充当本次证据。
+function localCase(installDir, registry) {
+	const base = fs.mkdtempSync(path.join(installDir, "run-"));
+	const agentDir = path.join(installDir, "agent");
+	const sub = (name) => {
+		const dir = path.join(base, name);
+		fs.mkdirSync(dir);
+		return dir;
+	};
+	const cwd = sub("cwd"), mailboxDir = sub("mailbox"), autoStateDir = sub("auto-state");
+	const env = {
+		PATH: process.env.PATH, HOME: sub("home"), TMPDIR: sub("tmp"), LANG: "C.UTF-8",
+		PI_BIN: "pi", PI_CODING_AGENT_DIR: agentDir, PI_MAILBOX_DIR: mailboxDir, PI_AUTO_AGENT_STATE: autoStateDir,
+		npm_config_cache: sub("cache"), npm_config_userconfig: path.join(base, "npmrc"),
+		npm_config_globalconfig: path.join(base, "global-npmrc"), npm_config_registry: registry ?? "http://127.0.0.1:9/",
+		npm_config_offline: registry ? "false" : "true", npm_config_ignore_scripts: "true", npm_config_audit: "false",
+		npm_config_fund: "false", npm_config_update_notifier: "false", npm_config_fetch_retries: "0",
+	};
+	for (const file of [env.npm_config_userconfig, env.npm_config_globalconfig]) fs.writeFileSync(file, "");
+	return { base, agentDir, cwd, mailboxDir, autoStateDir, env };
+}
+
+async function localCommand(c, cmd, args, cwd = c.cwd) {
+	try {
+		const { stdout, stderr } = await exec(cmd, args, { cwd, env: c.env, timeout: 90_000 });
+		requireCheck(!/ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING|failed to load extension/i.test(stderr), `${cmd} 加载失败`);
+		return stdout.trim();
+	} catch (err) {
+		const missing = err.code === "ENOENT" && args[0] === "--version";
+		throw Object.assign(new Error(`${cmd} ${args[0]} 失败 (${err.code ?? "加载错误"})`), { exitCode: missing ? 77 : 1 });
+	}
+}
+
+function verifyRequests({ registry, requests }, materials) {
+	requireCheck(/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(registry) && new URL(registry).origin === registry, "非回环 registry");
+	const paths = new Set();
+	for (const { name, version } of materials) {
+		paths.add(`/${name}`);
+		paths.add(`/${name}/-/${name}-${version}.tgz`);
+	}
+	const missing = new Set(paths);
+	for (const r of requests) {
+		requireCheck(r.method === "GET" && r.remoteAddress === "127.0.0.1" && paths.has(r.path) &&
+			(r.statusCode === 200 || (r.statusCode === 304 && !r.path.endsWith(".tgz"))), "非预期消费者请求");
+		if (r.statusCode === 200) missing.delete(r.path);
+	}
+	requireCheck(!missing.size, `缺消费者请求：${[...missing].join(", ")}`);
+}
+
+async function installFromRegistry(installDir, plan) {
+	const preflight = localCase(installDir);
+	for (const bin of ["pi", "npm"]) await localCommand(preflight, bin, ["--version"]);
+	fs.rmSync(preflight.base, { recursive: true });
+	const h = await startRegistry({ projectRoot: ROOT });
+	try {
+		await importMaterials(h, plan.materials);
+		await verifyMaterialsPresent(h, plan.materials);
+		const c = localCase(installDir, h.url);
+		const name = plan.spec.npm;
+		const point = registryInfo(h).requests.length;
+		// 同进程运行 Verdaccio；这里不能用同步子进程阻塞请求处理。
+		await localCommand(c, "pi", ["--agent-dir", c.agentDir, "install", `npm:${name}`]);
+		const requests = registryInfo(h).requests.slice(point);
+		const receipt = { name, snapshotId: plan.snapshotId, registry: h.url, requests, locks: lockDigests(c.agentDir) };
+		verifyRequests(receipt, plan.materials);
+		fs.rmSync(c.base, { recursive: true });
+		return receipt;
+	} finally {
+		const stopped = await stopRegistry(h);
+		requireCheck(stopped.portReleased && stopped.removed, "临时 registry 未清理");
+	}
+}
+
+// 不把锁文件等同于安装内容：直接流读已验 tgz，逐文件复核，拒绝多余文件、嵌套旧库、软/硬链。
+// 不向消费者解包，唯一允许的链接是 npm 为已验 bin 创建的精确入口。
+async function verifyFiles(nm, plan) {
+	const expected = new Map([[".package-lock.json", null]]);
+	const dirs = new Set();
+	const add = (rel, value) => {
+		requireCheck(!expected.has(rel), `重复文件 ${rel}`);
+		expected.set(rel, value);
+		for (let d = path.dirname(rel); d !== "."; d = path.dirname(d)) dirs.add(d);
+	};
+	for (const { name, sri, tarball, packageJson } of plan.materials) {
+		const bytes = fs.readFileSync(tarball);
+		requireCheck(sha512Sri(bytes) === sri, `${name} 压缩包摘要变化`);
+		const entries = plan.tar.extract();
+		entries.end(gunzipSync(bytes, { maxOutputLength: 128 * 1024 * 1024 }));
+		for await (const entry of entries) {
+			const { name: file, type } = entry.header;
+			const parts = file.split("/");
+			requireCheck(type === "file" && parts.shift() === "package" && parts.length &&
+				parts.every((s) => s && !["..", ".", "node_modules"].includes(s)), `${name} 包内路径或类型不符`);
+			const chunks = [];
+			for await (const chunk of entry) chunks.push(chunk);
+			add(`${name}/${parts.join("/")}`, { sri: sha512Sri(Buffer.concat(chunks)) });
+		}
+		for (const [bin, target] of Object.entries(packageJson.bin ?? {})) {
+			const rel = path.join(name, target);
+			requireCheck(!bin.includes("/") && rel.startsWith(`${name}/`) && expected.has(rel), `无效 bin ${bin}`);
+			add(`.bin/${bin}`, { link: path.join(nm, rel) });
+		}
+	}
+	function walk(dir) {
+		for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+			const file = path.join(dir, item.name);
+			const rel = path.relative(nm, file);
+			if (item.isDirectory()) {
+				requireCheck(dirs.has(rel), `多余目录或嵌套旧库 ${rel}`);
+				walk(file);
+				continue;
+			}
+			const want = expected.get(rel);
+			if (item.isSymbolicLink() || want?.link) {
+				requireCheck(item.isSymbolicLink() && want?.link && fs.realpathSync(file) === want.link, `非预期软链 ${rel}`);
+			} else {
+				requireCheck(expected.has(rel) && item.isFile(), `未验证来源 ${rel}`);
+				regular(file);
+				if (want) requireCheck(sha512Sri(fs.readFileSync(file)) === want.sri, `安装内容摘要不符 ${rel}`);
+			}
+			expected.delete(rel);
+		}
+	}
+	walk(nm);
+	requireCheck(!expected.size, `缺安装文件或入口 ${[...expected.keys()].slice(0, 3).join(", ")}`);
+}
+
+function lockDigests(agentDir) {
+	const npm = path.join(agentDir, "npm");
+	return Object.fromEntries(["package.json", "package-lock.json", "node_modules/.package-lock.json"].map((file) =>
+		[file, sha256File(regular(path.join(npm, file)))]));
+}
+
+async function verifyInstallation(agentDir, plan, receipt) {
+	const { spec, materials, semver } = plan;
+	const npm = path.join(agentDir, "npm");
+	const nm = path.join(npm, "node_modules");
+	requireCheck(fs.realpathSync(nm) === nm, "安装目录混入软链");
+	const json = (rel) => readJson(regular(path.join(npm, rel)));
+	const settings = readJson(regular(path.join(agentDir, "settings.json")));
+	requireCheck(isDeepStrictEqual(settings, { packages: [`npm:${spec.npm}`] }), "settings 不是唯一预期功能包");
+	const allowed = new Set(["npm", "settings.json", "models-store.json", "auth.json", "state"]);
+	for (const item of fs.readdirSync(agentDir, { withFileTypes: true })) {
+		requireCheck(allowed.has(item.name) && !item.isSymbolicLink(), `额外加载来源或软链 ${item.name}`);
+	}
+	for (const item of fs.readdirSync(npm)) {
+		requireCheck([".gitignore", "node_modules", "package-lock.json", "package.json"].includes(item), `额外 npm 来源 ${item}`);
+	}
+	await verifyFiles(nm, plan);
+	const manifest = json("package.json");
+	const lock = json("package-lock.json").packages;
+	const hidden = json("node_modules/.package-lock.json").packages;
+	const deps = manifest.dependencies;
+	requireCheck(isDeepStrictEqual(Object.keys(deps), [spec.npm]) && isDeepStrictEqual(lock[""]?.dependencies, deps) &&
+		semver.satisfies(materials[0].version, deps[spec.npm]), "消费者未单独安装指定根");
+	requireCheck(Object.keys(lock).length === materials.length + 1 && Object.keys(hidden).length === materials.length, "锁含额外或缺少依赖");
+	const installed = [];
+	for (const { name, version, sri, packageJson } of materials) {
+		const key = `node_modules/${name}`;
+		const p = lock[key];
+		requireCheck(p && !p.link && p.version === version && p.integrity === sri &&
+			p.resolved === `${receipt.registry}/${name}/-/${name}-${version}.tgz` && isDeepStrictEqual(hidden[key], p), `${name} 锁来源/版本/SRI 不符`);
+		requireCheck(isDeepStrictEqual(p.dependencies ?? {}, packageJson.dependencies ?? {}), `${name} 锁依赖下限不符`);
+		const m = json(`${key}/package.json`);
+		requireCheck(m.name === name && m.version === version, `${name} 实际安装身份不符`);
+		installed.push({ name: m.name, version: m.version, sri: p.integrity, resolved: p.resolved });
+	}
+	requireCheck(isDeepStrictEqual(lockDigests(agentDir), receipt.locks), "消费者清单或锁摘要变化");
+	const { problems } = inspectInstalledTree(agentDir, spec);
+	requireCheck(!problems.length, problems.join(" | "));
+	return installed;
+}
+
+async function loadLocal(c, plan) {
+	const { spec, semver } = plan;
+	const piVersion = await localCommand(c, "pi", ["--version"]);
+	for (const { packageJson: m } of plan.materials) {
+		const range = m.peerDependencies?.[HOST];
+		if (range) requireCheck(semver.satisfies(piVersion, range), `${m.name} 宿主版本不满足 ${range}`);
+	}
+	const list = await localCommand(c, "pi", ["--agent-dir", c.agentDir, "list"]);
+	const problems = inspectListOutput(list, spec);
+	const prefix = path.join(c.agentDir, "npm");
+	requireCheck(list.split("\n").some((line) => line.trim() === path.join(prefix, "node_modules", spec.npm)), "pi list 未指向本安装树");
+	const load = { piVersion, list: `npm:${spec.npm}` };
+	if (spec.npm === "pi-mailbox") {
+		await localCommand(c, path.join(prefix, "node_modules", ".bin", "mailbox-send"), ["--list"]);
+		const types = await localCommand(c, process.execPath, ["-e",
+			"import('pi-mailbox/contract').then(m => console.log(typeof m.mailboxRoot, typeof m.writeMessage))"], prefix);
+		requireCheck(types === "function function", "pi-mailbox/contract 不可用");
+		load.cli = "mailbox-send --list";
+		load.rpc = await runMailboxLoad(c, spec, problems);
+	} else {
+		load.rpc = await runAutoLoad(c, spec, problems);
+		load.lease = await runLeaseLoad(c, spec, c.base, problems);
+	}
+	requireCheck(!problems.length, problems.join(" | "));
+	return load;
+}
+
+function externalDir(dir) {
+	const abs = path.resolve(dir);
+	requireCheck(fs.realpathSync(abs) === abs && abs !== ROOT && !abs.startsWith(`${ROOT}${path.sep}`), "需要真实仓外目录");
+	return abs;
+}
+
+/** B4 复用面：从磁盘重验快照、原安装记录、双锁和全部文件，再用新状态实开 RPC。不需要运行 registry。 */
+export async function recheckLocalAgent({ snapshotDir, name, installDir }) {
+	installDir = externalDir(installDir);
+	const plan = localPlan(snapshotDir, name);
+	requireCheck(fs.readdirSync(installDir).every((n) => ["install.json", "agent"].includes(n)), "隔离安装目录存在额外来源");
+	const receipt = readJson(regular(path.join(installDir, "install.json")));
+	requireCheck(receipt?.snapshotId === plan.snapshotId && receipt.name === name, "安装记录与指定快照或根不符");
+	verifyRequests(receipt, plan.materials);
+	const agentDir = path.join(installDir, "agent");
+	const installed = await verifyInstallation(agentDir, plan, receipt);
+	const c = localCase(installDir);
+	try {
+		const load = await loadLocal(c, plan);
+		await verifyInstallation(agentDir, plan, receipt);
+		return { ...receipt, installDir, agentDir, installed, load };
+	} finally {
+		fs.rmSync(c.base, { recursive: true, force: true });
+	}
+}
+
+/** 只在已存在的仓外 parentDir 下新建私有目录；keep=true 且通过时转交调用方管理。 */
+export async function installLocalAgent({ snapshotDir, name, parentDir = os.tmpdir(), keep = false }) {
+	const plan = localPlan(snapshotDir, name);
+	const installDir = fs.mkdtempSync(path.join(externalDir(parentDir), "pi-consumer-"));
+	let retained = false;
+	try {
+		fs.mkdirSync(path.join(installDir, "agent"));
+		const receipt = await installFromRegistry(installDir, plan);
+		fs.writeFileSync(path.join(installDir, "install.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
+		const result = await recheckLocalAgent({ snapshotDir, name, installDir });
+		retained = keep === true;
+		return { ...result, retained };
+	} finally {
+		if (!retained) fs.rmSync(installDir, { recursive: true, force: true });
+	}
+}
+
+async function runLocal(snapshotDir, name) {
+	let pass = 0;
+	try {
+		requireCheck(snapshotDir, "--local-snapshot 需要快照目录");
+		for (const root of name ? [name] : CASES.map((c) => c.npm)) {
+			const result = await installLocalAgent({ snapshotDir, name: root });
+			console.log(`PASS local ${JSON.stringify(result)}`);
+			pass++;
+		}
+		console.log(`SUMMARY pass=${pass} fail=0 skip=0`);
+		return 0;
+	} catch (err) {
+		const missing = err.exitCode === 77;
+		console.error(`${missing ? "SKIP" : "FAIL"} local ${err.message}`);
+		console.log(`SUMMARY pass=${pass} fail=${+!missing} skip=${+missing}`);
+		return missing ? 77 : 1;
 	}
 }
 
@@ -687,19 +997,20 @@ function runProbeNetwork(pkg) {
 	return 1;
 }
 
-const argv = process.argv.slice(2);
-let code;
-if (argv.includes("-h") || argv.includes("--help")) {
-	console.log("用法: node scripts/check-clean-agent.mjs [--selftest|--probe-network <pkg>|--help]");
-	console.log("  （默认）干净临时 agentDir 从 npm 安装 pi-mailbox 与 pi-auto-unattended 并做 L/D/M/R 判据");
-	console.log("  --selftest        阴性控制（evaluator fixtures + 无网 SKIP 77）");
-	console.log("退出码: 0 全过 / 1 有 FAIL / 77 前置不成立（无 pi/npm 或无网）");
-	code = 0;
-} else if (argv.includes("--selftest")) {
-	code = await runSelftest();
-} else if (argv.includes("--probe-network")) {
-	code = runProbeNetwork(argv[argv.indexOf("--probe-network") + 1] ?? "pi-mailbox");
-} else {
-	code = await runMain();
+async function main(argv) {
+	if (argv.includes("-h") || argv.includes("--help")) {
+		console.log("用法: node scripts/check-clean-agent.mjs [--local-snapshot <目录> [根包]|--selftest|--probe-network <pkg>|--help]");
+		console.log("  （默认）干净临时 agentDir 从 npm 安装 pi-mailbox 与 pi-auto-unattended 并做 L/D/M/R 判据");
+		console.log("  --local-snapshot  仅用已验快照与 B2 本地材料，在回环 registry 真实安装；不回退公网");
+		console.log("  --selftest        阴性控制（evaluator fixtures + 无网 SKIP 77）");
+		console.log("退出码: 0 全过 / 1 有 FAIL / 77 前置不成立（无 pi/npm 或无网）");
+		return 0;
+	}
+	if (argv[0] === "--local-snapshot" && argv.length <= 3) return runLocal(argv[1], argv[2]);
+	if (argv.includes("--selftest")) return runSelftest();
+	if (argv.includes("--probe-network")) return runProbeNetwork(argv[argv.indexOf("--probe-network") + 1] ?? "pi-mailbox");
+	if (argv.length) return 1;
+	return runMain();
 }
-process.exit(code);
+
+if (import.meta.main) process.exit(await main(process.argv.slice(2)));
