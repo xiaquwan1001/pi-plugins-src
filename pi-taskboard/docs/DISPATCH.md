@@ -1,7 +1,7 @@
 # Taskboard 派发（push dispatch）设计
 
 > 自动派发默认关闭，按 board 启用。`auto` 在启动前选择一种通道：能找到本地 Pi 就用 `headless`；否则有 `executeTool` 时选 `subagent`，没有时选 `peer`。选中不代表该通道已就绪，启动失败不会在同一次派发中改用另一通道。
-> 只允许本地独立进程时，显式指定 `--transport headless`。需要按角色派给子代理时，先确认工具可用和派发授权。
+> 项目派单和独立复核由获授权的派发方显式选本地 `--transport headless`。先确认自动补槽已关、候选范围和写入边界符合授权；`auto` 不保证只在本地执行。
 
 ## 1. 目标与非目标
 
@@ -97,7 +97,7 @@ worker brief 落盘：
 3. 未 stale（`expires_at` 未到；stale 只标记不自动派发）。
 4. 没有未到期的 spawn cooldown（`queue_reason` 形如 `spawn:<reason>@<epochMs>` 且 `now < until` 时跳过）。
 5. `--lock` 资源容量可用（`locksAvailable`）。
-6. `--require` 约束探针当前通过（复用 `checkTaskConstraints`；同一 dispatch 内按 `(board, task.cwd, spec)` 缓存）。
+6. `--require` 在写事务外经 `checkTaskConstraints` 预检通过。注册探针优先于同名内置项，按任务求值，不跨任务或调用复用。仅内置 `cpu`、`mem`、`device`（按名称和规格）、`lockfile`（按解析后的路径）在同批内共享观测，默认有效 5 秒。见[资源约束](RESOURCE-CONSTRAINTS.md#5-准入一致性缓存与时钟)。
 7. 并发槽可用：
    - 板级 `max_parallel`（缺省 0 不限）；
    - 全局 `PI_TASKBOARD_MAX_PARALLEL`；
@@ -110,7 +110,7 @@ worker brief 落盘：
 
 对每个候选（`BEGIN IMMEDIATE` 内逐个）：
 
-1. 重新校验上述条件（防并发）。
+1. 重读候选，复核任务版本、约束内容、探针配置指纹、状态、依赖、期限、锁和并发槽。探针不在事务内重跑；任务或探针配置有变时跳过本次候选。
 2. `attempt = attempt + 1`；生成随机 `token`。
 3. task → `state='reserved'`, `last_token=token`, `queue_reason=NULL`, `version+1`。
 4. 写入/更新 `leases`：
@@ -137,35 +137,22 @@ worker brief 落盘：
 - 失败三分支：启动失败（ENOENT/EACCES 等 non-retryable；其他 retryable）沿用统一分类；不会出现 subagent 工具面缺失。
 - 启动检查/临时探测：用 `taskboard-launch-check`（固定 `--no-session`，默认 `custom.ustc-pool/deepseek-flash`，拒绝 gpt-6.3-astra/gpt-6.2-sol 录制模型），不要用默认模型直接 `pi -p --session-id tb-...` 跑探测——会被上游录成 0 轮卡片。
 
-**subagent transport（可选，需要工具上下文）**
+**其他可选通道（产品接口，不是项目派单指引）**
 
-- 需要 `ctx.executeTool()` 和可调用的 `subagent` 工具。CLI 不提供该上下文。
-- **每任务单独调用一次** `ctx.executeTool("subagent", args)`（失败隔离 + runId 精确映射；后续可优化批量）：
+- `peer` 通过 `pi-peer-agent` 和本机 Hub 启动平级会话，worker 同样使用本次派发编号，不再 claim。
+- `subagent` 仅在有 `ctx.executeTool` 和相应工具的扩展上下文中可实派。每单独立绑定 runner 的 run ID；缺 ID 时结果未知。该 ID 不是 Pi 会话 ID，后续新 run 也不继承旧租约。旧调用示例仅供追溯：在本仓查看 `git show e06e2c7a:pi-taskboard/docs/DISPATCH.md`。
 
-```json
-{
-  "agent": "<role 映射：worker|researcher|reviewer>",
-  "task": "<worker brief 完整正文>",
-  "label": "<taskId>",
-  "cwd": "<task.cwd>",
-  "async": true,
-  "context": "fresh"
-}
-```
-
-- 从返回值解析 `runId`（`details.runIds[0]` 或文本 `Run <id>`）；缺 runId 时无法绑定，按未知态处理。
-- `subagent_resume` 会产生新 run ID，不会更新任务板的租约绑定。按 `taskboard show <id>` 核对 attempt 和 worker，不用新 run 替旧 worker 报完成。
+**各通道的启动结果**
 
 - spawn 成功：
   - 事务：task `reserved → doing`；lease `dispatch_state='spawned'`, `run_id`, `agent`；TTL 更新为 worker TTL（默认 30m）并重算 `expires_at`；写 `dispatch.spawned`。
-  - 返回 `{dispatched:[{taskId, attempt, runId, agent}], queued, failed, skipped}`。
+  - `dispatched` 每项含 `taskId`、`attempt`、`transport`、`runId` 等。headless 的 `runId` 是 worker 会话 ID；`dispatch.spawned` 事件的 `detail.sessionId` 是派发者，`detail.reportSessionId` 才指向可查汇报的 worker。
 - spawn 失败分类：
   - **non-retryable**（validation / unknown agent / bad args / task too large 等）→ task `failed`，写 `last_error`，释放锁/lease，event `dispatch.spawn_failed`。
   - **retryable**（并发上限 / runner 暂不可用 / 可重试错误）→ task 回 `todo`，`queue_reason='spawn:<reason>@<now+cooldown>'`（默认 60s），释放锁/lease；若 `attempt >= max_attempts` → `failed`；event `dispatch.spawn_failed`。
   - **未知/超时**：保持 `reserved` + lease `dispatch_state='unknown'`，等 reservation TTL 到期由 reap 处理（防重复拉起），event `dispatch.spawn_unknown`。
 
-**peer transport（可选）**
-- 可用 `pi-peer-agent`（需本机 hub）拉起平级会话；brief 同样只带派发编号，worker 直接执行不 claim。
+**验收**：保存实际回执。对 headless / peer，用 `taskboard show <id> --json` 对照本次 attempt、`task.report.session` 和工单结果（`events` 只列最近 20 条，租约释放后 `task.dispatch` 不再显示）。用 `taskboard report <id>` 查对应 worker 的正式汇报，按约定的 Git 版本、差异和验证结果验收；重试可能复用 attempt，不能沿用旧回执。
 
 ### 4.4 回收与重试（扩展 `reap`）
 - `reserved` 且 lease 到期：
@@ -212,23 +199,23 @@ worker brief 落盘：
 - `--worker` 只接受上述动作和 `note`，不能与 `--token`、`--force`、成员或会话覆盖参数混用。`ref` 是公开编号 `a<attempt>-<随机批次>`，对应 `leases.brief_path`，不接受文件路径，不读外部文件。即使 `retry` 重置 attempt，新旧 brief 也不共用编号或路径。
 - 在写事务回收过期租约后，CLI 要求 `spawned` 和本次派发编号匹配，另核对 Pi bash 环境：headless / peer 的 `PI_SESSION_ID` 必须匹配 worker session 与 run，headless 还核对启动环境中的任务、attempt、run；使用 pi-subagents 时，单任务 `fresh` 后台运行要求子进程标记、会话 ID 与 `PI_SESSION_FILE` 的 `<runId>/run-0/session.jsonl` 布局。缺会话环境、不同布局或不同状态根均拒绝，不靠 task id 自动取用新租约。
 - 绑定通过后仍校验 `tasks.last_token` 与活动 lease、doing 和 attempt。租约释放即解除绑定，无额外凭据文件需清理；手动 `claim` / `--token` 和同 token 完成重放保持原语义。此机制防旧 worker 误写，不防同用户篡改环境或数据库。
-- `role` 映射 agent：`worker`→`worker`，`researcher`→`researcher`，`reviewer`→`reviewer`；未知 role 校验失败或 non-retryable 失败。
+- `role` 是 brief 中的角色，不是权限隔离。仅可选的 `subagent` 通道映射 agent：`worker`→`worker`，`researcher`→`researcher`，`reviewer`→`reviewer`；未知 role 校验失败或 non-retryable 失败。
 - brief 路径写入 lease/event，`show` 可查。
 - worker 必须自行 `done/fail/block`；未收口由 lease TTL reap。
 
 ## 6. 触发面
 
 1. **`taskboard` 工具新增 `action:"dispatch"`**（第一版机械入口，在 `execute(ctx)` 内取 `ctx.executeTool`）。
-   - 支持 `dryRun`，返回 dispatched/queued/failed/skipped 明细。
+   - `dryRun` 返回 `wouldDispatch` 预览，不预留、不启动，但会执行约束探针。`dispatchLimit` / `--limit` 只限数量，不指定工单；实际结果看 `dispatched`、`queued`、`failed`、`skipped`。
 2. **写后自动补槽**：
    - taskboard **工具写操作与 CLI 写操作共用同一入口**（`autoDispatchAfterWrite`）：`create/promote/unblock/retry/release/done/fail/block/cancel/update/run` 事务提交后，若该 board `auto_dispatch=1`，自动调用一次 dispatch 补满空闲槽（`auto` 优先 headless；headless 无需 `ctx.executeTool`）。
-   - 发任务 agent 只调用 `taskboard create` 即可得到“判定 + 拉起”。
+   - 单次 `dispatch` 的通道不约束后续写入触发的补槽。`--dep` 只检查前置单是否 `done`，不检查 gate 和证据；需要复核后放行的后续工单不要提前进入可派队列。
 3. **worker 完成后**：
    - headless worker 自行用 CLI `done/fail/block` 收口；完成后由同一 `autoDispatchAfterWrite` 机制按 deps/并发槽自动接力下一任务（`auto_dispatch=1` 时；无需父会话手动 dispatch），通知仍走现有 notify/callback 通道。
    - 本批不引入常驻 dispatcher / 独立 peer；worker 异常退出靠 lease TTL/pid-gone reap。
 4. **CLI**：
-   - `taskboard dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|subagent|auto] [--json]`
-   - CLI 默认 `auto`，找不到本机 Pi 时选 `peer`。CLI 无 `executeTool`，不能用 `--transport subagent` 实际派发。
+   - `taskboard dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]`
+   - CLI 默认 `auto`，找不到本机 Pi 时选 `peer`。CLI 无 `executeTool`，不能实派扩展专属通道；预览不验证启动能力。
 5. **配置**：
    - `taskboard config <board> --auto-dispatch on|off`（默认 off）。
    - `claim/claim --wait` 保留手动 fallback，文档标注新 worker 不使用。
@@ -262,7 +249,7 @@ worker brief 落盘：
 ### M2（健壮性）
 - spawn 失败分类/cooldown 表、board 级退避、attempt/max_attempts 终态化。
 - `done/fail` 通知、callback 映射、`show/list` 读模型扩展。
-- `peer` transport 接口与 CLI dispatch（`subagent` 经 CLI 明确拒绝）。
+- `peer` transport 接口与 CLI dispatch（CLI 实派 `subagent` 时明确拒绝）。
 - 测试覆盖并发/竞态/未知态不重派。
 
 ### M3（headless 已完成；其余可选）
@@ -275,16 +262,16 @@ worker brief 落盘：
 
 1. deps 未满足 / lock 忙 / 约束不满足 / stale / 并发满：dispatch 不 spawn，任务留 todo 且 queue_reason 正确。
 2. 两个并发 dispatch：同一任务只有一个 reservation / 一个 spawn。
-3. 成功派发：本机 Pi 可用时 `auto` 选 headless 启动 `pi -p ... @brief`（参数/env/brief 不含原租约值，brief 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；显式 `transport:"subagent"` 时仍验证 `executeTool("subagent")` 参数 agent/role、label=taskId。
+3. 成功派发：本机 Pi 可用时 `auto` 选 headless 启动 `pi -p ... @brief`（参数/env/brief 不含原租约值，brief 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；可选的扩展通道另验角色映射、任务标签和 run ID 绑定。
 4. worker 不 claim，在原运行内用 `--worker` 执行 progress/done/fail/block 成功；串单、旧编号、错运行、过期和旧 token 被拒。
 5. spawn 非 retryable → failed + last_error + 锁释放；retryable → todo + cooldown 不立即重派；attempt>=max_attempts → failed。
 6. spawn 超时/未知 → 保持 reserved 到 TTL，期间不重派；TTL 后按策略回 todo/failed。
 7. `reap`：reserved 过期回退释放锁；doing 过期重试/失败；resource_locks 无泄漏。
 8. `progress/note` 续租生效；heartbeat 仍可用。
-9. CLI `dispatch --transport subagent` 明确失败；`--transport peer` 用假 peer-agent 测成功/失败回滚；`--transport headless`/`auto` 用假 pi 测启动/env/日志/pid-gone。
+9. CLI 实派扩展专属通道应报 `transport-unavailable`；`--transport peer` 用假 peer-agent 测成功/失败回滚；`--transport headless`/`auto` 用假 pi 测启动/env/日志/pid-gone。
 10. schema v7→v9 幂等迁移（含 `leases.log_path`），旧任务/旧 lease 可读；typecheck 与扩展 schema 预算测试通过。
 
 ## 10. 决策记录
 - 自动派发默认关：兼容现有手动 claim 流程，按 board opt-in。
-- `subagent` 每任务单独调用，便于把 run ID 绑定到对应租约。手动领取可用 `claim --wait`。
+- 可选的 `subagent` 通道每单独立绑定 run ID 和租约。手动领取可用 `claim --wait`。
 - 规划路线由发任务 agent 自己用 `create --dep` 完成，不单开 orchestrator peer。

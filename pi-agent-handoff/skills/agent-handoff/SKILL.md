@@ -22,6 +22,9 @@ It does not change Pi’s configured default.
 Human entry point:
 `/handoff-new [brief text]`.
 
+These exits are for the session responsible for the project. A dispatched taskboard worker stays in
+its assigned run and uses the reporting commands in its brief. Do not hand off, re-claim or delegate that assignment.
+
 ## When to use it
 
 1. **Context is nearly full** and a large independent chunk of work remains (a handoff beats
@@ -37,8 +40,9 @@ Human entry point:
 
 Finish here if possible. Settle foreground work before switching. If a continuation is already scheduled,
 check who will receive it before starting another one.
-For each outstanding task include its owner, task or session ID, latest run ID if applicable, write scope,
-last verified result and how to check progress. A brief is not permission to launch more workers.
+For each outstanding task include its owner, write scope, Git revision and local changes, last verified
+result and how to check progress. Record the task ID, attempt, transport and actual worker session or
+run ID from the dispatch receipt. A brief grants neither a lease nor permission to launch more workers.
 
 ## Ending a turn/batch: three exits (do not mix them)
 
@@ -106,21 +110,28 @@ Do not run the same work in the old and replacement sessions. If ownership is un
 
 | Work in progress | Check before continuing |
 |---|---|
-| Taskboard worker | Use `taskboard show <id>` to confirm the attempt, worker and status. |
+| Taskboard worker | Match the brief to `taskboard show <id> --json`: task ID, attempt, state, transport and worker. For headless, the spawned `runId` is the worker session (`task.report.session`), not the dispatcher’s `sessionId`. |
 | Peer session | Check its session ID, latest report and artifacts. A quiet session is not proof of completion. |
 | Auto timer or background command | If available, use `auto_timer({action:"list"})` or `auto_bg({action:"list"})` and check logs. A missing wakeup does not mean the command stopped. |
-| Optional pi-subagents job | Check the latest run receipt and available status tools. Do not infer permission from `parentSession` or the working directory. |
+| Existing pi-subagents job | Check saved receipts for the originating session, latest run ID and any continuation. Do not reopen the old session to check status. |
 
-### Optional pi-subagents work
+### Verify the work before dispatching again
 
-Only use this path for work actually started through `pi-subagents`. If the tools are not available,
-check saved receipts and outputs. Do not start a new job to test access.
+An attempt number can repeat after a retry. Compare the actual worker receipt, not just the number.
+For a completed headless task, check `taskboard report <id>` against the task evidence, acceptance
+criteria, Git commit and local diff. A missing report is not a reason to rerun. Leave active or
+uncertain work alone. After failure, check partial output, side effects and later attempts first.
 
-For a TUI switch with pending jobs, check the [session-switch settings](../../README.md#the-pi-subagents-bridge)
-before unattended operation. After switching, only the originating session or a confirmed inheritor can
-control a run. Reopening or reloading the old session can restart an interrupted workflow; for a
-read-only check, use saved records instead. Check for an existing continuation before requesting one.
+Only an authorized dispatcher may assign the remaining work or request an independent review.
+Use local `taskboard dispatch --transport headless` only after checking that automatic dispatch is off,
+no writer overlaps and all eligible tasks and probes are authorized. Preview with `--dry-run --json`;
+this runs probes but does not reserve a task. If local execution is unavailable, report the gap rather than changing transports.
 
-If authorized to continue a child, use `subagent_resume` only for a supported run and track the **new**
-run ID. The original card retains its status. A shared session file does not make two runs one run.
-Verify completed work against the acceptance criteria; do not replay the whole batch after one failure.
+### Existing pi-subagents runs
+
+For a TUI switch with pending jobs, check the [session-switch settings](../../README.md#the-pi-subagents-bridge).
+Only the originating session or a confirmed same-process inheritor can control a run. A brief,
+`parentSession`, a matching directory or read access does not prove inheritance. A stopped workflow can
+leave children running; reloading the old session can restart it. A continuation has a new run ID;
+the old card keeps its status even when both runs share a session file. It does not rebind a taskboard lease.
+For historical examples only, see `git show e06e2c7a:pi-agent-handoff/skills/agent-handoff/SKILL.md` in the source repository.
