@@ -73,7 +73,7 @@
     "typebox": "latest"
   },
   "dependencies": {
-    "pi-plugin-kit": ">=0.6.9",
+    "pi-plugin-kit": ">=0.6.18",
     "pi-auto-core": ">=0.7.0",
     "pi-last-report": ">=0.3.4",
     "pi-session-jsonl": ">=0.2.0",

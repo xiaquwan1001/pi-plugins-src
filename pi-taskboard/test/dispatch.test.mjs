@@ -8,6 +8,7 @@ import taskboardExtension from "../extensions/pi-taskboard.ts";
 import { cli, tempBoard } from "./helpers.mjs";
 import { main } from "../src/cli.mjs";
 import { inspectContent } from "pi-auto-core/model-policy";
+import { kickoffPointerBody } from "pi-plugin-kit";
 import {
 	brief,
 	createTask,
@@ -28,6 +29,12 @@ function ctx(t) {
 	return g;
 }
 
+function checkWorkerKickoff(prompt, file) {
+	assert.match(prompt, /^【pi:taskboard:task】[^\n]{1,60}\n/);
+	assert.equal(prompt.slice(prompt.indexOf("\n") + 1), kickoffPointerBody(file));
+	assert.doesNotMatch(prompt, /--worker|--gate/);
+}
+
 function checkWorkerBrief(g, entry, ...outputs) {
 	const db = new DatabaseSync(path.join(g.env.PI_TASKBOARD_STATE, "board.db"), { readOnly: true });
 	const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(entry.taskId);
@@ -37,8 +44,13 @@ function checkWorkerBrief(g, entry, ...outputs) {
 	assert.equal(inspectContent({ task: body }).decision.category, null);
 	assert.doesNotMatch(body, /token=|--token|claim|--wait/);
 	const refs = [...body.matchAll(/--worker (\S+)/g)].map(m => m[1]);
-	assert.equal(refs.length, 5);
-	assert.equal(new Set(refs).size, 1);
+	assert.equal(refs.length, 1);
+	assert.equal(body.indexOf(entry.taskId), body.lastIndexOf(entry.taskId));
+	assert.ok(body.includes(`taskboard <动作> ${entry.taskId} --worker ${refs[0]} [参数]`));
+	assert.match(body, /progress --percent .* --note .*heartbeat/);
+	assert.match(body, /done --gate pass --summary .* --evidence /);
+	assert.match(body, /fail --error .*block --needs /);
+	assert.match(body, /非 doing.*停手/);
 	assert.match(refs[0], /^a\d+-[0-9a-f]{24}$/);
 	return { ref: refs[0], body, fence: lease.token };
 }
@@ -199,11 +211,23 @@ test("dispatch dry-run plans without reservation, brief write or spawn", async (
 	assert.equal(fs.existsSync(path.join(g.env.PI_TASKBOARD_STATE, "briefs")), false);
 });
 
-test("dispatch success: subagent receives a public generation, bound CLI renews and finishes", async (t) => {
+test("dispatch never sends a pointer if the brief could not be written", async (t) => {
+	const g = ctx(t);
+	const opts = { env: g.env, now: 10_000 };
+	const task = createTask({ title: "no file", cwd: g.cwd }, opts).task;
+	fs.writeFileSync(path.join(g.env.PI_TASKBOARD_STATE, "briefs"), "not a directory");
+	const spawn = fakeSpawn();
+	const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { ...opts, executeTool: spawn.fn });
+	assert.equal(spawn.calls.length, 0);
+	assert.equal(res.failed[0].reason, "brief-write-failed");
+	assert.equal(showTask(task.id, opts).task.lease, undefined);
+});
+
+test("dispatch success: subagent receives a pointer, bound CLI renews and finishes", async (t) => {
 	const g = ctx(t);
 	const now = 10_000;
 	const task = createTask(
-		{ title: "work", cwd: g.cwd, role: "researcher", spec: "do the thing", acceptance: "npm test rc=0" },
+		{ title: "review changes", cwd: g.cwd, role: "researcher", spec: "do the thing\n".repeat(300), acceptance: "npm test rc=0" },
 		{ env: g.env, now },
 	).task;
 	const spawn = fakeSpawn({ content: [{ type: "text", text: "started Run run-abc" }], details: { runIds: ["run-abc"] } });
@@ -231,7 +255,12 @@ test("dispatch success: subagent receives a public generation, bound CLI renews 
 	assert.equal(shown.dispatch.token, undefined);
 	assert.equal(shown.lease.token, undefined, "show lease must not leak token");
 	const { ref, body, fence } = checkWorkerBrief(g, res.dispatched[0], spawn.calls, res, shown);
-	assert.equal(body, args.task);
+	checkWorkerKickoff(args.task, shown.dispatch.brief_path);
+	for (const field of [task.title, task.spec, task.acceptance]) {
+		assert.ok(body.includes(field));
+		assert.ok(!args.task.includes(field));
+	}
+	for (const field of [task.cwd, task.role, "attempt=1"]) assert.ok(body.includes(field));
 	const env = childEnv(g, "run-abc");
 	const before = shown.lease.expires_at;
 	const prog = await worker(env, now + 1000, "progress", task.id, ref, "--percent", "50", "--note", "half");
@@ -329,7 +358,9 @@ test("unidentified subagent remains reserved and cannot write via the brief", as
 	const spawn = fakeSpawn({ content: [{ type: "text", text: "accepted" }] });
 	const result = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { ...opts, executeTool: spawn.fn });
 	assert.equal(result.queued[0].reason, "spawn-unknown");
-	const ref = /--worker (\S+)/.exec(spawn.calls[0].args.task)[1];
+	const { brief_path } = showTask(id, opts).task.dispatch;
+	checkWorkerKickoff(spawn.calls[0].args.task, brief_path);
+	const { ref } = checkWorkerBrief(g, { taskId: id, brief_path }, spawn.calls);
 	assert.equal((await worker(childEnv(g, "missing"), opts.now, "heartbeat", id, ref)).ok, false);
 	assert.equal(showTask(id, opts).task.state, "reserved");
 });
@@ -558,7 +589,9 @@ process.exit(cfg.exit ?? (cfg.out.ok ? 0 : 3));
 	assert.equal(shown.json.task.dispatch.run_id, "peer-1");
 	assert.equal(shown.json.task.lease.token, undefined);
 	const callArgs = fs.readFileSync(logFile, "utf8").trim().split("\n").pop();
-	assert.match(callArgs, /--kickoff-file/);
+	const args = JSON.parse(callArgs);
+	assert.equal(args[args.indexOf("--kickoff-file") + 1], ok.json.dispatched[0].brief_path);
+	assert.ok(!args.includes("--kickoff"));
 	const { ref, fence } = checkWorkerBrief(g, ok.json.dispatched[0], callArgs, shown, ok);
 	const block = ["block", created.json.task.id, "--worker", ref, "--needs", "review", "--json"];
 	assert.equal(cli({ ...g.env, PI_SESSION_ID: "other" }, block).code, 3);
@@ -610,6 +643,7 @@ test("read models: show dispatch fields, list --dispatchable queue_reason/constr
 test("headless transport: local Pi worker gets no raw fence, uses bound bash, reaped by pid", async (t) => {
 	const g = ctx(t);
 	const now = 70_000;
+	g.env.PI_TASKBOARD_STATE = path.join(g.dir, "state with spaces");
 	g.env.PI_SESSION_ID = "parent-session-must-not-leak";
 	g.env.PI_TASKBOARD_TOKEN = "legacy";
 	const fake = writeFakePi(g, 0);
@@ -646,7 +680,9 @@ test("headless transport: local Pi worker gets no raw fence, uses bound bash, re
 	assert.ok(rec.argv.includes("-p"));
 	assert.ok(rec.argv.includes("--session-id"));
 	assert.equal(rec.argv[rec.argv.indexOf("--session-id") + 1], entry.runId);
-	assert.ok(rec.argv.includes(`@${briefPath}`), "brief injected via @file");
+	assert.ok(!rec.argv.some(arg => arg.startsWith("@")), "Pi expands @file into the prompt");
+	assert.ok(!rec.argv.some(arg => arg.includes(task.title)));
+	checkWorkerKickoff(rec.argv.at(-1), briefPath);
 	const { ref, fence } = checkWorkerBrief(g, entry, rec, shown, res);
 	assert.equal(rec.env.PI_TASKBOARD_TOKEN, null);
 	const env = { ...g.env, ...rec.env, PI_SESSION_ID: entry.runId };

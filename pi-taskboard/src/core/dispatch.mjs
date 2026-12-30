@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
-import { agentDir, procStart } from "pi-plugin-kit";
+import { agentDir, kickoffPointerBody, notifyTag, procStart, shellQuote } from "pi-plugin-kit";
 
 import { openDb } from "../db.mjs";
 import { inputError } from "../errors.mjs";
@@ -127,7 +127,12 @@ function makeWorkerSessionId(taskId, attempt) {
 	return id.slice(0, 120).replace(/[^A-Za-z0-9]+$/g, "");
 }
 
-/** 本地独立 pi 进程（`pi -p` detached）：不依赖 pi-subagents / hub；brief 通过 @文件 注入，日志落 <stateRoot>/logs。 */
+// Headless 和本地子代理只收指针。peer 自己处理归档和远端回退，不能再套一层指针。
+function workerKickoff(briefPath) {
+	return `${notifyTag("taskboard", "task")} 先读文件再执行，读不到就停手报告。\n${kickoffPointerBody(briefPath)}`;
+}
+
+/** 本地独立 pi 进程（`pi -p` detached）：用普通消息，避免 Pi 展开 @文件。 */
 async function spawnHeadless({ task, briefPath, attempt, env, bin }) {
 	const resolved = bin ?? resolveHeadlessBin(env);
 	if (!resolved) {
@@ -162,7 +167,7 @@ async function spawnHeadless({ task, briefPath, attempt, env, bin }) {
 		PI_TASKBOARD_RUN_ID: sessionId,
 		...(task.board ? { PI_TASKBOARD_BOARD: task.board } : {}),
 	});
-	const args = ["-p", "--session-id", sessionId, "--name", `taskboard:${task.id}:a${attempt}`, `@${briefPath}`];
+	const args = ["-p", "--session-id", sessionId, "--name", `taskboard:${task.id}:a${attempt}`, workerKickoff(briefPath)];
 	let child;
 	try {
 		child = spawn(resolved, args, {
@@ -289,31 +294,20 @@ export async function autoDispatchAfterWrite(input = {}, opts = {}) {
 /** All transports share this model-visible brief. Only pass a public dispatch generation. */
 export function buildWorkerBrief(task, { attempt, workerRef }) {
 	const cliPath = path.resolve(import.meta.dirname, "../../bin/taskboard.mjs");
-	const worker = `${task.id} --worker ${workerRef}`;
 	const lines = [
-		`【pi:taskboard:task】 id=${task.id} attempt=${attempt}`,
-		"你已经被任务板派发，任务绑定完成；不要自行领取，不要等待锁/依赖。",
-		"直接读下面 brief 开始执行。",
-		"",
-		`task: ${task.id}`,
-		`title: ${task.title}`,
-		`attempt: ${attempt}`,
-		`cwd: ${task.cwd}`,
-		`role: ${task.role ?? "worker"}`,
+		`# ${task.title}`,
+		`${task.role ?? "worker"} · attempt=${attempt} · cwd: ${task.cwd}`,
+		"已绑定，不重领、不等锁或依赖、不再派单或启动子代理。绑定失效或非 doing，立即停手并报告派发方，勿改文件或换身份。",
 	];
-	if (task.spec) lines.push("", "spec:", String(task.spec));
+	if (task.spec) lines.push("", String(task.spec));
 	if (task.acceptance) lines.push("", `验收判据：${task.acceptance}`);
 	lines.push(
 		"",
-		"执行约定（在本次 Pi 会话内用 bash 执行）：",
-		`- 进度/心跳：taskboard progress ${worker} --percent ... --note ...`,
-		`- 或单独续租：taskboard heartbeat ${worker}`,
-		`- 完成：taskboard done ${worker} --gate pass --summary "..." --evidence "..." [--artifact ...]`,
-		`- 失败：taskboard fail ${worker} --error "..."`,
-		`- 缺条件：taskboard block ${worker} --needs "..."`,
-		"- 派发绑定无效或任务非 doing：立即停手，向派发方报告；不要改文件、换身份或重新领取。",
-		"- 不派发其他任务/子代理；路线由发任务的会话负责。",
-		`- 若 taskboard 不在 PATH：node ${cliPath} <同上子命令>` ,
+		`本会话 bash：taskboard <动作> ${task.id} --worker ${workerRef} [参数]`,
+		'进度：progress --percent N --note "..."（续租）或 heartbeat',
+		'验收通过：done --gate pass --summary "..." --evidence "..." [--artifact ...]',
+		'失败：fail --error "..."；缺条件：block --needs "..."',
+		`找不到 taskboard 时改用 node ${shellQuote(cliPath)}`,
 	);
 	return lines.join("\n");
 }
@@ -519,7 +513,7 @@ function outcomeHasPayload(outcome) {
 	return false;
 }
 
-async function spawnSubagent({ task, briefContent, executeTool, signal, timeoutMs }) {
+async function spawnSubagent({ task, briefPath, executeTool, signal, timeoutMs }) {
 	if (typeof executeTool !== "function") {
 		return { kind: "unavailable", message: "transport subagent requires tool execute context (ctx.executeTool)" };
 	}
@@ -527,7 +521,7 @@ async function spawnSubagent({ task, briefContent, executeTool, signal, timeoutM
 	if (!["worker", "researcher", "reviewer"].includes(role)) {
 		return { kind: "failure", retryable: false, reasonCode: "unknown-agent", message: `unknown agent role: ${role}` };
 	}
-	const args = { agent: role, task: briefContent, label: task.id, cwd: task.cwd, async: true, context: "fresh" };
+	const args = { agent: role, task: workerKickoff(briefPath), label: task.id, cwd: task.cwd, async: true, context: "fresh" };
 	let timer = null;
 	let outcome;
 	let thrown = null;
@@ -1388,7 +1382,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			if (transport === "subagent") {
 				classification = await spawnSubagent({
 					task: reservationTask,
-					briefContent: reservation.briefContent,
+					briefPath: reservation.briefPath,
 					executeTool: opts.executeTool,
 					signal: opts.signal,
 					timeoutMs,

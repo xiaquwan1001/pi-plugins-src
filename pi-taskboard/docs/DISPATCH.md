@@ -7,7 +7,7 @@
 
 ### 目标
 - **push 派发**：任务在 DB 里排队；只有 `todo` 且满足依赖/锁/约束/并发/未过期时才被派发，派发前不创建任何 worker。
-- worker 启动时拿到任务 ID、attempt 和本次派发编号，直接执行；**不再 `claim` / `claim --wait`**。
+- worker 先读派发文件，取得任务 ID、attempt 和本次派发编号；**不再 `claim` / `claim --wait`**。
 - 派发是机械动作：`priority DESC, level ASC, seq ASC` 选任务 → 原子 reservation → spawn → 记录 runId/transport。
 - 失败/超时/worker 失联能回滚、重试、释放锁，或按 `max_attempts` 终止。
 - 与现有 claim 租约/fencing/deps/锁/约束/验收/回调/通知兼容；`claim` 保留为手动 fallback。
@@ -130,7 +130,7 @@ worker brief 落盘：
 **headless transport（本地优先，不依赖 pi-subagents）**
 
 - 本机 `pi` 二进制解析：`PI_TASKBOARD_PI_BIN` / `PI_PI_BIN` → PATH 中 `pi` → `<agentDir>/bin/pi`；找不到在 reservation 前报 `transport-unavailable`。
-- detached 启动：`pi -p --session-id <runId> --name taskboard:<taskId>:a<attempt> @<briefPath>`，cwd = `task.cwd`；`runId` 兼作 worker 可恢复 session id。
+- detached 启动：`pi -p --session-id <runId> --name taskboard:<taskId>:a<attempt> "<指针消息>"`，cwd = `task.cwd`；`runId` 兼作 worker 可恢复 session id。
 - 环境注入：`PI_TASKBOARD_WORKER=1`、`PI_TASKBOARD_TASK_ID/BOARD/ATTEMPT/RUN_ID`；清掉旧版 `PI_TASKBOARD_TOKEN`、继承的 `PI_SESSION_ID/FILE` 与 `PI_SUBAGENT_*` 子代理壳变量。
 - 日志：`<stateRoot>/logs/<taskId>-a<attempt>.log`（追加，写 lease `log_path`）。
 - 生命周期：spawn 成功即记 lease `pid/proc_start/host/session_id` 为 worker 进程；worker 正常用 CLI `done/fail/block` 收口；异常退出在 5s 宽限后由 reap 的 `pid-gone` 分支重试/终态化（不必等 30m TTL）。
@@ -175,26 +175,17 @@ worker brief 落盘：
 
 ## 5. Worker 契约与 brief 模板
 
-派发给 worker 的 prompt：
+本地 `headless` 和 `subagent` 的首条消息只给 `【pi:taskboard:task】` 阅读提示和 [handoff 共用的文件指针](../../pi-plugin-kit/src/kickoff.mjs)。不要用 `@文件`，Pi 会把正文直接展开。文件写入失败不启动；worker 读不到文件时停手报告。`peer` 仍把原文件交给 `pi-peer-agent --kickoff-file`，由它决定发指针还是全文，避免指针再指向指针。
 
-```
-【pi:taskboard:task】 id=<id> attempt=<n>
-你已经被任务板派发，任务绑定完成；不要自行领取，不要等待锁/依赖。
-直接读下面 brief 开始执行。
+[派发文件](../src/core/dispatch.mjs) 保留标题、角色、attempt、cwd、原始任务与验收判据。任务已绑定，无需等锁或依赖，不重领、不派单或启动子代理。绑定失效或非 `doing`，立即停手报告，不改文件、不换身份。
 
-<spec / brief 正文>
+只在本次 Pi 会话的 bash 回报。文件只列一次 `taskboard <动作> <id> --worker <ref> [参数]`，以下按动作代入：
 
-验收判据：<acceptance>
+- 进度兼续租：`progress` 加 `--percent N --note "..."`，仅续租用 `heartbeat`。
+- 通过验收：`done` 加 `--gate pass --summary "..." --evidence "..."`，可附 `--artifact`。
+- 失败：`fail` 加 `--error "..."`；缺条件：`block` 加 `--needs "..."`。
 
-执行约定（在本次 Pi 会话内用 bash 执行）：
-- 进度/心跳：taskboard progress <id> --worker <ref> --percent ... --note ...
-- 或单独续租：taskboard heartbeat <id> --worker <ref>
-- 完成：taskboard done <id> --worker <ref> --gate pass --summary "..." --evidence "..." [--artifact ...]
-- 失败：taskboard fail <id> --worker <ref> --error "..."
-- 缺条件：taskboard block <id> --worker <ref> --needs "..."
-- 派发绑定无效或任务非 doing：立即停手，向派发方报告；不要改文件、换身份或重新领取。
-- 不派发其他任务/子代理；路线由发任务的会话负责。
-```
+**绑定校验**
 
 - `--worker` 只接受上述动作和 `note`，不能与 `--token`、`--force`、成员或会话覆盖参数混用。`ref` 是公开编号 `a<attempt>-<随机批次>`，对应 `leases.brief_path`，不接受文件路径，不读外部文件。即使 `retry` 重置 attempt，新旧 brief 也不共用编号或路径。
 - 在写事务回收过期租约后，CLI 要求 `spawned` 和本次派发编号匹配，另核对 Pi bash 环境：headless / peer 的 `PI_SESSION_ID` 必须匹配 worker session 与 run，headless 还核对启动环境中的任务、attempt、run；使用 pi-subagents 时，单任务 `fresh` 后台运行要求子进程标记、会话 ID 与 `PI_SESSION_FILE` 的 `<runId>/run-0/session.jsonl` 布局。缺会话环境、不同布局或不同状态根均拒绝，不靠 task id 自动取用新租约。
@@ -262,7 +253,7 @@ worker brief 落盘：
 
 1. deps 未满足 / lock 忙 / 约束不满足 / stale / 并发满：dispatch 不 spawn，任务留 todo 且 queue_reason 正确。
 2. 两个并发 dispatch：同一任务只有一个 reservation / 一个 spawn。
-3. 成功派发：本机 Pi 可用时 `auto` 选 headless 启动 `pi -p ... @brief`（参数/env/brief 不含原租约值，brief 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；可选的扩展通道另验角色映射、任务标签和 run ID 绑定。
+3. 成功派发：本机 Pi 可用时 `auto` 选 headless 启动 `pi -p`（普通消息仅含阅读提示和指针，参数/env/brief 不含原租约值，brief 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；可选的扩展通道另验角色映射、任务标签和 run ID 绑定。
 4. worker 不 claim，在原运行内用 `--worker` 执行 progress/done/fail/block 成功；串单、旧编号、错运行、过期和旧 token 被拒。
 5. spawn 非 retryable → failed + last_error + 锁释放；retryable → todo + cooldown 不立即重派；attempt>=max_attempts → failed。
 6. spawn 超时/未知 → 保持 reserved 到 TTL，期间不重派；TTL 后按策略回 todo/failed。

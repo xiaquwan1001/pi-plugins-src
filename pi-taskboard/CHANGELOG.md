@@ -4,6 +4,10 @@
 
 - 创建者自订阅在确认交接后记 `notify.skipped`，回执留在原工作区的 `inbox`，不再唤醒旧会话或续其等待标记。需可选的 `pi-agent-handoff/contract` 提供 `readHandoffDeparture`；仅离线默认排队不自动恢复。显式覆盖、第三方、标签和 webhook 不变。
 
+## 未发布 — 精简派发
+
+- 本地派发首条消息改用 handoff 的文件指针，不再预载任务全文。派发文件保留任务和验收原文，回报命令共用一份任务 ID 与 `--worker` 编号。需 `pi-plugin-kit` ≥0.6.18。
+
 ## 0.13.0 — 2026-12-30（`pi-taskboard/contract` 认领有效性）
 
 - 只读契约按 `opts.now` 判断认领有效性，与源侧 claim/reap 同口径：终态/归档/已释放/删除任务、非 doing 成员槽、
