@@ -50,7 +50,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 |---|---|---|
 | `PI_MAILBOX_DIR` | 未设置 ⇒ `~/.pi/agent/mailbox` | 指向别的根（两侧都认 `~` 前缀）；删键即回默认 |
 | `PI_MAILBOX_DELIVER` | `steer`（下一个窗口就插） | `followUp` = 等本轮收尾再插（旧口径）；写错的值当没写，不吞消息 |
-| `PI_MAILBOX_RESUME_IF_OFFLINE` | 普通发送关闭；peer / 任务板完成回调默认 `1` | 发送端设 `1` 允许精确离线目标尝试恢复；`0` 只排队 |
+| `PI_MAILBOX_RESUME_IF_OFFLINE` | 普通发送和任务板创建者自订阅默认关闭；peer 和其他精确会话完成回调默认 `1` | 发送端设 `1` 允许精确离线目标尝试恢复；`0` 只排队 |
 | `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃 |
 | `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open）；**已弃用**（0.10.4 起，1.0.0 移除），命中时警告一次 |
 | `PI_MAILBOX_CLAIMED_TASKS` | 开（读认领任务） | 置 `0`/`off`/`false`/`no` = 关掉 `--list` 的 `claimedTask`/`handoffContext` 与 `--avoid-claimed` 任务读取，全部按「无活跃认领」回退旧模式 |

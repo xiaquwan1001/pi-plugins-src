@@ -32,7 +32,7 @@ function taskRows(db, { cwd, sessions }) {
 	const rows = [];
 	const events = db.prepare(`SELECT id,event,attempt,detail FROM events WHERE task_id = ? AND event IN
 		('create','dispatch.reserved','dispatch.spawned','claim','blocked','lease.reaped.blocked','done','failed','cancelled',
-		 'notify.sent','notify.deferred','notify.failed','retry','unblock','release') ORDER BY id`);
+		 'notify.sent','notify.deferred','notify.failed','notify.skipped','retry','unblock','release') ORDER BY id`);
 	// Legacy rows are recovered only by exact session identity or exact task cwd. A board name,
 	// path prefix, neighbouring project or a matching task title is not a workspace relationship.
 	for (const task of db.prepare(`SELECT t.id,t.title,t.cwd,t.state,t.created_by,t.updated_at,t.attempt,t.archived_at,

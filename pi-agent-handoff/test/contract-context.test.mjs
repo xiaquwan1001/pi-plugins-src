@@ -16,6 +16,7 @@ import {
 	handoffStateRoot,
 	isActiveHandoffClaim,
 	readHandoffClaim,
+	readHandoffDeparture,
 	readHandoffContext,
 	readHandoffContexts,
 } from "../src/contract.mjs";
@@ -35,6 +36,31 @@ function fixture(t) {
 	});
 	return { root, env, stateDir, briefsDir, audit, append, outside };
 }
+
+test("departure requires successful outgoing delivery, exact workspace, source and subscription window", t => {
+	const { root, env, audit, append, outside } = fixture(t);
+	const now = Date.now();
+	const ts = new Date(now).toISOString();
+	const query = { sessionId: "old", cwd: root, since: new Date(now - 1000).toISOString() };
+	const read = () => readHandoffDeparture(query, { env, now });
+	const hub = { event: "dispatch", provider: "hub", ts, cwd: root, sessionId: "old", toSessionId: "new" };
+	assert.equal(read(), null);
+	fs.writeFileSync(audit, "broken\n");
+	for (const patch of [
+		{ event: "refuse" }, { event: "settled", aborted: true }, { reason: "rejected" },
+		{ promptFailed: true }, { relation: "relay" }, { relation: "fork" }, { relation: "spawn" },
+		{ ts: new Date(now - 1001).toISOString() }, { ts: new Date(now + 1).toISOString() },
+		{ ts: "invalid" }, { cwd: outside }, { sessionId: "older" }, { toSessionId: "old" },
+		{ sessionId: "new", toSessionId: "old" }, { toSessionId: null }, { provider: undefined },
+	]) append({ ...hub, ...patch });
+	append({ event: "swapped", via: "auto", ts, cwd: root, sessionId: "new", fromSessionId: "old" });
+	assert.equal(read(), null);
+	append({ ...hub, oldStop: "local-abort-requested" }, audit + ".123");
+	assert.deepEqual(read(), { fromSessionId: "old", toSessionId: "new", event: "dispatch", at: ts });
+	assert.equal(isActiveHandoffClaim(read()), false);
+	assert.equal(readHandoffDeparture({ ...query, since: "invalid" }, { env, now }), null);
+	assert.equal(readHandoffDeparture({ ...query, cwd: outside, since: ts }, { env, now })?.toSessionId, "new");
+});
 
 function assertHistoricalContext(ctx, sessionId) {
 	assert.ok(ctx, `expected context for ${sessionId}`);

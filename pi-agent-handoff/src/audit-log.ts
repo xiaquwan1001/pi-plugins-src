@@ -75,6 +75,7 @@ export interface HandoffAuditEvent {
 	modelFallback?: { requested: string; actual: string | null };
 	/** Hub provider targeting / lineage / delivery fields (generic API has no persisted parentId). */
 	provider?: "hub";
+	relation?: "handoff" | "spawn" | "relay" | "fork";
 	toSessionId?: string;
 	parentId?: string | null;
 	briefHash?: string | null;

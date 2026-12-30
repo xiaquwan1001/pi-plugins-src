@@ -4,20 +4,16 @@ import { removeWaitingForSession, writeWaitingForSession } from "pi-auto-core";
 import { withTx } from "../db.mjs";
 import { syncPointers } from "../pointer.mjs";
 import { enqueueCallbackEventsInTx, hasCallbacks, lastEventId, wakeCallbackWorker } from "./callback.mjs";
-import { flushNotifications } from "./notify.mjs";
+import { creatorSubscription, flushNotifications } from "./notify.mjs";
 import { decorate, hostName, iso } from "./state.mjs";
 
-/**
- * Q4/C1/Q2 联动：
- * - 按任务租约维护 notify_session 的 expectWake（source:"taskboard"：claim/heartbeat 写/续，release/done/dead 撤）；
- * `db` 可选：不传只维护 taskboard waiting（旧调用签名兼容）。
- */
-export function syncTaskWaiting(env, now, task) {
+/** Do not renew an expectWake for a subscription that no longer receives callbacks. */
+function syncTaskWaiting(env, now, task, db) {
 	if (!task || typeof task !== "object") return;
 	const sessionId = typeof task.notify_session === "string" ? task.notify_session.trim() : "";
 	if (sessionId) {
 		try {
-			if (task.state === "doing" && task.lease?.expires_at) {
+			if (task.state === "doing" && task.lease?.expires_at && !creatorSubscription(db, task, sessionId, env, now)?.departure) {
 				writeWaitingForSession(
 					sessionId,
 					{ source: "taskboard", since: iso(now), deadline: task.lease.expires_at, ref: task.id },

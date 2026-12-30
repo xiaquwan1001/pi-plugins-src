@@ -47,6 +47,11 @@ export type HandoffContractReadOpts = {
 
 export function handoffStateRoot(env?: Record<string, string | undefined>): string;
 export function handoffBriefsDir(env?: Record<string, string | undefined>): string;
+/** Outgoing handoff evidence only. Does not assert current ownership or liveness. */
+export function readHandoffDeparture(
+	target: { sessionId: string; cwd: string; since: string },
+	opts?: HandoffContractReadOpts,
+): { fromSessionId: string; toSessionId: string; event: HandoffEventType; at: string } | null;
 export function readHandoffContext(
 	target: { sessionId?: string },
 	opts?: HandoffContractReadOpts,

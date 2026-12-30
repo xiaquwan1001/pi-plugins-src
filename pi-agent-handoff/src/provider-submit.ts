@@ -239,6 +239,7 @@ export async function submitHandoff(
 		// hub 自己会加前缀（`【pi:handoff:kickoff】 # goal` + 来路），所以这里只发**正文**：
 		// 指针模式下正文 `指针`（全文在盘上），否则仍是 brief 全文。
 		const toolExecution = via === "tool";
+		const relation = relationFor(input);
 		const hubBrief = kickoff.mode === "pointer" && briefFile ? pointerBody(briefFile, result.briefBytes) : result.brief;
 		const { posted, attempts, allBeforeKickoff } = await postHubWithRetry(
 			hub.endpoint,
@@ -251,8 +252,7 @@ export async function submitHandoff(
 				...(modelSource ? { modelSource } : {}),
 				kind: input.kind,
 				stopOld: !toolExecution,
-				// Q8c：按 kind 推导 relation（显式 input.relation 优先；无 relay 调用方时恒 handoff）。
-				relation: relationFor({ kind: input.kind, relation: input.relation }),
+				relation,
 			},
 			runtime.sleepFn,
 		);
@@ -278,6 +278,7 @@ export async function submitHandoff(
 		const clearedKeepAlive = posted.ok ? false : clearKeepAliveOnRefusal(ctx, `handoff-refused:${posted.reason}`);
 		appendHandoffAudit(deps.stateDir, {
 			event: posted.ok ? "dispatch" : "refuse",
+			relation,
 			via,
 			cwd: ctx.cwd,
 			sessionId,

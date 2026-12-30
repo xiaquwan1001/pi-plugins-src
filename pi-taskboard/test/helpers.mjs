@@ -47,7 +47,7 @@ export function writeFakeMailbox(g, cfg = {}) {
 import fs from "node:fs";
 const args = process.argv.slice(2);
 const log = process.env.FAKE_MAILBOX_LOG;
-if (log) fs.appendFileSync(log, JSON.stringify({ args }) + "\\n");
+if (log) fs.appendFileSync(log, JSON.stringify({ args, resume: process.env.PI_MAILBOX_RESUME_IF_OFFLINE }) + "\\n");
 const cfg = JSON.parse(fs.readFileSync(process.env.FAKE_MAILBOX_CFG, "utf8"));
 if (args.includes("--list")) {
   process.stdout.write(JSON.stringify(cfg.list ?? []));

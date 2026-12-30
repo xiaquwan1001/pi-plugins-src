@@ -31,7 +31,7 @@ import {
 	capacityCheck,
 	resolveClock,
 } from "../state.mjs";
-import { runWrite, syncTaskWaiting } from "../tx.mjs";
+import { runWrite } from "../tx.mjs";
 import { heartbeatMemberInTx } from "./member-run.mjs";
 
 const MAX_CLAIM_ATTEMPTS = 3;
@@ -671,7 +671,7 @@ export function heartbeatTask(id, token, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		const result = runWrite(db, env, now, (pending) => {
+		return runWrite(db, env, now, (pending) => {
 			reapInTx(db, { now, host, notifications: pending });
 			if (opts.member !== undefined && opts.member !== null && String(opts.member).trim() !== "") {
 				return heartbeatMemberInTx(db, { id, memberId: String(opts.member).trim(), token, ttl: opts.ttl, now });
@@ -685,11 +685,6 @@ export function heartbeatTask(id, token, opts = {}) {
 			db.prepare("UPDATE leases SET heartbeat_at = ?, expires_at = ?, ttl_sec = ? WHERE task_id = ?").run(iso(now), expires, ttlSec, id);
 			return { ok: true, id, attempt: found.task.attempt, expiresAt: expires, ttlSec };
 		});
-		if (result?.ok) {
-			const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-			if (fresh) syncTaskWaiting(env, now, decorate(db, fresh, { now }));
-		}
-		return result;
 	} finally {
 		if (own) db.close();
 	}

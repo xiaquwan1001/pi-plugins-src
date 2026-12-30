@@ -4,22 +4,23 @@
  *
  * 重要语义（API v1，向后兼容新增历史标记与批内入口）：交接审计只是运行历史轨迹，不是当前认领，也不是任务状态机。
  *   - `dispatch` / `swapped` 只说明当时有一次成功交接；不推断任务已完成、失败或承接会话仍持有工作；
- *   - 返回值始终带 `historical:true` / `active:false` / `activeClaim:false` / `claimStatus:"historical"`，
+ *   - 历史上下文始终带 `historical:true` / `active:false` / `activeClaim:false` / `claimStatus:"historical"`，
  *     `isActiveHandoffClaim` / `filterActiveHandoffClaims` 永远不会把历史记录输出为活跃认领；
- *   - 当前有效认领只来自 `pi-taskboard/contract`，不要用本模块做硬性路由排除。
+ *   - 当前有效认领只来自 `pi-taskboard/contract`，不要用历史上下文做硬性路由排除。
+ *   - readHandoffDeparture 只证明已发生的交出动作，可结束此前的自订阅，不授予新会话调度权。
  *
  * 真源是只读审计 `<agentDir>/state/agent-handoff/audit.log`（含 `audit.log.<数字>` 轮转）：
  *   - hub 路径成功投递写 `event:"dispatch"` + `toSessionId` + `goal`/`briefFile`；
  *   - TUI 换会话写 `event:"swapped"` + `replacementSessionId` + `goal`/`briefFile`。
  * 本模块只读、纯 Node、零宿主 import；任何读失败/并发轮转/坏行/越界路径都 fail-open（空上下文），
- * 不改任何交接状态，也不解引用审计里任意路径：brief 只允许落在 `<state>/briefs/` 子树内。
+ * 不改任何交接状态；cwd 只用于核对工作区，brief 只允许落在 `<state>/briefs/` 子树内。
  * 批量读取（`readHandoffContexts` / `annotateHandoffContexts`）对每份审计文件只完整读取一次，
  * 在单遍扫描里为多个会话取最新历史上下文。
  */
 import fs from "node:fs";
 import path from "node:path";
 
-import { agentDir, expandHome } from "pi-plugin-kit";
+import { agentDir, canonPath, expandHome } from "pi-plugin-kit";
 
 export const HANDOFF_CONTRACT_API_VERSION = 1;
 
@@ -193,23 +194,11 @@ function auditFiles(stateDir) {
 		.map((item) => item.file);
 }
 
-/**
- * 批内单遍索引：每份审计文件只完整读取一次，按新→旧/行尾→行首为请求的会话取最新可用历史上下文。
- * 不存在的会话不出现在结果里；不给 stateDir / 读失败 / 坏行都静默跳过。
- */
-function collectHistoricalContexts(sessionIds, opts) {
-	const wanted = new Set();
-	for (const id of sessionIds) {
-		const sid = typeof id === "string" ? id.trim() : "";
-		if (sid) wanted.add(sid);
-	}
-	const result = new Map();
-	if (wanted.size === 0) return result;
-	const env = opts.env ?? process.env;
-	const stateDir = typeof opts.stateDir === "string" && opts.stateDir.trim() ? opts.stateDir : stateRootFromEnv(env);
-	const briefsDir = path.join(stateDir, "briefs");
-	const observedAt = normalizeNow(opts.now);
-	const briefCache = new Map();
+function auditRoot(opts) {
+	return typeof opts.stateDir === "string" && opts.stateDir.trim() ? opts.stateDir : stateRootFromEnv(opts.env ?? process.env);
+}
+
+function* auditRecords(stateDir, needle) {
 	for (const file of auditFiles(stateDir)) {
 		let text;
 		try {
@@ -217,22 +206,63 @@ function collectHistoricalContexts(sessionIds, opts) {
 		} catch {
 			continue;
 		}
+		if (needle && !text.includes(needle)) continue;
 		const lines = text.split(/\r?\n/);
 		for (let i = lines.length - 1; i >= 0; i -= 1) {
 			const line = lines[i].trim();
-			if (!line) continue;
+			if (!line || (needle && !line.includes(needle))) continue;
 			let record;
 			try {
 				record = JSON.parse(line);
 			} catch {
 				continue;
 			}
-			if (!matchesHistoryRecord(record)) continue;
-			const sessionId = recordTargetSessionId(record);
-			if (!wanted.has(sessionId) || result.has(sessionId)) continue;
-			const context = buildHistoricalContext(record, sessionId, briefsDir, observedAt, briefCache);
-			if (context) result.set(sessionId, context);
+			yield record;
 		}
+	}
+}
+
+/**
+ * A positive, time-scoped departure receipt, not a claim by the replacement.
+ * Never follow the chain or infer a target from a PID, cwd, brief or last-handoff.json.
+ * TUI session_start can precede model refusal; require the command's actual swap.
+ */
+export function readHandoffDeparture({ sessionId, cwd, since } = {}, opts = {}) {
+	const from = textOrNull(sessionId);
+	const start = typeof since === "string" ? Date.parse(since) : NaN;
+	const end = normalizeNow(opts.now);
+	if (!from || from === "unknown" || !Number.isFinite(start) || !textOrNull(cwd) || !path.isAbsolute(cwd)) return null;
+	const env = opts.env ?? process.env;
+	const workspace = canonPath(cwd, env);
+	for (const record of auditRecords(auditRoot(opts), JSON.stringify(from))) {
+		if (record?.sessionId !== from || record.reason || record.promptFailed || record.ok === false) continue;
+		if (record.relation !== undefined && record.relation !== "handoff") continue;
+		const to = record.event === "dispatch" && record.provider === "hub" ? textOrNull(record.toSessionId)
+			: record.event === "swapped" ? textOrNull(record.replacementSessionId) : null;
+		if (!to || to === from || to === "unknown") continue;
+		const at = typeof record.ts === "string" ? Date.parse(record.ts) : NaN;
+		if (!(at >= start && at <= end)) continue;
+		if (!textOrNull(record.cwd) || !path.isAbsolute(record.cwd) || canonPath(record.cwd, env) !== workspace) continue;
+		return { fromSessionId: from, toSessionId: to, event: record.event, at: record.ts };
+	}
+	return null;
+}
+
+/** One pass per audit file; newest usable context for each requested session. */
+function collectHistoricalContexts(sessionIds, opts) {
+	const wanted = new Set(sessionIds.map(textOrNull).filter(Boolean));
+	const result = new Map();
+	if (wanted.size === 0) return result;
+	const stateDir = auditRoot(opts);
+	const briefsDir = path.join(stateDir, "briefs");
+	const observedAt = normalizeNow(opts.now);
+	const briefCache = new Map();
+	for (const record of auditRecords(stateDir)) {
+		if (!matchesHistoryRecord(record)) continue;
+		const sessionId = recordTargetSessionId(record);
+		if (!wanted.has(sessionId) || result.has(sessionId)) continue;
+		const context = buildHistoricalContext(record, sessionId, briefsDir, observedAt, briefCache);
+		if (context) result.set(sessionId, context);
 	}
 	return result;
 }

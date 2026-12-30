@@ -206,6 +206,8 @@ function createTaskInner(db, input, ctx) {
 		actor: createdBy,
 		detail: {
 			originCwd: input.originCwd ?? cwd,
+			// --owner can be a display name, not the caller's session ID.
+			...(notify.session && input.sessionId ? { originSessionId: input.sessionId } : {}),
 			state,
 			deps,
 			locks: finalLocks,

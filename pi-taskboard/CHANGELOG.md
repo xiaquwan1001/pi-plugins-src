@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布 — 交接后的回调归属
+
+- 创建者自订阅在确认交接后记 `notify.skipped`，回执留在原工作区的 `inbox`，不再唤醒旧会话或续其等待标记。需可选的 `pi-agent-handoff/contract` 提供 `readHandoffDeparture`；仅离线默认排队不自动恢复。显式覆盖、第三方、标签和 webhook 不变。
+
 ## 0.13.0 — 2026-12-30（`pi-taskboard/contract` 认领有效性）
 
 - 只读契约按 `opts.now` 判断认领有效性，与源侧 claim/reap 同口径：终态/归档/已释放/删除任务、非 doing 成员槽、

@@ -2,6 +2,8 @@
 
 ## 未发布 — 2026-12-30（ARCH-05 交接审计降为历史上下文，批内单遍读取）
 
+- 只读契约新增 `readHandoffDeparture`，按原会话、工作区和时间窗核对成功交出动作。Hub 审计同时记录 `relation`，避免把 fork、spawn 或 relay 当成交接。
+
 - `pi-agent-handoff/contract`（API v1，向后兼容新增历史标记与批内入口）：交接审计明确只读为**历史轨迹**，不再表达当前认领；`readHandoffContext` 返回带 `at`、`event`、`source`/`fromSessionId`/`via` 的历史上下文，结构上固定 `kind:"handoff-history"`、`historical:true`、`active:false`、`activeClaim:false`、`claimStatus:"historical"`，不推断完成或持有工作。
 - 新增 `readHandoffContexts`（批内返回 `Map`）、`annotateHandoffContexts`（列表批注 `handoffContext`）与 `isActiveHandoffClaim`/`filterActiveHandoffClaims`：每份审计文件只完整读取一次，单遍扫描多个会话；超界 brief、坏 JSON、轮转缺失、读失败仍 fail-open 为空上下文，不泄漏路径。
 - 旧导出 `readHandoffClaim` 保留字段形状兼容，但明确标注 `historical:true`/`active:false`/`activeClaim:false`/`claimStatus:"historical"`，不得再被消费方当成排除会话的依据；当前有效认领只来自任务板契约（与 ARCH-03 不同概念）。

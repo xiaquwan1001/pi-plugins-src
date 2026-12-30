@@ -58,10 +58,14 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.8.0",
     "typebox": "*",
-    "pi-peer-agent": "*"
+    "pi-peer-agent": "*",
+    "pi-agent-handoff": ">=0.18.0"
   },
   "peerDependenciesMeta": {
     "pi-peer-agent": {
+      "optional": true
+    },
+    "pi-agent-handoff": {
       "optional": true
     }
   },

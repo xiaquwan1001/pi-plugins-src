@@ -4,7 +4,7 @@
 
 - 仅作用于当前项目：任务板按 `cwd` 推导 board，不提供跨项目派发/调度，不提供跨仓库成员槽，不安装任何 systemd timer/service。
 - 无后台定时器：所有状态变化都由显式事务动作（create/claim/progress/done/update/rotate/reap…）驱动；定时/唤醒交给 pi-auto 与其他插件。
-- 既有状态根（`<agentDir>/state/taskboard/board.db`）与 schema v9 保持兼容（v7→v9 纯增量迁移，旧任务/旧 lease 可读）。
+- 状态库 `<agentDir>/state/taskboard/board.db` 当前为 v10。普通 CLI 打开旧库会迁移，旧版 0.12.0 只支持到 v9，无法再开 v10。先核对所有派发方和在途 worker 的 CLI；试验请隔离 `PI_TASKBOARD_STATE`，不要降库。
 
 ## 只读契约出口 `pi-taskboard/contract`
 
@@ -87,7 +87,8 @@ taskboard ack <inbox 给出的回执>
 - **指针位置（不写项目 `.pi/`）**：指针数据只存插件运行态：默认全局 `<stateRoot>/POINTER.md`，每 board 迁移位置 `<stateRoot>/pointers/<board>.md`（`stateRoot` = `<agentDir>/state/taskboard`，可由 `PI_TASKBOARD_STATE` 覆盖）。项目原生 `.pi/` 是 pi 配置目录，不再写入/创建；历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时自动迁移到状态根（旧文件存在则只读复制块外文本，不改写/不删除旧文件），显式 `config --pointer-file` 指到项目 `.pi/` 返回 `invalid-pointer-file`。
 - **通知与回调**：配置 `--notify-session` 或 `--notify-label` 后，终态和阻塞由任务板通知；即使派的是 peer，也不开独立的收尾 watcher。两种来源共用 `pi-notify-core` 的完成回调，独立 [webhook](docs/CALLBACK.md) 不变。
   - 示例：`【pi:taskboard】 goal“复核通知逻辑” blocking · pi --session <worker>`。取标题前 20 个 Unicode 码点，超长加 `…`；状态为 `done`、`failed`、`blocking`（板内 `blocked`）或 `cancelled`。没有本次 worker 会话时改给 `taskboard show <id>`，不把派发者或 subagent 的 run ID 当会话。
-  - 在线用 `--steer`。精确 session 离线先排队（`notify.deferred`，不是已读），新版 `mailbox-send` 再尝试经本机 Hub 恢复原会话，需要原 JSONL 和收件插件。旧 CLI 或恢复失败保留排队件；标签离线不排队、不拉起。投递失败只记 `notify.failed`，不重试、不改变任务结果。
+  - **创建者订给自己**：创建时保存的收件会话等于发起会话（旧记录按 `created_by`）时，若 [交接契约](../pi-agent-handoff/README.md#只读契约出口-pi-agent-handoffcontract) 确认该会话在原工作区、建单后已交出工作，即使仍在线，也不投递、不排队、不再续本单的等待标记。`show --json` 记 `notify.skipped`（`creator-handed-off`），结果在原工作区的 `/board inbox` 待确认。只查发送前已有的交接，不撤回之前的邮件。不会把调度权或回调自动给接手会话、领取者或同目录其他会话。
+  - **仅离线**（含交接插件缺失、旧版没有 `readHandoffDeparture` 或读不到成功记录）：自订阅只排队，不主动恢复。在线照常 `--steer`。另行指定的第三方和终态动作显式覆盖的精确会话仍默认离线排队并尝试经本机 Hub 恢复。标签离线不排队、不拉起。排队记 `notify.deferred`，不代表已读；投递失败只记 `notify.failed`，不重试、不改变任务结果。
 
 ## CLI 速查
 
@@ -136,7 +137,7 @@ taskboard reap ; taskboard brief [--board B]
 | `PI_TASKBOARD_PEER_AGENT_BIN` | `pi-peer-agent` | peer transport 调用的 CLI 路径（兼容 `PI_ORCH_PEER_AGENT_BIN`） |
 | `PI_TASKBOARD_BUILD_SLOT_BIN` / `PI_TASKBOARD_MEM_SLOT_BIN` / `PI_TASKBOARD_DEV_LEASE_BIN` | `build-slot` / `mem-slot` / `dev-lease` | 内置 `cpu:` / `mem:` / `device:` 约束探针调用的二进制路径 |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知出口 CLI |
-| `PI_MAILBOX_RESUME_IF_OFFLINE` | 完成通知默认 `1` | `0` 只排队，不尝试恢复原会话 |
+| `PI_MAILBOX_RESUME_IF_OFFLINE` | 创建者自订阅 `0`，其他精确会话 `1` | `0` 只排队，`1` 允许尝试恢复；均不恢复已确认交出的自订阅 |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时 |
 | `PI_TASKBOARD_CALLBACKS` | 无 | 回调目标 JSON 数组/对象（契约见 `docs/CALLBACK.md`）；空 = 关 |
 | `PI_TASKBOARD_CALLBACK_URL` | 无 | 回调单目标快捷 URL |
