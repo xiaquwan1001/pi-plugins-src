@@ -1,5 +1,5 @@
 // tests/release/pending.test.mjs — A2 只读待发报告与选包。
-// 离线：不联网、不调用 npm、不写任何文件；复用 A0/A1/B1 的严格记录与校验。
+// 离线：只写临时夹具；被测报告不联网、不调用 npm、不写盘。
 // 夹具小仓 + 真实 .tgz 内容差异（§3.2 连续修复/回退），另有 A2 仓外历史样本只读重放。
 
 import test from "node:test";
@@ -67,14 +67,18 @@ function buildTgz(files, gzipOptions = {}) {
   return zlib.gzipSync(Buffer.concat(chunks), gzipOptions);
 }
 
-function makeRepo(base) {
-  const root = path.join(base, "repo");
-  const manifests = {
+function fixtureManifests() {
+  return {
     "pi-plugin-kit": { version: "0.6.21", dependencies: {} },
-    "pi-agent-handoff": { version: "0.17.0", dependencies: { "pi-plugin-kit": ">=0.6.19" } },
+    "pi-agent-handoff": { version: "0.17.0", pi: { extensions: ["index.mjs"] }, dependencies: { "pi-plugin-kit": ">=0.6.19" } },
     "pi-extra": { version: "1.0.0", dependencies: { "pi-plugin-kit": ">=0.6.19" } },
     "pi-notify-core": { version: "0.1.2", dependencies: {} },
   };
+}
+
+function makeRepo(base) {
+  const root = path.join(base, "repo");
+  const manifests = fixtureManifests();
   fs.mkdirSync(root, { recursive: true });
   fs.writeFileSync(
     path.join(root, "package.json"),
@@ -84,7 +88,7 @@ function makeRepo(base) {
     fs.mkdirSync(path.join(root, name), { recursive: true });
     fs.writeFileSync(
       path.join(root, name, "package.json"),
-      JSON.stringify({ name, version: meta.version, dependencies: meta.dependencies }, null, 2),
+      JSON.stringify({ name, ...meta }, null, 2),
     );
     fs.writeFileSync(path.join(root, name, "index.mjs"), `export default "${name}";\n`);
   }
@@ -104,15 +108,10 @@ function baseState() {
 }
 
 function snapshotPackages(state) {
-  const manifests = {
-    "pi-plugin-kit": { version: "0.6.21", dependencies: {} },
-    "pi-agent-handoff": { version: "0.17.0", dependencies: { "pi-plugin-kit": ">=0.6.19" } },
-    "pi-extra": { version: "1.0.0", dependencies: { "pi-plugin-kit": ">=0.6.19" } },
-    "pi-notify-core": { version: "0.1.2", dependencies: {} },
-  };
+  const manifests = fixtureManifests();
   const filesFor = (name) => {
     const meta = manifests[name];
-    const pkgJson = JSON.stringify({ name, version: meta.version, dependencies: meta.dependencies }, null, 2);
+    const pkgJson = JSON.stringify({ name, ...meta }, null, 2);
     if (name === "pi-plugin-kit") {
       return {
         files: {
@@ -277,8 +276,8 @@ test("§3.2：连续三次修 kit，待发报告始终只有一行 kit 且建议
       // 测试集含 kit 与传递消费者；发布集只有 kit。
       assert.deepEqual(report.sets.test.packages, ["pi-agent-handoff", "pi-extra", "pi-plugin-kit"]);
       assert.equal(report.sets.test.all, false);
-      assert.deepEqual(report.sets.tryInstall.entries, ["pi-plugin-kit"]);
-      assert.deepEqual(report.sets.tryInstall.localCandidates, ["pi-plugin-kit"]);
+      assert.deepEqual(report.sets.tryInstall.entries, ["pi-agent-handoff"]);
+      assert.deepEqual(report.sets.tryInstall.localCandidates, ["pi-agent-handoff", "pi-plugin-kit"]);
     }
   });
 });
@@ -302,7 +301,7 @@ test("§3.2：第四次 handoff 依赖 kit 新接口 → 增加 handoff 与最�
     // 仅被回归的消费者 pi-extra 不进入发布集，但在测试集中。
     assert.equal(report.record.packages["pi-extra"].status, "unchanged");
     assert.deepEqual(report.sets.test.packages, ["pi-agent-handoff", "pi-extra", "pi-plugin-kit"]);
-    assert.deepEqual(report.sets.tryInstall.entries, ["pi-plugin-kit", "pi-agent-handoff"]);
+    assert.deepEqual(report.sets.tryInstall.entries, ["pi-agent-handoff"]);
     assert.deepEqual(report.sets.tryInstall.localCandidates, ["pi-agent-handoff", "pi-plugin-kit"]);
 
     // 撤销第四次修改：候选回到只有 kit 修复，即使 intent 仍在，handoff 也从待发中消失。
@@ -348,12 +347,13 @@ test("只有摘要不同且无旧实包可比 → blocked，不自动选发；�
     assert.deepEqual(known.sets.release.packages, ["pi-plugin-kit"]);
 
     // 损坏/被篡改的快照：不产出任何可发布候选。
-    const tampered = path.join(base, "snapshots", "tampered");
+    const tampered = path.join(base, "tampered", changed.record.snapshotId);
     fs.cpSync(changed.dir, tampered, { recursive: true });
     const artifact = changed.record.packages["pi-plugin-kit"].artifact;
     const artifactAbs = path.join(tampered, ...artifact.split("/"));
     fs.writeFileSync(artifactAbs, Buffer.from("not a tarball"));
     const bad = runPending(fixture, { dir: tampered });
+    assert.match(bad.meta.snapshot.error, /SNAPSHOT_ARTIFACT_TAMPERED/);
     assert.equal(bad.summary.pending, 0);
     assert.deepEqual(bad.sets.release.packages, []);
     assert.ok(Object.values(bad.record.packages).every((entry) => entry.status === "blocked"));
@@ -470,6 +470,158 @@ test("缺基线 / 缺快照时不推断首次发布，只读降级为 blocked", 
   });
 });
 
+test("按固定快照而非移动的工作树选包，基线 ID 或版本冲突必须阻断", () => {
+  withTempDir((base) => {
+    const f = makeFixture(base);
+    const changed = f.candidate({ kit: "changed" });
+    const stale = runPending(f, changed, { baseline: { ...f.baseline, baselineId: "baseline-other" } });
+    assert.deepEqual(stale.sets.release.packages, []);
+    assert.match(stale.meta.snapshot.error, /baseline-mismatch/);
+    const sameBytes = structuredClone(f.baseline);
+    sameBytes.packages["pi-agent-handoff"].version = "9.0.0";
+    assert.equal(runPending(f, changed, { baseline: sameBytes }).record.packages["pi-agent-handoff"].status, "blocked");
+    fs.writeFileSync(path.join(f.root, "package.json"), JSON.stringify({ workspaces: ["pi-extra"] }));
+    const r = runPending(f, changed);
+    assert.equal(r.summary.total, 4);
+    assert.deepEqual(r.sets.release.packages, ["pi-plugin-kit"]);
+    assert.equal(r.sets.test.all, true);
+    assert.equal(r.sets.test.packages.length, 4);
+    assert.deepEqual(r.sets.tryInstall.entries, ["pi-agent-handoff"]);
+  });
+});
+
+test("依赖下限阻断传递到更早遍历的消费者，不借用暂缓包版本或未经核实的仓外版本", () => {
+  withTempDir((base) => {
+    const f = makeFixture(base);
+    const snap = f.candidate({ kit: "k2", handoff: "h2", notify: "n2" });
+    const consumer = { requiresNewApi: { "pi-plugin-kit": "0.6.22" } };
+    const transitive = runPending(f, snap, { intents: {
+      "pi-agent-handoff": consumer,
+      "pi-plugin-kit": { minDependencies: { "pi-extra": ">=2.0.0" } },
+    } });
+    assert.deepEqual(transitive.sets.release.packages, ["pi-notify-core"]);
+    assert.equal(transitive.record.packages["pi-agent-handoff"].status, "blocked");
+    const newer = snapshotPackages({ ...baseState(), kit: "k2", handoff: "h2" });
+    const kit = newer.find((p) => p.name === "pi-plugin-kit");
+    kit.version = "0.6.22";
+    kit.files["package.json"] = JSON.stringify({ ...JSON.parse(kit.files["package.json"]), version: kit.version });
+    const delayed = runPending(f, f.candidate({}, { packages: newer }), { intents: {
+      "pi-agent-handoff": consumer, "pi-plugin-kit": { status: "deferred" },
+    } });
+    assert.deepEqual(delayed.sets.release.packages, []);
+    const external = runPending(f, snap, { intents: {
+      "pi-agent-handoff": { minDependencies: { "outside-lib": ">=2.1.0" } },
+    } });
+    assert.equal(external.record.packages["pi-agent-handoff"].status, "blocked");
+    const baseWithLib = structuredClone(f.baseline);
+    baseWithLib.packages["outside-lib"] = { ...f.baseline.packages["pi-extra"], name: "outside-lib", version: "2.1.0" };
+    const verified = runPending(f, snap, { baseline: baseWithLib, intents: {
+      "pi-agent-handoff": { minDependencies: { "outside-lib": ">=2.1.0" } },
+    } });
+    assert.equal(verified.record.packages["pi-agent-handoff"].status, "pending");
+  });
+});
+
+test("有环只阻断相关包；拒绝倒退版、未知 ref 和重复键基线", () => {
+  withTempDir((base) => {
+    const f = makeFixture(base);
+    const snap = f.candidate({ kit: "k2", handoff: "h2", extra: "e2", notify: "n2" });
+    const r = runPending(f, snap, { intents: {
+      "pi-plugin-kit": { minDependencies: { "pi-agent-handoff": ">=0.17.1" } },
+      "pi-agent-handoff": { requiresNewApi: { "pi-plugin-kit": ">=0.6.22" } },
+      "pi-extra": { minDependencies: { "pi-plugin-kit": ">=0.6.22" } },
+    } });
+    assert.deepEqual(r.sets.release.packages, ["pi-notify-core"]);
+    assert.match(r.meta.orderingWarnings.join(), /循环/);
+    const downgrade = runPending(f, snap, { intents: { "pi-agent-handoff": { suggestedVersion: "0.16.0" } } });
+    assert.equal(downgrade.record.packages["pi-agent-handoff"].status, "blocked");
+    expectCode("UNKNOWN_COMMIT", () => runPending(f, snap, { sourceCommit: undefined, ref: "missing-ref" }));
+    const duplicate = JSON.stringify(f.baseline).replace('"packages":', '"packages":{},"packages":');
+    assert.throws(() => runPending(f, snap, { baseline: duplicate }), /DUPLICATE/);
+  });
+});
+
+test("试装可独立指定功能入口；库不能当入口；损坏的包清单不自动选发", () => {
+  withTempDir((base) => {
+    const f = makeFixture(base);
+    const reverted = f.candidate({});
+    const r = runPending(f, reverted, { tryEntries: ["pi-agent-handoff"] });
+    assert.deepEqual(r.sets.release.packages, []);
+    assert.deepEqual(r.sets.tryInstall.entries, ["pi-agent-handoff"]);
+    assert.deepEqual(r.sets.tryInstall.localCandidates, ["pi-agent-handoff", "pi-plugin-kit"]);
+    expectCode("INVALID_TRY_ENTRY", () => runPending(f, reverted, { tryEntries: ["pi-plugin-kit"] }));
+    const bad = snapshotPackages(baseState());
+    bad.find((p) => p.name === "pi-plugin-kit").files["package.json"] = '{"name":"wrong","version":"0.6.21"}';
+    const invalid = runPending(f, f.candidate({}, { packages: bad }));
+    assert.equal(invalid.record.packages["pi-plugin-kit"].status, "blocked");
+    assert.deepEqual(invalid.sets.release.packages, []);
+  });
+});
+
+test("候选清单自身提高依赖下限时也必须核对，不靠人工再填一次", () => {
+  withTempDir((base) => {
+    const f = makeFixture(base);
+    function raised(kit) {
+      const packages = snapshotPackages({ ...baseState(), kit });
+      const handoff = packages.find((p) => p.name === "pi-agent-handoff");
+      handoff.dependencies["pi-plugin-kit"] = ">=0.6.22";
+      handoff.files["package.json"] = JSON.stringify({ ...JSON.parse(handoff.files["package.json"]), dependencies: handoff.dependencies });
+      return f.candidate({}, { packages });
+    }
+    const blocked = runPending(f, raised(baseState().kit));
+    assert.equal(blocked.record.packages["pi-agent-handoff"].status, "blocked");
+    const ok = runPending(f, raised("kit v2"));
+    assert.deepEqual(ok.sets.release.order, ["pi-plugin-kit", "pi-agent-handoff"]);
+    assert.deepEqual(ok.record.packages["pi-agent-handoff"].minDependencies, { "pi-plugin-kit": ">=0.6.22" });
+    const weaker = runPending(f, raised(baseState().kit), { intents: {
+      "pi-agent-handoff": { minDependencies: { "pi-plugin-kit": ">=0.6.19" } },
+    } });
+    assert.equal(weaker.record.packages["pi-agent-handoff"].status, "blocked");
+  });
+});
+
+test("清单仅重排、同号不同输入和权限混合变更不能混淆", () => {
+  withTempDir((base) => {
+    const f = makeFixture(base);
+    const packs = snapshotPackages(baseState());
+    packs[0].files["package.json"] = JSON.stringify(JSON.parse(packs[0].files["package.json"]));
+    const jsonOnly = runPending(f, f.candidate({}, { packages: packs }));
+    assert.equal(jsonOnly.record.packages["pi-plugin-kit"].status, "blocked");
+    const mixed = runPending(f, f.candidate({ kit: "code", kitMode: 0o755 }));
+    assert.equal(mixed.record.packages["pi-plugin-kit"].status, "blocked");
+    const a = runPending(f, f.candidate({ kit: "code-a" }));
+    const b = runPending(f, f.candidate({ kit: "code-b" }));
+    assert.notEqual(a.record.pendingId, b.record.pendingId);
+    const invalidBase = runPending(f, f.candidate({ kit: "code" }), { testBase: "invalid-ref" });
+    assert.equal(invalidBase.sets.test.all, true);
+    assert.deepEqual(invalidBase.sets.release.packages, ["pi-plugin-kit"]);
+  });
+});
+
+test("未分类文件、仅版本变化和缺少旧包不得自动选发；各包可使用不同的旧快照", () => {
+  withTempDir((base) => {
+    const f = makeFixture(base);
+    const packs = snapshotPackages(baseState());
+    const kit = packs.find((p) => p.name === "pi-plugin-kit");
+    kit.files["unknown.blob"] = "review first";
+    const unknown = runPending(f, f.candidate({}, { packages: packs }));
+    assert.equal(unknown.record.packages["pi-plugin-kit"].status, "blocked");
+    delete kit.files["unknown.blob"];
+    kit.version = "0.6.22";
+    kit.files["package.json"] = JSON.stringify({ ...JSON.parse(kit.files["package.json"]), version: kit.version });
+    const versionOnly = runPending(f, f.candidate({}, { packages: packs }));
+    assert.equal(versionOnly.record.packages["pi-plugin-kit"].status, "blocked");
+    const first = f.candidate({ kit: "kit-changed" });
+    const second = f.candidate({ handoff: "handoff-changed" });
+    const both = f.candidate({ kit: "kit-new", handoff: "handoff-new" });
+    const r = runPending(f, both, { baselineSnapshotDir: [first.dir, second.dir] });
+    assert.deepEqual(r.sets.release.order, ["pi-plugin-kit", "pi-agent-handoff"]);
+    const partial = runPending(f, both, { baselineSnapshotDir: [first.dir] });
+    assert.equal(partial.record.packages["pi-plugin-kit"].status, "blocked");
+    assert.deepEqual(partial.sets.release.packages, ["pi-agent-handoff"]);
+  });
+});
+
 test("A0 严格记录、确定性与只读语义", () => {
   withTempDir((base) => {
     const fixture = makeFixture(base);
@@ -535,6 +687,7 @@ test("历史样本重放：4abf8a59 候选对已核实同版基线，仅 Auto �
   // 只读 verifySnapshot 两个仓外快照（不写缓存、不 pack）。
   const oldSnap = verifySnapshot(oldDir, { formal: true });
   const candSnap = verifySnapshot(candDir, { formal: true });
+  assert.equal(candSnap.manifest.source.commit, candResult.ref);
   // 触达旧实包时只有 Auto 用发布标签 cb134b07 的实包；其余包按各自 SRI 对照。
   assert.equal(
     oldSnap.manifest.packages["pi-auto-unattended"].sri,
@@ -554,6 +707,9 @@ test("历史样本重放：4abf8a59 候选对已核实同版基线，仅 Auto �
   assert.deepEqual(report.sets.release.packages, ["pi-auto-unattended"], "仅 Auto 进入发布集");
   assert.equal(report.record.packages["pi-auto-unattended"].status, "pending");
   assert.equal(report.record.packages["pi-auto-unattended"].suggestedVersion, "8.2.1");
+  assert.deepEqual(report.sets.test.packages, ["pi-auto-unattended"]);
+  assert.deepEqual(report.sets.test.matrixKeys, ["pi-auto"]);
+  assert.deepEqual(report.sets.tryInstall.externalRequirements, ["pi-hub-client"]);
   assert.equal(report.summary.total, 30);
   assert.equal(report.summary.pending, 1);
   assert.equal(report.summary.blocked, 0);
