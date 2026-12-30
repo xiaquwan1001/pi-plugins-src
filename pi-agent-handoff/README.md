@@ -58,8 +58,10 @@ session_handoff({
 })
 ```
 
-Omit `model` (do not pass an empty string) to keep the existing selection behavior. This does not change the current session’s
-model or Pi’s default. The model must be configured where the new session runs. If TUI cannot
+Omit `model` (do not pass an empty string) to keep the existing selection behavior: TUI keeps normal selection, and the
+Hub provider inherits the current session model for the replacement session (if the Hub cannot apply it, the tool receipt
+and audit row report an explicit model fallback instead of silently pretending it inherited). This does not change the
+current session’s model or Pi’s default. The model must be configured where the new session runs. If TUI cannot
 activate it after switching, the kickoff is left in the editor rather than sent automatically.
 
 On refusal, the tool returns `isError: true` without terminating the run. Its text includes the reason
@@ -279,11 +281,17 @@ for `GET /v1/sessions?limit=1`; a 200 flips the capability to `{available: true,
 (probe cached 60 s). `submit()` then validates the brief with the same gates as the TUI path and drives the
 generic API: `POST /v1/sessions {cwd, clientRequestId, model?}` → `POST /v1/sessions/:id/prompt {text, clientMessageId}`
 → (`stopOld`) `POST /v1/sessions/:from/abort` — the hub creates the replacement session, receives the kickoff
-prompt and aborts the old one (idle, not killed). That is the whole handoff; this process keeps no pending
-state. Audit rows carry `provider:"hub"`, `toSessionId`, `parentId`, `briefHash`, `dedupe`, `kickoffMode`.
-When `model` is specified, the hub must confirm it on the new session before any kickoff or abort.
-A hub that does not confirm the model may leave an idle replacement session, but the old session is not aborted.
-The legacy `/v1/handoff` route is only used when `model` is omitted.
+prompt and aborts the old one (idle, not killed). The tool-execution path uses `stopOld:false` and requests local
+`ctx.abort()` synchronously after delivery (not waiting for idle), because a hub HTTP abort waits for the tool to
+return and would deadlock with the running `session_handoff` call. Non-tool callers keep the hub abort path.
+That is the whole handoff; this process keeps no pending state. Audit rows carry `provider:"hub"`, `toSessionId`,
+`briefHash`, `dedupe`, `kickoffMode`, plus separate delivery/old-stop fields (`oldStop`, `stoppedOld`, `oldStopError`)
+and model evidence (`model`, `modelSource`, `modelFallback`). The generic `/v1/sessions` API does not persist Hub
+lineage, so `parentId` is null there (never backfilled from the client `from`); use `hubReadLineage` to query.
+When `model` is specified explicitly, the hub must confirm it on the new session before any kickoff or abort.
+An omitted `model` inherits the current session model; if the Hub does not apply that inherited model, delivery
+continues and the receipt/audit explicitly report the fallback. A prompt failure never aborts the old session.
+The legacy `/v1/handoff` route is only used when no model is specified (or an inherited model is being allowed to fall back).
 
 Kickoff mode on this path: `brief` stays the full brief in `kickoffMode:"full"`. In `pointer` mode the body
 sent to the prompt is the same short pointer text the TUI path uses (the package still archives the full brief

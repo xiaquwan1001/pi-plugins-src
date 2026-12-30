@@ -63,7 +63,8 @@ test("RPC: a blank model, a premature text stop and a corrected handoff need onl
     const branch = sessionManager.getBranch();
     assert.equal(branch.filter(e => e.message?.role === "user").length, 1);
     assert.deepEqual(branch.filter(e => e.message?.role === "toolResult").map(e => e.message.isError), [true, false]);
-    assert.deepEqual(posts, ["/v1/sessions", "/v1/sessions/replacement/prompt", "/v1/sessions/" + sessionManager.getSessionId() + "/abort"]);
+    // Tool execution must not POST abort to hub (that waits for its own idle); local abort is requested instead.
+    assert.deepEqual(posts, ["/v1/sessions", "/v1/sessions/replacement/prompt"]);
   } finally {
     session?.dispose();
     services?.modelRuntime.dispose?.();

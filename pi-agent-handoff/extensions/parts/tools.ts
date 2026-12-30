@@ -9,6 +9,9 @@ function refusal(result: Extract<HandoffSubmitResult, { ok: false }>, first: boo
 	const { reason, briefFile } = result;
 	const retryAfterCorrection = first ? result.retryAfterCorrection : undefined;
 	const lines = [`交接失败 [${reason}]：${result.message}`];
+	if (result.sessionId) {
+		lines.push(`目标会话：${result.sessionId}${result.promptFailed ? "（已创建，kickoff 投递失败；旧会话未中止）" : result.sessionCreated ? "（已创建）" : ""}。`);
+	}
 	if (briefFile) lines.push(`The brief was archived at ${briefFile} (recoverable by hand).`);
 	if (reason === "no-brief") lines.push("Pass a self-contained `brief` or `done` with optional `todo`/`human`.");
 	if (retryAfterCorrection) {
@@ -28,7 +31,7 @@ function refusal(result: Extract<HandoffSubmitResult, { ok: false }>, first: boo
 		details: {
 			reason,
 			...(briefFile ? { briefFile } : {}),
-			...(result.sessionId ? { sessionId: result.sessionId } : {}),
+			...(result.sessionId ? { sessionId: result.sessionId, toSessionId: result.sessionId } : {}),
 			...(result.sessionCreated ? { sessionCreated: true } : {}),
 			...(result.promptFailed ? { promptFailed: true } : {}),
 			...(retryAfterCorrection ? { retryAfterCorrection } : {}),
@@ -60,7 +63,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			),
 			goal: Type.Optional(Type.String({ description: "One-line goal, stored in the brief header and shown as the kickoff title." })),
 			model: Type.Optional(Type.String({
-				description: "Exact provider/model ID for the new session (e.g. anthropic/claude-sonnet-4-5). Omit the field (never pass an empty string) to keep the usual model selection. Does not change the default.",
+				description: "Exact provider/model ID for the new session (e.g. anthropic/claude-sonnet-4-5). Omit the field (never pass an empty string) to keep the usual model selection (Hub inherits the current session model and reports an explicit fallback if it cannot be applied). Does not change the default.",
 			})),
 			done: Type.Optional(
 				Type.String({ description: "Batch facts instead of a written brief: what this session finished (1-3 lines, the new session's do-not-redo list)." }),
@@ -110,6 +113,50 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				return refusal(result, first, ctx.model && `${ctx.model.provider}/${ctx.model.id}`);
 			}
 			runtime.usedThisRun = true;
+			if (result.provider === "hub") {
+				const target = result.sessionId ?? "unknown";
+				const lines = [`Handoff accepted: kickoff delivered to session ${target}${result.model ? ` (model ${result.model})` : ""}.`];
+				if (result.modelFallback) {
+					lines.push(
+						`Model fallback: requested ${result.modelFallback.requested}, new session uses ${result.modelFallback.actual ?? "hub default"}; parent model was not applied.`,
+					);
+				}
+				if (result.oldStop === "local-abort-requested") {
+					lines.push("Old session turn abort requested locally (not waiting for idle confirmation); this run ends now.");
+				} else if (result.oldStop === "local-abort-failed") {
+					lines.push(`Kickoff was delivered, but requesting the old session abort failed: ${result.oldStopError ?? "unknown error"}. Do not resubmit.`);
+				} else if (result.oldStop === "local-abort-unavailable") {
+					lines.push("Kickoff was delivered, but this host exposes no local abort; stop the old turn yourself. Do not resubmit.");
+				} else if (result.oldStop === "abort-failed" || result.oldStop === "abort-error") {
+					lines.push(`Kickoff was delivered, but stopping the old session failed: ${result.oldStopError ?? "unknown error"}. Do not resubmit.`);
+				}
+				if (target !== "unknown" && ctx.cwd && ctx.sessionManager?.getSessionId?.()) {
+					runtime.toolSettlement = {
+						toSessionId: target,
+						...(result.oldStop ? { oldStop: result.oldStop } : {}),
+						cwd: ctx.cwd,
+						sessionId: ctx.sessionManager.getSessionId(),
+					};
+				}
+				return {
+					content: [{ type: "text" as const, text: lines.join("\n") }],
+					details: {
+						briefFile: result.briefFile,
+						goal,
+						provider: "hub",
+						toSessionId: target,
+						sessionId: target,
+						...(result.model ? { model: result.model } : params.model === undefined ? {} : { model: params.model.trim() }),
+						...(result.modelSource ? { modelSource: result.modelSource } : {}),
+						...(result.modelFallback ? { modelFallback: result.modelFallback } : {}),
+						...(result.oldStop ? { oldStop: result.oldStop } : {}),
+						...(typeof result.stoppedOld === "boolean" ? { stoppedOld: result.stoppedOld } : {}),
+						...(result.oldStopError ? { oldStopError: result.oldStopError } : {}),
+						composedFromBatchFacts: kind === "renew",
+					},
+					terminate: true,
+				};
+			}
 			return {
 				content: [
 					{

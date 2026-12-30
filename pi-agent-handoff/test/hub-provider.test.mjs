@@ -4,7 +4,7 @@
 // 这里用真实 `node:http` 假服务器测传输层（不 spawn 真 hub），钉四件事：
 //   1. 端点解析：`PI_HUB_URL` > `listen.json`（0.0.0.0 → 127.0.0.1）> 默认；token 窄令牌 > 主令牌文件；
 //   2. 能力探活：200 ⇒ available；404/401/坏 JSON/连不上 ⇒ `undefined`（调用方退回 not-tui，不假装成功）；
-//   3. 提交：201/200（dedupe）成功带 parentId/briefHash；错误码映射到本包词表，`old_busy` 可重试；
+//   3. 提交：201/200（dedupe）成功带 briefHash（legacy 回显 parentId，通用面不伪造血缘）；错误码映射到本包词表，`old_busy` 可重试；
 //   4. provider 接线：`PI_HUB=1` + rpc 会话 ⇒ capability 翻转成 hub；submit 真的发 POST（stopOld 默认 true），
 //      审计里带 provider/toSessionId/briefHash。
 // 夹具的错误体一律用**真实 hub 的嵌套信封** `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）：
@@ -31,7 +31,7 @@ async function fakeHub(handler, { generic = true } = {}) {
 	const server = createServer((req, res) => {
 		const chunks = [];
 		req.on("data", (c) => chunks.push(c));
-		req.on("end", () => {
+		req.on("end", async () => {
 			const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 			const pathname = String(req.url ?? "").split("?")[0];
 			if (!generic && pathname.startsWith("/v1/sessions")) {
@@ -41,7 +41,7 @@ async function fakeHub(handler, { generic = true } = {}) {
 				return;
 			}
 			seen.push({ method: req.method, url: req.url, headers: req.headers, body });
-			const out = handler(req, body) ?? { status: 404, body: { error: { code: "not_found" } } };
+			const out = (await handler(req, body)) ?? { status: 404, body: { error: { code: "not_found" } } };
 			res.writeHead(out.status, { "content-type": "application/json" });
 			res.end(typeof out.body === "string" ? out.body : JSON.stringify(out.body));
 		});
@@ -228,6 +228,82 @@ test("旧 hub fallback 提交（显式 legacy）：201 ⇒ ok 带 parentId/brief
 	}
 });
 
+// 模拟 Pi RPC：HTTP abort 只有在当前工具返回、会话 idle 后才会回包。
+// 让「进入 abort」与工具回执竞争；有环时也会立刻判红并打开门，不靠 30s 定时器。
+async function rpcFixture(t, { model, onCreate, onPrompt, onAbort, generic } = {}) {
+	const agent = makeAgentDir();
+	const hub = await fakeHub((req, body) => {
+		if (req.method === "GET") return { status: 200, body: { available: true } };
+		if (req.url === "/v1/sessions") return onCreate?.(body) ?? { status: 201, body: { session: { id: "new-id", model } } };
+		if (req.url === "/v1/sessions/new-id/prompt") return onPrompt?.(body) ?? { status: 200, body: { claimed: true, disposition: "started" } };
+		if (req.url === "/v1/sessions/old-id/abort") return onAbort?.() ?? { status: 200, body: { ok: true } };
+		if (req.url === "/v1/handoff") return { status: 201, body: { id: "new-id", parentId: body.from } };
+	}, { generic });
+	const saved = { ...process.env };
+	t.after(async () => {
+		await hub.close();
+		agent.cleanup();
+		for (const key of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN", "PI_CODING_AGENT_DIR", "PI_AGENT_HANDOFF_CONFIG", "PI_AUTO_AGENT_STATE"]) {
+			if (saved[key] === undefined) delete process.env[key];
+			else process.env[key] = saved[key];
+		}
+	});
+	Object.assign(process.env, { PI_HUB: "1", PI_HUB_URL: hub.url, PI_HUB_TOKEN: "fixture", PI_AUTO_AGENT_STATE: join(agent.dir, "state", "auto") });
+	const mod = await loadExtension(agent.dir);
+	const host = createHost(mod.default, { mode: "rpc", sessionId: "old-id" });
+	host.ctx.model = model;
+	const audit = () => fs.readFileSync(auditPath(join(agent.dir, "state", "agent-handoff")), "utf8").trim().split("\n").map(JSON.parse);
+	return { host, audit, posts: () => hub.seen.filter((s) => s.method === "POST") };
+}
+
+const parentModel = { provider: "fixture", id: "gpt-test" };
+for (const params of [{ brief: BRIEF }, { done: "finished reviewing", todo: "verify offline" }]) {
+	test(`RPC tool (${params.brief ? "written" : "renew"}) returns before idle; one kickoff, no HTTP self-abort`, async (t) => {
+		const idle = Promise.withResolvers();
+		const blocked = Promise.withResolvers();
+		const { host, posts, audit } = await rpcFixture(t, {
+			model: parentModel,
+			onAbort: async () => {
+				blocked.resolve("abort waiting on its own tool");
+				await idle.promise;
+				return { status: 500, body: { error: { code: "timeout" } } };
+			},
+		});
+		let localStops = 0;
+		host.ctx.abort = () => { localStops++; };
+		const run = host.tool(params);
+		let first;
+		try {
+			first = await Promise.race([run, blocked.promise]);
+		} finally {
+			idle.resolve();
+		}
+		const result = await run;
+		assert.equal(first, result, "RPC abort cannot complete while the tool is running");
+		assert.equal(result.terminate, true);
+		assert.equal(result.details.toSessionId, "new-id");
+		assert.equal(result.details.oldStop, "local-abort-requested");
+		assert.equal(result.details.stoppedOld, undefined, "request is not an idle confirmation");
+		assert.match(result.content[0].text, /accepted.*new-id/i);
+		assert.doesNotMatch(result.content[0].text, /starts as soon/);
+		assert.equal(localStops, 1);
+		const [dispatch] = audit();
+		assert.equal(dispatch.toSessionId, "new-id");
+		assert.equal(dispatch.oldStop, "local-abort-requested");
+		assert.equal(dispatch.model, "fixture/gpt-test");
+		assert.equal(dispatch.sessionId, "old-id");
+		assert.equal(dispatch.parentId, null, "client-side from is not Hub lineage");
+		assert.equal(dispatch.attempts, 1);
+		await host.emit("agent_settled", { aborted: true });
+		await host.emit("agent_settled", { aborted: false });
+		assert.deepEqual(audit().map((e) => [e.event, e.toSessionId, e.aborted]), [["dispatch", "new-id", undefined], ["settled", "new-id", true]]);
+		assert.deepEqual(host.sent, []);
+		assert.deepEqual(posts().map((r) => r.url), ["/v1/sessions", "/v1/sessions/new-id/prompt"]);
+		assert.equal(posts()[0].body.model, "fixture/gpt-test");
+		assert.equal(posts()[0].body.clientRequestId, posts()[1].body.clientMessageId);
+	});
+}
+
 test("provider 接线：PI_HUB=1 + rpc 会话（窄令牌）⇒ capability 翻转成 hub；submit 走 /v1/sessions + prompt + abort，不碰 /v1/handoff", async () => {
 	const hub = await fakeHub((req) => {
 		if (req.method === "GET" && req.url.startsWith("/v1/sessions")) {
@@ -285,7 +361,9 @@ test("provider 接线：PI_HUB=1 + rpc 会话（窄令牌）⇒ capability 翻�
 			assert.equal(dispatch.provider, "hub");
 			assert.equal(dispatch.toSessionId, "new-id");
 			assert.equal(typeof dispatch.briefHash, "string");
-			assert.equal(dispatch.parentId, "old-id");
+			assert.equal(dispatch.parentId, null, "通用 API 不持久化血缘：parentId 不再用客户端 from 回填");
+			assert.equal(dispatch.oldStop, "stopped");
+			assert.equal(dispatch.stoppedOld, true);
 			assert.equal(dispatch.goal, "把 r6-compat 收口", "hub 通道也要写 goal（与 links[<id>].goal 对账）");
 		} finally {
 			agent.cleanup();
@@ -569,8 +647,9 @@ test("通用传输（新路径）：GET /v1/sessions 探活 + POST /v1/sessions 
 		assert.equal(res.ok, true, JSON.stringify(res));
 		assert.equal(res.id, "gen-1");
 		assert.equal(res.dedupe, false);
-		assert.equal(res.parentId, "old-id");
+		assert.equal(res.parentId, null, "通用 API 无持久化血缘，不伪造 parentId");
 		assert.equal(res.stoppedOld, true);
+		assert.equal(res.oldStop, "stopped");
 
 		const postSessions = hub.seen.filter((s) => s.method === "POST" && s.url === "/v1/sessions");
 		assert.equal(postSessions.length, 1);
@@ -680,10 +759,14 @@ test("Hub handoff forwards the requested model, verifies it, and keys retries by
 		const result = await host.tool({ brief: input.brief, model: input.model });
 		assert.equal(result.terminate, true);
 		assert.deepEqual(hub.seen.filter((r) => r.method === "POST").map((r) => r.url), [
-			"/v1/sessions", "/v1/sessions/new-id/prompt", "/v1/sessions/old/abort",
+			"/v1/sessions", "/v1/sessions/new-id/prompt",
 		]);
 		assert.equal(hub.seen.find((r) => r.url === "/v1/sessions").body.model, input.model);
 		assert.equal(result.details.model, input.model);
+		assert.equal(result.details.toSessionId, "new-id");
+		assert.equal(result.details.oldStop, "local-abort-requested");
+		assert.equal(result.details.stoppedOld, undefined, "本地 abort 只是请求，不是 idle 确认");
+		assert.equal(host.calls.abort, 1, "工具内交接改为同步本地 abort，不再 HTTP abort 自己");
 
 		const endpoint = { url: hub.url, token: "test-session-token", tokenSource: "PI_HUB_TOKEN" };
 		for (const model of [input.model, input.model, "proxy/org/another-target"]) {
@@ -873,4 +956,161 @@ test("A1 handoff 重放反馈：create/prompt dedupe 分开；旧端缺字段不
 	assert.equal(oldServer.dedupe, false);
 	assert.equal(oldServer.createDedupe, false);
 	assert.equal(oldServer.promptDedupe, false);
+});
+
+test("hubSubmit 5 branches: delivery ok and old-session stop outcome stay separate; prompt 500 never aborts", async () => {
+	const endpoint = { url: "http://hub.example.test", token: "t", tokenSource: "PI_HUB_TOKEN" };
+	const jsonResp = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
+	const run = async ({ abort } = {}) => {
+		const seen = [];
+		const res = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, async (url) => {
+			seen.push(url.replace(endpoint.url, ""));
+			if (url.endsWith("/v1/sessions")) return jsonResp(201, { session: { id: "s1" } });
+			if (url.includes("/prompt")) return jsonResp(200, { disposition: "started" });
+			if (url.endsWith("/abort")) return abort ? abort() : jsonResp(200, { ok: true });
+			return jsonResp(404, { error: { code: "not_found", message: "no route" } });
+		});
+		return { res, seen };
+	};
+
+	// 1) 成功：kickoff 投递 + 旧会话 HTTP abort 成功
+	const ok = await run();
+	assert.equal(ok.res.ok, true);
+	assert.equal(ok.res.id, "s1");
+	assert.equal(ok.res.oldStop, "stopped");
+	assert.equal(ok.res.stoppedOld, true);
+	assert.equal(ok.res.parentId, null, "generic API has no persisted lineage");
+	assert.deepEqual(ok.seen, ["/v1/sessions", "/v1/sessions/s1/prompt", "/v1/sessions/old/abort"]);
+
+	// 2) abort 500：新会话已投递仍 ok:true，旧会话终止单独报 abort-failed
+	const aborted500 = await run({ abort: () => jsonResp(500, { error: { code: "timeout", message: "timeout waiting for abort" } }) });
+	assert.equal(aborted500.res.ok, true);
+	assert.equal(aborted500.res.id, "s1");
+	assert.equal(aborted500.res.oldStop, "abort-failed");
+	assert.equal(aborted500.res.stoppedOld, false);
+	assert.match(aborted500.res.oldStopError, /HTTP 500.*timeout/);
+	assert.deepEqual(aborted500.seen, ["/v1/sessions", "/v1/sessions/s1/prompt", "/v1/sessions/old/abort"]);
+
+	// 3) abort 抛错：同样不把已投递说成失败，异常落 oldStopError
+	const thrown = await run({ abort: () => { throw new Error("socket reset"); } });
+	assert.equal(thrown.res.ok, true);
+	assert.equal(thrown.res.oldStop, "abort-error");
+	assert.equal(thrown.res.stoppedOld, false);
+	assert.match(thrown.res.oldStopError, /socket reset/);
+
+	// 4) stopOld:false：只投递，不请求旧会话 abort（工具路径用）
+	const seenNoAbort = [];
+	const noStop = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, stopOld: false }, async (url) => {
+		seenNoAbort.push(url.replace(endpoint.url, ""));
+		if (url.endsWith("/v1/sessions")) return jsonResp(201, { session: { id: "s1" } });
+		return jsonResp(200, { disposition: "started" });
+	});
+	assert.equal(noStop.ok, true);
+	assert.equal(noStop.oldStop, "not-requested");
+	assert.equal(noStop.stoppedOld, undefined);
+	assert.deepEqual(seenNoAbort, ["/v1/sessions", "/v1/sessions/s1/prompt"]);
+
+	// 5) prompt 500：失败保留已创建会话信息，且绝不误停旧会话
+	const promptSeen = [];
+	const promptFailed = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, async (url) => {
+		promptSeen.push(url.replace(endpoint.url, ""));
+		if (url.endsWith("/v1/sessions")) return jsonResp(201, { session: { id: "s1" } });
+		if (url.includes("/prompt")) return jsonResp(500, { error: { code: "internal", message: "prompt down" } });
+		return jsonResp(200, { ok: true });
+	});
+	assert.equal(promptFailed.ok, false);
+	assert.equal(promptFailed.reason, "internal");
+	assert.equal(promptFailed.sessionId, "s1");
+	assert.equal(promptFailed.sessionCreated, true);
+	assert.equal(promptFailed.promptFailed, true);
+	assert.deepEqual(promptSeen, ["/v1/sessions", "/v1/sessions/s1/prompt"]);
+});
+
+test("RPC tool prompt failure: no local/HTTP abort, receipt + audit locate target session", async (t) => {
+	const { host, posts, audit } = await rpcFixture(t, {
+		model: parentModel,
+		onPrompt: () => ({ status: 409, body: { error: { code: "prompt_rejected", message: "busy" } } }),
+	});
+	let localStops = 0;
+	host.ctx.abort = () => { localStops += 1; };
+	const result = await host.tool({ brief: BRIEF });
+	assert.equal(result.isError, true);
+	assert.equal(result.terminate, undefined);
+	assert.equal(result.details.sessionId, "new-id");
+	assert.equal(result.details.toSessionId, "new-id");
+	assert.equal(result.details.promptFailed, true);
+	assert.match(result.content[0].text, /目标会话：new-id/);
+	assert.match(result.content[0].text, /核查.*不要重复提交/);
+	assert.doesNotMatch(result.content[0].text, /单独再次调用/);
+	assert.equal(localStops, 0, "prompt 失败不得本地 abort 旧会话");
+	assert.deepEqual(posts().map((r) => r.url), ["/v1/sessions", "/v1/sessions/new-id/prompt"]);
+	const [refuse] = audit();
+	assert.equal(refuse.event, "refuse");
+	assert.equal(refuse.toSessionId, "new-id");
+	assert.equal(refuse.promptFailed, true);
+	assert.equal(refuse.oldStop, "not-run");
+	assert.equal(refuse.attempts, 1);
+});
+
+test("RPC tool: local abort throws after delivery ⇒ accepted with oldStop error, audit keeps both", async (t) => {
+	const { host, posts, audit } = await rpcFixture(t, { model: parentModel });
+	host.ctx.abort = () => { throw new Error("abort boom"); };
+	const result = await host.tool({ brief: BRIEF });
+	assert.equal(result.terminate, true);
+	assert.match(result.content[0].text, /accepted.*new-id/i);
+	assert.match(result.content[0].text, /abort boom/);
+	assert.match(result.content[0].text, /Do not resubmit/);
+	assert.equal(result.details.toSessionId, "new-id");
+	assert.equal(result.details.oldStop, "local-abort-failed");
+	assert.equal(result.details.oldStopError, "abort boom");
+	const [dispatch] = audit();
+	assert.equal(dispatch.event, "dispatch");
+	assert.equal(dispatch.toSessionId, "new-id");
+	assert.equal(dispatch.oldStop, "local-abort-failed");
+	assert.equal(dispatch.oldStopError, "abort boom");
+	assert.deepEqual(posts().map((r) => r.url), ["/v1/sessions", "/v1/sessions/new-id/prompt"]);
+});
+
+test("RPC tool inherits parent model; hub mismatch continues with explicit model fallback notice", async (t) => {
+	const { host, posts, audit } = await rpcFixture(t, {
+		model: parentModel,
+		onCreate: () => ({ status: 201, body: { session: { id: "new-id", model: "fixture/default" } } }),
+	});
+	const result = await host.tool({ brief: BRIEF });
+	assert.equal(result.terminate, true);
+	assert.equal(result.details.toSessionId, "new-id");
+	assert.equal(result.details.modelSource, "inherited");
+	assert.deepEqual(result.details.modelFallback, { requested: "fixture/gpt-test", actual: "fixture/default" });
+	assert.match(result.content[0].text, /Model fallback: requested fixture\/gpt-test, new session uses fixture\/default/);
+	assert.ok(posts().some((r) => r.url === "/v1/sessions" && r.body.model === "fixture/gpt-test"), "省略 model 时传父会话模型");
+	assert.equal(posts().filter((r) => r.url.endsWith("/prompt")).length, 1, "kickoff 只投一次");
+	const [dispatch] = audit();
+	assert.equal(dispatch.event, "dispatch");
+	assert.equal(dispatch.model, "fixture/default");
+	assert.equal(dispatch.modelSource, "inherited");
+	assert.deepEqual(dispatch.modelFallback, { requested: "fixture/gpt-test", actual: "fixture/default" });
+});
+
+test("non-tool hub path keeps HTTP stopOld; abort 500 is reported separately from delivery", async (t) => {
+	const { host, posts, audit } = await rpcFixture(t, {
+		model: parentModel,
+		onAbort: () => ({ status: 500, body: { error: { code: "timeout", message: "timeout waiting for abort" } } }),
+	});
+	const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
+	const result = await provider.submit(host.ctx, { kind: "auto", percent: 40, threshold: 35 });
+	assert.equal(result.ok, true);
+	assert.equal(result.provider, "hub");
+	assert.equal(result.sessionId, "new-id");
+	assert.equal(result.model, "fixture/gpt-test");
+	assert.equal(result.oldStop, "abort-failed");
+	assert.equal(result.stoppedOld, false);
+	assert.match(result.oldStopError, /HTTP 500.*timeout/);
+	assert.equal(host.calls.abort, 0, "非工具入口不本地 abort，走 hub HTTP abort");
+	assert.deepEqual(posts().map((r) => r.url), ["/v1/sessions", "/v1/sessions/new-id/prompt", "/v1/sessions/old-id/abort"]);
+	const [dispatch] = audit();
+	assert.equal(dispatch.event, "dispatch");
+	assert.equal(dispatch.toSessionId, "new-id");
+	assert.equal(dispatch.oldStop, "abort-failed");
+	assert.equal(dispatch.stoppedOld, false);
+	assert.match(dispatch.oldStopError, /HTTP 500.*timeout/);
 });

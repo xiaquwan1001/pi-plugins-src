@@ -71,6 +71,11 @@ export interface HubSubmitInput {
 	kind?: "renew" | "auto" | "tool" | "relay";
 	/** 默认 true：交接就是「旧会话该收工了」，让 hub abort 它（只 abort 不 kill，落 idle）。 */
 	stopOld?: boolean;
+	/**
+	 * `explicit`（调用方指定模型）要求 hub 确认；`inherited`（沿用父会话模型）在 hub 不支持/未生效时
+	 * 不静默假装成功，而是继续投递并把 `modelFallback` 明确带给审计与回执。
+	 */
+	modelSource?: "explicit" | "inherited";
 	/** Q2：关系分流；仅旧 hub legacy /v1/handoff 回退路径透传。 */
 	relation?: HubRelation;
 	/** W1：create 已成功但 prompt 失败后的重试目标；给出时只重投 prompt，不再建会话。 */
@@ -86,6 +91,8 @@ export function relationFor(input: { kind?: string; relation?: HubRelation }): H
 	return input.relation ?? (input.kind === "relay" ? "relay" : "handoff");
 }
 
+export type HubOldStop = "stopped" | "abort-failed" | "abort-error" | "not-requested";
+
 export type HubSubmitResult =
 	| {
 			ok: true;
@@ -94,9 +101,16 @@ export type HubSubmitResult =
 			promptDedupe?: boolean;
 			operationKey?: string;
 			id: string;
+			/** Legacy `/v1/handoff` persisted lineage; generic `/v1/sessions` has none ⇒ null (never fake from). */
 			parentId?: string | null;
 			briefHash?: string;
 			stoppedOld?: boolean;
+			oldStop?: HubOldStop;
+			oldStopError?: string;
+			/** Actual model confirmed/returned by the hub session when known. */
+			model?: string;
+			/** Inherited parent model could not be applied; delivery continued with the reported default. */
+			modelFallback?: { requested: string; actual: string | null };
 			reusedSession?: boolean;
 	  }
 	| {
@@ -336,6 +350,7 @@ async function legacyHubSubmit(
 			parentId: typeof body.parentId === "string" ? body.parentId : null,
 			briefHash: typeof body.briefHash === "string" ? body.briefHash : undefined,
 			stoppedOld: body.stoppedOld === true,
+			...(body.stoppedOld === true ? { oldStop: "stopped" as const } : {}),
 		};
 	}
 	// 真实 hub 的错误体是嵌套信封 `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）；
@@ -343,13 +358,30 @@ async function legacyHubSubmit(
 	return errorResultOf(res, body);
 }
 
+function modelStringOf(model: unknown): string | undefined {
+	if (typeof model === "string" && model.trim()) return model;
+	if (model && typeof model === "object" && "provider" in model && "id" in model) {
+		const provider = (model as { provider?: unknown }).provider;
+		const id = (model as { id?: unknown }).id;
+		if (typeof provider === "string" && provider && typeof id === "string" && id) return `${provider}/${id}`;
+	}
+	return undefined;
+}
+
+function abortErrorOf(res: Awaited<ReturnType<typeof hubFetchJson>>): string {
+	const body: Record<string, unknown> = res.parsed && res.body && typeof res.body === "object" ? (res.body as Record<string, unknown>) : {};
+	const { code, message } = hubErrorOf(body, res.status);
+	return `HTTP ${res.status}${code ? ` ${code}` : ""}: ${message}`;
+}
+
 /**
  * 提交一次交接：**主传输走当前 hub 的通用会话 API**（`POST /v1/sessions` →
  * `POST /v1/sessions/:id/prompt`，stopOld 时 `POST /v1/sessions/:from/abort`）。
- * 只有没指定模型且旧 hub 的通用端点返回 403/404/405 才回退 legacy `POST /v1/handoff`；
+ * 只有未指定/继承模型且旧 hub 的通用端点返回 403/404/405 才回退 legacy `POST /v1/handoff`；
  * 当前 hub 的窄令牌已放行通用面，主路径不依赖已删除的 `/v1/handoff`。
- * `handoffs.json` 仍是 hub 自有状态；本包只读取/报告，不直接改写它（通用路径无法写 hub 内部表时 parentId
- * 以输入 `from` 诚实回显）。
+ * `handoffs.json` 仍是 hub 自有状态；本包只读取/报告，不直接改写它。通用 API 没有持久化血缘，
+ * `parentId` 如实返回 null（legacy 路径才回显响应的 parentId）；需要时用 `hubReadLineage` 只读查询。
+ * 旧会话终止状态（`oldStop`）与 kickoff 投递结果分开返回，abort 5xx/异常不把已投递说成失败。
  */
 export async function hubSubmit(
 	endpoint: HubEndpoint,
@@ -358,11 +390,14 @@ export async function hubSubmit(
 ): Promise<HubSubmitResult> {
 	const canonicalCwd = canonPath(typeof input.cwd === "string" ? input.cwd : "");
 	const idemKey = operationKeyFor(input, canonicalCwd);
-	// For explicit-model requests, known pre-kickoff failures can safely restore the retry window.
+	// Known pre-kickoff failures can safely restore the retry window.
 	const beforeKickoff = input.model ? { beforeKickoff: true as const } : {};
 	const existingSessionId = typeof input.existingSessionId === "string" ? input.existingSessionId.trim() : "";
+	const inheritedModel = input.modelSource === "inherited";
 	let id = existingSessionId;
 	let createDedupe = false;
+	let appliedModel = existingSessionId ? input.model : undefined;
+	let modelFallback: { requested: string; actual: string | null } | undefined;
 	if (!existingSessionId) {
 		let created: Awaited<ReturnType<typeof hubFetchJson>>;
 		try {
@@ -378,13 +413,14 @@ export async function hubSubmit(
 		const createBody: Record<string, unknown> =
 			created.parsed && created.body && typeof created.body === "object" ? (created.body as Record<string, unknown>) : {};
 		// Legacy cannot honor an explicit model; never retry the handoff there without it.
-		if (input.model && (created.status === 404 || created.status === 405)) {
+		if (input.model && !inheritedModel && (created.status === 404 || created.status === 405)) {
 			return {
 				ok: false, reason: "model-unsupported", retryable: false, status: created.status, ...beforeKickoff,
 				message: "This hub cannot create a handoff session with an explicit model. Upgrade the hub or omit the model argument.",
 			};
 		}
-		if (!input.model && shouldFallbackToLegacy(created.status)) {
+		// 未指定模型或继承父模型（可回退）时，旧 hub 通用端点不可用才回退 legacy。
+		if ((!input.model || inheritedModel) && shouldFallbackToLegacy(created.status)) {
 			const legacy = await legacyHubSubmit(endpoint, input, fetchImpl);
 			// 当前 hub 已删除 /v1/handoff：若主端点 403 而 legacy 404/405，说明是主端点权限拒绝，
 			// 不让「legacy 路由不存在」掩盖真正的 403（只回主端点错误，不把 /v1/handoff 当当前可用面）。
@@ -396,6 +432,9 @@ export async function hubSubmit(
 					retryable: false,
 					status: created.status,
 				};
+			}
+			if (legacy.ok && inheritedModel && input.model) {
+				return { ...legacy, modelFallback: { requested: input.model, actual: null } };
 			}
 			return legacy;
 		}
@@ -422,10 +461,17 @@ export async function hubSubmit(
 						: "";
 		if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false, ...beforeKickoff };
 		if (input.model && !matchesHandoffModel(sessionObj.model, input.model)) {
-			return {
-				ok: false, reason: "model-not-applied", retryable: false, ...beforeKickoff,
-				message: `Hub session ${id} did not confirm model ${input.model}; the kickoff was not sent and the old session was not stopped.`,
-			};
+			if (!inheritedModel) {
+				return {
+					ok: false, reason: "model-not-applied", retryable: false, ...beforeKickoff,
+					message: `Hub session ${id} did not confirm model ${input.model}; the kickoff was not sent and the old session was not stopped.`,
+				};
+			}
+			// 继承模型未生效：不静默冒充成功，继续投递并显式记录/提示回退。
+			modelFallback = { requested: input.model, actual: modelStringOf(sessionObj.model) ?? null };
+			appliedModel = modelFallback.actual ?? undefined;
+		} else {
+			appliedModel = input.model ?? modelStringOf(sessionObj.model);
 		}
 		// 只认服务端显式 dedupe===true；旧端缺字段按 false（不猜命中）。
 		createDedupe = createBody.dedupe === true;
@@ -467,7 +513,9 @@ export async function hubSubmit(
 	const promptBodyOk: Record<string, unknown> =
 		prompted.parsed && prompted.body && typeof prompted.body === "object" ? (prompted.body as Record<string, unknown>) : {};
 	const promptDedupe = promptBodyOk.dedupe === true;
-	let stoppedOld = false;
+	let oldStop: HubOldStop = "not-requested";
+	let stoppedOld: boolean | undefined;
+	let oldStopError: string | undefined;
 	if (input.stopOld !== false && input.from) {
 		try {
 			const aborted = await hubFetchJson(endpoint, {
@@ -476,9 +524,18 @@ export async function hubSubmit(
 				body: {},
 				fetchImpl,
 			});
-			stoppedOld = aborted.ok === true;
-		} catch {
+			if (aborted.ok === true) {
+				oldStop = "stopped";
+				stoppedOld = true;
+			} else {
+				oldStop = "abort-failed";
+				stoppedOld = false;
+				oldStopError = abortErrorOf(aborted);
+			}
+		} catch (error) {
+			oldStop = "abort-error";
 			stoppedOld = false;
+			oldStopError = String((error as { message?: unknown })?.message ?? error);
 		}
 	}
 	return {
@@ -489,9 +546,14 @@ export async function hubSubmit(
 		promptDedupe,
 		operationKey: idemKey,
 		id,
-		parentId: input.from || null,
+		// 通用 /v1/sessions 不写 hub 血缘表：不把客户端 from 伪造成 Hub 持久化 parentId。
+		parentId: null,
 		briefHash: idemKey,
-		stoppedOld,
+		oldStop,
+		...(stoppedOld === undefined ? {} : { stoppedOld }),
+		...(oldStopError ? { oldStopError } : {}),
+		...(appliedModel ? { model: appliedModel } : {}),
+		...(modelFallback ? { modelFallback } : {}),
 		...(existingSessionId ? { reusedSession: true } : {}),
 	};
 }

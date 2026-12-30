@@ -35,6 +35,13 @@ type BridgeContext = {
 	ui: { notify: (message: string, kind?: "warning" | "info" | "error") => void };
 };
 
+export type ToolSettlement = {
+	toSessionId: string;
+	oldStop?: string;
+	cwd: string;
+	sessionId?: string;
+};
+
 export type HandoffRuntime = {
 	agentDir: string;
 	stateDir: string;
@@ -46,6 +53,8 @@ export type HandoffRuntime = {
 	/** 只在首次尝试时给纠错建议，避免模型反复照错误提示重交。失败不占成功名额。 */
 	attemptedThisRun: boolean;
 	readConfig(): HandoffConfig;
+	/** Tool-path hub handoff waiting for its old turn's agent_settled audit. */
+	toolSettlement?: ToolSettlement;
 	notifySwitchBridge(
 		ctx: BridgeContext,
 		support?: SubagentsSupport,
@@ -121,6 +130,7 @@ export function createHandoffRuntime(options: {
 		usedThisRun: false,
 		attemptedThisRun: false,
 		readConfig,
+		toolSettlement: undefined,
 		notifySwitchBridge,
 	};
 }

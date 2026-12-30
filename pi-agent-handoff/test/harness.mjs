@@ -84,7 +84,7 @@ export function createHost(extension, options = {}) {
 	const notes = [];
 	const sent = [];
 	const registrations = { tools: {}, commands: {}, events: {} };
-	const calls = { newSession: [], sendUserMessage: [] };
+	const calls = { newSession: [], sendUserMessage: [], abort: 0 };
 	const selectedModels = [];
 	const editorTexts = [];
 	let replacementModel = options.initialModel;
@@ -141,6 +141,7 @@ export function createHost(extension, options = {}) {
 			ui: {
 				notify: (message, kind) => notes.push({ message: String(message), kind }),
 			},
+			abort: () => { calls.abort += 1; },
 			waitForIdle: async () => options.idle ?? true,
 		};
 		if (options.withNewSession !== false) {

@@ -98,6 +98,17 @@ export type HandoffSubmitInput = {
 	relation?: HubRelation;
 };
 
+/** 旧会话终止状态与新会话投递结果分开记录：投递成功不等于旧会话已停。 */
+export type HandoffOldStop =
+	| "not-run"
+	| "local-abort-requested"
+	| "local-abort-failed"
+	| "local-abort-unavailable"
+	| "stopped"
+	| "abort-failed"
+	| "abort-error"
+	| "not-requested";
+
 export type HandoffSubmitResult =
 	| {
 			ok: true;
@@ -110,6 +121,15 @@ export type HandoffSubmitResult =
 			createDedupe?: boolean;
 			promptDedupe?: boolean;
 			operationKey?: string;
+			/** New-session delivery target / model evidence (hub provider). */
+			parentId?: string | null;
+			model?: string;
+			modelSource?: "explicit" | "inherited" | "default";
+			modelFallback?: { requested: string; actual: string | null };
+			/** Old-session stop outcome, kept separate from kickoff delivery. */
+			oldStop?: HandoffOldStop;
+			stoppedOld?: boolean;
+			oldStopError?: string;
 	  }
 	/**
 	 * 拒收原因：本包判据用 `HandoffRefusalReason` 的词表；hub 路径会带上 hub 错误码映射后的值
@@ -138,7 +158,8 @@ export interface HandoffProvider {
 	capability(ctx: HandoffCallerContext): HandoffCapability | Promise<HandoffCapability>;
 	/**
 	 * 直接交棒：校验 + 归档 + 去掉抖时钟 + 置 pending（TUI）或 hub 通用 sessions API（create → prompt → abort）。
-	 * hub 路径是原子的，没有 pending；旧会话由 hub abort（`stopOld:true`）。
+	 * hub 路径没有 pending；非工具调用由 hub abort（`stopOld:true`），工具执行内交棒不 HTTP abort 自己，
+	 * 而是在 kickoff 投递成功后同步请求本地 `ctx.abort()`（不等待 idle），避免与正在执行的工具互等。
 	 */
 	submit(ctx: HandoffCallerContext, input: HandoffSubmitInput): HandoffSubmitResult | Promise<HandoffSubmitResult>;
 	/** 供本扩展的命令通道（`/handoff-new` 的 replay 判定与回滚）。 */
@@ -159,9 +180,12 @@ export interface HandoffProvider {
 export interface HandoffCallerContext {
 	mode: string;
 	cwd: string;
+	model?: { provider?: string; id?: string } | null;
 	modelRegistry?: Pick<import("@earendil-works/pi-coding-agent").ExtensionContext["modelRegistry"], "getAvailable">;
 	sessionManager?: { getSessionId?: () => string | undefined; getSessionFile?: () => string | undefined };
 	ui?: { notify?: (message: string, kind?: "warning" | "info" | "error") => void };
+	/** Host extension context abort: synchronous request (does not wait for idle). */
+	abort?: () => void;
 }
 
 export interface ProviderDeps {
