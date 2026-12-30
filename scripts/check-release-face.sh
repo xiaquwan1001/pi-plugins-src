@@ -5,7 +5,7 @@
 #   bash scripts/check-release-face.sh                    # 离线（默认）：legacy 软链 / systemd 单元 / npm 段 ↔ package.json
 #   bash scripts/check-release-face.sh --offline          # 同上（显式写出来）
 #   bash scripts/check-release-face.sh --tests            # 逐个跑包测试（实测 pass/skip/fail，全部通过即绿）
-#   bash scripts/check-release-face.sh --content        # 联网：`npm pack <name>@<ver>`（已发布）↔ 本地 pack，逐字节对拍
+#   bash scripts/check-release-face.sh --content <发布提交全 SHA> [--public]  # 对拍已核实基线；仅 --public 读公网元数据
 #   bash scripts/check-release-face.sh --machine          # 强制按「本机外 checkout」判（跳过 legacy/systemd 向量）
 # 三态退出码（与 scripts/gate-lib.sh 的 finish 一致）：0 全过 / 1 有 FAIL / 77 只有诚实 SKIP。
 #
@@ -22,24 +22,37 @@ source "$ROOT/scripts/gate-lib.sh"
 
 MODE="offline"
 MACHINE=0
-for a in "$@"; do
-  case "$a" in
-    --offline | "") MODE="offline" ;;
-    --tests) MODE="tests" ;;
-    --content) MODE="content" ;;
+RELEASE_SHA=
+PUBLIC=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --offline | --tests) MODE=${1#--} ;;
+    --content)
+      [[ -z $RELEASE_SHA ]] || exit 1
+      [[ -n ${2:-} ]] || { echo 'SKIP --content 需要明确的发布提交全 SHA' >&2; exit 77; }
+      [[ $2 =~ ^[0-9a-f]{40}$ ]] || { echo 'FAIL 需要发布提交全 SHA' >&2; exit 1; }
+      MODE=content; RELEASE_SHA=$2; shift ;;
+    --public) PUBLIC=1 ;;
     --machine) MACHINE=1 ;;
-    -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
-    *) echo "unknown arg: $a（--offline | --tests | --content | --machine）" >&2; exit 1 ;;
+    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
+    *) echo "unknown arg: $1" >&2; exit 1 ;;
   esac
+  shift
 done
+if [[ $MODE != content && ( $PUBLIC = 1 || -n $RELEASE_SHA ) ]]; then
+  echo 'FAIL --public 仅用于 --content，不能与其他模式混用' >&2
+  exit 1
+fi
 [ "${PI_RELEASE_FACE_MACHINE:-0}" = 1 ] && MACHINE=1
 
 REG="registry.tsv"
-# workspace 清单从根 package.json 现读（registry 与它的差集由 contract-check C26 与 monorepo 门看）
-PKGS="$(node -e 'process.stdout.write((require("./package.json").workspaces||[]).join(" "))' 2>/dev/null)"
-if [ -z "$PKGS" ]; then
-  echo "FAIL pkgs 读不到 package.json 的 workspaces（node 不可用或 package.json 损坏）" >&2
-  exit 1
+# 离线检查与逐包测试仍校验当前 workspace；发布对拍只取已核实的发布提交。
+if [ "$MODE" != content ]; then
+  PKGS="$(node -e 'process.stdout.write((require("./package.json").workspaces||[]).join(" "))' 2>/dev/null)"
+  if [ -z "$PKGS" ]; then
+    echo "FAIL pkgs 读不到 package.json 的 workspaces（node 不可用或 package.json 损坏）" >&2
+    exit 1
+  fi
 fi
 
 # row_by_dir <包目录> <列号>：按第 3 列物理路径的 basename 取该行的第 N 列（TSV；注释行与空行跳过）。
@@ -224,55 +237,59 @@ lane_tests() {
 }
 
 # ───────────────────────────── --content ─────────────────────────────
-# 同一个版本号，npm 上的 tarball 必须与本地 pack 逐字节一致。
-# 为什么需要这条（2026-12-13 实测）：14 个 workspace 版本号 14/14 与 npm 一致，但 5 个包的**内容**不同
-# （kit 文案、guard 的 bash 面、mailbox 的 ./addressing 导出、handoff 的 providers/ 重构、wechat 的 README）
-# —— 版本号对账只能证明「发过版」，证明不了「发的是这份源码」。
-# 口径：本地 `npm pack`（按 files 字段）↔ `npm pack <name>@<ver>`（registry 上的真包），各自解包后 diff -rq；
-# 差异数 >0 即 FAIL。无网 / 取不到已发布包 ⇒ 该包 SKIP（不 FAIL），整段无网 ⇒ 段级 SKIP。
+# 用 B1 从固定提交导出，不在开发工作树内 pack。只核对明确绑定该提交的发布记录。
 lane_content() {
-  sec C "npm 同版本 tarball ↔ 本地 pack（发版后改源码没 bump = 内容漂移）"
-  if [ ! -f "$REG" ]; then
-    skip "C:content" "缺 $REG（非开发仓形态）⇒ 无对账对象"
-    return
-  fi
-  GATE_LOG="$GATE_TMP/$GATE_LOG_PREFIX-content-probe.out"
-  if ! run_boxed 60 npm view pi-plugin-kit version; then
-    skip "C:content" "npm 不可达 ⇒ 取不到已发布 tarball（无网不 FAIL）"
-    return
-  fi
-  work="$GATE_TMP/$GATE_LOG_PREFIX-content-$GATE_RUN"; rm -rf "$work"; mkdir -p "$work"
-  ok_n=0; bad_n=0; skip_n=0
-  for p in $PKGS; do
-    [ -f "$p/package.json" ] || { bad "C:content:$p" "本地缺 package.json"; bad_n=$((bad_n + 1)); continue; }
-    name="$(node -e 'process.stdout.write(require("./"+process.argv[1]+"/package.json").name)' "$p" 2>/dev/null)"
-    ver="$(node -e 'process.stdout.write(require("./"+process.argv[1]+"/package.json").version)' "$p" 2>/dev/null)"
-    d="$work/$p"; mkdir -p "$d/local" "$d/npm"
-    GATE_LOG="$d/pack-local.log"
-    ( cd "$p" && run_boxed 300 npm pack --silent --pack-destination "$d/local" ) || {
-      bad "C:content:$p" "本地 npm pack 失败"; bad_n=$((bad_n + 1)); continue; }
-    GATE_LOG="$d/pack-npm.log"
-    if ! run_boxed 300 npm pack --silent --pack-destination "$d/npm" "$name@$ver"; then
-      skip "C:content:$p" "取不到 $name@$ver 的 tarball（未发布/无网）"; skip_n=$((skip_n + 1)); continue
-    fi
-    if ! ls "$d/npm"/*.tgz >/dev/null 2>&1 || ! ls "$d/local"/*.tgz >/dev/null 2>&1; then
-      skip "C:content:$p" "两次 pack 没留下 tgz（npm 版本不支持 --pack-destination？）"; skip_n=$((skip_n + 1)); continue
-    fi
-    tar -xzf "$d/local"/*.tgz -C "$d/local" 2>/dev/null || { bad "C:content:$p" "本地 tgz 解不开"; bad_n=$((bad_n + 1)); continue; }
-    tar -xzf "$d/npm"/*.tgz -C "$d/npm" 2>/dev/null || { bad "C:content:$p" "npm tgz 解不开"; bad_n=$((bad_n + 1)); continue; }
-    GATE_LOG="$d/diff.log"
-    diff -rq "$d/local/package" "$d/npm/package" >"$GATE_LOG" 2>&1
-    n_diff="$(grep -c . "$GATE_LOG")"
-    if [ "$n_diff" -eq 0 ]; then
-      ok "C:content:$p" "$name@$ver 内容一致"
-      ok_n=$((ok_n + 1))
-    else
-      bad "C:content:$p" "$name@$ver 有 $n_diff 处差异：$(head -2 "$GATE_LOG" | sed 's|.*/package/||' | tr '\n' ' ')"
-      bad_n=$((bad_n + 1))
-    fi
+  sec C "发布提交 $RELEASE_SHA ↔ 已核实 SRI"
+  local tool rc
+  for tool in node npm git tar timeout; do
+    command -v "$tool" >/dev/null || { skip C:content "未找到 $tool"; return; }
   done
-  ok "C:content" "一致 $ok_n / 漂移 $bad_n / 跳过 $skip_n（共 $(echo $PKGS | wc -w) 包）"
-  rm -rf "$work"
+  timeout -k 10 1800 node --input-type=module - "$RELEASE_SHA" "$PUBLIC" <<'JS'
+import { baselinePaths, readBaseline } from './scripts/release/baseline.mjs';
+import { buildSnapshot } from './scripts/release/snapshot.mjs';
+const [ref, online] = process.argv.slice(2);
+const root = process.cwd();
+async function check() {
+  const baseline = readBaseline(baselinePaths(root).baselineFile);
+  const entries = Object.entries(baseline.packages).filter(([, p]) => p.sourceCommit === ref);
+  if (!entries.length) throw Error('基线没有绑定该发布提交的包，不能以开发提交代替');
+  const { manifest, source } = await buildSnapshot({ root, ref, baselineId: baseline.baselineId });
+  if (source.commit !== ref || source.dirty !== false) throw Error('快照与发布提交不符');
+  for (const [name, released] of entries) {
+    const pkg = manifest.packages[name];
+    const spec = name + '@' + released.version;
+    if (pkg?.version !== released.version || pkg.sri !== released.sri) throw Error(spec + ' 缺包或版本/SRI 不符');
+    console.log(spec + ' 发布提交 SRI 一致');
+  }
+  if (online !== '1') return;
+  // 显式只读诊断：固定 npmjs，不读取 npm 配置、不跟随重定向、不下载包体。
+  const registry = 'https://registry.npmjs.org/';
+  for (const [name, released] of entries) {
+    if (released.registry !== registry) throw Error('拒绝对非 npmjs 基线做公网诊断');
+    const url = registry + encodeURIComponent(name) + '/' + encodeURIComponent(released.version);
+    let response;
+    try {
+      response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+    } catch {
+      throw Object.assign(Error(name + ' npm 元数据不可达'), { exitCode: 77 });
+    }
+    if (!response.ok) throw Error(name + ' npm HTTP ' + response.status);
+    const pkg = await response.json();
+    if (pkg.name !== name || pkg.version !== released.version || pkg.dist?.integrity !== released.sri)
+      throw Error(name + ' npm 元数据与基线不符');
+  }
+}
+try { await check(); } catch (err) {
+  process.exitCode = err.code === 'BASELINE_MISSING' || err.exitCode === 77 ? 77 : 1;
+  console.error(err.message);
+}
+JS
+  rc=$?
+  case "$rc" in
+    0) ok C:content "$RELEASE_SHA 一致" ;;
+    77) skip C:content '缺少发布对拍前置' ;;
+    *) bad C:content "发布对拍失败 rc=$rc" ;;
+  esac
 }
 
 case "$MODE" in
