@@ -58,6 +58,23 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 2. 在 `/tree` 选择完整调用边界，保留旧分支并跳过摘要。即使 `blocked`、没有确认 UI、目标批次不完整或无法预览，Auto 也不否决无摘要导航或 `/fork`、`/clone`。开启守卫后仍会拒绝风险摘要、重新检查实际请求；回退不代表新路径通过检查。
 3. 在新分支复核通过后，仅由父会话显式 `resume`，跟踪新 run，已完成的同组任务只验收不重跑。不确定安全边界时停止，改用人工整理的安全交接。插件不检查进程锁、不代替人工批准、不会改写 JSONL；内存状态和本地确认在重载后不保证保留，仍须核查投影和实际历史。
 
+### pool-error v1 对拍结论
+
+**保留 Auto 本地识别，跨仓未验。** 下表只记录 [Auto 识别器](../src/policy/pool-error.ts) 对合成输入的结果。没有获准的网关样本，**每项对端均缺证，无双方实测**。Pi 1.12 扩展文档只说明钩子能提供什么：HTTP 响应可能出现多次或缺失，流事件是已解析的 `data`，不保证是原始 SSE 帧；不能由此推断网关实际发送的码或文案。
+
+| 输入（各通道单独测试） | Auto 映射 | 证据（网关侧均缺证） |
+|---|---|---|
+| HTTP `x-pool-error` 或 `X-Pool-Error` | 上述八个标准码 → 同名终因；另接受下一行的三个别名。状态码本身不证明凭据风险 | 本地合成 |
+| 失败消息的 `error.code`，或 `errorMessage` 中 JSON 的 `error.code` / 顶层 `code` | 八个标准码 → 同名终因；`context_length_exceeded`、`context_too_large` → `context_limit`，`content_filter` → `content_refusal`。不从 HTTP 钩子读取响应体 | 本地合成 |
+| SSE `error` 的 `code`、`response.failed` 的 `response.error.code` | 标准码和别名同上；另有 `response.refusal.done` → `content_refusal`，`response.cancelled` → `request_cancelled` | 本地合成 |
+| 最终助手 `stopReason=error` 的失败文本 | 单独的码或别名、去掉 HTTP 状态前缀后的八条固定首句 → 对应终因；例如 `The upstream refused this request.` → `content_refusal`。文首的 100 轮提示 → `conversation_limit`，不是 `context_limit` | 本地合成；100 轮提示另有文档预期 |
+| 未知码、大小写不同的码、普通 400、401/403 认证失败、单独的 429 或 500 | 没有其他线索时无终因，不把未知值归成某个已知码 | 本地合成 |
+| 成功回答、普通输出增量或工具正文引用同一错误 | 正文不作错误字段解析；正常结束无终因 | 本地合成 |
+| 助手失败且无明确终因 | 已有部分输出 → `stream_interrupted`，否则最后的 HTTP 502/503/504 → `upstream_unavailable`；明确终因不会被此兜底替换 | 本地合成 |
+| 助手 `stopReason=aborted`、响应与请求的边界 | 单独取消 → `request_cancelled`；新 HTTP 响应替换旧响应证据、清掉部分输出标记；新请求也清掉待结算终因 | 本地合成 |
+
+仓内 `test/fixtures/pool-error-v1.synthetic.json` 列出八条固定首句、别名和未知码，`test/model-safety.test.mjs` 分通道验证。**先共用夹具，再考虑共用代码**：取得获准的脱敏样本、双方维护者确认字段与预期后，先让两端分别跑同一组正反例并记录差异。只有双方确有重复维护成本、对拍通过且约定版本兼容和回退办法，才考虑独立纯协议包（码、别名、无终因与样本）。网关路由和重试、凭据读取、Auto 的请求观察、文本兼容与续轮决策均不进契约。
+
 ## 子代理：必载、回执、命中分别核查
 
 **以下守卫注册、回执和请求命中只适用于 `PI_AUTO_MODEL_GUARDS=1`。** 关闭时不注册、不自报保护。本地前台 Pi 子会话不加载环境扩展，后台发现也可能被 `extensions: []` 或角色、项目覆盖关闭。工具白名单、继承模型、父会话已注册或有 `context_usage` 都不是保护证明。

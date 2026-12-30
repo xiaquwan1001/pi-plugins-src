@@ -1,0 +1,39 @@
+{
+  "causes": [
+    {
+      "classification": "credential_risk",
+      "firstSentence": "Request blocked before forwarding because it may contain credentials."
+    },
+    {
+      "classification": "unsupported_modality",
+      "firstSentence": "Request blocked because the selected upstream does not support all input modalities."
+    },
+    {
+      "classification": "context_limit",
+      "aliases": ["context_length_exceeded", "context_too_large"],
+      "firstSentence": "Request blocked because the selected upstream context limit would be exceeded."
+    },
+    {
+      "classification": "conversation_limit",
+      "firstSentence": "Request blocked because the selected upstream conversation limit would be exceeded."
+    },
+    {
+      "classification": "content_refusal",
+      "aliases": ["content_filter"],
+      "firstSentence": "The upstream refused this request."
+    },
+    {
+      "classification": "stream_interrupted",
+      "firstSentence": "The upstream stream was interrupted before completion."
+    },
+    {
+      "classification": "request_cancelled",
+      "firstSentence": "The request was cancelled before completion."
+    },
+    {
+      "classification": "upstream_unavailable",
+      "firstSentence": "The upstream is temporarily unavailable."
+    }
+  ],
+  "unknownCodes": ["future_pool_error", "CREDENTIAL_RISK", "toString"]
+}
