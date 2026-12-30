@@ -18,7 +18,7 @@
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
 //   C35 lease hub 端点解析 env 口径（`pi-auto-lease#resolveLeaseEndpoint` ↔ C33 resolver 对拍）
 //   C38 hub 插件依赖闭包（mailbox/integrity 两契约及其传递库）host peer 全 optional，且纯 Node 契约入口无 host import
-//   C41 会话认领任务只读契约（mailbox/tasks + handoff/taskboard contract 两来源 + fail-open + --avoid-claimed 路由）
+//   C41 会话认领任务只读契约（taskboard 当前认领、handoff 历史上下文与 --avoid-claimed 路由）
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -2583,14 +2583,12 @@ async function checkSessionJsonlSingle() {
  * 判据：
  *   1) 三个纯 Node 出口存在且清单导出到 .mjs：`pi-mailbox/tasks`、`pi-agent-handoff/contract`、
  *      `pi-taskboard/contract`；契约实现文件不静态 import 宿主包（`@earendil-works/*` / typebox）；
- *   2) 两来源正常用例（临时隔离 agentDir / taskboard state，真 taskboard CLI 写出 doing 租约）：
- *      `readClaimedTask` 分别读到 taskboard（taskId/title/state=doing）与 handoff（brief/goal 标题），
- *      错 sessionId 返回 null；`pi-mailbox/tasks` 优先级/handoff 回退/全失败 fail-open null 成立；
- *   3) 路由负/正例：`mailbox-send -C <dir> --avoid-claimed` 命中已认领会话 ⇒ exit 3 `[all-claimed]` 零 inbox；
- *      同一环境设 `PI_MAILBOX_CLAIMED_TASKS=0`（kill switch/fail-open 回退旧模式）⇒ exit 0 投 inbox。
+ *   2) 只有 taskboard 当前有效认领才是 claimedTask；到期、错归属、读取失败返回 null，
+ *      不回退到独立展示的 handoffContext（交接历史）；
+ *   3) --avoid-claimed 拒投已认领会话（exit 3 [all-claimed]），仅有历史或关闭任务读取时正常投递。
  */
 async function checkClaimedTaskContracts() {
-	const id = "C41 会话认领任务只读契约（mailbox/tasks + handoff/taskboard contract 两来源 + fail-open + --avoid-claimed 路由）";
+	const id = "C41 会话认领任务只读契约（taskboard 当前认领、handoff 历史上下文与 --avoid-claimed 路由）";
 	const problems = [];
 	const fail = (msg) => problems.push(msg);
 	const manifests = {
@@ -2634,18 +2632,19 @@ async function checkClaimedTaskContracts() {
 		bad(id, `契约模块 import 失败: ${short(error)}`);
 		return;
 	}
-	for (const [label, mod, names] of [
-		["pi-mailbox/tasks", tasksModule, ["readClaimedTask", "annotateClaimedTasks", "CLAIMED_TASK_API_VERSION"]],
-		["pi-agent-handoff/contract", handoffContract, ["readHandoffClaim", "handoffStateRoot", "HANDOFF_CONTRACT_API_VERSION"]],
-		["pi-taskboard/contract", taskboardContract, ["readTaskboardClaim", "taskboardStateRoot", "TASKBOARD_CONTRACT_API_VERSION"]],
+	for (const [label, mod, key, version, functions] of [
+		["pi-mailbox/tasks", tasksModule, "CLAIMED_TASK_API_VERSION", 2,
+			["readClaimedTask", "readHandoffContext", "annotateClaimedTasks"]],
+		["pi-agent-handoff/contract", handoffContract, "HANDOFF_CONTRACT_API_VERSION", 1,
+			["readHandoffClaim", "readHandoffContext", "readHandoffContexts", "handoffStateRoot"]],
+		["pi-taskboard/contract", taskboardContract, "TASKBOARD_CONTRACT_API_VERSION", 2,
+			["readTaskboardClaim", "taskboardStateRoot"]],
 	]) {
-		for (const name of names) {
-			if (mod?.[name] === undefined) fail(`${label} 未导出 ${name}`);
+		if (mod[key] !== version) fail(`${key}=${JSON.stringify(mod[key])}（应为 ${version}）`);
+		for (const name of functions) {
+			if (typeof mod[name] !== "function") fail(`${label} 未导出函数 ${name}`);
 		}
 	}
-	if (tasksModule?.CLAIMED_TASK_API_VERSION !== 1) fail("CLAIMED_TASK_API_VERSION !== 1");
-	if (handoffContract?.HANDOFF_CONTRACT_API_VERSION !== 1) fail("HANDOFF_CONTRACT_API_VERSION !== 1");
-	if (taskboardContract?.TASKBOARD_CONTRACT_API_VERSION !== 1) fail("TASKBOARD_CONTRACT_API_VERSION !== 1");
 	if (problems.length) {
 		bad(id, problems.slice(0, 4).join(" | "));
 		return;
@@ -2691,56 +2690,69 @@ async function checkClaimedTaskContracts() {
 		const taskId = created.task.id;
 		runTb(["claim", taskId, "--cwd", repo, "--session-id", "sid-taskboard", "--json"]);
 
-		const tbClaim = await tasksModule.readClaimedTask({ sessionId: "sid-taskboard", pid: null, cwd: repo }, { env });
-		if (tbClaim?.source !== "taskboard" || tbClaim.taskId !== taskId || tbClaim.title !== "契约任务标题" || tbClaim.state !== "doing") {
-			fail(`taskboard 来源读面漂移: ${JSON.stringify(tbClaim)}`);
+		const owner = { sessionId: "sid-taskboard", cwd: repo };
+		const now = Date.now();
+		const tbClaim = await tasksModule.readClaimedTask(owner, { env, now });
+		const expiry = Date.parse(tbClaim?.expiresAt);
+		if (
+			tbClaim?.source !== "taskboard" || tbClaim.taskId !== taskId || tbClaim.title !== "契约任务标题" || tbClaim.state !== "doing" ||
+			tbClaim.valid !== true || tbClaim.status !== "active" || tbClaim.matchedBy !== "sessionId" ||
+			tbClaim.observedAt !== new Date(now).toISOString() || !(expiry > now)
+		) {
+			fail(`taskboard 有效认领漂移: ${JSON.stringify(tbClaim)}`);
+		} else if (await tasksModule.readClaimedTask(owner, { env, now: expiry }) !== null) {
+			fail("到达 expiresAt 的租约不应再算当前认领");
 		}
-		const hoClaim = await tasksModule.readClaimedTask({ sessionId: "sid-handoff", pid: null, cwd: repo }, { env });
-		if (hoClaim?.source !== "handoff" || hoClaim.title !== "交接简报标题") {
-			fail(`handoff 来源读面漂移: ${JSON.stringify(hoClaim)}`);
+		const history = { sessionId: "sid-handoff", cwd: repo };
+		const context = await tasksModule.readHandoffContext(history, { env });
+		if (
+			context?.source !== "handoff" || context.title !== "交接简报标题" || context.kind !== "handoff-history" ||
+			context.historical !== true || context.active !== false || context.activeClaim !== false || context.claimStatus !== "historical"
+		) {
+			fail(`handoff 历史上下文漂移: ${JSON.stringify(context)}`);
 		}
-		const absent = await tasksModule.readClaimedTask({ sessionId: "sid-nobody", pid: null, cwd: repo }, { env });
+		if (await tasksModule.readClaimedTask(history, { env }) !== null) fail("交接历史不得成为当前认领");
+		const absent = await tasksModule.readClaimedTask({ sessionId: "sid-nobody", cwd: repo }, { env });
 		if (absent !== null) fail(`无归属应 fail-open null，实际 ${JSON.stringify(absent)}`);
-		const fallback = await tasksModule.readClaimedTask(
-			{ sessionId: "sid-fallback", pid: null },
-			{ loaders: { taskboard: () => { throw new Error("missing"); }, handoff: () => ({ source: "handoff", title: "回退标题" }) } },
-		);
-		if (fallback?.source !== "handoff" || fallback.title !== "回退标题") fail("单来源失败未回退下一来源");
-		const allFailed = await tasksModule.readClaimedTask(
-			{ sessionId: "sid-fail", pid: null },
-			{ loaders: { taskboard: () => { throw new Error("x"); }, handoff: () => { throw new Error("y"); } } },
-		);
-		if (allFailed !== null) fail("全部来源失败应 fail-open null");
+		const unavailable = () => { throw new Error("missing"); };
+		const [historyOnly] = await tasksModule.annotateClaimedTasks([history], {
+			env, loaders: { taskboard: unavailable, handoff: handoffContract.readHandoffContext },
+		});
+		if (historyOnly.claimedTask !== null || historyOnly.handoffContext?.title !== "交接简报标题") {
+			fail("taskboard 读取失败应保留交接历史，但不得回退为认领");
+		}
+		const [allFailed] = await tasksModule.annotateClaimedTasks([history], {
+			env, loaders: { taskboard: unavailable, handoff: unavailable },
+		});
+		if (allFailed.claimedTask !== null || allFailed.handoffContext !== null) fail("两来源读取失败应各自 fail-open null");
 
-		// 路由正/负例：装配隔离 presence（活 pid = 本进程）→ mailbox-send CLI
+		// 仅切换隔离名册里的会话，同一活 pid（本进程）复用同一个临时 inbox。
 		const presenceDir = path.join(mailboxRoot, "presence");
 		fs.mkdirSync(presenceDir, { recursive: true });
-		fs.writeFileSync(
+		const writePresence = (entry) => fs.writeFileSync(
 			path.join(presenceDir, `${process.pid}.json`),
-			JSON.stringify({
-				pid: process.pid,
-				cwd: repo,
-				heartbeatAt: new Date().toISOString(),
-				boot: false,
-				busy: false,
-				sessionId: "sid-taskboard",
-				mode: "tui",
-			}),
+			JSON.stringify({ ...entry, pid: process.pid, heartbeatAt: new Date().toISOString(), boot: false, busy: false, mode: "tui" }),
 		);
+		writePresence(owner);
 		const mbBin = path.join(ROOT, "pi-mailbox/bin/mailbox-send");
-		const blocked = spawnSync(process.execPath, [mbBin, "-C", repo, "--avoid-claimed", "不应插入已认领会话"], { env, encoding: "utf8" });
+		const send = (text, sendEnv = env) => spawnSync(process.execPath, [mbBin, "-C", repo, "--avoid-claimed", text], {
+			env: sendEnv, encoding: "utf8",
+		});
+		const blocked = send("不应插入已认领会话");
 		if (blocked.status !== 3 || !/\[all-claimed\]/.test(blocked.stderr)) {
 			fail(`--avoid-claimed 正例应 exit 3 [all-claimed]，实际 ${blocked.status} ${blocked.stderr.slice(0, 100)}`);
 		}
 		const inboxDir = path.join(mailboxRoot, "inbox", String(process.pid));
 		const inboxCount = () => (fs.existsSync(inboxDir) ? fs.readdirSync(inboxDir).filter((n) => n.endsWith(".json")).length : 0);
 		if (inboxCount() !== 0) fail("--avoid-claimed 拒绝路径不得写 inbox");
-		const fallbackMode = spawnSync(process.execPath, [mbBin, "-C", repo, "--avoid-claimed", "kill switch 回退旧模式"], {
-			env: { ...env, PI_MAILBOX_CLAIMED_TASKS: "0" },
-			encoding: "utf8",
-		});
+		const fallbackMode = send("kill switch 回退旧模式", { ...env, PI_MAILBOX_CLAIMED_TASKS: "0" });
 		if (fallbackMode.status !== 0 || inboxCount() !== 1) {
 			fail(`PI_MAILBOX_CLAIMED_TASKS=0 应回退旧投递（exit 0 且 1 件），实际 ${fallbackMode.status} inbox=${inboxCount()} ${fallbackMode.stderr.slice(0, 100)}`);
+		}
+		writePresence(history);
+		const delivered = send("仅有交接历史");
+		if (delivered.status !== 0 || inboxCount() !== 2) {
+			fail(`--avoid-claimed 不应排除仅有交接历史的会话，实际 ${delivered.status} inbox=${inboxCount()} ${delivered.stderr.slice(0, 100)}`);
 		}
 	} catch (error) {
 		fail(`行为断言抛出: ${short(error)}`);
@@ -2749,7 +2761,7 @@ async function checkClaimedTaskContracts() {
 	}
 
 	if (problems.length === 0) {
-		ok(id, "三出口纯 Node；taskboard/handoff 两来源正例 + 错归属/全失败 fail-open；--avoid-claimed exit3 正例 + kill switch 回退旧投递");
+		ok(id, "三出口纯 Node；租约到期、错归属、读失败均无认领；--avoid-claimed 拒投有效认领，交接历史或关闭读取时正常投递");
 	} else {
 		bad(id, problems.slice(0, 4).join(" | "));
 	}

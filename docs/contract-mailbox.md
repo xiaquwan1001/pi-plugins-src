@@ -403,15 +403,17 @@ Hub 端点和授权由 `pi-hub-client` 解析；不跟随重定向、不在鉴�
 
 | 出口 | 真源 | 口径 |
 |---|---|---|
-| `pi-taskboard/contract` | `<stateRoot>/board.db`（`PI_TASKBOARD_STATE` > `<agentDir>/state/taskboard`）只读打开 | `readTaskboardClaim({sessionId,pid,procStart})`：`leases` 的 doing/reserved 租约 + `task_members` 的 doing 成员槽；先按 `sessionId` 精确匹配，没命中再按 `pid` 兜底（带 `procStart` 防 pid 复用）；未终态且未归档任务 |
-| `pi-agent-handoff/contract` | `<agentDir>/state/agent-handoff/audit.log`（含轮转 `audit.log.<pid>`） | `readHandoffClaim({sessionId})`：匹配成功 `dispatch.toSessionId` / `swapped.replacementSessionId` 的最新记录；标题取 `goal`，无 goal 时取 `<briefsDir>` 子树内 `briefFile` 首行（越界路径不读） |
+| `pi-taskboard/contract` v2 | `<stateRoot>/board.db`（`PI_TASKBOARD_STATE` > `<agentDir>/state/taskboard`）只读打开 | `readTaskboardClaim({sessionId,pid,procStart})`：只认未到期的 doing/reserved 租约或 doing 成员槽，排除已释放、终态、归档任务。给了 `sessionId` 就只按它精确匹配；仅缺 `sessionId` 时允许按 `pid` 和 `procStart` 同时匹配 |
+| `pi-agent-handoff/contract` v1 | `<agentDir>/state/agent-handoff/audit.log`（含数字后缀轮转文件） | `readHandoffContext({sessionId})`：匹配成功 `dispatch.toSessionId` / `swapped.replacementSessionId` 的最新历史记录；标题取 `goal`，无 goal 时取 `<briefsDir>` 子树内 `briefFile` 首行（越界路径不读） |
 
-`pi-mailbox/tasks`（纯 Node 读面）把两来源合成派生字段：`readClaimedTask(entry) -> {source,taskId?,title,state?,...} | null`，
-优先级 taskboard > handoff。**任何来源缺失/读失败/没命中 ⇒ `null`，按「未认领」处理（fail-open 回退旧模式）**；
-`PI_MAILBOX_CLAIMED_TASKS=0` 可关掉整层读取。两个来源包在 `pi-mailbox` 里是 optional peer dependency（不装也能跑）。
+`pi-mailbox/tasks` v2 的 `annotateClaimedTasks` 为 `mailbox-send --list --json` 派生两个独立字段，**不写回 presence**：
 
-**展示**：`mailbox-send --list` 文本行追加 `  [<source>[:<taskId>] <state>] <title>`；`--list --json` 每行追加
-派生字段 **`claimedTask`**（结构同上，无归属为 `null`）。它是读时派生字段，**不写回 presence**（未知字段容忍口径不变）。
+- `claimedTask` 由 `readClaimedTask` 读取，仅来自任务板当前有效认领，保留 `observedAt`、`expiresAt`、`status`、`matchedBy`。
+- `handoffContext` 由 `readHandoffContext` 读取，标为 `historical:true`、`active:false`、`claimStatus:"historical"`。
+  `--list` 单独显示为 `[交接历史…]`，**不作为认领的后备来源，也不参与路由排除**。
+
+两来源均为可选 peer。缺包、读失败、未知数据库版本或未命中时，仅对应字段为 `null`；任务板不可用时按未认领处理。
+`PI_MAILBOX_CLAIMED_TASKS=0` 同时关闭两项读取。
 
 **路由（显式 opt-in `--avoid-claimed`）**：只配 `-C/--dir <项目>`，且不能与身份选择器（`--pid` / `--session-id` /
 `--to`）/ `--all` / `--wake` 同给（exit 2，显式身份/广播优先）。开启后按项目路由时先排除已有 `claimedTask` 的会话：
@@ -421,7 +423,7 @@ Hub 端点和授权由 `pi-hub-client` 解析；不跟随重定向、不在鉴�
   路径拉起平级新会话（**不写 inbox**，stdout `spawned <sessionId> (kickoff=delivered)`）；
 - 剩余 0 个且没开 spawn ⇒ exit 3，stderr `[all-claimed]` 并列出带任务归属的候选，一条不投；
 - 剩余 >1 个 ⇒ 仍按原歧义门 exit 3；
-- 任一会话 `claimedTask === null` ⇒ 视为未认领（旧模式），因此回退行为与未加该开关完全一致。
+- `claimedTask === null` 的会话保留为候选，即使它有 `handoffContext`。
 
 默认（不加 `--avoid-claimed`）不读任务、不按任务改道：即使已有会话认领了任务，有匹配就照旧投 inbox；
 `--spawn-if-missing` 仍只在「没有匹配在线会话」时拉起。`--list` 的任务读取不影响投递默认行为。
