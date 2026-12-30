@@ -4,7 +4,7 @@
 这个包只驱动**它所在的那个会话**：上下文到线提醒交接、会话内计时器、
 后台命令完成唤醒、夜间收盘提醒；**默认最小侵入**（开关/loop/夜间提醒/交接提醒默认关；错误轻推默认 `auto` 仅 keepAlive 会话推，见环境变量表），
 idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `auto_timer` / `auto_bg` / `session_handoff`）。
-Auto、计时器、后台命令和开机简报统一以 `pi-auto:wake` 插件消息唤醒（`pi.sendMessage`、`triggerTurn: true`）；不经过用户输入队列。
+叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
 **Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。**Auto 的本地守卫默认全部关闭**，不拦输入、工具、请求、回退、分叉和压缩，不检查或隔离凭据与媒体。保留计数、交接提醒和有界续做，不叠加通用 loop、百分比交接和错误轻推。`/astra-guard` 可看当前开关与分支状态。已有会话升级后先 `/reload`，再在原会话续聊。独立包 `pi-astra-guard` 已退役，旧配置请从 packages 移除。
 
@@ -208,7 +208,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 
 | | 1.x | 2.0 |
 |---|---|---|
-| 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendMessage` 直投（一律 `steer`；handoff 也一样，避免持续工作时排不到队尾） |
+| 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendUserMessage` 直投（一律 `steer`；handoff 也一样，避免持续工作时排不到队尾） |
 | 延迟 | ≤4s | 合并窗口 50ms（`PI_AUTO_WAKE_MS` 可调，0 = 每 tick 立即） |
 | 合并 | pi-mailbox 同批合并 | waker 合并：`【pi:batch】同批 N 条（按序处理）`；`dedupeKey` 相同只留最新 |
 | 过期 | `expiresAt`（20min / 1h） | 不需要（进程内排队最长 50ms） |
@@ -261,7 +261,7 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 （`TransferEncodingError` / `not enough data to satisfy` / `litellm.APIError` / `MidStreamFallbackError` /
 裸 `Connection reset` / 裸 `stream disconnected`）保留为 `gateway`（原生 retry 不覆盖，删了会失去恢复路径）。
 
-**预算与顺序放大防线**：轻推会通过 `sendMessage` 开启新 run，而新 run 的原生 retry 计数会重置，
+**预算与顺序放大防线**：轻推会通过 `sendUserMessage` 开启新 run，而新 run 的原生 retry 计数会重置，
 单靠 `PI_AUTO_NUDGE_MAX` 不能约束「每条错误链实际调用了多少次模型」。pi-auto 侧另计整条错误链的失败调用数，
 以 `PI_AUTO_ERROR_ATTEMPT_MAX`（默认 `8 = (1+3)×(1+1)`）封顶；用尽写 `nudge-exhausted reason=attempt-budget`。
 成功回合、人工输入、开关 off、`session_tree`、`abort` 等边界统一清零错误链计数（`error-chain-reset`）。

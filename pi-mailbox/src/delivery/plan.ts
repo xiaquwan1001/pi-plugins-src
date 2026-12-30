@@ -60,6 +60,14 @@ export type DeliveryPlan = {
 	dropped: { file: string; reason: string; attachments: number }[];
 };
 
+/** 仅按来源和稳定投递 ID 识别纯文本完成回调，不从正文猜测，也不匹配复用 kickoff。 */
+export function isCompletion(message: InboxMessage): boolean {
+	const id = messageIdOf(message);
+	if (!id || message.attachments?.length) return false;
+	return (message.from === "pi-peer-agent" && id.startsWith("peer-agent:done:")) ||
+		(message.from === "taskboard" && /^taskboard:.+:\d+:(done|failed|blocked|cancelled):v\d+$/.test(id));
+}
+
 /**
  * 这条消息什么时候进上下文（2026-12-05 用户反馈修正）。
  *
@@ -68,14 +76,15 @@ export type DeliveryPlan = {
  * 等了整轮 40 分钟）。`steer` 是 pi 的默认口径：当前 assistant turn 的工具调用跑完、下一次 LLM
  * 调用之前就注入，即「下一个窗口」；空闲时两者都立即起一轮，没有区别。
  *
- * 优先级：消息自带 `deliverAs` > 环境变量 `PI_MAILBOX_DELIVER` > `"steer"`。
+ * 完成回调固定插队；普通件优先级：消息自带 `deliverAs` > 环境变量 `PI_MAILBOX_DELIVER` > `"steer"`。
  * 写错的值一律当没写（老写方没有这个字段，不能因为读方升级就吞消息）。
  */
 export function resolveDeliverAs(
 	message: InboxMessage,
 	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): DeliverAs {
-	return deliverAsOf(message, env);
+	// 旧 watcher 显式写 followUp，旧任务板可能没写时机；inbox 和离线补投走同一判据。
+	return isCompletion(message) ? "steer" : deliverAsOf(message, env);
 }
 
 /**

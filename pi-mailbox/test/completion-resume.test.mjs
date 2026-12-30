@@ -9,6 +9,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { readWaitingEntriesForSession } from "pi-auto-core/contract";
 import { drainInbox } from "../src/delivery/drain.ts";
+import { resolveDeliverAs } from "../src/delivery/plan.ts";
 import { drainPendingForSession } from "../src/delivery/pending.ts";
 
 const run = promisify(execFile);
@@ -79,15 +80,31 @@ test("both producers queue once before resume; same poll makes a single turn, pr
 	assert.equal(drain(), 0, "both message ids are already accounted for");
 });
 
-test("ordinary mail and reuse break a batch; legacy followUp completions are promoted to custom steer", async t => {
+test("only recognized text callbacks override the receiver default and legacy followUp", () => {
+	const env = { PI_MAILBOX_DELIVER: "followUp" };
+	const peer = { from: "pi-peer-agent", id: "peer-agent:done:worker:caller" };
+	const tasks = ["done", "failed", "blocked", "cancelled"].map(status => ({
+		from: "taskboard", id: `taskboard:project:ticket:1:${status}:v2`,
+	}));
+	for (const message of [peer, ...tasks]) {
+		assert.equal(resolveDeliverAs(message, env), "steer");
+		assert.equal(resolveDeliverAs({ ...message, deliverAs: "followUp" }, {}), "steer");
+	}
+	for (const message of [
+		{ ...peer, from: "manual" }, { ...peer, attachments: [{ path: "/tmp/file" }] },
+		{ ...peer, id: "peer-agent:reuse:w:digest" }, { from: "taskboard", id: "taskboard:t:1:claimed:v4" },
+	]) assert.equal(resolveDeliverAs(message, env), "followUp");
+});
+
+test("ordinary mail and reuse keep their timing and separate batches; adjacent legacy callbacks steer together", async t => {
 	const { root, inboxDir } = await fixture(t);
 	const items = [
 		["pi-peer-agent", "peer-agent:done:w:p", "first"],
-		["pi-peer-agent", "peer-agent:reuse:w:digest", "kickoff"],
+		["pi-peer-agent", "peer-agent:reuse:w:digest", "kickoff", "followUp"],
 		["taskboard", "taskboard:t:1:done:v4", "second"],
 		["taskboard", "taskboard:other", "note"],
 		["taskboard", "taskboard:t:2:failed:v5", "third"],
-		["manual", "message", "hello"],
+		["manual", "message", "hello", "followUp"],
 		["pi-peer-agent", "peer-agent:done:w2:p", "fourth"],
 		["taskboard", "taskboard:t:3:blocked:v6", "fifth", "followUp"],
 	];
@@ -96,13 +113,12 @@ test("ordinary mail and reuse break a batch; legacy followUp completions are pro
 		fs.writeFileSync(path.join(inboxDir, i + ".json"), JSON.stringify({ from, id, text, deliverAs }));
 	}
 	drainInbox({ root, inboxDir, self: { pid: process.pid, sessionId: recipient },
-		send: (text, _attachments, mode, type) => sent.push([text, mode, type]) });
-	const completion = "pi-mailbox:completion";
+		send: (text, _attachments, mode) => sent.push([text, mode]) });
 	assert.deepEqual(sent, [
-		["【pi:mailbox】 first", "steer", completion], ["【pi:mailbox】 kickoff", "steer", undefined],
-		["【pi:mailbox】 second", "steer", completion], ["【pi:mailbox】 note", "steer", undefined],
-		["【pi:mailbox】 third", "steer", completion], ["【pi:mailbox】 hello", "steer", undefined],
-		["【pi:mailbox】 fourth\n【pi:mailbox】 fifth", "steer", completion],
+		["【pi:mailbox】 first", "steer"], ["【pi:mailbox】 kickoff", "followUp"],
+		["【pi:mailbox】 second", "steer"], ["【pi:mailbox】 note", "steer"],
+		["【pi:mailbox】 third", "steer"], ["【pi:mailbox】 hello", "followUp"],
+		["【pi:mailbox】 fourth\n【pi:mailbox】 fifth", "steer"],
 	]);
 });
 

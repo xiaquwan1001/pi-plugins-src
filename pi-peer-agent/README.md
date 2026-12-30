@@ -99,7 +99,7 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 - 正文示例：`【pi:peer-agent】 goal“复核通知逻辑” done · pi --session <child>`。目标只取前 20 个 Unicode 码点，超长加 `…`。
   `idle` / `exit` 显示 `done`，只表示观察到收尾，不代表任务验收通过；`error` / `aborted` 显示 `failed`。详情用 `last_report` 查。
 - 和任务板共用 `pi-notify-core` 的完成回调。任务板派发 peer 时不再额外开 watcher，只按板上状态通知。
-  `mailbox-send` 钉住原 session，允许 watcher 回投父会话，新版收件插件以 `pi-mailbox:completion` 唤醒（忙时 `steer`，不进入用户消息队列）；离线先排队，再尝试经本机 Hub 恢复原会话。
+  `mailbox-send` 钉住原 session，允许 watcher 回投父会话，在线用 `--steer`；离线先排队，再尝试经本机 Hub 恢复原会话。
   需新版 `mailbox-send`、可定位的原 JSONL 和已启用的收件插件。旧 CLI 或恢复失败仍保留排队件；
   `sent` + `delivery.queued:true`（audit `notify_deferred`）只表示曾排队，不代表已唤醒或已读。
 - 恰一次：状态机 `pending → watching → sending → sent|failed|expired` + watcher 文件锁；同一 `sessionId`

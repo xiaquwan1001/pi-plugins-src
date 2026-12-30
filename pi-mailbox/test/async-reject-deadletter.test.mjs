@@ -4,7 +4,7 @@
 //   1. reject 的件改名 `<name>.json.rejected`，**不放回** `*.json` —— 宿主可能「已入队后又 reject」
 //      （压缩期拒绝提交），放回原名就等于下一轮再投一遍，同一段内容进上下文两次。
 //   2. `DrainDeps.onRejected(file, error)` 每件一次（合并批被拒时每份文件各一次），扩展据此弹 UI；
-//      `logs/error.log` 那行带 `where:"sendMessage-async"` + `file` + `message`（不写正文）。
+//      `logs/error.log` 那行带 `where:"sendUserMessage-async"` + `file` + `message`（不写正文）。
 //   3. `.rejected` 与其它证据后缀同保留期（`GARBAGE_AGE_MS`）由 gc 清掉。
 // 走 `drainInbox()` 直连（不经扩展）是为了把回调参数与「第二次 drain 不再 send」钉死在 seam 上。
 import assert from "node:assert/strict";
@@ -78,7 +78,7 @@ test("drainInbox：异步 reject ⇒ 死信 .json.rejected、onRejected 收到 (
 		assert.equal(rejected.length, 1, "每件一次回调");
 		assert.equal(rejected[0].file, "100-timer.json", "回调参数 1 = 该件原名");
 		assert.equal(rejected[0].error, rejection, "回调参数 2 = 宿主给的原对象");
-		const errors = errorLines(box.root).filter((line) => line.where === "sendMessage-async");
+		const errors = errorLines(box.root).filter((line) => line.where === "sendUserMessage-async");
 		assert.equal(errors.length, 1);
 		assert.equal(errors[0].file, "100-timer.json");
 		assert.match(errors[0].message, /host refused/);
@@ -122,7 +122,7 @@ test("drainInbox：合并批被 reject ⇒ 每份文件各一个 .rejected + 各
 		assert.equal(sends.length, 1, "同批 pi-auto 合成一条投递");
 		assert.deepEqual(readdirSync(box.inboxDir).sort(), ["200-a.json.rejected", "300-b.json.rejected"]);
 		assert.deepEqual(rejected.sort(), ["200-a.json", "300-b.json"], "每份文件回调一次（file 定位到件）");
-		const errors = errorLines(box.root).filter((line) => line.where === "sendMessage-async");
+		const errors = errorLines(box.root).filter((line) => line.where === "sendUserMessage-async");
 		assert.deepEqual(errors.map((line) => line.file).sort(), ["200-a.json", "300-b.json"]);
 		assert.ok(
 			errors.every((line) => /compaction in progress/.test(line.message)),

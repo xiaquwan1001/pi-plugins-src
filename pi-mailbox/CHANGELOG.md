@@ -2,9 +2,7 @@
 
 ## Unreleased
 
-- peer / taskboard 完成回调经插件消息唤醒，兼容旧 `followUp` 件和离线补投；旧 Auto 件也不再冒充用户。
-
-- 新增 `PI_MAILBOX_RESUME_IF_OFFLINE=1`：精确目标离线排队后尝试经本机 Hub 恢复原会话；相邻同投递时机的完成回调合并注入、逐 ID 记账。离线件保留过期时间，干跑不落件。
+- 新增 `PI_MAILBOX_RESUME_IF_OFFLINE=1`：精确目标离线排队后尝试经本机 Hub 恢复原会话；相邻的纯文本 peer / 任务板完成回调合并后以原生 `steer` 插队、逐 ID 记账，包括旧版 `followUp` 和离线补投件。离线件保留过期时间，干跑不落件。
 
 ## 0.18.5 — 2026-12-29（投递账本短锁合并，修丢更新）
 

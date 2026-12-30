@@ -26,11 +26,16 @@ test("legacy pending peer wakes idle Pi; live task and peer steer past a queued 
 		HOME: dir, PATH: previous.PATH, PI_CODING_AGENT_DIR: dir, PI_MAILBOX_DIR: root,
 		PI_MAILBOX_DELIVER: "followUp", PI_MAILBOX_POLL_MS: "15", PI_MAILBOX_STARTUP_PENDING_GRACE_MS: "20",
 	};
-	let session;
-	t.after(() => {
-		session?.dispose();
-		process.env = previous;
-		rmSync(dir, { recursive: true, force: true });
+	let session, services;
+	t.after(async () => {
+		try {
+			await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			session?.dispose();
+			await services?.modelRuntime.dispose?.();
+		} finally {
+			process.env = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 	writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
 		api: "openai-completions", baseUrl: "http://127.0.0.1:1", apiKey: "fixture", models: [{ id: "local" }],
@@ -42,14 +47,9 @@ test("legacy pending peer wakes idle Pi; live task and peer steer past a queued 
 	mkdirSync(pending, { recursive: true });
 	const peer = { from: "pi-peer-agent", id: `peer-agent:done:w:${sid}`, toSessionId: sid, text: "idle callback", deliverAs: "followUp" };
 	writeFileSync(join(pending, "old.json"), JSON.stringify(peer));
-	const requests = [], inputs = [], errors = [], starts = [];
-	const services = await createAgentSessionServices({ cwd: dir, agentDir: dir, resourceLoaderOptions: {
+	const requests = [], errors = [];
+	services = await createAgentSessionServices({ cwd: dir, agentDir: dir, resourceLoaderOptions: {
 		noExtensions: true, noContextFiles: true, extensionFactories: [mailbox, pi => {
-			pi.on("input", e => {
-				inputs.push(e.text);
-				if (e.source === "extension") return { action: "handled" };
-			});
-			pi.on("before_agent_start", e => { starts.push(e.messageType); });
 			pi.registerTool({
 				name: "work", label: "work", description: "local", parameters: { type: "object", properties: {} },
 				async execute() {
@@ -57,7 +57,7 @@ test("legacy pending peer wakes idle Pi; live task and peer steer past a queued 
 					const opts = { root, pid: process.pid, toSessionId: sid };
 					writeMessage({ ...opts, from: "taskboard", id: "taskboard:x:y:1:blocked:v3", text: "task callback" });
 					writeMessage({ ...opts, ...peer, id: `peer-agent:done:w2:${sid}`, text: "busy callback" });
-					await until(() => sent.mock.callCount() === 2);
+					await until(() => session.pendingMessageCount >= 2);
 					return { content: [{ type: "text", text: "ok" }], details: {} };
 				},
 			});
@@ -77,21 +77,18 @@ test("legacy pending peer wakes idle Pi; live task and peer steer past a queued 
 		return stream;
 	};
 	({ session } = await createAgentSessionFromServices({ services, sessionManager: sm }));
-	const sent = t.mock.method(session, "sendCustomMessage");
+	const sent = t.mock.method(session, "sendUserMessage");
 	await session.bindExtensions({ mode: "rpc", uiContext: { notify() {} }, onError: e => errors.push(e.event) });
 	await until(() => requests.length > 0);
 	await session.waitForIdle();
 	await session.prompt("start");
 	await session.waitForIdle();
 	assert.deepEqual(errors, []);
-	assert.deepEqual(starts, ["custom", "user"]);
-	assert.deepEqual(inputs, ["start", "user follow-up"]);
+	assert.deepEqual(sent.mock.calls.map(call => call.arguments[1]), [{ deliverAs: "steer" }, { deliverAs: "steer" }]);
 	assert.equal(requests.length, 4);
 	assert.match(requests[0], /idle callback/);
 	assert.match(requests[2], /task callback/);
 	assert.match(requests[2], /busy callback/);
 	assert.match(requests[3], /user follow-up/);
-	const notices = sm.getBranch().filter(e => e.type === "custom_message");
-	assert.deepEqual(notices.map(e => [e.customType, e.display]), Array(2).fill(["pi-mailbox:completion", true]));
-	assert.equal(sm.getBranch().filter(e => e.message?.role === "user").length, 2);
+	assert.equal(sm.getBranch().filter(e => e.message?.role === "user").length, 4);
 });

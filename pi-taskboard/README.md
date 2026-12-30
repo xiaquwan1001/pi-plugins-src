@@ -56,7 +56,7 @@ taskboard ack <inbox 给出的回执>
 - **指针位置（不写项目 `.pi/`）**：指针数据只存插件运行态：默认全局 `<stateRoot>/POINTER.md`，每 board 迁移位置 `<stateRoot>/pointers/<board>.md`（`stateRoot` = `<agentDir>/state/taskboard`，可由 `PI_TASKBOARD_STATE` 覆盖）。项目原生 `.pi/` 是 pi 配置目录，不再写入/创建；历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时自动迁移到状态根（旧文件存在则只读复制块外文本，不改写/不删除旧文件），显式 `config --pointer-file` 指到项目 `.pi/` 返回 `invalid-pointer-file`。
 - **通知与回调**：配置 `--notify-session` 或 `--notify-label` 后，终态和阻塞由任务板通知；即使派的是 peer，也不开独立的收尾 watcher。两种来源共用 `pi-notify-core` 的完成回调，独立 [webhook](docs/CALLBACK.md) 不变。
   - 示例：`【pi:taskboard】 goal“复核通知逻辑” blocking · pi --session <worker>`。取标题前 20 个 Unicode 码点，超长加 `…`；状态为 `done`、`failed`、`blocking`（板内 `blocked`）或 `cancelled`。没有本次 worker 会话时改给 `taskboard show <id>`，不把派发者或 subagent 的 run ID 当会话。
-  - 在线由新版信箱插件发 `pi-mailbox:completion` 唤醒，忙时 `steer`，不进入用户消息队列。精确 session 离线先排队（`notify.deferred`，不是已读），新版 `mailbox-send` 再尝试经本机 Hub 恢复原会话，需要原 JSONL 和收件插件。旧 CLI 或恢复失败保留排队件；标签离线不排队、不拉起。投递失败只记 `notify.failed`，不重试、不改变任务结果。
+  - 在线用 `--steer`。精确 session 离线先排队（`notify.deferred`，不是已读），新版 `mailbox-send` 再尝试经本机 Hub 恢复原会话，需要原 JSONL 和收件插件。旧 CLI 或恢复失败保留排队件；标签离线不排队、不拉起。投递失败只记 `notify.failed`，不重试、不改变任务结果。
 
 ## CLI 速查
 

@@ -10,7 +10,7 @@
  *         不做跨进程投递（归 pi-mailbox）。
  *
  * 消费顺序为什么是「认领优先」而不是「投递成功再删」（2026-12-08 复核 P0）：
- *   宿主扩展面的 `sendMessage` 返回 `void`，异步失败只走 emitError ⇒ 「投递成功」不可观测；
+ *   宿主扩展面的 `sendUserMessage` 返回 `void`，异步失败只走 emitError ⇒ 「投递成功」不可观测；
  *   而 `await` 它会把 `session_start` 卡到整轮结束。所以只能 fire-and-forget：
  *     同步 rename 认领（CAS，多实例并发只有一个成功）→ 注入（waker 排队，投递时失败已就地 catch）。
  *   认领**不回滚**：注入口拿不到「宿主真投进去了」这个结果（`wake` 只入队，flush 在别的 tick 且自己吞错），

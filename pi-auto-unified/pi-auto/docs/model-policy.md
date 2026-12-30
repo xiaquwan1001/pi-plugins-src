@@ -72,7 +72,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 - 手动交接默认省略 `model`，需要指定时写完整的 `provider/model`。交接状态只控制自动化与提醒，见[交接后的处理](#交接后在哪个会话继续)。
 - `agent_before_settle` 的有界草稿分两类。① **轮次不足提醒（纯计数）**：受控会话有效助手 < 15、工具调用 < 1 等最低线未达且不只是缺 user 发言时，结算边界追加 `pi-astra-guard:continue` 草稿（手动会话 `keepAlive=false` 也会提醒）；不判断任务语义、不要求任务证据；文案提示“手上的活做完了就看看 peer 状态，审计仓库，方便后续任务调度”，最多 `maxAutoContinue` 次，且上次提醒后需有新的工具结果才再次提醒；只缺 user 发言时不提醒，扩展提醒不冒充真人发言；到交接线（`needsHandoff`）时让位给交接。② **任务证据续做**：`keepAlive=true` 的主会话另有 `pi-astra-guard:task` 证据（主 UI `/astra-guard pending`、`verify`、`progress`，或集成方 `custom` 类型 `customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}` 或 `verification: "pending"`）且预算允许时续做；后续必须有更大的非负整数 `progress`，单个工具结果不是进展；取消、拒绝、等待、已有续轮、交接或待处理消息时不续做；新 user 消息清掉旧待办依据。禁用全部续做可设 `maxAutoContinue: 0`。
 - 兼容历史 `pi-astra-guard:continue` 和 `pi-astra-guard:handoff` 草稿。已有续轮提议、同边界任务更新或上下文修复时让出。待处理消息会阻止额外续轮；工具批次到线时，提醒按 Pi 的 `steer` 队列顺序投递，先于排队的 `followUp`，不撤销已有输入。
-- 用户输入启动新一轮时，策略在首条模型请求前通过 `before_agent_start` 返回 `pi-auto:usage-hint` 插件消息，正文为 `steerOnUserInput`（内置文本：“插件会自动通知交接线，累计用量直接查context”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入。只在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达到 `minUserTurns`（默认 2）时注入，达到后不再追加，避免每轮重复；重载后历史注入无法识别来源时按保守方向不再追加。打印模式（`pi -p`）、子代理仅策略入口、handoff 新会话 kickoff、mailbox/hub 空闲 prompt 都走这条路径；会话忙时以 steer/followUp 插进当前 run 的消息不会注入。它不产生独立的用户输入或新一轮请求；设为空字符串关闭。
+- 用户输入启动新一轮时，策略在首条模型请求前把 `steerOnUserInput` 文本作为一条 `deliverAs: "steer"` 的用户消息排进队列（内置文本：“插件会自动通知交接线，累计用量直接查context”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。只在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达到 `minUserTurns`（默认 2）时注入，达到后不再追加，避免每轮重复；重载后历史注入无法识别来源时按保守方向不再追加。打印模式（`pi -p`）、子代理仅策略入口、handoff 新会话 kickoff、mailbox/hub 空闲 prompt 都走这条路径；会话忙时以 steer/followUp 插进当前 run 的消息不会注入。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
 
 ## 配置与离线验证
 
@@ -100,6 +100,6 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 | `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / 无 | 达到任一值即暂停自动续轮，不作请求准入判断 |
 | `MAX_CONTINUE` | `3` | 轮次提醒与任务证据续做的上限，`0` 禁用 |
 | `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩指引、凭据检查、重复派发提醒、请求工具交接；检查和派发提醒需开启守卫 |
-| `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 随用户启动请求附上的插件提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
+| `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
 
 在仓根运行 `node --test pi-auto-unified/pi-auto/test/model-*.test.mjs`（含 SDK 双入口加载用例 `model-policy-sdk.test.mjs`）。覆盖本地到线后的 RPC 输入、网关限额后的再次提交、交接拒收与提交后原会话续聊和重载的工具执行、无接管授权提示、默认无拦截的回退与重载、显式开启守卫后的风险摘要、结算、steer 提醒和 Pi SDK 主入口/仅策略子路径两种加载顺序；使用临时会话、模拟模型回复，不连接网关、不实际派单。另运行 `npm run typecheck` 检查声明。离线测试不代替网关联测。

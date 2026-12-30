@@ -4,7 +4,7 @@
  * **不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
  * 这个包只驱动**它所在的那个会话**：最简 loop 续轮草稿（`agent_before_settle` 返回 `custom_message` +
  * `continue:true`，不唤醒新会话）、上下文到线提醒交接、夜间收盘提醒、
- * 干完播报、等待件心跳。需要主动唤醒时走 pi 自己的 `pi.sendMessage`（loop 不走 wake，走边界返回）。
+ * 干完播报、等待件心跳。需要主动唤醒时走 pi 自己的 `pi.sendUserMessage`（loop 不走 wake，走边界返回）。
  *
  * 计时器（`auto_timer` / `/timer`）、后台命令（`auto_bg`）、等待件心跳（hub lease）与开机简报（boot-brief）已拆成独立 L2 包：
  * `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease` / `pi-auto-boot`；共享运行时与只读判活契约在 `pi-auto-core`。
@@ -16,7 +16,7 @@
  *   units/night       夜间提醒（读状态文件判开关）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { injectPluginWake } from "pi-session-inject";
+import { injectUserMessage } from "pi-session-inject";
 import {
 	addWaitingChangeListener,
 	audit,
@@ -87,7 +87,7 @@ export default function (pi: ExtensionAPI) {
 	const sessionStartOwner = { package: "pi-auto" };
 	claimSessionStartOwner(sessionStartOwner);
 
-	const ownWaker = createWaker((text, options) => injectPluginWake(pi, "pi-auto:wake", text, options.deliverAs));
+	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
 	offerSharedWaker(ownWaker);
 	const resolveWaker = (): Waker => getSharedWaker() ?? ownWaker;
 	// 共享 waker 门面：等待件扩展可能把同一队列的 waker 换到槽上；`off` 的 clear(cwd) 必须清同一份队列。

@@ -28,7 +28,6 @@ async function boot({ sendFails = false } = {}) {
 	const pi = {
 		on: (event, cb) => ((handlers[event] = cb), undefined),
 		getSessionName: () => null,
-		sendMessage: (message, options) => pi.sendUserMessage(message.content, options),
 		sendUserMessage: (text) => {
 			if (sendFails) throw new Error("sendUserMessage exploded");
 			sent.push(text);

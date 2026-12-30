@@ -1,5 +1,5 @@
 // 测试夹具：把 pi-auto-boot 扩展入口装到一份假 pi API 上，共用临时 HOME/状态根。
-// 唤醒由插件消息触发；只把真正请求唤醒的消息记入 sent。
+// 唤醒走注入库 → 假宿主 `sendUserMessage`，断言看 `sent`。
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,13 +51,7 @@ export function createBootHost({
 	const api = {
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
 		registerCommand: (name, def) => (commands[name] = def),
-		sendMessage: (message, opts) => {
-			if (message.customType === "pi-auto:wake" && message.display && opts?.triggerTurn && opts.deliverAs === "steer") {
-				sent.push({ text: message.content, opts });
-			}
-		},
 		sendUserMessage: (text, opts) => {
-			if (!text.startsWith("/")) throw new Error("Auto wake must not use the user queue");
 			sent.push({ text, opts });
 			return undefined;
 		},

@@ -1,7 +1,7 @@
 /** Thin Pi 1.12 adapter. No session writes, retries, child control or handoff dispatch. */
 import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { inChildProcess } from "pi-plugin-kit";
-import { continuationDraft } from "pi-session-inject";
+import { continuationDraft, injectUserMessage } from "pi-session-inject";
 import * as guard from "pi-auto-core/model-policy";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
@@ -134,9 +134,11 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	const memory = new Map<unknown, Local>();
 	const left = new Map<unknown, { phase: Phase; users: number; turns: number }>();
 	const injected = new WeakSet<object>();
-	// 用户输入和转发消息共用 FIFO；custom_message 不消费来源。
+	// 待入历史的用户消息来源（FIFO）：注入会嵌套触发一次 input 钩子，
+	// 单一布尔会把原始消息与注入消息的来源记反。
 	const pendingSources: string[] = [];
 	let armedSteer = false;
+	let injectingSteer = false;
 	let queuedReminder: string | undefined;
 	const controlled = (model?: Target) => guard.matchesModel(model, config);
 	const inspect = (value: unknown, model?: Target, tool = false) => {
@@ -255,7 +257,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		protectedTarget = undefined;
 		ignoredRequest = requestMatched = false;
 		pendingSources.length = 0;
-		armedSteer = false;
+		armedSteer = injectingSteer = false;
 		queuedReminder = undefined;
 		lastLeaf = undefined;
 		sessionId = ctx.sessionManager.getSessionId?.();
@@ -301,7 +303,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		}
 		pendingSources.push(event.source);
 		// 只有会启动新一轮的输入才有 before_agent_start；流式插话/后续消息不预先置位。
-		if (event.streamingBehavior === undefined) armedSteer = true;
+		if (!injectingSteer && event.streamingBehavior === undefined) armedSteer = true;
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -323,8 +325,12 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		// 达到 minUserTurns（默认 2）后不再追加，避免每轮重复提醒。
 		const userSide = Math.max(0, s.a.counts.userTurns - s.known) + 1;
 		if (s.autoLimitReached || s.terminal || userSide >= config.minUserTurns) return;
-		// 附在本次启动上，首个请求即可见；不排用户插话，也不另起一轮。
-		return { message: { customType: "pi-auto:usage-hint", content: config.steerOnUserInput, display: true } };
+		// 此刻宿主已在 run 内（isStreaming=true），deliverAs=steer 才会进队列；
+		// 注入的消息会异步再走一次 input 钩子，injectingSteer 防递归。
+		injectingSteer = true;
+		try { await injectUserMessage(pi, config.steerOnUserInput, { deliverAs: "steer" }); }
+		catch { /* 过期 ctx 或宿主拒收不得拦住本轮 */ }
+		finally { injectingSteer = false; }
 	});
 	if (guards) pi.on("session_before_compact", (event, ctx) => {
 		const s = snapshot(ctx);

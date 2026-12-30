@@ -1,5 +1,5 @@
 // 测试夹具：把唯一扩展入口装到一份假 pi API 上，共用一套临时 HOME/状态根。
-// 唤醒由插件消息触发；只把真正请求唤醒的消息记入 sent。
+// 2.0 起不再有信箱文件：唤醒直接走 pi.sendUserMessage，断言看 `h.sent`。
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -138,13 +138,7 @@ export function createHost({
 		registerCommand: (name, def) => (registeredCommands[name] = def),
 		on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
 		getCommands: () => commandList,
-		sendMessage: (message, opts) => {
-			if (message.customType === "pi-auto:wake" && message.display && opts?.triggerTurn && opts.deliverAs === "steer") {
-				sent.push({ text: message.content, opts });
-			}
-		},
 		sendUserMessage: (text, opts) => {
-			if (!text.startsWith("/")) throw new Error("Auto wake must not use the user queue");
 			if (handoffThrow && text.startsWith("/handoff-new")) throw new Error("宿主拒绝派发（夹具）");
 			sent.push({ text, opts });
 			return undefined;

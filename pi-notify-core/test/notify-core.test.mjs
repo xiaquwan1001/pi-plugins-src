@@ -31,16 +31,18 @@ test("completion: 20 Unicode code points, one line, real worker only; steer and 
 	const r = dispatchCompletionNotification(input, deps);
 	assert.equal(r.text, `【pi:peer-agent】 goal“${"图".repeat(17)} 🚀好…” failed · pi --session w`);
 	assert.ok(r.args.includes("--queue-if-offline"));
-	assert.ok(r.args.includes("--steer"));
-	assert.ok(!r.args.includes("--follow-up"));
 	assert.deepEqual(r.args.slice(0, 2), ["--session-id", "p"]);
-	const task = dispatchCompletionNotification({ ...input, source: "taskboard", taskId: "t-1", goal: "a".repeat(20),
+	const task = dispatchCompletionNotification({ ...input, source: "taskboard", id: "taskboard:t-1:0:cancelled:v1",
+		taskId: "t-1", goal: "a".repeat(20),
 		sessionId: "w; echo x", status: "cancelled", target: { label: "lane:one" } }, deps);
 	assert.equal(task.text, `【pi:taskboard】 goal“${"a".repeat(20)}” cancelled · taskboard show t-1`);
 	assert.ok(!task.args.includes("--queue-if-offline"));
-	assert.ok(task.args.includes("--include-self"));
-	const local = dispatchCompletionNotification({ ...input, source: "taskboard" }, deps);
-	for (const callback of [local, r]) assert.ok(callback.args.includes("--include-self"));
+	const local = dispatchCompletionNotification({ ...input, source: "taskboard", id: "taskboard:t:1:failed:v2" }, deps);
+	for (const callback of [r, local, task]) {
+		assert.ok(callback.args.includes("--include-self"));
+		assert.ok(callback.args.includes("--steer"));
+		assert.ok(!callback.args.includes("--follow-up"));
+	}
 });
 
 function mustNormalize(input) {

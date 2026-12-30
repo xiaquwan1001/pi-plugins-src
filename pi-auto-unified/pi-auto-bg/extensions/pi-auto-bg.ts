@@ -8,7 +8,7 @@
  * 进程内 waiting port，`pi-auto` 的 `auto_switch off/on`、底栏计数与 lease 心跳通过它查询/清场/刷新。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { injectPluginWake } from "pi-session-inject";
+import { injectUserMessage } from "pi-session-inject";
 import {
 	clearSharedWaker,
 	clearWaitingUnit,
@@ -27,7 +27,7 @@ import {
 import { createBgUnit } from "../src/index.ts";
 
 export default function (pi: ExtensionAPI) {
-	const ownWaker = createWaker((text, options) => injectPluginWake(pi, "pi-auto:wake", text, options.deliverAs));
+	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
 	offerSharedWaker(ownWaker);
 	const fallback: { sessionId?: string; startedAt?: string } = {};
 	const { selfScope, receiving } = createSessionScope(fallback);

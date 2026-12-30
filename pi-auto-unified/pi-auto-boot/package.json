@@ -48,7 +48,7 @@
   "dependencies": {
     "pi-auto-core": ">=0.5.0",
     "pi-plugin-kit": ">=0.6.9",
-    "pi-session-inject": ">=0.3.0"
+    "pi-session-inject": ">=0.1.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {

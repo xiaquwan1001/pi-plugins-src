@@ -48,7 +48,6 @@ async function boot() {
 	const pi = {
 		on: (event, cb) => ((handlers[event] = cb), undefined),
 		getSessionName: () => null,
-		sendMessage: ({ content }) => { sent.push(content); },
 		sendUserMessage: (text) => {
 			sent.push(text);
 			return undefined;

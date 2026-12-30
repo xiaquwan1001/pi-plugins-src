@@ -19,27 +19,11 @@ import {
 	INJECT_API_VERSION,
 	continuationDraft,
 	injectCommand,
-	injectPluginWake,
 	injectUserMessage,
 	isStaleContextError,
 	normalizeInjectOptions,
 	tryInjectUserMessage,
 } from "../src/inject.mjs";
-
-test("plugin wakes use visible custom messages and return the host result without user fallback", () => {
-	const result = Promise.resolve();
-	const target = {
-		sendMessage(message, options) {
-			assert.deepEqual(message, { customType: "notice", content: "done", display: true });
-			assert.deepEqual(options, { triggerTurn: true, deliverAs: "steer" });
-			return result;
-		},
-		sendUserMessage: assert.fail,
-	};
-	assert.equal(injectPluginWake(target, "notice", "done"), result);
-	assert.throws(() => injectPluginWake(target, "notice", "done", "nextTurn"), TypeError);
-	assert.throws(() => injectPluginWake({ sendUserMessage: assert.fail }, "notice", "done"), TypeError);
-});
 
 /** 记录每次 sendUserMessage 调用的参数个数与实参，并按给定返回值返回。 */
 function makeTarget(returnValue) {
