@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.12.3 — 2026-12-30（重复能力下沉：canonicalSessionPath 委托 pi-plugin-kit canonPath）
+
+- `src/paths.mjs#canonicalSessionPath` 改为薄委托 `pi-plugin-kit#canonPath`（不再本地写 `realpathSync` 兜底 `path.resolve`）。
+  保留历史**空串/非字符串**分支：`""` 仍返回 `path.resolve("")`（= cwd，而非 kit 的 `""`）；非字符串仍由 `path.resolve` 抛 TypeError。
+- 导出名/契约面不变（`CORE_API_VERSION` 与 C21 导出名快照不动）；新增 `test/paths-canon.test.mjs`（3 例：realpath/不存在/空串/非字符串）。
+- 依赖下限 `pi-plugin-kit >=0.6.9` → `>=0.6.22`。用例 82 → 85。
+
 ## 0.12.2 — 2026-12-28（内部依赖改宽松范围）
 
 - 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。
