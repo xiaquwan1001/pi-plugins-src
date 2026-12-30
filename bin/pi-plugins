@@ -11,6 +11,10 @@
   pi-plugins doctor --self-test [--offline]  # --offline 只跑沙箱；默认还核对现实环境和装载冒烟
   pi-plugins resume                  # cd 入口目录后 pi --resume（相关会话已软链进来）
   pi-plugins check                   # 校验 registry.tsv 覆盖根 workspaces（退出码 1 = 有漂移）
+  pi-plugins pending [--json] [...]  # 只读待发报告：测试集/试装集/发布集及原因（不联网、不写盘、不改版本）
+  pi-plugins release plan [--ref HEAD] [--json]  # 只读版本建议及依赖顺序；不构建、不发布
+  pi-plugins try <包名> --ref <提交> [--json]  # 隔离试装 pi-auto-unattended 或 pi-mailbox
+  pi-plugins try [包名] --snapshot <id> [--json | --enter]  # 离线复验；--enter 进入独立会话
 
 入口目录: 由本脚本位置推导（`bin/` 的上一级，通常是跨仓 checkout 根）；注册表 SSOT: `<入口目录>/registry.tsv`
 
@@ -528,10 +532,53 @@ def cmd_self_test(offline=False):
     return 0
 
 
+def cmd_pending(args):
+    """`pending`：只读待发报告（复用 scripts/release/pending.mjs；不联网、不写盘、不改版本）。"""
+    node = shutil.which("node")
+    if not node:
+        print("pending 需要 node（PATH 未找到）；前置不足", file=sys.stderr)
+        return 77
+    script = os.path.join(ROOT, "scripts", "release", "pending.mjs")
+    if not os.path.exists(script):
+        print(f"pending 模块不存在：{script}；前置不足", file=sys.stderr)
+        return 77
+    return subprocess.run([node, script, *args], cwd=ROOT).returncode
+
+
+def cmd_try(args):
+    """只向试用进程传工具路径；在 Node 启动（包括解析 NODE_OPTIONS）之前隔离。"""
+    path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+    node = shutil.which("node", path=path)
+    script = os.path.join(ROOT, "scripts", "release", "try.mjs")
+    if not node or not os.path.isfile(script):
+        print("try 需要 node 和 scripts/release/try.mjs；前置不足", file=sys.stderr)
+        return 77
+    # Verdaccio 可能直接写 fd 1。报告与交互输出独占另一 fd，不解析或转发 registry 日志。
+    with tempfile.TemporaryDirectory(prefix="pi-try-", dir="/tmp") as home, os.fdopen(os.dup(1), "wb") as out:
+        env = {"PATH": path, "LANG": "C.UTF-8", "HOME": home, "TMPDIR": home,
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0", "PI_TRY_FD": str(out.fileno())}
+        return subprocess.run([node, script, *args], cwd=ROOT, env=env, stdout=subprocess.DEVNULL,
+                              pass_fds=(out.fileno(),)).returncode
+
+
 def main(argv):
     cmd = argv[0] if argv else "list"
+    if cmd == "try":
+        return cmd_try(argv[1:])
     if cmd == "doctor" and "--self-test" in argv[1:]:
         return cmd_self_test(offline="--offline" in argv[1:])
+    if cmd == "release" and argv[1:2] == ["plan"]:
+        path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+        node = shutil.which("node", path=path)
+        script = os.path.join(ROOT, "scripts", "release", "plan.mjs")
+        if not node or not os.path.isfile(script):
+            print("release plan 需要 node 和 scripts/release/plan.mjs；前置不足", file=sys.stderr)
+            return 77
+        env = {"PATH": path, "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
+        return subprocess.run([node, script, *argv[2:]], cwd=ROOT, env=env).returncode
+    if cmd == "pending":
+        return cmd_pending(argv[1:])
     rows = load()
     if cmd in ("list", "ls"):
         return cmd_list(rows, argv[1] if len(argv) > 1 else None)

@@ -19,16 +19,32 @@
  *   - 旧版 / 不匹配：实装版本不满足声明范围是 error；满足范围但落后/领先源码是 warn；缺失已声明依赖是 error。
  *   - 只读、脱敏、不读凭据：只读 package.json 的 name/version/dependencies 等字段，不打开 auth/settings/凭据文件，
  *     输出路径把用户家目录折叠成 `~`，绝不打印原始配置。
+ *   - 公开基线（A1）：`--baseline <file>` 读取 A0 契约的持久基线记录，逐包给出基线对照状态
+ *     （consistent / pending-verification / conflict / candidate-advance / candidate-missing / blocked）；
+ *     `--candidate-digests <file>` 注入本地候选摘要缓存（可重建、可清），`--receipt <file>` 只读公开回执；
+ *     `--refresh-baseline` 只把候选差异附到报告里（refresh.writes=false），永不改写已核实基线文件；
+ *     基线缺失只标注 blocked/baseline-missing（不推断首次发布）；任何面都不推断运行时加载版本。
  *
  * 退出码：0 无 error（允许 warn/info） / 1 有 error / 77 前置不成立（根 package.json 无 workspaces）/ 2 用法错误
  * 用法：node scripts/check-installed-versions.mjs [--json] [--root <dir>] [--project <dir>] [--agent-dir <dir>]
- *         [--published-cache <file>] [--check-published] [--help]
+ *         [--published-cache <file>] [--check-published] [--baseline <file>] [--candidate-digests <file>]
+ *         [--receipt <file>] [--refresh-baseline] [--help]
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	baselinePaths,
+	parseVersion,
+	compareParsed,
+	compareVersions,
+	readBaseline,
+	readCandidateCache,
+	refreshBaseline,
+} from "./release/baseline.mjs";
+import { parseRecord } from "./release/records.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -43,6 +59,10 @@ function usage() {
 		"  --agent-dir <dir>         选定 agentDir（默认 ~/.pi/agent；实装解析 <agentDir>/npm/node_modules）",
 		"  --published-cache <file>  离线已发布版本缓存 JSON（{ \"pkg\": \"1.2.3\" } 或 { \"packages\": {...} }）",
 		"  --check-published         显式联网：对每个非 private workspace 调只读 npm view <pkg> version --json",
+		"  --baseline <file>         读取已核实公开基线（A0 baseline 记录；缺失报 blocked，不推断首次发布）",
+		"  --candidate-digests <file> 注入本地候选摘要缓存 JSON（可重建；不写基线）",
+		"  --receipt <file>          注入公开回执记录（只读对照，不写基线）",
+		"  --refresh-baseline        显式刷新：只在报告里给出候选差异（writes=false，不改写基线）",
 		"  --help                    本帮助",
 		"默认离线，不自动 install / publish；退出码 0 无 error / 1 有 error / 77 前置不成立 / 2 用法错误",
 	].join("\n");
@@ -56,15 +76,23 @@ function parseArgs(argv) {
 		agentDir: process.env.PI_AGENT_DIR || DEFAULT_AGENT_DIR,
 		publishedCache: null,
 		checkPublished: false,
+		baseline: null,
+		candidateDigests: null,
+		receipt: null,
+		refreshBaseline: false,
 	};
 	for (let i = 0; i < argv.length; i += 1) {
 		const a = argv[i];
 		if (a === "--json") opts.json = true;
 		else if (a === "--check-published") opts.checkPublished = true;
+		else if (a === "--refresh-baseline") opts.refreshBaseline = true;
 		else if (a === "--root") opts.root = requireValue(argv, ++i, a);
 		else if (a === "--project") opts.project = requireValue(argv, ++i, a);
 		else if (a === "--agent-dir") opts.agentDir = requireValue(argv, ++i, a);
 		else if (a === "--published-cache") opts.publishedCache = requireValue(argv, ++i, a);
+		else if (a === "--baseline") opts.baseline = requireValue(argv, ++i, a);
+		else if (a === "--candidate-digests") opts.candidateDigests = requireValue(argv, ++i, a);
+		else if (a === "--receipt") opts.receipt = requireValue(argv, ++i, a);
 		else if (a === "-h" || a === "--help") {
 			process.stdout.write(`${usage()}\n`);
 			process.exit(0);
@@ -77,6 +105,9 @@ function parseArgs(argv) {
 	opts.project = opts.project ? path.resolve(opts.project) : opts.root;
 	opts.agentDir = path.resolve(opts.agentDir);
 	if (opts.publishedCache) opts.publishedCache = path.resolve(opts.publishedCache);
+	if (opts.baseline) opts.baseline = path.resolve(opts.baseline);
+	if (opts.candidateDigests) opts.candidateDigests = path.resolve(opts.candidateDigests);
+	if (opts.receipt) opts.receipt = path.resolve(opts.receipt);
 	return opts;
 }
 
@@ -138,36 +169,6 @@ function displayPath(p, ctx) {
 }
 
 // ───────────────────────────── 极简 semver（只判常见范围） ─────────────────────────────
-
-function parseVersion(v) {
-	if (typeof v !== "string") return null;
-	const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(v.trim());
-	if (!m) return null;
-	return {
-		major: Number(m[1]),
-		minor: Number(m[2]),
-		patch: Number(m[3]),
-		pre: m[4] || "",
-	};
-}
-
-function compareParsed(a, b) {
-	for (const key of ["major", "minor", "patch"]) {
-		if (a[key] !== b[key]) return a[key] < b[key] ? -1 : 1;
-	}
-	if (a.pre === b.pre) return 0;
-	if (!a.pre) return 1;
-	if (!b.pre) return -1;
-	return a.pre < b.pre ? -1 : 1;
-}
-
-/** 返回 -1 / 0 / 1；任一方不可解析返回 null。 */
-function compareVersions(a, b) {
-	const pa = parseVersion(a);
-	const pb = parseVersion(b);
-	if (!pa || !pb) return null;
-	return compareParsed(pa, pb);
-}
 
 function satisfiesComparator(version, comparator) {
 	const parsed = parseVersion(version);
@@ -389,6 +390,18 @@ function parseNpmViewVersion(stdout) {
 	return last && /^\d+\.\d+\.\d+/.test(last) ? last : null;
 }
 
+function classifyPublishedError(error) {
+	const message = `${error && error.message ? error.message : error}\n${error && error.stderr ? error.stderr : ""}`;
+	if (/E404|404 Not Found|not found/i.test(message)) return { status: "pending-verification", reason: "metadata-not-found" };
+	const timedOut =
+		(error && error.code === "ETIMEDOUT") ||
+		(error && error.killed === true) ||
+		(error && error.signal === "SIGTERM") ||
+		/timed?\s*out/i.test(message);
+	if (timedOut) return { status: "pending-verification", reason: "metadata-timeout" };
+	return { status: "pending-verification", reason: "metadata-error" };
+}
+
 function fetchPublishedVersion(name) {
 	try {
 		const stdout = execFileSync("npm", ["view", name, "version", "--json"], {
@@ -397,30 +410,43 @@ function fetchPublishedVersion(name) {
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		const version = parseNpmViewVersion(stdout);
-		if (!version) return { version: null, error: "npm view 输出无法解析" };
-		return { version, error: null };
+		if (!version) {
+			return { version: null, status: "pending-verification", reason: "metadata-unparseable", error: "npm view 输出无法解析" };
+		}
+		return { version, status: "ok", reason: null, error: null };
 	} catch (error) {
 		const first = String(error && error.message ? error.message : error)
 			.split(/\r?\n/)[0]
 			.slice(0, 120);
-		return { version: null, error: redactPath(first) };
+		const classified = classifyPublishedError(error);
+		return { version: null, status: classified.status, reason: classified.reason, error: redactPath(first) };
 	}
 }
 
 function publishedWithSource(name, isPrivate, sourceVersion, ctx) {
 	if (isPrivate) {
-		return { version: null, source: "private-skipped", status: "skipped-private", relation: null };
+		return { version: null, source: "private-skipped", status: "skipped-private", relation: null, reason: null };
 	}
 	if (ctx.checkPublished) {
 		if (!ctx.publishedMemo.has(name)) ctx.publishedMemo.set(name, fetchPublishedVersion(name));
 		const fetched = ctx.publishedMemo.get(name);
-		if (fetched.version) return comparePublished(fetched.version, sourceVersion, "npm-view");
-		return { version: null, source: "npm-view", status: "unavailable", relation: null, error: fetched.error };
+		if (fetched.version) {
+			const compared = comparePublished(fetched.version, sourceVersion, "npm-view");
+			return { ...compared, reason: null };
+		}
+		return {
+			version: null,
+			source: "npm-view",
+			status: fetched.status ?? "unavailable",
+			relation: null,
+			reason: fetched.reason ?? "metadata-error",
+			error: fetched.error,
+		};
 	}
 	if (Object.prototype.hasOwnProperty.call(ctx.publishedCache.map, name)) {
-		return comparePublished(ctx.publishedCache.map[name], sourceVersion, "cache");
+		return { ...comparePublished(ctx.publishedCache.map[name], sourceVersion, "cache"), reason: null };
 	}
-	return { version: null, source: "not-requested", status: "unknown", relation: null };
+	return { version: null, source: "not-requested", status: "unknown", relation: null, reason: null };
 }
 
 function comparePublished(publishedVersion, sourceVersion, source) {
@@ -532,6 +558,9 @@ function evaluateWorkspacePackage(ws, ctx, globalFindings, nestedMaps, agentDeps
 			note: "未探测运行时加载版本；磁盘存在 ≠ 已加载",
 		},
 		published: null,
+		baseline: null,
+		candidate: null,
+		receipt: null,
 		status: "unknown",
 		findings: [],
 	};
@@ -966,6 +995,53 @@ function readAgentDependencies(agentDir) {
 	return out;
 }
 
+// ───────────────────────────── 公开基线 / 候选 / 回执（A1，只读） ─────────────────────────────
+
+function loadBaselineContext(opts) {
+	const provided = Boolean(opts.baseline || opts.candidateDigests || opts.receipt || opts.refreshBaseline);
+	const ctx = { provided, baseline: null, missing: false, candidates: {} };
+	if (!provided) return ctx;
+	ctx.file = opts.baseline ?? baselinePaths(opts.root).baselineFile;
+	try {
+		ctx.baseline = readBaseline(ctx.file, { required: false });
+		ctx.missing = !ctx.baseline;
+	} catch (error) {
+		ctx.error = error.code || "读取失败";
+		return ctx;
+	}
+	if (opts.candidateDigests) {
+		ctx.candidateCache = readCandidateCache(opts.candidateDigests);
+		ctx.candidates = ctx.candidateCache.packages;
+	}
+	if (opts.receipt) {
+		try {
+			ctx.receipt = parseRecord(fs.readFileSync(opts.receipt, "utf8"), { expectedKind: "receipt" });
+		} catch (error) {
+			ctx.receiptError = error.code || "读取失败";
+		}
+	}
+	return ctx;
+}
+
+function observationsFromPublished(packageRows) {
+	const observations = {};
+	for (const row of packageRows) {
+		if (!row.name) continue;
+		const pub = row.published || {};
+		if (pub.source === "npm-view" && pub.status === "pending-verification") {
+			const status = pub.reason === "metadata-not-found" ? "not-found" : pub.reason === "metadata-timeout" ? "timeout" : "error";
+			observations[row.name] = { status, error: pub.error ?? null };
+		} else if (pub.source === "npm-view" && pub.version) {
+			observations[row.name] = { status: "ok", version: pub.version };
+		} else if (pub.source === "cache" && pub.version) {
+			observations[row.name] = { status: "ok", version: pub.version };
+		} else if (pub.source !== "private-skipped") {
+			observations[row.name] = { status: "not-requested" };
+		}
+	}
+	return observations;
+}
+
 // ───────────────────────────── 主流程 ─────────────────────────────
 
 function main(argv) {
@@ -990,6 +1066,19 @@ function main(argv) {
 	const publishedCache = loadPublishedCache(opts.publishedCache);
 	if (publishedCache.error) {
 		process.stderr.write(`WARN ${publishedCache.error}（按空缓存处理）\n`);
+	}
+
+	const baselineCtx = loadBaselineContext(opts);
+	if (baselineCtx.error) {
+		process.stderr.write(`基线文件无效：${baselineCtx.error}\n`);
+		return 2;
+	}
+	if (baselineCtx.candidateCache && baselineCtx.candidateCache.error) {
+		process.stderr.write(`WARN ${baselineCtx.candidateCache.error}（按空候选摘要处理，不影响基线）\n`);
+	}
+	if (baselineCtx.receiptError) {
+		process.stderr.write(`回执文件无效：${baselineCtx.receiptError}\n`);
+		return 2;
 	}
 
 	const ctx = {
@@ -1058,6 +1147,79 @@ function main(argv) {
 		}
 	}
 
+	// 公开基线对照（A1）：只读，不改写基线文件。
+	let refreshReport = null;
+	let baselineReport = { source: "not-provided", file: null, baselineId: null, missing: false, refreshRequested: Boolean(opts.refreshBaseline) };
+	const observations = observationsFromPublished(packageRows);
+	if (baselineCtx.provided) {
+		refreshReport = refreshBaseline({
+			baseline: baselineCtx.baseline,
+			baselineMissing: baselineCtx.missing,
+			candidates: baselineCtx.candidates,
+			observations,
+			now: new Date(),
+		});
+		baselineReport = {
+			source: "file",
+			file: redactPath(baselineCtx.file),
+			baselineId: refreshReport.baselineId,
+			baselineMissing: refreshReport.baselineMissing,
+			refreshRequested: Boolean(opts.refreshBaseline),
+			writes: false,
+		};
+		for (const row of packageRows) {
+			if (!row.name) continue;
+			const entry = refreshReport.packages[row.name];
+			if (!entry) continue;
+			row.baseline = {
+				baselineId: refreshReport.baselineId,
+				...(entry.baseline || {}),
+				status: entry.status,
+				action: entry.action,
+				digestRelation: entry.digestRelation,
+				commitStatus: entry.commitStatus,
+				reasons: entry.reasons,
+				firstReleaseInferred: entry.firstReleaseInferred,
+			};
+			row.candidate = entry.candidate;
+			const addBaselineFinding = (severity, code, message, extra = {}) =>
+				globalFindings.add(row, severity, code, message, { scope: "package", subject: row.name, ...extra });
+			if (entry.status === "consistent") {
+				addBaselineFinding("info", "baseline-consistent", `基线与候选摘要一致（${entry.baseline.version}；commit=${entry.commitStatus}；${entry.reasons.join(",")}）`);
+			} else if (entry.status === "pending-verification") {
+				addBaselineFinding("warn", "baseline-pending-verification", `基线待核实：${entry.reasons.join(",")}`, { action: entry.action });
+			} else if (entry.status === "conflict") {
+				addBaselineFinding("error", "baseline-conflict", `基线冲突：${entry.reasons.join(",")}（同号异摘要必须停，不得覆盖已核实基线）`, { action: entry.action });
+			} else if (entry.status === "candidate-advance") {
+				addBaselineFinding("warn", "baseline-candidate-diff", `候选差异 ${entry.baseline.version} -> ${entry.candidate.version}（仅提示，不改写基线）`, { action: entry.action });
+			} else if (entry.status === "candidate-missing") {
+				addBaselineFinding("info", "baseline-candidate-missing", `候选摘要缺失（基线保留不变：${entry.baseline.version}）`);
+			} else if (entry.status === "blocked") {
+				addBaselineFinding("warn", "baseline-blocked", `基线阻塞：${entry.reasons.join(",")}（不推断首次发布）`, { action: entry.action });
+			}
+		}
+	}
+	if (baselineCtx.receipt) {
+		for (const row of packageRows) {
+			if (!row.name) continue;
+			const rec = baselineCtx.receipt.packages[row.name];
+			if (!rec) continue;
+			row.receipt = {
+				receiptId: baselineCtx.receipt.receiptId,
+				batchId: baselineCtx.receipt.batchId,
+				version: rec.version,
+				sri: rec.sri,
+				tag: rec.tag,
+				result: rec.result,
+				verifiedAt: rec.verifiedAt,
+				...(rec.reason ? { reason: rec.reason } : {}),
+			};
+			if (rec.result === "conflict") {
+				globalFindings.add(row, "error", "receipt-conflict", `公开回执冲突：${rec.reason ?? ""}`, { scope: "package", subject: row.name });
+			}
+		}
+	}
+
 	const counts = { error: 0, warn: 0, info: 0 };
 	for (const f of globalFindings.list) counts[f.severity] = (counts[f.severity] || 0) + 1;
 	const status = counts.error > 0 ? "error" : counts.warn > 0 ? "attention" : "ok";
@@ -1068,7 +1230,10 @@ function main(argv) {
 			offline: !opts.checkPublished,
 			networkRequested: opts.checkPublished,
 			publishedSource: opts.checkPublished ? "npm-view" : opts.publishedCache ? "cache" : "not-requested",
+			baselineSource: baselineCtx.provided ? "file" : "not-provided",
 		},
+		baseline: baselineReport,
+		refresh: opts.refreshBaseline && refreshReport ? refreshReport : null,
 		roots: {
 			repo: redactPath(opts.root),
 			project: redactPath(opts.project),
@@ -1121,12 +1286,27 @@ function renderHuman(report) {
 				? `${pub.version} (match)`
 				: pub.status === "mismatch"
 					? `${pub.version} (${pub.relation})`
-					: pub.status === "unavailable"
-						? "unavailable"
+					: pub.status === "pending-verification"
+						? pub.reason ?? "pending-verification"
 						: pub.version || "unknown";
 		lines.push(
 			`  ${String(w.name).padEnd(26)} src=${String(w.sourceVersion).padEnd(8)} project=${projectLabel.padEnd(22)} agent=${agentLabel.padEnd(24)} published=${pubLabel.padEnd(26)} runtime=unknown status=${w.status}`,
 		);
+		if (w.baseline || w.candidate || w.receipt) {
+			const basePart = w.baseline
+				? ` baseline=${w.baseline.version ?? "?"}(${w.baseline.status}:${w.baseline.reasons.join(",")})`
+				: "";
+			const candPart = w.candidate ? ` candidate=${w.candidate.version ?? "?"}` : "";
+			const receiptPart = w.receipt ? ` receipt=${w.receipt.version}(${w.receipt.result})` : "";
+			lines.push(`      ↳${basePart}${candPart}${receiptPart}`);
+		}
+	}
+	if (report.refresh) {
+		lines.push("");
+		lines.push(`refresh (候选差异，writes=${report.refresh.writes}，不改写基线；baselineMissing=${report.refresh.baselineMissing}):`);
+		for (const [name, entry] of Object.entries(report.refresh.packages)) {
+			lines.push(`  ${name}: status=${entry.status} action=${entry.action} reasons=${entry.reasons.join(",") || "-"}`);
+		}
 	}
 	if (report.dependencies.length > 0) {
 		lines.push("");

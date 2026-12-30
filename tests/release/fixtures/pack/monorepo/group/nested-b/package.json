@@ -1,0 +1,23 @@
+{
+  "name": "@acme/nested-b",
+  "version": "2.3.4",
+  "type": "module",
+  "description": "snapshot fixture nested package",
+  "license": "MIT",
+  "files": [
+    "index.mjs",
+    "skills",
+    "README.md"
+  ],
+  "pi": {
+    "skills": [
+      "./skills/demo"
+    ]
+  },
+  "dependencies": {
+    "@acme/leaf-a": "^1.0.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}

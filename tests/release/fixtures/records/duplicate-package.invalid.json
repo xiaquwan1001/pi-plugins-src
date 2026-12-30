@@ -1,0 +1,14 @@
+{
+  "format": "pi-release-record",
+  "formatVersion": 1,
+  "kind": "snapshot",
+  "snapshotId": "snapshot-duplicate-package",
+  "createdAt": "2026-12-30T00:00:00.000Z",
+  "source": { "commit": "0123456789abcdef0123456789abcdef01234567", "dirty": false },
+  "toolchain": { "node": "26.13.1", "npm": "12.2.3" },
+  "baselineId": "baseline-sample-2026-12-30",
+  "packages": {
+    "pi-plugin-kit": { "name": "pi-plugin-kit", "path": "pi-plugin-kit", "version": "1.3.0", "sri": "sha512-XujMJlcDl1ptTR1h4SZXdDs95NCNb/lC1OU7mLg7At642RdzcuMPDNlX+maVheLI9loFMORMRNfcSoqJZxsHwg==", "artifact": "pi-plugin-kit-1.3.0.tgz", "dependencies": {} },
+    "pi-plugin-kit": { "name": "pi-plugin-kit", "path": "pi-plugin-kit", "version": "1.3.1", "sri": "sha512-XujMJlcDl1ptTR1h4SZXdDs95NCNb/lC1OU7mLg7At642RdzcuMPDNlX+maVheLI9loFMORMRNfcSoqJZxsHwg==", "artifact": "pi-plugin-kit-1.3.1.tgz", "dependencies": {} }
+  }
+}

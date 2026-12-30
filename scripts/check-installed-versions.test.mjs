@@ -371,3 +371,280 @@ test("用法与前置：--help 0、未知参数 2、非 monorepo 77", () => {
 		assert.match(skip.stdout, /^SKIP /);
 	});
 });
+
+// ───────────────────────────── A1：公开基线 / 候选摘要 / 公开回执 ─────────────────────────────
+
+const SRI_A = "sha512-Iwkue7mhycIAC3QPx4+P36/v/yScj7Wl1QVgBwDGge0KvSIsMwIiT30nPfDwoUqg4bT9efk8PvHYABtKMir67A==";
+const SRI_B = "sha512-GXDiu0aUe++RfE1rOsSVvSEHRFBxCdhzOZfNAoV7uydTmFg7IZRaHizCkjzEV2F3vDaqbV+/o9DNkbIuaU0vQQ==";
+
+function writeBaselineFixture(base, packages) {
+	const file = path.join(base, "baseline/baseline.json");
+	writeJson(file, {
+		format: "pi-release-record",
+		formatVersion: 1,
+		kind: "baseline",
+		baselineId: "baseline-cli-fixture",
+		createdAt: "2026-12-30T00:00:00.000Z",
+		packages,
+	});
+	return file;
+}
+
+function writeReceiptFixture(base) {
+	const file = path.join(base, "receipt.json");
+	writeJson(file, {
+		format: "pi-release-record",
+		formatVersion: 1,
+		kind: "receipt",
+		receiptId: "receipt-cli-fixture",
+		createdAt: "2026-12-30T00:00:00.000Z",
+		batchId: "batch-cli-fixture",
+		packages: {
+			alpha: {
+				name: "alpha",
+				version: "1.0.0",
+				registry: "https://registry.npmjs.org/",
+				sri: SRI_A,
+				tag: "latest",
+				result: "confirmed",
+				verifiedAt: "2026-12-30T00:00:00.000Z",
+			},
+		},
+	});
+	return file;
+}
+
+test("基线对照：--baseline/--candidate-digests/--receipt 只读，显式刷新只给候选差异且默认不碰外部命令", () => {
+	withTempDir((base) => {
+		const fx = buildCleanFixture(base);
+		const baselineFile = writeBaselineFixture(base, {
+			alpha: {
+				name: "alpha",
+				version: "1.0.0",
+				sri: SRI_A,
+				registry: "https://registry.npmjs.org/",
+				tag: "latest",
+				sourceCommit: "unknown",
+				verifiedAt: "2026-12-30T00:00:00.000Z",
+			},
+			beta: {
+				name: "beta",
+				version: "1.0.0",
+				sri: SRI_B,
+				registry: "https://registry.npmjs.org/",
+				tag: "latest",
+				sourceCommit: "unknown",
+				verifiedAt: "2026-12-30T00:00:00.000Z",
+			},
+		});
+		const candidateFile = path.join(base, "candidates.json");
+		writeJson(candidateFile, {
+			packages: {
+				alpha: { version: "1.0.0", sri: SRI_A, sourceCommit: "unknown" },
+				beta: { version: "1.1.0", sri: SRI_B, sourceCommit: "unknown" },
+			},
+		});
+		const receiptFile = writeReceiptFixture(base);
+		const baselineBefore = fs.readFileSync(baselineFile, "utf8");
+
+		const result = runCli(
+			[
+				"--root",
+				fx.root,
+				"--agent-dir",
+				fx.agentDir,
+				"--baseline",
+				baselineFile,
+				"--candidate-digests",
+				candidateFile,
+				"--receipt",
+				receiptFile,
+				"--refresh-baseline",
+				"--json",
+			],
+			{ env: { ...process.env, PATH: "" } },
+		);
+		assert.equal(result.status, 0, result.stderr);
+		const report = parseReport(result);
+
+		assert.equal(report.mode.offline, true);
+		assert.equal(report.mode.networkRequested, false);
+		assert.equal(report.mode.baselineSource, "file");
+		assert.equal(report.baseline.writes, false);
+		assert.equal(report.baseline.baselineMissing, false);
+		assert.equal(report.refresh.writes, false);
+		assert.equal(report.refresh.firstReleaseInferred, false);
+
+		const ws = Object.fromEntries(report.workspaces.map((w) => [w.name, w]));
+		// 无标签但有已核实摘要 → 一致；未知提交单独可见
+		assert.equal(ws.alpha.baseline.status, "consistent");
+		assert.equal(ws.alpha.baseline.commitStatus, "unknown");
+		assert.ok(ws.alpha.baseline.reasons.includes("verified-digest-match"));
+		assert.equal(ws.alpha.runtime.status, "unknown");
+		assert.equal(ws.alpha.runtime.loaded, null);
+		// 版本不同只给候选差异，不改写基线
+		assert.equal(ws.beta.baseline.status, "candidate-advance");
+		assert.equal(ws.beta.baseline.action, "needs-confirmation");
+		assert.equal(ws.beta.candidate.version, "1.1.0");
+		// 公开回执单独成列
+		assert.equal(ws.alpha.receipt.result, "confirmed");
+		assert.equal(ws.alpha.receipt.version, "1.0.0");
+
+		assert.equal(fs.readFileSync(baselineFile, "utf8"), baselineBefore, "基线文件在刷新后必须保持不变");
+		assert.equal(fs.existsSync(path.join(base, "baseline/candidates.json")), false);
+	});
+});
+
+test("基线缺失：标记 blocked/baseline-missing，不推断全量首发也不新建基线文件", () => {
+	withTempDir((base) => {
+		const fx = buildCleanFixture(base);
+		const missingBaseline = path.join(base, "baseline/missing.json");
+		const candidateFile = path.join(base, "candidates.json");
+		writeJson(candidateFile, { packages: { alpha: { version: "1.0.0", sri: SRI_A }, beta: { version: "1.0.0", sri: SRI_B } } });
+
+		const result = runCli(
+			[
+				"--root",
+				fx.root,
+				"--agent-dir",
+				fx.agentDir,
+				"--baseline",
+				missingBaseline,
+				"--candidate-digests",
+				candidateFile,
+				"--refresh-baseline",
+				"--json",
+			],
+			{ env: { ...process.env, PATH: "" } },
+		);
+		assert.equal(result.status, 0, result.stderr);
+		const report = parseReport(result);
+		assert.equal(report.baseline.baselineMissing, true);
+		assert.equal(report.refresh.baselineMissing, true);
+		assert.equal(report.refresh.firstReleaseInferred, false);
+		assert.equal(report.refresh.summary["candidate-advance"], 0);
+		for (const w of report.workspaces) {
+			assert.equal(w.baseline.status, "blocked");
+			assert.ok(w.baseline.reasons.includes("baseline-missing"));
+			assert.equal(w.baseline.firstReleaseInferred, false);
+		}
+		assert.equal(fs.existsSync(missingBaseline), false, "只读体检不得创建基线文件");
+		assert.equal(JSON.stringify(report).includes("first-release"), false);
+	});
+});
+
+test("候选与回执独立于基线可见，缺基线阻断；重复回执键不能静默覆盖", () => {
+	withTempDir((base) => {
+		const fx = buildCleanFixture(base);
+		const receiptFile = writeReceiptFixture(base);
+		const candidateFile = path.join(base, "candidates.json");
+		writeJson(candidateFile, { alpha: { version: "1.0.0", sri: SRI_A } });
+		const args = ["--root", fx.root, "--agent-dir", fx.agentDir, "--json", "--receipt", receiptFile,
+			"--candidate-digests", candidateFile, "--refresh-baseline"];
+		const result = runCli(args, { env: { ...process.env, PATH: "" } });
+		const row = parseReport(result).workspaces.find(w => w.name === "alpha");
+		assert.equal(row.baseline.status, "blocked");
+		assert.equal(row.receipt.result, "confirmed");
+		assert.equal(row.candidate.sri, SRI_A);
+		const raw = fs.readFileSync(receiptFile, "utf8");
+		fs.writeFileSync(receiptFile, raw.replace('"alpha":', '"alpha": {}, "alpha":'));
+		const bad = runCli(args, { env: { ...process.env, PATH: "" } });
+		assert.equal(bad.status, 2);
+		assert.match(bad.stderr, /DUPLICATE_PACKAGE/);
+	});
+});
+
+test("同号异摘要 → 冲突 error（exit 1）；元数据超时 → 待核实且与冲突可辨", () => {
+	withTempDir((base) => {
+		const fx = buildCleanFixture(base);
+		const baselineFile = writeBaselineFixture(base, {
+			alpha: {
+				name: "alpha",
+				version: "1.0.0",
+				sri: SRI_A,
+				registry: "https://registry.npmjs.org/",
+				tag: "latest",
+				sourceCommit: "unknown",
+				verifiedAt: "2026-12-30T00:00:00.000Z",
+			},
+			beta: {
+				name: "beta",
+				version: "1.0.0",
+				sri: SRI_B,
+				registry: "https://registry.npmjs.org/",
+				tag: "latest",
+				sourceCommit: "unknown",
+				verifiedAt: "2026-12-30T00:00:00.000Z",
+			},
+		});
+		const conflictCandidates = path.join(base, "conflict-candidates.json");
+		writeJson(conflictCandidates, {
+			packages: {
+				alpha: { version: "1.0.0", sri: SRI_B },
+				beta: { version: "1.0.0", sri: SRI_B },
+			},
+		});
+		const conflict = runCli(
+			[
+				"--root",
+				fx.root,
+				"--agent-dir",
+				fx.agentDir,
+				"--baseline",
+				baselineFile,
+				"--candidate-digests",
+				conflictCandidates,
+				"--refresh-baseline",
+				"--json",
+			],
+			{ env: { ...process.env, PATH: "" } },
+		);
+		assert.equal(conflict.status, 1, conflict.stderr);
+		const conflictReport = parseReport(conflict);
+		const alpha = conflictReport.workspaces.find((w) => w.name === "alpha");
+		assert.equal(alpha.baseline.status, "conflict");
+		assert.equal(alpha.baseline.digestRelation, "same-version-different-digest");
+		assert.equal(alpha.baseline.action, "stop-conflict");
+		assert.ok(conflictReport.findings.some((f) => f.code === "baseline-conflict" && f.severity === "error"));
+
+		// 元数据超时：假 npm 立即失败并输出 ETIMEDOUT；不误判成 mismatch，也不当成一致。
+		const binDir = path.join(base, "bin");
+		fs.mkdirSync(binDir, { recursive: true });
+		const npmShim = path.join(binDir, "npm");
+		writeText(npmShim, "#!/bin/sh\necho 'ETIMEDOUT: metadata request timed out' >&2\nexit 1\n");
+		fs.chmodSync(npmShim, 0o755);
+		const okCandidates = path.join(base, "ok-candidates.json");
+		writeJson(okCandidates, {
+			packages: {
+				alpha: { version: "1.0.0", sri: SRI_A },
+				beta: { version: "1.0.0", sri: SRI_B },
+			},
+		});
+		const timeout = runCli(
+			[
+				"--root",
+				fx.root,
+				"--agent-dir",
+				fx.agentDir,
+				"--baseline",
+				baselineFile,
+				"--candidate-digests",
+				okCandidates,
+				"--refresh-baseline",
+				"--check-published",
+				"--json",
+			],
+			{ env: { ...process.env, PATH: binDir } },
+		);
+		assert.equal(timeout.status, 0, timeout.stderr);
+		const timeoutReport = parseReport(timeout);
+		for (const w of timeoutReport.workspaces) {
+			assert.equal(w.published.status, "pending-verification");
+			assert.equal(w.published.reason, "metadata-timeout");
+			assert.equal(w.baseline.status, "pending-verification");
+			assert.ok(w.baseline.reasons.includes("metadata-timeout"));
+			assert.equal(w.baseline.status === "conflict", false);
+		}
+		assert.ok(timeoutReport.findings.some((f) => f.code === "baseline-pending-verification" && f.severity === "warn"));
+	});
+});

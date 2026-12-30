@@ -1,0 +1,7 @@
+{
+  "name": "pi-registry-fixture-lib",
+  "version": "1.0.0",
+  "description": "B2 registry fixture library (variant beta)",
+  "main": "index.js",
+  "license": "MIT"
+}

@@ -1,0 +1,38 @@
+name: Isolated Pi CI
+# Only restore a maintainer-seeded archive. No prefix fallback and no post-job save.
+description: Run a single CI job in a disposable loopback-only namespace
+inputs:
+  job:
+    required: true
+    description: changed, contract, consumer or package
+  pkg:
+    required: false
+    description: Package key from scripts/ci-matrix.json
+outputs:
+  any:
+    description: Whether the selector produced rows
+    value: ${{ steps.run.outputs.any }}
+  matrix:
+    description: Selected package rows
+    value: ${{ steps.run.outputs.matrix }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if [[ -z $PI_CI_BUNDLE_SHA256 ]]; then echo 'BLOCK 77: missing trusted PI_CI_BUNDLE_SHA256'; exit 77; fi
+        [[ $PI_CI_BUNDLE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/pi-ci.tar
+        key: pi-ci-v1-${{ runner.os }}-${{ runner.arch }}-glibc-node26.13.1-npm12.2.3-pi1.12.0-${{ env.PI_CI_BUNDLE_SHA256 }}
+    - id: run
+      shell: bash
+      env:
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+        JOB: ${{ inputs.job }}
+        PKG: ${{ inputs.pkg }}
+      run: |
+        if [[ $HIT != true ]]; then echo 'BLOCK 77: trusted Pi CI bundle not cached for this platform/key'; exit 77; fi
+        bash "$GITHUB_ACTION_PATH/isolate.sh" "$JOB" "$PKG"

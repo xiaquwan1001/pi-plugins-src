@@ -1,0 +1,10 @@
+{
+  "name": "pi-registry-fixture-app",
+  "version": "1.0.0",
+  "description": "B2 registry fixture consumer app",
+  "main": "index.js",
+  "license": "MIT",
+  "dependencies": {
+    "pi-registry-fixture-lib": "^1.0.0"
+  }
+}

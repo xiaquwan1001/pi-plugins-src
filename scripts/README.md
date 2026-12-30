@@ -1,7 +1,21 @@
 # scripts/ —— 仓级判据与发布脚本入口索引
 
 一行一条：这个目录里每个可执行入口「判什么 / 怎么跑 / 退出码」。`tools/verify.sh` 只按顺序调用其中相关项，
-不自己重写判据。退出码统一三态（`scripts/gate-lib.sh` 的 `finish` 口径）：**0 全过 / 1 有 FAIL / 77 只有诚实 SKIP**。
+不自己重写判据。退出码统一三态：**0 全过 / 1 有 FAIL / 77 必验前置不足**。单腿内环境子项沿用 [gate-lib](gate-lib.sh) 口径；[默认门](../tools/verify.sh) 任一整腿 77 都不能通过，失败优先。
+
+`bash tools/verify.sh` 默认 11 腿。先准备隔离环境、工作区依赖（含 TypeScript）、真实 Pi 和 [B2 本地材料](release/registry/)。工作树检查仍看本地；安装只验启动时的 HEAD，未提交改动不计入快照。[pre-push](../.githooks/pre-push) 对 origin/main 传 `--push-sha <完整 SHA>`，要求与 HEAD 一致且已跟踪文件及暂存区干净，结束再核对；1、77、超时都拦截。`node --test tests/release/verify.test.mjs` 在临时仓模拟标准输入，不推送。
+
+## 最终产物验收
+
+[validate-batch.mjs](release/validate-batch.mjs) 独立于开发门，不审批、不发布。仅在获准的一次性断网沙盒（私有 HOME、临时目录、PID、仅回环网络）运行 `node --test tests/release/batch-install.test.mjs`。须已有 B2 锁定工具、Node 24+、npm、TypeScript 和相应 Pi 宿主；只用可信源码、完整基线和审过的行为样例。入口示例见[实装测试](../tests/release/batch-install.test.mjs)。
+
+1. 从 [D1](release/freeze.mjs) 的 `prepareCandidate` 保留候选目录与独立 `candidateId`。`await validateBatch({candidate, candidateId, baseline, baselineFiles, probes})`：`baselineFiles` 是原基线每个 npm 名到普通 `.tgz` 文件的映射，逐件验证包名、旧版本和 SRI。已核实的独立仓消费者须在 D1 规划前列入 baseline。不能在 D2 补改基线。`probes` 按非 Pi 根 npm 名给 `{method, args, expected}`（导出函数名、JSON 参数数组、期望 JSON 返回值），覆盖入批包和基线中直接或传递依赖它们的旧消费者。不接受回调或验收状态。维护者负责核对基线是否收全、样例是否代表实际契约；未知消费者不会被自动发现。
+2. [B2](release/registry/) 逐根空缓存装最终组合，再用独立目录和缓存 `npm ci` 重放消费者锁。核对回环请求、双锁、依赖和文件；对每个候选另装其直接运行依赖的精确下限。旧消费者先按基线安装并执行；再加入候选，在原项目 `npm update` 保留旧根，复核依赖确实升级并再次执行。跨仓至少一个受影响的旧消费者，实调对照基线、最终首次安装和升级结果，核对闭包实际加载。Pi 根另将同一组合制成一次性非正式 [B1](release/snapshot.mjs) 视图，交 [B3](check-clean-agent.mjs) 独立安装和验宿主、RPC 等（不把 npm ci 目录当 Pi 安装）。入批原件的 B1 扫描须完整且无未决发现，对逐文件一致的安装内容复扫和执行可移植性检查；诊断重打不作交付。
+3. 成功返回 `result = {draft, confirmationDigest, acceptance, artifacts}`（0）；异常 `exitCode` 为 77（缺料、缺样例等）或 1（不符），均不可封存。完整六项报告保留 `result.acceptance`，摘要在 draft 内。复核后独立保存确认值，同进程 `sealValidatedBatch(result, confirmationDigest)` 返回 `{batch, artifacts, snapshot}`；只准 D3 使用按序的 `artifacts` 中的 `file` 原件，**不能用 snapshot 全仓清单选包**。重启用 [verifyFrozenBatch](release/freeze.mjs) 给 `{batch, confirmationDigest, baseline, snapshotDir: candidate.snapshotDir}`，每次使用前对原基线与原件复验。调用方持有并最终清理 `candidate.directory`。摘要不代替可信执行或审批。
+
+试行边界：仅 `latest`、非作用域稳定版本、精确或 `>=`、每名一版、无安装/构建钩子；下限只能是本批或基线精确版本，不推断更老历史档。拒绝复杂 peer、可选运行依赖、循环、缺跨仓样本、无法调用或未覆盖的组合。仅 Pi 可选宿主允许 npm 探测其回环元数据未命中，不允许宿主包体回源。实测 Node ESM、独立 Git 消费者和 Mailbox 夹具；不是历史 Auto、全仓跨仓门、托管 CI 或真实发布结论。
+
+## 入口索引
 
 | 入口 | 判什么 | 跑法 |
 |---|---|---|
@@ -9,9 +23,9 @@
 | [pi-plugins](../bin/pi-plugins) | 本机清单、接线检查；沙箱用例覆盖对象来源、版本和作用域、退役残留与孤儿路径 | `python3 bin/pi-plugins doctor --self-test --offline`（不访问真实配置、不调模型）；`doctor --offline` 检查本机 |
 | `check-portability.mjs` | 「别人的机器拿到这个包能不能跑」：P1 清单入口都在 tarball / P2 裸 import 都有声明（宿主包不许进 dependencies）/ P3 相对 import 不逃出包根 / P4 两次 `npm pack` 同 sha256 + tarball 无 node_modules·越界路径 / P5 每个 bin 在 `env -i` 下启动不崩；P6 只报 `/proc`、`process.platform` 的 caveat | `node scripts/check-portability.mjs`（verify 腿；`--json` 机读，`--only <dir>` 单包，`--root <dir>` 阴性控制用 fixture） |
 | `check-portability-selftest.sh` | 上面那条门的**阴性控制**：好样本必须绿；未声明 import / 入口不在 tarball / 宿主包进 dependencies / bin 启动即崩 / 相对 import 逃出包根 五类坏值必须各自红在对应判据 | `bash scripts/check-portability-selftest.sh`（末行 `SUMMARY pass=6`） |
-| `check-clean-agent.mjs` | 「干净 agentDir 只装一个功能包」的依赖完整性 + 扩展加载门：临时 agentDir 从 npm 装 `pi-mailbox` / `pi-auto-unattended`（不用本地路径当安装源），判 `pi list` 不泄漏内部库、运行时依赖全解析且内部库仅顶层一份、`pi.extensions` 入口齐全、RPC 实开无 extension_error、`/mailbox`+presence 单文件 / `/auto`+boot 空简报审计 / 对象过滤 lease 薄入口续 lease；无 pi/npm/网诚实 SKIP 77。`--selftest` 是阴性控制（缺依赖/嵌套旧库/缺入口/list 泄漏各自红 + 无网 77） | `node scripts/check-clean-agent.mjs`（verify 腿；`--selftest` 阴性控制；`--probe-network <pkg>` 无网探针） |
+| [check-clean-agent.mjs](check-clean-agent.mjs) | 默认门用 [B1](release/snapshot.mjs) 固定提交双打包，再从回环 registry 独立安装 Mailbox 和 Auto，检查请求、锁、安装树、SRI、单份内部库、list、RPC、presence、boot 和 lease。缺工具/材料 77，坏候选 1；绝不回源 | `node scripts/check-clean-agent.mjs --local-snapshot <快照目录>`（两根）及 `--selftest`（阴性控制）。旧脚本**无参数直跑是公网诊断**，不是默认门，须单独授权 |
 | `check-repo-hygiene.mjs` | 仓根卫生：`git ls-files -s` 无 120000 软链（防 `.githooks/pre-push`/`tools/verify.sh` 悬空回退）；`tools/verify.sh` 头注「默认 N 腿」↔ 实际默认 `run` 腿数一致（`--tests`/`--content` 条件腿不计入默认）；`--selftest` 临时假仓正/阴控（坏软链/腿数漂移/缺头注必红、干净必 0） | `node scripts/check-repo-hygiene.mjs`（verify 腿，在 cwd 仓根跑）/ `--selftest` |
-| `check-release-face.sh` | `registry.tsv` 声称的发布面在这台机器/这份源码上成不成立（legacy 软链、systemd 单元、npm 段 ↔ `package.json`）；`--content` 另证「同版本号内容 = npm tarball」 | `bash scripts/check-release-face.sh --offline`（verify 腿）/ `--tests` 逐包实测测试 / `--content` 联网对拍 tarball（verify `--content`） |
+| [check-release-face.sh](check-release-face.sh) | 默认离线核对 registry、软链、systemd 和清单。内容诊断只对 [已核实基线](release/baseline.mjs) 明确绑定该提交的包，以 B1 重打对拍版本与 SRI，不取开发树。缺基线 77，未绑定或不符 1 | `bash scripts/check-release-face.sh --offline`（默认门）/ `--tests` 逐包测试 / `--content <发布提交全 SHA>`（verify 同参）；仅显式追加 `--public` 才只读查询 npmjs 对应版本元数据，不下载 tarball |
 | `prepublish-scan.mjs` | 发布面隐私/本机路径扫描（tarball 清单、`--scan-dir` 整树、`--self-test` 规则自测） | `node scripts/prepublish-scan.mjs [--strict] [--json]` |
 | `private-patterns.mjs` | 上面那条扫描的**规则单一真源**（被 `prepublish-scan.mjs` 使用） | 不直接跑；`private-patterns.local.example.mjs` 是未跟踪的本机覆盖样例（复制成 `private-patterns.local.mjs`，已 gitignore，真实人名/私活名只许写这里） |
 | `gate-lib.sh` | 三态断言原语（`ok`/`bad`/`skip`/`run_boxed`/`finish`） | `source` 用，不直接跑 |

@@ -1,0 +1,43 @@
+{
+  "format": "pi-release-record",
+  "formatVersion": 1,
+  "kind": "batch",
+  "batchId": "batch-sample-2026-12-30",
+  "createdAt": "2026-12-30T00:00:00.000Z",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "snapshotId": "snapshot-sample-0123456",
+  "packages": {
+    "pi-plugin-kit": {
+      "name": "pi-plugin-kit",
+      "version": "1.3.0",
+      "sri": "sha512-XujMJlcDl1ptTR1h4SZXdDs95NCNb/lC1OU7mLg7At642RdzcuMPDNlX+maVheLI9loFMORMRNfcSoqJZxsHwg==",
+      "tag": "latest",
+      "registry": "https://registry.npmjs.org/",
+      "order": 0,
+      "dependsOn": []
+    },
+    "pi-agent-handoff": {
+      "name": "pi-agent-handoff",
+      "version": "2.4.0",
+      "sri": "sha512-nD/nkrZ2ABX4vQemcSVijP8zTwbjQtV5wbCpGInHF1/pbcfB429UYW3TtI0FZ/yuXTUJxFdB6+0Xfa3ScNtWOA==",
+      "tag": "latest",
+      "registry": "https://registry.npmjs.org/",
+      "order": 1,
+      "dependsOn": [
+        "pi-plugin-kit"
+      ],
+      "minDependencies": {
+        "pi-plugin-kit": ">=1.3.0"
+      }
+    }
+  },
+  "acceptance": {
+    "evidence": [
+      "样本验收：节点与浏览器无（本地纯逻辑夹具）",
+      "样本验收：同提交重复构建 SRI 一致"
+    ],
+    "verifiedAt": "2026-12-30T00:00:00.000Z"
+  },
+  "sealed": true,
+  "sealDigest": "sha512-xBEEE5QB63ZhHQf4JRZcLlj7nwwUnusCfKUXnPZ5PAo9PZS4IHYUpyrJnxVUMZ3VHg9hY9Gl1kV/+J0mzMqbwg=="
+}

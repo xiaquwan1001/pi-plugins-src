@@ -1,7 +1,7 @@
 // 打包可安装性门禁：`pi-mailbox` 的发布面必须能从 `node_modules` 里被纯 Node 跑起来
 // （2026-12-07 审计 L0 追加待办：`src/contract.ts` 被 bin/follow/lock 三处 import，装进 node_modules 后
 // Node 拒绝剥离那儿的 .ts —— ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING，mailbox-send 直接崩）。
-// 这条用例走真实的 npm pack → npm install → 装好的 bin `--list`，改回 .ts 会立刻红。
+// 显式 PI_CLEAN_AGENT_SNAPSHOT 走真实 Pi 单包安装。旧离线路径仍可诊断发布面，但解包或软链不算安装通过。
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
@@ -27,7 +27,20 @@ const run = (cmd, args, opts = {}) =>
 		}
 	});
 
-test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退出码 0，且 stderr 无类型剥离错误", async () => {
+test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退出码 0，且 stderr 无类型剥离错误", async (t) => {
+	const snapshotDir = process.env.PI_CLEAN_AGENT_SNAPSHOT;
+	if (snapshotDir !== undefined) {
+		// 复用同一套来源/双锁/内容/CLI/RPC 判据，不在失败时改走解包或源码链接。
+		const { installLocalAgent } = await import("../../scripts/check-clean-agent.mjs");
+		const checked = await installLocalAgent({ snapshotDir, name: "pi-mailbox", keep: true });
+		try {
+			assert.equal(checked.load.cli, "mailbox-send --list");
+			checkPublishedFiles(join(checked.agentDir, "npm", "node_modules", "pi-mailbox"), "pi install");
+		} finally {
+			rmSync(checked.installDir, { recursive: true, force: true });
+		}
+		return;
+	}
 	const root = mkdtempSync(join(tmpdir(), "pi-mbx-pack-"));
 	const prefix = join(root, "p");
 	const home = join(root, "home");
@@ -66,14 +79,7 @@ test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退�
 			process.stderr.write(`[npm-install.test] 用了降级路径：${how}\n`);
 		}
 		const installedPkgDir = join(prefix, "node_modules", "pi-mailbox");
-		assert.equal(existsSync(join(installedPkgDir, "bin", "mailbox-send")), true, `files 必须带上 bin（${how}）`);
-
-		// 发布面是纯 JS：`.ts` 在 node_modules 里不可 type-strip，`.mjs` + 手写 `.d.mts` 才是可安装形状。
-		const pkg = JSON.parse(readFileSync(join(installedPkgDir, "package.json"), "utf8"));
-		assert.equal(pkg.exports["./contract"], "./src/contract.mjs", "exports 的 contract 必须指向 .mjs");
-		assert.equal(existsSync(join(installedPkgDir, "src", "contract.mjs")), true, "src/contract.mjs 必须进包");
-		assert.equal(existsSync(join(installedPkgDir, "src", "contract.d.mts")), true, "src/contract.d.mts 必须进包（TS 消费面）");
-		assert.equal(existsSync(join(installedPkgDir, "src", "contract.ts")), false, "不许再把 .ts 当发布面");
+		const pkg = checkPublishedFiles(installedPkgDir, how);
 
 		// 2026-12-18：pi-mailbox 的发布面转出未发布的工作区包（如 pi-session-registry/lib、pi-auto-core）。
 		// `npm install --offline` 装不到它们，按 npm 的布局把仓库内同名 workspace 目录软链进临时前缀。
@@ -92,6 +98,7 @@ test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退�
 			if (existsSync(join(target, "package.json"))) continue;
 			mkdirSync(join(prefix, "node_modules"), { recursive: true });
 			symlinkSync(dir, target);
+			how = "工作区软链诊断";
 		}
 
 		const env = { ...process.env, HOME: home, PI_MAILBOX_DIR: mailbox };
@@ -112,7 +119,19 @@ test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退�
 		);
 		assert.equal(contract.code, 0, `装好的 pi-mailbox/contract import 失败（${how}）：${contract.stderr}`);
 		assert.equal(contract.stdout.trim(), "function function");
+		if (how !== "npm install --offline") t.skip(`${how}：仅验证发布面，不计真实安装通过`);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+function checkPublishedFiles(installedPkgDir, how) {
+	assert.equal(existsSync(join(installedPkgDir, "bin", "mailbox-send")), true, `files 必须带上 bin（${how}）`);
+	// `.ts` 在 node_modules 里不可 type-strip，`.mjs` + 手写 `.d.mts` 才是可安装形状。
+	const pkg = JSON.parse(readFileSync(join(installedPkgDir, "package.json"), "utf8"));
+	assert.equal(pkg.exports["./contract"], "./src/contract.mjs", "exports 的 contract 必须指向 .mjs");
+	assert.equal(existsSync(join(installedPkgDir, "src", "contract.mjs")), true, "src/contract.mjs 必须进包");
+	assert.equal(existsSync(join(installedPkgDir, "src", "contract.d.mts")), true, "src/contract.d.mts 必须进包（TS 消费面）");
+	assert.equal(existsSync(join(installedPkgDir, "src", "contract.ts")), false, "不许再把 .ts 当发布面");
+	return pkg;
+}
