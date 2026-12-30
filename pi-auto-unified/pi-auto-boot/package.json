@@ -26,6 +26,7 @@
   },
   "exports": {
     "./extension": "./extensions/pi-auto-boot.ts",
+    "./boot-done": "./src/boot-done.ts",
     "./contract": "./src/contract.mjs",
     "./package.json": "./package.json"
   },

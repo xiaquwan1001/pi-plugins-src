@@ -1,5 +1,5 @@
 /**
- * pi-auto —— 会话内的无人值守助手（拆分后：只留 session / night；开机简报已拆到 pi-auto-boot）。
+ * pi-auto —— 会话内的无人值守助手（拆分后：只留 session / night；开机简报与干完播报已拆到 pi-auto-boot）。
  *
  * **不拉起会话、不用 tmux、没有守护进程。** 会话由你自己开（终端 / 任何启动器），
  * 这个包只驱动**它所在的那个会话**：最简 loop 续轮草稿（`agent_before_settle` 返回 `custom_message` +
@@ -12,10 +12,11 @@
  *
  * 唯一装配点：kit（pi-auto-core）+ 单元，交叉需求由这里注入 port。
  *   policy/           交接线判据 / brief / 错误分类 / 提醒判据（纯函数，无状态）
- *   units/session     开关 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）/ 干完播报（boot-done）
+ *   units/session     开关 / 错误轻推 / settle 编排（唯一写 session-<pid>.json）
  *   units/night       夜间提醒（读状态文件判开关）
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { broadcastBootDone } from "pi-auto-boot/boot-done";
 import { injectUserMessage } from "pi-session-inject";
 import {
 	addWaitingChangeListener,
@@ -45,7 +46,6 @@ import type { Waker, WaitScope } from "pi-auto-core";
 import { installModelPolicy } from "../src/units/session/model-policy.ts";
 import { handoffProvider } from "../src/units/session/handoff-bridge.ts";
 import { lastAssistantTurn } from "../src/policy/error-class.ts";
-import { createBootDoneUnit } from "../src/units/session/boot-done.ts";
 import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
 import type { SessionRuntime } from "../src/units/session/runtime.ts";
@@ -156,11 +156,8 @@ export default function (pi: ExtensionAPI) {
 	};
 	offerAutoControl(autoControl);
 
-	// 干完播报（`PI_BOOT=1` / 兼容 `PI_HUB_BOOT=1` 的会话在 auto_switch off 时发一条微信）：网关 CLI 只当发送口，
-	// 不可用/超时/失败都不改 off 语义，只落审计（单元内部判位与幂等）。
-	const bootDone = createBootDoneUnit();
-
-	registerSwitch(rt, bootDone);
+	// 只有显式 off 提交收工事实；开机判定、幂等与异步发送归 Boot。
+	registerSwitch(rt, broadcastBootDone);
 
 	const policy = installModelPolicy(pi, {}, ctx => {
 		const waiting = rt.pending();

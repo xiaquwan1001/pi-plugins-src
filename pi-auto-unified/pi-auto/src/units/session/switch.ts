@@ -12,7 +12,7 @@ import { CHECKPOINT_OPTIONAL_FIELDS, CHECKPOINT_STATUSES, type NextMarkerCheckpo
 import { notifyTag } from "pi-plugin-kit";
 import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "pi-auto-core";
-import type { BootDoneUnit } from "./boot-done.ts";
+import type { BootDoneInput } from "pi-auto-boot/boot-done";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { clearNextMarker, clearOwnNextMarker, writeNextMarker } from "./marker.ts";
 import type { ClearedPending, SessionRuntime } from "./runtime.ts";
@@ -55,16 +55,10 @@ function wakeIdleNow(rt: SessionRuntime, ctx: ExtensionContext): boolean {
 	return true;
 }
 
-export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): void {
-	/**
-	 * 开机会话收工播报（`PI_BOOT=1`（兼容 `PI_HUB_BOOT=1`）才发；顶层的 `bootDone` 自己判位、自己幂等、永不抛）。
-	 * 只挂在 off 上：`on`/`status` 不是「干完了」，settle/session_end 会把 `/reload`、被杀也算成收工。
-	 */
+export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneInput) => void): void {
+	// 只在工具或命令显式 off 时提交；内部清开关、settle、退出和重载都不是收工。
 	const announceDone = (state: AutoState, note?: string, next?: string): void => {
-		if (!bootDone) return;
-		void bootDone
-			.broadcast({ cwd: state.cwd, sessionId: state.sessionId, startedAt: state.startedAt, note, next })
-			.catch(() => undefined);
+		bootDone?.({ cwd: state.cwd, sessionId: state.sessionId, startedAt: state.startedAt, note, next });
 	};
 	rt.pi.registerTool({
 		name: "auto_switch",
