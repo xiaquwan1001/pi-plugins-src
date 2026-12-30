@@ -6,7 +6,7 @@ import test from "node:test";
 
 import {
   attachWaitingUnit, claimSessionStartOwner, getSharedWaker, getWaitingUnit,
-  planAdoptWaiting, releaseSessionStartOwner,
+  planAdoptWaiting, reconcileWaitingUnits, releaseSessionStartOwner,
 } from "../index.mjs";
 
 function isolate(t) {
@@ -63,6 +63,30 @@ for (const order of [["timer", "bg"], ["bg", "timer"]]) {
       }
     } finally {
       for (const hook of pair) hook.shutdown({ reason: "reload" });
+    }
+  });
+}
+
+for (const kind of ["bg", "timer"]) {
+  test(`旧入口先对齐后，${kind} 仍初始化本实例 scope，迟到重复事件不能回滚`, (t) => {
+    isolate(t);
+    const current = attach(kind);
+    let pruned = 0;
+    current.unit.prune = () => { pruned++; };
+    const first = { reason: "startup" };
+    const second = { reason: "reload" };
+    try {
+      // 旧入口只初始化自己的 scope，然后用同一事件对齐两类单元。
+      for (const [event, id] of [[first, "child"], [second, "next"]]) {
+        reconcileWaitingUnits({ reason: event.reason, once: event });
+        current.start(event, ctx(id));
+        assert.equal(current.unit.selfScope().sessionId, id);
+      }
+      current.start(first, { ...ctx("stale"), get cwd() { throw new Error("stale ctx"); } });
+      assert.equal(current.unit.selfScope().sessionId, "next");
+      assert.equal(pruned, 2, "只补归属，不重复编排");
+    } finally {
+      current.shutdown({ reason: "reload" });
     }
   });
 }
