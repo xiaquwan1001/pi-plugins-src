@@ -6,6 +6,7 @@ import * as guard from "pi-auto-core/model-policy";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
 import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE, continueInstruction, formatGuardStatus, guardSystemSection, handoffCorrection, handoffInstruction, resumeGuidance, submittedGuidance, toolCount, turnWarning, waitWarning, type HandoffRoute } from "../../policy/model-text.ts";
+import { boundaryHold, boundaryScope, decideModelBoundary, type BoundaryMode, type QueueFacts } from "../../policy/model-boundary.ts";
 import { finalError, RequestEvidence, verdict, type Cause, type Verdict } from "../../policy/pool-error.ts";
 import { callsOf, canContinue, completeBoundary, extractDispatchTasks, path, project, stalledHandoff, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
 import { childSummary, EXTENSION, launchTools, observeChild, readChildResult, registerChildren, REQUEST, type Child, type Register } from "./children.ts";
@@ -86,7 +87,7 @@ export interface PolicyHooks {
 	ownsBoundary(model: ExtensionContext["model"]): boolean;
 	beforeSettle(event: AgentBeforeSettleEvent, ctx: ExtensionContext): AgentBeforeSettleEventResult | undefined;
 	// When attached, the Auto driver owns settlement, even if the legacy entry loaded first.
-	autoBoundary?: (ctx: ExtensionContext) => "active" | "passive" | "wait" | "paused";
+	autoBoundary?: (ctx: ExtensionContext) => BoundaryMode;
 }
 
 const ownerChannel = "pi-auto:model-policy:v1";
@@ -505,68 +506,54 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 				return;
 			}
 		}
-		if (ignoredRequest || !controlled(ctx.model) || pending || s.terminal || s.autoLimitReached ||
-			event.outcome !== "completed" || ctx.signal?.aborted || event.continue || queuedReminder ||
-			["completed", "interrupted", "blocked", "handed-off", "settling"].includes(s.phase) ||
-			["error", "aborted", "length"].includes(s.lastAssistant?.stopReason)) return;
-		// A queued follow-up can wait through many tool batches. Let a threshold steer
-		// get ahead of it, but never compete for an extra turn at settlement.
+		if (ignoredRequest || !controlled(ctx.model) || pending || s.terminal) return;
+		const inactive = !!(s.autoLimitReached || event.outcome !== "completed" || ctx.signal?.aborted ||
+			event.continue || queuedReminder || s.phase !== "active" || ["error", "aborted", "length"].includes(s.lastAssistant?.stopReason));
+
+		// Preserve the order of host probes. Do not consult Auto or the tool registry
+		// for a boundary that is already owned; passive warnings need no route.
 		const warningTypes = [TURN_WARNING_TYPE, WAIT_WARNING_TYPE];
 		const pendingMessages = event.context?.pendingMessages ?? [];
-		if ((ctx.hasPendingMessages?.() || pendingMessages.length) &&
-			(event.type !== "turn_end" || !event.toolResults?.length || !s.a.needsHandoff ||
-				pendingMessages.some(m => m.role === "custom" && [HANDOFF_TYPE, ...warningTypes].includes(m.customType)))) return;
-		const mode = hooks.autoBoundary?.(ctx);
-		if (mode === "paused" || (!mode && hasLegacyLoop(pi))) return;
-		if (event.entries.some(e => e.type === "custom_message" && [CONTINUE_TYPE, HANDOFF_TYPE, ...warningTypes, "pi-auto-continuation"].includes(e.customType)) ||
-			event.entries.some(e => (e.type === "custom" && e.customType === TASK) || e.type === "context_edit" || e.type === "compaction")) return;
-		const waitingForTask = s.task?.waiting || [...s.runs.values()].some(r => r.phase === "waiting" || r.phase === "failed");
-		if (mode === "wait" || s.horizon.tokens === null || waitingForTask) {
-			// A passive warning annotates one natural follow-up, never a separate turn or handoff.
-			if (event.type !== "turn_end" || !event.toolResults?.length || s.handoffSeen || !s.a.needsHandoff ||
-				s.entries.some(e => e.type === "custom_message" && warningTypes.includes(e.customType))) return;
-			if (s.a.handoffReasons.includes("assistant_turns")) steer(TURN_WARNING_TYPE, turnWarning(s.a, config));
-			else if (waitingForTask && mode !== "wait" && s.horizon.tokens !== null && !ctx.hasPendingMessages?.() && !pendingMessages.length)
-				steer(WAIT_WARNING_TYPE, waitWarning(s.a, s.nested));
-			return;
+		const hasPending = !inactive && (ctx.hasPendingMessages?.() || pendingMessages.length);
+		const base: QueueFacts = {
+			type: event.type, hasToolResults: event.type === "turn_end" && !!event.toolResults?.length,
+			assessment: s.a, limitReached: s.autoLimitReached, inactive,
+			queue: !hasPending ? "empty" : pendingMessages.some(m => m.role === "custom" && [HANDOFF_TYPE, ...warningTypes].includes(m.customType))
+				? "reminder" : "messages",
+		};
+		if (boundaryHold(base)) return;
+		const mode = hooks.autoBoundary?.(ctx) ?? (hasLegacyLoop(pi) ? "paused" : "active");
+		const conflictingDraft = event.entries.some(e => e.type === "custom_message" && [CONTINUE_TYPE, HANDOFF_TYPE, ...warningTypes, "pi-auto-continuation"].includes(e.customType)) ||
+			event.entries.some(e => (e.type === "custom" && e.customType === TASK) || e.type === "context_edit" || e.type === "compaction");
+		const waitingForTask = !!s.task?.waiting || [...s.runs.values()].some(r => r.phase === "waiting" || r.phase === "failed");
+		const facts = {
+			...base, mode, conflictingDraft, waitingForTask, handoffSeen: s.handoffSeen,
+			warningSeen: s.entries.some(e => e.type === "custom_message" && warningTypes.includes(e.customType)),
+		};
+		const scope = boundaryScope(facts);
+		const target = scope === "active" ? route(pi, ctx, config) : undefined;
+		// The owner probe can change the queue. Recheck only for a task warning.
+		const queue = scope !== "task-warning" ? base.queue : (ctx.hasPendingMessages?.() || pendingMessages.length) ? "messages" : "empty";
+		const lastReminder = s.entries.findLastIndex(e => e.type === "custom_message" && e.customType === CONTINUE_TYPE);
+		const decision = decideModelBoundary({
+			...facts, queue, route: target, limits: config, handoff: s.handoff, attempts: s.attempts,
+			correction: s.handoff === "refused" && target === "tool" && event.type === "agent_before_settle" ? stalledHandoff(s.entries) : undefined,
+			hasUser: s.entries.some(e => e.message?.role === "user"), hasToolCalls: !!callsOf(s.lastAssistant).length,
+			progressSinceReminder: lastReminder < 0 || s.entries.slice(lastReminder + 1).some(e => e.message?.role === "toolResult"),
+			unfinished: canContinue(s.task, s.attempts, s.progressAtReminder, config.maxAutoContinue),
+		});
+		switch (decision.action) {
+			case "none": return;
+			case "warning":
+				if (decision.reason === "assistant-turns") steer(TURN_WARNING_TYPE, turnWarning(s.a, config));
+				else steer(WAIT_WARNING_TYPE, waitWarning(s.a, s.nested));
+				return;
+			case "handoff":
+				steer(HANDOFF_TYPE, handoffInstruction(s.a, decision.route));
+				return;
+			case "correct": return continuationDraft(event.entries, CONTINUE_TYPE, handoffCorrection(decision.field));
+			case "continue": return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(s.a, config));
 		}
-		const target = route(pi, ctx, config);
-		const lastTurn = s.a.counts.assistantTurns + 1 >= config.maxAssistantTurns ||
-			(config.maxToolCalls !== undefined && s.a.counts.toolCalls + 1 >= config.maxToolCalls);
-		if (s.handoff) {
-			// Tool errors already get a natural follow-up. Only catch an immediate text stop,
-			// never re-submit the tool or replay a refusal whose side effects are unknown.
-			if (s.handoff !== "refused" || event.type !== "agent_before_settle" || target !== "tool" ||
-				s.attempts >= config.maxAutoContinue || lastTurn) return;
-			const field = stalledHandoff(s.entries);
-			if (field) return continuationDraft(event.entries, CONTINUE_TYPE, handoffCorrection(field));
-			return;
-		}
-		// 轮次不足提醒只按本地计数触发：不判断任务语义、不依赖 keepAlive 或任务证据（手动会话也会提醒）。
-		// 只缺 user 发言时不提醒（扩展消息不能冒充真人反馈）；上次提醒后需有新的工具结果才再次提醒。
-		const reminders = s.entries.filter(e => e.type === "custom_message" && e.customType === CONTINUE_TYPE);
-		const lastReminder = reminders.at(-1);
-		const progressSinceReminder = !lastReminder || s.entries.slice(s.entries.lastIndexOf(lastReminder) + 1).some(e => e.message?.role === "toolResult");
-		if (event.type === "agent_before_settle" && target !== "report" && !s.a.needsHandoff &&
-			s.a.active && s.a.short && s.a.shortReasons.some(r => r !== "user_turns") &&
-			reminders.length < config.maxAutoContinue && progressSinceReminder && s.entries.some(e => e.message?.role === "user")) {
-			return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(s.a, config));
-		}
-		// A manual session may annotate a natural tool follow-up, never request another turn.
-		if (mode === "passive" && (event.type !== "turn_end" || !event.toolResults?.length)) return;
-		const unfinished = canContinue(s.task, s.attempts, s.progressAtReminder, config.maxAutoContinue);
-		if (s.a.needsHandoff) {
-			if (s.handoffSeen) return;
-			// Only a running tool batch or explicit unfinished evidence warrants a
-			// stage report. A final answer at the threshold needs no extra request.
-			if (event.type !== "turn_end" && !unfinished) return;
-			if (!callsOf(s.lastAssistant).length && !unfinished && !(event.type === "turn_end" && event.toolResults?.length)) return;
-			const chosen = target === "tool" && lastTurn ? "manual" : target;
-			steer(HANDOFF_TYPE, handoffInstruction(s.a, chosen));
-			return;
-		}
-		if (event.type !== "agent_before_settle" || target === "report" || !unfinished || !s.entries.some(e => e.message?.role === "user")) return;
-		return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(s.a, config));
 	};
 	const hooks: PolicyHooks = { controlled, ownsBoundary: model => submitted || !!protectedTarget || controlled(model), beforeSettle: atBoundary, autoBoundary };
 	pi.on("turn_end", atBoundary);
