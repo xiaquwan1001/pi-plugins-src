@@ -53,6 +53,12 @@ export function createSharedWake(ownWaker) {
 	return (message) => (getSharedWaker() ?? ownWaker).wake(message);
 }
 
+/** 按单元实例共享 scope 兜底；惰性补齐旧版槽，不在槽上保存 ctx 或延长单元寿命。 */
+export function waitingUnitFallbacks() {
+	const s = slot();
+	return (s.waitingUnitFallbacks ??= new WeakMap());
+}
+
 export function registerWaitingUnit(kind, unit) {
 	slot().units[kind] = unit;
 }

@@ -9,49 +9,16 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { injectUserMessage } from "pi-session-inject";
-import {
-	clearSharedWaker,
-	clearWaitingUnit,
-	createSessionScope,
-	createSharedWake,
-	createWaker,
-	getSharedWaker,
-	hasSessionStartOwner,
-	notifyWaitingChange,
-	offerSharedWaker,
-	reconcileWaitingUnits,
-	registerWaitingUnit,
-	sessionStartPolicy,
-} from "pi-auto-core";
+import { attachWaitingUnit } from "pi-auto-core";
 
 import { createBgUnit } from "../src/index.ts";
 
 export default function (pi: ExtensionAPI) {
-	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
-	offerSharedWaker(ownWaker);
-	const fallback: { sessionId?: string; startedAt?: string } = {};
-	const { selfScope, receiving } = createSessionScope(fallback);
-	const wake = createSharedWake(ownWaker);
-	const bg = createBgUnit(pi, wake, notifyWaitingChange, selfScope, receiving);
-	registerWaitingUnit("bg", bg);
-
-	pi.on("session_start", async (event, ctx) => {
-		try {
-			fallback.sessionId = ctx.sessionManager?.getSessionId?.() ?? fallback.sessionId;
-			fallback.startedAt ??= new Date().toISOString();
-		} catch {
-			/* 旧 ctx/stale 场景：沿用已有兜底 */
-		}
-		if (hasSessionStartOwner()) return;
-		const { reason, policy } = sessionStartPolicy(event, ctx);
-		// once: event —— 同进程另装 pi-auto-timer（同样无 owner）时同一次事件只编排一次。
-		reconcileWaitingUnits({ reason, policy, cwd: ctx.cwd, once: event });
+	const bg = attachWaitingUnit({
+		kind: "bg",
+		send: (text, options) => injectUserMessage(pi, text, options),
+		createUnit: (...args) => createBgUnit(pi, ...args),
 	});
-
-	pi.on("session_shutdown", async () => {
-		bg.dispose();
-		clearWaitingUnit("bg", bg);
-		if (getSharedWaker() === ownWaker) clearSharedWaker(ownWaker);
-		ownWaker.dispose();
-	});
+	pi.on("session_start", bg.start);
+	pi.on("session_shutdown", bg.shutdown);
 }

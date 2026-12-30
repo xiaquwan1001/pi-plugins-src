@@ -198,6 +198,18 @@ export interface ReconcileWaitingUnitsResult {
 }
 export function reconcileWaitingUnits(input?: ReconcileWaitingUnitsInput): ReconcileWaitingUnitsResult;
 
+export function attachWaitingUnit(options: {
+	kind: "timer" | "bg";
+	send: SendUserMessage;
+	createUnit(wake: Waker["wake"], onChange: () => void, selfScope: () => WaitScope, receiving: () => boolean): {
+		/** Timer 收到退出事件；BG 无参停轮询。 */
+		dispose(event?: { reason?: string }): void;
+	};
+}): {
+	start(event: { reason?: string } | undefined, ctx: { cwd: string; sessionManager?: { getSessionId?(): string } }): void;
+	shutdown(event?: { reason?: string }): void;
+};
+
 export function claimSessionStartOwner(owner: unknown): boolean;
 export function hasSessionStartOwner(): boolean;
 export function releaseSessionStartOwner(owner?: unknown): void;

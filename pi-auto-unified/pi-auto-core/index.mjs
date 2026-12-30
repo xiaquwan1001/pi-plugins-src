@@ -43,6 +43,7 @@ export { cancel, every, guard, once, unref } from "./src/schedule.mjs";
 export { MAX_TIMEOUT_MS, parseAfter } from "./src/duration.mjs";
 export { inheritPolicyFor, parentSessionOf } from "./src/session-policy.mjs";
 export { reconcileWaitingUnits } from "./src/reconcile.mjs";
+export { attachWaitingUnit } from "./src/waiting-unit.mjs";
 export {
 	bgAdoptedAudit,
 	bgPruneAudit,
