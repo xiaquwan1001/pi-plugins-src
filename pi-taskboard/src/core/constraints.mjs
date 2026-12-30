@@ -218,25 +218,44 @@ function builtinMem(spec, arg, { env, timeoutMs }) {
 }
 
 function builtinDevice(spec, arg, { env, timeoutMs }) {
-	const serial = arg || env?.PI_ADB_SERIAL || "";
-	const args = ["status", "--json"];
-	if (serial) args.push("--serial", serial);
-	const out = runBin(env, "PI_TASKBOARD_DEV_LEASE_BIN", "dev-lease", args, timeoutMs);
-	if (out.error) return resultOf(spec, { ok: false, status: "error", reason: out.error });
-	let parsed;
+	const fail = (reason) => resultOf(spec, { ok: false, status: "error", reason });
+	const probe = (args, ms) => runBin(env, "PI_TASKBOARD_DEV_LEASE_BIN", "dev-lease", args, ms);
+	const deadline = Date.now() + timeoutMs;
+	// Bare status is a global report, not the default device. Let the scheduler
+	// resolve its own environment, config and aliases before requesting status.
+	let serial = arg;
+	if (!serial) {
+		const target = probe(["serial"], timeoutMs);
+		if (target.error) return fail(target.error);
+		serial = target.res.stdout.trim();
+		if (target.res.status !== 0 || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:@+-]{0,199}$/.test(serial)) {
+			return fail("dev-lease serial: no valid default device");
+		}
+	}
+	const remaining = deadline - Date.now();
+	if (remaining <= 0) return fail("dev-lease timed out");
+	const out = probe(["status", "--json", "--serial", serial], remaining);
+	if (out.error) return fail(out.error);
+	if (out.res.status !== 0) return fail("dev-lease status failed");
+	let report;
 	try {
-		parsed = JSON.parse(String(out.res.stdout ?? ""));
+		report = JSON.parse(out.res.stdout);
 	} catch {
-		return resultOf(spec, { ok: false, status: "error", reason: `dev-lease status --json invalid JSON: ${clampText(out.res.stdout)}` });
+		return fail("dev-lease status --json invalid JSON");
 	}
-	const leases = Array.isArray(parsed?.leases) ? parsed.leases : [];
-	const held = leases.filter((l) => !serial || !l.key || l.key === serial);
-	const used = serial ? held.length : Number(parsed?.leased ?? leases.length);
-	if (used > 0) {
-		const who = held[0]?.owner ? ` by ${held[0].owner}` : "";
-		return resultOf(spec, { ok: false, status: "busy", reason: `device ${serial || "(default)"} busy${who}` });
+	if (!Array.isArray(report?.leases) || (report.queue !== undefined && !Array.isArray(report.queue)) ||
+		(report.leased !== undefined && report.leased !== report.leases.length) ||
+		(report.free !== undefined && report.free !== 0 && report.free !== 1)) {
+		return fail("dev-lease status --json invalid report");
 	}
-	return resultOf(spec, { ok: true, status: "ok", reason: `device ${serial || "(default)"} free` });
+	// --serial already scopes by physical device. Comparing an alias to row.serial
+	// would miss its holder. An exclusive preflight also respects queued jobs.
+	if (report.leases.length || report.queue?.length || report.free === 0) {
+		const owner = report.leases[0]?.owner || report.queue?.[0]?.owner;
+		const who = owner ? ` by ${owner}` : "";
+		return resultOf(spec, { ok: false, status: "busy", reason: `device ${serial} busy${who}` });
+	}
+	return resultOf(spec, { ok: true, status: "ok", reason: `device ${serial} free` });
 }
 
 function builtinLockfile(spec, arg, { task, timeoutMs }) {

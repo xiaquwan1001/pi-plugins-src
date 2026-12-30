@@ -10,7 +10,7 @@
 - 显式领取（`claim <id>` / `claim <id> --member`）：返回 `resource-blocked`（exit 3）并带探测明细；
 - `list --dispatchable` / `check <id>`：只读预检，给调度方/父会话用。
 
-> 资源约束是**外部可用性预检**，不替代真正的占用：任务跑起来后仍应使用 `slots run` / `dev-lease run` /
+> 资源约束是**外部可用性预检**，不替代真正的占用：任务跑起来后仍应使用 `mem-slot run` / `dev-lease run` /
 > `build-slot run` / `tools/cargo_q.sh` 等做实际申请。板内互斥仍用原有 `--lock key[:n]` + `resource set`（持有到任务终态）。
 
 ## 跨项目资源阻塞点（调研结论）
@@ -19,12 +19,11 @@
 |---|---|---|---|
 | CPU 构建线程预算 | `build-slot free` / `build-slot auto`（`host-budget`，全局跨项目） | 余量不足 `take` exit 3 | `cpu:N`（内置：调 `build-slot free` 比对） |
 | 内存预算 | `mem-slot avail` / `mem-slot list`（全局；swap 不计额度） | 余量不足 exit 3 | `mem:12G`（内置：调 `mem-slot avail` 比对 MB） |
-| 安卓真机 serial | `dev-lease status --json`（按次使用，每 serial 同时 1 次） | 被占 exit 3 / `--wait` 排队 | `device` / `device:<serial>`（内置：解析 `leased`/`leases`） |
+| 安卓真机 | `dev-lease status --json --serial <目标>` | 整机任务等待同机占用、恢复隔离或排队结束 | `device` / `device:<别名或序列号>` |
 | 文件/flock 锁 | `runs/.verify.lock`、`runs/.gate.lock*`（lobcorp gate）、`/tmp/vscreen/<profile>.lock`（虚拟屏 profile） | `flock -n` 拿不到 | `lockfile:<path>`（内置：`flock -n <path> true`） |
 | 仓内 cargo 全局串行 | lobcorp/pixel-gate `tools/cargo_q.sh`（FIFO + 锁 + build-slot；`status [--json]`） | 排队超时 exit 75；忙 | 注册探针，如 `cargo`（包装 `cargo_q.sh` 的非阻塞判定） |
 | 真机采集单实例 | lobcorp `tools/capture_q.sh`（采集锁 + mem-slot + vscreen profile；`status --json`，忙 exit 3） | exit 3 / 75 | 注册探针 `capture` |
 | 虚拟屏 profile | `~/bin/vscreen` / `tools/vdisplay.sh`（lobcorp `lob-remake`、limbus `limbus` profile） | 互斥锁占用 | `lockfile:/tmp/vscreen/<profile>.lock` 或注册探针 |
-| 聚合预算检查 | `slots check [--jobs N] [--mb M] [--dev]`（0=可开跑，3=不足，不占资源） | exit 3 | 可直接注册为一个探针命令（协议天然对齐） |
 
 结论：现存脚本的「不可派发」信号高度一致（**exit 3 / 75 = 资源忙**，0 = 可跑），但入口分散（全局槽位工具 /
 仓内 `*_q.sh` / 单纯 flock 文件 / 设备在线等待）。所以接口采用「声明式约束 + 统一探针协议」，
@@ -52,11 +51,11 @@ taskboard update <id> --require ""             # 清空约束
 |---|---|---|
 | `cpu:N`（缺省 N=1） | 需要的并行度 | `build-slot free` 整数 ≥ N |
 | `mem:<MB|N\G|N\M>` | 需要的 MB（`12G`=12288） | `mem-slot avail` 整数 ≥ N |
-| `device` / `device:<serial>` | 可空（缺省 serial 由 `PI_ADB_SERIAL` 或 dev-lease 默认） | `dev-lease status --json` 该 serial 无 lease |
+| `device` / `device:<目标>` | 省略时先调 `dev-lease serial`；显式目标可用物理序列号或设备别名 | 只查这台，整机空闲且无人排队；不判断在线 |
 | `lockfile:<path>` | 相对任务 cwd 或绝对路径 | `flock -n <path> true` 成功 |
 
 可用环境变量覆盖二进制路径：`PI_TASKBOARD_BUILD_SLOT_BIN`、`PI_TASKBOARD_MEM_SLOT_BIN`、`PI_TASKBOARD_DEV_LEASE_BIN`。
-内置工具缺失/输出不可解析/超时一律 **fail-closed**（不派发）。
+内置工具缺失/输出不可解析/超时一律 **fail-closed**（不派发）。裸 `device` 需要支持 `serial` 的调度器，不退回全局占用。预检不设置 worker 的目标；任务中的 `dev-lease run -s <目标>` 应与约束一致。共享读、UI 等可并行任务不要用整机空闲作为硬前置。
 
 ### 3. 项目注册探针（统一协议）
 

@@ -135,6 +135,43 @@ test("constraints: auto-claim returns resource-blocked when only constrained tas
 	assert.equal(after.blocked[0].id, blockedTask.task.id);
 });
 
+test("constraints: device resolves the default, honors scoped aliases and rejects invalid probes", (t) => {
+	const g = ctx(t);
+	const { env, cwd } = g;
+	env.PI_TASKBOARD_DEV_LEASE_BIN = writeBin(g, "device-probe", `
+case "$*" in
+  serial) echo "$DEFAULT_TARGET"; exit "$SERIAL_RC" ;;
+  'status --json --serial PHONE-A') echo '{"leases":[],"free":1}' ;;
+  'status --json --serial secondary') echo "$REPORT"; exit "$STATUS_RC" ;;
+  *) exit 2 ;;
+esac`);
+	Object.assign(env, { DEFAULT_TARGET: "PHONE-A", SERIAL_RC: "0", STATUS_RC: "0" });
+	const check = (constraint) => {
+		const { task } = createTask({ cwd, title: constraint, constraints: [constraint] }, { env });
+		return () => checkTask(task.id, { env }).constraints[0].status;
+	};
+	const primary = check("device");
+	const other = check("device:secondary");
+	env.REPORT = JSON.stringify({ leases: [{ serial: "PHONE-B", state: "recovery" }] });
+	assert.equal(primary(), "ok");
+	assert.equal(other(), "busy");
+	env.REPORT = JSON.stringify({ leases: [], queue: [{ serial: "PHONE-B" }] });
+	assert.equal(other(), "busy");
+	env.DEFAULT_TARGET = "";
+	assert.equal(primary(), "error");
+	env.DEFAULT_TARGET = "PHONE-A";
+	env.SERIAL_RC = "2";
+	assert.equal(primary(), "error");
+	for (const bad of ["{}", "null", "not-json", '{"leases":[],"leased":1}']) {
+		env.REPORT = bad;
+		assert.equal(other(), "error");
+	}
+	env.REPORT = '{"leases":[],"queue":[],"free":1}';
+	assert.equal(other(), "ok");
+	env.STATUS_RC = "1";
+	assert.equal(other(), "error");
+});
+
 test("constraints: builtin mem / device / lockfile adapters", async (t) => {
 	const { env, cwd, dir } = ctx(t);
 	setupBudgetBins({ env, dir });
