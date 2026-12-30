@@ -58,10 +58,13 @@ async function fixture(t, withPi = false) {
     // old extension uses the wide-range library and guards its own behavior.
     const dirs = ["pi-mailbox", "pi-plugin-kit", "pi-auto-unified/pi-auto-core", "pi-session-registry",
       "pi-presence-contract", "pi-session-inject"];
-    const archive = execFileSync("git", ["archive", "HEAD", "--", ...dirs], { cwd: DEFAULT_PROJECT_ROOT, maxBuffer: 8388608 });
+    // Freeze the actual old 0.18.5 closure; current Mailbox is exercised by the HEAD consumer check.
+    const oldCommit = "4abf8a59a89612c22385464da68b66593f8c9d44";
+    const archive = execFileSync("git", ["archive", oldCommit, "--", ...dirs], { cwd: DEFAULT_PROJECT_ROOT, maxBuffer: 8388608 });
     execFileSync("tar", ["-xf", "-", "-C", root], { input: archive });
     workspaces.push(...dirs);
     const pkg = JSON.parse(fs.readFileSync(path.join(root, "pi-mailbox/package.json")));
+    assert.equal(pkg.version, "0.18.5");
     pkg.dependencies[kit] = `>=${version}`;
     files["pi-mailbox/package.json"] = pkg;
     files["pi-mailbox/index.ts"] = fs.readFileSync(path.join(root, "pi-mailbox/index.ts"), "utf8") +

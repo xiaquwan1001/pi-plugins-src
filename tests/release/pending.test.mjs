@@ -695,13 +695,16 @@ test("历史样本重放：4abf8a59 候选对已核实同版基线，仅 Auto �
     "cb134b07 的 Auto 实包应与已核实基线摘要一致",
   );
 
-  const report = buildPending({
-    root: REPO_ROOT,
-    baseline,
-    snapshotDir: candDir,
-    baselineSnapshotDir: oldDir,
-    sourceCommit: candResult.ref,
-    now: NOW,
+  // Replay selection against the matching workspace manifests. A newer checkout
+  // deliberately selects the entire test matrix on dependency drift.
+  const report = withTempDir(root => {
+    const manifests = Object.values(candSnap.manifest.packages).map(pkg => pkg.path + "/package.json");
+    const archive = execFileSync("git", ["archive", candResult.ref, "--", "package.json", ...manifests], { cwd: REPO_ROOT });
+    execFileSync("tar", ["-xf", "-", "-C", root], { input: archive });
+    return buildPending({
+      root, baseline, snapshotDir: candDir, baselineSnapshotDir: oldDir,
+      sourceCommit: candResult.ref, now: NOW,
+    });
   });
   validateRecord(report.record, { expectedKind: "pending" });
   assert.deepEqual(report.sets.release.packages, ["pi-auto-unattended"], "仅 Auto 进入发布集");
