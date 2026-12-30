@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.7.0 — 2026-12-30
+
+- 新增 `pi-auto-core/next-marker`、`pi-auto-core/waiting` 和 `attachWaitingUnit`，统一检查点投影与等待件装配。保留根入口、`/contract` 及判活 API v4；依赖 `pi-plugin-kit` 0.6.20 起提供的定时上限。
+
 ## 0.6.2 — 2026-12-29
 
 - v1 策略的 `handoffToolCalls`、`maxToolCalls` 改为可选正整数；缺省不按工具数触发交接或硬线，保留工具统计与最低线。

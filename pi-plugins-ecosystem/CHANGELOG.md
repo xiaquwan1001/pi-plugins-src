@@ -1,3 +1,7 @@
+## 0.3.56 — 2026-12-30
+
+- 目录同步 `pi-mailbox` 的 `pi-session-jsonl` 依赖。
+
 ## 0.3.55 — 2026-12-29
 
 - 目录同步 pi-taskboard 的 pi-session-jsonl 依赖。

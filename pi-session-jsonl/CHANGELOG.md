@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 — 2026-12-30
+
+- 新增 `countSessionActivity`，按已记录的调用统计顶层、嵌套与合计次数。不重复计算结果详情；`countSessionTurns` 的键集和口径不变。
+
 ## 0.2.1 — 2026-12-29（补齐 CHANGELOG）
 
 - 补写 0.2.0（`ownSessionEntries` 按父会话标记与新会话开始时间过滤继承历史）与 0.1.1（`countSessionTurns`）条目；代码与 0.2.0 一致（31）。

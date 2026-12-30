@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 — 2026-12-30
+
+- 提高 `pi-plugin-kit` 和 `pi-session-registry` 依赖下限，确保文件时间读取和名册写入入口可用。
 
 - 新增 `PI_MAILBOX_RESUME_IF_OFFLINE=1`：精确目标离线排队后尝试经本机 Hub 恢复原会话；相邻的纯文本 peer / 任务板完成回调合并后以原生 `steer` 插队、逐 ID 记账，包括旧版 `followUp` 和离线补投件。离线件保留过期时间，干跑不落件。
 

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.8 — 2026-12-30
+
+- 改用 Core 的 `attachWaitingUnit` 装配后台等待件。扩展退出时自行停止轮询，不终止后台命令。
+
 ## 0.2.7 — 2026-12-29（轮询间隔夹紧 + 唤醒合并）
 
 - `PI_AUTO_BG_POLL_MS` 经 `bgPollIntervalMs()` 夹紧到 `MAX_TIMEOUT_MS`（2^31-1 ms），不再因超大值溢出；唤醒队列合并语义随 pi-auto-core 0.6.1 生效（同 key 保留全部正文）。用例 20。
