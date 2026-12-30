@@ -44,6 +44,14 @@ test("closingSection：next marker 全文只出现一次，未收尾项只留指
 	assert.equal(items.join("\n").includes(markerText), false, "未收尾项不重复 next 全文（只留指针）");
 });
 
+test("closingSection：旧快照允许 JSON 字符串、缺失字段和未知状态，不套用写入校验", () => {
+	const checkpoints = JSON.stringify([null, { status: "legacy", evidence: "legacy.log" }, { id: "A", status: "doing" }]);
+	const nextMarker = { next: "继续", checkpoints };
+	const section = closingSection("/tmp/proj", (file) => file === "taskboard" ? taskboardJson({ nextMarker }) : "");
+	assert.match(section, /\? \[legacy\] — 证据: legacy\.log/);
+	assert.ok(section.includes("A [doing]") && section.indexOf("A [doing]") < section.indexOf("legacy.log"));
+});
+
 test("closingSection：next marker 的 checkpoints 给紧凑摘要（未验证优先、最多几行、含证据指针）", () => {
 	const checkpoints = [
 		{ id: "K0", title: "准备报告", status: "done", evidence: "reports/k0.md" },

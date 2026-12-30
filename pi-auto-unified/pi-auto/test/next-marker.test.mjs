@@ -313,7 +313,11 @@ test("marker v2 增量字段：只在实际传入时写出；旧调用键集与�
 		const def = h.tools.auto_switch;
 		assert.equal(def.parameters.properties.taskId.type, "string");
 		assert.equal(def.parameters.properties.checkpoints.type, "array");
-		assert.ok(def.parameters.properties.checkpoints.items.properties.status.enum.includes("unverified"));
+		const items = def.parameters.properties.checkpoints.items;
+		assert.deepEqual(items.required, ["id", "title", "status"]);
+		assert.deepEqual(items.properties.status.enum, ["pending", "doing", "done", "failed", "unverified"]);
+		assert.deepEqual(Object.keys(items.properties), ["id", "title", "status", "evidence", "commit", "verifiedBy", "at"]);
+		assert.equal(items.additionalProperties, false);
 	} finally {
 		h.cleanup();
 	}

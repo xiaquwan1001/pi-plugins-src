@@ -11,6 +11,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import type { NextMarkerBrief, NextMarkerCheckpoint } from "pi-auto-core/next-marker";
+
 /** 待办/口径文件的候选指针（存在哪个列哪个）。 */
 export const BRIEF_POINTER_CANDIDATES = ["AGENTS.md", "TODO.md", "PLAN.md", "BACKLOG.md", "ROADMAP.md", ".pi/plans"] as const;
 
@@ -51,15 +53,12 @@ export function repoFacts(cwd: string, exec: FactsExec = defaultFactsExec(cwd)):
 	return { commits, dirty: dirtyLine, pointers };
 }
 
-export interface CheckpointFact {
-	id?: string;
-	title?: string;
+/** 兼容旧快照：字段可缺，状态不限于当前写口的枚举。不用写口校验过滤展示证据。 */
+export interface CheckpointFact extends Partial<Omit<NextMarkerCheckpoint, "status">> {
 	status?: string;
-	evidence?: string;
-	commit?: string;
-	verifiedBy?: string;
-	at?: string;
 }
+
+type MarkerFact = Partial<Omit<NextMarkerBrief, "checkpoints">> & { checkpoints?: CheckpointFact[] };
 
 export interface TaskProgressFacts {
 	progress?: number;
@@ -74,7 +73,7 @@ export interface TaskboardBriefFacts {
 	line: string;
 	active: Array<{ id: string; state: string; title: string; level?: string; acceptance?: string } & TaskProgressFacts>;
 	unaccepted: number;
-	nextMarker: { next?: string; todo?: string; human?: string; at?: string; taskId?: string; attempt?: number; stage?: string; checkpoints?: CheckpointFact[] } | null;
+	nextMarker: MarkerFact | null;
 }
 
 /** 检查点摘要的默认行数上限：未验证/进行中优先，超出显式写「另有 N 项」。 */

@@ -16,73 +16,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { audit, autoRoot, nextMarkerPath, nextMarkerRoot, procStartTime, readJson, writeJsonAtomic } from "pi-auto-core";
+import { parseMarkerExtras, type NextMarker, type NextMarkerExtras } from "pi-auto-core/next-marker";
 
-export type CheckpointStatus = "pending" | "doing" | "done" | "failed" | "unverified";
+export type { CheckpointStatus, NextMarker, NextMarkerCheckpoint } from "pi-auto-core/next-marker";
 
-/** 阶段检查点（marker v2 可选增量，见 PLAN `audit-and-handoff-dispatch-20261219` §1）。 */
-export interface NextMarkerCheckpoint {
-	id: string;
-	title: string;
-	status: CheckpointStatus;
-	evidence?: string;
-	commit?: string;
-	verifiedBy?: string;
-	at?: string;
-}
-
-const CHECKPOINT_STATUSES: readonly CheckpointStatus[] = ["pending", "doing", "done", "failed", "unverified"];
-
-function normalizeCheckpoints(input: unknown): NextMarkerCheckpoint[] | undefined {
-	if (!Array.isArray(input)) return undefined;
-	const out: NextMarkerCheckpoint[] = [];
-	for (const raw of input) {
-		if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-		const record = raw as Record<string, unknown>;
-		const id = typeof record.id === "string" ? record.id.trim() : "";
-		const title = typeof record.title === "string" ? record.title.trim() : "";
-		const status =
-			typeof record.status === "string" && (CHECKPOINT_STATUSES as readonly string[]).includes(record.status)
-				? (record.status as CheckpointStatus)
-				: undefined;
-		if (!id || !title || !status) continue;
-		const checkpoint: NextMarkerCheckpoint = { id, title, status };
-		for (const key of ["evidence", "commit", "verifiedBy", "at"] as const) {
-			const value = record[key];
-			if (typeof value === "string" && value.trim()) checkpoint[key] = value.trim();
-		}
-		out.push(checkpoint);
-	}
-	return out;
-}
-
-/** marker 形状（`version:1`，字段名与语义冻结，见 PLAN §1.1）。 */
-export interface NextMarker {
-	version: 1;
-	/** 写入时刻（ISO）。TTL 由 watcher 按这个字段判，24 h。 */
-	at: string;
-	/** 写 marker 的会话进程；watcher 用它 + `procStart` 判「原会话是不是真死了」。 */
-	pid: number;
-	/** `/proc/<pid>/stat` 的 starttime（读不到写空串）：pid 复用时不认错人。 */
-	procStart: string;
-	sessionId: string;
-	cwd: string;
-	/** 一句话：下一批要干什么（必填，非空）。 */
-	next: string;
-	/** 文件 + 章节指针，可空串。 */
-	todo: string;
-	/** 卡人的项（仅已实证人工门；新会话不要再试），可空串。 */
-	human: string;
-	/** 可选增量：关联的 taskboard 任务 id。 */
-	taskId?: string;
-	/** 可选增量：第几次尝试/交接。 */
-	attempt?: number;
-	/** 可选增量：阶段名。 */
-	stage?: string;
-	/** 可选增量：阶段检查点（只在实际传入时写出）。 */
-	checkpoints?: NextMarkerCheckpoint[];
-}
-
-export interface WriteMarkerInput {
+export interface WriteMarkerInput extends NextMarkerExtras {
 	cwd: string;
 	next: string;
 	todo?: string;
@@ -90,10 +28,6 @@ export interface WriteMarkerInput {
 	sessionId?: string;
 	pid?: number;
 	procStart?: string;
-	taskId?: string;
-	attempt?: number;
-	stage?: string;
-	checkpoints?: NextMarkerCheckpoint[];
 }
 
 /**
@@ -115,12 +49,8 @@ export function writeNextMarker(input: WriteMarkerInput): NextMarker | null {
 		next,
 		todo: String(input.todo ?? "").trim(),
 		human: String(input.human ?? "").trim(),
+		...parseMarkerExtras(input, { optionalStrings: "trim" }),
 	};
-	if (typeof input.taskId === "string" && input.taskId.trim()) marker.taskId = input.taskId.trim();
-	if (typeof input.attempt === "number" && Number.isFinite(input.attempt)) marker.attempt = input.attempt;
-	if (typeof input.stage === "string" && input.stage.trim()) marker.stage = input.stage.trim();
-	const checkpoints = normalizeCheckpoints(input.checkpoints);
-	if (checkpoints !== undefined) marker.checkpoints = checkpoints;
 	const ok = writeJsonAtomic(nextMarkerPath(marker.cwd), marker);
 	audit({ kind: "next-marker-write", cwd: marker.cwd, ok, next: marker.next.slice(0, 200) });
 	return ok ? marker : null;

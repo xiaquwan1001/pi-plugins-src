@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { CHECKPOINT_STATUSES, parseCheckpoint, projectNextMarker } from "pi-auto-core/next-marker";
 import { sha256Hex } from "pi-plugin-kit";
 
 import { inputError, stateError } from "../errors.mjs";
@@ -169,8 +170,7 @@ export function parseLocksJson(raw) {
 	}
 }
 
-export const CHECKPOINT_STATUSES = ["pending", "doing", "done", "failed", "unverified"];
-const CHECKPOINT_OPTIONAL_STRING_FIELDS = ["evidence", "commit", "verifiedBy", "at"];
+export { CHECKPOINT_STATUSES };
 
 /** 读出任务行的 checkpoints_json；旧行/坏 JSON 一律回退空数组。 */
 export function parseCheckpointsJson(raw) {
@@ -195,20 +195,16 @@ export function parseCheckpointsInput(raw) {
 	if (!Array.isArray(value)) return { error: "checkpoints must be a JSON array" };
 	const out = [];
 	for (let i = 0; i < value.length; i += 1) {
-		const item = value[i];
-		if (!item || typeof item !== "object" || Array.isArray(item)) return { error: `checkpoints[${i}] must be an object` };
-		if (typeof item.id !== "string" || !item.id.trim()) return { error: `checkpoints[${i}].id must be a non-empty string` };
-		if (typeof item.title !== "string" || !item.title.trim()) return { error: `checkpoints[${i}].title must be a non-empty string` };
-		if (!CHECKPOINT_STATUSES.includes(item.status)) {
+		const { checkpoint, invalid } = parseCheckpoint(value[i]);
+		if (invalid === "object") return { error: `checkpoints[${i}] must be an object` };
+		if (invalid === "id" || invalid === "title") {
+			return { error: `checkpoints[${i}].${invalid} must be a non-empty string` };
+		}
+		if (invalid === "status") {
 			return { error: `checkpoints[${i}].status must be one of ${CHECKPOINT_STATUSES.join("|")}` };
 		}
-		const normalized = { id: item.id.trim(), title: item.title.trim(), status: item.status };
-		for (const field of CHECKPOINT_OPTIONAL_STRING_FIELDS) {
-			if (item[field] === undefined) continue;
-			if (typeof item[field] !== "string") return { error: `checkpoints[${i}].${field} must be a string` };
-			normalized[field] = item[field];
-		}
-		out.push(normalized);
+		if (invalid) return { error: `checkpoints[${i}].${invalid} must be a string` };
+		out.push(checkpoint);
 	}
 	return { checkpoints: out };
 }
@@ -589,21 +585,7 @@ export function nextMarkerFor(cwd, env) {
 			try {
 				const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
 				if (typeof rec?.cwd !== "string" || !rec.cwd.trim() || path.resolve(rec.cwd) !== path.resolve(cwd)) continue;
-				const marker = {
-					next: String(rec.next ?? ""),
-					todo: String(rec.todo ?? ""),
-					human: String(rec.human ?? ""),
-					at: String(rec.at ?? ""),
-					sessionId: String(rec.sessionId ?? ""),
-				};
-				if (typeof rec.taskId === "string" && rec.taskId.trim()) marker.taskId = rec.taskId.trim();
-				if (Number.isFinite(rec.attempt)) marker.attempt = rec.attempt;
-				if (typeof rec.stage === "string" && rec.stage.trim()) marker.stage = rec.stage.trim();
-				if (Array.isArray(rec.checkpoints)) {
-					// 逐项复用写口白名单：坏项不吞掉其余证据，未传数组也不补空数组。
-					marker.checkpoints = rec.checkpoints.flatMap((item) => parseCheckpointsInput([item]).checkpoints ?? []);
-				}
-				return marker;
+				return projectNextMarker(rec);
 			} catch {
 				/* 坏 marker 跳过 */
 			}

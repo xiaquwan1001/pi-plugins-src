@@ -36,6 +36,14 @@ import { describeSession, sessionParked } from "pi-auto-core/contract";
 const parked = sessionParked({ pid, sessionId, cwd });
 ```
 
+## 下一批 marker（独立子路径）
+
+`pi-auto-core/next-marker` 只定义数据，不读写文件或注册事件。`NextMarker` 的磁盘格式仍为 `version: 1`，基础键为 `version/at/pid/procStart/sessionId/cwd/next/todo/human`；`NextMarkerExtras` 的 `taskId/attempt/stage/checkpoints` 仅在有效时添加。`attempt` 接受有限数；缺失数组不补值，显式 `[]` 保留。
+
+- `CHECKPOINT_STATUSES` 和 `CHECKPOINT_OPTIONAL_FIELDS` 供工具 schema 与解析共用。`parseCheckpoint` 返回 `{ checkpoint }` 或 `{ invalid }`，不抛业务错误。Taskboard progress 根据首个无效字段和下标报错，合法可选字符串保留原值。
+- `parseMarkerExtras` 跳过无效检查点。Auto 写入时传 `{ optionalStrings: "trim" }`，仅丢弃不合法或空白的可选属性，其他字符串去首尾空白。写入权限、清除与触发仍归 Auto。
+- Taskboard 匹配 cwd 后调用 `projectNextMarker`：`NextMarkerBrief` 只含 `next/todo/human/at/sessionId` 和合法增量，含非字符串证据的项整体跳过。Handoff 只引用类型，旧输入仍由展示层容错。
+
 ## 模型策略（独立子路径）
 
 `pi-auto-core/model-policy` 的 `parseModelPolicy` 校验完整 v1 对象，`matchesModel` 匹配模型，`assessSession` 判断预警、硬线和参考计数。`inspectContent` 在不改原对象的前提下检查风险和媒体能力，`findDuplicateDispatch` 只比较任务文本。它们不读环境、凭据或会话文件，不注册事件；模型名单、默认值和用户覆盖由 [Auto](../pi-auto/docs/model-policy.md) 提供。

@@ -8,13 +8,13 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, nextMarkerPath, statePath } from "pi-auto-core";
+import { CHECKPOINT_OPTIONAL_FIELDS, CHECKPOINT_STATUSES, type NextMarkerCheckpoint } from "pi-auto-core/next-marker";
 import { notifyTag } from "pi-plugin-kit";
 import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "pi-auto-core";
 import type { BootDoneUnit } from "./boot-done.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { clearNextMarker, clearOwnNextMarker, writeNextMarker } from "./marker.ts";
-import type { NextMarkerCheckpoint } from "./marker.ts";
 import type { ClearedPending, SessionRuntime } from "./runtime.ts";
 
 function statusLine(now: AutoState, pending: { timers: number; jobs: number; nextDue: number | null }): string {
@@ -93,11 +93,8 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: BootDoneUnit): voi
 						properties: {
 							id: { type: "string" },
 							title: { type: "string" },
-							status: { type: "string", enum: ["pending", "doing", "done", "failed", "unverified"] },
-							evidence: { type: "string" },
-							commit: { type: "string" },
-							verifiedBy: { type: "string" },
-							at: { type: "string" },
+							status: { type: "string", enum: [...CHECKPOINT_STATUSES] },
+							...Object.fromEntries(CHECKPOINT_OPTIONAL_FIELDS.map((field) => [field, { type: "string" }])),
 						},
 						required: ["id", "title", "status"],
 						additionalProperties: false,
