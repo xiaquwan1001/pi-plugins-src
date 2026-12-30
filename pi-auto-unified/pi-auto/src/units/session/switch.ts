@@ -8,7 +8,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { audit, nextMarkerPath, statePath } from "pi-auto-core";
-import { CHECKPOINT_OPTIONAL_FIELDS, CHECKPOINT_STATUSES, type NextMarkerCheckpoint } from "pi-auto-core/next-marker";
+import { CHECKPOINT_OPTIONAL_FIELDS, CHECKPOINT_STATUSES, type NextMarker, type NextMarkerCheckpoint } from "pi-auto-core/next-marker";
 import { notifyTag } from "pi-plugin-kit";
 import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "pi-auto-core";
@@ -55,11 +55,58 @@ function wakeIdleNow(rt: SessionRuntime, ctx: ExtensionContext): boolean {
 	return true;
 }
 
+interface SwitchToolParams {
+	action?: string;
+	note?: string;
+	done?: string;
+	next?: string;
+	todo?: string;
+	human?: string;
+	taskId?: string;
+	checkpoints?: NextMarkerCheckpoint[];
+}
+
 export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneInput) => void): void {
-	// 只在工具或命令显式 off 时提交；内部清开关、settle、退出和重载都不是收工。
-	const announceDone = (state: AutoState, note?: string, next?: string): void => {
-		bootDone?.({ cwd: state.cwd, sessionId: state.sessionId, startedAt: state.startedAt, note, next });
+	// 两个入口只在参数和展示上不同。命令不带工具参数，审计和播报里也不补 note/next。
+	const executeSwitch = (ctx: ExtensionContext, action: string, tool?: SwitchToolParams) => {
+		if (action !== "on" && action !== "off") {
+			const state = rt.touch(ctx);
+			return { kind: "status" as const, text: `pi-auto：${statusLine(state, rt.pending())}`, details: { state } };
+		}
+
+		const note = tool ? String(tool.note ?? "").trim() : undefined;
+		rt.lastCleared = null;
+		const state = rt.setKeepAlive(ctx, action === "on", tool ? "agent" : "command", note);
+		const cleared = rt.lastCleared as ClearedPending | null;
+		let marker: NextMarker | null = null;
+		let markerCleared = false;
+		let bareOff = false;
+		// 只有显式 off 才处理接手意图并提交播报；交接拒收等内部清开关不经过这里。
+		if (action === "off") {
+			const next = tool ? String(tool.next ?? "") : undefined;
+			if (next?.trim()) {
+				marker = writeNextMarker({
+					cwd: state.cwd,
+					next,
+					todo: tool?.todo,
+					human: tool?.human,
+					taskId: tool?.taskId,
+					checkpoints: tool?.checkpoints,
+					sessionId: state.sessionId,
+					pid: state.pid,
+					procStart: state.procStart,
+				});
+			} else {
+				// 裸 off 只销本会话的旧 marker。不能用 !marker 判断，写入失败也会返回 null。
+				bareOff = true;
+				markerCleared = clearOwnNextMarker(state.cwd, state.sessionId);
+			}
+			bootDone?.({ cwd: state.cwd, sessionId: state.sessionId, startedAt: state.startedAt, note, next });
+		}
+		const resumed = action === "on" && wakeIdleNow(rt, ctx);
+		return { kind: "switch" as const, bareOff, details: { state, cleared, resumed, marker, markerCleared } };
 	};
+
 	rt.pi.registerTool({
 		name: "auto_switch",
 		label: "无人值守会话开关",
@@ -99,18 +146,8 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneIn
 			additionalProperties: false,
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const p = (params ?? {}) as {
-				action?: string;
-				note?: string;
-				done?: string;
-				next?: string;
-				todo?: string;
-				human?: string;
-				taskId?: string;
-				checkpoints?: NextMarkerCheckpoint[];
-			};
+			const p = (params ?? {}) as SwitchToolParams;
 			const action = String(p.action ?? "status");
-			const note = String(p.note ?? "").trim();
 			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 
@@ -173,40 +210,15 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneIn
 				};
 			}
 
-			if (action === "on" || action === "off") {
-				rt.lastCleared = null;
-				const now = rt.setKeepAlive(ctx, action === "on", "agent", note);
-				const cleared = rt.lastCleared as ClearedPending | null;
-				// off + next：收工但留下下一批（`next` 空白 = 裸 off：不写新 marker，只清本会话之前留下的旧 marker）。
-				// 写盘不是为了自己用：本进程退出后只有盘上的意图能被别人认。
-				const marker =
-					action === "off"
-						? writeNextMarker({
-								cwd: now.cwd,
-								next: String(p.next ?? ""),
-								todo: p.todo,
-								human: p.human,
-								taskId: p.taskId,
-								checkpoints: p.checkpoints,
-								sessionId: now.sessionId,
-								pid: now.pid,
-								procStart: now.procStart,
-							})
-						: null;
-				// 裸 off（next 空）：清掉本会话之前留下的同 cwd marker；别人的 marker 不动。
-				// 不走 `!marker`：next 非空但写盘失败时不能把旧 marker 当成裸 off 顺手清掉。
-				const ownMarkerCleared =
-					action === "off" && !String(p.next ?? "").trim() ? clearOwnNextMarker(now.cwd, now.sessionId) : false;
-				// off 分支短路（off 绝不唤醒）；on 且空闲才真的叫醒
-				const resumed = now.keepAlive && wakeIdleNow(rt, ctx);
-				// 收工播报：只有真 off 才发（不 await；网关慢/挂了都不拖住 off）
-				if (action === "off") announceDone(now, note, String(p.next ?? ""));
+			const result = executeSwitch(ctx, action, p);
+			if (result.kind === "switch") {
+				const { state: now, cleared, resumed, marker, markerCleared } = result.details;
 				// 收工读数（2026-12-12 观察后改成纯事实）：只在「裸 off」时附一行实测余量，
 				// 让「还有非人工待办就继续做 / 要交棒就 off 带 next」变成看得见的选项，不训人。
 				const pct = rt.contextPercent(ctx);
 				const threshold = handoffThreshold();
 				const earlyExitHint =
-					action === "off" && !marker && pct !== null && pct < threshold - 10
+					result.bareOff && pct !== null && pct < threshold - 10
 						? `\n  上下文实测 ${pct.toFixed(1)}% 已用（交接线 ${threshold}%）：还有非人工待办就继续做；要留给下个会话就 session_handoff 或 off 带 next。`
 						: "";
 				return {
@@ -222,7 +234,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneIn
 									: "本会话已收工：不再被轻推。" +
 										(marker
 											? `\n  已留下下一批的接手意图：${nextMarkerPath(marker.cwd)}（进程退出后由接手服务认领；同一 cwd 再 on 或交棒成功会销掉。）`
-											: ownMarkerCleared
+											: markerCleared
 												? "\n  已销掉本会话之前留下的旧 marker（裸 off）。"
 												: "") +
 										(cleared && (cleared.timers || cleared.files)
@@ -237,12 +249,11 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneIn
 								earlyExitHint,
 						},
 					],
-					details: { state: now, cleared, resumed, marker, markerCleared: ownMarkerCleared },
+					details: result.details,
 				};
 			}
 
-			const now = rt.touch(ctx);
-			return { content: [{ type: "text" as const, text: `pi-auto：${statusLine(now, rt.pending())}` }], details: { state: now } };
+			return { content: [{ type: "text" as const, text: result.text }], details: result.details };
 		},
 	});
 
@@ -250,17 +261,9 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneIn
 		description: "pi-auto 开关：/auto on|off|status（默认 off；显式 on 或 PI_AUTO_DEFAULT_ON=1 才开）",
 		handler: async (args, ctx) => {
 			const action = String(args ?? "").trim() || "status";
-			if (action === "on" || action === "off") {
-				rt.lastCleared = null;
-				const next = rt.setKeepAlive(ctx, action === "on", "command");
-				const cleared = rt.lastCleared as ClearedPending | null;
-				// 与工具分支同口径：裸 off（command 没有 next）清本会话之前留下的同 cwd marker。
-				if (action === "off") clearOwnNextMarker(next.cwd, next.sessionId);
-				// 与工具分支同一口径（否则 `/auto on` 只是置位、人却以为会话已经在跑下一轮）：
-				// off 短路；on 且会话空闲才真的叫醒，回合中只置位。
-				const resumed = next.keepAlive && wakeIdleNow(rt, ctx);
-				// 与工具分支同一口径：`/auto off` 也是收工，开机会话同样播报一次（无 note/next）
-				if (action === "off") announceDone(next);
+			const result = executeSwitch(ctx, action);
+			if (result.kind === "switch") {
+				const { state: next, cleared, resumed } = result.details;
 				ctx.ui?.notify?.(
 					`pi-auto：keepAlive=${next.keepAlive}` +
 						(next.keepAlive
@@ -277,8 +280,7 @@ export function registerSwitch(rt: SessionRuntime, bootDone?: (input: BootDoneIn
 				);
 				return;
 			}
-			const now = rt.touch(ctx);
-			ctx.ui?.notify?.(`pi-auto：${statusLine(now, rt.pending())}`, "info");
+			ctx.ui?.notify?.(result.text, "info");
 		},
 	});
 }
