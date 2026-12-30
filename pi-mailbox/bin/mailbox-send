@@ -49,12 +49,13 @@
  * 与 `--spawn-if-missing` 的区别：后者只在「该范围没有在线会话」时兜底（有在线会话走 inbox），
  * `--wake` 是**强制**直接唤醒、绝不写 inbox。
  *
- * 认领任务感知（--avoid-claimed，opt-in；只配 `-C`、无身份选择器/--all/--wake）：按 `pi-taskboard/contract`
- * （doing/reserved 租约/成员槽）与 `pi-agent-handoff/contract`（交接审计的 brief/goal）读每个在线会话认领的任务；
- * `--list` 展示 `[source:id state] title`（JSON 行带派生字段 `claimedTask`，不落盘）；投递时排除已认领任务的会话，
+ * 认领任务感知（--avoid-claimed，opt-in；只配 `-C`、无身份选择器/--all/--wake）：只按 `pi-taskboard/contract`
+ * 的**当前有效认领**（doing/reserved 有效租约/成员槽，带 observedAt/expiresAt）读每个在线会话的任务归属；
+ * `--list` 展示 `claimedTask` 同时把 `pi-agent-handoff/contract` 的交接审计作为独立历史上下文
+ * `handoffContext`（标注 `[交接历史…]`，不进入排除集合）；投递时只排除有当前有效 `claimedTask` 的会话，
  * 剩余 0 个且配 `--spawn-if-missing` ⇒ 走 §8 同一条 peer 拉起新会话路径（不写 inbox）；剩余 0 且没开 spawn ⇒ exit 3
- * `[all-claimed]`；剩余 >1 ⇒ 仍按旧歧义门 exit 3。任何来源缺失/读取失败/没命中都按 null fail-open 回退旧模式；
- * `PI_MAILBOX_CLAIMED_TASKS=0` 可关掉整层读取。
+ * `[all-claimed]`；剩余 >1 ⇒ 仍按旧歧义门 exit 3。缺来源包/读取失败/未知未来 schema/没命中一律 fail-open 为
+ * 无活跃认领并回退旧模式（可能重投到已有工作的会话，调用方知情）；`PI_MAILBOX_CLAIMED_TASKS=0` 可关掉整层读取。
  *
  * 回执（receipt）：每投成一条在 stdout 打一行，带 `file=` 落盘路径与 `id=`（给了 --id 时）——
  * 调用方可以拿它对账/重放，而不是只看「有没有报错」。
@@ -136,8 +137,8 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
       --expires-at ISO（合法 ISO 时间，写入件 expiresAt；过期件读方扣下不注入）
       --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-peer-agent 拉一个平级会话，再视为已投递）
-      --avoid-claimed（只配 -C 且不配身份选择器/--all/--wake：排除已认领任务的会话；剩 0 个且配 --spawn-if-missing
-                      时走同一条 peer 拉起新会话路径；查不到任务归属时 fail-open 回退旧模式）
+      --avoid-claimed（只配 -C 且不配身份选择器/--all/--wake：只排除任务板当前有效认领的会话，历史 handoff 只展示不排除；
+                      剩 0 个且配 --spawn-if-missing 时走同一条 peer 拉起新会话路径；查不到有效认领时 fail-open 回退旧模式）
       --wake（直接唤醒：跳过 inbox，直接调 pi-peer-agent 在同一底层 hub API 拉起平级会话并把正文当首条消息；
               配 -C <dir>，或用身份选择器命中唯一在线会话取其 cwd；不与 --spawn-if-missing/--attach/--all 同给）
       --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
@@ -803,6 +804,13 @@ function claimedTaskLabel(task) {
 	return `  [${task.source}${id}${state}] ${task.title}`;
 }
 
+function handoffContextLabel(context) {
+	if (!context) return "";
+	const event = context.event ? `:${context.event}` : "";
+	const at = context.at ? ` @${context.at}` : "";
+	return `  [交接历史${event}${at}] ${context.title}`;
+}
+
 function printList(entries, o, selfPid = null) {
 	if (o.json) {
 		// `self` / `claimedTask` 是读本名册时**现算**的派生字段（不落盘）：脚本据此过滤与选择目标，不用手抄 pid
@@ -812,6 +820,7 @@ function printList(entries, o, selfPid = null) {
 					...e,
 					self: selfPid != null && Number(e.pid) === selfPid,
 					claimedTask: e.claimedTask ?? null,
+					handoffContext: e.handoffContext ?? null,
 				})),
 				null,
 				1,
@@ -828,7 +837,7 @@ function printList(entries, o, selfPid = null) {
 	for (const e of entries) {
 		const self = selfPid != null && Number(e.pid) === selfPid ? "  ← 本会话" : "";
 		console.log(
-			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}${claimedTaskLabel(e.claimedTask)}${self}`,
+			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}${claimedTaskLabel(e.claimedTask)}${handoffContextLabel(e.handoffContext)}${self}`,
 		);
 	}
 }
@@ -884,9 +893,10 @@ async function main(argv) {
 	const eligible = entries.filter((e) => matches(e, opts)).sort((a, b) => Number(a.pid) - Number(b.pid));
 	const identity = hasIdentity(opts);
 	/**
-	 * 认领任务感知路由（`--avoid-claimed`，opt-in）：排除已有认领任务的会话后再走原来的命中/歧义/自投/投递判断。
-	 * 自己那行不在这里排除（留给下面的自投闸按旧口径标 skippedSelf）；任务归属读不到（`claimedTask:null`）
-	 * 一律当未认领处理 —— 缺来源/读失败/没命中的行为与旧版完全一致（fail-open）。
+	 * 认领任务感知路由（`--avoid-claimed`，opt-in）：只排除有任务板当前有效认领（`claimedTask`）的会话后再走
+	 * 原来的命中/歧义/自投/投递判断；历史 `handoffContext` 与过期/释放/另一会话的租约都不进入排除集合。
+	 * 自己那行不在这里排除（留给下面的自投闸按旧口径标 skippedSelf）；当前认领读不到（`claimedTask:null`）
+	 * 一律当未认领处理 —— 缺来源/读失败/未知 schema/没命中的行为与旧版完全一致（fail-open）。
 	 */
 	let annotatedEligible = null;
 	let routing = eligible;
@@ -964,7 +974,9 @@ async function main(argv) {
 			console.error(
 				`mailbox-send: [all-claimed] ${what} 命中的 ${annotatedEligible.length} 个会话全部已有认领任务 ⇒ 拒绝插入已有工作归属的会话、一条不投：`,
 			);
-			for (const e of annotatedEligible) console.error(`${candidateLine(e)}${claimedTaskLabel(e.claimedTask)}`);
+			for (const e of annotatedEligible) {
+				console.error(`${candidateLine(e)}${claimedTaskLabel(e.claimedTask)}${handoffContextLabel(e.handoffContext)}`);
+			}
 			console.error(
 				"  下一步：加 --spawn-if-missing（经 pi-peer-agent 拉起一个平级新会话投递）或 --wake；也可用 --pid/--session-id 点名目标。任务归属读不到时按旧模式 fail-open。",
 			);

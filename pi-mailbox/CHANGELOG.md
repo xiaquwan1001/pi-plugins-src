@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — 2026-12-30（ARCH-04 认领过滤消费任务板新契约）
+
+- `pi-mailbox/tasks`（`CLAIMED_TASK_API_VERSION=2`）：`claimedTask` 只接受 `pi-taskboard/contract` 的当前有效认领
+  （`valid:true`/`status:"active"`），保留 `observedAt`/`expiresAt`/`taskExpiresAt`/`status`/`matchedBy`；
+  非活跃/历史形状返回 `null`，不再回退到 handoff。新增 `readHandoffContext` 与 `annotateClaimedTasks` 的独立
+  `handoffContext` 字段（`kind:"handoff-history"`、`historical:true`、`active:false`），交接审计只作历史上下文展示。
+- `mailbox-send --list`：文本把历史交接标成 `[交接历史[:event] @at] title`，`--list --json` 增加派生字段
+  `handoffContext`（不落盘）；`--avoid-claimed` 只按当前有效 `claimedTask` 排除，历史 handoff、过期/释放/
+  另一会话的租约都不排除在线空闲会话，也不触发 `[all-claimed]` 或误 spawn。无 `sessionId` 的在线条目由任务板
+  契约按 `pid`+`procStart` 兜底；有 `sessionId` 不跨会话回退。缺来源包/读失败/未知未来 schema 继续 fail-open
+  为无活跃认领（文档写明可能重投的后果）。
+- 用例：`test/claimed-task-unit.test.mjs` 与 `test/claimed-task-routing.test.mjs` 覆盖过期/释放/另一会话租约、
+  PID/procStart 正反例、仅历史 handoff、未来 schema/坏库 fail-open、旧路由与 spawn/wake 用法门回归。
+
+
 ## 0.20.0 — 2026-12-30（会话认领任务可见 + `--avoid-claimed` 路由）
 
 - 新增纯 Node 只读读面 `pi-mailbox/tasks`（`readClaimedTask` / `annotateClaimedTasks`）：按在线会话条目合并

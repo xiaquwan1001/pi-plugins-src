@@ -13,6 +13,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -117,11 +118,37 @@ function taskboard(box, args) {
 	return JSON.parse(lines[lines.length - 1]);
 }
 
-function claimTaskboard(box, sessionId, title = "任务板里的任务") {
+function claimTaskboard(box, sessionId, title = "任务板里的任务", extraArgs = []) {
 	const created = taskboard(box, ["create", title, "--cwd", box.repo, "--acceptance", "npm test", "--json"]);
 	const taskId = created.task.id;
-	taskboard(box, ["claim", taskId, "--cwd", box.repo, "--session-id", sessionId, "--json"]);
+	const claimArgs = ["claim", taskId, "--cwd", box.repo, "--json", ...(sessionId ? ["--session-id", sessionId] : []), ...extraArgs];
+	taskboard(box, claimArgs);
 	return taskId;
+}
+
+function withBoardDb(box, fn) {
+	const db = new DatabaseSync(join(box.tb, "board.db"));
+	try {
+		db.exec("PRAGMA busy_timeout=5000");
+		return fn(db);
+	} finally {
+		db.close();
+	}
+}
+
+function expireLease(box, taskId) {
+	withBoardDb(box, (db) => {
+		db.prepare("UPDATE leases SET expires_at = ? WHERE task_id = ?").run(
+			new Date(Date.now() - 60_000).toISOString(),
+			taskId,
+		);
+	});
+}
+
+function setLeaseIdentity(box, taskId, { pid, procStart }) {
+	withBoardDb(box, (db) => {
+		db.prepare("UPDATE leases SET pid = ?, proc_start = ? WHERE task_id = ?").run(pid, procStart, taskId);
+	});
 }
 
 function seedHandoff(box, sessionId, { goal = "交接过来的任务", brief } = {}) {
@@ -164,7 +191,7 @@ function stubCalls(box) {
 	return chunks;
 }
 
-test("--list 展示两来源认领任务：taskboard 租约 + handoff brief/goal；无归属为 null（不落盘）", (t) => {
+test("--list 展示 taskboard 当前认领；handoff 历史单独标注、不进入 claimedTask（不落盘）", (t) => {
 	const box = makeSandbox(t);
 	const pidTb = box.addPid();
 	const pidHo = box.addPid();
@@ -183,17 +210,24 @@ test("--list 展示两来源认领任务：taskboard 租约 + handoff brief/goal
 	assert.equal(bySession.get("sid-tb").claimedTask.taskId, taskId);
 	assert.equal(bySession.get("sid-tb").claimedTask.title, "任务板标题");
 	assert.equal(bySession.get("sid-tb").claimedTask.state, "doing");
-	assert.equal(bySession.get("sid-ho").claimedTask.source, "handoff");
-	assert.equal(bySession.get("sid-ho").claimedTask.title, "交接目标");
+	assert.equal(bySession.get("sid-tb").handoffContext, null);
+	assert.equal(bySession.get("sid-ho").claimedTask, null, "历史交接不得伪装成当前认领");
+	assert.equal(bySession.get("sid-ho").handoffContext.source, "handoff");
+	assert.equal(bySession.get("sid-ho").handoffContext.historical, true);
+	assert.equal(bySession.get("sid-ho").handoffContext.active, false);
+	assert.equal(bySession.get("sid-ho").handoffContext.claimStatus, "historical");
+	assert.equal(bySession.get("sid-ho").handoffContext.title, "交接目标");
 	assert.equal(bySession.get("sid-none").claimedTask, null);
+	assert.equal(bySession.get("sid-none").handoffContext, null);
 	// 派生字段不写回名册文件
 	const raw = JSON.parse(readFileSync(join(box.mailbox, "presence", `${pidTb}.json`), "utf8"));
 	assert.equal("claimedTask" in raw, false, "claimedTask 是读时派生字段，不落盘");
+	assert.equal("handoffContext" in raw, false, "handoffContext 是读时派生字段，不落盘");
 
 	const textRun = runSend(box, ["--list"]);
 	assert.equal(textRun.status, 0, textRun.stderr);
 	assert.match(textRun.stdout, new RegExp(`\\[taskboard:${taskId} doing\\] 任务板标题`));
-	assert.match(textRun.stdout, /\[handoff\] 交接目标/);
+	assert.match(textRun.stdout, /\[交接历史[^\]]*\] 交接目标/);
 });
 
 test("handoff 无 goal 时用 briefs 目录内 brief 首行；越界 brief 路径不读", (t) => {
@@ -203,8 +237,127 @@ test("handoff 无 goal 时用 briefs 目录内 brief 首行；越界 brief 路�
 	seedHandoff(box, "sid-brief", { goal: null, brief: "# 简报标题" });
 	const res = runSend(box, ["--list", "--json"]);
 	const row = JSON.parse(res.stdout).find((e) => e.sessionId === "sid-brief");
-	assert.equal(row.claimedTask.source, "handoff");
-	assert.equal(row.claimedTask.title, "简报标题");
+	assert.equal(row.claimedTask, null);
+	assert.equal(row.handoffContext.source, "handoff");
+	assert.equal(row.handoffContext.historical, true);
+	assert.equal(row.handoffContext.title, "简报标题");
+});
+
+test("仅有历史 handoff：列表可见为历史上下文，但 --avoid-claimed 不排除候选、不触发 all-claimed/spawn", (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-history" });
+	seedHandoff(box, "sid-history", { goal: "旧交接目标" });
+	const list = runSend(box, ["--list", "--json"]);
+	assert.equal(list.status, 0, list.stderr);
+	const row = JSON.parse(list.stdout).find((e) => e.sessionId === "sid-history");
+	assert.equal(row.claimedTask, null);
+	assert.equal(row.handoffContext.historical, true);
+
+	const res = runSend(
+		box,
+		["-C", box.repo, "--avoid-claimed", "--spawn-if-missing", "--spawn-allow", "--spawn-bin", box.stub, "给历史会话"],
+		{ STUB_STDOUT: JSON.stringify({ ok: true, sessionId: "sid-new" }) },
+	);
+	assert.equal(res.status, 0, `exit 0（实际 ${res.status}）：${res.stderr}`);
+	assert.deepEqual(stubCalls(box), [], "历史 handoff 不得触发 spawn");
+	assert.equal(inboxFiles(box, pid).length, 1, "历史 handoff 不排除在线会话，正常投 inbox");
+});
+
+test("过期租约 / 终态释放不构成忙碌：--avoid-claimed 不排除在线空闲会话", (t) => {
+	const expiredBox = makeSandbox(t);
+	const expiredPid = expiredBox.addPid();
+	presence(expiredBox, expiredPid, { sessionId: "sid-expired" });
+	const expiredTask = claimTaskboard(expiredBox, "sid-expired", "过期任务");
+	expireLease(expiredBox, expiredTask);
+	const expiredRun = runSend(
+		expiredBox,
+		["-C", expiredBox.repo, "--avoid-claimed", "--spawn-if-missing", "--spawn-bin", expiredBox.stub, "给过期会话"],
+		{ STUB_STDOUT: JSON.stringify({ ok: true, sessionId: "sid-new" }) },
+	);
+	assert.equal(expiredRun.status, 0, expiredRun.stderr);
+	assert.deepEqual(stubCalls(expiredBox), [], "过期租约不得触发 spawn");
+	assert.equal(inboxFiles(expiredBox, expiredPid).length, 1, "过期租约不排除在线会话");
+
+	const releasedBox = makeSandbox(t);
+	const releasedPid = releasedBox.addPid();
+	presence(releasedBox, releasedPid, { sessionId: "sid-released" });
+	const releasedTask = claimTaskboard(releasedBox, "sid-released", "已释放任务");
+	taskboard(releasedBox, ["release", releasedTask, "--force", "--json"]);
+	const releasedRun = runSend(
+		releasedBox,
+		["-C", releasedBox.repo, "--avoid-claimed", "给已释放会话"],
+	);
+	assert.equal(releasedRun.status, 0, releasedRun.stderr);
+	assert.equal(inboxFiles(releasedBox, releasedPid).length, 1, "终态释放不排除在线会话");
+});
+
+test("租约属于另一会话不命中：有 sessionId 时不跨会话 PID 回退", (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-new", procStart: "ps-shared" });
+	const taskId = claimTaskboard(box, "sid-old", "旧会话任务", ["--pid", String(pid), "--ttl", "30m"]);
+	setLeaseIdentity(box, taskId, { pid, procStart: "ps-shared" });
+	const list = runSend(box, ["--list", "--json"]);
+	assert.equal(list.status, 0, list.stderr);
+	const row = JSON.parse(list.stdout).find((e) => e.sessionId === "sid-new");
+	assert.equal(row.claimedTask, null, "同 PID 的旧会话租约不得回退命中新会话");
+	const res = runSend(box, ["-C", box.repo, "--avoid-claimed", "给新会话"]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(inboxFiles(box, pid).length, 1, "另一会话的租约不排除当前离线会话");
+});
+
+test("无 sessionId 的 presence 按 PID/procStart 兜底命中；procStart 不符不命中", (t) => {
+	const hitBox = makeSandbox(t);
+	const hitPid = hitBox.addPid();
+	presence(hitBox, hitPid, { procStart: "ps-match" });
+	const hitTask = claimTaskboard(hitBox, null, "PID 任务", ["--pid", String(hitPid), "--ttl", "30m"]);
+	setLeaseIdentity(hitBox, hitTask, { pid: hitPid, procStart: "ps-match" });
+	const hitList = runSend(hitBox, ["--list", "--json"]);
+	assert.equal(hitList.status, 0, hitList.stderr);
+	const hitRow = JSON.parse(hitList.stdout).find((e) => e.pid === hitPid);
+	assert.equal(hitRow.claimedTask.taskId, hitTask);
+	assert.equal(hitRow.claimedTask.matchedBy, "pid");
+	const hitRun = runSend(hitBox, ["-C", hitBox.repo, "--avoid-claimed", "不该投给无 session 的忙会话"]);
+	assert.equal(hitRun.status, 3, hitRun.stderr);
+	assert.match(hitRun.stderr, /\[all-claimed\]/);
+	assert.equal(inboxFiles(hitBox, hitPid).length, 0);
+
+	const missBox = makeSandbox(t);
+	const missPid = missBox.addPid();
+	presence(missBox, missPid, { procStart: "ps-stale" });
+	const missTask = claimTaskboard(missBox, null, "PID 复用的任务", ["--pid", String(missPid), "--ttl", "30m"]);
+	setLeaseIdentity(missBox, missTask, { pid: missPid, procStart: "ps-current" });
+	const missList = runSend(missBox, ["--list", "--json"]);
+	assert.equal(missList.status, 0, missList.stderr);
+	const missRow = JSON.parse(missList.stdout).find((e) => e.pid === missPid);
+	assert.equal(missRow.claimedTask, null, "procStart 不符按 PID 复用处理，不命中");
+	const missRun = runSend(missBox, ["-C", missBox.repo, "--avoid-claimed", "给 PID 复用后的新会话"]);
+	assert.equal(missRun.status, 0, missRun.stderr);
+	assert.equal(inboxFiles(missBox, missPid).length, 1);
+});
+
+test("未来 schema / 读失败 fail-open：不抛错、不排除在线会话", (t) => {
+	const futureBox = makeSandbox(t);
+	const futurePid = futureBox.addPid();
+	presence(futureBox, futurePid, { sessionId: "sid-future" });
+	claimTaskboard(futureBox, "sid-future", "未来 schema 任务");
+	withBoardDb(futureBox, (db) => db.exec("PRAGMA user_version = 9999"));
+	const futureList = runSend(futureBox, ["--list", "--json"]);
+	assert.equal(futureList.status, 0, futureList.stderr);
+	const futureRow = JSON.parse(futureList.stdout).find((e) => e.sessionId === "sid-future");
+	assert.equal(futureRow.claimedTask, null, "未知未来 schema fail-open 为无认领");
+	const futureRun = runSend(futureBox, ["-C", futureBox.repo, "--avoid-claimed", "给未来 schema 会话"]);
+	assert.equal(futureRun.status, 0, futureRun.stderr);
+	assert.equal(inboxFiles(futureBox, futurePid).length, 1);
+
+	const brokenBox = makeSandbox(t);
+	const brokenPid = brokenBox.addPid();
+	presence(brokenBox, brokenPid, { sessionId: "sid-broken" });
+	writeFileSync(join(brokenBox.tb, "board.db"), "not a sqlite database");
+	const brokenRun = runSend(brokenBox, ["-C", brokenBox.repo, "--avoid-claimed", "给读库失败会话"]);
+	assert.equal(brokenRun.status, 0, brokenRun.stderr);
+	assert.equal(inboxFiles(brokenBox, brokenPid).length, 1, "读失败 fail-open 照常投递");
 });
 
 test("--avoid-claimed + --spawn-if-missing：项目唯一在线会话已认领 ⇒ 拉起新会话不写 inbox", (t) => {
