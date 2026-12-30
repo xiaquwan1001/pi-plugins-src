@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import registerAuto from "../extensions/pi-auto.ts";
 import { createHost } from "./helpers.mjs";
-import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE } from "../src/policy/model-text.ts";
+import { CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE } from "../src/policy/model-text.ts";
+import { installModelPolicy } from "../src/units/session/model-policy.ts";
 import { TASK } from "../src/units/session/branch.ts";
 
 const model = { id: "gpt-6.3-astra", provider: "offline" };
@@ -102,6 +103,86 @@ test("matched model owns settle: no blind loop, progress required, other proposa
   branch.push(task(2));
   assert.deepEqual(drafts(await h.settle()), [CONTINUE_TYPE]);
   assert.equal(h.sent.length, 0);
+});
+
+test("only a threshold steer on a natural tool follow-up may precede queued work", async t => {
+  const { h, branch } = await setup(t);
+  branch.push(task());
+  h.setPercent(84); // exactly 210000 tokens
+  const pending = [{ role: "user", content: "next" }];
+  const follow = (entries = []) => h.emit("turn_end", {
+    outcome: "completed", toolResults: [{}], entries, context: { pendingMessages: pending },
+  });
+  assert.deepEqual(drafts(await h.emit("agent_before_settle", { outcome: "completed", context: { pendingMessages: pending } })), []);
+  for (const customType of [HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE]) {
+    pending.push({ role: "custom", customType });
+    await follow();
+    pending.pop();
+  }
+  for (const customType of [CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE, "pi-auto-continuation"]) {
+    await follow([{ type: "custom_message", customType }]);
+  }
+  assert.deepEqual(h.custom, []);
+  const result = await follow();
+  assert.ok(result.every(r => r === undefined));
+  await follow(); // still queued; not in branch yet
+  receive(h, branch, HANDOFF_TYPE);
+  await h.emit("message_end", { message: { role: "custom", customType: HANDOFF_TYPE } });
+  await follow(); // now the branch suppresses a second steer
+  assert.equal(h.custom.length, 1);
+  assert.deepEqual(h.sent, []);
+});
+
+test("a failed child waits for a natural tool result; the warning never requests a continuation", async t => {
+  const { h, branch } = await setup(t);
+  branch.push(task(), { type: "message", message: { role: "toolResult", toolName: "subagent_status", details: { runId: "child", state: "failed" } } });
+  h.setPercent(84);
+  const follow = () => h.emit("turn_end", { outcome: "completed", toolResults: [{}] });
+  await h.turnEnd();
+  assert.deepEqual(drafts(await h.settle()), []);
+  const readings = [false, true, true, false]; // before and after owner lookup, for each follow-up
+  h.ctx.hasPendingMessages = () => readings.shift();
+  await follow();
+  assert.deepEqual(h.custom, []);
+  assert.ok((await follow()).every(r => r === undefined));
+  assert.deepEqual(readings, []);
+  receive(h, branch, WAIT_WARNING_TYPE);
+  await h.emit("message_end", { message: { role: "custom", customType: WAIT_WARNING_TYPE } });
+  await follow();
+  assert.equal(h.custom.length, 1);
+  assert.deepEqual(drafts(await h.settle()), []);
+  assert.deepEqual(h.sent, []);
+});
+
+test("refusal correction beats short-session continuation only on an actionable, unclaimed settle", () => {
+  const trace = [];
+  const call = assistantWithTool();
+  call.message.content[0].name = "session_handoff";
+  const result = { role: "toolResult", toolName: "session_handoff", toolCallId: "t", isError: true, details: {} };
+  const branch = [userTurn(), call, { type: "message", message: result }, assistant()];
+  const ctx = {
+    model, mode: "rpc", sessionManager: { getBranch: () => branch }, getContextUsage: () => ({ tokens: 100 }),
+    ui: { setStatus: () => trace.push("paint") }, hasPendingMessages: () => { trace.push("queue"); return false; },
+  };
+  const hooks = installModelPolicy({
+    on() {}, registerCommand() {}, getActiveTools() { trace.push("route"); return ["session_handoff"]; },
+    sendMessage: () => assert.fail("must not steer"),
+  }, {}, () => { trace.push("mode"); return "passive"; });
+  const settle = (entries = []) => hooks.beforeSettle({ type: "agent_before_settle", outcome: "completed", entries }, ctx);
+  assert.equal(settle(), undefined, "unknown dispatch status must also suppress the ordinary short reminder");
+  assert.deepEqual(trace.splice(0), ["paint", "queue", "mode", "route"]);
+  result.details.retryAfterCorrection = "brief";
+  assert.equal(settle([{ type: "custom_message", customType: CONTINUE_TYPE }]), undefined);
+  assert.deepEqual(trace.splice(0), ["paint", "queue", "mode"]);
+  const draft = settle();
+  assert.equal(draft.continue, true);
+  assert.deepEqual(drafts([draft]), [CONTINUE_TYPE]);
+  assert.match(draft.entries[0].content, /交接纠错.*brief/);
+  branch.push(...draft.entries);
+  assert.equal(settle(), undefined);
+  result.isError = false;
+  branch.pop();
+  assert.equal(settle(), undefined, "submitted handoff wins even with a correction field");
 });
 
 test("protected refusal on a completed turn stops loop, generic handoff and error nudge", async t => {
