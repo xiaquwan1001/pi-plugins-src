@@ -46,6 +46,25 @@ const DEFAULT_MAX_PARALLEL = 0;
 
 export const iso = (now = Date.now()) => new Date(now).toISOString();
 
+/**
+ * 可注入时钟：优先 opts.clock（或函数形式的 opts.now），否则数值 opts.now 作为确定性固定时钟，
+ * 生产默认 Date.now。调用方应在每次准入判断/事务入口重新调用，不得在批次入口冻结。
+ */
+export function resolveClock(opts = {}) {
+	const source = typeof opts?.clock === "function" ? opts.clock : typeof opts?.now === "function" ? opts.now : null;
+	if (source) {
+		return () => {
+			const value = Number(source());
+			return Number.isFinite(value) ? value : Date.now();
+		};
+	}
+	if (opts?.now !== undefined && opts?.now !== null) {
+		const fixed = Number(opts.now);
+		if (Number.isFinite(fixed)) return () => fixed;
+	}
+	return () => Date.now();
+}
+
 export function hostName() {
 	return os.hostname();
 }

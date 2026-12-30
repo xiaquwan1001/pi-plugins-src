@@ -7,11 +7,12 @@ import path from "node:path";
 import { openDb, withRead, withTx } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
 import { realCwd } from "../paths.mjs";
-import { iso, boardForCwd, parseConstraintsJson, splitConstraint, LIMITS } from "./state.mjs";
+import { iso, boardForCwd, parseConstraintsJson, splitConstraint, resolveClock, LIMITS } from "./state.mjs";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 3000;
 const MAX_PROBE_TIMEOUT_MS = 60000;
 const PROBE_OUTPUT_MAX = 64 * 1024;
+const DEFAULT_OBSERVATION_MAX_AGE_MS = 5000;
 
 function binOf(env, key, fallback) {
 	const v = env?.[key];
@@ -275,29 +276,66 @@ const BUILTINS = {
 	lockfile: builtinLockfile,
 };
 
+/** 注册探针配置指纹：配置（cmd/timeout/updated_at）变化后旧观测不再是有效缓存。 */
+export function probeConfigFingerprint(db, board, specsOrRow) {
+	const specs = Array.isArray(specsOrRow) ? specsOrRow : parseConstraintsJson(specsOrRow?.constraints_json);
+	const names = [...new Set(specs.map((spec) => splitConstraint(spec).name).filter(Boolean))].sort();
+	if (!board || names.length === 0) return "[]";
+	const placeholders = names.map(() => "?").join(",");
+	const rows = db
+		.prepare(`SELECT name, cmd, timeout_ms, updated_at FROM resource_probes WHERE board = ? AND name IN (${placeholders}) ORDER BY name`)
+		.all(board, ...names);
+	return JSON.stringify(rows.map((row) => [row.name, row.cmd, row.timeout_ms, row.updated_at]));
+}
+
+/** 只有可证明与任务身份无关的内置查询才共享观测值；lockfile 按任务 cwd 解析出的路径入键。 */
+function builtinCacheKey(name, spec, arg, task) {
+	if (name === "lockfile") {
+		const lockPath = path.isAbsolute(arg) ? arg : path.resolve(task?.cwd || process.cwd(), arg);
+		return `builtin\u0000lockfile\u0000${lockPath}`;
+	}
+	return `builtin\u0000${name}\u0000${spec}`;
+}
+
 /** 求值单条约束；registry 优先于内置适配器，避免项目自定义覆盖同名的内置名。 */
 export function evaluateConstraint(db, spec, ctx) {
 	const { env, task, cache } = ctx;
+	const clock = typeof ctx.clock === "function" ? ctx.clock : resolveClock(ctx);
 	const { name, arg } = splitConstraint(spec);
-	const cacheKey = `${task?.board ?? ""}\u0000${task?.cwd ?? ""}\u0000${spec}`;
-	if (cache && cache.has(cacheKey)) return cache.get(cacheKey);
 	const timeoutMs = ctx.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-	let result;
 	const row = task?.board ? db.prepare("SELECT name, cmd, timeout_ms FROM resource_probes WHERE board = ? AND name = ?").get(task.board, name) : null;
 	if (row) {
-		result = runRegisteredProbe(row, { spec, arg, task, env, timeoutMs: row.timeout_ms ?? timeoutMs });
-	} else if (Object.hasOwn(BUILTINS, name)) {
-		result = BUILTINS[name](spec, arg, { env, task, timeoutMs });
-	} else {
-		result = resultOf(spec, { ok: false, status: "error", reason: `unknown resource probe '${name}' (register with: taskboard probe set ${name} --cmd '...')` });
+		// 注册探针读取任务身份/环境/仓内配置：不跨任务、也不跨调用复用缓存。
+		const observedAt = Number(clock());
+		const result = runRegisteredProbe(row, { spec, arg, task, env, timeoutMs: row.timeout_ms ?? timeoutMs });
+		return { ...result, observedAt, observed_at: iso(observedAt) };
 	}
-	if (cache) cache.set(cacheKey, result);
-	return result;
+	if (Object.hasOwn(BUILTINS, name)) {
+		const observedNow = Number(clock());
+		const maxAge = Number.isFinite(ctx.cacheMaxAgeMs) ? Math.max(0, ctx.cacheMaxAgeMs) : DEFAULT_OBSERVATION_MAX_AGE_MS;
+		const cacheKey = builtinCacheKey(name, spec, arg, task);
+		const cached = cache?.get(cacheKey);
+		if (cached) {
+			const age = observedNow - Number(cached.observedAt);
+			if (Number.isFinite(age) && age >= 0 && age <= maxAge) return { ...cached.result };
+		}
+		const result = { ...BUILTINS[name](spec, arg, { env, task, timeoutMs }), observedAt: observedNow, observed_at: iso(observedNow) };
+		if (cache) cache.set(cacheKey, { observedAt: observedNow, result });
+		return result;
+	}
+	const observedAt = Number(clock());
+	return {
+		...resultOf(spec, { ok: false, status: "error", reason: `unknown resource probe '${name}' (register with: taskboard probe set ${name} --cmd '...')` }),
+		observedAt,
+		observed_at: iso(observedAt),
+	};
 }
 
 export function evaluateConstraints(db, specs, ctx = {}) {
 	const list = Array.isArray(specs) ? specs : parseConstraintsJson(specs);
-	const results = list.map((spec) => evaluateConstraint(db, spec, ctx));
+	const clock = typeof ctx.clock === "function" ? ctx.clock : resolveClock(ctx);
+	const effective = { ...ctx, clock };
+	const results = list.map((spec) => evaluateConstraint(db, spec, effective));
 	const failed = results.filter((r) => !r.ok);
 	return {
 		ok: failed.length === 0,
@@ -309,29 +347,40 @@ export function evaluateConstraints(db, specs, ctx = {}) {
 /** 任务约束预检：claim 派发路径与 `taskboard check <id>` 共用。 */
 export function checkTaskConstraints(db, taskRow, opts = {}) {
 	const env = opts.env ?? process.env;
+	const clock = typeof opts.clock === "function" ? opts.clock : resolveClock(opts);
 	const specs = parseConstraintsJson(taskRow?.constraints_json);
-	if (specs.length === 0) return { ok: true, results: [], blocked: [] };
-	return evaluateConstraints(db, specs, { env, task: taskRow, cache: opts.cache, timeoutMs: opts.timeoutMs });
+	const fingerprintBefore = probeConfigFingerprint(db, taskRow?.board, specs);
+	if (specs.length === 0) return { ok: true, results: [], blocked: [], configFingerprint: fingerprintBefore, configChanged: false };
+	const check = evaluateConstraints(db, specs, {
+		env,
+		task: taskRow,
+		cache: opts.cache,
+		timeoutMs: opts.timeoutMs,
+		cacheMaxAgeMs: opts.cacheMaxAgeMs,
+		clock,
+	});
+	const fingerprintAfter = probeConfigFingerprint(db, taskRow?.board, specs);
+	return { ...check, configFingerprint: fingerprintAfter, configChanged: fingerprintBefore !== fingerprintAfter };
 }
 
 export function checkTask(id, opts = {}) {
 	const env = opts.env ?? process.env;
+	const clock = typeof opts.clock === "function" ? opts.clock : resolveClock(opts);
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return withRead(db, () => {
-			const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-			if (!row) return stateError("task-not-found", `task not found: ${id}`);
-			const check = checkTaskConstraints(db, row, { env, cache: new Map() });
-			if (!check.ok) {
-				return stateError("resource-blocked", `resource constraints not satisfied: ${check.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`, {
-					task_id: id,
-					constraints: check.results,
-					blocked: check.blocked,
-				});
-			}
-			return { ok: true, task_id: id, constraints: check.results };
-		});
+		const row = withRead(db, () => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id));
+		if (!row) return stateError("task-not-found", `task not found: ${id}`);
+		// 探针在只读事务外求值：慢探针期间不占数据库事务。
+		const check = checkTaskConstraints(db, row, { env, cache: new Map(), clock });
+		if (!check.ok) {
+			return stateError("resource-blocked", `resource constraints not satisfied: ${check.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`, {
+				task_id: id,
+				constraints: check.results,
+				blocked: check.blocked,
+			});
+		}
+		return { ok: true, task_id: id, constraints: check.results };
 	} finally {
 		if (own) db.close();
 	}

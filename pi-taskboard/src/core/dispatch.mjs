@@ -12,7 +12,7 @@ import { inputError } from "../errors.mjs";
 import { logsDir } from "../paths.mjs";
 import { newWorkerRef, workerBriefPath } from "./worker-binding.mjs";
 import { boardAutoDispatch } from "./board.mjs";
-import { checkTaskConstraints } from "./constraints.mjs";
+import { checkTaskConstraints, probeConfigFingerprint } from "./constraints.mjs";
 import { reapExpired } from "./reap.mjs";
 import { runWrite } from "./tx.mjs";
 import { reportRefForDispatch } from "./report.mjs";
@@ -36,6 +36,7 @@ import {
 	reservationTtlMs,
 	spawnCooldownMs,
 	parseSpawnCooldown,
+	resolveClock,
 } from "./state.mjs";
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 30_000;
@@ -678,12 +679,97 @@ function spawnUnavailableMessage(transport) {
 	return `transport ${transport} is not available in this context`;
 }
 
-function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, transport, host }) {
-	return runWrite(db, env, now, () => {
+function rollbackReservationInTx(db, task, reservation, { now, env, reason, transport, cooldownMs, pending }) {
+	db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(task.id);
+	db.prepare("DELETE FROM leases WHERE task_id = ?").run(task.id);
+	const stale = reason === "task-stale";
+	const exhausted = !stale && Number(task.attempt) >= Number(task.max_attempts);
+	const terminal = exhausted;
+	const backoff = Number.isFinite(cooldownMs) ? Math.max(0, cooldownMs) : spawnCooldownMs(env);
+	const queueReason = stale ? "task-stale" : `spawn:${reason}@${now + backoff}`;
+	const lastError = stale ? (task.last_error ?? null) : "reservation-expired";
+	const message = stale ? `task ${task.id} expired at ${task.expires_at}` : "reservation expired before worker admission";
+	if (terminal) {
+		db.prepare(
+			`UPDATE tasks SET state = 'failed', last_error = ?, needs = NULL, queue_reason = NULL, finished_at = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
+		).run(lastError, iso(now), iso(now), task.id);
+	} else {
+		db.prepare(
+			`UPDATE tasks SET state = 'todo', last_error = ?, queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
+		).run(lastError, queueReason, iso(now), task.id);
+	}
+	appendEvent(db, {
+		now,
+		board: task.board,
+		taskId: task.id,
+		attempt: reservation.attempt,
+		event: "dispatch.reservation_expired",
+		actor: reservation.owner,
+		detail: {
+			transport,
+			attempt: reservation.attempt,
+			reason,
+			message,
+			briefPath: reservation.briefPath,
+			...(stale ? {} : { queueReason, terminal }),
+		},
+	});
+	if (terminal) {
+		appendEvent(db, {
+			now,
+			board: task.board,
+			taskId: task.id,
+			attempt: reservation.attempt,
+			event: "failed",
+			actor: reservation.owner,
+			detail: { gate: "spawn", summary: lastError, reason },
+		});
+		if (Array.isArray(pending)) {
+			const failedRow = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+			pending.push({ task: failedRow, attempt: reservation.attempt, event: "failed", summary: lastError, input: null });
+		}
+	}
+	const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(task.id);
+	return {
+		ok: true,
+		requeued: true,
+		board: task.board,
+		task: decorate(db, fresh, { now }),
+		entry: {
+			taskId: task.id,
+			attempt: reservation.attempt,
+			reason,
+			message,
+			state: terminal ? "failed" : "todo",
+			...(queueReason ? { queue_reason: queueReason } : {}),
+		},
+	};
+}
+
+function finalizeReservationExpired(db, env, now, reservation, { transport, reason, cooldownMs }) {
+	return runWrite(db, env, now, (pending) => {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
 		const lease = leaseOf(db, reservation.taskId);
 		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
 			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
+		}
+		return rollbackReservationInTx(db, task, reservation, { now, env, reason, transport, cooldownMs, pending });
+	});
+}
+
+function finalizeSuccess(db, env, clock, reservation, classification, { ttlSec, transport, host, cooldownMs }) {
+	const now = clock();
+	return runWrite(db, env, now, (pending) => {
+		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
+		const lease = leaseOf(db, reservation.taskId);
+		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
+			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
+		}
+		if (reservation.expiresAtMs !== undefined && now >= reservation.expiresAtMs) {
+			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "reservation-expired", transport, cooldownMs, pending });
+		}
+		if (task.expires_at && Date.parse(task.expires_at) <= now) {
+			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "task-stale", transport, cooldownMs, pending });
 		}
 		const expiresAt = iso(now + ttlSec * 1000);
 		// Hub peers may outlive their dispatcher; its reservation PID must not fence their lease.
@@ -757,7 +843,8 @@ function finalizeSuccess(db, env, now, reservation, classification, { ttlSec, tr
 	});
 }
 
-function finalizeFailure(db, env, now, reservation, classification, { transport }) {
+function finalizeFailure(db, env, clock, reservation, classification, { transport }) {
+	const now = clock();
 	return runWrite(db, env, now, (pending) => {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
 		const lease = leaseOf(db, reservation.taskId);
@@ -842,12 +929,19 @@ function finalizeFailure(db, env, now, reservation, classification, { transport 
 	});
 }
 
-function finalizeUnknown(db, env, now, reservation, classification, { transport }) {
-	return runWrite(db, env, now, () => {
+function finalizeUnknown(db, env, clock, reservation, classification, { transport, cooldownMs }) {
+	const now = clock();
+	return runWrite(db, env, now, (pending) => {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
 		const lease = leaseOf(db, reservation.taskId);
 		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
 			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
+		}
+		if (reservation.expiresAtMs !== undefined && now >= reservation.expiresAtMs) {
+			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "reservation-expired", transport, cooldownMs, pending });
+		}
+		if (task.expires_at && Date.parse(task.expires_at) <= now) {
+			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "task-stale", transport, cooldownMs, pending });
 		}
 		const message = String(classification.message ?? "spawn result unknown").slice(0, 1000);
 		db.prepare("UPDATE leases SET dispatch_state = 'unknown', spawn_error = ? WHERE task_id = ?").run(message, task.id);
@@ -883,10 +977,27 @@ function finalizeUnknown(db, env, now, reservation, classification, { transport 
 	});
 }
 
-function reserveCandidate(db, { taskId, env, now, host, board, transport, identity, reservationTtl, cache }) {
-	return runWrite(db, env, now, () => {
+function reserveCandidate(db, {
+	taskId,
+	env,
+	clock,
+	host,
+	board,
+	transport,
+	identity,
+	reservationTtl,
+	constraintCheck,
+	expectedVersion,
+	expectedConstraintsJson,
+}) {
+	const startedAt = clock();
+	return runWrite(db, env, startedAt, () => {
+		const now = clock();
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(taskId);
 		if (!task) return { ok: false, reason: "task-not-found", message: `task not found: ${taskId}` };
+		if (expectedVersion !== undefined && (Number(task.version) !== Number(expectedVersion) || task.constraints_json !== expectedConstraintsJson)) {
+			return { ok: false, reason: "dispatch-race", message: `task ${taskId} changed while checking constraints` };
+		}
 		if (task.state !== "todo") return { ok: false, reason: "dispatch-race", message: `task ${taskId} is ${task.state}` };
 		if (task.archived_at) return { ok: false, reason: "task-archived", message: `task ${taskId} is archived` };
 		if (task.board !== board) return { ok: false, reason: "invalid-scope", message: `task ${taskId} is on another board` };
@@ -906,13 +1017,22 @@ function reserveCandidate(db, { taskId, env, now, host, board, transport, identi
 		const locks = parseLocksJson(task.locks_json);
 		const lockCheck = locksAvailable(db, locks);
 		if (!lockCheck.ok) return { ok: false, reason: "lock-busy", message: `resource ${lockCheck.resource} busy (${lockCheck.used}/${lockCheck.cap})` };
-		const check = checkTaskConstraints(db, task, { env, cache });
-		if (!check.ok) {
+		if (!constraintCheck) {
+			return { ok: false, reason: "resource-blocked", message: "resource constraints were not evaluated outside the write transaction" };
+		}
+		if (constraintCheck.configChanged) {
+			return { ok: false, reason: "dispatch-race", message: `probe config changed while checking task ${task.id}` };
+		}
+		const freshFingerprint = probeConfigFingerprint(db, task.board, task);
+		if (constraintCheck.configFingerprint !== undefined && freshFingerprint !== constraintCheck.configFingerprint) {
+			return { ok: false, reason: "dispatch-race", message: `probe config changed while checking task ${task.id}` };
+		}
+		if (!constraintCheck.ok) {
 			return {
 				ok: false,
 				reason: "resource-blocked",
-				message: `resource constraints not satisfied: ${check.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`,
-				blocked: check.blocked,
+				message: `resource constraints not satisfied: ${constraintCheck.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`,
+				blocked: constraintCheck.blocked,
 			};
 		}
 		const capErr = capacityCheck(db, env, task.board, null, false);
@@ -1004,11 +1124,15 @@ function reserveCandidate(db, { taskId, env, now, host, board, transport, identi
 				role: task.role,
 				cwd: task.cwd,
 				title: task.title,
+				spec: task.spec,
+				acceptance: task.acceptance,
+				expiresAt: task.expires_at ?? null,
+				reservedAt: now,
+				expiresAtMs: now + ttlMs,
 			},
 		};
 	});
 }
-
 function writeBriefFile(file, content) {
 	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 	fs.writeFileSync(file, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -1041,7 +1165,7 @@ function skipEntry(task, reason, message, extra = {}) {
  */
 export async function dispatchTasks(input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
+	const clock = resolveClock(opts);
 	const host = opts.host ?? hostName();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
@@ -1072,7 +1196,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 		const timeoutMs = Math.min(configuredTimeoutMs, Math.max(1000, reservationTtl));
 		const identity = identityOf(input, opts);
 		if (!dryRun) {
-			const reaped = await reapExpired({ env, now, host, db });
+			const reaped = await reapExpired({ env, now: clock(), host, db });
 			if (reaped?.ok === false) return reaped;
 		}
 
@@ -1092,14 +1216,30 @@ export async function dispatchTasks(input = {}, opts = {}) {
 				 ORDER BY ${ORDER_SQL}`,
 			)
 			.all(board);
-		const slotsAtStart = dispatchSlots(db, env, board);
-		const effectiveBudget = explicitLimit ?? (slotsAtStart.remaining === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : slotsAtStart.remaining);
 		let reservationsMade = 0;
 		let boardBackoffUntil = null;
 
-		for (const task of rows) {
+		for (const snapshotTask of rows) {
 			if (!boardOk) {
-				skipped.push(skipEntry(task, "board-disabled", `board ${board} is disabled`));
+				skipped.push(skipEntry(snapshotTask, "board-disabled", `board ${board} is disabled`));
+				continue;
+			}
+			const now = clock();
+			if (!dryRun) {
+				const expiredLease = db.prepare("SELECT 1 AS x FROM leases WHERE expires_at <= ? LIMIT 1").get(iso(now));
+				const expiredMember = db
+					.prepare(
+						"SELECT 1 AS x FROM task_members WHERE (state IN ('doing','reserved') AND expires_at IS NOT NULL AND expires_at <= ?) OR (reserve_expires_at IS NOT NULL AND reserve_expires_at <= ?) LIMIT 1",
+					)
+					.get(iso(now), iso(now));
+				if (expiredLease || expiredMember) {
+					const reapedNow = await reapExpired({ env, now, host, db });
+					if (reapedNow?.ok === false) return reapedNow;
+				}
+			}
+			const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(snapshotTask.id);
+			if (!task || task.state !== "todo" || task.archived_at) {
+				skipped.push(skipEntry(task ?? snapshotTask, "dispatch-race", `task ${snapshotTask.id} is no longer todo`));
 				continue;
 			}
 			const skipFail = (reason, message, extra = {}) => {
@@ -1140,7 +1280,11 @@ export async function dispatchTasks(input = {}, opts = {}) {
 				skipFail("lock-busy", `resource ${lockCheck.resource} busy (${lockCheck.used}/${lockCheck.cap})`);
 				continue;
 			}
-			const constraintCheck = checkTaskConstraints(db, task, { env, cache: constraintCache });
+			const constraintCheck = checkTaskConstraints(db, task, { env, cache: constraintCache, clock });
+			if (constraintCheck.configChanged) {
+				skipFail("dispatch-race", `probe config changed while checking task ${task.id}`);
+				continue;
+			}
 			if (!constraintCheck.ok) {
 				skipFail("resource-blocked", `resource constraints not satisfied: ${constraintCheck.blocked.map((b) => `${b.spec} (${b.reason})`).join("; ")}`, {
 					blocked: constraintCheck.blocked,
@@ -1153,10 +1297,16 @@ export async function dispatchTasks(input = {}, opts = {}) {
 				queueFail("max-parallel", capErr.message);
 				continue;
 			}
-			if (reservationsMade >= effectiveBudget) {
-				if (explicitLimit !== null && reservationsMade >= explicitLimit) queueFail("dispatch-limit", `dispatch limit ${explicitLimit} reached`);
-				else queueFail("max-parallel", "no dispatch slots remaining");
+			if (explicitLimit !== null && reservationsMade >= explicitLimit) {
+				queueFail("dispatch-limit", `dispatch limit ${explicitLimit} reached`);
 				continue;
+			}
+			if (dryRun) {
+				const remaining = dispatchSlots(db, env, board).remaining;
+				if (remaining !== Number.POSITIVE_INFINITY && reservationsMade >= remaining) {
+					queueFail("max-parallel", "no dispatch slots remaining");
+					continue;
+				}
 			}
 
 			if (dryRun) {
@@ -1174,13 +1324,15 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			const reserved = reserveCandidate(db, {
 				taskId: task.id,
 				env,
-				now,
+				clock,
 				host,
 				board,
 				transport,
 				identity,
 				reservationTtl,
-				cache: constraintCache,
+				constraintCheck,
+				expectedVersion: task.version,
+				expectedConstraintsJson: task.constraints_json,
 			});
 			if (!reserved.ok) {
 				if (reserved.reason === "dispatch-race" || reserved.reason === "task-not-found" || reserved.reason === "task-archived") {
@@ -1200,24 +1352,35 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			const reservation = reserved.reservation;
 			const reservationTask = {
 				id: reservation.taskId,
-				board: task.board,
+				board,
 				title: reservation.title,
 				cwd: reservation.cwd,
 				role: reservation.role,
-				spec: task.spec,
-				acceptance: task.acceptance,
+				spec: reservation.spec,
+				acceptance: reservation.acceptance,
+				expires_at: reservation.expiresAt,
 			};
 
 			try {
 				writeBriefFile(reservation.briefPath, reservation.briefContent);
 			} catch (error) {
 				const classification = { kind: "failure", retryable: false, reasonCode: "brief-write-failed", message: String(error?.message ?? error) };
-				const fin = finalizeFailure(db, env, now, reservation, classification, { transport });
+				const fin = finalizeFailure(db, env, clock, reservation, classification, { transport });
 				if (fin.ok) {
 					failed.push(fin.entry);
 				} else {
 					failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: "brief-write-failed", message: classification.message, state: "failed" });
 				}
+				continue;
+			}
+
+			const preSpawnNow = clock();
+			const staleBeforeSpawn = reservation.expiresAt && Date.parse(reservation.expiresAt) <= preSpawnNow;
+			if (reservation.expiresAtMs <= preSpawnNow || staleBeforeSpawn) {
+				const reason = staleBeforeSpawn ? "task-stale" : "reservation-expired";
+				const fin = finalizeReservationExpired(db, env, preSpawnNow, reservation, { transport, reason, cooldownMs });
+				if (fin.ok) queued.push(fin.entry);
+				else failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: fin.reason, message: fin.message, state: "unknown" });
 				continue;
 			}
 
@@ -1245,18 +1408,19 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			}
 
 			if (classification.kind === "success") {
-				const fin = finalizeSuccess(db, env, now, reservation, classification, { ttlSec: workerTtlSec, transport, host });
-				if (fin.ok) dispatched.push(fin.entry);
+				const fin = finalizeSuccess(db, env, clock, reservation, classification, { ttlSec: workerTtlSec, transport, host, cooldownMs });
+				if (fin.ok && fin.requeued) queued.push(fin.entry);
+				else if (fin.ok) dispatched.push(fin.entry);
 				else failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: fin.reason, message: fin.message, state: "unknown" });
 			} else if (classification.kind === "unknown") {
-				const fin = finalizeUnknown(db, env, now, reservation, classification, { transport });
+				const fin = finalizeUnknown(db, env, clock, reservation, classification, { transport, cooldownMs });
 				if (fin.ok) queued.push(fin.entry);
 				else queued.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: "spawn-unknown", message: fin.message, state: "unknown" });
 			} else if (classification.kind === "unavailable") {
 				const fin = finalizeFailure(
 					db,
 					env,
-					now,
+					clock,
 					reservation,
 					{ kind: "failure", retryable: true, reasonCode: "transport-unavailable", message: classification.message },
 					{ transport },
@@ -1264,7 +1428,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 				if (fin.ok) failed.push({ ...fin.entry, retryable: true, state: fin.entry.state });
 				else failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: "transport-unavailable", message: classification.message });
 			} else {
-				const fin = finalizeFailure(db, env, now, reservation, classification, { transport });
+				const fin = finalizeFailure(db, env, clock, reservation, classification, { transport });
 				if (fin.ok) {
 					failed.push(fin.entry);
 					if (fin.entry.boardBackoffUntil) boardBackoffUntil = fin.entry.boardBackoffUntil;
@@ -1274,7 +1438,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			}
 		}
 
-		if (!dryRun) recordQueueReasons(db, env, now, queueReasons);
+		if (!dryRun) recordQueueReasons(db, env, clock(), queueReasons);
 		return {
 			ok: true,
 			board,

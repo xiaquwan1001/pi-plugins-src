@@ -80,11 +80,27 @@ taskboard probe rm cargo --cwd .
 
 ### 4. 派发/查询语义
 
-- `dispatch`：候选逐个评约束（同一 dispatch 内按 `(board, cwd, spec)` 缓存），不通过则跳过并留在 `todo` + `queue_reason=resource-blocked`（不写 lease/lock）；单方任务派发，成员槽任务不自动派发。
+- `dispatch`：候选逐个评约束，不通过则跳过并留在 `todo` + `queue_reason=resource-blocked`（不写 lease/lock）；单方任务派发，成员槽任务不自动派发。
 - `claim --cwd/--board`（含成员槽自动发现）：逐个候选评约束，不通过的跳过并留在 `todo`（不写 lease/lock）；
   若最终全被资源约束挡住，返回 `resource-blocked` + `blocked[]` 明细（而不是 `no-ready`）。
 - `claim <id>` / `claim <id> --member <m>`：约束不满足返回 `resource-blocked`（exit 3）+ `constraints[]` 明细。
 - `--force`：显式越权跳过约束预检（与 stale/capacity 的 force 语义一致）。
 - `check <id>`：对单任务求值，满足 exit 0，不满足 exit 3 `resource-blocked`。
 - `list --dispatchable`：只返回 ready、无活跃 spawn cooldown、锁可用且当前约束全通过的任务（附 `queue_reason` 与 `constraint_check`）。
-- 单次 claim 内按 `(board, task.cwd, spec)` 缓存同一条约束的探测结果，避免多候选重复调用。
+
+### 5. 准入一致性、缓存与时钟
+
+- **探针在写事务外求值**：`dispatch` / `claim` / `check` / `list --dispatchable` 先在写事务外完成外部探针；
+  每个候选进入 `BEGIN IMMEDIATE` 后重新读取任务行，核对 `version`、`constraints_json`、探针配置指纹（`name/cmd/timeout_ms/updated_at`）、
+  当前状态、`expires_at`、依赖、锁与并发槽，再用当前时钟写预留/租约。启动 worker 前后都不持有数据库事务。
+- **按当前时刻重算**：核心入口接受可注入时钟 `{ clock: () => epochMs }`（也接受函数形式的 `now`；数值 `now` 仍可用于确定性测试，
+  生产默认 `Date.now`）。批量派发在每个候选、每次回收、预留事务和 spawn 收口时重新取当前时刻，计算 `expires_at`、预留 TTL、
+  并发槽与锁；时钟推进跨过的到期租约会在下一候选前回收，过期任务/租约不再获派发。
+- **启动前剩余时间不足**：预留写入后、真正启动前以及 spawn 返回后都会用当前时刻复核预留与任务期限；若预留已到期/任务已过期，
+  释放 lease 与锁并回到 `todo` + 冷却（`queue_reason=spawn:reservation-expired@<until>`；任务过期记 `task-stale`），
+  不留下已过期却仍推进中的租约。已启动任务的租约按其各自准入时刻的时钟计算 `heartbeat_at/expires_at`。
+- **缓存边界**：注册探针会接收 `TASKBOARD_TASK_ID` 等任务专属环境变量，**不跨任务、也不跨调用复用缓存**；探针配置变化后
+  下次求值立即使用新配置。只有可证明与任务身份无关的内置资源查询（`cpu`/`mem`/`device`，以及按解析路径入键的 `lockfile`）
+  才在同一批求值内共享观测值；结果携带 `observedAt`（epoch ms）与 `observed_at`（ISO），默认观测新鲜度 5 秒
+  （`cacheMaxAgeMs` 可覆盖），时钟推进超过新鲜度后重新探测。
+- **失败/截断**：探针非零退出、超时、启动失败或输出超过 64KiB 被截断均 fail-closed，任务保持原状态且不加 lease/lock。

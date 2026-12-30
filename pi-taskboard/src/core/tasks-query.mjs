@@ -13,16 +13,19 @@ import {
 	parseSpawnCooldown,
 	locksAvailable,
 	parseLocksJson,
+	resolveClock,
 } from "./state.mjs";
 import { checkTaskConstraints } from "./constraints.mjs";
 
 export function listTasks(filter = {}, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
+	const clock = resolveClock(opts);
+	const now = clock();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
+	const constraintCache = new Map();
 	try {
-		return withRead(db, () => {
+		const result = withRead(db, () => {
 			let board = filter.board;
 			let cwdReal = null;
 			if (!board && filter.cwd) {
@@ -81,9 +84,9 @@ export function listTasks(filter = {}, opts = {}) {
 			const rows = db.prepare(sql).all(...args);
 			let tasks = rows.map((r) => decorate(db, r, { now }));
 			if (filter.ready === true) tasks = tasks.filter((t) => t.ready && boardEnabled(db, t.board));
+			let pendingDispatchable = null;
 			if (filter.dispatchable === true) {
-				const cache = new Map();
-				const out = [];
+				pendingDispatchable = [];
 				for (const t of tasks) {
 					if (!t.ready || !boardEnabled(db, t.board)) continue;
 					if (parseSpawnCooldown(t.queue_reason, now)) continue;
@@ -91,15 +94,25 @@ export function listTasks(filter = {}, opts = {}) {
 					const lockCheck = locksAvailable(db, parseLocksJson(row?.locks_json));
 					t.locks_available = lockCheck.ok;
 					if (!lockCheck.ok) continue;
-					const check = checkTaskConstraints(db, row, { env, cache });
-					t.constraint_check = check;
-					if (check.ok) out.push(t);
+					pendingDispatchable.push({ task: t, row });
 				}
-				tasks = out;
+				tasks = [];
 			}
 			if (filter.new === true) tasks = tasks.filter((t) => t.state === "new");
-			return { ok: true, tasks, now };
+			return { ok: true, tasks, now, ...(pendingDispatchable ? { pendingDispatchable } : {}) };
 		});
+		if (result.pendingDispatchable) {
+			const out = [];
+			for (const { task: t, row } of result.pendingDispatchable) {
+				// 探针在只读事务之外求值。
+				const check = checkTaskConstraints(db, row, { env, cache: constraintCache, clock });
+				t.constraint_check = check;
+				if (check.ok) out.push(t);
+			}
+			result.tasks = out;
+			delete result.pendingDispatchable;
+		}
+		return result;
 	} finally {
 		if (own) db.close();
 	}

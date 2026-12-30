@@ -2,7 +2,7 @@
 import { pidAlive } from "pi-plugin-kit";
 
 import { openDb } from "../db.mjs";
-import { appendEvent, hostName, iso, spawnCooldownMs } from "./state.mjs";
+import { appendEvent, hostName, iso, spawnCooldownMs, resolveClock } from "./state.mjs";
 import { reapMembersInTx } from "./tasks-write/member-run.mjs";
 import { runWrite } from "./tx.mjs";
 
@@ -169,7 +169,8 @@ export function reapInTx(db, { now, host, actor = "reap", notifications, cooldow
 
 export function reapExpired(opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
+	const clock = resolveClock(opts);
+	const now = clock();
 	const host = opts.host ?? hostName();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
