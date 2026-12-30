@@ -50,6 +50,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 |---|---|---|
 | `PI_MAILBOX_DIR` | 未设置 ⇒ `~/.pi/agent/mailbox` | 指向别的根（两侧都认 `~` 前缀）；删键即回默认 |
 | `PI_MAILBOX_DELIVER` | `steer`（下一个窗口就插） | `followUp` = 等本轮收尾再插（旧口径）；写错的值当没写，不吞消息 |
+| `PI_MAILBOX_RESUME_IF_OFFLINE` | 普通发送关闭；peer / 任务板完成回调默认 `1` | 发送端设 `1` 允许精确离线目标尝试恢复；`0` 只排队 |
 | `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃 |
 | `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open）；**已弃用**（0.10.4 起，1.0.0 移除），命中时警告一次 |
 | `PI_MAILBOX_INJECT` | 开（注入） | `off` / `0` / `false` / `no` = 注入总开关关掉：`drain()` 立即返回 0（不读 inbox、不投递、不写审计），inbox 里的件与队列语义原样保留；`session_start` 也不再装轮询定时器 |
@@ -81,12 +82,11 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `format:delivering-without-pid` | 兼容读旧认领名 `x.json.delivering` | 0.10.4 | 1.0.0 | 新写方写 `x.json.<pid>.delivering` | 仍在跑旧版写方（≤0.10.2）留在 inbox 里的旧名文件不再被回收：既不投递也不清走，只能人工删 |
 | `export:pi-mailbox-index-legacy-names` | `index.ts` 对 0.6.x 老导出名的 re-export | 0.10.4 | 1.0.0 | 从 `pi-mailbox/contract` 导入 | 按老名 `import { planDelivery } from "pi-mailbox"` 的脚本运行时报 `SyntaxError`（ESM 取不到导出名） |
 
-## 同批合并：一次只起一轮（0.2.0 起；**legacy-only**）
+## 同批合并
 
-> **legacy-only（2026-12-07 起）**：这条分支只认 `from: "pi-auto"`，而 pi-auto 2.0 已经**不写信箱**（自唤醒走
-> `pi.sendUserMessage`）—— 现役来源（`mailbox-send` / 微信网关 / 外部脚本）**一条都不合并、不参与去重**。
-> 读侧代码为旧版 pi-auto（≤1.x）会话保留，语义不再演进；合并/去重/整批时机三条规则本身已单点化到
-> `pi-plugin-kit` 的 `mergeBatch()`（pi-auto 2.0 的进程内唤醒走同一个函数）。
+**完成回调**：同一轮扫描中相邻、无附件、投递时机相同的 peer 和任务板完成通知按行合成一次注入。每件仍单独校验实例、有效期和投递 ID，成功后逐件记账。普通消息、复用 kickoff、附件或不同投递时机会分开投递。
+
+**旧版 pi-auto 兼容**：2.0 起自唤醒走 `pi.sendUserMessage`，不再写信箱。旧版合并/去重/整批时机由 `pi-plugin-kit` 的 `mergeBatch()` 处理。
 
 同一批扫描到的 **`from: "pi-auto"`** 消息（计时器/轻推/交接）合并成一条注入：
 
@@ -190,6 +190,21 @@ switch）。缺 `to*` 字段的旧写方照投（fail-open，零回归）。
 
 也可以自己写文件（协议就是这个目录约定），例如微信网关的 `src/mailbox.ts`：
 `inbox/<pid>/<ts>-<seq>-<rand>.json` —— 文件名即投递顺序（插件按文件名排序投放）。
+
+## 离线排队与恢复原会话
+
+```bash
+PI_MAILBOX_RESUME_IF_OFFLINE=1 mailbox-send --session-id <sid> --queue-if-offline --id <id> --steer -- "消息…"
+```
+
+指定完整 session ID 后，在线仍投 inbox；离线先写 `pending/<sid>/` 和对应的 waiting，再按开关尝试恢复。
+`queued` 只说明已经排队，不代表恢复、已读或处理成功。`--dry-run` 不落件、不唤醒。
+
+恢复需要本机 Hub、唯一匹配的原会话 JSONL、可用的原目录以及收件会话启用 `pi-mailbox`。只向 Hub 提交原 ID 和 cwd；
+启动后由收件插件认领 pending，不另发 prompt，不用 `--wake` 新建 peer。无匹配、歧义、Hub 拒绝或超时均不重试，
+已排队的件可待手动恢复后领取（pending 保留 7 天）。`logs/resume.log` 记尝试结果，不含正文。
+
+统一完成回调默认请求恢复，普通发送不主动恢复。旧版 `mailbox-send` 忽略该变量，仍可排队。标签、广播和限定目录的发送不尝试恢复。
 
 ## spawn-on-miss：`-C <dir> --spawn-if-missing`
 

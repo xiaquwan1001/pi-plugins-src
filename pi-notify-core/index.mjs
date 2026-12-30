@@ -14,6 +14,7 @@
  * - `dispatchMailboxNotification`：按「先 normalize、有 ctx 才 plan、无 ctx 直投 CLI」的统一出口。
  */
 import { spawnSync } from "node:child_process";
+import { stripVTControlCharacters } from "node:util";
 import { notifyTag, tagMessage } from "pi-plugin-kit";
 
 /** 本库对外接口版本（破坏性变更必须抬这个常量）。 */
@@ -476,7 +477,7 @@ export function planNotification(event, ctx = {}) {
 
 /**
  * 把标准化事件（+可选 plan）映射为 `mailbox-send` 的 argv（不含 bin）。
- * 顺序：身份/范围参数在最前 → --from（空值省略）→ --id → --pin/--no-pin → 动作旗标 → --follow-up →
+ * 顺序：身份/范围参数在最前 → --from（空值省略）→ --id → --pin/--no-pin → 动作旗标 → --follow-up/--steer →
  * --queue-if-offline → --include-self/--include-boot → --expires-at → --attach… → `--` → 正文（必须在末尾）。
  * @param {Record<string, any>} event
  * @param {{action?: string, policy?: Record<string, boolean>} | undefined} [planOrContext]
@@ -520,6 +521,7 @@ export function buildMailboxSendArgs(event, planOrContext) {
 	}
 
 	if (event?.deliverAs === "followUp") args.push("--follow-up");
+	else if (event?.kind === "completion" && event.deliverAs === "steer") args.push("--steer");
 
 	// label 目标绝不输出 --queue-if-offline（只有 session 目标可排队）。
 	if (typeof target.sessionId === "string" && (policy.queueIfOffline === true || action === "queue")) {
@@ -818,6 +820,26 @@ export function dispatchMailboxNotification(input, deps = {}) {
 		stdout: run.stdout,
 		stderr: run.stderr,
 	};
+}
+
+/** One callback for both producers. Keep status and delivery IDs owned by the caller. */
+export function dispatchCompletionNotification({ source, id, target, goal, status, sessionId, taskId }, deps = {}) {
+	const peer = source === "pi-peer-agent";
+	const line = stripVTControlCharacters(String(goal ?? "")).replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim() || "未命名";
+	const chars = Array.from(line);
+	const preview = chars.slice(0, 20).join("") + (chars.length > 20 ? "…" : "");
+	// Only offer a copyable command for a worker session, never a subagent run ID or path.
+	const safeId = (value) => typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(value) && !/\.jsonl(?:\.gz)?$/i.test(value);
+	const ref = safeId(sessionId) ? `pi --session ${sessionId}` : safeId(taskId) ? `taskboard show ${taskId}` : "";
+	const text = tagMessage(`goal“${preview}” ${status}${ref ? ` · ${ref}` : ""}`, peer ? "peer-agent" : "taskboard");
+	const session = target?.sessionId !== undefined;
+	const env = { ...(deps.env ?? process.env) };
+	// Per-invocation opt-in: old mailbox-send versions still queue rather than reject a new flag.
+	if (session) env.PI_MAILBOX_RESUME_IF_OFFLINE ??= "1";
+	return dispatchMailboxNotification({
+		id, source, kind: "completion", from: source, text, target, deliverAs: "steer",
+		policy: { queueIfOffline: session, pin: true, includeSelf: peer },
+	}, { ...deps, env });
 }
 
 /**

@@ -2263,7 +2263,7 @@ async function checkHubPluginPeerOptional() {
  *   2) `pi-peer-agent` / `pi-taskboard` 的 dependencies 都声明 pi-notify-core；
  *   3) 三个出口文件（`pi-peer-agent/src/completion.mjs`、`pi-peer-agent/src/state.mjs` 复用投递、
  *      `pi-taskboard/src/mailbox.mjs`）剥离行注释（//）与块注释后：必须 import pi-notify-core 且以调用形
- *      调用 `dispatchMailboxNotification(`，不得出现 spawnSync/execFileSync/execFile（允许 `spawn`：peer
+ *      调用 `dispatchCompletionNotification(`（复用投递为 `dispatchMailboxNotification(`），不得出现 spawnSync/execFileSync/execFile（允许 `spawn`：peer
  *      completion 需要 detached spawn watcher），不得出现任意 `--xxx` 选项字面量（覆盖全部 mailbox-send
  *      选项）。（允许保留 `mailbox-send` 作为默认 bin 名回退字面量；禁令锁的是手拼参数/直调 CLI，不是工具名。）
  *   4) 不再有复用投递豁免：`pi-peer-agent/src/state.mjs#deliverViaMailboxSend` 已改走
@@ -2352,8 +2352,9 @@ function checkNotifyCoreSingleExit() {
 		}
 		const code = stripComments(source);
 		if (!/\bfrom\s+["']pi-notify-core["']/.test(code)) problems.push(`${rel}: 未 import pi-notify-core`);
-		if (!/\bdispatchMailboxNotification\s*\(/.test(code)) {
-			problems.push(`${rel}: 未以调用形调用 dispatchMailboxNotification(`);
+		const expected = rel === "pi-peer-agent/src/state.mjs" ? "dispatchMailboxNotification" : "dispatchCompletionNotification";
+		if (!new RegExp(`\\b${expected}\\s*\\(`).test(code)) {
+			problems.push(`${rel}: 未以调用形调用 ${expected}(`);
 		}
 		if (/\b(?:spawnSync|execFileSync|execFile)\b/.test(code)) {
 			problems.push(`${rel}: 自己调 CLI（spawnSync/execFileSync/execFile）`);
@@ -2362,7 +2363,7 @@ function checkNotifyCoreSingleExit() {
 		if (optionLiterals.length > 0) problems.push(`${rel}: 手拼 mailbox-send flag 字面量 ${optionLiterals.join(", ")}`);
 	}
 	if (problems.length === 0) {
-		ok(id, `pi-notify-core 入口/依赖一致；${exits.length} 个通知/投递出口只经 dispatchMailboxNotification(，无 CLI 直调/flag 字面量（复用投递豁免已移除）`);
+		ok(id, `pi-notify-core 入口/依赖一致；${exits.length} 个通知/投递出口经统一完成回调或复用投递，无 CLI 直调/flag 字面量（复用投递豁免已移除）`);
 	} else {
 		bad(id, problems.slice(0, 4).join(" | "));
 	}

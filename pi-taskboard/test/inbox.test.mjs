@@ -47,6 +47,7 @@ test("scope-dir: stays in the original workspace, including peer dispatch; refus
 			assert.equal(args[args.indexOf("--cwd") + 1], cwd);
 			assert.equal(opts.cwd, cwd);
 			assert.ok(args.includes("--parent-session=sender"));
+			assert.ok(!args.includes("--notify-on-done"), "the board owns the callback, not the idle watcher");
 			assert.ok(fs.readFileSync(args[args.indexOf("--kickoff-file") + 1], "utf8").includes(target));
 			return { status: 0, stdout: JSON.stringify({ ok: true, sessionId: "new-worker" }) };
 		},
@@ -59,6 +60,10 @@ test("scope-dir: stays in the original workspace, including peer dispatch; refus
 	assert.equal(item.receipt, null);
 	assert.equal((await inbox({ cwd: target })).total, 0);
 	assert.equal((await inbox({ cwd: other })).total, 0);
+	const mailbox = writeFakeMailbox({ env, dir: other });
+	const done = completeTask(r.json.task.id, null, { force: true, summary: "verified", notifySession: "sender" }, { env });
+	assert.equal(done.ok, true);
+	assert.deepEqual(mailbox.sends().map(args => args.at(-1)), ["【pi:taskboard】 goal“review” done · pi --session new-worker"]);
 });
 
 test("new parent session sees a manual peer claim and queued result without changing task, lease, or mailbox", async t => {

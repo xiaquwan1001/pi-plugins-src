@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 新增 `PI_MAILBOX_RESUME_IF_OFFLINE=1`：精确目标离线排队后尝试经本机 Hub 恢复原会话；相邻同投递时机的完成回调合并注入、逐 ID 记账。离线件保留过期时间，干跑不落件。
+
 ## 0.18.5 — 2026-12-29（投递账本短锁合并，修丢更新）
 
 - `delivered-ids.json` 提交改为短锁内重读磁盘台账并与内存按 id 合并（同 id 取最大时间戳），再按 TTL 裁剪后原子写回；交错批次/多 pid 并发提交不再互相覆盖丢幂等键（`<state>/delivered-ids.json>.lock`，O_EXCL + token 复核 + 陈旧锁回收，拿不到锁时 fail-open 只记日志）。

@@ -4,7 +4,7 @@ import fs from "node:fs";
 
 import { argValue, cli, followUpText, tempBoard, writeFakeMailbox } from "./helpers.mjs";
 import { claimTask, completeTask, createTask, reapExpired, showTask } from "../src/core.mjs";
-import { FOLLOW_UP_MAX_CHARS, formatNotifyText, parseNotifyInput, sendNotificationMessage, truncateChars } from "../src/mailbox.mjs";
+import { parseNotifyInput, sendTaskNotification } from "../src/mailbox.mjs";
 
 function eventsOf(env, id) {
 	return showTask(id, { env }).events;
@@ -18,7 +18,7 @@ test("notify: done sends mailbox-send with id/pin/steer and records notify.sent"
 	assert.equal(created.code, 0);
 	const id = created.json.task.id;
 	assert.equal(created.json.task.notify_session, "sess-abc");
-	const claimed = cli(g.env, ["claim", "--cwd", g.cwd, "--json"]);
+	const claimed = cli(g.env, ["claim", "--cwd", g.cwd, "--session-id", "worker-abc", "--json"]);
 	assert.equal(claimed.code, 0);
 	const done = cli(g.env, ["done", id, "--token", claimed.json.token, "--summary", "all green", "--json"]);
 	assert.equal(done.code, 0);
@@ -32,9 +32,7 @@ test("notify: done sends mailbox-send with id/pin/steer and records notify.sent"
 	assert.ok(args.includes("--pin"), "must pass --pin");
 	assert.equal(args.includes("--follow-up"), false, "completion notices must not wait behind the current turn");
 	const text = followUpText(args);
-	assert.ok(text.length > 0 && text.length <= FOLLOW_UP_MAX_CHARS);
-	assert.match(text, new RegExp(`taskboard ${id} done`));
-	assert.match(text, /all green/);
+	assert.equal(text, "【pi:taskboard】 goal“notified” done · pi --session worker-abc");
 
 	const notifyEvents = eventsOf(g.env, id).filter((e) => e.event.startsWith("notify."));
 	assert.equal(notifyEvents.length, 1);
@@ -69,7 +67,7 @@ test("notify: label target uses --to; gate fail/block/cancel produce failed/bloc
 	const blockSend = mb.sends()[1];
 	assert.equal(argValue(blockSend, "--to"), "lane:L1");
 	assert.equal(argValue(blockSend, "--id"), `taskboard:${b.id}:1:blocked:v${blocked.json.task.version}`);
-	assert.match(followUpText(blockSend), /human approval/);
+	assert.equal(followUpText(blockSend), `【pi:taskboard】 goal“blocked one” blocking · taskboard show ${b.id}`);
 
 	// cancel（创建者 owner）
 	const c = cli(g.env, ["create", "cancel me", "--cwd", g.cwd, "--notify-label", "lane:L1", "--json"]).json.task;
@@ -112,12 +110,8 @@ test("notify: missing mailbox-send binary also fails soft with notify.failed", (
 
 test("notify: unknown failure reason falls back to mailbox-failed", () => {
 	let called = 0;
-	const result = sendNotificationMessage({
-		env: {},
-		id: "taskboard:t:1:done:v1",
-		targetKind: "label",
-		targetValue: "",
-		text: "x",
+	const result = sendTaskNotification({
+		env: {}, taskId: "t", attempt: 1, event: "done", version: 1, label: "",
 		runFn: () => {
 			called += 1;
 			return { status: 0, stdout: "", stderr: "" };
@@ -140,7 +134,7 @@ test("notify: no target means no mailbox-send call and no notify event", (t) => 
 	assert.equal(eventsOf(g.env, a.id).filter((e) => e.event.startsWith("notify.")).length, 0);
 });
 
-test("notify: follow-up summary is clipped to ≤200 chars; helper pure functions", (t) => {
+test("notify: 20-character goal instead of result summary; no session falls back to task id", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	const mb = writeFakeMailbox(g);
@@ -150,11 +144,7 @@ test("notify: follow-up summary is clipped to ≤200 chars; helper pure function
 	const done = cli(g.env, ["done", a.id, "--token", c.token, "--summary", long, "--json"]);
 	assert.equal(done.code, 0);
 	const text = followUpText(mb.sends()[0]);
-	assert.ok(Array.from(text).length <= FOLLOW_UP_MAX_CHARS);
-	assert.equal(text.endsWith("…"), true);
-	// 直接单测纯函数：中文按码点截断，不切半
-	assert.equal(truncateChars("一二三四五", 3), "一二…");
-	assert.ok(Array.from(formatNotifyText({ taskId: "t-1", attempt: 2, event: "done", summary: "长".repeat(400) })).length <= 200);
+	assert.equal(text, `【pi:taskboard】 goal“${"x".repeat(20)}…” done · taskboard show ${a.id}`);
 	assert.equal(parseNotifyInput({ notifyLabel: "LANE:L1" }).label, "LANE:L1");
 	assert.match(parseNotifyInput({ notifyLabel: "Bad Label!" }).error, /label/);
 });
@@ -201,7 +191,7 @@ test("notify: idempotent done replay does not resend; reap-to-blocked notifies b
 	const blockSend = mb.sends()[1];
 	assert.equal(argValue(blockSend, "--to"), "lane:L1");
 	assert.equal(argValue(blockSend, "--id"), `taskboard:${b.id}:1:blocked:v${after.version}`);
-	assert.match(followUpText(blockSend), /max-attempts:1/);
+	assert.equal(followUpText(blockSend), `【pi:taskboard】 goal“exhaust” blocking · taskboard show ${b.id}`);
 	const notifyEvents = eventsOf(g.env, b.id).filter((e) => e.event === "notify.sent");
 	assert.equal(notifyEvents.length, 1);
 });
@@ -246,18 +236,18 @@ test("notify: same attempt after retry produces a new versioned id", (t) => {
 	assert.notEqual(id1, id2, "same attempt but new version must not collide");
 });
 
-test("notify: sendNotificationMessage maps pi-notify-core failure vocab to existing tokens", () => {
-	const base = { env: {}, id: "msg-1", targetKind: "session", targetValue: "sess-1", text: "hi" };
-	const timeout = sendNotificationMessage({
+test("notify: sendTaskNotification maps pi-notify-core failure vocab to existing tokens", () => {
+	const base = { env: {}, taskId: "t", attempt: 1, version: 1, title: "hi", event: "done", session: "sess-1" };
+	const timeout = sendTaskNotification({
 		...base,
 		runFn: () => ({ signal: "SIGTERM", stdout: "", stderr: "" }),
 	});
 	assert.equal(timeout.ok, false);
 	assert.equal(timeout.reason, "timeout");
 	assert.deepEqual(timeout.target, { kind: "session", value: "sess-1" });
-	assert.equal(timeout.text, "hi");
+	assert.equal(timeout.text, "【pi:taskboard】 goal“hi” done · taskboard show t");
 
-	const failed = sendNotificationMessage({
+	const failed = sendTaskNotification({
 		...base,
 		runFn: () => {
 			throw new Error("boom");

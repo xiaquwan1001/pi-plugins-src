@@ -13,6 +13,7 @@ import {
 	pollCompletion,
 	readNotifyRecord,
 	runNotifyWatcher,
+	scheduleCompletionWatch,
 	sendCompletionNotification,
 } from "../src/completion.mjs";
 import { spawn } from "../src/spawn-api.mjs";
@@ -159,7 +160,20 @@ test("notify dry-run / 非法输入阴性控制：不探测传输、零写盘、
 	}
 });
 
-test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailbox-send，正文必需字段齐；重放不重发", async () => {
+test("detached watcher keeps the listener but not the dispatcher's Hub session identity", t => {
+	const iso = makeIsolation();
+	t.after(() => iso.cleanup());
+	const env = { ...iso.env, PI_HUB: "1", PI_HUB_TOKEN: "fixture-only", PI_HUB_URL: "http://127.0.0.1:1" };
+	let childEnv;
+	const scheduled = scheduleCompletionWatch({ sessionId: "w", targetSession: "p", cwd: iso.root, env,
+		spawnWatcher: (_script, _args, opts) => { childEnv = opts.env; } });
+	assert.ok(scheduled.scheduled);
+	assert.equal(childEnv.PI_HUB_URL, env.PI_HUB_URL);
+	assert.ok(!childEnv.PI_HUB && !childEnv.PI_HUB_TOKEN);
+	assert.ok(env.PI_HUB && env.PI_HUB_TOKEN);
+});
+
+test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailbox-send，正文单行；重放不重发", async () => {
 	const iso = makeIsolation();
 	const proc = orphanLiveProc();
 	let created = false;
@@ -217,18 +231,12 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 		assert.deepEqual(args.slice(0, 2), ["--session-id", "parent-1"]);
 		assert.ok(args.includes("--queue-if-offline"), "session 目标必须带离线排队");
 		assert.ok(args.includes("--pin"));
-		assert.ok(args.includes("--follow-up"));
+		assert.ok(!args.includes("--follow-up"));
 		assert.ok(args.includes("--include-self"), "watcher 祖先可能是目标 pi 进程：必须带 --include-self 绕开防自投误判");
 		const id = args[args.indexOf("--id") + 1];
 		assert.equal(id, completionDeliveryId("sess-done", "parent-1"));
 		const text = args.at(-1);
-		assert.match(text, /【pi:peer-agent:done】/);
-		assert.match(text, /goal: finish lane/);
-		assert.match(text, /session: sess-done/);
-		assert.ok(text.includes(`cwd: ${cwd}`));
-		assert.match(text, /elapsed: \d+s/);
-		assert.match(text, /ended: idle/);
-		assert.match(text, /lastReport: last_report\(session="sess-done"\)/);
+		assert.equal(text, "【pi:peer-agent】 goal“finish lane” done · pi --session sess-done");
 		assert.equal(finalRecord.endReason, "idle");
 		assert.equal(finalRecord.delivery?.ok, true);
 
@@ -311,8 +319,7 @@ test("notify 离线排队：mailbox-send queued 回执映射 queued:true，且�
 		const args = mb.read()[0];
 		assert.ok(args.includes("--queue-if-offline"));
 		assert.deepEqual(args.slice(0, 2), ["--session-id", "parent-off"]);
-		assert.match(args.at(-1), /ended: exit/);
-		assert.match(args.at(-1), /elapsed: 5s/);
+		assert.equal(args.at(-1), "【pi:peer-agent】 goal“offline goal” done · pi --session sess-off");
 	} finally {
 		iso.cleanup();
 	}
@@ -381,6 +388,10 @@ test("pollCompletion 判定：名册消失 ⇒ exit；会话尾 stopReason=error
 			{ env, now: 5000, presence: [{ pid: process.pid, sessionId: "s3", cwd: iso.root, busy: false, sessionFile }] },
 		);
 		assert.equal(errored.completion?.endReason, "error");
+		const receipt = sendCompletionNotification({ ...base, targetSession: "parent" }, errored.completion, {
+			env, runFn: () => ({ status: 0 }),
+		});
+		assert.equal(receipt.text, "【pi:peer-agent】 goal“未命名” failed · pi --session s");
 	} finally {
 		iso.cleanup();
 	}
@@ -427,7 +438,7 @@ test("notify CLI e2e：--notify-on-done + pid 退出兜底（无 presence 的 -p
 		const calls = mb.read();
 		assert.equal(calls.length, 1);
 		assert.deepEqual(calls[0].slice(0, 2), ["--session-id", "parent-cli"]);
-		assert.match(calls[0].at(-1), /ended: exit/);
+		assert.equal(calls[0].at(-1), "【pi:peer-agent】 goal“cli exit” done · pi --session sess-cli");
 
 		// 用法错：--notify-on-done 但无 --notify-session / --parent-session ⇒ exit 2。
 		const bad = spawnProcess(

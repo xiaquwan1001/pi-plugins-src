@@ -96,10 +96,12 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
     `PI_SESSION_SPAWN_NOTIFY_IDLE_GRACE_MS`（默认 30s），避免刚启动还没开始干活就误报；
   - `exit`：名册里消失或 pid 已退出（含 `session_shutdown` / `-p` 跑完退出）；
   - `error`：会话文件尾最后一个 assistant 消息的 `stopReason` 是 `error`/`aborted`。
-- 投递：经 `mailbox-send --session-id <target> --from pi-peer-agent --id peer-agent:done:<child>:<target>
-  --pin --follow-up --queue-if-offline --include-self <正文>`。目标离线时由 `--queue-if-offline` 落 pending（状态记 `sent` 且
-  `delivery.queued:true`，audit 记 `notify_deferred`）。正文固定字段：`goal` / `session` / `cwd` / `elapsed` /
-  `ended` / `lastReport: last_report(session="<child>")` 指针，追踪到 `sessionFile` 时附 `sessionFile:`。
+- 正文示例：`【pi:peer-agent】 goal“复核通知逻辑” done · pi --session <child>`。目标只取前 20 个 Unicode 码点，超长加 `…`。
+  `idle` / `exit` 显示 `done`，只表示观察到收尾，不代表任务验收通过；`error` / `aborted` 显示 `failed`。详情用 `last_report` 查。
+- 和任务板共用 `pi-notify-core` 的完成回调。任务板派发 peer 时不再额外开 watcher，只按板上状态通知。
+  `mailbox-send` 钉住原 session，允许 watcher 回投父会话，在线用 `--steer`；离线先排队，再尝试经本机 Hub 恢复原会话。
+  需新版 `mailbox-send`、可定位的原 JSONL 和已启用的收件插件。旧 CLI 或恢复失败仍保留排队件；
+  `sent` + `delivery.queued:true`（audit `notify_deferred`）只表示曾排队，不代表已唤醒或已读。
 - 恰一次：状态机 `pending → watching → sending → sent|failed|expired` + watcher 文件锁；同一 `sessionId`
   已有记录（包括 hub dedupe 重放）不再覆盖、不再拉第二个 watcher；投递 id 稳定，读方按 id 去重；
   `sending` 之后崩溃/重启停在终态不重发。失败不重试（单次 best-effort）。
@@ -265,6 +267,7 @@ interface SpawnProvider {
 | `PI_HUB` | — | `=1` 表示本会话由 hub 代管 ⇒ 工具面才会带 `from` |
 | `PI_MAILBOX_DIR` | `<home>/.pi/agent/mailbox` | presence 只读（与 pi-mailbox 契约 D1 同口径）；投递不直接写根 |
 | `PI_SESSION_SPAWN_MAILBOX_BIN` | `mailbox-send`（PATH） | 复用投递与完成通知用的 CLI（测试/换路径） |
+| `PI_MAILBOX_RESUME_IF_OFFLINE` | 完成通知默认 `1` | `0` 只排队，不尝试恢复原会话 |
 | `PI_SESSION_SPAWN_MAILBOX_TIMEOUT_MS` | `20000` | 完成通知单次 `mailbox-send` 调用超时 |
 | `PI_SESSION_SPAWN_NOTIFY_POLL_MS` | `2000` | 完成通知 watcher 轮询间隔（20–60000；坏值回落默认） |
 | `PI_SESSION_SPAWN_NOTIFY_TIMEOUT_MS` | `86400000`（24h） | watcher 最长观察窗口（20ms–7d），到期记 `expired` |
@@ -334,7 +337,7 @@ pi install npm:pi-peer-agent
 # 或本地检出：settings.json 的 packages 指向本仓库的 pi-peer-agent
 ```
 
-依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit@>=0.6.21`、`pi-notify-core@>=0.1.1`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
+依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit@>=0.6.21`、`pi-notify-core@>=0.2.0`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
 
 
 ## hub 传输（0.9.0+）

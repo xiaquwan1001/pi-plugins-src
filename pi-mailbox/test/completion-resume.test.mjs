@@ -1,0 +1,169 @@
+// CLI → isolated local Hub stub → normal pending drain. No live session or production mailbox.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { readWaitingEntriesForSession } from "pi-auto-core/contract";
+import { drainInbox } from "../src/delivery/drain.ts";
+import { drainPendingForSession } from "../src/delivery/pending.ts";
+
+const run = promisify(execFile);
+const bin = path.resolve(import.meta.dirname, "../bin/mailbox-send");
+const recipient = "parent-123";
+
+async function fixture(t) {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "mb-resume-"));
+	const root = path.join(home, "mailbox");
+	const agent = path.join(home, "agent");
+	const bucket = path.join(agent, "sessions", "--parent--");
+	const cwd = path.join(home, "parent");
+	const inboxDir = path.join(root, "inbox", String(process.pid));
+	const pending = path.join(root, "pending", recipient);
+	const requests = [];
+	const server = http.createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		requests.push([req.method, req.url, JSON.parse(body), fs.readdirSync(pending).length]);
+		server.hasAuth = !!req.headers.authorization;
+		res.writeHead(server.status ?? 201);
+		res.end(JSON.stringify({ session: { id: recipient } }));
+	});
+	t.after(() => { server.close(); fs.rmSync(home, { recursive: true, force: true }); });
+	await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+	const env = {
+		HOME: home, PATH: process.env.PATH, PI_CODING_AGENT_DIR: agent, PI_MAILBOX_DIR: root,
+		PI_AUTO_AGENT_STATE: path.join(home, "auto"), PI_HUB_CONFIG_DIR: path.join(home, "hub"),
+		PI_HUB_URL: "http://127.0.0.1:" + server.address().port,
+	};
+	for (const key of ["PI_MAILBOX_DIR", "PI_AUTO_AGENT_STATE"]) {
+		const before = process.env[key];
+		process.env[key] = env[key];
+		t.after(() => { if (before == null) delete process.env[key]; else process.env[key] = before; });
+	}
+	for (const dir of [bucket, cwd, inboxDir]) fs.mkdirSync(dir, { recursive: true });
+	const file = path.join(bucket, "2026-12-01T00-00-00-000Z_" + recipient + ".jsonl");
+	fs.writeFileSync(file, JSON.stringify({ type: "session", id: recipient, cwd }) + "\n");
+	const send = (args = [], extra = {}) => run(process.execPath, [bin, "--session-id", recipient, "--queue-if-offline",
+		"--id", "msg-1", ...args, "--", "test"], { env: { ...env, PI_MAILBOX_RESUME_IF_OFFLINE: "1", ...extra } });
+	return { cwd, file, env, pending, root, inboxDir, requests, send, server };
+}
+
+test("both producers queue once before resume; same poll makes a single turn, preserves each id", async t => {
+	const { env, cwd, root, inboxDir, pending, requests } = await fixture(t);
+	const program = `import { sendCompletionNotification } from "./pi-peer-agent/src/completion.mjs";
+		import { sendTaskNotification } from "./pi-taskboard/src/mailbox.mjs";
+		const peer = sendCompletionNotification({ sessionId: "w", targetSession: "${recipient}", goal: "first" }, {endReason:"idle"});
+		const task = sendTaskNotification({session: "${recipient}", taskId: "t-1", attempt: 2, version: 5,
+			title: "second", event: "blocked", workerSession: "w-2"});
+		if (!peer.queued || !task.queued) process.exitCode = 1;`;
+	await run(process.execPath, ["--input-type=module", "-e", program], {
+		cwd: path.resolve(import.meta.dirname, "../.."),
+		env: { ...env, PI_SESSION_SPAWN_MAILBOX_BIN: bin, PI_TASKBOARD_MAILBOX_BIN: bin, PI_MAILBOX_DELIVER: "followUp" },
+	});
+	assert.deepEqual(requests, [1, 2].map(n => ["POST", "/v1/sessions", { id: recipient, cwd }, n]));
+	const pendingFiles = fs.readdirSync(pending);
+	assert.equal(pendingFiles.length, 2);
+	const copies = pendingFiles.map(name => [name, fs.readFileSync(path.join(pending, name))]);
+	for (const [, data] of copies) assert.equal(JSON.parse(data).deliverAs, "steer");
+	const drain = () => drainPendingForSession({ root, inboxDir, sessionId: recipient });
+	assert.equal(drain(), 2);
+	assert.deepEqual(readWaitingEntriesForSession(null, recipient, { env }), []);
+	const sent = [];
+	assert.equal(drainInbox({ root, inboxDir, self: { pid: process.pid, sessionId: recipient }, send: text => sent.push(text) }), 1);
+	assert.deepEqual(sent, ["【pi:peer-agent】 goal“first” done · pi --session w\n【pi:taskboard】 goal“second” blocking · pi --session w-2"]);
+	for (const [name, data] of copies) fs.writeFileSync(path.join(pending, name), data);
+	assert.equal(drain(), 0, "both message ids are already accounted for");
+});
+
+test("a normal message, peer reuse, other taskboard event or timing change breaks a completion batch", async t => {
+	const { root, inboxDir } = await fixture(t);
+	const items = [
+		["pi-peer-agent", "peer-agent:done:w:p", "first"],
+		["pi-peer-agent", "peer-agent:reuse:w:digest", "kickoff"],
+		["taskboard", "taskboard:t:1:done:v4", "second"],
+		["taskboard", "taskboard:other", "note"],
+		["taskboard", "taskboard:t:2:failed:v5", "third"],
+		["manual", "message", "hello"],
+		["pi-peer-agent", "peer-agent:done:w2:p", "fourth"],
+		["taskboard", "taskboard:t:3:blocked:v6", "fifth", "followUp"],
+	];
+	const sent = [];
+	for (const [i, [from, id, text, deliverAs = "steer"]] of items.entries()) {
+		fs.writeFileSync(path.join(inboxDir, i + ".json"), JSON.stringify({ from, id, text, deliverAs }));
+	}
+	drainInbox({ root, inboxDir, self: { pid: process.pid, sessionId: recipient },
+		send: (text, _attachments, mode) => sent.push([text, mode]) });
+	assert.deepEqual(sent, items.map(([, , text, mode = "steer"]) => ["【pi:mailbox】 " + text, mode]));
+});
+
+test("only a matching headless task callback runs independently of the dispatcher's Hub session", async t => {
+	const { env, requests, server } = await fixture(t);
+	const program = `import { sendTaskNotification } from "./pi-taskboard/src/mailbox.mjs";
+		const task = sendTaskNotification({ env: process.env, session: "${recipient}", taskId: "t", attempt: 1,
+			version: 2, title: "finish", event: "done", workerSession: "worker" });
+		if (!task.queued || !process.env.PI_HUB_TOKEN) process.exitCode = 1;`;
+	for (const id of ["worker", "other"]) {
+		await run(process.execPath, ["--input-type=module", "-e", program], {
+			cwd: path.resolve(import.meta.dirname, "../.."),
+			env: { ...env, PI_TASKBOARD_MAILBOX_BIN: bin, PI_HUB: "1", PI_HUB_TOKEN: "fixture-only",
+				PI_SESSION_ID: id, PI_TASKBOARD_WORKER: "1", PI_TASKBOARD_TASK_ID: "t", PI_TASKBOARD_RUN_ID: "worker" },
+		});
+		assert.equal(server.hasAuth, id !== "worker");
+	}
+	assert.equal(requests.length, 2);
+});
+
+test("managed sender retains its session authorization; no retry or forwarding local config to a different listener", async t => {
+	const { env, send, requests, server } = await fixture(t);
+	fs.mkdirSync(env.PI_HUB_CONFIG_DIR);
+	const listen = path.join(env.PI_HUB_CONFIG_DIR, "listen.json");
+	fs.writeFileSync(listen, JSON.stringify({ port: server.address().port }));
+	server.status = 403;
+	await send([], { PI_HUB: "1", PI_HUB_TOKEN: "test-only" });
+	assert.equal(server.hasAuth, true);
+	assert.equal(requests.length, 1);
+	fs.writeFileSync(listen, JSON.stringify({ port: 1 }));
+	fs.writeFileSync(path.join(env.PI_HUB_CONFIG_DIR, "token"), "fixture-only", { mode: 0o600 });
+	await send();
+	assert.equal(requests.length, 1);
+});
+
+test("no resume for ordinary queues, dry runs, unknown or ambiguous identities, online or non-local targets", async t => {
+	const { env, file, pending, root, requests, send } = await fixture(t);
+	await assert.rejects(send(["--session-id", "../outside"]), { code: 2 });
+	await send(["--dry-run"]);
+	assert.equal(fs.existsSync(pending), false);
+	await send([], { PI_MAILBOX_RESUME_IF_OFFLINE: "0" });
+	await send(["--expires-at", "2020-01-01T00:00:00Z"]);
+	assert.ok(JSON.parse(fs.readFileSync(path.join(pending, "msg-1.json"))).expiresAt);
+	await send([], { PI_HUB_URL: "https://example.invalid" });
+	const other = file.replace("2026-", "2025-");
+	fs.copyFileSync(file, other);
+	await send();
+	fs.unlinkSync(other);
+	fs.writeFileSync(file, JSON.stringify({ type: "session", id: "parent-1234", cwd: env.HOME }));
+	await send();
+	fs.unlinkSync(file);
+	await send();
+	fs.writeFileSync(file, JSON.stringify({ type: "session", id: recipient, cwd: env.HOME }));
+	fs.mkdirSync(path.join(root, "presence"));
+	fs.writeFileSync(path.join(root, "presence", process.pid + ".json"), JSON.stringify({
+		pid: process.pid, sessionId: recipient, cwd: env.HOME, heartbeatAt: new Date().toISOString(), busy: false,
+	}));
+	const live = await send(["--include-self"]);
+	assert.doesNotMatch(live.stdout, /queued/);
+	assert.deepEqual(requests, []);
+});
+
+test("resume rejection leaves one pending message; no retry, prompt or new peer", async t => {
+	const { server, send, root, requests, pending } = await fixture(t);
+	server.status = 409;
+	assert.match((await send()).stdout, /^queued id=msg-1 /);
+	assert.equal(requests.length, 1);
+	assert.deepEqual(fs.readdirSync(pending), ["msg-1.json"]);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(root, "logs", "resume.log"), "utf8")).result, "http-409");
+});

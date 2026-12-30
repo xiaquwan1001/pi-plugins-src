@@ -7,8 +7,8 @@ import test from "node:test";
 
 import { claimTask, completeTask, createTask, showTask } from "../src/core.mjs";
 import { describeSession, readWaitingEntriesForSession } from "../../pi-auto-unified/pi-auto-core/index.mjs";
-import { MAILBOX_PENDING_GC_MS, NOTIFY_OUTBOX_DEADLINE_MS } from "../src/core/notify.mjs";
-import { sendNotificationMessage } from "../src/mailbox.mjs";
+import { NOTIFY_OUTBOX_DEADLINE_MS } from "../src/core/notify.mjs";
+import { sendTaskNotification } from "../src/mailbox.mjs";
 import { argValue, tempBoard, writeFakeMailbox } from "./helpers.mjs";
 
 const T0 = 1_700_000_000_000;
@@ -30,8 +30,9 @@ test("Q2 正控：离线 session 目标 done ⇒ --queue-if-offline + pending �
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	isolatedAutoRoot(g, "sess-off");
-	const mb = writeFakeMailbox(g, { offline: true });
-	const now = T0;
+	g.env.PI_TASKBOARD_MAILBOX_BIN = path.resolve(import.meta.dirname, "../../pi-mailbox/bin/mailbox-send");
+	g.env.PI_MAILBOX_RESUME_IF_OFFLINE = "0";
+	const now = Date.now();
 	const task = createTask({ title: "offline notify", cwd: g.cwd, notifySession: "sess-off" }, { env: g.env, now }).task;
 	const claimed = claimTask({ id: task.id, ttl: "10m" }, { env: g.env, now: now + 1000 });
 	assert.equal(claimed.ok, true);
@@ -39,22 +40,16 @@ test("Q2 正控：离线 session 目标 done ⇒ --queue-if-offline + pending �
 	const done = completeTask(task.id, claimed.token, { summary: "all green" }, { env: g.env, now: doneNow });
 	assert.equal(done.ok, true);
 
-	const sends = mb.sends();
-	assert.equal(sends.length, 1);
-	const args = sends[0];
-	assert.equal(argValue(args, "--session-id"), "sess-off");
-	assert.ok(args.includes("--queue-if-offline"), "session target must pass --queue-if-offline");
-	const messageId = argValue(args, "--id");
-	assert.equal(messageId, `taskboard:${task.id}:1:done:v${done.task.version}`);
-
-	// pending 文件落盘（邮件交 7d GC 窗口，不再受 outbox 30min deadline 约束）
-	const pending = mb.pendingFiles("sess-off");
-	assert.equal(pending.length, 1);
-	const pendingDoc = JSON.parse(fs.readFileSync(path.join(g.env.PI_MAILBOX_DIR, "pending", "sess-off", pending[0]), "utf8"));
+	const messageId = `taskboard:${task.id}:1:done:v${done.task.version}`;
+	const pending = path.join(g.env.PI_MAILBOX_DIR, "pending", "sess-off");
+	const files = fs.readdirSync(pending);
+	assert.equal(files.length, 1);
+	const pendingDoc = JSON.parse(fs.readFileSync(path.join(pending, files[0]), "utf8"));
 	assert.equal(pendingDoc.id, messageId);
+	assert.equal(pendingDoc.text, `【pi:taskboard】 goal“offline notify” done · taskboard show ${task.id}`);
 
 	const expectedDeadline = new Date(doneNow + NOTIFY_OUTBOX_DEADLINE_MS).toISOString();
-	const expectedWaitingDeadline = new Date(doneNow + MAILBOX_PENDING_GC_MS).toISOString();
+	const expectedWaitingDeadline = new Date(Date.parse(pendingDoc.ts) + 7 * 86400_000).toISOString();
 	const deferred = eventsOf(g.env, task.id).filter((e) => e.event === "notify.deferred");
 	assert.equal(deferred.length, 1, "must record frozen event name notify.deferred");
 	assert.equal(deferred[0].detail.id, messageId);
@@ -72,7 +67,7 @@ test("Q2 正控：离线 session 目标 done ⇒ --queue-if-offline + pending �
 	assert.equal(entries[0].source, "mailbox");
 	assert.equal(entries[0].ref, messageId);
 	assert.equal(entries[0].deadline, expectedWaitingDeadline);
-	assert.equal(entries[0].since, new Date(doneNow).toISOString());
+	assert.equal(entries[0].since, pendingDoc.ts);
 
 	// contract waiting:true（hub 只经 contract 读）
 	const desc = describeSession({ pid: process.pid, sessionId: "sess-off", env: g.env, now: doneNow });
@@ -110,12 +105,8 @@ test("Q2 正控/阴控：label 目标保持不可排队（无 --queue-if-offline
 	// 直测：label 目标即使 stdout 打了 queued 回执也不映射（防御）；session 目标映射 {queued:true,offline:true}
 	const calls = [];
 	const queuedStdout = "queued id=msg-q session=sess-x file=/tmp/q.json\n";
-	const labelOutcome = sendNotificationMessage({
-		env: g.env,
-		id: "msg-q",
-		targetKind: "label",
-		targetValue: "lane:L1",
-		text: "hi",
+	const labelOutcome = sendTaskNotification({
+		env: g.env, taskId: "t", attempt: 1, version: 1, event: "done", label: "lane:L1",
 		runFn: (_bin, a) => {
 			calls.push(a);
 			return { status: 0, stdout: queuedStdout, stderr: "" };
@@ -126,12 +117,8 @@ test("Q2 正控/阴控：label 目标保持不可排队（无 --queue-if-offline
 	assert.equal(labelOutcome.offline, undefined);
 	assert.equal(calls[0].includes("--queue-if-offline"), false);
 
-	const sessionOutcome = sendNotificationMessage({
-		env: g.env,
-		id: "msg-q2",
-		targetKind: "session",
-		targetValue: "sess-x",
-		text: "hi",
+	const sessionOutcome = sendTaskNotification({
+		env: g.env, taskId: "t", attempt: 1, version: 1, event: "done", session: "sess-x",
 		runFn: (_bin, a) => {
 			calls.push(a);
 			return { status: 0, stdout: queuedStdout, stderr: "" };

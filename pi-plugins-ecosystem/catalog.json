@@ -34,6 +34,7 @@
         "pi-plugin-kit",
         "pi-presence-contract",
         "pi-session-inject",
+        "pi-session-jsonl",
         "pi-session-registry"
       ]
     },

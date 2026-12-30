@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- 新增 `dispatchCompletionNotification`，为独立 peer 和任务板统一单行文案、显式 steer、精确 session 离线排队及恢复策略。
+
 ## 0.1.2 — 2026-12-28（内部依赖改宽松范围）
 
 - 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。

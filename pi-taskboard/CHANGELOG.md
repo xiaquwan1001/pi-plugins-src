@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- 终态与阻塞通知只给短标题、状态及本次 worker 或任务指针，与独立 peer 共用完成回调。离线恢复和排队等待条目由 mailbox 统一管理。
+
 ## 0.10.0 — 2026-12-29
 
 - `inbox` / `ack` 按来源工作区查派发、进度与回报，独立 peer 历史可选；`create --scope-dir` 保持 Pi 在项目根。标记核对不消费 mailbox、不改任务。

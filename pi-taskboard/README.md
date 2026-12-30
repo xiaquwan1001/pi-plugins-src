@@ -54,7 +54,9 @@ taskboard ack <inbox 给出的回执>
 - **轮回归档**：终态任务按保留策略置 `archived_at`；默认每 board 保留最近 10 条且完成 >3 天才归档；`rotate --keep N` / `--older-than DAYS`；无候选零写盘。
 - **任务指针**：`index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]` 生成标记块（`<!-- BEGIN/END generated:taskboard-pointer -->`），纯 DB 现算、幂等、块外逐字节不动；`config <board> --pointer-file F` 后状态变更在事务提交后自动刷新（旁路失败不影响板状态），自动刷新只更新已存在文件且只限变更 board，不重建已删除文件；显式 `index --write` / `config --pointer-file` 才新建。
 - **指针位置（不写项目 `.pi/`）**：指针数据只存插件运行态：默认全局 `<stateRoot>/POINTER.md`，每 board 迁移位置 `<stateRoot>/pointers/<board>.md`（`stateRoot` = `<agentDir>/state/taskboard`，可由 `PI_TASKBOARD_STATE` 覆盖）。项目原生 `.pi/` 是 pi 配置目录，不再写入/创建；历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时自动迁移到状态根（旧文件存在则只读复制块外文本，不改写/不删除旧文件），显式 `config --pointer-file` 指到项目 `.pi/` 返回 `invalid-pointer-file`。
-- **通知与回调**：终态/blocked 可经 `mailbox-send` 通知 `--notify-session` / `--notify-label`（单次 best-effort 旁路，失败只记 `notify.failed`；无 outbox 重试/pump）；session 通知默认以 `steer` 在目标会话下一个窗口送达，不等待当前整轮收尾；通知出口依赖 `pi-notify-core`（参数拼装/执行/回执/失败词表统一收口）；webhook 契约见 `docs/CALLBACK.md`。
+- **通知与回调**：配置 `--notify-session` 或 `--notify-label` 后，终态和阻塞由任务板通知；即使派的是 peer，也不开独立的收尾 watcher。两种来源共用 `pi-notify-core` 的完成回调，独立 [webhook](docs/CALLBACK.md) 不变。
+  - 示例：`【pi:taskboard】 goal“复核通知逻辑” blocking · pi --session <worker>`。取标题前 20 个 Unicode 码点，超长加 `…`；状态为 `done`、`failed`、`blocking`（板内 `blocked`）或 `cancelled`。没有本次 worker 会话时改给 `taskboard show <id>`，不把派发者或 subagent 的 run ID 当会话。
+  - 在线用 `--steer`。精确 session 离线先排队（`notify.deferred`，不是已读），新版 `mailbox-send` 再尝试经本机 Hub 恢复原会话，需要原 JSONL 和收件插件。旧 CLI 或恢复失败保留排队件；标签离线不排队、不拉起。投递失败只记 `notify.failed`，不重试、不改变任务结果。
 
 ## CLI 速查
 
@@ -103,6 +105,7 @@ taskboard reap ; taskboard brief [--board B]
 | `PI_TASKBOARD_PEER_AGENT_BIN` | `pi-peer-agent` | peer transport 调用的 CLI 路径（兼容 `PI_ORCH_PEER_AGENT_BIN`） |
 | `PI_TASKBOARD_BUILD_SLOT_BIN` / `PI_TASKBOARD_MEM_SLOT_BIN` / `PI_TASKBOARD_DEV_LEASE_BIN` | `build-slot` / `mem-slot` / `dev-lease` | 内置 `cpu:` / `mem:` / `device:` 约束探针调用的二进制路径 |
 | `PI_TASKBOARD_MAILBOX_BIN` | `mailbox-send` | 通知出口 CLI |
+| `PI_MAILBOX_RESUME_IF_OFFLINE` | 完成通知默认 `1` | `0` 只排队，不尝试恢复原会话 |
 | `PI_TASKBOARD_MAILBOX_TIMEOUT_MS` | `15000` | 单次 `mailbox-send` 调用超时 |
 | `PI_TASKBOARD_CALLBACKS` | 无 | 回调目标 JSON 数组/对象（契约见 `docs/CALLBACK.md`）；空 = 关 |
 | `PI_TASKBOARD_CALLBACK_URL` | 无 | 回调单目标快捷 URL |

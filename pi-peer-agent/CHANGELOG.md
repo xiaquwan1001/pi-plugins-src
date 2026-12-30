@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- 可选完成通知改为单行目标、观察状态和 worker 会话指针，在线用 steer，离线先排队再尝试恢复原会话。
+
 ## 0.12.0 — 2026-12-29
 
 - 记录发起工作区，新增纯 Node `pi-peer-agent/history`；`--list --json` 同步提供来源与完成通知观察，供工作区收件箱只读汇总。

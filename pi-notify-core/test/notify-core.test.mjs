@@ -11,6 +11,7 @@ import {
 	buildNotificationAudit,
 	buildReuseDeliveryArgs,
 	buildReuseDeliveryEvent,
+	dispatchCompletionNotification,
 	dispatchMailboxNotification,
 	normalizeNotificationEvent,
 	notificationTag,
@@ -20,6 +21,24 @@ import {
 	runMailboxSend,
 	tagNotificationText,
 } from "../index.mjs";
+
+test("completion: 20 Unicode code points, one line, real worker only; steer and queue by recipient", () => {
+	const input = {
+		source: "pi-peer-agent", id: "peer-agent:done:w:p", target: { sessionId: "p" },
+		goal: "\n " + "图".repeat(17) + "\t\n🚀好长", status: "failed", sessionId: "w",
+	};
+	const deps = { runFn: () => ({ status: 0 }) };
+	const r = dispatchCompletionNotification(input, deps);
+	assert.equal(r.text, `【pi:peer-agent】 goal“${"图".repeat(17)} 🚀好…” failed · pi --session w`);
+	assert.ok(r.args.includes("--queue-if-offline"));
+	assert.ok(r.args.includes("--steer"));
+	assert.ok(!r.args.includes("--follow-up"));
+	assert.deepEqual(r.args.slice(0, 2), ["--session-id", "p"]);
+	const task = dispatchCompletionNotification({ ...input, source: "taskboard", taskId: "t-1", goal: "a".repeat(20),
+		sessionId: "w; echo x", status: "cancelled", target: { label: "lane:one" } }, deps);
+	assert.equal(task.text, `【pi:taskboard】 goal“${"a".repeat(20)}” cancelled · taskboard show t-1`);
+	assert.ok(!task.args.includes("--queue-if-offline"));
+});
 
 function mustNormalize(input) {
 	const result = normalizeNotificationEvent(input);

@@ -65,7 +65,7 @@
   },
   "dependencies": {
     "pi-hub-client": ">=0.1.4",
-    "pi-notify-core": ">=0.1.1",
+    "pi-notify-core": ">=0.2.0",
     "pi-plugin-kit": ">=0.6.21",
     "pi-presence-contract": ">=0.1.0",
     "pi-session-jsonl": ">=0.2.0",

@@ -207,4 +207,14 @@ export type DispatchDeps = RunMailboxDeps & {
 
 export function dispatchMailboxNotification(input: unknown, deps?: DispatchDeps): DispatchResult;
 
+export function dispatchCompletionNotification(input: {
+	source: "pi-peer-agent" | "taskboard";
+	id: string;
+	target: { sessionId: string } | { label: string };
+	goal?: string | null;
+	status: "done" | "failed" | "blocking" | "cancelled";
+	sessionId?: string | null;
+	taskId?: string;
+}, deps?: RunMailboxDeps): DispatchResult;
+
 export function buildNotificationAudit(event: NotificationEvent, result: NotificationPlan | DispatchResult): NotifyAudit;

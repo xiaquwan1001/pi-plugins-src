@@ -9,7 +9,7 @@
  * 交付走 `mailbox-send` CLI（与复用投递同一个契约出口），session 目标一律带
  * `--queue-if-offline`，目标离线时落 pending。一次 spawn 至多通知一次：
  * 状态机 `pending → sending → sent|failed`（重启后停在 `sending`/终态都不重发），
- * 投递 id 稳定（`peer-agent:done:<childSessionId>`），即使手工重放也被读方按 id 去重。
+ * 投递 id 稳定（`peer-agent:done:<childSessionId>:<targetSession>`），即使手工重放也被读方按 id 去重。
  *
  * 观察者是 spawn 成功后拉起的**脱离进程**（`bin/pi-peer-agent-notify-watch.mjs`）：
  * 它只读名册/会话文件、只写本包自己的 `<stateRoot>/notify/<sessionId>.json` 与 audit，
@@ -20,7 +20,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { parseMailboxQueuedReceipt, dispatchMailboxNotification } from "pi-notify-core";
+import { dispatchCompletionNotification } from "pi-notify-core";
 import { readJson, writeJsonAtomic } from "pi-plugin-kit";
 import { pidAlive, readProcStart } from "pi-presence-contract";
 
@@ -284,34 +284,8 @@ export function pollCompletion(record, deps = {}) {
 	return { patch, completion: null, expired: false };
 }
 
-/** 解析 `mailbox-send --queue-if-offline` 的 stdout 回执（委托 `pi-notify-core`，字段名保持兼容）。 */
-export function parseQueuedReceipt(stdout) {
-	return parseMailboxQueuedReceipt(stdout);
-}
-
-/** 结束原因的人类可读标签（与协议词一致，便于脚本对账）。 */
-export function formatCompletionText(record, completion, extra = {}) {
-	const goal = typeof record.goal === "string" && record.goal ? record.goal : "(none)";
-	const cwd = typeof record.cwd === "string" ? record.cwd : "";
-	const elapsedSec = Math.max(0, Math.round((Number(completion.endedAt) - Number(completion.startedAt)) / 1000));
-	const sessionFile = completion.sessionFile ?? record.sessionFile;
-	const lines = [
-		`【pi:peer-agent:done】 peer session finished: ${record.sessionId}`,
-		`goal: ${goal}`,
-		`session: ${record.sessionId}`,
-		`cwd: ${cwd}`,
-		`elapsed: ${elapsedSec}s`,
-		`ended: ${extra.endReason ?? completion.endReason}`,
-		`lastReport: last_report(session="${record.sessionId}")`,
-	];
-	if (sessionFile) lines.push(`sessionFile: ${sessionFile}`);
-	return lines.join("\n");
-}
-
 /**
- * 经 `pi-notify-core#dispatchMailboxNotification` 统一投递一条完成通知（不自己写 mailbox 根、不自己拼参数）。
- * session 目标带 `--queue-if-offline` 与 `--pin`/`--follow-up`；失败返回结构化原因，不抛。
- *
+ * 独立 peer 的 done 表示观察到收尾，不代替任务板验收。
  * @param {Record<string, any>} record
  * @param {{endReason:string, startedAt:number, endedAt:number, sessionFile?:string}} completion
  * @param {{env?:Record<string,string|undefined>, bin?:string, timeoutMs?:number, runFn?:Function}} [opts]
@@ -322,23 +296,12 @@ export function sendCompletionNotification(record, completion, opts = {}) {
 	const timeoutRaw = Number(opts.timeoutMs ?? env.PI_SESSION_SPAWN_MAILBOX_TIMEOUT_MS);
 	const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 20_000;
 	const id = completionDeliveryId(record.sessionId, record.targetSession);
-	const text = formatCompletionText(record, completion);
-	const result = dispatchMailboxNotification(
-		{
-			id,
-			source: "pi-peer-agent",
-			kind: "done",
-			from: "pi-peer-agent",
-			text,
-			target: { sessionId: String(record.targetSession) },
-			deliverAs: "followUp",
-			// 机器通知点名投给 targetSession：watcher 是派发会话 pi 进程的 detached 子进程，
-			// mailbox-send 的 owningPiPid() 会把派发会话当成「本会话」而误触防自投闸（exit 3，
-			// 且该分支不走 --queue-if-offline，通知直接丢）。这里显式声明这不是人工自投。
-			policy: { queueIfOffline: true, pin: true, includeSelf: true },
-		},
-		{ env, bin, timeoutMs, ...(typeof opts.runFn === "function" ? { runFn: opts.runFn } : {}) },
-	);
+	const result = dispatchCompletionNotification({
+		id, source: "pi-peer-agent", target: { sessionId: record.targetSession },
+		goal: record.goal, sessionId: record.sessionId,
+		status: completion.endReason === "error" ? "failed" : "done",
+	}, { env, bin, timeoutMs, runFn: opts.runFn });
+	const text = result.text;
 	if (result.ok) {
 		return {
 			ok: true,
@@ -564,7 +527,14 @@ export function scheduleCompletionWatch(input) {
 			? input.spawnWatcher
 			: (script, args, options) => spawn(process.execPath, [script, ...args], options);
 	try {
-		const child = launcher(watchScript, [file], { env, detached: true, stdio: "ignore" });
+		// A detached watcher is not the Hub-managed session. Its lifetime can exceed
+		// the dispatcher's; do not give it the dispatcher's process-scoped identity.
+		const watcherEnv = { ...env };
+		if (watcherEnv.PI_HUB === "1") {
+			delete watcherEnv.PI_HUB;
+			delete watcherEnv.PI_HUB_TOKEN;
+		}
+		const child = launcher(watchScript, [file], { env: watcherEnv, detached: true, stdio: "ignore" });
 		child?.unref?.();
 	} catch (error) {
 		appendAudit(

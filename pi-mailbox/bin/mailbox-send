@@ -87,6 +87,7 @@ import { writeWaitingForSession } from "pi-auto-core/contract";
 
 import { atomicWriteJson, expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, pendingDir, presenceDir, writeMessage } from "../src/contract.mjs";
 import { warnDeprecated } from "../src/deprecations.mjs";
+import { logLine } from "../src/log.mjs";
 
 const EXIT = { ok: 0, usage: 2, precondition: 3, environment: 4 };
 const DEFAULT_STALE_SECONDS = 90;
@@ -131,7 +132,8 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
               配 -C <dir>，或用身份选择器命中唯一在线会话取其 cwd；不与 --spawn-if-missing/--attach/--all 同给）
       --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
       --queue-if-offline（只配 --session-id：目标离线时落 <root>/pending/<sessionId>/<id>.json，stdout 打 queued 回执；
-                         同时写 by-session waiting 条目 source=mailbox ref=<id> deadline=queuedAt+7d）
+                         同时写 by-session waiting 条目 source=mailbox ref=<id> deadline=queuedAt+7d；
+                         PI_MAILBOX_RESUME_IF_OFFLINE=1 时尝试经本机 Hub 恢复原会话，不另投正文）
 退出码：0 成功 / 2 用法（含两个身份选择器同时给、--to 的值里没有非空标签）/ 3 前置不满足（没有匹配的在线会话·身份选择器命中 0
         或 >1·范围命中多个会话而没显式 --all·只命中本会话自己）/ 4 环境不可用（写不进去）`;
 
@@ -399,6 +401,10 @@ function parse(argv) {
 	}
 	if (opts.queueIfOffline && opts.sessionId == null) {
 		opts.error = "mailbox-send: --queue-if-offline 只配 --session-id（离线队列按 sessionId 精确寻址，不能猜）";
+		return opts;
+	}
+	if (opts.queueIfOffline && (/[\\/\p{Cc}]/u.test(opts.sessionId) || [".", ".."].includes(opts.sessionId))) {
+		opts.error = "mailbox-send: 离线队列需要安全的单个会话 id";
 		return opts;
 	}
 	return opts;
@@ -705,8 +711,12 @@ function wakeViaPeer(o, text, cwd) {
 }
 
 /** 离线排队：`pending/<sessionId>/<id>.json`（原子写）+ 一条 by-session waiting；stdout 打 `queued ...` 回执。 */
-function queueOffline(o, text) {
+async function queueOffline(o, text, { resume = false } = {}) {
 	const sessionId = String(o.sessionId);
+	if (o.dry) {
+		console.log(`[dry-run] would queue for session=${sessionId}`);
+		return EXIT.ok;
+	}
 	const now = Date.now();
 	const id = o.id || `q-${now}-${Math.random().toString(36).slice(2, 8)}`;
 	const safeName = id.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 120) || `q-${now}`;
@@ -719,6 +729,7 @@ function queueOffline(o, text) {
 		id,
 		...(o.deliver ? { deliverAs: o.deliver } : {}),
 		...(o.pin ? { toSessionId: sessionId } : {}),
+		...(o.expiresAt ? { expiresAt: o.expiresAt } : {}),
 		...(Array.isArray(o.attachments) && o.attachments.length ? { attachments: o.attachments } : {}),
 	};
 	try {
@@ -737,6 +748,17 @@ function queueOffline(o, text) {
 		deadline: new Date(now + PENDING_WAITING_TTL_MS).toISOString(),
 	});
 	if (!waitingOk) console.error(`mailbox-send: waiting 条目写入失败（session=${sessionId} id=${id}）；pending 件已落盘`);
+	// Only a genuine offline miss can request resume. A self-filtered or scoped
+	// miss is not evidence that the named session is offline.
+	if (resume && process.env.PI_MAILBOX_RESUME_IF_OFFLINE === "1" && !o.dir && !o.allExplicit && o.pin &&
+		(!o.expiresAt || Date.parse(o.expiresAt) > now) && fs.existsSync(file)) {
+		let result = "unavailable";
+		try {
+			const { resumeRecipient } = await import("../src/resume.mjs");
+			result = await resumeRecipient(sessionId);
+		} catch { /* optional wake must not invalidate a durable receipt */ }
+		logLine("resume", { sessionId, id, result });
+	}
 	console.log(`queued id=${id} session=${sessionId} file=${file}`);
 	return EXIT.ok;
 }
@@ -826,7 +848,7 @@ function main(argv) {
 	 * 把当前名册里所有可用 labels 打出来，调用方一眼能看出是标签没设还是打错了。
 	 */
 	if (identity && !eligible.length) {
-		if (opts.queueIfOffline && opts.sessionId != null) return queueOffline(opts, text);
+		if (opts.queueIfOffline && opts.sessionId != null) return queueOffline(opts, text, { resume: true });
 		console.error("mailbox-send: 身份选择器没有命中任何在线会话 ⇒ 一条不投（不猜）。");
 		const available = [...new Set(entries.flatMap((e) => entryLabels(e)))].sort();
 		console.error(
@@ -882,4 +904,4 @@ function main(argv) {
 	return ok > 0 ? EXIT.ok : EXIT.environment;
 }
 
-process.exit(main(process.argv.slice(2)));
+process.exitCode = await main(process.argv.slice(2));

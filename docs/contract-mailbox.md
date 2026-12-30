@@ -135,7 +135,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 读方语义（`planDelivery()` + `drainInbox()`）：
 
-1. **全额投递**：非 `from === "pi-auto"` 的来源（微信、session-lock、外部脚本）一律原样逐条投递。
+1. **全额投递**：普通件逐条投递。例外：同轮相邻、无附件且 `deliverAs` 解析结果相同的完成回调按行合并注入（`from: "pi-peer-agent"` + `peer-agent:done:` ID，或 `from: "taskboard"` + 带 attempt、终态/blocked、version 的任务通知 ID）。原件各自过收件、有效期和幂等检查，成功逐 ID 记账；不与复用 kickoff 合并。
 2. **合并**：同一批到达（同一轮扫描）的多条 `pi-auto` 消息合成一条投递，只起一轮。
 3. **去重**：`from === "pi-auto"` 且 `dedupeKey` 相同的多条，只留最新（先比 `ts`，`ts` 相同比文件名）。
 4. **过期**：`expiresAt` 已过 ⇒ 扣下留证。
@@ -204,7 +204,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 10. **收件实例校验（`to*`，2026-12-11 新增；兼容变更但版本升到 2，见 §7）**：认领（`rename` 成
     `.delivering`）解析成功之后、`isExpired()` **之前**判「这条件是不是给本实例的」——
-    不是给我的件，谈过期没有意义（旧实例的件可能永不过期，`mailbox-send` 从不写 `expiresAt`）。
+    不是给我的件，谈过期没有意义（未指定 `--expires-at` 的旧实例件可能永不过期）。
     判序固定 `toPid` → `toSessionId` → `toLabel`（第一个不匹配即返回）：
     - `toPid` 有值且 ≠ 本进程 pid ⇒ `wrong-pid`（典型：手动把件塞进了别的 pid 的收件箱）；
     - `toSessionId` 有值且本进程名册有 `sessionId` 且不等 ⇒ `wrong-instance`（典型：`/new` / `fork` 换了实例）；
@@ -216,13 +216,13 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
     运行期 kill switch：`PI_MAILBOX_INSTANCE_GUARD=0` 关掉整层校验（退化为旧口径，不用退版本）。
     判据只依赖**实例身份**，与 `replacedAt` / `ts` 无关（那是语义 7 的交接件口径，只管 `pi-auto` 的 handoff）。
     为什么：信箱按 `<root>/inbox/<pid>/` 分箱，`/new` 是**同 pid 换实例** —— 只按 pid 分箱时上一实例的件会投给新实例；
-    `expiresAt` 是唯一原有的闸，而 `mailbox-send` 从不写它。
+    原有的 `expiresAt` 闸只对显式设置了过期时间的件生效。
 
 ## 2b. `<root>/pending/<sessionId>/<id>.json` —— 离线队列（C2，opt-in）
 
 `mailbox-send --queue-if-offline`（**只配 `--session-id`**）在目标不在线时把这件写入
 `<root>/pending/<sessionId>/<id>.json`（原子写，stdout 打 `queued id=… session=… file=…` 回执，exit 0）。
-消息字段与 inbox 同形（`text`/`from`/`ts`/`id`/`deliverAs`/`attachments`，默认 `--pin` 写 `toSessionId`，不写 `toPid`）。
+消息字段与 inbox 同形（`text`/`from`/`ts`/`id`/`deliverAs`/`expiresAt`/`attachments`，默认 `--pin` 写 `toSessionId`，不写 `toPid`）。
 读方在 `session_start` 与每次 tick（`drain()` 同入口）把 `pending/<本 sessionId>/` 的文件原子认领到
 `inbox/<pid>/` 后按普通件投递；按 message `id` + sessionId 去重（已投 id 台账命中即扣下不投）；
 读方 GC 删除超过 **7 天**的 pending 文件与空目录（`collectPendingGarbage()`）。默认行为不变（不加该选项仍是 exit 3）。
@@ -241,10 +241,10 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 | # | 写方 | 写什么 | 目录来源 |
 |---|---|---|---|
-| 1 | `pi-mailbox/bin/mailbox-send`（Node） | `<root>/inbox/<pid>/*.json`：`text` / `from` / `ts`（+ 可选 `deliverAs` / `attachments`，附件只写路径；默认 `--pin` 另写 `toPid` / `toSessionId` / `toLabel`，`--no-pin` 不写） | `mailboxRoot()` |
+| 1 | `pi-mailbox/bin/mailbox-send`（Node） | `<root>/inbox/<pid>/*.json` 或 §2b 离线件：`text` / `from` / `ts`（+ 可选 `id` / `deliverAs` / `expiresAt` / `attachments`，附件只写路径；默认 `--pin` 另写 `toPid` / `toSessionId` / `toLabel`，`--no-pin` 不写） | `mailboxRoot()` |
 | 2 | 外部脚本（托管会话的启动器、watchdog、手工 nudge） | `<root>/inbox/<pid>/*.json` 或读 `<root>/presence/` | 自行按 §0 解析 |
 
-唯一写 presence 的是 `pi-session-registry`（writer 扩展经 `pi-presence-contract` 的 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方只写 inbox（+ 读 presence）。
+唯一写 presence 的是 `pi-session-registry`（writer 扩展经 `pi-presence-contract` 的 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方按上表投件，不写 presence。
 
 ## 5. 未知字段与版本策略
 
@@ -265,11 +265,12 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 ## 6. 日志字段（`<root>/logs/*.log`）
 
-一行一个 JSON（`pi-mailbox/src/log.mjs:logLine()`，自动带 `ts` / `pid`）。**只在读方写，写方不需要写日志**；
+一行一个 JSON（`pi-mailbox/src/log.mjs:logLine()`，自动带 `ts` / `pid`）。除 `resume.log` 由发送方记录外，其余由读方写；
 调查/复盘时这些字段是唯一的现场，字段名一旦改就按改名处理（先改本表再改代码）。
 
 | 日志 | 触发 | 字段 |
 |---|---|---|
+| `resume.log` | 离线件尝试恢复原会话 | `sessionId` / `id` / `result`（不记正文） |
 | `delivered.log` | 注入成功一条（含合并批） | `from` / `deliverAs` / `chars` / `items`（本条消费了几件）/ `attachments` / `text`（前 200 字符）/ **`file`** / **`claimedPid`** / **`sha12`** |
 | `dropped.log` | 扣下一件 | `file` / `reason` / `attachments`；`reason` 取值见下 |
 | `expired.log` | `expiresAt` 已过 | `from` / `expiresAt` / `text` |
@@ -385,6 +386,16 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 | 用法门 | 与 `--spawn-if-missing` / `--all` / `--attach` 互斥（exit 2）；缺 cwd 来源 exit 2；`--dry-run` 不调 CLI |
 
 协议面不变：不写 inbox、不改 presence、`contractVersion` 仍是 2。
+
+### 8.2 精确会话离线恢复（`PI_MAILBOX_RESUME_IF_OFFLINE=1`）
+
+只用于 §2b 的 `--session-id <id> --queue-if-offline`，默认钉住实例。在线仍投 inbox；离线先落 pending 并登记 waiting。
+仅在名册确实未命中、未限定目录、非广播、未过期、件仍在且未关闭 pin 时，尝试一次本机 Hub `POST /v1/sessions {id, cwd}`（5 秒超时）。
+会话文件必须唯一、未压缩、头中 ID 精确相符，原 cwd 存在。不给前缀、标签或不明身份猜目标。`--dry-run` 不排队也不恢复。
+
+Hub 端点和授权由 `pi-hub-client` 解析；不跟随重定向、不在鉴权失败后改用另一身份。恢复不发 prompt，正文只由原会话启用的收件插件按 §2b 认领。
+`logs/resume.log` 只记 ID 和结果等元数据。无法恢复不撤件、不改变 `queued` 回执；该回执非已读确认。
+此行为不同于 §8.1 的 `--wake`，不经新 peer 兜底。peer 与任务板的完成回调默认开启，可在发送端设 `0` 关闭；普通发送默认关闭。
 
 ## 9. 弃用与移除时间表（Deprecations）
 

@@ -432,6 +432,15 @@ function deliverClaimed(
 	}
 }
 
+// 收件时才合并相邻的完成回调，不能跨过用户消息，也不能合并复用 kickoff 或附件。
+// 每件仍先单独过有效期、实例和 id 去重检查，成功后按原 id 逐件记账。
+function isCompletion(message: InboxMessage): boolean {
+	const id = messageIdOf(message);
+	if (message.attachments?.length || !id) return false;
+	return (message.from === "pi-peer-agent" && id.startsWith("peer-agent:done:")) ||
+		(message.from === "taskboard" && /^taskboard:[^:]+:\d+:(done|failed|blocked|cancelled):v\d+$/.test(id));
+}
+
 /** 按 `planDelivery()` 的结果投递 / 扣件 / 处理同批重复 / 放回本轮没投出去的认领件。 */
 function deliverPlan(ctx: DeliverContext, plan: DeliveryPlan): number {
 	const { deps, inboxDir, claimedByFile, heldDuplicates } = ctx;
@@ -441,13 +450,24 @@ function deliverPlan(ctx: DeliverContext, plan: DeliveryPlan): number {
 		dropClaimed(inboxDir, claimed, it.file);
 		logLine("dropped", { pid: process.pid, file: it.file, reason: it.reason, attachments: it.attachments });
 	}
-	for (const it of plan.singles) {
-		// 来源标签（`pi-plugin-kit` 的 notify tag）：信箱里的件都是「别的进程/插件替人递的话」，
-		// 必须和用户自己敲的话机械可分。发送方自己已经打了标签（pi-auto 的唤醒文案）就原样保留。
+	for (let i = 0; i < plan.singles.length; i++) {
+		const it = plan.singles[i];
 		const raw = String(it.message.text ?? "").trim();
-		const text = raw ? tagMessage(raw, "mailbox") : raw;
+		const lines = [raw ? tagMessage(raw, "mailbox") : raw];
+		const files = [it.file];
+		const deliverAs = resolveDeliverAs(it.message);
+		if (isCompletion(it.message)) {
+			while (i + 1 < plan.singles.length) {
+				const next = plan.singles[i + 1];
+				if (!isCompletion(next.message) || resolveDeliverAs(next.message) !== deliverAs) break;
+				lines.push(tagMessage(String(next.message.text ?? "").trim(), "mailbox"));
+				files.push(next.file);
+				i++;
+			}
+		}
 		const attachments = Array.isArray(it.message.attachments) ? it.message.attachments : [];
-		if (!deliverClaimed(ctx, text, attachments, it.message.from ?? "", [it.file], resolveDeliverAs(it.message))) break;
+		const from = files.length > 1 ? "completion" : it.message.from ?? "";
+		if (!deliverClaimed(ctx, lines.join("\n"), attachments, from, files, deliverAs)) break;
 	}
 	if (plan.merged) {
 		// 合并批的时机由 planDelivery() 按保守口径算好（批里有一条 followUp ⇒ 整批 followUp，全 steer 才 steer）：
