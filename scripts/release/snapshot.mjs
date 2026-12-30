@@ -310,9 +310,10 @@ function git(rootAbs, args, { encoding = "utf8" } = {}) {
 
 function exportCommit(rootAbs, commit, destDir) {
 	fs.mkdirSync(destDir, { recursive: true });
-	const archive = git(rootAbs, ["archive", "--format=tar", commit], { encoding: null });
+	// 仅在私有临时目录按 Git 可执行位恢复 0644/0755；不依赖用户配置或改进程 umask。
+	const archive = git(rootAbs, ["-c", "tar.umask=0022", "archive", "--format=tar", commit], { encoding: null });
 	try {
-		execFileSync("tar", ["-xf", "-", "-C", destDir], {
+		execFileSync("tar", ["-xpf", "-", "-C", destDir], {
 			input: archive,
 			stdio: ["pipe", "ignore", "pipe"],
 			maxBuffer: 256 * 1024 * 1024,

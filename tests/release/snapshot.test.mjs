@@ -267,6 +267,30 @@ test("干净提交真实打包：同提交重复构建 SRI 一致、只读 manif
 	expectSnapshotError(() => verifySnapshot(third.snapshotDir), "SYMLINK_ESCAPE");
 });
 
+test("固定提交保留 Git 可执行位，不受调用者 umask 和 tar.umask 影响", async (t) => {
+	const base = makeTemp(t, "pi-release-snapshot-permissions-");
+	const { repo } = makeRepo(t, base);
+	const script = "packages/leaf-a/index.mjs";
+	fs.chmodSync(path.join(repo, script), 0o755);
+	commitFixture(repo, "executable entry", script);
+	const cache = path.join(base, "cache");
+	const original = process.umask(0o022);
+	try {
+		const first = await buildSnapshot({ root: repo, snapshotRoot: cache });
+		runGit(repo, ["config", "tar.umask", "0077"]);
+		process.umask(0o077);
+		const second = await buildSnapshot({ root: repo, snapshotRoot: cache });
+		assert.equal(process.umask(), 0o077);
+		assert.equal(second.snapshotId, first.snapshotId);
+		const leaf = second.manifest.packages["@acme/leaf-a"];
+		const listing = execFileSync("tar", ["-tvzf", path.join(second.snapshotDir, leaf.artifact)], { encoding: "utf8" });
+		assert.match(listing, /^-rwxr-xr-x .* package\/index\.mjs$/m);
+		assert.match(listing, /^-rw-r--r-- .* package\/package\.json$/m);
+	} finally {
+		process.umask(original);
+	}
+});
+
 test("同版本改内容快照可区分；dirty 试验与正式隔离", async (t) => {
 	const base = makeTemp(t, "pi-release-snapshot-diff-");
 	const { repo } = makeRepo(t, base);
