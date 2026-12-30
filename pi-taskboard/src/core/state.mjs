@@ -588,15 +588,22 @@ export function nextMarkerFor(cwd, env) {
 		for (const name of files) {
 			try {
 				const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
-				if (rec && typeof rec === "object" && path.resolve(String(rec.cwd ?? "")) === path.resolve(cwd)) {
-					return {
-						next: String(rec.next ?? ""),
-						todo: String(rec.todo ?? ""),
-						human: String(rec.human ?? ""),
-						at: String(rec.at ?? ""),
-						sessionId: String(rec.sessionId ?? ""),
-					};
+				if (typeof rec?.cwd !== "string" || !rec.cwd.trim() || path.resolve(rec.cwd) !== path.resolve(cwd)) continue;
+				const marker = {
+					next: String(rec.next ?? ""),
+					todo: String(rec.todo ?? ""),
+					human: String(rec.human ?? ""),
+					at: String(rec.at ?? ""),
+					sessionId: String(rec.sessionId ?? ""),
+				};
+				if (typeof rec.taskId === "string" && rec.taskId.trim()) marker.taskId = rec.taskId.trim();
+				if (Number.isFinite(rec.attempt)) marker.attempt = rec.attempt;
+				if (typeof rec.stage === "string" && rec.stage.trim()) marker.stage = rec.stage.trim();
+				if (Array.isArray(rec.checkpoints)) {
+					// 逐项复用写口白名单：坏项不吞掉其余证据，未传数组也不补空数组。
+					marker.checkpoints = rec.checkpoints.flatMap((item) => parseCheckpointsInput([item]).checkpoints ?? []);
 				}
+				return marker;
 			} catch {
 				/* 坏 marker 跳过 */
 			}
