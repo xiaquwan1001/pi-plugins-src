@@ -12,7 +12,7 @@ idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `a
 启动器单独安装；只安装插件不会启用服务或改变手开会话的默认值。
 **拉起之后的那一句由 [`pi-auto-boot`](../pi-auto-boot/) 的实现提供（薄入口 `extensions/pi-auto-boot.ts` 已并入本包，用户只需配置 `pi-auto-unattended`）**（开机简报）：启动方拉起时给子进程
 `PI_BOOT=1`（兼容 `PI_HUB_BOOT=1`），由它在**本进程第一次** `session_start` 把项目里的 `.pi/boot/INBOX.md` 与
-`.pi/boot/pointers` 拼成一条首轮消息投进本会话（只投一次）。本包只保留开机会话的干完播报（`boot-done`）等会话内编排。
+`.pi/boot/pointers` 拼成一条首轮消息投进本会话（只投一次）。显式收工时，本包把会话信息和可选摘要交给 [`pi-auto-boot/boot-done`](../pi-auto-boot/src/boot-done.ts) 播报。
 
 跨进程投递（外部脚本 / 微信网关 / 只读跟随）仍然是 [`pi-mailbox`](../../pi-mailbox/) 的职责；
 pi-auto 2.0 起**不再是信箱写方**，两包互不依赖（不装 pi-mailbox 也能正常被自己的计时器叫醒）。
@@ -78,18 +78,13 @@ src/
 | `auto_bg run\|list\|tail\|cancel`（**已拆到 `pi-auto-bg`**） | 后台命令（跑批/编译/长测试）：进程真的结束（rc 落盘）时带 rc 与日志路径指针叫醒**排它的会话**（`auto_bg({shared:true})` 才跨会话）。别的会话的命令照样轮询/超时保底，但终态只写 `settledAt` 结单留档（审计 `bg-done-foreign` / `bg-lost foreign:true`），不叫醒本会话。**超时保底**：每条命令有超时线（默认 6 h，`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），到点仍未落 rc ⇒ SIGTERM 进程组（10 s 后仍在再 SIGKILL）+ 按「超时结单」叫醒并落 `bg-timeout`（写漏 `timeout -k` 的命令不会把会话永久挂住）；`list`/`tail` 的读数里带剩余时间。会话重开时自清孤儿条目（进程已死 / `pid ≤ 1`，每条落 `bg-lost` 并在本会话叫醒一次），死会话的 `bg/<pid>.json` 索引也回收（`bg-index-pruned`，不再钉住目录），`bg/<id>/` 目录留 1 天再清 |
 | 夜间提醒（默认关） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；显式 `PI_AUTO_NIGHT_REMIND=HH:MM` 才开（如 `23:30`），未设/`off`/空 = 关 |
 | 通用交接线（默认三档 35% / 45% / 60%，提醒模式默认 off） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=off\|remind\|manual\|auto`，默认 `off` 不提醒；显式 `remind` 时开关开着的会话递 wake、开关关着只上 UI，`manual` 连 off 会话也递进 agent）；**每个阈值只触发一次**（已发阈值集合持久化在 `AutoState.handoffFired`，同一会话内掉回低点再升也不重复发；文案体现当前阈值百分比；`PI_AUTO_HANDOFF_AT` 设置时兼容为自定义单阈值；未超阈值/启动时不预注入）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / print / rpc 且 hub provider 不可达）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒（hub 代管会话的通用 sessions API 可达时 `session_handoff` 可用；旧 hub 才回退 legacy `/v1/handoff`） |
-| 干完播报（开机会话） | 开机会话 `auto_switch off`（含 `off` 带 `next`）时，spawn `wechat-gateway send boot-<目录名> "<摘要>" --priority=now` 往微信发一条 `【完成】<目录> · <HH:MM> · 用时 <Nm>` + `note:`/`next:`/`session <前 8 位>`（≤5 行/≤400 字符），让人看得见「这轮拉起的会话干完了」。同一会话只发一条（`<state>/boot-done/<sessionId>.json` 排他创建）；网关不可用/超时/失败只落审计（`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed`）+ 不改 `off` 语义；免打扰时段归网关自己排队 |
+| 干完播报（开机会话） | 工具 `auto_switch off`（含 `next`）和命令 `/auto off` 都会通知 Boot；同一会话成功播报一次，不等待发送完成。 |
 
-## 干完播报（`units/session/boot-done.ts`）的边界
+## 开机会话的收工播报
 
-- **触发点只有 `off`**：`off` 是本机唯一「人/agent 已决定收工」的信号，且能拿到 `note`/`next` 当摘要；
-  `session_end` 在 `/reload`、`/new`、被 reap、被 kill 时同样会响（被杀的会话没有可播报的结论），按它发会把
-  「换扩展实例」也当收工。`settle` 的「末轮结束」同理（一次会话有很多轮）。
-- **只对 `PI_BOOT=1` 或 `PI_HUB_BOOT=1` 生效**：子代理（入口早退）、人手开的交互会话一律不发。
-- **发送口是 CLI，不是库**：`wechat-gateway send`（`PI_AUTO_WECHAT_CLI` 可覆盖；否则 PATH → `~/.local/bin`），
-  不 import 网关内部模块、不加依赖；spawn 是 detached + unref（会话退出不等它），硬超时 15 s。
-- **审计**：成功 `kind=boot-done-broadcast`（带 slug/chars/text/marker）；跳过 `kind=boot-done-broadcast skip`
-  `reason=not-boot|no-gateway|already-sent|send-failed|claim-failed`。发失败会**释放认领**，后来的 `off` 可重试。
+- **只认显式收工**。内部关闭开关、结算、退出、换会话和重载都不代表工作完成，不触发播报。工具的 `note` 和 `next` 可作摘要，命令不带摘要。
+- [Boot](../pi-auto-boot/README.md) 检查 `PI_BOOT=1` 或兼容的 `PI_HUB_BOOT=1`、按会话排他认领并异步调用微信网关。缺少 CLI、超时或发送失败会释放认领；后续显式 `off` 可重试，不改变开关结果。
+- **审计**：成功为 `kind=boot-done-broadcast`；跳过为 `kind=boot-done-broadcast skip`，原因见[排障](#排障失败看哪里)。
 
 ## 开机简报（boot-brief）已拆出
 
@@ -302,15 +297,15 @@ pi install npm:pi-auto-unattended
 
 - **审计流水是唯一账本**：状态根 = `PI_AUTO_AGENT_STATE`（默认 `<agentDir>/state/auto`），
   `audit.log` 一行一条 JSON（超 2 MiB 轮转成带 pid 的唯一名，**所有会话共用**），同根下还有
-  `session-<pid>.json`、`timers/`、`bg/`、`next/<cwd 短哈希>.json`、`boot-done/<sessionId>.json`、
+  `session-<pid>.json`、`timers/`、`bg/`、`next/<cwd 短哈希>.json`、`boot-done/<扁平 sessionId>-<sha8>.json`、
   `takeover/trigger`（handoff-watch 事件触发文件，`session_shutdown` 时 touch）。
 - **当前读数**：`/auto status`（或 `auto_switch({action:"status"})`）；计时器看 `auto_timer list`
   （会单独列一行「另休眠 N 条」），后台命令看 `auto_bg list`（带剩余时间）/ `auto_bg tail`。
 - **交接线到了但没动静**：看 `PI_AUTO_HANDOFF`（默认 `off` 不提醒；显式 `remind` 时开关关着的会话只 `ui.notify`，agent 看不到）；
   交接实现不可用/未派发时审计落 `handoff-skip`；provider 版本对不上报 `version-mismatch:<got>:<want>`
   （不再降级成「没装」）。`auto_switch({action:"handoff"})` 落 `handoff-deprecated-alias`。
-- **干完播报没发出去**：`boot-done-broadcast skip reason=not-boot|no-gateway|already-sent|send-failed`
-  （`not-boot` = 未开启 `PI_BOOT` / `PI_HUB_BOOT`，`already-sent` = 本会话已发过一条）。
+- **干完播报没发出去**：看 `boot-done-broadcast skip` 的 `reason`：`not-boot` 未启用开机标志，`already-sent` 已认领，
+  `claim-failed` 认领失败，`no-gateway` 找不到网关 CLI，`send-failed` 发送失败或超时。
 - **后台命令被结单**：`bg-timeout`（超时保底默认 6 h，`PI_AUTO_BG_TIMEOUT_MS` 或单条 `timeout` 覆盖，**关不掉**）；
   会话重开自清孤儿条目落 `bg-lost`，回收旧索引落 `bg-index-pruned`；别的会话的命令不给本会话叫醒，
   终态落 `bg-done-foreign` / `bg-lost foreign:true`。
