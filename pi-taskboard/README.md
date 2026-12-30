@@ -8,10 +8,26 @@
 
 ## 只读契约出口 `pi-taskboard/contract`
 
-纯 Node（零宿主 import）：`readTaskboardClaim({ sessionId, pid, procStart }, { env })` /
-`listTaskboardClaims(...)` 只读打开 `<stateRoot>/board.db`，返回会话当前持有（doing/reserved 租约与 doing 成员槽）的
-未终态任务；sessionId 优先、未命中才按 pid+procStart 兜底；缺库/坏数据 fail-open `null`/`[]`。供
-`pi-mailbox/tasks` 展示与 `--avoid-claimed` 路由使用。契约版本 `TASKBOARD_CONTRACT_API_VERSION = 1`。
+纯 Node（零宿主 import）：`inspectTaskboardClaims({ sessionId, pid, procStart }, { env, file, now, includeInactive })` 返回快照
+`{ apiVersion, observedAt, available, status, reason, schemaVersion, supportedSchemaVersion, claims }`；
+`listTaskboardClaims(...)` 返回 `claims`（默认只含有效项），`readTaskboardClaim(...)` 返回第一条或 `null`。只读打开
+`<stateRoot>/board.db`（不建库、不建表、不写库、不触发 reap/续租），来源 `leases` 的 doing/reserved 租约与
+`task_members` 的 doing 成员槽。
+
+- **有效性口径**：统一按 `opts.now`（缺省当前时间）判断，与任务板源侧 claim/reap 一致：任务必须存在、未归档、非终态；
+  租约要求任务处于 `doing`/`reserved`，成员槽要求槽自身 `state='doing'`；源 `expires_at <= now` 视为到期。
+- **返回字段**：默认只返回当前有效项；每项带 `observedAt`、`expiresAt`（租约/成员槽源到期时间）、`taskExpiresAt`、
+  `ttlSec`、`valid`、`status`、`reason`、`matchedBy`（`sessionId`/`pid`）。诊断可显式传 `includeInactive: true` 获取
+  非有效项及原因（`expired`/`released`/`terminal`/`archived`/`deleted`/`unconfirmed`/`pid-reuse`），不会混入默认认领。
+- **匹配口径**：给了 `sessionId` 时只按 `session_id` 精确匹配，未命中不回落 PID（不跨会话认领）；仅在未给 `sessionId`
+  时才允许按 `pid` 兜底，且两侧 `procStart` 都存在并相符才命中；缺失或 procStart 不符明确标为 `unconfirmed`/
+  `pid-reuse`（默认不返回），不猜。`procStart` 相符的 PID 回退可命中数据库里带另一会话的历史租约行。
+- **schema**：按源 DB `PRAGMA user_version` 识别，已知版本（含旧 v9 库）只读正常读取，不迁移不写库；未知更高版本返回
+  `available:false, status:"unavailable", reason:"unsupported-schema"`，不建表不写库；缺库/坏数据对 list/read 仍
+  fail-open 为 `null`/`[]`。
+- **版本与消费方**：`TASKBOARD_CONTRACT_API_VERSION = 2`（新增有效性/观测/匹配字段、`includeInactive` 与
+  `inspectTaskboardClaims`，并收严 PID 回退需 `procStart`；现有字段名保留，不为旧导出形状保留兼容分支）。供
+  `pi-mailbox/tasks` 展示与 `--avoid-claimed` 路由使用。
 
 ## 入口
 

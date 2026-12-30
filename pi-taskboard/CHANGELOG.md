@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 0.13.0 — 2026-12-30（`pi-taskboard/contract` 认领有效性）
+
+- 只读契约按 `opts.now` 判断认领有效性，与源侧 claim/reap 同口径：终态/归档/已释放/删除任务、非 doing 成员槽、
+  缺失/到期租约（`expires_at <= now`）默认不再返回；读取仍不写库、不建表、不触发回收或续租。
+- 返回项新增 `observedAt`、`expiresAt`/`taskExpiresAt`/`ttlSec`、`valid`/`status`/`reason`、`matchedBy`；新增
+  `inspectTaskboardClaims` 返回可用性/schema 快照，`includeInactive: true` 可显式诊断非有效项及原因。
+- 收严匹配：给定 `sessionId` 未命中时不再回落 PID 跨会话命中；仅未提供 `sessionId` 时允许 PID 回退且要求两侧
+  `procStart` 相符，缺失/不符明确标为 `unconfirmed`/`pid-reuse`，不猜。
+- 读取 `PRAGMA user_version` 识别 schema：已知版本（含旧 v9）正常只读，未知更高版本返回 `unavailable`/
+  `unsupported-schema` 且不写库；契约版本递增为 `TASKBOARD_CONTRACT_API_VERSION = 2`。
+- 新增 `test/contract-liveness.test.mjs`，更新 `test/contract.test.mjs`、README 与类型声明。
+
+
 ## 0.12.0 — 2026-12-30（只读契约出口 `pi-taskboard/contract`；设备预检按目标 serial）
 
 - 设备预检改为按目标 serial 查询，尊重排队状态与设备别名，避免被其他设备的占用误拦。

@@ -51,7 +51,7 @@ function fixture(t) {
 }
 
 test("契约常量与状态根：PI_TASKBOARD_STATE 优先，否则 <agentDir>/state/taskboard", () => {
-	assert.equal(TASKBOARD_CONTRACT_API_VERSION, 1);
+	assert.equal(TASKBOARD_CONTRACT_API_VERSION, 2);
 	assert.equal(taskboardStateRoot({ PI_TASKBOARD_STATE: "/tmp/tb-x" }), "/tmp/tb-x");
 	assert.equal(taskboardStateRoot({ PI_TASKBOARD_STATE: "~/tb-y", HOME: "/home/someone" }), "/home/someone/tb-y");
 	assert.equal(taskboardStateRoot({ PI_CODING_AGENT_DIR: "/tmp/agent" }), "/tmp/agent/state/taskboard");
@@ -62,7 +62,8 @@ test("真实任务板 doing 租约：按 sessionId 读到 taskId/title/state/att
 	const created = run(["create", "契约标题", "--cwd", repo, "--acceptance", "npm test", "--json"]);
 	const taskId = created.task.id;
 	run(["claim", taskId, "--cwd", repo, "--session-id", "sid-contract", "--json"]);
-	const claim = readTaskboardClaim({ sessionId: "sid-contract" }, { env });
+	const optsNow = Date.now();
+	const claim = readTaskboardClaim({ sessionId: "sid-contract" }, { env, now: optsNow });
 	assert.equal(claim.source, "taskboard");
 	assert.equal(claim.taskId, taskId);
 	assert.equal(claim.title, "契约标题");
@@ -70,6 +71,11 @@ test("真实任务板 doing 租约：按 sessionId 读到 taskId/title/state/att
 	assert.equal(claim.attempt, 1);
 	assert.equal(claim.sessionId, "sid-contract");
 	assert.equal(claim.memberId, null);
+	assert.equal(claim.valid, true);
+	assert.equal(claim.status, "active");
+	assert.equal(claim.matchedBy, "sessionId");
+	assert.equal(claim.observedAt, new Date(optsNow).toISOString());
+	assert.ok(claim.expiresAt);
 	assert.equal(readTaskboardClaim({ sessionId: "sid-other" }, { env }), null);
 	assert.equal(taskboardDbFile(env), path.join(taskboardStateRoot(env), "board.db"));
 });
@@ -80,14 +86,17 @@ test("pid 兜底匹配 + procStart 防 pid 复用；sessionId 命中优先于 pi
 	const created = run(["create", "pid 任务", "--cwd", repo, "--acceptance", "ok", "--json"]);
 	const taskId = created.task.id;
 	run(["claim", taskId, "--cwd", repo, "--session-id", "sid-pid", "--pid", String(pid), "--json"]);
-	const byPid = readTaskboardClaim({ pid }, { env });
-	assert.equal(byPid.taskId, taskId);
-	assert.equal(byPid.pid, pid);
+	// 缺少 procStart 判活依据：不猜，默认不按 PID 命中。
+	assert.equal(readTaskboardClaim({ pid }, { env }), null, "缺 procStart 不可确认，不猜 PID 命中");
 	const db = new DatabaseSync(taskboardDbFile(env));
 	db.prepare("UPDATE leases SET proc_start = ? WHERE task_id = ?").run("12345", taskId);
 	db.close();
+	assert.equal(readTaskboardClaim({ pid }, { env }), null, "调用方未给 procStart 时不可确认");
 	assert.equal(readTaskboardClaim({ pid, procStart: "99999" }, { env }), null, "procStart 不符视为 pid 复用，不猜");
-	assert.equal(readTaskboardClaim({ pid, procStart: "12345" }, { env }).taskId, taskId);
+	const byPid = readTaskboardClaim({ pid, procStart: "12345" }, { env });
+	assert.equal(byPid.taskId, taskId);
+	assert.equal(byPid.pid, pid);
+	assert.equal(byPid.matchedBy, "pid");
 	assert.equal(readTaskboardClaim({ sessionId: "sid-pid", pid: 999999 }, { env }).taskId, taskId, "sessionId 精确命中优先");
 	assert.ok(listTaskboardClaims({ sessionId: "sid-pid" }, { env }).length >= 1);
 	assert.ok(root);
