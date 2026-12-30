@@ -28,6 +28,7 @@
   "exports": {
     ".": "./index.mjs",
     "./contract": "./contract.mjs",
+    "./waiting": "./src/waiting-api.mjs",
     "./model-policy": "./src/model-policy.mjs",
     "./next-marker": "./src/next-marker.mjs",
     "./package.json": "./package.json"

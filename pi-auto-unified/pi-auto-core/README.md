@@ -29,12 +29,28 @@ const liveness = describeSession({ pid: process.pid });
 const waker = createWaker((text, { deliverAs }) => {/* 注入本会话 */});
 ```
 
-子路径出口 `pi-auto-core/contract` 是只读判活契约（纯 Node 叶子、零副作用、可被 CJS `require()` 直接加载）：
+判活查询推荐 `pi-auto-core/contract`（纯 Node，加载时不写状态，支持 CJS `require()`）。为兼容旧调用者，该入口也保留等待箱写操作：
 
 ```js
 import { describeSession, sessionParked } from "pi-auto-core/contract";
 const parked = sessionParked({ pid, sessionId, cwd });
 ```
+
+## 等待箱写入口
+
+新写方推荐从 `pi-auto-core/waiting` 导入。按会话写入或撤销会维护离线记录和在线投影；按 pid 操作只处理在线投影。读取条目、清理过期记录也可从同一入口导入。
+
+```js
+import { writeWaitingForSession, removeWaitingForSession } from "pi-auto-core/waiting";
+const entry = { source: "taskboard", ref: taskId };
+writeWaitingForSession(sessionId, entry);
+// 任务结束后只撤销自己的条目。
+removeWaitingForSession(sessionId, entry);
+```
+
+- 另提供 `readWaitingEntriesForSession`、`writeWaitingEntry`、`removeWaitingEntries`、`readWaitingEntries`、`pruneWaiting`。根入口与 `/contract` 保留原导出，三个入口共用实现、文件锁、过期合并规则和等待箱 v3 格式；判活 API 仍为 v4。
+- [Mailbox](../../pi-mailbox/src/delivery/pending.ts) 仍从 `/contract` 读写，[Taskboard](../../pi-taskboard/src/core/tx.mjs) 仍从根入口写入。先发布含 `/waiting` 的 Core，再将各消费者依赖下限提高到该版本、更新锁文件并验证离线队列与混装，之后才替换导入；不要求同步迁移。
+- 暂不新增 `/runtime` 或 `/wake`：Auto、Boot 与 Timer/BG 仍复用同一运行时和共享唤醒槽，尚无需要单独版本边界的消费者。
 
 ## 下一批 marker（独立子路径）
 
