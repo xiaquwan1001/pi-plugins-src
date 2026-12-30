@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 任务板与 peer 一样显式允许点名完成回投，不因调用进程是收件人的子进程而误报离线。
+
 - 新增 `dispatchCompletionNotification`，为独立 peer 和任务板统一单行文案、显式 steer、精确 session 离线排队及恢复策略。
 
 ## 0.1.2 — 2026-12-28（内部依赖改宽松范围）

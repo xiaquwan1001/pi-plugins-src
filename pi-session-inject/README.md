@@ -1,6 +1,6 @@
 # pi-session-inject
 
-**向会话注入消息的唯一服务面（零依赖库）**：把宿主 `sendUserMessage` 的调用收口成一个纯函数库——
+**向会话注入消息的唯一服务面（零依赖库）**：把宿主 `sendUserMessage` 与插件唤醒的调用收口成一个纯函数库——
 选项校验与裁剪、单/双参数调用形状、命令通道模板展开、同步抛错包装、stale ctx 判据。
 
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不写盘、无状态、无定时器。
@@ -45,6 +45,7 @@ await injectCommand(pi, "/handoff-new", { deliverAs: "followUp" });
   - `deliverAs` 给了就必须 ∈ `DELIVER_MODES`，否则抛 `TypeError`（不静默丢）；
   - `expandPromptTemplates` 给了就必须是 boolean，否则抛 `TypeError`；
   - 其余未知键忽略；结果没有任何键 ⇒ 返回 `undefined`，否则返回**新对象**（不持有调用方引用）。
+- `injectPluginWake(target, customType, content, deliverAs = "steer")`：调用 `sendMessage`，可见且 `triggerTurn:true`。空闲主动起一轮，忙时默认进入下一次模型请求；不冒充用户，不回退到 `sendUserMessage`，原样返回宿主结果。
 - `injectUserMessage(target, content, options?)`：
   - `target` 必须有函数 `sendUserMessage`，否则抛 `TypeError`（fail-fast，不静默 no-op）；
   - `content` 原样透传（不改写/拼接/加标签——标签与合批归 `pi-plugin-kit`/调用方编排）；

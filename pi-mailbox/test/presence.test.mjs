@@ -22,6 +22,7 @@ async function boot({ mode, hasUI, throwStale = false, send, seedPresence }) {
 	const pi = {
 		on: (event, cb) => ((handlers[event] = cb), undefined),
 		getSessionName: () => null,
+		sendMessage: (message, options) => pi.sendUserMessage(message.content, options),
 		sendUserMessage: (text, options) => {
 			sentOptions.push(options);
 			if (send) return send(text, sent);

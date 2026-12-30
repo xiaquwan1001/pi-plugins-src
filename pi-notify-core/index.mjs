@@ -838,7 +838,8 @@ export function dispatchCompletionNotification({ source, id, target, goal, statu
 	if (session) env.PI_MAILBOX_RESUME_IF_OFFLINE ??= "1";
 	return dispatchMailboxNotification({
 		id, source, kind: "completion", from: source, text, target, deliverAs: "steer",
-		policy: { queueIfOffline: session, pin: true, includeSelf: peer },
+		// An explicitly addressed callback may run under the recipient process.
+		policy: { queueIfOffline: session, pin: true, includeSelf: session || Boolean(target?.label) },
 	}, { ...deps, env });
 }
 

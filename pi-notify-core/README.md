@@ -80,7 +80,7 @@ if (normalized.ok) {
 - `dispatchCompletionNotification({source, id, target, goal, status, sessionId, taskId}, deps?)`：
   独立 peer 和任务板的共用完成回调。调用方负责判定状态、收件目标 `target` 和稳定投递 `id`，`sessionId` 是被汇报的 worker。
   标题折成单行，取前 20 个 Unicode 码点，超长加 `…`；没有可用 worker 时回退 `taskboard show <taskId>`。
-  统一走 `dispatchMailboxNotification`，显式 `--steer` 和 `--pin`。只有 session 目标离线可排队；
+  统一走 `dispatchMailboxNotification`，显式 `--steer`、`--pin` 和 `--include-self`，避免点名回调被调用方的进程树自投过滤。只有 session 目标离线可排队；
   调用 CLI 时缺省设置 `PI_MAILBOX_RESUME_IF_OFFLINE=1`，可显式设 `0`。
   恢复由新版 `mailbox-send` 负责，不额外投 prompt。
 - `buildNotificationAudit(event, result)`：统一审计对象。

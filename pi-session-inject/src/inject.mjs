@@ -24,6 +24,14 @@ export function continuationDraft(entries, customType, content) {
   };
 }
 
+/** 插件主动唤醒：空闲起一轮；忙时用原生 custom steer，不经过用户输入钩子和用户队列。 */
+export function injectPluginWake(target, customType, content, deliverAs = "steer") {
+	if (typeof customType !== "string" || !customType.trim() || !DELIVER_MODES.includes(deliverAs)) {
+		throw new TypeError("injectPluginWake: expected a custom type and steer or followUp");
+	}
+	return target.sendMessage({ customType, content, display: true }, { triggerTurn: true, deliverAs });
+}
+
 /** 宿主 `sendUserMessage` 接受的投递模式（锁定枚举）。 */
 export const DELIVER_MODES = Object.freeze(["steer", "followUp"]);
 

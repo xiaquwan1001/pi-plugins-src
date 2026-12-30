@@ -9,7 +9,7 @@
  * 不装 `pi-auto` 时本包仍可独立注册工具并在 `session_start` 自行对齐磁盘条目。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { injectUserMessage } from "pi-session-inject";
+import { injectPluginWake } from "pi-session-inject";
 import {
 	clearSharedWaker,
 	clearWaitingUnit,
@@ -28,7 +28,7 @@ import {
 import { createTimerUnit } from "../src/index.ts";
 
 export default function (pi: ExtensionAPI) {
-	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
+	const ownWaker = createWaker((text, options) => injectPluginWake(pi, "pi-auto:wake", text, options.deliverAs));
 	offerSharedWaker(ownWaker);
 	const fallback: { sessionId?: string; startedAt?: string } = {};
 	const { selfScope, receiving } = createSessionScope(fallback);

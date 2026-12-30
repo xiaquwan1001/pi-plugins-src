@@ -1,7 +1,7 @@
 # pi-mailbox
 
 **给正在跑的交互式 pi 会话递一句话。** 外部脚本（夜间收尾、watchdog、微信网关、手工 nudge）把一个 JSON
-落进文件信箱，插件在 4 秒内用 `pi.sendUserMessage(text, { deliverAs })` 注入 —— 等同于用户自己
+落进文件信箱，插件默认每 4 秒扫描。完成回调通过插件消息唤醒，普通来信用 `pi.sendUserMessage(text, { deliverAs })` 注入 —— 等同于用户自己
 敲了这句话，会真正起一轮。默认 `deliverAs="steer"`：**会话忙时在下一个窗口就插进去**
 （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前），不等 agent 正式收尾。
 
@@ -34,7 +34,7 @@
 - **读方只记一个入口**：`pi-mailbox/addressing`（2026-12-12）—— `mailboxRoot()` / `presenceDir()` /
   `readPresence()` / `listPresence()` 都在这里；`pi-mailbox/contract` 是**写方**面（根解析 + 原子写 + 投递件 + 名册写），
   读方不必为「谁在线」去拿一份含写函数的契约。两个出口都是纯 `.mjs`（`node_modules` 里纯 Node 可直接 import；允许依赖零 runtime 依赖的 `pi-plugin-kit`，不需要 TS 剥离）。
-pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUserMessage`）；下文 `from: "pi-auto"` 的
+pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendMessage`）；下文 `from: "pi-auto"` 的
 合并/去重/换会话扣件语义只对旧版 pi-auto（≤1.x）生效，读侧代码保留兼容。
 - 只在**有 UI** 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
 - 子代理进程默认不加载 ambient 扩展，因此天然收不到外部消息。
@@ -84,9 +84,9 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 
 ## 同批合并
 
-**完成回调**：同一轮扫描中相邻、无附件、投递时机相同的 peer 和任务板完成通知按行合成一次注入。每件仍单独校验实例、有效期和投递 ID，成功后逐件记账。普通消息、复用 kickoff、附件或不同投递时机会分开投递。
+**完成回调**：同一轮扫描中相邻、无附件的 peer 和任务板完成通知按行合成一条 `pi-mailbox:completion`。接收端用 `pi.sendMessage`（`display: true`、`triggerTurn: true`、`deliverAs: "steer"`），空闲起一轮，忙时随下一次模型请求进入上下文，不经过用户输入钩子。旧版写入的 `followUp` 和离线补投同样处理。每件仍单独校验实例、有效期和投递 ID，交给宿主后逐件记账，不代表模型已处理。普通消息、复用 kickoff 和附件不并入回调。
 
-**旧版 pi-auto 兼容**：2.0 起自唤醒走 `pi.sendUserMessage`，不再写信箱。旧版合并/去重/整批时机由 `pi-plugin-kit` 的 `mergeBatch()` 处理。
+**旧版 pi-auto 兼容**：当前自唤醒走 `pi.sendMessage`，不再写信箱；旧件也按 `pi-auto:wake` 插件消息交付。旧版合并/去重/整批时机由 `pi-plugin-kit` 的 `mergeBatch()` 处理。
 
 同一批扫描到的 **`from: "pi-auto"`** 消息（计时器/轻推/交接）合并成一条注入：
 
@@ -264,7 +264,7 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
 
 ## 边界
 
-- 只在交互会话工作；一次投递等于一句「用户插话」，不会自动回滚、不会替代会话自己的续轮（那是 `grow_loop` 的事）。
+- 只在交互会话工作；普通来信等于一句「用户插话」，不会自动回滚、不会替代会话自己的续轮（那是 `grow_loop` 的事）。
 - 名册里的 `busy` 只是提示，投递不排队等待空闲（`steer`/`followUp` 本身就是排队语义）。
 - 本包正在**逐步淘汰 legacy 面**（见上文「弃用与不兼容预告」）：0.10.4 起新增的每一项都会先警告、再在下一个
   不兼容版本移除；`1.0.0` 之前不会有别的语义突变（`contractVersion` 升版规则见 `docs/contract-mailbox.md` §5/§9）。

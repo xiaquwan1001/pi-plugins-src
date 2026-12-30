@@ -12,6 +12,12 @@ export function continuationDraft<T>(entries: readonly T[], customType: string, 
 	continue: true;
 };
 
+/** 插件主动唤醒。返回宿主原值（同步 void 或 thenable），不回退到用户输入。 */
+export function injectPluginWake<T, R>(target: {
+	sendMessage(message: { customType: string; content: T; display: true },
+		options: { triggerTurn: true; deliverAs: "steer" | "followUp" }): R;
+}, customType: string, content: T, deliverAs?: "steer" | "followUp"): R;
+
 /** 宿主 `sendUserMessage` 接受的投递模式。 */
 export const DELIVER_MODES: readonly ["steer", "followUp"];
 

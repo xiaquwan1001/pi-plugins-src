@@ -161,8 +161,8 @@ for (const [name, paths, boundary] of [
         assert.equal(handoffs()[0].arguments[0].role, "custom");
         const branch = session.sessionManager.getBranch();
         const reminders = branch.filter(e => e.type === "custom_message");
-        assert.deepEqual(reminders.map(e => e.customType), [type]);
-        if (withTools) assert.equal(branch[branch.indexOf(reminders[0]) - 1].message.role, "toolResult");
+        assert.deepEqual(reminders.map(e => e.customType), ["pi-auto:usage-hint", type]);
+        if (withTools) assert.equal(branch[branch.indexOf(reminders[1]) - 1].message.role, "toolResult");
         await session.reload();
         replies.push("context_usage");
         await session.prompt("verify", { source: "rpc" });
@@ -178,11 +178,10 @@ for (const [name, paths, boundary] of [
       assert.equal(calls.length, 2);
       assert.ok(calls.every(c => c.applied));
       const users = session.sessionManager.getBranch().filter(e => e.message?.role === "user");
-      assert.deepEqual(users.map(e => e.message.content[0].text), [
-        "work", "插件会自动通知交接线，累计用量直接查context",
-      ]);
+      assert.deepEqual(users.map(e => e.message.content[0].text), ["work"]);
+      assert.match(JSON.stringify(calls[0].last), /插件会自动通知交接线/);
       const drafts = session.sessionManager.getBranch().filter(e => e.type === "custom_message");
-      assert.deepEqual(drafts.map(e => e.customType), ["pi-astra-guard:continue"]);
+      assert.deepEqual(drafts.map(e => e.customType), ["pi-auto:usage-hint", "pi-astra-guard:continue"]);
       assert.match(JSON.stringify(calls[1].last), /短会话续做/);
 
       // Exercise the SDK's real tool_result → persisted toolResult → next tool_call sequence.
@@ -235,7 +234,7 @@ for (const [name, paths, boundary] of [
       }
       assert.deepEqual(errors, []);
       assert.equal(tools.filter(n => n === "session_handoff").length, 2);
-      assert.equal(session.sessionManager.getBranch().filter(e => e.type === "custom_message").length, 1);
+      assert.equal(session.sessionManager.getBranch().filter(e => e.type === "custom_message").length, 2);
     } finally {
       await runtime?.dispose();
       process.env = previous;

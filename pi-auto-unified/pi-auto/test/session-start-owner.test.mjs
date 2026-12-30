@@ -74,7 +74,7 @@ function standaloneHost({ dir, sessionId, cwd, parentSession = null, register })
     registerTool: () => undefined,
     registerCommand: () => undefined,
     on: (event, handler) => ((events[event] ??= []).push(handler), undefined),
-    sendUserMessage: (text) => sent.push(text),
+    sendMessage: (message, opts) => { if (opts?.triggerTurn) sent.push(message.content); },
   };
   const ctx = {
     cwd,

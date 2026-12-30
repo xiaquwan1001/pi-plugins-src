@@ -23,7 +23,7 @@ hub 侧 per-plugin boot GUI 与 `/v1/workspaces/boot-inbox` 路由退场后，`.
 
 - `pi-auto-core`：状态根与审计（`audit` / `bootConsumedRoot`，根解析仍归 core，本包不自拼状态路径）、
   进程内共享槽（`offerSharedWaker` / `getSharedWaker` / `clearSharedWaker`，与 `pi-auto` / timer / bg 同一 waker 队列）。
-- `pi-session-inject`：消息注入（`injectUserMessage` 是 `sendUserMessage` 的唯一调用面）。
+- `pi-session-inject`：消息注入（`injectPluginWake` 发送 `pi-auto:wake` 插件消息）。
 - `pi-plugin-kit`：`notifyTag`（来源标签 `【pi:auto:boot】`）/ `sha256Hex`（审计摘要）。
 
 不依赖 `pi-auto` 主入口（无回边）；由 `pi-auto-unattended` 的 `extensions/pi-auto-boot.ts` 薄入口加载，与其他扩展在同一宿主进程里经 `pi-auto-core`
@@ -35,7 +35,7 @@ hub 侧 per-plugin boot GUI 与 `/v1/workspaces/boot-inbox` 路由退场后，`.
 - **两个闸**：`PI_BOOT=1` 或 `PI_HUB_BOOT=1`（启动方开着拉子进程才有）＋ `session_start` 的 `reason="startup"`
   （进程级，不是会话级：同进程 `/new`/`/reload`/`/resume`/fork 都不会二次注入）。
 - **顺序**：先 `rename` 认领（同步 CAS，多实例只有一个赢家），再 fire-and-forget 注入；
-  认领后**不回滚**（宿主 `sendUserMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
+  认领后**不回滚**（宿主 `sendMessage` 返回 void、异步失败只 emitError，所以「投递成功再删」不可实现）。
   认领后掉电 = 少投一次（原件留在状态根，可人工找回）；方向是「宁可少发，不可重发」。
 - **年龄闸**：`INBOX.md` 的 `mtime` 超过 24h（`BOOT_INBOX_STALE_MS`）就算陈旧：归档后**只丢指令**，
   `pointers` 照投（指针是工作面入口，不能连带丢），审计 `skip reason=inbox-stale` + `boot-brief` 记

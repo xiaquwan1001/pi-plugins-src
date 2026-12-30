@@ -79,7 +79,7 @@ test("both producers queue once before resume; same poll makes a single turn, pr
 	assert.equal(drain(), 0, "both message ids are already accounted for");
 });
 
-test("a normal message, peer reuse, other taskboard event or timing change breaks a completion batch", async t => {
+test("ordinary mail and reuse break a batch; legacy followUp completions are promoted to custom steer", async t => {
 	const { root, inboxDir } = await fixture(t);
 	const items = [
 		["pi-peer-agent", "peer-agent:done:w:p", "first"],
@@ -96,8 +96,14 @@ test("a normal message, peer reuse, other taskboard event or timing change break
 		fs.writeFileSync(path.join(inboxDir, i + ".json"), JSON.stringify({ from, id, text, deliverAs }));
 	}
 	drainInbox({ root, inboxDir, self: { pid: process.pid, sessionId: recipient },
-		send: (text, _attachments, mode) => sent.push([text, mode]) });
-	assert.deepEqual(sent, items.map(([, , text, mode = "steer"]) => ["【pi:mailbox】 " + text, mode]));
+		send: (text, _attachments, mode, type) => sent.push([text, mode, type]) });
+	const completion = "pi-mailbox:completion";
+	assert.deepEqual(sent, [
+		["【pi:mailbox】 first", "steer", completion], ["【pi:mailbox】 kickoff", "steer", undefined],
+		["【pi:mailbox】 second", "steer", completion], ["【pi:mailbox】 note", "steer", undefined],
+		["【pi:mailbox】 third", "steer", completion], ["【pi:mailbox】 hello", "steer", undefined],
+		["【pi:mailbox】 fourth\n【pi:mailbox】 fifth", "steer", completion],
+	]);
 });
 
 test("only a matching headless task callback runs independently of the dispatcher's Hub session", async t => {

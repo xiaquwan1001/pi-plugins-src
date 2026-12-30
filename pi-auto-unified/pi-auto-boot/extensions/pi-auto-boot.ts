@@ -10,10 +10,10 @@
  *
  * 状态根与审计走 `pi-auto-core`（`bootConsumedRoot` 根解析仍归 core，本包不自拼状态路径）；
  * 唤醒复用 `pi-auto-core` 的进程内共享槽（与 pi-auto / timer / bg 同一队列：`off` 的 `clear(cwd)` 能清掉
- * 已排队的 boot 唤醒，跨 kind 合并窗口语义保持）；消息注入走 `pi-session-inject#injectUserMessage`。
+ * 已排队的 boot 唤醒，跨 kind 合并窗口语义保持）；消息注入走 `pi-session-inject#injectPluginWake`。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { injectUserMessage } from "pi-session-inject";
+import { injectPluginWake } from "pi-session-inject";
 import {
 	audit,
 	clearSharedWaker,
@@ -31,7 +31,7 @@ export default function (pi: ExtensionAPI) {
 	// 子代理 / async runner：与 pi-auto 同口径，不参与（也不留状态文件）。
 	if (inChildProcess()) return;
 
-	const ownWaker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
+	const ownWaker = createWaker((text, options) => injectPluginWake(pi, "pi-auto:wake", text, options.deliverAs));
 	offerSharedWaker(ownWaker);
 	const wake = createSharedWake(ownWaker);
 	// 开机简报：只在启动方开机拉起（PI_BOOT=1 / 兼容 PI_HUB_BOOT=1）且本进程第一次 session_start 时投一条。

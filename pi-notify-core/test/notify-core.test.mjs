@@ -38,6 +38,9 @@ test("completion: 20 Unicode code points, one line, real worker only; steer and 
 		sessionId: "w; echo x", status: "cancelled", target: { label: "lane:one" } }, deps);
 	assert.equal(task.text, `【pi:taskboard】 goal“${"a".repeat(20)}” cancelled · taskboard show t-1`);
 	assert.ok(!task.args.includes("--queue-if-offline"));
+	assert.ok(task.args.includes("--include-self"));
+	const local = dispatchCompletionNotification({ ...input, source: "taskboard" }, deps);
+	for (const callback of [local, r]) assert.ok(callback.args.includes("--include-self"));
 });
 
 function mustNormalize(input) {

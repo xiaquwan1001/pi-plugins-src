@@ -10,7 +10,7 @@
  *   1. 在线名册 `<mailboxRoot()>/presence/<pid>.json` 由 `pi-session-registry` 维护（2026-12-18 起
  *      本包不再是 presence 写方，只读名册做收件实例校验与 `/mailbox` 展示）。
  *   2. 外部脚本 `bin/mailbox-send`（Node）往 `<mailboxRoot()>/inbox/<pid>/` 落一个 JSON 文件。
- *   3. 本插件每 4s 扫自己的收件箱，读到就经 `injectUserMessage(pi, content, { deliverAs })` 注入 ——
+ *   3. 本插件每 4s 扫自己的收件箱。完成回调和旧 Auto 唤醒经 `injectPluginWake` 投插件消息；普通件经 `injectUserMessage`，
  *      等同于用户自己敲这句话（会真正起一轮）。`content` 默认是正文纯字符串；消息带 `attachments[]`
  *      且其中有图片时变成 pi 原生 content 数组（`ImageContent`，不复制字节；见 `src/attachments.ts`）。
  *      `deliverAs` 默认 `"steer"`：忙时在**下一个窗口**
@@ -34,7 +34,7 @@
  *
  * 目录根与两类文件的字段表在 `docs/contract-mailbox.md`（contractVersion: 2）：根只由 `mailboxRoot()` 解析，
  * 写方（mailbox-send / wechat-gateway-cli / pi-session-lock+session-follow）+ 外部脚本都指向它；
- * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），本文件里 `from: "pi-auto"` 的分支只服务旧版。
+ * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendMessage），本文件里 `from: "pi-auto"` 的分支只服务旧版。
  *
  * 等待箱（keepalive-align-r2 Q6）：`--queue-if-offline` 落 pending 时写 `source:"mailbox"` 的 by-session waiting 条目
  * （写方在 `bin/mailbox-send`），本进程 `drain()` 认领 pending 时按 ref 撤（实现与依赖方向见 `src/delivery/pending.ts` 头注释）。
@@ -42,7 +42,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { injectUserMessage } from "pi-session-inject";
+import { injectPluginWake, injectUserMessage } from "pi-session-inject";
 
 import { buildUserContent } from "./src/attachments.ts";
 import { CONTRACT_VERSION, readPresence, selfCheckMailbox } from "./src/contract.mjs";
@@ -219,12 +219,16 @@ function drain(pi: ExtensionAPI, opts: { pending?: boolean } = {}): number {
 		// 无附件时 `buildUserContent()` 原样返回字符串（与改动前一字不差）；有图片才变成 pi 原生
 		// content 数组（`[{type:"text"}, {type:"image",data,mimeType}]`），非图片只追加 `[附件] <path>`。
 		// 返回值要交出去（不是丢弃语句）：宿主若改成返回 promise，`drainInbox()` 靠它判「投递未定论」。
-		send: (text, attachments, deliverAs) =>
-			injectUserMessage(pi, buildUserContent(text, attachments), { deliverAs }) as void | Promise<void>,
+		send: (text, attachments, deliverAs, customType) => {
+			const content = buildUserContent(text, attachments);
+			return customType
+				? injectPluginWake(pi, customType, content, deliverAs)
+				: injectUserMessage(pi, content, { deliverAs }) as void | Promise<void>;
+		},
 		onDelivered: () => {
 			state.delivered += 1;
 		},
-		onStaleContext: () => teardown("stale-ctx:sendUserMessage"),
+		onStaleContext: () => teardown("stale-ctx:send"),
 		// 异步投递失败已死信（`src/delivery.ts` 的 `deadLetterRejected()`）：把失败推到人能看见的地方。
 		// 这条消息不会自动重试，所以不能只靠日志；没有 UI（或 ctx 已拆）时只剩 `error.log`。
 		onRejected: (file, error) => {

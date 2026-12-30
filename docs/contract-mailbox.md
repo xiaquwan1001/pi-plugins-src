@@ -1,7 +1,7 @@
 # pi-mailbox 文件契约（contractVersion: 2）
 
 > 真源：本文件。所有写方与读方（`index.ts`）都指这一份；改字段先改这里，再改写方。
-> **2026-12-07 起 `pi-auto` 不再是写方**：它叫醒自己所在会话走 `pi.sendUserMessage`（进程内直投，见其 README）。
+> **2026-12-07 起 `pi-auto` 不再是写方**：它叫醒自己所在会话走 `pi.sendMessage`（进程内直投，见其 README）。
 > 下文 `from: "pi-auto"` 的合并/去重/换会话扣件语义只对**旧版 pi-auto（≤1.x）**生效，保留读侧代码兼容，
 > 新代码不要再依赖这些分支。
 > 读方在 `session_start` 会跑一次自检（`selfCheckMailbox()`）：目录可创建 + presence 可解析 +
@@ -135,7 +135,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 读方语义（`planDelivery()` + `drainInbox()`）：
 
-1. **全额投递**：普通件逐条投递。例外：同轮相邻、无附件且 `deliverAs` 解析结果相同的完成回调按行合并注入（`from: "pi-peer-agent"` + `peer-agent:done:` ID，或 `from: "taskboard"` + 带 attempt、终态/blocked、version 的任务通知 ID）。原件各自过收件、有效期和幂等检查，成功逐 ID 记账；不与复用 kickoff 合并。
+1. **全额投递**：普通件逐条投递。例外：同轮相邻、无附件的完成回调按行合并注入（`from: "pi-peer-agent"` + `peer-agent:done:` ID，或 `from: "taskboard"` + 带 attempt、终态/blocked、version 的任务通知 ID）。原件各自过收件、有效期和幂等检查，成功逐 ID 记账；不与复用 kickoff 合并。 完成件统一用 `pi-mailbox:completion` 插件消息（`triggerTurn: true` + `steer`），覆盖旧件 `followUp`；旧 Auto 批用 `pi-auto:wake` 并保留原时机。其余仍是用户输入。
 2. **合并**：同一批到达（同一轮扫描）的多条 `pi-auto` 消息合成一条投递，只起一轮。
 3. **去重**：`from === "pi-auto"` 且 `dedupeKey` 相同的多条，只留最新（先比 `ts`，`ts` 相同比文件名）。
 4. **过期**：`expiresAt` 已过 ⇒ 扣下留证。
@@ -275,7 +275,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | `dropped.log` | 扣下一件 | `file` / `reason` / `attachments`；`reason` 取值见下 |
 | `expired.log` | `expiresAt` 已过 | `from` / `expiresAt` / `text` |
 | `requeued.log` | gc 放回超时认领 | `file`（原文件名含 `.delivering`）/ `claimedPid` / `ageMs` / `staleMs` / `dead` |
-| `error.log` | 解析/注入/写台账失败、标签非法 | `where`（`parse` / `sendUserMessage` / `sendUserMessage-async` / `delivered-ledger` / `contract-selfcheck` / `labels` …）+ `error`（`where:"labels"` 那行带 `source` / `dropped` / `kept`）；异步注入失败那一行（`where: "sendUserMessage-async"`）带 `file`（死信的 inbox 文件名）与 `message`（宿主给的错误文本），**不记正文** |
+| `error.log` | 解析/注入/写台账失败、标签非法 | `where`（`parse` / `sendMessage` / `sendMessage-async` / `sendUserMessage` / `sendUserMessage-async` / `delivered-ledger` / `contract-selfcheck` / `labels` …）+ `error`（`where:"labels"` 那行带 `source` / `dropped` / `kept`）；异步注入失败那一行（`where: "sendUserMessage-async"`）带 `file`（死信的 inbox 文件名）与 `message`（宿主给的错误文本），**不记正文** |
 | `teardown.log` | 会话收尾 | `reason` = 宿主给的 `event.reason`（`reload` / `quit` / `new` / `fork`…），没有 event 时 `"shutdown"` |
 
 `delivered.log` 的三个新字段（2026-12-09）——**为的是把「同一段内容投两遍」的形态一眼分开**：
@@ -319,7 +319,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
   理由：这条根本没进任何会话，不属于「可能已入队」。
 - **为什么不放回**：宿主可能「已入队后又 reject」（压缩期拒绝提交）；放回原名就等于下一轮再投一遍，
   同一段内容进上下文两次。宁可让人看见失败，也不留一个可能已入队的件。**代价：不自动重试**。
-- **怎么被看见**：`<root>/logs/error.log` 一行 `where: "sendUserMessage-async"` + `file` + `message`（不含正文）；
+- **怎么被看见**：`<root>/logs/error.log` 一行 `where: "sendMessage-async"`（普通来信为 `sendUserMessage-async`） + `file` + `message`（不含正文）；
   扩展另接 `onRejected` → `ctx.ui.notify("信箱投递失败，已留证 .rejected：<file>（<error>）", "error")`
   （`<error>` 是宿主给的错误文本，实现取 `String(error)`；没有 UI 时只剩日志）。
 - **保留期**：与 `.bad`/`.expired`/`.dropped`/`.stale` 同档（`GARBAGE_AGE_MS`，7 天）后由 `collectInboxGarbage()` 删除。

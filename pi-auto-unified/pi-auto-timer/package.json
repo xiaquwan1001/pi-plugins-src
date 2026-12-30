@@ -52,7 +52,7 @@
   "dependencies": {
     "pi-auto-core": ">=0.4.1",
     "pi-plugin-kit": ">=0.6.9",
-    "pi-session-inject": ">=0.1.0"
+    "pi-session-inject": ">=0.3.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {

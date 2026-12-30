@@ -40,6 +40,7 @@ async function boot({ behavior = "undefined", notices = [] } = {}) {
 	const pi = {
 		on: (event, cb) => ((handlers[event] = cb), undefined),
 		getSessionName: () => null,
+		sendMessage: (message, options) => pi.sendUserMessage(message.content, options),
 		sendUserMessage: (text) => {
 			sent.push(text);
 			if (behavior === "reject") return Promise.reject(new Error("host refused"));
@@ -95,7 +96,7 @@ test("send 返回 reject：件改名 .json.rejected（不放回）、error.log �
 			.trim()
 			.split("\n")
 			.map((line) => JSON.parse(line))
-			.filter((line) => line.where === "sendUserMessage-async");
+			.filter((line) => line.where === "sendMessage-async");
 		assert.equal(errors.length, 1);
 		assert.equal(errors[0].file, "100-pi-auto-timer.json", "日志要能定位是哪份文件");
 		assert.match(errors[0].message, /host refused/, "message = 宿主给的拒绝原因");

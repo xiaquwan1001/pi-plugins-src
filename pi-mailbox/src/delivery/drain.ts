@@ -46,22 +46,22 @@ function requeueClaimed(inboxDir: string, claimed: string | undefined, name: str
 	}
 }
 
-/** 投递收件箱要的外部动作；扩展把 `pi.sendUserMessage` 与自己的状态挂在这里，本模块不 import pi。 */
+/** 投递收件箱要的外部动作；扩展按 customType 选择插件唤醒或用户输入，本模块不 import pi。 */
 export type DrainDeps = {
 	/** 本进程的收件箱目录（`<mailboxRoot>/inbox/<pid>`）。 */
 	inboxDir: string;
 	/** 台账所在的信箱根；缺省现取 `mailboxRoot()`（台账 = `<root>/state/delivered-ids.json`）。 */
 	root?: string;
 	/**
-	 * 注入一条用户消息（默认 `deliverAs` 见 `resolveDeliverAs()`）；`attachments` 空数组 = 纯文本。
+	 * 注入一条消息（默认 `deliverAs` 见 `resolveDeliverAs()`）；`attachments` 空数组 = 纯文本。
 	 *
 	 * 返回 thenable 时表示「投递还没定论」（宿主可能把 `sendUserMessage` 改成返回 promise）：
 	 * 本模块会等它 resolve 才删件；reject 则死信（改名 `.rejected`，不放回）。见 `drainInbox()` 的 `isThenable` 分支。
 	 */
-	send: (text: string, attachments: InboxAttachment[], deliverAs: DeliverAs) => void | Promise<void>;
+	send: (text: string, attachments: InboxAttachment[], deliverAs: DeliverAs, customType?: string) => void | Promise<void>;
 	/**
 	 * 异步投递失败（`send` 的 promise reject）后的回调：**每件一次**，`file` = 该件原名、`error` = 宿主给的拒绝原因。
-	 * 扩展把它推到 UI（`ctx.ui.notify`），没有 UI 时只剩 `logs/error.log` 里 `where` 为 `sendUserMessage-async` 的那行。
+	 * 扩展把它推到 UI（`ctx.ui.notify`），没有 UI 时只剩 `logs/error.log` 里 `where` 为 `sendMessage-async` 或 `sendUserMessage-async` 的那行。
 	 */
 	onRejected?: (file: string, error: unknown) => void;
 	/** 本进程上一次「换会话实例」的时刻（ISO）；内容级扣件判据用。 */
@@ -318,6 +318,7 @@ function commitDelivered(
 	from: string,
 	consumed: string[],
 	deliverAs: DeliverAs,
+	customType?: string,
 ): void {
 	const { deps, claimedByFile, ledger, messageByFile, root } = ctx;
 	// 幂等台账：投出去才算数（放回/失败不记）；必须在删件之前取认领名（删完路径就只是字符串了）。
@@ -336,6 +337,7 @@ function commitDelivered(
 		claimedPid: claimedPidOf(claimed),
 		from,
 		deliverAs,
+		customType,
 		chars: text.length,
 		items: consumed.length,
 		attachments: attachments.length,
@@ -358,12 +360,11 @@ function deliverClaimed(
 	from: string,
 	consumed: string[],
 	deliverAs: DeliverAs,
+	customType?: string,
 ): boolean {
 	const { deps, inboxDir, claimedByFile, messageByFile, heldDuplicates } = ctx;
 	try {
-		// steer（默认）：忙时在下一个窗口（当前 turn 的工具调用跑完后、下次 LLM 调用前）就注入，
-		// 等同用户插话；空闲时直接起一轮。followUp：等本轮收尾（发送方显式要求时才用）。
-		const result = deps.send(text, attachments, deliverAs);
+		const result = deps.send(text, attachments, deliverAs, customType);
 		if (isThenable(result)) {
 			// 投递结果还没定论：**先不删件**。resolve 才算投出去（删件 + delivered++），
 			// reject 则死信（`.rejected`）+ 记 error（不放回，见 `deadLetterRejected()`）。必须挂上 `.then/.catch`，不能留下
@@ -380,7 +381,7 @@ function deliverClaimed(
 			void result.then(
 				() => {
 					for (const f of consumed) ctx.pendingAsync.delete(f);
-					commitDelivered(ctx, text, attachments, from, consumed, deliverAs);
+					commitDelivered(ctx, text, attachments, from, consumed, deliverAs, customType);
 					// 副本跟着这一批的结论走：台账已记这个 id ⇒ 扣下（duplicate-id），不再等下一轮。
 					for (const held of heldDuplicates) {
 						const id = messageIdOf(held.message);
@@ -402,7 +403,7 @@ function deliverClaimed(
 							const id = messageIdOf(messageByFile.get(f));
 							if (id) ctx.rejectedIds.add(id);
 							deadLetterRejected(inboxDir, claimedByFile.get(f), f);
-							logLine("error", { where: "sendUserMessage-async", file: f, message });
+							logLine("error", { where: customType ? "sendMessage-async" : "sendUserMessage-async", customType, file: f, message });
 							try {
 								deps.onRejected?.(f, error);
 							} catch (cbError) {
@@ -419,14 +420,14 @@ function deliverClaimed(
 			);
 			return true; // 同步口径：还没有失败，后面几条照发
 		}
-		commitDelivered(ctx, text, attachments, from, consumed, deliverAs);
+		commitDelivered(ctx, text, attachments, from, consumed, deliverAs, customType);
 		return true;
 	} catch (error) {
 		if (isStaleCtx(error)) {
 			deps.onStaleContext?.();
 			return false;
 		}
-		logLine("error", { where: "sendUserMessage", error: String(error) });
+		logLine("error", { where: customType ? "sendMessage" : "sendUserMessage", customType, error: String(error) });
 		for (const f of consumed) requeueClaimed(inboxDir, claimedByFile.get(f), f); // 放回收件箱，下一轮再试
 		return false;
 	}
@@ -438,7 +439,7 @@ function isCompletion(message: InboxMessage): boolean {
 	const id = messageIdOf(message);
 	if (message.attachments?.length || !id) return false;
 	return (message.from === "pi-peer-agent" && id.startsWith("peer-agent:done:")) ||
-		(message.from === "taskboard" && /^taskboard:[^:]+:\d+:(done|failed|blocked|cancelled):v\d+$/.test(id));
+		(message.from === "taskboard" && /^taskboard:.+:\d+:(done|failed|blocked|cancelled):v\d+$/.test(id));
 }
 
 /** 按 `planDelivery()` 的结果投递 / 扣件 / 处理同批重复 / 放回本轮没投出去的认领件。 */
@@ -455,11 +456,13 @@ function deliverPlan(ctx: DeliverContext, plan: DeliveryPlan): number {
 		const raw = String(it.message.text ?? "").trim();
 		const lines = [raw ? tagMessage(raw, "mailbox") : raw];
 		const files = [it.file];
-		const deliverAs = resolveDeliverAs(it.message);
-		if (isCompletion(it.message)) {
+		const completion = isCompletion(it.message);
+		// 旧 watcher 显式写 followUp；已在 pending/inbox 的回调也必须能赶上下个模型请求。
+		const deliverAs = completion ? "steer" : resolveDeliverAs(it.message);
+		if (completion) {
 			while (i + 1 < plan.singles.length) {
 				const next = plan.singles[i + 1];
-				if (!isCompletion(next.message) || resolveDeliverAs(next.message) !== deliverAs) break;
+				if (!isCompletion(next.message)) break;
 				lines.push(tagMessage(String(next.message.text ?? "").trim(), "mailbox"));
 				files.push(next.file);
 				i++;
@@ -467,12 +470,13 @@ function deliverPlan(ctx: DeliverContext, plan: DeliveryPlan): number {
 		}
 		const attachments = Array.isArray(it.message.attachments) ? it.message.attachments : [];
 		const from = files.length > 1 ? "completion" : it.message.from ?? "";
-		if (!deliverClaimed(ctx, lines.join("\n"), attachments, from, files, deliverAs)) break;
+		const customType = completion ? "pi-mailbox:completion" : from === "pi-auto" ? "pi-auto:wake" : undefined;
+		if (!deliverClaimed(ctx, lines.join("\n"), attachments, from, files, deliverAs, customType)) break;
 	}
 	if (plan.merged) {
 		// 合并批的时机由 planDelivery() 按保守口径算好（批里有一条 followUp ⇒ 整批 followUp，全 steer 才 steer）：
 		// 不能让同批晚到的一条 timer(steer) 把 handoff 的「等本轮收尾」抬成「插进当前轮」。
-		deliverClaimed(ctx, plan.merged.text, plan.merged.attachments, "pi-auto", plan.merged.files, plan.merged.deliverAs);
+		deliverClaimed(ctx, plan.merged.text, plan.merged.attachments, "pi-auto", plan.merged.files, plan.merged.deliverAs, "pi-auto:wake");
 	}
 	// 同批同 id 的第二份：第一份投成功（台账已有这个 id）才当重复扣下；第一份失败就放回 ——
 	// 反过来先扣副本的话，第一份一失败这条消息就彻底没了。第一份**还没定论**（异步在飞）时

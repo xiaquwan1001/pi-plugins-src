@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.3.0
+
+- 新增 `injectPluginWake`：可见插件消息，空闲唤醒，忙时默认 steer，原样传回宿主结果。
+
 ## 0.2.0
 
 - 添加 continuationDraft，生成可见的边界提醒，不模拟用户输入。
