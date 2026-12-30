@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 0.7.1 — 2026-12-30（重复能力下沉：等待锁与审计委托 pi-plugin-kit）
+
+- `src/waiting-lock.mjs` 改为 `pi-plugin-kit` 文件锁的薄包装：token + 陈旧回收 + TOCTOU 复核算法不再本地实现。
+  保留全部导出名（`WAITING_LOCK_STALE_MS` / `WAITING_LOCK_RETRIES` / `WAITING_LOCK_RETRY_DELAY_MS` / `waitingLockPath` /
+  `reclaimStaleLockFile` 别名 / `acquireWaitingLock` / `releaseWaitingLock` / `withWaitingLock`）与选项名
+  （`lockStaleMs` / `lockAttempts` / `lockRetryDelayMs`）、默认 `attempts=10`（1 + 9 重试）、失败 `audit({kind:"waiting-lock-failed", op, file, lock})`
+  与 `{locked:false}` 返回形状；行为与用例不变。
+- `src/paths.mjs` 删除本地 `tildeHome` 与 `AUDIT_MAX_BYTES`，`audit(fields)` 改为委托 `pi-plugin-kit` 的 `audit`
+  （同一份 `<autoRoot>/audit.log` 格式/轮转/家目录压缩口径）；`auditLegacyOnce` 与其去重 `Set` 原样保留。
+- 依赖下限 `pi-plugin-kit >=0.6.20` → `>=0.6.22`。`AUTO_API_VERSION` 仍为 4（无契约面变化）。
+- 用例 71 全过（等待锁 6 例含跨进程并发/陈旧/TOCTOU 不变）。
+
 ## 0.7.0 — 2026-12-30
 
 - 新增 `pi-auto-core/next-marker`、`pi-auto-core/waiting` 和 `attachWaitingUnit`，统一检查点投影与等待件装配。保留根入口、`/contract` 及判活 API v4；依赖 `pi-plugin-kit` 0.6.20 起提供的定时上限。

@@ -137,6 +137,8 @@ removeWaitingForSession(sessionId, entry);
   （默认 9 次重试、10ms 起退避），最终失败保留原信封、写方返回 `false` 并落 `kind:"waiting-lock-failed"` 审计。
   `pruneWaiting` / `pruneBySessionDir` 不把 `.lock` 当信封，只回收陈旧锁、跳过活锁对应的文件。
   锁参数可按次注入（`lockStaleMs` / `lockAttempts` / `lockRetryDelayMs`，见 `ContractOpts`）。
+  算法本体已下沉到 `pi-plugin-kit` 的 `withFileLock` / `acquireFileLock`（本包 `src/waiting-lock.mjs` 只是薄包装：
+  保留旧导出名与选项名、默认 **10 次尝试**（1 + 9 重试）与失败时的 `waiting-lock-failed` 审计）。
 
 ```js
 import { writeWaitingForSession, removeWaitingForSession, readWaitingEntriesForSession, pruneWaiting } from "pi-auto-core/contract";

@@ -8,10 +8,8 @@
  */
 import path from "node:path";
 import {
-	DEFAULT_LOG_MAX_BYTES,
 	agentDir,
-	appendAuditLine,
-	expandHome,
+	audit as auditKit,
 	inChildProcess,
 	localDate,
 	pidAlive,
@@ -75,29 +73,14 @@ export function formatLocal(d) {
 	return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-const AUDIT_MAX_BYTES = DEFAULT_LOG_MAX_BYTES;
-
-function tildeHome(value, home) {
-	if (typeof value === "string") {
-		return value === home || value.startsWith(`${home}${path.sep}`) ? `~${value.slice(home.length)}` : value;
-	}
-	if (Array.isArray(value)) return value.map((item) => tildeHome(item, home));
-	if (value && typeof value === "object") {
-		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, tildeHome(item, home)]));
-	}
-	return value;
-}
-
-/** 只追加的审计旁路：任何读者都不依赖它，写失败也绝不影响会话。 */
+/**
+ * 只追加的审计旁路：任何读者都不依赖它，写失败也绝不影响会话。
+ *
+ * 实现委托 `pi-plugin-kit` 的 `audit`（同一份落盘口径：`<autoRoot>/audit.log`、JSONL + 唯一名轮转、
+ * 字段里的家目录前缀压成 `~`、失败吞掉）；本包只保留 `audit(fields)` 这个旧签名。
+ */
 export function audit(fields) {
-	try {
-		const file = path.join(autoRoot(), "audit.log");
-		const home = expandHome("~");
-		const redacted = tildeHome(fields, home);
-		appendAuditLine(file, redacted, { maxBytes: AUDIT_MAX_BYTES });
-	} catch {
-		/* 审计失败不影响会话 */
-	}
+	auditKit(fields);
 }
 
 /** 老件（v1 裸列表/外进程文件）退休审计的去重集合：按批指纹（pid + kind + 排序后的 ids）只记一次。 */
