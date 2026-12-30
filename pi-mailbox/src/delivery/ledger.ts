@@ -4,9 +4,10 @@
  * 为什么单独成模块：`drain.ts` 已把 `pending.ts` 当作上游（`collectPendingGarbage`），
  * 若 `pending.ts` 反向 import `drain.ts` 会形成环；台账是两者共享的最小面，单独下沉。
  */
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+
+import { acquireFileLock, releaseFileLock } from "pi-plugin-kit";
 
 import { atomicWriteJson } from "../contract.mjs";
 import { logLine } from "../log.mjs";
@@ -81,149 +82,31 @@ function pruneLedger(map: Map<string, number>, now: number, ttlMs: number): void
 // 两个进程交错提交（A 读空 → B 读空 → A 写 {a} → B 写 {b}）就会把 A 的幂等键吞掉，
 // pending 回读认不出重复件。修法：写路径走短锁，锁内**重读磁盘 → 按 id 合并取最大时间戳 → TTL 裁剪 → 原子写回**。
 //
-// 锁 = `<delivered-ids.json>.lock`（`openSync(..., "wx")` = O_CREAT|O_EXCL 排他创建），内容 `{token,pid,at}`：
-//   - 陈旧锁（`at` / mtime 超过 `DELIVERED_LEDGER_LOCK_STALE_MS`）按 token 复核后回收，防进程被 kill -9 后永久卡锁；
-//   - 写入后回读复核 token 仍属自己才算持锁（并发回收者可能刚删掉）；
-//   - 释放按 token 校验，只删自己的锁；
-//   - 获取做有限重试（短退避 + `Atomics.wait` 同步睡眠），仍失败就放弃并告警（fail-open，不阻断投递）。
+// 锁 = `<delivered-ids.json>.lock`，实现委托 `pi-plugin-kit` 的 `acquireFileLock` / `releaseFileLock`
+// （token + 陈旧回收 + TOCTOU 复核算法与 `pi-auto-core` 的等待箱锁共用一份，不再各抄一份）。
+// 本包只保留自己的口径：陈旧 5s、默认 **15 次尝试**（1 + 14 次重试）、10ms 起退避；
+// 仍失败就放弃并告警（fail-open，不阻断投递）。
 
 const DELIVERED_LEDGER_LOCK_STALE_MS = 5_000;
 const DELIVERED_LEDGER_LOCK_RETRIES = 14;
 const DELIVERED_LEDGER_LOCK_RETRY_DELAY_MS = 10;
 
-const lockSleepCell = new Int32Array(new SharedArrayBuffer(4));
-
-/** 同步小睡（`Atomics.wait` 不可用时忙等兜底）；临界区只有几次 fs 调用，最多等几百毫秒。 */
-function sleepSync(ms: number): void {
-	if (!(ms > 0)) return;
-	try {
-		Atomics.wait(lockSleepCell, 0, 0, ms);
-	} catch {
-		const end = Date.now() + ms;
-		while (Date.now() < end) {
-			/* ignore */
-		}
-	}
-}
-
 function deliveredLedgerLockPath(root: string): string {
 	return `${deliveredLedgerFile(root)}.lock`;
 }
 
-type LedgerLockRecord = { token?: string; at: number; mtimeMs: number };
 type LedgerLockHandle = { lockPath: string; token: string };
 
-function readLockRecord(lockPath: string): LedgerLockRecord | undefined {
-	let mtimeMs: number;
-	let raw: string;
-	try {
-		mtimeMs = fs.statSync(lockPath).mtimeMs;
-		raw = fs.readFileSync(lockPath, "utf-8");
-	} catch {
-		return undefined;
-	}
-	let parsed: { token?: unknown; at?: unknown } | undefined;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		parsed = undefined;
-	}
-	const at = Number(parsed?.at);
-	return {
-		token: typeof parsed?.token === "string" ? parsed.token : undefined,
-		at: Number.isFinite(at) ? at : mtimeMs,
-		mtimeMs,
-	};
-}
-
-function isStaleLock(record: LedgerLockRecord | undefined, now: number): boolean {
-	if (!record) return false;
-	return now - Math.min(record.at, record.mtimeMs) > DELIVERED_LEDGER_LOCK_STALE_MS;
-}
-
-/** 回收陈旧锁：按 token 复核后只删「仍是刚才那把旧锁」；返回是否删了。 */
-function reclaimStaleLedgerLock(lockPath: string): boolean {
-	const now = Date.now();
-	const first = readLockRecord(lockPath);
-	if (!isStaleLock(first, now)) return false;
-	const second = readLockRecord(lockPath);
-	if (!second || second.token !== first?.token || !isStaleLock(second, now)) return false;
-	try {
-		fs.unlinkSync(lockPath);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 function acquireLedgerLock(root: string): LedgerLockHandle | undefined {
-	const lockPath = deliveredLedgerLockPath(root);
-	const token = `${process.pid}:${Date.now()}:${crypto.randomBytes(6).toString("hex")}`;
-	try {
-		fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-	} catch {
-		/* 目录建不出时让 openSync 决定失败 */
-	}
-	const attempts = DELIVERED_LEDGER_LOCK_RETRIES + 1;
-	for (let attempt = 0; attempt < attempts; attempt += 1) {
-		let fd: number | undefined;
-		for (let reclaims = 0; ; ) {
-			try {
-				fd = fs.openSync(lockPath, "wx", 0o600);
-				break;
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") return undefined;
-				if (reclaims < 3 && isStaleLock(readLockRecord(lockPath), Date.now()) && reclaimStaleLedgerLock(lockPath)) {
-					reclaims += 1;
-					continue;
-				}
-				break;
-			}
-		}
-		if (fd === undefined) {
-			if (attempt + 1 < attempts) sleepSync(DELIVERED_LEDGER_LOCK_RETRY_DELAY_MS * (attempt + 1));
-			continue;
-		}
-		try {
-			fs.writeFileSync(fd, JSON.stringify({ token, pid: process.pid, at: Date.now() }));
-		} catch {
-			try {
-				fs.closeSync(fd);
-			} catch {
-				/* ignore */
-			}
-			try {
-				fs.unlinkSync(lockPath);
-			} catch {
-				/* ignore */
-			}
-			return undefined;
-		}
-		try {
-			fs.closeSync(fd);
-		} catch {
-			/* ignore */
-		}
-		// TOCTOU 复核：写入后锁可能已被并发回收者删除/替换；只认仍写着本 token 的锁。
-		const held = readLockRecord(lockPath);
-		if (!held || held.token !== token) {
-			if (attempt + 1 < attempts) sleepSync(DELIVERED_LEDGER_LOCK_RETRY_DELAY_MS * (attempt + 1));
-			continue;
-		}
-		return { lockPath, token };
-	}
-	return undefined;
+	return acquireFileLock(deliveredLedgerFile(root), {
+		staleMs: DELIVERED_LEDGER_LOCK_STALE_MS,
+		attempts: DELIVERED_LEDGER_LOCK_RETRIES + 1,
+		retryDelayMs: DELIVERED_LEDGER_LOCK_RETRY_DELAY_MS,
+	});
 }
 
 function releaseLedgerLock(handle: LedgerLockHandle): void {
-	const record = readLockRecord(handle.lockPath);
-	if (!record) return;
-	if (record.token !== handle.token) return;
-	try {
-		fs.unlinkSync(handle.lockPath);
-	} catch {
-		/* ignore */
-	}
+	releaseFileLock(handle);
 }
 
 /**

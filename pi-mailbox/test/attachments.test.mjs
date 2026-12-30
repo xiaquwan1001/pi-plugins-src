@@ -43,8 +43,8 @@ async function boot() {
 	mkdirSync(mailbox, { recursive: true });
 	mkdirSync(uploads, { recursive: true });
 	process.env.PI_MAILBOX_DIR = mailbox;
-	delete process.env.PI_MAILBOX_UPLOAD_DIRS;
-	process.env.PI_HUB_UPLOAD_DIR = uploads;
+	process.env.PI_MAILBOX_UPLOAD_DIRS = uploads;
+	delete process.env.PI_HUB_UPLOAD_DIR;
 	delete process.env.PI_MAILBOX_DELIVER;
 
 	const mod = await import(`../index.ts?t=${Math.random()}`);
@@ -139,11 +139,12 @@ test("非图片附件：content 仍是字符串，路径以 [附件] 追加到�
 	}
 });
 
-test("未设 PI_HUB_UPLOAD_DIR：白名单是双根（<agentDir>/uploads + ~/.cache/pi-hub/uploads），根外仍拒绝", async () => {
+test("未设 PI_MAILBOX_UPLOAD_DIRS：白名单只有 <agentDir>/uploads 单根；旧 hub 上传根（<home>/.cache/pi-hub/uploads）与根外都拒绝", async () => {
 	const saved = saveEnv();
 	const app = await boot();
 	try {
-		// 一份假家目录：`<agentDir>/uploads` 与旧根 `~/.cache/pi-hub/uploads` 都能在它下面造出来
+		delete process.env.PI_MAILBOX_UPLOAD_DIRS;
+		delete process.env.PI_HUB_UPLOAD_DIR;
 		const home = join(app.base, "home");
 		const agentRoot = join(home, ".pi", "agent", "uploads");
 		const legacyRoot = join(home, ".cache", "pi-hub", "uploads");
@@ -151,7 +152,6 @@ test("未设 PI_HUB_UPLOAD_DIR：白名单是双根（<agentDir>/uploads + ~/.ca
 		mkdirSync(legacyRoot, { recursive: true });
 		process.env.HOME = home;
 		delete process.env.PI_CODING_AGENT_DIR;
-		delete process.env.PI_HUB_UPLOAD_DIR;
 
 		const fromNew = join(agentRoot, "new.png");
 		const fromLegacy = join(legacyRoot, "legacy.png");
@@ -161,7 +161,7 @@ test("未设 PI_HUB_UPLOAD_DIR：白名单是双根（<agentDir>/uploads + ~/.ca
 		writeFileSync(outside, Buffer.from([0x89, 0x50, 0x4e, 0x47, 3]));
 
 		app.write({
-			text: "双根",
+			text: "单根",
 			attachments: [
 				{ path: fromNew, mimeType: "image/png" },
 				{ path: fromLegacy, mimeType: "image/png" },
@@ -171,9 +171,10 @@ test("未设 PI_HUB_UPLOAD_DIR：白名单是双根（<agentDir>/uploads + ~/.ca
 		await app.start();
 
 		const { content } = app.sent[0];
-		assert.ok(Array.isArray(content), "两个根里的图片都该进 content 数组");
+		assert.ok(Array.isArray(content), "默认根里的图片该进 content 数组");
 		const images = content.filter((part) => part.type === "image").map((part) => part.data);
-		assert.deepEqual(images, [readFileSync(fromNew).toString("base64"), readFileSync(fromLegacy).toString("base64")]);
+		assert.deepEqual(images, [readFileSync(fromNew).toString("base64")], "旧 hub 根已退役，不再算白名单");
+		assert.match(content[0].text, new RegExp(`\\[附件\\] ${fromLegacy}`), "旧根必须降级为正文引用");
 		assert.match(content[0].text, new RegExp(`\\[附件\\] ${outside}`), "根外的图必须降级为正文引用");
 		assert.match(readFileSync(join(app.mailbox, "logs", "error.log"), "utf8"), /"reason":"outside-allowlist"/);
 	} finally {
@@ -182,7 +183,7 @@ test("未设 PI_HUB_UPLOAD_DIR：白名单是双根（<agentDir>/uploads + ~/.ca
 	}
 });
 
-test("设了 PI_HUB_UPLOAD_DIR：白名单只剩它一个根（双根里的旧根不再算）", async () => {
+test("旧 PI_HUB_UPLOAD_DIR 已退役：设了也不进白名单（只认 PI_MAILBOX_UPLOAD_DIRS / <agentDir>/uploads）", async () => {
 	const saved = saveEnv();
 	const app = await boot();
 	try {
@@ -190,13 +191,15 @@ test("设了 PI_HUB_UPLOAD_DIR：白名单只剩它一个根（双根里的旧�
 		const legacyRoot = join(home, ".cache", "pi-hub", "uploads");
 		mkdirSync(legacyRoot, { recursive: true });
 		process.env.HOME = home;
+		delete process.env.PI_MAILBOX_UPLOAD_DIRS;
+		process.env.PI_HUB_UPLOAD_DIR = legacyRoot;
 		const legacyFile = join(legacyRoot, "legacy.png");
 		writeFileSync(legacyFile, Buffer.from("png-bytes"));
 
-		app.write({ text: "单根", attachments: [{ path: legacyFile, mimeType: "image/png" }] });
+		app.write({ text: "旧 env 退役", attachments: [{ path: legacyFile, mimeType: "image/png" }] });
 		await app.start();
 
-		assert.equal(typeof app.sent[0].content, "string", "显式设了 env ⇒ 只认它，旧根降级");
+		assert.equal(typeof app.sent[0].content, "string", "旧 env 不再生效 ⇒ 该路径降级为正文引用");
 		assert.match(app.sent[0].content, /\[附件\]/);
 	} finally {
 		app.cleanup();
@@ -311,27 +314,21 @@ test("mailbox-send --attach / --attach-mime 把路径写进 attachments（不写
 
 test("uploadsDirs：HOME trim 后优先（与 kit homeDir/agentDir 同口径）", () => {
 	const env = { HOME: "  /tmp/pi-uploads-home  " };
-	assert.deepEqual(uploadsDirs(env), [
-		join("/tmp/pi-uploads-home", ".pi", "agent", "uploads"),
-		join("/tmp/pi-uploads-home", ".cache", "pi-hub", "uploads"),
-	]);
+	assert.deepEqual(uploadsDirs(env), [join("/tmp/pi-uploads-home", ".pi", "agent", "uploads")]);
 });
 
 test("uploadsDirs：HOME 空白串按未设，回退 os.homedir()", () => {
 	const env = { HOME: "   " };
-	assert.deepEqual(uploadsDirs(env), [
-		join(homedir(), ".pi", "agent", "uploads"),
-		join(homedir(), ".cache", "pi-hub", "uploads"),
-	]);
+	assert.deepEqual(uploadsDirs(env), [join(homedir(), ".pi", "agent", "uploads")]);
 });
 
-test("uploadsDirs：PI_HUB_UPLOAD_DIR 的 ~ 展开也认传入 env（与双根分支同口径）", () => {
+test("uploadsDirs：旧 PI_HUB_UPLOAD_DIR 不再被读（设了也回默认根）", () => {
 	const env = { HOME: "  /tmp/pi-upload-env-home  ", PI_HUB_UPLOAD_DIR: "~/uploads" };
-	assert.deepEqual(uploadsDirs(env), [join("/tmp/pi-upload-env-home", "uploads")]);
+	assert.deepEqual(uploadsDirs(env), [join("/tmp/pi-upload-env-home", ".pi", "agent", "uploads")]);
 });
 
 
-test("设了 PI_MAILBOX_UPLOAD_DIRS：按 path.delimiter 支持多根，旧 hub env 与默认根都不再算", async () => {
+test("设了 PI_MAILBOX_UPLOAD_DIRS：按 path.delimiter 支持多根，默认根不再算", async () => {
 	const saved = saveEnv();
 	const app = await boot();
 	try {
@@ -364,14 +361,14 @@ test("设了 PI_MAILBOX_UPLOAD_DIRS：按 path.delimiter 支持多根，旧 hub 
 		assert.ok(Array.isArray(content));
 		const images = content.filter((part) => part.type === "image").map((part) => part.data);
 		assert.deepEqual(images, [readFileSync(a).toString("base64"), readFileSync(b).toString("base64")]);
-		assert.match(content[0].text, new RegExp(`\\[附件\\] ${legacyFile}`), "新白名单之外的旧上传根必须降级");
+		assert.match(content[0].text, new RegExp(`\\[附件\\] ${legacyFile}`), "新白名单之外的上传根必须降级");
 	} finally {
 		app.cleanup();
 		restoreEnv(saved);
 	}
 });
 
-test("uploadsDirs：PI_MAILBOX_UPLOAD_DIRS 优先于 PI_HUB_UPLOAD_DIR 与默认根，逐项 trim/展开 ~/resolve", () => {
+test("uploadsDirs：PI_MAILBOX_UPLOAD_DIRS 优先于默认根与旧 hub env，逐项 trim/展开 ~/resolve", () => {
 	const env = {
 		HOME: "  /tmp/pi-upload-dirs-home  ",
 		PI_MAILBOX_UPLOAD_DIRS: ` ~/uploads-a ${delimiter} /tmp/upload-b `,
@@ -380,12 +377,9 @@ test("uploadsDirs：PI_MAILBOX_UPLOAD_DIRS 优先于 PI_HUB_UPLOAD_DIR 与默认
 	assert.deepEqual(uploadsDirs(env), [join("/tmp/pi-upload-dirs-home", "uploads-a"), "/tmp/upload-b"]);
 });
 
-test("uploadsDirs：PI_MAILBOX_UPLOAD_DIRS 全空白/空项时回退旧 env 与默认根", () => {
+test("uploadsDirs：PI_MAILBOX_UPLOAD_DIRS 全空白/空项时回退默认根（不再回退旧 hub env）", () => {
 	const empty = { HOME: "/tmp/pi-upload-dirs-empty", PI_MAILBOX_UPLOAD_DIRS: ` ${delimiter} `, PI_HUB_UPLOAD_DIR: "/tmp/legacy-fallback" };
-	assert.deepEqual(uploadsDirs(empty), ["/tmp/legacy-fallback"]);
+	assert.deepEqual(uploadsDirs(empty), [join("/tmp/pi-upload-dirs-empty", ".pi", "agent", "uploads")]);
 	const fallback = { HOME: "/tmp/pi-upload-dirs-default", PI_MAILBOX_UPLOAD_DIRS: "   " };
-	assert.deepEqual(uploadsDirs(fallback), [
-		join("/tmp/pi-upload-dirs-default", ".pi", "agent", "uploads"),
-		join("/tmp/pi-upload-dirs-default", ".cache", "pi-hub", "uploads"),
-	]);
+	assert.deepEqual(uploadsDirs(fallback), [join("/tmp/pi-upload-dirs-default", ".pi", "agent", "uploads")]);
 });

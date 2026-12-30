@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { agentDir, expandHome } from "pi-plugin-kit";
+import { agentDir } from "pi-plugin-kit";
 
 import type { InboxAttachment } from "./delivery.ts";
 import { logLine } from "./log.mjs";
@@ -46,9 +46,8 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 /**
  * 附件白名单根（见 `docs/contract-mailbox.md` §2）：
  * - `PI_MAILBOX_UPLOAD_DIRS` 设了 ⇒ 按 `path.delimiter` 拆成多个根（每项 trim、展开 `~`、resolve）后只认这些；
- * - 否则回退兼容旧的 `PI_HUB_UPLOAD_DIR`（单根；hub 拉起的子进程继承 env 的旧形态）；
- * - 两者都没设 ⇒ 默认 `<agentDir>/uploads`（本包默认根）+ `~/.cache/pi-hub/uploads`（**兼容旧路径**：
- *   旧 hub 项目留下的附件路径仍可读，新调用方应设 `PI_MAILBOX_UPLOAD_DIRS`）。
+ * - 否则 ⇒ 默认只认 `<agentDir>/uploads`（本包自己的根；旧 hub 私有 env `PI_HUB_UPLOAD_DIR`
+ *   与 `<home>/.cache/pi-hub/uploads` 旧根已退役删除）。
  */
 export function uploadsDirs(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string[] {
 	const configured = env.PI_MAILBOX_UPLOAD_DIRS?.trim();
@@ -60,15 +59,9 @@ export function uploadsDirs(env: NodeJS.ProcessEnv | Record<string, string | und
 			.map((part) => path.resolve(expandHomeTilde(part, env)));
 		if (roots.length > 0) return roots;
 	}
-	// 兼容（deprecated）：旧 hub 私有 env；新调用方用 PI_MAILBOX_UPLOAD_DIRS。
-	const legacy = env.PI_HUB_UPLOAD_DIR?.trim();
-	if (legacy) return [path.resolve(expandHomeTilde(legacy, env))];
-	// `HOME` 优先（与 `agentDir()` 同口径）：单元能在一份临时家目录里同时造出两个根。
-	// kit 的 `homeDir(env)` 未导出；`expandHome("~", env)` 与它共用同一实现（env.HOME trim 后优先，否则系统家目录）。
-	const home = expandHome("~", env);
-	return [path.join(agentDir(env), "uploads"), path.join(home, ".cache", "pi-hub", "uploads")].map((root) =>
-		path.resolve(root),
-	);
+	// `agentDir(env)` 与 `expandHomeTilde` 同口径（`env.HOME` trim 后优先，否则系统家目录），
+	// 能在同一份临时家目录里造出默认根。
+	return [path.resolve(path.join(agentDir(env), "uploads"))];
 }
 
 /** 缺 `mimeType` 时按扩展名猜；不是已知图片扩展名 ⇒ undefined（走正文引用）。 */

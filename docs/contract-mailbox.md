@@ -170,14 +170,10 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 8. **附件路径引用（`attachments`，2026-12-08 新增；兼容变更，版本不变）**：`path` 是绝对路径引用，
    读方把它变成模型能看的输入，**不复制字节、不把二进制写进信箱**：
-   - **路径白名单（双根）**：`path` 必须落在 `mailboxRoot()` 子树或上传目录白名单子树内：
-     - **默认（`PI_HUB_UPLOAD_DIR` 未设置）⇒ 双根**：`<agentDir>/uploads`（本包自己的默认根，`agentDir()` = `PI_CODING_AGENT_DIR`
-       或 `~/.pi/agent`）与 `~/.cache/pi-hub/uploads`（外部 hub 项目的上传根，**兼容读**）。
-     - `PI_HUB_UPLOAD_DIR` 设了 ⇒ 白名单**只有它一个根**（外部 hub 项目显式 export 后的单源形态）。
-       双根是**契约的永久形态**，不是过渡：hub 的 attached 模式把附件路径投给**桌面自己开的** pi 会话，
-       那些会话不是 hub 拉起的子进程、继承不到它的环境变量，只能靠这个根认出 hub 落的文件。
-       hub 显式 export `PI_HUB_UPLOAD_DIR`（2026-12-09 已落地：`pi-hub install` 写入 `hub.env` + unit）
-       只让 hub 拉起的会话走单根；不影响未设 env 的会话。
+   - **路径白名单**：`path` 必须落在 `mailboxRoot()` 子树或上传目录白名单子树内：
+     - `PI_MAILBOX_UPLOAD_DIRS` 设了（按 `path.delimiter` 拆多根）⇒ 白名单**只有这些根**（每项 trim、展开 `~`、resolve）。
+     - 未设 ⇒ **单根**：`<agentDir>/uploads`（`agentDir()` = `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`）。
+       旧 hub 私有 env `PI_HUB_UPLOAD_DIR` 与 `~/.cache/pi-hub/uploads` 旧根已退役删除（A 类 hub 退役）。
      读方 `fs.realpathSync` 解析后**比前缀**
      （挡 `../` 穿越与符号链接绕过）；相对路径一律拒绝。`mimeType` 缺省按扩展名猜
      （`.png` / `.jpg` / `.jpeg` / `.gif` / `.webp` / `.bmp` / `.heic`）。

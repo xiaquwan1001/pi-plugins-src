@@ -214,7 +214,7 @@ const CLEAN_LINES = [
   '~/.pi/agent/mailbox/presence/x.json',
   '~/.pi/agent/settings.json 的 packages 字段',
   '~/.cache/x/generated/a.ts', // 单字母通用占位
-  '~/.cache/pi-hub/uploads/a.png', // hub 契约根（双根之一）
+  '~/.pi/agent/uploads/a.png', // agentDir 下的上传根（无 ~/.cache 例外）
   'server.listen(0, "127.0.0.1")',
   'http://127.0.0.1:9/steal', // discard 端口
   'session 01234567-89ab-cdef-0123-456789abcdef',

@@ -165,15 +165,14 @@ export const CONTENT_RULES = [
   // 三个定长 lookbehind 阻止引擎从 `git` 中间（`i`/`t`）起算。2026-12-13 快照扫描实测的误报。
   { id: 'email', severity: 'block', re: /(?!git@)(?<!g)(?<!gi)(?<!git)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/, note: '硬编码邮箱（SSH 的 git@host 不算）', allow: ALLOW_CHAT_ADDRESS, sample: 'mail alice@mail.example.org / git@github.com:owner/repo' },
   // G-09：`~/.cache/<私有名>` 判 block；占位符（`<x>`、单字母 `x`、`...`）不算私有名。
-  // `~/.cache/pi-hub/uploads` 是 hub 已确认的**契约根**（PLAN 2026-12-09 裁定：双根之一）⇒ 显式白名单。
+  // 旧 hub 上传根 `~/.cache/pi-hub/uploads` 已随 A 类 hub 退役从本包删除，对应的白名单规则一并移除（不再有例外）。
   {
     id: 'cache-private',
     severity: 'block',
     // 只吃路径段：此前 `(?:\/[^\s`'")]*)` 会把中文标点/中文正文一起吞进来（测试里
-    // `~/.cache/pi-hub/uploads），根外仍拒绝` 因此匹配失败，契约白名单形同不存在）。
+    // `~/.cache/private-app/uploads），根外仍拒绝` 因此匹配失败，占位符白名单形同虚设）。
     re: /~\/\.cache\/(?!<)([A-Za-z0-9][A-Za-z0-9._-]+)(?:\/[A-Za-z0-9._-]+)*/,
     note: '~/.cache 下的本机私有目录',
-    allow: [/^~\/\.cache\/pi-hub\/uploads(?:\/.*)?$/],
     sample: 'uploads at ~/.cache/private-app/uploads/a.png',
   },
   // S-04：回环端口全量（不只某个代理口）。`127.0.0.1:9` 是 discard 测试端口 ⇒ 白名单。

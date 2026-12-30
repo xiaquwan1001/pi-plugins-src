@@ -15,6 +15,19 @@
   PID/procStart 正反例、仅历史 handoff、未来 schema/坏库 fail-open、旧路由与 spawn/wake 用法门回归。
 
 
+## 0.21.0 — 2026-12-30（breaking：附件白名单 A 类 hub 退役 + 台账锁下沉 kit）
+
+- **BREAKING**：`src/attachments.ts#uploadsDirs` 删除旧 hub 私有 env `PI_HUB_UPLOAD_DIR` 与 `<home>/.cache/pi-hub/uploads` 旧根。
+  白名单现在只有两种形态：`PI_MAILBOX_UPLOAD_DIRS` 设了 ⇒ 只认这些根（`path.delimiter` 多根）；否则 ⇒ 单根 `<agentDir>/uploads`。
+  旧 hub 根下的附件路径不再放行（降级为正文 `[附件] <path>` + `error.log` `outside-allowlist`）；需要多根就设 `PI_MAILBOX_UPLOAD_DIRS`。
+  同步更新 `docs/contract-mailbox.md` §2 白名单段、`scripts/private-patterns.mjs` 的 `cache-private` allow 规则（移除该例外）、
+  `scripts/prepublish-scan.mjs` 干净样本行与本包 README/测试。
+- `src/delivery/ledger.ts` 的投递台账跨进程锁改为薄包装 `pi-plugin-kit` 的 `acquireFileLock` / `releaseFileLock`
+  （token + 陈旧回收 + TOCTOU 复核算法与 `pi-auto-core` 等待锁共用一份）。保留默认 `attempts=15`（1 + 14 重试）、
+  失败 `logLine("error", {where:"delivered-ledger-lock",...})` 与布尔返回；行为不变。
+- 依赖下限 `pi-plugin-kit >=0.6.12` → `>=0.6.22`。
+- 保留：`src/resume.mjs`、`pi-hub-client` 依赖、`src/contract.mjs`（不加 hub 退役范围以外的改动）。
+
 ## 0.20.0 — 2026-12-30（会话认领任务可见 + `--avoid-claimed` 路由）
 
 - 新增纯 Node 只读读面 `pi-mailbox/tasks`（`readClaimedTask` / `annotateClaimedTasks`）：按在线会话条目合并
@@ -366,7 +379,7 @@
   契约 §2 语义 9 与 §6（`error.log` 字段、新增「`.rejected` —— 异步投递失败的死信」节）已同步改写。
 - **附件白名单「双根」改口径为永久形态**（文档与注释，行为不变）：hub 侧已于 2026-12-09 显式 export
   `PI_HUB_UPLOAD_DIR`（`pi-hub install` 写入 `hub.env` + unit），但它只让 **hub 拉起的子进程**走单根；
-  桌面自开的会话继承不到该 env，而 hub 的 attached 模式正是往那些会话投附件路径 ⇒ `~/.cache/pi-hub/uploads`
+  桌面自开的会话继承不到该 env，而 hub 的 attached 模式正是往那些会话投附件路径 ⇒ `<home>/.cache/pi-hub/uploads`
   兼容根不能收敛。`contract.md` §2.8 与 `src/attachments.ts` 的注释已改写，不再写「待 hub export 后收敛」。
 
 ## 0.8.0 — 2026-12-09
@@ -393,7 +406,7 @@
 **Changed（兼容读）**
 
 - **附件白名单改双根（`src/attachments.ts`）**：`PI_HUB_UPLOAD_DIR` 设了仍**只有它一个根**；未设时白名单变成
-  `[<agentDir>/uploads, ~/.cache/pi-hub/uploads]` —— 前者是本包自己的新默认，后者是旧默认，**只作兼容读**
+  `[<agentDir>/uploads, <home>/.cache/pi-hub/uploads]` —— 前者是本包自己的新默认，后者是旧默认，**只作兼容读**
   （老部署零回归）。待外部 hub 项目显式 export `PI_HUB_UPLOAD_DIR` 后，旧根从白名单里收敛掉（只改一处）。
   口径同步写进 `contract.md` §2；补 2 条用例（未设 env ⇒ 两个根内的文件都合法、根外仍拒绝；设了 env ⇒ 单根）。
 - **`boot` / `bootSession` 认 `PI_HUB_BOOT=1`（`index.ts`）**：`PI_HUB_BOOT=1` 是外部 hub 项目开机拉起子进程的

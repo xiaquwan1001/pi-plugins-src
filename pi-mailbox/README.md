@@ -62,7 +62,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `PI_WECHAT_INBOX_TTL_MS` | 未设置（停用） | 历史写方（旧版微信网关 mailbox 模式）自己读的入站有效期（当时默认 12 小时、`0` = 不过期）；本包不读它——过期只看件里的 `expiresAt`，不设即可 |
 
 另会读取下列宿主/兼容位（**不改变本包行为**，只有装了对应包才出现）：`PI_CODING_AGENT_DIR`（只用于附件根，
-**不影响信箱根**）、`PI_HUB_UPLOAD_DIR`、`PI_HUB_BOOT`、`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`、
+**不影响信箱根**）、`PI_HUB_BOOT`、`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`、
 `PI_FABRIC_*`、`PI_AUTO_STATE_DIR` / `PI_AUTO_AGENT_STATE` / `PI_AUTO_SESSION_ID` / `PI_AUTO_SKIP_DAEMON_CHECK`、
 `PI_AGENT_HANDOFF_CONFIG` —— 它们归宿主/兄弟包，本包只读不设。
 
