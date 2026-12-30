@@ -37,10 +37,14 @@ export function childProtection(result: any) {
 export type ChildPhase = "waiting" | "completed" | "failed" | "handed-off";
 export type Child = ReturnType<typeof childProtection> & { phase: ChildPhase };
 
+export function childRunId(result: { runId?: unknown; asyncId?: unknown; id?: unknown }) {
+	return result.runId ?? result.asyncId ?? result.id;
+}
+
 /** Keep only run identity and bounded facts, never parse rendered tool text or reopen a child file. */
 export function observeChild(runs: Map<string, Child>, result: any, fallback?: string, phase?: ChildPhase) {
 	if (!result || typeof result !== "object") return;
-	const id = result.runId ?? result.asyncId ?? result.id ?? fallback;
+	const id = childRunId(result) ?? fallback;
 	if (typeof id !== "string" || !id) return;
 	const prev = runs.get(id);
 	const state = result.state ?? result.status;

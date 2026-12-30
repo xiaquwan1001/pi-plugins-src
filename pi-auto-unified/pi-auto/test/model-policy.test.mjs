@@ -99,8 +99,9 @@ function createHost(opts = {}) {
   };
   const previous = process.env.PI_AUTO_MODEL_GUARDS;
   try {
-    process.env.PI_AUTO_MODEL_GUARDS = "1";
-    extension(api, { config: { redactSecrets: false, ...opts.config }, loadSecrets: () => opts.markers ?? [], register: opts.register, childPackage: "" });
+    if (opts.guards === false) delete process.env.PI_AUTO_MODEL_GUARDS;
+    else process.env.PI_AUTO_MODEL_GUARDS = "1";
+    extension(api, { config: { redactSecrets: false, ...opts.config }, loadSecrets: opts.loadSecrets ?? (() => opts.markers ?? []), register: opts.register, childPackage: "" });
   } finally {
     if (previous === undefined) delete process.env.PI_AUTO_MODEL_GUARDS;
     else process.env.PI_AUTO_MODEL_GUARDS = previous;
@@ -1142,6 +1143,149 @@ test("显式开启守卫后也不拦纯导航：拒绝风险摘要、保留旧�
   h.setEntries(old);
   assert.ok((await status(h)).includes("状态 · blocked"));
   assert.ok(!h.calls.sent.length && old.length === 5);
+});
+
+test("切换活跃路径只丢未落盘请求和来源；迟到的子任务完成只更新发起分支，重载清掉私有状态", async t => {
+  const base = { ...userMsg("start"), id: "base" };
+  const original = [base, { ...assistantMsg(), id: "old" }];
+  const { h } = fake(t, { entries: original });
+  await h.emit("session_start");
+  await status(h, "done");
+  const child = { sessionId: "local-session", runId: "original-run" };
+  h.regs.bus["subagent:async-started"](child);
+  await h.emit("input", { source: "extension", text: "not yet delivered" });
+  await h.emit("before_provider_request", { payload: {} });
+  await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk" } });
+  const next = userMsg("new path");
+  h.setEntries([base, { ...assistantMsg(), id: "new" }]);
+  await h.emit("session_tree");
+  h.regs.bus["subagent:async-complete"]({ ...child, state: "completed" });
+  await h.emit("message_end", { message: next.message });
+  h.state.entries.push(next);
+  const error = { ...assistantMsg({ stopReason: "error" }).message, errorMessage: "400 invalid_request" };
+  assert.equal(await one(h, "message_end", { message: error }), undefined);
+  await h.emit("turn_end", { outcome: "error", message: error });
+  assert.match(await status(h), /状态 · active.*已知扩展来源 0.*在途 0.*完成 0/s);
+  h.setEntries(original);
+  await h.emit("session_tree");
+  assert.match(await status(h), /状态 · completed.*完成 1/s);
+  await h.emit("before_provider_request", { payload: {} });
+  await h.emit("provider_stream_event", { data: { type: "response.refusal.done" } });
+  await h.emit("message_end", { message: assistantMsg().message });
+  await h.emit("session_start", { reason: "reload" });
+  await h.emit("agent_settled");
+  assert.match(await status(h), /状态 · active.*受控请求钩子未确认.*完成 0/s);
+});
+
+test("父路径回到原叶只重建已落盘调用，不重用未落盘预检和其它叶的子任务", async t => {
+  const base = { ...userMsg("work"), id: "base" };
+  const original = [base, { ...assistantMsg({ tools: 1 }), id: "old" }];
+  const { h } = fake(t, { entries: original, config: { maxToolCalls: 2 } });
+  await h.emit("session_start");
+  await h.emit("tool_result", { toolName: "subagent", toolCallId: "call", details: { asyncId: "r" }, content: [] });
+  const nested = { toolName: "subagent", toolCallId: "tc0/1", parentToolCallId: "tc0", input: { task: "fixture" } };
+  await h.emit("tool_call", nested);
+  assert.match(await status(h), /暂停自动续轮/);
+  h.setEntries([base]);
+  await h.emit("session_tree");
+  h.regs.bus["subagent:async-complete"]({ asyncId: "r", state: "completed" });
+  assert.match(await status(h), /在途 0.*完成 0/);
+  h.setEntries(original);
+  await h.emit("session_tree");
+  const restored = await status(h);
+  assert.match(restored, /在途 0.*完成 1/);
+  assert.doesNotMatch(restored, /暂停自动续轮/);
+  await h.emit("tool_call", nested);
+  assert.doesNotMatch(JSON.stringify(h.calls.notify), /疑似重复派发/);
+});
+
+test("显式导航至后代也丢弃旧请求；已知注入按消息保留到重载，不继承未落盘的来源", async t => {
+  const original = { ...userMsg("injected"), id: "src" };
+  const { h } = fake(t, { entries: [] });
+  await h.emit("session_start");
+  await h.emit("input", { source: "extension", text: "injected", streamingBehavior: "steer" });
+  await h.emit("message_end", { message: original.message });
+  h.state.entries.push(original);
+  assert.match(await status(h), /已知扩展来源 1/);
+  await h.emit("input", { source: "extension", text: "not delivered" });
+  await h.emit("before_provider_request", { payload: {} });
+  await h.emit("provider_stream_event", { data: { type: "response.refusal.done" } });
+  h.state.entries.push({ ...assistantMsg(), id: "descendant", parentId: "src" });
+  await h.emit("session_tree");
+  const next = userMsg("new");
+  await h.emit("message_end", { message: next.message });
+  h.state.entries.push(next);
+  await h.emit("turn_end", { message: assistantMsg().message });
+  assert.match(await status(h), /状态 · active.*已知扩展来源 1、来源不明 1/s);
+  await h.emit("session_start", { reason: "reload" });
+  assert.match(await status(h), /已知扩展来源 0、来源不明 2/);
+});
+
+test("默认关闭守卫时显式工具预算仍预检去重；终因观察保留，不注册子扩展或检查内容", async t => {
+  for (const limit of [2, 3]) {
+    const loadSecrets = t.mock.fn(() => []), register = t.mock.fn();
+    const h = createHost({ guards: false, loadSecrets, register, entries: [userMsg("work"), assistantMsg({ tools: 1 })],
+      config: { redactSecrets: true, maxToolCalls: limit } });
+    t.after(h.cleanup);
+    await h.emit("session_start");
+    assert.ok(!h.regs.events.context && !h.regs.events.session_before_tree);
+    for (const toolCallId of ["tc0", "tc0/1", "tc0/1"]) {
+      assert.equal(await one(h, "tool_call", { toolName: "read", toolCallId, input: {} }), undefined);
+    }
+    assert.equal((await status(h)).includes("暂停自动续轮"), limit === 2);
+    await h.emit("before_provider_request", { payload: { model: h.ctx.model.id } });
+    await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk" } });
+    const message = assistantMsg({ stopReason: "error" }).message;
+    assert.equal(await one(h, "message_end", { message }), undefined);
+    await h.emit("turn_end", { message, outcome: "error" });
+    assert.match(await status(h), /状态 · interrupted.*本地守卫已关闭.*credential_risk/s);
+    assert.equal(await one(h, "input", { source: "rpc", text: "verify" }), undefined);
+    assert.equal(loadSecrets.mock.callCount(), 0);
+    assert.equal(register.mock.callCount(), 0);
+    assert.equal(h.calls.acks, undefined);
+  }
+});
+
+test("空闲时切换模型不沿用已结算的物理目标；在途切换仍按本轮目标保护工具结果", async t => {
+  for (const idle of [true, false]) {
+    const { h } = fake(t);
+    h.ctx.isIdle = () => idle;
+    await h.emit("before_provider_request", { payload: {} });
+    const message = assistantMsg({ tools: 1 }).message;
+    await h.emit("message_end", { message });
+    if (idle) {
+      await h.emit("turn_end", { message });
+      await h.emit("agent_settled");
+    }
+    if (idle) await h.emit("input", { source: "extension", text: "not delivered" });
+    const previousModel = h.ctx.model;
+    h.ctx.model = { id: "other", provider: "fixture", input: ["text", "image"] };
+    await h.emit("model_select", { model: h.ctx.model, previousModel });
+    const patch = await one(h, "tool_result", { toolName: "read", content: [picture()] });
+    assert.equal(!!patch, !idle);
+    if (idle) {
+      const next = userMsg("work");
+      await h.emit("message_end", { message: next.message });
+      h.state.entries.push(next);
+      assert.match(await status(h), /已知扩展来源 0/);
+    }
+  }
+});
+
+test("实际请求目标只在本轮生效，换模型后新一轮不继承旧终因或媒体判断", async t => {
+  const { h } = fake(t, { entries: [userMsg("work"), assistantMsg()] });
+  await h.emit("before_provider_request", { payload: {} });
+  await h.emit("after_provider_response", { status: 400, headers: { "x-pool-error": "credential_risk" } });
+  const previousModel = h.ctx.model;
+  h.ctx.model = { id: "other", provider: "fixture", input: ["text", "image"] };
+  await h.emit("model_select", { model: h.ctx.model, previousModel });
+  await h.emit("turn_start");
+  assert.equal(await one(h, "tool_result", { toolName: "read", content: [picture()] }), undefined);
+  const message = assistantMsg({ model: "other", stopReason: "error" }).message;
+  assert.equal(await one(h, "message_end", { message }), undefined);
+  await h.emit("turn_end", { message, outcome: "error" });
+  assert.match(await status(h), /状态 · active · 当前模型不受控/);
+  assert.deepEqual(h.calls.setModel, []);
 });
 
 test("交接提交与实际换手分开验收，注入消息不当真人反馈", async (t) => {
