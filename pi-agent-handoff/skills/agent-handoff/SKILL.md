@@ -15,7 +15,7 @@ marker pointer only), or a pointer to the brief's file (see "What the replacemen
 receives" below). A written `brief` plus `human` merges `human` into `## 卡人的项（不要再试，等用户）`;
 an acceptance section already present in the brief body suppresses the 「未显式给出 acceptance」 prompt.
 Optionally set `model: "provider/model-id"` to select the replacement session’s model before kickoff.
-Use an exact configured model (e.g. `anthropic/claude-sonnet-4-5`); omit the field to keep normal selection.
+Use an exact configured model (e.g. `anthropic/claude-sonnet-4-5`); omit the field to keep normal selection (Hub inherits the current model and reports an explicit fallback if it cannot apply it).
 Never pass an empty string. If your client requires a value, use the full current `provider/model`
 when keeping that model is appropriate.
 It does not change Pi’s configured default.

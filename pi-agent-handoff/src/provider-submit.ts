@@ -18,6 +18,7 @@ import { hubSubmit, isLocalEndpoint, relationFor } from "./providers/hub.ts";
 import type { HubCapability, HubEndpoint, HubSubmitInput, HubSubmitResult } from "./providers/hub.ts";
 import type {
 	HandoffCallerContext,
+	HandoffOldStop,
 	HandoffSubmitInput,
 	HandoffSubmitResult,
 	PendingHandoff,
@@ -188,9 +189,11 @@ export async function submitHandoff(
 	}
 
 	let model: string | undefined;
+	let modelSource: "explicit" | "inherited" | undefined;
 	if (input.model !== undefined) {
 		const target = parseHandoffModel(input.model);
 		model = target ? `${target.provider}/${target.id}` : undefined;
+		modelSource = "explicit";
 		const failure = !target
 			? { reason: "invalid-model", message: "Expected an exact provider/model ID for the handoff model." }
 			: !hub && !ctx.modelRegistry?.getAvailable().some((available) => available.provider === target.provider && available.id === target.id)
@@ -199,6 +202,13 @@ export async function submitHandoff(
 		if (failure) {
 			appendHandoffAudit(deps.stateDir, { event: "refuse", via, cwd: ctx.cwd, sessionId, reason: failure.reason, model });
 			return { ok: false, ...failure, ...(!pending ? { retryAfterCorrection: "model" as const } : {}) };
+		}
+	} else if (hub && ctx.model && typeof ctx.model.provider === "string" && typeof ctx.model.id === "string") {
+		// Hub 默认会选 settings.defaultModel，易静默换后端：省略 model 时继承父会话当前模型。
+		const candidate = `${ctx.model.provider}/${ctx.model.id}`;
+		if (parseHandoffModel(candidate)) {
+			model = candidate;
+			modelSource = "inherited";
 		}
 	}
 
@@ -222,9 +232,13 @@ export async function submitHandoff(
 	const stampedAt = runtime.now();
 	deps.store.stamp(stampedAt, sessionId, ctx.cwd);
 	if (hub) {
-		// 原子路径：建新会话 + 投 kickoff +（stopOld）abort 旧会话，全在 hub 侧完成，本进程没有 pending。
+		// hub 通用路径：建新会话 + 投 kickoff +（非工具入口）HTTP abort 旧会话，本进程没有 pending。
+		// 工具 execute 期间不能向 hub 请求 abort 自己：Pi RPC abort 要等当前工具返回、会话 idle，
+		// 而工具正等这个 HTTP 请求 ⇒ 30s 互相等待。工具入口改为 stopOld:false，投递成功后同步
+		// 请求本地 ctx.abort()（不等待 idle），由 agent_settled 审计确认结果。
 		// hub 自己会加前缀（`【pi:handoff:kickoff】 # goal` + 来路），所以这里只发**正文**：
 		// 指针模式下正文 `指针`（全文在盘上），否则仍是 brief 全文。
+		const toolExecution = via === "tool";
 		const hubBrief = kickoff.mode === "pointer" && briefFile ? pointerBody(briefFile, result.briefBytes) : result.brief;
 		const { posted, attempts, allBeforeKickoff } = await postHubWithRetry(
 			hub.endpoint,
@@ -234,13 +248,33 @@ export async function submitHandoff(
 				brief: hubBrief,
 				goal: input.goal,
 				model,
+				...(modelSource ? { modelSource } : {}),
 				kind: input.kind,
-				stopOld: true,
+				stopOld: !toolExecution,
 				// Q8c：按 kind 推导 relation（显式 input.relation 优先；无 relay 调用方时恒 handoff）。
 				relation: relationFor({ kind: input.kind, relation: input.relation }),
 			},
 			runtime.sleepFn,
 		);
+		let oldStop: HandoffOldStop = posted.ok ? (posted.oldStop ?? "not-requested") : "not-run";
+		let stoppedOld = posted.ok ? posted.stoppedOld : undefined;
+		let oldStopError = posted.ok ? posted.oldStopError : undefined;
+		if (posted.ok && toolExecution) {
+			// 投递已完成，旧会话终止是独立结果：本地 abort 是同步请求，不把「已请求」说成「已确认 idle」。
+			stoppedOld = undefined;
+			if (typeof ctx.abort === "function") {
+				try {
+					ctx.abort();
+					oldStop = "local-abort-requested";
+				} catch (error) {
+					oldStop = "local-abort-failed";
+					oldStopError = String((error as { message?: unknown })?.message ?? error);
+				}
+			} else {
+				oldStop = "local-abort-unavailable";
+			}
+		}
+		const auditModel = posted.ok ? (posted.model ?? (posted.modelFallback ? (posted.modelFallback.actual ?? undefined) : model)) : model;
 		const clearedKeepAlive = posted.ok ? false : clearKeepAliveOnRefusal(ctx, `handoff-refused:${posted.reason}`);
 		appendHandoffAudit(deps.stateDir, {
 			event: posted.ok ? "dispatch" : "refuse",
@@ -255,10 +289,12 @@ export async function submitHandoff(
 			kickoffBytes: Buffer.byteLength(kickoff.text, "utf8"),
 			// 成功/拒收都带 goal：混合链下「这次想干什么」与「被哪条判据挡下」一样重要
 			goal: clampGoal(input.goal),
-			model,
+			...(auditModel ? { model: auditModel } : {}),
+			...(modelSource ? { modelSource } : {}),
+			...(posted.ok && posted.modelFallback ? { modelFallback: posted.modelFallback } : {}),
 			...(posted.ok
-				? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe, ...(typeof posted.createDedupe === "boolean" ? { createDedupe: posted.createDedupe } : {}), ...(typeof posted.promptDedupe === "boolean" ? { promptDedupe: posted.promptDedupe } : {}), attempts }
-				: { provider: "hub", reason: posted.reason, retryable: posted.retryable, ...(posted.retryAfterMs === undefined ? {} : { retryAfterMs: posted.retryAfterMs }), ...(posted.sessionId ? { toSessionId: posted.sessionId } : {}), ...(posted.sessionCreated === true ? { sessionCreated: true } : {}), ...(posted.promptFailed === true ? { promptFailed: true } : {}), ...(posted.operationKey ? { operationKey: posted.operationKey } : {}), attempts, clearedKeepAlive }),
+				? { provider: "hub", toSessionId: posted.id, parentId: posted.parentId ?? null, briefHash: posted.briefHash ?? null, dedupe: posted.dedupe, ...(typeof posted.createDedupe === "boolean" ? { createDedupe: posted.createDedupe } : {}), ...(typeof posted.promptDedupe === "boolean" ? { promptDedupe: posted.promptDedupe } : {}), oldStop, ...(typeof stoppedOld === "boolean" ? { stoppedOld } : {}), ...(oldStopError ? { oldStopError } : {}), attempts }
+				: { provider: "hub", reason: posted.reason, retryable: posted.retryable, ...(posted.retryAfterMs === undefined ? {} : { retryAfterMs: posted.retryAfterMs }), ...(posted.sessionId ? { toSessionId: posted.sessionId } : {}), ...(posted.sessionCreated === true ? { sessionCreated: true } : {}), ...(posted.promptFailed === true ? { promptFailed: true } : {}), ...(posted.operationKey ? { operationKey: posted.operationKey } : {}), oldStop, attempts, clearedKeepAlive }),
 		});
 		if (!posted.ok) {
 			// No kickoff or abort occurred: allow a corrected model (or default) to be retried immediately.
@@ -287,10 +323,17 @@ export async function submitHandoff(
 			queued: true,
 			provider: "hub",
 			sessionId: posted.id,
+			parentId: posted.parentId ?? null,
 			dedupe: posted.dedupe,
 			...(typeof posted.createDedupe === "boolean" ? { createDedupe: posted.createDedupe } : {}),
 			...(typeof posted.promptDedupe === "boolean" ? { promptDedupe: posted.promptDedupe } : {}),
 			...(posted.operationKey ? { operationKey: posted.operationKey } : {}),
+			...(auditModel ? { model: auditModel } : {}),
+			...(modelSource ? { modelSource } : {}),
+			...(posted.modelFallback ? { modelFallback: posted.modelFallback } : {}),
+			oldStop,
+			...(typeof stoppedOld === "boolean" ? { stoppedOld } : {}),
+			...(oldStopError ? { oldStopError } : {}),
 		};
 	}
 	runtime.setPending({

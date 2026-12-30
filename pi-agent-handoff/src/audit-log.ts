@@ -12,7 +12,7 @@ import { appendAuditLine, clampText } from "pi-plugin-kit";
 
 export interface HandoffAuditEvent {
 	/** `dispatch`（收到/发起一次派发：命令、工具记录、`agent_settled` 自动派发）| `refuse`（拒收/取消/异常，必带 `reason`）| `swapped`（真换了会话）| `deferred`（本 settle 周期的派发权被别的插件拿走，pending 留下个周期重试，见 `dispatch-arbitration`）。 */
-	event: "dispatch" | "refuse" | "swapped" | "deferred";
+	event: "dispatch" | "refuse" | "swapped" | "deferred" | "settled";
 	/**
 	 * 来源：`command`（`/handoff-new` 被打字/被 pi-auto 派发）| `tool`（`session_handoff` 记下 brief 那一刻）|
 	 * `auto`（`agent_settled` 自动派发那次，以及 `session_start` 回读 `last-handoff.json` 确认换手成功）。
@@ -67,8 +67,29 @@ export interface HandoffAuditEvent {
 	 * 只写目标本身，不写 brief 正文。
 	 */
 	goal?: string;
-	/** Explicitly requested replacement model (provider/model ID). */
+	/** Replacement model (explicit request or inherited parent model; actual when fallback known). */
 	model?: string;
+	/** Where the model default came from: explicit request / inherited parent session / hub default. */
+	modelSource?: "explicit" | "inherited" | "default";
+	/** Inherited parent model could not be applied; delivery continued with the hub default. */
+	modelFallback?: { requested: string; actual: string | null };
+	/** Hub provider targeting / lineage / delivery fields (generic API has no persisted parentId). */
+	provider?: "hub";
+	toSessionId?: string;
+	parentId?: string | null;
+	briefHash?: string | null;
+	dedupe?: boolean;
+	createDedupe?: boolean;
+	promptDedupe?: boolean;
+	operationKey?: string;
+	sessionCreated?: boolean;
+	promptFailed?: boolean;
+	/** Old-session stop outcome kept separate from kickoff delivery. */
+	oldStop?: string;
+	stoppedOld?: boolean;
+	oldStopError?: string;
+	/** `settled` audit of the aborted/ended old turn after a tool-path handoff. */
+	aborted?: boolean;
 	/** hub 错误体的 `retryable` / `retryAfterMs` 解析结果（Q8）。 */
 	retryable?: boolean;
 	retryAfterMs?: number;

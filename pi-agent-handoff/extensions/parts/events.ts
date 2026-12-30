@@ -16,6 +16,21 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 	// 派 `/reload-later`，两个命令撞一条 deferred 队列时谁也不比谁重要，以前靠扩展注册顺序分先后。
 	// 拿不到仲裁**不清 pending、不发**：下一个 settle 周期会重试（pending 与 brief 都在盘上）。
 	pi.on("agent_settled", (event, ctx) => {
+		// 工具内 hub 交接：投递已成功、旧轮在本地请求 abort 后落到 settle。只记一次旧轮终止结果
+		// （兜底/独立于新会话投递成功），消费掉即不再重复记。
+		const settlement = runtime.toolSettlement;
+		if (settlement) {
+			runtime.toolSettlement = undefined;
+			appendHandoffAudit(runtime.stateDir, {
+				event: "settled",
+				via: "tool",
+				cwd: settlement.cwd,
+				sessionId: settlement.sessionId,
+				toSessionId: settlement.toSessionId,
+				aborted: Boolean(event.aborted),
+				...(settlement.oldStop ? { oldStop: settlement.oldStop } : {}),
+			});
+		}
 		// 不清 pending：`/handoff-new` 的 replay 判定与回滚都要看它，由命令通道 `take()`。
 		if (!runtime.provider.pending()) return;
 		const claim = claimSettleDispatch(event, "handoff");
@@ -41,12 +56,14 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 	pi.on("before_agent_start", (_event, ctx) => {
 		runtime.usedThisRun = false;
 		runtime.attemptedThisRun = false;
+		runtime.toolSettlement = undefined;
 		runtime.provider.clear("new-turn", ctx.cwd);
 	});
 
 	// 会话结束（含换会话、进程退出）：pending 与兜底计时器一起撤，并把全局 provider 摘掉，
 	// 免得下一个实例（或测试）拿到指向死 store 的服务。
 	pi.on("session_shutdown", () => {
+		runtime.toolSettlement = undefined;
 		runtime.provider.clear("session-shutdown");
 		if (lookupHandoffProvider() === runtime.provider) registerHandoffProvider(undefined);
 	});

@@ -23,6 +23,21 @@ function send(env, args) {
 	return spawnSync(process.execPath, [BIN, ...args], { env, encoding: "utf8", timeout: 15_000 });
 }
 
+test("-n / --dry-run + --queue-if-offline：离线只预览，不落 pending 或 waiting", () => {
+	const g = tempEnv();
+	try {
+		for (const flag of ["-n", "--dry-run"]) {
+			const r = send(g.env, [flag, "--session-id", "sid-off", "--id", "msg-1", "--queue-if-offline", "offline preview"]);
+			assert.equal(r.status, 0, r.stderr);
+			assert.equal(fs.existsSync(g.root), false, "dry-run must not create pending");
+			assert.equal(fs.existsSync(g.auto), false, "dry-run must not create waiting");
+			assert.match(r.stdout, /^\[dry-run\].*session=sid-off/);
+		}
+	} finally {
+		g.cleanup();
+	}
+});
+
 test("--queue-if-offline：仅 --session-id；离线落 pending/<sessionId>/<id>.json 并打 queued 回执", () => {
 	const g = tempEnv();
 	try {
