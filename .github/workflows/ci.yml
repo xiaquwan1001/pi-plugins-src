@@ -1,138 +1,84 @@
 name: ci
 
-# monorepo 单一 CI：每个 workspace 跑自己的验证命令 + 跨仓契约 gate。
-#   - 契约 gate 需要「兄弟目录同时在」⇒ CI 里 checkout 整仓即可真检。
-#   - matrix 必须与根 package.json 的 `workspaces` 完全一致（双向差集为空）：留一个已删包，那条 job 只会 `No workspaces found`。
-#   - 公开仓免费 Actions：push / PR 触发日常验证；workflow_dispatch 保留手点全量。
-#   - tags-ignore 挡「release tag 重跑整条 CI」；push 必须写 branches，否则 GitHub 不为分支 push 触发。
-#   - paths-ignore 只挡 .pi/、docs/、sessions.md；registry.tsv 单改也跑契约，不触发包矩阵。
-
 on:
   push:
     branches: ['**']
     tags-ignore: ['**']
-    paths-ignore:
-      - '.pi/**'
-      - 'docs/**'
-      - 'sessions.md'
+    paths-ignore: ['.pi/**', 'docs/**', 'sessions.md']
   pull_request:
-    paths-ignore:
-      - '.pi/**'
-      - 'docs/**'
-      - 'sessions.md'
+    paths-ignore: ['.pi/**', 'docs/**', 'sessions.md']
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# One immutable, externally prepared tool/dependency bundle; never save from a code job.
+# No checkout, workspace node_modules, candidate or npm client cache in that bundle.
+env:
+  PI_CI_BUNDLE_SHA256: ${{ vars.PI_CI_BUNDLE_SHA256 }}
+
 jobs:
   changed:
-    # 变更面：算「这次改了哪些 workspace」，给下面的 packages job 当跳过判据。
-    # 判据只有一条 fail-open：看不懂的路径（根 package.json/scripts/未知目录）一律 all=true 跑全量。
-    # 选择器本体在 scripts/ci-changed.mjs，自带 --selftest（含阴性控制），由 contract job 每次跑一遍。
     name: 变更面
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
-      pkgs: ${{ steps.sel.outputs.pkgs }}
-      all: ${{ steps.sel.outputs.all }}
       any: ${{ steps.sel.outputs.any }}
       matrix: ${{ steps.sel.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0        # 要 `event.before..head` 两点才能取 diff；浅克隆只剩 head。
+          persist-credentials: false
+          fetch-depth: 0
       - id: sel
-        run: node scripts/ci-changed.mjs
+        uses: ./scripts/release/ci
+        with:
+          job: changed
 
   contract:
     name: 跨仓契约 gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      # 不保留 package-lock.json：CI 直接 npm install 取当刻解析到的版本。
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
         with:
-          node-version: "24"
-      # 变更面选择器的自测（含阴性控制：去掉 fail-open 兜底后未知目录会被静默忽略，证明跳过判据有判别力）。
-      # 放在 always-on 的 contract job 里，就不会出现「选择器坏了但没人发现」的假绿。
-      - name: 变更面选择器自测
-        run: node scripts/ci-changed.mjs --selftest
-      # bench 会实际加载 workspace 插件，先建立 pi-plugin-kit 等包的链接。
-      - run: npm install --no-audit --no-fund
-      # 仓级脚本离线单测：选择器闭包用例 / 安装版本核对用例 / bench 脚本用例。
-      # 全部纯离线（node --test，不联网、不改仓内文件）；放 always-on 的 contract job 保证每次跑。
-      - name: 仓级脚本离线单测（node --test）
-        run: node --test scripts/ci-changed-selection.test.mjs scripts/check-installed-versions.test.mjs scripts/bench/test/*.test.mjs
-      - name: 安装目录、退役状态与本机 doctor 离线夹具
-        run: |
-          node scripts/check-catalog.mjs --check
-          python3 bin/pi-plugins doctor --self-test --offline
-      - name: 独立启动器与 Pi 续轮、交接（离线模型）
-        run: node --test pi-auto-unified/autostart/*.test.mjs tests/contracts/handoff-retry.test.mjs
-      - name: mailboxRoot / CORE_API / plan.json / vendor / handoff / write-guard 契约
-        # 三态：0 全过 / 1 红 / 77 只有诚实 SKIP（如 CI 单仓检出缺邻仓外部包）。
-        run: |
-          set +e
-          node tests/contracts/contract-check.mjs
-          rc=$?
-          if [ "$rc" -eq 77 ]; then echo "诚实 SKIP：本 checkout 缺邻仓外部包"; exit 0; fi
-          exit "$rc"
-      # 发布面洁净扫描：扫的是真实 `npm pack --dry-run --json` 清单（不是猜 files）。
-      # 这条是「干净发包」的唯一机检点，必须在 push 时跑，而不是只在发版前手工跑一次。
-      - name: 发布面洁净扫描（tarball 清单）
-        run: node scripts/prepublish-scan.mjs
-      # 发布面门离线段：registry 的 legacy 软链 / systemd 单元 / npm 段 ↔ package.json。
-      # 无 systemd 的 runner 与无 registry.tsv 的 checkout 都诚实 SKIP。
-      - name: 发布面门（离线：registry ↔ 真机/package.json）
-        # gate-lib 的三态：0 全过 / 1 红 / 77 诚实 SKIP。
-        run: |
-          set +e
-          bash scripts/check-release-face.sh --offline
-          rc=$?
-          if [ "$rc" -eq 77 ]; then echo "诚实 SKIP：本 checkout 无 registry.tsv"; exit 0; fi
-          exit "$rc"
+          persist-credentials: false
+      - uses: ./scripts/release/ci
+        with:
+          job: contract
+
+  # Always run both independent, real Pi installs, even for an empty package selection.
+  consumer:
+    name: Pi 单根消费者（Mailbox / Auto）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./scripts/release/ci
+        with:
+          job: consumer
 
   packages:
     name: ${{ matrix.pkg }}
     needs: changed
-    # 跑不跑：`any` 决定「有没有要跑」。
-    # 注意 **job 级 if 里不能引用 matrix 上下文**（官方文档：if 在 strategy.matrix 展开之前求值）——
-    # 第一版就是拿 matrix.pkg 写 if，GitHub 直接判「workflow file issue」、连 job 都不建。
     if: ${{ needs.changed.outputs.any == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      # 矩阵不在这里写死：`changed` job 按改动面从 scripts/ci-matrix.json 切一张表出来。
-      # 唯一真源 = scripts/ci-matrix.json（pkg→cmd→apt），由契约门 C26 与本地 gate 双向校验 ↔ 根 workspaces。
-      # 2026-12-13 之前这里是 14 行 `- { pkg: …, cmd: … }` 静态 include，job 级 if 又不能用 matrix
-      # 上下文（if 在矩阵展开前求值）⇒ 只能整表动态化，代价是「matrix ↔ workspaces」判据的数据源跟着搬。
-      # `matrix:` 必须是 mapping（`include:` 是它的键）；直接给数组会让这个 job 在展开期就失败，
-      # 而且**不会出现在 run 的 job 列表里**——表现是「另两个 job 绿、整条 run 红」。
       matrix:
         include: ${{ fromJson(needs.changed.outputs.matrix) }}
-    env:
-      TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
         with:
-          node-version: "24"
-      - if: matrix.apt != ''
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
-      - run: npm install --no-audit --no-fund
-      # TS 面：根 tsconfig.json 一次覆盖所有带 .ts 的包（per-pkg tsconfig 只改 include，见各包 typecheck script）。
-      - name: typecheck（根 tsconfig 覆盖全部 .ts）
-        run: npm run typecheck
-      - name: 解析 workspace 路径（matrix.pkg 是包目录 basename，嵌套 workspace 需补前缀）
-        run: |
-          ws="$(node -e 'const p=require("./package.json");const n=process.argv[1];const w=(p.workspaces||[]).find(x=>x.split("/").pop()===n);process.stdout.write(w||n)' "$MATRIX_PKG")"
-          echo "WS_PATH=$ws" >> "$GITHUB_ENV"
-        env:
-          MATRIX_PKG: ${{ matrix.pkg }}
-      - name: test
-        run: npm run ${{ matrix.cmd }} -w "$WS_PATH"
-      - name: pack dry-run（发布面不漂）
-        run: npm pack --dry-run -w "$WS_PATH"
+          persist-credentials: false
+      - uses: ./scripts/release/ci
+        with:
+          job: package
+          pkg: ${{ matrix.pkg }}
