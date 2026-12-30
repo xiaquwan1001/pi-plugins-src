@@ -24,8 +24,6 @@ runs:
         package-manager-cache: false
     - if: env.PI_CI_OFFLINE == 'true'
       shell: bash
-      env:
-        PI_CI_BUNDLE_SHA256: ${{ vars.PI_CI_BUNDLE_SHA256 }}
       run: |
         if [[ -z $PI_CI_BUNDLE_SHA256 ]]; then echo 'BLOCK 77: missing trusted PI_CI_BUNDLE_SHA256'; exit 77; fi
         [[ $PI_CI_BUNDLE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
@@ -34,11 +32,10 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/pi-ci.tar
-        key: pi-ci-v1-${{ runner.os }}-${{ runner.arch }}-glibc-node26.13.1-npm12.2.3-pi1.12.0-${{ vars.PI_CI_BUNDLE_SHA256 }}
+        key: pi-ci-v1-${{ runner.os }}-${{ runner.arch }}-glibc-node26.13.1-npm12.2.3-pi1.12.0-${{ env.PI_CI_BUNDLE_SHA256 }}
     - id: run
       shell: bash
       env:
-        PI_CI_BUNDLE_SHA256: ${{ vars.PI_CI_BUNDLE_SHA256 }}
         HIT: ${{ steps.restore.outputs.cache-hit }}
         JOB: ${{ inputs.job }}
         PKG: ${{ inputs.pkg }}

@@ -23,6 +23,7 @@ concurrency:
 
 # Only an explicitly requested audit needs a pre-seeded archive.
 env:
+  PI_CI_BUNDLE_SHA256: ${{ github.event_name == 'workflow_dispatch' && inputs.offline_audit && vars.PI_CI_BUNDLE_SHA256 || '' }}
   PI_CI_OFFLINE: ${{ github.event_name == 'workflow_dispatch' && inputs.offline_audit && 'true' || 'false' }}
 
 jobs:

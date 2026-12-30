@@ -29,6 +29,7 @@ test('CI: unconditional consumer outside the dynamic packages matrix; four restr
 });
 
 test('CI: push/PR and plain dispatch do not require a pre-seeded archive', () => {
+  assert.doesNotMatch(action, /vars\./, 'repository variables are available only in the calling workflow');
   assert.match(workflow, /offline_audit:[\s\S]*type: boolean\s+default: false/);
   assert.match(workflow, /github.event_name == 'workflow_dispatch' && inputs.offline_audit/);
   assert.match(action, /if: env.PI_CI_OFFLINE != 'true'\s+uses: actions\/setup-node@/);
