@@ -215,6 +215,16 @@ export type SessionTurnCounts = {
 /** 统计会话条目的用户轮次/助手轮次/工具调用数/出现过的模型（纯只读，不含政策阈值）。 */
 export function countSessionTurns(entries: SessionEntry[]): SessionTurnCounts;
 
+export type SessionActivityCounts = SessionTurnCounts & {
+	/** 工具结果 nestedCalls.calls 中的已记录调用数，含失败。 */
+	nestedToolCalls: number;
+	/** toolCalls + nestedToolCalls，不含助手轮次。 */
+	allToolCalls: number;
+};
+
+/** 保留原 toolCalls 和 totalCalls 口径，另计已记录的嵌套调用及工具调用合计。 */
+export function countSessionActivity(entries: SessionEntry[]): SessionActivityCounts;
+
 /** 分支某点之后最后一个 compaction 的标识（id 或 timestamp），没有返回 null。 */
 export function compactionAfter(branch: SessionEntry[], branchIndex: number): string | null;
 

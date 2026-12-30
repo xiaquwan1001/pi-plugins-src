@@ -8,15 +8,12 @@
  * 用例直接 import 这里，发布入口只保留插件 `default`（2026-12-16 收窄）。
  */
 
-import type { SessionTurnCounts } from "pi-session-jsonl";
+import type { SessionActivityCounts } from "pi-session-jsonl";
 
 /** 展示阈值，不是交接线。 */
 export const THRESHOLDS = [40, 60, 80] as const;
 
-export type TurnStats = SessionTurnCounts & {
-  nestedToolCalls: number;
-  allToolCalls: number;
-};
+export type TurnStats = SessionActivityCounts;
 
 export type Snapshot = {
   at: string;

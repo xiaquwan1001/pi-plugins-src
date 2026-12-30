@@ -18,7 +18,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { activeBranchEntries, countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
+import { activeBranchEntries, countSessionActivity, ownSessionEntries, type SessionEntry } from "pi-session-jsonl";
 
 import { THRESHOLDS, crossed, report, round1, type Snapshot, type TurnStats } from "../src/readout.ts";
 
@@ -27,9 +27,7 @@ const STATUS_KEY = "pi-context-readout";
 /** 空参数 schema（工具不接受入参；不引 typebox 依赖，pi 的 TSchema 就是普通 JSON-Schema 对象） */
 const EMPTY_PARAMS = { type: "object", properties: {}, additionalProperties: false };
 
-type BranchEntry = { type?: string; message?: { role?: string; nestedCalls?: { calls?: unknown } } };
-
-function branchEntries(ctx: ExtensionContext): BranchEntry[] {
+function branchEntries(ctx: ExtensionContext): SessionEntry[] {
   try {
     const sm = (ctx as any).sessionManager;
     if (!sm) return [];
@@ -66,16 +64,7 @@ function snapshot(ctx: ExtensionContext): Snapshot {
   const remainingPercent = percent !== null ? Math.max(0, 100 - percent) : null;
   let turns: TurnStats | null = null;
   try {
-    const entries = branchEntries(ctx);
-    const counts = countSessionTurns(entries);
-    // Pi 把嵌套调用记在外层结果上。details 是工具自报，可能重复，不能再加一次。
-    let nestedToolCalls = 0;
-    for (const entry of entries) {
-      if (entry?.type !== "message" || entry.message?.role !== "toolResult") continue;
-      const calls = entry.message.nestedCalls?.calls;
-      if (Array.isArray(calls)) nestedToolCalls += calls.length;
-    }
-    turns = { ...counts, nestedToolCalls, allToolCalls: counts.toolCalls + nestedToolCalls };
+    turns = countSessionActivity(branchEntries(ctx));
   } catch {
     turns = null;
   }

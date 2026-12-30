@@ -232,17 +232,14 @@ test("context_usage 只报轮次与工具调用原始计数，不含 astra 训�
 });
 
 test("工具与命令合计顶层和已记录的嵌套拟调用：失败照计，不重复计 details 或 fork 父历史", async (t) => {
-  const calls = [{ name: "read", status: "ok" }, { name: "read", status: "error" }];
-  const result = { type: "message", message: { role: "toolResult", toolName: "codemode",
-    nestedCalls: { complete: false, calls }, details: { calls } } };
-  const entries = [
-    { ...result, timestamp: new Date(100).toISOString() },
-    { type: "message", message: { role: "assistant", content: [
-      { type: "toolCall", name: "codemode" }, { type: "tool_use", name: "read" },
-    ] } },
-    result,
-    { type: "message", message: { role: "toolResult", details: { calls } } },
-    { type: "message", message: { role: "toolResult", nestedCalls: { calls: "bad" } } },
+  const calls = [{ name: "read", status: "ok" }, { name: "read", status: "error" },
+    { name: "subagent", arguments: { task: "review patch" }, status: "error" }];
+  const result = nestedCalls => ({ type: "message", message: { role: "toolResult", toolName: "codemode", nestedCalls, details: { calls } } });
+  const parent = { ...result({ calls }), timestamp: new Date(100).toISOString() };
+  const batch = { type: "message", message: { role: "assistant", content: [
+    { type: "toolCall", name: "codemode" }, { type: "tool_use", name: "read" },
+  ] } };
+  const entries = [parent, batch, result({ complete: false, calls }), result(), result({ calls: "bad" }),
     { type: "message", message: { role: "user", nestedCalls: { calls } } },
   ];
   const host = createHost(contextReadout, { entries, tokens: null });
@@ -250,12 +247,17 @@ test("工具与命令合计顶层和已记录的嵌套拟调用：失败照计�
   host.ctx.sessionManager.getHeader = () => ({ parentSession: "parent", timestamp: new Date(200).toISOString() });
   const { content, details: { turns } } = await host.tool();
   assert.deepEqual([turns.toolCalls, turns.totalCalls], [2, 3]);
-  assert.deepEqual([turns.nestedToolCalls, turns.allToolCalls], [2, 4]);
-  const totals = /工具拟调用 4（顶层 2 \+ 嵌套 2/;
+  assert.deepEqual([turns.nestedToolCalls, turns.allToolCalls], [3, 5]);
+  const totals = /工具拟调用 5（顶层 2 \+ 嵌套 3/;
   assert.match(content[0].text, totals);
   assert.equal(content[0].text.split("\n").length, 2);
   await host.command();
   assert.match(host.notes.at(-1).message, totals);
+
+  host.setEntries([parent, batch]);
+  const switched = await host.tool();
+  assert.equal(switched.details.turns.allToolCalls, 2);
+  assert.match(switched.content[0].text, /工具拟调用 2$/);
 });
 
 test("只有 getEntries 时沿当前叶回溯，不计已离开的嵌套调用", async (t) => {

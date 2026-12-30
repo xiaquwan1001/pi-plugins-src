@@ -579,10 +579,23 @@ test("子任务三类证据独立，在途等待，失败不重派，已完成�
 });
 
 test("嵌套只计结果记录数组，失败照计并保留派发查重", async (t) => {
-  const calls = [{ name: "subagent", arguments: { task: "review patch" }, status: "error" }];
+  const calls = [{ name: "read", status: "ok" }, { name: "read", status: "error" },
+    { name: "subagent", arguments: { task: "review patch" }, status: "error" }];
   const result = nestedCalls => ({ type: "message", message: { role: "toolResult", toolName: "codemode", nestedCalls, details: { calls } } });
-  const { h } = fake(t, { entries: [userMsg("work"), assistantMsg({ tools: 2 }), result({ calls }), result({ calls: "bad" })] });
-  assert.match(await status(h), /工具拟调用 3 · .*嵌套 1/);
+  const parent = { ...result({ calls }), timestamp: new Date(100).toISOString() };
+  const batch = { type: "message", message: { role: "assistant", content: [
+    { type: "toolCall", name: "codemode" }, { type: "tool_use", name: "read" },
+  ] } };
+  const { h } = fake(t, {
+    header: { parentSession: "parent", timestamp: new Date(200).toISOString() },
+    entries: [parent, batch, result({ complete: false, calls }), result(), result({ calls: "bad" }),
+      { type: "message", message: { role: "user", nestedCalls: { calls } } },
+    ],
+  });
+  assert.match(await status(h), /工具拟调用 5 · .*嵌套 3/);
+  h.setEntries([parent, batch]);
+  assert.match(await status(h), /工具拟调用 2 · .*嵌套 0/);
+  h.setEntries([parent, batch, result({ calls })]);
   const dup = await one(h, "tool_call", { toolName: "subagent", input: { task: "review patch" } });
   assert.equal(dup, undefined);
   assert.match(h.calls.notify.at(-1).message, /重复派发/);

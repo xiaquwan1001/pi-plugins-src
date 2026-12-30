@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countSessionTurns, ownSessionEntries } from "../index.mjs";
+import { countSessionActivity, countSessionTurns, ownSessionEntries } from "../index.mjs";
 
 const T = "2026-01-01T00:00:01.000Z";
 const msg = (id, parentId, message) => ({ type: "message", id, parentId, timestamp: T, message });
@@ -41,29 +41,46 @@ test("countSessionTurns counts user/assistant/valid/tool calls and models", () =
     assistant("a2", "u2", { stopReason: "error", blocks: [] }),
     assistant("a3", "u2", { stopReason: "stop", model: "other", provider: "p2", blocks: [{ type: "tool_use" }] }),
   ];
-  const counts = countSessionTurns(entries);
-  assert.deepEqual(
-    {
-      userTurns: counts.userTurns,
-      assistantTurns: counts.assistantTurns,
-      validAssistantTurns: counts.validAssistantTurns,
-      toolCalls: counts.toolCalls,
-      totalCalls: counts.totalCalls,
-      modelIds: counts.modelIds,
-      lastModel: counts.lastModel,
-      lastProvider: counts.lastProvider,
-    },
-    {
-      userTurns: 2,
-      assistantTurns: 3,
-      validAssistantTurns: 2,
-      toolCalls: 3,
-      totalCalls: 6,
-      modelIds: ["gpt-6.3-astra", "other"],
-      lastModel: "other",
-      lastProvider: "p2",
-    },
-  );
+  assert.deepEqual(countSessionTurns(entries), {
+    userTurns: 2,
+    assistantTurns: 3,
+    validAssistantTurns: 2,
+    toolCalls: 3,
+    totalCalls: 6,
+    modelIds: ["gpt-6.3-astra", "other"],
+    lastModel: "other",
+    lastProvider: "p2",
+  });
+});
+
+test("countSessionActivity adds recorded nested attempts without changing countSessionTurns", () => {
+  const calls = [{ name: "read", status: "ok" }, { name: "read", status: "error" }];
+  const entries = [
+    assistant("a", null, { blocks: [{ type: "toolCall" }, { type: "tool_use" }] }),
+    msg("r", "a", { role: "toolResult", nestedCalls: { complete: false, calls }, details: { calls } }),
+    msg("f", "r", { role: "toolResult", isError: true, nestedCalls: { calls: [{ status: "error" }] } }),
+  ];
+  const turns = {
+    userTurns: 0, assistantTurns: 1, validAssistantTurns: 1, toolCalls: 2, totalCalls: 3,
+    modelIds: ["gpt-6.3-astra"], lastModel: "gpt-6.3-astra", lastProvider: "custom.pirten",
+  };
+  assert.deepEqual(countSessionTurns(entries), turns);
+  assert.deepEqual(countSessionActivity(entries), { ...turns, nestedToolCalls: 3, allToolCalls: 5 });
+});
+
+test("countSessionActivity ignores missing, non-array and misplaced nested records", () => {
+  const nestedCalls = { calls: [{ name: "read" }] };
+  const entries = [
+    null, {}, { type: "message" }, { type: "custom", message: { role: "toolResult", nestedCalls } },
+    msg("u", null, { role: "user", nestedCalls }),
+    msg("a", "u", { role: "assistant", content: "bad", nestedCalls }),
+    msg("r", "a", { role: "toolResult", details: nestedCalls }),
+    msg("b", "r", { role: "toolResult", nestedCalls: { calls: { length: 7 } } }),
+    msg("s", "b", { role: "toolResult", nestedCalls: { calls: "bad" } }),
+  ];
+  for (const input of [null, {}, entries]) {
+    assert.deepEqual(countSessionActivity(input), { ...countSessionTurns(input), nestedToolCalls: 0, allToolCalls: 0 });
+  }
 });
 
 test("countSessionTurns tolerates empty/non-array/odd entries", () => {

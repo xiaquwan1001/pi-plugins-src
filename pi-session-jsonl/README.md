@@ -22,6 +22,7 @@
   `inspectSessionFile(file, opts?)`（NUL/badLines/salvageable/tailPartial；新鲜度由 `now`/`freshMs` 注入）、
   `readTailText(file, tailBytes)`（UTF-8 边界安全的尾窗）。
 - **语义原语**：`activeBranchEntries(entries)`、`compactionAfter(branch, branchIndex)`、
+  `ownSessionEntries(branch, header)`、`countSessionTurns(entries)`、`countSessionActivity(entries)`、
   `sessionTailSignals(entries, branch)`、`reduceSessionSummary(file, opts?)`（流式/尾窗归约摘要；
   `<project_instructions>` 等跳过策略由调用方 `skipUserText` 注入）。
 - **布局**：`listSessionFiles(root, opts?)`（递归只读、不跟 symlink；默认跳过 `subagent-artifacts`，
@@ -63,12 +64,16 @@ const compactionAt = compactionAfter(branch, branch.length - 1);
 行/文本：`parseEntries`、`salvageLine`、`textOfContent`、`extractMessageText`、`truncateUtf8`。
 只读文件：`readRange`、`lastNewlineOffset`、`readSessionEntries`、`discoverHeader`、`scanTopLevelKeys`、
 `rawJsonValueToString`、`analyzeHeaderFileBasic`、`scanTailLines`、`inspectSessionFile`、`readTailText`。
-语义：`activeBranchEntries`、`compactionAfter`、`sessionTailSignals`、`reduceSessionSummary`。
+语义：`activeBranchEntries`、`ownSessionEntries`、`countSessionTurns`、`countSessionActivity`、
+`compactionAfter`、`sessionTailSignals`、`reduceSessionSummary`。
 布局：`listSessionFiles`、`sessionIdFromFile`、`sessionBucketName`、`sessionsRoot`。
 类型（`index.d.mts`）：`SessionEntry`、`ParseResult`、`TruncateResult`、`HeaderDiscovery`、`HeaderBasicAnalysis`、
-`InspectSessionFileResult`、`TailTextResult`、`SessionSummary` 等。
+`InspectSessionFileResult`、`TailTextResult`、`SessionSummary`、`SessionTurnCounts`、`SessionActivityCounts` 等。
 
-用 countSessionTurns(ownSessionEntries(branch, header)) 统计本会话活跃分支。仅在有 parentSession 和有效 header 时间时排除更早的消息；时间缺失保留。userTurns 统计 user 角色，不识别真人；custom_message 不计入。
+用 `countSessionActivity(ownSessionEntries(branch, header))` 统计本会话活跃分支。仅在有 `parentSession` 和有效 header 时间时排除更早的消息；时间缺失保留。`userTurns` 统计 user 角色，不识别真人；`custom_message` 不计入。
+
+- `countSessionTurns` 的键集和口径不变：`toolCalls` 只计助手消息里的 `toolCall` / `tool_use` 块，`totalCalls` 为助手轮数加顶层调用数。
+- `countSessionActivity` 保留上述统计，另返回 `nestedToolCalls` 和 `allToolCalls`。前者只计 `toolResult` 消息中 `nestedCalls.calls` 数组的长度（含失败、未完成批次中已有的记录，不再计 `details.calls`）；后者为顶层与嵌套之和，不含助手轮次。未记录的预检调用不计入。
 
 ## 只读保证
 

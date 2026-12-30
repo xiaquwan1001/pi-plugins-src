@@ -792,10 +792,23 @@ export function activeBranchEntries(entries) {
  * @returns {{userTurns:number, assistantTurns:number, validAssistantTurns:number, toolCalls:number, totalCalls:number, modelIds:string[], lastModel:string|null, lastProvider:string|null}}
  */
 export function countSessionTurns(entries) {
+  const { nestedToolCalls, allToolCalls, ...turns } = countSessionActivity(entries);
+  return turns;
+}
+
+/**
+ * 在原轮次统计上增加外层工具结果记录的嵌套调用数，以及顶层与嵌套之和。
+ * 失败和未完成批次中已记录的调用也计入；不重复计工具自报的 details.calls。
+ *
+ * @param {any[]} entries
+ * @returns {ReturnType<typeof countSessionTurns> & {nestedToolCalls:number, allToolCalls:number}}
+ */
+export function countSessionActivity(entries) {
   let userTurns = 0;
   let assistantTurns = 0;
   let validAssistantTurns = 0;
   let toolCalls = 0;
+  let nestedToolCalls = 0;
   const modelIds = [];
   let lastModel = null;
   let lastProvider = null;
@@ -806,6 +819,11 @@ export function countSessionTurns(entries) {
     const role = message.role;
     if (role === "user") {
       userTurns += 1;
+      continue;
+    }
+    if (role === "toolResult") {
+      const calls = message.nestedCalls?.calls;
+      if (Array.isArray(calls)) nestedToolCalls += calls.length;
       continue;
     }
     if (role !== "assistant") continue;
@@ -830,6 +848,8 @@ export function countSessionTurns(entries) {
     modelIds,
     lastModel,
     lastProvider,
+    nestedToolCalls,
+    allToolCalls: toolCalls + nestedToolCalls,
   };
 }
 

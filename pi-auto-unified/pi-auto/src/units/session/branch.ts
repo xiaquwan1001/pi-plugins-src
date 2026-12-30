@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { countSessionTurns, ownSessionEntries } from "pi-session-jsonl";
+import { countSessionActivity, ownSessionEntries } from "pi-session-jsonl";
 import { assessSession, matchesModel, normalizeDispatchText, type ModelPolicy } from "pi-auto-core/model-policy";
 import { CONTINUE_TYPE } from "../../policy/model-text.ts";
 import { readChildResult } from "./children.ts";
@@ -96,11 +96,11 @@ export function extractDispatchTasks(toolName: string, input: any): string[] {
 
 /** Pure projection. Do not add counts from an earlier leaf to counts from the new path. */
 export function project(entries: any[], model: any, config: ModelPolicy, tokens: number | null) {
-	const counts = countSessionTurns(entries);
+	const counts = countSessionActivity(entries);
 	const dispatches = new Set<string>();
 	const runs = new Map<string, Child>();
 	let attempts = 0;
-	let results = 0, nested = 0, injected = 0, lastAssistant: any;
+	let results = 0, injected = 0, lastAssistant: any;
 	let historical: { id: string; provider: string } | undefined;
 	const dispatch = (name: string, input: unknown) => {
 		for (const task of extractDispatchTasks(name, input)) dispatches.add(normalizeDispatchText(task));
@@ -122,15 +122,14 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 			results++;
 			readChildResult(runs, m.toolName, m.details, m.toolCallId, m.isError);
 			const calls = m.nestedCalls?.calls;
-			if (Array.isArray(calls)) {
-				nested += calls.length;
-				if (config.blockDuplicateDispatch) for (const call of calls) if (call) dispatch(call.name, call.arguments);
+			if (config.blockDuplicateDispatch && Array.isArray(calls)) {
+				for (const call of calls) if (call) dispatch(call.name, call.arguments);
 			}
 		}
 	}
 	// Model-id-only counters cannot match provider-qualified rules.
-	const a = assessSession({ counts: { ...counts, toolCalls: counts.toolCalls + nested }, model: historical ?? model, contextTokens: tokens, config });
-	return { a, entries, dispatches, attempts, runs, lastAssistant, results, nested, injected };
+	const a = assessSession({ counts: { ...counts, toolCalls: counts.allToolCalls }, model: historical ?? model, contextTokens: tokens, config });
+	return { a, entries, dispatches, attempts, runs, lastAssistant, results, nested: counts.nestedToolCalls, injected };
 }
 
 export function canContinue(task: Task | undefined, attempts: number, previous: number | undefined, limit: number) {
