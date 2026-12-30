@@ -1,0 +1,44 @@
+{
+  "format": "pi-release-record",
+  "formatVersion": 1,
+  "kind": "snapshot",
+  "snapshotId": "snapshot-sample-0123456",
+  "createdAt": "2026-12-30T00:00:00.000Z",
+  "source": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "dirty": false
+  },
+  "toolchain": {
+    "node": "26.13.1",
+    "npm": "12.2.3"
+  },
+  "baselineId": "baseline-sample-2026-12-30",
+  "packages": {
+    "pi-plugin-kit": {
+      "name": "pi-plugin-kit",
+      "path": "pi-plugin-kit",
+      "version": "1.3.0",
+      "sri": "sha512-XujMJlcDl1ptTR1h4SZXdDs95NCNb/lC1OU7mLg7At642RdzcuMPDNlX+maVheLI9loFMORMRNfcSoqJZxsHwg==",
+      "artifact": "pi-plugin-kit-1.3.0.tgz",
+      "dependencies": {}
+    },
+    "pi-agent-handoff": {
+      "name": "pi-agent-handoff",
+      "path": "pi-agent-handoff",
+      "version": "2.4.0",
+      "sri": "sha512-nD/nkrZ2ABX4vQemcSVijP8zTwbjQtV5wbCpGInHF1/pbcfB429UYW3TtI0FZ/yuXTUJxFdB6+0Xfa3ScNtWOA==",
+      "artifact": "pi-agent-handoff-2.4.0.tgz",
+      "dependencies": {
+        "pi-plugin-kit": "^1.3.0"
+      }
+    },
+    "pi-auto-unattended": {
+      "name": "pi-auto-unattended",
+      "path": "pi-auto-unified/pi-auto",
+      "version": "8.3.0",
+      "sri": "sha512-vlrsGB6wZ5XuFmC/eeyufEH84DqJo+LLL4mxb7bfc1B3C1isVw6B3o00BAl1jF1jw7dJuGfBRyCRh9d6jTj/xA==",
+      "artifact": "../outside/pi-auto-unattended-8.3.0.tgz",
+      "dependencies": {}
+    }
+  }
+}

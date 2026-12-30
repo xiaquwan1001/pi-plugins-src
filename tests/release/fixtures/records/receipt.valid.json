@@ -1,0 +1,19 @@
+{
+  "format": "pi-release-record",
+  "formatVersion": 1,
+  "kind": "receipt",
+  "receiptId": "receipt-sample-0001",
+  "createdAt": "2026-12-30T00:00:00.000Z",
+  "batchId": "batch-sample-2026-12-30",
+  "packages": {
+    "pi-plugin-kit": {
+      "name": "pi-plugin-kit",
+      "version": "1.3.0",
+      "registry": "https://registry.npmjs.org/",
+      "sri": "sha512-XujMJlcDl1ptTR1h4SZXdDs95NCNb/lC1OU7mLg7At642RdzcuMPDNlX+maVheLI9loFMORMRNfcSoqJZxsHwg==",
+      "tag": "latest",
+      "result": "confirmed",
+      "verifiedAt": "2026-12-30T00:00:00.000Z"
+    }
+  }
+}

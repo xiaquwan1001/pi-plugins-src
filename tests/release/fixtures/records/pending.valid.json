@@ -1,0 +1,54 @@
+{
+  "format": "pi-release-record",
+  "formatVersion": 1,
+  "kind": "pending",
+  "pendingId": "pending-sample-0123456",
+  "createdAt": "2026-12-30T00:00:00.000Z",
+  "sourceCommit": "0123456789abcdef0123456789abcdef01234567",
+  "baselineId": "baseline-sample-2026-12-30",
+  "packages": {
+    "pi-plugin-kit": {
+      "name": "pi-plugin-kit",
+      "status": "pending",
+      "diffBasis": "打包内容与基线不同：新增导出",
+      "suggestedVersion": "1.3.0",
+      "minDependencies": {}
+    },
+    "pi-agent-handoff": {
+      "name": "pi-agent-handoff",
+      "status": "pending",
+      "diffBasis": "开始消费 pi-plugin-kit 新导出",
+      "suggestedVersion": "2.4.0",
+      "minDependencies": {
+        "pi-plugin-kit": ">=1.3.0"
+      }
+    },
+    "pi-auto-unattended": {
+      "name": "pi-auto-unattended",
+      "status": "unchanged",
+      "diffBasis": "打包内容与基线一致",
+      "suggestedVersion": null,
+      "minDependencies": {},
+      "blockers": []
+    },
+    "pi-notify-core": {
+      "name": "pi-notify-core",
+      "status": "deferred",
+      "diffBasis": "仅随包 README 修改",
+      "suggestedVersion": null,
+      "minDependencies": {},
+      "reason": "默认等下次发布带上",
+      "blockers": []
+    },
+    "pi-sudo-gate": {
+      "name": "pi-sudo-gate",
+      "status": "blocked",
+      "diffBasis": "无可用基线",
+      "suggestedVersion": null,
+      "minDependencies": {},
+      "blockers": [
+        "基线未知：公开版本未核实"
+      ]
+    }
+  }
+}

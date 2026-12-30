@@ -1,0 +1,45 @@
+{
+  "format": "pi-release-record",
+  "formatVersion": 2,
+  "kind": "baseline",
+  "baselineId": "baseline-sample-2026-12-30",
+  "createdAt": "2026-12-30T00:00:00.000Z",
+  "packages": {
+    "pi-plugin-kit": {
+      "name": "pi-plugin-kit",
+      "version": "1.2.0",
+      "sri": "sha512-XujMJlcDl1ptTR1h4SZXdDs95NCNb/lC1OU7mLg7At642RdzcuMPDNlX+maVheLI9loFMORMRNfcSoqJZxsHwg==",
+      "registry": "https://registry.npmjs.org/",
+      "tag": "latest",
+      "sourceCommit": "unknown",
+      "verifiedAt": "2026-12-30T00:00:00.000Z"
+    },
+    "pi-agent-handoff": {
+      "name": "pi-agent-handoff",
+      "version": "2.3.0",
+      "sri": "sha512-nD/nkrZ2ABX4vQemcSVijP8zTwbjQtV5wbCpGInHF1/pbcfB429UYW3TtI0FZ/yuXTUJxFdB6+0Xfa3ScNtWOA==",
+      "registry": "https://registry.npmjs.org/",
+      "tag": "latest",
+      "sourceCommit": "0123456789abcdef0123456789abcdef01234567",
+      "verifiedAt": "2026-12-30T00:00:00.000Z"
+    },
+    "pi-auto-unattended": {
+      "name": "pi-auto-unattended",
+      "version": "8.2.0",
+      "sri": "sha512-vlrsGB6wZ5XuFmC/eeyufEH84DqJo+LLL4mxb7bfc1B3C1isVw6B3o00BAl1jF1jw7dJuGfBRyCRh9d6jTj/xA==",
+      "registry": "https://registry.npmjs.org/",
+      "tag": "latest",
+      "sourceCommit": "0123456789abcdef0123456789abcdef01234567",
+      "verifiedAt": "2026-12-30T00:00:00.000Z"
+    },
+    "pi-notify-core": {
+      "name": "pi-notify-core",
+      "version": "1.0.0",
+      "sri": "sha512-gPWi4+t13Smmi9co8XsXkSgsqf226OUrkVsSSZqijGIFv7OtxIpX25576HEMc8siGMP/GY521RRtFi0J+TthNQ==",
+      "registry": "https://registry.npmjs.org/",
+      "tag": "latest",
+      "sourceCommit": "unknown",
+      "verifiedAt": "2026-12-30T00:00:00.000Z"
+    }
+  }
+}
