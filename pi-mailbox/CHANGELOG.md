@@ -1,5 +1,21 @@
 # Changelog
 
+## 未发布 — 2026-12-30（会话认领任务可见 + `--avoid-claimed` 路由）
+
+- 新增纯 Node 只读读面 `pi-mailbox/tasks`（`readClaimedTask` / `annotateClaimedTasks`）：按在线会话条目合并
+  `pi-taskboard/contract`（doing/reserved 租约与成员槽，sessionId 优先、pid+procStart 兜底）与
+  `pi-agent-handoff/contract`（交接审计 goal / brief 首行）两个可选来源；缺包/读失败/未命中一律 fail-open `null`。
+  `pi-taskboard` / `pi-agent-handoff` 以 optional peer dependency 声明，不装也能照旧跑。
+- `mailbox-send --list` 文本追加 `[source[:taskId] state] title`，`--list --json` 派生字段 `claimedTask`（不落盘）；
+  `PI_MAILBOX_CLAIMED_TASKS=0` 可关掉整层读取。
+- 新增 opt-in `--avoid-claimed`（只配 `-C`、无身份选择器/`--all`/`--wake`）：排除已认领会话后再判命中/歧义；
+  剩余 0 且配 `--spawn-if-missing` 走既有 `pi-peer-agent --source mailbox` 拉起新会话路径（不写 inbox），
+  未配 spawn 则 exit 3 `[all-claimed]`；任务归属读不到时按未认领处理，默认行为与旧版完全一致。
+- 文档：`docs/contract-mailbox.md` 新增 §8.3（协议字段/contractVersion 2 不变）；README 增补选项/环境变量/说明。
+- 用例：新增 `test/claimed-task-routing.test.mjs`（两来源展示、混合/全认领/旧模式阴性控制、fail-open、用法门、
+  真 `pi-peer-agent` + 假 hub e2e）与 `test/claimed-task-unit.test.mjs`（优先级/回退/缓存）。
+
+
 ## 0.19.0 — 2026-12-30
 
 - 提高 `pi-plugin-kit` 和 `pi-session-registry` 依赖下限，确保文件时间读取和名册写入入口可用。

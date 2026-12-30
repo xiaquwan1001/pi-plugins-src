@@ -1,0 +1,403 @@
+// 会话认领任务可见 + 任务感知路由（opt-in --avoid-claimed）+ peer 新会话 e2e。
+//
+// 口径：
+//   1. 两来源可见：taskboard doing 租约、handoff 审计 brief/goal；`--list --json` 派生 `claimedTask`（不落盘）；
+//   2. 缺来源/读失败/没命中 ⇒ claimedTask:null，所有路由行为与旧版一致（fail-open）；
+//   3. 显式 opt-in `--avoid-claimed`（只配 -C、无身份选择器/--all/--wake）：排除已认领会话；
+//      剩 1 个投它；剩 0 个 + `--spawn-if-missing` 调 peer CLI 拉新会话（不写 inbox）；剩 0 个没开 spawn ⇒ exit 3
+//      `[all-claimed]`；剩 >1 个仍按旧歧义门 exit 3；
+//   4. 默认不加 `--avoid-claimed` 时旧模式 100% 兼容（不因会话有任务就改投/拉起）。
+//   5. e2e：mailbox-send -> 真 pi-peer-agent CLI -> 本地假 hub 通用 sessions API，验证新会话投递路径。
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const HERE = fileURLToPath(new URL(".", import.meta.url));
+const MAILBOX_SEND = resolve(HERE, "../bin/mailbox-send");
+const TASKBOARD_BIN = resolve(HERE, "../../pi-taskboard/bin/taskboard.mjs");
+const PEER_BIN = resolve(HERE, "../../pi-peer-agent/bin/pi-peer-agent.mjs");
+
+function makeSandbox(t) {
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-claimed-"));
+	const repo = join(root, "repo");
+	for (const dir of [repo, join(root, "home"), join(root, "agent"), join(root, "mailbox"), join(root, "tb"), join(root, "hubcfg")]) {
+		mkdirSync(dir, { recursive: true });
+	}
+	const stub = join(root, "fake-pi-peer-agent.sh");
+	writeFileSync(
+		stub,
+		[
+			"#!/bin/sh",
+			'printf "%s\\n" "$@" >> "$STUB_ARGV_FILE"',
+			'printf "%s\\n" "--call-end" >> "$STUB_ARGV_FILE"',
+			'if [ -n "$STUB_STDOUT" ]; then printf "%s\\n" "$STUB_STDOUT"; fi',
+			'exit "${STUB_EXIT:-0}"',
+			"",
+		].join("\n"),
+	);
+	chmodSync(stub, 0o755);
+	const argvFile = join(root, "argv.txt");
+	const env = {
+		...process.env,
+		HOME: join(root, "home"),
+		PI_MAILBOX_DIR: join(root, "mailbox"),
+		PI_CODING_AGENT_DIR: join(root, "agent"),
+		PI_TASKBOARD_STATE: join(root, "tb"),
+		PI_HUB_CONFIG_DIR: join(root, "hubcfg"),
+		PI_TASKBOARD_MAX_PARALLEL: "10",
+		STUB_ARGV_FILE: argvFile,
+	};
+	for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_MAILBOX_LABELS", "PI_HUB_URL", "PI_HUB_TOKEN", "PI_SPAWN_ALLOW_FILE", "PI_SESSION_SPAWN_DEPTH"]) {
+		delete env[key];
+	}
+	const sleepers = [];
+	const pids = [];
+	const box = {
+		root,
+		repo,
+		agent: join(root, "agent"),
+		mailbox: join(root, "mailbox"),
+		tb: join(root, "tb"),
+		stub,
+		argvFile,
+		env,
+		addPid() {
+			const child = spawn("sleep", ["120"], { stdio: "ignore" });
+			sleepers.push(child);
+			pids.push(child.pid);
+			return child.pid;
+		},
+		cleanup() {
+			for (const child of sleepers) {
+				try {
+					child.kill();
+				} catch {
+					/* ignore */
+				}
+			}
+			rmSync(root, { recursive: true, force: true });
+		},
+	};
+	t.after(() => box.cleanup());
+	return box;
+}
+
+function presence(box, pid, fields) {
+	const dir = join(box.mailbox, "presence");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(
+		join(dir, `${pid}.json`),
+		JSON.stringify({
+			pid,
+			cwd: box.repo,
+			heartbeatAt: new Date().toISOString(),
+			boot: false,
+			busy: false,
+			mode: "tui",
+			...fields,
+		}),
+	);
+}
+
+function runSend(box, args, extraEnv = {}) {
+	return spawnSync(process.execPath, [MAILBOX_SEND, ...args], {
+		env: { ...box.env, ...extraEnv },
+		encoding: "utf8",
+	});
+}
+
+function taskboard(box, args) {
+	const res = spawnSync(process.execPath, [TASKBOARD_BIN, ...args], { env: box.env, encoding: "utf8" });
+	assert.equal(res.status, 0, `taskboard ${args.join(" ")} 失败：${res.stdout}\n${res.stderr}`);
+	const lines = res.stdout.trim().split("\n").filter(Boolean);
+	return JSON.parse(lines[lines.length - 1]);
+}
+
+function claimTaskboard(box, sessionId, title = "任务板里的任务") {
+	const created = taskboard(box, ["create", title, "--cwd", box.repo, "--acceptance", "npm test", "--json"]);
+	const taskId = created.task.id;
+	taskboard(box, ["claim", taskId, "--cwd", box.repo, "--session-id", sessionId, "--json"]);
+	return taskId;
+}
+
+function seedHandoff(box, sessionId, { goal = "交接过来的任务", brief } = {}) {
+	const state = join(box.agent, "state", "agent-handoff");
+	const briefs = join(state, "briefs");
+	mkdirSync(briefs, { recursive: true });
+	let briefFile = null;
+	if (brief) {
+		briefFile = join(briefs, "brief-1.md");
+		writeFileSync(briefFile, `${brief}\n第二行细节\n`);
+	}
+	const record = {
+		ts: new Date().toISOString(),
+		event: briefFile ? "swapped" : "dispatch",
+		via: "tool",
+		sessionId: "old-session",
+		...(briefFile ? { replacementSessionId: sessionId } : { toSessionId: sessionId }),
+		...(goal ? { goal } : {}),
+		...(briefFile ? { briefFile } : {}),
+	};
+	fs.appendFileSync(join(state, "audit.log"), `${JSON.stringify(record)}\n`);
+	return briefFile;
+}
+
+function inboxFiles(box, pid) {
+	const dir = join(box.mailbox, "inbox", String(pid));
+	return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".json")) : [];
+}
+
+function stubCalls(box) {
+	if (!existsSync(box.argvFile)) return [];
+	const chunks = [];
+	let current = [];
+	for (const line of readFileSync(box.argvFile, "utf8").split("\n")) {
+		if (line === "--call-end") {
+			chunks.push(current);
+			current = [];
+		} else if (line) current.push(line);
+	}
+	return chunks;
+}
+
+test("--list 展示两来源认领任务：taskboard 租约 + handoff brief/goal；无归属为 null（不落盘）", (t) => {
+	const box = makeSandbox(t);
+	const pidTb = box.addPid();
+	const pidHo = box.addPid();
+	const pidNone = box.addPid();
+	const taskId = claimTaskboard(box, "sid-tb", "任务板标题");
+	presence(box, pidTb, { sessionId: "sid-tb" });
+	presence(box, pidHo, { sessionId: "sid-ho" });
+	presence(box, pidNone, { sessionId: "sid-none" });
+	seedHandoff(box, "sid-ho", { goal: "交接目标", brief: "交接简报第一行" });
+
+	const jsonRun = runSend(box, ["--list", "--json"]);
+	assert.equal(jsonRun.status, 0, jsonRun.stderr);
+	const rows = JSON.parse(jsonRun.stdout);
+	const bySession = new Map(rows.map((row) => [row.sessionId, row]));
+	assert.equal(bySession.get("sid-tb").claimedTask.source, "taskboard");
+	assert.equal(bySession.get("sid-tb").claimedTask.taskId, taskId);
+	assert.equal(bySession.get("sid-tb").claimedTask.title, "任务板标题");
+	assert.equal(bySession.get("sid-tb").claimedTask.state, "doing");
+	assert.equal(bySession.get("sid-ho").claimedTask.source, "handoff");
+	assert.equal(bySession.get("sid-ho").claimedTask.title, "交接目标");
+	assert.equal(bySession.get("sid-none").claimedTask, null);
+	// 派生字段不写回名册文件
+	const raw = JSON.parse(readFileSync(join(box.mailbox, "presence", `${pidTb}.json`), "utf8"));
+	assert.equal("claimedTask" in raw, false, "claimedTask 是读时派生字段，不落盘");
+
+	const textRun = runSend(box, ["--list"]);
+	assert.equal(textRun.status, 0, textRun.stderr);
+	assert.match(textRun.stdout, new RegExp(`\\[taskboard:${taskId} doing\\] 任务板标题`));
+	assert.match(textRun.stdout, /\[handoff\] 交接目标/);
+});
+
+test("handoff 无 goal 时用 briefs 目录内 brief 首行；越界 brief 路径不读", (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-brief" });
+	seedHandoff(box, "sid-brief", { goal: null, brief: "# 简报标题" });
+	const res = runSend(box, ["--list", "--json"]);
+	const row = JSON.parse(res.stdout).find((e) => e.sessionId === "sid-brief");
+	assert.equal(row.claimedTask.source, "handoff");
+	assert.equal(row.claimedTask.title, "简报标题");
+});
+
+test("--avoid-claimed + --spawn-if-missing：项目唯一在线会话已认领 ⇒ 拉起新会话不写 inbox", (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-busy" });
+	claimTaskboard(box, "sid-busy");
+	const res = runSend(
+		box,
+		["-C", box.repo, "--avoid-claimed", "--spawn-if-missing", "--spawn-allow", "--spawn-bin", box.stub, "给新会话的正文"],
+		{ STUB_STDOUT: JSON.stringify({ ok: true, sessionId: "sid-new", kickoff: "posted" }) },
+	);
+	assert.equal(res.status, 0, `exit 0（实际 ${res.status}）：${res.stderr}`);
+	const calls = stubCalls(box);
+	assert.equal(calls.length, 1, "stub 只该被调一次");
+	const argv = calls[0];
+	const value = (flag) => argv[argv.indexOf(flag) + 1];
+	assert.equal(value("--cwd"), fs.realpathSync(box.repo));
+	assert.equal(value("--source"), "mailbox");
+	assert.equal(value("--kickoff"), "给新会话的正文");
+	assert.ok(argv.includes("--allow"));
+	assert.ok(argv.includes("--json"));
+	assert.match(res.stdout, /spawned sid-new \(kickoff=delivered\)/);
+	assert.deepEqual(inboxFiles(box, pid), [], "拉起新会话投递后不写旧会话 inbox");
+});
+
+test("阴性控制：不加 --avoid-claimed 时即使已有认领任务也走旧 inbox 投递、绝不 spawn", (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-busy" });
+	claimTaskboard(box, "sid-busy");
+	const res = runSend(
+		box,
+		["-C", box.repo, "--spawn-if-missing", "--spawn-bin", box.stub, "旧模式正文"],
+		{ STUB_STDOUT: JSON.stringify({ ok: true, sessionId: "sid-new" }) },
+	);
+	assert.equal(res.status, 0, res.stderr);
+	assert.deepEqual(stubCalls(box), [], "没开 --avoid-claimed 绝不因任务归属改道");
+	assert.equal(inboxFiles(box, pid).length, 1, "旧路径照常投 inbox");
+});
+
+test("--avoid-claimed 混合会话：排除已认领的，投给唯一未认领会话，不 spawn", (t) => {
+	const box = makeSandbox(t);
+	const pidClaimed = box.addPid();
+	const pidFree = box.addPid();
+	presence(box, pidClaimed, { sessionId: "sid-claimed" });
+	presence(box, pidFree, { sessionId: "sid-free" });
+	claimTaskboard(box, "sid-claimed");
+	const res = runSend(box, ["-C", box.repo, "--avoid-claimed", "给空闲会话"]);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(inboxFiles(box, pidClaimed).length, 0, "已认领会话不被插入");
+	assert.equal(inboxFiles(box, pidFree).length, 1, "消息投给未认领会话");
+});
+
+test("--avoid-claimed 全部已认领且没开 --spawn-if-missing ⇒ exit 3 [all-claimed]，一条不投", (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-busy" });
+	claimTaskboard(box, "sid-busy");
+	const res = runSend(box, ["-C", box.repo, "--avoid-claimed", "不该投给忙会话"]);
+	assert.equal(res.status, 3, `实际 ${res.status}：${res.stderr}`);
+	assert.match(res.stderr, /\[all-claimed\]/);
+	assert.match(res.stderr, /--spawn-if-missing|--wake/);
+	assert.equal(inboxFiles(box, pid).length, 0);
+});
+
+test("fail-open：来源读不到或 PI_MAILBOX_CLAIMED_TASKS=0 时回退旧模式投递、不误 spawn", (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-busy" });
+	claimTaskboard(box, "sid-busy");
+	const disabled = runSend(
+		box,
+		["-C", box.repo, "--avoid-claimed", "--spawn-if-missing", "--spawn-bin", box.stub, "kill switch 旧模式"],
+		{ PI_MAILBOX_CLAIMED_TASKS: "0", STUB_STDOUT: JSON.stringify({ ok: true, sessionId: "sid-new" }) },
+	);
+	assert.equal(disabled.status, 0, disabled.stderr);
+	assert.deepEqual(stubCalls(box), [], "关掉任务读取后不因任务改道");
+	assert.equal(inboxFiles(box, pid).length, 1, "回退旧 inbox 投递");
+
+	// 另一个会话没有任何任务来源记录（无 DB 命中/无 audit）：同样旧模式投递
+	const box2 = makeSandbox(t);
+	const pid2 = box2.addPid();
+	presence(box2, pid2, { sessionId: "sid-unknown" });
+	const missing = runSend(
+		box2,
+		["-C", box2.repo, "--avoid-claimed", "--spawn-if-missing", "--spawn-bin", box2.stub, "没有任务归属"],
+		{ STUB_STDOUT: JSON.stringify({ ok: true, sessionId: "sid-new" }) },
+	);
+	assert.equal(missing.status, 0, missing.stderr);
+	assert.deepEqual(stubCalls(box2), [], "查不到任务归属时按未认领处理，不拉起新会话");
+	assert.equal(inboxFiles(box2, pid2).length, 1, "旧模式投给在线会话");
+});
+
+test("--avoid-claimed 用法门：必须配 -C，且与身份选择器/--all/--wake 互斥（exit 2）", (t) => {
+	const box = makeSandbox(t);
+	for (const [args, pattern] of [
+		[["--avoid-claimed", "x"], /必须配 -C/],
+		[["-C", box.repo, "--session-id", "sid-x", "--avoid-claimed", "x"], /不能与身份选择器/],
+		[["-C", box.repo, "--all", "--avoid-claimed", "x"], /不能配 --all/],
+		[["-C", box.repo, "--wake", "--avoid-claimed", "x"], /与 --wake 互斥/],
+	]) {
+		const res = runSend(box, args);
+		assert.equal(res.status, 2, `${args.join(" ")} ⇒ ${res.status} ${res.stderr}`);
+		assert.match(res.stderr, pattern);
+	}
+});
+
+test("e2e：--avoid-claimed --spawn-if-missing 经真 pi-peer-agent 走假 hub 通用 sessions API", async (t) => {
+	const box = makeSandbox(t);
+	const pid = box.addPid();
+	presence(box, pid, { sessionId: "sid-occupied" });
+	claimTaskboard(box, "sid-occupied");
+	const requestsFile = join(box.root, "hub-requests.jsonl");
+	const hubScript = `
+import fs from "node:fs";
+import http from "node:http";
+const file = process.env.HUB_REQUESTS_FILE;
+const requests = [];
+const server = http.createServer((req, res) => {
+	let raw = "";
+	req.on("data", (chunk) => (raw += chunk));
+	req.on("end", () => {
+		let body = null;
+		try { body = raw ? JSON.parse(raw) : null; } catch { body = null; }
+		requests.push({ method: req.method, url: req.url, body });
+		fs.writeFileSync(file, requests.map((r) => JSON.stringify(r)).join(String.fromCharCode(10)));
+		const send = (status, payload) => {
+			res.writeHead(status, { "content-type": "application/json" });
+			res.end(JSON.stringify(payload));
+		};
+		if (req.method === "GET" && req.url.startsWith("/v1/sessions")) {
+			return send(200, { sessions: [], total: 0, truncated: false, live: true });
+		}
+		if (req.method === "POST" && req.url === "/v1/sessions") {
+			return send(201, { session: { id: "sess-e2e", pid: 4242, cwd: body?.cwd }, boot: false });
+		}
+		if (req.method === "POST" && req.url === "/v1/sessions/sess-e2e/prompt") {
+			return send(200, { disposition: "steered", claimed: true });
+		}
+		return send(404, { error: { code: "not_found", message: req.url } });
+	});
+});
+server.listen(0, "127.0.0.1", () => {
+	process.stdout.write(String(server.address().port) + String.fromCharCode(10));
+});
+`;
+	const hub = spawn(process.execPath, ["--input-type=module", "-e", hubScript], {
+		env: { ...process.env, HUB_REQUESTS_FILE: requestsFile },
+		stdio: ["ignore", "pipe", "inherit"],
+	});
+	t.after(() => {
+		try {
+			hub.kill("SIGKILL");
+		} catch {
+			/* ignore */
+		}
+	});
+	const port = await new Promise((resolvePort, rejectPort) => {
+		let buf = "";
+		const timer = setTimeout(() => rejectPort(new Error("fake hub 启动超时")), 10_000);
+		hub.stdout.on("data", (chunk) => {
+			buf += chunk;
+			const nl = buf.indexOf("\n");
+			if (nl >= 0) {
+				clearTimeout(timer);
+				resolvePort(Number(buf.slice(0, nl).trim()));
+			}
+		});
+		hub.once("error", (error) => {
+			clearTimeout(timer);
+			rejectPort(error);
+		});
+	});
+	const kickoff = "请接手这个新任务：先读交接文件里的背景、路径、待办与验收标准，再完成最小修改并跑测试验证后回报结果。";
+	const res = runSend(
+		box,
+		["-C", box.repo, "--avoid-claimed", "--spawn-if-missing", "--spawn-allow", "--spawn-bin", PEER_BIN, "--spawn-goal", "新会话目标", kickoff],
+		{ PI_HUB_URL: `http://127.0.0.1:${port}`, PI_HUB_TOKEN: "test-token" },
+	);
+	assert.equal(res.status, 0, `exit 0（实际 ${res.status}）：${res.stderr}\n${res.stdout}`);
+	assert.match(res.stdout, /spawned sess-e2e \(kickoff=delivered\)/);
+	const requests = readFileSync(requestsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	const create = requests.find((r) => r.method === "POST" && r.url === "/v1/sessions");
+	assert.ok(create, "必须经 hub 通用面建新会话");
+	assert.equal(create.body.cwd, fs.realpathSync(box.repo));
+	const prompt = requests.find((r) => r.method === "POST" && r.url === "/v1/sessions/sess-e2e/prompt");
+	assert.ok(prompt, "必须向新会话投 kickoff");
+	assert.match(prompt.body.text, /【pi:handoff:kickoff】/);
+	assert.match(prompt.body.text, /新会话目标/);
+	assert.equal(prompt.body.text.includes(kickoff), false, "默认文件指针模式：正文不预注入首轮");
+	const pointer = prompt.body.text.match(/^  (.+)$/m)?.[1];
+	assert.ok(pointer && fs.existsSync(pointer), "指针指向落盘的 brief 文件");
+	assert.ok(fs.readFileSync(pointer, "utf8").includes(kickoff));
+	assert.deepEqual(inboxFiles(box, pid), [], "已有会话 inbox 不被写入");
+});

@@ -7,7 +7,7 @@
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
 // ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
 //    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C22 pi-mcp 未装 / C25 registry.tsv 缺失（既有）。
-// 检查项（C1–C40，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
+// 检查项（C1–C41，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
 //   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
@@ -18,8 +18,9 @@
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
 //   C35 lease hub 端点解析 env 口径（`pi-auto-lease#resolveLeaseEndpoint` ↔ C33 resolver 对拍）
 //   C38 hub 插件依赖闭包（mailbox/integrity 两契约及其传递库）host peer 全 optional，且纯 Node 契约入口无 host import
+//   C41 会话认领任务只读契约（mailbox/tasks + handoff/taskboard contract 两来源 + fail-open + --avoid-claimed 路由）
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2577,6 +2578,183 @@ async function checkSessionJsonlSingle() {
 	}
 }
 
+/**
+ * C41：会话认领任务只读契约（2026-12-30）。
+ * 判据：
+ *   1) 三个纯 Node 出口存在且清单导出到 .mjs：`pi-mailbox/tasks`、`pi-agent-handoff/contract`、
+ *      `pi-taskboard/contract`；契约实现文件不静态 import 宿主包（`@earendil-works/*` / typebox）；
+ *   2) 两来源正常用例（临时隔离 agentDir / taskboard state，真 taskboard CLI 写出 doing 租约）：
+ *      `readClaimedTask` 分别读到 taskboard（taskId/title/state=doing）与 handoff（brief/goal 标题），
+ *      错 sessionId 返回 null；`pi-mailbox/tasks` 优先级/handoff 回退/全失败 fail-open null 成立；
+ *   3) 路由负/正例：`mailbox-send -C <dir> --avoid-claimed` 命中已认领会话 ⇒ exit 3 `[all-claimed]` 零 inbox；
+ *      同一环境设 `PI_MAILBOX_CLAIMED_TASKS=0`（kill switch/fail-open 回退旧模式）⇒ exit 0 投 inbox。
+ */
+async function checkClaimedTaskContracts() {
+	const id = "C41 会话认领任务只读契约（mailbox/tasks + handoff/taskboard contract 两来源 + fail-open + --avoid-claimed 路由）";
+	const problems = [];
+	const fail = (msg) => problems.push(msg);
+	const manifests = {
+		mailbox: json("pi-mailbox/package.json"),
+		handoff: json("pi-agent-handoff/package.json"),
+		taskboard: json("pi-taskboard/package.json"),
+	};
+	const exportChecks = [
+		["mailbox", "./tasks", "./src/claimed-task.mjs"],
+		["handoff", "./contract", "./src/contract.mjs"],
+		["taskboard", "./contract", "./src/contract.mjs"],
+	];
+	for (const [name, sub, want] of exportChecks) {
+		const got = manifests[name]?.exports?.[sub];
+		if (got !== want) fail(`${name} exports[${sub}]=${JSON.stringify(got)}（应为 ${want}）`);
+	}
+	for (const rel of ["pi-mailbox/src/claimed-task.mjs", "pi-agent-handoff/src/contract.mjs", "pi-taskboard/src/contract.mjs"]) {
+		const src = read(rel);
+		if (src === undefined) {
+			fail(`${rel} 不存在`);
+			continue;
+		}
+		if (/@earendil-works\//.test(src) || /["']typebox["']/.test(src)) fail(`${rel} 静态引用宿主包（应为纯 Node 契约）`);
+	}
+	const optionalPeers = ["pi-agent-handoff", "pi-taskboard"];
+	for (const name of optionalPeers) {
+		if (!(name in (manifests.mailbox?.peerDependencies ?? {}))) fail(`pi-mailbox peerDependencies 未声明可选 ${name}`);
+		if (manifests.mailbox?.peerDependenciesMeta?.[name]?.optional !== true) fail(`pi-mailbox peer ${name} 未标 optional`);
+	}
+
+	let tasksModule;
+	let handoffContract;
+	let taskboardContract;
+	try {
+		[tasksModule, handoffContract, taskboardContract] = await Promise.all([
+			importTs("pi-mailbox/src/claimed-task.mjs"),
+			importTs("pi-agent-handoff/src/contract.mjs"),
+			importTs("pi-taskboard/src/contract.mjs"),
+		]);
+	} catch (error) {
+		bad(id, `契约模块 import 失败: ${short(error)}`);
+		return;
+	}
+	for (const [label, mod, names] of [
+		["pi-mailbox/tasks", tasksModule, ["readClaimedTask", "annotateClaimedTasks", "CLAIMED_TASK_API_VERSION"]],
+		["pi-agent-handoff/contract", handoffContract, ["readHandoffClaim", "handoffStateRoot", "HANDOFF_CONTRACT_API_VERSION"]],
+		["pi-taskboard/contract", taskboardContract, ["readTaskboardClaim", "taskboardStateRoot", "TASKBOARD_CONTRACT_API_VERSION"]],
+	]) {
+		for (const name of names) {
+			if (mod?.[name] === undefined) fail(`${label} 未导出 ${name}`);
+		}
+	}
+	if (tasksModule?.CLAIMED_TASK_API_VERSION !== 1) fail("CLAIMED_TASK_API_VERSION !== 1");
+	if (handoffContract?.HANDOFF_CONTRACT_API_VERSION !== 1) fail("HANDOFF_CONTRACT_API_VERSION !== 1");
+	if (taskboardContract?.TASKBOARD_CONTRACT_API_VERSION !== 1) fail("TASKBOARD_CONTRACT_API_VERSION !== 1");
+	if (problems.length) {
+		bad(id, problems.slice(0, 4).join(" | "));
+		return;
+	}
+
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "contract-claimed-task-"));
+	try {
+		const repo = path.join(tmp, "repo");
+		const agent = path.join(tmp, "agent");
+		const tbState = path.join(tmp, "tb");
+		const mailboxRoot = path.join(tmp, "mailbox");
+		for (const dir of [repo, agent, tbState, mailboxRoot]) fs.mkdirSync(dir, { recursive: true });
+		const env = {
+			...process.env,
+			PI_CODING_AGENT_DIR: agent,
+			PI_TASKBOARD_STATE: tbState,
+			PI_MAILBOX_DIR: mailboxRoot,
+			PI_TASKBOARD_MAX_PARALLEL: "10",
+		};
+		delete env.PI_SESSION_ID;
+		delete env.PI_MAILBOX_CLAIMED_TASKS;
+
+		// handoff 来源：审计 dispatch(toSessionId) + brief 文件
+		const handoffState = path.join(agent, "state", "agent-handoff");
+		const briefs = path.join(handoffState, "briefs");
+		fs.mkdirSync(briefs, { recursive: true });
+		const briefFile = path.join(briefs, "contract.md");
+		fs.writeFileSync(briefFile, "交接简报标题\n细节\n");
+		fs.appendFileSync(
+			path.join(handoffState, "audit.log"),
+			`${JSON.stringify({ ts: new Date().toISOString(), event: "dispatch", via: "tool", sessionId: "old", toSessionId: "sid-handoff", briefFile })}\n`,
+		);
+
+		// taskboard 来源：真 CLI create + claim
+		const tbBin = path.join(ROOT, "pi-taskboard/bin/taskboard.mjs");
+		const runTb = (args) => {
+			const res = spawnSync(process.execPath, [tbBin, ...args], { env, encoding: "utf8" });
+			if (res.status !== 0) throw new Error(`taskboard ${args[0]} 失败: ${res.stderr || res.stdout}`);
+			const lines = res.stdout.trim().split("\n").filter(Boolean);
+			return JSON.parse(lines[lines.length - 1]);
+		};
+		const created = runTb(["create", "契约任务标题", "--cwd", repo, "--acceptance", "ok", "--json"]);
+		const taskId = created.task.id;
+		runTb(["claim", taskId, "--cwd", repo, "--session-id", "sid-taskboard", "--json"]);
+
+		const tbClaim = await tasksModule.readClaimedTask({ sessionId: "sid-taskboard", pid: null, cwd: repo }, { env });
+		if (tbClaim?.source !== "taskboard" || tbClaim.taskId !== taskId || tbClaim.title !== "契约任务标题" || tbClaim.state !== "doing") {
+			fail(`taskboard 来源读面漂移: ${JSON.stringify(tbClaim)}`);
+		}
+		const hoClaim = await tasksModule.readClaimedTask({ sessionId: "sid-handoff", pid: null, cwd: repo }, { env });
+		if (hoClaim?.source !== "handoff" || hoClaim.title !== "交接简报标题") {
+			fail(`handoff 来源读面漂移: ${JSON.stringify(hoClaim)}`);
+		}
+		const absent = await tasksModule.readClaimedTask({ sessionId: "sid-nobody", pid: null, cwd: repo }, { env });
+		if (absent !== null) fail(`无归属应 fail-open null，实际 ${JSON.stringify(absent)}`);
+		const fallback = await tasksModule.readClaimedTask(
+			{ sessionId: "sid-fallback", pid: null },
+			{ loaders: { taskboard: () => { throw new Error("missing"); }, handoff: () => ({ source: "handoff", title: "回退标题" }) } },
+		);
+		if (fallback?.source !== "handoff" || fallback.title !== "回退标题") fail("单来源失败未回退下一来源");
+		const allFailed = await tasksModule.readClaimedTask(
+			{ sessionId: "sid-fail", pid: null },
+			{ loaders: { taskboard: () => { throw new Error("x"); }, handoff: () => { throw new Error("y"); } } },
+		);
+		if (allFailed !== null) fail("全部来源失败应 fail-open null");
+
+		// 路由正/负例：装配隔离 presence（活 pid = 本进程）→ mailbox-send CLI
+		const presenceDir = path.join(mailboxRoot, "presence");
+		fs.mkdirSync(presenceDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(presenceDir, `${process.pid}.json`),
+			JSON.stringify({
+				pid: process.pid,
+				cwd: repo,
+				heartbeatAt: new Date().toISOString(),
+				boot: false,
+				busy: false,
+				sessionId: "sid-taskboard",
+				mode: "tui",
+			}),
+		);
+		const mbBin = path.join(ROOT, "pi-mailbox/bin/mailbox-send");
+		const blocked = spawnSync(process.execPath, [mbBin, "-C", repo, "--avoid-claimed", "不应插入已认领会话"], { env, encoding: "utf8" });
+		if (blocked.status !== 3 || !/\[all-claimed\]/.test(blocked.stderr)) {
+			fail(`--avoid-claimed 正例应 exit 3 [all-claimed]，实际 ${blocked.status} ${blocked.stderr.slice(0, 100)}`);
+		}
+		const inboxDir = path.join(mailboxRoot, "inbox", String(process.pid));
+		const inboxCount = () => (fs.existsSync(inboxDir) ? fs.readdirSync(inboxDir).filter((n) => n.endsWith(".json")).length : 0);
+		if (inboxCount() !== 0) fail("--avoid-claimed 拒绝路径不得写 inbox");
+		const fallbackMode = spawnSync(process.execPath, [mbBin, "-C", repo, "--avoid-claimed", "kill switch 回退旧模式"], {
+			env: { ...env, PI_MAILBOX_CLAIMED_TASKS: "0" },
+			encoding: "utf8",
+		});
+		if (fallbackMode.status !== 0 || inboxCount() !== 1) {
+			fail(`PI_MAILBOX_CLAIMED_TASKS=0 应回退旧投递（exit 0 且 1 件），实际 ${fallbackMode.status} inbox=${inboxCount()} ${fallbackMode.stderr.slice(0, 100)}`);
+		}
+	} catch (error) {
+		fail(`行为断言抛出: ${short(error)}`);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+
+	if (problems.length === 0) {
+		ok(id, "三出口纯 Node；taskboard/handoff 两来源正例 + 错归属/全失败 fail-open；--avoid-claimed exit3 正例 + kill switch 回退旧投递");
+	} else {
+		bad(id, problems.slice(0, 4).join(" | "));
+	}
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -2615,6 +2793,7 @@ const checks = [
 	["C38", checkHubPluginPeerOptional],
 	["C39", checkNotifyCoreSingleExit],
 	["C40", checkSessionJsonlSingle],
+	["C41", checkClaimedTaskContracts],
 ];
 for (const [id, check] of checks) {
 	try {

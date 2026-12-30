@@ -349,6 +349,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 2026-12-09 | 1 | 语义 9 的跨批台账键改为 `pi-auto:<dedupeKey>:<sha12(text)>`（兼容变更，版本不变）：只压逐字重复，同 key 不同文不再误扣；**异步注入 reject 改死信**——改写 `.rejected` 证据文件、不再放回队列（新增证据后缀 `.rejected`，与 `.bad`/`.expired`/`.dropped`/`.stale` 同保留期），`error.log` 那行加 `file` / `message`，扩展通过 `onRejected` 弹 UI |
 | 2026-12-13 | 2 | 新增 §8 spawn-on-miss（兼容变更，版本不变）：`mailbox-send -C <dir> --spawn-if-missing` 在「范围下没有可投会话」的 exit 3 路上先调一次 `pi-peer-agent`，成功即视为投递（**不写 inbox**，避免同一段正文进两次上下文）；失败保持 exit 3 + stderr `spawn: <reason>`；协议/字段/写方清单不变 |
 | 2026-12-25 | 2 | 新增 §8.1 直接唤醒（兼容变更，版本不变）：`mailbox-send --wake` 跳过 inbox 直接调同一个 `pi-peer-agent`（hub `POST /v1/handoff`）拉起平级会话并把正文当 kickoff；cwd 取 `-C` 或身份选择器命中唯一在线会话的 cwd；成功 `woken <sessionId> (kickoff=delivered)`、失败 stderr 首行 `wake: <reason>`；协议/字段/写方清单不变 |
+| 2026-12-30 | 2 | 新增 §8.3 认领任务可见与 `--avoid-claimed`（兼容变更，版本不变）：新增纯 Node 只读契约 `pi-taskboard/contract` / `pi-agent-handoff/contract` 与 `pi-mailbox/tasks` 派生读面；`mailbox-send --list [--json]` 追加派生字段 `claimedTask`；新增 opt-in `--avoid-claimed`（只配 `-C`，排除已认领会话；剩 0 且配 `--spawn-if-missing` 走 §8 peer 拉起新会话，未配则 exit 3 `[all-claimed]`）；缺来源/读失败/未命中一律 fail-open 回退旧模式；`PI_MAILBOX_CLAIMED_TASKS=0` kill switch；presence/inbox 字段不变 |
 | 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.4 弃用、1.0.0 移除；真源 `pi-mailbox/src/deprecations.mjs`，判据 `pi-mailbox/test/deprecations.test.mjs` |
 ## 8. spawn-on-miss（`mailbox-send -C <dir> --spawn-if-missing`）
 
@@ -396,6 +397,38 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 Hub 端点和授权由 `pi-hub-client` 解析；不跟随重定向、不在鉴权失败后改用另一身份。恢复不发 prompt，正文只由原会话启用的收件插件按 §2b 认领。
 `logs/resume.log` 只记 ID 和结果等元数据。无法恢复不撤件、不改变 `queued` 回执；该回执非已读确认。
 此行为不同于 §8.1 的 `--wake`，不经新 peer 兜底。peer 与任务板的完成回调默认开启，可在发送端设 `0` 关闭；普通发送默认关闭。
+
+### 8.3 认领任务可见与 `--avoid-claimed` 路由（2026-12-30，兼容变更）
+
+信箱名册只回答「谁在线」，不回答「这个会话已经接了哪件活」。本节补上**只读**任务归属读面与一条
+**显式 opt-in** 的项目级路由过滤；协议字段（presence / inbox / contractVersion 2）不变，默认行为不变。
+
+**两个只读来源契约**（纯 Node、零宿主 import，失败/缺包一律 fail-open）：
+
+| 出口 | 真源 | 口径 |
+|---|---|---|
+| `pi-taskboard/contract` | `<stateRoot>/board.db`（`PI_TASKBOARD_STATE` > `<agentDir>/state/taskboard`）只读打开 | `readTaskboardClaim({sessionId,pid,procStart})`：`leases` 的 doing/reserved 租约 + `task_members` 的 doing 成员槽；先按 `sessionId` 精确匹配，没命中再按 `pid` 兜底（带 `procStart` 防 pid 复用）；未终态且未归档任务 |
+| `pi-agent-handoff/contract` | `<agentDir>/state/agent-handoff/audit.log`（含轮转 `audit.log.<pid>`） | `readHandoffClaim({sessionId})`：匹配成功 `dispatch.toSessionId` / `swapped.replacementSessionId` 的最新记录；标题取 `goal`，无 goal 时取 `<briefsDir>` 子树内 `briefFile` 首行（越界路径不读） |
+
+`pi-mailbox/tasks`（纯 Node 读面）把两来源合成派生字段：`readClaimedTask(entry) -> {source,taskId?,title,state?,...} | null`，
+优先级 taskboard > handoff。**任何来源缺失/读失败/没命中 ⇒ `null`，按「未认领」处理（fail-open 回退旧模式）**；
+`PI_MAILBOX_CLAIMED_TASKS=0` 可关掉整层读取。两个来源包在 `pi-mailbox` 里是 optional peer dependency（不装也能跑）。
+
+**展示**：`mailbox-send --list` 文本行追加 `  [<source>[:<taskId>] <state>] <title>`；`--list --json` 每行追加
+派生字段 **`claimedTask`**（结构同上，无归属为 `null`）。它是读时派生字段，**不写回 presence**（未知字段容忍口径不变）。
+
+**路由（显式 opt-in `--avoid-claimed`）**：只配 `-C/--dir <项目>`，且不能与身份选择器（`--pid` / `--session-id` /
+`--to`）/ `--all` / `--wake` 同给（exit 2，显式身份/广播优先）。开启后按项目路由时先排除已有 `claimedTask` 的会话：
+
+- 剩余 1 个未认领会话 ⇒ 投它（原 inbox 投递）；
+- 剩余 0 个且配 `--spawn-if-missing` ⇒ 走 §8 同一条 `pi-peer-agent --cwd <dir> --source mailbox --kickoff <正文> --json`
+  路径拉起平级新会话（**不写 inbox**，stdout `spawned <sessionId> (kickoff=delivered)`）；
+- 剩余 0 个且没开 spawn ⇒ exit 3，stderr `[all-claimed]` 并列出带任务归属的候选，一条不投；
+- 剩余 >1 个 ⇒ 仍按原歧义门 exit 3；
+- 任一会话 `claimedTask === null` ⇒ 视为未认领（旧模式），因此回退行为与未加该开关完全一致。
+
+默认（不加 `--avoid-claimed`）不读任务、不按任务改道：即使已有会话认领了任务，有匹配就照旧投 inbox；
+`--spawn-if-missing` 仍只在「没有匹配在线会话」时拉起。`--list` 的任务读取不影响投递默认行为。
 
 ## 9. 弃用与移除时间表（Deprecations）
 

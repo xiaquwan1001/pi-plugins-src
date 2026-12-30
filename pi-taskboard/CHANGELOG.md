@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-30（只读契约出口 `pi-taskboard/contract`）
+
+- 新增纯 Node 只读出口 `pi-taskboard/contract`：`readTaskboardClaim` / `listTaskboardClaims` 以只读方式打开
+  `<stateRoot>/board.db`，返回会话当前持有（doing/reserved 租约或 doing 成员槽）的未终态任务；
+  sessionId 精确优先，未命中才按 pid+procStart 兜底（防 pid 复用）；缺库/坏数据 fail-open `[]`/`null`。
+  导出 `taskboardStateRoot` / `taskboardDbFile` 与 `TASKBOARD_CONTRACT_API_VERSION = 1`。
+- `package.json` 新增 exports `./contract`；新增 `test/contract.test.mjs`。
+
+
 ## 0.11.0 — 2026-12-30
 
 - 修复 `brief` 丢失下一批任务 ID、尝试次数、阶段与检查点证据的问题。与 Auto 共用 marker 字段定义，仍严格校验写入。

@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布 — 2026-12-30（只读契约出口 `pi-agent-handoff/contract`）
+
+- 新增纯 Node 只读出口 `pi-agent-handoff/contract`：`readHandoffClaim({sessionId}, {env})` 从
+  `<agentDir>/state/agent-handoff/audit.log`（含轮转）匹配成功 `dispatch.toSessionId` / `swapped.replacementSessionId`，
+  返回 `{source:"handoff", title, goal, briefFile, sessionId, at, event}`；无 goal 时只读 `<state>/briefs/` 子树内 brief 首行，
+  越界路径/拒收记录/坏数据/缺文件一律 fail-open `null`。契约常量 `HANDOFF_CONTRACT_API_VERSION = 1`。
+- `package.json` 新增 exports `./contract`；新增 `test/contract.test.mjs`。
+
+
 ## 0.17.1 — 2026-12-30
 
 - 简报的下一批检查点类型与 `pi-auto-core/next-marker` 对齐；仍可展示含缺失字段、旧状态值或字符串化检查点的旧快照。

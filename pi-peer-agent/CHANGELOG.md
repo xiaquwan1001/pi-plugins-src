@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 未发布 — 2026-12-30（mailbox 新会话投递来源契约用例）
+
+- 新增 `test/mailbox-source-contract.test.mjs`：钉住 `--source mailbox` 无 `--allow`/allow.json 时 fail-closed `cwd_not_allowed`
+  （零 hub 请求），以及带 `--allow` 时走当前 hub 通用 sessions API 建新会话 + 投 kickoff、stdout 单行 JSON 供
+  `mailbox-send --avoid-claimed --spawn-if-missing` 解析 sessionId。无运行时代码变更。
+
+
 ## 0.13.0 — 2026-12-30
 
 - 可选完成通知改为单行目标、观察状态和 worker 会话指针，在线用 steer，离线先排队再尝试恢复原会话。

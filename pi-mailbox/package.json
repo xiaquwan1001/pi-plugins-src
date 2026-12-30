@@ -29,7 +29,8 @@
   "exports": {
     ".": "./index.ts",
     "./contract": "./src/contract.mjs",
-    "./addressing": "./src/addressing.mjs"
+    "./addressing": "./src/addressing.mjs",
+    "./tasks": "./src/claimed-task.mjs"
   },
   "pi": {
     "extensions": [
@@ -53,10 +54,18 @@
     "validate": "npm test"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.0.0"
+    "@earendil-works/pi-coding-agent": ">=1.0.0",
+    "pi-agent-handoff": ">=0.17.1",
+    "pi-taskboard": ">=0.11.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "pi-agent-handoff": {
+      "optional": true
+    },
+    "pi-taskboard": {
       "optional": true
     }
   },

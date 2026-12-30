@@ -119,6 +119,13 @@ test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退�
 		);
 		assert.equal(contract.code, 0, `装好的 pi-mailbox/contract import 失败（${how}）：${contract.stderr}`);
 		assert.equal(contract.stdout.trim(), "function function");
+		const tasks = await run(
+			process.execPath,
+			["-e", "import('pi-mailbox/tasks').then((m) => console.log(typeof m.readClaimedTask, typeof m.annotateClaimedTasks))"],
+			{ env, cwd: prefix },
+		);
+		assert.equal(tasks.code, 0, `装好的 pi-mailbox/tasks import 失败（${how}）：${tasks.stderr}`);
+		assert.equal(tasks.stdout.trim(), "function function");
 		if (how !== "npm install --offline") t.skip(`${how}：仅验证发布面，不计真实安装通过`);
 	} finally {
 		rmSync(root, { recursive: true, force: true });

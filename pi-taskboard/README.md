@@ -6,6 +6,13 @@
 - 无后台定时器：所有状态变化都由显式事务动作（create/claim/progress/done/update/rotate/reap…）驱动；定时/唤醒交给 pi-auto 与其他插件。
 - 既有状态根（`<agentDir>/state/taskboard/board.db`）与 schema v9 保持兼容（v7→v9 纯增量迁移，旧任务/旧 lease 可读）。
 
+## 只读契约出口 `pi-taskboard/contract`
+
+纯 Node（零宿主 import）：`readTaskboardClaim({ sessionId, pid, procStart }, { env })` /
+`listTaskboardClaims(...)` 只读打开 `<stateRoot>/board.db`，返回会话当前持有（doing/reserved 租约与 doing 成员槽）的
+未终态任务；sessionId 优先、未命中才按 pid+procStart 兜底；缺库/坏数据 fail-open `null`/`[]`。供
+`pi-mailbox/tasks` 展示与 `--avoid-claimed` 路由使用。契约版本 `TASKBOARD_CONTRACT_API_VERSION = 1`。
+
 ## 入口
 
 | 入口 | 说明 |

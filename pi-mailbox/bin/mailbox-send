@@ -49,6 +49,13 @@
  * 与 `--spawn-if-missing` 的区别：后者只在「该范围没有在线会话」时兜底（有在线会话走 inbox），
  * `--wake` 是**强制**直接唤醒、绝不写 inbox。
  *
+ * 认领任务感知（--avoid-claimed，opt-in；只配 `-C`、无身份选择器/--all/--wake）：按 `pi-taskboard/contract`
+ * （doing/reserved 租约/成员槽）与 `pi-agent-handoff/contract`（交接审计的 brief/goal）读每个在线会话认领的任务；
+ * `--list` 展示 `[source:id state] title`（JSON 行带派生字段 `claimedTask`，不落盘）；投递时排除已认领任务的会话，
+ * 剩余 0 个且配 `--spawn-if-missing` ⇒ 走 §8 同一条 peer 拉起新会话路径（不写 inbox）；剩余 0 且没开 spawn ⇒ exit 3
+ * `[all-claimed]`；剩余 >1 ⇒ 仍按旧歧义门 exit 3。任何来源缺失/读取失败/没命中都按 null fail-open 回退旧模式；
+ * `PI_MAILBOX_CLAIMED_TASKS=0` 可关掉整层读取。
+ *
  * 回执（receipt）：每投成一条在 stdout 打一行，带 `file=` 落盘路径与 `id=`（给了 --id 时）——
  * 调用方可以拿它对账/重放，而不是只看「有没有报错」。
  *
@@ -85,6 +92,7 @@ import { spawnSync } from "node:child_process";
 
 import { writeWaitingForSession } from "pi-auto-core/contract";
 
+import { annotateClaimedTasks } from "../src/claimed-task.mjs";
 import { atomicWriteJson, expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, pendingDir, presenceDir, writeMessage } from "../src/contract.mjs";
 import { warnDeprecated } from "../src/deprecations.mjs";
 import { logLine } from "../src/log.mjs";
@@ -128,6 +136,8 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
       --attach PATH（可重复；只写路径引用，图片由读方变成模型输入）· --attach-mime MIME（配合最后一个 --attach）
       --expires-at ISO（合法 ISO 时间，写入件 expiresAt；过期件读方扣下不注入）
       --spawn-if-missing（只配 -C：该目录下没有在线会话时先调 pi-peer-agent 拉一个平级会话，再视为已投递）
+      --avoid-claimed（只配 -C 且不配身份选择器/--all/--wake：排除已认领任务的会话；剩 0 个且配 --spawn-if-missing
+                      时走同一条 peer 拉起新会话路径；查不到任务归属时 fail-open 回退旧模式）
       --wake（直接唤醒：跳过 inbox，直接调 pi-peer-agent 在同一底层 hub API 拉起平级会话并把正文当首条消息；
               配 -C <dir>，或用身份选择器命中唯一在线会话取其 cwd；不与 --spawn-if-missing/--attach/--all 同给）
       --spawn-goal G · --spawn-allow · --spawn-bin PATH（透传给 CLI；--spawn-bin 仅供测试/覆盖）
@@ -169,6 +179,8 @@ function parse(argv) {
 		expiresAt: null,
 		/** spawn-on-miss：无匹配会话时先拉一个平级会话（只配 `-C`；见 main 里的 spawnOnMiss）。 */
 		spawnIfMissing: false,
+		/** 认领任务感知路由（opt-in，只配 `-C` 无身份选择器）：排除名册里已有认领任务的会话。 */
+		avoidClaimed: false,
 		spawnGoal: null,
 		/** 逗号分隔的标签串，原样透传给 CLI（不在这里解析名册文法）。 */
 		spawnAllow: false,
@@ -319,6 +331,7 @@ function parse(argv) {
 		}
 		else if (a === "--queue-if-offline") opts.queueIfOffline = true;
 		else if (a === "--spawn-if-missing") opts.spawnIfMissing = true;
+		else if (a === "--avoid-claimed") opts.avoidClaimed = true;
 		else if (a === "--wake") opts.wake = true;
 		else if (a === "--spawn-goal") {
 			i += 1;
@@ -371,6 +384,26 @@ function parse(argv) {
 	}
 	if (opts.spawnIfMissing && !opts.dir) {
 		opts.error = "mailbox-send: --spawn-if-missing 必须配 -C/--dir <项目目录>（拉在哪个项目不能猜）";
+		return opts;
+	}
+	/**
+	 * 认领任务感知路由（opt-in）：只在「按项目选人」时生效（`-C`、无显式身份选择器、非广播/非直接唤醒）。
+	 * 显式身份或广播已经表达了确定意图，再按任务过滤/拉起新会话会改变调用方本意。
+	 */
+	if (opts.avoidClaimed && kinds.length) {
+		opts.error = `mailbox-send: --avoid-claimed 不能与身份选择器同时给（收到 ${kinds.join(" + ")}）：显式身份优先，任务感知过滤只在按项目选人（-C）时生效`;
+		return opts;
+	}
+	if (opts.avoidClaimed && !opts.dir) {
+		opts.error = "mailbox-send: --avoid-claimed 必须配 -C/--dir <项目目录>（按项目路由才看得见项目内会话的任务归属）";
+		return opts;
+	}
+	if (opts.avoidClaimed && opts.allExplicit) {
+		opts.error = "mailbox-send: --avoid-claimed 不能配 --all（广播意图明确，不做任务过滤）";
+		return opts;
+	}
+	if (opts.avoidClaimed && opts.wake) {
+		opts.error = "mailbox-send: --avoid-claimed 与 --wake 互斥（--wake 本来就跳过 inbox 直接拉新会话）";
 		return opts;
 	}
 	if (opts.spawnConfigured && !opts.spawnIfMissing && !opts.wake) {
@@ -763,10 +796,27 @@ async function queueOffline(o, text, { resume = false } = {}) {
 	return EXIT.ok;
 }
 
+function claimedTaskLabel(task) {
+	if (!task) return "";
+	const id = task.taskId ? `:${task.taskId}` : "";
+	const state = task.state ? ` ${task.state}` : "";
+	return `  [${task.source}${id}${state}] ${task.title}`;
+}
+
 function printList(entries, o, selfPid = null) {
 	if (o.json) {
-		// `self` 是读本名册时**现算**的派生字段（不落盘）：脚本据此过滤「自己」，不用手抄 pid
-		console.log(JSON.stringify(entries.map((e) => ({ ...e, self: selfPid != null && Number(e.pid) === selfPid })), null, 1));
+		// `self` / `claimedTask` 是读本名册时**现算**的派生字段（不落盘）：脚本据此过滤与选择目标，不用手抄 pid
+		console.log(
+			JSON.stringify(
+				entries.map((e) => ({
+					...e,
+					self: selfPid != null && Number(e.pid) === selfPid,
+					claimedTask: e.claimedTask ?? null,
+				})),
+				null,
+				1,
+			),
+		);
 		return;
 	}
 	if (!entries.length) {
@@ -778,12 +828,12 @@ function printList(entries, o, selfPid = null) {
 	for (const e of entries) {
 		const self = selfPid != null && Number(e.pid) === selfPid ? "  ← 本会话" : "";
 		console.log(
-			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}${self}`,
+			`${pad(e.pid, 8)}${pad(e.boot ? "自动化" : "手开", 10)}${pad(e.busy ? "忙" : "闲", 6)}${e._age}s${" ".repeat(4)}${e.cwd}${claimedTaskLabel(e.claimedTask)}${self}`,
 		);
 	}
 }
 
-function main(argv) {
+async function main(argv) {
 	const opts = parse(argv);
 	if (opts.error) {
 		console.error(opts.error);
@@ -797,7 +847,8 @@ function main(argv) {
 	const entries = aliveEntries(root, opts.stale);
 	const selfPid = owningPiPid();
 	if (opts.mode === "list") {
-		printList(entries, opts, selfPid);
+		const annotated = await annotateClaimedTasks(entries, { env: process.env });
+		printList(annotated, opts, selfPid);
 		return EXIT.ok;
 	}
 	const text = opts.text.join(" ").trim();
@@ -833,6 +884,19 @@ function main(argv) {
 	const eligible = entries.filter((e) => matches(e, opts)).sort((a, b) => Number(a.pid) - Number(b.pid));
 	const identity = hasIdentity(opts);
 	/**
+	 * 认领任务感知路由（`--avoid-claimed`，opt-in）：排除已有认领任务的会话后再走原来的命中/歧义/自投/投递判断。
+	 * 自己那行不在这里排除（留给下面的自投闸按旧口径标 skippedSelf）；任务归属读不到（`claimedTask:null`）
+	 * 一律当未认领处理 —— 缺来源/读失败/没命中的行为与旧版完全一致（fail-open）。
+	 */
+	let annotatedEligible = null;
+	let routing = eligible;
+	if (opts.avoidClaimed) {
+		annotatedEligible = await annotateClaimedTasks(eligible, { env: process.env });
+		routing = annotatedEligible.filter((e) => !e.claimedTask || (selfPid != null && Number(e.pid) === selfPid));
+	}
+	const allEligibleClaimed =
+		annotatedEligible != null && annotatedEligible.length > 0 && annotatedEligible.every((e) => Boolean(e.claimedTask));
+	/**
 	 * 自投闸（2026-12-10 Median 事故）：`--pid` 明确指向本会话就直接拒，广播面（--all/-C）默认跳过。
 	 * 判据只看「目标是不是我的 pi 祖先」，不做任何 cwd/名字推断 —— 同目录多会话时猜错就是自己的上下文被污染。
 	 */
@@ -864,18 +928,21 @@ function main(argv) {
 	 * （两个会话都标 `role:reviewer`）。命中 >1 就拒绝猜测，列候选与下一步；显式 `--all` 才是广播意图。
 	 * `--pid` / `--session-id` 是精确实例，命中数天然 ≤1，不走这道门。
 	 */
-	if (!opts.all && eligible.length > 1 && (opts.dir || opts.to.length)) {
+	if (!opts.all && routing.length > 1 && (opts.dir || opts.to.length)) {
 		const what = opts.dir ? `-C ${expandHomeTilde(opts.dir)}` : `--to ${opts.to.join(",")}`;
+		const filtered = annotatedEligible && routing.length !== annotatedEligible.length
+			? `另有 ${annotatedEligible.length - routing.length} 个会话因已有认领任务被 --avoid-claimed 排除`
+			: "";
 		console.error(
-			`mailbox-send: [ambiguous] ${what} 命中 ${eligible.length} 个会话（含本会话自己），无法判断该投给谁 ⇒ 拒绝投递、一条不投：`,
+			`mailbox-send: [ambiguous] ${what} 命中 ${routing.length} 个会话（含本会话自己${filtered ? `；${filtered}` : ""}），无法判断该投给谁 ⇒ 拒绝投递、一条不投：`,
 		);
-		for (const e of eligible) console.error(candidateLine(e));
+		for (const e of routing) console.error(candidateLine(e));
 		console.error(
 			"  下一步：--pid <pid> / --session-id <sid> / --to <label> 指定唯一目标；确实要广播给全部匹配会话时显式加 --all。",
 		);
 		return EXIT.precondition;
 	}
-	let targets = eligible;
+	let targets = routing;
 	let skippedSelf = 0;
 	if (selfPid != null && !opts.includeSelf) {
 		const before = targets.length;
@@ -889,6 +956,18 @@ function main(argv) {
 			// 也应落 pending 等读侧下一拍认领，而不是 exit 3 静默丢件；人工自投仍按旧口径拒绝。
 			if (opts.queueIfOffline && opts.sessionId != null) return queueOffline(opts, text);
 			console.error("mailbox-send: 只命中本会话自己（已跳过）—— 目标应是别的会话；确实要自投加 --include-self。");
+			return EXIT.precondition;
+		}
+		if (allEligibleClaimed) {
+			if (opts.spawnIfMissing) return spawnOnMiss(opts, text);
+			const what = opts.dir ? `-C ${expandHomeTilde(opts.dir)}` : "-C";
+			console.error(
+				`mailbox-send: [all-claimed] ${what} 命中的 ${annotatedEligible.length} 个会话全部已有认领任务 ⇒ 拒绝插入已有工作归属的会话、一条不投：`,
+			);
+			for (const e of annotatedEligible) console.error(`${candidateLine(e)}${claimedTaskLabel(e.claimedTask)}`);
+			console.error(
+				"  下一步：加 --spawn-if-missing（经 pi-peer-agent 拉起一个平级新会话投递）或 --wake；也可用 --pid/--session-id 点名目标。任务归属读不到时按旧模式 fail-open。",
+			);
 			return EXIT.precondition;
 		}
 		if (opts.queueIfOffline) return queueOffline(opts, text);

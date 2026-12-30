@@ -28,7 +28,8 @@
   },
   "exports": {
     ".": "./extensions/pi-taskboard.ts",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./contract": "./src/contract.mjs"
   },
   "pi": {
     "extensions": [
@@ -60,7 +61,9 @@
     "pi-peer-agent": "*"
   },
   "peerDependenciesMeta": {
-    "pi-peer-agent": { "optional": true }
+    "pi-peer-agent": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "typebox": "latest"

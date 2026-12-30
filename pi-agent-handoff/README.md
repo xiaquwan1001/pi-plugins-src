@@ -30,6 +30,12 @@ Then the agent can call `session_handoff` (or you can type `/handoff-new <brief>
 - [排障（失败看哪里）](#排障失败看哪里)
 - [Development](#development)
 
+## 只读契约出口 `pi-agent-handoff/contract`
+
+纯 Node（零宿主 import）：`readHandoffClaim({ sessionId }, { env })` 从交接审计（`<agentDir>/state/agent-handoff/audit.log`）
+读取该会话从哪份 handoff brief / goal 接手，供 `pi-mailbox/tasks` 做任务归属展示与路由；只读 `state/briefs/` 子树内
+brief，越界/拒收/坏数据 fail-open `null`。契约版本 `HANDOFF_CONTRACT_API_VERSION = 1`。
+
 ## Why
 
 Long autonomous loops accumulate context until reasoning degrades. `/compact` keeps the same session

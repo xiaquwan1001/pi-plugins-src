@@ -53,6 +53,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `PI_MAILBOX_RESUME_IF_OFFLINE` | 普通发送关闭；peer / 任务板完成回调默认 `1` | 发送端设 `1` 允许精确离线目标尝试恢复；`0` 只排队 |
 | `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃 |
 | `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open）；**已弃用**（0.10.4 起，1.0.0 移除），命中时警告一次 |
+| `PI_MAILBOX_CLAIMED_TASKS` | 开（读认领任务） | 置 `0`/`off`/`false`/`no` = 关掉 `--list` 的 `claimedTask` 与 `--avoid-claimed` 任务读取，全部按「未认领」回退旧模式 |
 | `PI_MAILBOX_INJECT` | 开（注入） | `off` / `0` / `false` / `no` = 注入总开关关掉：`drain()` 立即返回 0（不读 inbox、不投递、不写审计），inbox 里的件与队列语义原样保留；`session_start` 也不再装轮询定时器 |
 | `PI_MAILBOX_POLL_MS` | `4000` | 轮询间隔毫秒；非负整数才生效（空 / 非法回落 4000），`0` = 不装 `setInterval`（只在 `session_start` 时尝试 drain 一次） |
 | `PI_MAILBOX_STARTUP_PENDING_GRACE_MS` | `1000` | 冷启动时离线 pending 的投递宽限（毫秒，非负整数，`0` = session_start 立即 drain）；让 hub 用户 kickoff 先落地，避免被系统注入抢跑 |
@@ -158,6 +159,7 @@ mailbox-send --expires-at 2026-12-31T23:59:59Z "消息…"  # 过期时间（ISO
 mailbox-send --no-pin "消息…"         # 不盖收件实例指纹（旧写方形，逃生口）
 mailbox-send -n …                   # 干跑，只打印会投给谁
 mailbox-send --include-self --all "…" # 连本会话自己也投（默认跳过自己，见下）
+mailbox-send -C ~/some/repo --avoid-claimed --spawn-if-missing --spawn-allow "…" # 项目内在线会话都已认领任务 ⇒ 拉起新会话投递，不插入忙会话
 ```
 
 **`-C <repo>` 不是「这个仓的通道」，只是范围过滤**（2026-12-11 事故）：目录命中的是**会话集合**，
@@ -231,6 +233,31 @@ mailbox-send -C <repo> --spawn-if-missing --spawn-goal "lane B 的交接简报" 
 CLI 的 `reason` 词表与退出码见 `pi-peer-agent` 的 PLAN §2（`cwd_not_allowed` / `quota` / `hub_unreachable` …）；
 本包不按 reason 分支，只把它透到 stderr。
 
+## 认领任务可见与 `--avoid-claimed`（opt-in）
+
+`mailbox-send --list` 会把每个会话当前认领的任务读出来展示（文本追加 `[source[:taskId] state] title`，
+`--list --json` 行带派生字段 `claimedTask`，无归属为 `null`、不落盘）。来源是两个可选只读契约（纯 Node）：
+`pi-taskboard/contract`（doing/reserved 租约与成员槽，按 sessionId 优先、pid+procStart 兜底）和
+`pi-agent-handoff/contract`（交接审计里的 goal / `<state>/briefs/` 内 brief 首行）。没装来源包、读失败或
+没命中都按「未认领」处理（fail-open）；`PI_MAILBOX_CLAIMED_TASKS=0` 可整体关掉读取。外部脚本也可直接
+`import { readClaimedTask, annotateClaimedTasks } from "pi-mailbox/tasks"`。
+
+默认投递行为完全不变（有匹配会话就照旧投 inbox，不因它已有任务改道）。需要「别插已有工作归属的会话」时
+显式加 `--avoid-claimed`：
+
+```bash
+mailbox-send -C <repo> --avoid-claimed "消息…"                              # 只投未认领会话；全已认领 ⇒ exit 3 [all-claimed]
+mailbox-send -C <repo> --avoid-claimed --spawn-if-missing --spawn-allow "…" # 全已认领 ⇒ 经 pi-peer-agent 拉起平级新会话投递
+```
+
+- 只配 `-C`，与身份选择器（`--pid` / `--session-id` / `--to`）/ `--all` / `--wake` 互斥（exit 2）。
+- 排除已认领会话后：剩 1 个投它；剩 >1 个仍按旧歧义门 exit 3；剩 0 个 + `--spawn-if-missing` 走与
+  [spawn-on-miss](#spawn-on-miss--c-dir---spawn-if-missing) 同一条 peer CLI 路径（**不写 inbox**，stdout
+  `spawned <sessionId> (kickoff=delivered)`）；剩 0 个没开 spawn ⇒ exit 3 `[all-claimed]`，列出候选与任务归属。
+- 任一会话 `claimedTask=null`（缺来源/读失败/没命中）按未认领处理 ⇒ 行为回退旧模式；默认不开启时任务归属不参与路由。
+- 契约见 [`docs/contract-mailbox.md`](../docs/contract-mailbox.md) §8.3；**协议面不变**（presence/inbox 字段与
+  `contractVersion: 2` 不动）。
+
 ## 直接唤醒：`--wake`
 
 有的会话信箱没人处理（目标离线 / 进程不在 / mailbox 注入被关掉），写 inbox 只会压在盘上。
@@ -301,14 +328,15 @@ npm test   # node --test 'test/*.test.mjs'
 `--all` 跳过自己 / `--pid` 指自己拒绝 / `--include-self` 放行 + `--pid` 别人不误伤的负控）、
 可寻址身份（`test/addressing-label.test.mjs`：`-C` 在 {自己, 新会话} 下的负控、`--to/--to-role/--session-id`、
 `--pin/--no-pin`、labels 来源与 `procStart`）与收件实例校验（`test/recipient-instance.test.mjs`：`wrong-instance`
-负控、`--id` 重投只投一次、`/new` 换实例、kill switch、`.wrong-recipient` 的 gc 保留期）。
+负控、`--id` 重投只投一次、`/new` 换实例、kill switch、`.wrong-recipient` 的 gc 保留期）、
+会话认领任务可见 + `--avoid-claimed` 路由与真 `pi-peer-agent` 假 hub e2e（`test/claimed-task-routing.test.mjs`、`test/claimed-task-unit.test.mjs`）。
 
 ## 跨仓契约怎么跑（`tests/contracts/contract-check.mjs`）
 
 `docs/contract-mailbox.md` 里的 4 份 `mailboxRoot()`、`pi-auto` 路径口径/不自写信箱/单元分层、wechat vendor 版本/探针、
 handoff auto 前置判据、write-guard 截断兜底、registry `npm:` 段 ↔ package.json（C25）、CI matrix ↔ workspaces（C26）、
 名册扫描双实现行为同式（C27）、名册读取入口唯一（C28）
-—— C1–C40（C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役）由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
+—— C1–C41（C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役）由一条脚本机检（只读源码/import 模块做行为断言，不联网、不改产品代码，
 临时目录一律 `mkdtemp`）：
 
 ```bash
