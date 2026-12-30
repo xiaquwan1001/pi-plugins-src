@@ -10,15 +10,16 @@
  * 失败口径统一：**一律不抛**。读/写/轮转/判活失败只是「这次没做成」，调用方按少一次动作处理。
  * 例外：`createFingerprintCache` 不吞 `load` 抛出的错误（重读失败策略由调用方决定）。
  *
- * 实现按域分在 `./src/`（paths / cache / atomic / log / audit / proc / time / identity / merge-tag / dispatch / helpers / ts-strip）；
- * 本文件是对外 barrel，显式列名重导出 57 个导出名（不使用 `export *`）。
+ * 实现按域分在 `./src/`（paths / cache / atomic / log / audit / proc / lock / time / identity / merge-tag / dispatch / helpers / ts-strip）；
+ * 本文件是对外 barrel，显式列名重导出 66 个导出名（不使用 `export *`）。
  */
 export { agentDir, homeDir, expandHome, canonPath, readJson, fileMtimeMs } from "./src/paths.mjs";
 export { fileFingerprint, createFingerprintCache } from "./src/cache.mjs";
 export { writeJsonAtomic, writeFileAtomic } from "./src/atomic.mjs";
 export { DEFAULT_LOG_MAX_BYTES, rotateLog, rotateLogUnique, appendAuditLine } from "./src/log.mjs";
 export { audit, auditPath, auditRoot } from "./src/audit.mjs";
-export { procStart, pidAlive } from "./src/proc.mjs";
+export { procStart, pidAlive, procPpid, procComm, procCmdline, procAncestors } from "./src/proc.mjs";
+export { acquireFileLock, releaseFileLock, reclaimFileLock, withFileLock } from "./src/lock.mjs";
 export {
 	MAX_TIMEOUT_MS,
 	shellQuote,

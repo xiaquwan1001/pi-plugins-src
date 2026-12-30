@@ -1,7 +1,8 @@
 # pi-plugin-kit
 
 pi 插件共用的叶子工具：`agentDir` / `homeDir` / `expandHome` / `canonPath` / `readJson` / `fileMtimeMs` / `fileFingerprint` / `createFingerprintCache` / `writeJsonAtomic` / `writeFileAtomic` /
-`DEFAULT_LOG_MAX_BYTES` / `rotateLog` / `rotateLogUnique` / `appendAuditLine` / `procStart` / `pidAlive` / `shellQuote` / `once` /
+`DEFAULT_LOG_MAX_BYTES` / `rotateLog` / `rotateLogUnique` / `appendAuditLine` / `procStart` / `pidAlive` / `procPpid` / `procComm` / `procCmdline` / `procAncestors` /
+`acquireFileLock` / `releaseFileLock` / `reclaimFileLock` / `withFileLock` / `shellQuote` / `once` /
 `every` / `cancel` / `unref` / `guard` / `parseAfter` / `parseDurationMs` / `localDate`，外加批处理纯函数
 `mergeBatch`、消息来源标签 `notifyTag`、进程身份/投递口径四件套 `inChildProcess` / `bootMarker` /
 `sessionIdentity` / `deliverAsOf`，以及 settle 派发仲裁 `claimSettleDispatch`（定位见下）。
@@ -69,6 +70,23 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - `appendAuditLine(file, fields = {}, opts = {}) → boolean`：建目录（递归）→ `rotateLogUnique(file, opts.maxBytes ?? DEFAULT_LOG_MAX_BYTES)`
   → 追加 `JSON.stringify({ ts: new Date(opts.now ?? Date.now()).toISOString(), ...fields }) + "\n"`；`ts` 在最前、
   其余字段按 `fields` 原序，失败返回 `false`、不抛。`now` 是可注入参数（测试固定时间戳）。
+
+## 跨进程文件锁原语（waiting 信封 / 投递台账共用）
+
+`pi-auto-core` 的等待箱信封与 `pi-mailbox` 的投递台账各抄过一份逐字相同的「token + 陈旧回收 + TOCTOU 复核」锁；
+现在只在这里实现，两个消费方都是薄包装（各自的 `attempts` 与失败审计/告警留在自己包里，本模块**不内置审计/日志**）。
+
+- `acquireFileLock(file, {attempts, staleMs?, retryDelayMs?}) → {lockPath, token} | undefined`：锁文件 = `<file>.lock`，
+  `openSync(..., "wx")` 排他创建，锁内写 `{token, pid, at}`。
+  - **`attempts` 没有默认值**：必须由调用方显式给出正整数（重试次数是调用方语义：等待件 10 次、投递台账 15 次）；
+    缺省/非法 ⇒ 0 次尝试 ⇒ 直接 `undefined`。`staleMs` 默认 5000、`retryDelayMs` 默认 10。
+  - 陈旧锁（锁内容 `at` 或文件 mtime 超过 `staleMs`）可按 token 复核后夺取；写入后回读复核仍是本 token 才算持锁
+    （TOCTOU：被并发回收者删除/替换则不视为持锁、不删别人的锁，按有限重试继续）。
+  - **失败不抛**：拿不到锁一律返回 `undefined`（调用方不得写盘）。
+- `releaseFileLock(handle)`：按 token 校验只删自己的锁；锁已被别人换掉返回 `false`（不删）；锁文件已不在视为成功 `true`。
+- `reclaimFileLock(lockPath, {staleMs?})`：按 token 复核后回收陈旧锁（两次读记录，token 变了就不删）；返回是否删了。
+- `withFileLock(file, opts, fn) → {locked: true, value} | {locked: false}`：拿到锁才执行同步 `fn()`，`finally` 释放。
+  拿不到锁不执行 `fn`；`fn` 自己抛的错原样上抛（锁仍会被释放）。
 
 ## 文件指纹 + 实例级快照缓存原语
 
@@ -158,6 +176,12 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
   单代 `.1` 会让两个会话的轮转互相覆盖（同一批证据丢一半）。失败口径同 `rotateLog`：文件不存在 / 没超阈值 /
   rename 失败都 `false`，不抛。`now` 是参数（保留期可注入测试），生产调用点不传。
   `pi-mailbox/src/log.mjs#rotateLog` 已改薄包装委托本包 `rotateLogUnique`（保留旧参数位次与 void 返回）。
+- `procPpid(pid)`：`/proc/<pid>/stat` 的父 pid（从最后一个 `)` 之后切，`rest[1]`）；pid 非法/读失败/非正整数（含 pid 1 的 ppid=0）⇒ `undefined`，不抛。
+- `procComm(pid)`：`/proc/<pid>/comm`（trim）；读不到 ⇒ `""`。
+- `procCmdline(pid)`：`/proc/<pid>/cmdline`（NUL 分隔的 argv 拼成空格分隔的一行）；读不到 ⇒ `""`。
+- `procAncestors(pid, {depth?}) → number[]`：祖先链 `[pid, 父, 祖父, …]`（**从自己开始**），最多 `depth` 跳（默认 16）；
+  读不到父 pid / 自环（`ppid === 当前`）/ 爬到 `ppid === 1` 即停（1 会进链，之后不再上溯）；非法 pid ⇒ `[]`。
+  消费方：`pi-session-registry#isDescendantProcess`（大小写/环检测/`pid===1` 短路仍在消费方）与 `mailbox-send` 的「本会话 pi 进程」上溯。
 - `homeDir(env?)`：家目录口径的唯一实现 —— `env.HOME` trim 后非空就用它，否则 `os.homedir()`。`agentDir()` / `expandHome()` 与各消费方共用这一处，不再各写本地 `() => os.homedir()`。
 - `expandHome(p, env?)`：`~` / `~/x` ⇒ `<home>/x`（`HOME` trim 后优先，否则 `os.homedir()`）。`~user/x`、
   非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。string 入参在 TS 侧通过 JSDoc
@@ -199,8 +223,9 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - **不是可装载的插件**：没有 bin、没有 pi 安装面、没有扩展入口（见上文「安装」），只能被别包/CLI `import`。
 - **不落日志、不弹通知、不主动告知失败**：读/写/轮转/判活失败只返回 `undefined` / `false`；只有参数类型错
   （如 `notifyTag` 的非小写 ASCII、`claimSettleDispatch` 的空 `owner` / 非对象 `cycle`）或 `createFingerprintCache` 的 `load` 抛错才抛，那是给调用方抓的。
-- **不做跨进程仲裁**：`claimSettleDispatch` 的仲裁槽在 `globalThis`（`Symbol.for("pi.settleDispatch.v1")`，只存一个事件引用），
-  只管同一进程内的一个 settle 周期；跨进程互斥归文件系统/宿主，本包不提供。
+- **`claimSettleDispatch` 只管进程内**：仲裁槽在 `globalThis`（`Symbol.for("pi.settleDispatch.v1")`，只存一个事件引用），
+  只管同一进程内的一个 settle 周期；跨进程互斥用本包的 `acquireFileLock` / `withFileLock`（文件系统锁，不保证 NFS 等网络盘语义）。
+- **文件锁不做审计/告警**：`acquireFileLock` 失败只返回 `undefined`；要不要落审计、退避策略多重由调用方决定（`attempts` 必填即为此）。
 - **不带单代轮转的多进程安全**：`rotateLog` 只有一代（`<file>.1`，旧的一代被覆盖），多进程同写必须用 `rotateLogUnique`。
 - **无 `/proc` 时判活不完整**：`pidAlive` 退回 `kill(pid, 0)`，证不了 `starttime`，给了 `start` 也按活处理
   （`EACCES` / `EPERM` 同样按活）。
@@ -218,6 +243,7 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - **`claimSettleDispatch` 返回 `ok:false` 不是错误**：说明本周期已有赢家（看返回的 `owner` / `winner`），
   调用方应本次不派发、下个周期重试。
 - **自检**：`npm test` 跑 `test/*.test.mjs`；`npm run validate` 含 `npm test` + import 冒烟 + `npm pack --dry-run`。
+- **文件锁拿不到**：`acquireFileLock` 返回 `undefined` / `withFileLock` 返回 `{locked:false}` 不是异常（不抛）；先看是不是漏传 `attempts`（无默认值），再看锁文件是不是被活锁占着。
 - 已知限制见上一节「限制（不做的事）」。
 
 发布口径：只做加法；删/改导出或改语义要 bump major。

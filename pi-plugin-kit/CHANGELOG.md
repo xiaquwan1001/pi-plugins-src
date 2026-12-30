@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.6.22 — 2026-12-30（重复能力下沉：跨进程文件锁原语 + /proc 进程树只读原语）
+
+- 新增 `src/lock.mjs` 并在 barrel 显式列名导出 4 名（导出 58 → 66）：`acquireFileLock` / `releaseFileLock` / `reclaimFileLock` / `withFileLock`。
+  token + 陈旧回收 + TOCTOU 复核算法从 `pi-auto-core/src/waiting-lock.mjs` 与 `pi-mailbox/src/delivery/ledger.ts` 的逐字重复实现提取；
+  本模块不内置审计/日志，`attempts` **没有默认值**（必须显式传，缺省/非法 ⇒ 0 次尝试 ⇒ `undefined`），失败一律不抛。
+  消费方：`pi-auto-core`（`waiting-lock.mjs` 薄包装，默认 10 次 + `waiting-lock-failed` 审计）与 `pi-mailbox`（投递台账锁，默认 15 次 + `error.log` 告警）。
+- `src/proc.mjs` 扩展只读原语并在 barrel 导出：`procPpid(pid)` / `procComm(pid)` / `procCmdline(pid)` / `procAncestors(pid, {depth})`
+  （失败返回 `undefined` / `""` / `[]`，不抛）；`procAncestors` 从自己开始、默认 16 跳、自环与 `pid===1` 截断。
+  消费方：`pi-session-registry#isDescendantProcess` 与 `pi-mailbox` 的 `bin/mailbox-send`（`comm==="pi"` 上溯）。
+- 新增 `test/lock.test.mjs`（8 例）与 `test/proc-tree.test.mjs`（4 例）；用例 97 → 109。
+
 ## 0.6.21 — 2026-12-29
 
 - 新增 `kickoffOperationKey`。按来源、规范目录、目标与 brief 生成稳定操作键；归档以私有权限原子创建，相同操作重试保留首份文件。
