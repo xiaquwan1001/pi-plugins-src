@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { readTarballPackageJson } from "../../scripts/release/registry/prepare.mjs";
 
 import {
   EXIT_CODES,
@@ -46,6 +47,21 @@ const APP_NAME = "pi-registry-fixture-app";
 
 let fixtureRoot;
 let fixtures;
+
+test("第三方类型包可以用 node/ 等单层目录，但不能把嵌套清单当作根清单", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "registry-types-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const pkg = { name: "@types/node", version: "1.0.0" };
+  const archive = path.join(tmp, "types.tgz");
+  const pack = (folder) => {
+    fs.mkdirSync(path.join(tmp, folder), { recursive: true });
+    fs.writeFileSync(path.join(tmp, folder, "package.json"), JSON.stringify(pkg));
+    execFileSync("tar", ["-czf", archive, "-C", tmp, folder]);
+    return readTarballPackageJson(archive);
+  };
+  assert.deepEqual(pack("node"), pkg);
+  assert.throws(() => pack("other/nested"), error => error.code === "INVALID_TARBALL");
+});
 
 function makeTemp(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

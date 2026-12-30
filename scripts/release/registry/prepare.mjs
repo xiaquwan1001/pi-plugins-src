@@ -202,16 +202,17 @@ export function assertRegistryToolsReady(projectRoot) {
 
 // ───────────────────────────── tarball 包名/版本读取（纯 Node，无子进程） ─────────────────────────────
 
-/** 从 .tgz 读取 package/package.json（纯 zlib + tar 头解析）。 */
+/** npm 解包会去掉一层目录；@types 包常用 node/、retry/ 而非 package/。 */
 export function readTarballPackageJson(tarball) {
   const compressed = fs.readFileSync(tarball);
   let tar;
   try {
-    tar = zlib.gunzipSync(compressed);
+    tar = zlib.gunzipSync(compressed, { maxOutputLength: 128 * 1024 * 1024 });
   } catch (error) {
     throw new RegistryError("INVALID_TARBALL", `不是合法 gzip 压缩包：${tarball}`, { tarball, cause: error.message }, EXIT_CODES.FAIL);
   }
   let offset = 0;
+  let manifest;
   while (offset + 512 <= tar.length) {
     const header = tar.subarray(offset, offset + 512);
     if (header.every(byte => byte === 0)) break;
@@ -224,17 +225,22 @@ export function readTarballPackageJson(tarball) {
       throw new RegistryError("INVALID_TARBALL", `tar 头 size 非法：${tarball}`, { tarball }, EXIT_CODES.FAIL);
     }
     const dataStart = offset + 512;
-    if ((name === "package/package.json" || name === "./package/package.json") && size > 0) {
+    if (dataStart + size > tar.length) throw new RegistryError("INVALID_TARBALL", "tar 内容不完整", {}, EXIT_CODES.FAIL);
+    if (/^(?:\.\/)?[a-zA-Z0-9_@-][a-zA-Z0-9._@-]*\/package\.json$/.test(name)) {
+      if (manifest !== undefined || ![0, 48].includes(header[156]) || !size) {
+        throw new RegistryError("INVALID_TARBALL", "根清单不唯一或不是普通文件", {}, EXIT_CODES.FAIL);
+      }
       const text = tar.subarray(dataStart, dataStart + size).toString("utf8");
       try {
-        return JSON.parse(text);
+        manifest = JSON.parse(text);
       } catch (error) {
         throw new RegistryError("INVALID_TARBALL", `包内 package.json 不是合法 JSON：${tarball}`, { tarball, cause: error.message }, EXIT_CODES.FAIL);
       }
     }
     offset = dataStart + Math.ceil(size / 512) * 512;
   }
-  throw new RegistryError("INVALID_TARBALL", `压缩包内缺少 package/package.json：${tarball}`, { tarball }, EXIT_CODES.FAIL);
+  if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) return manifest;
+  throw new RegistryError("INVALID_TARBALL", `压缩包内缺少有效根清单：${tarball}`, { tarball }, EXIT_CODES.FAIL);
 }
 
 const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
