@@ -6,10 +6,9 @@
  * pi 会话语义的 peer 判据（子代理 run 归档、后代进程、同 cwd、可复用会话），并把契约面按既有导出名
  * 原样转出，保持 `pi-session-registry/lib` 的兼容导入路径。仅依赖零 runtime 依赖的 pi-plugin-kit（`canonPath`）。
  */
-import fs from "node:fs";
 import path from "node:path";
 
-import { canonPath as kitCanonPath } from "pi-plugin-kit";
+import { canonPath as kitCanonPath, procPpid } from "pi-plugin-kit";
 
 export {
 	collectPresenceGarbage,
@@ -58,6 +57,10 @@ export function isSubagentRunSessionFile(file) {
 /**
  * `pid` 是不是 `ancestorPid` 的后代（Linux `/proc/<pid>/stat` 的 ppid 链，最多爬 `depth` 层）。
  * 读不到 `/proc` / 非 Linux / 爬不到顶一律 false（不猜）。
+ *
+ * 单步 ppid 解析委托 `pi-plugin-kit#procPpid`（唯一实现，与 `mailbox-send` 的上溯共用）；
+ * 本函数只保留 pi 会话语义的**判据**：`pid === ancestorPid` 不算后代、`depth` 上限、自环与
+ * `ppid === 1`（init）短路。
  * @param {number} pid
  * @param {number} ancestorPid
  * @param {number} [depth]
@@ -70,18 +73,8 @@ export function isDescendantProcess(pid, ancestorPid, depth = 16) {
 	if (!Number.isInteger(target) || target <= 0) return false;
 	if (current === target) return false;
 	for (let hop = 0; hop < depth; hop += 1) {
-		let stat;
-		try {
-			stat = fs.readFileSync(`/proc/${current}/stat`, "utf8");
-		} catch {
-			return false;
-		}
-		// comm 可能带空格/括号：ppid 是最后一个 `)` 之后的第 2 个字段。
-		const close = stat.lastIndexOf(")");
-		if (close < 0) return false;
-		const fields = stat.slice(close + 1).trim().split(/\s+/);
-		const ppid = Number(fields[1]);
-		if (!Number.isInteger(ppid) || ppid <= 0) return false;
+		const ppid = procPpid(current);
+		if (ppid === undefined) return false;
 		if (ppid === target) return true;
 		if (ppid === current || ppid === 1) return false;
 		current = ppid;

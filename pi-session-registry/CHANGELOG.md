@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.2.5 — 2026-12-30（重复能力下沉：isDescendantProcess 改用 pi-plugin-kit procPpid）
+
+- `src/registry.mjs#isDescendantProcess` 的单步 `/proc/<pid>/stat` 解析改为 `pi-plugin-kit#procPpid`（唯一实现）；
+  保留 `depth` 上限（默认 16）、自环短路与 `ppid === 1`（init）短路，业务判据不动。
+- 依赖下限 `pi-plugin-kit >=0.6.7` → `>=0.6.22`。`REGISTRY_API_VERSION` 与导出面不变；用例 26 未变。
+
 ## 0.2.4 — 2026-12-28（内部依赖改宽松范围）
 
 - 内部依赖范围由 `^x.y.z` 改为宽松下限 `>=x.y.z`（不锁大版本；仅内部 API 不兼容变更时抬下限）；无代码/行为变化，用例数不变。

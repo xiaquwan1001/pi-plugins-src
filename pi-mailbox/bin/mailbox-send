@@ -91,6 +91,7 @@ import path from "node:path";
 
 import { spawnSync } from "node:child_process";
 
+import { procAncestors, procComm } from "pi-plugin-kit";
 import { writeWaitingForSession } from "pi-auto-core/contract";
 
 import { annotateClaimedTasks } from "../src/claimed-task.mjs";
@@ -521,27 +522,6 @@ function alive(pid) {
 	}
 }
 
-/** `/proc/<pid>/comm`；读不到返回 ""。 */
-function comm(pid) {
-	try {
-		return fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-	} catch {
-		return "";
-	}
-}
-
-/** `/proc/<pid>/stat` 的 ppid（第 4 字段）；comm 可能含空格/括号，从最后一个 ")" 后切。 */
-function ppidOf(pid) {
-	try {
-		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-		const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-		const value = Number(rest[1]);
-		return Number.isInteger(value) && value > 0 ? value : 0;
-	} catch {
-		return 0;
-	}
-}
-
 /**
  * 本会话的 pi 进程 pid：沿 /proc 的 ppid 链上溯，第一个 `comm == "pi"` 的祖先。
  *
@@ -549,15 +529,19 @@ function ppidOf(pid) {
  * `<pid>.json` 写的是那个 `pi` 进程的 pid，不是 `$$`。2026-12-10 事故就是没这个判据：Median 会话把名册里
  * 自己那行当成「同仓另一个会话」，用 `--pid` 给自己发协调消息，绕一圈回本上下文，白跑一轮。
  *
+ * `/proc` 读取（`procComm` / `procAncestors`，后者内部用 `procPpid`）委托 `pi-plugin-kit`（唯一实现，
+ * 与 `pi-session-registry#isDescendantProcess` 同源）；这里只保留「`comm === "pi"` 优先、最多 64 跳、
+ * 不查 pid 1」的上溯判据。
+ *
  * 找不到（终端里直接手跑）返回 null —— 那时本来就不存在「自己」。
  *
  * @returns {number | null}
  */
 function owningPiPid() {
-	let pid = process.pid;
-	for (let hops = 0; hops < 64 && pid > 1; hops += 1) {
-		if (comm(pid) === "pi") return pid;
-		pid = ppidOf(pid);
+	for (const pid of procAncestors(process.pid, { depth: 64 })) {
+		// 原实现 `pid > 1` 才查 comm：爬到 pid 1（init）就停，不把 init 当本会话。
+		if (pid <= 1) return null;
+		if (procComm(pid) === "pi") return pid;
 	}
 	return null;
 }

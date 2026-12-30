@@ -25,6 +25,8 @@
 - `src/delivery/ledger.ts` 的投递台账跨进程锁改为薄包装 `pi-plugin-kit` 的 `acquireFileLock` / `releaseFileLock`
   （token + 陈旧回收 + TOCTOU 复核算法与 `pi-auto-core` 等待锁共用一份）。保留默认 `attempts=15`（1 + 14 重试）、
   失败 `logLine("error", {where:"delivered-ledger-lock",...})` 与布尔返回；行为不变。
+- `bin/mailbox-send` 的 `comm` / `ppidOf` / `owningPiPid` 改用 `pi-plugin-kit` 的 `procComm` / `procAncestors`（内部 `procPpid`），
+  保留 `comm === "pi"` 优先、最多 64 跳、不查 pid 1 的上溯语义。
 - 依赖下限 `pi-plugin-kit >=0.6.12` → `>=0.6.22`。
 - 保留：`src/resume.mjs`、`pi-hub-client` 依赖、`src/contract.mjs`（不加 hub 退役范围以外的改动）。
 
