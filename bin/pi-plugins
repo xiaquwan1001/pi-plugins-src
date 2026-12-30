@@ -12,6 +12,7 @@
   pi-plugins resume                  # cd 入口目录后 pi --resume（相关会话已软链进来）
   pi-plugins check                   # 校验 registry.tsv 覆盖根 workspaces（退出码 1 = 有漂移）
   pi-plugins pending [--json] [...]  # 只读待发报告：测试集/试装集/发布集及原因（不联网、不写盘、不改版本）
+  pi-plugins release plan [--ref HEAD] [--json]  # 只读版本建议及依赖顺序；不构建、不发布
   pi-plugins try <包名> --ref <提交> [--json]  # 隔离试装 pi-auto-unattended 或 pi-mailbox
   pi-plugins try [包名] --snapshot <id> [--json | --enter]  # 离线复验；--enter 进入独立会话
 
@@ -566,6 +567,16 @@ def main(argv):
         return cmd_try(argv[1:])
     if cmd == "doctor" and "--self-test" in argv[1:]:
         return cmd_self_test(offline="--offline" in argv[1:])
+    if cmd == "release" and argv[1:2] == ["plan"]:
+        path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+        node = shutil.which("node", path=path)
+        script = os.path.join(ROOT, "scripts", "release", "plan.mjs")
+        if not node or not os.path.isfile(script):
+            print("release plan 需要 node 和 scripts/release/plan.mjs；前置不足", file=sys.stderr)
+            return 77
+        env = {"PATH": path, "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
+        return subprocess.run([node, script, *argv[2:]], cwd=ROOT, env=env).returncode
     if cmd == "pending":
         return cmd_pending(argv[1:])
     rows = load()
