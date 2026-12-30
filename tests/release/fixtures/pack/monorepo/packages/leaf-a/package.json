@@ -1,0 +1,23 @@
+{
+  "name": "@acme/leaf-a",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "snapshot fixture leaf package",
+  "license": "MIT",
+  "files": [
+    "index.mjs",
+    "lib",
+    "README.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.mjs"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "prepack": "node -e \"process.exit(1)\""
+  }
+}

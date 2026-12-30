@@ -27,6 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
+import { declaredTargets, packEntry } from "./release/snapshot.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** 判据根：默认本仓；`--root` 让阴性控制能在假 monorepo fixture 上跑同一套判据。 */
@@ -81,12 +82,6 @@ function sh(cmd, args, options = {}) {
 	return execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
 }
 
-/** 兼容 npm ≤11（数组）与 npm 12（按包名索引的对象）的 `npm pack --json` 输出。 */
-function packEntry(parsed) {
-	const entries = Array.isArray(parsed) ? parsed : Object.values(parsed ?? {});
-	return entries.find((e) => Array.isArray(e?.files)) ?? entries.find((e) => e?.name) ?? entries[0];
-}
-
 /** `npm pack --dry-run --json` 的文件表（相对包根的 posix 路径）。 */
 function packFiles(dir) {
 	const out = sh("npm", ["pack", "-w", dir, "--dry-run", "--json", "--ignore-scripts"]);
@@ -113,31 +108,6 @@ function packTwice(dir, tmp) {
 
 function manifest(dir) {
 	return JSON.parse(fs.readFileSync(path.join(ROOT, dir, "package.json"), "utf8"));
-}
-
-/** 清单里声明的入口路径（去掉 `!`/`+`/`-` 前缀与 glob）。 */
-function declaredTargets(pkg) {
-	const out = [];
-	const push = (p, why) => {
-		if (typeof p !== "string") return;
-		const clean = p.replace(/^[!+-]/, "");
-		if (clean.includes("*") || clean.startsWith("builtin:")) return;
-		out.push({ path: clean.replace(/^\.\//, ""), why });
-	};
-	for (const kind of ["extensions", "skills", "prompts", "themes"]) {
-		for (const entry of pkg.pi?.[kind] ?? []) push(entry, `pi.${kind}`);
-	}
-	for (const [name, target] of Object.entries(pkg.bin ?? {})) {
-		const p = typeof target === "string" ? target : target?.path;
-		push(p, `bin:${name}`);
-	}
-	const walkExports = (value, key) => {
-		if (typeof value === "string") push(value, `exports[${key}]`);
-		else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) walkExports(v, `${key}.${k}`);
-	};
-	walkExports(pkg.exports, ".");
-	for (const key of ["main", "types", "module"]) if (pkg[key]) push(pkg[key], key);
-	return out;
 }
 
 /** 收集 shipped 代码文件（以 pack 文件表为准，避免拿没发布的东西判）。 */
