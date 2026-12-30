@@ -1,6 +1,6 @@
 // B5 独立联验。仅在禁外网、私有 PID、临时 HOME 的一次性 Linux 沙盒中运行。
 // 项目专属 baseline.json 需挂入 A2 历史样本；只读 B2 已备材料，真实 Pi 在 PATH。
-// 快照和试用缓存须为空；保留本次产物供同一沙盒复查，不清理既有用户缓存。
+// 快照须为空，试用目录须不存在；只保留快照供同一沙盒复查，不清理既有用户缓存。
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -153,6 +153,36 @@ async function trial(t, snapshot, name, prior) {
 	return result;
 }
 
+// B4 也要独占新建 trials。只递归删除本次确认新装的根，父目录若混入其他产物则拒绝删除。
+function coldInstaller(t) {
+	assert.equal(fs.realpathSync(cacheDir), cacheDir, "缓存路径不可含软链");
+	const snapshots = path.join(cacheDir, "snapshots");
+	const existing = fs.lstatSync(snapshots, { throwIfNoEntry: false });
+	assert.ok(!existing || (existing.isDirectory() && !fs.readdirSync(snapshots).length), "需空 snapshots 缓存，请另开隔离沙盒");
+	const trials = path.join(cacheDir, "trials");
+	fs.mkdirSync(trials, { mode: 0o700 }); // 已存在（包括空目录或软链）即失败，不接管
+	const owned = new Map();
+	function remember(dir, install = false) {
+		if (!owned.has(dir)) owned.set(dir, { stat: fs.lstatSync(dir), install });
+	}
+	remember(trials);
+	t.after(() => {
+		for (const [dir, { stat, install }] of [...owned].reverse()) {
+			assert.equal(fs.realpathSync(dir), dir);
+			const current = fs.lstatSync(dir);
+			assert.ok(current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino, `试用目录已被替换：${dir}`);
+			if (install) fs.rmSync(dir, { recursive: true });
+			else fs.rmdirSync(dir);
+		}
+	});
+	return async (snapshot, name) => {
+		const result = await trial(t, snapshot, name);
+		remember(path.dirname(result.installDir));
+		remember(result.installDir, true);
+		return result;
+	};
+}
+
 // 只改一次性副本。缺包用自洽的快照 ID，确保实际走到 B3 的依赖检查而非 ID 校验。
 function rejectBrokenCopies(t, dev, old) {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "development-flow-"));
@@ -181,10 +211,7 @@ function rejectBrokenCopies(t, dev, old) {
 test("A+B 冷缓存断网：历史基线 → 仅 Auto 待发 → 两根真装 → 同号切换、拒绝坏包与回退", async t => {
 	checkIsolation();
 	const before = pids();
-	for (const key of ["snapshots", "trials"]) {
-		const dir = path.join(cacheDir, key);
-		assert.ok(!fs.existsSync(dir) || !fs.readdirSync(dir).length, `需空 ${key} 缓存，请另开隔离沙盒`);
-	}
+	const install = coldInstaller(t);
 	assert.ok(process.env.npm_config_cache, "需显式隔离 npm 客户端缓存");
 	assert.deepEqual(fs.readdirSync(process.env.npm_config_cache), [], "需隔离空 npm 客户端缓存");
 	const baseline = readBaseline(baselineFile);
@@ -209,12 +236,12 @@ test("A+B 冷缓存断网：历史基线 → 仅 Auto 待发 → 两根真装 �
 	assert.notEqual(dev.manifest.packages[auto].sri, old.manifest.packages[auto].sri);
 	const autoPlan = pending(dev, old, auto), mailPlan = pending(dev, old, mailbox);
 	t.diagnostic("pending: 29 unchanged, 1 pending (Auto 8.2.0 → 8.2.1, 6 changed files), 0 blocked/deferred");
-	const a = await trial(t, dev, auto);
-	const m = await trial(t, dev, mailbox);
+	const a = await install(dev, auto);
+	const m = await install(dev, mailbox);
 	assert.notEqual(a.installDir, m.installDir);
 	assert.deepEqual(a.installed.map(p => p.name).sort(), autoPlan);
 	assert.deepEqual(m.installed.map(p => p.name).sort(), mailPlan);
-	const b = await trial(t, old, auto);
+	const b = await install(old, auto);
 	assert.notEqual(a.sri, b.sri);
 	rejectBrokenCopies(t, dev, old);
 	run("python3", ["bin/pi-plugins", "try", "--snapshot", dev.snapshotId, "--json"], /多个试用根/);
