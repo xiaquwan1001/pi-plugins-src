@@ -63,7 +63,6 @@ interface TimerPortLike {
 	adoptWaiting(by: string): number;
 	reconcile(): void;
 	prune(): number;
-	dispose(event: { reason?: string }): void;
 }
 
 interface BgPortLike {
@@ -73,7 +72,6 @@ interface BgPortLike {
 	refresh(): void;
 	dropWaiting(): { stopped: boolean; jobs: number };
 	prune(): { jobs: number; dirs: number };
-	dispose(): void;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -282,8 +280,7 @@ export default function (pi: ExtensionAPI) {
 		cancel(rt.settleTimer);
 		rt.settleTimer = undefined;
 		night.dispose();
-		bgPort()?.dispose();
-		timerPort()?.dispose(event);
+		// Timer/BG 由各自的扩展实例释放；启动时的编排权不包含退出时的资源所有权。
 		unsubscribeWaitingChange();
 		releaseSessionStartOwner(sessionStartOwner);
 		clearAutoControl(autoControl);

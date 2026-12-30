@@ -57,6 +57,8 @@ const OWN_ENVS = [
 ];
 
 export function createHost({
+	/** 按宿主加载次序注册指定扩展；默认仍是三包同装、Auto 在先。 */
+	loadOrder = ["auto", "timer", "bg"],
 	cwd = "/tmp/proj-a",
 	sessionId = "sess-1",
 	/** 新会话头里的血缘字段（`/fork`、交棒 `newSession({parentSession})`）；人类 `/new` 是空。 */
@@ -176,9 +178,8 @@ export function createHost({
 	const makeStale = () => {
 		stale = true;
 	};
-	registerAuto(api);
-	registerTimer(api);
-	registerBg(api);
+	const registrars = { auto: registerAuto, timer: registerTimer, bg: registerBg };
+	for (const name of loadOrder) registrars[name](api);
 
 	const emit = async (event, payload = {}) => {
 		const results = [];
