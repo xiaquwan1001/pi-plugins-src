@@ -50,9 +50,10 @@ function expectCode(errorClass, code, fn) {
 
 test("本地导入 / 导出 / 读取往返：持久基线与可重建缓存分开", () => {
   withTempDir((base) => {
-    const paths = baselinePaths(base);
-    assert.match(paths.baselineFile, /\.pi-release[\\/]baseline[\\/]baseline\.json$/);
-    assert.match(paths.candidateCacheFile, /\.pi-release[\\/]cache[\\/]candidates\.json$/);
+    const paths = baselinePaths(path.join(base, "project"));
+    assert.equal(path.dirname(paths.durableDir), path.join(base, ".pi-release", "project"));
+    assert.match(paths.baselineFile, /project[\\/]baseline[\\/]baseline\.json$/);
+    assert.match(paths.candidateCacheFile, /project[\\/]cache[\\/]candidates\.json$/);
     assert.notEqual(paths.baselineFile, paths.candidateCacheFile);
 
     const imported = importBaseline(fs.readFileSync(path.join(FIXTURE_DIR, "baseline.valid.json"), "utf8"));
@@ -178,7 +179,8 @@ test("元数据超时、未知提交、同号异摘要分别可辨", () => {
 
 test("显式刷新只给候选差异，不默认改写已核实基线", () => {
   withTempDir((base) => {
-    const paths = baselinePaths(base);
+    const paths = baselinePaths(path.join(base, "project"));
+    assert.equal(path.dirname(paths.durableDir), path.join(base, ".pi-release", "project"));
     const baseline = importBaseline(loadFixture("baseline.valid.json"));
     exportBaseline(baseline, paths.baselineFile);
     const beforeText = fs.readFileSync(paths.baselineFile, "utf8");
@@ -237,7 +239,8 @@ test("丢失基线不推断全量首发；基线内缺包也不当新包", () =>
 
 test("缓存损坏或缺失不丢基线，只标候选未准备", () => {
   withTempDir((base) => {
-    const paths = baselinePaths(base);
+    const paths = baselinePaths(path.join(base, "project"));
+    assert.equal(path.dirname(paths.durableDir), path.join(base, ".pi-release", "project"));
     const baseline = importBaseline(loadFixture("baseline.valid.json"));
     exportBaseline(baseline, paths.baselineFile);
     fs.mkdirSync(paths.cacheDir, { recursive: true });
@@ -265,7 +268,10 @@ test("仅按已确认的逐包回执推进基线；同号异摘要与未确认�
   const receipt = loadFixture("receipt.valid.json");
   const before = structuredClone(baseline);
 
+  const proof = { snapshot: loadFixture("snapshot.valid.json"), batch: loadFixture("batch.valid.json"), sourceBaseline: baseline };
+  expectCode(BaselineError, "MISSING_BATCH_PROOF", () => advanceBaselineFromReceipt(baseline, receipt));
   const advanced = advanceBaselineFromReceipt(baseline, receipt, {
+    ...proof,
     now: new Date("2026-12-30T02:00:00.000Z"),
   });
   assert.equal(advanced.writes, false);
@@ -273,7 +279,20 @@ test("仅按已确认的逐包回执推进基线；同号异摘要与未确认�
   assert.deepEqual(advanced.conflicts, []);
   assert.equal(advanced.baseline.packages["pi-plugin-kit"].version, "1.3.0");
   assert.equal(advanced.baseline.packages["pi-plugin-kit"].sri, receipt.packages["pi-plugin-kit"].sri);
-  assert.equal(advanced.baseline.packages["pi-plugin-kit"].sourceCommit, "unknown");
+  assert.equal(advanced.baseline.packages["pi-plugin-kit"].sourceCommit, proof.batch.commit);
+  const replay = advanceBaselineFromReceipt(advanced.baseline, receipt, proof);
+  assert.deepEqual(replay.baseline, advanced.baseline, "重放不得改变基线 ID 或时间戳");
+  const wrongTarget = structuredClone(receipt);
+  wrongTarget.packages["pi-plugin-kit"].registry = "https://other.invalid/";
+  const stopped = advanceBaselineFromReceipt(baseline, wrongTarget, proof);
+  assert.equal(stopped.conflicts[0].reason, "target-changed");
+  assert.deepEqual(stopped.baseline, baseline);
+  const stale = structuredClone(advanced.baseline);
+  stale.packages["pi-plugin-kit"].version = "2.0.0";
+  assert.deepEqual(advanceBaselineFromReceipt(stale, receipt, proof).baseline, stale);
+  const wrong = structuredClone(receipt);
+  wrong.packages["pi-plugin-kit"].sri = baseline.packages["pi-agent-handoff"].sri;
+  expectCode(RecordError, "RECEIPT_CONFLICT", () => advanceBaselineFromReceipt(baseline, wrong, proof));
   assert.deepEqual(baseline, before, "推进返回新基线，不就地改传入对象");
   // 新基线通过 A0 契约往返
   const roundTrip = importBaseline(JSON.stringify(advanced.baseline));
@@ -286,7 +305,7 @@ test("仅按已确认的逐包回执推进基线；同号异摘要与未确认�
   const skippedAdvance = advanceBaselineFromReceipt(baseline, unconfirmed);
   assert.deepEqual(skippedAdvance.advanced, []);
   assert.deepEqual(skippedAdvance.skipped, [{ name: "pi-plugin-kit", reason: "receipt-awaiting-approval" }]);
-  assert.equal(skippedAdvance.baseline.packages["pi-plugin-kit"].version, "1.2.0");
+  assert.deepEqual(skippedAdvance.baseline, baseline);
 
   // 负例 2：同号异摘要（回执宣称 1.2.0 但摘要不同）必须停，不覆盖已核实基线
   const conflicting = structuredClone(receipt);
@@ -297,6 +316,30 @@ test("仅按已确认的逐包回执推进基线；同号异摘要与未确认�
   assert.equal(conflictAdvance.conflicts.length, 1);
   assert.equal(conflictAdvance.conflicts[0].reason, "same-version-different-digest");
   assert.equal(conflictAdvance.baseline.packages["pi-plugin-kit"].sri, baseline.packages["pi-plugin-kit"].sri);
+});
+
+test("本地候选不能掩盖公开观察；未核实、回退或错误版本都不建议推进", () => {
+  const baseline = loadFixture("baseline.valid.json");
+  const name = "pi-plugin-kit";
+  const kit = baseline.packages[name];
+  const otherSri = baseline.packages["pi-agent-handoff"].sri;
+  const compare = (candidate, observed) => refreshBaseline({
+    baseline, candidates: { [name]: candidate }, observations: { [name]: observed },
+  }).packages[name];
+  const conflict = compare(kit, { version: kit.version, sri: otherSri });
+  assert.equal(conflict.status, "conflict");
+  assert.equal(conflict.metadata.sri, otherSri);
+  assert.equal(conflict.candidate.sri, kit.sri);
+  assert.equal(compare(kit, { version: "2.0.0" }).status, "pending-verification");
+  for (const candidate of [{ version: "2.0.0" }, { version: "bad", sri: otherSri },
+    { version: "2.0.0", sri: "invalid" }, { version: "0.9.0", sri: otherSri }]) {
+    const entry = compare(candidate);
+    assert.equal(entry.confirmable, false);
+    assert.notEqual(entry.status, "candidate-advance");
+  }
+  const now = new Date(baseline.createdAt);
+  assert.notEqual(importBaseline([kit], { now }).baselineId,
+    importBaseline([{ ...kit, sri: otherSri }], { now }).baselineId);
 });
 
 test("负例：非法基线输入与契约违规被拒绝", () => {

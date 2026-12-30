@@ -37,11 +37,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	baselinePaths,
+	parseVersion,
+	compareParsed,
+	compareVersions,
 	readBaseline,
 	readCandidateCache,
 	refreshBaseline,
 } from "./release/baseline.mjs";
-import { validateRecord } from "./release/records.mjs";
+import { parseRecord } from "./release/records.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -166,36 +169,6 @@ function displayPath(p, ctx) {
 }
 
 // ───────────────────────────── 极简 semver（只判常见范围） ─────────────────────────────
-
-function parseVersion(v) {
-	if (typeof v !== "string") return null;
-	const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(v.trim());
-	if (!m) return null;
-	return {
-		major: Number(m[1]),
-		minor: Number(m[2]),
-		patch: Number(m[3]),
-		pre: m[4] || "",
-	};
-}
-
-function compareParsed(a, b) {
-	for (const key of ["major", "minor", "patch"]) {
-		if (a[key] !== b[key]) return a[key] < b[key] ? -1 : 1;
-	}
-	if (a.pre === b.pre) return 0;
-	if (!a.pre) return 1;
-	if (!b.pre) return -1;
-	return a.pre < b.pre ? -1 : 1;
-}
-
-/** 返回 -1 / 0 / 1；任一方不可解析返回 null。 */
-function compareVersions(a, b) {
-	const pa = parseVersion(a);
-	const pb = parseVersion(b);
-	if (!pa || !pb) return null;
-	return compareParsed(pa, pb);
-}
 
 function satisfiesComparator(version, comparator) {
 	const parsed = parseVersion(version);
@@ -1025,26 +998,15 @@ function readAgentDependencies(agentDir) {
 // ───────────────────────────── 公开基线 / 候选 / 回执（A1，只读） ─────────────────────────────
 
 function loadBaselineContext(opts) {
-	const ctx = {
-		provided: Boolean(opts.baseline),
-		file: opts.baseline,
-		baseline: null,
-		missing: false,
-		error: null,
-		candidates: {},
-		candidateCache: null,
-		receipt: null,
-		receiptError: null,
-		paths: baselinePaths(opts.root),
-	};
-	if (!opts.baseline) return ctx;
+	const provided = Boolean(opts.baseline || opts.candidateDigests || opts.receipt || opts.refreshBaseline);
+	const ctx = { provided, baseline: null, missing: false, candidates: {} };
+	if (!provided) return ctx;
+	ctx.file = opts.baseline ?? baselinePaths(opts.root).baselineFile;
 	try {
-		ctx.baseline = readBaseline(opts.baseline, { required: true });
+		ctx.baseline = readBaseline(ctx.file, { required: false });
+		ctx.missing = !ctx.baseline;
 	} catch (error) {
-		if (error && error.code === "BASELINE_MISSING") {
-			ctx.missing = true;
-		}
-		ctx.error = error && error.code === "BASELINE_MISSING" ? null : error.message || String(error);
+		ctx.error = error.code || "读取失败";
 		return ctx;
 	}
 	if (opts.candidateDigests) {
@@ -1052,15 +1014,10 @@ function loadBaselineContext(opts) {
 		ctx.candidates = ctx.candidateCache.packages;
 	}
 	if (opts.receipt) {
-		const raw = readJsonSafe(opts.receipt);
-		if (!raw) {
-			ctx.receiptError = "回执文件缺失或不是合法 JSON";
-		} else {
-			try {
-				ctx.receipt = validateRecord(raw, { expectedKind: "receipt" });
-			} catch (error) {
-				ctx.receiptError = error.message || String(error);
-			}
+		try {
+			ctx.receipt = parseRecord(fs.readFileSync(opts.receipt, "utf8"), { expectedKind: "receipt" });
+		} catch (error) {
+			ctx.receiptError = error.code || "读取失败";
 		}
 	}
 	return ctx;
@@ -1120,7 +1077,8 @@ function main(argv) {
 		process.stderr.write(`WARN ${baselineCtx.candidateCache.error}（按空候选摘要处理，不影响基线）\n`);
 	}
 	if (baselineCtx.receiptError) {
-		process.stderr.write(`WARN 回执文件无效：${baselineCtx.receiptError}\n`);
+		process.stderr.write(`回执文件无效：${baselineCtx.receiptError}\n`);
+		return 2;
 	}
 
 	const ctx = {
@@ -1203,7 +1161,7 @@ function main(argv) {
 		});
 		baselineReport = {
 			source: "file",
-			file: redactPath(opts.baseline),
+			file: redactPath(baselineCtx.file),
 			baselineId: refreshReport.baselineId,
 			baselineMissing: refreshReport.baselineMissing,
 			refreshRequested: Boolean(opts.refreshBaseline),
@@ -1328,8 +1286,8 @@ function renderHuman(report) {
 				? `${pub.version} (match)`
 				: pub.status === "mismatch"
 					? `${pub.version} (${pub.relation})`
-					: pub.status === "unavailable"
-						? "unavailable"
+					: pub.status === "pending-verification"
+						? pub.reason ?? "pending-verification"
 						: pub.version || "unknown";
 		lines.push(
 			`  ${String(w.name).padEnd(26)} src=${String(w.sourceVersion).padEnd(8)} project=${projectLabel.padEnd(22)} agent=${agentLabel.padEnd(24)} published=${pubLabel.padEnd(26)} runtime=unknown status=${w.status}`,

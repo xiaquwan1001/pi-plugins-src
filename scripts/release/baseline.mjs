@@ -36,6 +36,7 @@ import {
   parseRecord,
   serializeRecord,
   validateRecord,
+  validateRecordSet,
 } from "./records.mjs";
 
 export const BASELINE_KIND = "baseline";
@@ -78,8 +79,9 @@ export function baselinePaths(projectRoot) {
     throw new BaselineError("INVALID_PROJECT_ROOT", "projectRoot 必须是非空路径");
   }
   const root = path.resolve(projectRoot);
-  const durableDir = path.join(root, ".pi-release", "baseline");
-  const cacheDir = path.join(root, ".pi-release", "cache");
+  const state = path.join(path.dirname(root), ".pi-release", path.basename(root));
+  const durableDir = path.join(state, "baseline");
+  const cacheDir = path.join(state, "cache");
   return {
     root,
     durableDir,
@@ -113,6 +115,10 @@ function normalizeImportedEntry(entry, nowIso) {
   return copy;
 }
 
+function deriveBaselineId(material) {
+  return "baseline-" + createHash("sha256").update(JSON.stringify(material)).digest("hex");
+}
+
 /**
  * 本地导入基线。
  * 输入三种形态：
@@ -122,51 +128,26 @@ function normalizeImportedEntry(entry, nowIso) {
  * 返回校验后的基线记录（不写盘）。
  */
 export function importBaseline(input, options = {}) {
+  if (typeof input === "string") return parseRecord(input, { expectedKind: BASELINE_KIND });
+  if (input && typeof input === "object" && ("kind" in input || "format" in input || "formatVersion" in input)) {
+    return validateRecord(input, { expectedKind: BASELINE_KIND });
+  }
+  const entries = Array.isArray(input) ? input : input?.packages ?? input?.entries;
+  if (!Array.isArray(entries)) {
+    throw new BaselineError("INVALID_BASELINE_INPUT", "导入输入必须是 baseline 记录、包条目数组或 { packages: [...] }");
+  }
   const nowIso = toIso(options.now ?? new Date(), "now");
-  let raw = input;
-  if (typeof input === "string") {
-    raw = parseRecord(input, { expectedKind: BASELINE_KIND });
-  }
-  let record;
-  if (Array.isArray(raw)) {
-    record = {
-      format: RECORD_FORMAT,
-      formatVersion: FORMAT_VERSION,
-      kind: BASELINE_KIND,
-      baselineId: options.baselineId ?? `baseline-${nowIso.replace(/[-:.TZ]/g, "").slice(0, 14)}`,
-      createdAt: options.createdAt ?? nowIso,
-      packages: packagesFromEntries(raw.map((entry) => normalizeImportedEntry(entry, nowIso))),
-      ...(options.notes !== undefined ? { notes: options.notes } : {}),
-    };
-  } else if (raw && typeof raw === "object" && !Array.isArray(raw.packages) && Array.isArray(raw.entries)) {
-    record = {
-      format: RECORD_FORMAT,
-      formatVersion: FORMAT_VERSION,
-      kind: BASELINE_KIND,
-      baselineId: options.baselineId ?? `baseline-${nowIso.replace(/[-:.TZ]/g, "").slice(0, 14)}`,
-      createdAt: options.createdAt ?? nowIso,
-      packages: packagesFromEntries(raw.entries.map((entry) => normalizeImportedEntry(entry, nowIso))),
-      ...(options.notes !== undefined ? { notes: options.notes } : {}),
-    };
-  } else if (raw && typeof raw === "object" && Array.isArray(raw.packages)) {
-    record = {
-      format: RECORD_FORMAT,
-      formatVersion: FORMAT_VERSION,
-      kind: BASELINE_KIND,
-      baselineId: options.baselineId ?? `baseline-${nowIso.replace(/[-:.TZ]/g, "").slice(0, 14)}`,
-      createdAt: options.createdAt ?? nowIso,
-      packages: packagesFromEntries(raw.packages.map((entry) => normalizeImportedEntry(entry, nowIso))),
-      ...(options.notes !== undefined ? { notes: options.notes } : {}),
-    };
-  } else if (raw && typeof raw === "object" && raw.kind === BASELINE_KIND) {
-    record = raw;
-  } else {
-    throw new BaselineError(
-      "INVALID_BASELINE_INPUT",
-      "导入输入必须是 baseline 记录、包条目数组或 { packages: [...] }",
-    );
-  }
-  return validateRecord(record, { expectedKind: BASELINE_KIND });
+  const packages = packagesFromEntries(entries.map(entry => normalizeImportedEntry(entry, nowIso)));
+  const createdAt = options.createdAt ?? nowIso;
+  return validateRecord({
+    format: RECORD_FORMAT,
+    formatVersion: FORMAT_VERSION,
+    kind: BASELINE_KIND,
+    baselineId: options.baselineId ?? deriveBaselineId([createdAt, packages]),
+    createdAt,
+    packages,
+    ...(options.notes !== undefined ? { notes: options.notes } : {}),
+  }, { expectedKind: BASELINE_KIND });
 }
 
 /**
@@ -199,9 +180,14 @@ export function exportBaseline(baseline, file) {
   const text = serializeRecord(validated, { expectedKind: BASELINE_KIND });
   const dir = path.dirname(path.resolve(file));
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, text);
-  fs.renameSync(tmp, file);
+  const folder = fs.mkdtempSync(path.join(dir, ".export-"));
+  const tmp = path.join(folder, "baseline.json");
+  try {
+    fs.writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
   const bytes = Buffer.byteLength(text, "utf8");
   const sha256 = createHash("sha256").update(text).digest("hex");
   return { file, bytes, sha256 };
@@ -266,7 +252,7 @@ function normalizeCandidates(input) {
   for (const [name, value] of Object.entries(raw)) {
     if (!value || typeof value !== "object") continue;
     const entry = {};
-    for (const key of ["version", "sri", "sourceCommit", "tag", "registry"]) {
+    for (const key of ["version", "sri", "sourceCommit"]) {
       if (typeof value[key] === "string" && value[key] !== "") entry[key] = value[key];
     }
     out[name] = entry;
@@ -292,6 +278,48 @@ function normalizeObservations(input) {
   return out;
 }
 
+// 体检与候选共用比较判据。合法记录的格式检查仍由 A0 负责。
+export function parseVersion(v) {
+  if (typeof v !== "string") return null;
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(v.trim());
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    pre: m[4] || "",
+  };
+}
+
+export function compareParsed(a, b) {
+  for (const key of ["major", "minor", "patch"]) {
+    if (a[key] !== b[key]) return a[key] < b[key] ? -1 : 1;
+  }
+  if (a.pre === b.pre) return 0;
+  if (!a.pre) return 1;
+  if (!b.pre) return -1;
+  const left = a.pre.split(".");
+  const right = b.pre.split(".");
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const x = left[i], y = right[i];
+    if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
+    if (x === y) continue;
+    const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (nx !== ny) return nx ? -1 : 1;
+    if (nx && x.length !== y.length) return x.length < y.length ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+/** 返回 -1 / 0 / 1；任一方不可解析返回 null。 */
+export function compareVersions(a, b) {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  if (!pa || !pb) return null;
+  return compareParsed(pa, pb);
+}
+
 function emptyStatusCounts() {
   return Object.fromEntries(REFRESH_STATUSES.map((status) => [status, 0]));
 }
@@ -311,8 +339,9 @@ function evaluatePackageAgainstBaseline({ name, base, candidate, observation, ba
   const result = {
     name,
     baseline: baseFaces,
-    candidate: null,
-    metadata: { status: observation ? observation.status : "not-requested", error: observation?.error ?? null },
+    candidate: candidate ? { ...candidate, origin: "local-candidate-digest" } : null,
+    metadata: { status: observation?.status ?? "not-requested", version: observation?.version ?? null,
+      sri: observation?.sri ?? null, error: observation?.error ?? null },
     digestRelation: "unknown",
     commitStatus: "not-compared",
     status: "blocked",
@@ -336,6 +365,30 @@ function evaluatePackageAgainstBaseline({ name, base, candidate, observation, ba
 
   // 元数据观察（由调用方显式注入；本模块不发起外部请求）。
   const obsStatus = observation ? observation.status : "not-requested";
+  // 复用记录格式检查版本和 SRI，仅做比较，不创建或写入新基线。
+  // 一个来源报出同号异摘要时，不能让另一个来源的一致或超时将它遮住。
+  for (const value of [candidate, obsStatus === "ok" ? observation : null]) {
+    if (!value?.version || !value.sri) continue;
+    try {
+      validateRecord({
+        format: RECORD_FORMAT, formatVersion: FORMAT_VERSION, kind: BASELINE_KIND,
+        baselineId: "comparison", createdAt: base.verifiedAt,
+        packages: { [name]: { ...base, version: value.version, sri: value.sri } },
+      });
+    } catch (error) {
+      if (!(error instanceof RecordError)) throw error;
+      reasons.push("invalid-candidate");
+      return result;
+    }
+    if (value.version === base.version && value.sri !== base.sri) {
+      reasons.push("same-version-different-digest");
+      return { ...result, status: "conflict", action: "stop-conflict", digestRelation: "same-version-different-digest" };
+    }
+  }
+  if (obsStatus === "ok" && observation.version && candidate?.version && observation.version !== candidate.version) {
+    reasons.push("metadata-candidate-version-differs");
+    return { ...result, status: "pending-verification", action: "retry-later", digestRelation: "not-verified" };
+  }
   if (obsStatus === "timeout") {
     result.status = "pending-verification";
     result.action = "retry-later";
@@ -399,27 +452,19 @@ function evaluatePackageAgainstBaseline({ name, base, candidate, observation, ba
     return result;
   }
 
+  if (!cand.sri) {
+    reasons.push("candidate-digest-missing");
+    if (result.commitStatus === "unknown") reasons.push("source-commit-unknown");
+    return { ...result, status: "pending-verification", action: "retry-later", digestRelation: "not-verified" };
+  }
   if (cand.version === base.version) {
-    if (cand.sri && cand.sri === base.sri) {
-      result.status = "consistent";
-      result.action = "no-change";
-      result.digestRelation = "match";
-      result.confirmable = false;
-      reasons.push("verified-digest-match");
-      if (result.commitStatus === "unknown") reasons.push("source-commit-unknown");
-      else if (result.commitStatus === "different") reasons.push("source-commit-differs");
-    } else if (cand.sri) {
-      result.status = "conflict";
-      result.action = "stop-conflict";
-      result.digestRelation = "same-version-different-digest";
-      reasons.push("same-version-different-digest");
-    } else {
-      result.status = "pending-verification";
-      result.action = "retry-later";
-      result.digestRelation = "not-verified";
-      reasons.push("candidate-digest-missing");
-      if (result.commitStatus === "unknown") reasons.push("source-commit-unknown");
-    }
+    reasons.push("verified-digest-match");
+    if (result.commitStatus === "unknown") reasons.push("source-commit-unknown");
+    else if (result.commitStatus === "different") reasons.push("source-commit-differs");
+    return { ...result, status: "consistent", action: "no-change", digestRelation: "match" };
+  }
+  if (compareVersions(cand.version, base.version) !== 1) {
+    reasons.push("candidate-not-newer");
     return result;
   }
 
@@ -461,7 +506,7 @@ export function refreshBaseline({
   const packages = {};
   const summary = { total: 0, ...emptyStatusCounts() };
   for (const name of [...names].sort()) {
-    const base = validatedBaseline?.packages?.[name] ?? null;
+    const base = validatedBaseline && Object.hasOwn(validatedBaseline.packages, name) ? validatedBaseline.packages[name] : null;
     const result = evaluatePackageAgainstBaseline({
       name,
       base,
@@ -492,9 +537,10 @@ export function refreshBaseline({
 /**
  * 用公开回执推进基线：只采纳 result="confirmed" 且与基线不冲突的逐包条目，
  * 同号异摘要记为 conflict 并跳过（不覆盖已核实摘要）；未确认/待核实/冲突回执一律跳过。
- * 返回新基线对象（不写盘，由调用方显式 exportBaseline）。
+ * 推进时需附 batch、snapshot 及快照引用的 sourceBaseline（连续回执时仍为最初基线）。
+ * 返回新基线对象（不写盘，由调用方显式 exportBaseline）；未推进时保持原记录。
  */
-export function advanceBaselineFromReceipt(baseline, receipt, { now = new Date(), baselineId } = {}) {
+export function advanceBaselineFromReceipt(baseline, receipt, { now = new Date(), baselineId, batch, snapshot, sourceBaseline = baseline } = {}) {
   const validatedBaseline = validateRecord(baseline, { expectedKind: BASELINE_KIND });
   const validatedReceipt = validateRecord(receipt, { expectedKind: "receipt" });
   const nowIso = toIso(now, "now");
@@ -508,7 +554,12 @@ export function advanceBaselineFromReceipt(baseline, receipt, { now = new Date()
       skipped.push({ name, reason: `receipt-${entry.result}` });
       continue;
     }
-    const existing = packages[name];
+    const existing = Object.hasOwn(packages, name) ? packages[name] : null;
+    if (existing && (entry.registry !== existing.registry || entry.tag !== existing.tag)) {
+      conflicts.push({ name, reason: "target-changed" });
+      skipped.push({ name, reason: "target-changed" });
+      continue;
+    }
     if (
       existing &&
       existing.version === entry.version &&
@@ -525,22 +576,30 @@ export function advanceBaselineFromReceipt(baseline, receipt, { now = new Date()
       skipped.push({ name, reason: "same-version-different-digest" });
       continue;
     }
+    if (existing && compareVersions(entry.version, existing.version) !== 1) {
+      skipped.push({ name, reason: "not-newer" });
+      continue;
+    }
+    if (advanced.length === 0) {
+      if (!batch || !snapshot) throw new BaselineError("MISSING_BATCH_PROOF", "推进基线必须提供封存批次、快照和原始基线");
+      validateRecordSet([sourceBaseline, snapshot, batch, validatedReceipt]);
+    }
     packages[name] = {
       name,
       version: entry.version,
       sri: entry.sri,
       registry: entry.registry,
       tag: entry.tag,
-      sourceCommit: existing?.sourceCommit ?? "unknown",
+      sourceCommit: batch.commit,
       verifiedAt: entry.verifiedAt,
       notes: `advanced from confirmed receipt ${validatedReceipt.receiptId} (batch ${validatedReceipt.batchId})`,
     };
     advanced.push({ name, from: existing ? `${existing.version}` : null, to: entry.version });
   }
 
-  const nextId =
-    baselineId ??
-    `${validatedBaseline.baselineId}:${validatedReceipt.receiptId}`.slice(0, 128);
+  if (!advanced.length) return { baseline: validatedBaseline, advanced, skipped, conflicts, writes: false };
+  const nextId = baselineId ?? deriveBaselineId([validatedBaseline.baselineId, validatedReceipt.receiptId, packages]);
+  if (nextId === validatedBaseline.baselineId) throw new BaselineError("DUPLICATE_ID", "新基线不能复用原 ID");
   const nextBaseline = validateRecord(
     {
       format: RECORD_FORMAT,

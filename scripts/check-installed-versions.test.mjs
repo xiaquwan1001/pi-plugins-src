@@ -533,6 +533,27 @@ test("基线缺失：标记 blocked/baseline-missing，不推断全量首发也�
 	});
 });
 
+test("候选与回执独立于基线可见，缺基线阻断；重复回执键不能静默覆盖", () => {
+	withTempDir((base) => {
+		const fx = buildCleanFixture(base);
+		const receiptFile = writeReceiptFixture(base);
+		const candidateFile = path.join(base, "candidates.json");
+		writeJson(candidateFile, { alpha: { version: "1.0.0", sri: SRI_A } });
+		const args = ["--root", fx.root, "--agent-dir", fx.agentDir, "--json", "--receipt", receiptFile,
+			"--candidate-digests", candidateFile, "--refresh-baseline"];
+		const result = runCli(args, { env: { ...process.env, PATH: "" } });
+		const row = parseReport(result).workspaces.find(w => w.name === "alpha");
+		assert.equal(row.baseline.status, "blocked");
+		assert.equal(row.receipt.result, "confirmed");
+		assert.equal(row.candidate.sri, SRI_A);
+		const raw = fs.readFileSync(receiptFile, "utf8");
+		fs.writeFileSync(receiptFile, raw.replace('"alpha":', '"alpha": {}, "alpha":'));
+		const bad = runCli(args, { env: { ...process.env, PATH: "" } });
+		assert.equal(bad.status, 2);
+		assert.match(bad.stderr, /DUPLICATE_PACKAGE/);
+	});
+});
+
 test("同号异摘要 → 冲突 error（exit 1）；元数据超时 → 待核实且与冲突可辨", () => {
 	withTempDir((base) => {
 		const fx = buildCleanFixture(base);
