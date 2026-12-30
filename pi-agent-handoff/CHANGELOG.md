@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布 — 2026-12-30（ARCH-05 交接审计降为历史上下文，批内单遍读取）
+
+- `pi-agent-handoff/contract`（API v1，向后兼容新增历史标记与批内入口）：交接审计明确只读为**历史轨迹**，不再表达当前认领；`readHandoffContext` 返回带 `at`、`event`、`source`/`fromSessionId`/`via` 的历史上下文，结构上固定 `kind:"handoff-history"`、`historical:true`、`active:false`、`activeClaim:false`、`claimStatus:"historical"`，不推断完成或持有工作。
+- 新增 `readHandoffContexts`（批内返回 `Map`）、`annotateHandoffContexts`（列表批注 `handoffContext`）与 `isActiveHandoffClaim`/`filterActiveHandoffClaims`：每份审计文件只完整读取一次，单遍扫描多个会话；超界 brief、坏 JSON、轮转缺失、读失败仍 fail-open 为空上下文，不泄漏路径。
+- 旧导出 `readHandoffClaim` 保留字段形状兼容，但明确标注 `historical:true`/`active:false`/`activeClaim:false`/`claimStatus:"historical"`，不得再被消费方当成排除会话的依据；当前有效认领只来自任务板契约（与 ARCH-03 不同概念）。
+- 新增 `test/contract-context.test.mjs`（30 天历史目标、40 会话大日志单次读取、恶意 brief/坏行/轮转缺失、新旧字段与最新记录优先、无 sessionId 空上下文）。
+
 ## 0.18.0 — 2026-12-30（只读契约出口 `pi-agent-handoff/contract`；Hub 交接避免自锁）
 
 - Hub 交接工具路径改用 `stopOld:false`，kickoff 投递后本地 `ctx.abort()`，避免请求 Hub 中止等待自身 idle 造成死锁；审计与回执分开记录投递目标和旧会话停止结果（含中止错误），并且只记一次 `agent_settled`。省略 `model` 时 Hub 会话继承当前模型，无法应用时显式报告回退；普通 `/v1/sessions` 不再回填 `parentId`；投递失败不再停止旧会话。

@@ -32,9 +32,19 @@ Then the agent can call `session_handoff` (or you can type `/handoff-new <brief>
 
 ## 只读契约出口 `pi-agent-handoff/contract`
 
-纯 Node（零宿主 import）：`readHandoffClaim({ sessionId }, { env })` 从交接审计（`<agentDir>/state/agent-handoff/audit.log`）
-读取该会话从哪份 handoff brief / goal 接手，供 `pi-mailbox/tasks` 做任务归属展示与路由；只读 `state/briefs/` 子树内
-brief，越界/拒收/坏数据 fail-open `null`。契约版本 `HANDOFF_CONTRACT_API_VERSION = 1`。
+纯 Node（零宿主 import）：交接审计（`<agentDir>/state/agent-handoff/audit.log` 及 `audit.log.<数字>` 轮转）只作为**历史轨迹**读取，
+不是当前认领，也不是任务状态机：成功的 `dispatch`/`swapped` 只说明当时从哪份 brief / goal 接手，不推断完成、失效或承接会话仍持有工作。
+
+- `readHandoffContext({ sessionId }, { env })`：返回带 `at`、事件类型（`event`）、来源标识（`source:"handoff"`、`fromSessionId`、`via`）的历史上下文，
+  结构上固定 `kind:"handoff-history"`、`historical:true`、`active:false`、`activeClaim:false`、`claimStatus:"historical"`；
+  只读 `state/briefs/` 子树内 brief，越界/拒收/坏数据/缺文件/无 sessionId 返回 `null`（fail-open）。
+- `readHandoffContexts(targets, { env })`：批内读取多个会话，返回 `Map<sessionId, context>`；每份审计文件只完整读取一次（单遍索引），
+  不随会话数线性重复读取。`annotateHandoffContexts(entries, { env })` 在列表条目上批内附 `handoffContext`（历史上下文）。
+- `isActiveHandoffClaim` / `filterActiveHandoffClaims`：对历史上下文恒为 `false` / 空数组，不把交接审计输出为活跃认领。
+- `readHandoffClaim({ sessionId }, { env })`：旧导出保留形状兼容，但同样标注历史/非活跃认领（`historical:true`、`active:false`、`activeClaim:false`、`claimStatus:"historical"`），
+  **不得**再被消费方当成可排除会话的当前认领；当前有效认领只来自 `pi-taskboard/contract`。
+
+契约版本 `HANDOFF_CONTRACT_API_VERSION = 1`（旧导出兼容：新增历史/非活跃标记、历史上下文与批内读取入口）。
 
 ## Why
 
