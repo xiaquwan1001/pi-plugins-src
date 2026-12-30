@@ -8,7 +8,7 @@
     "pi-plugin-kit": {
       "name": "pi-plugin-kit",
       "version": "1.2.0",
-      "sri": "sha512-XujMJlcDl1ptTR1h4SZXdDs95NCNb/lC1OU7mLg7At642RdzcuMPDNlX+maVheLI9loFMORMRNfcSoqJZxsHwg==",
+      "sri": "sha512-Iwkue7mhycIAC3QPx4+P36/v/yScj7Wl1QVgBwDGge0KvSIsMwIiT30nPfDwoUqg4bT9efk8PvHYABtKMir67A==",
       "registry": "https://registry.npmjs.org/",
       "tag": "latest",
       "sourceCommit": "unknown",
@@ -17,7 +17,7 @@
     "pi-agent-handoff": {
       "name": "pi-agent-handoff",
       "version": "2.3.0",
-      "sri": "sha512-nD/nkrZ2ABX4vQemcSVijP8zTwbjQtV5wbCpGInHF1/pbcfB429UYW3TtI0FZ/yuXTUJxFdB6+0Xfa3ScNtWOA==",
+      "sri": "sha512-GXDiu0aUe++RfE1rOsSVvSEHRFBxCdhzOZfNAoV7uydTmFg7IZRaHizCkjzEV2F3vDaqbV+/o9DNkbIuaU0vQQ==",
       "registry": "https://registry.npmjs.org/",
       "tag": "latest",
       "sourceCommit": "0123456789abcdef0123456789abcdef01234567",

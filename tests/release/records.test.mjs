@@ -279,6 +279,55 @@ test("存储分类：基线与回执持久，快照与待发可重建可清", ()
   expectRecordError(() => isDurableRecord("unknown"), "UNKNOWN_RECORD_KIND");
 });
 
+test("快照映射一一对应，显式声明依赖；不能用非规范路径别名复用产物", () => {
+  const snapshot = draftFromFixture("snapshot.valid.json");
+  const kit = snapshot.packages["pi-plugin-kit"];
+  const handoff = snapshot.packages["pi-agent-handoff"];
+  for (const field of ["artifact", "path"]) {
+    const previous = handoff[field];
+    handoff[field] = kit[field];
+    expectRecordError(() => validateRecord(snapshot), "DUPLICATE_PATH");
+    handoff[field] = previous;
+  }
+  for (const alias of ["dir/../pkg.tgz", "./pkg.tgz", "dir//pkg.tgz"]) {
+    expectRecordError(() => assertArtifactPath(alias), "ARTIFACT_PATH_ESCAPE");
+  }
+  delete handoff.dependencies;
+  expectRecordError(() => validateRecord(snapshot), "MISSING_FIELD");
+  handoff.dependencies = new Map([["pi-plugin-kit", "^1.3.0"]]);
+  expectRecordError(() => serializeRecord(snapshot), "INVALID_FIELD");
+});
+
+test("未封存批次不能出回执，依赖只认批次自身的包名键", () => {
+  const [baseline, snapshot, batch, receipt] = ["baseline", "snapshot", "batch", "receipt"]
+    .map(kind => draftFromFixture(kind + ".valid.json"));
+  batch.sealed = false;
+  delete batch.sealDigest;
+  validateRecordSet([baseline, snapshot, batch]);
+  expectRecordError(() => validateRecordSet([baseline, snapshot, batch, receipt]), "UNSEALED_BATCH");
+  batch.packages["pi-agent-handoff"].dependsOn = ["constructor"];
+  expectRecordError(() => validateRecord(batch), "UNKNOWN_DEPENDENCY");
+});
+
+test("基线不能记录无效日期或非规范版本；共享样本与待发状态一致", () => {
+  const baseline = draftFromFixture("baseline.valid.json");
+  const snapshot = draftFromFixture("snapshot.valid.json");
+  const pending = draftFromFixture("pending.valid.json");
+  for (const [name, pkg] of Object.entries(snapshot.packages)) {
+    const unchanged = pending.packages[name].status === "unchanged";
+    assert.equal(pkg.sri === baseline.packages[name].sri, unchanged, name);
+    assert.equal(pkg.version === baseline.packages[name].version, unchanged, name);
+  }
+  expectRecordError(() => validateRecord({ ...baseline, createdAt: "2026-02-31T01:02:03Z" }), "INVALID_FIELD");
+  for (const version of ["08.03.0", "1.0.0-1..test", "1.0.0-01", "1.0.0+build."]) {
+    baseline.packages["pi-plugin-kit"].version = version;
+    expectRecordError(() => validateRecord(baseline), "INVALID_FIELD");
+  }
+  baseline.packages["pi-plugin-kit"].version = "1.0.0-rc.1+build.001";
+  validateRecord(baseline);
+  expectRecordError(() => isDurableRecord("constructor"), "UNKNOWN_RECORD_KIND");
+});
+
 test("纯逻辑模块不依赖网络、子进程、Verdaccio 或 node_modules", () => {
   const source = readFileSync(new URL("../../scripts/release/records.mjs", import.meta.url), "utf8");
   const imports = [...source.matchAll(/^\s*import\s+[^;]*?from\s+"([^"]+)";?$/gm)].map((match) => match[1]);

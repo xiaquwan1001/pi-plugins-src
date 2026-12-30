@@ -5,7 +5,7 @@ A0 冻结的公共样本，供 A1（基线）、B1（快照）、B2（registry �
 
 | 文件 | 契约 | 说明 |
 |---|---|---|
-| `baseline.valid.json` | 公开基线 `baseline` | 4 个包；含 `sourceCommit: "unknown"`（历史缺标签）与未知基线包 |
+| `baseline.valid.json` | 公开基线 `baseline` | 4 个已核实包；含 `sourceCommit: "unknown"`；待发报告中缺基线的包不列入此表 |
 | `snapshot.valid.json` | 开发快照 `snapshot` | 干净提交、工具链、包名→目录映射、`.tgz` 相对产物路径 |
 | `pending.valid.json` | 待发报告 `pending` | 覆盖 `unchanged / pending / deferred / blocked` 四种状态 |
 | `batch.valid.json` | 冻结批次 `batch` | 已 `sealed: true`，带 `sealDigest`、依赖顺序与验收证据 |

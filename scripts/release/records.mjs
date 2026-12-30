@@ -12,7 +12,7 @@
 //   5. 引用规则：snapshot/pending 的 `baselineId`、batch 的 `snapshotId`、receipt 的 `batchId`
 //      必须在同一记录集合内可解析；batch 只能引用非 dirty 且提交一致的快照，包版本/SRI 必须与快照一致；
 //      receipt（非 conflict 结果）必须与所属 batch 的版本/SRI/registry/tag 完全一致。
-//   6. 云消边界：baseline / receipt / batch 是持久记录（清缓存不得丢）；snapshot / pending 可重建，
+//   6. 存储边界：baseline / receipt / batch 是持久记录（清缓存不得丢）；snapshot / pending 可重建，
 //      属于可清缓存。见 RECORD_STORAGE。
 //   7. 依赖注入约定：本模块只依赖 node:crypto 与 node:path，纯逻辑、零网络、零子进程、
 //      不读 npm/Verdaccio/凭据、不要求 node_modules。调用方通过参数传入时钟、ID、目录与夹具；
@@ -70,16 +70,17 @@ export const RECORD_STORAGE = Object.freeze({
   }),
 });
 
+function storageFor(kind) {
+  if (!RECORD_KINDS.includes(kind)) throw new RecordError("UNKNOWN_RECORD_KIND", `未知记录类型 ${JSON.stringify(kind)}`);
+  return RECORD_STORAGE[kind];
+}
+
 export function isDurableRecord(kind) {
-  const storage = RECORD_STORAGE[kind];
-  if (!storage) throw new RecordError("UNKNOWN_RECORD_KIND", `未知记录类型 ${JSON.stringify(kind)}`);
-  return storage.durable;
+  return storageFor(kind).durable;
 }
 
 export function isRebuildableRecord(kind) {
-  const storage = RECORD_STORAGE[kind];
-  if (!storage) throw new RecordError("UNKNOWN_RECORD_KIND", `未知记录类型 ${JSON.stringify(kind)}`);
-  return storage.rebuildable;
+  return storageFor(kind).rebuildable;
 }
 
 export class RecordError extends Error {
@@ -91,7 +92,7 @@ export class RecordError extends Error {
   }
 }
 
-const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const RECORD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const COMMIT_RE = /^[0-9a-f]{7,40}$/;
@@ -100,7 +101,9 @@ const TAG_RE = /^[A-Za-z][A-Za-z0-9._-]*$/;
 const SRI_BYTES = { sha256: 32, sha512: 64 };
 
 function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function assertPlainObject(value, label) {
@@ -150,7 +153,8 @@ export function assertNpmPackageName(name, label = "包名") {
 }
 
 function assertVersion(value, label) {
-  if (typeof value !== "string" || !SEMVER_RE.test(value)) {
+  const match = typeof value === "string" && SEMVER_RE.exec(value);
+  if (!match || match[1]?.split(".").some(part => /^0\d+$/.test(part))) {
     throw new RecordError("INVALID_FIELD", `${label} 必须是合法 semver 版本，收到 ${JSON.stringify(value)}`);
   }
   return value;
@@ -171,7 +175,8 @@ function assertRecordId(value, label) {
 }
 
 function assertTimestamp(value, label) {
-  if (typeof value !== "string" || !TIMESTAMP_RE.test(value) || !Number.isFinite(Date.parse(value))) {
+  if (typeof value !== "string" || !TIMESTAMP_RE.test(value) || !Number.isFinite(Date.parse(value)) ||
+      new Date(value).toISOString().slice(0, 19) !== value.slice(0, 19)) {
     throw new RecordError("INVALID_FIELD", `${label} 必须是 ISO-8601 UTC 时间戳，收到 ${JSON.stringify(value)}`);
   }
   return value;
@@ -258,8 +263,8 @@ export function assertArtifactPath(artifactPath, label = "artifact") {
     throw new RecordError("ARTIFACT_PATH_ESCAPE", `${label} 不得是绝对路径`);
   }
   const normalized = path.posix.normalize(artifactPath);
-  if (normalized === ".." || normalized.startsWith("../") || normalized.split("/").includes("..")) {
-    throw new RecordError("ARTIFACT_PATH_ESCAPE", `${label} 越出快照目录：${JSON.stringify(artifactPath)}`);
+  if (artifactPath.split("/").some(part => !part || part === "." || part === "..")) {
+    throw new RecordError("ARTIFACT_PATH_ESCAPE", `${label} 必须是快照内的规范相对路径：${JSON.stringify(artifactPath)}`);
   }
   if (!normalized.endsWith(".tgz") || path.posix.basename(normalized) === ".tgz") {
     throw new RecordError("INVALID_ARTIFACT_PATH", `${label} 必须是快照目录内的 .tgz 文件，收到 ${JSON.stringify(artifactPath)}`);
@@ -280,11 +285,10 @@ function assertRelativeRepoPath(value, label) {
   if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) {
     throw new RecordError("PATH_ESCAPE", `${label} 不得是绝对路径`);
   }
-  const normalized = path.posix.normalize(value);
-  if (normalized === "." || normalized === ".." || normalized.startsWith("../")) {
-    throw new RecordError("PATH_ESCAPE", `${label} 越出仓根：${JSON.stringify(value)}`);
+  if (value.split("/").some(part => !part || part === "." || part === "..")) {
+    throw new RecordError("PATH_ESCAPE", `${label} 必须是仓内的规范相对路径：${JSON.stringify(value)}`);
   }
-  return normalized;
+  return value;
 }
 
 function validatePackageNameKeyAndEntry(name, entry, label) {
@@ -346,18 +350,23 @@ function validateSnapshot(record) {
   assertString(record.toolchain.npm, "snapshot.toolchain.npm");
   assertRecordId(record.baselineId, "snapshot.baselineId");
   assertPlainObject(record.packages, "snapshot.packages");
+  const paths = new Set();
+  const artifacts = new Set();
   for (const [name, entry] of Object.entries(record.packages)) {
     const label = `snapshot.packages["${name}"]`;
     validatePackageNameKeyAndEntry(name, entry, "snapshot.packages");
     assertKnownKeys(entry, ["name", "path", "version", "sri", "artifact", "dependencies", "notes"], label);
-    requireKeys(entry, ["path", "version", "artifact"], label);
+    requireKeys(entry, ["path", "version", "artifact", "dependencies"], label);
     assertRelativeRepoPath(entry.path, `${label}.path`);
     assertVersion(entry.version, `${label}.version`);
     assertSri(entry.sri, `${label}.sri`);
     assertArtifactPath(entry.artifact, `${label}.artifact`);
-    if (entry.dependencies !== undefined) {
-      assertDependencyMap(entry.dependencies, `${label}.dependencies`);
+    if (paths.has(entry.path) || artifacts.has(entry.artifact)) {
+      throw new RecordError("DUPLICATE_PATH", `${label} 与其他包共用目录或产物`);
     }
+    paths.add(entry.path);
+    artifacts.add(entry.artifact);
+    assertDependencyMap(entry.dependencies, `${label}.dependencies`);
     assertNotes(entry.notes, `${label}.notes`);
   }
 }
@@ -508,7 +517,7 @@ function validateBatch(record) {
         throw new RecordError("DEPENDENCY_ORDER", `batch.packages["${name}"] 不得依赖自身`);
       }
       const depEntry = record.packages[dep];
-      if (!depEntry) {
+      if (!Object.hasOwn(record.packages, dep)) {
         throw new RecordError("UNKNOWN_DEPENDENCY", `batch.packages["${name}"] 依赖批外或未知包 ${dep}`);
       }
       if (depEntry.order >= entry.order) {
@@ -840,7 +849,7 @@ export function validateRecordSet(records) {
     }
     for (const [name, entry] of Object.entries(batch.packages)) {
       const snapPkg = snapshot.packages[name];
-      if (!snapPkg) {
+      if (!Object.hasOwn(snapshot.packages, name)) {
         throw new RecordError("SNAPSHOT_PACKAGE_MISSING", `batch 包 ${name} 不在快照 ${snapshot.snapshotId} 中`);
       }
       if (snapPkg.version !== entry.version || snapPkg.sri !== entry.sri) {
@@ -853,9 +862,12 @@ export function validateRecordSet(records) {
     if (!batch) {
       throw new RecordError("UNRESOLVED_REFERENCE", `receipt ${receipt.receiptId} 引用了未知批次 ${receipt.batchId}`);
     }
+    if (!batch.sealed) {
+      throw new RecordError("UNSEALED_BATCH", `receipt ${receipt.receiptId} 不得引用未封存批次 ${batch.batchId}`);
+    }
     for (const [name, entry] of Object.entries(receipt.packages)) {
       const batchPkg = batch.packages[name];
-      if (!batchPkg) {
+      if (!Object.hasOwn(batch.packages, name)) {
         throw new RecordError("RECEIPT_UNKNOWN_PACKAGE", `receipt ${receipt.receiptId} 的包 ${name} 不在批次 ${batch.batchId} 中`);
       }
       if (entry.result === "conflict") continue;

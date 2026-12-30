@@ -35,9 +35,9 @@
     "pi-auto-unattended": {
       "name": "pi-auto-unattended",
       "path": "pi-auto-unified/pi-auto",
-      "version": "8.3.0",
+      "version": "8.2.0",
       "sri": "sha512-vlrsGB6wZ5XuFmC/eeyufEH84DqJo+LLL4mxb7bfc1B3C1isVw6B3o00BAl1jF1jw7dJuGfBRyCRh9d6jTj/xA==",
-      "artifact": "pi-auto-unattended-8.3.0.tgz",
+      "artifact": "pi-auto-unattended-8.2.0.tgz",
       "dependencies": {}
     }
   }
