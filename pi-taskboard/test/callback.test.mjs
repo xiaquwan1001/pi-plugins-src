@@ -6,10 +6,11 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 
 import { cli, tempBoard } from "./helpers.mjs";
-import { showTask } from "../src/core.mjs";
+import { openDb, showTask } from "../src/core.mjs";
 import {
 	CALLBACK_SCHEMA,
 	deliveryIdFor,
+	drainCallbackOutbox,
 	mapCallbackEvent,
 	parseCallbacks,
 	signPayload,
@@ -121,6 +122,8 @@ function startCallbackServer(t, dir, cfg = {}) {
 }
 
 function setCallbackEnv(env, url, overrides = {}) {
+	// 投递已移出写调用返回路径：测试显式 flush outbox，保证调用顺序与断言确定。
+	env.PI_TASKBOARD_CALLBACK_WAKE = "0";
 	env.PI_TASKBOARD_CALLBACKS = JSON.stringify([
 		{
 			id: "hook-1",
@@ -134,6 +137,15 @@ function setCallbackEnv(env, url, overrides = {}) {
 			...overrides,
 		},
 	]);
+}
+
+function flushCallbacks(env) {
+	const db = openDb({ env });
+	try {
+		return drainCallbackOutbox(db, { env, wait: true });
+	} finally {
+		db.close();
+	}
 }
 
 function verifySignature(call, secret) {
@@ -184,10 +196,7 @@ test("callback: pure contract helpers (event map, config parse, signature, deliv
 
 	assert.equal(parseCallbacks({}).targets.length, 0);
 	assert.equal(signPayload("s", "1700000000000", "{\"a\":1}"), crypto.createHmac("sha256", "s").update("1700000000000.{\"a\":1}").digest("hex"));
-	assert.equal(
-		deliveryIdFor({ taskId: "t-1", rawEvent: "done", attempt: 2, version: 5, eventId: 9 }),
-		"tb:t-1:done:2:v5:e9",
-	);
+	assert.equal(deliveryIdFor({ taskId: "t-1", rawEvent: "done", attempt: 2, eventId: 9 }), "tb:t-1:done:2:e9");
 });
 
 test("callback: create/claim/progress/done/fail/block deliver signed payloads and audit callback.sent; done replay does not resend", (t) => {
@@ -208,6 +217,7 @@ test("callback: create/claim/progress/done/fail/block deliver signed payloads an
 	const done = cli(g.env, ["done", id, "--token", token, "--summary", "all green", "--json"]);
 	assert.equal(done.code, 0, done.stderr);
 	assert.equal(done.json.task.state, "done");
+	flushCallbacks(g.env);
 
 	let calls = srv.calls();
 	assert.equal(calls.length, 4, "one callback per state change");
@@ -251,6 +261,7 @@ test("callback: create/claim/progress/done/fail/block deliver signed payloads an
 	const c = cli(g.env, ["create", "cb block", "--cwd", g.cwd, "--json"]).json.task;
 	const cc = cli(g.env, ["claim", c.id, "--json"]).json;
 	assert.equal(cli(g.env, ["block", c.id, "--token", cc.token, "--needs", "human", "--json"]).code, 0);
+	flushCallbacks(g.env);
 	calls = srv.calls();
 	assert.deepEqual(calls.slice(4).map((x) => x.headers["x-taskboard-event"]), [
 		"task.created",
@@ -272,6 +283,7 @@ test("callback: failure isolation + retry reuses delivery id + receiver-side ide
 	assert.equal(created.code, 0, "callback failure must not flip create result/exit code");
 	const id = created.json.task.id;
 	assert.equal(created.json.task.state, "todo");
+	flushCallbacks(g.env);
 
 	const calls = srv.calls();
 	assert.equal(calls.length, 2, "first attempt 500 then one retry");
@@ -327,6 +339,8 @@ test("callback: timeout is fail-soft and audited; main flow create/claim/done st
 	const done = cli(g.env, ["done", id, "--token", claimed.json.token, "--summary", "ok", "--json"]);
 	assert.equal(done.code, 0, done.stderr);
 	assert.equal(done.json.task.state, "done");
+	assert.ok(Date.now() - started < 1000, "writes must return before callback timeout completes");
+	flushCallbacks(g.env);
 	assert.ok(Date.now() - started < 5000, "timeout must be bounded, not hang the write path");
 
 	const events = showTask(id, { env: g.env }).events;
@@ -347,6 +361,7 @@ test("callback: non-retryable 4xx is not retried; invalid config is audited with
 	setCallbackEnv(g1.env, srv1.url, { maxAttempts: 3, retryBackoffMs: 0 });
 	const c1 = cli(g1.env, ["create", "cb 400", "--cwd", g1.cwd, "--json"]);
 	assert.equal(c1.code, 0, c1.stderr);
+	flushCallbacks(g1.env);
 	assert.equal(srv1.calls().length, 1, "4xx must not retry");
 	const f1 = showTask(c1.json.task.id, { env: g1.env }).events.filter((e) => e.event === "callback.failed");
 	assert.equal(f1.length, 1);
@@ -386,6 +401,7 @@ test("callback: non-retryable 4xx is not retried; invalid config is audited with
 	const cl4 = cli(g4.env, ["claim", a4.id, "--json"]).json;
 	assert.equal(srv4.calls().length, 0, "created/claimed filtered out");
 	assert.equal(cli(g4.env, ["done", a4.id, "--token", cl4.token, "--summary", "ok", "--json"]).code, 0);
+	flushCallbacks(g4.env);
 	const calls4 = srv4.calls();
 	assert.equal(calls4.length, 1);
 	assert.equal(calls4[0].headers["x-taskboard-event"], "task.done");
@@ -398,5 +414,6 @@ test("callback: non-retryable 4xx is not retried; invalid config is audited with
 	const a5 = cli(g5.env, ["create", "cb board", "--cwd", g5.cwd, "--json"]).json.task;
 	const cl5 = cli(g5.env, ["claim", a5.id, "--json"]).json;
 	assert.equal(cli(g5.env, ["done", a5.id, "--token", cl5.token, "--summary", "ok", "--json"]).code, 0);
+	flushCallbacks(g5.env);
 	assert.equal(srv5.calls().length, 0);
 });

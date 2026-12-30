@@ -3,7 +3,7 @@ import { removeWaitingForSession, writeWaitingForSession } from "pi-auto-core";
 
 import { withTx } from "../db.mjs";
 import { syncPointers } from "../pointer.mjs";
-import { dispatchEventsSince, hasCallbacks, lastEventId } from "./callback.mjs";
+import { enqueueCallbackEventsInTx, hasCallbacks, lastEventId, wakeCallbackWorker } from "./callback.mjs";
 import { flushNotifications } from "./notify.mjs";
 import { decorate, hostName, iso } from "./state.mjs";
 
@@ -50,13 +50,22 @@ function freshTaskFor(db, result, now) {
 
 export function runWrite(db, env, now, fn) {
 	const pending = [];
-	// 回调旁路：写事务内（BEGIN IMMEDIATE 之后）记水位，提交后只投递本次事务新增的契约 event；
-	// 未配置回调时零额外查询/零审计/零行为变化。
+	// 回调旁路：写事务内（BEGIN IMMEDIATE 之后）按不可变事件快照落 callback_outbox；
+	// 提交后只做短时限唤醒（spawn 脱离 worker），网络/重试/退避不占用写调用返回路径。
+	// 未配置回调时零额外查询、零 outbox 写入、零审计/零行为变化。
 	const trackingCallbacks = hasCallbacks(env);
-	let beforeEventId = 0;
 	const result = withTx(db, () => {
-		if (trackingCallbacks) beforeEventId = lastEventId(db);
-		return fn(pending);
+		if (!trackingCallbacks) return fn(pending);
+		const beforeEventId = lastEventId(db);
+		const inner = fn(pending);
+		if (inner && inner.ok !== false) {
+			try {
+				enqueueCallbackEventsInTx(db, { env, now, afterId: beforeEventId });
+			} catch {
+				/* 回调是旁路：落 outbox 失败也不阻断写事务 */
+			}
+		}
+		return inner;
 	});
 	if (result && result.ok !== false && pending.length > 0) {
 		const outcomes = flushNotifications(db, { env, now }, pending);
@@ -69,9 +78,9 @@ export function runWrite(db, env, now, fn) {
 		refreshPointers(db, env, now, board ? { board } : {});
 		if (trackingCallbacks) {
 			try {
-				dispatchEventsSince(db, { env, now, afterId: beforeEventId });
+				wakeCallbackWorker(db, { env, now });
 			} catch {
-				/* 回调是旁路：失败不影响主流程 */
+				/* 回调是旁路：唤醒失败不影响主流程，待投递记录留待下次唤醒/恢复 */
 			}
 		}
 	}

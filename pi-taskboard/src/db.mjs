@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -170,6 +170,35 @@ CREATE TABLE IF NOT EXISTS task_notify (
 	label TEXT
 );
 
+-- 回调不可变 outbox：写事务内落入事件正文/任务快照，提交后由短生命周期 worker 有界投递。
+CREATE TABLE IF NOT EXISTS callback_outbox (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	delivery_id TEXT NOT NULL,
+	event_id INTEGER NOT NULL,
+	board TEXT,
+	task_id TEXT,
+	attempt INTEGER,
+	raw_event TEXT NOT NULL,
+	callback_event TEXT NOT NULL,
+	target_index INTEGER NOT NULL DEFAULT 0,
+	target_id TEXT,
+	target_label TEXT NOT NULL,
+	target_url TEXT NOT NULL,
+	timeout_ms INTEGER NOT NULL,
+	max_attempts INTEGER NOT NULL,
+	retry_backoff_ms INTEGER NOT NULL,
+	body TEXT NOT NULL,
+	state TEXT NOT NULL DEFAULT 'pending',
+	attempt_count INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at INTEGER NOT NULL DEFAULT 0,
+	lease_until INTEGER,
+	last_error TEXT,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	UNIQUE(delivery_id, target_index)
+);
+CREATE INDEX IF NOT EXISTS idx_callback_outbox_due ON callback_outbox(state, next_attempt_at);
+
 `;
 
 export function openDb({ env = process.env, dbPath } = {}) {
@@ -204,7 +233,7 @@ function addColumnIfMissing(db, table, column, definition) {
 	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-/** v1 -> v9 增量迁移：只加列（tasks 时序/约束/验收列、board_config.pointer_file/auto_dispatch、leases dispatch/log 列、events.member_id），旧行保持可读；重复执行幂等。 */
+/** v1 -> v10 增量迁移：只加列/加表（tasks 时序/约束/验收列、board_config.pointer_file/auto_dispatch、leases dispatch/log 列、events.member_id、callback_outbox），旧行保持可读；重复执行幂等。 */
 function migrateSchema(db) {
 	addColumnIfMissing(db, "tasks", "acceptance", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");

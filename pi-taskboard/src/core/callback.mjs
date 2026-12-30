@@ -1,12 +1,11 @@
-// core/callback.mjs —— 任务状态变更的回调（webhook）旁路：事务提交后按新增 event 投递，失败只审计不阻断主流程。
-// 契约见 docs/CALLBACK.md。配置入口只有 env（不新增 SQLite schema/列）：PI_TASKBOARD_CALLBACKS（JSON）或
-// PI_TASKBOARD_CALLBACK_URL（单目标快捷方式）。投递是同步可丢旁路：单次 HTTP 超时 + 有界重试 + 同一 delivery id
-// 供接收方幂等去重；不实现任何第三方集成。
+// core/callback.mjs —— 任务状态变更的回调（webhook）旁路：写事务内落不可变 outbox 正文与快照，
+// 事务提交后只唤醒短生命周期的投递 worker；网络超时/重试/退避/子进程都不占用写调用返回路径。
+// 契约见 docs/CALLBACK.md。配置入口只有 env：PI_TASKBOARD_CALLBACKS（JSON）或 PI_TASKBOARD_CALLBACK_URL。
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 import { withTx } from "../db.mjs";
-import { appendEvent } from "./state.mjs";
+import { appendEvent, iso } from "./state.mjs";
 
 export const CALLBACK_SCHEMA = "taskboard.callback.v1";
 export const CALLBACK_ENV = "PI_TASKBOARD_CALLBACKS";
@@ -16,12 +15,15 @@ export const CALLBACK_TOKEN_ENV = "PI_TASKBOARD_CALLBACK_TOKEN";
 export const CALLBACK_TIMEOUT_ENV = "PI_TASKBOARD_CALLBACK_TIMEOUT_MS";
 export const CALLBACK_MAX_ATTEMPTS_ENV = "PI_TASKBOARD_CALLBACK_MAX_ATTEMPTS";
 export const CALLBACK_RETRY_BACKOFF_ENV = "PI_TASKBOARD_CALLBACK_RETRY_BACKOFF_MS";
+export const CALLBACK_WAKE_ENV = "PI_TASKBOARD_CALLBACK_WAKE";
 export const DEFAULT_CALLBACK_TIMEOUT_MS = 5000;
 export const DEFAULT_CALLBACK_MAX_ATTEMPTS = 2;
 export const DEFAULT_CALLBACK_RETRY_BACKOFF_MS = 100;
 export const MAX_CALLBACK_ATTEMPTS = 10;
 export const MAX_CALLBACK_TIMEOUT_MS = 60_000;
+export const MAX_CALLBACK_RETRY_BACKOFF_MS = 10_000;
 const MAX_RESPONSE_SNIPPET = 200;
+const WORKER_LEASE_PAD_MS = 10_000;
 
 /** 写盘 event 名 → 回调契约事件名；不在表里的 event（update、rotate、dep、notify.*、callback.* 等）不触发回调。 */
 export const CALLBACK_EVENT_MAP = {
@@ -101,7 +103,10 @@ function normalizeTarget(raw, env, index) {
 			? Math.min(MAX_CALLBACK_ATTEMPTS, Math.floor(attemptsRaw))
 			: DEFAULT_CALLBACK_MAX_ATTEMPTS;
 	const backoffRaw = Number(src.retryBackoffMs ?? env?.[CALLBACK_RETRY_BACKOFF_ENV]);
-	const retryBackoffMs = Number.isFinite(backoffRaw) && backoffRaw >= 0 ? Math.min(10_000, Math.floor(backoffRaw)) : DEFAULT_CALLBACK_RETRY_BACKOFF_MS;
+	const retryBackoffMs =
+		Number.isFinite(backoffRaw) && backoffRaw >= 0
+			? Math.min(MAX_CALLBACK_RETRY_BACKOFF_MS, Math.floor(backoffRaw))
+			: DEFAULT_CALLBACK_RETRY_BACKOFF_MS;
 	const target = { id, url, events: eventsParsed.events, board, secret, token, timeoutMs, maxAttempts, retryBackoffMs };
 	return { target, errors };
 }
@@ -152,7 +157,7 @@ export function parseCallbacks(env = process.env) {
 	return { targets: [target], errors };
 }
 
-/** 是否配置了回调入口（空/未设置 ⇒ 写路径零额外开销、零审计事件）。 */
+/** 是否配置了回调入口（空/未设置 ⇒ 写路径零额外查询/零 outbox 写入/零审计事件）。 */
 export function hasCallbacks(env = process.env) {
 	return Boolean(String(env?.[CALLBACK_ENV] ?? "").trim() || String(env?.[CALLBACK_URL_ENV] ?? "").trim());
 }
@@ -198,15 +203,18 @@ function parseDetail(raw) {
 	}
 }
 
-/** 投递幂等键：同一写盘事件/重试恒定不变；重复事件不会产生新 event 行 ⇒ 不会重复投递。 */
-export function deliveryIdFor({ taskId, rawEvent, attempt, version, eventId }) {
-	return `tb:${taskId ?? "none"}:${rawEvent}:${attempt ?? 0}:v${version ?? 0}:e${eventId}`;
+/**
+ * 投递幂等键：只由不可变事件身份（event id + 写盘事件名 + 任务 attempt 代数）生成；
+ * 不读取之后可能被其他连接改写的 tasks.version。同一事件的每次重试/重启投递恒定不变。
+ */
+export function deliveryIdFor({ taskId, rawEvent, attempt, eventId }) {
+	return `tb:${taskId ?? "none"}:${rawEvent}:${attempt ?? 0}:e${eventId}`;
 }
 
 function sleepSync(ms) {
 	if (!(ms > 0)) return;
 	try {
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(ms, 10_000));
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(ms, MAX_CALLBACK_RETRY_BACKOFF_MS));
 	} catch {
 		/* ignore */
 	}
@@ -278,178 +286,373 @@ function sendHttp({ url, headers, body, timeoutMs, env, spawnFn }) {
 	return { ok: false, reason: "network", retryable: true, message: String(parsed.error ?? "callback request failed") };
 }
 
-function audit(db, { now, row, event, detail }) {
-	try {
-		withTx(db, () => {
-			appendEvent(db, {
-				now,
-				board: row.board ?? null,
-				taskId: row.task_id ?? null,
-				attempt: row.attempt ?? null,
-				event,
-				actor: "taskboard",
-				detail,
-			});
-			return { ok: true };
-		});
-	} catch {
-		/* 审计失败也不能反过来影响主流程 */
-	}
+function auditInTx(db, { now, row, event, detail }) {
+	appendEvent(db, {
+		now,
+		board: row.board ?? null,
+		taskId: row.task_id ?? null,
+		attempt: row.attempt ?? null,
+		event,
+		actor: "taskboard",
+		detail,
+	});
 }
 
-function deliverTarget(db, { env, row, target, callbackEvent, deliveryId, body, now, spawnFn }) {
-	let last = null;
-	for (let attempt = 1; attempt <= target.maxAttempts; attempt += 1) {
-		const timestamp = String(Date.now());
-		const headers = {
-			"content-type": "application/json",
-			"user-agent": "taskboard-callback/1",
-			"x-taskboard-event": callbackEvent,
-			"x-taskboard-delivery": deliveryId,
-			"x-taskboard-timestamp": timestamp,
-		};
-		if (target.token) headers["x-taskboard-token"] = target.token;
-		if (target.secret) headers["x-taskboard-signature"] = `sha256=${signPayload(target.secret, timestamp, body)}`;
-		const outcome = sendHttp({ url: target.url, headers, body, timeoutMs: target.timeoutMs, env, spawnFn });
-		const targetLabel = target.id ?? target.url;
-		if (outcome.ok) {
-			audit(db, {
-				now,
-				row,
-				event: "callback.sent",
-				detail: { id: deliveryId, event: callbackEvent, target: targetLabel, attempts: attempt, status: outcome.status },
-			});
-			return { ok: true, attempts: attempt };
-		}
-		last = { ...outcome, attempts: attempt };
-		if (attempt < target.maxAttempts && outcome.retryable) {
-			audit(db, {
-				now,
-				row,
-				event: "callback.retry",
-				detail: {
-					id: deliveryId,
-					event: callbackEvent,
-					target: targetLabel,
-					attempt,
-					reason: outcome.reason,
-					...(outcome.status !== undefined ? { status: outcome.status } : {}),
-					message: outcome.message,
-				},
-			});
-			sleepSync(target.retryBackoffMs);
-			continue;
-		}
-		break;
+/**
+ * 写事务内调用：为 `afterId` 之后新增的契约 event 落不可变 outbox（正文、任务快照、目标与上限）。
+ * 事务回滚会连同 outbox 一起回滚；未配置回调返回 0（零额外写入）。
+ */
+export function enqueueCallbackEventsInTx(db, { env = process.env, now = Date.now(), afterId = 0 } = {}) {
+	if (!hasCallbacks(env)) return 0;
+	let config;
+	try {
+		config = parseCallbacks(env);
+	} catch (error) {
+		config = { targets: [], errors: [`callback config parse failed: ${String(error?.message ?? error)}`] };
 	}
-	audit(db, {
-		now,
-		row,
-		event: "callback.failed",
-		detail: {
+	if (config.targets.length === 0 && config.errors.length === 0) return 0;
+	const rows = db.prepare("SELECT * FROM events WHERE id > ? ORDER BY id ASC").all(afterId);
+	let enqueued = 0;
+	const insert = db.prepare(
+		`INSERT OR IGNORE INTO callback_outbox(
+			delivery_id, event_id, board, task_id, attempt, raw_event, callback_event,
+			target_index, target_id, target_label, target_url, timeout_ms, max_attempts, retry_backoff_ms,
+			body, state, attempt_count, next_attempt_at, created_at, updated_at
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',0,?,?,?)`,
+	);
+	for (const row of rows) {
+		const callbackEvent = mapCallbackEvent(row.event);
+		if (!callbackEvent) continue;
+		const taskRow = row.task_id ? db.prepare("SELECT * FROM tasks WHERE id = ?").get(row.task_id) : null;
+		const board = row.board ?? taskRow?.board ?? null;
+		const deliveryId = deliveryIdFor({
+			taskId: row.task_id,
+			rawEvent: row.event,
+			attempt: row.attempt,
+			eventId: row.id,
+		});
+		const body = JSON.stringify({
+			schema: CALLBACK_SCHEMA,
 			id: deliveryId,
 			event: callbackEvent,
-			target: target.id ?? target.url,
-			attempts: last?.attempts ?? 1,
-			reason: last?.reason ?? "unknown",
-			...(last?.status !== undefined ? { status: last.status } : {}),
-			message: last?.message ?? "callback delivery failed",
-		},
-	});
-	return { ok: false, attempts: last?.attempts ?? 1 };
+			rawEvent: row.event,
+			emittedAt: row.ts,
+			board,
+			task: taskRow ? snapshotTask(taskRow) : null,
+			actor: row.actor ?? null,
+			...(row.member_id ? { memberId: row.member_id } : {}),
+			detail: parseDetail(row.detail),
+		});
+		if (config.errors.length > 0) {
+			auditInTx(db, {
+				now,
+				row,
+				event: "callback.failed",
+				detail: { id: deliveryId, event: callbackEvent, attempts: 0, reason: "invalid-config", message: config.errors.join("; ") },
+			});
+		}
+		const matched = config.targets
+			.map((target, index) => ({ target, index }))
+			.filter(({ target }) => (!target.board || target.board === board) && (target.events.includes("*") || target.events.includes(callbackEvent)));
+		for (const { target, index } of matched) {
+			const result = insert.run(
+				deliveryId,
+				row.id,
+				board,
+				row.task_id ?? null,
+				row.attempt ?? null,
+				row.event,
+				callbackEvent,
+				index,
+				target.id,
+				target.id ?? target.url,
+				target.url,
+				target.timeoutMs,
+				target.maxAttempts,
+				target.retryBackoffMs,
+				body,
+				Number(now),
+				iso(now),
+				iso(now),
+			);
+			enqueued += Number(result?.changes ?? 0);
+		}
+	}
+	return enqueued;
 }
 
-function dispatchRow(db, { env, row, config, now, spawnFn }) {
-	const callbackEvent = mapCallbackEvent(row.event);
-	if (!callbackEvent) return;
-	const taskRow = row.task_id ? db.prepare("SELECT * FROM tasks WHERE id = ?").get(row.task_id) : null;
-	const board = row.board ?? taskRow?.board ?? null;
-	const deliveryId = deliveryIdFor({
-		taskId: row.task_id,
-		rawEvent: row.event,
-		attempt: row.attempt,
-		version: taskRow?.version,
-		eventId: row.id,
-	});
-	const body = JSON.stringify({
-		schema: CALLBACK_SCHEMA,
-		id: deliveryId,
-		event: callbackEvent,
-		rawEvent: row.event,
-		emittedAt: row.ts,
-		board,
-		task: taskRow ? snapshotTask(taskRow) : null,
-		actor: row.actor ?? null,
-		...(row.member_id ? { memberId: row.member_id } : {}),
-		detail: parseDetail(row.detail),
-	});
-	if (config.errors.length > 0) {
-		audit(db, {
-			now,
-			row,
-			event: "callback.failed",
-			detail: { id: deliveryId, event: callbackEvent, attempts: 0, reason: "invalid-config", message: config.errors.join("; ") },
-		});
+function parseStoredError(raw) {
+	if (!raw) return null;
+	try {
+		const parsed = JSON.parse(raw);
+		return parsed && typeof parsed === "object" ? parsed : null;
+	} catch {
+		return null;
 	}
-	const matched = config.targets.filter(
-		(t) => (!t.board || t.board === board) && (t.events.includes("*") || t.events.includes(callbackEvent)),
-	);
-	for (const target of matched) {
-		try {
-			deliverTarget(db, { env, row, target, callbackEvent, deliveryId, body, now, spawnFn });
-		} catch (error) {
-			audit(db, {
+}
+
+function claimNextOutboxRow(db, { now, timeoutMs = 0 }) {
+	return withTx(db, () => {
+		const row = db
+			.prepare(
+				`SELECT * FROM callback_outbox
+				 WHERE (state = 'pending' AND next_attempt_at <= ?)
+				    OR (state = 'sending' AND lease_until IS NOT NULL AND lease_until <= ?)
+				 ORDER BY id ASC LIMIT 1`,
+			)
+			.get(now, now);
+		if (!row) return { ok: true, row: null, terminal: false };
+		if (Number(row.attempt_count) >= Number(row.max_attempts)) {
+			const last = parseStoredError(row.last_error);
+			db.prepare("UPDATE callback_outbox SET state = 'failed', lease_until = NULL, updated_at = ? WHERE id = ?").run(iso(now), row.id);
+			auditInTx(db, {
 				now,
 				row,
 				event: "callback.failed",
 				detail: {
-					id: deliveryId,
-					event: callbackEvent,
-					target: target.id ?? target.url,
-					attempts: 0,
-					reason: "internal-error",
-					message: String(error?.message ?? error),
+					id: row.delivery_id,
+					event: row.callback_event,
+					target: row.target_id ?? row.target_label ?? row.target_url,
+					attempts: Number(row.attempt_count),
+					reason: last?.reason ?? "unknown",
+					...(last?.status !== undefined ? { status: last.status } : {}),
+					message: last?.message ?? "callback attempts exhausted",
 				},
 			});
+			return { ok: true, row: null, terminal: true };
 		}
+		const attempt = Number(row.attempt_count) + 1;
+		const leaseUntil = Number(now) + Math.max(Math.floor(timeoutMs), Number(row.timeout_ms ?? 0)) + WORKER_LEASE_PAD_MS;
+		db.prepare("UPDATE callback_outbox SET state = 'sending', attempt_count = ?, lease_until = ?, updated_at = ? WHERE id = ?").run(
+			attempt,
+			leaseUntil,
+			iso(now),
+			row.id,
+		);
+		return { ok: true, row: { ...row, state: "sending", attempt_count: attempt, lease_until: leaseUntil }, terminal: false };
+	});
+}
+
+function resolveTargetConfig(env, row) {
+	try {
+		const config = parseCallbacks(env);
+		const atIndex = config.targets[row.target_index];
+		if (atIndex && atIndex.url === row.target_url && (row.target_id === null || atIndex.id === row.target_id)) return atIndex;
+		return (
+			config.targets.find((t) => (row.target_id && t.id === row.target_id) || t.url === row.target_url) ?? null
+		);
+	} catch {
+		return null;
+	}
+}
+
+function deliverOutboxRow(db, { row, env, spawnFn }) {
+	const target = resolveTargetConfig(env, row);
+	if (!target) {
+		return { ok: false, reason: "config-missing", retryable: false, message: "callback target is no longer configured" };
+	}
+	const timestamp = String(Date.now());
+	const headers = {
+		"content-type": "application/json",
+		"user-agent": "taskboard-callback/1",
+		"x-taskboard-event": row.callback_event,
+		"x-taskboard-delivery": row.delivery_id,
+		"x-taskboard-timestamp": timestamp,
+	};
+	if (target.token) headers["x-taskboard-token"] = target.token;
+	if (target.secret) headers["x-taskboard-signature"] = `sha256=${signPayload(target.secret, timestamp, row.body)}`;
+	return sendHttp({
+		url: row.target_url,
+		headers,
+		body: row.body,
+		timeoutMs: Number(row.timeout_ms),
+		env,
+		spawnFn,
+	});
+}
+
+function finalizeAttempt(db, { row, outcome, now }) {
+	withTx(db, () => {
+		const current = db.prepare("SELECT * FROM callback_outbox WHERE id = ?").get(row.id);
+		if (!current || current.state !== "sending" || Number(current.attempt_count) !== Number(row.attempt_count)) return { ok: true };
+		const targetLabel = row.target_id ?? row.target_label ?? row.target_url;
+		const base = { id: row.delivery_id, event: row.callback_event, target: targetLabel };
+		if (outcome.ok) {
+			db.prepare("UPDATE callback_outbox SET state = 'sent', lease_until = NULL, last_error = NULL, updated_at = ? WHERE id = ?").run(
+				iso(now),
+				row.id,
+			);
+			auditInTx(db, {
+				now,
+				row,
+				event: "callback.sent",
+				detail: { ...base, attempts: Number(row.attempt_count), status: outcome.status },
+			});
+			return { ok: true };
+		}
+		const detail = {
+			...base,
+			reason: outcome.reason,
+			...(outcome.status !== undefined ? { status: outcome.status } : {}),
+			message: outcome.message,
+		};
+		const canRetry = outcome.retryable && Number(row.attempt_count) < Number(row.max_attempts);
+		const stored = JSON.stringify({
+			reason: outcome.reason,
+			...(outcome.status !== undefined ? { status: outcome.status } : {}),
+			message: outcome.message,
+		});
+		if (canRetry) {
+			const nextAttemptAt = Number(now) + Math.max(0, Number(row.retry_backoff_ms ?? 0));
+			db.prepare(
+				"UPDATE callback_outbox SET state = 'pending', next_attempt_at = ?, lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?",
+			).run(nextAttemptAt, stored, iso(now), row.id);
+			auditInTx(db, {
+				now,
+				row,
+				event: "callback.retry",
+				detail: { ...detail, attempt: Number(row.attempt_count) },
+			});
+			return { ok: true };
+		}
+		db.prepare("UPDATE callback_outbox SET state = 'failed', lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?").run(
+			stored,
+			iso(now),
+			row.id,
+		);
+		auditInTx(db, {
+			now,
+			row,
+			event: "callback.failed",
+			detail: { ...detail, attempts: Number(row.attempt_count) },
+		});
+		return { ok: true };
+	});
+}
+
+function nextOutboxWakeAt(db, now) {
+	try {
+		const row = db
+			.prepare(
+				`SELECT MIN(CASE WHEN state = 'pending' THEN next_attempt_at ELSE lease_until END) AS at
+				 FROM callback_outbox
+				 WHERE state = 'pending' OR (state = 'sending' AND lease_until IS NOT NULL)
+				 LIMIT 1`,
+			)
+			.get();
+		const at = row?.at;
+		return at === undefined || at === null ? null : Number(at);
+	} catch {
+		return null;
 	}
 }
 
 /**
- * 投递 `afterId` 之后新写入的、属于回调契约的 event 行；任何异常都被吞掉（旁路不阻断主流程）。
- * `db` 必须已完成对应写事务（本函数自己开审计小事务）。
+ * 有界抢占的 outbox 投递循环（同步实现，通常由脱离的短生命周期 worker 进程调用；测试可注入假 spawnFn）。
+ * `wait:true` 会在有退避等待的待投递记录时等待到下个到期点，直到队列清空或被终结；单目标超时/总尝试/退避均有上限。
  */
-export function dispatchEventsSince(db, { env = process.env, now = Date.now(), afterId = 0, spawnFn } = {}) {
-	try {
-		const config = parseCallbacks(env);
-		if (config.targets.length === 0 && config.errors.length === 0) return { dispatched: 0 };
-		const rows = db.prepare("SELECT * FROM events WHERE id > ? ORDER BY id ASC").all(afterId);
-		let dispatched = 0;
-		for (const row of rows) {
-			if (!mapCallbackEvent(row.event)) continue;
-			try {
-				dispatchRow(db, { env, row, config, now, spawnFn });
-				dispatched += 1;
-			} catch {
-				/* 单条事件失败不影响其余事件/主流程 */
+export function drainCallbackOutbox(db, { env = process.env, now, spawnFn, wait = false, maxIterations = 2000 } = {}) {
+	const fixedNow = typeof now === "number" && Number.isFinite(now);
+	const clock = typeof now === "function" ? () => Number(now()) : fixedNow ? () => Number(now) : () => Date.now();
+	let processed = 0;
+	let finalized = 0;
+	for (let i = 0; i < maxIterations; i += 1) {
+		const claim = claimNextOutboxRow(db, { now: clock() });
+		if (!claim.row) {
+			if (claim.terminal) {
+				finalized += 1;
+				continue;
 			}
+			if (!wait || fixedNow) break;
+			const nextAt = nextOutboxWakeAt(db);
+			if (nextAt === null) break;
+			const untilDue = nextAt - Date.now();
+			if (untilDue > MAX_CALLBACK_RETRY_BACKOFF_MS + 1000) break;
+			const delay = Math.min(Math.max(0, untilDue), MAX_CALLBACK_RETRY_BACKOFF_MS);
+			if (delay > 0) sleepSync(delay);
+			continue;
 		}
-		return { dispatched };
+		processed += 1;
+		let outcome;
+		try {
+			outcome = deliverOutboxRow(db, { row: claim.row, env, spawnFn });
+		} catch (error) {
+			outcome = { ok: false, reason: "internal-error", retryable: true, message: String(error?.message ?? error) };
+		}
+		try {
+			finalizeAttempt(db, { row: claim.row, outcome, now: clock() });
+		} catch {
+			/* 审计/回写失败也按旁路处理：记录留在 sending，租约到期后可被恢复 worker 抢占 */
+		}
+	}
+	return { processed, finalized };
+}
+
+function databaseFilePath(db) {
+	try {
+		const row = db.prepare("PRAGMA database_list").all().find((r) => r.name === "main");
+		return row?.file ? String(row.file) : null;
+	} catch {
+		return null;
+	}
+}
+
+function spawnDetachedWorker(dbPath, env) {
+	const dbUrl = new URL("../db.mjs", import.meta.url).href;
+	const cbUrl = new URL("./callback.mjs", import.meta.url).href;
+	const source = `
+import { openDb } from ${JSON.stringify(dbUrl)};
+import { drainCallbackOutbox } from ${JSON.stringify(cbUrl)};
+const db = openDb({ dbPath: ${JSON.stringify(dbPath)} });
+try { drainCallbackOutbox(db, { env: process.env, wait: true }); } catch {}
+try { db.close(); } catch {}
+`;
+	const child = spawn(process.execPath, ["--input-type=module", "-e", source], {
+		detached: true,
+		stdio: "ignore",
+		env: { ...env, PI_TASKBOARD_CALLBACK_WORKER: "1" },
+	});
+	child.on("error", () => {});
+	child.unref();
+}
+
+/**
+ * 写事务提交后的短时限唤醒：只检查是否有待投递并 spawn 一个脱离的短生命周期 worker（不等待网络）。
+ * 未配置回调或关闭唤醒（PI_TASKBOARD_CALLBACK_WAKE=0，测试/调用方自行 drain）时零动作。
+ */
+export function wakeCallbackWorker(db, { env = process.env, now = Date.now() } = {}) {
+	try {
+		if (!hasCallbacks(env)) return { woken: false };
+		if (String(env?.[CALLBACK_WAKE_ENV] ?? "").trim() === "0") return { woken: false };
+		const pending = db
+			.prepare("SELECT COUNT(*) AS c FROM callback_outbox WHERE state = 'pending' OR (state = 'sending' AND lease_until IS NOT NULL AND lease_until <= ?)")
+			.get(now);
+		if (!Number(pending?.c ?? 0)) return { woken: false };
+		const active = db.prepare("SELECT 1 FROM callback_outbox WHERE state = 'sending' AND lease_until > ? LIMIT 1").get(now);
+		if (active) return { woken: false };
+		const file = databaseFilePath(db);
+		if (!file) return { woken: false };
+		spawnDetachedWorker(file, env);
+		return { woken: true };
+	} catch {
+		return { woken: false };
+	}
+}
+
+/** 兼容旧导出：已有 outbox 记录的旧调用方改为触发一次投递（不再按 afterId 读取可变 tasks）。 */
+export function dispatchEventsSince(db, { env = process.env, now, spawnFn } = {}) {
+	try {
+		const result = drainCallbackOutbox(db, { env, now, spawnFn, wait: false });
+		return { dispatched: result.processed };
 	} catch {
 		return { dispatched: 0 };
 	}
 }
 
-/** createTask 走独立事务（未经过 runWrite）：按新创建任务的最新 `create` event 投递一次；幂等重放不投递。 */
-export function dispatchCreateEvent(db, { env = process.env, now = Date.now(), taskId, spawnFn } = {}) {
+export function dispatchCreateEvent(db, { env = process.env, now, spawnFn } = {}) {
 	try {
-		if (!taskId) return { dispatched: 0 };
-		const config = parseCallbacks(env);
-		if (config.targets.length === 0 && config.errors.length === 0) return { dispatched: 0 };
-		const row = db.prepare("SELECT * FROM events WHERE task_id = ? AND event = 'create' ORDER BY id DESC LIMIT 1").get(taskId);
-		if (!row) return { dispatched: 0 };
-		dispatchRow(db, { env, row, config, now, spawnFn });
-		return { dispatched: 1 };
+		const result = drainCallbackOutbox(db, { env, now, spawnFn, wait: false });
+		return { dispatched: result.processed };
 	} catch {
 		return { dispatched: 0 };
 	}

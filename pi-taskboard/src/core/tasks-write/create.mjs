@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { openDb, withTx } from "../../db.mjs";
+import { openDb } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
 import { parseNotifyInput } from "../../mailbox.mjs";
 import { realCwd } from "../../paths.mjs";
@@ -26,7 +26,7 @@ import {
 	memberRows,
 } from "../state.mjs";
 import { validateMembers, mergeLocks } from "../members.mjs";
-import { defaults, refreshPointers } from "../tx.mjs";
+import { defaults, runWrite } from "../tx.mjs";
 
 function canonicalMembers(list) {
 	return [...list].sort((a, b) => String(a.id).localeCompare(String(b.id))).map((m) => ({ id: m.id, cwd: m.cwd, role: m.role, acceptance: m.acceptance ?? "", maxAttempts: Number(m.maxAttempts) }));
@@ -228,9 +228,7 @@ export function createTask(input, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		const result = withTx(db, () => createTaskInner(db, input, defaults({ env, now })));
-		if (result && result.ok !== false) refreshPointers(db, env, now, result.task?.board ? { board: result.task.board } : {});
-		return result;
+		return runWrite(db, env, now, () => createTaskInner(db, input, defaults({ env, now })));
 	} finally {
 		if (own) db.close();
 	}
