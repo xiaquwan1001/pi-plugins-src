@@ -44,7 +44,11 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 
 提交记录随活跃路径重建。旧父再收到输入时给出核查指引，不额外注入 steer，不自动续轮；重载也不锁工具。提交工具自己的 `terminate` 语义不变，不代表后续显式输入被禁用。开启本地守卫后，交接混批、嵌套、非主会话调用、任务状态和同文派发只提示，同轮相同原因合并去重；文本相似不证明原任务已启动。
 
-**接管父会话 ≠ 接管子任务。** 先查 `subagent_status`。pi-subagents 0.91.0 的 `subagent_resume` 认发起会话，或同进程收到 `previousSessionFile` 且实际继承该 run 的接管者；选择留在原会话、重新打开原会话或进程重启可能使继承无效。`parentSession`、同目录、`swapped`、能读状态均不是授权。没有可核验继承时不支持跨会话恢复；`not found in the active session` 不一定表示结果丢失。已完成只验收现有结果，缺授权不重派、不改 owner、不唤醒旧父。Auto 不接管或转移 run。
+**换手后先核对任务归属。** 核实 `swapped` 只能确认会话切换，不能证明子任务已移交。按 brief 中的标识核对在途工作、交付物和写者；已完成只验收，归属不明先只读，不重派、不改 owner、不唤醒旧父。
+
+- **任务板**：按工单 ID 查 `taskboard show <id>`，核对本次 attempt、派发状态和 worker。**平级会话**：按会话 ID 核对回报和实际产物。两者都不靠子代理工具判定状态。
+- **pi-subagents 子任务**：工具可用时用 `subagent_status` 查最新 run。0.91.0 只允许发起会话或同进程实际继承该 run 的会话续接。`parentSession`、同目录、`swapped` 或能读状态都不是授权。`not found in the active session` 不等于结果丢失。
+- **续接与核算**：`subagent_resume` 返回新 run ID，原运行状态不变。分别记录会话 ID 和 run ID；多次运行共用一个会话文件时，不累加各次会话总计。Auto 不转移 run。
 
 ## 终因与恢复
 
@@ -56,7 +60,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 
 1. 先确认子任务已停稳、无并发写者，核对工具、产物及外部副作用。若确认真实暴露，先撤销或更换相关凭据。
 2. 在 `/tree` 选择完整调用边界，保留旧分支并跳过摘要。即使 `blocked`、没有确认 UI、目标批次不完整或无法预览，Auto 也不否决无摘要导航或 `/fork`、`/clone`。开启守卫后仍会拒绝风险摘要、重新检查实际请求；回退不代表新路径通过检查。
-3. 在新分支复核通过后，仅由父会话显式 `resume`，跟踪新 run，已完成的同组任务只验收不重跑。不确定安全边界时停止，改用人工整理的安全交接。插件不检查进程锁、不代替人工批准、不会改写 JSONL；内存状态和本地确认在重载后不保证保留，仍须核查投影和实际历史。
+3. 新分支复核通过后，只继续授权范围内的未完成工作。若有可续接的子任务，按[任务归属](#交接后在哪个会话继续)核对后续运行；已完成的同组任务只验收不重跑。不确定安全边界时停止，改用人工整理的安全交接。插件不检查进程锁、不代替人工批准、不会改写 JSONL；内存状态和本地确认在重载后不保证保留，仍须核查投影和实际历史。
 
 ### pool-error v1 对拍结论
 
@@ -77,7 +81,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 
 ## 子代理：必载、回执、命中分别核查
 
-**以下守卫注册、回执和请求命中只适用于 `PI_AUTO_MODEL_GUARDS=1`。** 关闭时不注册、不自报保护。本地前台 Pi 子会话不加载环境扩展，后台发现也可能被 `extensions: []` 或角色、项目覆盖关闭。工具白名单、继承模型、父会话已注册或有 `context_usage` 都不是保护证明。
+**仅在启用 pi-subagents 并设置 `PI_AUTO_MODEL_GUARDS=1` 时核查以下子代理集成。** 关闭时不注册、不自报保护。本地前台 Pi 子会话不加载环境扩展，后台发现也可能被 `extensions: []` 或角色、项目覆盖关闭。工具白名单、继承模型、父会话已注册或有 `context_usage` 都不是保护证明。
 
 - 可选：在**启动父 Pi 的进程环境**将 `PI_AUTO_SUBAGENTS_DIR`（兼容 `PI_ASTRA_GUARD_SUBAGENTS_DIR`）设为可信的、与运行中 pi-subagents 相同的绝对包目录（由 `pi list` 人工确认）。默认不注册，不修改全局配置。依赖 pi-subagents 提供公开子路径 `pi-subagents/required-child-extensions`；父 TUI/RPC 启动时调用 `registerRequiredChildExtensions`，用仅含策略的入口、当前 sessionId 和 `requireForAllRunners: true`。同一父会话只有一个注册槽；已有统一注册器时应由它列入本扩展，**不要**再开此选项。重复 `session_start` 先释放，`session_shutdown` 释放。必载与 `denyExtensions` 冲突、加载失败或非本机原生 runner 应由支持此 API 的宿主拒绝。注册本身失败时本包拦 `subagent`、`subagent_resume`、`subagent_workflow` 工具启动；斜杠命令或其他启动器不在这个兜底范围。
 - 无该 API 时，在具体角色的 `subagentOnlyExtensions` 中追加 Auto 包内 `src/units/session/standalone.ts` 的绝对路径，即 `pi-auto-unattended/model-policy` 的解析结果。`subagents.defaultSubagentOnlyExtensions` 只作默认值，可被覆盖；不得放宽其它工具限制。

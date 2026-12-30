@@ -26,8 +26,7 @@ Human entry point:
 
 1. **Context is nearly full** and a large independent chunk of work remains (a handoff beats
    compaction: the new session starts clean instead of carrying a lossy summary).
-2. **Work becomes scattered**: next steps are unrelated cleanups/debugs that want a clean context to
-   fan out subagents.
+2. **Work becomes scattered**: the next phase needs a clean context and a fresh plan.
 3. **The thread already converged**: conclusions and files are written down, and continuing here only
    adds noise.
 4. **A batch is finished and the project still has non-human work** that should continue now: hand
@@ -36,10 +35,10 @@ Human entry point:
    enabled, can bury the work entirely. If you can keep working in this same session, keep
    going; if you are ending it with work left, hand off now.
 
-Do **not** use it when this run can finish the job, when a continuation is already scheduled in this
-process, or while foreground subagents are bound to this session — a session swap drops those
-scheduled continuations and foreground bindings. Background async subagents follow the work when
-`pi-subagents` allows it (see below).
+Finish here if possible. Settle foreground work before switching. If a continuation is already scheduled,
+check who will receive it before starting another one.
+For each outstanding task include its owner, task or session ID, latest run ID if applicable, write scope,
+last verified result and how to check progress. A brief is not permission to launch more workers.
 
 ## Ending a turn/batch: three exits (do not mix them)
 
@@ -102,35 +101,26 @@ failed write falls back to the full brief.
 
 ## After the handoff
 
-The replacement session gets one kickoff message that ends with a reminder: schedule your own
-continuation if more autonomous rounds are needed — the previous session's timers died with it (timers
-are bound to the `sessionId` that created them, so a new session inherits none of them). Pick the
-channel that matches the wait: `auto_timer({after:"25m", note:"…"})` from `pi-auto` for "come back in
-25 minutes", `auto_bg({command:"…"})` when you are waiting for a command to finish, and this package's
-own `session_handoff` again when the new context fills up. Do not write to the old session again.
+Read the brief first. Check the handoff audit, current branch, working tree and actual deliverables.
+Do not run the same work in the old and replacement sessions. If ownership is unclear, inspect only.
 
-Never silently stop with work left. At the end of each turn follow the `agent-handoff` skill's exit
-table: continue, `session_handoff({done,todo,human})`, or
-`auto_switch({action:"off", next, todo, human})` / bare `off` only when truly done.
+| Work in progress | Check before continuing |
+|---|---|
+| Taskboard worker | Use `taskboard show <id>` to confirm the attempt, worker and status. |
+| Peer session | Check its session ID, latest report and artifacts. A quiet session is not proof of completion. |
+| Auto timer or background command | If available, use `auto_timer({action:"list"})` or `auto_bg({action:"list"})` and check logs. A missing wakeup does not mean the command stopped. |
+| Optional pi-subagents job | Check the latest run receipt and available status tools. Do not infer permission from `parentSession` or the working directory. |
 
-## The `pi-subagents` deadlock (important)
+### Optional pi-subagents work
 
-When a session switch has outstanding subagent work, `pi-subagents` shows a TUI select
-("Stay here" / "Switch and take the work" / "Switch and leave the work here"). Without a configured
-timeout, an unattended TUI handoff blocks on that prompt.
+Only use this path for work actually started through `pi-subagents`. If the tools are not available,
+check saved receipts and outputs. Do not start a new job to test access.
 
-`pi-agent-handoff` does not fight that prompt; the policy belongs to `pi-subagents`:
+For a TUI switch with pending jobs, check the [session-switch settings](../../README.md#the-pi-subagents-bridge)
+before unattended operation. After switching, only the originating session or a confirmed inheritor can
+control a run. Reopening or reloading the old session can restart an interrupted workflow; for a
+read-only check, use saved records instead. Check for an existing continuation before requesting one.
 
-- use [pi-subagents 0.91.0 or newer](https://www.npmjs.com/package/pi-subagents) for the
-  [session-switch timeout](https://github.com/nicobailon/pi-subagents/pull/3383); restart Pi after upgrading;
-- set `sessionSwitch.promptTimeoutMs` + `sessionSwitch.timeoutAnswer` in pi-subagents' own config
-  (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`): only after that deadline is the select answered,
-  and `"take"` carries background work into the replacement session while `"leave"` stops it here. `policy`
-  is not an upstream key — it is rejected, and a rejected `sessionSwitch` takes the whole config with it;
-  `timeoutAnswer` alone (no `promptTimeoutMs`) answers nothing;
-- do not hand off unattended with background work until a positive timeout is configured and supported.
-
-This package only probes the installed copy (read-only, once per process) and prints the advice at
-session start when the session is unattended or was created by a handoff. It never edits another
-package and never sets `PI_SUBAGENTS_SWITCH_*`; `agent-handoff.json` `switchPolicy` is a deprecated
-field that is parsed and dropped (the two timeout fields only feed the suggested snippet).
+If authorized to continue a child, use `subagent_resume` only for a supported run and track the **new**
+run ID. The original card retains its status. A shared session file does not make two runs one run.
+Verify completed work against the acceptance criteria; do not replay the whole batch after one failure.

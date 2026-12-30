@@ -1,73 +1,54 @@
-# 用 pi-subagents 排布调度顺序：codemode 沙箱 vs workflow 脚本
+# 可选的 pi-subagents 工作流：Codemode 发起，workflow 编排
 
-> 记录日期：2026-12-26。结论基于 vendored 的 pi-subagents（`../external/pi-subagents`，docs/workflows.md、docs/tool-reference.md、src/extension/typed-tools.ts）。
-> 升级 pi-subagents 后若行为存疑，按文末「复核方法」再验一次。
+单项工作直接在当前会话完成。需要派发时，先确认授权、写入范围、预算、检查点和验收标准，再选通道：
 
-**2026-12-30 续接事故**：一次 worker 在 `400 stream_interrupted` 后通过 `subagent_resume` 继续。续接沿用子会话文件和模型，却另建 run ID 和卡片；原失败卡没有变成成功。随后直接续接原会话，session ID 未变、未新增子任务卡。平台是否合并统计尚未证实。
-
-## 一句话结论
-
-想「用 code mode 排布调度顺序、串行等待条件、不借助 pi-taskboard」：**把编排逻辑写进 `subagent_workflow` 的 workflow 脚本，而不是写在 codemode 脚本里**。
-codemode 只能负责一次调用发起 / 汇总 runIds；它不是编排循环。
-
-## codemode 沙箱的能力边界（已实测 + 源码确认）
-
-- 从 codemode 脚本发起的 `subagent` / `subagent_workflow` launch **强制 async**；传 `async: false` 被拒绝：
-  `subagent_workflow launches from a codemode script must be async: omit async or pass async:true...`
-  （例外：`validate: true` 的纯校验调用不触发该校验）
-  源码：`src/extension/typed-tools.ts` 的 `scriptRequest()`，`request.async === false` 分支。
-- `subagent_wait` 是唯一**禁止** codemode 脚本调用的工具（docs/tool-reference.md 顶部规则）。
-- 脚本内无 fs、shell、network、timer：不能 sleep、不能轮询外部条件。
-- `tools.subagent_workflow({ script })` 返回 `{ runIds, background, text }` 后脚本就结束（后台跑，完成唤醒会话）。
-- 因此「`await tools.subagent(...)` 再按结果 launch 下一步」在 codemode 里走不通。
-
-## 恢复父会话后找不到 subagent_status
-
-Pi 1.12.0 + pi-subagents 0.91.0 离线复验：如果某一轮只加载了四个基础工具，Pi 会把其余工具的移除记在当前分支的 `message.toolsRemoved` 中。普通恢复会重放这次移除；**已注册不等于已激活**。此时 `tool_search` 仍能找到 `subagent_mission` 等延迟工具，但不能激活已停用的 `direct` 工具。`subagent_wait` 只供模型直接调用，不能用它在 Codemode 中是否可见判断插件是否正常。
-
-1. 确认不是有意限制工具、扩展已启用。在原会话空闲时执行 `/reload`，随后发送一次只读查询，让下一次请求把恢复的工具声明写入分支。只重启或只重载后立即退出不等效。
-2. 若只想补回四项，先退出旧实例，再从原项目运行 `pi --session <会话ID> --tools +subagent,+subagent_status,+subagent_resume,+subagent_wait`。每项都带 `+`，避免替换其他工具。不要并开两个写者。
-3. 用 Codemode 执行 `return ["subagent_status" in tools, "subagent_resume" in tools, await tools.subagent_status({})]`。前两项应为 `true`，第三项应返回状态；没有活跃任务也算查询成功。**工具可用不代表拥有旧 run**，参见[交接后的权限边界](../pi-auto-unified/pi-auto/docs/model-policy.md#交接后在哪个会话继续)。不要用实际续跑来测试工具。
-
-## 能编排的地方：workflow 脚本（`subagent_workflow` 的 script / file）
-
-脚本是宿主侧独立 JS 编排层（Node 权限受限进程 / Bun worker，无 fs/shell/host globals），支持：
-
-| 能力 | 写法 |
-|---|---|
-| 串行等待 | `const a = await runs.run("scan", { agent, task });` 再启动下一步 |
-| 并行 fanout | `await runs.all([{key, agent, task}, ...])`（有序数组，不是 key map） |
-| 多条串行 lane | `await runs.lanes([{ key, stages: [...] }, ...])` |
-| 条件分支/重试 | 普通 `if` / `for` / 递归/循环（避免嵌套 `async` 箭头/方法，用普通函数返回 `runs.run(...)` 或 Promise 链） |
-| 滚动调度 | `Promise.race` 先完成者 + `runs.steer(key, msg)` + `Promise.all` 收尾 |
-| 结构化判定 | 子 agent 传 `outputSchema`，脚本读 `result.structuredOutput` |
-| 命令型 gate | `gate: { command, output: "json" }`：子 agent 结束后在 Pi 侧跑该命令，JSON stdout 进 `structuredOutput` 供分支 |
-| 预算/超时 | `options.toolBudget`、`usageBudget`、`timeoutMs` |
-
-**条件来源限制**：脚本自己读不到文件、跑不了 shell、联网不了；判定只能来自
-1. 子 agent 的 `output` / `structuredOutput`；
-2. `gate` 命令的 JSON 输出（跑一次，不是轮询）；
-3. 父会话在 workflow 之间决策，或用 `subagent_schedule`（`+10m` 等）延迟触发；
-4. 若真需要等外部状态（CI、文件出现），让子 agent（有 bash）去等，或拆多段 workflow / schedule。
-
-**父会话发起的调用**（非 codemode）可用 `async: false` 阻塞等结果；codemode 内只能异步，完成靠唤醒或后续 `subagent_status`。
-
-## 与 pi-taskboard 的分界
-
-| 需求 | 选 workflow 脚本 | 选 taskboard |
+| 需求 | 选择 | 跟踪依据 |
 |---|---|---|
-| 单会话内串行等待前置结果、条件分支、并行 fanout、重试、lane | ✅ | 过重 |
-| 跨会话 / 跨 agent 共享领取、持久化进度、多写者协作 | ❌（单父会话、内存中、一次性） | ✅ |
-| 中断后续跑 | 仅靠 resume（24h 内同会话 / `options.reuseFrom`） | ✅ 持久化 |
-| 人工门 / 跨天等待 | 需 schedule 或拆段 | ✅ 适合 |
+| 跨会话跟踪依赖、租约和验收 | [任务板](../pi-taskboard/docs/DISPATCH.md)；只允许本地独立进程时显式选 `headless` | 工单 ID、attempt、实际 worker |
+| 需要独立项目上下文的平级会话 | [pi-peer-agent](../pi-peer-agent/README.md) | 会话 ID、回报、产物 |
+| 同一父会话内，按前一步结果分支或并行复核 | 已启用 `pi-subagents` 且当前会话可调用 `subagent_workflow` 时用工作流 | 父会话 ID、workflow run ID、各步 key 和子 run ID |
 
-## 复核方法
+工具不可用时，在当前会话分步做。必须隔离执行或由独立角色复核时，说明缺少的能力，不把自查当成独立验收。
 
-```ts
-// codemode 里验证 async:false 仍被拒（应抛错）
-await tools.subagent_workflow({ script: "return 1;", async: false })
-// validate:true 不走 launch 校验，会返回 { ok: true }
-await tools.subagent_workflow({ script: "return 1;", validate: true, async: false })
+## Codemode 和 workflow 分别做什么
+
+以下按 [pi-subagents 0.91.0 工具契约](https://github.com/nicobailon/pi-subagents/blob/v0.91.0/docs/tool-reference.md)说明。
+
+- **Codemode** 可以发起后台任务、收集 `runIds` 或查状态。`await tools.subagent_workflow(...)` 等到的是启动回执，不是子任务结果。发起时提供 `script` 或 `file`，不要传 `async:false`，也不能从脚本调用 `subagent_wait`。
+- **workflow 脚本**可以等子任务结束，检查结果后再决定下一步。使用顶层 `await` 和显式 `return`，不嵌套 `async` 函数。普通脚本不能直接调用任意 Pi 工具、文件系统或 shell。
+- **父会话**负责验收。后台任务等完成通知，或由父会话直接调用可用的 `subagent_wait`，再核对返回状态和产物。直接调用工具时才可用 `async:false` 前台等待。
+
+| 编排目标 | workflow 写法 |
+|---|---|
+| 串行依赖 | `const a = await runs.run("scan", { agent, task })`，检查 `a` 再启动下一步 |
+| 并行复核 | `await runs.all([{ key, agent, task }, …])`，传有序数组，每步用独立 key |
+| 多条串行流水线 | `await runs.lanes([{ key, stages: […] }, …])` |
+| 按结果分支 | 声明 `outputSchema`，检查 `structuredOutput`；字段缺失不算通过 |
+| 有限验证 | 获准执行命令时用 `gate: { command, output: "json" }`，由宿主执行一次，不做轮询 |
+| 限制开销 | 按任务设 `timeoutMs`、`toolBudget`、`usageBudget`，并约定中途回报；预算不能代替验收 |
+
+只想检查脚本时用 `validate:true`。例如在已提供该工具的 Codemode 中：
+
+```js
+return await tools.subagent_workflow({ script: "return 1;", validate: true })
 ```
 
-另见上游文档：`../external/pi-subagents/docs/workflows.md`、`../external/pi-subagents/docs/tool-reference.md`。
+这只校验脚本，不启动子任务，也不验证角色权限、运行归属或后续结果。
+
+## 中断后先查哪一条记录
+
+1. **只读核查**：从工单、回执、日志和当前工作树确认是否已有后续 run 或在途写者。工具可用时按最新 run ID 查 `subagent_status({id})`。在途等待，完成验收，失败先检查部分产出和副作用，不整批重派。
+2. **核对归属**：[父会话交接](../pi-agent-handoff/README.md#the-pi-subagents-bridge)不自动授予子任务控制权。只有原发起会话或实际继承该 run 的会话才能按 ID 控制它。换进程、同目录、`parentSession` 或能读状态都不能证明继承。
+3. **区分续接目标**：继续原会话的工作时，先确认原写者已退出且没有接管者，再按原会话 ID 或文件恢复。若目标是给支持续接的子任务追加工作，才由有权会话调用 `subagent_resume({id, message})`。后者会返回**新 run ID**，即使沿用子会话文件，原失败卡仍保留。后续跟踪新 ID，按同一文件核算时不要累加多次累计值。
+
+### 工作流停止不等于子任务全停
+
+- 先看 `workflow.stopCause` 和回执。`runtime-replaced` 或 `owner-exited` 后，后台子任务可能还在运行。默认开启的 [`autoResume`](https://github.com/nicobailon/pi-subagents/blob/v0.91.0/docs/configuration.md#autoresume) 可在重新打开或重载原会话时，对 24 小时内符合条件的后台工作流自动续接一次。只核查历史时不要为了看状态而启动或重载原会话。
+- 确认没有后续运行且获准继续后，拥有该工作流的会话可对符合条件的已保存启动记录调用 `subagent_resume({id})`，不传 `message`。这与给单个子任务追加工作不同。
+- 另一个获准执行的会话可按[工作流复用规则](https://github.com/nicobailon/pi-subagents/blob/v0.91.0/docs/workflows.md)在原 `cwd` 用相同脚本和 `options.reuseFrom` 指向停止的 run。匹配 key 和参数的成功后台步骤可复用，运行中的步骤会等待；失败步骤可能重跑，`runs.host` 和 `runs.steer` 会再次执行。先检查这些操作能否安全重复。复用结果不等于接管旧 run。
+
+## 已启用插件但找不到工具
+
+在 Pi 1.12 中，分支历史的 `message.toolsRemoved` 可能影响恢复后的工具集。先确认当前工具声明、Codemode 可见性和项目限制；`subagent_wait` 本来就不向 Codemode 开放。注册、激活、拥有某个 run 是三件不同的事。
+
+若工具集是有意限制的，保持原状。确认授权和自动续接风险后，才在原会话空闲时重载并检查下一次请求的工具声明。不要通过真实派发或续跑来测试可用性。

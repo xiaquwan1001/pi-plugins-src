@@ -23,7 +23,7 @@ node scripts/check-catalog.mjs --check                   # 核对仓内目录
 
 | 目录 | npm 包 | 一句话 |
 |---|---|---|
-| `pi-agent-handoff` | `pi-agent-handoff` | `session_handoff`：用落盘的 brief 启动新会话；后台任务交接由 [pi-subagents 0.91.0+ 的 sessionSwitch](pi-agent-handoff/README.md#the-pi-subagents-bridge) 控制。 |
+| `pi-agent-handoff` | `pi-agent-handoff` | `session_handoff`：用落盘的 brief 启动新会话；如有在途子任务，另查[可选的 pi-subagents 交接规则](pi-agent-handoff/README.md#the-pi-subagents-bridge)。 |
 | `context-meter` | `pi-context-readout` | 纯测量、不催办：`context_usage` 工具 + `/context` 命令 + 底栏 40/60/80% 阈值标记（按当前读数现算，读数掉回线下即消失）。 |
 | `pi-bash-guard` | `pi-bash-guard` | bash 变异面判据（检测 + 按 kind 档位）唯一库实现：detectBashMutations / detectBashMutation / bashMutationReason + evaluateBashFace / resol… |
 | `pi-bash-timeout` | `pi-bash-timeout-guard` | bash 调用硬超时兜底 + 无输出静默看门狗（默认 idle 600s/warn 60s，idle=0/OFF 不覆写，bash 覆写冲突检测，codemode 嵌套覆盖，user_bash 合并 timeout+idle；阶段2）… |

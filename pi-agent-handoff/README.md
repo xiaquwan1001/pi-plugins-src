@@ -25,7 +25,7 @@ Then the agent can call `session_handoff` (or you can type `/handoff-new <brief>
 - [Why](#why)
 - [What it does](#what-it-does)
 - [Configuration](#configuration)
-- [The `pi-subagents` bridge](#the-pi-subagents-bridge)
+- [Optional integration: `pi-subagents`](#the-pi-subagents-bridge)
 - [Security and limits](#security-and-limits)
 - [排障（失败看哪里）](#排障失败看哪里)
 - [Development](#development)
@@ -50,7 +50,7 @@ Then the agent can call `session_handoff` (or you can type `/handoff-new <brief>
 
 Long autonomous loops accumulate context until reasoning degrades. `/compact` keeps the same session
 and summarizes history; sometimes the cleaner move is to start over with a **brief** — the work is
-scattered, or the next chunk wants a clean context to fan out fresh subagents.
+scattered, or the next phase needs a clean context. No worker plugin is required.
 
 `/new` is a human command. Tools get an `ExtensionToolContext`, which has no `newSession`, and Pi
 refuses to replace a session while the agent is running. Pi's own
@@ -123,9 +123,8 @@ distinguishable afterwards; `humanProvided: true` records that a `human` argumen
 
 ### Kickoff: pointer (default) vs full
 
-A handoff is a **situation report**, not a work order. The longer the brief, the more likely the next
-session treats it as a checklist and starts executing — skipping "should I fan out subagents / split
-lanes / verify the premises first?", which is exactly what a fresh context is for. So:
+A brief describes the state of the work. The replacement session should verify the scope, check for
+active writers and inspect the current tree before deciding what remains to be done.
 
 - `kickoffMode:"pointer"` (default) — the brief is persisted in full, and the kickoff message carries
   its absolute path only (no planning lecture). The archive/pointer primitives live in `pi-plugin-kit`
@@ -187,10 +186,8 @@ to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and ne
 | `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path only; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
 | `closingGate` | `"warn"` | `warn` = include auto-collected unclosed items in the brief; `block` = refuse the handoff (`unclosed-work`) when the worktree is dirty, an active task has no `acceptance`, or a pi-auto next marker is still present. |
 
-The `switchPolicy` / `switchPromptTimeoutMs` / `switchTimeoutAnswer` fields of older config files are
-**deprecated and have no effect on switching**: that answer belongs to `pi-subagents` now. They are still
-parsed so an old file does not start erroring, but only the two timeout fields steer the *suggested*
-snippet described below (`switchPolicy` is dropped — upstream has no such key, see the note further down).
+Legacy `switchPolicy`, `switchPromptTimeoutMs` and `switchTimeoutAnswer` do not control switching.
+The last two only affect the configuration snippet suggested by the probe.
 
 `<agentDir>` 默认 `~/.pi/agent`，可用 `PI_CODING_AGENT_DIR` 改（状态目录、配置、pi-subagents 探查都跟着它走）。
 
@@ -216,50 +213,33 @@ snippet described below (`switchPolicy` is dropped — upstream has no such key,
 
 ## The `pi-subagents` bridge
 
-If a session switch has outstanding background subagent work, `pi-subagents` asks what to do with it
-("Stay here" / "Switch and take the work" / "Switch and leave the work here"). The TUI waits indefinitely
-unless you configure a timeout.
+**Optional.** A normal handoff needs no subagent tools. For independent workers, put the task or
+session ID, last checkpoint, write scope and verification steps in the brief. Check those records in
+the replacement session before starting any work that might overlap.
 
-**Use [pi-subagents 0.91.0](https://www.npmjs.com/package/pi-subagents/v/0.91.0) or newer.** This is the
-first npm release with [the session-switch timeout](https://github.com/nicobailon/pi-subagents/pull/3383).
-For a new install, run `pi install npm:pi-subagents@latest`. If switching from a checkout, replace its entry
-in `settings.json` → `packages` with `npm:pi-subagents@latest` instead of loading both sources.
+When `pi-subagents` has outstanding work, a TUI session switch may ask who should own it. In
+[0.91.0 and later](https://github.com/nicobailon/pi-subagents/pull/3383), set a positive timeout
+in `<agentDir>/extensions/subagent/config.json` for unattended switches. Keep it shorter than
+`PI_AGENT_HANDOFF_WAIT_MS` (default 90 seconds). For example, to request takeover after 30 seconds:
 
-Only `promptTimeoutMs` and `timeoutAnswer` are valid under `sessionSwitch`. Adding `policy` causes
-pi-subagents to reject the entire config file.
+```json
+{ "sessionSwitch": { "promptTimeoutMs": 30000, "timeoutAnswer": "take" } }
+```
 
-This package only **detects and advises**; it never edits another package's files and never sets another
-package's environment variables. At `session_start`, when the session is unattended
-(`PI_AUTO_HANDOFF=auto` or a pi-auto boot session) or a handoff already happened in this project, it
-looks at the installed `pi-subagents` once (read-only, cached for the process) and notifies once:
+- `take` requests transfer of eligible background work during a same-process switch. Verify the
+  latest run IDs in the new session. A new process does not inherit control from the brief.
+- `leave` keeps single, parallel and chain jobs with the original session. They can still be running.
+- `stay` cancels the switch. Without a positive `promptTimeoutMs` the TUI can wait indefinitely;
+  `timeoutAnswer` alone sets no deadline. Do not add a `policy` field.
 
-- **timeout unsupported** — upgrade and configure a positive timeout before handing off unattended
-  with background work.
-- **timeout supported but not configured** — the notification carries a copy-pasteable snippet
-  (it uses `agent-handoff.json`'s `switchPromptTimeoutMs`, default 180000 ms; drop it to 5 s if you want an
-  unattended swap to answer almost immediately)
-  for pi-subagents' own config
-  (`$PI_CODING_AGENT_DIR/extensions/subagent/config.json`, default `~/.pi/agent/extensions/subagent/config.json`):
+A switch can stop an async workflow even if its background children keep running. Reopening or
+reloading the original session can [automatically resume interrupted workflows](https://github.com/nicobailon/pi-subagents/blob/v0.91.0/docs/configuration.md#autoresume).
+For a read-only review, inspect saved receipts and outputs instead.
 
-  ```json
-  { "sessionSwitch": { "promptTimeoutMs": 180000, "timeoutAnswer": "take" } }
-  ```
-
-  `promptTimeoutMs` is what decides it: `0`/absent leaves the select unbounded (that is the old
-  behaviour), so `timeoutAnswer` on its own answers nothing. After the deadline `"take"` carries the work
-  into the replacement session, `"leave"` stops it here, `"stay"` cancels the switch. 5000 ms = a human at
-  the TUI still sees the prompt, an unattended switch waits at most five seconds. Nothing is written for
-  you — edit that file (or use pi-subagents' own settings UI) and start a new session.
-- **timeout supported and configured** — silent.
-
-> **Changing `settings.packages` (or the `pi-subagents` version behind it) needs a restart of pi, not
-> `/reload`.** `/reload` re-imports extensions it already knows about; the module graph of the package that
-> is already loaded stays as it was, so the running process keeps the old copy (and the old, or missing,
-> `sessionSwitch` validation) until pi is restarted. Restart, then check `pi-subagents/package.json`.
-
-The hint is also appended to `<agentDir>/state/agent-handoff/pi-subagents-bridge.log`. It is advice, never a gate:
-a handoff always runs (blocking on a file this package does not own is the coupling the old bundled
-patcher created, and it is gone).
+The startup probe only advises; it does not change configuration or grant control of runs. A hint
+in `<agentDir>/state/agent-handoff/pi-subagents-bridge.log` is not evidence of a pending job.
+When a child is continued with `subagent_resume`, track the **new run ID**. The old run keeps its
+status even if the child uses the same session file. Check the result and actual changes before retrying.
 
 ## Programmatic API (for other packages)
 
@@ -337,11 +317,9 @@ usable the capability stays `not-tui`: an explicit failure with an archived brie
 - Subagent child processes never register the tool: a child must never replace its parent's session.
 - Briefs are written to disk — treat `<agentDir>/state/agent-handoff/briefs/` as sensitive (they contain paths,
   and whatever the model decided to quote).
-- A handoff drops foreground commands and subagent bindings. Disk-backed timers and background commands
-  (`pi-auto` `auto_timer` / `auto_bg`) live in the same process under the same pid, so they survive the
-  swap and can still wake the replacement session; background async subagents follow the work when the
-  pi-subagents `timeoutAnswer` above says `take`. Handing off unattended with background subagents on a
-  `pi-subagents` that predates #3383 waits on its select forever; the session-start hint says so.
+- Finish foreground work before switching. For disk-backed timers and background commands, check
+  `auto_timer({action:"list"})` and `auto_bg({action:"list"})` where available. A process change may
+  break wakeups; do not relaunch a command until you know what happened to the original one.
 - The tool cannot be undone: the previous session is not resumed automatically (it stays on disk and in
   `--resume`).
 
