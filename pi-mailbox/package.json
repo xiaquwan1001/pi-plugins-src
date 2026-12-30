@@ -1,6 +1,6 @@
 {
   "name": "pi-mailbox",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "File-mailbox channel into running interactive pi sessions: an addressable presence roster (pid/cwd/labels/session id) written by its bundled presence-writer extension entry, inbox/<pid>/*.json injected as user messages (steer by default, followUp opt-in), expiresAt filtering, and an attachment allowlist that turns image paths into native content without copying bytes.",
   "keywords": [
     "pi",
@@ -55,8 +55,8 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0",
-    "pi-agent-handoff": ">=0.17.1",
-    "pi-taskboard": ">=0.11.0"
+    "pi-agent-handoff": ">=0.18.0",
+    "pi-taskboard": ">=0.12.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {

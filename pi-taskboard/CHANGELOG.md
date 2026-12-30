@@ -1,7 +1,8 @@
 # CHANGELOG
 
-## 未发布 — 2026-12-30（只读契约出口 `pi-taskboard/contract`）
+## 0.12.0 — 2026-12-30（只读契约出口 `pi-taskboard/contract`；设备预检按目标 serial）
 
+- 设备预检改为按目标 serial 查询，尊重排队状态与设备别名，避免被其他设备的占用误拦。
 - 新增纯 Node 只读出口 `pi-taskboard/contract`：`readTaskboardClaim` / `listTaskboardClaims` 以只读方式打开
   `<stateRoot>/board.db`，返回会话当前持有（doing/reserved 租约或 doing 成员槽）的未终态任务；
   sessionId 精确优先，未命中才按 pid+procStart 兜底（防 pid 复用）；缺库/坏数据 fail-open `[]`/`null`。

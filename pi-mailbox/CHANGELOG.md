@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布 — 2026-12-30（会话认领任务可见 + `--avoid-claimed` 路由）
+## 0.20.0 — 2026-12-30（会话认领任务可见 + `--avoid-claimed` 路由）
 
 - 新增纯 Node 只读读面 `pi-mailbox/tasks`（`readClaimedTask` / `annotateClaimedTasks`）：按在线会话条目合并
   `pi-taskboard/contract`（doing/reserved 租约与成员槽，sessionId 优先、pid+procStart 兜底）与

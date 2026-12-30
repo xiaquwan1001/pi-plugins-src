@@ -1,7 +1,8 @@
 # Changelog
 
-## 未发布 — 2026-12-30（只读契约出口 `pi-agent-handoff/contract`）
+## 0.18.0 — 2026-12-30（只读契约出口 `pi-agent-handoff/contract`；Hub 交接避免自锁）
 
+- Hub 交接工具路径改用 `stopOld:false`，kickoff 投递后本地 `ctx.abort()`，避免请求 Hub 中止等待自身 idle 造成死锁；审计与回执分开记录投递目标和旧会话停止结果（含中止错误），并且只记一次 `agent_settled`。省略 `model` 时 Hub 会话继承当前模型，无法应用时显式报告回退；普通 `/v1/sessions` 不再回填 `parentId`；投递失败不再停止旧会话。
 - 新增纯 Node 只读出口 `pi-agent-handoff/contract`：`readHandoffClaim({sessionId}, {env})` 从
   `<agentDir>/state/agent-handoff/audit.log`（含轮转）匹配成功 `dispatch.toSessionId` / `swapped.replacementSessionId`，
   返回 `{source:"handoff", title, goal, briefFile, sessionId, at, event}`；无 goal 时只读 `<state>/briefs/` 子树内 brief 首行，
