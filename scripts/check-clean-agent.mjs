@@ -21,7 +21,8 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { snapshotPaths, verifySnapshot } from "./release/snapshot.mjs";
+import { verifySnapshot } from "./release/snapshot.mjs";
+import { hubClientMaterial } from "./release/registry/consumer.mjs";
 import {
 	assertRegistryToolsReady, importMaterials, inspectMaterial, registryInfo, sha256File, sha512Sri,
 	startRegistry, stopRegistry, verifyMaterialsPresent,
@@ -491,7 +492,6 @@ async function runLeaseLoad(c, caseSpec, tmpRoot, problems) {
 
 // ── 显式本地来源：不走 npm view，不接受自定义 registry、工作区路径或缓存兜底。──
 const exec = promisify(execFile);
-const B2_LOCK = "db2138a4d4591fe8610323ccc694b3d66964d15dbd65d05072277d312e5afe92";
 const HOST = "@earendil-works/pi-coding-agent";
 
 function requireCheck(ok, message, exitCode = 1) {
@@ -504,17 +504,12 @@ function regular(file) {
 	return file;
 }
 
-// 仅在用到仓外依赖时读受控锁；不能拿锁里同名的已发包代替缺席的工作区包。
+// 只允许固定的仓外依赖，不能拿已发包代替缺席的工作区包。
 function hubClient() {
-	const base = path.join(snapshotPaths(ROOT).cacheDir, "b2", "materials");
-	const file = path.join(base, "package-lock.json");
-	requireCheck(fs.existsSync(file), "缺 B2 消费者锁（pi-hub-client）", 77);
-	requireCheck(sha256File(regular(file)) === B2_LOCK, "B2 消费者锁摘要不符");
-	const name = "pi-hub-client";
-	const { version, integrity: sri } = readJson(file).packages[`node_modules/${name}`];
-	const tarball = path.join(base, "packages", `${encodeURIComponent(`${name}@${version}`)}.tgz`);
-	requireCheck(fs.existsSync(tarball), `缺 B2 材料 ${name}@${version}`, 77);
-	return { name, version, sri, tarball: regular(tarball), kind: "out-of-repo-self" };
+	const item = hubClientMaterial(ROOT);
+	requireCheck(fs.existsSync(item.tarball), "缺 pi-hub-client 材料：请运行 node scripts/release/registry/consumer.mjs", 77);
+	regular(item.tarball);
+	return item;
 }
 
 // 仅消费这两个单根的运行时闭包。以真实包内清单区分 optional host peer 与必需依赖；
@@ -539,7 +534,7 @@ function localPlan(snapshotDir, name) {
 	for (const n of names) {
 		const p = Object.hasOwn(packages, n) ? packages[n] : null;
 		requireCheck(p || n === "pi-hub-client", `快照缺少依赖 ${n}`);
-		requireCheck(!p || n !== "pi-hub-client", "仓外 pi-hub-client 必须来自 B2 锁");
+		requireCheck(!p || n !== "pi-hub-client", "仓外 pi-hub-client 必须来自固定材料");
 		const material = inspectMaterial(p ? {
 			name: n, version: p.version, sri: p.sri, tarball: path.join(snapshot.snapshotDir, p.artifact), kind: "candidate",
 		} : hubClient());

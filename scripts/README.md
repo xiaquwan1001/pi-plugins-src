@@ -3,7 +3,7 @@
 一行一条：这个目录里每个可执行入口「判什么 / 怎么跑 / 退出码」。`tools/verify.sh` 只按顺序调用其中相关项，
 不自己重写判据。退出码统一三态：**0 全过 / 1 有 FAIL / 77 必验前置不足**。单腿内环境子项沿用 [gate-lib](gate-lib.sh) 口径；[默认门](../tools/verify.sh) 任一整腿 77 都不能通过，失败优先。
 
-`bash tools/verify.sh` 默认 11 腿。先准备隔离环境、工作区依赖（含 TypeScript）、真实 Pi 和 [B2 本地材料](release/registry/)。工作树检查仍看本地；安装只验启动时的 HEAD，未提交改动不计入快照。[pre-push](../.githooks/pre-push) 对 origin/main 传 `--push-sha <完整 SHA>`，要求与 HEAD 一致且已跟踪文件及暂存区干净，结束再核对；1、77、超时都拦截。`node --test tests/release/verify.test.mjs` 在临时仓模拟标准输入，不推送。
+`bash tools/verify.sh` 默认 11 腿。先准备工作区依赖（含 TypeScript）和 PATH 中的 Pi；首次运行 `node scripts/release/registry/consumer.mjs` 准备[消费者依赖](release/registry/)，允许 npm 下载。普通 [CI](release/ci/) 自动准备，不要求预置离线归档。工作树检查仍看本地；安装只验启动时的 HEAD，未提交改动不计入快照。[pre-push](../.githooks/pre-push) 对 origin/main 传 `--push-sha <完整 SHA>`，要求与 HEAD 一致且已跟踪文件及暂存区干净，结束再核对；1、77、超时都拦截。`node --test tests/release/verify.test.mjs` 在临时仓模拟标准输入，不推送。
 
 ## 最终产物验收
 

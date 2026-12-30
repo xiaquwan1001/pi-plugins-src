@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { hubClientMaterial, prepareConsumer } from '../../scripts/release/registry/consumer.mjs';
 import { execFileSync } from 'node:child_process';
 import { checkPlatform, verifyFiles } from '../../scripts/release/ci/deps.mjs';
 import { sha512Sri } from '../../scripts/release/registry/index.mjs';
@@ -12,6 +13,7 @@ const workflow = read('.github/workflows/ci.yml');
 const action = read('scripts/release/ci/action.yml');
 const job = read('scripts/release/ci/job.sh');
 const bootstrap = read('scripts/release/ci/isolate.sh');
+const offline = read('scripts/release/ci/offline.sh');
 
 test('CI: unconditional consumer outside the dynamic packages matrix; four restricted checkouts', () => {
   assert.match(workflow, /permissions:\n  contents: read\n\n/);
@@ -26,18 +28,56 @@ test('CI: unconditional consumer outside the dynamic packages matrix; four restr
   assert.match(job, /PI_CLEAN_AGENT_SNAPSHOT=\$\(snapshot\)[\s\S]*npm run "\$cmd" -w "\$ws"/);
 });
 
-test('CI: only exact, read-only restore; archive verified before extraction; private loopback and no 77 waiver', () => {
-  assert.match(action, /uses: actions\/cache\/restore@/);
-  assert.doesNotMatch(workflow + action, /actions\/cache(?:@|\/save)|restore-keys:|upload-artifact|setup-node/);
+test('CI: push/PR and plain dispatch do not require a pre-seeded archive', () => {
+  assert.match(workflow, /offline_audit:[\s\S]*type: boolean\s+default: false/);
+  assert.match(workflow, /github.event_name == 'workflow_dispatch' && inputs.offline_audit/);
+  assert.match(action, /if: env.PI_CI_OFFLINE != 'true'\s+uses: actions\/setup-node@/);
+  assert.match(action, /if: env.PI_CI_OFFLINE == 'true'\s+shell: bash[\s\S]*missing trusted/);
+  assert.match(action, /if: env.PI_CI_OFFLINE == 'true'\s+uses: actions\/cache\/restore@/);
+  assert.match(action, /if \[\[ \$PI_CI_OFFLINE != true \]\]; then\s+exec bash .*job\.sh[\s\S]*HIT != true.*exit 77/);
+  assert.match(job, /npm install --ignore-scripts --no-package-lock/);
+  assert.match(job, /node scripts\/release\/registry\/consumer\.mjs/);
+  assert.doesNotMatch(job, /PI_CI_BUNDLE_SHA256|bwrap|strace|npm_config_offline|npm (publish|stage)/);
+  assert.match(job, /assert\.equal\(source\.commit, ref\)/);
+});
+
+test('CI: ordinary selector needs only git and Node; a mismatched checkout is refused', () => {
+  const cwd = new URL('../../', import.meta.url);
+  const dir = mkdtempSync(join(tmpdir(), 'ci-selection-'));
+  try {
+    const env = { PATH: process.env.PATH, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_OUTPUT: join(dir, 'selected') };
+    const run = () => execFileSync('bash', ['scripts/release/ci/job.sh', 'changed'], { cwd, env, stdio: 'pipe' });
+    run();
+    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /^any=true$/m);
+    env.GITHUB_SHA = '0'.repeat(40);
+    assert.throws(run, e => e.status === 1 && /checkout SHA mismatch/.test(e.stderr));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('explicit audit retains exact restore, archive verification, loopback and hard failures', () => {
+  assert.doesNotMatch(workflow + action, /actions\/cache(?:@|\/save)|restore-keys:|upload-artifact/);
   assert.match(action, /key: .*runner.os.*runner.arch.*glibc-node26.13.1-npm12.2.3-pi1.12.0-.*PI_CI_BUNDLE_SHA256/);
-  assert.match(action, /HIT != true.*exit 77/);
   assert.match(bootstrap, /sha256sum --check -[\s\S]*tar --no-same-owner[\s\S]*--unshare-all.*--clearenv/);
-  assert.match(bootstrap, /--ro-bind "\$PWD\/b2"/);
-  assert.match(job, /npm_config_offline=true/);
-  assert.match(job, /strace -f .*trace=connect/);
-  assert.match(job, /rc == 77.*block/);
-  assert.doesNotMatch(job + bootstrap + action, /77[^\n]*exit 0|\|\| true/);
-  for (const script of [bootstrap, job]) execFileSync('bash', ['-n'], {input: script});
+  assert.match(bootstrap, /job\.sh --offline/);
+  assert.match(offline, /npm_config_offline=true/);
+  assert.match(offline, /strace -f .*trace=connect/);
+  assert.match(offline, /rc == 77.*block/);
+  assert.doesNotMatch(offline + bootstrap + action, /77[^\n]*exit 0|\|\| true/);
+  for (const script of [bootstrap, job, offline]) execFileSync('bash', ['-n'], {input: script});
+});
+
+test('a corrupt external tarball is not silently replaced by an npm download', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-pin-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const root = join(dir, 'src');
+  const tools = 'scripts/release/registry/tools';
+  mkdirSync(join(root, tools), { recursive:true });
+  for (const file of ['package.json','package-lock.json']) writeFileSync(join(root, tools, file), read(tools + '/' + file));
+  const {tarball} = hubClientMaterial(root);
+  mkdirSync(dirname(tarball), {recursive:true});
+  writeFileSync(tarball, 'not the pinned version');
+  assert.throws(() => prepareConsumer(root), /pi-hub-client: sri-mismatch/);
+  assert.equal(readFileSync(tarball,'utf8'), 'not the pinned version');
 });
 
 test('platform-specific tool and native TypeScript cache cannot cross architectures or runtimes', () => {

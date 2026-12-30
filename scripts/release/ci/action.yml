@@ -1,6 +1,5 @@
-name: Isolated Pi CI
-# Only restore a maintainer-seeded archive. No prefix fallback and no post-job save.
-description: Run a single CI job in a disposable loopback-only namespace
+name: Pi development checks
+description: Test this checkout with normal npm dependencies, or audit in an isolated namespace
 inputs:
   job:
     required: true
@@ -18,21 +17,34 @@ outputs:
 runs:
   using: composite
   steps:
-    - shell: bash
+    - if: env.PI_CI_OFFLINE != 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: '26'
+        package-manager-cache: false
+    - if: env.PI_CI_OFFLINE == 'true'
+      shell: bash
+      env:
+        PI_CI_BUNDLE_SHA256: ${{ vars.PI_CI_BUNDLE_SHA256 }}
       run: |
         if [[ -z $PI_CI_BUNDLE_SHA256 ]]; then echo 'BLOCK 77: missing trusted PI_CI_BUNDLE_SHA256'; exit 77; fi
         [[ $PI_CI_BUNDLE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
     - id: restore
+      if: env.PI_CI_OFFLINE == 'true'
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/pi-ci.tar
-        key: pi-ci-v1-${{ runner.os }}-${{ runner.arch }}-glibc-node26.13.1-npm12.2.3-pi1.12.0-${{ env.PI_CI_BUNDLE_SHA256 }}
+        key: pi-ci-v1-${{ runner.os }}-${{ runner.arch }}-glibc-node26.13.1-npm12.2.3-pi1.12.0-${{ vars.PI_CI_BUNDLE_SHA256 }}
     - id: run
       shell: bash
       env:
+        PI_CI_BUNDLE_SHA256: ${{ vars.PI_CI_BUNDLE_SHA256 }}
         HIT: ${{ steps.restore.outputs.cache-hit }}
         JOB: ${{ inputs.job }}
         PKG: ${{ inputs.pkg }}
       run: |
+        if [[ $PI_CI_OFFLINE != true ]]; then
+          exec bash "$GITHUB_ACTION_PATH/job.sh" "$JOB" "$PKG"
+        fi
         if [[ $HIT != true ]]; then echo 'BLOCK 77: trusted Pi CI bundle not cached for this platform/key'; exit 77; fi
         bash "$GITHUB_ACTION_PATH/isolate.sh" "$JOB" "$PKG"

@@ -1,8 +1,12 @@
-# Ordinary CI: immutable inputs, disposable jobs
+# Development CI and optional offline audit
 
-The [workflow](../../../.github/workflows/ci.yml) runs the existing selector, contract checks, one mandatory dual-root consumer job and the selected rows of [the matrix](../../ci-matrix.json). Each job starts again from the checked-out SHA, not another job's output tree. Job failures including **77** (missing prerequisite) fail the step. The selector's empty selection is not permission to skip consumers.
+Push, pull request and the default manual run of [ci.yml](../../../.github/workflows/ci.yml) test the checkout, not a release. No pre-seeded cache or repository variable is required. These jobs cannot publish packages. They may fetch Node, npm dependencies, development tools and external packages.
 
-## Provisioning contract (separate, trusted maintainer operation)
+- The selector uses Git and Node. Other jobs run a normal workspace install without lifecycle scripts or a repository lockfile. A standalone checkout reports missing sibling contract checks as skips, not passes. Contract failures still stop the job.
+- The consumer job always runs, independently of the workspace matrix. It and the Mailbox integration test run [consumer preparation](../registry/README.md), then install **the checkout SHA's packages** into temporary Pi roots. A missing candidate cannot be replaced with a published version. The CLI is from the installed development dependencies. A failed or unexecuted consumer check fails CI.
+- For a full network audit, run the workflow manually with `offline_audit` checked. This mode never falls back to online jobs. Its archive is optional for development, mandatory only for that audit. The following provisioning and evidence sections apply **only** to this mode.
+
+## Offline audit provisioning (trusted maintainer operation)
 
 Use a clean disposable Linux x64 glibc environment matching the runner image. Supply `pi-ci.tar` in the runner temp directory via a **default-branch, externally seeded**, exact Actions cache entry. Use the path and key in [action.yml](action.yml) with the SHA-256 of the final uncompressed tar as repository variable `PI_CI_BUNDLE_SHA256`. Seed with the same cache implementation, path and compression platform (part of Actions' cache version). No restore prefixes, save, automatic bootstrap or new package fetches in this workflow. Rotate the digest/key for any material or tool change. Eviction requires a trusted reseed. No archive, registry credentials or production state belong in Git.
 

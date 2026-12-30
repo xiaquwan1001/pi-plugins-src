@@ -2,7 +2,11 @@
 
 设计报告 §4.2–4.3。一次性准备与日常启动分开；不给任何发布包增加运行时依赖。
 
-## 一次性准备（`prepare.mjs`）
+## 开发验证
+
+从仓根运行 `node scripts/release/registry/consumer.mjs`，按需使用 npm 在仓外准备锁定的 Verdaccio 和 `pi-hub-client@0.1.7`，禁用安装脚本并核验包名、版本与 SRI；已有合格材料直接复用。日常 CI 自动执行这一步，本地首次使用可显式执行，不需要准备离线审计归档。安装待验工作区包时仍只用本次提交快照，不从 npm 补装旧版本。
+
+## 只读预检（`prepare.mjs`）
 
 - 锁定 Verdaccio `6.11.6`。受控输入：`tools/package.json`、`tools/package-lock.json`
   （SHA256 分别锁定在 `REGISTRY_TOOL.packageJsonSha256` / `packageLockSha256`）。
@@ -11,7 +15,7 @@
   与同目录 `package.json` / `package-lock.json`。
 - `prepareRegistryTools(projectRoot)` 只核对工具输入/已准备目录/依赖材料，返回
   `{ status: "ready" | "missing", exitCode, gaps, nextSteps }`；缺材料 `exitCode=77`，
-  **不自动联网安装**。准备动作（复制受控输入并在隔离目录执行 `npm ci`）需另行授权。
+  **不自动联网安装**。联网准备由上面的显式入口执行。
 
 ## 日常使用（`runtime.mjs`，统一从 `index.mjs` 导入）
 

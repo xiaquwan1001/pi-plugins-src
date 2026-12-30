@@ -33,7 +33,7 @@ bwrap --unshare-all --die-with-parent --new-session --clearenv \
   --setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv LANG C.UTF-8 \
   --setenv GITHUB_SHA "$GITHUB_SHA" --setenv GITHUB_EVENT_NAME "$GITHUB_EVENT_NAME" \
   --setenv GITHUB_EVENT_PATH /event.json --setenv GITHUB_OUTPUT /out/selection \
-  -- bash -euc 'cp -a /source src; cd src; exec bash scripts/release/ci/job.sh "$@"' ci "$@"
+  -- bash -euc 'cp -a /source src; cd src; exec bash scripts/release/ci/job.sh --offline "$@"' ci "$@"
 if [[ $1 == changed ]]; then
   file=$box/out/selection
   [[ -f $file && ! -L $file ]] || exit 1
